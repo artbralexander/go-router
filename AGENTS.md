@@ -37,13 +37,128 @@ go test -count=1 .               # about 7 s
 docker compose up -d --build && bash lab/verify.sh   # when protocol or dataplane code changed
 ```
 
-`lab/verify.sh` must end with `failed: 0`. The router runs from a writable copy of
-[lab/gorouter.json](lab/gorouter.json), and the verify script changes policy through the
-CLI. Before running it again, recreate the container with
-`docker compose up -d --force-recreate gorouter`, or the community and
-soft-reconfiguration checks fail on stale state. Do not use `docker compose restart`:
-it keeps stale `/var/run/netns` entries, the test-host veths are not created, and the
-router exits at startup.
+[Running the tests](#running-the-tests) below covers each layer in detail.
+
+## Running the tests
+
+There are three layers. Run the cheapest layer that can show your change works, then the
+others before you finish.
+
+| Layer | Command | Time | Needs |
+|---|---|---|---|
+| Unit and in-process tests | `go test -count=1 .` | ~7 s | Go only, any OS |
+| Linux and race detector | `docker run --rm -v "$(pwd -W):/src" -w /src golang:1.24 go test -race -count=1 .` | ~50 s (first run pulls the image) | Docker |
+| Lab against FRR | `docker compose up -d --build && bash lab/verify.sh` | checks ~3–4 min, plus the image build | Docker, Bash |
+
+### Unit tests
+
+- Everything is in package `main`, so `go test .` runs all of it. Use `-count=1`: cached
+  results hide flaky tests.
+- **Run a subset** with `-run`, which takes a regex over test names. Areas use common
+  prefixes:
+
+  | Area | Pattern | File |
+  |---|---|---|
+  | VRF / VPN / type-5 | `-run 'VRF\|VPN\|ParseRD\|RouteMsg'` | vrf_test.go |
+  | Policy, communities, route-maps | `-run 'Community\|RouteMap\|Prefix\|Policy'` | policy_test.go |
+  | Soft reconfiguration, route refresh | `-run 'Soft\|Refresh\|ApplyPolicy'` | soft_test.go |
+  | BGP/OSPF/IS-IS/EVPN codecs and best path | `-run 'BGP\|OSPF\|ISIS\|EVPN'` | codec_test.go |
+  | Real TCP sessions (two speakers on 127.0.0.1/127.0.0.2) | `-run Live` | live_test.go |
+  | CLI show output and `configure terminal` | `-run CLI` | cli_show_test.go, cli_test.go |
+  | IOS parse/render round trips | `-run IOS` | ios_test.go |
+  | DHCP, RA, firewall, DNS, WAN | `-run 'DHCP\|RA\|Firewall\|DNS\|WAN'` | services_test.go, dns_test.go, wan_test.go |
+  | Line editor | `-run 'LineEditor\|Complete'` | lineedit_test.go |
+  | Web UI and config API | `-run 'Web\|ConfigValidation'` | web_test.go |
+
+- **Look at real output** with `go test -count=1 -v -run TestName .`; tests log with
+  `t.Log`. To see what a CLI command prints, write a throwaway test that calls
+  `cliRun(t, c, out, "show ...")` on `newVRFCLI` or `newFakeRouter`, run it with `-v`, and
+  delete it.
+- **Platform differences:**
+  - `-race` needs cgo, which the Windows setup lacks. Use the `golang:1.24` container
+    command from the table, which also runs the tests on Linux with the minimum
+    supported Go.
+  - `TestWriteSysctlPath` skips when `/proc/sys` is absent.
+  - The live tests skip if they cannot listen on 127.0.0.2.
+- **No root or kernel needed.** Unit tests never touch the kernel: RIBs use `fakeFIB`
+  (or `nil`), and the VRF leaker runs with a nil dataplane. Kernel behaviour is only
+  verified in the lab.
+- **The Docker image build** also runs `go vet` and `go test`. If either fails,
+  `docker compose up --build` fails with the test output.
+
+### The lab
+
+**Start or refresh it:**
+
+```sh
+docker compose up -d --build                 # after Go or lab file changes (rebuilds go-router)
+docker compose up -d --force-recreate gorouter   # fresh router state, no rebuild
+docker compose up -d --force-recreate        # also restart the FRR routers (after editing lab/frr-*)
+```
+
+- The FRR containers mount their `frr.conf` and `setup.sh` from `lab/`. Changing those
+  needs a recreate of that container, not a rebuild.
+- Never use `docker compose restart`: stale `/var/run/netns` entries stop the test-host
+  veths from being created, and the router exits at startup with `evpn vni 10100: ... no
+  such network interface`.
+
+**Run the checks** from the repo root in Git Bash: `bash lab/verify.sh`.
+- The script sets `MSYS_NO_PATHCONV=1` itself. Set it too when you run `docker exec`
+  by hand, or Git Bash rewrites paths like `/api/...`.
+- It prints `PASS`/`FAIL` per check under `== section ==` headings, then
+  `passed: N  failed: M`, and exits non-zero on any failure.
+- It takes minutes, so run it in the background with output to a file in your scratch
+  directory, and read the file once it finishes:
+  `bash lab/verify.sh > /path/to/scratch/verify.out 2>&1; grep -v '^  PASS' /path/to/scratch/verify.out`
+  (substitute your scratch directory).
+  Do not pipe it through `tail`, which shows nothing until the end.
+- **Run it on a fresh router.** Each run changes the router's policy live (soft
+  reconfiguration section) and leaves it changed. Recreate `gorouter` before every run.
+
+**Sections, in order:**
+1. Control plane: BGP, OSPF and IS-IS adjacencies and route exchange.
+2. Communities and route-maps.
+3. Soft reconfiguration.
+4. Kernel FIB.
+5. IPv4 forwarding.
+6. IPv6 / MP-BGP.
+7. EVPN L2 (VNI 10100).
+8. VRF `red` (type-5).
+9. VRF `blue` (VPNv4/VPNv6).
+10. Stability.
+
+There is no option to run one section. To re-check a single item, copy its `sh -c '...'`
+command out of `lab/verify.sh` and run it on its own.
+
+**Writing a check:**
+- Use `wait_for SECONDS "name" cmd...` for anything that depends on convergence. Use
+  `check` only for state that must already be true.
+- After `gorouter` is recreated, FRR keeps the old session, and its routes, until the
+  30 s hold timer expires. So a check that runs right after a recreate needs 60 s, not
+  30 s.
+- **Grep the output each daemon actually prints:**
+  - Our CLI prints the interface before `onlink` (`via 10.91.4.3, l3br5000 onlink, vni 5000`).
+  - FRR prints IPv4-mapped next hops in hex (`::ffff:a5b:402`).
+  - FRR's `bgpTimerUpEstablishedEpoch` jitters by ±1 s; compare it with a tolerance.
+
+**Debugging a failure:**
+
+```sh
+docker logs go-router 2>&1 | grep -E 'WARN|ERROR'      # router errors (fib install failed, session down)
+docker exec go-router bgprouter cli -c "show bgp summary" -c "show ip route vrf red"
+docker logs frr-bgp 2>&1 | tail -20                    # FRR states why it rejected an UPDATE
+docker exec frr-bgp vtysh -c "show bgp ipv4 vpn"
+docker exec go-router ip route show vrf red            # kernel state; also ip neigh, bridge fdb
+docker exec go-router ip netns exec host3 ping -c2 10.200.2.10
+```
+
+- **A container exits at startup with "no such file or directory":** a script has CRLF
+  line endings. Check with `grep -lU $'\r' lab/* lab/*/*`.
+- **A session flaps:** the peer's log names the attribute it rejected.
+
+**Known limit:** the lab kernel (WSL2) has no `CONFIG_MPLS_ROUTING`. MPLS VPN routes
+never reach the kernel, which is expected and logged at debug level. Do not add lab
+checks for MPLS forwarding.
 
 ## Code map
 
