@@ -1,0 +1,564 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/netip"
+	"os"
+	"os/signal"
+	"runtime"
+	"sync"
+	"syscall"
+	"time"
+)
+
+var version = "0.3.0"
+
+type Router struct {
+	started time.Time
+	cfg     *Config
+	mrib    *MainRIB
+	bgp     *BGP
+	ospf    *OSPF
+	isis    *ISIS
+	evpn    *EVPN
+	vrfs    *VRFs
+	dhcp    *DHCPServer
+	ra      *RADaemon
+	wan     *WAN
+	dns     *DNSServer
+	dnsAddr []string
+
+	cfgPath string
+	reload  chan struct{}
+	cfgMu   sync.Mutex // guards cfg once the API is serving (live policy changes swap it)
+}
+
+func (r *Router) config() *Config {
+	r.cfgMu.Lock()
+	defer r.cfgMu.Unlock()
+	return r.cfg
+}
+
+func main() {
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "show":
+			os.Exit(runShow(os.Args[2:]))
+		case "cli":
+			os.Exit(runCLI(os.Args[2:]))
+		}
+	}
+	cfgPath := flag.String("config", "/etc/bgprouter/config.json", "configuration file")
+	debug := flag.Bool("debug", false, "debug logging")
+	flag.Parse()
+	level := slog.LevelInfo
+	if *debug {
+		level = slog.LevelDebug
+	}
+	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level})))
+
+	rolledBack := false
+	for {
+		cfg, err := loadConfig(*cfgPath)
+		if err != nil {
+			slog.Error("config", "err", err)
+			os.Exit(1)
+		}
+		reload, err := run(cfg, *cfgPath)
+		if err != nil {
+			// a configuration saved from the web UI failed to start: go back to the previous one
+			if bak := *cfgPath + ".bak"; !rolledBack && fileExists(bak) {
+				slog.Error("configuration failed, rolling back to the previous one", "err", err)
+				if b, rerr := os.ReadFile(bak); rerr == nil && os.WriteFile(*cfgPath, b, 0o600) == nil {
+					os.Remove(bak)
+					rolledBack = true
+					time.Sleep(time.Second)
+					continue
+				}
+			}
+			slog.Error("fatal", "err", err)
+			os.Exit(1)
+		}
+		if !reload {
+			return
+		}
+		rolledBack = false
+		slog.Info("reloading configuration")
+		time.Sleep(500 * time.Millisecond) // let listeners close
+	}
+}
+
+func fileExists(p string) bool {
+	_, err := os.Stat(p)
+	return err == nil
+}
+
+// run starts the router and blocks until shutdown. reload reports that a new
+// configuration was requested (web UI save or SIGHUP).
+func run(cfg *Config, cfgPath string) (bool, error) {
+	var fib FIB
+	if *cfg.InstallRoutes {
+		f, err := newFIB()
+		if err != nil {
+			slog.Warn("kernel route installation disabled", "err", err)
+		} else {
+			fib = f
+		}
+	}
+	r := &Router{cfg: cfg, mrib: newMainRIB(fib), started: time.Now(), cfgPath: cfgPath, reload: make(chan struct{}, 1)}
+	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer cancel()
+	hup := make(chan os.Signal, 1)
+	if len(sigHUP) > 0 {
+		signal.Notify(hup, sigHUP...)
+		defer signal.Stop(hup)
+	}
+	r.mrib.connected = vrfConnectedFilter(cfg)
+	go r.mrib.runConnected(ctx.Done())
+	defer r.mrib.Close()
+
+	errc := make(chan error, 16+2*len(cfg.VRFs))
+	var err error
+	fail := func(err error) (bool, error) { return false, err }
+	if *cfg.IPForwarding {
+		for _, k := range []string{"net/ipv4/ip_forward", "net/ipv6/conf/all/forwarding"} {
+			if err := writeSysctl(k, "1"); err != nil {
+				slog.Warn("enable forwarding", "sysctl", k, "err", err)
+			}
+		}
+	}
+	for _, ic := range cfg.Interfaces {
+		for _, a := range ic.Addresses {
+			if err := addrReplace(ic.Name, netip.MustParsePrefix(a), 0, 0); err != nil {
+				slog.Warn("interface address", "if", ic.Name, "addr", a, "err", err)
+			}
+		}
+	}
+	for _, sr := range cfg.StaticRoutes {
+		d := sr.Distance
+		if d == 0 {
+			d = distStatic
+		}
+		r.mrib.Set(&Route{Prefix: netip.MustParsePrefix(sr.Prefix).Masked(), NextHop: netip.MustParseAddr(sr.NextHop),
+			Proto: "static", Distance: uint8(d)})
+	}
+	if cfg.BGP != nil {
+		if r.bgp, err = newBGP(cfg.BGP, cfg.routerID, r.mrib); err != nil {
+			return fail(err)
+		}
+		r.bgp.pol = cfg.policy
+		if cfg.EVPN != nil {
+			dp, err := newEVPNDataplane()
+			if err != nil {
+				return fail(fmt.Errorf("evpn dataplane: %w", err))
+			}
+			if r.evpn, err = newEVPN(cfg.EVPN, r.bgp, cfg.routerID, dp); err != nil {
+				return fail(err)
+			}
+			go func() { errc <- r.evpn.Run(ctx) }()
+		}
+	}
+	stopVRFs, err := r.startVRFs(ctx, cfg, errc)
+	if err != nil {
+		return fail(err)
+	}
+	defer func() { cancel(); stopVRFs() }()
+	if r.bgp != nil {
+		go func() { errc <- r.bgp.Run(ctx) }()
+	}
+	if cfg.OSPF != nil {
+		if r.ospf, err = newOSPF(cfg.OSPF, cfg.routerID, r.mrib); err != nil {
+			return fail(err)
+		}
+		go func() { errc <- r.ospf.Run(ctx) }()
+	}
+	if cfg.ISIS != nil {
+		if r.isis, err = newISIS(cfg.ISIS, cfg.routerID, r.mrib); err != nil {
+			return fail(err)
+		}
+		go func() { errc <- r.isis.Run(ctx) }()
+	}
+	if cfg.Firewall != nil {
+		script, err := compileFirewall(cfg.Firewall)
+		if err != nil {
+			return fail(fmt.Errorf("firewall: %w", err))
+		}
+		if err := applyFirewall(script); err != nil {
+			return fail(fmt.Errorf("firewall: %w", err))
+		}
+		slog.Info("firewall applied", "rules", len(cfg.Firewall.Rules), "masquerade", len(cfg.Firewall.Masquerade),
+			"port_forwards", len(cfg.Firewall.PortForwards))
+	}
+	if cfg.DHCP != nil {
+		if r.dhcp, err = newDHCPServer(cfg.DHCP, cfg.DNS != nil); err != nil {
+			return fail(err)
+		}
+		go func() { errc <- r.dhcp.Run(ctx) }()
+	}
+	if cfg.DNS != nil {
+		r.dns = newDNSServer(cfg.DNS)
+		if r.dhcp != nil {
+			r.dns.leases = r.dhcp.Hosts
+		}
+		var addrs []netip.AddrPort
+		for _, l := range cfg.DNS.Listen {
+			ap, _ := dnsListenAddr(l)
+			addrs = append(addrs, ap)
+		}
+		if len(addrs) == 0 {
+			addrs = append(addrs, netip.MustParseAddrPort("127.0.0.1:53"))
+			if r.dhcp != nil {
+				for _, p := range r.dhcp.pools {
+					addrs = append(addrs, netip.AddrPortFrom(p.serverIP, 53))
+				}
+			}
+		}
+		for _, a := range addrs {
+			r.dnsAddr = append(r.dnsAddr, a.String())
+		}
+		go func() { errc <- r.dns.Serve(ctx, addrs) }()
+	}
+	if cfg.RA != nil {
+		ra := *cfg.RA // copy: the running config must not show derived settings
+		ra.Interfaces = append([]RAIfaceConf(nil), cfg.RA.Interfaces...)
+		if cfg.DNS != nil {
+			for i := range ra.Interfaces {
+				if len(ra.Interfaces[i].RDNSS) == 0 {
+					ra.Interfaces[i].RDNSSSelf = true
+				}
+			}
+		}
+		if r.ra, err = newRADaemon(&ra); err != nil {
+			return fail(err)
+		}
+		go func() { errc <- r.ra.Run(ctx) }()
+	}
+	if cfg.WAN != nil {
+		r.wan = newWAN(cfg.WAN, r.mrib)
+		if r.dns != nil {
+			r.wan.onDNS = r.dns.SetUpstreams
+		}
+		if r.ra != nil {
+			r.wan.onPD = r.ra.SetPrefix
+		}
+		go func() { errc <- r.wan.Run(ctx) }()
+	}
+	servers := []*http.Server{{Addr: cfg.API, Handler: r.webHandler(nil)}}
+	if cfg.Web != nil {
+		servers = append(servers, &http.Server{Addr: cfg.Web.Listen, Handler: r.webHandler(cfg.Web),
+			ReadHeaderTimeout: 10 * time.Second})
+	}
+	for _, srv := range servers {
+		ln, err := net.Listen("tcp", srv.Addr)
+		if err != nil {
+			return fail(fmt.Errorf("http %s: %w", srv.Addr, err))
+		}
+		go func() {
+			if err := srv.Serve(ln); err != nil && err != http.ErrServerClosed {
+				slog.Warn("http server", "err", err)
+			}
+		}()
+	}
+	slog.Info("router started", "router_id", cfg.routerID, "api", cfg.API)
+
+	reload := false
+	select {
+	case <-ctx.Done():
+	case <-hup:
+		reload = true
+	case <-r.reload:
+		reload = true
+	case err = <-errc:
+		if err != nil {
+			slog.Error("protocol failed", "err", err)
+		}
+	}
+	slog.Info("shutting down")
+	if r.bgp != nil {
+		r.bgp.Shutdown()
+	}
+	cancel()
+	sctx, scancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer scancel()
+	for _, srv := range servers {
+		_ = srv.Shutdown(sctx)
+	}
+	return reload, err
+}
+
+func (r *Router) apiHandler() http.Handler {
+	mux := http.NewServeMux()
+	js := func(w http.ResponseWriter, v any) {
+		w.Header().Set("Content-Type", "application/json")
+		enc := json.NewEncoder(w)
+		enc.SetIndent("", "  ")
+		_ = enc.Encode(v)
+	}
+	// ?vrf=NAME selects a VRF's RIB / BGP instance ("" or "default": the global one)
+	ribFor := func(w http.ResponseWriter, req *http.Request) *MainRIB {
+		name := req.URL.Query().Get("vrf")
+		if name == "" || name == "default" {
+			return r.mrib
+		}
+		v, err := r.vrfs.get(name)
+		if err != nil {
+			http.Error(w, err.Error(), 404)
+			return nil
+		}
+		return v.mrib
+	}
+	bgpFor := func(w http.ResponseWriter, req *http.Request) *BGP {
+		b := r.bgp
+		if name := req.URL.Query().Get("vrf"); name != "" && name != "default" {
+			v, err := r.vrfs.get(name)
+			if err != nil {
+				http.Error(w, err.Error(), 404)
+				return nil
+			}
+			b = v.bgp
+		}
+		if b == nil {
+			http.Error(w, "bgp not configured", 404)
+		}
+		return b
+	}
+	mux.HandleFunc("/api/routes", func(w http.ResponseWriter, req *http.Request) {
+		m := ribFor(w, req)
+		if m == nil {
+			return
+		}
+		ifname := ifaceNamer()
+		var out []routeView
+		for _, rt := range m.Selected() {
+			out = append(out, routeView{Route: rt, Iface: ifname(rt)})
+		}
+		js(w, out)
+	})
+	mux.HandleFunc("/api/rib", func(w http.ResponseWriter, req *http.Request) {
+		m := ribFor(w, req)
+		if m == nil {
+			return
+		}
+		ifname := ifaceNamer()
+		all := m.All()
+		for i := range all {
+			all[i].Iface = ifname(all[i].Route)
+		}
+		js(w, all)
+	})
+	mux.HandleFunc("/api/system", func(w http.ResponseWriter, _ *http.Request) {
+		host, _ := os.Hostname()
+		if r.config().Hostname != "" {
+			host = r.config().Hostname
+		}
+		var protos []string
+		var asn uint32
+		if r.bgp != nil {
+			protos = append(protos, "bgp")
+			asn = r.config().BGP.ASN
+		}
+		if r.ospf != nil {
+			protos = append(protos, "ospf")
+		}
+		if r.isis != nil {
+			protos = append(protos, "isis")
+		}
+		if r.evpn != nil {
+			protos = append(protos, "evpn")
+		}
+		js(w, map[string]any{"Hostname": host, "RouterID": r.config().routerID.String(), "Version": version,
+			"GoVersion": runtime.Version(), "Uptime": time.Since(r.started).Round(time.Second).String(),
+			"Protocols": protos, "ASN": asn, "hostname": host})
+	})
+	mux.HandleFunc("/api/config", func(w http.ResponseWriter, _ *http.Request) {
+		c := *r.config()
+		if c.Web != nil {
+			web := *c.Web
+			if web.Password != "" {
+				web.Password = redacted
+			}
+			c.Web = &web
+		}
+		js(w, &c)
+	})
+	mux.HandleFunc("/api/interfaces", func(w http.ResponseWriter, _ *http.Request) {
+		ifs, err := net.Interfaces()
+		if err != nil {
+			http.Error(w, err.Error(), 500)
+			return
+		}
+		var out []ifaceView
+		for _, i := range ifs {
+			v := ifaceView{Name: i.Name, Index: i.Index, Up: i.Flags&net.FlagUp != 0, MTU: i.MTU, MAC: i.HardwareAddr.String()}
+			addrs, _ := i.Addrs()
+			for _, a := range addrs {
+				v.Addrs = append(v.Addrs, a.String())
+			}
+			out = append(out, v)
+		}
+		js(w, out)
+	})
+	mux.HandleFunc("/api/bgp/clear", func(w http.ResponseWriter, req *http.Request) {
+		if req.Method != http.MethodPost {
+			http.Error(w, "POST only", 400)
+			return
+		}
+		b := bgpFor(w, req)
+		if b == nil {
+			return
+		}
+		target := req.URL.Query().Get("neighbor")
+		var err error
+		switch mode := req.URL.Query().Get("mode"); mode {
+		case "":
+			err = b.Clear(target)
+		case "soft", "in", "out":
+			err = b.ClearSoft(target, mode != "out", mode != "in")
+		default:
+			err = fmt.Errorf("mode must be soft, in or out")
+		}
+		if err != nil {
+			http.Error(w, err.Error(), 400)
+			return
+		}
+		js(w, "ok")
+	})
+	mux.HandleFunc("/api/bgp/neighbors", func(w http.ResponseWriter, req *http.Request) {
+		if b := bgpFor(w, req); b != nil {
+			js(w, b.NeighborStatus())
+		}
+	})
+	adjRIB := func(in bool) http.HandlerFunc {
+		return func(w http.ResponseWriter, req *http.Request) {
+			b := bgpFor(w, req)
+			if b == nil {
+				return
+			}
+			f := b.AdjRIBOut
+			if in {
+				f = b.AdjRIBIn
+			}
+			out, err := f(req.URL.Query().Get("neighbor"))
+			if err != nil {
+				http.Error(w, err.Error(), 400)
+				return
+			}
+			js(w, out)
+		}
+	}
+	mux.HandleFunc("/api/bgp/received", adjRIB(true))
+	mux.HandleFunc("/api/bgp/advertised", adjRIB(false))
+	mux.HandleFunc("/api/bgp/rib", func(w http.ResponseWriter, req *http.Request) {
+		if b := bgpFor(w, req); b != nil {
+			js(w, b.RIBStatus())
+		}
+	})
+	mux.HandleFunc("/api/vrfs", func(w http.ResponseWriter, _ *http.Request) {
+		if r.vrfs == nil {
+			js(w, []VRFStatus{})
+			return
+		}
+		js(w, r.vrfs.Status(r.config().Interfaces))
+	})
+	mux.HandleFunc("/api/ospf", func(w http.ResponseWriter, _ *http.Request) {
+		if r.ospf == nil {
+			http.Error(w, "ospf not configured", 404)
+			return
+		}
+		js(w, r.ospf.Status())
+	})
+	mux.HandleFunc("/api/dhcp/leases", func(w http.ResponseWriter, _ *http.Request) {
+		if r.dhcp == nil {
+			http.Error(w, "dhcp not configured", 404)
+			return
+		}
+		js(w, r.dhcp.Leases())
+	})
+	mux.HandleFunc("/api/firewall", func(w http.ResponseWriter, _ *http.Request) {
+		if r.config().Firewall == nil {
+			http.Error(w, "firewall not configured", 404)
+			return
+		}
+		out, err := firewallStatus()
+		if err != nil {
+			http.Error(w, err.Error(), 500)
+			return
+		}
+		js(w, out)
+	})
+	mux.HandleFunc("/api/evpn", func(w http.ResponseWriter, _ *http.Request) {
+		if r.evpn == nil {
+			http.Error(w, "evpn not configured", 404)
+			return
+		}
+		js(w, r.evpn.Status())
+	})
+	mux.HandleFunc("/api/isis", func(w http.ResponseWriter, _ *http.Request) {
+		if r.isis == nil {
+			http.Error(w, "isis not configured", 404)
+			return
+		}
+		js(w, r.isis.Status())
+	})
+	return mux
+}
+
+// runShow is a minimal non-interactive client for the API (the Cisco-style CLI comes later).
+func runShow(args []string) int {
+	api := os.Getenv("BGPROUTER_API")
+	if api == "" {
+		api = "127.0.0.1:8179"
+	}
+	paths := map[string]string{
+		"routes": "/api/routes", "bgp": "/api/bgp/neighbors", "bgp-rib": "/api/bgp/rib",
+		"ospf": "/api/ospf", "isis": "/api/isis",
+	}
+	if len(args) == 0 || paths[args[0]] == "" {
+		fmt.Fprintln(os.Stderr, "usage: bgprouter show routes|bgp|bgp-rib|ospf|isis")
+		return 2
+	}
+	resp, err := http.Get("http://" + api + paths[args[0]])
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	defer resp.Body.Close()
+	var v any
+	if err := json.NewDecoder(resp.Body).Decode(&v); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	out, _ := json.MarshalIndent(v, "", "  ")
+	fmt.Println(string(out))
+	return 0
+}
+
+// ifaceNamer returns a function naming the outgoing interface of a route
+// (by ifindex, or by the connected subnet containing the next hop).
+func ifaceNamer() func(Route) string {
+	names := map[int]string{}
+	if ifs, err := net.Interfaces(); err == nil {
+		for _, i := range ifs {
+			names[i.Index] = i.Name
+		}
+	}
+	conn := connectedPrefixes(nil)
+	return func(rt Route) string {
+		idx := rt.Ifindex
+		if idx == 0 && rt.NextHop.IsValid() {
+			best := -1
+			for p, i := range conn {
+				if p.Contains(rt.NextHop) && p.Bits() > best {
+					idx, best = i, p.Bits()
+				}
+			}
+		}
+		return names[idx]
+	}
+}

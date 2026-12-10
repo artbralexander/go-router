@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>bgprouter</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<header>
+  <div class="brand"><span class="logo">◆</span> <b id="hostname">bgprouter</b> <span id="ver" class="muted"></span></div>
+  <nav>
+    <button data-tab="status" class="on">Status</button>
+    <button data-tab="setup">Setup</button>
+    <button data-tab="routing">Routing</button>
+    <button data-tab="advanced">Advanced</button>
+  </nav>
+</header>
+<div id="toast" hidden></div>
+<main>
+
+<section id="tab-status">
+  <div class="grid">
+    <div class="card"><h2>System</h2><dl id="sys"></dl></div>
+    <div class="card"><h2>Internet (WAN)</h2><dl id="wan"><dd class="muted">Not configured</dd></dl></div>
+    <div class="card"><h2>DNS</h2><dl id="dns"><dd class="muted">Not configured</dd></dl></div>
+  </div>
+  <div class="card"><h2>DHCP clients</h2><table id="leases"></table></div>
+  <div class="card"><h2>Interfaces</h2><table id="ifaces"></table></div>
+  <div class="card" id="bgp-card" hidden><h2>BGP neighbors</h2><table id="bgp"></table></div>
+</section>
+
+<section id="tab-setup" hidden>
+  <form id="setup" autocomplete="off">
+  <div class="grid">
+    <fieldset class="card">
+      <legend>Internet (WAN)</legend>
+      <label>Interface <select name="wan_if"></select></label>
+      <label>Connection
+        <select name="wan_mode"><option value="dhcp">Automatic (DHCP)</option><option value="static">Static address</option></select></label>
+      <div class="static-only">
+        <label>Address/prefix <input name="wan_addr" placeholder="203.0.113.2/24"></label>
+        <label>Gateway <input name="wan_gw" placeholder="203.0.113.1"></label>
+      </div>
+      <label>DNS servers <input name="wan_dns" placeholder="from provider (comma separated to override)"></label>
+      <label class="check"><input type="checkbox" name="pd"> IPv6 prefix delegation (DHCPv6-PD)</label>
+      <label>Requested prefix length <input name="pd_len" type="number" min="48" max="64" placeholder="56"></label>
+    </fieldset>
+    <fieldset class="card">
+      <legend>Local network (LAN)</legend>
+      <label>Interface <select name="lan_if"></select></label>
+      <p class="muted" id="lan-addr"></p>
+      <label class="check"><input type="checkbox" name="dhcp_on"> DHCP server</label>
+      <div class="row">
+        <label>First address <input name="dhcp_start" placeholder="192.168.1.100"></label>
+        <label>Last address <input name="dhcp_end" placeholder="192.168.1.199"></label>
+      </div>
+      <label>Lease time (seconds) <input name="dhcp_lease" type="number" min="60" placeholder="86400"></label>
+      <label class="check"><input type="checkbox" name="ra_on"> IPv6 router advertisements (SLAAC)</label>
+      <label class="check"><input type="checkbox" name="dns_on"> DNS forwarder</label>
+      <label>Local domain <input name="dns_domain" placeholder="lan"></label>
+      <label>Upstream DNS <input name="dns_up" placeholder="learned on WAN (comma separated to override)"></label>
+    </fieldset>
+    <fieldset class="card">
+      <legend>Firewall</legend>
+      <label class="check"><input type="checkbox" name="fw_on"> Block unsolicited traffic from the Internet, NAT for the LAN</label>
+      <label class="check"><input type="checkbox" name="fw_mss"> Clamp TCP MSS to path MTU</label>
+      <h3>Port forwards</h3>
+      <table class="edit" id="pf" data-cols="proto:tcp|udp,dport:port,to:host:port"></table>
+      <button type="button" class="add" data-for="pf">+ Add port forward</button>
+    </fieldset>
+    <fieldset class="card">
+      <legend>Reserved addresses</legend>
+      <table class="edit" id="static" data-cols="mac:aa:bb:cc:dd:ee:ff,ip:192.168.1.10"></table>
+      <button type="button" class="add" data-for="static">+ Add reservation</button>
+      <legend class="sub">Administration</legend>
+      <label>Web UI listen address <input name="web_listen" placeholder="192.168.1.1:80"></label>
+      <div class="row">
+        <label>Username <input name="web_user" placeholder="admin"></label>
+        <label>Password <input name="web_pass" type="password" autocomplete="new-password"></label>
+      </div>
+    </fieldset>
+  </div>
+  <div class="actions"><button type="submit" class="primary">Save &amp; apply</button><span class="err" id="setup-err"></span></div>
+  </form>
+</section>
+
+<section id="tab-routing" hidden>
+  <div class="card">
+    <h2>Static routes</h2>
+    <table class="edit" id="sroutes" data-cols="prefix:10.0.0.0/8,next_hop:192.168.1.254,distance:1"></table>
+    <div class="actions"><button type="button" class="add" data-for="sroutes">+ Add route</button>
+      <button type="button" class="primary" id="save-routes">Save &amp; apply</button><span class="err" id="routes-err"></span></div>
+  </div>
+  <div class="card"><h2>Routing table</h2>
+    <input id="route-filter" placeholder="Filter (prefix, protocol, interface)">
+    <table id="routes"></table></div>
+</section>
+
+<section id="tab-advanced" hidden>
+  <div class="card">
+    <h2>Configuration (JSON)</h2>
+    <p class="muted">The full configuration, including BGP, OSPF, IS-IS and EVPN. Saving validates it, keeps the
+      previous file as a backup and reloads the router; a configuration that fails to start is rolled back.</p>
+    <textarea id="raw" spellcheck="false"></textarea>
+    <div class="actions"><button type="button" id="validate">Validate</button>
+      <button type="button" class="primary" id="save-raw">Save &amp; apply</button><span class="err" id="raw-err"></span></div>
+  </div>
+</section>
+
+</main>
+<script src="app.js"></script>
+</body>
+</html>

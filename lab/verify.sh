@@ -1,0 +1,119 @@
+#!/usr/bin/env bash
+# Verifies the lab: Go router <-> FRR over BGP, OSPF and IS-IS, plus
+# end-to-end forwarding between FRR loopbacks through the Go router.
+# Usage: bash lab/verify.sh        (run from the repo root after `docker compose up -d --build`)
+export MSYS_NO_PATHCONV=1
+pass=0; fail=0
+check() { # name, command...
+  local name=$1; shift
+  if "$@" >/dev/null 2>&1; then echo "  PASS  $name"; pass=$((pass+1)); else echo "  FAIL  $name"; fail=$((fail+1)); fi
+}
+wait_for() { # timeout, name, command...
+  local t=$1 name=$2; shift 2
+  for ((i=0; i<t; i++)); do "$@" >/dev/null 2>&1 && break; sleep 1; done
+  check "$name" "$@"
+}
+vt() { local c=$1; shift; docker exec "$c" vtysh -c "$*"; }
+
+echo "== control plane (waiting up to 90s for convergence) =="
+wait_for 90 "BGP session Established (FRR view)"   sh -c 'docker exec frr-bgp vtysh -c "show bgp neighbor 10.91.1.2 json" | grep -q "\"bgpState\":\"Established\""'
+wait_for 90 "OSPF adjacency Full (FRR view)"        sh -c 'docker exec frr-ospf vtysh -c "show ip ospf neighbor" | grep -q "10.255.0.1.*Full"'
+wait_for 90 "IS-IS adjacency Up (FRR view)"         sh -c 'docker exec frr-isis vtysh -c "show isis neighbor" | grep -q "go-router.*Up"'
+wait_for 60 "FRR-BGP learned 172.16.0.0/24 (AS 65001)" sh -c 'docker exec frr-bgp vtysh -c "show ip bgp 172.16.0.0/24" | grep -q 65001'
+wait_for 60 "FRR-BGP learned OSPF route via BGP"       sh -c 'docker exec frr-bgp vtysh -c "show ip bgp" | grep -q "192.168.2.1/32"'
+wait_for 60 "FRR-BGP learned IS-IS route via BGP"      sh -c 'docker exec frr-bgp vtysh -c "show ip bgp" | grep -q "192.168.3.0/24"'
+wait_for 60 "FRR-OSPF has E2 route to BGP prefix"      sh -c 'docker exec frr-ospf vtysh -c "show ip route 192.168.1.0/24" | grep -q "ospf"'
+wait_for 60 "FRR-OSPF has route to IS-IS prefix"       sh -c 'docker exec frr-ospf vtysh -c "show ip route 192.168.3.0/24" | grep -q "ospf"'
+wait_for 60 "FRR-ISIS has route to BGP prefix"         sh -c 'docker exec frr-isis vtysh -c "show ip route 192.168.1.0/24" | grep -q "isis"'
+wait_for 60 "FRR-ISIS has route to OSPF prefix"        sh -c 'docker exec frr-isis vtysh -c "show ip route 192.168.2.1/32" | grep -q "isis"'
+
+echo "== BGP communities and route-maps =="
+wait_for 30 "FRR sees our export route-map: prepend"       sh -c 'docker exec frr-bgp vtysh -c "show ip bgp 172.16.0.0/24" | grep -q "^  65001 65001"'
+wait_for 60 "FRR sees standard communities 65001:100 65001:200" sh -c 'docker exec frr-bgp vtysh -c "show ip bgp 172.16.0.0/24" | grep -q "Community: 65001:100 65001:200"'
+check "FRR sees large community 65001:0:1"                  sh -c 'docker exec frr-bgp vtysh -c "show ip bgp 172.16.0.0/24" | grep -q "Large Community: 65001:0:1"'
+check "FRR sees extended community SoO:65001:7"             sh -c 'docker exec frr-bgp vtysh -c "show ip bgp 172.16.0.0/24" | grep -q "SoO:65001:7"'
+check "route-map only matched LOCAL-NETS (OSPF route not tagged)" sh -c '! docker exec frr-bgp vtysh -c "show ip bgp 192.168.2.1/32" | grep -q "65001:100"'
+wait_for 60 "go-router import: community-list match -> local-pref 150" sh -c 'docker exec go-router bgprouter cli -c "show ip bgp 192.168.1.0/24" | grep -q "localpref 150"'
+check "go-router import: communities received and added"    sh -c 'docker exec go-router bgprouter cli -c "show ip bgp 192.168.1.0/24" | grep -q "Community: 65002:100 65001:2"'
+check "go-router import: large community received"          sh -c 'docker exec go-router bgprouter cli -c "show ip bgp 192.168.1.0/24" | grep -q "Large Community: 65002:1:1"'
+
+echo "== soft reconfiguration (policy change without session reset) =="
+export MSYS_NO_PATHCONV=1
+check "received-routes (pre-policy Adj-RIB-In) lists FRR routes" sh -c 'docker exec go-router bgprouter cli -c "show ip bgp neighbors 10.91.1.3 received-routes" | grep -q "192.168.1.0/24"'
+check "advertised-routes shows our prepended route"            sh -c 'docker exec go-router bgprouter cli -c "show ip bgp neighbors 10.91.1.3 advertised-routes" | grep -q "172.16.0.0/24.*65001 65001"'
+# FRR derives the epoch from now - uptime, so it jitters by a second: compare with tolerance
+up1=$(docker exec frr-bgp vtysh -c "show bgp neighbor 10.91.1.2 json" | grep -o '"bgpTimerUpEstablishedEpoch":[0-9]*' | grep -o '[0-9]*$')
+docker exec go-router bgprouter cli -c "configure terminal" -c "route-map FROM-FRR permit 10" -c "set local-preference 175" -c "exit" \
+  -c "route-map TO-FRR permit 10" -c "set community 65001:300 additive" -c "end" >/dev/null 2>&1
+wait_for 15 "inbound policy change applied from stored routes (localpref 175)" sh -c 'docker exec go-router bgprouter cli -c "show ip bgp 192.168.1.0/24" | grep -q "localpref 175"'
+wait_for 15 "outbound policy change reached FRR (65001:300)" sh -c 'docker exec frr-bgp vtysh -c "show ip bgp 172.16.0.0/24" | grep -q "65001:300"'
+up2=$(docker exec frr-bgp vtysh -c "show bgp neighbor 10.91.1.2 json" | grep -o '"bgpTimerUpEstablishedEpoch":[0-9]*' | grep -o '[0-9]*$')
+check "BGP session was not reset by the policy change" sh -c "[ -n '$up1' ] && [ -n '$up2' ] && [ \$(( $up2 - $up1 )) -le 2 ] && [ \$(( $up1 - $up2 )) -le 2 ]"
+check "clear ip bgp soft in (stored routes)" sh -c 'docker exec go-router bgprouter cli -c "clear ip bgp 10.91.1.3 soft in" | grep -q "sessions kept"'
+check "FRR answers route refresh: soft in for the EVPN peer (no stored routes)" sh -c 'docker exec go-router bgprouter cli -c "clear ip bgp 10.91.4.3 soft in" | grep -q "sessions kept"'
+
+echo "== Go router kernel FIB =="
+check "proto bgp route installed"  sh -c 'docker exec go-router ip route | grep -q "192.168.1.0/24 via 10.91.1.3.*proto bgp"'
+check "proto ospf route installed" sh -c 'docker exec go-router ip route | grep -q "192.168.2.1 via 10.91.2.3.*proto ospf"'
+check "proto isis route installed" sh -c 'docker exec go-router ip route | grep -q "192.168.3.0/24 via 10.91.3.3.*proto isis"'
+
+echo "== data plane (loopback to loopback through the Go router) =="
+check "OSPF side -> BGP side"   docker exec frr-ospf ping -c2 -W1 -I 192.168.2.1 192.168.1.1
+check "OSPF side -> IS-IS side" docker exec frr-ospf ping -c2 -W1 -I 192.168.2.1 192.168.3.1
+check "IS-IS side -> BGP side"  docker exec frr-isis ping -c2 -W1 -I 192.168.3.1 192.168.1.1
+check "BGP side -> Go router"   docker exec frr-bgp  ping -c2 -W1 -I 192.168.1.1 172.16.0.1
+
+echo "== IPv6 / MP-BGP =="
+wait_for 60 "FRR-BGP ipv6 unicast session has prefixes" sh -c 'docker exec frr-bgp vtysh -c "show bgp ipv6 unicast" | grep -q "2001:db8:172::/64"'
+wait_for 60 "FRR-BGP learned IS-IS IPv6 prefix via BGP" sh -c 'docker exec frr-bgp vtysh -c "show bgp ipv6 unicast" | grep -q "2001:db8:3::/64"'
+wait_for 60 "FRR-ISIS has IPv6 route to BGP prefix"     sh -c 'docker exec frr-isis vtysh -c "show ipv6 route 2001:db8:1::/64" | grep -q isis'
+check "go-router kernel: IPv6 bgp route"  sh -c 'docker exec go-router ip -6 route | grep -q "2001:db8:1::/64 via fd00:91:1::3.*proto bgp"'
+check "go-router kernel: IPv6 isis route" sh -c 'docker exec go-router ip -6 route | grep -q "2001:db8:3::/64 via fe80::.*proto isis"'
+check "ping6 IS-IS side -> BGP side"  docker exec frr-isis ping -6 -c2 -W1 -I 2001:db8:3::1 2001:db8:1::1
+check "ping6 BGP side -> Go router"   docker exec frr-bgp  ping -6 -c2 -W1 -I 2001:db8:1::1 2001:db8:172::1
+
+echo "== EVPN / VXLAN (VNI 10100) =="
+wait_for 60 "FRR-EVPN l2vpn evpn session Established" sh -c 'docker exec frr-evpn vtysh -c "show bgp l2vpn evpn summary" | grep -q "10.91.4.2.*go-router"'
+wait_for 60 "FRR learned go-router IMET (remote VTEP 10.91.4.2)" sh -c 'docker exec frr-evpn vtysh -c "show evpn vni 10100" | grep -q "10.91.4.2"'
+wait_for 60 "go-router learned FRR IMET (remote VTEP 10.91.4.3)"  sh -c 'docker exec go-router bgprouter cli -c "show evpn vni" | grep -q "10.91.4.3"'
+check "kernel flood entry toward FRR VTEP" sh -c 'docker exec go-router bridge fdb show dev vxlan10100 | grep -q "00:00:00:00:00:00 dst 10.91.4.3"'
+wait_for 30 "host1 -> host2 across VXLAN" docker exec go-router ip netns exec host1 ping -c2 -W1 192.168.100.12
+wait_for 30 "go-router advertised host1 MAC (type-2) to FRR" sh -c 'docker exec frr-evpn vtysh -c "show evpn mac vni 10100" | grep -q "$(docker exec go-router ip netns exec host1 ip -br link show eth0 | awk "{print \$3}").*remote"'
+wait_for 30 "go-router installed host2 MAC from FRR type-2" sh -c 'docker exec go-router bridge fdb show dev vxlan10100 | grep -q "$(docker exec frr-evpn ip netns exec host2 ip -br link show eth0 | awk "{print \$3}") dst 10.91.4.3"'
+check "host2 -> host1 across VXLAN" docker exec frr-evpn ip netns exec host2 ping -c2 -W1 192.168.100.11
+check "no MAC flapping: host2 MAC not learned as local on go-router" sh -c '! docker exec go-router bgprouter cli -c "show evpn mac" | grep -q "$(docker exec frr-evpn ip netns exec host2 ip -br link show eth0 | awk "{print \$3}").*local"'
+
+echo "== VRF red: EVPN type-5 routes (L3VNI 5000, symmetric IRB) =="
+wait_for 60 "FRR imported our type-5 10.200.1.0/24 into vrf red" sh -c 'docker exec frr-evpn vtysh -c "show ip route vrf red 10.200.1.0/24" | grep -q "10.91.4.2"'
+wait_for 30 "FRR imported our type-5 2001:db8:200:1::/64 into vrf red" sh -c 'docker exec frr-evpn vtysh -c "show ipv6 route vrf red 2001:db8:200:1::/64" | grep -Eq "10.91.4.2|::ffff:a5b:402"'
+wait_for 60 "go-router imported FRR type-5 10.200.2.0/24 (vxlan, vni 5000)" sh -c 'docker exec go-router bgprouter cli -c "show ip route vrf red" | grep -q "10.200.2.0/24.*via 10.91.4.3.* onlink, vni 5000"'
+check "go-router kernel: vrf red route via VTEP onlink" sh -c 'docker exec go-router ip route show vrf red | grep -q "10.200.2.0/24 via 10.91.4.3 dev l3br5000.*onlink"'
+check "go-router kernel: IPv6 vrf red route via IPv4-mapped VTEP" sh -c 'docker exec go-router ip -6 route show vrf red | grep -q "2001:db8:200:2::/64 via ::ffff:10.91.4.3 dev l3br5000.*onlink"'
+check "go-router kernel: router MAC neighbor for FRR VTEP" sh -c 'docker exec go-router ip neigh show dev l3br5000 | grep -q "10.91.4.3 lladdr .*PERMANENT"'
+check "VRF red isolated from the default table" sh -c '! docker exec go-router ip route show | grep -q "10.200."'
+wait_for 20 "host3 -> host4 routed across L3VNI 5000" docker exec go-router ip netns exec host3 ping -c2 -W1 10.200.2.10
+check "host4 -> host3 routed across L3VNI 5000" docker exec frr-evpn ip netns exec host4 ping -c2 -W1 10.200.1.10
+wait_for 20 "ping6 host3 -> host4 across L3VNI 5000" docker exec go-router ip netns exec host3 ping -6 -c2 -W1 2001:db8:200:2::10
+
+echo "== VRF blue: MPLS VPNv4/VPNv6 (control plane; the lab kernel has no MPLS forwarding) =="
+wait_for 60 "FRR ipv4 vpn: our route RD 65001:1 10.210.1.0/24" sh -c 'docker exec frr-bgp vtysh -c "show bgp ipv4 vpn rd 65001:1" | grep -q "10.210.1.0/24"'
+check "FRR ipv4 vpn: our label is 1001" sh -c 'docker exec frr-bgp vtysh -c "show bgp ipv4 vpn rd 65001:1 10.210.1.0/24" | grep -q "Remote label: 1001"'
+wait_for 30 "FRR ipv6 vpn: our route RD 65001:1 2001:db8:210:1::/64" sh -c 'docker exec frr-bgp vtysh -c "show bgp ipv6 vpn rd 65001:1" | grep -q "2001:db8:210:1::/64"'
+wait_for 30 "FRR imported our VPNv4 route into vrf blue" sh -c 'docker exec frr-bgp vtysh -c "show bgp vrf blue ipv4 unicast" | grep -q "10.210.1.0/24"'
+wait_for 30 "FRR imported our VPNv6 route into vrf blue" sh -c 'docker exec frr-bgp vtysh -c "show bgp vrf blue ipv6 unicast" | grep -q "2001:db8:210:1::/64"'
+wait_for 60 "go-router ipv4 vpn table has FRR RD 65002:1" sh -c 'docker exec go-router bgprouter cli -c "show bgp ipv4 vpn" | grep -q "Route Distinguisher: 65002:1"'
+wait_for 30 "go-router imported FRR VPNv4 into vrf blue (MPLS label)" sh -c 'docker exec go-router bgprouter cli -c "show ip route vrf blue" | grep -q "10.210.2.0/24.*via 10.91.1.3.* (vrf default), label [0-9]"'
+wait_for 30 "go-router imported FRR VPNv6 into vrf blue (MPLS label)" sh -c 'docker exec go-router bgprouter cli -c "show ipv6 route vrf blue" | grep -q "2001:db8:210:2::/64.*via .* (vrf default), label [0-9]"'
+check "go-router: vrf blue bgp table shows the import source" sh -c 'docker exec go-router bgprouter cli -c "show ip bgp vrf blue 10.210.2.0/24" | grep -q "65002:1"'
+check "VRF red did not import blue's VPN routes" sh -c '! docker exec go-router bgprouter cli -c "show ip route vrf red" | grep -q "10.210."'
+check "show vrf lists both VRFs" sh -c 'docker exec go-router bgprouter cli -c "show vrf" | grep -q "blue.*65001:1.*1001.*blue0"'
+
+echo "== stability =="
+s1=$(docker exec frr-isis vtysh -c "show isis database" | awk '/go-router/{print $3}')
+sleep 10
+s2=$(docker exec frr-isis vtysh -c "show isis database" | awk '/go-router/{print $3}')
+check "IS-IS LSP not churning ($s1 -> $s2)" test "$s1" = "$s2"
+
+echo
+echo "passed: $pass  failed: $fail"
+[ "$fail" -eq 0 ]

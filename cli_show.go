@@ -1,0 +1,884 @@
+package main
+
+import (
+	"bytes"
+	"fmt"
+	"net/netip"
+	"net/url"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"text/tabwriter"
+	"time"
+)
+
+// ============================================================================
+// FRR / Cisco style "show" output: routing table with every candidate route
+// (selected ">" and FIB "*" flags), route detail, summaries, BGP tables with
+// status codes and per-prefix path detail, and "| include" style filters.
+// ============================================================================
+
+var routeCodes = map[string]string{
+	"connected": "C", "static": "S", "bgp": "B", "ospf": "O", "isis": "i", "dhcp": "D", "kernel": "K",
+}
+
+const routeLegend = `Codes: K - kernel route, C - connected, S - static, D - DHCP,
+       B - BGP, O - OSPF, i - IS-IS,
+       > - selected route, * - FIB route, r - rejected route
+`
+
+// fmtAge renders a duration the way FRR does: hh:mm:ss below a day, then 1d02h03m / 2w3d04h.
+func fmtAge(since time.Time, now time.Time) string {
+	if since.IsZero() {
+		return ""
+	}
+	d := now.Sub(since)
+	if d < 0 {
+		d = 0
+	}
+	switch {
+	case d < 24*time.Hour:
+		s := int(d / time.Second)
+		return fmt.Sprintf("%02d:%02d:%02d", s/3600, s/60%60, s%60)
+	case d < 7*24*time.Hour:
+		h := int(d / time.Hour)
+		return fmt.Sprintf("%dd%02dh%02dm", h/24, h%24, int(d/time.Minute)%60)
+	default:
+		h := int(d / time.Hour)
+		return fmt.Sprintf("%dw%dd%02dh", h/(24*7), h/24%7, h%24)
+	}
+}
+
+func famOf(p netip.Prefix) string {
+	if p.Addr().Is4() {
+		return "ipv4"
+	}
+	return "ipv6"
+}
+
+func (c *cliCtx) rib(fam string) ([]RIBEntry, error) {
+	var all []RIBEntry
+	if err := c.get("/api/rib", &all); err != nil {
+		return nil, err
+	}
+	out := all[:0]
+	for _, e := range all {
+		if famOf(e.Prefix) == fam {
+			out = append(out, e)
+		}
+	}
+	return out, nil
+}
+
+func routeFlags(e RIBEntry) string {
+	f := routeCodes[e.Proto]
+	if f == "" {
+		f = "?"
+	}
+	if e.Selected {
+		f += ">"
+	} else {
+		f += " "
+	}
+	if e.FIB {
+		f += "*"
+	} else {
+		f += " "
+	}
+	return f
+}
+
+func (c *cliCtx) routeLine(e RIBEntry) string {
+	age := fmtAge(e.Since, c.now())
+	if e.Proto == "connected" {
+		return fmt.Sprintf("%s %s is directly connected, %s, %s", routeFlags(e), e.Prefix, orDash(e.Iface), age)
+	}
+	via := "unknown"
+	if e.NextHop.IsValid() {
+		via = e.NextHop.String()
+	}
+	if e.Iface != "" {
+		via += ", " + e.Iface
+	}
+	switch e.Encap {
+	case "mpls":
+		via += " (vrf default), label " + labelsText(e.Labels)
+	case "vxlan":
+		via += fmt.Sprintf(" onlink, vni %d", e.VNI)
+	}
+	if age != "" {
+		via += ", " + age
+	}
+	return fmt.Sprintf("%s %s [%d/%d] via %s", routeFlags(e), e.Prefix, e.Distance, e.Metric, via)
+}
+
+func orDash(s string) string {
+	if s == "" {
+		return "-"
+	}
+	return s
+}
+
+// showRoutes prints the routing table; proto filters to one protocol.
+func (c *cliCtx) showRoutes(fam, proto string) error {
+	es, err := c.rib(fam)
+	if err != nil {
+		return err
+	}
+	fmt.Fprint(c.out, routeLegend)
+	fmt.Fprintln(c.out)
+	gw := "Gateway of last resort is not set"
+	for _, e := range es {
+		if e.Prefix.Bits() == 0 && e.Selected {
+			gw = fmt.Sprintf("Gateway of last resort is %s to network %s", e.NextHop, e.Prefix)
+		}
+	}
+	fmt.Fprintln(c.out, gw)
+	fmt.Fprintln(c.out)
+	for _, e := range es {
+		if proto != "" && e.Proto != proto {
+			continue
+		}
+		fmt.Fprintln(c.out, c.routeLine(e))
+	}
+	return nil
+}
+
+// showRouteDetail prints "show ip route A.B.C.D" (longest match) or "... A.B.C.D/M" (exact).
+func (c *cliCtx) showRouteDetail(fam, arg string) error {
+	es, err := c.rib(fam)
+	if err != nil {
+		return err
+	}
+	var target netip.Prefix
+	if p, err := netip.ParsePrefix(arg); err == nil {
+		target = p.Masked()
+	} else if a, err := netip.ParseAddr(arg); err == nil {
+		for _, e := range es {
+			if e.Selected && e.Prefix.Contains(a) && (!target.IsValid() || e.Prefix.Bits() > target.Bits()) {
+				target = e.Prefix
+			}
+		}
+	} else {
+		return fmt.Errorf("bad address %q", arg)
+	}
+	found := false
+	for _, e := range es {
+		if e.Prefix != target {
+			continue
+		}
+		if !found {
+			fmt.Fprintf(c.out, "Routing entry for %s\n", e.Prefix)
+			found = true
+		}
+		state := ""
+		if e.Selected {
+			state = ", best"
+		}
+		fmt.Fprintf(c.out, "  Known via \"%s\", distance %d, metric %d%s\n", e.Proto, e.Distance, e.Metric, state)
+		if age := fmtAge(e.Since, c.now()); age != "" {
+			fmt.Fprintf(c.out, "  Last update %s ago\n", age)
+		}
+		fib := " "
+		if e.FIB {
+			fib = "*"
+		}
+		if e.Proto == "connected" {
+			fmt.Fprintf(c.out, "  %s directly connected, %s\n\n", fib, orDash(e.Iface))
+		} else {
+			fmt.Fprintf(c.out, "  %s %s, via %s\n\n", fib, e.NextHop, orDash(e.Iface))
+		}
+	}
+	if !found {
+		fmt.Fprintln(c.out, "% Network not in table")
+	}
+	return nil
+}
+
+func (c *cliCtx) showRouteSummary(fam string) error {
+	es, err := c.rib(fam)
+	if err != nil {
+		return err
+	}
+	type cnt struct{ rib, fib int }
+	per := map[string]*cnt{}
+	for _, e := range es {
+		x := per[e.Proto]
+		if x == nil {
+			x = &cnt{}
+			per[e.Proto] = x
+		}
+		if e.Selected {
+			x.rib++
+		}
+		if e.FIB {
+			x.fib++
+		}
+	}
+	w := c.tab()
+	fmt.Fprintln(w, "Route Source\tRoutes\tFIB")
+	tr, tf := 0, 0
+	for _, p := range sortedKeys(per) {
+		fmt.Fprintf(w, "%s\t%d\t%d\n", p, per[p].rib, per[p].fib)
+		tr += per[p].rib
+		tf += per[p].fib
+	}
+	fmt.Fprintln(w, "------\t\t")
+	fmt.Fprintf(w, "Totals\t%d\t%d\n", tr, tf)
+	return w.Flush()
+}
+
+// ---------------------------------------------------------------- BGP
+
+var famTitle = map[string]string{"ipv4-unicast": "IPv4 Unicast", "ipv6-unicast": "IPv6 Unicast", "l2vpn-evpn": "L2VPN EVPN",
+	"ipv4-vpn": "IPv4 VPN", "ipv6-vpn": "IPv6 VPN"}
+
+type bgpSys struct {
+	RouterID string
+	ASN      uint32
+}
+
+func (c *cliCtx) bgpSystem() bgpSys {
+	var s bgpSys
+	_ = c.get("/api/system", &s)
+	return s
+}
+
+// showBGPSummary prints one FRR-style summary block per address family
+// (fams empty = every family with at least one neighbor).
+func (c *cliCtx) showBGPSummary(fams ...string) error {
+	var ns []BGPNeighborStatus
+	if err := c.get("/api/bgp/neighbors", &ns); err != nil {
+		return err
+	}
+	var rib []BGPRouteStatus
+	_ = c.get("/api/bgp/rib", &rib)
+	sys := c.bgpSystem()
+	if len(fams) == 0 {
+		fams = []string{"ipv4-unicast", "ipv6-unicast", "ipv4-vpn", "ipv6-vpn", "l2vpn-evpn"}
+	}
+	printed := false
+	for _, fam := range fams {
+		var peers []BGPNeighborStatus
+		for _, n := range ns {
+			if contains(n.Families, fam) || contains(n.Configured, fam) {
+				peers = append(peers, n)
+			}
+		}
+		if len(peers) == 0 {
+			continue
+		}
+		if printed {
+			fmt.Fprintln(c.out)
+		}
+		printed = true
+		paths := 0
+		for _, r := range rib {
+			if r.Family == fam {
+				paths++
+			}
+		}
+		fmt.Fprintf(c.out, "%s Summary:\n", famTitle[fam])
+		fmt.Fprintf(c.out, "BGP router identifier %s, local AS number %d vrf-id 0\n", sys.RouterID, sys.ASN)
+		fmt.Fprintf(c.out, "BGP table has %d paths\n", paths)
+		fmt.Fprintf(c.out, "Peers %d\n\n", len(peers))
+		w := c.tab()
+		fmt.Fprintln(w, "Neighbor\tV\tAS\tMsgRcvd\tMsgSent\tUp/Down\tState/PfxRcd\tPfxSnt\tDesc")
+		for _, n := range peers {
+			state, snt := n.State, ""
+			if n.State == "Established" {
+				state = fmt.Sprint(n.PfxRcvd[fam])
+				snt = fmt.Sprint(n.PfxSent[fam])
+				if !contains(n.Families, fam) {
+					state, snt = "NoNeg", ""
+				}
+			}
+			up := "never"
+			if n.Uptime != "" {
+				if d, err := time.ParseDuration(n.Uptime); err == nil {
+					up = fmtAge(c.now().Add(-d), c.now())
+				}
+			}
+			fmt.Fprintf(w, "%s\t4\t%d\t%d\t%d\t%s\t%s\t%s\t%s\n", n.Address, n.RemoteAS, n.MsgIn, n.MsgOut, up, state, snt, orDash(n.Description))
+		}
+		w.Flush()
+		fmt.Fprintf(c.out, "\nTotal number of neighbors %d\n", len(peers))
+	}
+	if !printed {
+		fmt.Fprintln(c.out, "% No BGP neighbors found")
+	}
+	return nil
+}
+
+func (c *cliCtx) showBGPNeighbors(addr string) error {
+	var ns []BGPNeighborStatus
+	if err := c.get("/api/bgp/neighbors", &ns); err != nil {
+		return err
+	}
+	sys := c.bgpSystem()
+	found := false
+	for _, n := range ns {
+		if addr != "" && n.Address != addr {
+			continue
+		}
+		found = true
+		link := "external"
+		if n.Type == "ibgp" {
+			link = "internal"
+		}
+		fmt.Fprintf(c.out, "BGP neighbor is %s, remote AS %d, local AS %d, %s link\n", n.Address, n.RemoteAS, sys.ASN, link)
+		if n.Description != "" {
+			fmt.Fprintf(c.out, " Description: %s\n", n.Description)
+		}
+		rid := n.RouterID
+		if rid == "" {
+			rid = "0.0.0.0"
+		}
+		fmt.Fprintf(c.out, "  BGP version 4, remote router ID %s, local router ID %s\n", rid, sys.RouterID)
+		fmt.Fprintf(c.out, "  BGP state = %s", n.State)
+		if n.Uptime != "" {
+			fmt.Fprintf(c.out, ", up for %s", n.Uptime)
+		}
+		fmt.Fprintln(c.out)
+		if n.RouteRefresh {
+			fmt.Fprintln(c.out, "  Neighbor capabilities:\n    Route refresh: advertised and received")
+		}
+		fmt.Fprintln(c.out, "  Message statistics:")
+		fmt.Fprintf(c.out, "    Total messages: %d received, %d sent\n", n.MsgIn, n.MsgOut)
+		fams := n.Families
+		if len(fams) == 0 {
+			fams = n.Configured
+		}
+		for _, f := range fams {
+			fmt.Fprintf(c.out, "\n For address family: %s\n", famTitle[f])
+			if n.SoftIn {
+				fmt.Fprintln(c.out, "  Inbound soft reconfiguration allowed")
+			}
+			if contains(n.Families, f) {
+				if n.SoftIn {
+					fmt.Fprintf(c.out, "  %d prefixes received (before inbound policy)\n", n.AdjIn[f])
+				}
+				fmt.Fprintf(c.out, "  %d accepted prefixes, %d advertised prefixes\n", n.PfxRcvd[f], n.PfxSent[f])
+			} else {
+				fmt.Fprintln(c.out, "  Not negotiated")
+			}
+		}
+		if n.LastError != "" {
+			fmt.Fprintf(c.out, "\n  Last reset: %s\n", n.LastError)
+		}
+		fmt.Fprintln(c.out)
+	}
+	if !found {
+		fmt.Fprintf(c.out, "%% No such neighbor %s\n", addr)
+	}
+	return nil
+}
+
+func bgpStatus(r BGPRouteStatus, rejected bool) string {
+	st := "*"
+	if r.Best {
+		st += ">"
+	} else {
+		st += " "
+	}
+	if r.Internal {
+		st += "i"
+	}
+	if rejected {
+		st = "r" + st[1:]
+	}
+	return st
+}
+
+// showBGP prints the BGP table of one family; from limits to paths learned
+// from that neighbor ("show ip bgp neighbors A routes").
+func (c *cliCtx) showBGP(fam, from string) error {
+	var rib []BGPRouteStatus
+	if err := c.get("/api/bgp/rib", &rib); err != nil {
+		return err
+	}
+	return c.showBGPTable(fam, from, rib)
+}
+
+// showBGPAdj shows a neighbor's Adj-RIB-In (received-routes, before inbound
+// policy) or Adj-RIB-Out (advertised-routes, as sent).
+func (c *cliCtx) showBGPAdj(fam, addr, kind string) error {
+	var rib []BGPRouteStatus
+	if err := c.get("/api/bgp/"+kind+"?neighbor="+url.QueryEscape(addr), &rib); err != nil {
+		if strings.Contains(err.Error(), "soft reconfiguration") {
+			fmt.Fprintf(c.out, "%% %s\n", err)
+			return nil
+		}
+		return err
+	}
+	if kind == "received" {
+		for i := range rib {
+			rib[i].Best = false // status "*" only: these are pre-policy routes
+		}
+	}
+	if err := c.showBGPTable(fam, "", rib); err != nil {
+		return err
+	}
+	n := 0
+	for _, r := range rib {
+		if r.Family == fam {
+			n++
+		}
+	}
+	fmt.Fprintf(c.out, "\nTotal number of prefixes %d\n", n)
+	return nil
+}
+
+func (c *cliCtx) showBGPTable(fam, from string, rib []BGPRouteStatus) error {
+	// a best BGP path that lost to another protocol in the main RIB is "r" (RIB-failure)
+	selected := map[string]string{}
+	if fam != "l2vpn-evpn" {
+		var all []RIBEntry
+		if c.get("/api/rib", &all) == nil {
+			for _, e := range all {
+				if e.Selected {
+					selected[e.Prefix.String()] = e.Proto
+				}
+			}
+		}
+	}
+	sys := c.bgpSystem()
+	vrf := "vrf id 0"
+	if c.vrf != "" {
+		vrf = "vrf " + c.vrf
+	}
+	fmt.Fprintf(c.out, "BGP table version is 0, local router ID is %s, %s\n", sys.RouterID, vrf)
+	fmt.Fprintf(c.out, "Default local pref 100, local AS %d\n", sys.ASN)
+	fmt.Fprintln(c.out, "Status codes:  * valid, > best, i internal, r RIB-failure")
+	fmt.Fprintln(c.out, "Origin codes:  i - IGP, e - EGP, ? - incomplete")
+	fmt.Fprintln(c.out)
+	var rows []BGPRouteStatus
+	for _, r := range rib {
+		if r.Family == fam && (from == "" || r.From == from) {
+			rows = append(rows, r)
+		}
+	}
+	sort.SliceStable(rows, func(i, j int) bool { return rows[i].Prefix == rows[j].Prefix && rows[i].Best && !rows[j].Best })
+	vpn := strings.HasSuffix(fam, "-vpn")
+	if vpn { // grouped by route distinguisher
+		sort.SliceStable(rows, func(i, j int) bool { return rows[i].RD < rows[j].RD })
+	}
+	var buf bytes.Buffer
+	w := tabwriter.NewWriter(&buf, 0, 0, 2, ' ', 0)
+	rdLines := map[int]string{} // header row index -> "Route Distinguisher" line (kept out of the columns)
+	lineNo := 1
+	if fam == "l2vpn-evpn" {
+		fmt.Fprintln(w, "   \tNetwork\tNext Hop\tLabel\tPath\tExtended Communities")
+	} else {
+		fmt.Fprintln(w, "   \tNetwork\tNext Hop\tMetric\tLocPrf\tWeight\tPath")
+	}
+	prefixes := map[string]bool{}
+	last, lastRD := "", ""
+	for _, r := range rows {
+		if vpn && (r.RD != lastRD || last == "") {
+			rdLines[lineNo] = "Route Distinguisher: " + r.RD
+			fmt.Fprintln(w, "\t\t\t\t\t\t")
+			lineNo++
+			lastRD, last = r.RD, ""
+		}
+		prefixes[r.RD+" "+r.Prefix] = true
+		weight := strconv.FormatUint(uint64(r.Weight), 10)
+		pfx := r.Prefix
+		if pfx == last {
+			pfx = ""
+		}
+		last = r.Prefix
+		path := strings.TrimSpace(r.ASPath + " " + r.Origin)
+		rejected := r.Best && selected[r.Prefix] != "" && selected[r.Prefix] != "bgp"
+		if fam == "l2vpn-evpn" {
+			fmt.Fprintf(w, " %s\t%s\t%s\t%s\t%s\t%s\n", bgpStatus(r, false), pfx, r.NextHop, r.Labels, path, r.ExtComm)
+		} else {
+			fmt.Fprintf(w, " %s\t%s\t%s\t%s\t%s\t%s\t%s\n", bgpStatus(r, rejected), pfx, r.NextHop, r.MED, r.LocalPref, weight, path)
+		}
+		lineNo++
+	}
+	w.Flush()
+	for i, l := range strings.SplitAfter(buf.String(), "\n") {
+		if rd, ok := rdLines[i]; ok {
+			l = rd + "\n"
+		}
+		fmt.Fprint(c.out, l)
+	}
+	fmt.Fprintf(c.out, "\nDisplayed %d routes and %d total paths\n", len(prefixes), len(rows))
+	return nil
+}
+
+// showBGPPrefix prints every path for one prefix (exact, or longest match for an address).
+func (c *cliCtx) showBGPPrefix(fam, arg string) error {
+	var rib []BGPRouteStatus
+	if err := c.get("/api/bgp/rib", &rib); err != nil {
+		return err
+	}
+	target := ""
+	if p, err := netip.ParsePrefix(arg); err == nil {
+		target = p.Masked().String()
+	} else if a, err := netip.ParseAddr(arg); err == nil {
+		best := -1
+		for _, r := range rib {
+			if p, err := netip.ParsePrefix(r.Prefix); err == nil && r.Family == fam && p.Contains(a) && p.Bits() > best {
+				target, best = r.Prefix, p.Bits()
+			}
+		}
+	} else {
+		return fmt.Errorf("bad address %q", arg)
+	}
+	var paths []BGPRouteStatus
+	for _, r := range rib {
+		if r.Family == fam && r.Prefix == target {
+			paths = append(paths, r)
+		}
+	}
+	if len(paths) == 0 {
+		fmt.Fprintln(c.out, "% Network not in table")
+		return nil
+	}
+	sort.SliceStable(paths, func(i, j int) bool { return paths[i].Best && !paths[j].Best })
+	sys := c.bgpSystem()
+	fmt.Fprintf(c.out, "BGP routing table entry for %s\n", target)
+	fmt.Fprintf(c.out, "Paths: (%d available, best #1)\n", len(paths))
+	origins := map[string]string{"i": "IGP", "e": "EGP", "?": "incomplete"}
+	for _, r := range paths {
+		as := r.ASPath
+		if as == "" {
+			as = "Local"
+		}
+		fmt.Fprintf(c.out, "  %s\n", as)
+		from, id := r.From, r.PeerID
+		if from == "local" {
+			from, id = "0.0.0.0", sys.RouterID
+		}
+		fmt.Fprintf(c.out, "    %s from %s (%s)\n", r.NextHop, from, orDash(id))
+		attrs := []string{"Origin " + origins[r.Origin]}
+		if r.MED != "" {
+			attrs = append(attrs, "metric "+r.MED)
+		}
+		if r.LocalPref != "" {
+			attrs = append(attrs, "localpref "+r.LocalPref)
+		}
+		if r.Weight != 0 {
+			attrs = append(attrs, "weight "+strconv.FormatUint(uint64(r.Weight), 10))
+		}
+		switch {
+		case r.From == "local":
+			attrs = append(attrs, "valid", "sourced", "local")
+		case r.Internal:
+			attrs = append(attrs, "valid", "internal")
+		default:
+			attrs = append(attrs, "valid", "external")
+		}
+		if r.Best {
+			attrs = append(attrs, "best")
+		}
+		fmt.Fprintf(c.out, "      %s\n", strings.Join(attrs, ", "))
+		if r.Comm != "" {
+			fmt.Fprintf(c.out, "      Community: %s\n", r.Comm)
+		}
+		if r.ExtComm != "" {
+			fmt.Fprintf(c.out, "      Extended Community: %s\n", r.ExtComm)
+		}
+		if r.LargeComm != "" {
+			fmt.Fprintf(c.out, "      Large Community: %s\n", r.LargeComm)
+		}
+		if r.Labels != "" {
+			fmt.Fprintf(c.out, "      Label: %s\n", r.Labels)
+		}
+		if r.RD != "" {
+			fmt.Fprintf(c.out, "      Route Distinguisher: %s\n", r.RD)
+		}
+		if r.Imported != "" {
+			fmt.Fprintf(c.out, "      Imported from %s\n", r.Imported)
+		}
+		if r.Age != "" {
+			fmt.Fprintf(c.out, "      Last update: %s ago\n", r.Age)
+		}
+	}
+	return nil
+}
+
+// ---------------------------------------------------------------- output filters
+
+// splitPipe separates "command | include foo" into the command and its filter.
+func splitPipe(line string) (string, string, string, error) {
+	i := strings.Index(line, " | ")
+	if i < 0 {
+		return line, "", "", nil
+	}
+	cmd, rest := line[:i], strings.TrimSpace(line[i+3:])
+	op, arg, _ := strings.Cut(rest, " ")
+	arg = strings.TrimSpace(arg)
+	for _, f := range []string{"include", "exclude", "begin", "section", "count"} {
+		if op != "" && strings.HasPrefix(f, op) {
+			if f != "count" && arg == "" {
+				return "", "", "", fmt.Errorf("%% Incomplete command.")
+			}
+			return cmd, f, arg, nil
+		}
+	}
+	return "", "", "", fmt.Errorf("%% Invalid output modifier %q (include, exclude, begin, section, count)", op)
+}
+
+// applyFilter post-processes command output like IOS "| include" etc.
+// The argument is a regular expression, as on Cisco.
+func applyFilter(out []byte, op, arg string) (string, error) {
+	var re *regexp.Regexp
+	if op != "count" {
+		var err error
+		if re, err = regexp.Compile(arg); err != nil {
+			return "", fmt.Errorf("%% Invalid regular expression: %v", err)
+		}
+	}
+	lines := strings.SplitAfter(string(out), "\n")
+	if len(lines) > 0 && lines[len(lines)-1] == "" {
+		lines = lines[:len(lines)-1]
+	}
+	var b strings.Builder
+	switch op {
+	case "include", "exclude":
+		for _, l := range lines {
+			if re.MatchString(strings.TrimRight(l, "\n")) == (op == "include") {
+				b.WriteString(l)
+			}
+		}
+	case "begin":
+		on := false
+		for _, l := range lines {
+			on = on || re.MatchString(l)
+			if on {
+				b.WriteString(l)
+			}
+		}
+	case "section":
+		// a matching unindented line and the indented lines below it
+		in := false
+		for _, l := range lines {
+			indented := strings.HasPrefix(l, " ")
+			if !indented {
+				in = re.MatchString(l)
+			}
+			if in || (indented && re.MatchString(l)) {
+				b.WriteString(l)
+			}
+		}
+	case "count":
+		n := 0
+		for _, l := range lines {
+			if strings.TrimSpace(l) != "" {
+				n++
+			}
+		}
+		fmt.Fprintf(&b, "Number of lines which match regexp = %d\n", n)
+	}
+	return b.String(), nil
+}
+
+// runFiltered executes a command with its output captured for a filter.
+func (c *cliCtx) runFiltered(f func() error, op, arg string) error {
+	orig := c.out
+	var buf bytes.Buffer
+	c.out = &buf
+	err := f()
+	c.out = orig
+	res, ferr := applyFilter(buf.Bytes(), op, arg)
+	if ferr != nil {
+		fmt.Fprintln(c.out, ferr)
+		return ferr
+	}
+	fmt.Fprint(c.out, res)
+	return err
+}
+
+// ---------------------------------------------------------------- routing policy
+
+func (c *cliCtx) policyConfig() (*PolicyConfig, error) {
+	var cfg Config
+	if err := c.get("/api/config/raw", &cfg); err != nil {
+		return nil, err
+	}
+	if cfg.Policy == nil {
+		return &PolicyConfig{}, nil
+	}
+	return cfg.Policy, nil
+}
+
+func (c *cliCtx) showRouteMap(name string) error {
+	p, err := c.policyConfig()
+	if err != nil {
+		return err
+	}
+	found := false
+	for _, n := range sortedKeys(p.RouteMaps) {
+		if name != "" && n != name {
+			continue
+		}
+		found = true
+		for _, e := range bySeq(p.RouteMaps[n], func(e RouteMapEntry) int { return e.Seq }) {
+			fmt.Fprintf(c.out, "route-map: %s, %s, sequence %d\n", n, e.Action, e.Seq)
+			var match, set []string
+			for _, l := range routeMapLines(e) {
+				switch {
+				case strings.HasPrefix(l, "match "):
+					match = append(match, strings.TrimPrefix(l, "match "))
+				case strings.HasPrefix(l, "set "):
+					set = append(set, strings.TrimPrefix(l, "set "))
+				}
+			}
+			fmt.Fprintln(c.out, "  Match clauses:")
+			for _, l := range match {
+				fmt.Fprintf(c.out, "    %s\n", l)
+			}
+			fmt.Fprintln(c.out, "  Set clauses:")
+			for _, l := range set {
+				fmt.Fprintf(c.out, "    %s\n", l)
+			}
+			fmt.Fprintln(c.out, "  Call clause:")
+			if e.Call != "" {
+				fmt.Fprintf(c.out, "    Call %s\n", e.Call)
+			}
+			fmt.Fprintln(c.out, "  Action:")
+			switch {
+			case e.OnMatch == "next":
+				fmt.Fprintln(c.out, "    Continue to next entry")
+			case strings.HasPrefix(e.OnMatch, "goto "):
+				fmt.Fprintf(c.out, "    Goto %s\n", strings.TrimPrefix(e.OnMatch, "goto "))
+			default:
+				fmt.Fprintln(c.out, "    Exit routemap")
+			}
+		}
+	}
+	if name != "" && !found {
+		fmt.Fprintf(c.out, "%% route-map %s not found\n", name)
+	}
+	return nil
+}
+
+func (c *cliCtx) showPrefixList(v6 bool, name string) error {
+	p, err := c.policyConfig()
+	if err != nil {
+		return err
+	}
+	lists, fam := p.PrefixLists, "ip"
+	if v6 {
+		lists, fam = p.PrefixLists6, "ipv6"
+	}
+	for _, n := range sortedKeys(lists) {
+		if name != "" && n != name {
+			continue
+		}
+		fmt.Fprintf(c.out, "%s prefix-list %s: %d entries\n", fam, n, len(lists[n]))
+		for _, e := range bySeq(lists[n], func(e PrefixListEntry) int { return e.Seq }) {
+			line := fmt.Sprintf("   seq %d %s %s", e.Seq, e.Action, e.Prefix)
+			if e.GE != 0 {
+				line += fmt.Sprintf(" ge %d", e.GE)
+			}
+			if e.LE != 0 {
+				line += fmt.Sprintf(" le %d", e.LE)
+			}
+			fmt.Fprintln(c.out, line)
+		}
+	}
+	return nil
+}
+
+func (c *cliCtx) showCommList(kind, name string) error {
+	p, err := c.policyConfig()
+	if err != nil {
+		return err
+	}
+	title := map[string]string{"community-list": "Community", "large-community-list": "Large community", "extcommunity-list": "Extended community"}[kind]
+	if kind == "as-path" {
+		for _, n := range sortedKeys(p.ASPathLists) {
+			if name != "" && n != name {
+				continue
+			}
+			fmt.Fprintf(c.out, "AS path access list %s\n", n)
+			for _, e := range bySeq(p.ASPathLists[n], func(e ASPathEntry) int { return e.Seq }) {
+				fmt.Fprintf(c.out, "    %s %s\n", e.Action, e.Regex)
+			}
+		}
+		return nil
+	}
+	lists := map[string]map[string]*CommList{"community-list": p.CommunityLists, "large-community-list": p.LargeCommLists, "extcommunity-list": p.ExtCommLists}[kind]
+	for _, n := range sortedKeys(lists) {
+		if name != "" && n != name {
+			continue
+		}
+		l := lists[n]
+		typ := "standard"
+		if l.Expanded {
+			typ = "expanded"
+		}
+		fmt.Fprintf(c.out, "%s %s list %s\n", title, typ, n)
+		for _, e := range bySeq(l.Entries, func(e CommListEntry) int { return e.Seq }) {
+			v := e.Regex
+			if !l.Expanded {
+				v = strings.Join(e.Values, " ")
+			}
+			fmt.Fprintf(c.out, "    %s %s\n", e.Action, v)
+		}
+	}
+	return nil
+}
+
+func labelsText(ls []uint32) string {
+	var out []string
+	for _, l := range ls {
+		out = append(out, strconv.FormatUint(uint64(l), 10))
+	}
+	return strings.Join(out, "/")
+}
+
+// showVRF lists the VRFs ("show vrf") or describes each ("show vrf detail").
+func (c *cliCtx) showVRF(detail bool) error {
+	var vs []VRFStatus
+	if err := c.get("/api/vrfs", &vs); err != nil {
+		return err
+	}
+	if len(vs) == 0 {
+		fmt.Fprintln(c.out, "% No VRFs configured")
+		return nil
+	}
+	if !detail {
+		w := c.tab()
+		fmt.Fprintln(w, "Name\tTable\tDefault RD\tL3VNI\tLabel\tInterfaces")
+		for _, v := range vs {
+			vni, label := "", ""
+			if v.VNI != 0 {
+				vni = strconv.FormatUint(uint64(v.VNI), 10)
+			}
+			if v.Label != 0 {
+				label = strconv.FormatUint(uint64(v.Label), 10)
+			}
+			fmt.Fprintf(w, "%s\t%d\t%s\t%s\t%s\t%s\n", v.Name, v.Table, orDash(v.RD), orDash(vni), orDash(label), strings.Join(v.Interfaces, ","))
+		}
+		return w.Flush()
+	}
+	for i, v := range vs {
+		if i > 0 {
+			fmt.Fprintln(c.out)
+		}
+		fmt.Fprintf(c.out, "VRF %s; table %d\n", v.Name, v.Table)
+		if len(v.Interfaces) > 0 {
+			fmt.Fprintf(c.out, "  Interfaces: %s\n", strings.Join(v.Interfaces, ", "))
+		}
+		if v.RD != "" {
+			fmt.Fprintf(c.out, "  RD %s, VPN label %d\n", v.RD, v.Label)
+		}
+		if v.VNI != 0 {
+			fmt.Fprintf(c.out, "  L3VNI %d, EVPN RD %s, router MAC %s\n", v.VNI, v.EVPNRD, v.RouterMAC)
+		}
+		if len(v.ImportRT) > 0 {
+			fmt.Fprintf(c.out, "  Import route-targets: %s\n", strings.Join(v.ImportRT, " "))
+		}
+		if len(v.ExportRT) > 0 {
+			fmt.Fprintf(c.out, "  Export route-targets: %s\n", strings.Join(v.ExportRT, " "))
+		}
+		fmt.Fprintf(c.out, "  Routes: %d selected, %d imported paths, %d BGP neighbors\n", v.Routes, v.Imported, v.Neighbors)
+	}
+	return nil
+}

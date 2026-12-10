@@ -1,0 +1,224 @@
+package main
+
+import (
+	"fmt"
+	"net/netip"
+)
+
+// VRFConfig is a VRF: a Linux VRF device with its own routing table, the
+// interfaces in it, its static routes and BGP (CE neighbors, network,
+// redistribute), and how its routes are exchanged with other PEs:
+// BGP/MPLS VPN (VPNv4/VPNv6, needs rd) and/or EVPN type-5 (needs vni).
+type VRFConfig struct {
+	Name         string        `json:"name"`
+	Table        uint32        `json:"table,omitempty"` // kernel table (default 1000 + position)
+	RD           string        `json:"rd,omitempty"`    // route distinguisher; enables VPNv4/VPNv6 export
+	RouteTargets []string      `json:"route_targets,omitempty"`
+	ImportRT     []string      `json:"import_rt,omitempty"`
+	ExportRT     []string      `json:"export_rt,omitempty"`
+	VNI          uint32        `json:"vni,omitempty"`   // L3VNI: EVPN type-5 routes, symmetric IRB
+	Label        uint32        `json:"label,omitempty"` // MPLS VPN label (default 1000 + position)
+	ImportMap    string        `json:"import_map,omitempty"`
+	ExportMap    string        `json:"export_map,omitempty"`
+	StaticRoutes []StaticRoute `json:"static_routes,omitempty"`
+	BGP          *VRFBGPConfig `json:"bgp,omitempty"`
+}
+
+// VRFBGPConfig is "address-family ipv4|ipv6 vrf NAME" under router bgp.
+type VRFBGPConfig struct {
+	Networks        []string          `json:"networks,omitempty"`
+	Redistribute    []string          `json:"redistribute,omitempty"`
+	Neighbors       []NeighborConfig  `json:"neighbors,omitempty"`
+	NetworkRouteMap map[string]string `json:"network_route_maps,omitempty"`
+	RedistRouteMap  map[string]string `json:"redistribute_route_maps,omitempty"`
+}
+
+// vrfParams are the effective (defaulted, parsed) settings of a VRF.
+type vrfParams struct {
+	table          uint32
+	label          uint32
+	rd             routeDist // VPN RD (zero: no VPN export)
+	vpn            bool
+	evpnRD         routeDist
+	importRT       map[uint64]bool
+	exportRT       []uint64
+	evpnImportRT   map[uint64]bool
+	evpnExportRT   []uint64
+	evpnRTsDefault bool
+}
+
+func parseRTs(list ...[]string) ([]uint64, error) {
+	var out []uint64
+	seen := map[uint64]bool{}
+	for _, l := range list {
+		for _, s := range l {
+			rt, err := parseRouteTarget(s)
+			if err != nil {
+				return nil, err
+			}
+			if !seen[rt] {
+				seen[rt] = true
+				out = append(out, rt)
+			}
+		}
+	}
+	return out, nil
+}
+
+// params derives the effective settings of the i-th VRF.
+func (v *VRFConfig) params(i int, asn uint32, routerID netip.Addr) (*vrfParams, error) {
+	p := &vrfParams{table: v.Table, label: v.Label}
+	if p.table == 0 {
+		p.table = 1000 + uint32(i) + 1
+	}
+	if p.label == 0 {
+		p.label = 1000 + uint32(i)
+	}
+	imp, err := parseRTs(v.RouteTargets, v.ImportRT)
+	if err != nil {
+		return nil, err
+	}
+	exp, err := parseRTs(v.RouteTargets, v.ExportRT)
+	if err != nil {
+		return nil, err
+	}
+	p.importRT = map[uint64]bool{}
+	for _, rt := range imp {
+		p.importRT[rt] = true
+	}
+	p.exportRT = exp
+	if v.RD != "" {
+		if p.rd, err = parseRD(v.RD); err != nil {
+			return nil, err
+		}
+		p.vpn = true
+	}
+	if v.VNI != 0 {
+		// EVPN: RD defaults to router-id:VNI, route targets to ASN:VNI (FRR "auto")
+		p.evpnRD = p.rd
+		if v.RD == "" {
+			p.evpnRD = rdIP(routerID, uint16(v.VNI))
+		}
+		p.evpnImportRT, p.evpnExportRT = p.importRT, p.exportRT
+		if len(imp) == 0 && len(exp) == 0 {
+			rt, err := parseRouteTarget(fmt.Sprintf("%d:%d", asn, v.VNI))
+			if err != nil {
+				return nil, err
+			}
+			p.evpnImportRT, p.evpnExportRT, p.evpnRTsDefault = map[uint64]bool{rt: true}, []uint64{rt}, true
+		}
+	}
+	return p, nil
+}
+
+// validateVRFs checks the VRF definitions and every reference to them.
+func (c *Config) validateVRFs() error {
+	names := map[string]bool{}
+	tables := map[uint32]string{}
+	labels := map[uint32]string{}
+	vnis := map[uint32]bool{}
+	if c.EVPN != nil {
+		for _, v := range c.EVPN.VNIs {
+			vnis[v.VNI] = true
+		}
+	}
+	var asn uint32
+	if c.BGP != nil {
+		asn = c.BGP.ASN
+	}
+	for i := range c.VRFs {
+		v := &c.VRFs[i]
+		if err := validIfname(v.Name); err != nil {
+			return fmt.Errorf("vrf: %w", err)
+		}
+		if names[v.Name] || v.Name == "default" || v.Name == "main" {
+			return fmt.Errorf("vrf %s: duplicate or reserved name", v.Name)
+		}
+		names[v.Name] = true
+		p, err := v.params(i, max(asn, 1), c.routerID)
+		if err != nil {
+			return fmt.Errorf("vrf %s: %w", v.Name, err)
+		}
+		if p.table >= 253 && p.table <= 255 || tables[p.table] != "" {
+			return fmt.Errorf("vrf %s: table %d is reserved or used by vrf %s", v.Name, p.table, tables[p.table])
+		}
+		tables[p.table] = v.Name
+		if p.label < 16 || p.label > 1048575 || labels[p.label] != "" {
+			return fmt.Errorf("vrf %s: label %d is reserved, out of range or used by vrf %s", v.Name, p.label, labels[p.label])
+		}
+		labels[p.label] = v.Name
+		if v.VNI != 0 {
+			if v.VNI > 16777215 || vnis[v.VNI] {
+				return fmt.Errorf("vrf %s: vni %d out of range or already used", v.Name, v.VNI)
+			}
+			vnis[v.VNI] = true
+			if c.EVPN == nil || c.EVPN.VTEP == "" {
+				return fmt.Errorf("vrf %s: vni (EVPN type-5) needs \"l2vpn evpn\" with a vtep source address", v.Name)
+			}
+		}
+		if (p.vpn || v.VNI != 0) && c.BGP == nil {
+			return fmt.Errorf("vrf %s: rd/vni need router bgp", v.Name)
+		}
+		for j, sr := range v.StaticRoutes {
+			pfx, err := netip.ParsePrefix(sr.Prefix)
+			if err != nil {
+				return fmt.Errorf("vrf %s static route %d: bad prefix %q", v.Name, j, sr.Prefix)
+			}
+			nh, err := netip.ParseAddr(sr.NextHop)
+			if err != nil || nh.Is4() != pfx.Addr().Is4() {
+				return fmt.Errorf("vrf %s static route %d: bad next hop %q", v.Name, j, sr.NextHop)
+			}
+		}
+		if b := v.BGP; b != nil {
+			if c.BGP == nil {
+				return fmt.Errorf("vrf %s: bgp needs router bgp", v.Name)
+			}
+			for _, n := range b.Networks {
+				if _, err := netip.ParsePrefix(n); err != nil {
+					return fmt.Errorf("vrf %s: bad network %q", v.Name, n)
+				}
+			}
+			for _, r := range b.Redistribute {
+				if !contains([]string{"connected", "static"}, r) {
+					return fmt.Errorf("vrf %s: can redistribute connected or static, not %q", v.Name, r)
+				}
+			}
+			for j := range b.Neighbors {
+				n := &b.Neighbors[j]
+				if len(n.Families) == 0 {
+					n.Families = []string{"ipv4", "ipv6"}
+				}
+				if _, err := netip.ParseAddr(n.Address); err != nil || n.RemoteAS == 0 {
+					return fmt.Errorf("vrf %s: neighbor %q needs an address and remote-as", v.Name, n.Address)
+				}
+				for _, f := range n.Families {
+					if f != "ipv4" && f != "ipv6" {
+						return fmt.Errorf("vrf %s: neighbor %s: only ipv4/ipv6 unicast in a vrf", v.Name, n.Address)
+					}
+				}
+			}
+		}
+	}
+	for _, ic := range c.Interfaces {
+		if ic.VRF != "" && !names[ic.VRF] {
+			return fmt.Errorf("interface %s: vrf %q is not defined", ic.Name, ic.VRF)
+		}
+	}
+	return nil
+}
+
+// vrfBGPConfig builds the BGP instance configuration of a VRF.
+func (c *Config) vrfBGPConfig(v *VRFConfig) *BGPConfig {
+	bc := &BGPConfig{ASN: c.BGP.ASN, HoldTime: c.BGP.HoldTime, ConnectRetry: c.BGP.ConnectRetry}
+	if b := v.BGP; b != nil {
+		bc.Networks, bc.Redistribute = b.Networks, b.Redistribute
+		bc.NetworkRouteMap, bc.RedistRouteMap = b.NetworkRouteMap, b.RedistRouteMap
+		for _, n := range b.Neighbors {
+			if len(n.Families) == 0 {
+				n.Families = []string{"ipv4", "ipv6"}
+			}
+			bc.Neighbors = append(bc.Neighbors, n)
+		}
+	}
+	return bc
+}

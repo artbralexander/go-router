@@ -1,0 +1,315 @@
+package main
+
+import (
+	"context"
+	"encoding/binary"
+	"fmt"
+	"log/slog"
+	"math/rand"
+	"net/netip"
+	"sort"
+	"sync"
+	"time"
+)
+
+// ============================================================================
+// IPv6 Router Advertisement daemon (RFC 4861, RFC 4862 SLAAC, RFC 8106 RDNSS):
+// periodic unsolicited RAs to ff02::1 plus solicited RAs in reply to RS.
+// ============================================================================
+
+type RAConfig struct {
+	Interfaces []RAIfaceConf `json:"interfaces"`
+}
+
+type RAIfaceConf struct {
+	Name      string   `json:"name"`
+	Address   string   `json:"address"`
+	Prefixes  []string `json:"prefixes"` // on-link + autonomous (SLAAC) prefixes; default: the interface's /64s
+	RDNSS     []string `json:"rdnss"`
+	Interval  int      `json:"interval"` // max seconds between unsolicited RAs (default 200)
+	Lifetime  int      `json:"router_lifetime"`
+	MTU       int      `json:"mtu"`
+	Managed   bool     `json:"managed"` // M flag (DHCPv6 for addresses)
+	Other     bool     `json:"other"`   // O flag (DHCPv6 for other config)
+	NoDefault bool     `json:"no_default_route"`
+	RDNSSSelf bool     `json:"rdnss_self"` // advertise the router's own address as DNS server
+}
+
+// icmp6Conn is a per-interface raw ICMPv6 socket.
+type icmp6Conn interface {
+	Send(dst netip.Addr, pkt []byte) error
+	Recv(buf []byte) ([]byte, netip.Addr, error)
+	Close() error
+}
+
+var allNodes = netip.MustParseAddr("ff02::1")
+
+type raIface struct {
+	cfg      RAIfaceConf
+	ifc      *ifaceInfo
+	prefixes []netip.Prefix
+	rdnss    []netip.Addr
+	interval time.Duration
+	lifetime uint16
+	mtu      uint32
+
+	mu      sync.Mutex
+	dynamic map[netip.Prefix]*raDynPrefix // learned from DHCPv6-PD
+	kick    chan struct{}
+}
+
+type raDynPrefix struct {
+	valid, pref time.Time // absolute expiry; zero valid = withdrawn (advertise lifetime 0)
+	withdrawn   int       // RAs left to send with lifetime 0
+}
+
+// setDynamic adds, refreshes or (valid == 0) deprecates a delegated prefix.
+func (r *raIface) setDynamic(p netip.Prefix, valid, pref time.Duration, now time.Time) {
+	r.mu.Lock()
+	if r.dynamic == nil {
+		r.dynamic = map[netip.Prefix]*raDynPrefix{}
+	}
+	if valid <= 0 {
+		if d := r.dynamic[p]; d != nil {
+			d.valid, d.pref, d.withdrawn = time.Time{}, time.Time{}, 3
+		}
+	} else {
+		r.dynamic[p] = &raDynPrefix{valid: now.Add(valid), pref: now.Add(pref)}
+	}
+	r.mu.Unlock()
+	if r.kick != nil {
+		select {
+		case r.kick <- struct{}{}:
+		default:
+		}
+	}
+}
+
+func appendPrefixInfo(b []byte, p netip.Prefix, valid, pref uint32) []byte {
+	b = append(b, 3, 4, byte(p.Bits()), 0xc0) // L + A flags
+	b = binary.BigEndian.AppendUint32(b, valid)
+	b = binary.BigEndian.AppendUint32(b, pref)
+	b = binary.BigEndian.AppendUint32(b, 0)
+	a := p.Masked().Addr().As16()
+	return append(b, a[:]...)
+}
+
+// buildRA assembles a Router Advertisement (checksum is filled in by the kernel).
+func (r *raIface) buildRA() []byte { return r.buildRAAt(time.Now()) }
+
+func (r *raIface) buildRAAt(now time.Time) []byte {
+	b := []byte{134, 0, 0, 0, 64, 0}
+	if r.cfg.Managed {
+		b[5] |= 0x80
+	}
+	if r.cfg.Other {
+		b[5] |= 0x40
+	}
+	b = binary.BigEndian.AppendUint16(b, r.lifetime)
+	b = binary.BigEndian.AppendUint32(b, 0) // reachable time
+	b = binary.BigEndian.AppendUint32(b, 0) // retrans timer
+	if len(r.ifc.MAC) == 6 {
+		b = append(b, 1, 1) // source link-layer address
+		b = append(b, r.ifc.MAC...)
+	}
+	if r.mtu > 0 {
+		b = append(b, 5, 1, 0, 0)
+		b = binary.BigEndian.AppendUint32(b, r.mtu)
+	}
+	rdnss := append([]netip.Addr{}, r.rdnss...)
+	for _, p := range r.prefixes {
+		b = appendPrefixInfo(b, p, 2592000, 604800)
+		if r.cfg.RDNSSSelf {
+			for _, a := range r.ifc.Addr6 {
+				if p.Contains(a.Addr()) {
+					rdnss = append(rdnss, a.Addr())
+					break
+				}
+			}
+		}
+	}
+	r.mu.Lock()
+	dyn := make([]netip.Prefix, 0, len(r.dynamic))
+	for p := range r.dynamic {
+		dyn = append(dyn, p)
+	}
+	sort.Slice(dyn, func(i, j int) bool { return dyn[i].Addr().Less(dyn[j].Addr()) })
+	for _, p := range dyn {
+		d := r.dynamic[p]
+		if d.valid.IsZero() || !now.Before(d.valid) {
+			b = appendPrefixInfo(b, p, 0, 0)
+			if d.withdrawn--; d.withdrawn <= 0 {
+				delete(r.dynamic, p)
+			}
+			continue
+		}
+		secs := func(t time.Time) uint32 { return uint32(max(t.Sub(now), 0) / time.Second) }
+		b = appendPrefixInfo(b, p, secs(d.valid), secs(d.pref))
+		if r.cfg.RDNSSSelf {
+			rdnss = append(rdnss, p.Addr().Next()) // <prefix>::1 is assigned by the PD client
+		}
+	}
+	r.mu.Unlock()
+	if len(rdnss) > 0 {
+		b = append(b, 25, byte(1+2*len(rdnss)), 0, 0)
+		b = binary.BigEndian.AppendUint32(b, uint32(r.interval/time.Second)*3)
+		for _, d := range rdnss {
+			a := d.As16()
+			b = append(b, a[:]...)
+		}
+	}
+	return b
+}
+
+type RADaemon struct {
+	ifaces   []*raIface
+	now      func() time.Time
+	log      *slog.Logger
+	openSock func(*ifaceInfo) (icmp6Conn, error)
+}
+
+func newRADaemon(cfg *RAConfig) (*RADaemon, error) {
+	d := &RADaemon{log: slog.With("svc", "ra"), openSock: openICMPv6Socket, now: time.Now}
+	for _, c := range cfg.Interfaces {
+		info, err := resolveIface(c.Name, c.Address)
+		if err != nil {
+			return nil, fmt.Errorf("ra: %w", err)
+		}
+		r := &raIface{cfg: c, ifc: info, interval: time.Duration(c.Interval) * time.Second, mtu: uint32(c.MTU),
+			kick: make(chan struct{}, 1)}
+		if r.interval == 0 {
+			r.interval = 200 * time.Second
+		}
+		r.lifetime = uint16(c.Lifetime)
+		if r.lifetime == 0 {
+			r.lifetime = uint16(min(9000, 3*int(r.interval/time.Second)))
+		}
+		if c.NoDefault {
+			r.lifetime = 0
+		}
+		for _, s := range c.Prefixes {
+			p, err := netip.ParsePrefix(s)
+			if err != nil || !p.Addr().Is6() {
+				return nil, fmt.Errorf("ra %s: bad prefix %q", c.Name, s)
+			}
+			r.prefixes = append(r.prefixes, p.Masked())
+		}
+		if len(c.Prefixes) == 0 {
+			for _, p := range info.Addr6 {
+				if p.Bits() == 64 && !p.Addr().IsLinkLocalUnicast() {
+					r.prefixes = append(r.prefixes, p.Masked())
+				}
+			}
+		}
+		for _, s := range c.RDNSS {
+			a, err := netip.ParseAddr(s)
+			if err != nil || !a.Is6() {
+				return nil, fmt.Errorf("ra %s: bad rdnss %q", c.Name, s)
+			}
+			r.rdnss = append(r.rdnss, a)
+		}
+		d.ifaces = append(d.ifaces, r)
+	}
+	return d, nil
+}
+
+func (d *RADaemon) Run(ctx context.Context) error {
+	for _, r := range d.ifaces {
+		conn, err := d.openSock(r.ifc)
+		if err != nil {
+			return fmt.Errorf("ra %s: %w", r.ifc.Name, err)
+		}
+		d.log.Info("advertising", "if", r.ifc.Name, "prefixes", r.prefixes, "interval", r.interval)
+		go func() {
+			<-ctx.Done()
+			conn.Close()
+		}()
+		go d.listen(conn, r)
+		go d.periodic(ctx, conn, r)
+	}
+	<-ctx.Done()
+	return nil
+}
+
+func (d *RADaemon) periodic(ctx context.Context, conn icmp6Conn, r *raIface) {
+	// RFC 4861 6.2.4: the first few advertisements are sent faster
+	initial := 3
+	for {
+		if err := conn.Send(allNodes, r.buildRA()); err != nil {
+			d.log.Warn("send", "if", r.ifc.Name, "err", err)
+		}
+		wait := r.interval/3 + time.Duration(rand.Int63n(int64(r.interval*2/3)))
+		if initial > 0 {
+			initial--
+			wait = min(wait, 16*time.Second)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(wait):
+		case <-r.kick: // prefixes changed: advertise now
+		}
+	}
+}
+
+func (d *RADaemon) listen(conn icmp6Conn, r *raIface) {
+	buf := make([]byte, 1500)
+	for {
+		pkt, src, err := conn.Recv(buf)
+		if err != nil {
+			return
+		}
+		if len(pkt) < 8 || pkt[0] != 133 { // Router Solicitation
+			continue
+		}
+		dst := allNodes
+		if src.IsValid() && !src.IsUnspecified() {
+			dst = src
+		}
+		d.log.Info("router solicitation", "if", r.ifc.Name, "from", src)
+		if err := conn.Send(dst, r.buildRA()); err != nil {
+			d.log.Warn("send", "if", r.ifc.Name, "err", err)
+		}
+	}
+}
+
+// SetPrefix is the DHCPv6-PD hook: advertise p on ifname (valid == 0 withdraws it).
+func (d *RADaemon) SetPrefix(ifname string, p netip.Prefix, valid, pref time.Duration) {
+	for _, r := range d.ifaces {
+		if r.ifc.Name == ifname {
+			r.setDynamic(p, valid, pref, d.now())
+			return
+		}
+	}
+	d.log.Warn("delegated prefix for an interface without RA configured", "if", ifname, "prefix", p)
+}
+
+type RAStatus struct {
+	Interface string   `json:"interface"`
+	Prefixes  []string `json:"prefixes"`
+	RDNSS     []string `json:"rdnss,omitempty"`
+	Interval  string   `json:"interval"`
+	Lifetime  int      `json:"router_lifetime"`
+}
+
+func (d *RADaemon) Status() []RAStatus {
+	var out []RAStatus
+	for _, r := range d.ifaces {
+		s := RAStatus{Interface: r.ifc.Name, Interval: r.interval.String(), Lifetime: int(r.lifetime)}
+		for _, p := range r.prefixes {
+			s.Prefixes = append(s.Prefixes, p.String())
+		}
+		r.mu.Lock()
+		for p, dp := range r.dynamic {
+			if !dp.valid.IsZero() {
+				s.Prefixes = append(s.Prefixes, p.String()+" (delegated)")
+			}
+		}
+		r.mu.Unlock()
+		for _, a := range r.rdnss {
+			s.RDNSS = append(s.RDNSS, a.String())
+		}
+		out = append(out, s)
+	}
+	return out
+}

@@ -1,0 +1,163 @@
+# bgprouter
+
+A Linux router written from scratch in Go, using only the standard library. It runs the
+routing protocols itself, programs the kernel over netlink, and is configured and
+operated like a Cisco/FRR box: an IOS-style configuration file, `configure terminal`,
+and FRR-style `show` output. A Docker lab checks it against FRR.
+
+## Documentation
+
+| Document | Covers |
+|---|---|
+| [docs/configuration.md](docs/configuration.md) | Every configuration command, how changes are applied, the JSON format |
+| [docs/routing.md](docs/routing.md) | RIB and distances; BGP best path, advertisement, communities and policy; OSPF; IS-IS |
+| [docs/vrf-vpn.md](docs/vrf-vpn.md) | VRFs, MPLS VPNv4/VPNv6, EVPN type-5 and symmetric IRB |
+| [docs/evpn.md](docs/evpn.md) | Layer-2 EVPN/VXLAN |
+| [docs/home-router.md](docs/home-router.md) | WAN, DHCP, router advertisements, DNS, firewall and NAT |
+| [docs/operations.md](docs/operations.md) | Running the daemon, CLI, web UI, API, the lab, troubleshooting |
+| [docs/architecture.md](docs/architecture.md) | How the parts fit together |
+| [AGENTS.md](AGENTS.md) | Rules, code map and testing patterns for contributors and coding agents |
+
+## Features
+
+| Area | What is implemented |
+|---|---|
+| BGP | BGP-4 with 4-byte AS numbers. MP-BGP for IPv4/IPv6 unicast, VPNv4/VPNv6 (RFC 4364/4659) and L2VPN EVPN. Route refresh, soft reconfiguration inbound, network and redistribute statements. |
+| Policy | Prefix-lists. Standard, expanded, large and extended community lists. AS-path lists. Route-maps with on-match/goto/call. Every FRR community type. Policy-only changes are applied live, with no session reset. |
+| IGPs | OSPFv2 (one area; broadcast and point-to-point). IS-IS Level-2 over point-to-point circuits, IPv4 and IPv6. |
+| EVPN / VXLAN | Type 2/3 routes (VLAN-based service, ingress replication). Type 5 IP prefix routes with symmetric IRB (L3VNI per VRF). |
+| VRFs | Linux VRF devices, a separate RIB and BGP instance per VRF, and import/export by route target into VPNv4/VPNv6 (MPLS) and/or EVPN type 5. Import and export route-maps. |
+| RIB / FIB | One RIB per VRF, selecting by administrative distance. Routes go into the kernel over netlink with `proto bgp/ospf/isis/static`. |
+| Home router | DHCPv4 server, IPv6 router advertisements (SLAAC, RDNSS), WAN DHCPv4 client with DHCPv6 prefix delegation, a caching DNS forwarder, and an nftables firewall with NAT and port forwards. |
+| Management | Cisco-style CLI with line editing, history, Ctrl-R, Tab and instant `?`. HTTP JSON API. Embedded web UI. |
+
+## Quick start
+
+```sh
+go build -o bgprouter .                       # Linux binary (GOOS=linux on other systems)
+sudo ./bgprouter -config /etc/bgprouter/config.json [-debug]
+./bgprouter cli                               # interactive CLI against the local daemon
+./bgprouter cli -c "show ip route" -c "show bgp summary"
+```
+
+The daemon needs `CAP_NET_ADMIN` (plus `CAP_NET_RAW` for OSPF/IS-IS/DHCP). It serves its
+API on `127.0.0.1:8179` by default, and the CLI and web UI both use that API.
+
+### The lab
+
+```sh
+docker compose up -d --build     # go-router plus FRR 10.2.1 peers
+bash lab/verify.sh               # around 70 control- and data-plane checks
+docker exec -it go-router bgprouter cli
+```
+
+| Container | Talks to the Go router over |
+|---|---|
+| `frr-bgp` | eBGP: IPv4/IPv6 unicast with communities and route-maps, plus VPNv4/VPNv6 for VRF `blue` |
+| `frr-ospf` | OSPFv2 |
+| `frr-isis` | IS-IS (IPv4 and IPv6) |
+| `frr-evpn` | EVPN: L2 VNI 10100 (hosts `host1` and `host2`), and type-5 routes on L3VNI 5000 for VRF `red` (hosts `host3` and `host4`) |
+
+The test hosts are network namespaces inside the VTEP containers.
+
+**MPLS forwarding cannot be tested in this lab.** The Docker Desktop / WSL2 kernel has no
+`CONFIG_MPLS_ROUTING`. VPNv4/VPNv6 is therefore checked at the control plane only: routes,
+labels and VRF import, against FRR. The router detects the missing kernel support, warns
+once, and keeps the VPN routes in the VRF RIB without programming them. EVPN type-5
+forwarding is tested end to end.
+
+## Configuration
+
+The configuration file is either IOS-style text or JSON; the format is detected
+automatically. `show running-config` always renders IOS text. Changes made with
+`configure terminal` or the web UI are validated as a whole and saved, then applied:
+- **Policy-only changes** (route-maps, prefix-lists, neighbor policy) take effect live.
+- **Any other change** restarts the router in-process. If the new configuration fails to
+  start, the router rolls back to the previous one.
+
+```
+hostname pe1
+router-id 10.255.0.1
+!
+vrf definition blue                 ! MPLS L3VPN
+ rd 65001:1
+ route-target both 65000:300
+!
+vrf definition red                  ! EVPN type-5, symmetric IRB
+ route-target both 65000:5000
+ vni 5000
+!
+interface eth1
+ vrf forwarding red
+ ip address 10.200.1.1 255.255.255.0
+!
+l2vpn evpn
+ vtep source 10.91.4.2
+!
+router bgp 65001
+ neighbor 10.91.1.3 remote-as 65002
+ neighbor 10.91.4.3 remote-as 65004
+ address-family vpnv4 unicast
+  neighbor 10.91.1.3 activate
+ exit-address-family
+ address-family l2vpn evpn
+  neighbor 10.91.4.3 activate
+ exit-address-family
+ address-family ipv4 vrf red
+  redistribute connected
+  neighbor 10.200.1.2 remote-as 65100      ! a CE inside the VRF
+ exit-address-family
+!
+ip route vrf blue 10.50.0.0 255.255.0.0 10.210.1.2
+```
+
+[lab/gorouter.json](lab/gorouter.json) is a complete JSON example. The JSON field names
+are the `json:` tags in [config.go](config.go) and [vrf_config.go](vrf_config.go).
+[docs/vrf-vpn.md](docs/vrf-vpn.md) covers how VRFs, VPNv4/VPNv6 and type-5 routes work.
+
+## CLI
+
+Exec mode follows Cisco/FRR. Some examples:
+
+```
+show ip route [vrf NAME] [A.B.C.D | A.B.C.D/M | summary | bgp | ospf | ...]
+show ip bgp [vrf NAME] [A.B.C.D/M | summary | neighbors [A.B.C.D [routes|received-routes|advertised-routes]]]
+show bgp ipv4|ipv6 vpn          show bgp l2vpn evpn           show bgp vrf NAME summary
+show vrf [detail]               show evpn vni | mac           show ip ospf neighbor
+show isis neighbors             show route-map | prefix-list  show running-config
+clear ip bgp (*|A.B.C.D) [soft [in|out]]
+configure terminal
+```
+
+Any output can be filtered with `| include`, `| exclude`, `| begin`, `| section` (followed by a regex) or `| count`.
+
+## HTTP API
+
+The API listens on `127.0.0.1:8179` and returns JSON. Endpoints marked `?vrf=NAME`
+accept a VRF name; leave it out for the default table.
+
+| Endpoint | Content |
+|---|---|
+| `GET /api/system` | Hostname, router ID, version, protocols |
+| `GET /api/routes`, `/api/rib` `?vrf=` | Selected routes, or every candidate route with its selection and FIB state |
+| `GET /api/bgp/neighbors`, `/api/bgp/rib` `?vrf=` | BGP sessions; BGP paths for every family |
+| `GET /api/bgp/received`, `/api/bgp/advertised` `?neighbor=&vrf=` | Adj-RIB-In (needs soft reconfiguration) and Adj-RIB-Out |
+| `POST /api/bgp/clear` `?neighbor=&mode=soft\|in\|out&vrf=` | Session reset or soft reset |
+| `GET /api/vrfs` | VRFs: table, RD, route targets, label, L3VNI, router MAC, route counts |
+| `GET /api/ospf`, `/api/isis`, `/api/evpn`, `/api/dhcp/leases`, `/api/firewall`, `/api/interfaces` | Protocol and service state |
+| `GET /api/config`, `/api/config/ios`, `/api/config/raw` | Current configuration (passwords redacted) |
+| `POST /api/config`, `/api/config/validate` | Save and apply, or only check, a configuration |
+
+Requests that change state must carry the header `X-Requested-With: bgprouter`
+(CSRF protection for the web UI).
+
+## Development
+
+```sh
+go vet . && GOOS=linux go vet .   # both platforms: netlink code lives in *_linux.go
+go test .                         # unit tests and in-process live session tests
+docker compose up -d --build && bash lab/verify.sh
+```
+
+The Docker build also runs `go vet` and `go test`. [AGENTS.md](AGENTS.md) describes the
+code layout and the project's conventions.

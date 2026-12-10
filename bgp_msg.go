@@ -1,0 +1,865 @@
+package main
+
+import (
+	"encoding/binary"
+	"fmt"
+	"io"
+	"net/netip"
+	"strconv"
+	"strings"
+)
+
+// BGP-4 message encoding/decoding: RFC 4271, RFC 4760 (multiprotocol),
+// RFC 6793 (4-octet AS), RFC 5492 (capabilities), RFC 4360 (ext communities).
+
+const (
+	bgpOpen         = 1
+	bgpUpdate       = 2
+	bgpNotification = 3
+	bgpKeepalive    = 4
+	bgpRouteRefresh = 5
+
+	bgpHeaderLen = 19
+	bgpMaxLen    = 4096
+	asTrans      = 23456
+
+	attrOrigin          = 1
+	attrASPath          = 2
+	attrNextHop         = 3
+	attrMED             = 4
+	attrLocalPref       = 5
+	attrAtomicAggregate = 6
+	attrAggregator      = 7
+	attrCommunities     = 8
+	attrMPReach         = 14
+	attrMPUnreach       = 15
+	attrExtCommunities  = 16
+	attrLargeCommunity  = 32
+	attrPMSITunnel      = 22
+
+	flagOptional   = 0x80
+	flagTransitive = 0x40
+	flagPartial    = 0x20
+	flagExtLen     = 0x10
+
+	asSet      = 1
+	asSequence = 2
+
+	originIGP        = 0
+	originEGP        = 1
+	originIncomplete = 2
+)
+
+// afiSafi identifies an address family (AFI << 8 | SAFI).
+type afiSafi uint32
+
+const (
+	famIPv4 = afiSafi(1<<8 | 1)
+	famIPv6 = afiSafi(2<<8 | 1)
+	famEVPN = afiSafi(25<<8 | 70)
+)
+
+func mkFam(afi uint16, safi uint8) afiSafi { return afiSafi(uint32(afi)<<8 | uint32(safi)) }
+func (f afiSafi) afi() uint16              { return uint16(f >> 8) }
+func (f afiSafi) safi() uint8              { return uint8(f) }
+
+func (f afiSafi) String() string {
+	switch f {
+	case famIPv4:
+		return "ipv4-unicast"
+	case famIPv6:
+		return "ipv6-unicast"
+	case famEVPN:
+		return "l2vpn-evpn"
+	case famVPNv4:
+		return "ipv4-vpn"
+	case famVPNv6:
+		return "ipv6-vpn"
+	}
+	return fmt.Sprintf("afi%d/safi%d", f.afi(), f.safi())
+}
+
+func parseFamily(s string) (afiSafi, error) {
+	switch strings.ToLower(s) {
+	case "ipv4", "ipv4-unicast":
+		return famIPv4, nil
+	case "ipv6", "ipv6-unicast":
+		return famIPv6, nil
+	case "evpn", "l2vpn-evpn":
+		return famEVPN, nil
+	case "vpnv4", "ipv4-vpn":
+		return famVPNv4, nil
+	case "vpnv6", "ipv6-vpn":
+		return famVPNv6, nil
+	}
+	return 0, fmt.Errorf("unknown address family %q", s)
+}
+
+// nlri is a family-qualified route key. Prefix families use Prefix; EVPN uses EVPN
+// (the canonical route encoding without the label-dependent fields).
+type nlri struct {
+	Fam    afiSafi
+	Prefix netip.Prefix
+	EVPN   string
+	RD     routeDist // VPN families (SAFI 128)
+}
+
+func prefixNLRI(p netip.Prefix) nlri {
+	if p.Addr().Is4() {
+		return nlri{Fam: famIPv4, Prefix: p}
+	}
+	return nlri{Fam: famIPv6, Prefix: p}
+}
+
+func (n nlri) String() string {
+	if n.Fam == famEVPN {
+		if r, err := decodeEVPNKey(n.EVPN); err == nil {
+			return r.String()
+		}
+		return "evpn:" + fmt.Sprintf("%x", n.EVPN)
+	}
+	if isVPN(n.Fam) {
+		return n.RD.String() + ":" + n.Prefix.String()
+	}
+	return n.Prefix.String()
+}
+
+func nlriLess(a, b nlri) bool {
+	if a.Fam != b.Fam {
+		return a.Fam < b.Fam
+	}
+	if a.Fam == famEVPN {
+		return a.EVPN < b.EVPN
+	}
+	if a.RD != b.RD {
+		return string(a.RD[:]) < string(b.RD[:])
+	}
+	return prefixLess(a.Prefix, b.Prefix)
+}
+
+// notifyError is an error that should be reported to the peer as a NOTIFICATION.
+type notifyError struct {
+	Code, Subcode uint8
+	Data          []byte
+}
+
+var notifyCodes = map[uint8]string{1: "Message Header Error", 2: "OPEN Message Error", 3: "UPDATE Message Error",
+	4: "Hold Timer Expired", 5: "FSM Error", 6: "Cease"}
+
+func (e *notifyError) Error() string {
+	name := notifyCodes[e.Code]
+	if name == "" {
+		name = "code " + strconv.Itoa(int(e.Code))
+	}
+	return fmt.Sprintf("%s (subcode %d)", name, e.Subcode)
+}
+
+func notif(code, sub uint8, data ...byte) *notifyError {
+	return &notifyError{Code: code, Subcode: sub, Data: data}
+}
+
+// readBGPMessage reads one framed message and returns its type and body.
+func readBGPMessage(r io.Reader) (uint8, []byte, error) {
+	var hdr [bgpHeaderLen]byte
+	if _, err := io.ReadFull(r, hdr[:]); err != nil {
+		return 0, nil, err
+	}
+	for i := 0; i < 16; i++ {
+		if hdr[i] != 0xff {
+			return 0, nil, notif(1, 1)
+		}
+	}
+	l := binary.BigEndian.Uint16(hdr[16:18])
+	if l < bgpHeaderLen || l > bgpMaxLen {
+		return 0, nil, notif(1, 2, hdr[16], hdr[17])
+	}
+	body := make([]byte, int(l)-bgpHeaderLen)
+	if _, err := io.ReadFull(r, body); err != nil {
+		return 0, nil, err
+	}
+	return hdr[18], body, nil
+}
+
+func bgpMessage(typ uint8, body []byte) []byte {
+	m := make([]byte, bgpHeaderLen, bgpHeaderLen+len(body))
+	for i := 0; i < 16; i++ {
+		m[i] = 0xff
+	}
+	binary.BigEndian.PutUint16(m[16:], uint16(bgpHeaderLen+len(body)))
+	m[18] = typ
+	return append(m, body...)
+}
+
+// ---------------------------------------------------------------- OPEN
+
+type bgpOpenMsg struct {
+	Version      uint8
+	ASN          uint32 // effective ASN (4-octet capability if present)
+	HoldTime     uint16
+	RouterID     netip.Addr
+	Families     []afiSafi
+	FourByteAS   bool
+	RouteRefresh bool
+	sawMP        bool
+}
+
+func encodeOpen(o *bgpOpenMsg) []byte {
+	my := uint16(asTrans)
+	if o.ASN <= 0xffff {
+		my = uint16(o.ASN)
+	}
+	var caps []byte
+	for _, f := range o.Families {
+		caps = append(caps, 1, 4)
+		caps = binary.BigEndian.AppendUint16(caps, f.afi())
+		caps = append(caps, 0, f.safi())
+	}
+	caps = append(caps, 2, 0) // route refresh
+	caps = append(caps, 65, 4)
+	caps = binary.BigEndian.AppendUint32(caps, o.ASN)
+
+	b := []byte{4}
+	b = binary.BigEndian.AppendUint16(b, my)
+	b = binary.BigEndian.AppendUint16(b, o.HoldTime)
+	id := o.RouterID.As4()
+	b = append(b, id[:]...)
+	b = append(b, byte(2+len(caps)), 2, byte(len(caps)))
+	b = append(b, caps...)
+	return bgpMessage(bgpOpen, b)
+}
+
+func decodeOpen(b []byte) (*bgpOpenMsg, error) {
+	if len(b) < 10 {
+		return nil, notif(1, 2)
+	}
+	o := &bgpOpenMsg{
+		Version:  b[0],
+		ASN:      uint32(binary.BigEndian.Uint16(b[1:3])),
+		HoldTime: binary.BigEndian.Uint16(b[3:5]),
+		RouterID: addr4(b[5:9]),
+	}
+	if o.Version != 4 {
+		return nil, notif(2, 1, 0, 4)
+	}
+	optLen := int(b[9])
+	params := b[10:]
+	ext := false
+	// RFC 9072 extended optional parameters length
+	if optLen == 255 && len(params) >= 3 && params[0] == 255 {
+		optLen = int(binary.BigEndian.Uint16(params[1:3]))
+		params = params[3:]
+		ext = true
+	}
+	if len(params) < optLen {
+		return nil, notif(2, 0)
+	}
+	params = params[:optLen]
+	for len(params) > 0 {
+		var ptype uint8
+		var plen int
+		if ext {
+			if len(params) < 3 {
+				return nil, notif(2, 0)
+			}
+			ptype, plen = params[0], int(binary.BigEndian.Uint16(params[1:3]))
+			params = params[3:]
+		} else {
+			if len(params) < 2 {
+				return nil, notif(2, 0)
+			}
+			ptype, plen = params[0], int(params[1])
+			params = params[2:]
+		}
+		if len(params) < plen {
+			return nil, notif(2, 0)
+		}
+		val := params[:plen]
+		params = params[plen:]
+		if ptype != 2 {
+			return nil, notif(2, 4) // unsupported optional parameter
+		}
+		for len(val) >= 2 {
+			code, clen := val[0], int(val[1])
+			if len(val) < 2+clen {
+				return nil, notif(2, 0)
+			}
+			cv := val[2 : 2+clen]
+			val = val[2+clen:]
+			switch code {
+			case 1:
+				if clen == 4 {
+					o.sawMP = true
+					o.Families = append(o.Families, mkFam(binary.BigEndian.Uint16(cv), cv[3]))
+				}
+			case 2, 128:
+				o.RouteRefresh = true
+			case 65:
+				if clen == 4 {
+					o.FourByteAS = true
+					o.ASN = binary.BigEndian.Uint32(cv)
+				}
+			}
+		}
+	}
+	if !o.sawMP {
+		o.Families = []afiSafi{famIPv4} // RFC 4760: no MP capability means IPv4 unicast only
+	}
+	return o, nil
+}
+
+// ---------------------------------------------------------------- path attributes
+
+type asSegment struct {
+	Type uint8
+	ASNs []uint32
+}
+
+type rawAttr struct {
+	Flags, Type uint8
+	Value       []byte
+}
+
+// pathAttrs holds decoded path attributes. Treat as immutable once shared.
+type pathAttrs struct {
+	Origin           uint8
+	ASPath           []asSegment
+	NextHop          netip.Addr // NEXT_HOP, or the MP_REACH next hop for other families
+	LinkLocal        netip.Addr // optional IPv6 link-local next hop (MP_REACH with 32-byte next hop)
+	MED              uint32
+	HasMED           bool
+	LocalPref        uint32
+	HasLocalPref     bool
+	AtomicAggregate  bool
+	AggregatorAS     uint32
+	AggregatorAddr   netip.Addr
+	Communities      []uint32
+	ExtCommunities   []uint64
+	LargeCommunities []largeComm
+	PMSI             []byte    // PMSI tunnel attribute value (EVPN type-3)
+	Unknown          []rawAttr // optional transitive attributes we pass through
+}
+
+func (a *pathAttrs) clone() *pathAttrs {
+	c := *a
+	c.ASPath = make([]asSegment, len(a.ASPath))
+	for i, s := range a.ASPath {
+		c.ASPath[i] = asSegment{Type: s.Type, ASNs: append([]uint32(nil), s.ASNs...)}
+	}
+	c.Communities = append([]uint32(nil), a.Communities...)
+	c.ExtCommunities = append([]uint64(nil), a.ExtCommunities...)
+	c.LargeCommunities = append([]largeComm(nil), a.LargeCommunities...)
+	c.PMSI = append([]byte(nil), a.PMSI...)
+	c.Unknown = append([]rawAttr(nil), a.Unknown...)
+	return &c
+}
+
+func (a *pathAttrs) asPathLen() int {
+	n := 0
+	for _, s := range a.ASPath {
+		if s.Type == asSet {
+			n++
+		} else {
+			n += len(s.ASNs)
+		}
+	}
+	return n
+}
+
+func (a *pathAttrs) hasAS(asn uint32) bool {
+	for _, s := range a.ASPath {
+		for _, x := range s.ASNs {
+			if x == asn {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// neighborAS is the leftmost AS in the path (0 if none).
+func (a *pathAttrs) neighborAS() uint32 {
+	if len(a.ASPath) > 0 && a.ASPath[0].Type == asSequence && len(a.ASPath[0].ASNs) > 0 {
+		return a.ASPath[0].ASNs[0]
+	}
+	return 0
+}
+
+func (a *pathAttrs) prepend(asn uint32) {
+	if len(a.ASPath) > 0 && a.ASPath[0].Type == asSequence && len(a.ASPath[0].ASNs) < 255 {
+		a.ASPath[0].ASNs = append([]uint32{asn}, a.ASPath[0].ASNs...)
+		return
+	}
+	a.ASPath = append([]asSegment{{Type: asSequence, ASNs: []uint32{asn}}}, a.ASPath...)
+}
+
+func (a *pathAttrs) asPathString() string {
+	var parts []string
+	for _, s := range a.ASPath {
+		var xs []string
+		for _, x := range s.ASNs {
+			xs = append(xs, strconv.FormatUint(uint64(x), 10))
+		}
+		if s.Type == asSet {
+			parts = append(parts, "{"+strings.Join(xs, ",")+"}")
+		} else {
+			parts = append(parts, strings.Join(xs, " "))
+		}
+	}
+	return strings.Join(parts, " ")
+}
+
+// ---------------------------------------------------------------- UPDATE
+
+type mpReach struct {
+	Fam       afiSafi
+	NextHop   netip.Addr
+	LinkLocal netip.Addr
+	NLRI      []nlri
+	labels    map[nlri][]byte // per-route labels/ESI for EVPN (raw, as received)
+}
+
+type mpUnreach struct {
+	Fam  afiSafi
+	NLRI []nlri
+}
+
+type bgpUpdateMsg struct {
+	Withdrawn []netip.Prefix // classic IPv4 withdrawals
+	Attrs     *pathAttrs
+	NLRI      []netip.Prefix // classic IPv4 NLRI
+	MPReach   *mpReach
+	MPUnreach *mpUnreach
+}
+
+func decodePrefixes(b []byte, v6 bool) ([]netip.Prefix, error) {
+	max, alen := 32, 4
+	if v6 {
+		max, alen = 128, 16
+	}
+	var out []netip.Prefix
+	for len(b) > 0 {
+		bits := int(b[0])
+		if bits > max {
+			return nil, fmt.Errorf("prefix length %d", bits)
+		}
+		n := (bits + 7) / 8
+		if len(b) < 1+n {
+			return nil, fmt.Errorf("truncated prefix")
+		}
+		var a [16]byte
+		copy(a[:alen], b[1:1+n])
+		var addr netip.Addr
+		if v6 {
+			addr = netip.AddrFrom16(a)
+		} else {
+			addr = netip.AddrFrom4([4]byte(a[:4]))
+		}
+		out = append(out, netip.PrefixFrom(addr, bits).Masked())
+		b = b[1+n:]
+	}
+	return out, nil
+}
+
+func appendPrefix(b []byte, p netip.Prefix) []byte {
+	a := p.Addr().AsSlice()
+	b = append(b, byte(p.Bits()))
+	return append(b, a[:(p.Bits()+7)/8]...)
+}
+
+func decodeMPNLRI(fam afiSafi, b []byte, labels map[nlri][]byte) ([]nlri, error) {
+	switch fam {
+	case famIPv4, famIPv6:
+		ps, err := decodePrefixes(b, fam == famIPv6)
+		if err != nil {
+			return nil, err
+		}
+		out := make([]nlri, len(ps))
+		for i, p := range ps {
+			out[i] = nlri{Fam: fam, Prefix: p}
+		}
+		return out, nil
+	case famEVPN:
+		return decodeEVPNNLRI(b, labels)
+	case famVPNv4, famVPNv6:
+		return decodeVPNNLRI(fam, b, labels)
+	}
+	return nil, nil // unknown family: ignored
+}
+
+func decodeUpdate(b []byte, as4 bool) (*bgpUpdateMsg, error) {
+	if len(b) < 4 {
+		return nil, notif(3, 1)
+	}
+	wl := int(binary.BigEndian.Uint16(b[0:2]))
+	if len(b) < 2+wl+2 {
+		return nil, notif(3, 1)
+	}
+	u := &bgpUpdateMsg{}
+	var err error
+	if u.Withdrawn, err = decodePrefixes(b[2:2+wl], false); err != nil {
+		return nil, notif(3, 1)
+	}
+	b = b[2+wl:]
+	al := int(binary.BigEndian.Uint16(b[0:2]))
+	if len(b) < 2+al {
+		return nil, notif(3, 1)
+	}
+	attrBytes := b[2 : 2+al]
+	if u.NLRI, err = decodePrefixes(b[2+al:], false); err != nil {
+		return nil, notif(3, 10)
+	}
+	if al == 0 {
+		if len(u.NLRI) > 0 {
+			return nil, notif(3, 3, attrOrigin)
+		}
+		return u, nil
+	}
+	a := &pathAttrs{}
+	seen := map[uint8]bool{}
+	for len(attrBytes) > 0 {
+		if len(attrBytes) < 3 {
+			return nil, notif(3, 1)
+		}
+		flags, typ := attrBytes[0], attrBytes[1]
+		var l, hl int
+		if flags&flagExtLen != 0 {
+			if len(attrBytes) < 4 {
+				return nil, notif(3, 1)
+			}
+			l, hl = int(binary.BigEndian.Uint16(attrBytes[2:4])), 4
+		} else {
+			l, hl = int(attrBytes[2]), 3
+		}
+		if len(attrBytes) < hl+l {
+			return nil, notif(3, 5)
+		}
+		v := attrBytes[hl : hl+l]
+		attrBytes = attrBytes[hl+l:]
+		if seen[typ] {
+			return nil, notif(3, 1)
+		}
+		seen[typ] = true
+		switch typ {
+		case attrOrigin:
+			if l != 1 || v[0] > 2 {
+				return nil, notif(3, 6)
+			}
+			a.Origin = v[0]
+		case attrASPath:
+			w := 2
+			if as4 {
+				w = 4
+			}
+			for len(v) > 0 {
+				if len(v) < 2 {
+					return nil, notif(3, 11)
+				}
+				st, cnt := v[0], int(v[1])
+				if (st != asSet && st != asSequence) || len(v) < 2+cnt*w {
+					return nil, notif(3, 11)
+				}
+				seg := asSegment{Type: st}
+				for i := 0; i < cnt; i++ {
+					o := 2 + i*w
+					if as4 {
+						seg.ASNs = append(seg.ASNs, binary.BigEndian.Uint32(v[o:]))
+					} else {
+						seg.ASNs = append(seg.ASNs, uint32(binary.BigEndian.Uint16(v[o:])))
+					}
+				}
+				a.ASPath = append(a.ASPath, seg)
+				v = v[2+cnt*w:]
+			}
+		case attrNextHop:
+			if l != 4 {
+				return nil, notif(3, 8)
+			}
+			a.NextHop = addr4(v)
+		case attrMED:
+			if l != 4 {
+				return nil, notif(3, 5)
+			}
+			a.MED, a.HasMED = binary.BigEndian.Uint32(v), true
+		case attrLocalPref:
+			if l != 4 {
+				return nil, notif(3, 5)
+			}
+			a.LocalPref, a.HasLocalPref = binary.BigEndian.Uint32(v), true
+		case attrAtomicAggregate:
+			a.AtomicAggregate = true
+		case attrAggregator:
+			if as4 && l == 8 {
+				a.AggregatorAS, a.AggregatorAddr = binary.BigEndian.Uint32(v), addr4(v[4:])
+			} else if !as4 && l == 6 {
+				a.AggregatorAS, a.AggregatorAddr = uint32(binary.BigEndian.Uint16(v)), addr4(v[2:])
+			} else {
+				return nil, notif(3, 5)
+			}
+		case attrCommunities:
+			if l%4 != 0 {
+				return nil, notif(3, 5)
+			}
+			for i := 0; i < l; i += 4 {
+				a.Communities = append(a.Communities, binary.BigEndian.Uint32(v[i:]))
+			}
+		case attrExtCommunities:
+			if l%8 != 0 {
+				return nil, notif(3, 5)
+			}
+			for i := 0; i < l; i += 8 {
+				a.ExtCommunities = append(a.ExtCommunities, binary.BigEndian.Uint64(v[i:]))
+			}
+		case attrLargeCommunity:
+			if l%12 != 0 {
+				return nil, notif(3, 5)
+			}
+			for i := 0; i < l; i += 12 {
+				a.LargeCommunities = append(a.LargeCommunities, largeComm{binary.BigEndian.Uint32(v[i:]),
+					binary.BigEndian.Uint32(v[i+4:]), binary.BigEndian.Uint32(v[i+8:])})
+			}
+		case attrPMSITunnel:
+			a.PMSI = append([]byte(nil), v...)
+		case attrMPReach:
+			if l < 5 {
+				return nil, notif(3, 9)
+			}
+			fam := mkFam(binary.BigEndian.Uint16(v[0:2]), v[2])
+			nhl := int(v[3])
+			if len(v) < 4+nhl+1 {
+				return nil, notif(3, 9)
+			}
+			r := &mpReach{Fam: fam, labels: map[nlri][]byte{}}
+			nh := v[4 : 4+nhl]
+			switch {
+			case isVPN(fam):
+				r.NextHop, r.LinkLocal = decodeVPNNextHop(nh)
+			default:
+				switch nhl {
+				case 4:
+					r.NextHop = addr4(nh)
+				case 16:
+					r.NextHop = netip.AddrFrom16([16]byte(nh))
+				case 32:
+					r.NextHop = netip.AddrFrom16([16]byte(nh[:16]))
+					r.LinkLocal = netip.AddrFrom16([16]byte(nh[16:]))
+				}
+			}
+			if r.NLRI, err = decodeMPNLRI(fam, v[4+nhl+1:], r.labels); err != nil {
+				return nil, notif(3, 9)
+			}
+			u.MPReach = r
+		case attrMPUnreach:
+			if l < 3 {
+				return nil, notif(3, 9)
+			}
+			fam := mkFam(binary.BigEndian.Uint16(v[0:2]), v[2])
+			r := &mpUnreach{Fam: fam}
+			if r.NLRI, err = decodeMPNLRI(fam, v[3:], nil); err != nil {
+				return nil, notif(3, 9)
+			}
+			u.MPUnreach = r
+		default:
+			if flags&flagOptional == 0 {
+				return nil, notif(3, 2, typ) // unrecognized well-known
+			}
+			if flags&flagTransitive != 0 {
+				a.Unknown = append(a.Unknown, rawAttr{Flags: flags | flagPartial, Type: typ, Value: append([]byte(nil), v...)})
+			}
+		}
+	}
+	if len(u.NLRI) > 0 || (u.MPReach != nil && len(u.MPReach.NLRI) > 0) {
+		for _, t := range []uint8{attrOrigin, attrASPath} {
+			if !seen[t] {
+				return nil, notif(3, 3, t)
+			}
+		}
+	}
+	if len(u.NLRI) > 0 && !seen[attrNextHop] {
+		return nil, notif(3, 3, attrNextHop)
+	}
+	u.Attrs = a
+	return u, nil
+}
+
+func appendAttr(b []byte, flags, typ uint8, v []byte) []byte {
+	if len(v) > 255 {
+		b = append(b, flags|flagExtLen, typ)
+		b = binary.BigEndian.AppendUint16(b, uint16(len(v)))
+	} else {
+		b = append(b, flags&^flagExtLen, typ, byte(len(v)))
+	}
+	return append(b, v...)
+}
+
+// encodeAttrs encodes the path attributes; NEXT_HOP only when withNextHop.
+func encodeAttrs(a *pathAttrs, as4, withNextHop bool) []byte {
+	var b []byte
+	b = appendAttr(b, flagTransitive, attrOrigin, []byte{a.Origin})
+	var path []byte
+	for _, s := range a.ASPath {
+		for i := 0; i < len(s.ASNs); i += 255 {
+			chunk := s.ASNs[i:min(i+255, len(s.ASNs))]
+			path = append(path, s.Type, byte(len(chunk)))
+			for _, x := range chunk {
+				if as4 {
+					path = binary.BigEndian.AppendUint32(path, x)
+				} else if x > 0xffff {
+					path = binary.BigEndian.AppendUint16(path, asTrans)
+				} else {
+					path = binary.BigEndian.AppendUint16(path, uint16(x))
+				}
+			}
+		}
+	}
+	b = appendAttr(b, flagTransitive, attrASPath, path)
+	if withNextHop {
+		nh := a.NextHop.As4()
+		b = appendAttr(b, flagTransitive, attrNextHop, nh[:])
+	}
+	if a.HasMED {
+		b = appendAttr(b, flagOptional, attrMED, binary.BigEndian.AppendUint32(nil, a.MED))
+	}
+	if a.HasLocalPref {
+		b = appendAttr(b, flagTransitive, attrLocalPref, binary.BigEndian.AppendUint32(nil, a.LocalPref))
+	}
+	if a.AtomicAggregate {
+		b = appendAttr(b, flagTransitive, attrAtomicAggregate, nil)
+	}
+	if a.AggregatorAddr.IsValid() {
+		var v []byte
+		if as4 {
+			v = binary.BigEndian.AppendUint32(v, a.AggregatorAS)
+		} else if a.AggregatorAS > 0xffff {
+			v = binary.BigEndian.AppendUint16(v, asTrans)
+		} else {
+			v = binary.BigEndian.AppendUint16(v, uint16(a.AggregatorAS))
+		}
+		ag := a.AggregatorAddr.As4()
+		b = appendAttr(b, flagOptional|flagTransitive, attrAggregator, append(v, ag[:]...))
+	}
+	if len(a.Communities) > 0 {
+		var v []byte
+		for _, c := range a.Communities {
+			v = binary.BigEndian.AppendUint32(v, c)
+		}
+		b = appendAttr(b, flagOptional|flagTransitive, attrCommunities, v)
+	}
+	if len(a.ExtCommunities) > 0 {
+		var v []byte
+		for _, c := range a.ExtCommunities {
+			v = binary.BigEndian.AppendUint64(v, c)
+		}
+		b = appendAttr(b, flagOptional|flagTransitive, attrExtCommunities, v)
+	}
+	if len(a.PMSI) > 0 {
+		b = appendAttr(b, flagOptional|flagTransitive, attrPMSITunnel, a.PMSI)
+	}
+	if len(a.LargeCommunities) > 0 {
+		var v []byte
+		for _, c := range a.LargeCommunities {
+			v = binary.BigEndian.AppendUint32(v, c[0])
+			v = binary.BigEndian.AppendUint32(v, c[1])
+			v = binary.BigEndian.AppendUint32(v, c[2])
+		}
+		b = appendAttr(b, flagOptional|flagTransitive, attrLargeCommunity, v)
+	}
+	for _, u := range a.Unknown {
+		b = appendAttr(b, u.Flags, u.Type, u.Value)
+	}
+	return b
+}
+
+// encodeUpdate encodes a classic IPv4 UPDATE (NLRI/withdrawn in the base message).
+func encodeUpdate(u *bgpUpdateMsg, as4 bool) []byte {
+	var w []byte
+	for _, p := range u.Withdrawn {
+		w = appendPrefix(w, p)
+	}
+	var attrs []byte
+	if u.Attrs != nil && len(u.NLRI) > 0 {
+		attrs = encodeAttrs(u.Attrs, as4, true)
+	}
+	b := binary.BigEndian.AppendUint16(nil, uint16(len(w)))
+	b = append(b, w...)
+	b = binary.BigEndian.AppendUint16(b, uint16(len(attrs)))
+	b = append(b, attrs...)
+	for _, p := range u.NLRI {
+		b = appendPrefix(b, p)
+	}
+	return bgpMessage(bgpUpdate, b)
+}
+
+func appendNLRI(b []byte, n nlri, label []byte) []byte {
+	if n.Fam == famEVPN {
+		return appendEVPNNLRI(b, n, label)
+	}
+	if isVPN(n.Fam) {
+		return appendVPNNLRI(b, n, label)
+	}
+	return appendPrefix(b, n.Prefix)
+}
+
+// encodeMPUpdate encodes an UPDATE for a non-classic family. reach/withdraw may be empty
+// (both empty = End-of-RIB marker). label supplies per-route EVPN labels.
+func encodeMPUpdate(fam afiSafi, a *pathAttrs, reach, withdraw []nlri, as4 bool, label func(nlri) []byte) []byte {
+	var attrs []byte
+	if len(reach) > 0 && a != nil {
+		attrs = encodeAttrs(a, as4, false)
+		v := binary.BigEndian.AppendUint16(nil, fam.afi())
+		v = append(v, fam.safi())
+		nh := a.NextHop.AsSlice()
+		if a.LinkLocal.IsValid() && a.NextHop.Is6() {
+			nh = append(nh, a.LinkLocal.AsSlice()...)
+		}
+		if isVPN(fam) {
+			nh = encodeVPNNextHop(fam, a.NextHop, a.LinkLocal)
+		}
+		v = append(v, byte(len(nh)))
+		v = append(v, nh...)
+		v = append(v, 0)
+		for _, n := range reach {
+			var l []byte
+			if label != nil {
+				l = label(n)
+			}
+			v = appendNLRI(v, n, l)
+		}
+		attrs = appendAttr(attrs, flagOptional, attrMPReach, v)
+	}
+	if len(withdraw) > 0 || len(reach) == 0 {
+		v := binary.BigEndian.AppendUint16(nil, fam.afi())
+		v = append(v, fam.safi())
+		for _, n := range withdraw {
+			var l []byte
+			if label != nil {
+				l = label(n)
+			}
+			v = appendNLRI(v, n, l)
+		}
+		attrs = appendAttr(attrs, flagOptional, attrMPUnreach, v)
+	}
+	b := binary.BigEndian.AppendUint16(nil, 0)
+	b = binary.BigEndian.AppendUint16(b, uint16(len(attrs)))
+	return bgpMessage(bgpUpdate, append(b, attrs...))
+}
+
+// ---------------------------------------------------------------- misc
+
+func encodeNotification(n *notifyError) []byte {
+	return bgpMessage(bgpNotification, append([]byte{n.Code, n.Subcode}, n.Data...))
+}
+
+func decodeNotification(b []byte) *notifyError {
+	if len(b) < 2 {
+		return notif(0, 0)
+	}
+	return &notifyError{Code: b[0], Subcode: b[1], Data: b[2:]}
+}
+
+func encodeKeepalive() []byte { return bgpMessage(bgpKeepalive, nil) }
+
+// encodeRouteRefresh builds a ROUTE-REFRESH message (RFC 2918) for one family.
+func encodeRouteRefresh(f afiSafi) []byte {
+	b := binary.BigEndian.AppendUint16(nil, f.afi())
+	return bgpMessage(bgpRouteRefresh, append(b, 0, f.safi()))
+}

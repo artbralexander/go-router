@@ -1,0 +1,43 @@
+//go:build !linux
+
+package main
+
+import (
+	"errors"
+	"net"
+	"net/netip"
+	"syscall"
+)
+
+var errNotLinux = errors.New("only supported on Linux")
+
+func newFIB() (FIB, error) { return nil, errNotLinux }
+
+func openOSPFSocket(ifc *ifaceInfo) (pktConn, error) { return nil, errNotLinux }
+
+func openISISSocket(ifc *ifaceInfo) (frameConn, error) { return nil, errNotLinux }
+
+func newEVPNDataplane() (evpnDataplane, error) { return nil, errNotLinux }
+
+func listenUDPDevice(ifname string, port int) (net.PacketConn, error) { return nil, errNotLinux }
+
+func openICMPv6Socket(ifc *ifaceInfo) (icmp6Conn, error) { return nil, errNotLinux }
+
+var _ = net.HardwareAddr(nil)
+var _ = netip.Addr{}
+
+func addrReplace(string, netip.Prefix, uint32, uint32) error { return errNotLinux }
+
+func addrDelete(string, netip.Prefix) error { return errNotLinux }
+
+func listenUDP6Device(string, int) (net.PacketConn, error) { return nil, errNotLinux }
+
+func bindToDevice(string) func(network, address string, c syscall.RawConn) error { return nil }
+
+func newTableFIB(uint32) (FIB, error) { return nil, errNotLinux }
+
+func mplsAvailable() bool { return false }
+
+func mplsPopToVRF(uint32, int, bool) error { return errNotLinux }
+
+func newVRFDataplane() (vrfDataplane, error) { return nil, errNotLinux }

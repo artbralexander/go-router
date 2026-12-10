@@ -1,0 +1,95 @@
+name: bgplab
+
+x-frr: &frr
+  image: quay.io/frrouting/frr:10.2.1
+  privileged: true
+  sysctls:
+    - net.ipv4.ip_forward=1
+    - net.ipv6.conf.all.disable_ipv6=0
+    - net.ipv6.conf.all.forwarding=1
+
+services:
+  gorouter:
+    build: .
+    container_name: go-router
+    hostname: go-router
+    cap_add: [NET_ADMIN, NET_RAW, SYS_ADMIN]
+    environment:
+      EVPN_HOST: 192.168.100.11/24
+    sysctls:
+      - net.ipv4.ip_forward=1
+      - net.ipv4.conf.all.rp_filter=0
+      - net.ipv4.tcp_l3mdev_accept=1
+      - net.ipv6.conf.all.disable_ipv6=0
+      - net.ipv6.conf.all.forwarding=1
+    volumes:
+      - ./lab/gorouter.json:/etc/bgprouter/config.json:ro
+    networks:
+      net_bgp: {ipv4_address: 10.91.1.2, ipv6_address: "fd00:91:1::2"}
+      net_ospf: {ipv4_address: 10.91.2.2, ipv6_address: "fd00:91:2::2"}
+      net_isis: {ipv4_address: 10.91.3.2, ipv6_address: "fd00:91:3::2"}
+      net_evpn: {ipv4_address: 10.91.4.2}
+
+  frr-bgp:
+    <<: *frr
+    container_name: frr-bgp
+    hostname: frr-bgp
+    entrypoint: ["/bin/sh", "/setup.sh"]
+    command: []
+    volumes:
+      - ./lab/daemons:/etc/frr/daemons
+      - ./lab/vtysh.conf:/etc/frr/vtysh.conf
+      - ./lab/frr-bgp/frr.conf:/etc/frr/frr.conf
+      - ./lab/frr-bgp/setup.sh:/setup.sh:ro
+    networks:
+      net_bgp: {ipv4_address: 10.91.1.3, ipv6_address: "fd00:91:1::3"}
+
+  frr-ospf:
+    <<: *frr
+    container_name: frr-ospf
+    hostname: frr-ospf
+    volumes:
+      - ./lab/daemons:/etc/frr/daemons
+      - ./lab/vtysh.conf:/etc/frr/vtysh.conf
+      - ./lab/frr-ospf/frr.conf:/etc/frr/frr.conf
+    networks:
+      net_ospf: {ipv4_address: 10.91.2.3, ipv6_address: "fd00:91:2::3"}
+
+  frr-isis:
+    <<: *frr
+    container_name: frr-isis
+    hostname: frr-isis
+    volumes:
+      - ./lab/daemons:/etc/frr/daemons
+      - ./lab/vtysh.conf:/etc/frr/vtysh.conf
+      - ./lab/frr-isis/frr.conf:/etc/frr/frr.conf
+    networks:
+      net_isis: {ipv4_address: 10.91.3.3, ipv6_address: "fd00:91:3::3"}
+
+  frr-evpn:
+    <<: *frr
+    container_name: frr-evpn
+    hostname: frr-evpn
+    entrypoint: ["/bin/sh", "/setup.sh"]
+    command: []
+    volumes:
+      - ./lab/daemons:/etc/frr/daemons
+      - ./lab/vtysh.conf:/etc/frr/vtysh.conf
+      - ./lab/frr-evpn/frr.conf:/etc/frr/frr.conf
+      - ./lab/frr-evpn/setup.sh:/setup.sh:ro
+    networks:
+      net_evpn: {ipv4_address: 10.91.4.3}
+
+
+networks:
+  net_bgp:
+    enable_ipv6: true
+    ipam: {config: [{subnet: 10.91.1.0/24}, {subnet: "fd00:91:1::/64"}]}
+  net_ospf:
+    enable_ipv6: true
+    ipam: {config: [{subnet: 10.91.2.0/24}, {subnet: "fd00:91:2::/64"}]}
+  net_isis:
+    enable_ipv6: true
+    ipam: {config: [{subnet: 10.91.3.0/24}, {subnet: "fd00:91:3::/64"}]}
+  net_evpn:
+    ipam: {config: [{subnet: 10.91.4.0/24}]}

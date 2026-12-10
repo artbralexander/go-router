@@ -1,0 +1,140 @@
+# VRFs, MPLS VPNv4/VPNv6 and EVPN type-5
+
+This document explains how VRFs and route leaking work in bgprouter: what each VRF gets,
+how routes move between a VRF and the VPN address families, and how they reach the kernel.
+The code is in [vrf.go](../vrf.go), [vrf_config.go](../vrf_config.go) and
+[vpn_msg.go](../vpn_msg.go), with the netlink side in [dp_linux.go](../dp_linux.go) and
+[netlink_msg.go](../netlink_msg.go).
+
+## What a VRF is here
+
+Each `vrf definition NAME` gets:
+
+- **A Linux VRF device** `NAME`, bound to its own kernel routing table. Interfaces with
+  `vrf forwarding NAME` are enslaved to it, and their addresses are then re-applied,
+  because enslaving cycles the link and can drop IPv6 addresses.
+- **Its own RIB.** Its connected routes come only from the VRF's interfaces. The default
+  RIB in turn ignores those interfaces.
+- **Its own BGP instance**, with the same AS and router ID as the default instance. It
+  holds the VRF's `network`/`redistribute` statements and its CE neighbors. A VRF instance
+  never listens on its own. It dials out bound to the VRF device (`SO_BINDTODEVICE`), and
+  the default instance's listener hands it incoming connections. Accepting in a VRF needs
+  `net.ipv4.tcp_l3mdev_accept=1`; the router sets it, or it must come from the container
+  runtime when `/proc/sys` is read-only.
+
+| Setting | Default |
+|---|---|
+| `table` | 1001, 1002, … (in definition order) |
+| `mpls label` | 1000, 1001, … (one label per VRF) |
+| EVPN RD | `router-id:VNI` |
+| EVPN route targets (when none are configured) | `ASN:VNI` (FRR's "auto") |
+
+## Address families
+
+| Command | Family | Wire format |
+|---|---|---|
+| `address-family vpnv4 unicast` | AFI 1 / SAFI 128 | label, RD, IPv4 prefix (RFC 4364, RFC 8277) |
+| `address-family vpnv6 unicast` | AFI 2 / SAFI 128 | label, RD, IPv6 prefix (RFC 4659) |
+| `address-family l2vpn evpn` | AFI 25 / SAFI 70 | type-5: RD, prefix, gateway IP 0, label = L3VNI (RFC 9136) |
+
+The VPN next hop carries a zero RD. Over an IPv4 session, a VPNv6 next hop is sent
+IPv4-mapped (24 bytes). Withdrawals carry the label `0x800000`.
+
+## Route leaking
+
+The leaker runs in its own goroutine. BGP instances call its hooks (`onBest`, `onVPN`)
+with their own lock held, so the leaker only queues events from those calls. It then
+processes the queue taking one instance's lock at a time, which avoids lock-order
+inversion between the default and the VRF instances.
+
+### Export: VRF to VPN
+
+A best path in the VRF can be learned from a CE, or come from a `network` or
+`redistribute` statement. When it changes:
+
+1. The VRF's `export map` route-map runs (if configured).
+2. If the VRF has an `rd` and export route targets, the path is originated in the default
+   instance as a VPNv4/VPNv6 route: `{RD, prefix}`, the VRF label, and the export RTs
+   (replacing any RTs it carried).
+3. If the VRF has a `vni`, the path is also originated as an EVPN type-5 route. It
+   carries the EVPN RD and route targets, label = VNI, encapsulation VXLAN, the router-MAC
+   extended community, and the VTEP as next hop.
+
+Paths that were themselves imported into the VRF are never exported again: there is no
+transit between PEs.
+
+### Import: VPN to VRF
+
+A VPN or type-5 best path is a candidate when it was learned from a peer and carries
+a route target in the VRF's import list. Type-5 paths additionally need a router MAC and
+a VNI. The leaker then:
+
+1. Runs the VRF's `import map` route-map.
+2. Adds the path to the VRF's BGP instance as an *imported* path. Imported paths take
+   part in best-path selection as internal (iBGP) paths, and are advertised to the VRF's
+   CEs like any other best path.
+3. Lets the VRF RIB install the result with administrative distance 200.
+
+A live route-map change re-runs both directions for every route (`VRFs.ApplyPolicy`).
+
+## Forwarding
+
+### EVPN type-5 (symmetric IRB)
+
+Per VRF, the router creates an L3VNI bridge `l3br<VNI>` (its MAC is the router MAC) and a
+VXLAN device `l3vx<VNI>`, with learning off. Both are enslaved to the VRF. For each
+imported prefix:
+
+```
+ip route add PREFIX via VTEP dev l3br<VNI> onlink vrf NAME                (IPv4)
+ip -6 route add PREFIX via ::ffff:VTEP dev l3br<VNI> onlink vrf NAME      (IPv6)
+ip neigh add VTEP and ::ffff:VTEP lladdr REMOTE-RMAC dev l3br<VNI> nud permanent
+bridge fdb add REMOTE-RMAC dev l3vx<VNI> dst VTEP
+```
+
+IPv6 routes cannot use `RTA_VIA` with an IPv4 address, so the IPv4-mapped gateway is used,
+as FRR does. Neighbor and FDB entries are reference-counted per (VRF, VTEP, router MAC).
+
+### MPLS VPN
+
+An imported VPN route becomes `PREFIX encap mpls LABEL via NEXT-HOP` in the VRF table.
+The next hop toward the remote PE is resolved through the default table. Incoming
+packets are handled by a per-VRF label entry, "pop and look up in the VRF".
+
+This needs kernel MPLS (`CONFIG_MPLS_ROUTING`, `/proc/sys/net/mpls/platform_labels`). When
+it is missing:
+- the router logs one warning;
+- VPN routes are still exchanged and shown in the VRF RIB (`show ip route vrf NAME`), but
+  are not programmed;
+- in the RIB they stay without the `*` (FIB) flag.
+
+## Inspecting
+
+```
+show vrf [detail]
+show ip route vrf NAME              show ipv6 route vrf NAME
+show ip bgp vrf NAME [PREFIX]       show bgp vrf NAME summary
+show bgp ipv4 vpn                   show bgp ipv6 vpn         show bgp l2vpn evpn
+```
+
+The API exposes the same data: `GET /api/vrfs`, plus `?vrf=NAME` on `/api/rib`,
+`/api/routes` and `/api/bgp/*`.
+
+## Lab coverage
+
+[lab/verify.sh](../lab/verify.sh) checks the following.
+
+**VRF `red`** (EVPN type-5, against `frr-evpn`):
+- route exchange in both directions, IPv4 and IPv6;
+- kernel routes and router-MAC neighbor entries;
+- isolation from the default table;
+- ping and ping6 between `host3` and `host4`.
+
+**VRF `blue`** (MPLS VPN, against `frr-bgp`):
+- VPNv4/VPNv6 exchange with RDs and labels;
+- import into the VRF on both sides;
+- route-target separation between the VRFs.
+
+Not covered by the lab:
+- MPLS forwarding (the lab kernel lacks it);
+- BGP sessions with CEs inside a VRF. The unit tests cover leaking with CE paths, but not the VRF-bound TCP session itself.

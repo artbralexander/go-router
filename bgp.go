@@ -1,0 +1,751 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"math/rand"
+	"net"
+	"net/netip"
+	"sort"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+// ============================================================================
+// BGP speaker: peers and sessions (FSM). The RIB lives in bgp_rib.go.
+// ============================================================================
+
+type BGP struct {
+	cfg      *BGPConfig
+	routerID netip.Addr
+	mrib     *MainRIB
+	peers    map[netip.Addr]*Peer
+	log      *slog.Logger
+
+	mu       sync.Mutex // guards everything below (the BGP RIB)
+	dests    map[nlri]*bgpDest
+	sessions map[*session]struct{}
+	networks map[netip.Prefix]bool
+	redist   map[netip.Prefix]Route
+	// onEVPN is called (with mu held) whenever the best path of an EVPN route changes.
+	onEVPN func(n nlri, best *bgpPath)
+	// pol is the compiled routing policy (route-maps, prefix-lists, community lists).
+	pol   *routePolicy
+	netRM map[netip.Prefix]string
+
+	// VRF instances: vrf names the VRF device sessions are bound to; they do
+	// not listen themselves (the default instance hands connections over).
+	vrf string
+	// onBest is called (with mu held) when an IPv4/IPv6 best path changes
+	// (VRF instances: export to VPN); onVPN when a VPNv4/VPNv6 or EVPN type-5
+	// best path changes (default instance: import into VRFs).
+	onBest func(n nlri, best *bgpPath)
+	onVPN  func(n nlri, best *bgpPath)
+	// acceptVRF finds the VRF peer for a connection the default instance
+	// accepted from an unknown address.
+	acceptVRF func(conn net.Conn, remote netip.Addr) *Peer
+}
+
+func newBGP(cfg *BGPConfig, routerID netip.Addr, mrib *MainRIB) (*BGP, error) {
+	b := &BGP{
+		cfg: cfg, routerID: routerID, mrib: mrib,
+		peers:    map[netip.Addr]*Peer{},
+		log:      slog.With("proto", "bgp"),
+		dests:    map[nlri]*bgpDest{},
+		sessions: map[*session]struct{}{},
+		networks: map[netip.Prefix]bool{},
+		redist:   map[netip.Prefix]Route{},
+		netRM:    map[netip.Prefix]string{},
+	}
+	for _, n := range cfg.Neighbors {
+		a, err := netip.ParseAddr(n.Address)
+		if err != nil {
+			return nil, fmt.Errorf("bad neighbor address %q", n.Address)
+		}
+		a = a.Unmap()
+		if n.RemoteAS == 0 {
+			return nil, fmt.Errorf("neighbor %s: remote_as required", a)
+		}
+		if n.Port == 0 {
+			n.Port = 179
+		}
+		p := &Peer{bgp: b, cfg: n, addr: a, ibgp: n.RemoteAS == cfg.ASN, state: "Idle", kick: make(chan struct{}, 1)}
+		fams := n.Families
+		if len(fams) == 0 {
+			fams = []string{"ipv4", "ipv6"}
+		}
+		for _, f := range fams {
+			fam, err := parseFamily(f)
+			if err != nil {
+				return nil, fmt.Errorf("neighbor %s: %w", a, err)
+			}
+			p.families = append(p.families, fam)
+		}
+		if n.NextHopIPv6 != "" {
+			if p.nh6, err = netip.ParseAddr(n.NextHopIPv6); err != nil || !p.nh6.Is6() {
+				return nil, fmt.Errorf("neighbor %s: bad next_hop_ipv6", a)
+			}
+		}
+		b.peers[a] = p
+	}
+	for _, s := range cfg.Networks {
+		p, err := netip.ParsePrefix(s)
+		if err != nil {
+			return nil, fmt.Errorf("bad network %q", s)
+		}
+		b.networks[p.Masked()] = true
+		if rm := cfg.NetworkRouteMap[s]; rm != "" {
+			b.netRM[p.Masked()] = rm
+		}
+	}
+	return b, nil
+}
+
+func (b *BGP) Run(ctx context.Context) error {
+	b.mu.Lock()
+	for p := range b.networks {
+		b.originate(prefixNLRI(p), &pathAttrs{Origin: originIGP}, b.netRM[p])
+	}
+	b.mu.Unlock()
+
+	if b.vrf != "" {
+		b.log.Info("vrf instance started", "vrf", b.vrf, "asn", b.cfg.ASN)
+		for _, p := range b.peers {
+			go p.run(ctx)
+		}
+		go b.redistLoop(ctx)
+		<-ctx.Done()
+		return nil
+	}
+	lc := net.ListenConfig{}
+	ln, err := lc.Listen(ctx, "tcp", b.cfg.Listen)
+	if err != nil {
+		return fmt.Errorf("bgp listen: %w", err)
+	}
+	b.log.Info("listening", "addr", b.cfg.Listen, "asn", b.cfg.ASN, "router_id", b.routerID)
+	go func() {
+		<-ctx.Done()
+		ln.Close()
+	}()
+	for _, p := range b.peers {
+		go p.run(ctx)
+	}
+	go b.redistLoop(ctx)
+	for {
+		conn, err := ln.Accept()
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil
+			}
+			b.log.Warn("accept", "err", err)
+			continue
+		}
+		ra := conn.RemoteAddr().(*net.TCPAddr).AddrPort().Addr().Unmap()
+		p := b.peers[ra]
+		if p == nil && b.acceptVRF != nil {
+			p = b.acceptVRF(conn, ra)
+		}
+		if p == nil {
+			b.log.Info("rejecting connection from unconfigured peer", "addr", ra)
+			conn.Close()
+			continue
+		}
+		go p.handleConn(conn, false)
+	}
+}
+
+// Shutdown sends Cease to every established peer.
+func (b *BGP) Shutdown() {
+	b.mu.Lock()
+	ss := make([]*session, 0, len(b.sessions))
+	for s := range b.sessions {
+		ss = append(ss, s)
+	}
+	b.mu.Unlock()
+	for _, s := range ss {
+		s.abort(notif(6, 2))
+	}
+}
+
+func (b *BGP) redistLoop(ctx context.Context) {
+	if len(b.cfg.Redistribute) == 0 {
+		return
+	}
+	ch := b.mrib.Subscribe()
+	tick := time.NewTicker(10 * time.Second)
+	defer tick.Stop()
+	for {
+		set := b.mrib.RedistSet("bgp", b.cfg.Redistribute)
+		b.mu.Lock()
+		for p := range b.redist {
+			if _, ok := set[p]; !ok {
+				delete(b.redist, p)
+				if !b.networks[p] {
+					b.removePath(prefixNLRI(p), nil)
+				}
+			}
+		}
+		for p, r := range set {
+			if old, ok := b.redist[p]; ok && old.same(&r) {
+				continue
+			}
+			b.redist[p] = r
+			if !b.networks[p] {
+				b.originate(prefixNLRI(p), &pathAttrs{Origin: originIncomplete, MED: r.Metric, HasMED: true}, b.cfg.RedistRouteMap[r.Proto])
+			}
+		}
+		b.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return
+		case <-ch:
+		case <-tick.C:
+		}
+	}
+}
+
+// ---------------------------------------------------------------- peers
+
+type Peer struct {
+	bgp      *BGP
+	cfg      NeighborConfig
+	addr     netip.Addr
+	ibgp     bool
+	families []afiSafi
+	nh6      netip.Addr
+	kick     chan struct{}
+
+	mu        sync.Mutex
+	state     string
+	sessions  map[*session]struct{}
+	est       *session
+	upSince   time.Time
+	lastError string
+	msgIn     atomic.Uint64
+	msgOut    atomic.Uint64
+}
+
+func (p *Peer) run(ctx context.Context) {
+	retry := time.Duration(p.bgp.cfg.ConnectRetry) * time.Second
+	for {
+		p.mu.Lock()
+		idle := len(p.sessions) == 0
+		if idle {
+			p.state = "Active"
+		}
+		p.mu.Unlock()
+		if idle && !p.cfg.Passive {
+			p.setState("Connect")
+			d := net.Dialer{Timeout: 5 * time.Second}
+			if la, err := netip.ParseAddr(p.cfg.LocalAddress); err == nil {
+				d.LocalAddr = &net.TCPAddr{IP: la.AsSlice()}
+			}
+			if vrf := p.bgp.vrf; vrf != "" {
+				d.Control = bindToDevice(vrf)
+			}
+			conn, err := d.DialContext(ctx, "tcp", netip.AddrPortFrom(p.addr, uint16(p.cfg.Port)).String())
+			if err == nil {
+				go p.handleConn(conn, true)
+			} else {
+				p.mu.Lock()
+				p.lastError = err.Error()
+				if len(p.sessions) == 0 {
+					p.state = "Active"
+				}
+				p.mu.Unlock()
+			}
+		}
+		jitter := time.Duration(rand.Int63n(int64(retry) / 4))
+		select {
+		case <-ctx.Done():
+			return
+		case <-p.kick:
+		case <-time.After(retry - jitter):
+		}
+	}
+}
+
+func (p *Peer) setState(s string) {
+	p.mu.Lock()
+	p.state = s
+	p.mu.Unlock()
+}
+
+func (p *Peer) handleConn(conn net.Conn, outbound bool) {
+	s := &session{
+		peer: p, conn: conn, outbound: outbound,
+		done: make(chan struct{}), qsig: make(chan struct{}, 1),
+		adjOut:   map[nlri]struct{}{},
+		families: map[afiSafi]bool{},
+		adjIn:    adjInFor(p.cfg),
+	}
+	s.localAddr = conn.LocalAddr().(*net.TCPAddr).AddrPort().Addr().Unmap()
+	s.local4, s.local6, s.local6LL, s.ifindex = localAddrsFor(s.localAddr)
+	if !s.local4.IsValid() && s.localAddr.Is4() {
+		s.local4 = s.localAddr
+	}
+	if !s.local6.IsValid() && s.localAddr.Is6() && !s.localAddr.IsLinkLocalUnicast() {
+		s.local6 = s.localAddr
+	}
+	if p.nh6.IsValid() {
+		s.local6 = p.nh6
+	}
+	p.mu.Lock()
+	if p.sessions == nil {
+		p.sessions = map[*session]struct{}{}
+	}
+	p.sessions[s] = struct{}{}
+	p.mu.Unlock()
+
+	err := s.run()
+
+	s.close()
+	p.mu.Lock()
+	delete(p.sessions, s)
+	wasEst := p.est == s
+	if wasEst {
+		p.est = nil
+	}
+	if err != nil {
+		p.lastError = err.Error()
+	}
+	if p.est != nil {
+		p.state = "Established"
+	} else if len(p.sessions) == 0 {
+		p.state = "Idle"
+	}
+	p.mu.Unlock()
+	if wasEst {
+		p.bgp.log.Warn("session down", "peer", p.addr, "err", err)
+		p.bgp.sessionDown(s)
+	} else if err != nil && !errors.Is(err, errCollision) {
+		p.bgp.log.Debug("connection closed", "peer", p.addr, "err", err)
+	}
+	select {
+	case p.kick <- struct{}{}:
+	default:
+	}
+}
+
+var errCollision = errors.New("connection collision")
+
+// resolveCollision implements RFC 4271 6.8 when s has received an OPEN.
+func (p *Peer) resolveCollision(s *session) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for o := range p.sessions {
+		if o == s {
+			continue
+		}
+		switch o.state {
+		case "Established":
+			return errCollision
+		case "OpenConfirm":
+			// keep the connection opened by the side with the higher BGP identifier
+			keepOutbound := p.bgp.routerID.Compare(s.remoteID) > 0
+			if s.outbound != keepOutbound {
+				return errCollision
+			}
+			go o.abort(notif(6, 7))
+		}
+	}
+	s.state = "OpenConfirm"
+	p.state = "OpenConfirm"
+	return nil
+}
+
+// ---------------------------------------------------------------- session
+
+type session struct {
+	peer      *Peer
+	conn      net.Conn
+	outbound  bool
+	localAddr netip.Addr
+	local4    netip.Addr // our IPv4 address on the interface toward the peer
+	local6    netip.Addr // our global IPv6 address on that interface
+	local6LL  netip.Addr // our link-local IPv6 address on that interface
+	ifindex   int
+	state     string // guarded by peer.mu
+	remoteID  netip.Addr
+	as4       bool
+	hold      time.Duration
+	refresh   bool
+	families  map[afiSafi]bool // negotiated
+
+	writeMu   sync.Mutex
+	qmu       sync.Mutex
+	queue     [][]byte
+	qsig      chan struct{}
+	done      chan struct{}
+	closeOnce sync.Once
+
+	adjOut map[nlri]struct{} // guarded by BGP.mu
+	// adjIn is the pre-policy Adj-RIB-In, kept only with soft-reconfiguration
+	// inbound (nil otherwise). Guarded by BGP.mu.
+	adjIn map[nlri]adjInRoute
+}
+
+type adjInRoute struct {
+	attrs *pathAttrs
+	extra []byte
+}
+
+func (s *session) close() {
+	s.closeOnce.Do(func() {
+		close(s.done)
+		s.conn.Close()
+	})
+}
+
+func (s *session) write(b []byte) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	_ = s.conn.SetWriteDeadline(time.Now().Add(30 * time.Second))
+	_, err := s.conn.Write(b)
+	if err == nil {
+		s.peer.msgOut.Add(1)
+	}
+	return err
+}
+
+// abort sends a NOTIFICATION and tears the connection down.
+func (s *session) abort(n *notifyError) {
+	select {
+	case <-s.done:
+		return
+	default:
+	}
+	_ = s.write(encodeNotification(n))
+	s.close()
+}
+
+func (s *session) enqueue(b []byte) {
+	s.qmu.Lock()
+	s.queue = append(s.queue, b)
+	s.qmu.Unlock()
+	select {
+	case s.qsig <- struct{}{}:
+	default:
+	}
+}
+
+func (s *session) setState(st string) {
+	s.peer.mu.Lock()
+	s.state = st
+	s.peer.state = st
+	s.peer.mu.Unlock()
+}
+
+// receivedNotification wraps a NOTIFICATION sent by the peer (never echoed back).
+type receivedNotification struct{ n *notifyError }
+
+func (r *receivedNotification) Error() string { return "received NOTIFICATION: " + r.n.Error() }
+
+func (s *session) read(timeout time.Duration) (uint8, []byte, error) {
+	if timeout > 0 {
+		_ = s.conn.SetReadDeadline(time.Now().Add(timeout))
+	} else {
+		_ = s.conn.SetReadDeadline(time.Time{})
+	}
+	typ, body, err := readBGPMessage(s.conn)
+	if err != nil {
+		var ne net.Error
+		if errors.As(err, &ne) && ne.Timeout() {
+			return 0, nil, notif(4, 0)
+		}
+		return 0, nil, err
+	}
+	s.peer.msgIn.Add(1)
+	if typ == bgpNotification {
+		return 0, nil, &receivedNotification{decodeNotification(body)}
+	}
+	return typ, body, nil
+}
+
+// fail reports err to the peer if it is a protocol error.
+func (s *session) fail(err error) error {
+	if ne, ok := err.(*notifyError); ok {
+		_ = s.write(encodeNotification(ne))
+	}
+	return err
+}
+
+func (s *session) run() error {
+	b := s.peer.bgp
+	s.setState("OpenSent")
+	open := &bgpOpenMsg{ASN: b.cfg.ASN, HoldTime: uint16(b.cfg.HoldTime), RouterID: b.routerID, Families: s.peer.families}
+	if err := s.write(encodeOpen(open)); err != nil {
+		return err
+	}
+	typ, body, err := s.read(4 * time.Minute)
+	if err != nil {
+		return s.fail(err)
+	}
+	if typ != bgpOpen {
+		return s.fail(notif(5, 1))
+	}
+	o, err := decodeOpen(body)
+	if err != nil {
+		return s.fail(err)
+	}
+	if o.ASN != s.peer.cfg.RemoteAS {
+		return s.fail(notif(2, 2))
+	}
+	if o.HoldTime == 1 || o.HoldTime == 2 {
+		return s.fail(notif(2, 6))
+	}
+	if !o.RouterID.IsValid() || o.RouterID.IsUnspecified() || (o.RouterID == b.routerID && !s.peer.ibgp) {
+		return s.fail(notif(2, 3))
+	}
+	s.remoteID = o.RouterID
+	s.as4 = o.FourByteAS
+	s.refresh = o.RouteRefresh
+	s.hold = time.Duration(min(o.HoldTime, uint16(b.cfg.HoldTime))) * time.Second
+	for _, f := range o.Families {
+		for _, mine := range s.peer.families {
+			if f == mine {
+				s.families[f] = true
+			}
+		}
+	}
+	if err := s.peer.resolveCollision(s); err != nil {
+		_ = s.write(encodeNotification(notif(6, 7)))
+		return err
+	}
+	if err := s.write(encodeKeepalive()); err != nil {
+		return err
+	}
+	wait := s.hold
+	if wait == 0 {
+		wait = 4 * time.Minute
+	}
+	typ, _, err = s.read(wait)
+	if err != nil {
+		return s.fail(err)
+	}
+	if typ != bgpKeepalive {
+		return s.fail(notif(5, 2))
+	}
+
+	p := s.peer
+	p.mu.Lock()
+	if p.est != nil {
+		p.mu.Unlock()
+		_ = s.write(encodeNotification(notif(6, 7)))
+		return errCollision
+	}
+	s.state = "Established"
+	p.state = "Established"
+	p.est = s
+	p.upSince = time.Now()
+	p.lastError = ""
+	p.mu.Unlock()
+	var fams []string
+	for f := range s.families {
+		fams = append(fams, f.String())
+	}
+	sort.Strings(fams)
+	b.log.Info("session established", "peer", p.addr, "remote_as", o.ASN, "router_id", o.RouterID,
+		"hold", s.hold, "as4", s.as4, "families", fams)
+
+	go s.writer()
+	b.sessionUp(s)
+
+	for {
+		typ, body, err := s.read(s.hold)
+		if err != nil {
+			return s.fail(err)
+		}
+		switch typ {
+		case bgpKeepalive:
+		case bgpUpdate:
+			u, err := decodeUpdate(body, s.as4)
+			if err != nil {
+				return s.fail(err)
+			}
+			b.handleUpdate(s, u)
+		case bgpRouteRefresh:
+			b.routeRefresh(s, body)
+		case bgpOpen:
+			return s.fail(notif(5, 3))
+		default:
+			return s.fail(notif(1, 3, typ))
+		}
+	}
+}
+
+func (s *session) writer() {
+	var tick <-chan time.Time
+	if s.hold > 0 {
+		t := time.NewTicker(s.hold / 3)
+		defer t.Stop()
+		tick = t.C
+	}
+	for {
+		select {
+		case <-s.done:
+			return
+		case <-tick:
+			if err := s.write(encodeKeepalive()); err != nil {
+				s.close()
+				return
+			}
+		case <-s.qsig:
+			s.qmu.Lock()
+			q := s.queue
+			s.queue = nil
+			s.qmu.Unlock()
+			for _, m := range q {
+				if err := s.write(m); err != nil {
+					s.close()
+					return
+				}
+			}
+		}
+	}
+}
+
+// Clear resets the session to one neighbor ("*" = all) with Cease/Administrative Reset.
+func (b *BGP) Clear(target string) error {
+	found := false
+	for a, p := range b.peers {
+		if target != "*" && a.String() != target {
+			continue
+		}
+		found = true
+		p.mu.Lock()
+		s := p.est
+		p.mu.Unlock()
+		if s != nil {
+			s.abort(notif(6, 4))
+		}
+	}
+	if !found {
+		return fmt.Errorf("no such neighbor %s", target)
+	}
+	return nil
+}
+
+// ClearSoft re-applies policy to one neighbor ("*" = all) without resetting
+// the session: in re-runs inbound policy, out resends the Adj-RIB-Out.
+func (b *BGP) ClearSoft(target string, in, out bool) error {
+	found := false
+	var errs []error
+	for a, p := range b.peers {
+		if target != "*" && a.String() != target {
+			continue
+		}
+		found = true
+		p.mu.Lock()
+		s := p.est
+		p.mu.Unlock()
+		if s == nil {
+			continue
+		}
+		b.mu.Lock()
+		if _, ok := b.sessions[s]; ok {
+			if in {
+				if err := b.softIn(s); err != nil {
+					errs = append(errs, err)
+				}
+			}
+			if out {
+				b.softOut(s)
+			}
+		}
+		b.mu.Unlock()
+	}
+	if !found {
+		return fmt.Errorf("no such neighbor %s", target)
+	}
+	return errors.Join(errs...)
+}
+
+// policyOnlyChange reports whether two BGP configurations differ only in routing
+// policy (which can be applied to running sessions).
+func policyOnlyChange(old, new *Config) bool {
+	strip := func(c *Config) []byte {
+		x := *c
+		x.Policy, x.policy = nil, nil
+		if c.BGP != nil {
+			bg := *c.BGP
+			bg.NetworkRouteMap, bg.RedistRouteMap = nil, nil
+			bg.Neighbors = append([]NeighborConfig(nil), c.BGP.Neighbors...)
+			for i := range bg.Neighbors {
+				n := &bg.Neighbors[i]
+				n.RouteMapIn, n.RouteMapOut, n.PrefixListIn, n.PrefixListOut = "", "", "", ""
+				n.NoSendCommunity, n.Weight, n.SoftReconfigIn = nil, 0, false
+			}
+			x.BGP = &bg
+		}
+		j, _ := json.Marshal(&x)
+		return j
+	}
+	return old.BGP != nil && new.BGP != nil && bytes.Equal(strip(old), strip(new))
+}
+
+// ApplyPolicy switches to a new routing policy on the running speaker: the
+// neighbors' policy settings, network/redistribute route-maps and the compiled
+// policy. Every established session is soft-reset in and out; a peer that
+// supports neither route refresh nor stored routes is hard reset.
+func (b *BGP) ApplyPolicy(cfg *BGPConfig, pol *routePolicy) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.pol = pol
+	b.cfg.NetworkRouteMap, b.cfg.RedistRouteMap = cfg.NetworkRouteMap, cfg.RedistRouteMap
+	b.netRM = map[netip.Prefix]string{}
+	for _, s := range cfg.Networks {
+		if rm := cfg.NetworkRouteMap[s]; rm != "" {
+			b.netRM[netip.MustParsePrefix(s).Masked()] = rm
+		}
+	}
+	for _, n := range cfg.Neighbors {
+		a, err := netip.ParseAddr(n.Address)
+		if err != nil {
+			continue
+		}
+		p := b.peers[a.Unmap()]
+		if p == nil {
+			continue
+		}
+		p.mu.Lock()
+		p.cfg.RouteMapIn, p.cfg.RouteMapOut, p.cfg.PrefixListIn, p.cfg.PrefixListOut = n.RouteMapIn, n.RouteMapOut, n.PrefixListIn, n.PrefixListOut
+		p.cfg.NoSendCommunity, p.cfg.Weight = n.NoSendCommunity, n.Weight
+		p.cfg.SoftReconfigIn = n.SoftReconfigIn
+		s := p.est
+		p.mu.Unlock()
+		if s == nil {
+			continue
+		}
+		if _, ok := b.sessions[s]; !ok {
+			continue
+		}
+		if !n.SoftReconfigIn {
+			s.adjIn = nil // turned off: drop the stored routes
+		}
+		if err := b.softIn(s); err != nil {
+			b.log.Warn("policy change needs a hard reset", "neighbor", a, "err", err)
+			go s.abort(notif(6, 6)) // Cease / Other Configuration Change
+			continue
+		}
+		if n.SoftReconfigIn && s.adjIn == nil {
+			// turned on: start storing; the route refresh just sent fills it
+			s.adjIn = map[nlri]adjInRoute{}
+		}
+		b.softOut(s)
+	}
+	// re-originate with the new network/redistribute route-maps
+	for p := range b.networks {
+		b.originate(prefixNLRI(p), &pathAttrs{Origin: originIGP}, b.netRM[p])
+	}
+	for p, r := range b.redist {
+		if !b.networks[p] {
+			b.originate(prefixNLRI(p), &pathAttrs{Origin: originIncomplete, MED: r.Metric, HasMED: true}, b.cfg.RedistRouteMap[r.Proto])
+		}
+	}
+}

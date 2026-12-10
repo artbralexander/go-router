@@ -1,0 +1,350 @@
+//go:build linux
+
+package main
+
+import (
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"net"
+	"net/netip"
+	"syscall"
+)
+
+// Linux bridge + VXLAN data plane for EVPN, programmed over rtnetlink.
+
+const (
+	iflaInfoKind  = 1
+	iflaInfoData  = 2
+	iflaVxlanID   = 1
+	iflaVxlanLoc  = 4
+	iflaVxlanLrn  = 7
+	iflaVxlanPort = 15
+	ndaDst        = 1
+	ndaLLAddr     = 2
+	ndaMaster     = 9
+	ntfSelf       = 0x02
+	ntfMaster     = 0x04
+	ntfExtLearned = 0x10
+	nudReachable  = 0x02
+	nudNoARP      = 0x40
+	nudPermanent  = 0x80
+)
+
+type linuxEVPNDataplane struct{ nl *nlSock }
+
+func newEVPNDataplane() (evpnDataplane, error) {
+	nl, err := newNLSock()
+	if err != nil {
+		return nil, err
+	}
+	return &linuxEVPNDataplane{nl: nl}, nil
+}
+
+func ifinfomsg(index int, flags, change uint32) []byte {
+	b := make([]byte, 16)
+	binary.NativeEndian.PutUint32(b[4:], uint32(index))
+	binary.NativeEndian.PutUint32(b[8:], flags)
+	binary.NativeEndian.PutUint32(b[12:], change)
+	return b
+}
+
+func (d *linuxEVPNDataplane) createLink(name, kind string, data []byte) error {
+	body := ifinfomsg(0, 0, 0)
+	body = rtattr(body, syscall.IFLA_IFNAME, append([]byte(name), 0))
+	info := rtattr(nil, iflaInfoKind, []byte(kind))
+	if data != nil {
+		info = rtattr(info, iflaInfoData, data)
+	}
+	body = rtattr(body, syscall.IFLA_LINKINFO, info)
+	err := d.nl.request(syscall.RTM_NEWLINK, syscall.NLM_F_CREATE|syscall.NLM_F_EXCL, body)
+	if errors.Is(err, syscall.EEXIST) {
+		return nil
+	}
+	return err
+}
+
+func (d *linuxEVPNDataplane) setMasterUp(idx, master int) error {
+	body := ifinfomsg(idx, syscall.IFF_UP, syscall.IFF_UP)
+	if master > 0 {
+		body = rtattr(body, syscall.IFLA_MASTER, nlU32(uint32(master)))
+	}
+	return d.nl.request(syscall.RTM_NEWLINK, 0, body)
+}
+
+func ifIndex(name string) (int, error) {
+	i, err := net.InterfaceByName(name)
+	if err != nil {
+		return 0, err
+	}
+	return i.Index, nil
+}
+
+func (d *linuxEVPNDataplane) EnsureVNI(v *evpnVNI, vtep netip.Addr) error {
+	if _, err := ifIndex(v.bridge); err != nil {
+		if err := d.createLink(v.bridge, "bridge", nil); err != nil {
+			return fmt.Errorf("create bridge %s: %w", v.bridge, err)
+		}
+	}
+	if _, err := ifIndex(v.vxlan); err != nil {
+		data := rtattr(nil, iflaVxlanID, nlU32(v.vni))
+		l := vtep.As4()
+		data = rtattr(data, iflaVxlanLoc, l[:])
+		data = rtattr(data, iflaVxlanLrn, []byte{0})
+		data = rtattr(data, iflaVxlanPort, binary.BigEndian.AppendUint16(nil, 4789))
+		if err := d.createLink(v.vxlan, "vxlan", data); err != nil {
+			return fmt.Errorf("create vxlan %s: %w", v.vxlan, err)
+		}
+	}
+	var err error
+	if v.brIdx, err = ifIndex(v.bridge); err != nil {
+		return err
+	}
+	if v.vxIdx, err = ifIndex(v.vxlan); err != nil {
+		return err
+	}
+	if err := d.setMasterUp(v.brIdx, 0); err != nil {
+		return fmt.Errorf("bridge up: %w", err)
+	}
+	if err := d.setMasterUp(v.vxIdx, v.brIdx); err != nil {
+		return fmt.Errorf("enslave %s: %w", v.vxlan, err)
+	}
+	for _, p := range v.ports {
+		idx, err := ifIndex(p)
+		if err != nil {
+			return err
+		}
+		if err := d.setMasterUp(idx, v.brIdx); err != nil {
+			return fmt.Errorf("enslave %s: %w", p, err)
+		}
+	}
+	return nil
+}
+
+func ndmsg(ifindex int, state uint16, flags uint8) []byte {
+	b := make([]byte, 12)
+	b[0] = syscall.AF_BRIDGE
+	binary.NativeEndian.PutUint32(b[4:], uint32(ifindex))
+	binary.NativeEndian.PutUint16(b[8:], state)
+	b[10] = flags
+	return b
+}
+
+func (d *linuxEVPNDataplane) LocalMACs(v *evpnVNI) ([]net.HardwareAddr, error) {
+	msgs, err := d.nl.dump(syscall.RTM_GETNEIGH, ndmsg(0, 0, 0))
+	if err != nil {
+		return nil, err
+	}
+	var out []net.HardwareAddr
+	for _, m := range msgs {
+		if m.Header.Type != syscall.RTM_NEWNEIGH || len(m.Data) < 12 || m.Data[0] != syscall.AF_BRIDGE {
+			continue
+		}
+		idx := int(binary.NativeEndian.Uint32(m.Data[4:8]))
+		state := binary.NativeEndian.Uint16(m.Data[8:10])
+		flags := m.Data[10]
+		attrs := parseAttrs(m.Data[12:])
+		mac, master := attrs[ndaLLAddr], attrs[ndaMaster]
+		if len(mac) != 6 || len(master) != 4 || int(binary.NativeEndian.Uint32(master)) != v.brIdx {
+			continue
+		}
+		if idx == v.vxIdx || idx == v.brIdx || state&(nudPermanent|nudNoARP) != 0 || flags&ntfExtLearned != 0 {
+			continue
+		}
+		out = append(out, net.HardwareAddr(append([]byte(nil), mac...)))
+	}
+	return out, nil
+}
+
+func (d *linuxEVPNDataplane) neigh(typ, flags uint16, ifindex int, state uint16, ntf uint8, mac net.HardwareAddr, dst netip.Addr) error {
+	body := ndmsg(ifindex, state, ntf)
+	body = rtattr(body, ndaLLAddr, mac)
+	if dst.IsValid() {
+		body = rtattr(body, ndaDst, dst.AsSlice())
+	}
+	return d.nl.request(typ, flags, body)
+}
+
+var zeroMAC = net.HardwareAddr{0, 0, 0, 0, 0, 0}
+
+func (d *linuxEVPNDataplane) AddRemoteMAC(v *evpnVNI, mac net.HardwareAddr, vtep netip.Addr) error {
+	// VXLAN FDB: where to tunnel frames for this MAC
+	if err := d.neigh(syscall.RTM_NEWNEIGH, syscall.NLM_F_CREATE|syscall.NLM_F_REPLACE, v.vxIdx,
+		nudPermanent|nudNoARP, ntfSelf, mac, vtep); err != nil {
+		return err
+	}
+	// bridge FDB: the MAC lives behind the VXLAN port (control-plane learned)
+	return d.neigh(syscall.RTM_NEWNEIGH, syscall.NLM_F_CREATE|syscall.NLM_F_REPLACE, v.vxIdx,
+		nudReachable, ntfMaster|ntfExtLearned, mac, netip.Addr{})
+}
+
+func (d *linuxEVPNDataplane) DelRemoteMAC(v *evpnVNI, mac net.HardwareAddr, vtep netip.Addr) error {
+	err1 := d.neigh(syscall.RTM_DELNEIGH, 0, v.vxIdx, 0, ntfSelf, mac, vtep)
+	err2 := d.neigh(syscall.RTM_DELNEIGH, 0, v.vxIdx, 0, ntfMaster, mac, netip.Addr{})
+	if err1 != nil {
+		return err1
+	}
+	return err2
+}
+
+func (d *linuxEVPNDataplane) AddFlood(v *evpnVNI, vtep netip.Addr) error {
+	return d.neigh(syscall.RTM_NEWNEIGH, syscall.NLM_F_CREATE|syscall.NLM_F_APPEND, v.vxIdx,
+		nudPermanent|nudNoARP, ntfSelf, zeroMAC, vtep)
+}
+
+func (d *linuxEVPNDataplane) DelFlood(v *evpnVNI, vtep netip.Addr) error {
+	return d.neigh(syscall.RTM_DELNEIGH, 0, v.vxIdx, 0, ntfSelf, zeroMAC, vtep)
+}
+
+// ---------------------------------------------------------------- VRFs and L3VNIs
+
+const (
+	iflaVrfTable = 1
+	iflaAddress  = 1 // IFLA_ADDRESS
+)
+
+func newVRFDataplane() (vrfDataplane, error) {
+	nl, err := newNLSock()
+	if err != nil {
+		return nil, err
+	}
+	return &linuxEVPNDataplane{nl: nl}, nil
+}
+
+func (d *linuxEVPNDataplane) createLinkAttrs(name, kind string, data []byte, mac net.HardwareAddr) error {
+	body := ifinfomsg(0, 0, 0)
+	body = rtattr(body, syscall.IFLA_IFNAME, append([]byte(name), 0))
+	if mac != nil {
+		body = rtattr(body, iflaAddress, mac)
+	}
+	info := rtattr(nil, iflaInfoKind, []byte(kind))
+	if data != nil {
+		info = rtattr(info, iflaInfoData, data)
+	}
+	body = rtattr(body, syscall.IFLA_LINKINFO, info)
+	err := d.nl.request(syscall.RTM_NEWLINK, syscall.NLM_F_CREATE|syscall.NLM_F_EXCL, body)
+	if errors.Is(err, syscall.EEXIST) {
+		return nil
+	}
+	return err
+}
+
+func (d *linuxEVPNDataplane) deleteLink(name string) error {
+	idx, err := ifIndex(name)
+	if err != nil {
+		return nil // already gone
+	}
+	return d.nl.request(syscall.RTM_DELLINK, 0, ifinfomsg(idx, 0, 0))
+}
+
+func (d *linuxEVPNDataplane) EnsureVRF(name string, table uint32) (int, error) {
+	if _, err := ifIndex(name); err != nil {
+		if err := d.createLinkAttrs(name, "vrf", rtattr(nil, iflaVrfTable, nlU32(table)), nil); err != nil {
+			return 0, fmt.Errorf("create vrf %s: %w", name, err)
+		}
+	}
+	idx, err := ifIndex(name)
+	if err != nil {
+		return 0, err
+	}
+	return idx, d.setMasterUp(idx, 0)
+}
+
+func (d *linuxEVPNDataplane) DeleteVRF(name string) error { return d.deleteLink(name) }
+
+func (d *linuxEVPNDataplane) Enslave(ifname string, vrfIdx int) error {
+	idx, err := ifIndex(ifname)
+	if err != nil {
+		return err
+	}
+	return d.setMasterUp(idx, vrfIdx)
+}
+
+func l3vniNames(vni uint32) (bridge, vxlan string) {
+	return fmt.Sprintf("l3br%d", vni), fmt.Sprintf("l3vx%d", vni)
+}
+
+func (d *linuxEVPNDataplane) EnsureL3VNI(vrfIdx int, vni uint32, vtep netip.Addr, rmac net.HardwareAddr) (int, int, error) {
+	br, vx := l3vniNames(vni)
+	if _, err := ifIndex(br); err != nil {
+		if err := d.createLinkAttrs(br, "bridge", nil, rmac); err != nil {
+			return 0, 0, fmt.Errorf("create %s: %w", br, err)
+		}
+	}
+	if _, err := ifIndex(vx); err != nil {
+		data := rtattr(nil, iflaVxlanID, nlU32(vni))
+		l := vtep.As4()
+		data = rtattr(data, iflaVxlanLoc, l[:])
+		data = rtattr(data, iflaVxlanLrn, []byte{0})
+		data = rtattr(data, iflaVxlanPort, binary.BigEndian.AppendUint16(nil, 4789))
+		if err := d.createLinkAttrs(vx, "vxlan", data, nil); err != nil {
+			return 0, 0, fmt.Errorf("create %s: %w", vx, err)
+		}
+	}
+	brIdx, err := ifIndex(br)
+	if err != nil {
+		return 0, 0, err
+	}
+	vxIdx, err := ifIndex(vx)
+	if err != nil {
+		return 0, 0, err
+	}
+	if err := d.setMasterUp(brIdx, vrfIdx); err != nil {
+		return 0, 0, fmt.Errorf("%s into vrf: %w", br, err)
+	}
+	if err := d.setMasterUp(vxIdx, brIdx); err != nil {
+		return 0, 0, fmt.Errorf("enslave %s: %w", vx, err)
+	}
+	return brIdx, vxIdx, nil
+}
+
+func (d *linuxEVPNDataplane) DeleteL3VNI(vni uint32) error {
+	br, vx := l3vniNames(vni)
+	err1 := d.deleteLink(vx)
+	err2 := d.deleteLink(br)
+	return errors.Join(err1, err2)
+}
+
+func ndmsgFamily(family uint8, ifindex int, state uint16, flags uint8) []byte {
+	b := ndmsg(ifindex, state, flags)
+	b[0] = family
+	return b
+}
+
+// AddRMAC makes a remote VTEP reachable as an on-link router in the VRF:
+// a neighbor entry VTEP -> router MAC on the L3VNI bridge, and VXLAN FDB
+// entries sending that MAC to the VTEP.
+func (d *linuxEVPNDataplane) AddRMAC(brIdx, vxIdx int, vtep netip.Addr, rmac net.HardwareAddr) error {
+	if err := d.AddRemoteMAC(&evpnVNI{brIdx: brIdx, vxIdx: vxIdx}, rmac, vtep); err != nil {
+		return err
+	}
+	// IPv4 routes use the VTEP as gateway, IPv6 routes its IPv4-mapped form
+	for _, nh := range []netip.Addr{vtep, netip.AddrFrom16(vtep.As16())} {
+		fam := uint8(syscall.AF_INET)
+		if nh.Is6() {
+			fam = syscall.AF_INET6
+		}
+		body := ndmsgFamily(fam, brIdx, nudNoARP|nudPermanent, 0)
+		body = rtattr(body, ndaDst, nh.AsSlice())
+		body = rtattr(body, ndaLLAddr, rmac)
+		if err := d.nl.request(syscall.RTM_NEWNEIGH, syscall.NLM_F_CREATE|syscall.NLM_F_REPLACE, body); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (d *linuxEVPNDataplane) DelRMAC(brIdx, vxIdx int, vtep netip.Addr, rmac net.HardwareAddr) error {
+	var err1 error
+	for _, nh := range []netip.Addr{vtep, netip.AddrFrom16(vtep.As16())} {
+		fam := uint8(syscall.AF_INET)
+		if nh.Is6() {
+			fam = syscall.AF_INET6
+		}
+		body := ndmsgFamily(fam, brIdx, 0, 0)
+		body = rtattr(body, ndaDst, nh.AsSlice())
+		err1 = errors.Join(err1, d.nl.request(syscall.RTM_DELNEIGH, 0, body))
+	}
+	err2 := d.DelRemoteMAC(&evpnVNI{brIdx: brIdx, vxIdx: vxIdx}, rmac, vtep)
+	return errors.Join(err1, err2)
+}

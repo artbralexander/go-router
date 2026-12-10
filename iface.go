@@ -1,0 +1,230 @@
+package main
+
+import (
+	"fmt"
+	"net"
+	"net/netip"
+	"os"
+	"path/filepath"
+)
+
+// ifaceInfo describes a local IPv4 interface used by an IGP.
+type ifaceInfo struct {
+	Name   string
+	Index  int
+	MTU    int
+	MAC    net.HardwareAddr
+	Addr   netip.Addr   // our address on the interface
+	Prefix netip.Prefix // the attached subnet (masked)
+	Bits   int          // prefix length of the address
+	Loop   bool
+	Addr6  []netip.Prefix // global IPv6 addresses (with prefix length)
+	LL     netip.Addr     // IPv6 link-local address
+}
+
+// resolveIface finds an interface by name or by one of its IPv4 addresses.
+func resolveIface(name, addr string) (*ifaceInfo, error) {
+	var want netip.Addr
+	if addr != "" {
+		a, err := netip.ParseAddr(addr)
+		if err != nil {
+			return nil, fmt.Errorf("bad interface address %q", addr)
+		}
+		want = a
+	}
+	ifs, err := net.Interfaces()
+	if err != nil {
+		return nil, err
+	}
+	for _, ifc := range ifs {
+		if name != "" && ifc.Name != name {
+			continue
+		}
+		addrs, err := ifc.Addrs()
+		if err != nil {
+			continue
+		}
+		for _, a := range addrs {
+			ipn, ok := a.(*net.IPNet)
+			if !ok {
+				continue
+			}
+			ip, ok := netip.AddrFromSlice(ipn.IP)
+			if !ok {
+				continue
+			}
+			ip = ip.Unmap()
+			if !ip.Is4() || ip.IsLinkLocalUnicast() {
+				continue
+			}
+			if want.IsValid() && ip != want {
+				continue
+			}
+			if !want.IsValid() && ip.IsLoopback() {
+				continue
+			}
+			ones, _ := ipn.Mask.Size()
+			info := &ifaceInfo{
+				Name:   ifc.Name,
+				Index:  ifc.Index,
+				MTU:    ifc.MTU,
+				MAC:    ifc.HardwareAddr,
+				Addr:   ip,
+				Prefix: netip.PrefixFrom(ip, ones).Masked(),
+				Bits:   ones,
+				Loop:   ifc.Flags&net.FlagLoopback != 0,
+			}
+			info.Addr6, info.LL = ipv6Addrs(addrs)
+			return info, nil
+		}
+	}
+	return nil, fmt.Errorf("no IPv4 interface matching name=%q address=%q", name, addr)
+}
+
+// ifaceMaster returns the master device of an interface (a bridge or a VRF), or "".
+func ifaceMaster(name string) string {
+	t, err := os.Readlink("/sys/class/net/" + name + "/master")
+	if err != nil {
+		return ""
+	}
+	return filepath.Base(t)
+}
+
+// connectedPrefixes returns the attached subnets (excluding loopback and
+// link-local) of the interfaces accepted by keep (nil: all).
+func connectedPrefixes(keep func(ifname string) bool) map[netip.Prefix]int {
+	out := map[netip.Prefix]int{}
+	ifs, err := net.Interfaces()
+	if err != nil {
+		return out
+	}
+	for _, ifc := range ifs {
+		if ifc.Flags&net.FlagUp == 0 || keep != nil && !keep(ifc.Name) {
+			continue
+		}
+		addrs, _ := ifc.Addrs()
+		for _, a := range addrs {
+			ipn, ok := a.(*net.IPNet)
+			if !ok {
+				continue
+			}
+			ip, ok := netip.AddrFromSlice(ipn.IP)
+			if !ok {
+				continue
+			}
+			ip = ip.Unmap()
+			if ip.IsLoopback() || ip.IsLinkLocalUnicast() {
+				continue
+			}
+			ones, _ := ipn.Mask.Size()
+			out[netip.PrefixFrom(ip, ones).Masked()] = ifc.Index
+		}
+	}
+	return out
+}
+
+func maskOf(bits int) netip.Addr {
+	m := uint32(0)
+	if bits > 0 {
+		m = ^uint32(0) << (32 - bits)
+	}
+	return u32ToAddr(m)
+}
+
+func maskBits(mask netip.Addr) int {
+	m := addrToU32(mask)
+	n := 0
+	for m&0x80000000 != 0 {
+		n++
+		m <<= 1
+	}
+	return n
+}
+
+func addrToU32(a netip.Addr) uint32 {
+	b := a.As4()
+	return uint32(b[0])<<24 | uint32(b[1])<<16 | uint32(b[2])<<8 | uint32(b[3])
+}
+
+func u32ToAddr(v uint32) netip.Addr {
+	return netip.AddrFrom4([4]byte{byte(v >> 24), byte(v >> 16), byte(v >> 8), byte(v)})
+}
+
+func addr4(b []byte) netip.Addr {
+	return netip.AddrFrom4([4]byte{b[0], b[1], b[2], b[3]})
+}
+
+// ipv6Addrs splits an interface's addresses into global IPv6 prefixes and its link-local address.
+func ipv6Addrs(addrs []net.Addr) (global []netip.Prefix, ll netip.Addr) {
+	for _, a := range addrs {
+		ipn, ok := a.(*net.IPNet)
+		if !ok {
+			continue
+		}
+		ip, ok := netip.AddrFromSlice(ipn.IP)
+		if !ok || !ip.Is6() || ip.Is4In6() {
+			continue
+		}
+		ones, _ := ipn.Mask.Size()
+		switch {
+		case ip.IsLinkLocalUnicast():
+			if !ll.IsValid() {
+				ll = ip
+			}
+		case !ip.IsLoopback():
+			global = append(global, netip.PrefixFrom(ip, ones))
+		}
+	}
+	return global, ll
+}
+
+// localAddrsFor finds the interface that owns address a and returns its first IPv4
+// address, first global IPv6 address, IPv6 link-local address and index.
+func localAddrsFor(a netip.Addr) (v4, v6, ll netip.Addr, idx int) {
+	ifs, err := net.Interfaces()
+	if err != nil {
+		return
+	}
+	for _, ifc := range ifs {
+		addrs, err := ifc.Addrs()
+		if err != nil {
+			continue
+		}
+		owns := false
+		var c4 netip.Addr
+		for _, x := range addrs {
+			ipn, ok := x.(*net.IPNet)
+			if !ok {
+				continue
+			}
+			ip, ok := netip.AddrFromSlice(ipn.IP)
+			if !ok {
+				continue
+			}
+			ip = ip.Unmap()
+			if ip == a {
+				owns = true
+			}
+			if ip.Is4() && !c4.IsValid() {
+				c4 = ip
+			}
+		}
+		if !owns {
+			continue
+		}
+		g, l := ipv6Addrs(addrs)
+		if a.Is4() {
+			v4 = a
+		} else {
+			v4 = c4
+		}
+		if len(g) > 0 {
+			v6 = g[0].Addr()
+		}
+		if a.Is6() && !a.IsLinkLocalUnicast() {
+			v6 = a
+		}
+		return v4, v6, l, ifc.Index
+	}
+	return
+}

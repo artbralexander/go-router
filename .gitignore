@@ -1,0 +1,9 @@
+# build output
+/bgprouter
+/bgprouter.exe
+*.test
+# crash dumps from Git Bash on Windows
+*.stackdump
+# local editor/agent settings
+.claude/settings.local.json
+.vscode/

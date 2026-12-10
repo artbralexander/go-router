@@ -1,0 +1,228 @@
+"use strict";
+// bgprouter web UI: plain JS over the JSON API, no dependencies.
+
+const $ = (s, el = document) => el.querySelector(s);
+const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+const esc = v => String(v ?? "").replace(/[&<>"']/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
+const list = s => (s || "").split(/[\s,]+/).filter(Boolean);
+
+async function api(path, opts = {}) {
+  const r = await fetch(path, {...opts, headers: {"X-Requested-With": "bgprouter", "Content-Type": "application/json", ...(opts.headers || {})}});
+  const text = await r.text();
+  let body; try { body = JSON.parse(text); } catch { body = text; }
+  if (!r.ok) throw new Error((body && body.error) || text.trim() || r.statusText);
+  return body;
+}
+const tryApi = p => api(p).catch(() => null);
+
+function toast(msg, ms = 3000) {
+  const t = $("#toast"); t.textContent = msg; t.hidden = false;
+  clearTimeout(toast.t); toast.t = setTimeout(() => t.hidden = true, ms);
+}
+
+function table(el, cols, rows, empty = "None") {
+  if (!rows || !rows.length) { el.innerHTML = `<tr><td class="muted">${empty}</td></tr>`; return; }
+  el.innerHTML = "<tr>" + cols.map(c => `<th>${esc(c[0])}</th>`).join("") + "</tr>" +
+    rows.map(r => "<tr>" + cols.map(c => `<td>${c[2] ? c[2](r) : esc(r[c[1]])}</td>`).join("") + "</tr>").join("");
+}
+function dl(el, pairs) {
+  el.innerHTML = pairs.filter(p => p[1] !== undefined && p[1] !== "" && p[1] !== null)
+    .map(([k, v, raw]) => `<dt>${esc(k)}</dt><dd>${raw ? v : esc(v)}</dd>`).join("");
+}
+const pill = (s, cls) => `<span class="pill ${cls}">${esc(s)}</span>`;
+const statePill = s => pill(s, /bound|static|up|Established/i.test(s) ? "ok" : /init|fail|error|expired/i.test(s) ? "bad" : "warn");
+
+// ---------------------------------------------------------------- tabs
+
+let current = "status";
+$$("nav button").forEach(b => b.onclick = () => show(b.dataset.tab));
+function show(tab) {
+  current = tab;
+  $$("nav button").forEach(b => b.classList.toggle("on", b.dataset.tab === tab));
+  $$("main > section").forEach(s => s.hidden = s.id !== "tab-" + tab);
+  location.hash = tab;
+  ({status: refreshStatus, setup: loadSetup, routing: loadRouting, advanced: loadRaw})[tab]();
+}
+
+// ---------------------------------------------------------------- status
+
+let ifaces = [];
+async function refreshStatus() {
+  const [sys, wan, dns, leases, ifs, bgp] = await Promise.all(
+    ["/api/system", "/api/wan", "/api/dns", "/api/dhcp/leases", "/api/interfaces", "/api/bgp/neighbors"].map(tryApi));
+  if (sys) {
+    $("#hostname").textContent = sys.Hostname; $("#ver").textContent = "v" + sys.Version;
+    document.title = sys.Hostname + " · bgprouter";
+    dl($("#sys"), [["Uptime", sys.Uptime], ["Router ID", sys.RouterID], ["Version", sys.Version + " (" + sys.GoVersion + ")"],
+      ["Protocols", (sys.Protocols || []).join(", ") || "—"], ["AS", sys.ASN || ""]]);
+  }
+  if (wan) dl($("#wan"), [["State", statePill(wan.state), true], ["Interface", wan.interface], ["Address", wan.address],
+    ["Gateway", wan.gateway], ["DNS", (wan.dns || []).join(", ")], ["Lease until", wan.lease_expires && new Date(wan.lease_expires).toLocaleString()],
+    ["IPv6 prefix", wan.delegated_prefix], ["PD state", wan.pd_state], ["LAN prefixes", (wan.lan_prefixes || []).join(", ")]]);
+  if (dns) dl($("#dns"), [["Listening", (dns.listen || []).join(", ")], ["Upstreams", (dns.upstreams || []).join(", ") || "none yet"],
+    ["Domain", dns.domain], ["Cache", `${dns.cached} entries, ${dns.cache_hits} hits / ${dns.cache_misses} misses`]]);
+  table($("#leases"), [["Address", "ip"], ["MAC", "mac"], ["Hostname", "hostname"], ["Expires in", "expires"], ["State", "state"], ["Interface", "interface"]],
+    leases, "No DHCP clients");
+  if (ifs) {
+    ifaces = ifs;
+    table($("#ifaces"), [["Name", "name"], ["State", "", r => r.up ? pill("up", "ok") : pill("down", "bad")], ["MTU", "mtu"], ["MAC", "mac"],
+      ["Addresses", "", r => esc((r.addrs || []).join("  "))]], ifs);
+  }
+  $("#bgp-card").hidden = !bgp;
+  if (bgp) table($("#bgp"), [["Neighbor", "address"], ["AS", "remote_as"], ["State", "", r => statePill(r.state)], ["Up/Down", "uptime"],
+    ["Prefixes received", "", r => esc(Object.entries(r.prefixes_received || {}).map(([k, v]) => k + " " + v).join(", "))],
+    ["Description", "description"]], bgp);
+}
+setInterval(() => { if (current === "status" && !document.hidden) refreshStatus(); }, 5000);
+
+// ---------------------------------------------------------------- editable tables
+
+function editRows(id, rows) {
+  const t = $("#" + id), cols = t.dataset.cols.split(",").map(c => { const i = c.indexOf(":"); return [c.slice(0, i), c.slice(i + 1)]; });
+  t.innerHTML = "<tr>" + cols.map(c => `<th>${esc(c[0].replace("_", " "))}</th>`).join("") + "<th></th></tr>";
+  const add = (row = {}) => {
+    const tr = document.createElement("tr");
+    tr.innerHTML = cols.map(([k, ph]) => ph.includes("|")
+      ? `<td><select data-k="${k}">${ph.split("|").map(o => `<option${row[k] === o ? " selected" : ""}>${o}</option>`).join("")}</select></td>`
+      : `<td><input data-k="${k}" placeholder="${esc(ph)}" value="${esc(row[k] ?? "")}"></td>`).join("") +
+      `<td><button type="button" class="del" title="Remove">✕</button></td>`;
+    $(".del", tr).onclick = () => tr.remove();
+    t.appendChild(tr);
+  };
+  (rows || []).forEach(add);
+  t.addRow = add;
+}
+$$("button.add").forEach(b => b.onclick = () => $("#" + b.dataset.for).addRow());
+function readRows(id, numeric = []) {
+  return $$("#" + id + " tr").slice(1).map(tr => {
+    const o = {};
+    $$("[data-k]", tr).forEach(i => { const v = i.value.trim(); if (v !== "") o[i.dataset.k] = numeric.includes(i.dataset.k) ? Number(v) : v; });
+    return o;
+  }).filter(o => Object.keys(o).length > 1);
+}
+
+// ---------------------------------------------------------------- setup form
+
+let cfg = {};
+const clean = o => JSON.parse(JSON.stringify(o, (k, v) =>
+  v === "" || v === null || (Array.isArray(v) && !v.length) || (v && typeof v === "object" && !Array.isArray(v) && !Object.keys(v).length) ? undefined : v));
+
+async function loadConfig() { cfg = await api("/api/config/raw"); return cfg; }
+
+async function loadSetup() {
+  const [c, ifs] = await Promise.all([loadConfig(), tryApi("/api/interfaces")]);
+  ifaces = ifs || ifaces;
+  const f = $("#setup"), names = ifaces.filter(i => i.name !== "lo").map(i => i.name);
+  const wan = c.wan || {}, firstDhcp = (c.dhcp?.interfaces || [])[0] || {};
+  const lanIf = firstDhcp.name || c.firewall?.lan?.[0] || c.ra?.interfaces?.[0]?.name || names.find(n => n !== wan.interface) || "";
+  const opts = sel => [""].concat(names).map(n => `<option${n === sel ? " selected" : ""} value="${esc(n)}">${esc(n || "— none —")}</option>`).join("");
+  f.wan_if.innerHTML = opts(wan.interface); f.lan_if.innerHTML = opts(lanIf);
+  f.wan_mode.value = wan.mode || "dhcp"; f.wan_addr.value = wan.address || ""; f.wan_gw.value = wan.gateway || "";
+  f.wan_dns.value = (wan.dns || []).join(", "); f.pd.checked = !!wan.dhcpv6_pd; f.pd_len.value = wan.pd_length || "";
+  const d = (c.dhcp?.interfaces || []).find(i => i.name === lanIf) || {};
+  f.dhcp_on.checked = !!d.range_start; f.dhcp_start.value = d.range_start || ""; f.dhcp_end.value = d.range_end || "";
+  f.dhcp_lease.value = d.lease_time || "";
+  f.ra_on.checked = !!(c.ra?.interfaces || []).find(i => i.name === lanIf);
+  f.dns_on.checked = !!c.dns; f.dns_domain.value = c.dns?.domain || ""; f.dns_up.value = (c.dns?.upstreams || []).join(", ");
+  f.fw_on.checked = !!(c.firewall?.wan?.length); f.fw_mss.checked = !!c.firewall?.mss_clamp;
+  f.web_listen.value = c.web?.listen || ""; f.web_user.value = c.web?.username || ""; f.web_pass.value = c.web?.password || "";
+  editRows("pf", (c.firewall?.port_forwards || []).map(p => ({...p, dport: String(p.dport)})));
+  editRows("static", d.static || []);
+  syncSetup();
+}
+function syncSetup() {
+  const f = $("#setup");
+  $$(".static-only", f).forEach(e => e.hidden = f.wan_mode.value !== "static");
+  const i = ifaces.find(x => x.name === f.lan_if.value);
+  $("#lan-addr").textContent = i ? "Addresses: " + ((i.addrs || []).join(", ") || "none") : "";
+}
+$("#setup").addEventListener("change", syncSetup);
+
+$("#setup").onsubmit = async e => {
+  e.preventDefault();
+  const f = e.target, c = structuredClone(cfg), lan = f.lan_if.value, wanIf = f.wan_if.value;
+  if (wanIf) {
+    const static_ = f.wan_mode.value === "static";
+    c.wan = {...(c.wan || {}), interface: wanIf, mode: f.wan_mode.value, address: static_ ? f.wan_addr.value.trim() : "",
+      gateway: static_ ? f.wan_gw.value.trim() : "", dns: list(f.wan_dns.value), dhcpv6_pd: f.pd.checked || undefined,
+      pd_length: f.pd_len.value ? Number(f.pd_len.value) : undefined,
+      pd_lan: f.pd.checked && lan ? [{interface: lan, subnet_id: c.wan?.pd_lan?.[0]?.subnet_id || 0}] : undefined};
+  } else delete c.wan;
+  const others = (c.dhcp?.interfaces || []).filter(i => i.name !== lan);
+  if (f.dhcp_on.checked && lan) {
+    const old = (c.dhcp?.interfaces || []).find(i => i.name === lan) || {};
+    c.dhcp = {...(c.dhcp || {}), interfaces: [...others, {...old, name: lan, range_start: f.dhcp_start.value.trim(),
+      range_end: f.dhcp_end.value.trim(), lease_time: f.dhcp_lease.value ? Number(f.dhcp_lease.value) : undefined, static: readRows("static")}]};
+    c.dhcp.leases_file = c.dhcp.leases_file || "/var/lib/bgprouter/leases.json";
+  } else if (c.dhcp) { if (others.length) c.dhcp.interfaces = others; else delete c.dhcp; }
+  const raOthers = (c.ra?.interfaces || []).filter(i => i.name !== lan);
+  if (f.ra_on.checked && lan) {
+    const old = (c.ra?.interfaces || []).find(i => i.name === lan) || {};
+    c.ra = {...(c.ra || {}), interfaces: [...raOthers, {...old, name: lan}]};
+  } else if (c.ra) { if (raOthers.length) c.ra.interfaces = raOthers; else delete c.ra; }
+  if (f.dns_on.checked) c.dns = {...(c.dns || {}), domain: f.dns_domain.value.trim(), upstreams: list(f.dns_up.value)};
+  else delete c.dns;
+  c.firewall = {...(c.firewall || {}), lan: f.fw_on.checked && lan ? [lan] : undefined, wan: f.fw_on.checked && wanIf ? [wanIf] : undefined,
+    mss_clamp: f.fw_mss.checked || undefined, port_forwards: readRows("pf", ["dport"])};
+  if (f.web_listen.value.trim()) c.web = {listen: f.web_listen.value.trim(), username: f.web_user.value.trim(), password: f.web_pass.value};
+  else delete c.web;
+  await save(clean(c), "#setup-err");
+};
+
+// ---------------------------------------------------------------- routing
+
+let routes = [];
+async function loadRouting() {
+  const [c, rs] = await Promise.all([loadConfig(), tryApi("/api/routes")]);
+  editRows("sroutes", (c.static_routes || []).map(r => ({...r, distance: r.distance ? String(r.distance) : ""})));
+  routes = rs || []; drawRoutes();
+}
+function drawRoutes() {
+  const q = $("#route-filter").value.toLowerCase();
+  table($("#routes"), [["Prefix", "prefix"], ["Next hop", "", r => esc(r.next_hop === "invalid IP" ? "" : r.next_hop)], ["Interface", "interface"],
+    ["Protocol", "proto"], ["Distance/metric", "", r => r.distance + "/" + r.metric]],
+    routes.filter(r => !q || JSON.stringify(r).toLowerCase().includes(q)), "No routes");
+}
+$("#route-filter").oninput = drawRoutes;
+$("#save-routes").onclick = async () => {
+  const c = structuredClone(cfg);
+  c.static_routes = readRows("sroutes", ["distance"]);
+  await save(clean(c), "#routes-err");
+};
+
+// ---------------------------------------------------------------- raw JSON
+
+async function loadRaw() { $("#raw").value = JSON.stringify(await loadConfig(), null, 2); }
+function rawBody(errSel) {
+  try { return JSON.parse($("#raw").value); } catch (e) { $(errSel).textContent = "JSON: " + e.message; return null; }
+}
+$("#validate").onclick = async () => {
+  const b = rawBody("#raw-err"); if (!b) return;
+  try { await api("/api/config/validate", {method: "POST", body: JSON.stringify(b)}); $("#raw-err").textContent = ""; toast("Configuration is valid"); }
+  catch (e) { $("#raw-err").textContent = e.message; }
+};
+$("#save-raw").onclick = async () => { const b = rawBody("#raw-err"); if (b) await save(b, "#raw-err"); };
+
+// ---------------------------------------------------------------- save + reload
+
+async function save(body, errSel) {
+  $(errSel).textContent = "";
+  try { await api("/api/config", {method: "POST", body: JSON.stringify(body)}); }
+  catch (e) { $(errSel).textContent = e.message; return; }
+  toast("Saved — applying…", 20000);
+  await new Promise(r => setTimeout(r, 1500));
+  for (let i = 0; i < 30; i++) {
+    if (await tryApi("/api/system")) {
+      const now = await tryApi("/api/config/raw");
+      if (now && JSON.stringify(now) !== JSON.stringify(cfg) || JSON.stringify(body) === JSON.stringify(cfg)) {
+        toast("Configuration applied"); show(current); return;
+      }
+      toast("The new configuration failed to start and was rolled back — see the router log", 8000);
+      show(current); return;
+    }
+    await new Promise(r => setTimeout(r, 1000));
+  }
+  toast("Router did not come back — check the console", 8000);
+}
+
+show(location.hash.slice(1) || "status");

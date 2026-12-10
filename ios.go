@@ -1,0 +1,1926 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"net"
+	"net/netip"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+)
+
+// ============================================================================
+// Cisco IOS style configuration.
+//
+// One grammar (a tree of cliNodes per configuration mode) drives everything:
+// parsing configuration files, "configure terminal" with abbreviations, '?'
+// help and Tab completion, and the "no" forms. Each terminal node carries an
+// apply function that interprets the canonical line into the Config model.
+// renderIOS turns a Config back into text ("show running-config").
+//
+// The JSON configuration format remains supported; the file may be either.
+// ============================================================================
+
+// Configuration modes and their prompts.
+const (
+	modeGlobal   = "config"
+	modeIf       = "config-if"
+	modeBGP      = "config-router-bgp"
+	modeBGPAF    = "config-router-af"
+	modeOSPF     = "config-router-ospf"
+	modeISIS     = "config-router-isis"
+	modeDHCPPool = "dhcp-config"
+	modeEVPN     = "config-evpn"
+	modeVNI      = "config-evpn-vni"
+	modeFW       = "config-fw"
+	modeVRF      = "config-vrf"
+	modeBGPVRF   = "config-router-af-vrf"
+)
+
+var modePrompt = map[string]string{
+	modeGlobal: "config", modeIf: "config-if", modeBGP: "config-router", modeBGPAF: "config-router-af",
+	modeOSPF: "config-router", modeISIS: "config-router", modeDHCPPool: "dhcp-config",
+	modeEVPN: "config-evpn", modeVNI: "config-evpn-vni", modeFW: "config-fw",
+	modeVRF: "config-vrf", modeBGPVRF: "config-router-af",
+}
+
+// iosB is the interpreter state while a configuration is being parsed.
+type iosB struct {
+	c *Config
+
+	iface   string // current "interface"
+	bgpAF   string // current address family (ipv4, ipv6, evpn)
+	pool    int    // current "ip dhcp pool" index
+	vni     int    // current "vni" index
+	pdHint  int
+	autocfg map[string]bool
+	pdLAN   []PDLANConf
+
+	nameServers []string
+	domain      string
+	hosts       map[string]string
+	dnsOn       bool
+	dnsListen   []string
+	dnsCache    int
+
+	rmName string // current route-map
+	rmIdx  int
+
+	vrf        int    // current "vrf definition" index
+	bgpVRF     string // current "address-family ipv4|ipv6 vrf NAME"
+	vrfDefined map[string]bool
+}
+
+func (n *cliNode) set(f func(b *iosB, t []string) error) *cliNode { n.apply = f; return n }
+func (n *cliNode) enter(mode string) *cliNode                     { n.mode = mode; return n }
+func (n *cliNode) many() *cliNode                                 { n.multi = true; return n }
+func (n *cliNode) key(k int) *cliNode                             { n.keyLen = k; return n }
+func (n *cliNode) negatable() *cliNode                            { n.neg = true; return n }
+func (n *cliNode) repeat() *cliNode                               { n.children = append(n.children, n); return n }
+
+// addrParam returns an IPv4 and an IPv6 parameter node sharing children and apply.
+func addrParam(help string, f func(b *iosB, t []string) error, children ...*cliNode) []*cliNode {
+	return []*cliNode{
+		param("A.B.C.D", help, children...).set(f),
+		param("X:X::X", help, children...).set(f),
+	}
+}
+
+func atoi(s string) int { v, _ := strconv.Atoi(s); return v }
+
+func maskToBits(m string) (int, error) {
+	a, err := netip.ParseAddr(m)
+	if err != nil || !a.Is4() {
+		return 0, fmt.Errorf("bad mask %q", m)
+	}
+	v := addrToU32(a)
+	bits := maskBits(a)
+	if v != 0 && v != ^uint32(0)<<(32-bits) {
+		return 0, fmt.Errorf("non-contiguous mask %q", m)
+	}
+	return bits, nil
+}
+
+func maskString(bits int) string { return maskOf(bits).String() }
+
+// ---------------------------------------------------------------- model helpers
+
+func (b *iosB) ifConf(name string) *InterfaceConf {
+	for i := range b.c.Interfaces {
+		if b.c.Interfaces[i].Name == name {
+			return &b.c.Interfaces[i]
+		}
+	}
+	b.c.Interfaces = append(b.c.Interfaces, InterfaceConf{Name: name})
+	return &b.c.Interfaces[len(b.c.Interfaces)-1]
+}
+
+// ifRef splits an interface reference: a name, or an address (interface owning it).
+func ifRef(s string) (name, addr string) {
+	if _, err := netip.ParseAddr(s); err == nil {
+		return "", s
+	}
+	return s, ""
+}
+
+func ifLabel(name, addr string) string {
+	if name != "" {
+		return name
+	}
+	return addr
+}
+
+func (b *iosB) ospf() *OSPFConfig {
+	if b.c.OSPF == nil {
+		b.c.OSPF = &OSPFConfig{}
+	}
+	return b.c.OSPF
+}
+
+func (b *iosB) ospfIf(ref string) *OSPFIfaceConf {
+	o := b.ospf()
+	name, addr := ifRef(ref)
+	for i := range o.Interfaces {
+		if o.Interfaces[i].Name == name && o.Interfaces[i].Address == addr {
+			return &o.Interfaces[i]
+		}
+	}
+	o.Interfaces = append(o.Interfaces, OSPFIfaceConf{Name: name, Address: addr})
+	return &o.Interfaces[len(o.Interfaces)-1]
+}
+
+func (b *iosB) isis() *ISISConfig {
+	if b.c.ISIS == nil {
+		b.c.ISIS = &ISISConfig{}
+	}
+	return b.c.ISIS
+}
+
+func (b *iosB) isisIf(ref string) *ISISIfaceConf {
+	i := b.isis()
+	name, addr := ifRef(ref)
+	for k := range i.Interfaces {
+		if i.Interfaces[k].Name == name && i.Interfaces[k].Address == addr {
+			return &i.Interfaces[k]
+		}
+	}
+	i.Interfaces = append(i.Interfaces, ISISIfaceConf{Name: name, Address: addr})
+	return &i.Interfaces[len(i.Interfaces)-1]
+}
+
+func (b *iosB) raIf(ref string) *RAIfaceConf {
+	if b.c.RA == nil {
+		b.c.RA = &RAConfig{}
+	}
+	name, addr := ifRef(ref)
+	for k := range b.c.RA.Interfaces {
+		if b.c.RA.Interfaces[k].Name == name && b.c.RA.Interfaces[k].Address == addr {
+			return &b.c.RA.Interfaces[k]
+		}
+	}
+	b.c.RA.Interfaces = append(b.c.RA.Interfaces, RAIfaceConf{Name: name, Address: addr})
+	return &b.c.RA.Interfaces[len(b.c.RA.Interfaces)-1]
+}
+
+func (b *iosB) fw() *FirewallConfig {
+	if b.c.Firewall == nil {
+		b.c.Firewall = &FirewallConfig{}
+	}
+	return b.c.Firewall
+}
+
+func (b *iosB) wan(iface string) (*WANConfig, error) {
+	if b.c.WAN == nil {
+		b.c.WAN = &WANConfig{Interface: iface, Mode: "none"}
+	}
+	if b.c.WAN.Interface != iface {
+		return nil, fmt.Errorf("only one WAN interface is supported (already %s)", b.c.WAN.Interface)
+	}
+	return b.c.WAN, nil
+}
+
+func (b *iosB) neighbor(addr string) *NeighborConfig {
+	bg := b.c.BGP
+	var n *NeighborConfig
+	for i := range bg.Neighbors {
+		if bg.Neighbors[i].Address == addr {
+			n = &bg.Neighbors[i]
+		}
+	}
+	if n == nil {
+		bg.Neighbors = append(bg.Neighbors, NeighborConfig{Address: addr})
+		n = &bg.Neighbors[len(bg.Neighbors)-1]
+	}
+	if b.bgpVRF != "" {
+		// in "address-family ipv4|ipv6 vrf NAME" a neighbor is active where it is configured
+		n.Families = appendUnique(n.Families, b.bgpAF)
+	}
+	return n
+}
+
+// vrfDef returns the VRF definition by name, creating it.
+func (b *iosB) vrfDef(name string) int {
+	for i := range b.c.VRFs {
+		if b.c.VRFs[i].Name == name {
+			return i
+		}
+	}
+	b.c.VRFs = append(b.c.VRFs, VRFConfig{Name: name})
+	return len(b.c.VRFs) - 1
+}
+
+func (b *iosB) curVRF() *VRFConfig { return &b.c.VRFs[b.vrf] }
+
+func (b *iosB) dhcpPool() *DHCPIfaceConf { return &b.c.DHCP.Interfaces[b.pool] }
+func (b *iosB) evpnVNI() *EVPNVNIConf    { return &b.c.EVPN.VNIs[b.vni] }
+
+func appendUnique(list []string, v string) []string {
+	if contains(list, v) {
+		return list
+	}
+	return append(list, v)
+}
+
+var redistProtos = []string{"connected", "static", "bgp", "ospf", "isis", "dhcp"}
+
+func redistNodes(self string, f func(b *iosB, proto string)) []*cliNode {
+	var out []*cliNode
+	for _, p := range redistProtos {
+		if p == self {
+			continue
+		}
+		p := p
+		out = append(out, kw(p, "Redistribute "+p+" routes").set(func(b *iosB, _ []string) error { f(b, p); return nil }).many())
+	}
+	return out
+}
+
+// ---------------------------------------------------------------- grammar
+
+var (
+	iosOnce    sync.Once
+	iosModes   map[string]*cliNode
+	iosModeErr error
+)
+
+func iosGrammar() map[string]*cliNode {
+	iosOnce.Do(func() { iosModes = buildIOSGrammar() })
+	return iosModes
+}
+
+func buildIOSGrammar() map[string]*cliNode {
+	g := map[string]*cliNode{}
+
+	// ---- global
+	ipRoute := func(b *iosB, t []string) error {
+		// ip route [vrf NAME] P M NH [D] | ip route P/L NH [D] | ipv6 route P/L NH [D]
+		args := t[2:]
+		vrf := ""
+		if args[0] == "vrf" {
+			vrf, args = args[1], args[2:]
+		}
+		var p netip.Prefix
+		var err error
+		if strings.Contains(args[0], "/") {
+			p, err = netip.ParsePrefix(args[0])
+			args = args[1:]
+		} else {
+			var bits int
+			if bits, err = maskToBits(args[1]); err == nil {
+				p = netip.PrefixFrom(netip.MustParseAddr(args[0]), bits)
+			}
+			args = args[2:]
+		}
+		if err != nil {
+			return err
+		}
+		sr := StaticRoute{Prefix: p.Masked().String(), NextHop: args[0]}
+		if len(args) > 1 {
+			sr.Distance = atoi(args[1])
+		}
+		if vrf != "" {
+			v := b.curVRFNamed(vrf)
+			v.StaticRoutes = append(v.StaticRoutes, sr)
+			return nil
+		}
+		b.c.StaticRoutes = append(b.c.StaticRoutes, sr)
+		return nil
+	}
+	dist := func(k int) *cliNode {
+		return param("<1-255>", "Distance metric for this route").set(ipRoute).many().key(k)
+	}
+	v4routes := func(o int) []*cliNode {
+		return []*cliNode{
+			param("A.B.C.D", "Destination prefix",
+				param("A.B.C.D", "Destination prefix mask",
+					param("A.B.C.D", "Forwarding router's address", dist(5+o)).set(ipRoute).many().key(5+o))),
+			param("A.B.C.D/M", "Destination prefix",
+				param("A.B.C.D", "Forwarding router's address", dist(4+o)).set(ipRoute).many().key(4+o)),
+		}
+	}
+	v6route := func(o int) *cliNode {
+		return param("X:X::X/M", "IPv6 prefix",
+			param("X:X::X", "IPv6 address of next-hop", dist(4+o)).set(ipRoute).many().key(4+o))
+	}
+	portFwd := func(b *iosB, t []string) error {
+		// ip nat inside source static PROTO LOCAL LPORT (interface IF | any) GPORT
+		pf := FWPortFwd{Proto: t[5], To: netip.AddrPortFrom(netip.MustParseAddr(t[6]), uint16(atoi(t[7]))).String()}
+		if t[8] == "interface" {
+			pf.In, pf.DPort = t[9], atoi(t[10])
+		} else {
+			pf.DPort = atoi(t[9])
+		}
+		b.fw().PortForwards = append(b.fw().PortForwards, pf)
+		return nil
+	}
+	natStatic := func(proto string) *cliNode {
+		gport := func() *cliNode { return param("<1-65535>", "Global (outside) port").set(portFwd).many() }
+		return kw(proto, strings.ToUpper(proto)+" port translation",
+			param("A.B.C.D", "Inside local address",
+				param("<1-65535>", "Inside local port",
+					kw("interface", "Outside interface", param("WORD", "Interface name", gport())),
+					kw("any", "Any outside interface", gport()),
+				)))
+	}
+	masq := func(b *iosB, t []string) error {
+		m := FWMasquerade{}
+		for i := 3; i+1 < len(t); i += 2 {
+			switch t[i] {
+			case "source":
+				m.Src = t[i+1]
+			case "out":
+				m.Out = t[i+1]
+			case "out-not":
+				m.OutNot = t[i+1]
+			}
+		}
+		b.fw().Masquerade = append(b.fw().Masquerade, m)
+		return nil
+	}
+	masqOut := func() []*cliNode {
+		return []*cliNode{
+			kw("out", "Only when leaving through this interface", param("WORD", "Interface").set(masq).many()),
+			kw("out-not", "When leaving through any interface but this one", param("WORD", "Interface").set(masq).many()),
+		}
+	}
+	nameServer := param("A.B.C.D", "Domain server address").set(func(b *iosB, t []string) error {
+		b.nameServers = appendUnique(b.nameServers, t[len(t)-1])
+		return nil
+	}).many()
+	nameServer6 := param("X:X::X", "Domain server address").set(nameServer.apply).many()
+	nameServer.children = []*cliNode{nameServer, nameServer6}
+	nameServer6.children = nameServer.children
+	g[modeGlobal] = kw("", "",
+		kw("hostname", "Set system's network name",
+			param("WORD", "This system's network name").set(func(b *iosB, t []string) error { b.c.Hostname = t[1]; return nil })),
+		kw("router-id", "Router identifier for all routing protocols",
+			param("A.B.C.D", "Router ID").set(func(b *iosB, t []string) error { b.c.RouterID = t[1]; return nil })),
+		kw("fib-install", "Install selected routes in the kernel").negatable().set(func(b *iosB, t []string) error {
+			v := t[0] != "no"
+			b.c.InstallRoutes = &v
+			return nil
+		}),
+		kw("api", "Local management API",
+			kw("listen", "Listen address",
+				param("WORD", "address:port").set(func(b *iosB, t []string) error { b.c.API = t[2]; return nil }))),
+		kw("username", "Establish user name authentication (web UI)",
+			param("WORD", "User name",
+				kw("secret", "Specify the password",
+					param("LINE", "The password").set(func(b *iosB, t []string) error {
+						if b.c.Web == nil {
+							b.c.Web = &WebConfig{}
+						}
+						b.c.Web.Username, b.c.Web.Password = t[1], t[3]
+						return nil
+					})))),
+		kw("ip", "Global IP configuration subcommands",
+			kw("routing", "Enable IP forwarding").negatable().set(func(b *iosB, t []string) error {
+				v := t[0] != "no"
+				b.c.IPForwarding = &v
+				return nil
+			}),
+			kw("route", "Establish static routes", append(v4routes(0),
+				kw("vrf", "Configure static route for a VPN Routing/Forwarding instance",
+					param("WORD", "VPN Routing/Forwarding instance name", v4routes(2)...)))...),
+			kw("name-server", "Specify address of name server to use", nameServer, nameServer6),
+			kw("domain", "IP DNS Resolver",
+				kw("name", "Define the default domain name",
+					param("WORD", "Default domain name").set(func(b *iosB, t []string) error { b.domain = t[3]; return nil }))),
+			kw("dns", "Configure DNS server for a zone",
+				kw("server", "Enable the DNS forwarder").set(func(b *iosB, _ []string) error { b.dnsOn = true; return nil }),
+				kw("listen", "Address to answer on",
+					param("WORD", "address[:port]").set(func(b *iosB, t []string) error {
+						b.dnsListen = appendUnique(b.dnsListen, t[3])
+						return nil
+					}).many()),
+				kw("cache-size", "Number of cached answers",
+					param("<1-1000000>", "Entries").set(func(b *iosB, t []string) error { b.dnsCache = atoi(t[3]); return nil })),
+			),
+			kw("host", "Add an entry to the ip hostname table",
+				param("WORD", "Name of host", addrParam("Host address", func(b *iosB, t []string) error {
+					if b.hosts == nil {
+						b.hosts = map[string]string{}
+					}
+					b.hosts[t[2]] = t[3]
+					return nil
+				})...)),
+			kw("dhcp", "Configure DHCP server",
+				kw("database", "Lease database file",
+					param("WORD", "File path").set(func(b *iosB, t []string) error {
+						if b.c.DHCP == nil {
+							b.c.DHCP = &DHCPConfig{}
+						}
+						b.c.DHCP.LeasesFile = t[3]
+						return nil
+					})),
+				kw("pool", "Configure DHCP address pools",
+					param("WORD", "Pool name: the LAN interface it serves").enter(modeDHCPPool).set(func(b *iosB, t []string) error {
+						if b.c.DHCP == nil {
+							b.c.DHCP = &DHCPConfig{}
+						}
+						name, addr := ifRef(t[3])
+						for i, p := range b.c.DHCP.Interfaces {
+							if p.Name == name && p.Address == addr {
+								b.pool = i
+								return nil
+							}
+						}
+						b.c.DHCP.Interfaces = append(b.c.DHCP.Interfaces, DHCPIfaceConf{Name: name, Address: addr})
+						b.pool = len(b.c.DHCP.Interfaces) - 1
+						return nil
+					})),
+			),
+			kw("nat", "NAT configuration commands",
+				kw("inside", "Inside address translation",
+					kw("source", "Source address translation",
+						kw("static", "Static NAT (port forward)", natStatic("tcp"), natStatic("udp")))),
+				kw("masquerade", "Translate source addresses to the outgoing interface's address",
+					append([]*cliNode{kw("source", "Only these sources", param("A.B.C.D/M", "Source prefix", masqOut()...).set(masq).many())}, masqOut()...)...).
+					set(masq).many(),
+			),
+			kw("http", "HTTP server configuration",
+				kw("server", "Enable the web UI",
+					param("WORD", "Listen address:port").set(func(b *iosB, t []string) error {
+						if b.c.Web == nil {
+							b.c.Web = &WebConfig{}
+						}
+						b.c.Web.Listen = t[3]
+						return nil
+					}))),
+		),
+		kw("ipv6", "Global IPv6 configuration commands",
+			kw("unicast-routing", "Enable unicast routing").negatable().set(func(b *iosB, t []string) error {
+				v := t[0] != "no"
+				b.c.IPForwarding = &v
+				return nil
+			}),
+			kw("route", "Configure static routes", v6route(0),
+				kw("vrf", "Configure static route for a VPN Routing/Forwarding instance",
+					param("WORD", "VPN Routing/Forwarding instance name", v6route(2)))),
+		),
+		kw("vrf", "VPN Routing/Forwarding instance",
+			kw("definition", "VRF definition",
+				param("WORD", "VRF name").enter(modeVRF).set(func(b *iosB, t []string) error {
+					b.vrf = b.vrfDef(t[2])
+					if b.vrfDefined == nil {
+						b.vrfDefined = map[string]bool{}
+					}
+					b.vrfDefined[t[2]] = true
+					return nil
+				}))),
+		kw("interface", "Select an interface to configure",
+			param("WORD", "Interface name (or an address to select the interface owning it)").enter(modeIf).set(func(b *iosB, t []string) error {
+				b.iface = t[1]
+				return nil
+			})),
+		kw("router", "Enable a routing process",
+			kw("bgp", "Border Gateway Protocol (BGP)",
+				param("<1-4294967295>", "Autonomous system number").enter(modeBGP).set(func(b *iosB, t []string) error {
+					asn, _ := strconv.ParseUint(t[2], 10, 32)
+					if b.c.BGP == nil {
+						b.c.BGP = &BGPConfig{}
+					}
+					if b.c.BGP.ASN != 0 && b.c.BGP.ASN != uint32(asn) {
+						return fmt.Errorf("BGP is already running with AS %d", b.c.BGP.ASN)
+					}
+					b.c.BGP.ASN = uint32(asn)
+					b.bgpAF = ""
+					return nil
+				})),
+			kw("ospf", "Open Shortest Path First (OSPF)",
+				param("<1-65535>", "Process ID").enter(modeOSPF).set(func(b *iosB, _ []string) error { b.ospf(); return nil })),
+			kw("isis", "ISO IS-IS",
+				param("WORD", "ISO routing area tag").enter(modeISIS).set(func(b *iosB, _ []string) error { b.isis(); return nil }),
+			).enter(modeISIS).set(func(b *iosB, _ []string) error { b.isis(); return nil }),
+		),
+		kw("l2vpn", "Layer 2 VPN",
+			kw("evpn", "Ethernet VPN").enter(modeEVPN).set(func(b *iosB, _ []string) error {
+				if b.c.EVPN == nil {
+					b.c.EVPN = &EVPNConfig{}
+				}
+				return nil
+			})),
+		kw("firewall", "Stateful firewall policy").enter(modeFW).set(func(b *iosB, _ []string) error { b.fw(); return nil }),
+	)
+
+	// ---- interface
+	ifAddr := func(b *iosB, t []string) error {
+		ic := b.ifConf(b.iface)
+		var p netip.Prefix
+		if strings.Contains(t[2], "/") {
+			p = netip.MustParsePrefix(t[2])
+		} else {
+			bits, err := maskToBits(t[3])
+			if err != nil {
+				return err
+			}
+			p = netip.PrefixFrom(netip.MustParseAddr(t[2]), bits)
+		}
+		if t[len(t)-1] != "secondary" && t[1] == "address" && p.Addr().Is4() {
+			// a primary address replaces the previous primary
+			var keep []string
+			for i, a := range ic.Addresses {
+				if x, err := netip.ParsePrefix(a); err != nil || !x.Addr().Is4() || i > 0 {
+					keep = append(keep, a)
+				}
+			}
+			ic.Addresses = append([]string{p.String()}, keep...)
+			return nil
+		}
+		ic.Addresses = appendUnique(ic.Addresses, p.String())
+		return nil
+	}
+	secondary := func() *cliNode { return kw("secondary", "Make this IP address a secondary address").set(ifAddr).many() }
+	natSide := func(lan bool) func(b *iosB, t []string) error {
+		return func(b *iosB, _ []string) error {
+			f := b.fw()
+			if lan {
+				f.LAN = appendUnique(f.LAN, b.iface)
+			} else {
+				f.WAN = appendUnique(f.WAN, b.iface)
+			}
+			return nil
+		}
+	}
+	dhcpClient := func(b *iosB, t []string) error {
+		w, err := b.wan(b.iface)
+		if err != nil {
+			return err
+		}
+		w.Mode = "dhcp"
+		if len(t) == 5 {
+			w.Hostname = t[4]
+		}
+		return nil
+	}
+	pd := func(b *iosB, t []string) error {
+		w, err := b.wan(b.iface)
+		if err != nil {
+			return err
+		}
+		w.DHCPv6PD = true
+		if len(t) == 6 {
+			w.PDLength = netip.MustParsePrefix(t[5]).Bits()
+		}
+		return nil
+	}
+	raSet := func(f func(r *RAIfaceConf, t []string)) func(b *iosB, t []string) error {
+		return func(b *iosB, t []string) error { f(b.raIf(b.iface), t); return nil }
+	}
+	g[modeIf] = kw("", "",
+		kw("vrf", "VPN Routing/Forwarding parameters on the interface",
+			kw("forwarding", "Configure forwarding table",
+				param("WORD", "VRF name").set(func(b *iosB, t []string) error {
+					b.ifConf(b.iface).VRF = t[2]
+					return nil
+				}))),
+		kw("description", "Interface specific description",
+			param("LINE", "Characters describing this interface").set(func(b *iosB, t []string) error {
+				b.ifConf(b.iface).Description = t[1]
+				return nil
+			})),
+		kw("ip", "Interface Internet Protocol config commands",
+			kw("address", "Set the IP address of an interface",
+				param("A.B.C.D", "IP address",
+					param("A.B.C.D", "IP subnet mask", secondary()).set(ifAddr).key(2)),
+				param("A.B.C.D/M", "IP address and prefix length", secondary()).set(ifAddr).key(2),
+				kw("dhcp", "IP address negotiated via DHCP (WAN uplink)",
+					kw("hostname", "Hostname sent to the DHCP server",
+						param("WORD", "Hostname").set(dhcpClient)),
+				).set(dhcpClient),
+			),
+			kw("nat", "NAT interface commands",
+				kw("inside", "Inside interface (LAN: trusted, translated)").set(natSide(true)),
+				kw("outside", "Outside interface (WAN: unsolicited traffic dropped)").set(natSide(false)),
+			),
+			kw("ospf", "OSPF interface commands",
+				param("<1-65535>", "Process ID",
+					kw("area", "Set the OSPF area ID",
+						param("A.B.C.D", "OSPF area ID in IP address format").set(func(b *iosB, t []string) error {
+							b.ospf().Area = t[4]
+							b.ospfIf(b.iface)
+							return nil
+						}),
+						param("<0-4294967295>", "OSPF area ID as a decimal value").set(func(b *iosB, t []string) error {
+							v, _ := strconv.ParseUint(t[4], 10, 32)
+							b.ospf().Area = u32ToAddr(uint32(v)).String()
+							b.ospfIf(b.iface)
+							return nil
+						}),
+					)),
+				kw("cost", "Interface cost",
+					param("<1-65535>", "Cost").set(func(b *iosB, t []string) error { b.ospfIf(b.iface).Cost = atoi(t[3]); return nil })),
+				kw("priority", "Router priority",
+					param("<0-255>", "Priority").set(func(b *iosB, t []string) error {
+						v := atoi(t[3])
+						b.ospfIf(b.iface).Priority = &v
+						return nil
+					})),
+				kw("network", "Network type",
+					kw("point-to-point", "Specify OSPF point-to-point network").set(func(b *iosB, _ []string) error {
+						b.ospfIf(b.iface).Network = "point-to-point"
+						return nil
+					}),
+					kw("broadcast", "Specify OSPF broadcast multi-access network").set(func(b *iosB, _ []string) error {
+						b.ospfIf(b.iface).Network = "broadcast"
+						return nil
+					}),
+				),
+			),
+			kw("router", "IP router interface commands",
+				kw("isis", "IS-IS routing protocol",
+					param("WORD", "Routing process tag").set(func(b *iosB, _ []string) error { b.isisIf(b.iface); return nil }),
+				).set(func(b *iosB, _ []string) error { b.isisIf(b.iface); return nil })),
+		),
+		kw("isis", "IS-IS commands",
+			kw("metric", "Configure the metric for interface",
+				param("<1-16777215>", "Metric value").set(func(b *iosB, t []string) error { b.isisIf(b.iface).Metric = atoi(t[2]); return nil }))),
+		kw("ipv6", "IPv6 interface subcommands",
+			kw("address", "Configure IPv6 address on interface",
+				param("X:X::X/M", "IPv6 prefix").set(func(b *iosB, t []string) error {
+					ic := b.ifConf(b.iface)
+					ic.Addresses = appendUnique(ic.Addresses, netip.MustParsePrefix(t[2]).String())
+					return nil
+				}).many(),
+				kw("autoconfig", "Learn the IPv6 default route from router advertisements (WAN)").set(func(b *iosB, _ []string) error {
+					b.autocfg[b.iface] = true
+					return nil
+				}),
+				kw("dhcp-pd", "Number this LAN from the prefix delegated on the WAN",
+					kw("subnet-id", "Which /64 of the delegated prefix",
+						param("<0-65535>", "Subnet number").set(func(b *iosB, t []string) error {
+							b.pdLAN = append(b.pdLAN, PDLANConf{Interface: b.iface, SubnetID: uint32(atoi(t[4]))})
+							return nil
+						}))),
+			),
+			kw("dhcp", "IPv6 DHCP interface subcommands",
+				kw("client", "Act as an IPv6 DHCP client",
+					kw("pd", "Request prefix delegation",
+						kw("hint", "Requested prefix length",
+							param("X:X::X/M", "Prefix hint, e.g. ::/56").set(pd)).
+							set(pd)))),
+			kw("nd", "IPv6 Neighbor Discovery",
+				kw("ra", "Router advertisement control",
+					kw("interval", "Maximum RA interval",
+						param("<4-1800>", "Seconds").set(raSet(func(r *RAIfaceConf, t []string) { r.Interval = atoi(t[4]) }))),
+					kw("lifetime", "Router lifetime",
+						param("<0-9000>", "Seconds").set(raSet(func(r *RAIfaceConf, t []string) { r.Lifetime = atoi(t[4]) }))),
+					kw("mtu", "Advertised link MTU",
+						param("<1280-65535>", "Bytes").set(raSet(func(r *RAIfaceConf, t []string) { r.MTU = atoi(t[4]) }))),
+					kw("dns", "Recursive DNS servers (RDNSS)",
+						kw("server", "DNS server address",
+							param("X:X::X", "IPv6 address").set(raSet(func(r *RAIfaceConf, t []string) {
+								r.RDNSS = appendUnique(r.RDNSS, t[5])
+							})).many())),
+					kw("no-default-route", "Advertise router lifetime 0 (not a default router)").set(raSet(func(r *RAIfaceConf, _ []string) { r.NoDefault = true })),
+				).set(raSet(func(*RAIfaceConf, []string) {})),
+				kw("prefix", "Advertise an on-link SLAAC prefix",
+					param("X:X::X/M", "IPv6 prefix").set(raSet(func(r *RAIfaceConf, t []string) {
+						r.Prefixes = appendUnique(r.Prefixes, netip.MustParsePrefix(t[3]).Masked().String())
+					})).many()),
+				kw("managed-config-flag", "Hosts should use DHCP for address config").set(raSet(func(r *RAIfaceConf, _ []string) { r.Managed = true })),
+				kw("other-config-flag", "Hosts should use DHCP for non-address config").set(raSet(func(r *RAIfaceConf, _ []string) { r.Other = true })),
+			),
+		),
+	)
+
+	// ---- router bgp
+	network := func(b *iosB, t []string) error {
+		var p netip.Prefix
+		if len(t) == 4 {
+			bits, err := maskToBits(t[3])
+			if err != nil {
+				return err
+			}
+			p = netip.PrefixFrom(netip.MustParseAddr(t[1]), bits)
+		} else if strings.Contains(t[1], "/") {
+			p = netip.MustParsePrefix(t[1])
+		} else {
+			p = netip.PrefixFrom(netip.MustParseAddr(t[1]), 32) // classful default: host
+		}
+		if fam := b.bgpAF; (fam == "ipv6") != p.Addr().Is6() && fam != "" {
+			return fmt.Errorf("network %s does not belong to address family %s", p, fam)
+		}
+		b.c.BGP.Networks = appendUnique(b.c.BGP.Networks, p.Masked().String())
+		return nil
+	}
+	networkNodes := func() []*cliNode {
+		return []*cliNode{kw("network", "Specify a network to announce via BGP",
+			param("A.B.C.D", "Network number",
+				kw("mask", "Network mask", param("A.B.C.D", "Network mask").set(network).many()),
+			).set(network).many(),
+			param("A.B.C.D/M", "IPv4 prefix").set(network).many(),
+			param("X:X::X/M", "IPv6 prefix").set(network).many(),
+		)}
+	}
+	redist := func() []*cliNode {
+		return []*cliNode{kw("redistribute", "Redistribute information from another routing protocol",
+			redistNodes("bgp", func(b *iosB, p string) { b.c.BGP.Redistribute = appendUnique(b.c.BGP.Redistribute, p) })...)}
+	}
+	nb := func(f func(n *NeighborConfig, t []string) error) func(b *iosB, t []string) error {
+		return func(b *iosB, t []string) error { return f(b.neighbor(t[1]), t) }
+	}
+	neighborCmds := func() []*cliNode {
+		return []*cliNode{
+			kw("remote-as", "Specify a BGP neighbor",
+				param("<1-4294967295>", "AS of remote neighbor").set(nb(func(n *NeighborConfig, t []string) error {
+					v, _ := strconv.ParseUint(t[3], 10, 32)
+					n.RemoteAS = uint32(v)
+					return nil
+				}))),
+			kw("description", "Neighbor specific description",
+				param("LINE", "Up to 80 characters describing this neighbor").set(nb(func(n *NeighborConfig, t []string) error {
+					n.Description = t[3]
+					return nil
+				}))),
+			kw("port", "Neighbor's BGP port",
+				param("<1-65535>", "TCP port").set(nb(func(n *NeighborConfig, t []string) error { n.Port = atoi(t[3]); return nil }))),
+			kw("transport", "Transport options",
+				kw("connection-mode", "Specify passive or active connection",
+					kw("passive", "Don't initiate connections").set(nb(func(n *NeighborConfig, _ []string) error { n.Passive = true; return nil })))),
+			kw("update-source", "Source address of BGP sessions",
+				addrParam("Local address", nb(func(n *NeighborConfig, t []string) error { n.LocalAddress = t[3]; return nil }))...),
+			kw("next-hop-self", "Disable the next hop calculation for this neighbor").set(nb(func(n *NeighborConfig, _ []string) error {
+				n.NextHopSelf = true
+				return nil
+			})),
+			kw("next-hop-ipv6", "IPv6 next hop to advertise over an IPv4 session",
+				param("X:X::X", "IPv6 address").set(nb(func(n *NeighborConfig, t []string) error { n.NextHopIPv6 = t[3]; return nil }))),
+		}
+	}
+	activate := func(b *iosB, t []string) error {
+		n := b.neighbor(t[1])
+		fam := b.bgpAF
+		if fam == "" {
+			fam = "ipv4"
+		}
+		n.Families = appendUnique(n.Families, fam)
+		return nil
+	}
+	af := func(fam string) func(b *iosB, t []string) error {
+		return func(b *iosB, _ []string) error { b.bgpAF = fam; return nil }
+	}
+	afVRF := func(fam string) *cliNode {
+		return kw("vrf", "Specify parameters for a VPN Routing/Forwarding instance",
+			param("WORD", "VPN Routing/Forwarding instance name").enter(modeBGPVRF).set(func(b *iosB, t []string) error {
+				b.bgpAF, b.bgpVRF = fam, t[3]
+				return nil
+			}))
+	}
+	g[modeBGP] = kw("", "",
+		kw("bgp", "BGP specific commands",
+			kw("listen", "Address and port to accept sessions on",
+				param("WORD", "[address]:port").set(func(b *iosB, t []string) error { b.c.BGP.Listen = t[2]; return nil })),
+			kw("connect-retry", "Seconds between connection attempts",
+				param("<1-65535>", "Seconds").set(func(b *iosB, t []string) error { b.c.BGP.ConnectRetry = atoi(t[2]); return nil })),
+			kw("router-id", "Override configured router identifier",
+				param("A.B.C.D", "Router ID").set(func(b *iosB, t []string) error { b.c.RouterID = t[2]; return nil })),
+		),
+		kw("timers", "Adjust routing timers",
+			kw("bgp", "BGP timers",
+				param("<1-65535>", "Keepalive interval",
+					param("<3-65535>", "Holdtime").set(func(b *iosB, t []string) error { b.c.BGP.HoldTime = atoi(t[3]); return nil })))),
+		kw("neighbor", "Specify a neighbor router", addrParam("Neighbor address", nil, neighborCmds()...)...),
+		kw("address-family", "Enter Address Family command mode",
+			kw("ipv4", "Address family", kw("unicast", "Address Family modifier").enter(modeBGPAF).set(af("ipv4")), afVRF("ipv4")).enter(modeBGPAF).set(af("ipv4")),
+			kw("ipv6", "Address family", kw("unicast", "Address Family modifier").enter(modeBGPAF).set(af("ipv6")), afVRF("ipv6")).enter(modeBGPAF).set(af("ipv6")),
+			kw("l2vpn", "Address family", kw("evpn", "Address Family modifier").enter(modeBGPAF).set(af("evpn"))),
+			kw("vpnv4", "Address family", kw("unicast", "Address Family modifier").enter(modeBGPAF).set(af("ipv4-vpn"))).enter(modeBGPAF).set(af("ipv4-vpn")),
+			kw("vpnv6", "Address family", kw("unicast", "Address Family modifier").enter(modeBGPAF).set(af("ipv6-vpn"))).enter(modeBGPAF).set(af("ipv6-vpn")),
+		),
+	)
+	g[modeBGP].children = append(g[modeBGP].children, networkNodes()...)
+	g[modeBGP].children = append(g[modeBGP].children, redist()...)
+	afNeighbor := []*cliNode{
+		kw("activate", "Enable the Address Family for this Neighbor").set(activate).many(),
+	}
+	g[modeBGPAF] = kw("", "", kw("neighbor", "Specify a neighbor router", addrParam("Neighbor address", nil, afNeighbor...)...))
+	g[modeBGPAF].children = append(g[modeBGPAF].children, networkNodes()...)
+	g[modeBGPAF].children = append(g[modeBGPAF].children, redist()...)
+	g[modeBGPVRF] = kw("", "",
+		kw("neighbor", "Specify a neighbor router", addrParam("Neighbor address", nil, append(neighborCmds(), afNeighbor...)...)...),
+		kw("redistribute", "Redistribute information from another routing protocol",
+			kw("connected", "Connected routes").set(func(b *iosB, _ []string) error {
+				b.c.BGP.Redistribute = appendUnique(b.c.BGP.Redistribute, "connected")
+				return nil
+			}).many(),
+			kw("static", "Static routes").set(func(b *iosB, _ []string) error {
+				b.c.BGP.Redistribute = appendUnique(b.c.BGP.Redistribute, "static")
+				return nil
+			}).many()))
+	g[modeBGPVRF].children = append(g[modeBGPVRF].children, networkNodes()...)
+
+	// ---- vrf definition
+	vrfSet := func(f func(v *VRFConfig, t []string) error) func(b *iosB, t []string) error {
+		return func(b *iosB, t []string) error { return f(b.curVRF(), t) }
+	}
+	rtNode := func(dir string) *cliNode {
+		return kw(dir, map[string]string{"both": "Both import and export Target-VPN community",
+			"import": "Import Target-VPN community", "export": "Export Target-VPN community"}[dir],
+			param("ASN:NN", "Target VPN Extended Community (ASN:NN or A.B.C.D:NN)").set(vrfSet(func(v *VRFConfig, t []string) error {
+				if _, err := parseRouteTarget(t[2]); err != nil {
+					return err
+				}
+				switch dir {
+				case "both":
+					v.RouteTargets = appendUnique(v.RouteTargets, t[2])
+				case "import":
+					v.ImportRT = appendUnique(v.ImportRT, t[2])
+				default:
+					v.ExportRT = appendUnique(v.ExportRT, t[2])
+				}
+				return nil
+			})).many())
+	}
+	g[modeVRF] = kw("", "",
+		kw("rd", "Specify Route Distinguisher",
+			param("ASN:NN", "VPN Route Distinguisher (ASN:NN or A.B.C.D:NN)").set(vrfSet(func(v *VRFConfig, t []string) error {
+				if _, err := parseRD(t[1]); err != nil {
+					return err
+				}
+				v.RD = t[1]
+				return nil
+			}))),
+		kw("route-target", "Specify Target VPN Extended Communities", rtNode("both"), rtNode("import"), rtNode("export")),
+		kw("vni", "EVPN L3VNI (type-5 routes, symmetric IRB)",
+			param("<1-16777215>", "VXLAN network identifier").set(vrfSet(func(v *VRFConfig, t []string) error {
+				v.VNI = uint32(atoi(t[1]))
+				return nil
+			}))),
+		kw("table", "Kernel routing table",
+			param("<1-4294967295>", "Table ID").set(vrfSet(func(v *VRFConfig, t []string) error {
+				n, err := strconv.ParseUint(t[1], 10, 32)
+				v.Table = uint32(n)
+				return err
+			}))),
+		kw("mpls", "MPLS parameters",
+			kw("label", "VPN label (per-VRF)",
+				param("<16-1048575>", "Label value").set(vrfSet(func(v *VRFConfig, t []string) error {
+					v.Label = uint32(atoi(t[2]))
+					return nil
+				})))),
+		kw("import", "VRF import",
+			kw("map", "Route-map based VRF import",
+				param("WORD", "Route-map name").set(vrfSet(func(v *VRFConfig, t []string) error { v.ImportMap = t[2]; return nil })))),
+		kw("export", "VRF export",
+			kw("map", "Route-map based VRF export",
+				param("WORD", "Route-map name").set(vrfSet(func(v *VRFConfig, t []string) error { v.ExportMap = t[2]; return nil })))),
+	)
+
+	// ---- router ospf
+	g[modeOSPF] = kw("", "",
+		kw("passive-interface", "Suppress routing updates on an interface",
+			param("WORD", "Interface name or address").set(func(b *iosB, t []string) error { b.ospfIf(t[1]).Passive = true; return nil }).many()),
+		kw("redistribute", "Redistribute information from another routing protocol",
+			redistNodes("ospf", func(b *iosB, p string) { b.ospf().Redistribute = appendUnique(b.ospf().Redistribute, p) })...),
+		kw("hello-interval", "Seconds between hello packets",
+			param("<1-65535>", "Seconds").set(func(b *iosB, t []string) error { b.ospf().HelloInterval = atoi(t[1]); return nil })),
+		kw("dead-interval", "Seconds before a silent neighbor is declared dead",
+			param("<1-65535>", "Seconds").set(func(b *iosB, t []string) error { b.ospf().DeadInterval = atoi(t[1]); return nil })),
+		kw("router-id", "Router ID for all routing protocols",
+			param("A.B.C.D", "Router ID").set(func(b *iosB, t []string) error { b.c.RouterID = t[1]; return nil })),
+	)
+
+	// ---- router isis
+	g[modeISIS] = kw("", "",
+		kw("net", "A Network Entity Title for this process",
+			param("WORD", "XX.XXXX. ... .XXXX.XX").set(func(b *iosB, t []string) error { b.isis().NET = t[1]; return nil })),
+		kw("hostname", "Dynamic hostname advertised in LSPs",
+			param("WORD", "Hostname").set(func(b *iosB, t []string) error { b.isis().Hostname = t[1]; return nil })),
+		kw("passive-interface", "Suppress routing updates on an interface",
+			param("WORD", "Interface name or address").set(func(b *iosB, t []string) error { b.isisIf(t[1]).Passive = true; return nil }).many()),
+		kw("redistribute", "Redistribute information from another routing protocol",
+			redistNodes("isis", func(b *iosB, p string) { b.isis().Redistribute = appendUnique(b.isis().Redistribute, p) })...),
+	)
+
+	// ---- ip dhcp pool
+	g[modeDHCPPool] = kw("", "",
+		kw("address", "Pool addresses",
+			kw("range", "Dynamic address range",
+				param("A.B.C.D", "First address",
+					param("A.B.C.D", "Last address").set(func(b *iosB, t []string) error {
+						b.dhcpPool().RangeStart, b.dhcpPool().RangeEnd = t[2], t[3]
+						return nil
+					}))),
+			param("A.B.C.D", "Reserved address",
+				kw("hardware-address", "Client MAC address",
+					param("H.H.H", "MAC address").set(func(b *iosB, t []string) error {
+						mac, _ := net.ParseMAC(t[3])
+						b.dhcpPool().Static = append(b.dhcpPool().Static, DHCPStaticConf{MAC: mac.String(), IP: t[1]})
+						return nil
+					}).many())),
+		),
+		kw("default-router", "Default routers",
+			param("A.B.C.D", "Router's IP address").set(func(b *iosB, t []string) error { b.dhcpPool().Router = t[1]; return nil })),
+		kw("dns-server", "DNS servers",
+			param("A.B.C.D", "Server's IP address").set(func(b *iosB, t []string) error { b.dhcpPool().DNS = t[1:]; return nil }).repeat()),
+		kw("domain-name", "Domain name",
+			param("WORD", "Domain name").set(func(b *iosB, t []string) error { b.dhcpPool().Domain = t[1]; return nil })),
+		kw("lease", "Address lease time",
+			param("<0-365>", "Days",
+				param("<0-23>", "Hours",
+					param("<0-59>", "Minutes").set(leaseTime),
+				).set(leaseTime),
+			).set(leaseTime)),
+	)
+
+	// ---- l2vpn evpn
+	g[modeEVPN] = kw("", "",
+		kw("vtep", "Local VXLAN tunnel endpoint",
+			kw("source", "VTEP source address",
+				param("A.B.C.D", "Address").set(func(b *iosB, t []string) error { b.c.EVPN.VTEP = t[2]; return nil }))),
+		kw("vni", "Configure a VXLAN network identifier",
+			param("<1-16777215>", "VNI").enter(modeVNI).set(func(b *iosB, t []string) error {
+				v := uint32(atoi(t[1]))
+				for i, x := range b.c.EVPN.VNIs {
+					if x.VNI == v {
+						b.vni = i
+						return nil
+					}
+				}
+				b.c.EVPN.VNIs = append(b.c.EVPN.VNIs, EVPNVNIConf{VNI: v})
+				b.vni = len(b.c.EVPN.VNIs) - 1
+				return nil
+			})),
+	)
+	g[modeVNI] = kw("", "",
+		kw("route-target", "Route target",
+			kw("both", "Import and export", param("ASN:NN", "Route target").set(func(b *iosB, t []string) error { b.evpnVNI().RouteTarget = t[2]; return nil })),
+			kw("import", "Import", param("ASN:NN", "Route target").set(func(b *iosB, t []string) error {
+				b.evpnVNI().ImportRT = appendUnique(b.evpnVNI().ImportRT, t[2])
+				return nil
+			}).many()),
+			kw("export", "Export", param("ASN:NN", "Route target").set(func(b *iosB, t []string) error {
+				b.evpnVNI().ExportRT = appendUnique(b.evpnVNI().ExportRT, t[2])
+				return nil
+			}).many()),
+		),
+		kw("bridge", "Linux bridge for this VNI",
+			param("WORD", "Bridge name").set(func(b *iosB, t []string) error { b.evpnVNI().Bridge = t[1]; return nil })),
+		kw("vxlan-interface", "VXLAN device for this VNI",
+			param("WORD", "Device name").set(func(b *iosB, t []string) error { b.evpnVNI().VXLAN = t[1]; return nil })),
+		kw("member", "Access ports",
+			kw("interface", "Add an access interface to the bridge",
+				param("WORD", "Interface name").set(func(b *iosB, t []string) error {
+					v := b.evpnVNI()
+					name, addr := ifRef(t[2])
+					for _, p := range v.Ports {
+						if p.Name == name && p.Address == addr {
+							return nil
+						}
+					}
+					v.Ports = append(v.Ports, IfaceRef{Name: name, Address: addr})
+					return nil
+				}).many())),
+	)
+
+	// ---- firewall
+	g[modeFW] = kw("", "",
+		kw("input-policy", "Default policy for traffic to the router",
+			kw("accept", "Accept").set(func(b *iosB, _ []string) error { b.fw().InputPolicy = "accept"; return nil }),
+			kw("drop", "Drop").set(func(b *iosB, _ []string) error { b.fw().InputPolicy = "drop"; return nil })),
+		kw("forward-policy", "Default policy for routed traffic",
+			kw("accept", "Accept").set(func(b *iosB, _ []string) error { b.fw().ForwardPolicy = "accept"; return nil }),
+			kw("drop", "Drop").set(func(b *iosB, _ []string) error { b.fw().ForwardPolicy = "drop"; return nil })),
+		kw("mss-clamp", "Clamp TCP MSS to the path MTU").set(func(b *iosB, _ []string) error { b.fw().MSSClamp = true; return nil }),
+		kw("rule", "Add a filter rule", fwRuleChains()...),
+	)
+	addPolicyGrammar(g)
+	return g
+}
+
+func leaseTime(b *iosB, t []string) error {
+	secs := atoi(t[1]) * 86400
+	if len(t) > 2 {
+		secs += atoi(t[2]) * 3600
+	}
+	if len(t) > 3 {
+		secs += atoi(t[3]) * 60
+	}
+	b.dhcpPool().LeaseTime = secs
+	return nil
+}
+
+// fwRuleChains builds "rule CHAIN ACTION [in IF] [out IF] [src P] [dst P]
+// [proto P] [dport N[-M]] [comment LINE]" with the options in that order.
+func fwRuleChains() []*cliNode {
+	apply := func(b *iosB, t []string) error {
+		r := FWRule{Chain: t[1], Action: t[2]}
+		for i := 3; i+1 < len(t); i += 2 {
+			v := t[i+1]
+			switch t[i] {
+			case "in":
+				r.In = v
+			case "out":
+				r.Out = v
+			case "src":
+				r.Src = v
+			case "dst":
+				r.Dst = v
+			case "proto":
+				r.Proto = v
+			case "dport":
+				r.DPort = v
+			case "comment":
+				r.Comment = v
+			}
+		}
+		if _, err := compileRule(r); err != nil {
+			return err
+		}
+		b.fw().Rules = append(b.fw().Rules, r)
+		return nil
+	}
+	type opt struct {
+		word, help string
+		params     func(children []*cliNode) []*cliNode
+	}
+	p := func(word, help string) func([]*cliNode) []*cliNode {
+		return func(ch []*cliNode) []*cliNode { return []*cliNode{param(word, help, ch...).set(apply).many()} }
+	}
+	opts := []opt{
+		{"in", "Ingress interface", p("WORD", "Interface name")},
+		{"out", "Egress interface", p("WORD", "Interface name")},
+		{"src", "Source prefix", func(ch []*cliNode) []*cliNode {
+			return []*cliNode{param("A.B.C.D/M", "IPv4 prefix", ch...).set(apply).many(), param("X:X::X/M", "IPv6 prefix", ch...).set(apply).many()}
+		}},
+		{"dst", "Destination prefix", func(ch []*cliNode) []*cliNode {
+			return []*cliNode{param("A.B.C.D/M", "IPv4 prefix", ch...).set(apply).many(), param("X:X::X/M", "IPv6 prefix", ch...).set(apply).many()}
+		}},
+		{"proto", "Protocol", func(ch []*cliNode) []*cliNode {
+			var out []*cliNode
+			for _, pr := range []string{"tcp", "udp", "icmp", "icmpv6"} {
+				out = append(out, kw(pr, strings.ToUpper(pr), ch...).set(apply).many())
+			}
+			return out
+		}},
+		{"dport", "Destination port or range", p("WORD", "Port or first-last")},
+		{"comment", "Rule comment", func([]*cliNode) []*cliNode { return []*cliNode{param("LINE", "Text").set(apply).many()} }},
+	}
+	// build from the last option backwards: each option's children are the options after it
+	var after []*cliNode
+	for i := len(opts) - 1; i >= 0; i-- {
+		o := opts[i]
+		node := kw(o.word, o.help, o.params(append([]*cliNode(nil), after...))...)
+		after = append([]*cliNode{node}, after...)
+	}
+	var chains []*cliNode
+	for _, ch := range []string{"input", "forward", "output"} {
+		var acts []*cliNode
+		for _, a := range []string{"accept", "drop", "reject"} {
+			acts = append(acts, kw(a, strings.ToUpper(a[:1])+a[1:]+" matching packets", after...).set(apply).many())
+		}
+		chains = append(chains, kw(ch, "Chain: "+ch, acts...))
+	}
+	return chains
+}
+
+// ---------------------------------------------------------------- text tree
+
+// cfgLine is one configuration line with its sub-mode lines.
+type cfgLine struct {
+	text     string
+	lineNo   int
+	children []*cfgLine
+}
+
+// parseCfgTree splits configuration text into a tree by indentation.
+// "!" lines and blank lines are ignored, as are "end" and "exit" lines.
+func parseCfgTree(text string) []*cfgLine {
+	var root []*cfgLine
+	type frame struct {
+		indent int
+		list   *[]*cfgLine
+	}
+	stack := []frame{{-1, &root}}
+	for i, raw := range strings.Split(strings.ReplaceAll(text, "\r", ""), "\n") {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" || strings.HasPrefix(trimmed, "!") || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		if trimmed == "end" || trimmed == "exit" || trimmed == "exit-address-family" || trimmed == "exit-vni" {
+			continue
+		}
+		indent := len(raw) - len(strings.TrimLeft(raw, " \t"))
+		for len(stack) > 1 && indent <= stack[len(stack)-1].indent {
+			stack = stack[:len(stack)-1]
+		}
+		l := &cfgLine{text: trimmed, lineNo: i + 1}
+		top := stack[len(stack)-1]
+		*top.list = append(*top.list, l)
+		stack = append(stack, frame{indent, &l.children})
+	}
+	return root
+}
+
+func renderCfgTree(lines []*cfgLine) string {
+	var b strings.Builder
+	var walk func(ls []*cfgLine, depth int)
+	walk = func(ls []*cfgLine, depth int) {
+		for _, l := range ls {
+			b.WriteString(strings.Repeat(" ", depth))
+			b.WriteString(l.text)
+			b.WriteByte('\n')
+			walk(l.children, depth+1)
+			if depth == 0 && len(l.children) > 0 {
+				b.WriteString("!\n")
+			}
+		}
+	}
+	walk(lines, 0)
+	return b.String()
+}
+
+// ---------------------------------------------------------------- parsing
+
+type iosError struct {
+	line int
+	text string
+	msg  string
+}
+
+func (e *iosError) Error() string {
+	if e.line > 0 {
+		return fmt.Sprintf("line %d: %q: %s", e.line, e.text, e.msg)
+	}
+	return fmt.Sprintf("%q: %s", e.text, e.msg)
+}
+
+// isJSONConfig reports whether a configuration file is in the JSON format.
+func isJSONConfig(data []byte) bool {
+	t := bytes.TrimSpace(data)
+	return len(t) > 0 && t[0] == '{'
+}
+
+// parseIOS interprets IOS-style configuration text into a validated Config.
+func parseIOS(text string) (*Config, error) {
+	b := &iosB{c: &Config{}, autocfg: map[string]bool{}}
+	g := iosGrammar()
+	var walk func(ls []*cfgLine, mode string) error
+	walk = func(ls []*cfgLine, mode string) error {
+		for _, l := range ls {
+			line := l.text
+			neg := false
+			if strings.HasPrefix(line, "no ") {
+				neg = true
+				line = strings.TrimSpace(line[3:])
+			}
+			n, canon, _, err := parseCanon(g[mode], line, false)
+			if err != nil {
+				msg := err.Error()
+				if ce, ok := err.(*cliError); ok {
+					msg = strings.TrimPrefix(ce.msg, "% ")
+				}
+				return &iosError{l.lineNo, l.text, msg}
+			}
+			if neg {
+				if !n.neg {
+					return &iosError{l.lineNo, l.text, "\"no\" form not allowed in a configuration file"}
+				}
+				canon = append([]string{"no"}, canon...)
+			}
+			if err := n.apply(b, canon); err != nil {
+				return &iosError{l.lineNo, l.text, err.Error()}
+			}
+			if len(l.children) > 0 {
+				if n.mode == "" {
+					return &iosError{l.children[0].lineNo, l.children[0].text, "unexpected indentation (not a sub-mode)"}
+				}
+				if n.mode == modeBGPVRF {
+					if err := b.inVRFBGP(func() error { return walk(l.children, n.mode) }); err != nil {
+						return err
+					}
+				} else if err := walk(l.children, n.mode); err != nil {
+					return err
+				}
+			}
+			if n.mode == modeBGPAF || n.mode == modeBGPVRF {
+				b.bgpAF, b.bgpVRF = "", ""
+			}
+		}
+		return nil
+	}
+	if err := walk(parseCfgTree(text), modeGlobal); err != nil {
+		return nil, err
+	}
+	if err := b.finish(); err != nil {
+		return nil, err
+	}
+	// reuse the JSON validation and defaults
+	data, err := json.Marshal(b.c)
+	if err != nil {
+		return nil, err
+	}
+	return parseConfig(data)
+}
+
+// curVRFNamed returns a VRF definition by name (creating it: validation
+// reports VRFs referenced but never defined).
+func (b *iosB) curVRFNamed(name string) *VRFConfig { return &b.c.VRFs[b.vrfDef(name)] }
+
+// inVRFBGP runs f with b.c.BGP standing for the BGP settings of the current
+// VRF, so the neighbor/network/redistribute commands are shared with the
+// global instance.
+func (b *iosB) inVRFBGP(f func() error) error {
+	v := b.curVRFNamed(b.bgpVRF)
+	if v.BGP == nil {
+		v.BGP = &VRFBGPConfig{}
+	}
+	vb, save := v.BGP, b.c.BGP
+	b.c.BGP = &BGPConfig{ASN: save.ASN, Networks: vb.Networks, Redistribute: vb.Redistribute, Neighbors: vb.Neighbors,
+		NetworkRouteMap: vb.NetworkRouteMap, RedistRouteMap: vb.RedistRouteMap}
+	err := f()
+	t := b.c.BGP
+	vb.Networks, vb.Redistribute, vb.Neighbors = t.Networks, t.Redistribute, t.Neighbors
+	vb.NetworkRouteMap, vb.RedistRouteMap = t.NetworkRouteMap, t.RedistRouteMap
+	b.c.BGP = save
+	return err
+}
+
+func (b *iosB) finish() error {
+	c := b.c
+	if c.DNS == nil && (b.dnsOn || len(b.dnsListen) > 0 || b.dnsCache > 0) {
+		c.DNS = &DNSConfig{}
+	}
+	if c.DNS != nil {
+		c.DNS.Domain, c.DNS.Hosts, c.DNS.Listen, c.DNS.CacheSize = b.domain, b.hosts, b.dnsListen, b.dnsCache
+		c.DNS.Upstreams = b.nameServers
+	} else if len(b.nameServers) > 0 {
+		if c.WAN == nil {
+			return fmt.Errorf("ip name-server needs \"ip dns server\" or a WAN interface")
+		}
+		c.WAN.DNS = b.nameServers
+	}
+	if w := c.WAN; w != nil {
+		v := b.autocfg[w.Interface]
+		w.AcceptRA = &v
+		w.PDLAN = b.pdLAN
+	} else if len(b.pdLAN) > 0 {
+		return fmt.Errorf("ipv6 address dhcp-pd needs \"ipv6 dhcp client pd\" on the WAN interface")
+	}
+	if c.BGP != nil && c.BGP.ASN == 0 {
+		return fmt.Errorf("router bgp is missing its AS number")
+	}
+	for _, v := range c.VRFs {
+		if !b.vrfDefined[v.Name] {
+			return fmt.Errorf("vrf %s is used but not defined (\"vrf definition %s\")", v.Name, v.Name)
+		}
+	}
+	return nil
+}
+
+// ---------------------------------------------------------------- rendering
+
+// renderIOS renders a Config as IOS-style text. It is the inverse of
+// parseIOS: parseIOS(renderIOS(c)) describes the same router.
+func renderIOS(c *Config) string {
+	var b strings.Builder
+	w := func(depth int, f string, a ...any) {
+		b.WriteString(strings.Repeat(" ", depth))
+		fmt.Fprintf(&b, f, a...)
+		b.WriteByte('\n')
+	}
+	sep := func() { b.WriteString("!\n") }
+	if c.Hostname != "" {
+		w(0, "hostname %s", c.Hostname)
+	}
+	w(0, "router-id %s", c.RouterID)
+	if c.IPForwarding != nil {
+		homeDefault := c.WAN != nil || c.DHCP != nil || c.Firewall != nil
+		if *c.IPForwarding {
+			w(0, "ip routing")
+			w(0, "ipv6 unicast-routing")
+		} else if homeDefault {
+			w(0, "no ip routing")
+		}
+	}
+	if c.InstallRoutes != nil && !*c.InstallRoutes {
+		w(0, "no fib-install")
+	}
+	if c.API != "" && c.API != "127.0.0.1:8179" {
+		w(0, "api listen %s", c.API)
+	}
+	if c.Web != nil {
+		w(0, "ip http server %s", c.Web.Listen)
+		if c.Web.Password != "" {
+			w(0, "username %s secret %s", c.Web.Username, c.Web.Password)
+		}
+	}
+	sep()
+
+	// DNS
+	if d := c.DNS; d != nil {
+		w(0, "ip dns server")
+		for _, l := range d.Listen {
+			w(0, "ip dns listen %s", l)
+		}
+		if d.CacheSize != 0 && d.CacheSize != 2000 {
+			w(0, "ip dns cache-size %d", d.CacheSize)
+		}
+		if d.Domain != "" && d.Domain != "lan" {
+			w(0, "ip domain name %s", d.Domain)
+		}
+		for _, s := range d.Upstreams {
+			w(0, "ip name-server %s", s)
+		}
+		for _, h := range sortedKeys(d.Hosts) {
+			w(0, "ip host %s %s", h, d.Hosts[h])
+		}
+		sep()
+	} else if c.WAN != nil && len(c.WAN.DNS) > 0 {
+		for _, s := range c.WAN.DNS {
+			w(0, "ip name-server %s", s)
+		}
+		sep()
+	}
+
+	// DHCP
+	if d := c.DHCP; d != nil {
+		if d.LeasesFile != "" {
+			w(0, "ip dhcp database %s", d.LeasesFile)
+		}
+		for _, p := range d.Interfaces {
+			w(0, "ip dhcp pool %s", ifLabel(p.Name, p.Address))
+			if p.RangeStart != "" {
+				w(1, "address range %s %s", p.RangeStart, p.RangeEnd)
+			}
+			if p.Router != "" {
+				w(1, "default-router %s", p.Router)
+			}
+			if len(p.DNS) > 0 {
+				w(1, "dns-server %s", strings.Join(p.DNS, " "))
+			}
+			if p.Domain != "" {
+				w(1, "domain-name %s", p.Domain)
+			}
+			if p.LeaseTime != 0 {
+				s := p.LeaseTime
+				w(1, "lease %d %d %d", s/86400, s/3600%24, s/60%60)
+			}
+			for _, st := range p.Static {
+				w(1, "address %s hardware-address %s", st.IP, st.MAC)
+			}
+			sep()
+		}
+	}
+
+	// interfaces: everything configured per interface, grouped
+	ifLines := map[string][]string{}
+	var order []string
+	add := func(ref, line string) {
+		if _, ok := ifLines[ref]; !ok {
+			order = append(order, ref)
+		}
+		ifLines[ref] = append(ifLines[ref], line)
+	}
+	touch := func(ref string) {
+		if _, ok := ifLines[ref]; !ok {
+			order = append(order, ref)
+			ifLines[ref] = nil
+		}
+	}
+	for _, ic := range c.Interfaces {
+		touch(ic.Name)
+		if ic.VRF != "" {
+			add(ic.Name, "vrf forwarding "+ic.VRF)
+		}
+		if ic.Description != "" {
+			add(ic.Name, "description "+ic.Description)
+		}
+		v4 := 0
+		for _, a := range ic.Addresses {
+			p := netip.MustParsePrefix(a)
+			if p.Addr().Is4() {
+				line := fmt.Sprintf("ip address %s %s", p.Addr(), maskString(p.Bits()))
+				if v4 > 0 {
+					line += " secondary"
+				}
+				v4++
+				add(ic.Name, line)
+			} else {
+				add(ic.Name, "ipv6 address "+p.String())
+			}
+		}
+	}
+	if wn := c.WAN; wn != nil {
+		switch wn.Mode {
+		case "dhcp":
+			if wn.Hostname != "" {
+				add(wn.Interface, "ip address dhcp hostname "+wn.Hostname)
+			} else {
+				add(wn.Interface, "ip address dhcp")
+			}
+		case "static":
+			p := netip.MustParsePrefix(wn.Address)
+			add(wn.Interface, fmt.Sprintf("ip address %s %s", p.Addr(), maskString(p.Bits())))
+		default:
+			touch(wn.Interface)
+		}
+		if wn.AcceptRA == nil || *wn.AcceptRA {
+			add(wn.Interface, "ipv6 address autoconfig")
+		}
+		if wn.DHCPv6PD {
+			if wn.PDLength > 0 {
+				add(wn.Interface, fmt.Sprintf("ipv6 dhcp client pd hint ::/%d", wn.PDLength))
+			} else {
+				add(wn.Interface, "ipv6 dhcp client pd")
+			}
+		}
+		for _, l := range wn.PDLAN {
+			add(l.Interface, fmt.Sprintf("ipv6 address dhcp-pd subnet-id %d", l.SubnetID))
+		}
+	}
+	if f := c.Firewall; f != nil {
+		for _, l := range f.LAN {
+			add(l, "ip nat inside")
+		}
+		for _, l := range f.WAN {
+			add(l, "ip nat outside")
+		}
+	}
+	if o := c.OSPF; o != nil {
+		for _, i := range o.Interfaces {
+			ref := ifLabel(i.Name, i.Address)
+			if !i.Passive || i.Cost != 0 || i.Network != "" || i.Priority != nil {
+				add(ref, "ip ospf 1 area "+o.Area)
+			} else {
+				touch(ref)
+			}
+			if i.Network != "" && i.Network != "broadcast" {
+				add(ref, "ip ospf network "+i.Network)
+			}
+			if i.Cost != 0 {
+				add(ref, fmt.Sprintf("ip ospf cost %d", i.Cost))
+			}
+			if i.Priority != nil {
+				add(ref, fmt.Sprintf("ip ospf priority %d", *i.Priority))
+			}
+		}
+	}
+	if is := c.ISIS; is != nil {
+		for _, i := range is.Interfaces {
+			ref := ifLabel(i.Name, i.Address)
+			if !i.Passive {
+				add(ref, "ip router isis")
+			} else {
+				touch(ref)
+			}
+			if i.Metric != 0 {
+				add(ref, fmt.Sprintf("isis metric %d", i.Metric))
+			}
+		}
+	}
+	if ra := c.RA; ra != nil {
+		for _, r := range ra.Interfaces {
+			ref := ifLabel(r.Name, r.Address)
+			add(ref, "ipv6 nd ra")
+			if r.Interval != 0 {
+				add(ref, fmt.Sprintf("ipv6 nd ra interval %d", r.Interval))
+			}
+			if r.Lifetime != 0 {
+				add(ref, fmt.Sprintf("ipv6 nd ra lifetime %d", r.Lifetime))
+			}
+			if r.MTU != 0 {
+				add(ref, fmt.Sprintf("ipv6 nd ra mtu %d", r.MTU))
+			}
+			for _, d := range r.RDNSS {
+				add(ref, "ipv6 nd ra dns server "+d)
+			}
+			if r.NoDefault {
+				add(ref, "ipv6 nd ra no-default-route")
+			}
+			for _, p := range r.Prefixes {
+				add(ref, "ipv6 nd prefix "+p)
+			}
+			if r.Managed {
+				add(ref, "ipv6 nd managed-config-flag")
+			}
+			if r.Other {
+				add(ref, "ipv6 nd other-config-flag")
+			}
+		}
+	}
+	renderVRFDefs(w, sep, c.VRFs)
+	sort.SliceStable(order, func(i, j int) bool { return ifaceLess(order[i], order[j]) })
+	for _, ref := range order {
+		w(0, "interface %s", ref)
+		for _, l := range ifLines[ref] {
+			w(1, "%s", l)
+		}
+		sep()
+	}
+
+	// BGP
+	if bg := c.BGP; bg != nil {
+		w(0, "router bgp %d", bg.ASN)
+		if bg.Listen != "" && bg.Listen != ":179" {
+			w(1, "bgp listen %s", bg.Listen)
+		}
+		if bg.ConnectRetry != 0 && bg.ConnectRetry != 5 {
+			w(1, "bgp connect-retry %d", bg.ConnectRetry)
+		}
+		if bg.HoldTime != 0 && bg.HoldTime != 90 {
+			w(1, "timers bgp %d %d", max(bg.HoldTime/3, 1), bg.HoldTime)
+		}
+		for _, n := range bg.Neighbors {
+			w(1, "neighbor %s remote-as %d", n.Address, n.RemoteAS)
+			if n.Description != "" {
+				w(1, "neighbor %s description %s", n.Address, n.Description)
+			}
+			if n.Port != 0 && n.Port != 179 {
+				w(1, "neighbor %s port %d", n.Address, n.Port)
+			}
+			if n.Passive {
+				w(1, "neighbor %s transport connection-mode passive", n.Address)
+			}
+			if n.LocalAddress != "" {
+				w(1, "neighbor %s update-source %s", n.Address, n.LocalAddress)
+			}
+			if n.NextHopSelf {
+				w(1, "neighbor %s next-hop-self", n.Address)
+			}
+			if n.NextHopIPv6 != "" {
+				w(1, "neighbor %s next-hop-ipv6 %s", n.Address, n.NextHopIPv6)
+			}
+			renderNeighborPolicy(w, n)
+		}
+		for _, fam := range []string{"ipv4", "ipv6", "ipv4-vpn", "ipv6-vpn", "evpn"} {
+			var lines []string
+			for _, n := range bg.Neighbors {
+				fams := n.Families
+				if len(fams) == 0 {
+					fams = []string{"ipv4", "ipv6"} // the default when none are configured
+				}
+				if contains(fams, fam) {
+					lines = append(lines, fmt.Sprintf("neighbor %s activate", n.Address))
+				}
+			}
+			withRM := func(line, rm string) string {
+				if rm != "" {
+					return line + " route-map " + rm
+				}
+				return line
+			}
+			for _, nw := range bg.Networks {
+				p := netip.MustParsePrefix(nw)
+				switch {
+				case fam == "ipv4" && p.Addr().Is4():
+					lines = append(lines, withRM(fmt.Sprintf("network %s mask %s", p.Addr(), maskString(p.Bits())), bg.NetworkRouteMap[nw]))
+				case fam == "ipv6" && p.Addr().Is6():
+					lines = append(lines, withRM("network "+p.String(), bg.NetworkRouteMap[nw]))
+				}
+			}
+			if fam == "ipv4" {
+				for _, r := range bg.Redistribute {
+					lines = append(lines, withRM("redistribute "+r, bg.RedistRouteMap[r]))
+				}
+			}
+			if len(lines) == 0 {
+				continue
+			}
+			w(1, "!")
+			w(1, "address-family %s", map[string]string{"ipv4": "ipv4 unicast", "ipv6": "ipv6 unicast", "evpn": "l2vpn evpn",
+				"ipv4-vpn": "vpnv4 unicast", "ipv6-vpn": "vpnv6 unicast"}[fam])
+			for _, l := range lines {
+				w(2, "%s", l)
+			}
+			w(1, "exit-address-family")
+		}
+		renderVRFBGP(w, c.VRFs)
+		sep()
+	}
+	if o := c.OSPF; o != nil {
+		w(0, "router ospf 1")
+		if o.HelloInterval != 0 && o.HelloInterval != 10 {
+			w(1, "hello-interval %d", o.HelloInterval)
+		}
+		if o.DeadInterval != 0 && o.DeadInterval != 4*max(o.HelloInterval, 10) && !(o.HelloInterval != 0 && o.DeadInterval == 4*o.HelloInterval) {
+			w(1, "dead-interval %d", o.DeadInterval)
+		}
+		for _, i := range o.Interfaces {
+			if i.Passive {
+				w(1, "passive-interface %s", ifLabel(i.Name, i.Address))
+			}
+		}
+		for _, r := range o.Redistribute {
+			w(1, "redistribute %s", r)
+		}
+		sep()
+	}
+	if is := c.ISIS; is != nil {
+		w(0, "router isis")
+		w(1, "net %s", is.NET)
+		if is.Hostname != "" {
+			w(1, "hostname %s", is.Hostname)
+		}
+		for _, i := range is.Interfaces {
+			if i.Passive {
+				w(1, "passive-interface %s", ifLabel(i.Name, i.Address))
+			}
+		}
+		for _, r := range is.Redistribute {
+			w(1, "redistribute %s", r)
+		}
+		sep()
+	}
+	if e := c.EVPN; e != nil {
+		w(0, "l2vpn evpn")
+		if e.VTEP != "" {
+			w(1, "vtep source %s", e.VTEP)
+		}
+		for _, v := range e.VNIs {
+			w(1, "vni %d", v.VNI)
+			if v.RouteTarget != "" {
+				w(2, "route-target both %s", v.RouteTarget)
+			}
+			for _, rt := range v.ImportRT {
+				w(2, "route-target import %s", rt)
+			}
+			for _, rt := range v.ExportRT {
+				w(2, "route-target export %s", rt)
+			}
+			if v.Bridge != "" {
+				w(2, "bridge %s", v.Bridge)
+			}
+			if v.VXLAN != "" {
+				w(2, "vxlan-interface %s", v.VXLAN)
+			}
+			for _, p := range v.Ports {
+				w(2, "member interface %s", ifLabel(p.Name, p.Address))
+			}
+		}
+		sep()
+	}
+
+	renderPolicy(w, sep, c.Policy)
+
+	// static routes
+	for _, sr := range c.StaticRoutes {
+		w(0, "%s", staticRouteLine(sr, ""))
+	}
+	if wn := c.WAN; wn != nil && wn.Mode == "static" {
+		w(0, "ip route 0.0.0.0 0.0.0.0 %s", wn.Gateway)
+	}
+	vrfRoutes := false
+	for _, v := range c.VRFs {
+		for _, sr := range v.StaticRoutes {
+			w(0, "%s", staticRouteLine(sr, v.Name))
+			vrfRoutes = true
+		}
+	}
+	if len(c.StaticRoutes) > 0 || vrfRoutes || (c.WAN != nil && c.WAN.Mode == "static") {
+		sep()
+	}
+
+	// NAT and firewall
+	if f := c.Firewall; f != nil {
+		for _, pf := range f.PortForwards {
+			to := netip.MustParseAddrPort(pf.To)
+			out := "any"
+			if pf.In != "" {
+				out = "interface " + pf.In
+			}
+			w(0, "ip nat inside source static %s %s %d %s %d", pf.Proto, to.Addr(), to.Port(), out, pf.DPort)
+		}
+		for _, m := range f.Masquerade {
+			line := "ip nat masquerade"
+			if m.Src != "" {
+				line += " source " + m.Src
+			}
+			if m.Out != "" {
+				line += " out " + m.Out
+			}
+			if m.OutNot != "" {
+				line += " out-not " + m.OutNot
+			}
+			w(0, "%s", line)
+		}
+		if f.InputPolicy != "" || f.ForwardPolicy != "" || f.MSSClamp || len(f.Rules) > 0 {
+			w(0, "firewall")
+			if f.InputPolicy != "" {
+				w(1, "input-policy %s", f.InputPolicy)
+			}
+			if f.ForwardPolicy != "" {
+				w(1, "forward-policy %s", f.ForwardPolicy)
+			}
+			if f.MSSClamp {
+				w(1, "mss-clamp")
+			}
+			for _, r := range f.Rules {
+				ch := r.Chain
+				if ch == "" {
+					ch = "forward"
+				}
+				line := fmt.Sprintf("rule %s %s", ch, r.Action)
+				for _, kv := range [][2]string{{"in", r.In}, {"out", r.Out}, {"src", r.Src}, {"dst", r.Dst}, {"proto", r.Proto}, {"dport", r.DPort}} {
+					if kv[1] != "" {
+						line += " " + kv[0] + " " + kv[1]
+					}
+				}
+				if r.Comment != "" {
+					line += " comment " + r.Comment
+				}
+				w(1, "%s", line)
+			}
+		}
+		if len(f.PortForwards) > 0 || len(f.Masquerade) > 0 || f.InputPolicy != "" || f.ForwardPolicy != "" || f.MSSClamp || len(f.Rules) > 0 {
+			sep()
+		}
+	}
+	w(0, "end")
+	return b.String()
+}
+
+// ifaceLess orders interface names naturally (eth2 < eth10), addresses last.
+func ifaceLess(a, b string) bool {
+	_, ea := netip.ParseAddr(a)
+	_, eb := netip.ParseAddr(b)
+	if (ea == nil) != (eb == nil) {
+		return ea != nil
+	}
+	split := func(s string) (string, int) {
+		i := len(s)
+		for i > 0 && s[i-1] >= '0' && s[i-1] <= '9' {
+			i--
+		}
+		n, _ := strconv.Atoi(s[i:])
+		return s[:i], n
+	}
+	pa, na := split(a)
+	pb, nb := split(b)
+	if pa != pb {
+		return pa < pb
+	}
+	if na != nb {
+		return na < nb
+	}
+	return a < b
+}
+
+// ---------------------------------------------------------------- loading
+
+// configFromBytes parses either configuration format.
+func configFromBytes(data []byte) (*Config, error) {
+	if isJSONConfig(data) {
+		return parseConfig(data)
+	}
+	return parseIOS(string(data))
+}
+
+// redactIOS hides the web UI password in rendered configuration text.
+func redactIOS(text string) string {
+	var out []string
+	for _, l := range strings.Split(text, "\n") {
+		if strings.HasPrefix(l, "username ") {
+			if i := strings.Index(l, " secret "); i > 0 {
+				l = l[:i] + " secret " + redacted
+			}
+		}
+		out = append(out, l)
+	}
+	return strings.Join(out, "\n")
+}
+
+func staticRouteLine(sr StaticRoute, vrf string) string {
+	p := netip.MustParsePrefix(sr.Prefix)
+	v := ""
+	if vrf != "" {
+		v = "vrf " + vrf + " "
+	}
+	line := ""
+	if p.Addr().Is4() {
+		line = fmt.Sprintf("ip route %s%s %s %s", v, p.Addr(), maskString(p.Bits()), sr.NextHop)
+	} else {
+		line = fmt.Sprintf("ipv6 route %s%s %s", v, p, sr.NextHop)
+	}
+	if sr.Distance != 0 {
+		line += fmt.Sprintf(" %d", sr.Distance)
+	}
+	return line
+}
+
+func renderVRFDefs(w func(depth int, f string, a ...any), sep func(), vrfs []VRFConfig) {
+	for _, v := range vrfs {
+		w(0, "vrf definition %s", v.Name)
+		if v.RD != "" {
+			w(1, "rd %s", v.RD)
+		}
+		for _, rt := range v.RouteTargets {
+			w(1, "route-target both %s", rt)
+		}
+		for _, rt := range v.ImportRT {
+			w(1, "route-target import %s", rt)
+		}
+		for _, rt := range v.ExportRT {
+			w(1, "route-target export %s", rt)
+		}
+		if v.VNI != 0 {
+			w(1, "vni %d", v.VNI)
+		}
+		if v.Table != 0 {
+			w(1, "table %d", v.Table)
+		}
+		if v.Label != 0 {
+			w(1, "mpls label %d", v.Label)
+		}
+		if v.ImportMap != "" {
+			w(1, "import map %s", v.ImportMap)
+		}
+		if v.ExportMap != "" {
+			w(1, "export map %s", v.ExportMap)
+		}
+		sep()
+	}
+}
+
+// renderVRFBGP renders the "address-family ipv4|ipv6 vrf NAME" blocks.
+func renderVRFBGP(w func(depth int, f string, a ...any), vrfs []VRFConfig) {
+	withRM := func(line, rm string) string {
+		if rm != "" {
+			return line + " route-map " + rm
+		}
+		return line
+	}
+	for _, v := range vrfs {
+		vb := v.BGP
+		if vb == nil {
+			continue
+		}
+		for _, fam := range []string{"ipv4", "ipv6"} {
+			var lines []string
+			for _, n := range vb.Neighbors {
+				fams := n.Families
+				if len(fams) == 0 {
+					fams = []string{"ipv4", "ipv6"}
+				}
+				if !contains(fams, fam) {
+					continue
+				}
+				lines = append(lines, fmt.Sprintf("neighbor %s remote-as %d", n.Address, n.RemoteAS))
+				if n.Description != "" {
+					lines = append(lines, fmt.Sprintf("neighbor %s description %s", n.Address, n.Description))
+				}
+				if n.Port != 0 && n.Port != 179 {
+					lines = append(lines, fmt.Sprintf("neighbor %s port %d", n.Address, n.Port))
+				}
+				if n.Passive {
+					lines = append(lines, fmt.Sprintf("neighbor %s transport connection-mode passive", n.Address))
+				}
+				if n.LocalAddress != "" {
+					lines = append(lines, fmt.Sprintf("neighbor %s update-source %s", n.Address, n.LocalAddress))
+				}
+				if n.NextHopSelf {
+					lines = append(lines, fmt.Sprintf("neighbor %s next-hop-self", n.Address))
+				}
+				renderNeighborPolicy(func(_ int, f string, a ...any) { lines = append(lines, fmt.Sprintf(f, a...)) }, n)
+				lines = append(lines, fmt.Sprintf("neighbor %s activate", n.Address))
+			}
+			for _, nw := range vb.Networks {
+				p := netip.MustParsePrefix(nw)
+				switch {
+				case fam == "ipv4" && p.Addr().Is4():
+					lines = append(lines, withRM(fmt.Sprintf("network %s mask %s", p.Addr(), maskString(p.Bits())), vb.NetworkRouteMap[nw]))
+				case fam == "ipv6" && p.Addr().Is6():
+					lines = append(lines, withRM("network "+p.String(), vb.NetworkRouteMap[nw]))
+				}
+			}
+			if fam == "ipv4" || len(lines) > 0 {
+				for _, r := range vb.Redistribute {
+					lines = append(lines, withRM("redistribute "+r, vb.RedistRouteMap[r]))
+				}
+			}
+			if len(lines) == 0 {
+				continue
+			}
+			w(1, "!")
+			w(1, "address-family %s vrf %s", fam, v.Name)
+			for _, l := range lines {
+				w(2, "%s", l)
+			}
+			w(1, "exit-address-family")
+		}
+	}
+}

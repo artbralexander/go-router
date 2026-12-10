@@ -1,0 +1,266 @@
+# Configuration reference
+
+The router reads one configuration file (`-config`, default `/etc/bgprouter/config.json`).
+The file can be **IOS-style text** or **JSON**; a file starting with `{` is read as JSON.
+Both formats describe the same model and go through the same validation.
+`show running-config` always prints IOS text.
+
+## Applying changes
+
+| How | What happens |
+|---|---|
+| `configure terminal` in the CLI, or Save in the web UI | The whole configuration is validated and written; the old file is kept as `<config>.bak`. |
+| Only routing policy changed: route-maps, prefix-lists, community and AS-path lists, neighbor `route-map`/`prefix-list`/`weight`/`send-community`/`soft-reconfiguration` | Applied live. Sessions are soft-reset, none goes down. VRF instances and route leaking pick up the new policy too. |
+| Anything else | The router restarts in-process. If the new configuration fails to start, the previous one is restored. |
+| `SIGHUP` | Reloads the file from disk. |
+
+In `configure terminal`:
+- Commands may be abbreviated (`int`, `nei`).
+- `?` shows help and Tab completes.
+- `no <command>` removes a setting.
+- A command from an enclosing mode leaves the sub-mode, as on IOS.
+- `end` applies the changes; `abort` discards them.
+
+## Global settings
+
+```
+hostname NAME
+router-id A.B.C.D                 ! required; used by every protocol
+ip routing | no ip routing        ! IPv4 forwarding (plus "ipv6 unicast-routing")
+no fib-install                    ! compute routes, do not program the kernel
+api listen ADDR:PORT              ! HTTP API (default 127.0.0.1:8179)
+ip http server ADDR:PORT          ! web UI
+username NAME secret PASSWORD     ! web UI basic auth (required unless it listens on loopback)
+```
+
+## Interfaces
+
+```
+interface eth1
+ description TEXT
+ vrf forwarding NAME               ! put the interface into a VRF
+ ip address 10.0.0.1 255.255.255.0 [secondary]
+ ipv6 address 2001:db8::1/64
+ ip ospf 1 area 0.0.0.0            ! enable OSPF (see below)
+ ip router isis                    ! enable IS-IS
+```
+
+An interface may be referenced by name or by one of its addresses: `interface 10.91.2.2`
+selects the interface that owns that address.
+
+## Static routes
+
+```
+ip route 10.20.0.0 255.255.0.0 192.168.1.254 [DISTANCE]
+ip route 10.20.0.0/16 192.168.1.254
+ipv6 route 2001:db8:99::/48 fe80::1 [DISTANCE]
+ip route vrf NAME 10.50.0.0 255.255.0.0 10.210.1.2
+```
+
+## Administrative distances
+
+The RIB of each VRF selects one route per prefix by distance. The lowest distance wins.
+
+| Source | Distance |
+|---|---|
+| connected | 0 |
+| static | 1 (or as configured) |
+| eBGP | 20 |
+| OSPF | 110 |
+| IS-IS | 115 |
+| iBGP, and VPN/EVPN routes imported into a VRF | 200 |
+| DHCP-learned default route | 254 |
+
+## BGP
+
+```
+router bgp 65001
+ bgp router-id A.B.C.D
+ bgp listen [ADDR]:PORT            ! default :179
+ bgp connect-retry SECONDS         ! default 5
+ timers bgp KEEPALIVE HOLD         ! default 30 90
+ neighbor 10.91.1.3 remote-as 65002          ! equal to the local AS = iBGP
+ neighbor 10.91.1.3 description TEXT
+ neighbor 10.91.1.3 port N
+ neighbor 10.91.1.3 update-source A.B.C.D
+ neighbor 10.91.1.3 transport connection-mode passive
+ neighbor 10.91.1.3 next-hop-self
+ neighbor 10.91.1.3 next-hop-ipv6 X:X::X     ! IPv6 next hop over an IPv4 session
+ neighbor 10.91.1.3 soft-reconfiguration inbound
+ neighbor 10.91.1.3 route-map NAME in|out
+ neighbor 10.91.1.3 prefix-list NAME in|out
+ neighbor 10.91.1.3 weight N
+ no neighbor 10.91.1.3 send-community [standard|extended|large|both|all]
+ !
+ address-family ipv4 unicast | ipv6 unicast | vpnv4 unicast | vpnv6 unicast | l2vpn evpn
+  neighbor 10.91.1.3 activate
+  network 172.16.0.0 mask 255.255.255.0 [route-map NAME]
+  network 2001:db8:172::/64 [route-map NAME]
+  redistribute connected|static|ospf|isis|dhcp [route-map NAME]
+ exit-address-family
+ !
+ address-family ipv4 vrf NAME | ipv6 vrf NAME
+  neighbor 10.200.1.2 remote-as 65100   ! CE neighbors; active in the AFs they appear in
+  network ...
+  redistribute connected|static [route-map NAME]
+ exit-address-family
+```
+
+A neighbor with no `activate` line in any address family gets IPv4 and IPv6 unicast.
+[routing.md](routing.md) explains best-path selection, next hops and communities.
+
+## Routing policy
+
+```
+ip prefix-list NAME seq 5 permit 10.0.0.0/8 [ge N] [le N]
+ipv6 prefix-list NAME seq 5 permit 2001:db8::/32 le 64
+bgp community-list standard NAME seq 5 permit 65002:100 no-export
+bgp community-list expanded NAME seq 10 permit ^65002:.*
+bgp large-community-list standard NAME seq 5 permit 65001:0:1
+bgp extcommunity-list standard NAME seq 5 permit rt 65000:100
+bgp as-path access-list NAME seq 5 permit ^65002_
+!
+route-map NAME permit|deny SEQ
+ match ip address prefix-list NAME | match ipv6 address prefix-list NAME
+ match community NAME [exact-match] | match large-community NAME | match extcommunity NAME
+ match as-path NAME | match metric N | match local-preference N | match origin igp|egp|incomplete
+ match peer A.B.C.D | match evpn route-type macip|multicast|prefix | match evpn vni N
+ set local-preference N | set metric [+|-]N | set weight N | set origin igp|egp|incomplete
+ set as-path prepend ASN... | set as-path prepend last-as N | set as-path exclude ASN...
+ set community AA:NN|no-export|no-advertise|local-AS|graceful-shutdown... [additive] | set community none
+ set comm-list NAME delete | set large-comm-list NAME delete
+ set large-community GA:LD1:LD2... [additive] | set large-community none
+ set extcommunity rt ASN:NN... | set extcommunity soo ASN:NN | set extcommunity bandwidth MBPS | set extcommunity none
+ set ip next-hop A.B.C.D|peer-address|unchanged | set ipv6 next-hop global X:X::X
+ on-match next | on-match goto SEQ
+ call NAME
+```
+
+Route-maps are referenced by:
+- neighbors (`in`/`out`);
+- `network` and `redistribute` statements;
+- VRF `import map` / `export map`.
+
+Every referenced route-map, prefix-list and community or AS-path list must exist, or the
+configuration is rejected. A route that matches no entry of a route-map is denied. An
+entry with no `match` lines matches everything.
+
+## VRFs
+
+```
+vrf definition NAME
+ rd ASN:NN | A.B.C.D:NN            ! enables VPNv4/VPNv6 export
+ route-target both|import|export ASN:NN
+ vni N                             ! EVPN L3VNI: type-5 routes (needs "l2vpn evpn" with a vtep)
+ table N                           ! kernel table (default 1001, 1002, ...)
+ mpls label N                      ! per-VRF VPN label (default 1000, 1001, ...)
+ import map ROUTE-MAP
+ export map ROUTE-MAP
+```
+
+[vrf-vpn.md](vrf-vpn.md) explains how VRFs work.
+
+## OSPF
+
+```
+router ospf 1
+ hello-interval 10
+ dead-interval 40
+ passive-interface IF|ADDRESS
+ redistribute connected|static|bgp|isis|dhcp
+!
+interface eth2
+ ip ospf 1 area 0.0.0.0
+ ip ospf cost 10
+ ip ospf priority 1
+ ip ospf network point-to-point     ! default: broadcast
+```
+
+## IS-IS
+
+```
+router isis
+ net 49.0001.0000.0000.0001.00
+ hostname NAME
+ passive-interface IF|ADDRESS
+ redistribute connected|static|bgp|ospf|dhcp
+!
+interface eth3
+ ip router isis
+ isis metric 10
+```
+
+## EVPN (layer 2)
+
+```
+l2vpn evpn
+ vtep source 10.91.4.2
+ vni 10100
+  route-target both 65000:10100      ! default ASN:VNI
+  route-target import|export ...
+  bridge NAME                        ! default br<VNI>
+  vxlan-interface NAME               ! default vxlan<VNI>
+  member interface h1                ! access ports
+```
+
+The BGP neighbors also need `address-family l2vpn evpn` / `activate`. See [evpn.md](evpn.md).
+
+## Home-router services
+
+These cover DHCP, DNS, WAN, router advertisements, NAT and the firewall. Example:
+
+```
+ip dns server
+ip domain name home
+ip name-server 1.1.1.1
+ip host nas 192.168.1.5
+!
+ip dhcp database /var/lib/bgprouter/leases.json
+ip dhcp pool lan0
+ address range 192.168.1.100 192.168.1.199
+ default-router 192.168.1.1
+ dns-server 192.168.1.1 9.9.9.9
+ domain-name home
+ lease 1 2 3                          ! days hours minutes
+ address 192.168.1.5 hardware-address 00:11:22:33:44:55
+!
+interface eth0
+ ip address dhcp [hostname NAME]      ! WAN: DHCPv4 client
+ ipv6 address autoconfig              ! learn the IPv6 default route from RAs
+ ipv6 dhcp client pd [hint ::/56]     ! DHCPv6 prefix delegation
+ ip nat outside
+!
+interface lan0
+ ip address 192.168.1.1 255.255.255.0
+ ipv6 address dhcp-pd subnet-id 1     ! number this LAN from the delegated prefix
+ ip nat inside
+ ipv6 nd ra                           ! send router advertisements, plus optional lines:
+ ipv6 nd ra interval S | ipv6 nd ra lifetime S | ipv6 nd ra mtu N
+ ipv6 nd ra dns server X:X::X | ipv6 nd ra no-default-route
+ ipv6 nd prefix 2001:db8:1::/64
+ ipv6 nd managed-config-flag | ipv6 nd other-config-flag
+!
+ip nat inside source static tcp 192.168.1.5 443 interface eth0 8443
+ip nat masquerade source 10.0.0.0/24 out-not lan0
+firewall
+ input-policy accept|drop
+ forward-policy accept|drop
+ mss-clamp
+ rule input|forward|output accept|drop|reject [in IF] [out IF] [src P] [dst P] [proto tcp|udp|icmp|icmpv6] [dport N[-M]] [comment TEXT]
+```
+
+[home-router.md](home-router.md) explains what each service does.
+
+## JSON format
+
+The JSON keys are the `json:"..."` tags of the structs:
+- `Config` and its sections: [config.go](../config.go)
+- `VRFConfig`: [vrf_config.go](../vrf_config.go)
+- `PolicyConfig` and route-maps: [policy.go](../policy.go)
+- `EVPNConfig`: [evpn.go](../evpn.go)
+- DHCP, RA, WAN, DNS and firewall: [dhcp.go](../dhcp.go), [ra.go](../ra.go), [wan.go](../wan.go),
+  [dns.go](../dns.go), [firewall.go](../firewall.go)
+
+[lab/gorouter.json](../lab/gorouter.json) is a complete example covering BGP with policy,
+OSPF, IS-IS, EVPN and two VRFs. `GET /api/config/raw` returns the running configuration
+as JSON.

@@ -1,0 +1,528 @@
+//go:build linux
+
+package main
+
+import (
+	"context"
+	"encoding/binary"
+	"fmt"
+	"net"
+	"net/netip"
+	"os"
+	"sync"
+	"syscall"
+	"time"
+)
+
+// ---------------------------------------------------------------------------
+// rtnetlink, written against the raw syscall interface
+// ---------------------------------------------------------------------------
+
+const (
+	rtprotBGP  = 186
+	rtprotISIS = 187
+	rtprotOSPF = 188
+)
+
+type nlSock struct {
+	mu  sync.Mutex
+	fd  int
+	seq uint32
+}
+
+func newNLSock() (*nlSock, error) {
+	fd, err := syscall.Socket(syscall.AF_NETLINK, syscall.SOCK_RAW|syscall.SOCK_CLOEXEC, syscall.NETLINK_ROUTE)
+	if err != nil {
+		return nil, fmt.Errorf("netlink socket: %w", err)
+	}
+	if err := syscall.Bind(fd, &syscall.SockaddrNetlink{Family: syscall.AF_NETLINK}); err != nil {
+		syscall.Close(fd)
+		return nil, fmt.Errorf("netlink bind: %w", err)
+	}
+	tv := syscall.NsecToTimeval(int64(2 * time.Second))
+	_ = syscall.SetsockoptTimeval(fd, syscall.SOL_SOCKET, syscall.SO_RCVTIMEO, &tv)
+	_ = syscall.SetsockoptInt(fd, syscall.SOL_SOCKET, syscall.SO_RCVBUF, 1<<20)
+	return &nlSock{fd: fd}, nil
+}
+
+func (s *nlSock) Close() error { return syscall.Close(s.fd) }
+
+// parseAttrs splits a netlink attribute stream.
+func parseAttrs(b []byte) map[uint16][]byte {
+	out := map[uint16][]byte{}
+	for len(b) >= 4 {
+		l := int(binary.NativeEndian.Uint16(b[0:2]))
+		t := binary.NativeEndian.Uint16(b[2:4]) & 0x3fff
+		if l < 4 || l > len(b) {
+			break
+		}
+		out[t] = b[4:l]
+		al := (l + 3) &^ 3
+		if al > len(b) {
+			break
+		}
+		b = b[al:]
+	}
+	return out
+}
+
+func (s *nlSock) send(typ, flags uint16, body []byte) (uint32, error) {
+	s.seq++
+	hdr := make([]byte, 16)
+	binary.NativeEndian.PutUint32(hdr[0:], uint32(16+len(body)))
+	binary.NativeEndian.PutUint16(hdr[4:], typ)
+	binary.NativeEndian.PutUint16(hdr[6:], flags)
+	binary.NativeEndian.PutUint32(hdr[8:], s.seq)
+	return s.seq, syscall.Sendto(s.fd, append(hdr, body...), 0, &syscall.SockaddrNetlink{Family: syscall.AF_NETLINK})
+}
+
+// request sends a message and waits for its ACK.
+func (s *nlSock) request(typ, flags uint16, body []byte) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	seq, err := s.send(typ, syscall.NLM_F_REQUEST|syscall.NLM_F_ACK|flags, body)
+	if err != nil {
+		return err
+	}
+	buf := make([]byte, 16384)
+	for {
+		n, _, err := syscall.Recvfrom(s.fd, buf, 0)
+		if err != nil {
+			return err
+		}
+		msgs, err := syscall.ParseNetlinkMessage(buf[:n])
+		if err != nil {
+			return err
+		}
+		for _, m := range msgs {
+			if m.Header.Seq != seq {
+				continue
+			}
+			if m.Header.Type == syscall.NLMSG_ERROR && len(m.Data) >= 4 {
+				code := int32(binary.NativeEndian.Uint32(m.Data[0:4]))
+				if code == 0 {
+					return nil
+				}
+				return syscall.Errno(-code)
+			}
+		}
+	}
+}
+
+// dump runs a NLM_F_DUMP request and returns every reply message payload.
+func (s *nlSock) dump(typ uint16, body []byte) ([]syscall.NetlinkMessage, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	seq, err := s.send(typ, syscall.NLM_F_REQUEST|syscall.NLM_F_DUMP, body)
+	if err != nil {
+		return nil, err
+	}
+	var out []syscall.NetlinkMessage
+	buf := make([]byte, 65536)
+	for {
+		n, _, err := syscall.Recvfrom(s.fd, buf, 0)
+		if err != nil {
+			return nil, err
+		}
+		msgs, err := syscall.ParseNetlinkMessage(buf[:n])
+		if err != nil {
+			return nil, err
+		}
+		for _, m := range msgs {
+			if m.Header.Seq != seq {
+				continue
+			}
+			switch m.Header.Type {
+			case syscall.NLMSG_DONE:
+				return out, nil
+			case syscall.NLMSG_ERROR:
+				if len(m.Data) >= 4 {
+					if code := int32(binary.NativeEndian.Uint32(m.Data[0:4])); code != 0 {
+						return nil, syscall.Errno(-code)
+					}
+				}
+				return out, nil
+			}
+			m.Data = append([]byte(nil), m.Data...)
+			out = append(out, m)
+		}
+	}
+}
+
+// ---------------------------------------------------------------- FIB
+
+type netlinkFIB struct {
+	nl    *nlSock
+	table uint32 // kernel routing table (main unless a VRF)
+}
+
+func newFIB() (FIB, error) {
+	nl, err := newNLSock()
+	if err != nil {
+		return nil, err
+	}
+	return &netlinkFIB{nl: nl, table: rtTableMain}, nil
+}
+
+// newTableFIB programs routes into another kernel table (a VRF's).
+func newTableFIB(table uint32) (FIB, error) {
+	nl, err := newNLSock()
+	if err != nil {
+		return nil, err
+	}
+	return &netlinkFIB{nl: nl, table: table}, nil
+}
+
+func (f *netlinkFIB) Replace(r *Route) error {
+	return f.nl.request(syscall.RTM_NEWROUTE, syscall.NLM_F_CREATE|syscall.NLM_F_REPLACE, routeMsg(syscall.RTM_NEWROUTE, r, f.table))
+}
+
+func (f *netlinkFIB) Delete(r *Route) error {
+	return f.nl.request(syscall.RTM_DELROUTE, 0, routeMsg(syscall.RTM_DELROUTE, r, f.table))
+}
+
+// mplsAvailable reports whether the kernel can forward MPLS (CONFIG_MPLS_ROUTING).
+func mplsAvailable() bool {
+	_, err := os.Stat("/proc/sys/net/mpls/platform_labels")
+	return err == nil
+}
+
+// mplsPopToVRF installs "label -> pop, look up in VRF" (ip -f mpls route add L dev VRF).
+func mplsPopToVRF(label uint32, vrfIdx int, add bool) error {
+	nl, err := newNLSock()
+	if err != nil {
+		return err
+	}
+	defer nl.Close()
+	typ, flags := uint16(syscall.RTM_NEWROUTE), uint16(syscall.NLM_F_CREATE|syscall.NLM_F_REPLACE)
+	if !add {
+		typ, flags = syscall.RTM_DELROUTE, 0
+	}
+	return nl.request(typ, flags, mplsRouteMsg(label, vrfIdx))
+}
+
+// ---------------------------------------------------------------------------
+// Raw IPv4 socket for OSPF (IP protocol 89), one per interface
+// ---------------------------------------------------------------------------
+
+type rawIPConn struct {
+	fd int
+}
+
+func openOSPFSocket(ifc *ifaceInfo) (pktConn, error) {
+	fd, err := syscall.Socket(syscall.AF_INET, syscall.SOCK_RAW|syscall.SOCK_CLOEXEC, 89)
+	if err != nil {
+		return nil, fmt.Errorf("raw socket: %w", err)
+	}
+	ok := false
+	defer func() {
+		if !ok {
+			syscall.Close(fd)
+		}
+	}()
+	if err := syscall.BindToDevice(fd, ifc.Name); err != nil {
+		return nil, fmt.Errorf("bind to %s: %w", ifc.Name, err)
+	}
+	_ = syscall.SetsockoptInt(fd, syscall.IPPROTO_IP, syscall.IP_TOS, 0xc0)
+	_ = syscall.SetsockoptInt(fd, syscall.IPPROTO_IP, syscall.IP_MULTICAST_TTL, 1)
+	_ = syscall.SetsockoptInt(fd, syscall.IPPROTO_IP, syscall.IP_MULTICAST_LOOP, 0)
+	mreqn := &syscall.IPMreqn{Address: ifc.Addr.As4(), Ifindex: int32(ifc.Index)}
+	if err := syscall.SetsockoptIPMreqn(fd, syscall.IPPROTO_IP, syscall.IP_MULTICAST_IF, mreqn); err != nil {
+		return nil, fmt.Errorf("multicast if: %w", err)
+	}
+	c := &rawIPConn{fd: fd}
+	if err := c.join(ifc, allSPFRouters); err != nil {
+		return nil, err
+	}
+	ok = true
+	return c, nil
+}
+
+func (c *rawIPConn) join(ifc *ifaceInfo, group netip.Addr) error {
+	mreq := &syscall.IPMreqn{Multiaddr: group.As4(), Address: ifc.Addr.As4(), Ifindex: int32(ifc.Index)}
+	return syscall.SetsockoptIPMreqn(c.fd, syscall.IPPROTO_IP, syscall.IP_ADD_MEMBERSHIP, mreq)
+}
+
+func (c *rawIPConn) Join(ifc *ifaceInfo, group netip.Addr) error { return c.join(ifc, group) }
+
+func (c *rawIPConn) Leave(ifc *ifaceInfo, group netip.Addr) error {
+	mreq := &syscall.IPMreqn{Multiaddr: group.As4(), Address: ifc.Addr.As4(), Ifindex: int32(ifc.Index)}
+	return syscall.SetsockoptIPMreqn(c.fd, syscall.IPPROTO_IP, syscall.IP_DROP_MEMBERSHIP, mreq)
+}
+
+func (c *rawIPConn) Send(dst netip.Addr, pkt []byte) error {
+	return syscall.Sendto(c.fd, pkt, 0, &syscall.SockaddrInet4{Addr: dst.As4()})
+}
+
+// Recv returns the OSPF payload (IP header stripped), source and destination.
+func (c *rawIPConn) Recv(buf []byte) ([]byte, netip.Addr, netip.Addr, error) {
+	for {
+		n, _, err := syscall.Recvfrom(c.fd, buf, 0)
+		if err != nil {
+			if err == syscall.EINTR {
+				continue
+			}
+			return nil, netip.Addr{}, netip.Addr{}, err
+		}
+		if n < 20 {
+			continue
+		}
+		ihl := int(buf[0]&0x0f) * 4
+		if n < ihl {
+			continue
+		}
+		return buf[ihl:n], addr4(buf[12:16]), addr4(buf[16:20]), nil
+	}
+}
+
+func (c *rawIPConn) Close() error { return syscall.Close(c.fd) }
+
+// ---------------------------------------------------------------------------
+// AF_PACKET socket for IS-IS (802.3 + LLC frames)
+// ---------------------------------------------------------------------------
+
+type packetConn struct {
+	fd    int
+	ifc   *ifaceInfo
+	close chan struct{}
+}
+
+func htons(v uint16) uint16 { return v<<8 | v>>8 }
+
+func openISISSocket(ifc *ifaceInfo) (frameConn, error) {
+	const ethPAll = 0x0003
+	fd, err := syscall.Socket(syscall.AF_PACKET, syscall.SOCK_RAW|syscall.SOCK_CLOEXEC, int(htons(ethPAll)))
+	if err != nil {
+		return nil, fmt.Errorf("packet socket: %w", err)
+	}
+	if err := syscall.Bind(fd, &syscall.SockaddrLinklayer{Protocol: htons(ethPAll), Ifindex: ifc.Index}); err != nil {
+		syscall.Close(fd)
+		return nil, fmt.Errorf("packet bind: %w", err)
+	}
+	// struct packet_mreq { int ifindex; u16 type; u16 alen; u8 addr[8]; }  type 2 = PACKET_MR_ALLMULTI
+	mreq := make([]byte, 16)
+	binary.NativeEndian.PutUint32(mreq[0:], uint32(ifc.Index))
+	binary.NativeEndian.PutUint16(mreq[4:], 2)
+	const solPacket, packetAddMembership = 263, 1
+	if err := syscall.SetsockoptString(fd, solPacket, packetAddMembership, string(mreq)); err != nil {
+		syscall.Close(fd)
+		return nil, fmt.Errorf("allmulti: %w", err)
+	}
+	return &packetConn{fd: fd, ifc: ifc}, nil
+}
+
+func (c *packetConn) Send(dst net.HardwareAddr, pdu []byte) error {
+	frame := make([]byte, 0, 17+len(pdu))
+	frame = append(frame, dst...)
+	frame = append(frame, c.ifc.MAC...)
+	frame = binary.BigEndian.AppendUint16(frame, uint16(3+len(pdu)))
+	frame = append(frame, 0xfe, 0xfe, 0x03)
+	frame = append(frame, pdu...)
+	var a [8]byte
+	copy(a[:], dst)
+	return syscall.Sendto(c.fd, frame, 0, &syscall.SockaddrLinklayer{Ifindex: c.ifc.Index, Halen: 6, Addr: a})
+}
+
+// Recv returns the IS-IS PDU (after the LLC header) and the source MAC.
+func (c *packetConn) Recv(buf []byte) ([]byte, net.HardwareAddr, error) {
+	for {
+		n, from, err := syscall.Recvfrom(c.fd, buf, 0)
+		if err != nil {
+			if err == syscall.EINTR {
+				continue
+			}
+			return nil, nil, err
+		}
+		if ll, ok := from.(*syscall.SockaddrLinklayer); ok && ll.Pkttype == syscall.PACKET_OUTGOING {
+			continue
+		}
+		if n < 17+8 {
+			continue
+		}
+		length := int(binary.BigEndian.Uint16(buf[12:14]))
+		if length >= 1536 || buf[14] != 0xfe || buf[15] != 0xfe || buf[16] != 0x03 {
+			continue
+		}
+		end := 14 + length
+		if end > n {
+			end = n
+		}
+		if buf[17] != 0x83 {
+			continue
+		}
+		src := make(net.HardwareAddr, 6)
+		copy(src, buf[6:12])
+		return buf[17:end], src, nil
+	}
+}
+
+func (c *packetConn) Close() error { return syscall.Close(c.fd) }
+
+// ---------------------------------------------------------------------------
+// Device-bound sockets for DHCP and Router Advertisements
+// ---------------------------------------------------------------------------
+
+func listenUDPDevice(ifname string, port int) (net.PacketConn, error) {
+	lc := net.ListenConfig{Control: func(_, _ string, c syscall.RawConn) error {
+		var serr error
+		err := c.Control(func(fd uintptr) {
+			if serr = syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_REUSEADDR, 1); serr != nil {
+				return
+			}
+			if serr = syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_BROADCAST, 1); serr != nil {
+				return
+			}
+			serr = syscall.BindToDevice(int(fd), ifname)
+		})
+		if err != nil {
+			return err
+		}
+		return serr
+	}}
+	return lc.ListenPacket(context.Background(), "udp4", fmt.Sprintf("0.0.0.0:%d", port))
+}
+
+type icmp6Sock struct {
+	fd  int
+	idx int
+}
+
+func openICMPv6Socket(ifc *ifaceInfo) (icmp6Conn, error) {
+	fd, err := syscall.Socket(syscall.AF_INET6, syscall.SOCK_RAW|syscall.SOCK_CLOEXEC, syscall.IPPROTO_ICMPV6)
+	if err != nil {
+		return nil, fmt.Errorf("icmpv6 socket: %w", err)
+	}
+	ok := false
+	defer func() {
+		if !ok {
+			syscall.Close(fd)
+		}
+	}()
+	if err := syscall.BindToDevice(fd, ifc.Name); err != nil {
+		return nil, err
+	}
+	for opt, v := range map[int]int{syscall.IPV6_MULTICAST_HOPS: 255, syscall.IPV6_UNICAST_HOPS: 255,
+		syscall.IPV6_MULTICAST_IF: ifc.Index, syscall.IPV6_MULTICAST_LOOP: 0} {
+		if err := syscall.SetsockoptInt(fd, syscall.IPPROTO_IPV6, opt, v); err != nil {
+			return nil, fmt.Errorf("setsockopt %d: %w", opt, err)
+		}
+	}
+	allRouters := netip.MustParseAddr("ff02::2").As16()
+	if err := syscall.SetsockoptIPv6Mreq(fd, syscall.IPPROTO_IPV6, syscall.IPV6_JOIN_GROUP,
+		&syscall.IPv6Mreq{Multiaddr: allRouters, Interface: uint32(ifc.Index)}); err != nil {
+		return nil, fmt.Errorf("join ff02::2: %w", err)
+	}
+	if ifc.LL.IsValid() {
+		if err := syscall.Bind(fd, &syscall.SockaddrInet6{Addr: ifc.LL.As16(), ZoneId: uint32(ifc.Index)}); err != nil {
+			return nil, fmt.Errorf("bind %s: %w", ifc.LL, err)
+		}
+	}
+	ok = true
+	return &icmp6Sock{fd: fd, idx: ifc.Index}, nil
+}
+
+func (s *icmp6Sock) Send(dst netip.Addr, pkt []byte) error {
+	return syscall.Sendto(s.fd, pkt, 0, &syscall.SockaddrInet6{Addr: dst.As16(), ZoneId: uint32(s.idx)})
+}
+
+func (s *icmp6Sock) Recv(buf []byte) ([]byte, netip.Addr, error) {
+	for {
+		n, from, err := syscall.Recvfrom(s.fd, buf, 0)
+		if err == syscall.EINTR {
+			continue
+		}
+		if err != nil {
+			return nil, netip.Addr{}, err
+		}
+		var src netip.Addr
+		if sa, ok := from.(*syscall.SockaddrInet6); ok {
+			src = netip.AddrFrom16(sa.Addr)
+		}
+		return buf[:n], src, nil
+	}
+}
+
+func (s *icmp6Sock) Close() error { return syscall.Close(s.fd) }
+
+// ---------------------------------------------------------------------------
+// Interface addresses (RTM_NEWADDR / RTM_DELADDR)
+// ---------------------------------------------------------------------------
+
+func addrMsg(ifindex int, p netip.Prefix, validLft, prefLft uint32) []byte {
+	family := uint8(syscall.AF_INET)
+	if p.Addr().Is6() {
+		family = syscall.AF_INET6
+	}
+	// struct ifaddrmsg
+	body := []byte{family, uint8(p.Bits()), 0, 0, 0, 0, 0, 0}
+	binary.LittleEndian.PutUint32(body[4:], uint32(ifindex))
+	a := p.Addr().AsSlice()
+	body = rtattr(body, syscall.IFA_LOCAL, a)
+	body = rtattr(body, syscall.IFA_ADDRESS, a)
+	if p.Addr().Is4() && p.Bits() < 31 {
+		body = rtattr(body, syscall.IFA_BROADCAST, u32ToAddr(addrToU32(p.Masked().Addr())|^uint32(0)>>p.Bits()).AsSlice())
+	}
+	if validLft > 0 {
+		ci := make([]byte, 16) // struct ifa_cacheinfo
+		binary.LittleEndian.PutUint32(ci[0:], prefLft)
+		binary.LittleEndian.PutUint32(ci[4:], validLft)
+		body = rtattr(body, syscall.IFA_CACHEINFO, ci)
+	}
+	return body
+}
+
+// addrReplace adds (or refreshes) an address; lifetimes of 0 mean forever.
+func addrReplace(ifname string, p netip.Prefix, validLft, prefLft uint32) error {
+	ifc, err := net.InterfaceByName(ifname)
+	if err != nil {
+		return err
+	}
+	nl, err := newNLSock()
+	if err != nil {
+		return err
+	}
+	defer nl.Close()
+	return nl.request(syscall.RTM_NEWADDR, syscall.NLM_F_CREATE|syscall.NLM_F_REPLACE, addrMsg(ifc.Index, p, validLft, prefLft))
+}
+
+func addrDelete(ifname string, p netip.Prefix) error {
+	ifc, err := net.InterfaceByName(ifname)
+	if err != nil {
+		return err
+	}
+	nl, err := newNLSock()
+	if err != nil {
+		return err
+	}
+	defer nl.Close()
+	return nl.request(syscall.RTM_DELADDR, 0, addrMsg(ifc.Index, p, 0, 0))
+}
+
+func listenUDP6Device(ifname string, port int) (net.PacketConn, error) {
+	lc := net.ListenConfig{Control: func(_, _ string, c syscall.RawConn) error {
+		var serr error
+		err := c.Control(func(fd uintptr) {
+			if serr = syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_REUSEADDR, 1); serr != nil {
+				return
+			}
+			serr = syscall.BindToDevice(int(fd), ifname)
+		})
+		if err != nil {
+			return err
+		}
+		return serr
+	}}
+	return lc.ListenPacket(context.Background(), "udp6", fmt.Sprintf("[::]:%d", port))
+}
+
+// bindToDevice returns a dialer/listener Control function binding the socket
+// to a device (a VRF: its routing table is then used).
+func bindToDevice(dev string) func(network, address string, c syscall.RawConn) error {
+	return func(_, _ string, c syscall.RawConn) error {
+		var serr error
+		if err := c.Control(func(fd uintptr) { serr = syscall.BindToDevice(int(fd), dev) }); err != nil {
+			return err
+		}
+		return serr
+	}
+}

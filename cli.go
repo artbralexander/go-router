@@ -1,0 +1,990 @@
+package main
+
+import (
+	"bufio"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/netip"
+	"net/url"
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"text/tabwriter"
+	"time"
+)
+
+// ============================================================================
+// Cisco-style CLI. Talks to the daemon over its HTTP API.
+//
+//   bgprouter cli                       interactive
+//   bgprouter cli -c "show ip bgp"      one command (repeat -c for several)
+//
+// Words may be abbreviated to any unique prefix ("sh ip b su"); "?" lists
+// the possible completions at that point.
+// ============================================================================
+
+type cliNode struct {
+	word     string // literal keyword, or a parameter placeholder like "A.B.C.D" / "WORD"
+	param    bool
+	help     string
+	children []*cliNode
+	run      func(c *cliCtx, args []string) error
+
+	// configuration grammar (ios.go)
+	apply  func(b *iosB, toks []string) error // interprets a canonical config line
+	mode   string                             // the line enters this sub-mode
+	multi  bool                               // several lines may coexist (ip route, neighbor activate, ...)
+	keyLen int                                // tokens identifying the setting a new line replaces (0 = up to the last keyword)
+	neg    bool                               // "no <line>" is itself stored as a config line (no ip routing)
+}
+
+type cliCtx struct {
+	applied  string // what the last config POST applied without a restart ("policy")
+	api      string
+	out      io.Writer
+	host     string
+	clock    func() time.Time
+	readLine func(prompt string) (string, error) // input for configure terminal
+	cur      *cliNode                            // grammar of the current mode (nil = exec)
+	vrf      string                              // VRF of the running show command ("" = default)
+}
+
+// apiPath adds the current VRF to an API path.
+func (c *cliCtx) apiPath(path string) string {
+	if c.vrf == "" {
+		return path
+	}
+	sep := "?"
+	if strings.Contains(path, "?") {
+		sep = "&"
+	}
+	return path + sep + "vrf=" + url.QueryEscape(c.vrf)
+}
+
+// inVRF makes a copy of a command subtree whose leading argument is a VRF
+// name: the commands run with c.vrf set and see their usual arguments.
+func inVRF(nodes ...*cliNode) []*cliNode {
+	var out []*cliNode
+	for _, n := range nodes {
+		cp := *n
+		if n.run != nil {
+			run := n.run
+			cp.run = func(c *cliCtx, a []string) error {
+				c.vrf = a[0]
+				defer func() { c.vrf = "" }()
+				return run(c, a[1:])
+			}
+		}
+		cp.children = inVRF(n.children...)
+		out = append(out, &cp)
+	}
+	return out
+}
+
+func jsonUnmarshal(b []byte, v any) error { return json.Unmarshal(b, v) }
+
+func (c *cliCtx) now() time.Time {
+	if c.clock != nil {
+		return c.clock()
+	}
+	return time.Now()
+}
+
+// paramValid checks a token against a parameter placeholder.
+func paramValid(word, tok string) bool {
+	switch word {
+	case "A.B.C.D":
+		a, err := netip.ParseAddr(tok)
+		return err == nil && a.Is4()
+	case "A.B.C.D/M":
+		p, err := netip.ParsePrefix(tok)
+		return err == nil && p.Addr().Is4()
+	case "X:X::X":
+		a, err := netip.ParseAddr(tok)
+		return err == nil && a.Is6()
+	case "X:X::X/M":
+		p, err := netip.ParsePrefix(tok)
+		return err == nil && p.Addr().Is6()
+	case "H.H.H":
+		_, err := net.ParseMAC(tok)
+		return err == nil
+	case "ASN:NN":
+		_, err := parseRouteTarget(tok)
+		return err == nil
+	}
+	if strings.HasPrefix(word, "<") && strings.HasSuffix(word, ">") {
+		lo, hi, ok := strings.Cut(word[1:len(word)-1], "-")
+		if !ok {
+			return true
+		}
+		v, err := strconv.ParseUint(tok, 10, 64)
+		l, _ := strconv.ParseUint(lo, 10, 64)
+		h, _ := strconv.ParseUint(hi, 10, 64)
+		return err == nil && v >= l && v <= h
+	}
+	return true
+}
+
+func kw(word, help string, children ...*cliNode) *cliNode {
+	return &cliNode{word: word, help: help, children: children}
+}
+
+func param(word, help string, children ...*cliNode) *cliNode {
+	return &cliNode{word: word, param: true, help: help, children: children}
+}
+
+func (n *cliNode) do(f func(c *cliCtx, args []string) error) *cliNode { n.run = f; return n }
+
+func cliTree() *cliNode {
+	routeCmds := func(fam string) []*cliNode {
+		addr, pfx := "A.B.C.D", "A.B.C.D/M"
+		if fam == "ipv6" {
+			addr, pfx = "X:X::X", "X:X::X/M"
+		}
+		out := []*cliNode{
+			param(addr, "Network in the routing table (longest match)").do(func(c *cliCtx, a []string) error { return c.showRouteDetail(fam, a[0]) }),
+			param(pfx, "Exact prefix").do(func(c *cliCtx, a []string) error { return c.showRouteDetail(fam, a[0]) }),
+			kw("summary", "Summary of all routes").do(func(c *cliCtx, _ []string) error { return c.showRouteSummary(fam) }),
+		}
+		for _, p := range []string{"connected", "static", "bgp", "ospf", "isis", "dhcp"} {
+			p := p
+			out = append(out, kw(p, strings.ToUpper(p[:1])+p[1:]+" routes").do(func(c *cliCtx, _ []string) error { return c.showRoutes(fam, p) }))
+		}
+		return out
+	}
+	bgpFamily := func(fam string) []*cliNode {
+		addr, pfx := "A.B.C.D", "A.B.C.D/M"
+		if fam == "ipv6-unicast" || fam == "ipv6-vpn" {
+			addr, pfx = "X:X::X", "X:X::X/M"
+		}
+		out := []*cliNode{kw("summary", "Summary of BGP neighbor status").do(func(c *cliCtx, _ []string) error { return c.showBGPSummary(fam) })}
+		if fam != "l2vpn-evpn" {
+			out = append(out,
+				param(addr, "Network in the BGP routing table (longest match)").do(func(c *cliCtx, a []string) error { return c.showBGPPrefix(fam, a[0]) }),
+				param(pfx, "Exact prefix").do(func(c *cliCtx, a []string) error { return c.showBGPPrefix(fam, a[0]) }))
+		}
+		return out
+	}
+	neighbors := func(fam string) *cliNode {
+		nbr := func(word, help string) *cliNode {
+			return param(word, help,
+				kw("routes", "Routes learned from the neighbor (after inbound policy)").do(func(c *cliCtx, a []string) error { return c.showBGP(fam, a[0]) }),
+				kw("received-routes", "Routes received before inbound policy (soft-reconfiguration inbound)").do(func(c *cliCtx, a []string) error { return c.showBGPAdj(fam, a[0], "received") }),
+				kw("advertised-routes", "Routes advertised to the neighbor (after outbound policy)").do(func(c *cliCtx, a []string) error { return c.showBGPAdj(fam, a[0], "advertised") }),
+			).do(func(c *cliCtx, a []string) error { return c.showBGPNeighbors(a[0]) })
+		}
+		return kw("neighbors", "Detailed information on BGP neighbor connections",
+			nbr("A.B.C.D", "Neighbor address"), nbr("X:X::X", "IPv6 neighbor address"),
+		).do(func(c *cliCtx, _ []string) error { return c.showBGPNeighbors("") })
+	}
+	running := func(c *cliCtx, _ []string) error { return c.showRunning() }
+	// vrfNode builds "vrf NAME <commands>" from a fresh copy of the commands
+	// (sub is a holder node: its children and run become the VRF's).
+	vrfNode := func(sub func() *cliNode) *cliNode {
+		h := sub()
+		name := param("WORD", "VRF name", h.children...).do(h.run)
+		return kw("vrf", "Specify a VRF", inVRF(name)...)
+	}
+	prefixList := func(v6 bool) *cliNode {
+		return kw("prefix-list", "Build a prefix list",
+			param("WORD", "Name of a prefix list").do(func(c *cliCtx, a []string) error { return c.showPrefixList(v6, a[0]) }),
+		).do(func(c *cliCtx, _ []string) error { return c.showPrefixList(v6, "") })
+	}
+	commList := func(kind, help string) *cliNode {
+		return kw(kind, help,
+			param("WORD", "List name").do(func(c *cliCtx, a []string) error { return c.showCommList(kind, a[0]) }),
+		).do(func(c *cliCtx, _ []string) error { return c.showCommList(kind, "") })
+	}
+	return kw("", "",
+		kw("show", "Show running system information",
+			kw("version", "System hardware and software status").do(func(c *cliCtx, _ []string) error { return c.showVersion() }),
+			kw("running-config", "Current operating configuration").do(running),
+			kw("startup-config", "Contents of startup configuration").do(running),
+			kw("interfaces", "Interface status and configuration",
+				kw("brief", "Brief summary").do(func(c *cliCtx, _ []string) error { return c.showInterfaces() }),
+			).do(func(c *cliCtx, _ []string) error { return c.showInterfaces() }),
+			kw("ip", "IP information",
+				kw("route", "IP routing table", append(routeCmds("ipv4"), vrfNode(func() *cliNode {
+					return kw("", "", routeCmds("ipv4")...).do(func(c *cliCtx, _ []string) error { return c.showRoutes("ipv4", "") })
+				}))...).do(func(c *cliCtx, _ []string) error { return c.showRoutes("ipv4", "") }),
+				kw("bgp", "BGP information", append(bgpFamily("ipv4-unicast"), neighbors("ipv4-unicast"), vrfNode(func() *cliNode {
+					return kw("", "", append(bgpFamily("ipv4-unicast"), neighbors("ipv4-unicast"))...).do(func(c *cliCtx, _ []string) error { return c.showBGP("ipv4-unicast", "") })
+				}))...).
+					do(func(c *cliCtx, _ []string) error { return c.showBGP("ipv4-unicast", "") }),
+				kw("ospf", "OSPF information",
+					kw("neighbor", "Neighbor list").do(func(c *cliCtx, _ []string) error { return c.showOSPFNeighbors() }),
+					kw("interface", "Interface information").do(func(c *cliCtx, _ []string) error { return c.showOSPFInterfaces() }),
+					kw("database", "Database summary").do(func(c *cliCtx, _ []string) error { return c.showOSPFDatabase() }),
+					kw("route", "OSPF routing table").do(func(c *cliCtx, _ []string) error { return c.showRoutes("ipv4", "ospf") }),
+				).do(func(c *cliCtx, _ []string) error { return c.showOSPF() }),
+				kw("dhcp", "DHCP server information",
+					kw("binding", "DHCP address bindings").do(func(c *cliCtx, _ []string) error { return c.showDHCP() }),
+				),
+				prefixList(false),
+			),
+			kw("ipv6", "IPv6 information",
+				prefixList(true),
+				kw("route", "IPv6 routing table", append(routeCmds("ipv6"), vrfNode(func() *cliNode {
+					return kw("", "", routeCmds("ipv6")...).do(func(c *cliCtx, _ []string) error { return c.showRoutes("ipv6", "") })
+				}))...).do(func(c *cliCtx, _ []string) error { return c.showRoutes("ipv6", "") }),
+				kw("ra", "Router advertisement status").do(func(c *cliCtx, _ []string) error { return c.showRA() }),
+			),
+			kw("bgp", "BGP information",
+				kw("summary", "Summary of BGP neighbor status (all address families)").do(func(c *cliCtx, _ []string) error { return c.showBGPSummary() }),
+				neighbors("ipv4-unicast"),
+				kw("ipv4", "Address family",
+					kw("unicast", "Address Family modifier", append(bgpFamily("ipv4-unicast"), neighbors("ipv4-unicast"))...).do(func(c *cliCtx, _ []string) error { return c.showBGP("ipv4-unicast", "") }),
+					kw("vpn", "VPN Address Family modifier", append(bgpFamily("ipv4-vpn"), neighbors("ipv4-vpn"))...).do(func(c *cliCtx, _ []string) error { return c.showBGP("ipv4-vpn", "") }),
+				).do(func(c *cliCtx, _ []string) error { return c.showBGP("ipv4-unicast", "") }),
+				kw("ipv6", "Address family",
+					kw("unicast", "Address Family modifier", append(bgpFamily("ipv6-unicast"), neighbors("ipv6-unicast"))...).do(func(c *cliCtx, _ []string) error { return c.showBGP("ipv6-unicast", "") }),
+					kw("vpn", "VPN Address Family modifier", append(bgpFamily("ipv6-vpn"), neighbors("ipv6-vpn"))...).do(func(c *cliCtx, _ []string) error { return c.showBGP("ipv6-vpn", "") }),
+				).do(func(c *cliCtx, _ []string) error { return c.showBGP("ipv6-unicast", "") }),
+				vrfNode(func() *cliNode {
+					return kw("", "",
+						kw("summary", "Summary of BGP neighbor status").do(func(c *cliCtx, _ []string) error { return c.showBGPSummary("ipv4-unicast", "ipv6-unicast") }),
+						neighbors("ipv4-unicast"),
+						kw("ipv4", "Address family",
+							kw("unicast", "Address Family modifier", append(bgpFamily("ipv4-unicast"), neighbors("ipv4-unicast"))...).do(func(c *cliCtx, _ []string) error { return c.showBGP("ipv4-unicast", "") }),
+						).do(func(c *cliCtx, _ []string) error { return c.showBGP("ipv4-unicast", "") }),
+						kw("ipv6", "Address family",
+							kw("unicast", "Address Family modifier", append(bgpFamily("ipv6-unicast"), neighbors("ipv6-unicast"))...).do(func(c *cliCtx, _ []string) error { return c.showBGP("ipv6-unicast", "") }),
+						).do(func(c *cliCtx, _ []string) error { return c.showBGP("ipv6-unicast", "") }),
+					).do(func(c *cliCtx, _ []string) error { return c.showBGP("ipv4-unicast", "") })
+				}),
+				kw("l2vpn", "Layer 2 VPN address family",
+					kw("evpn", "Ethernet VPN", bgpFamily("l2vpn-evpn")...).do(func(c *cliCtx, _ []string) error { return c.showBGP("l2vpn-evpn", "") }),
+				),
+				commList("community-list", "List community-list"),
+				commList("large-community-list", "List large-community list"),
+				commList("extcommunity-list", "List extended-community list"),
+				kw("as-path-access-list", "List AS path access lists",
+					param("WORD", "AS path access list name").do(func(c *cliCtx, a []string) error { return c.showCommList("as-path", a[0]) }),
+				).do(func(c *cliCtx, _ []string) error { return c.showCommList("as-path", "") }),
+			).do(func(c *cliCtx, _ []string) error { return c.showBGP("ipv4-unicast", "") }),
+			kw("vrf", "VRF information",
+				kw("detail", "Detailed VRF information").do(func(c *cliCtx, _ []string) error { return c.showVRF(true) }),
+			).do(func(c *cliCtx, _ []string) error { return c.showVRF(false) }),
+			kw("route-map", "route-map information",
+				param("WORD", "route-map name").do(func(c *cliCtx, a []string) error { return c.showRouteMap(a[0]) }),
+			).do(func(c *cliCtx, _ []string) error { return c.showRouteMap("") }),
+			kw("firewall", "Firewall and NAT ruleset").do(func(c *cliCtx, _ []string) error { return c.showFirewall() }),
+			kw("wan", "Internet uplink status").do(func(c *cliCtx, _ []string) error { return c.showKV("/api/wan") }),
+			kw("dns", "DNS forwarder status").do(func(c *cliCtx, _ []string) error { return c.showKV("/api/dns") }),
+			kw("dhcp", "DHCP server information",
+				kw("binding", "DHCP address bindings").do(func(c *cliCtx, _ []string) error { return c.showDHCP() }),
+			),
+			kw("evpn", "EVPN information",
+				kw("vni", "VNI information").do(func(c *cliCtx, _ []string) error { return c.showEVPNVNI() }),
+				kw("mac", "MAC addresses", kw("vni", "VNI", kw("all", "All VNIs").do(func(c *cliCtx, _ []string) error { return c.showEVPNMAC() }))).do(func(c *cliCtx, _ []string) error { return c.showEVPNMAC() }),
+			),
+			kw("isis", "IS-IS information",
+				kw("neighbors", "IS-IS neighbor adjacencies").do(func(c *cliCtx, _ []string) error { return c.showISISNeighbors() }),
+				kw("database", "IS-IS link state database").do(func(c *cliCtx, _ []string) error { return c.showISISDatabase() }),
+				kw("route", "IS-IS routing table").do(func(c *cliCtx, _ []string) error { return c.showRoutes("ipv4", "isis") }),
+			),
+		),
+		kw("configure", "Enter configuration mode",
+			kw("terminal", "Configure from the terminal").do(func(c *cliCtx, _ []string) error { return c.configure() }),
+		).do(func(c *cliCtx, _ []string) error { return c.configure() }),
+		kw("write", "Write running configuration to memory",
+			kw("memory", "Write to NV memory").do(func(c *cliCtx, _ []string) error { return c.writeMemory() }),
+		).do(func(c *cliCtx, _ []string) error { return c.writeMemory() }),
+		kw("copy", "Copy from one file to another",
+			kw("running-config", "Copy from current system configuration",
+				kw("startup-config", "Copy to startup configuration").do(func(c *cliCtx, _ []string) error { return c.writeMemory() }),
+			),
+		),
+		kw("clear", "Reset functions",
+			kw("ip", "IP",
+				kw("bgp", "Clear BGP connections", clearTargets()...),
+			),
+		),
+		kw("ping", "Send echo messages", param("WORD", "Ping destination address or hostname").do(func(c *cliCtx, a []string) error {
+			return c.runLocal("ping", "-c", "5", a[0])
+		})),
+		kw("traceroute", "Trace route to destination", param("WORD", "Trace route to destination address or hostname").do(func(c *cliCtx, a []string) error {
+			return c.runLocal("traceroute", a[0])
+		})),
+		kw("terminal", "Set terminal line parameters", kw("length", "Set number of lines on a screen", param("<0-512>", "Number of lines").do(func(*cliCtx, []string) error { return nil }))),
+		kw("exit", "Exit from the EXEC").do(func(*cliCtx, []string) error { return errExit }),
+		kw("quit", "Exit from the EXEC").do(func(*cliCtx, []string) error { return errExit }),
+	)
+}
+
+var errExit = errors.New("exit")
+
+// ---------------------------------------------------------------- parser
+
+type cliError struct {
+	msg string
+	pos int // byte offset in the line for the '^' marker, -1 if none
+}
+
+func (e *cliError) Error() string { return e.msg }
+
+func matchChildren(n *cliNode, tok string) []*cliNode {
+	var exact, prefix, params []*cliNode
+	for _, ch := range n.children {
+		switch {
+		case ch.param:
+			if ch.word == "*" {
+				if tok == "*" {
+					exact = append(exact, ch)
+				}
+				continue
+			}
+			if paramValid(ch.word, tok) {
+				params = append(params, ch)
+			}
+		case ch.word == tok:
+			exact = append(exact, ch)
+		case strings.HasPrefix(ch.word, strings.ToLower(tok)):
+			prefix = append(prefix, ch)
+		}
+	}
+	if len(exact) > 0 {
+		return exact
+	}
+	if len(prefix) > 0 {
+		return prefix
+	}
+	return params
+}
+
+type token struct {
+	s   string
+	pos int
+}
+
+func tokenize(line string) []token {
+	var out []token
+	i := 0
+	for i < len(line) {
+		for i < len(line) && line[i] == ' ' {
+			i++
+		}
+		start := i
+		for i < len(line) && line[i] != ' ' {
+			i++
+		}
+		if i > start {
+			out = append(out, token{line[start:i], start})
+		}
+	}
+	return out
+}
+
+// parse resolves a command line to a node and its parameter arguments.
+func parse(root *cliNode, line string) (*cliNode, []string, error) {
+	n, _, args, err := parseCanon(root, line, false)
+	return n, args, err
+}
+
+// parseCanon resolves a line against a grammar. canon is the line with every
+// keyword expanded to its full form; args holds just the parameter values.
+// With partial, an incomplete command is accepted ("no neighbor 1.2.3.4").
+func parseCanon(root *cliNode, line string, partial bool) (*cliNode, []string, []string, error) {
+	toks := tokenize(line)
+	n := root
+	var args, canon []string
+	for _, t := range toks {
+		m := matchChildren(n, t.s)
+		switch {
+		case len(m) == 0:
+			return nil, nil, nil, &cliError{"% Invalid input detected at '^' marker.", t.pos}
+		case len(m) > 1:
+			return nil, nil, nil, &cliError{fmt.Sprintf("%% Ambiguous command:  \"%s\"", strings.TrimSpace(line)), -1}
+		}
+		n = m[0]
+		if n.param && n.word == "LINE" { // free text: the rest of the line
+			rest := strings.TrimSpace(line[t.pos:])
+			args = append(args, rest)
+			canon = append(canon, rest)
+			break
+		}
+		if n.param {
+			args = append(args, t.s)
+			canon = append(canon, t.s)
+		} else {
+			canon = append(canon, n.word)
+		}
+	}
+	if n.run == nil && n.apply == nil && !(partial && n != root) {
+		return nil, nil, nil, &cliError{"% Incomplete command.", -1}
+	}
+	return n, canon, args, nil
+}
+
+// help lists completions for a line ending in "?".
+func help(root *cliNode, line string) []string {
+	partial := ""
+	if !strings.HasSuffix(line, " ") && line != "" {
+		toks := tokenize(line)
+		partial = toks[len(toks)-1].s
+		line = line[:toks[len(toks)-1].pos]
+	}
+	n := root
+	for _, t := range tokenize(line) {
+		m := matchChildren(n, t.s)
+		if len(m) != 1 {
+			return []string{"% Unrecognized command"}
+		}
+		n = m[0]
+	}
+	var out []string
+	w := 0
+	for _, ch := range n.children {
+		if partial == "" || strings.HasPrefix(ch.word, strings.ToLower(partial)) {
+			w = max(w, len(ch.word))
+		}
+	}
+	for _, ch := range n.children {
+		if partial == "" || strings.HasPrefix(ch.word, strings.ToLower(partial)) {
+			out = append(out, fmt.Sprintf("  %-*s  %s", w, ch.word, ch.help))
+		}
+	}
+	if (n.run != nil || n.apply != nil) && partial == "" {
+		out = append(out, fmt.Sprintf("  %-*s", w, "<cr>"))
+	}
+	return out
+}
+
+// ---------------------------------------------------------------- driver
+
+func runCLI(args []string) int {
+	api := os.Getenv("BGPROUTER_API")
+	if api == "" {
+		api = "127.0.0.1:8179"
+	}
+	var cmds []string
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "-c":
+			if i+1 < len(args) {
+				cmds = append(cmds, args[i+1])
+				i++
+			}
+		case "-a", "--api":
+			if i+1 < len(args) {
+				api = args[i+1]
+				i++
+			}
+		}
+	}
+	c := &cliCtx{api: api, out: os.Stdout, host: "router"}
+	var sys map[string]any
+	if err := c.get("/api/system", &sys); err == nil {
+		if h, ok := sys["hostname"].(string); ok && h != "" {
+			c.host = h
+		}
+	}
+	root := cliTree()
+	if len(cmds) > 0 {
+		// -c commands are a script: "configure terminal" consumes the following ones
+		c.readLine = func(string) (string, error) {
+			if len(cmds) == 0 {
+				return "", io.EOF
+			}
+			l := cmds[0]
+			cmds = cmds[1:]
+			return l, nil
+		}
+		return c.script(root)
+	}
+	fd := int(os.Stdin.Fd())
+	if restore, err := makeRaw(fd); err == nil {
+		restore()
+		fmt.Fprintf(c.out, "\n%s - bgprouter CLI. Type '?' for help, Tab to complete.\n\n", c.host)
+		return c.interactive(root, fd)
+	}
+	// piped input: one command per line, no prompts
+	sc := bufio.NewScanner(os.Stdin)
+	c.readLine = func(string) (string, error) {
+		if !sc.Scan() {
+			return "", io.EOF
+		}
+		return sc.Text(), nil
+	}
+	return c.script(root)
+}
+
+// script runs commands from c.readLine until EOF; the exit status is 1 if any failed.
+func (c *cliCtx) script(root *cliNode) int {
+	rc := 0
+	for {
+		line, err := c.readLine("")
+		if err != nil {
+			return rc
+		}
+		if strings.HasSuffix(line, "?") {
+			for _, l := range help(root, strings.TrimSuffix(line, "?")) {
+				fmt.Fprintln(c.out, l)
+			}
+			continue
+		}
+		if err := c.exec(root, line); errors.Is(err, errExit) {
+			return rc
+		} else if err != nil {
+			rc = 1
+		}
+	}
+}
+
+// interactive runs the CLI on a terminal with full line editing.
+func (c *cliCtx) interactive(root *cliNode, fd int) int {
+	ed := newLineEditor(os.Stdin, c.out)
+	ed.raw = func() (func(), error) { return makeRaw(fd) }
+	ed.width = func() int { return termWidth(int(os.Stdout.Fd())) }
+	c.attachEditor(ed, root)
+	if home, err := os.UserHomeDir(); err == nil {
+		ed.loadHistory(filepath.Join(home, ".bgprouter_history"))
+	}
+	for {
+		line, err := ed.ReadLine(c.host + "# ")
+		if err != nil {
+			return 0
+		}
+		if err := c.exec(root, line); errors.Is(err, errExit) {
+			return 0
+		}
+	}
+}
+
+// attachEditor wires help, completion and Ctrl-Z to the current mode.
+func (c *cliCtx) attachEditor(ed *lineEditor, root *cliNode) {
+	cur := func() *cliNode {
+		if c.cur != nil {
+			return c.cur
+		}
+		return root
+	}
+	ed.help = func(line string) []string { return help(cur(), line) }
+	ed.complete = func(line string) (string, []string) { return complete(cur(), line) }
+	ed.ctrlZ = func() string {
+		if c.cur != nil {
+			return "end"
+		}
+		return ""
+	}
+	c.readLine = ed.ReadLine
+}
+
+// complete extends the last (partial) word of line to the longest unambiguous
+// keyword prefix, adding a space once the word is complete. When the word is
+// ambiguous it returns line unchanged plus the candidate keywords.
+func complete(root *cliNode, line string) (string, []string) {
+	base, partial := line, ""
+	if line != "" && !strings.HasSuffix(line, " ") {
+		toks := tokenize(line)
+		last := toks[len(toks)-1]
+		base, partial = line[:last.pos], last.s
+	}
+	n := root
+	for _, t := range tokenize(base) {
+		m := matchChildren(n, t.s)
+		if len(m) != 1 {
+			return line, nil
+		}
+		n = m[0]
+	}
+	lp := strings.ToLower(partial)
+	var cands []string
+	for _, ch := range n.children {
+		if ch.param {
+			continue
+		}
+		if ch.word == lp && lp != "" {
+			return base + ch.word + " ", nil // exact keyword wins, as in parse
+		}
+		if strings.HasPrefix(ch.word, lp) {
+			cands = append(cands, ch.word)
+		}
+	}
+	sort.Strings(cands)
+	switch len(cands) {
+	case 0:
+		return line, nil
+	case 1:
+		return base + cands[0] + " ", nil
+	}
+	lcp := cands[0]
+	for _, w := range cands[1:] {
+		for !strings.HasPrefix(w, lcp) {
+			lcp = lcp[:len(lcp)-1]
+		}
+	}
+	if len(lcp) > len(lp) {
+		return base + lcp, cands
+	}
+	return line, cands
+}
+
+func (c *cliCtx) exec(root *cliNode, line string) error {
+	if strings.TrimSpace(line) == "" {
+		return nil
+	}
+	cmd, op, arg, perr := splitPipe(line)
+	if perr != nil {
+		fmt.Fprintln(c.out, perr)
+		return perr
+	}
+	if op != "" {
+		return c.runFiltered(func() error { return c.exec(root, cmd) }, op, arg)
+	}
+	n, args, err := parse(root, line)
+	if err != nil {
+		var ce *cliError
+		if errors.As(err, &ce) && ce.pos >= 0 {
+			fmt.Fprintf(c.out, "%s\n%s^\n", line, strings.Repeat(" ", ce.pos))
+		}
+		fmt.Fprintln(c.out, err)
+		return err
+	}
+	if err := n.run(c, args); err != nil {
+		if !errors.Is(err, errExit) {
+			fmt.Fprintf(c.out, "%% %v\n", err)
+		}
+		return err
+	}
+	return nil
+}
+
+func (c *cliCtx) get(path string, v any) error {
+	cl := http.Client{Timeout: 5 * time.Second}
+	resp, err := cl.Get("http://" + c.api + c.apiPath(path))
+	if err != nil {
+		return fmt.Errorf("cannot reach router daemon at %s", c.api)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		b, _ := io.ReadAll(resp.Body)
+		return errors.New(strings.TrimSpace(string(b)))
+	}
+	return json.NewDecoder(resp.Body).Decode(v)
+}
+
+func (c *cliCtx) post(path string) error {
+	cl := http.Client{Timeout: 5 * time.Second}
+	req, err := http.NewRequest(http.MethodPost, "http://"+c.api+c.apiPath(path), nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("X-Requested-With", "bgprouter")
+	resp, err := cl.Do(req)
+	if err != nil {
+		return fmt.Errorf("cannot reach router daemon at %s", c.api)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		b, _ := io.ReadAll(resp.Body)
+		return errors.New(strings.TrimSpace(string(b)))
+	}
+	return nil
+}
+
+func (c *cliCtx) tab() *tabwriter.Writer { return tabwriter.NewWriter(c.out, 0, 0, 2, ' ', 0) }
+
+// ---------------------------------------------------------------- show commands
+
+func (c *cliCtx) showVersion() error {
+	var sys struct {
+		Hostname, RouterID, Version, Uptime, GoVersion string
+		Protocols                                      []string
+	}
+	if err := c.get("/api/system", &sys); err != nil {
+		return err
+	}
+	fmt.Fprintf(c.out, "bgprouter Software, Version %s (%s)\n", sys.Version, sys.GoVersion)
+	fmt.Fprintf(c.out, "%s uptime is %s\n", sys.Hostname, sys.Uptime)
+	fmt.Fprintf(c.out, "Router ID %s\n", sys.RouterID)
+	fmt.Fprintf(c.out, "Routing protocols enabled: %s\n", strings.Join(sys.Protocols, ", "))
+	return nil
+}
+
+type ifaceView struct {
+	Name  string   `json:"name"`
+	Index int      `json:"index"`
+	Up    bool     `json:"up"`
+	MTU   int      `json:"mtu"`
+	MAC   string   `json:"mac"`
+	Addrs []string `json:"addrs"`
+}
+
+func (c *cliCtx) showInterfaces() error {
+	var ifs []ifaceView
+	if err := c.get("/api/interfaces", &ifs); err != nil {
+		return err
+	}
+	w := c.tab()
+	fmt.Fprintln(w, "Interface\tIP-Address\tStatus\tProtocol\tMTU")
+	for _, i := range ifs {
+		st := "down"
+		if i.Up {
+			st = "up"
+		}
+		addr := "unassigned"
+		if len(i.Addrs) > 0 {
+			addr = i.Addrs[0]
+		}
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%d\n", i.Name, addr, st, st, i.MTU)
+		for _, a := range i.Addrs[min(1, len(i.Addrs)):] {
+			fmt.Fprintf(w, "\t%s\t\t\t\n", a)
+		}
+	}
+	return w.Flush()
+}
+
+type routeView struct {
+	Route
+	Iface string `json:"interface"`
+}
+
+func (c *cliCtx) showOSPF() error {
+	var st OSPFStatus
+	if err := c.get("/api/ospf", &st); err != nil {
+		return err
+	}
+	fmt.Fprintf(c.out, " Routing Process \"ospf\" with ID %s\n", st.RouterID)
+	fmt.Fprintf(c.out, " Area %s: %d interfaces, %d neighbors, %d LSAs, %d routes\n",
+		st.Area, len(st.Interfaces), len(st.Neighbors), len(st.LSDB), len(st.Routes))
+	return nil
+}
+
+func (c *cliCtx) showOSPFNeighbors() error {
+	var st OSPFStatus
+	if err := c.get("/api/ospf", &st); err != nil {
+		return err
+	}
+	w := c.tab()
+	fmt.Fprintln(w, "Neighbor ID\tPri\tState\tDead Time\tAddress\tInterface")
+	for _, n := range st.Neighbors {
+		fmt.Fprintf(w, "%s\t%d\t%s/%s\t%s\t%s\t%s\n", n.RouterID, n.Priority, strings.ToUpper(n.State), n.Role, n.DeadIn, n.Address, n.Interface)
+	}
+	return w.Flush()
+}
+
+func (c *cliCtx) showOSPFInterfaces() error {
+	var st OSPFStatus
+	if err := c.get("/api/ospf", &st); err != nil {
+		return err
+	}
+	for _, i := range st.Interfaces {
+		fmt.Fprintf(c.out, "%s is up, line protocol is up\n", i.Name)
+		fmt.Fprintf(c.out, "  Internet Address %s, Area %s\n", i.Address, st.Area)
+		fmt.Fprintf(c.out, "  Process ID 1, Router ID %s, Network Type %s, Cost: %d\n", st.RouterID, strings.ToUpper(i.Type), i.Cost)
+		fmt.Fprintf(c.out, "  State %s", i.State)
+		if i.DR != "" {
+			fmt.Fprintf(c.out, ", Designated Router %s", i.DR)
+		}
+		if i.BDR != "" {
+			fmt.Fprintf(c.out, ", Backup Designated router %s", i.BDR)
+		}
+		fmt.Fprintf(c.out, "\n  Neighbor Count is %d\n", i.Nbrs)
+	}
+	return nil
+}
+
+func (c *cliCtx) showOSPFDatabase() error {
+	var st OSPFStatus
+	if err := c.get("/api/ospf", &st); err != nil {
+		return err
+	}
+	fmt.Fprintf(c.out, "\n            OSPF Router with ID (%s)\n", st.RouterID)
+	names := map[uint8]string{1: "Router Link States", 2: "Net Link States", 3: "Summary Net Link States", 4: "Summary ASB Link States", 5: "Type-5 AS External Link States"}
+	types := map[uint8][]OSPFLSAStatus{}
+	for _, l := range st.LSDB {
+		types[l.Type] = append(types[l.Type], l)
+	}
+	var ts []int
+	for t := range types {
+		ts = append(ts, int(t))
+	}
+	sort.Ints(ts)
+	for _, t := range ts {
+		area := " (Area " + st.Area + ")"
+		if t == 5 {
+			area = ""
+		}
+		fmt.Fprintf(c.out, "\n                %s%s\n\n", names[uint8(t)], area)
+		w := c.tab()
+		fmt.Fprintln(w, "Link ID\tADV Router\tAge\tSeq#\tChecksum")
+		for _, l := range types[uint8(t)] {
+			fmt.Fprintf(w, "%s\t%s\t%d\t0x%s\t0x%s\n", l.ID, l.Adv, l.Age, l.Seq, l.Checksum)
+		}
+		w.Flush()
+	}
+	return nil
+}
+
+func (c *cliCtx) showISISNeighbors() error {
+	var st ISISStatus
+	if err := c.get("/api/isis", &st); err != nil {
+		return err
+	}
+	w := c.tab()
+	fmt.Fprintln(w, "System Id\tType\tInterface\tIP Address\tState\tHoldtime\tCircuit Id")
+	for _, a := range st.Adjacency {
+		fmt.Fprintf(w, "%s\tL2\t%s\t%s\t%s\t%s\t-\n", a.System, a.Interface, a.IPv4, strings.ToUpper(a.State), a.Holdtime)
+	}
+	return w.Flush()
+}
+
+func (c *cliCtx) showISISDatabase() error {
+	var st ISISStatus
+	if err := c.get("/api/isis", &st); err != nil {
+		return err
+	}
+	fmt.Fprintln(c.out, "\nIS-IS Level-2 Link State Database:")
+	w := c.tab()
+	fmt.Fprintln(w, "LSPID\tLSP Seq Num\tLSP Checksum\tLSP Holdtime\tATT/P/OL")
+	for _, l := range st.LSDB {
+		id := l.ID
+		if l.Self {
+			id += " *"
+		}
+		fmt.Fprintf(w, "%s\t%s\t%s\t%d\t0/0/0\n", id, l.Seq, l.Checksum, l.Lifetime)
+	}
+	return w.Flush()
+}
+
+// clearTargets is "* | A.B.C.D | X:X::X" followed by "[soft [in|out] | in | out]".
+func clearTargets() []*cliNode {
+	modes := func(target func(a []string) string) []*cliNode {
+		do := func(mode string) func(c *cliCtx, a []string) error {
+			return func(c *cliCtx, a []string) error { return c.clearBGP(target(a), mode) }
+		}
+		return []*cliNode{
+			kw("soft", "Soft reconfig inbound and outbound updates (no session reset)",
+				kw("in", "Re-apply inbound policy (stored routes or route refresh)").do(do("in")),
+				kw("out", "Resend the Adj-RIB-Out with the current outbound policy").do(do("out")),
+			).do(do("soft")),
+			kw("in", "Soft reconfig inbound update").do(do("in")),
+			kw("out", "Soft reconfig outbound update").do(do("out")),
+		}
+	}
+	all := func([]string) string { return "*" }
+	first := func(a []string) string { return a[0] }
+	return []*cliNode{
+		param("*", "Clear all peers", modes(all)...).do(func(c *cliCtx, _ []string) error { return c.clearBGP("*", "") }),
+		param("A.B.C.D", "BGP neighbor address to clear", modes(first)...).do(func(c *cliCtx, a []string) error { return c.clearBGP(a[0], "") }),
+		param("X:X::X", "BGP IPv6 neighbor to clear", modes(first)...).do(func(c *cliCtx, a []string) error { return c.clearBGP(a[0], "") }),
+	}
+}
+
+func (c *cliCtx) clearBGP(target, mode string) error {
+	q := "/api/bgp/clear?neighbor=" + url.QueryEscape(target)
+	if mode != "" {
+		q += "&mode=" + mode
+	}
+	if err := c.post(q); err != nil {
+		return err
+	}
+	if mode == "" {
+		fmt.Fprintf(c.out, "%% Resetting BGP session(s) for %s\n", target)
+	} else {
+		fmt.Fprintf(c.out, "%% Soft reconfiguration (%s) for %s, sessions kept\n", map[string]string{"soft": "in and out", "in": "inbound", "out": "outbound"}[mode], target)
+	}
+	return nil
+}
+
+func (c *cliCtx) showEVPNVNI() error {
+	var vs []EVPNVNIStatus
+	if err := c.get("/api/evpn", &vs); err != nil {
+		return err
+	}
+	w := c.tab()
+	fmt.Fprintln(w, "VNI\tType\tVxLAN IF\tBridge\t# MACs\t# Remote VTEPs\tRD\tImport RT\tExport RT")
+	for _, v := range vs {
+		fmt.Fprintf(w, "%d\tL2\t%s\t%s\t%d\t%d\t%s\t%s\t%s\n", v.VNI, v.VXLAN, v.Bridge, len(v.LocalMACs)+len(v.RemoteMACs),
+			len(v.RemoteVTEPs), v.RD, strings.Join(v.ImportRT, ","), strings.Join(v.ExportRT, ","))
+	}
+	w.Flush()
+	for _, v := range vs {
+		if len(v.RemoteVTEPs) > 0 {
+			fmt.Fprintf(c.out, "VNI %d remote VTEPs (ingress replication): %s\n", v.VNI, strings.Join(v.RemoteVTEPs, ", "))
+		}
+	}
+	return nil
+}
+
+func (c *cliCtx) showEVPNMAC() error {
+	var vs []EVPNVNIStatus
+	if err := c.get("/api/evpn", &vs); err != nil {
+		return err
+	}
+	for _, v := range vs {
+		fmt.Fprintf(c.out, "\nVNI %d #MACs (local and remote) %d\n\n", v.VNI, len(v.LocalMACs)+len(v.RemoteMACs))
+		w := c.tab()
+		fmt.Fprintln(w, "MAC\tType\tIntf/Remote VTEP")
+		for _, m := range v.LocalMACs {
+			fmt.Fprintf(w, "%s\tlocal\t%s\n", m, v.Bridge)
+		}
+		var rm []string
+		for m := range v.RemoteMACs {
+			rm = append(rm, m)
+		}
+		sort.Strings(rm)
+		for _, m := range rm {
+			fmt.Fprintf(w, "%s\tremote\t%s\n", m, v.RemoteMACs[m])
+		}
+		w.Flush()
+	}
+	return nil
+}
+
+func (c *cliCtx) showDHCP() error {
+	var ls []DHCPLeaseStatus
+	if err := c.get("/api/dhcp/leases", &ls); err != nil {
+		return err
+	}
+	w := c.tab()
+	fmt.Fprintln(w, "IP address\tHardware address\tLease expiration\tType\tInterface\tHostname")
+	for _, l := range ls {
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", l.IP, l.MAC, l.Expires, l.State, l.Interface, l.Hostname)
+	}
+	return w.Flush()
+}
+
+func (c *cliCtx) showFirewall() error {
+	var s string
+	if err := c.get("/api/firewall", &s); err != nil {
+		return err
+	}
+	fmt.Fprint(c.out, s)
+	return nil
+}
+
+// showKV prints a JSON object as aligned "key: value" lines.
+func (c *cliCtx) showKV(path string) error {
+	var m map[string]any
+	if err := c.get(path, &m); err != nil {
+		return err
+	}
+	w := c.tab()
+	for _, k := range sortedKeys(m) {
+		v := m[k]
+		switch x := v.(type) {
+		case []any:
+			parts := make([]string, len(x))
+			for i, e := range x {
+				parts[i] = fmt.Sprint(e)
+			}
+			v = strings.Join(parts, ", ")
+		case map[string]any:
+			parts := make([]string, 0, len(x))
+			for _, kk := range sortedKeys(x) {
+				parts = append(parts, fmt.Sprintf("%s=%v", kk, x[kk]))
+			}
+			v = strings.Join(parts, " ")
+		}
+		fmt.Fprintf(w, "  %s:\t%v\n", strings.ReplaceAll(k, "_", " "), v)
+	}
+	return w.Flush()
+}

@@ -1,0 +1,849 @@
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/netip"
+	"os"
+	"strings"
+	"sync"
+	"time"
+)
+
+// ============================================================================
+// WAN uplink: static addressing or a DHCPv4 client (RFC 2131 client state
+// machine: INIT -> SELECTING -> REQUESTING -> BOUND -> RENEWING -> REBINDING),
+// plus a DHCPv6 prefix-delegation client (RFC 8415 IA_PD) that numbers the LAN
+// interfaces from the delegated prefix and hands the /64s to the RA daemon.
+// ============================================================================
+
+type WANConfig struct {
+	Interface string      `json:"interface"`
+	Mode      string      `json:"mode"`    // dhcp (default) | static
+	Address   string      `json:"address"` // static: 203.0.113.2/24
+	Gateway   string      `json:"gateway"` // static: 203.0.113.1
+	DNS       []string    `json:"dns"`     // overrides DNS servers learned by DHCP
+	Hostname  string      `json:"hostname"`
+	DHCPv6PD  bool        `json:"dhcpv6_pd"`
+	PDLength  int         `json:"pd_length"` // prefix length hint, e.g. 56
+	PDLAN     []PDLANConf `json:"pd_lan"`
+	AcceptRA  *bool       `json:"accept_ra"` // learn the IPv6 default route from the ISP (default true)
+}
+
+type PDLANConf struct {
+	Interface string `json:"interface"`
+	SubnetID  uint32 `json:"subnet_id"`
+}
+
+func (w *WANConfig) validate() error {
+	if err := validIfname(w.Interface); err != nil {
+		return err
+	}
+	switch w.Mode {
+	case "", "dhcp":
+		w.Mode = "dhcp"
+	case "static":
+		p, err := netip.ParsePrefix(w.Address)
+		if err != nil || !p.Addr().Is4() {
+			return fmt.Errorf("static mode needs address like 203.0.113.2/24, got %q", w.Address)
+		}
+		gw, err := netip.ParseAddr(w.Gateway)
+		if err != nil || !p.Masked().Contains(gw) {
+			return fmt.Errorf("gateway %q must be inside %s", w.Gateway, p.Masked())
+		}
+	default:
+		return fmt.Errorf("mode must be dhcp or static")
+	}
+	for _, d := range w.DNS {
+		if _, err := netip.ParseAddr(d); err != nil {
+			return fmt.Errorf("bad dns %q", d)
+		}
+	}
+	if w.PDLength != 0 && (w.PDLength < 32 || w.PDLength > 64) {
+		return fmt.Errorf("pd_length must be 32-64")
+	}
+	for _, l := range w.PDLAN {
+		if err := validIfname(l.Interface); err != nil {
+			return fmt.Errorf("pd_lan: %w", err)
+		}
+	}
+	if len(w.PDLAN) > 0 && !w.DHCPv6PD {
+		return fmt.Errorf("pd_lan requires dhcpv6_pd")
+	}
+	return nil
+}
+
+// WANStatus is what the API and web UI show about the uplink.
+type WANStatus struct {
+	Interface    string   `json:"interface"`
+	Mode         string   `json:"mode"`
+	State        string   `json:"state"`
+	Address      string   `json:"address,omitempty"`
+	Gateway      string   `json:"gateway,omitempty"`
+	DNS          []string `json:"dns,omitempty"`
+	Server       string   `json:"server,omitempty"`
+	LeaseExpires string   `json:"lease_expires,omitempty"`
+	PDState      string   `json:"pd_state,omitempty"`
+	Delegated    string   `json:"delegated_prefix,omitempty"`
+	PDExpires    string   `json:"pd_expires,omitempty"`
+	LANPrefixes  []string `json:"lan_prefixes,omitempty"`
+}
+
+type WAN struct {
+	cfg  *WANConfig
+	mrib *MainRIB
+	log  *slog.Logger
+
+	// hooks (replaced in tests)
+	open4    func(ifname string) (net.PacketConn, error)
+	open6    func(ifname string) (net.PacketConn, error)
+	setAddr  func(ifname string, p netip.Prefix, valid, pref uint32) error
+	delAddr  func(ifname string, p netip.Prefix) error
+	mac      func(ifname string) (net.HardwareAddr, error)
+	now      func() time.Time
+	retryMax time.Duration
+
+	onDNS func(servers []netip.Addr)                                     // DNS forwarder upstreams
+	onPD  func(ifname string, p netip.Prefix, valid, pref time.Duration) // RA daemon prefixes
+
+	mu    sync.Mutex
+	st    WANStatus
+	dns4  []netip.Addr
+	dns6  []netip.Addr
+	lease *dhcpcLease
+}
+
+func newWAN(cfg *WANConfig, mrib *MainRIB) *WAN {
+	return &WAN{cfg: cfg, mrib: mrib, log: slog.With("svc", "wan"),
+		open4:   func(n string) (net.PacketConn, error) { return listenUDPDevice(n, 68) },
+		open6:   func(n string) (net.PacketConn, error) { return listenUDP6Device(n, 546) },
+		setAddr: addrReplace, delAddr: addrDelete, now: time.Now, retryMax: 64 * time.Second,
+		mac: func(n string) (net.HardwareAddr, error) {
+			ifc, err := net.InterfaceByName(n)
+			if err != nil {
+				return nil, err
+			}
+			return ifc.HardwareAddr, nil
+		},
+		st: WANStatus{Interface: cfg.Interface, Mode: cfg.Mode, State: "init"}}
+}
+
+func (w *WAN) Status() WANStatus {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	s := w.st
+	s.DNS = nil
+	for _, d := range w.servers() {
+		s.DNS = append(s.DNS, d.String())
+	}
+	return s
+}
+
+// servers returns the effective upstream DNS servers (w.mu held).
+func (w *WAN) servers() []netip.Addr {
+	if len(w.cfg.DNS) > 0 {
+		var out []netip.Addr
+		for _, d := range w.cfg.DNS {
+			out = append(out, netip.MustParseAddr(d))
+		}
+		return out
+	}
+	return append(append([]netip.Addr{}, w.dns4...), w.dns6...)
+}
+
+func (w *WAN) publishDNS() {
+	w.mu.Lock()
+	s := w.servers()
+	w.mu.Unlock()
+	if w.onDNS != nil {
+		w.onDNS(s)
+	}
+}
+
+func (w *WAN) Run(ctx context.Context) error {
+	if w.cfg.AcceptRA == nil || *w.cfg.AcceptRA {
+		// with forwarding on, the kernel only honours RAs when accept_ra=2
+		_ = writeSysctl("net/ipv6/conf/"+w.cfg.Interface+"/accept_ra", "2")
+	}
+	w.publishDNS()
+	if w.cfg.DHCPv6PD {
+		go w.runPD(ctx)
+	}
+	if w.cfg.Mode == "static" {
+		p := netip.MustParsePrefix(w.cfg.Address)
+		gw := netip.MustParseAddr(w.cfg.Gateway)
+		if err := w.setAddr(w.cfg.Interface, p, 0, 0); err != nil {
+			return fmt.Errorf("wan address: %w", err)
+		}
+		w.mrib.Set(&Route{Prefix: netip.MustParsePrefix("0.0.0.0/0"), NextHop: gw, Proto: "static", Distance: 1})
+		w.mu.Lock()
+		w.st.State, w.st.Address, w.st.Gateway = "static", p.String(), gw.String()
+		w.mu.Unlock()
+		w.log.Info("static uplink", "if", w.cfg.Interface, "address", p, "gateway", gw)
+		<-ctx.Done()
+		return nil
+	}
+	return w.runDHCP4(ctx)
+}
+
+func writeSysctl(path, val string) error {
+	if cur, err := os.ReadFile("/proc/sys/" + path); err == nil && strings.TrimSpace(string(cur)) == val {
+		return nil // already set (e.g. by the container runtime, where /proc/sys is read-only)
+	}
+	return os.WriteFile("/proc/sys/"+path, []byte(val), 0o644)
+}
+
+// ---------------------------------------------------------------- DHCPv4 client
+
+type dhcpcLease struct {
+	IP       netip.Prefix
+	Router   netip.Addr
+	DNS      []netip.Addr
+	Server   netip.Addr
+	Obtained time.Time
+	T1, T2   time.Duration
+	Lease    time.Duration
+}
+
+func (l *dhcpcLease) expiry() time.Time { return l.Obtained.Add(l.Lease) }
+
+type dhcpClient struct {
+	conn     net.PacketConn
+	mac      net.HardwareAddr
+	hostname string
+	now      func() time.Time
+}
+
+func randXID() uint32 {
+	var b [4]byte
+	_, _ = rand.Read(b[:])
+	return binary.BigEndian.Uint32(b[:])
+}
+
+func (c *dhcpClient) request(typ uint8, xid uint32) *dhcpPacket {
+	p := &dhcpPacket{Op: 1, XID: xid, CHAddr: c.mac, Flags: 0x8000}
+	p.setOpt(optMsgType, []byte{typ})
+	p.setOpt(optClientID, append([]byte{1}, c.mac...))
+	if c.hostname != "" {
+		p.setOpt(optHostname, []byte(c.hostname))
+	}
+	p.setOpt(optParamList, []byte{optSubnetMask, optRouter, optDNS, optDomain, optLeaseTime, optT1, optT2})
+	return p
+}
+
+var errNak = errors.New("DHCPNAK")
+
+// exchange sends pkt and waits for a reply of one of the wanted types with a
+// matching XID. A NAK is returned as errNak.
+func (c *dhcpClient) exchange(ctx context.Context, pkt *dhcpPacket, dst netip.Addr, timeout time.Duration, want ...uint8) (*dhcpPacket, error) {
+	to := &net.UDPAddr{IP: dst.AsSlice(), Port: 67}
+	if _, err := c.conn.WriteTo(pkt.encode(), to); err != nil {
+		return nil, err
+	}
+	deadline := time.Now().Add(timeout)
+	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
+		deadline = d
+	}
+	_ = c.conn.SetReadDeadline(deadline)
+	defer c.conn.SetReadDeadline(time.Time{})
+	buf := make([]byte, 1500)
+	for {
+		n, _, err := c.conn.ReadFrom(buf)
+		if err != nil {
+			return nil, err
+		}
+		rep, err := parseDHCP(buf[:n])
+		if err != nil || rep.Op != 2 || rep.XID != pkt.XID || !bytesEqual(rep.CHAddr, c.mac) {
+			continue
+		}
+		if rep.msgType() == dhcpNak {
+			return nil, errNak
+		}
+		for _, t := range want {
+			if rep.msgType() == t {
+				return rep, nil
+			}
+		}
+	}
+}
+
+func (c *dhcpClient) leaseFrom(ack *dhcpPacket) (*dhcpcLease, error) {
+	mask := ack.Options[optSubnetMask]
+	if !ack.YIAddr.IsValid() || ack.YIAddr.IsUnspecified() || len(mask) != 4 {
+		return nil, errors.New("ACK without address or subnet mask")
+	}
+	l := &dhcpcLease{IP: netip.PrefixFrom(ack.YIAddr, maskBits(addr4(mask))), Server: ack.optAddr(optServerID),
+		Router: ack.optAddr(optRouter), Obtained: c.now(), Lease: time.Hour}
+	if v := ack.Options[optRouter]; len(v) >= 4 {
+		l.Router = addr4(v[:4])
+	}
+	for v := ack.Options[optDNS]; len(v) >= 4; v = v[4:] {
+		l.DNS = append(l.DNS, addr4(v[:4]))
+	}
+	if v := ack.Options[optLeaseTime]; len(v) == 4 {
+		l.Lease = time.Duration(binary.BigEndian.Uint32(v)) * time.Second
+	}
+	l.T1, l.T2 = l.Lease/2, l.Lease*7/8
+	if v := ack.Options[optT1]; len(v) == 4 {
+		l.T1 = time.Duration(binary.BigEndian.Uint32(v)) * time.Second
+	}
+	if v := ack.Options[optT2]; len(v) == 4 {
+		l.T2 = time.Duration(binary.BigEndian.Uint32(v)) * time.Second
+	}
+	return l, nil
+}
+
+// acquire runs DISCOVER/OFFER/REQUEST/ACK once. prev is a hint (INIT-REBOOT style).
+func (c *dhcpClient) acquire(ctx context.Context, prev netip.Addr) (*dhcpcLease, error) {
+	xid := randXID()
+	disc := c.request(dhcpDiscover, xid)
+	if prev.IsValid() {
+		x := prev.As4()
+		disc.setOpt(optRequested, x[:])
+	}
+	offer, err := c.exchange(ctx, disc, broadcast4, 4*time.Second, dhcpOffer)
+	if err != nil {
+		return nil, fmt.Errorf("discover: %w", err)
+	}
+	req := c.request(dhcpRequest, xid)
+	yi := offer.YIAddr.As4()
+	req.setOpt(optRequested, yi[:])
+	sid := offer.optAddr(optServerID).As4()
+	req.setOpt(optServerID, sid[:])
+	ack, err := c.exchange(ctx, req, broadcast4, 4*time.Second, dhcpAck)
+	if err != nil {
+		return nil, fmt.Errorf("request: %w", err)
+	}
+	return c.leaseFrom(ack)
+}
+
+var broadcast4 = netip.AddrFrom4([4]byte{255, 255, 255, 255})
+
+// renew sends a RENEWING (unicast to the server) or REBINDING (broadcast) request.
+func (c *dhcpClient) renew(ctx context.Context, l *dhcpcLease, rebind bool) (*dhcpcLease, error) {
+	req := c.request(dhcpRequest, randXID())
+	req.Flags = 0
+	req.CIAddr = l.IP.Addr()
+	dst := l.Server
+	if rebind || !dst.IsValid() {
+		dst = broadcast4
+	}
+	ack, err := c.exchange(ctx, req, dst, 4*time.Second, dhcpAck)
+	if err != nil {
+		return nil, err
+	}
+	return c.leaseFrom(ack)
+}
+
+func (w *WAN) runDHCP4(ctx context.Context) error {
+	conn, err := w.open4(w.cfg.Interface)
+	if err != nil {
+		return fmt.Errorf("wan dhcp: %w", err)
+	}
+	go func() { <-ctx.Done(); conn.Close() }()
+	mac, err := w.mac(w.cfg.Interface)
+	if err != nil {
+		return fmt.Errorf("wan dhcp: %w", err)
+	}
+	host := w.cfg.Hostname
+	if host == "" {
+		host, _ = os.Hostname()
+	}
+	c := &dhcpClient{conn: conn, mac: mac, hostname: host, now: w.now}
+	backoff := 4 * time.Second
+	var prev netip.Addr
+	for ctx.Err() == nil {
+		w.setState("selecting")
+		l, err := c.acquire(ctx, prev)
+		if err != nil {
+			if ctx.Err() != nil {
+				break
+			}
+			w.log.Warn("no lease", "if", w.cfg.Interface, "err", err, "retry", backoff)
+			if !sleepCtx(ctx, backoff) {
+				break
+			}
+			backoff = min(backoff*2, w.retryMax)
+			continue
+		}
+		backoff = 4 * time.Second
+		w.bind(l)
+		prev = l.IP.Addr()
+		w.maintain(ctx, c, l)
+	}
+	return nil
+}
+
+// maintain keeps a lease alive through RENEWING and REBINDING until it is
+// lost (NAK or expiry) or ctx ends. On loss the address is removed.
+func (w *WAN) maintain(ctx context.Context, c *dhcpClient, l *dhcpcLease) {
+	for {
+		now := w.now()
+		t1, t2, exp := l.Obtained.Add(l.T1), l.Obtained.Add(l.T2), l.expiry()
+		var wait time.Duration
+		rebind := false
+		switch {
+		case now.Before(t1):
+			wait = t1.Sub(now)
+		case now.Before(t2):
+			wait = max(t2.Sub(now)/2, 10*time.Second) // RFC 2131 4.4.5
+			w.setState("renewing")
+		case now.Before(exp):
+			rebind = true
+			wait = max(exp.Sub(now)/2, 10*time.Second)
+			w.setState("rebinding")
+		default:
+			w.log.Warn("lease expired", "ip", l.IP)
+			w.unbind(l)
+			return
+		}
+		if !now.Before(t1) {
+			nl, err := c.renew(ctx, l, rebind)
+			switch {
+			case err == nil:
+				if nl.IP != l.IP {
+					w.unbind(l)
+				}
+				l = nl
+				w.bind(l)
+				continue
+			case errors.Is(err, errNak):
+				w.log.Warn("lease refused by server", "ip", l.IP)
+				w.unbind(l)
+				return
+			}
+		}
+		if !sleepCtx(ctx, min(wait, exp.Sub(now))) {
+			return
+		}
+	}
+}
+
+func sleepCtx(ctx context.Context, d time.Duration) bool {
+	if d <= 0 {
+		return ctx.Err() == nil
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-t.C:
+		return true
+	}
+}
+
+func (w *WAN) setState(s string) {
+	w.mu.Lock()
+	w.st.State = s
+	w.mu.Unlock()
+}
+
+func (w *WAN) bind(l *dhcpcLease) {
+	secs := uint32(l.Lease / time.Second)
+	if err := w.setAddr(w.cfg.Interface, l.IP, secs, secs); err != nil {
+		w.log.Warn("set address", "err", err)
+	}
+	if l.Router.IsValid() {
+		w.mrib.Set(&Route{Prefix: netip.MustParsePrefix("0.0.0.0/0"), NextHop: l.Router, Proto: "dhcp", Distance: distDHCP})
+	}
+	w.mu.Lock()
+	w.lease = l
+	w.dns4 = l.DNS
+	w.st.State, w.st.Address, w.st.Server = "bound", l.IP.String(), l.Server.String()
+	w.st.Gateway = ""
+	if l.Router.IsValid() {
+		w.st.Gateway = l.Router.String()
+	}
+	w.st.LeaseExpires = l.expiry().Format(time.RFC3339)
+	w.mu.Unlock()
+	w.publishDNS()
+	w.log.Info("lease bound", "if", w.cfg.Interface, "ip", l.IP, "router", l.Router, "dns", l.DNS, "lease", l.Lease)
+}
+
+func (w *WAN) unbind(l *dhcpcLease) {
+	_ = w.delAddr(w.cfg.Interface, l.IP)
+	w.mrib.Delete("dhcp", netip.MustParsePrefix("0.0.0.0/0"))
+	w.mu.Lock()
+	w.lease, w.dns4 = nil, nil
+	w.st.State, w.st.Address, w.st.Gateway, w.st.LeaseExpires = "init", "", "", ""
+	w.mu.Unlock()
+	w.publishDNS()
+}
+
+// ---------------------------------------------------------------- DHCPv6 prefix delegation
+
+const (
+	dh6Solicit   = 1
+	dh6Advertise = 2
+	dh6Request   = 3
+	dh6Renew     = 5
+	dh6Rebind    = 6
+	dh6Reply     = 7
+
+	o6ClientID = 1
+	o6ServerID = 2
+	o6ORO      = 6
+	o6Elapsed  = 8
+	o6Status   = 13
+	o6DNS      = 23
+	o6IAPD     = 25
+	o6IAPrefix = 26
+)
+
+var allDHCPServers = netip.MustParseAddr("ff02::1:2")
+
+type dh6Opt struct {
+	Code uint16
+	Data []byte
+}
+
+type dh6Msg struct {
+	Type uint8
+	XID  uint32 // 24 bits
+	Opts []dh6Opt
+}
+
+func (m *dh6Msg) get(code uint16) []byte {
+	for _, o := range m.Opts {
+		if o.Code == code {
+			return o.Data
+		}
+	}
+	return nil
+}
+
+func (m *dh6Msg) add(code uint16, data []byte) { m.Opts = append(m.Opts, dh6Opt{code, data}) }
+
+func (m *dh6Msg) encode() []byte {
+	b := []byte{m.Type, byte(m.XID >> 16), byte(m.XID >> 8), byte(m.XID)}
+	return appendDH6Opts(b, m.Opts)
+}
+
+func appendDH6Opts(b []byte, opts []dh6Opt) []byte {
+	for _, o := range opts {
+		b = binary.BigEndian.AppendUint16(b, o.Code)
+		b = binary.BigEndian.AppendUint16(b, uint16(len(o.Data)))
+		b = append(b, o.Data...)
+	}
+	return b
+}
+
+func parseDH6Opts(b []byte) ([]dh6Opt, error) {
+	var out []dh6Opt
+	for len(b) > 0 {
+		if len(b) < 4 {
+			return nil, errors.New("truncated dhcpv6 option")
+		}
+		code, n := binary.BigEndian.Uint16(b), int(binary.BigEndian.Uint16(b[2:]))
+		if len(b) < 4+n {
+			return nil, errors.New("truncated dhcpv6 option")
+		}
+		out = append(out, dh6Opt{code, b[4 : 4+n]})
+		b = b[4+n:]
+	}
+	return out, nil
+}
+
+func parseDH6(b []byte) (*dh6Msg, error) {
+	if len(b) < 4 {
+		return nil, errors.New("short dhcpv6 message")
+	}
+	opts, err := parseDH6Opts(b[4:])
+	if err != nil {
+		return nil, err
+	}
+	return &dh6Msg{Type: b[0], XID: uint32(b[1])<<16 | uint32(b[2])<<8 | uint32(b[3]), Opts: opts}, nil
+}
+
+// iaPD is one delegated prefix with its timers.
+type iaPD struct {
+	IAID      uint32
+	T1, T2    time.Duration
+	Prefix    netip.Prefix
+	Preferred time.Duration
+	Valid     time.Duration
+}
+
+func encodeIAPD(iaid uint32, hint *iaPD, hintLen int) []byte {
+	b := binary.BigEndian.AppendUint32(nil, iaid)
+	b = binary.BigEndian.AppendUint32(b, 0)
+	b = binary.BigEndian.AppendUint32(b, 0)
+	var p []byte
+	switch {
+	case hint != nil:
+		p = binary.BigEndian.AppendUint32(nil, uint32(hint.Preferred/time.Second))
+		p = binary.BigEndian.AppendUint32(p, uint32(hint.Valid/time.Second))
+		p = append(p, byte(hint.Prefix.Bits()))
+		a := hint.Prefix.Addr().As16()
+		p = append(p, a[:]...)
+	case hintLen > 0:
+		p = make([]byte, 25)
+		p[8] = byte(hintLen)
+	}
+	if p != nil {
+		b = appendDH6Opts(b, []dh6Opt{{o6IAPrefix, p}})
+	}
+	return b
+}
+
+// parseIAPD returns the first usable delegated prefix, or the server's status error.
+func parseIAPD(data []byte) (*iaPD, error) {
+	if len(data) < 12 {
+		return nil, errors.New("short IA_PD")
+	}
+	ia := &iaPD{IAID: binary.BigEndian.Uint32(data),
+		T1: time.Duration(binary.BigEndian.Uint32(data[4:])) * time.Second,
+		T2: time.Duration(binary.BigEndian.Uint32(data[8:])) * time.Second}
+	opts, err := parseDH6Opts(data[12:])
+	if err != nil {
+		return nil, err
+	}
+	for _, o := range opts {
+		switch o.Code {
+		case o6Status:
+			if len(o.Data) >= 2 && binary.BigEndian.Uint16(o.Data) != 0 {
+				return nil, fmt.Errorf("server status %d: %s", binary.BigEndian.Uint16(o.Data), o.Data[2:])
+			}
+		case o6IAPrefix:
+			if len(o.Data) < 25 {
+				continue
+			}
+			valid := time.Duration(binary.BigEndian.Uint32(o.Data[4:])) * time.Second
+			p := netip.PrefixFrom(netip.AddrFrom16([16]byte(o.Data[9:25])), int(o.Data[8]))
+			if valid == 0 || !p.IsValid() || p.Bits() > 64 {
+				continue
+			}
+			ia.Prefix, ia.Valid = p.Masked(), valid
+			ia.Preferred = time.Duration(binary.BigEndian.Uint32(o.Data)) * time.Second
+		}
+	}
+	if !ia.Prefix.IsValid() {
+		return nil, errors.New("no prefix delegated")
+	}
+	if ia.T1 == 0 {
+		ia.T1 = ia.Preferred / 2
+	}
+	if ia.T2 == 0 {
+		ia.T2 = ia.Preferred * 4 / 5
+	}
+	return ia, nil
+}
+
+// subPrefix carves the /64 number id out of a delegated prefix.
+func subPrefix(p netip.Prefix, id uint32) (netip.Prefix, error) {
+	if p.Bits() > 64 || (p.Bits() < 64 && uint64(id) >= 1<<(64-p.Bits())) || (p.Bits() == 64 && id != 0) {
+		return netip.Prefix{}, fmt.Errorf("subnet id %d does not fit in %s", id, p)
+	}
+	a := p.Masked().Addr().As16()
+	hi := binary.BigEndian.Uint64(a[:8]) | uint64(id)
+	binary.BigEndian.PutUint64(a[:8], hi)
+	return netip.PrefixFrom(netip.AddrFrom16(a), 64), nil
+}
+
+type dhcp6Client struct {
+	conn   net.PacketConn
+	ifname string
+	duid   []byte
+	iaid   uint32
+	hint   int
+	start  time.Time
+}
+
+func duidLL(mac net.HardwareAddr) []byte {
+	return append([]byte{0, 3, 0, 1}, mac...)
+}
+
+func (c *dhcp6Client) msg(typ uint8, server []byte, ia *iaPD) *dh6Msg {
+	m := &dh6Msg{Type: typ, XID: randXID() & 0xffffff}
+	m.add(o6ClientID, c.duid)
+	if server != nil {
+		m.add(o6ServerID, server)
+	}
+	el := min(time.Since(c.start)/(10*time.Millisecond), 0xffff)
+	m.add(o6Elapsed, binary.BigEndian.AppendUint16(nil, uint16(el)))
+	m.add(o6ORO, binary.BigEndian.AppendUint16(nil, o6DNS))
+	m.add(o6IAPD, encodeIAPD(c.iaid, ia, c.hint))
+	return m
+}
+
+func (c *dhcp6Client) exchange(ctx context.Context, m *dh6Msg, timeout time.Duration, want uint8) (*dh6Msg, error) {
+	c.start = time.Now()
+	dst := &net.UDPAddr{IP: allDHCPServers.AsSlice(), Port: 547, Zone: c.ifname}
+	if _, err := c.conn.WriteTo(m.encode(), dst); err != nil {
+		return nil, err
+	}
+	deadline := time.Now().Add(timeout)
+	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
+		deadline = d
+	}
+	_ = c.conn.SetReadDeadline(deadline)
+	defer c.conn.SetReadDeadline(time.Time{})
+	buf := make([]byte, 1500)
+	for {
+		n, _, err := c.conn.ReadFrom(buf)
+		if err != nil {
+			return nil, err
+		}
+		r, err := parseDH6(buf[:n])
+		if err != nil || r.XID != m.XID || r.Type != want || !bytesEqual(r.get(o6ClientID), c.duid) {
+			continue
+		}
+		return r, nil
+	}
+}
+
+func dnsFromDH6(r *dh6Msg) []netip.Addr {
+	var out []netip.Addr
+	for v := r.get(o6DNS); len(v) >= 16; v = v[16:] {
+		out = append(out, netip.AddrFrom16([16]byte(v[:16])))
+	}
+	return out
+}
+
+func (w *WAN) setPD(state string, ia *iaPD, lans []string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.st.PDState, w.st.Delegated, w.st.PDExpires, w.st.LANPrefixes = state, "", "", lans
+	if ia != nil {
+		w.st.Delegated = ia.Prefix.String()
+		w.st.PDExpires = w.now().Add(ia.Valid).Format(time.RFC3339)
+	}
+}
+
+// applyPD numbers each configured LAN interface from the delegated prefix.
+func (w *WAN) applyPD(ia *iaPD, remove bool) []string {
+	var lans []string
+	for _, l := range w.cfg.PDLAN {
+		sub, err := subPrefix(ia.Prefix, l.SubnetID)
+		if err != nil {
+			w.log.Warn("prefix delegation", "if", l.Interface, "err", err)
+			continue
+		}
+		addr := netip.PrefixFrom(sub.Addr().Next(), 64) // <prefix>::1/64
+		if remove {
+			_ = w.delAddr(l.Interface, addr)
+			if w.onPD != nil {
+				w.onPD(l.Interface, sub, 0, 0)
+			}
+			continue
+		}
+		if err := w.setAddr(l.Interface, addr, uint32(ia.Valid/time.Second), uint32(ia.Preferred/time.Second)); err != nil {
+			w.log.Warn("lan address", "if", l.Interface, "err", err)
+		}
+		if w.onPD != nil {
+			w.onPD(l.Interface, sub, ia.Valid, ia.Preferred)
+		}
+		lans = append(lans, l.Interface+" "+sub.String())
+	}
+	return lans
+}
+
+func (w *WAN) runPD(ctx context.Context) {
+	conn, err := w.open6(w.cfg.Interface)
+	if err != nil {
+		w.log.Warn("dhcpv6-pd disabled", "err", err)
+		w.setPD("error: "+err.Error(), nil, nil)
+		return
+	}
+	go func() { <-ctx.Done(); conn.Close() }()
+	mac, err := w.mac(w.cfg.Interface)
+	if err != nil {
+		w.setPD("error: "+err.Error(), nil, nil)
+		return
+	}
+	c := &dhcp6Client{conn: conn, ifname: w.cfg.Interface, duid: duidLL(mac), iaid: 1, hint: w.cfg.PDLength}
+	backoff := time.Second
+	for ctx.Err() == nil {
+		w.setPD("soliciting", nil, nil)
+		ia, server, dns, err := c.obtain(ctx)
+		if err != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			w.log.Warn("prefix delegation failed", "err", err, "retry", backoff)
+			if !sleepCtx(ctx, backoff) {
+				return
+			}
+			backoff = min(backoff*2, w.retryMax)
+			continue
+		}
+		backoff = time.Second
+		w.bindPD(ia, dns)
+		w.maintainPD(ctx, c, ia, server)
+	}
+}
+
+func (w *WAN) bindPD(ia *iaPD, dns []netip.Addr) {
+	lans := w.applyPD(ia, false)
+	w.mu.Lock()
+	w.dns6 = dns
+	w.mu.Unlock()
+	w.setPD("bound", ia, lans)
+	w.publishDNS()
+	w.log.Info("prefix delegated", "prefix", ia.Prefix, "valid", ia.Valid, "lans", lans)
+}
+
+func (c *dhcp6Client) obtain(ctx context.Context) (*iaPD, []byte, []netip.Addr, error) {
+	adv, err := c.exchange(ctx, c.msg(dh6Solicit, nil, nil), 2*time.Second, dh6Advertise)
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("solicit: %w", err)
+	}
+	offered, err := parseIAPD(adv.get(o6IAPD))
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("advertise: %w", err)
+	}
+	server := adv.get(o6ServerID)
+	rep, err := c.exchange(ctx, c.msg(dh6Request, server, offered), 2*time.Second, dh6Reply)
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("request: %w", err)
+	}
+	ia, err := parseIAPD(rep.get(o6IAPD))
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("reply: %w", err)
+	}
+	return ia, server, dnsFromDH6(rep), nil
+}
+
+func (w *WAN) maintainPD(ctx context.Context, c *dhcp6Client, ia *iaPD, server []byte) {
+	got := w.now()
+	for {
+		now := w.now()
+		t1, t2, exp := got.Add(ia.T1), got.Add(ia.T2), got.Add(ia.Valid)
+		if !now.Before(exp) {
+			w.log.Warn("delegated prefix expired", "prefix", ia.Prefix)
+			w.applyPD(ia, true)
+			w.setPD("expired", nil, nil)
+			return
+		}
+		if now.Before(t1) {
+			if !sleepCtx(ctx, t1.Sub(now)) {
+				return
+			}
+			continue
+		}
+		typ, srv := uint8(dh6Renew), server
+		if !now.Before(t2) {
+			typ, srv = dh6Rebind, nil
+		}
+		rep, err := c.exchange(ctx, c.msg(typ, srv, ia), 2*time.Second, dh6Reply)
+		if err == nil {
+			if nia, err := parseIAPD(rep.get(o6IAPD)); err == nil {
+				if nia.Prefix != ia.Prefix {
+					w.applyPD(ia, true)
+				}
+				ia, got = nia, w.now()
+				w.bindPD(ia, dnsFromDH6(rep))
+				continue
+			}
+		}
+		if !sleepCtx(ctx, max(min(exp.Sub(now)/2, time.Minute), time.Second)) {
+			return
+		}
+	}
+}

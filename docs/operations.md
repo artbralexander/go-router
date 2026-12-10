@@ -1,0 +1,141 @@
+# Operating bgprouter
+
+This document covers running the daemon, the CLI, the web UI, the HTTP API, the lab and
+troubleshooting.
+
+## Running the daemon
+
+```sh
+bgprouter -config /etc/bgprouter/config.json [-debug]
+```
+
+- **Privileges:** the process needs `CAP_NET_ADMIN` (routes, links, addresses, sysctls)
+  and `CAP_NET_RAW` (OSPF, IS-IS, DHCP). Run it as root or grant both capabilities.
+- **Logging:** structured, to stderr (`level=INFO msg=... proto=bgp peer=...`). Use
+  `-debug` to include routes the FIB skipped on purpose and protocol detail.
+- **Signals:** `SIGHUP` reloads the configuration file. `SIGINT` and `SIGTERM` shut down
+  cleanly; VRF and L3VNI devices and the routes the router installed are removed.
+- **Saved configuration:** changes saved through the API, CLI or web UI are written back
+  to the `-config` file, with the previous version kept as `.bak`, so that file must be
+  writable. The Docker lab copies a read-only file to `/var/lib/bgprouter/config.json`
+  for this reason.
+
+### Docker image
+
+The [Dockerfile](../Dockerfile) builds a static binary, running `go vet` and `go test`
+during the build, into an Alpine image that has iproute2, nftables, iputils and tcpdump.
+The entrypoint is [lab/gorouter-start.sh](../lab/gorouter-start.sh). The container needs
+`NET_ADMIN`, `NET_RAW` and `SYS_ADMIN` (`SYS_ADMIN` for network namespaces in the lab).
+`/proc/sys` is read-only in containers, so set sysctls such as `ip_forward` and
+`tcp_l3mdev_accept` with `docker run --sysctl` or in compose.
+
+## CLI
+
+```sh
+bgprouter cli                         # interactive
+bgprouter cli -c "show ip route" -c "show bgp summary"     # script
+bgprouter cli -a 10.0.0.1:8179        # another daemon (or set BGPROUTER_API)
+bgprouter show routes|bgp|bgp-rib|ospf|isis                 # raw JSON
+```
+
+The CLI is a client of the HTTP API. It works from any machine that can reach the API;
+by default the API listens on loopback only.
+
+### Line editor
+
+| Keys | Action |
+|---|---|
+| ←/→, Ctrl-B/F | Move one character |
+| Ctrl-←/→, Alt-B/F | Move one word |
+| Home/End, Ctrl-A/E | Start or end of line |
+| ↑/↓, Ctrl-P/N | History |
+| Ctrl-R | Reverse history search (press again for older matches) |
+| Ctrl-K / Ctrl-U / Ctrl-W | Delete to end of line / to start of line / the previous word |
+| Tab | Complete |
+| `?` | Help, shown immediately |
+| Ctrl-L | Clear the screen |
+| Ctrl-C | Abandon the line |
+| Ctrl-D | Exit (on an empty line) |
+| Ctrl-Z | `end` in configuration mode |
+
+### Commands
+
+Every word can be abbreviated as long as it stays unique (`sh ip ro`). Output filters:
+`| include RE`, `| exclude RE`, `| begin RE`, `| section RE`, `| count`.
+
+| Area | Commands |
+|---|---|
+| System | `show version`, `show running-config`, `show interfaces [brief]` |
+| Routes | `show ip route [vrf NAME] [A.B.C.D \| A.B.C.D/M \| summary \| connected \| static \| bgp \| ospf \| isis \| dhcp]`, `show ipv6 route ...` |
+| BGP | `show ip bgp [vrf NAME] [PREFIX \| summary \| neighbors [ADDR [routes \| received-routes \| advertised-routes]]]`, `show bgp summary`, `show bgp ipv4\|ipv6 unicast\|vpn ...`, `show bgp l2vpn evpn`, `show bgp vrf NAME [summary \| ipv4 unicast \| ipv6 unicast]` |
+| Policy | `show route-map [NAME]`, `show ip prefix-list [NAME]`, `show ipv6 prefix-list`, `show bgp community-list`, `large-community-list`, `extcommunity-list`, `as-path-access-list` |
+| VRFs | `show vrf [detail]` |
+| IGPs | `show ip ospf [neighbor \| interface \| database \| route]`, `show isis neighbors \| database \| route` |
+| EVPN | `show evpn vni`, `show evpn mac [vni all]` |
+| Services | `show ip dhcp binding`, `show ipv6 ra`, `show wan`, `show dns`, `show firewall` |
+| Actions | `clear ip bgp (* \| ADDR) [soft [in \| out] \| in \| out]`, `configure terminal` |
+
+[configuration.md](configuration.md) covers configuration mode.
+
+## Web UI
+
+Enable the web UI with `ip http server ADDR:PORT` and `username NAME secret PASSWORD`.
+It is a single page embedded in the binary, with no external assets. It shows system
+status, interfaces, the routing table, BGP neighbors, DHCP clients, WAN status, static
+routes and DNS. It can also edit the configuration as JSON: validate it, then save it.
+
+Security:
+- HTTP basic authentication is required unless the listener is on loopback.
+- Requests that change state must carry `X-Requested-With: bgprouter`.
+- A strict Content-Security-Policy is set, and the page cannot be framed.
+- Passwords are redacted in every API response.
+
+## HTTP API
+
+The full endpoint table is in the [README](../README.md#http-api). The API is meant
+for local tools; protect it with the listen address (default `127.0.0.1:8179`).
+
+```sh
+curl -s localhost:8179/api/bgp/neighbors
+curl -s 'localhost:8179/api/rib?vrf=red'
+curl -s -X POST -H 'X-Requested-With: bgprouter' 'localhost:8179/api/bgp/clear?neighbor=10.91.1.3&mode=soft'
+curl -s -X POST -H 'X-Requested-With: bgprouter' --data-binary @new.conf localhost:8179/api/config
+```
+
+A successful `POST /api/config` answers `{"ok":true,"reloading":true}`. For a policy-only
+change it answers `{"ok":true,"reloading":false,"applied":"policy"}` instead.
+
+## The lab
+
+[docker-compose.yml](../docker-compose.yml) starts the Go router and four FRR 10.2.1
+routers. [lab/verify.sh](../lab/verify.sh) checks the setup end to end; the
+[README](../README.md#the-lab) shows the topology.
+
+```sh
+docker compose up -d --build
+bash lab/verify.sh                       # prints PASS/FAIL per check and a total
+docker compose up -d --force-recreate gorouter          # before re-running: verify.sh changes policy live
+docker exec -it go-router bgprouter cli
+docker exec frr-bgp vtysh -c "show bgp summary"
+docker compose down
+```
+
+What the checks cover:
+- **Control plane:** adjacencies and sessions, route exchange between all protocols,
+  communities and route-maps, soft reconfiguration without a session reset.
+- **Kernel FIB:** IPv4 and IPv6 routes with their protocol tags.
+- **Forwarding:** pings between FRR loopbacks through the Go router.
+- **EVPN:** L2 VNI, MAC exchange and pings between hosts.
+- **VRFs:** type-5 routes with pings; VPNv4/VPNv6 exchange and import.
+- **Stability:** IS-IS LSPs stop changing.
+
+## Troubleshooting
+
+| Symptom | Where to look |
+|---|---|
+| BGP session flaps with "UPDATE Message Error" | The peer's log says which attribute it rejected. Check the families both sides activate. |
+| Route selected (`>`) but not in the kernel (`*` missing) | `-debug` log lines `fib install failed` / `fib install skipped`. MPLS routes are skipped when the kernel has no MPLS. |
+| VRF routes missing | `show vrf detail` (route targets), `show bgp ipv4 vpn` / `show bgp l2vpn evpn` (were the routes received?), and the VRF's import map. |
+| Type-5 traffic not flowing | `ip neigh show dev l3br<VNI>` (router MAC entries), `bridge fdb show dev l3vx<VNI>`, and `ip route show vrf NAME`. |
+| A saved configuration was rolled back | The log line after `configuration saved` gives the start error. The previous file is `<config>.bak`. |
+| `configure terminal` reports an error at `end` | The candidate is validated as a whole. Fix it, or type `abort`. |

@@ -1,0 +1,220 @@
+package main
+
+import (
+	"bytes"
+	"crypto/subtle"
+	"embed"
+	"encoding/json"
+	"io"
+	"io/fs"
+	"log/slog"
+	"net/http"
+	"os"
+	"strings"
+	"time"
+)
+
+// ============================================================================
+// Web UI: a small static single-page app (embedded, no external assets) on top
+// of the JSON API, plus configuration endpoints. Saving a configuration
+// validates it, keeps the previous file as <config>.bak and reloads the router;
+// if the new configuration fails to start, the previous one is restored.
+//
+// Security: HTTP basic auth on the web listener (required unless loopback),
+// state-changing requests must carry "X-Requested-With: bgprouter" (blocks
+// cross-site form posts), strict CSP, no framing.
+// ============================================================================
+
+//go:embed webui
+var webFiles embed.FS
+
+const redacted = "********"
+
+func (r *Router) webHandler(auth *WebConfig) http.Handler {
+	mux := http.NewServeMux()
+	mux.Handle("/api/", r.apiHandler())
+	static, _ := fs.Sub(webFiles, "webui")
+	mux.Handle("/", http.FileServerFS(static))
+
+	js := func(w http.ResponseWriter, code int, v any) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(code)
+		_ = json.NewEncoder(w).Encode(v)
+	}
+	status := func(path string, f func() any) {
+		mux.HandleFunc("GET "+path, func(w http.ResponseWriter, _ *http.Request) {
+			v := f()
+			if v == nil {
+				http.Error(w, "not configured", http.StatusNotFound)
+				return
+			}
+			js(w, 200, v)
+		})
+	}
+	status("/api/wan", func() any {
+		if r.wan == nil {
+			return nil
+		}
+		return r.wan.Status()
+	})
+	status("/api/dns", func() any {
+		if r.dns == nil {
+			return nil
+		}
+		return r.dns.Status(r.dnsAddr)
+	})
+	status("/api/ra", func() any {
+		if r.ra == nil {
+			return nil
+		}
+		return r.ra.Status()
+	})
+	mux.HandleFunc("GET /api/config/raw", func(w http.ResponseWriter, _ *http.Request) {
+		b, err := os.ReadFile(r.cfgPath)
+		if err != nil {
+			http.Error(w, err.Error(), 500)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Write(redactConfig(b))
+	})
+	mux.HandleFunc("GET /api/config/ios", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		io.WriteString(w, redactIOS(renderIOS(r.config())))
+	})
+	mux.HandleFunc("POST /api/config/validate", func(w http.ResponseWriter, req *http.Request) {
+		body, err := r.readConfigBody(req)
+		if err == nil {
+			_, err = configFromBytes(body)
+		}
+		if err != nil {
+			js(w, 400, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		js(w, 200, map[string]any{"ok": true})
+	})
+	mux.HandleFunc("POST /api/config", func(w http.ResponseWriter, req *http.Request) {
+		body, err := r.readConfigBody(req)
+		var cfg *Config
+		if err == nil {
+			cfg, err = configFromBytes(body)
+		}
+		if err == nil && !isJSONConfig(body) {
+			body = []byte(renderIOS(cfg)) // store IOS text in canonical form
+		}
+		if err == nil {
+			err = r.saveConfig(body)
+		}
+		if err != nil {
+			js(w, 400, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		slog.Info("configuration saved from web UI", "remote", req.RemoteAddr)
+		if r.bgp != nil && policyOnlyChange(r.config(), cfg) {
+			// routing policy only: apply to the running sessions (soft reset), no restart
+			r.bgp.ApplyPolicy(cfg.BGP, cfg.policy)
+			if r.vrfs != nil {
+				r.vrfs.ApplyPolicy(cfg)
+			}
+			r.cfgMu.Lock()
+			r.cfg = cfg
+			r.cfgMu.Unlock()
+			slog.Info("routing policy applied without restart")
+			js(w, 200, map[string]any{"ok": true, "reloading": false, "applied": "policy"})
+			return
+		}
+		js(w, 200, map[string]any{"ok": true, "reloading": true})
+		go func() {
+			time.Sleep(200 * time.Millisecond)
+			select {
+			case r.reload <- struct{}{}:
+			default:
+			}
+		}()
+	})
+	return secureHandler(mux, auth)
+}
+
+// readConfigBody reads a posted configuration, restoring a redacted password.
+func (r *Router) readConfigBody(req *http.Request) ([]byte, error) {
+	body, err := io.ReadAll(http.MaxBytesReader(nil, req.Body, 1<<20))
+	if err != nil {
+		return nil, err
+	}
+	old := ""
+	if r.config().Web != nil {
+		old = r.config().Web.Password
+	}
+	if !isJSONConfig(body) { // IOS text: restore a redacted secret
+		return []byte(strings.ReplaceAll(string(body), " secret "+redacted, " secret "+old)), nil
+	}
+	var m map[string]any
+	if err := json.Unmarshal(body, &m); err != nil {
+		return nil, err
+	}
+	if web, ok := m["web"].(map[string]any); ok && web["password"] == redacted {
+		web["password"] = old
+		return json.MarshalIndent(m, "", "  ")
+	}
+	var out bytes.Buffer
+	if json.Indent(&out, body, "", "  ") != nil {
+		return body, nil
+	}
+	return out.Bytes(), nil
+}
+
+// saveConfig writes the file atomically and keeps the old one as .bak.
+func (r *Router) saveConfig(body []byte) error {
+	if old, err := os.ReadFile(r.cfgPath); err == nil {
+		if err := os.WriteFile(r.cfgPath+".bak", old, 0o600); err != nil {
+			return err
+		}
+	}
+	tmp := r.cfgPath + ".tmp"
+	if err := os.WriteFile(tmp, append(body, '\n'), 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, r.cfgPath)
+}
+
+func redactConfig(b []byte) []byte {
+	var m map[string]any
+	if json.Unmarshal(b, &m) != nil {
+		return b
+	}
+	web, ok := m["web"].(map[string]any)
+	if !ok || web["password"] == nil || web["password"] == "" {
+		return b
+	}
+	web["password"] = redacted
+	out, err := json.MarshalIndent(m, "", "  ")
+	if err != nil {
+		return b
+	}
+	return out
+}
+
+func secureHandler(next http.Handler, auth *WebConfig) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		h := w.Header()
+		h.Set("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'")
+		h.Set("X-Frame-Options", "DENY")
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("Referrer-Policy", "no-referrer")
+		h.Set("Cache-Control", "no-store")
+		if auth != nil && auth.Password != "" {
+			u, p, ok := req.BasicAuth()
+			if !ok || subtle.ConstantTimeCompare([]byte(u), []byte(auth.Username)) != 1 ||
+				subtle.ConstantTimeCompare([]byte(p), []byte(auth.Password)) != 1 {
+				h.Set("WWW-Authenticate", `Basic realm="bgprouter", charset="UTF-8"`)
+				http.Error(w, "authentication required", http.StatusUnauthorized)
+				return
+			}
+		}
+		if req.Method != http.MethodGet && req.Method != http.MethodHead && req.Header.Get("X-Requested-With") != "bgprouter" {
+			http.Error(w, "missing X-Requested-With header", http.StatusForbidden)
+			return
+		}
+		next.ServeHTTP(w, req)
+	})
+}
