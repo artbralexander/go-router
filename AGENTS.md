@@ -102,6 +102,21 @@ docker compose up -d --force-recreate        # also restart the FRR routers (aft
   veths from being created, and the router exits at startup with `evpn vni 10100: ... no
   such network interface`.
 
+**Agents on Windows: use Git Bash, not the `bash` that PowerShell finds.**
+- From PowerShell, `bash` resolves to `C:\WINDOWS\system32\bash.exe`, which starts WSL
+  Ubuntu. Docker Desktop's WSL integration is not enabled for that distro, so every
+  `docker` call in the script fails with "The command 'docker' could not be found in
+  this WSL 2 distro".
+- `check` throws away command output, so the checks fail without explanation. Each
+  `wait_for` also retries for its full timeout (up to 90 s), so the run usually hits the
+  tool's 2-minute timeout before it prints anything.
+- Run it with the Bash tool, which is Git Bash here, or from PowerShell with
+  `& "C:\Program Files\Git\bin\bash.exe" lab/verify.sh`.
+- Check the shell first: `docker ps` must list `go-router` and the four `frr-*`
+  containers.
+- Run it in the background, or with a timeout of at least 10 minutes. A healthy run
+  takes 3–4 minutes.
+
 **Run the checks** from the repo root in Git Bash: `bash lab/verify.sh`.
 - The script sets `MSYS_NO_PATHCONV=1` itself. Set it too when you run `docker exec`
   by hand, or Git Bash rewrites paths like `/api/...`.
