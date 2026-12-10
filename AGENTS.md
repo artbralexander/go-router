@@ -112,8 +112,9 @@ docker compose up -d --force-recreate        # also restart the FRR routers (aft
   tool's 2-minute timeout before it prints anything.
 - Run it with the Bash tool, which is Git Bash here, or from PowerShell with
   `& "C:\Program Files\Git\bin\bash.exe" lab/verify.sh`.
-- Check the shell first: `docker ps` must list `go-router` and the four `frr-*`
-  containers.
+- `verify.sh` now checks this itself: if `docker ps` does not list `go-router` and the four
+  `frr-*` containers, it exits at once with code 2 and says why. Treat that as "wrong shell
+  or lab not started", not as a test failure.
 - Run it in the background, or with a timeout of at least 10 minutes. A healthy run
   takes 3–4 minutes.
 

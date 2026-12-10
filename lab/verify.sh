@@ -15,6 +15,19 @@ wait_for() { # timeout, name, command...
 }
 vt() { local c=$1; shift; docker exec "$c" vtysh -c "$*"; }
 
+# Fail fast: with an unreachable docker (e.g. the WSL "bash" on Windows, where Docker
+# Desktop's WSL integration is off) every check below would fail silently and slowly.
+missing=""
+for c in go-router frr-bgp frr-ospf frr-isis frr-evpn; do
+  docker ps --format '{{.Names}}' 2>/dev/null | grep -qx "$c" || missing="$missing $c"
+done
+if [ -n "$missing" ]; then
+  echo "ERROR: lab containers not running or docker not reachable from this shell:$missing" >&2
+  echo "  - start the lab:  docker compose up -d --build" >&2
+  echo "  - on Windows run this with Git Bash, not the WSL 'bash' (see AGENTS.md)" >&2
+  exit 2
+fi
+
 echo "== control plane (waiting up to 90s for convergence) =="
 wait_for 90 "BGP session Established (FRR view)"   sh -c 'docker exec frr-bgp vtysh -c "show bgp neighbor 10.91.1.2 json" | grep -q "\"bgpState\":\"Established\""'
 wait_for 90 "OSPF adjacency Full (FRR view)"        sh -c 'docker exec frr-ospf vtysh -c "show ip ospf neighbor" | grep -q "10.255.0.1.*Full"'
