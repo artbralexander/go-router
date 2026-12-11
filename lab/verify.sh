@@ -144,6 +144,12 @@ echo "== OSPF authentication and ECMP-capable SPF (vs FRR) =="
 check "FRR: OSPF interface uses MD5 authentication" sh -c 'docker exec frr-ospf vtysh -c "show ip ospf interface eth0" | grep -qi "Cryptographic authentication"'
 check "FRR: OSPF neighbor Full through MD5 authentication" sh -c 'docker exec frr-ospf vtysh -c "show ip ospf neighbor" | grep -q "Full"'
 
+echo "== OSPF multi-area: ABR with area 1 (vs FRR) =="
+wait_for 60 "FRR: second OSPF adjacency (area 1) Full" sh -c '[ "$(docker exec frr-ospf vtysh -c "show ip ospf neighbor" | grep -c Full)" = 2 ]'
+check "go-router: is an area border router" sh -c 'docker exec go-router bgprouter cli -c "show ip ospf" | grep -q "area border router"'
+wait_for 30 "go-router learned FRR area-1 prefix 192.168.22.0/24" sh -c 'docker exec go-router ip route | grep -q "192.168.22.0/24 via 10.91.6.3.*proto ospf"'
+check "go-router: area 1 interface listed in area 0.0.0.1" sh -c 'docker exec go-router bgprouter cli -c "show ip ospf interface" | grep -q "Area 0.0.0.1"'
+
 echo "== stability =="
 s1=$(docker exec frr-isis vtysh -c "show isis database" | awk '/go-router/{print $3}' | tr '\n' ' ')
 sleep 10

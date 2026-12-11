@@ -68,6 +68,12 @@
         }
       },
       {
+        "address": "10.91.6.2",
+        "area": "0.0.0.1",
+        "network": "broadcast",
+        "cost": 10
+      },
+      {
         "address": "172.16.0.1",
         "passive": true
       }

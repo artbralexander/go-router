@@ -145,7 +145,7 @@ func TestIOSRoundTrip(t *testing.T) {
 	if n := back.BGP.Neighbors[1]; n.Address != "10.91.4.3" || !reflect.DeepEqual(n.Families, []string{"evpn"}) {
 		t.Errorf("evpn neighbor %+v", n)
 	}
-	if o := back.OSPF.Interfaces; len(o) != 2 || o[0].Address != "10.91.2.2" || o[0].Cost != 10 || !o[1].Passive {
+	if o := back.OSPF.Interfaces; len(o) != 3 || o[0].Address != "10.91.2.2" || o[0].Cost != 10 || o[1].Area != "0.0.0.1" || !o[2].Passive || o[0].Auth == nil || o[0].Auth.Type != "md5" {
 		t.Errorf("ospf interfaces %+v", o)
 	}
 }
