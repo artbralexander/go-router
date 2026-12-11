@@ -30,7 +30,9 @@ func dialBFD(peer, local netip.Addr, iface string, multi bool) (bfdSender, error
 	var lastErr error
 	for try := 0; try < 20; try++ {
 		d := net.Dialer{Control: bfdControl(iface), LocalAddr: &net.UDPAddr{Port: 49152 + rand.Intn(16384)}}
-		if local.IsValid() {
+		// A link-local source is left to the kernel: binding it needs a zone and the
+		// address may still be tentative; the device binding already picks the right one.
+		if local.IsValid() && !local.IsLinkLocalUnicast() {
 			d.LocalAddr = &net.UDPAddr{IP: local.AsSlice(), Port: 49152 + rand.Intn(16384)}
 		}
 		c, err := d.Dial("udp", raddr.String())

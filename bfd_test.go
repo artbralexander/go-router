@@ -469,3 +469,103 @@ func TestBFDTTLCheck(t *testing.T) {
 		t.Error("minimum-ttl accepted on a single-hop peer")
 	}
 }
+
+// A peer that restarts (new discriminator, state Down) must pull an Up session down at once.
+func TestBFDPeerRestartDetected(t *testing.T) {
+	w := newBFDWire()
+	a := w.node(t, "10.0.0.1", BFDConfig{Peers: []BFDPeerConf{fastBFD("10.0.0.2")}})
+	peer := netip.MustParseAddr("10.0.0.2")
+	send := func(state uint8, my, your uint32) {
+		p := bfdPacket{Version: 1, State: state, DetectMult: 3, MyDisc: my, YourDisc: your, DesiredMinTx: 50000, RequiredMinRx: 50000}
+		a.receive(p.encode(), peer, false, 255)
+	}
+	mine := a.Status().Peers[0].LocalDisc
+	send(bfdDown, 100, 0)
+	send(bfdInit, 100, mine)
+	if s := bfdState(a, "10.0.0.2"); s != "Up" {
+		t.Fatalf("state %s", s)
+	}
+	send(bfdDown, 200, 0) // the peer came back with a new discriminator
+	if s := bfdState(a, "10.0.0.2"); s != "Down" {
+		t.Fatalf("state %s after the peer restarted", s)
+	}
+	send(bfdInit, 200, mine)
+	if s := bfdState(a, "10.0.0.2"); s != "Up" {
+		t.Fatalf("state %s after the new handshake", s)
+	}
+	if p := a.Status().Peers[0]; p.RemoteDisc != 200 {
+		t.Errorf("remote discriminator %d", p.RemoteDisc)
+	}
+}
+
+func TestBFDStaticRouteIOS(t *testing.T) {
+	txt := `router-id 1.1.1.1
+ip route 10.20.0.0 255.255.0.0 192.168.1.254 bfd
+ip route 10.21.0.0/16 192.168.1.253 5 bfd multi-hop source 192.168.1.1 profile fast
+ip route 10.22.0.0/16 192.168.1.252 bfd profile fast source 192.168.1.1
+ipv6 route 2001:db8:9::/48 fe80::1 bfd
+bfd
+ profile fast
+`
+	c, err := parseIOS(txt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := c.StaticRoutes
+	if len(r) != 4 || !r[0].BFD || r[0].Distance != 0 || r[0].BFDMultihop {
+		t.Fatalf("routes %+v", r)
+	}
+	if !r[1].BFD || !r[1].BFDMultihop || r[1].BFDSource != "192.168.1.1" || r[1].BFDProfile != "fast" || r[1].Distance != 5 {
+		t.Errorf("route 1 %+v", r[1])
+	}
+	if r[2].BFDProfile != "fast" || r[2].BFDSource != "192.168.1.1" {
+		t.Errorf("route 2 %+v", r[2])
+	}
+	if !needBFD(c) {
+		t.Error("needBFD ignores static routes")
+	}
+	out := renderIOS(c)
+	c2, err := parseIOS(out)
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if renderIOS(c2) != out {
+		t.Errorf("round trip differs\n%s", out)
+	}
+	for _, want := range []string{"ip route 10.20.0.0 255.255.0.0 192.168.1.254 bfd\n", "ip route 10.21.0.0 255.255.0.0 192.168.1.253 5 bfd multi-hop source 192.168.1.1 profile fast\n", "ipv6 route 2001:db8:9::/48 fe80::1 bfd\n"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("render lacks %q\n%s", want, out)
+		}
+	}
+	bad := `router-id 1.1.1.1
+ip route 10.20.0.0/16 192.168.1.254 bfd multi-hop
+`
+	if _, err := parseIOS(bad); err == nil {
+		t.Error("multihop without source accepted")
+	}
+}
+
+func TestBFDStaticRouteFollowsSession(t *testing.T) {
+	w := newBFDWire()
+	a := w.node(t, "10.0.0.1", BFDConfig{})
+	w.node(t, "10.0.0.2", BFDConfig{Peers: []BFDPeerConf{fastBFD("10.0.0.1")}})
+	rib := newMainRIB(nil)
+	rib.Set(&Route{Prefix: netip.MustParsePrefix("10.0.0.0/24"), Proto: "connected", Distance: 0})
+	watchStaticBFD(a, rib, StaticRoute{Prefix: "10.9.0.0/16", NextHop: "10.0.0.2", BFD: true})
+	has := func() bool {
+		for _, x := range rib.Selected() {
+			if x.Prefix == netip.MustParsePrefix("10.9.0.0/16") {
+				return true
+			}
+		}
+		return false
+	}
+	if has() {
+		t.Fatal("route installed before BFD is up")
+	}
+	eventually(t, 15*time.Second, "route installed once BFD is up", has)
+	w.mu.Lock()
+	w.cut = true
+	w.mu.Unlock()
+	eventually(t, 5*time.Second, "route withdrawn when BFD goes down", func() bool { return !has() })
+}

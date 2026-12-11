@@ -476,6 +476,11 @@ func (o *OSPF6) receive(p ospf6Rx) {
 	if h.Area != i.area || h.RouterID == o.rid || h.Instance != o.inst {
 		return
 	}
+	// RFC 5340 4.1.1: OSPFv3 packets are sent from, and neighbors are identified
+	// by, link-local addresses.
+	if !p.src.IsLinkLocalUnicast() {
+		return
+	}
 	if p.dst == allDR6Routers && i.state != "DR" && i.state != "Backup" {
 		return
 	}

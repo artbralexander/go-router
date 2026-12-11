@@ -258,6 +258,11 @@ type StaticRoute struct {
 	Prefix   string `json:"prefix"`
 	NextHop  string `json:"next_hop"`
 	Distance int    `json:"distance"`
+	// BFD installs the route only while a BFD session to the next hop is up.
+	BFD         bool   `json:"bfd,omitempty"`
+	BFDMultihop bool   `json:"bfd_multihop,omitempty"`
+	BFDSource   string `json:"bfd_source,omitempty"`
+	BFDProfile  string `json:"bfd_profile,omitempty"`
 }
 
 // InterfaceConf holds addresses the router assigns to an interface itself.
@@ -415,6 +420,16 @@ func (c *Config) validateServices() error {
 		nh, err := netip.ParseAddr(sr.NextHop)
 		if err != nil || nh.Is4() != p.Addr().Is4() {
 			return fmt.Errorf("static_routes[%d]: bad next_hop %q", i, sr.NextHop)
+		}
+		if sr.BFD {
+			if sr.BFDSource != "" {
+				if sa, err := netip.ParseAddr(sr.BFDSource); err != nil || sa.Is4() != nh.Is4() {
+					return fmt.Errorf("static_routes[%d]: bad bfd_source %q", i, sr.BFDSource)
+				}
+			}
+			if sr.BFDMultihop && sr.BFDSource == "" {
+				return fmt.Errorf("static_routes[%d]: a multihop BFD session needs bfd_source", i)
+			}
 		}
 		if sr.Distance < 0 || sr.Distance > 255 {
 			return fmt.Errorf("static_routes[%d]: distance must be 0-255", i)

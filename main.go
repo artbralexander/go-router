@@ -148,12 +148,20 @@ func run(cfg *Config, cfgPath string) (bool, error) {
 		if d == 0 {
 			d = distStatic
 		}
+		if sr.BFD {
+			continue // installed by watchStatic once its BFD session is up
+		}
 		r.mrib.Set(&Route{Prefix: netip.MustParsePrefix(sr.Prefix).Masked(), NextHop: netip.MustParseAddr(sr.NextHop),
 			Proto: "static", Distance: uint8(d)})
 	}
 	if needBFD(cfg) {
 		r.bfd = newBFD(cfg.BFD)
 		go func() { errc <- r.bfd.Run(ctx) }()
+		for _, sr := range cfg.StaticRoutes {
+			if sr.BFD {
+				watchStaticBFD(r.bfd, r.mrib, sr)
+			}
+		}
 	}
 	if cfg.BGP != nil {
 		if r.bgp, err = newBGP(cfg.BGP, cfg.routerID, r.mrib); err != nil {

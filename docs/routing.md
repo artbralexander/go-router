@@ -274,6 +274,9 @@ it as clients.
   interface's neighbors once they are Full (OSPF) or Up (IS-IS, both the IPv4 and the
   link-local IPv6 address) and drop them when BFD goes down. Clients create their BFD
   session on demand; a configured `peer` entry with the same address only sets timers.
+- **Static routes:** `ip route PREFIX NEXTHOP [DISTANCE] bfd [multi-hop] [source ADDR]
+  [profile NAME]` (and `ipv6 route`) installs the route only while the BFD session to the
+  next hop is up and withdraws it when the session goes down.
 - **TTL check (GTSM):** the listener reads the received TTL or hop limit. Single-hop
   packets must arrive with 255; multihop packets need at least `minimum-ttl` (default 254).
   Others are dropped and counted.

@@ -99,6 +99,7 @@ type bfdSession struct {
 	txAt, detectAt time.Time
 	sender         bfdSender
 	dialErr        error
+	dialAt         time.Time
 
 	clients map[int]func(up bool)
 
@@ -236,12 +237,22 @@ func (b *BFD) newSession(k bfdKey, mult uint8, rx, tx uint32, passive, shut bool
 	b.sessions[k] = s
 	b.byDisc[s.myDisc] = s
 	s.txAt = time.Now()
-	if sd, err := b.dial(k.peer, k.local, k.iface, k.multi); err != nil {
-		s.dialErr = err
-	} else {
-		s.sender = sd
-	}
+	b.redial(s, time.Now())
 	return s
+}
+
+// redial (re)creates the session's socket; b.mu must be held.
+func (b *BFD) redial(s *bfdSession, now time.Time) {
+	s.dialAt = now
+	sd, err := b.dial(s.key.peer, s.key.local, s.key.iface, s.key.multi)
+	if err != nil {
+		if s.dialErr == nil || s.dialErr.Error() != err.Error() {
+			b.log.Warn("cannot open session socket, retrying", "peer", s.key.peer, "iface", s.key.iface, "err", err)
+		}
+		s.dialErr = err
+		return
+	}
+	s.dialErr, s.sender = nil, sd
 }
 
 func (b *BFD) addConfigured() {
@@ -386,10 +397,6 @@ func (b *BFD) receive(data []byte, src netip.Addr, multi bool, ttl int) {
 		b.mu.Unlock()
 		return
 	}
-	if s.remoteDisc != 0 && s.remoteDisc != p.MyDisc && s.state != bfdDown {
-		b.mu.Unlock()
-		return
-	}
 	s.rxCount++
 	s.lastRx = now
 	s.remoteDisc, s.remoteState, s.remoteDiag = p.MyDisc, p.State, p.Diag
@@ -451,6 +458,10 @@ func (b *BFD) transmit(s *bfdSession, now time.Time) {
 	}
 	if err := s.sender.Send(pk.encode()); err == nil {
 		s.txCount++
+	} else {
+		// The socket may be bound to an address that is gone; open a new one on the next tick.
+		s.sender.Close()
+		s.sender, s.dialAt = nil, now
 	}
 	s.txAt = now.Add(b.jitter(s))
 }
@@ -469,6 +480,9 @@ func (b *BFD) tick(now time.Time) {
 	var notes []func()
 	b.mu.Lock()
 	for _, s := range b.sessions {
+		if s.sender == nil && now.Sub(s.dialAt) >= time.Second {
+			b.redial(s, now)
+		}
 		if s.state == bfdAdminDown && s.sender == nil {
 			continue
 		}
@@ -593,10 +607,34 @@ func (b *BFD) Status() BFDStatus {
 	return st
 }
 
+// watchStaticBFD installs a static route while its BFD session is up and
+// withdraws it when the session goes down (FRR: "ip route ... bfd").
+func watchStaticBFD(b *BFD, m *MainRIB, sr StaticRoute) {
+	p := netip.MustParsePrefix(sr.Prefix).Masked()
+	nh := netip.MustParseAddr(sr.NextHop)
+	src, _ := netip.ParseAddr(sr.BFDSource)
+	d := sr.Distance
+	if d == 0 {
+		d = distStatic
+	}
+	b.Watch(nh, src, "", sr.BFDMultihop, sr.BFDProfile, func(up bool) {
+		if up {
+			m.Set(&Route{Prefix: p, NextHop: nh, Proto: "static", Distance: uint8(d)})
+		} else {
+			m.Delete("static", p)
+		}
+	})
+}
+
 // needBFD reports whether the BFD engine must run: configured peers or any client.
 func needBFD(c *Config) bool {
 	if c.BFD != nil {
 		return true
+	}
+	for _, sr := range c.StaticRoutes {
+		if sr.BFD {
+			return true
+		}
 	}
 	if c.BGP != nil {
 		for _, n := range c.BGP.Neighbors {

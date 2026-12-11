@@ -99,7 +99,7 @@ func TestIOSParseHomeRouter(t *testing.T) {
 	if r := f.Rules[0]; r.Chain != "input" || r.In != "eth0" || r.DPort != "22" || r.Comment != "ssh from anywhere" {
 		t.Errorf("rule %+v", r)
 	}
-	if !reflect.DeepEqual(c.StaticRoutes, []StaticRoute{{"10.20.0.0/16", "192.168.1.254", 0}, {"2001:db8:99::/48", "fe80::1", 5}}) {
+	if !reflect.DeepEqual(c.StaticRoutes, []StaticRoute{{Prefix: "10.20.0.0/16", NextHop: "192.168.1.254"}, {Prefix: "2001:db8:99::/48", NextHop: "fe80::1", Distance: 5}}) {
 		t.Errorf("static routes %+v", c.StaticRoutes)
 	}
 	if !*c.IPForwarding {

@@ -16,6 +16,7 @@ import (
 type rawIP6Conn struct {
 	fd  int
 	ifx int
+	ll  netip.Addr // source address of everything we send
 }
 
 const (
@@ -53,7 +54,7 @@ func openOSPF6Socket(ifc *ifaceInfo) (pktConn, error) {
 			return nil, fmt.Errorf("setsockopt %d: %w", o.opt, err)
 		}
 	}
-	c := &rawIP6Conn{fd: fd, ifx: ifc.Index}
+	c := &rawIP6Conn{fd: fd, ifx: ifc.Index, ll: ifc.LL}
 	if err := c.Join(ifc, allSPF6Routers); err != nil {
 		return nil, err
 	}
@@ -89,7 +90,20 @@ func (c *rawIP6Conn) Send(dst netip.Addr, pkt []byte) error {
 	if dst.IsLinkLocalUnicast() || dst.IsLinkLocalMulticast() {
 		sa.ZoneId = uint32(c.ifx)
 	}
-	return syscall.Sendto(c.fd, pkt, 0, sa)
+	if !c.ll.IsValid() {
+		return syscall.Sendto(c.fd, pkt, 0, sa)
+	}
+	// Pin the source to the link-local address: while it is tentative or when a
+	// global address exists the kernel would otherwise pick another one.
+	cm := make([]byte, syscall.CmsgSpace(20))
+	h := (*syscall.Cmsghdr)(unsafe.Pointer(&cm[0]))
+	h.Level, h.Type = syscall.IPPROTO_IPV6, syscall.IPV6_PKTINFO
+	h.SetLen(syscall.CmsgLen(20))
+	a := c.ll.As16()
+	d := cm[syscall.CmsgLen(0):]
+	copy(d, a[:])
+	*(*uint32)(unsafe.Pointer(&d[16])) = uint32(c.ifx)
+	return syscall.Sendmsg(c.fd, pkt, cm, sa, 0)
 }
 
 func (c *rawIP6Conn) Recv(buf []byte) ([]byte, netip.Addr, netip.Addr, error) {

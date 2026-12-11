@@ -396,8 +396,28 @@ func buildIOSGrammar() map[string]*cliNode {
 			return err
 		}
 		sr := StaticRoute{Prefix: p.Masked().String(), NextHop: args[0]}
-		if len(args) > 1 {
-			sr.Distance = atoi(args[1])
+		args = args[1:]
+		if len(args) > 0 && args[0] != "bfd" {
+			sr.Distance = atoi(args[0])
+			args = args[1:]
+		}
+		if len(args) > 0 && args[0] == "bfd" {
+			sr.BFD = true
+			for i := 1; i < len(args); i++ {
+				switch args[i] {
+				case "multi-hop":
+					sr.BFDMultihop = true
+				case "source", "profile":
+					if i+1 < len(args) {
+						if args[i] == "source" {
+							sr.BFDSource = args[i+1]
+						} else {
+							sr.BFDProfile = args[i+1]
+						}
+						i++
+					}
+				}
+			}
 		}
 		if vrf != "" {
 			v := b.curVRFNamed(vrf)
@@ -407,21 +427,47 @@ func buildIOSGrammar() map[string]*cliNode {
 		b.c.StaticRoutes = append(b.c.StaticRoutes, sr)
 		return nil
 	}
+	// bfdNode builds "bfd [multi-hop] [source A] [profile P]" with the options in any order.
+	var bfdOptNodes func(used string) []*cliNode
+	bfdOptNodes = func(used string) []*cliNode {
+		var out []*cliNode
+		if !strings.Contains(used, "m") {
+			n := kw("multi-hop", "Multihop BFD session").set(ipRoute)
+			n.children = bfdOptNodes(used + "m")
+			out = append(out, n)
+		}
+		if !strings.Contains(used, "s") {
+			v := param("WORD", "BFD source address").set(ipRoute)
+			v.children = bfdOptNodes(used + "s")
+			out = append(out, kw("source", "BFD source address", v))
+		}
+		if !strings.Contains(used, "p") {
+			v := param("WORD", "BFD profile name").set(ipRoute)
+			v.children = bfdOptNodes(used + "p")
+			out = append(out, kw("profile", "BFD profile", v))
+		}
+		return out
+	}
+	bfdNode := func() *cliNode {
+		n := kw("bfd", "Install the route only while BFD to the next hop is up").set(ipRoute)
+		n.children = bfdOptNodes("")
+		return n
+	}
 	dist := func(k int) *cliNode {
-		return param("<1-255>", "Distance metric for this route").set(ipRoute).many().key(k)
+		return param("<1-255>", "Distance metric for this route", bfdNode()).set(ipRoute).many().key(k)
 	}
 	v4routes := func(o int) []*cliNode {
 		return []*cliNode{
 			param("A.B.C.D", "Destination prefix",
 				param("A.B.C.D", "Destination prefix mask",
-					param("A.B.C.D", "Forwarding router's address", dist(5+o)).set(ipRoute).many().key(5+o))),
+					param("A.B.C.D", "Forwarding router's address", dist(5+o), bfdNode()).set(ipRoute).many().key(5+o))),
 			param("A.B.C.D/M", "Destination prefix",
-				param("A.B.C.D", "Forwarding router's address", dist(4+o)).set(ipRoute).many().key(4+o)),
+				param("A.B.C.D", "Forwarding router's address", dist(4+o), bfdNode()).set(ipRoute).many().key(4+o)),
 		}
 	}
 	v6route := func(o int) *cliNode {
 		return param("X:X::X/M", "IPv6 prefix",
-			param("X:X::X", "IPv6 address of next-hop", dist(4+o)).set(ipRoute).many().key(4+o))
+			param("X:X::X", "IPv6 address of next-hop", dist(4+o), bfdNode()).set(ipRoute).many().key(4+o))
 	}
 	portFwd := func(b *iosB, t []string) error {
 		// ip nat inside source static PROTO LOCAL LPORT (interface IF | any) GPORT
@@ -2538,6 +2584,18 @@ func staticRouteLine(sr StaticRoute, vrf string) string {
 	}
 	if sr.Distance != 0 {
 		line += fmt.Sprintf(" %d", sr.Distance)
+	}
+	if sr.BFD {
+		line += " bfd"
+		if sr.BFDMultihop {
+			line += " multi-hop"
+		}
+		if sr.BFDSource != "" {
+			line += " source " + sr.BFDSource
+		}
+		if sr.BFDProfile != "" {
+			line += " profile " + sr.BFDProfile
+		}
 	}
 	return line
 }

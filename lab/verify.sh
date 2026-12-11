@@ -175,12 +175,15 @@ wait_for 60 "FRR: bfdd sees go-router up (frr-bgp)" sh -c 'docker exec frr-bgp v
 check "FRR learned go-router's 200 ms timers" sh -c 'docker exec frr-bgp vtysh -c "show bfd peer 10.91.1.2" | grep -A8 "Remote timers" | grep -q "Transmission interval: 200ms"'
 check "FRR BGP neighbor reports BFD up" sh -c 'docker exec frr-bgp vtysh -c "show bgp neighbor 10.91.1.2" | grep -A3 "BFD:" | grep -qi "Status: Up"'
 check "go-router counters show traffic both ways" sh -c 'docker exec go-router bgprouter cli -c "show bfd peers counters" | grep "Control packet input" | grep -vq ": 0 packets"'
+wait_for 30 "static route with BFD (10.99.0.0/24 via frr-bgp) installed once the session is up" sh -c 'docker exec go-router ip route | grep -q "^10.99.0.0/24 via 10.91.1.3"'
 echo "-- peers freeze (docker pause): BFD must beat the BGP hold time (30 s) and OSPF dead interval (40 s)"
 docker pause frr-bgp frr-ospf >/dev/null
 wait_for 5 "go-router: BFD to frr-bgp down within 5 s" sh -c 'docker exec go-router bgprouter cli -c "show bfd peers brief" | grep -q "10.91.1.3.*down"'
 check "go-router: BGP session to frr-bgp reset by BFD (not waiting for the hold timer)" sh -c '! docker exec go-router bgprouter cli -c "show bgp neighbors 10.91.1.3" | grep -q "BGP state = Established"'
+wait_for 5 "go-router: BFD static route withdrawn while the next hop is frozen" sh -c '! docker exec go-router ip route | grep -q "^10.99.0.0/24"'
 wait_for 5 "go-router: OSPF neighbor on eth0 dropped by BFD" sh -c '! docker exec go-router bgprouter cli -c "show ip ospf neighbor" | grep "eth0$" | grep -q FULL'
 docker unpause frr-bgp frr-ospf >/dev/null
+wait_for 90 "BFD static route is back" sh -c 'docker exec go-router ip route | grep -q "^10.99.0.0/24 via 10.91.1.3"'
 wait_for 90 "BFD sessions recover" sh -c 'docker exec go-router bgprouter cli -c "show bfd peers brief" | grep -q "10.91.1.3.*up"'
 wait_for 90 "BGP session recovers" sh -c 'docker exec go-router bgprouter cli -c "show bgp neighbors 10.91.1.3" | grep -q "BGP state = Established"'
 wait_for 90 "OSPF neighbor recovers" sh -c 'docker exec go-router bgprouter cli -c "show ip ospf neighbor" | grep "eth0$" | grep -q FULL'

@@ -280,5 +280,13 @@
         "transmit_interval": 200
       }
     ]
-  }
+  },
+  "static_routes": [
+    {
+      "prefix": "10.99.0.0/24",
+      "next_hop": "10.91.1.3",
+      "distance": 0,
+      "bfd": true
+    }
+  ]
 }
