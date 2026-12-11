@@ -84,6 +84,9 @@ func (h *linuxRSTPHost) SetState(port string, state int) error {
 	}
 	out, err := exec.Command("bridge", "link", "set", "dev", port, "state", strconv.Itoa(state)).CombinedOutput()
 	if err != nil {
+		if strings.Contains(string(out), "Network is down") {
+			return nil // no carrier: the kernel already holds the port disabled
+		}
 		return fmt.Errorf("%v: %s", err, strings.TrimSpace(string(out)))
 	}
 	return nil

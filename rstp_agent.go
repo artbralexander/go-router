@@ -110,7 +110,7 @@ func (r *RSTP) Run(ctx context.Context) error {
 		return nil
 	}
 	if !r.host.UserSTP() {
-		slog.Warn("rstp: the kernel kept its own spanning tree (stp_state 2 needs a /sbin/bridge-stp helper that the kernel can run, which a container cannot provide); running 802.1D in the kernel instead",
+		slog.Warn("rstp: the kernel kept its own spanning tree (user-space STP needs the bridge in the initial network namespace and a /sbin/bridge-stp the kernel can run, which a container cannot provide); running 802.1D in the kernel instead",
 			"proto", "stp", "bridge", switchBridge)
 		<-ctx.Done()
 		return nil

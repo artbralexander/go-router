@@ -12,7 +12,7 @@ bonding code with `ip` and `bridge` (iproute2), so the dataplane is the kernel's
 | SVI | `interface vlan10` + `ip address` | VLAN device `vlan10` on `sw0` |
 | Bridge group | `bridge 1 protocol ieee`, `bridge-group 1` | VLAN-unaware bridge `bg1` |
 | Port-channel | `channel-group 1 mode active\|passive\|on` | bond `po1` (802.3ad or balance-xor) |
-| Spanning tree | `spanning-tree mode stp` | kernel STP on `sw0` / `bgN` |
+| Spanning tree | `spanning-tree mode stp\|rstp` | kernel 802.1D on `sw0` / `bgN`; 802.1w RSTP run by bgprouter itself on `sw0` |
 | MAC table | `mac address-table aging-time`, `static` | bridge FDB |
 | LLDP | `lldp run` | built-in agent (AF_PACKET, ethertype 0x88cc) |
 
@@ -80,6 +80,7 @@ shows `po1(SU)` and each member as `(P)` bundled, `(I)` stand-alone or `(D)` dow
 
 ```
 spanning-tree mode stp                ! 802.1D in the kernel
+spanning-tree mode rstp               ! 802.1w, run by bgprouter (alias: rapid-pvst)
 spanning-tree priority 4096           ! multiples of 4096, default 32768
 spanning-tree forward-time 15 / hello-time 2 / max-age 20
 interface eth1
@@ -87,9 +88,51 @@ interface eth1
 ```
 
 `show spanning-tree` prints the root and bridge IDs and each port's role and state
-(`Root/Desg/Altn`, `FWD/BLK/LRN/LIS`). `mode rstp` (alias `rapid-pvst`) additionally runs
-`mstpd` if it is installed; the kernel's STP is the 802.1D protocol, so without `mstpd`
-convergence takes `2 x forward-time`. `portfast` takes effect with `mstpd` only.
+(`Root/Desg/Altn/Back`, `FWD/BLK/LRN/LIS`).
+
+### RSTP (`mode rstp`)
+
+bgprouter has its own IEEE 802.1D-2004 rapid spanning tree engine ([rstp.go](../rstp.go),
+BPDU codec in [rstp_pkt.go](../rstp_pkt.go), kernel side in [rstp_agent.go](../rstp_agent.go)
+and [rstp_linux.go](../rstp_linux.go)). No external program is needed.
+
+- **How it runs.** The bridge is put in user-space STP mode (`stp_state 2`). The kernel then
+  passes BPDUs up instead of running its own protocol, and bgprouter sets each port's state
+  (`discarding`, `learning`, `forwarding`) through sysfs. The daemon installs the
+  `/sbin/bridge-stp` helper (a two-line script) that the kernel runs to confirm the handover.
+- **Rapid convergence.** On point-to-point links (full duplex) a new link or a failed root
+  port reaches forwarding through the proposal/agreement handshake in well under a second,
+  without waiting for `forward-time`. Edge ports (`portfast`) forward at once.
+- **Roles.** root, designated, alternate and backup, chosen from priority vectors (root id,
+  path cost, bridge id, port id). Path cost follows the link speed (802.1D-2004 long values:
+  2000 for 10 Gb/s, 20000 for 1 Gb/s, 200000 for 100 Mb/s) unless `spanning-tree cost` is set.
+- **Edge ports and guards.** `portfast` ports are edge ports until they hear a BPDU.
+  `bpduguard enable` shuts such a port down (`*ERR_DISABLED`) when one arrives; a link bounce
+  clears it. `guard root` refuses superior BPDUs on a port (`*ROOT_INCONSISTENT`) and keeps
+  it from forwarding while they keep arriving.
+- **Topology changes.** A non-edge port that starts forwarding sets the TC flag for
+  `hello-time + 1` seconds and flushes the MAC entries learned on the other ports; received
+  TC flags are propagated the same way.
+- **Legacy bridges.** A configuration BPDU (802.1D) from a neighbor puts that port in legacy
+  mode for 3 seconds at a time: it sends configuration BPDUs and TCNs and uses the timers
+  (`2 x forward-time` to forward), while the other ports stay rapid.
+- **Interaction with reloads.** Applying a configuration restarts the engine; ports
+  re-converge in about a second on point-to-point links.
+
+`show spanning-tree` adds a `Type` column in this mode (`P2p`, `P2p Edge`, `Shr`,
+`P2p Peer(STP)`, `*ERR_DISABLED`).
+
+**It needs a real kernel.** The kernel hands BPDUs to user space only for a bridge in the
+initial network namespace, and it runs `/sbin/bridge-stp` in the *host's* namespace. Inside
+a container or a network namespace (Docker Desktop, for one) it silently keeps `stp_state 1`
+and the daemon logs `the kernel kept its own spanning tree ... running 802.1D in the kernel
+instead`. On the VM image or any machine where bgprouter runs on the host it works.
+[lab/rstp/](../lab/rstp/) boots the VM image under QEMU and checks the engine against the
+kernel's own 802.1D in a namespace (interoperability, legacy fallback, failover).
+
+Not implemented: per-VLAN instances (PVST+/MST: this is the common spanning tree), the
+re-root timers that delay designated ports after a root port change, and dispute
+detection.
 
 ## MAC table
 
@@ -134,5 +177,5 @@ it did not create are never removed. Failed commands are logged as `layer 2 comm
 
 ## Not implemented
 
-Per-VLAN spanning tree (PVST+/MST instances), VTP, 802.1X, port security (MAC limits),
+Per-VLAN spanning tree (PVST+/MST instances; RSTP runs one common tree), VTP, 802.1X, port security (MAC limits),
 storm control, QinQ and private VLANs other than `switchport protected`.

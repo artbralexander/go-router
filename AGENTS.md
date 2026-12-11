@@ -209,6 +209,7 @@ checks for MPLS forwarding.
 | [web.go](web.go), [webui/](webui/) | HTTP API helpers and the embedded single-page UI. |
 | [l2_config.go](l2_config.go), [l2_plan.go](l2_plan.go), [l2_exec.go](l2_exec.go), [l2_status.go](l2_status.go), [ios_l2.go](ios_l2.go), [cli_l2.go](cli_l2.go) | Layer 2: model and validation, `planL2` (pure: config + kernel state -> `ip`/`bridge` commands), executor and kernel readers, status for `show`, IOS grammar. See [docs/layer2.md](docs/layer2.md); lab in `lab/l2`. |
 | [lldp.go](lldp.go), [lldp_pkt.go](lldp_pkt.go), [lldp_sock_linux.go](lldp_sock_linux.go) | LLDP agent, TLV codec, AF_PACKET socket. |
+| [rstp.go](rstp.go), [rstp_pkt.go](rstp_pkt.go), [rstp_agent.go](rstp_agent.go), [rstp_linux.go](rstp_linux.go) | RSTP (802.1w): pure engine (tests wire several into a network), BPDU codec, agent that drives it from sysfs and sets kernel port states. Needs a real kernel (`stp_state 2`); lab in `lab/rstp` boots the VM image under QEMU. |
 | dhcp, dns, ra, wan, firewall `.go` | Home-router services. |
 
 ## How things fit together
