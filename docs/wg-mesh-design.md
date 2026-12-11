@@ -613,6 +613,9 @@ already exist.
 
 ### 10.2 Example: two sites, VRF RED (milestone d1, Option A to the core)
 
+> Superseded by section 17 (target grammar). This section is kept for the reasoning.
+
+
 Site A (`router bgp 203873`, Internet 198.51.100.10, core link eth1):
 
 ```
@@ -666,6 +669,9 @@ section 10.1. Section 7 explains why `role` is needed even for Option A: the VRF
 CE neighbor counts as `core` for the direction rule.
 
 ### 10.3 Coexistence with MPLS VPNv4/VPNv6
+
+> Superseded by section 17 (target grammar). This section is kept for the reasoning.
+
 
 The first draft marked mesh neighbors with `neighbor X role mesh`, and activated the
 public address directly in `vpnv4 unicast`. That clashes with the existing MPLS VPN
@@ -1006,3 +1012,202 @@ Assertions:
 - **New b2.** Path selection, the mesh control protocol, hole punching, the relay, and WAN
   address watching.
 - **c.** Per-VRF devices (decided), plus observer devices on the anchors.
+
+## 17. Target configuration grammar (review 2026-12-11)
+
+This replaces the IOS examples in sections 10.2 and 10.3. Their JSON fields stay, renamed
+to match. Below is the site B configuration from the review, with notes.
+
+```
+hostname site-b
+mpls label range 16000 23999
+!
+interface Loopback0
+ ip address 10.255.0.2 255.255.255.255
+ ipv6 address 2a06:a005:128f::2/128
+interface Dialer0
+ description Internet (dynamic v4, static v6)
+ ip address negotiated
+ ipv6 address 2a0a:6040:fc0a::1/64
+interface GigabitEthernet0/0/1
+ description to local MPLS core
+ ip address 10.0.0.1 255.255.255.252
+ mpls ip
+!
+vrf definition RED
+ rd 203873:100
+ address-family ipv4
+  route-target export 203873:100
+  route-target import 203873:100
+  route-target export 203873:999
+ exit-address-family
+ address-family ipv6
+  route-target export 203873:100
+  route-target import 203873:100
+ exit-address-family
+ wireguard-overlay
+  listen-port 51901
+  tunnel-address unnumbered Loopback0
+  mtu auto
+  tcp adjust-mss auto
+  keepalive 25
+!
+wireguard mesh
+ local-identity key MESH-B
+ signing key SIGN-B
+ site-id 10.255.0.2
+ role spoke
+ tunnel-type 65000
+ source-interface Dialer0
+ endpoint advertise ipv4 dynamic
+ endpoint advertise ipv6 static
+ nat-traversal
+  hole-punch
+  relay fallback
+ path-preference ipv6-direct ipv4-direct hole-punch relay
+ path probe-interval 60
+ anchor 95.179.224.115 port 51820 key <base64>
+ anchor 2a06:a005:128f::1 port 51820 key <base64>
+!
+router bgp 203873
+ bgp router-id 10.255.0.2
+ neighbor MESH-DISCOVERY peer-group
+ neighbor MESH-DISCOVERY remote-as 203873
+ neighbor MESH-DISCOVERY ao MESH-AO
+ neighbor 95.179.224.115 peer-group MESH-DISCOVERY
+ neighbor 2a06:a005:128f::1 peer-group MESH-DISCOVERY
+ neighbor MESH-VPN peer-group
+ neighbor MESH-VPN remote-as 203873
+ neighbor MESH-VPN update-source Loopback0
+ neighbor MESH-VPN transport overlay
+ neighbor 10.255.0.1 peer-group MESH-VPN
+ neighbor 10.0.0.5 remote-as 65100
+ neighbor 10.0.0.5 ebgp-multihop 4
+ neighbor 10.0.0.5 update-source GigabitEthernet0/0/1
+ address-family ipv4 unicast
+  neighbor MESH-DISCOVERY activate
+  neighbor MESH-DISCOVERY tunnel-encapsulation wireguard send receive
+  network 10.255.0.2 mask 255.255.255.255
+ address-family vpnv4
+  neighbor MESH-VPN activate
+  neighbor MESH-VPN send-community extended
+  neighbor MESH-VPN next-hop wireguard-overlay
+  neighbor 10.0.0.5 activate
+  neighbor 10.0.0.5 send-community extended
+  neighbor 10.0.0.5 inter-as option-b
+  neighbor 10.0.0.5 next-hop-self
+ address-family vpnv6
+  ! same as vpnv4
+```
+
+### 17.1 What each part means
+
+| Command | Meaning |
+|---|---|
+| `wireguard-overlay` under a VRF | This VRF gets `wg-<vrf>`. **Only VRFs with this block use the mesh.** |
+| `tunnel-address unnumbered Loopback0` | No address of its own. Loopback0's addresses are added as host routes on the **VRF device**, so that packets the router itself originates in the VRF (BFD, ping) have a source. They must not overlap the VRF's prefixes (validated). |
+| `mtu auto` | The MTU of `source-interface` minus 80 if any IPv6 underlay is in use, else minus 60. Over PPPoE (1492) that gives 1412. |
+| `tcp adjust-mss auto` | MSS = MTU − 40 (IPv4) and MTU − 60 (IPv6), set by the nft clamp on `wg-<vrf>`. |
+| `local-identity key NAME`, `signing key NAME` | Named keys in the key store (section 17.4). They are never inline. |
+| `role spoke` / `role anchor` | Mesh role. This lives under `wireguard mesh`, so it does not collide with RFC 9234 BGP roles. |
+| `tunnel-type 65000` | Unassigned in the IANA registry (29–65535 are free), so it is accepted. 0–28 are refused. |
+| `source-interface Dialer0` | The underlay. Dynamic endpoints are read from it, and WAN address changes are watched on it. |
+| `endpoint advertise ipv4 dynamic` / `ipv6 static` | Which endpoint records the site writes (section 16.3). The site advertises only what it can see on `source-interface`. Anchors add the observed mappings. |
+| `nat-traversal` / `path-preference` | The candidates of section 16.4, in the configured order. |
+| `anchor ADDR port P key K` | An anchor's underlay endpoint and WireGuard public key. Lines with the same key are one anchor with several endpoints. |
+| `neighbor … transport overlay` | The session runs between loopbacks inside the control tunnel (section 17.2). It must have `update-source` set to a loopback. |
+| `tunnel-encapsulation wireguard send receive` | Per family: send our site-ID route with the attribute, accept others' attributes. Only allowed together with discovery neighbors. |
+| `next-hop wireguard-overlay` | VPN routes from this neighbor are resolved only through the site table to `wg-<vrf>`, never as MPLS. Our own next hop toward it is our site ID. Neighbors without it (10.0.0.5) keep the MPLS behaviour. This replaces `wg-mesh vpn` from section 10.3. |
+
+### 17.2 The default VRF never forwards over the mesh
+
+Correction from the review: **traffic in the default VRF must never use the mesh.**
+
+- **No device for the default VRF.** A `wg-<vrf>` device exists only for VRFs with a
+  `wireguard-overlay` block, and the default VRF cannot have one.
+- **The control tunnel `wg-ctl`** (formerly `wg0`) carries only the router's own traffic
+  between loopbacks:
+  - VPN BGP sessions (`transport overlay`);
+  - BFD for those sessions;
+  - the mesh control protocol (punch coordination, relay registration).
+
+  It is fenced in three ways:
+  - **AllowedIPs:** only the peer's Loopback0 /32 and /128.
+  - **Routes:** only those host routes, `dev wg-ctl`. Nothing else in the default table
+    points at `wg-ctl`.
+  - **nft:** the forward chain drops everything entering or leaving `wg-ctl`. The input
+    and output chains allow only loopback-to-loopback BGP (179), BFD (3784/3785) and the
+    mesh control port. A remote site therefore cannot route through us, and we cannot
+    route default-VRF traffic to it.
+- **Discovery sessions carry only site-ID routes:**
+  - Inbound, only host routes carrying a valid WireGuard tunnel attribute are accepted.
+    Everything else is dropped and counted.
+  - Accepted site-ID routes feed only the site table. They are **never installed** in the
+    default RIB/FIB via the underlay next hop, which would route loopback traffic in
+    plaintext over the Internet.
+  - Outbound, only our own site-ID route is sent, whatever else is in the default table.
+    The operator does not need a prefix list for this.
+- **Re-origination (section 7) only happens between VRFs that have a
+  `wireguard-overlay` block and the core.** A route that is in no such VRF never reaches
+  the mesh.
+
+The control tunnel is in the default VRF because Loopback0 is. A dedicated hidden VRF
+for it would isolate it more strongly, but BGP sessions in the default instance cannot
+be bound to another VRF today. The nft fence gives the same guarantee for forwarding.
+
+### 17.3 Grammar and model work this needs
+
+| Item | Today | Needed |
+|---|---|---|
+| `interface LoopbackN` | not mapped | dummy device `loopbackN` (`lo` is left alone), with addresses; name mapping in `iface_names.go` |
+| `interface DialerN`, `ip address negotiated` | PPPoE exists as WAN mode `pppoe` | map `Dialer0` to the WAN PPPoE interface (`ppp0`); `negotiated` = address from PPP |
+| `address-family ipv4\|ipv6` under `vrf definition` with per-family RTs | route targets are flat (one list for both families) | per-family import/export RTs in the model, with the grammar, rendering and round trip. The flat form stays accepted. |
+| `mpls label range A B` | fixed per-VRF labels from 1000 | label allocator range; per-VRF labels are taken from it unless set with `mpls label` |
+| `mpls ip` on an interface | none | sets `net.mpls.conf.<if>.input=1`. **LDP is not implemented** (see 17.5). |
+| `key chain NAME tcp` (TCP-AO) and `neighbor X ao NAME` | MD5 only | TCP-AO (RFC 5925) on Linux 6.7+, IOS-XE-style key chain (key ID, send-id, recv-id, cryptographic-algorithm, key-string). It refuses to start on an older kernel, with a clear error. |
+| `neighbor X inter-as option-b` | none | next-hop-self plus a local label for re-originated VPN routes (control plane). Dataplane: see 17.5. |
+| `neighbor X transport overlay`, `next-hop wireguard-overlay`, `tunnel-encapsulation wireguard send receive` | none | as in 17.1 |
+
+### 17.4 Key store
+
+- **Exec commands:**
+  - `crypto key generate wireguard NAME` creates an X25519 key;
+  - `crypto key generate ed25519 NAME` creates a signing key;
+  - `crypto key import NAME ...` imports a key;
+  - `show crypto key NAME` shows the public key and fingerprint only.
+- **Storage:** `/etc/bgprouter/keys/NAME`, mode 0600, directory 0700.
+- **The configuration names keys and never contains them.** `show running-config` and
+  the API cannot leak private keys.
+- **TCP-AO key strings** in a key chain are secrets like today's MD5 password. They are
+  rendered in `show running-config` the same way the existing `password` is.
+
+### 17.5 Open points this configuration raises
+
+1. **`mpls ip` plus `inter-as option-b` to 10.0.0.5 with `ebgp-multihop 4`.** For Option
+   B, the core has to deliver labeled packets to our next hop. With a multihop neighbor,
+   that needs an LSP to us, which means LDP. This conflicts with Q7 (the 3850s have no
+   Option B, and LDP waits). Directly connected (no multihop), Option B works without
+   LDP. I can implement the grammar and the control plane (labels, next-hop-self,
+   re-origination). Forwarding will not work against a multihop core until LDP exists.
+   **Question:** is Option A (VRF-lite) still the first boundary, with this as the
+   target for later?
+2. **`rd 203873:100` at site B.** Q6 chose one RD per site. Is this example value meant
+   to be per site (for example `10.255.0.2:100`), or should every site share the RD?
+3. **Trusting signing keys.** The spoke configuration names only the anchors' WireGuard
+   keys. Verifying other sites' signatures needs their signing keys.
+   - **Proposal:** each anchor holds the list of authorized sites (`authorized-site
+     10.255.0.1 signing-key <b64>`). Spokes trust only the anchors, through a new
+     `anchor ... signing-key <b64>`. Anchors add a signed **attestation** record to each
+     site advertisement they accept.
+   - **Effect:** spokes never need each other's keys, and an anchor is the trust root,
+     as it already is for relaying.
+   - **Question:** is that trust model acceptable?
+4. **`path probe-interval 60`.** A probe moves the peer's endpoint briefly, and a failed
+   probe can stall that pair's traffic for up to 5 s. At 60 s, a pair stuck on the relay
+   (symmetric NAT) would stall about every minute. Proposal: probe at the configured
+   interval, double it after each failure up to 1 h, and reset it on any underlay
+   change. `path probe-interval 60 fixed` turns the backoff off.
+5. **VPN sessions spoke to spoke (`neighbor 10.255.0.1`).** These need `wg-ctl` between
+   every pair, with NAT traversal per pair. VPN sessions only to the anchors' loopbacks
+   (anchors as VPN route reflectors) also work. Both are supported; the doc no longer
+   assumes either.
