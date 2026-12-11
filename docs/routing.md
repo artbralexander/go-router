@@ -76,6 +76,17 @@ The winner goes into the RIB with distance 20 (eBGP) or 200 (iBGP).
   - `no-export` and `local-AS` routes are not sent to eBGP neighbors.
   - `graceful-shutdown` sets local preference to 0 on receipt (RFC 8326).
 
+### Multicast address families
+
+`address-family ipv4 multicast` and `ipv6 multicast` (AFI 1/2, SAFI 2) carry routes used for
+multicast RPF lookups. They have their own table, are negotiated per neighbor with
+`neighbor X activate` inside the family, accept `network` statements
+(`multicast_networks` in JSON), and honour the neighbor's prefix-lists and route-maps. They
+are never installed in the FIB. `show bgp ipv4 multicast` and `show bgp ipv6 multicast`
+(with `summary`, a prefix, and `neighbors`) show them. Verified against FRR: FRR accepts
+the router's routes into its RPF table. FRR 10.2 itself will not originate a locally
+sourced multicast route in the lab, so that direction is covered by unit tests only.
+
 ### Neighbor options
 
 - **Peer groups:** a neighbor inherits every setting it leaves unset from its group.
