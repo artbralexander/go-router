@@ -90,9 +90,13 @@ The winner goes into the RIB with distance 20 (eBGP) or 200 (iBGP).
   not apply to it; the route-map is applied to the default route itself, and a deny
   suppresses it (FRR's conditional matching against the RIB is not implemented).
 - **next-hop-unchanged**, **shutdown**, **timers KEEPALIVE HOLD** (per neighbor),
-  **ebgp-multihop**, **ttl-security hops**, **password**, **disable-connected-check**:
-  the last four are accepted and stored, but the session socket options (TCP MD5, TTL)
-  are not applied yet.
+  **disable-connected-check**: as in FRR.
+- **password:** TCP MD5 signatures (RFC 2385). The key is set on the outgoing socket
+  before connect and on the listening socket for incoming connections, so an unsigned or
+  wrongly signed segment never reaches the session. Verified against FRR in the lab.
+- **ttl-security hops N** (RFC 5082) sends with TTL 255 and drops packets with a TTL below
+  256-N (`IP_MINTTL`). **ebgp-multihop N** sets the outgoing TTL. With `bfd`, GTSM,
+  multihop and iBGP neighbors use a multihop BFD session, as FRR does.
 - **aggregate-address PREFIX [as-set] [summary-only]:** originated while at least one
   more specific route is selected. `summary-only` stops the more specifics being
   advertised. Without `as-set` the route carries ATOMIC_AGGREGATE.
