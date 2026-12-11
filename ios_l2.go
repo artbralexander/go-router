@@ -101,7 +101,7 @@ func l2Global() []*cliNode {
 		kw("spanning-tree", "Spanning tree configuration",
 			kw("mode", "Spanning tree operating mode",
 				kw("stp", "802.1D spanning tree (kernel)").set(func(b *iosB, _ []string) error { b.stp().Mode = "stp"; return nil }),
-				kw("rstp", "802.1w rapid spanning tree (needs mstpd)").set(func(b *iosB, _ []string) error { b.stp().Mode = "rstp"; return nil }),
+				kw("rstp", "802.1w rapid spanning tree").set(func(b *iosB, _ []string) error { b.stp().Mode = "rstp"; return nil }),
 				kw("rapid-pvst", "Rapid spanning tree (same as rstp)").set(func(b *iosB, _ []string) error { b.stp().Mode = "rstp"; return nil })),
 			kw("priority", "Bridge priority",
 				param("<0-61440>", "Priority, a multiple of 4096").set(stpSet(func(s *STPConf, v int) { s.Priority = v }))),

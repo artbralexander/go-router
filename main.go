@@ -32,6 +32,7 @@ type Router struct {
 	bfd     *BFD
 	pim     *PIM
 	lldp    *LLDP
+	rstp    *RSTP
 	evpn    *EVPN
 	vrfs    *VRFs
 	dhcp    *DHCPServer
@@ -279,6 +280,12 @@ func run(cfg *Config, cfgPath string) (bool, error) {
 	if cfg.L2 != nil && cfg.L2.LLDP != nil {
 		r.lldp = newLLDP(cfg)
 		go func() { errc <- r.lldp.Run(ctx) }()
+	}
+	if l := cfg.L2; l != nil && l.STP != nil && l.STP.Mode == "rstp" {
+		if h := newRealRSTPHost(switchBridge); h != nil {
+			r.rstp = newRSTP(cfg, h)
+			go func() { errc <- r.rstp.Run(ctx) }()
+		}
 	}
 	if err := applySSH(cfg.SSH); err != nil {
 		slog.Warn("ssh server not configured", "proto", "ssh", "err", err)
@@ -585,7 +592,11 @@ func (r *Router) apiHandler() http.Handler {
 		js(w, r.lldp.Status())
 	})
 	mux.HandleFunc("/api/l2", func(w http.ResponseWriter, _ *http.Request) {
-		js(w, collectL2(r.config(), realL2Source()))
+		st := collectL2(r.config(), realL2Source())
+		if r.rstp != nil {
+			overlayRSTP(&st, r.rstp.Status())
+		}
+		js(w, st)
 	})
 	mux.HandleFunc("/api/ssh", func(w http.ResponseWriter, _ *http.Request) {
 		js(w, sshStatus(r.config().SSH, sshRunning()))

@@ -232,7 +232,7 @@ func planL2(cfg *Config, st l2State) ([]l2Cmd, error) {
 				prio = 32768
 			}
 			if s.Mode == "rstp" {
-				soft("rc-service", "mstpd", "start")
+				stp = 2 // user-space spanning tree: bgprouter's own RSTP engine runs the protocol
 			}
 		}
 		opts := bridgeOpts(stp, prio, orInt(l.MACAging, 300), fwd, hello, maxAge)
@@ -241,9 +241,6 @@ func planL2(cfg *Config, st l2State) ([]l2Cmd, error) {
 			opts = append(opts, "vlan_default_pvid", "0") // no implicit VLAN 1 on ports
 		}
 		mkBridge(switchBridge, opts)
-		if s := l.STP; s != nil && s.Mode == "rstp" {
-			soft("mstpctl", "setforcevers", switchBridge, "rstp")
-		}
 	}
 	for _, b := range l.Bridges {
 		stp := 0
@@ -351,9 +348,6 @@ func planL2(cfg *Config, st l2State) ([]l2Cmd, error) {
 			a = append(a, "priority", strconv.Itoa(p.STPPriority))
 		}
 		run(a...)
-		if l.STP != nil && l.STP.Mode == "rstp" {
-			soft("mstpctl", "setportadminedge", switchBridge, p.Name, map[bool]string{true: "yes", false: "no"}[p.PortFast])
-		}
 	}
 
 	// ---- static MAC entries

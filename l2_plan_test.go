@@ -153,14 +153,9 @@ end
 
 func TestPlanRSTP(t *testing.T) {
 	cmds := plan(t, "router-id 1.1.1.1\nspanning-tree mode rapid-pvst\ninterface eth1\n switchport\n spanning-tree portfast\ninterface eth2\n switchport\nend\n", l2State{})
-	has(t, cmds, "rc-service mstpd start", "mstpctl setforcevers sw0 rstp",
-		"mstpctl setportadminedge sw0 eth1 yes", "mstpctl setportadminedge sw0 eth2 no")
-	for _, c := range cmds {
-		if strings.HasPrefix(c, "mstpctl") || strings.HasPrefix(c, "rc-service") {
-			// all mstpd interaction is soft: a missing mstpd must not fail the apply
-			continue
-		}
-	}
+	// stp_state 2 hands BPDUs to user space, where bgprouter's own RSTP engine runs
+	has(t, cmds, "ip link add sw0 type bridge stp_state 2 priority 32768 ageing_time 30000 vlan_filtering 1 vlan_default_pvid 0")
+	lacks(t, cmds, "mstpctl", "mstpd")
 }
 
 func TestPlanSVI(t *testing.T) {

@@ -25,6 +25,11 @@ func applyL2(cfg *Config) error {
 		}
 		return nil
 	}
+	if l := cfg.L2; l != nil && l.STP != nil && l.STP.Mode == "rstp" {
+		if err := ensureBridgeSTPHelper(); err != nil {
+			slog.Warn("rstp: cannot install the bridge-stp helper", "proto", "stp", "err", err)
+		}
+	}
 	return applyL2With(cfg, execRunner)
 }
 

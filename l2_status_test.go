@@ -277,3 +277,31 @@ func TestCLIShowBridge(t *testing.T) {
 		t.Errorf("%s", got)
 	}
 }
+
+func TestOverlayRSTP(t *testing.T) {
+	cfg, _ := parseIOS("router-id 1.1.1.1\nspanning-tree mode rstp\nspanning-tree priority 4096\ninterface eth1\n switchport\n spanning-tree portfast\ninterface eth2\n switchport\nend\n")
+	src := fakeSource(map[string]string{"/sys/class/net/sw0/bridge/stp_state": "2", "/sys/class/net/sw0/brif/eth1/state": "3", "/sys/class/net/sw0/brif/eth2/state": "4",
+		"/sys/class/net/eth1/operstate": "up", "/sys/class/net/eth2/operstate": "up"},
+		map[string][]string{"/sys/class/net/sw0/brif": {"eth1", "eth2"}}, nil)
+	st := collectL2(cfg, src)
+	if !st.Bridges[0].STP || st.Bridges[0].Protocol != "rstp" {
+		t.Fatalf("stp_state 2 is spanning tree: %+v", st.Bridges[0])
+	}
+	overlayRSTP(&st, nil) // no engine: nothing changes
+	rs := &rstpStatus{Running: true, BridgeID: "1000.020000000001", RootID: "0400.020000000009", RootCost: 2000, RootPort: "eth2", RootPortID: 2, Hello: 2, MaxAge: 20, ForwardDelay: 15,
+		Ports: []rstpPortStatus{{Name: "eth1", No: 1, PortID: 0x8001, Priority: 128, Cost: 2000, Role: "designated", State: "forwarding", Edge: true, P2P: true},
+			{Name: "eth2", No: 2, PortID: 0x8002, Priority: 128, Cost: 2000, Role: "root", State: "forwarding", P2P: true, Legacy: true}}}
+	overlayRSTP(&st, rs)
+	b := st.Bridges[0]
+	if b.RootID != rs.RootID || b.RootPort != 2 || b.RootCost != 2000 || b.Priority != 0x1000 || b.BridgeID != rs.BridgeID {
+		t.Errorf("bridge %+v", b)
+	}
+	p1, p2 := st.Ports[0], st.Ports[1]
+	if p1.Role != "designated" || !p1.Edge || p1.PortID != 1 || p1.Priority != 128 || p2.Role != "root" || p2.State != "forwarding" || !p2.Legacy {
+		t.Errorf("ports %+v %+v", p1, p2)
+	}
+	if rstpPortType(p1) != "P2p Edge" || rstpPortType(p2) != "P2p Peer(STP)" || rstpPortType(L2PortStatus{ErrDis: true}) != "*ERR_DISABLED" ||
+		rstpPortType(L2PortStatus{RootInc: true}) != "*ROOT_INCONSISTENT" || rstpPortType(L2PortStatus{}) != "Shr" {
+		t.Error("port types")
+	}
+}

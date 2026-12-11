@@ -69,3 +69,6 @@ func applySSH(c *SSHConfig) error {
 func sshRunning() bool { return false }
 
 func openLLDPConn(lldpIface) (lldpConn, error) { return nil, errNotLinux }
+
+func ensureBridgeSTPHelper() error    { return errNotLinux }
+func newRealRSTPHost(string) rstpHost { return nil }

@@ -79,6 +79,11 @@ type L2PortStatus struct {
 	VLANs     string `json:"vlans,omitempty"` // carried VLANs as a list
 	PortFast  bool   `json:"portfast,omitempty"`
 	Protected bool   `json:"protected,omitempty"`
+	Edge      bool   `json:"edge,omitempty"`         // RSTP: operational edge port
+	P2P       bool   `json:"p2p,omitempty"`          // RSTP: point-to-point link
+	Legacy    bool   `json:"legacy,omitempty"`       // RSTP: the neighbor speaks 802.1D
+	ErrDis    bool   `json:"err_disabled,omitempty"` // shut down by bpduguard
+	RootInc   bool   `json:"root_inconsistent,omitempty"`
 }
 
 type MACStatus struct {
@@ -140,7 +145,7 @@ func collectL2(cfg *Config, src l2Source) L2Status {
 	for _, b := range bs {
 		base := "/sys/class/net/" + b.name + "/bridge/"
 		rd := func(f string) string { s, _ := src.read(base + f); return s }
-		bst := BridgeStatus{Name: b.name, Kind: b.kind, Protocol: b.protocol, STP: rd("stp_state") == "1"}
+		bst := BridgeStatus{Name: b.name, Kind: b.kind, Protocol: b.protocol, STP: rd("stp_state") == "1" || rd("stp_state") == "2"}
 		bst.Priority = atoiDef(rd("priority"))
 		bst.BridgeID = rd("bridge_id")
 		bst.RootID = rd("root_id")
@@ -341,4 +346,40 @@ func parseBonding(id int, dev, txt string) ChannelStatus {
 		}
 	}
 	return cs
+}
+
+// overlayRSTP replaces what sysfs reports for the switch bridge with the RSTP engine's own
+// view: with user-space spanning tree the kernel knows port states but not roles.
+func overlayRSTP(st *L2Status, rs *rstpStatus) {
+	if rs == nil {
+		return
+	}
+	for i := range st.Bridges {
+		b := &st.Bridges[i]
+		if b.Name != switchBridge {
+			continue
+		}
+		b.STP, b.Protocol = true, "rstp"
+		b.BridgeID, b.RootID = rs.BridgeID, rs.RootID
+		b.RootPort, b.RootCost = rs.RootPortID, rs.RootCost
+		b.HelloTime, b.MaxAge, b.ForwardDelay = rs.Hello, rs.MaxAge, rs.ForwardDelay
+		b.TCN = rs.TCActive
+		if n, err := strconv.ParseInt(strings.SplitN(rs.BridgeID, ".", 2)[0], 16, 32); err == nil {
+			b.Priority = int(n)
+		}
+	}
+	for i := range st.Ports {
+		p := &st.Ports[i]
+		if p.Bridge != switchBridge {
+			continue
+		}
+		for _, rp := range rs.Ports {
+			if rp.Name != p.Name {
+				continue
+			}
+			p.State, p.Role = rp.State, rp.Role
+			p.PortID, p.Priority, p.Cost = rp.No, rp.Priority, rp.Cost
+			p.Edge, p.P2P, p.Legacy, p.ErrDis, p.RootInc = rp.Edge, rp.P2P, rp.Legacy, rp.ErrDisabled, rp.RootGuarded
+		}
+	}
 }

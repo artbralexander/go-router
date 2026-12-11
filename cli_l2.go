@@ -46,7 +46,7 @@ func fmtBID(id string) (prio int, addr string) {
 }
 
 var stateAbbrev = map[string]string{"forwarding": "FWD", "blocking": "BLK", "listening": "LIS", "learning": "LRN", "disabled": "DIS"}
-var roleName = map[string]string{"root": "Root", "designated": "Desg", "alternate": "Altn", "disabled": "Dis"}
+var roleName = map[string]string{"root": "Root", "designated": "Desg", "alternate": "Altn", "backup": "Back", "disabled": "Dis"}
 
 func (c *cliCtx) showSpanningTree(only string) error {
 	st, err := c.l2Status()
@@ -89,12 +89,21 @@ func (c *cliCtx) showSpanningTree(only string) error {
 		fmt.Fprintf(c.out, "             Address     %s\n", ba)
 		fmt.Fprintf(c.out, "             Aging Time  %d sec\n\n", b.Aging)
 		w := c.tab()
-		fmt.Fprintln(w, "Interface\tRole\tSts\tCost\tPrio.Nbr")
+		rstp := b.Protocol == "rstp"
+		if rstp {
+			fmt.Fprintln(w, "Interface\tRole\tSts\tCost\tPrio.Nbr\tType")
+		} else {
+			fmt.Fprintln(w, "Interface\tRole\tSts\tCost\tPrio.Nbr")
+		}
 		for _, p := range st.Ports {
 			if p.Bridge != b.Name {
 				continue
 			}
-			fmt.Fprintf(w, "%s\t%s\t%s\t%d\t%d.%d\n", p.Name, roleName[p.Role], stateAbbrev[p.State], p.Cost, p.Priority, p.PortID)
+			fmt.Fprintf(w, "%s\t%s\t%s\t%d\t%d.%d", p.Name, roleName[p.Role], stateAbbrev[p.State], p.Cost, p.Priority, p.PortID)
+			if rstp {
+				fmt.Fprintf(w, "\t%s", rstpPortType(p))
+			}
+			fmt.Fprintln(w)
 		}
 		w.Flush()
 		fmt.Fprintln(c.out)
@@ -338,4 +347,25 @@ func (c *cliCtx) showLLDP() error {
 		fmt.Fprintf(w, "%s\t%d\t%d\t%d\n", p.Name, p.Tx, p.Rx, p.Bad)
 	}
 	return w.Flush()
+}
+
+// rstpPortType is the Type column of show spanning-tree, as on Cisco switches.
+func rstpPortType(p L2PortStatus) string {
+	switch {
+	case p.ErrDis:
+		return "*ERR_DISABLED"
+	case p.RootInc:
+		return "*ROOT_INCONSISTENT"
+	}
+	t := "Shr"
+	if p.P2P {
+		t = "P2p"
+	}
+	if p.Edge {
+		t += " Edge"
+	}
+	if p.Legacy {
+		t += " Peer(STP)"
+	}
+	return t
 }

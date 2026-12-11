@@ -77,7 +77,7 @@ type ChannelConf struct {
 }
 
 type STPConf struct {
-	// Mode is stp (802.1D, in the kernel) or rstp (802.1w, needs mstpd).
+	// Mode is stp (802.1D, in the kernel) or rstp (802.1w, bgprouter's own engine).
 	Mode        string `json:"mode"`
 	Priority    int    `json:"priority,omitempty"` // 0-61440 in steps of 4096; default 32768
 	ForwardTime int    `json:"forward_time,omitempty"`
