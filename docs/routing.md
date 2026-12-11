@@ -253,8 +253,14 @@ OSPFv3 (RFC 5340) is in [ospf6.go](../ospf6.go) (neighbors, DR election, floodin
   inter-area-router and AS-external, each flooded in its own scope (link, area or AS).
   DR and BDR are router IDs, and the DR's network LSA is identified by its interface ID.
 - **Areas:** several areas per router (ABR), inter-area summaries, `area X range` with
-  `not-advertise` or `cost`. Stub and NSSA areas, virtual links and authentication
-  (IPsec) are not implemented.
+  `not-advertise` or `cost`.
+- **Stub areas:** `area X stub [no-summary]` and `area X default-cost N`. Interfaces in a
+  stub area clear the E-bit in hellos and database descriptions, and a neighbor whose E-bit
+  disagrees is ignored (RFC 5340 section 4.2.2). No AS-external LSA is flooded into, accepted
+  from or listed for a stub area; the ABR originates a default inter-area prefix (`::/0`,
+  cost 1 or the default cost), and with `no-summary` (totally stubby) nothing else, no
+  inter-area routers either. Verified against FRR with `bash lab/ospf6stub/verify.sh`.
+  NSSA, virtual links and authentication (IPsec) are not implemented.
 - **Redistribution:** IPv6 routes are originated as type-2 external AS-external LSAs;
   the router sets the E flag in its router LSA.
 - **Routes:** intra > inter > E1 > E2, equal-cost multipath (up to 8). Routes enter the

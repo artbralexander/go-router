@@ -63,6 +63,10 @@ type ospf6Area struct {
 	ifaces []*ospf6Iface
 	ranges []areaRange
 	tree   *tree6
+	// stub areas get no AS-external LSAs; noSummary also drops inter-area routes
+	// in favor of a default route of cost defCost.
+	stub, noSummary bool
+	defCost         uint32
 }
 
 type ospf6Iface struct {
@@ -134,6 +138,7 @@ func newOSPF6(cfg *OSPF6Config, rid netip.Addr, mrib *MainRIB) (*OSPF6, error) {
 	for _, ac := range cfg.Areas {
 		id, _ := netip.ParseAddr(ac.ID)
 		a := o.areaFor(addrToU32(id))
+		a.stub, a.noSummary, a.defCost = ac.Type == "stub", ac.Type == "stub" && ac.NoSummary, uint32(ac.DefaultCost)
 		for _, r := range ac.Ranges {
 			p, _ := netip.ParsePrefix(r.Prefix)
 			a.ranges = append(a.ranges, areaRange{pfx: p.Masked(), noAdv: r.NotAdvertise, cost: uint32(r.Cost)})
@@ -359,7 +364,12 @@ func (i *ospf6Iface) scopeOf(t uint16) uint32 {
 	return i.area
 }
 
-func (i *ospf6Iface) floodsInto(k lsa6Key) bool { return k.Scope == i.scopeOf(k.Type) }
+func (i *ospf6Iface) floodsInto(k lsa6Key) bool {
+	if k.Type == lsa6External && i.ar != nil && i.ar.stub {
+		return false // stub areas carry no AS-external LSAs (RFC 5340 section 3.1)
+	}
+	return k.Scope == i.scopeOf(k.Type)
+}
 
 // ---------------------------------------------------------------- timers
 
@@ -457,8 +467,16 @@ func (o *OSPF6) anyExchanging() bool {
 
 func (o *OSPF6) options() uint32 { return ospf6OptV6 | ospf6OptE | ospf6OptR }
 
+// ifOptions are the options of an interface's area: stub areas clear the E-bit.
+func (o *OSPF6) ifOptions(i *ospf6Iface) uint32 {
+	if i != nil && i.ar != nil && i.ar.stub {
+		return o.options() &^ ospf6OptE
+	}
+	return o.options()
+}
+
 func (o *OSPF6) sendHello(i *ospf6Iface) {
-	h := &ospf6Hello{IfaceID: i.id, Priority: i.prio, Options: o.options(),
+	h := &ospf6Hello{IfaceID: i.id, Priority: i.prio, Options: o.ifOptions(i),
 		HelloInt: uint16(o.helloFor(i) / time.Second), DeadInt: uint16(o.deadFor(i) / time.Second), DR: i.dr, BDR: i.bdr}
 	for rid, n := range i.nbrs {
 		if n.state >= nbrInit {
@@ -515,8 +533,12 @@ func (o *OSPF6) recvHello(i *ospf6Iface, h ospf6Header, body []byte, src netip.A
 		o.log.Debug("hello timer mismatch", "if", i.ifc.Name)
 		return
 	}
-	if hp.Options&ospf6OptE == 0 || hp.Options&ospf6OptV6 == 0 {
+	if hp.Options&ospf6OptV6 == 0 {
 		return
+	}
+	if stub := i.ar != nil && i.ar.stub; (hp.Options&ospf6OptE == 0) != stub {
+		o.log.Debug("hello E-bit does not match the area type", "if", i.ifc.Name)
+		return // area types must agree (RFC 5340 section 4.2.2)
 	}
 	n := i.nbrs[h.RouterID]
 	if n == nil {
@@ -746,7 +768,7 @@ func (o *OSPF6) startExStart(n *ospf6Nbr) {
 }
 
 func (o *OSPF6) ddBody(n *ospf6Nbr, flags uint8, hdrs [][]byte) []byte {
-	b := binary.BigEndian.AppendUint32(nil, o.options())
+	b := binary.BigEndian.AppendUint32(nil, o.ifOptions(n.ifc))
 	b = binary.BigEndian.AppendUint16(b, uint16(n.ifc.ifc.MTU))
 	b = append(b, 0, flags)
 	b = binary.BigEndian.AppendUint32(b, n.ddSeq)
@@ -1028,6 +1050,9 @@ func (o *OSPF6) recvLSU(n *ospf6Nbr, b []byte) {
 		case lsa6Router, lsa6Network, lsa6InterPfx, lsa6InterRtr, lsa6External, lsa6Link, lsa6IntraPfx:
 		default:
 			continue
+		}
+		if l.Type == lsa6External && n.ifc.ar != nil && n.ifc.ar.stub {
+			continue // never accept AS-external LSAs in a stub area
 		}
 		if !l.checksumOK() {
 			continue

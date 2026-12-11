@@ -1,0 +1,27 @@
+name: o6lab
+x-frr: &frr
+  image: quay.io/frrouting/frr:10.2.1
+  privileged: true
+  sysctls: ["net.ipv6.conf.all.disable_ipv6=0", "net.ipv6.conf.all.forwarding=1"]
+services:
+  go:
+    image: bgplab-gorouter
+    container_name: o6-go
+    cap_add: [NET_ADMIN, NET_RAW, SYS_ADMIN]
+    sysctls: ["net.ipv6.conf.all.disable_ipv6=0", "net.ipv6.conf.all.forwarding=1"]
+    entrypoint: ["bgprouter","-config","/etc/bgprouter/config.json"]
+    volumes: ["./go.json:/etc/bgprouter/config.json:ro"]
+    networks: {n1: {ipv6_address: "fd00:a1::2"}, n2: {ipv6_address: "fd00:a2::2"}}
+  fa:
+    <<: *frr
+    container_name: o6-fa
+    volumes: ["./daemons:/etc/frr/daemons","./fa.conf:/etc/frr/frr.conf"]
+    networks: {n1: {ipv6_address: "fd00:a1::3"}}
+  fb:
+    <<: *frr
+    container_name: o6-fb
+    volumes: ["./daemons:/etc/frr/daemons","./fb.conf:/etc/frr/frr.conf"]
+    networks: {n2: {ipv6_address: "fd00:a2::3"}}
+networks:
+  n1: {enable_ipv6: true, ipam: {config: [{subnet: "fd00:a1::/64"}]}}
+  n2: {enable_ipv6: true, ipam: {config: [{subnet: "fd00:a2::/64"}]}}

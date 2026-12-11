@@ -295,6 +295,17 @@ for multihop, `minimum-ttl`.
 object with `profiles` and `peers`, `"bfd": true` on OSPF and IS-IS interfaces, and
 `"bfd": true, "bfd_profile": "NAME"` on a BGP neighbor. See [routing.md](routing.md#bfd).
 
+## OSPFv3 stub area
+
+```
+ipv6 router ospf 1
+ area 0.0.0.1 stub
+ area 0.0.0.2 stub no-summary
+ area 0.0.0.2 default-cost 20
+```
+
+JSON: `type: "stub"`, `no_summary` and `default_cost` on an entry of `ospf6.areas`.
+
 ## BGP ADD-PATH
 
 ```

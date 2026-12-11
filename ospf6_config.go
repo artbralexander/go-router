@@ -30,8 +30,14 @@ type OSPF6IfaceConf struct {
 
 // OSPF6AreaConf holds the area range summarization of an area.
 type OSPF6AreaConf struct {
-	ID     string      `json:"id"`
-	Ranges []OSPFRange `json:"ranges,omitempty"`
+	ID string `json:"id"`
+	// Type is "" (normal) or "stub". NSSA is not supported for OSPFv3.
+	Type string `json:"type,omitempty"`
+	// NoSummary makes a stub area totally stubby: the ABR sends only a default route.
+	NoSummary bool `json:"no_summary,omitempty"`
+	// DefaultCost is the metric of the default route an ABR injects (default 1).
+	DefaultCost int         `json:"default_cost,omitempty"`
+	Ranges      []OSPFRange `json:"ranges,omitempty"`
 }
 
 func (c *Config) validateOSPF6() error {
@@ -88,6 +94,20 @@ func (c *Config) validateOSPF6() error {
 	for _, a := range o.Areas {
 		if id, err := netip.ParseAddr(a.ID); err != nil || !id.Is4() {
 			return fmt.Errorf("ospf6 area %q: not a dotted-quad area id", a.ID)
+		}
+		switch a.Type {
+		case "", "stub":
+		default:
+			return fmt.Errorf("ospf6 area %s: type must be stub (NSSA is not supported)", a.ID)
+		}
+		if a.Type == "" && (a.NoSummary || a.DefaultCost != 0) {
+			return fmt.Errorf("ospf6 area %s: no-summary and default-cost need a stub area", a.ID)
+		}
+		if a.Type == "stub" && (a.ID == "0.0.0.0" || a.ID == "0") {
+			return fmt.Errorf("ospf6 area %s: the backbone cannot be a stub area", a.ID)
+		}
+		if a.DefaultCost < 0 || a.DefaultCost > 0xffffff {
+			return fmt.Errorf("ospf6 area %s: default-cost must be 0-16777215", a.ID)
 		}
 		for _, r := range a.Ranges {
 			if p, err := netip.ParsePrefix(r.Prefix); err != nil || !p.Addr().Is6() {

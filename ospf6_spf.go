@@ -628,8 +628,15 @@ func (o *OSPF6) originateSummaries(areas []*ospf6Area, tbl map[netip.Prefix]*rou
 				}
 				want[lsa6Key{lsa6InterPfx, o.idFor(lsa6InterPfx, p), o.rid, t.id}] = encodeInterPfx6LSA(cost, p)
 			}
+			if t.stub {
+				def := t.defCost
+				if def == 0 {
+					def = 1
+				}
+				put(netip.PrefixFrom(netip.IPv6Unspecified(), 0), def)
+			}
 			for p, r := range tbl {
-				if r.area == t.id || covered[p] {
+				if r.area == t.id || covered[p] || (t.stub && t.noSummary) {
 					continue
 				}
 				if r.kind == r6Intra || (r.kind == r6Inter && r.area == 0 && t.id != 0) {
@@ -637,7 +644,7 @@ func (o *OSPF6) originateSummaries(areas []*ospf6Area, tbl map[netip.Prefix]*rou
 				}
 			}
 			for sa, m := range agg {
-				if sa == t.id {
+				if sa == t.id || (t.stub && t.noSummary) {
 					continue
 				}
 				for _, rg := range o.areas[sa].ranges {
@@ -650,7 +657,7 @@ func (o *OSPF6) originateSummaries(areas []*ospf6Area, tbl map[netip.Prefix]*rou
 				}
 			}
 			for rid, r := range rtrs {
-				if r.asbr && r.area != t.id && rid != o.rid && (r.kind == r6Intra) {
+				if r.asbr && r.area != t.id && rid != o.rid && (r.kind == r6Intra) && !t.stub {
 					want[lsa6Key{lsa6InterRtr, rid, o.rid, t.id}] = encodeInterRtr6LSA(o.options(), min(r.cost, 0xffffff), rid)
 				}
 			}

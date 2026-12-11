@@ -1484,6 +1484,14 @@ func buildIOSGrammar() map[string]*cliNode {
 	}
 	g[modeOSPF6] = kw("", "",
 		kw("area", "OSPF area parameters", areaID(
+			kw("stub", "Configure OSPF area as stub",
+				kw("no-summary", "Do not send summary LSA into stub area").set(func(b *iosB, t []string) error {
+					a := area6(b, t[1])
+					a.Type, a.NoSummary = "stub", true
+					return nil
+				})).set(func(b *iosB, t []string) error { area6(b, t[1]).Type = "stub"; return nil }),
+			kw("default-cost", "Set the summary default-route cost for a stub area",
+				param("<0-16777215>", "Cost").set(func(b *iosB, t []string) error { area6(b, t[1]).DefaultCost = atoi(t[3]); return nil })),
 			kw("range", "Summarize routes matching prefix (border routers only)",
 				param("X:X::X/M", "Area range prefix",
 					kw("not-advertise", "DoNotAdvertise this range").set(func(b *iosB, t []string) error { return range6(b, t, true, 0) }),
@@ -2437,6 +2445,16 @@ func renderIOS(c *Config) string {
 			w(1, "redistribute %s", r)
 		}
 		for _, a := range o.Areas {
+			if a.Type == "stub" {
+				l := "area " + a.ID + " stub"
+				if a.NoSummary {
+					l += " no-summary"
+				}
+				w(1, "%s", l)
+			}
+			if a.DefaultCost > 0 {
+				w(1, "area %s default-cost %d", a.ID, a.DefaultCost)
+			}
 			for _, r := range a.Ranges {
 				l := "area " + a.ID + " range " + r.Prefix
 				if r.NotAdvertise {
