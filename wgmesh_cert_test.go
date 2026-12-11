@@ -246,3 +246,26 @@ func FuzzMeshCert(f *testing.F) {
 		_, _ = tr.verifyCert(b, certNow)
 	})
 }
+
+func TestMeshCertASN(t *testing.T) {
+	root := testKey(10)
+	tr := trustOf(root)
+	c := testCert("10.255.0.2", [32]byte{1}, testKey(11), certRoleSpoke, "203873:100")
+	c.ASN = 4200000002
+	got, err := tr.verifyCert(issueCert(c, root), certNow)
+	if err != nil || got.ASN != 4200000002 {
+		t.Fatalf("ASN %d, %v", got.ASN, err)
+	}
+	if err := got.checkASN(4200000002); err != nil {
+		t.Fatal(err)
+	}
+	if err := got.checkASN(4200000003); err == nil || !strings.Contains(err.Error(), "certificate says AS 4200000002") {
+		t.Fatalf("wrong origin AS accepted: %v", err)
+	}
+	// Without an ASN in the certificate, any origin is accepted.
+	c.ASN = 0
+	got, _ = tr.verifyCert(issueCert(c, root), certNow)
+	if err := got.checkASN(65000); err != nil {
+		t.Fatal(err)
+	}
+}

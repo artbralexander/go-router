@@ -34,6 +34,7 @@ const (
 	certNotBefore = 7
 	certNotAfter  = 8
 	certRootID    = 9
+	certASN       = 10 // optional: the site's ASN (one ASN per site, section 20)
 	certSignature = 127
 
 	certRoleSpoke  = 1
@@ -52,6 +53,7 @@ type wgCert struct {
 	NotBefore time.Time
 	NotAfter  time.Time
 	RootID    [8]byte // names the root key that signed it (rootKeyID)
+	ASN       uint32  // 0 = not bound to an ASN
 }
 
 // rootKeyID is the first 8 bytes of the SHA-256 of a root public key.
@@ -73,6 +75,9 @@ func (c *wgCert) tbs() []byte {
 	b = appendInner(b, certNotBefore, binary.BigEndian.AppendUint64(nil, uint64(c.NotBefore.Unix())))
 	b = appendInner(b, certNotAfter, binary.BigEndian.AppendUint64(nil, uint64(c.NotAfter.Unix())))
 	b = appendInner(b, certRootID, c.RootID[:])
+	if c.ASN != 0 {
+		b = appendInner(b, certASN, binary.BigEndian.AppendUint32(nil, c.ASN))
+	}
 	return b
 }
 
@@ -118,7 +123,7 @@ func parseCert(b []byte) (*wgCert, []byte, []byte, error) {
 			return nil, nil, nil, errCert
 		}
 		seen[typ] = true
-		fixed := map[uint8]int{certSerial: 8, certWGKey: 32, certSignKey: 32, certRole: 1, certRT: 8, certNotBefore: 8, certNotAfter: 8, certRootID: 8}
+		fixed := map[uint8]int{certSerial: 8, certWGKey: 32, certSignKey: 32, certRole: 1, certRT: 8, certNotBefore: 8, certNotAfter: 8, certRootID: 8, certASN: 4}
 		if n, ok := fixed[typ]; ok && l != n {
 			return nil, nil, nil, errCert
 		}
@@ -145,6 +150,8 @@ func parseCert(b []byte) (*wgCert, []byte, []byte, error) {
 			c.NotAfter = time.Unix(int64(binary.BigEndian.Uint64(x)), 0).UTC()
 		case certRootID:
 			c.RootID = [8]byte(x)
+		case certASN:
+			c.ASN = binary.BigEndian.Uint32(x)
 		default:
 			if typ >= 128 {
 				return nil, nil, nil, fmt.Errorf("%w: unknown critical field %d", errCert, typ)
@@ -230,6 +237,15 @@ func (t *meshTrust) acceptSite(s *wgSiteAdvert, tunnelType uint16, now time.Time
 		}
 	}
 	return c, nil
+}
+
+// checkASN applies section 20.1: an advertisement whose origin AS differs from the
+// ASN in the site's certificate is refused. Certificates without an ASN accept any.
+func (c *wgCert) checkASN(origin uint32) error {
+	if c.ASN != 0 && c.ASN != origin {
+		return fmt.Errorf("site %s: advertised from AS %d, certificate says AS %d", c.SiteID, origin, c.ASN)
+	}
+	return nil
 }
 
 // acceptObserved checks an observed endpoint record: the observer must hold a valid

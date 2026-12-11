@@ -1347,3 +1347,116 @@ change. The `nat-traversal` block is rejected for now:
 ```
 
 Milestone b2 shrinks to WAN watching and the IPv6/IPv4 path choice.
+
+## 20. One ASN per site, eBGP between sites (2026-12-11)
+
+**Decision:** every site, and every anchor, has its own ASN (private 4-byte ASNs, for
+example 4200000001 and up). Every mesh session is eBGP. This replaces the iBGP mesh in
+AS 203873 from sections 3 and 17. 203873 stays only as the RT's administrator field.
+
+### 20.1 Discovery for dynamic addresses (unchanged in purpose)
+
+- **Anchors keep static addresses.** They are the only addresses a site has to know.
+- **Each site dials every anchor:** an eBGP multihop discovery session over the Internet,
+  with TCP-AO or MD5, IPv4/IPv6 unicast. It carries only the site-ID route with the
+  WireGuard tunnel attribute (endpoint records with sequence numbers, the certificate,
+  the site signature).
+- **Anchors pass site-ID routes on to every other site** as ordinary eBGP transit. The AS
+  path gains the anchor's ASN, and that is harmless: discovery routes never reach a FIB
+  (section 17.2). Attribute 23 is optional transitive, so it crosses eBGP unchanged.
+- **A dynamic address change:**
+  1. the site sees it on `source-interface` and re-advertises with a newer sequence
+     number;
+  2. the anchors pass it on;
+  3. peers re-point their WireGuard endpoints.
+
+  WireGuard roaming usually recovers first. Nothing else about the site has to change.
+- **Anchors accept sites they cannot know by address or ASN:**
+  - **`remote-as external`** on dynamic neighbors: accept any ASN other than our own.
+    It is new; listen ranges take a fixed `remote-as` today.
+  - **The ASN goes into the certificate** (cert field 10, non-critical). An anchor or
+    site accepts a site advertisement only if the advertising AS matches the
+    certificate's ASN. For a route passed on by an anchor, the advertising AS is the
+    origin AS of the path. A site therefore cannot impersonate another site's AS, and a
+    rogue ASN on a dynamic session is refused.
+  - TCP keys stay mesh-wide (prefix keys, section 16.1). Identity comes from the
+    certificate.
+
+### 20.2 VPN sessions: eBGP between site loopbacks
+
+- VPN sessions run **site to site** over `wg-ctl`, between Loopback0 addresses. They are
+  eBGP, with `ebgp-multihop 2` (loopback to loopback) and `update-source Loopback0`.
+- **eBGP sets next-hop-self by default**, so a site's VPN routes carry its own site ID as
+  next hop. That is exactly what `next-hop wireguard-overlay` resolves.
+- **Neighbors can be created automatically:** `neighbor MESH-VPN auto-discover` creates a
+  VPN neighbor for every accepted site advertisement:
+  - its address is the site ID;
+  - its remote AS is the certificate's ASN;
+  - it is removed when the site's discovery route is withdrawn.
+
+  This avoids listing every other site on every site. A static `neighbor 10.255.0.1
+  peer-group MESH-VPN` still works.
+- **Anchors do not carry VPN routes** in this model. They would need
+  `next-hop-unchanged` (it exists) and would add their AS to every VPN path. They stay
+  discovery-only, which also keeps tenant routes off them.
+- **Route-target filtering:** as on any eBGP VPN speaker, a site keeps only the VPN
+  routes whose RTs one of its VRFs imports. There is no transit of VPN routes between
+  sites, so nothing more is needed.
+
+### 20.3 Loop prevention and the core
+
+- **The AS path does the work** that SoO and the direction rules did in section 7:
+  - a route from site A (AS 4200000001) that comes back to A is dropped;
+  - routes between sites never loop through a third site.
+- **Option A cores with the same ASN at every site** (for example every core PE in AS
+  65100): site B's PE would drop routes from site A's core, because 65100 is already in
+  the path. Use the existing `neighbor <PE> as-override` on the go-router's VRF neighbor
+  toward its PE, as on a hub-and-spoke CE. Or use `allowas-in` on the PEs. **SoO stays
+  on as a safety net** against a route going back into the core it came from at
+  multi-homed sites.
+- **Mesh paths compare by AS path length** like any eBGP paths. A prefix reachable at
+  two sites is preferred at the nearer AS path unless policy says otherwise. Per-site
+  RDs (section 18.2) keep both paths visible.
+
+### 20.4 Configuration, site B
+
+```
+router bgp 4200000002
+ bgp router-id 10.255.0.2
+ neighbor MESH-DISCOVERY peer-group
+ neighbor MESH-DISCOVERY remote-as external
+ neighbor MESH-DISCOVERY ebgp-multihop 255
+ neighbor MESH-DISCOVERY ao MESH-AO
+ neighbor 95.179.224.115 peer-group MESH-DISCOVERY
+ neighbor 2a06:a005:128f::1 peer-group MESH-DISCOVERY
+ !
+ neighbor MESH-VPN peer-group
+ neighbor MESH-VPN remote-as external
+ neighbor MESH-VPN ebgp-multihop 2
+ neighbor MESH-VPN update-source Loopback0
+ neighbor MESH-VPN transport overlay
+ neighbor MESH-VPN auto-discover
+ !
+ address-family ipv4 unicast
+  neighbor MESH-DISCOVERY activate
+  neighbor MESH-DISCOVERY tunnel-encapsulation wireguard send receive
+  network 10.255.0.2 mask 255.255.255.255
+ address-family vpnv4
+  neighbor MESH-VPN activate
+  neighbor MESH-VPN send-community extended
+  neighbor MESH-VPN next-hop wireguard-overlay
+ address-family ipv4 vrf RED
+  neighbor 10.0.100.2 remote-as 65100
+  neighbor 10.0.100.2 as-override
+  neighbor 10.0.100.2 activate
+```
+
+The anchor is the same with `bgp listen range 0.0.0.0/0 peer-group MESH-DISCOVERY` (and
+`::/0`), and no VPN or VRF parts.
+
+### 20.5 New grammar from this section
+
+- `neighbor X remote-as external`, on static and dynamic neighbors.
+- `neighbor PG auto-discover`.
+- Certificate field 10: ASN. `bgprouter mesh cert issue --asn N`.
+- Prefix-scoped TCP-AO/MD5 keys on listen ranges.
