@@ -27,6 +27,7 @@ type bgpPath struct {
 	importKey string
 	vpn       *vpnImport
 	stale     bool // kept from a restarting peer (graceful restart helper)
+	damped    bool // suppressed by route flap dampening
 }
 
 // vpnImport is the data plane information of an imported VPN route.
@@ -122,6 +123,7 @@ func (b *BGP) withdrawPath(s *session, n nlri) {
 	if s.adjIn != nil {
 		delete(s.adjIn, n)
 	}
+	b.dampWithdraw(s, n)
 	b.removePath(n, s)
 }
 
@@ -151,11 +153,13 @@ func (b *BGP) importPath(s *session, n nlri, a *pathAttrs, extra []byte) {
 			if x.src != s {
 				s.nrecv++
 			}
+			np.damped = b.dampImport(s, n, x, np)
 			d.paths[i] = np
 			b.recompute(n)
 			return
 		}
 	}
+	np.damped = b.dampImport(s, n, nil, np)
 	d.paths = append(d.paths, np)
 	s.nrecv++
 	b.recompute(n)
@@ -594,10 +598,19 @@ func (b *BGP) recompute(n nlri) {
 	if d == nil {
 		return
 	}
-	best := b.selectBest(d.paths)
+	usable := d.paths
+	if b.damp != nil {
+		usable = make([]*bgpPath, 0, len(d.paths))
+		for _, x := range d.paths {
+			if !x.damped {
+				usable = append(usable, x)
+			}
+		}
+	}
+	best := b.selectBest(usable)
 	var multi []*bgpPath
 	if n.Fam == famIPv4 || n.Fam == famIPv6 {
-		multi = b.multipaths(d.paths, best)
+		multi = b.multipaths(usable, best)
 	}
 	if len(d.paths) == 0 {
 		delete(b.dests, n)

@@ -46,9 +46,11 @@ type BGPConfig struct {
 	Networks     []string `json:"networks"`
 	// MulticastNetworks are originated into the IPv4/IPv6 multicast address
 	// families (SAFI 2); the family follows from the prefix.
-	MulticastNetworks []string         `json:"multicast_networks,omitempty"`
-	Redistribute      []string         `json:"redistribute"`
-	Neighbors         []NeighborConfig `json:"neighbors"`
+	MulticastNetworks []string `json:"multicast_networks,omitempty"`
+	// Dampening enables route flap dampening for eBGP routes.
+	Dampening    *DampeningConfig `json:"dampening,omitempty"`
+	Redistribute []string         `json:"redistribute"`
+	Neighbors    []NeighborConfig `json:"neighbors"`
 	// route-maps applied at origination: per network prefix and per redistributed protocol
 	NetworkRouteMap map[string]string `json:"network_route_maps,omitempty"`
 	RedistRouteMap  map[string]string `json:"redistribute_route_maps,omitempty"`
@@ -565,6 +567,11 @@ func (c *Config) validatePolicy() error {
 			if t != "standard" && t != "extended" && t != "large" {
 				return fmt.Errorf("%s: no_send_community must be standard, extended or large", w)
 			}
+		}
+	}
+	if c.BGP.Dampening != nil {
+		if err := c.BGP.Dampening.validate(); err != nil {
+			return err
 		}
 	}
 	for _, s := range c.BGP.MulticastNetworks {

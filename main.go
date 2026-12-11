@@ -500,6 +500,15 @@ func (r *Router) apiHandler() http.Handler {
 	}
 	mux.HandleFunc("/api/bgp/received", adjRIB(true))
 	mux.HandleFunc("/api/bgp/advertised", adjRIB(false))
+	mux.HandleFunc("/api/bgp/dampened", func(w http.ResponseWriter, req *http.Request) {
+		if b := bgpFor(w, req); b != nil {
+			st := b.DampeningStatus()
+			if st == nil {
+				st = []DampenedPath{}
+			}
+			js(w, st)
+		}
+	})
 	mux.HandleFunc("/api/bgp/rib", func(w http.ResponseWriter, req *http.Request) {
 		if b := bgpFor(w, req); b != nil {
 			js(w, b.RIBStatus())

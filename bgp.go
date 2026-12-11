@@ -33,6 +33,7 @@ type BGP struct {
 
 	mu        sync.Mutex // guards everything below (the BGP RIB)
 	dests     map[nlri]*bgpDest
+	damp      *dampStatus // route flap dampening, nil when off
 	sessions  map[*session]struct{}
 	networks  map[netip.Prefix]bool
 	mnetworks map[netip.Prefix]bool // multicast-family networks
@@ -107,6 +108,12 @@ func newBGP(cfg *BGPConfig, routerID netip.Addr, mrib *MainRIB) (*BGP, error) {
 		b.peers[a] = p
 	}
 	b.initAggregates()
+	if cfg.Dampening != nil {
+		if err := cfg.Dampening.validate(); err != nil {
+			return nil, err
+		}
+		b.damp = newDamp(cfg.Dampening)
+	}
 	b.mnetworks = map[netip.Prefix]bool{}
 	for _, s := range cfg.MulticastNetworks {
 		p, err := netip.ParsePrefix(s)
@@ -129,6 +136,9 @@ func newBGP(cfg *BGPConfig, routerID netip.Addr, mrib *MainRIB) (*BGP, error) {
 }
 
 func (b *BGP) Run(ctx context.Context) error {
+	if b.damp != nil {
+		go b.dampLoop(ctx, 5*time.Second)
+	}
 	b.mu.Lock()
 	for p := range b.mnetworks {
 		b.originate(mcastNLRI(p), &pathAttrs{Origin: originIGP}, "")

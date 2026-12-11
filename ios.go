@@ -1210,6 +1210,17 @@ func buildIOSGrammar() map[string]*cliNode {
 			kw("router-id", "Override configured router identifier",
 				param("A.B.C.D", "Router ID").set(func(b *iosB, t []string) error { b.c.RouterID = t[2]; return nil })),
 			kw("always-compare-med", "Allow comparing MED from different neighbors").set(func(b *iosB, _ []string) error { b.c.BGP.AlwaysCompareMED = true; return nil }),
+			kw("dampening", "Enable route-flap dampening",
+				param("<1-45>", "Half-life in minutes",
+					param("<1-20000>", "Reuse limit",
+						param("<1-20000>", "Suppress limit",
+							param("<1-255>", "Maximum suppress time in minutes").set(func(b *iosB, t []string) error {
+								b.c.BGP.Dampening = &DampeningConfig{HalfLife: atoi(t[2]), Reuse: atoi(t[3]), Suppress: atoi(t[4]), MaxSuppress: atoi(t[5])}
+								return nil
+							})))).set(func(b *iosB, t []string) error {
+					b.c.BGP.Dampening = &DampeningConfig{HalfLife: atoi(t[2])}
+					return nil
+				})).set(func(b *iosB, _ []string) error { b.c.BGP.Dampening = &DampeningConfig{}; return nil }),
 			kw("deterministic-med", "Pick the best-MED path among paths advertised by the neighboring AS").set(func(b *iosB, _ []string) error { b.c.BGP.DeterministicMED = true; return nil }),
 			kw("bestpath", "Change the default bestpath selection",
 				kw("as-path", "AS-path attribute",
@@ -2254,6 +2265,10 @@ func renderIOS(c *Config) string {
 			if o.on {
 				w(1, "%s", o.text)
 			}
+		}
+		if dp := bg.Dampening; dp != nil {
+			c := dp.withDefaults()
+			w(1, "bgp dampening %d %d %d %d", c.HalfLife, c.Reuse, c.Suppress, c.MaxSuppress)
 		}
 		if bg.DefaultLocalPref != 0 {
 			w(1, "bgp default local-preference %d", bg.DefaultLocalPref)

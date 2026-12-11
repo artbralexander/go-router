@@ -171,6 +171,10 @@ func cliTree() *cliNode {
 			addr, pfx = "X:X::X", "X:X::X/M"
 		}
 		out := []*cliNode{kw("summary", "Summary of BGP neighbor status").do(func(c *cliCtx, _ []string) error { return c.showBGPSummary(fam) })}
+		if fam == "ipv4-unicast" || fam == "ipv6-unicast" {
+			out = append(out, kw("dampened-paths", "Display paths suppressed due to dampening").do(func(c *cliCtx, _ []string) error { return c.showDampened(fam) }),
+				kw("flap-statistics", "Display flap statistics of routes").do(func(c *cliCtx, _ []string) error { return c.showDampened(fam) }))
+		}
 		if fam != "l2vpn-evpn" {
 			out = append(out,
 				param(addr, "Network in the BGP routing table (longest match)").do(func(c *cliCtx, a []string) error { return c.showBGPPrefix(fam, a[0]) }),

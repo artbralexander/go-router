@@ -127,6 +127,16 @@ export it to an iBGP peer, 1.8 GB of heap (about 1.5 KB per destination with two
 Attribute sets are shared between routes, UPDATEs pack routes with identical attributes,
 and the main RIB keeps one entry per prefix.
 
+### Route flap dampening
+
+`bgp dampening [HALF-LIFE [REUSE SUPPRESS MAX-SUPPRESS]]` (defaults 15 min, 750, 2000,
+60 min) applies RFC 2439 dampening to eBGP routes, with FRR's penalties: 1000 per
+withdrawal and 500 per attribute change. A route whose penalty reaches the suppress limit
+stays in the table but is not selected or advertised until the penalty decays below the
+reuse limit (checked every 5 s). iBGP routes are never dampened. `show ip bgp
+dampened-paths` (also `flap-statistics`) lists routes with a history. Not implemented:
+per-neighbor or route-map dampening parameters, and clearing history on session reset.
+
 ### Communities
 
 | Type | Formats |

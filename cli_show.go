@@ -894,3 +894,37 @@ func (c *cliCtx) showVRF(detail bool) error {
 	}
 	return nil
 }
+
+// showDampened lists routes with a flap history, FRR's "dampened-paths" layout.
+func (c *cliCtx) showDampened(fam string) error {
+	var ps []DampenedPath
+	if err := c.get("/api/bgp/dampened", &ps); err != nil {
+		return err
+	}
+	var buf strings.Builder
+	w := tabwriter.NewWriter(&buf, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(w, " \tNetwork\tFrom\tReuse\tPenalty\tFlaps")
+	n := 0
+	for _, p := range ps {
+		if p.Family != fam {
+			continue
+		}
+		mark := " "
+		if p.Damped {
+			mark = "d"
+		}
+		reuse := p.Reuse
+		if reuse == "" {
+			reuse = "-"
+		}
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%d\t%d\n", mark, p.Prefix, p.Peer, reuse, p.Penalty, p.Flaps)
+		n++
+	}
+	w.Flush()
+	if n == 0 {
+		fmt.Fprintln(c.out, "No flap-dampened routes")
+		return nil
+	}
+	fmt.Fprint(c.out, buf.String())
+	return nil
+}
