@@ -124,6 +124,7 @@ type BFD struct {
 	listen func(port int) (bfdListener, error)
 	rnd    *rand.Rand
 	once   sync.Once
+	srcFor func(peer netip.Addr) netip.Addr
 }
 
 func newBFD(cfg *BFDConfig) *BFD {
@@ -132,7 +133,7 @@ func newBFD(cfg *BFDConfig) *BFD {
 	}
 	b := &BFD{cfg: cfg, log: slog.With("proto", "bfd"), sessions: map[bfdKey]*bfdSession{},
 		byDisc: map[uint32]*bfdSession{}, profiles: map[string]BFDProfile{},
-		dial: dialBFD, listen: listenBFD, rnd: rand.New(rand.NewSource(time.Now().UnixNano()))}
+		dial: dialBFD, listen: listenBFD, srcFor: routeSource, rnd: rand.New(rand.NewSource(time.Now().UnixNano()))}
 	b.nextDisc = uint32(b.rnd.Int31n(1<<20)) + 1
 	for _, p := range cfg.Profiles {
 		b.profiles[p.Name] = p
@@ -271,12 +272,20 @@ func (b *BFD) addConfigured() {
 // Watch asks BFD to monitor a peer for a client. cb is called (without locks
 // held) whenever the session enters or leaves Up. cancel stops the watch.
 func (b *BFD) Watch(peer, local netip.Addr, iface string, multi bool, profile string, cb func(up bool)) (cancel func()) {
+	if !local.IsValid() && multi && b.srcFor != nil {
+		// Name the session by the address the route would use, so a client that
+		// gives the address and one that does not share one session.
+		local = b.srcFor(peer)
+	}
 	b.mu.Lock()
 	k := bfdKey{peer, local, iface, multi}
 	s := b.sessions[k]
 	if s == nil {
 		mult, rx, tx, pas, shut := b.resolveParams(profile, BFDProfile{})
 		s = b.newSession(k, mult, rx, tx, pas, shut)
+		// Client sessions accept any TTL from a multihop peer (FRR does the same):
+		// the peer may be several hops away. Configured peers default to 254.
+		s.minTTL = 1
 	}
 	b.nextCli++
 	id := b.nextCli

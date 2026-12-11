@@ -145,7 +145,12 @@ func (b *BGP) Run(ctx context.Context) error {
 		<-ctx.Done()
 		ln.Close()
 	}()
-	for _, p := range b.peerMap() {
+	for a, p := range b.peerMap() {
+		if p.cfg.Password != "" {
+			if err := listenerMD5(ln, a, p.cfg.Password); err != nil {
+				b.log.Warn("tcp md5 key for incoming connections", "peer", a, "err", err)
+			}
+		}
 		go p.run(ctx)
 	}
 	go b.redistLoop(ctx)
@@ -175,6 +180,11 @@ func (b *BGP) Run(ctx context.Context) error {
 			b.log.Info("rejecting connection: neighbor shut down", "addr", ra)
 			conn.Close()
 			continue
+		}
+		if ttl, minTTL := bgpTTLs(&p.cfg); ttl != 0 || minTTL != 0 {
+			if err := connTTLs(conn, ttl, minTTL); err != nil {
+				b.log.Warn("ttl settings on incoming connection", "peer", ra, "err", err)
+			}
 		}
 		go p.handleConn(conn, false)
 	}
@@ -323,7 +333,8 @@ func (p *Peer) watchBFD() func() {
 		return nil
 	}
 	local, _ := netip.ParseAddr(p.cfg.LocalAddress)
-	multi := p.ibgp || p.cfg.EBGPMultihop > 1
+	// FRR runs BFD multihop for iBGP, ebgp-multihop and GTSM neighbors.
+	multi := p.ibgp || p.cfg.EBGPMultihop > 1 || p.cfg.TTLSecurity > 0
 	if multi && !local.IsValid() {
 		p.bgp.log.Warn("bfd multihop needs local-address; session uses the route's source", "peer", p.addr)
 	}
@@ -359,9 +370,8 @@ func (p *Peer) run(ctx context.Context) {
 			if la, err := netip.ParseAddr(p.cfg.LocalAddress); err == nil {
 				d.LocalAddr = &net.TCPAddr{IP: la.AsSlice()}
 			}
-			if vrf := p.bgp.vrf; vrf != "" {
-				d.Control = bindToDevice(vrf)
-			}
+			ttl, minTTL := bgpTTLs(&p.cfg)
+			d.Control = bgpDialControl(p.bgp.vrf, p.addr, p.cfg.Password, ttl, minTTL)
 			conn, err := d.DialContext(ctx, "tcp", netip.AddrPortFrom(p.addr, uint16(p.cfg.Port)).String())
 			if err == nil {
 				go p.handleConn(conn, true)

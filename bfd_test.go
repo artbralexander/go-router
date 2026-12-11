@@ -569,3 +569,27 @@ func TestBFDStaticRouteFollowsSession(t *testing.T) {
 	w.mu.Unlock()
 	eventually(t, 5*time.Second, "route withdrawn when BFD goes down", func() bool { return !has() })
 }
+
+// A client that names the local address and one that does not share one multihop session.
+func TestBFDWatchSharesSession(t *testing.T) {
+	w := newBFDWire()
+	a := w.node(t, "10.0.0.1", BFDConfig{})
+	a.srcFor = func(netip.Addr) netip.Addr { return netip.MustParseAddr("10.0.0.1") }
+	peer := netip.MustParseAddr("10.0.0.2")
+	c1 := a.Watch(peer, netip.Addr{}, "", true, "", func(bool) {})
+	c2 := a.Watch(peer, netip.MustParseAddr("10.0.0.1"), "", true, "", func(bool) {})
+	if n := len(a.Status().Peers); n != 1 {
+		t.Fatalf("%d sessions, want one shared", n)
+	}
+	if p := a.Status().Peers[0]; p.Clients != 2 || p.Local != "10.0.0.1" {
+		t.Errorf("%+v", p)
+	}
+	c1()
+	if n := len(a.Status().Peers); n != 1 {
+		t.Error("session removed while a client remains")
+	}
+	c2()
+	if n := len(a.Status().Peers); n != 0 {
+		t.Error("session kept with no clients")
+	}
+}

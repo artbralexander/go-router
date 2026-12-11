@@ -90,3 +90,18 @@ func linkLocalOf(iface string) netip.Addr {
 	}
 	return netip.Addr{}
 }
+
+// routeSource returns the local address the kernel would use to reach peer.
+func routeSource(peer netip.Addr) netip.Addr {
+	c, err := net.Dial("udp", netip.AddrPortFrom(peer, bfdPortMulti).String())
+	if err != nil {
+		return netip.Addr{}
+	}
+	defer c.Close()
+	if ua, ok := c.LocalAddr().(*net.UDPAddr); ok {
+		if a, ok := netip.AddrFromSlice(ua.IP); ok {
+			return a.Unmap()
+		}
+	}
+	return netip.Addr{}
+}

@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"net"
 	"net/netip"
@@ -12,6 +13,7 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unsafe"
 )
 
 // ---------------------------------------------------------------------------
@@ -525,4 +527,122 @@ func bindToDevice(dev string) func(network, address string, c syscall.RawConn) e
 		}
 		return serr
 	}
+}
+
+// ---------------------------------------------------------------------------
+// BGP socket options: TCP MD5, TTL and minimum TTL
+// ---------------------------------------------------------------------------
+
+const (
+	tcpMD5SigOpt  = 14 // TCP_MD5SIG
+	ipMinTTL      = 21 // IP_MINTTL
+	ipv6MinHopCnt = 73 // IPV6_MINHOPCOUNT
+)
+
+func setsockoptBytes(fd, level, opt int, b []byte) error {
+	_, _, e := syscall.Syscall6(syscall.SYS_SETSOCKOPT, uintptr(fd), uintptr(level), uintptr(opt),
+		uintptr(unsafe.Pointer(&b[0])), uintptr(len(b)), 0)
+	if e != 0 {
+		return e
+	}
+	return nil
+}
+
+// applyTTLs sets the outgoing TTL and the incoming minimum TTL on a TCP socket.
+func applyTTLs(fd int, v6 bool, ttl, minTTL int) error {
+	if v6 {
+		if ttl > 0 {
+			if err := syscall.SetsockoptInt(fd, syscall.IPPROTO_IPV6, syscall.IPV6_UNICAST_HOPS, ttl); err != nil {
+				return err
+			}
+		}
+		if minTTL > 0 {
+			return syscall.SetsockoptInt(fd, syscall.IPPROTO_IPV6, ipv6MinHopCnt, minTTL)
+		}
+		return nil
+	}
+	if ttl > 0 {
+		if err := syscall.SetsockoptInt(fd, syscall.IPPROTO_IP, syscall.IP_TTL, ttl); err != nil {
+			return err
+		}
+	}
+	if minTTL > 0 {
+		return syscall.SetsockoptInt(fd, syscall.IPPROTO_IP, ipMinTTL, minTTL)
+	}
+	return nil
+}
+
+// bgpDialControl prepares an outgoing BGP socket: device binding for a VRF, the
+// MD5 key for the peer, and the TTL settings, all before connect.
+func bgpDialControl(vrf string, peer netip.Addr, password string, ttl, minTTL int) func(network, address string, c syscall.RawConn) error {
+	if vrf == "" && password == "" && ttl == 0 && minTTL == 0 {
+		return nil
+	}
+	return func(network, _ string, c syscall.RawConn) error {
+		var serr error
+		err := c.Control(func(fd uintptr) {
+			f := int(fd)
+			v6 := network == "tcp6"
+			if vrf != "" {
+				if serr = syscall.BindToDevice(f, vrf); serr != nil {
+					return
+				}
+			}
+			if password != "" {
+				b, err := tcpMD5Sig(peer, password, v6)
+				if err != nil {
+					serr = err
+					return
+				}
+				if serr = setsockoptBytes(f, syscall.IPPROTO_TCP, tcpMD5SigOpt, b); serr != nil {
+					return
+				}
+			}
+			serr = applyTTLs(f, v6, ttl, minTTL)
+		})
+		if err != nil {
+			return err
+		}
+		return serr
+	}
+}
+
+// listenerMD5 installs an MD5 key for a peer on the listening socket.
+func listenerMD5(ln net.Listener, peer netip.Addr, password string) error {
+	tl, ok := ln.(*net.TCPListener)
+	if !ok {
+		return errors.New("not a TCP listener")
+	}
+	rc, err := tl.SyscallConn()
+	if err != nil {
+		return err
+	}
+	v6 := tl.Addr().(*net.TCPAddr).IP.To4() == nil
+	b, err := tcpMD5Sig(peer, password, v6)
+	if err != nil {
+		return err
+	}
+	var serr error
+	if err := rc.Control(func(fd uintptr) { serr = setsockoptBytes(int(fd), syscall.IPPROTO_TCP, tcpMD5SigOpt, b) }); err != nil {
+		return err
+	}
+	return serr
+}
+
+// connTTLs applies TTL settings to an accepted connection.
+func connTTLs(conn net.Conn, ttl, minTTL int) error {
+	tc, ok := conn.(*net.TCPConn)
+	if !ok || (ttl == 0 && minTTL == 0) {
+		return nil
+	}
+	rc, err := tc.SyscallConn()
+	if err != nil {
+		return err
+	}
+	v6 := tc.RemoteAddr().(*net.TCPAddr).IP.To4() == nil
+	var serr error
+	if err := rc.Control(func(fd uintptr) { serr = applyTTLs(int(fd), v6, ttl, minTTL) }); err != nil {
+		return err
+	}
+	return serr
 }
