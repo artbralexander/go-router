@@ -1,0 +1,26 @@
+{
+  "router_id": "10.255.0.33",
+  "api": "127.0.0.1:8179",
+  "isis": {
+    "net": "49.0001.0000.0000.0033.00",
+    "hostname": "i3",
+    "is_type": "level-1",
+    "redistribute": [],
+    "interfaces": [
+      {
+        "address": "10.100.15.12",
+        "metric": 10,
+        "network": "point-to-point"
+      },
+      {
+        "address": "10.100.16.11",
+        "metric": 10,
+        "network": "point-to-point"
+      },
+      {
+        "address": "10.255.0.33",
+        "passive": true
+      }
+    ]
+  }
+}

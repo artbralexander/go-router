@@ -118,6 +118,22 @@
         "families": [
           "ipv6"
         ]
+      },
+      {
+        "address": "10.100.13.12",
+        "remote_as": 65400,
+        "description": "i1",
+        "families": [
+          "ipv4"
+        ]
+      },
+      {
+        "address": "fd00:100:13::12",
+        "remote_as": 65400,
+        "description": "i1-v6",
+        "families": [
+          "ipv6"
+        ]
       }
     ],
     "redistribute": []

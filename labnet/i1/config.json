@@ -1,0 +1,57 @@
+{
+  "router_id": "10.255.0.31",
+  "api": "127.0.0.1:8179",
+  "isis": {
+    "net": "49.0001.0000.0000.0031.00",
+    "hostname": "i1",
+    "is_type": "level-1-2",
+    "redistribute": [],
+    "interfaces": [
+      {
+        "address": "10.100.14.11",
+        "metric": 10,
+        "network": "point-to-point"
+      },
+      {
+        "address": "10.100.16.12",
+        "metric": 10,
+        "network": "point-to-point"
+      },
+      {
+        "address": "10.255.0.31",
+        "passive": true
+      }
+    ],
+    "set_attached_bit": true
+  },
+  "bgp": {
+    "asn": 65400,
+    "hold_time": 30,
+    "graceful_restart": true,
+    "networks": [
+      "10.255.0.31/32",
+      "fd00:255::31/128"
+    ],
+    "neighbors": [
+      {
+        "address": "10.100.13.11",
+        "remote_as": 65000,
+        "description": "e1",
+        "families": [
+          "ipv4"
+        ]
+      },
+      {
+        "address": "fd00:100:13::11",
+        "remote_as": 65000,
+        "description": "e1-v6",
+        "families": [
+          "ipv6"
+        ]
+      }
+    ],
+    "redistribute": [
+      "isis"
+    ]
+  }
+}

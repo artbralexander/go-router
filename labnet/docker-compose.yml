@@ -88,6 +88,7 @@ services:
       l6: {ipv4_address: 10.100.6.11, ipv6_address: "fd00:100:6::11"}
       l9: {ipv4_address: 10.100.9.11, ipv6_address: "fd00:100:9::11"}
       l11: {ipv4_address: 10.100.11.11, ipv6_address: "fd00:100:11::11"}
+      l13: {ipv4_address: 10.100.13.11, ipv6_address: "fd00:100:13::11"}
 
   e2:
     <<: *frr
@@ -147,6 +148,48 @@ services:
       l11: {ipv4_address: 10.100.11.12, ipv6_address: "fd00:100:11::12"}
       l12: {ipv4_address: 10.100.12.12, ipv6_address: "fd00:100:12::12"}
 
+  i1:
+    <<: *go
+    container_name: n-i1
+    hostname: i1
+    environment:
+      LO_ADDRS: "10.255.0.31/32 fd00:255::31/128"
+    volumes:
+      - ./i1/config.json:/etc/bgprouter/config.json:ro
+      - ./go-start.sh:/go-start.sh:ro
+    networks:
+      l13: {ipv4_address: 10.100.13.12, ipv6_address: "fd00:100:13::12"}
+      l14: {ipv4_address: 10.100.14.11, ipv6_address: "fd00:100:14::11"}
+      l16: {ipv4_address: 10.100.16.12, ipv6_address: "fd00:100:16::12"}
+
+  i2:
+    <<: *frr
+    container_name: n-i2
+    hostname: i2
+    environment:
+      IFMAP:  "10.100.14.12:l14 10.100.15.11:l15"
+    volumes:
+      - ./frr-start.sh:/frr-start.sh:ro
+      - ../lab/daemons:/etc/frr/daemons
+      - ../lab/vtysh.conf:/etc/frr/vtysh.conf
+      - ./i2/frr.conf:/etc/frr/frr.conf
+    networks:
+      l14: {ipv4_address: 10.100.14.12, ipv6_address: "fd00:100:14::12"}
+      l15: {ipv4_address: 10.100.15.11, ipv6_address: "fd00:100:15::11"}
+
+  i3:
+    <<: *go
+    container_name: n-i3
+    hostname: i3
+    environment:
+      LO_ADDRS: "10.255.0.33/32 fd00:255::33/128"
+    volumes:
+      - ./i3/config.json:/etc/bgprouter/config.json:ro
+      - ./go-start.sh:/go-start.sh:ro
+    networks:
+      l15: {ipv4_address: 10.100.15.12, ipv6_address: "fd00:100:15::12"}
+      l16: {ipv4_address: 10.100.16.11, ipv6_address: "fd00:100:16::11"}
+
 networks:
   l1:
     enable_ipv6: true
@@ -184,3 +227,15 @@ networks:
   l12:
     enable_ipv6: true
     ipam: {config: [{subnet: 10.100.12.0/24}, {subnet: "fd00:100:12::/64"}]}
+  l13:
+    enable_ipv6: true
+    ipam: {config: [{subnet: 10.100.13.0/24}, {subnet: "fd00:100:13::/64"}]}
+  l14:
+    enable_ipv6: true
+    ipam: {config: [{subnet: 10.100.14.0/24}, {subnet: "fd00:100:14::/64"}]}
+  l15:
+    enable_ipv6: true
+    ipam: {config: [{subnet: 10.100.15.0/24}, {subnet: "fd00:100:15::/64"}]}
+  l16:
+    enable_ipv6: true
+    ipam: {config: [{subnet: 10.100.16.0/24}, {subnet: "fd00:100:16::/64"}]}

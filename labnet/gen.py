@@ -21,10 +21,14 @@ NODES = {  # name: (kind, asn, loopback index)
     "c1": ("go", 65000, 1), "c2": ("frr", 65000, 2), "c3": ("go", 65000, 3), "c4": ("frr", 65000, 4),
     "e1": ("go", 65000, 5), "e2": ("frr", 65000, 6),
     "isp1": ("frr", 65100, 11), "isp2": ("frr", 65200, 12), "cust": ("go", 65300, 21),
+    "i1": ("go", 65400, 31), "i2": ("frr", 65400, 32), "i3": ("go", 65400, 33),   # IS-IS branch (AS 65400)
 }
+EXT = ("isp1", "isp2", "cust", "i1")
+BRANCH = ["i1", "i2", "i3"]
 CORE = ["c1", "c2", "c3", "c4", "e1", "e2"]
 LINKS = [("c1", "c2"), ("c2", "c3"), ("c3", "c4"), ("c4", "c1"), ("e1", "c1"), ("e1", "c2"), ("e2", "c3"),
-         ("e2", "c4"), ("e1", "isp1"), ("e2", "isp2"), ("e1", "cust"), ("e2", "cust")]
+         ("e2", "c4"), ("e1", "isp1"), ("e2", "isp2"), ("e1", "cust"), ("e2", "cust"),
+         ("e1", "i1"), ("i1", "i2"), ("i2", "i3"), ("i3", "i1")]
 RRS = ["c1", "c2"]
 
 
@@ -75,14 +79,14 @@ def go_config(n):
             bgp["cluster_id"] = "10.255.0.100"
         ospf = {"area": "0.0.0.0", "interfaces": [], "redistribute": []}
         for m, a in addr[n].items():
-            if m in ("isp1", "isp2", "cust"):
+            if m in EXT:
                 continue
             ospf["interfaces"].append({"address": a, "cost": 10})
         ospf["interfaces"].append({"address": lo(n), "passive": True})
         cfg["ospf"] = ospf
         o6 = {"area": "0.0.0.0", "interfaces": [], "redistribute": []}
         for m, a in addr6[n].items():
-            if m not in ("isp1", "isp2", "cust"):
+            if m not in EXT:
                 o6["interfaces"].append({"name": a, "network": "broadcast", "cost": 10})
         o6["interfaces"].append({"name": lo6(n), "passive": True})
         cfg["ospf6"] = o6
@@ -92,13 +96,35 @@ def go_config(n):
         nbrs.append({"address": addr["cust"]["e1"], "remote_as": 65300, "description": "cust", "families": ["ipv4"]})
         nbrs.append({"address": addr6["isp1"]["e1"], "remote_as": 65100, "description": "isp1-v6", "families": ["ipv6"], "route_map_in": "ISP1-IN"})
         nbrs.append({"address": addr6["cust"]["e1"], "remote_as": 65300, "description": "cust-v6", "families": ["ipv6"]})
+        nbrs.append({"address": addr["i1"]["e1"], "remote_as": 65400, "description": "i1", "families": ["ipv4"]})
+        nbrs.append({"address": addr6["i1"]["e1"], "remote_as": 65400, "description": "i1-v6", "families": ["ipv6"]})
         policy = {"route_maps": {"ISP1-IN": [{"seq": 10, "action": "permit", "set": {"local_preference": 200}}]}}
     if n == "cust":
         for e in ("e1", "e2"):
             nbrs.append({"address": addr[e]["cust"], "remote_as": 65000, "description": e, "families": ["ipv4"]})
             nbrs.append({"address": addr6[e]["cust"], "remote_as": 65000, "description": e + "-v6", "families": ["ipv6"]})
         bgp["networks"] = ["198.51.100.0/24", "2001:db8:300::/48"]
-    cfg["bgp"] = bgp
+    if n in BRANCH:
+        isis = {"net": f"49.0001.0000.0000.{idx:04d}.00", "hostname": n, "is_type": "level-1-2" if n == "i1" else "level-1",
+                "redistribute": [], "interfaces": []}
+        if n == "i1":
+            isis["set_attached_bit"] = True      # L1 routers in the branch install a default route towards us
+            isis["redistribute"] = []
+        for m, a in addr[n].items():
+            if m in BRANCH:
+                isis["interfaces"].append({"address": a, "metric": 10, "network": "point-to-point"})
+        isis["interfaces"].append({"address": lo(n), "passive": True})
+        cfg["isis"] = isis
+    if n == "i1":
+        for m, a in (("e1", addr["e1"]["i1"]),):
+            nbrs.append({"address": a, "remote_as": 65000, "description": "e1", "families": ["ipv4"]})
+            nbrs.append({"address": addr6["e1"]["i1"], "remote_as": 65000, "description": "e1-v6", "families": ["ipv6"]})
+        bgp["networks"] = [f"{lo(n)}/32", f"{lo6(n)}/128"]
+        bgp["redistribute"] = ["isis"]
+    if n in BRANCH and n != "i1":
+        bgp = None
+    if bgp:
+        cfg["bgp"] = bgp
     if policy:
         cfg["policy"] = policy
     return json.dumps(cfg, indent=2) + "\n"
@@ -114,15 +140,22 @@ def frr_config(n):
         o.append(f" ip address 100.{1 if n == 'isp1' else 2}.255.1/24")  # test host address
         o.append(f" ipv6 address 2001:db8:{1 if n == 'isp1' else 2}:ffff::1/64")
     o.append("!")
+    if n == "i2":   # IS-IS branch router (level 1 only), no BGP
+        o[o.index("interface lo") + 3:o.index("interface lo") + 3] = [" ip router isis BR", " ipv6 router isis BR", " isis passive"]
+        for m in addr[n]:
+            o += [f"interface l{link_of[(n, m)]}", " ip router isis BR", " ipv6 router isis BR", " isis network point-to-point",
+                  " isis circuit-type level-1", "!"]
+        o += ["router isis BR", f" net 49.0001.0000.0000.{idx:04d}.00", " is-type level-1", " metric-style wide", "!"]
+        return "\n".join(o) + "\n"
     if n in CORE:
         o += ["router ospf", f" ospf router-id {lo(n)}", f" network {lo(n)}/32 area 0"]
         for m, a in addr[n].items():
-            if m not in ("isp1", "isp2", "cust"):
+            if m not in EXT:
                 o.append(f" network 10.100.{link_of[(n, m)]}.0/24 area 0")
         o += [" passive-interface lo", "!"]
         o += ["interface lo", " ipv6 ospf6 area 0.0.0.0", " ipv6 ospf6 passive", "!"]
         for m in addr[n]:
-            if m not in ("isp1", "isp2", "cust"):
+            if m not in EXT:
                 o += [f"interface l{link_of[(n, m)]}", " ipv6 ospf6 area 0.0.0.0", " ipv6 ospf6 network broadcast", "!"]
         o += ["router ospf6", f" ospf6 router-id {lo(n)}", "!"]
     o += [f"router bgp {asn}", f" bgp router-id {lo(n)}", " no bgp ebgp-requires-policy", " no bgp network import-check", " no bgp default ipv4-unicast",
