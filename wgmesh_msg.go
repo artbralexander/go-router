@@ -35,7 +35,9 @@ const (
 	wgInSignature = 5
 	wgInSiteID    = 6
 	wgInEndpoint  = 7
-	wgInPort      = 8 // listen port of wg0, the control tunnel
+	wgInPort      = 8  // listen port of wg-ctl, the control tunnel
+	wgInCert      = 9  // the site's certificate (wgmesh_cert.go)
+	wgInNextCert  = 10 // certificate for the next key
 
 	// endpoint record flags
 	wgEPStatic   = 0x01 // configured
@@ -140,13 +142,15 @@ func parseWGEndpoint(x []byte) (wgEndpoint, error) {
 // Encapsulation attribute on its site-ID route.
 type wgSiteAdvert struct {
 	SiteID       netip.Addr
-	Port         uint16 // wg0 listen port
+	Port         uint16 // wg-ctl listen port
 	PublicKey    [32]byte
 	Epoch        uint32
 	NextKey      *[32]byte // announced ahead of a key rotation
 	NextKeyEpoch uint32
 	VRFs         []wgVRFEntry
 	Endpoints    []wgEndpoint // the site's own records, then observed ones
+	Cert         []byte       // root-signed certificate (wgmesh_cert.go), raw
+	NextCert     []byte       // certificate for NextKey
 	Signature    []byte       // the site's Ed25519 signature; empty when unsigned
 }
 
@@ -187,6 +191,12 @@ func (s *wgSiteAdvert) container(withSig, withObserved bool) []byte {
 	}
 	if s.NextKey != nil {
 		b = appendInner(b, wgInNextKey, binary.BigEndian.AppendUint32(slices.Clone(s.NextKey[:]), s.NextKeyEpoch))
+	}
+	if len(s.Cert) > 0 {
+		b = appendInner(b, wgInCert, s.Cert)
+	}
+	if len(s.NextCert) > 0 {
+		b = appendInner(b, wgInNextCert, s.NextCert)
 	}
 	for _, e := range s.VRFs {
 		b = appendInner(b, wgInVRF, e.bytes())
@@ -318,6 +328,16 @@ func (s *wgSiteAdvert) parseContainer(v []byte) error {
 				return err
 			}
 			s.Endpoints = append(s.Endpoints, e)
+		case wgInCert, wgInNextCert:
+			// kept raw; meshTrust.acceptSite parses and verifies it
+			p := &s.Cert
+			if typ == wgInNextCert {
+				p = &s.NextCert
+			}
+			if l == 0 || *p != nil {
+				return errWGContainer
+			}
+			*p = slices.Clone(x)
 		case wgInSignature:
 			if l != ed25519.SignatureSize || s.Signature != nil {
 				return errWGContainer

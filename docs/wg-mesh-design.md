@@ -1193,7 +1193,7 @@ be bound to another VRF today. The nft fence gives the same guarantee for forwar
    target for later?
 2. **`rd 203873:100` at site B.** Q6 chose one RD per site. Is this example value meant
    to be per site (for example `10.255.0.2:100`), or should every site share the RD?
-3. **Trusting signing keys.** The spoke configuration names only the anchors' WireGuard
+3. **(Decided in 18.3: offline root and certificates, not anchor vouching.)** **Trusting signing keys.** The spoke configuration names only the anchors' WireGuard
    keys. Verifying other sites' signatures needs their signing keys.
    - **Proposal:** each anchor holds the list of authorized sites (`authorized-site
      10.255.0.1 signing-key <b64>`). Spokes trust only the anchors, through a new
@@ -1211,3 +1211,139 @@ be bound to another VRF today. The nft fence gives the same guarantee for forwar
    every pair, with NAT traversal per pair. VPN sessions only to the anchors' loopbacks
    (anchors as VPN route reflectors) also work. Both are supported; the doc no longer
    assumes either.
+
+## 18. Decisions from the second review (2026-12-11)
+
+### 18.1 Boundary: Option A first, Option B experimental
+
+- **Option A (VRF-lite) is the first boundary:** one dot1Q sub-interface per VRF toward
+  the core PE, with eBGP in `address-family ipv4 vrf RED`. This already works today.
+- **Option B is built now, behind an experimental marker.** The grammar and control plane
+  (next-hop-self, local labels, re-origination) are implemented, and
+  `neighbor X inter-as option-b` is accepted with a warning at commit:
+
+  ```
+  % experimental: inter-as option-b
+  ```
+
+- **Option B never fails silently.** When a VPN route from an `inter-as option-b`
+  neighbor has a next hop with no label path, it is kept in the BGP table and not
+  installed. Commit and `show bgp vpnv4 unicast` say so:
+
+  ```
+  % routes accepted, not installed: no LSP to 10.101.200.7 (12 routes)
+  ```
+
+  A next hop has a label path when it is directly connected (a single-hop Option B peer
+  that does Option B itself), or when a labeled route to it exists (LDP or BGP-LU, both
+  later). With `ebgp-multihop` to a route reflector, the next hops are the core PEs'
+  loopbacks, and there is no LSP to them until LDP exists.
+
+### 18.2 Route distinguishers
+
+- **One RD per site, type 1, built from the site ID. The RT is shared.** Examples: site
+  B `10.255.0.2:100`, site C `10.255.0.3:100`, and RT `203873:100` everywhere.
+- **`rd auto`** derives the RD as `<site-id>:<n>`. n is the assigned number of the VRF's
+  first export route target (100 for `203873:100`). n must fit the type-1 RD's 2-octet
+  field (0–65535), otherwise `rd auto` is a configuration error and an explicit `rd` is
+  needed. `rd auto` needs `wireguard mesh site-id`.
+
+### 18.3 Trust: an offline root and site certificates (replaces anchor vouching)
+
+Anchor vouching (section 17.5) would undo the point of signing: anchors are the route
+reflectors, so a compromised anchor could inject a rogue WireGuard peer again. v1 uses
+an offline root instead:
+
+- **Spokes trust one thing:** `trust root-key <b64>` (Ed25519) under `wireguard mesh`.
+  Several root keys may be configured, for rotating the root.
+- **Each site, anchors included, holds a certificate** signed by the root. It contains:
+  - serial number;
+  - site ID;
+  - WireGuard public key;
+  - signing public key;
+  - role (spoke or anchor);
+  - allowed VRFs (route targets);
+  - not-before and not-after times.
+
+  Certificates are issued offline with `bgprouter mesh cert issue ...` on the machine that
+  holds the root key. Sites load theirs with `crypto cert import NAME`.
+- **The certificate rides in the advertisement** (container inner TLV 9). Anchors only
+  distribute certificates; they cannot create one.
+- **Accepting a site advertisement requires all of the following:**
+  - a valid certificate (root signature, time window, serial not revoked);
+  - the advertisement's site ID and WireGuard key match the certificate;
+  - the advertisement is signed by the certificate's signing key;
+  - every VRF entry's RT is in the certificate's allowed VRFs.
+- **Observed endpoints** stay signed by the anchor that saw them. A spoke accepts them
+  only if both of these hold:
+  - the observed site has a valid certificate;
+  - the observer's certificate is valid and has the anchor role.
+- **The worst a bad anchor can do** is advertise a wrong endpoint. WireGuard's handshake
+  then fails, and the connection drops. It cannot be intercepted, because the peer key
+  comes from the root-signed certificate.
+- **Key rotation:** a new certificate is issued for the new key, and the `next key`
+  record (section 9.3) must match a valid certificate as well.
+- **Revocation:** short expiry, plus an optional `trust revoke serial N` list. A signed
+  CRL can be added later as another inner TLV, without a protocol change.
+
+The container already skips unknown inner TLVs, so certificates, and any later trust
+data, extend the wire format without a version change.
+
+### 18.4 Path probing
+
+- **Syntax:**
+  - `path probe-interval BASE max MAX` (default `60 max 3600`) doubles the interval after
+    each failed probe, up to MAX;
+  - `path probe-interval BASE fixed` never backs off.
+- **Jitter:** ±20% on every interval, so pairs do not probe in step after an anchor
+  restart.
+- **Reset to BASE** on events that make a better path likely:
+  - the local WAN address changes;
+  - the peer's endpoint advertisement changes (a new sequence number with different
+    content);
+  - the peer's NAT flag changes.
+- **Fast revert:** a probe that has no handshake within 3 × the current path's RTT is
+  reverted. The timeout is at least 500 ms and at most 2 s, instead of a flat 5 s. The RTT
+  is measured by BFD between the tunnel addresses where it runs, otherwise by the mesh
+  control protocol's echo over `wg-ctl`.
+- **Show:** `show wireguard mesh paths` lists, per site pair and VRF: the current path,
+  the RTT, the next probe time, the current backoff, and the last probe result.
+- **Why not a side-channel probe:** WireGuard has one endpoint per peer, so a probe has to
+  move live traffic. A separate probe interface and key would not help hole-punching,
+  because NAT mappings depend on the source port. Backoff plus a fast revert is the
+  practical answer.
+
+## 19. Scope change: no NAT for now (2026-12-11)
+
+**Assumption for v1: every site has a public IP address, but it may be dynamic.** No site
+is behind NAT or CGNAT. This takes out of scope:
+
+- hole punching, the relay, and the mesh control protocol's punch and relay messages
+  (sections 16.4 and 16.5);
+- anchor observer devices per VRF.
+
+It keeps:
+
+- **Anchors** with static addresses, as the discovery route reflectors and the point
+  every site dials. Dynamic sites cannot be configured by address on the others.
+- **Endpoint records**:
+  - `static` for configured addresses;
+  - `dynamic` for an address read from `source-interface`;
+  - newer sequence numbers win.
+- **WAN address watching** (section 16.6): re-advertise on change. WireGuard roaming
+  usually recovers before BGP converges.
+- **Path choice:** only IPv6 direct, then IPv4 direct, in `path-preference` order.
+  Probing (section 18.4) only moves a pair back to the preferred family after it has
+  fallen back.
+- **The control tunnel `wg-ctl`**, and VPN sessions between loopbacks, so a dynamic
+  address change never resets a VPN session.
+
+**The wire format does not change.** The `nat` and `observed` flags and anchor-signed
+observed records stay defined and tested, and can be enabled later without a protocol
+change. The `nat-traversal` block is rejected for now:
+
+```
+% not supported yet
+```
+
+Milestone b2 shrinks to WAN watching and the IPv6/IPv4 path choice.

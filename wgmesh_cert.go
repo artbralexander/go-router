@@ -1,0 +1,250 @@
+package main
+
+// Site certificates for the WireGuard mesh (docs/wg-mesh-design.md, section 18.3).
+//
+// One offline root key (Ed25519) is the only thing spokes trust. Every site, anchors
+// included, holds a certificate signed by the root: serial, site ID, WireGuard key,
+// signing key, role, allowed VRFs (route targets) and a validity window. Anchors only
+// distribute certificates, they cannot make one, so a compromised anchor cannot inject
+// a WireGuard peer.
+//
+// Encoding: fields as TLVs (type 1 octet, length 2 octets), the signature TLV last. The
+// signature covers the bytes before it exactly as received, so fields added later are
+// covered without re-encoding. Unknown field types below 128 are skipped; from 128 they
+// are critical, and a certificate with an unknown critical field is rejected.
+
+import (
+	"crypto/ed25519"
+	"crypto/sha256"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"net/netip"
+	"slices"
+	"time"
+)
+
+const (
+	certSerial    = 1
+	certSiteID    = 2
+	certWGKey     = 3
+	certSignKey   = 4
+	certRole      = 5
+	certRT        = 6
+	certNotBefore = 7
+	certNotAfter  = 8
+	certRootID    = 9
+	certSignature = 127
+
+	certRoleSpoke  = 1
+	certRoleAnchor = 2
+)
+
+var errCert = errors.New("malformed mesh certificate")
+
+type wgCert struct {
+	Serial    uint64
+	SiteID    netip.Addr
+	WGKey     [32]byte
+	SignKey   [32]byte // Ed25519 public key
+	Role      uint8
+	RTs       []uint64 // allowed VRFs
+	NotBefore time.Time
+	NotAfter  time.Time
+	RootID    [8]byte // names the root key that signed it (rootKeyID)
+}
+
+// rootKeyID is the first 8 bytes of the SHA-256 of a root public key.
+func rootKeyID(pub ed25519.PublicKey) [8]byte {
+	h := sha256.Sum256(pub)
+	return [8]byte(h[:8])
+}
+
+func (c *wgCert) tbs() []byte {
+	var b []byte
+	b = appendInner(b, certSerial, binary.BigEndian.AppendUint64(nil, c.Serial))
+	b = appendInner(b, certSiteID, addrBytes(c.SiteID))
+	b = appendInner(b, certWGKey, c.WGKey[:])
+	b = appendInner(b, certSignKey, c.SignKey[:])
+	b = appendInner(b, certRole, []byte{c.Role})
+	for _, rt := range c.RTs {
+		b = appendInner(b, certRT, binary.BigEndian.AppendUint64(nil, rt))
+	}
+	b = appendInner(b, certNotBefore, binary.BigEndian.AppendUint64(nil, uint64(c.NotBefore.Unix())))
+	b = appendInner(b, certNotAfter, binary.BigEndian.AppendUint64(nil, uint64(c.NotAfter.Unix())))
+	b = appendInner(b, certRootID, c.RootID[:])
+	return b
+}
+
+func certSignedBytes(tbs []byte) []byte {
+	return append([]byte("bgprouter-wgmesh-cert-v1\x00"), tbs...)
+}
+
+// issueCert signs c with the root key (offline, on the machine holding the root).
+func issueCert(c wgCert, root ed25519.PrivateKey) []byte {
+	c.RootID = rootKeyID(root.Public().(ed25519.PublicKey))
+	tbs := c.tbs()
+	return appendInner(tbs, certSignature, ed25519.Sign(root, certSignedBytes(tbs)))
+}
+
+// parseCert decodes a certificate without checking its signature. It returns the
+// signed part as received.
+func parseCert(b []byte) (*wgCert, []byte, []byte, error) {
+	c := &wgCert{}
+	seen := map[uint8]bool{}
+	all := b
+	for len(b) > 0 {
+		if len(b) < 3 {
+			return nil, nil, nil, errCert
+		}
+		typ, l := b[0], int(binary.BigEndian.Uint16(b[1:]))
+		if len(b) < 3+l {
+			return nil, nil, nil, errCert
+		}
+		x := b[3 : 3+l]
+		if typ == certSignature {
+			if l != ed25519.SignatureSize || len(b) != 3+l {
+				return nil, nil, nil, errCert // the signature is last
+			}
+			tbs := all[:len(all)-len(b)]
+			for _, need := range []uint8{certSerial, certSiteID, certWGKey, certSignKey, certRole, certNotBefore, certNotAfter, certRootID} {
+				if !seen[need] {
+					return nil, nil, nil, fmt.Errorf("%w: field %d missing", errCert, need)
+				}
+			}
+			return c, tbs, slices.Clone(x), nil
+		}
+		if seen[typ] && typ != certRT {
+			return nil, nil, nil, errCert
+		}
+		seen[typ] = true
+		fixed := map[uint8]int{certSerial: 8, certWGKey: 32, certSignKey: 32, certRole: 1, certRT: 8, certNotBefore: 8, certNotAfter: 8, certRootID: 8}
+		if n, ok := fixed[typ]; ok && l != n {
+			return nil, nil, nil, errCert
+		}
+		switch typ {
+		case certSerial:
+			c.Serial = binary.BigEndian.Uint64(x)
+		case certSiteID:
+			a, ok := netip.AddrFromSlice(x)
+			if !ok {
+				return nil, nil, nil, errCert
+			}
+			c.SiteID = a
+		case certWGKey:
+			c.WGKey = [32]byte(x)
+		case certSignKey:
+			c.SignKey = [32]byte(x)
+		case certRole:
+			c.Role = x[0]
+		case certRT:
+			c.RTs = append(c.RTs, binary.BigEndian.Uint64(x))
+		case certNotBefore:
+			c.NotBefore = time.Unix(int64(binary.BigEndian.Uint64(x)), 0).UTC()
+		case certNotAfter:
+			c.NotAfter = time.Unix(int64(binary.BigEndian.Uint64(x)), 0).UTC()
+		case certRootID:
+			c.RootID = [8]byte(x)
+		default:
+			if typ >= 128 {
+				return nil, nil, nil, fmt.Errorf("%w: unknown critical field %d", errCert, typ)
+			}
+		}
+		b = b[3+l:]
+	}
+	return nil, nil, nil, fmt.Errorf("%w: no signature", errCert)
+}
+
+// meshTrust is what a site trusts: root keys and revoked serials.
+type meshTrust struct {
+	Roots   []ed25519.PublicKey
+	Revoked map[uint64]bool
+}
+
+// verifyCert checks a certificate against the trusted roots at time now.
+func (t *meshTrust) verifyCert(b []byte, now time.Time) (*wgCert, error) {
+	c, tbs, sig, err := parseCert(b)
+	if err != nil {
+		return nil, err
+	}
+	var root ed25519.PublicKey
+	for _, r := range t.Roots {
+		if rootKeyID(r) == c.RootID {
+			root = r
+			break
+		}
+	}
+	switch {
+	case root == nil:
+		return nil, fmt.Errorf("certificate %d: signed by an unknown root", c.Serial)
+	case !ed25519.Verify(root, certSignedBytes(tbs), sig):
+		return nil, fmt.Errorf("certificate %d: bad signature", c.Serial)
+	case now.Before(c.NotBefore):
+		return nil, fmt.Errorf("certificate %d: not valid before %s", c.Serial, c.NotBefore.Format(time.RFC3339))
+	case !now.Before(c.NotAfter):
+		return nil, fmt.Errorf("certificate %d: expired %s", c.Serial, c.NotAfter.Format(time.RFC3339))
+	case t.Revoked[c.Serial]:
+		return nil, fmt.Errorf("certificate %d: revoked", c.Serial)
+	case c.Role != certRoleSpoke && c.Role != certRoleAnchor:
+		return nil, fmt.Errorf("certificate %d: unknown role %d", c.Serial, c.Role)
+	}
+	return c, nil
+}
+
+// acceptSite applies section 18.3 to a received advertisement: valid certificate,
+// matching site ID and key, the site's signature by the certificate's signing key, and
+// every VRF entry allowed by the certificate. A next key needs its own certificate for
+// the same site.
+func (t *meshTrust) acceptSite(s *wgSiteAdvert, tunnelType uint16, now time.Time) (*wgCert, error) {
+	if len(s.Cert) == 0 {
+		return nil, fmt.Errorf("site %s: no certificate", s.SiteID)
+	}
+	c, err := t.verifyCert(s.Cert, now)
+	if err != nil {
+		return nil, fmt.Errorf("site %s: %w", s.SiteID, err)
+	}
+	if c.SiteID != s.SiteID {
+		return nil, fmt.Errorf("site %s: certificate is for %s", s.SiteID, c.SiteID)
+	}
+	if c.WGKey != s.PublicKey {
+		return nil, fmt.Errorf("site %s: WireGuard key does not match the certificate", s.SiteID)
+	}
+	if !s.verify(ed25519.PublicKey(c.SignKey[:]), tunnelType) {
+		return nil, fmt.Errorf("site %s: bad or missing signature", s.SiteID)
+	}
+	for _, v := range s.VRFs {
+		if !slices.Contains(c.RTs, v.RT) {
+			return nil, fmt.Errorf("site %s: VRF %s not allowed by its certificate", s.SiteID, rtStrings([]uint64{v.RT})[0])
+		}
+	}
+	if s.NextKey != nil {
+		if len(s.NextCert) == 0 {
+			return nil, fmt.Errorf("site %s: next key without a certificate", s.SiteID)
+		}
+		n, err := t.verifyCert(s.NextCert, now)
+		if err != nil {
+			return nil, fmt.Errorf("site %s next key: %w", s.SiteID, err)
+		}
+		if n.SiteID != s.SiteID || n.WGKey != *s.NextKey {
+			return nil, fmt.Errorf("site %s: next key does not match its certificate", s.SiteID)
+		}
+	}
+	return c, nil
+}
+
+// acceptObserved checks an observed endpoint record: the observer must hold a valid
+// anchor certificate (from its own advertisement) and must have signed the record.
+// The observed site itself must already have been accepted.
+func acceptObserved(s *wgSiteAdvert, e wgEndpoint, observer *wgCert, tunnelType uint16) error {
+	switch {
+	case observer == nil:
+		return fmt.Errorf("observed by %s: no accepted certificate for the observer", e.Observer)
+	case observer.Role != certRoleAnchor:
+		return fmt.Errorf("observed by %s: not an anchor", e.Observer)
+	case observer.SiteID != e.Observer:
+		return fmt.Errorf("observed by %s: certificate is for %s", e.Observer, observer.SiteID)
+	case !s.verifyObserved(e, ed25519.PublicKey(observer.SignKey[:]), tunnelType):
+		return fmt.Errorf("observed by %s: bad signature", e.Observer)
+	}
+	return nil
+}
