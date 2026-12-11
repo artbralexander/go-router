@@ -1,0 +1,99 @@
+#!/bin/sh
+# Runs inside a privileged alpine container (see vm/build.sh).
+# Inputs: /in/bgprouter (static binary), /in/config.json, /in/bgprouter.initd
+# Outputs: /out/bgprouter.raw, bgprouter.vhdx, bgprouter.qcow2
+set -eu
+SIZE_MB=${SIZE_MB:-1024}
+BOOT_MB=128
+R=/rootfs
+apk add --no-cache e2fsprogs dosfstools mtools syslinux util-linux sfdisk qemu-img openssl >/dev/null
+
+mkdir -p $R/etc/apk
+cp -r /etc/apk/keys $R/etc/apk/
+echo "https://dl-cdn.alpinelinux.org/alpine/v3.21/main" > $R/etc/apk/repositories
+echo "https://dl-cdn.alpinelinux.org/alpine/v3.21/community" >> $R/etc/apk/repositories
+apk add --root $R --initdb --no-scripts alpine-base linux-virt mkinitfs openrc \
+  iproute2 iputils tcpdump nftables ca-certificates-bundle e2fsprogs dosfstools >/dev/null
+
+install -m 0755 /in/bgprouter $R/usr/local/bin/bgprouter
+install -m 0755 /in/bgprouter.initd $R/etc/init.d/bgprouter
+mkdir -p $R/etc/bgprouter $R/var/lib/bgprouter
+cp /in/config.json $R/etc/bgprouter/config.json
+
+echo bgprouter > $R/etc/hostname
+cat > $R/etc/network/interfaces <<'N'
+auto lo
+iface lo inet loopback
+
+auto eth0
+iface eth0 inet dhcp
+N
+cat > $R/etc/fstab <<'N'
+/dev/sda2 / ext4 defaults,noatime 0 1
+/dev/sda1 /boot vfat defaults 0 2
+N
+printf 'vrf\nvxlan\nbridge\n8021q\nveth\nnf_tables\nnf_nat\nnf_conntrack\nhv_netvsc\n' > $R/etc/modules
+mkdir -p $R/etc/sysctl.d
+cat > $R/etc/sysctl.d/90-router.conf <<'N'
+net.ipv4.ip_forward = 1
+net.ipv6.conf.all.forwarding = 1
+net.ipv4.tcp_l3mdev_accept = 1
+net.ipv4.udp_l3mdev_accept = 1
+net.ipv4.conf.all.rp_filter = 0
+N
+cat > $R/etc/motd <<'N'
+
+  bgprouter VM - run "bgprouter cli" for the Cisco-style CLI.
+  Configuration: /etc/bgprouter/config.json   Log: /var/log/bgprouter.log
+  Change the root password with "passwd".
+
+N
+# serial console as well as the Hyper-V video console
+grep -q ttyS0 $R/etc/inittab || echo 'ttyS0::respawn:/sbin/getty -L 115200 ttyS0 vt100' >> $R/etc/inittab
+mkdir -p $R/etc/mkinitfs/features.d
+printf 'kernel/drivers/hv\nkernel/drivers/scsi/hv_storvsc.ko*\nkernel/drivers/scsi/scsi_transport_fc.ko*\n' > $R/etc/mkinitfs/features.d/hyperv.modules
+echo 'features="base ext4 scsi ata virtio hyperv"' > $R/etc/mkinitfs/mkinitfs.conf
+
+for p in proc sys dev; do mount --bind /$p $R/$p; done
+cp /etc/resolv.conf $R/etc/resolv.conf
+chroot $R /bin/busybox sh -e <<'C'
+/bin/busybox --install -s
+for s in devfs dmesg mdev; do rc-update add $s sysinit; done
+for s in hwdrivers modules sysctl hostname bootmisc syslog networking; do rc-update add $s boot; done
+for s in bgprouter local; do rc-update add $s default; done
+K=$(ls /lib/modules | head -1)
+mkinitfs -o /boot/initramfs-virt $K
+C
+HASH=$(openssl passwd -6 bgprouter)
+sed -i "s|^root:[^:]*:|root:$HASH:|" $R/etc/shadow
+for p in dev sys proc; do umount $R/$p; done
+
+TOTAL=$((SIZE_MB*1024*1024))
+IMG=/out/bgprouter.raw
+rm -f $IMG; truncate -s $TOTAL $IMG
+BOOT_END=$((2048 + BOOT_MB*2048))
+sfdisk $IMG >/dev/null <<S
+label: dos
+start=2048, size=$((BOOT_MB*2048)), type=c, bootable
+start=$BOOT_END, type=83
+S
+mkfs.vfat -F16 --offset 2048 $IMG $((BOOT_MB*1024)) >/dev/null
+mcopy -i $IMG@@1M $R/boot/vmlinuz-virt $R/boot/initramfs-virt ::
+cat > /tmp/syslinux.cfg <<'S'
+DEFAULT bgprouter
+TIMEOUT 10
+LABEL bgprouter
+  LINUX /vmlinuz-virt
+  INITRD /initramfs-virt
+  APPEND root=/dev/sda2 rootfstype=ext4 modules=ext4,hv_storvsc,sd-mod console=tty0 console=ttyS0,115200 quiet
+S
+mcopy -i $IMG@@1M /tmp/syslinux.cfg ::syslinux.cfg
+syslinux --offset 1048576 --install $IMG
+dd if=/usr/share/syslinux/mbr.bin of=$IMG bs=440 count=1 conv=notrunc 2>/dev/null
+
+OFF=$((BOOT_END*512))
+rm -rf $R/boot/*
+mke2fs -q -t ext4 -L root -d $R -E offset=$OFF $IMG $(((TOTAL-OFF)/1024))k
+qemu-img convert -f raw -O vhdx -o subformat=dynamic $IMG /out/bgprouter.vhdx
+qemu-img convert -f raw -O qcow2 -c $IMG /out/bgprouter.qcow2
+ls -l /out

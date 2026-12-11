@@ -1,0 +1,42 @@
+# Virtual machine image
+
+`vm/` builds a bootable disk image of bgprouter on Alpine Linux (kernel `linux-virt`,
+OpenRC, iproute2, nftables). The router runs as the `bgprouter` service.
+
+## Build
+
+```sh
+bash vm/build.sh        # Git Bash, needs Docker
+```
+
+The script takes the binary from the `bgplab-gorouter` image (building it if absent) and
+assembles the disk in a privileged Alpine container: an MBR disk with a 128 MiB FAT16 boot
+partition (syslinux) and an ext4 root, with the Hyper-V drivers (`hv_vmbus`, `hv_storvsc`,
+`hv_netvsc`) in the initramfs. Output, in `vm/out/`:
+
+| File | Use |
+|---|---|
+| `bgprouter.vhdx` | Hyper-V generation 1 |
+| `bgprouter.qcow2` | QEMU/KVM (`-drive file=bgprouter.qcow2`) |
+| `bgprouter.raw` | any hypervisor, or `dd` to a disk |
+
+## Hyper-V
+
+From an elevated PowerShell:
+
+```powershell
+.\vm\make-vm.ps1 -Start          # generation 1, 2 vCPU, 1 GiB, "Default Switch"
+vmconnect localhost bgprouter
+```
+
+Add more network adapters in Hyper-V for routed interfaces. `eth0` takes its address by
+DHCP; the other interfaces are left alone for the router configuration.
+
+## First boot
+
+- Login `root`, password `bgprouter` (change it with `passwd`).
+- `bgprouter cli` opens the CLI; the default configuration (`/etc/bgprouter/config.json`)
+  only sets the router id `10.255.255.1`.
+- Logs go to `/var/log/bgprouter.log` (`show logging` in the CLI). `rc-service bgprouter restart` restarts the daemon.
+- IPv4/IPv6 forwarding and the VRF L3 master sysctls are enabled in `/etc/sysctl.d/90-router.conf`;
+  `vrf`, `vxlan`, `bridge` and `nf_tables` load at boot.

@@ -1,0 +1,17 @@
+#!/sbin/openrc-run
+description="bgprouter routing daemon"
+command=/usr/local/bin/bgprouter
+command_args="-config /etc/bgprouter/config.json"
+command_background=true
+pidfile=/run/bgprouter.pid
+output_log=/var/log/bgprouter.log
+error_log=/var/log/bgprouter.log
+
+depend() {
+	need net
+	after firewall
+}
+
+start_pre() {
+	mkdir -p /etc/bgprouter
+}

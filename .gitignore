@@ -7,3 +7,5 @@
 # local editor/agent settings
 .claude/settings.local.json
 .vscode/
+vm/out/
+vm/stage/
