@@ -222,7 +222,7 @@ func TestCLIShowISISExtended(t *testing.T) {
 
 func TestCLIShowOSPFAreas(t *testing.T) {
 	st := OSPFStatus{RouterID: "2.2.2.2", Area: "0.0.0.0", ABR: true, ASBR: true,
-		Areas: []OSPFAreaStatus{{ID: "0.0.0.0", Type: "normal", Interfaces: 1}, {ID: "0.0.0.1", Type: "totally stubby", Interfaces: 1, Ranges: 2}},
+		Areas:      []OSPFAreaStatus{{ID: "0.0.0.0", Type: "normal", Interfaces: 1}, {ID: "0.0.0.1", Type: "totally stubby", Interfaces: 1, Ranges: 2}},
 		Interfaces: []OSPFIfaceStatus{{Name: "eth1", Address: "10.0.12.0/24", Area: "0.0.0.1", State: "Point-To-Point", Type: "point-to-point", Cost: 10}},
 		LSDB: []OSPFLSAStatus{
 			{Type: 1, ID: "2.2.2.2", Adv: "2.2.2.2", Area: "0.0.0.0", Seq: "80000001", Checksum: "aaaa"},

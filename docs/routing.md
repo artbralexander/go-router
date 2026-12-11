@@ -154,17 +154,37 @@ Policy is applied at these points:
 
 ## OSPFv2
 
-[ospf.go](../ospf.go) and [ospf_pkt.go](../ospf_pkt.go) implement RFC 2328 for one area:
+[ospf.go](../ospf.go), [ospf_area.go](../ospf_area.go), [ospf_auth.go](../ospf_auth.go)
+and [ospf_pkt.go](../ospf_pkt.go) implement RFC 2328 and the NSSA of RFC 3101:
 
-- Interfaces can be broadcast (with DR/BDR election) or point-to-point.
+- Interfaces can be broadcast (with DR/BDR election) or point-to-point, each with its own
+  area, hello and dead intervals, cost, priority and authentication.
 - The full adjacency state machine runs: Hello, database description, LS request,
   update and acknowledgement, with reliable flooding.
-- Router (type 1), network (type 2) and AS-external (type 5) LSAs. There are no
-  summary LSAs (single area).
-- Dijkstra SPF; the routes go into the RIB with distance 110.
-- Redistributed routes are originated as type-5 external LSAs. Received E1 and E2
-  externals are both handled.
+- **Areas.** Each area has its own link state database. A router with interfaces in the
+  backbone and another area is an ABR: it originates router LSAs with the B bit, and
+  summary LSAs (type 3) and ASBR summaries (type 4) into every attached area. Routes
+  learned from a non-backbone area are not re-advertised into other non-backbone areas.
+  An ABR looks only at the backbone's summaries.
+- **Area ranges** summarize an area's intra-area routes toward the others, with the
+  highest component cost or a fixed one; `not-advertise` hides the range and its
+  components.
+- **Stub areas** get no AS-external LSAs or ASBR summaries and a default route from the
+  ABR (`default-cost`). With `no-summary` (totally stubby) the default is all there is.
+  The E bit in hellos must match, or no adjacency forms.
+- **NSSA** areas carry type 7 LSAs. An ASBR in the NSSA originates them with a forwarding
+  address; the NSSA ABR with the highest router id translates them into type 5 LSAs for
+  the rest of the AS and sets its E bit. An NSSA ABR floods a type 7 default into the
+  area (a type 3 default for `no-summary`).
+- **Route selection** follows RFC 2328 16.4: intra-area, inter-area, type 1 external,
+  type 2 external. Equal-cost paths are installed as a multipath route (up to 8).
+- **Authentication:** simple password and MD5 (RFC 2328 appendix D), with a monotonic
+  cryptographic sequence number against replays.
+- Redistributed routes are originated as type-5 external LSAs (type 7 in an NSSA).
+  Received E1 and E2 externals are both handled.
 - Passive interfaces are advertised but form no adjacencies.
+- Not implemented: virtual links, demand circuits, opaque LSAs (graceful restart, TE),
+  point-to-multipoint and NBMA networks.
 
 ## IS-IS
 

@@ -188,13 +188,26 @@ router ospf 1
  dead-interval 40
  passive-interface IF|ADDRESS
  redistribute connected|static|bgp|isis|dhcp
+ area 0.0.0.1 stub [no-summary]
+ area 2 nssa [no-summary] [default-information-originate]
+ area 0.0.0.1 default-cost N
+ area 0.0.0.1 range 10.9.0.0/16 [not-advertise | cost N]
 !
 interface eth2
- ip ospf 1 area 0.0.0.0
+ ip ospf 1 area 0.0.0.0              ! each interface names its area
  ip ospf cost 10
  ip ospf priority 1
  ip ospf network point-to-point     ! default: broadcast
+ ip ospf hello-interval 5            ! per interface; the dead interval defaults to 4 hellos
+ ip ospf dead-interval 20
+ ip ospf authentication [message-digest]
+ ip ospf authentication-key PASSWORD            ! simple, up to 8 characters
+ ip ospf message-digest-key ID md5 KEY          ! MD5, up to 16 characters
 ```
+
+A router with interfaces in the backbone and another area is an ABR. The first area
+named becomes the process default; JSON has `area` for the default plus an `area` per
+interface and an `areas` list for stub, NSSA and range settings.
 
 ## IS-IS
 
