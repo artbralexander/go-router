@@ -593,3 +593,176 @@ func TestBFDWatchSharesSession(t *testing.T) {
 		t.Error("session kept with no clients")
 	}
 }
+
+// ---- echo function and demand mode
+
+// echoLoop is the fake echo path: a probe sent by one node is "forwarded back" by the
+// peer's kernel to the same node, unless the path is cut.
+type echoLoop struct {
+	w   *bfdWire
+	me  *BFD
+	cut *atomic.Bool
+}
+
+func (e *echoLoop) SendEcho(p []byte) error {
+	if e.cut.Load() {
+		return nil
+	}
+	buf := append([]byte(nil), p...)
+	e.w.q <- func() { e.me.receiveEcho(buf) }
+	return nil
+}
+func (e *echoLoop) Close() {}
+
+func echoNode(t *testing.T, w *bfdWire, addr string, peers ...BFDPeerConf) (*BFD, *atomic.Bool) {
+	cfg := BFDConfig{Peers: peers}
+	cut := &atomic.Bool{}
+	b := newBFD(&cfg)
+	b.log = discardLogger()
+	a := netip.MustParseAddr(addr)
+	b.dial = func(peer, _ netip.Addr, _ string, multi bool) (bfdSender, error) {
+		return &bfdMemSender{w: w, local: a, peer: peer, multi: multi}, nil
+	}
+	b.dialEcho = func(netip.Addr, netip.Addr, string) (bfdEchoer, error) { return &echoLoop{w: w, me: b, cut: cut}, nil }
+	b.listen = func(int) (bfdListener, error) { return &bfdIdleListener{ch: make(chan struct{})}, nil }
+	w.mu.Lock()
+	w.mgrs[a] = b
+	w.mu.Unlock()
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	b.init()
+	go b.Run(ctx)
+	return b, cut
+}
+
+func bfdPeer(b *BFD, peer string) BFDPeerStatus {
+	for _, p := range b.Status().Peers {
+		if p.Peer == peer {
+			return p
+		}
+	}
+	return BFDPeerStatus{}
+}
+
+func echoPeer(peer string, demand bool) BFDPeerConf {
+	c := fastBFD(peer)
+	c.Echo, c.EchoTx, c.EchoRx, c.Demand = true, 20, 20, demand
+	return c
+}
+
+func TestBFDEchoDetectsAFailureControlPacketsWouldMissSoon(t *testing.T) {
+	w := newBFDWire()
+	a, cutA := echoNode(t, w, "10.0.0.1", echoPeer("10.0.0.2", false))
+	b, _ := echoNode(t, w, "10.0.0.2", echoPeer("10.0.0.1", false))
+	bfdWaitState(t, a, "10.0.0.2", "Up", 5*time.Second)
+	bfdWaitState(t, b, "10.0.0.1", "Up", 5*time.Second)
+	eventually(t, 5*time.Second, "echo active on both", func() bool {
+		return bfdPeer(a, "10.0.0.2").EchoActive && bfdPeer(b, "10.0.0.1").EchoActive
+	})
+	time.Sleep(300 * time.Millisecond)
+	if p := bfdPeer(a, "10.0.0.2"); p.EchoSent < 5 || p.EchoReceived < 5 || p.State != "Up" {
+		t.Fatalf("echo not flowing: %+v", p)
+	}
+	// control packets are slow while echo runs: far fewer than one per 50 ms
+	before := bfdPeer(a, "10.0.0.2").TxPackets
+	time.Sleep(500 * time.Millisecond)
+	if n := bfdPeer(a, "10.0.0.2").TxPackets - before; n > 3 {
+		t.Errorf("%d control packets in 500 ms while echo is active", n)
+	}
+	// the forwarding path drops echo packets: down within a few echo intervals, with the diagnostic
+	start := time.Now()
+	cutA.Store(true)
+	bfdWaitState(t, a, "10.0.0.2", "Down", 3*time.Second)
+	if d := time.Since(start); d > 1500*time.Millisecond {
+		t.Errorf("took %v", d)
+	}
+	if p := bfdPeer(a, "10.0.0.2"); p.Diag != bfdDiagName(bfdDiagEchoFailed) {
+		t.Errorf("diag %q", p.Diag)
+	}
+}
+
+func TestBFDEchoNeedsPeerSupport(t *testing.T) {
+	w := newBFDWire()
+	a, _ := echoNode(t, w, "10.0.0.1", echoPeer("10.0.0.2", false))
+	// the peer has no echo configured: it advertises Required Min Echo RX = 0
+	plain := w.node(t, "10.0.0.2", BFDConfig{Peers: []BFDPeerConf{fastBFD("10.0.0.1")}})
+	bfdWaitState(t, a, "10.0.0.2", "Up", 5*time.Second)
+	bfdWaitState(t, plain, "10.0.0.1", "Up", 5*time.Second)
+	time.Sleep(500 * time.Millisecond)
+	if p := bfdPeer(a, "10.0.0.2"); p.EchoActive || p.EchoSent != 0 {
+		t.Errorf("echo ran against a peer that does not loop it: %+v", p)
+	}
+}
+
+func TestBFDDemandMode(t *testing.T) {
+	w := newBFDWire()
+	a, cutA := echoNode(t, w, "10.0.0.1", echoPeer("10.0.0.2", true)) // a demands
+	b, _ := echoNode(t, w, "10.0.0.2", echoPeer("10.0.0.1", false))
+	bfdWaitState(t, a, "10.0.0.2", "Up", 5*time.Second)
+	bfdWaitState(t, b, "10.0.0.1", "Up", 5*time.Second)
+	eventually(t, 5*time.Second, "b sees the demand", func() bool { return bfdPeer(b, "10.0.0.1").PeerDemand })
+	// b sends no periodic control packets now (only answers to polls)
+	time.Sleep(200 * time.Millisecond)
+	before := bfdPeer(b, "10.0.0.1").TxPackets
+	time.Sleep(1500 * time.Millisecond)
+	if n := bfdPeer(b, "10.0.0.1").TxPackets - before; n > 4 {
+		t.Errorf("demanded side still sent %d control packets in 1.5 s", n)
+	}
+	// and the silence does not take either session down
+	if bfdState(a, "10.0.0.2") != "Up" || bfdState(b, "10.0.0.1") != "Up" {
+		t.Fatalf("sessions fell over: %s %s", bfdState(a, "10.0.0.2"), bfdState(b, "10.0.0.1"))
+	}
+	// a's echo path breaks: a goes Down, and tells b
+	cutA.Store(true)
+	bfdWaitState(t, a, "10.0.0.2", "Down", 3*time.Second)
+	bfdWaitState(t, b, "10.0.0.1", "Down", 5*time.Second)
+}
+
+func TestBFDDemandNeedsEchoAndConfig(t *testing.T) {
+	c := &BFDConfig{Peers: []BFDPeerConf{{Address: "10.0.0.2", BFDProfile: BFDProfile{Demand: true}}}}
+	if validateBFD(c) == nil {
+		t.Error("demand without echo accepted")
+	}
+	c = &BFDConfig{Peers: []BFDPeerConf{{Address: "10.0.0.2", Multihop: true, LocalAddress: "10.0.0.1", BFDProfile: BFDProfile{Echo: true}}}}
+	if validateBFD(c) == nil {
+		t.Error("echo on a multihop peer accepted")
+	}
+	c = &BFDConfig{Peers: []BFDPeerConf{{Address: "fe80::1", Interface: "eth0", BFDProfile: BFDProfile{Echo: true}}}}
+	if validateBFD(c) == nil {
+		t.Error("echo on IPv6 accepted")
+	}
+	text := "router-id 1.1.1.1\nbfd\n profile fast\n  echo-mode\n  echo transmit-interval 30\n  echo receive-interval 40\n  demand-mode\n"
+	cfg, err := parseIOS(text)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := cfg.BFD.Profiles[0]
+	if !p.Echo || p.EchoTx != 30 || p.EchoRx != 40 || !p.Demand {
+		t.Fatalf("%+v", p)
+	}
+	back, err := parseIOS(renderIOS(cfg))
+	if err != nil || renderIOS(back) != renderIOS(cfg) {
+		t.Fatalf("round trip: %v\n%s", err, renderIOS(cfg))
+	}
+}
+
+func TestBFDEchoPacketAndFrame(t *testing.T) {
+	d, s, ok := decodeEcho(encodeEcho(77, 9))
+	if !ok || d != 77 || s != 9 {
+		t.Fatal("echo payload round trip")
+	}
+	if _, _, ok := decodeEcho([]byte("short")); ok {
+		t.Error("garbage accepted")
+	}
+	fr := buildEchoFrame([6]byte{2, 0, 0, 0, 0, 1}, [6]byte{2, 0, 0, 0, 0, 2}, netip.MustParseAddr("10.0.0.1"), 50000, encodeEcho(1, 1))
+	if len(fr) != 14+20+8+12 || fr[12] != 8 || fr[13] != 0 {
+		t.Fatalf("frame %x", fr)
+	}
+	ip := fr[14:34]
+	if ip[8] != 255 || ip[9] != 17 || string(ip[12:16]) != string(ip[16:20]) || ipChecksum(ip) != 0 {
+		t.Errorf("IP header %x", ip)
+	}
+	if fr[14+20+2] != 0x0e || fr[14+20+3] != 0xc9 { // port 3785
+		t.Errorf("UDP destination port %x", fr[36:38])
+	}
+}

@@ -1663,6 +1663,13 @@ func buildIOSGrammar() map[string]*cliNode {
 				param("<10-60000>", "Milliseconds").set(func(b *iosB, t []string) error { get(b).MinRx = atoi(t[1]); return nil })),
 			kw("transmit-interval", "Minimum interval between transmitted BFD control packets",
 				param("<10-60000>", "Milliseconds").set(func(b *iosB, t []string) error { get(b).MinTx = atoi(t[1]); return nil })),
+			kw("echo-mode", "Enable the echo function (single-hop IPv4)").set(func(b *iosB, _ []string) error { get(b).Echo = true; return nil }),
+			kw("echo", "Echo function intervals",
+				kw("transmit-interval", "Minimum interval between transmitted echo packets",
+					param("<10-60000>", "Milliseconds").set(func(b *iosB, t []string) error { get(b).EchoTx = atoi(t[2]); return nil })),
+				kw("receive-interval", "Minimum interval between received echo packets",
+					param("<10-60000>", "Milliseconds").set(func(b *iosB, t []string) error { get(b).EchoRx = atoi(t[2]); return nil }))),
+			kw("demand-mode", "Ask the peer to stop periodic control packets while echo runs").set(func(b *iosB, _ []string) error { get(b).Demand = true; return nil }),
 			kw("passive-mode", "Do not send packets until the peer does").set(func(b *iosB, _ []string) error { get(b).Passive = true; return nil }),
 			kw("shutdown", "Disable this entry").set(func(b *iosB, _ []string) error { get(b).Shutdown = true; return nil }),
 		}
@@ -2750,6 +2757,18 @@ func renderIOSLinux(c *Config) string {
 			}
 			if p.MinTx != 0 {
 				w(d, "transmit-interval %d", p.MinTx)
+			}
+			if p.Echo {
+				w(d, "echo-mode")
+			}
+			if p.EchoTx != 0 {
+				w(d, "echo transmit-interval %d", p.EchoTx)
+			}
+			if p.EchoRx != 0 {
+				w(d, "echo receive-interval %d", p.EchoRx)
+			}
+			if p.Demand {
+				w(d, "demand-mode")
 			}
 			if p.Passive {
 				w(d, "passive-mode")

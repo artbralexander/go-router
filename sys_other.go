@@ -11,6 +11,8 @@ import (
 
 var errNotLinux = errors.New("only supported on Linux")
 
+func dialBFDEcho(peer, local netip.Addr, iface string) (bfdEchoer, error) { return nil, errNotLinux }
+
 func newFIB() (FIB, error) { return nil, errNotLinux }
 
 func openOSPFSocket(ifc *ifaceInfo) (pktConn, error) { return nil, errNotLinux }

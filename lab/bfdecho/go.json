@@ -1,0 +1,2 @@
+{"router_id":"10.9.0.9","api":"127.0.0.1:8179",
+ "bfd":{"peers":[{"address":"10.94.1.3","interface":"eth0","receive_interval":100,"transmit_interval":100,"echo_mode":true,"echo_transmit_interval":50,"echo_receive_interval":50}]}}

@@ -329,6 +329,33 @@ for multihop, `minimum-ttl`.
 object with `profiles` and `peers`, `"bfd": true` on OSPF and IS-IS interfaces, and
 `"bfd": true, "bfd_profile": "NAME"` on a BGP neighbor. See [routing.md](routing.md#bfd).
 
+## BFD echo and demand mode
+
+```
+bfd
+ profile fast
+  echo-mode
+  echo transmit-interval 50
+  echo receive-interval 50
+  demand-mode
+```
+
+Per profile or peer. Echo (RFC 5880 6.4) works on single-hop IPv4 sessions: when the peer
+advertises a non-zero echo receive interval we send packets whose source and destination are
+both our own address, in UDP port 3785 on an AF_PACKET socket straight to the neighbor's MAC.
+The neighbor's kernel forwards them back (it needs IPv4 forwarding), so a lost packet means
+the forwarding path is broken even if the neighbor's BFD process is alive. No returned packet
+within detect-multiplier echo intervals takes the session down (diagnostic "echo function
+failed"). While echo runs, control packets slow to one per second. Returned packets have our
+own source address, so the interface needs `accept_local=1` and `rp_filter=0`; the router sets
+them (in a container, set them in the compose file). Echo receive-interval is what we advertise
+for looping the peer's echo packets.
+
+Demand mode (RFC 5880 6.6, needs echo) asks the peer to stop periodic control packets while
+echo watches the path. A Poll Sequence every two detection times proves the peer is alive, and
+we honour the Demand bit of a peer in the same way. FRR does not implement demand mode, so it
+is covered by unit tests only; echo is verified against FRR in `lab/bfdecho`.
+
 ## OSPFv3 authentication
 
 ```

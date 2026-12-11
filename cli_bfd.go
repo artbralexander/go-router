@@ -94,10 +94,23 @@ func (c *cliCtx) showBFDPeers(only string) error {
 			typ = "dynamic"
 		}
 		fmt.Fprintf(c.out, "\t\tPeer Type: %s\n", typ)
-		fmt.Fprintf(c.out, "\t\tLocal timers:\n\t\t\tDetect-multiplier: %d\n\t\t\tReceive interval: %gms\n\t\t\tTransmission interval: %gms\n\t\t\tEcho receive interval: disabled\n\t\t\tEcho transmission interval: disabled\n",
-			p.DetectMult, p.RxMs, p.TxMs)
-		fmt.Fprintf(c.out, "\t\tRemote timers:\n\t\t\tDetect-multiplier: %d\n\t\t\tReceive interval: %gms\n\t\t\tTransmission interval: %gms\n\t\t\tEcho receive interval: disabled\n",
-			p.RemoteMult, p.RemoteRxMs, p.RemoteTxMs)
+		echoLocalRx, echoLocalTx, echoRemote := "disabled", "disabled", "disabled"
+		if p.EchoMode {
+			echoLocalRx, echoLocalTx = fmt.Sprintf("%gms", p.EchoRxMs), fmt.Sprintf("%gms", p.EchoTxMs)
+		}
+		if p.RemoteEchoRxMs > 0 {
+			echoRemote = fmt.Sprintf("%gms", p.RemoteEchoRxMs)
+		}
+		fmt.Fprintf(c.out, "\t\tLocal timers:\n\t\t\tDetect-multiplier: %d\n\t\t\tReceive interval: %gms\n\t\t\tTransmission interval: %gms\n\t\t\tEcho receive interval: %s\n\t\t\tEcho transmission interval: %s\n",
+			p.DetectMult, p.RxMs, p.TxMs, echoLocalRx, echoLocalTx)
+		fmt.Fprintf(c.out, "\t\tRemote timers:\n\t\t\tDetect-multiplier: %d\n\t\t\tReceive interval: %gms\n\t\t\tTransmission interval: %gms\n\t\t\tEcho receive interval: %s\n",
+			p.RemoteMult, p.RemoteRxMs, p.RemoteTxMs, echoRemote)
+		if p.EchoActive {
+			fmt.Fprintf(c.out, "\t\tEcho function: active (%d sent, %d returned)\n", p.EchoSent, p.EchoReceived)
+		}
+		if p.PeerDemand {
+			fmt.Fprintln(c.out, "\t\tDemand mode: requested by the peer")
+		}
 		fmt.Fprintln(c.out)
 	}
 	if only != "" && n == 0 {

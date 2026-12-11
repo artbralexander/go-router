@@ -22,6 +22,7 @@ const (
 	bfdDefMinRx = 300 // milliseconds, as in FRR
 	bfdDefMinTx = 300
 	bfdSlowTx   = time.Second // RFC 5880 6.8.3: at least 1 s unless the session is Up
+	bfdDefEcho  = 50          // milliseconds, as in FRR
 	bfdTick     = 10 * time.Millisecond
 )
 
@@ -32,6 +33,15 @@ type BFDProfile struct {
 	MinTx      int    `json:"transmit_interval,omitempty"` // milliseconds
 	Passive    bool   `json:"passive_mode,omitempty"`
 	Shutdown   bool   `json:"shutdown,omitempty"`
+	// Echo enables the echo function (RFC 5880 section 6.4) on single-hop IPv4
+	// sessions: the peer's forwarding plane loops our probes back, and a lost probe
+	// brings the session down in a fraction of the control detection time.
+	Echo   bool `json:"echo_mode,omitempty"`
+	EchoTx int  `json:"echo_transmit_interval,omitempty"` // milliseconds (default 50)
+	EchoRx int  `json:"echo_receive_interval,omitempty"`  // milliseconds (default 50)
+	// Demand asks the peer to stop periodic control packets while echo monitors the
+	// path (RFC 5880 section 6.6). It needs Echo.
+	Demand bool `json:"demand_mode,omitempty"`
 }
 
 type BFDPeerConf struct {
@@ -88,6 +98,19 @@ type bfdSession struct {
 	remoteMult         uint8
 	remoteMinRx        uint32
 	remoteDesiredTx    uint32
+	remoteEchoRx       uint32 // the peer's Required Min Echo RX Interval; 0 = no echo loopback
+	remoteDemand       bool   // the peer asked us to stop periodic control packets
+
+	// echo function and demand mode (see bfd_echo.go)
+	echoOn, demand         bool
+	cfgEchoTx, cfgEchoRx   uint32 // microseconds
+	echoer                 bfdEchoer
+	echoActive             bool
+	echoTxAt, echoDetectAt time.Time
+	echoSeq                uint32
+	echoTx, echoRxCnt      uint64
+	verify                 bool // the current Poll Sequence verifies a demand-mode session
+	pollAt, pollDeadline   time.Time
 
 	minTTL   int    // multihop: lowest acceptable received TTL
 	ttlDrops uint64 // packets dropped for a bad TTL
@@ -120,11 +143,13 @@ type BFD struct {
 	nextCli  int
 	profiles map[string]BFDProfile
 
-	dial   func(peer, local netip.Addr, iface string, multi bool) (bfdSender, error)
-	listen func(port int) (bfdListener, error)
-	rnd    *rand.Rand
-	once   sync.Once
-	srcFor func(peer netip.Addr) netip.Addr
+	dial func(peer, local netip.Addr, iface string, multi bool) (bfdSender, error)
+	// dialEcho opens the echo transmitter of a session (nil: no echo)
+	dialEcho func(peer, local netip.Addr, iface string) (bfdEchoer, error)
+	listen   func(port int) (bfdListener, error)
+	rnd      *rand.Rand
+	once     sync.Once
+	srcFor   func(peer netip.Addr) netip.Addr
 }
 
 func newBFD(cfg *BFDConfig) *BFD {
@@ -133,7 +158,7 @@ func newBFD(cfg *BFDConfig) *BFD {
 	}
 	b := &BFD{cfg: cfg, log: slog.With("proto", "bfd"), sessions: map[bfdKey]*bfdSession{},
 		byDisc: map[uint32]*bfdSession{}, profiles: map[string]BFDProfile{},
-		dial: dialBFD, listen: listenBFD, srcFor: routeSource, rnd: rand.New(rand.NewSource(time.Now().UnixNano()))}
+		dial: dialBFD, dialEcho: dialBFDEcho, listen: listenBFD, srcFor: routeSource, rnd: rand.New(rand.NewSource(time.Now().UnixNano()))}
 	b.nextDisc = uint32(b.rnd.Int31n(1<<20)) + 1
 	for _, p := range cfg.Profiles {
 		b.profiles[p.Name] = p
@@ -150,10 +175,13 @@ func validateBFD(c *BFDConfig) error {
 		if p.DetectMult == 1 {
 			return fmt.Errorf("bfd %s: detect-multiplier must be 2-255", where)
 		}
-		for _, v := range []int{p.MinRx, p.MinTx} {
+		for _, v := range []int{p.MinRx, p.MinTx, p.EchoTx, p.EchoRx} {
 			if v != 0 && (v < 10 || v > 60000) {
 				return fmt.Errorf("bfd %s: interval must be 10-60000 ms", where)
 			}
+		}
+		if p.Demand && !p.Echo {
+			return fmt.Errorf("bfd %s: demand mode needs echo mode (nothing else would detect a failure)", where)
 		}
 		return nil
 	}
@@ -193,6 +221,9 @@ func validateBFD(c *BFDConfig) error {
 		if a.IsLinkLocalUnicast() && p.Interface == "" {
 			return fmt.Errorf("bfd peer %s: link-local peer needs an interface", p.Address)
 		}
+		if p.Echo && (p.Multihop || a.Is6()) {
+			return fmt.Errorf("bfd peer %s: echo mode works on single-hop IPv4 sessions only", p.Address)
+		}
 		if err := chk("peer "+p.Address, p.BFDProfile); err != nil {
 			return err
 		}
@@ -225,6 +256,32 @@ func (b *BFD) resolveParams(profile string, over BFDProfile) (mult uint8, rx, tx
 	return uint8(m), uint32(r) * 1000, uint32(t) * 1000, passive, shut
 }
 
+// resolveEcho returns echo mode, the echo intervals (microseconds) and demand mode for a peer.
+func (b *BFD) resolveEcho(profile string, over BFDProfile) (echo bool, tx, rx uint32, demand bool) {
+	t, r := bfdDefEcho, bfdDefEcho
+	for _, p := range []BFDProfile{b.profiles[profile], over} {
+		echo = echo || p.Echo
+		demand = demand || p.Demand
+		if p.EchoTx > 0 {
+			t = p.EchoTx
+		}
+		if p.EchoRx > 0 {
+			r = p.EchoRx
+		}
+	}
+	return echo, uint32(t) * 1000, uint32(r) * 1000, demand
+}
+
+// setEcho applies resolveEcho to a new session. Echo needs a single-hop IPv4 session.
+func (b *BFD) setEcho(s *bfdSession, profile string, over BFDProfile) {
+	echo, tx, rx, demand := b.resolveEcho(profile, over)
+	if !echo || s.key.multi || !s.key.peer.Is4() {
+		return
+	}
+	s.echoOn, s.cfgEchoTx, s.cfgEchoRx, s.demand = true, tx, rx, demand
+	b.redial(s, time.Now()) // opens the echo transmitter too
+}
+
 // newSession creates a session; b.mu must be held.
 func (b *BFD) newSession(k bfdKey, mult uint8, rx, tx uint32, passive, shut bool) *bfdSession {
 	s := &bfdSession{key: k, mult: mult, cfgRx: rx, cfgTx: tx, passive: passive, shutdown: shut,
@@ -254,6 +311,17 @@ func (b *BFD) redial(s *bfdSession, now time.Time) {
 		return
 	}
 	s.dialErr, s.sender = nil, sd
+	if s.echoOn && s.echoer == nil && b.dialEcho != nil {
+		local := s.key.local
+		if !local.IsValid() {
+			local = sd.LocalAddr()
+		}
+		if e, err := b.dialEcho(s.key.peer, local, s.key.iface); err != nil {
+			b.log.Warn("echo unavailable for this session, using control packets only", "peer", s.key.peer, "err", err)
+		} else {
+			s.echoer = e
+		}
+	}
 }
 
 func (b *BFD) addConfigured() {
@@ -263,6 +331,7 @@ func (b *BFD) addConfigured() {
 		mult, rx, tx, pas, shut := b.resolveParams(p.Profile, p.BFDProfile)
 		s := b.newSession(bfdKey{a, la, p.Interface, p.Multihop}, mult, rx, tx, pas, shut)
 		s.configured, s.desc = true, p.Description
+		b.setEcho(s, p.Profile, p.BFDProfile)
 		if p.MinimumTTL > 0 {
 			s.minTTL = p.MinimumTTL
 		}
@@ -283,6 +352,7 @@ func (b *BFD) Watch(peer, local netip.Addr, iface string, multi bool, profile st
 	if s == nil {
 		mult, rx, tx, pas, shut := b.resolveParams(profile, BFDProfile{})
 		s = b.newSession(k, mult, rx, tx, pas, shut)
+		b.setEcho(s, profile, BFDProfile{})
 		// Client sessions accept any TTL from a multihop peer (FRR does the same):
 		// the peer may be several hops away. Configured peers default to 254.
 		s.minTTL = 1
@@ -314,6 +384,9 @@ func (b *BFD) drop(s *bfdSession) {
 	delete(b.byDisc, s.myDisc)
 	if s.sender != nil {
 		s.sender.Close()
+	}
+	if s.echoer != nil {
+		s.echoer.Close()
 	}
 }
 
@@ -410,9 +483,14 @@ func (b *BFD) receive(data []byte, src netip.Addr, multi bool, ttl int) {
 	s.lastRx = now
 	s.remoteDisc, s.remoteState, s.remoteDiag = p.MyDisc, p.State, p.Diag
 	s.remoteMult, s.remoteMinRx, s.remoteDesiredTx = p.DetectMult, p.RequiredMinRx, p.DesiredMinTx
+	s.remoteEchoRx, s.remoteDemand = p.EchoRx, p.Demand
 	if p.Final && s.polling {
 		s.polling = false
 		s.opTx = s.advTx
+		if s.verify { // the peer answered a demand-mode verification poll
+			s.verify = false
+			s.pollAt = now.Add(demandPollEvery(s))
+		}
 	}
 	var notes []func()
 	switch {
@@ -436,7 +514,8 @@ func (b *BFD) receive(data []byte, src netip.Addr, multi bool, ttl int) {
 			notes = b.setState(s, bfdDown, bfdDiagNbrDown, now)
 		}
 	}
-	if s.state == bfdDown || s.state == bfdAdminDown {
+	b.echoUpdate(s, now)
+	if s.state == bfdDown || s.state == bfdAdminDown || s.noControlDetect() {
 		s.detectAt = time.Time{}
 	} else {
 		s.detectAt = now.Add(s.detectTime())
@@ -457,7 +536,11 @@ func (b *BFD) transmit(s *bfdSession, now time.Time) {
 		return
 	}
 	pk := bfdPacket{Version: bfdVersion, Diag: s.diag, State: s.state, DetectMult: s.mult,
-		MyDisc: s.myDisc, YourDisc: s.remoteDisc, DesiredMinTx: s.advTx, RequiredMinRx: s.cfgRx}
+		MyDisc: s.myDisc, YourDisc: s.remoteDisc, DesiredMinTx: s.advTx, RequiredMinRx: s.cfgRx,
+		Demand: s.localDemand()}
+	if s.echoOn && s.echoer != nil {
+		pk.EchoRx = s.cfgEchoRx
+	}
 	switch {
 	case s.final:
 		pk.Final = true
@@ -498,12 +581,17 @@ func (b *BFD) tick(now time.Time) {
 		if !s.detectAt.IsZero() && now.After(s.detectAt) && (s.state == bfdUp || s.state == bfdInit) {
 			notes = append(notes, b.setState(s, bfdDown, bfdDiagTimeExpired, now)...)
 			s.remoteDisc, s.remoteMinRx, s.detectAt = 0, 1, time.Time{}
+			b.echoUpdate(s, now)
 		}
+		notes = append(notes, b.echoTick(s, now)...)
 		if s.passive && s.remoteDisc == 0 {
 			continue
 		}
 		if s.remoteMinRx == 0 && !s.final {
 			continue
+		}
+		if s.remoteDemandActive() && !s.final && !s.polling {
+			continue // the peer is in demand mode: no periodic control packets (RFC 5880 6.8.7)
 		}
 		if !now.Before(s.txAt) {
 			b.transmit(s, now)
@@ -524,7 +612,7 @@ func (b *BFD) init() {
 
 func (b *BFD) Run(ctx context.Context) error {
 	b.init()
-	for _, port := range []int{bfdPortSingle, bfdPortMulti} {
+	for _, port := range []int{bfdPortSingle, bfdPortMulti, bfdPortEcho} {
 		ln, err := b.listen(port)
 		if err != nil {
 			b.log.Warn("listen failed", "port", port, "err", err)
@@ -535,6 +623,10 @@ func (b *BFD) Run(ctx context.Context) error {
 				d, src, ttl, err := ln.Recv()
 				if err != nil {
 					return
+				}
+				if port == bfdPortEcho {
+					b.receiveEcho(d)
+					continue
 				}
 				b.receive(d, src, port == bfdPortMulti, ttl)
 			}
@@ -576,6 +668,11 @@ type BFDPeerStatus struct {
 	DetectMs               float64
 	UptimeSec              int64
 	Passive, Shutdown      bool
+	EchoMode, EchoActive   bool
+	DemandMode, PeerDemand bool
+	EchoRxMs, EchoTxMs     float64 // configured echo intervals, milliseconds
+	RemoteEchoRxMs         float64
+	EchoSent, EchoReceived uint64
 	Clients                int
 	RxPackets, TxPackets   uint64
 	UpCount, DownCount     uint64
@@ -596,6 +693,10 @@ func (b *BFD) Status() BFDStatus {
 			RemoteRxMs: float64(s.remoteMinRx) / 1000, RemoteTxMs: float64(s.remoteDesiredTx) / 1000,
 			Passive: s.passive, Shutdown: s.shutdown, Clients: len(s.clients),
 			TTLDrops: s.ttlDrops, RxPackets: s.rxCount, TxPackets: s.txCount, UpCount: s.upCount, DownCount: s.downCount}
+		ps.EchoMode, ps.EchoActive, ps.DemandMode, ps.PeerDemand = s.echoOn, s.echoActive, s.demand, s.remoteDemandActive()
+		ps.EchoRxMs, ps.EchoTxMs = float64(s.cfgEchoRx)/1000, float64(s.cfgEchoTx)/1000
+		ps.EchoSent, ps.EchoReceived = s.echoTx, s.echoRxCnt
+		ps.RemoteEchoRxMs = float64(s.remoteEchoRx) / 1000
 		if s.key.local.IsValid() {
 			ps.Local = s.key.local.String()
 		} else if s.sender != nil {
