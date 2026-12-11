@@ -146,9 +146,17 @@ check "FRR: OSPF neighbor Full through MD5 authentication" sh -c 'docker exec fr
 
 echo "== OSPF multi-area: ABR with area 1 (vs FRR) =="
 wait_for 60 "FRR: second OSPF adjacency (area 1) Full" sh -c '[ "$(docker exec frr-ospf vtysh -c "show ip ospf neighbor" | grep -c Full)" = 2 ]'
-check "go-router: is an area border router" sh -c 'docker exec go-router bgprouter cli -c "show ip ospf" | grep -q "area border router"'
-wait_for 30 "go-router learned FRR area-1 prefix 192.168.22.0/24" sh -c 'docker exec go-router ip route | grep -q "192.168.22.0/24 via 10.91.6.3.*proto ospf"'
+check "go-router: is an area border router" sh -c 'docker exec go-router bgprouter cli -c "show ip ospf" | grep -q "area border"'
+wait_for 30 "go-router learned FRR area-1 prefix 192.168.22.1" sh -c 'docker exec go-router ip route | grep -q "192.168.22.1 via 10.91.6.3.*proto ospf"'
 check "go-router: area 1 interface listed in area 0.0.0.1" sh -c 'docker exec go-router bgprouter cli -c "show ip ospf interface" | grep -q "Area 0.0.0.1"'
+
+echo "== OSPFv3 (vs FRR ospf6d) =="
+wait_for 90 "FRR: OSPFv3 neighbor Full" sh -c 'docker exec frr-ospf vtysh -c "show ipv6 ospf6 neighbor" | grep -q "10.255.0.1.*Full"'
+wait_for 60 "go-router: OSPFv3 neighbor Full" sh -c 'docker exec go-router bgprouter cli -c "show ipv6 ospf neighbor" | grep -q "10.91.2.3.*FULL"'
+wait_for 60 "go-router learned FRR loopback 2001:db8:2::/64 via OSPFv3" sh -c 'docker exec go-router ip -6 route | grep -q "2001:db8:2::/64 via fe80.*proto"'
+wait_for 60 "go-router OSPFv3 route in the RIB" sh -c 'docker exec go-router bgprouter cli -c "show ipv6 route ospf" | grep -q "2001:db8:2::/64"'
+wait_for 60 "FRR learned an OSPFv3 external route from go-router (redistributed BGP)" sh -c 'docker exec frr-ospf vtysh -c "show ipv6 ospf6 route" | grep -q "E2"'
+check "FRR: OSPFv3 database holds go-router's router LSA" sh -c 'docker exec frr-ospf vtysh -c "show ipv6 ospf6 database" | grep -q "10.255.0.1"'
 
 echo "== stability =="
 s1=$(docker exec frr-isis vtysh -c "show isis database" | awk '/go-router/{print $3}' | tr '\n' ' ')

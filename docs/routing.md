@@ -186,6 +186,30 @@ and [ospf_pkt.go](../ospf_pkt.go) implement RFC 2328 and the NSSA of RFC 3101:
 - Not implemented: virtual links, demand circuits, opaque LSAs (graceful restart, TE),
   point-to-multipoint and NBMA networks.
 
+## OSPFv3
+
+OSPFv3 (RFC 5340) is in [ospf6.go](../ospf6.go) (neighbors, DR election, flooding),
+[ospf6_spf.go](../ospf6_spf.go) (origination, SPF, status), [ospf6_pkt.go](../ospf6_pkt.go)
+(codecs) and [ospf6_sock_linux.go](../ospf6_sock_linux.go) (raw IPv6 protocol 89).
+
+- **Per link:** adjacencies run over link-local addresses (`ff02::5`/`ff02::6`); next
+  hops are the neighbor's link-local address plus the interface index. An interface is
+  named by name or by one of its addresses. The kernel fills in and checks the
+  pseudo-header checksum (`IPV6_CHECKSUM`).
+- **LSAs:** router, network, link (link-local scope), intra-area-prefix, inter-area-prefix,
+  inter-area-router and AS-external, each flooded in its own scope (link, area or AS).
+  DR and BDR are router IDs, and the DR's network LSA is identified by its interface ID.
+- **Areas:** several areas per router (ABR), inter-area summaries, `area X range` with
+  `not-advertise` or `cost`. Stub and NSSA areas, virtual links and authentication
+  (IPsec) are not implemented.
+- **Redistribution:** IPv6 routes are originated as type-2 external AS-external LSAs;
+  the router sets the E flag in its router LSA.
+- **Routes:** intra > inter > E1 > E2, equal-cost multipath (up to 8). Routes enter the
+  RIB with protocol `ospf6` (distance 110) and show as `O` in `show ipv6 route`.
+- **Instances:** one instance ID per process (`instance_id`, default 0).
+
+Show commands: `show ipv6 ospf`, `show ipv6 ospf neighbor|interface|database|route`.
+
 ## IS-IS
 
 The engine is split over `isis*.go` ([isis.go](../isis.go) state and timers,

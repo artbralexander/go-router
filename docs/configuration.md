@@ -209,6 +209,29 @@ A router with interfaces in the backbone and another area is an ABR. The first a
 named becomes the process default; JSON has `area` for the default plus an `area` per
 interface and an `areas` list for stub, NSSA and range settings.
 
+## OSPFv3
+
+```
+ipv6 router ospf 1
+ hello-interval 10
+ dead-interval 40
+ passive-interface NAME
+ redistribute connected|static|bgp|isis|ospf|dhcp
+ area 0.0.0.1 range 2001:db8:9::/48 [not-advertise | cost N]
+
+interface eth0
+ ipv6 ospf 1 area 0
+ ipv6 ospf cost 10
+ ipv6 ospf priority 1
+ ipv6 ospf network point-to-point              ! default: broadcast
+ ipv6 ospf hello-interval 5
+ ipv6 ospf dead-interval 20
+```
+
+The first area named becomes the process default. The JSON section is `ospf6` with
+`area`, `instance_id`, `interfaces` (`name` is an interface name or one of its
+addresses) and `areas` (ranges).
+
 ## IS-IS
 
 ```

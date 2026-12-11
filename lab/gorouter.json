@@ -252,5 +252,18 @@
         ]
       }
     }
-  ]
+  ],
+  "ospf6": {
+    "area": "0.0.0.0",
+    "redistribute": [
+      "bgp"
+    ],
+    "interfaces": [
+      {
+        "name": "fd00:91:2::2",
+        "network": "broadcast",
+        "cost": 10
+      }
+    ]
+  }
 }

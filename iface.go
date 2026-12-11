@@ -232,8 +232,22 @@ func localAddrsFor(a netip.Addr) (v4, v6, ll netip.Addr, idx int) {
 // resolveIface6 finds an interface by name for OSPFv3: it needs a link-local
 // address, but no IPv4 address.
 func resolveIface6(name string) (*ifaceInfo, error) {
-	ifc, err := net.InterfaceByName(name)
-	if err != nil {
+	var ifc *net.Interface
+	if want, err := netip.ParseAddr(name); err == nil {
+		// an address names the interface that owns it
+		all, _ := net.Interfaces()
+		for i := range all {
+			as, _ := all[i].Addrs()
+			for _, a := range as {
+				if p, err := netip.ParsePrefix(a.String()); err == nil && p.Addr() == want {
+					ifc = &all[i]
+				}
+			}
+		}
+		if ifc == nil {
+			return nil, fmt.Errorf("no interface owns %s", name)
+		}
+	} else if ifc, err = net.InterfaceByName(name); err != nil {
 		return nil, fmt.Errorf("no interface %q", name)
 	}
 	addrs, err := ifc.Addrs()
