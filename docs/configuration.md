@@ -30,6 +30,9 @@ In `configure terminal`:
 - Pasted input is applied in one go once the pasted lines have been read, and so is a
   script (`bgprouter cli -c ...`, piped input), so a paste is one reload. If the router
   refuses the batch, the lines are replayed one at a time to find and report the bad one.
+- A process can be turned on without configuring anything under it: `router bgp 65000`,
+  `router ospf 1`, `ipv6 router ospf 1`, `router isis` (idle until a `net` is set), `bfd`,
+  `vrf definition NAME` are kept when the mode is left empty.
 - Each applied line that is not a policy-only change restarts the router in-process, so a
   change such as the RSTP settings briefly disturbs forwarding. Lines that change nothing
   are not applied.

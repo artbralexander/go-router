@@ -41,11 +41,11 @@ func (c *Config) validateISIS() error {
 	if i == nil {
 		return nil
 	}
-	if i.NET == "" {
-		return fmt.Errorf("isis.net is required")
-	}
-	if _, _, err := parseNET(i.NET); err != nil {
-		return fmt.Errorf("isis: %w", err)
+	// "router isis" without a NET is accepted and stays idle until one is set
+	if i.NET != "" {
+		if _, _, err := parseNET(i.NET); err != nil {
+			return fmt.Errorf("isis: %w", err)
+		}
 	}
 	rmask, err := levelMask(i.IsType)
 	if err != nil {

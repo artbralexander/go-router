@@ -36,6 +36,7 @@ type cfgSession struct {
 	good    cfgSnap  // the state the router runs (where a refused batch rolls back to)
 	batch   []string // lines accepted since good
 	entered bool     // the last line only entered a sub-mode
+	soft    bool     // an entered block has not been applied yet
 	force   bool     // apply every line at once (replaying a refused batch)
 }
 
@@ -159,6 +160,9 @@ func (s *cfgSession) handle(line string) (bool, error) {
 		s.stack = s.stack[:len(s.stack)-1]
 		s.modes = s.modes[:len(s.modes)-1]
 		s.settle()
+		if s.soft && !s.c.pending() {
+			s.flush()
+		}
 		return false, nil
 	case "do":
 		s.flush() // exec commands see everything entered so far
@@ -185,7 +189,9 @@ func (s *cfgSession) after() {
 		return
 	}
 	s.cur = text
-	if !entered { // entering a mode only creates an empty block: nothing to apply yet
+	if entered {
+		s.soft = true // an empty block ("router bgp 65000") is kept when nothing follows it
+	} else {
 		s.dirty = true
 	}
 }
@@ -201,6 +207,16 @@ func (s *cfgSession) settle() {
 // flush applies the candidate to the running configuration. A refusal rolls the candidate
 // back; a refused batch is replayed line by line so each bad line is reported alone.
 func (s *cfgSession) flush() {
+	if !s.dirty && s.soft {
+		// a mode was entered and left empty: apply it, but a block that is not valid on its
+		// own (no complaint yet; the operator may be about to fill it in) is not an error
+		s.soft = false
+		if s.apply(s.cur) == nil {
+			s.batch, s.good = nil, s.snapshot()
+		}
+		return
+	}
+	s.soft = false
 	if !s.dirty {
 		s.batch, s.good = nil, s.snapshot()
 		return

@@ -2666,7 +2666,9 @@ func renderIOSLinux(c *Config) string {
 	}
 	if is := c.ISIS; is != nil {
 		w(0, "router isis")
-		w(1, "net %s", is.NET)
+		if is.NET != "" {
+			w(1, "net %s", is.NET)
+		}
 		if is.Hostname != "" {
 			w(1, "hostname %s", is.Hostname)
 		}

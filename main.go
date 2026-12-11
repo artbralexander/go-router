@@ -241,7 +241,7 @@ func run(cfg *Config, cfgPath string) (bool, error) {
 		r.ospf6.bfd = r.bfd
 		go func() { errc <- r.ospf6.Run(ctx) }()
 	}
-	if cfg.ISIS != nil {
+	if cfg.ISIS != nil && cfg.ISIS.NET != "" {
 		if r.isis, err = newISIS(cfg.ISIS, cfg.routerID, r.mrib); err != nil {
 			return fail(err)
 		}
