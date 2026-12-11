@@ -60,6 +60,15 @@ The winner goes into the RIB with distance 20 (eBGP) or 200 (iBGP).
   the router id); a route that carries our router id or cluster id is dropped. Both
   attributes are removed toward eBGP. Routes are never sent back to the neighbor they came from, nor to an
   eBGP neighbor whose AS is already in the AS path.
+- **Unknown and tunnel attributes:**
+  - Unknown optional transitive attributes are passed on with the Partial bit set.
+    Unknown non-transitive ones are dropped.
+  - The Tunnel Encapsulation attribute (type 23, RFC 9012) is parsed and passed on
+    byte for byte, whatever its tunnel types are, keeping a received Partial bit.
+  - A malformed one, or one without the optional and transitive flags, is discarded
+    (RFC 9012 section 13). The route and the session are kept.
+  - The WireGuard mesh ([wg-mesh-design.md](wg-mesh-design.md)) carries its site
+    advertisements in this attribute.
 - **Toward eBGP neighbors:**
   - the local AS is prepended;
   - local preference is removed;

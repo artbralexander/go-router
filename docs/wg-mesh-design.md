@@ -1,6 +1,22 @@
 # WireGuard mesh for MPLS L3VPN over the Internet: design
 
-Status: **draft for review**. No code has been written for this yet.
+Status: **reviewed 2026-12-11**. Decisions are below. Implementation follows the
+milestones in section 13.
+
+## Decisions from the review
+
+| | Decision | Effect on this design |
+|---|---|---|
+| Q1 | Use the existing `nft -f -` path for the MSS clamp and the MPLS egress drop. | Section 8.1. |
+| Q2 | AS 203873 and AS 65007 are examples, not defaults. | Nothing is hard-wired: the mesh AS is the configured `router bgp` AS, or `local-as` per neighbor. |
+| Q3 | Use `0xFF57` while it stays unassigned. | Section 4.2. Validation rejects the assigned values 0–28. |
+| Q4 | One WireGuard key **per site**. | `key_path` is mesh-wide. All `wg-<vrf>` devices use the same key on different ports. |
+| Q5 | **BFD over the tunnel, on by default.** | Section 5.4. Per (VRF, site), between the tunnel addresses; `bfd false` turns it off. A VRF without a `wg_tunnel_address` gets one derived from `bfd_subnet` (section 10). |
+| Q6 | **One RD per site.** | The examples use a different RD at each site; RTs are shared. |
+| Q7 | The 3850s need LDP (no Inter-AS Option B). **Do not implement LDP yet**: there is no working MPLS in the test environment. | **Option A (VRF-lite) is the boundary.** Milestone d2 (iBGP VPN to the RR, with LDP) is deferred. |
+| Q8 | Undecided. | `/metrics` is served on the API listener (127.0.0.1:8179). An optional `metrics_listen` address exposes it off-box, and is off by default. |
+| Q9a | **Superseded by section 16:** sites may have no static IPv4 and may sit behind NAT or CGNAT. No design element may assume a site knows its own public address. | Section 16. Endpoint data moves from sub-TLV 6 into endpoint records. |
+| Q9 | Every site has a public IPv4 address; go-router **is** the NAT device; tunnels carry both IPv4 and IPv6. | Assumption 1 holds: each endpoint is a public IPv4 address on go-router itself. The underlay is IPv4 and the overlay is dual-stack, so the default MTU is 1420. go-router's own firewall must accept the WireGuard ports and mesh BGP/BFD on the WAN side, and must not NAT the WireGuard traffic (section 9.4). |
 
 This document proposes how bgprouter extends an MPLS L3VPN fabric across the public
 Internet:
@@ -114,6 +130,14 @@ and no WireGuard entry. Values 0–28 are assigned and 29–65535 are unassigned
   9012, only ignore or misuse that TLV. It is never a session reset (section 4.5).
 
 ### 4.3 Sub-TLVs
+
+> **Implemented format (milestone a):** section 16.3 replaced the endpoint and port
+> sub-TLVs (6 and 8). The attribute carries **one** TLV of the WireGuard type, holding
+> only the container. The container's inner TLVs are:
+> 1 public key, 2 epoch, 3 VRF entry, 4 next key, 5 site signature, 6 site ID,
+> 7 endpoint record, 8 wg0 listen port.
+> The code is in `tunnelencap.go` (generic RFC 9012) and `wgmesh_msg.go`. The original
+> proposal follows for reference.
 
 The sub-TLV registry has **experimental codes 126–127 (1-octet length) and 253–254
 (2-octet length)**. Where a registered sub-TLV fits, I use it. All WireGuard-specific data
@@ -396,7 +420,11 @@ options:
 | Testable in the Docker lab | **yes, end to end** (no MPLS needed) | control plane in Docker; dataplane under QEMU (kernel MPLS) | QEMU only, and an LDP implementation first |
 | Cisco-side prerequisite | VRFs on the 3850 PE | **3850 Inter-AS Option B support (please confirm, Q7)** | none beyond LDP |
 
-**Recommendation:**
+**Decided in review (Q7):** the 3850s have no Option B, so only Option A and iBGP to the
+RR with LDP remain. LDP waits for an MPLS-capable test environment, so the boundary is
+**Option A**. The Option B notes below stay as background.
+
+**Original recommendation:**
 
 - **Milestone d1 = Option A.**
   - It works with code that exists today: dot1q sub-interfaces (`ethN.M`) and VRF CE
@@ -509,6 +537,23 @@ The outage is at most one handshake, typically under a second.
 - the `wgKey` type implements `slog.LogValuer` and `String()` as `[redacted]`, so an
   accidental log line cannot leak a key.
 
+### 9.4 go-router as the site's NAT and firewall
+
+The WireGuard endpoints are go-router's own WAN addresses, so the mesh must work with the
+home-router firewall and NAT (`firewall.go`):
+
+- **Input on the WAN:**
+  - accept UDP to `listen_port` and to every `wg_listen_port`;
+  - accept TCP 179 and BFD only from configured mesh neighbors.
+
+  These rules are generated from the mesh config. The operator does not have to write
+  them.
+- **NAT:** the WireGuard sockets are local, so masquerade (postrouting on the WAN) does
+  not touch their traffic. Tenant traffic leaves through `wg-<vrf>`, which is not a WAN
+  interface, so it is **not** masqueraded.
+- **Forwarding:** the `wg-*` devices are treated as inside interfaces of their VRF. The
+  firewall's forward policy does not drop VRF-to-tunnel traffic.
+
 ## 10. Configuration
 
 Configuration stays in the existing model: JSON, plus IOS grammar and rendering with
@@ -530,19 +575,24 @@ round-trip tests.
     "stale_after": 180,                      // seconds without a handshake → site down
     "startup_grace": 120,
     "mtu_v4": 1420, "mtu_v6": 1400,
+    "bfd": true,                             // BFD per (VRF, site) over the tunnel (default on)
+    "bfd_profile": "",                       // optional, names a bfd profile
+    "bfd_subnet": "100.64.0.0/16",           // tunnel addresses for VRFs without wg_tunnel_address:
+                                             // a /24 per VRF (position), host = site index
+    "metrics_listen": "",                    // e.g. "10.0.0.1:9100"; empty = API listener only
     "signing_key_path": "/etc/bgprouter/sign.key",      // optional Ed25519
     "require_signatures": false,
     "trusted_sites": { "10.255.0.2": "base64-ed25519-pub" },
     "rotation_delay": 300
   },
   "neighbors": [
-    { "address": "203.0.113.20", "remote_as": 203873, "role": "mesh",
-      "families": ["ipv4", "vpnv4", "vpnv6"], "ebgp_multihop": 0,
+    { "address": "192.0.2.1", "remote_as": 203873, "wg_mesh": "discovery",
+      "families": ["ipv4"],
       "password": "…" ,               // or "tcp_ao": {"key": "…", "send_id": 1, "recv_id": 1}
       "maximum_prefix": 10000 }
   ],
   "vrfs": [
-    { "name": "RED", "rd": "203873:100",
+    { "name": "RED", "rd": "10.255.0.1:100",          // one RD per site (Q6)
       "import_rt": ["203873:100"], "export_rt": ["203873:100", "203873:999"],
       "wg_listen_port": 51821, "wg_tunnel_address": "100.64.1.1/24",
       "mtu": 0 }                      // 0 = derive (section 8.1)
@@ -550,7 +600,7 @@ round-trip tests.
 }
 ```
 
-New fields: `wg_mesh.*`, `neighbors[].role`, `neighbors[].tcp_ao`, and the per-VRF
+New fields: `wg_mesh.*`, `neighbors[].wg_mesh` (`discovery` or `vpn`, section 10.3), `neighbors[].tcp_ao`, and the per-VRF
 `wg_listen_port`, `wg_tunnel_address` and `mtu`. `rd`, `import_rt` and `export_rt`
 already exist.
 
@@ -575,7 +625,7 @@ wg-mesh
  key-path /etc/bgprouter/wg.key
 !
 vrf definition RED
- rd 203873:100
+ rd 10.255.0.1:100
  route-target import 203873:100
  route-target export 203873:100
  route-target export 203873:999
@@ -588,25 +638,77 @@ interface GigabitEthernet0/1.100            ! eth1.100, VRF-lite to the 3850 PE
  ip address 172.16.100.1 255.255.255.252
 !
 router bgp 203873
- neighbor 203.0.113.20 remote-as 203873
- neighbor 203.0.113.20 role mesh
- neighbor 203.0.113.20 password <secret>
- neighbor 203.0.113.20 maximum-prefix 10000
+ ! discovery: public Internet, to the anchors only, IPv4 unicast only
+ neighbor 192.0.2.1 remote-as 203873
+ neighbor 192.0.2.1 wg-mesh discovery
+ neighbor 192.0.2.1 password <secret>
+ neighbor 192.0.2.1 maximum-prefix 1000
+ ! VPN: between overlay loopbacks (site IDs), inside wg0
+ neighbor 10.255.255.1 remote-as 203873
+ neighbor 10.255.255.1 update-source 10.255.0.1
+ neighbor 10.255.255.1 wg-mesh vpn
+ neighbor 10.255.255.1 maximum-prefix 10000
  address-family ipv4 unicast
-  neighbor 203.0.113.20 activate
+  neighbor 192.0.2.1 activate
+  no neighbor 10.255.255.1 activate
  address-family vpnv4 unicast
-  neighbor 203.0.113.20 activate
+  neighbor 10.255.255.1 activate
  address-family vpnv6 unicast
-  neighbor 203.0.113.20 activate
+  neighbor 10.255.255.1 activate
  address-family ipv4 vrf RED
-  neighbor 172.16.100.2 remote-as 65007     ! 3850 PE, VRF RED
+  neighbor 172.16.100.2 remote-as 65007     ! 3850 PE, VRF RED (Option A)
 ```
 
 Site B is the same, with `site-id 10.255.0.2`, `endpoint 203.0.113.20`, the neighbor
-`198.51.100.10`, `wg tunnel-address 100.64.1.2/24` and its own sub-interface. The RD can
-stay 203873:100 or be unique per site (Q6). The JSON form is a direct transcription of
+the same anchor neighbors, `update-source 10.255.0.2`, `rd 10.255.0.2:100`, `wg tunnel-address 100.64.1.2/24` and its own
+sub-interface. The JSON form is a direct transcription of
 section 10.1. Section 7 explains why `role` is needed even for Option A: the VRF-lite
 CE neighbor counts as `core` for the direction rule.
+
+### 10.3 Coexistence with MPLS VPNv4/VPNv6
+
+The first draft marked mesh neighbors with `neighbor X role mesh`, and activated the
+public address directly in `vpnv4 unicast`. That clashes with the existing MPLS VPN
+behaviour in five ways:
+
+1. **The same address family means MPLS today.** A VPN route learned under `vpnv4
+   unicast` is installed as `encap mpls LABEL via NEXT-HOP`. A mesh route's next hop is
+   a site ID, so the VRF FIB would program an MPLS route toward the site ID instead of
+   `dev wg-<vrf>`. On a kernel with MPLS, that sends labeled packets out of whatever
+   interface reaches the site ID. That is exactly what must never happen.
+2. **`role` is already taken.** FRR's `neighbor X local-role` is the RFC 9234 BGP role
+   (provider, customer, peer, rs-server, rs-client). A `role mesh` keyword would read
+   like that, and would collide if RFC 9234 support is added later.
+3. **One neighbor did two jobs.** After section 16, discovery runs over the Internet to
+   the anchors, and VPN runs between site IDs inside `wg0`. One public-address neighbor
+   with every family active was both.
+4. **The transit rule.** Today, imported paths are never exported again. Mesh
+   re-origination (section 7) has to be keyed to something explicit, not to the address
+   family.
+5. **A later MPLS core session (milestone d2) uses the same families.** Both kinds of VPN
+   neighbor must be able to live in one `router bgp` without ambiguity.
+
+**Fix: the transport belongs to the neighbor, and is explicit:**
+
+| Neighbor setting | Allowed families | VPN routes received are resolved | VPN routes sent carry |
+|---|---|---|---|
+| (none) | any | MPLS, as today (`encap mpls` via the next hop) | the VRF label, next hop as today |
+| `wg-mesh discovery` | IPv4/IPv6 unicast only; activating VPN is a configuration error | (no VPN) | site-ID routes with the tunnel attribute only. Other unicast routes are not sent, and are not accepted. |
+| `wg-mesh vpn` | VPNv4/VPNv6 (IPv4/IPv6 unicast is an error) | **only through the site table, to `dev wg-<vrf>`, never as MPLS.** Unresolved if the site is unknown or down. | next hop = own site ID; the label field carries the VRF label (unused on the wire, reserved as the future demux id) |
+
+- **Validation:** a `wg-mesh vpn` neighbor's address must be a site ID, or an anchor's
+  site ID. Its `update-source` must be the local site ID. The session runs inside `wg0`.
+- **Mixing:** a VRF may import the same RT from both an MPLS neighbor and a mesh
+  neighbor. The best path decides, and each path keeps its own forwarding type. A
+  route's forwarding type comes from the neighbor it was learned from, never from the
+  address family.
+- **The tunnel attribute** is sent only to `wg-mesh discovery` neighbors, and stripped
+  toward all others.
+
+`neighbor X wg-mesh {discovery|vpn}` replaces `role mesh` in sections 3, 7 and 10. The
+role names in section 7 map like this:
+- `mesh` means `wg-mesh vpn`;
+- `core` means any other VPN or VRF neighbor (the VRF-lite CE neighbor in Option A).
 
 ## 11. Observability
 
@@ -664,7 +766,7 @@ Each milestone ends with: tests, `gofmt`, `go vet` on Windows, Linux and darwin,
 | b | `wg_mesh` config, `role`, site table, endpoint route origination and acceptance, generic netlink plus WireGuard client, X25519 keys, `planWG`, `wg0` mesh in the main table, health polling | `wg_msg.go`, `wg_linux.go`, `wg_plan.go`, `wgmesh.go` |
 | c | Per-VRF `wg-<vrf>`, VRF entries by RT, AllowedIPs from best paths, `dev wg-<vrf>` routes, MTU, MSS clamp, BFD over tunnel addresses | |
 | d1 | Option A boundary: role-based re-origination (section 7), SoO, lab `lab/wgmesh` | |
-| d2 | Option B: eBGP VPN to a directly connected ASBR, next-hop-self with the per-VRF label toward the core, QEMU lab | |
+| d2 | **Deferred (Q7).** iBGP VPNv4/VPNv6 to the RR with LDP and labels, once an MPLS-capable test environment exists | |
 | e | TCP-AO, per-family max-prefix, signatures and epoch, key rotation, MPLS egress drop rule | `bgp_tcpao.go` |
 | f | CLI, API, `/metrics`, docs (`docs/wg-mesh.md` replaces this design doc) | |
 
@@ -685,6 +787,9 @@ Each milestone ends with: tests, `gofmt`, `go vet` on Windows, Linux and darwin,
 
 ## 15. Open questions
 
+All of these were answered in the review; the answers are in the table at the top of this
+document.
+
 - **Q1.** MSS clamp and the MPLS egress drop: is it acceptable to use the existing
   `nft -f -` path, or do you need a hand-written nf_tables netlink encoder? The
   standard-library rule rules out `google/nftables`.
@@ -703,3 +808,201 @@ Each milestone ends with: tests, `gofmt`, `go vet` on Windows, Linux and darwin,
 - **Q9.** The brief left the site details blank: how many sites, which have IPv4 and
   IPv6, and which are behind NAT. This decides the endpoint selection and whether
   assumption 1 holds.
+
+## 16. Dynamic and NATed sites (added 2026-12-11)
+
+Some sites have no static IPv4 address, and may be behind NAT or CGNAT. This section
+changes sections 3–5. **Rule: no site assumes it knows its own public address.**
+
+### 16.1 Anchors and sites
+
+- **Anchors** are configured static nodes. Each anchor is three things at once:
+  - the route reflector for discovery and VPN routes;
+  - the rendezvous point that observes the NAT mappings of the sites;
+  - the relay of last resort.
+
+  Anchors have static public endpoints, and every site has them configured:
+  `anchors: [{endpoint, public_key, signing_key}]`.
+- **Sites** always initiate: BGP sessions to the anchors are active-only, and WireGuard
+  keepalives start at the site. A site never needs an inbound port forward.
+- **Anchors accept sites as dynamic neighbors** (listen range `0.0.0.0/0` and `::/0`),
+  authenticated by key rather than by address.
+  - This needs **prefix-scoped TCP keys**: MD5 with `TCP_MD5SIG_EXT`/`tcpm_prefixlen`, or
+    TCP-AO prefix keys. Today MD5 is configured per peer address only, so this is new
+    work.
+  - The kernel picks a prefix key by address, before it knows who the peer is. So the TCP
+    key is a **mesh-wide shared secret**. Per-site authenticity comes from the Ed25519
+    signatures (section 9.2), which are therefore **mandatory** whenever anchors are in
+    use.
+
+### 16.2 Two kinds of session
+
+| Session | Runs over | Families | Purpose |
+|---|---|---|---|
+| Discovery | the public Internet, site to anchor | IPv4/IPv6 unicast (site-ID routes with the tunnel attribute) | find peers, learn endpoints |
+| VPN | **inside the control tunnel `wg0`**, between site IDs (overlay loopbacks) | VPNv4/VPNv6 | tenant routes |
+
+- `wg0` is a star from every site to every anchor, in the main table. Its AllowedIPs are
+  the peers' site IDs.
+- An underlay address change only re-points the WireGuard endpoint. The TCP session
+  between the loopbacks keeps running, so **VPN sessions do not reset**.
+- Anchors reflect VPN routes over these sessions. Sites do not need VPN sessions with
+  each other: a mesh VPN route's next hop is still the originating site's ID, and the
+  dataplane goes site to site (section 16.4).
+- The BGP hold time must exceed the worst path switch (relay fallback, about 30 s);
+  default 90 s.
+
+### 16.3 Endpoint records (replaces the use of sub-TLV 6)
+
+A new inner TLV in the WireGuard container, **endpoint record** (inner type 7), may
+appear several times:
+
+```
+flags (1)       0x01 static   (configured)
+                0x02 dynamic  (a public address read from a local interface)
+                0x04 nat      (this site is behind NAT; the address may be absent)
+                0x08 observed (seen by an anchor; observer set)
+local port (2)  the site's listen port of the device this record describes (wg0 or wg-<vrf>)
+address length (1): 0, 4 or 16;  address;  port (2)
+sequence (8)    Unix time in milliseconds at the originator
+observer (4|16) observing anchor's site ID (observed records only)
+signature (64)  observed records only: Ed25519 by the observer over the record and the
+                site ID; site-originated records are covered by the site's own signature
+```
+
+**Who writes which records:**
+- **A site** writes records only for what it actually knows:
+  - configured addresses (`static`);
+  - public addresses on its own WAN interface (`dynamic`). Addresses in RFC 1918, CGNAT
+    100.64/10, ULA, link-local and loopback ranges do not count.
+  - Otherwise it writes one `nat` record without an address.
+- **An anchor** reads each site's endpoint from its own `wg0` peer state
+  (`WG_CMD_GET_DEVICE`): that is the NAT mapping. When it reflects the site's route, it
+  appends an `observed` record that the anchor itself signs. The anchors are go-routers,
+  so modifying reflected routes is under our control. Cisco never sees these routes.
+- **Newer sequence numbers win** per (family, kind). Sequence numbers are timestamps, so
+  records from different originators compare correctly when clocks are roughly in step
+  (NTP). A record more than 10 minutes in the future is ignored.
+
+### 16.4 Path selection per site pair
+
+Candidates are tried in this order. The first with a handshake wins:
+
+1. **IPv6 direct:** both ends have IPv6 underlay, and the remote has a static, dynamic or
+   observed IPv6 endpoint.
+2. **IPv4 direct:** the remote has a static or dynamic public IPv4 endpoint.
+3. **Coordinated hole punch:** both ends have observed endpoints.
+   - A site asks an anchor, over a small **mesh control protocol** (UDP between site IDs
+     inside `wg0`), to punch.
+   - The anchor sends both sides the peer's observed endpoint and a start time.
+   - Both set the peer endpoint at that time, and use a 1 s keepalive for 10 s.
+   - With endpoint-independent NAT mapping, this works; with symmetric NAT it does not.
+4. **Relay via an anchor:** the anchor runs a UDP relay.
+   - The relay allocates one port per site pair and per device, and forwards the
+     **still-encrypted** datagrams between the two registered sources. The keys stay end
+     to end, and the anchor cannot read tenant traffic.
+   - Both sites set that peer's endpoint to `anchor:port`. WireGuard's roaming keeps it
+     there.
+   - Relay ports are registered over the mesh control protocol. A per-pair rate limit is
+     configurable.
+
+**Success and re-probing:**
+- Success means a handshake within 5 s (10 s for a punch).
+- A working path is kept. Every `reprobe_interval` (default 10 min, backing off up to 1 h
+  after failures), a better candidate is tried.
+- WireGuard has one endpoint per peer, so a probe **briefly moves the peer**, and moves
+  it back if there is no handshake within 5 s. Traffic can stall for up to 5 s per
+  failed probe. Re-probing can be turned off.
+
+`show wg-mesh peers` gains a `path` column (`v6-direct`, `v4-direct`, `punched`,
+`relay:<anchor>`) and the time of the last probe.
+
+### 16.5 Per-VRF devices behind NAT
+
+**Decided 2026-12-11: keep per-VRF devices.** The consequences are listed after the
+comparison below.
+
+Every WireGuard device has its own UDP socket, so it has **its own NAT mapping**. With
+per-VRF devices (section 6), each site pair needs, per VRF:
+- an observed endpoint, so anchors need a device per VRF to observe it;
+- a hole punch;
+- a relay channel.
+
+The NAT work is multiplied by the number of VRFs.
+
+**Alternative: one WireGuard device per site, VRF demux by VXLAN inside it.**
+
+| | Per-VRF devices (current design) | One device plus VXLAN VNI per VRF |
+|---|---|---|
+| NAT mappings, punches, relay channels per site pair | one per VRF | **one** |
+| Anchors | a device per VRF | `wg0` only |
+| Overlapping prefixes | separate devices | separate VNIs and VRF tables (same as today's L3VNI) |
+| Code reuse | new per-VRF reconciler | **existing L3VNI code** (`l3br`/`l3vx` devices, routes via the remote VTEP), with the site ID as VTEP, reached through `wg0` |
+| Control plane | VPNv4/VPNv6 | still VPNv4/VPNv6: the label field carries the VNI, plus the VXLAN encapsulation extended community (RFC 9012 section 4) |
+| Tenant isolation | AllowedIPs per VRF device | VNI per VRF, plus an nft rule on `wg0` that admits VNI v from site S only if S advertises VRF v |
+| Inner MTU (IPv4 underlay) | 1420 (configurable) | 1370 (WireGuard 60 + VXLAN 50 = 110 bytes overhead) |
+| Per-VRF listen port in config | needed | not needed |
+
+The key is per site in both cases (Q4), so neither gives per-VRF cryptographic
+isolation. The shared device is the "single shared tunnel with VRF demux" that the brief
+names as a later option. **Under NAT I recommend doing it now.** If per-VRF devices stay,
+the NAT machinery is built once per device, and the anchors need every VRF's device.
+
+**What per-VRF devices mean for NAT traversal:**
+- **Endpoint records are scoped to a device.** Each record carries the site's **local
+  listen port** of the device it describes: `wg0` or one `wg-<vrf>`. An observed record
+  therefore says "the site's device listening on port P is seen as A:Q".
+- **Anchors run an observer device per VRF port.** It is not enslaved to anything, has
+  no addresses or routes, and its peers have no AllowedIPs. Each site's `wg-<vrf>` has
+  the anchor as a keepalive-only peer, so the anchor can read that device's NAT mapping.
+  The anchor never carries tenant traffic in plaintext.
+- **One punch request covers all VRFs of a site pair.** The anchor answers with the
+  observed endpoint of every device they share, and both sides switch all of those peers
+  at the same start time.
+- **Relay channels are allocated per (site pair, VRF device).** Path selection runs per
+  (site pair, VRF), so RED can be punched while BLUE is relayed if their mappings differ.
+  `show wg-mesh peers` shows the path per VRF.
+
+### 16.6 WAN address changes
+
+- The router watches address changes over netlink (`RTM_NEWADDR`/`RTM_DELADDR`; the
+  netlink subscription already exists).
+- When a public address appears or vanishes, the site re-advertises with a new sequence
+  number.
+- WireGuard's roaming re-learns the new source address from the first authenticated
+  packet, usually before BGP converges. The re-advertisement fixes the sites that have
+  not heard from the new address yet.
+- PersistentKeepalive (default 25 s, configurable) is set on every peer where either end
+  is dynamic, behind NAT, or an anchor.
+
+### 16.7 Tests for this section
+
+The Docker lab (`lab/wgmesh-nat`) has:
+- two anchors with static addresses;
+- site A with a public dynamic address;
+- **site B behind NAT:** a netns with `nft ... masquerade`, which keeps ports and so
+  behaves like endpoint-independent mapping, so the punch works;
+- **site C behind symmetric NAT:** `masquerade fully-random`, so the punch fails and the
+  relay is used.
+
+Assertions:
+- the chosen paths are A–B `punched` or direct, and B–C and A–C via `relay:anchor`;
+- traffic flows in VRFs RED and BLUE, which have overlapping prefixes;
+- the **WAN address change during traffic** test: site B's outer address is changed while
+  a ping runs. The VPN BGP sessions (over `wg0`) **stay Established, with uptime not
+  reset**, and traffic recovers within **N = 10 s** for a direct or punched path, and
+  30 s when falling back to the relay.
+- `tcpdump` on every Internet-facing interface sees only UDP to WireGuard or relay ports
+  and BGP to the anchors. There are no MPLS frames, and no plaintext tenant traffic
+  through the relay.
+
+### 16.8 Effect on the milestones
+
+- **a.** The endpoint records replace sub-TLVs 6 and 8, so the attribute carries one
+  TLV holding only the container. Endpoint records are scoped by the local listen port,
+  and observed records carry their own signature.
+- **b.** It gains anchors, `wg0` as the control tunnel, VPN sessions over `wg0`, and
+  prefix-scoped TCP keys.
+- **New b2.** Path selection, the mesh control protocol, hole punching, the relay, and WAN
+  address watching.
+- **c.** Per-VRF devices (decided), plus observer devices on the anchors.

@@ -416,8 +416,13 @@ type pathAttrs struct {
 	LargeCommunities []largeComm
 	OriginatorID     netip.Addr // route reflection (RFC 4456)
 	ClusterList      []netip.Addr
-	PMSI             []byte    // PMSI tunnel attribute value (EVPN type-3)
-	Unknown          []rawAttr // optional transitive attributes we pass through
+	PMSI             []byte // PMSI tunnel attribute value (EVPN type-3)
+	// TunnelEncap is the Tunnel Encapsulation attribute value (RFC 9012), kept raw so it
+	// is re-sent byte for byte. It has passed decodeTunnelEncap; a malformed one is
+	// discarded on receipt. TunnelEncapPartial keeps a received Partial bit.
+	TunnelEncap        []byte
+	TunnelEncapPartial bool
+	Unknown            []rawAttr // optional transitive attributes we pass through
 }
 
 func (a *pathAttrs) clone() *pathAttrs {
@@ -430,6 +435,7 @@ func (a *pathAttrs) clone() *pathAttrs {
 	c.ExtCommunities = append([]uint64(nil), a.ExtCommunities...)
 	c.LargeCommunities = append([]largeComm(nil), a.LargeCommunities...)
 	c.PMSI = append([]byte(nil), a.PMSI...)
+	c.TunnelEncap = append([]byte(nil), a.TunnelEncap...)
 	c.ClusterList = append([]netip.Addr(nil), a.ClusterList...)
 	c.Unknown = append([]rawAttr(nil), a.Unknown...)
 	return &c
@@ -805,6 +811,16 @@ func decodeUpdateAP(b []byte, as4 bool, addPath func(afiSafi) bool) (*bgpUpdateM
 			}
 		case attrPMSITunnel:
 			a.PMSI = append([]byte(nil), v...)
+		case attrTunnelEncap:
+			// RFC 9012 section 13: a malformed attribute is discarded, the route and
+			// the session are kept. So is one without the optional transitive flags.
+			if flags&(flagOptional|flagTransitive) != flagOptional|flagTransitive {
+				break
+			}
+			if _, err := decodeTunnelEncap(v); err == nil {
+				a.TunnelEncap = append([]byte(nil), v...)
+				a.TunnelEncapPartial = flags&flagPartial != 0
+			}
 		case attrMPReach:
 			if l < 5 {
 				return nil, notif(3, 9)
@@ -980,6 +996,13 @@ func encodeAttrs(a *pathAttrs, as4, withNextHop bool) []byte {
 			v = binary.BigEndian.AppendUint32(v, c[2])
 		}
 		b = appendAttr(b, flagOptional|flagTransitive, attrLargeCommunity, v)
+	}
+	if len(a.TunnelEncap) > 0 {
+		f := uint8(flagOptional | flagTransitive)
+		if a.TunnelEncapPartial {
+			f |= flagPartial
+		}
+		b = appendAttr(b, f, attrTunnelEncap, a.TunnelEncap)
 	}
 	for _, u := range a.Unknown {
 		b = appendAttr(b, u.Flags, u.Type, u.Value)
