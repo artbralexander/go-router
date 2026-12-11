@@ -65,7 +65,7 @@ func (b *BGP) purgeStale(p *Peer, fams map[afiSafi]bool) {
 		}
 		for _, x := range d.paths {
 			if x.stale && x.src != nil && x.src.peer == p {
-				b.removePath(n, x.src)
+				b.removePathID(n, x.src, x.rid)
 				break
 			}
 		}

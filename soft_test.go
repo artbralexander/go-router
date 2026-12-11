@@ -163,7 +163,7 @@ func TestApplyPolicyLive(t *testing.T) {
 	b, se, si := softBGP(t, nil, NeighborConfig{SoftReconfigIn: true})
 	si.refresh = true
 	b.mu.Lock()
-	b.importPath(se, prefixNLRI(pfx("10.1.0.0/16")), &pathAttrs{NextHop: ip("10.0.0.2"), ASPath: []asSegment{{asSequence, []uint32{65002}}}}, nil)
+	b.importPath(se, prefixNLRI(pfx("10.1.0.0/16")), 0, &pathAttrs{NextHop: ip("10.0.0.2"), ASPath: []asSegment{{asSequence, []uint32{65002}}}}, nil)
 	se.adjIn[prefixNLRI(pfx("10.1.0.0/16"))] = adjInRoute{attrs: &pathAttrs{NextHop: ip("10.0.0.2"), ASPath: []asSegment{{asSequence, []uint32{65002}}}}}
 	b.mu.Unlock()
 

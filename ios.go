@@ -1145,6 +1145,30 @@ func buildIOSGrammar() map[string]*cliNode {
 						return nil
 					})))),
 			kw("shutdown", "Administratively shut down this neighbor").set(nb(func(n *NeighborConfig, _ []string) error { n.Shutdown = true; return nil })),
+			kw("addpath-tx-all-paths", "Advertise all paths to the neighbor (ADD-PATH, RFC 7911)").set(nb(func(n *NeighborConfig, _ []string) error {
+				if n.AddPath == "rx" || n.AddPath == "both" {
+					n.AddPath = "both"
+				} else {
+					n.AddPath = "tx-all"
+				}
+				return nil
+			})),
+			kw("addpath-tx-bestpath-per-as", "Advertise the best path of each neighboring AS (ADD-PATH)").set(nb(func(n *NeighborConfig, _ []string) error {
+				n.AddPath = "tx-best-per-as"
+				return nil
+			})),
+			kw("addpath-rx", "Receive multiple paths per prefix from the neighbor (ADD-PATH)").set(nb(func(n *NeighborConfig, _ []string) error {
+				switch n.AddPath {
+				case "tx-all":
+					n.AddPath = "both"
+				case "":
+					n.AddPath = "rx"
+				}
+				n.AddPathRX = true
+				return nil
+			})),
+			kw("addpath-limit", "Maximum paths advertised per prefix with ADD-PATH",
+				param("<1-1000>", "Paths").set(nb(func(n *NeighborConfig, t []string) error { n.AddPathLimit = atoi(t[3]); return nil }))),
 			kw("next-hop-unchanged", "Do not modify the next hop of advertised routes").set(nb(func(n *NeighborConfig, _ []string) error { n.NextHopUnchanged = true; return nil })),
 			kw("default-originate", "Originate default route to this neighbor",
 				kw("route-map", "Route-map to specify criteria to originate default",
@@ -2917,6 +2941,18 @@ func renderNeighborOptions(w func(int, string, ...any), n NeighborConfig) {
 	}
 	if n.NextHopUnchanged {
 		w(1, "neighbor %s next-hop-unchanged", n.Address)
+	}
+	switch n.AddPath {
+	case "tx-all", "both":
+		w(1, "neighbor %s addpath-tx-all-paths", n.Address)
+	case "tx-best-per-as":
+		w(1, "neighbor %s addpath-tx-bestpath-per-AS", n.Address)
+	}
+	if n.AddPath == "rx" || n.AddPath == "both" || n.AddPathRX {
+		w(1, "neighbor %s addpath-rx", n.Address)
+	}
+	if n.AddPathLimit > 0 {
+		w(1, "neighbor %s addpath-limit %d", n.Address, n.AddPathLimit)
 	}
 	if n.DefaultOriginate {
 		if n.DefaultOriginateMap != "" {

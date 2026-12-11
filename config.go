@@ -137,6 +137,10 @@ type NeighborConfig struct {
 	MaxPrefixRestart  int  `json:"maximum_prefix_restart,omitempty"`
 	// AllowASIn accepts routes whose AS path contains our AS up to that many times.
 	AllowASIn int `json:"allowas_in,omitempty"`
+	// AddPathLimit caps the paths sent per prefix with ADD-PATH (0 = all).
+	AddPathLimit int `json:"addpath_limit,omitempty"`
+	// AddPathRX also advertises the receive side when AddPath is a tx-best-per-as mode.
+	AddPathRX bool `json:"addpath_rx,omitempty"`
 	// ASOverride replaces the neighbor's AS with ours in advertised AS paths.
 	ASOverride bool `json:"as_override,omitempty"`
 	// RemovePrivateAS strips private ASNs from advertised paths: "all" or "replace".

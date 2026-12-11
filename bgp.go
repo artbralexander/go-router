@@ -34,6 +34,7 @@ type BGP struct {
 	mu        sync.Mutex // guards everything below (the BGP RIB)
 	dests     map[nlri]*bgpDest
 	damp      *dampStatus // route flap dampening, nil when off
+	pidSeq    uint32      // ADD-PATH identifier allocator
 	sessions  map[*session]struct{}
 	networks  map[netip.Prefix]bool
 	mnetworks map[netip.Prefix]bool // multicast-family networks
@@ -559,6 +560,10 @@ type session struct {
 	nrecv  int               // paths received from the peer, for maximum-prefix; guarded by BGP.mu
 	maxHit bool              // maximum-prefix already tripped
 	adjOut map[nlri]struct{} // guarded by BGP.mu
+	// ADD-PATH (RFC 7911): families where we receive / send path identifiers, and
+	// the identifiers advertised per prefix. Guarded by BGP.mu.
+	addRX, addTX map[afiSafi]bool
+	addOut       map[nlri]map[uint32]struct{}
 	// adjIn is the pre-policy Adj-RIB-In, kept only with soft-reconfiguration
 	// inbound (nil otherwise). Guarded by BGP.mu.
 	adjIn map[nlri]adjInRoute
@@ -567,6 +572,7 @@ type session struct {
 type adjInRoute struct {
 	attrs *pathAttrs
 	extra []byte
+	id    uint32 // ADD-PATH identifier (only the latest per prefix is kept)
 }
 
 func (s *session) close() {
@@ -652,7 +658,7 @@ func (s *session) fail(err error) error {
 func (s *session) run() error {
 	b := s.peer.bgp
 	s.setState("OpenSent")
-	open := &bgpOpenMsg{ASN: b.openAS(s.peer.confed, s.peer.ibgp), HoldTime: uint16(s.peer.holdTime()), RouterID: b.routerID, Families: s.peer.families}
+	open := &bgpOpenMsg{ASN: b.openAS(s.peer.confed, s.peer.ibgp), HoldTime: uint16(s.peer.holdTime()), RouterID: b.routerID, Families: s.peer.families, AddPath: s.peer.addPathCaps()}
 	if b.cfg.GracefulRestart && !s.peer.cfg.GracefulRestartDisable {
 		open.GRTime = uint16(orInt(b.cfg.RestartTime, 120))
 	}
@@ -693,6 +699,7 @@ func (s *session) run() error {
 			}
 		}
 	}
+	s.negotiateAddPath(open.AddPath, o.AddPath)
 	if err := s.peer.resolveCollision(s); err != nil {
 		_ = s.write(encodeNotification(notif(6, 7)))
 		return err
@@ -744,7 +751,7 @@ func (s *session) run() error {
 		switch typ {
 		case bgpKeepalive:
 		case bgpUpdate:
-			u, err := decodeUpdate(body, s.as4)
+			u, err := decodeUpdateAP(body, s.as4, func(f afiSafi) bool { return s.addRX[f] })
 			if err != nil {
 				return s.fail(err)
 			}

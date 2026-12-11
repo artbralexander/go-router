@@ -26,8 +26,10 @@ type bgpPath struct {
 	// route (src is nil); vpn says how to forward it.
 	importKey string
 	vpn       *vpnImport
-	stale     bool // kept from a restarting peer (graceful restart helper)
-	damped    bool // suppressed by route flap dampening
+	stale     bool   // kept from a restarting peer (graceful restart helper)
+	damped    bool   // suppressed by route flap dampening
+	rid       uint32 // ADD-PATH identifier received with the route
+	sid       uint32 // ADD-PATH identifier we advertise it under
 }
 
 // vpnImport is the data plane information of an imported VPN route.
@@ -93,13 +95,16 @@ func (b *BGP) RemoveLocal(n nlri) {
 	b.removePath(n, nil)
 }
 
-func (b *BGP) removePath(n nlri, src *session) bool {
+func (b *BGP) removePath(n nlri, src *session) bool { return b.removePathID(n, src, 0) }
+
+// removePathID removes the path src advertised under ADD-PATH identifier id.
+func (b *BGP) removePathID(n nlri, src *session, id uint32) bool {
 	d := b.dests[n]
 	if d == nil {
 		return false
 	}
 	for i, x := range d.paths {
-		if (x.src == src || x.staleOf(src)) && x.importKey == "" {
+		if (x.src == src || x.staleOf(src)) && x.rid == id && x.importKey == "" {
 			if src != nil && src.nrecv > 0 {
 				src.nrecv--
 			}
@@ -112,25 +117,32 @@ func (b *BGP) removePath(n nlri, src *session) bool {
 }
 
 func (b *BGP) addPath(s *session, n nlri, a *pathAttrs, extra []byte) {
+	b.addPathID(s, n, 0, a, extra)
+}
+
+// addPathID handles a received route carrying ADD-PATH identifier id.
+func (b *BGP) addPathID(s *session, n nlri, id uint32, a *pathAttrs, extra []byte) {
 	if s.adjIn != nil {
-		s.adjIn[n] = adjInRoute{a, extra}
+		s.adjIn[n] = adjInRoute{attrs: a, extra: extra, id: id}
 	}
-	b.importPath(s, n, a, extra)
+	b.importPath(s, n, id, a, extra)
 }
 
 // withdrawPath handles a withdrawal received from s.
-func (b *BGP) withdrawPath(s *session, n nlri) {
+func (b *BGP) withdrawPath(s *session, n nlri) { b.withdrawPathID(s, n, 0) }
+
+func (b *BGP) withdrawPathID(s *session, n nlri, id uint32) {
 	if s.adjIn != nil {
 		delete(s.adjIn, n)
 	}
 	b.dampWithdraw(s, n)
-	b.removePath(n, s)
+	b.removePathID(n, s, id)
 }
 
 // importPath runs the inbound checks and policy and installs or removes the path.
-func (b *BGP) importPath(s *session, n nlri, a *pathAttrs, extra []byte) {
+func (b *BGP) importPath(s *session, n nlri, id uint32, a *pathAttrs, extra []byte) {
 	if !s.peer.ibgp && (a.countAS(b.cfg.ASN) > s.peer.cfg.AllowASIn || b.confedLoop(a, s.peer.confed)) {
-		b.removePath(n, s) // AS loop: treat as withdraw
+		b.removePathID(n, s, id) // AS loop: treat as withdraw
 		return
 	}
 	if la := s.peer.cfg.LocalAS; la != 0 && !s.peer.ibgp && !s.peer.cfg.LocalASNoPrepend {
@@ -138,21 +150,22 @@ func (b *BGP) importPath(s *session, n nlri, a *pathAttrs, extra []byte) {
 		a.prepend(la) // the path appears to have come through the local-as
 	}
 	if s.peer.ibgp && b.reflectLoop(a) {
-		b.removePath(n, s) // route reflection loop (RFC 4456 section 8)
+		b.removePathID(n, s, id) // route reflection loop (RFC 4456 section 8)
 		return
 	}
 	a, weight, ok := b.importPolicy(s, n, a)
 	if !ok {
-		b.removePath(n, s) // denied by policy: treat as withdraw
+		b.removePathID(n, s, id) // denied by policy: treat as withdraw
 		return
 	}
 	d := b.dest(n)
-	np := &bgpPath{NLRI: n, Attrs: a, extra: extra, src: s, learned: time.Now(), weight: weight}
+	np := &bgpPath{NLRI: n, Attrs: a, extra: extra, src: s, learned: time.Now(), weight: weight, rid: id}
 	for i, x := range d.paths {
-		if x.src == s || x.staleOf(s) {
+		if x.matches(s, id) {
 			if x.src != s {
 				s.nrecv++
 			}
+			np.sid = x.sid // same path, new attributes: keep its ADD-PATH identifier
 			np.damped = b.dampImport(s, n, x, np)
 			d.paths[i] = np
 			b.recompute(n)
@@ -208,16 +221,16 @@ func (b *BGP) handleUpdate(s *session, u *bgpUpdateMsg) {
 		base = b.intern(base)
 	}
 	if s.families[famIPv4] {
-		for _, p := range u.Withdrawn {
-			b.withdrawPath(s, nlri{Fam: famIPv4, Prefix: p})
+		for i, p := range u.Withdrawn {
+			b.withdrawPathID(s, nlri{Fam: famIPv4, Prefix: p}, idAt(u.WithdrawnIDs, i))
 		}
-		for _, p := range u.NLRI {
-			b.addPath(s, nlri{Fam: famIPv4, Prefix: p}, base, nil)
+		for i, p := range u.NLRI {
+			b.addPathID(s, nlri{Fam: famIPv4, Prefix: p}, idAt(u.NLRIIDs, i), base, nil)
 		}
 	}
 	if r := u.MPUnreach; r != nil && s.families[r.Fam] {
-		for _, n := range r.NLRI {
-			b.withdrawPath(s, n)
+		for i, n := range r.NLRI {
+			b.withdrawPathID(s, n, idAt(r.IDs, i))
 		}
 	}
 	if r := u.MPReach; r != nil && s.families[r.Fam] && base != nil {
@@ -227,8 +240,8 @@ func (b *BGP) handleUpdate(s *session, u *bgpUpdateMsg) {
 			a.NextHop, a.LinkLocal = netip.Addr{}, a.NextHop
 		}
 		a = b.intern(a)
-		for _, n := range r.NLRI {
-			b.addPath(s, n, a, r.labels[n])
+		for i, n := range r.NLRI {
+			b.addPathID(s, n, idAt(r.IDs, i), a, r.labels[n])
 		}
 	}
 }
@@ -369,7 +382,7 @@ func (b *BGP) softIn(s *session) error {
 		sort.Slice(ns, func(i, j int) bool { return nlriLess(ns[i], ns[j]) })
 		for _, n := range ns {
 			e := s.adjIn[n]
-			b.importPath(s, n, e.attrs, e.extra)
+			b.importPath(s, n, e.id, e.attrs, e.extra)
 		}
 		return nil
 	}
@@ -618,6 +631,7 @@ func (b *BGP) recompute(n nlri) {
 		delete(b.dests, n)
 	}
 	if best == d.best && slices.Equal(multi, d.multi) {
+		b.exportAddAll(n) // ADD-PATH peers also care about the other paths
 		return
 	}
 	had := d.best != nil
@@ -706,7 +720,7 @@ func (b *BGP) exportMany(s *session, ns []nlri) {
 	var order []string
 	for _, n := range ns {
 		best := b.dests[n].best
-		if (n.Fam != famIPv4 && n.Fam != famIPv6) || !s.families[n.Fam] {
+		if (n.Fam != famIPv4 && n.Fam != famIPv6) || !s.families[n.Fam] || s.addTX[n.Fam] {
 			b.exportTo(s, n, best)
 			continue
 		}
@@ -750,6 +764,10 @@ func (b *BGP) exportMany(s *session, ns []nlri) {
 // exportTo sends the current best for n to session s (or withdraws it).
 func (b *BGP) exportTo(s *session, n nlri, best *bgpPath) {
 	if !s.families[n.Fam] {
+		return
+	}
+	if s.addTX[n.Fam] {
+		b.exportAdd(s, n)
 		return
 	}
 	a := b.exportAttrs(s, best)

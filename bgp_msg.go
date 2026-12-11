@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -239,6 +240,8 @@ type bgpOpenMsg struct {
 	GRRestarted bool
 	GRFams      map[afiSafi]bool
 	GRSeen      bool
+	// AddPath is the ADD-PATH capability (RFC 7911): per family 1 = receive, 2 = send, 3 = both.
+	AddPath map[afiSafi]uint8
 }
 
 func encodeOpen(o *bgpOpenMsg) []byte {
@@ -255,6 +258,18 @@ func encodeOpen(o *bgpOpenMsg) []byte {
 	caps = append(caps, 2, 0) // route refresh
 	caps = append(caps, 65, 4)
 	caps = binary.BigEndian.AppendUint32(caps, o.ASN)
+	if len(o.AddPath) > 0 {
+		fs := make([]afiSafi, 0, len(o.AddPath))
+		for f := range o.AddPath {
+			fs = append(fs, f)
+		}
+		slices.Sort(fs)
+		caps = append(caps, 69, byte(4*len(fs)))
+		for _, f := range fs {
+			caps = binary.BigEndian.AppendUint16(caps, f.afi())
+			caps = append(caps, f.safi(), o.AddPath[f])
+		}
+	}
 	if o.GRTime > 0 {
 		caps = append(caps, 64, byte(2+4*len(o.Families)))
 		caps = binary.BigEndian.AppendUint16(caps, o.GRTime&0xfff)
@@ -349,6 +364,13 @@ func decodeOpen(b []byte) (*bgpOpenMsg, error) {
 							o.GRFams[mkFam(binary.BigEndian.Uint16(t), t[2])] = true
 						}
 					}
+				}
+			case 69:
+				for t := cv; len(t) >= 4; t = t[4:] {
+					if o.AddPath == nil {
+						o.AddPath = map[afiSafi]uint8{}
+					}
+					o.AddPath[mkFam(binary.BigEndian.Uint16(t), t[2])] = t[3] & 3
 				}
 			case 65:
 				if clen == 4 {
@@ -522,20 +544,50 @@ type mpReach struct {
 	NextHop   netip.Addr
 	LinkLocal netip.Addr
 	NLRI      []nlri
+	IDs       []uint32        // ADD-PATH identifiers, parallel to NLRI (nil without ADD-PATH)
 	labels    map[nlri][]byte // per-route labels/ESI for EVPN (raw, as received)
 }
 
 type mpUnreach struct {
 	Fam  afiSafi
 	NLRI []nlri
+	IDs  []uint32 // ADD-PATH identifiers, parallel to NLRI
 }
 
 type bgpUpdateMsg struct {
 	Withdrawn []netip.Prefix // classic IPv4 withdrawals
 	Attrs     *pathAttrs
 	NLRI      []netip.Prefix // classic IPv4 NLRI
-	MPReach   *mpReach
-	MPUnreach *mpUnreach
+	// ADD-PATH (RFC 7911) path identifiers, parallel to Withdrawn and NLRI; nil
+	// when the family has no ADD-PATH on this session.
+	WithdrawnIDs, NLRIIDs []uint32
+	MPReach               *mpReach
+	MPUnreach             *mpUnreach
+}
+
+// decodePrefixesID decodes prefixes preceded by a 4-byte path identifier (RFC 7911).
+func decodePrefixesID(b []byte, v6 bool) ([]netip.Prefix, []uint32, error) {
+	var out []netip.Prefix
+	var ids []uint32
+	for len(b) > 0 {
+		if len(b) < 5 {
+			return nil, nil, fmt.Errorf("truncated path identifier")
+		}
+		id := binary.BigEndian.Uint32(b)
+		b = b[4:]
+		bits := int(b[0])
+		n := (bits + 7) / 8
+		if len(b) < 1+n {
+			return nil, nil, fmt.Errorf("truncated prefix")
+		}
+		ps, err := decodePrefixes(b[:1+n], v6)
+		if err != nil {
+			return nil, nil, err
+		}
+		out, ids = append(out, ps[0]), append(ids, id)
+		b = b[1+n:]
+	}
+	return out, ids, nil
 }
 
 func decodePrefixes(b []byte, v6 bool) ([]netip.Prefix, error) {
@@ -593,7 +645,12 @@ func decodeMPNLRI(fam afiSafi, b []byte, labels map[nlri][]byte) ([]nlri, error)
 	return nil, nil // unknown family: ignored
 }
 
-func decodeUpdate(b []byte, as4 bool) (*bgpUpdateMsg, error) {
+func decodeUpdate(b []byte, as4 bool) (*bgpUpdateMsg, error) { return decodeUpdateAP(b, as4, nil) }
+
+// decodeUpdateAP decodes an UPDATE; addPath says which families carry ADD-PATH
+// path identifiers (RFC 7911) in their NLRI.
+func decodeUpdateAP(b []byte, as4 bool, addPath func(afiSafi) bool) (*bgpUpdateMsg, error) {
+	ap := func(f afiSafi) bool { return addPath != nil && f.isPrefix() && addPath(f) }
 	if len(b) < 4 {
 		return nil, notif(3, 1)
 	}
@@ -603,7 +660,12 @@ func decodeUpdate(b []byte, as4 bool) (*bgpUpdateMsg, error) {
 	}
 	u := &bgpUpdateMsg{}
 	var err error
-	if u.Withdrawn, err = decodePrefixes(b[2:2+wl], false); err != nil {
+	if ap(famIPv4) {
+		u.Withdrawn, u.WithdrawnIDs, err = decodePrefixesID(b[2:2+wl], false)
+	} else {
+		u.Withdrawn, err = decodePrefixes(b[2:2+wl], false)
+	}
+	if err != nil {
 		return nil, notif(3, 1)
 	}
 	b = b[2+wl:]
@@ -612,7 +674,12 @@ func decodeUpdate(b []byte, as4 bool) (*bgpUpdateMsg, error) {
 		return nil, notif(3, 1)
 	}
 	attrBytes := b[2 : 2+al]
-	if u.NLRI, err = decodePrefixes(b[2+al:], false); err != nil {
+	if ap(famIPv4) {
+		u.NLRI, u.NLRIIDs, err = decodePrefixesID(b[2+al:], false)
+	} else {
+		u.NLRI, err = decodePrefixes(b[2+al:], false)
+	}
+	if err != nil {
 		return nil, notif(3, 10)
 	}
 	if al == 0 {
@@ -763,7 +830,17 @@ func decodeUpdate(b []byte, as4 bool) (*bgpUpdateMsg, error) {
 					r.LinkLocal = netip.AddrFrom16([16]byte(nh[16:]))
 				}
 			}
-			if r.NLRI, err = decodeMPNLRI(fam, v[4+nhl+1:], r.labels); err != nil {
+			if ap(fam) {
+				var ps []netip.Prefix
+				if ps, r.IDs, err = decodePrefixesID(v[4+nhl+1:], fam.is6p()); err == nil {
+					for _, p := range ps {
+						r.NLRI = append(r.NLRI, nlri{Fam: fam, Prefix: p})
+					}
+				}
+			} else {
+				r.NLRI, err = decodeMPNLRI(fam, v[4+nhl+1:], r.labels)
+			}
+			if err != nil {
 				return nil, notif(3, 9)
 			}
 			u.MPReach = r
@@ -773,7 +850,17 @@ func decodeUpdate(b []byte, as4 bool) (*bgpUpdateMsg, error) {
 			}
 			fam := mkFam(binary.BigEndian.Uint16(v[0:2]), v[2])
 			r := &mpUnreach{Fam: fam}
-			if r.NLRI, err = decodeMPNLRI(fam, v[3:], nil); err != nil {
+			if ap(fam) {
+				var ps []netip.Prefix
+				if ps, r.IDs, err = decodePrefixesID(v[3:], fam.is6p()); err == nil {
+					for _, p := range ps {
+						r.NLRI = append(r.NLRI, nlri{Fam: fam, Prefix: p})
+					}
+				}
+			} else {
+				r.NLRI, err = decodeMPNLRI(fam, v[3:], nil)
+			}
+			if err != nil {
 				return nil, notif(3, 9)
 			}
 			u.MPUnreach = r
@@ -903,7 +990,10 @@ func encodeAttrs(a *pathAttrs, as4, withNextHop bool) []byte {
 // encodeUpdate encodes a classic IPv4 UPDATE (NLRI/withdrawn in the base message).
 func encodeUpdate(u *bgpUpdateMsg, as4 bool) []byte {
 	var w []byte
-	for _, p := range u.Withdrawn {
+	for i, p := range u.Withdrawn {
+		if u.WithdrawnIDs != nil {
+			w = binary.BigEndian.AppendUint32(w, u.WithdrawnIDs[i])
+		}
 		w = appendPrefix(w, p)
 	}
 	var attrs []byte
@@ -914,7 +1004,10 @@ func encodeUpdate(u *bgpUpdateMsg, as4 bool) []byte {
 	b = append(b, w...)
 	b = binary.BigEndian.AppendUint16(b, uint16(len(attrs)))
 	b = append(b, attrs...)
-	for _, p := range u.NLRI {
+	for i, p := range u.NLRI {
+		if u.NLRIIDs != nil {
+			b = binary.BigEndian.AppendUint32(b, u.NLRIIDs[i])
+		}
 		b = appendPrefix(b, p)
 	}
 	return bgpMessage(bgpUpdate, b)
@@ -933,6 +1026,12 @@ func appendNLRI(b []byte, n nlri, label []byte) []byte {
 // encodeMPUpdate encodes an UPDATE for a non-classic family. reach/withdraw may be empty
 // (both empty = End-of-RIB marker). label supplies per-route EVPN labels.
 func encodeMPUpdate(fam afiSafi, a *pathAttrs, reach, withdraw []nlri, as4 bool, label func(nlri) []byte) []byte {
+	return encodeMPUpdateAP(fam, a, reach, nil, withdraw, nil, as4, label)
+}
+
+// encodeMPUpdateAP is encodeMPUpdate with ADD-PATH identifiers for the reach and
+// withdraw lists (nil = the family has no ADD-PATH).
+func encodeMPUpdateAP(fam afiSafi, a *pathAttrs, reach []nlri, reachIDs []uint32, withdraw []nlri, withdrawIDs []uint32, as4 bool, label func(nlri) []byte) []byte {
 	var attrs []byte
 	if len(reach) > 0 && a != nil {
 		attrs = encodeAttrs(a, as4, false)
@@ -948,10 +1047,13 @@ func encodeMPUpdate(fam afiSafi, a *pathAttrs, reach, withdraw []nlri, as4 bool,
 		v = append(v, byte(len(nh)))
 		v = append(v, nh...)
 		v = append(v, 0)
-		for _, n := range reach {
+		for i, n := range reach {
 			var l []byte
 			if label != nil {
 				l = label(n)
+			}
+			if reachIDs != nil {
+				v = binary.BigEndian.AppendUint32(v, reachIDs[i])
 			}
 			v = appendNLRI(v, n, l)
 		}
@@ -960,10 +1062,13 @@ func encodeMPUpdate(fam afiSafi, a *pathAttrs, reach, withdraw []nlri, as4 bool,
 	if len(withdraw) > 0 || len(reach) == 0 {
 		v := binary.BigEndian.AppendUint16(nil, fam.afi())
 		v = append(v, fam.safi())
-		for _, n := range withdraw {
+		for i, n := range withdraw {
 			var l []byte
 			if label != nil {
 				l = label(n)
+			}
+			if withdrawIDs != nil {
+				v = binary.BigEndian.AppendUint32(v, withdrawIDs[i])
 			}
 			v = appendNLRI(v, n, l)
 		}
