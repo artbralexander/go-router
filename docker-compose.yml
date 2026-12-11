@@ -53,7 +53,7 @@ services:
     entrypoint: ["/bin/sh", "/setup.sh"]
     command: []
     volumes:
-      - ./lab/daemons:/etc/frr/daemons
+      - ./lab/daemons.pim:/etc/frr/daemons
       - ./lab/vtysh.conf:/etc/frr/vtysh.conf
       - ./lab/frr-ospf/frr.conf:/etc/frr/frr.conf
       - ./lab/frr-ospf/setup.sh:/setup.sh:ro

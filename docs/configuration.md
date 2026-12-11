@@ -295,6 +295,28 @@ for multihop, `minimum-ttl`.
 object with `profiles` and `peers`, `"bfd": true` on OSPF and IS-IS interfaces, and
 `"bfd": true, "bfd_profile": "NAME"` on a BGP neighbor. See [routing.md](routing.md#bfd).
 
+## Multicast (PIM and IGMP)
+
+```
+ip multicast-routing
+ip pim rp-address 10.9.9.9
+ip pim rp-address 10.8.8.8 group-list 239.8.0.0/16
+ip pim ssm range 232.0.0.0/8
+ip pim join-prune-interval 60
+ip pim keep-alive-timer 210
+interface eth0
+ ip pim sparse-mode
+ ip pim dr-priority 10
+ ip pim query-interval 30
+ ip igmp version 3
+ ip igmp query-interval 125
+```
+
+`ip pim sparse-mode` on an interface also turns on IGMP there. JSON uses a top-level `pim`
+object with `interfaces`, `rp_addresses`, `ssm_range`, `join_prune_interval` and
+`keepalive_time`. The BGP `address-family ipv4 multicast` table feeds RPF lookups. See
+[routing.md](routing.md#multicast-pim-sparse-mode-and-igmp).
+
 ## EVPN (layer 2)
 
 ```

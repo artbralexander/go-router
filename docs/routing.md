@@ -299,3 +299,37 @@ it as clients.
 
 Show commands: `show bfd peers [brief|counters]` and `show bfd peer ADDRESS`, in FRR's
 layout.
+
+## Multicast: PIM sparse mode and IGMP
+
+IPv4 PIM-SM (RFC 7761) with IGMPv2/v3 for receivers, forwarding through the kernel's
+multicast routing (`MRT_*`, `/proc/net/ip_mr_cache`). Enable it with `ip multicast-routing`
+and `ip pim sparse-mode` on each interface.
+
+- **Neighbors and DR:** hellos with holdtime, DR priority, generation ID and LAN prune
+  delay; DR election by priority, then address (by address alone when any neighbor omits the
+  priority option); a restarted neighbor is detected by its generation ID.
+- **Rendezvous points:** static, per group range (`ip pim rp-address A.B.C.D [group-list
+  PREFIX]`, the longest range wins). No BSR, Auto-RP, anycast RP or bidirectional PIM.
+- **Trees:** `(*,G)` shared tree toward the RP, `(S,G)` source trees, and `(S,G,rpt)` prunes.
+  A last-hop router switches to the shortest-path tree on the first packet (as FRR does by
+  default) and prunes the source from the shared tree. Joins refresh every 60 s with a 210 s
+  holdtime (`ip pim join-prune-interval`, `ip pim keep-alive-timer`). On shared links a prune
+  to another router's upstream is overridden with a join when we still need the traffic.
+- **SSM:** 232.0.0.0/8 by default (`ip pim ssm range`). Source-specific IGMPv3 reports
+  create `(S,G)` joins with no RP and no register.
+- **Register:** a first-hop router registers sources to the RP through the kernel's register
+  VIF, honours Register-Stop, suppresses for 60 s and probes with null registers 5 s before
+  it ends. The RP replies with Register-Stop when it has no receivers or once the source
+  reaches it natively. The kernel decapsulates registers; the daemon only steers the entry.
+- **IGMP:** querier election (lowest address), general queries every 125 s, group-specific
+  queries on leave, IGMPv2 reports and leaves, IGMPv3 INCLUDE/EXCLUDE records (sources
+  honoured in INCLUDE mode). `ip igmp version 2|3`, `ip igmp query-interval`.
+- **RPF:** the IPv4 multicast BGP table (SAFI 2) is consulted first, then the unicast RIB.
+- **Not implemented:** assert, state refresh, bootstrap router, IPv6 (PIM6/MLD), VRFs, and
+  multi-access LAN hello options beyond the prune override.
+
+Show commands: `show ip pim neighbor`, `show ip pim interface`, `show ip pim rp mapping`,
+`show ip mroute`, `show ip igmp groups`, `show ip igmp interface`. Verified against FRR
+pimd in the lab: neighbors, an RP on either router, register, shortest-path switchover and
+IGMP reports from a host.

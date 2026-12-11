@@ -25,6 +25,7 @@ and FRR-style `show` output. A Docker lab checks it against FRR.
 | BGP | BGP-4 with 4-byte AS numbers. MP-BGP for IPv4/IPv6 unicast, VPNv4/VPNv6 (RFC 4364/4659) and L2VPN EVPN. Route refresh, soft reconfiguration inbound, graceful restart (helper), route reflection, peer groups, network and redistribute statements. A full internet table (1M+ routes) is tested. |
 | Policy | Prefix-lists. Standard, expanded, large and extended community lists. AS-path lists. Route-maps with on-match/goto/call. Every FRR community type. Policy-only changes are applied live, with no session reset. |
 | IGPs | OSPFv2 (multi-area, ABR, NSSA, summarisation, authentication) and OSPFv3 (RFC 5340, multi-area, ECMP). IS-IS Level 1/2 with broadcast and point-to-point circuits, authentication, attached bit, ECMP, IPv4 and IPv6. Interfaces that vanish and return are picked up again. |
+| Multicast | PIM sparse mode (static RPs, SSM, register, SPT switchover) with IGMPv2/v3, kernel forwarding, and IPv4/IPv6 multicast BGP address families. Interoperates with FRR pimd. |
 | BFD | RFC 5880/5881/5883 sessions (single hop and multihop, IPv4 and IPv6) with BGP, OSPFv2, OSPFv3, IS-IS and static-route clients. Interoperates with FRR bfdd. |
 | EVPN / VXLAN | Type 2/3 routes (VLAN-based service, ingress replication). Type 5 IP prefix routes with symmetric IRB (L3VNI per VRF). |
 | VRFs | Linux VRF devices, a separate RIB and BGP instance per VRF, and import/export by route target into VPNv4/VPNv6 (MPLS) and/or EVPN type 5. Import and export route-maps. |
@@ -55,7 +56,7 @@ docker exec -it go-router bgprouter cli
 | Container | Talks to the Go router over |
 |---|---|
 | `frr-bgp` | eBGP: IPv4/IPv6 unicast with communities and route-maps, plus VPNv4/VPNv6 for VRF `blue` |
-| `frr-ospf` | OSPFv2 (two areas), OSPFv3, BFD |
+| `frr-ospf` | OSPFv2 (two areas), OSPFv3, BFD, PIM-SM and IGMP (test hosts `msrc` and `mrcv`) |
 | `frr-isis` | IS-IS (IPv4 and IPv6) |
 | `frr-evpn` | EVPN: L2 VNI 10100 (hosts `host1` and `host2`), and type-5 routes on L3VNI 5000 for VRF `red` (hosts `host3` and `host4`) |
 
