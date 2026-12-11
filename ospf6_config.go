@@ -26,6 +26,8 @@ type OSPF6IfaceConf struct {
 	Passive       bool   `json:"passive,omitempty"`
 	HelloInterval int    `json:"hello_interval,omitempty"`
 	DeadInterval  int    `json:"dead_interval,omitempty"`
+	// Auth enables the RFC 7166 authentication trailer on the interface.
+	Auth *OSPF6Auth `json:"auth,omitempty"`
 }
 
 // OSPF6AreaConf holds the area range summarization of an area.
@@ -86,6 +88,9 @@ func (c *Config) validateOSPF6() error {
 		}
 		if oi.Priority != nil && (*oi.Priority < 0 || *oi.Priority > 255) {
 			return fmt.Errorf("ospf6 interface %s: priority must be 0-255", oi.Name)
+		}
+		if err := oi.Auth.validate("ospf6 interface " + oi.Name); err != nil {
+			return err
 		}
 		if oi.Cost < 0 || oi.Cost > 65535 || oi.HelloInterval < 0 || oi.DeadInterval < 0 {
 			return fmt.Errorf("ospf6 interface %s: bad cost or timer", oi.Name)

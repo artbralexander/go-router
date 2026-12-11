@@ -62,6 +62,13 @@ func openOSPF6Socket(ifc *ifaceInfo) (pktConn, error) {
 	return c, nil
 }
 
+// DisableChecksum turns off the kernel's pseudo-header checksum on send and
+// receive. With the authentication trailer (RFC 7166) the checksum field is
+// zero and the HMAC protects the packet.
+func (c *rawIP6Conn) DisableChecksum() error {
+	return syscall.SetsockoptInt(c.fd, syscall.IPPROTO_IPV6, ip6Checksum, -1)
+}
+
 func (c *rawIP6Conn) mreq(group netip.Addr, ifc *ifaceInfo) []byte {
 	b := make([]byte, 20)
 	g := group.As16()

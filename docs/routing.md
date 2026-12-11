@@ -260,7 +260,16 @@ OSPFv3 (RFC 5340) is in [ospf6.go](../ospf6.go) (neighbors, DR election, floodin
   from or listed for a stub area; the ABR originates a default inter-area prefix (`::/0`,
   cost 1 or the default cost), and with `no-summary` (totally stubby) nothing else, no
   inter-area routers either. Verified against FRR with `bash lab/ospf6stub/verify.sh`.
-  NSSA, virtual links and authentication (IPsec) are not implemented.
+  NSSA and virtual links are not implemented.
+- **Authentication:** the RFC 7166 authentication trailer with HMAC-SHA-1, -256, -384 or
+  -512 (`ipv6 ospf authentication key-id N hash-algo ALG key SECRET`). Hello and database
+  description packets carry the AT-bit; the digest covers the packet, the trailer and the
+  sender's link-local address, the key is derived as in RFC 7166 section 4.5 (key plus the
+  protocol id 0x0001, hashed when longer than the digest), and a per-neighbor 64-bit
+  sequence number stops replays. The kernel checksum is switched off on such an interface
+  (the checksum field is zero, as FRR sends it). The implementation reproduces a Hello
+  captured from FRR byte for byte (`TestOSPF6AuthFRRVector`) and interoperates with ospf6d
+  (`bash lab/ospf6auth/verify.sh`). IPsec authentication is not implemented.
 - **Redistribution:** IPv6 routes are originated as type-2 external AS-external LSAs;
   the router sets the E flag in its router LSA.
 - **Routes:** intra > inter > E1 > E2, equal-cost multipath (up to 8). Routes enter the

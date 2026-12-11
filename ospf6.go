@@ -83,6 +83,7 @@ type ospf6Iface struct {
 	state   string
 	dr, bdr uint32 // router ids
 	nbrs    map[uint32]*ospf6Nbr
+	authSeq map[uint32]uint64 // highest authentication sequence number seen per router
 	helloAt time.Time
 	waitEnd time.Time
 	isDRm   bool
@@ -194,7 +195,7 @@ func (o *OSPF6) initIface(ctx context.Context, ic OSPF6IfaceConf) (*ospf6Iface, 
 		}
 		aid = addrToU32(a)
 	}
-	i := &ospf6Iface{cfg: ic, ifc: info, id: uint32(info.Index), cost: 10, prio: 1, nbrs: map[uint32]*ospf6Nbr{},
+	i := &ospf6Iface{cfg: ic, ifc: info, id: uint32(info.Index), cost: 10, prio: 1, nbrs: map[uint32]*ospf6Nbr{}, authSeq: map[uint32]uint64{},
 		p2p: ic.Network == "point-to-point", passive: ic.Passive || info.Loop, area: aid}
 	if ic.Cost > 0 {
 		i.cost = uint16(ic.Cost)
@@ -215,6 +216,12 @@ func (o *OSPF6) initIface(ctx context.Context, ic OSPF6IfaceConf) (*ospf6Iface, 
 		c, err := o.openSock(info)
 		if err != nil {
 			return nil, err
+		}
+		if cs, ok := c.(interface{ DisableChecksum() error }); ok && ic.Auth != nil {
+			if err := cs.DisableChecksum(); err != nil {
+				c.Close()
+				return nil, fmt.Errorf("ospf6 %s: %w", info.Name, err)
+			}
 		}
 		i.conn = c
 		go o.recvLoop(ctx, i)
@@ -338,7 +345,11 @@ func (o *OSPF6) send(i *ospf6Iface, dst netip.Addr, typ uint8, body []byte) {
 	if i.conn == nil {
 		return
 	}
-	if err := i.conn.Send(dst, buildOSPF6(typ, o.rid, i.area, o.inst, body)); err != nil {
+	pkt := buildOSPF6(typ, o.rid, i.area, o.inst, body)
+	if a := i.cfg.Auth; a != nil {
+		pkt = sealOSPF6(pkt, i.ifc.LL, a, nextCryptoSeq6())
+	}
+	if err := i.conn.Send(dst, pkt); err != nil {
 		o.log.Debug("send", "if", i.ifc.Name, "dst", dst, "err", err)
 	}
 }
@@ -348,7 +359,7 @@ func (i *ospf6Iface) maxBody() int {
 	if mtu <= 0 {
 		mtu = 1500
 	}
-	return mtu - 40 - 16
+	return mtu - 40 - 16 - i.cfg.Auth.trailerLen()
 }
 
 // ---------------------------------------------------------------- scope
@@ -467,12 +478,20 @@ func (o *OSPF6) anyExchanging() bool {
 
 func (o *OSPF6) options() uint32 { return ospf6OptV6 | ospf6OptE | ospf6OptR }
 
+// authOpt is the AT-bit of an interface that uses the authentication trailer.
+func (i *ospf6Iface) authOpt() uint32 {
+	if i != nil && i.cfg.Auth != nil {
+		return ospf6OptAT
+	}
+	return 0
+}
+
 // ifOptions are the options of an interface's area: stub areas clear the E-bit.
 func (o *OSPF6) ifOptions(i *ospf6Iface) uint32 {
 	if i != nil && i.ar != nil && i.ar.stub {
-		return o.options() &^ ospf6OptE
+		return o.options()&^ospf6OptE | i.authOpt()
 	}
-	return o.options()
+	return o.options() | i.authOpt()
 }
 
 func (o *OSPF6) sendHello(i *ospf6Iface) {
@@ -489,7 +508,12 @@ func (o *OSPF6) sendHello(i *ospf6Iface) {
 
 func (o *OSPF6) receive(p ospf6Rx) {
 	i := p.ifc
-	h, body, err := parseOSPF6(p.data)
+	data, err := openOSPF6(p.data, p.src, i.cfg.Auth, i.authSeq)
+	if err != nil {
+		o.log.Debug("dropping packet", "if", i.ifc.Name, "src", p.src, "err", err)
+		return
+	}
+	h, body, err := parseOSPF6(data)
 	if err != nil {
 		return
 	}
@@ -535,6 +559,9 @@ func (o *OSPF6) recvHello(i *ospf6Iface, h ospf6Header, body []byte, src netip.A
 	}
 	if hp.Options&ospf6OptV6 == 0 {
 		return
+	}
+	if (hp.Options&ospf6OptAT != 0) != (i.cfg.Auth != nil) {
+		return // authentication trailer use must match (RFC 7166 section 3)
 	}
 	if stub := i.ar != nil && i.ar.stub; (hp.Options&ospf6OptE == 0) != stub {
 		o.log.Debug("hello E-bit does not match the area type", "if", i.ifc.Name)

@@ -295,6 +295,16 @@ for multihop, `minimum-ttl`.
 object with `profiles` and `peers`, `"bfd": true` on OSPF and IS-IS interfaces, and
 `"bfd": true, "bfd_profile": "NAME"` on a BGP neighbor. See [routing.md](routing.md#bfd).
 
+## OSPFv3 authentication
+
+```
+interface eth0
+ ipv6 ospf authentication key-id 7 hash-algo hmac-sha-256 key SECRET
+```
+
+Algorithms: `hmac-sha-1`, `hmac-sha-256`, `hmac-sha-384`, `hmac-sha-512`. JSON: an `auth`
+object (`algorithm`, `key_id`, `key`) on the `ospf6.interfaces` entry.
+
 ## OSPFv3 stub area
 
 ```

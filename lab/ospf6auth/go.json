@@ -1,0 +1,3 @@
+{"router_id":"10.9.0.9","api":"127.0.0.1:8179",
+ "ospf6":{"area":"0.0.0.0","hello_interval":10,"dead_interval":40,
+  "interfaces":[{"name":"fd00:b1::2","network":"broadcast","auth":{"algorithm":"hmac-sha-256","key_id":7,"key":"labospf6"}}]}}

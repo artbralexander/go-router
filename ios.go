@@ -942,6 +942,16 @@ func buildIOSGrammar() map[string]*cliNode {
 					param("<1-65535>", "Seconds").set(func(b *iosB, t []string) error { b.ospf6If(b.iface).HelloInterval = atoi(t[3]); return nil })),
 				kw("dead-interval", "Interval after which a neighbor is declared dead",
 					param("<1-65535>", "Seconds").set(func(b *iosB, t []string) error { b.ospf6If(b.iface).DeadInterval = atoi(t[3]); return nil })),
+				kw("authentication", "Authentication trailer (RFC 7166)",
+					kw("key-id", "Security association id",
+						param("<1-65535>", "Key id",
+							kw("hash-algo", "Cryptographic algorithm",
+								param("hmac-sha-1|hmac-sha-256|hmac-sha-384|hmac-sha-512", "Algorithm",
+									kw("key", "Authentication key",
+										param("WORD", "Key string").set(func(b *iosB, t []string) error {
+											b.ospf6If(b.iface).Auth = &OSPF6Auth{Algorithm: t[6], KeyID: atoi(t[4]), Key: t[8]}
+											return nil
+										}))))))),
 				kw("network", "Network type",
 					kw("point-to-point", "Specify OSPF point-to-point network").set(func(b *iosB, _ []string) error {
 						b.ospf6If(b.iface).Network = "point-to-point"
@@ -2219,6 +2229,9 @@ func renderIOS(c *Config) string {
 			}
 			if i.DeadInterval != 0 {
 				add(i.Name, fmt.Sprintf("ipv6 ospf dead-interval %d", i.DeadInterval))
+			}
+			if a := i.Auth; a != nil {
+				add(i.Name, fmt.Sprintf("ipv6 ospf authentication key-id %d hash-algo %s key %s", a.KeyID, a.Algorithm, a.Key))
 			}
 		}
 	}
