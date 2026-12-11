@@ -22,14 +22,15 @@ import (
 // ============================================================================
 
 type BGP struct {
-	bfd      *BFD // set by main before Run when BFD is configured
-	cfg      *BGPConfig
-	routerID netip.Addr
-	mrib     *MainRIB
-	peers    map[netip.Addr]*Peer
-	aggs     []*aggState
-	pmu      sync.RWMutex // guards peers once dynamic neighbors can be added
-	log      *slog.Logger
+	bfd       *BFD // set by main before Run when BFD is configured
+	cfg       *BGPConfig
+	routerID  netip.Addr
+	mrib      *MainRIB
+	peers     map[netip.Addr]*Peer
+	aggs      []*aggState
+	condTimer *time.Timer  // pending conditional-advertisement evaluation; guarded by mu
+	pmu       sync.RWMutex // guards peers once dynamic neighbors can be added
+	log       *slog.Logger
 
 	mu        sync.Mutex // guards everything below (the BGP RIB)
 	dests     map[nlri]*bgpDest
@@ -567,6 +568,9 @@ type session struct {
 	// adjIn is the pre-policy Adj-RIB-In, kept only with soft-reconfiguration
 	// inbound (nil otherwise). Guarded by BGP.mu.
 	adjIn map[nlri]adjInRoute
+	// condHold: conditional advertisement currently withholds the routes that match
+	// the neighbor's advertise-map. Guarded by BGP.mu.
+	condHold bool
 }
 
 type adjInRoute struct {
@@ -871,6 +875,7 @@ func policyOnlyChange(old, new *Config) bool {
 				n := &bg.Neighbors[i]
 				n.RouteMapIn, n.RouteMapOut, n.PrefixListIn, n.PrefixListOut = "", "", "", ""
 				n.NoSendCommunity, n.Weight, n.SoftReconfigIn = nil, 0, false
+				n.AdvertiseMap, n.ConditionMap, n.ConditionType = "", "", ""
 			}
 			x.BGP = &bg
 		}
@@ -909,6 +914,7 @@ func (b *BGP) ApplyPolicy(cfg *BGPConfig, pol *routePolicy) {
 		p.cfg.RouteMapIn, p.cfg.RouteMapOut, p.cfg.PrefixListIn, p.cfg.PrefixListOut = n.RouteMapIn, n.RouteMapOut, n.PrefixListIn, n.PrefixListOut
 		p.cfg.NoSendCommunity, p.cfg.Weight = n.NoSendCommunity, n.Weight
 		p.cfg.SoftReconfigIn = n.SoftReconfigIn
+		p.cfg.AdvertiseMap, p.cfg.ConditionMap, p.cfg.ConditionType = n.AdvertiseMap, n.ConditionMap, n.ConditionType
 		s := p.est
 		p.mu.Unlock()
 		if s == nil {
@@ -929,6 +935,7 @@ func (b *BGP) ApplyPolicy(cfg *BGPConfig, pol *routePolicy) {
 			// turned on: start storing; the route refresh just sent fills it
 			s.adjIn = map[nlri]adjInRoute{}
 		}
+		b.evalCond(s)
 		b.softOut(s)
 	}
 	// re-originate with the new network/redistribute route-maps

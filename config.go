@@ -157,6 +157,12 @@ type NeighborConfig struct {
 	// DefaultOriginate advertises 0.0.0.0/0 (and ::/0) to this neighbor.
 	DefaultOriginate    bool   `json:"default_originate,omitempty"`
 	DefaultOriginateMap string `json:"default_originate_route_map,omitempty"`
+	// Conditional advertisement: routes matching AdvertiseMap are sent only while
+	// ConditionMap has (ConditionType "exist") or lacks ("non-exist") a match in the
+	// BGP table.
+	AdvertiseMap  string `json:"advertise_map,omitempty"`
+	ConditionMap  string `json:"condition_map,omitempty"`
+	ConditionType string `json:"condition_type,omitempty"`
 	// EBGPMultihop is the TTL for an eBGP neighbor that is not directly connected;
 	// TTLSecurity is the GTSM hop count (RFC 5082).
 	EBGPMultihop int `json:"ebgp_multihop,omitempty"`
@@ -620,6 +626,16 @@ func (c *Config) validatePolicy() error {
 		for _, err := range []error{rm(w, n.RouteMapIn), rm(w, n.RouteMapOut), pl(w, n.PrefixListIn), pl(w, n.PrefixListOut)} {
 			if err != nil {
 				return err
+			}
+		}
+		if n.AdvertiseMap != "" || n.ConditionMap != "" || n.ConditionType != "" {
+			if n.AdvertiseMap == "" || n.ConditionMap == "" || (n.ConditionType != "exist" && n.ConditionType != "non-exist") {
+				return fmt.Errorf("%s: advertise-map needs an advertise map, exist-map or non-exist-map, and a condition map", w)
+			}
+			for _, err := range []error{rm(w+" advertise-map", n.AdvertiseMap), rm(w+" "+n.ConditionType+"-map", n.ConditionMap)} {
+				if err != nil {
+					return err
+				}
 			}
 		}
 		for _, t := range n.NoSendCommunity {

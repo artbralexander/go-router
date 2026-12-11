@@ -277,6 +277,7 @@ func (b *BGP) sessionUp(s *session) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.sessions[s] = struct{}{}
+	b.evalCond(s)
 	b.sendFullTable(s)
 }
 
@@ -662,6 +663,7 @@ func (b *BGP) recompute(n nlri) {
 	for s := range b.sessions {
 		b.exportTo(s, n, best)
 	}
+	b.condSchedule(n)
 }
 
 func (b *BGP) syncMainRIB(p netip.Prefix, best *bgpPath, multi []*bgpPath) {
@@ -814,6 +816,11 @@ func (b *BGP) exportAttrs(s *session, best *bgpPath) *pathAttrs {
 	}
 	if b.suppressed(best.NLRI) {
 		return nil // covered by a summary-only aggregate
+	}
+	if m := s.peer.cfg.AdvertiseMap; m != "" && s.condHold && best.NLRI.Fam.isPrefix() {
+		if b.pol.Apply(m, &polRoute{n: best.NLRI, a: best.Attrs.clone(), peer: s.peer.addr}) {
+			return nil // conditional advertisement: the condition does not hold
+		}
 	}
 	peerIBGP := s.peer.ibgp
 	reflect := false

@@ -1,0 +1,10 @@
+{"router_id":"10.97.0.2","api":"127.0.0.1:8179",
+ "bgp":{"asn":65001,"hold_time":30,
+  "networks":["10.50.0.0/24","10.51.0.0/24"],
+  "neighbors":[
+   {"address":"10.97.0.11","remote_as":65002,"keepalive":10,"families":["ipv4"]},
+   {"address":"10.97.0.30","remote_as":65004,"keepalive":10,"families":["ipv4"],
+    "advertise_map":"ADV","condition_map":"COND","condition_type":"non-exist"}]},
+ "policy":{
+  "prefix_lists":{"ADV":[{"seq":5,"action":"permit","prefix":"10.50.0.0/24"}],"COND":[{"seq":5,"action":"permit","prefix":"10.60.0.0/24"}]},
+  "route_maps":{"ADV":[{"seq":10,"action":"permit","match":{"prefix_list":"ADV"}}],"COND":[{"seq":10,"action":"permit","match":{"prefix_list":"COND"}}]}}}

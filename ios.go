@@ -1248,6 +1248,18 @@ func buildIOSGrammar() map[string]*cliNode {
 						return nil
 					})))).
 				set(nb(func(n *NeighborConfig, _ []string) error { n.DefaultOriginate = true; return nil })),
+			kw("advertise-map", "Advertise only routes that match the route-map, depending on a condition",
+				param("WORD", "Route-map of the routes to advertise",
+					kw("exist-map", "Advertise while the condition route-map matches a route in the BGP table",
+						param("WORD", "Condition route-map").set(nb(func(n *NeighborConfig, t []string) error {
+							n.AdvertiseMap, n.ConditionType, n.ConditionMap = t[3], "exist", t[5]
+							return nil
+						}))),
+					kw("non-exist-map", "Advertise while the condition route-map matches no route in the BGP table",
+						param("WORD", "Condition route-map").set(nb(func(n *NeighborConfig, t []string) error {
+							n.AdvertiseMap, n.ConditionType, n.ConditionMap = t[3], "non-exist", t[5]
+							return nil
+						}))))),
 			kw("peer-group", "Member of the peer-group",
 				param("WORD", "Peer-group name").set(nb(func(n *NeighborConfig, t []string) error {
 					if _, err := netip.ParseAddr(t[1]); err != nil {
@@ -3108,6 +3120,9 @@ func renderNeighborOptions(w func(int, string, ...any), n NeighborConfig) {
 	}
 	if n.AddPathLimit > 0 {
 		w(1, "neighbor %s addpath-limit %d", n.Address, n.AddPathLimit)
+	}
+	if n.AdvertiseMap != "" {
+		w(1, "neighbor %s advertise-map %s %s-map %s", n.Address, n.AdvertiseMap, n.ConditionType, n.ConditionMap)
 	}
 	if n.DefaultOriginate {
 		if n.DefaultOriginateMap != "" {

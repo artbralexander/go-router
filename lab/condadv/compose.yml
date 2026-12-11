@@ -1,0 +1,24 @@
+name: calab
+x-frr: &frr
+  image: quay.io/frrouting/frr:10.2.1
+  privileged: true
+services:
+  go:
+    image: bgplab-gorouter
+    container_name: ca-go
+    cap_add: [NET_ADMIN, NET_RAW, SYS_ADMIN]
+    entrypoint: ["bgprouter","-config","/etc/bgprouter/config.json"]
+    volumes: ["./go.json:/etc/bgprouter/config.json:ro"]
+    networks: {n: {ipv4_address: 10.97.0.2}}
+  src:
+    <<: *frr
+    container_name: ca-src
+    volumes: ["./daemons:/etc/frr/daemons","./src.conf:/etc/frr/frr.conf"]
+    networks: {n: {ipv4_address: 10.97.0.11}}
+  c:
+    <<: *frr
+    container_name: ca-c
+    volumes: ["./daemons:/etc/frr/daemons","./c.conf:/etc/frr/frr.conf"]
+    networks: {n: {ipv4_address: 10.97.0.30}}
+networks:
+  n: {ipam: {config: [{subnet: 10.97.0.0/24}]}}

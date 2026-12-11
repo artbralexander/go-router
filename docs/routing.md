@@ -100,6 +100,11 @@ sourced multicast route in the lab, so that direction is covered by unit tests o
 - **default-originate [route-map NAME]:** sends 0.0.0.0/0 and ::/0. Outbound policy does
   not apply to it; the route-map is applied to the default route itself, and a deny
   suppresses it (FRR's conditional matching against the RIB is not implemented).
+- **advertise-map A exist-map|non-exist-map C:** conditional advertisement. Routes
+  matching route-map A are sent to the neighbor only while route-map C matches (exist-map)
+  or matches nothing (non-exist-map) among the best IPv4/IPv6 unicast routes. Other routes
+  are unaffected. The condition is re-evaluated one second after the table changes (FRR
+  polls every 60 s) and when the session comes up. Verified against FRR in `lab/condadv`.
 - **next-hop-unchanged**, **shutdown**, **timers KEEPALIVE HOLD** (per neighbor),
   **disable-connected-check**: as in FRR.
 - **password:** TCP MD5 signatures (RFC 2385). The key is set on the outgoing socket
