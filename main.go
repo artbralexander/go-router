@@ -13,6 +13,7 @@ import (
 	"os/signal"
 	"runtime"
 	"slices"
+	"strconv"
 	"sync"
 	"syscall"
 	"time"
@@ -65,7 +66,8 @@ func main() {
 	if *debug {
 		level = slog.LevelDebug
 	}
-	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level})))
+	slog.SetDefault(slog.New(newTeeHandler(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level}),
+		slog.NewTextHandler(logBuffer, &slog.HandlerOptions{Level: level}))))
 
 	rolledBack := false
 	for {
@@ -433,6 +435,10 @@ func (r *Router) apiHandler() http.Handler {
 		}
 		js(w, &c)
 	})
+	mux.HandleFunc("/api/logs", func(w http.ResponseWriter, req *http.Request) {
+		n, _ := strconv.Atoi(req.URL.Query().Get("n"))
+		js(w, logBuffer.Last(n))
+	})
 	mux.HandleFunc("/api/interfaces", func(w http.ResponseWriter, _ *http.Request) {
 		ifs, err := net.Interfaces()
 		if err != nil {
@@ -442,6 +448,7 @@ func (r *Router) apiHandler() http.Handler {
 		var out []ifaceView
 		for _, i := range ifs {
 			v := ifaceView{Name: i.Name, Index: i.Index, Up: i.Flags&net.FlagUp != 0, MTU: i.MTU, MAC: i.HardwareAddr.String()}
+			fillIfaceCounters(&v)
 			addrs, _ := i.Addrs()
 			for _, a := range addrs {
 				v.Addrs = append(v.Addrs, a.String())

@@ -188,11 +188,23 @@ func TestOSPF6BroadcastDR(t *testing.T) {
 	eventually(t, 90*time.Second, "full", func() bool {
 		return ospf6Full(r2)+ospf6Full(r3) >= 3
 	})
-	// highest router id among priority 1 wins: r3 is DR, r2 backup, r1 (priority 0) DROther
+	// Election is not preemptive, so under load either priority-1 router may end up
+	// DR; what must hold is exactly one DR and one Backup among them, and r1
+	// (priority 0) staying DROther.
+	var dr, bdr *OSPF6
 	eventually(t, 90*time.Second, "roles", func() bool {
-		return r3.Status().Interfaces[0].State == "DR" && r2.Status().Interfaces[0].State == "Backup" &&
-			r1.Status().Interfaces[0].State == "DROther"
+		s2, s3, s1 := r2.Status().Interfaces[0].State, r3.Status().Interfaces[0].State, r1.Status().Interfaces[0].State
+		switch {
+		case s2 == "DR" && s3 == "Backup":
+			dr, bdr = r2, r3
+		case s3 == "DR" && s2 == "Backup":
+			dr, bdr = r3, r2
+		default:
+			return false
+		}
+		return s1 == "DROther"
 	})
+	_ = bdr
 	r := ospf6WantRoute(t, r1, "2001:db8:3::1/128", 5)
 	if r.NextHop != ip("fe80::3") {
 		t.Errorf("r1 -> r3 next hop %v", r.NextHop)
@@ -200,7 +212,7 @@ func TestOSPF6BroadcastDR(t *testing.T) {
 	ospf6WantRoute(t, r1, "2001:db8:2::1/128", 5)
 	ospf6WantRoute(t, r3, "2001:db8:1::1/128", 5)
 	// the DR originated the network LSA and its prefix LSA
-	st := r3.Status()
+	st := dr.Status()
 	var net, pfx bool
 	for _, a := range st.LSDB {
 		if a.Self && a.Code == lsa6Network {

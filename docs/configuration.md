@@ -439,3 +439,10 @@ The JSON keys are the `json:"..."` tags of the structs:
 [lab/gorouter.json](../lab/gorouter.json) is a complete example covering BGP with policy,
 OSPF, IS-IS, EVPN and two VRFs. `GET /api/config/raw` returns the running configuration
 as JSON.
+
+## Cisco-style exec commands
+
+- `show interfaces [NAME]` shows the detailed view (state, MAC, addresses, MTU, packet counters); `show interfaces brief|status|description` print tables.
+- `show ip interface [NAME]`, `show ip protocols`, `show logging`, `show running-config interface NAME`, `show tech-support`.
+- `ping [vrf V] DEST [repeat N] [size N] [timeout N] [source ADDR|IFACE] [df-bit]` prints IOS-style `!!!!!` output.
+- `enable` and `disable` are accepted and do nothing.

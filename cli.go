@@ -53,6 +53,8 @@ type cliCtx struct {
 	readLine func(prompt string) (string, error) // input for configure terminal
 	cur      *cliNode                            // grammar of the current mode (nil = exec)
 	vrf      string                              // VRF of the running show command ("" = default)
+	// capture runs a command and returns its output (tests replace it; nil = exec).
+	capture func(name string, args ...string) ([]byte, error)
 }
 
 // apiPath adds the current VRF to an API path.
@@ -215,11 +217,19 @@ func cliTree() *cliNode {
 	return kw("", "",
 		kw("show", "Show running system information",
 			kw("version", "System hardware and software status").do(func(c *cliCtx, _ []string) error { return c.showVersion() }),
-			kw("running-config", "Current operating configuration").do(running),
+			kw("running-config", "Current operating configuration",
+				kw("interface", "Show interface configuration",
+					param("WORD", "Interface name").do(func(c *cliCtx, a []string) error { return c.showRunningInterface(a[0]) })),
+			).do(running),
+			kw("tech-support", "Show system information for Tech-Support").do(func(c *cliCtx, _ []string) error { return c.showTechSupport() }),
+			kw("logging", "Show the contents of logging buffers").do(func(c *cliCtx, _ []string) error { return c.showLogging(200) }),
 			kw("startup-config", "Contents of startup configuration").do(running),
 			kw("interfaces", "Interface status and configuration",
 				kw("brief", "Brief summary").do(func(c *cliCtx, _ []string) error { return c.showInterfaces() }),
-			).do(func(c *cliCtx, _ []string) error { return c.showInterfaces() }),
+				kw("status", "Line status").do(func(c *cliCtx, _ []string) error { return c.showInterfacesStatus() }),
+				kw("description", "Interface description").do(func(c *cliCtx, _ []string) error { return c.showInterfacesDescription() }),
+				param("WORD", "Interface name").do(func(c *cliCtx, a []string) error { return c.showInterfaceDetail(a[0]) }),
+			).do(func(c *cliCtx, _ []string) error { return c.showInterfaceDetail("") }),
 			kw("clock", "Display the system clock").do(func(c *cliCtx, _ []string) error {
 				fmt.Fprintln(c.out, c.now().Format("15:04:05.000 MST Mon Jan 2 2006"))
 				return nil
@@ -228,7 +238,9 @@ func cliTree() *cliNode {
 			kw("ip", "IP information",
 				kw("interface", "IP interface status and configuration",
 					kw("brief", "Brief summary of IP status and configuration").do(func(c *cliCtx, _ []string) error { return c.showInterfaces() }),
-				),
+					param("WORD", "Interface name").do(func(c *cliCtx, a []string) error { return c.showIPInterface(a[0]) }),
+				).do(func(c *cliCtx, _ []string) error { return c.showIPInterface("") }),
+				kw("protocols", "IP routing protocol process parameters and statistics").do(func(c *cliCtx, _ []string) error { return c.showIPProtocols() }),
 				pimShowNodes()[0], pimShowNodes()[1], pimShowNodes()[2],
 				kw("arp", "IP ARP table").do(func(c *cliCtx, _ []string) error { return c.runLocal("ip", "-4", "neighbor", "show") }),
 				kw("route", "IP routing table", append(routeCmds("ipv4"), vrfNode(func() *cliNode {
@@ -343,9 +355,8 @@ func cliTree() *cliNode {
 				kw("bgp", "Clear BGP connections", clearTargets()...),
 			),
 		),
-		kw("ping", "Send echo messages", param("WORD", "Ping destination address or hostname").do(func(c *cliCtx, a []string) error {
-			return c.runLocal("ping", "-c", "5", a[0])
-		})),
+		ciscoPing(),
+		ciscoTop()[0], ciscoTop()[1],
 		kw("traceroute", "Trace route to destination", param("WORD", "Trace route to destination address or hostname").do(func(c *cliCtx, a []string) error {
 			return c.runLocal("traceroute", a[0])
 		})),
@@ -752,6 +763,16 @@ type ifaceView struct {
 	MTU   int      `json:"mtu"`
 	MAC   string   `json:"mac"`
 	Addrs []string `json:"addrs"`
+	Oper  string   `json:"oper,omitempty"` // kernel operstate: up, down, unknown, ...
+	// packet counters from the kernel (Linux)
+	RxPackets uint64 `json:"rx_packets,omitempty"`
+	RxBytes   uint64 `json:"rx_bytes,omitempty"`
+	RxErrors  uint64 `json:"rx_errors,omitempty"`
+	RxDropped uint64 `json:"rx_dropped,omitempty"`
+	TxPackets uint64 `json:"tx_packets,omitempty"`
+	TxBytes   uint64 `json:"tx_bytes,omitempty"`
+	TxErrors  uint64 `json:"tx_errors,omitempty"`
+	TxDropped uint64 `json:"tx_dropped,omitempty"`
 }
 
 func (c *cliCtx) showInterfaces() error {
