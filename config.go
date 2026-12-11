@@ -46,6 +46,44 @@ type BGPConfig struct {
 	// route-maps applied at origination: per network prefix and per redistributed protocol
 	NetworkRouteMap map[string]string `json:"network_route_maps,omitempty"`
 	RedistRouteMap  map[string]string `json:"redistribute_route_maps,omitempty"`
+
+	// PeerGroups are neighbor templates; a neighbor inherits every setting it
+	// leaves unset from its group.
+	PeerGroups map[string]NeighborConfig `json:"peer_groups,omitempty"`
+	// ListenRanges accept connections from any address in a prefix and create a
+	// dynamic neighbor from the named peer group.
+	ListenRanges []ListenRange `json:"listen_ranges,omitempty"`
+	// ClusterID is the route reflection cluster (default: the router ID).
+	ClusterID string `json:"cluster_id,omitempty"`
+	// MaximumPathsEBGP / IBGP install up to that many equal paths (ECMP).
+	MaximumPathsEBGP int `json:"maximum_paths_ebgp,omitempty"`
+	MaximumPathsIBGP int `json:"maximum_paths_ibgp,omitempty"`
+	// Best path selection options.
+	AlwaysCompareMED     bool   `json:"always_compare_med,omitempty"`
+	DeterministicMED     bool   `json:"deterministic_med,omitempty"`
+	ASPathIgnore         bool   `json:"bestpath_as_path_ignore,omitempty"`
+	ASPathMultipathRelax bool   `json:"bestpath_as_path_multipath_relax,omitempty"`
+	CompareRouterID      bool   `json:"bestpath_compare_routerid,omitempty"`
+	MEDMissingAsWorst    bool   `json:"bestpath_med_missing_as_worst,omitempty"`
+	DefaultLocalPref     uint32 `json:"default_local_preference,omitempty"`
+	// Aggregates are summary routes originated while a more specific exists.
+	Aggregates []AggregateConfig `json:"aggregates,omitempty"`
+	// GracefulRestart keeps a restarting peer's routes (RFC 4724 helper mode).
+	GracefulRestart     bool `json:"graceful_restart,omitempty"`
+	GracefulRestartTime int  `json:"graceful_restart_time,omitempty"` // seconds the stale routes are kept
+}
+
+type ListenRange struct {
+	Prefix    string `json:"prefix"`
+	PeerGroup string `json:"peer_group"`
+	Limit     int    `json:"limit,omitempty"` // maximum dynamic neighbors from this range
+}
+
+type AggregateConfig struct {
+	Prefix      string `json:"prefix"`
+	SummaryOnly bool   `json:"summary_only,omitempty"`
+	ASSet       bool   `json:"as_set,omitempty"`
+	RouteMap    string `json:"route_map,omitempty"`
 }
 
 type NeighborConfig struct {
@@ -68,6 +106,46 @@ type NeighborConfig struct {
 	// SoftReconfigIn keeps the unfiltered routes from this neighbor so inbound
 	// policy can be re-applied without asking the peer to resend them.
 	SoftReconfigIn bool `json:"soft_reconfiguration_inbound,omitempty"`
+
+	PeerGroup string `json:"peer_group,omitempty"`
+	// RRClient makes this iBGP neighbor a route reflector client.
+	RRClient bool `json:"route_reflector_client,omitempty"`
+	// MaxPrefix limits the prefixes accepted from the neighbor; exceeding it
+	// resets the session (Cease/Maximum Number of Prefixes), or only logs with
+	// MaxPrefixWarnOnly. MaxPrefixRestart reconnects after that many minutes.
+	MaxPrefix         int  `json:"maximum_prefix,omitempty"`
+	MaxPrefixWarnOnly bool `json:"maximum_prefix_warning_only,omitempty"`
+	MaxPrefixRestart  int  `json:"maximum_prefix_restart,omitempty"`
+	// AllowASIn accepts routes whose AS path contains our AS up to that many times.
+	AllowASIn int `json:"allowas_in,omitempty"`
+	// ASOverride replaces the neighbor's AS with ours in advertised AS paths.
+	ASOverride bool `json:"as_override,omitempty"`
+	// RemovePrivateAS strips private ASNs from advertised paths: "all" or "replace".
+	RemovePrivateAS string `json:"remove_private_as,omitempty"`
+	// LocalAS presents a different AS to this neighbor.
+	LocalAS          uint32 `json:"local_as,omitempty"`
+	LocalASNoPrepend bool   `json:"local_as_no_prepend,omitempty"`
+	LocalASReplace   bool   `json:"local_as_replace_as,omitempty"`
+	// DefaultOriginate advertises 0.0.0.0/0 (and ::/0) to this neighbor.
+	DefaultOriginate    bool   `json:"default_originate,omitempty"`
+	DefaultOriginateMap string `json:"default_originate_route_map,omitempty"`
+	// EBGPMultihop is the TTL for an eBGP neighbor that is not directly connected;
+	// TTLSecurity is the GTSM hop count (RFC 5082).
+	EBGPMultihop int `json:"ebgp_multihop,omitempty"`
+	TTLSecurity  int `json:"ttl_security_hops,omitempty"`
+	// Password is the TCP MD5 signature key (RFC 2385).
+	Password string `json:"password,omitempty"`
+	// HoldTime and Keepalive override the global timers (seconds; 0 = default).
+	HoldTime  int `json:"hold_time,omitempty"`
+	Keepalive int `json:"keepalive,omitempty"`
+	// Shutdown administratively disables the neighbor.
+	Shutdown bool `json:"shutdown,omitempty"`
+	// NextHopUnchanged keeps the received next hop on eBGP advertisements.
+	NextHopUnchanged bool `json:"next_hop_unchanged,omitempty"`
+	// AddPath sends multiple paths per prefix (RFC 7911): "" , "rx", "tx-all", "tx-best-per-as", "both".
+	AddPath string `json:"addpath,omitempty"`
+	// SendLargeASPath etc. are not needed. DisableConnectedCheck allows eBGP over non-connected hops.
+	DisableConnectedCheck bool `json:"disable_connected_check,omitempty"`
 }
 
 type OSPFConfig struct {
@@ -76,6 +154,9 @@ type OSPFConfig struct {
 	DeadInterval  int             `json:"dead_interval"`
 	Redistribute  []string        `json:"redistribute"`
 	Interfaces    []OSPFIfaceConf `json:"interfaces"`
+	// Areas configures stub, NSSA and range settings; Area is the default for
+	// interfaces that name none.
+	Areas []OSPFAreaConf `json:"areas,omitempty"`
 }
 
 type OSPFIfaceConf struct {
@@ -85,13 +166,57 @@ type OSPFIfaceConf struct {
 	Cost     int    `json:"cost"`
 	Priority *int   `json:"priority"`
 	Passive  bool   `json:"passive"`
+	// HelloInterval and DeadInterval override the process timers for this
+	// interface (seconds; 0 = inherit). A dead interval defaults to 4 hellos.
+	HelloInterval int `json:"hello_interval,omitempty"`
+	DeadInterval  int `json:"dead_interval,omitempty"`
+	// Area overrides the process area for this interface ("" = the default).
+	Area string `json:"area,omitempty"`
+	// Auth enables simple-password or MD5 authentication on the interface.
+	Auth *OSPFAuth `json:"auth,omitempty"`
+}
+
+// ISISAuth is an IS-IS authentication key: cleartext (RFC 1195), HMAC-MD5
+// (RFC 5304) or HMAC-SHA (RFC 5310).
+type ISISAuth struct {
+	Type  string `json:"type"` // clear | md5 | hmac-sha-1 | hmac-sha-256 | hmac-sha-384 | hmac-sha-512
+	Key   string `json:"key"`
+	KeyID int    `json:"key_id,omitempty"` // RFC 5310 key identifier
 }
 
 type ISISConfig struct {
-	NET          string          `json:"net"`
-	Hostname     string          `json:"hostname"`
-	Redistribute []string        `json:"redistribute"`
-	Interfaces   []ISISIfaceConf `json:"interfaces"`
+	NET      string `json:"net"`
+	Hostname string `json:"hostname"`
+	// IsType is level-1, level-1-2 or level-2-only (the default).
+	IsType string `json:"is_type,omitempty"`
+	// MetricStyle is wide (default), narrow or transition (both).
+	MetricStyle  string   `json:"metric_style,omitempty"`
+	Redistribute []string `json:"redistribute"`
+	// DefaultOriginate advertises 0.0.0.0/0 and ::/0 into the IS-IS domain.
+	DefaultOriginate bool `json:"default_originate,omitempty"`
+	// SetOverload sets the overload bit (other routers stop transiting us);
+	// OverloadOnStartup sets it for that many seconds after start.
+	SetOverload       bool `json:"set_overload,omitempty"`
+	OverloadOnStartup int  `json:"overload_on_startup,omitempty"`
+	// AreaAuth protects Level-1 LSPs and SNPs, DomainAuth Level-2 ones.
+	AreaAuth   *ISISAuth `json:"area_auth,omitempty"`
+	DomainAuth *ISISAuth `json:"domain_auth,omitempty"`
+	LSPMTU     int       `json:"lsp_mtu,omitempty"`
+	LSPRefresh int       `json:"lsp_refresh,omitempty"`      // seconds
+	LSPLife    int       `json:"max_lsp_lifetime,omitempty"` // seconds
+	MaxPaths   int       `json:"maximum_paths,omitempty"`
+	LSPGen     int       `json:"lsp_gen_interval,omitempty"` // minimum seconds between own LSPs
+	SPFInt     int       `json:"spf_interval,omitempty"`     // minimum seconds between SPF runs
+	// AdvertisePassiveOnly advertises only prefixes of passive interfaces.
+	AdvertisePassiveOnly bool `json:"advertise_passive_only,omitempty"`
+	// SetAttached forces the attached bit on; IgnoreAttached stops Level-1
+	// routers installing a default route towards attached Level-2 routers.
+	SetAttached    bool `json:"set_attached_bit,omitempty"`
+	IgnoreAttached bool `json:"ignore_attached_bit,omitempty"`
+	// LeakL2L1 leaks Level-2 routes into Level-1 (with the up/down bit set).
+	LeakL2L1       bool            `json:"leak_level2_into_level1,omitempty"`
+	IgnoreLSPError bool            `json:"ignore_lsp_errors,omitempty"`
+	Interfaces     []ISISIfaceConf `json:"interfaces"`
 }
 
 type ISISIfaceConf struct {
@@ -99,6 +224,19 @@ type ISISIfaceConf struct {
 	Address string `json:"address"`
 	Metric  int    `json:"metric"`
 	Passive bool   `json:"passive"`
+	// CircuitType restricts the levels run on the circuit.
+	CircuitType string `json:"circuit_type,omitempty"` // level-1 | level-1-2 | level-2-only
+	// Network is point-to-point (the default) or broadcast (DIS election).
+	Network         string    `json:"network,omitempty"`
+	HelloInterval   int       `json:"hello_interval,omitempty"`
+	HelloMultiplier int       `json:"hello_multiplier,omitempty"`
+	CSNPInterval    int       `json:"csnp_interval,omitempty"`
+	Priority        *int      `json:"priority,omitempty"` // DIS priority, 0-127
+	Auth            *ISISAuth `json:"auth,omitempty"`
+	// HelloPadding false disables padding hellos to the MTU.
+	HelloPadding *bool `json:"hello_padding,omitempty"`
+	// PrefixSuppress keeps the circuit's subnet out of the LSP (RFC 6860 style).
+	PrefixSuppress bool `json:"prefix_suppression,omitempty"`
 }
 
 // StaticRoute is a manually configured route (administrative distance 1 by default).
@@ -179,7 +317,24 @@ func parseConfig(data []byte) (*Config, error) {
 		if o.DeadInterval == 0 {
 			o.DeadInterval = 4 * o.HelloInterval
 		}
+		if err := o.validateAreas(); err != nil {
+			return nil, err
+		}
 		for i := range o.Interfaces {
+			oi := &o.Interfaces[i]
+			if oi.Area == o.Area {
+				oi.Area = "" // canonical: the default area is not repeated
+			} else if oi.Area != "" {
+				if a, err := netip.ParseAddr(oi.Area); err != nil || !a.Is4() {
+					return nil, fmt.Errorf("ospf interface %s: bad area %q", oi.Name, oi.Area)
+				}
+			}
+			if err := oi.Auth.validate("ospf interface " + oi.Name); err != nil {
+				return nil, err
+			}
+			if oi.HelloInterval < 0 || oi.HelloInterval > 65535 || oi.DeadInterval < 0 || (oi.DeadInterval > 0 && oi.DeadInterval <= oi.HelloInterval && oi.HelloInterval > 0) {
+				return nil, fmt.Errorf("ospf interface %s: dead interval must exceed the hello interval", oi.Name)
+			}
 			if o.Interfaces[i].Network == "broadcast" {
 				o.Interfaces[i].Network = "" // the default; one canonical form for JSON and IOS
 			}
@@ -188,8 +343,11 @@ func parseConfig(data []byte) (*Config, error) {
 	if c.EVPN != nil && c.BGP == nil {
 		return nil, fmt.Errorf("evpn requires bgp")
 	}
-	if i := c.ISIS; i != nil && i.NET == "" {
-		return nil, fmt.Errorf("isis.net is required")
+	if err := c.validateBGP(); err != nil {
+		return nil, err
+	}
+	if err := c.validateISIS(); err != nil {
+		return nil, err
 	}
 	if err := c.validateServices(); err != nil {
 		return nil, err
@@ -342,7 +500,15 @@ func (c *Config) validatePolicy() error {
 	if c.BGP == nil {
 		return nil
 	}
+	for _, g := range c.BGP.PeerGroups {
+		for _, err := range []error{rm("peer-group", g.RouteMapIn), rm("peer-group", g.RouteMapOut), pl("peer-group", g.PrefixListIn), pl("peer-group", g.PrefixListOut)} {
+			if err != nil {
+				return err
+			}
+		}
+	}
 	for _, n := range c.BGP.Neighbors {
+		n = c.BGP.effective(n)
 		w := "neighbor " + n.Address
 		for _, err := range []error{rm(w, n.RouteMapIn), rm(w, n.RouteMapOut), pl(w, n.PrefixListIn), pl(w, n.PrefixListOut)} {
 			if err != nil {

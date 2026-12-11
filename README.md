@@ -24,7 +24,7 @@ and FRR-style `show` output. A Docker lab checks it against FRR.
 |---|---|
 | BGP | BGP-4 with 4-byte AS numbers. MP-BGP for IPv4/IPv6 unicast, VPNv4/VPNv6 (RFC 4364/4659) and L2VPN EVPN. Route refresh, soft reconfiguration inbound, network and redistribute statements. |
 | Policy | Prefix-lists. Standard, expanded, large and extended community lists. AS-path lists. Route-maps with on-match/goto/call. Every FRR community type. Policy-only changes are applied live, with no session reset. |
-| IGPs | OSPFv2 (one area; broadcast and point-to-point). IS-IS Level-2 over point-to-point circuits, IPv4 and IPv6. |
+| IGPs | OSPFv2 (one area; broadcast and point-to-point). IS-IS Level 1/2 with broadcast and point-to-point circuits, authentication, ECMP, IPv4 and IPv6. |
 | EVPN / VXLAN | Type 2/3 routes (VLAN-based service, ingress replication). Type 5 IP prefix routes with symmetric IRB (L3VNI per VRF). |
 | VRFs | Linux VRF devices, a separate RIB and BGP instance per VRF, and import/export by route target into VPNv4/VPNv6 (MPLS) and/or EVPN type 5. Import and export route-maps. |
 | RIB / FIB | One RIB per VRF, selecting by administrative distance. Routes go into the kernel over netlink with `proto bgp/ospf/isis/static`. |

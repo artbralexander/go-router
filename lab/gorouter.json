@@ -4,6 +4,18 @@
   "bgp": {
     "asn": 65001,
     "hold_time": 30,
+    "peer_groups": {
+      "UPSTREAM": {
+        "default_originate": true,
+        "maximum_prefix": 5000,
+        "keepalive": 10
+      }
+    },
+    "aggregates": [
+      {
+        "prefix": "192.168.0.0/16"
+      }
+    ],
     "networks": [
       "172.16.0.0/24",
       "2001:db8:172::/64"
@@ -17,6 +29,7 @@
         "address": "10.91.1.3",
         "remote_as": 65002,
         "description": "frr-bgp",
+        "peer_group": "UPSTREAM",
         "families": [
           "ipv4",
           "ipv6",
@@ -47,7 +60,12 @@
       {
         "address": "10.91.2.2",
         "network": "broadcast",
-        "cost": 10
+        "cost": 10,
+        "auth": {
+          "type": "md5",
+          "key": "labospf",
+          "key_id": 1
+        }
       },
       {
         "address": "172.16.0.1",
@@ -58,6 +76,15 @@
   "isis": {
     "net": "49.0001.0000.0000.0001.00",
     "hostname": "go-router",
+    "is_type": "level-1-2",
+    "area_auth": {
+      "type": "md5",
+      "key": "labarea"
+    },
+    "domain_auth": {
+      "type": "md5",
+      "key": "labdomain"
+    },
     "redistribute": [
       "bgp",
       "ospf"
@@ -65,7 +92,22 @@
     "interfaces": [
       {
         "address": "10.91.3.2",
-        "metric": 10
+        "metric": 10,
+        "circuit_type": "level-2-only",
+        "auth": {
+          "type": "md5",
+          "key": "labkey"
+        }
+      },
+      {
+        "address": "10.91.5.2",
+        "metric": 10,
+        "network": "broadcast",
+        "priority": 100,
+        "auth": {
+          "type": "md5",
+          "key": "labkey"
+        }
       },
       {
         "address": "172.16.0.1",

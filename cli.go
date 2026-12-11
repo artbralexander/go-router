@@ -111,6 +111,9 @@ func paramValid(word, tok string) bool {
 	case "X:X::X/M":
 		p, err := netip.ParsePrefix(tok)
 		return err == nil && p.Addr().Is6()
+	case "PEER-GROUP":
+		_, err := netip.ParseAddr(tok)
+		return err != nil
 	case "H.H.H":
 		_, err := net.ParseMAC(tok)
 		return err == nil
@@ -284,11 +287,7 @@ func cliTree() *cliNode {
 				kw("vni", "VNI information").do(func(c *cliCtx, _ []string) error { return c.showEVPNVNI() }),
 				kw("mac", "MAC addresses", kw("vni", "VNI", kw("all", "All VNIs").do(func(c *cliCtx, _ []string) error { return c.showEVPNMAC() }))).do(func(c *cliCtx, _ []string) error { return c.showEVPNMAC() }),
 			),
-			kw("isis", "IS-IS information",
-				kw("neighbors", "IS-IS neighbor adjacencies").do(func(c *cliCtx, _ []string) error { return c.showISISNeighbors() }),
-				kw("database", "IS-IS link state database").do(func(c *cliCtx, _ []string) error { return c.showISISDatabase() }),
-				kw("route", "IS-IS routing table").do(func(c *cliCtx, _ []string) error { return c.showRoutes("ipv4", "isis") }),
-			),
+			kw("isis", "IS-IS information", isisShowNodes()...),
 		),
 		kw("configure", "Enter configuration mode",
 			kw("terminal", "Configure from the terminal").do(func(c *cliCtx, _ []string) error { return c.configure() }),
@@ -821,37 +820,6 @@ func (c *cliCtx) showOSPFDatabase() error {
 		w.Flush()
 	}
 	return nil
-}
-
-func (c *cliCtx) showISISNeighbors() error {
-	var st ISISStatus
-	if err := c.get("/api/isis", &st); err != nil {
-		return err
-	}
-	w := c.tab()
-	fmt.Fprintln(w, "System Id\tType\tInterface\tIP Address\tState\tHoldtime\tCircuit Id")
-	for _, a := range st.Adjacency {
-		fmt.Fprintf(w, "%s\tL2\t%s\t%s\t%s\t%s\t-\n", a.System, a.Interface, a.IPv4, strings.ToUpper(a.State), a.Holdtime)
-	}
-	return w.Flush()
-}
-
-func (c *cliCtx) showISISDatabase() error {
-	var st ISISStatus
-	if err := c.get("/api/isis", &st); err != nil {
-		return err
-	}
-	fmt.Fprintln(c.out, "\nIS-IS Level-2 Link State Database:")
-	w := c.tab()
-	fmt.Fprintln(w, "LSPID\tLSP Seq Num\tLSP Checksum\tLSP Holdtime\tATT/P/OL")
-	for _, l := range st.LSDB {
-		id := l.ID
-		if l.Self {
-			id += " *"
-		}
-		fmt.Fprintf(w, "%s\t%s\t%s\t%d\t0/0/0\n", id, l.Seq, l.Checksum, l.Lifetime)
-	}
-	return w.Flush()
 }
 
 // clearTargets is "* | A.B.C.D | X:X::X" followed by "[soft [in|out] | in | out]".

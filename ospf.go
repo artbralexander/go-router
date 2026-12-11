@@ -30,11 +30,17 @@ const (
 
 var nbrStateNames = []string{"Down", "Init", "2-Way", "ExStart", "Exchange", "Loading", "Full"}
 
+// Protocol timers; tests shorten them.
+var (
+	rxmtInterval  = 5 * time.Second
+	minLSInterval = 5 * time.Second
+	minLSArrival  = time.Second
+	ospfTick      = time.Second
+)
+
 const (
-	rxmtInterval   = 5 * time.Second
-	minLSInterval  = 5 * time.Second
-	minLSArrival   = time.Second
 	externalMetric = 20
+	ospfMaxPaths   = 8 // equal-cost paths installed per route
 )
 
 type OSPF struct {
@@ -46,6 +52,10 @@ type OSPF struct {
 
 	mu       sync.Mutex
 	ifaces   []*ospfIface
+	areas    map[uint32]*ospfArea
+	table    map[netip.Prefix]*areaRoute
+	asbrs    map[uint32]*areaRoute
+	xlat     map[lsaKey]bool // type 5 LSAs we originate by translating NSSA type 7s
 	lsdb     map[lsaKey]*ospfLSA
 	own      map[lsaKey]*ospfLSA
 	lastOrig map[lsaKey]time.Time
@@ -78,7 +88,10 @@ type ospfIface struct {
 	nbrs    map[netip.Addr]*ospfNbr
 	helloAt time.Time
 	waitEnd time.Time
-	isDRm   bool // joined AllDRouters
+	isDRm   bool              // joined AllDRouters
+	authSeq map[uint32]uint32 // highest cryptographic sequence seen per router
+	area    uint32
+	ar      *ospfArea
 }
 
 type ospfNbr struct {
@@ -116,6 +129,8 @@ func newOSPF(cfg *OSPFConfig, rid netip.Addr, mrib *MainRIB) (*OSPF, error) {
 	o := &OSPF{
 		cfg: cfg, rid: addrToU32(rid), area: addrToU32(area), mrib: mrib,
 		log:      slog.With("proto", "ospf"),
+		areas:    map[uint32]*ospfArea{},
+		xlat:     map[lsaKey]bool{},
 		lsdb:     map[lsaKey]*ospfLSA{},
 		own:      map[lsaKey]*ospfLSA{},
 		lastOrig: map[lsaKey]time.Time{},
@@ -125,6 +140,10 @@ func newOSPF(cfg *OSPFConfig, rid netip.Addr, mrib *MainRIB) (*OSPF, error) {
 		openSock: openOSPFSocket,
 		resolve:  resolveIface,
 	}
+	if err := o.initAreas(); err != nil {
+		return nil, err
+	}
+	o.areaFor(o.area)
 	return o, nil
 }
 
@@ -134,7 +153,15 @@ func (o *OSPF) Run(ctx context.Context) error {
 		if err != nil {
 			return fmt.Errorf("ospf: %w", err)
 		}
-		i := &ospfIface{cfg: ic, ifc: info, cost: 10, prio: 1, nbrs: map[netip.Addr]*ospfNbr{},
+		aid := o.area
+		if ic.Area != "" {
+			a, err := netip.ParseAddr(ic.Area)
+			if err != nil {
+				return fmt.Errorf("ospf %s: bad area %q", ic.Name, ic.Area)
+			}
+			aid = addrToU32(a)
+		}
+		i := &ospfIface{area: aid, ar: o.areaFor(aid), cfg: ic, ifc: info, cost: 10, prio: 1, nbrs: map[netip.Addr]*ospfNbr{}, authSeq: map[uint32]uint32{},
 			p2p: ic.Network == "point-to-point", passive: ic.Passive || info.Loop}
 		if ic.Cost > 0 {
 			i.cost = uint16(ic.Cost)
@@ -149,7 +176,7 @@ func (o *OSPF) Run(ctx context.Context) error {
 			i.state = "Point-To-Point"
 		default:
 			i.state = "Waiting"
-			i.waitEnd = time.Now().Add(time.Duration(o.cfg.DeadInterval) * time.Second)
+			i.waitEnd = time.Now().Add(o.deadFor(i))
 		}
 		if !i.passive {
 			c, err := o.openSock(info)
@@ -159,7 +186,7 @@ func (o *OSPF) Run(ctx context.Context) error {
 			i.conn = c
 			go o.recvLoop(ctx, i)
 		}
-		o.ifaces = append(o.ifaces, i)
+		o.attach(i, aid)
 		o.log.Info("interface up", "if", info.Name, "addr", info.Addr, "state", i.state, "cost", i.cost)
 	}
 	o.dirty = true
@@ -167,7 +194,7 @@ func (o *OSPF) Run(ctx context.Context) error {
 	if len(o.cfg.Redistribute) > 0 {
 		redistCh = o.mrib.Subscribe()
 	}
-	tick := time.NewTicker(time.Second)
+	tick := time.NewTicker(ospfTick)
 	defer tick.Stop()
 	o.mu.Lock()
 	o.updateRedist()
@@ -223,7 +250,8 @@ func (o *OSPF) send(i *ospfIface, dst netip.Addr, typ uint8, body []byte) {
 	if i.conn == nil {
 		return
 	}
-	if err := i.conn.Send(dst, buildOSPF(typ, o.rid, o.area, body)); err != nil {
+	pkt := sealOSPF(buildOSPF(typ, o.rid, i.area, body), i.cfg.Auth, nextCryptoSeq())
+	if err := i.conn.Send(dst, pkt); err != nil {
 		o.log.Debug("send", "if", i.ifc.Name, "dst", dst, "err", err)
 	}
 }
@@ -234,24 +262,45 @@ func (i *ospfIface) maxBody() int {
 	if mtu <= 0 {
 		mtu = 1500
 	}
+	if i.cfg.Auth.auType() == 2 {
+		mtu -= 16 // the MD5 digest
+	}
 	return mtu - 20 - 24
 }
 
 // ---------------------------------------------------------------- timers
 
+// helloFor and deadFor are the interface's timers: its own, else the process's.
+func (o *OSPF) helloFor(i *ospfIface) time.Duration {
+	if i.cfg.HelloInterval > 0 {
+		return time.Duration(i.cfg.HelloInterval) * time.Second
+	}
+	return time.Duration(o.cfg.HelloInterval) * time.Second
+}
+
+func (o *OSPF) deadFor(i *ospfIface) time.Duration {
+	switch {
+	case i.cfg.DeadInterval > 0:
+		return time.Duration(i.cfg.DeadInterval) * time.Second
+	case i.cfg.HelloInterval > 0:
+		return 4 * time.Duration(i.cfg.HelloInterval) * time.Second
+	}
+	return time.Duration(o.cfg.DeadInterval) * time.Second
+}
+
 func (o *OSPF) timers() {
 	now := time.Now()
-	dead := time.Duration(o.cfg.DeadInterval) * time.Second
 	for _, i := range o.ifaces {
 		if i.passive {
 			continue
 		}
+		dead := o.deadFor(i)
 		if i.state == "Waiting" && now.After(i.waitEnd) {
 			o.elect(i)
 		}
 		if now.After(i.helloAt) {
 			o.sendHello(i)
-			i.helloAt = now.Add(time.Duration(o.cfg.HelloInterval) * time.Second)
+			i.helloAt = now.Add(o.helloFor(i))
 		}
 		for a, n := range i.nbrs {
 			if now.Sub(n.last) > dead {
@@ -332,8 +381,8 @@ func (o *OSPF) anyExchanging() bool {
 
 func (o *OSPF) sendHello(i *ospfIface) {
 	h := &ospfHelloPkt{
-		Mask: maskOf(i.ifc.Bits), HelloInt: uint16(o.cfg.HelloInterval), Options: optE, Priority: i.prio,
-		DeadInt: uint32(o.cfg.DeadInterval), DR: netip.IPv4Unspecified(), BDR: netip.IPv4Unspecified(),
+		Mask: maskOf(i.ifc.Bits), HelloInt: uint16(o.helloFor(i) / time.Second), Options: i.ar.options(), Priority: i.prio,
+		DeadInt: uint32(o.deadFor(i) / time.Second), DR: netip.IPv4Unspecified(), BDR: netip.IPv4Unspecified(),
 	}
 	if i.p2p {
 		h.Mask = netip.IPv4Unspecified()
@@ -357,12 +406,17 @@ func (o *OSPF) receive(p ospfRx) {
 	if p.src == i.ifc.Addr {
 		return
 	}
-	h, body, err := parseOSPF(p.data)
+	data, err := openOSPF(p.data, i.cfg.Auth, i.authSeq)
 	if err != nil {
 		o.log.Debug("drop packet", "if", i.ifc.Name, "src", p.src, "err", err)
 		return
 	}
-	if h.Area != o.area || h.RouterID == o.rid {
+	h, body, err := parseOSPF(data)
+	if err != nil {
+		o.log.Debug("drop packet", "if", i.ifc.Name, "src", p.src, "err", err)
+		return
+	}
+	if h.Area != i.area || h.RouterID == o.rid {
 		return
 	}
 	if p.dst == allDRouters && i.state != "DR" && i.state != "Backup" {
@@ -396,7 +450,7 @@ func (o *OSPF) recvHello(i *ospfIface, h ospfHeader, body []byte, src netip.Addr
 	if err != nil {
 		return
 	}
-	if hp.HelloInt != uint16(o.cfg.HelloInterval) || hp.DeadInt != uint32(o.cfg.DeadInterval) {
+	if hp.HelloInt != uint16(o.helloFor(i)/time.Second) || hp.DeadInt != uint32(o.deadFor(i)/time.Second) {
 		o.log.Debug("hello timer mismatch", "if", i.ifc.Name, "src", src)
 		return
 	}
@@ -404,8 +458,9 @@ func (o *OSPF) recvHello(i *ospfIface, h ospfHeader, body []byte, src netip.Addr
 		o.log.Debug("hello mask mismatch", "if", i.ifc.Name, "src", src)
 		return
 	}
-	if hp.Options&optE != optE {
-		return
+	if mask := uint8(optE | optNP); hp.Options&mask != i.ar.options()&mask {
+		o.log.Debug("hello area type mismatch", "if", i.ifc.Name, "src", src)
+		return // E (stub) and N (NSSA) bits must match (RFC 2328 10.5, RFC 3101)
 	}
 	n := i.nbrs[src]
 	if n == nil {
@@ -619,6 +674,9 @@ func (o *OSPF) negotiationDone(n *ospfNbr) {
 	n.summary = n.summary[:0]
 	keys := make([]lsaKey, 0, len(o.lsdb))
 	for k, l := range o.lsdb {
+		if !n.ifc.floodsInto(k) {
+			continue
+		}
 		if l.Age() == maxAge {
 			n.rxmt[k] = l
 			continue
@@ -628,6 +686,9 @@ func (o *OSPF) negotiationDone(n *ospfNbr) {
 	sort.Slice(keys, func(a, b int) bool {
 		if keys[a].Type != keys[b].Type {
 			return keys[a].Type < keys[b].Type
+		}
+		if keys[a].Area != keys[b].Area {
+			return keys[a].Area < keys[b].Area
 		}
 		if keys[a].ID != keys[b].ID {
 			return keys[a].ID < keys[b].ID
@@ -678,6 +739,7 @@ func (o *OSPF) recvDBD(n *ospfNbr, b []byte) {
 	var hdrs []*ospfLSA
 	for x := b[8:]; len(x) >= 20; x = x[20:] {
 		h, _ := parseLSAHeader(x)
+		h.Area = scopeKey(h.Type, n.ifc.area)
 		hdrs = append(hdrs, h)
 	}
 	dup := n.lastRx.valid && n.lastRx.seq == seq && n.lastRx.flags == flags && n.lastRx.opts == opts
@@ -761,7 +823,7 @@ func (o *OSPF) recvDBD(n *ospfNbr, b []byte) {
 
 func (o *OSPF) processDDHeaders(n *ospfNbr, hdrs []*ospfLSA) bool {
 	for _, h := range hdrs {
-		if h.Type < lsaRouter || h.Type > lsaExternal {
+		if h.Type < lsaRouter || h.Type > lsaNSSA || h.Type == 6 || !n.ifc.floodsInto(h.lsaKey) && h.Type != lsaNSSA {
 			o.seqMismatch(n, "bad lsa type")
 			return false
 		}
@@ -806,7 +868,8 @@ func (o *OSPF) recvLSR(n *ospfNbr, b []byte) {
 	}
 	var ls []*ospfLSA
 	for ; len(b) >= 12; b = b[12:] {
-		k := lsaKey{Type: uint8(binary.BigEndian.Uint32(b[0:])), ID: binary.BigEndian.Uint32(b[4:]), Adv: binary.BigEndian.Uint32(b[8:])}
+		typ := uint8(binary.BigEndian.Uint32(b[0:]))
+		k := lsaKey{Type: typ, ID: binary.BigEndian.Uint32(b[4:]), Adv: binary.BigEndian.Uint32(b[8:]), Area: scopeKey(typ, n.ifc.area)}
 		if l := o.lsdb[k]; l != nil {
 			ls = append(ls, l)
 		}
@@ -858,7 +921,8 @@ func (o *OSPF) recvLSU(n *ospfNbr, b []byte) {
 			return
 		}
 		b = b[used:]
-		if !l.checksumOK() || l.Type < lsaRouter || l.Type > lsaExternal {
+		l.Area = scopeKey(l.Type, n.ifc.area)
+		if !l.checksumOK() || l.Type < lsaRouter || l.Type > lsaNSSA || l.Type == 6 || !n.ifc.floodsInto(l.lsaKey) {
 			continue
 		}
 		ours := o.lsdb[l.lsaKey]
@@ -912,6 +976,7 @@ func (o *OSPF) recvAck(n *ospfNbr, b []byte) {
 	}
 	for ; len(b) >= 20; b = b[20:] {
 		h, _ := parseLSAHeader(b)
+		h.Area = scopeKey(h.Type, n.ifc.area)
 		if l, ok := n.rxmt[h.lsaKey]; ok && lsaCompare(h, l) == 0 {
 			delete(n.rxmt, h.lsaKey)
 		}
@@ -952,7 +1017,7 @@ func (o *OSPF) install(l *ospfLSA) {
 func (o *OSPF) flood(l *ospfLSA, from *ospfNbr) {
 	now := time.Now()
 	for _, i := range o.ifaces {
-		if i.passive {
+		if i.passive || !i.floodsInto(l.lsaKey) {
 			continue
 		}
 		added := false
@@ -1020,13 +1085,11 @@ func (o *OSPF) updateRedist() {
 	o.redist = set
 }
 
-// originateAll computes the set of LSAs we should own and (re)originates or flushes them.
-func (o *OSPF) originateAll() {
-	o.dirty = false
-	want := map[lsaKey][]byte{}
-
+// areaLinks builds the router LSA links of area a, and the network LSAs of the
+// interfaces we are DR on.
+func (o *OSPF) areaLinks(a *ospfArea, want map[lsaKey][]byte) []routerLink {
 	var links []routerLink
-	for _, i := range o.ifaces {
+	for _, i := range a.ifaces {
 		net, mask := addrToU32(i.ifc.Prefix.Addr()), addrToU32(maskOf(i.ifc.Bits))
 		stub := routerLink{ID: net, Data: mask, Type: linkStub, Metric: i.cost}
 		switch {
@@ -1069,52 +1132,105 @@ func (o *OSPF) originateAll() {
 						body = binary.BigEndian.AppendUint32(body, n.rid)
 					}
 				}
-				want[lsaKey{lsaNetwork, addrToU32(i.ifc.Addr), o.rid}] = body
+				want[lsaKey{lsaNetwork, addrToU32(i.ifc.Addr), o.rid, a.id}] = body
 			}
 		}
 	}
-	var flags uint8
-	if len(o.redist) > 0 {
-		flags |= 0x02 // E: AS boundary router
-	}
-	want[lsaKey{lsaRouter, o.rid, o.rid}] = encodeRouterLSA(flags, links)
+	return links
+}
 
-	for p, r := range o.redist {
-		id := addrToU32(p.Addr())
-		k := lsaKey{lsaExternal, id, o.rid}
-		if _, clash := want[k]; clash {
-			id |= ^addrToU32(maskOf(p.Bits())) // RFC 2328 appendix E
-			k.ID = id
+// originateAll computes the set of LSAs we should own and (re)originates or flushes them.
+func (o *OSPF) originateAll() {
+	o.dirty = false
+	want := map[lsaKey][]byte{}
+	abr := o.isABR()
+	asbr := len(o.redist) > 0
+	translating := len(o.xlat) > 0
+	hasExtArea, hasNSSA := false, false
+	for _, a := range o.areas {
+		if len(a.ifaces) == 0 {
+			continue
 		}
-		_ = r
-		want[k] = encodeExternalLSA(addrToU32(maskOf(p.Bits())), externalMetric)
+		hasExtArea = hasExtArea || a.external()
+		hasNSSA = hasNSSA || a.kind == "nssa"
 	}
-
+	for _, a := range o.areas {
+		if len(a.ifaces) == 0 {
+			continue
+		}
+		links := o.areaLinks(a, want)
+		var flags uint8
+		if abr {
+			flags |= 0x01 // B: area border router
+		}
+		if (asbr || translating) && a.kind != "stub" {
+			flags |= 0x02 // E: AS boundary router
+		}
+		want[lsaKey{lsaRouter, o.rid, o.rid, a.id}] = encodeRouterLSA(flags, links)
+		if a.kind == "nssa" {
+			o.nssaExternals(a, want)
+		}
+	}
+	if asbr && hasExtArea {
+		for p := range o.redist {
+			id := addrToU32(p.Addr())
+			k := lsaKey{lsaExternal, id, o.rid, 0}
+			if _, clash := want[k]; clash {
+				k.ID = id | ^addrToU32(maskOf(p.Bits())) // RFC 2328 appendix E
+			}
+			want[k] = encodeExternalLSA(addrToU32(maskOf(p.Bits())), externalMetric)
+		}
+	}
+	_ = hasNSSA
 	for k, body := range want {
-		if !o.originate(k, body) {
+		if !o.originateIn(k, body) {
 			o.dirty = true // rate limited, retry next tick
 		}
 	}
-	// flush self-originated LSAs we no longer want
-	for k, l := range o.lsdb {
-		if _, ok := want[k]; ok || !o.isSelfOriginated(l) || l.Age() == maxAge {
-			continue
+	// flush self-originated LSAs we no longer want (summaries and translated
+	// externals belong to originateSummaries)
+	o.flushStale(want, func(k lsaKey) bool {
+		switch k.Type {
+		case lsaRouter, lsaNetwork, lsaNSSA:
+			return true
+		case lsaExternal:
+			return !o.xlat[k]
 		}
-		f := buildLSA(k, l.Options, l.Seq, l.body())
-		f.baseAge = maxAge
-		binary.BigEndian.PutUint16(f.raw[0:], maxAge)
-		o.lsdb[k] = f
-		delete(o.own, k)
-		o.spfDirty = true
-		o.flood(f, nil)
+		return false
+	})
+}
+
+// nssaExternals originates the type 7 LSAs for redistributed routes into an
+// NSSA, plus the default route an NSSA ABR injects.
+func (o *OSPF) nssaExternals(a *ospfArea, want map[lsaKey][]byte) {
+	var fwd uint32
+	for _, i := range a.ifaces {
+		if !i.passive || i.ifc.Loop {
+			fwd = addrToU32(i.ifc.Addr)
+			break
+		}
+	}
+	for p := range o.redist {
+		id := addrToU32(p.Addr())
+		k := lsaKey{lsaNSSA, id, o.rid, a.id}
+		if _, clash := want[k]; clash {
+			k.ID = id | ^addrToU32(maskOf(p.Bits()))
+		}
+		want[k] = encodeExternalLSAFull(addrToU32(maskOf(p.Bits())), externalMetric, true, fwd)
+	}
+	// an NSSA ABR floods a default into the NSSA: a type 7 default for a plain
+	// NSSA, a type 3 default (see summariesInto) for a totally-NSSA area
+	if (o.isABR() && !a.noSummary) || a.defOrig {
+		want[lsaKey{lsaNSSA, 0, o.rid, a.id}] = encodeExternalLSAFull(0, a.defCost, false, 0)
 	}
 }
 
-// originate installs a new instance of one of our LSAs if it changed. Returns false if rate limited.
-func (o *OSPF) originate(k lsaKey, body []byte) bool {
+// originateOpts installs a new instance of one of our LSAs if it changed.
+// Returns false if rate limited.
+func (o *OSPF) originateOpts(k lsaKey, opts uint8, body []byte) bool {
 	cur := o.lsdb[k]
 	own := o.own[k]
-	if own != nil && cur == own && bytes.Equal(own.body(), body) && own.Age() < lsRefreshTime {
+	if own != nil && cur == own && bytes.Equal(own.body(), body) && own.Options == opts && own.Age() < lsRefreshTime {
 		return true
 	}
 	if t, ok := o.lastOrig[k]; ok && time.Since(t) < minLSInterval {
@@ -1127,7 +1243,7 @@ func (o *OSPF) originate(k lsaKey, body []byte) bool {
 	if own != nil && own.Seq >= seq {
 		seq = own.Seq + 1
 	}
-	l := buildLSA(k, optE, seq, body)
+	l := buildLSA(k, opts, seq, body)
 	o.own[k] = l
 	o.lastOrig[k] = time.Now()
 	o.removeFromRxmt(k)
@@ -1139,28 +1255,18 @@ func (o *OSPF) originate(k lsaKey, body []byte) bool {
 // ---------------------------------------------------------------- SPF
 
 type spfVertex struct {
-	key    lsaKey
-	lsa    *ospfLSA
-	dist   uint32
-	nhAddr netip.Addr // invalid = directly attached
-	nhIf   *ospfIface
-	done   bool
-	root   bool
+	key  lsaKey
+	lsa  *ospfLSA
+	dist uint32
+	nhs  []ospfNH // equal-cost next hops; an invalid address = directly attached
+	done bool
+	root bool
 }
 
-func (o *OSPF) findLSA(typ uint8, id uint32) *ospfLSA {
-	if typ == lsaRouter {
-		if l := o.lsdb[lsaKey{lsaRouter, id, id}]; l != nil && l.Age() < maxAge {
-			return l
-		}
-		return nil
-	}
-	for k, l := range o.lsdb {
-		if k.Type == typ && k.ID == id && l.Age() < maxAge {
-			return l
-		}
-	}
-	return nil
+// ospfNH is one next hop of an SPF vertex.
+type ospfNH struct {
+	addr netip.Addr
+	ifc  *ospfIface
 }
 
 // linksBack reports whether w has a link back to v (two-way check).
@@ -1184,178 +1290,6 @@ func linksBack(w, v *spfVertex) bool {
 		}
 	}
 	return false
-}
-
-func (o *OSPF) ifaceByAddr(a uint32) *ospfIface {
-	for _, i := range o.ifaces {
-		if addrToU32(i.ifc.Addr) == a {
-			return i
-		}
-	}
-	return nil
-}
-
-func (o *OSPF) spf() {
-	rootLSA := o.findLSA(lsaRouter, o.rid)
-	routes := map[netip.Prefix]*Route{}
-	if rootLSA == nil {
-		o.routes = routes
-		o.mrib.Replace("ospf", routes)
-		return
-	}
-	type vkey struct {
-		t  uint8
-		id uint32
-	}
-	verts := map[vkey]*spfVertex{}
-	root := &spfVertex{key: lsaKey{lsaRouter, o.rid, o.rid}, lsa: rootLSA, root: true}
-	verts[vkey{lsaRouter, o.rid}] = root
-
-	consider := func(v *spfVertex, t uint8, id uint32, cost uint32, linkData uint32) {
-		l := o.findLSA(t, id)
-		if l == nil {
-			return
-		}
-		k := vkey{t, id}
-		w := verts[k]
-		if w == nil {
-			w = &spfVertex{key: l.lsaKey, lsa: l, dist: ^uint32(0)}
-		}
-		if w.done || !linksBack(w, v) {
-			return
-		}
-		d := v.dist + cost
-		if d >= w.dist {
-			return
-		}
-		// next hop calculation (RFC 2328 16.1.1)
-		var nhA netip.Addr
-		var nhI *ospfIface
-		switch {
-		case v.root:
-			nhI = o.ifaceByAddr(linkData)
-			if nhI == nil {
-				return
-			}
-			if t == lsaRouter { // point-to-point neighbor
-				for _, n := range nhI.nbrs {
-					if n.rid == id {
-						nhA = n.addr
-					}
-				}
-				if !nhA.IsValid() {
-					return
-				}
-			}
-		case v.key.Type == lsaNetwork && v.nhIf != nil && !v.nhAddr.IsValid():
-			nhI = v.nhIf
-			_, links := decodeRouterLSA(l.body())
-			for _, lk := range links {
-				if lk.Type == linkTransit && lk.ID == v.key.ID {
-					nhA = u32ToAddr(lk.Data)
-				}
-			}
-			if !nhA.IsValid() {
-				return
-			}
-		default:
-			nhA, nhI = v.nhAddr, v.nhIf
-		}
-		w.dist, w.nhAddr, w.nhIf = d, nhA, nhI
-		verts[k] = w
-	}
-
-	for v := root; v != nil; {
-		v.done = true
-		if v.key.Type == lsaRouter {
-			_, links := decodeRouterLSA(v.lsa.body())
-			for _, lk := range links {
-				switch lk.Type {
-				case linkP2P:
-					consider(v, lsaRouter, lk.ID, uint32(lk.Metric), lk.Data)
-				case linkTransit:
-					consider(v, lsaNetwork, lk.ID, uint32(lk.Metric), lk.Data)
-				}
-			}
-		} else {
-			_, rs := decodeNetworkLSA(v.lsa.body())
-			for _, r := range rs {
-				consider(v, lsaRouter, r, 0, 0)
-			}
-		}
-		v = nil
-		for _, w := range verts {
-			if !w.done && w.dist != ^uint32(0) && (v == nil || w.dist < v.dist) {
-				v = w
-			}
-		}
-	}
-
-	add := func(p netip.Prefix, cost uint32, v *spfVertex) {
-		if v.nhIf == nil || !v.nhAddr.IsValid() {
-			return
-		}
-		if r := routes[p]; r != nil && r.Metric <= cost {
-			return
-		}
-		routes[p] = &Route{Prefix: p, NextHop: v.nhAddr, Ifindex: v.nhIf.ifc.Index, Proto: "ospf", Distance: distOSPF, Metric: cost}
-	}
-	for _, v := range verts {
-		if !v.done || v.root {
-			continue
-		}
-		if v.key.Type == lsaNetwork {
-			mask, _ := decodeNetworkLSA(v.lsa.body())
-			p := netip.PrefixFrom(u32ToAddr(v.key.ID&mask), maskBits(u32ToAddr(mask)))
-			add(p, v.dist, v)
-			continue
-		}
-		_, links := decodeRouterLSA(v.lsa.body())
-		for _, lk := range links {
-			if lk.Type == linkStub {
-				p := netip.PrefixFrom(u32ToAddr(lk.ID&lk.Data), maskBits(u32ToAddr(lk.Data)))
-				add(p, v.dist+uint32(lk.Metric), v)
-			}
-		}
-	}
-	// AS-external routes (RFC 2328 16.4)
-	intra := map[netip.Prefix]bool{}
-	for p := range routes {
-		intra[p] = true
-	}
-	for k, l := range o.lsdb {
-		if k.Type != lsaExternal || k.Adv == o.rid || l.Age() == maxAge {
-			continue
-		}
-		e, ok := decodeExternalLSA(l.body())
-		if !ok || e.Metric == 0xffffff {
-			continue
-		}
-		asbr := verts[vkey{lsaRouter, k.Adv}]
-		if asbr == nil || !asbr.done {
-			continue
-		}
-		p := netip.PrefixFrom(u32ToAddr(k.ID&e.Mask), maskBits(u32ToAddr(e.Mask)))
-		if intra[p] {
-			continue
-		}
-		cost := e.Metric
-		if !e.E2 {
-			cost += asbr.dist
-		}
-		v := asbr
-		if e.FwdAddr != 0 {
-			fa := u32ToAddr(e.FwdAddr)
-			for _, i := range o.ifaces {
-				if !i.passive && i.ifc.Prefix.Contains(fa) {
-					v = &spfVertex{nhAddr: fa, nhIf: i}
-				}
-			}
-		}
-		add(p, cost, v)
-	}
-	o.routes = routes
-	o.mrib.Replace("ospf", routes)
 }
 
 // ---------------------------------------------------------------- status
@@ -1406,8 +1340,8 @@ func (o *OSPF) Status() OSPFStatus {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	st := OSPFStatus{RouterID: u32ToAddr(o.rid).String(), Area: u32ToAddr(o.area).String()}
-	dead := time.Duration(o.cfg.DeadInterval) * time.Second
 	for _, i := range o.ifaces {
+		dead := o.deadFor(i)
 		t := "broadcast"
 		if i.p2p {
 			t = "point-to-point"

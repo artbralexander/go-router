@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/signal"
 	"runtime"
+	"slices"
 	"sync"
 	"syscall"
 	"time"
@@ -336,6 +337,7 @@ func (r *Router) apiHandler() http.Handler {
 		ifname := ifaceNamer()
 		var out []routeView
 		for _, rt := range m.Selected() {
+			nameAlt(&rt)
 			out = append(out, routeView{Route: rt, Iface: ifname(rt)})
 		}
 		js(w, out)
@@ -348,6 +350,7 @@ func (r *Router) apiHandler() http.Handler {
 		ifname := ifaceNamer()
 		all := m.All()
 		for i := range all {
+			nameAlt(&all[i].Route)
 			all[i].Iface = ifname(all[i].Route)
 		}
 		js(w, all)
@@ -541,6 +544,19 @@ func runShow(args []string) int {
 
 // ifaceNamer returns a function naming the outgoing interface of a route
 // (by ifindex, or by the connected subnet containing the next hop).
+// nameAlt fills in the interface names of the extra ECMP paths of a copy of a route.
+func nameAlt(rt *Route) {
+	if len(rt.Alt) == 0 {
+		return
+	}
+	rt.Alt = slices.Clone(rt.Alt)
+	for i := range rt.Alt {
+		if ifc, err := net.InterfaceByIndex(rt.Alt[i].Ifindex); err == nil {
+			rt.Alt[i].Iface = ifc.Name
+		}
+	}
+}
+
 func ifaceNamer() func(Route) string {
 	names := map[int]string{}
 	if ifs, err := net.Interfaces(); err == nil {

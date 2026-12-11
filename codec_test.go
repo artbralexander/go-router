@@ -9,7 +9,6 @@ import (
 	"net/netip"
 	"reflect"
 	"testing"
-	"time"
 )
 
 func pfx(s string) netip.Prefix { return netip.MustParsePrefix(s) }
@@ -260,7 +259,7 @@ func TestOSPFHelloRoundTrip(t *testing.T) {
 func TestOSPFLSA(t *testing.T) {
 	links := []routerLink{{ID: 0x0a000001, Data: 0x0a000002, Type: linkTransit, Metric: 10},
 		{ID: 0xc0a80100, Data: 0xffffff00, Type: linkStub, Metric: 1}}
-	k := lsaKey{lsaRouter, 0x02020202, 0x02020202}
+	k := lsaKey{lsaRouter, 0x02020202, 0x02020202, 0}
 	l := buildLSA(k, optE, initialSeq, encodeRouterLSA(0x02, links))
 	if !l.checksumOK() {
 		t.Fatal("LSA checksum invalid")
@@ -334,23 +333,23 @@ func TestOSPFSPF(t *testing.T) {
 	ifc := &ospfIface{ifc: &ifaceInfo{Name: "eth0", Index: 7, Addr: ip("10.1.0.1"), Prefix: pfx("10.1.0.0/24"), Bits: 24}, p2p: true,
 		nbrs: map[netip.Addr]*ospfNbr{}}
 	ifc.nbrs[ip("10.1.0.2")] = &ospfNbr{ifc: ifc, rid: 0x02020202, addr: ip("10.1.0.2"), state: nbrFull}
-	o.ifaces = []*ospfIface{ifc}
+	o.attach(ifc, 0)
 	r1, r2, r3 := uint32(0x01010101), uint32(0x02020202), uint32(0x03030303)
 	add := func(k lsaKey, body []byte) { o.lsdb[k] = buildLSA(k, optE, initialSeq, body) }
-	add(lsaKey{lsaRouter, r1, r1}, encodeRouterLSA(0, []routerLink{
+	add(lsaKey{lsaRouter, r1, r1, 0}, encodeRouterLSA(0, []routerLink{
 		{ID: r2, Data: 0x0a010001, Type: linkP2P, Metric: 10},
 		{ID: 0x0a010000, Data: 0xffffff00, Type: linkStub, Metric: 10}}))
-	add(lsaKey{lsaRouter, r2, r2}, encodeRouterLSA(0, []routerLink{
+	add(lsaKey{lsaRouter, r2, r2, 0}, encodeRouterLSA(0, []routerLink{
 		{ID: r1, Data: 0x0a010002, Type: linkP2P, Metric: 10},
 		{ID: 0x0a020003, Data: 0x0a020002, Type: linkTransit, Metric: 5}}))
-	add(lsaKey{lsaRouter, r3, r3}, encodeRouterLSA(0x02, []routerLink{
+	add(lsaKey{lsaRouter, r3, r3, 0}, encodeRouterLSA(0x02, []routerLink{
 		{ID: 0x0a020003, Data: 0x0a020003, Type: linkTransit, Metric: 1},
 		{ID: 0xc0a80300, Data: 0xffffff00, Type: linkStub, Metric: 2}}))
 	nb := binary.BigEndian.AppendUint32(nil, 0xffffff00)
 	nb = binary.BigEndian.AppendUint32(nb, r3)
 	nb = binary.BigEndian.AppendUint32(nb, r2)
-	add(lsaKey{lsaNetwork, 0x0a020003, r3}, nb)
-	add(lsaKey{lsaExternal, 0xac100000, r3}, encodeExternalLSA(0xfff00000, 20))
+	add(lsaKey{lsaNetwork, 0x0a020003, r3, 0}, nb)
+	add(lsaKey{lsaExternal, 0xac100000, r3, 0}, encodeExternalLSA(0xfff00000, 20))
 	o.spf()
 	want := map[string]uint32{"10.2.0.0/24": 15, "192.168.3.0/24": 17, "172.16.0.0/12": 20}
 	for p, cost := range want {
@@ -383,21 +382,21 @@ func TestISISOriginateAndParse(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.log = discardLogger()
-	c := &isisCircuit{ifc: &ifaceInfo{Name: "eth0", Prefix: pfx("10.0.0.0/24")}, metric: 10,
-		srm: map[lspID]time.Time{}, ssn: map[lspID]bool{}, req: map[lspID]bool{}}
+	c := s.newCircuit(ISISIfaceConf{}, &ifaceInfo{Name: "eth0", Prefix: pfx("10.0.0.0/24")}, 1)
 	var nb sysID
 	nb[5] = 2
-	c.adj = &isisAdj{sys: nb, state: adjUp}
+	c.adjs = []*isisAdj{{sys: nb, state: adjUp, mask: 2}}
 	s.circuits = []*isisCircuit{c}
 	s.redist = map[netip.Prefix]Route{pfx("172.16.0.0/16"): {}}
-	s.originate()
+	lv := s.lv[2]
+	s.originate(lv)
 	var id lspID
 	copy(id[:], s.sys[:])
-	own := s.lsdb[id]
+	own := lv.lsdb[id]
 	if own == nil || own.seq != 1 {
 		t.Fatal("no own LSP")
 	}
-	if _, ok := c.srm[id]; !ok {
+	if _, ok := c.ls[2].srm[id]; !ok {
 		t.Fatal("own LSP not flagged for flooding")
 	}
 	l, err := parseLSP(own.wire())
@@ -428,8 +427,8 @@ func TestISISOriginateAndParse(t *testing.T) {
 		t.Fatalf("host=%q nbrs=%d prefixes=%v", host, isNbrs, prefixes)
 	}
 	// unchanged content must not bump the sequence number
-	s.originate()
-	if s.lsdb[id].seq != 1 {
+	s.originate(lv)
+	if lv.lsdb[id].seq != 1 {
 		t.Fatal("re-origination without change bumped seq")
 	}
 	// corrupting the LSP must be detected

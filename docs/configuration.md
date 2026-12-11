@@ -90,6 +90,26 @@ router bgp 65001
  neighbor 10.91.1.3 route-map NAME in|out
  neighbor 10.91.1.3 prefix-list NAME in|out
  neighbor 10.91.1.3 weight N
+ neighbor 10.91.1.3 route-reflector-client
+ neighbor 10.91.1.3 peer-group NAME            ! inherit unset settings from the group
+ neighbor 10.91.1.3 maximum-prefix N [warning-only] [restart MINUTES]
+ neighbor 10.91.1.3 allowas-in [N]
+ neighbor 10.91.1.3 as-override
+ neighbor 10.91.1.3 remove-private-as [all [replace-as]]
+ neighbor 10.91.1.3 local-as N [no-prepend [replace-as]]
+ neighbor 10.91.1.3 default-originate [route-map NAME]
+ neighbor 10.91.1.3 next-hop-unchanged
+ neighbor 10.91.1.3 timers KEEPALIVE HOLD
+ neighbor 10.91.1.3 shutdown
+ neighbor 10.91.1.3 ebgp-multihop [N] | ttl-security hops N | password TEXT | disable-connected-check
+ neighbor GROUP peer-group                     ! declare a group; configure it like a neighbor
+ bgp listen range PREFIX peer-group GROUP      ! dynamic neighbors
+ bgp listen limit N
+ bgp cluster-id A.B.C.D
+ bgp always-compare-med | deterministic-med | default local-preference N
+ bgp bestpath as-path ignore | as-path multipath-relax | compare-routerid | med missing-as-worst
+ maximum-paths N                               ! eBGP; "maximum-paths ibgp N" for iBGP
+ aggregate-address PREFIX [as-set] [summary-only]
  no neighbor 10.91.1.3 send-community [standard|extended|large|both|all]
  !
  address-family ipv4 unicast | ipv6 unicast | vpnv4 unicast | vpnv6 unicast | l2vpn evpn
@@ -182,12 +202,30 @@ interface eth2
 router isis
  net 49.0001.0000.0000.0001.00
  hostname NAME
+ is-type level-1|level-1-2|level-2-only        ! default level-2-only
+ metric-style wide|narrow|transition           ! default wide
+ set-overload-bit [on-startup SECONDS]
+ default-information originate
+ area-password clear|md5|hmac-sha-1|hmac-sha-256|hmac-sha-384|hmac-sha-512 KEY [key-id N]
+ domain-password ...                           ! same forms; Level-2
+ lsp-mtu N | lsp-refresh-interval S | max-lsp-lifetime S | lsp-gen-interval S | spf-interval S
+ maximum-paths N                               ! default 8
+ advertise passive-only
+ set-attached-bit | ignore-attached-bit | ignore-lsp-errors
+ redistribute isis level-2 into level-1        ! leak L2 routes into L1
  passive-interface IF|ADDRESS
  redistribute connected|static|bgp|ospf|dhcp
 !
 interface eth3
  ip router isis
  isis metric 10
+ isis circuit-type level-1|level-1-2|level-2-only
+ isis network point-to-point|broadcast
+ isis hello-interval S | isis hello-multiplier N | isis csnp-interval S
+ isis priority 0-127                           ! DIS election
+ isis password md5 KEY                         ! hello authentication, same forms as above
+ isis hello-padding disable
+ isis prefix-suppression
 ```
 
 ## EVPN (layer 2)

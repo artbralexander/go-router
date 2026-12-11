@@ -21,6 +21,7 @@ const (
 	lsaSummary  = 3
 	lsaASBRSum  = 4
 	lsaExternal = 5
+	lsaNSSA     = 7
 
 	maxAge        = 3600
 	lsRefreshTime = 1800
@@ -28,7 +29,8 @@ const (
 	initialSeq    = int32(-0x7fffffff) // 0x80000001
 	maxSeq        = int32(0x7fffffff)
 
-	optE = 0x02
+	optE  = 0x02
+	optNP = 0x08 // NSSA: N bit in hellos, P bit in type 7 LSAs
 
 	ddI  = 0x04
 	ddM  = 0x02
@@ -121,16 +123,19 @@ func parseOSPF(b []byte) (ospfHeader, []byte, error) {
 		return h, nil, errors.New("bad ospf length")
 	}
 	b = b[:l]
-	if binary.BigEndian.Uint16(b[14:16]) != 0 {
-		return h, nil, errors.New("authentication not supported")
+	au := binary.BigEndian.Uint16(b[14:16]) // verified by openOSPF before parsing
+	if au > 2 {
+		return h, nil, errors.New("unknown authentication type")
 	}
-	c := make([]byte, l)
-	copy(c, b)
-	for i := 16; i < 24; i++ {
-		c[i] = 0
-	}
-	if ipChecksum(c) != 0 {
-		return h, nil, errors.New("bad ospf checksum")
+	if au != 2 { // cryptographic authentication carries no checksum
+		c := make([]byte, l)
+		copy(c, b)
+		for i := 16; i < 24; i++ {
+			c[i] = 0
+		}
+		if ipChecksum(c) != 0 {
+			return h, nil, errors.New("bad ospf checksum")
+		}
 	}
 	h.Type = b[1]
 	h.RouterID = binary.BigEndian.Uint32(b[4:8])
@@ -182,9 +187,13 @@ func decodeHello(b []byte) (*ospfHelloPkt, error) {
 
 // ---------------------------------------------------------------- LSAs
 
+// lsaKey identifies an LSA. Area is the flooding scope for router, network,
+// summary and NSSA LSAs; it is 0 for AS-external LSAs. It is not on the wire:
+// the receiving interface's area supplies it.
 type lsaKey struct {
 	Type    uint8
 	ID, Adv uint32
+	Area    uint32
 }
 
 type ospfLSA struct {

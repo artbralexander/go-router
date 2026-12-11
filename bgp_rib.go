@@ -5,9 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"slices"
 	"sort"
 	"strconv"
 	"time"
+	"weak"
 )
 
 // BGP RIB: Adj-RIB-In (paths per source), Loc-RIB (best per NLRI) and
@@ -45,6 +47,7 @@ const weightLocal = 32768
 type bgpDest struct {
 	paths []*bgpPath
 	best  *bgpPath
+	multi []*bgpPath // equal-cost paths installed together with best (ECMP)
 }
 
 func (b *BGP) dest(n nlri) *bgpDest {
@@ -95,6 +98,9 @@ func (b *BGP) removePath(n nlri, src *session) bool {
 	}
 	for i, x := range d.paths {
 		if x.src == src && x.importKey == "" {
+			if src != nil && src.nrecv > 0 {
+				src.nrecv--
+			}
 			d.paths = append(d.paths[:i], d.paths[i+1:]...)
 			b.recompute(n)
 			return true
@@ -120,8 +126,16 @@ func (b *BGP) withdrawPath(s *session, n nlri) {
 
 // importPath runs the inbound checks and policy and installs or removes the path.
 func (b *BGP) importPath(s *session, n nlri, a *pathAttrs, extra []byte) {
-	if !s.peer.ibgp && a.hasAS(b.cfg.ASN) {
+	if !s.peer.ibgp && a.countAS(b.cfg.ASN) > s.peer.cfg.AllowASIn {
 		b.removePath(n, s) // AS loop: treat as withdraw
+		return
+	}
+	if la := s.peer.cfg.LocalAS; la != 0 && !s.peer.ibgp && !s.peer.cfg.LocalASNoPrepend {
+		a = a.clone()
+		a.prepend(la) // the path appears to have come through the local-as
+	}
+	if s.peer.ibgp && b.reflectLoop(a) {
+		b.removePath(n, s) // route reflection loop (RFC 4456 section 8)
 		return
 	}
 	a, weight, ok := b.importPolicy(s, n, a)
@@ -139,7 +153,30 @@ func (b *BGP) importPath(s *session, n nlri, a *pathAttrs, extra []byte) {
 		}
 	}
 	d.paths = append(d.paths, np)
+	s.nrecv++
 	b.recompute(n)
+	b.checkMaxPrefix(s)
+}
+
+// checkMaxPrefix enforces maximum-prefix: warn only, or reset the session with
+// Cease/Maximum Number of Prefixes Reached (RFC 4486).
+func (b *BGP) checkMaxPrefix(s *session) {
+	limit := s.peer.cfg.MaxPrefix
+	if limit <= 0 || s.nrecv <= limit || s.maxHit {
+		return
+	}
+	s.maxHit = true
+	if s.peer.cfg.MaxPrefixWarnOnly {
+		b.log.Warn("maximum-prefix exceeded", "peer", s.peer.addr, "limit", limit, "received", s.nrecv)
+		return
+	}
+	b.log.Warn("maximum-prefix exceeded, resetting session", "peer", s.peer.addr, "limit", limit)
+	if m := s.peer.cfg.MaxPrefixRestart; m > 0 {
+		s.peer.holdOff(time.Duration(m) * time.Minute)
+	}
+	if s.conn != nil {
+		go s.abort(notif(6, 1))
+	}
 }
 
 // handleUpdate applies a received UPDATE from session s.
@@ -150,6 +187,9 @@ func (b *BGP) handleUpdate(s *session, u *bgpUpdateMsg) {
 	if base != nil && !s.peer.ibgp && base.HasLocalPref {
 		base = base.clone()
 		base.HasLocalPref = false // LOCAL_PREF from eBGP is ignored
+	}
+	if base != nil {
+		base = b.intern(base)
 	}
 	if s.families[famIPv4] {
 		for _, p := range u.Withdrawn {
@@ -170,10 +210,38 @@ func (b *BGP) handleUpdate(s *session, u *bgpUpdateMsg) {
 		if a.NextHop.IsValid() && a.NextHop.Is6() && a.NextHop.IsLinkLocalUnicast() {
 			a.NextHop, a.LinkLocal = netip.Addr{}, a.NextHop
 		}
+		a = b.intern(a)
 		for _, n := range r.NLRI {
 			b.addPath(s, n, a, r.labels[n])
 		}
 	}
+}
+
+// intern returns the shared copy of an attribute set. Sets are immutable once
+// interned: everything that changes attributes clones them first. Caller holds mu.
+func (b *BGP) intern(a *pathAttrs) *pathAttrs {
+	if b.attrIntern == nil {
+		b.attrIntern = map[string]weak.Pointer[pathAttrs]{}
+	}
+	key := encodeAttrs(a, true, a.NextHop.Is4())
+	key = append(key, a.LinkLocal.AsSlice()...)
+	if a.NextHop.Is6() {
+		key = append(key, a.NextHop.AsSlice()...)
+	}
+	k := string(key)
+	if p := b.attrIntern[k].Value(); p != nil {
+		return p
+	}
+	b.attrIntern[k] = weak.Make(a)
+	if b.internAdds++; b.internAdds >= 100000 {
+		b.internAdds = 0
+		for k, w := range b.attrIntern {
+			if w.Value() == nil {
+				delete(b.attrIntern, k)
+			}
+		}
+	}
+	return a
 }
 
 func (b *BGP) sessionUp(s *session) {
@@ -189,9 +257,8 @@ func (b *BGP) sendFullTable(s *session) {
 		ns = append(ns, n)
 	}
 	sort.Slice(ns, func(i, j int) bool { return nlriLess(ns[i], ns[j]) })
-	for _, n := range ns {
-		b.exportTo(s, n, b.dests[n].best)
-	}
+	b.exportMany(s, ns)
+	b.defaultOriginate(s)
 	// End-of-RIB markers (RFC 4724)
 	fams := make([]afiSafi, 0, len(s.families))
 	for f := range s.families {
@@ -255,9 +322,7 @@ func (b *BGP) resendFamily(s *session, fam afiSafi) {
 		}
 	}
 	sort.Slice(ns, func(i, j int) bool { return nlriLess(ns[i], ns[j]) })
-	for _, n := range ns {
-		b.exportTo(s, n, b.dests[n].best)
-	}
+	b.exportMany(s, ns)
 }
 
 // softOut resends the whole Adj-RIB-Out to s after an outbound policy change. Caller holds mu.
@@ -316,19 +381,26 @@ func (b *BGP) better(x, y *bgpPath) bool {
 		if p.Attrs.HasLocalPref {
 			return p.Attrs.LocalPref
 		}
+		if b.cfg.DefaultLocalPref != 0 {
+			return b.cfg.DefaultLocalPref
+		}
 		return 100
 	}
 	if lx, ly := lp(x), lp(y); lx != ly {
 		return lx > ly
 	}
-	if lx, ly := x.Attrs.asPathLen(), y.Attrs.asPathLen(); lx != ly {
-		return lx < ly
+	if !b.cfg.ASPathIgnore {
+		if lx, ly := x.Attrs.asPathLen(), y.Attrs.asPathLen(); lx != ly {
+			return lx < ly
+		}
 	}
 	if x.Attrs.Origin != y.Attrs.Origin {
 		return x.Attrs.Origin < y.Attrs.Origin
 	}
-	if x.Attrs.neighborAS() == y.Attrs.neighborAS() && x.Attrs.MED != y.Attrs.MED {
-		return x.Attrs.MED < y.Attrs.MED
+	if b.cfg.AlwaysCompareMED || x.Attrs.neighborAS() == y.Attrs.neighborAS() {
+		if mx, my := b.med(x.Attrs), b.med(y.Attrs); mx != my {
+			return mx < my
+		}
 	}
 	if x.isLocal() {
 		return false
@@ -337,15 +409,107 @@ func (b *BGP) better(x, y *bgpPath) bool {
 	if xi, yi := x.internal(), y.internal(); xi != yi {
 		return !xi
 	}
+	// two eBGP paths: keep the older one (as FRR does) unless compare-routerid is set
+	if !x.internal() && !b.cfg.CompareRouterID && x.src != nil && y.src != nil && !x.learned.Equal(y.learned) {
+		return x.learned.Before(y.learned)
+	}
 	xid, xa := x.origin()
 	yid, ya := y.origin()
+	if o := x.Attrs.OriginatorID; o.IsValid() {
+		xid = o
+	}
+	if o := y.Attrs.OriginatorID; o.IsValid() {
+		yid = o
+	}
 	if c := xid.Compare(yid); c != 0 {
 		return c < 0
+	}
+	if lx, ly := len(x.Attrs.ClusterList), len(y.Attrs.ClusterList); lx != ly {
+		return lx < ly
 	}
 	if c := xa.Compare(ya); c != 0 {
 		return c < 0
 	}
 	return x.importKey < y.importKey
+}
+
+// med is the MED used in comparisons; a missing MED is 0, or the worst value
+// with bestpath med missing-as-worst.
+func (b *BGP) med(a *pathAttrs) uint32 {
+	if !a.HasMED && b.cfg.MEDMissingAsWorst {
+		return 0xffffffff
+	}
+	return a.MED
+}
+
+// selectBest picks the best of paths. With deterministic-med the paths are
+// grouped by neighbor AS first, so the result does not depend on arrival order.
+func (b *BGP) selectBest(paths []*bgpPath) *bgpPath {
+	var best *bgpPath
+	pick := func(ps []*bgpPath) *bgpPath {
+		var w *bgpPath
+		for _, x := range ps {
+			if w == nil || b.better(x, w) {
+				w = x
+			}
+		}
+		return w
+	}
+	if !b.cfg.DeterministicMED || b.cfg.AlwaysCompareMED || len(paths) < 3 {
+		return pick(paths)
+	}
+	groups := map[uint32][]*bgpPath{}
+	var order []uint32
+	for _, x := range paths {
+		k := x.Attrs.neighborAS()
+		if _, ok := groups[k]; !ok {
+			order = append(order, k)
+		}
+		groups[k] = append(groups[k], x)
+	}
+	var winners []*bgpPath
+	for _, k := range order {
+		winners = append(winners, pick(groups[k]))
+	}
+	best = pick(winners)
+	return best
+}
+
+// multipaths lists the paths that may be installed together with best (ECMP).
+func (b *BGP) multipaths(paths []*bgpPath, best *bgpPath) []*bgpPath {
+	if best == nil || best.src == nil || best.vpn != nil {
+		return nil
+	}
+	limit := b.cfg.MaximumPathsEBGP
+	if best.internal() {
+		limit = b.cfg.MaximumPathsIBGP
+	}
+	if limit <= 1 {
+		return nil
+	}
+	var out []*bgpPath
+	for _, x := range paths {
+		if x == best || x.src == nil || x.vpn != nil || x.internal() != best.internal() || x.weight != best.weight {
+			continue
+		}
+		xa, ba := x.Attrs, best.Attrs
+		if xa.HasLocalPref != ba.HasLocalPref || xa.LocalPref != ba.LocalPref || xa.Origin != ba.Origin ||
+			b.med(xa) != b.med(ba) {
+			continue
+		}
+		if !b.cfg.ASPathIgnore && xa.asPathLen() != ba.asPathLen() {
+			continue
+		}
+		if !best.internal() && !b.cfg.ASPathMultipathRelax && xa.asPathString() != ba.asPathString() {
+			continue
+		}
+		out = append(out, x)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].src.peer.addr.Less(out[j].src.peer.addr) })
+	if len(out) > limit-1 {
+		out = out[:limit-1]
+	}
+	return out
 }
 
 func (p *bgpPath) internal() bool { return p.src == nil || p.src.peer.ibgp }
@@ -409,22 +573,27 @@ func (b *BGP) recompute(n nlri) {
 	if d == nil {
 		return
 	}
-	var best *bgpPath
-	for _, x := range d.paths {
-		if best == nil || b.better(x, best) {
-			best = x
-		}
+	best := b.selectBest(d.paths)
+	var multi []*bgpPath
+	if n.Fam == famIPv4 || n.Fam == famIPv6 {
+		multi = b.multipaths(d.paths, best)
 	}
 	if len(d.paths) == 0 {
 		delete(b.dests, n)
 	}
-	if best == d.best {
+	if best == d.best && slices.Equal(multi, d.multi) {
 		return
 	}
-	d.best = best
+	had := d.best != nil
+	d.best, d.multi = best, multi
+	defer func() {
+		if has := best != nil; has != had {
+			b.aggAdjust(n, has)
+		}
+	}()
 	switch n.Fam {
 	case famIPv4, famIPv6:
-		b.syncMainRIB(n.Prefix, best)
+		b.syncMainRIB(n.Prefix, best, multi)
 		if b.onBest != nil {
 			b.onBest(n, best)
 		}
@@ -445,7 +614,22 @@ func (b *BGP) recompute(n nlri) {
 	}
 }
 
-func (b *BGP) syncMainRIB(p netip.Prefix, best *bgpPath) {
+func (b *BGP) syncMainRIB(p netip.Prefix, best *bgpPath, multi []*bgpPath) {
+	r := b.pathRoute(p, best)
+	if r == nil {
+		b.mrib.Delete("bgp", p)
+		return
+	}
+	for _, m := range multi {
+		if q := b.pathRoute(p, m); q != nil {
+			r.Alt = append(r.Alt, PathNH{Addr: q.NextHop, Ifindex: q.Ifindex})
+		}
+	}
+	b.mrib.Set(r)
+}
+
+// pathRoute is the main RIB route a path stands for, or nil if it has none.
+func (b *BGP) pathRoute(p netip.Prefix, best *bgpPath) *Route {
 	if best != nil && best.vpn != nil {
 		// imported into a VRF: through the MPLS VPN label or the L3VNI
 		v := best.vpn
@@ -455,12 +639,10 @@ func (b *BGP) syncMainRIB(p netip.Prefix, best *bgpPath) {
 		} else {
 			r.Encap, r.Labels = "mpls", v.Labels
 		}
-		b.mrib.Set(r)
-		return
+		return r
 	}
 	if best == nil || best.src == nil {
-		b.mrib.Delete("bgp", p)
-		return
+		return nil
 	}
 	dist := uint8(distEBGP)
 	if best.src.peer.ibgp {
@@ -471,10 +653,62 @@ func (b *BGP) syncMainRIB(p netip.Prefix, best *bgpPath) {
 		r.NextHop, r.Ifindex = best.Attrs.LinkLocal, best.src.ifindex
 	}
 	if !r.NextHop.IsValid() {
-		b.mrib.Delete("bgp", p)
-		return
+		return nil
 	}
-	b.mrib.Set(r)
+	return r
+}
+
+// exportMany advertises the best path of every destination in ns (sorted) to s.
+// Unicast routes with identical attributes share UPDATE messages, as every real
+// implementation does, which matters for Internet-sized tables. Caller holds mu.
+func (b *BGP) exportMany(s *session, ns []nlri) {
+	type group struct {
+		a     *pathAttrs
+		nlris []nlri
+	}
+	groups := map[string]*group{}
+	var order []string
+	for _, n := range ns {
+		best := b.dests[n].best
+		if (n.Fam != famIPv4 && n.Fam != famIPv6) || !s.families[n.Fam] {
+			b.exportTo(s, n, best)
+			continue
+		}
+		a := b.exportAttrs(s, best)
+		if a == nil {
+			b.exportTo(s, n, nil) // withdraws what was advertised before
+			continue
+		}
+		s.adjOut[n] = struct{}{}
+		key := string(encodeAttrs(a, s.as4, a.NextHop.Is4())) + string(a.NextHop.AsSlice()) + string(a.LinkLocal.AsSlice()) + string(rune('0'+n.Fam.afi()))
+		g := groups[key]
+		if g == nil {
+			g = &group{a: a}
+			groups[key] = g
+			order = append(order, key)
+		}
+		g.nlris = append(g.nlris, n)
+	}
+	for _, k := range order {
+		g := groups[k]
+		room := bgpMaxLen - 19 - 4 - len(encodeAttrs(g.a, s.as4, g.a.NextHop.Is4())) - 40
+		per := max(1, room/5) // an IPv4 NLRI is at most 5 bytes
+		if g.nlris[0].Fam == famIPv6 {
+			per = max(1, room/17)
+		}
+		for i := 0; i < len(g.nlris); i += per {
+			chunk := g.nlris[i:min(i+per, len(g.nlris))]
+			if chunk[0].Fam == famIPv4 {
+				ps := make([]netip.Prefix, len(chunk))
+				for j, n := range chunk {
+					ps[j] = n.Prefix
+				}
+				s.enqueue(encodeUpdate(&bgpUpdateMsg{Attrs: g.a, NLRI: ps}, s.as4))
+			} else {
+				s.enqueue(encodeMPUpdate(chunk[0].Fam, g.a, chunk, nil, s.as4, func(nlri) []byte { return nil }))
+			}
+		}
+	}
 }
 
 // exportTo sends the current best for n to session s (or withdraws it).
@@ -503,15 +737,41 @@ func (b *BGP) exportTo(s *session, n nlri, best *bgpPath) {
 	}
 }
 
+// clusterID is the route reflection cluster id: configured, else the router id.
+func (b *BGP) clusterID() netip.Addr {
+	if a, err := netip.ParseAddr(b.cfg.ClusterID); err == nil && a.Is4() {
+		return a
+	}
+	return b.routerID
+}
+
+// reflectLoop reports whether a received iBGP route has already passed through
+// this router: its originator is us, or our cluster id is in the cluster list.
+func (b *BGP) reflectLoop(a *pathAttrs) bool {
+	if a.OriginatorID.IsValid() && a.OriginatorID == b.routerID {
+		return true
+	}
+	return slices.Contains(a.ClusterList, b.clusterID())
+}
+
 func (b *BGP) exportAttrs(s *session, best *bgpPath) *pathAttrs {
 	if best == nil || best.src == s {
 		return nil
 	}
-	peerIBGP := s.peer.ibgp
-	if peerIBGP && best.src != nil && best.src.peer.ibgp {
-		return nil // no route reflection: iBGP-learned routes aren't sent to iBGP peers
+	if b.suppressed(best.NLRI) {
+		return nil // covered by a summary-only aggregate
 	}
-	if !peerIBGP && best.Attrs.hasAS(s.peer.cfg.RemoteAS) {
+	peerIBGP := s.peer.ibgp
+	reflect := false
+	if peerIBGP && best.src != nil && best.src.peer.ibgp {
+		// iBGP-learned routes reach iBGP peers only through route reflection:
+		// client routes go to everyone, non-client routes only to clients.
+		if !best.src.peer.cfg.RRClient && !s.peer.cfg.RRClient {
+			return nil
+		}
+		reflect = true
+	}
+	if !peerIBGP && best.Attrs.hasAS(s.peer.cfg.RemoteAS) && !s.peer.cfg.ASOverride && s.peer.cfg.AllowASIn == 0 {
 		return nil // the peer would reject it as a loop anyway
 	}
 	// well-known communities (RFC 1997): no confederations, so LOCAL_AS acts as NO_EXPORT
@@ -522,7 +782,7 @@ func (b *BGP) exportAttrs(s *session, best *bgpPath) *pathAttrs {
 	}
 	a := best.Attrs.clone()
 	fam := best.NLRI.Fam
-	nhSelf := !peerIBGP || best.src == nil || s.peer.cfg.NextHopSelf
+	nhSelf := !peerIBGP && !s.peer.cfg.NextHopUnchanged || best.src == nil || s.peer.cfg.NextHopSelf
 	if fam == famEVPN {
 		nhSelf = false // EVPN next hop is the originating VTEP
 	}
@@ -559,12 +819,46 @@ func (b *BGP) exportAttrs(s *session, best *bgpPath) *pathAttrs {
 	if fam == famIPv6 && !nhSelf && !a.NextHop.IsValid() {
 		a.NextHop, a.LinkLocal = a.LinkLocal, netip.Addr{}
 	}
+	if reflect {
+		if !a.OriginatorID.IsValid() {
+			a.OriginatorID = best.src.remoteID
+		}
+		a.ClusterList = append([]netip.Addr{b.clusterID()}, a.ClusterList...)
+	}
 	if peerIBGP {
 		if !a.HasLocalPref {
 			a.LocalPref, a.HasLocalPref = 100, true
 		}
 	} else {
-		a.prepend(b.cfg.ASN)
+		if s.peer.cfg.ASOverride {
+			rs := s.peer.cfg.RemoteAS
+			a.mapAS(func(x uint32) (uint32, bool) {
+				if x == rs {
+					return b.cfg.ASN, true
+				}
+				return x, true
+			})
+		}
+		switch s.peer.cfg.RemovePrivateAS {
+		case "all":
+			a.mapAS(func(x uint32) (uint32, bool) { return x, !isPrivateAS(x) })
+		case "replace":
+			a.mapAS(func(x uint32) (uint32, bool) {
+				if isPrivateAS(x) {
+					return b.cfg.ASN, true
+				}
+				return x, true
+			})
+		}
+		if la := s.peer.cfg.LocalAS; la != 0 {
+			if !s.peer.cfg.LocalASReplace {
+				a.prepend(b.cfg.ASN)
+			}
+			a.prepend(la)
+		} else {
+			a.prepend(b.cfg.ASN)
+		}
+		a.OriginatorID, a.ClusterList = netip.Addr{}, nil // never leave the AS
 		a.HasLocalPref = false
 		if best.src != nil {
 			a.HasMED = false // MED is non-transitive across ASes
@@ -648,7 +942,7 @@ func (b *BGP) NeighborStatus() []BGPNeighborStatus {
 	}
 	b.mu.Unlock()
 	var out []BGPNeighborStatus
-	for _, p := range b.peers {
+	for _, p := range b.peerMap() {
 		p.mu.Lock()
 		st := BGPNeighborStatus{
 			Address: p.addr.String(), RemoteAS: p.cfg.RemoteAS, State: p.state, Type: "ebgp",
@@ -762,7 +1056,7 @@ func (b *BGP) session(addr string) (*session, *Peer, error) {
 	if err != nil {
 		return nil, nil, fmt.Errorf("bad neighbor address %q", addr)
 	}
-	p := b.peers[a.Unmap()]
+	p := b.peerAt(a.Unmap())
 	if p == nil {
 		return nil, nil, fmt.Errorf("no such neighbor %s", addr)
 	}
@@ -844,4 +1138,53 @@ func (b *BGP) AdjRIBOut(addr string) ([]BGPRouteStatus, error) {
 		out = append(out, r)
 	}
 	return out, nil
+}
+
+// defaultOriginate advertises a default route to a neighbor configured with
+// default-originate. The outbound route-map and prefix-list do not apply; the
+// default-originate route-map, if any, is applied to the default route itself
+// (a deny suppresses it). A real default route in the RIB is sent as usual.
+func (b *BGP) defaultOriginate(s *session) {
+	if !s.peer.cfg.DefaultOriginate {
+		return
+	}
+	for _, fam := range []afiSafi{famIPv4, famIPv6} {
+		if !s.families[fam] {
+			continue
+		}
+		p := netip.PrefixFrom(netip.IPv4Unspecified(), 0)
+		if fam == famIPv6 {
+			p = netip.PrefixFrom(netip.IPv6Unspecified(), 0)
+		}
+		n := prefixNLRI(p)
+		a := &pathAttrs{Origin: originIGP}
+		if s.peer.ibgp {
+			a.LocalPref, a.HasLocalPref = 100, true
+		} else {
+			a.prepend(b.cfg.ASN)
+		}
+		if fam == famIPv4 {
+			a.NextHop = s.local4
+		} else {
+			a.NextHop, a.LinkLocal = s.local6, s.local6LL
+			if !a.NextHop.IsValid() {
+				a.NextHop, a.LinkLocal = a.LinkLocal, netip.Addr{}
+			}
+		}
+		if !a.NextHop.IsValid() {
+			continue
+		}
+		if rm := s.peer.cfg.DefaultOriginateMap; rm != "" {
+			r := &polRoute{n: n, a: a, peer: s.peer.addr, ebgpOut: !s.peer.ibgp}
+			if !b.pol.Apply(rm, r) {
+				continue
+			}
+		}
+		s.adjOut[n] = struct{}{}
+		if fam == famIPv4 {
+			s.enqueue(encodeUpdate(&bgpUpdateMsg{Attrs: a, NLRI: []netip.Prefix{p}}, s.as4))
+		} else {
+			s.enqueue(encodeMPUpdate(fam, a, []nlri{n}, nil, s.as4, func(nlri) []byte { return nil }))
+		}
+	}
 }

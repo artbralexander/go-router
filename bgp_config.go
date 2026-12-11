@@ -1,0 +1,148 @@
+package main
+
+import (
+	"fmt"
+	"net/netip"
+	"reflect"
+	"sort"
+)
+
+// effective returns the neighbor with every unset setting inherited from its
+// peer group.
+func (bg *BGPConfig) effective(n NeighborConfig) NeighborConfig {
+	g, ok := bg.PeerGroups[n.PeerGroup]
+	if n.PeerGroup == "" || !ok {
+		return n
+	}
+	nv, gv := reflect.ValueOf(&n).Elem(), reflect.ValueOf(g)
+	for i := 0; i < nv.NumField(); i++ {
+		switch nv.Type().Field(i).Name {
+		case "Address", "PeerGroup":
+			continue
+		}
+		if nv.Field(i).IsZero() {
+			nv.Field(i).Set(gv.Field(i))
+		}
+	}
+	return n
+}
+
+// dynamicNeighbor returns the configuration for an inbound connection from addr
+// when it falls inside a listen range; count is how many dynamic neighbors the
+// range already has.
+func (bg *BGPConfig) dynamicNeighbor(addr netip.Addr, count func(ListenRange) int) (NeighborConfig, bool) {
+	for _, lr := range bg.ListenRanges {
+		p, err := netip.ParsePrefix(lr.Prefix)
+		if err != nil || !p.Contains(addr) {
+			continue
+		}
+		if lr.Limit > 0 && count(lr) >= lr.Limit {
+			continue
+		}
+		return bg.effective(NeighborConfig{Address: addr.String(), PeerGroup: lr.PeerGroup, Passive: true}), true
+	}
+	return NeighborConfig{}, false
+}
+
+// validateBGP checks the BGP options that need no other section.
+func (c *Config) validateBGP() error {
+	bg := c.BGP
+	if bg == nil {
+		return nil
+	}
+	names := make([]string, 0, len(bg.PeerGroups))
+	for name := range bg.PeerGroups {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		g := bg.PeerGroups[name]
+		if g.PeerGroup != "" || g.Address != "" {
+			return fmt.Errorf("peer-group %s: cannot nest groups or set an address", name)
+		}
+		if err := checkNeighbor("peer-group "+name, g); err != nil {
+			return err
+		}
+	}
+	for _, n := range bg.Neighbors {
+		w := "neighbor " + n.Address
+		if n.PeerGroup != "" {
+			if _, ok := bg.PeerGroups[n.PeerGroup]; !ok {
+				return fmt.Errorf("%s: peer-group %q is not defined", w, n.PeerGroup)
+			}
+		}
+		e := bg.effective(n)
+		if err := checkNeighbor(w, e); err != nil {
+			return err
+		}
+		if e.RemoteAS == 0 && c.BGP != nil {
+			return fmt.Errorf("%s: remote-as is required", w)
+		}
+		if e.RRClient && e.RemoteAS != bg.ASN {
+			return fmt.Errorf("%s: route-reflector-client needs an iBGP neighbor", w)
+		}
+	}
+	for _, lr := range bg.ListenRanges {
+		if _, err := netip.ParsePrefix(lr.Prefix); err != nil {
+			return fmt.Errorf("listen range %q: bad prefix", lr.Prefix)
+		}
+		g, ok := bg.PeerGroups[lr.PeerGroup]
+		if !ok {
+			return fmt.Errorf("listen range %s: peer-group %q is not defined", lr.Prefix, lr.PeerGroup)
+		}
+		if g.RemoteAS == 0 {
+			return fmt.Errorf("listen range %s: peer-group %s needs a remote-as", lr.Prefix, lr.PeerGroup)
+		}
+	}
+	if bg.ClusterID != "" {
+		if a, err := netip.ParseAddr(bg.ClusterID); err != nil || !a.Is4() {
+			return fmt.Errorf("cluster-id %q must be an IPv4 address", bg.ClusterID)
+		}
+	}
+	for _, ag := range bg.Aggregates {
+		if _, err := netip.ParsePrefix(ag.Prefix); err != nil {
+			return fmt.Errorf("aggregate-address %q: bad prefix", ag.Prefix)
+		}
+	}
+	if bg.MaximumPathsEBGP < 0 || bg.MaximumPathsIBGP < 0 || bg.MaximumPathsEBGP > 64 || bg.MaximumPathsIBGP > 64 {
+		return fmt.Errorf("maximum-paths must be between 1 and 64")
+	}
+	return nil
+}
+
+func checkNeighbor(w string, n NeighborConfig) error {
+	switch n.RemovePrivateAS {
+	case "", "all", "replace":
+	default:
+		return fmt.Errorf("%s: remove_private_as must be all or replace", w)
+	}
+	if n.HoldTime != 0 && n.HoldTime < 3 {
+		return fmt.Errorf("%s: hold time must be 0 or at least 3 seconds", w)
+	}
+	if n.HoldTime > 0 && n.Keepalive > n.HoldTime {
+		return fmt.Errorf("%s: keepalive must not exceed the hold time", w)
+	}
+	if n.MaxPrefix < 0 || n.AllowASIn < 0 || n.AllowASIn > 10 {
+		return fmt.Errorf("%s: bad maximum-prefix or allowas-in", w)
+	}
+	if n.EBGPMultihop != 0 && n.TTLSecurity != 0 {
+		return fmt.Errorf("%s: ebgp-multihop and ttl-security are mutually exclusive", w)
+	}
+	switch n.AddPath {
+	case "", "rx", "tx-all", "tx-best-per-as", "both":
+	default:
+		return fmt.Errorf("%s: bad addpath mode %q", w, n.AddPath)
+	}
+	if n.LocalAS == 0 && (n.LocalASNoPrepend || n.LocalASReplace) {
+		return fmt.Errorf("%s: local-as options need a local-as", w)
+	}
+	return nil
+}
+
+// listenLimit is the dynamic neighbor limit shared by the listen ranges.
+func (bg *BGPConfig) listenLimit() int {
+	for _, lr := range bg.ListenRanges {
+		return lr.Limit
+	}
+	return 0
+}

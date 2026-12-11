@@ -53,8 +53,12 @@ The winner goes into the RIB with distance 20 (eBGP) or 200 (iBGP).
 
 ### Advertisement
 
-- **Split horizon:** routes learned over iBGP are not sent to other iBGP neighbors (no
-  route reflection). Routes are never sent back to the neighbor they came from, nor to an
+- **Split horizon and route reflection:** routes learned over iBGP are not sent to other
+  iBGP neighbors, unless one side is a route-reflector client (RFC 4456). Client routes
+  are reflected to everyone, non-client routes only to clients. Reflected routes get
+  ORIGINATOR_ID and the cluster id prepended to CLUSTER_LIST (`bgp cluster-id`, default
+  the router id); a route that carries our router id or cluster id is dropped. Both
+  attributes are removed toward eBGP. Routes are never sent back to the neighbor they came from, nor to an
   eBGP neighbor whose AS is already in the AS path.
 - **Toward eBGP neighbors:**
   - the local AS is prepended;
@@ -71,6 +75,42 @@ The winner goes into the RIB with distance 20 (eBGP) or 200 (iBGP).
   - `no-advertise` routes are not sent to anyone.
   - `no-export` and `local-AS` routes are not sent to eBGP neighbors.
   - `graceful-shutdown` sets local preference to 0 on receipt (RFC 8326).
+
+### Neighbor options
+
+- **Peer groups:** a neighbor inherits every setting it leaves unset from its group.
+  `bgp listen range PREFIX peer-group NAME` accepts sessions from any address in the
+  prefix and creates a passive dynamic neighbor from the group (`bgp listen limit N`).
+- **maximum-prefix N [warning-only] [restart MIN]:** exceeding the limit sends
+  Cease/Maximum Prefixes (6/1), or only logs with `warning-only`. `restart` keeps the
+  neighbor down for that many minutes.
+- **allowas-in [N]**, **as-override**, **remove-private-as [all [replace-as]]**,
+  **local-as N [no-prepend [replace-as]]**: AS path rewriting as in FRR.
+- **default-originate [route-map NAME]:** sends 0.0.0.0/0 and ::/0. Outbound policy does
+  not apply to it; the route-map is applied to the default route itself, and a deny
+  suppresses it (FRR's conditional matching against the RIB is not implemented).
+- **next-hop-unchanged**, **shutdown**, **timers KEEPALIVE HOLD** (per neighbor),
+  **ebgp-multihop**, **ttl-security hops**, **password**, **disable-connected-check**:
+  the last four are accepted and stored, but the session socket options (TCP MD5, TTL)
+  are not applied yet.
+- **aggregate-address PREFIX [as-set] [summary-only]:** originated while at least one
+  more specific route is selected. `summary-only` stops the more specifics being
+  advertised. Without `as-set` the route carries ATOMIC_AGGREGATE.
+- **Best path options:** `bgp always-compare-med`, `bgp deterministic-med`,
+  `bgp bestpath as-path ignore`, `bgp bestpath as-path multipath-relax`,
+  `bgp bestpath compare-routerid`, `bgp bestpath med missing-as-worst`,
+  `bgp default local-preference N`. The older eBGP path wins before the router id unless
+  `compare-routerid` is set.
+- **maximum-paths N / maximum-paths ibgp N:** installs equal-cost paths as a kernel
+  multipath route.
+
+### Scale
+
+`BGP_SCALE_N=1000000 go test -count=1 -run TestBGPFullTable -v -timeout 30m .` loads a
+1M IPv4 + 200k IPv6 table from two peers: about 4.5 s for the first full feed, 3.3 s to
+export it to an iBGP peer, 1.8 GB of heap (about 1.5 KB per destination with two paths).
+Attribute sets are shared between routes, UPDATEs pack routes with identical attributes,
+and the main RIB keeps one entry per prefix.
 
 ### Communities
 
@@ -128,12 +168,42 @@ Policy is applied at these points:
 
 ## IS-IS
 
-[isis.go](../isis.go) implements ISO 10589 / RFC 1195:
+The engine is split over `isis*.go` ([isis.go](../isis.go) state and timers,
+[isis_adj.go](../isis_adj.go) hellos, adjacencies and DIS, [isis_lsp.go](../isis_lsp.go)
+flooding and origination, [isis_spf.go](../isis_spf.go), [isis_auth.go](../isis_auth.go)).
 
-- Level 2 only, over point-to-point circuits on Ethernet, with RFC 5303 three-way
-  adjacencies.
-- Wide metrics (TLV 22/135); IPv6 reachability and interface addresses (TLV 236/232);
-  dynamic hostname (TLV 137).
-- LSP flooding with SRM/SSN flags, CSNPs and PSNPs, and SPF. Routes enter the RIB with
-  distance 115.
-- Broadcast circuits (DIS election) are not implemented.
+- **Levels:** Level 1, Level 2 or both (`is-type`), one link-state database per level.
+  A Level-1/2 router sets the attached bit when its Level-2 topology reaches another
+  area; Level-1-only routers then install `0.0.0.0/0` and `::/0` towards the closest
+  attached router (`ignore-attached-bit` turns that off). Level-1 prefixes are leaked into
+  Level 2 with the up/down bit clear; `redistribute isis level-2 into level-1` leaks
+  Level-2 routes down with the bit set. A Level-1 route beats a Level-2 route to the same
+  prefix unless it was leaked down.
+- **Circuits:** point-to-point (RFC 5303 three-way handshake, the default) and
+  `isis network broadcast` with DIS election by priority then MAC, pseudonode LSPs,
+  periodic CSNPs from the DIS and one-shot flooding repaired by CSNP/PSNP. The DIS sends
+  hellos three times as often.
+- **Metrics:** wide (TLV 22/135), narrow (TLV 2/128, metric capped at 63) or transition
+  (both); both styles are always parsed. IPv6 uses TLV 236/232.
+- **LSPs:** fragmentation across `lsp-mtu`, per-fragment sequence numbers, purge of
+  fragments and pseudonodes that are no longer generated, regeneration after a neighbor
+  returns one of our LSPs with a higher sequence number. Overload bit (`set-overload-bit`,
+  optionally `on-startup N` seconds) stops other routers using us as transit.
+- **Authentication:** cleartext, HMAC-MD5 (RFC 5304) and HMAC-SHA-1/256/384/512
+  (RFC 5310 with key id) on hellos (per interface), and on LSPs and SNPs (`area-password`
+  for Level 1, `domain-password` for Level 2). Packets with a missing or wrong digest are
+  dropped.
+- **ECMP:** equal-cost paths are installed as one multipath route (`maximum-paths`,
+  default 8; 1 turns it off). Routes with `Alt` paths use `RTA_MULTIPATH`.
+- **Other:** `default-information originate`, `advertise passive-only`, per-interface
+  `prefix-suppression`, `hello-padding disable`, tunable hello/CSNP/LSP/SPF timers,
+  `ignore-lsp-errors`.
+- **Verified against FRR 10.2.1** in the lab: Level-2 point-to-point with MD5 hellos, and a
+  Level-1/2 broadcast LAN where this router wins the DIS election, with MD5 area and
+  domain authentication. Multipath, narrow metrics, SHA authentication and leaking are
+  covered by in-process tests (`isis_test.go`, two or more speakers over an in-memory
+  network) only.
+- Not implemented: multi-topology IPv6, segment routing, graceful restart, BFD, LFA.
+
+Show commands: `show isis summary|interface [detail]|neighbors [detail]|database
+[level-1|level-2] [detail]|topology|hostname|route`.

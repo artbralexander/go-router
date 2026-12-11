@@ -68,7 +68,7 @@ check "FRR answers route refresh: soft in for the EVPN peer (no stored routes)" 
 echo "== Go router kernel FIB =="
 check "proto bgp route installed"  sh -c 'docker exec go-router ip route | grep -q "192.168.1.0/24 via 10.91.1.3.*proto bgp"'
 check "proto ospf route installed" sh -c 'docker exec go-router ip route | grep -q "192.168.2.1 via 10.91.2.3.*proto ospf"'
-check "proto isis route installed" sh -c 'docker exec go-router ip route | grep -q "192.168.3.0/24 via 10.91.3.3.*proto isis"'
+check "proto isis route installed" sh -c 'docker exec go-router ip route | grep -q "192.168.3.0/24 via 10.91.[35].3.*proto isis"'
 
 echo "== data plane (loopback to loopback through the Go router) =="
 check "OSPF side -> BGP side"   docker exec frr-ospf ping -c2 -W1 -I 192.168.2.1 192.168.1.1
@@ -121,10 +121,33 @@ check "go-router: vrf blue bgp table shows the import source" sh -c 'docker exec
 check "VRF red did not import blue's VPN routes" sh -c '! docker exec go-router bgprouter cli -c "show ip route vrf red" | grep -q "10.210."'
 check "show vrf lists both VRFs" sh -c 'docker exec go-router bgprouter cli -c "show vrf" | grep -q "blue.*65001:1.*1001.*blue0"'
 
+echo "== IS-IS levels, broadcast DIS and authentication (vs FRR) =="
+wait_for 60 "FRR: Level-2 point-to-point adjacency (MD5 hellos)"   sh -c 'docker exec frr-isis vtysh -c "show isis neighbor" | grep -Eq "go-router +eth0 +2 +Up"'
+wait_for 60 "FRR: Level-1 adjacency on the broadcast LAN"          sh -c 'docker exec frr-isis vtysh -c "show isis neighbor" | grep -Eq "go-router +eth1 +1 +Up"'
+wait_for 60 "FRR: Level-2 adjacency on the broadcast LAN"          sh -c 'docker exec frr-isis vtysh -c "show isis neighbor" | grep -Eq "go-router +eth1 +2 +Up"'
+wait_for 60 "FRR: go-router is the DIS (pseudonode LSP in both levels)" sh -c '[ "$(docker exec frr-isis vtysh -c "show isis database" | grep -c "go-router.02-00")" = 2 ]'
+check "FRR: it is not the DIS on either level" sh -c '[ "$(docker exec frr-isis vtysh -c "show isis interface detail" | grep -c "is not DIS")" = 2 ]'
+check "go-router: elected DIS on the LAN, both levels" sh -c 'docker exec go-router bgprouter cli -c "show isis interface" | grep -Eq "lan +L1L2 .*L1: go-router.02 \(self\), L2: go-router.02 \(self\)"'
+check "go-router: three adjacencies Up (L2 p2p, L1 and L2 LAN)" sh -c '[ "$(docker exec go-router bgprouter cli -c "show isis neighbors" | grep -c " UP ")" = 3 ]'
+check "go-router: area and domain authentication active" sh -c '[ "$(docker exec go-router bgprouter cli -c "show isis summary" | grep -c "authentication md5")" = 2 ]'
+check "go-router: Level-1 route over the LAN preferred" sh -c 'docker exec go-router ip route | grep -q "192.168.3.0/24 via 10.91.5.3.*proto isis"'
+check "go-router: IS-IS database decodes (hostname TLV)" sh -c 'docker exec go-router bgprouter cli -c "show isis database detail" | grep -q "Hostname: frr-isis"'
+
+echo "== BGP peer-group, default-originate and aggregate (vs FRR) =="
+wait_for 60 "FRR received the default route from go-router (default-originate via peer-group)" sh -c 'docker exec frr-bgp vtysh -c "show ip bgp 0.0.0.0/0" | grep -q "^  65001"'
+wait_for 60 "FRR received aggregate 192.168.0.0/16 with ATOMIC_AGGREGATE" sh -c 'docker exec frr-bgp vtysh -c "show ip bgp 192.168.0.0/16" | grep -q "atomic-aggregate"'
+check "go-router: neighbor inherited maximum-prefix from its peer group" sh -c 'docker exec go-router bgprouter cli -c "show running-config" | grep -q "neighbor UPSTREAM maximum-prefix 5000"'
+check "go-router: peer-group membership in the configuration" sh -c 'docker exec go-router bgprouter cli -c "show running-config" | grep -q "neighbor 10.91.1.3 peer-group UPSTREAM"'
+check "session timers: keepalive from the peer group negotiated" sh -c 'docker exec frr-bgp vtysh -c "show bgp neighbor 10.91.1.2 json" | grep -q "\"bgpTimerHoldTimeMsecs\":30000"'
+
+echo "== OSPF authentication and ECMP-capable SPF (vs FRR) =="
+check "FRR: OSPF interface uses MD5 authentication" sh -c 'docker exec frr-ospf vtysh -c "show ip ospf interface eth0" | grep -qi "Cryptographic authentication"'
+check "FRR: OSPF neighbor Full through MD5 authentication" sh -c 'docker exec frr-ospf vtysh -c "show ip ospf neighbor" | grep -q "Full"'
+
 echo "== stability =="
-s1=$(docker exec frr-isis vtysh -c "show isis database" | awk '/go-router/{print $3}')
+s1=$(docker exec frr-isis vtysh -c "show isis database" | awk '/go-router/{print $3}' | tr '\n' ' ')
 sleep 10
-s2=$(docker exec frr-isis vtysh -c "show isis database" | awk '/go-router/{print $3}')
+s2=$(docker exec frr-isis vtysh -c "show isis database" | awk '/go-router/{print $3}' | tr '\n' ' ')
 check "IS-IS LSP not churning ($s1 -> $s2)" test "$s1" = "$s2"
 
 echo

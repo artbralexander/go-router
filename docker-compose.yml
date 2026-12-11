@@ -28,6 +28,7 @@ services:
       net_bgp: {ipv4_address: 10.91.1.2, ipv6_address: "fd00:91:1::2"}
       net_ospf: {ipv4_address: 10.91.2.2, ipv6_address: "fd00:91:2::2"}
       net_isis: {ipv4_address: 10.91.3.2, ipv6_address: "fd00:91:3::2"}
+      net_isis_lan: {ipv4_address: 10.91.5.2, ipv6_address: "fd00:91:5::2"}
       net_evpn: {ipv4_address: 10.91.4.2}
 
   frr-bgp:
@@ -59,12 +60,16 @@ services:
     <<: *frr
     container_name: frr-isis
     hostname: frr-isis
+    entrypoint: ["/bin/sh", "/setup.sh"]
+    command: []
     volumes:
       - ./lab/daemons:/etc/frr/daemons
       - ./lab/vtysh.conf:/etc/frr/vtysh.conf
       - ./lab/frr-isis/frr.conf:/etc/frr/frr.conf
+      - ./lab/frr-isis/setup.sh:/setup.sh:ro
     networks:
-      net_isis: {ipv4_address: 10.91.3.3, ipv6_address: "fd00:91:3::3"}
+      net_isis: {ipv4_address: 10.91.3.3, ipv6_address: "fd00:91:3::3", priority: 200}
+      net_isis_lan: {ipv4_address: 10.91.5.3, ipv6_address: "fd00:91:5::3", priority: 100}
 
   frr-evpn:
     <<: *frr
@@ -91,5 +96,8 @@ networks:
   net_isis:
     enable_ipv6: true
     ipam: {config: [{subnet: 10.91.3.0/24}, {subnet: "fd00:91:3::/64"}]}
+  net_isis_lan:
+    enable_ipv6: true
+    ipam: {config: [{subnet: 10.91.5.0/24}, {subnet: "fd00:91:5::/64"}]}
   net_evpn:
     ipam: {config: [{subnet: 10.91.4.0/24}]}

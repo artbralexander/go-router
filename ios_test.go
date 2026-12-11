@@ -151,7 +151,7 @@ func TestIOSRoundTrip(t *testing.T) {
 }
 
 func TestIOSAbbreviationsAndErrors(t *testing.T) {
-	c, err := parseIOS("router-id 1.1.1.1\nint eth0\n ip add 10.0.0.1 255.255.255.0\nrouter bgp 65000\n nei 10.0.0.2 rem 65001\n address-f ipv4\n  nei 10.0.0.2 act\n")
+	c, err := parseIOS("router-id 1.1.1.1\nint eth0\n ip add 10.0.0.1 255.255.255.0\nrouter bgp 65000\n nei 10.0.0.2 remot 65001\n address-f ipv4\n  nei 10.0.0.2 act\n")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -201,7 +201,7 @@ func TestIOSGrammarHelp(t *testing.T) {
 			t.Errorf("interface 'ip ospf ?' lacks %s:\n%s", w, h)
 		}
 	}
-	if got, _ := complete(g[modeBGP], "nei 10.0.0.1 rem"); got != "nei 10.0.0.1 remote-as " {
+	if got, _ := complete(g[modeBGP], "nei 10.0.0.1 remot"); got != "nei 10.0.0.1 remote-as " {
 		t.Errorf("completion %q", got)
 	}
 	// typed parameters: a bad address is rejected at the right column

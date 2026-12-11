@@ -35,6 +35,8 @@ const (
 	attrMPUnreach       = 15
 	attrExtCommunities  = 16
 	attrLargeCommunity  = 32
+	attrOriginatorID    = 9
+	attrClusterList     = 10
 	attrPMSITunnel      = 22
 
 	flagOptional   = 0x80
@@ -335,6 +337,8 @@ type pathAttrs struct {
 	Communities      []uint32
 	ExtCommunities   []uint64
 	LargeCommunities []largeComm
+	OriginatorID     netip.Addr // route reflection (RFC 4456)
+	ClusterList      []netip.Addr
 	PMSI             []byte    // PMSI tunnel attribute value (EVPN type-3)
 	Unknown          []rawAttr // optional transitive attributes we pass through
 }
@@ -349,6 +353,7 @@ func (a *pathAttrs) clone() *pathAttrs {
 	c.ExtCommunities = append([]uint64(nil), a.ExtCommunities...)
 	c.LargeCommunities = append([]largeComm(nil), a.LargeCommunities...)
 	c.PMSI = append([]byte(nil), a.PMSI...)
+	c.ClusterList = append([]netip.Addr(nil), a.ClusterList...)
 	c.Unknown = append([]rawAttr(nil), a.Unknown...)
 	return &c
 }
@@ -374,6 +379,41 @@ func (a *pathAttrs) hasAS(asn uint32) bool {
 		}
 	}
 	return false
+}
+
+// countAS counts how often asn appears in the path.
+func (a *pathAttrs) countAS(asn uint32) int {
+	n := 0
+	for _, s := range a.ASPath {
+		for _, x := range s.ASNs {
+			if x == asn {
+				n++
+			}
+		}
+	}
+	return n
+}
+
+func isPrivateAS(a uint32) bool {
+	return a >= 64512 && a <= 65534 || a >= 4200000000 && a <= 4294967294
+}
+
+// mapAS rewrites every AS in the path; f returns the replacement and whether
+// to keep it. The receiver must be a private copy.
+func (a *pathAttrs) mapAS(f func(uint32) (uint32, bool)) {
+	segs := make([]asSegment, 0, len(a.ASPath))
+	for _, sg := range a.ASPath {
+		var out []uint32
+		for _, x := range sg.ASNs {
+			if y, ok := f(x); ok {
+				out = append(out, y)
+			}
+		}
+		if len(out) > 0 {
+			segs = append(segs, asSegment{sg.Type, out})
+		}
+	}
+	a.ASPath = segs
 }
 
 // neighborAS is the leftmost AS in the path (0 if none).
@@ -617,6 +657,18 @@ func decodeUpdate(b []byte, as4 bool) (*bgpUpdateMsg, error) {
 				a.LargeCommunities = append(a.LargeCommunities, largeComm{binary.BigEndian.Uint32(v[i:]),
 					binary.BigEndian.Uint32(v[i+4:]), binary.BigEndian.Uint32(v[i+8:])})
 			}
+		case attrOriginatorID:
+			if l != 4 {
+				return nil, notif(3, 5)
+			}
+			a.OriginatorID = addr4(v)
+		case attrClusterList:
+			if l%4 != 0 || l == 0 {
+				return nil, notif(3, 5)
+			}
+			for i := 0; i < l; i += 4 {
+				a.ClusterList = append(a.ClusterList, addr4(v[i:]))
+			}
 		case attrPMSITunnel:
 			a.PMSI = append([]byte(nil), v...)
 		case attrMPReach:
@@ -750,6 +802,18 @@ func encodeAttrs(a *pathAttrs, as4, withNextHop bool) []byte {
 			v = binary.BigEndian.AppendUint64(v, c)
 		}
 		b = appendAttr(b, flagOptional|flagTransitive, attrExtCommunities, v)
+	}
+	if a.OriginatorID.IsValid() {
+		o := a.OriginatorID.As4()
+		b = appendAttr(b, flagOptional, attrOriginatorID, o[:])
+	}
+	if len(a.ClusterList) > 0 {
+		var v []byte
+		for _, c := range a.ClusterList {
+			x := c.As4()
+			v = append(v, x[:]...)
+		}
+		b = appendAttr(b, flagOptional, attrClusterList, v)
 	}
 	if len(a.PMSI) > 0 {
 		b = appendAttr(b, flagOptional|flagTransitive, attrPMSITunnel, a.PMSI)

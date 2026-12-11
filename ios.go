@@ -51,13 +51,15 @@ var modePrompt = map[string]string{
 type iosB struct {
 	c *Config
 
-	iface   string // current "interface"
-	bgpAF   string // current address family (ipv4, ipv6, evpn)
-	pool    int    // current "ip dhcp pool" index
-	vni     int    // current "vni" index
-	pdHint  int
-	autocfg map[string]bool
-	pdLAN   []PDLANConf
+	iface     string                     // current "interface"
+	groups    map[string]*NeighborConfig // BGP peer groups
+	listenLim int                        // bgp listen limit
+	bgpAF     string                     // current address family (ipv4, ipv6, evpn)
+	pool      int                        // current "ip dhcp pool" index
+	vni       int                        // current "vni" index
+	pdHint    int
+	autocfg   map[string]bool
+	pdLAN     []PDLANConf
 
 	nameServers []string
 	domain      string
@@ -80,12 +82,63 @@ func (n *cliNode) many() *cliNode                                 { n.multi = tr
 func (n *cliNode) key(k int) *cliNode                             { n.keyLen = k; return n }
 func (n *cliNode) negatable() *cliNode                            { n.neg = true; return n }
 func (n *cliNode) repeat() *cliNode                               { n.children = append(n.children, n); return n }
+func (n *cliNode) with(c ...*cliNode) *cliNode                    { n.children = append(n.children, c...); return n }
 
 // addrParam returns an IPv4 and an IPv6 parameter node sharing children and apply.
 func addrParam(help string, f func(b *iosB, t []string) error, children ...*cliNode) []*cliNode {
 	return []*cliNode{
 		param("A.B.C.D", help, children...).set(f),
 		param("X:X::X", help, children...).set(f),
+	}
+}
+
+func asnArg(s string) uint32 {
+	v, _ := strconv.ParseUint(s, 10, 32)
+	return uint32(v)
+}
+
+// ospfAuthOf returns the current interface's OSPF authentication, creating it.
+// ifaceArea puts the current interface into an OSPF area. The first area named
+// becomes the process default.
+func (b *iosB) ifaceArea(area string) {
+	o := b.ospf()
+	if o.Area == "" {
+		o.Area = area
+	}
+	b.ospfIf(b.iface).Area = area
+}
+
+func addRange(a *OSPFAreaConf, prefix string, notAdv bool, cost int) error {
+	p, err := netip.ParsePrefix(prefix)
+	if err != nil {
+		return err
+	}
+	p = p.Masked()
+	for i := range a.Ranges {
+		if a.Ranges[i].Prefix == p.String() {
+			a.Ranges[i].NotAdvertise, a.Ranges[i].Cost = notAdv, cost
+			return nil
+		}
+	}
+	a.Ranges = append(a.Ranges, OSPFRange{Prefix: p.String(), NotAdvertise: notAdv, Cost: cost})
+	return nil
+}
+
+func ospfAuthOf(b *iosB) *OSPFAuth {
+	oi := b.ospfIf(b.iface)
+	if oi.Auth == nil {
+		oi.Auth = &OSPFAuth{}
+	}
+	return oi.Auth
+}
+
+func ospfAuthType(typ string) func(b *iosB, t []string) error {
+	return func(b *iosB, _ []string) error {
+		a := ospfAuthOf(b)
+		if typ == "md5" || a.Type == "" {
+			a.Type = typ
+		}
+		return nil
 	}
 }
 
@@ -203,6 +256,15 @@ func (b *iosB) wan(iface string) (*WANConfig, error) {
 }
 
 func (b *iosB) neighbor(addr string) *NeighborConfig {
+	if _, err := netip.ParseAddr(addr); err != nil {
+		if b.groups == nil {
+			b.groups = map[string]*NeighborConfig{}
+		}
+		if b.groups[addr] == nil {
+			b.groups[addr] = &NeighborConfig{}
+		}
+		return b.groups[addr]
+	}
 	bg := b.c.BGP
 	var n *NeighborConfig
 	for i := range bg.Neighbors {
@@ -620,14 +682,12 @@ func buildIOSGrammar() map[string]*cliNode {
 				param("<1-65535>", "Process ID",
 					kw("area", "Set the OSPF area ID",
 						param("A.B.C.D", "OSPF area ID in IP address format").set(func(b *iosB, t []string) error {
-							b.ospf().Area = t[4]
-							b.ospfIf(b.iface)
+							b.ifaceArea(t[4])
 							return nil
 						}),
 						param("<0-4294967295>", "OSPF area ID as a decimal value").set(func(b *iosB, t []string) error {
 							v, _ := strconv.ParseUint(t[4], 10, 32)
-							b.ospf().Area = u32ToAddr(uint32(v)).String()
-							b.ospfIf(b.iface)
+							b.ifaceArea(u32ToAddr(uint32(v)).String())
 							return nil
 						}),
 					)),
@@ -639,6 +699,31 @@ func buildIOSGrammar() map[string]*cliNode {
 						b.ospfIf(b.iface).Priority = &v
 						return nil
 					})),
+				kw("hello-interval", "Time between HELLO packets",
+					param("<1-65535>", "Seconds").set(func(b *iosB, t []string) error { b.ospfIf(b.iface).HelloInterval = atoi(t[3]); return nil })),
+				kw("dead-interval", "Interval after which a neighbor is declared dead",
+					param("<1-65535>", "Seconds").set(func(b *iosB, t []string) error { b.ospfIf(b.iface).DeadInterval = atoi(t[3]); return nil })),
+				kw("authentication", "Enable authentication",
+					kw("message-digest", "Use message-digest authentication").set(ospfAuthType("md5")),
+					kw("null", "Use no authentication").set(func(b *iosB, _ []string) error { b.ospfIf(b.iface).Auth = nil; return nil }),
+				).set(ospfAuthType("simple")),
+				kw("authentication-key", "Authentication password (key)",
+					param("WORD", "The OSPF password (key)").set(func(b *iosB, t []string) error {
+						a := ospfAuthOf(b)
+						if a.Type == "" {
+							a.Type = "simple"
+						}
+						a.Key = t[3]
+						return nil
+					})),
+				kw("message-digest-key", "Message digest authentication password (key)",
+					param("<0-255>", "Key ID",
+						kw("md5", "Use MD5 algorithm",
+							param("WORD", "The OSPF password (key)").set(func(b *iosB, t []string) error {
+								a := ospfAuthOf(b)
+								a.Type, a.KeyID, a.Key = "md5", atoi(t[3]), t[5]
+								return nil
+							})))),
 				kw("network", "Network type",
 					kw("point-to-point", "Specify OSPF point-to-point network").set(func(b *iosB, _ []string) error {
 						b.ospfIf(b.iface).Network = "point-to-point"
@@ -655,9 +740,7 @@ func buildIOSGrammar() map[string]*cliNode {
 					param("WORD", "Routing process tag").set(func(b *iosB, _ []string) error { b.isisIf(b.iface); return nil }),
 				).set(func(b *iosB, _ []string) error { b.isisIf(b.iface); return nil })),
 		),
-		kw("isis", "IS-IS commands",
-			kw("metric", "Configure the metric for interface",
-				param("<1-16777215>", "Metric value").set(func(b *iosB, t []string) error { b.isisIf(b.iface).Metric = atoi(t[2]); return nil }))),
+		kw("isis", "IS-IS commands", isisIfNodes()...),
 		kw("ipv6", "IPv6 interface subcommands",
 			kw("address", "Configure IPv6 address on interface",
 				param("X:X::X/M", "IPv6 prefix").set(func(b *iosB, t []string) error {
@@ -708,6 +791,45 @@ func buildIOSGrammar() map[string]*cliNode {
 	)
 
 	// ---- router bgp
+	aggregate := func(b *iosB, t []string) error {
+		p, err := netip.ParsePrefix(t[1])
+		if err != nil {
+			return err
+		}
+		ag := AggregateConfig{Prefix: p.Masked().String()}
+		for _, w := range t[2:] {
+			switch w {
+			case "summary-only":
+				ag.SummaryOnly = true
+			case "as-set":
+				ag.ASSet = true
+			}
+		}
+		for i := range b.c.BGP.Aggregates {
+			if b.c.BGP.Aggregates[i].Prefix == ag.Prefix {
+				b.c.BGP.Aggregates[i] = ag
+				return nil
+			}
+		}
+		b.c.BGP.Aggregates = append(b.c.BGP.Aggregates, ag)
+		return nil
+	}
+	aggOpts := func(f func(*iosB, []string) error) []*cliNode {
+		var so, as *cliNode
+		so = kw("summary-only", "Filter more specific routes from updates").set(f)
+		as = kw("as-set", "Generate AS set path information").set(f)
+		so.children = append(so.children, kw("as-set", "Generate AS set path information").set(f))
+		as.children = append(as.children, kw("summary-only", "Filter more specific routes from updates").set(f))
+		return []*cliNode{so, as}
+	}
+	listenRange := func(b *iosB, t []string) error {
+		p, err := netip.ParsePrefix(t[3])
+		if err != nil {
+			return err
+		}
+		b.c.BGP.ListenRanges = append(b.c.BGP.ListenRanges, ListenRange{Prefix: p.Masked().String(), PeerGroup: t[5]})
+		return nil
+	}
 	network := func(b *iosB, t []string) error {
 		var p netip.Prefix
 		if len(t) == 4 {
@@ -767,6 +889,79 @@ func buildIOSGrammar() map[string]*cliNode {
 				n.NextHopSelf = true
 				return nil
 			})),
+			kw("maximum-prefix", "Maximum number of prefixes accepted from this peer",
+				param("<1-4294967295>", "Maximum number of prefixes").set(nb(func(n *NeighborConfig, t []string) error { n.MaxPrefix = atoi(t[3]); return nil })).
+					with(kw("warning-only", "Only give a warning message when the limit is exceeded").set(nb(func(n *NeighborConfig, t []string) error {
+						n.MaxPrefix, n.MaxPrefixWarnOnly = atoi(t[3]), true
+						return nil
+					})),
+						kw("restart", "Restart bgp connection after limit is exceeded",
+							param("<1-65535>", "Restart interval in minutes").set(nb(func(n *NeighborConfig, t []string) error {
+								n.MaxPrefix, n.MaxPrefixRestart = atoi(t[3]), atoi(t[5])
+								return nil
+							}))))),
+			kw("allowas-in", "Accept as-path with my AS present in it",
+				param("<1-10>", "Number of occurrences of AS number").set(nb(func(n *NeighborConfig, t []string) error { n.AllowASIn = atoi(t[3]); return nil }))).
+				set(nb(func(n *NeighborConfig, _ []string) error { n.AllowASIn = 3; return nil })),
+			kw("as-override", "Override matching AS-number while sending update").set(nb(func(n *NeighborConfig, _ []string) error { n.ASOverride = true; return nil })),
+			kw("remove-private-as", "Remove private ASNs in outbound updates",
+				kw("all", "Remove all private ASNs",
+					kw("replace-as", "Replace with our ASN").set(nb(func(n *NeighborConfig, _ []string) error { n.RemovePrivateAS = "replace"; return nil }))).
+					set(nb(func(n *NeighborConfig, _ []string) error { n.RemovePrivateAS = "all"; return nil }))).
+				set(nb(func(n *NeighborConfig, _ []string) error { n.RemovePrivateAS = "all"; return nil })),
+			kw("local-as", "Specify a local-as number",
+				param("<1-4294967295>", "AS number used as local AS").set(nb(func(n *NeighborConfig, t []string) error {
+					n.LocalAS = asnArg(t[3])
+					return nil
+				})).with(kw("no-prepend", "Do not prepend local-as to updates from ebgp peers",
+					kw("replace-as", "Do not prepend local-as to updates from ibgp peers").set(nb(func(n *NeighborConfig, t []string) error {
+						n.LocalAS, n.LocalASNoPrepend, n.LocalASReplace = asnArg(t[3]), true, true
+						return nil
+					}))).set(nb(func(n *NeighborConfig, t []string) error {
+					n.LocalAS, n.LocalASNoPrepend = asnArg(t[3]), true
+					return nil
+				})))),
+			kw("ebgp-multihop", "Allow EBGP neighbors not on directly connected networks",
+				param("<1-255>", "maximum hop count").set(nb(func(n *NeighborConfig, t []string) error { n.EBGPMultihop = atoi(t[3]); return nil }))).
+				set(nb(func(n *NeighborConfig, _ []string) error { n.EBGPMultihop = 255; return nil })),
+			kw("ttl-security", "BGP ttl security check",
+				kw("hops", "Maximum number of hops", param("<1-254>", "Hop count").set(nb(func(n *NeighborConfig, t []string) error { n.TTLSecurity = atoi(t[4]); return nil })))),
+			kw("disable-connected-check", "One-hop away EBGP peer using loopback address").set(nb(func(n *NeighborConfig, _ []string) error { n.DisableConnectedCheck = true; return nil })),
+			kw("password", "Set a password",
+				param("WORD", "The password").set(nb(func(n *NeighborConfig, t []string) error { n.Password = t[3]; return nil }))),
+			kw("timers", "BGP per neighbor timers",
+				param("<0-65535>", "Keepalive interval",
+					param("<0-65535>", "Holdtime").set(nb(func(n *NeighborConfig, t []string) error {
+						n.Keepalive, n.HoldTime = atoi(t[3]), atoi(t[4])
+						return nil
+					})))),
+			kw("shutdown", "Administratively shut down this neighbor").set(nb(func(n *NeighborConfig, _ []string) error { n.Shutdown = true; return nil })),
+			kw("next-hop-unchanged", "Do not modify the next hop of advertised routes").set(nb(func(n *NeighborConfig, _ []string) error { n.NextHopUnchanged = true; return nil })),
+			kw("default-originate", "Originate default route to this neighbor",
+				kw("route-map", "Route-map to specify criteria to originate default",
+					param("WORD", "route-map name").set(nb(func(n *NeighborConfig, t []string) error {
+						n.DefaultOriginate, n.DefaultOriginateMap = true, t[4]
+						return nil
+					})))).
+				set(nb(func(n *NeighborConfig, _ []string) error { n.DefaultOriginate = true; return nil })),
+			kw("peer-group", "Member of the peer-group",
+				param("WORD", "Peer-group name").set(nb(func(n *NeighborConfig, t []string) error {
+					if _, err := netip.ParseAddr(t[1]); err != nil {
+						return fmt.Errorf("a peer group cannot join another")
+					}
+					n.PeerGroup = t[3]
+					return nil
+				}))).set(func(b *iosB, t []string) error {
+				if _, err := netip.ParseAddr(t[1]); err == nil {
+					return fmt.Errorf("%s is an address: use \"neighbor %s peer-group NAME\"", t[1], t[1])
+				}
+				b.neighbor(t[1])
+				return nil
+			}),
+			kw("route-reflector-client", "Configure a neighbor as Route Reflector client").set(nb(func(n *NeighborConfig, _ []string) error {
+				n.RRClient = true
+				return nil
+			})),
 			kw("next-hop-ipv6", "IPv6 next hop to advertise over an IPv4 session",
 				param("X:X::X", "IPv6 address").set(nb(func(n *NeighborConfig, t []string) error { n.NextHopIPv6 = t[3]; return nil }))),
 		}
@@ -793,17 +988,48 @@ func buildIOSGrammar() map[string]*cliNode {
 	g[modeBGP] = kw("", "",
 		kw("bgp", "BGP specific commands",
 			kw("listen", "Address and port to accept sessions on",
+				kw("range", "Accept sessions from a prefix",
+					param("A.B.C.D/M", "IPv4 prefix",
+						kw("peer-group", "Member of the peer-group", param("WORD", "Peer-group name").set(listenRange))).many(),
+					param("X:X::X/M", "IPv6 prefix",
+						kw("peer-group", "Member of the peer-group", param("WORD", "Peer-group name").set(listenRange))).many()),
+				kw("limit", "Maximum number of dynamic neighbors",
+					param("<1-5000>", "Limit").set(func(b *iosB, t []string) error { b.listenLim = atoi(t[3]); return nil })),
 				param("WORD", "[address]:port").set(func(b *iosB, t []string) error { b.c.BGP.Listen = t[2]; return nil })),
 			kw("connect-retry", "Seconds between connection attempts",
 				param("<1-65535>", "Seconds").set(func(b *iosB, t []string) error { b.c.BGP.ConnectRetry = atoi(t[2]); return nil })),
 			kw("router-id", "Override configured router identifier",
 				param("A.B.C.D", "Router ID").set(func(b *iosB, t []string) error { b.c.RouterID = t[2]; return nil })),
+			kw("always-compare-med", "Allow comparing MED from different neighbors").set(func(b *iosB, _ []string) error { b.c.BGP.AlwaysCompareMED = true; return nil }),
+			kw("deterministic-med", "Pick the best-MED path among paths advertised by the neighboring AS").set(func(b *iosB, _ []string) error { b.c.BGP.DeterministicMED = true; return nil }),
+			kw("bestpath", "Change the default bestpath selection",
+				kw("as-path", "AS-path attribute",
+					kw("ignore", "Ignore as-path length in selecting a route").set(func(b *iosB, _ []string) error { b.c.BGP.ASPathIgnore = true; return nil }),
+					kw("multipath-relax", "Relax AS-path restriction when choosing multipaths").set(func(b *iosB, _ []string) error { b.c.BGP.ASPathMultipathRelax = true; return nil })),
+				kw("compare-routerid", "Compare router-id for identical EBGP paths").set(func(b *iosB, _ []string) error { b.c.BGP.CompareRouterID = true; return nil }),
+				kw("med", "MED attribute",
+					kw("missing-as-worst", "Treat missing MED as the least preferred one").set(func(b *iosB, _ []string) error { b.c.BGP.MEDMissingAsWorst = true; return nil }))),
+			kw("default", "Configure BGP defaults",
+				kw("local-preference", "local preference (higher=more preferred)",
+					param("<0-4294967295>", "Configure default local preference value").set(func(b *iosB, t []string) error {
+						b.c.BGP.DefaultLocalPref = uint32(atoi(t[3]))
+						return nil
+					}))),
+			kw("cluster-id", "Configure Route-Reflector Cluster-id",
+				param("A.B.C.D", "Route-Reflector Cluster-id").set(func(b *iosB, t []string) error { b.c.BGP.ClusterID = t[2]; return nil })),
 		),
 		kw("timers", "Adjust routing timers",
 			kw("bgp", "BGP timers",
 				param("<1-65535>", "Keepalive interval",
 					param("<3-65535>", "Holdtime").set(func(b *iosB, t []string) error { b.c.BGP.HoldTime = atoi(t[3]); return nil })))),
-		kw("neighbor", "Specify a neighbor router", addrParam("Neighbor address", nil, neighborCmds()...)...),
+		kw("maximum-paths", "Forward packets over multiple paths",
+			param("<1-64>", "Number of paths").set(func(b *iosB, t []string) error { b.c.BGP.MaximumPathsEBGP = atoi(t[1]); return nil }),
+			kw("ibgp", "iBGP-multipath", param("<1-64>", "Number of paths").set(func(b *iosB, t []string) error { b.c.BGP.MaximumPathsIBGP = atoi(t[2]); return nil }))),
+		kw("aggregate-address", "Configure BGP aggregate entries",
+			param("A.B.C.D/M", "Aggregate prefix").set(aggregate).many().with(aggOpts(aggregate)...),
+			param("X:X::X/M", "Aggregate prefix").set(aggregate).many().with(aggOpts(aggregate)...)),
+		kw("neighbor", "Specify a neighbor router", append(addrParam("Neighbor address", nil, neighborCmds()...),
+			param("PEER-GROUP", "Peer-group name", neighborCmds()...))...),
 		kw("address-family", "Enter Address Family command mode",
 			kw("ipv4", "Address family", kw("unicast", "Address Family modifier").enter(modeBGPAF).set(af("ipv4")), afVRF("ipv4")).enter(modeBGPAF).set(af("ipv4")),
 			kw("ipv6", "Address family", kw("unicast", "Address Family modifier").enter(modeBGPAF).set(af("ipv6")), afVRF("ipv6")).enter(modeBGPAF).set(af("ipv6")),
@@ -891,7 +1117,64 @@ func buildIOSGrammar() map[string]*cliNode {
 	)
 
 	// ---- router ospf
+	areaID := func(next ...*cliNode) []*cliNode {
+		return []*cliNode{
+			param("A.B.C.D", "OSPF area ID in IP address format", next...),
+			param("<0-4294967295>", "OSPF area ID as a decimal value", next...),
+		}
+	}
+	areaConf := func(b *iosB, id string) *OSPFAreaConf {
+		if v, err := strconv.ParseUint(id, 10, 32); err == nil {
+			id = u32ToAddr(uint32(v)).String()
+		}
+		o := b.ospf()
+		for i := range o.Areas {
+			if o.Areas[i].ID == id {
+				return &o.Areas[i]
+			}
+		}
+		o.Areas = append(o.Areas, OSPFAreaConf{ID: id})
+		return &o.Areas[len(o.Areas)-1]
+	}
 	g[modeOSPF] = kw("", "",
+		kw("area", "OSPF area parameters", areaID(
+			kw("stub", "Configure OSPF area as stub",
+				kw("no-summary", "Do not send summary LSA into stub area").set(func(b *iosB, t []string) error {
+					a := areaConf(b, t[1])
+					a.Type, a.NoSummary = "stub", true
+					return nil
+				})).set(func(b *iosB, t []string) error { areaConf(b, t[1]).Type = "stub"; return nil }),
+			kw("nssa", "Specify a NSSA area",
+				kw("no-summary", "Do not send summary LSA into NSSA",
+					kw("default-information-originate", "Originate Type 7 default into NSSA area").set(func(b *iosB, t []string) error {
+						a := areaConf(b, t[1])
+						a.Type, a.NoSummary, a.DefaultOriginate = "nssa", true, true
+						return nil
+					})).set(func(b *iosB, t []string) error {
+					a := areaConf(b, t[1])
+					a.Type, a.NoSummary = "nssa", true
+					return nil
+				}),
+				kw("default-information-originate", "Originate Type 7 default into NSSA area").set(func(b *iosB, t []string) error {
+					a := areaConf(b, t[1])
+					a.Type, a.DefaultOriginate = "nssa", true
+					return nil
+				})).set(func(b *iosB, t []string) error { areaConf(b, t[1]).Type = "nssa"; return nil }),
+			kw("default-cost", "Set the summary default-cost of a NSSA/stub area",
+				param("<0-16777215>", "Stub's advertised default summary cost").set(func(b *iosB, t []string) error {
+					areaConf(b, t[1]).DefaultCost = atoi(t[3])
+					return nil
+				})),
+			kw("range", "Summarize routes matching address/mask (border routers only)",
+				param("A.B.C.D/M", "Area range prefix",
+					kw("not-advertise", "DoNotAdvertise this range").set(func(b *iosB, t []string) error {
+						return addRange(areaConf(b, t[1]), t[3], true, 0)
+					}),
+					kw("cost", "User specified metric for this range",
+						param("<0-16777215>", "Advertised metric for this range").set(func(b *iosB, t []string) error {
+							return addRange(areaConf(b, t[1]), t[3], false, atoi(t[5]))
+						}))).set(func(b *iosB, t []string) error { return addRange(areaConf(b, t[1]), t[3], false, 0) })),
+		)...),
 		kw("passive-interface", "Suppress routing updates on an interface",
 			param("WORD", "Interface name or address").set(func(b *iosB, t []string) error { b.ospfIf(t[1]).Passive = true; return nil }).many()),
 		kw("redistribute", "Redistribute information from another routing protocol",
@@ -905,16 +1188,7 @@ func buildIOSGrammar() map[string]*cliNode {
 	)
 
 	// ---- router isis
-	g[modeISIS] = kw("", "",
-		kw("net", "A Network Entity Title for this process",
-			param("WORD", "XX.XXXX. ... .XXXX.XX").set(func(b *iosB, t []string) error { b.isis().NET = t[1]; return nil })),
-		kw("hostname", "Dynamic hostname advertised in LSPs",
-			param("WORD", "Hostname").set(func(b *iosB, t []string) error { b.isis().Hostname = t[1]; return nil })),
-		kw("passive-interface", "Suppress routing updates on an interface",
-			param("WORD", "Interface name or address").set(func(b *iosB, t []string) error { b.isisIf(t[1]).Passive = true; return nil }).many()),
-		kw("redistribute", "Redistribute information from another routing protocol",
-			redistNodes("isis", func(b *iosB, p string) { b.isis().Redistribute = appendUnique(b.isis().Redistribute, p) })...),
-	)
+	g[modeISIS] = kw("", "", isisRouterNodes()...)
 
 	// ---- ip dhcp pool
 	g[modeDHCPPool] = kw("", "",
@@ -1262,6 +1536,17 @@ func (b *iosB) inVRFBGP(f func() error) error {
 
 func (b *iosB) finish() error {
 	c := b.c
+	if c.BGP != nil {
+		for name, g := range b.groups {
+			if c.BGP.PeerGroups == nil {
+				c.BGP.PeerGroups = map[string]NeighborConfig{}
+			}
+			c.BGP.PeerGroups[name] = *g
+		}
+		for i := range c.BGP.ListenRanges {
+			c.BGP.ListenRanges[i].Limit = b.listenLim
+		}
+	}
 	if c.DNS == nil && (b.dnsOn || len(b.dnsListen) > 0 || b.dnsCache > 0) {
 		c.DNS = &DNSConfig{}
 	}
@@ -1465,7 +1750,7 @@ func renderIOS(c *Config) string {
 		for _, i := range o.Interfaces {
 			ref := ifLabel(i.Name, i.Address)
 			if !i.Passive || i.Cost != 0 || i.Network != "" || i.Priority != nil {
-				add(ref, "ip ospf 1 area "+o.Area)
+				add(ref, "ip ospf 1 area "+orStr(i.Area, o.Area))
 			} else {
 				touch(ref)
 			}
@@ -1478,6 +1763,21 @@ func renderIOS(c *Config) string {
 			if i.Priority != nil {
 				add(ref, fmt.Sprintf("ip ospf priority %d", *i.Priority))
 			}
+			if i.HelloInterval != 0 {
+				add(ref, fmt.Sprintf("ip ospf hello-interval %d", i.HelloInterval))
+			}
+			if i.DeadInterval != 0 {
+				add(ref, fmt.Sprintf("ip ospf dead-interval %d", i.DeadInterval))
+			}
+			switch a := i.Auth; {
+			case a == nil:
+			case a.Type == "md5":
+				add(ref, "ip ospf authentication message-digest")
+				add(ref, fmt.Sprintf("ip ospf message-digest-key %d md5 %s", a.KeyID, a.Key))
+			default:
+				add(ref, "ip ospf authentication")
+				add(ref, "ip ospf authentication-key "+a.Key)
+			}
 		}
 	}
 	if is := c.ISIS; is != nil {
@@ -1488,8 +1788,8 @@ func renderIOS(c *Config) string {
 			} else {
 				touch(ref)
 			}
-			if i.Metric != 0 {
-				add(ref, fmt.Sprintf("isis metric %d", i.Metric))
+			for _, ln := range isisIfLines(i) {
+				add(ref, ln)
 			}
 		}
 	}
@@ -1542,36 +1842,83 @@ func renderIOS(c *Config) string {
 		if bg.ConnectRetry != 0 && bg.ConnectRetry != 5 {
 			w(1, "bgp connect-retry %d", bg.ConnectRetry)
 		}
+		if bg.ClusterID != "" {
+			w(1, "bgp cluster-id %s", bg.ClusterID)
+		}
+		for _, o := range []struct {
+			on   bool
+			text string
+		}{{bg.AlwaysCompareMED, "bgp always-compare-med"}, {bg.DeterministicMED, "bgp deterministic-med"},
+			{bg.ASPathIgnore, "bgp bestpath as-path ignore"}, {bg.ASPathMultipathRelax, "bgp bestpath as-path multipath-relax"},
+			{bg.CompareRouterID, "bgp bestpath compare-routerid"}, {bg.MEDMissingAsWorst, "bgp bestpath med missing-as-worst"}} {
+			if o.on {
+				w(1, "%s", o.text)
+			}
+		}
+		if bg.DefaultLocalPref != 0 {
+			w(1, "bgp default local-preference %d", bg.DefaultLocalPref)
+		}
+		if bg.MaximumPathsEBGP > 0 {
+			w(1, "maximum-paths %d", bg.MaximumPathsEBGP)
+		}
+		if bg.MaximumPathsIBGP > 0 {
+			w(1, "maximum-paths ibgp %d", bg.MaximumPathsIBGP)
+		}
+		for _, ag := range bg.Aggregates {
+			l := "aggregate-address " + ag.Prefix
+			if ag.ASSet {
+				l += " as-set"
+			}
+			if ag.SummaryOnly {
+				l += " summary-only"
+			}
+			w(1, "%s", l)
+		}
 		if bg.HoldTime != 0 && bg.HoldTime != 90 {
 			w(1, "timers bgp %d %d", max(bg.HoldTime/3, 1), bg.HoldTime)
 		}
+		if lim := bg.listenLimit(); lim > 0 {
+			w(1, "bgp listen limit %d", lim)
+		}
+		for _, lr := range bg.ListenRanges {
+			w(1, "bgp listen range %s peer-group %s", lr.Prefix, lr.PeerGroup)
+		}
+		groups := make([]string, 0, len(bg.PeerGroups))
+		for name := range bg.PeerGroups {
+			groups = append(groups, name)
+		}
+		sort.Strings(groups)
+		for _, name := range groups {
+			g := bg.PeerGroups[name]
+			g.Address = name
+			w(1, "neighbor %s peer-group", name)
+			if g.RemoteAS != 0 {
+				w(1, "neighbor %s remote-as %d", name, g.RemoteAS)
+			}
+			renderNeighbor(w, g)
+		}
 		for _, n := range bg.Neighbors {
-			w(1, "neighbor %s remote-as %d", n.Address, n.RemoteAS)
-			if n.Description != "" {
-				w(1, "neighbor %s description %s", n.Address, n.Description)
+			if n.RemoteAS != 0 {
+				w(1, "neighbor %s remote-as %d", n.Address, n.RemoteAS)
 			}
-			if n.Port != 0 && n.Port != 179 {
-				w(1, "neighbor %s port %d", n.Address, n.Port)
+			if n.PeerGroup != "" {
+				w(1, "neighbor %s peer-group %s", n.Address, n.PeerGroup)
 			}
-			if n.Passive {
-				w(1, "neighbor %s transport connection-mode passive", n.Address)
-			}
-			if n.LocalAddress != "" {
-				w(1, "neighbor %s update-source %s", n.Address, n.LocalAddress)
-			}
-			if n.NextHopSelf {
-				w(1, "neighbor %s next-hop-self", n.Address)
-			}
-			if n.NextHopIPv6 != "" {
-				w(1, "neighbor %s next-hop-ipv6 %s", n.Address, n.NextHopIPv6)
-			}
-			renderNeighborPolicy(w, n)
+			renderNeighbor(w, n)
 		}
 		for _, fam := range []string{"ipv4", "ipv6", "ipv4-vpn", "ipv6-vpn", "evpn"} {
 			var lines []string
+			for _, name := range groups {
+				if contains(bg.PeerGroups[name].Families, fam) {
+					lines = append(lines, fmt.Sprintf("neighbor %s activate", name))
+				}
+			}
 			for _, n := range bg.Neighbors {
 				fams := n.Families
 				if len(fams) == 0 {
+					if n.PeerGroup != "" {
+						continue // inherits the group's families
+					}
 					fams = []string{"ipv4", "ipv6"} // the default when none are configured
 				}
 				if contains(fams, fam) {
@@ -1628,6 +1975,37 @@ func renderIOS(c *Config) string {
 		for _, r := range o.Redistribute {
 			w(1, "redistribute %s", r)
 		}
+		for _, a := range o.Areas {
+			switch a.Type {
+			case "stub":
+				l := "area " + a.ID + " stub"
+				if a.NoSummary {
+					l += " no-summary"
+				}
+				w(1, "%s", l)
+			case "nssa":
+				l := "area " + a.ID + " nssa"
+				if a.NoSummary {
+					l += " no-summary"
+				}
+				if a.DefaultOriginate {
+					l += " default-information-originate"
+				}
+				w(1, "%s", l)
+			}
+			if a.DefaultCost > 0 {
+				w(1, "area %s default-cost %d", a.ID, a.DefaultCost)
+			}
+			for _, r := range a.Ranges {
+				l := "area " + a.ID + " range " + r.Prefix
+				if r.NotAdvertise {
+					l += " not-advertise"
+				} else if r.Cost > 0 {
+					l += fmt.Sprintf(" cost %d", r.Cost)
+				}
+				w(1, "%s", l)
+			}
+		}
 		sep()
 	}
 	if is := c.ISIS; is != nil {
@@ -1635,6 +2013,9 @@ func renderIOS(c *Config) string {
 		w(1, "net %s", is.NET)
 		if is.Hostname != "" {
 			w(1, "hostname %s", is.Hostname)
+		}
+		for _, ln := range isisRouterLines(is) {
+			w(1, "%s", ln)
 		}
 		for _, i := range is.Interfaces {
 			if i.Passive {
@@ -1923,4 +2304,97 @@ func renderVRFBGP(w func(depth int, f string, a ...any), vrfs []VRFConfig) {
 			w(1, "exit-address-family")
 		}
 	}
+}
+
+// renderNeighborOptions writes the per-neighbor options that have no address
+// family: limits, AS rewriting, timers and security.
+func renderNeighborOptions(w func(int, string, ...any), n NeighborConfig) {
+	if n.MaxPrefix > 0 {
+		l := fmt.Sprintf("neighbor %s maximum-prefix %d", n.Address, n.MaxPrefix)
+		if n.MaxPrefixWarnOnly {
+			l += " warning-only"
+		}
+		if n.MaxPrefixRestart > 0 {
+			l += fmt.Sprintf(" restart %d", n.MaxPrefixRestart)
+		}
+		w(1, "%s", l)
+	}
+	if n.AllowASIn > 0 {
+		w(1, "neighbor %s allowas-in %d", n.Address, n.AllowASIn)
+	}
+	if n.ASOverride {
+		w(1, "neighbor %s as-override", n.Address)
+	}
+	switch n.RemovePrivateAS {
+	case "all":
+		w(1, "neighbor %s remove-private-as all", n.Address)
+	case "replace":
+		w(1, "neighbor %s remove-private-as all replace-as", n.Address)
+	}
+	if n.LocalAS != 0 {
+		l := fmt.Sprintf("neighbor %s local-as %d", n.Address, n.LocalAS)
+		if n.LocalASNoPrepend {
+			l += " no-prepend"
+			if n.LocalASReplace {
+				l += " replace-as"
+			}
+		}
+		w(1, "%s", l)
+	}
+	if n.EBGPMultihop > 0 {
+		w(1, "neighbor %s ebgp-multihop %d", n.Address, n.EBGPMultihop)
+	}
+	if n.TTLSecurity > 0 {
+		w(1, "neighbor %s ttl-security hops %d", n.Address, n.TTLSecurity)
+	}
+	if n.DisableConnectedCheck {
+		w(1, "neighbor %s disable-connected-check", n.Address)
+	}
+	if n.Password != "" {
+		w(1, "neighbor %s password %s", n.Address, n.Password)
+	}
+	if n.HoldTime > 0 || n.Keepalive > 0 {
+		w(1, "neighbor %s timers %d %d", n.Address, n.Keepalive, n.HoldTime)
+	}
+	if n.Shutdown {
+		w(1, "neighbor %s shutdown", n.Address)
+	}
+	if n.NextHopUnchanged {
+		w(1, "neighbor %s next-hop-unchanged", n.Address)
+	}
+	if n.DefaultOriginate {
+		if n.DefaultOriginateMap != "" {
+			w(1, "neighbor %s default-originate route-map %s", n.Address, n.DefaultOriginateMap)
+		} else {
+			w(1, "neighbor %s default-originate", n.Address)
+		}
+	}
+}
+
+// renderNeighbor writes one neighbor's (or peer group's) settings, except its
+// remote-as for a neighbor, which comes first.
+func renderNeighbor(w func(int, string, ...any), n NeighborConfig) {
+	if n.Description != "" {
+		w(1, "neighbor %s description %s", n.Address, n.Description)
+	}
+	if n.Port != 0 && n.Port != 179 {
+		w(1, "neighbor %s port %d", n.Address, n.Port)
+	}
+	if n.Passive {
+		w(1, "neighbor %s transport connection-mode passive", n.Address)
+	}
+	if n.LocalAddress != "" {
+		w(1, "neighbor %s update-source %s", n.Address, n.LocalAddress)
+	}
+	if n.NextHopSelf {
+		w(1, "neighbor %s next-hop-self", n.Address)
+	}
+	if n.RRClient {
+		w(1, "neighbor %s route-reflector-client", n.Address)
+	}
+	renderNeighborOptions(w, n)
+	if n.NextHopIPv6 != "" {
+		w(1, "neighbor %s next-hop-ipv6 %s", n.Address, n.NextHopIPv6)
+	}
+	renderNeighborPolicy(w, n)
 }

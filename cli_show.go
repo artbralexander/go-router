@@ -110,7 +110,19 @@ func (c *cliCtx) routeLine(e RIBEntry) string {
 	if age != "" {
 		via += ", " + age
 	}
-	return fmt.Sprintf("%s %s [%d/%d] via %s", routeFlags(e), e.Prefix, e.Distance, e.Metric, via)
+	line := fmt.Sprintf("%s %s [%d/%d] via %s", routeFlags(e), e.Prefix, e.Distance, e.Metric, via)
+	for _, p := range e.Alt {
+		alt := p.Addr.String()
+		if p.Iface != "" {
+			alt += ", " + p.Iface
+		}
+		if age != "" {
+			alt += ", " + age
+		}
+		col := len(routeFlags(e)) + 1 + len(e.Prefix.String()) + len(fmt.Sprintf(" [%d/%d]", e.Distance, e.Metric)) + 1
+		line += "\n  *" + strings.Repeat(" ", max(1, col-3)) + "via " + alt
+	}
+	return line
 }
 
 func orDash(s string) string {

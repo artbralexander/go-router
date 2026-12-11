@@ -19,6 +19,7 @@ const (
 	rtaDst       = 1
 	rtaOif       = 4
 	rtaGateway   = 5
+	rtaMultipath = 9
 	rtaTable     = 15
 	rtaVia       = 18
 	rtaEncapType = 21
@@ -116,9 +117,13 @@ func routeMsg(typ uint16, r *Route, table uint32) []byte {
 			// router MAC neighbor entry exists for it too)
 			nh = netip.AddrFrom16(nh.As16())
 		}
-		body = rtattr(body, rtaGateway, nh.AsSlice())
-		if r.Ifindex > 0 {
-			body = rtattr(body, rtaOif, nlU32(uint32(r.Ifindex)))
+		if len(r.Alt) > 0 {
+			body = rtattr(body, rtaMultipath, multipathNHs(r))
+		} else {
+			body = rtattr(body, rtaGateway, nh.AsSlice())
+			if r.Ifindex > 0 {
+				body = rtattr(body, rtaOif, nlU32(uint32(r.Ifindex)))
+			}
 		}
 		if len(r.Labels) > 0 {
 			body = rtattr(body, rtaEncapType, binary.NativeEndian.AppendUint16(nil, lwtunnelEncapMPLS))
@@ -133,4 +138,18 @@ func mplsRouteMsg(label uint32, vrfIdx int) []byte {
 	body := []byte{afMPLS, 20, 0, 0, rtTableMain, routeProto("bgp"), rtScopeUniverse, rtnUnicast, 0, 0, 0, 0}
 	body = rtattr(body, rtaDst, mplsLabelStack([]uint32{label}))
 	return rtattr(body, rtaOif, nlU32(uint32(vrfIdx)))
+}
+
+// multipathNHs encodes the paths of an ECMP route as struct rtnexthop entries
+// (length, flags, hops, ifindex) each followed by its RTA_GATEWAY.
+func multipathNHs(r *Route) []byte {
+	var out []byte
+	for _, p := range r.paths() {
+		gw := rtattr(nil, rtaGateway, p.Addr.Unmap().AsSlice())
+		h := make([]byte, 8)
+		binary.NativeEndian.PutUint16(h[0:], uint16(8+len(gw)))
+		binary.NativeEndian.PutUint32(h[4:], uint32(p.Ifindex))
+		out = append(append(out, h...), gw...)
+	}
+	return out
 }
