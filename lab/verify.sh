@@ -216,6 +216,16 @@ check "FRR: (S,G) for 239.9.9.9 in the mroute table" sh -c 'docker exec frr-ospf
 check "FRR: kernel forwarding entry exists" sh -c 'docker exec frr-ospf sh -c "grep -q . /proc/net/ip_mr_cache"'
 check "go-router: kernel multicast forwarding cache is populated" sh -c 'docker exec go-router sh -c "[ \$(wc -l < /proc/net/ip_mr_cache) -gt 1 ]"'
 
+echo "== router and FRR logs =="
+# Only the known lab warnings may appear (read-only /proc/sys, no kernel MPLS,
+# BFD multihop source); anything else at WARN/ERROR, or a panic, is a failure.
+check "go-router log: no unexpected WARN/ERROR lines" sh -c '! docker logs go-router 2>&1 | grep -E "level=(WARN|ERROR)" | grep -vE "msg=sysctl|CONFIG_MPLS_ROUTING|bfd multihop needs local-address|bfd down|session down|maximum-prefix"'
+check "go-router log: no panic or goroutine dump" sh -c '! docker logs go-router 2>&1 | grep -E "^panic:|goroutine [0-9]+ [[]"'
+for c in frr-bgp frr-ospf frr-isis frr-evpn; do
+  check "$c log: no crashed daemon or assertion" sh -c "! docker logs $c 2>&1 | grep -iE 'crashed|assert|SIGSEGV|core dumped|restarting'"
+done
+check "frr-bgp log: no rejected or malformed BGP messages" sh -c '! docker logs frr-bgp 2>&1 | grep -E "BGP:.*(NOTIFICATION|malformed|Attribute|bad )"'
+
 echo "== BGP TCP MD5 and TTL security (vs FRR) =="
 check "FRR: BGP session with MD5 password and ttl-security is Established" sh -c 'docker exec frr-bgp vtysh -c "show bgp neighbor 10.91.1.2" | grep -q "BGP state = Established"'
 check "go-router: unsigned TCP connection to FRR's BGP port is refused (MD5 enforced)" sh -c '! docker exec go-router nc -w 3 10.91.1.3 179 </dev/null'

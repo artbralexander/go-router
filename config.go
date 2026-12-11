@@ -47,6 +47,9 @@ type BGPConfig struct {
 	// MulticastNetworks are originated into the IPv4/IPv6 multicast address
 	// families (SAFI 2); the family follows from the prefix.
 	MulticastNetworks []string `json:"multicast_networks,omitempty"`
+	// ConfedID and ConfedPeers configure a BGP confederation (RFC 5065); ASN is the member AS.
+	ConfedID    uint32   `json:"confederation_id,omitempty"`
+	ConfedPeers []uint32 `json:"confederation_peers,omitempty"`
 	// Dampening enables route flap dampening for eBGP routes.
 	Dampening    *DampeningConfig `json:"dampening,omitempty"`
 	Redistribute []string         `json:"redistribute"`
@@ -568,6 +571,9 @@ func (c *Config) validatePolicy() error {
 				return fmt.Errorf("%s: no_send_community must be standard, extended or large", w)
 			}
 		}
+	}
+	if err := c.BGP.validateConfed(); err != nil {
+		return err
 	}
 	if c.BGP.Dampening != nil {
 		if err := c.BGP.Dampening.validate(); err != nil {

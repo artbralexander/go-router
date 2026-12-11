@@ -127,6 +127,21 @@ export it to an iBGP peer, 1.8 GB of heap (about 1.5 KB per destination with two
 Attribute sets are shared between routes, UPDATEs pack routes with identical attributes,
 and the main RIB keeps one entry per prefix.
 
+### Confederations
+
+`bgp confederation identifier N` and `bgp confederation peers M` (one line per member AS)
+implement RFC 5065. `router bgp` holds this router's member AS; a neighbor whose AS is a
+listed peer is a confederation eBGP session (shown as "external (confederation member)").
+Inside the confederation the router announces its member AS in OPEN, prepends it as an
+AS_CONFED_SEQUENCE segment (types 3 and 4 are decoded and printed as `(65001 65002)` and
+`[...]`), keeps LOCAL_PREF, MED and the next hop, and treats the path as internal in best-path
+selection. Toward true eBGP peers the confederation segments are removed, the identifier is
+prepended and OPEN announces the identifier. Confederation segments do not count toward the
+path length or the neighboring AS. A path containing the member AS in a confederation
+segment, or the identifier from outside, is a loop. `no-export` stops at the confederation
+border, `local-AS` (no-export-subconfed) at the member border. Verified against FRR with
+`bash lab/confed/verify.sh`.
+
 ### Route flap dampening
 
 `bgp dampening [HALF-LIFE [REUSE SUPPRESS MAX-SUPPRESS]]` (defaults 15 min, 750, 2000,

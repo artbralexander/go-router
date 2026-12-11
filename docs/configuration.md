@@ -295,6 +295,20 @@ for multihop, `minimum-ttl`.
 object with `profiles` and `peers`, `"bfd": true` on OSPF and IS-IS interfaces, and
 `"bfd": true, "bfd_profile": "NAME"` on a BGP neighbor. See [routing.md](routing.md#bfd).
 
+## BGP confederation
+
+```
+router bgp 65001
+ bgp confederation identifier 100
+ bgp confederation peers 65002
+ bgp confederation peers 65003
+ neighbor 10.0.0.2 remote-as 65002
+```
+
+JSON: `confederation_id` and `confederation_peers` under `bgp`. `bgp dampening [HALF-LIFE
+[REUSE SUPPRESS MAX]]` enables route flap dampening (`dampening` object in JSON). See
+[routing.md](routing.md#confederations).
+
 ## Multicast (PIM and IGMP)
 
 ```

@@ -336,6 +336,9 @@ func (c *cliCtx) showBGPNeighbors(addr string) error {
 		}
 		found = true
 		link := "external"
+		if n.Type == "confed" {
+			link = "external (confederation member)"
+		}
 		if n.Type == "ibgp" {
 			link = "internal"
 		}

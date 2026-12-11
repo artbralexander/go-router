@@ -129,7 +129,7 @@ func (b *BGP) withdrawPath(s *session, n nlri) {
 
 // importPath runs the inbound checks and policy and installs or removes the path.
 func (b *BGP) importPath(s *session, n nlri, a *pathAttrs, extra []byte) {
-	if !s.peer.ibgp && a.countAS(b.cfg.ASN) > s.peer.cfg.AllowASIn {
+	if !s.peer.ibgp && (a.countAS(b.cfg.ASN) > s.peer.cfg.AllowASIn || b.confedLoop(a, s.peer.confed)) {
 		b.removePath(n, s) // AS loop: treat as withdraw
 		return
 	}
@@ -200,7 +200,7 @@ func (b *BGP) handleUpdate(s *session, u *bgpUpdateMsg) {
 		}
 	}
 	base := u.Attrs
-	if base != nil && !s.peer.ibgp && base.HasLocalPref {
+	if base != nil && !s.peer.ibgp && !s.peer.confed && base.HasLocalPref {
 		base = base.clone()
 		base.HasLocalPref = false // LOCAL_PREF from eBGP is ignored
 	}
@@ -537,7 +537,9 @@ func (b *BGP) multipaths(paths []*bgpPath, best *bgpPath) []*bgpPath {
 	return out
 }
 
-func (p *bgpPath) internal() bool { return p.src == nil || p.src.peer.ibgp }
+func (p *bgpPath) internal() bool {
+	return p.src == nil || p.src.peer.ibgp || p.src.peer.confed
+}
 
 // origin is the router ID and address of the peer a path came from.
 func (p *bgpPath) origin() (netip.Addr, netip.Addr) {
@@ -810,13 +812,13 @@ func (b *BGP) exportAttrs(s *session, best *bgpPath) *pathAttrs {
 	}
 	// well-known communities (RFC 1997): no confederations, so LOCAL_AS acts as NO_EXPORT
 	for _, c := range best.Attrs.Communities {
-		if c == commNoAdvertise || !peerIBGP && (c == commNoExport || c == commLocalAS) {
+		if c == commNoAdvertise || !peerIBGP && (c == commLocalAS || c == commNoExport && !s.peer.confed) {
 			return nil
 		}
 	}
 	a := best.Attrs.clone()
 	fam := best.NLRI.Fam
-	nhSelf := !peerIBGP && !s.peer.cfg.NextHopUnchanged || best.src == nil || s.peer.cfg.NextHopSelf
+	nhSelf := !peerIBGP && !s.peer.confed && !s.peer.cfg.NextHopUnchanged || best.src == nil || s.peer.cfg.NextHopSelf
 	if fam == famEVPN {
 		nhSelf = false // EVPN next hop is the originating VTEP
 	}
@@ -859,9 +861,13 @@ func (b *BGP) exportAttrs(s *session, best *bgpPath) *pathAttrs {
 		}
 		a.ClusterList = append([]netip.Addr{b.clusterID()}, a.ClusterList...)
 	}
-	if peerIBGP {
+	if peerIBGP || s.peer.confed {
 		if !a.HasLocalPref {
 			a.LocalPref, a.HasLocalPref = 100, true
+		}
+		if s.peer.confed {
+			a.prependConfed(b.cfg.ASN)
+			a.OriginatorID, a.ClusterList = netip.Addr{}, nil
 		}
 	} else {
 		if s.peer.cfg.ASOverride {
@@ -886,11 +892,11 @@ func (b *BGP) exportAttrs(s *session, best *bgpPath) *pathAttrs {
 		}
 		if la := s.peer.cfg.LocalAS; la != 0 {
 			if !s.peer.cfg.LocalASReplace {
-				a.prepend(b.cfg.ASN)
+				b.prependOut(a, s)
 			}
 			a.prepend(la)
 		} else {
-			a.prepend(b.cfg.ASN)
+			b.prependOut(a, s)
 		}
 		a.OriginatorID, a.ClusterList = netip.Addr{}, nil // never leave the AS
 		a.HasLocalPref = false
@@ -982,6 +988,9 @@ func (b *BGP) NeighborStatus() []BGPNeighborStatus {
 			Address: p.addr.String(), RemoteAS: p.cfg.RemoteAS, State: p.state, Type: "ebgp",
 			MsgIn: p.msgIn.Load(), MsgOut: p.msgOut.Load(), LastError: p.lastError, Description: p.cfg.Description,
 			SoftIn: p.cfg.SoftReconfigIn,
+		}
+		if p.confed {
+			st.Type = "confed"
 		}
 		if p.ibgp {
 			st.Type = "ibgp"
@@ -1192,10 +1201,11 @@ func (b *BGP) defaultOriginate(s *session) {
 		}
 		n := prefixNLRI(p)
 		a := &pathAttrs{Origin: originIGP}
-		if s.peer.ibgp {
+		if s.peer.ibgp || s.peer.confed {
 			a.LocalPref, a.HasLocalPref = 100, true
-		} else {
-			a.prepend(b.cfg.ASN)
+		}
+		if !s.peer.ibgp {
+			b.prependOut(a, s)
 		}
 		if fam == famIPv4 {
 			a.NextHop = s.local4

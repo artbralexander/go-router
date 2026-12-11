@@ -1,0 +1,4 @@
+{"router_id":"10.99.1.2","api":"127.0.0.1:8179",
+ "bgp":{"asn":65001,"confederation_id":100,"confederation_peers":[65010],"hold_time":30,
+  "networks":["172.30.1.0/24"],
+  "neighbors":[{"address":"10.99.1.3","remote_as":65010,"keepalive":10,"families":["ipv4"]}]}}

@@ -1221,6 +1221,14 @@ func buildIOSGrammar() map[string]*cliNode {
 					b.c.BGP.Dampening = &DampeningConfig{HalfLife: atoi(t[2])}
 					return nil
 				})).set(func(b *iosB, _ []string) error { b.c.BGP.Dampening = &DampeningConfig{}; return nil }),
+			kw("confederation", "AS confederation parameters",
+				kw("identifier", "AS number of the confederation",
+					param("<1-4294967295>", "Confederation AS").set(func(b *iosB, t []string) error { b.c.BGP.ConfedID = uint32(atoi(t[3])); return nil })),
+				kw("peers", "Peer ASs in the BGP confederation",
+					param("<1-4294967295>", "Member AS").set(func(b *iosB, t []string) error {
+						b.c.BGP.ConfedPeers = append(b.c.BGP.ConfedPeers, uint32(atoi(t[3])))
+						return nil
+					}))),
 			kw("deterministic-med", "Pick the best-MED path among paths advertised by the neighboring AS").set(func(b *iosB, _ []string) error { b.c.BGP.DeterministicMED = true; return nil }),
 			kw("bestpath", "Change the default bestpath selection",
 				kw("as-path", "AS-path attribute",
@@ -2264,6 +2272,12 @@ func renderIOS(c *Config) string {
 			{bg.CompareRouterID, "bgp bestpath compare-routerid"}, {bg.MEDMissingAsWorst, "bgp bestpath med missing-as-worst"}} {
 			if o.on {
 				w(1, "%s", o.text)
+			}
+		}
+		if bg.ConfedID != 0 {
+			w(1, "bgp confederation identifier %d", bg.ConfedID)
+			for _, p := range bg.ConfedPeers {
+				w(1, "bgp confederation peers %d", p)
 			}
 		}
 		if dp := bg.Dampening; dp != nil {

@@ -1,0 +1,24 @@
+name: cflab
+services:
+  go:
+    image: bgplab-gorouter
+    container_name: cf-go
+    cap_add: [NET_ADMIN, NET_RAW, SYS_ADMIN]
+    entrypoint: ["bgprouter","-config","/etc/bgprouter/config.json"]
+    volumes: ["./go.json:/etc/bgprouter/config.json:ro"]
+    networks: {n1: {ipv4_address: 10.99.1.2}}
+  a:
+    image: quay.io/frrouting/frr:10.2.1
+    container_name: cf-a
+    privileged: true
+    volumes: ["./daemons:/etc/frr/daemons","./a.conf:/etc/frr/frr.conf"]
+    networks: {n1: {ipv4_address: 10.99.1.3}, n2: {ipv4_address: 10.99.2.3}}
+  x:
+    image: quay.io/frrouting/frr:10.2.1
+    container_name: cf-x
+    privileged: true
+    volumes: ["./daemons:/etc/frr/daemons","./x.conf:/etc/frr/frr.conf"]
+    networks: {n2: {ipv4_address: 10.99.2.4}}
+networks:
+  n1: {ipam: {config: [{subnet: 10.99.1.0/24}]}}
+  n2: {ipam: {config: [{subnet: 10.99.2.0/24}]}}

@@ -88,7 +88,7 @@ func newBGP(cfg *BGPConfig, routerID netip.Addr, mrib *MainRIB) (*BGP, error) {
 		if n.Port == 0 {
 			n.Port = 179
 		}
-		p := &Peer{bgp: b, cfg: n, addr: a, ibgp: n.RemoteAS == cfg.ASN, state: "Idle", kick: make(chan struct{}, 1)}
+		p := &Peer{bgp: b, cfg: n, addr: a, ibgp: n.RemoteAS == cfg.ASN, confed: isConfedPeer(cfg, n.RemoteAS), state: "Idle", kick: make(chan struct{}, 1)}
 		fams := n.Families
 		if len(fams) == 0 {
 			fams = []string{"ipv4", "ipv6"}
@@ -254,7 +254,7 @@ func (b *BGP) dynamicPeer(ctx context.Context, ra netip.Addr) *Peer {
 	if cfg.Port == 0 {
 		cfg.Port = 179
 	}
-	p := &Peer{bgp: b, cfg: cfg, addr: ra, ibgp: cfg.RemoteAS == b.cfg.ASN, state: "Idle", kick: make(chan struct{}, 1)}
+	p := &Peer{bgp: b, cfg: cfg, addr: ra, ibgp: cfg.RemoteAS == b.cfg.ASN, confed: isConfedPeer(b.cfg, cfg.RemoteAS), state: "Idle", kick: make(chan struct{}, 1)}
 	for _, lr := range b.cfg.ListenRanges {
 		if pf, err := netip.ParsePrefix(lr.Prefix); err == nil && pf.Contains(ra) {
 			p.dynamic = lr.Prefix
@@ -332,6 +332,7 @@ type Peer struct {
 	cfg      NeighborConfig
 	addr     netip.Addr
 	ibgp     bool
+	confed   bool // confederation eBGP (RFC 5065)
 	families []afiSafi
 	nh6      netip.Addr
 	kick     chan struct{}
@@ -651,7 +652,7 @@ func (s *session) fail(err error) error {
 func (s *session) run() error {
 	b := s.peer.bgp
 	s.setState("OpenSent")
-	open := &bgpOpenMsg{ASN: b.cfg.ASN, HoldTime: uint16(s.peer.holdTime()), RouterID: b.routerID, Families: s.peer.families}
+	open := &bgpOpenMsg{ASN: b.openAS(s.peer.confed, s.peer.ibgp), HoldTime: uint16(s.peer.holdTime()), RouterID: b.routerID, Families: s.peer.families}
 	if b.cfg.GracefulRestart && !s.peer.cfg.GracefulRestartDisable {
 		open.GRTime = uint16(orInt(b.cfg.RestartTime, 120))
 	}

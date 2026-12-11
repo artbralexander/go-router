@@ -418,6 +418,8 @@ func (a *pathAttrs) asPathLen() int {
 	for _, s := range a.ASPath {
 		if s.Type == asSet {
 			n++
+		} else if isConfedSeg(s.Type) {
+			// confederation segments do not count (RFC 5065 section 5.3)
 		} else {
 			n += len(s.ASNs)
 		}
@@ -473,8 +475,14 @@ func (a *pathAttrs) mapAS(f func(uint32) (uint32, bool)) {
 
 // neighborAS is the leftmost AS in the path (0 if none).
 func (a *pathAttrs) neighborAS() uint32 {
-	if len(a.ASPath) > 0 && a.ASPath[0].Type == asSequence && len(a.ASPath[0].ASNs) > 0 {
-		return a.ASPath[0].ASNs[0]
+	for _, s := range a.ASPath {
+		if isConfedSeg(s.Type) {
+			continue
+		}
+		if s.Type == asSequence && len(s.ASNs) > 0 {
+			return s.ASNs[0]
+		}
+		return 0
 	}
 	return 0
 }
@@ -496,6 +504,10 @@ func (a *pathAttrs) asPathString() string {
 		}
 		if s.Type == asSet {
 			parts = append(parts, "{"+strings.Join(xs, ",")+"}")
+		} else if s.Type == asConfedSet {
+			parts = append(parts, "["+strings.Join(xs, ",")+"]")
+		} else if s.Type == asConfedSequence {
+			parts = append(parts, "("+strings.Join(xs, " ")+")")
 		} else {
 			parts = append(parts, strings.Join(xs, " "))
 		}
@@ -650,7 +662,7 @@ func decodeUpdate(b []byte, as4 bool) (*bgpUpdateMsg, error) {
 					return nil, notif(3, 11)
 				}
 				st, cnt := v[0], int(v[1])
-				if (st != asSet && st != asSequence) || len(v) < 2+cnt*w {
+				if (st < asSet || st > asConfedSet) || len(v) < 2+cnt*w {
 					return nil, notif(3, 11)
 				}
 				seg := asSegment{Type: st}
