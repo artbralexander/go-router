@@ -929,7 +929,22 @@ func (o *OSPF6) exchangeDone(n *ospf6Nbr) {
 	o.sendLSR(n)
 }
 
+// pruneRequests drops requests our database already satisfies, for example an
+// LSA that arrived by flooding from another neighbor while this one was loading.
+func (o *OSPF6) pruneRequests(n *ospf6Nbr) {
+	for k, req := range n.lsReq {
+		if ours := o.lsdb[k]; ours != nil && lsa6Compare(ours, req) >= 0 {
+			delete(n.lsReq, k)
+		}
+	}
+}
+
 func (o *OSPF6) sendLSR(n *ospf6Nbr) {
+	o.pruneRequests(n)
+	if n.state == nbrLoading && len(n.lsReq) == 0 {
+		o.setNbrState(n, nbrFull)
+		return
+	}
 	max := n.ifc.maxBody() / 12
 	var b []byte
 	cnt := 0
