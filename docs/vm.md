@@ -22,10 +22,10 @@ partition (syslinux) and an ext4 root, with the Hyper-V drivers (`hv_vmbus`, `hv
 
 ## Hyper-V
 
-From an elevated PowerShell:
+From PowerShell (the script asks for elevation; `-ExtraNics N` adds private-switch adapters, `-Replace` recreates an existing VM, `-NoStart` leaves it off):
 
 ```powershell
-.\vm\make-vm.ps1 -Start          # generation 1, 2 vCPU, 1 GiB, "Default Switch"
+.\vm\make-vm.ps1                 # elevates itself, generation 1, 2 vCPU, 1 GiB, "Default Switch", starts it
 vmconnect localhost bgprouter
 ```
 
