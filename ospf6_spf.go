@@ -506,7 +506,7 @@ func (o *OSPF6) spf() {
 				continue
 			}
 			for _, p := range ps {
-				if p.Opts&(ospf6PfxNU|ospf6PfxLA) != 0 {
+				if p.Opts&ospf6PfxNU != 0 { // FRR also installs LA-bit loopbacks, so we do
 					continue
 				}
 				r := &route6{kind: r6Intra, cost: v.dist + uint32(p.Metric), area: a.id, nhs: v.nhs}

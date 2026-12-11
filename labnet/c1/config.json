@@ -1,0 +1,159 @@
+{
+  "router_id": "10.255.0.1",
+  "api": "127.0.0.1:8179",
+  "ospf": {
+    "area": "0.0.0.0",
+    "interfaces": [
+      {
+        "address": "10.100.1.11",
+        "cost": 10
+      },
+      {
+        "address": "10.100.4.12",
+        "cost": 10
+      },
+      {
+        "address": "10.100.5.12",
+        "cost": 10
+      },
+      {
+        "address": "10.255.0.1",
+        "passive": true
+      }
+    ],
+    "redistribute": []
+  },
+  "ospf6": {
+    "area": "0.0.0.0",
+    "interfaces": [
+      {
+        "name": "fd00:100:1::11",
+        "network": "broadcast",
+        "cost": 10
+      },
+      {
+        "name": "fd00:100:4::12",
+        "network": "broadcast",
+        "cost": 10
+      },
+      {
+        "name": "fd00:100:5::12",
+        "network": "broadcast",
+        "cost": 10
+      },
+      {
+        "name": "fd00:255::1",
+        "passive": true
+      }
+    ],
+    "redistribute": []
+  },
+  "bgp": {
+    "asn": 65000,
+    "hold_time": 30,
+    "graceful_restart": true,
+    "networks": [],
+    "neighbors": [
+      {
+        "address": "10.255.0.2",
+        "remote_as": 65000,
+        "local_address": "10.255.0.1",
+        "description": "c2",
+        "families": [
+          "ipv4"
+        ]
+      },
+      {
+        "address": "fd00:255::2",
+        "remote_as": 65000,
+        "local_address": "fd00:255::1",
+        "description": "c2",
+        "families": [
+          "ipv6"
+        ]
+      },
+      {
+        "address": "10.255.0.3",
+        "remote_as": 65000,
+        "local_address": "10.255.0.1",
+        "description": "c3",
+        "families": [
+          "ipv4"
+        ],
+        "route_reflector_client": true
+      },
+      {
+        "address": "fd00:255::3",
+        "remote_as": 65000,
+        "local_address": "fd00:255::1",
+        "description": "c3",
+        "families": [
+          "ipv6"
+        ],
+        "route_reflector_client": true
+      },
+      {
+        "address": "10.255.0.4",
+        "remote_as": 65000,
+        "local_address": "10.255.0.1",
+        "description": "c4",
+        "families": [
+          "ipv4"
+        ],
+        "route_reflector_client": true
+      },
+      {
+        "address": "fd00:255::4",
+        "remote_as": 65000,
+        "local_address": "fd00:255::1",
+        "description": "c4",
+        "families": [
+          "ipv6"
+        ],
+        "route_reflector_client": true
+      },
+      {
+        "address": "10.255.0.5",
+        "remote_as": 65000,
+        "local_address": "10.255.0.1",
+        "description": "e1",
+        "families": [
+          "ipv4"
+        ],
+        "route_reflector_client": true
+      },
+      {
+        "address": "fd00:255::5",
+        "remote_as": 65000,
+        "local_address": "fd00:255::1",
+        "description": "e1",
+        "families": [
+          "ipv6"
+        ],
+        "route_reflector_client": true
+      },
+      {
+        "address": "10.255.0.6",
+        "remote_as": 65000,
+        "local_address": "10.255.0.1",
+        "description": "e2",
+        "families": [
+          "ipv4"
+        ],
+        "route_reflector_client": true
+      },
+      {
+        "address": "fd00:255::6",
+        "remote_as": 65000,
+        "local_address": "fd00:255::1",
+        "description": "e2",
+        "families": [
+          "ipv6"
+        ],
+        "route_reflector_client": true
+      }
+    ],
+    "redistribute": [],
+    "cluster_id": "10.255.0.100"
+  }
+}

@@ -1,0 +1,96 @@
+{
+  "router_id": "10.255.0.3",
+  "api": "127.0.0.1:8179",
+  "ospf": {
+    "area": "0.0.0.0",
+    "interfaces": [
+      {
+        "address": "10.100.2.12",
+        "cost": 10
+      },
+      {
+        "address": "10.100.3.11",
+        "cost": 10
+      },
+      {
+        "address": "10.100.7.12",
+        "cost": 10
+      },
+      {
+        "address": "10.255.0.3",
+        "passive": true
+      }
+    ],
+    "redistribute": []
+  },
+  "ospf6": {
+    "area": "0.0.0.0",
+    "interfaces": [
+      {
+        "name": "fd00:100:2::12",
+        "network": "broadcast",
+        "cost": 10
+      },
+      {
+        "name": "fd00:100:3::11",
+        "network": "broadcast",
+        "cost": 10
+      },
+      {
+        "name": "fd00:100:7::12",
+        "network": "broadcast",
+        "cost": 10
+      },
+      {
+        "name": "fd00:255::3",
+        "passive": true
+      }
+    ],
+    "redistribute": []
+  },
+  "bgp": {
+    "asn": 65000,
+    "hold_time": 30,
+    "graceful_restart": true,
+    "networks": [],
+    "neighbors": [
+      {
+        "address": "10.255.0.1",
+        "remote_as": 65000,
+        "local_address": "10.255.0.3",
+        "description": "c1",
+        "families": [
+          "ipv4"
+        ]
+      },
+      {
+        "address": "fd00:255::1",
+        "remote_as": 65000,
+        "local_address": "fd00:255::3",
+        "description": "c1",
+        "families": [
+          "ipv6"
+        ]
+      },
+      {
+        "address": "10.255.0.2",
+        "remote_as": 65000,
+        "local_address": "10.255.0.3",
+        "description": "c2",
+        "families": [
+          "ipv4"
+        ]
+      },
+      {
+        "address": "fd00:255::2",
+        "remote_as": 65000,
+        "local_address": "fd00:255::3",
+        "description": "c2",
+        "families": [
+          "ipv6"
+        ]
+      }
+    ],
+    "redistribute": []
+  }
+}

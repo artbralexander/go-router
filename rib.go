@@ -100,6 +100,22 @@ type MainRIB struct {
 	// split them); nil means every interface.
 	connected func(ifname string) bool
 	name      string // "" for the default VRF
+
+	// Recursive next hops (iBGP loopbacks, static routes through a remote
+	// gateway): the FIB gets the IGP route's gateway and interface. deps maps a
+	// next hop to the prefixes that resolve through it, so they are reprogrammed
+	// when the route to it changes; resCache memoizes lookups per generation.
+	deps     map[netip.Addr]map[netip.Prefix]struct{}
+	resGen   uint64
+	resCache map[netip.Addr]resolved
+}
+
+// resolved is the outcome of resolving one next hop.
+type resolved struct {
+	gen    uint64
+	paths  []PathNH // nil with ok: the next hop is directly connected
+	ok     bool
+	direct bool
 }
 
 // ribEntry is everything known about one prefix. Routes are immutable once
@@ -280,6 +296,10 @@ func (m *MainRIB) reselect(p netip.Prefix) bool {
 	if len(e.cands) == 0 && e.inst == nil {
 		delete(m.table, p)
 	}
+	if changed && ((old != nil && old.Proto != "bgp") || (best != nil && best.Proto != "bgp")) {
+		m.resGen++
+		m.resyncDeps(p)
+	}
 	return changed
 }
 
@@ -288,6 +308,9 @@ func (m *MainRIB) syncFIB(e *ribEntry, p netip.Prefix, best *Route) {
 	want := best
 	if want != nil && (want.Proto == "connected" || !want.NextHop.IsValid()) {
 		want = nil
+	}
+	if want != nil && want.needsResolve() {
+		want = m.resolveRoute(p, want)
 	}
 	if want != nil && inst != nil && want.same(inst) {
 		return
@@ -448,4 +471,145 @@ func prefixLess(a, b netip.Prefix) bool {
 		return c < 0
 	}
 	return a.Bits() < b.Bits()
+}
+
+// needsResolve reports whether the next hop may be several hops away.
+func (r *Route) needsResolve() bool {
+	return (r.Proto == "bgp" || r.Proto == "static") && r.Ifindex == 0 && !r.Onlink && r.Encap == "" &&
+		r.NextHop.IsValid() && !r.NextHop.IsLinkLocalUnicast()
+}
+
+// lookupIGP is a longest-prefix lookup that ignores BGP routes (a BGP route
+// must not resolve through another BGP route). Caller holds mu.
+func (m *MainRIB) lookupIGP(a netip.Addr) (*Route, bool) {
+	fam, maxBits := 0, 32
+	if a.Is6() {
+		fam, maxBits = 1, 128
+	}
+	for bits := maxBits; bits >= 0; bits-- {
+		if m.nlen[fam][bits] == 0 {
+			continue
+		}
+		p, err := a.Prefix(bits)
+		if err != nil {
+			continue
+		}
+		if e := m.table[p]; e != nil && e.sel != nil && e.sel.Proto != "bgp" {
+			return e.sel, true
+		}
+	}
+	return nil, false
+}
+
+// resolveHop resolves one next hop to directly reachable gateways.
+func (m *MainRIB) resolveHop(a netip.Addr, depth int) resolved {
+	if c, ok := m.resCache[a]; ok && c.gen == m.resGen && depth == 0 {
+		return c
+	}
+	out := resolved{gen: m.resGen}
+	if depth < 4 {
+		if r, ok := m.lookupIGP(a); ok {
+			switch {
+			case r.Proto == "connected":
+				out.ok, out.direct = true, true
+			default:
+				for _, pa := range r.paths() {
+					if pa.Addr.IsValid() && pa.Ifindex == 0 && !pa.Addr.IsLinkLocalUnicast() {
+						sub := m.resolveHop(pa.Addr, depth+1)
+						if !sub.ok {
+							continue
+						}
+						if sub.direct {
+							out.paths = append(out.paths, pa)
+						} else {
+							out.paths = append(out.paths, sub.paths...)
+						}
+					} else if pa.Addr.IsValid() || pa.Ifindex != 0 {
+						out.paths = append(out.paths, pa)
+					}
+				}
+				out.ok = len(out.paths) > 0
+			}
+		}
+	}
+	if depth == 0 {
+		if m.resCache == nil || len(m.resCache) > 4096 {
+			m.resCache = map[netip.Addr]resolved{}
+		}
+		m.resCache[a] = out
+	}
+	return out
+}
+
+// resolveRoute returns the route to program for r: itself when its next hop
+// is on a connected network, a copy through the IGP gateway otherwise, or nil
+// while the next hop is unreachable. The dependency is recorded either way.
+func (m *MainRIB) resolveRoute(p netip.Prefix, r *Route) *Route {
+	hops := r.paths()
+	var out []PathNH
+	direct := true
+	for _, h := range hops {
+		if m.deps == nil {
+			m.deps = map[netip.Addr]map[netip.Prefix]struct{}{}
+		}
+		if m.deps[h.Addr] == nil {
+			m.deps[h.Addr] = map[netip.Prefix]struct{}{}
+		}
+		m.deps[h.Addr][p] = struct{}{}
+		rs := m.resolveHop(h.Addr, 0)
+		switch {
+		case !rs.ok:
+		case rs.direct:
+			out = appendPath(out, h)
+		default:
+			direct = false
+			for _, x := range rs.paths {
+				out = appendPath(out, x)
+			}
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	if direct && len(out) == len(hops) {
+		return r
+	}
+	cp := *r
+	cp.NextHop, cp.Ifindex, cp.Alt = out[0].Addr, out[0].Ifindex, nil
+	if len(out) > 1 {
+		cp.Alt = out[1:]
+	}
+	return &cp
+}
+
+func appendPath(l []PathNH, p PathNH) []PathNH {
+	for _, x := range l {
+		if x.Addr == p.Addr && x.Ifindex == p.Ifindex {
+			return l
+		}
+	}
+	if len(l) >= 8 {
+		return l
+	}
+	return append(l, p)
+}
+
+// resyncDeps reprograms the routes whose next hop is covered by the changed prefix p.
+func (m *MainRIB) resyncDeps(p netip.Prefix) {
+	for nh, set := range m.deps {
+		if !p.Contains(nh) {
+			continue
+		}
+		for q := range set {
+			e := m.table[q]
+			if e == nil || e.sel == nil || !e.sel.needsResolve() {
+				delete(set, q)
+				continue
+			}
+			m.syncFIB(e, q, e.sel)
+		}
+		if len(set) == 0 {
+			delete(m.deps, nh)
+		}
+	}
 }

@@ -442,6 +442,7 @@ func TestISISOriginateAndParse(t *testing.T) {
 func TestMainRIBSelection(t *testing.T) {
 	f := &fakeFIB{routes: map[netip.Prefix]Route{}}
 	m := newMainRIB(f)
+	m.Set(&Route{Prefix: pfx("10.0.0.0/24"), Proto: "connected", Ifindex: 2}) // next hops must be reachable
 	p := pfx("192.168.1.0/24")
 	m.Set(&Route{Prefix: p, NextHop: ip("10.0.0.2"), Proto: "isis", Distance: distISIS, Metric: 20})
 	m.Set(&Route{Prefix: p, NextHop: ip("10.0.0.3"), Proto: "ospf", Distance: distOSPF, Metric: 30})

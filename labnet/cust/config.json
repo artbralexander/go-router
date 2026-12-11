@@ -1,0 +1,48 @@
+{
+  "router_id": "10.255.0.21",
+  "api": "127.0.0.1:8179",
+  "bgp": {
+    "asn": 65300,
+    "hold_time": 30,
+    "graceful_restart": true,
+    "networks": [
+      "198.51.100.0/24",
+      "2001:db8:300::/48"
+    ],
+    "neighbors": [
+      {
+        "address": "10.100.11.11",
+        "remote_as": 65000,
+        "description": "e1",
+        "families": [
+          "ipv4"
+        ]
+      },
+      {
+        "address": "fd00:100:11::11",
+        "remote_as": 65000,
+        "description": "e1-v6",
+        "families": [
+          "ipv6"
+        ]
+      },
+      {
+        "address": "10.100.12.11",
+        "remote_as": 65000,
+        "description": "e2",
+        "families": [
+          "ipv4"
+        ]
+      },
+      {
+        "address": "fd00:100:12::11",
+        "remote_as": 65000,
+        "description": "e2-v6",
+        "families": [
+          "ipv6"
+        ]
+      }
+    ],
+    "redistribute": []
+  }
+}

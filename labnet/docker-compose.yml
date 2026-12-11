@@ -1,0 +1,186 @@
+name: bgpnet
+
+x-frr: &frr
+  image: quay.io/frrouting/frr:10.2.1
+  privileged: true
+  entrypoint: ["/bin/sh", "/frr-start.sh"]
+  command: []
+  sysctls: [net.ipv4.ip_forward=1, net.ipv6.conf.all.disable_ipv6=0, net.ipv6.conf.all.forwarding=1]
+
+x-go: &go
+  image: bgplab-gorouter
+  cap_add: [NET_ADMIN, NET_RAW, SYS_ADMIN]
+  entrypoint: ["/bin/sh", "/go-start.sh"]
+  sysctls: [net.ipv4.ip_forward=1, net.ipv4.conf.all.rp_filter=0, net.ipv6.conf.all.disable_ipv6=0]
+
+services:
+  c1:
+    <<: *go
+    container_name: n-c1
+    hostname: c1
+    environment:
+      LO_ADDRS: "10.255.0.1/32 fd00:255::1/128"
+    volumes:
+      - ./c1/config.json:/etc/bgprouter/config.json:ro
+      - ./go-start.sh:/go-start.sh:ro
+    networks:
+      l1: {ipv4_address: 10.100.1.11, ipv6_address: "fd00:100:1::11"}
+      l4: {ipv4_address: 10.100.4.12, ipv6_address: "fd00:100:4::12"}
+      l5: {ipv4_address: 10.100.5.12, ipv6_address: "fd00:100:5::12"}
+
+  c2:
+    <<: *frr
+    container_name: n-c2
+    hostname: c2
+    environment:
+      IFMAP:  "10.100.1.12:l1 10.100.2.11:l2 10.100.6.12:l6"
+    volumes:
+      - ./frr-start.sh:/frr-start.sh:ro
+      - ../lab/daemons:/etc/frr/daemons
+      - ../lab/vtysh.conf:/etc/frr/vtysh.conf
+      - ./c2/frr.conf:/etc/frr/frr.conf
+    networks:
+      l1: {ipv4_address: 10.100.1.12, ipv6_address: "fd00:100:1::12"}
+      l2: {ipv4_address: 10.100.2.11, ipv6_address: "fd00:100:2::11"}
+      l6: {ipv4_address: 10.100.6.12, ipv6_address: "fd00:100:6::12"}
+
+  c3:
+    <<: *go
+    container_name: n-c3
+    hostname: c3
+    environment:
+      LO_ADDRS: "10.255.0.3/32 fd00:255::3/128"
+    volumes:
+      - ./c3/config.json:/etc/bgprouter/config.json:ro
+      - ./go-start.sh:/go-start.sh:ro
+    networks:
+      l2: {ipv4_address: 10.100.2.12, ipv6_address: "fd00:100:2::12"}
+      l3: {ipv4_address: 10.100.3.11, ipv6_address: "fd00:100:3::11"}
+      l7: {ipv4_address: 10.100.7.12, ipv6_address: "fd00:100:7::12"}
+
+  c4:
+    <<: *frr
+    container_name: n-c4
+    hostname: c4
+    environment:
+      IFMAP:  "10.100.3.12:l3 10.100.4.11:l4 10.100.8.12:l8"
+    volumes:
+      - ./frr-start.sh:/frr-start.sh:ro
+      - ../lab/daemons:/etc/frr/daemons
+      - ../lab/vtysh.conf:/etc/frr/vtysh.conf
+      - ./c4/frr.conf:/etc/frr/frr.conf
+    networks:
+      l3: {ipv4_address: 10.100.3.12, ipv6_address: "fd00:100:3::12"}
+      l4: {ipv4_address: 10.100.4.11, ipv6_address: "fd00:100:4::11"}
+      l8: {ipv4_address: 10.100.8.12, ipv6_address: "fd00:100:8::12"}
+
+  e1:
+    <<: *go
+    container_name: n-e1
+    hostname: e1
+    environment:
+      LO_ADDRS: "10.255.0.5/32 fd00:255::5/128"
+    volumes:
+      - ./e1/config.json:/etc/bgprouter/config.json:ro
+      - ./go-start.sh:/go-start.sh:ro
+    networks:
+      l5: {ipv4_address: 10.100.5.11, ipv6_address: "fd00:100:5::11"}
+      l6: {ipv4_address: 10.100.6.11, ipv6_address: "fd00:100:6::11"}
+      l9: {ipv4_address: 10.100.9.11, ipv6_address: "fd00:100:9::11"}
+      l11: {ipv4_address: 10.100.11.11, ipv6_address: "fd00:100:11::11"}
+
+  e2:
+    <<: *frr
+    container_name: n-e2
+    hostname: e2
+    environment:
+      IFMAP:  "10.100.7.11:l7 10.100.8.11:l8 10.100.10.11:l10 10.100.12.11:l12"
+    volumes:
+      - ./frr-start.sh:/frr-start.sh:ro
+      - ../lab/daemons:/etc/frr/daemons
+      - ../lab/vtysh.conf:/etc/frr/vtysh.conf
+      - ./e2/frr.conf:/etc/frr/frr.conf
+    networks:
+      l7: {ipv4_address: 10.100.7.11, ipv6_address: "fd00:100:7::11"}
+      l8: {ipv4_address: 10.100.8.11, ipv6_address: "fd00:100:8::11"}
+      l10: {ipv4_address: 10.100.10.11, ipv6_address: "fd00:100:10::11"}
+      l12: {ipv4_address: 10.100.12.11, ipv6_address: "fd00:100:12::11"}
+
+  isp1:
+    <<: *frr
+    container_name: n-isp1
+    hostname: isp1
+    environment:
+      IFMAP:  "10.100.9.12:l9"
+    volumes:
+      - ./frr-start.sh:/frr-start.sh:ro
+      - ../lab/daemons:/etc/frr/daemons
+      - ../lab/vtysh.conf:/etc/frr/vtysh.conf
+      - ./isp1/frr.conf:/etc/frr/frr.conf
+    networks:
+      l9: {ipv4_address: 10.100.9.12, ipv6_address: "fd00:100:9::12"}
+
+  isp2:
+    <<: *frr
+    container_name: n-isp2
+    hostname: isp2
+    environment:
+      IFMAP:  "10.100.10.12:l10"
+    volumes:
+      - ./frr-start.sh:/frr-start.sh:ro
+      - ../lab/daemons:/etc/frr/daemons
+      - ../lab/vtysh.conf:/etc/frr/vtysh.conf
+      - ./isp2/frr.conf:/etc/frr/frr.conf
+    networks:
+      l10: {ipv4_address: 10.100.10.12, ipv6_address: "fd00:100:10::12"}
+
+  cust:
+    <<: *go
+    container_name: n-cust
+    hostname: cust
+    environment:
+      LO_ADDRS: "10.255.0.21/32 fd00:255::21/128 198.51.100.1/24 2001:db8:300::1/48"
+    volumes:
+      - ./cust/config.json:/etc/bgprouter/config.json:ro
+      - ./go-start.sh:/go-start.sh:ro
+    networks:
+      l11: {ipv4_address: 10.100.11.12, ipv6_address: "fd00:100:11::12"}
+      l12: {ipv4_address: 10.100.12.12, ipv6_address: "fd00:100:12::12"}
+
+networks:
+  l1:
+    enable_ipv6: true
+    ipam: {config: [{subnet: 10.100.1.0/24}, {subnet: "fd00:100:1::/64"}]}
+  l2:
+    enable_ipv6: true
+    ipam: {config: [{subnet: 10.100.2.0/24}, {subnet: "fd00:100:2::/64"}]}
+  l3:
+    enable_ipv6: true
+    ipam: {config: [{subnet: 10.100.3.0/24}, {subnet: "fd00:100:3::/64"}]}
+  l4:
+    enable_ipv6: true
+    ipam: {config: [{subnet: 10.100.4.0/24}, {subnet: "fd00:100:4::/64"}]}
+  l5:
+    enable_ipv6: true
+    ipam: {config: [{subnet: 10.100.5.0/24}, {subnet: "fd00:100:5::/64"}]}
+  l6:
+    enable_ipv6: true
+    ipam: {config: [{subnet: 10.100.6.0/24}, {subnet: "fd00:100:6::/64"}]}
+  l7:
+    enable_ipv6: true
+    ipam: {config: [{subnet: 10.100.7.0/24}, {subnet: "fd00:100:7::/64"}]}
+  l8:
+    enable_ipv6: true
+    ipam: {config: [{subnet: 10.100.8.0/24}, {subnet: "fd00:100:8::/64"}]}
+  l9:
+    enable_ipv6: true
+    ipam: {config: [{subnet: 10.100.9.0/24}, {subnet: "fd00:100:9::/64"}]}
+  l10:
+    enable_ipv6: true
+    ipam: {config: [{subnet: 10.100.10.0/24}, {subnet: "fd00:100:10::/64"}]}
+  l11:
+    enable_ipv6: true
+    ipam: {config: [{subnet: 10.100.11.0/24}, {subnet: "fd00:100:11::/64"}]}
+  l12:
+    enable_ipv6: true
+    ipam: {config: [{subnet: 10.100.12.0/24}, {subnet: "fd00:100:12::/64"}]}
