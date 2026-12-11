@@ -1,5 +1,6 @@
 {
   "hostname": "bgprouter",
   "router_id": "10.255.255.1",
-  "api": "127.0.0.1:8179"
+  "api": "127.0.0.1:8179",
+  "interface_naming": "cisco"
 }

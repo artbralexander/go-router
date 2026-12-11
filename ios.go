@@ -570,6 +570,10 @@ func buildIOSGrammar() map[string]*cliNode {
 	g[modeGlobal] = kw("", "",
 		kw("hostname", "Set system's network name",
 			param("WORD", "This system's network name").set(func(b *iosB, t []string) error { b.c.Hostname = t[1]; return nil })),
+		kw("service", "Modify use of network based services",
+			kw("interface-naming", "How interfaces are named in the configuration and the CLI",
+				kw("cisco", "GigabitEthernet0/0/1, Port-channel1, Vlan10").set(func(b *iosB, _ []string) error { b.c.InterfaceNaming = namingCisco; return nil }),
+				kw("linux", "eth1, po1, vlan10 (the kernel's names)").set(func(b *iosB, _ []string) error { b.c.InterfaceNaming = namingLinux; return nil }))),
 		kw("router-id", "Router identifier for all routing protocols",
 			param("A.B.C.D", "Router ID").set(func(b *iosB, t []string) error { b.c.RouterID = t[1]; return nil })),
 		kw("fib-install", "Install selected routes in the kernel").negatable().set(func(b *iosB, t []string) error {
@@ -854,6 +858,12 @@ func buildIOSGrammar() map[string]*cliNode {
 				b.ifConf(b.iface).Description = t[1]
 				return nil
 			})),
+		kw("encapsulation", "Set encapsulation type for an interface",
+			kw("dot1q", "IEEE 802.1Q Virtual LAN (subinterfaces)",
+				param("<1-4094>", "VLAN id").set(func(b *iosB, t []string) error {
+					b.ifConf(b.iface).VLANID = atoi(t[2])
+					return nil
+				}))),
 		kw("ip", "Interface Internet Protocol config commands",
 			kw("pim", "PIM interface commands",
 				kw("sparse-mode", "Enable PIM sparse mode on the interface").set(func(b *iosB, _ []string) error { b.pimIf(b.iface); return nil }),
@@ -1913,6 +1923,7 @@ func isJSONConfig(data []byte) bool {
 
 // parseIOS interprets IOS-style configuration text into a validated Config.
 func parseIOS(text string) (*Config, error) {
+	text = ifaceTextToLinux(text)
 	b := &iosB{c: &Config{}, autocfg: map[string]bool{}}
 	g := iosGrammar()
 	var walk func(ls []*cfgLine, mode string) error
@@ -2049,7 +2060,17 @@ func (b *iosB) finish() error {
 
 // renderIOS renders a Config as IOS-style text. It is the inverse of
 // parseIOS: parseIOS(renderIOS(c)) describes the same router.
+// renderIOS prints the configuration as IOS text, with Cisco-style interface names if the
+// configuration asks for them.
 func renderIOS(c *Config) string {
+	text := renderIOSLinux(c)
+	if c.InterfaceNaming == namingCisco {
+		text = ifaceTextToCisco(text)
+	}
+	return text
+}
+
+func renderIOSLinux(c *Config) string {
 	var b strings.Builder
 	w := func(depth int, f string, a ...any) {
 		b.WriteString(strings.Repeat(" ", depth))
@@ -2059,6 +2080,9 @@ func renderIOS(c *Config) string {
 	sep := func() { b.WriteString("!\n") }
 	if c.Hostname != "" {
 		w(0, "hostname %s", c.Hostname)
+	}
+	if c.InterfaceNaming == namingCisco {
+		w(0, "service interface-naming cisco")
 	}
 	w(0, "router-id %s", c.RouterID)
 	if c.IPForwarding != nil {
@@ -2187,6 +2211,9 @@ func renderIOS(c *Config) string {
 		touch(ic.Name)
 		if ic.VRF != "" {
 			add(ic.Name, "vrf forwarding "+ic.VRF)
+		}
+		if ic.VLANID != 0 {
+			add(ic.Name, fmt.Sprintf("encapsulation dot1q %d", ic.VLANID))
 		}
 		if ic.Description != "" {
 			add(ic.Name, "description "+ic.Description)

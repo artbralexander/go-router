@@ -61,6 +61,23 @@ interface eth1
 An interface may be referenced by name or by one of its addresses: `interface 10.91.2.2`
 selects the interface that owns that address.
 
+### Cisco interface names and subinterfaces
+
+```
+service interface-naming cisco     ! or linux (the default)
+interface GigabitEthernet0/0/1.100
+ encapsulation dot1q 100
+ ip address 10.0.100.1 255.255.255.0
+```
+
+With `service interface-naming cisco` (JSON `"interface_naming": "cisco"`, the VM image
+default) configuration text and CLI output show `GigabitEthernet0/0/N` for `ethN`,
+`Port-channelN` for `poN` and `VlanN` for `vlanN`. Kernel names stay `ethN` etc. Every
+spelling (`Gi0/0/1`, `gigabitEthernet0/0/1`, `eth1`) is accepted as input in either mode.
+A subinterface `PARENT.N` is an 802.1Q VLAN device on its parent; `encapsulation dot1q N`
+sets the tag (default: the number after the dot). The parent must not be a switchport,
+bridge-group or channel member, and a vlan interface cannot have subinterfaces.
+
 ## Static routes
 
 ```

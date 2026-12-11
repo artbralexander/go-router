@@ -166,10 +166,10 @@ func (s *cfgSession) handle(line string) (bool, error) {
 		return errors.Is(err, errExit), nil
 	case "no":
 		s.batch = append(s.batch, line)
-		s.negate(rest)
+		s.negate(s.c.nameLine(rest))
 	default:
 		s.batch = append(s.batch, line)
-		s.set(line)
+		s.set(s.c.nameLine(line))
 	}
 	s.after()
 	s.settle()
@@ -236,7 +236,34 @@ func (s *cfgSession) apply(text string) error {
 	if s.c.applied != "policy" {
 		s.c.waitBack()
 	}
+	was := s.c.cisco
+	s.c.refreshNaming()
+	if s.c.cisco != was { // "interface-naming" changed: the tree must be spelled the new way
+		s.respell()
+	}
 	return nil
+}
+
+// respell rereads the configuration after the naming scheme changed and goes back to the
+// mode the session was in.
+func (s *cfgSession) respell() {
+	text, err := s.c.getText("/api/config/ios")
+	if err != nil {
+		return
+	}
+	sn := s.snapshot()
+	for i, p := range sn.path {
+		sn.path[i] = displayName(p, s.c.cisco)
+	}
+	sn.text = text
+	s.restore(sn)
+	s.good = s.snapshot()
+	s.cur = renderCfgTree(s.tree)
+}
+
+// nameLine spells the interface names in a typed line the way the router shows them.
+func (c *cliCtx) nameLine(line string) string {
+	return mapIfaceText(line, func(s string) string { return displayName(s, c.cisco) })
 }
 
 // leave finishes configuration mode: what was entered is applied, and a note says whether

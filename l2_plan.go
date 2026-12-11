@@ -28,6 +28,8 @@ type l2Link struct {
 	BondMode string // for bonds: 802.3ad, balance-xor
 	LACPRate string // for bonds: slow or fast
 	Hash     string // for bonds: xmit_hash_policy
+	VLAN     int    // for VLAN devices: the 802.1Q id
+	Parent   string // for VLAN devices: the underlying device
 }
 
 type vlanFlags struct{ PVID, Untagged bool }
@@ -123,6 +125,18 @@ func planL2(cfg *Config, st l2State) ([]l2Cmd, error) {
 		}
 	}
 	sort.Ints(svis)
+	type subDev struct {
+		name, parent string
+		vlan         int
+	}
+	var subs []subDev
+	for _, ic := range cfg.Interfaces {
+		if parent, _, ok := subInterface(ic.Name); ok {
+			subs = append(subs, subDev{ic.Name, parent, ic.vlan()})
+			want[ic.Name] = true
+		}
+	}
+	sort.Slice(subs, func(i, j int) bool { return subs[i].name < subs[j].name })
 
 	// ---- remove what an earlier configuration created
 	var gone []string
@@ -259,6 +273,21 @@ func planL2(cfg *Config, st l2State) ([]l2Cmd, error) {
 		run("ip", "link", "set", dev, "alias", l2Alias)
 		run("bridge", "vlan", "add", "dev", switchBridge, "vid", strconv.Itoa(id), "self")
 		run("ip", "link", "set", dev, "up")
+	}
+
+	// ---- subinterfaces: 802.1Q devices on routed ports (GigabitEthernet0/0/1.100)
+	for _, sd := range subs {
+		lk, exists := st.Links[sd.name]
+		if exists && lk.Alias == l2Alias && (lk.VLAN != sd.vlan || lk.Parent != sd.parent) && lk.Kind == "vlan" {
+			run("ip", "link", "del", sd.name) // the tag or the parent changed
+			exists = false
+		}
+		if !exists {
+			run("ip", "link", "add", "link", sd.parent, "name", sd.name, "type", "vlan", "id", strconv.Itoa(sd.vlan))
+			run("ip", "link", "set", sd.name, "alias", l2Alias)
+		}
+		soft("ip", "link", "set", sd.parent, "up")
+		run("ip", "link", "set", sd.name, "up")
 	}
 
 	// ---- enslave: bond members first, then everything into bridges

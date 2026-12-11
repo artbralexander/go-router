@@ -71,6 +71,15 @@ wait_for 60 "DUT sees sw2 over the bridged trunk (bridge capability)" sh -c "doc
 wait_for 60 "sw2 sees the DUT" sh -c "docker exec $L ip netns exec sw2 bgprouter cli -c 'show lldp neighbors' | grep -q dut"
 wait_for 60 "DUT sees sw3 through the port-channel members" sh -c "docker exec $L bgprouter cli -c 'show lldp neighbors' | grep -q sw3"
 
+echo "== subinterfaces and Cisco names =="
+wait_for 30 "x1.50 is an 802.1Q device with id 50 on x1" sh -c "docker exec $L ip -d link show x1.50 | grep -q 'vlan protocol 802.1Q id 50' && docker exec $L ip -d link show x1.50 | grep -q '@x1'"
+check "x1.50 carries the configured address" sh -c "docker exec $L ip -4 addr show x1.50 | grep -q '10.98.0.1/30'"
+wait_for 30 "the router reaches lp through the tagged subinterface" sh -c "docker exec $L ping -c2 -W2 -I x1.50 10.98.0.2"
+check "tagged traffic: lp sees VLAN 50 frames only on its x1b.50" sh -c "docker exec $L ip netns exec lp ip -s link show x1b.50 | grep -A1 'RX:' | tail -1 | grep -qv '^ *0 '"
+check "x1.50 is not announced by LLDP (no neighbor on it)" sh -c "! docker exec $L bgprouter cli -c 'show lldp neighbors' | grep -q 'x1.50'"
+check "CLI: configure a second subinterface with Cisco spelling and it exists at once" sh -c "docker exec $L bgprouter cli -c 'configure terminal' -c 'interface x1.60' -c 'encapsulation dot1q 60' -c 'ip address 10.97.0.1 255.255.255.252' -c 'end' && sleep 8 && docker exec $L ip -d link show x1.60 | grep -q 'id 60'"
+check "CLI: removing it deletes the device" sh -c "docker exec $L bgprouter cli -c 'configure terminal' -c 'no interface x1.60' -c 'end' && sleep 8 && ! docker exec $L ip link show x1.60"
+
 echo "== configuration from the CLI =="
 check "protected ports: h1 and h2 can no longer talk" sh -c "docker exec $L bgprouter cli -c 'configure terminal' -c 'interface p1' -c 'switchport protected' -c 'exit' -c 'interface p2' -c 'switchport protected' -c 'end' && sleep 8 && ! docker exec $L ip netns exec h1 ping -c2 -W2 10.10.0.12"
 check "removing 'switchport protected' restores it" sh -c "docker exec $L bgprouter cli -c 'configure terminal' -c 'interface p1' -c 'no switchport protected' -c 'exit' -c 'interface p2' -c 'no switchport protected' -c 'end' && sleep 8 && docker exec $L ip netns exec h1 ping -c3 -W2 10.10.0.12"

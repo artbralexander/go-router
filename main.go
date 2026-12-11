@@ -471,7 +471,7 @@ func (r *Router) apiHandler() http.Handler {
 		}
 		js(w, map[string]any{"Hostname": host, "RouterID": r.config().routerID.String(), "Version": version,
 			"GoVersion": runtime.Version(), "Uptime": time.Since(r.started).Round(time.Second).String(),
-			"Protocols": protos, "ASN": asn, "hostname": host})
+			"Protocols": protos, "ASN": asn, "hostname": host, "interface_naming": r.config().InterfaceNaming})
 	})
 	mux.HandleFunc("/api/config", func(w http.ResponseWriter, _ *http.Request) {
 		c := *r.config()

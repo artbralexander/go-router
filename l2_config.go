@@ -101,10 +101,13 @@ var (
 	bgIfRE    = regexp.MustCompile(`^bg([0-9]{1,4})$`)
 	poIfRE    = regexp.MustCompile(`^po([0-9]{1,4})$`)
 	macRE     = regexp.MustCompile(`^[0-9a-fA-F]{2}(:[0-9a-fA-F]{2}){5}$`)
-	managedRE = regexp.MustCompile(`^(sw0|bg[0-9]+|po[0-9]+|vlan[0-9]+)$`)
+	managedRE = regexp.MustCompile(`^(sw0|bg[0-9]+|po[0-9]+|vlan[0-9]+|[a-z][a-z0-9_-]*[0-9]\.[0-9]{1,4})$`)
 )
 
 func (c *L2Config) port(name string) *L2Port {
+	if c == nil {
+		return nil
+	}
 	for i := range c.Ports {
 		if c.Ports[i].Name == name {
 			return &c.Ports[i]

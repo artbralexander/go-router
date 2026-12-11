@@ -52,6 +52,7 @@ type cliCtx struct {
 	clock    func() time.Time
 	readLine func(prompt string) (string, error) // input for configure terminal
 	pending  func() bool                         // more input is already waiting (a paste or a script)
+	cisco    bool                                // "interface-naming cisco": show and accept IOS interface names
 	cur      *cliNode                            // grammar of the current mode (nil = exec)
 	vrf      string                              // VRF of the running show command ("" = default)
 	// capture runs a command and returns its output (tests replace it; nil = exec).
@@ -59,7 +60,37 @@ type cliCtx struct {
 }
 
 // apiPath adds the current VRF to an API path.
+// refreshNaming reads the interface naming scheme from the router.
+func (c *cliCtx) refreshNaming() {
+	var sys map[string]any
+	if c.get("/api/system", &sys) == nil {
+		n, _ := sys["interface_naming"].(string)
+		c.cisco = n == namingCisco
+	}
+}
+
+// kernelQuery turns interface names typed in IOS form (GigabitEthernet0/0/1) in a request's
+// query into the kernel's names (eth1), which is what the API speaks.
+func kernelQuery(path string) string {
+	i := strings.Index(path, "?")
+	if i < 0 {
+		return path
+	}
+	q, err := url.ParseQuery(path[i+1:])
+	if err != nil {
+		return path
+	}
+	for k, vs := range q {
+		for j, v := range vs {
+			vs[j] = linuxName(v)
+		}
+		q[k] = vs
+	}
+	return path[:i] + "?" + q.Encode()
+}
+
 func (c *cliCtx) apiPath(path string) string {
+	path = kernelQuery(path)
 	if c.vrf == "" {
 		return path
 	}
@@ -561,6 +592,7 @@ func runCLI(args []string) int {
 		}
 	}
 	c := &cliCtx{api: api, out: os.Stdout, host: "router"}
+	c.refreshNaming()
 	var sys map[string]any
 	if err := c.get("/api/system", &sys); err == nil {
 		if h, ok := sys["hostname"].(string); ok && h != "" {
@@ -723,6 +755,7 @@ func (c *cliCtx) exec(root *cliNode, line string) error {
 	if op != "" {
 		return c.runFiltered(func() error { return c.exec(root, cmd) }, op, arg)
 	}
+	line = c.nameLine(cmd) // gi0/0/1 and eth1 both mean what the router calls the port
 	n, args, err := parse(root, line)
 	if err != nil {
 		var ce *cliError
@@ -751,6 +784,13 @@ func (c *cliCtx) get(path string, v any) error {
 	if resp.StatusCode != 200 {
 		b, _ := io.ReadAll(resp.Body)
 		return errors.New(strings.TrimSpace(string(b)))
+	}
+	if c.cisco { // interface names come back as GigabitEthernet0/0/1
+		b, err := io.ReadAll(resp.Body)
+		if err != nil {
+			return err
+		}
+		return json.Unmarshal(ifaceJSONToCisco(b), v)
 	}
 	return json.NewDecoder(resp.Body).Decode(v)
 }

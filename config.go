@@ -11,30 +11,33 @@ import (
 
 // Config is the top-level router configuration (JSON).
 type Config struct {
-	Hostname      string          `json:"hostname,omitempty"`
-	RouterID      string          `json:"router_id"`
-	API           string          `json:"api"`
-	InstallRoutes *bool           `json:"install_routes"`
-	BGP           *BGPConfig      `json:"bgp"`
-	OSPF          *OSPFConfig     `json:"ospf"`
-	ISIS          *ISISConfig     `json:"isis"`
-	OSPF6         *OSPF6Config    `json:"ospf6,omitempty"`
-	BFD           *BFDConfig      `json:"bfd,omitempty"`
-	PIM           *PIMConfig      `json:"pim,omitempty"`
-	EVPN          *EVPNConfig     `json:"evpn"`
-	DHCP          *DHCPConfig     `json:"dhcp"`
-	RA            *RAConfig       `json:"ra"`
-	Firewall      *FirewallConfig `json:"firewall"`
-	WAN           *WANConfig      `json:"wan"`
-	DNS           *DNSConfig      `json:"dns"`
-	StaticRoutes  []StaticRoute   `json:"static_routes"`
-	IPForwarding  *bool           `json:"ip_forwarding"`
-	Web           *WebConfig      `json:"web"`
-	SSH           *SSHConfig      `json:"ssh,omitempty"`
-	L2            *L2Config       `json:"l2,omitempty"`
-	Interfaces    []InterfaceConf `json:"interfaces,omitempty"`
-	Policy        *PolicyConfig   `json:"policy,omitempty"`
-	VRFs          []VRFConfig     `json:"vrfs,omitempty"`
+	Hostname string `json:"hostname,omitempty"`
+	// InterfaceNaming is "cisco" (GigabitEthernet0/0/1) or "linux" (eth1, the default) for
+	// how the configuration and the CLI spell interface names; both are accepted as input.
+	InterfaceNaming string          `json:"interface_naming,omitempty"`
+	RouterID        string          `json:"router_id"`
+	API             string          `json:"api"`
+	InstallRoutes   *bool           `json:"install_routes"`
+	BGP             *BGPConfig      `json:"bgp"`
+	OSPF            *OSPFConfig     `json:"ospf"`
+	ISIS            *ISISConfig     `json:"isis"`
+	OSPF6           *OSPF6Config    `json:"ospf6,omitempty"`
+	BFD             *BFDConfig      `json:"bfd,omitempty"`
+	PIM             *PIMConfig      `json:"pim,omitempty"`
+	EVPN            *EVPNConfig     `json:"evpn"`
+	DHCP            *DHCPConfig     `json:"dhcp"`
+	RA              *RAConfig       `json:"ra"`
+	Firewall        *FirewallConfig `json:"firewall"`
+	WAN             *WANConfig      `json:"wan"`
+	DNS             *DNSConfig      `json:"dns"`
+	StaticRoutes    []StaticRoute   `json:"static_routes"`
+	IPForwarding    *bool           `json:"ip_forwarding"`
+	Web             *WebConfig      `json:"web"`
+	SSH             *SSHConfig      `json:"ssh,omitempty"`
+	L2              *L2Config       `json:"l2,omitempty"`
+	Interfaces      []InterfaceConf `json:"interfaces,omitempty"`
+	Policy          *PolicyConfig   `json:"policy,omitempty"`
+	VRFs            []VRFConfig     `json:"vrfs,omitempty"`
 
 	routerID netip.Addr
 	policy   *routePolicy
@@ -286,6 +289,17 @@ type InterfaceConf struct {
 	Description string   `json:"description,omitempty"`
 	Addresses   []string `json:"addresses,omitempty"` // CIDR, IPv4 and IPv6
 	VRF         string   `json:"vrf,omitempty"`       // "vrf forwarding NAME"
+	// VLANID is the dot1q tag of a subinterface (eth1.100); 0 means the name's suffix.
+	VLANID int `json:"vlan_id,omitempty"`
+}
+
+// vlan is the 802.1Q id a subinterface carries.
+func (ic InterfaceConf) vlan() int {
+	if ic.VLANID != 0 {
+		return ic.VLANID
+	}
+	_, v, _ := subInterface(ic.Name)
+	return v
 }
 
 // WebConfig enables the web UI (and the API) on a non-loopback address.
@@ -433,9 +447,31 @@ func contains(list []string, s string) bool {
 
 // validateServices checks the home-router sections without touching the system.
 func (c *Config) validateServices() error {
+	switch c.InterfaceNaming {
+	case "", namingLinux, namingCisco:
+	default:
+		return fmt.Errorf("interface_naming must be cisco or linux, got %q", c.InterfaceNaming)
+	}
 	for i, ic := range c.Interfaces {
 		if err := validIfname(ic.Name); err != nil {
 			return fmt.Errorf("interfaces[%d]: %w", i, err)
+		}
+		if _, _, sub := subInterface(ic.Name); !sub && ic.VLANID != 0 {
+			return fmt.Errorf("interface %s: encapsulation dot1q only applies to a subinterface (name.VLAN)", ic.Name)
+		}
+		if ic.VLANID < 0 || ic.VLANID > 4094 {
+			return fmt.Errorf("interface %s: dot1q VLAN %d out of range 1-4094", ic.Name, ic.VLANID)
+		}
+		if parent, v, sub := subInterface(ic.Name); sub {
+			if v < 1 && ic.VLANID == 0 || v > 4094 {
+				return fmt.Errorf("interface %s: subinterface VLAN must be 1-4094", ic.Name)
+			}
+			if sviRE.MatchString(parent) {
+				return fmt.Errorf("interface %s: a VLAN interface cannot have subinterfaces", ic.Name)
+			}
+			if p := c.L2.port(parent); p != nil && (p.isSwitchport() || p.BridgeGroup != 0 || p.ChannelGroup != 0) {
+				return fmt.Errorf("interface %s: %s is a switch/bridge/channel port; a subinterface needs a routed port", ic.Name, parent)
+			}
 		}
 		if _, err := netip.ParseAddr(ic.Name); err == nil && len(ic.Addresses) > 0 {
 			return fmt.Errorf("interface %s: addresses need an interface name, not an address", ic.Name)

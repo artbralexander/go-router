@@ -425,3 +425,29 @@ func TestCLIConfigIsNotSavedUntilWrite(t *testing.T) {
 		t.Errorf("startup-config after write:\n%s", got)
 	}
 }
+
+func TestCLICiscoNamesInShowOutput(t *testing.T) {
+	_, rc, rout := newFakeRouter(t)
+	rc.cisco = true
+	got := cliRun(t, rc, rout, "show ip route 192.168.2.1")
+	if !strings.Contains(got, "via GigabitEthernet0/0/1") || strings.Contains(got, "via eth1") {
+		t.Errorf("route output:\n%s", got)
+	}
+	c, out := ciscoRig(t)
+	c.cisco = true
+	got = cliRun(t, c, out, "show ip interface brief")
+	if !strings.Contains(got, "GigabitEthernet0/0/0") || strings.Contains(got, "eth0 ") {
+		t.Errorf("interface brief:\n%s", got)
+	}
+	// every spelling selects the same interface
+	for _, name := range []string{"gi0/0/0", "Gi0/0/0", "GigabitEthernet0/0/0", "eth0"} {
+		got = cliRun(t, c, out, "show ip interface "+name)
+		if !strings.Contains(got, "GigabitEthernet0/0/0") {
+			t.Errorf("show ip interface %s:\n%s", name, got)
+		}
+	}
+	c.cisco = false
+	if got = cliRun(t, c, out, "show ip interface Gi0/0/0"); !strings.Contains(got, "eth0") || strings.Contains(got, "GigabitEthernet") {
+		t.Errorf("linux naming, cisco input:\n%s", got)
+	}
+}

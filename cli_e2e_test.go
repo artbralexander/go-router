@@ -203,3 +203,72 @@ func TestCLIE2EPasteIsOneReload(t *testing.T) {
 		t.Errorf("pasted configuration: %+v %+v", cfg.Hostname, cfg.SSH)
 	}
 }
+
+func TestCLIE2ECiscoNamesAndSubinterfaces(t *testing.T) {
+	e := newE2ERig(t, "router-id 1.1.1.1\nservice interface-naming cisco\ninterface GigabitEthernet0/0/0\n ip address 192.0.2.2 255.255.255.0\nend\n")
+	e.c.refreshNaming()
+	if !e.c.cisco {
+		t.Fatal("the CLI did not learn the naming scheme from /api/system")
+	}
+	// the session sees the router's spelling, and every spelling is accepted
+	e.out.Reset()
+	if err := e.c.showRunning(); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(e.out.String(), "interface GigabitEthernet0/0/0") || strings.Contains(e.out.String(), "interface eth0") {
+		t.Fatalf("running config:\n%s", e.out.String())
+	}
+	e.mustApply(t, "interface gi0/0/1.100", "encapsulation dot1q 100", "description users", "ip address 10.100.0.1 255.255.255.0", "exit",
+		"interface g0/0/1.200", "encapsulation dot1q 200", "ip address 10.200.0.1 255.255.255.0", "end")
+	cfg := e.r.config()
+	var names []string
+	for _, ic := range cfg.Interfaces {
+		names = append(names, ic.Name)
+	}
+	if len(names) != 3 || names[1] != "eth1.100" || names[2] != "eth1.200" || cfg.Interfaces[1].VLANID != 100 || cfg.Interfaces[1].Description != "users" {
+		t.Fatalf("interfaces %v %+v", names, cfg.Interfaces)
+	}
+	// later sessions reuse the same blocks instead of duplicating them
+	e.mustApply(t, "interface GigabitEthernet0/0/1.100", "description changed", "end")
+	e.mustApply(t, "interface eth1.200", "description by kernel name", "end")
+	cfg = e.r.config()
+	if len(cfg.Interfaces) != 3 || cfg.Interfaces[1].Description != "changed" || cfg.Interfaces[2].Description != "by kernel name" {
+		t.Fatalf("a different spelling of the same interface made a new block: %+v", cfg.Interfaces)
+	}
+	// a refused line in a subinterface (the parent is a switch port) leaves the session usable
+	e.mustApply(t, "interface Gi0/0/5", "switchport mode access", "end")
+	got := e.session(t, "interface Gi0/0/5.7", "ip address 10.7.0.1 255.255.255.0", "end")
+	if !strings.Contains(got, "% Configuration rejected") || !strings.Contains(got, "switch/bridge/channel port") {
+		t.Errorf("a subinterface on a switch port was accepted:\n%s", got)
+	}
+	for _, ic := range e.r.config().Interfaces {
+		if ic.Name == "eth5.7" {
+			t.Error("the refused subinterface was kept")
+		}
+	}
+	// switching the scheme in the middle of a session respells the rest of it
+	e.mustApply(t, "service interface-naming linux", "interface Gi0/0/1.100", "description after the switch", "end")
+	if e.c.cisco || e.r.config().InterfaceNaming == "cisco" || e.r.config().Interfaces[1].Description != "after the switch" {
+		t.Errorf("naming switch: cisco=%v %+v", e.c.cisco, e.r.config().Interfaces[1])
+	}
+	e.out.Reset()
+	if err := e.c.showRunning(); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(e.out.String(), "interface eth1.100") || strings.Contains(e.out.String(), "GigabitEthernet") {
+		t.Errorf("after interface-naming linux:\n%s", e.out.String())
+	}
+}
+
+func TestKernelQuery(t *testing.T) {
+	for in, want := range map[string]string{
+		"/api/x":                              "/api/x",
+		"/api/x?iface=Gi0/0/1":                "/api/x?iface=eth1",
+		"/api/x?iface=GigabitEthernet0/0/2.5": "/api/x?iface=eth2.5",
+		"/api/x?a=Po1&b=lan0":                 "/api/x?a=po1&b=lan0",
+	} {
+		if got := kernelQuery(in); got != want {
+			t.Errorf("%s -> %s want %s", in, got, want)
+		}
+	}
+}

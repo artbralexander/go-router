@@ -42,6 +42,8 @@ ip netns add lp
 ip link add x1 type veth peer name x1b netns lp
 ip link set x1 up
 ip netns exec lp ip addr add 10.99.0.2/30 dev x1b; ip netns exec lp ip link set x1b up; ip netns exec lp ip link set lo up
+ip netns exec lp ip link add link x1b name x1b.50 type vlan id 50
+ip netns exec lp ip addr add 10.98.0.2/30 dev x1b.50; ip netns exec lp ip link set x1b.50 up
 ip netns exec lp lldpd -M 4 2>/dev/null || ip netns exec lp lldpd
 
 mkdir -p /var/log/lab
