@@ -140,6 +140,9 @@ check "go-router: neighbor inherited maximum-prefix from its peer group" sh -c '
 check "go-router: peer-group membership in the configuration" sh -c 'docker exec go-router bgprouter cli -c "show running-config" | grep -q "neighbor 10.91.1.3 peer-group UPSTREAM"'
 check "session timers: keepalive from the peer group negotiated" sh -c 'docker exec frr-bgp vtysh -c "show bgp neighbor 10.91.1.2 json" | grep -q "\"bgpTimerHoldTimeMsecs\":30000"'
 
+check "BGP graceful restart capability exchanged (FRR view)" sh -c 'docker exec frr-bgp vtysh -c "show bgp neighbor 10.91.1.2" | grep -q "Graceful Restart Capability: advertised and received"'
+check "BGP End-of-RIB received by FRR" sh -c 'docker exec frr-bgp vtysh -c "show bgp neighbor 10.91.1.2" | grep -q "End-of-RIB received: IPv4 Unicast"'
+
 echo "== OSPF authentication and ECMP-capable SPF (vs FRR) =="
 check "FRR: OSPF interface uses MD5 authentication" sh -c 'docker exec frr-ospf vtysh -c "show ip ospf interface eth0" | grep -qi "Cryptographic authentication"'
 check "FRR: OSPF neighbor Full through MD5 authentication" sh -c 'docker exec frr-ospf vtysh -c "show ip ospf neighbor" | grep -q "Full"'
