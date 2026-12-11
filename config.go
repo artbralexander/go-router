@@ -193,6 +193,8 @@ type OSPFConfig struct {
 	// Areas configures stub, NSSA and range settings; Area is the default for
 	// interfaces that name none.
 	Areas []OSPFAreaConf `json:"areas,omitempty"`
+	// GRHelperDisable turns off graceful restart helper mode (RFC 3623), on by default.
+	GRHelperDisable bool `json:"graceful_restart_helper_disable,omitempty"`
 }
 
 type OSPFIfaceConf struct {

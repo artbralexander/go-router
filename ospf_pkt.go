@@ -16,12 +16,13 @@ const (
 	ospfLSU   = 4
 	ospfAck   = 5
 
-	lsaRouter   = 1
-	lsaNetwork  = 2
-	lsaSummary  = 3
-	lsaASBRSum  = 4
-	lsaExternal = 5
-	lsaNSSA     = 7
+	lsaRouter     = 1
+	lsaNetwork    = 2
+	lsaSummary    = 3
+	lsaASBRSum    = 4
+	lsaExternal   = 5
+	lsaNSSA       = 7
+	lsaOpaqueLink = 9 // link-local opaque (RFC 5250), carries the grace LSA
 
 	maxAge        = 3600
 	lsRefreshTime = 1800
@@ -31,6 +32,7 @@ const (
 
 	optE  = 0x02
 	optNP = 0x08 // NSSA: N bit in hellos, P bit in type 7 LSAs
+	optO  = 0x40 // opaque LSAs understood (RFC 5250)
 
 	ddI  = 0x04
 	ddM  = 0x02

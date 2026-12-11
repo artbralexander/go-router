@@ -204,6 +204,9 @@ func scopeKey(typ uint8, area uint32) uint32 {
 // floodsInto reports whether an LSA of this key may be held by / flooded into
 // the area of interface i.
 func (i *ospfIface) floodsInto(k lsaKey) bool {
+	if k.Type == lsaOpaqueLink {
+		return i.virt == nil && k.Area == uint32(i.ifc.Index)
+	}
 	if k.Type == lsaExternal {
 		return i.ar.external()
 	}

@@ -1534,6 +1534,9 @@ func buildIOSGrammar() map[string]*cliNode {
 			param("WORD", "Interface name or address").set(func(b *iosB, t []string) error { b.ospfIf(t[1]).Passive = true; return nil }).many()),
 		kw("redistribute", "Redistribute information from another routing protocol",
 			redistNodes("ospf", func(b *iosB, p string) { b.ospf().Redistribute = appendUnique(b.ospf().Redistribute, p) })...),
+		kw("graceful-restart", "Graceful restart (RFC 3623)",
+			kw("helper", "Help neighbors that restart",
+				kw("disable", "Do not help restarting neighbors").set(func(b *iosB, _ []string) error { b.ospf().GRHelperDisable = true; return nil }))),
 		kw("hello-interval", "Seconds between hello packets",
 			param("<1-65535>", "Seconds").set(func(b *iosB, t []string) error { b.ospf().HelloInterval = atoi(t[1]); return nil })),
 		kw("dead-interval", "Seconds before a silent neighbor is declared dead",
@@ -2642,6 +2645,9 @@ func renderIOSLinux(c *Config) string {
 	}
 	if o := c.OSPF; o != nil {
 		w(0, "router ospf 1")
+		if o.GRHelperDisable {
+			w(1, "graceful-restart helper disable")
+		}
 		if o.HelloInterval != 0 && o.HelloInterval != 10 {
 			w(1, "hello-interval %d", o.HelloInterval)
 		}

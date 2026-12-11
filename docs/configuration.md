@@ -355,6 +355,21 @@ unreachable there. The transit area must be a normal area (not the backbone, stu
 There is no per-link authentication or timers: it uses the backbone's. JSON:
 `virtual_links` on an entry of `ospf.areas`. Verified against FRR in `lab/ospfvl`.
 
+## OSPF graceful restart (helper)
+
+```
+router ospf 1
+ graceful-restart helper disable     ! helper mode is on by default
+```
+
+RFC 3623 helper mode. Hellos and database exchange advertise the O-bit (opaque LSAs). When a
+full neighbor floods a Grace-LSA, this router keeps the adjacency in its router LSA and keeps
+the routes for the grace period although the neighbor goes silent. Helper mode ends when the
+Grace-LSA is flushed or its period runs out. The restarting side is not implemented: when
+this router reloads, its adjacencies re-form from scratch. `show ip ospf neighbor` JSON
+carries `graceful_restart_helper`. Verified against FRR in `lab/ospfgr` (FRR
+`capability opaque` and `graceful-restart prepare ip ospf`).
+
 ## OSPFv3 stub area
 
 ```

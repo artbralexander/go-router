@@ -130,6 +130,11 @@ type ospfNbr struct {
 	rxmt     map[lsaKey]*ospfLSA
 	rxmtAt   time.Time
 	bfdStop  func()
+
+	// graceful restart helper mode (RFC 3623): while set, the neighbor's adjacency is
+	// kept in our router LSA although it has gone silent
+	helper      bool
+	helperUntil time.Time
 }
 
 func newOSPF(cfg *OSPFConfig, rid netip.Addr, mrib *MainRIB) (*OSPF, error) {
@@ -378,6 +383,11 @@ func (o *OSPF) timers() {
 			continue
 		}
 		dead := o.deadFor(i)
+		for _, n := range i.nbrs {
+			if n.helper && now.After(n.helperUntil) {
+				o.exitHelper(n, "grace period expired")
+			}
+		}
 		if i.state == "Waiting" && now.After(i.waitEnd) {
 			o.elect(i)
 		}
@@ -386,7 +396,7 @@ func (o *OSPF) timers() {
 			i.helloAt = now.Add(o.helloFor(i))
 		}
 		for a, n := range i.nbrs {
-			if now.Sub(n.last) > dead {
+			if now.Sub(n.last) > dead && !n.helper {
 				o.log.Warn("neighbor dead", "if", i.ifc.Name, "nbr", u32ToAddr(n.rid), "addr", n.addr)
 				o.nbrDown(n)
 				delete(i.nbrs, a)
@@ -464,7 +474,7 @@ func (o *OSPF) anyExchanging() bool {
 
 func (o *OSPF) sendHello(i *ospfIface) {
 	h := &ospfHelloPkt{
-		Mask: maskOf(i.ifc.Bits), HelloInt: uint16(o.helloFor(i) / time.Second), Options: i.ar.options(), Priority: i.prio,
+		Mask: maskOf(i.ifc.Bits), HelloInt: uint16(o.helloFor(i) / time.Second), Options: i.ar.options() | optO, Priority: i.prio,
 		DeadInt: uint32(o.deadFor(i) / time.Second), DR: netip.IPv4Unspecified(), BDR: netip.IPv4Unspecified(),
 	}
 	if i.p2p {
@@ -778,7 +788,7 @@ func (o *OSPF) startExStart(n *ospfNbr) {
 
 func (o *OSPF) ddBody(n *ospfNbr, flags uint8, hdrs [][]byte) []byte {
 	b := binary.BigEndian.AppendUint16(nil, uint16(n.ifc.ifc.MTU))
-	b = append(b, optE, flags)
+	b = append(b, optE|optO, flags)
 	b = binary.BigEndian.AppendUint32(b, n.ddSeq)
 	for _, h := range hdrs {
 		b = append(b, h...)
@@ -940,7 +950,10 @@ func (o *OSPF) recvDBD(n *ospfNbr, b []byte) {
 
 func (o *OSPF) processDDHeaders(n *ospfNbr, hdrs []*ospfLSA) bool {
 	for _, h := range hdrs {
-		if h.Type < lsaRouter || h.Type > lsaNSSA || h.Type == 6 || !n.ifc.floodsInto(h.lsaKey) && h.Type != lsaNSSA {
+		if h.Type == lsaOpaqueLink {
+			h.Area = uint32(n.ifc.ifc.Index)
+		}
+		if !validLSAType(h.Type) || !n.ifc.floodsInto(h.lsaKey) && h.Type != lsaNSSA {
 			o.seqMismatch(n, "bad lsa type")
 			return false
 		}
@@ -1054,7 +1067,10 @@ func (o *OSPF) recvLSU(n *ospfNbr, b []byte) {
 		}
 		b = b[used:]
 		l.Area = scopeKey(l.Type, n.ifc.area)
-		if !l.checksumOK() || l.Type < lsaRouter || l.Type > lsaNSSA || l.Type == 6 || !n.ifc.floodsInto(l.lsaKey) {
+		if l.Type == lsaOpaqueLink {
+			l.Area = uint32(n.ifc.ifc.Index) // link-local scope: keyed by the interface
+		}
+		if !l.checksumOK() || !validLSAType(l.Type) || !n.ifc.floodsInto(l.lsaKey) {
 			continue
 		}
 		ours := o.lsdb[l.lsaKey]
@@ -1075,6 +1091,9 @@ func (o *OSPF) recvLSU(n *ospfNbr, b []byte) {
 			o.install(l)
 			o.flood(l, n)
 			acks = append(acks, l.header())
+			if l.Type == lsaOpaqueLink {
+				o.graceReceived(n, l)
+			}
 			if req, ok := n.lsReq[l.lsaKey]; ok && lsaCompare(req, l) <= 0 {
 				delete(n.lsReq, l.lsaKey)
 			}
@@ -1235,13 +1254,13 @@ func (o *OSPF) areaLinks(a *ospfArea, want map[lsaKey][]byte) []routerLink {
 			links = append(links, stub)
 		case i.virt != nil:
 			for _, n := range i.nbrs {
-				if n.state == nbrFull {
+				if n.full() {
 					links = append(links, routerLink{ID: n.rid, Data: addrToU32(i.ifc.Addr), Type: linkVirtual, Metric: i.cost})
 				}
 			}
 		case i.p2p:
 			for _, n := range i.nbrs {
-				if n.state == nbrFull {
+				if n.full() {
 					links = append(links, routerLink{ID: n.rid, Data: addrToU32(i.ifc.Addr), Type: linkP2P, Metric: i.cost})
 				}
 			}
@@ -1250,7 +1269,7 @@ func (o *OSPF) areaLinks(a *ospfArea, want map[lsaKey][]byte) []routerLink {
 			full := 0
 			drFull := false
 			for _, n := range i.nbrs {
-				if n.state == nbrFull {
+				if n.full() {
 					full++
 					if n.addr == i.dr {
 						drFull = true
@@ -1266,7 +1285,7 @@ func (o *OSPF) areaLinks(a *ospfArea, want map[lsaKey][]byte) []routerLink {
 				body := binary.BigEndian.AppendUint32(nil, mask)
 				body = binary.BigEndian.AppendUint32(body, o.rid)
 				for _, n := range i.nbrs {
-					if n.state == nbrFull {
+					if n.full() {
 						body = binary.BigEndian.AppendUint32(body, n.rid)
 					}
 				}
@@ -1447,6 +1466,7 @@ type OSPFNeighborStatus struct {
 	DeadIn    string `json:"dead_in"`
 	Rxmt      int    `json:"retransmit"`
 	Req       int    `json:"request"`
+	Helper    bool   `json:"graceful_restart_helper,omitempty"` // we keep this neighbor through its restart
 }
 
 type OSPFIfaceStatus struct {
@@ -1525,7 +1545,7 @@ func (o *OSPF) Status() OSPFStatus {
 			st.Neighbors = append(st.Neighbors, OSPFNeighborStatus{
 				RouterID: u32ToAddr(n.rid).String(), Address: n.addr.String(), Interface: i.ifc.Name, Priority: n.prio,
 				State: nbrStateNames[n.state], Role: role, DeadIn: (dead - time.Since(n.last)).Round(time.Second).String(),
-				Rxmt: len(n.rxmt), Req: len(n.lsReq),
+				Rxmt: len(n.rxmt), Req: len(n.lsReq), Helper: n.helper,
 			})
 		}
 	}
