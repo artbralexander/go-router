@@ -52,3 +52,8 @@ func bgpDialControl(string, netip.Addr, string, int, int) func(network, address 
 }
 func listenerMD5(net.Listener, netip.Addr, string) error { return errNotLinux }
 func connTTLs(net.Conn, int, int) error                  { return nil }
+
+func openPIMSocket(*ifaceInfo) (pktConn, error)  { return nil, errNotLinux }
+func openIGMPSocket(*ifaceInfo) (pktConn, error) { return nil, errNotLinux }
+func openPIMUnicast() (pktConn, error)           { return nil, errNotLinux }
+func newMrouteDP() (mrouteDP, error)             { return nil, errNotLinux }
