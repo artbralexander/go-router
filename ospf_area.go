@@ -28,6 +28,9 @@ type OSPFAreaConf struct {
 	Ranges []OSPFRange `json:"ranges,omitempty"`
 	// DefaultOriginate makes an NSSA ABR/ASBR inject a type 7 default route.
 	DefaultOriginate bool `json:"default_originate,omitempty"`
+	// VirtualLinks are the router ids of the area border routers this router joins to
+	// the backbone through this (transit) area (RFC 2328 section 15).
+	VirtualLinks []string `json:"virtual_links,omitempty"`
 }
 
 // OSPFRange is an area range (area ABR route summarization).
@@ -64,6 +67,17 @@ func (c *OSPFConfig) validateAreas() error {
 		}
 		if a.DefaultCost < 0 || a.DefaultCost > 0xffffff {
 			return fmt.Errorf("ospf area %s: bad default-cost", a.ID)
+		}
+		if len(a.VirtualLinks) > 0 && (addrToU32(id) == 0 || a.Type != "") {
+			return fmt.Errorf("ospf area %s: a virtual link needs a normal transit area other than the backbone", a.ID)
+		}
+		for j, v := range a.VirtualLinks {
+			if p, err := netip.ParseAddr(v); err != nil || !p.Is4() {
+				return fmt.Errorf("ospf area %s: bad virtual link router id %q", a.ID, v)
+			}
+			if slices.Contains(a.VirtualLinks[:j], v) {
+				return fmt.Errorf("ospf area %s: virtual link to %s listed twice", a.ID, v)
+			}
 		}
 		for _, r := range a.Ranges {
 			p, err := netip.ParsePrefix(r.Prefix)
@@ -170,6 +184,10 @@ func (o *OSPF) initAreas() error {
 			p, _ := netip.ParsePrefix(r.Prefix)
 			a.ranges = append(a.ranges, areaRange{pfx: p.Masked(), noAdv: r.NotAdvertise, cost: uint32(r.Cost)})
 		}
+		for _, v := range ac.VirtualLinks {
+			p, _ := netip.ParseAddr(v)
+			o.vlConf = append(o.vlConf, vlKey{transit: addrToU32(id), peer: addrToU32(p)})
+		}
 	}
 	return nil
 }
@@ -204,7 +222,7 @@ func (o *OSPF) attach(i *ospfIface, aid uint32) {
 
 // isABR reports whether this router attaches to the backbone and another area.
 func (o *OSPF) isABR() bool {
-	n, backbone := 0, false
+	n, backbone := 0, len(o.vlConf) > 0 // a configured virtual link makes this router an ABR
 	for id, a := range o.areas {
 		if len(a.ifaces) == 0 {
 			continue
@@ -486,7 +504,7 @@ func (o *OSPF) spfArea(a *ospfArea) *areaTree {
 			_, links := decodeRouterLSA(v.lsa.body())
 			for _, lk := range links {
 				switch lk.Type {
-				case linkP2P:
+				case linkP2P, linkVirtual:
 					consider(v, lsaRouter, lk.ID, uint32(lk.Metric), lk.Data)
 				case linkTransit:
 					consider(v, lsaNetwork, lk.ID, uint32(lk.Metric), lk.Data)
@@ -520,6 +538,15 @@ func (o *OSPF) ifaceInArea(a *ospfArea, addr uint32) *ospfIface {
 func nhPaths(nhs []ospfNH) []PathNH {
 	var ps []PathNH
 	for _, n := range nhs {
+		if n.ifc != nil && n.ifc.virt != nil {
+			// a route through a virtual link leaves through the transit area
+			for _, m := range n.ifc.virt.nhs {
+				if m.ifc != nil && m.addr.IsValid() {
+					ps = append(ps, PathNH{Addr: m.addr, Ifindex: m.ifc.ifc.Index})
+				}
+			}
+			continue
+		}
 		if n.ifc != nil && n.addr.IsValid() {
 			ps = append(ps, PathNH{Addr: n.addr, Ifindex: n.ifc.ifc.Index})
 		}
@@ -732,6 +759,7 @@ func (o *OSPF) spf() {
 	o.table, o.asbrs = tbl, asbrs
 	o.mrib.Replace("ospf", routes)
 	o.originateSummaries(tbl, asbrs)
+	o.refreshVLinks()
 }
 
 // lookupTable finds the longest matching intra/inter-area route for an address.

@@ -52,6 +52,8 @@ type OSPF struct {
 	mrib *MainRIB
 	log  *slog.Logger
 
+	vlConf   []vlKey              // configured virtual links
+	vlinks   map[vlKey]*ospfIface // the ones that are up
 	mu       sync.Mutex
 	ifaces   []*ospfIface
 	areas    map[uint32]*ospfArea
@@ -99,6 +101,7 @@ type ospfIface struct {
 	area    uint32
 	ar      *ospfArea
 	stopped atomic.Bool // set when the interface is detached; its receive loop exits quietly
+	virt    *ospfVLink  // set on a virtual link: a backbone interface that runs over the transit area
 }
 
 type ospfNbr struct {
@@ -221,6 +224,9 @@ func (o *OSPF) watchIfaces() {
 	}
 	o.lastWatch = time.Now()
 	for _, i := range slices.Clone(o.ifaces) {
+		if i.virt != nil {
+			continue
+		}
 		info, err := o.resolve(i.cfg.Name, i.cfg.Address)
 		if err == nil && info.Index == i.ifc.Index && info.Addr == i.ifc.Addr && info.Prefix == i.ifc.Prefix {
 			continue
@@ -315,11 +321,19 @@ func (o *OSPF) recvLoop(ctx context.Context, i *ospfIface) {
 }
 
 func (o *OSPF) send(i *ospfIface, dst netip.Addr, typ uint8, body []byte) {
-	if i.conn == nil {
+	conn := i.conn
+	if v := i.virt; v != nil {
+		// everything on a virtual link is unicast to the far end, out of the transit area
+		if v.out == nil || v.out.conn == nil {
+			return
+		}
+		conn, dst = v.out.conn, v.peerAddr
+	}
+	if conn == nil {
 		return
 	}
 	pkt := sealOSPF(buildOSPF(typ, o.rid, i.area, body), i.cfg.Auth, nextCryptoSeq())
-	if err := i.conn.Send(dst, pkt); err != nil {
+	if err := conn.Send(dst, pkt); err != nil {
 		o.log.Debug("send", "if", i.ifc.Name, "dst", dst, "err", err)
 	}
 }
@@ -472,6 +486,14 @@ func (o *OSPF) sendHello(i *ospfIface) {
 
 func (o *OSPF) receive(p ospfRx) {
 	i := p.ifc
+	if len(p.data) >= 12 && i.virt == nil && binary.BigEndian.Uint32(p.data[8:12]) == 0 && i.area != 0 {
+		// a backbone packet that arrived through a transit area: it belongs to a virtual link
+		vi := o.vlinkFrom(p.src, binary.BigEndian.Uint32(p.data[4:8]))
+		if vi == nil || p.dst.IsMulticast() {
+			return
+		}
+		p.ifc, i = vi, vi
+	}
 	if p.src == i.ifc.Addr {
 		return
 	}
@@ -1211,6 +1233,12 @@ func (o *OSPF) areaLinks(a *ospfArea, want map[lsaKey][]byte) []routerLink {
 				}
 			}
 			links = append(links, stub)
+		case i.virt != nil:
+			for _, n := range i.nbrs {
+				if n.state == nbrFull {
+					links = append(links, routerLink{ID: n.rid, Data: addrToU32(i.ifc.Addr), Type: linkVirtual, Metric: i.cost})
+				}
+			}
 		case i.p2p:
 			for _, n := range i.nbrs {
 				if n.state == nbrFull {
@@ -1275,6 +1303,11 @@ func (o *OSPF) originateAll() {
 		}
 		if (asbr || translating) && a.kind != "stub" {
 			flags |= 0x02 // E: AS boundary router
+		}
+		for _, vi := range o.vlinks {
+			if vi.virt.transit == a.id && vi.hasFull() {
+				flags |= 0x04 // V: endpoint of a virtual link through this area
+			}
 		}
 		want[lsaKey{lsaRouter, o.rid, o.rid, a.id}] = encodeRouterLSA(flags, links)
 		if a.kind == "nssa" {
@@ -1392,7 +1425,7 @@ func linksBack(w, v *spfVertex) bool {
 	}
 	_, links := decodeRouterLSA(w.lsa.body())
 	for _, l := range links {
-		if v.key.Type == lsaRouter && l.Type == linkP2P && l.ID == v.key.ID {
+		if v.key.Type == lsaRouter && (l.Type == linkP2P || l.Type == linkVirtual) && l.ID == v.key.ID {
 			return true
 		}
 		if v.key.Type == lsaNetwork && l.Type == linkTransit && l.ID == v.key.ID {

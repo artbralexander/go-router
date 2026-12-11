@@ -1,0 +1,4 @@
+{"router_id":"10.9.0.9","api":"127.0.0.1:8179",
+ "ospf":{"area":"0.0.0.1","hello_interval":10,"dead_interval":40,
+  "interfaces":[{"address":"10.96.1.2","network":"broadcast"}],
+  "areas":[{"id":"0.0.0.1","virtual_links":["10.9.0.2"]}]}}

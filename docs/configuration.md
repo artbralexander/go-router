@@ -339,6 +339,22 @@ interface eth0
 Algorithms: `hmac-sha-1`, `hmac-sha-256`, `hmac-sha-384`, `hmac-sha-512`. JSON: an `auth`
 object (`algorithm`, `key_id`, `key`) on the `ospf6.interfaces` entry.
 
+## OSPF virtual links
+
+```
+router ospf 1
+ area 0.0.0.1 virtual-link 10.9.0.2
+```
+
+Joins this router to the backbone through transit area 0.0.0.1 and the area border router
+10.9.0.2 (RFC 2328 section 15). Both ends configure it, and a router with a virtual link is
+an ABR. The link is an unnumbered backbone interface of cost equal to the distance to the far
+end inside the transit area. All its packets are unicast across the transit area, routes
+through it leave by the transit area's next hops, and it goes down when the far end becomes
+unreachable there. The transit area must be a normal area (not the backbone, stub or NSSA).
+There is no per-link authentication or timers: it uses the backbone's. JSON:
+`virtual_links` on an entry of `ospf.areas`. Verified against FRR in `lab/ospfvl`.
+
 ## OSPFv3 stub area
 
 ```

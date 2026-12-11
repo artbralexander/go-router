@@ -1,0 +1,31 @@
+name: ovllab
+x-frr: &frr
+  image: quay.io/frrouting/frr:10.2.1
+  privileged: true
+services:
+  go:
+    image: bgplab-gorouter
+    container_name: ov-go
+    cap_add: [NET_ADMIN, NET_RAW, SYS_ADMIN]
+    entrypoint: ["bgprouter","-config","/etc/bgprouter/config.json"]
+    volumes: ["./go.json:/etc/bgprouter/config.json:ro"]
+    networks: {n1: {ipv4_address: 10.96.1.2}}
+  fr:
+    <<: *frr
+    container_name: ov-fr
+    volumes: ["./daemons:/etc/frr/daemons","./fr.conf:/etc/frr/frr.conf"]
+    networks: {n1: {ipv4_address: 10.96.1.3}, n2: {ipv4_address: 10.96.2.3}}
+  fa:
+    <<: *frr
+    container_name: ov-fa
+    volumes: ["./daemons:/etc/frr/daemons","./fa.conf:/etc/frr/frr.conf"]
+    networks: {n2: {ipv4_address: 10.96.2.4}, n3: {ipv4_address: 10.96.3.4}}
+  fb:
+    <<: *frr
+    container_name: ov-fb
+    volumes: ["./daemons:/etc/frr/daemons","./fb.conf:/etc/frr/frr.conf"]
+    networks: {n3: {ipv4_address: 10.96.3.5}}
+networks:
+  n1: {ipam: {config: [{subnet: 10.96.1.0/24}]}}
+  n2: {ipam: {config: [{subnet: 10.96.2.0/24}]}}
+  n3: {ipam: {config: [{subnet: 10.96.3.0/24}]}}

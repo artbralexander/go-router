@@ -1509,6 +1509,12 @@ func buildIOSGrammar() map[string]*cliNode {
 					a.Type, a.DefaultOriginate = "nssa", true
 					return nil
 				})).set(func(b *iosB, t []string) error { areaConf(b, t[1]).Type = "nssa"; return nil }),
+			kw("virtual-link", "Define a virtual link through this transit area",
+				param("A.B.C.D", "Router ID of the virtual link neighbor").set(func(b *iosB, t []string) error {
+					a := areaConf(b, t[1])
+					a.VirtualLinks = appendUnique(a.VirtualLinks, t[3])
+					return nil
+				})),
 			kw("default-cost", "Set the summary default-cost of a NSSA/stub area",
 				param("<0-16777215>", "Stub's advertised default summary cost").set(func(b *iosB, t []string) error {
 					areaConf(b, t[1]).DefaultCost = atoi(t[3])
@@ -2670,6 +2676,9 @@ func renderIOSLinux(c *Config) string {
 			}
 			if a.DefaultCost > 0 {
 				w(1, "area %s default-cost %d", a.ID, a.DefaultCost)
+			}
+			for _, v := range a.VirtualLinks {
+				w(1, "area %s virtual-link %s", a.ID, v)
 			}
 			for _, r := range a.Ranges {
 				l := "area " + a.ID + " range " + r.Prefix
