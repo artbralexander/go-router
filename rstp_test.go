@@ -779,3 +779,31 @@ func TestRSTPRandomTopologies(t *testing.T) {
 		}
 	}
 }
+
+// A neighbor that stops sending while the carrier stays up (a switch that hangs, a cable
+// through a media converter): the alternate port must take over once the old root
+// information ages out, in about three hello times, not after two forward delays.
+func TestRSTPSilentRootPortFailureFailsOverRapidly(t *testing.T) {
+	n := newSimNet(t)
+	n.bridge("A", 4096, 1, simPorts(2))
+	n.bridge("B", 32768, 2, simPorts(3)) // p3: a host-facing port that is forwarding
+	n.connect("A", "p1", "B", "p1")
+	n.connect("A", "p2", "B", "p2")
+	n.up()
+	n.run(3)
+	n.want(map[string]string{"B.p1": "root/forwarding", "B.p2": "alternate/blocking"})
+	n.brs["B"].LinkChange("p3", true, 1000, true)
+	n.pump()
+	n.run(2)
+	n.down[simEnd{"A", "p1"}] = true // A stops sending on p1 (and B's frames to it are lost)
+	took := 0
+	for ; took < 40; took++ {
+		n.run(1)
+		if n.role("B", "p2") == "root" && n.state("B", "p2") == "forwarding" {
+			break
+		}
+	}
+	if took > 8 {
+		t.Errorf("failover took %d s, want about 3 hello times (6 s)\n%s", took, n.dump())
+	}
+}

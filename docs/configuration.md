@@ -9,7 +9,8 @@ Both formats describe the same model and go through the same validation.
 
 | How | What happens |
 |---|---|
-| `configure terminal` in the CLI, or Save in the web UI | The whole configuration is validated and written; the old file is kept as `<config>.bak`. |
+| `configure terminal` in the CLI | Each accepted line is applied to the running router at once, as on IOS; nothing is written to the file until `write memory`. |
+| Save in the web UI, `POST /api/config` | The whole configuration is validated and written; the old file is kept as `<config>.bak`. |
 | Only routing policy changed: route-maps, prefix-lists, community and AS-path lists, neighbor `route-map`/`prefix-list`/`weight`/`send-community`/`soft-reconfiguration` | Applied live. Sessions are soft-reset, none goes down. VRF instances and route leaking pick up the new policy too. |
 | Anything else | The router restarts in-process. If the new configuration fails to start, the previous one is restored. |
 | `SIGHUP` | Reloads the file from disk. |
@@ -19,7 +20,19 @@ In `configure terminal`:
 - `?` shows help and Tab completes.
 - `no <command>` removes a setting.
 - A command from an enclosing mode leaves the sub-mode, as on IOS.
-- `end` applies the changes; `abort` discards them.
+- Every accepted line takes effect immediately. A line the router refuses (an error from
+  validation) is reported at once and leaves nothing behind: the session stays in the same
+  mode and the next line works. There is no `abort`, as on IOS.
+- `end`, `exit` (at the top level) and Ctrl-Z only leave the mode. If the running
+  configuration differs from the saved one, a note says to use `write memory`.
+- `do write memory` (or `do write`) saves from inside configuration mode; other `do`
+  commands see everything entered so far.
+- Pasted input is applied in one go once the pasted lines have been read, and so is a
+  script (`bgprouter cli -c ...`, piped input), so a paste is one reload. If the router
+  refuses the batch, the lines are replayed one at a time to find and report the bad one.
+- Each applied line that is not a policy-only change restarts the router in-process, so a
+  change such as the RSTP settings briefly disturbs forwarding. Lines that change nothing
+  are not applied.
 
 ## Global settings
 
@@ -449,7 +462,7 @@ as JSON.
 
 ## Saving the configuration
 
-`configure terminal` applies changes to the running router but does **not** write them to
+`configure terminal` applies each line to the running router but does **not** write it to
 the configuration file; only `write memory` (or `write`, `copy running-config
 startup-config`) does. Restarting the daemon or the machine returns to the saved
 configuration, so a change that locks you out is undone by a reboot. `show running-config`

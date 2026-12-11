@@ -676,9 +676,10 @@ func (b *rstpBridge) prt(p *rstpPort, names []string) bool {
 			}
 			p.synced, p.sync = true, false
 		case rRoot:
-			if old == rAlternate || old == rBackup {
-				p.agree = false
-			}
+			// a new root port: every other port must be synced (discarding or edge) before
+			// the bridge agrees to the new path, or a loop could form through it
+			p.agree = false
+			b.setSyncTree()
 		}
 	}
 	switch p.role {

@@ -108,9 +108,8 @@ func (c *SSHConfig) validate() error {
 			return fmt.Errorf("user %s needs a secret or a public key", u.Name)
 		}
 	}
-	if len(c.Users) == 0 {
-		return fmt.Errorf("at least one user is required (username NAME ssh secret PASSWORD)")
-	}
+	// no users is allowed: "ip ssh server" is accepted on its own, as on IOS, and nobody can
+	// log in until a user is defined (applySSH keeps sshd stopped meanwhile)
 	return nil
 }
 

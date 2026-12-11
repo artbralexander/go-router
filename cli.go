@@ -51,6 +51,7 @@ type cliCtx struct {
 	host     string
 	clock    func() time.Time
 	readLine func(prompt string) (string, error) // input for configure terminal
+	pending  func() bool                         // more input is already waiting (a paste or a script)
 	cur      *cliNode                            // grammar of the current mode (nil = exec)
 	vrf      string                              // VRF of the running show command ("" = default)
 	// capture runs a command and returns its output (tests replace it; nil = exec).
@@ -577,6 +578,7 @@ func runCLI(args []string) int {
 			cmds = cmds[1:]
 			return l, nil
 		}
+		c.pending = func() bool { return len(cmds) > 0 }
 		return c.script(root)
 	}
 	fd := int(os.Stdin.Fd())
@@ -593,6 +595,7 @@ func runCLI(args []string) int {
 		}
 		return sc.Text(), nil
 	}
+	c.pending = func() bool { return true } // piped input: apply when it ends
 	return c.script(root)
 }
 
@@ -655,6 +658,7 @@ func (c *cliCtx) attachEditor(ed *lineEditor, root *cliNode) {
 		return ""
 	}
 	c.readLine = ed.ReadLine
+	c.pending = func() bool { return ed.in.Buffered() > 0 }
 }
 
 // complete extends the last (partial) word of line to the longest unambiguous

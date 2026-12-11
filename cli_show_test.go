@@ -18,7 +18,9 @@ type fakeRouter struct {
 	config string // IOS text served at /api/config/ios
 	posted []string
 	reject string // error returned for POST /api/config
-	clears []string
+	// rejectIf makes the daemon refuse any configuration containing this text
+	rejectIf string
+	clears   []string
 	// saved is the startup configuration; it changes only through "write memory"
 	saved   string
 	saves   int
@@ -135,6 +137,11 @@ func newFakeRouter(t *testing.T) (*fakeRouter, *cliCtx, *strings.Builder) {
 		if f.reject != "" {
 			w.WriteHeader(400)
 			json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": f.reject})
+			return
+		}
+		if f.rejectIf != "" && strings.Contains(string(b), f.rejectIf) {
+			w.WriteHeader(400)
+			json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "refused: " + f.rejectIf})
 			return
 		}
 		// like the daemon: the configuration must parse as a whole
@@ -386,7 +393,22 @@ func TestFmtAge(t *testing.T) {
 
 // ---------------------------------------------------------------- configure terminal
 
+// configure feeds lines to "configure terminal" as a paste: input is always waiting, so
+// the session applies everything once, at "end". configureLive types them one at a time.
 func configure(t *testing.T, c *cliCtx, out *strings.Builder, lines ...string) string {
+	t.Helper()
+	c.pending = func() bool { return true }
+	defer func() { c.pending = nil }()
+	return configureLines(t, c, out, lines...)
+}
+
+func configureLive(t *testing.T, c *cliCtx, out *strings.Builder, lines ...string) string {
+	t.Helper()
+	c.pending = nil
+	return configureLines(t, c, out, lines...)
+}
+
+func configureLines(t *testing.T, c *cliCtx, out *strings.Builder, lines ...string) string {
 	t.Helper()
 	out.Reset()
 	c.readLine = func(string) (string, error) {
@@ -427,7 +449,7 @@ func TestCLIConfigureTerminal(t *testing.T) {
 		"ip route 10.9.0.0 255.255.0.0 10.0.0.254 5", // same route, new distance: replaces
 		"end",
 	)
-	if !strings.Contains(got, "Enter configuration commands") || !strings.Contains(got, "% Configuration applied") {
+	if !strings.Contains(got, "Enter configuration commands") || !strings.Contains(got, "differs from the saved one") {
 		t.Fatalf("session output:\n%s", got)
 	}
 	if len(f.posted) != 1 {
@@ -464,38 +486,48 @@ func TestCLIConfigureErrorsAndModes(t *testing.T) {
 		"no description",
 		"no description", // nothing left to remove
 		"do show ip route 192.168.2.1",
-		"abort",
 	)
 	wantLines(t, got,
 		"ip address 10.0.0.1 255.255.255.300\n                    ^\n% Invalid input detected at '^' marker.",
 		"frobnicate\n^\n% Invalid input",
 		"% Nothing to remove",
 		"Routing entry for 192.168.2.1/32",
-		"% Changes discarded",
 	)
-	if len(f.posted) != 0 {
-		t.Fatal("abort must not post")
+	if len(f.posted) != 1 || strings.Contains(f.posted[0], "description old") {
+		t.Fatalf("only the one real change (no description) is posted: %q", f.posted)
 	}
+	f.posted = nil
 	// no change: end does not post
 	configure(t, c, out, "hostname r1", "end")
 	if len(f.posted) != 0 {
 		t.Fatal("unchanged configuration was posted")
 	}
-	// the daemon rejects the whole configuration: stay in config mode, then fix it
+	// the daemon rejects the line: it is refused at once and leaves nothing behind
 	f.reject = "interface lan9: no such interface"
-	got = configure(t, c, out, "hostname r3", "end", "abort")
-	wantLines(t, got, "% Configuration rejected: interface lan9: no such interface", "Still in configuration mode")
+	got = configureLive(t, c, out, "hostname r3", "hostname r5", "end")
+	wantLines(t, got, "% Configuration rejected: interface lan9: no such interface")
+	if len(f.posted) != 2 {
+		t.Fatalf("each line is applied on its own: %q", f.posted)
+	}
 	f.reject = ""
+	f.posted = nil
+	// "hostname r3" was not kept by the failed session: the candidate is rebuilt from the router
+	got = configureLive(t, c, out, "end")
+	if len(f.posted) != 0 {
+		t.Fatalf("a session without changes posted %q", f.posted)
+	}
+	f.posted = nil
 	// EOF behaves like end
 	configure(t, c, out, "hostname r4")
-	if len(f.posted) != 2 || !strings.Contains(f.posted[1], "hostname r4") {
-		t.Fatalf("EOF commit: %q", f.posted)
+	if len(f.posted) != 1 || !strings.Contains(f.posted[0], "hostname r4") {
+		t.Fatalf("EOF applies: %q", f.posted)
 	}
 }
 
 func TestCLIConfigureScriptFromC(t *testing.T) {
 	f, c, out := newFakeRouter(t)
 	cmds := []string{"show ip route summary", "configure terminal", "hostname scripted", "end", "show ip bgp summary"}
+	defer func() { c.pending = nil }()
 	c.readLine = func(string) (string, error) {
 		if len(cmds) == 0 {
 			return "", io.EOF
@@ -552,7 +584,7 @@ func TestCLIRouteMapSession(t *testing.T) {
 		"no neighbor 9.9.9.9 send-community large",
 		"end",
 	)
-	if !strings.Contains(got, "% Configuration applied") {
+	if !strings.Contains(got, "differs from the saved one") {
 		t.Fatalf("session:\n%s", got)
 	}
 	cfg, err := parseIOS(f.posted[0])

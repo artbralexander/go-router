@@ -122,6 +122,10 @@ func applySSH(c *SSHConfig) error {
 		}
 	}
 	sshSaveManaged(managed)
+	if len(c.Users) == 0 {
+		_ = sshService("stop") // AllowUsers cannot be empty; no users, no logins
+		return nil
+	}
 	if err := writeSSHFiles("/", c); err != nil {
 		return err
 	}

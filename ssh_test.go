@@ -71,7 +71,6 @@ func TestSSHValidate(t *testing.T) {
 		"newline":       func(c *SSHConfig) { c.Users[0].Secret = "a\nb" },
 		"bad key":       func(c *SSHConfig) { c.Users[0].Keys = []string{"ssh-ed25519 !!!"} },
 		"key type":      func(c *SSHConfig) { c.Users[0].Keys = []string{"ssh-foo AAAAC3NzaC1lZDI1NTE5AAAA"} },
-		"no users":      func(c *SSHConfig) { c.Users = nil },
 	}
 	for name, f := range bad {
 		c := ok()
@@ -194,7 +193,6 @@ func TestIOSSSHDefaultsAndErrors(t *testing.T) {
 		t.Errorf("defaults are not rendered:\n%s", txt)
 	}
 	for _, bad := range []string{
-		"router-id 1.1.1.1\nip ssh server\nend\n", // no users
 		"router-id 1.1.1.1\nip ssh server\nusername a ssh secret pw\nusername a ssh public-key junk\nend\n",
 		"router-id 1.1.1.1\nip ssh port 99999\nusername a ssh secret pw\nend\n",
 		"router-id 1.1.1.1\nip ssh server\nusername BAD ssh secret pw\nend\n",
@@ -223,8 +221,12 @@ func TestJSONSSHConfig(t *testing.T) {
 	if c.SSH.Port != 2200 || !strings.HasPrefix(c.SSH.Users[0].Secret, "$6$") {
 		t.Errorf("%+v", c.SSH)
 	}
-	if _, err := parseConfig([]byte(`{"router_id":"1.1.1.1","ssh":{"users":[]}}`)); err == nil {
-		t.Error("ssh without users accepted")
+	// the server alone is accepted (IOS lets you enable it before defining users)
+	if c, err := parseIOS("router-id 1.1.1.1\nip ssh server\nend\n"); err != nil || c.SSH == nil || len(c.SSH.Users) != 0 {
+		t.Errorf("ip ssh server alone: %+v %v", c, err)
+	}
+	if _, err := parseConfig([]byte(`{"router_id":"1.1.1.1","ssh":{"users":[]}}`)); err != nil {
+		t.Errorf("ssh without users: %v", err)
 	}
 }
 

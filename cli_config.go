@@ -15,8 +15,12 @@ import (
 // The session edits a candidate copy of the running configuration (as an
 // indented text tree, exactly what "show running-config" prints). Lines are
 // checked against the configuration grammar as they are typed, so mistakes
-// get the usual '^' marker immediately; "end" (or Ctrl-Z) sends the candidate
-// to the router, which validates it as a whole, saves it and applies it.
+// get the usual '^' marker immediately, and every accepted line is applied to
+// the running configuration at once, as on IOS: the router validates it, and a line
+// it rejects is refused with an error and leaves nothing behind. Nothing is saved
+// until "write memory" (also "do write" from here). Pasted input (more lines already
+// waiting) is applied in one go when the input drains; if the router refuses that
+// batch, the lines are replayed one at a time so the bad one is found.
 // A command belonging to an enclosing mode leaves the sub-mode, as on IOS.
 // ============================================================================
 
@@ -24,9 +28,52 @@ type cfgSession struct {
 	c     *cliCtx
 	exec  *cliNode
 	tree  []*cfgLine
-	orig  string
 	stack []*cfgLine // enclosing mode lines; empty = global
 	modes []string
+
+	cur     string   // the candidate, rendered; what the running configuration becomes
+	dirty   bool     // cur differs from what the router runs
+	good    cfgSnap  // the state the router runs (where a refused batch rolls back to)
+	batch   []string // lines accepted since good
+	entered bool     // the last line only entered a sub-mode
+	force   bool     // apply every line at once (replaying a refused batch)
+}
+
+// cfgSnap is a restorable editing state: the tree as text plus where in it we are.
+type cfgSnap struct {
+	text  string
+	path  []string
+	modes []string
+}
+
+func (s *cfgSession) snapshot() cfgSnap {
+	sn := cfgSnap{text: renderCfgTree(s.tree), modes: append([]string(nil), s.modes...)}
+	for _, l := range s.stack {
+		sn.path = append(sn.path, l.text)
+	}
+	return sn
+}
+
+func (s *cfgSession) restore(sn cfgSnap) {
+	s.tree = parseCfgTree(sn.text)
+	s.stack = nil
+	list := &s.tree
+	for _, t := range sn.path {
+		for _, l := range *list {
+			if l.text == t {
+				s.stack = append(s.stack, l)
+				list = &l.children
+				break
+			}
+		}
+	}
+	s.modes = append([]string(nil), sn.modes...)
+	s.cur = sn.text
+}
+
+// pendingInput reports whether more lines are already waiting (a paste or a script).
+func (s *cfgSession) pendingInput() bool {
+	return !s.force && s.c.pending != nil && s.c.pending()
 }
 
 func (s *cfgSession) mode() string { return s.modes[len(s.modes)-1] }
@@ -50,8 +97,7 @@ func (s *cfgSession) root() *cliNode {
 	ch = append(ch,
 		kw("no", "Negate a command or set its defaults", g.children...),
 		kw("exit", "Exit from the current mode"),
-		kw("end", "Exit configuration mode and apply the changes"),
-		kw("abort", "Discard the changes and exit configuration mode"),
+		kw("end", "Exit configuration mode"),
 		kw("do", "Run an exec command", s.exec.children...),
 	)
 	return &cliNode{children: ch}
@@ -63,7 +109,8 @@ func (c *cliCtx) configure() error {
 		return err
 	}
 	s := &cfgSession{c: c, exec: cliTree(), tree: parseCfgTree(text), modes: []string{modeGlobal}}
-	s.orig = renderCfgTree(s.tree)
+	s.cur = renderCfgTree(s.tree)
+	s.good = s.snapshot()
 	fmt.Fprintln(c.out, "Enter configuration commands, one per line.  End with CNTL/Z.")
 	defer func() { c.cur = nil }()
 	for {
@@ -75,6 +122,9 @@ func (c *cliCtx) configure() error {
 		done, err := s.handle(line)
 		if done {
 			return err
+		}
+		if s.dirty && !s.pendingInput() {
+			s.flush()
 		}
 	}
 }
@@ -88,7 +138,7 @@ func (s *cfgSession) handle(line string) (bool, error) {
 	first, rest, _ := strings.Cut(line, " ")
 	rest = strings.TrimSpace(rest)
 	word := ""
-	for _, w := range []string{"exit", "end", "abort", "do", "no"} {
+	for _, w := range []string{"exit", "end", "do", "no"} {
 		if strings.HasPrefix(w, strings.ToLower(first)) && (len(first) >= 2 || w == "no" || w == "do") {
 			word = w
 			break
@@ -100,26 +150,105 @@ func (s *cfgSession) handle(line string) (bool, error) {
 	}
 	switch word {
 	case "end":
-		return s.commit()
+		return s.leave(), nil
 	case "exit":
 		if len(s.stack) == 0 {
-			return s.commit()
+			return s.leave(), nil
 		}
+		s.batch = append(s.batch, line)
 		s.stack = s.stack[:len(s.stack)-1]
 		s.modes = s.modes[:len(s.modes)-1]
+		s.settle()
 		return false, nil
-	case "abort":
-		fmt.Fprintln(s.c.out, "% Changes discarded")
-		return true, nil
 	case "do":
+		s.flush() // exec commands see everything entered so far
 		err := s.c.exec(s.exec, rest)
 		return errors.Is(err, errExit), nil
 	case "no":
+		s.batch = append(s.batch, line)
 		s.negate(rest)
-		return false, nil
+	default:
+		s.batch = append(s.batch, line)
+		s.set(line)
 	}
-	s.set(line)
+	s.after()
+	s.settle()
 	return false, nil
+}
+
+// after notes what the last line did to the candidate.
+func (s *cfgSession) after() {
+	text := renderCfgTree(s.tree)
+	entered := s.entered
+	s.entered = false
+	if text == s.cur {
+		return
+	}
+	s.cur = text
+	if !entered { // entering a mode only creates an empty block: nothing to apply yet
+		s.dirty = true
+	}
+}
+
+// settle moves the rollback point to here when nothing is waiting to be applied, so that a
+// later refusal returns to this mode rather than to where the session began.
+func (s *cfgSession) settle() {
+	if !s.dirty {
+		s.good, s.batch = s.snapshot(), nil
+	}
+}
+
+// flush applies the candidate to the running configuration. A refusal rolls the candidate
+// back; a refused batch is replayed line by line so each bad line is reported alone.
+func (s *cfgSession) flush() {
+	if !s.dirty {
+		s.batch, s.good = nil, s.snapshot()
+		return
+	}
+	err := s.apply(s.cur)
+	if err == nil {
+		s.dirty, s.batch, s.good = false, nil, s.snapshot()
+		return
+	}
+	lines := s.batch
+	s.dirty, s.batch = false, nil
+	s.restore(s.good)
+	if s.force || len(lines) <= 1 {
+		fmt.Fprintf(s.c.out, "%% Configuration rejected: %v\n", err)
+		return
+	}
+	s.force = true
+	defer func() { s.force = false }()
+	for _, l := range lines {
+		s.handle(l)
+		if s.dirty {
+			s.flush()
+		}
+	}
+}
+
+// apply posts the whole configuration without saving it and waits for the daemon.
+func (s *cfgSession) apply(text string) error {
+	s.c.applied = ""
+	if err := s.c.postText("/api/config?save=0", text); err != nil {
+		return err
+	}
+	if s.c.applied != "policy" {
+		s.c.waitBack()
+	}
+	return nil
+}
+
+// leave finishes configuration mode: what was entered is applied, and a note says whether
+// the running configuration is saved.
+func (s *cfgSession) leave() bool {
+	s.flush()
+	run, e1 := s.c.getText("/api/config/ios")
+	saved, e2 := s.c.getText("/api/config/startup")
+	if e1 == nil && e2 == nil && strings.TrimSpace(run) != strings.TrimSpace(saved) {
+		fmt.Fprintln(s.c.out, "% The running configuration differs from the saved one - use \"write memory\" to keep it across restarts")
+	}
+	return true
 }
 
 // resolve parses a line in the current mode or, failing that, in an
@@ -209,6 +338,7 @@ func (s *cfgSession) set(line string) {
 			if l.text == text {
 				s.stack = append(s.stack, l)
 				s.modes = append(s.modes, n.mode)
+				s.entered = true
 				return
 			}
 		}
@@ -216,6 +346,7 @@ func (s *cfgSession) set(line string) {
 		*list = append(*list, l)
 		s.stack = append(s.stack, l)
 		s.modes = append(s.modes, n.mode)
+		s.entered = true
 		return
 	}
 	k := keyOf(n, canon, root)
@@ -273,28 +404,6 @@ func (s *cfgSession) negate(line string) {
 	if removed == 0 {
 		fmt.Fprintf(s.c.out, "%% Nothing to remove: \"%s\" is not configured here\n", text)
 	}
-}
-
-// commit sends the candidate configuration to the router.
-func (s *cfgSession) commit() (bool, error) {
-	text := renderCfgTree(s.tree)
-	if text == s.orig {
-		return true, nil
-	}
-	s.c.applied = ""
-	if err := s.c.postText("/api/config?save=0", text); err != nil {
-		fmt.Fprintf(s.c.out, "%% Configuration rejected: %v\n", err)
-		fmt.Fprintln(s.c.out, "% Still in configuration mode: fix the problem, or \"abort\" to discard the changes.")
-		s.stack, s.modes = nil, []string{modeGlobal}
-		return false, nil
-	}
-	if s.c.applied == "policy" {
-		fmt.Fprintln(s.c.out, "% Configuration applied (routing policy, soft reset); not saved - use \"write memory\"")
-		return true, nil
-	}
-	fmt.Fprintln(s.c.out, "% Configuration applied, not saved - use \"write memory\" to keep it across restarts")
-	s.c.waitBack()
-	return true, nil
 }
 
 // waitBack waits for the daemon to come back after a reload.

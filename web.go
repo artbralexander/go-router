@@ -173,7 +173,13 @@ func (r *Router) readConfigBody(req *http.Request) ([]byte, error) {
 		old = r.config().Web.Password
 	}
 	if !isJSONConfig(body) { // IOS text: restore a redacted secret
-		return []byte(strings.ReplaceAll(string(body), " secret "+redacted, " secret "+old)), nil
+		lines := strings.Split(string(body), "\n")
+		for i, l := range lines {
+			if f := strings.Fields(l); len(f) == 4 && f[0] == "username" && f[2] == "secret" && f[3] == redacted {
+				lines[i] = strings.TrimSuffix(l, redacted) + old
+			}
+		}
+		return []byte(strings.Join(lines, "\n")), nil
 	}
 	var m map[string]any
 	if err := json.Unmarshal(body, &m); err != nil {

@@ -2856,14 +2856,15 @@ func configFromBytes(data []byte) (*Config, error) {
 	return parseIOS(string(data))
 }
 
-// redactIOS hides the web UI password in rendered configuration text.
+// redactIOS hides the web UI password in rendered configuration text. SSH users
+// ("username NAME ssh secret HASH") are left alone: they hold crypt(3) hashes, as on IOS,
+// and a client that edits and posts the text back must be able to return them unchanged.
 func redactIOS(text string) string {
 	var out []string
 	for _, l := range strings.Split(text, "\n") {
-		if strings.HasPrefix(l, "username ") {
-			if i := strings.Index(l, " secret "); i > 0 {
-				l = l[:i] + " secret " + redacted
-			}
+		if f := strings.Fields(l); len(f) >= 4 && f[0] == "username" && f[2] == "secret" {
+			i := strings.Index(l, " secret ")
+			l = l[:i] + " secret " + redacted
 		}
 		out = append(out, l)
 	}

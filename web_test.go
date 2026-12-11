@@ -174,3 +174,57 @@ func TestConfigValidation(t *testing.T) {
 		t.Fatalf("lab config: %v", err)
 	}
 }
+
+// Regression: after an SSH user was added, every later "configure terminal" failed with
+// 'username alex ssh secret: Incomplete command', because redaction hid the SSH hash and
+// posting the text back replaced it with the web password.
+func TestWebConfigRoundTripKeepsSSHUsers(t *testing.T) {
+	r, srv, _ := testWeb(t)
+	cfgText := "router-id 10.0.0.1\nip ssh server\nusername alex ssh secret hunter2\nusername alex ssh public-key " + testEd25519 + "\nusername admin secret s3cret\nip http server 0.0.0.0:8080\nend\n"
+	if code, body := webReq(t, "POST", srv.URL+"/api/config?save=0", cfgText, true, true); code != 200 {
+		t.Fatalf("post: %d %s", code, body)
+	}
+	reloadTo(r)
+	for round := 0; round < 3; round++ {
+		code, shown := webReq(t, "GET", srv.URL+"/api/config/ios", "", true, false)
+		if code != 200 {
+			t.Fatalf("get: %d", code)
+		}
+		if strings.Contains(shown, "hunter2") || strings.Contains(shown, "s3cret") {
+			t.Fatalf("plaintext leaked:\n%s", shown)
+		}
+		if !strings.Contains(shown, "username admin secret ********") || !strings.Contains(shown, "username alex ssh secret $6$") {
+			t.Fatalf("redaction:\n%s", shown)
+		}
+		if code, body := webReq(t, "POST", srv.URL+"/api/config?save=0", shown, true, true); code != 200 {
+			t.Fatalf("round %d: posting the shown configuration back failed: %d %s", round, code, body)
+		}
+		reloadTo(r)
+		cfg := r.config()
+		if cfg.Web == nil || cfg.Web.Password != "s3cret" {
+			t.Fatalf("round %d: web password changed: %+v", round, cfg.Web)
+		}
+		if cfg.SSH == nil || len(cfg.SSH.Users) != 1 || !strings.HasPrefix(cfg.SSH.Users[0].Secret, "$6$") || len(cfg.SSH.Users[0].Keys) != 1 {
+			t.Fatalf("round %d: ssh user damaged: %+v", round, cfg.SSH)
+		}
+	}
+}
+
+func TestRedactIOS(t *testing.T) {
+	in := "username admin secret s3cret\nusername alex ssh secret $6$abc$def\nusername alex ssh public-key ssh-ed25519 AAAA\nhostname r1"
+	want := "username admin secret ********\nusername alex ssh secret $6$abc$def\nusername alex ssh public-key ssh-ed25519 AAAA\nhostname r1"
+	if got := redactIOS(in); got != want {
+		t.Errorf("got\n%s\nwant\n%s", got, want)
+	}
+}
+
+// reloadTo does what the main loop does after a reload signal: the pending configuration
+// becomes the running one.
+func reloadTo(r *Router) {
+	<-r.reload
+	if c := takePending(); c != nil {
+		r.cfgMu.Lock()
+		r.cfg = c
+		r.cfgMu.Unlock()
+	}
+}

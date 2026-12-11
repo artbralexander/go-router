@@ -399,7 +399,7 @@ func TestCLIConfigIsNotSavedUntilWrite(t *testing.T) {
 	f, c, out := newFakeRouter(t)
 	saved := f.saved
 	got := configure(t, c, out, "hostname changed", "end")
-	if !strings.Contains(got, "not saved") || !strings.Contains(got, "write memory") {
+	if !strings.Contains(got, "differs from the saved") || !strings.Contains(got, "write memory") {
 		t.Errorf("session should say the change is not saved:\n%s", got)
 	}
 	if len(f.queries) != 1 || f.queries[0] != "save=0" {
