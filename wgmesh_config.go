@@ -1,0 +1,606 @@
+package main
+
+// Configuration of the WireGuard mesh (docs/wg-mesh-design.md, sections 17-21):
+// the global "wireguard mesh" block and the per-VRF "wireguard-overlay" block. Model,
+// validation, IOS grammar and rendering.
+//
+// Defaults are not written into the model, so parseIOS(renderIOS(c)) reproduces c
+// exactly; the accessors below supply them.
+
+import (
+	"encoding/base64"
+	"fmt"
+	"net/netip"
+	"slices"
+	"strconv"
+	"strings"
+)
+
+const (
+	modeWGMesh = "config-wg-mesh"
+	modeVRFWG  = "config-vrf-wg"
+
+	defaultWGListenPort   = 51820
+	defaultWGKeepalive    = 25
+	defaultProbeInterval  = 60
+	defaultProbeMax       = 3600
+	wgRoleSpoke           = "spoke"
+	wgRoleAnchor          = "anchor"
+	wgPathIPv6Direct      = "ipv6-direct"
+	wgPathIPv4Direct      = "ipv4-direct"
+	wgEndpointModeStatic  = "static"
+	wgEndpointModeDynamic = "dynamic"
+)
+
+// WGMeshConfig is "wireguard mesh".
+type WGMeshConfig struct {
+	IdentityKey     string           `json:"identity_key,omitempty"` // key store: wireguard key
+	SigningKey      string           `json:"signing_key,omitempty"`  // key store: ed25519 key
+	Certificate     string           `json:"certificate,omitempty"`  // key store: root-signed certificate
+	SiteID          string           `json:"site_id,omitempty"`
+	Role            string           `json:"role,omitempty"`        // spoke (default) or anchor
+	TunnelType      int              `json:"tunnel_type,omitempty"` // default 0xFF57
+	ContainerCode   int              `json:"container_subtlv,omitempty"`
+	ListenPort      int              `json:"listen_port,omitempty"` // wg-ctl, default 51820
+	SourceInterface string           `json:"source_interface,omitempty"`
+	Endpoints       []WGEndpointConf `json:"endpoints,omitempty"`
+	PathPreference  []string         `json:"path_preference,omitempty"`
+	ProbeInterval   int              `json:"probe_interval,omitempty"` // seconds, default 60
+	ProbeMax        int              `json:"probe_max,omitempty"`      // default 3600
+	ProbeFixed      bool             `json:"probe_fixed,omitempty"`
+	Keepalive       int              `json:"keepalive,omitempty"` // default 25
+	Anchors         []WGAnchorConf   `json:"anchors,omitempty"`
+	TrustRoots      []string         `json:"trust_roots,omitempty"` // base64 Ed25519 public keys
+	Revoked         []uint64         `json:"revoked_serials,omitempty"`
+}
+
+// WGEndpointConf is "endpoint advertise ipv4|ipv6 static|dynamic [ADDRESS]".
+type WGEndpointConf struct {
+	Family  string `json:"family"` // ipv4 | ipv6
+	Mode    string `json:"mode"`   // static | dynamic
+	Address string `json:"address,omitempty"`
+}
+
+// WGAnchorConf is "anchor ADDRESS port PORT key KEY".
+type WGAnchorConf struct {
+	Address string `json:"address"`
+	Port    int    `json:"port,omitempty"`
+	Key     string `json:"key"` // base64 WireGuard public key
+}
+
+// VRFWGConf is "wireguard-overlay" under "vrf definition".
+type VRFWGConf struct {
+	ListenPort    int    `json:"listen_port"`
+	TunnelAddress string `json:"tunnel_address,omitempty"` // prefix
+	Unnumbered    string `json:"unnumbered,omitempty"`     // interface lending its addresses
+	MTU           int    `json:"mtu,omitempty"`            // 0 = auto
+	MSS           int    `json:"mss,omitempty"`            // 0 = auto
+	NoMSSClamp    bool   `json:"no_mss_clamp,omitempty"`
+	Keepalive     int    `json:"keepalive,omitempty"` // 0 = the mesh default
+	NoBFD         bool   `json:"no_bfd,omitempty"`    // BFD over the tunnel is on by default
+}
+
+func (m *WGMeshConfig) tunnelType() uint16 {
+	if m.TunnelType == 0 {
+		return defaultWGTunnelType
+	}
+	return uint16(m.TunnelType)
+}
+
+func (m *WGMeshConfig) containerCode() uint8 {
+	if m.ContainerCode == 0 {
+		return defaultWGContainerTLV
+	}
+	return uint8(m.ContainerCode)
+}
+
+func (m *WGMeshConfig) listenPort() int {
+	if m.ListenPort == 0 {
+		return defaultWGListenPort
+	}
+	return m.ListenPort
+}
+
+func (m *WGMeshConfig) keepalive() int {
+	if m.Keepalive == 0 {
+		return defaultWGKeepalive
+	}
+	return m.Keepalive
+}
+
+func (m *WGMeshConfig) role() string {
+	if m.Role == "" {
+		return wgRoleSpoke
+	}
+	return m.Role
+}
+
+func (m *WGMeshConfig) pathPreference() []string {
+	if len(m.PathPreference) == 0 {
+		return []string{wgPathIPv6Direct, wgPathIPv4Direct}
+	}
+	return m.PathPreference
+}
+
+func (m *WGMeshConfig) probe() (base, max int, fixed bool) {
+	base, max = m.ProbeInterval, m.ProbeMax
+	if base == 0 {
+		base = defaultProbeInterval
+	}
+	if max == 0 {
+		max = max2(defaultProbeMax, base)
+	}
+	return base, max, m.ProbeFixed
+}
+
+func max2(a, b int) int {
+	if a > b {
+		return a
+	}
+	return b
+}
+
+func validB64Key(s string) bool {
+	b, err := base64.StdEncoding.DecodeString(s)
+	return err == nil && len(b) == 32
+}
+
+// validateWGMesh checks the mesh block and every VRF's overlay block.
+func (c *Config) validateWGMesh() error {
+	m := c.WGMesh
+	if m == nil {
+		m = &WGMeshConfig{} // still checks the overlay blocks
+	}
+	e := func(f string, a ...any) error { return fmt.Errorf("wireguard mesh: "+f, a...) }
+	for _, k := range []string{m.IdentityKey, m.SigningKey, m.Certificate} {
+		if k != "" && !keyNameRE.MatchString(k) {
+			return e("invalid key name %q", k)
+		}
+	}
+	if _, err := netip.ParseAddr(m.SiteID); m.SiteID != "" && err != nil {
+		return e("site-id %q is not an address", m.SiteID)
+	}
+	if m.Role != "" && m.Role != wgRoleSpoke && m.Role != wgRoleAnchor {
+		return e("role must be spoke or anchor")
+	}
+	if m.TunnelType != 0 && (m.TunnelType <= 28 || m.TunnelType > 0xffff) {
+		return e("tunnel-type %d is assigned by IANA or out of range (29-65535)", m.TunnelType)
+	}
+	if m.ContainerCode != 0 && m.ContainerCode != 253 && m.ContainerCode != 254 {
+		return e("container sub-TLV must be 253 or 254 (experimental, 2-octet length)")
+	}
+	ports := map[int]string{}
+	if m.ListenPort < 0 || m.ListenPort > 0xffff {
+		return e("listen-port out of range")
+	}
+	ports[m.listenPort()] = "wireguard mesh"
+	seenFam := map[string]bool{}
+	for _, ep := range m.Endpoints {
+		if ep.Family != "ipv4" && ep.Family != "ipv6" {
+			return e("endpoint family must be ipv4 or ipv6")
+		}
+		if ep.Mode != wgEndpointModeStatic && ep.Mode != wgEndpointModeDynamic {
+			return e("endpoint mode must be static or dynamic")
+		}
+		if seenFam[ep.Family] {
+			return e("two endpoint lines for %s", ep.Family)
+		}
+		seenFam[ep.Family] = true
+		if ep.Address != "" {
+			a, err := netip.ParseAddr(ep.Address)
+			if err != nil || a.Is4() != (ep.Family == "ipv4") {
+				return e("endpoint address %q is not an %s address", ep.Address, ep.Family)
+			}
+			if ep.Mode == wgEndpointModeDynamic {
+				return e("a dynamic endpoint takes no address: it is read from source-interface")
+			}
+		}
+	}
+	seenPath := map[string]bool{}
+	for _, p := range m.PathPreference {
+		switch p {
+		case wgPathIPv6Direct, wgPathIPv4Direct:
+		case "hole-punch", "relay":
+			return e("path %s: not supported yet (v1 assumes public addresses)", p)
+		default:
+			return e("unknown path %q (ipv6-direct, ipv4-direct)", p)
+		}
+		if seenPath[p] {
+			return e("path %s listed twice", p)
+		}
+		seenPath[p] = true
+	}
+	if m.ProbeInterval < 0 || m.ProbeMax < 0 || m.Keepalive < 0 || m.Keepalive > 0xffff {
+		return e("negative interval")
+	}
+	if base, max, fixed := m.probe(); !fixed && max < base {
+		return e("path probe max %d is below the interval %d", max, base)
+	}
+	if (m.ProbeFixed || m.ProbeMax != 0) && m.ProbeInterval == 0 {
+		return e("path probe-interval: max and fixed need an interval")
+	}
+	if m.ProbeFixed && m.ProbeMax != 0 {
+		return e("path probe-interval: fixed and max exclude each other")
+	}
+	anchors := map[string]bool{}
+	for _, a := range m.Anchors {
+		if _, err := netip.ParseAddr(a.Address); err != nil {
+			return e("anchor %q is not an address", a.Address)
+		}
+		if anchors[a.Address] {
+			return e("anchor %s listed twice", a.Address)
+		}
+		anchors[a.Address] = true
+		if a.Port <= 0 || a.Port > 0xffff {
+			return e("anchor %s: port out of range", a.Address)
+		}
+		if !validB64Key(a.Key) {
+			return e("anchor %s: key must be a base64 WireGuard public key (32 bytes)", a.Address)
+		}
+	}
+	for _, r := range m.TrustRoots {
+		if !validB64Key(r) {
+			return e("trust root-key must be a base64 Ed25519 public key (32 bytes)")
+		}
+	}
+	for _, v := range c.VRFs {
+		w := v.WG
+		if w == nil {
+			continue
+		}
+		ve := func(f string, a ...any) error {
+			return fmt.Errorf("vrf %s wireguard-overlay: "+f, append([]any{v.Name}, a...)...)
+		}
+		if w.ListenPort < 0 || w.ListenPort > 0xffff {
+			return ve("listen-port out of range")
+		}
+		if other, ok := ports[w.ListenPort]; ok && w.ListenPort != 0 {
+			return ve("listen-port %d is already used by %s", w.ListenPort, other)
+		}
+		if w.ListenPort != 0 {
+			ports[w.ListenPort] = "vrf " + v.Name
+		}
+		if w.TunnelAddress != "" {
+			if _, err := netip.ParsePrefix(w.TunnelAddress); err != nil {
+				return ve("tunnel-address %q is not a prefix", w.TunnelAddress)
+			}
+			if w.Unnumbered != "" {
+				return ve("tunnel-address: an address and unnumbered exclude each other")
+			}
+		}
+		if w.MTU != 0 && (w.MTU < 1280 || w.MTU > 9000) {
+			return ve("mtu must be auto or 1280-9000")
+		}
+		if w.MSS != 0 && (w.MSS < 500 || w.MSS > 8960) {
+			return ve("tcp adjust-mss must be auto or 500-8960")
+		}
+		if w.MSS != 0 && w.NoMSSClamp {
+			return ve("tcp adjust-mss: a value and \"no tcp adjust-mss\" exclude each other")
+		}
+		if w.Keepalive < 0 || w.Keepalive > 0xffff {
+			return ve("keepalive out of range")
+		}
+	}
+	return nil
+}
+
+// wgMeshInactive lists why the mesh, or a VRF's overlay, cannot run yet. A block can be
+// entered line by line ("configure terminal" applies every line), so an incomplete
+// block is valid configuration: it stays idle and "show wireguard mesh" says why.
+// Keys and certificates are checked when the mesh starts, against the key store.
+func (c *Config) wgMeshInactive() (mesh []string, vrfs map[string][]string) {
+	m := c.WGMesh
+	vrfs = map[string][]string{}
+	if m != nil {
+		if m.IdentityKey == "" {
+			mesh = append(mesh, "no local-identity key")
+		}
+		if m.SiteID == "" {
+			mesh = append(mesh, "no site-id")
+		}
+		if m.role() == wgRoleSpoke && len(m.Anchors) == 0 {
+			mesh = append(mesh, "a spoke needs at least one anchor")
+		}
+		if len(m.TrustRoots) > 0 && (m.SigningKey == "" || m.Certificate == "") {
+			mesh = append(mesh, "trust root-key is set: this site needs a signing key and a certificate")
+		}
+		for _, ep := range m.Endpoints {
+			if ep.Address == "" && m.SourceInterface == "" {
+				mesh = append(mesh, fmt.Sprintf("endpoint advertise %s %s needs source-interface", ep.Family, ep.Mode))
+			}
+		}
+	}
+	for _, v := range c.VRFs {
+		if v.WG == nil {
+			continue
+		}
+		var r []string
+		if m == nil {
+			r = append(r, "no \"wireguard mesh\"")
+		}
+		if v.WG.ListenPort == 0 {
+			r = append(r, "no listen-port")
+		}
+		if v.RD == "" {
+			r = append(r, "the VRF has no rd")
+		}
+		if len(r) > 0 {
+			vrfs[v.Name] = r
+		}
+	}
+	return mesh, vrfs
+}
+
+// ---- IOS grammar
+
+func (b *iosB) mesh() *WGMeshConfig {
+	if b.c.WGMesh == nil {
+		b.c.WGMesh = &WGMeshConfig{}
+	}
+	return b.c.WGMesh
+}
+
+func (b *iosB) vrfWG() *VRFWGConf {
+	v := b.curVRF()
+	if v.WG == nil {
+		v.WG = &VRFWGConf{}
+	}
+	return v.WG
+}
+
+func meshSet(f func(m *WGMeshConfig, t []string) error) func(b *iosB, t []string) error {
+	return func(b *iosB, t []string) error { return f(b.mesh(), t) }
+}
+
+func vrfWGSet(f func(w *VRFWGConf, t []string) error) func(b *iosB, t []string) error {
+	return func(b *iosB, t []string) error { return f(b.vrfWG(), t) }
+}
+
+func keyed(n *cliNode, keyLen int) *cliNode { n.keyLen = keyLen; return n }
+
+func init() {
+	modePrompt[modeWGMesh] = "config-wg-mesh"
+	modePrompt[modeVRFWG] = "config-vrf-wg"
+}
+
+func addWGMeshGrammar(g map[string]*cliNode) {
+	g[modeGlobal].children = append(g[modeGlobal].children,
+		kw("wireguard", "WireGuard",
+			kw("mesh", "WireGuard mesh for VPN traffic over the Internet").enter(modeWGMesh).set(func(b *iosB, _ []string) error {
+				b.mesh()
+				return nil
+			})))
+	g[modeVRF].children = append(g[modeVRF].children,
+		kw("wireguard-overlay", "Carry this VRF over the WireGuard mesh").enter(modeVRFWG).set(func(b *iosB, _ []string) error {
+			b.vrfWG()
+			return nil
+		}))
+	endpoint := func(fam string) *cliNode {
+		set := func(mode string) func(m *WGMeshConfig, t []string) error {
+			return func(m *WGMeshConfig, t []string) error {
+				ep := WGEndpointConf{Family: fam, Mode: mode}
+				if len(t) > 4 {
+					ep.Address = t[4]
+				}
+				m.Endpoints = slices.DeleteFunc(m.Endpoints, func(x WGEndpointConf) bool { return x.Family == fam })
+				m.Endpoints = append(m.Endpoints, ep)
+				return nil
+			}
+		}
+		return kw(fam, "Advertise an "+fam+" endpoint",
+			keyed(kw("static", "A configured, fixed address",
+				keyed(param("WORD", "Address (default: read from source-interface)").set(meshSet(set(wgEndpointModeStatic))), 3),
+			).set(meshSet(set(wgEndpointModeStatic))), 3),
+			keyed(kw("dynamic", "Read from source-interface, re-advertised on change").set(meshSet(set(wgEndpointModeDynamic))), 3))
+	}
+	g[modeWGMesh] = kw("", "",
+		kw("local-identity", "This site's WireGuard identity",
+			kw("key", "WireGuard key in the key store",
+				param("WORD", "Key name").set(meshSet(func(m *WGMeshConfig, t []string) error { m.IdentityKey = t[2]; return nil })))),
+		kw("signing", "This site's signing key",
+			kw("key", "Ed25519 key in the key store",
+				param("WORD", "Key name").set(meshSet(func(m *WGMeshConfig, t []string) error { m.SigningKey = t[2]; return nil })))),
+		kw("certificate", "This site's root-signed certificate",
+			param("WORD", "Name in the key store").set(meshSet(func(m *WGMeshConfig, t []string) error { m.Certificate = t[1]; return nil }))),
+		kw("site-id", "Overlay loopback address naming this site",
+			param("WORD", "IPv4 or IPv6 address").set(meshSet(func(m *WGMeshConfig, t []string) error { m.SiteID = t[1]; return nil }))),
+		kw("role", "Mesh role",
+			kw("spoke", "A site (default)").set(meshSet(func(m *WGMeshConfig, t []string) error { m.Role = wgRoleSpoke; return nil })),
+			kw("anchor", "Static rendezvous and route server").set(meshSet(func(m *WGMeshConfig, t []string) error { m.Role = wgRoleAnchor; return nil }))),
+		kw("tunnel-type", "Tunnel Encapsulation tunnel type",
+			param("<29-65535>", "Unassigned type code (default 65367)").set(meshSet(func(m *WGMeshConfig, t []string) error { m.TunnelType = atoi(t[1]); return nil }))),
+		kw("container-subtlv", "Experimental sub-TLV code for the WireGuard data",
+			param("<253-254>", "Sub-TLV code (default 253)").set(meshSet(func(m *WGMeshConfig, t []string) error { m.ContainerCode = atoi(t[1]); return nil }))),
+		kw("listen-port", "Control tunnel (wg-ctl) UDP port",
+			param("<1-65535>", "Port (default 51820)").set(meshSet(func(m *WGMeshConfig, t []string) error { m.ListenPort = atoi(t[1]); return nil }))),
+		kw("source-interface", "Underlay (Internet) interface",
+			param("WORD", "Interface name").set(meshSet(func(m *WGMeshConfig, t []string) error { m.SourceInterface = t[1]; return nil }))),
+		kw("endpoint", "Endpoints this site advertises",
+			kw("advertise", "Advertise an endpoint", endpoint("ipv4"), endpoint("ipv6")).many()),
+		kw("nat-traversal", "NAT traversal").set(func(b *iosB, t []string) error {
+			return fmt.Errorf("nat-traversal: not supported yet (v1 assumes public addresses)")
+		}),
+		kw("path-preference", "Path candidates in order",
+			param("LINE", "ipv6-direct ipv4-direct").set(meshSet(func(m *WGMeshConfig, t []string) error {
+				m.PathPreference = strings.Fields(strings.Join(t[1:], " "))
+				return nil
+			}))),
+		kw("path", "Path selection",
+			kw("probe-interval", "Re-probe better paths",
+				param("<1-86400>", "Seconds (default 60)",
+					kw("max", "Back off up to", param("<1-86400>", "Seconds (default 3600)").set(meshSet(func(m *WGMeshConfig, t []string) error {
+						m.ProbeInterval, m.ProbeMax, m.ProbeFixed = atoi(t[2]), atoi(t[4]), false
+						return nil
+					}))),
+					kw("fixed", "Never back off").set(meshSet(func(m *WGMeshConfig, t []string) error {
+						m.ProbeInterval, m.ProbeMax, m.ProbeFixed = atoi(t[2]), 0, true
+						return nil
+					})),
+				).set(meshSet(func(m *WGMeshConfig, t []string) error {
+					m.ProbeInterval, m.ProbeMax, m.ProbeFixed = atoi(t[2]), 0, false
+					return nil
+				})))),
+		kw("keepalive", "WireGuard persistent keepalive",
+			param("<1-65535>", "Seconds (default 25)").set(meshSet(func(m *WGMeshConfig, t []string) error { m.Keepalive = atoi(t[1]); return nil }))),
+		keyed(kw("anchor", "A static anchor",
+			param("WORD", "Anchor address",
+				kw("port", "WireGuard port",
+					param("<1-65535>", "Port",
+						kw("key", "WireGuard public key",
+							keyed(param("WORD", "Base64 public key").set(meshSet(func(m *WGMeshConfig, t []string) error {
+								m.Anchors = slices.DeleteFunc(m.Anchors, func(a WGAnchorConf) bool { return a.Address == t[1] })
+								m.Anchors = append(m.Anchors, WGAnchorConf{Address: t[1], Port: atoi(t[3]), Key: t[5]})
+								return nil
+							})), 2)))))).many(), 2),
+		kw("trust", "Trust anchors for site certificates",
+			keyed(kw("root-key", "Offline root key",
+				keyed(param("WORD", "Base64 Ed25519 public key").set(meshSet(func(m *WGMeshConfig, t []string) error {
+					if !slices.Contains(m.TrustRoots, t[2]) {
+						m.TrustRoots = append(m.TrustRoots, t[2])
+					}
+					return nil
+				})), 3)).many(), 3),
+			keyed(kw("revoke", "Revoked certificates",
+				kw("serial", "Certificate serial number",
+					keyed(param("<0-18446744073709551615>", "Serial").set(meshSet(func(m *WGMeshConfig, t []string) error {
+						n, err := strconv.ParseUint(t[3], 10, 64)
+						if err != nil {
+							return err
+						}
+						if !slices.Contains(m.Revoked, n) {
+							m.Revoked = append(m.Revoked, n)
+						}
+						return nil
+					})), 4))).many(), 4)),
+	)
+
+	g[modeVRFWG] = kw("", "",
+		kw("listen-port", "UDP port of this VRF's WireGuard interface",
+			param("<1-65535>", "Port").set(vrfWGSet(func(w *VRFWGConf, t []string) error { w.ListenPort = atoi(t[1]); return nil }))),
+		kw("tunnel-address", "Address of this VRF's WireGuard interface",
+			kw("unnumbered", "Borrow the addresses of an interface",
+				param("WORD", "Interface").set(vrfWGSet(func(w *VRFWGConf, t []string) error { w.Unnumbered, w.TunnelAddress = t[2], ""; return nil }))),
+			param("WORD", "Prefix (A.B.C.D/M or X:X::X/M)").set(vrfWGSet(func(w *VRFWGConf, t []string) error { w.TunnelAddress, w.Unnumbered = t[1], ""; return nil }))),
+		kw("mtu", "Interface MTU",
+			kw("auto", "From source-interface minus WireGuard overhead (default)").set(vrfWGSet(func(w *VRFWGConf, t []string) error { w.MTU = 0; return nil })),
+			param("<1280-9000>", "Bytes").set(vrfWGSet(func(w *VRFWGConf, t []string) error { w.MTU = atoi(t[1]); return nil }))),
+		kw("tcp", "TCP settings",
+			kw("adjust-mss", "Clamp the TCP MSS",
+				kw("auto", "From the MTU (default)").set(vrfWGSet(func(w *VRFWGConf, t []string) error { w.MSS, w.NoMSSClamp = 0, false; return nil })),
+				param("<500-8960>", "Bytes").set(vrfWGSet(func(w *VRFWGConf, t []string) error { w.MSS, w.NoMSSClamp = atoi(t[2]), false; return nil })),
+			).set(func(b *iosB, t []string) error {
+				if t[0] == "no" {
+					b.vrfWG().NoMSSClamp, b.vrfWG().MSS = true, 0
+				}
+				return nil
+			}).negatable()),
+		kw("keepalive", "WireGuard persistent keepalive",
+			param("<1-65535>", "Seconds").set(vrfWGSet(func(w *VRFWGConf, t []string) error { w.Keepalive = atoi(t[1]); return nil }))),
+		kw("bfd", "BFD over the tunnel (default on)").set(func(b *iosB, t []string) error {
+			b.vrfWG().NoBFD = t[0] == "no"
+			return nil
+		}).negatable(),
+	)
+}
+
+// ---- rendering
+
+func renderWGMesh(w func(depth int, f string, a ...any), sep func(), m *WGMeshConfig) {
+	if m == nil {
+		return
+	}
+	w(0, "wireguard mesh")
+	if m.IdentityKey != "" {
+		w(1, "local-identity key %s", m.IdentityKey)
+	}
+	if m.SigningKey != "" {
+		w(1, "signing key %s", m.SigningKey)
+	}
+	if m.Certificate != "" {
+		w(1, "certificate %s", m.Certificate)
+	}
+	if m.SiteID != "" {
+		w(1, "site-id %s", m.SiteID)
+	}
+	if m.Role != "" {
+		w(1, "role %s", m.Role)
+	}
+	if m.TunnelType != 0 {
+		w(1, "tunnel-type %d", m.TunnelType)
+	}
+	if m.ContainerCode != 0 {
+		w(1, "container-subtlv %d", m.ContainerCode)
+	}
+	if m.ListenPort != 0 {
+		w(1, "listen-port %d", m.ListenPort)
+	}
+	if m.SourceInterface != "" {
+		w(1, "source-interface %s", m.SourceInterface)
+	}
+	for _, ep := range m.Endpoints {
+		line := fmt.Sprintf("endpoint advertise %s %s", ep.Family, ep.Mode)
+		if ep.Address != "" {
+			line += " " + ep.Address
+		}
+		w(1, "%s", line)
+	}
+	if len(m.PathPreference) > 0 {
+		w(1, "path-preference %s", strings.Join(m.PathPreference, " "))
+	}
+	switch {
+	case m.ProbeFixed:
+		w(1, "path probe-interval %d fixed", m.ProbeInterval)
+	case m.ProbeMax != 0:
+		w(1, "path probe-interval %d max %d", m.ProbeInterval, m.ProbeMax)
+	case m.ProbeInterval != 0:
+		w(1, "path probe-interval %d", m.ProbeInterval)
+	}
+	if m.Keepalive != 0 {
+		w(1, "keepalive %d", m.Keepalive)
+	}
+	for _, a := range m.Anchors {
+		w(1, "anchor %s port %d key %s", a.Address, a.Port, a.Key)
+	}
+	for _, r := range m.TrustRoots {
+		w(1, "trust root-key %s", r)
+	}
+	for _, s := range m.Revoked {
+		w(1, "trust revoke serial %d", s)
+	}
+	sep()
+}
+
+func renderVRFWG(w func(depth int, f string, a ...any), v *VRFWGConf) {
+	if v == nil {
+		return
+	}
+	w(1, "wireguard-overlay")
+	if v.ListenPort != 0 {
+		w(2, "listen-port %d", v.ListenPort)
+	}
+	switch {
+	case v.Unnumbered != "":
+		w(2, "tunnel-address unnumbered %s", v.Unnumbered)
+	case v.TunnelAddress != "":
+		w(2, "tunnel-address %s", v.TunnelAddress)
+	}
+	if v.MTU != 0 {
+		w(2, "mtu %d", v.MTU)
+	} else {
+		w(2, "mtu auto")
+	}
+	switch {
+	case v.NoMSSClamp:
+		w(2, "no tcp adjust-mss")
+	case v.MSS != 0:
+		w(2, "tcp adjust-mss %d", v.MSS)
+	default:
+		w(2, "tcp adjust-mss auto")
+	}
+	if v.Keepalive != 0 {
+		w(2, "keepalive %d", v.Keepalive)
+	}
+	if v.NoBFD {
+		w(2, "no bfd")
+	}
+}

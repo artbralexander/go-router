@@ -1432,7 +1432,7 @@ func buildIOSGrammar() map[string]*cliNode {
 	}
 	g[modeVRF] = kw("", "",
 		kw("rd", "Specify Route Distinguisher",
-			param("ASN:NN", "VPN Route Distinguisher (ASN:NN or A.B.C.D:NN)").set(vrfSet(func(v *VRFConfig, t []string) error {
+			param("RD", "VPN Route Distinguisher (ASN:NN or A.B.C.D:NN)").set(vrfSet(func(v *VRFConfig, t []string) error {
 				if _, err := parseRD(t[1]); err != nil {
 					return err
 				}
@@ -1802,6 +1802,7 @@ func buildIOSGrammar() map[string]*cliNode {
 	g[modeGlobal].children = append(g[modeGlobal].children, l2Global()...)
 	g[modeIf].children = append(g[modeIf].children, l2Interface()...)
 	g[modeVLAN] = l2VLANMode()
+	addWGMeshGrammar(g)
 	return g
 }
 
@@ -2449,6 +2450,7 @@ func renderIOSLinux(c *Config) string {
 		}
 	}
 	renderVRFDefs(w, sep, c.VRFs)
+	renderWGMesh(w, sep, c.WGMesh)
 	sort.SliceStable(order, func(i, j int) bool { return ifaceLess(order[i], order[j]) })
 	for _, ref := range order {
 		w(0, "interface %s", ref)
@@ -3031,6 +3033,7 @@ func renderVRFDefs(w func(depth int, f string, a ...any), sep func(), vrfs []VRF
 		if v.ExportMap != "" {
 			w(1, "export map %s", v.ExportMap)
 		}
+		renderVRFWG(w, v.WG)
 		sep()
 	}
 }

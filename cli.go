@@ -154,6 +154,9 @@ func paramValid(word, tok string) bool {
 	case "ASN:NN":
 		_, err := parseRouteTarget(tok)
 		return err == nil
+	case "RD":
+		_, err := parseRD(tok)
+		return err == nil
 	}
 	if strings.HasPrefix(word, "<") && strings.HasSuffix(word, ">") {
 		lo, hi, ok := strings.Cut(word[1:len(word)-1], "-")

@@ -22,6 +22,7 @@ type VRFConfig struct {
 	ExportMap    string        `json:"export_map,omitempty"`
 	StaticRoutes []StaticRoute `json:"static_routes,omitempty"`
 	BGP          *VRFBGPConfig `json:"bgp,omitempty"`
+	WG           *VRFWGConf    `json:"wireguard_overlay,omitempty"` // WireGuard mesh (wgmesh_config.go)
 }
 
 // VRFBGPConfig is "address-family ipv4|ipv6 vrf NAME" under router bgp.

@@ -38,6 +38,7 @@ type Config struct {
 	Interfaces      []InterfaceConf `json:"interfaces,omitempty"`
 	Policy          *PolicyConfig   `json:"policy,omitempty"`
 	VRFs            []VRFConfig     `json:"vrfs,omitempty"`
+	WGMesh          *WGMeshConfig   `json:"wireguard_mesh,omitempty"`
 
 	routerID netip.Addr
 	policy   *routePolicy
@@ -436,6 +437,9 @@ func parseConfig(data []byte) (*Config, error) {
 		return nil, err
 	}
 	if err := c.validateVRFs(); err != nil {
+		return nil, err
+	}
+	if err := c.validateWGMesh(); err != nil {
 		return nil, err
 	}
 	if err := c.validatePolicy(); err != nil {

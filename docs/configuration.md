@@ -499,6 +499,61 @@ l2vpn evpn
 
 The BGP neighbors also need `address-family l2vpn evpn` / `activate`. See [evpn.md](evpn.md).
 
+## WireGuard mesh (in development)
+
+This carries VRFs between sites over the Internet in per-VRF WireGuard tunnels. The design
+is [wg-mesh-design.md](wg-mesh-design.md).
+
+**Status:** only the configuration is implemented so far. It is parsed, validated and
+rendered, but nothing runs yet.
+
+```
+vrf definition RED
+ rd 10.255.0.2:100                    ! one RD per site, type 1 (A.B.C.D:NN) or ASN:NN
+ route-target both 203873:100
+ wireguard-overlay
+  listen-port 51901                   ! UDP port of wg-RED, unique on the router
+  tunnel-address unnumbered Loopback0 ! or: tunnel-address 100.64.1.2/24
+  mtu auto                            ! or 1280-9000
+  tcp adjust-mss auto                 ! or 500-8960, or: no tcp adjust-mss
+  keepalive 25                        ! default: the mesh keepalive
+  no bfd                              ! BFD over the tunnel is on by default
+!
+wireguard mesh
+ local-identity key MESH-B            ! names in the key store, never key material
+ signing key SIGN-B
+ certificate CERT-B
+ site-id 10.255.0.2
+ role spoke                           ! or anchor
+ tunnel-type 65000                    ! 29-65535, default 65367 (0xFF57)
+ container-subtlv 253                 ! 253 or 254
+ listen-port 51820                    ! control tunnel wg-ctl
+ source-interface Dialer0
+ endpoint advertise ipv4 dynamic      ! read from source-interface, re-advertised on change
+ endpoint advertise ipv6 static [ADDRESS]
+ path-preference ipv6-direct ipv4-direct
+ path probe-interval 60 max 3600      ! or: path probe-interval 60 fixed
+ keepalive 25
+ anchor 95.179.224.115 port 51820 key BASE64-PUBLIC-KEY
+ trust root-key BASE64-ED25519-KEY
+ trust revoke serial 17
+```
+
+**Incomplete blocks are accepted.** A block missing what it needs to run is valid
+configuration, because `configure terminal` applies every line as it is typed. It stays
+idle, and its status says why:
+- for the mesh: no local identity key, no site ID, a spoke with no anchor, or trust
+  roots without this site's signing key and certificate;
+- for a VRF: no `wireguard mesh`, no listen port, or no RD.
+
+**Refused for now:**
+- `nat-traversal`;
+- the `hole-punch` and `relay` paths.
+
+v1 assumes every site has a public address.
+
+**JSON:** `wireguard_mesh` at the top level, and `wireguard_overlay` on a VRF.
+
 ## Home-router services
 
 These cover DHCP, DNS, WAN, router advertisements, NAT and the firewall. Example:
