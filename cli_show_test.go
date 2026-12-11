@@ -19,6 +19,10 @@ type fakeRouter struct {
 	posted []string
 	reject string // error returned for POST /api/config
 	clears []string
+	// saved is the startup configuration; it changes only through "write memory"
+	saved   string
+	saves   int
+	queries []string // raw query of each POST /api/config
 }
 
 var testNow = time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
@@ -71,6 +75,7 @@ func fakeNeighbors() []BGPNeighborStatus {
 func newFakeRouter(t *testing.T) (*fakeRouter, *cliCtx, *strings.Builder) {
 	t.Helper()
 	f := &fakeRouter{config: "hostname r1\nrouter-id 1.1.1.1\nip routing\nipv6 unicast-routing\n!\ninterface eth0\n description old\n ip address 10.0.0.1 255.255.255.0\n!\nrouter bgp 65001\n neighbor 9.9.9.9 remote-as 9\n neighbor 9.9.9.9 description gone\n!\nend\n"}
+	f.saved = f.config
 	mux := http.NewServeMux()
 	j := func(path string, v any) {
 		mux.HandleFunc(path, func(w http.ResponseWriter, _ *http.Request) { json.NewEncoder(w).Encode(v) })
@@ -105,7 +110,20 @@ func newFakeRouter(t *testing.T) (*fakeRouter, *cliCtx, *strings.Builder) {
 		}
 		json.NewEncoder(w).Encode(c)
 	})
+	mux.HandleFunc("POST /api/config/save", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		f.saved = f.config
+		f.saves++
+		json.NewEncoder(w).Encode(map[string]any{"ok": true})
+	})
+	mux.HandleFunc("GET /api/config/startup", func(w http.ResponseWriter, _ *http.Request) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		io.WriteString(w, f.saved)
+	})
 	mux.HandleFunc("POST /api/config", func(w http.ResponseWriter, r *http.Request) {
+		f.queries = append(f.queries, r.URL.RawQuery)
 		b, _ := io.ReadAll(r.Body)
 		if r.Header.Get("X-Requested-With") != "bgprouter" {
 			http.Error(w, "csrf", 403)
@@ -409,7 +427,7 @@ func TestCLIConfigureTerminal(t *testing.T) {
 		"ip route 10.9.0.0 255.255.0.0 10.0.0.254 5", // same route, new distance: replaces
 		"end",
 	)
-	if !strings.Contains(got, "Enter configuration commands") || !strings.Contains(got, "% Configuration saved") {
+	if !strings.Contains(got, "Enter configuration commands") || !strings.Contains(got, "% Configuration applied") {
 		t.Fatalf("session output:\n%s", got)
 	}
 	if len(f.posted) != 1 {
@@ -534,7 +552,7 @@ func TestCLIRouteMapSession(t *testing.T) {
 		"no neighbor 9.9.9.9 send-community large",
 		"end",
 	)
-	if !strings.Contains(got, "% Configuration saved") {
+	if !strings.Contains(got, "% Configuration applied") {
 		t.Fatalf("session:\n%s", got)
 	}
 	cfg, err := parseIOS(f.posted[0])

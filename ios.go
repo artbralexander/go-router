@@ -70,6 +70,7 @@ type iosB struct {
 	domain      string
 	hosts       map[string]string
 	dnsOn       bool
+	sshOn       bool // "ip ssh server" present: SSH settings without it are ignored
 	dnsListen   []string
 	dnsCache    int
 
@@ -221,6 +222,24 @@ func (b *iosB) ospfIf(ref string) *OSPFIfaceConf {
 	}
 	o.Interfaces = append(o.Interfaces, OSPFIfaceConf{Name: name, Address: addr})
 	return &o.Interfaces[len(o.Interfaces)-1]
+}
+
+func (b *iosB) ssh() *SSHConfig {
+	if b.c.SSH == nil {
+		b.c.SSH = &SSHConfig{}
+	}
+	return b.c.SSH
+}
+
+func (b *iosB) sshUser(name string) *SSHUser {
+	s := b.ssh()
+	for i := range s.Users {
+		if s.Users[i].Name == name {
+			return &s.Users[i]
+		}
+	}
+	s.Users = append(s.Users, SSHUser{Name: name})
+	return &s.Users[len(s.Users)-1]
 }
 
 func (b *iosB) pim() *PIMConfig {
@@ -560,8 +579,20 @@ func buildIOSGrammar() map[string]*cliNode {
 		kw("api", "Local management API",
 			kw("listen", "Listen address",
 				param("WORD", "address:port").set(func(b *iosB, t []string) error { b.c.API = t[2]; return nil }))),
-		kw("username", "Establish user name authentication (web UI)",
+		kw("username", "Establish user name authentication (web UI; SSH with the ssh keyword)",
 			param("WORD", "User name",
+				kw("ssh", "SSH login for this user (the shell is the router CLI)",
+					kw("secret", "Password for SSH login",
+						param("LINE", "Plaintext password or a $6$ hash").set(func(b *iosB, t []string) error {
+							b.sshUser(t[1]).Secret = t[4]
+							return nil
+						})),
+					kw("public-key", "Authorized public key",
+						param("LINE", "type base64 [comment]").set(func(b *iosB, t []string) error {
+							u := b.sshUser(t[1])
+							u.Keys = appendUnique(u.Keys, t[4])
+							return nil
+						}).many())),
 				kw("secret", "Specify the password",
 					param("LINE", "The password").set(func(b *iosB, t []string) error {
 						if b.c.Web == nil {
@@ -652,6 +683,25 @@ func buildIOSGrammar() map[string]*cliNode {
 				kw("masquerade", "Translate source addresses to the outgoing interface's address",
 					append([]*cliNode{kw("source", "Only these sources", param("A.B.C.D/M", "Source prefix", masqOut()...).set(masq).many())}, masqOut()...)...).
 					set(masq).many(),
+			),
+			kw("ssh", "Configure SSH server",
+				kw("server", "Enable the SSH server").set(func(b *iosB, _ []string) error { b.sshOn = true; b.ssh(); return nil }),
+				kw("port", "SSH port (default 22)",
+					param("<1-65535>", "Port").set(func(b *iosB, t []string) error { b.ssh().Port = atoi(t[3]); return nil })),
+				kw("listen-address", "Address to accept connections on",
+					param("WORD", "IP address").set(func(b *iosB, t []string) error {
+						s := b.ssh()
+						s.Listen = appendUnique(s.Listen, t[3])
+						return nil
+					}).many()),
+				kw("authentication-retries", "Number of authentication retries",
+					param("<1-6>", "Retries").set(func(b *iosB, t []string) error { b.ssh().Retries = atoi(t[3]); return nil })),
+				kw("time-out", "Seconds to log in",
+					param("<1-600>", "Seconds").set(func(b *iosB, t []string) error { b.ssh().Timeout = atoi(t[3]); return nil })),
+				kw("password-authentication", "Allow password logins").negatable().set(func(b *iosB, t []string) error {
+					b.ssh().NoPassword = t[0] == "no"
+					return nil
+				}),
 			),
 			kw("http", "HTTP server configuration",
 				kw("server", "Enable the web UI",
@@ -1955,6 +2005,9 @@ func (b *iosB) finish() error {
 			c.BGP.ListenRanges[i].Limit = b.listenLim
 		}
 	}
+	if !b.sshOn {
+		c.SSH = nil // the other ssh lines stay in the text but do nothing
+	}
 	if c.DNS == nil && (b.dnsOn || len(b.dnsListen) > 0 || b.dnsCache > 0) {
 		c.DNS = &DNSConfig{}
 	}
@@ -2020,6 +2073,32 @@ func renderIOS(c *Config) string {
 		w(0, "ip http server %s", c.Web.Listen)
 		if c.Web.Password != "" {
 			w(0, "username %s secret %s", c.Web.Username, c.Web.Password)
+		}
+	}
+	if s := c.SSH; s != nil {
+		w(0, "ip ssh server")
+		if s.Port != 0 && s.Port != 22 {
+			w(0, "ip ssh port %d", s.Port)
+		}
+		for _, l := range s.Listen {
+			w(0, "ip ssh listen-address %s", l)
+		}
+		if s.Retries != 0 {
+			w(0, "ip ssh authentication-retries %d", s.Retries)
+		}
+		if s.Timeout != 0 {
+			w(0, "ip ssh time-out %d", s.Timeout)
+		}
+		if s.NoPassword {
+			w(0, "no ip ssh password-authentication")
+		}
+		for _, u := range s.Users {
+			if u.Secret != "" {
+				w(0, "username %s ssh secret %s", u.Name, u.Secret)
+			}
+			for _, k := range u.Keys {
+				w(0, "username %s ssh public-key %s", u.Name, k)
+			}
 		}
 	}
 	sep()

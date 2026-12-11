@@ -30,6 +30,7 @@ type Config struct {
 	StaticRoutes  []StaticRoute   `json:"static_routes"`
 	IPForwarding  *bool           `json:"ip_forwarding"`
 	Web           *WebConfig      `json:"web"`
+	SSH           *SSHConfig      `json:"ssh,omitempty"`
 	Interfaces    []InterfaceConf `json:"interfaces,omitempty"`
 	Policy        *PolicyConfig   `json:"policy,omitempty"`
 	VRFs          []VRFConfig     `json:"vrfs,omitempty"`
@@ -381,6 +382,11 @@ func parseConfig(data []byte) (*Config, error) {
 	if c.BFD != nil {
 		if err := validateBFD(c.BFD); err != nil {
 			return nil, err
+		}
+	}
+	if c.SSH != nil {
+		if err := c.SSH.validate(); err != nil {
+			return nil, fmt.Errorf("ssh: %w", err)
 		}
 	}
 	if c.PIM != nil {

@@ -78,6 +78,24 @@ func (r *Router) webHandler(auth *WebConfig) http.Handler {
 		w.Header().Set("Content-Type", "application/json")
 		w.Write(redactConfig(b))
 	})
+	mux.HandleFunc("POST /api/config/save", func(w http.ResponseWriter, req *http.Request) {
+		if err := r.saveConfig([]byte(renderIOS(r.config()))); err != nil {
+			js(w, 500, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		setPending(nil)
+		slog.Info("running configuration saved to startup", "remote", req.RemoteAddr, "file", r.cfgPath)
+		js(w, 200, map[string]any{"ok": true})
+	})
+	mux.HandleFunc("GET /api/config/startup", func(w http.ResponseWriter, _ *http.Request) {
+		cfg, err := loadConfig(r.cfgPath)
+		if err != nil {
+			http.Error(w, err.Error(), 500)
+			return
+		}
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		io.WriteString(w, redactIOS(renderIOS(cfg)))
+	})
 	mux.HandleFunc("GET /api/config/ios", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		io.WriteString(w, redactIOS(renderIOS(r.config())))
@@ -102,14 +120,23 @@ func (r *Router) webHandler(auth *WebConfig) http.Handler {
 		if err == nil && !isJSONConfig(body) {
 			body = []byte(renderIOS(cfg)) // store IOS text in canonical form
 		}
-		if err == nil {
+		// ?save=0 (the CLI) applies the configuration without writing it to the file:
+		// like IOS, it is saved only by "write memory", so a bad change is undone by a restart.
+		save := req.URL.Query().Get("save") != "0"
+		if err == nil && save {
 			err = r.saveConfig(body)
 		}
 		if err != nil {
 			js(w, 400, map[string]any{"ok": false, "error": err.Error()})
 			return
 		}
-		slog.Info("configuration saved from web UI", "remote", req.RemoteAddr)
+		if save {
+			setPending(nil)
+			slog.Info("configuration saved from web UI", "remote", req.RemoteAddr)
+		} else {
+			setPending(cfg)
+			slog.Info("configuration applied, not saved", "remote", req.RemoteAddr)
+		}
 		if r.bgp != nil && policyOnlyChange(r.config(), cfg) {
 			// routing policy only: apply to the running sessions (soft reset), no restart
 			r.bgp.ApplyPolicy(cfg.BGP, cfg.policy)

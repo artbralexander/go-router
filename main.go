@@ -71,12 +71,23 @@ func main() {
 
 	rolledBack := false
 	for {
-		cfg, err := loadConfig(*cfgPath)
-		if err != nil {
-			slog.Error("config", "err", err)
-			os.Exit(1)
+		// A configuration applied from the CLI but not yet saved ("write memory") runs
+		// instead of the file; a restart of the daemon goes back to the file.
+		cfg := takePending()
+		fromPending := cfg != nil
+		if cfg == nil {
+			var err error
+			if cfg, err = loadConfig(*cfgPath); err != nil {
+				slog.Error("config", "err", err)
+				os.Exit(1)
+			}
 		}
 		reload, err := run(cfg, *cfgPath)
+		if err != nil && fromPending {
+			slog.Error("unsaved configuration failed, going back to the saved one", "err", err)
+			time.Sleep(time.Second)
+			continue
+		}
 		if err != nil {
 			// a configuration saved from the web UI failed to start: go back to the previous one
 			if bak := *cfgPath + ".bak"; !rolledBack && fileExists(bak) {
@@ -98,6 +109,26 @@ func main() {
 		slog.Info("reloading configuration")
 		time.Sleep(500 * time.Millisecond) // let listeners close
 	}
+}
+
+var (
+	pendingMu  sync.Mutex
+	pendingCfg *Config
+)
+
+// setPending records the running configuration when it differs from the saved file.
+func setPending(c *Config) {
+	pendingMu.Lock()
+	pendingCfg = c
+	pendingMu.Unlock()
+}
+
+// takePending returns the unsaved running configuration for a reload. It stays set, so
+// a later reload (a policy change, say) keeps the unsaved state.
+func takePending() *Config {
+	pendingMu.Lock()
+	defer pendingMu.Unlock()
+	return pendingCfg
 }
 
 func fileExists(p string) bool {
@@ -240,6 +271,9 @@ func run(cfg *Config, cfgPath string) (bool, error) {
 			return fail(err)
 		}
 		go func() { errc <- r.dhcp.Run(ctx) }()
+	}
+	if err := applySSH(cfg.SSH); err != nil {
+		slog.Warn("ssh server not configured", "proto", "ssh", "err", err)
 	}
 	if cfg.DNS != nil {
 		r.dns = newDNSServer(cfg.DNS)
@@ -534,6 +568,9 @@ func (r *Router) apiHandler() http.Handler {
 			return
 		}
 		js(w, r.ospf.Status())
+	})
+	mux.HandleFunc("/api/ssh", func(w http.ResponseWriter, _ *http.Request) {
+		js(w, sshStatus(r.config().SSH, sshRunning()))
 	})
 	mux.HandleFunc("/api/pim", func(w http.ResponseWriter, _ *http.Request) {
 		if r.pim == nil {

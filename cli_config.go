@@ -282,17 +282,17 @@ func (s *cfgSession) commit() (bool, error) {
 		return true, nil
 	}
 	s.c.applied = ""
-	if err := s.c.postText("/api/config", text); err != nil {
+	if err := s.c.postText("/api/config?save=0", text); err != nil {
 		fmt.Fprintf(s.c.out, "%% Configuration rejected: %v\n", err)
 		fmt.Fprintln(s.c.out, "% Still in configuration mode: fix the problem, or \"abort\" to discard the changes.")
 		s.stack, s.modes = nil, []string{modeGlobal}
 		return false, nil
 	}
 	if s.c.applied == "policy" {
-		fmt.Fprintln(s.c.out, "% Configuration saved; routing policy applied to running sessions (soft reset)")
+		fmt.Fprintln(s.c.out, "% Configuration applied (routing policy, soft reset); not saved - use \"write memory\"")
 		return true, nil
 	}
-	fmt.Fprintln(s.c.out, "% Configuration saved, applying...")
+	fmt.Fprintln(s.c.out, "% Configuration applied, not saved - use \"write memory\" to keep it across restarts")
 	s.c.waitBack()
 	return true, nil
 }
@@ -312,7 +312,10 @@ func (c *cliCtx) waitBack() {
 
 func (c *cliCtx) writeMemory() error {
 	fmt.Fprintln(c.out, "Building configuration...")
-	fmt.Fprintln(c.out, "[OK] (the configuration is saved whenever it is changed)")
+	if err := c.postText("/api/config/save", ""); err != nil {
+		return err
+	}
+	fmt.Fprintln(c.out, "[OK]")
 	return nil
 }
 
@@ -383,5 +386,14 @@ func (c *cliCtx) postText(path, body string) error {
 	if jsonUnmarshal(b, &ok) == nil {
 		c.applied = ok.Applied
 	}
+	return nil
+}
+
+func (c *cliCtx) showStartup() error {
+	text, err := c.getText("/api/config/startup")
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(c.out, "Using the saved configuration:\n!\n%s", text)
 	return nil
 }

@@ -52,6 +52,7 @@ func ciscoRig(t *testing.T) (*cliCtx, *strings.Builder) {
 	cfg.ISIS = &ISISConfig{NET: "49.0001.0000.0000.0001.00"}
 	cfg.StaticRoutes = []StaticRoute{{}, {}}
 	js("/api/config", cfg)
+	js("/api/ssh", sshStatus(&SSHConfig{Port: 2222, Users: []SSHUser{{Name: "admin"}}}, true))
 	mux.HandleFunc("/api/logs", func(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode([]string{"time=2026-12-11T10:00:00Z level=INFO msg=\"session established\" peer=10.0.0.2", "time=2026-12-11T10:00:05Z level=WARN msg=\"bfd down\""})
 	})
@@ -354,4 +355,73 @@ func TestShowRunningInterfaceByAddressLabel(t *testing.T) {
 	c, out := ciscoRig(t)
 	got := cliRun(t, c, out, "show running-config interface eth0")
 	wantLines(t, got, "interface eth0")
+}
+
+func TestCLIShowIPSSH(t *testing.T) {
+	c, out := ciscoRig(t)
+	wantLines(t, cliRun(t, c, out, "show ip ssh"), "SSH Enabled - version 2.0", "Port: 2222", "Users: admin")
+}
+
+func TestCLIConfigureSSH(t *testing.T) {
+	f, c, out := newFakeRouter(t)
+	configure(t, c, out,
+		"ip ssh server",
+		"ip ssh port 2222",
+		"no ip ssh password-authentication",
+		"username admin ssh secret s3cret",
+		"username admin ssh public-key "+testEd25519,
+		"end",
+	)
+	if len(f.posted) != 1 {
+		t.Fatalf("posted %d times", len(f.posted))
+	}
+	cfg, err := parseIOS(f.posted[0])
+	if err != nil {
+		t.Fatalf("%v\n%s", err, f.posted[0])
+	}
+	if cfg.SSH == nil || cfg.SSH.Port != 2222 || !cfg.SSH.NoPassword || len(cfg.SSH.Users) != 1 || len(cfg.SSH.Users[0].Keys) != 1 {
+		t.Errorf("%+v", cfg.SSH)
+	}
+	if strings.Contains(renderIOS(cfg), "s3cret") {
+		t.Error("plaintext password kept in the canonical configuration")
+	}
+	// removing the server removes the whole feature
+	f.config = f.posted[0]
+	f.posted = nil
+	configure(t, c, out, "no ip ssh server", "end")
+	cfg, err = parseIOS(f.posted[len(f.posted)-1])
+	if err != nil || cfg.SSH != nil {
+		t.Errorf("ssh not removed: %+v %v\n%s", cfg.SSH, err, f.posted[len(f.posted)-1])
+	}
+}
+
+func TestCLIConfigIsNotSavedUntilWrite(t *testing.T) {
+	f, c, out := newFakeRouter(t)
+	saved := f.saved
+	got := configure(t, c, out, "hostname changed", "end")
+	if !strings.Contains(got, "not saved") || !strings.Contains(got, "write memory") {
+		t.Errorf("session should say the change is not saved:\n%s", got)
+	}
+	if len(f.queries) != 1 || f.queries[0] != "save=0" {
+		t.Errorf("the CLI must post with save=0, got %q", f.queries)
+	}
+	if f.saves != 0 || f.saved != saved {
+		t.Error("configure terminal wrote the startup configuration")
+	}
+	if got = cliRun(t, c, out, "show startup-config"); strings.Contains(got, "changed") {
+		t.Errorf("startup-config shows unsaved changes:\n%s", got)
+	}
+	if got = cliRun(t, c, out, "show running-config"); !strings.Contains(got, "hostname changed") {
+		t.Errorf("running-config lacks the change:\n%s", got)
+	}
+	for _, cmd := range []string{"write memory", "write", "copy running-config startup-config"} {
+		before := f.saves
+		got = cliRun(t, c, out, cmd)
+		if f.saves != before+1 || !strings.Contains(got, "[OK]") {
+			t.Errorf("%q: saves %d->%d\n%s", cmd, before, f.saves, got)
+		}
+	}
+	if got = cliRun(t, c, out, "show startup-config"); !strings.Contains(got, "hostname changed") {
+		t.Errorf("startup-config after write:\n%s", got)
+	}
 }

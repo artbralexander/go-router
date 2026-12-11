@@ -561,3 +561,35 @@ func ciscoTop() []*cliNode {
 }
 
 var _ = time.Second
+
+func (c *cliCtx) showIPSSH() error {
+	var st SSHStatus
+	if err := c.get("/api/ssh", &st); err != nil {
+		return err
+	}
+	writeSSHStatus(c, st)
+	return nil
+}
+
+func writeSSHStatus(c *cliCtx, st SSHStatus) {
+	if !st.Enabled {
+		fmt.Fprintln(c.out, "SSH Disabled")
+		return
+	}
+	state := "Enabled"
+	if !st.Running {
+		state = "Enabled (not running)"
+	}
+	fmt.Fprintf(c.out, "SSH %s - version 2.0\n", state)
+	fmt.Fprintf(c.out, "Port: %d\n", st.Port)
+	if len(st.Listen) > 0 {
+		fmt.Fprintf(c.out, "Listening on: %s\n", strings.Join(st.Listen, ", "))
+	}
+	auth := "password, public-key"
+	if st.NoPassword {
+		auth = "public-key"
+	}
+	fmt.Fprintf(c.out, "Authentication methods: %s\n", auth)
+	fmt.Fprintf(c.out, "Authentication timeout: %d secs; Authentication retries: %d\n", st.Timeout, st.Retries)
+	fmt.Fprintf(c.out, "Users: %s\n", strings.Join(st.Users, ", "))
+}

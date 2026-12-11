@@ -1,0 +1,301 @@
+package main
+
+import (
+	"crypto/rand"
+	"crypto/sha512"
+	"encoding/base64"
+	"fmt"
+	"net"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+)
+
+// SSHConfig enables the system SSH server (OpenSSH's sshd) and the accounts that may
+// log in. Each account's login shell is the router CLI.
+type SSHConfig struct {
+	Port int `json:"port,omitempty"` // default 22
+	// Listen restricts sshd to these addresses (default: all).
+	Listen []string `json:"listen,omitempty"`
+	// NoPassword disables password authentication (public keys only).
+	NoPassword bool      `json:"no_password,omitempty"`
+	Retries    int       `json:"retries,omitempty"` // authentication attempts per connection (default 3)
+	Timeout    int       `json:"timeout,omitempty"` // seconds allowed for login (default 120)
+	Users      []SSHUser `json:"users,omitempty"`
+}
+
+// SSHUser is one account. Secret is a SHA-512 crypt hash ("$6$..."): plaintext given in
+// JSON or IOS text is hashed when the configuration is read.
+type SSHUser struct {
+	Name   string   `json:"name"`
+	Secret string   `json:"secret,omitempty"`
+	Keys   []string `json:"keys,omitempty"`
+}
+
+var sshNameRE = regexp.MustCompile(`^[a-z_][a-z0-9_-]{0,31}$`)
+
+var sshKeyTypes = map[string]bool{
+	"ssh-ed25519": true, "ssh-rsa": true, "ecdsa-sha2-nistp256": true, "ecdsa-sha2-nistp384": true,
+	"ecdsa-sha2-nistp521": true, "sk-ssh-ed25519@openssh.com": true, "sk-ecdsa-sha2-nistp256@openssh.com": true,
+}
+
+func (c *SSHConfig) port() int { return orInt(c.Port, 22) }
+
+// checkSSHKey validates one authorized_keys public key line (type, base64, optional comment).
+func checkSSHKey(k string) error {
+	f := strings.Fields(k)
+	if len(f) < 2 {
+		return fmt.Errorf("public key must be \"type base64 [comment]\"")
+	}
+	if !sshKeyTypes[f[0]] {
+		return fmt.Errorf("unsupported key type %q", f[0])
+	}
+	b, err := base64.StdEncoding.DecodeString(f[1])
+	if err != nil || len(b) < 8 {
+		return fmt.Errorf("public key is not valid base64")
+	}
+	return nil
+}
+
+func (c *SSHConfig) validate() error {
+	if c.Port < 0 || c.Port > 65535 {
+		return fmt.Errorf("port %d out of range", c.Port)
+	}
+	if c.Retries < 0 || c.Retries > 6 {
+		return fmt.Errorf("authentication-retries must be 1-6")
+	}
+	if c.Timeout < 0 || c.Timeout > 600 {
+		return fmt.Errorf("time-out must be 1-600 seconds")
+	}
+	for _, l := range c.Listen {
+		if _, err := netip.ParseAddr(l); err != nil {
+			if _, _, err2 := net.SplitHostPort(l); err2 != nil {
+				return fmt.Errorf("listen address %q is not an IP address", l)
+			}
+		}
+	}
+	seen := map[string]bool{}
+	for i := range c.Users {
+		u := &c.Users[i]
+		if !sshNameRE.MatchString(u.Name) {
+			return fmt.Errorf("user name %q is not valid (lowercase letters, digits, - and _)", u.Name)
+		}
+		if seen[u.Name] {
+			return fmt.Errorf("user %q is defined twice", u.Name)
+		}
+		seen[u.Name] = true
+		if strings.ContainsAny(u.Secret, "\r\n") {
+			return fmt.Errorf("user %s: secret must be one line", u.Name)
+		}
+		if u.Secret != "" && !strings.HasPrefix(u.Secret, "$6$") {
+			h, err := hashSecret(u.Secret)
+			if err != nil {
+				return err
+			}
+			u.Secret = h
+		}
+		for _, k := range u.Keys {
+			if strings.ContainsAny(k, "\r\n") {
+				return fmt.Errorf("user %s: key must be one line", u.Name)
+			}
+			if err := checkSSHKey(k); err != nil {
+				return fmt.Errorf("user %s: %w", u.Name, err)
+			}
+		}
+		if u.Secret == "" && len(u.Keys) == 0 {
+			return fmt.Errorf("user %s needs a secret or a public key", u.Name)
+		}
+	}
+	if len(c.Users) == 0 {
+		return fmt.Errorf("at least one user is required (username NAME ssh secret PASSWORD)")
+	}
+	return nil
+}
+
+// sshdConfig renders /etc/ssh/sshd_config.
+func sshdConfig(c *SSHConfig) string {
+	var sb strings.Builder
+	w := func(f string, a ...any) { fmt.Fprintf(&sb, f+"\n", a...) }
+	w("# managed by bgprouter - changes are overwritten")
+	w("Port %d", c.port())
+	for _, l := range c.Listen {
+		w("ListenAddress %s", l)
+	}
+	var names []string
+	for _, u := range c.Users {
+		names = append(names, u.Name)
+	}
+	w("AllowUsers %s", strings.Join(names, " "))
+	w("PermitRootLogin no")
+	w("PermitEmptyPasswords no")
+	if c.NoPassword {
+		w("PasswordAuthentication no")
+	} else {
+		w("PasswordAuthentication yes")
+	}
+	w("KbdInteractiveAuthentication no")
+	w("PubkeyAuthentication yes")
+	w("AuthorizedKeysFile /etc/ssh/authorized_keys/%%u")
+	w("MaxAuthTries %d", orInt(c.Retries, 3))
+	w("LoginGraceTime %d", orInt(c.Timeout, 120))
+	w("UsePAM no")
+	w("X11Forwarding no")
+	w("AllowTcpForwarding no")
+	w("AllowAgentForwarding no")
+	w("PrintMotd yes")
+	return sb.String()
+}
+
+// writeSSHFiles writes sshd_config and the per-user authorized_keys files under root
+// (normally "/"), and removes authorized_keys files of users that are gone.
+func writeSSHFiles(root string, c *SSHConfig) error {
+	dir := filepath.Join(root, "etc", "ssh")
+	keys := filepath.Join(dir, "authorized_keys")
+	if err := os.MkdirAll(keys, 0o755); err != nil {
+		return err
+	}
+	want := map[string]bool{}
+	for _, u := range c.Users {
+		want[u.Name] = true
+		p := filepath.Join(keys, u.Name)
+		if len(u.Keys) == 0 {
+			os.Remove(p)
+			continue
+		}
+		if err := os.WriteFile(p, []byte(strings.Join(u.Keys, "\n")+"\n"), 0o644); err != nil {
+			return err
+		}
+	}
+	if ents, err := os.ReadDir(keys); err == nil {
+		for _, e := range ents {
+			if !want[e.Name()] {
+				os.Remove(filepath.Join(keys, e.Name()))
+			}
+		}
+	}
+	return os.WriteFile(filepath.Join(dir, "sshd_config"), []byte(sshdConfig(c)), 0o644)
+}
+
+// ---------------------------------------------------------------- SHA-512 crypt
+
+const cryptB64 = "./0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+
+func hashSecret(pw string) (string, error) {
+	raw := make([]byte, 12)
+	if _, err := rand.Read(raw); err != nil {
+		return "", err
+	}
+	salt := make([]byte, 16)
+	for i := range salt {
+		salt[i] = cryptB64[int(raw[i%12])&63]
+	}
+	return sha512Crypt(pw, string(salt)), nil
+}
+
+// sha512Crypt is crypt(3) with the $6$ scheme (5000 rounds), as Drepper specified it.
+func sha512Crypt(pw, salt string) string {
+	if len(salt) > 16 {
+		salt = salt[:16]
+	}
+	p, s := []byte(pw), []byte(salt)
+	h := func(parts ...[]byte) []byte {
+		d := sha512.New()
+		for _, x := range parts {
+			d.Write(x)
+		}
+		return d.Sum(nil)
+	}
+	rep := func(b []byte, n int) []byte {
+		out := make([]byte, 0, n)
+		for len(out) < n {
+			out = append(out, b...)
+		}
+		return out[:n]
+	}
+	b := h(p, s, p)
+	ctx := sha512.New()
+	ctx.Write(p)
+	ctx.Write(s)
+	ctx.Write(rep(b, len(p)))
+	for i := len(p); i > 0; i >>= 1 {
+		if i&1 != 0 {
+			ctx.Write(b)
+		} else {
+			ctx.Write(p)
+		}
+	}
+	a := ctx.Sum(nil)
+	var dp []byte
+	for i := 0; i < len(p); i++ {
+		dp = append(dp, p...)
+	}
+	pp := rep(h(dp), len(p))
+	var ds []byte
+	for i := 0; i < 16+int(a[0]); i++ {
+		ds = append(ds, s...)
+	}
+	ss := rep(h(ds), len(s))
+	for i := 0; i < 5000; i++ {
+		c := sha512.New()
+		if i&1 != 0 {
+			c.Write(pp)
+		} else {
+			c.Write(a)
+		}
+		if i%3 != 0 {
+			c.Write(ss)
+		}
+		if i%7 != 0 {
+			c.Write(pp)
+		}
+		if i&1 != 0 {
+			c.Write(a)
+		} else {
+			c.Write(pp)
+		}
+		a = c.Sum(nil)
+	}
+	var sb strings.Builder
+	sb.WriteString("$6$" + salt + "$")
+	enc := func(b2, b1, b0 byte, n int) {
+		v := uint(b2)<<16 | uint(b1)<<8 | uint(b0)
+		for ; n > 0; n-- {
+			sb.WriteByte(cryptB64[v&63])
+			v >>= 6
+		}
+	}
+	order := [][3]int{{0, 21, 42}, {22, 43, 1}, {44, 2, 23}, {3, 24, 45}, {25, 46, 4}, {47, 5, 26}, {6, 27, 48}, {28, 49, 7},
+		{50, 8, 29}, {9, 30, 51}, {31, 52, 10}, {53, 11, 32}, {12, 33, 54}, {34, 55, 13}, {56, 14, 35}, {15, 36, 57},
+		{37, 58, 16}, {59, 17, 38}, {18, 39, 60}, {40, 61, 19}, {62, 20, 41}}
+	for _, o := range order {
+		enc(a[o[0]], a[o[1]], a[o[2]], 4)
+	}
+	enc(0, 0, a[63], 2)
+	return sb.String()
+}
+
+// SSHStatus is what "show ip ssh" prints.
+type SSHStatus struct {
+	Enabled    bool     `json:"enabled"`
+	Running    bool     `json:"running"`
+	Port       int      `json:"port"`
+	Listen     []string `json:"listen,omitempty"`
+	Retries    int      `json:"retries"`
+	Timeout    int      `json:"timeout"`
+	NoPassword bool     `json:"no_password"`
+	Users      []string `json:"users,omitempty"`
+}
+
+func sshStatus(c *SSHConfig, running bool) SSHStatus {
+	if c == nil {
+		return SSHStatus{}
+	}
+	st := SSHStatus{Enabled: true, Running: running, Port: c.port(), Listen: c.Listen, Retries: orInt(c.Retries, 3),
+		Timeout: orInt(c.Timeout, 120), NoPassword: c.NoPassword}
+	for _, u := range c.Users {
+		st.Users = append(st.Users, u.Name)
+	}
+	return st
+}
