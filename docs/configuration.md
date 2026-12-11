@@ -350,6 +350,22 @@ ipv6 router ospf 1
 
 JSON: `type: "stub"`, `no_summary` and `default_cost` on an entry of `ospf6.areas`.
 
+## OSPFv3 NSSA
+
+```
+ipv6 router ospf 1
+ area 0.0.0.1 nssa
+ area 0.0.0.2 nssa no-summary default-information-originate
+```
+
+RFC 3101 for OSPFv3. The N-bit must match on both ends of a link. An ASBR inside the NSSA
+originates type 7 LSAs for its redistributed routes. An ABR injects a type 7 default into
+the area (a type 3 default with `no-summary`) and translates the type 7 LSAs that have the
+P-bit set into type 5 LSAs for the rest of the AS; with several ABRs the one with the
+highest router id translates. An ASBR that is not an ABR sends a type 7 default only with
+`default-information-originate`. JSON: `type: "nssa"`, `no_summary`, `default_originate`.
+Verified against FRR ospf6d in `lab/ospf6nssa`.
+
 ## BGP ADD-PATH
 
 ```

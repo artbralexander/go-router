@@ -1573,6 +1573,22 @@ func buildIOSGrammar() map[string]*cliNode {
 					a.Type, a.NoSummary = "stub", true
 					return nil
 				})).set(func(b *iosB, t []string) error { area6(b, t[1]).Type = "stub"; return nil }),
+			kw("nssa", "Specify a NSSA area",
+				kw("no-summary", "Do not send summary LSA into NSSA",
+					kw("default-information-originate", "Originate Type 7 default into NSSA area").set(func(b *iosB, t []string) error {
+						a := area6(b, t[1])
+						a.Type, a.NoSummary, a.DefaultOriginate = "nssa", true, true
+						return nil
+					})).set(func(b *iosB, t []string) error {
+					a := area6(b, t[1])
+					a.Type, a.NoSummary = "nssa", true
+					return nil
+				}),
+				kw("default-information-originate", "Originate Type 7 default into NSSA area").set(func(b *iosB, t []string) error {
+					a := area6(b, t[1])
+					a.Type, a.DefaultOriginate = "nssa", true
+					return nil
+				})).set(func(b *iosB, t []string) error { area6(b, t[1]).Type = "nssa"; return nil }),
 			kw("default-cost", "Set the summary default-route cost for a stub area",
 				param("<0-16777215>", "Cost").set(func(b *iosB, t []string) error { area6(b, t[1]).DefaultCost = atoi(t[3]); return nil })),
 			kw("range", "Summarize routes matching prefix (border routers only)",
@@ -2593,10 +2609,13 @@ func renderIOSLinux(c *Config) string {
 			w(1, "redistribute %s", r)
 		}
 		for _, a := range o.Areas {
-			if a.Type == "stub" {
-				l := "area " + a.ID + " stub"
+			if a.Type == "stub" || a.Type == "nssa" {
+				l := "area " + a.ID + " " + a.Type
 				if a.NoSummary {
 					l += " no-summary"
+				}
+				if a.DefaultOriginate {
+					l += " default-information-originate"
 				}
 				w(1, "%s", l)
 			}

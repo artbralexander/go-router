@@ -28,6 +28,7 @@ const (
 	ospf6OptV6     = 0x01
 	ospf6OptE      = 0x02
 	ospf6OptR      = 0x10
+	ospf6OptN      = 0x08 // NSSA capability (RFC 3101)
 	ospf6PfxNU     = 0x01 // no unicast: not used for routing
 	ospf6PfxLA     = 0x02 // local address
 	ospf6MaxLSAAge = 3600
@@ -400,9 +401,10 @@ func decodeInterRtr6LSA(b []byte) (metric, rid uint32, ok bool) {
 
 // external flags
 const (
-	ext6E = 0x04 // metric type 2
-	ext6F = 0x02 // forwarding address present
-	ext6T = 0x01 // route tag present
+	pfxOptP = 0x08 // propagate: translate this NSSA prefix into an AS-external LSA
+	ext6E   = 0x04 // metric type 2
+	ext6F   = 0x02 // forwarding address present
+	ext6T   = 0x01 // route tag present
 )
 
 func encodeExternal6LSA(p netip.Prefix, metric uint32, e2 bool, fwd netip.Addr) []byte {
@@ -421,6 +423,19 @@ func encodeExternal6LSA(p netip.Prefix, metric uint32, e2 bool, fwd netip.Addr) 
 	}
 	return b
 }
+
+// encodeNSSA6LSA is an NSSA-LSA (type 7): the AS-external body, with the P-bit of the
+// prefix options set when the translator may turn it into an AS-external LSA.
+func encodeNSSA6LSA(p netip.Prefix, metric uint32, e2 bool, fwd netip.Addr, propagate bool) []byte {
+	b := encodeExternal6LSA(p, metric, e2, fwd)
+	if propagate {
+		b[5] |= pfxOptP
+	}
+	return b
+}
+
+// nssa6Propagate reports the P-bit of an NSSA-LSA body.
+func nssa6Propagate(b []byte) bool { return len(b) > 5 && b[5]&pfxOptP != 0 }
 
 func decodeExternal6LSA(b []byte) (p netip.Prefix, metric uint32, e2 bool, fwd netip.Addr, ok bool) {
 	if len(b) < 4 {

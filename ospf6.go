@@ -21,12 +21,14 @@ import (
 // ============================================================================
 
 type OSPF6 struct {
-	cfg  *OSPF6Config
-	rid  uint32
-	inst uint8
-	area uint32
-	mrib *MainRIB
-	log  *slog.Logger
+	xlat     map[lsa6Key]bool // type 5 LSAs this router makes from type 7 ones
+	xlatASBR bool             // it translates something, so it is an ASBR
+	cfg      *OSPF6Config
+	rid      uint32
+	inst     uint8
+	area     uint32
+	mrib     *MainRIB
+	log      *slog.Logger
 
 	mu       sync.Mutex
 	areas    map[uint32]*ospf6Area
@@ -67,6 +69,8 @@ type ospf6Area struct {
 	// in favor of a default route of cost defCost.
 	stub, noSummary bool
 	defCost         uint32
+	// nssa areas carry type 7 LSAs instead of AS-external ones (RFC 3101)
+	nssa, defOrig bool
 }
 
 type ospf6Iface struct {
@@ -139,7 +143,8 @@ func newOSPF6(cfg *OSPF6Config, rid netip.Addr, mrib *MainRIB) (*OSPF6, error) {
 	for _, ac := range cfg.Areas {
 		id, _ := netip.ParseAddr(ac.ID)
 		a := o.areaFor(addrToU32(id))
-		a.stub, a.noSummary, a.defCost = ac.Type == "stub", ac.Type == "stub" && ac.NoSummary, uint32(ac.DefaultCost)
+		a.stub, a.nssa = ac.Type == "stub", ac.Type == "nssa"
+		a.noSummary, a.defCost, a.defOrig = (a.stub || a.nssa) && ac.NoSummary, uint32(ac.DefaultCost), ac.DefaultOriginate
 		for _, r := range ac.Ranges {
 			p, _ := netip.ParsePrefix(r.Prefix)
 			a.ranges = append(a.ranges, areaRange{pfx: p.Masked(), noAdv: r.NotAdvertise, cost: uint32(r.Cost)})
@@ -376,7 +381,7 @@ func (i *ospf6Iface) scopeOf(t uint16) uint32 {
 }
 
 func (i *ospf6Iface) floodsInto(k lsa6Key) bool {
-	if k.Type == lsa6External && i.ar != nil && i.ar.stub {
+	if k.Type == lsa6External && i.ar != nil && (i.ar.stub || i.ar.nssa) {
 		return false // stub areas carry no AS-external LSAs (RFC 5340 section 3.1)
 	}
 	return k.Scope == i.scopeOf(k.Type)
@@ -488,10 +493,22 @@ func (i *ospf6Iface) authOpt() uint32 {
 
 // ifOptions are the options of an interface's area: stub areas clear the E-bit.
 func (o *OSPF6) ifOptions(i *ospf6Iface) uint32 {
-	if i != nil && i.ar != nil && i.ar.stub {
-		return o.options()&^ospf6OptE | i.authOpt()
+	if i == nil {
+		return o.options()
 	}
-	return o.options() | i.authOpt()
+	return o.areaOpts(i.ar) | i.authOpt()
+}
+
+// areaOpts are the options a router advertises for an area: stub and NSSA areas clear
+// the E-bit, NSSA areas set the N-bit.
+func (o *OSPF6) areaOpts(a *ospf6Area) uint32 {
+	switch {
+	case a != nil && a.stub:
+		return o.options() &^ ospf6OptE
+	case a != nil && a.nssa:
+		return o.options()&^ospf6OptE | ospf6OptN
+	}
+	return o.options()
 }
 
 func (o *OSPF6) sendHello(i *ospf6Iface) {
@@ -563,9 +580,11 @@ func (o *OSPF6) recvHello(i *ospf6Iface, h ospf6Header, body []byte, src netip.A
 	if (hp.Options&ospf6OptAT != 0) != (i.cfg.Auth != nil) {
 		return // authentication trailer use must match (RFC 7166 section 3)
 	}
-	if stub := i.ar != nil && i.ar.stub; (hp.Options&ospf6OptE == 0) != stub {
-		o.log.Debug("hello E-bit does not match the area type", "if", i.ifc.Name)
-		return // area types must agree (RFC 5340 section 4.2.2)
+	noExt := i.ar != nil && (i.ar.stub || i.ar.nssa)
+	nssa := i.ar != nil && i.ar.nssa
+	if (hp.Options&ospf6OptE == 0) != noExt || (hp.Options&ospf6OptN != 0) != nssa {
+		o.log.Debug("hello E/N bits do not match the area type", "if", i.ifc.Name)
+		return // area types must agree (RFC 5340 section 4.2.2, RFC 3101)
 	}
 	n := i.nbrs[h.RouterID]
 	if n == nil {
@@ -957,7 +976,7 @@ func (o *OSPF6) recvDBD(n *ospf6Nbr, b []byte) {
 func (o *OSPF6) processDDHeaders(n *ospf6Nbr, hdrs []*lsa6) bool {
 	for _, h := range hdrs {
 		switch h.Type {
-		case lsa6Router, lsa6Network, lsa6InterPfx, lsa6InterRtr, lsa6External, lsa6Link, lsa6IntraPfx:
+		case lsa6Router, lsa6Network, lsa6InterPfx, lsa6InterRtr, lsa6External, lsa6NSSA, lsa6Link, lsa6IntraPfx:
 		default:
 			o.seqMismatch(n, "bad lsa type")
 			return false
@@ -1074,12 +1093,15 @@ func (o *OSPF6) recvLSU(n *ospf6Nbr, b []byte) {
 		b = b[used:]
 		l.Scope = n.ifc.scopeOf(l.Type)
 		switch l.Type {
-		case lsa6Router, lsa6Network, lsa6InterPfx, lsa6InterRtr, lsa6External, lsa6Link, lsa6IntraPfx:
+		case lsa6Router, lsa6Network, lsa6InterPfx, lsa6InterRtr, lsa6External, lsa6NSSA, lsa6Link, lsa6IntraPfx:
 		default:
 			continue
 		}
-		if l.Type == lsa6External && n.ifc.ar != nil && n.ifc.ar.stub {
-			continue // never accept AS-external LSAs in a stub area
+		if l.Type == lsa6External && n.ifc.ar != nil && (n.ifc.ar.stub || n.ifc.ar.nssa) {
+			continue // never accept AS-external LSAs in a stub or NSSA area
+		}
+		if l.Type == lsa6NSSA && (n.ifc.ar == nil || !n.ifc.ar.nssa) {
+			continue // NSSA-LSAs exist only inside an NSSA
 		}
 		if !l.checksumOK() {
 			continue

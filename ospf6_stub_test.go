@@ -132,7 +132,6 @@ func TestOSPF6StubConfigValidation(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, a := range map[string]OSPF6AreaConf{
-		"nssa":                  {ID: "0.0.0.1", Type: "nssa"},
 		"backbone stub":         {ID: "0.0.0.0", Type: "stub"},
 		"no-summary on normal":  {ID: "0.0.0.1", NoSummary: true},
 		"default-cost on plain": {ID: "0.0.0.1", DefaultCost: 3},
