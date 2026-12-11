@@ -994,6 +994,7 @@ func buildIOSGrammar() map[string]*cliNode {
 				set(nb(func(n *NeighborConfig, _ []string) error { n.EBGPMultihop = 255; return nil })),
 			kw("ttl-security", "BGP ttl security check",
 				kw("hops", "Maximum number of hops", param("<1-254>", "Hop count").set(nb(func(n *NeighborConfig, t []string) error { n.TTLSecurity = atoi(t[4]); return nil })))),
+			kw("graceful-restart-disable", "Disable the graceful restart capability toward this neighbor").set(nb(func(n *NeighborConfig, _ []string) error { n.GracefulRestartDisable = true; return nil })),
 			kw("disable-connected-check", "One-hop away EBGP peer using loopback address").set(nb(func(n *NeighborConfig, _ []string) error { n.DisableConnectedCheck = true; return nil })),
 			kw("password", "Set a password",
 				param("WORD", "The password").set(nb(func(n *NeighborConfig, t []string) error { n.Password = t[3]; return nil }))),
@@ -1083,6 +1084,18 @@ func buildIOSGrammar() map[string]*cliNode {
 						b.c.BGP.DefaultLocalPref = uint32(atoi(t[3]))
 						return nil
 					}))),
+			kw("graceful-restart", "Graceful restart capability parameters",
+				kw("restart-time", "Set the time to wait to delete stale routes before a BGP open message is received",
+					param("<1-4095>", "Delay value (seconds)").set(func(b *iosB, t []string) error {
+						b.c.BGP.GracefulRestart, b.c.BGP.RestartTime = true, atoi(t[3])
+						return nil
+					})),
+				kw("stalepath-time", "Set the max time to hold onto restarting peer's stale paths",
+					param("<1-4095>", "Delay value (seconds)").set(func(b *iosB, t []string) error {
+						b.c.BGP.GracefulRestart, b.c.BGP.StalePathTime = true, atoi(t[3])
+						return nil
+					})),
+			).set(func(b *iosB, _ []string) error { b.c.BGP.GracefulRestart = true; return nil }),
 			kw("cluster-id", "Configure Route-Reflector Cluster-id",
 				param("A.B.C.D", "Route-Reflector Cluster-id").set(func(b *iosB, t []string) error { b.c.BGP.ClusterID = t[2]; return nil })),
 		),
@@ -1984,6 +1997,15 @@ func renderIOS(c *Config) string {
 		if bg.ClusterID != "" {
 			w(1, "bgp cluster-id %s", bg.ClusterID)
 		}
+		if bg.GracefulRestart {
+			w(1, "bgp graceful-restart")
+			if bg.RestartTime != 0 {
+				w(1, "bgp graceful-restart restart-time %d", bg.RestartTime)
+			}
+			if bg.StalePathTime != 0 {
+				w(1, "bgp graceful-restart stalepath-time %d", bg.StalePathTime)
+			}
+		}
 		for _, o := range []struct {
 			on   bool
 			text string
@@ -2517,6 +2539,9 @@ func renderNeighborOptions(w func(int, string, ...any), n NeighborConfig) {
 	}
 	if n.DisableConnectedCheck {
 		w(1, "neighbor %s disable-connected-check", n.Address)
+	}
+	if n.GracefulRestartDisable {
+		w(1, "neighbor %s graceful-restart-disable", n.Address)
 	}
 	if n.Password != "" {
 		w(1, "neighbor %s password %s", n.Address, n.Password)

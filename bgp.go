@@ -53,6 +53,8 @@ type BGP struct {
 	// accepted from an unknown address.
 	acceptVRF func(conn net.Conn, remote netip.Addr) *Peer
 
+	stale map[*Peer]*staleState // graceful restart: peers whose routes are stale
+
 	// attrIntern shares identical attribute sets between paths: a full table has
 	// one set per few prefixes. Entries are weak so unused sets are freed.
 	attrIntern map[string]weak.Pointer[pathAttrs]
@@ -482,6 +484,8 @@ type session struct {
 	hold      time.Duration
 	refresh   bool
 	families  map[afiSafi]bool // negotiated
+	grFams    map[afiSafi]bool // families whose routes the peer asks us to keep across a restart
+	grTime    time.Duration
 
 	writeMu   sync.Mutex
 	qmu       sync.Mutex
@@ -587,6 +591,9 @@ func (s *session) run() error {
 	b := s.peer.bgp
 	s.setState("OpenSent")
 	open := &bgpOpenMsg{ASN: b.cfg.ASN, HoldTime: uint16(s.peer.holdTime()), RouterID: b.routerID, Families: s.peer.families}
+	if b.cfg.GracefulRestart && !s.peer.cfg.GracefulRestartDisable {
+		open.GRTime = uint16(orInt(b.cfg.RestartTime, 120))
+	}
 	if err := s.write(encodeOpen(open)); err != nil {
 		return err
 	}
@@ -613,6 +620,9 @@ func (s *session) run() error {
 	s.remoteID = o.RouterID
 	s.as4 = o.FourByteAS
 	s.refresh = o.RouteRefresh
+	if o.GRSeen && !s.peer.cfg.GracefulRestartDisable {
+		s.grFams, s.grTime = o.GRFams, time.Duration(o.GRTime)*time.Second
+	}
 	s.hold = time.Duration(min(o.HoldTime, uint16(s.peer.holdTime()))) * time.Second
 	for _, f := range o.Families {
 		for _, mine := range s.peer.families {

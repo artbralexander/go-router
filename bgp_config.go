@@ -99,6 +99,9 @@ func (c *Config) validateBGP() error {
 			return fmt.Errorf("cluster-id %q must be an IPv4 address", bg.ClusterID)
 		}
 	}
+	if bg.RestartTime < 0 || bg.RestartTime > 4095 || bg.StalePathTime < 0 || bg.StalePathTime > 4095 {
+		return fmt.Errorf("graceful-restart times must be 0-4095 seconds")
+	}
 	for _, ag := range bg.Aggregates {
 		if _, err := netip.ParsePrefix(ag.Prefix); err != nil {
 			return fmt.Errorf("aggregate-address %q: bad prefix", ag.Prefix)

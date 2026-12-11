@@ -56,6 +56,13 @@ type BGPConfig struct {
 	ListenRanges []ListenRange `json:"listen_ranges,omitempty"`
 	// ClusterID is the route reflection cluster (default: the router ID).
 	ClusterID string `json:"cluster_id,omitempty"`
+	// GracefulRestart advertises the graceful restart capability (RFC 4724);
+	// helper mode (keep a restarting peer's routes as stale) is always on for
+	// peers that advertise it. RestartTime is advertised (default 120 s), and
+	// StalePathTime bounds how long stale routes are kept (default 360 s).
+	GracefulRestart bool `json:"graceful_restart,omitempty"`
+	RestartTime     int  `json:"restart_time,omitempty"`
+	StalePathTime   int  `json:"stalepath_time,omitempty"`
 	// MaximumPathsEBGP / IBGP install up to that many equal paths (ECMP).
 	MaximumPathsEBGP int `json:"maximum_paths_ebgp,omitempty"`
 	MaximumPathsIBGP int `json:"maximum_paths_ibgp,omitempty"`
@@ -69,9 +76,6 @@ type BGPConfig struct {
 	DefaultLocalPref     uint32 `json:"default_local_preference,omitempty"`
 	// Aggregates are summary routes originated while a more specific exists.
 	Aggregates []AggregateConfig `json:"aggregates,omitempty"`
-	// GracefulRestart keeps a restarting peer's routes (RFC 4724 helper mode).
-	GracefulRestart     bool `json:"graceful_restart,omitempty"`
-	GracefulRestartTime int  `json:"graceful_restart_time,omitempty"` // seconds the stale routes are kept
 }
 
 type ListenRange struct {
@@ -147,6 +151,8 @@ type NeighborConfig struct {
 	AddPath string `json:"addpath,omitempty"`
 	// SendLargeASPath etc. are not needed. DisableConnectedCheck allows eBGP over non-connected hops.
 	DisableConnectedCheck bool `json:"disable_connected_check,omitempty"`
+	// GracefulRestartDisable turns off graceful restart toward this neighbor.
+	GracefulRestartDisable bool `json:"graceful_restart_disable,omitempty"`
 }
 
 type OSPFConfig struct {

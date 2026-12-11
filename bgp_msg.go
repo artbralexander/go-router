@@ -203,6 +203,12 @@ type bgpOpenMsg struct {
 	FourByteAS   bool
 	RouteRefresh bool
 	sawMP        bool
+	// graceful restart (RFC 4724): advertised restart time (0 = capability absent
+	// when encoding), the peer's restart flag and its per-family forwarding bits
+	GRTime      uint16
+	GRRestarted bool
+	GRFams      map[afiSafi]bool
+	GRSeen      bool
 }
 
 func encodeOpen(o *bgpOpenMsg) []byte {
@@ -219,6 +225,14 @@ func encodeOpen(o *bgpOpenMsg) []byte {
 	caps = append(caps, 2, 0) // route refresh
 	caps = append(caps, 65, 4)
 	caps = binary.BigEndian.AppendUint32(caps, o.ASN)
+	if o.GRTime > 0 {
+		caps = append(caps, 64, byte(2+4*len(o.Families)))
+		caps = binary.BigEndian.AppendUint16(caps, o.GRTime&0xfff)
+		for _, f := range o.Families {
+			caps = binary.BigEndian.AppendUint16(caps, f.afi())
+			caps = append(caps, f.safi(), 0)
+		}
+	}
 
 	b := []byte{4}
 	b = binary.BigEndian.AppendUint16(b, my)
@@ -295,6 +309,17 @@ func decodeOpen(b []byte) (*bgpOpenMsg, error) {
 				}
 			case 2, 128:
 				o.RouteRefresh = true
+			case 64:
+				if clen >= 2 {
+					v := binary.BigEndian.Uint16(cv)
+					o.GRSeen, o.GRRestarted, o.GRTime = true, v&0x8000 != 0, v&0xfff
+					o.GRFams = map[afiSafi]bool{}
+					for t := cv[2:]; len(t) >= 4; t = t[4:] {
+						if t[3]&0x80 != 0 {
+							o.GRFams[mkFam(binary.BigEndian.Uint16(t), t[2])] = true
+						}
+					}
+				}
 			case 65:
 				if clen == 4 {
 					o.FourByteAS = true

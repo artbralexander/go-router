@@ -26,6 +26,7 @@ type bgpPath struct {
 	// route (src is nil); vpn says how to forward it.
 	importKey string
 	vpn       *vpnImport
+	stale     bool // kept from a restarting peer (graceful restart helper)
 }
 
 // vpnImport is the data plane information of an imported VPN route.
@@ -97,7 +98,7 @@ func (b *BGP) removePath(n nlri, src *session) bool {
 		return false
 	}
 	for i, x := range d.paths {
-		if x.src == src && x.importKey == "" {
+		if (x.src == src || x.staleOf(src)) && x.importKey == "" {
 			if src != nil && src.nrecv > 0 {
 				src.nrecv--
 			}
@@ -146,7 +147,10 @@ func (b *BGP) importPath(s *session, n nlri, a *pathAttrs, extra []byte) {
 	d := b.dest(n)
 	np := &bgpPath{NLRI: n, Attrs: a, extra: extra, src: s, learned: time.Now(), weight: weight}
 	for i, x := range d.paths {
-		if x.src == s {
+		if x.src == s || x.staleOf(s) {
+			if x.src != s {
+				s.nrecv++
+			}
 			d.paths[i] = np
 			b.recompute(n)
 			return
@@ -183,6 +187,14 @@ func (b *BGP) checkMaxPrefix(s *session) {
 func (b *BGP) handleUpdate(s *session, u *bgpUpdateMsg) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if len(u.Withdrawn) == 0 && len(u.NLRI) == 0 && u.MPReach == nil {
+		switch {
+		case u.MPUnreach != nil && len(u.MPUnreach.NLRI) == 0:
+			b.endOfRIB(s.peer, u.MPUnreach.Fam) // End-of-RIB (RFC 4724)
+		case u.MPUnreach == nil && u.Attrs == nil:
+			b.endOfRIB(s.peer, famIPv4)
+		}
+	}
 	base := u.Attrs
 	if base != nil && !s.peer.ibgp && base.HasLocalPref {
 		base = base.clone()
@@ -278,13 +290,22 @@ func (b *BGP) sessionDown(s *session) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	delete(b.sessions, s)
+	kept := map[afiSafi]bool{}
 	for n, d := range b.dests {
 		for _, x := range d.paths {
 			if x.src == s {
-				b.removePath(n, s)
+				if s.grFams[n.Fam] && x.importKey == "" {
+					x.stale = true
+					kept[n.Fam] = true
+				} else {
+					b.removePath(n, s)
+				}
 				break
 			}
 		}
+	}
+	if len(kept) > 0 {
+		b.startStale(s, kept)
 	}
 }
 
