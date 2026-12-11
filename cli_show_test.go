@@ -76,6 +76,7 @@ func newFakeRouter(t *testing.T) (*fakeRouter, *cliCtx, *strings.Builder) {
 		mux.HandleFunc(path, func(w http.ResponseWriter, _ *http.Request) { json.NewEncoder(w).Encode(v) })
 	}
 	j("/api/rib", fakeRIB())
+	j("/api/interfaces", []ifaceView{{Name: "eth0", Up: true, MTU: 1500, Addrs: []string{"10.0.0.1/24"}}})
 	j("/api/bgp/rib", fakeBGPRIB())
 	j("/api/bgp/neighbors", fakeNeighbors())
 	j("/api/system", map[string]any{"RouterID": "10.255.0.1", "ASN": 65001, "hostname": "r1", "Version": "test"})
@@ -570,4 +571,14 @@ func TestCLIShowBGPCommunities(t *testing.T) {
 	_, c, out := newFakeRouter(t)
 	got := cliRun(t, c, out, "show ip bgp 192.168.1.0/24")
 	wantLines(t, got, "      Community: 65002:1 no-export", "      Large Community: 65002:0:1")
+}
+
+func TestCLICiscoAliases(t *testing.T) {
+	_, c, out := newFakeRouter(t)
+	for _, cmd := range []string{"show ip interface brief", "show ipv6 interface brief", "sh ip int br"} {
+		wantLines(t, cliRun(t, c, out, cmd), "Interface")
+	}
+	if cliRun(t, c, out, "show clock") == "" {
+		t.Error("show clock printed nothing")
+	}
 }

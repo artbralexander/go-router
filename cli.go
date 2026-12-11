@@ -216,7 +216,16 @@ func cliTree() *cliNode {
 			kw("interfaces", "Interface status and configuration",
 				kw("brief", "Brief summary").do(func(c *cliCtx, _ []string) error { return c.showInterfaces() }),
 			).do(func(c *cliCtx, _ []string) error { return c.showInterfaces() }),
+			kw("clock", "Display the system clock").do(func(c *cliCtx, _ []string) error {
+				fmt.Fprintln(c.out, c.now().Format("15:04:05.000 MST Mon Jan 2 2006"))
+				return nil
+			}),
+			kw("arp", "ARP table").do(func(c *cliCtx, _ []string) error { return c.runLocal("ip", "-4", "neighbor", "show") }),
 			kw("ip", "IP information",
+				kw("interface", "IP interface status and configuration",
+					kw("brief", "Brief summary of IP status and configuration").do(func(c *cliCtx, _ []string) error { return c.showInterfaces() }),
+				),
+				kw("arp", "IP ARP table").do(func(c *cliCtx, _ []string) error { return c.runLocal("ip", "-4", "neighbor", "show") }),
 				kw("route", "IP routing table", append(routeCmds("ipv4"), vrfNode(func() *cliNode {
 					return kw("", "", routeCmds("ipv4")...).do(func(c *cliCtx, _ []string) error { return c.showRoutes("ipv4", "") })
 				}))...).do(func(c *cliCtx, _ []string) error { return c.showRoutes("ipv4", "") }),
@@ -244,6 +253,10 @@ func cliTree() *cliNode {
 					param("WORD", "Peer address").do(func(c *cliCtx, t []string) error { return c.showBFDPeers(t[len(t)-1]) })),
 			),
 			kw("ipv6", "IPv6 information",
+				kw("interface", "IPv6 interface status and configuration",
+					kw("brief", "Brief summary of IPv6 status and configuration").do(func(c *cliCtx, _ []string) error { return c.showInterfaces() }),
+				),
+				kw("neighbors", "IPv6 neighbor table").do(func(c *cliCtx, _ []string) error { return c.runLocal("ip", "-6", "neighbor", "show") }),
 				prefixList(true),
 				kw("route", "IPv6 routing table", append(routeCmds("ipv6"), vrfNode(func() *cliNode {
 					return kw("", "", routeCmds("ipv6")...).do(func(c *cliCtx, _ []string) error { return c.showRoutes("ipv6", "") })
