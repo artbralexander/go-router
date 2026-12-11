@@ -22,9 +22,10 @@ and FRR-style `show` output. A Docker lab checks it against FRR.
 
 | Area | What is implemented |
 |---|---|
-| BGP | BGP-4 with 4-byte AS numbers. MP-BGP for IPv4/IPv6 unicast, VPNv4/VPNv6 (RFC 4364/4659) and L2VPN EVPN. Route refresh, soft reconfiguration inbound, network and redistribute statements. |
+| BGP | BGP-4 with 4-byte AS numbers. MP-BGP for IPv4/IPv6 unicast, VPNv4/VPNv6 (RFC 4364/4659) and L2VPN EVPN. Route refresh, soft reconfiguration inbound, graceful restart (helper), route reflection, peer groups, network and redistribute statements. A full internet table (1M+ routes) is tested. |
 | Policy | Prefix-lists. Standard, expanded, large and extended community lists. AS-path lists. Route-maps with on-match/goto/call. Every FRR community type. Policy-only changes are applied live, with no session reset. |
-| IGPs | OSPFv2 (one area; broadcast and point-to-point). IS-IS Level 1/2 with broadcast and point-to-point circuits, authentication, ECMP, IPv4 and IPv6. |
+| IGPs | OSPFv2 (multi-area, ABR, NSSA, summarisation, authentication) and OSPFv3 (RFC 5340, multi-area, ECMP). IS-IS Level 1/2 with broadcast and point-to-point circuits, authentication, attached bit, ECMP, IPv4 and IPv6. Interfaces that vanish and return are picked up again. |
+| BFD | RFC 5880/5881/5883 sessions (single hop and multihop, IPv4 and IPv6) with BGP, OSPFv2, OSPFv3, IS-IS and static-route clients. Interoperates with FRR bfdd. |
 | EVPN / VXLAN | Type 2/3 routes (VLAN-based service, ingress replication). Type 5 IP prefix routes with symmetric IRB (L3VNI per VRF). |
 | VRFs | Linux VRF devices, a separate RIB and BGP instance per VRF, and import/export by route target into VPNv4/VPNv6 (MPLS) and/or EVPN type 5. Import and export route-maps. |
 | RIB / FIB | One RIB per VRF, selecting by administrative distance. Routes go into the kernel over netlink with `proto bgp/ospf/isis/static`. |
@@ -54,11 +55,27 @@ docker exec -it go-router bgprouter cli
 | Container | Talks to the Go router over |
 |---|---|
 | `frr-bgp` | eBGP: IPv4/IPv6 unicast with communities and route-maps, plus VPNv4/VPNv6 for VRF `blue` |
-| `frr-ospf` | OSPFv2 |
+| `frr-ospf` | OSPFv2 (two areas), OSPFv3, BFD |
 | `frr-isis` | IS-IS (IPv4 and IPv6) |
 | `frr-evpn` | EVPN: L2 VNI 10100 (hosts `host1` and `host2`), and type-5 routes on L3VNI 5000 for VRF `red` (hosts `host3` and `host4`) |
 
 The test hosts are network namespaces inside the VTEP containers.
+
+### The network lab
+
+`labnet/` builds a larger network: 12 routers (Go and FRR mixed) in a core with two route
+reflectors, two edge routers, two ISPs sending 2000 prefixes each, a customer and an
+IS-IS branch, dual stack throughout.
+
+```sh
+python labnet/gen.py 2000          # regenerate configs and docker-compose.yml (N prefixes per ISP)
+cd labnet && docker compose up -d --force-recreate && bash verify.sh
+```
+
+`verify.sh` checks adjacencies, sessions, propagation into every FIB, best path, the data
+plane (IPv4 and IPv6) and failures: ISP loss, link loss, route reflector loss, edge loss,
+router restart with graceful restart, BFD detection of frozen peers. It takes about 25
+minutes. Run only one lab script at a time.
 
 **MPLS forwarding cannot be tested in this lab.** The Docker Desktop / WSL2 kernel has no
 `CONFIG_MPLS_ROUTING`. VPNv4/VPNv6 is therefore checked at the control plane only: routes,
@@ -144,7 +161,7 @@ accept a VRF name; leave it out for the default table.
 | `GET /api/bgp/received`, `/api/bgp/advertised` `?neighbor=&vrf=` | Adj-RIB-In (needs soft reconfiguration) and Adj-RIB-Out |
 | `POST /api/bgp/clear` `?neighbor=&mode=soft\|in\|out&vrf=` | Session reset or soft reset |
 | `GET /api/vrfs` | VRFs: table, RD, route targets, label, L3VNI, router MAC, route counts |
-| `GET /api/ospf`, `/api/isis`, `/api/evpn`, `/api/dhcp/leases`, `/api/firewall`, `/api/interfaces` | Protocol and service state |
+| `GET /api/ospf`, `/api/ospf6`, `/api/isis`, `/api/bfd`, `/api/evpn`, `/api/dhcp/leases`, `/api/firewall`, `/api/interfaces` | Protocol and service state |
 | `GET /api/config`, `/api/config/ios`, `/api/config/raw` | Current configuration (passwords redacted) |
 | `POST /api/config`, `/api/config/validate` | Save and apply, or only check, a configuration |
 

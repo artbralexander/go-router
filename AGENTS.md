@@ -86,6 +86,19 @@ others before you finish.
 - **The Docker image build** also runs `go vet` and `go test`. If either fails,
   `docker compose up --build` fails with the test output.
 
+### The network lab
+
+`labnet/` is a 12-node Go+FRR network (see [README](README.md)). `python labnet/gen.py N`
+regenerates every config. Rules learned the hard way:
+
+- Run one `verify.sh` at a time (the BFD sections pause containers), and do not edit a
+  running script: bash reads it incrementally.
+- Link-failure tests use `ip link set ... down`, not `docker network disconnect`, because
+  Docker cannot re-attach while the router holds a route for the subnet. Linux flushes
+  IPv6 global addresses on link down; `linkset` restores them.
+- Do not edit repository files while `docker build` copies the context: the build runs
+  `go vet` and `go test` on whatever it copied.
+
 ### The lab
 
 **Start or refresh it:**
@@ -188,7 +201,9 @@ checks for MPLS forwarding.
 | [vpn_msg.go](vpn_msg.go), [vrf.go](vrf.go) | VPN NLRI, RDs and labels; VRF runtime, route leaking, VRF FIB. See [docs/vrf-vpn.md](docs/vrf-vpn.md). |
 | [evpn.go](evpn.go), [evpn_msg.go](evpn_msg.go), [dp_linux.go](dp_linux.go) | EVPN type 2/3/5; bridge, VXLAN, FDB, neighbor and VRF devices over netlink. |
 | [policy.go](policy.go) | Communities, prefix/community/as-path lists, route-maps (`routePolicy.Apply`). |
-| [ospf.go](ospf.go), [ospf_pkt.go](ospf_pkt.go), [isis.go](isis.go) | IGPs. |
+| [ospf.go](ospf.go), [ospf_pkt.go](ospf_pkt.go), [ospf6.go](ospf6.go), [isis.go](isis.go) | IGPs (OSPFv2, OSPFv3, IS-IS). Each watches its interfaces and re-opens one that vanishes and returns. |
+| [bfd.go](bfd.go), [bfd_pkt.go](bfd_pkt.go), [bfd_sock.go](bfd_sock.go) | BFD engine and sockets. Clients (BGP, OSPF, IS-IS, static routes) call `BFD.Watch`; callbacks run with no BFD lock held. |
+| [rib.go](rib.go) recursion | BGP and static routes with a non-connected next hop are resolved through the IGP routes; unresolved ones stay in the RIB and out of the FIB. |
 | [sys_linux.go](sys_linux.go), [netlink_msg.go](netlink_msg.go) | Netlink socket, route messages (tables, onlink, MPLS encap), sysctls. |
 | [cli.go](cli.go), [cli_show.go](cli_show.go), [cli_config.go](cli_config.go), [lineedit.go](lineedit.go) | Exec-mode command tree, show output, `configure terminal`, line editor. |
 | [web.go](web.go), [webui/](webui/) | HTTP API helpers and the embedded single-page UI. |

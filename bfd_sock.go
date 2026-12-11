@@ -27,13 +27,19 @@ func dialBFD(peer, local netip.Addr, iface string, multi bool) (bfdSender, error
 	if peer.IsLinkLocalUnicast() {
 		raddr.Zone = iface
 	}
+	if !local.IsValid() && peer.IsLinkLocalUnicast() && iface != "" {
+		local = linkLocalOf(iface)
+	}
 	var lastErr error
 	for try := 0; try < 20; try++ {
 		d := net.Dialer{Control: bfdControl(iface), LocalAddr: &net.UDPAddr{Port: 49152 + rand.Intn(16384)}}
-		// A link-local source is left to the kernel: binding it needs a zone and the
-		// address may still be tentative; the device binding already picks the right one.
-		if local.IsValid() && !local.IsLinkLocalUnicast() {
+		if local.IsValid() {
+			// Pin the source: for a link-local peer the kernel may otherwise pick a
+			// global address, which the peer rejects. A link-local source needs its zone.
 			d.LocalAddr = &net.UDPAddr{IP: local.AsSlice(), Port: 49152 + rand.Intn(16384)}
+			if local.IsLinkLocalUnicast() {
+				d.LocalAddr.(*net.UDPAddr).Zone = iface
+			}
 		}
 		c, err := d.Dial("udp", raddr.String())
 		if err != nil {
@@ -66,4 +72,21 @@ func listenBFD(port int) (bfdListener, error) {
 		return nil, err
 	}
 	return &udpBFDListener{c: pc.(*net.UDPConn)}, nil
+}
+
+// linkLocalOf returns the link-local IPv6 address of an interface, or the zero address.
+func linkLocalOf(iface string) netip.Addr {
+	ifc, err := net.InterfaceByName(iface)
+	if err != nil {
+		return netip.Addr{}
+	}
+	addrs, _ := ifc.Addrs()
+	for _, a := range addrs {
+		if ipn, ok := a.(*net.IPNet); ok {
+			if ad, ok := netip.AddrFromSlice(ipn.IP); ok && ad.Is6() && ad.IsLinkLocalUnicast() {
+				return ad
+			}
+		}
+	}
+	return netip.Addr{}
 }

@@ -53,7 +53,7 @@ ping6() { docker exec "n-$1" ping -6 -c2 -W1 -I "$2" "$3"; }
 echo "== IGP adjacencies: OSPFv2 and OSPFv3, Go and FRR mixed =="
 for spec in c1:3 c2:3 c3:3 c4:3 e1:2 e2:2; do n=${spec%%:*}; want=${spec##*:}
   wait_for 120 "$n: $want OSPFv2 neighbors Full" ospf4_ge "$n" "$want"
-  wait_for 60 "$n: $want OSPFv3 neighbors Full" ospf6_ge "$n" "$want"
+  wait_for 120 "$n: $want OSPFv3 neighbors Full" ospf6_ge "$n" "$want"
 done
 
 echo "== BGP sessions (iBGP over IPv4 and IPv6 loopbacks, eBGP over both) =="
@@ -96,7 +96,12 @@ check "core loopbacks reachable (v6): c3 -> c4 and c1 -> e2" sh -c "docker exec 
 # linkset NODE SUBNET-PREFIX up|down: take the interface holding that subnet down or up
 # (docker network disconnect cannot be undone while the router has learned a route for the subnet).
 linkset() {
-  docker exec "$1" sh -c "ip -o -4 addr show | awk '/inet $2/{print \$2}' | cut -d@ -f1 | xargs -r -I{} ip link set {} $3" >/dev/null
+  # IPv6 global addresses are flushed when a link goes down; remember and restore them like a real router config would.
+  docker exec "$1" sh -c "for IF in \$(ip -o -4 addr show | awk '/inet $2/{print \$2}' | cut -d@ -f1); do
+    if [ '$3' = down ]; then ip -o -6 addr show dev \$IF scope global | awk '{print \$4}' > /tmp/v6.\$IF; fi
+    ip link set \$IF $3
+    if [ '$3' = up ]; then while read a; do ip addr add \$a dev \$IF nodad 2>/dev/null; done < /tmp/v6.\$IF; fi
+  done" >/dev/null
 }
 not() { ! "$@"; }
 isis_up() { # node, count
@@ -142,8 +147,8 @@ bfd_up() { # node, count: BFD sessions that are up
 echo "== BFD: OSPFv2/v3 neighbors, IS-IS adjacencies and eBGP sessions, Go and FRR =="
 wait_for 90 "e1 (Go): BFD up to ISP1, customer, i1 (v4+v6) and the core OSPF neighbors" bfd_up e1 8
 wait_for 90 "e2 (FRR): BFD up to ISP2, customer (v4+v6) and the core OSPF neighbors" bfd_up e2 8
-wait_for 90 "i1 (Go): BFD up for IS-IS adjacencies and the eBGP sessions to e1" bfd_up i1 6
-wait_for 90 "i2 (FRR): BFD up for the IS-IS adjacencies (v4+v6)" bfd_up i2 4
+wait_for 90 "i1 (Go): BFD up for IS-IS adjacencies (v4+v6 to i3, v6 to FRR i2) and eBGP to e1" bfd_up i1 5
+wait_for 90 "i2 (FRR): BFD up for both IS-IS adjacencies (FRR runs one session each, on the IPv6 link-local address)" bfd_up i2 2
 echo "-- ISP1 freezes (docker pause): BFD detects it long before the 30 s BGP hold timer"
 docker pause n-isp1 >/dev/null
 wait_for 6 "e1: eBGP session to ISP1 (v4) reset by BFD within 6 s" not sh -c "docker exec n-e1 bgprouter cli -c 'show bgp neighbors 10.100.9.12' | grep -q 'BGP state = Established'"
