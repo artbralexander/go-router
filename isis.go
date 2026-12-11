@@ -450,6 +450,7 @@ func (s *ISIS) watchIfaces() {
 
 func (s *ISIS) Run(ctx context.Context) error {
 	s.ctx = ctx
+	s.mu.Lock()
 	for i, ic := range s.cfg.Interfaces {
 		if _, err := s.openCircuit(ctx, ic, byte(i+1)); err != nil {
 			s.log.Warn("interface not ready, will retry", "if", ifLabel(ic.Name, ic.Address), "err", err)
@@ -460,6 +461,7 @@ func (s *ISIS) Run(ctx context.Context) error {
 	if d := s.cfg.OverloadOnStartup; d > 0 {
 		s.overload = s.started.Add(time.Duration(d) * time.Second)
 	}
+	s.mu.Unlock()
 	s.log.Info("started", "system_id", s.sys, "area", hex.EncodeToString(s.area), "hostname", s.hostname, "levels", s.rmask)
 	var redistCh <-chan struct{}
 	if len(s.cfg.Redistribute) > 0 {

@@ -17,6 +17,7 @@ type ospf6Lab struct {
 	ctx  context.Context
 	segs map[string]*ospfSeg
 	down map[string]bool
+	wg   sync.WaitGroup // running routers; cleanup waits for them before restoring the timer globals
 }
 
 func (l *ospf6Lab) setDown(iface string, v bool) {
@@ -50,12 +51,13 @@ func newOSPF6Lab(t *testing.T) *ospf6Lab {
 	oldTick, oldMin, oldRx, oldArr := ospfTick, minLSInterval, rxmtInterval, minLSArrival
 	ospfTick, minLSInterval, rxmtInterval, minLSArrival = 50*time.Millisecond, 200*time.Millisecond, 500*time.Millisecond, 10*time.Millisecond
 	ctx, cancel := context.WithCancel(context.Background())
+	l := &ospf6Lab{t: t, ctx: ctx, segs: map[string]*ospfSeg{}}
 	t.Cleanup(func() {
 		cancel()
-		time.Sleep(100 * time.Millisecond)
+		l.wg.Wait()
 		ospfTick, minLSInterval, rxmtInterval, minLSArrival = oldTick, oldMin, oldRx, oldArr
 	})
-	return &ospf6Lab{t: t, ctx: ctx, segs: map[string]*ospfSeg{}}
+	return l
 }
 
 func (l *ospf6Lab) router(name, rid string, cfg OSPF6Config, ifs ...labIf6) *OSPF6 {
@@ -106,7 +108,8 @@ func (l *ospf6Lab) router(name, rid string, cfg OSPF6Config, ifs ...labIf6) *OSP
 		s.mu.Unlock()
 		return c, nil
 	}
-	go func() { _ = o.Run(l.ctx) }()
+	l.wg.Add(1)
+	go func() { defer l.wg.Done(); _ = o.Run(l.ctx) }()
 	return o
 }
 

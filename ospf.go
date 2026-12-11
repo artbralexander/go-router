@@ -245,6 +245,7 @@ func (o *OSPF) watchIfaces() {
 
 func (o *OSPF) Run(ctx context.Context) error {
 	o.ctx = ctx
+	o.mu.Lock()
 	for _, ic := range o.cfg.Interfaces {
 		i, err := o.initIface(ctx, ic)
 		if err != nil {
@@ -256,6 +257,7 @@ func (o *OSPF) Run(ctx context.Context) error {
 		o.log.Info("interface up", "if", i.ifc.Name, "addr", i.ifc.Addr, "state", i.state, "cost", i.cost)
 	}
 	o.dirty = true
+	o.mu.Unlock()
 	var redistCh <-chan struct{}
 	if len(o.cfg.Redistribute) > 0 {
 		redistCh = o.mrib.Subscribe()
