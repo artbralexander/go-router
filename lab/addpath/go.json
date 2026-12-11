@@ -1,0 +1,7 @@
+{"router_id":"10.98.0.2","api":"127.0.0.1:8179",
+ "bgp":{"asn":65001,"hold_time":30,
+  "neighbors":[
+   {"address":"10.98.0.20","remote_as":65010,"keepalive":10,"families":["ipv4"],"addpath":"rx"},
+   {"address":"10.98.0.11","remote_as":65002,"keepalive":10,"families":["ipv4"]},
+   {"address":"10.98.0.12","remote_as":65003,"keepalive":10,"families":["ipv4"]},
+   {"address":"10.98.0.30","remote_as":65004,"keepalive":10,"families":["ipv4"],"addpath":"tx-all"}]}}

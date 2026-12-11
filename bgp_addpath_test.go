@@ -412,3 +412,18 @@ func TestAddPathLive(t *testing.T) {
 		t.Error("no routes in status")
 	}
 }
+
+func TestAddPathStatus(t *testing.T) {
+	b, se, _ := policyBGP(t, &PolicyConfig{}, NeighborConfig{AddPath: "both"})
+	se.addRX, se.addTX = map[afiSafi]bool{famIPv4: true}, map[afiSafi]bool{famIPv4: true, famIPv6: true}
+	b.sessions[se] = struct{}{}
+	se.peer.est = se
+	b.peers = map[netip.Addr]*Peer{se.peer.addr: se.peer}
+	for _, st := range b.NeighborStatus() {
+		if st.AddPath["ipv4-unicast"] != "RX and TX" || st.AddPath["ipv6-unicast"] != "TX" {
+			t.Errorf("status %v", st.AddPath)
+		}
+		return
+	}
+	t.Error("no neighbor status")
+}

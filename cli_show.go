@@ -359,6 +359,17 @@ func (c *cliCtx) showBGPNeighbors(addr string) error {
 		if n.RouteRefresh {
 			fmt.Fprintln(c.out, "  Neighbor capabilities:\n    Route refresh: advertised and received")
 		}
+		if len(n.AddPath) > 0 {
+			fmt.Fprintln(c.out, "    AddPath:")
+			var ks []string
+			for k := range n.AddPath {
+				ks = append(ks, k)
+			}
+			sort.Strings(ks)
+			for _, k := range ks {
+				fmt.Fprintf(c.out, "      %s: %s negotiated\n", famTitle[k], n.AddPath[k])
+			}
+		}
 		fmt.Fprintln(c.out, "  Message statistics:")
 		fmt.Fprintf(c.out, "    Total messages: %d received, %d sent\n", n.MsgIn, n.MsgOut)
 		fams := n.Families

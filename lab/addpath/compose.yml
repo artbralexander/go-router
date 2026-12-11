@@ -1,0 +1,34 @@
+name: aplab
+x-frr: &frr
+  image: quay.io/frrouting/frr:10.2.1
+  privileged: true
+services:
+  go:
+    image: bgplab-gorouter
+    container_name: ap-go
+    cap_add: [NET_ADMIN, NET_RAW, SYS_ADMIN]
+    entrypoint: ["bgprouter","-config","/etc/bgprouter/config.json"]
+    volumes: ["./go.json:/etc/bgprouter/config.json:ro"]
+    networks: {n: {ipv4_address: 10.98.0.2}}
+  r1:
+    <<: *frr
+    container_name: ap-r1
+    volumes: ["./daemons:/etc/frr/daemons","./r1.conf:/etc/frr/frr.conf"]
+    networks: {n: {ipv4_address: 10.98.0.11}}
+  r2:
+    <<: *frr
+    container_name: ap-r2
+    volumes: ["./daemons:/etc/frr/daemons","./r2.conf:/etc/frr/frr.conf"]
+    networks: {n: {ipv4_address: 10.98.0.12}}
+  h:
+    <<: *frr
+    container_name: ap-h
+    volumes: ["./daemons:/etc/frr/daemons","./h.conf:/etc/frr/frr.conf"]
+    networks: {n: {ipv4_address: 10.98.0.20}}
+  c:
+    <<: *frr
+    container_name: ap-c
+    volumes: ["./daemons:/etc/frr/daemons","./c.conf:/etc/frr/frr.conf"]
+    networks: {n: {ipv4_address: 10.98.0.30}}
+networks:
+  n: {ipam: {config: [{subnet: 10.98.0.0/24}]}}

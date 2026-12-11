@@ -295,6 +295,19 @@ for multihop, `minimum-ttl`.
 object with `profiles` and `peers`, `"bfd": true` on OSPF and IS-IS interfaces, and
 `"bfd": true, "bfd_profile": "NAME"` on a BGP neighbor. See [routing.md](routing.md#bfd).
 
+## BGP ADD-PATH
+
+```
+router bgp 65001
+ neighbor 10.0.0.2 addpath-rx
+ neighbor 10.0.0.2 addpath-tx-all-paths
+ neighbor 10.0.0.2 addpath-limit 4
+ neighbor 10.0.0.3 addpath-tx-bestpath-per-AS
+```
+
+JSON per neighbor: `addpath` (`rx`, `tx-all`, `tx-best-per-as`, `both`), `addpath_rx` and
+`addpath_limit`. See [routing.md](routing.md#add-path).
+
 ## BGP confederation
 
 ```

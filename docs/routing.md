@@ -127,6 +127,19 @@ export it to an iBGP peer, 1.8 GB of heap (about 1.5 KB per destination with two
 Attribute sets are shared between routes, UPDATEs pack routes with identical attributes,
 and the main RIB keeps one entry per prefix.
 
+### ADD-PATH
+
+RFC 7911 for the IPv4 and IPv6 unicast and multicast families. `neighbor X addpath-rx`
+advertises the receive capability: a path identifier then accompanies every prefix, and
+paths from one peer with different identifiers live side by side in the RIB, each taking
+part in best-path selection. `neighbor X addpath-tx-all-paths` sends every usable path of a
+prefix (best first) under a stable identifier; `addpath-tx-bestpath-per-AS` sends the best
+path of each neighboring AS; `addpath-limit N` caps the paths per prefix. Both directions
+can be combined. The capability is only advertised when configured (FRR advertises receive
+by default). `show bgp neighbors` lists the negotiated mode. Limits: soft-reconfiguration
+inbound remembers one path per prefix, and EVPN/VPN families have no ADD-PATH. Verified
+against FRR with `bash lab/addpath/verify.sh`.
+
 ### Confederations
 
 `bgp confederation identifier N` and `bgp confederation peers M` (one line per member AS)

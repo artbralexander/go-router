@@ -187,3 +187,11 @@ func idAt(ids []uint32, i int) uint32 {
 	}
 	return 0
 }
+
+func mapSet(m map[string]string, k, v string) map[string]string {
+	if m == nil {
+		m = map[string]string{}
+	}
+	m[k] = v
+	return m
+}

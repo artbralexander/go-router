@@ -928,23 +928,24 @@ func (b *BGP) exportAttrs(s *session, best *bgpPath) *pathAttrs {
 // ---------------------------------------------------------------- status
 
 type BGPNeighborStatus struct {
-	Address      string         `json:"address"`
-	RemoteAS     uint32         `json:"remote_as"`
-	Type         string         `json:"type"`
-	State        string         `json:"state"`
-	RouterID     string         `json:"router_id,omitempty"`
-	Uptime       string         `json:"uptime,omitempty"`
-	Families     []string       `json:"families,omitempty"`
-	PfxRcvd      map[string]int `json:"prefixes_received,omitempty"`
-	PfxSent      map[string]int `json:"prefixes_sent,omitempty"`
-	MsgIn        uint64         `json:"msg_in"`
-	MsgOut       uint64         `json:"msg_out"`
-	LastError    string         `json:"last_error,omitempty"`
-	Description  string         `json:"description,omitempty"`
-	Configured   []string       `json:"configured_families,omitempty"`
-	SoftIn       bool           `json:"soft_reconfiguration_inbound,omitempty"`
-	AdjIn        map[string]int `json:"prefixes_stored,omitempty"` // pre-policy, with soft-reconfiguration
-	RouteRefresh bool           `json:"route_refresh,omitempty"`
+	Address      string            `json:"address"`
+	RemoteAS     uint32            `json:"remote_as"`
+	Type         string            `json:"type"`
+	State        string            `json:"state"`
+	RouterID     string            `json:"router_id,omitempty"`
+	Uptime       string            `json:"uptime,omitempty"`
+	Families     []string          `json:"families,omitempty"`
+	PfxRcvd      map[string]int    `json:"prefixes_received,omitempty"`
+	PfxSent      map[string]int    `json:"prefixes_sent,omitempty"`
+	MsgIn        uint64            `json:"msg_in"`
+	MsgOut       uint64            `json:"msg_out"`
+	LastError    string            `json:"last_error,omitempty"`
+	Description  string            `json:"description,omitempty"`
+	Configured   []string          `json:"configured_families,omitempty"`
+	SoftIn       bool              `json:"soft_reconfiguration_inbound,omitempty"`
+	AdjIn        map[string]int    `json:"prefixes_stored,omitempty"` // pre-policy, with soft-reconfiguration
+	RouteRefresh bool              `json:"route_refresh,omitempty"`
+	AddPath      map[string]string `json:"addpath,omitempty"` // family -> "RX", "TX" or "RX and TX" (negotiated)
 }
 
 type BGPRouteStatus struct {
@@ -1021,6 +1022,16 @@ func (b *BGP) NeighborStatus() []BGPNeighborStatus {
 			st.RouterID = s.remoteID.String()
 			st.Uptime = time.Since(p.upSince).Round(time.Second).String()
 			st.PfxRcvd, st.PfxSent, st.AdjIn, st.RouteRefresh = rcvd[s], sent[s], stored[s], s.refresh
+			for f := range s.families {
+				switch rx, tx := s.addRX[f], s.addTX[f]; {
+				case rx && tx:
+					st.AddPath = mapSet(st.AddPath, f.String(), "RX and TX")
+				case rx:
+					st.AddPath = mapSet(st.AddPath, f.String(), "RX")
+				case tx:
+					st.AddPath = mapSet(st.AddPath, f.String(), "TX")
+				}
+			}
 			for f := range s.families {
 				st.Families = append(st.Families, f.String())
 			}
