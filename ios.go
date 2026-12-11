@@ -972,6 +972,13 @@ func buildIOSGrammar() map[string]*cliNode {
 		} else {
 			p = netip.PrefixFrom(netip.MustParseAddr(t[1]), 32) // classful default: host
 		}
+		if fam := b.bgpAF; strings.HasSuffix(fam, "-multicast") {
+			if (fam == "ipv6-multicast") != p.Addr().Is6() {
+				return fmt.Errorf("network %s does not belong to address family %s", p, fam)
+			}
+			b.c.BGP.MulticastNetworks = appendUnique(b.c.BGP.MulticastNetworks, p.Masked().String())
+			return nil
+		}
 		if fam := b.bgpAF; (fam == "ipv6") != p.Addr().Is6() && fam != "" {
 			return fmt.Errorf("network %s does not belong to address family %s", p, fam)
 		}
@@ -1180,8 +1187,10 @@ func buildIOSGrammar() map[string]*cliNode {
 		kw("neighbor", "Specify a neighbor router", append(addrParam("Neighbor address", nil, neighborCmds()...),
 			param("PEER-GROUP", "Peer-group name", neighborCmds()...))...),
 		kw("address-family", "Enter Address Family command mode",
-			kw("ipv4", "Address family", kw("unicast", "Address Family modifier").enter(modeBGPAF).set(af("ipv4")), afVRF("ipv4")).enter(modeBGPAF).set(af("ipv4")),
-			kw("ipv6", "Address family", kw("unicast", "Address Family modifier").enter(modeBGPAF).set(af("ipv6")), afVRF("ipv6")).enter(modeBGPAF).set(af("ipv6")),
+			kw("ipv4", "Address family", kw("unicast", "Address Family modifier").enter(modeBGPAF).set(af("ipv4")),
+				kw("multicast", "Address Family modifier").enter(modeBGPAF).set(af("ipv4-multicast")), afVRF("ipv4")).enter(modeBGPAF).set(af("ipv4")),
+			kw("ipv6", "Address family", kw("unicast", "Address Family modifier").enter(modeBGPAF).set(af("ipv6")),
+				kw("multicast", "Address Family modifier").enter(modeBGPAF).set(af("ipv6-multicast")), afVRF("ipv6")).enter(modeBGPAF).set(af("ipv6")),
 			kw("l2vpn", "Address family", kw("evpn", "Address Family modifier").enter(modeBGPAF).set(af("evpn"))),
 			kw("vpnv4", "Address family", kw("unicast", "Address Family modifier").enter(modeBGPAF).set(af("ipv4-vpn"))).enter(modeBGPAF).set(af("ipv4-vpn")),
 			kw("vpnv6", "Address family", kw("unicast", "Address Family modifier").enter(modeBGPAF).set(af("ipv6-vpn"))).enter(modeBGPAF).set(af("ipv6-vpn")),
@@ -2214,7 +2223,7 @@ func renderIOS(c *Config) string {
 			}
 			renderNeighbor(w, n)
 		}
-		for _, fam := range []string{"ipv4", "ipv6", "ipv4-vpn", "ipv6-vpn", "evpn"} {
+		for _, fam := range []string{"ipv4", "ipv6", "ipv4-multicast", "ipv6-multicast", "ipv4-vpn", "ipv6-vpn", "evpn"} {
 			var lines []string
 			for _, name := range groups {
 				if contains(bg.PeerGroups[name].Families, fam) {
@@ -2248,6 +2257,14 @@ func renderIOS(c *Config) string {
 					lines = append(lines, withRM("network "+p.String(), bg.NetworkRouteMap[nw]))
 				}
 			}
+			for _, nw := range bg.MulticastNetworks {
+				p := netip.MustParsePrefix(nw)
+				if fam == "ipv4-multicast" && p.Addr().Is4() {
+					lines = append(lines, fmt.Sprintf("network %s mask %s", p.Addr(), maskString(p.Bits())))
+				} else if fam == "ipv6-multicast" && p.Addr().Is6() {
+					lines = append(lines, "network "+p.String())
+				}
+			}
 			if fam == "ipv4" {
 				for _, r := range bg.Redistribute {
 					lines = append(lines, withRM("redistribute "+r, bg.RedistRouteMap[r]))
@@ -2257,7 +2274,7 @@ func renderIOS(c *Config) string {
 				continue
 			}
 			w(1, "!")
-			w(1, "address-family %s", map[string]string{"ipv4": "ipv4 unicast", "ipv6": "ipv6 unicast", "evpn": "l2vpn evpn",
+			w(1, "address-family %s", map[string]string{"ipv4": "ipv4 unicast", "ipv6": "ipv6 unicast", "ipv4-multicast": "ipv4 multicast", "ipv6-multicast": "ipv6 multicast", "evpn": "l2vpn evpn",
 				"ipv4-vpn": "vpnv4 unicast", "ipv6-vpn": "vpnv6 unicast"}[fam])
 			for _, l := range lines {
 				w(2, "%s", l)

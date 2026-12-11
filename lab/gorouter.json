@@ -33,6 +33,8 @@
         "families": [
           "ipv4",
           "ipv6",
+          "ipv4-multicast",
+          "ipv6-multicast",
           "ipv4-vpn",
           "ipv6-vpn"
         ],
@@ -53,7 +55,11 @@
         ]
       }
     ],
-    "graceful_restart": true
+    "graceful_restart": true,
+    "multicast_networks": [
+      "172.16.50.0/24",
+      "2001:db8:172:50::/64"
+    ]
   },
   "ospf": {
     "area": "0.0.0.0",

@@ -38,13 +38,16 @@ type Config struct {
 }
 
 type BGPConfig struct {
-	ASN          uint32           `json:"asn"`
-	Listen       string           `json:"listen"`
-	HoldTime     int              `json:"hold_time"`
-	ConnectRetry int              `json:"connect_retry"`
-	Networks     []string         `json:"networks"`
-	Redistribute []string         `json:"redistribute"`
-	Neighbors    []NeighborConfig `json:"neighbors"`
+	ASN          uint32   `json:"asn"`
+	Listen       string   `json:"listen"`
+	HoldTime     int      `json:"hold_time"`
+	ConnectRetry int      `json:"connect_retry"`
+	Networks     []string `json:"networks"`
+	// MulticastNetworks are originated into the IPv4/IPv6 multicast address
+	// families (SAFI 2); the family follows from the prefix.
+	MulticastNetworks []string         `json:"multicast_networks,omitempty"`
+	Redistribute      []string         `json:"redistribute"`
+	Neighbors         []NeighborConfig `json:"neighbors"`
 	// route-maps applied at origination: per network prefix and per redistributed protocol
 	NetworkRouteMap map[string]string `json:"network_route_maps,omitempty"`
 	RedistRouteMap  map[string]string `json:"redistribute_route_maps,omitempty"`
@@ -556,6 +559,11 @@ func (c *Config) validatePolicy() error {
 			if t != "standard" && t != "extended" && t != "large" {
 				return fmt.Errorf("%s: no_send_community must be standard, extended or large", w)
 			}
+		}
+	}
+	for _, s := range c.BGP.MulticastNetworks {
+		if _, err := netip.ParsePrefix(s); err != nil {
+			return fmt.Errorf("bad multicast network %q", s)
 		}
 	}
 	for pfx, name := range c.BGP.NetworkRouteMap {

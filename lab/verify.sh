@@ -167,6 +167,13 @@ sleep 10
 s2=$(docker exec frr-isis vtysh -c "show isis database" | awk '/go-router/{print $3}' | tr '\n' ' ')
 check "IS-IS LSP not churning ($s1 -> $s2)" test "$s1" = "$s2"
 
+echo "== BGP multicast address families (SAFI 2) vs FRR =="
+wait_for 30 "go-router learned FRR's IPv4 multicast route" sh -c 'docker exec go-router bgprouter cli -c "show bgp ipv4 multicast" | grep -q "192.168.1.0/24"'
+wait_for 30 "go-router learned FRR's IPv6 multicast route" sh -c 'docker exec go-router bgprouter cli -c "show bgp ipv6 multicast" | grep -q "2001:db8:1::/64"'
+wait_for 30 "FRR learned go-router's IPv4 multicast route" sh -c 'docker exec frr-bgp vtysh -c "show bgp ipv4 multicast" | grep -q "172.16.50.0/24"'
+wait_for 30 "FRR learned go-router's IPv6 multicast route" sh -c 'docker exec frr-bgp vtysh -c "show bgp ipv6 multicast" | grep -q "2001:db8:172:50::/64"'
+check "multicast routes are not in the unicast table" sh -c '! docker exec frr-bgp vtysh -c "show bgp ipv4 unicast" | grep -q "172.16.50.0/24"'
+
 echo "== BGP TCP MD5 and TTL security (vs FRR) =="
 check "FRR: BGP session with MD5 password and ttl-security is Established" sh -c 'docker exec frr-bgp vtysh -c "show bgp neighbor 10.91.1.2" | grep -q "BGP state = Established"'
 check "go-router: unsigned TCP connection to FRR's BGP port is refused (MD5 enforced)" sh -c '! docker exec go-router nc -w 3 10.91.1.3 179 </dev/null'

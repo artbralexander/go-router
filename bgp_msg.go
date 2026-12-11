@@ -58,15 +58,33 @@ type afiSafi uint32
 const (
 	famIPv4 = afiSafi(1<<8 | 1)
 	famIPv6 = afiSafi(2<<8 | 1)
-	famEVPN = afiSafi(25<<8 | 70)
+	// SAFI 2: multicast RPF routes (RFC 4760). They live in the BGP table only and
+	// are never installed in the FIB; PIM uses them to pick the RPF interface.
+	famIPv4M = afiSafi(1<<8 | 2)
+	famIPv6M = afiSafi(2<<8 | 2)
+	famEVPN  = afiSafi(25<<8 | 70)
 )
 
 func mkFam(afi uint16, safi uint8) afiSafi { return afiSafi(uint32(afi)<<8 | uint32(safi)) }
 func (f afiSafi) afi() uint16              { return uint16(f >> 8) }
 func (f afiSafi) safi() uint8              { return uint8(f) }
 
+// isPrefix reports a plain prefix family (unicast or multicast).
+func (f afiSafi) isPrefix() bool {
+	return f == famIPv4 || f == famIPv6 || f == famIPv4M || f == famIPv6M
+}
+func (f afiSafi) isMcast() bool { return f == famIPv4M || f == famIPv6M }
+
+// is4p and is6p report an IPv4 or IPv6 prefix family, unicast or multicast.
+func (f afiSafi) is4p() bool { return f == famIPv4 || f == famIPv4M }
+func (f afiSafi) is6p() bool { return f == famIPv6 || f == famIPv6M }
+
 func (f afiSafi) String() string {
 	switch f {
+	case famIPv4M:
+		return "ipv4-multicast"
+	case famIPv6M:
+		return "ipv6-multicast"
 	case famIPv4:
 		return "ipv4-unicast"
 	case famIPv6:
@@ -87,6 +105,10 @@ func parseFamily(s string) (afiSafi, error) {
 		return famIPv4, nil
 	case "ipv6", "ipv6-unicast":
 		return famIPv6, nil
+	case "ipv4-multicast":
+		return famIPv4M, nil
+	case "ipv6-multicast":
+		return famIPv6M, nil
 	case "evpn", "l2vpn-evpn":
 		return famEVPN, nil
 	case "vpnv4", "ipv4-vpn":
@@ -104,6 +126,14 @@ type nlri struct {
 	Prefix netip.Prefix
 	EVPN   string
 	RD     routeDist // VPN families (SAFI 128)
+}
+
+// mcastNLRI is the multicast-family key for a prefix.
+func mcastNLRI(p netip.Prefix) nlri {
+	if p.Addr().Is4() {
+		return nlri{Fam: famIPv4M, Prefix: p}
+	}
+	return nlri{Fam: famIPv6M, Prefix: p}
 }
 
 func prefixNLRI(p netip.Prefix) nlri {
@@ -533,8 +563,8 @@ func appendPrefix(b []byte, p netip.Prefix) []byte {
 
 func decodeMPNLRI(fam afiSafi, b []byte, labels map[nlri][]byte) ([]nlri, error) {
 	switch fam {
-	case famIPv4, famIPv6:
-		ps, err := decodePrefixes(b, fam == famIPv6)
+	case famIPv4, famIPv6, famIPv4M, famIPv6M:
+		ps, err := decodePrefixes(b, fam.is6p())
 		if err != nil {
 			return nil, err
 		}

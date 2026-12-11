@@ -31,11 +31,12 @@ type BGP struct {
 	pmu      sync.RWMutex // guards peers once dynamic neighbors can be added
 	log      *slog.Logger
 
-	mu       sync.Mutex // guards everything below (the BGP RIB)
-	dests    map[nlri]*bgpDest
-	sessions map[*session]struct{}
-	networks map[netip.Prefix]bool
-	redist   map[netip.Prefix]Route
+	mu        sync.Mutex // guards everything below (the BGP RIB)
+	dests     map[nlri]*bgpDest
+	sessions  map[*session]struct{}
+	networks  map[netip.Prefix]bool
+	mnetworks map[netip.Prefix]bool // multicast-family networks
+	redist    map[netip.Prefix]Route
 	// onEVPN is called (with mu held) whenever the best path of an EVPN route changes.
 	onEVPN func(n nlri, best *bgpPath)
 	// pol is the compiled routing policy (route-maps, prefix-lists, community lists).
@@ -106,6 +107,14 @@ func newBGP(cfg *BGPConfig, routerID netip.Addr, mrib *MainRIB) (*BGP, error) {
 		b.peers[a] = p
 	}
 	b.initAggregates()
+	b.mnetworks = map[netip.Prefix]bool{}
+	for _, s := range cfg.MulticastNetworks {
+		p, err := netip.ParsePrefix(s)
+		if err != nil {
+			return nil, fmt.Errorf("bad multicast network %q", s)
+		}
+		b.mnetworks[p.Masked()] = true
+	}
 	for _, s := range cfg.Networks {
 		p, err := netip.ParsePrefix(s)
 		if err != nil {
@@ -121,6 +130,9 @@ func newBGP(cfg *BGPConfig, routerID netip.Addr, mrib *MainRIB) (*BGP, error) {
 
 func (b *BGP) Run(ctx context.Context) error {
 	b.mu.Lock()
+	for p := range b.mnetworks {
+		b.originate(mcastNLRI(p), &pathAttrs{Origin: originIGP}, "")
+	}
 	for p := range b.networks {
 		b.originate(prefixNLRI(p), &pathAttrs{Origin: originIGP}, b.netRM[p])
 	}

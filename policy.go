@@ -764,7 +764,7 @@ type polRoute struct {
 
 func (p *routePolicy) matches(e *rmEntry, r *polRoute) bool {
 	m := e.Match
-	isPrefix := r.n.Fam == famIPv4 || r.n.Fam == famIPv6 || isVPN(r.n.Fam)
+	isPrefix := r.n.Fam.isPrefix() || isVPN(r.n.Fam)
 	if m.PrefixList != "" && (!isPrefix || !r.n.Prefix.Addr().Is4() || !p.prefixListMatch(p.pl, m.PrefixList, r.n.Prefix)) {
 		return false
 	}
@@ -980,11 +980,11 @@ func (p *routePolicy) applySets(e *rmEntry, r *polRoute) {
 		r.nhUnchanged = true
 	case "":
 	default:
-		if r.n.Fam != famIPv6 {
+		if !r.n.Fam.is6p() {
 			a.NextHop = e.nh
 		}
 	}
-	if e.nh6.IsValid() && r.n.Fam == famIPv6 {
+	if e.nh6.IsValid() && r.n.Fam.is6p() {
 		a.NextHop, a.LinkLocal = e.nh6, netip.Addr{}
 	}
 }
@@ -1057,7 +1057,7 @@ func (b *BGP) importPolicy(s *session, n nlri, a *pathAttrs) (*pathAttrs, uint32
 		a = a.clone()
 		a.LocalPref, a.HasLocalPref = 0, true // RFC 8326
 	}
-	if cfg.PrefixListIn != "" && (n.Fam == famIPv4 || n.Fam == famIPv6) && !b.pol.PrefixListPermits(cfg.PrefixListIn, n.Prefix) {
+	if cfg.PrefixListIn != "" && n.Fam.isPrefix() && !b.pol.PrefixListPermits(cfg.PrefixListIn, n.Prefix) {
 		return nil, 0, false
 	}
 	if cfg.RouteMapIn == "" {
@@ -1067,7 +1067,7 @@ func (b *BGP) importPolicy(s *session, n nlri, a *pathAttrs) (*pathAttrs, uint32
 	if !b.pol.Apply(cfg.RouteMapIn, r) {
 		return nil, 0, false
 	}
-	if r.nhPeer && s.peer.addr.Is4() == (n.Fam != famIPv6) {
+	if r.nhPeer && s.peer.addr.Is4() == !n.Fam.is6p() {
 		r.a.NextHop = s.peer.addr
 	}
 	return r.a, r.weight, true
@@ -1078,7 +1078,7 @@ func (b *BGP) importPolicy(s *session, n nlri, a *pathAttrs) (*pathAttrs, uint32
 func (b *BGP) exportPolicy(s *session, best *bgpPath, a *pathAttrs) *pathAttrs {
 	cfg := &s.peer.cfg
 	n := best.NLRI
-	if cfg.PrefixListOut != "" && (n.Fam == famIPv4 || n.Fam == famIPv6) && !b.pol.PrefixListPermits(cfg.PrefixListOut, n.Prefix) {
+	if cfg.PrefixListOut != "" && n.Fam.isPrefix() && !b.pol.PrefixListPermits(cfg.PrefixListOut, n.Prefix) {
 		return nil
 	}
 	if cfg.RouteMapOut != "" {
@@ -1088,14 +1088,14 @@ func (b *BGP) exportPolicy(s *session, best *bgpPath, a *pathAttrs) *pathAttrs {
 		}
 		switch {
 		case r.nhPeer: // outbound "peer-address" means our own address on the session
-			if n.Fam == famIPv4 && s.local4.IsValid() {
+			if n.Fam.is4p() && s.local4.IsValid() {
 				a.NextHop = s.local4
-			} else if n.Fam == famIPv6 && s.local6.IsValid() {
+			} else if n.Fam.is6p() && s.local6.IsValid() {
 				a.NextHop, a.LinkLocal = s.local6, s.local6LL
 			}
 		case r.nhUnchanged:
 			a.NextHop, a.LinkLocal = best.Attrs.NextHop, best.Attrs.LinkLocal
-			if n.Fam == famIPv6 && !a.NextHop.IsValid() {
+			if n.Fam.is6p() && !a.NextHop.IsValid() {
 				a.NextHop, a.LinkLocal = a.LinkLocal, netip.Addr{}
 			}
 		}

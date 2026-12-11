@@ -809,12 +809,12 @@ func (b *BGP) exportAttrs(s *session, best *bgpPath) *pathAttrs {
 	}
 	if nhSelf {
 		switch fam {
-		case famIPv4:
+		case famIPv4, famIPv4M:
 			if !s.local4.IsValid() {
 				return nil
 			}
 			a.NextHop, a.LinkLocal = s.local4, netip.Addr{}
-		case famIPv6:
+		case famIPv6, famIPv6M:
 			a.NextHop, a.LinkLocal = s.local6, s.local6LL
 			if !a.NextHop.IsValid() {
 				if !a.LinkLocal.IsValid() {
@@ -837,7 +837,7 @@ func (b *BGP) exportAttrs(s *session, best *bgpPath) *pathAttrs {
 	if isVPN(fam) && !a.NextHop.IsValid() {
 		return nil // never send a VPN route without a next hop
 	}
-	if fam == famIPv6 && !nhSelf && !a.NextHop.IsValid() {
+	if fam.is6p() && !nhSelf && !a.NextHop.IsValid() {
 		a.NextHop, a.LinkLocal = a.LinkLocal, netip.Addr{}
 	}
 	if reflect {
@@ -1026,7 +1026,7 @@ func routeStatus(n nlri, x *bgpPath, best bool) BGPRouteStatus {
 		r.NextHop = x.Attrs.NextHop.String()
 	} else if x.Attrs.LinkLocal.IsValid() {
 		r.NextHop = x.Attrs.LinkLocal.String()
-	} else if n.Fam == famIPv6 {
+	} else if n.Fam.is6p() {
 		r.NextHop = "::"
 	} else {
 		r.NextHop = "0.0.0.0"
