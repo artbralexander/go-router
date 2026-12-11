@@ -6,15 +6,18 @@
     "interfaces": [
       {
         "address": "10.100.1.11",
-        "cost": 10
+        "cost": 10,
+        "bfd": true
       },
       {
         "address": "10.100.4.12",
-        "cost": 10
+        "cost": 10,
+        "bfd": true
       },
       {
         "address": "10.100.5.12",
-        "cost": 10
+        "cost": 10,
+        "bfd": true
       },
       {
         "address": "10.255.0.1",
@@ -29,17 +32,20 @@
       {
         "name": "fd00:100:1::11",
         "network": "broadcast",
-        "cost": 10
+        "cost": 10,
+        "bfd": true
       },
       {
         "name": "fd00:100:4::12",
         "network": "broadcast",
-        "cost": 10
+        "cost": 10,
+        "bfd": true
       },
       {
         "name": "fd00:100:5::12",
         "network": "broadcast",
-        "cost": 10
+        "cost": 10,
+        "bfd": true
       },
       {
         "name": "fd00:255::1",

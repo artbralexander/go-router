@@ -16,7 +16,8 @@
         "description": "e1",
         "families": [
           "ipv4"
-        ]
+        ],
+        "bfd": true
       },
       {
         "address": "fd00:100:11::11",
@@ -24,7 +25,8 @@
         "description": "e1-v6",
         "families": [
           "ipv6"
-        ]
+        ],
+        "bfd": true
       },
       {
         "address": "10.100.12.11",
@@ -32,7 +34,8 @@
         "description": "e2",
         "families": [
           "ipv4"
-        ]
+        ],
+        "bfd": true
       },
       {
         "address": "fd00:100:12::11",
@@ -40,7 +43,8 @@
         "description": "e2-v6",
         "families": [
           "ipv6"
-        ]
+        ],
+        "bfd": true
       }
     ],
     "redistribute": []

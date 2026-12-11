@@ -38,7 +38,7 @@ func (s *bfdMemSender) Send(b []byte) error {
 	}
 	if !cut && dst != nil {
 		buf := append([]byte(nil), b...)
-		s.w.q <- func() { dst.receive(buf, s.local, s.multi) }
+		s.w.q <- func() { dst.receive(buf, s.local, s.multi, 255) }
 	}
 	return nil
 }
@@ -47,9 +47,9 @@ func (s *bfdMemSender) Close()                {}
 
 type bfdIdleListener struct{ ch chan struct{} }
 
-func (l *bfdIdleListener) Recv() ([]byte, netip.Addr, error) {
+func (l *bfdIdleListener) Recv() ([]byte, netip.Addr, int, error) {
 	<-l.ch
-	return nil, netip.Addr{}, context.Canceled
+	return nil, netip.Addr{}, -1, context.Canceled
 }
 func (l *bfdIdleListener) Close() { close(l.ch) }
 
@@ -277,10 +277,10 @@ func TestBFDIgnoresUnknownSource(t *testing.T) {
 	w := newBFDWire()
 	a := w.node(t, "10.0.0.1", BFDConfig{Peers: []BFDPeerConf{fastBFD("10.0.0.2")}})
 	p := bfdPacket{Version: 1, State: bfdUp, DetectMult: 3, MyDisc: 5, YourDisc: 99, DesiredMinTx: 1000, RequiredMinRx: 1000}
-	a.receive(p.encode(), netip.MustParseAddr("10.9.9.9"), false)
+	a.receive(p.encode(), netip.MustParseAddr("10.9.9.9"), false, 255)
 	p.YourDisc = 0
 	p.State = bfdDown
-	a.receive(p.encode(), netip.MustParseAddr("10.9.9.9"), false)
+	a.receive(p.encode(), netip.MustParseAddr("10.9.9.9"), false, 255)
 	if s := a.Status().Peers[0]; s.RxPackets != 0 {
 		t.Errorf("accepted packets from a stranger: %+v", s)
 	}
@@ -316,6 +316,7 @@ bfd
   profile fast
   passive-mode
  peer 10.9.9.9 multihop local-address 10.0.0.1
+  minimum-ttl 250
   detect-multiplier 4
   shutdown
   description far router
@@ -336,7 +337,7 @@ bfd
 	if p0.Interface != "eth0" || p0.Profile != "fast" || !p0.Passive {
 		t.Errorf("peer0 %+v", p0)
 	}
-	if !p1.Multihop || p1.LocalAddress != "10.0.0.1" || p1.DetectMult != 4 || !p1.Shutdown || p1.Description != "far router" {
+	if !p1.Multihop || p1.LocalAddress != "10.0.0.1" || p1.DetectMult != 4 || p1.MinimumTTL != 250 || !p1.Shutdown || p1.Description != "far router" {
 		t.Errorf("peer1 %+v", p1)
 	}
 	n := c.BGP.Neighbors
@@ -416,7 +417,7 @@ func TestBFDFastRateWithoutFinal(t *testing.T) {
 	peer := netip.MustParseAddr("10.0.0.2")
 	send := func(state uint8, your uint32) {
 		p := bfdPacket{Version: 1, State: state, DetectMult: 3, MyDisc: 777, YourDisc: your, DesiredMinTx: 50000, RequiredMinRx: 50000}
-		a.receive(p.encode(), peer, false)
+		a.receive(p.encode(), peer, false, 255)
 	}
 	send(bfdDown, 0)
 	send(bfdInit, a.Status().Peers[0].LocalDisc)
@@ -434,5 +435,37 @@ func TestBFDFastRateWithoutFinal(t *testing.T) {
 	_ = disc
 	if len(times) < 8 {
 		t.Fatalf("only %d Up packets in 700 ms; the transmit rate stayed slow", len(times))
+	}
+}
+
+func TestBFDTTLCheck(t *testing.T) {
+	w := newBFDWire()
+	mh := BFDPeerConf{Address: "10.0.0.3", Multihop: true, LocalAddress: "10.0.0.1", MinimumTTL: 250}
+	a := w.node(t, "10.0.0.1", BFDConfig{Peers: []BFDPeerConf{fastBFD("10.0.0.2"), mh}})
+	p := bfdPacket{Version: 1, State: bfdDown, DetectMult: 3, MyDisc: 5, DesiredMinTx: 1000000, RequiredMinRx: 1000000}
+	rx := func(peer string) (n uint64, drops uint64) {
+		for _, s := range a.Status().Peers {
+			if s.Peer == peer {
+				return s.RxPackets, s.TTLDrops
+			}
+		}
+		return
+	}
+	a.receive(p.encode(), netip.MustParseAddr("10.0.0.2"), false, 254) // crossed a router
+	if n, d := rx("10.0.0.2"); n != 0 || d != 1 {
+		t.Errorf("single hop with TTL 254: rx %d drops %d", n, d)
+	}
+	a.receive(p.encode(), netip.MustParseAddr("10.0.0.2"), false, 255)
+	a.receive(p.encode(), netip.MustParseAddr("10.0.0.2"), false, -1) // unknown: accepted
+	if n, _ := rx("10.0.0.2"); n != 2 {
+		t.Errorf("rx %d", n)
+	}
+	a.receive(p.encode(), netip.MustParseAddr("10.0.0.3"), true, 249)
+	a.receive(p.encode(), netip.MustParseAddr("10.0.0.3"), true, 250)
+	if n, d := rx("10.0.0.3"); n != 1 || d != 1 {
+		t.Errorf("multihop: rx %d drops %d", n, d)
+	}
+	if err := validateBFD(&BFDConfig{Peers: []BFDPeerConf{{Address: "10.0.0.2", MinimumTTL: 5}}}); err == nil {
+		t.Error("minimum-ttl accepted on a single-hop peer")
 	}
 }

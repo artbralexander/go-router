@@ -289,7 +289,8 @@ router bgp 65000
 `peer` takes `multihop`, `local-address` and `interface` (a link-local peer needs the
 interface; a multihop peer needs the local address). Under `peer` and `profile`:
 `detect-multiplier`, `receive-interval`, `transmit-interval` (milliseconds),
-`passive-mode`, `shutdown`; a peer also takes `profile NAME` and `description`.
+`passive-mode`, `shutdown`; a peer also takes `profile NAME`, `description` (or `label`) and,
+for multihop, `minimum-ttl`.
 `neighbor X fall-over bfd` is the same as `neighbor X bfd`. JSON uses a top-level `bfd`
 object with `profiles` and `peers`, `"bfd": true` on OSPF and IS-IS interfaces, and
 `"bfd": true, "bfd_profile": "NAME"` on a BGP neighbor. See [routing.md](routing.md#bfd).

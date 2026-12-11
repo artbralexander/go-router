@@ -10,12 +10,14 @@
       {
         "address": "10.100.14.11",
         "metric": 10,
-        "network": "point-to-point"
+        "network": "point-to-point",
+        "bfd": true
       },
       {
         "address": "10.100.16.12",
         "metric": 10,
-        "network": "point-to-point"
+        "network": "point-to-point",
+        "bfd": true
       },
       {
         "address": "10.255.0.31",
@@ -39,7 +41,8 @@
         "description": "e1",
         "families": [
           "ipv4"
-        ]
+        ],
+        "bfd": true
       },
       {
         "address": "fd00:100:13::11",
@@ -47,7 +50,8 @@
         "description": "e1-v6",
         "families": [
           "ipv6"
-        ]
+        ],
+        "bfd": true
       }
     ],
     "redistribute": [

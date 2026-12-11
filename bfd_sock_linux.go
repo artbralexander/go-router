@@ -2,7 +2,10 @@
 
 package main
 
-import "syscall"
+import (
+	"syscall"
+	"unsafe"
+)
 
 // bfdControl sets TTL/hop limit 255 (RFC 5881 5), reuse and the device binding.
 func bfdControl(iface string) func(network, address string, c syscall.RawConn) error {
@@ -22,4 +25,36 @@ func bfdControl(iface string) func(network, address string, c syscall.RawConn) e
 		}
 		return serr
 	}
+}
+
+// bfdListenControl asks the kernel for the received TTL / hop limit (RFC 5881 5).
+func bfdListenControl(network, address string, c syscall.RawConn) error {
+	var serr error
+	err := c.Control(func(fd uintptr) {
+		f := int(fd)
+		_ = syscall.SetsockoptInt(f, syscall.IPPROTO_IP, syscall.IP_RECVTTL, 1)
+		_ = syscall.SetsockoptInt(f, syscall.IPPROTO_IPV6, 51, 1) // IPV6_RECVHOPLIMIT
+		serr = syscall.SetsockoptInt(f, syscall.SOL_SOCKET, syscall.SO_REUSEADDR, 1)
+	})
+	if err != nil {
+		return err
+	}
+	return serr
+}
+
+// bfdTTL extracts the TTL or hop limit from the ancillary data, -1 when absent.
+func bfdTTL(oob []byte) int {
+	msgs, err := syscall.ParseSocketControlMessage(oob)
+	if err != nil {
+		return -1
+	}
+	for _, m := range msgs {
+		switch {
+		case m.Header.Level == syscall.IPPROTO_IP && m.Header.Type == syscall.IP_TTL && len(m.Data) >= 1:
+			return int(m.Data[0])
+		case m.Header.Level == syscall.IPPROTO_IPV6 && m.Header.Type == 52 && len(m.Data) >= 4: // IPV6_HOPLIMIT
+			return int(*(*int32)(unsafe.Pointer(&m.Data[0])))
+		}
+	}
+	return -1
 }

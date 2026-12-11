@@ -81,13 +81,13 @@ def go_config(n):
         for m, a in addr[n].items():
             if m in EXT:
                 continue
-            ospf["interfaces"].append({"address": a, "cost": 10})
+            ospf["interfaces"].append({"address": a, "cost": 10, "bfd": True})
         ospf["interfaces"].append({"address": lo(n), "passive": True})
         cfg["ospf"] = ospf
         o6 = {"area": "0.0.0.0", "interfaces": [], "redistribute": []}
         for m, a in addr6[n].items():
             if m not in EXT:
-                o6["interfaces"].append({"name": a, "network": "broadcast", "cost": 10})
+                o6["interfaces"].append({"name": a, "network": "broadcast", "cost": 10, "bfd": True})
         o6["interfaces"].append({"name": lo6(n), "passive": True})
         cfg["ospf6"] = o6
     if n == "e1":
@@ -112,7 +112,7 @@ def go_config(n):
             isis["redistribute"] = []
         for m, a in addr[n].items():
             if m in BRANCH:
-                isis["interfaces"].append({"address": a, "metric": 10, "network": "point-to-point"})
+                isis["interfaces"].append({"address": a, "metric": 10, "network": "point-to-point", "bfd": True})
         isis["interfaces"].append({"address": lo(n), "passive": True})
         cfg["isis"] = isis
     if n == "i1":
@@ -124,6 +124,9 @@ def go_config(n):
     if n in BRANCH and n != "i1":
         bgp = None
     if bgp:
+        for nb in bgp["neighbors"]:
+            if nb["address"].startswith(("10.100.", "fd00:100:")):    # directly connected eBGP/edge sessions
+                nb["bfd"] = True
         cfg["bgp"] = bgp
     if policy:
         cfg["policy"] = policy
@@ -144,7 +147,7 @@ def frr_config(n):
         o[o.index("interface lo") + 3:o.index("interface lo") + 3] = [" ip router isis BR", " ipv6 router isis BR", " isis passive"]
         for m in addr[n]:
             o += [f"interface l{link_of[(n, m)]}", " ip router isis BR", " ipv6 router isis BR", " isis network point-to-point",
-                  " isis circuit-type level-1", "!"]
+                  " isis circuit-type level-1", " isis bfd", "!"]
         o += ["router isis BR", f" net 49.0001.0000.0000.{idx:04d}.00", " is-type level-1", " metric-style wide", "!"]
         return "\n".join(o) + "\n"
     if n in CORE:
@@ -156,7 +159,7 @@ def frr_config(n):
         o += ["interface lo", " ipv6 ospf6 area 0.0.0.0", " ipv6 ospf6 passive", "!"]
         for m in addr[n]:
             if m not in EXT:
-                o += [f"interface l{link_of[(n, m)]}", " ipv6 ospf6 area 0.0.0.0", " ipv6 ospf6 network broadcast", "!"]
+                o += [f"interface l{link_of[(n, m)]}", " ipv6 ospf6 area 0.0.0.0", " ipv6 ospf6 network broadcast", " ipv6 ospf6 bfd", " ip ospf bfd", "!"]
         o += ["router ospf6", f" ospf6 router-id {lo(n)}", "!"]
     o += [f"router bgp {asn}", f" bgp router-id {lo(n)}", " no bgp ebgp-requires-policy", " no bgp network import-check", " no bgp default ipv4-unicast",
           " bgp graceful-restart"]
@@ -190,6 +193,10 @@ def frr_config(n):
         af += ["  redistribute static", f"  network 100.{k}.255.0/24"]
         nbrs.append(f" neighbor {addr6[e][n]} remote-as 65000")
         af6 += [f"  neighbor {addr6[e][n]} activate", "  redistribute static", f"  network 2001:db8:{k}:ffff::/64"]
+    for nl in list(nbrs):
+        p = nl.split()
+        if len(p) > 3 and p[2] == "remote-as" and (p[1].startswith("10.100.") or p[1].startswith("fd00:100:")):
+            nbrs.append(f" neighbor {p[1]} bfd")
     o += nbrs + [" !", " address-family ipv4 unicast"] + af + [" exit-address-family", " !",
                  " address-family ipv6 unicast"] + af6 + [" exit-address-family", "!"]
     if n in ("isp1", "isp2"):

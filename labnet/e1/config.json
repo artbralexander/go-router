@@ -6,11 +6,13 @@
     "interfaces": [
       {
         "address": "10.100.5.11",
-        "cost": 10
+        "cost": 10,
+        "bfd": true
       },
       {
         "address": "10.100.6.11",
-        "cost": 10
+        "cost": 10,
+        "bfd": true
       },
       {
         "address": "10.255.0.5",
@@ -25,12 +27,14 @@
       {
         "name": "fd00:100:5::11",
         "network": "broadcast",
-        "cost": 10
+        "cost": 10,
+        "bfd": true
       },
       {
         "name": "fd00:100:6::11",
         "network": "broadcast",
-        "cost": 10
+        "cost": 10,
+        "bfd": true
       },
       {
         "name": "fd00:255::5",
@@ -92,7 +96,8 @@
         "families": [
           "ipv4"
         ],
-        "route_map_in": "ISP1-IN"
+        "route_map_in": "ISP1-IN",
+        "bfd": true
       },
       {
         "address": "10.100.11.12",
@@ -100,7 +105,8 @@
         "description": "cust",
         "families": [
           "ipv4"
-        ]
+        ],
+        "bfd": true
       },
       {
         "address": "fd00:100:9::12",
@@ -109,7 +115,8 @@
         "families": [
           "ipv6"
         ],
-        "route_map_in": "ISP1-IN"
+        "route_map_in": "ISP1-IN",
+        "bfd": true
       },
       {
         "address": "fd00:100:11::12",
@@ -117,7 +124,8 @@
         "description": "cust-v6",
         "families": [
           "ipv6"
-        ]
+        ],
+        "bfd": true
       },
       {
         "address": "10.100.13.12",
@@ -125,7 +133,8 @@
         "description": "i1",
         "families": [
           "ipv4"
-        ]
+        ],
+        "bfd": true
       },
       {
         "address": "fd00:100:13::12",
@@ -133,7 +142,8 @@
         "description": "i1-v6",
         "families": [
           "ipv6"
-        ]
+        ],
+        "bfd": true
       }
     ],
     "redistribute": []

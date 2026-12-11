@@ -41,7 +41,9 @@ type BFDPeerConf struct {
 	Multihop     bool   `json:"multihop,omitempty"`
 	Profile      string `json:"profile,omitempty"`
 	Description  string `json:"description,omitempty"`
-	BFDProfile          // per-peer overrides (Name unused)
+	// MinimumTTL is the lowest TTL accepted on a multihop session (default 254).
+	MinimumTTL int `json:"minimum_ttl,omitempty"`
+	BFDProfile     // per-peer overrides (Name unused)
 }
 
 type BFDConfig struct {
@@ -58,7 +60,8 @@ type bfdSender interface {
 
 // bfdListener receives control packets on the well-known port.
 type bfdListener interface {
-	Recv() (data []byte, src netip.Addr, err error)
+	// Recv returns the packet, its source and the received TTL / hop limit (-1 when unknown).
+	Recv() (data []byte, src netip.Addr, ttl int, err error)
 	Close()
 }
 
@@ -86,10 +89,12 @@ type bfdSession struct {
 	remoteMinRx        uint32
 	remoteDesiredTx    uint32
 
-	advTx   uint32 // DesiredMinTx currently advertised
-	opTx    uint32 // DesiredMinTx in effect for the transmit interval
-	polling bool
-	final   bool // owe a Final reply
+	minTTL   int    // multihop: lowest acceptable received TTL
+	ttlDrops uint64 // packets dropped for a bad TTL
+	advTx    uint32 // DesiredMinTx currently advertised
+	opTx     uint32 // DesiredMinTx in effect for the transmit interval
+	polling  bool
+	final    bool // owe a Final reply
 
 	txAt, detectAt time.Time
 	sender         bfdSender
@@ -177,6 +182,9 @@ func validateBFD(c *BFDConfig) error {
 		if p.Multihop && p.Interface != "" {
 			return fmt.Errorf("bfd peer %s: multihop sessions cannot name an interface", p.Address)
 		}
+		if p.MinimumTTL < 0 || p.MinimumTTL > 255 || (p.MinimumTTL > 0 && !p.Multihop) {
+			return fmt.Errorf("bfd peer %s: minimum-ttl (1-255) applies to multihop peers only", p.Address)
+		}
 		if p.Multihop && p.LocalAddress == "" {
 			return fmt.Errorf("bfd peer %s: multihop needs local-address", p.Address)
 		}
@@ -218,7 +226,7 @@ func (b *BFD) resolveParams(profile string, over BFDProfile) (mult uint8, rx, tx
 // newSession creates a session; b.mu must be held.
 func (b *BFD) newSession(k bfdKey, mult uint8, rx, tx uint32, passive, shut bool) *bfdSession {
 	s := &bfdSession{key: k, mult: mult, cfgRx: rx, cfgTx: tx, passive: passive, shutdown: shut,
-		state: bfdDown, myDisc: b.nextDisc, clients: map[int]func(bool){}, remoteMinRx: 1}
+		state: bfdDown, minTTL: 254, myDisc: b.nextDisc, clients: map[int]func(bool){}, remoteMinRx: 1}
 	b.nextDisc++
 	if shut {
 		s.state, s.diag = bfdAdminDown, bfdDiagAdminDown
@@ -243,6 +251,9 @@ func (b *BFD) addConfigured() {
 		mult, rx, tx, pas, shut := b.resolveParams(p.Profile, p.BFDProfile)
 		s := b.newSession(bfdKey{a, la, p.Interface, p.Multihop}, mult, rx, tx, pas, shut)
 		s.configured, s.desc = true, p.Description
+		if p.MinimumTTL > 0 {
+			s.minTTL = p.MinimumTTL
+		}
 	}
 }
 
@@ -342,7 +353,7 @@ func runAll(fs []func()) {
 }
 
 // receive handles a control packet that arrived from src on the given port class.
-func (b *BFD) receive(data []byte, src netip.Addr, multi bool) {
+func (b *BFD) receive(data []byte, src netip.Addr, multi bool, ttl int) {
 	p, err := parseBFD(data)
 	if err != nil {
 		return
@@ -365,6 +376,13 @@ func (b *BFD) receive(data []byte, src netip.Addr, multi bool) {
 		}
 	}
 	if s == nil || s.state == bfdAdminDown {
+		b.mu.Unlock()
+		return
+	}
+	// RFC 5881 5 / RFC 5883 5: a single-hop packet must arrive with TTL 255 (it
+	// cannot have crossed a router); multihop sessions apply a minimum TTL.
+	if ttl >= 0 && ((!multi && ttl != 255) || (multi && ttl < s.minTTL)) {
+		s.ttlDrops++
 		b.mu.Unlock()
 		return
 	}
@@ -491,11 +509,11 @@ func (b *BFD) Run(ctx context.Context) error {
 		}
 		go func() {
 			for {
-				d, src, err := ln.Recv()
+				d, src, ttl, err := ln.Recv()
 				if err != nil {
 					return
 				}
-				b.receive(d, src, port == bfdPortMulti)
+				b.receive(d, src, port == bfdPortMulti, ttl)
 			}
 		}()
 		defer ln.Close()
@@ -526,6 +544,7 @@ type BFDPeerStatus struct {
 	Description            string
 	State, RemoteState     string
 	Diag, RemoteDiag       string
+	TTLDrops               uint64
 	LocalDisc, RemoteDisc  uint32
 	DetectMult             uint8
 	RemoteMult             uint8
@@ -553,7 +572,7 @@ func (b *BFD) Status() BFDStatus {
 			RxMs: float64(s.cfgRx) / 1000, TxMs: float64(s.cfgTx) / 1000,
 			RemoteRxMs: float64(s.remoteMinRx) / 1000, RemoteTxMs: float64(s.remoteDesiredTx) / 1000,
 			Passive: s.passive, Shutdown: s.shutdown, Clients: len(s.clients),
-			RxPackets: s.rxCount, TxPackets: s.txCount, UpCount: s.upCount, DownCount: s.downCount}
+			TTLDrops: s.ttlDrops, RxPackets: s.rxCount, TxPackets: s.txCount, UpCount: s.upCount, DownCount: s.downCount}
 		if s.key.local.IsValid() {
 			ps.Local = s.key.local.String()
 		} else if s.sender != nil {

@@ -1442,6 +1442,9 @@ func buildIOSGrammar() map[string]*cliNode {
 	g[modeBFDPeer] = kw("", "", append(bfdSettings(func(b *iosB) *BFDProfile { return &bfdPeerAt(b).BFDProfile }),
 		kw("profile", "Use a named profile", param("WORD", "Profile name").set(func(b *iosB, t []string) error { bfdPeerAt(b).Profile = t[1]; return nil })),
 		kw("description", "Describe the peer", param("LINE", "Text").set(func(b *iosB, t []string) error { bfdPeerAt(b).Description = t[1]; return nil })),
+		kw("label", "Describe the peer", param("LINE", "Text").set(func(b *iosB, t []string) error { bfdPeerAt(b).Description = t[1]; return nil })),
+		kw("minimum-ttl", "Minimum TTL accepted on a multihop session",
+			param("<1-255>", "TTL").set(func(b *iosB, t []string) error { bfdPeerAt(b).MinimumTTL = atoi(t[1]); return nil })),
 	)...)
 	g[modeBFDProf] = kw("", "", bfdSettings(func(b *iosB) *BFDProfile { return &b.c.BFD.Profiles[b.bfdProf] })...)
 
@@ -2355,6 +2358,9 @@ func renderIOS(c *Config) string {
 			}
 			if p.Description != "" {
 				w(2, "description %s", p.Description)
+			}
+			if p.MinimumTTL != 0 {
+				w(2, "minimum-ttl %d", p.MinimumTTL)
 			}
 			bset(2, p.BFDProfile)
 		}

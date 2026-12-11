@@ -10,12 +10,14 @@
       {
         "address": "10.100.15.12",
         "metric": 10,
-        "network": "point-to-point"
+        "network": "point-to-point",
+        "bfd": true
       },
       {
         "address": "10.100.16.11",
         "metric": 10,
-        "network": "point-to-point"
+        "network": "point-to-point",
+        "bfd": true
       },
       {
         "address": "10.255.0.33",

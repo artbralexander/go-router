@@ -47,18 +47,18 @@ func dialBFD(peer, local netip.Addr, iface string, multi bool) (bfdSender, error
 
 type udpBFDListener struct{ c *net.UDPConn }
 
-func (l *udpBFDListener) Recv() ([]byte, netip.Addr, error) {
-	buf := make([]byte, 1500)
-	n, ap, err := l.c.ReadFromUDPAddrPort(buf)
+func (l *udpBFDListener) Recv() ([]byte, netip.Addr, int, error) {
+	buf, oob := make([]byte, 1500), make([]byte, 128)
+	n, on, _, ap, err := l.c.ReadMsgUDPAddrPort(buf, oob)
 	if err != nil {
-		return nil, netip.Addr{}, err
+		return nil, netip.Addr{}, -1, err
 	}
-	return buf[:n], ap.Addr(), nil
+	return buf[:n], ap.Addr(), bfdTTL(oob[:on]), nil
 }
 func (l *udpBFDListener) Close() { l.c.Close() }
 
 func listenBFD(port int) (bfdListener, error) {
-	lc := net.ListenConfig{Control: bfdControl("")}
+	lc := net.ListenConfig{Control: bfdListenControl}
 	pc, err := lc.ListenPacket(context.Background(), "udp", fmt.Sprintf(":%d", port))
 	if err != nil {
 		return nil, err

@@ -98,6 +98,7 @@ check "core loopbacks reachable (v6): c3 -> c4 and c1 -> e2" sh -c "docker exec 
 linkset() {
   docker exec "$1" sh -c "ip -o -4 addr show | awk '/inet $2/{print \$2}' | cut -d@ -f1 | xargs -r -I{} ip link set {} $3" >/dev/null
 }
+not() { ! "$@"; }
 isis_up() { # node, count
   if [[ "$GO" == *" $1 "* ]]; then [ "$(cli "$1" "show isis neighbor" | grep -c ' UP ')" -ge "$2" ]
   else [ "$(vt "$1" "show isis neighbor" | grep -c ' Up ')" -ge "$2" ]; fi; }
@@ -132,6 +133,23 @@ wait_for 120 "i1 back: i2 default route returns" has_default4 i2
 wait_for 120 "i1 back: branch reachable from ISP1 again (v4)" ping4 isp1 100.1.255.1 10.255.0.32
 wait_for 120 "i1 back: branch reachable from ISP1 again (v6)" ping6 isp1 2001:db8:1:ffff::1 fd00:255::32
 
+bfd_up() { # node, count: BFD sessions that are up
+  local got
+  if [[ "$GO" == *" $1 "* ]]; then got=$(cli "$1" "show bfd peers brief" | grep -c ' up$')
+  else got=$(vt "$1" "show bfd peers brief" | grep -c ' up *$'); fi
+  [ "$got" -ge "$2" ]
+}
+echo "== BFD: OSPFv2/v3 neighbors, IS-IS adjacencies and eBGP sessions, Go and FRR =="
+wait_for 90 "e1 (Go): BFD up to ISP1, customer, i1 (v4+v6) and the core OSPF neighbors" bfd_up e1 8
+wait_for 90 "e2 (FRR): BFD up to ISP2, customer (v4+v6) and the core OSPF neighbors" bfd_up e2 8
+wait_for 90 "i1 (Go): BFD up for IS-IS adjacencies and the eBGP sessions to e1" bfd_up i1 6
+wait_for 90 "i2 (FRR): BFD up for the IS-IS adjacencies (v4+v6)" bfd_up i2 4
+echo "-- ISP1 freezes (docker pause): BFD detects it long before the 30 s BGP hold timer"
+docker pause n-isp1 >/dev/null
+wait_for 6 "e1: eBGP session to ISP1 (v4) reset by BFD within 6 s" not sh -c "docker exec n-e1 bgprouter cli -c 'show bgp neighbors 10.100.9.12' | grep -q 'BGP state = Established'"
+docker unpause n-isp1 >/dev/null
+wait_for 90 "ISP1 session recovers after the freeze ends" established e1 10
+
 echo "== failure: ISP1 goes away (IPv4 and IPv6 reconverge on ISP2) =="
 docker stop n-isp1 >/dev/null
 timed "ISP1 prefixes withdrawn from the customer (v4)" 90 eq4 cust "$ISP1_4" 0
@@ -147,6 +165,8 @@ wait_for 90 "ISP1 preferred again (local-pref) at c4" best_via c4 203.0.113.0/24
 
 echo "== failure: link between route reflector c1 and edge e1 =="
 linkset n-c1 10.100.5. down
+wait_for 6 "BFD drops the c1-e1 OSPFv2 adjacency within 6 s (dead interval is 40 s)" not ospf4_ge c1 3
+wait_for 6 "BFD drops the c1-e1 OSPFv3 adjacency within 6 s" not ospf6_ge c1 3
 wait_for 60 "IGP detours: c1 still reaches e1 loopback (v4)" docker exec n-c1 ping -c2 -W1 10.255.0.5
 wait_for 60 "IGP detours: c1 still reaches e1 loopback (v6)" docker exec n-c1 ping -6 -c2 -W1 fd00:255::5
 check "iBGP sessions survive the link loss" established c1 10
