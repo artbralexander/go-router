@@ -20,6 +20,7 @@ const (
 	lsa6External   = 0x4005
 	lsa6NSSA       = 0x2007
 	lsa6Link       = 0x0008
+	lsa6Grace      = 0x000b // Grace-LSA (RFC 5187), link-local scope
 	lsa6IntraPfx   = 0x2009
 	lsa6ScopeLink  = 0x0000
 	lsa6ScopeArea  = 0x2000

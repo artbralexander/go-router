@@ -7,13 +7,15 @@ import (
 
 // OSPF6Config configures OSPFv3 (RFC 5340): one instance, interface based.
 type OSPF6Config struct {
-	InstanceID    int              `json:"instance_id,omitempty"`
-	Area          string           `json:"area"` // default area for interfaces that name none
-	HelloInterval int              `json:"hello_interval"`
-	DeadInterval  int              `json:"dead_interval"`
-	Redistribute  []string         `json:"redistribute"`
-	Interfaces    []OSPF6IfaceConf `json:"interfaces"`
-	Areas         []OSPF6AreaConf  `json:"areas,omitempty"`
+	InstanceID int `json:"instance_id,omitempty"`
+	// GRHelperDisable turns off graceful restart helper mode (RFC 5187), on by default.
+	GRHelperDisable bool             `json:"graceful_restart_helper_disable,omitempty"`
+	Area            string           `json:"area"` // default area for interfaces that name none
+	HelloInterval   int              `json:"hello_interval"`
+	DeadInterval    int              `json:"dead_interval"`
+	Redistribute    []string         `json:"redistribute"`
+	Interfaces      []OSPF6IfaceConf `json:"interfaces"`
+	Areas           []OSPF6AreaConf  `json:"areas,omitempty"`
 }
 
 type OSPF6IfaceConf struct {

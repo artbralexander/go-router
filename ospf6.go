@@ -95,15 +95,18 @@ type ospf6Iface struct {
 }
 
 type ospf6Nbr struct {
-	bfdStop func()
-	ifc     *ospf6Iface
-	rid     uint32
-	addr    netip.Addr // its link-local address
-	ifID    uint32     // its interface id
-	prio    uint8
-	dr, bdr uint32
-	state   int
-	last    time.Time
+	// graceful restart helper mode (RFC 5187): the neighbor stays in our LSAs while silent
+	helper      bool
+	helperUntil time.Time
+	bfdStop     func()
+	ifc         *ospf6Iface
+	rid         uint32
+	addr        netip.Addr // its link-local address
+	ifID        uint32     // its interface id
+	prio        uint8
+	dr, bdr     uint32
+	state       int
+	last        time.Time
 
 	master   bool
 	ddSeq    uint32
@@ -404,8 +407,13 @@ func (o *OSPF6) timers() {
 			o.sendHello(i)
 			i.helloAt = now.Add(o.helloFor(i))
 		}
+		for _, n := range i.nbrs {
+			if n.helper && now.After(n.helperUntil) {
+				o.exitHelper6(n, "grace period expired")
+			}
+		}
 		for rid, n := range i.nbrs {
-			if now.Sub(n.last) > dead {
+			if now.Sub(n.last) > dead && !n.helper {
 				o.log.Warn("neighbor dead", "if", i.ifc.Name, "nbr", u32ToAddr(rid))
 				o.nbrDown(n)
 				delete(i.nbrs, rid)
@@ -976,7 +984,7 @@ func (o *OSPF6) recvDBD(n *ospf6Nbr, b []byte) {
 func (o *OSPF6) processDDHeaders(n *ospf6Nbr, hdrs []*lsa6) bool {
 	for _, h := range hdrs {
 		switch h.Type {
-		case lsa6Router, lsa6Network, lsa6InterPfx, lsa6InterRtr, lsa6External, lsa6NSSA, lsa6Link, lsa6IntraPfx:
+		case lsa6Router, lsa6Network, lsa6InterPfx, lsa6InterRtr, lsa6External, lsa6NSSA, lsa6Link, lsa6IntraPfx, lsa6Grace:
 		default:
 			o.seqMismatch(n, "bad lsa type")
 			return false
@@ -1093,7 +1101,7 @@ func (o *OSPF6) recvLSU(n *ospf6Nbr, b []byte) {
 		b = b[used:]
 		l.Scope = n.ifc.scopeOf(l.Type)
 		switch l.Type {
-		case lsa6Router, lsa6Network, lsa6InterPfx, lsa6InterRtr, lsa6External, lsa6NSSA, lsa6Link, lsa6IntraPfx:
+		case lsa6Router, lsa6Network, lsa6InterPfx, lsa6InterRtr, lsa6External, lsa6NSSA, lsa6Link, lsa6IntraPfx, lsa6Grace:
 		default:
 			continue
 		}
@@ -1124,6 +1132,9 @@ func (o *OSPF6) recvLSU(n *ospf6Nbr, b []byte) {
 			o.install(l)
 			o.flood(l, n)
 			acks = append(acks, l.header())
+			if l.Type == lsa6Grace {
+				o.graceReceived6(n, l)
+			}
 			if req, ok := n.lsReq[l.lsa6Key]; ok && lsa6Compare(req, l) <= 0 {
 				delete(n.lsReq, l.lsa6Key)
 			}

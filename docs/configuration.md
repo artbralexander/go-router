@@ -397,6 +397,17 @@ this router reloads, its adjacencies re-form from scratch. `show ip ospf neighbo
 carries `graceful_restart_helper`. Verified against FRR in `lab/ospfgr` (FRR
 `capability opaque` and `graceful-restart prepare ip ospf`).
 
+OSPFv3 has the same helper mode (RFC 5187): a link-scope Grace-LSA (type 0x000b) from a full
+neighbor keeps the adjacency and routes for the grace period.
+
+```
+ipv6 router ospf 1
+ graceful-restart helper disable
+```
+
+JSON field: `ospf6.graceful_restart_helper_disable`. Covered by unit tests
+(`TestOSPF6GracefulRestartHelper`).
+
 ## OSPFv3 stub area
 
 ```

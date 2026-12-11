@@ -172,7 +172,7 @@ func (o *OSPF6) flush(k lsa6Key) {
 func (i *ospf6Iface) fullNbrs() []*ospf6Nbr {
 	var l []*ospf6Nbr
 	for _, n := range i.nbrs {
-		if n.state == nbrFull {
+		if n.full() {
 			l = append(l, n)
 		}
 	}
@@ -189,7 +189,7 @@ func (o *OSPF6) transit(i *ospf6Iface) (uint32, bool) {
 	if i.dr == o.rid {
 		return i.id, len(i.fullNbrs()) > 0
 	}
-	if n := i.nbrs[i.dr]; n != nil && n.state == nbrFull {
+	if n := i.nbrs[i.dr]; n != nil && n.full() {
 		return n.ifID, true
 	}
 	return 0, false

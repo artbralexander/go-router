@@ -1608,6 +1608,9 @@ func buildIOSGrammar() map[string]*cliNode {
 							return range6(b, t, false, atoi(t[5]))
 						}))).set(func(b *iosB, t []string) error { return range6(b, t, false, 0) })),
 		)...),
+		kw("graceful-restart", "Graceful restart (RFC 5187)",
+			kw("helper", "Help neighbors that restart",
+				kw("disable", "Do not help restarting neighbors").set(func(b *iosB, _ []string) error { b.ospf6().GRHelperDisable = true; return nil }))),
 		kw("passive-interface", "Suppress routing updates on an interface",
 			param("WORD", "Interface name").set(func(b *iosB, t []string) error { b.ospf6If(t[1]).Passive = true; return nil }).many()),
 		kw("redistribute", "Redistribute information from another routing protocol",
@@ -2610,6 +2613,9 @@ func renderIOSLinux(c *Config) string {
 	}
 	if o := c.OSPF6; o != nil {
 		w(0, "ipv6 router ospf 1")
+		if o.GRHelperDisable {
+			w(1, "graceful-restart helper disable")
+		}
 		if o.HelloInterval != 0 && o.HelloInterval != 10 {
 			w(1, "hello-interval %d", o.HelloInterval)
 		}

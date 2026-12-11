@@ -75,3 +75,39 @@ func (o *OSPF) exitHelper(n *ospfNbr, why string) {
 	o.log.Info("graceful restart: helper mode ended", "nbr", u32ToAddr(n.rid), "why", why)
 	o.dirty, o.spfDirty = true, true
 }
+
+// ---- OSPFv3 (RFC 5187): the Grace-LSA has type 0x000B and the same TLVs.
+
+func (n *ospf6Nbr) full() bool { return n.state == nbrFull || n.helper }
+
+// graceReceived6 handles a Grace-LSA from neighbor n. Caller holds mu.
+func (o *OSPF6) graceReceived6(n *ospf6Nbr, l *lsa6) {
+	if l.Adv != n.rid {
+		return
+	}
+	if l.Age() == ospf6MaxLSAAge {
+		o.exitHelper6(n, "grace LSA flushed")
+		return
+	}
+	period, ok := gracePeriod(l.body())
+	if !ok || o.cfg.GRHelperDisable || n.state != nbrFull {
+		return
+	}
+	left := time.Duration(period)*time.Second - time.Duration(l.Age())*time.Second
+	if left <= 0 {
+		return
+	}
+	if !n.helper {
+		o.log.Info("graceful restart: helping neighbor", "nbr", u32ToAddr(n.rid), "period", left.Round(time.Second))
+	}
+	n.helper, n.helperUntil = true, time.Now().Add(left)
+}
+
+func (o *OSPF6) exitHelper6(n *ospf6Nbr, why string) {
+	if !n.helper {
+		return
+	}
+	n.helper = false
+	o.log.Info("graceful restart: helper mode ended", "nbr", u32ToAddr(n.rid), "why", why)
+	o.dirty, o.spfDirty = true, true
+}
