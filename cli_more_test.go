@@ -219,3 +219,20 @@ func TestCLIShowISISExtended(t *testing.T) {
 	wantLines(t, cliRun(t, c, out, "show isis topology"), "paths to level-1 routers", "r2", "10.0.0.2", "eth0")
 	wantLines(t, cliRun(t, c, out, "show isis hostname"), "0000.0000.0001 *", "r1", "0000.0000.0002", "r2")
 }
+
+func TestCLIShowOSPFAreas(t *testing.T) {
+	st := OSPFStatus{RouterID: "2.2.2.2", Area: "0.0.0.0", ABR: true, ASBR: true,
+		Areas: []OSPFAreaStatus{{ID: "0.0.0.0", Type: "normal", Interfaces: 1}, {ID: "0.0.0.1", Type: "totally stubby", Interfaces: 1, Ranges: 2}},
+		Interfaces: []OSPFIfaceStatus{{Name: "eth1", Address: "10.0.12.0/24", Area: "0.0.0.1", State: "Point-To-Point", Type: "point-to-point", Cost: 10}},
+		LSDB: []OSPFLSAStatus{
+			{Type: 1, ID: "2.2.2.2", Adv: "2.2.2.2", Area: "0.0.0.0", Seq: "80000001", Checksum: "aaaa"},
+			{Type: 3, ID: "10.1.1.1", Adv: "2.2.2.2", Area: "0.0.0.1", Seq: "80000001", Checksum: "bbbb"},
+			{Type: 5, ID: "172.16.0.0", Adv: "3.3.3.3", Seq: "80000001", Checksum: "cccc"}}}
+	c, out := newStatusCLI(t, map[string]any{"/api/ospf": st})
+	wantLines(t, cliRun(t, c, out, "show ip ospf"),
+		"It is an area border and autonomous system boundary router",
+		"Area 0.0.0.1 (totally stubby): 1 interfaces, 2 ranges")
+	wantLines(t, cliRun(t, c, out, "show ip ospf interface"), "Internet Address 10.0.12.0/24, Area 0.0.0.1")
+	wantLines(t, cliRun(t, c, out, "show ip ospf database"),
+		"Router Link States (Area 0.0.0.0)", "Summary Net Link States (Area 0.0.0.1)", "Type-5 AS External Link States")
+}

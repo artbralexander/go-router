@@ -751,8 +751,31 @@ func (c *cliCtx) showOSPF() error {
 		return err
 	}
 	fmt.Fprintf(c.out, " Routing Process \"ospf\" with ID %s\n", st.RouterID)
-	fmt.Fprintf(c.out, " Area %s: %d interfaces, %d neighbors, %d LSAs, %d routes\n",
-		st.Area, len(st.Interfaces), len(st.Neighbors), len(st.LSDB), len(st.Routes))
+	role := ""
+	switch {
+	case st.ABR && st.ASBR:
+		role = " It is an area border and autonomous system boundary router"
+	case st.ABR:
+		role = " It is an area border router"
+	case st.ASBR:
+		role = " It is an autonomous system boundary router"
+	}
+	if role != "" {
+		fmt.Fprintf(c.out, "%s\n", role)
+	}
+	if len(st.Areas) == 0 {
+		fmt.Fprintf(c.out, " Area %s: %d interfaces, %d neighbors, %d LSAs, %d routes\n",
+			st.Area, len(st.Interfaces), len(st.Neighbors), len(st.LSDB), len(st.Routes))
+		return nil
+	}
+	fmt.Fprintf(c.out, " %d neighbors, %d LSAs, %d routes\n", len(st.Neighbors), len(st.LSDB), len(st.Routes))
+	for _, a := range st.Areas {
+		fmt.Fprintf(c.out, "  Area %s (%s): %d interfaces", a.ID, a.Type, a.Interfaces)
+		if a.Ranges > 0 {
+			fmt.Fprintf(c.out, ", %d ranges", a.Ranges)
+		}
+		fmt.Fprintln(c.out)
+	}
 	return nil
 }
 
@@ -776,7 +799,7 @@ func (c *cliCtx) showOSPFInterfaces() error {
 	}
 	for _, i := range st.Interfaces {
 		fmt.Fprintf(c.out, "%s is up, line protocol is up\n", i.Name)
-		fmt.Fprintf(c.out, "  Internet Address %s, Area %s\n", i.Address, st.Area)
+		fmt.Fprintf(c.out, "  Internet Address %s, Area %s\n", i.Address, orStr(i.Area, st.Area))
 		fmt.Fprintf(c.out, "  Process ID 1, Router ID %s, Network Type %s, Cost: %d\n", st.RouterID, strings.ToUpper(i.Type), i.Cost)
 		fmt.Fprintf(c.out, "  State %s", i.State)
 		if i.DR != "" {
@@ -796,25 +819,44 @@ func (c *cliCtx) showOSPFDatabase() error {
 		return err
 	}
 	fmt.Fprintf(c.out, "\n            OSPF Router with ID (%s)\n", st.RouterID)
-	names := map[uint8]string{1: "Router Link States", 2: "Net Link States", 3: "Summary Net Link States", 4: "Summary ASB Link States", 5: "Type-5 AS External Link States"}
-	types := map[uint8][]OSPFLSAStatus{}
+	names := map[uint8]string{1: "Router Link States", 2: "Net Link States", 3: "Summary Net Link States", 4: "Summary ASB Link States",
+		5: "Type-5 AS External Link States", 7: "Type-7 AS External Link States"}
+	type group struct {
+		t    uint8
+		area string
+	}
+	groups := map[group][]OSPFLSAStatus{}
 	for _, l := range st.LSDB {
-		types[l.Type] = append(types[l.Type], l)
+		area := l.Area
+		if area == "" && l.Type != 5 {
+			area = st.Area // an older status without per-LSA areas
+		}
+		g := group{l.Type, area}
+		groups[g] = append(groups[g], l)
 	}
-	var ts []int
-	for t := range types {
-		ts = append(ts, int(t))
+	var gs []group
+	for g := range groups {
+		gs = append(gs, g)
 	}
-	sort.Ints(ts)
-	for _, t := range ts {
-		area := " (Area " + st.Area + ")"
-		if t == 5 {
+	sort.Slice(gs, func(i, j int) bool { // area by area, AS-external LSAs last
+		a, b := gs[i], gs[j]
+		if (a.t == 5) != (b.t == 5) {
+			return b.t == 5
+		}
+		if a.area != b.area {
+			return a.area < b.area
+		}
+		return a.t < b.t
+	})
+	for _, g := range gs {
+		area := " (Area " + g.area + ")"
+		if g.t == 5 {
 			area = ""
 		}
-		fmt.Fprintf(c.out, "\n                %s%s\n\n", names[uint8(t)], area)
+		fmt.Fprintf(c.out, "\n                %s%s\n\n", names[g.t], area)
 		w := c.tab()
 		fmt.Fprintln(w, "Link ID\tADV Router\tAge\tSeq#\tChecksum")
-		for _, l := range types[uint8(t)] {
+		for _, l := range groups[g] {
 			fmt.Fprintf(w, "%s\t%s\t%d\t0x%s\t0x%s\n", l.ID, l.Adv, l.Age, l.Seq, l.Checksum)
 		}
 		w.Flush()

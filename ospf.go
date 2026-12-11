@@ -1315,6 +1315,7 @@ type OSPFIfaceStatus struct {
 	DR      string `json:"dr"`
 	BDR     string `json:"bdr"`
 	Nbrs    int    `json:"neighbors"`
+	Area    string `json:"area,omitempty"`
 }
 
 type OSPFLSAStatus struct {
@@ -1325,6 +1326,14 @@ type OSPFLSAStatus struct {
 	Seq      string `json:"seq"`
 	Checksum string `json:"checksum"`
 	Self     bool   `json:"self"`
+	Area     string `json:"area,omitempty"` // empty for AS-scoped LSAs
+}
+
+type OSPFAreaStatus struct {
+	ID         string `json:"id"`
+	Type       string `json:"type"` // normal, stub, totally stubby, nssa, totally nssa
+	Interfaces int    `json:"interfaces"`
+	Ranges     int    `json:"ranges,omitempty"`
 }
 
 type OSPFStatus struct {
@@ -1334,6 +1343,9 @@ type OSPFStatus struct {
 	Neighbors  []OSPFNeighborStatus `json:"neighbors"`
 	LSDB       []OSPFLSAStatus      `json:"lsdb"`
 	Routes     []Route              `json:"routes"`
+	ABR        bool                 `json:"abr,omitempty"`
+	ASBR       bool                 `json:"asbr,omitempty"`
+	Areas      []OSPFAreaStatus     `json:"areas,omitempty"`
 }
 
 func (o *OSPF) Status() OSPFStatus {
@@ -1349,7 +1361,7 @@ func (o *OSPF) Status() OSPFStatus {
 		if i.passive {
 			t = "passive"
 		}
-		is := OSPFIfaceStatus{Name: i.ifc.Name, Address: i.ifc.Prefix.String(), State: i.state, Type: t, Cost: i.cost, Nbrs: len(i.nbrs)}
+		is := OSPFIfaceStatus{Name: i.ifc.Name, Address: i.ifc.Prefix.String(), State: i.state, Type: t, Cost: i.cost, Nbrs: len(i.nbrs), Area: u32ToAddr(i.area).String()}
 		if i.dr.IsValid() {
 			is.DR = i.dr.String()
 		}
@@ -1376,12 +1388,35 @@ func (o *OSPF) Status() OSPFStatus {
 	}
 	for _, l := range o.lsdb {
 		st.LSDB = append(st.LSDB, OSPFLSAStatus{Type: l.Type, ID: u32ToAddr(l.ID).String(), Adv: u32ToAddr(l.Adv).String(),
-			Age: l.Age(), Seq: fmt.Sprintf("%08x", uint32(l.Seq)), Checksum: fmt.Sprintf("%04x", l.Checksum), Self: l.Adv == o.rid})
+			Age: l.Age(), Seq: fmt.Sprintf("%08x", uint32(l.Seq)), Checksum: fmt.Sprintf("%04x", l.Checksum), Self: l.Adv == o.rid,
+			Area: map[bool]string{true: "", false: u32ToAddr(l.Area).String()}[l.Type == lsaExternal]})
 	}
+	st.ABR, st.ASBR = o.isABR(), len(o.redist) > 0
+	for id, a := range o.areas {
+		if len(a.ifaces) == 0 {
+			continue
+		}
+		t := "normal"
+		switch {
+		case a.kind == "stub" && a.noSummary:
+			t = "totally stubby"
+		case a.kind == "stub":
+			t = "stub"
+		case a.kind == "nssa" && a.noSummary:
+			t = "totally nssa"
+		case a.kind == "nssa":
+			t = "nssa"
+		}
+		st.Areas = append(st.Areas, OSPFAreaStatus{ID: u32ToAddr(id).String(), Type: t, Interfaces: len(a.ifaces), Ranges: len(a.ranges)})
+	}
+	sort.Slice(st.Areas, func(a, b int) bool { return st.Areas[a].ID < st.Areas[b].ID })
 	sort.Slice(st.LSDB, func(a, b int) bool {
 		x, y := st.LSDB[a], st.LSDB[b]
 		if x.Type != y.Type {
 			return x.Type < y.Type
+		}
+		if x.Area != y.Area {
+			return x.Area < y.Area
 		}
 		if x.ID != y.ID {
 			return x.ID < y.ID

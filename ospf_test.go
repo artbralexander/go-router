@@ -175,3 +175,51 @@ func TestOSPFPerInterfaceTimers(t *testing.T) {
 		t.Error("explicit dead interval")
 	}
 }
+
+func TestOSPFAreasIOSRoundTrip(t *testing.T) {
+	txt := `router-id 1.1.1.1
+interface eth0
+ ip address 10.0.0.1 255.255.255.0
+ ip ospf 1 area 0
+interface eth1
+ ip address 10.0.1.1 255.255.255.0
+ ip ospf 1 area 0.0.0.1
+interface eth2
+ ip address 10.0.2.1 255.255.255.0
+ ip ospf 1 area 2
+router ospf 1
+ area 0.0.0.1 stub no-summary
+ area 2 nssa default-information-originate
+ area 2 default-cost 5
+ area 0.0.0.1 range 10.9.0.0/16 cost 7
+ area 0.0.0.1 range 10.8.0.0/16 not-advertise
+`
+	c, err := parseIOS(txt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o := c.OSPF
+	if o.Area != "0.0.0.0" || o.Interfaces[0].Area != "" || o.Interfaces[1].Area != "0.0.0.1" || o.Interfaces[2].Area != "0.0.0.2" {
+		t.Fatalf("interface areas: %q %+v", o.Area, o.Interfaces)
+	}
+	if len(o.Areas) != 2 {
+		t.Fatalf("areas: %+v", o.Areas)
+	}
+	a1, a2 := o.Areas[0], o.Areas[1]
+	if a1.ID != "0.0.0.1" || a1.Type != "stub" || !a1.NoSummary || len(a1.Ranges) != 2 || a1.Ranges[0].Cost != 7 || !a1.Ranges[1].NotAdvertise {
+		t.Errorf("area 1: %+v", a1)
+	}
+	if a2.ID != "0.0.0.2" || a2.Type != "nssa" || !a2.DefaultOriginate || a2.DefaultCost != 5 {
+		t.Errorf("area 2: %+v", a2)
+	}
+	out := renderIOS(c)
+	c2, err := parseIOS(out)
+	if err != nil || renderIOS(c2) != out {
+		t.Fatalf("round trip: %v\n%s", err, out)
+	}
+	for _, bad := range []string{"area 0 stub", "area 1 no-summary"} {
+		if _, err := parseIOS("router-id 1.1.1.1\nrouter ospf 1\n " + bad + "\n"); err == nil {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+}
