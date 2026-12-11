@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"log/slog"
 	"net/netip"
+	"slices"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -42,8 +44,11 @@ type OSPF6 struct {
 	nextID   uint32
 	rx       chan ospf6Rx
 
-	openSock func(*ifaceInfo) (pktConn, error)
-	resolve  func(name string) (*ifaceInfo, error)
+	ctx       context.Context
+	pending   []OSPF6IfaceConf
+	lastWatch time.Time
+	openSock  func(*ifaceInfo) (pktConn, error)
+	resolve   func(name string) (*ifaceInfo, error)
 }
 
 type ospf6Rx struct {
@@ -76,6 +81,7 @@ type ospf6Iface struct {
 	helloAt time.Time
 	waitEnd time.Time
 	isDRm   bool
+	stopped atomic.Bool
 }
 
 type ospf6Nbr struct {
@@ -168,47 +174,100 @@ func (o *OSPF6) attach(i *ospf6Iface, aid uint32) {
 	o.ifaces = append(o.ifaces, i)
 }
 
-func (o *OSPF6) Run(ctx context.Context) error {
-	for _, ic := range o.cfg.Interfaces {
-		info, err := o.resolve(ic.Name)
+func (o *OSPF6) initIface(ctx context.Context, ic OSPF6IfaceConf) (*ospf6Iface, error) {
+	info, err := o.resolve(ic.Name)
+	if err != nil {
+		return nil, err
+	}
+	aid := o.area
+	if ic.Area != "" {
+		a, err := netip.ParseAddr(ic.Area)
 		if err != nil {
-			return fmt.Errorf("ospf6: %w", err)
+			return nil, fmt.Errorf("bad area %q", ic.Area)
 		}
-		aid := o.area
-		if ic.Area != "" {
-			a, err := netip.ParseAddr(ic.Area)
-			if err != nil {
-				return fmt.Errorf("ospf6 %s: bad area %q", ic.Name, ic.Area)
-			}
-			aid = addrToU32(a)
+		aid = addrToU32(a)
+	}
+	i := &ospf6Iface{cfg: ic, ifc: info, id: uint32(info.Index), cost: 10, prio: 1, nbrs: map[uint32]*ospf6Nbr{},
+		p2p: ic.Network == "point-to-point", passive: ic.Passive || info.Loop, area: aid}
+	if ic.Cost > 0 {
+		i.cost = uint16(ic.Cost)
+	}
+	if ic.Priority != nil {
+		i.prio = uint8(*ic.Priority)
+	}
+	switch {
+	case i.passive:
+		i.state = "Passive"
+	case i.p2p:
+		i.state = "Point-To-Point"
+	default:
+		i.state = "Waiting"
+		i.waitEnd = time.Now().Add(o.deadFor(i))
+	}
+	if !i.passive {
+		c, err := o.openSock(info)
+		if err != nil {
+			return nil, err
 		}
-		i := &ospf6Iface{cfg: ic, ifc: info, id: uint32(info.Index), cost: 10, prio: 1, nbrs: map[uint32]*ospf6Nbr{},
-			p2p: ic.Network == "point-to-point", passive: ic.Passive || info.Loop}
-		if ic.Cost > 0 {
-			i.cost = uint16(ic.Cost)
+		i.conn = c
+		go o.recvLoop(ctx, i)
+	}
+	return i, nil
+}
+
+func (o *OSPF6) detach(i *ospf6Iface) {
+	i.stopped.Store(true)
+	if i.conn != nil {
+		i.conn.Close()
+	}
+	for _, n := range i.nbrs {
+		o.nbrDown(n)
+	}
+	i.nbrs = map[uint32]*ospf6Nbr{}
+	o.ifaces = slices.DeleteFunc(o.ifaces, func(x *ospf6Iface) bool { return x == i })
+	i.ar.ifaces = slices.DeleteFunc(i.ar.ifaces, func(x *ospf6Iface) bool { return x == i })
+	o.dirty = true
+}
+
+func (o *OSPF6) watchIfaces() {
+	if time.Since(o.lastWatch) < 2*time.Second || o.ctx == nil {
+		return
+	}
+	o.lastWatch = time.Now()
+	for _, i := range slices.Clone(o.ifaces) {
+		info, err := o.resolve(i.cfg.Name)
+		if err == nil && info.Index == i.ifc.Index && info.LL == i.ifc.LL {
+			continue
 		}
-		if ic.Priority != nil {
-			i.prio = uint8(*ic.Priority)
+		o.log.Warn("interface changed or gone", "if", i.ifc.Name, "err", err)
+		o.detach(i)
+		o.pending = append(o.pending, i.cfg)
+	}
+	var still []OSPF6IfaceConf
+	for _, ic := range o.pending {
+		i, err := o.initIface(o.ctx, ic)
+		if err != nil {
+			still = append(still, ic)
+			continue
 		}
-		switch {
-		case i.passive:
-			i.state = "Passive"
-		case i.p2p:
-			i.state = "Point-To-Point"
-		default:
-			i.state = "Waiting"
-			i.waitEnd = time.Now().Add(o.deadFor(i))
+		o.attach(i, i.area)
+		o.dirty = true
+		o.log.Info("interface up", "if", i.ifc.Name, "state", i.state, "cost", i.cost, "area", u32ToAddr(i.area))
+	}
+	o.pending = still
+}
+
+func (o *OSPF6) Run(ctx context.Context) error {
+	o.ctx = ctx
+	for _, ic := range o.cfg.Interfaces {
+		i, err := o.initIface(ctx, ic)
+		if err != nil {
+			o.log.Warn("interface not ready, will retry", "if", ic.Name, "err", err)
+			o.pending = append(o.pending, ic)
+			continue
 		}
-		if !i.passive {
-			c, err := o.openSock(info)
-			if err != nil {
-				return fmt.Errorf("ospf6 %s: %w", info.Name, err)
-			}
-			i.conn = c
-			go o.recvLoop(ctx, i)
-		}
-		o.attach(i, aid)
-		o.log.Info("interface up", "if", info.Name, "state", i.state, "cost", i.cost, "area", u32ToAddr(aid))
+		o.attach(i, i.area)
+		o.log.Info("interface up", "if", i.ifc.Name, "state", i.state, "cost", i.cost, "area", u32ToAddr(i.area))
 	}
 	o.dirty = true
 	var redistCh <-chan struct{}
@@ -253,7 +312,7 @@ func (o *OSPF6) recvLoop(ctx context.Context, i *ospf6Iface) {
 	for {
 		data, src, dst, err := i.conn.Recv(buf)
 		if err != nil {
-			if ctx.Err() == nil {
+			if ctx.Err() == nil && !i.stopped.Load() {
 				o.log.Warn("recv", "if", i.ifc.Name, "err", err)
 			}
 			return
@@ -301,6 +360,7 @@ func (i *ospf6Iface) floodsInto(k lsa6Key) bool { return k.Scope == i.scopeOf(k.
 // ---------------------------------------------------------------- timers
 
 func (o *OSPF6) timers() {
+	o.watchIfaces()
 	now := time.Now()
 	for _, i := range o.ifaces {
 		if i.passive {

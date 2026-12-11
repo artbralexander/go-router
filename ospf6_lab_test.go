@@ -16,6 +16,22 @@ type ospf6Lab struct {
 	t    *testing.T
 	ctx  context.Context
 	segs map[string]*ospfSeg
+	down map[string]bool
+}
+
+func (l *ospf6Lab) setDown(iface string, v bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.down == nil {
+		l.down = map[string]bool{}
+	}
+	l.down[iface] = v
+}
+
+func (l *ospf6Lab) isDown(iface string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.down[iface]
 }
 
 type labIf6 struct {
@@ -71,7 +87,7 @@ func (l *ospf6Lab) router(name, rid string, cfg OSPF6Config, ifs ...labIf6) *OSP
 	}
 	o.log = discardLogger()
 	o.resolve = func(n string) (*ifaceInfo, error) {
-		if i := infos[n]; i != nil {
+		if i := infos[n]; i != nil && !l.isDown(n) {
 			return i, nil
 		}
 		return nil, errors.New("no such interface")
@@ -303,4 +319,18 @@ func TestOSPF6ECMP(t *testing.T) {
 		r, ok := r1.route("2001:db8:4::4/128")
 		return ok && r.Metric == 20 && len(r.Alt) == 1
 	})
+}
+
+// An interface that disappears (cable pulled, container disconnected) and comes
+// back must bring its adjacency and routes back without a restart.
+func TestOSPF6InterfaceFlap(t *testing.T) {
+	l := newOSPF6Lab(t)
+	r1 := l.router("r1", "1.1.1.1", OSPF6Config{}, labIf6{seg: "s", addr: "2001:db8:12::1/64", ll: "fe80::1", cost: 10})
+	l.router("r2", "2.2.2.2", OSPF6Config{}, labIf6{seg: "s", addr: "2001:db8:12::2/64", ll: "fe80::2", cost: 10},
+		labIf6{addr: "2001:db8:2::2/128", loop: true})
+	ospf6WantRoute(t, r1, "2001:db8:2::2/128", 10)
+	l.setDown("r1-a", true)
+	eventually(t, 30*time.Second, "route gone while the interface is missing", func() bool { _, ok := r1.route("2001:db8:2::2/128"); return !ok })
+	l.setDown("r1-a", false)
+	ospf6WantRoute(t, r1, "2001:db8:2::2/128", 10)
 }

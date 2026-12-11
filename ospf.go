@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"log/slog"
 	"net/netip"
+	"slices"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -65,8 +67,11 @@ type OSPF struct {
 	routes   map[netip.Prefix]*Route
 	rx       chan ospfRx
 
-	openSock func(*ifaceInfo) (pktConn, error)
-	resolve  func(name, addr string) (*ifaceInfo, error)
+	ctx       context.Context
+	pending   []OSPFIfaceConf // interfaces that are missing and retried
+	lastWatch time.Time
+	openSock  func(*ifaceInfo) (pktConn, error)
+	resolve   func(name, addr string) (*ifaceInfo, error)
 }
 
 type ospfRx struct {
@@ -92,6 +97,7 @@ type ospfIface struct {
 	authSeq map[uint32]uint32 // highest cryptographic sequence seen per router
 	area    uint32
 	ar      *ospfArea
+	stopped atomic.Bool // set when the interface is detached; its receive loop exits quietly
 }
 
 type ospfNbr struct {
@@ -147,47 +153,105 @@ func newOSPF(cfg *OSPFConfig, rid netip.Addr, mrib *MainRIB) (*OSPF, error) {
 	return o, nil
 }
 
-func (o *OSPF) Run(ctx context.Context) error {
-	for _, ic := range o.cfg.Interfaces {
-		info, err := o.resolve(ic.Name, ic.Address)
+// initIface resolves and opens one configured interface.
+func (o *OSPF) initIface(ctx context.Context, ic OSPFIfaceConf) (*ospfIface, error) {
+	info, err := o.resolve(ic.Name, ic.Address)
+	if err != nil {
+		return nil, err
+	}
+	aid := o.area
+	if ic.Area != "" {
+		a, err := netip.ParseAddr(ic.Area)
 		if err != nil {
-			return fmt.Errorf("ospf: %w", err)
+			return nil, fmt.Errorf("bad area %q", ic.Area)
 		}
-		aid := o.area
-		if ic.Area != "" {
-			a, err := netip.ParseAddr(ic.Area)
-			if err != nil {
-				return fmt.Errorf("ospf %s: bad area %q", ic.Name, ic.Area)
-			}
-			aid = addrToU32(a)
+		aid = addrToU32(a)
+	}
+	i := &ospfIface{area: aid, ar: o.areaFor(aid), cfg: ic, ifc: info, cost: 10, prio: 1, nbrs: map[netip.Addr]*ospfNbr{}, authSeq: map[uint32]uint32{},
+		p2p: ic.Network == "point-to-point", passive: ic.Passive || info.Loop}
+	if ic.Cost > 0 {
+		i.cost = uint16(ic.Cost)
+	}
+	if ic.Priority != nil {
+		i.prio = uint8(*ic.Priority)
+	}
+	switch {
+	case i.passive:
+		i.state = "Passive"
+	case i.p2p:
+		i.state = "Point-To-Point"
+	default:
+		i.state = "Waiting"
+		i.waitEnd = time.Now().Add(o.deadFor(i))
+	}
+	if !i.passive {
+		c, err := o.openSock(info)
+		if err != nil {
+			return nil, err
 		}
-		i := &ospfIface{area: aid, ar: o.areaFor(aid), cfg: ic, ifc: info, cost: 10, prio: 1, nbrs: map[netip.Addr]*ospfNbr{}, authSeq: map[uint32]uint32{},
-			p2p: ic.Network == "point-to-point", passive: ic.Passive || info.Loop}
-		if ic.Cost > 0 {
-			i.cost = uint16(ic.Cost)
+		i.conn = c
+		go o.recvLoop(ctx, i)
+	}
+	return i, nil
+}
+
+// detach removes an interface that went away or changed under us.
+func (o *OSPF) detach(i *ospfIface) {
+	i.stopped.Store(true)
+	if i.conn != nil {
+		i.conn.Close()
+	}
+	for _, n := range i.nbrs {
+		o.nbrDown(n)
+	}
+	i.nbrs = map[netip.Addr]*ospfNbr{}
+	o.ifaces = slices.DeleteFunc(o.ifaces, func(x *ospfIface) bool { return x == i })
+	i.ar.ifaces = slices.DeleteFunc(i.ar.ifaces, func(x *ospfIface) bool { return x == i })
+	o.dirty = true
+}
+
+// watchIfaces notices interfaces that disappeared or came back with a new
+// index or address (a link flapping, a cable moved, a container reconnected),
+// and retries the ones that were missing at start-up.
+func (o *OSPF) watchIfaces() {
+	if time.Since(o.lastWatch) < 2*time.Second || o.ctx == nil {
+		return
+	}
+	o.lastWatch = time.Now()
+	for _, i := range slices.Clone(o.ifaces) {
+		info, err := o.resolve(i.cfg.Name, i.cfg.Address)
+		if err == nil && info.Index == i.ifc.Index && info.Addr == i.ifc.Addr && info.Prefix == i.ifc.Prefix {
+			continue
 		}
-		if ic.Priority != nil {
-			i.prio = uint8(*ic.Priority)
+		o.log.Warn("interface changed or gone", "if", i.ifc.Name, "err", err)
+		o.detach(i)
+		o.pending = append(o.pending, i.cfg)
+	}
+	var still []OSPFIfaceConf
+	for _, ic := range o.pending {
+		i, err := o.initIface(o.ctx, ic)
+		if err != nil {
+			still = append(still, ic)
+			continue
 		}
-		switch {
-		case i.passive:
-			i.state = "Passive"
-		case i.p2p:
-			i.state = "Point-To-Point"
-		default:
-			i.state = "Waiting"
-			i.waitEnd = time.Now().Add(o.deadFor(i))
+		o.attach(i, i.area)
+		o.dirty = true
+		o.log.Info("interface up", "if", i.ifc.Name, "addr", i.ifc.Addr, "state", i.state, "cost", i.cost)
+	}
+	o.pending = still
+}
+
+func (o *OSPF) Run(ctx context.Context) error {
+	o.ctx = ctx
+	for _, ic := range o.cfg.Interfaces {
+		i, err := o.initIface(ctx, ic)
+		if err != nil {
+			o.log.Warn("interface not ready, will retry", "if", ifLabel(ic.Name, ic.Address), "err", err)
+			o.pending = append(o.pending, ic)
+			continue
 		}
-		if !i.passive {
-			c, err := o.openSock(info)
-			if err != nil {
-				return fmt.Errorf("ospf %s: %w", info.Name, err)
-			}
-			i.conn = c
-			go o.recvLoop(ctx, i)
-		}
-		o.attach(i, aid)
-		o.log.Info("interface up", "if", info.Name, "addr", info.Addr, "state", i.state, "cost", i.cost)
+		o.attach(i, i.area)
+		o.log.Info("interface up", "if", i.ifc.Name, "addr", i.ifc.Addr, "state", i.state, "cost", i.cost)
 	}
 	o.dirty = true
 	var redistCh <-chan struct{}
@@ -232,7 +296,7 @@ func (o *OSPF) recvLoop(ctx context.Context, i *ospfIface) {
 	for {
 		data, src, dst, err := i.conn.Recv(buf)
 		if err != nil {
-			if ctx.Err() == nil {
+			if ctx.Err() == nil && !i.stopped.Load() {
 				o.log.Warn("recv", "if", i.ifc.Name, "err", err)
 			}
 			return
@@ -289,6 +353,7 @@ func (o *OSPF) deadFor(i *ospfIface) time.Duration {
 }
 
 func (o *OSPF) timers() {
+	o.watchIfaces()
 	now := time.Now()
 	for _, i := range o.ifaces {
 		if i.passive {

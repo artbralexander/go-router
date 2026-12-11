@@ -64,6 +64,22 @@ type ospfLab struct {
 	t    *testing.T
 	ctx  context.Context
 	segs map[string]*ospfSeg
+	down map[string]bool // interfaces that "disappeared"
+}
+
+func (l *ospfLab) setDown(iface string, v bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.down == nil {
+		l.down = map[string]bool{}
+	}
+	l.down[iface] = v
+}
+
+func (l *ospfLab) isDown(iface string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.down[iface]
 }
 
 // labIf describes one interface of a lab router.
@@ -114,7 +130,7 @@ func (l *ospfLab) router(name, rid string, cfg OSPFConfig, ifs ...labIf) *OSPF {
 	}
 	o.log = discardLogger()
 	o.resolve = func(_, addr string) (*ifaceInfo, error) {
-		if i := infos[addr]; i != nil {
+		if i := infos[addr]; i != nil && !l.isDown(i.Name) {
 			return i, nil
 		}
 		return nil, errors.New("no such interface")
@@ -353,4 +369,29 @@ func TestOSPFNSSA(t *testing.T) {
 	// the ABR injects a default into the NSSA
 	ospfWantRoute(t, r1, "0.0.0.0/0", 0)
 	ospfWantRoute(t, r1, "10.0.23.0/24", 0)
+}
+
+func TestOSPFInterfaceFlap(t *testing.T) {
+	l := newOSPFLab(t)
+	r1 := l.router("r1", "1.1.1.1", OSPFConfig{}, labIf{seg: "s", addr: "10.0.12.1/24", cost: 10})
+	l.router("r2", "2.2.2.2", OSPFConfig{}, labIf{seg: "s", addr: "10.0.12.2/24", cost: 10}, labIf{addr: "10.2.2.2/32", loop: true})
+	ospfWantRoute(t, r1, "10.2.2.2/32", 10)
+	l.setDown("r1-a", true)
+	eventually(t, 30*time.Second, "route gone while the interface is missing", func() bool { _, ok := r1.route("10.2.2.2/32"); return !ok })
+	l.setDown("r1-a", false)
+	ospfWantRoute(t, r1, "10.2.2.2/32", 10)
+}
+
+// An interface that does not exist at start-up is retried instead of aborting.
+func TestOSPFInterfaceMissingAtStart(t *testing.T) {
+	l := newOSPFLab(t)
+	l.setDown("r1-a", true)
+	r1 := l.router("r1", "1.1.1.1", OSPFConfig{}, labIf{seg: "s", addr: "10.0.12.1/24", cost: 10})
+	l.router("r2", "2.2.2.2", OSPFConfig{}, labIf{seg: "s", addr: "10.0.12.2/24", cost: 10}, labIf{addr: "10.2.2.2/32", loop: true})
+	time.Sleep(time.Second)
+	if _, ok := r1.route("10.2.2.2/32"); ok {
+		t.Fatal("route without an interface")
+	}
+	l.setDown("r1-a", false)
+	ospfWantRoute(t, r1, "10.2.2.2/32", 10)
 }

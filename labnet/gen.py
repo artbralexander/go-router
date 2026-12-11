@@ -214,7 +214,7 @@ def compose():
          "  sysctls: [net.ipv4.ip_forward=1, net.ipv6.conf.all.disable_ipv6=0, net.ipv6.conf.all.forwarding=1]", "",
          "x-go: &go", "  image: bgplab-gorouter", "  cap_add: [NET_ADMIN, NET_RAW, SYS_ADMIN]",
          "  entrypoint: [\"/bin/sh\", \"/go-start.sh\"]",
-         "  sysctls: [net.ipv4.ip_forward=1, net.ipv4.conf.all.rp_filter=0, net.ipv6.conf.all.disable_ipv6=0]", "",
+         "  sysctls: [net.ipv4.ip_forward=1, net.ipv4.conf.all.rp_filter=0, net.ipv6.conf.all.disable_ipv6=0, net.ipv6.conf.all.forwarding=1]", "",
          "services:"]
     for n, (kind, asn, idx) in NODES.items():
         y += [f"  {n}:", f"    <<: *{'go' if kind == 'go' else 'frr'}", f"    container_name: n-{n}", f"    hostname: {n}"]

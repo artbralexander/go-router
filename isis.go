@@ -9,9 +9,11 @@ import (
 	"log/slog"
 	"net"
 	"net/netip"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -163,6 +165,16 @@ type ISIS struct {
 
 	openSock func(*ifaceInfo) (frameConn, error)
 	resolve  func(name, addr string) (*ifaceInfo, error)
+
+	ctx       context.Context
+	pending   []pendingCircuit // interfaces that are missing and retried
+	lastWatch time.Time
+}
+
+// pendingCircuit is a configured interface that is not up; it keeps its circuit ID.
+type pendingCircuit struct {
+	cfg ISISIfaceConf
+	id  byte
 }
 
 type isisRx struct {
@@ -232,6 +244,7 @@ type isisCircuit struct {
 	adjs       []*isisAdj
 	ls         [3]*circLevel
 	p2pHelloAt time.Time
+	stopped    atomic.Bool
 }
 
 type isisAdj struct {
@@ -375,24 +388,71 @@ func (c *isisCircuit) upAdjs(level int) []*isisAdj {
 
 func (c *isisCircuit) hasLevel(level int) bool { return c.levels&(1<<(level-1)) != 0 }
 
-func (s *ISIS) Run(ctx context.Context) error {
-	for i, ic := range s.cfg.Interfaces {
-		info, err := s.resolve(ic.Name, ic.Address)
+// openCircuit resolves an interface and starts its circuit.
+func (s *ISIS) openCircuit(ctx context.Context, ic ISISIfaceConf, id byte) (*isisCircuit, error) {
+	info, err := s.resolve(ic.Name, ic.Address)
+	if err != nil {
+		return nil, err
+	}
+	c := s.newCircuit(ic, info, id)
+	if !c.passive {
+		conn, err := s.openSock(info)
 		if err != nil {
-			return fmt.Errorf("isis: %w", err)
+			return nil, err
 		}
-		c := s.newCircuit(ic, info, byte(i+1))
-		if !c.passive {
-			conn, err := s.openSock(info)
-			if err != nil {
-				return fmt.Errorf("isis %s: %w", info.Name, err)
-			}
-			c.conn = conn
-			go s.recvLoop(ctx, c)
+		c.conn = conn
+		go s.recvLoop(ctx, c)
+	}
+	s.circuits = append(s.circuits, c)
+	s.log.Info("circuit up", "if", info.Name, "addr", info.Prefix, "passive", c.passive, "metric", c.metric,
+		"lan", c.lan, "levels", c.levels)
+	return c, nil
+}
+
+// watchIfaces drops circuits whose interface vanished or changed, and brings
+// them (and interfaces that were missing at start-up) back when they return.
+func (s *ISIS) watchIfaces() {
+	if time.Since(s.lastWatch) < 2*time.Second || s.ctx == nil {
+		return
+	}
+	s.lastWatch = time.Now()
+	for _, c := range slices.Clone(s.circuits) {
+		info, err := s.resolve(c.cfg.Name, c.cfg.Address)
+		if err == nil && info.Index == c.ifc.Index && info.Prefix == c.ifc.Prefix && info.LL == c.ifc.LL {
+			continue
 		}
-		s.circuits = append(s.circuits, c)
-		s.log.Info("circuit up", "if", info.Name, "addr", info.Prefix, "passive", c.passive, "metric", c.metric,
-			"lan", c.lan, "levels", c.levels)
+		s.log.Warn("interface changed or gone", "if", c.ifc.Name, "err", err)
+		c.stopped.Store(true)
+		if c.conn != nil {
+			c.conn.Close()
+		}
+		for _, a := range slices.Clone(c.adjs) {
+			s.adjDown(c, a)
+		}
+		s.circuits = slices.DeleteFunc(s.circuits, func(x *isisCircuit) bool { return x == c })
+		s.pending = append(s.pending, pendingCircuit{c.cfg, c.id})
+		s.markDirty()
+		s.markSPF()
+	}
+	var still []pendingCircuit
+	for _, p := range s.pending {
+		if _, err := s.openCircuit(s.ctx, p.cfg, p.id); err != nil {
+			still = append(still, p)
+			continue
+		}
+		s.markDirty()
+		s.markSPF()
+	}
+	s.pending = still
+}
+
+func (s *ISIS) Run(ctx context.Context) error {
+	s.ctx = ctx
+	for i, ic := range s.cfg.Interfaces {
+		if _, err := s.openCircuit(ctx, ic, byte(i+1)); err != nil {
+			s.log.Warn("interface not ready, will retry", "if", ifLabel(ic.Name, ic.Address), "err", err)
+			s.pending = append(s.pending, pendingCircuit{ic, byte(i + 1)})
+		}
 	}
 	s.started = time.Now()
 	if d := s.cfg.OverloadOnStartup; d > 0 {
@@ -454,7 +514,7 @@ func (s *ISIS) recvLoop(ctx context.Context, c *isisCircuit) {
 	for {
 		pdu, src, err := c.conn.Recv(buf)
 		if err != nil {
-			if ctx.Err() == nil {
+			if ctx.Err() == nil && !c.stopped.Load() {
 				s.log.Warn("recv", "if", c.ifc.Name, "err", err)
 			}
 			return
@@ -495,6 +555,7 @@ func (s *ISIS) overloaded() bool {
 // ---------------------------------------------------------------- timers
 
 func (s *ISIS) timers() {
+	s.watchIfaces()
 	now := time.Now()
 	for _, c := range s.circuits {
 		if c.passive {

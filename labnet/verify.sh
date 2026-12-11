@@ -44,8 +44,8 @@ established() { # node, count: sessions Established in the BGP summaries (both a
 best_via() { # node, prefix, asn: the best path of prefix goes through ASN (IPv4 or IPv6 unicast)
   local n=$1 p=$2 asn=$3 fam=ipv4
   [[ "$p" == *:* ]] && fam=ipv6
-  if [[ "$GO" == *" $n "* ]]; then cli "$n" "show bgp $fam unicast $p" | grep -qE "(^| )$asn( |$)"
-  else vt "$n" "show bgp $fam unicast $p bestpath" | grep -qE "(^| )$asn( |$)"; fi
+  if [[ "$GO" == *" $n "* ]]; then cli "$n" "show bgp $fam unicast $p" | grep -qE "(^| )$asn([ ,]|$)"
+  else vt "$n" "show bgp $fam unicast $p bestpath" | grep -qE "(^| )$asn([ ,]|$)"; fi
 }
 ping4() { docker exec "n-$1" ping -c2 -W1 -I "$2" "$3"; }
 ping6() { docker exec "n-$1" ping -6 -c2 -W1 -I "$2" "$3"; }
