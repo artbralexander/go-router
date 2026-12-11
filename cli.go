@@ -228,8 +228,40 @@ func cliTree() *cliNode {
 				kw("brief", "Brief summary").do(func(c *cliCtx, _ []string) error { return c.showInterfaces() }),
 				kw("status", "Line status").do(func(c *cliCtx, _ []string) error { return c.showInterfacesStatus() }),
 				kw("description", "Interface description").do(func(c *cliCtx, _ []string) error { return c.showInterfacesDescription() }),
+				kw("switchport", "Show interface switchport information",
+					param("WORD", "Interface name").do(func(c *cliCtx, a []string) error { return c.showSwitchport(a[0]) }),
+				).do(func(c *cliCtx, _ []string) error { return c.showSwitchport("") }),
 				param("WORD", "Interface name").do(func(c *cliCtx, a []string) error { return c.showInterfaceDetail(a[0]) }),
 			).do(func(c *cliCtx, _ []string) error { return c.showInterfaceDetail("") }),
+			kw("vlan", "VTP VLAN status",
+				kw("brief", "VTP all VLAN status in brief").do(func(c *cliCtx, _ []string) error { return c.showVLAN(true, 0) }),
+				kw("id", "VTP VLAN status by VLAN id", param("<1-4094>", "VLAN id").do(func(c *cliCtx, a []string) error {
+					n, _ := strconv.Atoi(a[0])
+					return c.showVLAN(false, n)
+				})),
+			).do(func(c *cliCtx, _ []string) error { return c.showVLAN(false, 0) }),
+			kw("spanning-tree", "Spanning tree topology").do(func(c *cliCtx, _ []string) error { return c.showSpanningTree("") }),
+			kw("mac", "MAC configuration",
+				kw("address-table", "MAC forwarding table",
+					kw("vlan", "VLAN keyword", param("<1-4094>", "VLAN id").do(func(c *cliCtx, a []string) error {
+						n, _ := strconv.Atoi(a[0])
+						return c.showMACTable(n, "", "")
+					})),
+					kw("interface", "Interface keyword", param("WORD", "Interface name").do(func(c *cliCtx, a []string) error { return c.showMACTable(0, a[0], "") })),
+					kw("dynamic", "Dynamic entries").do(func(c *cliCtx, _ []string) error { return c.showMACTable(0, "", "dynamic") }),
+					kw("static", "Static entries").do(func(c *cliCtx, _ []string) error { return c.showMACTable(0, "", "static") }),
+				).do(func(c *cliCtx, _ []string) error { return c.showMACTable(0, "", "") }),
+			),
+			kw("etherchannel", "EtherChannel information",
+				kw("summary", "One-line summary per channel-group").do(func(c *cliCtx, _ []string) error { return c.showEtherchannel() }),
+			).do(func(c *cliCtx, _ []string) error { return c.showEtherchannel() }),
+			kw("lldp", "LLDP information",
+				kw("neighbors", "LLDP neighbor information",
+					kw("detail", "Show detailed information").do(func(c *cliCtx, _ []string) error { return c.showLLDPNeighbors(true, "") }),
+					param("WORD", "Interface name").do(func(c *cliCtx, a []string) error { return c.showLLDPNeighbors(false, a[0]) }),
+				).do(func(c *cliCtx, _ []string) error { return c.showLLDPNeighbors(false, "") }),
+			).do(func(c *cliCtx, _ []string) error { return c.showLLDP() }),
+			kw("bridge", "Bridge Forwarding/Filtering Database").do(func(c *cliCtx, _ []string) error { return c.showBridge() }),
 			kw("clock", "Display the system clock").do(func(c *cliCtx, _ []string) error {
 				fmt.Fprintln(c.out, c.now().Format("15:04:05.000 MST Mon Jan 2 2006"))
 				return nil

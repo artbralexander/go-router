@@ -1,0 +1,386 @@
+package main
+
+import (
+	"fmt"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+)
+
+// Layer 2: VLANs and switch ports (one VLAN-aware bridge, "sw0"), classic bridge groups
+// ("bgN"), port-channels ("poN", LACP or static), spanning tree, the MAC table and LLDP.
+// Interfaces named vlanN are switched virtual interfaces (SVIs) on the switch bridge, and
+// an interface named bgN is the routed side of bridge group N; give them addresses with
+// the ordinary "interface" settings.
+
+const switchBridge = "sw0"
+
+type L2Config struct {
+	VLANs    []VLANConf    `json:"vlans,omitempty"`
+	Ports    []L2Port      `json:"ports,omitempty"`
+	Bridges  []BridgeConf  `json:"bridges,omitempty"`
+	Channels []ChannelConf `json:"channels,omitempty"`
+	// STP applies to the switch bridge; nil means spanning tree off.
+	STP *STPConf `json:"stp,omitempty"`
+	// MACAging is the MAC table aging time in seconds (default 300).
+	MACAging   int         `json:"mac_aging,omitempty"`
+	StaticMACs []StaticMAC `json:"static_macs,omitempty"`
+	// LoadBalance picks the port-channel hash: src-mac, dst-mac, src-dst-mac, src-dst-ip, src-dst-port.
+	LoadBalance string      `json:"load_balance,omitempty"`
+	LLDP        *LLDPConfig `json:"lldp,omitempty"`
+}
+
+type VLANConf struct {
+	ID   int    `json:"id"`
+	Name string `json:"name,omitempty"`
+}
+
+// L2Port holds the layer 2 settings of one interface (a physical port or a port-channel).
+type L2Port struct {
+	Name string `json:"name"`
+	// Mode is "access" or "trunk" for a switch port; empty for other kinds.
+	Mode       string `json:"mode,omitempty"`
+	AccessVLAN int    `json:"access_vlan,omitempty"` // default 1
+	// Allowed is the trunk's VLAN list ("10,20,30-40"); empty means all.
+	Allowed    string `json:"allowed,omitempty"`
+	NativeVLAN int    `json:"native_vlan,omitempty"` // default 1
+	// Switchport is set by a bare "switchport" (an access port in VLAN 1).
+	Switchport bool `json:"switchport,omitempty"`
+	Protected  bool `json:"protected,omitempty"` // isolated from other protected ports
+	// BridgeGroup puts the port into classic bridge N.
+	BridgeGroup int `json:"bridge_group,omitempty"`
+	// ChannelGroup makes the port a member of port-channel N; ChannelMode is active,
+	// passive (LACP) or on (static).
+	ChannelGroup int    `json:"channel_group,omitempty"`
+	ChannelMode  string `json:"channel_mode,omitempty"`
+	PortFast     bool   `json:"portfast,omitempty"`
+	BPDUGuard    bool   `json:"bpdu_guard,omitempty"`
+	RootGuard    bool   `json:"root_guard,omitempty"`
+	STPCost      int    `json:"stp_cost,omitempty"`
+	STPPriority  int    `json:"stp_priority,omitempty"`
+	NoLLDPTx     bool   `json:"no_lldp_tx,omitempty"`
+	NoLLDPRx     bool   `json:"no_lldp_rx,omitempty"`
+}
+
+// BridgeConf is a classic (VLAN-unaware) bridge group.
+type BridgeConf struct {
+	ID       int  `json:"id"`
+	STP      bool `json:"stp,omitempty"` // "bridge N protocol ieee"
+	Priority int  `json:"priority,omitempty"`
+	Aging    int  `json:"aging,omitempty"` // seconds
+}
+
+type ChannelConf struct {
+	ID       int    `json:"id"`
+	LACPRate string `json:"lacp_rate,omitempty"` // slow (default) or fast
+}
+
+type STPConf struct {
+	// Mode is stp (802.1D, in the kernel) or rstp (802.1w, needs mstpd).
+	Mode        string `json:"mode"`
+	Priority    int    `json:"priority,omitempty"` // 0-61440 in steps of 4096; default 32768
+	ForwardTime int    `json:"forward_time,omitempty"`
+	HelloTime   int    `json:"hello_time,omitempty"`
+	MaxAge      int    `json:"max_age,omitempty"`
+}
+
+type StaticMAC struct {
+	MAC       string `json:"mac"`
+	VLAN      int    `json:"vlan,omitempty"`
+	Interface string `json:"interface"`
+}
+
+type LLDPConfig struct {
+	Interval int `json:"interval,omitempty"` // transmit interval, seconds (default 30)
+	Holdtime int `json:"holdtime,omitempty"` // TTL, seconds (default 120)
+}
+
+var (
+	sviRE     = regexp.MustCompile(`^vlan([0-9]{1,4})$`)
+	bgIfRE    = regexp.MustCompile(`^bg([0-9]{1,4})$`)
+	poIfRE    = regexp.MustCompile(`^po([0-9]{1,4})$`)
+	macRE     = regexp.MustCompile(`^[0-9a-fA-F]{2}(:[0-9a-fA-F]{2}){5}$`)
+	managedRE = regexp.MustCompile(`^(sw0|bg[0-9]+|po[0-9]+|vlan[0-9]+)$`)
+)
+
+func (c *L2Config) port(name string) *L2Port {
+	for i := range c.Ports {
+		if c.Ports[i].Name == name {
+			return &c.Ports[i]
+		}
+	}
+	return nil
+}
+
+func (p *L2Port) access() int { return orInt(p.AccessVLAN, 1) }
+func (p *L2Port) native() int { return orInt(p.NativeVLAN, 1) }
+
+// isSwitchport reports whether the port belongs to the switch bridge.
+func (p *L2Port) isSwitchport() bool { return p.Mode != "" || p.Switchport }
+
+// ---------------------------------------------------------------- VLAN lists
+
+// parseVLANList reads "10,20,30-40" (or "all") into sorted unique IDs.
+func parseVLANList(s string) ([]int, error) {
+	s = strings.TrimSpace(s)
+	if s == "" || s == "all" {
+		out := make([]int, 0, 4094)
+		for i := 1; i <= 4094; i++ {
+			out = append(out, i)
+		}
+		return out, nil
+	}
+	seen := map[int]bool{}
+	for _, part := range strings.Split(s, ",") {
+		lo, hi, isRange := strings.Cut(strings.TrimSpace(part), "-")
+		a, err := strconv.Atoi(lo)
+		if err != nil {
+			return nil, fmt.Errorf("bad VLAN %q", part)
+		}
+		b := a
+		if isRange {
+			if b, err = strconv.Atoi(hi); err != nil {
+				return nil, fmt.Errorf("bad VLAN range %q", part)
+			}
+		}
+		if a < 1 || b > 4094 || a > b {
+			return nil, fmt.Errorf("VLAN range %q is outside 1-4094", part)
+		}
+		for v := a; v <= b; v++ {
+			seen[v] = true
+		}
+	}
+	out := make([]int, 0, len(seen))
+	for v := range seen {
+		out = append(out, v)
+	}
+	sort.Ints(out)
+	return out, nil
+}
+
+// formatVLANList is the inverse: sorted IDs as "10,20,30-40".
+func formatVLANList(ids []int) string {
+	if len(ids) == 4094 {
+		return "all"
+	}
+	var parts []string
+	for i := 0; i < len(ids); {
+		j := i
+		for j+1 < len(ids) && ids[j+1] == ids[j]+1 {
+			j++
+		}
+		if j > i {
+			parts = append(parts, fmt.Sprintf("%d-%d", ids[i], ids[j]))
+		} else {
+			parts = append(parts, strconv.Itoa(ids[i]))
+		}
+		i = j + 1
+	}
+	return strings.Join(parts, ",")
+}
+
+// canonVLANList normalizes a list for storage ("all" becomes empty).
+func canonVLANList(s string) (string, error) {
+	ids, err := parseVLANList(s)
+	if err != nil {
+		return "", err
+	}
+	if len(ids) == 4094 {
+		return "", nil
+	}
+	return formatVLANList(ids), nil
+}
+
+// ---------------------------------------------------------------- validation
+
+func (c *L2Config) validate(cfg *Config) error {
+	seen := map[int]bool{}
+	for _, v := range c.VLANs {
+		if v.ID < 1 || v.ID > 4094 {
+			return fmt.Errorf("vlan %d is outside 1-4094", v.ID)
+		}
+		if seen[v.ID] {
+			return fmt.Errorf("vlan %d is defined twice", v.ID)
+		}
+		seen[v.ID] = true
+		if strings.ContainsAny(v.Name, " \t\r\n") || len(v.Name) > 32 {
+			return fmt.Errorf("vlan %d: name must be one word of at most 32 characters", v.ID)
+		}
+	}
+	bridges := map[int]bool{}
+	for _, b := range c.Bridges {
+		if b.ID < 1 || b.ID > 9999 || bridges[b.ID] {
+			return fmt.Errorf("bridge %d is invalid or defined twice", b.ID)
+		}
+		bridges[b.ID] = true
+		if b.Priority < 0 || b.Priority > 65535 || b.Aging < 0 || b.Aging > 1000000 {
+			return fmt.Errorf("bridge %d: priority 0-65535, aging-time 0-1000000", b.ID)
+		}
+	}
+	channels := map[int]string{}
+	for _, ch := range c.Channels {
+		if ch.ID < 1 || ch.ID > 9999 {
+			return fmt.Errorf("port-channel %d is outside 1-9999", ch.ID)
+		}
+		if _, dup := channels[ch.ID]; dup {
+			return fmt.Errorf("port-channel %d is defined twice", ch.ID)
+		}
+		if ch.LACPRate != "" && ch.LACPRate != "fast" && ch.LACPRate != "slow" {
+			return fmt.Errorf("port-channel %d: lacp rate must be fast or slow", ch.ID)
+		}
+		channels[ch.ID] = ""
+	}
+	ipPorts := map[string]bool{}
+	for _, ic := range cfg.Interfaces {
+		if len(ic.Addresses) > 0 {
+			ipPorts[ic.Name] = true
+		}
+	}
+	names := map[string]bool{}
+	for i := range c.Ports {
+		p := &c.Ports[i]
+		if err := validIfname(p.Name); err != nil {
+			return fmt.Errorf("port %q: %w", p.Name, err)
+		}
+		if names[p.Name] {
+			return fmt.Errorf("interface %s has layer 2 settings twice", p.Name)
+		}
+		names[p.Name] = true
+		if p.Name == switchBridge || sviRE.MatchString(p.Name) || bgIfRE.MatchString(p.Name) {
+			return fmt.Errorf("interface %s is a bridge or SVI and cannot be a switch port", p.Name)
+		}
+		switch p.Mode {
+		case "", "access", "trunk":
+		default:
+			return fmt.Errorf("interface %s: switchport mode must be access or trunk", p.Name)
+		}
+		if p.AccessVLAN < 0 || p.AccessVLAN > 4094 || p.NativeVLAN < 0 || p.NativeVLAN > 4094 {
+			return fmt.Errorf("interface %s: VLAN out of range", p.Name)
+		}
+		if p.Allowed != "" {
+			if _, err := parseVLANList(p.Allowed); err != nil {
+				return fmt.Errorf("interface %s: %w", p.Name, err)
+			}
+		}
+		if p.Mode != "trunk" && (p.Allowed != "" || p.NativeVLAN != 0) {
+			return fmt.Errorf("interface %s: trunk settings need switchport mode trunk", p.Name)
+		}
+		if p.Mode != "access" && p.AccessVLAN != 0 {
+			return fmt.Errorf("interface %s: access vlan needs switchport mode access", p.Name)
+		}
+		roles := 0
+		if p.isSwitchport() {
+			roles++
+		}
+		if p.BridgeGroup != 0 {
+			roles++
+			if !bridges[p.BridgeGroup] {
+				return fmt.Errorf("interface %s: bridge group %d is not defined (bridge %d protocol ieee)", p.Name, p.BridgeGroup, p.BridgeGroup)
+			}
+		}
+		if roles > 1 {
+			return fmt.Errorf("interface %s cannot be both a switch port and in a bridge group", p.Name)
+		}
+		if p.ChannelGroup != 0 {
+			if roles > 0 || p.Protected {
+				return fmt.Errorf("interface %s is a port-channel member: configure switchport/bridge-group on interface po%d instead", p.Name, p.ChannelGroup)
+			}
+			if poIfRE.MatchString(p.Name) {
+				return fmt.Errorf("port-channel %s cannot join a channel group", p.Name)
+			}
+			if _, ok := channels[p.ChannelGroup]; !ok {
+				return fmt.Errorf("interface %s: port-channel %d is not defined", p.Name, p.ChannelGroup)
+			}
+			switch p.ChannelMode {
+			case "active", "passive", "on":
+			default:
+				return fmt.Errorf("interface %s: channel-group mode must be active, passive or on", p.Name)
+			}
+			if prev := channels[p.ChannelGroup]; prev != "" && (prev == "on") != (p.ChannelMode == "on") {
+				return fmt.Errorf("port-channel %d mixes LACP (active/passive) and static (on) members", p.ChannelGroup)
+			}
+			channels[p.ChannelGroup] = p.ChannelMode
+		} else if p.ChannelMode != "" {
+			return fmt.Errorf("interface %s: channel mode without a channel group", p.Name)
+		}
+		if (p.isSwitchport() || p.BridgeGroup != 0 || p.ChannelGroup != 0) && ipPorts[p.Name] {
+			return fmt.Errorf("interface %s is a layer 2 port: remove its IP address (put it on a vlan or bridge interface)", p.Name)
+		}
+		if p.STPCost < 0 || p.STPCost > 200000000 || p.STPPriority < 0 || p.STPPriority > 240 || p.STPPriority%16 != 0 {
+			return fmt.Errorf("interface %s: spanning-tree cost 1-200000000, port-priority 0-240 in steps of 16", p.Name)
+		}
+	}
+	for id := range channels {
+		if m := channels[id]; m == "" {
+			return fmt.Errorf("port-channel %d has no member interface", id)
+		}
+	}
+	if s := c.STP; s != nil {
+		switch s.Mode {
+		case "stp", "rstp":
+		default:
+			return fmt.Errorf("spanning-tree mode must be stp or rstp")
+		}
+		if s.Priority < 0 || s.Priority > 61440 || s.Priority%4096 != 0 {
+			return fmt.Errorf("spanning-tree priority must be a multiple of 4096 up to 61440")
+		}
+		if s.ForwardTime != 0 && (s.ForwardTime < 4 || s.ForwardTime > 30) || s.HelloTime != 0 && (s.HelloTime < 1 || s.HelloTime > 10) || s.MaxAge != 0 && (s.MaxAge < 6 || s.MaxAge > 40) {
+			return fmt.Errorf("spanning-tree timers: forward-time 4-30, hello-time 1-10, max-age 6-40")
+		}
+	}
+	if c.MACAging < 0 || c.MACAging > 1000000 {
+		return fmt.Errorf("mac aging-time must be 0-1000000 seconds")
+	}
+	switch c.LoadBalance {
+	case "", "src-mac", "dst-mac", "src-dst-mac", "src-dst-ip", "src-dst-port":
+	default:
+		return fmt.Errorf("unknown port-channel load-balance %q", c.LoadBalance)
+	}
+	for _, m := range c.StaticMACs {
+		if !macRE.MatchString(m.MAC) {
+			return fmt.Errorf("static MAC %q is not aa:bb:cc:dd:ee:ff", m.MAC)
+		}
+		if m.VLAN < 0 || m.VLAN > 4094 {
+			return fmt.Errorf("static MAC %s: VLAN out of range", m.MAC)
+		}
+		if validIfname(m.Interface) != nil {
+			return fmt.Errorf("static MAC %s: bad interface %q", m.MAC, m.Interface)
+		}
+	}
+	if l := c.LLDP; l != nil && (l.Interval < 0 || l.Interval > 3600 || l.Holdtime < 0 || l.Holdtime > 65535) {
+		return fmt.Errorf("lldp: timer 1-3600, holdtime 0-65535")
+	}
+	// SVIs and bridge interfaces named in the interface list must refer to something real
+	for _, ic := range cfg.Interfaces {
+		if m := bgIfRE.FindStringSubmatch(ic.Name); m != nil {
+			if id, _ := strconv.Atoi(m[1]); !bridges[id] {
+				return fmt.Errorf("interface %s: bridge %d is not defined", ic.Name, id)
+			}
+		}
+		if m := sviRE.FindStringSubmatch(ic.Name); m != nil {
+			if id, _ := strconv.Atoi(m[1]); id < 1 || id > 4094 {
+				return fmt.Errorf("interface %s: VLAN out of range", ic.Name)
+			}
+		}
+	}
+	return nil
+}
+
+// needsSwitch reports whether the switch bridge sw0 must exist.
+func (c *L2Config) needsSwitch(cfg *Config) bool {
+	if len(c.VLANs) > 0 || c.STP != nil {
+		return true
+	}
+	for _, p := range c.Ports {
+		if p.isSwitchport() {
+			return true
+		}
+	}
+	for _, ic := range cfg.Interfaces {
+		if sviRE.MatchString(ic.Name) {
+			return true
+		}
+	}
+	return false
+}

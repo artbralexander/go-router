@@ -31,6 +31,7 @@ type Config struct {
 	IPForwarding  *bool           `json:"ip_forwarding"`
 	Web           *WebConfig      `json:"web"`
 	SSH           *SSHConfig      `json:"ssh,omitempty"`
+	L2            *L2Config       `json:"l2,omitempty"`
 	Interfaces    []InterfaceConf `json:"interfaces,omitempty"`
 	Policy        *PolicyConfig   `json:"policy,omitempty"`
 	VRFs          []VRFConfig     `json:"vrfs,omitempty"`
@@ -382,6 +383,15 @@ func parseConfig(data []byte) (*Config, error) {
 	if c.BFD != nil {
 		if err := validateBFD(c.BFD); err != nil {
 			return nil, err
+		}
+	}
+	{
+		l2 := c.L2
+		if l2 == nil {
+			l2 = &L2Config{} // still checks vlanN / bgN interfaces
+		}
+		if err := l2.validate(&c); err != nil {
+			return nil, fmt.Errorf("l2: %w", err)
 		}
 	}
 	if c.SSH != nil {

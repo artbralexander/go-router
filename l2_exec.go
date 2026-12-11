@@ -1,0 +1,170 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"os/exec"
+	"runtime"
+	"strings"
+)
+
+type l2Runner func(args ...string) ([]byte, error)
+
+func execRunner(args ...string) ([]byte, error) {
+	out, err := exec.Command(args[0], args[1:]...).CombinedOutput()
+	return out, err
+}
+
+// applyL2 makes the kernel match the layer 2 configuration.
+func applyL2(cfg *Config) error {
+	if runtime.GOOS != "linux" {
+		if cfg.L2 != nil {
+			return fmt.Errorf("layer 2 configuration is only supported on Linux")
+		}
+		return nil
+	}
+	return applyL2With(cfg, execRunner)
+}
+
+func applyL2With(cfg *Config, run l2Runner) error {
+	st, err := readL2State(run)
+	if err != nil {
+		if cfg.L2 == nil {
+			return nil // nothing to clean up and no tools: not a layer 2 system
+		}
+		return err
+	}
+	cmds, err := planL2(cfg, st)
+	if err != nil {
+		return err
+	}
+	return runL2(cmds, run)
+}
+
+// runL2 runs every command; failures are collected so one bad port does not stop the rest.
+func runL2(cmds []l2Cmd, run l2Runner) error {
+	var errs []error
+	for _, c := range cmds {
+		out, err := run(c.Args...)
+		if err == nil {
+			continue
+		}
+		msg := strings.TrimSpace(string(out))
+		if strings.Contains(msg, "File exists") || strings.Contains(msg, "already") && strings.Contains(msg, "exist") {
+			continue
+		}
+		if c.Soft {
+			slog.Warn("layer 2 command failed", "proto", "l2", "cmd", c.String(), "err", msg)
+			continue
+		}
+		errs = append(errs, fmt.Errorf("%s: %w: %s", c, err, msg))
+		slog.Warn("layer 2 command failed", "proto", "l2", "cmd", c.String(), "err", msg)
+	}
+	return errors.Join(errs...)
+}
+
+// ---------------------------------------------------------------- reading the kernel
+
+func readL2State(run l2Runner) (l2State, error) {
+	st := l2State{Links: map[string]l2Link{}, PortVLANs: map[string]map[int]vlanFlags{}, StaticFDB: map[string]bool{}}
+	out, err := run("ip", "-j", "-d", "link", "show")
+	if err != nil {
+		return st, fmt.Errorf("ip link: %w", err)
+	}
+	if st.Links, err = parseIPLinks(out); err != nil {
+		return st, err
+	}
+	if out, err = run("bridge", "-j", "vlan", "show"); err == nil {
+		st.PortVLANs, _ = parseBridgeVLANs(out)
+	}
+	if out, err = run("bridge", "-j", "fdb", "show"); err == nil {
+		fdb, _ := parseFDB(out)
+		for _, e := range fdb {
+			if e.State == "static" && managedRE.MatchString(e.Master) && st.Links[e.Master].Alias == l2Alias {
+				st.StaticFDB[fdbKey(e.MAC, e.VLAN, e.Dev)] = true
+			}
+		}
+	}
+	return st, nil
+}
+
+func parseIPLinks(b []byte) (map[string]l2Link, error) {
+	var raw []struct {
+		Name     string `json:"ifname"`
+		Master   string `json:"master"`
+		Alias    string `json:"ifalias"`
+		LinkInfo struct {
+			Kind string `json:"info_kind"`
+			Data struct {
+				Mode     string `json:"mode"`
+				LACPRate string `json:"lacp_rate"`
+				Hash     string `json:"xmit_hash_policy"`
+			} `json:"info_data"`
+		} `json:"linkinfo"`
+	}
+	if err := json.Unmarshal(b, &raw); err != nil {
+		return nil, fmt.Errorf("ip link output: %w", err)
+	}
+	out := map[string]l2Link{}
+	for _, r := range raw {
+		out[r.Name] = l2Link{Kind: r.LinkInfo.Kind, Master: r.Master, Alias: r.Alias,
+			BondMode: r.LinkInfo.Data.Mode, LACPRate: r.LinkInfo.Data.LACPRate, Hash: r.LinkInfo.Data.Hash}
+	}
+	return out, nil
+}
+
+func parseBridgeVLANs(b []byte) (map[string]map[int]vlanFlags, error) {
+	var raw []struct {
+		Name  string `json:"ifname"`
+		VLANs []struct {
+			VLAN  int      `json:"vlan"`
+			End   int      `json:"vlanEnd"`
+			Flags []string `json:"flags"`
+		} `json:"vlans"`
+	}
+	if err := json.Unmarshal(b, &raw); err != nil {
+		return nil, err
+	}
+	out := map[string]map[int]vlanFlags{}
+	for _, r := range raw {
+		m := out[r.Name]
+		if m == nil {
+			m = map[int]vlanFlags{}
+			out[r.Name] = m
+		}
+		for _, v := range r.VLANs {
+			var f vlanFlags
+			for _, fl := range v.Flags {
+				switch fl {
+				case "PVID":
+					f.PVID = true
+				case "Egress Untagged":
+					f.Untagged = true
+				}
+			}
+			for id := v.VLAN; id <= max(v.End, v.VLAN); id++ {
+				m[id] = f
+			}
+		}
+	}
+	return out, nil
+}
+
+type fdbEntry struct {
+	MAC    string   `json:"mac"`
+	Dev    string   `json:"ifname"`
+	VLAN   int      `json:"vlan"`
+	Master string   `json:"master"`
+	State  string   `json:"state"`
+	Flags  []string `json:"flags"`
+}
+
+func parseFDB(b []byte) ([]fdbEntry, error) {
+	var raw []fdbEntry
+	if err := json.Unmarshal(b, &raw); err != nil {
+		return nil, err
+	}
+	return raw, nil
+}

@@ -1,0 +1,390 @@
+package main
+
+import (
+	"fmt"
+	"sort"
+	"strconv"
+	"strings"
+)
+
+// The layer 2 dataplane is driven with iproute2 (ip, bridge) and, for rapid spanning
+// tree, mstpd's mstpctl. planL2 turns the configuration and the current kernel state
+// into an ordered command list; applyL2 (l2_exec.go) runs it. Planning is pure so it is
+// tested on every platform.
+
+const l2Alias = "bgprouter-l2" // interface alias marking devices this code created
+
+type l2Cmd struct {
+	Args []string
+	Soft bool // failure only warns (the tool or daemon may be absent)
+}
+
+func (c l2Cmd) String() string { return strings.Join(c.Args, " ") }
+
+type l2Link struct {
+	Kind     string // bridge, bond, vlan, veth, ...
+	Master   string
+	Alias    string
+	BondMode string // for bonds: 802.3ad, balance-xor
+	LACPRate string // for bonds: slow or fast
+	Hash     string // for bonds: xmit_hash_policy
+}
+
+type vlanFlags struct{ PVID, Untagged bool }
+
+type l2State struct {
+	Links     map[string]l2Link
+	PortVLANs map[string]map[int]vlanFlags // bridge ports, from "bridge vlan show"
+	StaticFDB map[string]bool              // "mac|vlan|dev" of static entries on managed bridges
+}
+
+func fdbKey(mac string, vlan int, dev string) string {
+	return strings.ToLower(mac) + "|" + strconv.Itoa(vlan) + "|" + dev
+}
+
+func channelDev(id int) string { return "po" + strconv.Itoa(id) }
+func bridgeDev(id int) string  { return "bg" + strconv.Itoa(id) }
+
+func hashPolicy(lb string) string {
+	switch lb {
+	case "src-mac", "dst-mac", "src-dst-mac":
+		return "layer2"
+	case "src-dst-port":
+		return "layer3+4"
+	}
+	return "layer2+3"
+}
+
+// vlanRanges collapses sorted IDs into "a-b" / "a" strings for the bridge tool.
+func vlanRanges(ids []int) []string {
+	var out []string
+	for i := 0; i < len(ids); {
+		j := i
+		for j+1 < len(ids) && ids[j+1] == ids[j]+1 {
+			j++
+		}
+		if j > i {
+			out = append(out, fmt.Sprintf("%d-%d", ids[i], ids[j]))
+		} else {
+			out = append(out, strconv.Itoa(ids[i]))
+		}
+		i = j + 1
+	}
+	return out
+}
+
+// desiredVLANs is what a switch port should carry.
+func desiredVLANs(p *L2Port) (map[int]vlanFlags, error) {
+	out := map[int]vlanFlags{}
+	if p.Mode == "trunk" {
+		ids, err := parseVLANList(p.Allowed)
+		if err != nil {
+			return nil, err
+		}
+		for _, v := range ids {
+			out[v] = vlanFlags{}
+		}
+		if _, ok := out[p.native()]; ok {
+			out[p.native()] = vlanFlags{PVID: true, Untagged: true}
+		}
+		return out, nil
+	}
+	out[p.access()] = vlanFlags{PVID: true, Untagged: true}
+	return out, nil
+}
+
+func planL2(cfg *Config, st l2State) ([]l2Cmd, error) {
+	l := cfg.L2
+	if l == nil {
+		l = &L2Config{}
+	}
+	var cmds []l2Cmd
+	run := func(a ...string) { cmds = append(cmds, l2Cmd{Args: a}) }
+	soft := func(a ...string) { cmds = append(cmds, l2Cmd{Args: a, Soft: true}) }
+
+	// ---- which devices should exist
+	needSw := l.needsSwitch(cfg)
+	want := map[string]bool{}
+	if needSw {
+		want[switchBridge] = true
+	}
+	for _, b := range l.Bridges {
+		want[bridgeDev(b.ID)] = true
+	}
+	for _, ch := range l.Channels {
+		want[channelDev(ch.ID)] = true
+	}
+	var svis []int
+	for _, ic := range cfg.Interfaces {
+		if m := sviRE.FindStringSubmatch(ic.Name); m != nil {
+			id, _ := strconv.Atoi(m[1])
+			svis = append(svis, id)
+			want["vlan"+m[1]] = true
+		}
+	}
+	sort.Ints(svis)
+
+	// ---- remove what an earlier configuration created
+	var gone []string
+	for n, lk := range st.Links {
+		if managedRE.MatchString(n) && lk.Alias == l2Alias && !want[n] {
+			gone = append(gone, n)
+		}
+	}
+	sort.Slice(gone, func(i, j int) bool { // VLAN devices before the bridges under them
+		gi, gj := strings.HasPrefix(gone[i], "vlan"), strings.HasPrefix(gone[j], "vlan")
+		if gi != gj {
+			return gi
+		}
+		return gone[i] < gone[j]
+	})
+	for _, n := range gone {
+		run("ip", "link", "del", n)
+	}
+
+	// ---- port roles
+	roles := map[string]string{} // port -> master device
+	for i := range l.Ports {
+		p := &l.Ports[i]
+		switch {
+		case p.ChannelGroup != 0:
+			roles[p.Name] = channelDev(p.ChannelGroup)
+		case p.isSwitchport():
+			roles[p.Name] = switchBridge
+		case p.BridgeGroup != 0:
+			roles[p.Name] = bridgeDev(p.BridgeGroup)
+		}
+	}
+	// ports we enslaved before but no longer configured
+	var freed []string
+	for n, lk := range st.Links {
+		if lk.Master != "" && managedRE.MatchString(lk.Master) && roles[n] == "" && !managedRE.MatchString(n) {
+			if m, ok := st.Links[lk.Master]; ok && m.Alias == l2Alias {
+				freed = append(freed, n)
+			}
+		}
+	}
+	sort.Strings(freed)
+	for _, n := range freed {
+		run("ip", "link", "set", n, "nomaster")
+	}
+
+	// ---- bonds
+	chMode := map[int]string{}
+	for _, p := range l.Ports {
+		if p.ChannelGroup != 0 {
+			chMode[p.ChannelGroup] = p.ChannelMode
+		}
+	}
+	for _, ch := range l.Channels {
+		dev := channelDev(ch.ID)
+		mode, rate := "802.3ad", orStr(ch.LACPRate, "slow")
+		if chMode[ch.ID] == "on" {
+			mode, rate = "balance-xor", ""
+		}
+		hash := hashPolicy(l.LoadBalance)
+		if lk, ok := st.Links[dev]; ok && lk.Kind == "bond" && (lk.BondMode != mode || (rate != "" && lk.LACPRate != rate) || lk.Hash != hash) {
+			run("ip", "link", "del", dev)
+			delete(st.Links, dev)
+		}
+		if _, ok := st.Links[dev]; !ok {
+			a := []string{"ip", "link", "add", dev, "type", "bond", "mode", mode, "miimon", "100", "xmit_hash_policy", hash}
+			if rate != "" {
+				a = append(a, "lacp_rate", rate)
+			}
+			run(a...)
+		}
+		run("ip", "link", "set", dev, "alias", l2Alias)
+	}
+
+	// ---- bridges
+	bridgeOpts := func(stp int, prio, aging, fwd, hello, maxAge int) []string {
+		o := []string{"stp_state", strconv.Itoa(stp)}
+		if prio != 0 {
+			o = append(o, "priority", strconv.Itoa(prio))
+		}
+		o = append(o, "ageing_time", strconv.Itoa(aging*100))
+		if fwd != 0 {
+			o = append(o, "forward_delay", strconv.Itoa(fwd*100))
+		}
+		if hello != 0 {
+			o = append(o, "hello_time", strconv.Itoa(hello*100))
+		}
+		if maxAge != 0 {
+			o = append(o, "max_age", strconv.Itoa(maxAge*100))
+		}
+		return o
+	}
+	mkBridge := func(dev string, opts []string) {
+		if _, ok := st.Links[dev]; ok {
+			run(append([]string{"ip", "link", "set", dev, "type", "bridge"}, opts...)...)
+		} else {
+			run(append([]string{"ip", "link", "add", dev, "type", "bridge"}, opts...)...)
+		}
+		run("ip", "link", "set", dev, "alias", l2Alias)
+		run("ip", "link", "set", dev, "up")
+	}
+	if needSw {
+		stp, prio, fwd, hello, maxAge := 0, 0, 0, 0, 0
+		if s := l.STP; s != nil {
+			stp, prio, fwd, hello, maxAge = 1, s.Priority, s.ForwardTime, s.HelloTime, s.MaxAge
+			if prio == 0 {
+				prio = 32768
+			}
+			if s.Mode == "rstp" {
+				soft("rc-service", "mstpd", "start")
+			}
+		}
+		opts := bridgeOpts(stp, prio, orInt(l.MACAging, 300), fwd, hello, maxAge)
+		opts = append(opts, "vlan_filtering", "1")
+		if _, exists := st.Links[switchBridge]; !exists {
+			opts = append(opts, "vlan_default_pvid", "0") // no implicit VLAN 1 on ports
+		}
+		mkBridge(switchBridge, opts)
+		if s := l.STP; s != nil && s.Mode == "rstp" {
+			soft("mstpctl", "setforcevers", switchBridge, "rstp")
+		}
+	}
+	for _, b := range l.Bridges {
+		stp := 0
+		if b.STP {
+			stp = 1
+		}
+		mkBridge(bridgeDev(b.ID), bridgeOpts(stp, b.Priority, orInt(b.Aging, orInt(l.MACAging, 300)), 0, 0, 0))
+	}
+
+	// ---- SVIs
+	for _, id := range svis {
+		dev := "vlan" + strconv.Itoa(id)
+		if _, ok := st.Links[dev]; !ok {
+			run("ip", "link", "add", "link", switchBridge, "name", dev, "type", "vlan", "id", strconv.Itoa(id))
+		}
+		run("ip", "link", "set", dev, "alias", l2Alias)
+		run("bridge", "vlan", "add", "dev", switchBridge, "vid", strconv.Itoa(id), "self")
+		run("ip", "link", "set", dev, "up")
+	}
+
+	// ---- enslave: bond members first, then everything into bridges
+	var names []string
+	for n := range roles {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	for pass := 0; pass < 2; pass++ {
+		for _, n := range names {
+			m := roles[n]
+			isBond := strings.HasPrefix(m, "po")
+			if (pass == 0) != isBond {
+				continue
+			}
+			cur := st.Links[n].Master
+			if cur == m {
+				continue
+			}
+			if cur != "" {
+				run("ip", "link", "set", n, "nomaster")
+			}
+			if isBond {
+				run("ip", "link", "set", n, "down") // a bond only takes down interfaces
+			}
+			run("ip", "link", "set", n, "master", m)
+			run("ip", "link", "set", n, "up")
+		}
+		if pass == 0 {
+			for _, ch := range l.Channels {
+				run("ip", "link", "set", channelDev(ch.ID), "up")
+			}
+		}
+	}
+
+	// ---- per-port VLANs, spanning-tree and isolation settings
+	for i := range l.Ports {
+		p := &l.Ports[i]
+		m := roles[p.Name]
+		if m == "" || strings.HasPrefix(m, "po") {
+			continue
+		}
+		if m == switchBridge {
+			want, err := desiredVLANs(p)
+			if err != nil {
+				return nil, fmt.Errorf("interface %s: %w", p.Name, err)
+			}
+			have := st.PortVLANs[p.Name]
+			var del []int
+			for v, f := range have {
+				if w, ok := want[v]; !ok || w != f {
+					del = append(del, v)
+				}
+			}
+			sort.Ints(del)
+			for _, r := range vlanRanges(del) {
+				run("bridge", "vlan", "del", "dev", p.Name, "vid", r)
+			}
+			var tagged []int
+			for v, f := range want {
+				if h, ok := have[v]; ok && h == f {
+					continue
+				}
+				if f.PVID {
+					run("bridge", "vlan", "add", "dev", p.Name, "vid", strconv.Itoa(v), "pvid", "untagged")
+				} else {
+					tagged = append(tagged, v)
+				}
+			}
+			sort.Ints(tagged)
+			for _, r := range vlanRanges(tagged) {
+				run("bridge", "vlan", "add", "dev", p.Name, "vid", r)
+			}
+		}
+		onOff := func(b bool) string {
+			if b {
+				return "on"
+			}
+			return "off"
+		}
+		a := []string{"bridge", "link", "set", "dev", p.Name, "guard", onOff(p.BPDUGuard), "root_block", onOff(p.RootGuard),
+			"isolated", onOff(p.Protected)}
+		if p.STPCost != 0 {
+			a = append(a, "cost", strconv.Itoa(p.STPCost))
+		}
+		if p.STPPriority != 0 {
+			a = append(a, "priority", strconv.Itoa(p.STPPriority))
+		}
+		run(a...)
+		if l.STP != nil && l.STP.Mode == "rstp" {
+			soft("mstpctl", "setportadminedge", switchBridge, p.Name, map[bool]string{true: "yes", false: "no"}[p.PortFast])
+		}
+	}
+
+	// ---- static MAC entries
+	wantFDB := map[string]bool{}
+	for _, m := range l.StaticMACs {
+		dev := m.Interface
+		master := roles[dev]
+		if master == "" || strings.HasPrefix(master, "po") {
+			continue // the interface is not in a bridge (yet)
+		}
+		a := []string{"bridge", "fdb", "replace", strings.ToLower(m.MAC), "dev", dev, "master", "static"}
+		if m.VLAN != 0 && master == switchBridge {
+			a = append(a, "vlan", strconv.Itoa(m.VLAN))
+		}
+		run(a...)
+		wantFDB[fdbKey(m.MAC, m.VLAN, dev)] = true
+	}
+	var stale []string
+	for k := range st.StaticFDB {
+		if !wantFDB[k] {
+			stale = append(stale, k)
+		}
+	}
+	sort.Strings(stale)
+	for _, k := range stale {
+		f := strings.Split(k, "|")
+		a := []string{"bridge", "fdb", "del", f[0], "dev", f[2], "master"}
+		if f[1] != "0" {
+			a = append(a, "vlan", f[1])
+		}
+		soft(a...)
+	}
+	return cmds, nil
+}

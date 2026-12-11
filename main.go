@@ -31,6 +31,7 @@ type Router struct {
 	isis    *ISIS
 	bfd     *BFD
 	pim     *PIM
+	lldp    *LLDP
 	evpn    *EVPN
 	vrfs    *VRFs
 	dhcp    *DHCPServer
@@ -170,6 +171,9 @@ func run(cfg *Config, cfgPath string) (bool, error) {
 			}
 		}
 	}
+	if err := applyL2(cfg); err != nil {
+		slog.Warn("layer 2 configuration incomplete", "proto", "l2", "err", err)
+	}
 	for _, ic := range cfg.Interfaces {
 		for _, a := range ic.Addresses {
 			if err := addrReplace(ic.Name, netip.MustParsePrefix(a), 0, 0); err != nil {
@@ -271,6 +275,10 @@ func run(cfg *Config, cfgPath string) (bool, error) {
 			return fail(err)
 		}
 		go func() { errc <- r.dhcp.Run(ctx) }()
+	}
+	if cfg.L2 != nil && cfg.L2.LLDP != nil {
+		r.lldp = newLLDP(cfg)
+		go func() { errc <- r.lldp.Run(ctx) }()
 	}
 	if err := applySSH(cfg.SSH); err != nil {
 		slog.Warn("ssh server not configured", "proto", "ssh", "err", err)
@@ -568,6 +576,16 @@ func (r *Router) apiHandler() http.Handler {
 			return
 		}
 		js(w, r.ospf.Status())
+	})
+	mux.HandleFunc("/api/lldp", func(w http.ResponseWriter, _ *http.Request) {
+		if r.lldp == nil {
+			js(w, LLDPStatus{})
+			return
+		}
+		js(w, r.lldp.Status())
+	})
+	mux.HandleFunc("/api/l2", func(w http.ResponseWriter, _ *http.Request) {
+		js(w, collectL2(r.config(), realL2Source()))
 	})
 	mux.HandleFunc("/api/ssh", func(w http.ResponseWriter, _ *http.Request) {
 		js(w, sshStatus(r.config().SSH, sshRunning()))

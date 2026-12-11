@@ -49,7 +49,7 @@ var modePrompt = map[string]string{
 	modeOSPF: "config-router", modeOSPF6: "config-rtr", modeISIS: "config-router", modeDHCPPool: "dhcp-config",
 	modeEVPN: "config-evpn", modeVNI: "config-evpn-vni", modeFW: "config-fw",
 	modeVRF: "config-vrf", modeBGPVRF: "config-router-af",
-	modeBFD: "bfd", modeBFDPeer: "bfd-peer", modeBFDProf: "bfd-profile",
+	modeBFD: "bfd", modeBFDPeer: "bfd-peer", modeBFDProf: "bfd-profile", modeVLAN: "config-vlan",
 }
 
 // iosB is the interpreter state while a configuration is being parsed.
@@ -74,6 +74,7 @@ type iosB struct {
 	dnsListen   []string
 	dnsCache    int
 
+	vlan    int // current "vlan N"
 	bfdPeer int // current BFD peer / profile index
 	bfdProf int
 
@@ -1741,6 +1742,9 @@ func buildIOSGrammar() map[string]*cliNode {
 		kw("rule", "Add a filter rule", fwRuleChains()...),
 	)
 	addPolicyGrammar(g)
+	g[modeGlobal].children = append(g[modeGlobal].children, l2Global()...)
+	g[modeIf].children = append(g[modeIf].children, l2Interface()...)
+	g[modeVLAN] = l2VLANMode()
 	return g
 }
 
@@ -2005,6 +2009,9 @@ func (b *iosB) finish() error {
 			c.BGP.ListenRanges[i].Limit = b.listenLim
 		}
 	}
+	if c.L2 != nil {
+		sort.SliceStable(c.L2.Ports, func(i, j int) bool { return ifaceLess(c.L2.Ports[i].Name, c.L2.Ports[j].Name) })
+	}
 	if !b.sshOn {
 		c.SSH = nil // the other ssh lines stay in the text but do nothing
 	}
@@ -2103,6 +2110,8 @@ func renderIOS(c *Config) string {
 	}
 	sep()
 
+	renderL2Global(w, sep, c.L2)
+
 	// DNS
 	if d := c.DNS; d != nil {
 		w(0, "ip dns server")
@@ -2194,6 +2203,14 @@ func renderIOS(c *Config) string {
 				add(ic.Name, line)
 			} else {
 				add(ic.Name, "ipv6 address "+p.String())
+			}
+		}
+	}
+	if c.L2 != nil {
+		for _, p := range c.L2.Ports {
+			touch(p.Name)
+			for _, l := range l2InterfaceLines(p) {
+				add(p.Name, l)
 			}
 		}
 	}
