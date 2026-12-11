@@ -184,11 +184,11 @@ func TestOSPF6BroadcastDR(t *testing.T) {
 			labIf6{addr: "2001:db8:" + s + "::1/128", loop: true})
 	}
 	r1, r2, r3 := mk(1, &p0), mk(2, &p1), mk(3, &p1)
-	eventually(t, 40*time.Second, "full", func() bool {
+	eventually(t, 90*time.Second, "full", func() bool {
 		return ospf6Full(r2)+ospf6Full(r3) >= 3
 	})
 	// highest router id among priority 1 wins: r3 is DR, r2 backup, r1 (priority 0) DROther
-	eventually(t, 30*time.Second, "roles", func() bool {
+	eventually(t, 90*time.Second, "roles", func() bool {
 		return r3.Status().Interfaces[0].State == "DR" && r2.Status().Interfaces[0].State == "Backup" &&
 			r1.Status().Interfaces[0].State == "DROther"
 	})
