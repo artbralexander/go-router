@@ -1460,3 +1460,134 @@ The anchor is the same with `bgp listen range 0.0.0.0/0 peer-group MESH-DISCOVER
 - `neighbor PG auto-discover`.
 - Certificate field 10: ASN. `bgprouter mesh cert issue --asn N`.
 - Prefix-scoped TCP-AO/MD5 keys on listen ranges.
+
+## 21. Site ASN inside the site, anchors as route servers (2026-12-11)
+
+This refines section 20. Where the two differ, this section wins.
+
+### 21.1 One ASN per site, inside and out
+
+- **A site is one AS.** The go-router at the Internet edge and the site's own switches
+  and routers (core PEs, RR) share the site's ASN, and run iBGP among themselves.
+- **There is no shared core ASN.** Every site's AS is different, so routes from site A's
+  core reach site B's core with an AS path like `4200000001`, and nothing drops them.
+  Section 20.3's `as-override` advice is withdrawn. SoO stays only for sites with two
+  edge routers.
+- **Option A inside one AS:** the per-VRF session between go-router and its PE is
+  **iBGP**:
+  - **go-router side:** `next-hop-self` toward the PE, because remote site IDs are not
+    reachable inside the site. Mesh routes (learned over eBGP) go to the iBGP PE as
+    usual.
+  - **PE side (3850):**
+    - the go-router neighbor in the VRF address family must be a
+      `route-reflector-client`. Otherwise the PE will not send it VPN routes it learned
+      over iBGP from other PEs (iBGP split horizon). This is the PE-side setting to
+      document.
+    - `internal-vpn-client` (RFC 6368), where IOS-XE supports it, keeps the site-internal
+      attributes clean. It is optional.
+  - A site whose core uses a different ASN than its edge works too: the session is then
+    eBGP, and none of the above is needed.
+
+### 21.2 Anchors are route servers (RFC 7947)
+
+Anchors carry the discovery routes **and** the VPN routes. Each site has its VPN sessions
+with the anchors over `wg-ctl`, instead of with every other site, so
+`auto-discover` (section 20.2) is no longer needed.
+
+**Transparent by default:** toward a route-server client, the anchor
+- **does not prepend its ASN**;
+- **leaves the next hop unchanged**: the originating site's ID;
+- leaves MED and communities unchanged.
+
+So a VPN route from site A reaches site C looking as if A had sent it directly, and **C
+sends the traffic straight to A** over their WireGuard pair. The anchor only carries
+routes. It is never in the data path.
+
+**In the path only when traffic really passes through it.** A pair of sites with no
+direct path still needs to talk. The case that remains without NAT is **no common
+address family**: for example, site A is IPv4-only and site C is IPv6-only.
+
+For such a pair, the anchor serves **per-client views**. Toward C only, A's routes are
+sent with:
+- **next hop = the anchor's site ID**;
+- **the anchor's ASN prepended**, so the path shows the extra hop and its length counts
+  in best-path selection.
+
+The anchor then forwards that traffic itself: it has `wg-<vrf>` for the VRFs its
+certificate allows, decrypts from A and re-encrypts to C. Every other client still gets
+A's routes transparently.
+
+**Deciding direct versus through the anchor:**
+- **v1, from the endpoint records:** a pair is direct when the two sites have a common
+  address family that `path-preference` allows.
+- **Later, from data-plane feedback:** sites report to the anchor (mesh control
+  protocol) when a pair's handshake fails although a family matches, for example
+  because of an ISP filtering IPv6. The anchor then moves that pair into the relayed
+  view, and moves it back once the sites report the direct path working again.
+
+**Several anchors:** each one is an independent route server. A client keeps one path
+per anchor. Because the RDs are per site (section 18.2), the same prefix from two sites
+stays two routes and is never hidden.
+
+**Trust impact:** a relaying anchor sees the plaintext of the pairs it relays. Its
+certificate's allowed VRFs limit this. An anchor whose certificate allows no VRFs can
+still be a route server, but cannot relay; its unreachable pairs then stay unreachable,
+and say so in `show wireguard mesh paths`.
+
+### 21.3 What the client must accept
+
+- **First-AS check:** a route from a route server starts with the originating site's AS,
+  not the anchor's. FRR and Cisco reject that by default (enforce-first-as). Neighbors
+  marked as route servers skip the check: `neighbor X route-server` on the client side,
+  which go-router sets automatically for `wireguard mesh` anchors.
+- **Next hop:** the next hop is not the session peer. That is fine, because
+  `next-hop wireguard-overlay` resolves it through the site table, never through the
+  session.
+
+### 21.4 Configuration
+
+Site B (AS 4200000002):
+
+```
+router bgp 4200000002
+ neighbor ANCHORS peer-group
+ neighbor ANCHORS remote-as external
+ neighbor ANCHORS route-server               ! no first-AS check, keep next hops
+ neighbor ANCHORS ebgp-multihop 2
+ neighbor ANCHORS update-source Loopback0
+ neighbor ANCHORS transport overlay
+ neighbor 10.255.255.1 peer-group ANCHORS     ! anchor site IDs, inside wg-ctl
+ neighbor 10.255.255.2 peer-group ANCHORS
+ ! discovery peers (public anchor addresses) as in section 20.4
+ address-family vpnv4
+  neighbor ANCHORS activate
+  neighbor ANCHORS send-community extended
+  neighbor ANCHORS next-hop wireguard-overlay
+ address-family ipv4 vrf RED
+  neighbor 10.0.100.2 remote-as 4200000002     ! site core PE, iBGP
+  neighbor 10.0.100.2 next-hop-self
+```
+
+Anchor (AS 4200000100):
+
+```
+router bgp 4200000100
+ bgp listen range 10.255.0.0/16 peer-group SITES-VPN   ! site IDs, over wg-ctl
+ neighbor SITES-VPN peer-group
+ neighbor SITES-VPN remote-as external
+ neighbor SITES-VPN route-server-client
+ neighbor SITES-VPN transport overlay
+ address-family vpnv4
+  neighbor SITES-VPN activate
+  neighbor SITES-VPN next-hop wireguard-overlay
+```
+
+### 21.5 New work from this section
+
+| Item | Where |
+|---|---|
+| `neighbor X route-server-client`: no AS prepend, next hop, MED and communities unchanged (RFC 7947) | `bgp_rib.go` export |
+| Per-client views on the anchor for pairs without a direct path (next-hop-self plus prepend for those clients only) | export, using the site table |
+| `neighbor X route-server` on clients: skip the first-AS check (adding that check for normal eBGP neighbors as well, as FRR and Cisco do) | `bgp.go` receive |
+| Anchor `wg-<vrf>` relaying for its allowed VRFs | milestone c |
+| Pair-failure feedback from sites to anchors | later, with the mesh control protocol |
