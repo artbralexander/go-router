@@ -57,3 +57,11 @@ write memory
 
 The daemon creates the Linux account (login shell: the router CLI), writes `sshd_config`
 and restarts `sshd`. See [configuration.md](configuration.md#ssh-server).
+
+## Layer 2 on the VM
+
+The kernel modules `bridge`, `8021q` and `bonding` load at boot, so VLANs, trunks, bridge
+groups, spanning tree and LACP port-channels work on additional Hyper-V network adapters
+(`make-vm.ps1 -ExtraNics N`, which turns on MAC address spoofing). See [layer2.md](layer2.md).
+In Hyper-V, set the adapters' VLAN mode to **Trunk** (`Set-VMNetworkAdapterVlan -Trunk -AllowedVlanIdList 1-4094 -NativeVlanId 0`)
+if you want the VM to see tagged frames.
