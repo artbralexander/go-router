@@ -1,0 +1,335 @@
+package main
+
+import (
+	"encoding/binary"
+	"errors"
+	"net/netip"
+	"time"
+)
+
+// PIM version 2 packet formats (RFC 7761) for IPv4. These encoders carry no
+// build tags and are unit-tested on every platform.
+
+const (
+	pimHello        = 0
+	pimRegister     = 1
+	pimRegisterStop = 2
+	pimJoinPrune    = 3
+	pimBootstrap    = 4
+	pimAssert       = 5
+
+	pimProto = 103
+
+	pimOptHoldtime   = 1
+	pimOptLANDelay   = 2
+	pimOptDRPriority = 19
+	pimOptGenID      = 20
+	pimOptAddrList   = 24
+)
+
+var allPIMRouters = netip.MustParseAddr("224.0.0.13")
+
+var errPIMShort = errors.New("short PIM packet")
+
+// pimMessage frames a PIM message with its header and checksum. Register
+// messages checksum only the first 8 bytes (RFC 7761 4.9).
+func pimMessage(typ byte, body []byte) []byte {
+	b := make([]byte, 4, 4+len(body))
+	b[0] = 2<<4 | typ
+	b = append(b, body...)
+	n := len(b)
+	if typ == pimRegister && n > 8 {
+		n = 8
+	}
+	binary.BigEndian.PutUint16(b[2:], ipChecksum(b[:n]))
+	return b
+}
+
+// pimParse validates the header and checksum and returns the type and body.
+func pimParse(b []byte) (typ byte, body []byte, err error) {
+	if len(b) < 4 {
+		return 0, nil, errPIMShort
+	}
+	if b[0]>>4 != 2 {
+		return 0, nil, errors.New("not PIM version 2")
+	}
+	typ = b[0] & 0x0f
+	n := len(b)
+	if typ == pimRegister && n > 8 {
+		n = 8
+	}
+	if ipChecksum(b[:n]) != 0 {
+		return 0, nil, errors.New("PIM checksum")
+	}
+	return typ, b[4:], nil
+}
+
+// ---------------------------------------------------------------- Hello
+
+type pimHelloMsg struct {
+	Holdtime   uint16 // seconds; 0xffff = never expire; 0 = neighbor is going down
+	DRPriority uint32
+	HasDRPrio  bool
+	GenID      uint32
+	HasGenID   bool
+	LANDelay   uint16 // propagation delay (ms), 15 bits
+	OverrideMS uint16
+	TrackingT  bool
+	HasLAN     bool
+	Secondary  []netip.Addr
+}
+
+func appendOpt(b []byte, typ uint16, v []byte) []byte {
+	b = binary.BigEndian.AppendUint16(b, typ)
+	b = binary.BigEndian.AppendUint16(b, uint16(len(v)))
+	return append(b, v...)
+}
+
+func (h *pimHelloMsg) encode() []byte {
+	var b []byte
+	b = appendOpt(b, pimOptHoldtime, binary.BigEndian.AppendUint16(nil, h.Holdtime))
+	if h.HasLAN {
+		v := h.LANDelay & 0x7fff
+		if h.TrackingT {
+			v |= 0x8000
+		}
+		b = appendOpt(b, pimOptLANDelay, binary.BigEndian.AppendUint16(binary.BigEndian.AppendUint16(nil, v), h.OverrideMS))
+	}
+	if h.HasDRPrio {
+		b = appendOpt(b, pimOptDRPriority, binary.BigEndian.AppendUint32(nil, h.DRPriority))
+	}
+	if h.HasGenID {
+		b = appendOpt(b, pimOptGenID, binary.BigEndian.AppendUint32(nil, h.GenID))
+	}
+	if len(h.Secondary) > 0 {
+		var v []byte
+		for _, a := range h.Secondary {
+			v = appendEncUnicast(v, a)
+		}
+		b = appendOpt(b, pimOptAddrList, v)
+	}
+	return pimMessage(pimHello, b)
+}
+
+func parsePIMHello(body []byte) (*pimHelloMsg, error) {
+	h := &pimHelloMsg{}
+	for len(body) > 0 {
+		if len(body) < 4 {
+			return nil, errPIMShort
+		}
+		t, l := binary.BigEndian.Uint16(body), int(binary.BigEndian.Uint16(body[2:]))
+		if len(body) < 4+l {
+			return nil, errPIMShort
+		}
+		v := body[4 : 4+l]
+		body = body[4+l:]
+		switch {
+		case t == pimOptHoldtime && l == 2:
+			h.Holdtime = binary.BigEndian.Uint16(v)
+		case t == pimOptDRPriority && l == 4:
+			h.DRPriority, h.HasDRPrio = binary.BigEndian.Uint32(v), true
+		case t == pimOptGenID && l == 4:
+			h.GenID, h.HasGenID = binary.BigEndian.Uint32(v), true
+		case t == pimOptLANDelay && l == 4:
+			x := binary.BigEndian.Uint16(v)
+			h.LANDelay, h.TrackingT, h.HasLAN = x&0x7fff, x&0x8000 != 0, true
+			h.OverrideMS = binary.BigEndian.Uint16(v[2:])
+		case t == pimOptAddrList:
+			for len(v) >= 6 {
+				if v[0] == 1 && v[1] == 0 {
+					h.Secondary = append(h.Secondary, addr4(v[2:6]))
+				}
+				v = v[6:]
+			}
+		}
+	}
+	return h, nil
+}
+
+// ---------------------------------------------------------------- encoded addresses
+
+func appendEncUnicast(b []byte, a netip.Addr) []byte {
+	b = append(b, 1, 0)
+	x := a.As4()
+	return append(b, x[:]...)
+}
+
+func appendEncGroup(b []byte, g netip.Addr, bits int) []byte {
+	b = append(b, 1, 0, 0, byte(bits))
+	x := g.As4()
+	return append(b, x[:]...)
+}
+
+// source flags in an encoded source address
+const (
+	pimSrcS = 0x04 // sparse
+	pimSrcW = 0x02 // wildcard: the address is an RP, the entry is (*,G)
+	pimSrcR = 0x01 // RP-tree
+)
+
+func appendEncSource(b []byte, a netip.Addr, flags byte) []byte {
+	b = append(b, 1, 0, flags, 32)
+	x := a.As4()
+	return append(b, x[:]...)
+}
+
+func parseEncUnicast(b []byte) (netip.Addr, []byte, error) {
+	if len(b) < 6 || b[0] != 1 || b[1] != 0 {
+		return netip.Addr{}, nil, errPIMShort
+	}
+	return addr4(b[2:6]), b[6:], nil
+}
+
+func parseEncGroup(b []byte) (netip.Addr, int, []byte, error) {
+	if len(b) < 8 || b[0] != 1 || b[1] != 0 {
+		return netip.Addr{}, 0, nil, errPIMShort
+	}
+	return addr4(b[4:8]), int(b[3]), b[8:], nil
+}
+
+func parseEncSource(b []byte) (netip.Addr, byte, []byte, error) {
+	if len(b) < 8 || b[0] != 1 || b[1] != 0 {
+		return netip.Addr{}, 0, nil, errPIMShort
+	}
+	return addr4(b[4:8]), b[2], b[8:], nil
+}
+
+// ---------------------------------------------------------------- Join/Prune
+
+// pimSrc is one source entry of a Join/Prune group: a plain (S,G) source, the RP
+// of a (*,G) entry (Wildcard), or an (S,G,rpt) entry (RPT).
+type pimSrc struct {
+	Addr     netip.Addr
+	Wildcard bool
+	RPT      bool
+}
+
+type pimJPGroup struct {
+	Group  netip.Addr
+	Joins  []pimSrc
+	Prunes []pimSrc
+}
+
+type pimJoinPruneMsg struct {
+	Upstream netip.Addr
+	Holdtime uint16
+	Groups   []pimJPGroup
+}
+
+func (s pimSrc) flags() byte {
+	f := byte(pimSrcS)
+	if s.Wildcard {
+		f |= pimSrcW | pimSrcR
+	}
+	if s.RPT {
+		f |= pimSrcR
+	}
+	return f
+}
+
+func (m *pimJoinPruneMsg) encode() []byte {
+	b := appendEncUnicast(nil, m.Upstream)
+	b = append(b, 0, byte(len(m.Groups)))
+	b = binary.BigEndian.AppendUint16(b, m.Holdtime)
+	for _, g := range m.Groups {
+		b = appendEncGroup(b, g.Group, 32)
+		b = binary.BigEndian.AppendUint16(b, uint16(len(g.Joins)))
+		b = binary.BigEndian.AppendUint16(b, uint16(len(g.Prunes)))
+		for _, s := range g.Joins {
+			b = appendEncSource(b, s.Addr, s.flags())
+		}
+		for _, s := range g.Prunes {
+			b = appendEncSource(b, s.Addr, s.flags())
+		}
+	}
+	return pimMessage(pimJoinPrune, b)
+}
+
+func parsePIMJoinPrune(body []byte) (*pimJoinPruneMsg, error) {
+	up, rest, err := parseEncUnicast(body)
+	if err != nil {
+		return nil, err
+	}
+	if len(rest) < 4 {
+		return nil, errPIMShort
+	}
+	m := &pimJoinPruneMsg{Upstream: up, Holdtime: binary.BigEndian.Uint16(rest[2:])}
+	n := int(rest[1])
+	rest = rest[4:]
+	src := func(rest []byte, cnt int) ([]pimSrc, []byte, error) {
+		var out []pimSrc
+		for i := 0; i < cnt; i++ {
+			a, f, r, err := parseEncSource(rest)
+			if err != nil {
+				return nil, nil, err
+			}
+			out = append(out, pimSrc{Addr: a, Wildcard: f&pimSrcW != 0, RPT: f&pimSrcR != 0 && f&pimSrcW == 0})
+			rest = r
+		}
+		return out, rest, nil
+	}
+	for i := 0; i < n; i++ {
+		g, _, r, err := parseEncGroup(rest)
+		if err != nil {
+			return nil, err
+		}
+		if len(r) < 4 {
+			return nil, errPIMShort
+		}
+		nj, np := int(binary.BigEndian.Uint16(r)), int(binary.BigEndian.Uint16(r[2:]))
+		r = r[4:]
+		jg := pimJPGroup{Group: g}
+		if jg.Joins, r, err = src(r, nj); err != nil {
+			return nil, err
+		}
+		if jg.Prunes, r, err = src(r, np); err != nil {
+			return nil, err
+		}
+		rest = r
+		m.Groups = append(m.Groups, jg)
+	}
+	return m, nil
+}
+
+// ---------------------------------------------------------------- Register
+
+type pimRegisterMsg struct {
+	Border, Null bool
+	Packet       []byte // the encapsulated data packet (empty for a null register)
+}
+
+func (m *pimRegisterMsg) encode() []byte {
+	var f byte
+	if m.Border {
+		f |= 0x80
+	}
+	if m.Null {
+		f |= 0x40
+	}
+	b := []byte{f, 0, 0, 0}
+	return pimMessage(pimRegister, append(b, m.Packet...))
+}
+
+func parsePIMRegister(body []byte) (*pimRegisterMsg, error) {
+	if len(body) < 4 {
+		return nil, errPIMShort
+	}
+	return &pimRegisterMsg{Border: body[0]&0x80 != 0, Null: body[0]&0x40 != 0, Packet: body[4:]}, nil
+}
+
+func encodePIMRegisterStop(group, source netip.Addr) []byte {
+	b := appendEncGroup(nil, group, 32)
+	return pimMessage(pimRegisterStop, appendEncUnicast(b, source))
+}
+
+func parsePIMRegisterStop(body []byte) (group, source netip.Addr, err error) {
+	g, _, r, err := parseEncGroup(body)
+	if err != nil {
+		return
+	}
+	s, _, err := parseEncUnicast(r)
+	return g, s, err
+}
+
+// holdtime helper: the Join/Prune holdtime for a send period.
+func pimHoldFor(period time.Duration) uint16 { return uint16(period.Seconds() * 3.5) }
