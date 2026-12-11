@@ -1,0 +1,138 @@
+# Layer 2: switching, bridging and LLDP
+
+bgprouter can act as a switch as well as a router: VLANs with access and trunk ports,
+SVIs, classic transparent bridge groups, spanning tree, LACP port-channels, a MAC table
+and LLDP. The commands follow IOS. Everything is applied to the Linux bridge, VLAN and
+bonding code with `ip` and `bridge` (iproute2), so the dataplane is the kernel's.
+
+| Feature | Command | Linux object |
+|---|---|---|
+| VLAN database | `vlan 10` / `name users` | names only; VLANs exist when a port carries them |
+| Switch ports | `switchport mode access\|trunk` | ports of the VLAN-aware bridge `sw0` |
+| SVI | `interface vlan10` + `ip address` | VLAN device `vlan10` on `sw0` |
+| Bridge group | `bridge 1 protocol ieee`, `bridge-group 1` | VLAN-unaware bridge `bg1` |
+| Port-channel | `channel-group 1 mode active\|passive\|on` | bond `po1` (802.3ad or balance-xor) |
+| Spanning tree | `spanning-tree mode stp` | kernel STP on `sw0` / `bgN` |
+| MAC table | `mac address-table aging-time`, `static` | bridge FDB |
+| LLDP | `lldp run` | built-in agent (AF_PACKET, ethertype 0x88cc) |
+
+## Switch ports and VLANs
+
+```
+vlan 10
+ name users
+vlan 20
+ name servers
+!
+interface eth1
+ switchport mode access
+ switchport access vlan 10
+ spanning-tree portfast
+!
+interface eth2
+ switchport mode trunk
+ switchport trunk allowed vlan 10,20,30-32     ! default: all VLANs
+ switchport trunk native vlan 20               ! default 1; untagged frames use it
+!
+interface vlan10                                ! SVI: the router's address in VLAN 10
+ ip address 10.10.0.1 255.255.255.0
+```
+
+- A bare `switchport` is an access port in VLAN 1. `switchport access vlan N` implies
+  access mode and `switchport trunk ...` implies trunk mode.
+- The bridge has no implicit VLAN 1: a port carries exactly the VLANs configured. If a
+  trunk's native VLAN is not in its allowed list, untagged frames are dropped.
+- A switch port cannot have an IP address; put it on the `vlanN` interface. SVIs route
+  between VLANs when `ip routing` is on (the default).
+- `switchport protected` isolates a port from other protected ports (kernel `isolated`).
+- Only one VLAN-aware bridge exists (`sw0`), like a Cisco switch.
+
+## Bridge groups
+
+```
+bridge 1 protocol ieee          ! spanning tree on (omit for none)
+bridge 1 priority 100
+bridge 1 aging-time 60
+!
+interface eth3
+ bridge-group 1
+interface bg1                   ! the routed (BVI-like) side of the group
+ ip address 10.50.0.1 255.255.255.0
+```
+
+`show bridge` lists groups and members.
+
+## Port-channels
+
+```
+port-channel 1 lacp rate fast               ! or: interface po1 / lacp rate fast
+port-channel load-balance src-dst-ip        ! src-mac, dst-mac, src-dst-mac, src-dst-ip, src-dst-port
+interface eth4
+ channel-group 1 mode active                ! active/passive: LACP; on: static
+interface po1
+ switchport mode trunk                      ! the channel is the switch port, not its members
+```
+
+Members of one channel must all use LACP or all be static. `show etherchannel summary`
+shows `po1(SU)` and each member as `(P)` bundled, `(I)` stand-alone or `(D)` down.
+
+## Spanning tree
+
+```
+spanning-tree mode stp                ! 802.1D in the kernel
+spanning-tree priority 4096           ! multiples of 4096, default 32768
+spanning-tree forward-time 15 / hello-time 2 / max-age 20
+interface eth1
+ spanning-tree portfast | bpduguard enable | guard root | cost N | port-priority N
+```
+
+`show spanning-tree` prints the root and bridge IDs and each port's role and state
+(`Root/Desg/Altn`, `FWD/BLK/LRN/LIS`). `mode rstp` (alias `rapid-pvst`) additionally runs
+`mstpd` if it is installed; the kernel's STP is the 802.1D protocol, so without `mstpd`
+convergence takes `2 x forward-time`. `portfast` takes effect with `mstpd` only.
+
+## MAC table
+
+```
+mac address-table aging-time 300              ! seconds, 0 = never age
+mac address-table static 0011.2233.4455 vlan 10 interface eth1
+```
+
+`show mac address-table [vlan N] [interface X] [dynamic|static]`. Static entries that
+are removed from the configuration are removed from the bridge.
+
+## LLDP
+
+```
+lldp run
+lldp timer 30         ! seconds between advertisements
+lldp holdtime 120     ! TTL advertised
+interface eth1
+ no lldp transmit
+ no lldp receive
+```
+
+Advertises chassis (MAC), port (interface name), TTL, port description, system name and
+description, capabilities (router, plus bridge on switch ports) and the first IPv4
+address. Neighbors are shown with `show lldp neighbors [detail|IFACE]`; `show lldp` shows
+timers and counters. LLDP runs on Ethernet interfaces except loopback, `sw0`, `bgN`,
+`vlanN` and `poN` (a bond's member ports speak LLDP). Interoperability is tested with
+`lldpd` in [lab/l2](../lab/l2).
+
+## Show commands
+
+`show vlan [brief|id N]`, `show interfaces switchport [IFACE]`, `show spanning-tree`,
+`show mac address-table`, `show etherchannel summary`, `show bridge`, `show lldp`,
+`show lldp neighbors`. The API is `/api/l2` and `/api/lldp`.
+
+## What the daemon owns
+
+Devices named `sw0`, `bgN`, `poN` and `vlanN` that it creates carry the interface alias
+`bgprouter-l2`; on a configuration change it removes such devices that are no longer
+configured, and releases ports that left the configuration. Devices with those names that
+it did not create are never removed. Failed commands are logged as `layer 2 command failed`.
+
+## Not implemented
+
+Per-VLAN spanning tree (PVST+/MST instances), VTP, 802.1X, port security (MAC limits),
+storm control, QinQ and private VLANs other than `switchport protected`.

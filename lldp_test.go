@@ -95,11 +95,12 @@ type lldpHub struct {
 }
 
 type hubConn struct {
-	hub  *lldpHub
-	name string
-	in   chan []byte
-	done chan struct{}
-	sent [][]byte
+	hub      *lldpHub
+	name     string
+	in       chan []byte
+	done     chan struct{}
+	sent     [][]byte
+	failNext int // receive errors to return first (a link flap)
 }
 
 func (h *lldpHub) open(i lldpIface) (lldpConn, error) {
@@ -125,6 +126,13 @@ func (c *hubConn) Send(pdu []byte) error {
 }
 
 func (c *hubConn) Recv(buf []byte) (int, error) {
+	c.hub.mu.Lock()
+	if c.failNext > 0 {
+		c.failNext--
+		c.hub.mu.Unlock()
+		return 0, fmt.Errorf("network is down")
+	}
+	c.hub.mu.Unlock()
 	select {
 	case b := <-c.in:
 		return copy(buf, b), nil
@@ -297,4 +305,26 @@ func TestCLIShowLLDP(t *testing.T) {
 	if got = cliRun(t, c2, out2, "show lldp neighbors"); !strings.Contains(got, "LLDP is not enabled") {
 		t.Errorf("disabled: %s", got)
 	}
+}
+
+func TestLLDPSurvivesReceiveErrors(t *testing.T) {
+	hub := &lldpHub{conns: map[string]*hubConn{}, links: map[string]string{"a-eth0": "b-eth0", "b-eth0": "a-eth0"}}
+	a, stopA := lldpAgent(t, "ra", "a-eth0", 1, "", hub)
+	_, stopB := lldpAgent(t, "rb", "b-eth0", 2, "", hub)
+	defer stopA()
+	defer stopB()
+	lldpWait(t, "neighbor", func() bool { return len(a.Status().Neighbors) == 1 })
+	// a link flap: the socket errors once, then works again; the agent must keep listening
+	hub.mu.Lock()
+	hub.conns["a-eth0"].failNext = 2
+	hub.mu.Unlock()
+	hub.conns["a-eth0"].in <- (&LLDPDU{ChassisSub: 4, ChassisID: []byte{2, 0, 0, 0, 0, 9}, PortSub: 5, PortID: []byte("z"), TTL: 30}).Encode()
+	lldpWait(t, "neighbor learned after the receive errors", func() bool {
+		for _, n := range a.Status().Neighbors {
+			if n.PortID == "z" {
+				return true
+			}
+		}
+		return false
+	})
 }

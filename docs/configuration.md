@@ -478,3 +478,12 @@ username admin ssh public-key ssh-ed25519 AAAA... comment
 `show ip ssh` shows the state. At least one user is required. Root cannot log in over SSH;
 `no ip ssh server` stops the service and removes the accounts bgprouter created. The
 existing `username NAME secret PASSWORD` (no `ssh`) is the web UI login and is unchanged.
+
+## Layer 2
+
+VLANs, switch ports, bridge groups, port-channels, spanning tree, the MAC table and LLDP
+are configured as in IOS and described in [layer2.md](layer2.md): `vlan N`,
+`switchport mode access|trunk`, `switchport access vlan`, `switchport trunk allowed|native vlan`,
+`switchport protected`, `bridge N protocol ieee`, `bridge-group N`, `channel-group N mode`,
+`port-channel N lacp rate`, `port-channel load-balance`, `spanning-tree ...`,
+`mac address-table ...`, `lldp run|timer|holdtime`, `no lldp transmit|receive`.

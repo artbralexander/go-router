@@ -207,6 +207,8 @@ checks for MPLS forwarding.
 | [sys_linux.go](sys_linux.go), [netlink_msg.go](netlink_msg.go) | Netlink socket, route messages (tables, onlink, MPLS encap), sysctls. |
 | [cli.go](cli.go), [cli_show.go](cli_show.go), [cli_config.go](cli_config.go), [lineedit.go](lineedit.go) | Exec-mode command tree, show output, `configure terminal`, line editor. |
 | [web.go](web.go), [webui/](webui/) | HTTP API helpers and the embedded single-page UI. |
+| [l2_config.go](l2_config.go), [l2_plan.go](l2_plan.go), [l2_exec.go](l2_exec.go), [l2_status.go](l2_status.go), [ios_l2.go](ios_l2.go), [cli_l2.go](cli_l2.go) | Layer 2: model and validation, `planL2` (pure: config + kernel state -> `ip`/`bridge` commands), executor and kernel readers, status for `show`, IOS grammar. See [docs/layer2.md](docs/layer2.md); lab in `lab/l2`. |
+| [lldp.go](lldp.go), [lldp_pkt.go](lldp_pkt.go), [lldp_sock_linux.go](lldp_sock_linux.go) | LLDP agent, TLV codec, AF_PACKET socket. |
 | dhcp, dns, ra, wan, firewall `.go` | Home-router services. |
 
 ## How things fit together

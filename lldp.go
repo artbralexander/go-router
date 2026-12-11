@@ -275,10 +275,18 @@ func (l *LLDP) rxLoop(p *lldpPort) {
 		if err != nil {
 			select {
 			case <-p.stop:
+				return
 			default:
-				slog.Debug("lldp: receive failed", "proto", "lldp", "if", p.iface.Name, "err", err)
 			}
-			return
+			// a link flap makes the packet socket report ENETDOWN once; it works again when
+			// the link returns, so keep reading
+			slog.Debug("lldp: receive failed", "proto", "lldp", "if", p.iface.Name, "err", err)
+			select {
+			case <-p.stop:
+				return
+			case <-time.After(200 * time.Millisecond):
+			}
+			continue
 		}
 		l.handle(p, buf[:n])
 	}

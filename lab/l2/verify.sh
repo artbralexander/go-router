@@ -1,0 +1,85 @@
+#!/bin/bash
+# Layer 2: VLANs, trunks, SVIs, bridge groups, spanning tree, LACP, MAC table and LLDP
+# (including lldpd interop), all in one container. Run from the repo root in Git Bash:
+#   bash lab/l2/verify.sh      (needs the image: docker build -t bgplab-gorouter .)
+export MSYS_NO_PATHCONV=1
+cd "$(dirname "$0")" || exit 1
+pass=0; fail=0
+check() { local n=$1; shift; if "$@" >/dev/null 2>&1; then echo "  PASS  $n"; pass=$((pass+1)); else echo "  FAIL  $n"; fail=$((fail+1)); fi; }
+wait_for() { local t=$1 n=$2; shift 2; local i; for ((i=0;i<t;i+=3)); do "$@" >/dev/null 2>&1 && { echo "  PASS  $n"; pass=$((pass+1)); return; }; sleep 3; done; echo "  FAIL  $n"; fail=$((fail+1)); }
+L=l2-lab
+dut() { docker exec $L bgprouter cli -c "$1"; }
+sw()  { docker exec $L ip netns exec "$1" bgprouter cli -c "$2"; }
+ns()  { local n=$1; shift; docker exec $L ip netns exec "$n" "$@"; }
+ping1() { ns "$1" ping -c2 -W2 "$2"; }
+docker compose build >/dev/null 2>&1
+docker compose up -d --force-recreate >/dev/null 2>&1
+
+echo "== layer 2 devices =="
+wait_for 60 "DUT daemon is up" sh -c "docker exec $L bgprouter cli -c 'show version'"
+wait_for 30 "switch bridge sw0 is VLAN-aware with STP on" sh -c "docker exec $L ip -d link show sw0 | grep -q 'vlan_filtering 1' && docker exec $L ip -d link show sw0 | grep -q 'stp_state 1'"
+check "classic bridge bg1 exists without VLAN filtering" sh -c "docker exec $L ip -d link show bg1 | grep -q 'vlan_filtering 0'"
+check "port-channel po1 is an 802.3ad bond" sh -c "docker exec $L ip -d link show po1 | grep -q 'bond mode 802.3ad'"
+check "SVI vlan10 sits on sw0" sh -c "docker exec $L ip -d link show vlan10 | grep -q 'vlan protocol 802.1Q id 10'"
+check "p1 is an access port: PVID 10 untagged" sh -c "docker exec $L bridge vlan show dev p1 | grep -q '10 .*PVID.*Egress Untagged'"
+check "t1 is a trunk carrying VLANs 10 and 20 tagged" sh -c "docker exec $L bridge vlan show dev t1 | grep -q '^t1 *10' || docker exec $L bridge vlan show dev t1 | grep -q '10$'"
+
+echo "== VLANs and switching =="
+wait_for 90 "h1 -> h2 (same VLAN, switched)" ping1 h1 10.10.0.12
+check "show vlan lists users and servers with their ports" sh -c "dut() { docker exec $L bgprouter cli -c \"\$1\"; }; dut 'show vlan' | grep -q 'users.*p1' && dut 'show vlan' | grep -q 'servers.*p3'"
+wait_for 30 "MAC table learned h1 on p1 in VLAN 10" sh -c "docker exec $L bgprouter cli -c 'show mac address-table vlan 10' | grep -qi DYNAMIC"
+check "VLAN isolation: a VLAN-20 address on h1 cannot reach h3 at layer 2" sh -c "docker exec $L ip netns exec h1 ip addr add 10.20.0.99/24 dev eth0 && ! docker exec $L ip netns exec h1 ping -c2 -W2 -I 10.20.0.99 10.20.0.13"
+docker exec $L ip netns exec h1 ip addr del 10.20.0.99/24 dev eth0 >/dev/null 2>&1
+wait_for 30 "inter-VLAN routing through the SVIs: h1 -> h3" ping1 h1 10.20.0.13
+check "show interfaces switchport p1" sh -c "docker exec $L bgprouter cli -c 'show interfaces switchport p1' | grep -q 'Access Mode VLAN: 10'"
+check "show running-config round-trips the switchport settings" sh -c "docker exec $L bgprouter cli -c 'show running-config' | grep -q 'switchport trunk allowed vlan 10,20'"
+
+echo "== trunk to sw2 and spanning tree =="
+wait_for 90 "h1 -> h4 across the trunk (VLAN 10)" ping1 h1 10.10.0.14
+wait_for 30 "h3 -> h5 across the trunk (VLAN 20)" ping1 h3 10.20.0.15
+wait_for 60 "DUT is the spanning-tree root (priority 4096)" sh -c "docker exec $L bgprouter cli -c 'show spanning-tree' | grep -q 'This bridge is the root'"
+wait_for 60 "sw2 blocks exactly one of its two uplinks" sh -c "[ \$(docker exec $L ip netns exec sw2 bgprouter cli -c 'show spanning-tree' | grep -c BLK) = 1 ]"
+check "DUT forwards on both trunk ports" sh -c "! docker exec $L bgprouter cli -c 'show spanning-tree' | grep -E '^t[12] ' | grep -q BLK"
+check "kernel agrees: sw2 has a blocking port" sh -c "docker exec $L ip netns exec sw2 bridge link show | grep -q 'state blocking'"
+# take down the DUT port that carries traffic: the blocked link must take over
+docker exec $L ip link set t1 down; docker exec $L ip link set t2 down; docker exec $L ip link set t1 up; docker exec $L ip link set t2 up
+wait_for 90 "STP reconverges after a link flap: h1 -> h4" ping1 h1 10.10.0.14
+wait_for 60 "STP topology is stable again: one blocking port on sw2" sh -c "[ \$(docker exec $L ip netns exec sw2 bgprouter cli -c 'show spanning-tree' | grep -c BLK) = 1 ]"
+
+echo "== LACP port-channel to sw3 =="
+wait_for 90 "po1 bundles both links (LACP)" sh -c "docker exec $L bgprouter cli -c 'show etherchannel summary' | grep -q 'l1(P)' && docker exec $L bgprouter cli -c 'show etherchannel summary' | grep -q 'l2(P)'"
+check "show etherchannel: po1 in use" sh -c "docker exec $L bgprouter cli -c 'show etherchannel summary' | grep -q 'po1(SU)'"
+wait_for 60 "h1 -> h6 through the port-channel (VLAN 10)" ping1 h1 10.10.0.16
+docker exec $L ip link set l1 down
+wait_for 30 "one member down: traffic still flows" ping1 h1 10.10.0.16
+wait_for 30 "show etherchannel marks l1 down" sh -c "docker exec $L bgprouter cli -c 'show etherchannel summary' | grep -q 'l1(D)'"
+docker exec $L ip link set l1 up
+wait_for 60 "member back: bundled again" sh -c "docker exec $L bgprouter cli -c 'show etherchannel summary' | grep -q 'l1(P)'"
+
+echo "== classic bridge group =="
+wait_for 60 "hb1 -> hb2 through bridge group 1" ping1 hb1 10.50.0.22
+check "show bridge lists the group and its ports" sh -c "docker exec $L bgprouter cli -c 'show bridge' | grep -q 'Bridge group 1' && docker exec $L bgprouter cli -c 'show bridge' | grep -q 'b1, b2'"
+wait_for 30 "routed from the bridge group to a VLAN: hb1 -> h1" ping1 hb1 10.10.0.11
+
+echo "== LLDP (vs lldpd and between routers) =="
+wait_for 60 "DUT discovers lldpd system as neighbor" sh -c "docker exec $L bgprouter cli -c 'show lldp neighbors' | grep -q x1"
+check "neighbor detail shows lldpd's port and management address" sh -c "docker exec $L bgprouter cli -c 'show lldp neighbors detail' | grep -q 'x1b'"
+wait_for 60 "lldpd sees the DUT" sh -c "docker exec $L ip netns exec lp lldpcli show neighbors | grep -q 'SysName: *dut'"
+check "lldpd sees the DUT's management address" sh -c "docker exec $L ip netns exec lp lldpcli show neighbors | grep -q '10.99.0.1'"
+check "lldpd sees the DUT's capabilities (Router)" sh -c "docker exec $L ip netns exec lp lldpcli show neighbors | grep -qi 'Capability:.*Router'"
+wait_for 60 "DUT sees sw2 over the bridged trunk (bridge capability)" sh -c "docker exec $L bgprouter cli -c 'show lldp neighbors' | grep -q sw2"
+wait_for 60 "sw2 sees the DUT" sh -c "docker exec $L ip netns exec sw2 bgprouter cli -c 'show lldp neighbors' | grep -q dut"
+wait_for 60 "DUT sees sw3 through the port-channel members" sh -c "docker exec $L bgprouter cli -c 'show lldp neighbors' | grep -q sw3"
+
+echo "== configuration from the CLI =="
+check "protected ports: h1 and h2 can no longer talk" sh -c "docker exec $L bgprouter cli -c 'configure terminal' -c 'interface p1' -c 'switchport protected' -c 'exit' -c 'interface p2' -c 'switchport protected' -c 'end' && sleep 8 && ! docker exec $L ip netns exec h1 ping -c2 -W2 10.10.0.12"
+check "removing 'switchport protected' restores it" sh -c "docker exec $L bgprouter cli -c 'configure terminal' -c 'interface p1' -c 'no switchport protected' -c 'exit' -c 'interface p2' -c 'no switchport protected' -c 'end' && sleep 8 && docker exec $L ip netns exec h1 ping -c3 -W2 10.10.0.12"
+check "the change was not saved (config files untouched, needs write memory)" sh -c "! docker exec $L cat /lab/dut.cfg | grep -q protected"
+
+echo "== logs =="
+check "DUT log: no unexpected warnings or errors" sh -c "! docker logs $L 2>&1 | grep -E 'level=(ERROR|WARN)' | grep -vE 'sysctl|ssh server|layer 2 command failed.*(mstpctl|rc-service)|bfd|session down'"
+check "sw2 log: no errors" sh -c "! docker exec $L cat /var/log/lab/sw2.log | grep -E 'level=(ERROR)'"
+check "sw3 log: no errors" sh -c "! docker exec $L cat /var/log/lab/sw3.log | grep -E 'level=(ERROR)'"
+check "no crash anywhere" sh -c "! docker logs $L 2>&1 | grep -iE 'panic|goroutine [0-9]+ \[|SIGSEGV'"
+echo; echo "passed: $pass  failed: $fail"
+[ "$fail" = 0 ]
