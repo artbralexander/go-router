@@ -446,3 +446,35 @@ as JSON.
 - `show ip interface [NAME]`, `show ip protocols`, `show logging`, `show running-config interface NAME`, `show tech-support`.
 - `ping [vrf V] DEST [repeat N] [size N] [timeout N] [source ADDR|IFACE] [df-bit]` prints IOS-style `!!!!!` output.
 - `enable` and `disable` are accepted and do nothing.
+
+## Saving the configuration
+
+`configure terminal` applies changes to the running router but does **not** write them to
+the configuration file; only `write memory` (or `write`, `copy running-config
+startup-config`) does. Restarting the daemon or the machine returns to the saved
+configuration, so a change that locks you out is undone by a reboot. `show running-config`
+shows what runs; `show startup-config` shows what is saved. The web UI and the HTTP API
+(`POST /api/config`) still save immediately; the CLI posts with `?save=0` and saves with
+`POST /api/config/save`. If an unsaved configuration fails to start, the router goes back
+to the saved one.
+
+## SSH server
+
+SSH uses the system's OpenSSH (`sshd`, e.g. `apk add openssh-server`); the VM image has it
+installed. bgprouter writes `sshd_config`, creates one Linux account per `username ... ssh`
+line with the router CLI as its login shell, and restarts the service.
+
+```
+ip ssh server                       ! enables SSH (without it the lines below do nothing)
+ip ssh port 2222                    ! default 22
+ip ssh listen-address 10.0.0.1      ! repeatable; default all addresses
+ip ssh authentication-retries 3     ! 1-6
+ip ssh time-out 120                 ! seconds to log in, 1-600
+no ip ssh password-authentication   ! public keys only
+username admin ssh secret PASSWORD  ! plaintext is stored as a SHA-512 ($6$) hash
+username admin ssh public-key ssh-ed25519 AAAA... comment
+```
+
+`show ip ssh` shows the state. At least one user is required. Root cannot log in over SSH;
+`no ip ssh server` stops the service and removes the accounts bgprouter created. The
+existing `username NAME secret PASSWORD` (no `ssh`) is the web UI login and is unchanged.

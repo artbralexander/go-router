@@ -42,3 +42,18 @@ DHCP; the other interfaces are left alone for the router configuration.
 - Logs go to `/var/log/bgprouter.log` (`show logging` in the CLI). `rc-service bgprouter restart` restarts the daemon.
 - IPv4/IPv6 forwarding and the VRF L3 master sysctls are enabled in `/etc/sysctl.d/90-router.conf`;
   `vrf`, `vxlan`, `bridge` and `nf_tables` load at boot.
+
+## SSH
+
+OpenSSH is installed but off. Turn it on from the CLI:
+
+```
+configure terminal
+ ip ssh server
+ username admin ssh secret MyPassword
+end
+write memory
+```
+
+The daemon creates the Linux account (login shell: the router CLI), writes `sshd_config`
+and restarts `sshd`. See [configuration.md](configuration.md#ssh-server).

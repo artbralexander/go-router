@@ -13,7 +13,7 @@ cp -r /etc/apk/keys $R/etc/apk/
 echo "https://dl-cdn.alpinelinux.org/alpine/v3.21/main" > $R/etc/apk/repositories
 echo "https://dl-cdn.alpinelinux.org/alpine/v3.21/community" >> $R/etc/apk/repositories
 apk add --root $R --initdb --no-scripts alpine-base linux-virt mkinitfs openrc \
-  iproute2 iputils tcpdump nftables ca-certificates-bundle e2fsprogs dosfstools >/dev/null
+  iproute2 iputils tcpdump nftables ca-certificates-bundle e2fsprogs dosfstools openssh-server openssh-keygen >/dev/null
 
 install -m 0755 /in/bgprouter $R/usr/local/bin/bgprouter
 install -m 0755 /in/routershell $R/usr/local/bin/routershell
@@ -41,11 +41,13 @@ net.ipv6.conf.all.forwarding = 1
 net.ipv4.tcp_l3mdev_accept = 1
 net.ipv4.udp_l3mdev_accept = 1
 net.ipv4.conf.all.rp_filter = 0
+net.ipv4.ping_group_range = 0 2147483647
 N
 cat > $R/etc/motd <<'N'
 
   bgprouter VM - you are in the router CLI (log in as "linux" for a Linux shell).
   Configuration: /etc/bgprouter/config.json   Log: /var/log/bgprouter.log
+  Enable SSH: "ip ssh server" + "username NAME ssh secret PASSWORD", then "write memory".
   Change the passwords with "passwd" from the Linux shell.
 
 N
