@@ -34,8 +34,10 @@ DHCP; the other interfaces are left alone for the router configuration.
 
 ## First boot
 
-- Login `root`, password `bgprouter` (change it with `passwd`).
-- `bgprouter cli` opens the CLI; the default configuration (`/etc/bgprouter/config.json`)
+- Login `root`, password `bgprouter`: the login shell is the router CLI (`vm/routershell`),
+  and leaving it logs out. Login `linux` (same password, uid 0) gives an ordinary Linux
+  shell; change both passwords with `passwd` there.
+- The default configuration (`/etc/bgprouter/config.json`)
   only sets the router id `10.255.255.1`.
 - Logs go to `/var/log/bgprouter.log` (`show logging` in the CLI). `rc-service bgprouter restart` restarts the daemon.
 - IPv4/IPv6 forwarding and the VRF L3 master sysctls are enabled in `/etc/sysctl.d/90-router.conf`;

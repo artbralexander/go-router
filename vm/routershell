@@ -1,0 +1,3 @@
+#!/bin/sh
+# Login shell of the router: the Cisco-style CLI. Leaving it ends the session.
+exec /usr/local/bin/bgprouter cli "$@"

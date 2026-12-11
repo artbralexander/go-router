@@ -9,6 +9,6 @@ docker image inspect bgplab-gorouter >/dev/null 2>&1 || docker build -t bgplab-g
 c=$(docker create bgplab-gorouter)
 docker cp "$c:/usr/local/bin/bgprouter" vm/stage/bgprouter
 docker rm "$c" >/dev/null
-cp vm/config.json vm/bgprouter.initd vm/stage/
+cp vm/config.json vm/routershell vm/bgprouter.initd vm/stage/
 docker run --rm --privileged -v "$PWD/vm/stage:/in:ro" -v "$OUT:/out" -v "$PWD/vm/mkimage.sh:/mkimage.sh:ro" \
   alpine:3.21 sh /mkimage.sh

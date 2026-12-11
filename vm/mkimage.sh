@@ -16,6 +16,7 @@ apk add --root $R --initdb --no-scripts alpine-base linux-virt mkinitfs openrc \
   iproute2 iputils tcpdump nftables ca-certificates-bundle e2fsprogs dosfstools >/dev/null
 
 install -m 0755 /in/bgprouter $R/usr/local/bin/bgprouter
+install -m 0755 /in/routershell $R/usr/local/bin/routershell
 install -m 0755 /in/bgprouter.initd $R/etc/init.d/bgprouter
 mkdir -p $R/etc/bgprouter $R/var/lib/bgprouter
 cp /in/config.json $R/etc/bgprouter/config.json
@@ -43,13 +44,14 @@ net.ipv4.conf.all.rp_filter = 0
 N
 cat > $R/etc/motd <<'N'
 
-  bgprouter VM - run "bgprouter cli" for the Cisco-style CLI.
+  bgprouter VM - you are in the router CLI (log in as "linux" for a Linux shell).
   Configuration: /etc/bgprouter/config.json   Log: /var/log/bgprouter.log
-  Change the root password with "passwd".
+  Change the passwords with "passwd" from the Linux shell.
 
 N
 # serial console as well as the Hyper-V video console
-grep -q ttyS0 $R/etc/inittab || echo 'ttyS0::respawn:/sbin/getty -L 115200 ttyS0 vt100' >> $R/etc/inittab
+sed -i '/ttyS0/d' $R/etc/inittab
+echo 'ttyS0::respawn:/sbin/getty -L 115200 ttyS0 vt100' >> $R/etc/inittab
 mkdir -p $R/etc/mkinitfs/features.d
 printf 'kernel/drivers/hv\nkernel/drivers/scsi/hv_storvsc.ko*\nkernel/drivers/scsi/scsi_transport_fc.ko*\n' > $R/etc/mkinitfs/features.d/hyperv.modules
 echo 'features="base ext4 scsi ata virtio hyperv"' > $R/etc/mkinitfs/mkinitfs.conf
@@ -66,6 +68,11 @@ mkinitfs -o /boot/initramfs-virt $K
 C
 HASH=$(openssl passwd -6 bgprouter)
 sed -i "s|^root:[^:]*:|root:$HASH:|" $R/etc/shadow
+# root logs straight into the router CLI; user "linux" (uid 0) gets a Linux shell
+sed -i 's|^root:\(.*\):[^:]*$|root:\1:/usr/local/bin/routershell|' $R/etc/passwd; grep '^root' $R/etc/passwd
+echo /usr/local/bin/routershell >> $R/etc/shells
+echo 'linux:x:0:0:linux shell:/root:/bin/ash' >> $R/etc/passwd
+echo "linux:$HASH:19000:0:::::" >> $R/etc/shadow
 for p in dev sys proc; do umount $R/$p; done
 
 TOTAL=$((SIZE_MB*1024*1024))
