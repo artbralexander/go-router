@@ -44,6 +44,7 @@ type OSPF6 struct {
 	nextID   uint32
 	rx       chan ospf6Rx
 
+	bfd       *BFD
 	ctx       context.Context
 	pending   []OSPF6IfaceConf
 	lastWatch time.Time
@@ -85,6 +86,7 @@ type ospf6Iface struct {
 }
 
 type ospf6Nbr struct {
+	bfdStop func()
 	ifc     *ospf6Iface
 	rid     uint32
 	addr    netip.Addr // its link-local address
@@ -581,7 +583,33 @@ func (o *OSPF6) setNbrState(n *ospf6Nbr, st int) {
 	o.log.Info("neighbor state", "if", n.ifc.ifc.Name, "nbr", u32ToAddr(n.rid), "from", nbrStateNames[old], "to", nbrStateNames[st])
 	if old == nbrFull || st == nbrFull {
 		o.dirty = true
+		o.bfdSync(n)
 	}
+}
+
+// bfdSync starts or stops the BFD watch as the neighbor enters or leaves Full.
+func (o *OSPF6) bfdSync(n *ospf6Nbr) {
+	if n.state != nbrFull {
+		if n.bfdStop != nil {
+			n.bfdStop()
+			n.bfdStop = nil
+		}
+		return
+	}
+	if o.bfd == nil || !n.ifc.cfg.BFD || n.bfdStop != nil || !n.addr.IsValid() {
+		return
+	}
+	n.bfdStop = o.bfd.Watch(n.addr, n.ifc.ifc.LL, n.ifc.ifc.Name, false, "", func(up bool) {
+		if up {
+			return
+		}
+		o.mu.Lock()
+		defer o.mu.Unlock()
+		if n.state > nbrDown {
+			o.log.Warn("bfd down, dropping neighbor", "if", n.ifc.ifc.Name, "nbr", u32ToAddr(n.rid))
+			o.nbrDown(n)
+		}
+	})
 }
 
 func (o *OSPF6) nbrDown(n *ospf6Nbr) {

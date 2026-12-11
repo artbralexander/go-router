@@ -133,7 +133,7 @@ func TestIOSRoundTrip(t *testing.T) {
 		"router bgp 65001", " timers bgp 10 30", " neighbor 10.91.1.3 remote-as 65002", " neighbor 10.91.1.3 description frr-bgp",
 		"  network 172.16.0.0 mask 255.255.255.0", "  network 2001:db8:172::/64", "  redistribute ospf",
 		" address-family l2vpn evpn\n  neighbor 10.91.4.3 activate",
-		"interface 10.91.2.2\n ip ospf 1 area 0.0.0.0\n ip ospf cost 10", "interface 172.16.0.1",
+		"interface 10.91.2.2\n ip ospf 1 area 0.0.0.0\n ip ospf bfd\n ip ospf cost 10", "interface 172.16.0.1",
 		"router ospf 1\n passive-interface 172.16.0.1", "router isis\n net 49.0001.0000.0000.0001.00\n hostname go-router",
 		"l2vpn evpn\n vtep source 10.91.4.2\n vni 10100\n  route-target both 65000:10100\n  member interface h1",
 	} {

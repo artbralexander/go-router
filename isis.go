@@ -166,6 +166,7 @@ type ISIS struct {
 	openSock func(*ifaceInfo) (frameConn, error)
 	resolve  func(name, addr string) (*ifaceInfo, error)
 
+	bfd       *BFD
 	ctx       context.Context
 	pending   []pendingCircuit // interfaces that are missing and retried
 	lastWatch time.Time
@@ -263,6 +264,7 @@ type isisAdj struct {
 	lanID   [7]byte
 	areas   [][]byte
 	ctype   uint8
+	bfdStop []func()
 	seenUs  bool // broadcast: our MAC is listed in the neighbor's hello
 }
 

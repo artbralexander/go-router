@@ -93,6 +93,11 @@ wait_for 60 "customer -> ISP2 (v6)" ping6 cust 2001:db8:300::1 2001:db8:2:ffff::
 check "core loopbacks reachable (v4): c3 -> c4 and c1 -> e2" sh -c "docker exec n-c3 ping -c2 -W1 10.255.0.4 && docker exec n-c1 ping -c2 -W1 10.255.0.6"
 check "core loopbacks reachable (v6): c3 -> c4 and c1 -> e2" sh -c "docker exec n-c3 ping -6 -c2 -W1 fd00:255::4 && docker exec n-c1 ping -6 -c2 -W1 fd00:255::6"
 
+# linkset NODE SUBNET-PREFIX up|down: take the interface holding that subnet down or up
+# (docker network disconnect cannot be undone while the router has learned a route for the subnet).
+linkset() {
+  docker exec "$1" sh -c "ip -o -4 addr show | awk '/inet $2/{print \$2}' | cut -d@ -f1 | xargs -r -I{} ip link set {} $3" >/dev/null
+}
 isis_up() { # node, count
   if [[ "$GO" == *" $1 "* ]]; then [ "$(cli "$1" "show isis neighbor" | grep -c ' UP ')" -ge "$2" ]
   else [ "$(vt "$1" "show isis neighbor" | grep -c ' Up ')" -ge "$2" ]; fi; }
@@ -113,10 +118,10 @@ wait_for 60 "i3 (Go) -> ISP2 across the core (v6)" ping6 i3 fd00:255::33 2001:db
 wait_for 60 "ISP2 -> i3 (v4)" ping4 isp2 100.2.255.1 10.255.0.33
 wait_for 60 "ISP2 -> i2 (v6)" ping6 isp2 2001:db8:2:ffff::1 fd00:255::32
 echo "-- IS-IS: link i2-i3 fails; traffic reroutes through i1"
-docker network disconnect bgpnet_l15 n-i3 >/dev/null
+linkset n-i3 10.100.15. down
 wait_for 60 "i3 -> i2 still works around the failed link (v4)" docker exec n-i3 ping -c2 -W1 10.255.0.32
 wait_for 60 "i3 -> i2 still works around the failed link (v6)" docker exec n-i3 ping -6 -c2 -W1 fd00:255::32
-docker network connect --ip 10.100.15.12 --ip6 fd00:100:15::12 bgpnet_l15 n-i3 >/dev/null
+linkset n-i3 10.100.15. up
 wait_for 90 "link restored: i2 sees i3 adjacency again" isis_up i2 2
 echo "-- IS-IS: border router i1 goes down"
 docker stop n-i1 >/dev/null
@@ -141,12 +146,12 @@ timed "ISP1 back: $N IPv6 prefixes reach the customer again" 180 ge6 cust "$ISP1
 wait_for 90 "ISP1 preferred again (local-pref) at c4" best_via c4 203.0.113.0/24 65100
 
 echo "== failure: link between route reflector c1 and edge e1 =="
-docker network disconnect bgpnet_l5 n-c1 >/dev/null
+linkset n-c1 10.100.5. down
 wait_for 60 "IGP detours: c1 still reaches e1 loopback (v4)" docker exec n-c1 ping -c2 -W1 10.255.0.5
 wait_for 60 "IGP detours: c1 still reaches e1 loopback (v6)" docker exec n-c1 ping -6 -c2 -W1 fd00:255::5
 check "iBGP sessions survive the link loss" established c1 10
 check "ISP routes still installed at c1 after the detour" ge4 c1 "$ISP1_4" "$N"
-docker network connect --ip 10.100.5.12 --ip6 fd00:100:5::12 bgpnet_l5 n-c1 >/dev/null
+linkset n-c1 10.100.5. up
 wait_for 90 "link restored: c1 has OSPF neighbor e1 again (v2)" ospf4_ge c1 3
 wait_for 90 "link restored: c1 has OSPF neighbor e1 again (v3)" ospf6_ge c1 3
 

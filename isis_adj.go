@@ -266,7 +266,44 @@ func (s *ISIS) recvP2PHello(c *isisCircuit, b []byte, mac net.HardwareAddr) {
 	}
 }
 
+// bfdSync watches an adjacency's IPv4 and link-local IPv6 addresses with BFD
+// while it is Up, and drops the adjacency when BFD reports the neighbor down.
+func (s *ISIS) bfdSync(c *isisCircuit, a *isisAdj) {
+	if a.state != adjUp {
+		for _, f := range a.bfdStop {
+			f()
+		}
+		a.bfdStop = nil
+		return
+	}
+	if s.bfd == nil || !c.cfg.BFD || a.bfdStop != nil {
+		return
+	}
+	watch := func(peer, local netip.Addr) {
+		a.bfdStop = append(a.bfdStop, s.bfd.Watch(peer, local, c.ifc.Name, false, "", func(up bool) {
+			if up {
+				return
+			}
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			for _, x := range c.adjs {
+				if x == a && a.state == adjUp {
+					s.log.Warn("bfd down, dropping adjacency", "if", c.ifc.Name, "nbr", s.name(a.sys))
+					s.adjDown(c, a)
+				}
+			}
+		}))
+	}
+	if len(a.ipv4) > 0 && c.ifc.Addr.IsValid() {
+		watch(a.ipv4[0], c.ifc.Addr)
+	}
+	if len(a.ipv6) > 0 && c.ifc.LL.IsValid() {
+		watch(a.ipv6[0], c.ifc.LL)
+	}
+}
+
 func (s *ISIS) logAdj(c *isisCircuit, a *isisAdj, old int) {
+	defer s.bfdSync(c, a)
 	{
 		s.log.Info("adjacency", "if", c.ifc.Name, "nbr", s.name(a.sys), "level", a.mask, "from", adjStateNm[old], "to", adjStateNm[a.state])
 	}
@@ -395,6 +432,10 @@ func (s *ISIS) adjDown(c *isisCircuit, a *isisAdj) {
 		s.markDirty()
 		s.markSPF()
 	}
+	for _, f := range a.bfdStop {
+		f()
+	}
+	a.bfdStop = nil
 	if !c.lan {
 		c.ls = newCircuitLevels()
 		return

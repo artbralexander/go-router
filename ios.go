@@ -39,6 +39,9 @@ const (
 	modeFW       = "config-fw"
 	modeVRF      = "config-vrf"
 	modeBGPVRF   = "config-router-af-vrf"
+	modeBFD      = "config-bfd"
+	modeBFDPeer  = "config-bfd-peer"
+	modeBFDProf  = "config-bfd-profile"
 )
 
 var modePrompt = map[string]string{
@@ -46,6 +49,7 @@ var modePrompt = map[string]string{
 	modeOSPF: "config-router", modeOSPF6: "config-rtr", modeISIS: "config-router", modeDHCPPool: "dhcp-config",
 	modeEVPN: "config-evpn", modeVNI: "config-evpn-vni", modeFW: "config-fw",
 	modeVRF: "config-vrf", modeBGPVRF: "config-router-af",
+	modeBFD: "bfd", modeBFDPeer: "bfd-peer", modeBFDProf: "bfd-profile",
 }
 
 // iosB is the interpreter state while a configuration is being parsed.
@@ -68,6 +72,9 @@ type iosB struct {
 	dnsOn       bool
 	dnsListen   []string
 	dnsCache    int
+
+	bfdPeer int // current BFD peer / profile index
+	bfdProf int
 
 	rmName string // current route-map
 	rmIdx  int
@@ -617,6 +624,12 @@ func buildIOSGrammar() map[string]*cliNode {
 				}
 				return nil
 			})),
+		kw("bfd", "Bidirectional Forwarding Detection").enter(modeBFD).set(func(b *iosB, _ []string) error {
+			if b.c.BFD == nil {
+				b.c.BFD = &BFDConfig{}
+			}
+			return nil
+		}),
 		kw("firewall", "Stateful firewall policy").enter(modeFW).set(func(b *iosB, _ []string) error { b.fw(); return nil }),
 	)
 
@@ -723,6 +736,7 @@ func buildIOSGrammar() map[string]*cliNode {
 							return nil
 						}),
 					)),
+				kw("bfd", "Fast failure detection with BFD").set(func(b *iosB, _ []string) error { b.ospfIf(b.iface).BFD = true; return nil }),
 				kw("cost", "Interface cost",
 					param("<1-65535>", "Cost").set(func(b *iosB, t []string) error { b.ospfIf(b.iface).Cost = atoi(t[3]); return nil })),
 				kw("priority", "Router priority",
@@ -804,6 +818,7 @@ func buildIOSGrammar() map[string]*cliNode {
 							return nil
 						}),
 					)),
+				kw("bfd", "Fast failure detection with BFD").set(func(b *iosB, _ []string) error { b.ospf6If(b.iface).BFD = true; return nil }),
 				kw("cost", "Interface cost",
 					param("<1-65535>", "Cost").set(func(b *iosB, t []string) error { b.ospf6If(b.iface).Cost = atoi(t[3]); return nil })),
 				kw("priority", "Router priority",
@@ -994,6 +1009,13 @@ func buildIOSGrammar() map[string]*cliNode {
 				set(nb(func(n *NeighborConfig, _ []string) error { n.EBGPMultihop = 255; return nil })),
 			kw("ttl-security", "BGP ttl security check",
 				kw("hops", "Maximum number of hops", param("<1-254>", "Hop count").set(nb(func(n *NeighborConfig, t []string) error { n.TTLSecurity = atoi(t[4]); return nil })))),
+			kw("bfd", "Tie this neighbor to a BFD session",
+				kw("profile", "BFD profile", param("WORD", "Profile name").set(nb(func(n *NeighborConfig, t []string) error { n.BFD, n.BFDProfile = true, t[4]; return nil }))),
+			).set(nb(func(n *NeighborConfig, _ []string) error { n.BFD = true; return nil })),
+			kw("fall-over", "Session failover on peer failure",
+				kw("bfd", "Detect failure with BFD",
+					kw("profile", "BFD profile", param("WORD", "Profile name").set(nb(func(n *NeighborConfig, t []string) error { n.BFD, n.BFDProfile = true, t[5]; return nil }))),
+				).set(nb(func(n *NeighborConfig, _ []string) error { n.BFD = true; return nil }))),
 			kw("graceful-restart-disable", "Disable the graceful restart capability toward this neighbor").set(nb(func(n *NeighborConfig, _ []string) error { n.GracefulRestartDisable = true; return nil })),
 			kw("disable-connected-check", "One-hop away EBGP peer using loopback address").set(nb(func(n *NeighborConfig, _ []string) error { n.DisableConnectedCheck = true; return nil })),
 			kw("password", "Set a password",
@@ -1352,6 +1374,76 @@ func buildIOSGrammar() map[string]*cliNode {
 				).set(leaseTime),
 			).set(leaseTime)),
 	)
+
+	// ---- bfd
+	bfdSettings := func(get func(b *iosB) *BFDProfile) []*cliNode {
+		return []*cliNode{
+			kw("detect-multiplier", "Configure the detection multiplier",
+				param("<2-255>", "Multiplier").set(func(b *iosB, t []string) error { get(b).DetectMult = atoi(t[1]); return nil })),
+			kw("receive-interval", "Minimum interval between received BFD control packets",
+				param("<10-60000>", "Milliseconds").set(func(b *iosB, t []string) error { get(b).MinRx = atoi(t[1]); return nil })),
+			kw("transmit-interval", "Minimum interval between transmitted BFD control packets",
+				param("<10-60000>", "Milliseconds").set(func(b *iosB, t []string) error { get(b).MinTx = atoi(t[1]); return nil })),
+			kw("passive-mode", "Do not send packets until the peer does").set(func(b *iosB, _ []string) error { get(b).Passive = true; return nil }),
+			kw("shutdown", "Disable this entry").set(func(b *iosB, _ []string) error { get(b).Shutdown = true; return nil }),
+		}
+	}
+	bfdPeerAt := func(b *iosB) *BFDPeerConf { return &b.c.BFD.Peers[b.bfdPeer] }
+	peerSet := func(b *iosB, t []string) error {
+		pc := BFDPeerConf{Address: t[1]}
+		for i := 2; i < len(t); i++ {
+			switch t[i] {
+			case "multihop":
+				pc.Multihop = true
+			case "local-address":
+				i++
+				if i < len(t) {
+					pc.LocalAddress = t[i]
+				}
+			case "interface":
+				i++
+				if i < len(t) {
+					pc.Interface = t[i]
+				}
+			}
+		}
+		for i, x := range b.c.BFD.Peers {
+			if x.Address == pc.Address && x.LocalAddress == pc.LocalAddress && x.Interface == pc.Interface && x.Multihop == pc.Multihop {
+				b.bfdPeer = i
+				return nil
+			}
+		}
+		b.c.BFD.Peers = append(b.c.BFD.Peers, pc)
+		b.bfdPeer = len(b.c.BFD.Peers) - 1
+		return nil
+	}
+	g[modeBFD] = kw("", "",
+		kw("peer", "Configure a BFD peer",
+			param("WORD", "Peer IP address",
+				kw("multihop", "Multihop session",
+					kw("local-address", "Local address", param("WORD", "Local IP address").enter(modeBFDPeer).set(peerSet))),
+				kw("local-address", "Local address", param("WORD", "Local IP address",
+					kw("interface", "Interface", param("WORD", "Interface name").enter(modeBFDPeer).set(peerSet))).enter(modeBFDPeer).set(peerSet)),
+				kw("interface", "Interface", param("WORD", "Interface name").enter(modeBFDPeer).set(peerSet)),
+			).enter(modeBFDPeer).set(peerSet)),
+		kw("profile", "Configure a BFD profile",
+			param("WORD", "Profile name").enter(modeBFDProf).set(func(b *iosB, t []string) error {
+				for i, x := range b.c.BFD.Profiles {
+					if x.Name == t[1] {
+						b.bfdProf = i
+						return nil
+					}
+				}
+				b.c.BFD.Profiles = append(b.c.BFD.Profiles, BFDProfile{Name: t[1]})
+				b.bfdProf = len(b.c.BFD.Profiles) - 1
+				return nil
+			})),
+	)
+	g[modeBFDPeer] = kw("", "", append(bfdSettings(func(b *iosB) *BFDProfile { return &bfdPeerAt(b).BFDProfile }),
+		kw("profile", "Use a named profile", param("WORD", "Profile name").set(func(b *iosB, t []string) error { bfdPeerAt(b).Profile = t[1]; return nil })),
+		kw("description", "Describe the peer", param("LINE", "Text").set(func(b *iosB, t []string) error { bfdPeerAt(b).Description = t[1]; return nil })),
+	)...)
+	g[modeBFDProf] = kw("", "", bfdSettings(func(b *iosB) *BFDProfile { return &b.c.BFD.Profiles[b.bfdProf] })...)
 
 	// ---- l2vpn evpn
 	g[modeEVPN] = kw("", "",
@@ -1886,6 +1978,9 @@ func renderIOS(c *Config) string {
 			} else {
 				touch(ref)
 			}
+			if i.BFD {
+				add(ref, "ip ospf bfd")
+			}
 			if i.Network != "" && i.Network != "broadcast" {
 				add(ref, "ip ospf network "+i.Network)
 			}
@@ -1923,6 +2018,9 @@ func renderIOS(c *Config) string {
 			}
 			if i.Priority != nil {
 				add(i.Name, fmt.Sprintf("ipv6 ospf priority %d", *i.Priority))
+			}
+			if i.BFD {
+				add(i.Name, "ipv6 ospf bfd")
 			}
 			if i.HelloInterval != 0 {
 				add(i.Name, fmt.Sprintf("ipv6 ospf hello-interval %d", i.HelloInterval))
@@ -2214,6 +2312,51 @@ func renderIOS(c *Config) string {
 		}
 		for _, r := range is.Redistribute {
 			w(1, "redistribute %s", r)
+		}
+		sep()
+	}
+	if bf := c.BFD; bf != nil {
+		w(0, "bfd")
+		bset := func(d int, p BFDProfile) {
+			if p.DetectMult != 0 {
+				w(d, "detect-multiplier %d", p.DetectMult)
+			}
+			if p.MinRx != 0 {
+				w(d, "receive-interval %d", p.MinRx)
+			}
+			if p.MinTx != 0 {
+				w(d, "transmit-interval %d", p.MinTx)
+			}
+			if p.Passive {
+				w(d, "passive-mode")
+			}
+			if p.Shutdown {
+				w(d, "shutdown")
+			}
+		}
+		for _, p := range bf.Profiles {
+			w(1, "profile %s", p.Name)
+			bset(2, p)
+		}
+		for _, p := range bf.Peers {
+			line := "peer " + p.Address
+			if p.Multihop {
+				line += " multihop"
+			}
+			if p.LocalAddress != "" {
+				line += " local-address " + p.LocalAddress
+			}
+			if p.Interface != "" {
+				line += " interface " + p.Interface
+			}
+			w(1, "%s", line)
+			if p.Profile != "" {
+				w(2, "profile %s", p.Profile)
+			}
+			if p.Description != "" {
+				w(2, "description %s", p.Description)
+			}
+			bset(2, p.BFDProfile)
 		}
 		sep()
 	}
@@ -2542,6 +2685,13 @@ func renderNeighborOptions(w func(int, string, ...any), n NeighborConfig) {
 	}
 	if n.GracefulRestartDisable {
 		w(1, "neighbor %s graceful-restart-disable", n.Address)
+	}
+	if n.BFD {
+		if n.BFDProfile != "" {
+			w(1, "neighbor %s bfd profile %s", n.Address, n.BFDProfile)
+		} else {
+			w(1, "neighbor %s bfd", n.Address)
+		}
 	}
 	if n.Password != "" {
 		w(1, "neighbor %s password %s", n.Address, n.Password)

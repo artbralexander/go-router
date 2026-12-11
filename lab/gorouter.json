@@ -38,7 +38,9 @@
         ],
         "route_map_in": "FROM-FRR",
         "route_map_out": "TO-FRR",
-        "soft_reconfiguration_inbound": true
+        "soft_reconfiguration_inbound": true,
+        "bfd": true,
+        "bfd_profile": "lab"
       },
       {
         "address": "10.91.4.3",
@@ -66,7 +68,8 @@
           "type": "md5",
           "key": "labospf",
           "key_id": 1
-        }
+        },
+        "bfd": true
       },
       {
         "address": "10.91.6.2",
@@ -263,7 +266,18 @@
       {
         "name": "fd00:91:2::2",
         "network": "broadcast",
-        "cost": 10
+        "cost": 10,
+        "bfd": true
+      }
+    ]
+  },
+  "bfd": {
+    "profiles": [
+      {
+        "name": "lab",
+        "detect_multiplier": 3,
+        "receive_interval": 200,
+        "transmit_interval": 200
       }
     ]
   }

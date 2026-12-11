@@ -19,6 +19,7 @@ type Config struct {
 	OSPF          *OSPFConfig     `json:"ospf"`
 	ISIS          *ISISConfig     `json:"isis"`
 	OSPF6         *OSPF6Config    `json:"ospf6,omitempty"`
+	BFD           *BFDConfig      `json:"bfd,omitempty"`
 	EVPN          *EVPNConfig     `json:"evpn"`
 	DHCP          *DHCPConfig     `json:"dhcp"`
 	RA            *RAConfig       `json:"ra"`
@@ -92,6 +93,10 @@ type AggregateConfig struct {
 }
 
 type NeighborConfig struct {
+	// BFD ties the session to a BFD session with the same peer: when BFD
+	// reports the peer down, the BGP session is reset. BFDProfile names the timers.
+	BFD           bool     `json:"bfd,omitempty"`
+	BFDProfile    string   `json:"bfd_profile,omitempty"`
 	Address       string   `json:"address"`
 	RemoteAS      uint32   `json:"remote_as"`
 	Port          int      `json:"port"`
@@ -167,6 +172,7 @@ type OSPFConfig struct {
 }
 
 type OSPFIfaceConf struct {
+	BFD      bool   `json:"bfd,omitempty"` // watch full neighbors with BFD
 	Name     string `json:"name"`
 	Address  string `json:"address"`
 	Network  string `json:"network"` // "broadcast" (default) or "point-to-point"
@@ -227,6 +233,7 @@ type ISISConfig struct {
 }
 
 type ISISIfaceConf struct {
+	BFD     bool   `json:"bfd,omitempty"` // watch adjacencies with BFD (IPv4 and IPv6)
 	Name    string `json:"name"`
 	Address string `json:"address"`
 	Metric  int    `json:"metric"`
@@ -352,6 +359,11 @@ func parseConfig(data []byte) (*Config, error) {
 	}
 	if err := c.validateBGP(); err != nil {
 		return nil, err
+	}
+	if c.BFD != nil {
+		if err := validateBFD(c.BFD); err != nil {
+			return nil, err
+		}
 	}
 	if err := c.validateOSPF6(); err != nil {
 		return nil, err

@@ -180,6 +180,7 @@ func isisIfNodes() []*cliNode {
 				ic(b).Auth = nil
 				return nil
 			}),
+		kw("bfd", "Fast failure detection with BFD").set(func(b *iosB, _ []string) error { ic(b).BFD = true; return nil }),
 		kw("hello-padding", "Pad hellos to the full MTU",
 			kw("disable", "Do not pad hellos").set(func(b *iosB, _ []string) error { f := false; ic(b).HelloPadding = &f; return nil }),
 			kw("enable", "Pad hellos (default)").set(func(b *iosB, _ []string) error { ic(b).HelloPadding = nil; return nil })),
@@ -251,6 +252,9 @@ func isisIfLines(i ISISIfaceConf) []string {
 	}
 	if i.Network == "broadcast" {
 		l = append(l, "isis network broadcast")
+	}
+	if i.BFD {
+		l = append(l, "isis bfd")
 	}
 	if i.HelloInterval != 0 {
 		l = append(l, fmt.Sprintf("isis hello-interval %d", i.HelloInterval))

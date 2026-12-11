@@ -22,6 +22,7 @@ import (
 // ============================================================================
 
 type BGP struct {
+	bfd      *BFD // set by main before Run when BFD is configured
 	cfg      *BGPConfig
 	routerID netip.Addr
 	mrib     *MainRIB
@@ -315,7 +316,35 @@ type Peer struct {
 	msgOut     atomic.Uint64
 }
 
+// watchBFD registers the neighbor with BFD; a Down report resets the session.
+func (p *Peer) watchBFD() func() {
+	b := p.bgp.bfd
+	if b == nil || !p.cfg.BFD {
+		return nil
+	}
+	local, _ := netip.ParseAddr(p.cfg.LocalAddress)
+	multi := p.ibgp || p.cfg.EBGPMultihop > 1
+	if multi && !local.IsValid() {
+		p.bgp.log.Warn("bfd multihop needs local-address; session uses the route's source", "peer", p.addr)
+	}
+	return b.Watch(p.addr, local, "", multi, p.cfg.BFDProfile, func(up bool) {
+		if up {
+			return
+		}
+		p.mu.Lock()
+		s := p.est
+		p.mu.Unlock()
+		if s != nil {
+			p.bgp.log.Warn("bfd down, resetting session", "peer", p.addr)
+			s.conn.Close()
+		}
+	})
+}
+
 func (p *Peer) run(ctx context.Context) {
+	if cancel := p.watchBFD(); cancel != nil {
+		defer cancel()
+	}
 	retry := time.Duration(p.bgp.cfg.ConnectRetry) * time.Second
 	for {
 		p.mu.Lock()

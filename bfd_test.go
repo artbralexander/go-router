@@ -1,0 +1,438 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+type bfdWire struct {
+	mu   sync.Mutex
+	mgrs map[netip.Addr]*BFD
+	cut  bool
+	sent atomic.Int64
+	tap  func([]byte)
+	q    chan func() // in-order asynchronous delivery, like a real network
+}
+
+type bfdMemSender struct {
+	w           *bfdWire
+	local, peer netip.Addr
+	multi       bool
+}
+
+func (s *bfdMemSender) Send(b []byte) error {
+	s.w.mu.Lock()
+	cut, dst := s.w.cut, s.w.mgrs[s.peer]
+	s.w.mu.Unlock()
+	s.w.sent.Add(1)
+	if dst == nil && s.w.tap != nil {
+		s.w.tap(append([]byte(nil), b...))
+	}
+	if !cut && dst != nil {
+		buf := append([]byte(nil), b...)
+		s.w.q <- func() { dst.receive(buf, s.local, s.multi) }
+	}
+	return nil
+}
+func (s *bfdMemSender) LocalAddr() netip.Addr { return s.local }
+func (s *bfdMemSender) Close()                {}
+
+type bfdIdleListener struct{ ch chan struct{} }
+
+func (l *bfdIdleListener) Recv() ([]byte, netip.Addr, error) {
+	<-l.ch
+	return nil, netip.Addr{}, context.Canceled
+}
+func (l *bfdIdleListener) Close() { close(l.ch) }
+
+func (w *bfdWire) node(t *testing.T, addr string, cfg BFDConfig) *BFD {
+	t.Helper()
+	a := netip.MustParseAddr(addr)
+	b := newBFD(&cfg)
+	b.log = discardLogger()
+	b.dial = func(peer, _ netip.Addr, _ string, multi bool) (bfdSender, error) {
+		return &bfdMemSender{w: w, local: a, peer: peer, multi: multi}, nil
+	}
+	b.listen = func(int) (bfdListener, error) { return &bfdIdleListener{ch: make(chan struct{})}, nil }
+	w.mu.Lock()
+	w.mgrs[a] = b
+	w.mu.Unlock()
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	b.init()
+	go b.Run(ctx)
+	return b
+}
+
+func newBFDWire() *bfdWire {
+	w := &bfdWire{mgrs: map[netip.Addr]*BFD{}, q: make(chan func(), 4096)}
+	go func() {
+		for f := range w.q {
+			f()
+		}
+	}()
+	return w
+}
+
+func fastBFD(peer string) BFDPeerConf {
+	return BFDPeerConf{Address: peer, BFDProfile: BFDProfile{MinRx: 50, MinTx: 50, DetectMult: 3}}
+}
+
+func bfdState(b *BFD, peer string) string {
+	for _, p := range b.Status().Peers {
+		if p.Peer == peer {
+			return p.State
+		}
+	}
+	return "none"
+}
+
+func bfdWaitState(t *testing.T, b *BFD, peer, want string, d time.Duration) {
+	t.Helper()
+	eventually(t, d, peer+" "+want, func() bool { return bfdState(b, peer) == want })
+}
+
+func TestBFDPacketRoundTrip(t *testing.T) {
+	in := bfdPacket{Version: 1, Diag: bfdDiagTimeExpired, State: bfdUp, Poll: true, DetectMult: 5,
+		MyDisc: 7, YourDisc: 9, DesiredMinTx: 300000, RequiredMinRx: 400000, EchoRx: 50000}
+	out, err := parseBFD(in.encode())
+	if err != nil || *out != in {
+		t.Fatalf("round trip: %+v %v", out, err)
+	}
+	bad := map[string]func(b []byte){
+		"version":  func(b []byte) { b[0] = 2 << 5 },
+		"mult":     func(b []byte) { b[2] = 0 },
+		"mydisc":   func(b []byte) { b[4], b[5], b[6], b[7] = 0, 0, 0, 0 },
+		"yourdisc": func(b []byte) { b[8], b[9], b[10], b[11] = 0, 0, 0, 0 },
+		"multi":    func(b []byte) { b[1] |= 1 },
+		"length":   func(b []byte) { b[3] = 40 },
+		"auth":     func(b []byte) { b[1] |= 4 },
+	}
+	for name, mut := range bad {
+		b := in.encode()
+		mut(b)
+		if _, err := parseBFD(b); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	if _, err := parseBFD(make([]byte, 10)); err == nil {
+		t.Error("short packet accepted")
+	}
+	// A Down packet may carry a zero Your Discriminator.
+	d := bfdPacket{Version: 1, State: bfdDown, DetectMult: 3, MyDisc: 1}
+	if _, err := parseBFD(d.encode()); err != nil {
+		t.Errorf("down with zero your-disc: %v", err)
+	}
+}
+
+func TestBFDValidate(t *testing.T) {
+	cases := map[string]BFDConfig{
+		"bad addr":   {Peers: []BFDPeerConf{{Address: "x"}}},
+		"mult 1":     {Peers: []BFDPeerConf{{Address: "10.0.0.1", BFDProfile: BFDProfile{DetectMult: 1}}}},
+		"interval":   {Peers: []BFDPeerConf{{Address: "10.0.0.1", BFDProfile: BFDProfile{MinRx: 5}}}},
+		"profile":    {Peers: []BFDPeerConf{{Address: "10.0.0.1", Profile: "nope"}}},
+		"multi ifc":  {Peers: []BFDPeerConf{{Address: "10.0.0.1", Multihop: true, Interface: "eth0", LocalAddress: "10.0.0.2"}}},
+		"multi nolo": {Peers: []BFDPeerConf{{Address: "10.0.0.1", Multihop: true}}},
+		"ll noifc":   {Peers: []BFDPeerConf{{Address: "fe80::1"}}},
+		"dup":        {Peers: []BFDPeerConf{{Address: "10.0.0.1"}, {Address: "10.0.0.1"}}},
+		"local fam":  {Peers: []BFDPeerConf{{Address: "10.0.0.1", LocalAddress: "fd00::1"}}},
+		"dup prof":   {Profiles: []BFDProfile{{Name: "a"}, {Name: "a"}}},
+	}
+	for n, c := range cases {
+		if validateBFD(&c) == nil {
+			t.Errorf("%s: accepted", n)
+		}
+	}
+	ok := BFDConfig{Profiles: []BFDProfile{{Name: "fast", MinRx: 100}}, Peers: []BFDPeerConf{
+		{Address: "10.0.0.1", Profile: "fast"}, {Address: "fe80::1", Interface: "eth0"},
+		{Address: "10.0.0.1", Multihop: true, LocalAddress: "10.0.0.2"}}}
+	if err := validateBFD(&ok); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestBFDSessionUpAndDetect(t *testing.T) {
+	w := newBFDWire()
+	a := w.node(t, "10.0.0.1", BFDConfig{Peers: []BFDPeerConf{fastBFD("10.0.0.2")}})
+	b := w.node(t, "10.0.0.2", BFDConfig{Peers: []BFDPeerConf{fastBFD("10.0.0.1")}})
+	bfdWaitState(t, a, "10.0.0.2", "Up", 10*time.Second)
+	bfdWaitState(t, b, "10.0.0.1", "Up", 10*time.Second)
+	// The poll sequence must lower the transmit rate from the 1 s start-up rate.
+	eventually(t, 5*time.Second, "detect time follows the negotiated 150 ms", func() bool {
+		p := a.Status().Peers[0]
+		return p.DetectMs > 0 && p.DetectMs <= 160
+	})
+	w.mu.Lock()
+	w.cut = true
+	w.mu.Unlock()
+	start := time.Now()
+	bfdWaitState(t, a, "10.0.0.2", "Down", 2*time.Second)
+	if d := time.Since(start); d > time.Second {
+		t.Errorf("detection took %v", d)
+	}
+	if p := a.Status().Peers[0]; p.Diag != "Control Detection Time Expired" || p.DownCount != 1 {
+		t.Errorf("status %+v", p)
+	}
+	w.mu.Lock()
+	w.cut = false
+	w.mu.Unlock()
+	bfdWaitState(t, a, "10.0.0.2", "Up", 10*time.Second)
+	bfdWaitState(t, b, "10.0.0.1", "Up", 10*time.Second)
+	if p := a.Status().Peers[0]; p.UpCount != 2 {
+		t.Errorf("up count %d", p.UpCount)
+	}
+}
+
+func TestBFDNegotiatesSlowerPeer(t *testing.T) {
+	w := newBFDWire()
+	a := w.node(t, "10.0.0.1", BFDConfig{Peers: []BFDPeerConf{fastBFD("10.0.0.2")}})
+	slow := fastBFD("10.0.0.1")
+	slow.MinRx, slow.MinTx, slow.DetectMult = 200, 200, 4
+	w.node(t, "10.0.0.2", BFDConfig{Peers: []BFDPeerConf{slow}})
+	bfdWaitState(t, a, "10.0.0.2", "Up", 10*time.Second)
+	// detect = remote multiplier 4 * max(our rx 50, remote tx 200) = 800 ms
+	eventually(t, 5*time.Second, "detect time 800 ms", func() bool { return a.Status().Peers[0].DetectMs == 800 })
+}
+
+func TestBFDPassiveWaitsForPeer(t *testing.T) {
+	w := newBFDWire()
+	pas := fastBFD("10.0.0.2")
+	pas.Passive = true
+	a := w.node(t, "10.0.0.1", BFDConfig{Peers: []BFDPeerConf{pas}})
+	time.Sleep(1500 * time.Millisecond)
+	if n := a.Status().Peers[0].TxPackets; n != 0 {
+		t.Fatalf("passive session sent %d packets before hearing the peer", n)
+	}
+	w.node(t, "10.0.0.2", BFDConfig{Peers: []BFDPeerConf{fastBFD("10.0.0.1")}})
+	bfdWaitState(t, a, "10.0.0.2", "Up", 10*time.Second)
+}
+
+func TestBFDShutdownSignalsPeer(t *testing.T) {
+	w := newBFDWire()
+	a := w.node(t, "10.0.0.1", BFDConfig{Peers: []BFDPeerConf{fastBFD("10.0.0.2")}})
+	sd := fastBFD("10.0.0.1")
+	sd.Shutdown = true
+	b := w.node(t, "10.0.0.2", BFDConfig{Peers: []BFDPeerConf{sd}})
+	time.Sleep(1500 * time.Millisecond)
+	if s := bfdState(b, "10.0.0.1"); s != "AdminDown" {
+		t.Fatalf("shutdown session is %s", s)
+	}
+	if s := bfdState(a, "10.0.0.2"); s == "Up" || s == "Init" {
+		t.Fatalf("peer came up against an admin-down session: %s", s)
+	}
+}
+
+func TestBFDWatchCallbacks(t *testing.T) {
+	w := newBFDWire()
+	a := w.node(t, "10.0.0.1", BFDConfig{})
+	w.node(t, "10.0.0.2", BFDConfig{Peers: []BFDPeerConf{fastBFD("10.0.0.1")}})
+	var events []bool
+	var mu sync.Mutex
+	// Watch creates the session on demand using the default 300 ms timers.
+	cancel := a.Watch(netip.MustParseAddr("10.0.0.2"), netip.Addr{}, "", false, "", func(up bool) {
+		mu.Lock()
+		events = append(events, up)
+		mu.Unlock()
+	})
+	bfdWaitState(t, a, "10.0.0.2", "Up", 15*time.Second)
+	w.mu.Lock()
+	w.cut = true
+	w.mu.Unlock()
+	bfdWaitState(t, a, "10.0.0.2", "Down", 5*time.Second)
+	mu.Lock()
+	if len(events) != 2 || !events[0] || events[1] {
+		t.Errorf("events %v", events)
+	}
+	mu.Unlock()
+	if a.IsUp(netip.MustParseAddr("10.0.0.2"), netip.Addr{}, "", false) {
+		t.Error("IsUp after failure")
+	}
+	cancel()
+	if len(a.Status().Peers) != 0 {
+		t.Error("watched-only session not removed after cancel")
+	}
+}
+
+func TestBFDProfileDefaults(t *testing.T) {
+	b := newBFD(&BFDConfig{Profiles: []BFDProfile{{Name: "p", DetectMult: 5, MinRx: 100}}})
+	m, rx, tx, _, _ := b.resolveParams("p", BFDProfile{MinTx: 40})
+	if m != 5 || rx != 100000 || tx != 40000 {
+		t.Errorf("got %d %d %d", m, rx, tx)
+	}
+	m, rx, tx, _, _ = b.resolveParams("", BFDProfile{})
+	if m != 3 || rx != 300000 || tx != 300000 {
+		t.Errorf("defaults %d %d %d", m, rx, tx)
+	}
+}
+
+func TestBFDIgnoresUnknownSource(t *testing.T) {
+	w := newBFDWire()
+	a := w.node(t, "10.0.0.1", BFDConfig{Peers: []BFDPeerConf{fastBFD("10.0.0.2")}})
+	p := bfdPacket{Version: 1, State: bfdUp, DetectMult: 3, MyDisc: 5, YourDisc: 99, DesiredMinTx: 1000, RequiredMinRx: 1000}
+	a.receive(p.encode(), netip.MustParseAddr("10.9.9.9"), false)
+	p.YourDisc = 0
+	p.State = bfdDown
+	a.receive(p.encode(), netip.MustParseAddr("10.9.9.9"), false)
+	if s := a.Status().Peers[0]; s.RxPackets != 0 {
+		t.Errorf("accepted packets from a stranger: %+v", s)
+	}
+}
+
+func TestBFDIOSRoundTrip(t *testing.T) {
+	txt := `router-id 1.1.1.1
+interface eth0
+ ip address 10.0.0.1/24
+ ip ospf 1 area 0
+ ip ospf bfd
+ ipv6 address 2001:db8::1/64
+ ipv6 ospf 1 area 0
+ ipv6 ospf bfd
+ ip router isis
+ isis bfd
+router ospf 1
+ router-id 1.1.1.1
+ipv6 router ospf 1
+router isis
+ net 49.0001.0000.0000.0001.00
+router bgp 65000
+ neighbor 10.0.0.2 remote-as 65001
+ neighbor 10.0.0.2 bfd
+ neighbor 10.0.0.3 remote-as 65002
+ neighbor 10.0.0.3 fall-over bfd profile fast
+bfd
+ profile fast
+  detect-multiplier 5
+  receive-interval 100
+  transmit-interval 120
+ peer 10.0.0.2 interface eth0
+  profile fast
+  passive-mode
+ peer 10.9.9.9 multihop local-address 10.0.0.1
+  detect-multiplier 4
+  shutdown
+  description far router
+ peer fe80::1 interface eth0
+`
+	c, err := parseIOS(txt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bf := c.BFD
+	if bf == nil || len(bf.Profiles) != 1 || len(bf.Peers) != 3 {
+		t.Fatalf("bfd %+v", bf)
+	}
+	if p := bf.Profiles[0]; p.Name != "fast" || p.DetectMult != 5 || p.MinRx != 100 || p.MinTx != 120 {
+		t.Errorf("profile %+v", p)
+	}
+	p0, p1 := bf.Peers[0], bf.Peers[1]
+	if p0.Interface != "eth0" || p0.Profile != "fast" || !p0.Passive {
+		t.Errorf("peer0 %+v", p0)
+	}
+	if !p1.Multihop || p1.LocalAddress != "10.0.0.1" || p1.DetectMult != 4 || !p1.Shutdown || p1.Description != "far router" {
+		t.Errorf("peer1 %+v", p1)
+	}
+	n := c.BGP.Neighbors
+	if !n[0].BFD || n[0].BFDProfile != "" || !n[1].BFD || n[1].BFDProfile != "fast" {
+		t.Errorf("neighbors %+v", n)
+	}
+	if !c.OSPF.Interfaces[0].BFD || !c.OSPF6.Interfaces[0].BFD || !c.ISIS.Interfaces[0].BFD {
+		t.Error("interface bfd flags lost")
+	}
+	if !needBFD(c) {
+		t.Error("needBFD")
+	}
+	txt2 := renderIOS(c)
+	c2, err := parseIOS(txt2)
+	if err != nil {
+		t.Fatalf("reparse: %v\n%s", err, txt2)
+	}
+	if txt3 := renderIOS(c2); txt3 != txt2 {
+		t.Errorf("round trip differs:\n%s\n---\n%s", txt2, txt3)
+	}
+}
+
+func TestBFDJSONConfig(t *testing.T) {
+	js := `{"router_id":"1.1.1.1","bfd":{"profiles":[{"name":"p","detect_multiplier":4}],
+	  "peers":[{"address":"10.0.0.2","profile":"p","interface":"eth0"}]}}`
+	c, err := parseConfig([]byte(js))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(c.BFD.Peers) != 1 || c.BFD.Peers[0].Profile != "p" {
+		t.Errorf("%+v", c.BFD)
+	}
+	if _, err := parseConfig([]byte(`{"router_id":"1.1.1.1","bfd":{"peers":[{"address":"10.0.0.2","profile":"nope"}]}}`)); err == nil {
+		t.Error("unknown profile accepted")
+	}
+}
+
+func TestBFDCLIShow(t *testing.T) {
+	_, c, out := newFakeRouter(t)
+	st := BFDStatus{Peers: []BFDPeerStatus{{Peer: "10.0.0.2", Local: "10.0.0.1", Interface: "eth0", State: "Up", RemoteState: "Up",
+		Diag: "No Diagnostic", RemoteDiag: "No Diagnostic", LocalDisc: 11, RemoteDisc: 22, DetectMult: 3, RemoteMult: 3,
+		RxMs: 300, TxMs: 300, RemoteRxMs: 300, RemoteTxMs: 300, UptimeSec: 125, RxPackets: 50, TxPackets: 51, UpCount: 1}}}
+	// the fake router has no /api/bfd; serve one next to it
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { json.NewEncoder(w).Encode(st) }))
+	defer srv.Close()
+	c.api = strings.TrimPrefix(srv.URL, "http://")
+	got := cliRun(t, c, out, "show bfd peers")
+	wantLines(t, got, "BFD Peers:", "peer 10.0.0.2 local-address 10.0.0.1 vrf default interface eth0", "ID: 11", "Remote ID: 22",
+		"Status: up", "Uptime: 2 minute(s), 5 second(s)", "Diagnostics: ok", "Detect-multiplier: 3", "Receive interval: 300ms")
+	wantLines(t, cliRun(t, c, out, "show bfd peers brief"), "Session count: 1", "SessionId", "11", "10.0.0.2", "up")
+	wantLines(t, cliRun(t, c, out, "show bfd peers counters"), "Control packet input: 50 packets", "Control packet output: 51 packets", "Session up events: 1")
+	wantLines(t, cliRun(t, c, out, "show bfd peer 10.0.0.2"), "peer 10.0.0.2")
+	wantLines(t, cliRun(t, c, out, "show bfd peer 9.9.9.9"), "No BFD peer 9.9.9.9")
+}
+
+// Going Up must switch to the configured fast rate at once, even when the
+// peer never answers the poll: its detect time shrinks as soon as it reads our
+// new interval.
+func TestBFDFastRateWithoutFinal(t *testing.T) {
+	w := newBFDWire()
+	var mu sync.Mutex
+	var times []time.Time
+	var disc uint32
+	w.tap = func(b []byte) {
+		p, err := parseBFD(b)
+		if err != nil {
+			return
+		}
+		mu.Lock()
+		disc = p.MyDisc
+		if p.State == bfdUp {
+			times = append(times, time.Now())
+		}
+		mu.Unlock()
+	}
+	a := w.node(t, "10.0.0.1", BFDConfig{Peers: []BFDPeerConf{fastBFD("10.0.0.2")}})
+	peer := netip.MustParseAddr("10.0.0.2")
+	send := func(state uint8, your uint32) {
+		p := bfdPacket{Version: 1, State: state, DetectMult: 3, MyDisc: 777, YourDisc: your, DesiredMinTx: 50000, RequiredMinRx: 50000}
+		a.receive(p.encode(), peer, false)
+	}
+	send(bfdDown, 0)
+	send(bfdInit, a.Status().Peers[0].LocalDisc)
+	if s := bfdState(a, "10.0.0.2"); s != "Up" {
+		t.Fatalf("state %s", s)
+	}
+	// keep the session alive without ever answering the poll (no Final bit)
+	end := time.Now().Add(700 * time.Millisecond)
+	for time.Now().Before(end) {
+		send(bfdUp, a.Status().Peers[0].LocalDisc)
+		time.Sleep(30 * time.Millisecond)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	_ = disc
+	if len(times) < 8 {
+		t.Fatalf("only %d Up packets in 700 ms; the transmit rate stayed slow", len(times))
+	}
+}

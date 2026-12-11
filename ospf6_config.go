@@ -17,6 +17,7 @@ type OSPF6Config struct {
 }
 
 type OSPF6IfaceConf struct {
+	BFD           bool   `json:"bfd,omitempty"`
 	Name          string `json:"name"`
 	Area          string `json:"area,omitempty"`
 	Network       string `json:"network,omitempty"` // "" or "broadcast", "point-to-point"

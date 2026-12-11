@@ -67,6 +67,7 @@ type OSPF struct {
 	routes   map[netip.Prefix]*Route
 	rx       chan ospfRx
 
+	bfd       *BFD
 	ctx       context.Context
 	pending   []OSPFIfaceConf // interfaces that are missing and retried
 	lastWatch time.Time
@@ -125,6 +126,7 @@ type ospfNbr struct {
 	lsReq    map[lsaKey]*ospfLSA
 	rxmt     map[lsaKey]*ospfLSA
 	rxmtAt   time.Time
+	bfdStop  func()
 }
 
 func newOSPF(cfg *OSPFConfig, rid netip.Addr, mrib *MainRIB) (*OSPF, error) {
@@ -600,10 +602,36 @@ func (o *OSPF) setNbrState(n *ospfNbr, st int) {
 	o.log.Info("neighbor state", "if", n.ifc.Name(), "nbr", u32ToAddr(n.rid), "from", nbrStateNames[old], "to", nbrStateNames[st])
 	if old == nbrFull || st == nbrFull {
 		o.dirty = true
+		o.bfdSync(n)
 	}
 }
 
 func (i *ospfIface) Name() string { return i.ifc.Name }
+
+// bfdSync starts or stops the BFD watch as the neighbor enters or leaves Full.
+func (o *OSPF) bfdSync(n *ospfNbr) {
+	if n.state != nbrFull {
+		if n.bfdStop != nil {
+			n.bfdStop()
+			n.bfdStop = nil
+		}
+		return
+	}
+	if o.bfd == nil || !n.ifc.cfg.BFD || n.bfdStop != nil {
+		return
+	}
+	n.bfdStop = o.bfd.Watch(n.addr, n.ifc.ifc.Addr, n.ifc.ifc.Name, false, "", func(up bool) {
+		if up {
+			return
+		}
+		o.mu.Lock()
+		defer o.mu.Unlock()
+		if n.state > nbrDown {
+			o.log.Warn("bfd down, dropping neighbor", "if", n.ifc.ifc.Name, "nbr", u32ToAddr(n.rid))
+			o.nbrDown(n)
+		}
+	})
+}
 
 func (o *OSPF) nbrDown(n *ospfNbr) {
 	o.setNbrState(n, nbrDown)

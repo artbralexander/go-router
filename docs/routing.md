@@ -247,7 +247,35 @@ flooding and origination, [isis_spf.go](../isis_spf.go), [isis_auth.go](../isis_
   domain authentication. Multipath, narrow metrics, SHA authentication and leaking are
   covered by in-process tests (`isis_test.go`, two or more speakers over an in-memory
   network) only.
-- Not implemented: multi-topology IPv6, segment routing, graceful restart, BFD, LFA.
+- Not implemented: multi-topology IPv6, segment routing, graceful restart, LFA.
 
 Show commands: `show isis summary|interface [detail]|neighbors [detail]|database
 [level-1|level-2] [detail]|topology|hostname|route`.
+
+## BFD
+
+Bidirectional Forwarding Detection (RFC 5880) finds a dead neighbor in a fraction of a
+second, long before a BGP hold timer (90 s by default) or an OSPF dead interval (40 s).
+It runs as its own engine (`bfd.go`, `bfd_pkt.go`) and BGP, OSPFv2, OSPFv3 and IS-IS use
+it as clients.
+
+- **Session types:** single hop (RFC 5881, UDP 3784, directly connected, also IPv6
+  link-local with an interface) and multihop (RFC 5883, UDP 4784, needs `local-address`).
+  Packets leave with TTL/hop limit 255 from a source port in 49152-65535.
+- **Protocol:** asynchronous mode, the full Down/Init/Up state machine, jittered
+  transmit timers, poll/final sequences, a 1 s start-up rate until the session is Up,
+  detect time computed from the negotiated intervals, passive mode, admin shutdown
+  signalled with the AdminDown state and diagnostic 7, diagnostics 1, 3 and 7.
+- **Defaults:** detect multiplier 3, receive and transmit interval 300 ms (as FRR).
+  Intervals are 10-60000 ms, the multiplier 2-255. Profiles hold shared timers; a peer
+  entry overrides the profile.
+- **Clients:** `neighbor X bfd [profile P]` (also `fall-over bfd`) resets the BGP session
+  when BFD reports the peer down. `ip ospf bfd`, `ipv6 ospf bfd` and `isis bfd` watch an
+  interface's neighbors once they are Full (OSPF) or Up (IS-IS, both the IPv4 and the
+  link-local IPv6 address) and drop them when BFD goes down. Clients create their BFD
+  session on demand; a configured `peer` entry with the same address only sets timers.
+- **Not implemented:** authentication, echo mode, demand mode, per-VRF sessions and the
+  TTL check on received packets.
+
+Show commands: `show bfd peers [brief|counters]` and `show bfd peer ADDRESS`, in FRR's
+layout.

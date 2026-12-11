@@ -28,6 +28,7 @@ type Router struct {
 	ospf    *OSPF
 	ospf6   *OSPF6
 	isis    *ISIS
+	bfd     *BFD
 	evpn    *EVPN
 	vrfs    *VRFs
 	dhcp    *DHCPServer
@@ -150,11 +151,16 @@ func run(cfg *Config, cfgPath string) (bool, error) {
 		r.mrib.Set(&Route{Prefix: netip.MustParsePrefix(sr.Prefix).Masked(), NextHop: netip.MustParseAddr(sr.NextHop),
 			Proto: "static", Distance: uint8(d)})
 	}
+	if needBFD(cfg) {
+		r.bfd = newBFD(cfg.BFD)
+		go func() { errc <- r.bfd.Run(ctx) }()
+	}
 	if cfg.BGP != nil {
 		if r.bgp, err = newBGP(cfg.BGP, cfg.routerID, r.mrib); err != nil {
 			return fail(err)
 		}
 		r.bgp.pol = cfg.policy
+		r.bgp.bfd = r.bfd
 		if cfg.EVPN != nil {
 			dp, err := newEVPNDataplane()
 			if err != nil {
@@ -178,18 +184,21 @@ func run(cfg *Config, cfgPath string) (bool, error) {
 		if r.ospf, err = newOSPF(cfg.OSPF, cfg.routerID, r.mrib); err != nil {
 			return fail(err)
 		}
+		r.ospf.bfd = r.bfd
 		go func() { errc <- r.ospf.Run(ctx) }()
 	}
 	if cfg.OSPF6 != nil {
 		if r.ospf6, err = newOSPF6(cfg.OSPF6, cfg.routerID, r.mrib); err != nil {
 			return fail(err)
 		}
+		r.ospf6.bfd = r.bfd
 		go func() { errc <- r.ospf6.Run(ctx) }()
 	}
 	if cfg.ISIS != nil {
 		if r.isis, err = newISIS(cfg.ISIS, cfg.routerID, r.mrib); err != nil {
 			return fail(err)
 		}
+		r.isis.bfd = r.bfd
 		go func() { errc <- r.isis.Run(ctx) }()
 	}
 	if cfg.Firewall != nil {
@@ -485,6 +494,13 @@ func (r *Router) apiHandler() http.Handler {
 			return
 		}
 		js(w, r.ospf.Status())
+	})
+	mux.HandleFunc("/api/bfd", func(w http.ResponseWriter, _ *http.Request) {
+		if r.bfd == nil {
+			http.Error(w, "bfd not configured", 404)
+			return
+		}
+		js(w, r.bfd.Status())
 	})
 	mux.HandleFunc("/api/ospf6", func(w http.ResponseWriter, _ *http.Request) {
 		if r.ospf6 == nil {

@@ -1,0 +1,611 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"math/rand"
+	"net/netip"
+	"sort"
+	"sync"
+	"time"
+)
+
+// ============================================================================
+// BFD (RFC 5880) with single-hop (RFC 5881) and multihop (RFC 5883) sessions.
+// Asynchronous mode, poll/final timer negotiation, passive mode, admin shut.
+// Clients (BGP, OSPF, IS-IS) watch a peer and are told when it goes down.
+// ============================================================================
+
+const (
+	bfdDefMult  = 3
+	bfdDefMinRx = 300 // milliseconds, as in FRR
+	bfdDefMinTx = 300
+	bfdSlowTx   = time.Second // RFC 5880 6.8.3: at least 1 s unless the session is Up
+	bfdTick     = 10 * time.Millisecond
+)
+
+type BFDProfile struct {
+	Name       string `json:"name"`
+	DetectMult int    `json:"detect_multiplier,omitempty"`
+	MinRx      int    `json:"receive_interval,omitempty"`  // milliseconds
+	MinTx      int    `json:"transmit_interval,omitempty"` // milliseconds
+	Passive    bool   `json:"passive_mode,omitempty"`
+	Shutdown   bool   `json:"shutdown,omitempty"`
+}
+
+type BFDPeerConf struct {
+	Address      string `json:"address"`
+	LocalAddress string `json:"local_address,omitempty"`
+	Interface    string `json:"interface,omitempty"`
+	Multihop     bool   `json:"multihop,omitempty"`
+	Profile      string `json:"profile,omitempty"`
+	Description  string `json:"description,omitempty"`
+	BFDProfile          // per-peer overrides (Name unused)
+}
+
+type BFDConfig struct {
+	Profiles []BFDProfile  `json:"profiles,omitempty"`
+	Peers    []BFDPeerConf `json:"peers,omitempty"`
+}
+
+// bfdSender transmits control packets of one session from a fixed source port.
+type bfdSender interface {
+	Send([]byte) error
+	LocalAddr() netip.Addr
+	Close()
+}
+
+// bfdListener receives control packets on the well-known port.
+type bfdListener interface {
+	Recv() (data []byte, src netip.Addr, err error)
+	Close()
+}
+
+type bfdKey struct {
+	peer  netip.Addr
+	local netip.Addr
+	iface string
+	multi bool
+}
+
+type bfdSession struct {
+	key  bfdKey
+	desc string
+
+	mult         uint8
+	cfgRx, cfgTx uint32 // microseconds
+	passive      bool
+	shutdown     bool
+	configured   bool
+
+	state, remoteState uint8
+	diag, remoteDiag   uint8
+	myDisc, remoteDisc uint32
+	remoteMult         uint8
+	remoteMinRx        uint32
+	remoteDesiredTx    uint32
+
+	advTx   uint32 // DesiredMinTx currently advertised
+	opTx    uint32 // DesiredMinTx in effect for the transmit interval
+	polling bool
+	final   bool // owe a Final reply
+
+	txAt, detectAt time.Time
+	sender         bfdSender
+	dialErr        error
+
+	clients map[int]func(up bool)
+
+	upSince, downSince time.Time
+	rxCount, txCount   uint64
+	upCount, downCount uint64
+	lastRx             time.Time
+}
+
+type BFD struct {
+	cfg *BFDConfig
+	log *slog.Logger
+
+	mu       sync.Mutex
+	sessions map[bfdKey]*bfdSession
+	byDisc   map[uint32]*bfdSession
+	nextDisc uint32
+	nextCli  int
+	profiles map[string]BFDProfile
+
+	dial   func(peer, local netip.Addr, iface string, multi bool) (bfdSender, error)
+	listen func(port int) (bfdListener, error)
+	rnd    *rand.Rand
+	once   sync.Once
+}
+
+func newBFD(cfg *BFDConfig) *BFD {
+	if cfg == nil {
+		cfg = &BFDConfig{}
+	}
+	b := &BFD{cfg: cfg, log: slog.With("proto", "bfd"), sessions: map[bfdKey]*bfdSession{},
+		byDisc: map[uint32]*bfdSession{}, profiles: map[string]BFDProfile{},
+		dial: dialBFD, listen: listenBFD, rnd: rand.New(rand.NewSource(time.Now().UnixNano()))}
+	b.nextDisc = uint32(b.rnd.Int31n(1<<20)) + 1
+	for _, p := range cfg.Profiles {
+		b.profiles[p.Name] = p
+	}
+	return b
+}
+
+func validateBFD(c *BFDConfig) error {
+	names := map[string]bool{}
+	chk := func(where string, p BFDProfile) error {
+		if p.DetectMult < 0 || p.DetectMult > 255 {
+			return fmt.Errorf("bfd %s: detect-multiplier must be 2-255", where)
+		}
+		if p.DetectMult == 1 {
+			return fmt.Errorf("bfd %s: detect-multiplier must be 2-255", where)
+		}
+		for _, v := range []int{p.MinRx, p.MinTx} {
+			if v != 0 && (v < 10 || v > 60000) {
+				return fmt.Errorf("bfd %s: interval must be 10-60000 ms", where)
+			}
+		}
+		return nil
+	}
+	for _, p := range c.Profiles {
+		if p.Name == "" || names[p.Name] {
+			return fmt.Errorf("bfd profile %q: empty or duplicate name", p.Name)
+		}
+		names[p.Name] = true
+		if err := chk("profile "+p.Name, p); err != nil {
+			return err
+		}
+	}
+	seen := map[bfdKey]bool{}
+	for _, p := range c.Peers {
+		a, err := netip.ParseAddr(p.Address)
+		if err != nil {
+			return fmt.Errorf("bfd peer %q: bad address", p.Address)
+		}
+		var la netip.Addr
+		if p.LocalAddress != "" {
+			if la, err = netip.ParseAddr(p.LocalAddress); err != nil || la.Is4() != a.Is4() {
+				return fmt.Errorf("bfd peer %s: bad local-address %q", p.Address, p.LocalAddress)
+			}
+		}
+		if p.Profile != "" && !names[p.Profile] {
+			return fmt.Errorf("bfd peer %s: unknown profile %q", p.Address, p.Profile)
+		}
+		if p.Multihop && p.Interface != "" {
+			return fmt.Errorf("bfd peer %s: multihop sessions cannot name an interface", p.Address)
+		}
+		if p.Multihop && p.LocalAddress == "" {
+			return fmt.Errorf("bfd peer %s: multihop needs local-address", p.Address)
+		}
+		if a.IsLinkLocalUnicast() && p.Interface == "" {
+			return fmt.Errorf("bfd peer %s: link-local peer needs an interface", p.Address)
+		}
+		if err := chk("peer "+p.Address, p.BFDProfile); err != nil {
+			return err
+		}
+		k := bfdKey{a, la, p.Interface, p.Multihop}
+		if seen[k] {
+			return fmt.Errorf("bfd peer %s: duplicate", p.Address)
+		}
+		seen[k] = true
+	}
+	return nil
+}
+
+// resolveParams returns multiplier, rx, tx (µs), passive and shutdown for a
+// peer, layering defaults, the named profile and per-peer settings.
+func (b *BFD) resolveParams(profile string, over BFDProfile) (mult uint8, rx, tx uint32, passive, shut bool) {
+	m, r, t := bfdDefMult, bfdDefMinRx, bfdDefMinTx
+	for _, p := range []BFDProfile{b.profiles[profile], over} {
+		if p.DetectMult > 0 {
+			m = p.DetectMult
+		}
+		if p.MinRx > 0 {
+			r = p.MinRx
+		}
+		if p.MinTx > 0 {
+			t = p.MinTx
+		}
+		passive = passive || p.Passive
+		shut = shut || p.Shutdown
+	}
+	return uint8(m), uint32(r) * 1000, uint32(t) * 1000, passive, shut
+}
+
+// newSession creates a session; b.mu must be held.
+func (b *BFD) newSession(k bfdKey, mult uint8, rx, tx uint32, passive, shut bool) *bfdSession {
+	s := &bfdSession{key: k, mult: mult, cfgRx: rx, cfgTx: tx, passive: passive, shutdown: shut,
+		state: bfdDown, myDisc: b.nextDisc, clients: map[int]func(bool){}, remoteMinRx: 1}
+	b.nextDisc++
+	if shut {
+		s.state, s.diag = bfdAdminDown, bfdDiagAdminDown
+	}
+	s.advTx = max(tx, uint32(bfdSlowTx/time.Microsecond))
+	s.opTx = s.advTx
+	b.sessions[k] = s
+	b.byDisc[s.myDisc] = s
+	s.txAt = time.Now()
+	if sd, err := b.dial(k.peer, k.local, k.iface, k.multi); err != nil {
+		s.dialErr = err
+	} else {
+		s.sender = sd
+	}
+	return s
+}
+
+func (b *BFD) addConfigured() {
+	for _, p := range b.cfg.Peers {
+		a, _ := netip.ParseAddr(p.Address)
+		la, _ := netip.ParseAddr(p.LocalAddress)
+		mult, rx, tx, pas, shut := b.resolveParams(p.Profile, p.BFDProfile)
+		s := b.newSession(bfdKey{a, la, p.Interface, p.Multihop}, mult, rx, tx, pas, shut)
+		s.configured, s.desc = true, p.Description
+	}
+}
+
+// Watch asks BFD to monitor a peer for a client. cb is called (without locks
+// held) whenever the session enters or leaves Up. cancel stops the watch.
+func (b *BFD) Watch(peer, local netip.Addr, iface string, multi bool, profile string, cb func(up bool)) (cancel func()) {
+	b.mu.Lock()
+	k := bfdKey{peer, local, iface, multi}
+	s := b.sessions[k]
+	if s == nil {
+		mult, rx, tx, pas, shut := b.resolveParams(profile, BFDProfile{})
+		s = b.newSession(k, mult, rx, tx, pas, shut)
+	}
+	b.nextCli++
+	id := b.nextCli
+	s.clients[id] = cb
+	b.mu.Unlock()
+	return func() {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		delete(s.clients, id)
+		if len(s.clients) == 0 && !s.configured && b.sessions[k] == s {
+			b.drop(s)
+		}
+	}
+}
+
+// IsUp reports whether the session to peer is Up.
+func (b *BFD) IsUp(peer, local netip.Addr, iface string, multi bool) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	s := b.sessions[bfdKey{peer, local, iface, multi}]
+	return s != nil && s.state == bfdUp
+}
+
+func (b *BFD) drop(s *bfdSession) {
+	delete(b.sessions, s.key)
+	delete(b.byDisc, s.myDisc)
+	if s.sender != nil {
+		s.sender.Close()
+	}
+}
+
+func (s *bfdSession) detectTime() time.Duration {
+	rx := max(s.cfgRx, s.remoteDesiredTx)
+	return time.Duration(uint64(s.remoteMult)*uint64(rx)) * time.Microsecond
+}
+
+func (s *bfdSession) txInterval() time.Duration {
+	return time.Duration(max(s.opTx, s.remoteMinRx)) * time.Microsecond
+}
+
+// setState records a transition and returns the client notifications.
+func (b *BFD) setState(s *bfdSession, st, diag uint8, now time.Time) []func() {
+	if s.state == st {
+		return nil
+	}
+	was := s.state
+	s.state, s.diag = st, diag
+	b.log.Info("session state", "peer", s.key.peer, "iface", s.key.iface, "from", bfdStateName(was), "to", bfdStateName(st), "diag", bfdDiagName(diag))
+	var out []func()
+	switch {
+	case st == bfdUp:
+		s.upSince = now
+		s.upCount++
+		// Leave the slow 1 s rate: advertise the configured interval and poll.
+		// A decrease takes effect at once: the peer's detect time shrinks as soon
+		// as it reads the new value, so we must already send at the faster rate.
+		if s.cfgTx < s.advTx {
+			s.advTx, s.polling = s.cfgTx, true
+			s.opTx = s.advTx
+		}
+		s.txAt = now
+		out = b.notify(s, true)
+	case was == bfdUp:
+		s.downSince = now
+		s.downCount++
+		s.advTx = max(s.cfgTx, uint32(bfdSlowTx/time.Microsecond))
+		s.opTx, s.polling = s.advTx, false
+		out = b.notify(s, false)
+	}
+	return out
+}
+
+func (b *BFD) notify(s *bfdSession, up bool) []func() {
+	var out []func()
+	for _, cb := range s.clients {
+		out = append(out, func() { cb(up) })
+	}
+	return out
+}
+
+func runAll(fs []func()) {
+	for _, f := range fs {
+		f()
+	}
+}
+
+// receive handles a control packet that arrived from src on the given port class.
+func (b *BFD) receive(data []byte, src netip.Addr, multi bool) {
+	p, err := parseBFD(data)
+	if err != nil {
+		return
+	}
+	src = src.Unmap().WithZone("")
+	now := time.Now()
+	b.mu.Lock()
+	var s *bfdSession
+	if p.YourDisc != 0 {
+		s = b.byDisc[p.YourDisc]
+		if s != nil && (s.key.peer != src || s.key.multi != multi) {
+			s = nil
+		}
+	} else {
+		// Match by peer address; prefer a session that has not learned a discriminator.
+		for _, c := range b.sessions {
+			if c.key.peer == src && c.key.multi == multi && (s == nil || (c.remoteDisc == 0 && s.remoteDisc != 0)) {
+				s = c
+			}
+		}
+	}
+	if s == nil || s.state == bfdAdminDown {
+		b.mu.Unlock()
+		return
+	}
+	if s.remoteDisc != 0 && s.remoteDisc != p.MyDisc && s.state != bfdDown {
+		b.mu.Unlock()
+		return
+	}
+	s.rxCount++
+	s.lastRx = now
+	s.remoteDisc, s.remoteState, s.remoteDiag = p.MyDisc, p.State, p.Diag
+	s.remoteMult, s.remoteMinRx, s.remoteDesiredTx = p.DetectMult, p.RequiredMinRx, p.DesiredMinTx
+	if p.Final && s.polling {
+		s.polling = false
+		s.opTx = s.advTx
+	}
+	var notes []func()
+	switch {
+	case p.State == bfdAdminDown:
+		if s.state != bfdDown {
+			notes = b.setState(s, bfdDown, bfdDiagNbrDown, now)
+		}
+	case s.state == bfdDown:
+		switch p.State {
+		case bfdDown:
+			notes = b.setState(s, bfdInit, 0, now)
+		case bfdInit:
+			notes = b.setState(s, bfdUp, 0, now)
+		}
+	case s.state == bfdInit:
+		if p.State == bfdInit || p.State == bfdUp {
+			notes = b.setState(s, bfdUp, 0, now)
+		}
+	case s.state == bfdUp:
+		if p.State == bfdDown {
+			notes = b.setState(s, bfdDown, bfdDiagNbrDown, now)
+		}
+	}
+	if s.state == bfdDown || s.state == bfdAdminDown {
+		s.detectAt = time.Time{}
+	} else {
+		s.detectAt = now.Add(s.detectTime())
+	}
+	if p.Poll {
+		s.final = true
+		b.transmit(s, now)
+	} else if s.passive && s.txAt.IsZero() {
+		s.txAt = now
+	}
+	b.mu.Unlock()
+	runAll(notes)
+}
+
+// transmit sends one control packet; b.mu must be held.
+func (b *BFD) transmit(s *bfdSession, now time.Time) {
+	if s.sender == nil {
+		return
+	}
+	pk := bfdPacket{Version: bfdVersion, Diag: s.diag, State: s.state, DetectMult: s.mult,
+		MyDisc: s.myDisc, YourDisc: s.remoteDisc, DesiredMinTx: s.advTx, RequiredMinRx: s.cfgRx}
+	switch {
+	case s.final:
+		pk.Final = true
+		s.final = false
+	case s.polling:
+		pk.Poll = true
+	}
+	if err := s.sender.Send(pk.encode()); err == nil {
+		s.txCount++
+	}
+	s.txAt = now.Add(b.jitter(s))
+}
+
+func (b *BFD) jitter(s *bfdSession) time.Duration {
+	iv := s.txInterval()
+	hi := 1.0
+	if s.mult == 1 {
+		hi = 0.9
+	}
+	return time.Duration(float64(iv) * (0.75 + (hi-0.75)*b.rnd.Float64()))
+}
+
+// tick runs the transmit and detection timers.
+func (b *BFD) tick(now time.Time) {
+	var notes []func()
+	b.mu.Lock()
+	for _, s := range b.sessions {
+		if s.state == bfdAdminDown && s.sender == nil {
+			continue
+		}
+		if !s.detectAt.IsZero() && now.After(s.detectAt) && (s.state == bfdUp || s.state == bfdInit) {
+			notes = append(notes, b.setState(s, bfdDown, bfdDiagTimeExpired, now)...)
+			s.remoteDisc, s.remoteMinRx, s.detectAt = 0, 1, time.Time{}
+		}
+		if s.passive && s.remoteDisc == 0 {
+			continue
+		}
+		if s.remoteMinRx == 0 && !s.final {
+			continue
+		}
+		if !now.Before(s.txAt) {
+			b.transmit(s, now)
+		}
+	}
+	b.mu.Unlock()
+	runAll(notes)
+}
+
+// init creates the configured sessions once.
+func (b *BFD) init() {
+	b.once.Do(func() {
+		b.mu.Lock()
+		b.addConfigured()
+		b.mu.Unlock()
+	})
+}
+
+func (b *BFD) Run(ctx context.Context) error {
+	b.init()
+	for _, port := range []int{bfdPortSingle, bfdPortMulti} {
+		ln, err := b.listen(port)
+		if err != nil {
+			b.log.Warn("listen failed", "port", port, "err", err)
+			continue
+		}
+		go func() {
+			for {
+				d, src, err := ln.Recv()
+				if err != nil {
+					return
+				}
+				b.receive(d, src, port == bfdPortMulti)
+			}
+		}()
+		defer ln.Close()
+	}
+	t := time.NewTicker(bfdTick)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			b.mu.Lock()
+			for _, s := range b.sessions {
+				if s.sender != nil {
+					s.sender.Close()
+				}
+			}
+			b.mu.Unlock()
+			return nil
+		case now := <-t.C:
+			b.tick(now)
+		}
+	}
+}
+
+// BFDPeerStatus is one session as reported by the API.
+type BFDPeerStatus struct {
+	Peer, Local, Interface string
+	Multihop               bool
+	Description            string
+	State, RemoteState     string
+	Diag, RemoteDiag       string
+	LocalDisc, RemoteDisc  uint32
+	DetectMult             uint8
+	RemoteMult             uint8
+	RxMs, TxMs             float64 // configured, milliseconds
+	RemoteRxMs, RemoteTxMs float64
+	DetectMs               float64
+	UptimeSec              int64
+	Passive, Shutdown      bool
+	Clients                int
+	RxPackets, TxPackets   uint64
+	UpCount, DownCount     uint64
+}
+
+type BFDStatus struct{ Peers []BFDPeerStatus }
+
+func (b *BFD) Status() BFDStatus {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	var st BFDStatus
+	for _, s := range b.sessions {
+		ps := BFDPeerStatus{Peer: s.key.peer.String(), Interface: s.key.iface, Multihop: s.key.multi,
+			Description: s.desc, State: bfdStateName(s.state), RemoteState: bfdStateName(s.remoteState),
+			Diag: bfdDiagName(s.diag), RemoteDiag: bfdDiagName(s.remoteDiag),
+			LocalDisc: s.myDisc, RemoteDisc: s.remoteDisc, DetectMult: s.mult, RemoteMult: s.remoteMult,
+			RxMs: float64(s.cfgRx) / 1000, TxMs: float64(s.cfgTx) / 1000,
+			RemoteRxMs: float64(s.remoteMinRx) / 1000, RemoteTxMs: float64(s.remoteDesiredTx) / 1000,
+			Passive: s.passive, Shutdown: s.shutdown, Clients: len(s.clients),
+			RxPackets: s.rxCount, TxPackets: s.txCount, UpCount: s.upCount, DownCount: s.downCount}
+		if s.key.local.IsValid() {
+			ps.Local = s.key.local.String()
+		} else if s.sender != nil {
+			ps.Local = s.sender.LocalAddr().String()
+		}
+		if s.state == bfdUp {
+			ps.DetectMs = float64(s.detectTime()) / float64(time.Millisecond)
+			ps.UptimeSec = int64(time.Since(s.upSince).Seconds())
+		}
+		st.Peers = append(st.Peers, ps)
+	}
+	sort.Slice(st.Peers, func(i, j int) bool {
+		if st.Peers[i].Peer != st.Peers[j].Peer {
+			return st.Peers[i].Peer < st.Peers[j].Peer
+		}
+		return st.Peers[i].Interface < st.Peers[j].Interface
+	})
+	return st
+}
+
+// needBFD reports whether the BFD engine must run: configured peers or any client.
+func needBFD(c *Config) bool {
+	if c.BFD != nil {
+		return true
+	}
+	if c.BGP != nil {
+		for _, n := range c.BGP.Neighbors {
+			if n.BFD {
+				return true
+			}
+		}
+	}
+	if c.OSPF != nil {
+		for _, i := range c.OSPF.Interfaces {
+			if i.BFD {
+				return true
+			}
+		}
+	}
+	if c.OSPF6 != nil {
+		for _, i := range c.OSPF6.Interfaces {
+			if i.BFD {
+				return true
+			}
+		}
+	}
+	if c.ISIS != nil {
+		for _, i := range c.ISIS.Interfaces {
+			if i.BFD {
+				return true
+			}
+		}
+	}
+	return false
+}

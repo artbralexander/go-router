@@ -264,6 +264,36 @@ interface eth3
  isis prefix-suppression
 ```
 
+## BFD
+
+```
+bfd
+ profile fast
+  detect-multiplier 3
+  receive-interval 100
+  transmit-interval 100
+ peer 10.0.0.2 interface eth0
+  profile fast
+ peer 10.9.9.9 multihop local-address 10.0.0.1
+  detect-multiplier 5
+  passive-mode
+ peer fe80::1 interface eth0
+interface eth0
+ ip ospf bfd
+ ipv6 ospf bfd
+ isis bfd
+router bgp 65000
+ neighbor 10.0.0.2 bfd profile fast
+```
+
+`peer` takes `multihop`, `local-address` and `interface` (a link-local peer needs the
+interface; a multihop peer needs the local address). Under `peer` and `profile`:
+`detect-multiplier`, `receive-interval`, `transmit-interval` (milliseconds),
+`passive-mode`, `shutdown`; a peer also takes `profile NAME` and `description`.
+`neighbor X fall-over bfd` is the same as `neighbor X bfd`. JSON uses a top-level `bfd`
+object with `profiles` and `peers`, `"bfd": true` on OSPF and IS-IS interfaces, and
+`"bfd": true, "bfd_profile": "NAME"` on a BGP neighbor. See [routing.md](routing.md#bfd).
+
 ## EVPN (layer 2)
 
 ```
