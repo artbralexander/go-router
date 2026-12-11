@@ -103,3 +103,68 @@ func TestOSPF6ConfigValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestOSPF6IOSRoundTrip(t *testing.T) {
+	txt := `router-id 1.1.1.1
+interface eth0
+ ipv6 address 2001:db8:0::1/64
+ ipv6 ospf 1 area 0
+ ipv6 ospf cost 20
+ ipv6 ospf priority 0
+interface eth1
+ ipv6 address 2001:db8:1::1/64
+ ipv6 ospf 1 area 0.0.0.1
+ ipv6 ospf network point-to-point
+ ipv6 ospf hello-interval 5
+ ipv6 ospf dead-interval 25
+interface lo
+ ipv6 address 2001:db8::99/128
+ ipv6 ospf 1 area 0
+ipv6 router ospf 1
+ passive-interface lo
+ redistribute static
+ redistribute bgp
+ area 0.0.0.1 range 2001:db8:9::/48 cost 7
+ area 1 range 2001:db8:8::/48 not-advertise
+`
+	c, err := parseIOS(txt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o := c.OSPF6
+	if o == nil || o.Area != "0.0.0.0" || len(o.Interfaces) != 3 {
+		t.Fatalf("ospf6 %+v", o)
+	}
+	if o.Interfaces[0].Cost != 20 || *o.Interfaces[0].Priority != 0 || o.Interfaces[1].Area != "0.0.0.1" ||
+		o.Interfaces[1].Network != "point-to-point" || o.Interfaces[1].HelloInterval != 5 || o.Interfaces[1].DeadInterval != 25 || !o.Interfaces[2].Passive {
+		t.Errorf("interfaces %+v", o.Interfaces)
+	}
+	if len(o.Areas) != 1 || len(o.Areas[0].Ranges) != 2 || o.Areas[0].Ranges[0].Cost != 7 || !o.Areas[0].Ranges[1].NotAdvertise {
+		t.Errorf("areas %+v", o.Areas)
+	}
+	out := renderIOS(c)
+	c2, err := parseIOS(out)
+	if err != nil || renderIOS(c2) != out {
+		t.Fatalf("round trip: %v\n%s", err, out)
+	}
+	for _, bad := range []string{"area 1 range 10.0.0.0/8", "passive-interface"} {
+		if _, err := parseIOS("router-id 1.1.1.1\nipv6 router ospf 1\n " + bad + "\n"); err == nil {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+}
+
+func TestCLIShowOSPF6(t *testing.T) {
+	st := OSPF6Status{RouterID: "2.2.2.2", Area: "0.0.0.0", ABR: true,
+		Areas:      []OSPFAreaStatus{{ID: "0.0.0.0", Type: "normal", Interfaces: 1}},
+		Interfaces: []OSPFIfaceStatus{{Name: "eth1", Address: "fe80::1", Area: "0.0.0.0", State: "DR", Type: "broadcast", Cost: 10, DR: "2.2.2.2", Nbrs: 1}},
+		Neighbors:  []OSPFNeighborStatus{{RouterID: "3.3.3.3", Address: "fe80::3", Interface: "eth1", Priority: 1, State: "Full", Role: "DROther", DeadIn: "35s"}},
+		LSDB: []OSPF6LSAStatus{
+			{Type: "Router", Code: lsa6Router, ID: "0", Adv: "2.2.2.2", Scope: "area 0.0.0.0", Seq: "80000001", Checksum: "aaaa"},
+			{Type: "AS-External", Code: lsa6External, ID: "1", Adv: "3.3.3.3", Seq: "80000001", Checksum: "bbbb"}}}
+	c, out := newStatusCLI(t, map[string]any{"/api/ospf6": st})
+	wantLines(t, cliRun(t, c, out, "show ipv6 ospf"), "It is an area border router", "1 neighbors, 2 LSAs")
+	wantLines(t, cliRun(t, c, out, "show ipv6 ospf neighbor"), "3.3.3.3", "FULL/DROther", "fe80::3")
+	wantLines(t, cliRun(t, c, out, "show ipv6 ospf interface"), "Link-local address fe80::1", "State DR, Designated Router 2.2.2.2")
+	wantLines(t, cliRun(t, c, out, "show ipv6 ospf database"), "Router Link States (area 0.0.0.0)", "AS-External Link States")
+}

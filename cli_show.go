@@ -20,7 +20,7 @@ import (
 // ============================================================================
 
 var routeCodes = map[string]string{
-	"connected": "C", "static": "S", "bgp": "B", "ospf": "O", "isis": "i", "dhcp": "D", "kernel": "K",
+	"connected": "C", "static": "S", "bgp": "B", "ospf": "O", "ospf6": "O", "isis": "i", "dhcp": "D", "kernel": "K",
 }
 
 const routeLegend = `Codes: K - kernel route, C - connected, S - static, D - DHCP,

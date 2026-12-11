@@ -157,7 +157,11 @@ func cliTree() *cliNode {
 		}
 		for _, p := range []string{"connected", "static", "bgp", "ospf", "isis", "dhcp"} {
 			p := p
-			out = append(out, kw(p, strings.ToUpper(p[:1])+p[1:]+" routes").do(func(c *cliCtx, _ []string) error { return c.showRoutes(fam, p) }))
+			proto := p
+			if fam == "ipv6" && p == "ospf" {
+				proto = "ospf6"
+			}
+			out = append(out, kw(p, strings.ToUpper(p[:1])+p[1:]+" routes").do(func(c *cliCtx, _ []string) error { return c.showRoutes(fam, proto) }))
 		}
 		return out
 	}
@@ -236,6 +240,12 @@ func cliTree() *cliNode {
 				kw("route", "IPv6 routing table", append(routeCmds("ipv6"), vrfNode(func() *cliNode {
 					return kw("", "", routeCmds("ipv6")...).do(func(c *cliCtx, _ []string) error { return c.showRoutes("ipv6", "") })
 				}))...).do(func(c *cliCtx, _ []string) error { return c.showRoutes("ipv6", "") }),
+				kw("ospf", "OSPFv3 information",
+					kw("neighbor", "Neighbor list").do(func(c *cliCtx, _ []string) error { return c.showOSPF6Neighbors() }),
+					kw("interface", "Interface information").do(func(c *cliCtx, _ []string) error { return c.showOSPF6Interfaces() }),
+					kw("database", "Database summary").do(func(c *cliCtx, _ []string) error { return c.showOSPF6Database() }),
+					kw("route", "OSPFv3 routing table").do(func(c *cliCtx, _ []string) error { return c.showRoutes("ipv6", "ospf6") }),
+				).do(func(c *cliCtx, _ []string) error { return c.showOSPF6() }),
 				kw("ra", "Router advertisement status").do(func(c *cliCtx, _ []string) error { return c.showRA() }),
 			),
 			kw("bgp", "BGP information",

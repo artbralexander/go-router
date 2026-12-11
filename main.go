@@ -26,6 +26,7 @@ type Router struct {
 	mrib    *MainRIB
 	bgp     *BGP
 	ospf    *OSPF
+	ospf6   *OSPF6
 	isis    *ISIS
 	evpn    *EVPN
 	vrfs    *VRFs
@@ -178,6 +179,12 @@ func run(cfg *Config, cfgPath string) (bool, error) {
 			return fail(err)
 		}
 		go func() { errc <- r.ospf.Run(ctx) }()
+	}
+	if cfg.OSPF6 != nil {
+		if r.ospf6, err = newOSPF6(cfg.OSPF6, cfg.routerID, r.mrib); err != nil {
+			return fail(err)
+		}
+		go func() { errc <- r.ospf6.Run(ctx) }()
 	}
 	if cfg.ISIS != nil {
 		if r.isis, err = newISIS(cfg.ISIS, cfg.routerID, r.mrib); err != nil {
@@ -369,6 +376,9 @@ func (r *Router) apiHandler() http.Handler {
 		if r.ospf != nil {
 			protos = append(protos, "ospf")
 		}
+		if r.ospf6 != nil {
+			protos = append(protos, "ospf6")
+		}
 		if r.isis != nil {
 			protos = append(protos, "isis")
 		}
@@ -476,6 +486,13 @@ func (r *Router) apiHandler() http.Handler {
 		}
 		js(w, r.ospf.Status())
 	})
+	mux.HandleFunc("/api/ospf6", func(w http.ResponseWriter, _ *http.Request) {
+		if r.ospf6 == nil {
+			http.Error(w, "ospf6 not configured", 404)
+			return
+		}
+		js(w, r.ospf6.Status())
+	})
 	mux.HandleFunc("/api/dhcp/leases", func(w http.ResponseWriter, _ *http.Request) {
 		if r.dhcp == nil {
 			http.Error(w, "dhcp not configured", 404)
@@ -520,7 +537,7 @@ func runShow(args []string) int {
 	}
 	paths := map[string]string{
 		"routes": "/api/routes", "bgp": "/api/bgp/neighbors", "bgp-rib": "/api/bgp/rib",
-		"ospf": "/api/ospf", "isis": "/api/isis",
+		"ospf": "/api/ospf", "ospf6": "/api/ospf6", "isis": "/api/isis",
 	}
 	if len(args) == 0 || paths[args[0]] == "" {
 		fmt.Fprintln(os.Stderr, "usage: bgprouter show routes|bgp|bgp-rib|ospf|isis")

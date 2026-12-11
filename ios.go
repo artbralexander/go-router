@@ -32,6 +32,7 @@ const (
 	modeBGPAF    = "config-router-af"
 	modeOSPF     = "config-router-ospf"
 	modeISIS     = "config-router-isis"
+	modeOSPF6    = "config-rtr"
 	modeDHCPPool = "dhcp-config"
 	modeEVPN     = "config-evpn"
 	modeVNI      = "config-evpn-vni"
@@ -42,7 +43,7 @@ const (
 
 var modePrompt = map[string]string{
 	modeGlobal: "config", modeIf: "config-if", modeBGP: "config-router", modeBGPAF: "config-router-af",
-	modeOSPF: "config-router", modeISIS: "config-router", modeDHCPPool: "dhcp-config",
+	modeOSPF: "config-router", modeOSPF6: "config-rtr", modeISIS: "config-router", modeDHCPPool: "dhcp-config",
 	modeEVPN: "config-evpn", modeVNI: "config-evpn-vni", modeFW: "config-fw",
 	modeVRF: "config-vrf", modeBGPVRF: "config-router-af",
 }
@@ -106,6 +107,16 @@ func (b *iosB) ifaceArea(area string) {
 		o.Area = area
 	}
 	b.ospfIf(b.iface).Area = area
+}
+
+// ifaceArea6 puts the current interface into an OSPFv3 area; the first area
+// named becomes the process default.
+func (b *iosB) ifaceArea6(area string) {
+	o := b.ospf6()
+	if o.Area == "" {
+		o.Area = area
+	}
+	b.ospf6If(b.iface).Area = area
 }
 
 func addRange(a *OSPFAreaConf, prefix string, notAdv bool, cost int) error {
@@ -202,6 +213,24 @@ func (b *iosB) ospfIf(ref string) *OSPFIfaceConf {
 		}
 	}
 	o.Interfaces = append(o.Interfaces, OSPFIfaceConf{Name: name, Address: addr})
+	return &o.Interfaces[len(o.Interfaces)-1]
+}
+
+func (b *iosB) ospf6() *OSPF6Config {
+	if b.c.OSPF6 == nil {
+		b.c.OSPF6 = &OSPF6Config{}
+	}
+	return b.c.OSPF6
+}
+
+func (b *iosB) ospf6If(ref string) *OSPF6IfaceConf {
+	o := b.ospf6()
+	for i := range o.Interfaces {
+		if o.Interfaces[i].Name == ref {
+			return &o.Interfaces[i]
+		}
+	}
+	o.Interfaces = append(o.Interfaces, OSPF6IfaceConf{Name: ref})
 	return &o.Interfaces[len(o.Interfaces)-1]
 }
 
@@ -306,7 +335,7 @@ func appendUnique(list []string, v string) []string {
 	return append(list, v)
 }
 
-var redistProtos = []string{"connected", "static", "bgp", "ospf", "isis", "dhcp"}
+var redistProtos = []string{"connected", "static", "bgp", "ospf", "ospf6", "isis", "dhcp"}
 
 func redistNodes(self string, f func(b *iosB, proto string)) []*cliNode {
 	var out []*cliNode
@@ -539,6 +568,9 @@ func buildIOSGrammar() map[string]*cliNode {
 				b.c.IPForwarding = &v
 				return nil
 			}),
+			kw("router", "Enable an IPv6 routing process",
+				kw("ospf", "Open Shortest Path First (OSPFv3)",
+					param("<1-65535>", "Process ID").enter(modeOSPF6).set(func(b *iosB, _ []string) error { b.ospf6(); return nil }))),
 			kw("route", "Configure static routes", v6route(0),
 				kw("vrf", "Configure static route for a VPN Routing/Forwarding instance",
 					param("WORD", "VPN Routing/Forwarding instance name", v6route(2)))),
@@ -758,6 +790,42 @@ func buildIOSGrammar() map[string]*cliNode {
 							b.pdLAN = append(b.pdLAN, PDLANConf{Interface: b.iface, SubnetID: uint32(atoi(t[4]))})
 							return nil
 						}))),
+			),
+			kw("ospf", "OSPF interface commands",
+				param("<1-65535>", "Process ID",
+					kw("area", "Set the OSPF area ID",
+						param("A.B.C.D", "OSPF area ID in IP address format").set(func(b *iosB, t []string) error {
+							b.ifaceArea6(t[4])
+							return nil
+						}),
+						param("<0-4294967295>", "OSPF area ID as a decimal value").set(func(b *iosB, t []string) error {
+							v, _ := strconv.ParseUint(t[4], 10, 32)
+							b.ifaceArea6(u32ToAddr(uint32(v)).String())
+							return nil
+						}),
+					)),
+				kw("cost", "Interface cost",
+					param("<1-65535>", "Cost").set(func(b *iosB, t []string) error { b.ospf6If(b.iface).Cost = atoi(t[3]); return nil })),
+				kw("priority", "Router priority",
+					param("<0-255>", "Priority").set(func(b *iosB, t []string) error {
+						v := atoi(t[3])
+						b.ospf6If(b.iface).Priority = &v
+						return nil
+					})),
+				kw("hello-interval", "Time between HELLO packets",
+					param("<1-65535>", "Seconds").set(func(b *iosB, t []string) error { b.ospf6If(b.iface).HelloInterval = atoi(t[3]); return nil })),
+				kw("dead-interval", "Interval after which a neighbor is declared dead",
+					param("<1-65535>", "Seconds").set(func(b *iosB, t []string) error { b.ospf6If(b.iface).DeadInterval = atoi(t[3]); return nil })),
+				kw("network", "Network type",
+					kw("point-to-point", "Specify OSPF point-to-point network").set(func(b *iosB, _ []string) error {
+						b.ospf6If(b.iface).Network = "point-to-point"
+						return nil
+					}),
+					kw("broadcast", "Specify OSPF broadcast multi-access network").set(func(b *iosB, _ []string) error {
+						b.ospf6If(b.iface).Network = "broadcast"
+						return nil
+					}),
+				),
 			),
 			kw("dhcp", "IPv6 DHCP interface subcommands",
 				kw("client", "Act as an IPv6 DHCP client",
@@ -1183,6 +1251,57 @@ func buildIOSGrammar() map[string]*cliNode {
 			param("<1-65535>", "Seconds").set(func(b *iosB, t []string) error { b.ospf().HelloInterval = atoi(t[1]); return nil })),
 		kw("dead-interval", "Seconds before a silent neighbor is declared dead",
 			param("<1-65535>", "Seconds").set(func(b *iosB, t []string) error { b.ospf().DeadInterval = atoi(t[1]); return nil })),
+		kw("router-id", "Router ID for all routing protocols",
+			param("A.B.C.D", "Router ID").set(func(b *iosB, t []string) error { b.c.RouterID = t[1]; return nil })),
+	)
+
+	// ---- ipv6 router ospf
+	area6 := func(b *iosB, id string) *OSPF6AreaConf {
+		if v, err := strconv.ParseUint(id, 10, 32); err == nil {
+			id = u32ToAddr(uint32(v)).String()
+		}
+		o := b.ospf6()
+		for i := range o.Areas {
+			if o.Areas[i].ID == id {
+				return &o.Areas[i]
+			}
+		}
+		o.Areas = append(o.Areas, OSPF6AreaConf{ID: id})
+		return &o.Areas[len(o.Areas)-1]
+	}
+	range6 := func(b *iosB, t []string, notAdv bool, cost int) error {
+		p, err := netip.ParsePrefix(t[3])
+		if err != nil || !p.Addr().Is6() {
+			return fmt.Errorf("bad IPv6 prefix %q", t[3])
+		}
+		a := area6(b, t[1])
+		for i := range a.Ranges {
+			if a.Ranges[i].Prefix == p.Masked().String() {
+				a.Ranges[i].NotAdvertise, a.Ranges[i].Cost = notAdv, cost
+				return nil
+			}
+		}
+		a.Ranges = append(a.Ranges, OSPFRange{Prefix: p.Masked().String(), NotAdvertise: notAdv, Cost: cost})
+		return nil
+	}
+	g[modeOSPF6] = kw("", "",
+		kw("area", "OSPF area parameters", areaID(
+			kw("range", "Summarize routes matching prefix (border routers only)",
+				param("X:X::X/M", "Area range prefix",
+					kw("not-advertise", "DoNotAdvertise this range").set(func(b *iosB, t []string) error { return range6(b, t, true, 0) }),
+					kw("cost", "User specified metric for this range",
+						param("<0-16777215>", "Advertised metric for this range").set(func(b *iosB, t []string) error {
+							return range6(b, t, false, atoi(t[5]))
+						}))).set(func(b *iosB, t []string) error { return range6(b, t, false, 0) })),
+		)...),
+		kw("passive-interface", "Suppress routing updates on an interface",
+			param("WORD", "Interface name").set(func(b *iosB, t []string) error { b.ospf6If(t[1]).Passive = true; return nil }).many()),
+		kw("redistribute", "Redistribute information from another routing protocol",
+			redistNodes("ospf6", func(b *iosB, p string) { b.ospf6().Redistribute = appendUnique(b.ospf6().Redistribute, p) })...),
+		kw("hello-interval", "Seconds between hello packets",
+			param("<1-65535>", "Seconds").set(func(b *iosB, t []string) error { b.ospf6().HelloInterval = atoi(t[1]); return nil })),
+		kw("dead-interval", "Seconds before a silent neighbor is declared dead",
+			param("<1-65535>", "Seconds").set(func(b *iosB, t []string) error { b.ospf6().DeadInterval = atoi(t[1]); return nil })),
 		kw("router-id", "Router ID for all routing protocols",
 			param("A.B.C.D", "Router ID").set(func(b *iosB, t []string) error { b.c.RouterID = t[1]; return nil })),
 	)
@@ -1780,6 +1899,26 @@ func renderIOS(c *Config) string {
 			}
 		}
 	}
+	if o := c.OSPF6; o != nil {
+		for _, i := range o.Interfaces {
+			add(i.Name, "ipv6 ospf 1 area "+orStr(i.Area, o.Area))
+			if i.Network != "" && i.Network != "broadcast" {
+				add(i.Name, "ipv6 ospf network "+i.Network)
+			}
+			if i.Cost != 0 {
+				add(i.Name, fmt.Sprintf("ipv6 ospf cost %d", i.Cost))
+			}
+			if i.Priority != nil {
+				add(i.Name, fmt.Sprintf("ipv6 ospf priority %d", *i.Priority))
+			}
+			if i.HelloInterval != 0 {
+				add(i.Name, fmt.Sprintf("ipv6 ospf hello-interval %d", i.HelloInterval))
+			}
+			if i.DeadInterval != 0 {
+				add(i.Name, fmt.Sprintf("ipv6 ospf dead-interval %d", i.DeadInterval))
+			}
+		}
+	}
 	if is := c.ISIS; is != nil {
 		for _, i := range is.Interfaces {
 			ref := ifLabel(i.Name, i.Address)
@@ -1957,6 +2096,35 @@ func renderIOS(c *Config) string {
 			w(1, "exit-address-family")
 		}
 		renderVRFBGP(w, c.VRFs)
+		sep()
+	}
+	if o := c.OSPF6; o != nil {
+		w(0, "ipv6 router ospf 1")
+		if o.HelloInterval != 0 && o.HelloInterval != 10 {
+			w(1, "hello-interval %d", o.HelloInterval)
+		}
+		if o.DeadInterval != 0 && o.DeadInterval != 4*max(o.HelloInterval, 10) && !(o.HelloInterval != 0 && o.DeadInterval == 4*o.HelloInterval) {
+			w(1, "dead-interval %d", o.DeadInterval)
+		}
+		for _, i := range o.Interfaces {
+			if i.Passive {
+				w(1, "passive-interface %s", i.Name)
+			}
+		}
+		for _, r := range o.Redistribute {
+			w(1, "redistribute %s", r)
+		}
+		for _, a := range o.Areas {
+			for _, r := range a.Ranges {
+				l := "area " + a.ID + " range " + r.Prefix
+				if r.NotAdvertise {
+					l += " not-advertise"
+				} else if r.Cost > 0 {
+					l += fmt.Sprintf(" cost %d", r.Cost)
+				}
+				w(1, "%s", l)
+			}
+		}
 		sep()
 	}
 	if o := c.OSPF; o != nil {
