@@ -133,7 +133,7 @@ func TestIOSRoundTrip(t *testing.T) {
 		"router bgp 65001", " timers bgp 10 30", " neighbor 10.91.1.3 remote-as 65002", " neighbor 10.91.1.3 description frr-bgp",
 		"  network 172.16.0.0 mask 255.255.255.0", "  network 2001:db8:172::/64", "  redistribute ospf",
 		" address-family l2vpn evpn\n  neighbor 10.91.4.3 activate",
-		"interface 10.91.2.2\n ip ospf 1 area 0.0.0.0\n ip ospf bfd\n ip ospf cost 10", "interface 172.16.0.1",
+		"interface 10.91.2.2\n ip pim sparse-mode\n ip pim query-interval 10\n ip ospf 1 area 0.0.0.0\n ip ospf bfd\n ip ospf cost 10", "ip pim rp-address 10.91.2.2 group-list 239.9.0.0/16", "ip pim rp-address 192.168.2.1 group-list 239.8.0.0/16", "interface 172.16.0.1",
 		"router ospf 1\n passive-interface 172.16.0.1", "router isis\n net 49.0001.0000.0000.0001.00\n hostname go-router",
 		"l2vpn evpn\n vtep source 10.91.4.2\n vni 10100\n  route-target both 65000:10100\n  member interface h1",
 	} {
@@ -145,7 +145,7 @@ func TestIOSRoundTrip(t *testing.T) {
 	if n := back.BGP.Neighbors[1]; n.Address != "10.91.4.3" || !reflect.DeepEqual(n.Families, []string{"evpn"}) {
 		t.Errorf("evpn neighbor %+v", n)
 	}
-	if o := back.OSPF.Interfaces; len(o) != 3 || o[0].Address != "10.91.2.2" || o[0].Cost != 10 || o[1].Area != "0.0.0.1" || !o[2].Passive || o[0].Auth == nil || o[0].Auth.Type != "md5" {
+	if o := back.OSPF.Interfaces; len(o) != 4 || o[0].Address != "10.91.2.2" || o[0].Cost != 10 || o[1].Area != "0.0.0.1" || !o[2].Passive || o[0].Auth == nil || o[0].Auth.Type != "md5" {
 		t.Errorf("ospf interfaces %+v", o)
 	}
 }

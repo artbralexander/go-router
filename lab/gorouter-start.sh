@@ -23,6 +23,15 @@ ip netns exec host3 ip link set lo up
 ip netns exec host3 ip route add default via 10.200.1.1
 ip netns exec host3 ip -6 route add default via 2001:db8:200:1::1
 ip link set h5 up
+# Multicast source host "msrc" (PIM lab): 10.95.0.100 behind ms0 (10.95.0.1).
+ip netns add msrc 2>/dev/null
+ip link add ms0 type veth peer name eth0 netns msrc 2>/dev/null
+ip addr add 10.95.0.1/24 dev ms0 2>/dev/null
+ip link set ms0 up
+ip netns exec msrc ip addr add 10.95.0.100/24 dev eth0
+ip netns exec msrc ip link set eth0 up
+ip netns exec msrc ip link set lo up
+ip netns exec msrc ip route add default via 10.95.0.1
 ip link add blue0 type dummy 2>/dev/null
 ip link set blue0 up
 # run from a writable copy so "configure terminal" / the web UI can save changes

@@ -88,6 +88,10 @@
       {
         "address": "172.16.0.1",
         "passive": true
+      },
+      {
+        "address": "10.95.0.1",
+        "passive": true
       }
     ]
   },
@@ -299,5 +303,27 @@
       "bfd_multihop": true,
       "bfd_source": "10.91.1.2"
     }
-  ]
+  ],
+  "pim": {
+    "interfaces": [
+      {
+        "address": "10.91.2.2",
+        "hello_interval": 10
+      },
+      {
+        "address": "10.95.0.1"
+      }
+    ],
+    "rp_addresses": [
+      {
+        "address": "10.91.2.2",
+        "group": "239.9.0.0/16"
+      },
+      {
+        "address": "192.168.2.1",
+        "group": "239.8.0.0/16"
+      }
+    ],
+    "join_prune_interval": 30
+  }
 }

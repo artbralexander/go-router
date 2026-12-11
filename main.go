@@ -29,6 +29,7 @@ type Router struct {
 	ospf6   *OSPF6
 	isis    *ISIS
 	bfd     *BFD
+	pim     *PIM
 	evpn    *EVPN
 	vrfs    *VRFs
 	dhcp    *DHCPServer
@@ -208,6 +209,18 @@ func run(cfg *Config, cfgPath string) (bool, error) {
 		}
 		r.isis.bfd = r.bfd
 		go func() { errc <- r.isis.Run(ctx) }()
+	}
+	if cfg.PIM != nil {
+		dp, err := newMrouteDP()
+		if err != nil {
+			return fail(fmt.Errorf("pim: %w", err))
+		}
+		if r.pim, err = newPIM(cfg.PIM, cfg.routerID, r.mrib); err != nil {
+			dp.Close()
+			return fail(err)
+		}
+		r.pim.lookup = r.pimRPF
+		go func() { errc <- r.pim.Run(ctx, dp) }()
 	}
 	if cfg.Firewall != nil {
 		script, err := compileFirewall(cfg.Firewall)
@@ -402,6 +415,9 @@ func (r *Router) apiHandler() http.Handler {
 		if r.evpn != nil {
 			protos = append(protos, "evpn")
 		}
+		if r.pim != nil {
+			protos = append(protos, "pim")
+		}
 		js(w, map[string]any{"Hostname": host, "RouterID": r.config().routerID.String(), "Version": version,
 			"GoVersion": runtime.Version(), "Uptime": time.Since(r.started).Round(time.Second).String(),
 			"Protocols": protos, "ASN": asn, "hostname": host})
@@ -502,6 +518,13 @@ func (r *Router) apiHandler() http.Handler {
 			return
 		}
 		js(w, r.ospf.Status())
+	})
+	mux.HandleFunc("/api/pim", func(w http.ResponseWriter, _ *http.Request) {
+		if r.pim == nil {
+			http.Error(w, "pim not configured", 404)
+			return
+		}
+		js(w, r.pim.Status())
 	})
 	mux.HandleFunc("/api/bfd", func(w http.ResponseWriter, _ *http.Request) {
 		if r.bfd == nil {
@@ -618,4 +641,20 @@ func ifaceNamer() func(Route) string {
 		}
 		return names[idx]
 	}
+}
+
+// pimRPF resolves the reverse path for PIM: the BGP multicast table first, then
+// the unicast routing table.
+func (r *Router) pimRPF(a netip.Addr) (Route, bool) {
+	if r.bgp != nil {
+		if nh, ok := r.bgp.mcastRPF(a); ok {
+			if rt, ok := r.mrib.Lookup(nh); ok {
+				if !rt.NextHop.IsValid() || rt.NextHop.IsUnspecified() {
+					rt.NextHop = nh // the BGP next hop is on-link
+				}
+				return rt, true
+			}
+		}
+	}
+	return r.mrib.Lookup(a)
 }

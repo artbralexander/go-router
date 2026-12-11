@@ -225,6 +225,7 @@ func cliTree() *cliNode {
 				kw("interface", "IP interface status and configuration",
 					kw("brief", "Brief summary of IP status and configuration").do(func(c *cliCtx, _ []string) error { return c.showInterfaces() }),
 				),
+				pimShowNodes()[0], pimShowNodes()[1], pimShowNodes()[2],
 				kw("arp", "IP ARP table").do(func(c *cliCtx, _ []string) error { return c.runLocal("ip", "-4", "neighbor", "show") }),
 				kw("route", "IP routing table", append(routeCmds("ipv4"), vrfNode(func() *cliNode {
 					return kw("", "", routeCmds("ipv4")...).do(func(c *cliCtx, _ []string) error { return c.showRoutes("ipv4", "") })

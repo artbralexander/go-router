@@ -20,6 +20,7 @@ type Config struct {
 	ISIS          *ISISConfig     `json:"isis"`
 	OSPF6         *OSPF6Config    `json:"ospf6,omitempty"`
 	BFD           *BFDConfig      `json:"bfd,omitempty"`
+	PIM           *PIMConfig      `json:"pim,omitempty"`
 	EVPN          *EVPNConfig     `json:"evpn"`
 	DHCP          *DHCPConfig     `json:"dhcp"`
 	RA            *RAConfig       `json:"ra"`
@@ -370,6 +371,11 @@ func parseConfig(data []byte) (*Config, error) {
 	}
 	if c.BFD != nil {
 		if err := validateBFD(c.BFD); err != nil {
+			return nil, err
+		}
+	}
+	if c.PIM != nil {
+		if err := c.PIM.validate(); err != nil {
 			return nil, err
 		}
 	}

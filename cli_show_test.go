@@ -76,6 +76,16 @@ func newFakeRouter(t *testing.T) (*fakeRouter, *cliCtx, *strings.Builder) {
 		mux.HandleFunc(path, func(w http.ResponseWriter, _ *http.Request) { json.NewEncoder(w).Encode(v) })
 	}
 	j("/api/rib", fakeRIB())
+	j("/api/pim", PIMStatus{
+		Interfaces: []PIMIfaceStatus{{Name: "eth0", Address: "10.0.0.1", DR: "10.0.0.2", DRPriority: 1, Neighbors: 1, IGMPVersion: 3, Querier: "10.0.0.1", HelloTx: 5, HelloRx: 4}},
+		Neighbors:  []PIMNeighborStatus{{Interface: "eth0", Address: "10.0.0.2", Uptime: "5m0s", Expires: "1m30s", DRPrio: 1, GenID: 7}},
+		RPs:        []PIMRPStatus{{RP: "10.9.9.9", Group: "224.0.0.0/4"}}, SSMRange: "232.0.0.0/8",
+		Groups: []IGMPGroupStatus{{Interface: "eth0", Group: "239.1.1.1", Mode: "EXCLUDE", Version: 2, Expires: "3m0s"}},
+		Mroutes: []MrouteStatus{
+			{Source: "*", Group: "239.1.1.1", RP: "10.9.9.9", Flags: "S", Incoming: "eth1", Upstream: "10.1.1.2", Outgoing: []string{"eth0"}},
+			{Source: "10.5.5.5", Group: "239.1.1.1", Flags: "T", Incoming: "eth1", Outgoing: []string{"eth0"}, Packets: 42, Age: "1m0s"},
+		},
+	})
 	j("/api/interfaces", []ifaceView{{Name: "eth0", Up: true, MTU: 1500, Addrs: []string{"10.0.0.1/24"}}})
 	j("/api/bgp/rib", fakeBGPRIB())
 	j("/api/bgp/neighbors", fakeNeighbors())

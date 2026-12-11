@@ -155,3 +155,29 @@ func TestMulticastLive(t *testing.T) {
 		t.Error("RIBStatus lacks the multicast route")
 	}
 }
+
+func TestMcastRPF(t *testing.T) {
+	b, err := newBGP(&BGPConfig{ASN: 65001}, ip("1.1.1.1"), newMainRIB(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	put := func(fam afiSafi, p, nh string) {
+		n := nlri{Fam: fam, Prefix: pfx(p)}
+		b.dests[n] = &bgpDest{best: &bgpPath{NLRI: n, Attrs: &pathAttrs{NextHop: ip(nh)}}}
+	}
+	put(famIPv4M, "10.0.0.0/8", "192.0.2.1")
+	put(famIPv4M, "10.5.0.0/16", "192.0.2.2")
+	put(famIPv4, "10.5.5.0/24", "192.0.2.3") // unicast routes never answer an RPF lookup here
+	if nh, ok := b.mcastRPF(ip("10.5.5.5")); !ok || nh != ip("192.0.2.2") {
+		t.Errorf("longest multicast match: %v %v", nh, ok)
+	}
+	if nh, ok := b.mcastRPF(ip("10.9.9.9")); !ok || nh != ip("192.0.2.1") {
+		t.Errorf("covering route: %v %v", nh, ok)
+	}
+	if _, ok := b.mcastRPF(ip("172.16.0.1")); ok {
+		t.Error("no route expected")
+	}
+	if _, ok := b.mcastRPF(ip("2001:db8::1")); ok {
+		t.Error("IPv6 is not served")
+	}
+}

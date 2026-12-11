@@ -176,6 +176,46 @@ check "FRR installed the multicast route in its RPF table" sh -c 'docker exec fr
 check "go-router: multicast session family negotiated" sh -c 'docker exec go-router bgprouter cli -c "show bgp ipv4 multicast summary" | grep -q "10.91.1.3"'
 check "multicast routes are not in the unicast table" sh -c '! docker exec frr-bgp vtysh -c "show bgp ipv4 unicast" | grep -q "172.16.50.0/24"'
 
+echo "== PIM-SM and IGMP (vs FRR pimd) =="
+# msrc (10.95.0.100) sits behind the go-router, mrcv (10.96.0.100) behind FRR. Group range
+# 239.9/16 has its RP on the go-router; 239.8/16 has its RP on FRR, so the go-router (first-hop
+# router) registers the source.
+wait_for 60 "go-router: PIM neighbor FRR" sh -c 'docker exec go-router bgprouter cli -c "show ip pim neighbor" | grep -q "10.91.2.3"'
+wait_for 30 "FRR: PIM neighbor go-router" sh -c 'docker exec frr-ospf vtysh -c "show ip pim neighbor" | grep -q "10.91.2.2"'
+docker exec -i frr-ospf sh -c 'cat > /tmp/recv.py' <<'EOF'
+import socket, struct, sys, time
+s = socket.socket(socket.AF_INET, socket.SOCK_RAW, socket.IPPROTO_ICMP)
+for g in ("239.9.9.9", "239.8.8.8"):
+    s.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP, socket.inet_aton(g) + socket.inet_aton("10.96.0.100"))
+cnt = {}
+end = time.time() + 150
+while time.time() < end:
+    s.settimeout(1)
+    try:
+        d = s.recv(2048)
+    except socket.timeout:
+        continue
+    dst = socket.inet_ntoa(d[16:20])
+    if d[20] == 8 and dst.startswith("239."):
+        cnt[dst] = cnt.get(dst, 0) + 1
+        open("/tmp/mrcv.out", "w").write("".join("%s %d\n" % kv for kv in cnt.items()))
+EOF
+docker exec frr-ospf rm -f /tmp/mrcv.out
+docker exec -d frr-ospf ip netns exec mrcv python3 /tmp/recv.py
+sleep 3
+wait_for 30 "go-router: IGMP membership from the receiver reaches FRR (FRR sees group)" sh -c 'docker exec frr-ospf vtysh -c "show ip igmp groups" | grep -q "239.9.9.9"'
+docker exec -d go-router ip netns exec msrc ping -I 10.95.0.100 -t 8 -c 150 -i 0.5 -q 239.9.9.9
+docker exec -d go-router ip netns exec msrc ping -I 10.95.0.100 -t 8 -c 150 -i 0.5 -q 239.8.8.8
+rcvd() { docker exec frr-ospf sh -c "grep \"^$1 \" /tmp/mrcv.out" | awk '{exit !($2 >= 4)}'; }
+wait_for 90 "receiver behind FRR gets 239.9.9.9 (RP on go-router)" rcvd 239.9.9.9
+wait_for 90 "receiver behind FRR gets 239.8.8.8 (RP on FRR: go-router registers the source)" rcvd 239.8.8.8
+check "go-router: (S,G) state for 239.9.9.9 in the mroute table" sh -c 'docker exec go-router bgprouter cli -c "show ip mroute" | grep -q "(10.95.0.100, 239.9.9.9)"'
+check "go-router: (*,G) for 239.9.9.9 has FRR as a downstream receiver" sh -c 'docker exec go-router bgprouter cli -c "show ip mroute" | grep -A4 "(\*, 239.9.9.9)" | grep -q "Outgoing"'
+check "go-router: first-hop router state for 239.8.8.8" sh -c 'docker exec go-router bgprouter cli -c "show ip mroute" | grep -q "(10.95.0.100, 239.8.8.8)"'
+check "FRR: (S,G) for 239.9.9.9 in the mroute table" sh -c 'docker exec frr-ospf vtysh -c "show ip mroute" | grep -q "239.9.9.9"'
+check "FRR: kernel forwarding entry exists" sh -c 'docker exec frr-ospf sh -c "grep -q . /proc/net/ip_mr_cache"'
+check "go-router: kernel multicast forwarding cache is populated" sh -c 'docker exec go-router sh -c "[ \$(wc -l < /proc/net/ip_mr_cache) -gt 1 ]"'
+
 echo "== BGP TCP MD5 and TTL security (vs FRR) =="
 check "FRR: BGP session with MD5 password and ttl-security is Established" sh -c 'docker exec frr-bgp vtysh -c "show bgp neighbor 10.91.1.2" | grep -q "BGP state = Established"'
 check "go-router: unsigned TCP connection to FRR's BGP port is refused (MD5 enforced)" sh -c '! docker exec go-router nc -w 3 10.91.1.3 179 </dev/null'
