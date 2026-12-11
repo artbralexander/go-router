@@ -18,6 +18,7 @@ type Config struct {
 	BGP           *BGPConfig      `json:"bgp"`
 	OSPF          *OSPFConfig     `json:"ospf"`
 	ISIS          *ISISConfig     `json:"isis"`
+	OSPF6         *OSPF6Config    `json:"ospf6,omitempty"`
 	EVPN          *EVPNConfig     `json:"evpn"`
 	DHCP          *DHCPConfig     `json:"dhcp"`
 	RA            *RAConfig       `json:"ra"`
@@ -344,6 +345,9 @@ func parseConfig(data []byte) (*Config, error) {
 		return nil, fmt.Errorf("evpn requires bgp")
 	}
 	if err := c.validateBGP(); err != nil {
+		return nil, err
+	}
+	if err := c.validateOSPF6(); err != nil {
 		return nil, err
 	}
 	if err := c.validateISIS(); err != nil {

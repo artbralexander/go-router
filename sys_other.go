@@ -40,4 +40,5 @@ func mplsAvailable() bool { return false }
 
 func mplsPopToVRF(uint32, int, bool) error { return errNotLinux }
 
-func newVRFDataplane() (vrfDataplane, error) { return nil, errNotLinux }
+func newVRFDataplane() (vrfDataplane, error)          { return nil, errNotLinux }
+func openOSPF6Socket(ifc *ifaceInfo) (pktConn, error) { return nil, errNotLinux }

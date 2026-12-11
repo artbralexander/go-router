@@ -1,0 +1,306 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"net/netip"
+	"sync"
+	"testing"
+	"time"
+)
+
+// In-memory OSPFv3 network, built on the memPkt segments of ospf_lab_test.go.
+
+type ospf6Lab struct {
+	mu   sync.Mutex
+	t    *testing.T
+	ctx  context.Context
+	segs map[string]*ospfSeg
+}
+
+type labIf6 struct {
+	seg   string
+	addr  string // global address/length
+	ll    string // link-local address
+	area  string
+	cost  int
+	loop  bool
+	bcast bool
+	prio  *int
+}
+
+func newOSPF6Lab(t *testing.T) *ospf6Lab {
+	t.Helper()
+	oldTick, oldMin, oldRx, oldArr := ospfTick, minLSInterval, rxmtInterval, minLSArrival
+	ospfTick, minLSInterval, rxmtInterval, minLSArrival = 50*time.Millisecond, 200*time.Millisecond, 500*time.Millisecond, 10*time.Millisecond
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(func() {
+		cancel()
+		time.Sleep(100 * time.Millisecond)
+		ospfTick, minLSInterval, rxmtInterval, minLSArrival = oldTick, oldMin, oldRx, oldArr
+	})
+	return &ospf6Lab{t: t, ctx: ctx, segs: map[string]*ospfSeg{}}
+}
+
+func (l *ospf6Lab) router(name, rid string, cfg OSPF6Config, ifs ...labIf6) *OSPF6 {
+	l.t.Helper()
+	if cfg.Area == "" {
+		cfg.Area = "0.0.0.0"
+	}
+	cfg.HelloInterval, cfg.DeadInterval = 1, 4
+	infos := map[string]*ifaceInfo{}
+	segOf := map[string]string{}
+	for n, f := range ifs {
+		p := netip.MustParsePrefix(f.addr)
+		nm := name + "-" + string(rune('a'+n))
+		info := &ifaceInfo{Name: nm, Index: 10 + n, MTU: 1500, Addr6: []netip.Prefix{p}, Loop: f.loop}
+		if f.ll != "" {
+			info.LL = netip.MustParseAddr(f.ll)
+		}
+		infos[nm] = info
+		segOf[nm] = f.seg
+		ic := OSPF6IfaceConf{Name: nm, Area: f.area, Network: "point-to-point", Cost: f.cost, Passive: f.loop, Priority: f.prio}
+		if f.bcast {
+			ic.Network = ""
+		}
+		cfg.Interfaces = append(cfg.Interfaces, ic)
+	}
+	o, err := newOSPF6(&cfg, netip.MustParseAddr(rid), newMainRIB(nil))
+	if err != nil {
+		l.t.Fatal(err)
+	}
+	o.log = discardLogger()
+	o.resolve = func(n string) (*ifaceInfo, error) {
+		if i := infos[n]; i != nil {
+			return i, nil
+		}
+		return nil, errors.New("no such interface")
+	}
+	o.openSock = func(info *ifaceInfo) (pktConn, error) {
+		l.mu.Lock()
+		s := l.segs[segOf[info.Name]]
+		if s == nil {
+			s = &ospfSeg{}
+			l.segs[segOf[info.Name]] = s
+		}
+		l.mu.Unlock()
+		c := &memPkt{seg: s, addr: info.LL, ch: make(chan memMsg, 256), done: make(chan struct{})}
+		s.mu.Lock()
+		s.conns = append(s.conns, c)
+		s.mu.Unlock()
+		return c, nil
+	}
+	go func() { _ = o.Run(l.ctx) }()
+	return o
+}
+
+func (o *OSPF6) route(p string) (*Route, bool) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	r, ok := o.routes[netip.MustParsePrefix(p)]
+	if !ok {
+		return nil, false
+	}
+	c := *r
+	return &c, true
+}
+
+func ospf6WantRoute(t *testing.T, o *OSPF6, prefix string, metric uint32) *Route {
+	t.Helper()
+	var got *Route
+	eventually(t, 30*time.Second, "route "+prefix, func() bool {
+		r, ok := o.route(prefix)
+		got = r
+		return ok && (metric == 0 || r.Metric == metric)
+	})
+	return got
+}
+
+func ospf6Full(o *OSPF6) int {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	n := 0
+	for _, i := range o.ifaces {
+		for _, nb := range i.nbrs {
+			if nb.state == nbrFull {
+				n++
+			}
+		}
+	}
+	return n
+}
+
+func TestOSPF6PointToPoint(t *testing.T) {
+	l := newOSPF6Lab(t)
+	r1 := l.router("r1", "1.1.1.1", OSPF6Config{},
+		labIf6{seg: "s", addr: "2001:db8:12::1/64", ll: "fe80::1", cost: 10}, labIf6{addr: "2001:db8:1::1/128", loop: true})
+	r2 := l.router("r2", "2.2.2.2", OSPF6Config{},
+		labIf6{seg: "s", addr: "2001:db8:12::2/64", ll: "fe80::2", cost: 10}, labIf6{addr: "2001:db8:2::2/128", loop: true})
+	eventually(t, 30*time.Second, "full", func() bool { return ospf6Full(r1) == 1 && ospf6Full(r2) == 1 })
+	r := ospf6WantRoute(t, r1, "2001:db8:2::2/128", 10)
+	if r.NextHop != ip("fe80::2") || r.Ifindex != 10 {
+		t.Errorf("next hop %v ifindex %d", r.NextHop, r.Ifindex)
+	}
+	ospf6WantRoute(t, r2, "2001:db8:1::1/128", 10)
+	// the shared /64 is our own connected prefix, never installed as ospf6
+	if _, ok := r1.route("2001:db8:12::/64"); ok {
+		t.Error("own connected prefix installed")
+	}
+	st := r1.Status()
+	if st.RouterID != "1.1.1.1" || len(st.Neighbors) != 1 || st.Neighbors[0].State != "Full" {
+		t.Errorf("status %+v", st)
+	}
+	if len(st.LSDB) < 6 {
+		t.Errorf("lsdb has %d LSAs", len(st.LSDB))
+	}
+}
+
+func TestOSPF6BroadcastDR(t *testing.T) {
+	l := newOSPF6Lab(t)
+	p1, p0 := 1, 0
+	mk := func(n int, prio *int) *OSPF6 {
+		s := string(rune('0' + n))
+		return l.router("r"+s, s+"."+s+"."+s+"."+s, OSPF6Config{},
+			labIf6{seg: "lan", addr: "2001:db8:100::" + s + "/64", ll: "fe80::" + s, cost: 5, bcast: true, prio: prio},
+			labIf6{addr: "2001:db8:" + s + "::1/128", loop: true})
+	}
+	r1, r2, r3 := mk(1, &p0), mk(2, &p1), mk(3, &p1)
+	eventually(t, 40*time.Second, "full", func() bool {
+		return ospf6Full(r2)+ospf6Full(r3) >= 3
+	})
+	// highest router id among priority 1 wins: r3 is DR, r2 backup, r1 (priority 0) DROther
+	eventually(t, 30*time.Second, "roles", func() bool {
+		return r3.Status().Interfaces[0].State == "DR" && r2.Status().Interfaces[0].State == "Backup" &&
+			r1.Status().Interfaces[0].State == "DROther"
+	})
+	r := ospf6WantRoute(t, r1, "2001:db8:3::1/128", 5)
+	if r.NextHop != ip("fe80::3") {
+		t.Errorf("r1 -> r3 next hop %v", r.NextHop)
+	}
+	ospf6WantRoute(t, r1, "2001:db8:2::1/128", 5)
+	ospf6WantRoute(t, r3, "2001:db8:1::1/128", 5)
+	// the DR originated the network LSA and its prefix LSA
+	st := r3.Status()
+	var net, pfx bool
+	for _, a := range st.LSDB {
+		if a.Self && a.Code == lsa6Network {
+			net = true
+		}
+		if a.Self && a.Code == lsa6IntraPfx && a.ID != "0" {
+			pfx = true
+		}
+	}
+	if !net || !pfx {
+		t.Errorf("DR LSAs: network=%v prefix=%v", net, pfx)
+	}
+}
+
+// R1 (area 1) -- R2 (ABR) -- R3 (area 0)
+func TestOSPF6MultiAreaABR(t *testing.T) {
+	l := newOSPF6Lab(t)
+	r1 := l.router("r1", "1.1.1.1", OSPF6Config{Area: "0.0.0.1"},
+		labIf6{seg: "s12", addr: "2001:db8:12::1/64", ll: "fe80::11", cost: 10}, labIf6{addr: "2001:db8:1::1/128", loop: true})
+	r2 := l.router("r2", "2.2.2.2", OSPF6Config{},
+		labIf6{seg: "s12", addr: "2001:db8:12::2/64", ll: "fe80::21", area: "0.0.0.1", cost: 10},
+		labIf6{seg: "s23", addr: "2001:db8:23::1/64", ll: "fe80::22", cost: 20})
+	r3 := l.router("r3", "3.3.3.3", OSPF6Config{},
+		labIf6{seg: "s23", addr: "2001:db8:23::2/64", ll: "fe80::31", cost: 20}, labIf6{addr: "2001:db8:3::3/128", loop: true})
+	ospf6WantRoute(t, r2, "2001:db8:1::1/128", 10)
+	ospf6WantRoute(t, r2, "2001:db8:3::3/128", 20)
+	r := ospf6WantRoute(t, r1, "2001:db8:3::3/128", 30)
+	if r.NextHop != ip("fe80::21") {
+		t.Errorf("r1 next hop %v", r.NextHop)
+	}
+	ospf6WantRoute(t, r1, "2001:db8:23::/64", 30)
+	r = ospf6WantRoute(t, r3, "2001:db8:1::1/128", 30)
+	if r.NextHop != ip("fe80::22") {
+		t.Errorf("r3 next hop %v", r.NextHop)
+	}
+	r2.mu.Lock()
+	abr := r2.isABR()
+	r2.mu.Unlock()
+	if !abr {
+		t.Error("r2 must be an ABR")
+	}
+	if !r2.Status().ABR || r1.Status().ABR {
+		t.Error("ABR flag in status")
+	}
+}
+
+func TestOSPF6AreaRange(t *testing.T) {
+	l := newOSPF6Lab(t)
+	l.router("r1", "1.1.1.1", OSPF6Config{Area: "0.0.0.1"},
+		labIf6{seg: "s12", addr: "2001:db8:12::1/64", ll: "fe80::11", cost: 10},
+		labIf6{addr: "2001:db8:9:1::1/128", loop: true}, labIf6{addr: "2001:db8:9:2::1/128", loop: true})
+	l.router("r2", "2.2.2.2", OSPF6Config{Areas: []OSPF6AreaConf{{ID: "0.0.0.1", Ranges: []OSPFRange{{Prefix: "2001:db8:9::/48"}}}}},
+		labIf6{seg: "s12", addr: "2001:db8:12::2/64", ll: "fe80::21", area: "0.0.0.1", cost: 10},
+		labIf6{seg: "s23", addr: "2001:db8:23::1/64", ll: "fe80::22", cost: 20})
+	r3 := l.router("r3", "3.3.3.3", OSPF6Config{}, labIf6{seg: "s23", addr: "2001:db8:23::2/64", ll: "fe80::31", cost: 20})
+	r := ospf6WantRoute(t, r3, "2001:db8:9::/48", 0)
+	if r.Metric != 30 {
+		t.Errorf("range cost %d, want 30", r.Metric)
+	}
+	time.Sleep(time.Second)
+	if _, ok := r3.route("2001:db8:9:1::1/128"); ok {
+		t.Error("specific covered by the range leaked")
+	}
+}
+
+func TestOSPF6External(t *testing.T) {
+	l := newOSPF6Lab(t)
+	r1 := l.router("r1", "1.1.1.1", OSPF6Config{},
+		labIf6{seg: "s", addr: "2001:db8:12::1/64", ll: "fe80::1", cost: 10})
+	r2 := l.router("r2", "2.2.2.2", OSPF6Config{Redistribute: []string{"static"}},
+		labIf6{seg: "s", addr: "2001:db8:12::2/64", ll: "fe80::2", cost: 10})
+	eventually(t, 30*time.Second, "full", func() bool { return ospf6Full(r1) == 1 })
+	r2.mu.Lock()
+	r2.redist = map[netip.Prefix]Route{netip.MustParsePrefix("2001:db8:ee::/48"): {Metric: 77}}
+	r2.dirty = true
+	r2.mu.Unlock()
+	r := ospf6WantRoute(t, r1, "2001:db8:ee::/48", 77)
+	if r.NextHop != ip("fe80::2") {
+		t.Errorf("next hop %v", r.NextHop)
+	}
+	if !r2.Status().ASBR {
+		t.Error("ASBR flag")
+	}
+	// withdrawn: flushed everywhere
+	r2.mu.Lock()
+	r2.redist = map[netip.Prefix]Route{}
+	r2.dirty = true
+	r2.mu.Unlock()
+	eventually(t, 30*time.Second, "withdrawn", func() bool { _, ok := r1.route("2001:db8:ee::/48"); return !ok })
+}
+
+func TestOSPF6NeighborLoss(t *testing.T) {
+	l := newOSPF6Lab(t)
+	r1 := l.router("r1", "1.1.1.1", OSPF6Config{}, labIf6{seg: "s", addr: "2001:db8:12::1/64", ll: "fe80::1", cost: 10})
+	r2 := l.router("r2", "2.2.2.2", OSPF6Config{}, labIf6{seg: "s", addr: "2001:db8:12::2/64", ll: "fe80::2", cost: 10},
+		labIf6{addr: "2001:db8:2::2/128", loop: true})
+	ospf6WantRoute(t, r1, "2001:db8:2::2/128", 10)
+	// silence r2: its hellos stop, r1 declares it dead and drops the route
+	r2.mu.Lock()
+	for _, i := range r2.ifaces {
+		if i.conn != nil {
+			i.conn.Close()
+		}
+	}
+	r2.mu.Unlock()
+	eventually(t, 30*time.Second, "route gone", func() bool { _, ok := r1.route("2001:db8:2::2/128"); return !ok })
+}
+
+func TestOSPF6ECMP(t *testing.T) {
+	l := newOSPF6Lab(t)
+	r1 := l.router("r1", "1.1.1.1", OSPF6Config{},
+		labIf6{seg: "a", addr: "2001:db8:a::1/64", ll: "fe80::a1", cost: 10}, labIf6{seg: "b", addr: "2001:db8:b::1/64", ll: "fe80::b1", cost: 10})
+	l.router("r2", "2.2.2.2", OSPF6Config{}, labIf6{seg: "a", addr: "2001:db8:a::2/64", ll: "fe80::a2", cost: 10},
+		labIf6{seg: "c", addr: "2001:db8:c::2/64", ll: "fe80::c2", cost: 10})
+	l.router("r3", "3.3.3.3", OSPF6Config{}, labIf6{seg: "b", addr: "2001:db8:b::3/64", ll: "fe80::b3", cost: 10},
+		labIf6{seg: "d", addr: "2001:db8:d::3/64", ll: "fe80::d3", cost: 10})
+	l.router("r4", "4.4.4.4", OSPF6Config{}, labIf6{seg: "c", addr: "2001:db8:c::4/64", ll: "fe80::c4", cost: 10},
+		labIf6{seg: "d", addr: "2001:db8:d::4/64", ll: "fe80::d4", cost: 10}, labIf6{addr: "2001:db8:4::4/128", loop: true})
+	eventually(t, 40*time.Second, "ecmp", func() bool {
+		r, ok := r1.route("2001:db8:4::4/128")
+		return ok && r.Metric == 20 && len(r.Alt) == 1
+	})
+}

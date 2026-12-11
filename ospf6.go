@@ -1,0 +1,1069 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/binary"
+	"fmt"
+	"log/slog"
+	"net/netip"
+	"sort"
+	"sync"
+	"time"
+)
+
+// ============================================================================
+// OSPFv3 (RFC 5340): per-link operation over IPv6 link-local addresses, areas,
+// DR/BDR election by router id, reliable flooding, inter-area prefixes, and
+// AS-external origination for redistributed routes.
+// ============================================================================
+
+type OSPF6 struct {
+	cfg  *OSPF6Config
+	rid  uint32
+	inst uint8
+	area uint32
+	mrib *MainRIB
+	log  *slog.Logger
+
+	mu       sync.Mutex
+	areas    map[uint32]*ospf6Area
+	ifaces   []*ospf6Iface
+	lsdb     map[lsa6Key]*lsa6
+	own      map[lsa6Key]*lsa6
+	lastOrig map[lsa6Key]time.Time
+	dirty    bool
+	spfDirty bool
+	redist   map[netip.Prefix]Route
+	routes   map[netip.Prefix]*Route
+	table    map[netip.Prefix]*route6
+	asbrs    map[uint32]*route6 // every reachable router
+	ids      map[idKey6]uint32
+	nextID   uint32
+	rx       chan ospf6Rx
+
+	openSock func(*ifaceInfo) (pktConn, error)
+	resolve  func(name string) (*ifaceInfo, error)
+}
+
+type ospf6Rx struct {
+	ifc      *ospf6Iface
+	data     []byte
+	src, dst netip.Addr
+}
+
+type ospf6Area struct {
+	id     uint32
+	ifaces []*ospf6Iface
+	ranges []areaRange
+	tree   *tree6
+}
+
+type ospf6Iface struct {
+	cfg     OSPF6IfaceConf
+	ifc     *ifaceInfo
+	conn    pktConn
+	area    uint32
+	ar      *ospf6Area
+	id      uint32 // interface id (the ifindex)
+	p2p     bool
+	passive bool
+	cost    uint16
+	prio    uint8
+	state   string
+	dr, bdr uint32 // router ids
+	nbrs    map[uint32]*ospf6Nbr
+	helloAt time.Time
+	waitEnd time.Time
+	isDRm   bool
+}
+
+type ospf6Nbr struct {
+	ifc     *ospf6Iface
+	rid     uint32
+	addr    netip.Addr // its link-local address
+	ifID    uint32     // its interface id
+	prio    uint8
+	dr, bdr uint32
+	state   int
+	last    time.Time
+
+	master   bool
+	ddSeq    uint32
+	summary  []lsa6Key
+	lastSent []byte
+	sentLast bool
+	lastRx   struct {
+		valid bool
+		seq   uint32
+		flags uint8
+	}
+	ddRxmtAt time.Time
+	reqAt    time.Time
+	lsReq    map[lsa6Key]*lsa6
+	rxmt     map[lsa6Key]*lsa6
+	rxmtAt   time.Time
+}
+
+func newOSPF6(cfg *OSPF6Config, rid netip.Addr, mrib *MainRIB) (*OSPF6, error) {
+	area, err := netip.ParseAddr(cfg.Area)
+	if err != nil || !area.Is4() {
+		return nil, fmt.Errorf("ospf6 area must be dotted quad, got %q", cfg.Area)
+	}
+	o := &OSPF6{
+		cfg: cfg, rid: addrToU32(rid), inst: uint8(cfg.InstanceID), area: addrToU32(area), mrib: mrib,
+		log:      slog.With("proto", "ospf6"),
+		areas:    map[uint32]*ospf6Area{},
+		lsdb:     map[lsa6Key]*lsa6{},
+		own:      map[lsa6Key]*lsa6{},
+		lastOrig: map[lsa6Key]time.Time{},
+		redist:   map[netip.Prefix]Route{},
+		routes:   map[netip.Prefix]*Route{},
+		rx:       make(chan ospf6Rx, 256),
+		openSock: openOSPF6Socket,
+		resolve:  resolveIface6,
+	}
+	for _, ac := range cfg.Areas {
+		id, _ := netip.ParseAddr(ac.ID)
+		a := o.areaFor(addrToU32(id))
+		for _, r := range ac.Ranges {
+			p, _ := netip.ParsePrefix(r.Prefix)
+			a.ranges = append(a.ranges, areaRange{pfx: p.Masked(), noAdv: r.NotAdvertise, cost: uint32(r.Cost)})
+		}
+	}
+	o.areaFor(o.area)
+	return o, nil
+}
+
+func (o *OSPF6) areaFor(id uint32) *ospf6Area {
+	if a := o.areas[id]; a != nil {
+		return a
+	}
+	a := &ospf6Area{id: id}
+	o.areas[id] = a
+	return a
+}
+
+func (o *OSPF6) helloFor(i *ospf6Iface) time.Duration {
+	if i.cfg.HelloInterval > 0 {
+		return time.Duration(i.cfg.HelloInterval) * time.Second
+	}
+	return time.Duration(o.cfg.HelloInterval) * time.Second
+}
+
+func (o *OSPF6) deadFor(i *ospf6Iface) time.Duration {
+	switch {
+	case i.cfg.DeadInterval > 0:
+		return time.Duration(i.cfg.DeadInterval) * time.Second
+	case i.cfg.HelloInterval > 0:
+		return 4 * time.Duration(i.cfg.HelloInterval) * time.Second
+	}
+	return time.Duration(o.cfg.DeadInterval) * time.Second
+}
+
+// attach puts interface i into area aid.
+func (o *OSPF6) attach(i *ospf6Iface, aid uint32) {
+	i.area, i.ar = aid, o.areaFor(aid)
+	i.ar.ifaces = append(i.ar.ifaces, i)
+	o.ifaces = append(o.ifaces, i)
+}
+
+func (o *OSPF6) Run(ctx context.Context) error {
+	for _, ic := range o.cfg.Interfaces {
+		info, err := o.resolve(ic.Name)
+		if err != nil {
+			return fmt.Errorf("ospf6: %w", err)
+		}
+		aid := o.area
+		if ic.Area != "" {
+			a, err := netip.ParseAddr(ic.Area)
+			if err != nil {
+				return fmt.Errorf("ospf6 %s: bad area %q", ic.Name, ic.Area)
+			}
+			aid = addrToU32(a)
+		}
+		i := &ospf6Iface{cfg: ic, ifc: info, id: uint32(info.Index), cost: 10, prio: 1, nbrs: map[uint32]*ospf6Nbr{},
+			p2p: ic.Network == "point-to-point", passive: ic.Passive || info.Loop}
+		if ic.Cost > 0 {
+			i.cost = uint16(ic.Cost)
+		}
+		if ic.Priority != nil {
+			i.prio = uint8(*ic.Priority)
+		}
+		switch {
+		case i.passive:
+			i.state = "Passive"
+		case i.p2p:
+			i.state = "Point-To-Point"
+		default:
+			i.state = "Waiting"
+			i.waitEnd = time.Now().Add(o.deadFor(i))
+		}
+		if !i.passive {
+			c, err := o.openSock(info)
+			if err != nil {
+				return fmt.Errorf("ospf6 %s: %w", info.Name, err)
+			}
+			i.conn = c
+			go o.recvLoop(ctx, i)
+		}
+		o.attach(i, aid)
+		o.log.Info("interface up", "if", info.Name, "state", i.state, "cost", i.cost, "area", u32ToAddr(aid))
+	}
+	o.dirty = true
+	var redistCh <-chan struct{}
+	if len(o.cfg.Redistribute) > 0 {
+		redistCh = o.mrib.Subscribe()
+	}
+	tick := time.NewTicker(ospfTick)
+	defer tick.Stop()
+	o.mu.Lock()
+	o.updateRedist()
+	o.timers()
+	o.mu.Unlock()
+	for {
+		select {
+		case <-ctx.Done():
+			o.mu.Lock()
+			for _, i := range o.ifaces {
+				if i.conn != nil {
+					i.conn.Close()
+				}
+			}
+			o.mu.Unlock()
+			return nil
+		case p := <-o.rx:
+			o.mu.Lock()
+			o.receive(p)
+			o.mu.Unlock()
+		case <-redistCh:
+			o.mu.Lock()
+			o.updateRedist()
+			o.mu.Unlock()
+		case <-tick.C:
+			o.mu.Lock()
+			o.timers()
+			o.mu.Unlock()
+		}
+	}
+}
+
+func (o *OSPF6) recvLoop(ctx context.Context, i *ospf6Iface) {
+	buf := make([]byte, 65536)
+	for {
+		data, src, dst, err := i.conn.Recv(buf)
+		if err != nil {
+			if ctx.Err() == nil {
+				o.log.Warn("recv", "if", i.ifc.Name, "err", err)
+			}
+			return
+		}
+		select {
+		case o.rx <- ospf6Rx{ifc: i, data: append([]byte(nil), data...), src: src, dst: dst}:
+		case <-ctx.Done():
+			return
+		}
+	}
+}
+
+func (o *OSPF6) send(i *ospf6Iface, dst netip.Addr, typ uint8, body []byte) {
+	if i.conn == nil {
+		return
+	}
+	if err := i.conn.Send(dst, buildOSPF6(typ, o.rid, i.area, o.inst, body)); err != nil {
+		o.log.Debug("send", "if", i.ifc.Name, "dst", dst, "err", err)
+	}
+}
+
+func (i *ospf6Iface) maxBody() int {
+	mtu := i.ifc.MTU
+	if mtu <= 0 {
+		mtu = 1500
+	}
+	return mtu - 40 - 16
+}
+
+// ---------------------------------------------------------------- scope
+
+// scopeOf is the LSDB scope of an LSA type as seen on interface i.
+func (i *ospf6Iface) scopeOf(t uint16) uint32 {
+	switch lsa6Scope(t) {
+	case lsa6ScopeLink:
+		return i.id
+	case lsa6ScopeAS:
+		return 0
+	}
+	return i.area
+}
+
+func (i *ospf6Iface) floodsInto(k lsa6Key) bool { return k.Scope == i.scopeOf(k.Type) }
+
+// ---------------------------------------------------------------- timers
+
+func (o *OSPF6) timers() {
+	now := time.Now()
+	for _, i := range o.ifaces {
+		if i.passive {
+			continue
+		}
+		dead := o.deadFor(i)
+		if i.state == "Waiting" && now.After(i.waitEnd) {
+			o.elect(i)
+		}
+		if now.After(i.helloAt) {
+			o.sendHello(i)
+			i.helloAt = now.Add(o.helloFor(i))
+		}
+		for rid, n := range i.nbrs {
+			if now.Sub(n.last) > dead {
+				o.log.Warn("neighbor dead", "if", i.ifc.Name, "nbr", u32ToAddr(rid))
+				o.nbrDown(n)
+				delete(i.nbrs, rid)
+				if !i.p2p {
+					o.elect(i)
+				}
+				o.dirty = true
+				continue
+			}
+			if (n.state == nbrExStart || (n.state == nbrExchange && n.master)) && now.After(n.ddRxmtAt) && n.lastSent != nil {
+				o.send(i, n.addr, ospfDBD, n.lastSent)
+				n.ddRxmtAt = now.Add(rxmtInterval)
+			}
+			if (n.state == nbrExchange || n.state == nbrLoading) && len(n.lsReq) > 0 && now.After(n.reqAt) {
+				o.sendLSR(n)
+			}
+			if len(n.rxmt) > 0 && now.After(n.rxmtAt) {
+				var ls []*lsa6
+				for _, l := range n.rxmt {
+					ls = append(ls, l)
+				}
+				o.sendLSU(i, n.addr, ls)
+				n.rxmtAt = now.Add(rxmtInterval)
+			}
+		}
+	}
+	for k, l := range o.lsdb {
+		if l.Age() < ospf6MaxLSAAge {
+			if k.Adv == o.rid && l.Age() >= lsRefreshTime {
+				o.dirty = true
+			}
+			continue
+		}
+		if o.inAnyRxmt(k) || o.anyExchanging() {
+			continue
+		}
+		delete(o.lsdb, k)
+		if o.own[k] == l {
+			delete(o.own, k)
+		}
+		o.spfDirty = true
+	}
+	if o.dirty {
+		o.originateAll()
+	}
+	if o.spfDirty {
+		o.spfDirty = false
+		o.spf()
+	}
+}
+
+func (o *OSPF6) inAnyRxmt(k lsa6Key) bool {
+	for _, i := range o.ifaces {
+		for _, n := range i.nbrs {
+			if _, ok := n.rxmt[k]; ok {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (o *OSPF6) anyExchanging() bool {
+	for _, i := range o.ifaces {
+		for _, n := range i.nbrs {
+			if n.state == nbrExchange || n.state == nbrLoading {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// ---------------------------------------------------------------- hello
+
+func (o *OSPF6) options() uint32 { return ospf6OptV6 | ospf6OptE | ospf6OptR }
+
+func (o *OSPF6) sendHello(i *ospf6Iface) {
+	h := &ospf6Hello{IfaceID: i.id, Priority: i.prio, Options: o.options(),
+		HelloInt: uint16(o.helloFor(i) / time.Second), DeadInt: uint16(o.deadFor(i) / time.Second), DR: i.dr, BDR: i.bdr}
+	for rid, n := range i.nbrs {
+		if n.state >= nbrInit {
+			h.Neighbors = append(h.Neighbors, rid)
+		}
+	}
+	sort.Slice(h.Neighbors, func(a, b int) bool { return h.Neighbors[a] < h.Neighbors[b] })
+	o.send(i, allSPF6Routers, ospfHello, encodeHello6(h))
+}
+
+func (o *OSPF6) receive(p ospf6Rx) {
+	i := p.ifc
+	h, body, err := parseOSPF6(p.data)
+	if err != nil {
+		return
+	}
+	if h.Area != i.area || h.RouterID == o.rid || h.Instance != o.inst {
+		return
+	}
+	if p.dst == allDR6Routers && i.state != "DR" && i.state != "Backup" {
+		return
+	}
+	if h.Type == ospfHello {
+		o.recvHello(i, h, body, p.src)
+		return
+	}
+	n := i.nbrs[h.RouterID]
+	if n == nil {
+		return
+	}
+	switch h.Type {
+	case ospfDBD:
+		o.recvDBD(n, body)
+	case ospfLSR:
+		o.recvLSR(n, body)
+	case ospfLSU:
+		o.recvLSU(n, body)
+	case ospfAck:
+		o.recvAck(n, body)
+	}
+}
+
+func (o *OSPF6) recvHello(i *ospf6Iface, h ospf6Header, body []byte, src netip.Addr) {
+	hp, err := decodeHello6(body)
+	if err != nil {
+		return
+	}
+	if hp.HelloInt != uint16(o.helloFor(i)/time.Second) || hp.DeadInt != uint16(o.deadFor(i)/time.Second) {
+		o.log.Debug("hello timer mismatch", "if", i.ifc.Name)
+		return
+	}
+	if hp.Options&ospf6OptE == 0 || hp.Options&ospf6OptV6 == 0 {
+		return
+	}
+	n := i.nbrs[h.RouterID]
+	if n == nil {
+		n = &ospf6Nbr{ifc: i, rid: h.RouterID, state: nbrDown, lsReq: map[lsa6Key]*lsa6{}, rxmt: map[lsa6Key]*lsa6{}}
+		i.nbrs[h.RouterID] = n
+		o.log.Info("new neighbor", "if", i.ifc.Name, "nbr", u32ToAddr(h.RouterID), "addr", src)
+	}
+	oldPrio, oldDR, oldBDR := n.prio, n.dr, n.bdr
+	n.addr, n.ifID, n.prio, n.dr, n.bdr, n.last = src, hp.IfaceID, hp.Priority, hp.DR, hp.BDR, time.Now()
+	if n.state == nbrDown {
+		o.setNbrState(n, nbrInit)
+	}
+	seen := false
+	for _, x := range hp.Neighbors {
+		if x == o.rid {
+			seen = true
+		}
+	}
+	needElect := false
+	if seen {
+		if n.state == nbrInit {
+			o.setNbrState(n, nbrTwoWay)
+			needElect = true
+		}
+	} else if n.state >= nbrTwoWay {
+		o.setNbrState(n, nbrInit)
+		o.clearLists(n)
+		needElect = true
+	}
+	if !i.p2p {
+		if i.state == "Waiting" && (hp.BDR == n.rid || (hp.DR == n.rid && hp.BDR == 0)) {
+			needElect = true
+		}
+		if oldPrio != n.prio || (oldDR == n.rid) != (n.dr == n.rid) || (oldBDR == n.rid) != (n.bdr == n.rid) {
+			needElect = true
+		}
+		if needElect && n.state >= nbrTwoWay {
+			o.elect(i)
+		}
+	}
+	if seen {
+		o.adjOK(i)
+	}
+}
+
+func (o *OSPF6) shouldAdj(n *ospf6Nbr) bool {
+	i := n.ifc
+	if i.p2p {
+		return true
+	}
+	return i.dr == o.rid || i.bdr == o.rid || i.dr == n.rid || i.bdr == n.rid
+}
+
+func (o *OSPF6) adjOK(i *ospf6Iface) {
+	for _, n := range i.nbrs {
+		if n.state == nbrTwoWay && o.shouldAdj(n) {
+			o.startExStart(n)
+		} else if n.state >= nbrExStart && !o.shouldAdj(n) {
+			o.setNbrState(n, nbrTwoWay)
+			o.clearLists(n)
+		}
+	}
+}
+
+func (o *OSPF6) setNbrState(n *ospf6Nbr, st int) {
+	if n.state == st {
+		return
+	}
+	old := n.state
+	n.state = st
+	o.log.Info("neighbor state", "if", n.ifc.ifc.Name, "nbr", u32ToAddr(n.rid), "from", nbrStateNames[old], "to", nbrStateNames[st])
+	if old == nbrFull || st == nbrFull {
+		o.dirty = true
+	}
+}
+
+func (o *OSPF6) nbrDown(n *ospf6Nbr) {
+	o.setNbrState(n, nbrDown)
+	o.clearLists(n)
+}
+
+func (o *OSPF6) clearLists(n *ospf6Nbr) {
+	n.summary = nil
+	n.lsReq = map[lsa6Key]*lsa6{}
+	n.rxmt = map[lsa6Key]*lsa6{}
+	n.lastSent = nil
+	n.lastRx.valid = false
+}
+
+// elect runs the DR/BDR election by router id (RFC 2328 9.4, RFC 5340 4.2.1).
+func (o *OSPF6) elect(i *ospf6Iface) {
+	type cand struct {
+		rid     uint32
+		prio    uint8
+		dr, bdr uint32
+		isMe    bool
+	}
+	build := func() []cand {
+		cs := []cand{}
+		if i.prio > 0 {
+			cs = append(cs, cand{rid: o.rid, prio: i.prio, dr: i.dr, bdr: i.bdr, isMe: true})
+		}
+		for _, n := range i.nbrs {
+			if n.state >= nbrTwoWay && n.prio > 0 {
+				cs = append(cs, cand{rid: n.rid, prio: n.prio, dr: n.dr, bdr: n.bdr})
+			}
+		}
+		return cs
+	}
+	pick := func(cs []cand, best func(a, b cand) bool) (cand, bool) {
+		var b cand
+		ok := false
+		for _, c := range cs {
+			if !ok || best(c, b) {
+				b, ok = c, true
+			}
+		}
+		return b, ok
+	}
+	higher := func(a, b cand) bool {
+		if a.prio != b.prio {
+			return a.prio > b.prio
+		}
+		return a.rid > b.rid
+	}
+	run := func() (dr, bdr uint32) {
+		cs := build()
+		var bdrC []cand
+		for _, c := range cs {
+			if c.dr == c.rid {
+				continue
+			}
+			bdrC = append(bdrC, c)
+		}
+		var declBDR []cand
+		for _, c := range bdrC {
+			if c.bdr == c.rid {
+				declBDR = append(declBDR, c)
+			}
+		}
+		pool := declBDR
+		if len(pool) == 0 {
+			pool = bdrC
+		}
+		if b, ok := pick(pool, higher); ok {
+			bdr = b.rid
+		}
+		var drC []cand
+		for _, c := range cs {
+			if c.dr == c.rid {
+				drC = append(drC, c)
+			}
+		}
+		if d, ok := pick(drC, higher); ok {
+			dr = d.rid
+		} else {
+			dr = bdr
+		}
+		return
+	}
+	oldDR, oldBDR := i.dr, i.bdr
+	dr, bdr := run()
+	i.dr, i.bdr = dr, bdr
+	if (dr == o.rid) != (oldDR == o.rid) || (bdr == o.rid) != (oldBDR == o.rid) {
+		dr, bdr = run() // our role changed: run it again with the new declarations (9.4 step 4)
+		i.dr, i.bdr = dr, bdr
+	}
+	switch {
+	case i.dr == o.rid:
+		i.state = "DR"
+	case i.bdr == o.rid:
+		i.state = "Backup"
+	default:
+		i.state = "DROther"
+	}
+	want := i.state == "DR" || i.state == "Backup"
+	if want != i.isDRm && i.conn != nil {
+		if want {
+			_ = i.conn.Join(i.ifc, allDR6Routers)
+		} else {
+			_ = i.conn.Leave(i.ifc, allDR6Routers)
+		}
+		i.isDRm = want
+	}
+	if oldDR != i.dr || oldBDR != i.bdr {
+		o.dirty = true
+		o.adjOK(i)
+	}
+}
+
+// ---------------------------------------------------------------- database exchange
+
+func (o *OSPF6) startExStart(n *ospf6Nbr) {
+	o.clearLists(n)
+	o.setNbrState(n, nbrExStart)
+	n.master = true
+	n.ddSeq = uint32(time.Now().UnixNano()>>20) | 1
+	n.lastSent = o.ddBody(n, ddI|ddM|ddMS, nil)
+	o.send(n.ifc, n.addr, ospfDBD, n.lastSent)
+	n.ddRxmtAt = time.Now().Add(rxmtInterval)
+}
+
+func (o *OSPF6) ddBody(n *ospf6Nbr, flags uint8, hdrs [][]byte) []byte {
+	b := binary.BigEndian.AppendUint32(nil, o.options())
+	b = binary.BigEndian.AppendUint16(b, uint16(n.ifc.ifc.MTU))
+	b = append(b, 0, flags)
+	b = binary.BigEndian.AppendUint32(b, n.ddSeq)
+	for _, h := range hdrs {
+		b = append(b, h...)
+	}
+	return b
+}
+
+func (o *OSPF6) negotiationDone(n *ospf6Nbr) {
+	o.setNbrState(n, nbrExchange)
+	keys := make([]lsa6Key, 0, len(o.lsdb))
+	for k, l := range o.lsdb {
+		if !n.ifc.floodsInto(k) {
+			continue
+		}
+		if l.Age() == ospf6MaxLSAAge {
+			n.rxmt[k] = l
+			continue
+		}
+		keys = append(keys, k)
+	}
+	sort.Slice(keys, func(a, b int) bool {
+		x, y := keys[a], keys[b]
+		if x.Type != y.Type {
+			return x.Type < y.Type
+		}
+		if x.Scope != y.Scope {
+			return x.Scope < y.Scope
+		}
+		if x.ID != y.ID {
+			return x.ID < y.ID
+		}
+		return x.Adv < y.Adv
+	})
+	n.summary = keys
+}
+
+func (o *OSPF6) sendNextDD(n *ospf6Nbr) {
+	max := (n.ifc.maxBody() - 12) / 20
+	var hdrs [][]byte
+	for len(n.summary) > 0 && len(hdrs) < max {
+		k := n.summary[0]
+		n.summary = n.summary[1:]
+		if l := o.lsdb[k]; l != nil {
+			hdrs = append(hdrs, l.header())
+		}
+	}
+	var flags uint8
+	if len(n.summary) > 0 {
+		flags |= ddM
+	}
+	if n.master {
+		flags |= ddMS
+	}
+	n.sentLast = flags&ddM == 0
+	n.lastSent = o.ddBody(n, flags, hdrs)
+	o.send(n.ifc, n.addr, ospfDBD, n.lastSent)
+	n.ddRxmtAt = time.Now().Add(rxmtInterval)
+}
+
+func (o *OSPF6) seqMismatch(n *ospf6Nbr, why string) {
+	o.log.Info("db exchange restart", "nbr", u32ToAddr(n.rid), "reason", why)
+	o.startExStart(n)
+}
+
+func (o *OSPF6) recvDBD(n *ospf6Nbr, b []byte) {
+	if len(b) < 12 {
+		return
+	}
+	mtu := int(binary.BigEndian.Uint16(b[4:6]))
+	flags, seq := b[7], binary.BigEndian.Uint32(b[8:12])
+	if mtu > n.ifc.ifc.MTU && n.ifc.ifc.MTU > 0 {
+		o.log.Warn("dbd mtu mismatch", "nbr", u32ToAddr(n.rid))
+		return
+	}
+	var hdrs []*lsa6
+	for x := b[12:]; len(x) >= 20; x = x[20:] {
+		h, _ := parseLSA6Header(x)
+		h.Scope = n.ifc.scopeOf(h.Type)
+		hdrs = append(hdrs, h)
+	}
+	dup := n.lastRx.valid && n.lastRx.seq == seq && n.lastRx.flags == flags
+	accept := func() { n.lastRx.valid, n.lastRx.seq, n.lastRx.flags = true, seq, flags }
+	if n.state == nbrInit {
+		o.setNbrState(n, nbrTwoWay)
+		if !n.ifc.p2p {
+			o.elect(n.ifc)
+		}
+		o.adjOK(n.ifc)
+	}
+	switch n.state {
+	case nbrExStart:
+		if flags&(ddI|ddM|ddMS) == ddI|ddM|ddMS && len(hdrs) == 0 && n.rid > o.rid {
+			n.master, n.ddSeq = false, seq
+			accept()
+			o.negotiationDone(n)
+			o.sendNextDD(n)
+			return
+		}
+		if flags&(ddI|ddMS) == 0 && seq == n.ddSeq && n.rid < o.rid {
+			n.master = true
+			accept()
+			o.negotiationDone(n)
+			if !o.processDDHeaders(n, hdrs) {
+				return
+			}
+			n.ddSeq++
+			o.sendNextDD(n)
+		}
+	case nbrExchange:
+		if dup {
+			if !n.master {
+				o.send(n.ifc, n.addr, ospfDBD, n.lastSent)
+			}
+			return
+		}
+		if (flags&ddMS != 0) == n.master {
+			o.seqMismatch(n, "master/slave bit")
+			return
+		}
+		if flags&ddI != 0 {
+			o.seqMismatch(n, "init bit")
+			return
+		}
+		if (n.master && seq != n.ddSeq) || (!n.master && seq != n.ddSeq+1) {
+			o.seqMismatch(n, "sequence")
+			return
+		}
+		accept()
+		if !o.processDDHeaders(n, hdrs) {
+			return
+		}
+		if n.master {
+			n.ddSeq++
+			if n.sentLast && flags&ddM == 0 {
+				o.exchangeDone(n)
+			} else {
+				o.sendNextDD(n)
+			}
+		} else {
+			n.ddSeq = seq
+			o.sendNextDD(n)
+			if flags&ddM == 0 && n.sentLast {
+				o.exchangeDone(n)
+			}
+		}
+	case nbrLoading, nbrFull:
+		if dup {
+			if !n.master {
+				o.send(n.ifc, n.addr, ospfDBD, n.lastSent)
+			}
+			return
+		}
+		o.seqMismatch(n, "unexpected dbd")
+	}
+}
+
+func (o *OSPF6) processDDHeaders(n *ospf6Nbr, hdrs []*lsa6) bool {
+	for _, h := range hdrs {
+		switch h.Type {
+		case lsa6Router, lsa6Network, lsa6InterPfx, lsa6InterRtr, lsa6External, lsa6Link, lsa6IntraPfx:
+		default:
+			o.seqMismatch(n, "bad lsa type")
+			return false
+		}
+		if ours := o.lsdb[h.lsa6Key]; ours == nil || lsa6Compare(h, ours) > 0 {
+			n.lsReq[h.lsa6Key] = h
+		}
+	}
+	return true
+}
+
+func (o *OSPF6) exchangeDone(n *ospf6Nbr) {
+	if len(n.lsReq) == 0 {
+		o.setNbrState(n, nbrFull)
+		return
+	}
+	o.setNbrState(n, nbrLoading)
+	o.sendLSR(n)
+}
+
+func (o *OSPF6) sendLSR(n *ospf6Nbr) {
+	max := n.ifc.maxBody() / 12
+	var b []byte
+	cnt := 0
+	for k := range n.lsReq {
+		if cnt >= max {
+			break
+		}
+		b = binary.BigEndian.AppendUint16(b, 0)
+		b = binary.BigEndian.AppendUint16(b, k.Type)
+		b = binary.BigEndian.AppendUint32(b, k.ID)
+		b = binary.BigEndian.AppendUint32(b, k.Adv)
+		cnt++
+	}
+	if cnt > 0 {
+		o.send(n.ifc, n.addr, ospfLSR, b)
+	}
+	n.reqAt = time.Now().Add(rxmtInterval)
+}
+
+func (o *OSPF6) recvLSR(n *ospf6Nbr, b []byte) {
+	if n.state < nbrExchange {
+		return
+	}
+	var ls []*lsa6
+	for ; len(b) >= 12; b = b[12:] {
+		typ := binary.BigEndian.Uint16(b[2:])
+		k := lsa6Key{Type: typ, ID: binary.BigEndian.Uint32(b[4:]), Adv: binary.BigEndian.Uint32(b[8:]), Scope: n.ifc.scopeOf(typ)}
+		if l := o.lsdb[k]; l != nil {
+			ls = append(ls, l)
+		}
+	}
+	o.sendLSU(n.ifc, n.addr, ls)
+}
+
+func (o *OSPF6) sendLSU(i *ospf6Iface, dst netip.Addr, ls []*lsa6) {
+	max := i.maxBody() - 4
+	for len(ls) > 0 {
+		var body []byte
+		cnt := 0
+		for len(ls) > 0 {
+			w := ls[0].wire(1)
+			if cnt > 0 && len(body)+len(w) > max {
+				break
+			}
+			body = append(body, w...)
+			cnt++
+			ls = ls[1:]
+		}
+		o.send(i, dst, ospfLSU, append(binary.BigEndian.AppendUint32(nil, uint32(cnt)), body...))
+	}
+}
+
+func (o *OSPF6) sendAck(i *ospf6Iface, dst netip.Addr, hdrs [][]byte) {
+	if len(hdrs) == 0 {
+		return
+	}
+	var b []byte
+	for _, h := range hdrs {
+		b = append(b, h...)
+	}
+	o.send(i, dst, ospfAck, b)
+}
+
+// ---------------------------------------------------------------- flooding
+
+func (o *OSPF6) recvLSU(n *ospf6Nbr, b []byte) {
+	if n.state < nbrExchange || len(b) < 4 {
+		return
+	}
+	cnt := int(binary.BigEndian.Uint32(b))
+	b = b[4:]
+	var acks [][]byte
+	for c := 0; c < cnt && len(b) >= 20; c++ {
+		l, used, err := parseLSA6(b)
+		if err != nil {
+			return
+		}
+		b = b[used:]
+		l.Scope = n.ifc.scopeOf(l.Type)
+		switch l.Type {
+		case lsa6Router, lsa6Network, lsa6InterPfx, lsa6InterRtr, lsa6External, lsa6Link, lsa6IntraPfx:
+		default:
+			continue
+		}
+		if !l.checksumOK() {
+			continue
+		}
+		ours := o.lsdb[l.lsa6Key]
+		if l.Age() == ospf6MaxLSAAge && ours == nil && !o.anyExchanging() {
+			acks = append(acks, l.header())
+			continue
+		}
+		cmp := 1
+		if ours != nil {
+			cmp = lsa6Compare(l, ours)
+		}
+		switch {
+		case cmp > 0:
+			if ours != nil && time.Since(ours.at) < minLSArrival && ours.baseAge != ospf6MaxLSAAge {
+				continue
+			}
+			o.removeFromRxmt(l.lsa6Key)
+			o.install(l)
+			o.flood(l, n)
+			acks = append(acks, l.header())
+			if req, ok := n.lsReq[l.lsa6Key]; ok && lsa6Compare(req, l) <= 0 {
+				delete(n.lsReq, l.lsa6Key)
+			}
+			if l.Adv == o.rid {
+				o.dirty = true // a newer copy of our own LSA: reoriginate or flush it
+				delete(o.lastOrig, l.lsa6Key)
+			}
+		case cmp == 0:
+			if _, ok := n.rxmt[l.lsa6Key]; ok {
+				delete(n.rxmt, l.lsa6Key)
+			} else {
+				acks = append(acks, l.header())
+			}
+		default:
+			if ours.Age() == ospf6MaxLSAAge && ours.Seq == maxSeq {
+				continue
+			}
+			o.sendLSU(n.ifc, n.addr, []*lsa6{ours})
+		}
+	}
+	o.sendAck(n.ifc, n.addr, acks)
+	if n.state == nbrLoading && len(n.lsReq) == 0 {
+		o.setNbrState(n, nbrFull)
+	}
+}
+
+func (o *OSPF6) recvAck(n *ospf6Nbr, b []byte) {
+	if n.state < nbrExchange {
+		return
+	}
+	for ; len(b) >= 20; b = b[20:] {
+		h, _ := parseLSA6Header(b)
+		h.Scope = n.ifc.scopeOf(h.Type)
+		if l, ok := n.rxmt[h.lsa6Key]; ok && lsa6Compare(h, l) == 0 {
+			delete(n.rxmt, h.lsa6Key)
+		}
+	}
+}
+
+func (o *OSPF6) removeFromRxmt(k lsa6Key) {
+	for _, i := range o.ifaces {
+		for _, n := range i.nbrs {
+			delete(n.rxmt, k)
+		}
+	}
+}
+
+func (o *OSPF6) install(l *lsa6) {
+	old := o.lsdb[l.lsa6Key]
+	o.lsdb[l.lsa6Key] = l
+	if old == nil || !bytes.Equal(old.body(), l.body()) || (old.Age() == ospf6MaxLSAAge) != (l.Age() == ospf6MaxLSAAge) {
+		o.spfDirty = true
+		if l.Type == lsa6Link {
+			o.dirty = true
+		}
+	}
+}
+
+func (o *OSPF6) flood(l *lsa6, from *ospf6Nbr) {
+	now := time.Now()
+	for _, i := range o.ifaces {
+		if i.passive || !i.floodsInto(l.lsa6Key) {
+			continue
+		}
+		added := false
+		for _, n := range i.nbrs {
+			if n.state < nbrExchange {
+				continue
+			}
+			if req, ok := n.lsReq[l.lsa6Key]; ok {
+				c := lsa6Compare(l, req)
+				if c < 0 {
+					continue
+				}
+				delete(n.lsReq, l.lsa6Key)
+				if c == 0 {
+					continue
+				}
+			}
+			if n == from {
+				continue
+			}
+			n.rxmt[l.lsa6Key] = l
+			if n.rxmtAt.Before(now) {
+				n.rxmtAt = now.Add(rxmtInterval)
+			}
+			added = true
+		}
+		if !added {
+			continue
+		}
+		if from != nil && from.ifc == i {
+			if i.p2p || from.rid == i.dr || from.rid == i.bdr || i.state == "Backup" {
+				continue
+			}
+		}
+		dst := allSPF6Routers
+		if !i.p2p && i.state != "DR" && i.state != "Backup" {
+			dst = allDR6Routers
+		}
+		o.sendLSU(i, dst, []*lsa6{l})
+	}
+}
+
+func (o *OSPF6) updateRedist() {
+	set := o.mrib.RedistSet("ospf6", o.cfg.Redistribute)
+	for p := range set {
+		if !p.Addr().Is6() || p.Addr().IsLinkLocalUnicast() {
+			delete(set, p)
+		}
+	}
+	for _, i := range o.ifaces {
+		for _, a := range i.ifc.Addr6 {
+			delete(set, a.Masked())
+		}
+	}
+	if len(set) != len(o.redist) {
+		o.dirty = true
+	} else {
+		for p := range set {
+			if _, ok := o.redist[p]; !ok {
+				o.dirty = true
+			}
+		}
+	}
+	o.redist = set
+}

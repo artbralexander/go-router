@@ -228,3 +228,22 @@ func localAddrsFor(a netip.Addr) (v4, v6, ll netip.Addr, idx int) {
 	}
 	return
 }
+
+// resolveIface6 finds an interface by name for OSPFv3: it needs a link-local
+// address, but no IPv4 address.
+func resolveIface6(name string) (*ifaceInfo, error) {
+	ifc, err := net.InterfaceByName(name)
+	if err != nil {
+		return nil, fmt.Errorf("no interface %q", name)
+	}
+	addrs, err := ifc.Addrs()
+	if err != nil {
+		return nil, err
+	}
+	info := &ifaceInfo{Name: ifc.Name, Index: ifc.Index, MTU: ifc.MTU, MAC: ifc.HardwareAddr, Loop: ifc.Flags&net.FlagLoopback != 0}
+	info.Addr6, info.LL = ipv6Addrs(addrs)
+	if !info.LL.IsValid() && !info.Loop {
+		return nil, fmt.Errorf("interface %q has no IPv6 link-local address", name)
+	}
+	return info, nil
+}

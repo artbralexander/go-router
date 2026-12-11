@@ -1,0 +1,98 @@
+package main
+
+import (
+	"fmt"
+	"net/netip"
+)
+
+// OSPF6Config configures OSPFv3 (RFC 5340): one instance, interface based.
+type OSPF6Config struct {
+	InstanceID    int              `json:"instance_id,omitempty"`
+	Area          string           `json:"area"` // default area for interfaces that name none
+	HelloInterval int              `json:"hello_interval"`
+	DeadInterval  int              `json:"dead_interval"`
+	Redistribute  []string         `json:"redistribute"`
+	Interfaces    []OSPF6IfaceConf `json:"interfaces"`
+	Areas         []OSPF6AreaConf  `json:"areas,omitempty"`
+}
+
+type OSPF6IfaceConf struct {
+	Name          string `json:"name"`
+	Area          string `json:"area,omitempty"`
+	Network       string `json:"network,omitempty"` // "" or "broadcast", "point-to-point"
+	Cost          int    `json:"cost,omitempty"`
+	Priority      *int   `json:"priority,omitempty"`
+	Passive       bool   `json:"passive,omitempty"`
+	HelloInterval int    `json:"hello_interval,omitempty"`
+	DeadInterval  int    `json:"dead_interval,omitempty"`
+}
+
+// OSPF6AreaConf holds the area range summarization of an area.
+type OSPF6AreaConf struct {
+	ID     string      `json:"id"`
+	Ranges []OSPFRange `json:"ranges,omitempty"`
+}
+
+func (c *Config) validateOSPF6() error {
+	o := c.OSPF6
+	if o == nil {
+		return nil
+	}
+	if o.Area == "" {
+		o.Area = "0.0.0.0"
+	}
+	if a, err := netip.ParseAddr(o.Area); err != nil || !a.Is4() {
+		return fmt.Errorf("ospf6 area %q: not a dotted-quad area id", o.Area)
+	}
+	if o.InstanceID < 0 || o.InstanceID > 255 {
+		return fmt.Errorf("ospf6 instance id must be 0-255")
+	}
+	if o.HelloInterval == 0 {
+		o.HelloInterval = 10
+	}
+	if o.DeadInterval == 0 {
+		o.DeadInterval = 4 * o.HelloInterval
+	}
+	seen := map[string]bool{}
+	for i := range o.Interfaces {
+		oi := &o.Interfaces[i]
+		if oi.Name == "" {
+			return fmt.Errorf("ospf6 interface %d: name required", i)
+		}
+		if seen[oi.Name] {
+			return fmt.Errorf("ospf6 interface %s listed twice", oi.Name)
+		}
+		seen[oi.Name] = true
+		switch oi.Network {
+		case "broadcast":
+			oi.Network = ""
+		case "", "point-to-point":
+		default:
+			return fmt.Errorf("ospf6 interface %s: network must be broadcast or point-to-point", oi.Name)
+		}
+		if oi.Area == o.Area {
+			oi.Area = ""
+		} else if oi.Area != "" {
+			if a, err := netip.ParseAddr(oi.Area); err != nil || !a.Is4() {
+				return fmt.Errorf("ospf6 interface %s: bad area %q", oi.Name, oi.Area)
+			}
+		}
+		if oi.Priority != nil && (*oi.Priority < 0 || *oi.Priority > 255) {
+			return fmt.Errorf("ospf6 interface %s: priority must be 0-255", oi.Name)
+		}
+		if oi.Cost < 0 || oi.Cost > 65535 || oi.HelloInterval < 0 || oi.DeadInterval < 0 {
+			return fmt.Errorf("ospf6 interface %s: bad cost or timer", oi.Name)
+		}
+	}
+	for _, a := range o.Areas {
+		if id, err := netip.ParseAddr(a.ID); err != nil || !id.Is4() {
+			return fmt.Errorf("ospf6 area %q: not a dotted-quad area id", a.ID)
+		}
+		for _, r := range a.Ranges {
+			if p, err := netip.ParsePrefix(r.Prefix); err != nil || !p.Addr().Is6() {
+				return fmt.Errorf("ospf6 area %s: bad range %q", a.ID, r.Prefix)
+			}
+		}
+	}
+	return nil
+}
