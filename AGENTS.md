@@ -6,6 +6,27 @@ VRFs with VPNv4/VPNv6, home-router services, a Cisco-style CLI and a web UI.
 (configuration, routing, VRF/VPN, EVPN, home-router services, operations,
 architecture). This file covers how to work on the code.
 
+## Work in a worktree on a feature branch
+
+**Start every new feature in its own git worktree on its own branch.** Several agents and
+the user work in this repository at once; a shared working tree means half-finished edits
+break each other's builds and tests.
+
+```sh
+git worktree add ../bgprouter-<feature> -b <feature> main   # one worktree and branch per feature
+cd ../bgprouter-<feature>                                     # work, test and commit here
+```
+
+- One feature per branch. Do not mix unrelated changes, and do not edit `main` directly
+  while a feature is in progress.
+- Commit small and often on the branch. Run the checks below before you merge.
+- Merge into `main` only when the checks pass and the user wants it. Do not push to `main`
+  unasked while a feature is unfinished.
+- When the branch is merged, remove it: `git worktree remove ../bgprouter-<feature>` and
+  `git branch -d <feature>`.
+- Do not touch another agent's worktree or branch.
+- Small fixes and documentation-only changes may go straight to `main` when the user asks.
+
 ## Document every feature
 
 **A feature is not finished until it is documented.** Code without documentation is
