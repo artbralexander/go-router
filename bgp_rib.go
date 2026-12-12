@@ -490,6 +490,10 @@ func (b *BGP) better(x, y *bgpPath) bool {
 	if xi, yi := x.internal(), y.internal(); xi != yi {
 		return !xi
 	}
+	// a direct mesh session beats the same route learned through an anchor
+	if xd, yd := x.src != nil && x.src.peer.cfg.WGDirect, y.src != nil && y.src.peer.cfg.WGDirect; xd != yd {
+		return xd
+	}
 	// two eBGP paths: keep the older one (as FRR does) unless compare-routerid is set
 	if !x.internal() && !b.cfg.CompareRouterID && x.src != nil && y.src != nil && !x.learned.Equal(y.learned) {
 		return x.learned.Before(y.learned)

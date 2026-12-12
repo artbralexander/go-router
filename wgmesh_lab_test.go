@@ -42,7 +42,13 @@ func TestWGMeshLabConfigs(t *testing.T) {
 		t.Fatal(err)
 	}
 	var anchorKey string
-	for i := 1; i <= 3; i++ {
+	// BGPROUTER_WG_LAB_DIRECT=1 adds a third spoke and turns direct peering on in every spoke.
+	direct := os.Getenv("BGPROUTER_WG_LAB_DIRECT") == "1"
+	sites := 3
+	if direct {
+		sites = 4
+	}
+	for i := 1; i <= sites; i++ {
 		rid := fmt.Sprintf("10.255.9.%d", i)
 		id := rid
 		if v6 {
@@ -94,6 +100,9 @@ func TestWGMeshLabConfigs(t *testing.T) {
 				bg.Neighbors = []NeighborConfig{{Address: frrRelay, RemoteAS: frrASN, Families: []string{fam}, WGDiscovery: []string{fam}}}
 			}
 		} else {
+			if direct {
+				m.DirectPeering = &WGDirectConf{}
+			}
 			m.Anchors = []WGAnchorConf{{Address: "172.29.231.11", Port: 51820, Key: anchorKey}}
 			disc.RouteServer, vpn.RouteServer = true, true
 			disc.Address, vpn.Address = "172.29.231.11", anchorID

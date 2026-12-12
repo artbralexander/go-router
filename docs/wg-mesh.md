@@ -218,6 +218,26 @@ for another BGP update.
   may retain handshake state for 120 seconds. Their AllowedIPs are cleared
   until the corresponding signed advertisements return.
 
+## Direct sessions between sites
+
+Add `direct-peering` and sites that offer it and share a route target with you open eBGP sessions
+to each other, with no neighbor configuration. The anchor stays the way to *find* sites, but a
+site pair no longer depends on it for routes.
+
+```
+wireguard mesh
+ direct-peering
+ direct-peering max-sessions 8
+ direct-peering family ipv4-vpn ipv6-vpn
+```
+
+The AS comes from the peer's certificate. Sessions run between the site IDs inside the control
+tunnel, the lower site ID dials, and they last as long as the site is known: a revoked or expired
+certificate ends the session. With every anchor gone they stay up, and a restarted site brings them
+back from its cache. The `max-sessions` limit counts the sessions this site starts, so give every
+site a limit at least as large as the number of peers it should have. Roll `direct-peering` out to
+sites that all run a version that understands it.
+
 ## Losing every anchor
 
 Anchors are only needed to learn about *changes*. Each site keeps the verified advertisements

@@ -242,6 +242,38 @@ type bgpOpenMsg struct {
 	GRSeen      bool
 	// AddPath is the ADD-PATH capability (RFC 7911): per family 1 = receive, 2 = send, 3 = both.
 	AddPath map[afiSafi]uint8
+	// MeshCode and MeshFams are the mesh-membership capability: when MeshCode is not 0,
+	// encodeOpen sends it with the families we exchange. Caps keeps every capability this
+	// decoder does not interpret, by code, for such private codes.
+	MeshCode uint8
+	MeshFams []afiSafi
+	Caps     map[uint8][]byte
+}
+
+// meshCapVersion is the first byte of the mesh-membership capability value.
+const meshCapVersion = 1
+
+// meshCapValue is the capability value: a version, then an (AFI, SAFI) per family.
+func meshCapValue(fams []afiSafi) []byte {
+	v := []byte{meshCapVersion}
+	for _, f := range fams {
+		v = binary.BigEndian.AppendUint16(v, f.afi())
+		v = append(v, f.safi())
+	}
+	return v
+}
+
+// parseMeshCap decodes a mesh-membership capability value. A version this build does not
+// know, or a malformed list, is not a membership claim it can honour.
+func parseMeshCap(v []byte) ([]afiSafi, bool) {
+	if len(v) == 0 || v[0] != meshCapVersion || (len(v)-1)%3 != 0 {
+		return nil, false
+	}
+	var fams []afiSafi
+	for t := v[1:]; len(t) >= 3; t = t[3:] {
+		fams = append(fams, mkFam(binary.BigEndian.Uint16(t), t[2]))
+	}
+	return fams, true
 }
 
 func encodeOpen(o *bgpOpenMsg) []byte {
@@ -277,6 +309,12 @@ func encodeOpen(o *bgpOpenMsg) []byte {
 			caps = binary.BigEndian.AppendUint16(caps, f.afi())
 			caps = append(caps, f.safi(), 0)
 		}
+	}
+
+	if o.MeshCode != 0 {
+		v := meshCapValue(o.MeshFams)
+		caps = append(caps, o.MeshCode, byte(len(v)))
+		caps = append(caps, v...)
 	}
 
 	b := []byte{4}
@@ -377,6 +415,11 @@ func decodeOpen(b []byte) (*bgpOpenMsg, error) {
 					o.FourByteAS = true
 					o.ASN = binary.BigEndian.Uint32(cv)
 				}
+			default:
+				if o.Caps == nil {
+					o.Caps = map[uint8][]byte{}
+				}
+				o.Caps[code] = slices.Clone(cv)
 			}
 		}
 	}

@@ -38,6 +38,7 @@ const (
 	wgInPort      = 8  // listen port of wg-ctl, the control tunnel
 	wgInCert      = 9  // the site's certificate (wgmesh_cert.go)
 	wgInNextCert  = 10 // certificate for the next key
+	wgInDirect    = 11 // direct peering offer: families and a session limit hint
 
 	// endpoint record flags
 	wgEPStatic   = 0x01 // configured
@@ -152,7 +153,27 @@ type wgSiteAdvert struct {
 	Cert         []byte       // root-signed certificate (wgmesh_cert.go), raw
 	NextCert     []byte       // certificate for NextKey
 	Signature    []byte       // the site's Ed25519 signature; empty when unsigned
+	Direct       *wgDirect    // offers direct eBGP sessions (inner TLV 11)
+	// Extra holds inner TLVs this build does not know, raw and in the order received. They
+	// are re-encoded before the signature, so a site running a newer version keeps a
+	// signature this one can check. Senders keep unknown TLVs sorted by type.
+	Extra []byte
 }
+
+// wgDirect is the offer in an advertisement: which VPN families the site will exchange
+// over a direct session (bit 0 ipv4-vpn, bit 1 ipv6-vpn) and how many direct sessions it
+// intends to run, as a hint only.
+type wgDirect struct {
+	Families    uint8
+	MaxSessions uint8
+}
+
+const (
+	wgDirectIPv4VPN = 1
+	wgDirectIPv6VPN = 2
+)
+
+func (d wgDirect) bytes() []byte { return []byte{d.Families, d.MaxSessions} }
 
 func appendInner(b []byte, typ uint8, v []byte) []byte {
 	b = append(b, typ)
@@ -206,6 +227,10 @@ func (s *wgSiteAdvert) container(withSig, withObserved bool) []byte {
 			b = appendInner(b, wgInEndpoint, e.bytes())
 		}
 	}
+	if s.Direct != nil {
+		b = appendInner(b, wgInDirect, s.Direct.bytes())
+	}
+	b = append(b, s.Extra...)
 	if withSig && len(s.Signature) > 0 {
 		b = appendInner(b, wgInSignature, s.Signature)
 	}
@@ -343,8 +368,18 @@ func (s *wgSiteAdvert) parseContainer(v []byte) error {
 				return errWGContainer
 			}
 			s.Signature = slices.Clone(x)
+		case wgInDirect:
+			if s.Direct != nil {
+				return errWGContainer
+			}
+			if l != 2 { // a longer form is a later version's: keep it raw, offer nothing
+				s.Extra = appendInner(s.Extra, typ, x)
+				break
+			}
+			s.Direct = &wgDirect{Families: x[0], MaxSessions: x[1]}
 		default:
-			// unknown inner TLV: skipped, so later versions can add fields
+			// unknown inner TLV: not interpreted, but kept so the signature still verifies
+			s.Extra = appendInner(s.Extra, typ, x)
 		}
 	}
 	if !haveKey || !haveEpoch || !s.SiteID.IsValid() {

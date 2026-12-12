@@ -10,6 +10,7 @@ import (
 	"math/rand"
 	"net"
 	"net/netip"
+	"slices"
 	"sort"
 	"sync"
 	"sync/atomic"
@@ -23,7 +24,8 @@ import (
 
 type BGP struct {
 	mesh      *wgMesh
-	bfd       *BFD // set by main before Run when BFD is configured
+	runCtx    context.Context // set by Run; automatic mesh peers start under it
+	bfd       *BFD            // set by main before Run when BFD is configured
 	cfg       *BGPConfig
 	routerID  netip.Addr
 	mrib      *MainRIB
@@ -139,6 +141,9 @@ func newBGP(cfg *BGPConfig, routerID netip.Addr, mrib *MainRIB) (*BGP, error) {
 }
 
 func (b *BGP) Run(ctx context.Context) error {
+	b.pmu.Lock()
+	b.runCtx = ctx
+	b.pmu.Unlock()
 	if b.damp != nil {
 		go b.dampLoop(ctx, 5*time.Second)
 	}
@@ -346,7 +351,8 @@ type Peer struct {
 	lastError  string
 	msgIn      atomic.Uint64
 	msgOut     atomic.Uint64
-	learnedAS  atomic.Uint32 // the AS of a "remote-as external" neighbor, from its OPEN
+	cancel     context.CancelFunc // automatic mesh peers: stops run
+	learnedAS  atomic.Uint32      // the AS of a "remote-as external" neighbor, from its OPEN
 }
 
 // openASOK checks the AS in a neighbor's OPEN against the configured one; 0
@@ -688,6 +694,12 @@ func (s *session) run() error {
 	b := s.peer.bgp
 	s.setState("OpenSent")
 	open := &bgpOpenMsg{ASN: b.openAS(s.peer.confed, s.peer.ibgp), HoldTime: uint16(s.peer.holdTime()), RouterID: b.routerID, Families: s.peer.families, AddPath: s.peer.addPathCaps()}
+	meshCode := uint8(0)
+	if s.peer.cfg.WGDirect {
+		if meshCode = b.mesh.cfg.WGMesh.DirectPeering.capCode(); meshCode != 0 {
+			open.MeshCode, open.MeshFams = meshCode, s.peer.families
+		}
+	}
 	if b.cfg.GracefulRestart && !s.peer.cfg.GracefulRestartDisable {
 		open.GRTime = uint16(orInt(b.cfg.RestartTime, 120))
 	}
@@ -707,6 +719,15 @@ func (s *session) run() error {
 	}
 	if s.peer.cfg.overlay() && (!b.mesh.canDial(s.peer.addr, o.ASN) || s.localAddr != b.mesh.id) {
 		return s.fail(notif(2, 2))
+	}
+	var meshFams []afiSafi
+	if s.peer.cfg.WGDirect {
+		// A direct session must be a mesh session on both ends: the other side has to say so.
+		var ok bool
+		if meshFams, ok = parseMeshCap(o.Caps[meshCode]); !ok || len(meshFams) == 0 {
+			b.log.Warn("direct mesh session refused: no mesh-member capability", "peer", s.peer.addr)
+			return s.fail(notif(2, 7)) // Unsupported Capability
+		}
 	}
 	if !openASOK(b.cfg, s.peer.cfg.RemoteAS, o.ASN) {
 		return s.fail(notif(2, 2)) // Bad Peer AS
@@ -729,10 +750,13 @@ func (s *session) run() error {
 	s.hold = time.Duration(min(o.HoldTime, uint16(s.peer.holdTime()))) * time.Second
 	for _, f := range o.Families {
 		for _, mine := range s.peer.families {
-			if f == mine {
+			if f == mine && (meshFams == nil || slices.Contains(meshFams, f)) {
 				s.families[f] = true
 			}
 		}
+	}
+	if s.peer.cfg.WGDirect && len(s.families) == 0 {
+		return s.fail(notif(2, 7))
 	}
 	s.negotiateAddPath(open.AddPath, o.AddPath)
 	if err := s.peer.resolveCollision(s); err != nil {

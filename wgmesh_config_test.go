@@ -96,7 +96,7 @@ func TestWGMeshConfigRoundTrip(t *testing.T) {
 	for name, text := range map[string]string{
 		"site B": siteBConfig,
 		"anchor": "router-id 10.255.255.1\nwireguard mesh\n local-identity key A\n site-id 10.255.255.1\n role anchor\n listen-port 51820\n" +
-			" endpoint advertise ipv4 static 95.179.224.115\n path probe-interval 30 fixed\n container-subtlv 254\n keepalive 10\n site-cache hold 6\n",
+			" endpoint advertise ipv4 static 95.179.224.115\n path probe-interval 30 fixed\n container-subtlv 254\n keepalive 10\n site-cache hold 6\n direct-peering\n direct-peering max-sessions 3\n direct-peering family ipv4-vpn\n direct-peering capability-code 200\n",
 		"cache off": "router-id 1.1.1.1\nwireguard mesh\n local-identity key K\n site-id 2001:db8::1\n site-cache disable\n anchor 192.0.2.1 port 1 key " + testAnchorKey + "\n",
 		"minimal":   "router-id 1.1.1.1\nwireguard mesh\n local-identity key K\n site-id 2001:db8::1\n anchor 192.0.2.1 port 1 key " + testAnchorKey + "\n",
 	} {
@@ -167,6 +167,8 @@ func TestWGMeshConfigValidation(t *testing.T) {
 		{"path twice", base + " path-preference ipv4-direct ipv4-direct\n", "listed twice"},
 		{"dynamic address", base + " endpoint advertise ipv4 dynamic 192.0.2.9\n", "Invalid input"},
 		{"family mismatch", base + " endpoint advertise ipv6 static 192.0.2.9\n", "is not an ipv6 address"},
+		{"direct family", base + " direct-peering family ipv4-unicast\n", "direct-peering family"},
+		{"direct code", base + " direct-peering capability-code 100\n", "capability-code"},
 		{"cache hold too big", base + " site-cache hold 9000\n", "site-cache hold"},
 		{"probe max < base", base + " path probe-interval 600 max 60\n", "below the interval"},
 		{"assigned tunnel type", base + " tunnel-type 8\n", "Invalid input"},

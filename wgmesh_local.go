@@ -128,7 +128,7 @@ func (m *WGMeshConfig) localAdvert(keys *keyStore, asn uint32, entries []wgVRFEn
 	if err != nil || id.Zone() != "" || !id.IsGlobalUnicast() || id.Is4In6() {
 		return nil, fmt.Errorf("invalid unicast site ID")
 	}
-	s := &wgSiteAdvert{SiteID: id, Port: uint16(m.listenPort()), Epoch: 1, VRFs: entries}
+	s := &wgSiteAdvert{SiteID: id, Port: uint16(m.listenPort()), Epoch: 1, VRFs: entries, Direct: m.DirectPeering.offer()}
 	for _, ep := range m.Endpoints {
 		addr, _ := netip.ParseAddr(ep.Address)
 		if ep.Address == "" {

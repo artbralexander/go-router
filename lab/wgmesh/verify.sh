@@ -4,10 +4,13 @@
 # V6=1 uses IPv6 site IDs (fd00:255::N) and IPv6 unicast discovery.
 # CACHE=1 runs the site-cache scenario (all anchors lost) instead of the failure tests; site 3's
 # certificate lives for SHORT seconds (default 420) from the moment the configurations are generated.
+# DIRECT=1 adds a third spoke (site 4) and turns on direct peering, then runs the direct-session
+# scenario instead of the failure tests.
 # FRR=1 sends every discovery session through an FRR route server (see verify-frr.sh).
 set -euo pipefail
 export MSYS_NO_PATHCONV=1
 root=$(pwd -W 2>/dev/null || pwd)
+N=3; [ "${DIRECT:-0}" = 1 ] && N=4
 tag=bgp-wg-$$-$RANDOM
 vol=$tag-files
 net=$tag-net
@@ -21,10 +24,10 @@ docker volume create "$vol" >/dev/null
 # KEEP=1 leaves the containers up for inspection; remove them with "docker rm -f $(docker ps -aq -f name=bgp-wg-)".
 [ "${KEEP:-0}" = 1 ] || trap cleanup EXIT
 docker network create --internal --subnet 172.29.231.0/24 "$net" >/dev/null
-docker run --rm --network none -v "$root:/src:ro" -v "$vol:/lab" -w /src -e BGPROUTER_WG_LAB=1 -e BGPROUTER_WG_LAB_FRR="${FRR:-0}" -e BGPROUTER_WG_LAB_V6="${V6:-0}" -e BGPROUTER_WG_LAB_SHORT="$([ "${CACHE:-0}" = 1 ] && echo "${SHORT:-420}" || echo 0)" golang:1.24 sh -ec '
+docker run --rm --network none -v "$root:/src:ro" -v "$vol:/lab" -w /src -e BGPROUTER_WG_LAB=1 -e BGPROUTER_WG_LAB_FRR="${FRR:-0}" -e BGPROUTER_WG_LAB_V6="${V6:-0}" -e BGPROUTER_WG_LAB_DIRECT="${DIRECT:-0}" -e BGPROUTER_WG_LAB_SHORT="$([ "${CACHE:-0}" = 1 ] && echo "${SHORT:-420}" || echo 0)" golang:1.24 sh -ec '
   go test -count=1 -run ^TestWGMeshLabConfigs$ .
   CGO_ENABLED=0 go build -o /lab/router .'
-for i in 1 2 3; do
+for i in $(seq 1 $N); do
   name=$tag-$i
   docker run -d --name "$name" --network "$net" --ip "172.29.231.1$i" --cap-add NET_ADMIN -e SITEV6="${V6:-0}" -e RDEBUG="${DEBUG:+-debug}" \
     --sysctl net.ipv4.ip_forward=1 --sysctl net.ipv6.conf.all.disable_ipv6=0 --sysctl net.ipv6.conf.all.forwarding=1 \
@@ -54,7 +57,7 @@ dump() {
     docker exec "$tag-frr" vtysh -c "show bgp $fam unicast summary" -c "show bgp $fam unicast" \
       -c "show bgp $fam unicast $(sid 2)/128" -c "show bgp $fam unicast $(sid 2)/32" || true
   fi
-  for i in 1 2 3; do
+  for i in $(seq 1 $N); do
     docker logs --tail 15 "$tag-$i" || true
     docker logs "$tag-$i" 2>&1 | grep 'discovery route rejected' | sed 's/^time=[^ ]* //' | sort | uniq -c | head -8 || true
     run "$i" /lab/router cli -c 'show wireguard mesh paths' -c 'show bgp summary' || true
@@ -63,7 +66,7 @@ dump() {
 }
 trap dump ERR
 frr() { docker exec "$tag-frr" vtysh "$@"; }
-for i in 2 3; do
+for i in $(seq 2 $N); do
   for vrf in red blue; do
     for _ in {1..25}; do run "$i" ip link show "$vrf" &>/dev/null && break; sleep 1; done
     run "$i" ip addr add "10.44.$i.1/32" dev "$vrf"
@@ -104,7 +107,7 @@ if [ "${CACHE:-0}" = 1 ]; then
   addrs() {
     for vrf in red blue; do
       for _ in {1..25}; do run "$1" ip link show "$vrf" &>/dev/null && break; sleep 1; done
-      run "$1" ip addr add "10.44.$1.1/32" dev "$vrf"
+      run "$1" ip addr add "10.44.$1.1/32" dev "$vrf" 2>/dev/null || true
     done
   }
   fresh 2 red 3
@@ -148,6 +151,50 @@ if [ "${CACHE:-0}" = 1 ]; then
   if run 2 ip route show vrf red | grep -q '10.44.3.1'; then echo 'expired site still routed'; exit 1; fi
   if run 2 ping -I red -I 10.44.2.1 -c 2 -W 2 10.44.3.1; then echo 'expired site still answers'; exit 1; fi
   echo 'PASS an expired certificate stops working without an anchor'
+  exit 0
+fi
+if [ "${DIRECT:-0}" = 1 ]; then
+  # Three spokes (2, 3, 4) offer direct peering. They learn each other from the anchor, open
+  # eBGP sessions between the site IDs, and keep them when the anchor is gone.
+  est() { run "$1" /lab/router cli -c 'show bgp summary' | grep -E "^ *$(sid $2)( |$)" | grep -qvE 'Idle|Active|Connect|OpenSent|OpenConfirm'; }
+  addrs() {
+    for vrf in red blue; do
+      for _ in {1..25}; do run "$1" ip link show "$vrf" &>/dev/null && break; sleep 1; done
+      run "$1" ip addr add "10.44.$1.1/32" dev "$vrf" 2>/dev/null || true
+    done
+  }
+  alldirect() { est 2 3 && est 2 4 && est 3 2 && est 3 4 && est 4 2 && est 4 3; }
+  for _ in {1..90}; do alldirect && break; sleep 1; done
+  alldirect
+  for _ in {1..30}; do run 2 ip route show vrf red | grep -q '10.44.4.1 dev wg-red' && break; sleep 1; done
+  run 2 ping -I red -I 10.44.2.1 -c 3 -W 2 10.44.4.1
+  run 3 ping -I red -I 10.44.3.1 -c 3 -W 2 10.44.4.1
+  echo 'PASS three spokes: direct sessions between every pair'
+  docker stop -t 4 "$tag-1" >/dev/null
+  sleep 25   # longer than the BGP hold time (9 s)
+  alldirect
+  run 2 ping -I red -I 10.44.2.1 -c 3 -W 2 10.44.4.1
+  run 4 ping -I blue -I 10.44.4.1 -c 3 -W 2 10.44.3.1
+  echo 'PASS direct sessions stay up with the anchor stopped'
+  # A restart with no anchor: sites come from the cache, sessions re-form, routes return.
+  docker restart -t 4 "$tag-3" >/dev/null
+  addrs 3
+  for _ in {1..90}; do est 3 2 && est 3 4 && break; sleep 1; done
+  est 3 2
+  est 3 4
+  for _ in {1..30}; do run 3 ip route show vrf red | grep -q '10.44.4.1 dev wg-red' && run 3 ip route show vrf red | grep -q '10.44.2.1 dev wg-red' && break; sleep 1; done
+  run 3 ping -I red -I 10.44.3.1 -c 3 -W 2 10.44.2.1
+  run 3 ping -I red -I 10.44.3.1 -c 3 -W 2 10.44.4.1
+  echo 'PASS a restart with no anchor learns the routes again through direct sessions'
+  # Revoking site 4 (serial 4) on site 3 ends that session and its routes.
+  run 3 /lab/router cli -c 'configure terminal' -c 'wireguard mesh' -c 'trust revoke serial 4' -c end >/dev/null
+  for _ in {1..30}; do est 3 4 || break; sleep 1; done
+  if est 3 4; then echo 'session to the revoked site still up'; exit 1; fi
+  if run 3 ping -I red -I 10.44.3.1 -c 2 -W 2 10.44.4.1; then echo 'revoked site still answers'; exit 1; fi
+  addrs 3
+  for _ in {1..60}; do est 3 2 && run 3 ip route show vrf red | grep -q '10.44.2.1 dev wg-red' && break; sleep 1; done
+  run 3 ping -I red -I 10.44.3.1 -c 2 -W 2 10.44.2.1
+  echo 'PASS revoking a site ends its direct session and keeps the others'
   exit 0
 fi
 # Interrupt only the red tunnel. BGP and blue remain up.

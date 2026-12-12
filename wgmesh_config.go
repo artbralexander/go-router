@@ -55,6 +55,56 @@ type WGMeshConfig struct {
 	Revoked         []uint64         `json:"revoked_serials,omitempty"`
 	SiteCacheHold   int              `json:"site_cache_hold,omitempty"` // hours a site outlives its last anchor, default 24
 	SiteCacheOff    bool             `json:"site_cache_off,omitempty"`
+	DirectPeering   *WGDirectConf    `json:"direct_peering,omitempty"` // nil: off
+}
+
+// WGDirectConf is "direct-peering": automatic eBGP sessions between sites that offer them.
+type WGDirectConf struct {
+	MaxSessions    int      `json:"max_sessions,omitempty"`    // default 8
+	Families       []string `json:"families,omitempty"`        // default ipv4-vpn ipv6-vpn
+	CapabilityCode int      `json:"capability_code,omitempty"` // BGP OPEN capability, default 249
+}
+
+const (
+	defaultDirectMax     = 8
+	defaultDirectCapCode = 249
+)
+
+func (d *WGDirectConf) maxSessions() int {
+	if d == nil || d.MaxSessions == 0 {
+		return defaultDirectMax
+	}
+	return d.MaxSessions
+}
+
+func (d *WGDirectConf) families() []string {
+	if d == nil || len(d.Families) == 0 {
+		return []string{"ipv4-vpn", "ipv6-vpn"}
+	}
+	return d.Families
+}
+
+func (d *WGDirectConf) capCode() uint8 {
+	if d == nil || d.CapabilityCode == 0 {
+		return defaultDirectCapCode
+	}
+	return uint8(d.CapabilityCode)
+}
+
+// offer is the advertisement's direct-peering TLV, nil when the feature is off.
+func (d *WGDirectConf) offer() *wgDirect {
+	if d == nil {
+		return nil
+	}
+	o := &wgDirect{MaxSessions: uint8(min(d.maxSessions(), 255))}
+	for _, f := range d.families() {
+		if f == "ipv4-vpn" {
+			o.Families |= wgDirectIPv4VPN
+		} else {
+			o.Families |= wgDirectIPv6VPN
+		}
+	}
+	return o
 }
 
 // WGEndpointConf is "endpoint advertise ipv4|ipv6 static|dynamic [ADDRESS]".
@@ -116,6 +166,13 @@ func (m *WGMeshConfig) siteCacheHold() time.Duration {
 		return defaultSiteCacheHold * time.Hour
 	}
 	return time.Duration(m.SiteCacheHold) * time.Hour
+}
+
+func (m *WGMeshConfig) direct() *WGDirectConf {
+	if m.DirectPeering == nil {
+		m.DirectPeering = &WGDirectConf{}
+	}
+	return m.DirectPeering
 }
 
 func (m *WGMeshConfig) keepalive() int {
@@ -226,6 +283,21 @@ func (c *Config) validateWGMesh() error {
 			return e("path %s listed twice", p)
 		}
 		seenPath[p] = true
+	}
+	if d := m.DirectPeering; d != nil {
+		if d.MaxSessions < 0 || d.MaxSessions > 255 {
+			return e("direct-peering max-sessions must be 1-255")
+		}
+		if d.CapabilityCode != 0 && (d.CapabilityCode < 132 || d.CapabilityCode > 254) {
+			return e("direct-peering capability-code must be 132-254")
+		}
+		seen := map[string]bool{}
+		for _, f := range d.Families {
+			if f != "ipv4-vpn" && f != "ipv6-vpn" || seen[f] {
+				return e("direct-peering family %q: use ipv4-vpn and ipv6-vpn, once each", f)
+			}
+			seen[f] = true
+		}
 	}
 	if m.SiteCacheHold < 0 || m.SiteCacheHold > 24*365 || m.SiteCacheOff && m.SiteCacheHold != 0 {
 		return e("site-cache hold must be 1-8760 hours, and excludes disable")
@@ -463,6 +535,23 @@ func addWGMeshGrammar(g map[string]*cliNode) {
 					m.ProbeInterval, m.ProbeMax, m.ProbeFixed = atoi(t[2]), 0, false
 					return nil
 				})))),
+		kw("direct-peering", "Automatic eBGP sessions between sites that offer them",
+			kw("max-sessions", "Most automatic sessions",
+				param("<1-255>", "Sessions (default 8)").set(meshSet(func(m *WGMeshConfig, t []string) error {
+					m.direct().MaxSessions = atoi(t[2])
+					return nil
+				}))),
+			kw("family", "VPN families exchanged",
+				param("LINE", "ipv4-vpn ipv6-vpn").set(meshSet(func(m *WGMeshConfig, t []string) error {
+					m.direct().Families = strings.Fields(strings.Join(t[2:], " "))
+					return nil
+				}))),
+			kw("capability-code", "BGP OPEN capability code that marks a mesh session",
+				param("<132-254>", "Code (default 249)").set(meshSet(func(m *WGMeshConfig, t []string) error {
+					m.direct().CapabilityCode = atoi(t[2])
+					return nil
+				}))),
+		).set(meshSet(func(m *WGMeshConfig, t []string) error { m.direct(); return nil })),
 		kw("site-cache", "Keep verified sites when every anchor is gone",
 			kw("hold", "How long a site outlives the last anchor",
 				param("<1-8760>", "Hours (default 24)").set(meshSet(func(m *WGMeshConfig, t []string) error {
@@ -590,6 +679,18 @@ func renderWGMesh(w func(depth int, f string, a ...any), sep func(), m *WGMeshCo
 	}
 	if m.Keepalive != 0 {
 		w(1, "keepalive %d", m.Keepalive)
+	}
+	if d := m.DirectPeering; d != nil {
+		w(1, "direct-peering")
+		if d.MaxSessions != 0 {
+			w(1, "direct-peering max-sessions %d", d.MaxSessions)
+		}
+		if len(d.Families) > 0 {
+			w(1, "direct-peering family %s", strings.Join(d.Families, " "))
+		}
+		if d.CapabilityCode != 0 {
+			w(1, "direct-peering capability-code %d", d.CapabilityCode)
+		}
 	}
 	switch {
 	case m.SiteCacheOff:

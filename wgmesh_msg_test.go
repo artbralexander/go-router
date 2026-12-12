@@ -289,3 +289,103 @@ func FuzzWGContainer(f *testing.F) {
 		}
 	})
 }
+
+func TestWGDirectTLV(t *testing.T) {
+	priv := testKey(8)
+	pub := priv.Public().(ed25519.PublicKey)
+	s := testSite()
+	s.Direct = &wgDirect{Families: wgDirectIPv4VPN | wgDirectIPv6VPN, MaxSessions: 4}
+	s.sign(priv, defaultWGTunnelType)
+	tlvs, err := decodeTunnelEncap(mustAttr(t, s))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := parseWGSite(tlvs, defaultWGTunnelType, defaultWGContainerTLV)
+	if err != nil || !reflect.DeepEqual(got, s) || !got.verify(pub, defaultWGTunnelType) {
+		t.Fatalf("direct TLV round trip: %v\n got %+v\nwant %+v", err, got, s)
+	}
+	// The offer is covered by the signature.
+	c := *got
+	c.Direct = &wgDirect{Families: wgDirectIPv4VPN, MaxSessions: 4}
+	if c.verify(pub, defaultWGTunnelType) {
+		t.Fatal("changed offer still verifies")
+	}
+	c.Direct = nil
+	if c.verify(pub, defaultWGTunnelType) {
+		t.Fatal("removed offer still verifies")
+	}
+	// Without the offer the container is what it was before the TLV existed.
+	if bytes.Contains(testSite().container(true, true), []byte{wgInDirect, 0, 2}) {
+		t.Fatal("offer encoded when absent")
+	}
+}
+
+// A TLV this build does not know is not interpreted but survives a decode and encode, so
+// the signature of a site running a newer version still verifies, and a TLV 11 in a form
+// this build does not know (another length) is treated the same way.
+func TestWGUnknownInnerTLVsKeepSignature(t *testing.T) {
+	priv := testKey(9)
+	pub := priv.Public().(ed25519.PublicKey)
+	s := testSite()
+	s.Direct = &wgDirect{Families: 1, MaxSessions: 2}
+	s.Extra = appendInner(appendInner(nil, 99, []byte("future")), 120, []byte{1, 2, 3})
+	s.sign(priv, defaultWGTunnelType)
+	tlvs, err := decodeTunnelEncap(mustAttr(t, s))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := parseWGSite(tlvs, defaultWGTunnelType, defaultWGContainerTLV)
+	if err != nil || !bytes.Equal(got.Extra, s.Extra) || !got.verify(pub, defaultWGTunnelType) {
+		t.Fatalf("unknown TLVs lost or signature broken: %v", err)
+	}
+	long := testSite()
+	long.Extra = appendInner(nil, wgInDirect, []byte{3, 9, 0xAA})
+	long.sign(priv, defaultWGTunnelType)
+	tlvs, _ = decodeTunnelEncap(mustAttr(t, long))
+	got, err = parseWGSite(tlvs, defaultWGTunnelType, defaultWGContainerTLV)
+	if err != nil || got.Direct != nil || !got.verify(pub, defaultWGTunnelType) {
+		t.Fatalf("longer direct TLV: direct=%v err=%v", got.Direct, err)
+	}
+	dup := append(s.container(false, false), appendInner(nil, wgInDirect, []byte{1, 1})...)
+	if err := (&wgSiteAdvert{}).parseContainer(dup); err == nil {
+		t.Fatal("duplicate direct TLV accepted")
+	}
+}
+
+func TestMeshCapabilityCodec(t *testing.T) {
+	fams := []afiSafi{famVPNv4, famVPNv6}
+	open := &bgpOpenMsg{ASN: 65000, HoldTime: 90, RouterID: ip("1.1.1.1"), Families: fams, MeshCode: 249, MeshFams: fams}
+	got, err := decodeOpen(encodeOpen(open)[bgpHeaderLen:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	mf, ok := parseMeshCap(got.Caps[249])
+	if !ok || !reflect.DeepEqual(mf, fams) {
+		t.Fatalf("capability %v %v", mf, ok)
+	}
+	if !got.FourByteAS || len(got.Families) != 2 {
+		t.Fatal("ordinary capabilities disturbed")
+	}
+	// Absent unless asked for.
+	plain, _ := decodeOpen(encodeOpen(&bgpOpenMsg{ASN: 65000, HoldTime: 90, RouterID: ip("1.1.1.1"), Families: fams})[bgpHeaderLen:])
+	if _, has := plain.Caps[249]; has {
+		t.Fatal("capability sent without MeshCode")
+	}
+	for name, v := range map[string][]byte{
+		"empty": nil, "unknown version": {2, 0, 1, 1}, "ragged": {1, 0, 1}, "short": {1, 0},
+	} {
+		if f, ok := parseMeshCap(v); ok && name != "short" || name == "short" && ok && len(f) != 0 {
+			t.Errorf("%s accepted: %v", name, f)
+		}
+	}
+	// A capability with the same code but a value we cannot read is not membership.
+	if _, ok := parseMeshCap([]byte{9, 0, 1, 1}); ok {
+		t.Fatal("future version accepted")
+	}
+	// Unknown capabilities, in any code, are kept and do not break the OPEN.
+	raw := encodeOpen(&bgpOpenMsg{ASN: 65000, HoldTime: 90, RouterID: ip("1.1.1.1"), Families: fams, MeshCode: 200, MeshFams: nil})
+	g2, err := decodeOpen(raw[bgpHeaderLen:])
+	if err != nil || len(g2.Caps[200]) != 1 {
+		t.Fatalf("unknown capability lost: %v %v", g2.Caps, err)
+	}
+}

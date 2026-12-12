@@ -539,6 +539,10 @@ wireguard mesh
  path-preference ipv6-direct ipv4-direct
  path probe-interval 60 max 3600      ! or: path probe-interval 60 fixed
  keepalive 25
+ direct-peering                      ! automatic eBGP between sites that offer it; off without this line
+ direct-peering max-sessions 8       ! default 8, at most 255
+ direct-peering family ipv4-vpn ipv6-vpn
+ direct-peering capability-code 249  ! BGP OPEN capability marking a mesh session, 132-254
  site-cache hold 24                  ! hours a site outlives its last anchor; or: site-cache disable
  anchor 95.179.224.115 port 51820 key BASE64-PUBLIC-KEY
  trust root-key BASE64-ED25519-KEY

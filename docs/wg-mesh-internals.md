@@ -328,6 +328,37 @@ After a restart with every anchor down the cache rebuilds the sites, and with th
 `wg-ctl` and per-VRF peers. VPN routes are not persisted: they need a BGP session, so traffic
 resumes when an anchor (or, later, a direct session) is back.
 
+## Direct peering
+
+Off unless `direct-peering` is configured. A site that turns it on adds inner TLV 11 to its signed
+advertisement (two bytes: the VPN families it offers, a hint of its session limit). Unknown inner
+TLVs are not interpreted but are kept raw in `wgSiteAdvert.Extra` and re-encoded before the
+signature, so a later version can add fields without breaking this build's signature check. (A
+build from before TLV 11 existed cannot verify an advertisement that carries it, so turn it on
+only once every site runs a version that has it.) Senders keep unknown TLVs sorted by type.
+
+`wgMesh.directWanted` runs every tick on the sites in the view. A site qualifies when it offers a
+family we also exchange, shares a route target with one of our VRFs, is a spoke, and its certificate
+names an AS other than ours. The first `max-sessions` by site ID win. Each gets a neighbor with
+no configuration (`BGP.syncDirect`, `NeighborConfig.WGDirect`): the **remote AS is the
+certificate's**, the session runs between the two site IDs inside `wg-ctl` with the VPN families
+(the same `transport overlay` as an anchor session), and the lower site ID dials while the
+higher is passive. The neighbor exists exactly as long as the site is in the view: expiry,
+revocation, withdrawal or the end of the cache hold stops it and aborts its session with
+Cease/de-configured. A site served from the cache is still in the view, so direct sessions
+survive the loss of every anchor, and a restarted site re-forms them from the cache.
+
+Both ends must say they are mesh members. A direct session sends a private OPEN capability
+(default code 249, `capability-code`) that carries a version and the families we exchange,
+and closes with NOTIFICATION 2/7 (unsupported capability) if the other side's OPEN has none or
+lists none we share. The session then carries only the intersection. Other capabilities are
+not touched, and an ordinary session ignores a mesh capability.
+
+Routes: a spoke exports only what its own VRFs originate (`allowExport`), and a direct session
+only accepts a route whose next hop is the sender. When the same route also arrives through an
+anchor, best-path selection prefers the copy from a direct session, ahead of the age and
+router-ID tie-breaks but after local preference, AS-path length, origin and MED.
+
 ## 11. Choosing a path
 
 For each peer the planner lists endpoints both sides can use, in the configured preference

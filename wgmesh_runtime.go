@@ -73,6 +73,7 @@ func (m *wgMesh) run(ctx context.Context, done chan struct{}) {
 				slog.Warn("wireguard mesh idle", "reason", v.problem)
 			}
 			m.exchange(nil, now)
+			m.b.syncDirect(nil)
 			w.cleanup()
 		}
 		m.publish(v)
@@ -330,6 +331,7 @@ func (w *wgWorker) tick(v *wgView, now time.Time) error {
 	}
 	v.sites = w.exchange(local, now)
 	w.saveCache(cachePath, now)
+	w.b.syncDirect(w.directWanted(v.sites, local))
 	plans := w.plans(local, v.sites)
 	for route := range w.routes {
 		w.routes[route] = false
