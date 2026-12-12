@@ -16,5 +16,25 @@ pub=$(bgprouter mesh key generate -dir /tmp/keys wireguard site) && [ -n "$pub" 
 [ "$(stat -c %a /tmp/keys/site)" = 600 ] && ok "key file mode 0600" || bad "key file mode"
 nft --version >/dev/null 2>&1 && ok "nft present" || bad "nft missing"
 sysctl net.ipv4.tcp_l3mdev_accept net.ipv4.udp_l3mdev_accept | grep -c '= 1' | grep -q 2 && ok "l3mdev sysctls" || bad "l3mdev sysctls"
+# a new router: ports are up, nothing has an address until it is configured, no bond0
+[ -z "$(ip -4 addr show dev eth0)" ] && ok "no IPv4 address on eth0" || bad "eth0 has an address"
+ip link show eth0 | grep -q '[<,]UP[,>]' && ok "eth0 is up" || bad "eth0 is down"
+ip link show bond0 >/dev/null 2>&1 && bad "bond0 exists" || ok "no bond0"
+pidof udhcpc >/dev/null && bad "OS DHCP client running" || ok "no OS DHCP client"
+waitaddr() { for i in $(seq 20); do ip -4 addr show dev eth0 | grep -q "$1" && return 0; sleep 1; done; return 1; }
+cfg() { bgprouter cli -c "configure terminal" -c "interface Gi0/0/0" -c "$1" -c end >/dev/null 2>&1; }
+cfg "ip address 192.0.2.1 255.255.255.0"
+waitaddr 192.0.2.1/24 && ok "static address applied" || bad "static address"
+cfg "no ip address"
+cfg "ip address dhcp"
+waitaddr 10.0.2. && ok "ip address dhcp gets a lease" || bad "ip address dhcp"
+# PPPoE: kernel support, the CHAP file, and a dial interface configured from the CLI
+modprobe pppoe && [ -c /dev/ppp ] && ok "PPPoE kernel support" || bad "no PPPoE in this kernel"
+[ "$(stat -c %a /etc/ppp/chap-secrets)" = 600 ] && ok "chap-secrets present, mode 0600" || bad "chap-secrets"
+bgprouter cli -c "configure terminal" -c "interface dial0" -c "source interface Gi0/0/0" -c "ppp chap hostname vmtest" -c end >/tmp/ppp.out 2>&1
+sleep 5
+cat /tmp/ppp.out
+bgprouter cli -c "show pppoe" | tee /tmp/pppoe.out
+grep -q "client running=true" /tmp/pppoe.out && ok "PPPoE client starts" || { bad "PPPoE client"; tail -20 /var/log/bgprouter.log; }
 [ $fail = 0 ] && echo "RESULT PASS" || echo "RESULT FAIL"
 echo "WG VM TEST DONE"

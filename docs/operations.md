@@ -235,6 +235,7 @@ MSYS_NO_PATHCONV=1 docker run -i --rm --network none --cap-add NET_ADMIN --cap-a
 | A PPPoE session does not come up | `show pppoe` (worker state, kernel session), the log for the PPP negotiation, and that `/dev/ppp` exists (kernel PPP support). |
 | No DHCPv6 leases | `show ipv6 dhcp binding`; the LAN needs an `ipv6 dhcp pool` whose address range lies in the interface's on-link /64, and clients must ask for IA_NA (SLAAC-only hosts never appear). |
 | A saved configuration was rolled back | The log line after `configuration saved` gives the start error. The previous file is `<config>.bak`. |
+| A new VM has no address and SSH cannot reach it | Expected. Configure one from the console: `ip address ...` or `ip address dhcp` on the uplink ([vm.md](vm.md)). |
 | `% Invalid interface` in configuration mode | The name is mistyped, or the link does not exist: check `show interfaces`. See [valid names](configuration.md#valid-interface-names-in-configuration-mode). |
 | `% Cannot remove physical interface` | Expected: physical ports stay in the configuration. Remove the settings inside the block instead. |
 | `configure terminal` reports an error at `end` | The candidate is validated as a whole. Fix it, or type `abort`. |

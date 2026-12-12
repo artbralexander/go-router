@@ -1,6 +1,6 @@
 # Virtual machine image
 
-`vm/` builds a bootable disk image of bgprouter on Alpine Linux (kernel `linux-virt`,
+`vm/` builds a bootable disk image of bgprouter on Alpine Linux (kernel `linux-lts`, which has PPPoE; `linux-virt` does not,
 OpenRC, iproute2, nftables). The router runs as the `bgprouter` service.
 
 ## Build
@@ -29,8 +29,30 @@ From PowerShell (the script asks for elevation; `-ExtraNics N` adds private-swit
 vmconnect localhost bgprouter
 ```
 
-Add more network adapters in Hyper-V for routed interfaces. `GigabitEthernet0/0/0` (the kernel's `eth0`) takes its address by
-DHCP; the other interfaces are left alone for the router configuration.
+Add more network adapters in Hyper-V for routed interfaces (`GigabitEthernet0/0/N` is the
+kernel's `ethN`). Physical ports are brought up at boot with no IPv4 address: nothing gets an
+address until the router configuration says so. For an uplink that uses DHCP:
+
+```
+configure terminal
+ interface GigabitEthernet0/0/0
+  ip address dhcp
+end
+write memory
+```
+
+Until a port has an address, manage the router from the VM console. An adapter added while the
+router is running comes up after a reboot or `rc-service bgprouter restart`.
+
+## PPPoE passwords
+
+The image ships an empty `/etc/ppp/chap-secrets` (root, mode 0600). There is no router command
+for the password: log in as `linux` and add one line per client, using the name given to
+`ppp chap hostname`:
+
+```
+echo 'alice@example.net * secret *' >> /etc/ppp/chap-secrets
+```
 
 ## First boot
 
@@ -44,7 +66,7 @@ DHCP; the other interfaces are left alone for the router configuration.
   `vrf`, `vxlan`, `bridge`, `nf_tables` and `wireguard` load at boot.
 - After a rebuild, `bash lab/wgmesh/vm-boot.sh` boots `vm/out/bgprouter.raw` under QEMU in a container
   and checks the WireGuard module, the daemon, the mesh CLI and the key tool
-  (it prints `RESULT PASS`).
+  (it prints `RESULT PASS`). It also checks that no port has an address until one is configured.
 
 ## SSH
 

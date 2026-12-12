@@ -12,7 +12,9 @@ mkdir -p $R/etc/apk
 cp -r /etc/apk/keys $R/etc/apk/
 echo "https://dl-cdn.alpinelinux.org/alpine/v3.21/main" > $R/etc/apk/repositories
 echo "https://dl-cdn.alpinelinux.org/alpine/v3.21/community" >> $R/etc/apk/repositories
-apk add --root $R --initdb --no-scripts alpine-base linux-virt mkinitfs openrc \
+# linux-lts, not linux-virt: the virt kernel has no PPPoE. linux-firmware-none keeps out
+# the firmware blobs a virtual machine never loads.
+apk add --root $R --initdb --no-scripts alpine-base linux-lts linux-firmware-none mkinitfs openrc \
   iproute2 iputils tcpdump nftables ppp-pppoe rp-pppoe ca-certificates-bundle e2fsprogs dosfstools openssh-server openssh-keygen ${EXTRA_PKGS:-} >/dev/null
 
 install -m 0755 /in/bgprouter $R/usr/local/bin/bgprouter
@@ -22,18 +24,23 @@ mkdir -p $R/etc/bgprouter $R/var/lib/bgprouter
 cp /in/config.json $R/etc/bgprouter/config.json
 
 echo bgprouter > $R/etc/hostname
+# Loopback only: addresses come from the router configuration, never from the OS.
 cat > $R/etc/network/interfaces <<'N'
 auto lo
 iface lo inet loopback
-
-auto eth0
-iface eth0 inet dhcp
 N
+# the bonding module otherwise creates an unconfigured bond0
+mkdir -p $R/etc/modprobe.d
+echo 'options bonding max_bonds=0' > $R/etc/modprobe.d/bonding.conf
 cat > $R/etc/fstab <<'N'
 /dev/sda2 / ext4 defaults,noatime 0 1
 /dev/sda1 /boot vfat defaults 0 2
 N
 printf 'vrf\nvxlan\nbridge\n8021q\nbonding\nveth\nnf_tables\nnf_nat\nnf_conntrack\nwireguard\npppoe\nmpls_router\nmpls_iptunnel\nhv_netvsc\n' > $R/etc/modules
+# pppd reads CHAP passwords from here, and PPPoE does not start without the file
+mkdir -p $R/etc/ppp
+: > $R/etc/ppp/chap-secrets
+chmod 600 $R/etc/ppp/chap-secrets
 mkdir -p $R/etc/sysctl.d
 cat > $R/etc/sysctl.d/90-router.conf <<'N'
 net.ipv4.ip_forward = 1
@@ -41,6 +48,7 @@ net.ipv6.conf.all.forwarding = 1
 net.ipv4.tcp_l3mdev_accept = 1
 net.ipv4.udp_l3mdev_accept = 1
 net.ipv4.conf.all.rp_filter = 0
+net.ipv4.conf.default.rp_filter = 0
 net.ipv4.ping_group_range = 0 2147483647
 N
 cat > $R/etc/motd <<'N'
@@ -66,7 +74,7 @@ for s in devfs dmesg mdev; do rc-update add $s sysinit; done
 for s in hwdrivers modules sysctl hostname bootmisc syslog networking; do rc-update add $s boot; done
 for s in bgprouter local; do rc-update add $s default; done
 K=$(ls /lib/modules | head -1)
-mkinitfs -o /boot/initramfs-virt $K
+mkinitfs -o /boot/initramfs-lts $K
 C
 HASH=$(openssl passwd -6 bgprouter)
 sed -i "s|^root:[^:]*:|root:$HASH:|" $R/etc/shadow
@@ -87,13 +95,13 @@ start=2048, size=$((BOOT_MB*2048)), type=c, bootable
 start=$BOOT_END, type=83
 S
 mkfs.vfat -F16 --offset 2048 $IMG $((BOOT_MB*1024)) >/dev/null
-mcopy -i $IMG@@1M $R/boot/vmlinuz-virt $R/boot/initramfs-virt ::
+mcopy -i $IMG@@1M $R/boot/vmlinuz-lts $R/boot/initramfs-lts ::
 cat > /tmp/syslinux.cfg <<'S'
 DEFAULT bgprouter
 TIMEOUT 10
 LABEL bgprouter
-  LINUX /vmlinuz-virt
-  INITRD /initramfs-virt
+  LINUX /vmlinuz-lts
+  INITRD /initramfs-lts
   APPEND root=/dev/sda2 rootfstype=ext4 modules=ext4,hv_storvsc,sd-mod console=tty0 console=ttyS0,115200 quiet
 S
 mcopy -i $IMG@@1M /tmp/syslinux.cfg ::syslinux.cfg
