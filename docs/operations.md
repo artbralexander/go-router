@@ -114,9 +114,15 @@ Every word can be abbreviated as long as it stays unique (`sh ip ro`). Output fi
 | IGPs | `show ip ospf [neighbor \| interface \| database \| route]`, `show isis neighbors \| database \| route` |
 | EVPN | `show evpn vni`, `show evpn mac [vni all]` |
 | Services | `show ip dhcp binding`, `show ipv6 ra`, `show wan`, `show dns`, `show firewall` |
+| Layer 2 | `show vlan [brief]`, `show spanning-tree`, `show mac address-table`, `show etherchannel [summary]`, `show lldp neighbors [detail]` |
+| BFD | `show bfd peers [brief \| counters]` |
+| Multicast | `show ip pim neighbor \| interface \| rp mapping`, `show ip mroute`, `show ip igmp groups \| interface` |
+| WireGuard mesh | `show wireguard mesh [paths \| sites]` |
+| Access and DHCPv6 | `show pppoe`, `show ipv6 dhcp binding` |
 | Actions | `clear ip bgp (* \| ADDR) [soft [in \| out] \| in \| out]`, `configure terminal` |
 
-[configuration.md](configuration.md) covers configuration mode.
+Every `show` command is listed in the [CLI and API reference](cli-reference.md), which a test keeps
+complete. [configuration.md](configuration.md) covers configuration mode.
 
 ## Web UI
 
@@ -133,7 +139,8 @@ Security:
 
 ## HTTP API
 
-The full endpoint table is in the [README](../README.md#http-api). The API is meant
+The main endpoints are in the [README](../README.md#http-api); every endpoint is listed in the
+[CLI and API reference](cli-reference.md#http-api). The API is meant
 for local tools; protect it with the listen address (default `127.0.0.1:8179`).
 
 ```sh
@@ -178,5 +185,10 @@ What the checks cover:
 | Route selected (`>`) but not in the kernel (`*` missing) | `-debug` log lines `fib install failed` / `fib install skipped`. MPLS routes are skipped when the kernel has no MPLS. |
 | VRF routes missing | `show vrf detail` (route targets), `show bgp ipv4 vpn` / `show bgp l2vpn evpn` (were the routes received?), and the VRF's import map. |
 | Type-5 traffic not flowing | `ip neigh show dev l3br<VNI>` (router MAC entries), `bridge fdb show dev l3vx<VNI>`, and `ip route show vrf NAME`. |
+| A WireGuard mesh site is missing or marked stale | `show wireguard mesh sites` (is its certificate near expiry, is it stale?), `show wireguard mesh paths` (handshakes, probes), and the log for `discovery route rejected` (the reason says which check failed). A stale site is one no anchor vouches for: it stays only while a direct session to it is established. |
+| Direct sessions between mesh sites do not come up | `direct-peering` must be on at both ends, with a shared route target and a shared family; look for `unsupported capability` (the capability code differs) and check `max-sessions` at the far end. |
+| Mesh certificates are refused | Check the clock and `trust root-key` (or that every site holds the same `shared-secret key`); `show wireguard mesh sites` shows the serial and time left. |
+| A PPPoE session does not come up | `show pppoe` (worker state, kernel session), the log for the PPP negotiation, and that `/dev/ppp` exists (kernel PPP support). |
+| No DHCPv6 leases | `show ipv6 dhcp binding`; the LAN needs an `ipv6 dhcp pool` whose address range lies in the interface's on-link /64, and clients must ask for IA_NA (SLAAC-only hosts never appear). |
 | A saved configuration was rolled back | The log line after `configuration saved` gives the start error. The previous file is `<config>.bak`. |
 | `configure terminal` reports an error at `end` | The candidate is validated as a whole. Fix it, or type `abort`. |

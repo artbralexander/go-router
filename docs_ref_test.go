@@ -1,0 +1,101 @@
+package main
+
+import (
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+)
+
+// The operator reference (docs/cli-reference.md) must list every `show` command and every HTTP
+// endpoint, so that a new one cannot ship undocumented. Commands that only differ by a vrf form
+// are listed once.
+func TestOperatorReferenceCoversCommands(t *testing.T) {
+	b, err := os.ReadFile("docs/cli-reference.md")
+	if os.IsNotExist(err) {
+		t.Skip("docs/ is not part of this build context (the Docker image build)")
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc := string(b)
+	var walk func(n *cliNode, path string)
+	var missing []string
+	walk = func(n *cliNode, path string) {
+		if n.run != nil && !strings.Contains(path+" ", " vrf ") && !strings.Contains(doc, "`"+strings.TrimSpace(path)+"`") {
+			missing = append(missing, strings.TrimSpace(path))
+		}
+		for _, c := range n.children {
+			walk(c, path+" "+c.word)
+		}
+	}
+	for _, c := range cliTree().children {
+		if c.word == "show" {
+			walk(c, "show")
+		}
+	}
+	for _, m := range missing {
+		t.Errorf("docs/cli-reference.md does not list %q", m)
+	}
+	// Every route registered in main.go and the mesh metrics server.
+	var src []byte
+	for _, f := range []string{"main.go", "wgmesh_metrics.go"} {
+		s, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		src = append(src, s...)
+	}
+	for _, m := range regexp.MustCompile(`HandleFunc\("(/[^"]*)"`).FindAllStringSubmatch(string(src), -1) {
+		if !strings.Contains(doc, "`"+m[1]+"`") {
+			t.Errorf("docs/cli-reference.md does not list the endpoint %s", m[1])
+		}
+	}
+}
+
+// Every keyword of the configuration grammar must appear in the documentation, so that a new
+// configuration command cannot ship undocumented (AGENTS.md asks for it in configuration.md).
+func TestConfigKeywordsDocumented(t *testing.T) {
+	files, err := filepath.Glob("docs/*.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(files) == 0 {
+		t.Skip("docs/ is not part of this build context (the Docker image build)")
+	}
+	var all strings.Builder
+	for _, f := range files {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		all.Write(b)
+		all.WriteByte('\n')
+	}
+	docs := strings.ToLower(all.String())
+	words := map[string]bool{}
+	seen := map[*cliNode]bool{}
+	var walk func(n *cliNode)
+	walk = func(n *cliNode) {
+		if seen[n] {
+			return
+		}
+		seen[n] = true
+		if !n.param && n.word != "" {
+			words[n.word] = true
+		}
+		for _, c := range n.children {
+			walk(c)
+		}
+	}
+	for _, root := range iosGrammar() {
+		walk(root)
+	}
+	for w := range words {
+		re := regexp.MustCompile(`(^|[^a-z0-9-])` + regexp.QuoteMeta(strings.ToLower(w)) + `($|[^a-z0-9-])`)
+		if !re.MatchString(docs) {
+			t.Errorf("configuration keyword %q is not mentioned in docs/", w)
+		}
+	}
+}

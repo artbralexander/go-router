@@ -451,6 +451,26 @@ router bgp 65001
 JSON per neighbor: `addpath` (`rx`, `tx-all`, `tx-best-per-as`, `both`), `addpath_rx` and
 `addpath_limit`. See [routing.md](routing.md#add-path).
 
+## BGP graceful restart
+
+```
+router bgp 65001
+ bgp graceful-restart                       ! advertise the capability (RFC 4724)
+ bgp graceful-restart restart-time 120      ! advertised restart time, 1-4095 s (default 120)
+ bgp graceful-restart stalepath-time 360    ! most we keep a restarting peer's stale routes, 1-4095 s (default 360)
+ neighbor 10.0.0.2 graceful-restart-disable ! do not advertise it to this neighbor
+```
+
+Helper mode is always on: when a peer that advertised graceful restart with the forwarding bit for
+a family goes away, its routes for that family stay in the RIB, marked stale, until it returns and
+sends End-of-RIB or `stalepath-time` passes. The `bgp graceful-restart` lines only control what this
+router advertises to others. `restart-time` and `stalepath-time` each turn the capability on.
+The WireGuard mesh's overlay sessions are the exception: their routes are withdrawn the moment the
+session drops, whatever the capability says.
+
+JSON: `bgp.graceful_restart`, `bgp.restart_time`, `bgp.stalepath_time`, and per neighbor
+`graceful_restart_disable`.
+
 ## BGP confederation
 
 ```

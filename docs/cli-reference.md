@@ -1,0 +1,337 @@
+# CLI and API reference
+
+Every `show` command the router has, and every HTTP endpoint behind them. The CLI is a client of the
+daemon's HTTP API on `127.0.0.1:8179`, so each command below is one or more of the endpoints at the end.
+This file is checked by a test (`TestOperatorReferenceCoversCommands`): a new `show` command or endpoint
+that is not listed here fails the build.
+
+Run a command interactively (`bgprouter cli`), one-shot (`bgprouter cli -c "show bgp summary"`), or over
+the API. Commands that take a VRF also accept `vrf NAME` (for example `show ip route vrf red`); the
+`vrf` forms are not repeated below. `?` lists what can follow, Tab completes.
+
+## System
+
+| Command | Shows |
+|---|---|
+| `show version` | System hardware and software status |
+| `show running-config` | Current operating configuration |
+| `show running-config interface WORD` | Interface name |
+| `show tech-support` | Show system information for Tech-Support |
+| `show logging` | Show the contents of logging buffers |
+| `show startup-config` | Contents of startup configuration |
+| `show clock` | Display the system clock |
+
+## Interfaces and layer 2
+
+| Command | Shows |
+|---|---|
+| `show interfaces` | Interface status and configuration |
+| `show interfaces brief` | Brief summary |
+| `show interfaces status` | Line status |
+| `show interfaces description` | Interface description |
+| `show interfaces switchport` | Show interface switchport information |
+| `show interfaces switchport WORD` | Interface name |
+| `show interfaces WORD` | Interface name |
+| `show vlan` | VTP VLAN status |
+| `show vlan brief` | VTP all VLAN status in brief |
+| `show vlan id <1-4094>` | VLAN id |
+| `show spanning-tree` | Spanning tree topology |
+| `show mac address-table` | MAC forwarding table |
+| `show mac address-table vlan <1-4094>` | VLAN id |
+| `show mac address-table interface WORD` | Interface name |
+| `show mac address-table dynamic` | Dynamic entries |
+| `show mac address-table static` | Static entries |
+| `show etherchannel` | EtherChannel information |
+| `show etherchannel summary` | One-line summary per channel-group |
+| `show lldp` | LLDP information |
+| `show lldp neighbors` | LLDP neighbor information |
+| `show lldp neighbors detail` | Show detailed information |
+| `show lldp neighbors WORD` | Interface name |
+| `show arp` | ARP table |
+
+## Routes, addresses and neighbors
+
+| Command | Shows |
+|---|---|
+| `show ip interface` | IP interface status and configuration |
+| `show ip interface brief` | Brief summary of IP status and configuration |
+| `show ip interface WORD` | Interface name |
+| `show ip ssh` | Information on SSH |
+| `show ip protocols` | IP routing protocol process parameters and statistics |
+| `show ip pim neighbor` | PIM neighbor information |
+| `show ip pim interface` | PIM interface information |
+| `show ip pim rp mapping` | Group-to-RP mappings |
+| `show ip mroute` | IP multicast routing table |
+| `show ip igmp groups` | IGMP group membership |
+| `show ip igmp interface` | IGMP interface information |
+| `show ip arp` | IP ARP table |
+| `show ip route` | IP routing table |
+| `show ip route A.B.C.D` | Network in the routing table (longest match) |
+| `show ip route A.B.C.D/M` | Exact prefix |
+| `show ip route summary` | Summary of all routes |
+| `show ip route connected` | Connected routes |
+| `show ip route static` | Static routes |
+| `show ip route bgp` | Bgp routes |
+| `show ip route ospf` | Ospf routes |
+| `show ip route isis` | Isis routes |
+| `show ip route dhcp` | Dhcp routes |
+| `show ip dhcp binding` | DHCP address bindings |
+| `show ip prefix-list` | Build a prefix list |
+| `show ip prefix-list WORD` | Name of a prefix list |
+| `show ipv6 dhcp binding` | DHCPv6 address leases |
+| `show ipv6 interface brief` | Brief summary of IPv6 status and configuration |
+| `show ipv6 neighbors` | IPv6 neighbor table |
+| `show ipv6 prefix-list` | Build a prefix list |
+| `show ipv6 prefix-list WORD` | Name of a prefix list |
+| `show ipv6 route` | IPv6 routing table |
+| `show ipv6 route X:X::X` | Network in the routing table (longest match) |
+| `show ipv6 route X:X::X/M` | Exact prefix |
+| `show ipv6 route summary` | Summary of all routes |
+| `show ipv6 route connected` | Connected routes |
+| `show ipv6 route static` | Static routes |
+| `show ipv6 route bgp` | Bgp routes |
+| `show ipv6 route ospf` | Ospf routes |
+| `show ipv6 route isis` | Isis routes |
+| `show ipv6 route dhcp` | Dhcp routes |
+| `show ipv6 ra` | Router advertisement status |
+
+## BGP
+
+| Command | Shows |
+|---|---|
+| `show ip bgp` | BGP information |
+| `show ip bgp summary` | Summary of BGP neighbor status |
+| `show ip bgp dampened-paths` | Display paths suppressed due to dampening |
+| `show ip bgp flap-statistics` | Display flap statistics of routes |
+| `show ip bgp A.B.C.D` | Network in the BGP routing table (longest match) |
+| `show ip bgp A.B.C.D/M` | Exact prefix |
+| `show ip bgp neighbors` | Detailed information on BGP neighbor connections |
+| `show ip bgp neighbors A.B.C.D` | Neighbor address |
+| `show ip bgp neighbors A.B.C.D routes` | Routes learned from the neighbor (after inbound policy) |
+| `show ip bgp neighbors A.B.C.D received-routes` | Routes received before inbound policy (soft-reconfiguration inbound) |
+| `show ip bgp neighbors A.B.C.D advertised-routes` | Routes advertised to the neighbor (after outbound policy) |
+| `show ip bgp neighbors X:X::X` | IPv6 neighbor address |
+| `show ip bgp neighbors X:X::X routes` | Routes learned from the neighbor (after inbound policy) |
+| `show ip bgp neighbors X:X::X received-routes` | Routes received before inbound policy (soft-reconfiguration inbound) |
+| `show ip bgp neighbors X:X::X advertised-routes` | Routes advertised to the neighbor (after outbound policy) |
+| `show bgp` | BGP information |
+| `show bgp summary` | Summary of BGP neighbor status (all address families) |
+| `show bgp neighbors` | Detailed information on BGP neighbor connections |
+| `show bgp neighbors A.B.C.D` | Neighbor address |
+| `show bgp neighbors A.B.C.D routes` | Routes learned from the neighbor (after inbound policy) |
+| `show bgp neighbors A.B.C.D received-routes` | Routes received before inbound policy (soft-reconfiguration inbound) |
+| `show bgp neighbors A.B.C.D advertised-routes` | Routes advertised to the neighbor (after outbound policy) |
+| `show bgp neighbors X:X::X` | IPv6 neighbor address |
+| `show bgp neighbors X:X::X routes` | Routes learned from the neighbor (after inbound policy) |
+| `show bgp neighbors X:X::X received-routes` | Routes received before inbound policy (soft-reconfiguration inbound) |
+| `show bgp neighbors X:X::X advertised-routes` | Routes advertised to the neighbor (after outbound policy) |
+| `show bgp ipv4` | Address family |
+| `show bgp ipv4 unicast` | Address Family modifier |
+| `show bgp ipv4 unicast summary` | Summary of BGP neighbor status |
+| `show bgp ipv4 unicast dampened-paths` | Display paths suppressed due to dampening |
+| `show bgp ipv4 unicast flap-statistics` | Display flap statistics of routes |
+| `show bgp ipv4 unicast A.B.C.D` | Network in the BGP routing table (longest match) |
+| `show bgp ipv4 unicast A.B.C.D/M` | Exact prefix |
+| `show bgp ipv4 unicast neighbors` | Detailed information on BGP neighbor connections |
+| `show bgp ipv4 unicast neighbors A.B.C.D` | Neighbor address |
+| `show bgp ipv4 unicast neighbors A.B.C.D routes` | Routes learned from the neighbor (after inbound policy) |
+| `show bgp ipv4 unicast neighbors A.B.C.D received-routes` | Routes received before inbound policy (soft-reconfiguration inbound) |
+| `show bgp ipv4 unicast neighbors A.B.C.D advertised-routes` | Routes advertised to the neighbor (after outbound policy) |
+| `show bgp ipv4 unicast neighbors X:X::X` | IPv6 neighbor address |
+| `show bgp ipv4 unicast neighbors X:X::X routes` | Routes learned from the neighbor (after inbound policy) |
+| `show bgp ipv4 unicast neighbors X:X::X received-routes` | Routes received before inbound policy (soft-reconfiguration inbound) |
+| `show bgp ipv4 unicast neighbors X:X::X advertised-routes` | Routes advertised to the neighbor (after outbound policy) |
+| `show bgp ipv4 multicast` | Address Family modifier |
+| `show bgp ipv4 multicast summary` | Summary of BGP neighbor status |
+| `show bgp ipv4 multicast A.B.C.D` | Network in the BGP routing table (longest match) |
+| `show bgp ipv4 multicast A.B.C.D/M` | Exact prefix |
+| `show bgp ipv4 multicast neighbors` | Detailed information on BGP neighbor connections |
+| `show bgp ipv4 multicast neighbors A.B.C.D` | Neighbor address |
+| `show bgp ipv4 multicast neighbors A.B.C.D routes` | Routes learned from the neighbor (after inbound policy) |
+| `show bgp ipv4 multicast neighbors A.B.C.D received-routes` | Routes received before inbound policy (soft-reconfiguration inbound) |
+| `show bgp ipv4 multicast neighbors A.B.C.D advertised-routes` | Routes advertised to the neighbor (after outbound policy) |
+| `show bgp ipv4 multicast neighbors X:X::X` | IPv6 neighbor address |
+| `show bgp ipv4 multicast neighbors X:X::X routes` | Routes learned from the neighbor (after inbound policy) |
+| `show bgp ipv4 multicast neighbors X:X::X received-routes` | Routes received before inbound policy (soft-reconfiguration inbound) |
+| `show bgp ipv4 multicast neighbors X:X::X advertised-routes` | Routes advertised to the neighbor (after outbound policy) |
+| `show bgp ipv4 vpn` | VPN Address Family modifier |
+| `show bgp ipv4 vpn summary` | Summary of BGP neighbor status |
+| `show bgp ipv4 vpn A.B.C.D` | Network in the BGP routing table (longest match) |
+| `show bgp ipv4 vpn A.B.C.D/M` | Exact prefix |
+| `show bgp ipv4 vpn neighbors` | Detailed information on BGP neighbor connections |
+| `show bgp ipv4 vpn neighbors A.B.C.D` | Neighbor address |
+| `show bgp ipv4 vpn neighbors A.B.C.D routes` | Routes learned from the neighbor (after inbound policy) |
+| `show bgp ipv4 vpn neighbors A.B.C.D received-routes` | Routes received before inbound policy (soft-reconfiguration inbound) |
+| `show bgp ipv4 vpn neighbors A.B.C.D advertised-routes` | Routes advertised to the neighbor (after outbound policy) |
+| `show bgp ipv4 vpn neighbors X:X::X` | IPv6 neighbor address |
+| `show bgp ipv4 vpn neighbors X:X::X routes` | Routes learned from the neighbor (after inbound policy) |
+| `show bgp ipv4 vpn neighbors X:X::X received-routes` | Routes received before inbound policy (soft-reconfiguration inbound) |
+| `show bgp ipv4 vpn neighbors X:X::X advertised-routes` | Routes advertised to the neighbor (after outbound policy) |
+| `show bgp ipv6` | Address family |
+| `show bgp ipv6 unicast` | Address Family modifier |
+| `show bgp ipv6 unicast summary` | Summary of BGP neighbor status |
+| `show bgp ipv6 unicast dampened-paths` | Display paths suppressed due to dampening |
+| `show bgp ipv6 unicast flap-statistics` | Display flap statistics of routes |
+| `show bgp ipv6 unicast X:X::X` | Network in the BGP routing table (longest match) |
+| `show bgp ipv6 unicast X:X::X/M` | Exact prefix |
+| `show bgp ipv6 unicast neighbors` | Detailed information on BGP neighbor connections |
+| `show bgp ipv6 unicast neighbors A.B.C.D` | Neighbor address |
+| `show bgp ipv6 unicast neighbors A.B.C.D routes` | Routes learned from the neighbor (after inbound policy) |
+| `show bgp ipv6 unicast neighbors A.B.C.D received-routes` | Routes received before inbound policy (soft-reconfiguration inbound) |
+| `show bgp ipv6 unicast neighbors A.B.C.D advertised-routes` | Routes advertised to the neighbor (after outbound policy) |
+| `show bgp ipv6 unicast neighbors X:X::X` | IPv6 neighbor address |
+| `show bgp ipv6 unicast neighbors X:X::X routes` | Routes learned from the neighbor (after inbound policy) |
+| `show bgp ipv6 unicast neighbors X:X::X received-routes` | Routes received before inbound policy (soft-reconfiguration inbound) |
+| `show bgp ipv6 unicast neighbors X:X::X advertised-routes` | Routes advertised to the neighbor (after outbound policy) |
+| `show bgp ipv6 multicast` | Address Family modifier |
+| `show bgp ipv6 multicast summary` | Summary of BGP neighbor status |
+| `show bgp ipv6 multicast X:X::X` | Network in the BGP routing table (longest match) |
+| `show bgp ipv6 multicast X:X::X/M` | Exact prefix |
+| `show bgp ipv6 multicast neighbors` | Detailed information on BGP neighbor connections |
+| `show bgp ipv6 multicast neighbors A.B.C.D` | Neighbor address |
+| `show bgp ipv6 multicast neighbors A.B.C.D routes` | Routes learned from the neighbor (after inbound policy) |
+| `show bgp ipv6 multicast neighbors A.B.C.D received-routes` | Routes received before inbound policy (soft-reconfiguration inbound) |
+| `show bgp ipv6 multicast neighbors A.B.C.D advertised-routes` | Routes advertised to the neighbor (after outbound policy) |
+| `show bgp ipv6 multicast neighbors X:X::X` | IPv6 neighbor address |
+| `show bgp ipv6 multicast neighbors X:X::X routes` | Routes learned from the neighbor (after inbound policy) |
+| `show bgp ipv6 multicast neighbors X:X::X received-routes` | Routes received before inbound policy (soft-reconfiguration inbound) |
+| `show bgp ipv6 multicast neighbors X:X::X advertised-routes` | Routes advertised to the neighbor (after outbound policy) |
+| `show bgp ipv6 vpn` | VPN Address Family modifier |
+| `show bgp ipv6 vpn summary` | Summary of BGP neighbor status |
+| `show bgp ipv6 vpn X:X::X` | Network in the BGP routing table (longest match) |
+| `show bgp ipv6 vpn X:X::X/M` | Exact prefix |
+| `show bgp ipv6 vpn neighbors` | Detailed information on BGP neighbor connections |
+| `show bgp ipv6 vpn neighbors A.B.C.D` | Neighbor address |
+| `show bgp ipv6 vpn neighbors A.B.C.D routes` | Routes learned from the neighbor (after inbound policy) |
+| `show bgp ipv6 vpn neighbors A.B.C.D received-routes` | Routes received before inbound policy (soft-reconfiguration inbound) |
+| `show bgp ipv6 vpn neighbors A.B.C.D advertised-routes` | Routes advertised to the neighbor (after outbound policy) |
+| `show bgp ipv6 vpn neighbors X:X::X` | IPv6 neighbor address |
+| `show bgp ipv6 vpn neighbors X:X::X routes` | Routes learned from the neighbor (after inbound policy) |
+| `show bgp ipv6 vpn neighbors X:X::X received-routes` | Routes received before inbound policy (soft-reconfiguration inbound) |
+| `show bgp ipv6 vpn neighbors X:X::X advertised-routes` | Routes advertised to the neighbor (after outbound policy) |
+| `show bgp l2vpn evpn` | Ethernet VPN |
+| `show bgp l2vpn evpn summary` | Summary of BGP neighbor status |
+| `show bgp community-list` | List community-list |
+| `show bgp community-list WORD` | List name |
+| `show bgp large-community-list` | List large-community list |
+| `show bgp large-community-list WORD` | List name |
+| `show bgp extcommunity-list` | List extended-community list |
+| `show bgp extcommunity-list WORD` | List name |
+| `show bgp as-path-access-list` | List AS path access lists |
+| `show bgp as-path-access-list WORD` | AS path access list name |
+
+## OSPF
+
+| Command | Shows |
+|---|---|
+| `show ip ospf` | OSPF information |
+| `show ip ospf neighbor` | Neighbor list |
+| `show ip ospf interface` | Interface information |
+| `show ip ospf database` | Database summary |
+| `show ip ospf route` | OSPF routing table |
+| `show ipv6 ospf` | OSPFv3 information |
+| `show ipv6 ospf neighbor` | Neighbor list |
+| `show ipv6 ospf interface` | Interface information |
+| `show ipv6 ospf database` | Database summary |
+| `show ipv6 ospf route` | OSPFv3 routing table |
+
+## IS-IS
+
+| Command | Shows |
+|---|---|
+| `show isis summary` | IS-IS process summary |
+| `show isis interface` | IS-IS interfaces |
+| `show isis interface detail` | Detailed interface information |
+| `show isis neighbors` | IS-IS neighbor adjacencies |
+| `show isis neighbors detail` | Detailed neighbor information |
+| `show isis database` | IS-IS link state database |
+| `show isis database detail` | Decoded LSP contents |
+| `show isis database level-1` | Level-1 database |
+| `show isis database level-1 detail` | Decoded LSP contents |
+| `show isis database level-2` | Level-2 database |
+| `show isis database level-2 detail` | Decoded LSP contents |
+| `show isis topology` | SPF tree of each level |
+| `show isis hostname` | Dynamic hostname mappings |
+| `show isis route` | IS-IS routing table |
+
+## BFD
+
+| Command | Shows |
+|---|---|
+| `show bfd peers` | BFD peers |
+| `show bfd peers brief` | Brief peer list |
+| `show bfd peers counters` | Packet and event counters |
+| `show bfd peer WORD` | Peer address |
+
+## EVPN and VRFs
+
+| Command | Shows |
+|---|---|
+| `show evpn vni` | VNI information |
+| `show evpn mac` | MAC addresses |
+| `show evpn mac vni all` | All VNIs |
+
+## WireGuard mesh and PPPoE
+
+| Command | Shows |
+|---|---|
+| `show wireguard mesh` | Check local site advertisement |
+| `show wireguard mesh paths` | Show WireGuard path health and AllowedIPs |
+| `show wireguard mesh sites` | Show every known site with certificate expiry |
+| `show pppoe` | PPPoE workers and kernel sessions |
+
+## Home-router services
+
+| Command | Shows |
+|---|---|
+| `show firewall` | Firewall and NAT ruleset |
+| `show wan` | Internet uplink status |
+| `show dns` | DNS forwarder status |
+| `show dhcp binding` | DHCP address bindings |
+
+## Other
+
+| Command | Shows |
+|---|---|
+| `show bridge` | Bridge Forwarding/Filtering Database |
+| `show route-map` | route-map information |
+| `show route-map WORD` | route-map name |
+
+## HTTP API
+
+All endpoints are on `127.0.0.1:8179`. `GET` returns JSON. Most accept `?vrf=NAME`. A `POST`
+needs the header `X-Requested-With: bgprouter`.
+
+| Endpoint | Returns |
+|---|---|
+| `/api/system` | Hostname, router ID, ASN and the protocols that are running |
+| `/api/interfaces` | Interfaces, addresses, counters |
+| `/api/l2` | VLANs, bridge ports, MAC table, port-channels, spanning tree |
+| `/api/lldp` | LLDP neighbors |
+| `/api/routes` | Routing table (all protocols) |
+| `/api/rib` | The RIB with candidates per protocol |
+| `/api/vrfs` | VRFs and their routes |
+| `/api/bgp/neighbors` | BGP neighbors and session state |
+| `/api/bgp/rib` | BGP RIB (Loc-RIB) |
+| `/api/bgp/received` | Routes received from a neighbor (Adj-RIB-In) |
+| `/api/bgp/advertised` | Routes advertised to a neighbor (Adj-RIB-Out) |
+| `/api/bgp/dampened` | Dampened and flapping paths (404 when dampening is off) |
+| `/api/bgp/clear` | `POST` `?neighbor=ADDR` (hard reset) with optional `&mode=soft|in|out`: refresh or re-send routes without dropping the session |
+| `/api/ospf` | OSPFv2 neighbors, interfaces, database, routes |
+| `/api/ospf6` | OSPFv3 state |
+| `/api/isis` | IS-IS adjacencies, database, topology |
+| `/api/bfd` | BFD sessions and counters |
+| `/api/evpn` | EVPN routes, VNIs and the MAC table |
+| `/api/pim` | PIM neighbors, RPs and multicast routes (404 when PIM is off) |
+| `/api/dhcp/leases` | DHCPv4 leases |
+| `/api/dhcp6/leases` | DHCPv6 address leases |
+| `/api/pppoe` | PPPoE workers and kernel sessions |
+| `/api/firewall` | Firewall, NAT and port-forward state |
+| `/api/ssh` | SSH server status |
+| `/api/wgmesh/status` | WireGuard mesh: the local advertisement and why it is idle |
+| `/api/wgmesh/paths` | WireGuard tunnel paths, handshakes, probes |
+| `/api/wgmesh/sites` | Every known mesh site, certificate expiry, stale, direct neighbor |
+| `/api/config` | `GET` the running configuration as JSON; `POST` a new one (validated, applied, rolled back on failure) |
+| `/api/config/ios` | The running configuration as IOS text |
+| `/api/logs` | `?n=N`: the last N log lines |
+| `/metrics` | Prometheus text for the WireGuard mesh, only on the `metrics listen` address (not on 8179) |

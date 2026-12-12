@@ -20,6 +20,7 @@ and FRR-style `show` output. A Docker lab checks it against FRR.
 | [docs/evpn.md](docs/evpn.md) | Layer-2 EVPN/VXLAN |
 | [docs/home-router.md](docs/home-router.md) | WAN, DHCP, router advertisements, DNS, firewall and NAT |
 | [docs/operations.md](docs/operations.md) | Running the daemon, CLI, web UI, API, the lab, troubleshooting |
+| [docs/cli-reference.md](docs/cli-reference.md) | Every `show` command and every HTTP endpoint (a test keeps it complete) |
 | [docs/architecture.md](docs/architecture.md) | How the parts fit together |
 | [AGENTS.md](AGENTS.md) | Rules, code map and testing patterns for contributors and coding agents |
 
@@ -157,6 +158,8 @@ configure terminal
 Any output can be filtered with `| include`, `| exclude`, `| begin`, `| section` (followed by a regex) or `| count`.
 
 ## HTTP API
+
+The table lists the main endpoints; [docs/cli-reference.md](docs/cli-reference.md) lists all of them and every `show` command.
 
 The API listens on `127.0.0.1:8179` and returns JSON. Endpoints marked `?vrf=NAME`
 accept a VRF name; leave it out for the default table.

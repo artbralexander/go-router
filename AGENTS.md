@@ -7,7 +7,9 @@ VRFs with VPNv4/VPNv6, home-router services, a Cisco-style CLI and a web UI.
 architecture). This file covers how to work on the code.
 
 When you change behaviour, update the matching document in `docs/`. When you add a
-configuration command, add it to [docs/configuration.md](docs/configuration.md).
+configuration command, add it to [docs/configuration.md](docs/configuration.md); when you add a
+`show` command or an HTTP endpoint, add it to [docs/cli-reference.md](docs/cli-reference.md).
+`TestOperatorReferenceCoversCommands` and `TestConfigKeywordsDocumented` fail if you forget.
 
 ## Hard rules
 
