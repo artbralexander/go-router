@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/base64"
 	"strings"
 	"testing"
 	"time"
@@ -39,5 +40,35 @@ func TestWGMeshTool(t *testing.T) {
 		if err := runMeshTool(strings.Fields(cmd), strings.NewReader("invalid"), &out, certNow); err == nil || out.Len() != 0 {
 			t.Fatal("bad provisioning request", cmd)
 		}
+	}
+}
+
+// "mesh key import" takes the private key on stdin, so two sites given the same value hold the
+// same shared secret.
+func TestWGMeshToolKeyImport(t *testing.T) {
+	a, b := t.TempDir(), t.TempDir()
+	secret := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32))
+	var pubs []string
+	for _, dir := range []string{a, b} {
+		var out bytes.Buffer
+		if err := runMeshTool([]string{"key", "import", "-dir", dir, "ed25519", "SECRET"}, strings.NewReader(secret+"\n"), &out, certNow); err != nil {
+			t.Fatal(err)
+		}
+		pubs = append(pubs, strings.TrimSpace(out.String()))
+	}
+	if pubs[0] == "" || pubs[0] != pubs[1] {
+		t.Fatalf("same secret, different keys: %v", pubs)
+	}
+	ra, err := sharedRoot(&keyStore{dir: a}, "SECRET")
+	rb, err2 := sharedRoot(&keyStore{dir: b}, "SECRET")
+	if err != nil || err2 != nil || !bytes.Equal(ra, rb) {
+		t.Fatal("two sites derived different roots from the same secret")
+	}
+	var out bytes.Buffer
+	if err := runMeshTool([]string{"key", "import", "-dir", a, "ed25519", "SECRET"}, strings.NewReader(secret), &out, certNow); err == nil {
+		t.Fatal("import overwrote an existing key")
+	}
+	if err := runMeshTool([]string{"key", "import", "-dir", a, "ed25519", "SHORT"}, strings.NewReader("abc"), &out, certNow); err == nil {
+		t.Fatal("a short secret was accepted")
 	}
 }

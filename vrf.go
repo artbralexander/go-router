@@ -298,7 +298,7 @@ func (m *VRFs) importRoute(n nlri, best *bgpPath) {
 				view := m.global.mesh.view.Load()
 				site := view.sites[best.Attrs.NextHop]
 				wgIndex = view.links[v.name][best.Attrs.NextHop]
-				want = wgIndex > 0 && site != nil && wgMatches(site.site, best.Attrs.ExtCommunities, v.p.importRT) && m.global.mesh.vpnSource(best.src, best.Attrs)
+				want = wgIndex > 0 && site != nil && wgMatches(site.site, best.Attrs.ExtCommunities, v.p.importRT) && m.global.mesh.vpnPath(best)
 			}
 		}
 		var attrs *pathAttrs

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/base64"
@@ -8,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 )
@@ -41,7 +43,13 @@ func TestWGMeshLabConfigs(t *testing.T) {
 		t.Fatal(err)
 	}
 	var anchorKey string
-	for i := 1; i <= 3; i++ {
+	// BGPROUTER_WG_LAB_DIRECT=1 adds a third spoke and turns direct peering on in every spoke.
+	direct := os.Getenv("BGPROUTER_WG_LAB_DIRECT") == "1"
+	sites := 3
+	if direct {
+		sites = 4
+	}
+	for i := 1; i <= sites; i++ {
 		rid := fmt.Sprintf("10.255.9.%d", i)
 		id := rid
 		if v6 {
@@ -76,6 +84,11 @@ func TestWGMeshLabConfigs(t *testing.T) {
 		cert := testCert(id, pub, sign, certRoleSpoke, "65000:100", "65000:200")
 		cert.Serial = uint64(i)
 		cert.NotBefore, cert.NotAfter, cert.ASN = time.Now().Add(-time.Hour), time.Now().Add(2*time.Hour), bg.ASN
+		// BGPROUTER_WG_LAB_SHORT=N makes site 3's certificate expire N seconds from now, for the
+		// site-cache scenario (lab/wgmesh/verify.sh with CACHE=1).
+		if short, _ := strconv.Atoi(os.Getenv("BGPROUTER_WG_LAB_SHORT")); short > 0 && i == 3 {
+			cert.NotAfter = time.Now().Add(time.Duration(short) * time.Second)
+		}
 		if i == 1 {
 			m.Role = wgRoleAnchor
 			cert.Role = certRoleAnchor
@@ -88,6 +101,13 @@ func TestWGMeshLabConfigs(t *testing.T) {
 				bg.Neighbors = []NeighborConfig{{Address: frrRelay, RemoteAS: frrASN, Families: []string{fam}, WGDiscovery: []string{fam}}}
 			}
 		} else {
+			if direct {
+				m.DirectPeering = &WGDirectConf{}
+				m.MetricsListen = "127.0.0.1:9179"
+				if os.Getenv("BGPROUTER_WG_LAB_DROP") == "1" {
+					m.DirectPeering.StaleGrace = 5
+				}
+			}
 			m.Anchors = []WGAnchorConf{{Address: "172.29.231.11", Port: 51820, Key: anchorKey}}
 			disc.RouteServer, vpn.RouteServer = true, true
 			disc.Address, vpn.Address = "172.29.231.11", anchorID
@@ -100,8 +120,35 @@ func TestWGMeshLabConfigs(t *testing.T) {
 				c.VRFs = append(c.VRFs, VRFConfig{Name: name, RD: fmt.Sprintf("%s:%d", rid, j+1), RouteTargets: []string{fmt.Sprintf("65000:%d", (j+1)*100)}, WG: overlay, BGP: &VRFBGPConfig{Networks: []string{fmt.Sprintf("10.44.%d.1/32", i), fmt.Sprintf("2001:db8:44:%d::1/128", i)}}})
 			}
 		}
-		if err := ks.write("site", keyKindCert, issueCert(cert, issuer)); err != nil {
+		if os.Getenv("BGPROUTER_WG_LAB_SHARED") == "1" {
+			// Shared-secret mode: every site and the anchor hold the same secret and issue their own
+			// certificates; no root, signing key or certificate is configured.
+			m.TrustRoots, m.SigningKey, m.Certificate = nil, "", ""
+			m.SharedSecretKey = "secret"
+			if err := ks.write("secret", keyKindEd25519, bytes.Repeat([]byte{0x5a}, 32)); err != nil {
+				t.Fatal(err)
+			}
+		} else if err := ks.write("site", keyKindCert, issueCert(cert, issuer)); err != nil {
 			t.Fatal(err)
+		}
+		if os.Getenv("BGPROUTER_WG_LAB_ROTATE") == "1" && i > 1 {
+			// a second key and certificate, for the key rotation scenario
+			if _, err := ks.generate("wg2", keyKindWireGuard); err != nil {
+				t.Fatal(err)
+			}
+			priv2, err := ks.wireguardKey("wg2")
+			if err != nil {
+				t.Fatal(err)
+			}
+			pub2, err := wgPublicKey(priv2)
+			if err != nil {
+				t.Fatal(err)
+			}
+			next := cert
+			next.WGKey, next.Serial = pub2, uint64(100+i)
+			if err := ks.write("site2", keyKindCert, issueCert(next, issuer)); err != nil {
+				t.Fatal(err)
+			}
 		}
 		data, err := json.Marshal(c)
 		if err != nil {

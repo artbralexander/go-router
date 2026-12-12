@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 )
 
 const (
@@ -34,9 +35,10 @@ const (
 
 // WGMeshConfig is "wireguard mesh".
 type WGMeshConfig struct {
-	IdentityKey     string           `json:"identity_key,omitempty"` // key store: wireguard key
-	SigningKey      string           `json:"signing_key,omitempty"`  // key store: ed25519 key
-	Certificate     string           `json:"certificate,omitempty"`  // key store: root-signed certificate
+	IdentityKey     string           `json:"identity_key,omitempty"`      // key store: wireguard key
+	SigningKey      string           `json:"signing_key,omitempty"`       // key store: ed25519 key
+	SharedSecretKey string           `json:"shared_secret_key,omitempty"` // key store: ed25519 key whose seed is the shared secret; see wgmesh_shared.go
+	Certificate     string           `json:"certificate,omitempty"`       // key store: root-signed certificate
 	SiteID          string           `json:"site_id,omitempty"`
 	Role            string           `json:"role,omitempty"`        // spoke (default) or anchor
 	TunnelType      int              `json:"tunnel_type,omitempty"` // default 0xFF57
@@ -52,6 +54,79 @@ type WGMeshConfig struct {
 	Anchors         []WGAnchorConf   `json:"anchors,omitempty"`
 	TrustRoots      []string         `json:"trust_roots,omitempty"` // base64 Ed25519 public keys
 	Revoked         []uint64         `json:"revoked_serials,omitempty"`
+	SiteCacheHold   int              `json:"site_cache_hold,omitempty"` // hours a site outlives its last anchor, default 24
+	SiteCacheOff    bool             `json:"site_cache_off,omitempty"`
+	DirectPeering   *WGDirectConf    `json:"direct_peering,omitempty"` // nil: off
+	// Key rotation: the next WireGuard key and its certificate are announced, and after
+	// RotationDelay seconds (default 300) the site switches to them.
+	MetricsListen   string `json:"metrics_listen,omitempty"` // host:port of the Prometheus endpoint; empty: off
+	NextIdentityKey string `json:"next_identity_key,omitempty"`
+	NextCertificate string `json:"next_certificate,omitempty"`
+	RotationDelay   int    `json:"rotation_delay,omitempty"`
+}
+
+// WGDirectConf is "direct-peering": automatic eBGP sessions between sites that offer them.
+type WGDirectConf struct {
+	MaxSessions    int      `json:"max_sessions,omitempty"`    // default 8
+	Families       []string `json:"families,omitempty"`        // default ipv4-vpn ipv6-vpn
+	CapabilityCode int      `json:"capability_code,omitempty"` // BGP OPEN capability, default 249
+	StaleGrace     int      `json:"stale_grace,omitempty"`     // seconds a session outlives its site's last vouching anchor, default 900
+	KeepStale      bool     `json:"keep_stale,omitempty"`      // never end a session because the site is only known from the cache
+}
+
+const (
+	defaultDirectMax     = 8
+	defaultStaleGrace    = 60 // seconds
+	defaultDirectCapCode = 249
+)
+
+func (d *WGDirectConf) maxSessions() int {
+	if d == nil || d.MaxSessions == 0 {
+		return defaultDirectMax
+	}
+	return d.MaxSessions
+}
+
+// staleGrace is how long a session to a site that only the cache vouches for may last
+// once the last anchor is gone; zero means the session never ends for that reason.
+func (d *WGDirectConf) staleGrace() time.Duration {
+	switch {
+	case d == nil || d.KeepStale:
+		return 0
+	case d.StaleGrace == 0:
+		return defaultStaleGrace * time.Second
+	}
+	return time.Duration(d.StaleGrace) * time.Second
+}
+
+func (d *WGDirectConf) families() []string {
+	if d == nil || len(d.Families) == 0 {
+		return []string{"ipv4-vpn", "ipv6-vpn"}
+	}
+	return d.Families
+}
+
+func (d *WGDirectConf) capCode() uint8 {
+	if d == nil || d.CapabilityCode == 0 {
+		return defaultDirectCapCode
+	}
+	return uint8(d.CapabilityCode)
+}
+
+// offer is the advertisement's direct-peering TLV, nil when the feature is off.
+func (d *WGDirectConf) offer() *wgDirect {
+	if d == nil {
+		return nil
+	}
+	o := &wgDirect{MaxSessions: uint8(min(d.maxSessions(), 255))}
+	for _, f := range d.families() {
+		if f == "ipv4-vpn" {
+			o.Families |= wgDirectIPv4VPN
+		} else {
+			o.Families |= wgDirectIPv6VPN
+		}
+	}
+	return o
 }
 
 // WGEndpointConf is "endpoint advertise ipv4|ipv6 static|dynamic [ADDRESS]".
@@ -99,6 +174,37 @@ func (m *WGMeshConfig) listenPort() int {
 		return defaultWGListenPort
 	}
 	return m.ListenPort
+}
+
+const (
+	defaultSiteCacheHold = 24  // hours
+	defaultRotationDelay = 300 // seconds
+)
+
+func (m *WGMeshConfig) rotationDelay() time.Duration {
+	if m.RotationDelay == 0 {
+		return defaultRotationDelay * time.Second
+	}
+	return time.Duration(m.RotationDelay) * time.Second
+}
+
+// siteCacheHold is how long a verified site outlives the last discovery session; zero
+// means the cache is off.
+func (m *WGMeshConfig) siteCacheHold() time.Duration {
+	switch {
+	case m.SiteCacheOff:
+		return 0
+	case m.SiteCacheHold == 0:
+		return defaultSiteCacheHold * time.Hour
+	}
+	return time.Duration(m.SiteCacheHold) * time.Hour
+}
+
+func (m *WGMeshConfig) direct() *WGDirectConf {
+	if m.DirectPeering == nil {
+		m.DirectPeering = &WGDirectConf{}
+	}
+	return m.DirectPeering
 }
 
 func (m *WGMeshConfig) keepalive() int {
@@ -152,7 +258,21 @@ func (c *Config) validateWGMesh() error {
 		m = &WGMeshConfig{} // still checks the overlay blocks
 	}
 	e := func(f string, a ...any) error { return fmt.Errorf("wireguard mesh: "+f, a...) }
-	for _, k := range []string{m.IdentityKey, m.SigningKey, m.Certificate} {
+	if m.MetricsListen != "" {
+		if _, err := netip.ParseAddrPort(m.MetricsListen); err != nil {
+			return e("metrics listen %q is not ADDRESS:PORT", m.MetricsListen)
+		}
+	}
+	if m.RotationDelay < 0 || m.RotationDelay > 7*86400 {
+		return e("rotation-delay must be 1-604800 seconds")
+	}
+	if (m.NextIdentityKey == "") != (m.NextCertificate == "") {
+		return e("next-identity key and next-certificate go together")
+	}
+	if m.NextIdentityKey != "" && m.NextIdentityKey == m.IdentityKey {
+		return e("next-identity key is the current key")
+	}
+	for _, k := range []string{m.IdentityKey, m.SigningKey, m.Certificate, m.NextIdentityKey, m.NextCertificate, m.SharedSecretKey} {
 		if k != "" && !keyNameRE.MatchString(k) {
 			return e("invalid key name %q", k)
 		}
@@ -210,6 +330,27 @@ func (c *Config) validateWGMesh() error {
 		}
 		seenPath[p] = true
 	}
+	if d := m.DirectPeering; d != nil {
+		if d.MaxSessions < 0 || d.MaxSessions > 255 {
+			return e("direct-peering max-sessions must be 1-255")
+		}
+		if d.StaleGrace < 0 || d.StaleGrace > 86400 || d.KeepStale && d.StaleGrace != 0 {
+			return e("direct-peering stale-sites: drop-after is 1-86400 seconds and excludes keep")
+		}
+		if d.CapabilityCode != 0 && (d.CapabilityCode < 132 || d.CapabilityCode > 254) {
+			return e("direct-peering capability-code must be 132-254")
+		}
+		seen := map[string]bool{}
+		for _, f := range d.Families {
+			if f != "ipv4-vpn" && f != "ipv6-vpn" || seen[f] {
+				return e("direct-peering family %q: use ipv4-vpn and ipv6-vpn, once each", f)
+			}
+			seen[f] = true
+		}
+	}
+	if m.SiteCacheHold < 0 || m.SiteCacheHold > 24*365 || m.SiteCacheOff && m.SiteCacheHold != 0 {
+		return e("site-cache hold must be 1-8760 hours, and excludes disable")
+	}
 	if m.ProbeInterval < 0 || m.ProbeMax < 0 || m.Keepalive < 0 || m.Keepalive > 0xffff {
 		return e("negative interval")
 	}
@@ -237,6 +378,9 @@ func (c *Config) validateWGMesh() error {
 		if !validB64Key(a.Key) {
 			return e("anchor %s: key must be a base64 WireGuard public key (32 bytes)", a.Address)
 		}
+	}
+	if m.SharedSecretKey != "" && (len(m.TrustRoots) > 0 || m.SigningKey != "" || m.Certificate != "" || m.NextCertificate != "") {
+		return e("shared-secret replaces trust root-key, signing key and certificate: remove them")
 	}
 	for _, r := range m.TrustRoots {
 		if !validB64Key(r) {
@@ -400,6 +544,19 @@ func addWGMeshGrammar(g map[string]*cliNode) {
 		kw("local-identity", "This site's WireGuard identity",
 			kw("key", "WireGuard key in the key store",
 				param("WORD", "Key name").set(meshSet(func(m *WGMeshConfig, t []string) error { m.IdentityKey = t[2]; return nil })))),
+		kw("metrics", "Prometheus metrics",
+			kw("listen", "Serve /metrics here (unauthenticated: use a loopback or management address)",
+				param("WORD", "ADDRESS:PORT, for example 127.0.0.1:9179 or [::1]:9179").set(meshSet(func(m *WGMeshConfig, t []string) error { m.MetricsListen = t[2]; return nil })))),
+		kw("next-identity", "The WireGuard key to rotate to",
+			kw("key", "WireGuard key in the key store",
+				param("WORD", "Key name").set(meshSet(func(m *WGMeshConfig, t []string) error { m.NextIdentityKey = t[2]; return nil })))),
+		kw("next-certificate", "Root-signed certificate for the next key",
+			param("WORD", "Name in the key store").set(meshSet(func(m *WGMeshConfig, t []string) error { m.NextCertificate = t[1]; return nil }))),
+		kw("rotation-delay", "Seconds between announcing the next key and switching to it",
+			param("<1-604800>", "Seconds (default 300)").set(meshSet(func(m *WGMeshConfig, t []string) error { m.RotationDelay = atoi(t[1]); return nil }))),
+		kw("shared-secret", "Less secure: every site and anchor holds one secret and issues its own certificate",
+			kw("key", "Ed25519 key in the key store whose seed is the shared secret",
+				param("WORD", "Key name").set(meshSet(func(m *WGMeshConfig, t []string) error { m.SharedSecretKey = t[2]; return nil })))),
 		kw("signing", "This site's signing key",
 			kw("key", "Ed25519 key in the key store",
 				param("WORD", "Key name").set(meshSet(func(m *WGMeshConfig, t []string) error { m.SigningKey = t[2]; return nil })))),
@@ -443,6 +600,43 @@ func addWGMeshGrammar(g map[string]*cliNode) {
 					m.ProbeInterval, m.ProbeMax, m.ProbeFixed = atoi(t[2]), 0, false
 					return nil
 				})))),
+		kw("direct-peering", "Automatic eBGP sessions between sites that offer them",
+			kw("max-sessions", "Most automatic sessions",
+				param("<1-255>", "Sessions (default 8)").set(meshSet(func(m *WGMeshConfig, t []string) error {
+					m.direct().MaxSessions = atoi(t[2])
+					return nil
+				}))),
+			kw("family", "VPN families exchanged",
+				param("LINE", "ipv4-vpn ipv6-vpn").set(meshSet(func(m *WGMeshConfig, t []string) error {
+					m.direct().Families = strings.Fields(strings.Join(t[2:], " "))
+					return nil
+				}))),
+			kw("stale-sites", "What to do with a site only the cache vouches for (every anchor gone)",
+				kw("keep", "Never end its session for that reason").set(meshSet(func(m *WGMeshConfig, t []string) error {
+					m.direct().KeepStale, m.direct().StaleGrace = true, 0
+					return nil
+				})),
+				kw("drop-after", "End its session, and start none, after this long",
+					param("<1-86400>", "Seconds (default 900)").set(meshSet(func(m *WGMeshConfig, t []string) error {
+						m.direct().KeepStale, m.direct().StaleGrace = false, atoi(t[3])
+						return nil
+					})))),
+			kw("capability-code", "BGP OPEN capability code that marks a mesh session",
+				param("<132-254>", "Code (default 249)").set(meshSet(func(m *WGMeshConfig, t []string) error {
+					m.direct().CapabilityCode = atoi(t[2])
+					return nil
+				}))),
+		).set(meshSet(func(m *WGMeshConfig, t []string) error { m.direct(); return nil })),
+		kw("site-cache", "Keep verified sites when every anchor is gone",
+			kw("hold", "How long a site outlives the last anchor",
+				param("<1-8760>", "Hours (default 24)").set(meshSet(func(m *WGMeshConfig, t []string) error {
+					m.SiteCacheHold, m.SiteCacheOff = atoi(t[2]), false
+					return nil
+				}))),
+			kw("disable", "Drop sites as soon as the last anchor goes").set(meshSet(func(m *WGMeshConfig, t []string) error {
+				m.SiteCacheHold, m.SiteCacheOff = 0, true
+				return nil
+			}))),
 		kw("keepalive", "WireGuard persistent keepalive",
 			param("<1-65535>", "Seconds (default 25)").set(meshSet(func(m *WGMeshConfig, t []string) error { m.Keepalive = atoi(t[1]); return nil }))),
 		keyed(kw("anchor", "A static anchor",
@@ -516,6 +710,21 @@ func renderWGMesh(w func(depth int, f string, a ...any), sep func(), m *WGMeshCo
 	if m.IdentityKey != "" {
 		w(1, "local-identity key %s", m.IdentityKey)
 	}
+	if m.MetricsListen != "" {
+		w(1, "metrics listen %s", m.MetricsListen)
+	}
+	if m.NextIdentityKey != "" {
+		w(1, "next-identity key %s", m.NextIdentityKey)
+	}
+	if m.NextCertificate != "" {
+		w(1, "next-certificate %s", m.NextCertificate)
+	}
+	if m.RotationDelay != 0 {
+		w(1, "rotation-delay %d", m.RotationDelay)
+	}
+	if m.SharedSecretKey != "" {
+		w(1, "shared-secret key %s", m.SharedSecretKey)
+	}
 	if m.SigningKey != "" {
 		w(1, "signing key %s", m.SigningKey)
 	}
@@ -560,6 +769,30 @@ func renderWGMesh(w func(depth int, f string, a ...any), sep func(), m *WGMeshCo
 	}
 	if m.Keepalive != 0 {
 		w(1, "keepalive %d", m.Keepalive)
+	}
+	if d := m.DirectPeering; d != nil {
+		w(1, "direct-peering")
+		if d.MaxSessions != 0 {
+			w(1, "direct-peering max-sessions %d", d.MaxSessions)
+		}
+		if len(d.Families) > 0 {
+			w(1, "direct-peering family %s", strings.Join(d.Families, " "))
+		}
+		if d.CapabilityCode != 0 {
+			w(1, "direct-peering capability-code %d", d.CapabilityCode)
+		}
+		if d.KeepStale {
+			w(1, "direct-peering stale-sites keep")
+		}
+		if d.StaleGrace != 0 {
+			w(1, "direct-peering stale-sites drop-after %d", d.StaleGrace)
+		}
+	}
+	switch {
+	case m.SiteCacheOff:
+		w(1, "site-cache disable")
+	case m.SiteCacheHold != 0:
+		w(1, "site-cache hold %d", m.SiteCacheHold)
 	}
 	for _, a := range m.Anchors {
 		w(1, "anchor %s port %d key %s", a.Address, a.Port, a.Key)

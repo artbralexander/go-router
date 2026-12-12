@@ -87,6 +87,36 @@ site ID, keys, ASN binding and allowed targets. Keep clocks synchronized.
 Renew under a new certificate name before expiry, update the configuration,
 and distribute `trust revoke serial N` when a certificate must be withdrawn.
 
+### Less secure: a shared secret instead of an offline root
+
+When running an offline issuer is too much, give every site and every anchor the same secret and
+let each issue its own certificate. Nothing else is distributed. **This is weaker**: anyone who has the
+secret, or who takes one site's disk, can mint a certificate for any site ID, role (anchor included), ASN
+or route target and join or impersonate the mesh, and the only remedy is to change the secret on every
+site. Use it for a lab or a small trusted mesh, not across organisations.
+
+The secret is the seed of an ed25519 key in the key store, so import the same 32 random bytes everywhere:
+
+```sh
+openssl rand -base64 32                       # once; keep it private
+bgprouter mesh key import ed25519 SECRET        # on every site and anchor; the value is read from stdin
+```
+
+```
+wireguard mesh
+ shared-secret key SECRET
+```
+
+`shared-secret` replaces `trust root-key`, `signing key` and `certificate` (they are refused alongside
+it). The router derives the mesh root from the secret, generates its own signing key on first use
+(`mesh-auto-sign`), and issues a 30-day certificate for its identity key (`mesh-auto-cert`) carrying its
+site ID, role, the BGP ASN of this router and the route targets of its overlay VRFs. The certificate is
+renewed when less than 10 days remain, and reissued when the key, role, ASN or route targets change.
+`next-identity key` works as before; the next key's certificate is issued automatically. The serial is
+derived from the site ID, so `trust revoke serial N` can still name one site (it comes back with the same
+serial if the secret is still held, so revoking a site only helps once the secret is rotated). Anchors still
+need the spokes' `anchor ... key` to bootstrap.
+
 ## Configure the routers
 
 Use reachable underlay addresses and put each site ID on a local loopback
@@ -217,6 +247,88 @@ for another BGP update.
   If devices survive a process crash, peers with the same local identity
   may retain handshake state for 120 seconds. Their AllowedIPs are cleared
   until the corresponding signed advertisements return.
+
+## Direct sessions between sites
+
+Add `direct-peering` and sites that offer it and share a route target with you open eBGP sessions
+to each other, with no neighbor configuration. The anchor stays the way to *find* sites, but a
+site pair no longer depends on it for routes.
+
+```
+wireguard mesh
+ direct-peering
+ direct-peering max-sessions 8
+ direct-peering family ipv4-vpn ipv6-vpn
+```
+
+Direct sessions are what keep the mesh alive without anchors: an established direct session to a site
+lives as long as the session does, even when every anchor is gone and the site is only known from the cache.
+A stale site whose session is not established (or never came up) is dropped, with its tunnels, after
+`direct-peering stale-sites drop-after` seconds (default 60), and no session is started to it. `stale-sites
+keep` never drops one for staleness. Expiry, revocation and the end of the cache hold still end a session.
+
+The AS comes from the peer's certificate. Sessions run between the site IDs inside the control
+tunnel, the lower site ID dials, and they last as long as the site is known: a revoked or expired
+certificate ends the session. With every anchor gone they stay up, and a restarted site brings them
+back from its cache. The `max-sessions` limit counts the sessions this site starts, so give every
+site a limit at least as large as the number of peers it should have. Roll `direct-peering` out to
+sites that all run a version that understands it.
+
+## Watching the mesh
+
+`show wireguard mesh sites` lists every known site with its certificate expiry and the age of its
+advertisement; `show wireguard mesh paths` shows handshakes, probes and stale or rotating sites.
+For monitoring, add `metrics listen 127.0.0.1:9179` under `wireguard mesh` and scrape
+`/metrics` (handshake age, probe results, rejected advertisements by reason, stale sites, direct
+sessions, certificate expiry). The endpoint is not authenticated. The log warns once a day about any
+certificate with less than seven days left, ours included.
+
+## Rotating a site's WireGuard key
+
+Generate the new key and a certificate for it (same site ID and route targets, a new serial), then
+announce it and let the daemon switch:
+
+```
+wireguard mesh
+ next-identity key MESH-B2
+ next-certificate CERT-B2
+ rotation-delay 300        ! seconds from the announcement, default 300
+```
+
+Every site learns the new key and accepts handshakes with both keys. After the delay the
+site switches and advertises the new key as the current one; the others move their AllowedIPs
+as soon as the new key handshakes, so traffic is interrupted for at most a handshake (the lab
+loses no pings). This works when the anchors are down, if the announcement reached the sites
+first. Afterwards set `local-identity key MESH-B2` and `certificate CERT-B2` and delete the `next-`
+lines. Rotating an anchor also means updating its `anchor ... key` line at every spoke.
+
+## Losing every anchor
+
+Anchors are only needed to learn about *changes*, and only direct sessions keep the mesh alive without
+them. **A route never outlives its BGP session**: when a session drops, the VPN routes it taught are
+withdrawn at once.
+
+Each site keeps the verified advertisements it has seen (`wg-site-cache.json`, public data,
+re-verified on every load). When the last discovery session drops, those sites become **stale**. A
+stale site is kept only while a direct eBGP session to it is established (see Direct peering). With no
+direct session it is dropped, with its tunnels, after `direct-peering stale-sites drop-after` seconds
+(default 60; a restart gets the same time from its start, so it can dial from the cache). It is also
+dropped when:
+
+- the certificate of a site expires, or it is added to `trust revoke serial`;
+- `site-cache hold` hours (default 24) pass without any anchor;
+- an anchor comes back and says otherwise: fresh advertisements replace stale ones, withdrawals
+  and newer versions win.
+
+```
+wireguard mesh
+ site-cache hold 48        ! hours; or: site-cache disable
+```
+
+`show wireguard mesh paths` marks stale sites. After a restart with every anchor down the peers of
+the cached sites are rebuilt and the direct sessions are dialed from the cache; without direct peering
+the sites are dropped after the grace period and nothing is routed until an anchor returns.
+A site whose key changed while you were away cannot be learned until an anchor returns.
 
 ## Scope
 

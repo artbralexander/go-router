@@ -527,6 +527,8 @@ vrf definition RED
 wireguard mesh
  local-identity key MESH-B            ! names in the key store, never key material
  signing key SIGN-B
+ shared-secret key SECRET             ! less secure: all sites share one secret and self-issue certificates;
+                                     ! replaces trust root-key, signing key and certificate
  certificate CERT-B
  site-id 10.255.0.2
  role spoke                           ! or anchor
@@ -539,6 +541,16 @@ wireguard mesh
  path-preference ipv6-direct ipv4-direct
  path probe-interval 60 max 3600      ! or: path probe-interval 60 fixed
  keepalive 25
+ direct-peering                      ! automatic eBGP between sites that offer it; off without this line
+ direct-peering max-sessions 8       ! default 8, at most 255
+ direct-peering family ipv4-vpn ipv6-vpn
+ direct-peering stale-sites drop-after 60    ! default: drop a stale site with no established direct session after this long; or: keep
+ direct-peering capability-code 249  ! BGP OPEN capability marking a mesh session, 132-254
+ metrics listen 127.0.0.1:9179       ! Prometheus /metrics, off by default; unauthenticated
+ next-identity key MESH-B2            ! key rotation: announce this key, switch to it after the delay
+ next-certificate CERT-B2
+ rotation-delay 300                  ! seconds, default 300
+ site-cache hold 24                  ! hours a site outlives its last anchor; or: site-cache disable
  anchor 95.179.224.115 port 51820 key BASE64-PUBLIC-KEY
  trust root-key BASE64-ED25519-KEY
  trust revoke serial 17

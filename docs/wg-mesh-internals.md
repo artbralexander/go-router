@@ -298,6 +298,147 @@ split across several netlink messages.
 - On restart the highest versions are reloaded, so a replayed old advertisement is still
   rejected.
 
+### The site cache
+
+`wg-site-cache.json` (same directory) holds the raw attribute, the sender and the last time a
+discovery session vouched for each verified site. Everything in it is public, and none of it is
+trusted: on load every entry goes through `verifyAdvert`, the same function a live
+advertisement passes (certificate chain, validity, revocation list, signature, origin ASN,
+configured anchor key, endpoints, and the newest-version rule against the stored highest
+versions). A modified or expired entry is dropped. The file is rewritten atomically when the set
+of sites changes, and at most every five minutes to refresh last-seen times.
+
+`wgMesh.mergeCache` runs at the end of every `exchange`, under the BGP lock:
+
+- While a discovery session has been up for 20 seconds (`wgCacheSettle`, the time an anchor needs to
+  send its table), the sessions are the truth. A site no session advertises is dropped at once, so
+  a withdrawal still works.
+- When no such session exists, each cached site is served as `stale` until its certificate
+  expires, it is revoked, a newer version than the cached one has been seen, or `site-cache hold`
+  (default 24 h) has passed since a session last vouched for it.
+- A fresh advertisement replaces the stale entry. Anchors do not relay stale sites.
+
+A route never outlives its BGP session: `sessionDown` withdraws every VPN route the session taught,
+overlay sessions included (there is no stale retention for them). `publish` also removes any path whose
+sender's site has left the view, so an expired or revoked certificate still ends the route. What the
+cache buys is the sites, so that direct sessions can be dialed and kept without an anchor. `keepSites`
+(run each tick after the merge) drops a stale site that has no established direct session once
+`stale-sites drop-after` seconds (default 60) have passed since an anchor last vouched for it or since the
+process started, whichever is later.
+
+After a restart with every anchor down the cache rebuilds the sites, and with them the
+`wg-ctl` and per-VRF peers. VPN routes are not persisted: they need a BGP session, so traffic
+resumes when an anchor (or, later, a direct session) is back.
+
+## Direct peering
+
+Off unless `direct-peering` is configured. A site that turns it on adds inner TLV 11 to its signed
+advertisement (two bytes: the VPN families it offers, a hint of its session limit). Unknown inner
+TLVs are not interpreted but are kept raw in `wgSiteAdvert.Extra` and re-encoded before the
+signature, so a later version can add fields without breaking this build's signature check. (A
+build from before TLV 11 existed cannot verify an advertisement that carries it, so turn it on
+only once every site runs a version that has it.) Senders keep unknown TLVs sorted by type.
+
+`wgMesh.directWanted` runs every tick on the sites in the view. A site qualifies when it offers a
+family we also exchange, shares a route target with one of our VRFs, is a spoke, and its certificate
+names an AS other than ours. The first `max-sessions` by site ID win. Each gets a neighbor with
+no configuration (`BGP.syncDirect`, `NeighborConfig.WGDirect`): the **remote AS is the
+certificate's**, the session runs between the two site IDs inside `wg-ctl` with the VPN families
+(the same `transport overlay` as an anchor session), and the lower site ID dials while the
+higher is passive. The neighbor exists exactly as long as the site is in the view: expiry,
+revocation, withdrawal or the end of the cache hold stops it and aborts its session with
+Cease/de-configured. A site served from the cache is still in the view, so direct sessions
+survive the loss of every anchor, and a restarted site re-forms them from the cache.
+
+Both ends must say they are mesh members. A direct session sends a private OPEN capability
+(default code 249, `capability-code`) that carries a version and the families we exchange,
+and closes with NOTIFICATION 2/7 (unsupported capability) if the other side's OPEN has none or
+lists none we share. The session then carries only the intersection. Other capabilities are
+not touched, and an ordinary session ignores a mesh capability.
+
+Routes: a spoke exports only what its own VRFs originate (`allowExport`), and a direct session
+only accepts a route whose next hop is the sender. When the same route also arrives through an
+anchor, best-path selection prefers the copy from a direct session, ahead of the age and
+router-ID tie-breaks but after local preference, AS-path length, origin and MED.
+
+**Survivability.** The direct session, not the anchor, keeps a site reachable. When every anchor is gone
+the sites are stale (served from the cache), but an established direct session stays up. A stale site whose
+session is not established is dropped after `stale-sites drop-after` seconds (default 60), and no session
+is started to it from the cache. Expiry, revocation and the end of the cache hold remove the site, and
+`syncDirect` then removes its session.
+
+## Key rotation
+
+An operator generates a second WireGuard key and a certificate for it (same site ID, same
+roles, new serial) and adds `next-identity key`, `next-certificate` and optionally
+`rotation-delay` (default 300 s). `wgWorker.effective` runs the state machine, persisted in
+`wg-mesh-state.json` as `Rotation`:
+
+1. **Announce.** The advertisement keeps the current key at epoch n and adds the next key
+   (inner TLV 4, marked epoch n+1) with its certificate (TLV 10). `acceptSite` already requires
+   that certificate to verify for the same site and key, and `verifyAdvert` refuses a next key
+   that is the current key or does not carry epoch n+1.
+2. **Overlap.** Every other site keeps a second WireGuard peer for the next key, with no
+   AllowedIPs (`wgPlan.spare`). It accepts handshakes with either key. A next key claimed by two
+   sites gets no spare peer.
+3. **Switch** after the delay, counted from the first announcement and surviving restarts. The
+   site's devices take the next key, the epoch becomes n+1 (the existing rule: the epoch rises
+   when the public key changes) and the sequence rises. The state keeps the site on the new key
+   until the operator replaces `local-identity key` and removes the `next-` lines, which then
+   changes nothing on the wire.
+4. **Follow.** A receiver does not wait for the new advertisement: when the spare peer
+   completes a handshake more recently than the current peer (`wgPlan.switched`), it records
+   the site in `wgMesh.cut`, and the next plan moves the AllowedIPs to the new key and removes
+   the old peer. Only the site can complete that handshake, because the key is named in the
+   root-signed next certificate. This works from the site cache with every anchor gone, and
+   direct BGP sessions inside `wg-ctl` ride through it. When the advertisement for the new key
+   arrives, the record is dropped. A restart before then repeats the detection, since the
+   cached advertisement still carries the next key.
+
+Removing the next key before the switch cancels the rotation. A next key that cannot be loaded is
+never announced and does not stop the site advertising its current key. Anchors rotate the same
+way, but the `anchor ... key` line at every spoke must then be updated, because a configured
+anchor must present the configured key.
+
+## Observability
+
+`show wireguard mesh sites` lists every site in the view (`wgMesh.sites`): role, AS, epoch, key
+fingerprint, whether it is stale, the certificate's serial and time left, the age of the
+advertisement it came from, whether a direct session runs, and a pending next key. Our own
+certificate is shown first.
+
+`metrics listen ADDRESS:PORT` (off by default) serves Prometheus text at `/metrics`, rendered
+by `wgMesh.metrics` from the published view. It has no authentication, so bind it to a loopback or
+management address.
+
+| Metric | Meaning |
+|---|---|
+| `bgprouter_wg_up` | 1 when the mesh is running, 0 when idle |
+| `bgprouter_wg_handshake_age_seconds{device,site}` | age of the last handshake; absent if never |
+| `bgprouter_wg_path_probe{device,site,result}`, `..._backoff_seconds` | the last probe of the preferred path |
+| `bgprouter_wg_rejected_adverts_total{reason}` | refused advertisements by category (`rejectCategory`: a fixed set of labels, never a site or address) |
+| `bgprouter_wg_sites{state}`, `bgprouter_wg_stale_sites` | known sites, fresh or served from the cache |
+| `bgprouter_wg_direct_sessions{state}` | automatic sessions configured and established |
+| `bgprouter_wg_cert_expiry_seconds{site,self}` | seconds until each certificate, ours included, expires |
+
+The worker also logs `certificate expires soon` at WARN when our own or a known site's
+certificate has under seven days left, repeated once a day for each.
+
+## Shared-secret mode
+
+`shared-secret key NAME` (`wgmesh_shared.go`) is the less secure alternative to an offline root. The key
+store key NAME is an ed25519 key whose seed is the secret, imported identically on every site and anchor.
+`sharedRoot` derives the mesh root key as an ed25519 key from SHA-256 of a domain string and that seed, so
+every holder derives the same root and `trustFor` trusts it (alongside any configured roots).
+`sharedMesh` runs at the top of `prepareMesh`: it creates this site's signing key `mesh-auto-sign` once,
+issues `mesh-auto-cert` for the identity key (and `mesh-auto-next-cert` for the next one) with the site ID,
+role, `bgp.asn` and the VRFs' export route targets, and returns a copy of the configuration pointing at
+those names with the derived root in `TrustRoots`. Certificates last 30 days and are reissued when fewer
+than 10 remain or when any field changes. Because the rest of the mesh only sees ordinary certificates
+signed by a root, nothing downstream (verification, the cache, direct peering, rotation) is aware of the
+mode. The serial is a hash of the site ID so it can be revoked by name. The security cost: any holder of the
+secret can issue a certificate for any site, role, ASN or route target.
+
 ## 11. Choosing a path
 
 For each peer the planner lists endpoints both sides can use, in the configured preference

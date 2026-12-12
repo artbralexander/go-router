@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -30,12 +31,16 @@ type wgVersion struct {
 }
 
 type wgLearned struct {
-	site    *wgSiteAdvert
-	cert    *wgCert
-	attrs   *pathAttrs
-	version wgVersion
-	from    netip.Addr
-	asn     uint32
+	site       *wgSiteAdvert
+	cert       *wgCert
+	attrs      *pathAttrs
+	version    wgVersion
+	from       netip.Addr
+	asn        uint32
+	at         time.Time // when this advertisement was received (cache: when last vouched for)
+	peerAS     uint32    // the AS of the session it came from, for the configured-anchor check
+	stale      bool      // served from the site cache: no discovery session vouches for it now
+	staleSince time.Time // stale entries: when a discovery session last vouched for it
 }
 
 // A single worker owns the kernel. BGP and the VRF leaker read immutable
@@ -56,8 +61,16 @@ type wgMesh struct {
 	keys     *keyStore
 	view     atomic.Pointer[wgView]
 	rejected atomic.Uint64
+	rejMu    sync.Mutex
+	warned   map[string]time.Time   // certificate expiry warnings already logged
+	rejBy    map[string]uint64      // rejected advertisements by reason category (wgmesh_metrics.go)
+	own      atomic.Pointer[wgCert] // our own certificate, for the expiry countdown
 	// highest and the per-session tables are protected by b.mu.
 	highest map[netip.Addr]wgVersion
+	cut     map[netip.Addr][32]byte  // sites whose next key has taken over before their advertisement says so; worker only
+	cache   map[netip.Addr]*wgCached // verified sites outliving their anchors; see wgmesh_cache.go
+	settled map[*session]time.Time   // first exchange that saw each discovery session
+	cacheOK bool                     // the persisted cache has been read
 	wake    chan struct{}
 }
 
@@ -76,7 +89,7 @@ func (m *WGMeshConfig) trust() meshTrust {
 
 func newWGMesh(c *Config, b *BGP, vs *VRFs, keys *keyStore) *wgMesh {
 	id, _ := netip.ParseAddr(c.WGMesh.SiteID)
-	m := &wgMesh{cfg: c, b: b, id: id, vrfs: vs, keys: keys, trust: c.WGMesh.trust(), highest: map[netip.Addr]wgVersion{}}
+	m := &wgMesh{cfg: c, b: b, id: id, vrfs: vs, keys: keys, trust: c.WGMesh.trustFor(keys), highest: map[netip.Addr]wgVersion{}, cut: map[netip.Addr][32]byte{}}
 	m.wake = make(chan struct{}, 1)
 	if vs != nil {
 		for _, v := range vs.vrfs {
@@ -120,6 +133,60 @@ func wgOrigin(a *pathAttrs) uint32 {
 	return last.ASNs[len(last.ASNs)-1]
 }
 
+// verifyAdvert runs every check on a discovery advertisement that does not depend on a
+// live session: decoding, the certificate, the signature, the origin AS, the bootstrap key
+// of a configured anchor, the endpoint records and the newest-version rule. It returns the
+// reason in why, empty on success. The same checks vet an advertisement read back from the
+// disk cache, which is untrusted.
+func (m *wgMesh) verifyAdvert(id, peerAddr netip.Addr, peerAS uint32, a *pathAttrs, now time.Time) (site *wgSiteAdvert, cert *wgCert, v wgVersion, why string) {
+	conf := m.cfg.WGMesh
+	if len(a.TunnelEncap) == 0 {
+		return nil, nil, wgVersion{}, "no tunnel encapsulation attribute (a router on the path may have dropped it)"
+	}
+	tlvs, err := decodeTunnelEncap(a.TunnelEncap)
+	if err != nil {
+		return nil, nil, wgVersion{}, fmt.Sprintf("tunnel encapsulation attribute: %v (%d bytes)", err, len(a.TunnelEncap))
+	}
+	site, err = parseWGSite(tlvs, conf.tunnelType(), conf.containerCode())
+	switch {
+	case err != nil:
+		return nil, nil, wgVersion{}, fmt.Sprintf("site advertisement: %v", err)
+	case site == nil:
+		return nil, nil, wgVersion{}, fmt.Sprintf("no WireGuard advertisement in the attribute (%d bytes, %d tunnel TLVs)", len(a.TunnelEncap), len(tlvs))
+	case site.SiteID != id || site.Port == 0 || len(site.Endpoints) == 0:
+		return nil, nil, wgVersion{}, "advertisement does not match the prefix, or has no port or endpoint"
+	}
+	cert, err = m.trust.acceptSite(site, conf.tunnelType(), now)
+	if err != nil {
+		return nil, nil, wgVersion{}, err.Error()
+	}
+	if err := cert.checkASN(wgOrigin(a)); err != nil {
+		return nil, nil, wgVersion{}, err.Error()
+	}
+	// An anchor's own site must match its configured bootstrap key.
+	for _, anchor := range conf.Anchors {
+		if ip, err := netip.ParseAddr(anchor.Address); err == nil && ip == peerAddr && wgOrigin(a) == peerAS {
+			if cert.Role != certRoleAnchor || base64.StdEncoding.EncodeToString(site.PublicKey[:]) != anchor.Key {
+				return nil, nil, wgVersion{}, "does not match the configured anchor"
+			}
+		}
+	}
+	if site.NextKey != nil && (*site.NextKey == site.PublicKey || site.NextKeyEpoch != site.Epoch+1) {
+		return nil, nil, wgVersion{}, "next key does not follow the current epoch"
+	}
+	v = wgVersion{Epoch: site.Epoch, Key: site.PublicKey}
+	for _, ep := range site.Endpoints {
+		if (ep.Flags != wgEPStatic && ep.Flags != wgEPDynamic) || !ep.Addr.IsGlobalUnicast() || ep.Addr.Is4In6() || ep.Port == 0 || ep.LocalPort != site.Port {
+			return nil, nil, wgVersion{}, "unusable endpoint record"
+		}
+		v.Seq = max(v.Seq, ep.Seq)
+	}
+	if old, ok := m.highest[id]; ok && (v.Epoch < old.Epoch || v.Epoch == old.Epoch && (v.Key != old.Key || v.Seq < old.Seq)) {
+		return nil, nil, wgVersion{}, "older than the newest version seen"
+	}
+	return site, cert, v, ""
+}
+
 // Discovery never enters the unicast RIB. A rejected replacement withdraws
 // only the candidate from this session, preserving other anchors' copies.
 func (m *wgMesh) receive(s *session, n nlri, a *pathAttrs, now time.Time) {
@@ -127,6 +194,7 @@ func (m *wgMesh) receive(s *session, n nlri, a *pathAttrs, now time.Time) {
 	defer func() {
 		if !valid {
 			m.rejected.Add(1)
+			m.countReject(why)
 			slog.Debug("wireguard mesh: discovery route rejected", "peer", s.peer.addr, "prefix", n.Prefix, "reason", why)
 		}
 		s.nrecv = len(s.wgIn)
@@ -159,73 +227,40 @@ func (m *wgMesh) receive(s *session, n nlri, a *pathAttrs, now time.Time) {
 		why = "maximum-prefix"
 		return
 	}
-	conf := m.cfg.WGMesh
-	if len(a.TunnelEncap) == 0 {
-		why = "no tunnel encapsulation attribute (a router on the path may have dropped it)"
-		return
-	}
-	tlvs, err := decodeTunnelEncap(a.TunnelEncap)
-	if err != nil {
-		why = fmt.Sprintf("tunnel encapsulation attribute: %v (%d bytes)", err, len(a.TunnelEncap))
-		return
-	}
-	site, err := parseWGSite(tlvs, conf.tunnelType(), conf.containerCode())
-	switch {
-	case err != nil:
-		why = fmt.Sprintf("site advertisement: %v", err)
-		return
-	case site == nil:
-		why = fmt.Sprintf("no WireGuard advertisement in the attribute (%d bytes, %d tunnel TLVs)", len(a.TunnelEncap), len(tlvs))
-		return
-	case site.SiteID != id || site.Port == 0 || len(site.Endpoints) == 0:
-		why = "advertisement does not match the prefix, or has no port or endpoint"
-		return
-	}
-	cert, err := m.trust.acceptSite(site, conf.tunnelType(), now)
-	if err != nil {
-		why = err.Error()
-		return
-	}
-	if err := cert.checkASN(wgOrigin(a)); err != nil {
-		why = err.Error()
-		return
-	}
-	// An anchor's own site must match its configured bootstrap key.
-	for _, anchor := range conf.Anchors {
-		if ip, err := netip.ParseAddr(anchor.Address); err == nil && ip == s.peer.addr && wgOrigin(a) == s.peer.remoteAS() {
-			if cert.Role != certRoleAnchor || base64.StdEncoding.EncodeToString(site.PublicKey[:]) != anchor.Key {
-				why = "does not match the configured anchor"
-				return
-			}
-		}
-	}
-	v := wgVersion{Epoch: site.Epoch, Key: site.PublicKey}
-	for _, ep := range site.Endpoints {
-		if (ep.Flags != wgEPStatic && ep.Flags != wgEPDynamic) || !ep.Addr.IsGlobalUnicast() || ep.Addr.Is4In6() || ep.Port == 0 || ep.LocalPort != site.Port {
-			why = "unusable endpoint record"
-			return
-		}
-		v.Seq = max(v.Seq, ep.Seq)
-	}
-	if old, ok := m.highest[id]; ok && (v.Epoch < old.Epoch || v.Epoch == old.Epoch && (v.Key != old.Key || v.Seq < old.Seq)) {
-		why = "older than the newest version seen"
+	site, cert, v, reason := m.verifyAdvert(id, s.peer.addr, s.peer.remoteAS(), a, now)
+	if reason != "" {
+		why = reason
 		return
 	}
 	m.highest[id] = v
 	if s.wgIn == nil {
 		s.wgIn = map[netip.Addr]*wgLearned{}
 	}
-	s.wgIn[id] = &wgLearned{site, cert, a, v, s.peer.addr, wgOrigin(a)}
+	s.wgIn[id] = &wgLearned{site: site, cert: cert, attrs: a, version: v, from: s.peer.addr, asn: wgOrigin(a), peerAS: s.peer.remoteAS(), at: now}
 	valid = true
 }
 
-func (m *wgMesh) vpnSource(s *session, a *pathAttrs) bool {
+func (m *wgMesh) vpnSource(s *session, a *pathAttrs) bool { return m.vpnSourceAs(s, a, false) }
+
+// vpnPath is vpnSource for a path already in the RIB. Routes do not outlive their session, so
+// it is the same check.
+func (m *wgMesh) vpnPath(p *bgpPath) bool { return m.vpnSource(p.src, p.Attrs) }
+
+func (m *wgMesh) vpnSourceAs(s *session, a *pathAttrs, keep bool) bool {
 	if a == nil {
 		return false
 	}
 	v := m.view.Load()
 	source := v.sites[a.NextHop]
-	if source == nil || !m.canDial(s.peer.addr, s.peer.remoteAS()) || source.asn != a.firstAS() {
+	if source == nil || source.asn != a.firstAS() {
+		return false
+	}
+	if keep {
+		sender := v.sites[s.peer.addr]
+		if sender == nil || (s.peer.remoteAS() != 0 && sender.asn != s.peer.remoteAS()) {
+			return false
+		}
+	} else if !m.canDial(s.peer.addr, s.peer.remoteAS()) {
 		return false
 	}
 	if s.peer.addr != a.NextHop && (!s.peer.cfg.RouteServer || v.sites[s.peer.addr] == nil || v.sites[s.peer.addr].cert.Role != certRoleAnchor) {
@@ -248,7 +283,7 @@ func (m *wgMesh) allowExport(best *bgpPath, s *session) bool {
 		return false
 	}
 	if best.src != nil {
-		return m.cfg.WGMesh.role() == wgRoleAnchor && s.peer.cfg.RouteServerClient && best.src.peer.cfg.overlay() && m.vpnSource(best.src, best.Attrs)
+		return m.cfg.WGMesh.role() == wgRoleAnchor && s.peer.cfg.RouteServerClient && best.src.peer.cfg.overlay() && m.vpnPath(best)
 	}
 	if m.vrfs != nil {
 		for _, v := range m.vrfs.vrfs {
@@ -336,7 +371,7 @@ func (m *wgMesh) exchange(local *wgSiteAdvert, now time.Time) map[netip.Addr]*wg
 			}
 			if conf.role() == wgRoleAnchor {
 				for id, r := range sites {
-					if r.from == s.peer.addr || r.attrs.hasAS(s.peer.remoteAS()) || slices.Contains(r.attrs.Communities, commNoAdvertise) || slices.Contains(r.attrs.Communities, commNoExport) {
+					if r.stale || r.from == s.peer.addr || r.attrs.hasAS(s.peer.remoteAS()) || slices.Contains(r.attrs.Communities, commNoAdvertise) || slices.Contains(r.attrs.Communities, commNoExport) {
 						continue
 					}
 					a := r.attrs.clone()
@@ -370,5 +405,5 @@ func (m *wgMesh) exchange(local *wgSiteAdvert, now time.Time) map[netip.Addr]*wg
 			}
 		}
 	}
-	return sites
+	return m.mergeCache(sites, now)
 }

@@ -50,6 +50,11 @@ func localMeshStatus(c *Config, keys *keyStore, now time.Time, lookup func(strin
 	return st
 }
 func prepareMesh(c *Config, keys *keyStore, now time.Time, lookup func(string) []netip.Addr) (wgLocalStatus, *wgSiteAdvert) {
+	if shared, err := sharedMesh(c, keys, now); err != nil {
+		return wgLocalStatus{State: "disabled", Reasons: []string{"shared-secret: " + err.Error()}}, nil
+	} else {
+		c = shared
+	}
 	reasons, inactive := c.wgMeshInactive()
 	st := wgLocalStatus{State: "disabled", Reasons: reasons}
 	m := c.WGMesh
@@ -128,7 +133,7 @@ func (m *WGMeshConfig) localAdvert(keys *keyStore, asn uint32, entries []wgVRFEn
 	if err != nil || id.Zone() != "" || !id.IsGlobalUnicast() || id.Is4In6() {
 		return nil, fmt.Errorf("invalid unicast site ID")
 	}
-	s := &wgSiteAdvert{SiteID: id, Port: uint16(m.listenPort()), Epoch: 1, VRFs: entries}
+	s := &wgSiteAdvert{SiteID: id, Port: uint16(m.listenPort()), Epoch: 1, VRFs: entries, Direct: m.DirectPeering.offer()}
 	for _, ep := range m.Endpoints {
 		addr, _ := netip.ParseAddr(ep.Address)
 		if ep.Address == "" {
@@ -165,6 +170,22 @@ func (m *WGMeshConfig) localAdvert(keys *keyStore, asn uint32, entries []wgVRFEn
 	s.Cert, err = keys.certificate(m.Certificate)
 	if err != nil {
 		return nil, fmt.Errorf("cannot load site certificate")
+	}
+	if m.NextIdentityKey != "" {
+		// Announce the key we will switch to. NextKeyEpoch is set with the epoch, once
+		// that is known (wgWorker.sequence).
+		next, err := keys.wireguardKey(m.NextIdentityKey)
+		if err != nil {
+			return nil, fmt.Errorf("cannot load the next WireGuard key")
+		}
+		nk, err := wgPublicKey(next)
+		if err != nil || nk == s.PublicKey {
+			return nil, fmt.Errorf("the next WireGuard key is unusable")
+		}
+		s.NextKey = &nk
+		if s.NextCert, err = keys.certificate(m.NextCertificate); err != nil {
+			return nil, fmt.Errorf("cannot load the next certificate")
+		}
 	}
 	trust := m.trust()
 	s.sign(sign, m.tunnelType())

@@ -346,7 +346,7 @@ func (b *BGP) sessionDown(s *session) {
 	for n, d := range b.dests {
 		for _, x := range d.paths {
 			if x.src == s {
-				if s.grFams[n.Fam] && x.importKey == "" && !s.peer.cfg.overlay() {
+				if x.importKey == "" && s.grFams[n.Fam] && !s.peer.cfg.overlay() {
 					x.stale = true
 					kept[n.Fam] = true
 				} else {
@@ -489,6 +489,10 @@ func (b *BGP) better(x, y *bgpPath) bool {
 	// imported VPN paths count as internal
 	if xi, yi := x.internal(), y.internal(); xi != yi {
 		return !xi
+	}
+	// a direct mesh session beats the same route learned through an anchor
+	if xd, yd := x.src != nil && x.src.peer.cfg.WGDirect, y.src != nil && y.src.peer.cfg.WGDirect; xd != yd {
+		return xd
 	}
 	// two eBGP paths: keep the older one (as FRR does) unless compare-routerid is set
 	if !x.internal() && !b.cfg.CompareRouterID && x.src != nil && y.src != nil && !x.learned.Equal(y.learned) {

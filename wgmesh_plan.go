@@ -17,6 +17,8 @@ type wgPathStatus struct {
 	NextProbe                                       time.Time
 	Backoff                                         int
 	Result                                          string
+	Stale                                           bool   // served from the site cache
+	NextKey                                         string // fingerprint of the key the site announced to rotate to
 }
 
 type wgChoice struct {
@@ -104,6 +106,9 @@ type wgPlan struct {
 	port, master, mtu, keepalive int
 	address                      netip.Prefix
 	peers                        map[netip.Addr]*wgPeerChange
+	// spare holds, per site, a second peer for the key it announced to rotate to. It has
+	// no AllowedIPs: it only lets that key's handshake complete.
+	spare map[netip.Addr]*wgPeerChange
 }
 
 func wgRemoteVRF(site *wgSiteAdvert, imports map[uint64]bool) (wgVRFEntry, bool) {
@@ -128,17 +133,31 @@ func (m *wgMesh) plans(local *wgSiteAdvert, sites map[netip.Addr]*wgLearned) []*
 	if slices.ContainsFunc(local.Endpoints, func(e wgEndpoint) bool { return e.Addr.Is6() }) {
 		mtu = 1400
 	}
-	ctl := &wgPlan{name: "wg-ctl", port: int(local.Port), mtu: mtu, keepalive: c.keepalive(), peers: map[netip.Addr]*wgPeerChange{}}
+	ctl := &wgPlan{name: "wg-ctl", port: int(local.Port), mtu: mtu, keepalive: c.keepalive(), peers: map[netip.Addr]*wgPeerChange{}, spare: map[netip.Addr]*wgPeerChange{}}
 	plans := []*wgPlan{ctl}
 	keys := map[[32]byte]int{local.PublicKey: 1}
 	for _, r := range sites {
 		keys[r.site.PublicKey]++
+		if r.site.NextKey != nil {
+			keys[*r.site.NextKey]++
+		}
 	}
 	for id, r := range sites {
 		if keys[r.site.PublicKey] != 1 || id.Is4() != local.SiteID.Is4() {
 			continue
 		}
-		ctl.peers[id] = &wgPeerChange{PublicKey: r.site.PublicKey, ReplaceIPs: true, AllowedIPs: []netip.Prefix{netip.PrefixFrom(id, id.BitLen())}}
+		primary := r.site.PublicKey
+		if m.cut[id] == r.site.PublicKey {
+			delete(m.cut, id) // the advertisement caught up with the switch
+		}
+		if nk := r.site.NextKey; nk != nil && keys[*nk] == 1 {
+			if m.cut[id] == *nk {
+				primary = *nk // its next key has completed a handshake: it is the key now
+			} else {
+				ctl.spare[id] = &wgPeerChange{PublicKey: *nk, ReplaceIPs: true}
+			}
+		}
+		ctl.peers[id] = &wgPeerChange{PublicKey: primary, ReplaceIPs: true, AllowedIPs: []netip.Prefix{netip.PrefixFrom(id, id.BitLen())}}
 	}
 	if m.vrfs == nil {
 		return plans
@@ -148,7 +167,7 @@ func (m *wgMesh) plans(local *wgSiteAdvert, sites map[netip.Addr]*wgLearned) []*
 		if w == nil || w.ListenPort == 0 || !v.p.vpn || len(v.p.exportRT) == 0 || v.idx == 0 {
 			continue
 		}
-		p := &wgPlan{name: "wg-" + v.name, vrf: v.name, master: v.idx, port: w.ListenPort, mtu: w.MTU, keepalive: w.Keepalive, peers: map[netip.Addr]*wgPeerChange{}}
+		p := &wgPlan{name: "wg-" + v.name, vrf: v.name, master: v.idx, port: w.ListenPort, mtu: w.MTU, keepalive: w.Keepalive, peers: map[netip.Addr]*wgPeerChange{}, spare: map[netip.Addr]*wgPeerChange{}}
 		if p.mtu == 0 {
 			p.mtu = mtu
 		}
@@ -172,6 +191,9 @@ func (m *wgMesh) plans(local *wgSiteAdvert, sites map[netip.Addr]*wgLearned) []*
 				q.AllowedIPs = []netip.Prefix{netip.PrefixFrom(a, a.BitLen())}
 			}
 			p.peers[id] = q
+			if sp := ctl.spare[id]; sp != nil {
+				p.spare[id] = &wgPeerChange{PublicKey: sp.PublicKey, ReplaceIPs: true}
+			}
 		}
 		if v.mrib != nil {
 			for _, route := range v.mrib.Selected() {
@@ -228,6 +250,15 @@ func (p *wgPlan) diff(d *wgDeviceState, priv *secretKey, pub [32]byte) (*wgDevic
 			change.Peers = append(change.Peers, *q)
 		}
 	}
+	for _, q := range p.spare {
+		old, found := existing[q.PublicKey]
+		delete(existing, q.PublicKey)
+		delete(p.inherited, q.PublicKey)
+		q.Keepalive = &p.keepalive
+		if !found || old.Endpoint != q.Endpoint || old.Keepalive != p.keepalive || len(old.AllowedIPs) != 0 {
+			change.Peers = append(change.Peers, *q)
+		}
+	}
 	for key, old := range existing {
 		// Keep the existing handshake during restart, but do not authorize traffic
 		// until the signed advertisement is seen again.
@@ -243,4 +274,24 @@ func (p *wgPlan) diff(d *wgDeviceState, priv *secretKey, pub [32]byte) (*wgDevic
 		return nil, nil
 	}
 	return change, nil
+}
+
+// switched lists the sites whose next key has completed a handshake more recently than
+// the key the plan uses, which means the site switched. The next key is certified by the
+// site's root-signed certificate, so only the site can have completed that handshake.
+func (p *wgPlan) switched(state map[[32]byte]wgPeerState) map[netip.Addr][32]byte {
+	var out map[netip.Addr][32]byte
+	for id, sp := range p.spare {
+		q := p.peers[id]
+		if q == nil {
+			continue
+		}
+		if hs := state[sp.PublicKey].LastHandshake; !hs.IsZero() && hs.After(state[q.PublicKey].LastHandshake) {
+			if out == nil {
+				out = map[netip.Addr][32]byte{}
+			}
+			out[id] = sp.PublicKey
+		}
+	}
+	return out
 }
