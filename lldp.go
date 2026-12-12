@@ -158,14 +158,18 @@ func (l *LLDP) buildPDU(i lldpIface, ttl uint16) *LLDPDU {
 }
 
 func (l *LLDP) Run(ctx context.Context) error {
+	var chassis net.HardwareAddr
 	for _, i := range l.ifaces() { // chassis ID: the lowest interface MAC, stable across restarts
-		if l.chassis == nil || i.MAC.String() < l.chassis.String() {
-			l.chassis = i.MAC
+		if chassis == nil || i.MAC.String() < chassis.String() {
+			chassis = i.MAC
 		}
 	}
-	if l.chassis == nil {
-		l.chassis = net.HardwareAddr{0, 0, 0, 0, 0, 0}
+	if chassis == nil {
+		chassis = net.HardwareAddr{0, 0, 0, 0, 0, 0}
 	}
+	l.mu.Lock()
+	l.chassis = chassis
+	l.mu.Unlock()
 	t := time.NewTicker(l.scan)
 	defer t.Stop()
 	sweep := time.NewTicker(time.Second)
