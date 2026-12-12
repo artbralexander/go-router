@@ -32,8 +32,11 @@ type nlSock struct {
 	seq uint32
 }
 
-func newNLSock() (*nlSock, error) {
-	fd, err := syscall.Socket(syscall.AF_NETLINK, syscall.SOCK_RAW|syscall.SOCK_CLOEXEC, syscall.NETLINK_ROUTE)
+func newNLSock() (*nlSock, error) { return newNLSockProto(syscall.NETLINK_ROUTE) }
+
+// newNLSockProto opens a netlink socket for a protocol (NETLINK_ROUTE, NETLINK_GENERIC).
+func newNLSockProto(proto int) (*nlSock, error) {
+	fd, err := syscall.Socket(syscall.AF_NETLINK, syscall.SOCK_RAW|syscall.SOCK_CLOEXEC, proto)
 	if err != nil {
 		return nil, fmt.Errorf("netlink socket: %w", err)
 	}
@@ -107,6 +110,41 @@ func (s *nlSock) request(typ, flags uint16, body []byte) error {
 				}
 				return syscall.Errno(-code)
 			}
+		}
+	}
+}
+
+// query sends a request and returns the payload of its single reply message.
+func (s *nlSock) query(typ uint16, body []byte) ([]byte, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	seq, err := s.send(typ, syscall.NLM_F_REQUEST, body)
+	if err != nil {
+		return nil, err
+	}
+	buf := make([]byte, 65536)
+	for {
+		n, _, err := syscall.Recvfrom(s.fd, buf, 0)
+		if err != nil {
+			return nil, err
+		}
+		msgs, err := syscall.ParseNetlinkMessage(buf[:n])
+		if err != nil {
+			return nil, err
+		}
+		for _, m := range msgs {
+			if m.Header.Seq != seq {
+				continue
+			}
+			if m.Header.Type == syscall.NLMSG_ERROR {
+				if len(m.Data) >= 4 {
+					if code := int32(binary.NativeEndian.Uint32(m.Data[0:4])); code != 0 {
+						return nil, syscall.Errno(-code)
+					}
+				}
+				return nil, fmt.Errorf("netlink: no reply")
+			}
+			return append([]byte(nil), m.Data...), nil
 		}
 	}
 }
