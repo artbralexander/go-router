@@ -6,6 +6,7 @@
 # certificate lives for SHORT seconds (default 420) from the moment the configurations are generated.
 # DIRECT=1 adds a third spoke (site 4) and turns on direct peering, then runs the direct-session
 # scenario instead of the failure tests.
+# DROP=1 (with DIRECT=1) sets "direct-peering stale-sites drop": the sessions end with the last anchor.
 # ROTATE=1 (implies DIRECT=1) rotates site 3's WireGuard key with the anchor stopped, while pinging.
 # FRR=1 sends every discovery session through an FRR route server (see verify-frr.sh).
 set -euo pipefail
@@ -26,7 +27,7 @@ docker volume create "$vol" >/dev/null
 # KEEP=1 leaves the containers up for inspection; remove them with "docker rm -f $(docker ps -aq -f name=bgp-wg-)".
 [ "${KEEP:-0}" = 1 ] || trap cleanup EXIT
 docker network create --internal --subnet 172.29.231.0/24 "$net" >/dev/null
-docker run --rm --network none -v "$root:/src:ro" -v "$vol:/lab" -w /src -e BGPROUTER_WG_LAB=1 -e BGPROUTER_WG_LAB_FRR="${FRR:-0}" -e BGPROUTER_WG_LAB_V6="${V6:-0}" -e BGPROUTER_WG_LAB_DIRECT="${DIRECT:-0}" -e BGPROUTER_WG_LAB_ROTATE="${ROTATE:-0}" -e BGPROUTER_WG_LAB_SHORT="$([ "${CACHE:-0}" = 1 ] && echo "${SHORT:-420}" || echo 0)" golang:1.24 sh -ec '
+docker run --rm --network none -v "$root:/src:ro" -v "$vol:/lab" -w /src -e BGPROUTER_WG_LAB=1 -e BGPROUTER_WG_LAB_FRR="${FRR:-0}" -e BGPROUTER_WG_LAB_V6="${V6:-0}" -e BGPROUTER_WG_LAB_DIRECT="${DIRECT:-0}" -e BGPROUTER_WG_LAB_ROTATE="${ROTATE:-0}" -e BGPROUTER_WG_LAB_DROP="${DROP:-0}" -e BGPROUTER_WG_LAB_SHORT="$([ "${CACHE:-0}" = 1 ] && echo "${SHORT:-420}" || echo 0)" golang:1.24 sh -ec '
   go test -count=1 -run ^TestWGMeshLabConfigs$ .
   CGO_ENABLED=0 go build -o /lab/router .'
 for i in $(seq 1 $N); do
@@ -121,6 +122,9 @@ if [ "${CACHE:-0}" = 1 ]; then
   # The control tunnel to the anchor ages out after 180 s; the routes must outlive that.
   run 2 ping -I red -I 10.44.2.1 -c 25 -W 2 10.44.3.1 | grep -q ' 0% packet loss'
   run 2 ping -I blue -I 10.44.2.1 -c 3 -W 2 10.44.3.1
+  # site 3's certificate ends within seven days: both it and the sites that know it warn
+  docker logs "$tag-2" 2>&1 | grep 'certificate expires soon' | grep -q "site=$(sid 3)"
+  docker logs "$tag-3" 2>&1 | grep 'certificate expires soon' | grep -q 'this site'
   echo 'PASS sites and VPN routes stay, marked stale, when every anchor is gone'
   # A restart with every anchor down rebuilds the mesh from the cache.
   docker restart -t 4 "$tag-2" >/dev/null
@@ -216,6 +220,14 @@ if [ "${DIRECT:-0}" = 1 ]; then
   run 3 ping -I red -I 10.44.3.1 -c 3 -W 2 10.44.4.1
   echo 'PASS three spokes: direct sessions between every pair'
   docker stop -t 4 "$tag-1" >/dev/null
+  if [ "${DROP:-0}" = 1 ]; then
+    # Only the cache vouches for the other sites now: the sessions end and none starts.
+    for _ in {1..60}; do est 2 3 || est 2 4 || break; sleep 1; done
+    if est 2 3 || est 2 4 || est 3 4; then echo 'direct session survived stale-sites drop'; exit 1; fi
+    docker logs "$tag-2" 2>&1 | grep -q 'direct peer removed'
+    echo 'PASS stale-sites drop ends the direct sessions when the last anchor goes'
+    exit 0
+  fi
   sleep 25   # longer than the BGP hold time (9 s)
   alldirect
   run 2 ping -I red -I 10.44.2.1 -c 3 -W 2 10.44.4.1
