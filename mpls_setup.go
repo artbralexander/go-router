@@ -66,6 +66,7 @@ func (r *Router) startMPLS(ctx context.Context, cfg *Config, errc chan<- error) 
 		slog.Warn("kernel MPLS routing not available (CONFIG_MPLS_ROUTING): labels are distributed but nothing is forwarded", "proto", "ldp")
 	}
 	var reserved []uint32
+	vpnLabels := map[uint32]string{}
 	for i := range cfg.VRFs {
 		var asn uint32
 		if cfg.BGP != nil {
@@ -76,6 +77,9 @@ func (r *Router) startMPLS(ctx context.Context, cfg *Config, errc chan<- error) 
 			return nil, fmt.Errorf("vrf %s: %w", cfg.VRFs[i].Name, err)
 		}
 		reserved = append(reserved, p.label)
+		if p.vpn {
+			vpnLabels[p.label] = cfg.VRFs[i].Name
+		}
 	}
 	r.ldp = newLDP(mc, cfg.routerID, r.mrib, nw, dp, reserved)
 	ctx, cancel := context.WithCancel(ctx)
@@ -86,12 +90,22 @@ func (r *Router) startMPLS(ctx context.Context, cfg *Config, errc chan<- error) 
 			errc <- err
 		}
 	}()
-	return func() { cancel(); <-done }, nil
+	stopTTL := func() {}
+	if dp != nil {
+		stop, err := startTTLResponder(mc.Interfaces, mc.lsrID(cfg.routerID), r.ldp.installed, vpnLabels, &r.ttlReplies)
+		if err != nil {
+			slog.Warn("no ICMP time exceeded for labelled packets: traceroute will not show this hop", "proto", "mpls", "err", err)
+		} else {
+			stopTTL = stop
+		}
+	}
+	return func() { stopTTL(); cancel(); <-done }, nil
 }
 
 // mplsStatus is LDP's status with the VPN labels of the VRFs added.
 func (r *Router) mplsStatus() MPLSStatus {
 	st := r.ldp.Status()
+	st.TTLReplies = r.ttlReplies.Load()
 	if r.vrfs == nil {
 		return st
 	}

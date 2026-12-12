@@ -222,6 +222,7 @@ MSYS_NO_PATHCONV=1 docker run -i --rm --network none --cap-add NET_ADMIN --cap-a
 | Discovery works but the session never reaches `Oper` | The transport address (by default the LSR ID) must be reachable in the IGP and configured on a local interface. TCP 646 must pass, and both ends need the same password. Log lines: `session down`, `rejecting session: no hello adjacency`. |
 | A route has no label | `show mpls ldp bindings P/L`: is there a remote binding from the neighbor that owns the next hop? BGP and default routes never get labels; `host-routes` limits them to /32s. |
 | A VPN route is in the VRF RIB without `*` | No label switched path to the PE: a router on the way runs no LDP, or the PE's loopback is only in the IGP as part of a summary. |
+| `traceroute` shows `*` for an MPLS hop | bgprouter answers for labelled packets itself (`ttl_expired_replies` in `/api/mpls` counts them). Other Linux routers never do. With `-debug`, `ttl exceeded reply` says why one was not sent, for example no ARP entry. See [mpls.md](mpls.md#traceroute). |
 | Labels are exchanged but traffic is dropped | `ip -f mpls route`; `/proc/sys/net/mpls/conf/IF/input` must be 1; a kernel without MPLS logs `kernel MPLS routing not available`. |
 | Small pings pass across the core, large transfers stall | MTU: each label adds 4 bytes. |
 | Route selected (`>`) but not in the kernel (`*` missing) | `-debug` log lines `fib install failed` / `fib install skipped`. MPLS routes are skipped when the kernel has no MPLS. |

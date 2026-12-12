@@ -100,10 +100,30 @@ By default the IP TTL is copied into the label (`mpls ip propagate-ttl`), so cor
 count against it. `no mpls ip propagate-ttl` sends labels with TTL 255 and hides them. The
 setting applies to the whole router, including locally originated packets.
 
-What traceroute shows is limited by Linux:
-- no ICMP "time exceeded" is sent for a labelled packet, so a core hop appears as `*`;
-- popping a label does not copy its TTL into the label underneath, so VPN traces do not
-  count the core at all.
+### Traceroute
+
+Linux drops a labelled packet whose TTL runs out without sending ICMP "time exceeded".
+bgprouter answers instead, on the `mpls ip` interfaces:
+
+- A packet socket, with a kernel filter that passes only labelled packets with TTL 1 or 0,
+  sees the packet the kernel is about to drop.
+- The reply comes from the incoming interface's address and carries the label stack
+  (RFC 4950), which `traceroute -e` prints.
+- It is sent **the way the probe was going** (RFC 3032 section 2.3): under the swapped
+  labels, unlabelled to the next hop after a pop, or routed in the VRF when the top label
+  is one of this router's VPN labels. So it works on a router with no route back to the
+  sender, such as a core router carrying VPN traffic.
+- At most 50 replies a second, so low-TTL floods are not amplified. ICMP errors and later
+  fragments are never answered. `/api/mpls` counts the replies in `ttl_expired_replies`.
+
+It needs no configuration. What a trace still does not show:
+
+- core routers running plain Linux appear as `*`;
+- popping a label does not copy its TTL into the label underneath, so in a VPN trace the
+  far-end routers can be missing or appear at a later hop than they should;
+- only IPv4 is answered, not IPv6 over MPLS (6VPE);
+- a reply that follows the label path takes the long way round, so its round-trip time is
+  higher than the distance to the hop.
 
 ### Explicit null
 

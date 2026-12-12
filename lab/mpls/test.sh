@@ -110,9 +110,19 @@ wait_for 1 "VPN packets carry two labels" "grep -qE 'MPLS \(label [0-9]+, [^)]*\
 wait_for 10 "large packets cross the VPN (fragmented or PMTU)" "ns h1 ping -c2 -W3 -s 1472 192.168.2.10"
 wait_for 10 "TCP across the VPN" "(ns h2 sh -c 'echo hello | timeout 20 nc -l -p 5000' &) ; sleep 1; ns h1 sh -c 'echo | timeout 10 nc 192.168.2.10 5000' | grep -q hello"
 
+echo "== traceroute through labelled paths"
+# only bgprouter answers for labelled packets; the Linux P routers stay silent
+# hop N HOST ARGS...: the address that answered for hop N
+hop() { n=$1 h=$2; shift 2; ns $h traceroute -n -q 1 -w 2 -m 6 "$@" | awk -v n=$n '$1 == n {print $2}'; }
+wait_for 10 "transit: we answer for an expired label (swap)" "[ \"\$(hop 1 pe3 -s 10.255.0.3 10.255.0.2)\" = 10.1.3.1 ]"
+wait_for 10 "penultimate hop: we answer before popping" "hop 2 pe2 -s 10.255.0.2 10.255.0.3 | grep -qE '^10\.1\.[12]\.1\$'"
+wait_for 20 "VPN transit: the reply follows the label stack" "[ \"\$(hop 2 h3 192.168.2.10)\" = 10.1.3.1 ]"
+wait_for 20 "VPN egress: the reply is routed in the VRF" "[ \"\$(hop 2 h3 192.168.1.10)\" = 10.1.3.1 ]"
+wait_for 5 "the replies are counted" "wget -qO- http://127.0.0.1:8179/api/mpls | grep -qE '\"ttl_expired_replies\": *[1-9]'"
+
 echo "== TTL propagation"
-# Linux sends no "time exceeded" for labelled packets and does not copy a popped label's
-# TTL into the label under it, so this uses a single-label path: PE1 -> P -> PE2.
+# The P routers send no "time exceeded" for labelled packets and Linux does not copy a
+# popped label's TTL into the label under it, so this uses a single-label path: PE1 -> P -> PE2.
 hops() { traceroute -n -w 2 -q 1 -m 5 -s 10.255.0.1 10.255.0.2 | tail -n +2 | wc -l; }
 wait_for 20 "the core hop counts against the TTL (propagated)" "[ \$(hops) = 2 ]"
 configure "no mpls ip propagate-ttl"

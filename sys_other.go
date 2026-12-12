@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net"
 	"net/netip"
+	"sync/atomic"
 	"syscall"
 )
 
@@ -52,6 +53,10 @@ func mplsAvailable() bool { return false }
 func newMPLSDataplane() (mplsDataplane, error) { return nil, errNotLinux }
 
 func newLDPNet() ldpNet { return nil }
+
+func startTTLResponder([]string, netip.Addr, func(uint32) (lfibEntry, bool), map[uint32]string, *atomic.Uint64) (func(), error) {
+	return nil, errNotLinux
+}
 
 func mplsPopToVRF(uint32, int, bool) error { return errNotLinux }
 

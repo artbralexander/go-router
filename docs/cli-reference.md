@@ -339,7 +339,7 @@ needs the header `X-Requested-With: bgprouter`.
 | `/api/ospf6` | OSPFv3 state |
 | `/api/isis` | IS-IS adjacencies, database, topology |
 | `/api/bfd` | BFD sessions and counters |
-| `/api/mpls` | LDP discovery, neighbors, bindings and the label forwarding table (404 without MPLS) |
+| `/api/mpls` | LDP discovery, neighbors, bindings, the label forwarding table and `ttl_expired_replies` (404 without MPLS) |
 | `/api/evpn` | EVPN routes, VNIs and the MAC table |
 | `/api/pim` | PIM neighbors, RPs and multicast routes (404 when PIM is off) |
 | `/api/dhcp/leases` | DHCPv4 leases |

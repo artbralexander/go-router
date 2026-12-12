@@ -50,6 +50,7 @@ type MPLSStatus struct {
 	Neighbors  []LDPNbrStatus  `json:"neighbors"`
 	Bindings   []LDPBindStatus `json:"bindings"`
 	Forwarding []lfibEntry     `json:"forwarding"`
+	TTLReplies uint64          `json:"ttl_expired_replies"` // ICMP time exceeded sent for labelled packets
 }
 
 type MPLSIfStatus struct {
@@ -88,6 +89,14 @@ type LDPBindStatus struct {
 	Prefix netip.Prefix       `json:"prefix"`
 	Local  *uint32            `json:"local_label,omitempty"`
 	Remote []LDPRemoteBinding `json:"remote,omitempty"`
+}
+
+// installed returns the kernel's entry for an incoming label.
+func (l *LDP) installed(label uint32) (lfibEntry, bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	e, ok := l.lfib[label]
+	return e, ok
 }
 
 // Status returns a snapshot of the LDP instance.
