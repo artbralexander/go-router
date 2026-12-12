@@ -177,7 +177,12 @@ if [ "${DIRECT:-0}" = 1 ]; then
     # stopped. Site 3 switches while pings run through its VRF, and the others follow it from
     # their caches, because the new key completes a handshake.
     for _ in {1..30}; do run 2 ip route show vrf red | grep -q '10.44.3.1 dev wg-red' && break; sleep 1; done
-    run 3 /lab/router cli -c 'configure terminal' -c 'wireguard mesh' -c 'next-identity key wg2' -c 'next-certificate site2' -c 'rotation-delay 70' -c end >/dev/null
+    # The daemon's API can still be starting: retry, and show the error if it never works.
+    for _ in {1..20}; do
+      run 3 /lab/router cli -c 'configure terminal' -c 'wireguard mesh' -c 'next-identity key wg2' -c 'next-certificate site2' -c 'rotation-delay 70' -c end >/tmp/rotcfg.out 2>&1 && break
+      sleep 1
+    done
+    cat /tmp/rotcfg.out
     addrs 3
     announced() { run "$1" /lab/router cli -c 'show wireguard mesh paths' | grep -q "wg-ctl site $(sid 3) .*next key"; }
     for _ in {1..60}; do announced 2 && announced 4 && break; sleep 1; done

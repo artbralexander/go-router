@@ -141,3 +141,8 @@ On the final code (stale sites drop their direct sessions after `drop-after`, de
 `ROTATE=1` **failed once** in that sequence: the script ended right after the control-tunnel ping check, before
 its first PASS line, and I did not find the cause. Run alone straight after, it passed (0 of 295 and 0 of 294
 pings lost). That is one failure and one pass; the failure is unexplained and may be a flaky lab start.
+
+The `ROTATE=1` step that configures the next key on site 3 now retries and prints the CLI output instead of
+discarding it, so a failure there is visible. After that change `ROTATE=1` passed (0 of 294 pings lost at
+sites 2 and 4). The earlier unexplained failure was not reproduced, so whether this retry addresses it is
+unconfirmed.
