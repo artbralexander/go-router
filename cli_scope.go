@@ -1,0 +1,149 @@
+package main
+
+import (
+	"fmt"
+	"regexp"
+	"slices"
+	"strings"
+)
+
+// Configuration modes are narrowed to what the thing being configured can use:
+// an interface by its type, and a BGP address family by the family. A command that
+// does not apply is left out of '?' and Tab and refused when typed. "no" is not
+// narrowed, so anything that is configured can be removed.
+
+var pppNameRE = regexp.MustCompile(`(?i)^(?:dialer|dial|pppoe|ppp)[0-9]+$`)
+var tunnelNameRE = regexp.MustCompile(`(?i)^(?:tunnel|gre)[0-9]+$`)
+var ethNameRE = regexp.MustCompile(`^eth[0-9]+$`)
+
+// Command words (or "word argument" paths) that each kind of interface does not take.
+var (
+	l2Words      = []string{"switchport", "bridge-group", "channel-group", "lacp", "spanning-tree", "lldp"}
+	pppoeWords   = []string{"source", "ppp"}
+	routedOnly   = slices.Concat(l2Words, pppoeWords, []string{"tunnel"}) // plus encapsulation
+	notInterface = map[string][]string{
+		"physical":     slices.Concat(pppoeWords, []string{"tunnel", "encapsulation"}),
+		"port-channel": slices.Concat(pppoeWords, []string{"tunnel", "encapsulation", "channel-group", "lldp"}),
+		"subinterface": routedOnly,
+		"vlan":         slices.Concat(routedOnly, []string{"encapsulation"}),
+		"bridge":       slices.Concat(routedOnly, []string{"encapsulation"}),
+		"tunnel":       slices.Concat(l2Words, pppoeWords, []string{"encapsulation"}),
+		"PPPoE":        slices.Concat(l2Words, []string{"tunnel", "encapsulation", "ip address"}),
+		"virtual":      slices.Concat(routedOnly, []string{"encapsulation"}),
+		"loopback": slices.Concat(routedOnly, []string{"encapsulation", "mpls", "vrf",
+			"ip nat", "ip igmp", "ipv6 dhcp", "ipv6 nd"}),
+	}
+)
+
+// interfaceKind classifies the interface of an "interface NAME" block. It returns ""
+// when nothing is known about it (not created yet), which narrows nothing.
+func (s *cfgSession) interfaceKind(block *cfgLine) string {
+	name := linuxName(strings.TrimPrefix(block.text, "interface "))
+	has := func(prefixes ...string) bool {
+		for _, l := range block.children {
+			for _, p := range prefixes {
+				if strings.HasPrefix(l.text, p) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	var port *ifaceView
+	ports, _ := s.c.interfaces("")
+	for i, p := range ports {
+		if linuxName(p.Name) == name || slices.ContainsFunc(p.Addrs, func(a string) bool { return strings.HasPrefix(a, name+"/") }) {
+			port, name = &ports[i], linuxName(p.Name) // "interface ADDRESS" selects its owner
+			break
+		}
+	}
+	dialDevice := slices.ContainsFunc(s.tree, func(l *cfgLine) bool {
+		f := strings.Fields(l.text)
+		return len(f) >= 4 && f[0] == "pppoe" && f[1] == "client" && f[3] == name
+	})
+	_, _, sub := subInterface(name)
+	switch {
+	case name == "lo":
+		return "loopback"
+	case sviRE.MatchString(name):
+		return "vlan"
+	case sub:
+		return "subinterface"
+	case poIfRE.MatchString(name):
+		return "port-channel"
+	case bgIfRE.MatchString(name):
+		return "bridge"
+	case dialDevice || pppNameRE.MatchString(name) || has("source interface ", "ppp "):
+		return "PPPoE"
+	case tunnelNameRE.MatchString(name) || has("tunnel "):
+		return "tunnel"
+	case ethNameRE.MatchString(name) || port != nil && port.Physical:
+		return "physical"
+	case port != nil:
+		return "virtual"
+	}
+	return ""
+}
+
+// notInFamily lists what "address-family ..." (the line that entered the mode) refuses.
+func notInFamily(line string) (string, []string) {
+	f := strings.Fields(line)
+	if len(f) < 2 {
+		return "", nil
+	}
+	switch f[1] {
+	case "ipv4":
+		return "the IPv4 address family", []string{"network X:X::X/M"}
+	case "ipv6":
+		return "the IPv6 address family", []string{"network A.B.C.D", "network A.B.C.D/M"}
+	}
+	// VPN and EVPN families only choose neighbors; routes come from the VRFs
+	return "the " + f[1] + " address family", []string{"network", "redistribute"}
+}
+
+// modeGrammar is the grammar of the mode at depth (0 is global), narrowed to the block
+// being configured. what names that block for the refusal message.
+func (s *cfgSession) modeGrammar(depth int) (g *cliNode, what string) {
+	g = iosGrammar()[s.modes[depth]]
+	if depth == 0 || depth > len(s.stack) {
+		return g, ""
+	}
+	var excluded []string
+	switch s.modes[depth] {
+	case modeIf:
+		kind := s.interfaceKind(s.stack[depth-1])
+		excluded, what = notInterface[kind], "a "+kind+" interface"
+	case modeBGPAF, modeBGPVRF:
+		what, excluded = notInFamily(s.stack[depth-1].text)
+	}
+	if len(excluded) == 0 {
+		return g, ""
+	}
+	return prune(g, excluded), what
+}
+
+// prune copies a grammar without the listed words or "word child" paths.
+func prune(n *cliNode, excluded []string) *cliNode {
+	out := *n
+	out.children = nil
+	for _, ch := range n.children {
+		if slices.Contains(excluded, ch.word) {
+			continue
+		}
+		var below []string
+		for _, e := range excluded {
+			if rest, ok := strings.CutPrefix(e, ch.word+" "); ok {
+				below = append(below, rest)
+			}
+		}
+		if below != nil {
+			ch = prune(ch, below)
+		}
+		out.children = append(out.children, ch)
+	}
+	return &out
+}
+
+func errNotHere(what string) error {
+	return fmt.Errorf("%% Command does not apply to %s", what)
+}
