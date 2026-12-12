@@ -92,6 +92,31 @@ subscribers and hosts on their LANs before and after a server reload.
   - Each LAN with `ipv6 address dhcp-pd subnet-id N` gets the N-th /64 of that prefix.
     The RA daemon then advertises it.
 
+## DHCPv6 address server
+
+[Configure a LAN pool](configuration.md#dhcpv6-lan-server) to assign addresses
+to directly connected IPv6 hosts using IA_NA. A static range works on its
+own. A delegated range takes its network bits from the WAN PD client. Both
+serve ordinary Ethernet or VLAN hosts. DHCPv6 relay forwarding is unsupported.
+
+Enable `ipv6 nd ra` on the LAN to advertise a default gateway. When a pool
+is present the router sets the managed-address flag in those advertisements.
+SLAAC remains available, so a host may have both a DHCPv6 and a SLAAC address.
+Clients obtain DNS servers and the search domain through DHCPv6 when configured.
+
+The server identifies each lease by the client DUID and IAID. It reserves
+offers for up to a minute and quarantines declined addresses for ten minutes.
+It supports Rapid Commit, renew, rebind, confirm, release and information
+requests. Configure `ipv6 dhcp database FILE` to retain unexpired bindings
+across restarts. Without a database the server keeps leases in memory.
+
+Check `show ipv6 dhcp binding` or `GET /api/dhcp6/leases` for the interface,
+address, client identifiers, state and expiration. With the built-in input
+drop policy, the firewall allows link-local client traffic from UDP 546 to
+547 on configured pool interfaces. Run `bash lab/verify-dhcp6.sh` after
+building the image with `docker build -t pppoe-codex-lab .` to test untagged
+Ethernet and VLAN clients without PPPoE.
+
 ## DHCPv4 server ([dhcp.go](../dhcp.go))
 
 - One pool per LAN interface (`ip dhcp pool IF`) with an address range, default router,

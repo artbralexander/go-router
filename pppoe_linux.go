@@ -315,22 +315,8 @@ func (p PPPoEConfig) startPDServer(info *ifaceInfo, slot uint32) (func(), error)
 	if err != nil {
 		return nil, err
 	}
-	conn, err := listenUDP6Device(info.Name, 547)
+	conn, err := listenDHCP6Server(info)
 	if err != nil {
-		return nil, err
-	}
-	raw, err := conn.(*net.UDPConn).SyscallConn()
-	if err == nil {
-		var join error
-		err = raw.Control(func(fd uintptr) {
-			join = syscall.SetsockoptIPv6Mreq(int(fd), syscall.IPPROTO_IPV6, syscall.IPV6_JOIN_GROUP, &syscall.IPv6Mreq{Multiaddr: allDHCPServers.As16(), Interface: uint32(info.Index)})
-		})
-		if err == nil {
-			err = join
-		}
-	}
-	if err != nil {
-		conn.Close()
 		return nil, err
 	}
 	lease := &pppPDLease{prefix: p.delegatedPrefix(slot), server: duidLL(parent.HardwareAddr)}

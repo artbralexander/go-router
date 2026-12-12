@@ -684,3 +684,27 @@ func connTTLs(conn net.Conn, ttl, minTTL int) error {
 	}
 	return serr
 }
+
+// Each UDP 547 socket joins All_DHCP_Relay_Agents_and_Servers on a single
+// interface and binds to that device for unicast renewals and replies.
+func listenDHCP6Server(info *ifaceInfo) (net.PacketConn, error) {
+	conn, err := listenUDP6Device(info.Name, 547)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := conn.(*net.UDPConn).SyscallConn()
+	if err == nil {
+		var join error
+		err = raw.Control(func(fd uintptr) {
+			join = syscall.SetsockoptIPv6Mreq(int(fd), syscall.IPPROTO_IPV6, syscall.IPV6_JOIN_GROUP, &syscall.IPv6Mreq{Multiaddr: allDHCPServers.As16(), Interface: uint32(info.Index)})
+		})
+		if err == nil {
+			err = join
+		}
+	}
+	if err != nil {
+		conn.Close()
+		return nil, err
+	}
+	return conn, nil
+}

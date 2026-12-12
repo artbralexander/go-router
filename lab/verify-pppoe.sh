@@ -36,6 +36,12 @@ start() {
           ip -6 addr show dev lan0 scope link | grep -v tentative | grep -q inet6 && break
           sleep 1
         done
+        printf "ipv6 dhcp pool lan0\n address delegated ::100 ::1ff\n!\n" >>/tmp/router.conf
+        cat >/tmp/lease <<\HOOK
+#!/bin/sh
+if [ "$1" = bound ]; then ip -6 addr replace "$ipv6/64" dev eth0 nodad; fi
+HOOK
+        chmod +x /tmp/lease
         printf "interface dial0\n ipv6 dhcp client pd hint ::/56\n!\ninterface lan0\n ipv6 address dhcp-pd subnet-id 7\n ipv6 nd ra\n ipv6 nd ra interval 5\n" >>/tmp/router.conf
       fi
       exec bgprouter -config /tmp/router.conf
@@ -60,7 +66,7 @@ wait_session() {
   return 1
 }
 check_ipv6() {
-  local node addr gw subnet host
+  local node addr gw subnet host lease
   for node in "$client" "$second"; do
     # The order of redial may swap subscriber slots.
     case $(docker exec "$node" ip -4 -o addr show dev dial0) in
@@ -91,6 +97,10 @@ check_ipv6() {
     docker exec "$server" ping -6 -I "$gw" -c1 -W1 "$host"
     docker exec "$node" ip -6 route | grep 'unreachable 2001:db8:100:'
     docker exec "$node" bgprouter cli -c "show wan" | grep -i bound
+    docker exec "$node" ip netns exec host udhcpc6 -i eth0 -f -n -q -t 4 -T 2 -s /tmp/lease
+    lease=$(docker exec "$node" bgprouter cli -c "show ipv6 dhcp binding" | awk -v p="$subnet:" 'index($1,p)==1 && /bound/ {print $1;exit}')
+    test -n "$lease"
+    docker exec "$server" ping -6 -I "$gw" -c1 -W1 "$lease"
     if [[ "$node" == "$client" ]]; then
       docker exec "$node" ip netns exec host ping -6 -c1 -W1 2001:db8:ff::1
     fi

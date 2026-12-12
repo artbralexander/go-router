@@ -25,6 +25,7 @@ type Config struct {
 	BFD             *BFDConfig      `json:"bfd,omitempty"`
 	PIM             *PIMConfig      `json:"pim,omitempty"`
 	EVPN            *EVPNConfig     `json:"evpn"`
+	DHCP6           *DHCP6Config    `json:"dhcp6,omitempty"`
 	DHCP            *DHCPConfig     `json:"dhcp"`
 	RA              *RAConfig       `json:"ra"`
 	Firewall        *FirewallConfig `json:"firewall"`
@@ -534,8 +535,13 @@ func (c *Config) validateServices() error {
 		}
 	}
 	if c.Firewall != nil {
-		if _, err := compileFirewall(c.Firewall); err != nil {
+		if _, err := compileFirewallWithDHCP6(c.Firewall, c.DHCP6); err != nil {
 			return fmt.Errorf("firewall: %w", err)
+		}
+	}
+	if c.DHCP6 != nil {
+		if err := c.DHCP6.validate(c); err != nil {
+			return fmt.Errorf("dhcp6: %w", err)
 		}
 	}
 	if c.DHCP != nil {
@@ -582,7 +588,7 @@ func (c *Config) validateServices() error {
 		}
 	}
 	if c.IPForwarding == nil {
-		f := c.WAN != nil || c.DHCP != nil || c.Firewall != nil
+		f := c.WAN != nil || c.DHCP != nil || c.DHCP6 != nil || c.Firewall != nil
 		c.IPForwarding = &f
 	}
 	return nil

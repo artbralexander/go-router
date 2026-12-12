@@ -686,6 +686,67 @@ this example the subscriber gets `2001:db8:100::/56`, assigns
 `2001:db8:100:7::1/64` to lan0 and advertises `2001:db8:100:7::/64`.
 See [operation and checks](home-router.md#dhcpv6-pd-over-pppoe).
 
+## DHCPv6 LAN server
+
+This standalone example serves directly attached clients on an Ethernet LAN.
+It works equally on a VLAN interface. No WAN, PPPoE, DHCPv4 or prefix
+delegation configuration is required. Bring the interface up first.
+
+```text
+router-id 192.0.2.1
+interface lan0
+ ipv6 address 2001:db8:1::1/64
+ ipv6 nd ra
+!
+ipv6 dhcp pool lan0
+ address range 2001:db8:1::100 2001:db8:1::1ff
+ dns-server 2001:db8:1::53
+ domain-name home.example
+ lease 3600
+!
+ipv6 dhcp database /var/lib/bgprouter/dhcp6.json
+```
+
+Use one pool per LAN. Both endpoints are inclusive and must be in the same
+on-link /64. Use your own IPv6 prefix and DNS server. The DNS list (up to
+eight addresses), search domain and database are optional. The lease is the
+valid lifetime in seconds, from 60 to 31536000, default 3600. The preferred
+lifetime is half that. Use separate files for IPv4 and IPv6 leases.
+
+The JSON equivalent of the example's DHCPv6 section is
+
+```json
+"dhcp6": {
+  "leases_file": "/var/lib/bgprouter/dhcp6.json",
+  "interfaces": [{
+    "name": "lan0",
+    "range_start": "2001:db8:1::100",
+    "range_end": "2001:db8:1::1ff",
+    "dns": ["2001:db8:1::53"],
+    "domain": "home.example",
+    "lease_time": 3600
+  }]
+}
+```
+
+For a LAN numbered by the [WAN PD client](home-router.md#wan-uplink-wango),
+use host IDs in place of full addresses. This works with either an Ethernet
+or a PPPoE uplink. Configure `ipv6 dhcp client pd` on the WAN first.
+
+```text
+interface lan0
+ ipv6 address dhcp-pd subnet-id 7
+ ipv6 nd ra
+!
+ipv6 dhcp pool lan0
+ address delegated ::100 ::1ff
+```
+
+In JSON set `"delegated": true`, `"range_start": "::100"` and
+`"range_end": "::1ff"`. Host IDs must be above ::1, which the router uses.
+The pool waits for a delegated /64 and caps leases at the upstream lifetimes.
+Use `show ipv6 dhcp binding` to check assignments.
+
 ## Home-router services
 
 These cover DHCP, DNS, WAN, router advertisements, NAT and the firewall. Example:
@@ -739,7 +800,7 @@ The JSON keys are the `json:"..."` tags of the structs:
 - `VRFConfig`: [vrf_config.go](../vrf_config.go)
 - `PolicyConfig` and route-maps: [policy.go](../policy.go)
 - `EVPNConfig`: [evpn.go](../evpn.go)
-- DHCP, RA, WAN, DNS and firewall: [dhcp.go](../dhcp.go), [ra.go](../ra.go), [wan.go](../wan.go),
+- DHCP, RA, WAN, DNS and firewall: [dhcp.go](../dhcp.go), [dhcp6_config.go](../dhcp6_config.go), [ra.go](../ra.go), [wan.go](../wan.go),
   [dns.go](../dns.go), [firewall.go](../firewall.go)
 
 [lab/gorouter.json](../lab/gorouter.json) is a complete example covering BGP with policy,
