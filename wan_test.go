@@ -7,6 +7,8 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"reflect"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -219,11 +221,63 @@ func TestWANStaticDNSOverride(t *testing.T) {
 		{Interface: "eth0", Mode: "static", Address: "203.0.113.2"},
 		{Interface: "eth0", PDLAN: []PDLANConf{{Interface: "lan1"}}},
 		{Interface: "eth0", DHCPv6PD: true, PDLength: 80},
+		{Interface: "eth0", Mode: "none"},
+		{Interface: "eth0", Mode: "none", DHCPv6PD: true, Address: "203.0.113.2/24"},
 	}
 	for i, c := range bad {
 		if err := c.validate(); err == nil {
 			t.Errorf("case %d accepted: %+v", i, c)
 		}
+	}
+}
+
+// An IPv6-only uplink: prefix delegation with no "ip address dhcp", with and without a hint.
+func TestWANPrefixDelegationOnly(t *testing.T) {
+	for _, line := range []string{"ipv6 dhcp client pd", "ipv6 dhcp client pd hint ::/56"} {
+		c, err := parseIOS("router-id 192.0.2.1\ninterface eth0\n " + line +
+			"\ninterface lan0\n ipv6 address dhcp-pd subnet-id 1\n")
+		if err != nil {
+			t.Fatalf("%s: %v", line, err)
+		}
+		if c.WAN == nil || c.WAN.Mode != "none" || !c.WAN.DHCPv6PD {
+			t.Fatalf("%s: wan %+v", line, c.WAN)
+		}
+		text := renderIOS(c)
+		wantLines(t, text, " "+line)
+		if strings.Contains(text, "ip address dhcp\n") {
+			t.Fatalf("IPv4 DHCP appeared:\n%s", text)
+		}
+		d, err := parseIOS(text)
+		if err != nil || !reflect.DeepEqual(c.WAN, d.WAN) {
+			t.Fatalf("round trip: %v\n%s", err, text)
+		}
+	}
+}
+
+func TestWANModeNoneStartsNoIPv4(t *testing.T) {
+	w, fib, ops, mu := testWAN(t, &WANConfig{Interface: "eth9", Mode: "none", DHCPv6PD: true})
+	w.open4 = func(string) (net.PacketConn, error) {
+		t.Error("mode none opened a DHCPv4 socket")
+		return nil, errors.New("unused")
+	}
+	w.open6 = func(string) (net.PacketConn, error) { return nil, errors.New("not in this test") }
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- w.Run(ctx) }()
+	waitFor(t, 3*time.Second, "state", func() bool { return w.Status().State == "ipv6-only" })
+	select {
+	case err := <-done:
+		t.Fatalf("Run returned early (%v), which stops the daemon", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(*ops) != 0 || len(fib.routes) != 0 {
+		t.Fatalf("mode none changed addresses or routes: %+v %+v", *ops, fib.routes)
 	}
 }
 

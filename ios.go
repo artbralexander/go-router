@@ -1032,8 +1032,8 @@ func buildIOSGrammar() map[string]*cliNode {
 				kw("client", "Act as an IPv6 DHCP client",
 					kw("pd", "Request prefix delegation",
 						kw("hint", "Requested prefix length",
-							param("X:X::X/M", "Prefix hint, e.g. ::/56").set(pd)).
-							set(pd)))),
+							param("X:X::X/M", "Prefix hint, e.g. ::/56").set(pd))).
+						set(pd))),
 			kw("nd", "IPv6 Neighbor Discovery",
 				kw("ra", "Router advertisement control",
 					kw("interval", "Maximum RA interval",
