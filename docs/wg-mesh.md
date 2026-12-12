@@ -93,7 +93,7 @@ wireguard mesh
  certificate SITE
  site-id 10.255.0.2
  role spoke
- source-interface eth0
+ source-interface GigabitEthernet0/0/0
  endpoint advertise ipv4 dynamic
  trust root-key ROOT_PUBLIC
  anchor 192.0.2.1 port 51820 key ANCHOR_WG_PUBLIC

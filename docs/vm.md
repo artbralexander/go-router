@@ -29,7 +29,7 @@ From PowerShell (the script asks for elevation; `-ExtraNics N` adds private-swit
 vmconnect localhost bgprouter
 ```
 
-Add more network adapters in Hyper-V for routed interfaces. `eth0` takes its address by
+Add more network adapters in Hyper-V for routed interfaces. `GigabitEthernet0/0/0` (the kernel's `eth0`) takes its address by
 DHCP; the other interfaces are left alone for the router configuration.
 
 ## First boot
