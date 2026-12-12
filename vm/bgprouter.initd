@@ -14,4 +14,12 @@ depend() {
 
 start_pre() {
 	mkdir -p /etc/bgprouter
+	# physical ports start up and without addresses; the configuration supplies those
+	for d in /sys/class/net/*; do
+		[ -e "$d/device" ] || continue
+		# ports that existed before sysctl ran still have Alpine's strict default, which
+		# drops DHCP replies to a port without an address
+		echo 0 > "/proc/sys/net/ipv4/conf/${d##*/}/rp_filter"
+		ip link set "${d##*/}" up
+	done
 }

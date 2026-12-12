@@ -40,7 +40,7 @@ expect "# " { send "mkdir -p /mnt && mount /dev/vda /mnt\r" }'
 if [ $mode = shell ]; then
   cat > "$work/shell.exp" <<X
 $login
-expect "# " { send "ssh-keygen -A && /usr/sbin/sshd -o PermitRootLogin=yes; echo SSH READY\r" }
+expect "# " { send "udhcpc -i eth0 -q -n && ssh-keygen -A && /usr/sbin/sshd -o PermitRootLogin=yes; echo SSH READY\r" }
 expect "SSH READY\r\n"
 set timeout -1
 expect eof
