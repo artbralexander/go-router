@@ -36,7 +36,8 @@ type wgLearned struct {
 	version wgVersion
 	from    netip.Addr
 	asn     uint32
-	stale   bool // served from the site cache: no discovery session vouches for it now
+	peerAS  uint32 // the AS of the session it came from, for the configured-anchor check
+	stale   bool   // served from the site cache: no discovery session vouches for it now
 }
 
 // A single worker owns the kernel. BGP and the VRF leaker read immutable
@@ -223,17 +224,32 @@ func (m *wgMesh) receive(s *session, n nlri, a *pathAttrs, now time.Time) {
 	if s.wgIn == nil {
 		s.wgIn = map[netip.Addr]*wgLearned{}
 	}
-	s.wgIn[id] = &wgLearned{site: site, cert: cert, attrs: a, version: v, from: s.peer.addr, asn: wgOrigin(a)}
+	s.wgIn[id] = &wgLearned{site: site, cert: cert, attrs: a, version: v, from: s.peer.addr, asn: wgOrigin(a), peerAS: s.peer.remoteAS()}
 	valid = true
 }
 
-func (m *wgMesh) vpnSource(s *session, a *pathAttrs) bool {
+func (m *wgMesh) vpnSource(s *session, a *pathAttrs) bool { return m.vpnSourceAs(s, a, false) }
+
+// vpnPath is vpnSource for a path already in the RIB. A stale path (its session is gone, see
+// BGP.meshKeeps) no longer needs the sender reachable over wg-ctl, only still known: the
+// sender's site, with a valid certificate, must be in the view.
+func (m *wgMesh) vpnPath(p *bgpPath) bool { return m.vpnSourceAs(p.src, p.Attrs, p.stale) }
+
+func (m *wgMesh) vpnSourceAs(s *session, a *pathAttrs, keep bool) bool {
 	if a == nil {
 		return false
 	}
 	v := m.view.Load()
 	source := v.sites[a.NextHop]
-	if source == nil || !m.canDial(s.peer.addr, s.peer.remoteAS()) || source.asn != a.firstAS() {
+	if source == nil || source.asn != a.firstAS() {
+		return false
+	}
+	if keep {
+		sender := v.sites[s.peer.addr]
+		if sender == nil || (s.peer.remoteAS() != 0 && sender.asn != s.peer.remoteAS()) {
+			return false
+		}
+	} else if !m.canDial(s.peer.addr, s.peer.remoteAS()) {
 		return false
 	}
 	if s.peer.addr != a.NextHop && (!s.peer.cfg.RouteServer || v.sites[s.peer.addr] == nil || v.sites[s.peer.addr].cert.Role != certRoleAnchor) {
@@ -256,7 +272,7 @@ func (m *wgMesh) allowExport(best *bgpPath, s *session) bool {
 		return false
 	}
 	if best.src != nil {
-		return m.cfg.WGMesh.role() == wgRoleAnchor && s.peer.cfg.RouteServerClient && best.src.peer.cfg.overlay() && m.vpnSource(best.src, best.Attrs)
+		return m.cfg.WGMesh.role() == wgRoleAnchor && s.peer.cfg.RouteServerClient && best.src.peer.cfg.overlay() && m.vpnPath(best)
 	}
 	if m.vrfs != nil {
 		for _, v := range m.vrfs.vrfs {

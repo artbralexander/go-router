@@ -119,7 +119,7 @@ func (m *wgMesh) publish(v *wgView) {
 			continue
 		}
 		for _, p := range slices.Clone(d.paths) {
-			if p.src != nil && p.src.peer.cfg.overlay() && !m.vpnSource(p.src, p.Attrs) {
+			if p.src != nil && p.src.peer.cfg.overlay() && !m.vpnPath(p) {
 				b.removePathID(n, p.src, p.rid)
 			}
 		}

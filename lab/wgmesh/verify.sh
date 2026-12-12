@@ -2,6 +2,8 @@
 # Run from the repository root with Git Bash. Requires the standard lab image.
 # DEBUG=1 runs the routers with -debug (the failure dump then shows why discovery routes were rejected).
 # V6=1 uses IPv6 site IDs (fd00:255::N) and IPv6 unicast discovery.
+# CACHE=1 runs the site-cache scenario (all anchors lost) instead of the failure tests; site 3's
+# certificate lives for SHORT seconds (default 420) from the moment the configurations are generated.
 # FRR=1 sends every discovery session through an FRR route server (see verify-frr.sh).
 set -euo pipefail
 export MSYS_NO_PATHCONV=1
@@ -19,7 +21,7 @@ docker volume create "$vol" >/dev/null
 # KEEP=1 leaves the containers up for inspection; remove them with "docker rm -f $(docker ps -aq -f name=bgp-wg-)".
 [ "${KEEP:-0}" = 1 ] || trap cleanup EXIT
 docker network create --internal --subnet 172.29.231.0/24 "$net" >/dev/null
-docker run --rm --network none -v "$root:/src:ro" -v "$vol:/lab" -w /src -e BGPROUTER_WG_LAB=1 -e BGPROUTER_WG_LAB_FRR="${FRR:-0}" -e BGPROUTER_WG_LAB_V6="${V6:-0}" golang:1.24 sh -ec '
+docker run --rm --network none -v "$root:/src:ro" -v "$vol:/lab" -w /src -e BGPROUTER_WG_LAB=1 -e BGPROUTER_WG_LAB_FRR="${FRR:-0}" -e BGPROUTER_WG_LAB_V6="${V6:-0}" -e BGPROUTER_WG_LAB_SHORT="$([ "${CACHE:-0}" = 1 ] && echo "${SHORT:-420}" || echo 0)" golang:1.24 sh -ec '
   go test -count=1 -run ^TestWGMeshLabConfigs$ .
   CGO_ENABLED=0 go build -o /lab/router .'
 for i in 1 2 3; do
@@ -95,6 +97,59 @@ done
 if run 2 ip route show | grep -q '10.44.'; then echo 'VRF leak'; exit 1; fi
 if [ "${V6:-0}" = 1 ]; then ctlping="ping -6 -I $(sid 2) -c 1 -W 1 $(sid 3)"; else ctlping="ping -I $(sid 2) -c 1 -W 1 $(sid 3)"; fi
 if run 2 $ctlping; then echo 'control tunnel allowed ping'; exit 1; fi
+if [ "${CACHE:-0}" = 1 ]; then
+  # Site 2 and 3 learned each other from the anchor. Everything below happens with no anchor.
+  stale() { run "$1" /lab/router cli -c 'show wireguard mesh paths' | grep -q "wg-$2 site $(sid $3) .*no anchor vouches"; }
+  fresh() { ! stale "$@"; }
+  addrs() {
+    for vrf in red blue; do
+      for _ in {1..25}; do run "$1" ip link show "$vrf" &>/dev/null && break; sleep 1; done
+      run "$1" ip addr add "10.44.$1.1/32" dev "$vrf"
+    done
+  }
+  fresh 2 red 3
+  docker stop -t 4 "$tag-1" >/dev/null
+  for _ in {1..30}; do stale 2 red 3 && break; sleep 1; done
+  stale 2 red 3
+  stale 3 red 2
+  run 2 ip route show vrf red | grep -q '10.44.3.1 dev wg-red'
+  # The control tunnel to the anchor ages out after 180 s; the routes must outlive that.
+  run 2 ping -I red -I 10.44.2.1 -c 25 -W 2 10.44.3.1 | grep -q ' 0% packet loss'
+  run 2 ping -I blue -I 10.44.2.1 -c 3 -W 2 10.44.3.1
+  echo 'PASS sites and VPN routes stay, marked stale, when every anchor is gone'
+  # A restart with every anchor down rebuilds the mesh from the cache.
+  docker restart -t 4 "$tag-2" >/dev/null
+  addrs 2
+  for _ in {1..40}; do stale 2 red 3 && break; sleep 1; done
+  stale 2 red 3
+  for _ in {1..40}; do
+    run 2 /lab/router cli -c 'show wireguard mesh paths' | grep -A1 "wg-red site $(sid 3) " | grep -q 'Last handshake 20' && break
+    sleep 1
+  done
+  run 2 /lab/router cli -c 'show wireguard mesh paths' | grep -A1 "wg-red site $(sid 3) " | grep -q 'Last handshake 20'
+  echo 'PASS a restart with every anchor down rebuilds the tunnels from the cache'
+  # An anchor returning replaces the stale sites and routes.
+  docker start "$tag-1" >/dev/null
+  for _ in {1..90}; do ready && fresh 2 red 3 && break; sleep 1; done
+  ready
+  fresh 2 red 3
+  run 2 ping -I red -I 10.44.2.1 -c 3 -W 2 10.44.3.1
+  echo 'PASS fresh advertisements and routes replace the stale ones'
+  # A revoked certificate stops working with no anchor: site 3 revokes site 2 (serial 2).
+  docker stop -t 4 "$tag-1" >/dev/null
+  run 3 ping -I red -I 10.44.3.1 -c 2 -W 2 10.44.2.1
+  run 3 /lab/router cli -c 'configure terminal' -c 'wireguard mesh' -c 'trust revoke serial 2' -c end >/dev/null
+  for _ in {1..30}; do run 3 ip route show vrf red | grep -q '10.44.2.1' || break; sleep 1; done
+  if run 3 ip route show vrf red | grep -q '10.44.2.1'; then echo 'revoked site still routed'; exit 1; fi
+  if run 3 ping -I red -I 10.44.3.1 -c 2 -W 2 10.44.2.1; then echo 'revoked site still answers'; exit 1; fi
+  echo 'PASS a revoked certificate stops working without an anchor'
+  # An expired certificate stops working without an anchor: site 3 expires, site 2 drops it.
+  for _ in {1..420}; do run 2 ip route show vrf red | grep -q '10.44.3.1' || break; sleep 1; done
+  if run 2 ip route show vrf red | grep -q '10.44.3.1'; then echo 'expired site still routed'; exit 1; fi
+  if run 2 ping -I red -I 10.44.2.1 -c 2 -W 2 10.44.3.1; then echo 'expired site still answers'; exit 1; fi
+  echo 'PASS an expired certificate stops working without an anchor'
+  exit 0
+fi
 # Interrupt only the red tunnel. BGP and blue remain up.
 run 2 nft add table inet wg_test
 run 2 nft 'add chain inet wg_test input { type filter hook input priority -40; policy accept; }'

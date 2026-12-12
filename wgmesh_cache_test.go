@@ -224,6 +224,12 @@ func TestWGVPNRoutesOutliveAnchor(t *testing.T) {
 	if !stale {
 		t.Fatal("route kept but not marked stale")
 	}
+	// The control tunnel to the dead anchor ages out: a stale route no longer needs it.
+	m.publish(&wgView{sites: v.sites, control: map[netip.Addr]uint32{}, links: v.links})
+	r.m.drain()
+	if len(r.v.mrib.Selected()) != 1 {
+		t.Fatal("stale route dropped because wg-ctl to its sender went down")
+	}
 	// The site goes away (certificate expired or revoked): publish drops its routes.
 	gone := &wgView{control: map[netip.Addr]uint32{}, links: map[string]map[netip.Addr]int{}}
 	m.publish(gone)

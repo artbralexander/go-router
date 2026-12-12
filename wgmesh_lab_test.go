@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 )
@@ -76,6 +77,11 @@ func TestWGMeshLabConfigs(t *testing.T) {
 		cert := testCert(id, pub, sign, certRoleSpoke, "65000:100", "65000:200")
 		cert.Serial = uint64(i)
 		cert.NotBefore, cert.NotAfter, cert.ASN = time.Now().Add(-time.Hour), time.Now().Add(2*time.Hour), bg.ASN
+		// BGPROUTER_WG_LAB_SHORT=N makes site 3's certificate expire N seconds from now, for the
+		// site-cache scenario (lab/wgmesh/verify.sh with CACHE=1).
+		if short, _ := strconv.Atoi(os.Getenv("BGPROUTER_WG_LAB_SHORT")); short > 0 && i == 3 {
+			cert.NotAfter = time.Now().Add(time.Duration(short) * time.Second)
+		}
 		if i == 1 {
 			m.Role = wgRoleAnchor
 			cert.Role = certRoleAnchor
