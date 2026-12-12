@@ -133,6 +133,10 @@ func (c *cliCtx) showLDPNeighbors() error {
 func (c *cliCtx) showLDPDiscovery() error {
 	return c.withMPLS(func(st MPLSStatus) {
 		fmt.Fprintf(c.out, " Local LDP Identifier:\n    %s\n    Discovery Sources:\n", st.LSRID)
+		if st.Waiting != "" {
+			fmt.Fprintf(c.out, "    %% LDP is not running: %s\n", st.Waiting)
+			return
+		}
 		if len(st.Discovery) == 0 {
 			fmt.Fprintln(c.out, "    % none")
 			return

@@ -40,6 +40,7 @@ type mplsDataplane interface {
 // ---------------------------------------------------------------- status
 
 type MPLSStatus struct {
+	Waiting    string          `json:"waiting,omitempty"` // why LDP is not running yet
 	LSRID      string          `json:"lsr_id,omitempty"`
 	Transport  string          `json:"transport_address,omitempty"`
 	Kernel     bool            `json:"kernel"` // labelled packets can be forwarded
@@ -104,7 +105,7 @@ func (l *LDP) Status() MPLSStatus {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	lo, hi := l.cfg.labelRange()
-	st := MPLSStatus{LSRID: l.id.String(), Transport: l.transport.String(), Kernel: l.dp != nil, LabelMin: lo, LabelMax: hi,
+	st := MPLSStatus{Waiting: l.waiting, LSRID: l.id.String(), Transport: l.transport.String(), Kernel: l.dp != nil, LabelMin: lo, LabelMax: hi,
 		Interfaces: []MPLSIfStatus{}, Discovery: []LDPAdjStatus{}, Neighbors: []LDPNbrStatus{}, Bindings: []LDPBindStatus{}, Forwarding: []lfibEntry{}}
 	for _, n := range l.cfg.Interfaces {
 		st.Interfaces = append(st.Interfaces, MPLSIfStatus{Name: n, Up: l.ifaces[n] != nil})
