@@ -43,9 +43,15 @@ func (p PPPoEConfig) command(pppd, options string) []string {
 		"refuse-pap", "refuse-eap", "refuse-mschap", "refuse-mschap-v2",
 		"noipdefault", "mtu", "1492", "mru", "1492",
 		"lcp-echo-interval", "10", "lcp-echo-failure", "3"}
+	if p.RejectDNS {
+		args = append(args, "noresolvconf")
+	}
+	if options != "" {
+		args = append(args, "file", options)
+	}
 	if p.IPv6 {
 		args = append(args, "+ipv6", "ipv6cp-accept-local")
-		if p.DefaultRoute {
+		if p.DefaultRoute && p.VRF == "" {
 			args = append(args, "defaultroute6")
 		} else {
 			args = append(args, "nodefaultroute6")
@@ -53,10 +59,50 @@ func (p PPPoEConfig) command(pppd, options string) []string {
 	} else {
 		args = append(args, "noipv6")
 	}
-	if p.DefaultRoute {
+	if p.DefaultRoute && p.VRF == "" {
 		return append(args, "defaultroute")
 	}
 	return append(args, "nodefaultroute")
+}
+
+// pppd runs net-pre-up synchronously before IPCP and IPv6CP, including
+// each concentrator redial. Never let pppd install a VRF default in main.
+func (p PPPoEConfig) writeOptions(base string) (string, error) {
+	opts := ""
+	if p.Role == "server" {
+		opts = pppoeServerOptions
+		if p.IPv6Pool != "" {
+			opts += "+ipv6\n"
+		} else {
+			opts += "noipv6\n"
+		}
+	}
+	if p.VRF != "" {
+		hook := func(name, body string) error {
+			path := base + "-" + name
+			opts += name + "-script " + path + "\n"
+			return os.WriteFile(path, []byte("#!/bin/sh\nPATH=/usr/sbin:/usr/bin:/sbin:/bin\n"+body+"\n"), 0700)
+		}
+		// validIfname excludes single quotes.
+		vrf := "'" + p.VRF + "'"
+		if err := hook("net-pre-up", `ip link set dev "$IFNAME" master `+vrf+` || kill -TERM "$PPPD_PID"`); err != nil {
+			return "", err
+		}
+		if p.DefaultRoute {
+			for name, family := range map[string]string{"ip-up": "-4", "ipv6-up": "-6"} {
+				if family == "-6" && !p.IPv6 {
+					continue
+				}
+				if err := hook(name, "ip "+family+` route add default dev "$IFNAME" vrf `+vrf); err != nil {
+					return "", err
+				}
+			}
+		}
+	}
+	if opts == "" {
+		return "", nil
+	}
+	return base, os.WriteFile(base, []byte(opts), 0600)
 }
 
 func startPPPoE(parent context.Context, entries []PPPoEConfig) ([]*pppoeWorker, func(), error) {
@@ -70,44 +116,25 @@ func startPPPoE(parent context.Context, entries []PPPoEConfig) ([]*pppoeWorker, 
 	if err != nil {
 		return nil, nil, err
 	}
-	options := make(map[bool]string)
-	cleanup := func() {
-		for _, name := range options {
-			if name != "" {
-				os.Remove(name)
+	dir, err := os.MkdirTemp("", "bgprouter-pppoe-")
+	if err != nil {
+		return nil, nil, err
+	}
+	cleanup := func() { _ = os.RemoveAll(dir) }
+	options := map[string]string{}
+	for i, p := range entries {
+		if p.Role == "server" {
+			if _, err := exec.LookPath("pppoe-server"); err != nil {
+				cleanup()
+				return nil, nil, err
 			}
 		}
-	}
-	for _, p := range entries {
-		if p.Role != "server" {
-			continue
-		}
-		dual := p.IPv6Pool != ""
-		mode := "noipv6"
-		if dual {
-			mode = "+ipv6"
-		}
-		if options[dual] != "" {
-			continue
-		}
-		if _, err := exec.LookPath("pppoe-server"); err != nil {
-			cleanup()
-			return nil, nil, err
-		}
-		f, err := os.CreateTemp("", "bgprouter-pppoe-*")
+		file, err := p.writeOptions(dir + "/" + strconv.Itoa(i))
 		if err != nil {
 			cleanup()
 			return nil, nil, err
 		}
-		options[dual] = f.Name()
-		_, err = f.WriteString(pppoeServerOptions + mode + "\n")
-		if closeErr := f.Close(); err == nil {
-			err = closeErr
-		}
-		if err != nil {
-			cleanup()
-			return nil, nil, err
-		}
+		options[p.Interface] = file
 	}
 	ctx, cancel := context.WithCancel(parent)
 	var wg sync.WaitGroup
@@ -117,7 +144,7 @@ func startPPPoE(parent context.Context, entries []PPPoEConfig) ([]*pppoeWorker, 
 		workers = append(workers, w)
 		dual := p.IPv6Pool != ""
 		wg.Add(1)
-		go func() { defer wg.Done(); w.run(ctx, pppd, options[dual]) }()
+		go func() { defer wg.Done(); w.run(ctx, pppd, options[p.Interface]) }()
 		if p.IPv6 || dual {
 			wg.Add(1)
 			go func() { defer wg.Done(); w.watchIPv6(ctx) }()
@@ -332,7 +359,7 @@ func (p PPPoEConfig) startPDServer(info *ifaceInfo, slot uint32) (func(), error)
 		if add {
 			op = "add"
 		}
-		out, err := exec.Command("ip", "-6", "route", op, lease.prefix.String(), "dev", info.Name, "proto", "static", "metric", "1024").CombinedOutput()
+		out, err := pppRoute(p.VRF, op, lease.prefix.String(), "dev", info.Name, "proto", "static", "metric", "1024").CombinedOutput()
 		if err != nil {
 			return fmt.Errorf("ip route %s %s: %w %s", op, lease.prefix, err, out)
 		}
@@ -384,12 +411,19 @@ func (p PPPoEConfig) startPDServer(info *ifaceInfo, slot uint32) (func(), error)
 	return func() { conn.Close(); <-done }, nil
 }
 
-func pppPDDiscard(prefix netip.Prefix, add bool) error {
+func pppRoute(vrf string, args ...string) *exec.Cmd {
+	if vrf != "" {
+		args = append(args, "vrf", vrf)
+	}
+	return exec.Command("ip", append([]string{"-6", "route"}, args...)...)
+}
+
+func pppPDDiscard(prefix netip.Prefix, add bool, vrf string) error {
 	op := "del"
 	if add {
 		op = "add"
 	}
-	out, err := exec.Command("ip", "-6", "route", op, "unreachable", prefix.String(), "proto", "static", "metric", "42760").CombinedOutput()
+	out, err := pppRoute(vrf, op, "unreachable", prefix.String(), "proto", "static", "metric", "42760").CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("ip route %s: %w %s", op, err, out)
 	}

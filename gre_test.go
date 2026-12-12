@@ -106,3 +106,28 @@ func TestGRECreateFailure(t *testing.T) {
 		}
 	}
 }
+
+func TestGRETransportVRF(t *testing.T) {
+	if _, err := parseIOS(greIOS + " tunnel vrf missing\n"); err == nil {
+		t.Fatal("undefined transport")
+	}
+	c, err := parseIOS(greIOS + ` tunnel vrf transit
+ vrf forwarding blue
+!
+vrf definition blue
+!
+vrf definition transit
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := parseIOS(renderIOS(c))
+	if err != nil || !reflect.DeepEqual(c.Interfaces, d.Interfaces) {
+		t.Fatal(err, renderIOS(c))
+	}
+	var cmds []string
+	err = d.Interfaces[0].GRE.create("Tunnel1", func(args ...string) ([]byte, error) { cmds = append(cmds, strings.Join(args, " ")); return nil, nil })
+	if err != nil || !strings.Contains(cmds[0], "dev transit") || d.Interfaces[0].VRF != "blue" {
+		t.Fatal(err, cmds)
+	}
+}

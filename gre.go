@@ -12,6 +12,7 @@ import (
 
 // GREConfig describes the IPv4 underlay. InterfaceConf carries the inner addresses.
 type GREConfig struct {
+	VRF         string  `json:"vrf,omitempty"`
 	Source      string  `json:"source"`
 	Destination string  `json:"destination"`
 	Key         *uint32 `json:"key,omitempty"`
@@ -88,6 +89,7 @@ func greGrammar() *cliNode {
 	}
 	return kw("tunnel", "Point-to-point tunnel",
 		kw("mode", "Encapsulation", kw("gre", "Generic Routing Encapsulation", kw("ip", "IPv4 transport").set(apply(func(*GREConfig, string) {})))),
+		kw("vrf", "Outer routing table", param("WORD", "Transport VRF").set(apply(func(g *GREConfig, s string) { g.VRF = s }))),
 		kw("source", "Outer source", param("A.B.C.D", "Local address").set(apply(func(g *GREConfig, s string) { g.Source = s }))),
 		kw("destination", "Outer destination", param("A.B.C.D", "Remote address").set(apply(func(g *GREConfig, s string) { g.Destination = s }))),
 		kw("ttl", "Outer TTL", param("<1-255>", "Hop limit").set(apply(func(g *GREConfig, s string) { g.TTL = atoi(s) }))),
@@ -97,6 +99,9 @@ func greGrammar() *cliNode {
 
 func (g *GREConfig) lines() []string {
 	lines := []string{"tunnel mode gre ip", "tunnel source " + g.Source, "tunnel destination " + g.Destination}
+	if g.VRF != "" {
+		lines = append(lines, "tunnel vrf "+g.VRF)
+	}
 	if g.Key != nil {
 		lines = append(lines, fmt.Sprintf("tunnel key %d", *g.Key))
 	}
@@ -172,6 +177,9 @@ func startGRE(interfaces []InterfaceConf, run l2Runner) (func(), error) {
 
 func (g *GREConfig) create(name string, run l2Runner) error {
 	args := []string{"add", "name", name, "type", "gre", "local", g.Source, "remote", g.Destination}
+	if g.VRF != "" {
+		args = append(args, "dev", g.VRF)
+	}
 	if g.Key != nil {
 		args = append(args, "key", strconv.FormatUint(uint64(*g.Key), 10))
 	}

@@ -23,6 +23,7 @@ import (
 // ============================================================================
 
 type WANConfig struct {
+	rejectDNS bool
 	pppParent string      // Ethernet device used for DUID-LL on a MAC-less PPP link
 	Interface string      `json:"interface"`
 	Mode      string      `json:"mode"`    // dhcp (default) | static | pppoe
@@ -130,6 +131,19 @@ type WAN struct {
 	dns4  []netip.Addr
 	dns6  []netip.Addr
 	lease *dhcpcLease
+}
+
+func (r *Router) newRouterWAN(c *Config) *WAN {
+	name := c.interfaceVRF(c.WAN.Interface)
+	for _, p := range c.PPPoE {
+		if p.Device == c.WAN.Interface && p.VRF != "" {
+			name = p.VRF
+		}
+	}
+	if name != "" {
+		return newWAN(c.WAN, r.vrfs.byName[name].mrib)
+	}
+	return newWAN(c.WAN, r.mrib)
 }
 
 func newWAN(cfg *WANConfig, mrib *MainRIB) *WAN {
@@ -470,6 +484,8 @@ func (w *WAN) bind(l *dhcpcLease) {
 	}
 	if l.Router.IsValid() {
 		w.mrib.Set(&Route{Prefix: netip.MustParsePrefix("0.0.0.0/0"), NextHop: l.Router, Proto: "dhcp", Distance: distDHCP})
+	} else {
+		w.mrib.Delete("dhcp", netip.MustParsePrefix("0.0.0.0/0"))
 	}
 	w.mu.Lock()
 	w.lease = l
@@ -675,12 +691,13 @@ func subPrefix(p netip.Prefix, id uint32) (netip.Prefix, error) {
 }
 
 type dhcp6Client struct {
-	conn   net.PacketConn
-	ifname string
-	duid   []byte
-	iaid   uint32
-	hint   int
-	start  time.Time
+	rejectDNS bool
+	conn      net.PacketConn
+	ifname    string
+	duid      []byte
+	iaid      uint32
+	hint      int
+	start     time.Time
 }
 
 func duidLL(mac net.HardwareAddr) []byte {
@@ -695,7 +712,9 @@ func (c *dhcp6Client) msg(typ uint8, server []byte, ia *iaPD) *dh6Msg {
 	}
 	el := min(time.Since(c.start)/(10*time.Millisecond), 0xffff)
 	m.add(o6Elapsed, binary.BigEndian.AppendUint16(nil, uint16(el)))
-	m.add(o6ORO, binary.BigEndian.AppendUint16(nil, o6DNS))
+	if !c.rejectDNS {
+		m.add(o6ORO, binary.BigEndian.AppendUint16(nil, o6DNS))
+	}
 	m.add(o6IAPD, encodeIAPD(c.iaid, ia, c.hint))
 	return m
 }
@@ -763,7 +782,7 @@ func (w *WAN) applyPD(ia *iaPD, remove bool) []string {
 	// follow the PPP default route back to the delegating router.
 	ownsRoute := w.pdDiscard == ia.Prefix
 	if w.cfg.Mode == "pppoe" && ia.Prefix.Bits() < 64 && ((remove && ownsRoute) || (!remove && !ownsRoute)) {
-		if err := pppPDDiscard(ia.Prefix, !remove); err != nil {
+		if err := pppPDDiscard(ia.Prefix, !remove, w.mrib.name); err != nil {
 			w.log.Warn("PD aggregate route", "prefix", ia.Prefix, "err", err)
 		} else if remove {
 			w.pdDiscard = netip.Prefix{}
@@ -804,7 +823,7 @@ func (w *WAN) runPDOverPPP(ctx context.Context) {
 	for ctx.Err() == nil {
 		w.setPD("waiting for IPv6CP", nil, nil)
 		info, err := resolveIface6(w.cfg.Interface)
-		if err != nil || !info.LL.IsValid() {
+		if err != nil || !info.LL.IsValid() || ifaceMaster(w.cfg.Interface) != w.mrib.name {
 			sleepCtx(ctx, time.Second)
 			continue
 		}
@@ -852,7 +871,7 @@ func (w *WAN) runPDOn(ctx context.Context, zone string) {
 		w.setPD("error: "+err.Error(), nil, nil)
 		return
 	}
-	c := &dhcp6Client{conn: conn, ifname: zone, duid: duidLL(mac), iaid: 1, hint: w.cfg.PDLength}
+	c := &dhcp6Client{conn: conn, ifname: zone, duid: duidLL(mac), iaid: 1, rejectDNS: w.cfg.rejectDNS, hint: w.cfg.PDLength}
 	backoff := time.Second
 	for ctx.Err() == nil {
 		w.setPD("soliciting", nil, nil)
@@ -877,6 +896,9 @@ func (w *WAN) runPDOn(ctx context.Context, zone string) {
 func (w *WAN) bindPD(ia *iaPD, dns []netip.Addr) {
 	lans := w.applyPD(ia, false)
 	w.mu.Lock()
+	if w.cfg.rejectDNS {
+		dns = nil
+	}
 	w.dns6 = dns
 	w.mu.Unlock()
 	w.setPD("bound", ia, lans)

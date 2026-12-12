@@ -257,6 +257,7 @@ checks for MPLS forwarding.
 | [rstp.go](rstp.go), [rstp_pkt.go](rstp_pkt.go), [rstp_agent.go](rstp_agent.go), [rstp_linux.go](rstp_linux.go) | RSTP (802.1w): pure engine (tests wire several into a network), BPDU codec, agent that drives it from sysfs and sets kernel port states. Needs a real kernel (`stp_state 2`); lab in `lab/rstp` boots the VM image under QEMU. |
 | [gre.go](gre.go), [gre_test.go](gre_test.go), [lab/gre.sh](lab/gre.sh) | GRE interface grammar, validation, Linux iproute2 lifecycle, unit and dual-stack traffic tests. |
 | [iface_names.go](iface_names.go) | Cisco/Linux interface name mapping at the text boundary (`parseIOS`/`renderIOS`, CLI JSON); dot1q subinterfaces `ethN.M`. |
+| [lab/vrf-access.sh](lab/vrf-access.sh) | DHCP, GRE and PPPoE traffic across separate transport and service VRFs. |
 | dhcp, dns, ra, wan, firewall `.go` | Home-router services. |
 
 ## How things fit together

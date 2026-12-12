@@ -108,6 +108,12 @@ The equivalent JSON interface entry is
  "gre":{"source":"192.0.2.1","destination":"192.0.2.2","key":42,"ttl":64,"mtu":1400}}
 ```
 
+Use `tunnel vrf transit` under `interface Tunnel1` to look up the outer
+destination in VRF `transit`. Set `vrf forwarding blue` on the same tunnel
+for the inner addresses. In JSON these are `gre.vrf` and the interface's
+`vrf` respectively. Each defaults independently to the global table.
+Define both VRFs and put the outer source interface in `transit`.
+
 Only the two distinct unicast endpoints are required. GRE over IPv4 is the
 default tunnel mode. Assign the source locally and keep a route to the
 destination outside the tunnel. Use a free name such as `Tunnel1`. Linux
@@ -684,8 +690,8 @@ Global commands, one role per Ethernet or VLAN interface. See
 [PPPoE setup](home-router.md#pppoe) for the required CHAP file and Linux devices.
 
 ```text
-pppoe client INTERFACE PPP_DEVICE USERNAME [ipv6] [default-route]
-pppoe server INTERFACE LOCAL_IPV4 FIRST_IPV4 SESSION_COUNT [ipv6 POOL_PREFIX [pd PD_POOL LENGTH]]
+pppoe client INTERFACE PPP_DEVICE USERNAME [ipv6] [default-route] [reject-dns] [vrf NAME]
+pppoe server INTERFACE LOCAL_IPV4 FIRST_IPV4 SESSION_COUNT [ipv6 POOL_PREFIX [pd PD_POOL LENGTH]] [vrf NAME]
 ```
 
 For example, dial an ISP on VLAN 7 and serve subscribers on a separate port.
@@ -706,7 +712,29 @@ The equivalent JSON field is
 ]
 ```
 
-Give each client an unused device name. Only one may request a default route.
+Give each client an unused device name. Only one per VRF may request a default route.
+
+The final `vrf NAME` (JSON `vrf`) selects the PPP session table for a
+client or all subscribers on a server. It defaults to the global table.
+The parent keeps its own VRF. For example, with both VRFs defined,
+
+```text
+interface eth0
+ vrf forwarding transit
+!
+pppoe client eth0 dial0 alice ipv6 default-route reject-dns vrf blue
+pppoe server eth1 10.20.0.1 10.20.0.2 32 vrf blue
+```
+
+Alternatively set `vrf forwarding blue` on `interface dial0`. If you use
+both forms they must agree. The dial device gets addresses from PPP.
+
+Use `reject-dns` (JSON `"reject_dns":true`, client only) to ignore provider
+DNS. By default the router accepts DHCPv6-PD DNS and does not request IPCP
+DNS. With rejection enabled it skips the DHCPv6 DNS request, ignores DNS
+even on renewal and passes `noresolvconf` to pppd. Configured DNS remains
+available.
+
 The server allocates consecutive addresses starting at FIRST_IPV4, with one
 address per session (1 to 4096). Keep pools and local addresses disjoint.
 

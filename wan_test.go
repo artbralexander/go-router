@@ -365,3 +365,85 @@ func TestWriteSysctlPath(t *testing.T) {
 		t.Fatal("writing a missing sysctl succeeded")
 	}
 }
+
+func TestWANVRFRoutes(t *testing.T) {
+	c, err := parseIOS(`router-id 192.0.2.1
+vrf definition transit
+!
+interface wan
+ vrf forwarding transit
+ ip address dhcp
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stub, fib, _, _ := testWAN(t, c.WAN)
+	r := &Router{mrib: newMainRIB(nil), vrfs: &VRFs{byName: map[string]*VRF{"transit": {mrib: stub.mrib}}}}
+	w := r.newRouterWAN(c)
+	w.setAddr, w.delAddr = stub.setAddr, stub.delAddr
+	lease := &dhcpcLease{IP: netip.MustParsePrefix("192.0.2.2/24"), Router: netip.MustParseAddr("192.0.2.1"), Lease: time.Hour}
+	w.bind(lease)
+	def := netip.MustParsePrefix("0.0.0.0/0")
+	if _, ok := r.mrib.Lookup(lease.Router); ok || fib.routes[def].NextHop != lease.Router {
+		t.Fatal("wrong gateway table")
+	}
+	w.unbind(lease)
+	if _, ok := fib.routes[def]; ok {
+		t.Fatal("gateway survived lease loss")
+	}
+}
+
+func TestPPPoEVRFRejectDNS(t *testing.T) {
+	c, err := parseIOS(`router-id 192.0.2.1
+vrf definition blue
+!
+vrf definition transit
+!
+interface access
+ vrf forwarding transit
+!
+interface dial0
+ vrf forwarding blue
+ ipv6 dhcp client pd hint ::/56
+!
+pppoe client access dial0 alice ipv6 default-route reject-dns
+pppoe client other dial1 bob default-route
+pppoe server lan 10.1.0.1 10.1.0.2 1 ipv6 2001:db8::/64 pd 2001:db8:1::/56 56 vrf blue
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := parseIOS(renderIOS(c))
+	if err != nil {
+		t.Fatal(err, renderIOS(c))
+	}
+	entries, err := d.pppSessions()
+	if err != nil || entries[0].VRF != "blue" || entries[2].VRF != "blue" || !d.WAN.rejectDNS || d.PPPoE[0].VRF != "" {
+		t.Fatal(err, entries)
+	}
+	v := newMainRIB(nil)
+	v.name = "blue"
+	r := &Router{mrib: newMainRIB(nil), vrfs: &VRFs{byName: map[string]*VRF{"blue": {mrib: v}}}}
+	w := r.newRouterWAN(d)
+	if w.mrib != v {
+		t.Fatal("wrong PPP RIB")
+	}
+	cl := dhcp6Client{rejectDNS: d.WAN.rejectDNS}
+	if cl.msg(dh6Renew, nil, nil).get(o6ORO) != nil {
+		t.Fatal("requested DNS")
+	}
+	ia := &iaPD{Prefix: netip.MustParsePrefix("2001:db8::/64"), Valid: time.Hour}
+	dns := []netip.Addr{netip.MustParseAddr("2001:db8::53")}
+	w.bindPD(ia, dns)
+	if len(w.Status().DNS) > 0 {
+		t.Fatal("accepted unsolicited DNS")
+	}
+	w.cfg.DNS = []string{"192.0.2.53"}
+	if got := w.Status().DNS; len(got) != 1 || got[0] != "192.0.2.53" {
+		t.Fatal(got)
+	}
+	d.PPPoE[1].VRF = "blue"
+	if _, err := d.pppSessions(); err == nil {
+		t.Fatal("two defaults in blue")
+	}
+}

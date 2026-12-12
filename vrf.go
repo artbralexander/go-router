@@ -544,16 +544,67 @@ func vrfConnectedFilter(cfg *Config) func(string) bool {
 	return func(ifn string) bool { return !names[ifn] && !names[ifaceMaster(ifn)] }
 }
 
-// startVRFs creates the VRF devices, L3VNIs, RIBs and BGP instances. It must
+// Create all transport VRFs before GRE, regardless of declaration order.
+type routerLinks struct {
+	vrfDataplane
+	indices map[string]int
+}
+
+func startRouterLinks(cfg *Config) (*routerLinks, func(), error) {
+	indices := map[string]int{}
+	var dp vrfDataplane
+	var err error
+	var created []string
+	cleanup := func() {
+		for _, name := range created {
+			_ = dp.DeleteVRF(name)
+		}
+	}
+	if len(cfg.VRFs) > 0 {
+		dp, err = newVRFDataplane()
+		if err != nil {
+			return nil, nil, err
+		}
+		for i, v := range cfg.VRFs {
+			if indices[v.Name], err = dp.EnsureVRF(v.Name, v.tableID(i)); err != nil {
+				cleanup()
+				return nil, nil, fmt.Errorf("vrf %s: %w", v.Name, err)
+			}
+			created = append(created, v.Name)
+		}
+	}
+	stop, err := startGRE(cfg.Interfaces, execRunner)
+	if err != nil {
+		cleanup()
+		return nil, nil, fmt.Errorf("GRE: %w", err)
+	}
+	for _, ic := range cfg.Interfaces {
+		if cfg.dialDevice(ic.Name) {
+			continue
+		}
+		if ic.VRF != "" {
+			err := dp.Enslave(ic.Name, indices[ic.VRF])
+			if err != nil {
+				stop()
+				cleanup()
+				return nil, nil, fmt.Errorf("vrf %s interface %s: %w", ic.VRF, ic.Name, err)
+			}
+		}
+		for _, a := range ic.Addresses {
+			if err := addrReplace(ic.Name, netip.MustParsePrefix(a), 0, 0); err != nil {
+				slog.Warn("interface address", "if", ic.Name, "addr", a, "err", err)
+			}
+		}
+	}
+	return &routerLinks{dp, indices}, func() { stop(); cleanup() }, nil
+}
+
+// startVRFs creates L3VNIs, RIBs and BGP instances. It must
 // run before the default BGP instance starts (it installs the leak hooks).
 // The returned function tears the dataplane down again.
-func (r *Router) startVRFs(ctx context.Context, cfg *Config, errc chan<- error) (func(), error) {
+func (r *Router) startVRFs(ctx context.Context, cfg *Config, errc chan<- error, dp *routerLinks) (func(), error) {
 	if len(cfg.VRFs) == 0 {
 		return func() {}, nil
-	}
-	dp, err := newVRFDataplane()
-	if err != nil {
-		return nil, fmt.Errorf("vrf dataplane: %w", err)
 	}
 	var vtep netip.Addr
 	if cfg.EVPN != nil {
@@ -602,26 +653,9 @@ func (r *Router) startVRFs(ctx context.Context, cfg *Config, errc chan<- error) 
 			done()
 			return nil, fmt.Errorf("vrf %s: %w", name, err)
 		}
-		idx, err := dp.EnsureVRF(name, p.table)
-		if err != nil {
-			done()
-			return nil, fmt.Errorf("vrf %s: %w", name, err)
-		}
-		cleanup = append(cleanup, func() { _ = dp.DeleteVRF(name) })
+		idx := dp.indices[name]
+
 		v := &VRF{cfg: vc, p: p, name: name, idx: idx, rmac: routerMAC(cfg.routerID)}
-		for _, ic := range cfg.Interfaces {
-			if ic.VRF == name {
-				if err := dp.Enslave(ic.Name, idx); err != nil {
-					m.log.Warn("enslave", "vrf", name, "if", ic.Name, "err", err)
-				}
-				// enslaving cycles the link, which can drop IPv6 addresses: apply them again
-				for _, a := range ic.Addresses {
-					if err := addrReplace(ic.Name, netip.MustParsePrefix(a), 0, 0); err != nil {
-						m.log.Warn("interface address", "if", ic.Name, "addr", a, "err", err)
-					}
-				}
-			}
-		}
 		if vc.VNI != 0 {
 			if v.brIdx, v.vxIdx, err = dp.EnsureL3VNI(idx, vc.VNI, vtep, v.rmac); err != nil {
 				done()

@@ -5,6 +5,15 @@ address from the ISP, numbers the LAN, hands out addresses, answers DNS, and run
 stateful firewall with NAT. The syntax is in [configuration.md](configuration.md#home-router-services);
 [ios_test.go](../ios_test.go) (`homeRouterIOS`) is a complete example.
 
+## Services in VRFs
+
+Apply `vrf forwarding NAME` to each WAN or LAN interface. DHCPv4 and
+DHCPv6 pools follow their named LAN. The single WAN client installs its
+IPv4 gateway in its own VRF. Its DHCPv6 client requests a delegated prefix
+(IA_PD). The Ethernet DHCPv6 server leases individual addresses (IA_NA).
+Keep delegated LANs in the WAN or PPP session VRF unless you provide
+routing between tables. DNS forwarding remains a shared service.
+
 ## PPPoE
 
 The [PPPoE commands](configuration.md#pppoe) use the Linux PPPoE and PPP
@@ -44,6 +53,12 @@ inherit them. Check `ip -6 addr show dev dial0` and `ip -6 route`.
 
 The client can request a kernel default route from pppd, which leaves an
 existing default route in place.
+For a named session VRF, pppd 2.5.1 runs a generated net-pre-up script
+before address negotiation on every connection. The client uses ip-up
+and ipv6-up scripts for requested defaults in that VRF. The scripts
+replace the corresponding system hooks and need an executable temporary
+directory. Subscriber PD routes and the client's discard route also use
+the session VRF. Discovery stays on the specified Ethernet or VLAN port.
 PPP routes are managed outside the router RIB. Configure forwarding, firewall
 and NAT separately as needed. Use the client's PPP device for egress rules.
 A full configuration reload stops the helpers and drops their sessions.

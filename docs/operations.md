@@ -177,6 +177,16 @@ What the checks cover:
 - **VRFs:** type-5 routes with pings; VPNv4/VPNv6 exchange and import.
 - **Stability:** IS-IS LSPs stop changing.
 
+## VRF access lab
+
+Build with `docker build -t vrf-access-test .` and run the isolated
+DHCP, GRE and PPPoE test from the repository root on a Linux Docker host
+with PPP and VRF support.
+
+```sh
+docker run --rm --network none --privileged -v "$PWD/lab:/checks:ro" --entrypoint sh vrf-access-test /checks/vrf-access.sh
+```
+
 ## GRE tunnels
 
 Linux needs GRE support, iproute2 and network administration privileges.
@@ -199,6 +209,9 @@ MSYS_NO_PATHCONV=1 docker run -i --rm --network none --cap-add NET_ADMIN --cap-a
 
 | Symptom | Where to look |
 |---|---|
+| DHCP binds but traffic uses the wrong table | Check `ip link show master transit` and `ip route show vrf transit`. Startup fails if a configured VRF member cannot be attached. Check the interface name and creation order. |
+| PPP session missing from blue | Verify pppd supports net-pre-up-script, the temporary directory permits execution and `ip link show master blue` includes the dial device. Check both `ip route show vrf blue` and `ip -6 route show vrf blue`. |
+| GRE with a transport VRF has no replies | Check `ip route get 192.0.2.2 vrf transit` and `ip -d link show Tunnel1`. The tunnel's master selects the inner table. |
 | GRE up but no replies | Check `ip route get 192.0.2.2` for an underlay path, reverse the endpoints on the peer, match the keys and allow IP protocol 47. If only large packets fail, check the [tunnel MTU](configuration.md#point-to-point-gre). |
 | BGP session flaps with "UPDATE Message Error" | The peer's log says which attribute it rejected. Check the families both sides activate. |
 | Route selected (`>`) but not in the kernel (`*` missing) | `-debug` log lines `fib install failed` / `fib install skipped`. MPLS routes are skipped when the kernel has no MPLS. |
