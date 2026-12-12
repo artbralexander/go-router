@@ -1033,7 +1033,8 @@ configuration, so a change that locks you out is undone by a reboot. `show runni
 shows what runs; `show startup-config` shows what is saved. The web UI and the HTTP API
 (`POST /api/config`) still save immediately; the CLI posts with `?save=0` and saves with
 `POST /api/config/save`. If an unsaved configuration fails to start, the router goes back
-to the saved one.
+to the one it was running, and to the saved one if that fails too; `configure terminal`
+reports the reason as `% Configuration rejected:`.
 
 ## SSH server
 

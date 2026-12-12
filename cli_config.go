@@ -237,8 +237,14 @@ func (s *cfgSession) flush() {
 		// a mode was entered and left empty: apply it, but a block that is not valid on its
 		// own (no complaint yet; the operator may be about to fill it in) is not an error
 		s.soft = false
-		if s.apply(s.cur) == nil {
+		err := s.apply(s.cur)
+		var failed startError
+		if err == nil {
 			s.batch, s.good = nil, s.snapshot()
+		} else if errors.As(err, &failed) {
+			s.batch = nil
+			s.restore(s.good)
+			fmt.Fprintf(s.c.out, "%% Configuration rejected: %v\n", err)
 		}
 		return
 	}
@@ -255,7 +261,9 @@ func (s *cfgSession) flush() {
 	lines := s.batch
 	s.dirty, s.batch = false, nil
 	s.restore(s.good)
-	if s.force || len(lines) <= 1 {
+	// replaying a batch that failed to start would restart the router once per line
+	var failed startError
+	if s.force || len(lines) <= 1 || errors.As(err, &failed) {
 		fmt.Fprintf(s.c.out, "%% Configuration rejected: %v\n", err)
 		return
 	}
@@ -281,7 +289,9 @@ func (s *cfgSession) apply(text string) error {
 		return err
 	}
 	if s.c.applied != "policy" {
-		s.c.waitBack()
+		if msg := s.c.waitBack(); msg != "" {
+			return startError(msg)
+		}
 	}
 	was := s.c.cisco
 	s.c.refreshNaming()
@@ -492,17 +502,26 @@ func (s *cfgSession) negate(line string) {
 	}
 }
 
-// waitBack waits for the daemon to come back after a reload.
-func (c *cliCtx) waitBack() {
+// startError is a configuration that passed validation but did not start; the daemon has
+// already gone back to the previous one.
+type startError string
+
+func (e startError) Error() string { return string(e) }
+
+// waitBack waits for the daemon to come back after a reload, and returns why the new
+// configuration was dropped, if it was.
+func (c *cliCtx) waitBack() string {
 	time.Sleep(300 * time.Millisecond)
 	for i := 0; i < 40; i++ {
 		var v map[string]any
-		if c.get("/api/system", &v) == nil {
-			return
+		if c.get("/api/system", &v) == nil && v["reloading"] != true {
+			msg, _ := v["config_error"].(string)
+			return msg
 		}
 		time.Sleep(250 * time.Millisecond)
 	}
 	fmt.Fprintln(c.out, "% The router did not come back; check its log")
+	return ""
 }
 
 func (c *cliCtx) writeMemory() error {
