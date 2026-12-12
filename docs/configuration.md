@@ -542,7 +542,7 @@ wireguard mesh
  direct-peering                      ! automatic eBGP between sites that offer it; off without this line
  direct-peering max-sessions 8       ! default 8, at most 255
  direct-peering family ipv4-vpn ipv6-vpn
- direct-peering stale-sites drop-after 900   ! default: drop a stale site whose session is not established after this long; or: keep
+ direct-peering stale-sites drop-after 60    ! default: drop a stale site with no established direct session after this long; or: keep
  direct-peering capability-code 249  ! BGP OPEN capability marking a mesh session, 132-254
  metrics listen 127.0.0.1:9179       ! Prometheus /metrics, off by default; unauthenticated
  next-identity key MESH-B2            ! key rotation: announce this key, switch to it after the delay

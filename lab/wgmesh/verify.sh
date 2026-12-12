@@ -115,48 +115,25 @@ if [ "${CACHE:-0}" = 1 ]; then
   }
   fresh 2 red 3
   docker stop -t 4 "$tag-1" >/dev/null
-  for _ in {1..30}; do stale 2 red 3 && break; sleep 1; done
-  stale 2 red 3
-  stale 3 red 2
-  run 2 ip route show vrf red | grep -q '10.44.3.1 dev wg-red'
-  # The control tunnel to the anchor ages out after 180 s; the routes must outlive that.
-  run 2 ping -I red -I 10.44.2.1 -c 25 -W 2 10.44.3.1 | grep -q ' 0% packet loss'
-  run 2 ping -I blue -I 10.44.2.1 -c 3 -W 2 10.44.3.1
-  # site 3's certificate ends within seven days: both it and the sites that know it warn
+  # Routes do not outlive their BGP session: with the anchor gone and no direct peering, the
+  # VPN routes are withdrawn as soon as the session drops, not kept stale.
+  for _ in {1..40}; do run 2 ip route show vrf red | grep -q '10.44.3.1' || break; sleep 1; done
+  if run 2 ip route show vrf red | grep -q '10.44.3.1'; then echo 'route outlived its BGP session'; exit 1; fi
+  if run 2 ping -I red -I 10.44.2.1 -c 2 -W 2 10.44.3.1; then echo 'route answered without a session'; exit 1; fi
+  # The certificate warning still fires without an anchor.
   docker logs "$tag-2" 2>&1 | grep 'certificate expires soon' | grep -q "site=$(sid 3)"
   docker logs "$tag-3" 2>&1 | grep 'certificate expires soon' | grep -q 'this site'
-  echo 'PASS sites and VPN routes stay, marked stale, when every anchor is gone'
-  # A restart with every anchor down rebuilds the mesh from the cache.
-  docker restart -t 4 "$tag-2" >/dev/null
-  addrs 2
-  for _ in {1..40}; do stale 2 red 3 && break; sleep 1; done
-  stale 2 red 3
-  for _ in {1..40}; do
-    run 2 /lab/router cli -c 'show wireguard mesh paths' | grep -A1 "wg-red site $(sid 3) " | grep -q 'Last handshake 20' && break
-    sleep 1
-  done
-  run 2 /lab/router cli -c 'show wireguard mesh paths' | grep -A1 "wg-red site $(sid 3) " | grep -q 'Last handshake 20'
-  echo 'PASS a restart with every anchor down rebuilds the tunnels from the cache'
-  # An anchor returning replaces the stale sites and routes.
+  # Only direct sessions keep a site: with none, the cached site is dropped after the grace.
+  for _ in {1..120}; do run 2 /lab/router cli -c 'show wireguard mesh sites' | grep -q "^  $(sid 3) " || break; sleep 1; done
+  if run 2 /lab/router cli -c 'show wireguard mesh sites' | grep -q "^  $(sid 3) "; then echo 'stale site kept without a direct session'; exit 1; fi
+  echo 'PASS routes die with their BGP session and stale sites without a direct session are dropped'
+  # An anchor returning rebuilds everything.
   docker start "$tag-1" >/dev/null
   for _ in {1..90}; do ready && fresh 2 red 3 && break; sleep 1; done
   ready
   fresh 2 red 3
   run 2 ping -I red -I 10.44.2.1 -c 3 -W 2 10.44.3.1
-  echo 'PASS fresh advertisements and routes replace the stale ones'
-  # A revoked certificate stops working with no anchor: site 3 revokes site 2 (serial 2).
-  docker stop -t 4 "$tag-1" >/dev/null
-  run 3 ping -I red -I 10.44.3.1 -c 2 -W 2 10.44.2.1
-  run 3 /lab/router cli -c 'configure terminal' -c 'wireguard mesh' -c 'trust revoke serial 2' -c end >/dev/null
-  for _ in {1..30}; do run 3 ip route show vrf red | grep -q '10.44.2.1' || break; sleep 1; done
-  if run 3 ip route show vrf red | grep -q '10.44.2.1'; then echo 'revoked site still routed'; exit 1; fi
-  if run 3 ping -I red -I 10.44.3.1 -c 2 -W 2 10.44.2.1; then echo 'revoked site still answers'; exit 1; fi
-  echo 'PASS a revoked certificate stops working without an anchor'
-  # An expired certificate stops working without an anchor: site 3 expires, site 2 drops it.
-  for _ in {1..420}; do run 2 ip route show vrf red | grep -q '10.44.3.1' || break; sleep 1; done
-  if run 2 ip route show vrf red | grep -q '10.44.3.1'; then echo 'expired site still routed'; exit 1; fi
-  if run 2 ping -I red -I 10.44.2.1 -c 2 -W 2 10.44.3.1; then echo 'expired site still answers'; exit 1; fi
-  echo 'PASS an expired certificate stops working without an anchor'
+  echo 'PASS the anchor returning restores sites and routes'
   exit 0
 fi
 if [ "${DIRECT:-0}" = 1 ]; then

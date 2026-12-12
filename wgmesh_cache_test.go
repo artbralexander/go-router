@@ -186,9 +186,9 @@ func TestWGSiteCachePersistence(t *testing.T) {
 	})
 }
 
-// VPN routes learned over an overlay session stay, stale, when the session goes down, and
-// leave again when the sender's site does.
-func TestWGVPNRoutesOutliveAnchor(t *testing.T) {
+// Routes do not outlive their BGP session: when an overlay session goes down its VPN routes
+// are withdrawn at once, with or without the site cache.
+func TestWGVPNRoutesDieWithSession(t *testing.T) {
 	vc := VRFConfig{Name: "red", RD: "65000:1", RouteTargets: []string{"65000:100"}, WG: &VRFWGConf{ListenPort: 51901}}
 	r := newVRFRig(t, vc, &PolicyConfig{})
 	r.v.idx = 8
@@ -214,39 +214,13 @@ func TestWGVPNRoutesOutliveAnchor(t *testing.T) {
 
 	r.global.sessionDown(r.pe)
 	r.m.drain()
-	if len(r.v.mrib.Selected()) != 1 {
-		t.Fatal("route withdrawn when the anchor session dropped")
+	if len(r.v.mrib.Selected()) != 0 {
+		t.Fatal("route kept after its session went down")
 	}
-	stale := false
 	for _, d := range r.global.dests {
-		stale = d.best != nil && d.best.stale
-	}
-	if !stale {
-		t.Fatal("route kept but not marked stale")
-	}
-	// The control tunnel to the dead anchor ages out: a stale route no longer needs it.
-	m.publish(&wgView{sites: v.sites, control: map[netip.Addr]uint32{}, links: v.links})
-	r.m.drain()
-	if len(r.v.mrib.Selected()) != 1 {
-		t.Fatal("stale route dropped because wg-ctl to its sender went down")
-	}
-	// The site goes away (certificate expired or revoked): publish drops its routes.
-	gone := &wgView{control: map[netip.Addr]uint32{}, links: map[string]map[netip.Addr]int{}}
-	m.publish(gone)
-	r.m.drain()
-	if len(r.v.mrib.Selected()) != 0 {
-		t.Fatal("route outlived its site")
-	}
-
-	// With the cache off the old behaviour holds: the routes go with the session.
-	m.cfg.WGMesh.SiteCacheOff = true
-	m.view.Store(v)
-	r.global.addPath(r.pe, n, a, mplsLabelField(4000, true))
-	r.m.drain()
-	r.global.sessionDown(r.pe)
-	r.m.drain()
-	if len(r.v.mrib.Selected()) != 0 {
-		t.Fatal("route kept with the cache disabled")
+		if d.best != nil {
+			t.Fatalf("path left in the RIB: %+v", d.best)
+		}
 	}
 }
 

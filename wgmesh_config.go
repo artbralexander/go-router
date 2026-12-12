@@ -75,7 +75,7 @@ type WGDirectConf struct {
 
 const (
 	defaultDirectMax     = 8
-	defaultStaleGrace    = 900 // seconds
+	defaultStaleGrace    = 60 // seconds
 	defaultDirectCapCode = 249
 )
 

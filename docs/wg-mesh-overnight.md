@@ -86,9 +86,14 @@ Run on the branch after Goal 4, with the final code:
 1. **Stale sites and direct sessions: survivability is the direct session.** Per your direction, an
    established direct eBGP session is not ended because the anchors are gone: the session itself is the
    liveness signal. A site that is stale (only the cache vouches for it) and whose direct session is not
-   established is dropped after `direct-peering stale-sites drop-after` seconds (default 900), and no
+   established is dropped after `direct-peering stale-sites drop-after` seconds (default 60), and no
    session starts to it. `stale-sites keep` never drops for staleness. Expiry, revocation and the end of the
    cache hold still end a session at once.
+   **Routes never outlive their BGP session** (your later direction): the stale-route retention for overlay
+   sessions (`BGP.meshKeeps`) is gone, so VPN routes are withdrawn the moment a session drops. The site cache
+   now only lets direct sessions be dialed and kept without an anchor. This replaces the earlier Goal 1
+   behaviour ("VPN routes stay, marked stale"); the `CACHE=1` lab now checks that routes are withdrawn and the
+   stale site dropped after the grace.
 2. **Unknown inner TLVs are now kept and re-signed.** Before, the signature re-encoded only known fields,
    so a site adding TLV 11 would not have verified at an older build. `wgSiteAdvert.Extra` keeps unknown
    TLVs raw, before the signature, so *later* versions can add fields. Builds from before this change
@@ -155,3 +160,13 @@ re-run below.
 Full checklist re-run on this change: gofmt, vet (Windows/Linux/macOS), `go test`, privileged `-race`, `verify.sh`
 plain/`DIRECT=1`/`DIRECT=1 DROP=1`/`CACHE=1`/`ROTATE=1`, main lab (141 passed, 0 failed), `vm/build.sh` and
 `vm-boot.sh` (PASS) all passed.
+
+## Final run: routes die with their session
+
+After removing the stale-route retention and adding `keepSites`, the whole checklist passed: gofmt, vet
+(Windows/Linux/macOS), `go test`, privileged `-race`, `verify.sh` plain, `DIRECT=1`, `DIRECT=1 DROP=1`,
+`CACHE=1` (rewritten: routes withdrawn, stale site dropped after the grace), `ROTATE=1`, the main lab
+(141 passed, 0 failed), `vm/build.sh` and `vm-boot.sh` (PASS). Earlier sections of this report that describe
+stale VPN routes surviving the loss of every anchor describe the previous behaviour. The certificate
+expiry and revocation checks that lived in the old `CACHE=1` scenario are no longer in the lab (they need
+a session to matter); they remain covered by unit tests, and `DIRECT=1` still revokes a site.

@@ -318,11 +318,13 @@ of sites changes, and at most every five minutes to refresh last-seen times.
   (default 24 h) has passed since a session last vouched for it.
 - A fresh advertisement replaces the stale entry. Anchors do not relay stale sites.
 
-VPN routes from an overlay session are kept the same way: `sessionDown` marks them stale instead
-of removing them (`BGP.meshKeeps`, reusing the graceful restart machinery, with the hold time as
-the stale timer). `publish` removes any path whose sender's site has left the view, so an expired
-or revoked certificate still ends the route. The routes are replaced, or flushed at End-of-RIB,
-when the session returns.
+A route never outlives its BGP session: `sessionDown` withdraws every VPN route the session taught,
+overlay sessions included (there is no stale retention for them). `publish` also removes any path whose
+sender's site has left the view, so an expired or revoked certificate still ends the route. What the
+cache buys is the sites, so that direct sessions can be dialed and kept without an anchor. `keepSites`
+(run each tick after the merge) drops a stale site that has no established direct session once
+`stale-sites drop-after` seconds (default 60) have passed since an anchor last vouched for it or since the
+process started, whichever is later.
 
 After a restart with every anchor down the cache rebuilds the sites, and with them the
 `wg-ctl` and per-VRF peers. VPN routes are not persisted: they need a BGP session, so traffic
@@ -361,7 +363,7 @@ router-ID tie-breaks but after local preference, AS-path length, origin and MED.
 
 **Survivability.** The direct session, not the anchor, keeps a site reachable. When every anchor is gone
 the sites are stale (served from the cache), but an established direct session stays up. A stale site whose
-session is not established is dropped after `stale-sites drop-after` seconds (default 900), and no session
+session is not established is dropped after `stale-sites drop-after` seconds (default 60), and no session
 is started to it from the cache. Expiry, revocation and the end of the cache hold remove the site, and
 `syncDirect` then removes its session.
 

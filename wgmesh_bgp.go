@@ -242,10 +242,9 @@ func (m *wgMesh) receive(s *session, n nlri, a *pathAttrs, now time.Time) {
 
 func (m *wgMesh) vpnSource(s *session, a *pathAttrs) bool { return m.vpnSourceAs(s, a, false) }
 
-// vpnPath is vpnSource for a path already in the RIB. A stale path (its session is gone, see
-// BGP.meshKeeps) no longer needs the sender reachable over wg-ctl, only still known: the
-// sender's site, with a valid certificate, must be in the view.
-func (m *wgMesh) vpnPath(p *bgpPath) bool { return m.vpnSourceAs(p.src, p.Attrs, p.stale) }
+// vpnPath is vpnSource for a path already in the RIB. Routes do not outlive their session, so
+// it is the same check.
+func (m *wgMesh) vpnPath(p *bgpPath) bool { return m.vpnSource(p.src, p.Attrs) }
 
 func (m *wgMesh) vpnSourceAs(s *session, a *pathAttrs, keep bool) bool {
 	if a == nil {

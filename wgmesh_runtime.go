@@ -36,6 +36,7 @@ type wgWatch struct {
 
 // All OS changes run in this worker. There is no BGP lock across a kernel call.
 type wgWorker struct {
+	began      time.Time // first tick, for the stale-site grace
 	graceUntil time.Time
 	inherited  map[string]map[[32]byte]bool
 	watches    map[string]wgWatch
@@ -365,7 +366,11 @@ func (w *wgWorker) tick(v *wgView, now time.Time) error {
 	}
 	v.sites = w.exchange(local, now)
 	w.saveCache(cachePath, now)
-	w.b.syncDirect(w.directWanted(v.sites, local, now, w.b.directUp))
+	if w.began.IsZero() {
+		w.began = now
+	}
+	w.keepSites(v.sites, w.began, now, w.b.directUp)
+	w.b.syncDirect(w.directWanted(v.sites, local))
 	plans := w.plans(local, v.sites)
 	for route := range w.routes {
 		w.routes[route] = false

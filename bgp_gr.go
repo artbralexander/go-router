@@ -16,19 +16,7 @@ func (x *bgpPath) staleOf(s *session) bool {
 	return x.stale && s != nil && x.src != nil && x.src != s && x.src.peer == s.peer
 }
 
-// meshKeeps reports whether the VPN routes an overlay session learned stay, stale, when
-// it goes down: the mesh keeps working while its anchors are away (site-cache hold). They
-// leave when the sender's site does, because publish checks every path against the sites.
-func (b *BGP) meshKeeps(s *session, fam afiSafi) bool {
-	return b.mesh != nil && s.peer.cfg.overlay() && isVPN(fam) && b.mesh.cfg.WGMesh.siteCacheHold() > 0
-}
-
 func (b *BGP) staleTime(s *session) time.Duration {
-	if s.peer.cfg.overlay() && b.mesh != nil {
-		if hold := b.mesh.cfg.WGMesh.siteCacheHold(); hold > 0 {
-			return hold
-		}
-	}
 	limit := time.Duration(orInt(b.cfg.StalePathTime, 360)) * time.Second
 	if s.grTime > 0 && s.grTime < limit {
 		return s.grTime

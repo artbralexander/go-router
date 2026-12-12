@@ -34,7 +34,7 @@ func directFamilies(ours []string, offer *wgDirect) []string {
 
 // directWanted lists the neighbors we want, at most the configured number, lowest site ID
 // first so that the same sites win after a restart. local carries our own VRF entries.
-func (m *wgMesh) directWanted(sites map[netip.Addr]*wgLearned, local *wgSiteAdvert, now time.Time, up func(netip.Addr) bool) []NeighborConfig {
+func (m *wgMesh) directWanted(sites map[netip.Addr]*wgLearned, local *wgSiteAdvert) []NeighborConfig {
 	d := m.cfg.WGMesh.DirectPeering
 	if d == nil || local == nil || !m.id.IsValid() {
 		return nil
@@ -47,11 +47,6 @@ func (m *wgMesh) directWanted(sites map[netip.Addr]*wgLearned, local *wgSiteAdve
 	var out []NeighborConfig
 	for _, id := range ids {
 		r := sites[id]
-		if grace := d.staleGrace(); r.stale && grace > 0 && now.Sub(r.staleSince) >= grace && (up == nil || !up(id)) {
-			// Only the cache vouches for the site and the direct session is not established:
-			// nothing keeps it alive. An established direct session survives without anchors.
-			continue
-		}
 		if len(out) >= d.maxSessions() {
 			break
 		}
@@ -143,6 +138,34 @@ func (b *BGP) syncDirect(want []NeighborConfig) {
 		p.mu.Unlock()
 		for _, s := range ss {
 			go s.abort(notif(6, 3)) // Cease: peer de-configured
+		}
+	}
+}
+
+// keepSites removes the stale sites nothing keeps alive: only direct sessions keep a site
+// when no anchor vouches for it. A stale site with an established direct session stays; one
+// without goes once the grace period (from the last time an anchor vouched, or from the
+// start of this process, so a restart can dial from the cache) has passed. Nothing is
+// dropped when the grace is "keep".
+func (m *wgMesh) keepSites(sites map[netip.Addr]*wgLearned, began, now time.Time, up func(netip.Addr) bool) {
+	d := m.cfg.WGMesh.DirectPeering
+	grace := d.staleGrace()
+	if d != nil && d.KeepStale {
+		return
+	}
+	if d == nil {
+		grace = defaultStaleGrace * time.Second
+	}
+	for id, r := range sites {
+		if !r.stale {
+			continue
+		}
+		since := r.staleSince
+		if began.After(since) {
+			since = began
+		}
+		if now.Sub(since) >= grace && (up == nil || !up(id)) {
+			delete(sites, id)
 		}
 	}
 }

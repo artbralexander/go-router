@@ -233,8 +233,8 @@ wireguard mesh
 
 Direct sessions are what keep the mesh alive without anchors: an established direct session to a site
 lives as long as the session does, even when every anchor is gone and the site is only known from the cache.
-A stale site whose session is not established (or never came up) is dropped after
-`direct-peering stale-sites drop-after` seconds (default 900), and no session is started to it. `stale-sites
+A stale site whose session is not established (or never came up) is dropped, with its tunnels, after
+`direct-peering stale-sites drop-after` seconds (default 60), and no session is started to it. `stale-sites
 keep` never drops one for staleness. Expiry, revocation and the end of the cache hold still end a session.
 
 The AS comes from the peer's certificate. Sessions run between the site IDs inside the control
@@ -274,10 +274,16 @@ lines. Rotating an anchor also means updating its `anchor ... key` line at every
 
 ## Losing every anchor
 
-Anchors are only needed to learn about *changes*. Each site keeps the verified advertisements
-it has seen (`wg-site-cache.json`, public data, re-verified on every load). When the last
-discovery session drops, those sites become **stale** instead of vanishing, and the VPN routes
-learned from the anchors stay with them. Tunnels and traffic keep working until the first of:
+Anchors are only needed to learn about *changes*, and only direct sessions keep the mesh alive without
+them. **A route never outlives its BGP session**: when a session drops, the VPN routes it taught are
+withdrawn at once.
+
+Each site keeps the verified advertisements it has seen (`wg-site-cache.json`, public data,
+re-verified on every load). When the last discovery session drops, those sites become **stale**. A
+stale site is kept only while a direct eBGP session to it is established (see Direct peering). With no
+direct session it is dropped, with its tunnels, after `direct-peering stale-sites drop-after` seconds
+(default 60; a restart gets the same time from its start, so it can dial from the cache). It is also
+dropped when:
 
 - the certificate of a site expires, or it is added to `trust revoke serial`;
 - `site-cache hold` hours (default 24) pass without any anchor;
@@ -289,9 +295,10 @@ wireguard mesh
  site-cache hold 48        ! hours; or: site-cache disable
 ```
 
-`show wireguard mesh paths` marks stale sites. After a restart with every anchor down the mesh
-peers are rebuilt from the cache, but VPN routes need a BGP session, so they return when an anchor
-does. A site whose key changed while you were away cannot be learned until an anchor returns.
+`show wireguard mesh paths` marks stale sites. After a restart with every anchor down the peers of
+the cached sites are rebuilt and the direct sessions are dialed from the cache; without direct peering
+the sites are dropped after the grace period and nothing is routed until an anchor returns.
+A site whose key changed while you were away cannot be learned until an anchor returns.
 
 ## Scope
 
