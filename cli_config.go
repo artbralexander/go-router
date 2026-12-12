@@ -95,7 +95,7 @@ func (s *cfgSession) prompt() string {
 // root is the grammar for '?' and Tab in the current mode, plus the
 // session commands.
 func (s *cfgSession) root() *cliNode {
-	g := iosGrammar()[s.mode()]
+	g, _ := s.modeGrammar(len(s.modes) - 1)
 	ch := append([]*cliNode{}, g.children...)
 	// Switching ports directly from config-if is also accepted by resolve.
 	if s.mode() == modeIf {
@@ -340,7 +340,18 @@ func (s *cfgSession) leave() bool {
 func (s *cfgSession) resolve(line string, partial bool) (*cliNode, []string, error) {
 	var firstErr error
 	for depth := len(s.modes) - 1; depth >= 0; depth-- {
-		n, canon, _, err := parseCanon(iosGrammar()[s.modes[depth]], line, partial)
+		g := iosGrammar()[s.modes[depth]]
+		var what string
+		if !partial { // "no" (partial) may remove anything
+			g, what = s.modeGrammar(depth)
+		}
+		n, canon, _, err := parseCanon(g, line, partial)
+		if err != nil && what != "" {
+			// refused here: do not let an enclosing mode take it to mean something else
+			if _, _, _, full := parseCanon(iosGrammar()[s.modes[depth]], line, partial); full == nil {
+				return nil, nil, errNotHere(what)
+			}
+		}
 		if err == nil {
 			s.stack = s.stack[:depth]
 			s.modes = s.modes[:depth+1]

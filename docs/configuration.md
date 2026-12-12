@@ -111,6 +111,29 @@ A subinterface `PARENT.N` is an 802.1Q VLAN device on its parent; `encapsulation
 sets the tag (default: the number after the dot). The parent must not be a switchport,
 bridge-group or channel member, and a vlan interface cannot have subinterfaces.
 
+### Commands offered for each interface and address family
+
+In `configure terminal`, `?`, Tab and input are limited to what applies to the thing being
+configured. Anything else is refused with `% Command does not apply to ...`, even if the
+same words exist in global mode.
+
+| Interface | Not offered |
+|---|---|
+| Physical port | `tunnel`, `source`, `ppp`, `encapsulation` |
+| Port-channel | `tunnel`, `source`, `ppp`, `encapsulation`, `channel-group`, `lldp` |
+| Subinterface | `tunnel`, `source`, `ppp` and the layer 2 commands |
+| VLAN, bridge, other virtual link | the above and `encapsulation` |
+| Tunnel | `source`, `ppp`, `encapsulation` and the layer 2 commands |
+| PPPoE client | `tunnel`, `encapsulation`, `ip address` and the layer 2 commands |
+| `lo` | as for a virtual link, plus `mpls`, `vrf`, `ip nat`, `ip igmp`, `ipv6 dhcp`, `ipv6 nd` |
+
+The layer 2 commands are `switchport`, `bridge-group`, `channel-group`, `lacp`,
+`spanning-tree` and `lldp`. In BGP, `address-family ipv4` takes only IPv4 `network`
+prefixes and `ipv6` only IPv6 ones; the `vpnv4`, `vpnv6` and `l2vpn evpn` families take
+only `neighbor` commands. `no` is not limited, so a setting that arrived from a
+configuration file can always be removed. Files and API uploads are checked by the
+router's normal validation, not by these lists.
+
 ### Point-to-point GRE
 
 Use a dedicated Linux interface to route IPv4 or IPv6 over an IPv4 path.
