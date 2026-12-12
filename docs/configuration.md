@@ -81,6 +81,50 @@ A subinterface `PARENT.N` is an 802.1Q VLAN device on its parent; `encapsulation
 sets the tag (default: the number after the dot). The parent must not be a switchport,
 bridge-group or channel member, and a vlan interface cannot have subinterfaces.
 
+### Point-to-point GRE
+
+Use a dedicated Linux interface to route IPv4 or IPv6 over an IPv4 path.
+Configure the peer with the outer addresses reversed, the same key and the
+other inner addresses (`10.0.0.2/30` and `2001:db8::2/64`).
+
+```
+interface Tunnel1
+ tunnel mode gre ip
+ tunnel source 192.0.2.1
+ tunnel destination 192.0.2.2
+ tunnel key 42
+ tunnel ttl 64
+ tunnel mtu 1400
+ ip address 10.0.0.1/30
+ ipv6 address 2001:db8::1/64
+!
+ip route 10.10.0.0 255.255.0.0 10.0.0.2
+```
+
+The equivalent JSON interface entry is
+
+```json
+{"name":"Tunnel1","addresses":["10.0.0.1/30","2001:db8::1/64"],
+ "gre":{"source":"192.0.2.1","destination":"192.0.2.2","key":42,"ttl":64,"mtu":1400}}
+```
+
+Only the two distinct unicast endpoints are required. GRE over IPv4 is the
+default tunnel mode. Assign the source locally and keep a route to the
+destination outside the tunnel. Use a free name such as `Tunnel1`. Linux
+reserves `gre0`. Use letters, digits, underscores or hyphens, starting with
+a letter, up to 15 characters.
+
+- Omit the key for plain GRE. A key (0–4294967295) identifies traffic in
+  both directions. GRE provides no encryption or peer authentication.
+- Omit TTL to inherit the inner TTL or set 1–255.
+- Linux selects the MTU by default. Allow 24 bytes for outer IPv4 and GRE,
+  plus four with a key. A 1500-byte path fits 1476 or 1472 bytes respectively.
+  Explicit MTUs start at 68 bytes (1280 with IPv6) and stop at 65511 or
+  65507 with a key.
+- If input policy drops traffic, allow the peer with a firewall rule such as
+  `rule input accept in eth0 src 192.0.2.2/32 proto gre`. GRE uses IP protocol
+  47 and has no ports. Apply forwarding policy separately to inner traffic.
+
 ## Static routes
 
 ```
@@ -821,7 +865,7 @@ firewall
  input-policy accept|drop
  forward-policy accept|drop
  mss-clamp
- rule input|forward|output accept|drop|reject [in IF] [out IF] [src P] [dst P] [proto tcp|udp|icmp|icmpv6] [dport N[-M]] [comment TEXT]
+ rule input|forward|output accept|drop|reject [in IF] [out IF] [src P] [dst P] [proto tcp|udp|icmp|icmpv6|gre] [dport N[-M]] [comment TEXT]
 ```
 
 [home-router.md](home-router.md) explains what each service does.

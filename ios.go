@@ -847,6 +847,7 @@ func buildIOSGrammar() map[string]*cliNode {
 		return func(b *iosB, t []string) error { f(b.raIf(b.iface), t); return nil }
 	}
 	g[modeIf] = kw("", "",
+		greGrammar(),
 		kw("vrf", "VPN Routing/Forwarding parameters on the interface",
 			kw("forwarding", "Configure forwarding table",
 				param("WORD", "VRF name").set(func(b *iosB, t []string) error {
@@ -1899,7 +1900,7 @@ func fwRuleChains() []*cliNode {
 		}},
 		{"proto", "Protocol", func(ch []*cliNode) []*cliNode {
 			var out []*cliNode
-			for _, pr := range []string{"tcp", "udp", "icmp", "icmpv6"} {
+			for _, pr := range []string{"tcp", "udp", "icmp", "icmpv6", "gre"} {
 				out = append(out, kw(pr, strings.ToUpper(pr), ch...).set(apply).many())
 			}
 			return out
@@ -2297,6 +2298,11 @@ func renderIOSLinux(c *Config) string {
 		touch(ic.Name)
 		if ic.VRF != "" {
 			add(ic.Name, "vrf forwarding "+ic.VRF)
+		}
+		if ic.GRE != nil {
+			for _, line := range ic.GRE.lines() {
+				add(ic.Name, line)
+			}
 		}
 		if ic.VLANID != 0 {
 			add(ic.Name, fmt.Sprintf("encapsulation dot1q %d", ic.VLANID))

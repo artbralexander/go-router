@@ -177,10 +177,29 @@ What the checks cover:
 - **VRFs:** type-5 routes with pings; VPNv4/VPNv6 exchange and import.
 - **Stability:** IS-IS LSPs stop changing.
 
+## GRE tunnels
+
+Linux needs GRE support, iproute2 and network administration privileges.
+A full reload briefly interrupts traffic as the daemon removes and recreates
+its tunnels. Shutdown and startup clean up GRE links marked with the alias
+`bgprouter:gre`. Reserve that alias for the daemon. An existing unmarked link
+with the requested name blocks startup. Check the logged `ip link` error.
+
+Check `show interfaces` and `ip -d link show Tunnel1` for the local state,
+then ping the peer's inner address. An up interface alone cannot establish
+peer reachability. To run the isolated dual-stack GRE test after building the
+lab image, run this from the repository root in Bash.
+
+```sh
+MSYS_NO_PATHCONV=1 docker run --rm --network none --cap-add NET_ADMIN --cap-add SYS_ADMIN \
+  --entrypoint sh bgplab-gorouter -s < lab/gre.sh
+```
+
 ## Troubleshooting
 
 | Symptom | Where to look |
 |---|---|
+| GRE up but no replies | Check `ip route get 192.0.2.2` for an underlay path, reverse the endpoints on the peer, match the keys and allow IP protocol 47. If only large packets fail, check the [tunnel MTU](configuration.md#point-to-point-gre). |
 | BGP session flaps with "UPDATE Message Error" | The peer's log says which attribute it rejected. Check the families both sides activate. |
 | Route selected (`>`) but not in the kernel (`*` missing) | `-debug` log lines `fib install failed` / `fib install skipped`. MPLS routes are skipped when the kernel has no MPLS. |
 | VRF routes missing | `show vrf detail` (route targets), `show bgp ipv4 vpn` / `show bgp l2vpn evpn` (were the routes received?), and the VRF's import map. |

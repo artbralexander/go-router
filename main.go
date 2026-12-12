@@ -183,6 +183,11 @@ func run(cfg *Config, cfgPath string) (bool, error) {
 	if err := applyL2(cfg); err != nil {
 		slog.Warn("layer 2 configuration incomplete", "proto", "l2", "err", err)
 	}
+	stopGRE, err := startGRE(cfg.Interfaces, execRunner)
+	if err != nil {
+		return fail(fmt.Errorf("GRE: %w", err))
+	}
+	defer stopGRE()
 	for _, ic := range cfg.Interfaces {
 		for _, a := range ic.Addresses {
 			if err := addrReplace(ic.Name, netip.MustParsePrefix(a), 0, 0); err != nil {
