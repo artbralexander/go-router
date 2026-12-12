@@ -29,7 +29,10 @@ docker run --rm -v "$work:/work" alpine:3.21 sh -c \
 qemu='qemu-system-x86_64 -m 1536 -smp 2 -nographic -drive file=/work/out/bgprouter.raw,format=raw,snapshot=on -drive file=/work/data.img,format=raw,if=ide,index=1,snapshot=on -nic user,model=e1000,hostfwd=tcp::22-:22 -serial mon:stdio'
 login='set timeout 2400
 eval spawn $env(QEMU)
-expect "login:" { send "linux\r" }
+expect {
+  "emergency recovery shell" { puts "\nBOOT FAILED: run again"; exit 2 }
+  "login:" { send "linux\r" }
+}
 expect "assword:" { send "bgprouter\r" }
 expect "# " { send "mkdir -p /mnt && mount /dev/sdb /mnt\r" }'
 if [ $mode = shell ]; then

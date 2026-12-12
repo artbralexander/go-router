@@ -106,7 +106,7 @@ wait_for 30 "h1 -> h3 IPv6" "ns h1 ping -6 -c2 -W2 fd00:3::10"
 wait_for 30 "h3 -> h2 (label stack swapped by us in transit)" "ns h3 ping -c2 -W2 192.168.2.10"
 wait_for 30 "h3 -> h2 IPv6" "ns h3 ping -6 -c2 -W2 fd00:2::10"
 capture "p1a p2a" mpls "ns h1 ping -c2 192.168.2.10" > /tmp/vpn.txt
-wait_for 1 "VPN packets carry two labels" "grep -qE 'MPLS \(label [0-9]+, [^)]*\) *\(label 2000,' /tmp/vpn.txt"
+wait_for 1 "VPN packets carry two labels" "grep -qE 'MPLS \(label [0-9]+, [^)]*\)[[:space:]]*\(label 2000,' /tmp/vpn.txt"
 wait_for 10 "large packets cross the VPN (fragmented or PMTU)" "ns h1 ping -c2 -W3 -s 1472 192.168.2.10"
 wait_for 10 "TCP across the VPN" "(ns h2 sh -c 'echo hello | timeout 20 nc -l -p 5000' &) ; sleep 1; ns h1 sh -c 'echo | timeout 10 nc 192.168.2.10 5000' | grep -q hello"
 
@@ -128,7 +128,10 @@ ip link set p1a down
 wait_for 30 "traffic moves to P2 when the P1 link fails" "ns h1 ping -c2 -W1 192.168.2.10"
 wait_for 30 "one labelled path remains" "[ \$(ip route show $PE2 | grep -c 'encap mpls') = 1 ] && ip route show $PE2 | grep -q 'via 10.1.2.2'"
 wait_for 45 "the P1 session is torn down" "! cli 'show mpls ldp neighbor' | grep -A3 'Ident: 10.255.0.11:0' | grep -q 'State: Oper'"
-wait_for 5 "transit still works" "ns pe3 ping -c2 -W2 -I 10.255.0.3 10.255.0.2"
+# the return path depends on the FRR routers converging too
+began=$(date +%s)
+wait_for 30 "transit still works" "ns pe3 ping -c2 -W2 -I 10.255.0.3 10.255.0.2"
+echo "    transit answered after $(($(date +%s) - began))s"
 ip link set p1a up; ip addr replace 10.1.1.1/24 dev p1a
 wait_for 120 "both paths again after the link returns" "[ \$(ip route show $PE2 | grep -c 'encap mpls') = 2 ]"
 wait_for 30 "VPN on two paths again" "[ \$(ip route show vrf red 192.168.2.0/24 | grep -c 'encap mpls') = 2 ]"
