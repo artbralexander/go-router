@@ -6,10 +6,30 @@ VRFs with VPNv4/VPNv6, home-router services, a Cisco-style CLI and a web UI.
 (configuration, routing, VRF/VPN, EVPN, home-router services, operations,
 architecture). This file covers how to work on the code.
 
-When you change behaviour, update the matching document in `docs/`. When you add a
-configuration command, add it to [docs/configuration.md](docs/configuration.md); when you add a
-`show` command or an HTTP endpoint, add it to [docs/cli-reference.md](docs/cli-reference.md).
-`TestOperatorReferenceCoversCommands` and `TestConfigKeywordsDocumented` fail if you forget.
+## Document every feature
+
+**A feature is not finished until it is documented.** Code without documentation is
+invisible to operators: they cannot configure, run or debug what they do not know exists.
+Write the documentation in the same change as the code, not afterwards, and treat a missing
+or stale document as a failing check.
+
+- **Behaviour change:** update the matching document in `docs/`. If no document covers the
+  area, write one and link it from [README.md](README.md).
+- **Configuration command:** add it to [docs/configuration.md](docs/configuration.md), with
+  an example.
+- **`show` command or HTTP endpoint:** add it to [docs/cli-reference.md](docs/cli-reference.md).
+- **Operational impact** (a new failure mode, metric, log line or lab check): add it to
+  [docs/operations.md](docs/operations.md), including a troubleshooting row where an operator
+  could get stuck.
+- **Design that is not obvious from the code** (why, trade-offs, wire formats, security
+  cost): put it in the area's internals or design document.
+- **Code map:** add new files to the table below.
+- **Removed or renamed behaviour:** delete or fix every mention. Stale documentation is
+  worse than none.
+
+`TestOperatorReferenceCoversCommands` and `TestConfigKeywordsDocumented` fail if you forget
+commands, endpoints or keywords, but they cannot judge whether the explanation is good.
+Describe what the feature does, when to use it, its defaults, and what can go wrong.
 
 ## Hard rules
 
