@@ -33,7 +33,7 @@ cat > $R/etc/fstab <<'N'
 /dev/sda2 / ext4 defaults,noatime 0 1
 /dev/sda1 /boot vfat defaults 0 2
 N
-printf 'vrf\nvxlan\nbridge\n8021q\nbonding\nveth\nnf_tables\nnf_nat\nnf_conntrack\nhv_netvsc\n' > $R/etc/modules
+printf 'vrf\nvxlan\nbridge\n8021q\nbonding\nveth\nnf_tables\nnf_nat\nnf_conntrack\nwireguard\nhv_netvsc\n' > $R/etc/modules
 mkdir -p $R/etc/sysctl.d
 cat > $R/etc/sysctl.d/90-router.conf <<'N'
 net.ipv4.ip_forward = 1

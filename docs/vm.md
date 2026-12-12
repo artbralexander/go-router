@@ -41,7 +41,10 @@ DHCP; the other interfaces are left alone for the router configuration.
   only sets the router id `10.255.255.1`.
 - Logs go to `/var/log/bgprouter.log` (`show logging` in the CLI). `rc-service bgprouter restart` restarts the daemon.
 - IPv4/IPv6 forwarding and the VRF L3 master sysctls are enabled in `/etc/sysctl.d/90-router.conf`;
-  `vrf`, `vxlan`, `bridge` and `nf_tables` load at boot.
+  `vrf`, `vxlan`, `bridge`, `nf_tables` and `wireguard` load at boot.
+- After a rebuild, `bash lab/wgmesh/vm-boot.sh` boots `vm/out/bgprouter.raw` under QEMU in a container
+  and checks the WireGuard module, the daemon, the mesh CLI and the key tool
+  (it prints `RESULT PASS`).
 
 ## SSH
 
