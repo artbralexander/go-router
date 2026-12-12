@@ -69,11 +69,13 @@ type WGDirectConf struct {
 	MaxSessions    int      `json:"max_sessions,omitempty"`    // default 8
 	Families       []string `json:"families,omitempty"`        // default ipv4-vpn ipv6-vpn
 	CapabilityCode int      `json:"capability_code,omitempty"` // BGP OPEN capability, default 249
-	DropStale      bool     `json:"drop_stale,omitempty"`      // end the session when the site is only known from the cache
+	StaleGrace     int      `json:"stale_grace,omitempty"`     // seconds a session outlives its site's last vouching anchor, default 900
+	KeepStale      bool     `json:"keep_stale,omitempty"`      // never end a session because the site is only known from the cache
 }
 
 const (
 	defaultDirectMax     = 8
+	defaultStaleGrace    = 900 // seconds
 	defaultDirectCapCode = 249
 )
 
@@ -82,6 +84,18 @@ func (d *WGDirectConf) maxSessions() int {
 		return defaultDirectMax
 	}
 	return d.MaxSessions
+}
+
+// staleGrace is how long a session to a site that only the cache vouches for may last
+// once the last anchor is gone; zero means the session never ends for that reason.
+func (d *WGDirectConf) staleGrace() time.Duration {
+	switch {
+	case d == nil || d.KeepStale:
+		return 0
+	case d.StaleGrace == 0:
+		return defaultStaleGrace * time.Second
+	}
+	return time.Duration(d.StaleGrace) * time.Second
 }
 
 func (d *WGDirectConf) families() []string {
@@ -318,6 +332,9 @@ func (c *Config) validateWGMesh() error {
 	if d := m.DirectPeering; d != nil {
 		if d.MaxSessions < 0 || d.MaxSessions > 255 {
 			return e("direct-peering max-sessions must be 1-255")
+		}
+		if d.StaleGrace < 0 || d.StaleGrace > 86400 || d.KeepStale && d.StaleGrace != 0 {
+			return e("direct-peering stale-sites: drop-after is 1-86400 seconds and excludes keep")
 		}
 		if d.CapabilityCode != 0 && (d.CapabilityCode < 132 || d.CapabilityCode > 254) {
 			return e("direct-peering capability-code must be 132-254")
@@ -587,9 +604,16 @@ func addWGMeshGrammar(g map[string]*cliNode) {
 					m.direct().Families = strings.Fields(strings.Join(t[2:], " "))
 					return nil
 				}))),
-			kw("stale-sites", "What to do with a site only the cache vouches for",
-				kw("keep", "Keep its session (default): it survives the loss of every anchor").set(meshSet(func(m *WGMeshConfig, t []string) error { m.direct().DropStale = false; return nil })),
-				kw("drop", "End its session and start none: the cache does not count").set(meshSet(func(m *WGMeshConfig, t []string) error { m.direct().DropStale = true; return nil }))),
+			kw("stale-sites", "What to do with a site only the cache vouches for (every anchor gone)",
+				kw("keep", "Never end its session for that reason").set(meshSet(func(m *WGMeshConfig, t []string) error {
+					m.direct().KeepStale, m.direct().StaleGrace = true, 0
+					return nil
+				})),
+				kw("drop-after", "End its session, and start none, after this long",
+					param("<1-86400>", "Seconds (default 900)").set(meshSet(func(m *WGMeshConfig, t []string) error {
+						m.direct().KeepStale, m.direct().StaleGrace = false, atoi(t[3])
+						return nil
+					})))),
 			kw("capability-code", "BGP OPEN capability code that marks a mesh session",
 				param("<132-254>", "Code (default 249)").set(meshSet(func(m *WGMeshConfig, t []string) error {
 					m.direct().CapabilityCode = atoi(t[2])
@@ -747,8 +771,11 @@ func renderWGMesh(w func(depth int, f string, a ...any), sep func(), m *WGMeshCo
 		if d.CapabilityCode != 0 {
 			w(1, "direct-peering capability-code %d", d.CapabilityCode)
 		}
-		if d.DropStale {
-			w(1, "direct-peering stale-sites drop")
+		if d.KeepStale {
+			w(1, "direct-peering stale-sites keep")
+		}
+		if d.StaleGrace != 0 {
+			w(1, "direct-peering stale-sites drop-after %d", d.StaleGrace)
 		}
 	}
 	switch {

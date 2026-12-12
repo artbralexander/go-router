@@ -6,6 +6,7 @@ import (
 	"net/netip"
 	"slices"
 	"strings"
+	"time"
 )
 
 // Automatic direct eBGP sessions between sites (docs/wg-mesh-internals.md, "Direct
@@ -33,7 +34,7 @@ func directFamilies(ours []string, offer *wgDirect) []string {
 
 // directWanted lists the neighbors we want, at most the configured number, lowest site ID
 // first so that the same sites win after a restart. local carries our own VRF entries.
-func (m *wgMesh) directWanted(sites map[netip.Addr]*wgLearned, local *wgSiteAdvert) []NeighborConfig {
+func (m *wgMesh) directWanted(sites map[netip.Addr]*wgLearned, local *wgSiteAdvert, now time.Time) []NeighborConfig {
 	d := m.cfg.WGMesh.DirectPeering
 	if d == nil || local == nil || !m.id.IsValid() {
 		return nil
@@ -46,8 +47,8 @@ func (m *wgMesh) directWanted(sites map[netip.Addr]*wgLearned, local *wgSiteAdve
 	var out []NeighborConfig
 	for _, id := range ids {
 		r := sites[id]
-		if r.stale && d.DropStale {
-			continue // only the cache vouches for it: no session
+		if grace := d.staleGrace(); r.stale && grace > 0 && now.Sub(r.staleSince) >= grace {
+			continue // only the cache has vouched for it for too long: no session
 		}
 		if len(out) >= d.maxSessions() {
 			break

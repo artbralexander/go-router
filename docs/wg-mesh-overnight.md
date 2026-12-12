@@ -59,8 +59,7 @@ Run on the branch after Goal 4, with the final code:
   `-race` run (224 s), plain `verify.sh`, `DIRECT=1`, `DIRECT=1 DROP=1`, `CACHE=1`, `ROTATE=1`, and
   `bash lab/verify.sh` on a fresh gorouter (`passed: 141  failed: 0`). All pass. The VM images were rebuilt
   and `vm-boot.sh` run again on that code: `RESULT PASS`.
-- New lab checks: `DIRECT=1 DROP=1` shows the sessions end when the last anchor is stopped
-  (`stale-sites drop`); the `CACHE=1` scenario shows the 7-day certificate warning in the logs of the site
+- New lab checks: `DIRECT=1 DROP=1` (drop-after 5 s) shows the sessions end after the last anchor is stopped; the `CACHE=1` scenario shows the 7-day certificate warning in the logs of the site
   that knows site 3 (its certificate lives 420 s) and of site 3 itself.
 
 ## What failed along the way
@@ -84,14 +83,14 @@ Run on the branch after Goal 4, with the final code:
 
 ## Decisions for you to review
 
-1. **Stale sites and direct sessions: the two requirements conflict, so there is an option.** The plan
-   says to tear a session down when the site "goes stale", and also that the sessions must stay up
-   after the anchor is stopped, which is exactly when every site becomes stale (served from the cache).
-   The default, `direct-peering stale-sites keep`, follows the lab requirement: a session ends when the
-   site leaves the view (certificate expiry, revocation, withdrawal, end of the cache hold). With
-   `direct-peering stale-sites drop`, a site only the cache vouches for gets no session and its
-   session ends, so every session goes when the last anchor does. `drop` is tested in a unit test and in
-   the lab (`DIRECT=1 DROP=1`). Which one should be the default is your call.
+1. **Stale sites and direct sessions: a grace period.** The plan says to tear a session down when the site
+   "goes stale", and also that the sessions must stay up after the anchor is stopped, which is exactly when
+   every site becomes stale (served from the cache). The default reconciles them: a session to a stale site
+   lasts `direct-peering stale-sites drop-after` seconds (default **900**) after the last anchor vouched for
+   it, then ends, and no session starts from the cache once that time has passed. A short anchor outage
+   changes nothing; a long one removes the sessions (the tunnels and stale VPN routes stay, per the cache
+   hold). `stale-sites keep` never ends sessions for that reason. A session also ends when the site
+   leaves the view (certificate expiry, revocation, withdrawal, end of the cache hold). Is 15 minutes right?
 2. **Unknown inner TLVs are now kept and re-signed.** Before, the signature re-encoded only known fields,
    so a site adding TLV 11 would not have verified at an older build. `wgSiteAdvert.Extra` keeps unknown
    TLVs raw, before the signature, so *later* versions can add fields. Builds from before this change
@@ -133,3 +132,12 @@ Run on the branch after Goal 4, with the final code:
   planner (`wgmesh_plan.go`); metrics and `show wireguard mesh sites`: `wgmesh_metrics.go`.
 - Docs: `docs/wg-mesh-internals.md` (site cache, direct peering, key rotation, observability),
   `docs/wg-mesh.md` (operating), `docs/configuration.md` (every new command), `AGENTS.md` (code map).
+
+## Final run of the stale-grace change
+
+On the final code (stale sites drop their direct sessions after `drop-after`, default 900 s): gofmt, vet
+(Windows, Linux, macOS), `go test`, the privileged `-race` run, `verify.sh`, `DIRECT=1`, `DIRECT=1 DROP=1`,
+`CACHE=1`, the main lab (141 passed, 0 failed), `vm/build.sh` and `vm-boot.sh` (PASS) all passed.
+`ROTATE=1` **failed once** in that sequence: the script ended right after the control-tunnel ping check, before
+its first PASS line, and I did not find the cause. Run alone straight after, it passed (0 of 295 and 0 of 294
+pings lost). That is one failure and one pass; the failure is unexplained and may be a flaky lab start.

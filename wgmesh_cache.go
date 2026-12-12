@@ -99,7 +99,7 @@ func (m *wgMesh) mergeCache(live map[netip.Addr]*wgLearned, now time.Time) map[n
 			}
 		}
 		st := *c
-		st.stale = true
+		st.stale, st.staleSince = true, e.seen
 		out[id] = &st
 	}
 	return out

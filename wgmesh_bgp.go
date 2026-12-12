@@ -31,15 +31,16 @@ type wgVersion struct {
 }
 
 type wgLearned struct {
-	site    *wgSiteAdvert
-	cert    *wgCert
-	attrs   *pathAttrs
-	version wgVersion
-	from    netip.Addr
-	asn     uint32
-	at      time.Time // when this advertisement was received (cache: when last vouched for)
-	peerAS  uint32    // the AS of the session it came from, for the configured-anchor check
-	stale   bool      // served from the site cache: no discovery session vouches for it now
+	site       *wgSiteAdvert
+	cert       *wgCert
+	attrs      *pathAttrs
+	version    wgVersion
+	from       netip.Addr
+	asn        uint32
+	at         time.Time // when this advertisement was received (cache: when last vouched for)
+	peerAS     uint32    // the AS of the session it came from, for the configured-anchor check
+	stale      bool      // served from the site cache: no discovery session vouches for it now
+	staleSince time.Time // stale entries: when a discovery session last vouched for it
 }
 
 // A single worker owns the kernel. BGP and the VRF leaker read immutable

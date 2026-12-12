@@ -6,7 +6,7 @@
 # certificate lives for SHORT seconds (default 420) from the moment the configurations are generated.
 # DIRECT=1 adds a third spoke (site 4) and turns on direct peering, then runs the direct-session
 # scenario instead of the failure tests.
-# DROP=1 (with DIRECT=1) sets "direct-peering stale-sites drop": the sessions end with the last anchor.
+# DROP=1 (with DIRECT=1) sets "direct-peering stale-sites drop-after 5": the sessions end shortly after the last anchor.
 # ROTATE=1 (implies DIRECT=1) rotates site 3's WireGuard key with the anchor stopped, while pinging.
 # FRR=1 sends every discovery session through an FRR route server (see verify-frr.sh).
 set -euo pipefail
@@ -223,9 +223,9 @@ if [ "${DIRECT:-0}" = 1 ]; then
   if [ "${DROP:-0}" = 1 ]; then
     # Only the cache vouches for the other sites now: the sessions end and none starts.
     for _ in {1..60}; do est 2 3 || est 2 4 || break; sleep 1; done
-    if est 2 3 || est 2 4 || est 3 4; then echo 'direct session survived stale-sites drop'; exit 1; fi
+    if est 2 3 || est 2 4 || est 3 4; then echo 'direct session survived stale-sites drop-after'; exit 1; fi
     docker logs "$tag-2" 2>&1 | grep -q 'direct peer removed'
-    echo 'PASS stale-sites drop ends the direct sessions when the last anchor goes'
+    echo 'PASS stale-sites drop-after ends the direct sessions after the last anchor goes'
     exit 0
   fi
   sleep 25   # longer than the BGP hold time (9 s)
