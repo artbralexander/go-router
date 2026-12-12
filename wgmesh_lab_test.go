@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/base64"
@@ -119,7 +120,15 @@ func TestWGMeshLabConfigs(t *testing.T) {
 				c.VRFs = append(c.VRFs, VRFConfig{Name: name, RD: fmt.Sprintf("%s:%d", rid, j+1), RouteTargets: []string{fmt.Sprintf("65000:%d", (j+1)*100)}, WG: overlay, BGP: &VRFBGPConfig{Networks: []string{fmt.Sprintf("10.44.%d.1/32", i), fmt.Sprintf("2001:db8:44:%d::1/128", i)}}})
 			}
 		}
-		if err := ks.write("site", keyKindCert, issueCert(cert, issuer)); err != nil {
+		if os.Getenv("BGPROUTER_WG_LAB_SHARED") == "1" {
+			// Shared-secret mode: every site and the anchor hold the same secret and issue their own
+			// certificates; no root, signing key or certificate is configured.
+			m.TrustRoots, m.SigningKey, m.Certificate = nil, "", ""
+			m.SharedSecretKey = "secret"
+			if err := ks.write("secret", keyKindEd25519, bytes.Repeat([]byte{0x5a}, 32)); err != nil {
+				t.Fatal(err)
+			}
+		} else if err := ks.write("site", keyKindCert, issueCert(cert, issuer)); err != nil {
 			t.Fatal(err)
 		}
 		if os.Getenv("BGPROUTER_WG_LAB_ROTATE") == "1" && i > 1 {

@@ -50,6 +50,11 @@ func localMeshStatus(c *Config, keys *keyStore, now time.Time, lookup func(strin
 	return st
 }
 func prepareMesh(c *Config, keys *keyStore, now time.Time, lookup func(string) []netip.Addr) (wgLocalStatus, *wgSiteAdvert) {
+	if shared, err := sharedMesh(c, keys, now); err != nil {
+		return wgLocalStatus{State: "disabled", Reasons: []string{"shared-secret: " + err.Error()}}, nil
+	} else {
+		c = shared
+	}
 	reasons, inactive := c.wgMeshInactive()
 	st := wgLocalStatus{State: "disabled", Reasons: reasons}
 	m := c.WGMesh

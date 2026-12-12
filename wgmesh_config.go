@@ -35,9 +35,10 @@ const (
 
 // WGMeshConfig is "wireguard mesh".
 type WGMeshConfig struct {
-	IdentityKey     string           `json:"identity_key,omitempty"` // key store: wireguard key
-	SigningKey      string           `json:"signing_key,omitempty"`  // key store: ed25519 key
-	Certificate     string           `json:"certificate,omitempty"`  // key store: root-signed certificate
+	IdentityKey     string           `json:"identity_key,omitempty"`      // key store: wireguard key
+	SigningKey      string           `json:"signing_key,omitempty"`       // key store: ed25519 key
+	SharedSecretKey string           `json:"shared_secret_key,omitempty"` // key store: ed25519 key whose seed is the shared secret; see wgmesh_shared.go
+	Certificate     string           `json:"certificate,omitempty"`       // key store: root-signed certificate
 	SiteID          string           `json:"site_id,omitempty"`
 	Role            string           `json:"role,omitempty"`        // spoke (default) or anchor
 	TunnelType      int              `json:"tunnel_type,omitempty"` // default 0xFF57
@@ -271,7 +272,7 @@ func (c *Config) validateWGMesh() error {
 	if m.NextIdentityKey != "" && m.NextIdentityKey == m.IdentityKey {
 		return e("next-identity key is the current key")
 	}
-	for _, k := range []string{m.IdentityKey, m.SigningKey, m.Certificate, m.NextIdentityKey, m.NextCertificate} {
+	for _, k := range []string{m.IdentityKey, m.SigningKey, m.Certificate, m.NextIdentityKey, m.NextCertificate, m.SharedSecretKey} {
 		if k != "" && !keyNameRE.MatchString(k) {
 			return e("invalid key name %q", k)
 		}
@@ -377,6 +378,9 @@ func (c *Config) validateWGMesh() error {
 		if !validB64Key(a.Key) {
 			return e("anchor %s: key must be a base64 WireGuard public key (32 bytes)", a.Address)
 		}
+	}
+	if m.SharedSecretKey != "" && (len(m.TrustRoots) > 0 || m.SigningKey != "" || m.Certificate != "" || m.NextCertificate != "") {
+		return e("shared-secret replaces trust root-key, signing key and certificate: remove them")
 	}
 	for _, r := range m.TrustRoots {
 		if !validB64Key(r) {
@@ -550,6 +554,9 @@ func addWGMeshGrammar(g map[string]*cliNode) {
 			param("WORD", "Name in the key store").set(meshSet(func(m *WGMeshConfig, t []string) error { m.NextCertificate = t[1]; return nil }))),
 		kw("rotation-delay", "Seconds between announcing the next key and switching to it",
 			param("<1-604800>", "Seconds (default 300)").set(meshSet(func(m *WGMeshConfig, t []string) error { m.RotationDelay = atoi(t[1]); return nil }))),
+		kw("shared-secret", "Less secure: every site and anchor holds one secret and issues its own certificate",
+			kw("key", "Ed25519 key in the key store whose seed is the shared secret",
+				param("WORD", "Key name").set(meshSet(func(m *WGMeshConfig, t []string) error { m.SharedSecretKey = t[2]; return nil })))),
 		kw("signing", "This site's signing key",
 			kw("key", "Ed25519 key in the key store",
 				param("WORD", "Key name").set(meshSet(func(m *WGMeshConfig, t []string) error { m.SigningKey = t[2]; return nil })))),
@@ -714,6 +721,9 @@ func renderWGMesh(w func(depth int, f string, a ...any), sep func(), m *WGMeshCo
 	}
 	if m.RotationDelay != 0 {
 		w(1, "rotation-delay %d", m.RotationDelay)
+	}
+	if m.SharedSecretKey != "" {
+		w(1, "shared-secret key %s", m.SharedSecretKey)
 	}
 	if m.SigningKey != "" {
 		w(1, "signing key %s", m.SigningKey)

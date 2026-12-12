@@ -31,11 +31,15 @@ func (w *wgWorker) effective(now time.Time) *Config {
 		p, err := wgPublicKey(k)
 		return p, err == nil
 	}
+	nextCert := m.NextCertificate
+	if m.SharedSecretKey != "" && m.NextIdentityKey != "" {
+		nextCert = sharedNextCertName // issued from the shared secret by sharedMesh
+	}
 	cur, _ := pub(m.IdentityKey)
 	if w.rot != nil && cur == w.rot.Next {
 		w.rot = nil // the configuration caught up with the switch
 	}
-	if m.NextIdentityKey != "" && m.NextCertificate != "" && (w.rot == nil || !w.rot.Done) {
+	if m.NextIdentityKey != "" && nextCert != "" && (w.rot == nil || !w.rot.Done) {
 		np, ok := pub(m.NextIdentityKey)
 		switch {
 		case !ok || np == cur:
@@ -44,7 +48,7 @@ func (w *wgWorker) effective(now time.Time) *Config {
 			}
 			w.rot = nil
 		case w.rot == nil || w.rot.Next != np:
-			w.rot = &wgRotation{Next: np, KeyName: m.NextIdentityKey, CertName: m.NextCertificate, Since: now}
+			w.rot = &wgRotation{Next: np, KeyName: m.NextIdentityKey, CertName: nextCert, Since: now}
 			slog.Info("wireguard mesh: announcing the next key", "delay", m.rotationDelay())
 		}
 	} else if w.rot != nil && !w.rot.Done {

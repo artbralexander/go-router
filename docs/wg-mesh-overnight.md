@@ -170,3 +170,15 @@ After removing the stale-route retention and adding `keepSites`, the whole check
 stale VPN routes surviving the loss of every anchor describe the previous behaviour. The certificate
 expiry and revocation checks that lived in the old `CACHE=1` scenario are no longer in the lab (they need
 a session to matter); they remain covered by unit tests, and `DIRECT=1` still revokes a site.
+
+## Shared-secret mode (added on request)
+
+`shared-secret key NAME` is a less secure alternative to the offline root: every site and anchor holds one
+secret (an ed25519 key's seed, imported with `bgprouter mesh key import ed25519 NAME`), derives the same root
+from it and issues its own certificates. Anyone with the secret can mint a certificate for any site, role,
+ASN or route target; the only remedy is changing the secret everywhere. Unit tests cover issuing and
+verifying across two key stores, a wrong secret refused, renewal, a new identity key, the next key, config
+validation and round trip, and the key import tool. `SHARED=1 bash lab/wgmesh/verify.sh` runs the base mesh
+scenario with no root, signing key or certificate configured, and passed. The full checklist, now including
+`SHARED=1`, passed on this change. Not covered: shared-secret mode combined with `DIRECT=1`, `CACHE=1`,
+`ROTATE=1` or FRR in the lab (rotation's next-certificate path is unit-tested only).

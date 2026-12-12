@@ -527,6 +527,8 @@ vrf definition RED
 wireguard mesh
  local-identity key MESH-B            ! names in the key store, never key material
  signing key SIGN-B
+ shared-secret key SECRET             ! less secure: all sites share one secret and self-issue certificates;
+                                     ! replaces trust root-key, signing key and certificate
  certificate CERT-B
  site-id 10.255.0.2
  role spoke                           ! or anchor

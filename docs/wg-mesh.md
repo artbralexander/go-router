@@ -87,6 +87,36 @@ site ID, keys, ASN binding and allowed targets. Keep clocks synchronized.
 Renew under a new certificate name before expiry, update the configuration,
 and distribute `trust revoke serial N` when a certificate must be withdrawn.
 
+### Less secure: a shared secret instead of an offline root
+
+When running an offline issuer is too much, give every site and every anchor the same secret and
+let each issue its own certificate. Nothing else is distributed. **This is weaker**: anyone who has the
+secret, or who takes one site's disk, can mint a certificate for any site ID, role (anchor included), ASN
+or route target and join or impersonate the mesh, and the only remedy is to change the secret on every
+site. Use it for a lab or a small trusted mesh, not across organisations.
+
+The secret is the seed of an ed25519 key in the key store, so import the same 32 random bytes everywhere:
+
+```sh
+openssl rand -base64 32                       # once; keep it private
+bgprouter mesh key import ed25519 SECRET        # on every site and anchor; the value is read from stdin
+```
+
+```
+wireguard mesh
+ shared-secret key SECRET
+```
+
+`shared-secret` replaces `trust root-key`, `signing key` and `certificate` (they are refused alongside
+it). The router derives the mesh root from the secret, generates its own signing key on first use
+(`mesh-auto-sign`), and issues a 30-day certificate for its identity key (`mesh-auto-cert`) carrying its
+site ID, role, the BGP ASN of this router and the route targets of its overlay VRFs. The certificate is
+renewed when less than 10 days remain, and reissued when the key, role, ASN or route targets change.
+`next-identity key` works as before; the next key's certificate is issued automatically. The serial is
+derived from the site ID, so `trust revoke serial N` can still name one site (it comes back with the same
+serial if the secret is still held, so revoking a site only helps once the secret is rotated). Anchors still
+need the spokes' `anchor ... key` to bootstrap.
+
 ## Configure the routers
 
 Use reachable underlay addresses and put each site ID on a local loopback

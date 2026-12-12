@@ -14,7 +14,7 @@ import (
 // and there is no daemon API to retrieve the root or the site's private keys.
 func runMeshTool(args []string, in io.Reader, out io.Writer, now time.Time) error {
 	if len(args) < 2 {
-		return fmt.Errorf("expected mesh key generate|show or mesh cert issue|import")
+		return fmt.Errorf("expected mesh key generate|show|import or mesh cert issue|import")
 	}
 	op := args[0] + " " + args[1]
 	flags := flag.NewFlagSet("mesh "+op, flag.ContinueOnError)
@@ -61,6 +61,22 @@ func runMeshTool(args []string, in io.Reader, out io.Writer, now time.Time) erro
 			return fmt.Errorf("read key: %s", info.Error)
 		}
 		_, err := fmt.Fprintln(out, info.PublicKey)
+		return err
+	case "key import":
+		// A private key (the shared secret, or a key made elsewhere) arrives on stdin, never on
+		// the command line, and is not echoed.
+		if flags.NArg() != 2 {
+			return fmt.Errorf("expected wireguard|ed25519 NAME and the base64 private key on stdin")
+		}
+		raw, err := io.ReadAll(io.LimitReader(in, 1<<10))
+		if err != nil {
+			return err
+		}
+		info, err := ks.importKey(flags.Arg(1), flags.Arg(0), string(raw))
+		if err != nil {
+			return err
+		}
+		_, err = fmt.Fprintln(out, info.PublicKey)
 		return err
 	case "cert import":
 		if flags.NArg() != 1 {

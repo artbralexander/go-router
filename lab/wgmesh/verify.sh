@@ -7,6 +7,8 @@
 # DIRECT=1 adds a third spoke (site 4) and turns on direct peering, then runs the direct-session
 # scenario instead of the failure tests.
 # DROP=1 (with DIRECT=1) sets "direct-peering stale-sites drop-after 5": sessions to stale sites that are down end; established ones stay.
+# SHARED=1 runs the base scenario in shared-secret mode: no root, signing key or certificate is
+# configured, every site and the anchor hold one secret and issue their own certificates.
 # ROTATE=1 (implies DIRECT=1) rotates site 3's WireGuard key with the anchor stopped, while pinging.
 # FRR=1 sends every discovery session through an FRR route server (see verify-frr.sh).
 set -euo pipefail
@@ -27,7 +29,7 @@ docker volume create "$vol" >/dev/null
 # KEEP=1 leaves the containers up for inspection; remove them with "docker rm -f $(docker ps -aq -f name=bgp-wg-)".
 [ "${KEEP:-0}" = 1 ] || trap cleanup EXIT
 docker network create --internal --subnet 172.29.231.0/24 "$net" >/dev/null
-docker run --rm --network none -v "$root:/src:ro" -v "$vol:/lab" -w /src -e BGPROUTER_WG_LAB=1 -e BGPROUTER_WG_LAB_FRR="${FRR:-0}" -e BGPROUTER_WG_LAB_V6="${V6:-0}" -e BGPROUTER_WG_LAB_DIRECT="${DIRECT:-0}" -e BGPROUTER_WG_LAB_ROTATE="${ROTATE:-0}" -e BGPROUTER_WG_LAB_DROP="${DROP:-0}" -e BGPROUTER_WG_LAB_SHORT="$([ "${CACHE:-0}" = 1 ] && echo "${SHORT:-420}" || echo 0)" golang:1.24 sh -ec '
+docker run --rm --network none -v "$root:/src:ro" -v "$vol:/lab" -w /src -e BGPROUTER_WG_LAB=1 -e BGPROUTER_WG_LAB_FRR="${FRR:-0}" -e BGPROUTER_WG_LAB_V6="${V6:-0}" -e BGPROUTER_WG_LAB_DIRECT="${DIRECT:-0}" -e BGPROUTER_WG_LAB_ROTATE="${ROTATE:-0}" -e BGPROUTER_WG_LAB_DROP="${DROP:-0}" -e BGPROUTER_WG_LAB_SHARED="${SHARED:-0}" -e BGPROUTER_WG_LAB_SHORT="$([ "${CACHE:-0}" = 1 ] && echo "${SHORT:-420}" || echo 0)" golang:1.24 sh -ec '
   go test -count=1 -run ^TestWGMeshLabConfigs$ .
   CGO_ENABLED=0 go build -o /lab/router .'
 for i in $(seq 1 $N); do

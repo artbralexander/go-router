@@ -424,6 +424,21 @@ management address.
 The worker also logs `certificate expires soon` at WARN when our own or a known site's
 certificate has under seven days left, repeated once a day for each.
 
+## Shared-secret mode
+
+`shared-secret key NAME` (`wgmesh_shared.go`) is the less secure alternative to an offline root. The key
+store key NAME is an ed25519 key whose seed is the secret, imported identically on every site and anchor.
+`sharedRoot` derives the mesh root key as an ed25519 key from SHA-256 of a domain string and that seed, so
+every holder derives the same root and `trustFor` trusts it (alongside any configured roots).
+`sharedMesh` runs at the top of `prepareMesh`: it creates this site's signing key `mesh-auto-sign` once,
+issues `mesh-auto-cert` for the identity key (and `mesh-auto-next-cert` for the next one) with the site ID,
+role, `bgp.asn` and the VRFs' export route targets, and returns a copy of the configuration pointing at
+those names with the derived root in `TrustRoots`. Certificates last 30 days and are reissued when fewer
+than 10 remain or when any field changes. Because the rest of the mesh only sees ordinary certificates
+signed by a root, nothing downstream (verification, the cache, direct peering, rotation) is aware of the
+mode. The serial is a hash of the site ID so it can be revoked by name. The security cost: any holder of the
+secret can issue a certificate for any site, role, ASN or route target.
+
 ## 11. Choosing a path
 
 For each peer the planner lists endpoints both sides can use, in the configured preference

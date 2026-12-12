@@ -309,7 +309,7 @@ func (w *wgWorker) sequence(path string, s *wgSiteAdvert, now time.Time) error {
 	if changed {
 		clear(w.choices)
 	}
-	sign, err := w.keys.signingKey(w.cfg.WGMesh.SigningKey)
+	sign, err := w.keys.signingKey(w.cfg.WGMesh.signKeyName())
 	if err != nil {
 		return fmt.Errorf("signing key unavailable")
 	}

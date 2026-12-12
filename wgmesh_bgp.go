@@ -89,7 +89,7 @@ func (m *WGMeshConfig) trust() meshTrust {
 
 func newWGMesh(c *Config, b *BGP, vs *VRFs, keys *keyStore) *wgMesh {
 	id, _ := netip.ParseAddr(c.WGMesh.SiteID)
-	m := &wgMesh{cfg: c, b: b, id: id, vrfs: vs, keys: keys, trust: c.WGMesh.trust(), highest: map[netip.Addr]wgVersion{}, cut: map[netip.Addr][32]byte{}}
+	m := &wgMesh{cfg: c, b: b, id: id, vrfs: vs, keys: keys, trust: c.WGMesh.trustFor(keys), highest: map[netip.Addr]wgVersion{}, cut: map[netip.Addr][32]byte{}}
 	m.wake = make(chan struct{}, 1)
 	if vs != nil {
 		for _, v := range vs.vrfs {
