@@ -229,8 +229,11 @@ docker exec go-router ip netns exec host3 ping -c2 10.200.2.10
 - **A session flaps:** the peer's log names the attribute it rejected.
 
 **Known limit:** the lab kernel (WSL2) has no `CONFIG_MPLS_ROUTING`. MPLS VPN routes
-never reach the kernel, which is expected and logged at debug level. Do not add lab
-checks for MPLS forwarding.
+never reach the kernel, which is expected and logged at debug level. Do not add MPLS
+forwarding checks here; they go in the VM lab, `bash lab/mpls/run.sh` (about 10 minutes;
+`--shell` boots the VM with SSH for debugging). In that VM, detach daemons' stdio or SSH
+sessions never end, and note that Go 1.24 listens with Multipath TCP unless told not to,
+which breaks TCP MD5 on kernels that have MPTCP.
 
 ## Code map
 
@@ -252,6 +255,7 @@ checks for MPLS forwarding.
 | [web.go](web.go), [webui/](webui/) | HTTP API helpers and the embedded single-page UI. |
 | [l2_config.go](l2_config.go), [l2_plan.go](l2_plan.go), [l2_exec.go](l2_exec.go), [l2_status.go](l2_status.go), [ios_l2.go](ios_l2.go), [cli_l2.go](cli_l2.go) | Layer 2: model and validation, `planL2` (pure: config + kernel state -> `ip`/`bridge` commands), executor and kernel readers, status for `show`, IOS grammar. See [docs/layer2.md](docs/layer2.md); lab in `lab/l2`. |
 | [tunnelencap.go](tunnelencap.go), [wgmesh_msg.go](wgmesh_msg.go), [wgmesh_cert.go](wgmesh_cert.go), [wgmesh_config.go](wgmesh_config.go), [keystore.go](keystore.go), [wg_msg.go](wg_msg.go), [wg_linux.go](wg_linux.go), [wgmesh_bgp.go](wgmesh_bgp.go), [wgmesh_local.go](wgmesh_local.go), [wgmesh_plan.go](wgmesh_plan.go), [wgmesh_runtime.go](wgmesh_runtime.go), [wgmesh_cache.go](wgmesh_cache.go), [wgmesh_shared.go](wgmesh_shared.go), [wgmesh_direct.go](wgmesh_direct.go), [wgmesh_rotate.go](wgmesh_rotate.go), [wgmesh_metrics.go](wgmesh_metrics.go), [wgmesh_tool.go](wgmesh_tool.go), [cli_wgmesh.go](cli_wgmesh.go) | WireGuard mesh, see [docs/wg-mesh-internals.md](docs/wg-mesh-internals.md) (how it works) and [docs/wg-mesh.md](docs/wg-mesh.md) (operating it): RFC 9012 attribute, signed site adverts and certificates, discovery and VPN route admission, a single worker that owns every OS change, a pure planner, and the generic-netlink client (devices it creates carry the alias `bgprouter:wg-mesh`; others are never touched). Lab: `lab/wgmesh/verify.sh`, VM check: `lab/wgmesh/vm-boot.sh`. `TestWGKernel` needs root: run it in `docker run --privileged golang:1.24`. |
+| [ldp.go](ldp.go), [ldp_pkt.go](ldp_pkt.go), [ldp_sock_linux.go](ldp_sock_linux.go), [mpls.go](mpls.go), [mpls_config.go](mpls_config.go), [mpls_setup.go](mpls_setup.go), [label.go](label.go), [ios_mpls.go](ios_mpls.go), [cli_mpls.go](cli_mpls.go) | MPLS and LDP, see [docs/mpls.md](docs/mpls.md): engine and codec, label forwarding table, kernel setup, and label push in the RIB. LDP publishes an atomic label snapshot that the RIB reads with its lock held, so LDP must never call the RIB while holding its own lock in a way the RIB could wait on. Lab: `lab/mpls/run.sh` (QEMU). |
 | [lldp.go](lldp.go), [lldp_pkt.go](lldp_pkt.go), [lldp_sock_linux.go](lldp_sock_linux.go) | LLDP agent, TLV codec, AF_PACKET socket. |
 | [rstp.go](rstp.go), [rstp_pkt.go](rstp_pkt.go), [rstp_agent.go](rstp_agent.go), [rstp_linux.go](rstp_linux.go) | RSTP (802.1w): pure engine (tests wire several into a network), BPDU codec, agent that drives it from sysfs and sets kernel port states. Needs a real kernel (`stp_state 2`); lab in `lab/rstp` boots the VM image under QEMU. |
 | [iface_names.go](iface_names.go) | Cisco/Linux interface name mapping at the text boundary (`parseIOS`/`renderIOS`, CLI JSON); dot1q subinterfaces `ethN.M`. |
@@ -303,7 +307,7 @@ checks for MPLS forwarding.
 - **Kernel features:**
   - VRF and VXLAN work.
   - `CONFIG_MPLS_ROUTING` is missing, and modules cannot be loaded. MPLS VPN is verified
-    at the control plane only.
+    at the control plane only here, and in full by the VM lab.
 - **`/proc/sys` is read-only in the containers.** Set sysctls in `docker-compose.yml`.
 - **EVPN test hosts live in network namespaces inside the VTEP containers**, not in
   separate containers. Docker's bridge ports use hairpin mode, which reflects floods and

@@ -17,6 +17,7 @@ and FRR-style `show` output. A Docker lab checks it against FRR.
 | [docs/wg-mesh-internals.md](docs/wg-mesh-internals.md) | WireGuard mesh technical reference: wire format, trust and admission rules, worker, path selection, security |
 | [docs/wg-mesh-design.md](docs/wg-mesh-design.md) | WireGuard mesh design history and decisions |
 | [docs/wg-mesh-overnight.md](docs/wg-mesh-overnight.md) | Report on the site cache, direct peering, key rotation, observability and shared-secret work: what passed, what failed, decisions to review |
+| [docs/mpls.md](docs/mpls.md) | MPLS forwarding and LDP: what gets a label, push/swap/pop, the VM lab against FRR |
 | [docs/evpn.md](docs/evpn.md) | Layer-2 EVPN/VXLAN |
 | [docs/home-router.md](docs/home-router.md) | WAN, DHCP, router advertisements, DNS, firewall and NAT |
 | [docs/operations.md](docs/operations.md) | Running the daemon, CLI, web UI, API, the lab, troubleshooting |
@@ -34,6 +35,7 @@ and FRR-style `show` output. A Docker lab checks it against FRR.
 | Layer 2 | VLANs with access/trunk ports and SVIs, classic bridge groups, 802.1D spanning tree and rapid spanning tree (RSTP, implemented natively), LACP and static port-channels, MAC table, LLDP (tested against lldpd). IOS commands; see [docs/layer2.md](docs/layer2.md). |
 | Multicast | PIM sparse mode (static RPs, SSM, register, SPT switchover) with IGMPv2/v3, kernel forwarding, and IPv4/IPv6 multicast BGP address families. Interoperates with FRR pimd. |
 | BFD | RFC 5880/5881/5883 sessions (single hop and multihop, IPv4 and IPv6) with BGP, OSPFv2, OSPFv3, IS-IS and static-route clients. Interoperates with FRR bfdd. |
+| MPLS / LDP | LDP (RFC 5036) with link and targeted sessions and TCP MD5; label push, swap and penultimate hop popping; BGP-free core; VPNv4/VPNv6 (6VPE) over LDP transport, as PE or P. Tested against FRR ldpd; see [docs/mpls.md](docs/mpls.md). |
 | EVPN / VXLAN | Type 2/3 routes (VLAN-based service, ingress replication). Type 5 IP prefix routes with symmetric IRB (L3VNI per VRF). |
 | VRFs | Linux VRF devices, a separate RIB and BGP instance per VRF, and import/export by route target into VPNv4/VPNv6 (MPLS) and/or EVPN type 5. Import and export route-maps. |
 | RIB / FIB | One RIB per VRF, selecting by administrative distance. Routes go into the kernel over netlink with `proto bgp/ospf/isis/static`. |
@@ -87,10 +89,10 @@ router restart with graceful restart, BFD detection of frozen peers. It takes ab
 minutes. Run only one lab script at a time.
 
 **MPLS forwarding cannot be tested in this lab.** The Docker Desktop / WSL2 kernel has no
-`CONFIG_MPLS_ROUTING`. VPNv4/VPNv6 is therefore checked at the control plane only: routes,
-labels and VRF import, against FRR. The router detects the missing kernel support, warns
-once, and keeps the VPN routes in the VRF RIB without programming them. EVPN type-5
-forwarding is tested end to end.
+`CONFIG_MPLS_ROUTING`. Here VPNv4/VPNv6 is checked at the control plane only: the router
+warns once and keeps the VPN routes in the VRF RIB without programming them. MPLS
+forwarding and LDP are tested against FRR in a VM with its own kernel:
+`bash lab/mpls/run.sh`. EVPN type-5 forwarding is tested end to end.
 
 ## Configuration
 

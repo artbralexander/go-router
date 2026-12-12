@@ -217,6 +217,46 @@ vrf definition NAME
 
 [vrf-vpn.md](vrf-vpn.md) explains how VRFs work.
 
+## MPLS and LDP
+
+```
+interface eth1
+ mpls ip                                          ! LDP and labelled packets on this interface
+!
+mpls ldp router-id A.B.C.D                        ! LSR ID (default: router-id)
+mpls ldp discovery transport-address A.B.C.D      ! session address (default: the LSR ID)
+mpls ldp discovery hello interval SECONDS         ! default 5
+mpls ldp discovery hello holdtime SECONDS         ! default 15
+mpls ldp discovery targeted-hello holdtime SECONDS ! default 45
+mpls ldp discovery targeted-hello accept          ! answer targeted hellos from any router
+mpls ldp holdtime SECONDS                         ! session keepalive hold time, default 180
+mpls ldp neighbor A.B.C.D targeted                ! multihop session with that LSR
+mpls ldp neighbor A.B.C.D password WORD           ! TCP MD5
+mpls ldp explicit-null                            ! advertise label 0 for connected networks
+mpls ldp label allocate global host-routes        ! labels for /32 prefixes only
+mpls label range MIN MAX                          ! default 16 1048575
+no mpls ip propagate-ttl                          ! hide the core from traceroute
+```
+
+Example of a provider edge with one core link:
+
+```
+interface loop0
+ ip address 10.255.0.1/32
+ ip ospf 1 area 0.0.0.0
+!
+interface eth1
+ ip address 10.1.1.1/24
+ ip ospf 1 area 0.0.0.0
+ mpls ip
+```
+
+In JSON this is the `mpls` object: `interfaces`, `router_id`, `transport_address`,
+`label_min`, `label_max`, `hello_interval`, `hello_holdtime`, `targeted_holdtime`,
+`holdtime`, `explicit_null`, `host_routes_only`, `no_propagate_ttl`, `accept_targeted`, and
+`neighbors` (each `address`, `targeted`, `password`). Changing any of these restarts the
+router in-process. [mpls.md](mpls.md) explains the behaviour.
+
 ## OSPF
 
 ```

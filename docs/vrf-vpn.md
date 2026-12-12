@@ -107,9 +107,16 @@ as FRR does. Neighbor and FDB entries are reference-counted per (VRF, VTEP, rout
 
 ### MPLS VPN
 
-An imported VPN route becomes `PREFIX encap mpls LABEL via NEXT-HOP` in the VRF table.
-The next hop toward the remote PE is resolved through the default table. Incoming
-packets are handled by a per-VRF label entry, "pop and look up in the VRF".
+An imported VPN route becomes `PREFIX encap mpls [TRANSPORT/]VPN via NEXT-HOP` in the VRF
+table. The next hop toward the remote PE is resolved through the default table:
+
+- to a neighboring PE, only the VPN label is pushed;
+- across a core, the LDP transport label toward the PE is pushed above it (see
+  [mpls.md](mpls.md)). With several equal paths, each gets its own transport label;
+- with LDP running but no label switched path to the PE, the route is not installed.
+
+Incoming packets are handled by a per-VRF label entry, "pop and look up in the VRF". The
+VRF's routes are reprogrammed when the default table or the LDP labels change.
 
 This needs kernel MPLS (`CONFIG_MPLS_ROUTING`, `/proc/sys/net/mpls/platform_labels`). When
 it is missing:
@@ -145,6 +152,7 @@ The API exposes the same data: `GET /api/vrfs`, plus `?vrf=NAME` on `/api/rib`,
 - import into the VRF on both sides;
 - route-target separation between the VRFs.
 
-Not covered by the lab:
-- MPLS forwarding (the lab kernel lacks it);
+MPLS forwarding, including VPNs over LDP, is covered by [lab/mpls](../lab/mpls/run.sh).
+
+Not covered by the labs:
 - BGP sessions with CEs inside a VRF. The unit tests cover leaking with CE paths, but not the VRF-bound TCP session itself.

@@ -271,6 +271,18 @@ the API. Commands that take a VRF also accept `vrf NAME` (for example `show ip r
 | `show evpn mac` | MAC addresses |
 | `show evpn mac vni all` | All VNIs |
 
+## MPLS and LDP
+
+| Command | Shows |
+|---|---|
+| `show mpls interfaces` | Interfaces with `mpls ip`, and whether LDP runs on them |
+| `show mpls forwarding-table` | Label table: local label, outgoing label (or Pop Label), prefix or VRF, next hop |
+| `show mpls label range` | Range LDP allocates from |
+| `show mpls ldp neighbor` | LDP sessions: state, role, MD5, uptime, discovery sources, neighbor addresses |
+| `show mpls ldp discovery` | Hello adjacencies (link and targeted) |
+| `show mpls ldp bindings` | Label information base: local and received labels, which are in use |
+| `show mpls ldp bindings A.B.C.D/M` | The bindings of one prefix |
+
 ## WireGuard mesh and PPPoE
 
 | Command | Shows |
@@ -321,6 +333,7 @@ needs the header `X-Requested-With: bgprouter`.
 | `/api/ospf6` | OSPFv3 state |
 | `/api/isis` | IS-IS adjacencies, database, topology |
 | `/api/bfd` | BFD sessions and counters |
+| `/api/mpls` | LDP discovery, neighbors, bindings and the label forwarding table (404 without MPLS) |
 | `/api/evpn` | EVPN routes, VNIs and the MAC table |
 | `/api/pim` | PIM neighbors, RPs and multicast routes (404 when PIM is off) |
 | `/api/dhcp/leases` | DHCPv4 leases |

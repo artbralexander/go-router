@@ -1,0 +1,153 @@
+# MPLS and LDP
+
+bgprouter can be a label switching router: a provider edge (PE) that pushes and pops
+labels, or a core (P) router that swaps them. Labels are distributed with LDP (RFC 5036).
+The code is in [ldp.go](../ldp.go), [ldp_pkt.go](../ldp_pkt.go), [mpls.go](../mpls.go) and
+[label.go](../label.go). MPLS VPNs are described in [vrf-vpn.md](vrf-vpn.md).
+
+## Requirements
+
+- A kernel with `CONFIG_MPLS_ROUTING` and `CONFIG_MPLS_IPTUNNEL`. The
+  [VM image](operations.md) has both. The daemon loads `mpls_router` and `mpls_iptunnel`
+  when they are modules. **Docker Desktop / WSL2 kernels have neither**, so a container
+  there distributes labels but forwards nothing, and logs a warning.
+- A writable `/proc/sys/net/mpls`. The daemon sets `platform_labels`, and `conf/IF/input`
+  on every `mpls ip` interface.
+- An IGP that carries a /32 for each router's LSR ID, and the LSR ID configured on a local
+  interface (normally a loopback).
+- MTU: each label adds 4 bytes. Give core links an MTU of at least 1508 to carry two
+  labels over 1500-byte packets. Otherwise large packets are fragmented or rely on path
+  MTU discovery.
+
+## Configuration
+
+```
+mpls ldp router-id 10.255.0.1            ! default: router-id
+!
+interface loop0
+ ip address 10.255.0.1/32
+ ip ospf 1 area 0.0.0.0
+!
+interface eth1
+ ip address 10.1.1.1/24
+ ip ospf 1 area 0.0.0.0
+ mpls ip                                  ! run LDP and accept labelled packets
+!
+mpls ldp neighbor 10.255.0.2 targeted     ! multihop session
+mpls ldp neighbor 10.255.0.3 password s3cret
+```
+
+All commands are listed in [configuration.md](configuration.md#mpls-and-ldp). There is no
+global `mpls ip` switch: LDP runs when any `mpls` command is present, and on the
+interfaces that have `mpls ip`. MPLS interfaces must be in the default table.
+
+## What gets a label
+
+| Route in the default table | Local label |
+|---|---|
+| Connected network | implicit null (3), or explicit null (0) with `mpls ldp explicit-null` |
+| OSPF, IS-IS or static route | one from the label range |
+| BGP, DHCP, default route, IPv6 | none |
+
+`mpls ldp label allocate global host-routes` limits labels to /32 prefixes. The labels of
+VRFs (`mpls label N`, default 1000 + position) are never given out by LDP.
+
+## Protocol behaviour
+
+- **Discovery.** Link hellos to 224.0.0.2 port 646 on each `mpls ip` interface (every
+  5 s, hold 15 s). Targeted hellos, unicast, to `targeted` neighbors (hold 45 s). With
+  `mpls ldp discovery targeted-hello accept`, targeted hellos from anyone who asks are
+  answered; otherwise only from configured targeted neighbors.
+- **Sessions.** TCP port 646 between transport addresses; the router with the higher
+  address connects. Keepalive hold time 180 s by default (the lower of both ends wins).
+  Failed connections back off from 2 s to 30 s.
+- **Labels.** Downstream unsolicited advertisement, independent control, and liberal
+  retention: every label a neighbor sends is kept, and used when the routing table's next
+  hop belongs to that neighbor (learned from its Address messages).
+- **Withdrawal.** When a route leaves the table the label is withdrawn. A label is not
+  reused until the allocator has gone round the whole range.
+- **TCP MD5.** `mpls ldp neighbor LSR password X` signs the session (RFC 2385). Both ends
+  need the same password.
+
+Not implemented: LDP over IPv6 (RFC 7552), downstream on demand, ordered control, loop
+detection by path vector, LDP graceful restart, LDP-IGP synchronisation, BGP labelled
+unicast (and so 6PE), RSVP-TE and segment routing. FRR's LDP capability TLVs are ignored.
+
+## Forwarding
+
+- **Ingress (push).** IGP and static routes are programmed with `encap mpls L`, where `L`
+  is the next hop's label for that prefix. ECMP routes get one label per path. A label of
+  implicit null means no encapsulation.
+- **BGP over MPLS (BGP-free core).** A BGP route whose next hop resolves through the IGP
+  pushes the label of the IGP route it resolved through. Core routers need no BGP.
+- **Transit (swap / pop).** For every labelled prefix, the kernel label table maps our
+  label to the next hop's label (swap), or removes it when the next hop sent implicit null
+  (penultimate hop popping).
+- **VPNs.** A VPNv4/VPNv6 route pushes two labels: the transport label toward the PE, then
+  the VPN label. To a neighboring PE only the VPN label is pushed. If there is no label
+  switched path to the PE (no neighbor on the way has a label), the VPN route stays in the
+  VRF's RIB and is **not** installed, rather than blackholing traffic in the core.
+  VPNv6 over an IPv4 core (6VPE) works when the PE advertises the IPv4-mapped next hop
+  `::ffff:a.b.c.d` (RFC 4659).
+
+A labelled prefix whose next hop has no binding for it (the neighbor runs no LDP, or the
+session is down) is routed as plain IP by the ingress router and has no entry in the label
+table, so transit labelled packets for it are dropped.
+
+### TTL
+
+By default the IP TTL is copied into the label (`mpls ip propagate-ttl`), so core routers
+count against it. `no mpls ip propagate-ttl` sends labels with TTL 255 and hides them. The
+setting applies to the whole router, including locally originated packets.
+
+What traceroute shows is limited by Linux:
+- no ICMP "time exceeded" is sent for a labelled packet, so a core hop appears as `*`;
+- popping a label does not copy its TTL into the label underneath, so VPN traces do not
+  count the core at all.
+
+### Explicit null
+
+The kernel handles label 0 by passing the packet through `lo`. With `mpls ldp
+explicit-null` the router therefore enables MPLS input on `lo` and turns off reverse path
+filtering there. `net.ipv4.conf.all.rp_filter` must be 0, or the packets are dropped
+(`TcpExtIPReversePathFilter` in `nstat` counts them).
+
+## Verifying
+
+```
+show mpls interfaces            show mpls ldp discovery     show mpls ldp neighbor
+show mpls ldp bindings [P/L]    show mpls forwarding-table  show mpls label range
+show ip route                   (", label N" on labelled paths)
+```
+
+Kernel state: `ip -f mpls route`, `ip route show` (`encap mpls`). The API is
+`GET /api/mpls`. See [troubleshooting](operations.md#troubleshooting).
+
+## Testing
+
+- Unit tests run whole LDP networks in-process over loopback TCP (`ldp_test.go`).
+- `bash lab/mpls/run.sh` tests against FRR 10.2.1 on a kernel with MPLS. It boots the VM
+  image (plus FRR) under QEMU inside Docker; FRR routers run in network namespaces:
+
+```
+h1 --- PE1 (bgprouter) --- P1 (FRR) --- PE2 (FRR) --- h2
+        |      \---------- P2 (FRR) ----/
+       PE3 (FRR) --- h3
+```
+
+  It covers link and targeted sessions, MD5, bindings and retention, swap, pop and
+  penultimate hop popping (checked on the wire), ECMP, BGP across a BGP-free core,
+  VPNv4 and VPNv6 including our router as a P between two FRR PEs, TTL propagation, link
+  failure, label withdrawal, session reset, explicit null in both directions, label range,
+  host routes only and cleanup on shutdown. It needs about 10 minutes (QEMU without KVM).
+  `run.sh --shell` boots the same image for debugging over SSH.
+
+Two FRR limitations are worked around in the lab, and matter if you build a mixed network:
+
+- FRR 10.2.1 cannot install a 6VPE route into Linux when the transport is IPv4 (zebra logs
+  `IPv6 routes can not use an IPv4 nexthop`). IPv6 VPN traffic *from* an FRR PE to
+  bgprouter therefore needs a hand-made kernel route on the FRR box.
+- An FRR PE with an IPv6 address on its update-source advertises that address as the
+  VPNv6 next hop, which an IPv4-only core cannot reach. Set it with a route-map:
+  `set ipv6 next-hop global ::ffff:<its IPv4 loopback>`. FRR also needs a different
+  `label vpn export` value for IPv4 and IPv6.
