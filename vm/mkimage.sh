@@ -13,7 +13,7 @@ cp -r /etc/apk/keys $R/etc/apk/
 echo "https://dl-cdn.alpinelinux.org/alpine/v3.21/main" > $R/etc/apk/repositories
 echo "https://dl-cdn.alpinelinux.org/alpine/v3.21/community" >> $R/etc/apk/repositories
 apk add --root $R --initdb --no-scripts alpine-base linux-virt mkinitfs openrc \
-  iproute2 iputils tcpdump nftables ppp-pppoe rp-pppoe ca-certificates-bundle e2fsprogs dosfstools openssh-server openssh-keygen >/dev/null
+  iproute2 iputils tcpdump nftables ppp-pppoe rp-pppoe ca-certificates-bundle e2fsprogs dosfstools openssh-server openssh-keygen ${EXTRA_PKGS:-} >/dev/null
 
 install -m 0755 /in/bgprouter $R/usr/local/bin/bgprouter
 install -m 0755 /in/routershell $R/usr/local/bin/routershell
@@ -33,7 +33,7 @@ cat > $R/etc/fstab <<'N'
 /dev/sda2 / ext4 defaults,noatime 0 1
 /dev/sda1 /boot vfat defaults 0 2
 N
-printf 'vrf\nvxlan\nbridge\n8021q\nbonding\nveth\nnf_tables\nnf_nat\nnf_conntrack\nwireguard\npppoe\nhv_netvsc\n' > $R/etc/modules
+printf 'vrf\nvxlan\nbridge\n8021q\nbonding\nveth\nnf_tables\nnf_nat\nnf_conntrack\nwireguard\npppoe\nmpls_router\nmpls_iptunnel\nhv_netvsc\n' > $R/etc/modules
 mkdir -p $R/etc/sysctl.d
 cat > $R/etc/sysctl.d/90-router.conf <<'N'
 net.ipv4.ip_forward = 1

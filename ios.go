@@ -1831,7 +1831,8 @@ func buildIOSGrammar() map[string]*cliNode {
 		kw("rule", "Add a filter rule", fwRuleChains()...),
 	)
 	addPolicyGrammar(g)
-	g[modeGlobal].children = append(g[modeGlobal].children, pppoeGrammar())
+	g[modeGlobal].children = append(g[modeGlobal].children, pppoeGrammar(), mplsGlobal())
+	g[modeIf].children = append(g[modeIf].children, mplsInterface())
 	g[modeGlobal].children = append(g[modeGlobal].children, l2Global()...)
 	g[modeIf].children = append(g[modeIf].children, l2Interface()...)
 	g[modeVLAN] = l2VLANMode()
@@ -2487,6 +2488,12 @@ func renderIOSLinux(c *Config) string {
 			}
 		}
 	}
+	if m := c.MPLS; m != nil {
+		for _, n := range m.Interfaces {
+			add(n, "mpls ip")
+		}
+	}
+	renderMPLS(w, sep, c.MPLS)
 	renderVRFDefs(w, sep, c.VRFs)
 	renderWGMesh(w, sep, c.WGMesh)
 	sort.SliceStable(order, func(i, j int) bool { return ifaceLess(order[i], order[j]) })

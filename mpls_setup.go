@@ -53,6 +53,15 @@ func (r *Router) startMPLS(ctx context.Context, cfg *Config, errc chan<- error) 
 		if err := writeSysctl("net/mpls/ip_ttl_propagate", ttl); err != nil {
 			slog.Warn("sysctl", "key", "net/mpls/ip_ttl_propagate", "err", err)
 		}
+		if mc.ExplicitNull {
+			// the kernel pops label 0 by sending the packet through lo: it must take
+			// the labels underneath, and reverse path filtering would drop it there
+			for _, k := range [][2]string{{"net/mpls/conf/lo/input", "1"}, {"net/ipv4/conf/lo/rp_filter", "0"}} {
+				if err := writeSysctl(k[0], k[1]); err != nil {
+					slog.Warn("sysctl", "key", k[0], "err", err)
+				}
+			}
+		}
 	} else {
 		slog.Warn("kernel MPLS routing not available (CONFIG_MPLS_ROUTING): labels are distributed but nothing is forwarded", "proto", "ldp")
 	}

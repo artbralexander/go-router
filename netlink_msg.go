@@ -34,7 +34,7 @@ const (
 
 	rtaNewDst = 19
 
-	rtprotLDP = 190 // ours: the kernel has no LDP protocol number
+	rtprotLDP = 193 // the number FRR and iproute2 use for LDP
 
 	lwtunnelEncapMPLS = 1
 	mplsIPTunnelDst   = 1

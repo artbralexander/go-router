@@ -389,6 +389,9 @@ func (m *MainRIB) All() []RIBEntry {
 			re := RIBEntry{Route: *r, Since: r.since, Selected: e.sel != nil && e.sel.Proto == r.Proto}
 			// connected routes are owned by the kernel; others count once programmed
 			re.FIB = re.Selected && (r.Proto == "connected" || (e.inst != nil && e.inst.Proto == r.Proto))
+			if re.FIB && r.Encap == "" && e.inst != nil {
+				re.Labels, re.Alt = pushedLabels(r, e.inst)
+			}
 			out = append(out, re)
 		}
 	}

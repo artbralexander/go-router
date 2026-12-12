@@ -129,6 +129,9 @@ func (c *MPLSConfig) validate() error {
 			return fmt.Errorf("mpls neighbor %s is listed twice", n.Address)
 		}
 		nbr[a] = true
+		if !n.Targeted && n.Password == "" {
+			return fmt.Errorf("mpls neighbor %s: set targeted or a password", n.Address)
+		}
 		if len(n.Password) > tcpMD5MaxKey {
 			return fmt.Errorf("mpls neighbor %s: password is longer than %d bytes", n.Address, tcpMD5MaxKey)
 		}

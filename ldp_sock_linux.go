@@ -102,7 +102,9 @@ func (linuxLDPNet) OpenHello(ifname string, local netip.Addr) (ldpHelloConn, err
 // Listen accepts sessions on any address: the transport address may be added
 // to its interface after the router starts.
 func (linuxLDPNet) Listen(netip.Addr) (net.Listener, error) {
-	return net.Listen("tcp4", "0.0.0.0:646")
+	var lc net.ListenConfig
+	lc.SetMultipathTCP(false) // MPTCP sockets reject TCP MD5 keys
+	return lc.Listen(context.Background(), "tcp4", "0.0.0.0:646")
 }
 
 func (linuxLDPNet) Dial(ctx context.Context, local, remote netip.Addr, password string) (net.Conn, error) {

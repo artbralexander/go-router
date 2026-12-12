@@ -405,6 +405,7 @@ func cliTree() *cliNode {
 			kw("dhcp", "DHCP server information",
 				kw("binding", "DHCP address bindings").do(func(c *cliCtx, _ []string) error { return c.showDHCP() }),
 			),
+			kw("mpls", "MPLS information", mplsShowNodes()...),
 			kw("evpn", "EVPN information",
 				kw("vni", "VNI information").do(func(c *cliCtx, _ []string) error { return c.showEVPNVNI() }),
 				kw("mac", "MAC addresses", kw("vni", "VNI", kw("all", "All VNIs").do(func(c *cliCtx, _ []string) error { return c.showEVPNMAC() }))).do(func(c *cliCtx, _ []string) error { return c.showEVPNMAC() }),

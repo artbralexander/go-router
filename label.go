@@ -1,6 +1,9 @@
 package main
 
-import "net/netip"
+import (
+	"net/netip"
+	"slices"
+)
 
 // MPLS in the RIB: IP routes are programmed with the label their next hop
 // advertised for them (or, for recursive next hops such as iBGP loopbacks, for
@@ -63,6 +66,29 @@ func (m *MainRIB) Relabel() {
 		}
 	}
 	m.notify()
+}
+
+// pushedLabels copies the labels of the programmed route onto the candidate's
+// paths, for display. A recursive route is programmed through other gateways,
+// so only its first path's labels are meaningful.
+func pushedLabels(cand, inst *Route) ([]uint32, []PathNH) {
+	hops := inst.paths()
+	labelled := func(a netip.Addr) []uint32 {
+		for _, h := range hops {
+			if h.Addr == a {
+				return h.Labels
+			}
+		}
+		return nil
+	}
+	if cand.needsResolve() {
+		return inst.Labels, cand.Alt
+	}
+	alt := slices.Clone(cand.Alt)
+	for i := range alt {
+		alt[i].Labels = labelled(alt[i].Addr)
+	}
+	return labelled(cand.NextHop), alt
 }
 
 // ResyncMPLS programs the MPLS VPN routes again, after their transport may have

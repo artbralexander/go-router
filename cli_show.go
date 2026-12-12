@@ -106,6 +106,10 @@ func (c *cliCtx) routeLine(e RIBEntry) string {
 		via += " (vrf default), label " + labelsText(e.Labels)
 	case "vxlan":
 		via += fmt.Sprintf(" onlink, vni %d", e.VNI)
+	case "":
+		if len(e.Labels) > 0 {
+			via += ", label " + labelsText(e.Labels)
+		}
 	}
 	if age != "" {
 		via += ", " + age
@@ -115,6 +119,9 @@ func (c *cliCtx) routeLine(e RIBEntry) string {
 		alt := p.Addr.String()
 		if p.Iface != "" {
 			alt += ", " + p.Iface
+		}
+		if len(p.Labels) > 0 {
+			alt += ", label " + labelsText(p.Labels)
 		}
 		if age != "" {
 			alt += ", " + age
