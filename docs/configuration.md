@@ -508,7 +508,8 @@ This carries VRFs between sites over the Internet in per-VRF WireGuard tunnels. 
 is [wg-mesh-design.md](wg-mesh-design.md).
 
 Use `show wireguard mesh` to [check the local advertisement](operations.md#wireguard-mesh).
-Use `show wireguard mesh paths` for live tunnel status. Follow the
+Use `show wireguard mesh paths` for live tunnel status and `show wireguard mesh sites` for every
+known site (certificate serial and time left, stale or fresh, whether a direct neighbor exists). Follow the
 [provisioning and deployment guide](wg-mesh.md) to issue certificates, configure
 the anchor and run the three-site lab.
 

@@ -15,6 +15,8 @@ and FRR-style `show` output. A Docker lab checks it against FRR.
 | [docs/vrf-vpn.md](docs/vrf-vpn.md) | VRFs, MPLS VPNv4/VPNv6, EVPN type-5 and symmetric IRB |
 | [docs/wg-mesh.md](docs/wg-mesh.md) | WireGuard mesh operator guide: site certificates, BGP discovery, per-VRF tunnels and the three-site lab |
 | [docs/wg-mesh-internals.md](docs/wg-mesh-internals.md) | WireGuard mesh technical reference: wire format, trust and admission rules, worker, path selection, security |
+| [docs/wg-mesh-design.md](docs/wg-mesh-design.md) | WireGuard mesh design history and decisions |
+| [docs/wg-mesh-overnight.md](docs/wg-mesh-overnight.md) | Report on the site cache, direct peering, key rotation, observability and shared-secret work: what passed, what failed, decisions to review |
 | [docs/evpn.md](docs/evpn.md) | Layer-2 EVPN/VXLAN |
 | [docs/home-router.md](docs/home-router.md) | WAN, DHCP, router advertisements, DNS, firewall and NAT |
 | [docs/operations.md](docs/operations.md) | Running the daemon, CLI, web UI, API, the lab, troubleshooting |
@@ -34,6 +36,7 @@ and FRR-style `show` output. A Docker lab checks it against FRR.
 | EVPN / VXLAN | Type 2/3 routes (VLAN-based service, ingress replication). Type 5 IP prefix routes with symmetric IRB (L3VNI per VRF). |
 | VRFs | Linux VRF devices, a separate RIB and BGP instance per VRF, and import/export by route target into VPNv4/VPNv6 (MPLS) and/or EVPN type 5. Import and export route-maps. |
 | RIB / FIB | One RIB per VRF, selecting by administrative distance. Routes go into the kernel over netlink with `proto bgp/ospf/isis/static`. |
+| WireGuard mesh | VRFs carried between sites in per-VRF WireGuard tunnels, with signed BGP discovery through anchor route servers, root-signed (or, less securely, shared-secret) certificates, a site cache, automatic direct eBGP sessions between sites, coordinated key rotation, and a `/metrics` endpoint. |
 | Home router | DHCPv4 server, IPv6 router advertisements (SLAAC, RDNSS), WAN DHCPv4 client with DHCPv6 prefix delegation, a caching DNS forwarder, and an nftables firewall with NAT and port forwards. |
 | Management | Cisco-style CLI with line editing, history, Ctrl-R, Tab and instant `?`. HTTP JSON API. Embedded web UI. |
 

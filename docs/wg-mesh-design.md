@@ -3,7 +3,9 @@
 Status: **reviewed 2026-12-11**. Decisions are below. Implementation follows the
 milestones in section 13.
 
-**Implementation update.** See [WireGuard mesh deployment](wg-mesh.md) for the
+**Implementation update.** Behaviour added after this design (site cache, direct peering, key rotation,
+observability, shared-secret certificates) is described in [wg-mesh.md](wg-mesh.md) and
+[wg-mesh-internals.md](wg-mesh-internals.md), not in the sections below. See [WireGuard mesh deployment](wg-mesh.md) for the
 running configuration, test coverage and current limits. The daemon publishes
 signed advertisements, persists key epochs and endpoint sequences, reconciles
 control and VRF devices, and gates VPN forwarding on peer health and AllowedIPs.

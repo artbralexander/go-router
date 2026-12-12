@@ -14,6 +14,13 @@ site IDs, devices, selected endpoints, key fingerprints, epochs, handshake
 times, byte counters and AllowedIPs. The result includes rejected advertisement
 counts and the last reconciliation error while idle. A path can be waiting
 for its first handshake, stale, down in BFD, or missing a common endpoint.
+`show wireguard mesh sites` or `GET /api/wgmesh/sites` lists every known site with its ASN, epoch,
+certificate serial and time left, whether it is stale (no anchor vouches for it) and whether a direct
+neighbor exists for it (`show bgp summary` says if that session is established). With `metrics listen ADDRESS:PORT` configured, the same state is served
+as Prometheus text on `/metrics` (handshake age, probe results, rejected advertisements by reason,
+sites, stale sites, direct sessions, certificate expiry); it is unauthenticated, so bind it to
+loopback or a management address. A certificate within 7 days of expiry logs a daily
+`certificate expires soon` warning.
 Inspect `show bgp summary` for separate unicast discovery and VPN sessions.
 Signed discovery prefixes count towards neighbor statistics but do not enter
 the ordinary unicast routing table.

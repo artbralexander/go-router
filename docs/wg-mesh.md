@@ -267,6 +267,11 @@ A stale site whose session is not established (or never came up) is dropped, wit
 `direct-peering stale-sites drop-after` seconds (default 60), and no session is started to it. `stale-sites
 keep` never drops one for staleness. Expiry, revocation and the end of the cache hold still end a session.
 
+Both ends must announce a private BGP OPEN capability (default code 249, `direct-peering
+capability-code N` to change it, 132-254) carrying the families they exchange; a direct session
+without it, or with no shared family, is refused with a NOTIFICATION. Choose a code no other
+capability in your network uses.
+
 The AS comes from the peer's certificate. Sessions run between the site IDs inside the control
 tunnel, the lower site ID dials, and they last as long as the site is in the view and, once no anchor vouches for it,
 as long as the session itself is established: a revoked or expired certificate ends the session. With every anchor gone they stay up, and a restarted site brings them
