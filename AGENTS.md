@@ -20,8 +20,9 @@ cd ../bgprouter-<feature>                                     # work, test and c
 - One feature per branch. Do not mix unrelated changes, and do not edit `main` directly
   while a feature is in progress.
 - Commit small and often on the branch. Run the checks below before you merge.
-- Merge into `main` only when the checks pass and the user wants it. Do not push to `main`
-  unasked while a feature is unfinished.
+- Merge into `main` only when the checks pass and the user wants it.
+- Always run `git push origin main` after merging into `main` or committing directly
+  to `main`. No separate push request is needed. Verify that the push succeeded.
 - When the branch is merged, remove it: `git worktree remove ../bgprouter-<feature>` and
   `git branch -d <feature>`.
 - Do not touch another agent's worktree or branch.
