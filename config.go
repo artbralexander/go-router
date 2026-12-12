@@ -34,6 +34,7 @@ type Config struct {
 	IPForwarding    *bool           `json:"ip_forwarding"`
 	Web             *WebConfig      `json:"web"`
 	SSH             *SSHConfig      `json:"ssh,omitempty"`
+	PPPoE           []PPPoEConfig   `json:"pppoe,omitempty"`
 	L2              *L2Config       `json:"l2,omitempty"`
 	Interfaces      []InterfaceConf `json:"interfaces,omitempty"`
 	Policy          *PolicyConfig   `json:"policy,omitempty"`
@@ -354,6 +355,9 @@ func parseConfig(data []byte) (*Config, error) {
 	c.routerID, err = netip.ParseAddr(c.RouterID)
 	if err != nil || !c.routerID.Is4() {
 		return nil, fmt.Errorf("router_id must be an IPv4 address, got %q", c.RouterID)
+	}
+	if err := validatePPPoE(c.PPPoE); err != nil {
+		return nil, err
 	}
 	if c.API == "" {
 		c.API = "127.0.0.1:8179"

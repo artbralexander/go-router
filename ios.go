@@ -1830,6 +1830,7 @@ func buildIOSGrammar() map[string]*cliNode {
 		kw("rule", "Add a filter rule", fwRuleChains()...),
 	)
 	addPolicyGrammar(g)
+	g[modeGlobal].children = append(g[modeGlobal].children, pppoeGrammar())
 	g[modeGlobal].children = append(g[modeGlobal].children, l2Global()...)
 	g[modeIf].children = append(g[modeIf].children, l2Interface()...)
 	g[modeVLAN] = l2VLANMode()
@@ -2214,6 +2215,10 @@ func renderIOSLinux(c *Config) string {
 	sep()
 
 	renderL2Global(w, sep, c.L2)
+	for _, p := range c.PPPoE {
+		w(0, "%s", p.line())
+	}
+	sep()
 
 	// DNS
 	if d := c.DNS; d != nil {

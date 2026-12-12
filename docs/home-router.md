@@ -5,6 +5,42 @@ address from the ISP, numbers the LAN, hands out addresses, answers DNS, and run
 stateful firewall with NAT. The syntax is in [configuration.md](configuration.md#home-router-services);
 [ios_test.go](../ios_test.go) (`homeRouterIOS`) is a complete example.
 
+## PPPoE
+
+The [PPPoE commands](configuration.md#pppoe) use the Linux PPPoE and PPP
+drivers for data traffic. The router starts `pppd` with `pppoe.so` for each
+client and `pppoe-server -k` for each access concentrator. The Docker and VM
+images include Alpine's `ppp-pppoe` and `rp-pppoe` packages. On other hosts
+install compatible helpers and enable the `pppoe` kernel module. Containers
+need `/dev/ppp`, NET_ADMIN and NET_RAW. Bring up the Ethernet interface or
+configure the VLAN before dialing.
+
+Create `/etc/ppp/chap-secrets` on each endpoint, owned by root with mode 0600.
+For a client called `alice@example.net` connecting to a bgprouter server,
+put the same entry on both machines, replacing the example secret.
+
+```text
+alice@example.net bgprouter "replace-with-a-unique-secret" *
+```
+
+The columns are subscriber name, authenticator name, shared secret and allowed
+IP addresses. Use the ISP's authenticator name for an ISP connection. All
+server interfaces share the bgprouter account list. CHAP authenticates the
+subscriber only. PPPoE traffic is unencrypted.
+
+Sessions use IPv4 IPCP with MTU/MRU 1492. The client can request a kernel
+default route from pppd, which leaves an existing default route in place.
+PPP routes are managed outside the router RIB. Configure forwarding, firewall
+and NAT separately as needed. Use the client's PPP device for egress rules.
+A full configuration reload stops the helpers and drops their sessions.
+Exited helpers restart after five seconds.
+
+Use `show pppoe` or `GET /api/pppoe` to see helper state and kernel session
+IDs and peer MACs by Ethernet interface. A running helper may still be
+negotiating. Check `ip addr` for assigned addresses. To run the isolated
+two-router test, build with `docker build -t pppoe-codex-lab .` and run
+`bash lab/verify-pppoe.sh`.
+
 ## WAN uplink ([wan.go](../wan.go))
 
 - **DHCPv4 client** (`ip address dhcp [hostname NAME]`): the full RFC 2131 state machine

@@ -292,6 +292,7 @@ func cliTree() *cliNode {
 			).do(func(c *cliCtx, _ []string) error { return c.showEtherchannel() }),
 			kw("wireguard", "WireGuard information",
 				kw("mesh", "Check local site advertisement", kw("paths", "Show WireGuard path health and AllowedIPs").do(func(c *cliCtx, _ []string) error { return c.showWGPaths() })).do(func(c *cliCtx, _ []string) error { return c.showWGMesh() })),
+			kw("pppoe", "PPPoE workers and kernel sessions").do(showPPPoE),
 			kw("lldp", "LLDP information",
 				kw("neighbors", "LLDP neighbor information",
 					kw("detail", "Show detailed information").do(func(c *cliCtx, _ []string) error { return c.showLLDPNeighbors(true, "") }),

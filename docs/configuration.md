@@ -601,6 +601,38 @@ ADD-PATH, local-as, default origination and inbound soft reconfiguration.
 An overlay lacking either transport or VPN next-hop configuration exchanges
 no customer routes. The overlay uses the configured site ID as its source.
 
+## PPPoE
+
+Global commands, one role per Ethernet or VLAN interface. See
+[PPPoE setup](home-router.md#pppoe) for the required CHAP file and Linux devices.
+
+```text
+pppoe client INTERFACE PPP_DEVICE USERNAME [default-route]
+pppoe server INTERFACE LOCAL_IPV4 FIRST_IPV4 SESSION_COUNT
+```
+
+For example, dial an ISP on VLAN 7 and serve subscribers on a separate port.
+
+```text
+pppoe client eth0.7 dial0 alice@example.net default-route
+pppoe server eth1 10.20.0.1 10.20.0.2 32
+```
+
+The equivalent JSON field is
+
+```json
+"pppoe": [
+  {"role":"client","interface":"eth0.7","device":"dial0",
+   "username":"alice@example.net","default_route":true},
+  {"role":"server","interface":"eth1","local":"10.20.0.1",
+   "first":"10.20.0.2","sessions":32}
+]
+```
+
+Give each client an unused device name. Only one may request a default route.
+The server allocates consecutive addresses starting at FIRST_IPV4, with one
+address per session (1?4096). Keep pools and local addresses disjoint.
+
 ## Home-router services
 
 These cover DHCP, DNS, WAN, router advertisements, NAT and the firewall. Example:

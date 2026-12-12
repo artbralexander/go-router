@@ -3,11 +3,17 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"net"
 	"net/netip"
 	"syscall"
 )
+
+func startPPPoE(context.Context, []PPPoEConfig) ([]*pppoeWorker, func(), error) {
+	return nil, nil, errNotLinux
+}
+func kernelPPPoE() string { return "" }
 
 var errNotLinux = errors.New("only supported on Linux")
 

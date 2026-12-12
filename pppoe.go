@@ -1,0 +1,145 @@
+package main
+
+import (
+	"fmt"
+	"net/netip"
+	"regexp"
+	"strings"
+	"sync/atomic"
+)
+
+type PPPoEConfig struct {
+	Interface    string `json:"interface"`
+	Role         string `json:"role"`
+	Device       string `json:"device,omitempty"`
+	Username     string `json:"username,omitempty"`
+	DefaultRoute bool   `json:"default_route,omitempty"`
+	Local        string `json:"local,omitempty"`
+	First        string `json:"first,omitempty"`
+	Sessions     int    `json:"sessions,omitempty"`
+}
+
+var pppoeInterface = regexp.MustCompile("^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,14}$")
+var pppoeUser = regexp.MustCompile("^[a-zA-Z0-9_@.+-]{1,128}$")
+
+func validatePPPoE(entries []PPPoEConfig) error {
+	names := map[string]bool{}
+	addresses := map[netip.Addr]bool{}
+	defaultRoute := false
+	for _, p := range entries {
+		if !pppoeInterface.MatchString(p.Interface) || names[p.Interface] {
+			return fmt.Errorf("pppoe: invalid or duplicate interface %q", p.Interface)
+		}
+		names[p.Interface] = true
+		switch p.Role {
+		case "client":
+			if !pppoeInterface.MatchString(p.Device) || names[p.Device] || !pppoeUser.MatchString(p.Username) || p.Local != "" || p.First != "" || p.Sessions != 0 || defaultRoute && p.DefaultRoute {
+				return fmt.Errorf("pppoe client %s: check device, username and default route", p.Interface)
+			}
+			names[p.Device] = true
+			defaultRoute = defaultRoute || p.DefaultRoute
+		case "server":
+			if p.Username != "" || p.Device != "" || p.DefaultRoute || p.Sessions < 1 || p.Sessions > 4096 {
+				return fmt.Errorf("pppoe server %s: expected local, first and 1-4096 sessions", p.Interface)
+			}
+			local, _ := netip.ParseAddr(p.Local)
+			first, _ := netip.ParseAddr(p.First)
+			for i, ip := 0, local; i <= p.Sessions; i++ {
+				if !ip.Is4() || !ip.IsGlobalUnicast() || addresses[ip] {
+					return fmt.Errorf("pppoe server %s: invalid or overlapping addresses", p.Interface)
+				}
+				addresses[ip] = true
+				if i == 0 {
+					ip = first
+				} else {
+					ip = ip.Next()
+				}
+			}
+		default:
+			return fmt.Errorf("pppoe: expected client or server")
+		}
+	}
+	return nil
+}
+
+func (p PPPoEConfig) line() string {
+	if p.Role == "server" {
+		return fmt.Sprintf("pppoe server %s %s %s %d", p.Interface, p.Local, p.First, p.Sessions)
+	}
+	s := "pppoe client " + p.Interface + " " + p.Device + " " + p.Username
+	if p.DefaultRoute {
+		s += " default-route"
+	}
+	return s
+}
+
+func pppoeGrammar() *cliNode {
+	apply := func(b *iosB, t []string) error {
+		p := PPPoEConfig{Role: t[1], Interface: t[2]}
+		if p.Role == "client" {
+			p.Device = t[3]
+			p.Username = t[4]
+			p.DefaultRoute = len(t) == 6
+		} else {
+			p.Local = t[3]
+			p.First = t[4]
+			p.Sessions = atoi(t[5])
+		}
+		b.c.PPPoE = append(b.c.PPPoE, p)
+		return nil
+	}
+	route := kw("default-route", "Request a default route").set(apply).many().key(3)
+	user := param("WORD", "CHAP username", route).set(apply).many().key(3)
+	count := param("<1-4096>", "Maximum sessions").set(apply).many().key(3)
+	return kw("pppoe", "PPP over Ethernet",
+		kw("client", "Dial a concentrator", param("WORD", "Ethernet interface", param("WORD", "PPP device name", user))),
+		kw("server", "Accept subscribers", param("WORD", "Ethernet interface", param("A.B.C.D", "Local address", param("A.B.C.D", "First subscriber address", count)))))
+}
+
+type pppoeWorker struct {
+	config  PPPoEConfig
+	running atomic.Bool
+}
+
+type pppoeView struct {
+	Interface string
+	Role      string
+	Running   bool
+	Sessions  []string
+}
+
+func pppoeStatus(workers []*pppoeWorker) []pppoeView {
+	rows := []pppoeView{}
+	if len(workers) == 0 {
+		return rows
+	}
+	lines := strings.Split(kernelPPPoE(), "\n")
+	for _, w := range workers {
+		v := pppoeView{Interface: w.config.Interface, Role: w.config.Role, Running: w.running.Load()}
+		for _, l := range lines {
+			f := strings.Fields(l)
+			if len(f) == 3 && f[0] != "Id" && f[2] == v.Interface {
+				v.Sessions = append(v.Sessions, f[0]+" "+f[1])
+			}
+		}
+		rows = append(rows, v)
+	}
+	return rows
+}
+
+func showPPPoE(c *cliCtx, _ []string) error {
+	var rows []pppoeView
+	if err := c.get("/api/pppoe", &rows); err != nil {
+		return err
+	}
+	if len(rows) == 0 {
+		fmt.Fprintln(c.out, "PPPoE is not configured")
+	}
+	for _, v := range rows {
+		fmt.Fprintf(c.out, "%s %s running=%t sessions=%d\n", v.Interface, v.Role, v.Running, len(v.Sessions))
+		for _, s := range v.Sessions {
+			fmt.Fprintln(c.out, "  session", s)
+		}
+	}
+	return nil
+}

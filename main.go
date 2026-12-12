@@ -31,6 +31,7 @@ type Router struct {
 	isis    *ISIS
 	bfd     *BFD
 	pim     *PIM
+	pppoe   []*pppoeWorker
 	lldp    *LLDP
 	rstp    *RSTP
 	evpn    *EVPN
@@ -288,6 +289,14 @@ func run(cfg *Config, cfgPath string) (bool, error) {
 			return fail(err)
 		}
 		go func() { errc <- r.dhcp.Run(ctx) }()
+	}
+	if len(cfg.PPPoE) > 0 {
+		workers, stop, err := startPPPoE(ctx, cfg.PPPoE)
+		if err != nil {
+			return false, err
+		}
+		r.pppoe = workers
+		defer stop()
 	}
 	if cfg.L2 != nil && cfg.L2.LLDP != nil {
 		r.lldp = newLLDP(cfg)
@@ -606,6 +615,7 @@ func (r *Router) apiHandler() http.Handler {
 	mux.HandleFunc("/api/wgmesh/status", func(w http.ResponseWriter, _ *http.Request) {
 		js(w, localMeshStatus(r.config(), keyStoreFor(r.cfgPath), time.Now(), meshInterfaceAddresses))
 	})
+	mux.HandleFunc("/api/pppoe", func(w http.ResponseWriter, _ *http.Request) { js(w, pppoeStatus(r.pppoe)) })
 	mux.HandleFunc("/api/lldp", func(w http.ResponseWriter, _ *http.Request) {
 		if r.lldp == nil {
 			js(w, LLDPStatus{})
