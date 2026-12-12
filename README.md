@@ -13,7 +13,8 @@ and FRR-style `show` output. A Docker lab checks it against FRR.
 | [docs/layer2.md](docs/layer2.md) | VLANs, trunks, bridging, spanning tree, port-channels, LLDP |
 | [docs/routing.md](docs/routing.md) | RIB and distances; BGP best path, advertisement, communities and policy; OSPF; IS-IS |
 | [docs/vrf-vpn.md](docs/vrf-vpn.md) | VRFs, MPLS VPNv4/VPNv6, EVPN type-5 and symmetric IRB |
-| [docs/wg-mesh.md](docs/wg-mesh.md) | WireGuard mesh, site certificates, BGP discovery, per-VRF tunnels and three-site lab |
+| [docs/wg-mesh.md](docs/wg-mesh.md) | WireGuard mesh operator guide: site certificates, BGP discovery, per-VRF tunnels and the three-site lab |
+| [docs/wg-mesh-internals.md](docs/wg-mesh-internals.md) | WireGuard mesh technical reference: wire format, trust and admission rules, worker, path selection, security |
 | [docs/evpn.md](docs/evpn.md) | Layer-2 EVPN/VXLAN |
 | [docs/home-router.md](docs/home-router.md) | WAN, DHCP, router advertisements, DNS, firewall and NAT |
 | [docs/operations.md](docs/operations.md) | Running the daemon, CLI, web UI, API, the lab, troubleshooting |

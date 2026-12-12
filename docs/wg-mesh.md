@@ -1,5 +1,9 @@
 # Running a WireGuard mesh
 
+This is the operator guide. For how the mesh works inside (advertisement format, certificate
+checks, route admission, the worker, path selection, security properties) see
+[wg-mesh-internals.md](wg-mesh-internals.md).
+
 Use one ASN and one loopback site ID per site. An anchor distributes signed
 site advertisements over unicast eBGP. Each spoke opens a separate VPN BGP
 session to the anchor inside `wg-ctl`. Customer packets travel directly between

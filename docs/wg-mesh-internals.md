@@ -1,0 +1,379 @@
+# WireGuard mesh: how it works
+
+This is the technical reference for the WireGuard mesh. [wg-mesh.md](wg-mesh.md) is the
+operator guide (provision, configure, verify). [wg-mesh-design.md](wg-mesh-design.md) is the
+design history, including proposals that were dropped; where the two disagree, this document
+and the code win.
+
+## 1. What it is
+
+Sites connect over the public Internet with WireGuard instead of an MPLS core. Customer
+traffic uses VPNv4/VPNv6 routes, as in any L3VPN, but the "label" is a WireGuard device:
+
+- Each site has **one ASN**, one **site ID** (an IP address on a loopback) and one **WireGuard
+  key**. Sites speak **eBGP** to each other.
+- **Anchors** are well-known sites. They are static discovery points and RFC 7947 route
+  servers. They never carry customer packets unless they are also a spoke.
+- **Spokes** learn each other's endpoints through the anchors, then send customer packets
+  directly to each other.
+- Every site holds a **certificate** signed by one offline root key. A spoke trusts nothing but
+  that root, so a compromised anchor cannot inject a WireGuard peer.
+
+Out of scope in this version: NAT traversal, relaying through anchors, TCP-AO, coordinated
+next-key cutover, and MPLS Option B (the wire format reserves the NAT, observed and next-key
+fields). Everything is standard library only; the WireGuard netlink client is written by hand.
+
+## 2. Components
+
+```
+              BGP (unicast, discovery)           BGP (VPNv4/v6, over wg-ctl)
+ spoke  <---------------------------> anchor <---------------------------> spoke
+   |            site adverts                  route server, re-advertises      |
+   |                                                                           |
+   +------------- wg-red (per VRF, direct, customer packets) ------------------+
+   +------------- wg-ctl (control only: BGP, BFD between site IDs) ------------+
+```
+
+| Part | File | Job |
+|---|---|---|
+| Attribute codec | [tunnelencap.go](../tunnelencap.go) | RFC 9012 Tunnel Encapsulation (attribute 23): framing, malformed handling. |
+| Advertisement | [wgmesh_msg.go](../wgmesh_msg.go) | The site advertisement inside the attribute; signing. |
+| Certificates | [wgmesh_cert.go](../wgmesh_cert.go) | Issue, parse, verify, accept a site, ASN binding. |
+| Key store | [keystore.go](../keystore.go) | Named keys on disk, mode 0600, never printed. |
+| Config | [wgmesh_config.go](../wgmesh_config.go), [ios.go](../ios.go) | `wireguard mesh`, `wireguard-overlay`, neighbor options; round-trips JSON and IOS. |
+| Local advert | [wgmesh_local.go](../wgmesh_local.go) | Builds and checks our own advertisement; `show wireguard mesh`. |
+| BGP side | [wgmesh_bgp.go](../wgmesh_bgp.go) | Discovery receive and export, VPN route admission. |
+| Worker | [wgmesh_runtime.go](../wgmesh_runtime.go) | The only code that changes the OS: devices, peers, routes, nft, BFD watches. |
+| Planner | [wgmesh_plan.go](../wgmesh_plan.go) | Pure: desired peers and AllowedIPs, path choice, diff against the kernel. |
+| Netlink | [wg_msg.go](../wg_msg.go), [wg_linux.go](../wg_linux.go) | WireGuard generic netlink and link management. |
+| Tools | [wgmesh_tool.go](../wgmesh_tool.go) | `bgprouter mesh key ...`, `mesh cert ...`. |
+| Status | [cli_wgmesh.go](../cli_wgmesh.go) | `show wireguard mesh paths`. |
+
+## 3. Identities and keys
+
+Three independent key pairs exist; none is derived from another.
+
+| Key | Type | Where | Used for |
+|---|---|---|---|
+| Root | Ed25519 | offline issuer only | Signs certificates. Its public half is `trust root-key` on every site. |
+| Site signing key | Ed25519 | key store (`signing key`) | Signs the site's advertisement. |
+| WireGuard identity | X25519 | key store (`local-identity key`) | The site's WireGuard private key. |
+
+The key store is `<config dir>/keys/NAME`. Files are mode 0600, the directory 0700, and files
+are created with `O_EXCL` so a key is never overwritten. A key with group or other permissions
+is refused. The type `secretKey` redacts itself in logs and refuses JSON/text marshalling. No
+API returns a private key. The daemon never holds the root private key.
+
+### Certificate
+
+Encoded as TLVs (type 1 octet, length 2 octets). The signature TLV (type 127) comes last and
+covers the exact preceding bytes under the context `bgprouter-wgmesh-cert-v1\0`.
+
+| Field | Type | Meaning |
+|---|---|---|
+| serial | 1 | Unique per certificate; the revocation handle. |
+| site ID | 2 | The IP address of the site. |
+| WireGuard key | 3 | Must equal the advertised WireGuard public key. |
+| signing key | 4 | Ed25519 public key that signs the site's advertisement. |
+| role | 5 | 1 spoke, 2 anchor. |
+| route target | 6 | One per allowed VRF (repeated). |
+| not before / after | 7, 8 | Validity window. |
+| root ID | 9 | First 8 bytes of SHA-256 of the root public key. |
+| ASN | 10 | Optional; binds the site to its ASN. |
+
+Unknown field types below 128 are skipped. From 128 they are **critical**: a certificate with
+one is rejected. This lets fields be added later without silently weakening checks.
+
+A certificate is rejected for: unknown root, bad signature, not yet valid, expired, revoked
+serial (`trust revoke serial N`), unknown role, or a missing field.
+
+## 4. The site advertisement
+
+### Carrier
+
+A site announces its own site ID as a /32 (or /128) in the **unicast** IPv4/IPv6 family, with
+the BGP Tunnel Encapsulation attribute (type 23, optional transitive). The attribute holds
+one Tunnel TLV:
+
+- **Tunnel type 0xFF57**, configurable (`tunnelType`). WireGuard has no IANA tunnel type and the
+  registry has no experimental range, so this value is unassigned and local.
+- Inside, one **container sub-TLV**, code 253 (default) or 254, with a 2-octet length.
+
+Framing follows RFC 9012: TLV type and length are 2 octets; a sub-TLV length is 1 octet below
+128 and 2 octets from 128. A malformed attribute is discarded, and a bad Tunnel TLV is
+disregarded. The codec is fuzzed (`FuzzTunnelEncap`, `FuzzWGContainer`).
+
+The attribute is optional transitive, so by RFC 4271 a router that does not understand it passes
+it on (setting the Partial bit). That is what would let a third-party route server sit between
+sites. This has not been tested against FRR yet; the lab uses bgprouter on every site.
+
+### Container
+
+Inner TLVs are type (1 octet), length (2 octets), value. Unknown inner TLVs are skipped.
+
+| TLV | Type | Contents |
+|---|---|---|
+| public key | 1 | 32-byte WireGuard key. |
+| epoch | 2 | uint32, increments when the key changes. |
+| VRF entry | 3 | 8-byte route target, 2-byte port, optional tunnel prefix (length, address). |
+| next key | 4 | 32-byte key and 4-byte epoch. Reserved; not emitted yet. |
+| signature | 5 | Ed25519, 64 bytes. |
+| site ID | 6 | 4 or 16 bytes. |
+| endpoint | 7 | See below. Repeated. |
+| control port | 8 | UDP listen port of `wg-ctl`. |
+| certificate | 9 | The site's certificate. |
+| next certificate | 10 | Reserved with next key. |
+
+An **endpoint record**: flags (static 0x01, dynamic 0x02, NAT 0x04, observed 0x08), local port
+(2), address length (0, 4 or 16), address, port (2), and a sequence (8 bytes, Unix
+milliseconds, newer wins). Observed records add an observer site ID and that anchor's
+signature. Static means configured; dynamic means "the current address of my WAN interface".
+
+### Signature
+
+`signature = Ed25519(signKey, "bgprouter-wgmesh-v1\0" || tunnelType || container without the
+signature and without observed records)`. The tunnel type is covered so a signature for one
+type cannot be replayed under another.
+
+## 5. What a receiver checks
+
+`wgMesh.receive` runs for every route on a discovery session. Any failure rejects the route
+silently (it only increments the *rejected advertisements* counter) and removes any earlier
+copy from that session, so a bad replacement cannot leave a stale good one behind.
+
+1. The prefix is a single host address that equals the site ID inside the advertisement; the
+   address is global unicast, is not ours, and is not an IPv4-mapped IPv6 address.
+2. The session's family is enabled for discovery (`tunnel-encapsulation wireguard send
+   receive`).
+3. The AS path is valid: no loop through our ASN, a non-empty origin AS, and the first AS equals
+   the neighbor's AS (waived for a `route-server` neighbor, whose path starts with the
+   originator).
+4. `maximum-prefix` for the session is respected.
+5. The attribute decodes, the container parses, and the site has a control port and at least one
+   endpoint.
+6. The certificate verifies against a trusted root (section 3); its site ID, WireGuard key and
+   signing key match; the signature over the container is valid; every advertised VRF's route
+   target is allowed by the certificate.
+7. The **origin AS equals the ASN in the certificate**, when the certificate has one.
+8. If the sender is a configured anchor (matching address and AS), the site must be an anchor
+   certificate whose WireGuard key equals the configured `anchor ... key`.
+9. Every endpoint is static or dynamic (observed and NAT records are rejected in this version),
+   a global unicast address, with a nonzero port, and name the control port as the local port.
+10. **Version order**: per site the receiver remembers the highest `(epoch, key, sequence)`. It
+    rejects a lower epoch, the same epoch with a different key, or the same epoch with a lower
+    sequence. This is what stops a replayed old advertisement from steering traffic to a key
+    that was rotated out.
+
+Accepted sites are kept per session. Between sessions the one from the lowest neighbor address
+wins. A site is dropped when its certificate expires, without waiting for a BGP update.
+
+Discovery routes are **never installed** in the unicast RIB or FIB, and are never exported by
+ordinary BGP export. They live in per-session tables (`wgIn`, `wgOut`) and are sent by
+`wgMesh.exchange`, which builds its own updates. An unrelated `network` statement cannot replace a
+signed host route.
+
+## 6. Anchors as route servers
+
+An anchor re-advertises the sites it learned, as a transparent RFC 7947 route server. To each
+`route-server-client`, it:
+
+- keeps the AS path and the next hop unchanged (it does not prepend its own AS),
+- never sends a site back to the session it came from,
+- skips a client whose AS is already in the path (loop prevention),
+- honours NO_ADVERTISE and NO_EXPORT.
+
+A neighbor that is not a route-server client gets the usual eBGP treatment: the anchor's AS is
+prepended and the next hop is the anchor's site ID. Spokes mark their anchor `route-server` so
+the first-AS check passes (section 5, step 3).
+
+VPN routes follow the same rule (section 8): an anchor relays VPN routes only to
+`route-server-client` sessions, and only routes it has itself validated.
+
+## 7. The WireGuard devices
+
+| Device | Created when | Peers | AllowedIPs |
+|---|---|---|---|
+| `wg-ctl` | The mesh is running | Every site with a verified advertisement and a unique key, same IP family as ours | Only that site's host prefix (/32 or /128). |
+| `wg-<vrf>` | A VRF has `wireguard-overlay`, a `listen-port`, an RD, an export route target and VPN enabled | Sites whose advertised VRF route target is one of this VRF's import targets, on one agreed port | The tunnel address of the peer, plus the customer prefixes of selected VPN routes owned by that peer. |
+
+- Devices are enslaved to the VRF (`master`) and tagged with the alias `bgprouter:wg-mesh`.
+  The daemon creates, changes and deletes **only** devices carrying that alias. A same-named
+  device without it is never adopted, and every change is pinned to the interface index that
+  was checked, so a device swapped in under the same name cannot be modified.
+- Device names are `wg-` plus the VRF name, so a VRF name is at most 12 bytes and `ctl` is
+  reserved.
+- MTU is 1420, or 1400 when the site advertises IPv6 (the outer header is larger), unless set.
+- A site whose WireGuard key is shared with another site is not given a peer at all.
+- Keepalive defaults to 25 seconds.
+
+### The control tunnel and the default VRF
+
+`wg-ctl` carries **only** BGP and BFD between site IDs. The daemon installs an nftables table
+`inet bgprouter_wg`:
+
+- `forward`: anything entering or leaving `wg-ctl` is dropped, so the default VRF can never
+  forward customer traffic over the mesh.
+- `input` and `output` on `wg-ctl`: accept only the site ID with TCP 179 or UDP 3784, 3785, 4784,
+  drop everything else.
+- `mss` (priority -140): clamp TCP MSS on `wg-<vrf>`, either to the route MTU or to the
+  configured value, unless `no tcp adjust-mss`.
+
+The lab checks that a ping between default-VRF site IDs over the mesh fails.
+
+## 8. VPN routes
+
+VPN sessions are eBGP between **site-ID loopbacks**, inside `wg-ctl` (`transport overlay`,
+`update-source Loopback0`). They are dialled out of `wg-ctl` with the site ID as the source,
+and an inbound session is accepted only if it arrived on our site ID and the neighbor is a
+site with an up control tunnel (`canDial`). So a session cannot start until discovery has
+produced a verified peer and its handshake is up.
+
+An incoming VPN route is admitted (`vpnSource`) only if:
+
+- the next hop is the site ID of a verified site;
+- the first AS is that site's ASN;
+- the sender is either that site, or an **anchor** (anchor certificate) that is a configured
+  `route-server`;
+- a route target on the route is one of the VRF entries the site's certificate allows.
+
+When the route is selected, the VRF import (`importRoute`) additionally requires that the VRF
+has `wireguard-overlay`, that the route target matches the VRF's *import* targets, and that
+the control or VRF tunnel to that site is currently up. The route is then installed in the VRF
+as encapsulation `wireguard`, owned by that site, with no gateway and the device as the output
+interface. An MPLS VPN neighbor that has no `next-hop wireguard-overlay` is unaffected.
+
+Export (`allowExport`): a spoke sends its own VRF routes to the anchor. Next hop is its site ID.
+An anchor relays learned VPN routes only to `route-server-client` sessions.
+
+The VPN routes come from the VRF's RD, which is per site (`rd 10.255.0.2:100`, a type-1 RD from
+the site ID), so two sites can use overlapping customer address space.
+
+## 9. The worker
+
+One goroutine (`wgWorker`) owns every OS change. BGP and the VRF leaker read an immutable
+snapshot (`wgView`, published atomically) and never wait for the worker or call into it while
+holding a lock. This keeps the BGP lock discipline in [AGENTS.md](../AGENTS.md) intact.
+
+One pass (`tick`, every second and whenever something changes):
+
+1. Build and check our advertisement (`prepareMesh`); persist state (section 10).
+2. Open the WireGuard kernel client; install the nft table.
+3. `exchange`: accept advertisements, send ours and the anchor's relays.
+4. `plans`: compute desired devices and peers from the verified sites.
+5. For each device: create it, set link state, MTU and master, assign the tunnel address, choose
+   an endpoint for each peer, install host routes, watch BFD, and configure the kernel with the
+   **difference** only.
+6. Publish the new view. Sessions to sites that are no longer reachable are closed, and VPN
+   routes are re-evaluated.
+
+If a pass fails, the mesh goes **idle**: the reason is shown in `show wireguard mesh paths`, our
+devices and the nft table are removed, and no site is reachable until the next successful
+pass. A failure never leaves a half-configured data plane.
+
+### Keeping routes and AllowedIPs consistent
+
+A VPN route is only given to the FIB once WireGuard has accepted the prefix for the correct
+peer. `MainRIB.wgReady` records, per VRF, which prefix belongs to which peer on which device
+generation; `syncFIB` programs a `wireguard` route only if the route's peer matches and the
+device index is current. If the device is recreated, the index changes and routes are held back
+until the kernel has accepted the AllowedIPs again. If a prefix would belong to two peers the
+plan is rejected.
+
+### Reconfiguration is a diff
+
+`wgPlan.diff` compares the plan with the kernel and sends only changes: a changed private key,
+listen port, endpoint, keepalive or AllowedIPs, and removed peers. A pass with nothing to change
+sends nothing, so a handshake is not restarted and counters are not reset. Large peer lists are
+split across several netlink messages.
+
+## 10. Persistent state
+
+`wg-mesh-state.json` beside the key directory holds **only public values**: our own
+`(epoch, sequence, key)` and the highest version seen for every site. It is written atomically
+(temp file, fsync, rename) before an advertisement is published.
+
+- If our public key changes, the epoch increases.
+- If the advertisement changes, the sequence becomes `max(previous + 1, now in ms)`, so a
+  clock that has gone backwards after a restart cannot produce a lower number.
+- On restart the highest versions are reloaded, so a replayed old advertisement is still
+  rejected.
+
+## 11. Choosing a path
+
+For each peer the planner lists endpoints both sides can use, in the configured preference
+(`path preference`, default IPv6 direct, then IPv4 direct). A device other than `wg-ctl` uses
+the port from the VRF entry. The state machine in `wgChoice.selectPath`:
+
+1. Start on the preferred path.
+2. A path is healthy when the peer's endpoint is the chosen one and its last handshake is under
+   180 seconds old. After ten seconds without a healthy path, switch to the next path.
+3. While on the fallback, probe the preferred path when the timer is due: every `probe-interval`
+   (default 60 s) with 20% jitter, doubling up to `max` (default 3600 s) after each failed
+   probe, or fixed with `fixed`. A probe lasts two seconds and succeeds on a fresh handshake or
+   received bytes. Success resets the backoff.
+4. During a probe the old path keeps carrying traffic.
+
+`show wireguard mesh paths` shows the current endpoint, state, next probe, backoff and result.
+
+### Failure detection
+
+Besides the WireGuard handshake age, **BFD** (on by default; `no bfd` under `wireguard-overlay`
+disables it) runs between
+the two tunnel addresses of each VRF. When BFD goes down the VRF peer is marked down and the
+routes it owns are withdrawn from that VRF; other VRFs between the same two sites keep working,
+because each VRF has its own device and BFD session. BFD needs
+`net.ipv4.udp_l3mdev_accept=1`.
+
+## 12. Restart behaviour
+
+On a clean shutdown the worker deletes its devices and nft table. After a crash, devices
+tagged `bgprouter:wg-mesh` may remain. For the first 120 seconds after start the worker
+inherits an existing peer's handshake **without** its AllowedIPs: the peer exists, but no
+traffic is authorised until the signed advertisement for that site is seen again. After that, any
+peer without a verified advertisement is removed.
+
+## 13. Security properties
+
+| Threat | Defence |
+|---|---|
+| A compromised anchor injects a peer | Advertisements must carry a root-signed certificate and a signature by the certified key; anchors only relay. |
+| A site claims another site's address or ASN | The certificate binds site ID, ASN, WireGuard key and signing key. |
+| A site claims a VRF it may not serve | Route targets are checked against the certificate. |
+| Replay of an old advertisement | Per-site `(epoch, sequence)` ordering, persisted across restarts. |
+| Stolen WireGuard key | Revoke the certificate serial; certificates expire. |
+| Customer traffic escapes through the default VRF | nft drops forwarding on `wg-ctl`; the device is not in any VRF routing table. |
+| Hostile traffic to the control plane | `wg-ctl` allows only BGP and BFD to the local site ID. |
+| Overlapping customer space between VRFs or sites | Per-VRF devices and RDs; AllowedIPs owned per VRF and peer. |
+| Daemon deletes or edits someone else's interface | Only the owner alias is touched, pinned by interface index. |
+| Resource exhaustion by discovery | `maximum-prefix` on the discovery session; only host routes with a valid certificate are kept. |
+
+Not covered: a compromised root key, a compromised site's own keys (revoke it), denial of
+service on the UDP ports, and traffic analysis. TCP-AO on the BGP sessions is not implemented;
+the BGP sessions already run inside WireGuard.
+
+## 14. Compatibility with other BGP implementations
+
+The mesh uses ordinary BGP: unicast host routes for discovery and standard VPNv4/VPNv6 for
+customer routes. The only non-standard part is the tunnel type code 0xFF57 and the container
+inside the attribute. A router outside the mesh sees ordinary eBGP routes. Interoperability
+with FRR or other implementations as sites or as route servers has not been tested: the labs
+use bgprouter on every mesh node.
+
+## 15. Where the tests are
+
+| Area | Tests |
+|---|---|
+| Attribute framing | `TestTunnelEncap*`, `FuzzTunnelEncap` |
+| Advertisement wire format and signatures | `TestWGAdvert*`, `FuzzWGContainer` |
+| Certificates | `TestMeshCert*`, `TestMeshAcceptSite`, `TestMeshAnchorCannotForge`, `FuzzMeshCert` |
+| Key store | `TestKeyStore*` |
+| Config, grammar, round trips | `TestWGMeshConfig*`, `TestWGMeshInactive`, `TestWGMeshGrammarErrors` |
+| Receive rules, version ordering, restart | `TestWGDiscovery*`, `TestWGSequenceRestart`, `TestWGVPNResolution` |
+| Planning, probing, fence, grace | `TestWGPlanPeerDiff`, `TestWGPathProbe`, `TestWGPathSelection`, `TestWGControlFence`, `TestWGStartupGrace`, `TestWGAllowedBeforeFIB` |
+| Netlink codec | `TestWGMsg*` |
+| Real kernel (needs root) | `TestWGKernel`, `TestWGKernelHandshake` |
+| Whole mesh, three routers | `lab/wgmesh/verify.sh` (generated by `TestWGMeshLabConfigs`) |
+| VM image | `lab/wgmesh/vm-boot.sh` |
+
+The root-only kernel tests run in `docker run --privileged golang:1.24 go test -run 'WGKernel'
+.`. They skip without root or without WireGuard.
