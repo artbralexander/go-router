@@ -120,6 +120,9 @@ sourced multicast route in the lab, so that direction is covered by unit tests o
 - **Peer groups:** a neighbor inherits every setting it leaves unset from its group.
   `bgp listen range PREFIX peer-group NAME` accepts sessions from any address in the
   prefix and creates a passive dynamic neighbor from the group (`bgp listen limit N`).
+- A session that fails before it is established (refused, or closed during OPEN) is
+  retried at the `bgp connect-retry` interval; only the loss of an established session is
+  retried at once.
 - **maximum-prefix N [warning-only] [restart MIN]:** exceeding the limit sends
   Cease/Maximum Prefixes (6/1), or only logs with `warning-only`. `restart` keeps the
   neighbor down for that many minutes.

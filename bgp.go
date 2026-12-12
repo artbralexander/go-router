@@ -166,6 +166,7 @@ func (b *BGP) Run(ctx context.Context) error {
 		return nil
 	}
 	lc := net.ListenConfig{}
+	lc.SetMultipathTCP(false) // MPTCP sockets reject TCP MD5 keys
 	ln, err := lc.Listen(ctx, "tcp", b.cfg.Listen)
 	if err != nil {
 		return fmt.Errorf("bgp listen: %w", err)
@@ -525,6 +526,11 @@ func (p *Peer) handleConn(conn net.Conn, outbound bool) {
 		p.bgp.sessionDown(s)
 	} else if err != nil && !errors.Is(err, errCollision) {
 		p.bgp.log.Debug("connection closed", "peer", p.addr, "err", err)
+	}
+	// Reconnect at once only after losing an established session: a peer that
+	// keeps rejecting our OPEN must be retried at the connect-retry interval.
+	if !wasEst {
+		return
 	}
 	select {
 	case p.kick <- struct{}{}:
