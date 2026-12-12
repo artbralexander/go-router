@@ -51,16 +51,18 @@ docker exec $lab apk add -q bash
 # optional, saves downloads: pass images the host already has
 docker save quay.io/frrouting/frr:10.2.1 golang:1.24-alpine alpine:3.21 | docker exec -i $lab docker load
 
-# after every change: copy the source (uncommitted files too), then test the copy
-git ls-files -co --exclude-standard -z | tar --null -T - -c |
-  docker exec -i $lab sh -c 'rm -rf /src && mkdir /src && tar x -C /src'
+# after every change: copy the source (uncommitted files too) into a new directory, then
+# test the copy. A new directory needs no `rm -rf` to drop deleted files.
+src=/src-$(date +%s)
+docker exec $lab mkdir $src
+git ls-files -co --exclude-standard -z | tar --null -T - -c | docker exec -i $lab tar x -C $src
 # --force-recreate: running containers still hold the config files of the previous copy
-docker exec $lab sh -c 'cd /src && docker compose up -d --build --force-recreate && bash lab/verify.sh'
+docker exec -w $src $lab sh -c 'docker compose up -d --build --force-recreate && bash lab/verify.sh'
 
 # VM image, when needed
 # build the lab image first: vm/build.sh reuses an existing one, even if it is stale
-docker exec $lab sh -c 'cd /src && docker compose build && bash vm/build.sh'
-mkdir -p vm/out && docker cp $lab:/src/vm/out/. vm/out/
+docker exec -w $src $lab sh -c 'docker compose build && bash vm/build.sh'
+mkdir -p vm/out && docker cp $lab:$src/vm/out/. vm/out/
 
 # when the branch is merged
 docker rm -f -v $lab
