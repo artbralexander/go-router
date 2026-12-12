@@ -574,7 +574,7 @@ func addWGMeshGrammar(g map[string]*cliNode) {
 		kw("listen-port", "Control tunnel (wg-ctl) UDP port",
 			param("<1-65535>", "Port (default 51820)").set(meshSet(func(m *WGMeshConfig, t []string) error { m.ListenPort = atoi(t[1]); return nil }))),
 		kw("source-interface", "Underlay (Internet) interface",
-			param("WORD", "Interface name").set(meshSet(func(m *WGMeshConfig, t []string) error { m.SourceInterface = t[1]; return nil }))),
+			interfaceParam("Interface name").set(meshSet(func(m *WGMeshConfig, t []string) error { m.SourceInterface = t[1]; return nil }))),
 		kw("endpoint", "Endpoints this site advertises",
 			kw("advertise", "Advertise an endpoint", endpoint("ipv4"), endpoint("ipv6")).many()),
 		kw("nat-traversal", "NAT traversal").set(func(b *iosB, t []string) error {
@@ -676,7 +676,7 @@ func addWGMeshGrammar(g map[string]*cliNode) {
 			param("<1-65535>", "Port").set(vrfWGSet(func(w *VRFWGConf, t []string) error { w.ListenPort = atoi(t[1]); return nil }))),
 		kw("tunnel-address", "Address of this VRF's WireGuard interface",
 			kw("unnumbered", "Borrow the addresses of an interface",
-				param("WORD", "Interface").set(vrfWGSet(func(w *VRFWGConf, t []string) error { w.Unnumbered, w.TunnelAddress = t[2], ""; return nil }))),
+				interfaceParam("Interface").set(vrfWGSet(func(w *VRFWGConf, t []string) error { w.Unnumbered, w.TunnelAddress = t[2], ""; return nil }))),
 			param("WORD", "Prefix (A.B.C.D/M or X:X::X/M)").set(vrfWGSet(func(w *VRFWGConf, t []string) error { w.TunnelAddress, w.Unnumbered = t[1], ""; return nil }))),
 		kw("mtu", "Interface MTU",
 			kw("auto", "From source-interface minus WireGuard overhead (default)").set(vrfWGSet(func(w *VRFWGConf, t []string) error { w.MTU = 0; return nil })),

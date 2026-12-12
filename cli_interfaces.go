@@ -1,0 +1,230 @@
+package main
+
+import (
+	"fmt"
+	"net"
+	"net/netip"
+	"os"
+	"regexp"
+	"runtime"
+	"strings"
+)
+
+// Inventory belongs to the daemon, including when the CLI runs remotely.
+// A physical device has a sysfs device link. Veth endpoints are the ports
+// presented to a container, unlike VLANs, bridges and other managed links.
+func (r *Router) interfaceViews() ([]ifaceView, error) {
+	if r.inventory != nil {
+		return r.inventory()
+	}
+	ifs, err := net.Interfaces()
+	if err != nil {
+		return nil, err
+	}
+	var veth map[string]l2Link
+	if runtime.GOOS == "linux" {
+		if data, err := execRunner("ip", "-j", "link", "show", "type", "veth"); err == nil {
+			veth, _ = parseIPLinks(data)
+		}
+	}
+	out := make([]ifaceView, 0, len(ifs))
+	for _, i := range ifs {
+		v := ifaceView{Name: i.Name, Index: i.Index, Up: i.Flags&net.FlagUp != 0, MTU: i.MTU, MAC: i.HardwareAddr.String()}
+		_, virtualPort := veth[i.Name]
+		_, deviceErr := os.Stat("/sys/class/net/" + i.Name + "/device")
+		v.Physical = i.Flags&net.FlagLoopback == 0 && (deviceErr == nil || virtualPort)
+		fillIfaceCounters(&v)
+		addrs, _ := i.Addrs()
+		for _, a := range addrs {
+			v.Addrs = append(v.Addrs, a.String())
+		}
+		out = append(out, v)
+	}
+	return out, nil
+}
+
+func (r *Router) runningIOS() string {
+	ports, _ := r.interfaceViews()
+	return renderWithPorts(r.config(), ports)
+}
+
+// Empty interface headers are inventory, not unsaved settings.
+func configuredText(text string) string {
+	lines := parseCfgTree(text)
+	keep := lines[:0]
+	for _, l := range lines {
+		if len(l.children) == 0 && strings.HasPrefix(l.text, "interface ") {
+			continue
+		}
+		keep = append(keep, l)
+	}
+	return renderCfgTree(keep)
+}
+
+func interfaceParam(help string, children ...*cliNode) *cliNode {
+	n := param("WORD", help, children...)
+	n.interfaceArg = true
+	return n
+}
+
+// Include interfaces configured in a paste before their kernel links exist.
+func interfaceBlocks(tree []*cfgLine) map[string]bool {
+	names := map[string]bool{}
+	for _, l := range tree {
+		w := strings.Fields(l.text)
+		if len(w) < 2 {
+			continue
+		}
+		if len(w) >= 4 && w[0] == "pppoe" && w[1] == "client" {
+			names[w[3]] = true // the PPP device this line creates
+		}
+		switch w[0] {
+		case "interface":
+			names[linuxName(w[1])] = true
+			for _, child := range l.children {
+				f := strings.Fields(child.text)
+				if len(f) >= 2 && f[0] == "channel-group" {
+					names["po"+f[1]] = true
+				}
+			}
+		case "bridge":
+			if atoi(w[1]) > 0 {
+				names["bg"+w[1]] = true
+			}
+		case "port-channel":
+			if atoi(w[1]) > 0 {
+				names["po"+w[1]] = true
+			}
+		}
+	}
+	return names
+}
+
+func (c *cliCtx) interfaceNames() []string {
+	var tree []*cfgLine
+	if c.candidate != nil {
+		tree = c.candidate.tree
+	} else if text, err := c.getText("/api/config/ios"); err == nil {
+		tree = parseCfgTree(text)
+	}
+	names := interfaceBlocks(tree)
+	ports, _ := c.interfaces("")
+	for _, p := range ports {
+		names[linuxName(p.Name)] = true
+	}
+	var out []string
+	for name := range names {
+		out = append(out, displayName(name, c.cisco))
+	}
+	return out
+}
+
+func interfacePrefix(name, partial string) bool {
+	kernel := linuxName(name)
+	ios := strings.ToLower(ciscoName(kernel))
+	if strings.HasPrefix(strings.ToLower(kernel), partial) || strings.HasPrefix(ios, partial) {
+		return true
+	}
+	if suffix, ok := strings.CutPrefix(ios, "gigabitethernet"); ok {
+		for _, abbrev := range []string{"g", "gi", "gig"} {
+			if strings.HasPrefix(abbrev+suffix, partial) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// Links that the router creates from their own interface block. They need both
+// ends (GRE) or a source and identity (PPPoE) before they are applied.
+var newVirtualPort = regexp.MustCompile(`(?i)^(?:tunnel|gre|dialer|dial|pppoe|ppp)[0-9]+$`)
+
+// Port-channels and bridge interfaces may be configured before their members, as on IOS.
+var newBundleRE = regexp.MustCompile(`^(?:po|bg)[1-9][0-9]{0,3}$`)
+
+func validNewInterface(name string, known map[string]bool) bool {
+	if validIfname(name) != nil {
+		return false
+	}
+	if m := sviRE.FindStringSubmatch(name); m != nil {
+		return m[1][0] != '0' && atoi(m[1]) <= 4094
+	}
+	if parent, id, sub := subInterface(name); sub {
+		tag := name[len(parent)+1:]
+		return known[parent] && !sviRE.MatchString(parent) && tag[0] != '0' && id <= 4094
+	}
+	if newBundleRE.MatchString(name) {
+		return true
+	}
+	return newVirtualPort.MatchString(name) && !strings.EqualFold(name, "gre0")
+}
+
+// Resolve both spellings against the same inventory before mutating the
+// candidate. Address selectors must identify a single port across all VRFs.
+func (s *cfgSession) checkInterface(canon []string, remove bool) bool {
+	label := canon[1]
+	ports, err := s.c.interfaces("")
+	if err != nil {
+		fmt.Fprintf(s.c.out, "%% Cannot verify interfaces: %v\n", err)
+		return false
+	}
+	known := interfaceBlocks(s.tree)
+	name := linuxName(label)
+	addr, addrErr := netip.ParseAddr(name)
+	var owner string
+	for _, p := range ports {
+		k := linuxName(p.Name)
+		known[k] = true
+		match := k == name
+		if addrErr == nil {
+			for _, a := range p.Addrs {
+				prefix, err := netip.ParsePrefix(a)
+				if err == nil && prefix.Addr() == addr {
+					if owner != "" && owner != k {
+						fmt.Fprintf(s.c.out, "%% Ambiguous interface address %s, specify the interface name\n", label)
+						return false
+					}
+					owner = k
+					match = true
+				}
+			}
+		}
+		if remove && match && p.Physical {
+			fmt.Fprintf(s.c.out, "%% Cannot remove physical interface %s\n", p.Name)
+			return false
+		}
+	}
+	if remove || known[name] {
+		return true
+	}
+	if owner != "" {
+		canon[1] = displayName(owner, s.c.cisco)
+		return true
+	}
+	if validNewInterface(name, known) {
+		if newVirtualPort.MatchString(name) {
+			if s.creating == nil {
+				s.creating = map[string]bool{}
+			}
+			s.creating[name] = true
+		}
+		return true
+	}
+	fmt.Fprintf(s.c.out, "%% Invalid interface %q\n", label)
+	return false
+}
+
+func (s *cfgSession) needsDefinition(l *cfgLine) bool {
+	name, ok := strings.CutPrefix(l.text, "interface ")
+	if !ok || len(s.creating) == 0 || !s.creating[linuxName(name)] {
+		return false
+	}
+	var src, dst, transport, user bool
+	for _, line := range l.children {
+		src = src || strings.HasPrefix(line.text, "tunnel source ")
+		dst = dst || strings.HasPrefix(line.text, "tunnel destination ")
+		transport = transport || strings.HasPrefix(line.text, "source interface ")
+		user = user || strings.HasPrefix(line.text, "ppp chap hostname ")
+	}
+	return !(src && dst || transport && user)
+}

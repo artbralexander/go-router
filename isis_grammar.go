@@ -137,7 +137,7 @@ func isisRouterNodes(extra ...*cliNode) []*cliNode {
 		flagNode("ignore-attached-bit", "Do not install a default route from the attached bit", func(b *iosB, on bool) { is(b).IgnoreAttached = on }),
 		flagNode("ignore-lsp-errors", "Accept LSPs with checksum errors", func(b *iosB, on bool) { is(b).IgnoreLSPError = on }),
 		kw("passive-interface", "Suppress routing updates on an interface",
-			param("WORD", "Interface name or address").set(func(b *iosB, t []string) error { b.isisIf(t[1]).Passive = true; return nil }).many()),
+			interfaceParam("Interface name or address").set(func(b *iosB, t []string) error { b.isisIf(t[1]).Passive = true; return nil }).many()),
 		kw("redistribute", "Redistribute information from another routing protocol",
 			append(redistNodes("isis", func(b *iosB, p string) { is(b).Redistribute = appendUnique(is(b).Redistribute, p) }),
 				kw("isis", "Leak IS-IS routes between levels",

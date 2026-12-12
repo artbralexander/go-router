@@ -119,8 +119,8 @@ func l2Global() []*cliNode {
 				kw("static", "Static MAC address",
 					param("H.H.H", "MAC address",
 						kw("vlan", "VLAN", param("<1-4094>", "VLAN ID",
-							kw("interface", "Output interface", param("WORD", "Interface name").set(macStatic).many())).many()),
-						kw("interface", "Output interface", param("WORD", "Interface name").set(macStatic).many()))))),
+							kw("interface", "Output interface", interfaceParam("Interface name").set(macStatic).many())).many()),
+						kw("interface", "Output interface", interfaceParam("Interface name").set(macStatic).many()))))),
 		kw("bridge", "Bridging configuration",
 			param("<1-9999>", "Bridge group number",
 				kw("protocol", "Spanning tree protocol", kw("ieee", "IEEE 802.1D").set(func(b *iosB, t []string) error {

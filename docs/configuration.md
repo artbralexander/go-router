@@ -63,7 +63,36 @@ interface eth1
 ```
 
 An interface may be referenced by name or by one of its addresses: `interface 10.91.2.2`
-selects the interface that owns that address.
+selects the interface that owns that address. If several interfaces own it (the same
+address in two VRFs, for example), name the interface instead.
+
+### Physical interfaces
+
+Every physical interface is always listed in `show running-config`, with an empty
+`interface` block if it has no settings. On Linux a physical interface is one backed by a
+device (`/sys/class/net/NAME/device`); veth ports, which are a container's network
+ports, count too. `no interface NAME` is refused for these ports. To clear a port's
+settings, remove them one at a time inside its block. The empty blocks are not treated as
+unsaved changes, and `write memory` stores them.
+
+### Valid interface names in configuration mode
+
+Tab completes interface names, in configuration mode and in `show` commands, from the
+interfaces on the router and those already in the configuration. `interface NAME` accepts:
+
+| Name | Condition |
+|---|---|
+| An existing or already configured interface | Any spelling, or one of its addresses |
+| `vlanN` / `VlanN` | N is 1-4094 |
+| `poN` / `Port-channelN`, `bgN` | N is 1-9999; may be configured before the members |
+| `PARENT.N` | PARENT exists or is configured and is not a vlan interface; N is 1-4094 |
+| `TunnelN`, `greN` | New GRE tunnel; needs `tunnel source` and `tunnel destination` (`gre0` is reserved) |
+| `dialN`, `dialerN`, `pppoeN`, `pppN` | New PPPoE client; needs `source interface` and `ppp chap hostname` |
+
+Anything else is refused with `% Invalid interface`, so a mistyped port name creates
+nothing. A link that something else creates, such as a dummy interface used as a loopback,
+must exist before it can be configured. These checks apply to `configure terminal`; a
+configuration file or an API upload may name an interface that does not exist yet.
 
 ### Cisco interface names and subinterfaces
 
@@ -118,8 +147,9 @@ Define both VRFs and put the outer source interface in `transit`.
 Only the two distinct unicast endpoints are required. GRE over IPv4 is the
 default tunnel mode. Assign the source locally and keep a route to the
 destination outside the tunnel. Use a free name such as `Tunnel1`. Linux
-reserves `gre0`. Use letters, digits, underscores or hyphens, starting with
-a letter, up to 15 characters.
+reserves `gre0`. In `configure terminal` a new tunnel is `TunnelN` or `greN`;
+a configuration file may also use any name of letters, digits, underscores or
+hyphens, starting with a letter, up to 15 characters.
 
 - Omit the key for plain GRE. A key (0–4294967295) identifies traffic in
   both directions. GRE provides no encryption or peer authentication.

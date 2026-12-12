@@ -98,7 +98,7 @@ func (b *iosB) dhcp6Pool() *DHCP6IfaceConf { return &b.c.DHCP6.Interfaces[b.pool
 func dhcp6Global() *cliNode {
 	return kw("dhcp", "DHCPv6 server",
 		kw("database", "Persist DHCPv6 leases", param("WORD", "Lease database file").set(func(b *iosB, t []string) error { b.dhcp6().LeasesFile = t[3]; return nil })),
-		kw("pool", "Configure a DHCPv6 LAN pool", param("WORD", "LAN interface").enter(modeDHCP6Pool).set(func(b *iosB, t []string) error {
+		kw("pool", "Configure a DHCPv6 LAN pool", interfaceParam("LAN interface").enter(modeDHCP6Pool).set(func(b *iosB, t []string) error {
 			d := b.dhcp6()
 			for i, p := range d.Interfaces {
 				if p.Name == t[3] {
