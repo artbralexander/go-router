@@ -28,8 +28,22 @@ IP addresses. Use the ISP's authenticator name for an ISP connection. All
 server interfaces share the bgprouter account list. CHAP authenticates the
 subscriber only. PPPoE traffic is unencrypted.
 
-Sessions use IPv4 IPCP with MTU/MRU 1492. The client can request a kernel
-default route from pppd, which leaves an existing default route in place.
+Sessions use IPv4 IPCP with MTU/MRU 1492. When IPv6 is configured, IPv6CP
+negotiates link-local addresses. The server assigns one /64 per IPv4 pool
+slot, uses address ::1 within that subnet and sends router advertisements
+every ten seconds. The client uses SLAAC on the PPP link. A subscriber may get
+a different prefix after redial. This provides WAN addressing only and does
+not delegate a LAN prefix via DHCPv6-PD.
+
+Enable IPv6 on the host and allow ICMPv6. On a forwarding client, bgprouter
+sets `accept_ra=2` and `accept_ra_defrtr=0` on the dial interface so pppd
+controls the default route. In containers with read-only sysctls, set
+`net.ipv6.conf.default.accept_ra=2` and
+`net.ipv6.conf.default.accept_ra_defrtr=0` at startup so new PPP links
+inherit them. Check `ip -6 addr show dev dial0` and `ip -6 route`.
+
+The client can request a kernel default route from pppd, which leaves an
+existing default route in place.
 PPP routes are managed outside the router RIB. Configure forwarding, firewall
 and NAT separately as needed. Use the client's PPP device for egress rules.
 A full configuration reload stops the helpers and drops their sessions.
@@ -38,7 +52,7 @@ Exited helpers restart after five seconds.
 Use `show pppoe` or `GET /api/pppoe` to see helper state and kernel session
 IDs and peer MACs by Ethernet interface. A running helper may still be
 negotiating. Check `ip addr` for assigned addresses. To run the isolated
-two-router test, build with `docker build -t pppoe-codex-lab .` and run
+two-subscriber dual-stack test, build with `docker build -t pppoe-codex-lab .` and run
 `bash lab/verify-pppoe.sh`.
 
 ## WAN uplink ([wan.go](../wan.go))

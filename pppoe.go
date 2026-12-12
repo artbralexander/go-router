@@ -13,6 +13,8 @@ type PPPoEConfig struct {
 	Role         string `json:"role"`
 	Device       string `json:"device,omitempty"`
 	Username     string `json:"username,omitempty"`
+	IPv6         bool   `json:"ipv6,omitempty"`
+	IPv6Pool     string `json:"ipv6_pool,omitempty"`
 	DefaultRoute bool   `json:"default_route,omitempty"`
 	Local        string `json:"local,omitempty"`
 	First        string `json:"first,omitempty"`
@@ -25,6 +27,7 @@ var pppoeUser = regexp.MustCompile("^[a-zA-Z0-9_@.+-]{1,128}$")
 func validatePPPoE(entries []PPPoEConfig) error {
 	names := map[string]bool{}
 	addresses := map[netip.Addr]bool{}
+	var pools []netip.Prefix
 	defaultRoute := false
 	for _, p := range entries {
 		if !pppoeInterface.MatchString(p.Interface) || names[p.Interface] {
@@ -33,6 +36,9 @@ func validatePPPoE(entries []PPPoEConfig) error {
 		names[p.Interface] = true
 		switch p.Role {
 		case "client":
+			if p.IPv6Pool != "" {
+				return fmt.Errorf("pppoe client %s: ipv6_pool is server-only", p.Interface)
+			}
 			if !pppoeInterface.MatchString(p.Device) || names[p.Device] || !pppoeUser.MatchString(p.Username) || p.Local != "" || p.First != "" || p.Sessions != 0 || defaultRoute && p.DefaultRoute {
 				return fmt.Errorf("pppoe client %s: check device, username and default route", p.Interface)
 			}
@@ -41,6 +47,24 @@ func validatePPPoE(entries []PPPoEConfig) error {
 		case "server":
 			if p.Username != "" || p.Device != "" || p.DefaultRoute || p.Sessions < 1 || p.Sessions > 4096 {
 				return fmt.Errorf("pppoe server %s: expected local, first and 1-4096 sessions", p.Interface)
+			}
+			if p.IPv6 {
+				return fmt.Errorf("pppoe server %s: configure ipv6_pool to enable IPv6", p.Interface)
+			}
+			if p.IPv6Pool != "" {
+				pool, err := netip.ParsePrefix(p.IPv6Pool)
+				if err != nil || !pool.Addr().Is6() || pool.Addr().Is4In6() || !pool.Addr().IsGlobalUnicast() || pool != pool.Masked() || pool.String() != p.IPv6Pool {
+					return fmt.Errorf("pppoe server %s: expected a canonical IPv6 unicast network", p.Interface)
+				}
+				if _, err := subPrefix(pool, uint32(p.Sessions-1)); err != nil {
+					return fmt.Errorf("pppoe server %s: %s needs a /64 per session", p.Interface, p.IPv6Pool)
+				}
+				for _, other := range pools {
+					if pool.Overlaps(other) {
+						return fmt.Errorf("pppoe server %s: overlapping IPv6 pools", p.Interface)
+					}
+				}
+				pools = append(pools, pool)
 			}
 			local, _ := netip.ParseAddr(p.Local)
 			first, _ := netip.ParseAddr(p.First)
@@ -64,9 +88,16 @@ func validatePPPoE(entries []PPPoEConfig) error {
 
 func (p PPPoEConfig) line() string {
 	if p.Role == "server" {
-		return fmt.Sprintf("pppoe server %s %s %s %d", p.Interface, p.Local, p.First, p.Sessions)
+		s := fmt.Sprintf("pppoe server %s %s %s %d", p.Interface, p.Local, p.First, p.Sessions)
+		if p.IPv6Pool != "" {
+			s += " ipv6 " + p.IPv6Pool
+		}
+		return s
 	}
 	s := "pppoe client " + p.Interface + " " + p.Device + " " + p.Username
+	if p.IPv6 {
+		s += " ipv6"
+	}
 	if p.DefaultRoute {
 		s += " default-route"
 	}
@@ -79,18 +110,24 @@ func pppoeGrammar() *cliNode {
 		if p.Role == "client" {
 			p.Device = t[3]
 			p.Username = t[4]
-			p.DefaultRoute = len(t) == 6
+			p.IPv6 = len(t) > 5 && t[5] == "ipv6"
+			p.DefaultRoute = t[len(t)-1] == "default-route" && len(t) > 5
 		} else {
 			p.Local = t[3]
 			p.First = t[4]
 			p.Sessions = atoi(t[5])
+			if len(t) == 8 {
+				p.IPv6Pool = t[7]
+			}
 		}
 		b.c.PPPoE = append(b.c.PPPoE, p)
 		return nil
 	}
 	route := kw("default-route", "Request a default route").set(apply).many().key(3)
-	user := param("WORD", "CHAP username", route).set(apply).many().key(3)
-	count := param("<1-4096>", "Maximum sessions").set(apply).many().key(3)
+	v6 := kw("ipv6", "Negotiate IPv6CP and accept SLAAC", route).set(apply).many().key(3)
+	user := param("WORD", "CHAP username", v6, route).set(apply).many().key(3)
+	pool := param("WORD", "IPv6 pool with one /64 per session").set(apply).many().key(3)
+	count := param("<1-4096>", "Maximum sessions", kw("ipv6", "Advertise IPv6 prefixes", pool)).set(apply).many().key(3)
 	return kw("pppoe", "PPP over Ethernet",
 		kw("client", "Dial a concentrator", param("WORD", "Ethernet interface", param("WORD", "PPP device name", user))),
 		kw("server", "Accept subscribers", param("WORD", "Ethernet interface", param("A.B.C.D", "Local address", param("A.B.C.D", "First subscriber address", count)))))

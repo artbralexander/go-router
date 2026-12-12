@@ -607,15 +607,15 @@ Global commands, one role per Ethernet or VLAN interface. See
 [PPPoE setup](home-router.md#pppoe) for the required CHAP file and Linux devices.
 
 ```text
-pppoe client INTERFACE PPP_DEVICE USERNAME [default-route]
-pppoe server INTERFACE LOCAL_IPV4 FIRST_IPV4 SESSION_COUNT
+pppoe client INTERFACE PPP_DEVICE USERNAME [ipv6] [default-route]
+pppoe server INTERFACE LOCAL_IPV4 FIRST_IPV4 SESSION_COUNT [ipv6 POOL_PREFIX]
 ```
 
 For example, dial an ISP on VLAN 7 and serve subscribers on a separate port.
 
 ```text
-pppoe client eth0.7 dial0 alice@example.net default-route
-pppoe server eth1 10.20.0.1 10.20.0.2 32
+pppoe client eth0.7 dial0 alice@example.net ipv6 default-route
+pppoe server eth1 10.20.0.1 10.20.0.2 32 ipv6 2001:db8:42::/56
 ```
 
 The equivalent JSON field is
@@ -623,15 +623,21 @@ The equivalent JSON field is
 ```json
 "pppoe": [
   {"role":"client","interface":"eth0.7","device":"dial0",
-   "username":"alice@example.net","default_route":true},
+   "username":"alice@example.net","ipv6":true,"default_route":true},
   {"role":"server","interface":"eth1","local":"10.20.0.1",
-   "first":"10.20.0.2","sessions":32}
+   "first":"10.20.0.2","sessions":32,"ipv6_pool":"2001:db8:42::/56"}
 ]
 ```
 
 Give each client an unused device name. Only one may request a default route.
 The server allocates consecutive addresses starting at FIRST_IPV4, with one
-address per session (1?4096). Keep pools and local addresses disjoint.
+address per session (1 to 4096). Keep pools and local addresses disjoint.
+
+Omit the IPv6 settings for IPv4-only service. On a dual-stack client,
+`default-route` requests both IPv4 and IPv6 default routes. The server's IPv6
+pool must be a canonical unicast network with at least one /64 per session.
+For example, a /56 can serve 256 simultaneous sessions. Route the pool to the
+server upstream. Use a prefix assigned to your network in production.
 
 ## Home-router services
 
