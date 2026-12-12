@@ -24,6 +24,11 @@ install compatible helpers and enable the `pppoe` kernel module. Containers
 need `/dev/ppp`, NET_ADMIN and NET_RAW. Bring up the Ethernet interface or
 configure the VLAN before dialing.
 
+On the dial interface, `source interface eth0` selects the physical port
+directly. Set `ppp chap hostname` to the client name in the CHAP file.
+Use `ppp ipv6` for IPv6CP, `ppp default-route` for defaults and
+`ppp reject-dns` to ignore ISP DNS. Each option is independent.
+
 Create `/etc/ppp/chap-secrets` on each endpoint, owned by root with mode 0600.
 For a client called `alice@example.net` connecting to a bgprouter server,
 put the same entry on both machines, replacing the example secret.

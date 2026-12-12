@@ -361,7 +361,7 @@ func parseConfig(data []byte) (*Config, error) {
 	if err != nil || !c.routerID.Is4() {
 		return nil, fmt.Errorf("router_id must be an IPv4 address, got %q", c.RouterID)
 	}
-	if _, err := c.pppSessions(); err != nil {
+	if err := c.normalizePPPoE(); err != nil {
 		return nil, err
 	}
 	if c.API == "" {

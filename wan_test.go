@@ -418,7 +418,7 @@ pppoe server lan 10.1.0.1 10.1.0.2 1 ipv6 2001:db8::/64 pd 2001:db8:1::/56 56 vr
 		t.Fatal(err, renderIOS(c))
 	}
 	entries, err := d.pppSessions()
-	if err != nil || entries[0].VRF != "blue" || entries[2].VRF != "blue" || !d.WAN.rejectDNS || d.PPPoE[0].VRF != "" {
+	if err != nil || entries[0].VRF != "blue" || entries[1].VRF != "blue" || !d.WAN.rejectDNS || d.PPPoE[1].VRF != "" {
 		t.Fatal(err, entries)
 	}
 	v := newMainRIB(nil)
@@ -442,7 +442,7 @@ pppoe server lan 10.1.0.1 10.1.0.2 1 ipv6 2001:db8::/64 pd 2001:db8:1::/56 56 vr
 	if got := w.Status().DNS; len(got) != 1 || got[0] != "192.0.2.53" {
 		t.Fatal(got)
 	}
-	d.PPPoE[1].VRF = "blue"
+	d.PPPoE[2].VRF = "blue"
 	if _, err := d.pppSessions(); err == nil {
 		t.Fatal("two defaults in blue")
 	}

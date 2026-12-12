@@ -91,8 +91,12 @@ cat >>/tmp/ppp.conf <<'EOF'
 interface access
  vrf forwarding transit
 !
-pppoe client access dial0 subscriber ipv6 default-route reject-dns
-interface dial0
+interface pppoe0
+ source interface access
+ ppp chap hostname subscriber
+ ppp ipv6
+ ppp default-route
+ ppp reject-dns
  vrf forwarding blue
  ipv6 dhcp client pd hint ::/56
 !
@@ -106,8 +110,8 @@ for i in $(seq 1 25); do
   ip -6 route show table 1001 | grep -q 'unreachable 2001:db8:100::/56' && break
   sleep 1
 done
-ip route show vrf blue | grep 'default dev dial0'
-ip -6 route show vrf blue | grep 'default dev dial0'
+ip route show vrf blue | grep 'default dev pppoe0'
+ip -6 route show vrf blue | grep 'default dev pppoe0'
 ip -6 route show vrf blue | grep 'unreachable 2001:db8:100::/56'
 isp ip -6 route show vrf blue | grep '2001:db8:100::/56 dev ppp'
 test -z "$(ip route show default)"

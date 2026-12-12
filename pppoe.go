@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/netip"
 	"regexp"
+	"sort"
 	"strings"
 	"sync/atomic"
 )
@@ -125,32 +126,81 @@ func validatePPPoE(entries []PPPoEConfig) error {
 	return nil
 }
 
-func (p PPPoEConfig) line() string {
-	suffix := ""
-	if p.VRF != "" {
-		suffix = " vrf " + p.VRF
+// The renderer prints global concentrators first, then clients in interface
+// order. Canonicalize that order for JSON and legacy one-line clients too.
+func (c *Config) normalizePPPoE() error {
+	if _, err := c.pppSessions(); err != nil {
+		return err
 	}
-	if p.Role == "server" {
-		s := fmt.Sprintf("pppoe server %s %s %s %d", p.Interface, p.Local, p.First, p.Sessions)
-		if p.IPv6Pool != "" {
-			s += " ipv6 " + p.IPv6Pool
-			if p.PDPool != "" {
-				s += fmt.Sprintf(" pd %s %d", p.PDPool, p.PDLength)
-			}
+	sort.SliceStable(c.PPPoE, func(i, j int) bool {
+		a, b := c.PPPoE[i], c.PPPoE[j]
+		if a.Role != b.Role {
+			return a.Role == "server"
 		}
-		return s + suffix
+		return ifaceLess(a.Device, b.Device)
+	})
+	for i := range c.PPPoE {
+		p := &c.PPPoE[i]
+		if p.Role == "client" && p.VRF != "" {
+			c.ensureInterface(p.Device).VRF = p.VRF
+			p.VRF = ""
+		}
 	}
-	s := "pppoe client " + p.Interface + " " + p.Device + " " + p.Username
+	return nil
+}
+
+func (p PPPoEConfig) serverLine() string {
+	s := fmt.Sprintf("pppoe server %s %s %s %d", p.Interface, p.Local, p.First, p.Sessions)
+	if p.IPv6Pool != "" {
+		s += " ipv6 " + p.IPv6Pool
+		if p.PDPool != "" {
+			s += fmt.Sprintf(" pd %s %d", p.PDPool, p.PDLength)
+		}
+	}
+	if p.VRF != "" {
+		s += " vrf " + p.VRF
+	}
+	return s
+}
+
+func (p PPPoEConfig) clientLines() []string {
+	lines := []string{"source interface " + p.Interface, "ppp chap hostname " + p.Username}
 	if p.IPv6 {
-		s += " ipv6"
+		lines = append(lines, "ppp ipv6")
 	}
 	if p.DefaultRoute {
-		s += " default-route"
+		lines = append(lines, "ppp default-route")
 	}
 	if p.RejectDNS {
-		s += " reject-dns"
+		lines = append(lines, "ppp reject-dns")
 	}
-	return s + suffix
+	return lines
+}
+
+func pppoeInterfaceGrammar() []*cliNode {
+	apply := func(f func(*PPPoEConfig, string)) func(*iosB, []string) error {
+		return func(b *iosB, t []string) error {
+			if b.dialers == nil {
+				b.dialers = map[string]int{}
+			}
+			i, ok := b.dialers[b.iface]
+			if !ok {
+				i = len(b.c.PPPoE)
+				b.dialers[b.iface] = i
+				b.c.PPPoE = append(b.c.PPPoE, PPPoEConfig{Role: "client", Device: b.iface})
+			}
+			f(&b.c.PPPoE[i], t[len(t)-1])
+			return nil
+		}
+	}
+	return []*cliNode{
+		kw("source", "PPPoE transport", kw("interface", "Ethernet or VLAN port", param("WORD", "Source interface").set(apply(func(p *PPPoEConfig, v string) { p.Interface = v })))),
+		kw("ppp", "PPP client options",
+			kw("chap", "CHAP authentication", kw("hostname", "Local CHAP identity", param("WORD", "Username").set(apply(func(p *PPPoEConfig, v string) { p.Username = v })))),
+			kw("ipv6", "Negotiate IPv6CP and accept SLAAC").set(apply(func(p *PPPoEConfig, _ string) { p.IPv6 = true })),
+			kw("default-route", "Install negotiated defaults").set(apply(func(p *PPPoEConfig, _ string) { p.DefaultRoute = true })),
+			kw("reject-dns", "Ignore provider DNS").set(apply(func(p *PPPoEConfig, _ string) { p.RejectDNS = true }))),
+	}
 }
 
 func pppoeGrammar() *cliNode {

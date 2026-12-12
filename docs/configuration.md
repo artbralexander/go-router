@@ -686,18 +686,41 @@ no customer routes. The overlay uses the configured site ID as its source.
 
 ## PPPoE
 
-Global commands, one role per Ethernet or VLAN interface. See
-[PPPoE setup](home-router.md#pppoe) for the required CHAP file and Linux devices.
+Configure each client on its logical PPP interface. Choose an unused device
+name such as `pppoe0` or `dial0`. Set `source interface` to the Ethernet or
+VLAN port and `ppp chap hostname` to the username supplied by the ISP.
+Both commands are required. The CLI waits for the pair before starting a
+new client. When typing a new client line by line, enter the source first
+and the username last so the VRF and DNS policy apply on the first dial. See [PPPoE setup](home-router.md#pppoe) for the CHAP file.
 
 ```text
-pppoe client INTERFACE PPP_DEVICE USERNAME [ipv6] [default-route] [reject-dns] [vrf NAME]
+interface pppoe0
+ source interface eth0
+ ppp chap hostname alice@example.net
+ ppp ipv6
+ ppp default-route
+ ppp reject-dns
+```
+
+IPv4 negotiation is automatic. Each optional `ppp` switch is off by
+default. Use `no ppp reject-dns` to accept DNS again or
+`no interface pppoe0` to remove the entire client interface.
+
+Each source port supports one role. The concentrator command stays global.
+
+```text
 pppoe server INTERFACE LOCAL_IPV4 FIRST_IPV4 SESSION_COUNT [ipv6 POOL_PREFIX [pd PD_POOL LENGTH]] [vrf NAME]
 ```
 
 For example, dial an ISP on VLAN 7 and serve subscribers on a separate port.
 
 ```text
-pppoe client eth0.7 dial0 alice@example.net ipv6 default-route
+interface dial0
+ source interface eth0.7
+ ppp chap hostname alice@example.net
+ ppp ipv6
+ ppp default-route
+!
 pppoe server eth1 10.20.0.1 10.20.0.2 32 ipv6 2001:db8:42::/56
 ```
 
@@ -712,24 +735,32 @@ The equivalent JSON field is
 ]
 ```
 
-Give each client an unused device name. Only one per VRF may request a default route.
-
-The final `vrf NAME` (JSON `vrf`) selects the PPP session table for a
-client or all subscribers on a server. It defaults to the global table.
-The parent keeps its own VRF. For example, with both VRFs defined,
+Only one client per VRF may request a default route. The source port
+and PPP session default independently to the global table. With both
+VRFs defined, the following example carries PPPoE on `transit` and puts
+the PPP session and subscriber interfaces in `blue`.
 
 ```text
 interface eth0
  vrf forwarding transit
 !
-pppoe client eth0 dial0 alice ipv6 default-route reject-dns vrf blue
+interface pppoe0
+ source interface eth0
+ vrf forwarding blue
+ ppp ipv6
+ ppp default-route
+ ppp reject-dns
+ ppp chap hostname alice
+!
 pppoe server eth1 10.20.0.1 10.20.0.2 32 vrf blue
 ```
 
-Alternatively set `vrf forwarding blue` on `interface dial0`. If you use
-both forms they must agree. The dial device gets addresses from PPP.
+Existing `pppoe client INTERFACE PPP_DEVICE USERNAME [ipv6] [default-route] [reject-dns] [vrf NAME]`
+commands still load. Running configuration displays clients under their
+interfaces. A client VRF supplied in JSON or the old command becomes
+`vrf forwarding` on the dial interface. Conflicting VRFs are rejected.
 
-Use `reject-dns` (JSON `"reject_dns":true`, client only) to ignore provider
+Use `ppp reject-dns` (JSON `"reject_dns":true`, client only) to ignore provider
 DNS. By default the router accepts DHCPv6-PD DNS and does not request IPCP
 DNS. With rejection enabled it skips the DHCPv6 DNS request, ignores DNS
 even on renewal and passes `noresolvconf` to pppd. Configured DNS remains
@@ -739,7 +770,7 @@ The server allocates consecutive addresses starting at FIRST_IPV4, with one
 address per session (1 to 4096). Keep pools and local addresses disjoint.
 
 Omit the IPv6 settings for IPv4-only service. On a dual-stack client,
-`default-route` requests both IPv4 and IPv6 default routes. The server's IPv6
+`ppp default-route` requests both IPv4 and IPv6 default routes. The server's IPv6
 pool must be a canonical unicast network with at least one /64 per session.
 For example, a /56 can serve 256 simultaneous sessions. Route the pool to the
 server upstream. Use a prefix assigned to your network in production.
@@ -766,8 +797,11 @@ Give each LAN a different subnet ID. A /56 allows IDs 0 through 255.
 
 ```text
 ip routing
-pppoe client eth0 dial0 subscriber ipv6 default-route
 interface dial0
+ source interface eth0
+ ppp chap hostname subscriber
+ ppp ipv6
+ ppp default-route
  ipv6 dhcp client pd hint ::/56
 !
 interface lan0
