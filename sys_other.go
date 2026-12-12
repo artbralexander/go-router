@@ -3,11 +3,19 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"net"
 	"net/netip"
 	"syscall"
 )
+
+func startPPPoE(context.Context, []PPPoEConfig) ([]*pppoeWorker, func(), error) {
+	return nil, nil, errNotLinux
+}
+func pppPDDiscard(netip.Prefix, bool) error                { return errNotLinux }
+func listenDHCP6Server(*ifaceInfo) (net.PacketConn, error) { return nil, errNotLinux }
+func kernelPPPoE() string                                  { return "" }
 
 var errNotLinux = errors.New("only supported on Linux")
 

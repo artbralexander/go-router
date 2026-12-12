@@ -614,6 +614,152 @@ ADD-PATH, local-as, default origination and inbound soft reconfiguration.
 An overlay lacking either transport or VPN next-hop configuration exchanges
 no customer routes. The overlay uses the configured site ID as its source.
 
+## PPPoE
+
+Global commands, one role per Ethernet or VLAN interface. See
+[PPPoE setup](home-router.md#pppoe) for the required CHAP file and Linux devices.
+
+```text
+pppoe client INTERFACE PPP_DEVICE USERNAME [ipv6] [default-route]
+pppoe server INTERFACE LOCAL_IPV4 FIRST_IPV4 SESSION_COUNT [ipv6 POOL_PREFIX [pd PD_POOL LENGTH]]
+```
+
+For example, dial an ISP on VLAN 7 and serve subscribers on a separate port.
+
+```text
+pppoe client eth0.7 dial0 alice@example.net ipv6 default-route
+pppoe server eth1 10.20.0.1 10.20.0.2 32 ipv6 2001:db8:42::/56
+```
+
+The equivalent JSON field is
+
+```json
+"pppoe": [
+  {"role":"client","interface":"eth0.7","device":"dial0",
+   "username":"alice@example.net","ipv6":true,"default_route":true},
+  {"role":"server","interface":"eth1","local":"10.20.0.1",
+   "first":"10.20.0.2","sessions":32,"ipv6_pool":"2001:db8:42::/56"}
+]
+```
+
+Give each client an unused device name. Only one may request a default route.
+The server allocates consecutive addresses starting at FIRST_IPV4, with one
+address per session (1 to 4096). Keep pools and local addresses disjoint.
+
+Omit the IPv6 settings for IPv4-only service. On a dual-stack client,
+`default-route` requests both IPv4 and IPv6 default routes. The server's IPv6
+pool must be a canonical unicast network with at least one /64 per session.
+For example, a /56 can serve 256 simultaneous sessions. Route the pool to the
+server upstream. Use a prefix assigned to your network in production.
+
+### DHCPv6 prefix delegation over PPPoE
+
+On the concentrator, give each subscriber a separate routed block for its
+LANs. This example offers up to 32 sessions with a /64 on each PPP link and
+a /56 delegated to each subscriber that requests one.
+
+```text
+ip routing
+pppoe server eth1 10.20.0.1 10.20.0.2 32 ipv6 2001:db8:42::/56 pd 2001:db8:100::/48 56
+```
+
+In JSON, add `"pd_pool":"2001:db8:100::/48","pd_length":56` to the
+IPv6 server entry. The delegation length is 32 through 64. The aggregate
+must fit one block per session and must be disjoint from all PPPoE IPv6
+pools. Route both aggregates to the concentrator upstream.
+
+On a subscriber router, configure PD on the **dial device**. The existing
+WAN commands select PPPoE automatically. Do not enable DHCPv4 on that device.
+Give each LAN a different subnet ID. A /56 allows IDs 0 through 255.
+
+```text
+ip routing
+pppoe client eth0 dial0 subscriber ipv6 default-route
+interface dial0
+ ipv6 dhcp client pd hint ::/56
+!
+interface lan0
+ ipv6 address dhcp-pd subnet-id 7
+ ipv6 nd ra
+```
+
+The subscriber's JSON `wan` section uses the existing PD fields.
+
+```json
+"wan": {
+  "mode": "pppoe", "interface": "dial0",
+  "dhcpv6_pd": true, "pd_length": 56,
+  "pd_lan": [{"interface":"lan0","subnet_id":7}]
+},
+"ra": {"interfaces":[{"name":"lan0"}]}
+```
+
+The hint is optional. The server chooses the length. For the first slot in
+this example the subscriber gets `2001:db8:100::/56`, assigns
+`2001:db8:100:7::1/64` to lan0 and advertises `2001:db8:100:7::/64`.
+See [operation and checks](home-router.md#dhcpv6-pd-over-pppoe).
+
+## DHCPv6 LAN server
+
+This standalone example serves directly attached clients on an Ethernet LAN.
+It works equally on a VLAN interface. No WAN, PPPoE, DHCPv4 or prefix
+delegation configuration is required. Bring the interface up first.
+
+```text
+router-id 192.0.2.1
+interface lan0
+ ipv6 address 2001:db8:1::1/64
+ ipv6 nd ra
+!
+ipv6 dhcp pool lan0
+ address range 2001:db8:1::100 2001:db8:1::1ff
+ dns-server 2001:db8:1::53
+ domain-name home.example
+ lease 3600
+!
+ipv6 dhcp database /var/lib/bgprouter/dhcp6.json
+```
+
+Use one pool per LAN. Both endpoints are inclusive and must be in the same
+on-link /64. Use your own IPv6 prefix and DNS server. The DNS list (up to
+eight addresses), search domain and database are optional. The lease is the
+valid lifetime in seconds, from 60 to 31536000, default 3600. The preferred
+lifetime is half that. Use separate files for IPv4 and IPv6 leases.
+
+The JSON equivalent of the example's DHCPv6 section is
+
+```json
+"dhcp6": {
+  "leases_file": "/var/lib/bgprouter/dhcp6.json",
+  "interfaces": [{
+    "name": "lan0",
+    "range_start": "2001:db8:1::100",
+    "range_end": "2001:db8:1::1ff",
+    "dns": ["2001:db8:1::53"],
+    "domain": "home.example",
+    "lease_time": 3600
+  }]
+}
+```
+
+For a LAN numbered by the [WAN PD client](home-router.md#wan-uplink-wango),
+use host IDs in place of full addresses. This works with either an Ethernet
+or a PPPoE uplink. Configure `ipv6 dhcp client pd` on the WAN first.
+
+```text
+interface lan0
+ ipv6 address dhcp-pd subnet-id 7
+ ipv6 nd ra
+!
+ipv6 dhcp pool lan0
+ address delegated ::100 ::1ff
+```
+
+In JSON set `"delegated": true`, `"range_start": "::100"` and
+`"range_end": "::1ff"`. Host IDs must be above ::1, which the router uses.
+The pool waits for a delegated /64 and caps leases at the upstream lifetimes.
+Use `show ipv6 dhcp binding` to check assignments.
+
 ## Home-router services
 
 These cover DHCP, DNS, WAN, router advertisements, NAT and the firewall. Example:
@@ -667,7 +813,7 @@ The JSON keys are the `json:"..."` tags of the structs:
 - `VRFConfig`: [vrf_config.go](../vrf_config.go)
 - `PolicyConfig` and route-maps: [policy.go](../policy.go)
 - `EVPNConfig`: [evpn.go](../evpn.go)
-- DHCP, RA, WAN, DNS and firewall: [dhcp.go](../dhcp.go), [ra.go](../ra.go), [wan.go](../wan.go),
+- DHCP, RA, WAN, DNS and firewall: [dhcp.go](../dhcp.go), [dhcp6_config.go](../dhcp6_config.go), [ra.go](../ra.go), [wan.go](../wan.go),
   [dns.go](../dns.go), [firewall.go](../firewall.go)
 
 [lab/gorouter.json](../lab/gorouter.json) is a complete example covering BGP with policy,

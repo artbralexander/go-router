@@ -172,6 +172,10 @@ func newRADaemon(cfg *RAConfig) (*RADaemon, error) {
 	d := &RADaemon{log: slog.With("svc", "ra"), openSock: openICMPv6Socket, now: time.Now}
 	for _, c := range cfg.Interfaces {
 		info, err := resolveIface(c.Name, c.Address)
+		// A LAN numbered by PD may have only a link-local address at startup.
+		if err != nil && c.Address == "" && c.Name != "" {
+			info, err = resolveIface6(c.Name)
+		}
 		if err != nil {
 			return nil, fmt.Errorf("ra: %w", err)
 		}

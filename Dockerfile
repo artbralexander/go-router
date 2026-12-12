@@ -10,7 +10,7 @@ RUN go vet ./... && CGO_ENABLED=0 go test ./... && CGO_ENABLED=0 go build -trimp
 
 # ---- runtime ----
 FROM alpine:3.21
-RUN apk add --no-cache iproute2 iputils tcpdump nftables
+RUN apk add --no-cache iproute2 iputils tcpdump nftables ppp-pppoe rp-pppoe
 COPY --from=build /bgprouter /usr/local/bin/bgprouter
 COPY lab/gorouter-start.sh /usr/local/bin/gorouter-start
 RUN chmod +x /usr/local/bin/gorouter-start

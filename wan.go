@@ -23,8 +23,9 @@ import (
 // ============================================================================
 
 type WANConfig struct {
+	pppParent string      // Ethernet device used for DUID-LL on a MAC-less PPP link
 	Interface string      `json:"interface"`
-	Mode      string      `json:"mode"`    // dhcp (default) | static
+	Mode      string      `json:"mode"`    // dhcp (default) | static | pppoe
 	Address   string      `json:"address"` // static: 203.0.113.2/24
 	Gateway   string      `json:"gateway"` // static: 203.0.113.1
 	DNS       []string    `json:"dns"`     // overrides DNS servers learned by DHCP
@@ -47,6 +48,10 @@ func (w *WANConfig) validate() error {
 	switch w.Mode {
 	case "", "dhcp":
 		w.Mode = "dhcp"
+	case "pppoe":
+		if w.pppParent == "" || !w.DHCPv6PD || w.Address != "" || w.Gateway != "" || w.Hostname != "" {
+			return fmt.Errorf("pppoe mode requires an IPv6 PPPoE client with DHCPv6 PD")
+		}
 	case "static":
 		p, err := netip.ParsePrefix(w.Address)
 		if err != nil || !p.Addr().Is4() {
@@ -57,7 +62,7 @@ func (w *WANConfig) validate() error {
 			return fmt.Errorf("gateway %q must be inside %s", w.Gateway, p.Masked())
 		}
 	default:
-		return fmt.Errorf("mode must be dhcp or static")
+		return fmt.Errorf("mode must be dhcp, pppoe or static")
 	}
 	for _, d := range w.DNS {
 		if _, err := netip.ParseAddr(d); err != nil {
@@ -67,7 +72,15 @@ func (w *WANConfig) validate() error {
 	if w.PDLength != 0 && (w.PDLength < 32 || w.PDLength > 64) {
 		return fmt.Errorf("pd_length must be 32-64")
 	}
+	seenSubnets := map[uint32]bool{}
 	for _, l := range w.PDLAN {
+		if w.Mode == "pppoe" && seenSubnets[l.SubnetID] {
+			return fmt.Errorf("pd_lan: duplicate PPPoE subnet ID %d", l.SubnetID)
+		}
+		seenSubnets[l.SubnetID] = true
+		if w.Mode == "pppoe" && (l.Interface == w.Interface || l.Interface == w.pppParent || w.PDLength > 0 && uint64(l.SubnetID) >= uint64(1)<<(64-w.PDLength)) {
+			return fmt.Errorf("pd_lan: invalid LAN or subnet ID for PPPoE")
+		}
 		if err := validIfname(l.Interface); err != nil {
 			return fmt.Errorf("pd_lan: %w", err)
 		}
@@ -100,13 +113,14 @@ type WAN struct {
 	log  *slog.Logger
 
 	// hooks (replaced in tests)
-	open4    func(ifname string) (net.PacketConn, error)
-	open6    func(ifname string) (net.PacketConn, error)
-	setAddr  func(ifname string, p netip.Prefix, valid, pref uint32) error
-	delAddr  func(ifname string, p netip.Prefix) error
-	mac      func(ifname string) (net.HardwareAddr, error)
-	now      func() time.Time
-	retryMax time.Duration
+	open4     func(ifname string) (net.PacketConn, error)
+	open6     func(ifname string) (net.PacketConn, error)
+	setAddr   func(ifname string, p netip.Prefix, valid, pref uint32) error
+	delAddr   func(ifname string, p netip.Prefix) error
+	mac       func(ifname string) (net.HardwareAddr, error)
+	now       func() time.Time
+	retryMax  time.Duration
+	pdDiscard netip.Prefix // owned route for unused portions of the current PPP delegation
 
 	onDNS func(servers []netip.Addr)                                     // DNS forwarder upstreams
 	onPD  func(ifname string, p netip.Prefix, valid, pref time.Duration) // RA daemon prefixes
@@ -166,6 +180,11 @@ func (w *WAN) publishDNS() {
 }
 
 func (w *WAN) Run(ctx context.Context) error {
+	if w.cfg.Mode == "pppoe" {
+		w.publishDNS()
+		w.runPDOverPPP(ctx)
+		return nil
+	}
 	if w.cfg.AcceptRA == nil || *w.cfg.AcceptRA {
 		// with forwarding on, the kernel only honours RAs when accept_ra=2
 		_ = writeSysctl("net/ipv6/conf/"+w.cfg.Interface+"/accept_ra", "2")
@@ -616,7 +635,7 @@ func parseIAPD(data []byte) (*iaPD, error) {
 			}
 			valid := time.Duration(binary.BigEndian.Uint32(o.Data[4:])) * time.Second
 			p := netip.PrefixFrom(netip.AddrFrom16([16]byte(o.Data[9:25])), int(o.Data[8]))
-			if valid == 0 || !p.IsValid() || p.Bits() > 64 {
+			if valid == 0 || !p.IsValid() || p.Bits() > 64 || binary.BigEndian.Uint32(o.Data) > binary.BigEndian.Uint32(o.Data[4:]) || p.Addr().Is4In6() || !p.Addr().IsGlobalUnicast() {
 				continue
 			}
 			ia.Prefix, ia.Valid = p.Masked(), valid
@@ -628,9 +647,18 @@ func parseIAPD(data []byte) (*iaPD, error) {
 	}
 	if ia.T1 == 0 {
 		ia.T1 = ia.Preferred / 2
+		if ia.T1 == 0 {
+			ia.T1 = ia.Valid / 2
+		}
 	}
 	if ia.T2 == 0 {
 		ia.T2 = ia.Preferred * 4 / 5
+		if ia.T2 == 0 {
+			ia.T2 = ia.Valid * 4 / 5
+		}
+	}
+	if ia.T1 > ia.T2 {
+		return nil, errors.New("IA_PD T1 exceeds T2")
 	}
 	return ia, nil
 }
@@ -694,6 +722,13 @@ func (c *dhcp6Client) exchange(ctx context.Context, m *dh6Msg, timeout time.Dura
 		if err != nil || r.XID != m.XID || r.Type != want || !bytesEqual(r.get(o6ClientID), c.duid) {
 			continue
 		}
+		sid := r.get(o6ServerID)
+		if len(sid) == 0 || m.get(o6ServerID) != nil && !bytesEqual(sid, m.get(o6ServerID)) {
+			continue
+		}
+		if data := r.get(o6IAPD); len(data) < 12 || binary.BigEndian.Uint32(data) != c.iaid {
+			continue
+		}
 		return r, nil
 	}
 }
@@ -709,6 +744,12 @@ func dnsFromDH6(r *dh6Msg) []netip.Addr {
 func (w *WAN) setPD(state string, ia *iaPD, lans []string) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	if w.cfg.Mode == "pppoe" {
+		w.st.State = "up"
+		if state == "waiting for IPv6CP" {
+			w.st.State = "waiting"
+		}
+	}
 	w.st.PDState, w.st.Delegated, w.st.PDExpires, w.st.LANPrefixes = state, "", "", lans
 	if ia != nil {
 		w.st.Delegated = ia.Prefix.String()
@@ -718,6 +759,18 @@ func (w *WAN) setPD(state string, ia *iaPD, lans []string) {
 
 // applyPD numbers each configured LAN interface from the delegated prefix.
 func (w *WAN) applyPD(ia *iaPD, remove bool) []string {
+	// More specific connected LAN routes win. Unassigned subnets must not
+	// follow the PPP default route back to the delegating router.
+	ownsRoute := w.pdDiscard == ia.Prefix
+	if w.cfg.Mode == "pppoe" && ia.Prefix.Bits() < 64 && ((remove && ownsRoute) || (!remove && !ownsRoute)) {
+		if err := pppPDDiscard(ia.Prefix, !remove); err != nil {
+			w.log.Warn("PD aggregate route", "prefix", ia.Prefix, "err", err)
+		} else if remove {
+			w.pdDiscard = netip.Prefix{}
+		} else {
+			w.pdDiscard = ia.Prefix
+		}
+	}
 	var lans []string
 	for _, l := range w.cfg.PDLAN {
 		sub, err := subPrefix(ia.Prefix, l.SubnetID)
@@ -735,6 +788,7 @@ func (w *WAN) applyPD(ia *iaPD, remove bool) []string {
 		}
 		if err := w.setAddr(l.Interface, addr, uint32(ia.Valid/time.Second), uint32(ia.Preferred/time.Second)); err != nil {
 			w.log.Warn("lan address", "if", l.Interface, "err", err)
+			continue
 		}
 		if w.onPD != nil {
 			w.onPD(l.Interface, sub, ia.Valid, ia.Preferred)
@@ -744,7 +798,44 @@ func (w *WAN) applyPD(ia *iaPD, remove bool) []string {
 	return lans
 }
 
-func (w *WAN) runPD(ctx context.Context) {
+// Each redial creates a different kernel interface even when its name stays
+// the same. Close the old socket and withdraw LAN addresses before rebinding.
+func (w *WAN) runPDOverPPP(ctx context.Context) {
+	for ctx.Err() == nil {
+		w.setPD("waiting for IPv6CP", nil, nil)
+		info, err := resolveIface6(w.cfg.Interface)
+		if err != nil || !info.LL.IsValid() {
+			sleepCtx(ctx, time.Second)
+			continue
+		}
+		link, cancel := context.WithCancel(ctx)
+		done := make(chan struct{})
+		go func() { defer close(done); w.runPDOn(link, fmt.Sprint(info.Index)) }()
+	monitor:
+		for sleepCtx(ctx, time.Second) {
+			current, err := resolveIface6(w.cfg.Interface)
+			if err != nil || current.Index != info.Index || current.LL != info.LL {
+				break
+			}
+			select {
+			case <-done:
+				break monitor
+			default:
+			}
+		}
+		cancel()
+		<-done
+		w.mu.Lock()
+		w.dns6 = nil
+		w.mu.Unlock()
+		w.publishDNS()
+	}
+}
+
+func (w *WAN) runPD(ctx context.Context) { w.runPDOn(ctx, w.cfg.Interface) }
+
+// A numeric scope avoids a cached name-to-index mapping on PPP redial.
+func (w *WAN) runPDOn(ctx context.Context, zone string) {
 	conn, err := w.open6(w.cfg.Interface)
 	if err != nil {
 		w.log.Warn("dhcpv6-pd disabled", "err", err)
@@ -752,12 +843,16 @@ func (w *WAN) runPD(ctx context.Context) {
 		return
 	}
 	go func() { <-ctx.Done(); conn.Close() }()
-	mac, err := w.mac(w.cfg.Interface)
+	device := w.cfg.Interface
+	if w.cfg.pppParent != "" {
+		device = w.cfg.pppParent
+	}
+	mac, err := w.mac(device)
 	if err != nil {
 		w.setPD("error: "+err.Error(), nil, nil)
 		return
 	}
-	c := &dhcp6Client{conn: conn, ifname: w.cfg.Interface, duid: duidLL(mac), iaid: 1, hint: w.cfg.PDLength}
+	c := &dhcp6Client{conn: conn, ifname: zone, duid: duidLL(mac), iaid: 1, hint: w.cfg.PDLength}
 	backoff := time.Second
 	for ctx.Err() == nil {
 		w.setPD("soliciting", nil, nil)
@@ -811,6 +906,13 @@ func (c *dhcp6Client) obtain(ctx context.Context) (*iaPD, []byte, []netip.Addr, 
 }
 
 func (w *WAN) maintainPD(ctx context.Context, c *dhcp6Client, ia *iaPD, server []byte) {
+	if w.cfg.Mode == "pppoe" {
+		defer func() {
+			if ctx.Err() != nil {
+				w.applyPD(ia, true)
+			}
+		}()
+	}
 	got := w.now()
 	for {
 		now := w.now()
@@ -837,12 +939,19 @@ func (w *WAN) maintainPD(ctx context.Context, c *dhcp6Client, ia *iaPD, server [
 				if nia.Prefix != ia.Prefix {
 					w.applyPD(ia, true)
 				}
+				server = rep.get(o6ServerID)
 				ia, got = nia, w.now()
 				w.bindPD(ia, dnsFromDH6(rep))
 				continue
 			}
 		}
-		if !sleepCtx(ctx, max(min(exp.Sub(now)/2, time.Minute), time.Second)) {
+		until := exp
+		if now.Before(t2) {
+			until = t2
+		}
+		remaining := until.Sub(w.now())
+		retry := min(max(remaining/2, time.Second), time.Minute, remaining)
+		if !sleepCtx(ctx, retry) {
 			return
 		}
 	}

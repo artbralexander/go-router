@@ -168,6 +168,9 @@ func policy(s string) (string, error) {
 
 // compileFirewall renders the nftables script (atomic replace of our tables).
 func compileFirewall(c *FirewallConfig) (string, error) {
+	return compileFirewallWithDHCP6(c, nil)
+}
+func compileFirewallWithDHCP6(c *FirewallConfig, d *DHCP6Config) (string, error) {
 	inPol, err := policy(c.InputPolicy)
 	if err != nil {
 		return "", err
@@ -220,6 +223,14 @@ func compileFirewall(c *FirewallConfig) (string, error) {
 		w("    tcp dport 179 accept comment \"bgp\"")
 		w("    meta l4proto 89 accept comment \"ospf\"")
 		w("    udp dport { 67, 4789 } accept comment \"dhcp, vxlan\"")
+	}
+	if d != nil && inPol == "drop" {
+		for _, pool := range d.Interfaces {
+			if err := validIfname(pool.Name); err != nil {
+				return "", err
+			}
+			w("    iifname %q ip6 saddr fe80::/10 udp sport 546 udp dport 547 accept comment \"dhcpv6 server\"", pool.Name)
+		}
 	}
 	for _, l := range chains["input"] {
 		w("    %s", l)

@@ -31,10 +31,12 @@ type Router struct {
 	isis    *ISIS
 	bfd     *BFD
 	pim     *PIM
+	pppoe   []*pppoeWorker
 	lldp    *LLDP
 	rstp    *RSTP
 	evpn    *EVPN
 	vrfs    *VRFs
+	dhcp6   *dh6Server
 	dhcp    *DHCPServer
 	ra      *RADaemon
 	wan     *WAN
@@ -273,7 +275,7 @@ func run(cfg *Config, cfgPath string) (bool, error) {
 		go func() { errc <- r.pim.Run(ctx, dp) }()
 	}
 	if cfg.Firewall != nil {
-		script, err := compileFirewall(cfg.Firewall)
+		script, err := compileFirewallWithDHCP6(cfg.Firewall, cfg.DHCP6)
 		if err != nil {
 			return fail(fmt.Errorf("firewall: %w", err))
 		}
@@ -283,11 +285,26 @@ func run(cfg *Config, cfgPath string) (bool, error) {
 		slog.Info("firewall applied", "rules", len(cfg.Firewall.Rules), "masquerade", len(cfg.Firewall.Masquerade),
 			"port_forwards", len(cfg.Firewall.PortForwards))
 	}
+	if cfg.DHCP6 != nil {
+		r.dhcp6, err = startDH6(cfg.DHCP6)
+		if err != nil {
+			return fail(fmt.Errorf("dhcp6: %w", err))
+		}
+		defer r.dhcp6.close()
+	}
 	if cfg.DHCP != nil {
 		if r.dhcp, err = newDHCPServer(cfg.DHCP, cfg.DNS != nil); err != nil {
 			return fail(err)
 		}
 		go func() { errc <- r.dhcp.Run(ctx) }()
+	}
+	if len(cfg.PPPoE) > 0 {
+		workers, stop, err := startPPPoE(ctx, cfg.PPPoE)
+		if err != nil {
+			return false, err
+		}
+		r.pppoe = workers
+		defer stop()
 	}
 	if cfg.L2 != nil && cfg.L2.LLDP != nil {
 		r.lldp = newLLDP(cfg)
@@ -328,6 +345,13 @@ func run(cfg *Config, cfgPath string) (bool, error) {
 	if cfg.RA != nil {
 		ra := *cfg.RA // copy: the running config must not show derived settings
 		ra.Interfaces = append([]RAIfaceConf(nil), cfg.RA.Interfaces...)
+		if r.dhcp6 != nil {
+			for i, iface := range ra.Interfaces {
+				if r.dhcp6.pools[iface.Name] != nil {
+					ra.Interfaces[i].Managed = true
+				}
+			}
+		}
 		if cfg.DNS != nil {
 			for i := range ra.Interfaces {
 				if len(ra.Interfaces[i].RDNSS) == 0 {
@@ -345,10 +369,23 @@ func run(cfg *Config, cfgPath string) (bool, error) {
 		if r.dns != nil {
 			r.wan.onDNS = r.dns.SetUpstreams
 		}
-		if r.ra != nil {
-			r.wan.onPD = r.ra.SetPrefix
+		if r.ra != nil || r.dhcp6 != nil {
+			r.wan.onPD = func(name string, prefix netip.Prefix, valid, pref time.Duration) {
+				if r.dhcp6 != nil {
+					r.dhcp6.setPrefix(name, prefix, valid, pref)
+				}
+				if r.ra != nil {
+					r.ra.SetPrefix(name, prefix, valid, pref)
+				}
+			}
 		}
-		go func() { errc <- r.wan.Run(ctx) }()
+		if cfg.WAN.Mode == "pppoe" {
+			done := make(chan struct{})
+			go func() { defer close(done); _ = r.wan.Run(ctx) }()
+			defer func() { cancel(); <-done }()
+		} else {
+			go func() { errc <- r.wan.Run(ctx) }()
+		}
 	}
 	servers := []*http.Server{{Addr: cfg.API, Handler: r.webHandler(nil)}}
 	if cfg.Web != nil {
@@ -613,6 +650,7 @@ func (r *Router) apiHandler() http.Handler {
 	mux.HandleFunc("/api/wgmesh/status", func(w http.ResponseWriter, _ *http.Request) {
 		js(w, localMeshStatus(r.config(), keyStoreFor(r.cfgPath), time.Now(), meshInterfaceAddresses))
 	})
+	mux.HandleFunc("/api/pppoe", func(w http.ResponseWriter, _ *http.Request) { js(w, pppoeStatus(r.pppoe)) })
 	mux.HandleFunc("/api/lldp", func(w http.ResponseWriter, _ *http.Request) {
 		if r.lldp == nil {
 			js(w, LLDPStatus{})
@@ -650,6 +688,13 @@ func (r *Router) apiHandler() http.Handler {
 			return
 		}
 		js(w, r.ospf6.Status())
+	})
+	mux.HandleFunc("/api/dhcp6/leases", func(w http.ResponseWriter, _ *http.Request) {
+		if r.dhcp6 == nil {
+			js(w, []dh6Binding{})
+			return
+		}
+		js(w, r.dhcp6.bindings())
 	})
 	mux.HandleFunc("/api/dhcp/leases", func(w http.ResponseWriter, _ *http.Request) {
 		if r.dhcp == nil {

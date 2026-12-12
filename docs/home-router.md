@@ -5,6 +5,80 @@ address from the ISP, numbers the LAN, hands out addresses, answers DNS, and run
 stateful firewall with NAT. The syntax is in [configuration.md](configuration.md#home-router-services);
 [ios_test.go](../ios_test.go) (`homeRouterIOS`) is a complete example.
 
+## PPPoE
+
+The [PPPoE commands](configuration.md#pppoe) use the Linux PPPoE and PPP
+drivers for data traffic. The router starts `pppd` with `pppoe.so` for each
+client and `pppoe-server -k` for each access concentrator. The Docker and VM
+images include Alpine's `ppp-pppoe` and `rp-pppoe` packages. On other hosts
+install compatible helpers and enable the `pppoe` kernel module. Containers
+need `/dev/ppp`, NET_ADMIN and NET_RAW. Bring up the Ethernet interface or
+configure the VLAN before dialing.
+
+Create `/etc/ppp/chap-secrets` on each endpoint, owned by root with mode 0600.
+For a client called `alice@example.net` connecting to a bgprouter server,
+put the same entry on both machines, replacing the example secret.
+
+```text
+alice@example.net bgprouter "replace-with-a-unique-secret" *
+```
+
+The columns are subscriber name, authenticator name, shared secret and allowed
+IP addresses. Use the ISP's authenticator name for an ISP connection. All
+server interfaces share the bgprouter account list. CHAP authenticates the
+subscriber only. PPPoE traffic is unencrypted.
+
+Sessions use IPv4 IPCP with MTU/MRU 1492. When IPv6 is configured, IPv6CP
+negotiates link-local addresses. The server assigns one /64 per IPv4 pool
+slot, uses address ::1 within that subnet and sends router advertisements
+every ten seconds. The client uses SLAAC on the PPP link. A subscriber may get
+a different prefix after redial. To number subscriber LANs, add a separate
+[DHCPv6-PD pool](configuration.md#dhcpv6-prefix-delegation-over-pppoe).
+
+Enable IPv6 on the host and allow ICMPv6. On a forwarding client, bgprouter
+sets `accept_ra=2` and `accept_ra_defrtr=0` on the dial interface so pppd
+controls the default route. In containers with read-only sysctls, set
+`net.ipv6.conf.default.accept_ra=2` and
+`net.ipv6.conf.default.accept_ra_defrtr=0` at startup so new PPP links
+inherit them. Check `ip -6 addr show dev dial0` and `ip -6 route`.
+
+The client can request a kernel default route from pppd, which leaves an
+existing default route in place.
+PPP routes are managed outside the router RIB. Configure forwarding, firewall
+and NAT separately as needed. Use the client's PPP device for egress rules.
+A full configuration reload stops the helpers and drops their sessions.
+Exited helpers restart after five seconds.
+
+Use `show pppoe` or `GET /api/pppoe` to see helper state and kernel session
+IDs and peer MACs by Ethernet interface. A running helper may still be
+negotiating. Check `ip addr` for assigned addresses. To run the isolated
+two-subscriber dual-stack test, build with `docker build -t pppoe-codex-lab .` and run
+`bash lab/verify-pppoe.sh`.
+
+### DHCPv6-PD over PPPoE
+
+The server listens on UDP 547 on each active PPP link with PD enabled. Allow
+DHCPv6 on the PPP interfaces (client UDP 546, server UDP 547), ICMPv6 and
+IPv6 forwarding between the PPP link and LAN. The configured delegation
+pool supplies one prefix per session slot. One client identity and IA_PD
+can hold that slot at a time. The server installs the route through the PPP
+device before confirming the lease. It removes the route on release, expiry
+or disconnect. Leases have a 30-minute preferred lifetime and one-hour valid
+lifetime. Renewal starts after 15 minutes and rebinding after 24 minutes.
+
+The single WAN client waits for IPv6CP, uses the underlying Ethernet MAC
+for its DHCPv6 identity and requests the prefix on the dial device. On
+disconnect it withdraws the delegated LAN prefixes, then requests a new
+delegation when the PPP link returns. Prefixes follow session slots and
+can change across reconnects. On the subscriber an unreachable aggregate
+route prevents unused subnets from following the default route back to the
+concentrator. The more specific LAN routes take precedence.
+
+Check `show wan` or `GET /api/wan` on the subscriber for the PD state,
+prefix, expiry and numbered LANs. Use `ip -6 route` on the concentrator to
+verify the route through the correct PPP device. The PPPoE lab tests two
+subscribers and hosts on their LANs before and after a server reload.
+
 ## WAN uplink ([wan.go](../wan.go))
 
 - **DHCPv4 client** (`ip address dhcp [hostname NAME]`): the full RFC 2131 state machine
@@ -17,6 +91,31 @@ stateful firewall with NAT. The syntax is in [configuration.md](configuration.md
   - `ipv6 dhcp client pd [hint ::/56]` requests a delegated prefix (RFC 8415 IA_PD).
   - Each LAN with `ipv6 address dhcp-pd subnet-id N` gets the N-th /64 of that prefix.
     The RA daemon then advertises it.
+
+## DHCPv6 address server
+
+[Configure a LAN pool](configuration.md#dhcpv6-lan-server) to assign addresses
+to directly connected IPv6 hosts using IA_NA. A static range works on its
+own. A delegated range takes its network bits from the WAN PD client. Both
+serve ordinary Ethernet or VLAN hosts. DHCPv6 relay forwarding is unsupported.
+
+Enable `ipv6 nd ra` on the LAN to advertise a default gateway. When a pool
+is present the router sets the managed-address flag in those advertisements.
+SLAAC remains available, so a host may have both a DHCPv6 and a SLAAC address.
+Clients obtain DNS servers and the search domain through DHCPv6 when configured.
+
+The server identifies each lease by the client DUID and IAID. It reserves
+offers for up to a minute and quarantines declined addresses for ten minutes.
+It supports Rapid Commit, renew, rebind, confirm, release and information
+requests. Configure `ipv6 dhcp database FILE` to retain unexpired bindings
+across restarts. Without a database the server keeps leases in memory.
+
+Check `show ipv6 dhcp binding` or `GET /api/dhcp6/leases` for the interface,
+address, client identifiers, state and expiration. With the built-in input
+drop policy, the firewall allows link-local client traffic from UDP 546 to
+547 on configured pool interfaces. Run `bash lab/verify-dhcp6.sh` after
+building the image with `docker build -t pppoe-codex-lab .` to test untagged
+Ethernet and VLAN clients without PPPoE.
 
 ## DHCPv4 server ([dhcp.go](../dhcp.go))
 

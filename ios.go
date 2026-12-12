@@ -46,7 +46,7 @@ const (
 
 var modePrompt = map[string]string{
 	modeGlobal: "config", modeIf: "config-if", modeBGP: "config-router", modeBGPAF: "config-router-af",
-	modeOSPF: "config-router", modeOSPF6: "config-rtr", modeISIS: "config-router", modeDHCPPool: "dhcp-config",
+	modeOSPF: "config-router", modeOSPF6: "config-rtr", modeISIS: "config-router", modeDHCPPool: "dhcp-config", modeDHCP6Pool: "dhcp6-config",
 	modeEVPN: "config-evpn", modeVNI: "config-evpn-vni", modeFW: "config-fw",
 	modeVRF: "config-vrf", modeBGPVRF: "config-router-af",
 	modeBFD: "bfd", modeBFDPeer: "bfd-peer", modeBFDProf: "bfd-profile", modeVLAN: "config-vlan",
@@ -718,7 +718,7 @@ func buildIOSGrammar() map[string]*cliNode {
 						return nil
 					}))),
 		),
-		kw("ipv6", "Global IPv6 configuration commands",
+		kw("ipv6", "Global IPv6 configuration commands", dhcp6Global(),
 			kw("unicast-routing", "Enable unicast routing").negatable().set(func(b *iosB, t []string) error {
 				v := t[0] != "no"
 				b.c.IPForwarding = &v
@@ -1657,6 +1657,7 @@ func buildIOSGrammar() map[string]*cliNode {
 	// ---- router isis
 	g[modeISIS] = kw("", "", isisRouterNodes()...)
 
+	g[modeDHCP6Pool] = dhcp6PoolMode()
 	// ---- ip dhcp pool
 	g[modeDHCPPool] = kw("", "",
 		kw("address", "Pool addresses",
@@ -1830,6 +1831,7 @@ func buildIOSGrammar() map[string]*cliNode {
 		kw("rule", "Add a filter rule", fwRuleChains()...),
 	)
 	addPolicyGrammar(g)
+	g[modeGlobal].children = append(g[modeGlobal].children, pppoeGrammar())
 	g[modeGlobal].children = append(g[modeGlobal].children, l2Global()...)
 	g[modeIf].children = append(g[modeIf].children, l2Interface()...)
 	g[modeVLAN] = l2VLANMode()
@@ -2165,7 +2167,7 @@ func renderIOSLinux(c *Config) string {
 	}
 	w(0, "router-id %s", c.RouterID)
 	if c.IPForwarding != nil {
-		homeDefault := c.WAN != nil || c.DHCP != nil || c.Firewall != nil
+		homeDefault := c.WAN != nil || c.DHCP != nil || c.DHCP6 != nil || c.Firewall != nil
 		if *c.IPForwarding {
 			w(0, "ip routing")
 			w(0, "ipv6 unicast-routing")
@@ -2214,6 +2216,10 @@ func renderIOSLinux(c *Config) string {
 	sep()
 
 	renderL2Global(w, sep, c.L2)
+	for _, p := range c.PPPoE {
+		w(0, "%s", p.line())
+	}
+	sep()
 
 	// DNS
 	if d := c.DNS; d != nil {
@@ -2241,6 +2247,7 @@ func renderIOSLinux(c *Config) string {
 		sep()
 	}
 
+	renderDHCP6(w, sep, c.DHCP6)
 	// DHCP
 	if d := c.DHCP; d != nil {
 		if d.LeasesFile != "" {

@@ -25,6 +25,7 @@ type Config struct {
 	BFD             *BFDConfig      `json:"bfd,omitempty"`
 	PIM             *PIMConfig      `json:"pim,omitempty"`
 	EVPN            *EVPNConfig     `json:"evpn"`
+	DHCP6           *DHCP6Config    `json:"dhcp6,omitempty"`
 	DHCP            *DHCPConfig     `json:"dhcp"`
 	RA              *RAConfig       `json:"ra"`
 	Firewall        *FirewallConfig `json:"firewall"`
@@ -34,6 +35,7 @@ type Config struct {
 	IPForwarding    *bool           `json:"ip_forwarding"`
 	Web             *WebConfig      `json:"web"`
 	SSH             *SSHConfig      `json:"ssh,omitempty"`
+	PPPoE           []PPPoEConfig   `json:"pppoe,omitempty"`
 	L2              *L2Config       `json:"l2,omitempty"`
 	Interfaces      []InterfaceConf `json:"interfaces,omitempty"`
 	Policy          *PolicyConfig   `json:"policy,omitempty"`
@@ -358,6 +360,9 @@ func parseConfig(data []byte) (*Config, error) {
 	if err != nil || !c.routerID.Is4() {
 		return nil, fmt.Errorf("router_id must be an IPv4 address, got %q", c.RouterID)
 	}
+	if err := validatePPPoE(c.PPPoE); err != nil {
+		return nil, err
+	}
 	if c.API == "" {
 		c.API = "127.0.0.1:8179"
 	}
@@ -533,8 +538,13 @@ func (c *Config) validateServices() error {
 		}
 	}
 	if c.Firewall != nil {
-		if _, err := compileFirewall(c.Firewall); err != nil {
+		if _, err := compileFirewallWithDHCP6(c.Firewall, c.DHCP6); err != nil {
 			return fmt.Errorf("firewall: %w", err)
+		}
+	}
+	if c.DHCP6 != nil {
+		if err := c.DHCP6.validate(c); err != nil {
+			return fmt.Errorf("dhcp6: %w", err)
 		}
 	}
 	if c.DHCP != nil {
@@ -550,6 +560,15 @@ func (c *Config) validateServices() error {
 		}
 	}
 	if w := c.WAN; w != nil {
+		for _, p := range c.PPPoE {
+			if p.Role == "client" && w.Interface == p.Device {
+				if !p.IPv6 || !w.DHCPv6PD || (w.Mode != "" && w.Mode != "none" && w.Mode != "pppoe") {
+					return fmt.Errorf("wan: PPPoE requires IPv6 and DHCPv6 PD without DHCPv4")
+				}
+				w.Mode = "pppoe"
+				w.pppParent = p.Interface
+			}
+		}
 		if err := w.validate(); err != nil {
 			return fmt.Errorf("wan: %w", err)
 		}
@@ -572,7 +591,7 @@ func (c *Config) validateServices() error {
 		}
 	}
 	if c.IPForwarding == nil {
-		f := c.WAN != nil || c.DHCP != nil || c.Firewall != nil
+		f := c.WAN != nil || c.DHCP != nil || c.DHCP6 != nil || c.Firewall != nil
 		c.IPForwarding = &f
 	}
 	return nil
