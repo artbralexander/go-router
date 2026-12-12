@@ -46,6 +46,9 @@ func (m *wgMesh) directWanted(sites map[netip.Addr]*wgLearned, local *wgSiteAdve
 	var out []NeighborConfig
 	for _, id := range ids {
 		r := sites[id]
+		if r.stale && d.DropStale {
+			continue // only the cache vouches for it: no session
+		}
 		if len(out) >= d.maxSessions() {
 			break
 		}

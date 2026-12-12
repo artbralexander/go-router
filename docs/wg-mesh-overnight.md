@@ -47,6 +47,17 @@ the direct-peering TLV, unknown inner TLVs, the OPEN capability, the certificate
 teardown, best-path preference, rotation epoch/sequence/delay, the receiver's overlap window, metrics
 and the expiry warning.
 
+## Re-run after the first report (gaps found on review)
+
+Run on the branch after Goal 4, with the final code:
+
+- `bash lab/wgmesh/verify-frr.sh` and `V6=1 bash lab/wgmesh/verify-frr.sh`: pass.
+- `V6=1 bash lab/wgmesh/verify.sh`, and `V6=1` with `CACHE=1`, `DIRECT=1` and `ROTATE=1`: all pass (IPv6
+  site IDs, 0 of 294 pings lost in the rotation).
+- After adding `direct-peering stale-sites` (below): `gofmt`, `go vet` on three platforms and
+  `go test -count=1 .` pass. The labs and the `-race` run were not repeated for that one option; its
+  logic is a single skip in `directWanted`, covered by `TestWGDirectWanted`.
+
 ## What failed along the way
 
 - The first `CACHE=1` run failed at the restart step. A restarted site dropped every cached site with
@@ -60,23 +71,23 @@ and the expiry warning.
 
 ## Not run, or only partly
 
-- `verify-frr.sh` (V6=0 and V6=1) was not re-run on this branch. Its last run was on `main` before the
-  branch. The discovery encoding did not change, but I have not run it since.
-- `V6=1` (IPv6 site IDs) was not run for the cache, direct or rotation scenarios; they use IPv4 site IDs.
 - Direct sessions between bgprouter sites are the only tested case. No FRR is a direct peer, and FRR
   does not relay the discovery attribute (unchanged from Goal 0).
 - The 7-day certificate warning is covered by a unit test only, not by a lab run. The metrics endpoint
   was exercised by a unit test and by the DIRECT lab.
 - Unit tests that need no kernel were not run on macOS, only vetted (`GOOS=darwin go vet`).
-- Rotating an *anchor* was not tested.
 - No NAT, relay or TCP-AO work (out of scope, as before).
 
 ## Decisions for you to review
 
-1. **Stale sites keep their direct sessions.** The plan said to tear a session down when the site "goes
-   stale"; the lab goal says the sessions must survive the anchor being stopped, which is exactly
-   when every site becomes stale (served from the cache). I tore sessions down when the site leaves the
-   view: certificate expiry, revocation, withdrawal or the end of the cache hold.
+1. **Stale sites and direct sessions: the two requirements conflict, so there is an option.** The plan
+   says to tear a session down when the site "goes stale", and also that the sessions must stay up
+   after the anchor is stopped, which is exactly when every site becomes stale (served from the cache).
+   The default, `direct-peering stale-sites keep`, follows the lab requirement: a session ends when the
+   site leaves the view (certificate expiry, revocation, withdrawal, end of the cache hold). With
+   `direct-peering stale-sites drop`, a site only the cache vouches for gets no session and its
+   session ends, so every session goes when the last anchor does. I have not tested `drop` in a lab,
+   only in a unit test. Which one should be the default is your call.
 2. **Unknown inner TLVs are now kept and re-signed.** Before, the signature re-encoded only known fields,
    so a site adding TLV 11 would not have verified at an older build. `wgSiteAdvert.Extra` keeps unknown
    TLVs raw, before the signature, so *later* versions can add fields. Builds from before this change

@@ -74,6 +74,18 @@ func TestWGDirectWanted(t *testing.T) {
 	if got = m.directWanted(sites, local); len(got) != 1 || got[0].Address != "10.255.0.3" {
 		t.Fatalf("max-sessions: %+v", got)
 	}
+	// stale-sites drop: a site only the cache vouches for gets no session, which is how
+	// the session ends once the last anchor is gone.
+	m.cfg.WGMesh.DirectPeering = &WGDirectConf{DropStale: true}
+	sites[ip("10.255.0.3")].stale = true
+	if got = m.directWanted(sites, local); len(got) != 1 || got[0].Address != "10.255.0.9" {
+		t.Fatalf("stale site kept with stale-sites drop: %+v", got)
+	}
+	m.cfg.WGMesh.DirectPeering = &WGDirectConf{}
+	if got = m.directWanted(sites, local); len(got) != 2 {
+		t.Fatalf("stale site dropped by default: %+v", got)
+	}
+	sites[ip("10.255.0.3")].stale = false
 	// Off by default.
 	m.cfg.WGMesh.DirectPeering = nil
 	if got = m.directWanted(sites, local); len(got) != 0 {
