@@ -18,7 +18,7 @@ The VM images were rebuilt and boot-tested at the end.
 ## What passed, with the commands
 
 Run after Goals 1, 2, 3 and 4 (the same list each time; the labs grew with the goals). The
-numbers below are from the final run, after Goal 4.
+the final run on the last code is described under "Re-run" below.
 
 - `gofmt -l .` prints nothing.
 - `go vet .`, `GOOS=linux go vet .`, `GOOS=darwin go vet .`: clean.
