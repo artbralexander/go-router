@@ -145,6 +145,12 @@ func (b *BGP) importPath(s *session, n nlri, id uint32, a *pathAttrs, extra []by
 		b.removePathID(n, s, id) // AS loop: treat as withdraw
 		return
 	}
+	if !s.peer.ibgp && !s.peer.confed && !s.peer.cfg.RouteServer && a.firstAS() != s.peer.remoteAS() {
+		// enforce-first-as, as FRR and Cisco do by default; a transparent route
+		// server (RFC 7947) is exempt
+		b.removePathID(n, s, id)
+		return
+	}
 	if la := s.peer.cfg.LocalAS; la != 0 && !s.peer.ibgp && !s.peer.cfg.LocalASNoPrepend {
 		a = a.clone()
 		a.prepend(la) // the path appears to have come through the local-as
@@ -832,7 +838,7 @@ func (b *BGP) exportAttrs(s *session, best *bgpPath) *pathAttrs {
 		}
 		reflect = true
 	}
-	if !peerIBGP && best.Attrs.hasAS(s.peer.cfg.RemoteAS) && !s.peer.cfg.ASOverride && s.peer.cfg.AllowASIn == 0 {
+	if !peerIBGP && best.Attrs.hasAS(s.peer.remoteAS()) && !s.peer.cfg.ASOverride && s.peer.cfg.AllowASIn == 0 {
 		return nil // the peer would reject it as a loop anyway
 	}
 	// well-known communities (RFC 1997): no confederations, so LOCAL_AS acts as NO_EXPORT
@@ -843,7 +849,7 @@ func (b *BGP) exportAttrs(s *session, best *bgpPath) *pathAttrs {
 	}
 	a := best.Attrs.clone()
 	fam := best.NLRI.Fam
-	nhSelf := !peerIBGP && !s.peer.confed && !s.peer.cfg.NextHopUnchanged || best.src == nil || s.peer.cfg.NextHopSelf
+	nhSelf := !peerIBGP && !s.peer.confed && !s.peer.cfg.NextHopUnchanged && !s.peer.cfg.RouteServerClient || best.src == nil || s.peer.cfg.NextHopSelf
 	if fam == famEVPN {
 		nhSelf = false // EVPN next hop is the originating VTEP
 	}
@@ -896,7 +902,7 @@ func (b *BGP) exportAttrs(s *session, best *bgpPath) *pathAttrs {
 		}
 	} else {
 		if s.peer.cfg.ASOverride {
-			rs := s.peer.cfg.RemoteAS
+			rs := s.peer.remoteAS()
 			a.mapAS(func(x uint32) (uint32, bool) {
 				if x == rs {
 					return b.cfg.ASN, true
@@ -915,7 +921,9 @@ func (b *BGP) exportAttrs(s *session, best *bgpPath) *pathAttrs {
 				return x, true
 			})
 		}
-		if la := s.peer.cfg.LocalAS; la != 0 {
+		if s.peer.cfg.RouteServerClient && best.src != nil {
+			// route server (RFC 7947): our AS is not added to learned paths
+		} else if la := s.peer.cfg.LocalAS; la != 0 {
 			if !s.peer.cfg.LocalASReplace {
 				b.prependOut(a, s)
 			}
@@ -925,7 +933,7 @@ func (b *BGP) exportAttrs(s *session, best *bgpPath) *pathAttrs {
 		}
 		a.OriginatorID, a.ClusterList = netip.Addr{}, nil // never leave the AS
 		a.HasLocalPref = false
-		if best.src != nil {
+		if best.src != nil && !s.peer.cfg.RouteServerClient {
 			a.HasMED = false // MED is non-transitive across ASes
 		}
 	}
@@ -1011,7 +1019,7 @@ func (b *BGP) NeighborStatus() []BGPNeighborStatus {
 	for _, p := range b.peerMap() {
 		p.mu.Lock()
 		st := BGPNeighborStatus{
-			Address: p.addr.String(), RemoteAS: p.cfg.RemoteAS, State: p.state, Type: "ebgp",
+			Address: p.addr.String(), RemoteAS: p.remoteAS(), State: p.state, Type: "ebgp",
 			MsgIn: p.msgIn.Load(), MsgOut: p.msgOut.Load(), LastError: p.lastError, Description: p.cfg.Description,
 			SoftIn: p.cfg.SoftReconfigIn,
 		}

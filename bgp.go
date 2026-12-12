@@ -84,7 +84,7 @@ func newBGP(cfg *BGPConfig, routerID netip.Addr, mrib *MainRIB) (*BGP, error) {
 			return nil, fmt.Errorf("bad neighbor address %q", n.Address)
 		}
 		a = a.Unmap()
-		if n.RemoteAS == 0 {
+		if !n.hasRemoteAS() {
 			return nil, fmt.Errorf("neighbor %s: remote_as required", a)
 		}
 		if n.Port == 0 {
@@ -349,6 +349,26 @@ type Peer struct {
 	lastError  string
 	msgIn      atomic.Uint64
 	msgOut     atomic.Uint64
+	learnedAS  atomic.Uint32 // the AS of a "remote-as external" neighbor, from its OPEN
+}
+
+// openASOK checks the AS in a neighbor's OPEN against the configured one; 0
+// ("remote-as external") accepts any AS that is neither ours nor a member of our
+// confederation.
+func openASOK(cfg *BGPConfig, want, got uint32) bool {
+	if want != 0 {
+		return got == want
+	}
+	return got != 0 && got != cfg.ASN && got != cfg.ConfedID && !isConfedPeer(cfg, got)
+}
+
+// remoteAS is the neighbor's AS: configured, or learned from the OPEN for
+// "remote-as external" (0 before the first OPEN).
+func (p *Peer) remoteAS() uint32 {
+	if p.cfg.RemoteAS != 0 {
+		return p.cfg.RemoteAS
+	}
+	return p.learnedAS.Load()
 }
 
 // watchBFD registers the neighbor with BFD; a Down report resets the session.
@@ -680,8 +700,11 @@ func (s *session) run() error {
 	if err != nil {
 		return s.fail(err)
 	}
-	if o.ASN != s.peer.cfg.RemoteAS {
-		return s.fail(notif(2, 2))
+	if !openASOK(b.cfg, s.peer.cfg.RemoteAS, o.ASN) {
+		return s.fail(notif(2, 2)) // Bad Peer AS
+	}
+	if s.peer.cfg.RemoteAS == 0 {
+		s.peer.learnedAS.Store(o.ASN)
 	}
 	if o.HoldTime == 1 || o.HoldTime == 2 {
 		return s.fail(notif(2, 6))

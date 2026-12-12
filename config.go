@@ -110,21 +110,30 @@ type AggregateConfig struct {
 type NeighborConfig struct {
 	// BFD ties the session to a BFD session with the same peer: when BFD
 	// reports the peer down, the BGP session is reset. BFDProfile names the timers.
-	BFD           bool     `json:"bfd,omitempty"`
-	BFDProfile    string   `json:"bfd_profile,omitempty"`
-	Address       string   `json:"address"`
-	RemoteAS      uint32   `json:"remote_as"`
-	Port          int      `json:"port"`
-	Passive       bool     `json:"passive"`
-	NextHopSelf   bool     `json:"next_hop_self"`
-	LocalAddress  string   `json:"local_address"`
-	Families      []string `json:"families"`
-	NextHopIPv6   string   `json:"next_hop_ipv6"`
-	Description   string   `json:"description"`
-	RouteMapIn    string   `json:"route_map_in,omitempty"`
-	RouteMapOut   string   `json:"route_map_out,omitempty"`
-	PrefixListIn  string   `json:"prefix_list_in,omitempty"`
-	PrefixListOut string   `json:"prefix_list_out,omitempty"`
+	BFD        bool   `json:"bfd,omitempty"`
+	BFDProfile string `json:"bfd_profile,omitempty"`
+	Address    string `json:"address"`
+	RemoteAS   uint32 `json:"remote_as"`
+	// RemoteASType replaces RemoteAS: "external" accepts any AS but ours, learned
+	// from the OPEN; "internal" means our own AS.
+	RemoteASType string `json:"remote_as_type,omitempty"`
+	// RouteServer marks a neighbor that is a transparent route server (RFC 7947):
+	// the first AS of its paths is not its own, so the first-AS check is skipped.
+	RouteServer bool `json:"route_server,omitempty"`
+	// RouteServerClient makes us a route server toward this neighbor: no AS
+	// prepend, next hop and MED unchanged.
+	RouteServerClient bool     `json:"route_server_client,omitempty"`
+	Port              int      `json:"port"`
+	Passive           bool     `json:"passive"`
+	NextHopSelf       bool     `json:"next_hop_self"`
+	LocalAddress      string   `json:"local_address"`
+	Families          []string `json:"families"`
+	NextHopIPv6       string   `json:"next_hop_ipv6"`
+	Description       string   `json:"description"`
+	RouteMapIn        string   `json:"route_map_in,omitempty"`
+	RouteMapOut       string   `json:"route_map_out,omitempty"`
+	PrefixListIn      string   `json:"prefix_list_in,omitempty"`
+	PrefixListOut     string   `json:"prefix_list_out,omitempty"`
 	// NoSendCommunity lists community types not sent: standard, extended, large
 	NoSendCommunity []string `json:"no_send_community,omitempty"`
 	Weight          uint32   `json:"weight,omitempty"`

@@ -33,7 +33,15 @@ The code is in [bgp.go](../bgp.go) (sessions), [bgp_rib.go](../bgp_rib.go) (RIB)
   activates its own set.
 - The router listens on `:179` and also dials out every `connect-retry` seconds, unless
   the neighbor is `passive`. A connection collision is resolved by router ID.
-- An iBGP neighbor is one whose `remote-as` equals the local AS.
+- An iBGP neighbor is one whose `remote-as` equals the local AS, or `remote-as internal`.
+  `remote-as external` accepts any AS other than our own or a confederation member's, and
+  learns it from the neighbor's OPEN; `show bgp summary` shows the learned AS.
+- **First-AS check** (FRR's and Cisco's `enforce-first-as`, always on): a path from an
+  eBGP neighbor whose AS_PATH does not start with that neighbor's AS is treated as a
+  withdrawal. Confederation neighbors and neighbors marked `route-server` are exempt.
+- **Route server (RFC 7947):** toward a `route-server-client` we do not prepend our AS
+  to learned paths, and keep their next hop and MED. Our own routes still carry our AS.
+  `next-hop-self` still applies when it is configured.
 
 ### Best path
 

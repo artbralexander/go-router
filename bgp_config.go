@@ -12,7 +12,10 @@ import (
 func (bg *BGPConfig) effective(n NeighborConfig) NeighborConfig {
 	g, ok := bg.PeerGroups[n.PeerGroup]
 	if n.PeerGroup == "" || !ok {
-		return n
+		return bg.resolveAS(n)
+	}
+	if n.RemoteAS != 0 || n.RemoteASType != "" {
+		g.RemoteAS, g.RemoteASType = 0, "" // the neighbor's own remote-as wins
 	}
 	nv, gv := reflect.ValueOf(&n).Elem(), reflect.ValueOf(g)
 	for i := 0; i < nv.NumField(); i++ {
@@ -24,8 +27,20 @@ func (bg *BGPConfig) effective(n NeighborConfig) NeighborConfig {
 			nv.Field(i).Set(gv.Field(i))
 		}
 	}
+	return bg.resolveAS(n)
+}
+
+// resolveAS turns "remote-as internal" into our AS. "external" keeps RemoteAS 0:
+// the session learns the AS from the neighbor's OPEN.
+func (bg *BGPConfig) resolveAS(n NeighborConfig) NeighborConfig {
+	if n.RemoteASType == "internal" && n.RemoteAS == 0 {
+		n.RemoteAS = bg.ASN
+	}
 	return n
 }
+
+// hasRemoteAS reports whether the neighbor's AS is configured in some form.
+func (n NeighborConfig) hasRemoteAS() bool { return n.RemoteAS != 0 || n.RemoteASType != "" }
 
 // dynamicNeighbor returns the configuration for an inbound connection from addr
 // when it falls inside a listen range; count is how many dynamic neighbors the
@@ -63,6 +78,9 @@ func (c *Config) validateBGP() error {
 		if err := checkNeighbor("peer-group "+name, g); err != nil {
 			return err
 		}
+		if g.RemoteAS != 0 && g.RemoteASType != "" {
+			return fmt.Errorf("peer-group %s: remote_as and remote_as_type are mutually exclusive", name)
+		}
 	}
 	for _, n := range bg.Neighbors {
 		w := "neighbor " + n.Address
@@ -71,15 +89,21 @@ func (c *Config) validateBGP() error {
 				return fmt.Errorf("%s: peer-group %q is not defined", w, n.PeerGroup)
 			}
 		}
+		if n.RemoteAS != 0 && n.RemoteASType != "" {
+			return fmt.Errorf("%s: remote_as and remote_as_type are mutually exclusive", w)
+		}
 		e := bg.effective(n)
 		if err := checkNeighbor(w, e); err != nil {
 			return err
 		}
-		if e.RemoteAS == 0 && c.BGP != nil {
+		if !e.hasRemoteAS() && c.BGP != nil {
 			return fmt.Errorf("%s: remote-as is required", w)
 		}
 		if e.RRClient && e.RemoteAS != bg.ASN {
 			return fmt.Errorf("%s: route-reflector-client needs an iBGP neighbor", w)
+		}
+		if (e.RouteServer || e.RouteServerClient) && e.RemoteAS == bg.ASN {
+			return fmt.Errorf("%s: route-server and route-server-client need an eBGP neighbor", w)
 		}
 	}
 	for _, lr := range bg.ListenRanges {
@@ -90,7 +114,7 @@ func (c *Config) validateBGP() error {
 		if !ok {
 			return fmt.Errorf("listen range %s: peer-group %q is not defined", lr.Prefix, lr.PeerGroup)
 		}
-		if g.RemoteAS == 0 {
+		if !g.hasRemoteAS() {
 			return fmt.Errorf("listen range %s: peer-group %s needs a remote-as", lr.Prefix, lr.PeerGroup)
 		}
 	}
@@ -114,6 +138,14 @@ func (c *Config) validateBGP() error {
 }
 
 func checkNeighbor(w string, n NeighborConfig) error {
+	switch n.RemoteASType {
+	case "", "external", "internal":
+	default:
+		return fmt.Errorf("%s: remote_as_type must be external or internal", w)
+	}
+	if n.RouteServer && n.RouteServerClient {
+		return fmt.Errorf("%s: a neighbor cannot be both route-server and route-server-client", w)
+	}
 	switch n.RemovePrivateAS {
 	case "", "all", "replace":
 	default:

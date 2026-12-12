@@ -13,8 +13,8 @@ func dampRig(t *testing.T) (*BGP, *session, *time.Time) {
 	return b, se, &now
 }
 
-func dampAttrs(nh string, as uint32) *pathAttrs {
-	return &pathAttrs{Origin: originIGP, NextHop: ip(nh), ASPath: []asSegment{{asSequence, []uint32{as}}}}
+func dampAttrs(nh string, as ...uint32) *pathAttrs {
+	return &pathAttrs{Origin: originIGP, NextHop: ip(nh), ASPath: []asSegment{{asSequence, as}}}
 }
 
 func TestDampeningSuppressAndReuse(t *testing.T) {
@@ -55,7 +55,7 @@ func TestDampeningAttrChangeAndIBGP(t *testing.T) {
 	b, se, _ := dampRig(t)
 	n := prefixNLRI(pfx("10.2.0.0/16"))
 	for i := 0; i < 6; i++ { // alternate attributes: 500 per change
-		b.addPath(se, n, dampAttrs("10.0.0.2", uint32(65002+i%2*10)), nil)
+		b.addPath(se, n, dampAttrs("10.0.0.2", 65002, uint32(65003+i%2*10)), nil)
 	}
 	if d := b.dests[n]; d.best != nil {
 		t.Fatalf("attribute flapping should suppress (penalty %+v)", b.DampeningStatus())

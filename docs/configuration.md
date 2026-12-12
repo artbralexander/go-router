@@ -113,6 +113,7 @@ router bgp 65001
  bgp connect-retry SECONDS         ! default 5
  timers bgp KEEPALIVE HOLD         ! default 30 90
  neighbor 10.91.1.3 remote-as 65002          ! equal to the local AS = iBGP
+ neighbor 10.91.1.3 remote-as external|internal  ! any AS but ours (learned from the OPEN) | ours
  neighbor 10.91.1.3 description TEXT
  neighbor 10.91.1.3 port N
  neighbor 10.91.1.3 update-source A.B.C.D
@@ -124,6 +125,8 @@ router bgp 65001
  neighbor 10.91.1.3 prefix-list NAME in|out
  neighbor 10.91.1.3 weight N
  neighbor 10.91.1.3 route-reflector-client
+ neighbor 10.91.1.3 route-server               ! the neighbor is a transparent route server: no first-AS check
+ neighbor 10.91.1.3 route-server-client        ! we are its route server: no AS prepend, next hop and MED kept
  neighbor 10.91.1.3 peer-group NAME            ! inherit unset settings from the group
  neighbor 10.91.1.3 maximum-prefix N [warning-only] [restart MINUTES]
  neighbor 10.91.1.3 allowas-in [N]

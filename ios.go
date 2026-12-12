@@ -1142,9 +1142,25 @@ func buildIOSGrammar() map[string]*cliNode {
 			kw("remote-as", "Specify a BGP neighbor",
 				param("<1-4294967295>", "AS of remote neighbor").set(nb(func(n *NeighborConfig, t []string) error {
 					v, _ := strconv.ParseUint(t[3], 10, 32)
-					n.RemoteAS = uint32(v)
+					n.RemoteAS, n.RemoteASType = uint32(v), ""
+					return nil
+				})),
+				kw("external", "Any AS other than ours, learned from the OPEN").set(nb(func(n *NeighborConfig, _ []string) error {
+					n.RemoteAS, n.RemoteASType = 0, "external"
+					return nil
+				})),
+				kw("internal", "Our own AS").set(nb(func(n *NeighborConfig, _ []string) error {
+					n.RemoteAS, n.RemoteASType = 0, "internal"
 					return nil
 				}))),
+			kw("route-server", "The neighbor is a transparent route server: skip the first-AS check").set(nb(func(n *NeighborConfig, _ []string) error {
+				n.RouteServer = true
+				return nil
+			})),
+			kw("route-server-client", "Act as a route server toward this neighbor (RFC 7947)").set(nb(func(n *NeighborConfig, _ []string) error {
+				n.RouteServerClient = true
+				return nil
+			})),
 			kw("description", "Neighbor specific description",
 				param("LINE", "Up to 80 characters describing this neighbor").set(nb(func(n *NeighborConfig, t []string) error {
 					n.Description = t[3]
@@ -2538,14 +2554,14 @@ func renderIOSLinux(c *Config) string {
 			g := bg.PeerGroups[name]
 			g.Address = name
 			w(1, "neighbor %s peer-group", name)
-			if g.RemoteAS != 0 {
-				w(1, "neighbor %s remote-as %d", name, g.RemoteAS)
+			if g.hasRemoteAS() {
+				w(1, "neighbor %s remote-as %s", name, remoteASText(g))
 			}
 			renderNeighbor(w, g)
 		}
 		for _, n := range bg.Neighbors {
-			if n.RemoteAS != 0 {
-				w(1, "neighbor %s remote-as %d", n.Address, n.RemoteAS)
+			if n.hasRemoteAS() {
+				w(1, "neighbor %s remote-as %s", n.Address, remoteASText(n))
 			}
 			if n.PeerGroup != "" {
 				w(1, "neighbor %s peer-group %s", n.Address, n.PeerGroup)
@@ -3215,6 +3231,12 @@ func renderNeighbor(w func(int, string, ...any), n NeighborConfig) {
 	if n.NextHopSelf {
 		w(1, "neighbor %s next-hop-self", n.Address)
 	}
+	if n.RouteServer {
+		w(1, "neighbor %s route-server", n.Address)
+	}
+	if n.RouteServerClient {
+		w(1, "neighbor %s route-server-client", n.Address)
+	}
 	if n.RRClient {
 		w(1, "neighbor %s route-reflector-client", n.Address)
 	}
@@ -3223,4 +3245,12 @@ func renderNeighbor(w func(int, string, ...any), n NeighborConfig) {
 		w(1, "neighbor %s next-hop-ipv6 %s", n.Address, n.NextHopIPv6)
 	}
 	renderNeighborPolicy(w, n)
+}
+
+// remoteASText is the remote-as argument: a number, "external" or "internal".
+func remoteASText(n NeighborConfig) string {
+	if n.RemoteASType != "" {
+		return n.RemoteASType
+	}
+	return strconv.FormatUint(uint64(n.RemoteAS), 10)
 }

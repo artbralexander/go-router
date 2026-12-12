@@ -455,6 +455,14 @@ func (a *pathAttrs) asPathLen() int {
 	return n
 }
 
+// firstAS is the leftmost AS of an AS_SEQUENCE that starts the path, or 0.
+func (a *pathAttrs) firstAS() uint32 {
+	if len(a.ASPath) == 0 || a.ASPath[0].Type != asSequence || len(a.ASPath[0].ASNs) == 0 {
+		return 0
+	}
+	return a.ASPath[0].ASNs[0]
+}
+
 func (a *pathAttrs) hasAS(asn uint32) bool {
 	for _, s := range a.ASPath {
 		for _, x := range s.ASNs {

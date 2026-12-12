@@ -152,7 +152,7 @@ func TestConfedBestPathTreatsConfedAsInternal(t *testing.T) {
 	b, cf, _, ex := confedRig(t)
 	n := prefixNLRI(pfx("10.6.0.0/16"))
 	b.addPath(cf, n, &pathAttrs{Origin: originIGP, NextHop: ip("10.0.2.2"), ASPath: []asSegment{seg(asConfedSequence, 65002), seg(asSequence, 300)}, HasLocalPref: true, LocalPref: 100}, nil)
-	b.addPath(ex, n, &pathAttrs{Origin: originIGP, NextHop: ip("10.0.3.2"), ASPath: []asSegment{seg(asSequence, 400)}}, nil)
+	b.addPath(ex, n, &pathAttrs{Origin: originIGP, NextHop: ip("10.0.3.2"), ASPath: []asSegment{seg(asSequence, 200)}}, nil)
 	best := b.dests[n].best
 	if best.src != ex {
 		t.Errorf("a true eBGP path beats a confederation path at equal preference: %v", best.src.peer.addr)
