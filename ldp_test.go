@@ -640,6 +640,13 @@ func TestVRFFIBPushesTransportAndVPNLabels(t *testing.T) {
 			t.Errorf("label %d: %+v", label, got)
 		}
 	}
+	// an unrelated change in the default table rewrites nothing
+	delete(inner.routes, p)
+	m.ResyncMPLS()
+	if _, ok := inner.get(p); ok {
+		t.Error("an unchanged route was written again")
+	}
+	inner.routes[p] = *r
 	delete(bound, netip.MustParseAddr("10.0.0.2"))
 	m.ResyncMPLS()
 	if _, ok := inner.get(p); ok {

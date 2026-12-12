@@ -103,7 +103,11 @@ func (m *MainRIB) ResyncMPLS() {
 		if e.sel == nil || e.sel.Encap != "mpls" {
 			continue
 		}
-		if err := m.fib.Replace(e.sel); err != nil {
+		program := m.fib.Replace
+		if f, ok := m.fib.(interface{ Refresh(*Route) error }); ok && e.inst != nil {
+			program = f.Refresh
+		}
+		if err := program(e.sel); err != nil {
 			if e.inst != nil {
 				_ = m.fib.Delete(e.inst)
 				e.inst = nil

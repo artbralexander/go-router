@@ -408,6 +408,10 @@ type vrfFIB struct {
 	inner  FIB
 	global *MainRIB
 	mpls   bool
+	// last is what was programmed for each MPLS route, so that a change in the
+	// default table rewrites only the routes whose transport changed. The VRF
+	// RIB calls every method with its lock held.
+	last map[netip.Prefix]*Route
 }
 
 func (f *vrfFIB) prep(r *Route) (*Route, error) {
@@ -438,11 +442,39 @@ func (f *vrfFIB) Replace(r *Route) error {
 	if err != nil {
 		return err
 	}
-	return f.inner.Replace(cp)
+	return f.program(r.Prefix, cp)
+}
+
+// Refresh is Replace for a route the kernel already has: it writes only if the
+// resolved path or labels differ.
+func (f *vrfFIB) Refresh(r *Route) error {
+	cp, err := f.prep(r)
+	if err != nil {
+		return err
+	}
+	if cp.same(f.last[r.Prefix]) {
+		return nil
+	}
+	return f.program(r.Prefix, cp)
+}
+
+func (f *vrfFIB) program(p netip.Prefix, r *Route) error {
+	if err := f.inner.Replace(r); err != nil {
+		delete(f.last, p)
+		return err
+	}
+	if f.last == nil {
+		f.last = map[netip.Prefix]*Route{}
+	}
+	f.last[p] = r
+	return nil
 }
 
 // Delete needs no resolution: the kernel matches on prefix, table and protocol.
-func (f *vrfFIB) Delete(r *Route) error { return f.inner.Delete(r) }
+func (f *vrfFIB) Delete(r *Route) error {
+	delete(f.last, r.Prefix)
+	return f.inner.Delete(r)
+}
 
 // watchTransport reprograms the VRFs' MPLS routes when the default table or the
 // LDP labels change, since their next hops and transport labels come from there.
