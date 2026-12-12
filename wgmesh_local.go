@@ -166,6 +166,22 @@ func (m *WGMeshConfig) localAdvert(keys *keyStore, asn uint32, entries []wgVRFEn
 	if err != nil {
 		return nil, fmt.Errorf("cannot load site certificate")
 	}
+	if m.NextIdentityKey != "" {
+		// Announce the key we will switch to. NextKeyEpoch is set with the epoch, once
+		// that is known (wgWorker.sequence).
+		next, err := keys.wireguardKey(m.NextIdentityKey)
+		if err != nil {
+			return nil, fmt.Errorf("cannot load the next WireGuard key")
+		}
+		nk, err := wgPublicKey(next)
+		if err != nil || nk == s.PublicKey {
+			return nil, fmt.Errorf("the next WireGuard key is unusable")
+		}
+		s.NextKey = &nk
+		if s.NextCert, err = keys.certificate(m.NextCertificate); err != nil {
+			return nil, fmt.Errorf("cannot load the next certificate")
+		}
+	}
 	trust := m.trust()
 	s.sign(sign, m.tunnelType())
 	cert, err := trust.acceptSite(s, m.tunnelType(), now)

@@ -56,6 +56,11 @@ type WGMeshConfig struct {
 	SiteCacheHold   int              `json:"site_cache_hold,omitempty"` // hours a site outlives its last anchor, default 24
 	SiteCacheOff    bool             `json:"site_cache_off,omitempty"`
 	DirectPeering   *WGDirectConf    `json:"direct_peering,omitempty"` // nil: off
+	// Key rotation: the next WireGuard key and its certificate are announced, and after
+	// RotationDelay seconds (default 300) the site switches to them.
+	NextIdentityKey string `json:"next_identity_key,omitempty"`
+	NextCertificate string `json:"next_certificate,omitempty"`
+	RotationDelay   int    `json:"rotation_delay,omitempty"`
 }
 
 // WGDirectConf is "direct-peering": automatic eBGP sessions between sites that offer them.
@@ -154,7 +159,17 @@ func (m *WGMeshConfig) listenPort() int {
 	return m.ListenPort
 }
 
-const defaultSiteCacheHold = 24 // hours
+const (
+	defaultSiteCacheHold = 24  // hours
+	defaultRotationDelay = 300 // seconds
+)
+
+func (m *WGMeshConfig) rotationDelay() time.Duration {
+	if m.RotationDelay == 0 {
+		return defaultRotationDelay * time.Second
+	}
+	return time.Duration(m.RotationDelay) * time.Second
+}
 
 // siteCacheHold is how long a verified site outlives the last discovery session; zero
 // means the cache is off.
@@ -226,7 +241,16 @@ func (c *Config) validateWGMesh() error {
 		m = &WGMeshConfig{} // still checks the overlay blocks
 	}
 	e := func(f string, a ...any) error { return fmt.Errorf("wireguard mesh: "+f, a...) }
-	for _, k := range []string{m.IdentityKey, m.SigningKey, m.Certificate} {
+	if m.RotationDelay < 0 || m.RotationDelay > 7*86400 {
+		return e("rotation-delay must be 1-604800 seconds")
+	}
+	if (m.NextIdentityKey == "") != (m.NextCertificate == "") {
+		return e("next-identity key and next-certificate go together")
+	}
+	if m.NextIdentityKey != "" && m.NextIdentityKey == m.IdentityKey {
+		return e("next-identity key is the current key")
+	}
+	for _, k := range []string{m.IdentityKey, m.SigningKey, m.Certificate, m.NextIdentityKey, m.NextCertificate} {
 		if k != "" && !keyNameRE.MatchString(k) {
 			return e("invalid key name %q", k)
 		}
@@ -492,6 +516,13 @@ func addWGMeshGrammar(g map[string]*cliNode) {
 		kw("local-identity", "This site's WireGuard identity",
 			kw("key", "WireGuard key in the key store",
 				param("WORD", "Key name").set(meshSet(func(m *WGMeshConfig, t []string) error { m.IdentityKey = t[2]; return nil })))),
+		kw("next-identity", "The WireGuard key to rotate to",
+			kw("key", "WireGuard key in the key store",
+				param("WORD", "Key name").set(meshSet(func(m *WGMeshConfig, t []string) error { m.NextIdentityKey = t[2]; return nil })))),
+		kw("next-certificate", "Root-signed certificate for the next key",
+			param("WORD", "Name in the key store").set(meshSet(func(m *WGMeshConfig, t []string) error { m.NextCertificate = t[1]; return nil }))),
+		kw("rotation-delay", "Seconds between announcing the next key and switching to it",
+			param("<1-604800>", "Seconds (default 300)").set(meshSet(func(m *WGMeshConfig, t []string) error { m.RotationDelay = atoi(t[1]); return nil }))),
 		kw("signing", "This site's signing key",
 			kw("key", "Ed25519 key in the key store",
 				param("WORD", "Key name").set(meshSet(func(m *WGMeshConfig, t []string) error { m.SigningKey = t[2]; return nil })))),
@@ -634,6 +665,15 @@ func renderWGMesh(w func(depth int, f string, a ...any), sep func(), m *WGMeshCo
 	w(0, "wireguard mesh")
 	if m.IdentityKey != "" {
 		w(1, "local-identity key %s", m.IdentityKey)
+	}
+	if m.NextIdentityKey != "" {
+		w(1, "next-identity key %s", m.NextIdentityKey)
+	}
+	if m.NextCertificate != "" {
+		w(1, "next-certificate %s", m.NextCertificate)
+	}
+	if m.RotationDelay != 0 {
+		w(1, "rotation-delay %d", m.RotationDelay)
 	}
 	if m.SigningKey != "" {
 		w(1, "signing key %s", m.SigningKey)

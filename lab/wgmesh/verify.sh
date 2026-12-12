@@ -6,10 +6,12 @@
 # certificate lives for SHORT seconds (default 420) from the moment the configurations are generated.
 # DIRECT=1 adds a third spoke (site 4) and turns on direct peering, then runs the direct-session
 # scenario instead of the failure tests.
+# ROTATE=1 (implies DIRECT=1) rotates site 3's WireGuard key with the anchor stopped, while pinging.
 # FRR=1 sends every discovery session through an FRR route server (see verify-frr.sh).
 set -euo pipefail
 export MSYS_NO_PATHCONV=1
 root=$(pwd -W 2>/dev/null || pwd)
+[ "${ROTATE:-0}" = 1 ] && DIRECT=1
 N=3; [ "${DIRECT:-0}" = 1 ] && N=4
 tag=bgp-wg-$$-$RANDOM
 vol=$tag-files
@@ -24,7 +26,7 @@ docker volume create "$vol" >/dev/null
 # KEEP=1 leaves the containers up for inspection; remove them with "docker rm -f $(docker ps -aq -f name=bgp-wg-)".
 [ "${KEEP:-0}" = 1 ] || trap cleanup EXIT
 docker network create --internal --subnet 172.29.231.0/24 "$net" >/dev/null
-docker run --rm --network none -v "$root:/src:ro" -v "$vol:/lab" -w /src -e BGPROUTER_WG_LAB=1 -e BGPROUTER_WG_LAB_FRR="${FRR:-0}" -e BGPROUTER_WG_LAB_V6="${V6:-0}" -e BGPROUTER_WG_LAB_DIRECT="${DIRECT:-0}" -e BGPROUTER_WG_LAB_SHORT="$([ "${CACHE:-0}" = 1 ] && echo "${SHORT:-420}" || echo 0)" golang:1.24 sh -ec '
+docker run --rm --network none -v "$root:/src:ro" -v "$vol:/lab" -w /src -e BGPROUTER_WG_LAB=1 -e BGPROUTER_WG_LAB_FRR="${FRR:-0}" -e BGPROUTER_WG_LAB_V6="${V6:-0}" -e BGPROUTER_WG_LAB_DIRECT="${DIRECT:-0}" -e BGPROUTER_WG_LAB_ROTATE="${ROTATE:-0}" -e BGPROUTER_WG_LAB_SHORT="$([ "${CACHE:-0}" = 1 ] && echo "${SHORT:-420}" || echo 0)" golang:1.24 sh -ec '
   go test -count=1 -run ^TestWGMeshLabConfigs$ .
   CGO_ENABLED=0 go build -o /lab/router .'
 for i in $(seq 1 $N); do
@@ -166,6 +168,49 @@ if [ "${DIRECT:-0}" = 1 ]; then
   alldirect() { est 2 3 && est 2 4 && est 3 2 && est 3 4 && est 4 2 && est 4 3; }
   for _ in {1..90}; do alldirect && break; sleep 1; done
   alldirect
+  if [ "${ROTATE:-0}" = 1 ]; then
+    # Site 3 announces a new key; every site learns it from the anchor, then the anchor is
+    # stopped. Site 3 switches while pings run through its VRF, and the others follow it from
+    # their caches, because the new key completes a handshake.
+    for _ in {1..30}; do run 2 ip route show vrf red | grep -q '10.44.3.1 dev wg-red' && break; sleep 1; done
+    run 3 /lab/router cli -c 'configure terminal' -c 'wireguard mesh' -c 'next-identity key wg2' -c 'next-certificate site2' -c 'rotation-delay 70' -c end >/dev/null
+    addrs 3
+    announced() { run "$1" /lab/router cli -c 'show wireguard mesh paths' | grep -q "wg-ctl site $(sid 3) .*next key"; }
+    for _ in {1..60}; do announced 2 && announced 4 && break; sleep 1; done
+    announced 2
+    announced 4
+    echo 'PASS the next key is announced to every site'
+    for _ in {1..60}; do alldirect && break; sleep 1; done
+    alldirect
+    docker stop -t 4 "$tag-1" >/dev/null
+    for i in 2 4; do
+      docker exec -d "$tag-$i" sh -c "ping -I red -I 10.44.$i.1 -i 0.2 -w 60 -q 10.44.3.1 > /tmp/rot.ping 2>&1"
+    done
+    for _ in {1..100}; do docker logs "$tag-3" 2>&1 | grep -q 'switching to the next key' && break; sleep 1; done
+    docker logs "$tag-3" 2>&1 | grep -q 'switching to the next key'
+    sleep 40
+    for i in 2 4; do
+      docker logs "$tag-$i" 2>&1 | grep 'switched to its next key' | grep -q "site=$(sid 3)"
+    done
+    for i in 2 4; do
+      docker exec "$tag-$i" cat /tmp/rot.ping
+      line=$(docker exec "$tag-$i" grep 'packets transmitted' /tmp/rot.ping)
+      tx=$(echo "$line" | awk '{print $1}'); rx=$(echo "$line" | awk '{print $4}')
+      echo "site $i: $((tx - rx)) of $tx pings lost across the key change"
+      [ "$((tx - rx))" -le 40 ]
+      [ "$rx" -gt 100 ]
+    done
+    alldirect
+    run 2 ping -I red -I 10.44.2.1 -c 3 -W 2 10.44.3.1
+    run 3 ping -I blue -I 10.44.3.1 -c 3 -W 2 10.44.4.1
+    echo 'PASS key rotation with the anchor stopped: cached sites and direct sessions follow'
+    docker start "$tag-1" >/dev/null
+    for _ in {1..90}; do run 2 /lab/router cli -c 'show wireguard mesh paths' | grep "wg-ctl site $(sid 3) " | grep -q 'epoch 2' && break; sleep 1; done
+    run 2 /lab/router cli -c 'show wireguard mesh paths' | grep "wg-ctl site $(sid 3) " | grep -q 'epoch 2'
+    run 2 ping -I red -I 10.44.2.1 -c 3 -W 2 10.44.3.1
+    echo 'PASS the anchor returns and the new key is advertised at epoch 2'
+    exit 0
+  fi
   for _ in {1..30}; do run 2 ip route show vrf red | grep -q '10.44.4.1 dev wg-red' && break; sleep 1; done
   run 2 ping -I red -I 10.44.2.1 -c 3 -W 2 10.44.4.1
   run 3 ping -I red -I 10.44.3.1 -c 3 -W 2 10.44.4.1

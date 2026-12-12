@@ -118,6 +118,25 @@ func TestWGMeshLabConfigs(t *testing.T) {
 		if err := ks.write("site", keyKindCert, issueCert(cert, issuer)); err != nil {
 			t.Fatal(err)
 		}
+		if os.Getenv("BGPROUTER_WG_LAB_ROTATE") == "1" && i > 1 {
+			// a second key and certificate, for the key rotation scenario
+			if _, err := ks.generate("wg2", keyKindWireGuard); err != nil {
+				t.Fatal(err)
+			}
+			priv2, err := ks.wireguardKey("wg2")
+			if err != nil {
+				t.Fatal(err)
+			}
+			pub2, err := wgPublicKey(priv2)
+			if err != nil {
+				t.Fatal(err)
+			}
+			next := cert
+			next.WGKey, next.Serial = pub2, uint64(100+i)
+			if err := ks.write("site2", keyKindCert, issueCert(next, issuer)); err != nil {
+				t.Fatal(err)
+			}
+		}
 		data, err := json.Marshal(c)
 		if err != nil {
 			t.Fatal(err)

@@ -238,6 +238,25 @@ back from its cache. The `max-sessions` limit counts the sessions this site star
 site a limit at least as large as the number of peers it should have. Roll `direct-peering` out to
 sites that all run a version that understands it.
 
+## Rotating a site's WireGuard key
+
+Generate the new key and a certificate for it (same site ID and route targets, a new serial), then
+announce it and let the daemon switch:
+
+```
+wireguard mesh
+ next-identity key MESH-B2
+ next-certificate CERT-B2
+ rotation-delay 300        ! seconds from the announcement, default 300
+```
+
+Every site learns the new key and accepts handshakes with both keys. After the delay the
+site switches and advertises the new key as the current one; the others move their AllowedIPs
+as soon as the new key handshakes, so traffic is interrupted for at most a handshake (the lab
+loses no pings). This works when the anchors are down, if the announcement reached the sites
+first. Afterwards set `local-identity key MESH-B2` and `certificate CERT-B2` and delete the `next-`
+lines. Rotating an anchor also means updating its `anchor ... key` line at every spoke.
+
 ## Losing every anchor
 
 Anchors are only needed to learn about *changes*. Each site keeps the verified advertisements

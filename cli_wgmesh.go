@@ -39,6 +39,9 @@ func (c *cliCtx) showWGPaths() error {
 		if p.Stale {
 			note = ", stale (no anchor vouches for it)"
 		}
+		if p.NextKey != "" {
+			note += ", next key " + p.NextKey
+		}
 		fmt.Fprintf(c.out, "  %s site %s via %s %s, epoch %d, key %s%s\n", p.Device, p.Site, p.Endpoint, p.State, p.Epoch, p.Fingerprint, note)
 		hs := "never"
 		if !p.LastHandshake.IsZero() {

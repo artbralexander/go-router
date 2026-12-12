@@ -359,6 +359,39 @@ only accepts a route whose next hop is the sender. When the same route also arri
 anchor, best-path selection prefers the copy from a direct session, ahead of the age and
 router-ID tie-breaks but after local preference, AS-path length, origin and MED.
 
+## Key rotation
+
+An operator generates a second WireGuard key and a certificate for it (same site ID, same
+roles, new serial) and adds `next-identity key`, `next-certificate` and optionally
+`rotation-delay` (default 300 s). `wgWorker.effective` runs the state machine, persisted in
+`wg-mesh-state.json` as `Rotation`:
+
+1. **Announce.** The advertisement keeps the current key at epoch n and adds the next key
+   (inner TLV 4, marked epoch n+1) with its certificate (TLV 10). `acceptSite` already requires
+   that certificate to verify for the same site and key, and `verifyAdvert` refuses a next key
+   that is the current key or does not carry epoch n+1.
+2. **Overlap.** Every other site keeps a second WireGuard peer for the next key, with no
+   AllowedIPs (`wgPlan.spare`). It accepts handshakes with either key. A next key claimed by two
+   sites gets no spare peer.
+3. **Switch** after the delay, counted from the first announcement and surviving restarts. The
+   site's devices take the next key, the epoch becomes n+1 (the existing rule: the epoch rises
+   when the public key changes) and the sequence rises. The state keeps the site on the new key
+   until the operator replaces `local-identity key` and removes the `next-` lines, which then
+   changes nothing on the wire.
+4. **Follow.** A receiver does not wait for the new advertisement: when the spare peer
+   completes a handshake more recently than the current peer (`wgPlan.switched`), it records
+   the site in `wgMesh.cut`, and the next plan moves the AllowedIPs to the new key and removes
+   the old peer. Only the site can complete that handshake, because the key is named in the
+   root-signed next certificate. This works from the site cache with every anchor gone, and
+   direct BGP sessions inside `wg-ctl` ride through it. When the advertisement for the new key
+   arrives, the record is dropped. A restart before then repeats the detection, since the
+   cached advertisement still carries the next key.
+
+Removing the next key before the switch cancels the rotation. A next key that cannot be loaded is
+never announced and does not stop the site advertising its current key. Anchors rotate the same
+way, but the `anchor ... key` line at every spoke must then be updated, because a configured
+anchor must present the configured key.
+
 ## 11. Choosing a path
 
 For each peer the planner lists endpoints both sides can use, in the configured preference

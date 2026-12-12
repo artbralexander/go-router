@@ -48,14 +48,35 @@ type wgWorker struct {
 	previous []byte
 	state    wgDiskState
 	loaded   bool
+	rot      *wgRotation // the rotation in progress; persisted by sequence
 
 	cacheKey   string // what the site cache file holds, without the last-seen times
 	cacheSaved time.Time
 }
 
 type wgDiskState struct {
-	Local   wgVersion
-	Highest map[netip.Addr]wgVersion
+	Local    wgVersion
+	Highest  map[netip.Addr]wgVersion
+	Rotation *wgRotation `json:",omitempty"`
+}
+
+// wgRotation is a key rotation in progress. It is persisted, so a restart neither forgets
+// that the next key was announced nor restarts the delay, and a site that has switched
+// stays on the new key until its configuration names it as the identity.
+type wgRotation struct {
+	Next     [32]byte // public key being rotated to
+	KeyName  string   // key store names of the next key and its certificate
+	CertName string
+	Since    time.Time // when the next key was first announced
+	Done     bool      // the site has switched
+}
+
+func (r *wgRotation) clone() *wgRotation {
+	if r == nil {
+		return nil
+	}
+	c := *r
+	return &c
 }
 
 func (m *wgMesh) run(ctx context.Context, done chan struct{}) {
@@ -213,6 +234,7 @@ func (w *wgWorker) loadState(path string) error {
 		if err := json.Unmarshal(data, &w.state); err != nil {
 			return fmt.Errorf("read mesh epochs: %w", err)
 		}
+		w.rot = w.state.Rotation.clone()
 		w.b.mu.Lock()
 		for id, v := range w.state.Highest {
 			cur, ok := w.highest[id]
@@ -232,7 +254,7 @@ func (w *wgWorker) sequence(path string, s *wgSiteAdvert, now time.Time) error {
 	w.b.mu.Lock()
 	highest := maps.Clone(w.highest)
 	w.b.mu.Unlock()
-	next := wgDiskState{Local: w.state.Local, Highest: highest}
+	next := wgDiskState{Local: w.state.Local, Highest: highest, Rotation: w.rot.clone()}
 	if next.Local.Key != s.PublicKey {
 		next.Local.Epoch++
 		if next.Local.Epoch == 0 {
@@ -241,6 +263,9 @@ func (w *wgWorker) sequence(path string, s *wgSiteAdvert, now time.Time) error {
 		next.Local.Key = s.PublicKey
 	}
 	s.Epoch = next.Local.Epoch
+	if s.NextKey != nil {
+		s.NextKeyEpoch = s.Epoch + 1
+	}
 	for i := range s.Endpoints {
 		s.Endpoints[i].Seq = next.Local.Seq
 	}
@@ -292,7 +317,8 @@ func (w *wgWorker) sequence(path string, s *wgSiteAdvert, now time.Time) error {
 }
 
 func (w *wgWorker) tick(v *wgView, now time.Time) error {
-	st, local := prepareMesh(w.cfg, w.keys, now, meshInterfaceAddresses)
+	eff := w.effective(now)
+	st, local := prepareMesh(eff, w.keys, now, meshInterfaceAddresses)
 	if local == nil {
 		return fmt.Errorf("%s", strings.Join(st.Reasons, ", "))
 	}
@@ -322,7 +348,7 @@ func (w *wgWorker) tick(v *wgView, now time.Time) error {
 		}
 		w.guard = true
 	}
-	key, err := w.keys.wireguardKey(w.cfg.WGMesh.IdentityKey)
+	key, err := w.keys.wireguardKey(eff.WGMesh.IdentityKey)
 	if err != nil {
 		return fmt.Errorf("identity key unavailable")
 	}
@@ -416,6 +442,14 @@ func (w *wgWorker) apply(p *wgPlan, v *wgView, local *wgSiteAdvert, priv *secret
 		old[q.PublicKey] = q
 	}
 	v.links[p.vrf] = map[netip.Addr]int{}
+	// A next key that has completed a handshake more recently than the current key has
+	// taken over: the site switched. Move the AllowedIPs to it on the next tick instead of
+	// waiting for an advertisement, which may never come when the anchors are gone.
+	for id, key := range p.switched(old) {
+		w.cut[id] = key
+		slog.Info("wireguard mesh: site switched to its next key", "site", id, "device", p.name)
+		w.signal()
+	}
 	for id, q := range p.peers {
 		r := v.sites[id]
 		var remote netip.Addr
@@ -428,8 +462,12 @@ func (w *wgWorker) apply(p *wgPlan, v *wgView, local *wgSiteAdvert, priv *secret
 		opts := w.cfg.WGMesh.choices(local, r.site, port)
 		name := p.name + "/" + id.String()
 		row := wgPathStatus{Site: id.String(), Device: p.name, VRF: p.vrf, Fingerprint: keyFingerprint(q.PublicKey[:]), Epoch: r.site.Epoch, State: "no common endpoint", Stale: r.stale}
+		if sp := p.spare[id]; sp != nil {
+			row.NextKey = keyFingerprint(sp.PublicKey[:])
+		}
 		if len(opts) == 0 {
 			delete(p.peers, id)
+			delete(p.spare, id)
 			v.paths = append(v.paths, row)
 			continue
 		}
@@ -441,6 +479,9 @@ func (w *wgWorker) apply(p *wgPlan, v *wgView, local *wgSiteAdvert, priv *secret
 		state := old[q.PublicKey]
 		ep, up := ch.selectPath(w.cfg.WGMesh, opts, state, now)
 		q.Endpoint = ep
+		if sp := p.spare[id]; sp != nil {
+			sp.Endpoint = ep
+		}
 		row.Endpoint, row.AllowedIPs, row.LastHandshake, row.RxBytes, row.TxBytes = ep.String(), q.AllowedIPs, state.LastHandshake, state.RxBytes, state.TxBytes
 		row.NextProbe, row.Backoff, row.Result = ch.next, ch.backoff, ch.result
 		row.State = "waiting"

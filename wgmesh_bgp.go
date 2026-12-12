@@ -60,6 +60,7 @@ type wgMesh struct {
 	rejected atomic.Uint64
 	// highest and the per-session tables are protected by b.mu.
 	highest map[netip.Addr]wgVersion
+	cut     map[netip.Addr][32]byte  // sites whose next key has taken over before their advertisement says so; worker only
 	cache   map[netip.Addr]*wgCached // verified sites outliving their anchors; see wgmesh_cache.go
 	settled map[*session]time.Time   // first exchange that saw each discovery session
 	cacheOK bool                     // the persisted cache has been read
@@ -81,7 +82,7 @@ func (m *WGMeshConfig) trust() meshTrust {
 
 func newWGMesh(c *Config, b *BGP, vs *VRFs, keys *keyStore) *wgMesh {
 	id, _ := netip.ParseAddr(c.WGMesh.SiteID)
-	m := &wgMesh{cfg: c, b: b, id: id, vrfs: vs, keys: keys, trust: c.WGMesh.trust(), highest: map[netip.Addr]wgVersion{}}
+	m := &wgMesh{cfg: c, b: b, id: id, vrfs: vs, keys: keys, trust: c.WGMesh.trust(), highest: map[netip.Addr]wgVersion{}, cut: map[netip.Addr][32]byte{}}
 	m.wake = make(chan struct{}, 1)
 	if vs != nil {
 		for _, v := range vs.vrfs {
@@ -162,6 +163,9 @@ func (m *wgMesh) verifyAdvert(id, peerAddr netip.Addr, peerAS uint32, a *pathAtt
 				return nil, nil, wgVersion{}, "does not match the configured anchor"
 			}
 		}
+	}
+	if site.NextKey != nil && (*site.NextKey == site.PublicKey || site.NextKeyEpoch != site.Epoch+1) {
+		return nil, nil, wgVersion{}, "next key does not follow the current epoch"
 	}
 	v = wgVersion{Epoch: site.Epoch, Key: site.PublicKey}
 	for _, ep := range site.Endpoints {
