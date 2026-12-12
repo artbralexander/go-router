@@ -81,6 +81,9 @@ func (r *wgRotation) clone() *wgRotation {
 
 func (m *wgMesh) run(ctx context.Context, done chan struct{}) {
 	defer close(done)
+	if addr := m.cfg.WGMesh.MetricsListen; addr != "" {
+		go m.serveMetrics(ctx, addr)
+	}
 	w := &wgWorker{graceUntil: time.Now().Add(120 * time.Second), inherited: map[string]map[[32]byte]bool{}, watches: map[string]wgWatch{}, wgMesh: m, devices: map[string]int{}, routes: map[wgTunnelRoute]bool{}, choices: map[string]*wgChoice{}}
 	defer w.cleanup()
 	ticker := time.NewTicker(time.Second)
@@ -95,6 +98,7 @@ func (m *wgMesh) run(ctx context.Context, done chan struct{}) {
 			}
 			m.exchange(nil, now)
 			m.b.syncDirect(nil)
+			m.warnExpiry(now)
 			w.cleanup()
 		}
 		m.publish(v)
@@ -335,6 +339,10 @@ func (w *wgWorker) tick(v *wgView, now time.Time) error {
 	if err := w.sequence(path, local, now); err != nil {
 		return err
 	}
+	if own, err := w.trust.verifyCert(local.Cert, now); err == nil {
+		w.own.Store(own)
+	}
+	w.warnExpiry(now)
 	if w.dp == nil {
 		dp, err := newWGKernel()
 		if err != nil {

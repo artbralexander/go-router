@@ -238,6 +238,15 @@ back from its cache. The `max-sessions` limit counts the sessions this site star
 site a limit at least as large as the number of peers it should have. Roll `direct-peering` out to
 sites that all run a version that understands it.
 
+## Watching the mesh
+
+`show wireguard mesh sites` lists every known site with its certificate expiry and the age of its
+advertisement; `show wireguard mesh paths` shows handshakes, probes and stale or rotating sites.
+For monitoring, add `metrics listen 127.0.0.1:9179` under `wireguard mesh` and scrape
+`/metrics` (handshake age, probe results, rejected advertisements by reason, stale sites, direct
+sessions, certificate expiry). The endpoint is not authenticated. The log warns once a day about any
+certificate with less than seven days left, ours included.
+
 ## Rotating a site's WireGuard key
 
 Generate the new key and a certificate for it (same site ID and route targets, a new serial), then

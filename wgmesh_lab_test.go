@@ -102,6 +102,7 @@ func TestWGMeshLabConfigs(t *testing.T) {
 		} else {
 			if direct {
 				m.DirectPeering = &WGDirectConf{}
+				m.MetricsListen = "127.0.0.1:9179"
 			}
 			m.Anchors = []WGAnchorConf{{Address: "172.29.231.11", Port: 51820, Key: anchorKey}}
 			disc.RouteServer, vpn.RouteServer = true, true

@@ -221,6 +221,15 @@ if [ "${DIRECT:-0}" = 1 ]; then
   run 2 ping -I red -I 10.44.2.1 -c 3 -W 2 10.44.4.1
   run 4 ping -I blue -I 10.44.4.1 -c 3 -W 2 10.44.3.1
   echo 'PASS direct sessions stay up with the anchor stopped'
+  # The metrics endpoint and the sites listing describe that state.
+  metrics=$(run 2 wget -qO- http://127.0.0.1:9179/metrics)
+  echo "$metrics" | grep -q 'bgprouter_wg_direct_sessions{state="established"} 2'
+  echo "$metrics" | grep -qE 'bgprouter_wg_stale_sites [1-9]'
+  echo "$metrics" | grep -q 'bgprouter_wg_cert_expiry_seconds{site="'"$(sid 3)"'",self="false"}'
+  echo "$metrics" | grep -qE 'bgprouter_wg_handshake_age_seconds\{device="wg-red",site="'"$(sid 3)"'"\}'
+  run 2 /lab/router cli -c 'show wireguard mesh sites' | grep -A1 "^  $(sid 3) " | grep -q 'stale'
+  run 2 /lab/router cli -c 'show wireguard mesh sites' | grep -q 'direct session'
+  echo 'PASS metrics and show wireguard mesh sites with the anchor stopped'
   # A restart with no anchor: sites come from the cache, sessions re-form, routes return.
   docker restart -t 4 "$tag-3" >/dev/null
   addrs 3

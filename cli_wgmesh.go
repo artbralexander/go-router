@@ -54,3 +54,39 @@ func (c *cliCtx) showWGPaths() error {
 	}
 	return nil
 }
+
+func (c *cliCtx) showWGSites() error {
+	var st wgSites
+	if err := c.get("/api/wgmesh/sites", &st); err != nil {
+		return err
+	}
+	days := func(d time.Duration) string {
+		switch {
+		case d < 0:
+			return "EXPIRED " + (-d).Round(time.Minute).String() + " ago"
+		case d >= 48*time.Hour:
+			return fmt.Sprintf("%dd", int(d.Hours()/24))
+		}
+		return d.Round(time.Minute).String()
+	}
+	if st.Own != nil {
+		fmt.Fprintf(c.out, "This site %s (%s), AS %d, certificate serial %d expires %s (in %s)\n", st.Own.Site, st.Own.Role, st.Own.ASN, st.Own.Serial, st.Own.Expires.UTC().Format(time.RFC3339), days(st.Own.CertRemaining))
+	}
+	fmt.Fprintf(c.out, "WireGuard mesh sites: %d\n", len(st.Sites))
+	for _, s := range st.Sites {
+		state := "fresh"
+		if s.Stale {
+			state = "stale (no anchor vouches for it)"
+		}
+		fmt.Fprintf(c.out, "  %s %s, AS %d, epoch %d, key %s, %s\n", s.Site, s.Role, s.ASN, s.Epoch, s.Fingerprint, state)
+		extra := ""
+		if s.Direct {
+			extra += ", direct session"
+		}
+		if s.NextKey != "" {
+			extra += ", next key " + s.NextKey
+		}
+		fmt.Fprintf(c.out, "    Certificate serial %d expires %s (in %s), advertisement %s old, from %s%s\n", s.Serial, s.Expires.UTC().Format(time.RFC3339), days(s.CertRemaining), s.AdvertAge, s.From, extra)
+	}
+	return nil
+}

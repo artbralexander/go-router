@@ -58,6 +58,7 @@ type WGMeshConfig struct {
 	DirectPeering   *WGDirectConf    `json:"direct_peering,omitempty"` // nil: off
 	// Key rotation: the next WireGuard key and its certificate are announced, and after
 	// RotationDelay seconds (default 300) the site switches to them.
+	MetricsListen   string `json:"metrics_listen,omitempty"` // host:port of the Prometheus endpoint; empty: off
 	NextIdentityKey string `json:"next_identity_key,omitempty"`
 	NextCertificate string `json:"next_certificate,omitempty"`
 	RotationDelay   int    `json:"rotation_delay,omitempty"`
@@ -241,6 +242,11 @@ func (c *Config) validateWGMesh() error {
 		m = &WGMeshConfig{} // still checks the overlay blocks
 	}
 	e := func(f string, a ...any) error { return fmt.Errorf("wireguard mesh: "+f, a...) }
+	if m.MetricsListen != "" {
+		if _, err := netip.ParseAddrPort(m.MetricsListen); err != nil {
+			return e("metrics listen %q is not ADDRESS:PORT", m.MetricsListen)
+		}
+	}
 	if m.RotationDelay < 0 || m.RotationDelay > 7*86400 {
 		return e("rotation-delay must be 1-604800 seconds")
 	}
@@ -516,6 +522,9 @@ func addWGMeshGrammar(g map[string]*cliNode) {
 		kw("local-identity", "This site's WireGuard identity",
 			kw("key", "WireGuard key in the key store",
 				param("WORD", "Key name").set(meshSet(func(m *WGMeshConfig, t []string) error { m.IdentityKey = t[2]; return nil })))),
+		kw("metrics", "Prometheus metrics",
+			kw("listen", "Serve /metrics here (unauthenticated: use a loopback or management address)",
+				param("WORD", "ADDRESS:PORT, for example 127.0.0.1:9179 or [::1]:9179").set(meshSet(func(m *WGMeshConfig, t []string) error { m.MetricsListen = t[2]; return nil })))),
 		kw("next-identity", "The WireGuard key to rotate to",
 			kw("key", "WireGuard key in the key store",
 				param("WORD", "Key name").set(meshSet(func(m *WGMeshConfig, t []string) error { m.NextIdentityKey = t[2]; return nil })))),
@@ -665,6 +674,9 @@ func renderWGMesh(w func(depth int, f string, a ...any), sep func(), m *WGMeshCo
 	w(0, "wireguard mesh")
 	if m.IdentityKey != "" {
 		w(1, "local-identity key %s", m.IdentityKey)
+	}
+	if m.MetricsListen != "" {
+		w(1, "metrics listen %s", m.MetricsListen)
 	}
 	if m.NextIdentityKey != "" {
 		w(1, "next-identity key %s", m.NextIdentityKey)

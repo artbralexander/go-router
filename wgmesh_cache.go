@@ -143,7 +143,7 @@ func (m *wgMesh) loadCache(path string, now time.Time) {
 			continue
 		}
 		m.highest[id] = v
-		m.cache[id] = &wgCached{l: &wgLearned{site: site, cert: cert, attrs: a, version: v, from: from, asn: r.ASN, peerAS: r.Peer}, seen: r.Seen}
+		m.cache[id] = &wgCached{l: &wgLearned{site: site, cert: cert, attrs: a, version: v, from: from, asn: r.ASN, peerAS: r.Peer, at: r.Seen}, seen: r.Seen}
 	}
 }
 

@@ -392,6 +392,30 @@ never announced and does not stop the site advertising its current key. Anchors 
 way, but the `anchor ... key` line at every spoke must then be updated, because a configured
 anchor must present the configured key.
 
+## Observability
+
+`show wireguard mesh sites` lists every site in the view (`wgMesh.sites`): role, AS, epoch, key
+fingerprint, whether it is stale, the certificate's serial and time left, the age of the
+advertisement it came from, whether a direct session runs, and a pending next key. Our own
+certificate is shown first.
+
+`metrics listen ADDRESS:PORT` (off by default) serves Prometheus text at `/metrics`, rendered
+by `wgMesh.metrics` from the published view. It has no authentication, so bind it to a loopback or
+management address.
+
+| Metric | Meaning |
+|---|---|
+| `bgprouter_wg_up` | 1 when the mesh is running, 0 when idle |
+| `bgprouter_wg_handshake_age_seconds{device,site}` | age of the last handshake; absent if never |
+| `bgprouter_wg_path_probe{device,site,result}`, `..._backoff_seconds` | the last probe of the preferred path |
+| `bgprouter_wg_rejected_adverts_total{reason}` | refused advertisements by category (`rejectCategory`: a fixed set of labels, never a site or address) |
+| `bgprouter_wg_sites{state}`, `bgprouter_wg_stale_sites` | known sites, fresh or served from the cache |
+| `bgprouter_wg_direct_sessions{state}` | automatic sessions configured and established |
+| `bgprouter_wg_cert_expiry_seconds{site,self}` | seconds until each certificate, ours included, expires |
+
+The worker also logs `certificate expires soon` at WARN when our own or a known site's
+certificate has under seven days left, repeated once a day for each.
+
 ## 11. Choosing a path
 
 For each peer the planner lists endpoints both sides can use, in the configured preference

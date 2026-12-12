@@ -603,6 +603,13 @@ func (r *Router) apiHandler() http.Handler {
 		}
 		js(w, result)
 	})
+	mux.HandleFunc("/api/wgmesh/sites", func(w http.ResponseWriter, _ *http.Request) {
+		var result wgSites
+		if r.bgp != nil && r.bgp.mesh != nil {
+			result = r.bgp.mesh.sites(time.Now())
+		}
+		js(w, result)
+	})
 	mux.HandleFunc("/api/wgmesh/status", func(w http.ResponseWriter, _ *http.Request) {
 		js(w, localMeshStatus(r.config(), keyStoreFor(r.cfgPath), time.Now(), meshInterfaceAddresses))
 	})

@@ -96,7 +96,7 @@ func TestWGMeshConfigRoundTrip(t *testing.T) {
 	for name, text := range map[string]string{
 		"site B": siteBConfig,
 		"anchor": "router-id 10.255.255.1\nwireguard mesh\n local-identity key A\n site-id 10.255.255.1\n role anchor\n listen-port 51820\n" +
-			" endpoint advertise ipv4 static 95.179.224.115\n path probe-interval 30 fixed\n container-subtlv 254\n keepalive 10\n site-cache hold 6\n next-identity key K2\n next-certificate C2\n rotation-delay 120\n direct-peering\n direct-peering max-sessions 3\n direct-peering family ipv4-vpn\n direct-peering capability-code 200\n",
+			" endpoint advertise ipv4 static 95.179.224.115\n path probe-interval 30 fixed\n container-subtlv 254\n keepalive 10\n site-cache hold 6\n metrics listen 127.0.0.1:9179\n next-identity key K2\n next-certificate C2\n rotation-delay 120\n direct-peering\n direct-peering max-sessions 3\n direct-peering family ipv4-vpn\n direct-peering capability-code 200\n",
 		"cache off": "router-id 1.1.1.1\nwireguard mesh\n local-identity key K\n site-id 2001:db8::1\n site-cache disable\n anchor 192.0.2.1 port 1 key " + testAnchorKey + "\n",
 		"minimal":   "router-id 1.1.1.1\nwireguard mesh\n local-identity key K\n site-id 2001:db8::1\n anchor 192.0.2.1 port 1 key " + testAnchorKey + "\n",
 	} {
@@ -171,6 +171,7 @@ func TestWGMeshConfigValidation(t *testing.T) {
 		{"direct code", base + " direct-peering capability-code 100\n", "capability-code"},
 		{"next key alone", base + " next-identity key K2\n", "go together"},
 		{"next is current", base + " next-identity key K\n next-certificate C2\n", "current key"},
+		{"metrics address", base + " metrics listen nonsense\n", "ADDRESS:PORT"},
 		{"cache hold too big", base + " site-cache hold 9000\n", "site-cache hold"},
 		{"probe max < base", base + " path probe-interval 600 max 60\n", "below the interval"},
 		{"assigned tunnel type", base + " tunnel-type 8\n", "Invalid input"},

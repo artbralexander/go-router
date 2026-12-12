@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -36,8 +37,9 @@ type wgLearned struct {
 	version wgVersion
 	from    netip.Addr
 	asn     uint32
-	peerAS  uint32 // the AS of the session it came from, for the configured-anchor check
-	stale   bool   // served from the site cache: no discovery session vouches for it now
+	at      time.Time // when this advertisement was received (cache: when last vouched for)
+	peerAS  uint32    // the AS of the session it came from, for the configured-anchor check
+	stale   bool      // served from the site cache: no discovery session vouches for it now
 }
 
 // A single worker owns the kernel. BGP and the VRF leaker read immutable
@@ -58,6 +60,10 @@ type wgMesh struct {
 	keys     *keyStore
 	view     atomic.Pointer[wgView]
 	rejected atomic.Uint64
+	rejMu    sync.Mutex
+	warned   map[string]time.Time   // certificate expiry warnings already logged
+	rejBy    map[string]uint64      // rejected advertisements by reason category (wgmesh_metrics.go)
+	own      atomic.Pointer[wgCert] // our own certificate, for the expiry countdown
 	// highest and the per-session tables are protected by b.mu.
 	highest map[netip.Addr]wgVersion
 	cut     map[netip.Addr][32]byte  // sites whose next key has taken over before their advertisement says so; worker only
@@ -187,6 +193,7 @@ func (m *wgMesh) receive(s *session, n nlri, a *pathAttrs, now time.Time) {
 	defer func() {
 		if !valid {
 			m.rejected.Add(1)
+			m.countReject(why)
 			slog.Debug("wireguard mesh: discovery route rejected", "peer", s.peer.addr, "prefix", n.Prefix, "reason", why)
 		}
 		s.nrecv = len(s.wgIn)
@@ -228,7 +235,7 @@ func (m *wgMesh) receive(s *session, n nlri, a *pathAttrs, now time.Time) {
 	if s.wgIn == nil {
 		s.wgIn = map[netip.Addr]*wgLearned{}
 	}
-	s.wgIn[id] = &wgLearned{site: site, cert: cert, attrs: a, version: v, from: s.peer.addr, asn: wgOrigin(a), peerAS: s.peer.remoteAS()}
+	s.wgIn[id] = &wgLearned{site: site, cert: cert, attrs: a, version: v, from: s.peer.addr, asn: wgOrigin(a), peerAS: s.peer.remoteAS(), at: now}
 	valid = true
 }
 
