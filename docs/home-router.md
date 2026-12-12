@@ -95,8 +95,9 @@ route prevents unused subnets from following the default route back to the
 concentrator. The more specific LAN routes take precedence.
 
 Check `show wan` or `GET /api/wan` on the subscriber for the PD state,
-prefix, expiry and numbered LANs. Use `ip -6 route` on the concentrator to
-verify the route through the correct PPP device. The PPPoE lab tests two
+prefix, expiry and numbered LANs. On the concentrator, verify
+the route through the subscriber device with `ip -6 route show vrf blue`
+for VRF `blue` or `ip -6 route` for the global table. The PPPoE lab tests two
 subscribers and hosts on their LANs before and after a server reload.
 
 ## WAN uplink ([wan.go](../wan.go))

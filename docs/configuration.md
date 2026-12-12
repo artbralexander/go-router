@@ -9,7 +9,7 @@ Both formats describe the same model and go through the same validation.
 
 | How | What happens |
 |---|---|
-| `configure terminal` in the CLI | Each accepted line is applied to the running router at once, as on IOS; nothing is written to the file until `write memory`. |
+| `configure terminal` in the CLI | Changes apply to the running router. Use `write memory` to save them to disk. |
 | Save in the web UI, `POST /api/config` | The whole configuration is validated and written; the old file is kept as `<config>.bak`. |
 | Only routing policy changed: route-maps, prefix-lists, community and AS-path lists, neighbor `route-map`/`prefix-list`/`weight`/`send-community`/`soft-reconfiguration` | Applied live. Sessions are soft-reset, none goes down. VRF instances and route leaking pick up the new policy too. |
 | Anything else | The router restarts in-process. If the new configuration fails to start, the previous one is restored. |
@@ -20,9 +20,10 @@ In `configure terminal`:
 - `?` shows help and Tab completes.
 - `no <command>` removes a setting.
 - A command from an enclosing mode leaves the sub-mode, as on IOS.
-- Every accepted line takes effect immediately. A line the router refuses (an error from
-  validation) is reported at once and leaves nothing behind: the session stays in the same
-  mode and the next line works. There is no `abort`, as on IOS.
+- Interactive edits normally apply immediately. For a new [PPPoE client](#pppoe),
+  the CLI holds the partial settings until it has both the source interface and
+  CHAP username. Leaving the block with either missing triggers validation.
+  The CLI reports rejected edits and restores the previous configuration.
 - `end`, `exit` (at the top level) and Ctrl-Z only leave the mode. If the running
   configuration differs from the saved one, a note says to use `write memory`.
 - `do write memory` (or `do write`) saves from inside configuration mode; other `do`

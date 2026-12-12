@@ -20,9 +20,10 @@ candidate. See [WireGuard mesh](wg-mesh.md) for a working topology.
 
 Each `vrf definition NAME` gets:
 
-- **A Linux VRF device** `NAME`, bound to its own kernel routing table. Interfaces with
-  `vrf forwarding NAME` are enslaved to it, and their addresses are then re-applied,
-  because enslaving cycles the link and can drop IPv6 addresses.
+- **A Linux VRF device** `NAME`, bound to its own kernel routing table. The router attaches
+  interfaces with `vrf forwarding NAME` before assigning configured addresses.
+  Attaching a link can drop IPv6 addresses. PPP interfaces join their session
+  VRF when pppd creates them on each dial.
 - **Its own RIB.** Its connected routes come only from the VRF's interfaces. The default
   RIB in turn ignores those interfaces.
 - **Its own BGP instance**, with the same AS and router ID as the default instance. It
@@ -38,6 +39,20 @@ Each `vrf definition NAME` gets:
 | `mpls label` | 1000, 1001, … (one label per VRF) |
 | EVPN RD | `router-id:VNI` |
 | EVPN route targets (when none are configured) | `ASN:VNI` (FRR's "auto") |
+
+## WAN, LAN and tunnel interfaces
+
+| Setting | Routing table or link selected |
+|---|---|
+| `vrf forwarding NAME` on a DHCP WAN | The WAN uses this VRF for its leased IPv4 gateway. |
+| `vrf forwarding NAME` on a DHCP LAN | DHCPv4 and DHCPv6 servers bind to the named LAN port in this VRF. |
+| `tunnel vrf NAME` on GRE | Outer destination lookup. The tunnel's `vrf forwarding` selects the inner table. |
+| `source interface eth0` on a PPPoE client | Discovery and session frames use eth0. The dial interface's `vrf forwarding` selects the PPP routes. |
+| `vrf NAME` at the end of a PPPoE server command | All subscriber links and delegated prefix routes on this concentrator use the named VRF. |
+
+Each table selection defaults independently to the global table. See
+[GRE](configuration.md#point-to-point-gre), [PPPoE](configuration.md#pppoe)
+and [DHCP in VRFs](home-router.md#services-in-vrfs) for examples and limits.
 
 ## Address families
 
