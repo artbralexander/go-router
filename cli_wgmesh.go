@@ -35,7 +35,11 @@ func (c *cliCtx) showWGPaths() error {
 		fmt.Fprintf(c.out, "  Idle: %s\n", st.Problem)
 	}
 	for _, p := range st.Paths {
-		fmt.Fprintf(c.out, "  %s site %s via %s %s, epoch %d, key %s\n", p.Device, p.Site, p.Endpoint, p.State, p.Epoch, p.Fingerprint)
+		note := ""
+		if p.Stale {
+			note = ", stale (no anchor vouches for it)"
+		}
+		fmt.Fprintf(c.out, "  %s site %s via %s %s, epoch %d, key %s%s\n", p.Device, p.Site, p.Endpoint, p.State, p.Epoch, p.Fingerprint, note)
 		hs := "never"
 		if !p.LastHandshake.IsZero() {
 			hs = p.LastHandshake.Format(time.RFC3339)

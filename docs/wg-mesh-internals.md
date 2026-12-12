@@ -298,6 +298,36 @@ split across several netlink messages.
 - On restart the highest versions are reloaded, so a replayed old advertisement is still
   rejected.
 
+### The site cache
+
+`wg-site-cache.json` (same directory) holds the raw attribute, the sender and the last time a
+discovery session vouched for each verified site. Everything in it is public, and none of it is
+trusted: on load every entry goes through `verifyAdvert`, the same function a live
+advertisement passes (certificate chain, validity, revocation list, signature, origin ASN,
+configured anchor key, endpoints, and the newest-version rule against the stored highest
+versions). A modified or expired entry is dropped. The file is rewritten atomically when the set
+of sites changes, and at most every five minutes to refresh last-seen times.
+
+`wgMesh.mergeCache` runs at the end of every `exchange`, under the BGP lock:
+
+- While a discovery session has been up for 20 seconds (`wgCacheSettle`, the time an anchor needs to
+  send its table), the sessions are the truth. A site no session advertises is dropped at once, so
+  a withdrawal still works.
+- When no such session exists, each cached site is served as `stale` until its certificate
+  expires, it is revoked, a newer version than the cached one has been seen, or `site-cache hold`
+  (default 24 h) has passed since a session last vouched for it.
+- A fresh advertisement replaces the stale entry. Anchors do not relay stale sites.
+
+VPN routes from an overlay session are kept the same way: `sessionDown` marks them stale instead
+of removing them (`BGP.meshKeeps`, reusing the graceful restart machinery, with the hold time as
+the stale timer). `publish` removes any path whose sender's site has left the view, so an expired
+or revoked certificate still ends the route. The routes are replaced, or flushed at End-of-RIB,
+when the session returns.
+
+After a restart with every anchor down the cache rebuilds the sites, and with them the
+`wg-ctl` and per-VRF peers. VPN routes are not persisted: they need a BGP session, so traffic
+resumes when an anchor (or, later, a direct session) is back.
+
 ## 11. Choosing a path
 
 For each peer the planner lists endpoints both sides can use, in the configured preference

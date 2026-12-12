@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 )
 
 const (
@@ -52,6 +53,8 @@ type WGMeshConfig struct {
 	Anchors         []WGAnchorConf   `json:"anchors,omitempty"`
 	TrustRoots      []string         `json:"trust_roots,omitempty"` // base64 Ed25519 public keys
 	Revoked         []uint64         `json:"revoked_serials,omitempty"`
+	SiteCacheHold   int              `json:"site_cache_hold,omitempty"` // hours a site outlives its last anchor, default 24
+	SiteCacheOff    bool             `json:"site_cache_off,omitempty"`
 }
 
 // WGEndpointConf is "endpoint advertise ipv4|ipv6 static|dynamic [ADDRESS]".
@@ -99,6 +102,20 @@ func (m *WGMeshConfig) listenPort() int {
 		return defaultWGListenPort
 	}
 	return m.ListenPort
+}
+
+const defaultSiteCacheHold = 24 // hours
+
+// siteCacheHold is how long a verified site outlives the last discovery session; zero
+// means the cache is off.
+func (m *WGMeshConfig) siteCacheHold() time.Duration {
+	switch {
+	case m.SiteCacheOff:
+		return 0
+	case m.SiteCacheHold == 0:
+		return defaultSiteCacheHold * time.Hour
+	}
+	return time.Duration(m.SiteCacheHold) * time.Hour
 }
 
 func (m *WGMeshConfig) keepalive() int {
@@ -209,6 +226,9 @@ func (c *Config) validateWGMesh() error {
 			return e("path %s listed twice", p)
 		}
 		seenPath[p] = true
+	}
+	if m.SiteCacheHold < 0 || m.SiteCacheHold > 24*365 || m.SiteCacheOff && m.SiteCacheHold != 0 {
+		return e("site-cache hold must be 1-8760 hours, and excludes disable")
 	}
 	if m.ProbeInterval < 0 || m.ProbeMax < 0 || m.Keepalive < 0 || m.Keepalive > 0xffff {
 		return e("negative interval")
@@ -443,6 +463,16 @@ func addWGMeshGrammar(g map[string]*cliNode) {
 					m.ProbeInterval, m.ProbeMax, m.ProbeFixed = atoi(t[2]), 0, false
 					return nil
 				})))),
+		kw("site-cache", "Keep verified sites when every anchor is gone",
+			kw("hold", "How long a site outlives the last anchor",
+				param("<1-8760>", "Hours (default 24)").set(meshSet(func(m *WGMeshConfig, t []string) error {
+					m.SiteCacheHold, m.SiteCacheOff = atoi(t[2]), false
+					return nil
+				}))),
+			kw("disable", "Drop sites as soon as the last anchor goes").set(meshSet(func(m *WGMeshConfig, t []string) error {
+				m.SiteCacheHold, m.SiteCacheOff = 0, true
+				return nil
+			}))),
 		kw("keepalive", "WireGuard persistent keepalive",
 			param("<1-65535>", "Seconds (default 25)").set(meshSet(func(m *WGMeshConfig, t []string) error { m.Keepalive = atoi(t[1]); return nil }))),
 		keyed(kw("anchor", "A static anchor",
@@ -560,6 +590,12 @@ func renderWGMesh(w func(depth int, f string, a ...any), sep func(), m *WGMeshCo
 	}
 	if m.Keepalive != 0 {
 		w(1, "keepalive %d", m.Keepalive)
+	}
+	switch {
+	case m.SiteCacheOff:
+		w(1, "site-cache disable")
+	case m.SiteCacheHold != 0:
+		w(1, "site-cache hold %d", m.SiteCacheHold)
 	}
 	for _, a := range m.Anchors {
 		w(1, "anchor %s port %d key %s", a.Address, a.Port, a.Key)

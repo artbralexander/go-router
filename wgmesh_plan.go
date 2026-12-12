@@ -17,6 +17,7 @@ type wgPathStatus struct {
 	NextProbe                                       time.Time
 	Backoff                                         int
 	Result                                          string
+	Stale                                           bool // served from the site cache
 }
 
 type wgChoice struct {

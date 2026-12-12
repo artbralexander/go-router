@@ -48,6 +48,9 @@ type wgWorker struct {
 	previous []byte
 	state    wgDiskState
 	loaded   bool
+
+	cacheKey   string // what the site cache file holds, without the last-seen times
+	cacheSaved time.Time
 }
 
 type wgDiskState struct {
@@ -298,6 +301,10 @@ func (w *wgWorker) tick(v *wgView, now time.Time) error {
 			return err
 		}
 	}
+	cachePath := filepath.Join(filepath.Dir(w.keys.dir), "wg-site-cache.json")
+	if !w.cacheOK {
+		w.loadCache(cachePath, now)
+	}
 	if err := w.sequence(path, local, now); err != nil {
 		return err
 	}
@@ -322,6 +329,7 @@ func (w *wgWorker) tick(v *wgView, now time.Time) error {
 		return fmt.Errorf("identity changed during reconciliation")
 	}
 	v.sites = w.exchange(local, now)
+	w.saveCache(cachePath, now)
 	plans := w.plans(local, v.sites)
 	for route := range w.routes {
 		w.routes[route] = false
@@ -417,7 +425,7 @@ func (w *wgWorker) apply(p *wgPlan, v *wgView, local *wgSiteAdvert, priv *secret
 		}
 		opts := w.cfg.WGMesh.choices(local, r.site, port)
 		name := p.name + "/" + id.String()
-		row := wgPathStatus{Site: id.String(), Device: p.name, VRF: p.vrf, Fingerprint: keyFingerprint(q.PublicKey[:]), Epoch: r.site.Epoch, State: "no common endpoint"}
+		row := wgPathStatus{Site: id.String(), Device: p.name, VRF: p.vrf, Fingerprint: keyFingerprint(q.PublicKey[:]), Epoch: r.site.Epoch, State: "no common endpoint", Stale: r.stale}
 		if len(opts) == 0 {
 			delete(p.peers, id)
 			v.paths = append(v.paths, row)

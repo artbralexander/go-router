@@ -218,6 +218,27 @@ for another BGP update.
   may retain handshake state for 120 seconds. Their AllowedIPs are cleared
   until the corresponding signed advertisements return.
 
+## Losing every anchor
+
+Anchors are only needed to learn about *changes*. Each site keeps the verified advertisements
+it has seen (`wg-site-cache.json`, public data, re-verified on every load). When the last
+discovery session drops, those sites become **stale** instead of vanishing, and the VPN routes
+learned from the anchors stay with them. Tunnels and traffic keep working until the first of:
+
+- the certificate of a site expires, or it is added to `trust revoke serial`;
+- `site-cache hold` hours (default 24) pass without any anchor;
+- an anchor comes back and says otherwise: fresh advertisements replace stale ones, withdrawals
+  and newer versions win.
+
+```
+wireguard mesh
+ site-cache hold 48        ! hours; or: site-cache disable
+```
+
+`show wireguard mesh paths` marks stale sites. After a restart with every anchor down the mesh
+peers are rebuilt from the cache, but VPN routes need a BGP session, so they return when an anchor
+does. A site whose key changed while you were away cannot be learned until an anchor returns.
+
 ## Scope
 
 This version uses explicit discovery and VPN neighbors or listen ranges,
