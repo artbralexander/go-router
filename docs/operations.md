@@ -218,6 +218,7 @@ MSYS_NO_PATHCONV=1 docker run -i --rm --network none --cap-add NET_ADMIN --cap-a
 | GRE with a transport VRF has no replies | Check `ip route get 192.0.2.2 vrf transit` and `ip -d link show Tunnel1`. The tunnel's master selects the inner table. |
 | GRE up but no replies | Check `ip route get 192.0.2.2` for an underlay path, reverse the endpoints on the peer, match the keys and allow IP protocol 47. If only large packets fail, check the [tunnel MTU](configuration.md#point-to-point-gre). |
 | BGP session flaps with "UPDATE Message Error" | The peer's log says which attribute it rejected. Check the families both sides activate. |
+| `LDP is not running: cannot use transport address` | No interface has the LSR ID (by default the router ID). Configure it, for example on `lo` ([mpls.md](mpls.md)). LDP starts by itself. |
 | An LDP neighbor is missing from `show mpls ldp discovery` | `mpls ip` on both ends, UDP 646 not filtered, and `show mpls interfaces` says operational. Targeted neighbors need `targeted` (or `targeted-hello accept`) on the far end too. |
 | Discovery works but the session never reaches `Oper` | The transport address (by default the LSR ID) must be reachable in the IGP and configured on a local interface. TCP 646 must pass, and both ends need the same password. Log lines: `session down`, `rejecting session: no hello adjacency`. |
 | A route has no label | `show mpls ldp bindings P/L`: is there a remote binding from the neighbor that owns the next hop? BGP and default routes never get labels; `host-routes` limits them to /32s. |

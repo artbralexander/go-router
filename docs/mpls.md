@@ -14,7 +14,15 @@ The code is in [ldp.go](../ldp.go), [ldp_pkt.go](../ldp_pkt.go), [mpls.go](../mp
 - A writable `/proc/sys/net/mpls`. The daemon sets `platform_labels`, and `conf/IF/input`
   on every `mpls ip` interface.
 - An IGP that carries a /32 for each router's LSR ID, and the LSR ID configured on a local
-  interface (normally a loopback).
+  interface (normally a loopback). Until some interface has that address, LDP does not
+  start: it retries twice a second, the log and `show mpls ldp discovery` give the reason,
+  and the rest of the router runs normally. A new router has no address at all, so on the
+  VM image add one to `lo` (there are no `LoopbackN` interfaces):
+
+  ```
+  interface lo
+   ip address 10.255.255.1 255.255.255.255
+  ```
 - MTU: each label adds 4 bytes. Give core links an MTU of at least 1508 to carry two
   labels over 1500-byte packets. Otherwise large packets are fragmented or rely on path
   MTU discovery.

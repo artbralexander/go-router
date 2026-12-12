@@ -45,5 +45,14 @@ grep -q "Configuration rejected: pppoe" /tmp/fail.out && ok "failed start report
 bgprouter cli -c "show running-config" >/tmp/run.out 2>&1
 grep -q "router-id" /tmp/run.out && ! grep -q dial1 /tmp/run.out && ok "router still runs the previous configuration" || { bad "router after failed start"; cat /tmp/run.out; }
 mv /tmp/chap-secrets /etc/ppp/chap-secrets
+# 'mpls ip' while the router ID is on no interface: LDP waits, the router keeps running
+cfg2 "interface Gi0/0/0" -c "mpls ip"
+sleep 3
+bgprouter cli -c "show mpls ldp discovery" | tee /tmp/ldp.out
+grep -q "LDP is not running: cannot use transport address" /tmp/ldp.out && ok "LDP waits for its address" || { bad "LDP with no address"; tail -20 /var/log/bgprouter.log; }
+cfg2 "interface lo" -c "ip address 10.255.255.1 255.255.255.255"
+sleep 3
+bgprouter cli -c "show mpls ldp discovery" | tee /tmp/ldp.out
+grep -q "Local LDP Identifier" /tmp/ldp.out && ! grep -q "not running" /tmp/ldp.out && ok "LDP starts once lo has the address" || bad "LDP did not start"
 [ $fail = 0 ] && echo "RESULT PASS" || echo "RESULT FAIL"
 echo "WG VM TEST DONE"

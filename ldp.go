@@ -129,6 +129,7 @@ type LDP struct {
 	fullWarn  bool
 	wg        sync.WaitGroup
 	closeDone bool
+	waiting   string // why the sockets are not open yet
 }
 
 // ldpLabels is the snapshot the RIB reads without any lock: for each FEC the
@@ -169,16 +170,47 @@ func (l *LDP) kick() {
 	}
 }
 
+// open opens the listener and the targeted hello socket. They need the transport
+// address, which may not be configured yet: LDP waits for it and the rest of the
+// router carries on. ok is false when ctx ended first.
+func (l *LDP) open(ctx context.Context) (ln net.Listener, tc ldpHelloConn, ok bool) {
+	retry := time.NewTicker(500 * time.Millisecond)
+	defer retry.Stop()
+	for {
+		ln, err := l.net.Listen(l.transport)
+		if err == nil {
+			if tc, err = l.net.OpenHello("", l.transport); err == nil {
+				l.setWaiting("")
+				return ln, tc, true
+			}
+			ln.Close()
+		}
+		why := fmt.Sprintf("cannot use transport address %s (it must be an address of an interface): %v", l.transport, err)
+		if l.setWaiting(why) {
+			l.log.Warn("ldp is waiting", "reason", why)
+		}
+		select {
+		case <-ctx.Done():
+			return nil, nil, false
+		case <-retry.C:
+		}
+	}
+}
+
+// setWaiting records why LDP is not running, and reports whether that is news.
+func (l *LDP) setWaiting(why string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	news := why != l.waiting
+	l.waiting = why
+	return news
+}
+
 // Run serves LDP until ctx ends.
 func (l *LDP) Run(ctx context.Context) error {
-	ln, err := l.net.Listen(l.transport)
-	if err != nil {
-		return fmt.Errorf("ldp: listen on %s: %w (the transport address must be an address of this router)", l.transport, err)
-	}
-	tc, err := l.net.OpenHello("", l.transport)
-	if err != nil {
-		ln.Close()
-		return fmt.Errorf("ldp: hello socket: %w", err)
+	ln, tc, ok := l.open(ctx)
+	if !ok {
+		return nil
 	}
 	l.mu.Lock()
 	l.ctx, l.listener, l.targeted = ctx, ln, tc
