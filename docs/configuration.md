@@ -9,7 +9,7 @@ Both formats describe the same model and go through the same validation.
 
 | How | What happens |
 |---|---|
-| `configure terminal` in the CLI | Each accepted line is applied to the running router at once, as on IOS; nothing is written to the file until `write memory`. |
+| `configure terminal` in the CLI | Changes apply to the running router. Use `write memory` to save them to disk. |
 | Save in the web UI, `POST /api/config` | The whole configuration is validated and written; the old file is kept as `<config>.bak`. |
 | Only routing policy changed: route-maps, prefix-lists, community and AS-path lists, neighbor `route-map`/`prefix-list`/`weight`/`send-community`/`soft-reconfiguration` | Applied live. Sessions are soft-reset, none goes down. VRF instances and route leaking pick up the new policy too. |
 | Anything else | The router restarts in-process. If the new configuration fails to start, the previous one is restored. |
@@ -20,9 +20,10 @@ In `configure terminal`:
 - `?` shows help and Tab completes.
 - `no <command>` removes a setting.
 - A command from an enclosing mode leaves the sub-mode, as on IOS.
-- Every accepted line takes effect immediately. A line the router refuses (an error from
-  validation) is reported at once and leaves nothing behind: the session stays in the same
-  mode and the next line works. There is no `abort`, as on IOS.
+- Interactive edits normally apply immediately. For a new [PPPoE client](#pppoe),
+  the CLI holds the partial settings until it has both the source interface and
+  CHAP username. Leaving the block with either missing triggers validation.
+  The CLI reports rejected edits and restores the previous configuration.
 - `end`, `exit` (at the top level) and Ctrl-Z only leave the mode. If the running
   configuration differs from the saved one, a note says to use `write memory`.
 - `do write memory` (or `do write`) saves from inside configuration mode; other `do`
@@ -80,6 +81,56 @@ spelling (`Gi0/0/1`, `gigabitEthernet0/0/1`, `eth1`) is accepted as input in eit
 A subinterface `PARENT.N` is an 802.1Q VLAN device on its parent; `encapsulation dot1q N`
 sets the tag (default: the number after the dot). The parent must not be a switchport,
 bridge-group or channel member, and a vlan interface cannot have subinterfaces.
+
+### Point-to-point GRE
+
+Use a dedicated Linux interface to route IPv4 or IPv6 over an IPv4 path.
+Configure the peer with the outer addresses reversed, the same key and the
+other inner addresses (`10.0.0.2/30` and `2001:db8::2/64`).
+
+```
+interface Tunnel1
+ tunnel mode gre ip
+ tunnel source 192.0.2.1
+ tunnel destination 192.0.2.2
+ tunnel key 42
+ tunnel ttl 64
+ tunnel mtu 1400
+ ip address 10.0.0.1/30
+ ipv6 address 2001:db8::1/64
+!
+ip route 10.10.0.0 255.255.0.0 10.0.0.2
+```
+
+The equivalent JSON interface entry is
+
+```json
+{"name":"Tunnel1","addresses":["10.0.0.1/30","2001:db8::1/64"],
+ "gre":{"source":"192.0.2.1","destination":"192.0.2.2","key":42,"ttl":64,"mtu":1400}}
+```
+
+Use `tunnel vrf transit` under `interface Tunnel1` to look up the outer
+destination in VRF `transit`. Set `vrf forwarding blue` on the same tunnel
+for the inner addresses. In JSON these are `gre.vrf` and the interface's
+`vrf` respectively. Each defaults independently to the global table.
+Define both VRFs and put the outer source interface in `transit`.
+
+Only the two distinct unicast endpoints are required. GRE over IPv4 is the
+default tunnel mode. Assign the source locally and keep a route to the
+destination outside the tunnel. Use a free name such as `Tunnel1`. Linux
+reserves `gre0`. Use letters, digits, underscores or hyphens, starting with
+a letter, up to 15 characters.
+
+- Omit the key for plain GRE. A key (0–4294967295) identifies traffic in
+  both directions. GRE provides no encryption or peer authentication.
+- Omit TTL to inherit the inner TTL or set 1–255.
+- Linux selects the MTU by default. Allow 24 bytes for outer IPv4 and GRE,
+  plus four with a key. A 1500-byte path fits 1476 or 1472 bytes respectively.
+  Explicit MTUs start at 68 bytes (1280 with IPv6) and stop at 65511 or
+  65507 with a key.
+- If input policy drops traffic, allow the peer with a firewall rule such as
+  `rule input accept in eth0 src 192.0.2.2/32 proto gre`. GRE uses IP protocol
+  47 and has no ports. Apply forwarding policy separately to inner traffic.
 
 ## Static routes
 
@@ -676,18 +727,41 @@ no customer routes. The overlay uses the configured site ID as its source.
 
 ## PPPoE
 
-Global commands, one role per Ethernet or VLAN interface. See
-[PPPoE setup](home-router.md#pppoe) for the required CHAP file and Linux devices.
+Configure each client on its logical PPP interface. Choose an unused device
+name such as `pppoe0` or `dial0`. Set `source interface` to the Ethernet or
+VLAN port and `ppp chap hostname` to the username supplied by the ISP.
+Both commands are required. The CLI waits for the pair before starting a
+new client. When typing a new client line by line, enter the source first
+and the username last so the VRF and DNS policy apply on the first dial. See [PPPoE setup](home-router.md#pppoe) for the CHAP file.
 
 ```text
-pppoe client INTERFACE PPP_DEVICE USERNAME [ipv6] [default-route]
-pppoe server INTERFACE LOCAL_IPV4 FIRST_IPV4 SESSION_COUNT [ipv6 POOL_PREFIX [pd PD_POOL LENGTH]]
+interface pppoe0
+ source interface eth0
+ ppp chap hostname alice@example.net
+ ppp ipv6
+ ppp default-route
+ ppp reject-dns
+```
+
+IPv4 negotiation is automatic. Each optional `ppp` switch is off by
+default. Use `no ppp reject-dns` to accept DNS again or
+`no interface pppoe0` to remove the entire client interface.
+
+Each source port supports one role. The concentrator command stays global.
+
+```text
+pppoe server INTERFACE LOCAL_IPV4 FIRST_IPV4 SESSION_COUNT [ipv6 POOL_PREFIX [pd PD_POOL LENGTH]] [vrf NAME]
 ```
 
 For example, dial an ISP on VLAN 7 and serve subscribers on a separate port.
 
 ```text
-pppoe client eth0.7 dial0 alice@example.net ipv6 default-route
+interface dial0
+ source interface eth0.7
+ ppp chap hostname alice@example.net
+ ppp ipv6
+ ppp default-route
+!
 pppoe server eth1 10.20.0.1 10.20.0.2 32 ipv6 2001:db8:42::/56
 ```
 
@@ -702,12 +776,42 @@ The equivalent JSON field is
 ]
 ```
 
-Give each client an unused device name. Only one may request a default route.
+Only one client per VRF may request a default route. The source port
+and PPP session default independently to the global table. With both
+VRFs defined, the following example carries PPPoE on `transit` and puts
+the PPP session and subscriber interfaces in `blue`.
+
+```text
+interface eth0
+ vrf forwarding transit
+!
+interface pppoe0
+ source interface eth0
+ vrf forwarding blue
+ ppp ipv6
+ ppp default-route
+ ppp reject-dns
+ ppp chap hostname alice
+!
+pppoe server eth1 10.20.0.1 10.20.0.2 32 vrf blue
+```
+
+Existing `pppoe client INTERFACE PPP_DEVICE USERNAME [ipv6] [default-route] [reject-dns] [vrf NAME]`
+commands still load. Running configuration displays clients under their
+interfaces. A client VRF supplied in JSON or the old command becomes
+`vrf forwarding` on the dial interface. Conflicting VRFs are rejected.
+
+Use `ppp reject-dns` (JSON `"reject_dns":true`, client only) to ignore provider
+DNS. By default the router accepts DHCPv6-PD DNS and does not request IPCP
+DNS. With rejection enabled it skips the DHCPv6 DNS request, ignores DNS
+even on renewal and passes `noresolvconf` to pppd. Configured DNS remains
+available.
+
 The server allocates consecutive addresses starting at FIRST_IPV4, with one
 address per session (1 to 4096). Keep pools and local addresses disjoint.
 
 Omit the IPv6 settings for IPv4-only service. On a dual-stack client,
-`default-route` requests both IPv4 and IPv6 default routes. The server's IPv6
+`ppp default-route` requests both IPv4 and IPv6 default routes. The server's IPv6
 pool must be a canonical unicast network with at least one /64 per session.
 For example, a /56 can serve 256 simultaneous sessions. Route the pool to the
 server upstream. Use a prefix assigned to your network in production.
@@ -734,8 +838,11 @@ Give each LAN a different subnet ID. A /56 allows IDs 0 through 255.
 
 ```text
 ip routing
-pppoe client eth0 dial0 subscriber ipv6 default-route
 interface dial0
+ source interface eth0
+ ppp chap hostname subscriber
+ ppp ipv6
+ ppp default-route
  ipv6 dhcp client pd hint ::/56
 !
 interface lan0
@@ -861,7 +968,7 @@ firewall
  input-policy accept|drop
  forward-policy accept|drop
  mss-clamp
- rule input|forward|output accept|drop|reject [in IF] [out IF] [src P] [dst P] [proto tcp|udp|icmp|icmpv6] [dport N[-M]] [comment TEXT]
+ rule input|forward|output accept|drop|reject [in IF] [out IF] [src P] [dst P] [proto tcp|udp|icmp|icmpv6|gre] [dport N[-M]] [comment TEXT]
 ```
 
 [home-router.md](home-router.md) explains what each service does.

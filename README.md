@@ -19,7 +19,7 @@ and FRR-style `show` output. A Docker lab checks it against FRR.
 | [docs/wg-mesh-overnight.md](docs/wg-mesh-overnight.md) | Report on the site cache, direct peering, key rotation, observability and shared-secret work: what passed, what failed, decisions to review |
 | [docs/mpls.md](docs/mpls.md) | MPLS forwarding and LDP: what gets a label, push/swap/pop, the VM lab against FRR |
 | [docs/evpn.md](docs/evpn.md) | Layer-2 EVPN/VXLAN |
-| [docs/home-router.md](docs/home-router.md) | WAN, DHCP, router advertisements, DNS, firewall and NAT |
+| [docs/home-router.md](docs/home-router.md) | WAN, PPPoE, DHCP, router advertisements, DNS, firewall and NAT |
 | [docs/operations.md](docs/operations.md) | Running the daemon, CLI, web UI, API, the lab, troubleshooting |
 | [docs/cli-reference.md](docs/cli-reference.md) | Every `show` command and every HTTP endpoint (a test keeps it complete) |
 | [docs/architecture.md](docs/architecture.md) | How the parts fit together |
@@ -40,6 +40,7 @@ and FRR-style `show` output. A Docker lab checks it against FRR.
 | VRFs | Linux VRF devices, a separate RIB and BGP instance per VRF, and import/export by route target into VPNv4/VPNv6 (MPLS) and/or EVPN type 5. Import and export route-maps. |
 | RIB / FIB | One RIB per VRF, selecting by administrative distance. Routes go into the kernel over netlink with `proto bgp/ospf/isis/static`. |
 | WireGuard mesh | VRFs carried between sites in per-VRF WireGuard tunnels, with signed BGP discovery through anchor route servers, root-signed (or, less securely, shared-secret) certificates, a site cache, automatic direct eBGP sessions between sites, coordinated key rotation, and a `/metrics` endpoint. |
+| VRF access | [GRE](docs/configuration.md#point-to-point-gre) and [PPPoE](docs/configuration.md#pppoe) with separate transport and session VRFs. DHCP clients and servers follow their interfaces. See the [VRF access lab](docs/operations.md#vrf-access-lab). |
 | Home router | DHCPv4 and [DHCPv6 address servers](docs/configuration.md#dhcpv6-lan-server), IPv6 router advertisements (SLAAC, RDNSS), WAN DHCPv4 client with DHCPv6 prefix delegation, a caching DNS forwarder, and an nftables firewall with NAT and port forwards. |
 | Management | Cisco-style CLI with line editing, history, Ctrl-R, Tab and instant `?`. HTTP JSON API. Embedded web UI. |
 
@@ -174,7 +175,7 @@ accept a VRF name; leave it out for the default table.
 | `GET /api/bgp/received`, `/api/bgp/advertised` `?neighbor=&vrf=` | Adj-RIB-In (needs soft reconfiguration) and Adj-RIB-Out |
 | `POST /api/bgp/clear` `?neighbor=&mode=soft\|in\|out&vrf=` | Session reset or soft reset |
 | `GET /api/vrfs` | VRFs: table, RD, route targets, label, L3VNI, router MAC, route counts |
-| `GET /api/ospf`, `/api/ospf6`, `/api/isis`, `/api/bfd`, `/api/evpn`, `/api/dhcp/leases`, `/api/firewall`, `/api/interfaces` | Protocol and service state |
+| `GET /api/ospf`, `/api/ospf6`, `/api/isis`, `/api/bfd`, `/api/evpn`, `/api/dhcp/leases`, `/api/dhcp6/leases`, `/api/pppoe`, `/api/wan`, `/api/firewall`, `/api/interfaces` | Protocol and service state |
 | `GET /api/config`, `/api/config/ios`, `/api/config/raw` | Current configuration (passwords redacted) |
 | `POST /api/config`, `/api/config/validate` | Save and apply, or only check, a configuration |
 

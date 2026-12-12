@@ -46,7 +46,7 @@ type FWRule struct {
 	Out     string `json:"out"`
 	Src     string `json:"src"`
 	Dst     string `json:"dst"`
-	Proto   string `json:"proto"` // tcp | udp | icmp | icmpv6
+	Proto   string `json:"proto"` // tcp | udp | icmp | icmpv6 | gre
 	DPort   string `json:"dport"` // "22" or "8000-8080"
 	Comment string `json:"comment"`
 }
@@ -137,6 +137,11 @@ func compileRule(r FWRule) (string, error) {
 		} else {
 			parts = append(parts, "meta l4proto "+r.Proto)
 		}
+	case "gre":
+		if r.DPort != "" {
+			return "", fmt.Errorf("GRE has no destination port")
+		}
+		parts = append(parts, "meta l4proto 47")
 	case "icmp":
 		parts = append(parts, "meta l4proto icmp")
 	case "icmpv6":

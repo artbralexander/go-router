@@ -4,11 +4,14 @@ import (
 	"fmt"
 	"net/netip"
 	"regexp"
+	"sort"
 	"strings"
 	"sync/atomic"
 )
 
 type PPPoEConfig struct {
+	VRF          string `json:"vrf,omitempty"`
+	RejectDNS    bool   `json:"reject_dns,omitempty"`
 	Interface    string `json:"interface"`
 	Role         string `json:"role"`
 	Device       string `json:"device,omitempty"`
@@ -26,11 +29,35 @@ type PPPoEConfig struct {
 var pppoeInterface = regexp.MustCompile("^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,14}$")
 var pppoeUser = regexp.MustCompile("^[a-zA-Z0-9_@.+-]{1,128}$")
 
+// Resolve dial interface settings on a copy so rendering and editing the
+// interface never leaves a second, stale VRF on the PPPoE command.
+func (c *Config) pppSessions() ([]PPPoEConfig, error) {
+	entries := append([]PPPoEConfig(nil), c.PPPoE...)
+	for i := range entries {
+		p := &entries[i]
+		if p.Role != "client" {
+			continue
+		}
+		for _, ic := range c.Interfaces {
+			if ic.Name != p.Device {
+				continue
+			}
+			if ic.GRE != nil || len(ic.Addresses) > 0 || (ic.VRF != "" && p.VRF != "" && ic.VRF != p.VRF) {
+				return nil, fmt.Errorf("pppoe: conflicting settings on %s", p.Device)
+			}
+			if ic.VRF != "" {
+				p.VRF = ic.VRF
+			}
+		}
+	}
+	return entries, validatePPPoE(entries)
+}
+
 func validatePPPoE(entries []PPPoEConfig) error {
 	names := map[string]bool{}
 	addresses := map[netip.Addr]bool{}
 	var pools []netip.Prefix
-	defaultRoute := false
+	defaults := map[string]bool{}
 	for _, p := range entries {
 		if !pppoeInterface.MatchString(p.Interface) || names[p.Interface] {
 			return fmt.Errorf("pppoe: invalid or duplicate interface %q", p.Interface)
@@ -41,13 +68,13 @@ func validatePPPoE(entries []PPPoEConfig) error {
 			if p.IPv6Pool != "" || p.PDPool != "" || p.PDLength != 0 {
 				return fmt.Errorf("pppoe client %s: pools are server-only", p.Interface)
 			}
-			if !pppoeInterface.MatchString(p.Device) || names[p.Device] || !pppoeUser.MatchString(p.Username) || p.Local != "" || p.First != "" || p.Sessions != 0 || defaultRoute && p.DefaultRoute {
+			if !pppoeInterface.MatchString(p.Device) || names[p.Device] || !pppoeUser.MatchString(p.Username) || p.Local != "" || p.First != "" || p.Sessions != 0 || defaults[p.VRF] && p.DefaultRoute {
 				return fmt.Errorf("pppoe client %s: check device, username and default route", p.Interface)
 			}
 			names[p.Device] = true
-			defaultRoute = defaultRoute || p.DefaultRoute
+			defaults[p.VRF] = defaults[p.VRF] || p.DefaultRoute
 		case "server":
-			if p.Username != "" || p.Device != "" || p.DefaultRoute || p.Sessions < 1 || p.Sessions > 4096 {
+			if p.RejectDNS || p.Username != "" || p.Device != "" || p.DefaultRoute || p.Sessions < 1 || p.Sessions > 4096 {
 				return fmt.Errorf("pppoe server %s: expected local, first and 1-4096 sessions", p.Interface)
 			}
 			if p.IPv6 {
@@ -99,31 +126,95 @@ func validatePPPoE(entries []PPPoEConfig) error {
 	return nil
 }
 
-func (p PPPoEConfig) line() string {
-	if p.Role == "server" {
-		s := fmt.Sprintf("pppoe server %s %s %s %d", p.Interface, p.Local, p.First, p.Sessions)
-		if p.IPv6Pool != "" {
-			s += " ipv6 " + p.IPv6Pool
-			if p.PDPool != "" {
-				s += fmt.Sprintf(" pd %s %d", p.PDPool, p.PDLength)
-			}
+// The renderer prints global concentrators first, then clients in interface
+// order. Canonicalize that order for JSON and legacy one-line clients too.
+func (c *Config) normalizePPPoE() error {
+	if _, err := c.pppSessions(); err != nil {
+		return err
+	}
+	sort.SliceStable(c.PPPoE, func(i, j int) bool {
+		a, b := c.PPPoE[i], c.PPPoE[j]
+		if a.Role != b.Role {
+			return a.Role == "server"
 		}
-		return s
+		return ifaceLess(a.Device, b.Device)
+	})
+	for i := range c.PPPoE {
+		p := &c.PPPoE[i]
+		if p.Role == "client" && p.VRF != "" {
+			c.ensureInterface(p.Device).VRF = p.VRF
+			p.VRF = ""
+		}
 	}
-	s := "pppoe client " + p.Interface + " " + p.Device + " " + p.Username
-	if p.IPv6 {
-		s += " ipv6"
+	return nil
+}
+
+func (p PPPoEConfig) serverLine() string {
+	s := fmt.Sprintf("pppoe server %s %s %s %d", p.Interface, p.Local, p.First, p.Sessions)
+	if p.IPv6Pool != "" {
+		s += " ipv6 " + p.IPv6Pool
+		if p.PDPool != "" {
+			s += fmt.Sprintf(" pd %s %d", p.PDPool, p.PDLength)
+		}
 	}
-	if p.DefaultRoute {
-		s += " default-route"
+	if p.VRF != "" {
+		s += " vrf " + p.VRF
 	}
 	return s
+}
+
+func (p PPPoEConfig) clientLines() []string {
+	lines := []string{"source interface " + p.Interface, "ppp chap hostname " + p.Username}
+	if p.IPv6 {
+		lines = append(lines, "ppp ipv6")
+	}
+	if p.DefaultRoute {
+		lines = append(lines, "ppp default-route")
+	}
+	if p.RejectDNS {
+		lines = append(lines, "ppp reject-dns")
+	}
+	return lines
+}
+
+func pppoeInterfaceGrammar() []*cliNode {
+	apply := func(f func(*PPPoEConfig, string)) func(*iosB, []string) error {
+		return func(b *iosB, t []string) error {
+			if b.dialers == nil {
+				b.dialers = map[string]int{}
+			}
+			i, ok := b.dialers[b.iface]
+			if !ok {
+				i = len(b.c.PPPoE)
+				b.dialers[b.iface] = i
+				b.c.PPPoE = append(b.c.PPPoE, PPPoEConfig{Role: "client", Device: b.iface})
+			}
+			f(&b.c.PPPoE[i], t[len(t)-1])
+			return nil
+		}
+	}
+	return []*cliNode{
+		kw("source", "PPPoE transport", kw("interface", "Ethernet or VLAN port", param("WORD", "Source interface").set(apply(func(p *PPPoEConfig, v string) { p.Interface = v })))),
+		kw("ppp", "PPP client options",
+			kw("chap", "CHAP authentication", kw("hostname", "Local CHAP identity", param("WORD", "Username").set(apply(func(p *PPPoEConfig, v string) { p.Username = v })))),
+			kw("ipv6", "Negotiate IPv6CP and accept SLAAC").set(apply(func(p *PPPoEConfig, _ string) { p.IPv6 = true })),
+			kw("default-route", "Install negotiated defaults").set(apply(func(p *PPPoEConfig, _ string) { p.DefaultRoute = true })),
+			kw("reject-dns", "Ignore provider DNS").set(apply(func(p *PPPoEConfig, _ string) { p.RejectDNS = true }))),
+	}
 }
 
 func pppoeGrammar() *cliNode {
 	apply := func(b *iosB, t []string) error {
 		p := PPPoEConfig{Role: t[1], Interface: t[2]}
+		if len(t) >= 7 && t[len(t)-2] == "vrf" {
+			p.VRF = t[len(t)-1]
+			t = t[:len(t)-2]
+		}
 		if p.Role == "client" {
+			if len(t) > 5 && t[len(t)-1] == "reject-dns" {
+				p.RejectDNS = true
+				t = t[:len(t)-1]
+			}
 			p.Device = t[3]
 			p.Username = t[4]
 			p.IPv6 = len(t) > 5 && t[5] == "ipv6"
@@ -143,12 +234,14 @@ func pppoeGrammar() *cliNode {
 		b.c.PPPoE = append(b.c.PPPoE, p)
 		return nil
 	}
-	route := kw("default-route", "Request a default route").set(apply).many().key(3)
-	v6 := kw("ipv6", "Negotiate IPv6CP and accept SLAAC", route).set(apply).many().key(3)
-	user := param("WORD", "CHAP username", v6, route).set(apply).many().key(3)
-	pd := kw("pd", "DHCPv6 prefix delegation", param("WORD", "Delegation pool", param("<32-64>", "Delegated prefix length").set(apply).many().key(3)))
-	pool := param("WORD", "IPv6 pool with one /64 per session", pd).set(apply).many().key(3)
-	count := param("<1-4096>", "Maximum sessions", kw("ipv6", "Advertise IPv6 prefixes", pool)).set(apply).many().key(3)
+	vrf := kw("vrf", "Routing table for PPP sessions", param("WORD", "VRF name").set(apply).many().key(3))
+	reject := kw("reject-dns", "Ignore provider DNS", vrf).set(apply).many().key(3)
+	route := kw("default-route", "Request a default route", reject, vrf).set(apply).many().key(3)
+	v6 := kw("ipv6", "Negotiate IPv6CP and accept SLAAC", route, reject, vrf).set(apply).many().key(3)
+	user := param("WORD", "CHAP username", v6, route, reject, vrf).set(apply).many().key(3)
+	pd := kw("pd", "DHCPv6 prefix delegation", param("WORD", "Delegation pool", param("<32-64>", "Delegated prefix length", vrf).set(apply).many().key(3)))
+	pool := param("WORD", "IPv6 pool with one /64 per session", pd, vrf).set(apply).many().key(3)
+	count := param("<1-4096>", "Maximum sessions", kw("ipv6", "Advertise IPv6 prefixes", pool), vrf).set(apply).many().key(3)
 	return kw("pppoe", "PPP over Ethernet",
 		kw("client", "Dial a concentrator", param("WORD", "Ethernet interface", param("WORD", "PPP device name", user))),
 		kw("server", "Accept subscribers", param("WORD", "Ethernet interface", param("A.B.C.D", "Local address", param("A.B.C.D", "First subscriber address", count)))))

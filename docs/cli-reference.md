@@ -290,16 +290,22 @@ the API. Commands that take a VRF also accept `vrf NAME` (for example `show ip r
 | `show wireguard mesh` | Check local site advertisement |
 | `show wireguard mesh paths` | Show WireGuard path health and AllowedIPs |
 | `show wireguard mesh sites` | Show every known site with certificate expiry |
-| `show pppoe` | PPPoE workers and kernel sessions |
+| `show pppoe` | Helper state, session IDs and peer MACs grouped by source Ethernet or VLAN port |
 
 ## Home-router services
 
 | Command | Shows |
 |---|---|
 | `show firewall` | Firewall and NAT ruleset |
-| `show wan` | Internet uplink status |
+| `show wan` | WAN address, gateway, DNS and delegated prefix state when configured |
 | `show dns` | DNS forwarder status |
 | `show dhcp binding` | DHCP address bindings |
+
+For [PPPoE](configuration.md#pppoe), `show pppoe` identifies the source
+port. Use `show running-config` to find its dial interface. On Linux,
+`ip route show vrf blue` and `ip -6 route show vrf blue` include PPP defaults
+installed outside the router RIB. Check a DHCPv4 gateway with
+`show ip route vrf blue`.
 
 ## Other
 
@@ -311,7 +317,7 @@ the API. Commands that take a VRF also accept `vrf NAME` (for example `show ip r
 
 ## HTTP API
 
-All endpoints are on `127.0.0.1:8179`. `GET` returns JSON. Most accept `?vrf=NAME`. A `POST`
+All endpoints are on `127.0.0.1:8179`. `GET` returns JSON. Use `?vrf=NAME` for routing and BGP queries. DHCP, WAN and PPPoE status span the router. A `POST`
 needs the header `X-Requested-With: bgprouter`.
 
 | Endpoint | Returns |
@@ -338,7 +344,10 @@ needs the header `X-Requested-With: bgprouter`.
 | `/api/pim` | PIM neighbors, RPs and multicast routes (404 when PIM is off) |
 | `/api/dhcp/leases` | DHCPv4 leases |
 | `/api/dhcp6/leases` | DHCPv6 address leases |
-| `/api/pppoe` | PPPoE workers and kernel sessions |
+| `/api/pppoe` | PPPoE workers and kernel sessions by source port |
+| `/api/wan` | WAN status including DHCPv6-PD, or 404 when unconfigured |
+| `/api/dns` | DNS forwarder status, or 404 when unconfigured |
+| `/api/ra` | Router advertisement status, or 404 when unconfigured |
 | `/api/firewall` | Firewall, NAT and port-forward state |
 | `/api/ssh` | SSH server status |
 | `/api/wgmesh/status` | WireGuard mesh: the local advertisement and why it is idle |

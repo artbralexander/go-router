@@ -124,10 +124,25 @@ func (c *cliCtx) configure() error {
 		if done {
 			return err
 		}
-		if s.dirty && !s.pendingInput() {
+		if s.dirty && !s.pendingInput() && !s.incompleteDialer() {
 			s.flush()
 		}
 	}
+}
+
+// A dialer needs both the transport and CHAP identity. Keep a partially
+// typed pair local until it is complete or the operator leaves the block.
+func (s *cfgSession) incompleteDialer() bool {
+	if s.mode() != modeIf {
+		return false
+	}
+	var source, user, ppp bool
+	for _, l := range *s.container() {
+		source = source || strings.HasPrefix(l.text, "source interface ")
+		user = user || strings.HasPrefix(l.text, "ppp chap hostname ")
+		ppp = ppp || strings.HasPrefix(l.text, "ppp ")
+	}
+	return (source || ppp) && !(source && user)
 }
 
 // handle runs one configuration-mode line; done ends the session.

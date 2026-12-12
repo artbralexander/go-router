@@ -318,7 +318,8 @@ type InterfaceConf struct {
 	Addresses   []string `json:"addresses,omitempty"` // CIDR, IPv4 and IPv6
 	VRF         string   `json:"vrf,omitempty"`       // "vrf forwarding NAME"
 	// VLANID is the dot1q tag of a subinterface (eth1.100); 0 means the name's suffix.
-	VLANID int `json:"vlan_id,omitempty"`
+	VLANID int        `json:"vlan_id,omitempty"`
+	GRE    *GREConfig `json:"gre,omitempty"`
 }
 
 // vlan is the 802.1Q id a subinterface carries.
@@ -362,7 +363,7 @@ func parseConfig(data []byte) (*Config, error) {
 	if err != nil || !c.routerID.Is4() {
 		return nil, fmt.Errorf("router_id must be an IPv4 address, got %q", c.RouterID)
 	}
-	if err := validatePPPoE(c.PPPoE); err != nil {
+	if err := c.normalizePPPoE(); err != nil {
 		return nil, err
 	}
 	if m := c.MPLS; m != nil {
@@ -496,6 +497,9 @@ func (c *Config) validateServices() error {
 	default:
 		return fmt.Errorf("interface_naming must be cisco or linux, got %q", c.InterfaceNaming)
 	}
+	if err := validateGRE(c); err != nil {
+		return err
+	}
 	for i, ic := range c.Interfaces {
 		if err := validIfname(ic.Name); err != nil {
 			return fmt.Errorf("interfaces[%d]: %w", i, err)
@@ -579,6 +583,7 @@ func (c *Config) validateServices() error {
 				}
 				w.Mode = "pppoe"
 				w.pppParent = p.Interface
+				w.rejectDNS = p.RejectDNS
 			}
 		}
 		if err := w.validate(); err != nil {

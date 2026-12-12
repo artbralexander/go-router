@@ -2,6 +2,7 @@ package main
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -43,5 +44,52 @@ func TestPPPoEValidation(t *testing.T) {
 		if _, err := parseIOS("router-id 192.0.2.1\npppoe " + line + "\n"); err == nil {
 			t.Errorf("accepted %s", line)
 		}
+	}
+}
+
+func TestPPPoEInterface(t *testing.T) {
+	const base = "router-id 192.0.2.1\nvrf definition blue\n!\n"
+	const block = `interface pppoe0
+ vrf forwarding blue
+ source interface eth0
+ ppp chap hostname alice
+ ppp ipv6
+ ppp default-route
+ ppp reject-dns
+`
+	for _, input := range []string{block, "pppoe client eth0 pppoe0 alice ipv6 default-route reject-dns vrf blue\n"} {
+		c, err := parseIOS(base + input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := renderIOS(c)
+		if strings.Contains(text, "pppoe client ") || !strings.Contains(text, block) {
+			t.Fatal(text)
+		}
+		d, err := parseIOS(text)
+		if err != nil || !reflect.DeepEqual(c.PPPoE, d.PPPoE) || !reflect.DeepEqual(c.Interfaces, d.Interfaces) {
+			t.Fatal(text, err)
+		}
+	}
+	for _, bad := range []string{" source interface eth0", " ppp chap hostname alice", " source interface pppoe0\n ppp chap hostname alice", " source interface eth0\n ppp chap hostname alice\n!\npppoe client eth1 pppoe0 bob"} {
+		if _, err := parseIOS(base + "interface pppoe0\n" + bad + "\n"); err == nil {
+			t.Errorf("accepted %s", bad)
+		}
+	}
+}
+
+func TestCLIPPPoEInterface(t *testing.T) {
+	e := newE2ERig(t, "router-id 192.0.2.1\n")
+	e.mustApply(t, "interface pppoe0", "source interface eth0", "ppp chap hostname alice", "ppp reject-dns", "end")
+	if p := e.r.config().PPPoE[0]; !p.RejectDNS || p.Interface != "eth0" || p.Username != "alice" {
+		t.Fatal(p)
+	}
+	e.mustApply(t, "interface pppoe0", "source interface Gi0/0/1.7", "no ppp reject-dns", "ppp default-route", "end")
+	if p := e.r.config().PPPoE[0]; p.RejectDNS || p.Interface != "eth1.7" || !p.DefaultRoute {
+		t.Fatal(p)
+	}
+	e.mustApply(t, "no interface pppoe0", "end")
+	if len(e.r.config().PPPoE) != 0 {
+		t.Fatal("client still present")
 	}
 }

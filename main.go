@@ -168,7 +168,7 @@ func run(cfg *Config, cfgPath string) (bool, error) {
 		defer signal.Stop(hup)
 	}
 	r.mrib.connected = vrfConnectedFilter(cfg)
-	go r.mrib.runConnected(ctx.Done())
+
 	defer r.mrib.Close()
 
 	errc := make(chan error, 16+2*len(cfg.VRFs))
@@ -184,13 +184,12 @@ func run(cfg *Config, cfgPath string) (bool, error) {
 	if err := applyL2(cfg); err != nil {
 		slog.Warn("layer 2 configuration incomplete", "proto", "l2", "err", err)
 	}
-	for _, ic := range cfg.Interfaces {
-		for _, a := range ic.Addresses {
-			if err := addrReplace(ic.Name, netip.MustParsePrefix(a), 0, 0); err != nil {
-				slog.Warn("interface address", "if", ic.Name, "addr", a, "err", err)
-			}
-		}
+	dp, stopLinks, err := startRouterLinks(cfg)
+	if err != nil {
+		return fail(err)
 	}
+	defer stopLinks()
+	go r.mrib.runConnected(ctx.Done())
 	for _, sr := range cfg.StaticRoutes {
 		d := sr.Distance
 		if d == 0 {
@@ -233,7 +232,7 @@ func run(cfg *Config, cfgPath string) (bool, error) {
 		return fail(err)
 	}
 	defer func() { cancel(); stopMPLS() }()
-	stopVRFs, err := r.startVRFs(ctx, cfg, errc)
+	stopVRFs, err := r.startVRFs(ctx, cfg, errc, dp)
 	if err != nil {
 		return fail(err)
 	}
@@ -305,7 +304,11 @@ func run(cfg *Config, cfgPath string) (bool, error) {
 		go func() { errc <- r.dhcp.Run(ctx) }()
 	}
 	if len(cfg.PPPoE) > 0 {
-		workers, stop, err := startPPPoE(ctx, cfg.PPPoE)
+		entries, err := cfg.pppSessions()
+		if err != nil {
+			return fail(err)
+		}
+		workers, stop, err := startPPPoE(ctx, entries)
 		if err != nil {
 			return false, err
 		}
@@ -371,7 +374,7 @@ func run(cfg *Config, cfgPath string) (bool, error) {
 		go func() { errc <- r.ra.Run(ctx) }()
 	}
 	if cfg.WAN != nil {
-		r.wan = newWAN(cfg.WAN, r.mrib)
+		r.wan = r.newRouterWAN(cfg)
 		if r.dns != nil {
 			r.wan.onDNS = r.dns.SetUpstreams
 		}

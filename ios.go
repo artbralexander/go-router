@@ -62,6 +62,7 @@ type iosB struct {
 	bgpAF     string                     // current address family (ipv4, ipv6, evpn)
 	pool      int                        // current "ip dhcp pool" index
 	vni       int                        // current "vni" index
+	dialers   map[string]int
 	pdHint    int
 	autocfg   map[string]bool
 	pdLAN     []PDLANConf
@@ -181,14 +182,16 @@ func maskString(bits int) string { return maskOf(bits).String() }
 
 // ---------------------------------------------------------------- model helpers
 
-func (b *iosB) ifConf(name string) *InterfaceConf {
-	for i := range b.c.Interfaces {
-		if b.c.Interfaces[i].Name == name {
-			return &b.c.Interfaces[i]
+func (b *iosB) ifConf(name string) *InterfaceConf { return b.c.ensureInterface(name) }
+
+func (c *Config) ensureInterface(name string) *InterfaceConf {
+	for i := range c.Interfaces {
+		if c.Interfaces[i].Name == name {
+			return &c.Interfaces[i]
 		}
 	}
-	b.c.Interfaces = append(b.c.Interfaces, InterfaceConf{Name: name})
-	return &b.c.Interfaces[len(b.c.Interfaces)-1]
+	c.Interfaces = append(c.Interfaces, InterfaceConf{Name: name})
+	return &c.Interfaces[len(c.Interfaces)-1]
 }
 
 // ifRef splits an interface reference: a name, or an address (interface owning it).
@@ -847,6 +850,7 @@ func buildIOSGrammar() map[string]*cliNode {
 		return func(b *iosB, t []string) error { f(b.raIf(b.iface), t); return nil }
 	}
 	g[modeIf] = kw("", "",
+		greGrammar(),
 		kw("vrf", "VPN Routing/Forwarding parameters on the interface",
 			kw("forwarding", "Configure forwarding table",
 				param("WORD", "VRF name").set(func(b *iosB, t []string) error {
@@ -1835,6 +1839,7 @@ func buildIOSGrammar() map[string]*cliNode {
 	g[modeIf].children = append(g[modeIf].children, mplsInterface())
 	g[modeGlobal].children = append(g[modeGlobal].children, l2Global()...)
 	g[modeIf].children = append(g[modeIf].children, l2Interface()...)
+	g[modeIf].children = append(g[modeIf].children, pppoeInterfaceGrammar()...)
 	g[modeVLAN] = l2VLANMode()
 	addWGMeshGrammar(g)
 	return g
@@ -1900,7 +1905,7 @@ func fwRuleChains() []*cliNode {
 		}},
 		{"proto", "Protocol", func(ch []*cliNode) []*cliNode {
 			var out []*cliNode
-			for _, pr := range []string{"tcp", "udp", "icmp", "icmpv6"} {
+			for _, pr := range []string{"tcp", "udp", "icmp", "icmpv6", "gre"} {
 				out = append(out, kw(pr, strings.ToUpper(pr), ch...).set(apply).many())
 			}
 			return out
@@ -2091,6 +2096,12 @@ func (b *iosB) inVRFBGP(f func() error) error {
 
 func (b *iosB) finish() error {
 	c := b.c
+	for dev, i := range b.dialers {
+		p := c.PPPoE[i]
+		if p.Interface == "" || p.Username == "" {
+			return fmt.Errorf("interface %s: PPPoE needs source interface and ppp chap hostname", dev)
+		}
+	}
 	if c.BGP != nil {
 		for name, g := range b.groups {
 			if c.BGP.PeerGroups == nil {
@@ -2218,7 +2229,9 @@ func renderIOSLinux(c *Config) string {
 
 	renderL2Global(w, sep, c.L2)
 	for _, p := range c.PPPoE {
-		w(0, "%s", p.line())
+		if p.Role == "server" {
+			w(0, "%s", p.serverLine())
+		}
 	}
 	sep()
 
@@ -2299,6 +2312,11 @@ func renderIOSLinux(c *Config) string {
 		if ic.VRF != "" {
 			add(ic.Name, "vrf forwarding "+ic.VRF)
 		}
+		if ic.GRE != nil {
+			for _, line := range ic.GRE.lines() {
+				add(ic.Name, line)
+			}
+		}
 		if ic.VLANID != 0 {
 			add(ic.Name, fmt.Sprintf("encapsulation dot1q %d", ic.VLANID))
 		}
@@ -2317,6 +2335,13 @@ func renderIOSLinux(c *Config) string {
 				add(ic.Name, line)
 			} else {
 				add(ic.Name, "ipv6 address "+p.String())
+			}
+		}
+	}
+	for _, p := range c.PPPoE {
+		if p.Role == "client" {
+			for _, line := range p.clientLines() {
+				add(p.Device, line)
 			}
 		}
 	}

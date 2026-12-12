@@ -66,12 +66,16 @@ func parseRTs(list ...[]string) ([]uint64, error) {
 	return out, nil
 }
 
+func (v *VRFConfig) tableID(i int) uint32 {
+	if v.Table != 0 {
+		return v.Table
+	}
+	return 1001 + uint32(i)
+}
+
 // params derives the effective settings of the i-th VRF.
 func (v *VRFConfig) params(i int, asn uint32, routerID netip.Addr) (*vrfParams, error) {
-	p := &vrfParams{table: v.Table, label: v.Label}
-	if p.table == 0 {
-		p.table = 1000 + uint32(i) + 1
-	}
+	p := &vrfParams{table: v.tableID(i), label: v.Label}
 	if p.label == 0 {
 		p.label = 1000 + uint32(i)
 	}
@@ -214,11 +218,37 @@ func (c *Config) validateVRFs() error {
 		}
 	}
 	for _, ic := range c.Interfaces {
+		if ic.GRE != nil && ic.GRE.VRF != "" && !names[ic.GRE.VRF] {
+			return fmt.Errorf("interface %s: undefined tunnel vrf %q", ic.Name, ic.GRE.VRF)
+		}
 		if ic.VRF != "" && !names[ic.VRF] {
 			return fmt.Errorf("interface %s: vrf %q is not defined", ic.Name, ic.VRF)
 		}
 	}
+	for _, p := range c.PPPoE {
+		if p.VRF != "" && !names[p.VRF] {
+			return fmt.Errorf("pppoe %s: undefined vrf %q", p.Interface, p.VRF)
+		}
+	}
 	return nil
+}
+
+func (c *Config) interfaceVRF(name string) string {
+	for _, ic := range c.Interfaces {
+		if ic.Name == name {
+			return ic.VRF
+		}
+	}
+	return ""
+}
+
+func (c *Config) dialDevice(name string) bool {
+	for _, p := range c.PPPoE {
+		if p.Role == "client" && p.Device == name {
+			return true
+		}
+	}
+	return false
 }
 
 // vrfBGPConfig builds the BGP instance configuration of a VRF.

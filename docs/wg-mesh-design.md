@@ -45,7 +45,7 @@ with the project's rules. Both shape everything after them.
 | BGP speaker | One implementation: 4-byte ASN, MP-BGP (IPv4/IPv6 unicast, VPNv4/VPNv6, L2VPN EVPN), ADD-PATH, route reflection, peer groups, `local-as`, `next-hop-self`, conditional advertisement. | `bgp.go`, `bgp_rib.go`, `bgp_msg.go` |
 | Unknown attributes | Unknown optional-transitive attributes are kept and re-sent with the Partial bit set. Unknown non-transitive attributes are dropped. | `bgp_msg.go` (`pathAttrs.Unknown`) |
 | RFC 9012 | Only the Encapsulation extended community (VXLAN for EVPN). There is no codec for the Tunnel Encapsulation attribute (type 23). | `evpn_msg.go` |
-| VRFs | Linux VRF device and table per VRF, a RIB and a BGP instance per VRF. The leaker imports and exports VPNv4/VPNv6 by RT, with import and export route-maps. Addresses are re-applied after enslaving, so the enslave-strips-addresses gotcha is already handled for VRF member interfaces. | `vrf.go`, `vrf_config.go` |
+| VRFs | Linux VRF device and table per VRF, a RIB and a BGP instance per VRF. The leaker imports and exports VPNv4/VPNv6 by RT, with import and export route-maps. The router assigns configured addresses after attaching the interface to its VRF. | `vrf.go`, `vrf_config.go` |
 | Labels | **One label per VRF** (default 1000 + position). There is a `label -> pop, look up in VRF` entry, and imported VPN routes get `encap mpls LABEL via NH`. If the kernel has no MPLS, the routes stay in the RIB without being programmed. | `vrf.go`, `sys_linux.go`, `netlink_msg.go` |
 | Transit | Paths imported into a VRF are **never exported again**: there is no transit between PEs. Section 7 has to change this. | `vrf.go` |
 | Netlink | Hand-written rtnetlink: links (vrf, vxlan, bridge), addresses, routes with MPLS lwtunnel encap, MPLS routes. **No generic netlink**, so no WireGuard family yet. | `sys_linux.go`, `dp_linux.go`, `netlink_msg.go` |
@@ -1190,7 +1190,7 @@ be bound to another VRF today. The nft fence gives the same guarantee for forwar
 | Item | Today | Needed |
 |---|---|---|
 | `interface LoopbackN` | not mapped | dummy device `loopbackN` (`lo` is left alone), with addresses; name mapping in `iface_names.go` |
-| `interface DialerN`, `ip address negotiated` | PPPoE exists as WAN mode `pppoe` | map `Dialer0` to the WAN PPPoE interface (`ppp0`); `negotiated` = address from PPP |
+| `interface DialerN`, `ip address negotiated` | [PPPoE](configuration.md#pppoe) uses `source interface` on the dial interface and negotiates IPv4 automatically | accept `ip address negotiated` as an explicit spelling |
 | `address-family ipv4\|ipv6` under `vrf definition` with per-family RTs | route targets are flat (one list for both families) | per-family import/export RTs in the model, with the grammar, rendering and round trip. The flat form stays accepted. |
 | `mpls label range A B` | fixed per-VRF labels from 1000 | label allocator range; per-VRF labels are taken from it unless set with `mpls label` |
 | `mpls ip` on an interface | none | sets `net.mpls.conf.<if>.input=1`. **LDP is not implemented** (see 17.5). |

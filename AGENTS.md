@@ -20,12 +20,63 @@ cd ../bgprouter-<feature>                                     # work, test and c
 - One feature per branch. Do not mix unrelated changes, and do not edit `main` directly
   while a feature is in progress.
 - Commit small and often on the branch. Run the checks below before you merge.
-- Merge into `main` only when the checks pass and the user wants it. Do not push to `main`
-  unasked while a feature is unfinished.
+- Merge into `main` only when the checks pass and the user wants it.
+- Always run `git push origin main` after merging into `main` or committing directly
+  to `main`. No separate push request is needed. Verify that the push succeeded.
 - When the branch is merged, remove it: `git worktree remove ../bgprouter-<feature>` and
   `git branch -d <feature>`.
 - Do not touch another agent's worktree or branch.
 - Small fixes and documentation-only changes may go straight to `main` when the user asks.
+
+## Give each worktree its own test environment
+
+A worktree keeps your source apart, but not the Docker that runs it. The lab has a fixed
+project name (`bgplab`), fixed container names, fixed subnets and a fixed image tag
+(`bgplab-gorouter`). On the shared daemon, `docker compose up` from one worktree replaces
+the containers another agent is testing against, and `vm/build.sh` can package another
+branch's binary.
+
+**So run every lab, and everything that builds or reuses a lab image, inside a private
+Docker daemon named after your worktree.** It has its own containers, images and
+networks. In Git Bash, from your worktree:
+
+```sh
+export MSYS_NO_PATHCONV=1
+lab=$(basename "$PWD")-dind
+
+# once per branch
+docker run -d --name $lab --privileged -e DOCKER_TLS_CERTDIR= docker:dind
+until docker exec $lab docker info >/dev/null 2>&1; do sleep 2; done
+docker exec $lab apk add -q bash
+# optional, saves downloads: pass images the host already has
+docker save quay.io/frrouting/frr:10.2.1 golang:1.24-alpine alpine:3.21 | docker exec -i $lab docker load
+
+# after every change: copy the source (uncommitted files too), then test the copy
+git ls-files -co --exclude-standard -z | tar --null -T - -c |
+  docker exec -i $lab sh -c 'rm -rf /src && mkdir /src && tar x -C /src'
+# --force-recreate: running containers still hold the config files of the previous copy
+docker exec $lab sh -c 'cd /src && docker compose up -d --build --force-recreate && bash lab/verify.sh'
+
+# VM image, when needed
+# build the lab image first: vm/build.sh reuses an existing one, even if it is stale
+docker exec $lab sh -c 'cd /src && docker compose build && bash vm/build.sh'
+mkdir -p vm/out && docker cp $lab:/src/vm/out/. vm/out/
+
+# when the branch is merged
+docker rm -f -v $lab
+```
+
+- Run the other labs under `lab/` the same way. Use `docker exec $lab ...` for the
+  `docker logs` and `docker exec` debugging commands below.
+- Do not run `docker compose up`, `down` or `restart`, `lab/verify.sh` or `vm/build.sh`
+  against the host daemon, unless the user asks you to start the lab there for their own use.
+- Anything you do start on the host daemon gets your worktree's name in its container,
+  image and volume names. Never use a fixed name that another agent could also use.
+- Remove or stop only what you started. For compose containers, this shows the owner:
+  `docker ps --format '{{.Names}} {{.Label "com.docker.compose.project.working_dir"}}'`.
+- The CPU is still shared. A timing-sensitive check can fail while another lab is running,
+  so rerun it before you treat it as a bug.
+- `go test` and unnamed `docker run --rm` containers need no private daemon.
 
 ## Document every feature
 
@@ -79,6 +130,9 @@ go vet . && GOOS=linux go vet .  # both platforms
 go test -count=1 .               # about 7 s
 docker compose up -d --build && bash lab/verify.sh   # when protocol or dataplane code changed
 ```
+
+Run the lab command in your worktree's
+[private Docker daemon](#give-each-worktree-its-own-test-environment).
 
 [Running the tests](#running-the-tests) below covers each layer in detail.
 
@@ -144,7 +198,8 @@ regenerates every config. Rules learned the hard way:
 
 ### The lab
 
-**Start or refresh it:**
+**Start or refresh it** (run these in your
+[private Docker daemon](#give-each-worktree-its-own-test-environment), not on the host):
 
 ```sh
 docker compose up -d --build                 # after Go or lab file changes (rebuilds go-router)
@@ -258,7 +313,9 @@ which breaks TCP MD5 on kernels that have MPTCP.
 | [ldp.go](ldp.go), [ldp_pkt.go](ldp_pkt.go), [ldp_sock_linux.go](ldp_sock_linux.go), [mpls.go](mpls.go), [mpls_config.go](mpls_config.go), [mpls_setup.go](mpls_setup.go), [label.go](label.go), [ios_mpls.go](ios_mpls.go), [cli_mpls.go](cli_mpls.go) | MPLS and LDP, see [docs/mpls.md](docs/mpls.md): engine and codec, label forwarding table, kernel setup, and label push in the RIB. LDP publishes an atomic label snapshot that the RIB reads with its lock held, so LDP must never call the RIB while holding its own lock in a way the RIB could wait on. Lab: `lab/mpls/run.sh` (QEMU). |
 | [lldp.go](lldp.go), [lldp_pkt.go](lldp_pkt.go), [lldp_sock_linux.go](lldp_sock_linux.go) | LLDP agent, TLV codec, AF_PACKET socket. |
 | [rstp.go](rstp.go), [rstp_pkt.go](rstp_pkt.go), [rstp_agent.go](rstp_agent.go), [rstp_linux.go](rstp_linux.go) | RSTP (802.1w): pure engine (tests wire several into a network), BPDU codec, agent that drives it from sysfs and sets kernel port states. Needs a real kernel (`stp_state 2`); lab in `lab/rstp` boots the VM image under QEMU. |
+| [gre.go](gre.go), [gre_test.go](gre_test.go), [lab/gre.sh](lab/gre.sh) | GRE interface grammar, validation, Linux iproute2 lifecycle, unit and dual-stack traffic tests. |
 | [iface_names.go](iface_names.go) | Cisco/Linux interface name mapping at the text boundary (`parseIOS`/`renderIOS`, CLI JSON); dot1q subinterfaces `ethN.M`. |
+| [lab/vrf-access.sh](lab/vrf-access.sh) | DHCP, GRE and PPPoE traffic across separate transport and service VRFs. |
 | dhcp, dns, ra, wan, firewall `.go` | Home-router services. |
 
 ## How things fit together

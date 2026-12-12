@@ -27,7 +27,11 @@ document explains how its parts fit together; the per-file code map is in
 ```
 
 - **Startup.** `main` loads the configuration and calls `run()`, which builds everything
-  and blocks.
+  and blocks. After Layer 2 setup, `startRouterLinks` creates all VRF devices
+  before GRE so a tunnel can reference any transport VRF. It attaches interfaces
+  and assigns addresses before the connected route scans start. `startVRFs`
+  builds the per-VRF routing instances. The WAN uses its interface's RIB.
+  PPP links appear later, so pppd attaches them before address negotiation.
 - **Restart.** A non-policy configuration change makes `run()` return with "reload";
   `main` then loads the new file and calls `run()` again. If `run()` fails, `main` falls
   back to `<config>.bak` once.

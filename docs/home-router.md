@@ -5,6 +5,15 @@ address from the ISP, numbers the LAN, hands out addresses, answers DNS, and run
 stateful firewall with NAT. The syntax is in [configuration.md](configuration.md#home-router-services);
 [ios_test.go](../ios_test.go) (`homeRouterIOS`) is a complete example.
 
+## Services in VRFs
+
+Apply `vrf forwarding NAME` to each WAN or LAN interface. DHCPv4 and
+DHCPv6 pools follow their named LAN. The single WAN client installs its
+IPv4 gateway in its own VRF. Its DHCPv6 client requests a delegated prefix
+(IA_PD). The Ethernet DHCPv6 server leases individual addresses (IA_NA).
+Keep delegated LANs in the WAN or PPP session VRF unless you provide
+routing between tables. DNS forwarding remains a shared service.
+
 ## PPPoE
 
 The [PPPoE commands](configuration.md#pppoe) use the Linux PPPoE and PPP
@@ -14,6 +23,11 @@ images include Alpine's `ppp-pppoe` and `rp-pppoe` packages. On other hosts
 install compatible helpers and enable the `pppoe` kernel module. Containers
 need `/dev/ppp`, NET_ADMIN and NET_RAW. Bring up the Ethernet interface or
 configure the VLAN before dialing.
+
+On the dial interface, `source interface eth0` selects the physical port
+directly. Set `ppp chap hostname` to the client name in the CHAP file.
+Use `ppp ipv6` for IPv6CP, `ppp default-route` for defaults and
+`ppp reject-dns` to ignore ISP DNS. Each option is independent.
 
 Create `/etc/ppp/chap-secrets` on each endpoint, owned by root with mode 0600.
 For a client called `alice@example.net` connecting to a bgprouter server,
@@ -44,6 +58,12 @@ inherit them. Check `ip -6 addr show dev dial0` and `ip -6 route`.
 
 The client can request a kernel default route from pppd, which leaves an
 existing default route in place.
+For a named session VRF, pppd 2.5.1 runs a generated net-pre-up script
+before address negotiation on every connection. The client uses ip-up
+and ipv6-up scripts for requested defaults in that VRF. The scripts
+replace the corresponding system hooks and need an executable temporary
+directory. Subscriber PD routes and the client's discard route also use
+the session VRF. Discovery stays on the specified Ethernet or VLAN port.
 PPP routes are managed outside the router RIB. Configure forwarding, firewall
 and NAT separately as needed. Use the client's PPP device for egress rules.
 A full configuration reload stops the helpers and drops their sessions.
@@ -75,8 +95,9 @@ route prevents unused subnets from following the default route back to the
 concentrator. The more specific LAN routes take precedence.
 
 Check `show wan` or `GET /api/wan` on the subscriber for the PD state,
-prefix, expiry and numbered LANs. Use `ip -6 route` on the concentrator to
-verify the route through the correct PPP device. The PPPoE lab tests two
+prefix, expiry and numbered LANs. On the concentrator, verify
+the route through the subscriber device with `ip -6 route show vrf blue`
+for VRF `blue` or `ip -6 route` for the global table. The PPPoE lab tests two
 subscribers and hosts on their LANs before and after a server reload.
 
 ## WAN uplink ([wan.go](../wan.go))

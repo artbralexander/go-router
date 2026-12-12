@@ -416,7 +416,7 @@ func TestFirewallRejectsBadInput(t *testing.T) {
 		{Rules: []FWRule{{Action: "accept", In: `eth0" accept; flush ruleset; #`}}},
 		{Rules: []FWRule{{Action: "accept", DPort: "22"}}},
 		{Rules: []FWRule{{Action: "accept", Proto: "tcp", DPort: "70000"}}},
-		{Rules: []FWRule{{Action: "accept", Proto: "gre"}}},
+		{Rules: []FWRule{{Action: "accept", Proto: "gre", DPort: "47"}}},
 		{Rules: []FWRule{{Action: "allow"}}},
 		{Rules: []FWRule{{Chain: "prerouting", Action: "accept"}}},
 		{Rules: []FWRule{{Action: "accept", Src: "10.0.0.0/33"}}},

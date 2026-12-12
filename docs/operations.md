@@ -181,10 +181,42 @@ What the checks cover:
 - **VRFs:** type-5 routes with pings; VPNv4/VPNv6 exchange and import.
 - **Stability:** IS-IS LSPs stop changing.
 
+## VRF access lab
+
+Build with `docker build -t vrf-access-test .` and run the isolated
+DHCP, GRE and PPPoE test from the repository root on a Linux Docker host
+with PPP and VRF support.
+
+```sh
+docker run --rm --network none --privileged -v "$PWD/lab:/checks:ro" --entrypoint sh vrf-access-test /checks/vrf-access.sh
+```
+
+## GRE tunnels
+
+Linux needs GRE support, iproute2 and network administration privileges.
+A full reload briefly interrupts traffic as the daemon removes and recreates
+its tunnels. Shutdown and startup clean up GRE links marked with the alias
+`bgprouter:gre`. Reserve that alias for the daemon. An existing unmarked link
+with the requested name blocks startup. Check the logged `ip link` error.
+
+Check `show interfaces` and `ip -d link show Tunnel1` for the local state,
+then ping the peer's inner address. An up interface alone cannot establish
+peer reachability. To run the isolated dual-stack GRE test after building the
+lab image, run this from the repository root in Bash.
+
+```sh
+MSYS_NO_PATHCONV=1 docker run -i --rm --network none --cap-add NET_ADMIN --cap-add SYS_ADMIN \
+  --entrypoint sh bgplab-gorouter -s < lab/gre.sh
+```
+
 ## Troubleshooting
 
 | Symptom | Where to look |
 |---|---|
+| DHCP binds but traffic uses the wrong table | Check `ip link show master transit` and `ip route show vrf transit`. Startup fails if a configured VRF member cannot be attached. Check the interface name and creation order. |
+| PPP session missing from blue | Verify pppd supports net-pre-up-script, the temporary directory permits execution and `ip link show master blue` includes the dial device. Check both `ip route show vrf blue` and `ip -6 route show vrf blue`. |
+| GRE with a transport VRF has no replies | Check `ip route get 192.0.2.2 vrf transit` and `ip -d link show Tunnel1`. The tunnel's master selects the inner table. |
+| GRE up but no replies | Check `ip route get 192.0.2.2` for an underlay path, reverse the endpoints on the peer, match the keys and allow IP protocol 47. If only large packets fail, check the [tunnel MTU](configuration.md#point-to-point-gre). |
 | BGP session flaps with "UPDATE Message Error" | The peer's log says which attribute it rejected. Check the families both sides activate. |
 | An LDP neighbor is missing from `show mpls ldp discovery` | `mpls ip` on both ends, UDP 646 not filtered, and `show mpls interfaces` says operational. Targeted neighbors need `targeted` (or `targeted-hello accept`) on the far end too. |
 | Discovery works but the session never reaches `Oper` | The transport address (by default the LSR ID) must be reachable in the IGP and configured on a local interface. TCP 646 must pass, and both ends need the same password. Log lines: `session down`, `rejecting session: no hello adjacency`. |
@@ -198,6 +230,7 @@ What the checks cover:
 | A WireGuard mesh site is missing or marked stale | `show wireguard mesh sites` (is its certificate near expiry, is it stale?), `show wireguard mesh paths` (handshakes, probes), and the log for `discovery route rejected` (the reason says which check failed). A stale site is one no anchor vouches for: it stays only while a direct session to it is established. |
 | Direct sessions between mesh sites do not come up | `direct-peering` must be on at both ends, with a shared route target and a shared family; look for `unsupported capability` (the capability code differs) and check `max-sessions` at the far end. |
 | Mesh certificates are refused | Check the clock and `trust root-key` (or that every site holds the same `shared-secret key`); `show wireguard mesh sites` shows the serial and time left. |
+| A new PPPoE client is missing from running configuration | Enter both `source interface eth0` and `ppp chap hostname USER` under the dial interface. Use `show pppoe` to verify the source. |
 | A PPPoE session does not come up | `show pppoe` (worker state, kernel session), the log for the PPP negotiation, and that `/dev/ppp` exists (kernel PPP support). |
 | No DHCPv6 leases | `show ipv6 dhcp binding`; the LAN needs an `ipv6 dhcp pool` whose address range lies in the interface's on-link /64, and clients must ask for IA_NA (SLAAC-only hosts never appear). |
 | A saved configuration was rolled back | The log line after `configuration saved` gives the start error. The previous file is `<config>.bak`. |
