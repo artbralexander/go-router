@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/json"
@@ -44,6 +45,100 @@ func localSiteRig(t *testing.T) (*e2eRig, *keyStore, time.Time) {
 		}
 	}
 	return e, keys, now
+}
+
+// Pass a signed site through an anchor's real export policy and the BGP UPDATE
+// codec. The receiving site must still be able to verify the original signature.
+func TestWGSiteViaRouteServer(t *testing.T) {
+	e, keys, now := localSiteRig(t)
+	cfg := e.r.config()
+	m := cfg.WGMesh
+	site, err := m.localAdvert(keys, cfg.BGP.ASN, nil, nil, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := site.attr(m.tunnelType(), m.containerCode())
+	if err != nil {
+		t.Fatal(err)
+	}
+	anchor, src, _ := policyBGP(t, &PolicyConfig{}, NeighborConfig{})
+	src.peer.cfg.RemoteAS = cfg.BGP.ASN
+	prefix := netip.PrefixFrom(site.SiteID, site.SiteID.BitLen())
+	n := prefixNLRI(prefix)
+	anchor.addPath(src, n, &pathAttrs{
+		Origin: originIGP, NextHop: site.SiteID, TunnelEncap: raw,
+		ASPath: []asSegment{{asSequence, []uint32{cfg.BGP.ASN}}},
+	}, nil)
+	if anchor.dests[n] == nil || anchor.dests[n].best == nil {
+		t.Fatal("anchor lost the site route")
+	}
+	dst := &session{peer: &Peer{addr: ip("10.255.0.3"), cfg: NeighborConfig{RemoteAS: 4200000003, RouteServerClient: true}},
+		local4: ip("10.255.0.1"), families: src.families, adjOut: map[nlri]struct{}{}}
+	a := anchor.exportAttrs(dst, anchor.dests[n].best)
+	if a == nil {
+		t.Fatal("anchor suppressed the site route")
+	}
+	wire := encodeUpdate(&bgpUpdateMsg{Attrs: a, NLRI: []netip.Prefix{prefix}}, true)
+	u, err := decodeUpdate(wire[bgpHeaderLen:], true)
+	if err != nil || len(u.NLRI) != 1 || u.NLRI[0] != prefix || u.Attrs.NextHop != site.SiteID ||
+		u.Attrs.firstAS() != cfg.BGP.ASN || !bytes.Equal(u.Attrs.TunnelEncap, raw) {
+		t.Fatalf("site route changed during export: %v", err)
+	}
+	tlvs, err := decodeTunnelEncap(u.Attrs.TunnelEncap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := parseWGSite(tlvs, m.tunnelType(), m.containerCode())
+	if err != nil || got == nil || got.SiteID != u.NLRI[0].Addr() {
+		t.Fatalf("missing or mismatched site: %v", err)
+	}
+	cert, err := trustOf(testKey(11)).acceptSite(got, m.tunnelType(), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cert.checkASN(u.Attrs.firstAS()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestWGLocalEndpointSelection(t *testing.T) {
+	e, keys, now := localSiteRig(t)
+	cfg := e.r.config()
+	for _, tc := range []struct {
+		name, family, addresses, want string
+	}{
+		{"ipv4 stable order", "ipv4", "192.0.2.10 192.0.2.2", "192.0.2.2"},
+		{"ipv4 reordered", "ipv4", "192.0.2.2 192.0.2.10", "192.0.2.2"},
+		{"ipv6 dual stack", "ipv6", "192.0.2.1 fe80::1 2001:db8::5", "2001:db8::5"},
+		{"ipv4 unavailable", "ipv4", "2001:db8::1", ""},
+		{"link local", "ipv4", "169.254.1.1", ""},
+		{"loopback", "ipv4", "127.0.0.1", ""},
+		{"multicast", "ipv6", "ff02::1", ""},
+		{"unspecified", "ipv6", "::", ""},
+		{"mapped", "ipv6", "::ffff:192.0.2.1", ""},
+		{"zoned", "ipv6", "2001:db8::1%eth0", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := *cfg.WGMesh
+			m.Endpoints = []WGEndpointConf{{Family: tc.family, Mode: wgEndpointModeDynamic}}
+			m.ListenPort = 60000
+			var addrs []netip.Addr
+			for _, a := range strings.Fields(tc.addresses) {
+				addrs = append(addrs, netip.MustParseAddr(a))
+			}
+			s, err := m.localAdvert(keys, cfg.BGP.ASN, nil, addrs, now)
+			if tc.want == "" {
+				if err == nil || !strings.Contains(err.Error(), "no usable endpoint") {
+					t.Fatalf("expected no usable endpoint, got %v", err)
+				}
+				return
+			}
+			if err != nil || len(s.Endpoints) != 1 || s.Endpoints[0].Addr.String() != tc.want ||
+				s.Endpoints[0].Port != 60000 || s.Endpoints[0].LocalPort != 60000 {
+				t.Fatalf("expected %s port 60000, error %v", tc.want, err)
+			}
+		})
+	}
 }
 
 func TestWGLocalAdvertisement(t *testing.T) {

@@ -757,6 +757,27 @@ fingerprints (section 9.3).
 
 ## 12. Testing
 
+### Tests available now
+
+From the repository root, run `go test -count=1 -run 'WG|WireGuard|RouteServer|TunnelEncap' .`.
+`TestWGSiteViaRouteServer` passes a signed site through the anchor export policy
+and BGP UPDATE codec, then verifies the original site identity and certificate.
+It supplies the route directly to the test RIB. It does not start discovery sessions.
+
+For the Linux client, use PowerShell with Docker Desktop and a WireGuard-capable kernel.
+
+```powershell
+docker run --rm --network none --cap-add NET_ADMIN -v "${PWD}:/src:ro" -w /src golang:1.24 go test -count=1 -v -run '^TestWGKernel' .
+```
+
+Check that both tests print PASS. They can skip on hosts without WireGuard or
+network administration privileges. `TestWGKernel` covers device ownership, VRF
+attachment and large AllowedIPs updates. `TestWGKernelHandshake` configures two
+devices on loopback and checks the handshake time and bidirectional counters.
+This test needs no external network and does not exercise VRF payload forwarding.
+
+### Test plan
+
 | Layer | What | Where |
 |---|---|---|
 | Unit | Tunnel Encapsulation codec: encode/decode round trip, RFC 9012 malformed cases (truncated TLV, bad length, duplicate egress endpoint), unknown types skipped; **fuzz** (`testing.F`, stdlib) on decode, with re-encode of whatever decodes. | `tunnelencap_test.go` |
