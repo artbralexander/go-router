@@ -121,6 +121,7 @@ type LDP struct {
 	cursor    uint32
 	lfib      map[uint32]lfibEntry // what is installed
 	lfibWant  map[uint32]lfibEntry
+	lfibFail  map[uint32]int // labels whose install failed, with the number of tries
 	addrs     []netip.Addr
 	msgID     uint32
 	labels    atomic.Pointer[ldpLabels]
@@ -210,6 +211,9 @@ func (l *LDP) Run(ctx context.Context) error {
 		case now := <-tick.C:
 			l.mu.Lock()
 			l.timers(now)
+			if len(l.lfibFail) > 0 {
+				l.syncLFIB(l.lfibWant)
+			}
 			l.mu.Unlock()
 		}
 	}
@@ -1000,6 +1004,11 @@ func (l *LDP) syncLFIB(want map[uint32]lfibEntry) {
 	if l.dp == nil {
 		return
 	}
+	for label := range l.lfibFail {
+		if _, ok := want[label]; !ok {
+			delete(l.lfibFail, label)
+		}
+	}
 	for label := range l.lfib {
 		if _, ok := want[label]; !ok {
 			if err := l.dp.Delete(label); err != nil {
@@ -1013,10 +1022,23 @@ func (l *LDP) syncLFIB(want map[uint32]lfibEntry) {
 			continue
 		}
 		if err := l.dp.Replace(label, e.Paths); err != nil {
-			l.log.Warn("lfib install", "label", label, "prefix", e.FEC, "err", err)
 			delete(l.lfib, label)
+			if l.lfibFail == nil {
+				l.lfibFail = map[uint32]int{}
+			}
+			l.lfibFail[label]++
+			// retried on the next tick: warn only if that fails too, and only once
+			level := slog.LevelDebug
+			switch l.lfibFail[label] {
+			case 1:
+				level = slog.LevelInfo
+			case 2:
+				level = slog.LevelWarn
+			}
+			l.log.Log(context.Background(), level, "lfib install, will retry", "label", label, "prefix", e.FEC, "err", err)
 			continue
 		}
+		delete(l.lfibFail, label)
 		l.lfib[label] = e
 	}
 }

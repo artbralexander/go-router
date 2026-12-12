@@ -26,7 +26,9 @@ cp "$here"/setup.sh "$here"/test.sh "$here"/*.cfg "$here"/*.conf "$work/files/"
 docker run --rm -v "$work:/work" alpine:3.21 sh -c \
   'apk add -q e2fsprogs >/dev/null && rm -f /work/data.img && truncate -s 16M /work/data.img && mkfs.ext4 -q -F -d /work/files /work/data.img'
 
-qemu='qemu-system-x86_64 -m 1536 -smp 2 -nographic -drive file=/work/out/bgprouter.raw,format=raw,snapshot=on -drive file=/work/data.img,format=raw,if=ide,index=1,snapshot=on -nic user,model=e1000,hostfwd=tcp::22-:22 -serial mon:stdio'
+# The test files go on a virtio disk: the image boots from /dev/sda, and a second SCSI or
+# IDE disk would sometimes be probed first and take that name.
+qemu='qemu-system-x86_64 -m 1536 -smp 2 -nographic -drive file=/work/out/bgprouter.raw,format=raw,snapshot=on -drive file=/work/data.img,format=raw,if=virtio,snapshot=on -nic user,model=e1000,hostfwd=tcp::22-:22 -serial mon:stdio'
 login='set timeout 2400
 eval spawn $env(QEMU)
 expect {
@@ -34,7 +36,7 @@ expect {
   "login:" { send "linux\r" }
 }
 expect "assword:" { send "bgprouter\r" }
-expect "# " { send "mkdir -p /mnt && mount /dev/sdb /mnt\r" }'
+expect "# " { send "mkdir -p /mnt && mount /dev/vda /mnt\r" }'
 if [ $mode = shell ]; then
   cat > "$work/shell.exp" <<X
 $login

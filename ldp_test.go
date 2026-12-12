@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/netip"
 	"slices"
@@ -658,5 +659,43 @@ func TestVRFFIBPushesTransportAndVPNLabels(t *testing.T) {
 	m.Set(&r2)
 	if got, ok := inner.get(p); !ok || !slices.Equal(got.Labels, []uint32{1000}) || got.NextHop.String() != "10.0.0.9" {
 		t.Errorf("directly connected PE: %+v", got)
+	}
+}
+
+// flakyLFIB fails each install a set number of times.
+type flakyLFIB struct {
+	fail      int
+	installed map[uint32]bool
+}
+
+func (f *flakyLFIB) Replace(label uint32, _ []lfibPath) error {
+	if f.fail > 0 {
+		f.fail--
+		return errors.New("resource temporarily unavailable")
+	}
+	f.installed[label] = true
+	return nil
+}
+
+func (f *flakyLFIB) Delete(label uint32) error { delete(f.installed, label); return nil }
+
+func TestLFIBInstallIsRetried(t *testing.T) {
+	dp := &flakyLFIB{fail: 1, installed: map[uint32]bool{}}
+	l := &LDP{dp: dp, log: slog.Default(), lfib: map[uint32]lfibEntry{}}
+	want := map[uint32]lfibEntry{17: {Label: 17}}
+	l.syncLFIB(want)
+	if dp.installed[17] || l.lfibFail[17] != 1 {
+		t.Fatalf("after a failure: installed %v, tries %v", dp.installed, l.lfibFail)
+	}
+	l.syncLFIB(l.lfibWant) // what the timer does
+	if !dp.installed[17] || len(l.lfibFail) != 0 {
+		t.Fatalf("after the retry: installed %v, tries %v", dp.installed, l.lfibFail)
+	}
+	// a label no longer wanted is forgotten, so the timer stops retrying
+	dp.fail = 1
+	l.syncLFIB(map[uint32]lfibEntry{18: {Label: 18}})
+	l.syncLFIB(nil)
+	if len(l.lfibFail) != 0 {
+		t.Errorf("tries left %v", l.lfibFail)
 	}
 }

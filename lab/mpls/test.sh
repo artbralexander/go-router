@@ -183,7 +183,8 @@ wait_for 30 "and it delivers" "ping -c2 -W2 -I 10.255.0.1 10.255.0.3"
 echo "== stop"
 # expected: BGP sessions drop when a configuration change restarts the router, and
 # installs fail for a moment after a link goes down
-logbad=$(grep -E 'level=(WARN|ERROR)|WARN|ERROR' /var/log/pe1.log | grep -v -e 'fib delete failed' -e 'use of closed network connection' -e 'network is unreachable' | head -20)
+logbad=$(grep -E 'level=(WARN|ERROR)|WARN|ERROR' /var/log/pe1.log | grep -v -e 'fib delete failed' -e 'use of closed network connection' -e 'network is unreachable' \
+  -e 'proto=bgp .*connection reset by peer' | head -20)
 if [ -z "$logbad" ]; then ok "no warnings or errors in the router log"; else bad "warnings or errors in the router log"; echo "$logbad" | sed 's/^/    /'; fi
 pkill -x bgprouter
 wait_for 30 "FRR drops our labels when the router stops" "! v p1 show mpls ldp neighbor | grep '10.255.0.1 ' | grep -q OPERATIONAL"
