@@ -1,0 +1,213 @@
+# Running a WireGuard mesh
+
+Use one ASN and one loopback site ID per site. An anchor distributes signed
+site advertisements over unicast eBGP. Each spoke opens a separate VPN BGP
+session to the anchor inside `wg-ctl`. Customer packets travel directly between
+spokes on one WireGuard device per participating VRF. The anchor can have
+no VRFs.
+
+## Try the lab first
+
+From the repository root with Docker Desktop and Git Bash, run
+
+```sh
+docker compose build gorouter
+bash lab/wgmesh/verify.sh
+```
+
+The script uses the standard lab runtime image and compiles the current
+source with Go 1.24. It creates a temporary internal network on
+`172.29.231.0/24`, a volume with disposable keys and three containers.
+It cleans them up on exit. The kernel needs WireGuard, VRF and nftables.
+No external peers, QEMU image or host network access are required.
+
+The anchor uses dynamic peer groups. Two spokes advertise identical customer
+address spaces in red and blue, each with different RDs, route targets and
+ports. The test checks VPNv4 and VPNv6 routes and pings, default-table
+separation, blocked control-tunnel ping, BFD withdrawal and recovery in red
+while blue stays up, a WAN address change and a site shutdown. See
+[the configuration generator](../wgmesh_lab_test.go) and
+[the checks](../lab/wgmesh/verify.sh).
+
+## Provision each site
+
+Keep the issuer on an offline machine. Run the following command there once
+and distribute its printed public key to all sites.
+
+```sh
+bgprouter mesh key generate -dir ./issuer ed25519 ROOT
+```
+
+On each router, generate two independent keys. These commands print only
+public keys. Send both public values and the site's identity to the issuer.
+
+```sh
+bgprouter mesh key generate wireguard WG
+bgprouter mesh key generate ed25519 SIGN
+bgprouter mesh key show WG
+```
+
+The default key directory is `/etc/bgprouter/keys`. For a custom configuration
+path use `-dir` before the positional arguments and specify the `keys`
+directory beside that file. Generation and import refuse to overwrite names.
+
+On the issuer, set `WG_PUBLIC` and `SIGN_PUBLIC` to the site's public values.
+Assign a unique serial for every certificate. The ASN and role must match the
+site, and the RT list must cover all of its overlay export targets.
+
+```sh
+bgprouter mesh cert issue -dir ./issuer -root ROOT -serial 102 \
+  -site 10.255.0.2 -role spoke -asn 4200000002 \
+  -wg "$WG_PUBLIC" -sign "$SIGN_PUBLIC" -rt 65000:100 -valid 720h > site.b64
+```
+
+For an anchor with no VRFs, use its own keys, serial, site ID, ASN and
+`-role anchor`, and omit `-rt`. Transfer the corresponding public certificate
+to each router and import it locally.
+
+```sh
+bgprouter mesh cert import SITE < site.b64
+```
+
+The daemon verifies the signature, validity interval, revocation list, role,
+site ID, keys, ASN binding and allowed targets. Keep clocks synchronized.
+Renew under a new certificate name before expiry, update the configuration,
+and distribute `trust revoke serial N` when a certificate must be withdrawn.
+
+## Configure the routers
+
+Use reachable underlay addresses and put each site ID on a local loopback
+before starting the daemon. Use distinct UDP ports for the control and VRF
+devices. Allow BGP and the chosen WireGuard UDP ports between the participating
+hosts. The example assumes TCP 179, IPv4 site IDs and directly reachable
+endpoints. Substitute your addresses and base64 public keys.
+
+Spoke B uses this local configuration together with the
+[BGP session example](configuration.md#bgp-sessions-for-the-mesh).
+
+```
+router-id 10.255.0.2
+wireguard mesh
+ local-identity key WG
+ signing key SIGN
+ certificate SITE
+ site-id 10.255.0.2
+ role spoke
+ source-interface eth0
+ endpoint advertise ipv4 dynamic
+ trust root-key ROOT_PUBLIC
+ anchor 192.0.2.1 port 51820 key ANCHOR_WG_PUBLIC
+!
+vrf definition red
+ rd 10.255.0.2:100
+ route-target both 65000:100
+ wireguard-overlay
+  listen-port 51901
+  tunnel-address 100.64.1.2/24
+!
+router bgp 4200000002
+ address-family ipv4 vrf red
+  network 10.44.2.0/24
+ exit-address-family
+```
+
+Put the customer network in the named VRF and use the usual VRF BGP
+network or redistribution commands. For another spoke change the site ID,
+ASN, RD, tunnel address and local customer network. Keep the shared RT.
+An overlay VRF name must fit after the `wg-` prefix in 15 bytes. The name
+`ctl` is reserved.
+
+The corresponding anchor uses the following configuration. Narrow the
+discovery listen range to your underlay. The VPN range must cover spoke
+loopbacks. For overlapping ranges the longest prefix wins.
+
+```
+router-id 10.255.0.1
+wireguard mesh
+ local-identity key WG
+ signing key SIGN
+ certificate SITE
+ site-id 10.255.0.1
+ role anchor
+ endpoint advertise ipv4 static 192.0.2.1
+ trust root-key ROOT_PUBLIC
+!
+router bgp 4200000001
+ bgp listen range 192.0.2.0/24 peer-group DISC
+ bgp listen range 10.255.0.0/24 peer-group VPN
+ neighbor DISC peer-group
+ neighbor DISC remote-as external
+ neighbor DISC route-server-client
+ neighbor DISC ebgp-multihop 255
+ neighbor VPN peer-group
+ neighbor VPN remote-as external
+ neighbor VPN route-server-client
+ neighbor VPN transport overlay
+ neighbor VPN update-source Loopback0
+ neighbor VPN ebgp-multihop 2
+ address-family ipv4 unicast
+  neighbor DISC activate
+  neighbor DISC tunnel-encapsulation wireguard send receive
+ exit-address-family
+ address-family vpnv4
+  neighbor VPN activate
+  neighbor VPN next-hop wireguard-overlay
+ exit-address-family
+ address-family vpnv6
+  neighbor VPN activate
+  neighbor VPN next-hop wireguard-overlay
+ exit-address-family
+```
+
+## Verify operation
+
+1. Run `show wireguard mesh` to check the local certificate, keys and endpoints.
+2. Run `show bgp summary` for the discovery session, then the VPN families.
+3. Run `show wireguard mesh paths` for peer health and AllowedIPs. Each
+   control peer should have just its site host prefix. Check the device,
+   endpoint and last handshake for each VRF peer.
+4. Run `show ip route vrf red` and `ip route show vrf red`. Remote customer
+   prefixes must point to `wg-red`. Inspect the IPv6 table with
+   `ip -6 route show vrf red`.
+
+The daemon needs a writable configuration directory for `wg-mesh-state.json`.
+It stores public key epochs and sequence numbers there. Preserve this file
+across restarts. A changed local public key advances the epoch. A changed
+advertisement advances the sequence even if the clock goes backwards.
+A receiver discards older versions and expires certificates without waiting
+for another BGP update.
+
+## Forwarding and failure handling
+
+- The daemon owns interfaces tagged `bgprouter:wg-mesh`, the nftables table
+  `inet bgprouter_wg` and tunnel host routes using protocol and metric 196.
+  It blocks forwarding on `wg-ctl` and limits local traffic there to BGP and
+  BFD. It applies per-VRF MSS rules unless `no tcp adjust-mss` is set.
+- Only VRFs with matching route targets and a usable tunnel import mesh
+  routes. The selected route determines the AllowedIP owner. Linux receives
+  an interface-only route after WireGuard accepts that prefix. An ordinary
+  MPLS VPN neighbor keeps the existing label-based path.
+- Direct IPv6 is preferred over IPv4 when both sites advertise both families.
+  Initial failure triggers fallback after ten seconds. Preferred-path probes
+  run with jitter and either fixed or exponential backoff. A probe uses a
+  two-second window for fresh handshake or receive activity. The default MTU
+  is 1420 for IPv4-only sites and 1400 when advertising IPv6.
+- A handshake expires after 180 seconds. With compatible tunnel addresses,
+  BFD monitors each VRF unless disabled. Use distinct tunnel addresses per
+  VRF and site, especially when customer prefixes overlap. Linux needs
+  `net.ipv4.udp_l3mdev_accept=1` for the shared BFD listener.
+- The worker retries transient failures. A clean shutdown removes its devices.
+  If devices survive a process crash, peers with the same local identity
+  may retain handshake state for 120 seconds. Their AllowedIPs are cleared
+  until the corresponding signed advertisements return.
+
+## Scope
+
+This version uses explicit discovery and VPN neighbors or listen ranges,
+public direct paths and transparent route servers. Each anchor line supplies
+a bootstrap address and public key. Configure the matching BGP sessions
+separately. Pick a common site-ID family. The tested topology uses IPv4
+site IDs for both VPN families. NAT traversal, anchor packet relaying,
+RTT-based probe timing, coordinated next-key cutover, TCP-AO and MPLS
+Option B are outside this deployment. The [design history](wg-mesh-design.md)
+includes future and superseded proposals.

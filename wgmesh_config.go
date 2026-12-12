@@ -251,6 +251,9 @@ func (c *Config) validateWGMesh() error {
 		ve := func(f string, a ...any) error {
 			return fmt.Errorf("vrf %s wireguard-overlay: "+f, append([]any{v.Name}, a...)...)
 		}
+		if v.Name == "ctl" || len(v.Name) > 12 {
+			return ve("wg- device name conflicts with wg-ctl or exceeds 15 bytes")
+		}
 		if w.ListenPort < 0 || w.ListenPort > 0xffff {
 			return ve("listen-port out of range")
 		}

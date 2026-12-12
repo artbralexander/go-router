@@ -39,6 +39,10 @@ The code is in [bgp.go](../bgp.go) (sessions), [bgp_rib.go](../bgp_rib.go) (RIB)
   VRF address families accept both keywords and preserve them in the running
   configuration. For explicit neighbors, VRF neighbors and listen-range groups,
   route-server roles require eBGP and route-reflector clients require iBGP.
+  Overlapping dynamic listen ranges use the longest matching prefix. A full
+  range rejects new sessions without falling back to a less specific group.
+  [WireGuard discovery](wg-mesh.md) uses a separate table for signed host
+  routes. Only overlay neighbors participate in mesh VPN route exchange.
 - **First-AS check** (FRR's and Cisco's `enforce-first-as`, always on): a path from an
   eBGP neighbor whose AS_PATH does not start with that neighbor's AS is treated as a
   withdrawal. Confederation neighbors and neighbors marked `route-server` are exempt.

@@ -502,14 +502,15 @@ l2vpn evpn
 
 The BGP neighbors also need `address-family l2vpn evpn` / `activate`. See [evpn.md](evpn.md).
 
-## WireGuard mesh (in development)
+## WireGuard mesh
 
 This carries VRFs between sites over the Internet in per-VRF WireGuard tunnels. The design
 is [wg-mesh-design.md](wg-mesh-design.md).
 
 Use `show wireguard mesh` to [check the local advertisement](operations.md#wireguard-mesh).
-The daemon prepares and verifies it on demand. Discovery sessions, publication and
-tunnel reconciliation are still under development.
+Use `show wireguard mesh paths` for live tunnel status. Follow the
+[provisioning and deployment guide](wg-mesh.md) to issue certificates, configure
+the anchor and run the three-site lab.
 
 ```
 vrf definition RED
@@ -561,6 +562,44 @@ needs an export route target. Import-only targets are never advertised.
 v1 assumes every site has a public address.
 
 **JSON:** `wireguard_mesh` at the top level, and `wireguard_overlay` on a VRF.
+
+### BGP sessions for the mesh
+
+Configure a public discovery neighbor and a separate VPN neighbor at the
+anchor's site ID. Each command also works on a peer group.
+
+```
+router bgp 4200000002
+ neighbor 192.0.2.1 remote-as external
+ neighbor 192.0.2.1 route-server
+ neighbor 192.0.2.1 ebgp-multihop 255
+ neighbor 10.255.0.1 remote-as external
+ neighbor 10.255.0.1 route-server
+ neighbor 10.255.0.1 transport overlay
+ neighbor 10.255.0.1 update-source Loopback0
+ neighbor 10.255.0.1 ebgp-multihop 2
+ address-family ipv4 unicast
+  neighbor 192.0.2.1 activate
+  neighbor 192.0.2.1 tunnel-encapsulation wireguard send receive
+ exit-address-family
+ address-family vpnv4
+  neighbor 10.255.0.1 activate
+  neighbor 10.255.0.1 next-hop wireguard-overlay
+ exit-address-family
+ address-family vpnv6
+  neighbor 10.255.0.1 activate
+  neighbor 10.255.0.1 next-hop wireguard-overlay
+ exit-address-family
+```
+
+The equivalent JSON neighbor fields are `wireguard_discovery` (an array of
+`ipv4` or `ipv6`), `transport_overlay` (boolean) and `wireguard_next_hop`
+(an array of `ipv4-vpn` or `ipv6-vpn`). Set `families` to the activated
+families as usual. Use the unicast family of the site ID for discovery.
+Mesh sessions require eBGP. Use separate sessions for ordinary routes,
+ADD-PATH, local-as, default origination and inbound soft reconfiguration.
+An overlay lacking either transport or VPN next-hop configuration exchanges
+no customer routes. The overlay uses the configured site ID as its source.
 
 ## Home-router services
 

@@ -46,17 +46,23 @@ func (n NeighborConfig) hasRemoteAS() bool { return n.RemoteAS != 0 || n.RemoteA
 // when it falls inside a listen range; count is how many dynamic neighbors the
 // range already has.
 func (bg *BGPConfig) dynamicNeighbor(addr netip.Addr, count func(ListenRange) int) (NeighborConfig, bool) {
-	for _, lr := range bg.ListenRanges {
-		p, err := netip.ParsePrefix(lr.Prefix)
-		if err != nil || !p.Contains(addr) {
-			continue
-		}
-		if lr.Limit > 0 && count(lr) >= lr.Limit {
-			continue
-		}
-		return bg.effective(NeighborConfig{Address: addr.String(), PeerGroup: lr.PeerGroup, Passive: true}), true
+	lr, ok := bg.listenRangeFor(addr)
+	if !ok || lr.Limit > 0 && count(lr) >= lr.Limit {
+		return NeighborConfig{}, false
 	}
-	return NeighborConfig{}, false
+	return bg.effective(NeighborConfig{Address: addr.String(), PeerGroup: lr.PeerGroup, Passive: true}), true
+}
+
+// A broad discovery range must not swallow the more specific overlay range.
+func (bg *BGPConfig) listenRangeFor(addr netip.Addr) (ListenRange, bool) {
+	var best ListenRange
+	bits := -1
+	for _, lr := range bg.ListenRanges {
+		if p, err := netip.ParsePrefix(lr.Prefix); err == nil && p.Contains(addr) && p.Bits() > bits {
+			best, bits = lr, p.Bits()
+		}
+	}
+	return best, bits >= 0
 }
 
 // validateBGP checks the BGP options that need no other section.
@@ -139,6 +145,12 @@ func (c *Config) validateBGP() error {
 
 // checkPeerRole expects a neighbor with its remote AS resolved.
 func (bg *BGPConfig) checkPeerRole(w string, n NeighborConfig) error {
+	if n.meshPeer() && n.RemoteAS == bg.ASN {
+		return fmt.Errorf("%s: mesh sessions need eBGP", w)
+	}
+	if n.LocalAddress == "Loopback0" && !n.WGOverlay {
+		return fmt.Errorf("%s: Loopback0 needs transport overlay", w)
+	}
 	if n.RRClient && n.RemoteAS != bg.ASN {
 		return fmt.Errorf("%s: route-reflector-client needs an iBGP neighbor", w)
 	}
@@ -149,6 +161,24 @@ func (bg *BGPConfig) checkPeerRole(w string, n NeighborConfig) error {
 }
 
 func checkNeighbor(w string, n NeighborConfig) error {
+	if n.meshPeer() {
+		if n.discovery() && n.overlay() {
+			return fmt.Errorf("%s: discovery and overlay require separate sessions", w)
+		}
+		if n.DefaultOriginate || n.AddPath != "" || n.LocalAS != 0 || n.SoftReconfigIn {
+			return fmt.Errorf("%s: mesh sessions exclude default-originate, add-path, local-as and soft reconfiguration", w)
+		}
+		for _, f := range n.WGDiscovery {
+			if f != "ipv4" && f != "ipv6" {
+				return fmt.Errorf("%s: discovery requires unicast", w)
+			}
+		}
+		for _, f := range n.WGVPN {
+			if f != "ipv4-vpn" && f != "ipv6-vpn" {
+				return fmt.Errorf("%s: wireguard-overlay requires VPN", w)
+			}
+		}
+	}
 	switch n.RemoteASType {
 	case "", "external", "internal":
 	default:

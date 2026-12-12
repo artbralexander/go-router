@@ -193,6 +193,9 @@ func (c *Config) validateVRFs() error {
 					return fmt.Errorf("vrf %s: neighbor %q needs an address and remote-as", v.Name, n.Address)
 				}
 				where := fmt.Sprintf("vrf %s: neighbor %s", v.Name, n.Address)
+				if n.meshPeer() {
+					return fmt.Errorf("%s: mesh transport belongs to global BGP", where)
+				}
 				if n.RemoteAS != 0 && n.RemoteASType != "" {
 					return fmt.Errorf("%s: remote_as and remote_as_type are mutually exclusive", where)
 				}

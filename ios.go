@@ -1169,10 +1169,13 @@ func buildIOSGrammar() map[string]*cliNode {
 			kw("port", "Neighbor's BGP port",
 				param("<1-65535>", "TCP port").set(nb(func(n *NeighborConfig, t []string) error { n.Port = atoi(t[3]); return nil }))),
 			kw("transport", "Transport options",
+				kw("overlay", "Use the WireGuard control tunnel").set(nb(func(n *NeighborConfig, _ []string) error { n.WGOverlay = true; return nil })),
 				kw("connection-mode", "Specify passive or active connection",
 					kw("passive", "Don't initiate connections").set(nb(func(n *NeighborConfig, _ []string) error { n.Passive = true; return nil })))),
 			kw("update-source", "Source address of BGP sessions",
-				addrParam("Local address", nb(func(n *NeighborConfig, t []string) error { n.LocalAddress = t[3]; return nil }))...),
+				kw("Loopback0", "Mesh site loopback").set(nb(func(n *NeighborConfig, _ []string) error { n.LocalAddress = "Loopback0"; return nil })),
+				param("A.B.C.D", "Local address").set(nb(func(n *NeighborConfig, t []string) error { n.LocalAddress = t[3]; return nil })),
+				param("X:X::X", "Local address").set(nb(func(n *NeighborConfig, t []string) error { n.LocalAddress = t[3]; return nil }))),
 			kw("next-hop-self", "Disable the next hop calculation for this neighbor").set(nb(func(n *NeighborConfig, _ []string) error {
 				n.NextHopSelf = true
 				return nil
@@ -1408,7 +1411,19 @@ func buildIOSGrammar() map[string]*cliNode {
 	afNeighbor := []*cliNode{
 		kw("activate", "Enable the Address Family for this Neighbor").set(activate).many(),
 	}
-	g[modeBGPAF] = kw("", "", kw("neighbor", "Specify a neighbor router", addrParam("Neighbor address", nil, afNeighbor...)...))
+	meshAF := append([]*cliNode{
+		kw("tunnel-encapsulation", "Tunnel attribute", kw("wireguard", "Mesh discovery", kw("send", "Send sites", kw("receive", "Receive sites").set(func(b *iosB, t []string) error {
+			n := b.neighbor(t[1])
+			n.WGDiscovery = appendUnique(n.WGDiscovery, b.bgpAF)
+			return nil
+		}).many()))),
+		kw("next-hop", "VPN resolution", kw("wireguard-overlay", "Resolve via signed sites").set(func(b *iosB, t []string) error {
+			n := b.neighbor(t[1])
+			n.WGVPN = appendUnique(n.WGVPN, b.bgpAF)
+			return nil
+		}).many()),
+	}, afNeighbor...)
+	g[modeBGPAF] = kw("", "", kw("neighbor", "Specify a neighbor router", append(addrParam("Neighbor address", nil, meshAF...), param("PEER-GROUP", "Peer-group name", meshAF...))...))
 	g[modeBGPAF].children = append(g[modeBGPAF].children, networkNodes()...)
 	g[modeBGPAF].children = append(g[modeBGPAF].children, redist()...)
 	g[modeBGPVRF] = kw("", "",
@@ -2570,12 +2585,22 @@ func renderIOSLinux(c *Config) string {
 		}
 		for _, fam := range []string{"ipv4", "ipv6", "ipv4-multicast", "ipv6-multicast", "ipv4-vpn", "ipv6-vpn", "evpn"} {
 			var lines []string
+			meshLines := func(name string, n NeighborConfig) {
+				if contains(n.WGDiscovery, fam) {
+					lines = append(lines, "neighbor "+name+" tunnel-encapsulation wireguard send receive")
+				}
+				if contains(n.WGVPN, fam) {
+					lines = append(lines, "neighbor "+name+" next-hop wireguard-overlay")
+				}
+			}
 			for _, name := range groups {
+				meshLines(name, bg.PeerGroups[name])
 				if contains(bg.PeerGroups[name].Families, fam) {
 					lines = append(lines, fmt.Sprintf("neighbor %s activate", name))
 				}
 			}
 			for _, n := range bg.Neighbors {
+				meshLines(n.Address, n)
 				fams := n.Families
 				if len(fams) == 0 {
 					if n.PeerGroup != "" {
@@ -3201,6 +3226,9 @@ func renderNeighborOptions(w func(int, string, ...any), n NeighborConfig) {
 // renderNeighbor writes one neighbor's (or peer group's) settings, except its
 // remote-as for a neighbor, which comes first.
 func renderNeighbor(w func(int, string, ...any), n NeighborConfig) {
+	if n.WGOverlay {
+		w(1, "neighbor %s transport overlay", n.Address)
+	}
 	if n.Description != "" {
 		w(1, "neighbor %s description %s", n.Address, n.Description)
 	}

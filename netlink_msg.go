@@ -120,7 +120,9 @@ func routeMsg(typ uint16, r *Route, table uint32) []byte {
 		if len(r.Alt) > 0 {
 			body = rtattr(body, rtaMultipath, multipathNHs(r))
 		} else {
-			body = rtattr(body, rtaGateway, nh.AsSlice())
+			if nh.IsValid() {
+				body = rtattr(body, rtaGateway, nh.AsSlice())
+			}
 			if r.Ifindex > 0 {
 				body = rtattr(body, rtaOif, nlU32(uint32(r.Ifindex)))
 			}

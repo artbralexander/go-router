@@ -1,0 +1,511 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"maps"
+	"net"
+	"net/netip"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"time"
+)
+
+type wgTunnelRoute struct {
+	device      string
+	table       uint32
+	peer, local netip.Addr
+}
+
+func (r wgTunnelRoute) apply(op string) error {
+	return meshCommand("", "ip", "route", op, wgHost(r.peer), "table", fmt.Sprint(r.table), "dev", r.device, "src", r.local.String(), "proto", "196", "metric", "196")
+}
+
+type wgWatch struct {
+	key    bfdKey
+	cancel func()
+}
+
+// All OS changes run in this worker. There is no BGP lock across a kernel call.
+type wgWorker struct {
+	graceUntil time.Time
+	inherited  map[string]map[[32]byte]bool
+	watches    map[string]wgWatch
+	*wgMesh
+	dp       wgDataplane
+	guard    bool
+	devices  map[string]int
+	routes   map[wgTunnelRoute]bool
+	choices  map[string]*wgChoice
+	previous []byte
+	state    wgDiskState
+	loaded   bool
+}
+
+type wgDiskState struct {
+	Local   wgVersion
+	Highest map[netip.Addr]wgVersion
+}
+
+func (m *wgMesh) run(ctx context.Context, done chan struct{}) {
+	defer close(done)
+	w := &wgWorker{graceUntil: time.Now().Add(120 * time.Second), inherited: map[string]map[[32]byte]bool{}, watches: map[string]wgWatch{}, wgMesh: m, devices: map[string]int{}, routes: map[wgTunnelRoute]bool{}, choices: map[string]*wgChoice{}}
+	defer w.cleanup()
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	for {
+		now := time.Now()
+		v := &wgView{control: map[netip.Addr]uint32{}, links: map[string]map[netip.Addr]int{}}
+		if err := w.tick(v, now); err != nil {
+			v = &wgView{problem: err.Error()}
+			if v.problem != m.view.Load().problem {
+				slog.Warn("wireguard mesh idle", "reason", v.problem)
+			}
+			m.exchange(nil, now)
+			w.cleanup()
+		}
+		m.publish(v)
+		select {
+		case <-ctx.Done():
+			return
+		case <-m.wake:
+		case <-ticker.C:
+		}
+	}
+}
+
+func (m *wgMesh) publish(v *wgView) {
+	old := m.view.Swap(v)
+	sitesChanged := !maps.Equal(old.control, v.control) || !maps.Equal(old.sites, v.sites)
+	if !sitesChanged && reflect.DeepEqual(old.links, v.links) {
+		return
+	}
+	b := m.b
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for s := range b.sessions {
+		if !sitesChanged || !s.peer.cfg.overlay() {
+			continue
+		}
+		if !m.canDial(s.peer.addr, s.peer.remoteAS()) {
+			if s.conn != nil {
+				go s.close()
+			}
+			continue
+		}
+		for f := range s.families {
+			if !isVPN(f) {
+				continue
+			}
+			b.resendFamily(s, f)
+			if s.refresh {
+				s.enqueue(encodeRouteRefresh(f))
+			}
+		}
+	}
+	for n, d := range b.dests {
+		if !isVPN(n.Fam) {
+			continue
+		}
+		for _, p := range slices.Clone(d.paths) {
+			if p.src != nil && p.src.peer.cfg.overlay() && !m.vpnSource(p.src, p.Attrs) {
+				b.removePathID(n, p.src, p.rid)
+			}
+		}
+		if b.onVPN != nil && d.best != nil && d.best.src != nil && d.best.src.peer.cfg.overlay() {
+			b.onVPN(n, d.best)
+		}
+	}
+}
+
+func meshCommand(input string, name string, args ...string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Stdin = strings.NewReader(input)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("%s: %w %s", name, err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+func wgFence(id netip.Addr, vrfs []VRFConfig) string {
+	family := "ip"
+	if id.Is6() {
+		family = "ip6"
+	}
+	var b strings.Builder
+	b.WriteString("add table inet bgprouter_wg\ndelete table inet bgprouter_wg\ntable inet bgprouter_wg {\n")
+	b.WriteString("chain forward { type filter hook forward priority -10; policy accept; iifname \"wg-ctl\" drop; oifname \"wg-ctl\" drop; }\n")
+	b.WriteString("chain mss { type filter hook forward priority -140; policy accept;\n")
+	for _, v := range vrfs {
+		if v.WG == nil || v.WG.NoMSSClamp || v.WG.ListenPort == 0 || v.RD == "" {
+			continue
+		}
+		for _, dir := range []string{"iifname", "oifname"} {
+			fmt.Fprintf(&b, "%s %q tcp flags syn ", dir, "wg-"+v.Name)
+			if v.WG.MSS == 0 {
+				b.WriteString("tcp option maxseg size set rt mtu\n")
+			} else {
+				fmt.Fprintf(&b, "tcp option maxseg size > %d tcp option maxseg size set %d\n", v.WG.MSS, v.WG.MSS)
+			}
+		}
+	}
+	b.WriteString("}\n")
+	for _, dir := range []string{"input", "output"} {
+		iface, addr := "iifname", "daddr"
+		if dir == "output" {
+			iface, addr = "oifname", "saddr"
+		}
+		fmt.Fprintf(&b, "chain %s { type filter hook %s priority -10; policy accept;\n", dir, dir)
+		for _, port := range []string{"tcp dport 179", "tcp sport 179", "udp dport { 3784, 3785, 4784 }"} {
+			fmt.Fprintf(&b, "%s \"wg-ctl\" %s %s %s %s accept\n", iface, family, addr, id, port)
+		}
+		fmt.Fprintf(&b, "%s \"wg-ctl\" drop\n}\n", iface)
+	}
+	return b.String() + "}\n"
+}
+
+func (w *wgWorker) cleanup() {
+	for k, b := range w.watches {
+		b.cancel()
+		delete(w.watches, k)
+	}
+	if w.dp != nil {
+		for name := range w.devices {
+			if err := w.dp.DeleteDevice(name); err != nil {
+				slog.Warn("mesh device cleanup", "device", name, "err", err)
+				continue
+			}
+			delete(w.devices, name)
+		}
+		w.dp.Close()
+		w.dp = nil
+	}
+	if w.guard && len(w.devices) == 0 {
+		_ = meshCommand("", "nft", "delete", "table", "inet", "bgprouter_wg")
+		w.guard = false
+	}
+	clear(w.routes)
+	clear(w.choices)
+	clear(w.inherited)
+}
+
+func (w *wgWorker) loadState(path string) error {
+	data, err := os.ReadFile(path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if err == nil {
+		if err := json.Unmarshal(data, &w.state); err != nil {
+			return fmt.Errorf("read mesh epochs: %w", err)
+		}
+		w.b.mu.Lock()
+		for id, v := range w.state.Highest {
+			cur, ok := w.highest[id]
+			if !ok || cur.Epoch < v.Epoch || cur.Epoch == v.Epoch && cur.Seq < v.Seq {
+				w.highest[id] = v
+			}
+		}
+		w.b.mu.Unlock()
+	}
+	w.loaded = true
+	return nil
+}
+
+// Store only public key versions. Persist a fresh sequence before publication,
+// including after a restart with a clock behind its previous value.
+func (w *wgWorker) sequence(path string, s *wgSiteAdvert, now time.Time) error {
+	w.b.mu.Lock()
+	highest := maps.Clone(w.highest)
+	w.b.mu.Unlock()
+	next := wgDiskState{Local: w.state.Local, Highest: highest}
+	if next.Local.Key != s.PublicKey {
+		next.Local.Epoch++
+		if next.Local.Epoch == 0 {
+			return fmt.Errorf("mesh key epoch exhausted")
+		}
+		next.Local.Key = s.PublicKey
+	}
+	s.Epoch = next.Local.Epoch
+	for i := range s.Endpoints {
+		s.Endpoints[i].Seq = next.Local.Seq
+	}
+	changed := w.previous == nil || !bytes.Equal(w.previous, s.container(false, false))
+	if changed {
+		next.Local.Seq = max(next.Local.Seq+1, uint64(now.UnixMilli()))
+		for i := range s.Endpoints {
+			s.Endpoints[i].Seq = next.Local.Seq
+		}
+	}
+	if !reflect.DeepEqual(next, w.state) {
+		data, err := json.Marshal(next)
+		if err != nil {
+			return err
+		}
+		f, err := os.CreateTemp(filepath.Dir(path), ".wg-state-*")
+		if err != nil {
+			return err
+		}
+		defer os.Remove(f.Name())
+		_, err = f.Write(data)
+		if err == nil {
+			err = f.Sync()
+		}
+		if e := f.Close(); err == nil {
+			err = e
+		}
+		if err != nil {
+			return err
+		}
+		if err = os.Rename(f.Name(), path); err != nil {
+			return err
+		}
+		w.state = next
+	}
+	if changed {
+		clear(w.choices)
+	}
+	sign, err := w.keys.signingKey(w.cfg.WGMesh.SigningKey)
+	if err != nil {
+		return fmt.Errorf("signing key unavailable")
+	}
+	s.sign(sign, w.cfg.WGMesh.tunnelType())
+	if _, err := w.trust.acceptSite(s, w.cfg.WGMesh.tunnelType(), now); err != nil {
+		return err
+	}
+	w.previous = s.container(false, false)
+	return nil
+}
+
+func (w *wgWorker) tick(v *wgView, now time.Time) error {
+	st, local := prepareMesh(w.cfg, w.keys, now, meshInterfaceAddresses)
+	if local == nil {
+		return fmt.Errorf("%s", strings.Join(st.Reasons, ", "))
+	}
+	path := filepath.Join(filepath.Dir(w.keys.dir), "wg-mesh-state.json")
+	if !w.loaded {
+		if err := w.loadState(path); err != nil {
+			return err
+		}
+	}
+	if err := w.sequence(path, local, now); err != nil {
+		return err
+	}
+	if w.dp == nil {
+		dp, err := newWGKernel()
+		if err != nil {
+			return err
+		}
+		w.dp = dp
+	}
+	if !w.guard {
+		if err := meshCommand(wgFence(w.id, w.cfg.VRFs), "nft", "-f", "-"); err != nil {
+			return err
+		}
+		w.guard = true
+	}
+	key, err := w.keys.wireguardKey(w.cfg.WGMesh.IdentityKey)
+	if err != nil {
+		return fmt.Errorf("identity key unavailable")
+	}
+	if pub, err := wgPublicKey(key); err != nil || pub != local.PublicKey {
+		return fmt.Errorf("identity changed during reconciliation")
+	}
+	v.sites = w.exchange(local, now)
+	plans := w.plans(local, v.sites)
+	for route := range w.routes {
+		w.routes[route] = false
+	}
+	active := map[string]bool{}
+	for _, p := range plans {
+		if err := w.apply(p, v, local, &key, now, active); err != nil {
+			return fmt.Errorf("%s: %w", p.name, err)
+		}
+	}
+	for k, b := range w.watches {
+		if !active[k] {
+			b.cancel()
+			delete(w.watches, k)
+		}
+	}
+	for k := range w.choices {
+		if !active[k] {
+			delete(w.choices, k)
+		}
+	}
+	for route, used := range w.routes {
+		if !used {
+			if err := route.apply("del"); err != nil {
+				return err
+			}
+			delete(w.routes, route)
+		}
+	}
+	return nil
+}
+
+func (w *wgWorker) ensureHost(route wgTunnelRoute) error {
+	if _, ok := w.routes[route]; !ok {
+		if err := route.apply("replace"); err != nil {
+			return err
+		}
+	}
+	w.routes[route] = true
+	return nil
+}
+
+func wgHost(id netip.Addr) string { return netip.PrefixFrom(id, id.BitLen()).String() }
+
+func (w *wgWorker) apply(p *wgPlan, v *wgView, local *wgSiteAdvert, priv *secretKey, now time.Time, active map[string]bool) error {
+	if err := w.dp.CreateDevice(p.name); err != nil {
+		return err
+	}
+	d, err := w.dp.Device(p.name)
+	if err != nil {
+		return err
+	}
+	link, err := net.InterfaceByIndex(d.Index)
+	if err != nil {
+		return err
+	}
+	if w.devices[p.name] != d.Index || link.Flags&net.FlagUp == 0 || link.MTU != p.mtu || ifaceMaster(p.name) != p.vrf {
+		if w.devices[p.name] == 0 && now.Before(w.graceUntil) && d.PublicKey == local.PublicKey {
+			keys := map[[32]byte]bool{}
+			for _, peer := range d.Peers {
+				keys[peer.PublicKey] = true
+			}
+			w.inherited[p.name] = keys
+		}
+		w.devices[p.name] = d.Index
+		for route := range w.routes {
+			if route.device == p.name {
+				delete(w.routes, route)
+			}
+		}
+		if err := w.dp.SetLink(p.name, p.master, p.mtu); err != nil {
+			return err
+		}
+	}
+	if p.address.IsValid() && !slices.Contains(meshInterfaceAddresses(p.name), p.address.Addr()) {
+		if err := addrReplace(p.name, p.address, 0, 0); err != nil {
+			return err
+		}
+	}
+	old := map[[32]byte]wgPeerState{}
+	for _, q := range d.Peers {
+		old[q.PublicKey] = q
+	}
+	v.links[p.vrf] = map[netip.Addr]int{}
+	for id, q := range p.peers {
+		r := v.sites[id]
+		var remote netip.Addr
+		port := r.site.Port
+		if p.vrf != "" {
+			entry, _ := wgRemoteVRF(r.site, w.vrfs.byName[p.vrf].p.importRT)
+			port = entry.Port
+			remote = entry.TunnelAddr.Addr()
+		}
+		opts := w.cfg.WGMesh.choices(local, r.site, port)
+		name := p.name + "/" + id.String()
+		row := wgPathStatus{Site: id.String(), Device: p.name, VRF: p.vrf, Fingerprint: keyFingerprint(q.PublicKey[:]), Epoch: r.site.Epoch, State: "no common endpoint"}
+		if len(opts) == 0 {
+			delete(p.peers, id)
+			v.paths = append(v.paths, row)
+			continue
+		}
+		active[name] = true
+		if w.choices[name] == nil {
+			w.choices[name] = &wgChoice{}
+		}
+		ch := w.choices[name]
+		state := old[q.PublicKey]
+		ep, up := ch.selectPath(w.cfg.WGMesh, opts, state, now)
+		q.Endpoint = ep
+		row.Endpoint, row.AllowedIPs, row.LastHandshake, row.RxBytes, row.TxBytes = ep.String(), q.AllowedIPs, state.LastHandshake, state.RxBytes, state.TxBytes
+		row.NextProbe, row.Backoff, row.Result = ch.next, ch.backoff, ch.result
+		row.State = "waiting"
+		if remote.IsValid() && p.address.IsValid() && p.address.Addr().Is4() == remote.Is4() && !p.address.Contains(remote) {
+			route := wgTunnelRoute{device: p.name, table: w.vrfs.byName[p.vrf].p.table, peer: remote, local: p.address.Addr()}
+			if err := w.ensureHost(route); err != nil {
+				return err
+			}
+		}
+		if p.vrf != "" && w.b.bfd != nil && p.address.IsValid() && remote.IsValid() && remote.Is4() == p.address.Addr().Is4() && !w.vrfs.byName[p.vrf].cfg.WG.NoBFD {
+			k := bfdKey{peer: remote, local: p.address.Addr(), iface: p.name}
+			watch, ok := w.watches[name]
+			if !ok || watch.key != k {
+				if ok {
+					watch.cancel()
+				}
+				w.watches[name] = wgWatch{key: k, cancel: w.b.bfd.Watch(k.peer, k.local, k.iface, false, "", func(bool) { w.signal() })}
+			}
+			if !w.b.bfd.IsUp(k.peer, k.local, k.iface, false) {
+				row.State = "bfd down"
+				up = false
+			}
+		} else if watch, ok := w.watches[name]; ok {
+			watch.cancel()
+			delete(w.watches, name)
+		}
+		if up {
+			row.State = "up"
+			v.links[p.vrf][id] = d.Index
+			if p.vrf == "" {
+				if err := w.ensureHost(wgTunnelRoute{device: "wg-ctl", table: rtTableMain, peer: id, local: w.id}); err != nil {
+					return err
+				}
+				v.control[id] = r.asn
+			}
+		} else if !state.LastHandshake.IsZero() && row.State == "waiting" {
+			row.State = "stale"
+		}
+		v.paths = append(v.paths, row)
+	}
+	if now.Before(w.graceUntil) {
+		p.inherited = w.inherited[p.name]
+	}
+	change, err := p.diff(d, priv, local.PublicKey)
+	if err != nil {
+		return err
+	}
+	if change != nil {
+		if err := w.dp.Configure(change); err != nil {
+			return err
+		}
+	}
+	if p.vrf != "" {
+		allowed := map[netip.Prefix]netip.Addr{}
+		for id, q := range p.peers {
+			if v.links[p.vrf][id] == d.Index {
+				for _, prefix := range q.AllowedIPs {
+					allowed[prefix] = id
+				}
+			}
+		}
+		w.vrfs.byName[p.vrf].mrib.wgReady(d.Index, allowed)
+	}
+	return nil
+}
+
+// A selected VPN route cannot reach the FIB until the kernel has accepted
+// the corresponding AllowedIP for this exact peer and device generation.
+func (m *MainRIB) wgReady(index int, owners map[netip.Prefix]netip.Addr) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.wgIndex, m.wgAllowed = index, owners
+	for prefix, r := range m.selSet["bgp"] {
+		if r.Encap == "wireguard" {
+			m.syncFIB(m.table[prefix], prefix, r)
+		}
+	}
+}

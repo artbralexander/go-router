@@ -32,13 +32,14 @@ type Route struct {
 	// VPN routes in a VRF: MPLS labels to push (BGP/MPLS VPN) or an on-link
 	// next hop through the L3VNI bridge (EVPN type-5).
 	Labels []uint32 `json:"labels,omitempty"`
-	Encap  string   `json:"encap,omitempty"` // "", "mpls" or "vxlan"
+	Encap  string   `json:"encap,omitempty"` // "", "mpls", "vxlan" or "wireguard"
 	Onlink bool     `json:"onlink,omitempty"`
 	VNI    uint32   `json:"vni,omitempty"`
 	// Alt are extra equal-cost paths (ECMP); NextHop/Ifindex is the first path.
 	Alt []PathNH `json:"alt,omitempty"`
 
-	since time.Time // when this candidate last changed (not part of same())
+	wgPeer netip.Addr // signed site owning this prefix on the WireGuard device
+	since  time.Time  // when this candidate last changed (not part of same())
 }
 
 // PathNH is one path of an equal-cost multipath route.
@@ -66,7 +67,7 @@ type RIBEntry struct {
 func (r *Route) same(o *Route) bool {
 	return o != nil && r.Prefix == o.Prefix && r.NextHop == o.NextHop && r.Ifindex == o.Ifindex &&
 		r.Proto == o.Proto && r.Distance == o.Distance && r.Metric == o.Metric &&
-		r.Encap == o.Encap && r.Onlink == o.Onlink && r.VNI == o.VNI && slices.Equal(r.Labels, o.Labels) &&
+		r.wgPeer == o.wgPeer && r.Encap == o.Encap && r.Onlink == o.Onlink && r.VNI == o.VNI && slices.Equal(r.Labels, o.Labels) &&
 		slices.EqualFunc(r.Alt, o.Alt, func(a, b PathNH) bool { return a.Addr == b.Addr && a.Ifindex == b.Ifindex })
 }
 
@@ -88,14 +89,16 @@ type FIB interface {
 // or redistributing one protocol does not scan the others, and longest-prefix
 // lookup by probing at most 129 masks.
 type MainRIB struct {
-	mu      sync.Mutex
-	fib     FIB
-	table   map[netip.Prefix]*ribEntry
-	byProto map[string]map[netip.Prefix]*Route // candidates per protocol
-	selSet  map[string]map[netip.Prefix]*Route // selected routes per protocol
-	nsel    int
-	nlen    [2][129]int // selected routes per prefix length (IPv4, IPv6): bounds Lookup probes
-	subs    []chan struct{}
+	wgIndex   int
+	wgAllowed map[netip.Prefix]netip.Addr
+	mu        sync.Mutex
+	fib       FIB
+	table     map[netip.Prefix]*ribEntry
+	byProto   map[string]map[netip.Prefix]*Route // candidates per protocol
+	selSet    map[string]map[netip.Prefix]*Route // selected routes per protocol
+	nsel      int
+	nlen      [2][129]int // selected routes per prefix length (IPv4, IPv6): bounds Lookup probes
+	subs      []chan struct{}
 	// connected decides which interfaces' subnets belong to this RIB (VRFs
 	// split them); nil means every interface.
 	connected func(ifname string) bool
@@ -306,7 +309,11 @@ func (m *MainRIB) reselect(p netip.Prefix) bool {
 func (m *MainRIB) syncFIB(e *ribEntry, p netip.Prefix, best *Route) {
 	inst := e.inst
 	want := best
-	if want != nil && (want.Proto == "connected" || !want.NextHop.IsValid()) {
+	if want != nil && want.Encap == "wireguard" {
+		if want.Ifindex == 0 || m.wgIndex != want.Ifindex || !want.wgPeer.IsValid() || m.wgAllowed[p] != want.wgPeer {
+			want = nil
+		}
+	} else if want != nil && (want.Proto == "connected" || !want.NextHop.IsValid()) {
 		want = nil
 	}
 	if want != nil && want.needsResolve() {

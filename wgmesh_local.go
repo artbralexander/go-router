@@ -1,8 +1,6 @@
 package main
 
 import (
-	"crypto/ed25519"
-	"encoding/base64"
 	"fmt"
 	"net"
 	"net/netip"
@@ -48,6 +46,10 @@ func meshInterfaceAddresses(name string) []netip.Addr {
 }
 
 func localMeshStatus(c *Config, keys *keyStore, now time.Time, lookup func(string) []netip.Addr) wgLocalStatus {
+	st, _ := prepareMesh(c, keys, now, lookup)
+	return st
+}
+func prepareMesh(c *Config, keys *keyStore, now time.Time, lookup func(string) []netip.Addr) (wgLocalStatus, *wgSiteAdvert) {
 	reasons, inactive := c.wgMeshInactive()
 	st := wgLocalStatus{State: "disabled", Reasons: reasons}
 	m := c.WGMesh
@@ -64,6 +66,19 @@ func localMeshStatus(c *Config, keys *keyStore, now time.Time, lookup func(strin
 		}
 		if len(row.Reasons) == 0 {
 			prefix, _ := netip.ParsePrefix(w.TunnelAddress)
+			if w.Unnumbered != "" && lookup != nil {
+				addrs := lookup(w.Unnumbered)
+				if strings.EqualFold(w.Unnumbered, "Loopback0") && len(addrs) == 0 && m != nil {
+					if id, err := netip.ParseAddr(m.SiteID); err == nil {
+						addrs = []netip.Addr{id}
+					}
+				}
+				for _, addr := range addrs {
+					if addr.IsGlobalUnicast() && (!prefix.IsValid() || addr.Less(prefix.Addr())) {
+						prefix = netip.PrefixFrom(addr, addr.BitLen())
+					}
+				}
+			}
 			for _, rt := range rts {
 				entries = append(entries, wgVRFEntry{RT: rt, Port: uint16(w.ListenPort), TunnelAddr: prefix})
 			}
@@ -71,7 +86,7 @@ func localMeshStatus(c *Config, keys *keyStore, now time.Time, lookup func(strin
 		st.Overlays = append(st.Overlays, row)
 	}
 	if m == nil {
-		return st
+		return st, nil
 	}
 	st.State, st.SiteID, st.Role, st.Port = "idle", m.SiteID, m.role(), m.listenPort()
 	if c.BGP == nil {
@@ -84,7 +99,7 @@ func localMeshStatus(c *Config, keys *keyStore, now time.Time, lookup func(strin
 		st.Reasons = append(st.Reasons, "no advertised endpoint")
 	}
 	if len(st.Reasons) > 0 {
-		return st
+		return st, nil
 	}
 	var addresses []netip.Addr
 	for _, ep := range m.Endpoints {
@@ -96,14 +111,14 @@ func localMeshStatus(c *Config, keys *keyStore, now time.Time, lookup func(strin
 	advert, err := m.localAdvert(keys, c.BGP.ASN, entries, addresses, now)
 	if err != nil {
 		st.Reasons = append(st.Reasons, err.Error())
-		return st
+		return st, nil
 	}
 	st.State = "prepared"
 	st.Fingerprint = keyFingerprint(advert.PublicKey[:])
 	for _, ep := range advert.Endpoints {
 		st.Endpoints = append(st.Endpoints, netip.AddrPortFrom(ep.Addr, ep.Port).String())
 	}
-	return st
+	return st, advert
 }
 
 // localAdvert prepares the initial key epoch for a site. Verify our own
@@ -151,17 +166,7 @@ func (m *WGMeshConfig) localAdvert(keys *keyStore, asn uint32, entries []wgVRFEn
 	if err != nil {
 		return nil, fmt.Errorf("cannot load site certificate")
 	}
-	trust := meshTrust{Revoked: make(map[uint64]bool)}
-	for _, r := range m.TrustRoots {
-		b, err := base64.StdEncoding.DecodeString(r)
-		if err != nil || len(b) != ed25519.PublicKeySize {
-			return nil, fmt.Errorf("invalid trust root")
-		}
-		trust.Roots = append(trust.Roots, ed25519.PublicKey(b))
-	}
-	for _, serial := range m.Revoked {
-		trust.Revoked[serial] = true
-	}
+	trust := m.trust()
 	s.sign(sign, m.tunnelType())
 	cert, err := trust.acceptSite(s, m.tunnelType(), now)
 	if err != nil {

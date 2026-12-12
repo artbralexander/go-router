@@ -738,6 +738,13 @@ func watchStaticBFD(b *BFD, m *MainRIB, sr StaticRoute) {
 
 // needBFD reports whether the BFD engine must run: configured peers or any client.
 func needBFD(c *Config) bool {
+	if c.WGMesh != nil {
+		for _, v := range c.VRFs {
+			if w := v.WG; w != nil && !w.NoBFD && (w.TunnelAddress != "" || w.Unnumbered != "") {
+				return true
+			}
+		}
+	}
 	if c.BFD != nil {
 		return true
 	}

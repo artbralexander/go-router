@@ -55,6 +55,12 @@ func (r *Router) config() *Config {
 func main() {
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
+		case "mesh":
+			if err := runMeshTool(os.Args[2:], os.Stdin, os.Stdout, time.Now()); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(1)
+			}
+			return
 		case "show":
 			os.Exit(runShow(os.Args[2:]))
 		case "cli":
@@ -224,6 +230,12 @@ func run(cfg *Config, cfgPath string) (bool, error) {
 		return fail(err)
 	}
 	defer func() { cancel(); stopVRFs() }()
+	if r.bgp != nil && cfg.WGMesh != nil {
+		r.bgp.mesh = newWGMesh(cfg, r.bgp, r.vrfs, keyStoreFor(cfgPath))
+		done := make(chan struct{})
+		go r.bgp.mesh.run(ctx, done)
+		defer func() { cancel(); <-done }()
+	}
 	if r.bgp != nil {
 		go func() { errc <- r.bgp.Run(ctx) }()
 	}
@@ -583,6 +595,13 @@ func (r *Router) apiHandler() http.Handler {
 			return
 		}
 		js(w, r.ospf.Status())
+	})
+	mux.HandleFunc("/api/wgmesh/paths", func(w http.ResponseWriter, _ *http.Request) {
+		var result wgPaths
+		if r.bgp != nil && r.bgp.mesh != nil {
+			result = r.bgp.mesh.status()
+		}
+		js(w, result)
 	})
 	mux.HandleFunc("/api/wgmesh/status", func(w http.ResponseWriter, _ *http.Request) {
 		js(w, localMeshStatus(r.config(), keyStoreFor(r.cfgPath), time.Now(), meshInterfaceAddresses))

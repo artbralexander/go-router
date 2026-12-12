@@ -22,6 +22,7 @@ import (
 // ============================================================================
 
 type BGP struct {
+	mesh      *wgMesh
 	bfd       *BFD // set by main before Run when BFD is configured
 	cfg       *BGPConfig
 	routerID  netip.Addr
@@ -257,12 +258,8 @@ func (b *BGP) dynamicPeer(ctx context.Context, ra netip.Addr) *Peer {
 		cfg.Port = 179
 	}
 	p := &Peer{bgp: b, cfg: cfg, addr: ra, ibgp: cfg.RemoteAS == b.cfg.ASN, confed: isConfedPeer(b.cfg, cfg.RemoteAS), state: "Idle", kick: make(chan struct{}, 1)}
-	for _, lr := range b.cfg.ListenRanges {
-		if pf, err := netip.ParsePrefix(lr.Prefix); err == nil && pf.Contains(ra) {
-			p.dynamic = lr.Prefix
-			break
-		}
-	}
+	lr, _ := b.cfg.listenRangeFor(ra)
+	p.dynamic = lr.Prefix
 	fams := cfg.Families
 	if len(fams) == 0 {
 		fams = []string{"ipv4", "ipv6"}
@@ -409,14 +406,19 @@ func (p *Peer) run(ctx context.Context) {
 			p.state = "Active"
 		}
 		p.mu.Unlock()
-		if idle && !p.cfg.Passive && !p.quiet() {
+		if idle && !p.cfg.Passive && !p.quiet() && (!p.cfg.overlay() || p.bgp.mesh.canDial(p.addr, 0)) {
 			p.setState("Connect")
 			d := net.Dialer{Timeout: 5 * time.Second}
 			if la, err := netip.ParseAddr(p.cfg.LocalAddress); err == nil {
 				d.LocalAddr = &net.TCPAddr{IP: la.AsSlice()}
 			}
 			ttl, minTTL := bgpTTLs(&p.cfg)
-			d.Control = bgpDialControl(p.bgp.vrf, p.addr, p.cfg.Password, ttl, minTTL)
+			device := p.bgp.vrf
+			if p.cfg.overlay() {
+				device = "wg-ctl"
+				d.LocalAddr = &net.TCPAddr{IP: p.bgp.mesh.id.AsSlice()}
+			}
+			d.Control = bgpDialControl(device, p.addr, p.cfg.Password, ttl, minTTL)
 			conn, err := d.DialContext(ctx, "tcp", netip.AddrPortFrom(p.addr, uint16(p.cfg.Port)).String())
 			if err == nil {
 				go p.handleConn(conn, true)
@@ -554,6 +556,9 @@ func (p *Peer) resolveCollision(s *session) error {
 // ---------------------------------------------------------------- session
 
 type session struct {
+	wgRefresh bool
+	wgIn      map[netip.Addr]*wgLearned
+	wgOut     map[netip.Addr][]byte
 	peer      *Peer
 	conn      net.Conn
 	outbound  bool
@@ -699,6 +704,9 @@ func (s *session) run() error {
 	o, err := decodeOpen(body)
 	if err != nil {
 		return s.fail(err)
+	}
+	if s.peer.cfg.overlay() && (!b.mesh.canDial(s.peer.addr, o.ASN) || s.localAddr != b.mesh.id) {
+		return s.fail(notif(2, 2))
 	}
 	if !openASOK(b.cfg, s.peer.cfg.RemoteAS, o.ASN) {
 		return s.fail(notif(2, 2)) // Bad Peer AS

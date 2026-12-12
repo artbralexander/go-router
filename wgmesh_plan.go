@@ -1,0 +1,246 @@
+package main
+
+import (
+	"fmt"
+	"math/rand"
+	"net/netip"
+	"slices"
+	"time"
+)
+
+type wgPathStatus struct {
+	Site, VRF, Device, Endpoint, Fingerprint, State string
+	Epoch                                           uint32
+	LastHandshake                                   time.Time
+	RxBytes, TxBytes                                uint64
+	AllowedIPs                                      []netip.Prefix
+	NextProbe                                       time.Time
+	Backoff                                         int
+	Result                                          string
+}
+
+type wgChoice struct {
+	first, current netip.AddrPort
+	since, next    time.Time
+	backoff        int
+	probing        bool
+	before         time.Time
+	beforeRx       uint64
+	result         string
+}
+
+func (m *WGMeshConfig) choices(local, remote *wgSiteAdvert, port uint16) []netip.AddrPort {
+	var out []netip.AddrPort
+	for _, pref := range m.pathPreference() {
+		v4 := pref == wgPathIPv4Direct
+		if !slices.ContainsFunc(local.Endpoints, func(ep wgEndpoint) bool { return ep.Addr.Is4() == v4 }) {
+			continue
+		}
+		for _, ep := range remote.Endpoints {
+			if ep.Addr.Is4() == v4 {
+				p := port
+				if p == remote.Port {
+					p = ep.Port
+				}
+				out = append(out, netip.AddrPortFrom(ep.Addr, p))
+				break
+			}
+		}
+	}
+	return out
+}
+
+func (c *wgChoice) selectPath(m *WGMeshConfig, opts []netip.AddrPort, p wgPeerState, now time.Time) (netip.AddrPort, bool) {
+	base, limit, fixed := m.probe()
+	if c.first != opts[0] || !slices.Contains(opts, c.current) {
+		*c = wgChoice{first: opts[0], current: opts[0], since: now, backoff: base}
+	}
+	healthy := !p.LastHandshake.IsZero() && now.Sub(p.LastHandshake) < 180*time.Second && p.Endpoint == c.current
+	if len(opts) < 2 {
+		return c.current, healthy
+	}
+	schedule := func() {
+		c.next = now.Add(time.Duration(float64(c.backoff) * (.8 + .4*rand.Float64()) * float64(time.Second)))
+	}
+	switch {
+	case c.probing:
+		if healthy && (p.LastHandshake.After(c.before) || p.RxBytes > c.beforeRx) {
+			c.probing = false
+			c.backoff = base
+			c.result = "success"
+			c.next = time.Time{}
+			return c.current, true
+		}
+		if now.Sub(c.since) >= 2*time.Second {
+			c.probing = false
+			c.result = "timeout"
+			c.current = opts[1]
+			c.since = now
+			if !fixed {
+				c.backoff = min(limit, 2*c.backoff)
+			}
+			schedule()
+		}
+		// Keep the route during a bounded probe on an established path.
+		return c.current, !c.before.IsZero() && now.Sub(c.before) < 180*time.Second
+	case c.current == opts[0] && !healthy && now.Sub(c.since) >= 10*time.Second:
+		c.current = opts[1]
+		c.since = now
+		schedule()
+	case c.current != opts[0] && (!now.Before(c.next) || (!healthy && now.Sub(c.since) >= 10*time.Second)):
+		c.current = opts[0]
+		c.since = now
+		c.probing = true
+		c.before = p.LastHandshake
+		c.beforeRx = p.RxBytes
+		c.result = "probing"
+	}
+	return c.current, healthy
+}
+
+type wgPlan struct {
+	inherited                    map[[32]byte]bool
+	name, vrf                    string
+	port, master, mtu, keepalive int
+	address                      netip.Prefix
+	peers                        map[netip.Addr]*wgPeerChange
+}
+
+func wgRemoteVRF(site *wgSiteAdvert, imports map[uint64]bool) (wgVRFEntry, bool) {
+	var match wgVRFEntry
+	for _, v := range site.VRFs {
+		if !imports[v.RT] {
+			continue
+		}
+		if v.Port == 0 || v.Port == site.Port || match.Port != 0 && match.Port != v.Port {
+			return wgVRFEntry{}, false
+		}
+		match = v
+	}
+	return match, match.Port != 0
+}
+
+// Build one peer set per device. Prefix ownership follows the VRF's selected
+// path, never the union of every candidate or routes in another VRF.
+func (m *wgMesh) plans(local *wgSiteAdvert, sites map[netip.Addr]*wgLearned) []*wgPlan {
+	c := m.cfg.WGMesh
+	mtu := 1420
+	if slices.ContainsFunc(local.Endpoints, func(e wgEndpoint) bool { return e.Addr.Is6() }) {
+		mtu = 1400
+	}
+	ctl := &wgPlan{name: "wg-ctl", port: int(local.Port), mtu: mtu, keepalive: c.keepalive(), peers: map[netip.Addr]*wgPeerChange{}}
+	plans := []*wgPlan{ctl}
+	keys := map[[32]byte]int{local.PublicKey: 1}
+	for _, r := range sites {
+		keys[r.site.PublicKey]++
+	}
+	for id, r := range sites {
+		if keys[r.site.PublicKey] != 1 || id.Is4() != local.SiteID.Is4() {
+			continue
+		}
+		ctl.peers[id] = &wgPeerChange{PublicKey: r.site.PublicKey, ReplaceIPs: true, AllowedIPs: []netip.Prefix{netip.PrefixFrom(id, id.BitLen())}}
+	}
+	if m.vrfs == nil {
+		return plans
+	}
+	for _, v := range m.vrfs.vrfs {
+		w := v.cfg.WG
+		if w == nil || w.ListenPort == 0 || !v.p.vpn || len(v.p.exportRT) == 0 || v.idx == 0 {
+			continue
+		}
+		p := &wgPlan{name: "wg-" + v.name, vrf: v.name, master: v.idx, port: w.ListenPort, mtu: w.MTU, keepalive: w.Keepalive, peers: map[netip.Addr]*wgPeerChange{}}
+		if p.mtu == 0 {
+			p.mtu = mtu
+		}
+		if p.keepalive == 0 {
+			p.keepalive = c.keepalive()
+		}
+		for _, entry := range local.VRFs {
+			if entry.Port == uint16(p.port) {
+				p.address = entry.TunnelAddr
+				break
+			}
+		}
+		for id, peer := range ctl.peers {
+			remote, ok := wgRemoteVRF(sites[id].site, v.p.importRT)
+			if !ok {
+				continue
+			}
+			q := &wgPeerChange{PublicKey: peer.PublicKey, ReplaceIPs: true}
+			if remote.TunnelAddr.IsValid() {
+				a := remote.TunnelAddr.Addr()
+				q.AllowedIPs = []netip.Prefix{netip.PrefixFrom(a, a.BitLen())}
+			}
+			p.peers[id] = q
+		}
+		if v.mrib != nil {
+			for _, route := range v.mrib.Selected() {
+				if route.Encap != "wireguard" {
+					continue
+				}
+				q := p.peers[route.wgPeer]
+				if q != nil {
+					q.AllowedIPs = append(q.AllowedIPs, route.Prefix)
+				}
+			}
+		}
+		plans = append(plans, p)
+	}
+	return plans
+}
+
+func wgPrefixOrder(a, b netip.Prefix) int {
+	if c := a.Addr().Compare(b.Addr()); c != 0 {
+		return c
+	}
+	return a.Bits() - b.Bits()
+}
+
+// A no-op reconcile does not rewrite peer endpoints or restart handshakes.
+func (p *wgPlan) diff(d *wgDeviceState, priv *secretKey, pub [32]byte) (*wgDeviceChange, error) {
+	change := &wgDeviceChange{Name: p.name}
+	if !d.HasKey || d.PublicKey != pub {
+		change.PrivateKey = priv
+	}
+	if d.ListenPort != p.port {
+		change.ListenPort = &p.port
+	}
+	existing := map[[32]byte]wgPeerState{}
+	for _, peer := range d.Peers {
+		existing[peer.PublicKey] = peer
+	}
+	owners := map[netip.Prefix]netip.Addr{}
+	for id, q := range p.peers {
+		for _, prefix := range q.AllowedIPs {
+			if old, ok := owners[prefix]; ok && old != id {
+				return nil, fmt.Errorf("%s: conflicting owners for %s", p.name, prefix)
+			}
+			owners[prefix] = id
+		}
+		old, found := existing[q.PublicKey]
+		delete(existing, q.PublicKey)
+		delete(p.inherited, q.PublicKey)
+		q.Keepalive = &p.keepalive
+		slices.SortFunc(q.AllowedIPs, wgPrefixOrder)
+		q.AllowedIPs = slices.Compact(q.AllowedIPs)
+		slices.SortFunc(old.AllowedIPs, wgPrefixOrder)
+		if !found || old.Endpoint != q.Endpoint || old.Keepalive != p.keepalive || !slices.Equal(old.AllowedIPs, q.AllowedIPs) {
+			change.Peers = append(change.Peers, *q)
+		}
+	}
+	for key, old := range existing {
+		// Keep the existing handshake during restart, but do not authorize traffic
+		// until the signed advertisement is seen again.
+		if p.inherited[key] {
+			if len(old.AllowedIPs) != 0 {
+				change.Peers = append(change.Peers, wgPeerChange{PublicKey: key, ReplaceIPs: true, UpdateOnly: true})
+			}
+			continue
+		}
+		change.Peers = append(change.Peers, wgPeerChange{PublicKey: key, Remove: true})
+	}
+	if change.PrivateKey == nil && change.ListenPort == nil && len(change.Peers) == 0 {
+		return nil, nil
+	}
+	return change, nil
+}

@@ -5,6 +5,19 @@ troubleshooting.
 
 ## WireGuard mesh
 
+Start with the [deployment guide](wg-mesh.md). The mesh worker runs when a
+global BGP instance and a mesh block are configured. It retries incomplete
+configuration and checks the devices, keys and WAN addresses every second.
+
+Use `show wireguard mesh paths` or `GET /api/wgmesh/paths` for the current
+site IDs, devices, selected endpoints, key fingerprints, epochs, handshake
+times, byte counters and AllowedIPs. The result includes rejected advertisement
+counts and the last reconciliation error while idle. A path can be waiting
+for its first handshake, stale, down in BFD, or missing a common endpoint.
+Inspect `show bgp summary` for separate unicast discovery and VPN sessions.
+Signed discovery prefixes count towards neighbor statistics but do not enter
+the ordinary unicast routing table.
+
 Run `show wireguard mesh` or request `GET /api/wgmesh/status`. Each request
 checks the running configuration, current interface addresses and named files
 in the `keys` directory beside the configuration file.
@@ -15,8 +28,7 @@ in the `keys` directory beside the configuration file.
 | `idle` | The daemon could not prepare the local advertisement. Check the listed reasons and the system clock. |
 | `prepared` | The local advertisement passed the signing, certificate and encoding checks. The output includes a public key fingerprint and control endpoints. |
 
-The check leaves BGP and Linux interfaces unchanged. It does not establish
-reachability or report handshakes. Check individual VRF rows as well. An incomplete
+This read-only check reports local readiness. Check individual VRF rows as well. An incomplete
 overlay is omitted, while a certificate that excludes an advertised export target
 blocks the whole advertisement.
 

@@ -6,6 +6,16 @@ The code is in [vrf.go](../vrf.go), [vrf_config.go](../vrf_config.go) and
 [vpn_msg.go](../vpn_msg.go), with the netlink side in [dp_linux.go](../dp_linux.go) and
 [netlink_msg.go](../netlink_msg.go).
 
+## WireGuard forwarding
+
+An overlay neighbor exchanges VPNv4 or VPNv6 routes over the WireGuard
+control interface. An importing VRF needs a `wireguard-overlay` block and
+an import target shared by the VPN route and the signed remote site.
+The site ID selects a peer on `wg-<vrf>`. Once the selected prefix belongs
+to that peer in WireGuard, the VRF FIB installs a device route without a
+gateway or label stack. A missing site or unhealthy path removes that
+candidate. See [WireGuard mesh](wg-mesh.md) for a working topology.
+
 ## What a VRF is here
 
 Each `vrf definition NAME` gets:

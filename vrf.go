@@ -290,6 +290,17 @@ func (m *VRFs) importRoute(n nlri, best *bgpPath) {
 		} else if want {
 			want = len(labels) > 0 && rtMatch(best.Attrs.ExtCommunities, v.p.importRT)
 		}
+		wgIndex := 0
+		if want && best.src.peer.cfg.overlay() {
+			if v.cfg.WG == nil || m.global.mesh == nil {
+				want = false
+			} else {
+				view := m.global.mesh.view.Load()
+				site := view.sites[best.Attrs.NextHop]
+				wgIndex = view.links[v.name][best.Attrs.NextHop]
+				want = wgIndex > 0 && site != nil && wgMatches(site.site, best.Attrs.ExtCommunities, v.p.importRT) && m.global.mesh.vpnSource(best.src, best.Attrs)
+			}
+		}
 		var attrs *pathAttrs
 		if want {
 			r := &polRoute{n: prefixNLRI(prefix), a: best.Attrs.clone(), peer: best.src.peer.addr}
@@ -307,6 +318,9 @@ func (m *VRFs) importRoute(n nlri, best *bgpPath) {
 		}
 		info := &vpnImport{From: n.String(), PE: best.Attrs.NextHop, Labels: labels, VNI: vni,
 			Ifindex: v.brIdx, PeerID: best.src.remoteID, PeerAddr: best.src.peer.addr}
+		if wgIndex != 0 {
+			info.WireGuard, info.Ifindex, info.Labels = true, wgIndex, nil
+		}
 		ir := importedRoute{prefix: prefix, pe: info.PE}
 		if evpn {
 			info.RMAC, ir.rmac = rmac.String(), rmac.String()

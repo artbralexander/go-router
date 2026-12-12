@@ -147,6 +147,9 @@ func TestWGLocalAdvertisement(t *testing.T) {
 	m := c.WGMesh
 	addrs := []netip.Addr{netip.MustParseAddr("fe80::1"), netip.MustParseAddr("192.0.2.9"), netip.MustParseAddr("192.0.2.3")}
 	lookup := func(name string) []netip.Addr {
+		if name == "Loopback0" {
+			return []netip.Addr{ip(m.SiteID)}
+		}
 		if name != m.SourceInterface {
 			t.Fatal(name)
 		}

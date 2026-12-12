@@ -34,14 +34,15 @@ type bgpPath struct {
 
 // vpnImport is the data plane information of an imported VPN route.
 type vpnImport struct {
-	From     string     // the VPN route it came from (RD:prefix)
-	PE       netip.Addr // remote PE / VTEP
-	Labels   []uint32   // MPLS VPN label stack (BGP/MPLS VPN)
-	VNI      uint32     // L3VNI (EVPN type-5)
-	RMAC     string     // remote router MAC (EVPN type-5)
-	Ifindex  int        // L3VNI bridge in the VRF (EVPN type-5)
-	PeerID   netip.Addr
-	PeerAddr netip.Addr
+	WireGuard bool
+	From      string     // the VPN route it came from (RD:prefix)
+	PE        netip.Addr // remote PE / VTEP
+	Labels    []uint32   // MPLS VPN label stack (BGP/MPLS VPN)
+	VNI       uint32     // L3VNI (EVPN type-5)
+	RMAC      string     // remote router MAC (EVPN type-5)
+	Ifindex   int        // L3VNI bridge in the VRF (EVPN type-5)
+	PeerID    netip.Addr
+	PeerAddr  netip.Addr
 }
 
 func (p *bgpPath) isLocal() bool { return p.src == nil && p.importKey == "" }
@@ -122,6 +123,16 @@ func (b *BGP) addPath(s *session, n nlri, a *pathAttrs, extra []byte) {
 
 // addPathID handles a received route carrying ADD-PATH identifier id.
 func (b *BGP) addPathID(s *session, n nlri, id uint32, a *pathAttrs, extra []byte) {
+	if s.peer.cfg.discovery() {
+		if b.mesh != nil {
+			b.mesh.receive(s, n, a, time.Now())
+		}
+		return
+	}
+	if s.peer.cfg.overlay() && (!s.peer.cfg.vpnFamily(n.Fam) || b.mesh == nil || !b.mesh.vpnSource(s, a)) {
+		b.removePathID(n, s, id)
+		return
+	}
 	if s.adjIn != nil {
 		s.adjIn[n] = adjInRoute{attrs: a, extra: extra, id: id}
 	}
@@ -132,6 +143,14 @@ func (b *BGP) addPathID(s *session, n nlri, id uint32, a *pathAttrs, extra []byt
 func (b *BGP) withdrawPath(s *session, n nlri) { b.withdrawPathID(s, n, 0) }
 
 func (b *BGP) withdrawPathID(s *session, n nlri, id uint32) {
+	if s.peer.cfg.discovery() {
+		if n.Prefix.IsSingleIP() {
+			delete(s.wgIn, n.Prefix.Addr())
+			b.mesh.signal()
+			s.nrecv = len(s.wgIn)
+		}
+		return
+	}
 	if s.adjIn != nil {
 		delete(s.adjIn, n)
 	}
@@ -288,6 +307,11 @@ func (b *BGP) sessionUp(s *session) {
 }
 
 func (b *BGP) sendFullTable(s *session) {
+	if s.peer.cfg.discovery() {
+		s.wgRefresh = true
+		b.mesh.signal()
+		return
+	}
 	ns := make([]nlri, 0, len(b.dests))
 	for n := range b.dests {
 		ns = append(ns, n)
@@ -314,11 +338,15 @@ func (b *BGP) sessionDown(s *session) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	delete(b.sessions, s)
+	if s.peer.cfg.discovery() {
+		b.mesh.signal()
+		return
+	}
 	kept := map[afiSafi]bool{}
 	for n, d := range b.dests {
 		for _, x := range d.paths {
 			if x.src == s {
-				if s.grFams[n.Fam] && x.importKey == "" {
+				if s.grFams[n.Fam] && x.importKey == "" && !s.peer.cfg.overlay() {
 					x.stale = true
 					kept[n.Fam] = true
 				} else {
@@ -350,6 +378,9 @@ func (b *BGP) routeRefresh(s *session, body []byte) {
 		return
 	}
 	b.resendFamily(s, fam)
+	if s.peer.cfg.discovery() {
+		return
+	}
 	if fam == famIPv4 {
 		s.enqueue(encodeUpdate(&bgpUpdateMsg{}, s.as4))
 	} else {
@@ -360,6 +391,11 @@ func (b *BGP) routeRefresh(s *session, body []byte) {
 // resendFamily re-evaluates export policy for every route of fam toward s,
 // sending updates and withdrawing routes that are no longer permitted. Caller holds mu.
 func (b *BGP) resendFamily(s *session, fam afiSafi) {
+	if s.peer.cfg.discovery() {
+		s.wgRefresh = true
+		b.mesh.signal()
+		return
+	}
 	ns := make([]nlri, 0, len(b.dests))
 	for n := range b.dests {
 		if n.Fam == fam {
@@ -692,6 +728,10 @@ func (b *BGP) pathRoute(p netip.Prefix, best *bgpPath) *Route {
 		// imported into a VRF: through the MPLS VPN label or the L3VNI
 		v := best.vpn
 		r := &Route{Prefix: p, NextHop: v.PE, Proto: "bgp", Distance: distIBGP, Metric: best.Attrs.MED}
+		if v.WireGuard {
+			r.Encap, r.Ifindex, r.NextHop, r.wgPeer = "wireguard", v.Ifindex, netip.Addr{}, v.PE
+			return r
+		}
 		if v.VNI != 0 {
 			r.Encap, r.VNI, r.Ifindex, r.Onlink = "vxlan", v.VNI, v.Ifindex, true
 		} else {
@@ -720,6 +760,9 @@ func (b *BGP) pathRoute(p netip.Prefix, best *bgpPath) *Route {
 // Unicast routes with identical attributes share UPDATE messages, as every real
 // implementation does, which matters for Internet-sized tables. Caller holds mu.
 func (b *BGP) exportMany(s *session, ns []nlri) {
+	if s.peer.cfg.discovery() {
+		return
+	}
 	type group struct {
 		a     *pathAttrs
 		nlris []nlri
@@ -771,6 +814,9 @@ func (b *BGP) exportMany(s *session, ns []nlri) {
 
 // exportTo sends the current best for n to session s (or withdraws it).
 func (b *BGP) exportTo(s *session, n nlri, best *bgpPath) {
+	if s.peer.cfg.discovery() {
+		return
+	}
 	if !s.families[n.Fam] {
 		return
 	}
@@ -818,6 +864,16 @@ func (b *BGP) reflectLoop(a *pathAttrs) bool {
 
 func (b *BGP) exportAttrs(s *session, best *bgpPath) *pathAttrs {
 	if best == nil || best.src == s {
+		return nil
+	}
+	if s.peer.cfg.discovery() {
+		return nil
+	}
+	if s.peer.cfg.overlay() {
+		if !s.peer.cfg.vpnFamily(best.NLRI.Fam) || b.mesh == nil || !b.mesh.allowExport(best, s) {
+			return nil
+		}
+	} else if best.src != nil && best.src.peer.cfg.overlay() {
 		return nil
 	}
 	if b.suppressed(best.NLRI) {
@@ -937,7 +993,14 @@ func (b *BGP) exportAttrs(s *session, best *bgpPath) *pathAttrs {
 			a.HasMED = false // MED is non-transitive across ASes
 		}
 	}
-	return b.exportPolicy(s, best, a)
+	a = b.exportPolicy(s, best, a)
+	if a != nil && s.peer.cfg.overlay() {
+		a.NextHop, a.LinkLocal = b.mesh.id, netip.Addr{}
+		if best.src != nil {
+			a.NextHop = best.Attrs.NextHop
+		}
+	}
+	return a
 }
 
 // ---------------------------------------------------------------- status
@@ -1004,6 +1067,15 @@ func (b *BGP) NeighborStatus() []BGPNeighborStatus {
 		m := map[string]int{}
 		for n := range s.adjOut {
 			m[n.Fam.String()]++
+		}
+		if s.peer.cfg.discovery() {
+			rcvd[s] = map[string]int{}
+			for id := range s.wgIn {
+				rcvd[s][prefixNLRI(netip.PrefixFrom(id, id.BitLen())).Fam.String()]++
+			}
+			for id := range s.wgOut {
+				m[prefixNLRI(netip.PrefixFrom(id, id.BitLen())).Fam.String()]++
+			}
 		}
 		sent[s] = m
 		if s.adjIn != nil {
