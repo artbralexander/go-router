@@ -34,7 +34,7 @@ func directFamilies(ours []string, offer *wgDirect) []string {
 
 // directWanted lists the neighbors we want, at most the configured number, lowest site ID
 // first so that the same sites win after a restart. local carries our own VRF entries.
-func (m *wgMesh) directWanted(sites map[netip.Addr]*wgLearned, local *wgSiteAdvert, now time.Time) []NeighborConfig {
+func (m *wgMesh) directWanted(sites map[netip.Addr]*wgLearned, local *wgSiteAdvert, now time.Time, up func(netip.Addr) bool) []NeighborConfig {
 	d := m.cfg.WGMesh.DirectPeering
 	if d == nil || local == nil || !m.id.IsValid() {
 		return nil
@@ -47,8 +47,10 @@ func (m *wgMesh) directWanted(sites map[netip.Addr]*wgLearned, local *wgSiteAdve
 	var out []NeighborConfig
 	for _, id := range ids {
 		r := sites[id]
-		if grace := d.staleGrace(); r.stale && grace > 0 && now.Sub(r.staleSince) >= grace {
-			continue // only the cache has vouched for it for too long: no session
+		if grace := d.staleGrace(); r.stale && grace > 0 && now.Sub(r.staleSince) >= grace && (up == nil || !up(id)) {
+			// Only the cache vouches for the site and the direct session is not established:
+			// nothing keeps it alive. An established direct session survives without anchors.
+			continue
 		}
 		if len(out) >= d.maxSessions() {
 			break
@@ -143,6 +145,17 @@ func (b *BGP) syncDirect(want []NeighborConfig) {
 			go s.abort(notif(6, 3)) // Cease: peer de-configured
 		}
 	}
+}
+
+// directUp reports whether the automatic session to a site is established.
+func (b *BGP) directUp(id netip.Addr) bool {
+	p := b.peerMap()[id]
+	if p == nil || !p.cfg.WGDirect {
+		return false
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.est != nil
 }
 
 // directCount is the number of automatic neighbors, for status and metrics.

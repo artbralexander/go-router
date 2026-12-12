@@ -6,7 +6,7 @@
 # certificate lives for SHORT seconds (default 420) from the moment the configurations are generated.
 # DIRECT=1 adds a third spoke (site 4) and turns on direct peering, then runs the direct-session
 # scenario instead of the failure tests.
-# DROP=1 (with DIRECT=1) sets "direct-peering stale-sites drop-after 5": the sessions end shortly after the last anchor.
+# DROP=1 (with DIRECT=1) sets "direct-peering stale-sites drop-after 5": sessions to stale sites that are down end; established ones stay.
 # ROTATE=1 (implies DIRECT=1) rotates site 3's WireGuard key with the anchor stopped, while pinging.
 # FRR=1 sends every discovery session through an FRR route server (see verify-frr.sh).
 set -euo pipefail
@@ -226,11 +226,16 @@ if [ "${DIRECT:-0}" = 1 ]; then
   echo 'PASS three spokes: direct sessions between every pair'
   docker stop -t 4 "$tag-1" >/dev/null
   if [ "${DROP:-0}" = 1 ]; then
-    # Only the cache vouches for the other sites now: the sessions end and none starts.
-    for _ in {1..60}; do est 2 3 || est 2 4 || break; sleep 1; done
-    if est 2 3 || est 2 4 || est 3 4; then echo 'direct session survived stale-sites drop-after'; exit 1; fi
-    docker logs "$tag-2" 2>&1 | grep -q 'direct peer removed'
-    echo 'PASS stale-sites drop-after ends the direct sessions after the last anchor goes'
+    # Only the cache vouches for the other sites now, yet the healthy sessions stay up: the
+    # direct eBGP sessions carry the survivability. Site 3 then goes away; its session is not
+    # established and stale beyond the grace period, so it is removed. The one to site 4 stays.
+    sleep 15
+    est 2 4
+    docker stop -t 4 "$tag-3" >/dev/null
+    for _ in {1..60}; do docker logs "$tag-2" 2>&1 | grep -q "direct peer removed\" peer=$(sid 3)" && break; sleep 1; done
+    docker logs "$tag-2" 2>&1 | grep -q "direct peer removed\" peer=$(sid 3)"
+    est 2 4
+    echo 'PASS drop-after: an established direct session survives without anchors; a dead one is removed'
     exit 0
   fi
   sleep 25   # longer than the BGP hold time (9 s)

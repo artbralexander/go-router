@@ -231,10 +231,11 @@ wireguard mesh
  direct-peering family ipv4-vpn ipv6-vpn
 ```
 
-When every anchor is gone, the sites only the cache vouches for are stale. Their direct sessions last
-`direct-peering stale-sites drop-after` seconds (default 900) and then end, and none starts from the cache,
-so a short outage changes nothing and a long one removes the sessions. `stale-sites keep` never ends them for
-that reason.
+Direct sessions are what keep the mesh alive without anchors: an established direct session to a site
+lives as long as the session does, even when every anchor is gone and the site is only known from the cache.
+A stale site whose session is not established (or never came up) is dropped after
+`direct-peering stale-sites drop-after` seconds (default 900), and no session is started to it. `stale-sites
+keep` never drops one for staleness. Expiry, revocation and the end of the cache hold still end a session.
 
 The AS comes from the peer's certificate. Sessions run between the site IDs inside the control
 tunnel, the lower site ID dials, and they last as long as the site is known: a revoked or expired

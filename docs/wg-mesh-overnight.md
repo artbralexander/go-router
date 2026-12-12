@@ -83,14 +83,12 @@ Run on the branch after Goal 4, with the final code:
 
 ## Decisions for you to review
 
-1. **Stale sites and direct sessions: a grace period.** The plan says to tear a session down when the site
-   "goes stale", and also that the sessions must stay up after the anchor is stopped, which is exactly when
-   every site becomes stale (served from the cache). The default reconciles them: a session to a stale site
-   lasts `direct-peering stale-sites drop-after` seconds (default **900**) after the last anchor vouched for
-   it, then ends, and no session starts from the cache once that time has passed. A short anchor outage
-   changes nothing; a long one removes the sessions (the tunnels and stale VPN routes stay, per the cache
-   hold). `stale-sites keep` never ends sessions for that reason. A session also ends when the site
-   leaves the view (certificate expiry, revocation, withdrawal, end of the cache hold). Is 15 minutes right?
+1. **Stale sites and direct sessions: survivability is the direct session.** Per your direction, an
+   established direct eBGP session is not ended because the anchors are gone: the session itself is the
+   liveness signal. A site that is stale (only the cache vouches for it) and whose direct session is not
+   established is dropped after `direct-peering stale-sites drop-after` seconds (default 900), and no
+   session starts to it. `stale-sites keep` never drops for staleness. Expiry, revocation and the end of the
+   cache hold still end a session at once.
 2. **Unknown inner TLVs are now kept and re-signed.** Before, the signature re-encoded only known fields,
    so a site adding TLV 11 would not have verified at an older build. `wgSiteAdvert.Extra` keeps unknown
    TLVs raw, before the signature, so *later* versions can add fields. Builds from before this change
@@ -146,3 +144,14 @@ The `ROTATE=1` step that configures the next key on site 3 now retries and print
 discarding it, so a failure there is visible. After that change `ROTATE=1` passed (0 of 294 pings lost at
 sites 2 and 4). The earlier unexplained failure was not reproduced, so whether this retry addresses it is
 unconfirmed.
+
+## Direct-session survivability (final change)
+
+`directWanted` now keeps a stale site's session while it is established (`BGP.directUp`) and applies the
+grace only when it is not. The `DIRECT=1 DROP=1` lab now checks that, with the anchor stopped, the 2-4
+session stays up, and after site 3 is stopped the 2-3 session is removed (grace 5 s). The full checklist is
+re-run below.
+
+Full checklist re-run on this change: gofmt, vet (Windows/Linux/macOS), `go test`, privileged `-race`, `verify.sh`
+plain/`DIRECT=1`/`DIRECT=1 DROP=1`/`CACHE=1`/`ROTATE=1`, main lab (141 passed, 0 failed), `vm/build.sh` and
+`vm-boot.sh` (PASS) all passed.

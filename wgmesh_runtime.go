@@ -365,7 +365,7 @@ func (w *wgWorker) tick(v *wgView, now time.Time) error {
 	}
 	v.sites = w.exchange(local, now)
 	w.saveCache(cachePath, now)
-	w.b.syncDirect(w.directWanted(v.sites, local, now))
+	w.b.syncDirect(w.directWanted(v.sites, local, now, w.b.directUp))
 	plans := w.plans(local, v.sites)
 	for route := range w.routes {
 		w.routes[route] = false

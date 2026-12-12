@@ -359,6 +359,12 @@ only accepts a route whose next hop is the sender. When the same route also arri
 anchor, best-path selection prefers the copy from a direct session, ahead of the age and
 router-ID tie-breaks but after local preference, AS-path length, origin and MED.
 
+**Survivability.** The direct session, not the anchor, keeps a site reachable. When every anchor is gone
+the sites are stale (served from the cache), but an established direct session stays up. A stale site whose
+session is not established is dropped after `stale-sites drop-after` seconds (default 900), and no session
+is started to it from the cache. Expiry, revocation and the end of the cache hold remove the site, and
+`syncDirect` then removes its session.
+
 ## Key rotation
 
 An operator generates a second WireGuard key and a certificate for it (same site ID, same
