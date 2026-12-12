@@ -323,7 +323,7 @@ needs the header `X-Requested-With: bgprouter`.
 
 | Endpoint | Returns |
 |---|---|
-| `/api/system` | Hostname, router ID, ASN and the protocols that are running |
+| `/api/system` | Hostname, router ID, ASN and the protocols that are running; `reloading`, and `config_error` when the last applied change failed to start |
 | `/api/interfaces` | Interfaces, addresses, counters, and whether each is physical |
 | `/api/l2` | VLANs, bridge ports, MAC table, port-channels, spanning tree |
 | `/api/lldp` | LLDP neighbors |

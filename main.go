@@ -100,7 +100,8 @@ func main() {
 		}
 		reload, err := run(cfg, *cfgPath)
 		if err != nil && fromPending {
-			slog.Error("unsaved configuration failed, going back to the saved one", "err", err)
+			slog.Error("unsaved configuration failed, going back to the previous one", "err", err)
+			revertPending(err)
 			time.Sleep(time.Second)
 			continue
 		}
@@ -128,15 +129,49 @@ func main() {
 }
 
 var (
-	pendingMu  sync.Mutex
-	pendingCfg *Config
+	pendingMu   sync.Mutex
+	pendingCfg  *Config
+	fallbackCfg *Config // what ran before pendingCfg; nil means the saved file
+	applyError  string  // why the last applied configuration did not start
+
+	restarting atomic.Bool // between a reload request and the next successful start
 )
 
 // setPending records the running configuration when it differs from the saved file.
 func setPending(c *Config) {
 	pendingMu.Lock()
 	pendingCfg = c
+	if c == nil {
+		fallbackCfg = nil
+	}
+	applyError = ""
 	pendingMu.Unlock()
+}
+
+// applyPending is setPending for a configuration that needs a restart: it keeps the one
+// being replaced, to go back to if the new one does not start.
+func applyPending(c *Config) {
+	pendingMu.Lock()
+	pendingCfg, fallbackCfg = c, pendingCfg
+	applyError = ""
+	pendingMu.Unlock()
+}
+
+// revertPending drops an unsaved configuration that failed to start. A second failure
+// falls through to the saved file, so the daemon never retries the same one for ever.
+func revertPending(err error) {
+	pendingMu.Lock()
+	pendingCfg, fallbackCfg = fallbackCfg, nil
+	if applyError == "" { // keep the first reason: it is about what the operator typed
+		applyError = err.Error()
+	}
+	pendingMu.Unlock()
+}
+
+func lastApplyError() string {
+	pendingMu.Lock()
+	defer pendingMu.Unlock()
+	return applyError
 }
 
 // takePending returns the unsaved running configuration for a reload. It stays set, so
@@ -417,6 +452,7 @@ func run(cfg *Config, cfgPath string) (bool, error) {
 			}
 		}()
 	}
+	restarting.Store(false)
 	slog.Info("router started", "router_id", cfg.routerID, "api", cfg.API)
 
 	reload := false
@@ -431,6 +467,7 @@ func run(cfg *Config, cfgPath string) (bool, error) {
 			slog.Error("protocol failed", "err", err)
 		}
 	}
+	restarting.Store(reload)
 	slog.Info("shutting down")
 	if r.bgp != nil {
 		r.bgp.Shutdown()
@@ -537,7 +574,8 @@ func (r *Router) apiHandler() http.Handler {
 		}
 		js(w, map[string]any{"Hostname": host, "RouterID": r.config().routerID.String(), "Version": version,
 			"GoVersion": runtime.Version(), "Uptime": time.Since(r.started).Round(time.Second).String(),
-			"Protocols": protos, "ASN": asn, "hostname": host, "interface_naming": r.config().InterfaceNaming})
+			"Protocols": protos, "ASN": asn, "hostname": host, "interface_naming": r.config().InterfaceNaming,
+			"reloading": restarting.Load(), "config_error": lastApplyError()})
 	})
 	mux.HandleFunc("/api/config", func(w http.ResponseWriter, _ *http.Request) {
 		c := *r.config()

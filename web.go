@@ -130,14 +130,19 @@ func (r *Router) webHandler(auth *WebConfig) http.Handler {
 			js(w, 400, map[string]any{"ok": false, "error": err.Error()})
 			return
 		}
-		if save {
+		policyOnly := r.bgp != nil && policyOnlyChange(r.config(), cfg)
+		switch {
+		case save:
 			setPending(nil)
 			slog.Info("configuration saved from web UI", "remote", req.RemoteAddr)
-		} else {
+		case policyOnly:
 			setPending(cfg)
 			slog.Info("configuration applied, not saved", "remote", req.RemoteAddr)
+		default:
+			applyPending(cfg)
+			slog.Info("configuration applied, not saved", "remote", req.RemoteAddr)
 		}
-		if r.bgp != nil && policyOnlyChange(r.config(), cfg) {
+		if policyOnly {
 			// routing policy only: apply to the running sessions (soft reset), no restart
 			r.bgp.ApplyPolicy(cfg.BGP, cfg.policy)
 			if r.vrfs != nil {
