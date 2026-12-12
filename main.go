@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -36,13 +37,15 @@ type Router struct {
 	rstp    *RSTP
 	evpn    *EVPN
 	ldp     *LDP
-	vrfs    *VRFs
-	dhcp6   *dh6Server
-	dhcp    *DHCPServer
-	ra      *RADaemon
-	wan     *WAN
-	dns     *DNSServer
-	dnsAddr []string
+	// ICMP time exceeded sent for labelled packets
+	ttlReplies atomic.Uint64
+	vrfs       *VRFs
+	dhcp6      *dh6Server
+	dhcp       *DHCPServer
+	ra         *RADaemon
+	wan        *WAN
+	dns        *DNSServer
+	dnsAddr    []string
 
 	cfgPath string
 	reload  chan struct{}
