@@ -191,7 +191,7 @@ peer reachability. To run the isolated dual-stack GRE test after building the
 lab image, run this from the repository root in Bash.
 
 ```sh
-MSYS_NO_PATHCONV=1 docker run --rm --network none --cap-add NET_ADMIN --cap-add SYS_ADMIN \
+MSYS_NO_PATHCONV=1 docker run -i --rm --network none --cap-add NET_ADMIN --cap-add SYS_ADMIN \
   --entrypoint sh bgplab-gorouter -s < lab/gre.sh
 ```
 
