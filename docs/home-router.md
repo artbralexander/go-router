@@ -106,6 +106,10 @@ subscribers and hosts on their LANs before and after a server reload.
   (INIT, SELECTING, REQUESTING, BOUND, RENEWING, REBINDING). It installs the address,
   the default route (distance 254) and the DNS servers it learns.
 - **Static mode** (JSON `wan.mode: "static"`): a fixed address and gateway.
+- **IPv6 only:** `ipv6 dhcp client pd` without `ip address dhcp` requests a prefix and
+  does nothing for IPv4: no DHCPv4 client and no default route (JSON `wan.mode: "none"`,
+  which needs `dhcpv6_pd`). `show wan` reports the state `ipv6-only` next to the
+  delegation state. Add `ipv6 address autoconfig` for the IPv6 default route.
 - **IPv6:**
   - `ipv6 address autoconfig` accepts the ISP's router advertisements for the default
     route.

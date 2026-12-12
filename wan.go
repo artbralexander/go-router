@@ -26,7 +26,7 @@ type WANConfig struct {
 	rejectDNS bool
 	pppParent string      // Ethernet device used for DUID-LL on a MAC-less PPP link
 	Interface string      `json:"interface"`
-	Mode      string      `json:"mode"`    // dhcp (default) | static | pppoe
+	Mode      string      `json:"mode"`    // dhcp (default) | static | pppoe | none (IPv6 prefix delegation only)
 	Address   string      `json:"address"` // static: 203.0.113.2/24
 	Gateway   string      `json:"gateway"` // static: 203.0.113.1
 	DNS       []string    `json:"dns"`     // overrides DNS servers learned by DHCP
@@ -49,6 +49,10 @@ func (w *WANConfig) validate() error {
 	switch w.Mode {
 	case "", "dhcp":
 		w.Mode = "dhcp"
+	case "none": // no IPv4 from the WAN service; what IOS text without "ip address dhcp" means
+		if !w.DHCPv6PD || w.Address != "" || w.Gateway != "" || w.Hostname != "" {
+			return fmt.Errorf("mode none requires dhcpv6_pd and takes no address, gateway or hostname")
+		}
 	case "pppoe":
 		if w.pppParent == "" || !w.DHCPv6PD || w.Address != "" || w.Gateway != "" || w.Hostname != "" {
 			return fmt.Errorf("pppoe mode requires an IPv6 PPPoE client with DHCPv6 PD")
@@ -63,7 +67,7 @@ func (w *WANConfig) validate() error {
 			return fmt.Errorf("gateway %q must be inside %s", w.Gateway, p.Masked())
 		}
 	default:
-		return fmt.Errorf("mode must be dhcp, pppoe or static")
+		return fmt.Errorf("mode must be dhcp, pppoe, static or none")
 	}
 	for _, d := range w.DNS {
 		if _, err := netip.ParseAddr(d); err != nil {
@@ -206,6 +210,11 @@ func (w *WAN) Run(ctx context.Context) error {
 	w.publishDNS()
 	if w.cfg.DHCPv6PD {
 		go w.runPD(ctx)
+	}
+	if w.cfg.Mode == "none" {
+		w.setState("ipv6-only")
+		<-ctx.Done()
+		return nil
 	}
 	if w.cfg.Mode == "static" {
 		p := netip.MustParsePrefix(w.cfg.Address)

@@ -964,7 +964,14 @@ The JSON equivalent of the example's DHCPv6 section is
 
 For a LAN numbered by the [WAN PD client](home-router.md#wan-uplink-wango),
 use host IDs in place of full addresses. This works with either an Ethernet
-or a PPPoE uplink. Configure `ipv6 dhcp client pd` on the WAN first.
+or a PPPoE uplink. Configure `ipv6 dhcp client pd` on the WAN first. The WAN does not
+need IPv4: without `ip address dhcp` only the prefix is requested.
+
+```text
+interface eth0
+ ipv6 address autoconfig
+ ipv6 dhcp client pd                  ! or: ipv6 dhcp client pd hint ::/56
+```
 
 ```text
 interface lan0
