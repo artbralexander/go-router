@@ -35,6 +35,7 @@ type Router struct {
 	lldp    *LLDP
 	rstp    *RSTP
 	evpn    *EVPN
+	ldp     *LDP
 	vrfs    *VRFs
 	dhcp6   *dh6Server
 	dhcp    *DHCPServer
@@ -227,6 +228,11 @@ func run(cfg *Config, cfgPath string) (bool, error) {
 			go func() { errc <- r.evpn.Run(ctx) }()
 		}
 	}
+	stopMPLS, err := r.startMPLS(ctx, cfg, errc)
+	if err != nil {
+		return fail(err)
+	}
+	defer func() { cancel(); stopMPLS() }()
 	stopVRFs, err := r.startVRFs(ctx, cfg, errc)
 	if err != nil {
 		return fail(err)
@@ -515,6 +521,9 @@ func (r *Router) apiHandler() http.Handler {
 		if r.evpn != nil {
 			protos = append(protos, "evpn")
 		}
+		if r.ldp != nil {
+			protos = append(protos, "ldp")
+		}
 		if r.pim != nil {
 			protos = append(protos, "pim")
 		}
@@ -674,6 +683,26 @@ func (r *Router) apiHandler() http.Handler {
 			return
 		}
 		js(w, r.pim.Status())
+	})
+	mux.HandleFunc("/api/mpls", func(w http.ResponseWriter, _ *http.Request) {
+		if r.ldp == nil {
+			http.Error(w, "mpls not configured", 404)
+			return
+		}
+		st := r.mplsStatus()
+		names := map[int]string{}
+		for i := range st.Forwarding {
+			for j := range st.Forwarding[i].Paths {
+				p := &st.Forwarding[i].Paths[j]
+				if names[p.Ifindex] == "" && p.Ifindex != 0 {
+					if ifc, err := net.InterfaceByIndex(p.Ifindex); err == nil {
+						names[p.Ifindex] = ifc.Name
+					}
+				}
+				p.Iface = names[p.Ifindex]
+			}
+		}
+		js(w, st)
 	})
 	mux.HandleFunc("/api/bfd", func(w http.ResponseWriter, _ *http.Request) {
 		if r.bfd == nil {

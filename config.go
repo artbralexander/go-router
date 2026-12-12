@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"slices"
 )
 
 // Config is the top-level router configuration (JSON).
@@ -25,6 +26,7 @@ type Config struct {
 	BFD             *BFDConfig      `json:"bfd,omitempty"`
 	PIM             *PIMConfig      `json:"pim,omitempty"`
 	EVPN            *EVPNConfig     `json:"evpn"`
+	MPLS            *MPLSConfig     `json:"mpls,omitempty"`
 	DHCP6           *DHCP6Config    `json:"dhcp6,omitempty"`
 	DHCP            *DHCPConfig     `json:"dhcp"`
 	RA              *RAConfig       `json:"ra"`
@@ -362,6 +364,16 @@ func parseConfig(data []byte) (*Config, error) {
 	}
 	if err := validatePPPoE(c.PPPoE); err != nil {
 		return nil, err
+	}
+	if m := c.MPLS; m != nil {
+		if err := m.validate(); err != nil {
+			return nil, err
+		}
+		for _, ic := range c.Interfaces {
+			if ic.VRF != "" && slices.Contains(m.Interfaces, ic.Name) {
+				return nil, fmt.Errorf("mpls interface %s is in vrf %s: MPLS runs on default table interfaces only", ic.Name, ic.VRF)
+			}
+		}
 	}
 	if c.API == "" {
 		c.API = "127.0.0.1:8179"

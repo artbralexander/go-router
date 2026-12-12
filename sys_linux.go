@@ -227,6 +227,29 @@ func mplsAvailable() bool {
 	return err == nil
 }
 
+// linuxLFIB programs the label forwarding table.
+type linuxLFIB struct{ nl *nlSock }
+
+func newMPLSDataplane() (mplsDataplane, error) {
+	nl, err := newNLSock()
+	if err != nil {
+		return nil, err
+	}
+	return &linuxLFIB{nl}, nil
+}
+
+func (f *linuxLFIB) Replace(label uint32, paths []lfibPath) error {
+	return f.nl.request(syscall.RTM_NEWROUTE, syscall.NLM_F_CREATE|syscall.NLM_F_REPLACE, lfibMsg(label, paths))
+}
+
+func (f *linuxLFIB) Delete(label uint32) error {
+	err := f.nl.request(syscall.RTM_DELROUTE, 0, lfibMsg(label, nil))
+	if errors.Is(err, syscall.ESRCH) || errors.Is(err, syscall.ENOENT) || errors.Is(err, syscall.ENODEV) {
+		return nil // already gone, for example with its interface
+	}
+	return err
+}
+
 // mplsPopToVRF installs "label -> pop, look up in VRF" (ip -f mpls route add L dev VRF).
 func mplsPopToVRF(label uint32, vrfIdx int, add bool) error {
 	nl, err := newNLSock()

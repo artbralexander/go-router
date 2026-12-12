@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net"
 	"net/netip"
+	"slices"
 	"sort"
 	"sync"
 )
@@ -401,7 +402,8 @@ func (m *VRFs) accept(conn net.Conn, remote netip.Addr) *Peer {
 // ---------------------------------------------------------------- VRF FIB
 
 // vrfFIB programs a VRF's kernel table. MPLS VPN routes are resolved through
-// the default table: the VPN label is pushed toward the PE's next hop.
+// the default table: the VPN label is pushed toward the PE's next hop, under
+// the LDP transport label when the PE is not a neighbor.
 type vrfFIB struct {
 	inner  FIB
 	global *MainRIB
@@ -415,21 +417,18 @@ func (f *vrfFIB) prep(r *Route) (*Route, error) {
 	if !f.mpls {
 		return nil, fmt.Errorf("%w: kernel MPLS routing (CONFIG_MPLS_ROUTING) not available", errFIBSkipped)
 	}
-	g, ok := f.global.Lookup(r.NextHop)
-	if !ok {
-		return nil, fmt.Errorf("vpn next hop %s unreachable in the default table", r.NextHop)
+	paths := f.global.Transport(r.NextHop)
+	if len(paths) == 0 {
+		return nil, fmt.Errorf("%w: no label switched path to VPN next hop %s", errFIBSkipped, r.NextHop)
+	}
+	for i := range paths {
+		paths[i].Labels = append(slices.Clone(paths[i].Labels), r.Labels...)
 	}
 	cp := *r
 	cp.Onlink = true
-	if g.Proto == "connected" || !g.NextHop.IsValid() {
-		cp.Ifindex = g.Ifindex
-	} else {
-		cp.NextHop, cp.Ifindex = g.NextHop, g.Ifindex
-		if cp.Ifindex == 0 {
-			if c, ok := f.global.Lookup(g.NextHop); ok {
-				cp.Ifindex = c.Ifindex
-			}
-		}
+	cp.NextHop, cp.Ifindex, cp.Labels, cp.Alt = paths[0].Addr, paths[0].Ifindex, paths[0].Labels, nil
+	if len(paths) > 1 {
+		cp.Alt = paths[1:]
 	}
 	return &cp, nil
 }
@@ -442,12 +441,22 @@ func (f *vrfFIB) Replace(r *Route) error {
 	return f.inner.Replace(cp)
 }
 
-func (f *vrfFIB) Delete(r *Route) error {
-	cp, err := f.prep(r)
-	if err != nil {
-		return nil
+// Delete needs no resolution: the kernel matches on prefix, table and protocol.
+func (f *vrfFIB) Delete(r *Route) error { return f.inner.Delete(r) }
+
+// watchTransport reprograms the VRFs' MPLS routes when the default table or the
+// LDP labels change, since their next hops and transport labels come from there.
+func (m *VRFs) watchTransport(ctx context.Context, changed <-chan struct{}) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-changed:
+			for _, v := range m.vrfs {
+				v.mrib.ResyncMPLS()
+			}
+		}
 	}
-	return f.inner.Delete(cp)
 }
 
 // ---------------------------------------------------------------- status
@@ -674,6 +683,9 @@ func (r *Router) startVRFs(ctx context.Context, cfg *Config, errc chan<- error) 
 		}
 	}
 	go func() { errc <- m.Run(ctx) }()
+	if mpls {
+		go m.watchTransport(ctx, r.mrib.Subscribe())
+	}
 	r.vrfs = m
 	return done, nil
 }

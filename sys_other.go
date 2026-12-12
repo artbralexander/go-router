@@ -49,6 +49,10 @@ func newTableFIB(uint32) (FIB, error) { return nil, errNotLinux }
 
 func mplsAvailable() bool { return false }
 
+func newMPLSDataplane() (mplsDataplane, error) { return nil, errNotLinux }
+
+func newLDPNet() ldpNet { return nil }
+
 func mplsPopToVRF(uint32, int, bool) error { return errNotLinux }
 
 func newVRFDataplane() (vrfDataplane, error)          { return nil, errNotLinux }

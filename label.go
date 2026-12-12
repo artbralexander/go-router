@@ -1,0 +1,176 @@
+package main
+
+import "net/netip"
+
+// MPLS in the RIB: IP routes are programmed with the label their next hop
+// advertised for them (or, for recursive next hops such as iBGP loopbacks, for
+// the IGP route they resolve through), and VPN routes ask for the transport
+// labels toward the remote PE.
+
+// SetLabeler installs LDP's label lookup. It is called with the RIB locked, so
+// it must not block on anything that may call into the RIB.
+func (m *MainRIB) SetLabeler(f func(fec netip.Prefix, nexthop netip.Addr) (uint32, bool)) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.labeler = f
+}
+
+// labelRoute adds the labels for an IGP or static route's own prefix. Recursive
+// routes already carry the labels of the route they resolve through.
+func (m *MainRIB) labelRoute(p netip.Prefix, r *Route) *Route {
+	if r.Encap != "" || r.Proto == "bgp" || r.Proto == "connected" {
+		return r
+	}
+	hops := r.paths()
+	changed := false
+	for i := range hops {
+		if v, ok := m.labeler(p, hops[i].Addr.Unmap()); ok {
+			var want []uint32
+			if v != ldpImplicitNull {
+				want = []uint32{v}
+			}
+			if len(want) != len(hops[i].Labels) || len(want) == 1 && want[0] != hops[i].Labels[0] {
+				hops[i].Labels, changed = want, true
+			}
+		}
+	}
+	if !changed {
+		return r
+	}
+	cp := *r
+	cp.Labels = hops[0].Labels
+	if len(hops) > 1 {
+		cp.Alt = hops[1:]
+	}
+	return &cp
+}
+
+// Relabel reprograms every route after the label bindings changed, and tells
+// subscribers so that VPN routes are reprogrammed too.
+func (m *MainRIB) Relabel() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for p, e := range m.table {
+		if e.sel != nil && e.sel.Proto != "bgp" {
+			m.syncFIB(e, p, e.sel)
+		}
+	}
+	for _, set := range m.deps {
+		for p := range set {
+			if e := m.table[p]; e != nil && e.sel != nil && e.sel.Proto == "bgp" {
+				m.syncFIB(e, p, e.sel)
+			}
+		}
+	}
+	m.notify()
+}
+
+// ResyncMPLS programs the MPLS VPN routes again, after their transport may have
+// changed: the RIB's own comparison cannot see that.
+func (m *MainRIB) ResyncMPLS() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.fib == nil {
+		return
+	}
+	for p, e := range m.table {
+		if e.sel == nil || e.sel.Encap != "mpls" {
+			continue
+		}
+		if err := m.fib.Replace(e.sel); err != nil {
+			if e.inst != nil {
+				_ = m.fib.Delete(e.inst)
+				e.inst = nil
+			}
+			m.logFIB(p, e.sel, err)
+			continue
+		}
+		e.inst = e.sel
+	}
+}
+
+// Transport returns the paths toward a VPN next hop in this table, each with
+// the labels of the label switched path to it: none when the next hop is a
+// neighbor or an LDP neighbor asked for penultimate hop popping. It returns no
+// paths when the next hop is unreachable, or (with LDP running) no neighbor on
+// the way has a label for it.
+func (m *MainRIB) Transport(nexthop netip.Addr) []PathNH {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	a := nexthop.Unmap()
+	rs := m.resolveHop(a, 0)
+	switch {
+	case !rs.ok:
+		return nil
+	case rs.direct:
+		r, ok := m.lookupIGP(a)
+		if !ok {
+			return nil
+		}
+		return []PathNH{{Addr: a, Ifindex: r.Ifindex}}
+	}
+	var out []PathNH
+	for _, p := range rs.paths {
+		if m.labeler != nil {
+			v, ok := m.labeler(rs.fec, p.Addr.Unmap())
+			if !ok {
+				continue
+			}
+			p.Labels = nil
+			if v != ldpImplicitNull {
+				p.Labels = []uint32{v}
+			}
+		}
+		if p.Ifindex == 0 {
+			if c, ok := m.lookupIGP(p.Addr); ok {
+				p.Ifindex = c.Ifindex
+			}
+		}
+		out = appendPath(out, p)
+	}
+	return out
+}
+
+// ForwardingRoute is a selected route with its next hops resolved to neighbors.
+type ForwardingRoute struct {
+	Route
+	Paths []PathNH
+}
+
+// ForwardingRoutes returns the selected non-BGP routes: LDP's FECs.
+func (m *MainRIB) ForwardingRoutes() []ForwardingRoute {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []ForwardingRoute
+	for proto, set := range m.selSet {
+		if proto == "bgp" {
+			continue
+		}
+		for _, r := range set {
+			fr := ForwardingRoute{Route: *r}
+			hops := r.paths()
+			for _, h := range hops {
+				if proto == "connected" || !h.Addr.IsValid() {
+					continue
+				}
+				if h.Ifindex != 0 {
+					fr.Paths = appendPath(fr.Paths, PathNH{Addr: h.Addr.Unmap(), Ifindex: h.Ifindex})
+					continue
+				}
+				switch rs := m.resolveHop(h.Addr, 0); {
+				case !rs.ok:
+				case rs.direct:
+					if c, ok := m.lookupIGP(h.Addr); ok {
+						fr.Paths = appendPath(fr.Paths, PathNH{Addr: h.Addr.Unmap(), Ifindex: c.Ifindex})
+					}
+				default:
+					for _, x := range rs.paths {
+						fr.Paths = appendPath(fr.Paths, PathNH{Addr: x.Addr.Unmap(), Ifindex: x.Ifindex})
+					}
+				}
+			}
+			out = append(out, fr)
+		}
+	}
+	return out
+}

@@ -32,6 +32,10 @@ const (
 	rtnhFOnlink     = 4
 	rtprotStatic    = 4
 
+	rtaNewDst = 19
+
+	rtprotLDP = 190 // ours: the kernel has no LDP protocol number
+
 	lwtunnelEncapMPLS = 1
 	mplsIPTunnelDst   = 1
 	nlaFNested        = 0x8000
@@ -118,7 +122,8 @@ func routeMsg(typ uint16, r *Route, table uint32) []byte {
 			nh = netip.AddrFrom16(nh.As16())
 		}
 		if len(r.Alt) > 0 {
-			body = rtattr(body, rtaMultipath, multipathNHs(r))
+			// labels go inside each next hop
+			return rtattr(body, rtaMultipath, multipathNHs(r))
 		} else {
 			if nh.IsValid() {
 				body = rtattr(body, rtaGateway, nh.AsSlice())
@@ -146,12 +151,63 @@ func mplsRouteMsg(label uint32, vrfIdx int) []byte {
 // (length, flags, hops, ifindex) each followed by its RTA_GATEWAY.
 func multipathNHs(r *Route) []byte {
 	var out []byte
+	var flags byte
+	if r.Onlink {
+		flags = rtnhFOnlink
+	}
 	for _, p := range r.paths() {
-		gw := rtattr(nil, rtaGateway, p.Addr.Unmap().AsSlice())
+		gw := p.Addr.Unmap()
+		if r.Prefix.Addr().Is6() && gw.Is4() {
+			gw = netip.AddrFrom16(gw.As16())
+		}
+		attrs := rtattr(nil, rtaGateway, gw.AsSlice())
+		if len(p.Labels) > 0 {
+			attrs = rtattr(attrs, rtaEncapType, binary.NativeEndian.AppendUint16(nil, lwtunnelEncapMPLS))
+			attrs = rtattr(attrs, rtaEncap|nlaFNested, rtattr(nil, mplsIPTunnelDst, mplsLabelStack(p.Labels)))
+		}
 		h := make([]byte, 8)
-		binary.NativeEndian.PutUint16(h[0:], uint16(8+len(gw)))
+		binary.NativeEndian.PutUint16(h[0:], uint16(8+len(attrs)))
+		h[2] = flags
 		binary.NativeEndian.PutUint32(h[4:], uint32(p.Ifindex))
-		out = append(append(out, h...), gw...)
+		out = append(append(out, h...), attrs...)
 	}
 	return out
+}
+
+// lfibMsg builds an AF_MPLS route for an incoming label: swap it for Out, or
+// pop it when Out is empty, and send the packet to the next hop. A delete needs
+// only the label.
+func lfibMsg(label uint32, paths []lfibPath) []byte {
+	body := []byte{afMPLS, 20, 0, 0, rtTableMain, rtprotLDP, rtScopeUniverse, rtnUnicast, 0, 0, 0, 0}
+	body = rtattr(body, rtaDst, mplsLabelStack([]uint32{label}))
+	nextHop := func(b []byte, p lfibPath) []byte {
+		family := uint16(afINET)
+		if p.NextHop.Is6() {
+			family = afINET6
+		}
+		b = rtattr(b, rtaVia, append(binary.NativeEndian.AppendUint16(nil, family), p.NextHop.AsSlice()...))
+		if len(p.Out) > 0 {
+			b = rtattr(b, rtaNewDst, mplsLabelStack(p.Out))
+		}
+		return b
+	}
+	switch len(paths) {
+	case 0:
+	case 1:
+		body = nextHop(body, paths[0])
+		if paths[0].Ifindex > 0 {
+			body = rtattr(body, rtaOif, nlU32(uint32(paths[0].Ifindex)))
+		}
+	default:
+		var nhs []byte
+		for _, p := range paths {
+			attrs := nextHop(nil, p)
+			h := make([]byte, 8)
+			binary.NativeEndian.PutUint16(h[0:], uint16(8+len(attrs)))
+			binary.NativeEndian.PutUint32(h[4:], uint32(p.Ifindex))
+			nhs = append(append(nhs, h...), attrs...)
+		}
+		body = rtattr(body, rtaMultipath, nhs)
+	}
+	return body
 }

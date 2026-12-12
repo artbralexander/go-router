@@ -47,11 +47,12 @@ type PathNH struct {
 	Addr    netip.Addr `json:"addr"`
 	Ifindex int        `json:"ifindex,omitempty"`
 	Iface   string     `json:"interface,omitempty"` // filled in by the API
+	Labels  []uint32   `json:"labels,omitempty"`    // MPLS labels pushed on this path
 }
 
 // paths lists every path of the route, the primary first.
 func (r *Route) paths() []PathNH {
-	return append([]PathNH{{Addr: r.NextHop, Ifindex: r.Ifindex}}, r.Alt...)
+	return append([]PathNH{{Addr: r.NextHop, Ifindex: r.Ifindex, Labels: r.Labels}}, r.Alt...)
 }
 
 // RIBEntry is one candidate route as shown by "show ip route": every
@@ -68,7 +69,9 @@ func (r *Route) same(o *Route) bool {
 	return o != nil && r.Prefix == o.Prefix && r.NextHop == o.NextHop && r.Ifindex == o.Ifindex &&
 		r.Proto == o.Proto && r.Distance == o.Distance && r.Metric == o.Metric &&
 		r.wgPeer == o.wgPeer && r.Encap == o.Encap && r.Onlink == o.Onlink && r.VNI == o.VNI && slices.Equal(r.Labels, o.Labels) &&
-		slices.EqualFunc(r.Alt, o.Alt, func(a, b PathNH) bool { return a.Addr == b.Addr && a.Ifindex == b.Ifindex })
+		slices.EqualFunc(r.Alt, o.Alt, func(a, b PathNH) bool {
+			return a.Addr == b.Addr && a.Ifindex == b.Ifindex && slices.Equal(a.Labels, b.Labels)
+		})
 }
 
 // errFIBSkipped is returned by a FIB that deliberately does not program a
@@ -111,6 +114,10 @@ type MainRIB struct {
 	deps     map[netip.Addr]map[netip.Prefix]struct{}
 	resGen   uint64
 	resCache map[netip.Addr]resolved
+
+	// labeler is LDP's answer to "which label does the neighbor at nexthop want
+	// for fec" (see label.go). It is called with mu held, so it must not lock.
+	labeler func(fec netip.Prefix, nexthop netip.Addr) (uint32, bool)
 }
 
 // resolved is the outcome of resolving one next hop.
@@ -119,6 +126,7 @@ type resolved struct {
 	paths  []PathNH // nil with ok: the next hop is directly connected
 	ok     bool
 	direct bool
+	fec    netip.Prefix // the IGP route the next hop resolved through
 }
 
 // ribEntry is everything known about one prefix. Routes are immutable once
@@ -319,6 +327,9 @@ func (m *MainRIB) syncFIB(e *ribEntry, p netip.Prefix, best *Route) {
 	if want != nil && want.needsResolve() {
 		want = m.resolveRoute(p, want)
 	}
+	if want != nil && m.labeler != nil {
+		want = m.labelRoute(p, want)
+	}
 	if want != nil && inst != nil && want.same(inst) {
 		return
 	}
@@ -339,15 +350,19 @@ func (m *MainRIB) syncFIB(e *ribEntry, p netip.Prefix, best *Route) {
 		_ = m.fib.Delete(inst)
 	}
 	if err := m.fib.Replace(want); err != nil {
-		if errors.Is(err, errFIBSkipped) {
-			slog.Debug("fib install skipped", "vrf", m.name, "prefix", p, "err", err)
-		} else {
-			slog.Warn("fib install failed", "vrf", m.name, "prefix", p, "nexthop", want.NextHop, "err", err)
-		}
+		m.logFIB(p, want, err)
 		e.inst = nil
 		return
 	}
 	e.inst = want
+}
+
+func (m *MainRIB) logFIB(p netip.Prefix, r *Route, err error) {
+	if errors.Is(err, errFIBSkipped) {
+		slog.Debug("fib install skipped", "vrf", m.name, "prefix", p, "err", err)
+	} else {
+		slog.Warn("fib install failed", "vrf", m.name, "prefix", p, "nexthop", r.NextHop, "err", err)
+	}
 }
 
 // Selected returns a snapshot of the selected routes.
@@ -518,8 +533,9 @@ func (m *MainRIB) resolveHop(a netip.Addr, depth int) resolved {
 		if r, ok := m.lookupIGP(a); ok {
 			switch {
 			case r.Proto == "connected":
-				out.ok, out.direct = true, true
+				out.ok, out.direct, out.fec = true, true, r.Prefix
 			default:
+				out.fec = r.Prefix
 				for _, pa := range r.paths() {
 					if pa.Addr.IsValid() && pa.Ifindex == 0 && !pa.Addr.IsLinkLocalUnicast() {
 						sub := m.resolveHop(pa.Addr, depth+1)
@@ -571,7 +587,7 @@ func (m *MainRIB) resolveRoute(p netip.Prefix, r *Route) *Route {
 		default:
 			direct = false
 			for _, x := range rs.paths {
-				out = appendPath(out, x)
+				out = appendPath(out, m.push(rs.fec, x))
 			}
 		}
 	}
@@ -582,7 +598,7 @@ func (m *MainRIB) resolveRoute(p netip.Prefix, r *Route) *Route {
 		return r
 	}
 	cp := *r
-	cp.NextHop, cp.Ifindex, cp.Alt = out[0].Addr, out[0].Ifindex, nil
+	cp.NextHop, cp.Ifindex, cp.Labels, cp.Alt = out[0].Addr, out[0].Ifindex, out[0].Labels, nil
 	if len(out) > 1 {
 		cp.Alt = out[1:]
 	}
@@ -599,6 +615,20 @@ func appendPath(l []PathNH, p PathNH) []PathNH {
 		return l
 	}
 	return append(l, p)
+}
+
+// push returns the hop with the label it wants for fec, if LDP has a binding.
+func (m *MainRIB) push(fec netip.Prefix, hop PathNH) PathNH {
+	if m.labeler == nil || !hop.Addr.IsValid() {
+		return hop
+	}
+	if v, ok := m.labeler(fec, hop.Addr.Unmap()); ok {
+		hop.Labels = nil
+		if v != ldpImplicitNull {
+			hop.Labels = []uint32{v}
+		}
+	}
+	return hop
 }
 
 // resyncDeps reprograms the routes whose next hop is covered by the changed prefix p.
