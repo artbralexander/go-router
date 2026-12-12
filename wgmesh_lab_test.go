@@ -12,8 +12,26 @@ import (
 	"time"
 )
 
+// frrRelay is the underlay address of the FRR neighbor in the interop lab
+// (lab/wgmesh/verify-frr.sh), and frrASN its AS.
+const (
+	frrRelay = "172.29.231.20"
+	frrASN   = 4200000900
+)
+
 // Only the disposable lab asks for files. Nothing writes to the operator's store.
+// With BGPROUTER_WG_LAB_FRR=1 the anchor also has FRR as an ordinary discovery neighbor: FRR
+// must accept the site routes (and their Tunnel Encapsulation attribute) without resetting
+// the session or withdrawing them. The mesh itself does not depend on FRR.
 func TestWGMeshLabConfigs(t *testing.T) {
+	viaFRR := os.Getenv("BGPROUTER_WG_LAB_FRR") == "1"
+	// BGPROUTER_WG_LAB_V6=1 gives the sites IPv6 site IDs and discovers them over IPv6 unicast
+	// (still across the IPv4 underlay), the form FRR's Tunnel Encapsulation parser handles.
+	v6 := os.Getenv("BGPROUTER_WG_LAB_V6") == "1"
+	fam, siteRange, anchorID := "ipv4", "10.255.9.0/24", "10.255.9.1"
+	if v6 {
+		fam, siteRange, anchorID = "ipv6", "fd00:255::/64", "fd00:255::1"
+	}
 	dir := t.TempDir()
 	if os.Getenv("BGPROUTER_WG_LAB") == "1" {
 		dir = "/lab"
@@ -24,7 +42,11 @@ func TestWGMeshLabConfigs(t *testing.T) {
 	}
 	var anchorKey string
 	for i := 1; i <= 3; i++ {
-		id := fmt.Sprintf("10.255.9.%d", i)
+		rid := fmt.Sprintf("10.255.9.%d", i)
+		id := rid
+		if v6 {
+			id = fmt.Sprintf("fd00:255::%d", i)
+		}
 		endpoint := fmt.Sprintf("172.29.231.%d", 10+i)
 		path := filepath.Join(dir, fmt.Sprint(i), "router.json")
 		ks := keyStoreFor(path)
@@ -48,8 +70,8 @@ func TestWGMeshLabConfigs(t *testing.T) {
 		}
 		m := &WGMeshConfig{IdentityKey: "wg", SigningKey: "sign", Certificate: "site", SiteID: id, TrustRoots: []string{base64.StdEncoding.EncodeToString(root)}, SourceInterface: "eth0", Endpoints: []WGEndpointConf{{Family: "ipv4", Mode: "dynamic"}}, Keepalive: 2}
 		bg := &BGPConfig{ASN: 4200000100 + uint32(i), ConnectRetry: 1, HoldTime: 9}
-		c := Config{RouterID: id, BGP: bg, WGMesh: m}
-		disc := NeighborConfig{RemoteASType: "external", Families: []string{"ipv4"}, WGDiscovery: []string{"ipv4"}}
+		c := Config{RouterID: rid, BGP: bg, WGMesh: m}
+		disc := NeighborConfig{RemoteASType: "external", Families: []string{fam}, WGDiscovery: []string{fam}}
 		vpn := NeighborConfig{RemoteASType: "external", Families: []string{"ipv4-vpn", "ipv6-vpn"}, WGOverlay: true, WGVPN: []string{"ipv4-vpn", "ipv6-vpn"}, LocalAddress: "Loopback0", EBGPMultihop: 2}
 		cert := testCert(id, pub, sign, certRoleSpoke, "65000:100", "65000:200")
 		cert.Serial = uint64(i)
@@ -61,18 +83,21 @@ func TestWGMeshLabConfigs(t *testing.T) {
 			anchorKey = base64.StdEncoding.EncodeToString(pub[:])
 			disc.RouteServerClient, vpn.RouteServerClient = true, true
 			bg.PeerGroups = map[string]NeighborConfig{"DISC": disc, "VPN": vpn}
-			bg.ListenRanges = []ListenRange{{Prefix: "0.0.0.0/0", PeerGroup: "DISC"}, {Prefix: "10.255.9.0/24", PeerGroup: "VPN"}}
+			bg.ListenRanges = []ListenRange{{Prefix: "0.0.0.0/0", PeerGroup: "DISC"}, {Prefix: siteRange, PeerGroup: "VPN"}}
+			if viaFRR {
+				bg.Neighbors = []NeighborConfig{{Address: frrRelay, RemoteAS: frrASN, Families: []string{fam}, WGDiscovery: []string{fam}}}
+			}
 		} else {
 			m.Anchors = []WGAnchorConf{{Address: "172.29.231.11", Port: 51820, Key: anchorKey}}
 			disc.RouteServer, vpn.RouteServer = true, true
-			disc.Address, vpn.Address = "172.29.231.11", "10.255.9.1"
+			disc.Address, vpn.Address = "172.29.231.11", anchorID
 			bg.Neighbors = []NeighborConfig{disc, vpn}
 			for j, name := range []string{"red", "blue"} {
 				overlay := &VRFWGConf{ListenPort: 51901 + j, TunnelAddress: fmt.Sprintf("100.64.%d.%d/24", j+1, i)}
 				if name == "blue" {
 					overlay.TunnelAddress = fmt.Sprintf("100.64.2.%d/32", i)
 				}
-				c.VRFs = append(c.VRFs, VRFConfig{Name: name, RD: fmt.Sprintf("%s:%d", id, j+1), RouteTargets: []string{fmt.Sprintf("65000:%d", (j+1)*100)}, WG: overlay, BGP: &VRFBGPConfig{Networks: []string{fmt.Sprintf("10.44.%d.1/32", i), fmt.Sprintf("2001:db8:44:%d::1/128", i)}}})
+				c.VRFs = append(c.VRFs, VRFConfig{Name: name, RD: fmt.Sprintf("%s:%d", rid, j+1), RouteTargets: []string{fmt.Sprintf("65000:%d", (j+1)*100)}, WG: overlay, BGP: &VRFBGPConfig{Networks: []string{fmt.Sprintf("10.44.%d.1/32", i), fmt.Sprintf("2001:db8:44:%d::1/128", i)}}})
 			}
 		}
 		if err := ks.write("site", keyKindCert, issueCert(cert, issuer)); err != nil {

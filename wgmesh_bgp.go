@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"encoding/base64"
+	"fmt"
+	"log/slog"
 	"net/netip"
 	"slices"
 	"strings"
@@ -121,45 +123,78 @@ func wgOrigin(a *pathAttrs) uint32 {
 // Discovery never enters the unicast RIB. A rejected replacement withdraws
 // only the candidate from this session, preserving other anchors' copies.
 func (m *wgMesh) receive(s *session, n nlri, a *pathAttrs, now time.Time) {
-	valid := false
+	valid, why := false, "malformed"
 	defer func() {
 		if !valid {
 			m.rejected.Add(1)
+			slog.Debug("wireguard mesh: discovery route rejected", "peer", s.peer.addr, "prefix", n.Prefix, "reason", why)
 		}
 		s.nrecv = len(s.wgIn)
 		m.signal()
 	}()
 	if !n.Prefix.IsSingleIP() {
+		why = "not a host route"
 		return
 	}
 	id := n.Prefix.Addr()
 	delete(s.wgIn, id)
-	if !s.peer.cfg.discoveryFamily(n.Fam) || !id.IsGlobalUnicast() || id == m.id || id.Is4In6() || a == nil || a.hasAS(m.b.cfg.ASN) || wgOrigin(a) == 0 {
+	switch {
+	case !s.peer.cfg.discoveryFamily(n.Fam):
+		why = "discovery not enabled for the family"
 		return
-	}
-	if (!s.peer.cfg.RouteServer && a.firstAS() != s.peer.remoteAS()) || a.firstAS() == 0 {
+	case !id.IsGlobalUnicast() || id.Is4In6():
+		why = "site ID is not a global unicast address"
+		return
+	case id == m.id:
+		why = "our own site"
+		return
+	case a == nil || a.hasAS(m.b.cfg.ASN) || wgOrigin(a) == 0:
+		why = "AS path loop or empty"
+		return
+	case a.firstAS() == 0 || (!s.peer.cfg.RouteServer && a.firstAS() != s.peer.remoteAS()):
+		why = "first AS is not the neighbor's"
 		return
 	}
 	if limit := s.peer.cfg.MaxPrefix; limit > 0 && len(s.wgIn) >= limit {
+		why = "maximum-prefix"
 		return
 	}
 	conf := m.cfg.WGMesh
+	if len(a.TunnelEncap) == 0 {
+		why = "no tunnel encapsulation attribute (a router on the path may have dropped it)"
+		return
+	}
 	tlvs, err := decodeTunnelEncap(a.TunnelEncap)
 	if err != nil {
+		why = fmt.Sprintf("tunnel encapsulation attribute: %v (%d bytes)", err, len(a.TunnelEncap))
 		return
 	}
 	site, err := parseWGSite(tlvs, conf.tunnelType(), conf.containerCode())
-	if err != nil || site == nil || site.SiteID != id || site.Port == 0 || len(site.Endpoints) == 0 {
+	switch {
+	case err != nil:
+		why = fmt.Sprintf("site advertisement: %v", err)
+		return
+	case site == nil:
+		why = fmt.Sprintf("no WireGuard advertisement in the attribute (%d bytes, %d tunnel TLVs)", len(a.TunnelEncap), len(tlvs))
+		return
+	case site.SiteID != id || site.Port == 0 || len(site.Endpoints) == 0:
+		why = "advertisement does not match the prefix, or has no port or endpoint"
 		return
 	}
 	cert, err := m.trust.acceptSite(site, conf.tunnelType(), now)
-	if err != nil || cert.checkASN(wgOrigin(a)) != nil {
+	if err != nil {
+		why = err.Error()
+		return
+	}
+	if err := cert.checkASN(wgOrigin(a)); err != nil {
+		why = err.Error()
 		return
 	}
 	// An anchor's own site must match its configured bootstrap key.
 	for _, anchor := range conf.Anchors {
 		if ip, err := netip.ParseAddr(anchor.Address); err == nil && ip == s.peer.addr && wgOrigin(a) == s.peer.remoteAS() {
 			if cert.Role != certRoleAnchor || base64.StdEncoding.EncodeToString(site.PublicKey[:]) != anchor.Key {
+				why = "does not match the configured anchor"
 				return
 			}
 		}
@@ -167,11 +202,13 @@ func (m *wgMesh) receive(s *session, n nlri, a *pathAttrs, now time.Time) {
 	v := wgVersion{Epoch: site.Epoch, Key: site.PublicKey}
 	for _, ep := range site.Endpoints {
 		if (ep.Flags != wgEPStatic && ep.Flags != wgEPDynamic) || !ep.Addr.IsGlobalUnicast() || ep.Addr.Is4In6() || ep.Port == 0 || ep.LocalPort != site.Port {
+			why = "unusable endpoint record"
 			return
 		}
 		v.Seq = max(v.Seq, ep.Seq)
 	}
 	if old, ok := m.highest[id]; ok && (v.Epoch < old.Epoch || v.Epoch == old.Epoch && (v.Key != old.Key || v.Seq < old.Seq)) {
+		why = "older than the newest version seen"
 		return
 	}
 	m.highest[id] = v
@@ -223,6 +260,20 @@ func (m *wgMesh) allowExport(best *bgpPath, s *session) bool {
 	return false
 }
 
+// discoveryNextHop is our underlay address on the session, in the address family of the
+// site ID. An IPv6 site ID over an IPv4-only session gets the IPv4-mapped form.
+func discoveryNextHop(s *session, id netip.Addr) netip.Addr {
+	switch {
+	case id.Is4():
+		return s.local4
+	case s.local6.IsValid():
+		return s.local6
+	case s.local4.IsValid():
+		return netip.AddrFrom16(s.local4.As16())
+	}
+	return netip.Addr{}
+}
+
 // exchange runs under the BGP lock. Announcements use their own Adj-RIB-Out
 // so an unrelated network statement cannot replace a signed host route.
 func (m *wgMesh) exchange(local *wgSiteAdvert, now time.Time) map[netip.Addr]*wgLearned {
@@ -249,17 +300,25 @@ func (m *wgMesh) exchange(local *wgSiteAdvert, now time.Time) map[netip.Addr]*wg
 			continue
 		}
 		sent := map[netip.Addr][]byte{}
-		offer := func(id netip.Addr, a *pathAttrs) {
+		// self: we are the next hop. It is our underlay address on this session, never the
+		// site ID: a route whose next hop is its own prefix loops through itself and FRR
+		// refuses it. Discovery routes are never forwarded, so the next hop only has to be
+		// valid; receivers ignore it. A route-server relay keeps the originator's.
+		offer := func(id netip.Addr, a *pathAttrs, self bool) {
 			n := prefixNLRI(netip.PrefixFrom(id, id.BitLen()))
 			if !s.families[n.Fam] || !s.peer.cfg.discoveryFamily(n.Fam) {
 				return
 			}
-			var msg []byte
-			if id.Is4() {
-				msg = encodeUpdate(&bgpUpdateMsg{Attrs: a, NLRI: []netip.Prefix{n.Prefix}}, s.as4)
-			} else {
-				msg = encodeMPUpdate(n.Fam, a, []nlri{n}, nil, s.as4, func(nlri) []byte { return nil })
+			if self {
+				a = a.clone()
+				if a.NextHop = discoveryNextHop(s, id); !a.NextHop.IsValid() {
+					return
+				}
 			}
+			// Always MP_REACH_NLRI, even for IPv4: the Tunnel Encapsulation attribute
+			// must be the last thing in the UPDATE for FRR to parse it, and the
+			// legacy NLRI field would follow it.
+			msg := encodeMPUpdate(n.Fam, a, []nlri{n}, nil, s.as4, func(nlri) []byte { return nil })
 			if len(msg) > bgpMaxLen {
 				return
 			}
@@ -271,9 +330,9 @@ func (m *wgMesh) exchange(local *wgSiteAdvert, now time.Time) map[netip.Addr]*wg
 		if local != nil {
 			raw, err := local.attr(conf.tunnelType(), conf.containerCode())
 			if err == nil {
-				a := &pathAttrs{Origin: originIGP, NextHop: m.id, TunnelEncap: raw}
+				a := &pathAttrs{Origin: originIGP, TunnelEncap: raw}
 				a.prepend(m.b.cfg.ASN)
-				offer(m.id, a)
+				offer(m.id, a, true)
 			}
 			if conf.role() == wgRoleAnchor {
 				for id, r := range sites {
@@ -283,9 +342,8 @@ func (m *wgMesh) exchange(local *wgSiteAdvert, now time.Time) map[netip.Addr]*wg
 					a := r.attrs.clone()
 					if !s.peer.cfg.RouteServerClient {
 						a.prepend(m.b.cfg.ASN)
-						a.NextHop = m.id
 					}
-					offer(id, a)
+					offer(id, a, !s.peer.cfg.RouteServerClient)
 				}
 			}
 		}

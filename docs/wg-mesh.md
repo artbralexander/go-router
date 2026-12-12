@@ -33,6 +33,15 @@ while blue stays up, a WAN address change and a site shutdown. See
 [the configuration generator](../wgmesh_lab_test.go) and
 [the checks](../lab/wgmesh/verify.sh).
 
+The same script takes switches through environment variables:
+
+| Variable | Effect |
+|---|---|
+| `V6=1` | IPv6 site IDs (`fd00:255::N`), discovered over IPv6 unicast across the IPv4 underlay. |
+| `FRR=1` or `bash lab/wgmesh/verify-frr.sh` | Adds an FRR 10.2.1 router as an ordinary eBGP neighbor of the anchor, and checks that it accepts the site routes and keeps the session stable. `V6=1` works with it. |
+| `DEBUG=1` | Runs the routers with `-debug`; the failure dump then shows why each discovery route was rejected. |
+| `KEEP=1` | Leaves the containers up after the run for inspection. Remove them with `docker rm -f $(docker ps -aq -f name=bgp-wg-)`. |
+
 ## Provision each site
 
 Keep the issuer on an offline machine. Run the following command there once
@@ -215,7 +224,10 @@ This version uses explicit discovery and VPN neighbors or listen ranges,
 public direct paths and transparent route servers. Each anchor line supplies
 a bootstrap address and public key. Configure the matching BGP sessions
 separately. Pick a common site-ID family. The tested topology uses IPv4
-site IDs for both VPN families. NAT traversal, anchor packet relaying,
+site IDs for both VPN families. Anchors must be bgprouter: FRR accepts the site routes but drops the
+Tunnel Encapsulation attribute when it passes them on, so it cannot relay
+discovery ([details](wg-mesh-internals.md#14-compatibility-with-other-bgp-implementations)).
+NAT traversal, anchor packet relaying,
 RTT-based probe timing, coordinated next-key cutover, TCP-AO and MPLS
 Option B are outside this deployment. The [design history](wg-mesh-design.md)
 includes future and superseded proposals.

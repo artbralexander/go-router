@@ -255,3 +255,57 @@ func TestWGMeshGrammarErrors(t *testing.T) {
 		}
 	}
 }
+
+// A discovery route never has its own prefix as next hop: FRR rejects such a route
+// ("prefix loops through itself") and an FRR neighbor would drop the mesh's site routes.
+func TestWGDiscoveryNextHop(t *testing.T) {
+	m, s, site, _, now := discoveryRig(t)
+	local := *site
+	local.SiteID = m.id
+	s.peer.cfg.RouteServerClient = false
+	s.as4 = true
+	m.exchange(&local, now)
+	raw := s.wgOut[m.id]
+	if len(raw) == 0 {
+		t.Fatal("own site not sent")
+	}
+	if lastAttrType(t, raw[bgpHeaderLen:]) != attrTunnelEncap {
+		t.Error("the Tunnel Encapsulation attribute is not last")
+	}
+	u, err := decodeUpdate(raw[bgpHeaderLen:], true)
+	if err != nil || u.MPReach == nil {
+		t.Fatalf("not an MP update: %v", err)
+	}
+	if u.Attrs.NextHop != s.local4 || u.MPReach.NextHop != s.local4 || u.Attrs.NextHop == m.id {
+		t.Errorf("next hop %v / %v, want the session address %v and not the site ID %v", u.Attrs.NextHop, u.MPReach.NextHop, s.local4, m.id)
+	}
+	// IPv4 unicast in MP_REACH also carries NEXT_HOP, which FRR demands.
+	if !bytes.Contains(raw, []byte{flagTransitive, attrNextHop, 4}) {
+		t.Error("no NEXT_HOP attribute next to the IPv4 MP_REACH_NLRI")
+	}
+
+	// No usable local address, no route: nothing is sent with an invalid next hop.
+	bare := &session{peer: &Peer{addr: ip("192.0.2.9"), cfg: NeighborConfig{WGDiscovery: []string{"ipv4"}, RemoteAS: 65010}}, families: s.families, as4: true}
+	m.b.sessions[bare] = struct{}{}
+	m.exchange(&local, now)
+	if bare.wgOut[m.id] != nil {
+		t.Error("sent a site route without a next hop")
+	}
+}
+
+func TestWGDiscoveryNextHopFamily(t *testing.T) {
+	s := &session{local4: ip("192.0.2.1")}
+	if got := discoveryNextHop(s, ip("10.255.9.2")); got != ip("192.0.2.1") {
+		t.Errorf("IPv4 site: %v", got)
+	}
+	if got := discoveryNextHop(s, ip("fd00::2")); !got.Is4In6() || got.Unmap() != ip("192.0.2.1") {
+		t.Errorf("IPv6 site over an IPv4 session: %v", got)
+	}
+	s.local6 = ip("2001:db8::1")
+	if got := discoveryNextHop(s, ip("fd00::2")); got != ip("2001:db8::1") {
+		t.Errorf("IPv6 site with an IPv6 address: %v", got)
+	}
+	if got := discoveryNextHop(&session{}, ip("fd00::2")); got.IsValid() {
+		t.Errorf("no address: %v", got)
+	}
+}

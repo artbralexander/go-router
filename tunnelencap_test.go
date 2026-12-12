@@ -194,3 +194,46 @@ func FuzzTunnelEncap(f *testing.F) {
 		}
 	})
 }
+
+// FRR's Tunnel Encapsulation parser keeps reading sub-TLVs until the packet ends rather
+// than the attribute, so the attribute must be the last bytes of an MP update, and an
+// IPv4 prefix carried with it must use MP_REACH_NLRI.
+func TestTunnelEncapLastInMPUpdate(t *testing.T) {
+	v := mustAttr(t, testSite())
+	for _, id := range []string{"10.255.9.2", "2001:db8::2"} {
+		p := netip.MustParseAddr(id)
+		n := prefixNLRI(netip.PrefixFrom(p, p.BitLen()))
+		a := &pathAttrs{Origin: originIGP, NextHop: p, TunnelEncap: v}
+		a.prepend(65001)
+		msg := encodeMPUpdate(n.Fam, a, []nlri{n}, nil, true, func(nlri) []byte { return nil })
+		if last := lastAttrType(t, msg[bgpHeaderLen:]); last != attrTunnelEncap {
+			t.Errorf("%s: last attribute is %d, not the Tunnel Encapsulation attribute", id, last)
+		}
+		u, err := decodeUpdate(msg[bgpHeaderLen:], true)
+		if err != nil || u.MPReach == nil || len(u.MPReach.NLRI) != 1 || u.MPReach.NLRI[0] != n || !bytes.Equal(u.Attrs.TunnelEncap, v) {
+			t.Errorf("%s: round trip %v %+v", id, err, u)
+		}
+	}
+}
+
+// lastAttrType walks the path attributes of an UPDATE body and returns the last type;
+// it also checks that no NLRI follows (the attributes end the message).
+func lastAttrType(t *testing.T, body []byte) uint8 {
+	t.Helper()
+	w := int(body[0])<<8 | int(body[1])
+	al := int(body[2+w])<<8 | int(body[3+w])
+	attrs := body[4+w:]
+	if len(attrs) != al {
+		t.Fatalf("NLRI follows the attributes: %d bytes after %d", len(attrs)-al, al)
+	}
+	var last uint8
+	for len(attrs) > 0 {
+		hl, vl := 3, int(attrs[2])
+		if attrs[0]&0x10 != 0 {
+			hl, vl = 4, int(attrs[2])<<8|int(attrs[3])
+		}
+		last = attrs[1]
+		attrs = attrs[hl+vl:]
+	}
+	return last
+}

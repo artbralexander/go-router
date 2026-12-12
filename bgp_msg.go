@@ -922,6 +922,17 @@ func appendAttr(b []byte, flags, typ uint8, v []byte) []byte {
 }
 
 // encodeAttrs encodes the path attributes; NEXT_HOP only when withNextHop.
+func appendTunnelEncap(b []byte, a *pathAttrs) []byte {
+	if len(a.TunnelEncap) == 0 {
+		return b
+	}
+	f := uint8(flagOptional | flagTransitive)
+	if a.TunnelEncapPartial {
+		f |= flagPartial
+	}
+	return appendAttr(b, f, attrTunnelEncap, a.TunnelEncap)
+}
+
 func encodeAttrs(a *pathAttrs, as4, withNextHop bool) []byte {
 	var b []byte
 	b = appendAttr(b, flagTransitive, attrOrigin, []byte{a.Origin})
@@ -1005,13 +1016,7 @@ func encodeAttrs(a *pathAttrs, as4, withNextHop bool) []byte {
 		}
 		b = appendAttr(b, flagOptional|flagTransitive, attrLargeCommunity, v)
 	}
-	if len(a.TunnelEncap) > 0 {
-		f := uint8(flagOptional | flagTransitive)
-		if a.TunnelEncapPartial {
-			f |= flagPartial
-		}
-		b = appendAttr(b, f, attrTunnelEncap, a.TunnelEncap)
-	}
+	b = appendTunnelEncap(b, a)
 	for _, u := range a.Unknown {
 		b = appendAttr(b, u.Flags, u.Type, u.Value)
 	}
@@ -1065,7 +1070,15 @@ func encodeMPUpdate(fam afiSafi, a *pathAttrs, reach, withdraw []nlri, as4 bool,
 func encodeMPUpdateAP(fam afiSafi, a *pathAttrs, reach []nlri, reachIDs []uint32, withdraw []nlri, withdrawIDs []uint32, as4 bool, label func(nlri) []byte) []byte {
 	var attrs []byte
 	if len(reach) > 0 && a != nil {
-		attrs = encodeAttrs(a, as4, false)
+		// The Tunnel Encapsulation attribute goes after MP_REACH_NLRI, last in the
+		// message: FRR's parser reads on past the end of the attribute and takes
+		// whatever follows for more sub-TLVs (see docs/wg-mesh-internals.md).
+		noTunnel := *a
+		noTunnel.TunnelEncap = nil
+		// IPv4 unicast in MP_REACH_NLRI also carries a NEXT_HOP attribute: FRR rejects the
+		// update ("missing well-known attribute") without one, and RFC 4760 section 3 tells a
+		// receiver to ignore it here.
+		attrs = encodeAttrs(&noTunnel, as4, fam == famIPv4 && a.NextHop.Is4())
 		v := binary.BigEndian.AppendUint16(nil, fam.afi())
 		v = append(v, fam.safi())
 		nh := a.NextHop.AsSlice()
@@ -1089,6 +1102,7 @@ func encodeMPUpdateAP(fam afiSafi, a *pathAttrs, reach []nlri, reachIDs []uint32
 			v = appendNLRI(v, n, l)
 		}
 		attrs = appendAttr(attrs, flagOptional, attrMPReach, v)
+		attrs = appendTunnelEncap(attrs, a)
 	}
 	if len(withdraw) > 0 || len(reach) == 0 {
 		v := binary.BigEndian.AppendUint16(nil, fam.afi())

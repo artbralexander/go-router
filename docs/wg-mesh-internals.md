@@ -91,7 +91,8 @@ serial (`trust revoke serial N`), unknown role, or a missing field.
 
 ### Carrier
 
-A site announces its own site ID as a /32 (or /128) in the **unicast** IPv4/IPv6 family, with
+A site announces its own site ID as a /32 (or /128) in the **unicast** IPv4/IPv6 family, always
+in MP_REACH_NLRI, with
 the BGP Tunnel Encapsulation attribute (type 23, optional transitive). The attribute holds
 one Tunnel TLV:
 
@@ -103,9 +104,8 @@ Framing follows RFC 9012: TLV type and length are 2 octets; a sub-TLV length is 
 128 and 2 octets from 128. A malformed attribute is discarded, and a bad Tunnel TLV is
 disregarded. The codec is fuzzed (`FuzzTunnelEncap`, `FuzzWGContainer`).
 
-The attribute is optional transitive, so by RFC 4271 a router that does not understand it passes
-it on (setting the Partial bit). That is what would let a third-party route server sit between
-sites. This has not been tested against FRR yet; the lab uses bgprouter on every site.
+The attribute is optional transitive, but what a third-party router does with it is not what
+RFC 4271 suggests. Section 14 records what FRR does and the encoding rules that follow from it.
 
 ### Container
 
@@ -355,9 +355,30 @@ the BGP sessions already run inside WireGuard.
 
 The mesh uses ordinary BGP: unicast host routes for discovery and standard VPNv4/VPNv6 for
 customer routes. The only non-standard part is the tunnel type code 0xFF57 and the container
-inside the attribute. A router outside the mesh sees ordinary eBGP routes. Interoperability
-with FRR or other implementations as sites or as route servers has not been tested: the labs
-use bgprouter on every mesh node.
+inside the attribute. A router outside the mesh sees ordinary eBGP routes.
+
+### FRR 10.2.1
+
+Tested with `lab/wgmesh/verify-frr.sh` (IPv4 site IDs) and `V6=1 lab/wgmesh/verify-frr.sh`
+(IPv6 site IDs): an FRR router is an ordinary eBGP neighbor of the anchor and receives the
+site routes. **FRR accepts them and keeps the session stable, but it does not pass the
+attribute on**: it parses it and then drops it from unicast updates, so a site route that has
+crossed FRR arrives with no Tunnel Encapsulation attribute and every receiver rejects it ("no
+tunnel encapsulation attribute"). FRR therefore cannot be a discovery relay or route server
+between sites; anchors must be bgprouter (or something that forwards attribute 23 on unicast).
+Customer VPN routes are not affected: they do not use the attribute.
+
+Getting FRR to accept the routes at all needed three encoding rules, now fixed in the code:
+
+| FRR behaviour | What we do |
+|---|---|
+| FRR's parser keeps reading sub-TLVs to the end of the *packet*, not the attribute. Anything after attribute 23 (such as the legacy NLRI field) is read as more sub-TLVs, the route is treated as malformed and withdrawn. | The attribute is always the last thing in the UPDATE, after MP_REACH_NLRI, and discovery routes always use MP_REACH_NLRI, even for IPv4. |
+| FRR refuses an IPv4 unicast update with no NEXT_HOP attribute, even inside MP_REACH_NLRI, and resets the session ("missing well-known attribute"). | An IPv4 unicast MP update also carries NEXT_HOP, which RFC 4760 section 3 says a receiver ignores. |
+| FRR gives a route no best path when its next hop is its own prefix ("prefix loops through itself"). | The next hop of a discovery route is our underlay address on that session (IPv4-mapped for an IPv6 site ID on an IPv4 session), never the site ID. Receivers do not use it. A route-server relay leaves the originator's next hop alone. |
+
+Operating notes from the lab: FRR only carries IPv6 unicast over a session when the interface
+has a global IPv6 address, which matters for IPv6 site IDs over an IPv4 underlay. Debug a
+rejected advertisement with `-debug`: each rejection is logged with its reason.
 
 ## 15. Where the tests are
 

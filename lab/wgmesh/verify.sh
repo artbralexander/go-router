@@ -1,5 +1,8 @@
 #!/bin/bash
 # Run from the repository root with Git Bash. Requires the standard lab image.
+# DEBUG=1 runs the routers with -debug (the failure dump then shows why discovery routes were rejected).
+# V6=1 uses IPv6 site IDs (fd00:255::N) and IPv6 unicast discovery.
+# FRR=1 sends every discovery session through an FRR route server (see verify-frr.sh).
 set -euo pipefail
 export MSYS_NO_PATHCONV=1
 root=$(pwd -W 2>/dev/null || pwd)
@@ -13,31 +16,51 @@ cleanup() {
   docker volume rm "$vol" >/dev/null || true
 }
 docker volume create "$vol" >/dev/null
-trap cleanup EXIT
+# KEEP=1 leaves the containers up for inspection; remove them with "docker rm -f $(docker ps -aq -f name=bgp-wg-)".
+[ "${KEEP:-0}" = 1 ] || trap cleanup EXIT
 docker network create --internal --subnet 172.29.231.0/24 "$net" >/dev/null
-docker run --rm --network none -v "$root:/src:ro" -v "$vol:/lab" -w /src -e BGPROUTER_WG_LAB=1 golang:1.24 sh -ec '
+docker run --rm --network none -v "$root:/src:ro" -v "$vol:/lab" -w /src -e BGPROUTER_WG_LAB=1 -e BGPROUTER_WG_LAB_FRR="${FRR:-0}" -e BGPROUTER_WG_LAB_V6="${V6:-0}" golang:1.24 sh -ec '
   go test -count=1 -run ^TestWGMeshLabConfigs$ .
   CGO_ENABLED=0 go build -o /lab/router .'
 for i in 1 2 3; do
   name=$tag-$i
-  docker run -d --name "$name" --network "$net" --ip "172.29.231.1$i" --cap-add NET_ADMIN \
+  docker run -d --name "$name" --network "$net" --ip "172.29.231.1$i" --cap-add NET_ADMIN -e SITEV6="${V6:-0}" -e RDEBUG="${DEBUG:+-debug}" \
     --sysctl net.ipv4.ip_forward=1 --sysctl net.ipv6.conf.all.disable_ipv6=0 --sysctl net.ipv6.conf.all.forwarding=1 \
     --sysctl net.ipv4.tcp_l3mdev_accept=1 --sysctl net.ipv4.udp_l3mdev_accept=1 \
     -v "$vol:/lab:ro" --entrypoint sh bgplab-gorouter -ec '
       cp -a "/lab/$1" /run/site
-      ip addr add "10.255.9.$1/32" dev lo
-      exec /lab/router -config /run/site/router.json' sh "$i" >/dev/null
+      if [ "$SITEV6" = 1 ]; then ip -6 addr add "fd00:255::$1/128" dev lo nodad; else ip addr add "10.255.9.$1/32" dev lo; fi
+      exec /lab/router -config /run/site/router.json $RDEBUG' sh "$i" >/dev/null
   nodes+=("$name")
 done
+sid() { if [ "${V6:-0}" = 1 ]; then echo "fd00:255::$1"; else echo "10.255.9.$1"; fi; }
+frrconf=frr.conf; [ "${V6:-0}" = 1 ] && frrconf=frr6.conf
+fam=ipv4; [ "${V6:-0}" = 1 ] && fam=ipv6
+if [ "${FRR:-0}" = 1 ]; then
+  docker run -d --name "$tag-frr" --network "$net" --ip 172.29.231.20 --privileged \
+    -v "$root/lab/daemons:/etc/frr/daemons" -v "$root/lab/vtysh.conf:/etc/frr/vtysh.conf" \
+    -v "$root/lab/wgmesh/$frrconf:/etc/frr/frr.conf" quay.io/frrouting/frr:10.2.1 >/dev/null
+  nodes+=("$tag-frr")
+  # FRR will not carry IPv6 unicast over a session unless the interface has a global IPv6 address
+  docker exec "$tag-frr" sysctl -qw net.ipv6.conf.eth0.disable_ipv6=0
+  docker exec "$tag-frr" ip -6 addr add fd00:231::20/64 dev eth0 nodad
+fi
 run() { local i=$1; shift; docker exec "$tag-$i" "$@"; }
 dump() {
+  if [ "${FRR:-0}" = 1 ]; then
+    docker logs --tail 40 "$tag-frr" || true
+    docker exec "$tag-frr" vtysh -c "show bgp $fam unicast summary" -c "show bgp $fam unicast" \
+      -c "show bgp $fam unicast $(sid 2)/128" -c "show bgp $fam unicast $(sid 2)/32" || true
+  fi
   for i in 1 2 3; do
     docker logs --tail 15 "$tag-$i" || true
+    docker logs "$tag-$i" 2>&1 | grep 'discovery route rejected' | sed 's/^time=[^ ]* //' | sort | uniq -c | head -8 || true
     run "$i" /lab/router cli -c 'show wireguard mesh paths' -c 'show bgp summary' || true
     run "$i" ip route show table all || true
   done
 }
 trap dump ERR
+frr() { docker exec "$tag-frr" vtysh "$@"; }
 for i in 2 3; do
   for vrf in red blue; do
     for _ in {1..25}; do run "$i" ip link show "$vrf" &>/dev/null && break; sleep 1; done
@@ -51,6 +74,17 @@ ready() {
 }
 for _ in {1..45}; do ready && break; sleep 1; done
 ready
+if [ "${FRR:-0}" = 1 ]; then
+  # FRR is an ordinary neighbor of the anchor and receives the site routes with their Tunnel
+  # Encapsulation attribute. It must take all three without resetting the session or
+  # withdrawing a route (FRR 10.2.1 used to treat them as malformed).
+  frr -c "show bgp $fam unicast summary" || true
+  frr -c "show bgp $fam unicast summary json" | grep -q '"pfxRcd":3'
+  frr -c "show bgp neighbors 172.29.231.11 json" | grep -q '"connectionsEstablished":1'
+  [ "$(frr -c "show bgp $fam unicast" | grep -c '^ *\*>')" = 3 ]
+  if docker logs "$tag-frr" 2>&1 | grep -i 'tunnel encap\|treating as withdrawal\|errors in attr'; then echo 'FRR rejected the attribute'; exit 1; fi
+  echo 'PASS FRR accepts the site routes and their Tunnel Encapsulation attribute'
+fi
 run 2 nft list table inet bgprouter_wg | grep -q 'maxseg'
 run 2 /lab/router cli -c 'show wireguard mesh paths' -c 'show bgp summary'
 for vrf in red blue; do
@@ -59,7 +93,8 @@ for vrf in red blue; do
   run 3 ping -6 -I "$vrf" -I 2001:db8:44:3::1 -c 3 -W 2 2001:db8:44:2::1
 done
 if run 2 ip route show | grep -q '10.44.'; then echo 'VRF leak'; exit 1; fi
-if run 2 ping -I 10.255.9.2 -c 1 -W 1 10.255.9.3; then echo 'control tunnel allowed ping'; exit 1; fi
+if [ "${V6:-0}" = 1 ]; then ctlping="ping -6 -I $(sid 2) -c 1 -W 1 $(sid 3)"; else ctlping="ping -I $(sid 2) -c 1 -W 1 $(sid 3)"; fi
+if run 2 $ctlping; then echo 'control tunnel allowed ping'; exit 1; fi
 # Interrupt only the red tunnel. BGP and blue remain up.
 run 2 nft add table inet wg_test
 run 2 nft 'add chain inet wg_test input { type filter hook input priority -40; policy accept; }'
@@ -77,7 +112,7 @@ run 2 ping -I red -I 10.44.2.1 -c 3 -W 2 10.44.3.1 | grep '3 received'
 echo 'PASS per-VRF BFD failure and recovery'
 # Introduce a lower numbered address, then return to the original WAN address.
 endpoint() {
-  run 2 /lab/router cli -c 'show wireguard mesh paths' | grep -q "wg-ctl site 10.255.9.3 via $1:51820"
+  run 2 /lab/router cli -c 'show wireguard mesh paths' | grep -q "wg-ctl site $(sid 3) via $1:51820"
 }
 run 3 ip addr add 172.29.231.9/32 dev eth0
 for _ in {1..15}; do endpoint 172.29.231.9 && break; sleep 1; done

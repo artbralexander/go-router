@@ -82,8 +82,12 @@ The winner goes into the RIB with distance 20 (eBGP) or 200 (iBGP).
     byte for byte, whatever its tunnel types are, keeping a received Partial bit.
   - A malformed one, or one without the optional and transitive flags, is discarded
     (RFC 9012 section 13). The route and the session are kept.
-  - The WireGuard mesh ([wg-mesh-design.md](wg-mesh-design.md)) carries its site
-    advertisements in this attribute.
+  - When we send it in an MP update, it goes after MP_REACH_NLRI, as the last attribute:
+    FRR's parser reads sub-TLVs to the end of the packet and withdraws a route that has
+    anything after the attribute.
+  - The WireGuard mesh ([wg-mesh-internals.md](wg-mesh-internals.md)) carries its site
+    advertisements in this attribute. FRR accepts such routes but does not pass the attribute
+    on in unicast updates ([FRR notes](wg-mesh-internals.md#14-compatibility-with-other-bgp-implementations)).
 - **Toward eBGP neighbors:**
   - the local AS is prepended;
   - local preference is removed;
