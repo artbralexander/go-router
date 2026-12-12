@@ -111,6 +111,10 @@ router bgp 4200000002
  exit-address-family
 ```
 
+Interface names follow `service interface-naming`: the VM image uses the Cisco spelling
+(`GigabitEthernet0/0/0`), a plain Linux install uses `eth0`. Both are accepted as input either
+way, and `source-interface` looks the address up on the kernel device.
+
 Put the customer network in the named VRF and use the usual VRF BGP
 network or redistribution commands. For another spoke change the site ID,
 ASN, RD, tunnel address and local customer network. Keep the shared RT.
