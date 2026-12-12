@@ -79,7 +79,7 @@ func (r *Router) webHandler(auth *WebConfig) http.Handler {
 		w.Write(redactConfig(b))
 	})
 	mux.HandleFunc("POST /api/config/save", func(w http.ResponseWriter, req *http.Request) {
-		if err := r.saveConfig([]byte(renderIOS(r.config()))); err != nil {
+		if err := r.saveConfig([]byte(r.runningIOS())); err != nil {
 			js(w, 500, map[string]any{"ok": false, "error": err.Error()})
 			return
 		}
@@ -98,7 +98,7 @@ func (r *Router) webHandler(auth *WebConfig) http.Handler {
 	})
 	mux.HandleFunc("GET /api/config/ios", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		io.WriteString(w, redactIOS(renderIOS(r.config())))
+		io.WriteString(w, redactIOS(r.runningIOS()))
 	})
 	mux.HandleFunc("POST /api/config/validate", func(w http.ResponseWriter, req *http.Request) {
 		body, err := r.readConfigBody(req)

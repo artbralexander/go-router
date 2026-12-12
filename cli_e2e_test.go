@@ -28,7 +28,9 @@ func newE2ERig(t *testing.T, initial string) *e2eRig {
 		t.Fatal(err)
 	}
 	path := t.TempDir() + "/config.json"
-	r := &Router{cfg: cfg, cfgPath: path, reload: make(chan struct{}, 1), mrib: newMainRIB(nil), started: time.Now()}
+	r := &Router{inventory: func() ([]ifaceView, error) {
+		return []ifaceView{{Name: "eth0", Physical: true}, {Name: "eth1", Physical: true}, {Name: "eth5", Physical: true}}, nil
+	}, cfg: cfg, cfgPath: path, reload: make(chan struct{}, 1), mrib: newMainRIB(nil), started: time.Now()}
 	if err := os.WriteFile(path, []byte(renderIOS(cfg)), 0o600); err != nil {
 		t.Fatal(err)
 	}

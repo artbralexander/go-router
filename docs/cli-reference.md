@@ -7,7 +7,8 @@ that is not listed here fails the build.
 
 Run a command interactively (`bgprouter cli`), one-shot (`bgprouter cli -c "show bgp summary"`), or over
 the API. Commands that take a VRF also accept `vrf NAME` (for example `show ip route vrf red`); the
-`vrf` forms are not repeated below. `?` lists what can follow, Tab completes.
+`vrf` forms are not repeated below. `?` lists what can follow, Tab completes keywords and
+interface names (see [valid interface names](configuration.md#valid-interface-names-in-configuration-mode)).
 
 ## System
 
@@ -323,7 +324,7 @@ needs the header `X-Requested-With: bgprouter`.
 | Endpoint | Returns |
 |---|---|
 | `/api/system` | Hostname, router ID, ASN and the protocols that are running |
-| `/api/interfaces` | Interfaces, addresses, counters |
+| `/api/interfaces` | Interfaces, addresses, counters, and whether each is physical |
 | `/api/l2` | VLANs, bridge ports, MAC table, port-channels, spanning tree |
 | `/api/lldp` | LLDP neighbors |
 | `/api/routes` | Routing table (all protocols) |

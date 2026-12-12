@@ -30,6 +30,8 @@ import (
 // ============================================================================
 
 type cliNode struct {
+	interfaceArg bool // complete this parameter from the daemon inventory
+
 	word     string // literal keyword, or a parameter placeholder like "A.B.C.D" / "WORD"
 	param    bool
 	help     string
@@ -45,6 +47,8 @@ type cliNode struct {
 }
 
 type cliCtx struct {
+	candidate *cfgSession
+
 	applied  string // what the last config POST applied without a restart ("policy")
 	api      string
 	out      io.Writer
@@ -254,7 +258,7 @@ func cliTree() *cliNode {
 			kw("version", "System hardware and software status").do(func(c *cliCtx, _ []string) error { return c.showVersion() }),
 			kw("running-config", "Current operating configuration",
 				kw("interface", "Show interface configuration",
-					param("WORD", "Interface name").do(func(c *cliCtx, a []string) error { return c.showRunningInterface(a[0]) })),
+					interfaceParam("Interface name").do(func(c *cliCtx, a []string) error { return c.showRunningInterface(a[0]) })),
 			).do(running),
 			kw("tech-support", "Show system information for Tech-Support").do(func(c *cliCtx, _ []string) error { return c.showTechSupport() }),
 			kw("logging", "Show the contents of logging buffers").do(func(c *cliCtx, _ []string) error { return c.showLogging(200) }),
@@ -264,9 +268,9 @@ func cliTree() *cliNode {
 				kw("status", "Line status").do(func(c *cliCtx, _ []string) error { return c.showInterfacesStatus() }),
 				kw("description", "Interface description").do(func(c *cliCtx, _ []string) error { return c.showInterfacesDescription() }),
 				kw("switchport", "Show interface switchport information",
-					param("WORD", "Interface name").do(func(c *cliCtx, a []string) error { return c.showSwitchport(a[0]) }),
+					interfaceParam("Interface name").do(func(c *cliCtx, a []string) error { return c.showSwitchport(a[0]) }),
 				).do(func(c *cliCtx, _ []string) error { return c.showSwitchport("") }),
-				param("WORD", "Interface name").do(func(c *cliCtx, a []string) error { return c.showInterfaceDetail(a[0]) }),
+				interfaceParam("Interface name").do(func(c *cliCtx, a []string) error { return c.showInterfaceDetail(a[0]) }),
 			).do(func(c *cliCtx, _ []string) error { return c.showInterfaceDetail("") }),
 			kw("vlan", "VTP VLAN status",
 				kw("brief", "VTP all VLAN status in brief").do(func(c *cliCtx, _ []string) error { return c.showVLAN(true, 0) }),
@@ -282,7 +286,7 @@ func cliTree() *cliNode {
 						n, _ := strconv.Atoi(a[0])
 						return c.showMACTable(n, "", "")
 					})),
-					kw("interface", "Interface keyword", param("WORD", "Interface name").do(func(c *cliCtx, a []string) error { return c.showMACTable(0, a[0], "") })),
+					kw("interface", "Interface keyword", interfaceParam("Interface name").do(func(c *cliCtx, a []string) error { return c.showMACTable(0, a[0], "") })),
 					kw("dynamic", "Dynamic entries").do(func(c *cliCtx, _ []string) error { return c.showMACTable(0, "", "dynamic") }),
 					kw("static", "Static entries").do(func(c *cliCtx, _ []string) error { return c.showMACTable(0, "", "static") }),
 				).do(func(c *cliCtx, _ []string) error { return c.showMACTable(0, "", "") }),
@@ -296,7 +300,7 @@ func cliTree() *cliNode {
 			kw("lldp", "LLDP information",
 				kw("neighbors", "LLDP neighbor information",
 					kw("detail", "Show detailed information").do(func(c *cliCtx, _ []string) error { return c.showLLDPNeighbors(true, "") }),
-					param("WORD", "Interface name").do(func(c *cliCtx, a []string) error { return c.showLLDPNeighbors(false, a[0]) }),
+					interfaceParam("Interface name").do(func(c *cliCtx, a []string) error { return c.showLLDPNeighbors(false, a[0]) }),
 				).do(func(c *cliCtx, _ []string) error { return c.showLLDPNeighbors(false, "") }),
 			).do(func(c *cliCtx, _ []string) error { return c.showLLDP() }),
 			kw("bridge", "Bridge Forwarding/Filtering Database").do(func(c *cliCtx, _ []string) error { return c.showBridge() }),
@@ -308,7 +312,7 @@ func cliTree() *cliNode {
 			kw("ip", "IP information",
 				kw("interface", "IP interface status and configuration",
 					kw("brief", "Brief summary of IP status and configuration").do(func(c *cliCtx, _ []string) error { return c.showInterfaces() }),
-					param("WORD", "Interface name").do(func(c *cliCtx, a []string) error { return c.showIPInterface(a[0]) }),
+					interfaceParam("Interface name").do(func(c *cliCtx, a []string) error { return c.showIPInterface(a[0]) }),
 				).do(func(c *cliCtx, _ []string) error { return c.showIPInterface("") }),
 				kw("ssh", "Information on SSH").do(func(c *cliCtx, _ []string) error { return c.showIPSSH() }),
 				kw("protocols", "IP routing protocol process parameters and statistics").do(func(c *cliCtx, _ []string) error { return c.showIPProtocols() }),
@@ -690,7 +694,7 @@ func (c *cliCtx) attachEditor(ed *lineEditor, root *cliNode) {
 		return root
 	}
 	ed.help = func(line string) []string { return help(cur(), line) }
-	ed.complete = func(line string) (string, []string) { return complete(cur(), line) }
+	ed.complete = func(line string) (string, []string) { return completeWithInterfaces(cur(), line, c.interfaceNames) }
 	ed.ctrlZ = func() string {
 		if c.cur != nil {
 			return "end"
@@ -705,6 +709,9 @@ func (c *cliCtx) attachEditor(ed *lineEditor, root *cliNode) {
 // keyword prefix, adding a space once the word is complete. When the word is
 // ambiguous it returns line unchanged plus the candidate keywords.
 func complete(root *cliNode, line string) (string, []string) {
+	return completeWithInterfaces(root, line, nil)
+}
+func completeWithInterfaces(root *cliNode, line string, names func() []string) (string, []string) {
 	base, partial := line, ""
 	if line != "" && !strings.HasSuffix(line, " ") {
 		toks := tokenize(line)
@@ -721,7 +728,9 @@ func complete(root *cliNode, line string) (string, []string) {
 	}
 	lp := strings.ToLower(partial)
 	var cands []string
+	var interfaces bool
 	for _, ch := range n.children {
+		interfaces = interfaces || ch.interfaceArg
 		if ch.param {
 			continue
 		}
@@ -730,6 +739,13 @@ func complete(root *cliNode, line string) (string, []string) {
 		}
 		if strings.HasPrefix(ch.word, lp) {
 			cands = append(cands, ch.word)
+		}
+	}
+	if interfaces && names != nil {
+		for _, name := range names() {
+			if interfacePrefix(name, lp) {
+				cands = append(cands, name)
+			}
 		}
 	}
 	sort.Strings(cands)
@@ -842,6 +858,8 @@ func (c *cliCtx) showVersion() error {
 }
 
 type ifaceView struct {
+	Physical bool `json:"physical"`
+
 	Name  string   `json:"name"`
 	Index int      `json:"index"`
 	Up    bool     `json:"up"`

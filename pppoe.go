@@ -194,7 +194,7 @@ func pppoeInterfaceGrammar() []*cliNode {
 		}
 	}
 	return []*cliNode{
-		kw("source", "PPPoE transport", kw("interface", "Ethernet or VLAN port", param("WORD", "Source interface").set(apply(func(p *PPPoEConfig, v string) { p.Interface = v })))),
+		kw("source", "PPPoE transport", kw("interface", "Ethernet or VLAN port", interfaceParam("Source interface").set(apply(func(p *PPPoEConfig, v string) { p.Interface = v })))),
 		kw("ppp", "PPP client options",
 			kw("chap", "CHAP authentication", kw("hostname", "Local CHAP identity", param("WORD", "Username").set(apply(func(p *PPPoEConfig, v string) { p.Username = v })))),
 			kw("ipv6", "Negotiate IPv6CP and accept SLAAC").set(apply(func(p *PPPoEConfig, _ string) { p.IPv6 = true })),
@@ -243,8 +243,8 @@ func pppoeGrammar() *cliNode {
 	pool := param("WORD", "IPv6 pool with one /64 per session", pd, vrf).set(apply).many().key(3)
 	count := param("<1-4096>", "Maximum sessions", kw("ipv6", "Advertise IPv6 prefixes", pool), vrf).set(apply).many().key(3)
 	return kw("pppoe", "PPP over Ethernet",
-		kw("client", "Dial a concentrator", param("WORD", "Ethernet interface", param("WORD", "PPP device name", user))),
-		kw("server", "Accept subscribers", param("WORD", "Ethernet interface", param("A.B.C.D", "Local address", param("A.B.C.D", "First subscriber address", count)))))
+		kw("client", "Dial a concentrator", interfaceParam("Ethernet interface", param("WORD", "PPP device name", user))),
+		kw("server", "Accept subscribers", interfaceParam("Ethernet interface", param("A.B.C.D", "Local address", param("A.B.C.D", "First subscriber address", count)))))
 }
 
 type pppoeWorker struct {

@@ -23,6 +23,8 @@ import (
 var version = "0.3.0"
 
 type Router struct {
+	inventory func() ([]ifaceView, error) // optional inventory provider
+
 	started time.Time
 	cfg     *Config
 	mrib    *MainRIB
@@ -553,20 +555,10 @@ func (r *Router) apiHandler() http.Handler {
 		js(w, logBuffer.Last(n))
 	})
 	mux.HandleFunc("/api/interfaces", func(w http.ResponseWriter, _ *http.Request) {
-		ifs, err := net.Interfaces()
+		out, err := r.interfaceViews()
 		if err != nil {
 			http.Error(w, err.Error(), 500)
 			return
-		}
-		var out []ifaceView
-		for _, i := range ifs {
-			v := ifaceView{Name: i.Name, Index: i.Index, Up: i.Flags&net.FlagUp != 0, MTU: i.MTU, MAC: i.HardwareAddr.String()}
-			fillIfaceCounters(&v)
-			addrs, _ := i.Addrs()
-			for _, a := range addrs {
-				v.Addrs = append(v.Addrs, a.String())
-			}
-			out = append(out, v)
 		}
 		js(w, out)
 	})

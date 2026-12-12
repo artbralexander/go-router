@@ -538,7 +538,7 @@ func buildIOSGrammar() map[string]*cliNode {
 		return kw(proto, strings.ToUpper(proto)+" port translation",
 			param("A.B.C.D", "Inside local address",
 				param("<1-65535>", "Inside local port",
-					kw("interface", "Outside interface", param("WORD", "Interface name", gport())),
+					kw("interface", "Outside interface", interfaceParam("Interface name", gport())),
 					kw("any", "Any outside interface", gport()),
 				)))
 	}
@@ -559,8 +559,8 @@ func buildIOSGrammar() map[string]*cliNode {
 	}
 	masqOut := func() []*cliNode {
 		return []*cliNode{
-			kw("out", "Only when leaving through this interface", param("WORD", "Interface").set(masq).many()),
-			kw("out-not", "When leaving through any interface but this one", param("WORD", "Interface").set(masq).many()),
+			kw("out", "Only when leaving through this interface", interfaceParam("Interface").set(masq).many()),
+			kw("out-not", "When leaving through any interface but this one", interfaceParam("Interface").set(masq).many()),
 		}
 	}
 	nameServer := param("A.B.C.D", "Domain server address").set(func(b *iosB, t []string) error {
@@ -668,7 +668,7 @@ func buildIOSGrammar() map[string]*cliNode {
 						return nil
 					})),
 				kw("pool", "Configure DHCP address pools",
-					param("WORD", "Pool name: the LAN interface it serves").enter(modeDHCPPool).set(func(b *iosB, t []string) error {
+					interfaceParam("Pool name: the LAN interface it serves").enter(modeDHCPPool).set(func(b *iosB, t []string) error {
 						if b.c.DHCP == nil {
 							b.c.DHCP = &DHCPConfig{}
 						}
@@ -745,7 +745,7 @@ func buildIOSGrammar() map[string]*cliNode {
 					return nil
 				}))),
 		kw("interface", "Select an interface to configure",
-			param("WORD", "Interface name (or an address to select the interface owning it)").enter(modeIf).set(func(b *iosB, t []string) error {
+			interfaceParam("Interface name (or an address to select the interface owning it)").enter(modeIf).set(func(b *iosB, t []string) error {
 				b.iface = t[1]
 				return nil
 			})),
@@ -1566,7 +1566,7 @@ func buildIOSGrammar() map[string]*cliNode {
 						}))).set(func(b *iosB, t []string) error { return addRange(areaConf(b, t[1]), t[3], false, 0) })),
 		)...),
 		kw("passive-interface", "Suppress routing updates on an interface",
-			param("WORD", "Interface name or address").set(func(b *iosB, t []string) error { b.ospfIf(t[1]).Passive = true; return nil }).many()),
+			interfaceParam("Interface name or address").set(func(b *iosB, t []string) error { b.ospfIf(t[1]).Passive = true; return nil }).many()),
 		kw("redistribute", "Redistribute information from another routing protocol",
 			redistNodes("ospf", func(b *iosB, p string) { b.ospf().Redistribute = appendUnique(b.ospf().Redistribute, p) })...),
 		kw("graceful-restart", "Graceful restart (RFC 3623)",
@@ -1647,7 +1647,7 @@ func buildIOSGrammar() map[string]*cliNode {
 			kw("helper", "Help neighbors that restart",
 				kw("disable", "Do not help restarting neighbors").set(func(b *iosB, _ []string) error { b.ospf6().GRHelperDisable = true; return nil }))),
 		kw("passive-interface", "Suppress routing updates on an interface",
-			param("WORD", "Interface name").set(func(b *iosB, t []string) error { b.ospf6If(t[1]).Passive = true; return nil }).many()),
+			interfaceParam("Interface name").set(func(b *iosB, t []string) error { b.ospf6If(t[1]).Passive = true; return nil }).many()),
 		kw("redistribute", "Redistribute information from another routing protocol",
 			redistNodes("ospf6", func(b *iosB, p string) { b.ospf6().Redistribute = appendUnique(b.ospf6().Redistribute, p) })...),
 		kw("hello-interval", "Seconds between hello packets",
@@ -1748,8 +1748,8 @@ func buildIOSGrammar() map[string]*cliNode {
 				kw("multihop", "Multihop session",
 					kw("local-address", "Local address", param("WORD", "Local IP address").enter(modeBFDPeer).set(peerSet))),
 				kw("local-address", "Local address", param("WORD", "Local IP address",
-					kw("interface", "Interface", param("WORD", "Interface name").enter(modeBFDPeer).set(peerSet))).enter(modeBFDPeer).set(peerSet)),
-				kw("interface", "Interface", param("WORD", "Interface name").enter(modeBFDPeer).set(peerSet)),
+					kw("interface", "Interface", interfaceParam("Interface name").enter(modeBFDPeer).set(peerSet))).enter(modeBFDPeer).set(peerSet)),
+				kw("interface", "Interface", interfaceParam("Interface name").enter(modeBFDPeer).set(peerSet)),
 			).enter(modeBFDPeer).set(peerSet)),
 		kw("profile", "Configure a BFD profile",
 			param("WORD", "Profile name").enter(modeBFDProf).set(func(b *iosB, t []string) error {
@@ -1810,7 +1810,7 @@ func buildIOSGrammar() map[string]*cliNode {
 			param("WORD", "Device name").set(func(b *iosB, t []string) error { b.evpnVNI().VXLAN = t[1]; return nil })),
 		kw("member", "Access ports",
 			kw("interface", "Add an access interface to the bridge",
-				param("WORD", "Interface name").set(func(b *iosB, t []string) error {
+				interfaceParam("Interface name").set(func(b *iosB, t []string) error {
 					v := b.evpnVNI()
 					name, addr := ifRef(t[2])
 					for _, p := range v.Ports {
@@ -1894,9 +1894,12 @@ func fwRuleChains() []*cliNode {
 	p := func(word, help string) func([]*cliNode) []*cliNode {
 		return func(ch []*cliNode) []*cliNode { return []*cliNode{param(word, help, ch...).set(apply).many()} }
 	}
+	ifaceOpt := func(ch []*cliNode) []*cliNode {
+		return []*cliNode{interfaceParam("Interface name", ch...).set(apply).many()}
+	}
 	opts := []opt{
-		{"in", "Ingress interface", p("WORD", "Interface name")},
-		{"out", "Egress interface", p("WORD", "Interface name")},
+		{"in", "Ingress interface", ifaceOpt},
+		{"out", "Egress interface", ifaceOpt},
 		{"src", "Source prefix", func(ch []*cliNode) []*cliNode {
 			return []*cliNode{param("A.B.C.D/M", "IPv4 prefix", ch...).set(apply).many(), param("X:X::X/M", "IPv6 prefix", ch...).set(apply).many()}
 		}},
@@ -2156,14 +2159,17 @@ func (b *iosB) finish() error {
 // renderIOS prints the configuration as IOS text, with Cisco-style interface names if the
 // configuration asks for them.
 func renderIOS(c *Config) string {
-	text := renderIOSLinux(c)
+	return renderWithPorts(c, nil)
+}
+func renderWithPorts(c *Config, ports []ifaceView) string {
+	text := renderIOSLinux(c, ports)
 	if c.InterfaceNaming == namingCisco {
 		text = ifaceTextToCisco(text)
 	}
 	return text
 }
 
-func renderIOSLinux(c *Config) string {
+func renderIOSLinux(c *Config, ports []ifaceView) string {
 	var b strings.Builder
 	w := func(depth int, f string, a ...any) {
 		b.WriteString(strings.Repeat(" ", depth))
@@ -2305,6 +2311,11 @@ func renderIOSLinux(c *Config) string {
 		if _, ok := ifLines[ref]; !ok {
 			order = append(order, ref)
 			ifLines[ref] = nil
+		}
+	}
+	for _, port := range ports {
+		if port.Physical {
+			touch(port.Name)
 		}
 	}
 	for _, ic := range c.Interfaces {

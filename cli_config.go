@@ -25,6 +25,8 @@ import (
 // ============================================================================
 
 type cfgSession struct {
+	creating map[string]bool // newly requested tunnel or dialer names
+
 	c     *cliCtx
 	exec  *cliNode
 	tree  []*cfgLine
@@ -95,8 +97,13 @@ func (s *cfgSession) prompt() string {
 func (s *cfgSession) root() *cliNode {
 	g := iosGrammar()[s.mode()]
 	ch := append([]*cliNode{}, g.children...)
+	// Switching ports directly from config-if is also accepted by resolve.
+	if s.mode() == modeIf {
+		ch = append(ch, matchChildren(iosGrammar()[modeGlobal], "interface")...)
+	}
+	negatable := ch
 	ch = append(ch,
-		kw("no", "Negate a command or set its defaults", g.children...),
+		kw("no", "Negate a command or set its defaults", negatable...),
 		kw("exit", "Exit from the current mode"),
 		kw("end", "Exit configuration mode"),
 		kw("do", "Run an exec command", s.exec.children...),
@@ -113,7 +120,8 @@ func (c *cliCtx) configure() error {
 	s.cur = renderCfgTree(s.tree)
 	s.good = s.snapshot()
 	fmt.Fprintln(c.out, "Enter configuration commands, one per line.  End with CNTL/Z.")
-	defer func() { c.cur = nil }()
+	c.candidate = s
+	defer func() { c.cur = nil; c.candidate = nil }()
 	for {
 		c.cur = s.root()
 		line, err := c.readLine(s.prompt())
@@ -124,17 +132,20 @@ func (c *cliCtx) configure() error {
 		if done {
 			return err
 		}
-		if s.dirty && !s.pendingInput() && !s.incompleteDialer() {
+		if s.dirty && !s.pendingInput() && !s.incompleteInterface() {
 			s.flush()
 		}
 	}
 }
 
-// A dialer needs both the transport and CHAP identity. Keep a partially
-// typed pair local until it is complete or the operator leaves the block.
-func (s *cfgSession) incompleteDialer() bool {
+// Hold incomplete virtual links until the operator supplies both endpoints
+// (GRE) or the source and identity (PPPoE), or leaves the block.
+func (s *cfgSession) incompleteInterface() bool {
 	if s.mode() != modeIf {
 		return false
+	}
+	if s.needsDefinition(s.stack[len(s.stack)-1]) {
+		return true
 	}
 	var source, user, ppp bool
 	for _, l := range *s.container() {
@@ -175,7 +186,7 @@ func (s *cfgSession) handle(line string) (bool, error) {
 		s.stack = s.stack[:len(s.stack)-1]
 		s.modes = s.modes[:len(s.modes)-1]
 		s.settle()
-		if s.soft && !s.c.pending() {
+		if s.soft && !s.pendingInput() {
 			s.flush()
 		}
 		return false, nil
@@ -260,6 +271,11 @@ func (s *cfgSession) flush() {
 
 // apply posts the whole configuration without saving it and waits for the daemon.
 func (s *cfgSession) apply(text string) error {
+	for _, l := range s.tree {
+		if len(l.children) > 0 && s.needsDefinition(l) {
+			return fmt.Errorf("%s requires tunnel source and destination or PPPoE source and CHAP identity", l.text)
+		}
+	}
 	s.c.applied = ""
 	if err := s.c.postText("/api/config?save=0", text); err != nil {
 		return err
@@ -303,7 +319,7 @@ func (s *cfgSession) leave() bool {
 	s.flush()
 	run, e1 := s.c.getText("/api/config/ios")
 	saved, e2 := s.c.getText("/api/config/startup")
-	if e1 == nil && e2 == nil && strings.TrimSpace(run) != strings.TrimSpace(saved) {
+	if e1 == nil && e2 == nil && configuredText(run) != configuredText(saved) {
 		fmt.Fprintln(s.c.out, "% The running configuration differs from the saved one - use \"write memory\" to keep it across restarts")
 	}
 	return true
@@ -388,6 +404,9 @@ func (s *cfgSession) set(line string) {
 		s.report(line, err)
 		return
 	}
+	if n.mode == modeIf && !s.checkInterface(canon, false) {
+		return
+	}
 	text := strings.Join(canon, " ")
 	list := s.container()
 	root := iosGrammar()[s.mode()]
@@ -438,6 +457,15 @@ func (s *cfgSession) negate(line string) {
 	}
 	text := strings.Join(canon, " ")
 	list := s.container()
+	if s.mode() == modeGlobal && canon[0] == "interface" {
+		if len(canon) != 2 {
+			fmt.Fprintln(s.c.out, "% Specify an interface to remove")
+			return
+		}
+		if !s.checkInterface(canon, true) {
+			return
+		}
+	}
 	if n.neg && n.apply != nil {
 		// "no ip routing" is itself a setting
 		var keep []*cfgLine
