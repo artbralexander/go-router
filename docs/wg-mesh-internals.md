@@ -346,9 +346,10 @@ no configuration (`BGP.syncDirect`, `NeighborConfig.WGDirect`): the **remote AS 
 certificate's**, the session runs between the two site IDs inside `wg-ctl` with the VPN families
 (the same `transport overlay` as an anchor session), and the lower site ID dials while the
 higher is passive. The neighbor exists exactly as long as the site is in the view: expiry,
-revocation, withdrawal or the end of the cache hold stops it and aborts its session with
-Cease/de-configured. A site served from the cache is still in the view, so direct sessions
-survive the loss of every anchor, and a restarted site re-forms them from the cache.
+revocation, withdrawal, the end of the cache hold, or (for a stale site with no established
+session) the stale grace period stops it and aborts its session with Cease/de-configured. A site
+served from the cache is still in the view, so an established direct session survives the loss of
+every anchor, and a restarted site re-forms them from the cache.
 
 Both ends must say they are mesh members. A direct session sends a private OPEN capability
 (default code 249, `capability-code`) that carries a version and the families we exchange,

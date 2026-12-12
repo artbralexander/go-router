@@ -268,8 +268,8 @@ A stale site whose session is not established (or never came up) is dropped, wit
 keep` never drops one for staleness. Expiry, revocation and the end of the cache hold still end a session.
 
 The AS comes from the peer's certificate. Sessions run between the site IDs inside the control
-tunnel, the lower site ID dials, and they last as long as the site is known: a revoked or expired
-certificate ends the session. With every anchor gone they stay up, and a restarted site brings them
+tunnel, the lower site ID dials, and they last as long as the site is in the view and, once no anchor vouches for it,
+as long as the session itself is established: a revoked or expired certificate ends the session. With every anchor gone they stay up, and a restarted site brings them
 back from its cache. The `max-sessions` limit counts the sessions this site starts, so give every
 site a limit at least as large as the number of peers it should have. Roll `direct-peering` out to
 sites that all run a version that understands it.
