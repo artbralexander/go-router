@@ -192,6 +192,50 @@ func TestBGPRemoteASExternalLive(t *testing.T) {
 	}
 }
 
+func TestBGPRouteServerVRFRoundTrip(t *testing.T) {
+	const base = "router-id 10.0.0.1\nvrf definition RED\n rd 65010:1\nrouter bgp 65010\n address-family ipv4 vrf RED\n  neighbor 10.0.0.2 remote-as "
+	for _, tc := range []struct{ as, role, wantErr string }{
+		{"65020", "route-server-client", ""},
+		{"external", "route-server", ""},
+		{"external", "route-server-client", ""},
+		{"internal", "route-reflector-client", ""},
+		{"internal", "route-server", "need an eBGP"},
+		{"65010", "route-server-client", "need an eBGP"},
+		{"external", "route-reflector-client", "needs an iBGP"},
+	} {
+		t.Run(tc.as+"-"+tc.role, func(t *testing.T) {
+			c, err := parseIOS(base + tc.as + "\n  neighbor 10.0.0.2 " + tc.role + "\n")
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("want %s, got %v", tc.wantErr, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			out := renderIOS(c)
+			again, err := parseIOS(out)
+			if err != nil || !strings.Contains(out, "remote-as "+tc.as+"\n") || !strings.Contains(out, "neighbor 10.0.0.2 "+tc.role+"\n") || renderIOS(again) != out {
+				t.Fatalf("round trip: %v\n%s", err, out)
+			}
+		})
+	}
+}
+
+func TestBGPListenRangePeerRoles(t *testing.T) {
+	for _, tc := range []struct{ as, role, want string }{
+		{"internal", "route-server-client", "need an eBGP"},
+		{"65010", "route-server", "need an eBGP"},
+		{"external", "route-reflector-client", "needs an iBGP"},
+	} {
+		_, err := parseIOS("router-id 10.0.0.1\nrouter bgp 65010\n bgp listen range 10.0.0.0/24 peer-group SITES\n neighbor SITES peer-group\n neighbor SITES remote-as " + tc.as + "\n neighbor SITES " + tc.role + "\n")
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s %s: %v", tc.as, tc.role, err)
+		}
+	}
+}
+
 func TestBGPRouteServerIOSRoundTrip(t *testing.T) {
 	txt := `router-id 10.255.0.1
 router bgp 65010

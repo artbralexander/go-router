@@ -43,9 +43,25 @@ func TestWGKernel(t *testing.T) {
 	if err := k.(*wgKernel).rt.request(syscall.RTM_NEWLINK, syscall.NLM_F_CREATE|syscall.NLM_F_EXCL, wgLinkCreateBody("wgforeign0")); err != nil {
 		t.Fatal(err)
 	}
-	defer k.DeleteDevice("wgforeign0")
+	foreign, err := net.InterfaceByName("wgforeign0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer k.(*wgKernel).rt.request(syscall.RTM_DELLINK, 0, ifInfoMsg(foreign.Index, 0, 0))
 	if err := k.CreateDevice("wgforeign0"); err == nil {
 		t.Fatal("adopted a foreign device")
+	}
+	if err := k.SetLink(foreign.Name, 0, 1300); err == nil {
+		t.Fatal("changed foreign link")
+	}
+	if err := k.Configure(&wgDeviceChange{Name: foreign.Name, ReplacePeers: true}); err == nil {
+		t.Fatal("configured foreign peers")
+	}
+	if err := k.DeleteDevice(foreign.Name); err == nil {
+		t.Fatal("deleted foreign device")
+	}
+	if got, err := net.InterfaceByName(foreign.Name); err != nil || got.Index != foreign.Index || got.MTU != foreign.MTU {
+		t.Fatalf("foreign link changed: %+v, %v", got, err)
 	}
 	owned, err := k.Owned()
 	if err != nil || !slices.Contains(owned, name) {

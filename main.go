@@ -584,6 +584,9 @@ func (r *Router) apiHandler() http.Handler {
 		}
 		js(w, r.ospf.Status())
 	})
+	mux.HandleFunc("/api/wgmesh/status", func(w http.ResponseWriter, _ *http.Request) {
+		js(w, localMeshStatus(r.config(), keyStoreFor(r.cfgPath), time.Now(), meshInterfaceAddresses))
+	})
 	mux.HandleFunc("/api/lldp", func(w http.ResponseWriter, _ *http.Request) {
 		if r.lldp == nil {
 			js(w, LLDPStatus{})

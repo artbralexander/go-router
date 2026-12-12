@@ -3,6 +3,14 @@
 Status: **reviewed 2026-12-11**. Decisions are below. Implementation follows the
 milestones in section 13.
 
+**Milestone b progress.** The [local advertisement check](operations.md#wireguard-mesh)
+builds a signed preview using the initial epoch 1 and the check time in milliseconds.
+It includes control endpoints and one entry per overlay export RT, with the VRF
+listen port and any explicit tunnel prefix. It does not resolve unnumbered
+addresses. Publication will need persistent epoch and endpoint sequence state.
+The Linux client checks the management alias before link changes, peer updates
+and deletion. Split peer updates use the checked interface index throughout.
+
 ## Decisions from the review
 
 | | Decision | Effect on this design |

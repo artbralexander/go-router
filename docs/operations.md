@@ -3,6 +3,28 @@
 This document covers running the daemon, the CLI, the web UI, the HTTP API, the lab and
 troubleshooting.
 
+## WireGuard mesh
+
+Run `show wireguard mesh` or request `GET /api/wgmesh/status`. Each request
+checks the running configuration, current interface addresses and named files
+in the `keys` directory beside the configuration file.
+
+| State | Meaning |
+|---|---|
+| `disabled` | No global mesh block. Any configured overlays list their missing prerequisites. |
+| `idle` | The daemon could not prepare the local advertisement. Check the listed reasons and the system clock. |
+| `prepared` | The local advertisement passed the signing, certificate and encoding checks. The output includes a public key fingerprint and control endpoints. |
+
+The check leaves BGP and Linux interfaces unchanged. It does not establish
+reachability or report handshakes. Check individual VRF rows as well. An incomplete
+overlay is omitted, while a certificate that excludes an advertised export target
+blocks the whole advertisement.
+
+For an endpoint without an explicit address, the check chooses the lowest
+global-unicast address of that family on `source-interface`. A missing family
+is skipped when the other family is available. Verify public reachability
+separately since private unicast addresses also qualify.
+
 ## Running the daemon
 
 ```sh

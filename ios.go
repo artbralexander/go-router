@@ -3077,23 +3077,8 @@ func renderVRFBGP(w func(depth int, f string, a ...any), vrfs []VRFConfig) {
 				if !contains(fams, fam) {
 					continue
 				}
-				lines = append(lines, fmt.Sprintf("neighbor %s remote-as %d", n.Address, n.RemoteAS))
-				if n.Description != "" {
-					lines = append(lines, fmt.Sprintf("neighbor %s description %s", n.Address, n.Description))
-				}
-				if n.Port != 0 && n.Port != 179 {
-					lines = append(lines, fmt.Sprintf("neighbor %s port %d", n.Address, n.Port))
-				}
-				if n.Passive {
-					lines = append(lines, fmt.Sprintf("neighbor %s transport connection-mode passive", n.Address))
-				}
-				if n.LocalAddress != "" {
-					lines = append(lines, fmt.Sprintf("neighbor %s update-source %s", n.Address, n.LocalAddress))
-				}
-				if n.NextHopSelf {
-					lines = append(lines, fmt.Sprintf("neighbor %s next-hop-self", n.Address))
-				}
-				renderNeighborPolicy(func(_ int, f string, a ...any) { lines = append(lines, fmt.Sprintf(f, a...)) }, n)
+				lines = append(lines, fmt.Sprintf("neighbor %s remote-as %s", n.Address, remoteASText(n)))
+				renderNeighbor(func(_ int, f string, a ...any) { lines = append(lines, fmt.Sprintf(f, a...)) }, n)
 				lines = append(lines, fmt.Sprintf("neighbor %s activate", n.Address))
 			}
 			for _, nw := range vb.Networks {

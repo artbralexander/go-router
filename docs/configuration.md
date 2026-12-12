@@ -507,8 +507,9 @@ The BGP neighbors also need `address-family l2vpn evpn` / `activate`. See [evpn.
 This carries VRFs between sites over the Internet in per-VRF WireGuard tunnels. The design
 is [wg-mesh-design.md](wg-mesh-design.md).
 
-**Status:** only the configuration is implemented so far. It is parsed, validated and
-rendered, but nothing runs yet.
+Use `show wireguard mesh` to [check the local advertisement](operations.md#wireguard-mesh).
+The daemon prepares and verifies it on demand. Discovery sessions, publication and
+tunnel reconciliation are still under development.
 
 ```
 vrf definition RED
@@ -548,6 +549,10 @@ idle, and its status says why:
 - for the mesh: no local identity key, no site ID, a spoke with no anchor, or trust
   roots without this site's signing key and certificate;
 - for a VRF: no `wireguard mesh`, no listen port, or no RD.
+
+Preparing a signed advertisement also requires BGP, a trust root, matching local
+keys and certificate, and at least one usable endpoint. Each advertised overlay
+needs an export route target. Import-only targets are never advertised.
 
 **Refused for now:**
 - `nat-traversal`;

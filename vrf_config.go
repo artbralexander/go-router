@@ -189,8 +189,18 @@ func (c *Config) validateVRFs() error {
 				if len(n.Families) == 0 {
 					n.Families = []string{"ipv4", "ipv6"}
 				}
-				if _, err := netip.ParseAddr(n.Address); err != nil || n.RemoteAS == 0 {
+				if _, err := netip.ParseAddr(n.Address); err != nil || !n.hasRemoteAS() {
 					return fmt.Errorf("vrf %s: neighbor %q needs an address and remote-as", v.Name, n.Address)
+				}
+				where := fmt.Sprintf("vrf %s: neighbor %s", v.Name, n.Address)
+				if n.RemoteAS != 0 && n.RemoteASType != "" {
+					return fmt.Errorf("%s: remote_as and remote_as_type are mutually exclusive", where)
+				}
+				if err := checkNeighbor(where, *n); err != nil {
+					return err
+				}
+				if err := c.BGP.checkPeerRole(where, c.BGP.resolveAS(*n)); err != nil {
+					return err
 				}
 				for _, f := range n.Families {
 					if f != "ipv4" && f != "ipv6" {

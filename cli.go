@@ -290,6 +290,8 @@ func cliTree() *cliNode {
 			kw("etherchannel", "EtherChannel information",
 				kw("summary", "One-line summary per channel-group").do(func(c *cliCtx, _ []string) error { return c.showEtherchannel() }),
 			).do(func(c *cliCtx, _ []string) error { return c.showEtherchannel() }),
+			kw("wireguard", "WireGuard information",
+				kw("mesh", "Check local site advertisement").do(func(c *cliCtx, _ []string) error { return c.showWGMesh() })),
 			kw("lldp", "LLDP information",
 				kw("neighbors", "LLDP neighbor information",
 					kw("detail", "Show detailed information").do(func(c *cliCtx, _ []string) error { return c.showLLDPNeighbors(true, "") }),

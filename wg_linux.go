@@ -66,7 +66,10 @@ func (k *wgKernel) CreateDevice(name string) error {
 		err = k.rt.request(syscall.RTM_NEWLINK, 0, linkAliasBody(i.Index, wgOwnerAlias))
 	}
 	if err != nil {
-		_ = k.DeleteDevice(name)
+		// Only this creation path may roll back an unmarked device.
+		if i != nil {
+			_ = k.rt.request(syscall.RTM_DELLINK, 0, ifInfoMsg(i.Index, 0, 0))
+		}
 		return fmt.Errorf("mark %s: %w", name, err)
 	}
 	return nil
@@ -74,23 +77,41 @@ func (k *wgKernel) CreateDevice(name string) error {
 
 func ownedDevice(name string) bool {
 	alias, err := os.ReadFile("/sys/class/net/" + name + "/ifalias")
-	return err == nil && strings.TrimSpace(string(alias)) == wgOwnerAlias
+	return err == nil && strings.TrimSuffix(string(alias), "\n") == wgOwnerAlias
+}
+
+func wgOwnedIndex(name string) (int, error) {
+	i, err := net.InterfaceByName(name)
+	if err != nil {
+		return 0, err
+	}
+	if !ownedDevice(name) {
+		return 0, fmt.Errorf("interface %s is not managed by the mesh", name)
+	}
+	current, err := net.InterfaceByName(name)
+	if err != nil || current.Index != i.Index {
+		return 0, fmt.Errorf("interface %s changed during ownership check", name)
+	}
+	return i.Index, nil
 }
 
 func (k *wgKernel) DeleteDevice(name string) error {
-	i, err := net.InterfaceByName(name)
+	index, err := wgOwnedIndex(name)
 	if err != nil {
-		return nil // already gone
+		if _, statErr := os.Stat("/sys/class/net/" + name); errors.Is(statErr, os.ErrNotExist) {
+			return nil // already gone
+		}
+		return err
 	}
-	return k.rt.request(syscall.RTM_DELLINK, 0, ifInfoMsg(i.Index, 0, 0))
+	return k.rt.request(syscall.RTM_DELLINK, 0, ifInfoMsg(index, 0, 0))
 }
 
 func (k *wgKernel) SetLink(name string, master, mtu int) error {
-	i, err := net.InterfaceByName(name)
+	index, err := wgOwnedIndex(name)
 	if err != nil {
 		return err
 	}
-	return k.rt.request(syscall.RTM_NEWLINK, 0, linkSetBody(i.Index, master, mtu))
+	return k.rt.request(syscall.RTM_NEWLINK, 0, linkSetBody(index, master, mtu))
 }
 
 func (k *wgKernel) Device(name string) (*wgDeviceState, error) {
@@ -106,7 +127,11 @@ func (k *wgKernel) Device(name string) (*wgDeviceState, error) {
 }
 
 func (k *wgKernel) Configure(c *wgDeviceChange) error {
-	bodies, err := wgSetDeviceBodies(c)
+	index, err := wgOwnedIndex(c.Name)
+	if err != nil {
+		return err
+	}
+	bodies, err := wgSetDeviceBodiesAt(c, index)
 	if err != nil {
 		return err
 	}

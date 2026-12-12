@@ -151,6 +151,16 @@ func TestWGMsgSetDeviceSplit(t *testing.T) {
 	if len(bodies) < 3 {
 		t.Fatalf("only %d bodies for ~25 KB", len(bodies))
 	}
+	indexed, err := wgSetDeviceBodiesAt(c, 77)
+	if err != nil || len(indexed) < 3 {
+		t.Fatalf("indexed update: %d bodies, %v", len(indexed), err)
+	}
+	for i, body := range indexed {
+		d, err := wgParseDevice([][]byte{body})
+		if err != nil || d.Index != 77 || d.Name != "" || len(body) > wgMsgBudget {
+			t.Fatalf("fragment %d did not target only interface 77: %v", i, err)
+		}
+	}
 	for i, b := range bodies {
 		if len(b) > wgMsgBudget {
 			t.Fatalf("body %d is %d bytes", i, len(b))

@@ -393,9 +393,19 @@ func (p wgPeerChange) head(cont bool) []byte {
 // wgMsgBudget bytes of attributes. Only the first carries the device settings and the
 // replace-peers flag; a peer whose allowed IPs do not fit continues in the next body.
 func wgSetDeviceBodies(c *wgDeviceChange) ([][]byte, error) {
+	return wgSetDeviceBodiesAt(c, 0)
+}
+
+// Pin every fragment to the interface whose ownership was checked, even if
+// another device takes its name while a large update is being sent.
+func wgSetDeviceBodiesAt(c *wgDeviceChange, index int) ([][]byte, error) {
 	devHead := func(first bool) []byte {
 		b := genlHeader(wgCmdSetDevice, wgGenlVersion)
-		b = rtattr(b, wgDeviceAIfname, append([]byte(c.Name), 0))
+		if index != 0 {
+			b = rtattr(b, wgDeviceAIfindex, nlU32(uint32(index)))
+		} else {
+			b = rtattr(b, wgDeviceAIfname, append([]byte(c.Name), 0))
+		}
 		if !first {
 			return b
 		}

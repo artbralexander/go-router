@@ -99,11 +99,8 @@ func (c *Config) validateBGP() error {
 		if !e.hasRemoteAS() && c.BGP != nil {
 			return fmt.Errorf("%s: remote-as is required", w)
 		}
-		if e.RRClient && e.RemoteAS != bg.ASN {
-			return fmt.Errorf("%s: route-reflector-client needs an iBGP neighbor", w)
-		}
-		if (e.RouteServer || e.RouteServerClient) && e.RemoteAS == bg.ASN {
-			return fmt.Errorf("%s: route-server and route-server-client need an eBGP neighbor", w)
+		if err := bg.checkPeerRole(w, e); err != nil {
+			return err
 		}
 	}
 	for _, lr := range bg.ListenRanges {
@@ -116,6 +113,9 @@ func (c *Config) validateBGP() error {
 		}
 		if !g.hasRemoteAS() {
 			return fmt.Errorf("listen range %s: peer-group %s needs a remote-as", lr.Prefix, lr.PeerGroup)
+		}
+		if err := bg.checkPeerRole("listen range "+lr.Prefix, bg.resolveAS(g)); err != nil {
+			return err
 		}
 	}
 	if bg.ClusterID != "" {
@@ -133,6 +133,17 @@ func (c *Config) validateBGP() error {
 	}
 	if bg.MaximumPathsEBGP < 0 || bg.MaximumPathsIBGP < 0 || bg.MaximumPathsEBGP > 64 || bg.MaximumPathsIBGP > 64 {
 		return fmt.Errorf("maximum-paths must be between 1 and 64")
+	}
+	return nil
+}
+
+// checkPeerRole expects a neighbor with its remote AS resolved.
+func (bg *BGPConfig) checkPeerRole(w string, n NeighborConfig) error {
+	if n.RRClient && n.RemoteAS != bg.ASN {
+		return fmt.Errorf("%s: route-reflector-client needs an iBGP neighbor", w)
+	}
+	if (n.RouteServer || n.RouteServerClient) && n.RemoteAS == bg.ASN {
+		return fmt.Errorf("%s: route-server and route-server-client need an eBGP neighbor", w)
 	}
 	return nil
 }

@@ -36,6 +36,9 @@ The code is in [bgp.go](../bgp.go) (sessions), [bgp_rib.go](../bgp_rib.go) (RIB)
 - An iBGP neighbor is one whose `remote-as` equals the local AS, or `remote-as internal`.
   `remote-as external` accepts any AS other than our own or a confederation member's, and
   learns it from the neighbor's OPEN; `show bgp summary` shows the learned AS.
+  VRF address families accept both keywords and preserve them in the running
+  configuration. For explicit neighbors, VRF neighbors and listen-range groups,
+  route-server roles require eBGP and route-reflector clients require iBGP.
 - **First-AS check** (FRR's and Cisco's `enforce-first-as`, always on): a path from an
   eBGP neighbor whose AS_PATH does not start with that neighbor's AS is treated as a
   withdrawal. Confederation neighbors and neighbors marked `route-server` are exempt.
