@@ -43,11 +43,13 @@ expect "SSH READY\r\n"
 set timeout -1
 expect eof
 X
-  docker rm -f mplsvm >/dev/null 2>&1 || true
-  docker run -d --name mplsvm -e QEMU="$qemu" -v "$work:/work" alpine:3.21 \
+  # named after the worktree, so another agent's debug VM is left alone
+  vm=$(basename "$root")-mplsvm
+  docker rm -f $vm >/dev/null 2>&1 || true
+  docker run -d --name $vm -e QEMU="$qemu" -v "$work:/work" alpine:3.21 \
     sh -c 'apk add -q qemu-system-x86_64 expect openssh-client sshpass >/dev/null && expect /work/shell.exp' >/dev/null
-  echo 'VM booting; when "docker logs mplsvm" shows SSH READY:'
-  echo '  docker exec -it mplsvm sshpass -p bgprouter ssh -o StrictHostKeyChecking=no linux@127.0.0.1'
+  echo "VM booting; when \"docker logs $vm\" shows SSH READY:"
+  echo "  docker exec -it $vm sshpass -p bgprouter ssh -o StrictHostKeyChecking=no linux@127.0.0.1"
   exit 0
 fi
 cat > "$work/test.exp" <<X
