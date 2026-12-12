@@ -76,6 +76,7 @@ Run on the branch after Goal 4, with the final code:
 - The 7-day certificate warning is covered by a unit test only, not by a lab run. The metrics endpoint
   was exercised by a unit test and by the DIRECT lab.
 - Unit tests that need no kernel were not run on macOS, only vetted (`GOOS=darwin go vet`).
+- Rotating an *anchor* was not tested.
 - No NAT, relay or TCP-AO work (out of scope, as before).
 
 ## Decisions for you to review
