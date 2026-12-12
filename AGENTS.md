@@ -54,10 +54,12 @@ docker save quay.io/frrouting/frr:10.2.1 golang:1.24-alpine alpine:3.21 | docker
 # after every change: copy the source (uncommitted files too), then test the copy
 git ls-files -co --exclude-standard -z | tar --null -T - -c |
   docker exec -i $lab sh -c 'rm -rf /src && mkdir /src && tar x -C /src'
-docker exec $lab sh -c 'cd /src && docker compose up -d --build && bash lab/verify.sh'
+# --force-recreate: running containers still hold the config files of the previous copy
+docker exec $lab sh -c 'cd /src && docker compose up -d --build --force-recreate && bash lab/verify.sh'
 
 # VM image, when needed
-docker exec $lab sh -c 'cd /src && bash vm/build.sh'
+# build the lab image first: vm/build.sh reuses an existing one, even if it is stale
+docker exec $lab sh -c 'cd /src && docker compose build && bash vm/build.sh'
 mkdir -p vm/out && docker cp $lab:/src/vm/out/. vm/out/
 
 # when the branch is merged
