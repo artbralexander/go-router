@@ -28,6 +28,54 @@ cd ../bgprouter-<feature>                                     # work, test and c
 - Do not touch another agent's worktree or branch.
 - Small fixes and documentation-only changes may go straight to `main` when the user asks.
 
+## Give each worktree its own test environment
+
+A worktree keeps your source apart, but not the Docker that runs it. The lab has a fixed
+project name (`bgplab`), fixed container names, fixed subnets and a fixed image tag
+(`bgplab-gorouter`). On the shared daemon, `docker compose up` from one worktree replaces
+the containers another agent is testing against, and `vm/build.sh` can package another
+branch's binary.
+
+**So run every lab, and everything that builds or reuses a lab image, inside a private
+Docker daemon named after your worktree.** It has its own containers, images and
+networks. In Git Bash, from your worktree:
+
+```sh
+export MSYS_NO_PATHCONV=1
+lab=$(basename "$PWD")-dind
+
+# once per branch
+docker run -d --name $lab --privileged -e DOCKER_TLS_CERTDIR= docker:dind
+until docker exec $lab docker info >/dev/null 2>&1; do sleep 2; done
+docker exec $lab apk add -q bash
+# optional, saves downloads: pass images the host already has
+docker save quay.io/frrouting/frr:10.2.1 golang:1.24-alpine alpine:3.21 | docker exec -i $lab docker load
+
+# after every change: copy the source (uncommitted files too), then test the copy
+git ls-files -co --exclude-standard -z | tar --null -T - -c |
+  docker exec -i $lab sh -c 'rm -rf /src && mkdir /src && tar x -C /src'
+docker exec $lab sh -c 'cd /src && docker compose up -d --build && bash lab/verify.sh'
+
+# VM image, when needed
+docker exec $lab sh -c 'cd /src && bash vm/build.sh'
+mkdir -p vm/out && docker cp $lab:/src/vm/out/. vm/out/
+
+# when the branch is merged
+docker rm -f -v $lab
+```
+
+- Run the other labs under `lab/` the same way. Use `docker exec $lab ...` for the
+  `docker logs` and `docker exec` debugging commands below.
+- Do not run `docker compose up`, `down` or `restart`, `lab/verify.sh` or `vm/build.sh`
+  against the host daemon, unless the user asks you to start the lab there for their own use.
+- Anything you do start on the host daemon gets your worktree's name in its container,
+  image and volume names. Never use a fixed name that another agent could also use.
+- Remove or stop only what you started. For compose containers, this shows the owner:
+  `docker ps --format '{{.Names}} {{.Label "com.docker.compose.project.working_dir"}}'`.
+- The CPU is still shared. A timing-sensitive check can fail while another lab is running,
+  so rerun it before you treat it as a bug.
+- `go test` and unnamed `docker run --rm` containers need no private daemon.
+
 ## Document every feature
 
 **A feature is not finished until it is documented.** Code without documentation is
@@ -80,6 +128,9 @@ go vet . && GOOS=linux go vet .  # both platforms
 go test -count=1 .               # about 7 s
 docker compose up -d --build && bash lab/verify.sh   # when protocol or dataplane code changed
 ```
+
+Run the lab command in your worktree's
+[private Docker daemon](#give-each-worktree-its-own-test-environment).
 
 [Running the tests](#running-the-tests) below covers each layer in detail.
 
@@ -145,7 +196,8 @@ regenerates every config. Rules learned the hard way:
 
 ### The lab
 
-**Start or refresh it:**
+**Start or refresh it** (run these in your
+[private Docker daemon](#give-each-worktree-its-own-test-environment), not on the host):
 
 ```sh
 docker compose up -d --build                 # after Go or lab file changes (rebuilds go-router)
