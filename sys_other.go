@@ -13,7 +13,8 @@ import (
 func startPPPoE(context.Context, []PPPoEConfig) ([]*pppoeWorker, func(), error) {
 	return nil, nil, errNotLinux
 }
-func kernelPPPoE() string { return "" }
+func pppPDDiscard(netip.Prefix, bool) error { return errNotLinux }
+func kernelPPPoE() string                   { return "" }
 
 var errNotLinux = errors.New("only supported on Linux")
 

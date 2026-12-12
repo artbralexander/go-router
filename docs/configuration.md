@@ -608,7 +608,7 @@ Global commands, one role per Ethernet or VLAN interface. See
 
 ```text
 pppoe client INTERFACE PPP_DEVICE USERNAME [ipv6] [default-route]
-pppoe server INTERFACE LOCAL_IPV4 FIRST_IPV4 SESSION_COUNT [ipv6 POOL_PREFIX]
+pppoe server INTERFACE LOCAL_IPV4 FIRST_IPV4 SESSION_COUNT [ipv6 POOL_PREFIX [pd PD_POOL LENGTH]]
 ```
 
 For example, dial an ISP on VLAN 7 and serve subscribers on a separate port.
@@ -638,6 +638,53 @@ Omit the IPv6 settings for IPv4-only service. On a dual-stack client,
 pool must be a canonical unicast network with at least one /64 per session.
 For example, a /56 can serve 256 simultaneous sessions. Route the pool to the
 server upstream. Use a prefix assigned to your network in production.
+
+### DHCPv6 prefix delegation over PPPoE
+
+On the concentrator, give each subscriber a separate routed block for its
+LANs. This example offers up to 32 sessions with a /64 on each PPP link and
+a /56 delegated to each subscriber that requests one.
+
+```text
+ip routing
+pppoe server eth1 10.20.0.1 10.20.0.2 32 ipv6 2001:db8:42::/56 pd 2001:db8:100::/48 56
+```
+
+In JSON, add `"pd_pool":"2001:db8:100::/48","pd_length":56` to the
+IPv6 server entry. The delegation length is 32 through 64. The aggregate
+must fit one block per session and must be disjoint from all PPPoE IPv6
+pools. Route both aggregates to the concentrator upstream.
+
+On a subscriber router, configure PD on the **dial device**. The existing
+WAN commands select PPPoE automatically. Do not enable DHCPv4 on that device.
+Give each LAN a different subnet ID. A /56 allows IDs 0 through 255.
+
+```text
+ip routing
+pppoe client eth0 dial0 subscriber ipv6 default-route
+interface dial0
+ ipv6 dhcp client pd hint ::/56
+!
+interface lan0
+ ipv6 address dhcp-pd subnet-id 7
+ ipv6 nd ra
+```
+
+The subscriber's JSON `wan` section uses the existing PD fields.
+
+```json
+"wan": {
+  "mode": "pppoe", "interface": "dial0",
+  "dhcpv6_pd": true, "pd_length": 56,
+  "pd_lan": [{"interface":"lan0","subnet_id":7}]
+},
+"ra": {"interfaces":[{"name":"lan0"}]}
+```
+
+The hint is optional. The server chooses the length. For the first slot in
+this example the subscriber gets `2001:db8:100::/56`, assigns
+`2001:db8:100:7::1/64` to lan0 and advertises `2001:db8:100:7::/64`.
+See [operation and checks](home-router.md#dhcpv6-pd-over-pppoe).
 
 ## Home-router services
 

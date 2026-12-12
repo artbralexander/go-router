@@ -32,8 +32,8 @@ Sessions use IPv4 IPCP with MTU/MRU 1492. When IPv6 is configured, IPv6CP
 negotiates link-local addresses. The server assigns one /64 per IPv4 pool
 slot, uses address ::1 within that subnet and sends router advertisements
 every ten seconds. The client uses SLAAC on the PPP link. A subscriber may get
-a different prefix after redial. This provides WAN addressing only and does
-not delegate a LAN prefix via DHCPv6-PD.
+a different prefix after redial. To number subscriber LANs, add a separate
+[DHCPv6-PD pool](configuration.md#dhcpv6-prefix-delegation-over-pppoe).
 
 Enable IPv6 on the host and allow ICMPv6. On a forwarding client, bgprouter
 sets `accept_ra=2` and `accept_ra_defrtr=0` on the dial interface so pppd
@@ -54,6 +54,30 @@ IDs and peer MACs by Ethernet interface. A running helper may still be
 negotiating. Check `ip addr` for assigned addresses. To run the isolated
 two-subscriber dual-stack test, build with `docker build -t pppoe-codex-lab .` and run
 `bash lab/verify-pppoe.sh`.
+
+### DHCPv6-PD over PPPoE
+
+The server listens on UDP 547 on each active PPP link with PD enabled. Allow
+DHCPv6 on the PPP interfaces (client UDP 546, server UDP 547), ICMPv6 and
+IPv6 forwarding between the PPP link and LAN. The configured delegation
+pool supplies one prefix per session slot. One client identity and IA_PD
+can hold that slot at a time. The server installs the route through the PPP
+device before confirming the lease. It removes the route on release, expiry
+or disconnect. Leases have a 30-minute preferred lifetime and one-hour valid
+lifetime. Renewal starts after 15 minutes and rebinding after 24 minutes.
+
+The single WAN client waits for IPv6CP, uses the underlying Ethernet MAC
+for its DHCPv6 identity and requests the prefix on the dial device. On
+disconnect it withdraws the delegated LAN prefixes, then requests a new
+delegation when the PPP link returns. Prefixes follow session slots and
+can change across reconnects. On the subscriber an unreachable aggregate
+route prevents unused subnets from following the default route back to the
+concentrator. The more specific LAN routes take precedence.
+
+Check `show wan` or `GET /api/wan` on the subscriber for the PD state,
+prefix, expiry and numbered LANs. Use `ip -6 route` on the concentrator to
+verify the route through the correct PPP device. The PPPoE lab tests two
+subscribers and hosts on their LANs before and after a server reload.
 
 ## WAN uplink ([wan.go](../wan.go))
 

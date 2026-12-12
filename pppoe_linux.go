@@ -164,6 +164,12 @@ func (w *pppoeWorker) watchIPv6(ctx context.Context) {
 	p := w.config
 	var clientIndex int
 	next := map[int]time.Time{}
+	servers := map[int]func(){}
+	defer func() {
+		for _, stop := range servers {
+			stop()
+		}
+	}()
 	for {
 		select {
 		case <-ctx.Done():
@@ -179,7 +185,7 @@ func (w *pppoeWorker) watchIPv6(ctx context.Context) {
 					enablePPPSLAAC(p.Device)
 				}
 			} else {
-				p.refreshIPv6(next, now)
+				p.refreshIPv6(next, servers, now)
 			}
 		}
 	}
@@ -196,18 +202,24 @@ func enablePPPSLAAC(device string) {
 	}
 }
 
-func (p PPPoEConfig) refreshIPv6(next map[int]time.Time, now time.Time) {
+func (p PPPoEConfig) refreshIPv6(next map[int]time.Time, servers map[int]func(), now time.Time) {
 	links, err := p.ipv6Links()
 	if err != nil {
 		slog.Warn("PPPoE session lookup", "err", err)
 		return
+	}
+	for idx, stop := range servers {
+		if _, ok := links[idx]; !ok {
+			stop()
+			delete(servers, idx)
+		}
 	}
 	for idx := range next {
 		if _, ok := links[idx]; !ok {
 			delete(next, idx)
 		}
 	}
-	for idx, prefix := range links {
+	for idx, slot := range links {
 		if now.Before(next[idx]) {
 			continue
 		}
@@ -218,6 +230,15 @@ func (p PPPoEConfig) refreshIPv6(next map[int]time.Time, now time.Time) {
 		info, err := resolveIface(dev.Name, p.Local)
 		if err != nil || info.Index != idx || !info.LL.IsValid() {
 			continue
+		}
+		prefix, _ := subPrefix(netip.MustParsePrefix(p.IPv6Pool), slot)
+		if p.PDPool != "" && servers[idx] == nil {
+			stop, err := p.startPDServer(info, slot)
+			if err != nil {
+				slog.Warn("PPPoE DHCPv6 PD", "device", dev.Name, "err", err)
+			} else {
+				servers[idx] = stop
+			}
 		}
 		if next[idx].IsZero() {
 			if err := addrReplace(dev.Name, netip.PrefixFrom(prefix.Addr().Next(), 64), 0, 0); err != nil {
@@ -234,7 +255,7 @@ func (p PPPoEConfig) refreshIPv6(next map[int]time.Time, now time.Time) {
 }
 
 // Read both IFA_LOCAL and IFA_ADDRESS. net.Interface.Addrs omits the peer.
-func (p PPPoEConfig) ipv6Links() (map[int]netip.Prefix, error) {
+func (p PPPoEConfig) ipv6Links() (map[int]uint32, error) {
 	data, err := syscall.NetlinkRIB(syscall.RTM_GETADDR, syscall.AF_INET)
 	if err != nil {
 		return nil, err
@@ -245,8 +266,7 @@ func (p PPPoEConfig) ipv6Links() (map[int]netip.Prefix, error) {
 	}
 	local := netip.MustParseAddr(p.Local)
 	first := netip.MustParseAddr(p.First).As4()
-	pool := netip.MustParsePrefix(p.IPv6Pool)
-	links := map[int]netip.Prefix{}
+	links := map[int]uint32{}
 	for _, msg := range msgs {
 		if msg.Header.Type != syscall.RTM_NEWADDR || len(msg.Data) < syscall.SizeofIfAddrmsg || msg.Data[0] != syscall.AF_INET {
 			continue
@@ -273,7 +293,7 @@ func (p PPPoEConfig) ipv6Links() (map[int]netip.Prefix, error) {
 			continue
 		}
 		idx := int(binary.NativeEndian.Uint32(msg.Data[4:8]))
-		links[idx], _ = subPrefix(pool, slot)
+		links[idx] = slot
 	}
 	return links, nil
 }
@@ -286,4 +306,106 @@ func advertisePPP(info *ifaceInfo, prefix netip.Prefix) error {
 	defer conn.Close()
 	r := raIface{ifc: info, prefixes: []netip.Prefix{prefix}, mtu: 1492, lifetime: 60}
 	return conn.Send(allNodes, r.buildRA())
+}
+
+// Bind UDP 547 to the subscriber device so simultaneous links can use the
+// same multicast address and service port without sharing lease state.
+func (p PPPoEConfig) startPDServer(info *ifaceInfo, slot uint32) (func(), error) {
+	parent, err := net.InterfaceByName(p.Interface)
+	if err != nil {
+		return nil, err
+	}
+	conn, err := listenUDP6Device(info.Name, 547)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := conn.(*net.UDPConn).SyscallConn()
+	if err == nil {
+		var join error
+		err = raw.Control(func(fd uintptr) {
+			join = syscall.SetsockoptIPv6Mreq(int(fd), syscall.IPPROTO_IPV6, syscall.IPV6_JOIN_GROUP, &syscall.IPv6Mreq{Multiaddr: allDHCPServers.As16(), Interface: uint32(info.Index)})
+		})
+		if err == nil {
+			err = join
+		}
+	}
+	if err != nil {
+		conn.Close()
+		return nil, err
+	}
+	lease := &pppPDLease{prefix: p.delegatedPrefix(slot), server: duidLL(parent.HardwareAddr)}
+	lease.route = func(add bool) error {
+		dev, err := net.InterfaceByIndex(info.Index)
+		if err != nil || dev.Name != info.Name {
+			if !add { // link deletion already removed its routes
+				return nil
+			}
+			return fmt.Errorf("PPP device disappeared")
+		}
+		op := "del"
+		if add {
+			op = "add"
+		}
+		out, err := exec.Command("ip", "-6", "route", op, lease.prefix.String(), "dev", info.Name, "proto", "static", "metric", "1024").CombinedOutput()
+		if err != nil {
+			return fmt.Errorf("ip route %s %s: %w %s", op, lease.prefix, err, out)
+		}
+		return nil
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		defer lease.remove()
+		buf := make([]byte, 4096)
+		for {
+			deadline := time.Time{}
+			if lease.client != nil {
+				deadline = lease.expires
+			}
+			conn.SetReadDeadline(deadline)
+			n, from, err := conn.ReadFrom(buf)
+			if err != nil {
+				if os.IsTimeout(err) {
+					if err := lease.remove(); err != nil {
+						slog.Warn("PD expiry", "err", err)
+						lease.expires = time.Now().Add(time.Second)
+					}
+					continue
+				}
+				return
+			}
+			src := from.(*net.UDPAddr)
+			if src.Port != 546 || !src.IP.IsLinkLocalUnicast() {
+				continue
+			}
+			msg, err := parseDH6(buf[:n])
+			if err != nil {
+				continue
+			}
+			reply, err := lease.reply(msg, time.Now())
+			if err != nil {
+				slog.Warn("PPPoE PD route", "err", err)
+				continue
+			}
+			if reply != nil {
+				src.Zone = strconv.Itoa(info.Index)
+				if _, err := conn.WriteTo(reply.encode(), src); err != nil {
+					slog.Warn("PPPoE PD reply", "err", err)
+				}
+			}
+		}
+	}()
+	return func() { conn.Close(); <-done }, nil
+}
+
+func pppPDDiscard(prefix netip.Prefix, add bool) error {
+	op := "del"
+	if add {
+		op = "add"
+	}
+	out, err := exec.Command("ip", "-6", "route", op, "unreachable", prefix.String(), "proto", "static", "metric", "42760").CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("ip route %s: %w %s", op, err, out)
+	}
+	return nil
 }

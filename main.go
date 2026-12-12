@@ -357,7 +357,13 @@ func run(cfg *Config, cfgPath string) (bool, error) {
 		if r.ra != nil {
 			r.wan.onPD = r.ra.SetPrefix
 		}
-		go func() { errc <- r.wan.Run(ctx) }()
+		if cfg.WAN.Mode == "pppoe" {
+			done := make(chan struct{})
+			go func() { defer close(done); _ = r.wan.Run(ctx) }()
+			defer func() { cancel(); <-done }()
+		} else {
+			go func() { errc <- r.wan.Run(ctx) }()
+		}
 	}
 	servers := []*http.Server{{Addr: cfg.API, Handler: r.webHandler(nil)}}
 	if cfg.Web != nil {

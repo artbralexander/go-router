@@ -14,6 +14,8 @@ type PPPoEConfig struct {
 	Device       string `json:"device,omitempty"`
 	Username     string `json:"username,omitempty"`
 	IPv6         bool   `json:"ipv6,omitempty"`
+	PDPool       string `json:"pd_pool,omitempty"`
+	PDLength     int    `json:"pd_length,omitempty"`
 	IPv6Pool     string `json:"ipv6_pool,omitempty"`
 	DefaultRoute bool   `json:"default_route,omitempty"`
 	Local        string `json:"local,omitempty"`
@@ -36,8 +38,8 @@ func validatePPPoE(entries []PPPoEConfig) error {
 		names[p.Interface] = true
 		switch p.Role {
 		case "client":
-			if p.IPv6Pool != "" {
-				return fmt.Errorf("pppoe client %s: ipv6_pool is server-only", p.Interface)
+			if p.IPv6Pool != "" || p.PDPool != "" || p.PDLength != 0 {
+				return fmt.Errorf("pppoe client %s: pools are server-only", p.Interface)
 			}
 			if !pppoeInterface.MatchString(p.Device) || names[p.Device] || !pppoeUser.MatchString(p.Username) || p.Local != "" || p.First != "" || p.Sessions != 0 || defaultRoute && p.DefaultRoute {
 				return fmt.Errorf("pppoe client %s: check device, username and default route", p.Interface)
@@ -51,13 +53,24 @@ func validatePPPoE(entries []PPPoEConfig) error {
 			if p.IPv6 {
 				return fmt.Errorf("pppoe server %s: configure ipv6_pool to enable IPv6", p.Interface)
 			}
-			if p.IPv6Pool != "" {
-				pool, err := netip.ParsePrefix(p.IPv6Pool)
-				if err != nil || !pool.Addr().Is6() || pool.Addr().Is4In6() || !pool.Addr().IsGlobalUnicast() || pool != pool.Masked() || pool.String() != p.IPv6Pool {
+			if p.PDPool != "" || p.PDLength != 0 {
+				if p.IPv6Pool == "" || p.PDPool == "" || p.PDLength < 32 || p.PDLength > 64 {
+					return fmt.Errorf("pppoe server %s: PD requires IPv6, a separate pool and a length from 32 to 64", p.Interface)
+				}
+			}
+			for _, block := range []struct {
+				network string
+				bits    int
+			}{{p.IPv6Pool, 64}, {p.PDPool, p.PDLength}} {
+				if block.network == "" {
+					continue
+				}
+				pool, err := netip.ParsePrefix(block.network)
+				if err != nil || !pool.Addr().Is6() || pool.Addr().Is4In6() || !pool.Addr().IsGlobalUnicast() || pool != pool.Masked() || pool.String() != block.network {
 					return fmt.Errorf("pppoe server %s: expected a canonical IPv6 unicast network", p.Interface)
 				}
-				if _, err := subPrefix(pool, uint32(p.Sessions-1)); err != nil {
-					return fmt.Errorf("pppoe server %s: %s needs a /64 per session", p.Interface, p.IPv6Pool)
+				if pool.Bits() > block.bits || uint64(p.Sessions) > uint64(1)<<(block.bits-pool.Bits()) {
+					return fmt.Errorf("pppoe server %s: %s needs a /%d per session", p.Interface, pool, block.bits)
 				}
 				for _, other := range pools {
 					if pool.Overlaps(other) {
@@ -91,6 +104,9 @@ func (p PPPoEConfig) line() string {
 		s := fmt.Sprintf("pppoe server %s %s %s %d", p.Interface, p.Local, p.First, p.Sessions)
 		if p.IPv6Pool != "" {
 			s += " ipv6 " + p.IPv6Pool
+			if p.PDPool != "" {
+				s += fmt.Sprintf(" pd %s %d", p.PDPool, p.PDLength)
+			}
 		}
 		return s
 	}
@@ -116,7 +132,11 @@ func pppoeGrammar() *cliNode {
 			p.Local = t[3]
 			p.First = t[4]
 			p.Sessions = atoi(t[5])
-			if len(t) == 8 {
+			if len(t) == 11 {
+				p.PDPool = t[9]
+				p.PDLength = atoi(t[10])
+			}
+			if len(t) >= 8 {
 				p.IPv6Pool = t[7]
 			}
 		}
@@ -126,7 +146,8 @@ func pppoeGrammar() *cliNode {
 	route := kw("default-route", "Request a default route").set(apply).many().key(3)
 	v6 := kw("ipv6", "Negotiate IPv6CP and accept SLAAC", route).set(apply).many().key(3)
 	user := param("WORD", "CHAP username", v6, route).set(apply).many().key(3)
-	pool := param("WORD", "IPv6 pool with one /64 per session").set(apply).many().key(3)
+	pd := kw("pd", "DHCPv6 prefix delegation", param("WORD", "Delegation pool", param("<32-64>", "Delegated prefix length").set(apply).many().key(3)))
+	pool := param("WORD", "IPv6 pool with one /64 per session", pd).set(apply).many().key(3)
 	count := param("<1-4096>", "Maximum sessions", kw("ipv6", "Advertise IPv6 prefixes", pool)).set(apply).many().key(3)
 	return kw("pppoe", "PPP over Ethernet",
 		kw("client", "Dial a concentrator", param("WORD", "Ethernet interface", param("WORD", "PPP device name", user))),

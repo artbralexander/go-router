@@ -551,6 +551,15 @@ func (c *Config) validateServices() error {
 		}
 	}
 	if w := c.WAN; w != nil {
+		for _, p := range c.PPPoE {
+			if p.Role == "client" && w.Interface == p.Device {
+				if !p.IPv6 || !w.DHCPv6PD || (w.Mode != "" && w.Mode != "none" && w.Mode != "pppoe") {
+					return fmt.Errorf("wan: PPPoE requires IPv6 and DHCPv6 PD without DHCPv4")
+				}
+				w.Mode = "pppoe"
+				w.pppParent = p.Interface
+			}
+		}
 		if err := w.validate(); err != nil {
 			return fmt.Errorf("wan: %w", err)
 		}
