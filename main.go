@@ -230,7 +230,7 @@ func run(cfg *Config, cfgPath string) (bool, error) {
 	if err := applyL2(cfg); err != nil {
 		slog.Warn("layer 2 configuration incomplete", "proto", "l2", "err", err)
 	}
-	dp, stopLinks, err := startRouterLinks(cfg)
+	dp, stopLinks, err := startRouterLinks(cfg, keyStoreFor(cfgPath))
 	if err != nil {
 		return fail(err)
 	}
@@ -680,6 +680,7 @@ func (r *Router) apiHandler() http.Handler {
 		}
 		js(w, r.ospf.Status())
 	})
+	r.registerWireGuard(mux)
 	mux.HandleFunc("/api/wgmesh/paths", func(w http.ResponseWriter, _ *http.Request) {
 		var result wgPaths
 		if r.bgp != nil && r.bgp.mesh != nil {

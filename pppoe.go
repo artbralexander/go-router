@@ -42,7 +42,7 @@ func (c *Config) pppSessions() ([]PPPoEConfig, error) {
 			if ic.Name != p.Device {
 				continue
 			}
-			if ic.GRE != nil || len(ic.Addresses) > 0 || (ic.VRF != "" && p.VRF != "" && ic.VRF != p.VRF) {
+			if ic.GRE != nil || ic.WireGuard != nil || len(ic.Addresses) > 0 || (ic.VRF != "" && p.VRF != "" && ic.VRF != p.VRF) {
 				return nil, fmt.Errorf("pppoe: conflicting settings on %s", p.Device)
 			}
 			if ic.VRF != "" {

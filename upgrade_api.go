@@ -40,16 +40,7 @@ func withSystemAPI(next http.Handler) http.Handler {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(v)
 	}
-	local := func(pattern string, h http.HandlerFunc) {
-		mux.Handle(pattern, secureHandler(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-			host, _, err := net.SplitHostPort(req.RemoteAddr)
-			if ip := net.ParseIP(host); err != nil || ip == nil || !ip.IsLoopback() {
-				http.Error(w, "system commands are accepted from the router itself only", http.StatusForbidden)
-				return
-			}
-			h(w, req)
-		}), nil))
-	}
+	local := func(pattern string, h http.HandlerFunc) { mux.Handle(pattern, localOnly(h)) }
 	progress := func(w http.ResponseWriter, f func(out io.Writer) error) {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		out := flushWriter{w}
@@ -163,4 +154,16 @@ func runSystemTool(args []string) error {
 		}, 4*time.Minute, 20*time.Second)
 	}
 	return fmt.Errorf("unknown system command %q", args[0])
+}
+
+// localOnly accepts requests from the router itself only.
+func localOnly(h http.HandlerFunc) http.Handler {
+	return secureHandler(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		host, _, err := net.SplitHostPort(req.RemoteAddr)
+		if ip := net.ParseIP(host); err != nil || ip == nil || !ip.IsLoopback() {
+			http.Error(w, "system commands are accepted from the router itself only", http.StatusForbidden)
+			return
+		}
+		h(w, req)
+	}), nil)
 }

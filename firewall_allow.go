@@ -208,6 +208,9 @@ func (a *allowList) protocols() {
 		a.add("vxlan", "%sudp dport 4789", a.notWAN())
 	}
 	for _, ic := range c.Interfaces {
+		if w := ic.WireGuard; w != nil && w.ListenPort != 0 {
+			a.add("wireguard interface", "udp dport %d", w.ListenPort)
+		}
 		if ic.GRE != nil {
 			if m, ok := fromPeer(ic.GRE.Destination); ok {
 				a.add("gre tunnel", "%smeta l4proto 47", m)

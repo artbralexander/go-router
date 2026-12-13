@@ -320,6 +320,8 @@ type InterfaceConf struct {
 	// VLANID is the dot1q tag of a subinterface (eth1.100); 0 means the name's suffix.
 	VLANID int        `json:"vlan_id,omitempty"`
 	GRE    *GREConfig `json:"gre,omitempty"`
+	// WireGuard makes this a WireGuard tunnel interface (wg_if.go).
+	WireGuard *WireGuardConfig `json:"wireguard,omitempty"`
 }
 
 // vlan is the 802.1Q id a subinterface carries.
@@ -498,6 +500,9 @@ func (c *Config) validateServices() error {
 		return fmt.Errorf("interface_naming must be cisco or linux, got %q", c.InterfaceNaming)
 	}
 	if err := validateGRE(c); err != nil {
+		return err
+	}
+	if err := validateWireGuard(c); err != nil {
 		return err
 	}
 	for i, ic := range c.Interfaces {

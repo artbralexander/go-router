@@ -104,7 +104,10 @@ func (r *Router) webHandler(auth *WebConfig) http.Handler {
 	mux.HandleFunc("POST /api/config/validate", func(w http.ResponseWriter, req *http.Request) {
 		body, err := r.readConfigBody(req)
 		if err == nil {
-			_, err = configFromBytes(body)
+			var c *Config
+			if c, err = configFromBytes(body); err == nil {
+				err = checkWireGuardKeys(c, keyStoreFor(r.cfgPath))
+			}
 		}
 		if err != nil {
 			js(w, 400, map[string]any{"ok": false, "error": err.Error()})
@@ -117,6 +120,9 @@ func (r *Router) webHandler(auth *WebConfig) http.Handler {
 		var cfg *Config
 		if err == nil {
 			cfg, err = configFromBytes(body)
+		}
+		if err == nil {
+			err = checkWireGuardKeys(cfg, keyStoreFor(r.cfgPath))
 		}
 		if err == nil && !isJSONConfig(body) {
 			body = []byte(renderIOS(cfg)) // store IOS text in canonical form
