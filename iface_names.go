@@ -67,7 +67,8 @@ func mapIfaceText(text string, f func(string) string) string {
 		if j := strings.Index(l, " description "); j >= 0 {
 			head, tail = l[:j], l[j:]
 		} else if strings.HasPrefix(strings.TrimSpace(l), "description ") || strings.HasPrefix(l, "hostname ") ||
-			strings.HasPrefix(l, "banner ") {
+			strings.HasPrefix(l, "banner ") ||
+			strings.HasPrefix(strings.TrimSpace(l), "public-key ") {
 			continue
 		}
 		lines[i] = f(head) + tail

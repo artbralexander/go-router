@@ -141,10 +141,13 @@ func (c *cliCtx) configure() error {
 // Hold incomplete virtual links until the operator supplies both endpoints
 // (GRE) or the source and identity (PPPoE), or leaves the block.
 func (s *cfgSession) incompleteInterface() bool {
-	if s.mode() != modeIf {
+	depth := len(s.stack) - 1
+	if s.mode() == modeWGPeer {
+		depth-- // the interface block that holds the peer
+	} else if s.mode() != modeIf {
 		return false
 	}
-	if s.needsDefinition(s.stack[len(s.stack)-1]) {
+	if s.needsDefinition(s.stack[depth]) {
 		return true
 	}
 	var source, user, ppp bool
@@ -281,7 +284,7 @@ func (s *cfgSession) flush() {
 func (s *cfgSession) apply(text string) error {
 	for _, l := range s.tree {
 		if len(l.children) > 0 && s.needsDefinition(l) {
-			return fmt.Errorf("%s requires tunnel source and destination or PPPoE source and CHAP identity", l.text)
+			return fmt.Errorf("%s requires tunnel source and destination, PPPoE source and CHAP identity, or a WireGuard private key and a public key for each peer", l.text)
 		}
 	}
 	s.c.applied = ""
@@ -323,7 +326,7 @@ func (c *cliCtx) nameLine(line string) string {
 	words := strings.Split(line, " ")
 	for i, w := range words {
 		// file names and URLs are not interface names, whatever they contain
-		if !strings.Contains(w, "://") && !strings.HasPrefix(w, "/") && !strings.HasPrefix(w, "flash:") &&
+		if !looksLikeWGKey(w) && !strings.Contains(w, "://") && !strings.HasPrefix(w, "/") && !strings.HasPrefix(w, "flash:") &&
 			!strings.HasPrefix(w, "usb:") && !strings.HasPrefix(w, "cdrom:") {
 			words[i] = mapIfaceText(w, func(s string) string { return displayName(s, c.cisco) })
 		}

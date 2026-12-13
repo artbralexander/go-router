@@ -508,9 +508,11 @@ func keyed(n *cliNode, keyLen int) *cliNode { n.keyLen = keyLen; return n }
 func init() {
 	modePrompt[modeWGMesh] = "config-wg-mesh"
 	modePrompt[modeVRFWG] = "config-vrf-wg"
+	modePrompt[modeWGPeer] = "config-wg-peer"
 }
 
 func addWGMeshGrammar(g map[string]*cliNode) {
+	g[modeWGPeer] = wireGuardPeerGrammar()
 	g[modeGlobal].children = append(g[modeGlobal].children,
 		kw("wireguard", "WireGuard",
 			kw("mesh", "WireGuard mesh for VPN traffic over the Internet").enter(modeWGMesh).set(func(b *iosB, _ []string) error {

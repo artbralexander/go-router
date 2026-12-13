@@ -324,13 +324,14 @@ func parseSockaddr(b []byte) (netip.AddrPort, error) {
 
 // wgPeerChange is one peer in a SET_DEVICE request.
 type wgPeerChange struct {
-	PublicKey  [32]byte
-	Remove     bool
-	UpdateOnly bool           // only change an existing peer
-	Endpoint   netip.AddrPort // invalid: leave unchanged
-	Keepalive  *int           // nil: leave unchanged; 0 turns it off
-	ReplaceIPs bool           // replace the allowed IPs instead of adding
-	AllowedIPs []netip.Prefix
+	PublicKey    [32]byte
+	PresharedKey *secretKey // nil: leave unchanged
+	Remove       bool
+	UpdateOnly   bool           // only change an existing peer
+	Endpoint     netip.AddrPort // invalid: leave unchanged
+	Keepalive    *int           // nil: leave unchanged; 0 turns it off
+	ReplaceIPs   bool           // replace the allowed IPs instead of adding
+	AllowedIPs   []netip.Prefix
 }
 
 // wgDeviceChange is a SET_DEVICE request.
@@ -379,6 +380,9 @@ func (p wgPeerChange) head(cont bool) []byte {
 	}
 	if p.Remove || cont {
 		return b
+	}
+	if p.PresharedKey != nil {
+		b = rtattr(b, wgPeerAPresharedKey, p.PresharedKey[:])
 	}
 	if p.Endpoint.IsValid() {
 		b = rtattr(b, wgPeerAEndpoint, sockaddr(p.Endpoint))

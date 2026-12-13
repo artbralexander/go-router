@@ -289,6 +289,9 @@ interface names (see [valid interface names](configuration.md#valid-interface-na
 
 | Command | Shows |
 |---|---|
+| `show wireguard` | [WireGuard interfaces](wireguard.md): keys, ports, peers, handshakes and traffic |
+| `show wireguard interface WORD` | One WireGuard interface |
+| `show crypto key wireguard` | Stored WireGuard keys and their public keys |
 | `show wireguard mesh` | Check local site advertisement |
 | `show wireguard mesh paths` | Show WireGuard path health and AllowedIPs |
 | `show wireguard mesh sites` | Show every known site with certificate expiry |
@@ -330,6 +333,8 @@ needs the header `X-Requested-With: bgprouter`.
 | `/api/lldp` | LLDP neighbors |
 | `/api/routes` | Routing table (all protocols) |
 | `/api/rib` | The RIB with candidates per protocol |
+| `/api/wireguard` | WireGuard interfaces and the kernel's state of their peers |
+| `/api/wireguard/keys` | Stored keys without their secrets. `POST ?name=N&kind=wireguard\|preshared` generates (empty body) or imports (base64 body) and `DELETE ?name=N` removes; both only from the router itself |
 | `/api/vrfs` | VRFs and their routes |
 | `/api/bgp/neighbors` | BGP neighbors and session state |
 | `/api/bgp/rib` | BGP RIB (Loc-RIB) |
