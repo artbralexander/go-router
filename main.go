@@ -256,7 +256,7 @@ func run(cfg *Config, cfgPath string) (bool, error) {
 			}
 		}
 	}
-	md := newMDNS(cfg.MDNS)
+	md := newMDNS(cfg)
 	if cfg.BGP != nil {
 		if r.bgp, err = newBGP(cfg.BGP, cfg.routerID, r.mrib); err != nil {
 			return fail(err)

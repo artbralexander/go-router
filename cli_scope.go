@@ -31,7 +31,7 @@ var (
 		"WireGuard":    slices.Concat(l2Words, pppoeWords, []string{"tunnel", "encapsulation"}),
 		"PPPoE":        slices.Concat(l2Words, []string{"tunnel", "wireguard", "encapsulation", "ip address"}),
 		"virtual":      slices.Concat(routedOnly, []string{"encapsulation"}),
-		"loopback": slices.Concat(routedOnly, []string{"encapsulation", "mpls", "vrf",
+		"loopback": slices.Concat(routedOnly, []string{"encapsulation", "mpls", "mdns", "vrf",
 			"ip nat", "nat66", "ip igmp", "ipv6 dhcp", "ipv6 nd"}),
 	}
 )

@@ -12,8 +12,7 @@ import (
 
 // Config is the top-level router configuration (JSON).
 type Config struct {
-	MDNS     []MDNSGroup `json:"mdns,omitempty"`
-	Hostname string      `json:"hostname,omitempty"`
+	Hostname string `json:"hostname,omitempty"`
 	// InterfaceNaming is "cisco" (GigabitEthernet0/0/1) or "linux" (eth1, the default) for
 	// how the configuration and the CLI spell interface names; both are accepted as input.
 	InterfaceNaming string          `json:"interface_naming,omitempty"`
@@ -97,6 +96,9 @@ type BGPConfig struct {
 	DefaultLocalPref     uint32 `json:"default_local_preference,omitempty"`
 	// Aggregates are summary routes originated while a more specific exists.
 	Aggregates []AggregateConfig `json:"aggregates,omitempty"`
+	// MDNSAll carries mDNS on every session, including VRF, dynamic and mesh
+	// sessions ("neighbor all activate" in address-family mdns).
+	MDNSAll bool `json:"mdns_all,omitempty"`
 }
 
 type ListenRange struct {
@@ -153,6 +155,9 @@ type NeighborConfig struct {
 	SoftReconfigIn bool `json:"soft_reconfiguration_inbound,omitempty"`
 
 	PeerGroup string `json:"peer_group,omitempty"`
+	// MDNS carries mDNS on this session. It is not in Families, so it does not
+	// change which unicast families are on by default.
+	MDNS bool `json:"mdns,omitempty"`
 	// RRClient makes this iBGP neighbor a route reflector client.
 	RRClient bool `json:"route_reflector_client,omitempty"`
 	// MaxPrefix limits the prefixes accepted from the neighbor; exceeding it
@@ -321,6 +326,9 @@ type InterfaceConf struct {
 	// VLANID is the dot1q tag of a subinterface (eth1.100); 0 means the name's suffix.
 	VLANID int        `json:"vlan_id,omitempty"`
 	GRE    *GREConfig `json:"gre,omitempty"`
+	// MDNSGroup reflects multicast DNS among the interfaces (and BGP sessions)
+	// with the same group number; 0 is off ("mdns group N").
+	MDNSGroup int `json:"mdns_group,omitempty"`
 	// WireGuard makes this a WireGuard tunnel interface (wg_if.go).
 	WireGuard *WireGuardConfig `json:"wireguard,omitempty"`
 }

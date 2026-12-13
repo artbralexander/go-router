@@ -280,11 +280,8 @@ router bgp 65001
   redistribute connected|static|ospf|isis|dhcp [route-map NAME]
  exit-address-family
  !
- address-family mdns
-  rd 65000:10
-   interface eth1
-   neighbor all activate
-  exit
+ address-family mdns                          ! see "multicast DNS reflection" below
+  neighbor 10.91.1.3 activate
  exit-address-family
  !
  address-family ipv4 vrf NAME | ipv6 vrf NAME
@@ -1133,18 +1130,35 @@ are configured as in IOS and described in [layer2.md](layer2.md): `vlan N`,
 
 ## IPv4 and IPv6 multicast DNS reflection
 
-Under `router bgp`, enter `address-family mdns` and create a separate
-`rd ASN:NN` or `rd A.B.C.D:NN` block for each discovery group. Both IP
-versions are enabled together. Reflection is off by default. The CLI
-uses BGP address-family configuration and the wire protocol uses the
-[private MDNS2 extension](operations.md#mdns-reflection).
+Reflection lets devices on one LAN discover printers, speakers and other
+services on another. It is off by default and takes two settings:
+
+1. **Put each LAN in a group**, on the interface: `mdns group N` (1-65535).
+   Interfaces with the same number share discovery. An interface is in one group.
+2. **To reach other routers**, activate BGP neighbors under
+   `address-family mdns`, as for any other address family.
+
+Routers on one LAN segment each need only step 1. Use the same group number on
+every router that should share discovery. IPv4 and IPv6 are reflected together.
+
+```text
+interface eth1
+ mdns group 10
+interface eth2
+ mdns group 10
+router bgp 65001
+ neighbor 192.0.2.2 remote-as 65002
+ address-family mdns
+  neighbor 192.0.2.2 activate
+ exit-address-family
+```
 
 ### Three-router mDNS example
 
-R1 connects two local LANs to R3's LAN through R2. The point-to-point
-links carry IPv4 BGP sessions. Both multicast families use those sessions.
-These examples configure discovery only. Ensure separate routing and
-firewall policies allow access to the advertised services.
+R1 connects two local LANs to R3's LAN through R2. R2 has no LAN in the group:
+it only activates both neighbors and passes discovery between them. These
+examples configure discovery only. Ensure separate routing and firewall
+policies allow access to the advertised services.
 
 **R1**
 
@@ -1156,17 +1170,15 @@ interface eth0
 interface eth1
  ip address 10.1.1.1 255.255.255.0
  ipv6 address 2001:db8:11::1/64
+ mdns group 10
 interface eth2
  ip address 10.1.2.1 255.255.255.0
  ipv6 address 2001:db8:12::1/64
+ mdns group 10
 router bgp 65001
  neighbor 192.0.2.2 remote-as 65002
  address-family mdns
-  rd 65000:10
-   interface eth1
-   interface eth2
-   neighbor all activate
-  exit
+  neighbor 192.0.2.2 activate
  exit-address-family
 end
 ```
@@ -1184,9 +1196,8 @@ router bgp 65002
  neighbor 192.0.2.1 remote-as 65001
  neighbor 192.0.2.6 remote-as 65003
  address-family mdns
-  rd 65000:10
-   neighbor all activate
-  exit
+  neighbor 192.0.2.1 activate
+  neighbor 192.0.2.6 activate
  exit-address-family
 end
 ```
@@ -1201,37 +1212,34 @@ interface eth0
 interface eth1
  ip address 10.3.1.1 255.255.255.0
  ipv6 address 2001:db8:31::1/64
+ mdns group 10
 router bgp 65003
  neighbor 192.0.2.5 remote-as 65002
  address-family mdns
-  rd 65000:10
-   interface eth1
-   neighbor all activate
-  exit
+  neighbor 192.0.2.5 activate
  exit-address-family
 end
 ```
 
-### mDNS policy options
+### mDNS options and limits
 
-- For local reflection only, list two or more default-VRF interfaces
-  under an RD and omit neighbors. A BGP configuration is still required.
-- To limit R1 to one neighbor, replace `neighbor all activate` with
-  `neighbor 192.0.2.2 activate`. Repeat for other static neighbors in
-  the default BGP instance. Explicit membership delivers imports locally
-  only. Use matching RDs at both ends.
-- For transit, use `neighbor all activate` without any interfaces.
-  Never mix `all` and explicit addresses in one RD.
-- Use `no interface eth2` or `no neighbor all activate` inside an RD to
-  remove a member. Use `no rd 65000:10` inside the family to remove a
-  group or `no address-family mdns` under BGP to remove all groups.
-- The top-level JSON field for R1 is
-  `"mdns":[{"rd":"65000:10","interfaces":["eth1","eth2"],"peers":["all"]}]`.
-  Replace old global reflection commands with the BGP blocks shown above.
-
-`neighbor all activate` enables import, export and onward forwarding
-across iBGP, eBGP, dynamic neighbors, direct mesh sessions and VRF speakers.
-**This crosses VRF and AS boundaries** and includes future capable peers.
-Ordinary BGP route filters do not filter mDNS. Each interface belongs to
-one RD. A neighbor may join multiple RDs. Each RD shares all multicast
-queries and answers within that group. Avoid redundant reflection paths.
+- An activated neighbor exchanges **all** groups, and a router passes what it
+  receives on to its other activated neighbors. A group cannot be limited to
+  particular neighbors: a router delivers a group only to its own members, but
+  still carries it onwards.
+- `neighbor NAME activate` also takes a peer group, which covers its members and
+  the dynamic neighbors of a `bgp listen range`.
+- `neighbor all activate` carries mDNS on every session: all neighbors, VRF
+  neighbors, dynamic neighbors and direct mesh sessions, now and in future.
+  **This crosses VRF and AS boundaries.**
+- Member interfaces must be in the default VRF.
+- Remove a LAN with `no mdns group` on the interface, a neighbor with
+  `no neighbor X activate`, or all neighbors with `no address-family mdns`.
+- Ordinary BGP route filters do not filter mDNS. All queries and answers are
+  shared within a group. Avoid redundant reflection paths.
+- In JSON the settings are `"mdns_group": 10` on an interface, `"mdns": true` on
+  a neighbor or peer group, and `"mdns_all": true` under `bgp`.
+- The earlier `rd` blocks under `address-family mdns` and the top-level `mdns`
+  JSON field are no longer accepted. Replace them **before** upgrading: give
+  each former `rd` a group number and move its `interface` lines to
+  `mdns group N` on those interfaces.

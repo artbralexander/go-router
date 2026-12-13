@@ -7,58 +7,97 @@ import (
 	"os"
 	"os/exec"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 )
 
+// mdnsCfg is a configuration with the given interface groups.
+func mdnsCfg(all bool, links map[string]int) *Config {
+	c := &Config{BGP: &BGPConfig{MDNSAll: all}}
+	for n, g := range links {
+		c.Interfaces = append(c.Interfaces, InterfaceConf{Name: n, MDNSGroup: g})
+	}
+	return c
+}
+
 func TestMDNSConfig(t *testing.T) {
-	c, err := parseConfig([]byte(`{"router_id":"1.1.1.1","bgp":{"asn":65000,"neighbors":[{"address":"192.0.2.1","remote_as":65001}]},"mdns":[{"rd":"65000:1","interfaces":["eth1","eth2"],"peers":["192.0.2.1"]}]}`))
+	text := "router-id 1.1.1.1\ninterface eth1\n mdns group 10\ninterface eth2\n mdns group 20\n" +
+		"router bgp 65000\n neighbor EDGE peer-group\n neighbor EDGE remote-as 65002\n neighbor 192.0.2.6 peer-group EDGE\n" +
+		" neighbor 192.0.2.1 remote-as 65001\n neighbor 192.0.2.9 remote-as 65003\n" +
+		" address-family mdns\n  neighbor 192.0.2.1 activate\n  neighbor EDGE activate\n exit-address-family\n"
+	c, err := parseIOS(text)
 	if err != nil {
 		t.Fatal(err)
 	}
 	got, err := parseIOS(renderIOS(c))
-	if err != nil || !reflect.DeepEqual(got.MDNS, c.MDNS) {
+	if err != nil || renderIOS(got) != renderIOS(c) {
 		t.Fatalf("%v: %s", err, renderIOS(c))
 	}
-	for _, g := range []MDNSGroup{{"bad", []string{"a", "b"}, nil}, {"1:1", []string{"a", "a"}, nil}, {"1:2", []string{"a"}, []string{"192.0.2.2"}}} {
-		c.MDNS = []MDNSGroup{g}
-		if validateMDNS(c) == nil {
-			t.Fatal(g)
+	on := map[string]bool{}
+	for _, n := range c.BGP.Neighbors {
+		e := c.BGP.effective(n)
+		on[n.Address] = e.MDNS
+		if len(e.Families) != 0 {
+			t.Fatal("mdns activation changed the unicast families", e.Families)
 		}
+	}
+	if want := map[string]bool{"192.0.2.1": true, "192.0.2.6": true, "192.0.2.9": false}; !reflect.DeepEqual(on, want) {
+		t.Fatal(on)
+	}
+	for _, bad := range []string{
+		"interface eth1\n mdns group 0\n mdns group 65536\n",
+		"ip vrf red\n rd 1:1\ninterface eth1\n vrf forwarding red\n mdns group 1\n",
+	} {
+		if _, err := parseIOS("router-id 1.1.1.1\n" + bad); err == nil {
+			t.Fatal("accepted", bad)
+		}
+	}
+	// local reflection needs no BGP, and one member is valid while it is being typed
+	local, err := parseIOS("router-id 1.1.1.1\ninterface eth1\n mdns group 1\n")
+	if err != nil || newMDNS(local) == nil {
+		t.Fatal(err)
+	}
+	if off, err := parseIOS("router-id 1.1.1.1\n"); err != nil || newMDNS(off) != nil {
+		t.Fatal("mdns must be off by default", err)
 	}
 }
 
 func TestMDNSPolicy(t *testing.T) {
-	m := newMDNS([]MDNSGroup{{"1:1", []string{"a", "b"}, []string{"192.0.2.1"}}, {"1:2", []string{"c", "d"}, nil}})
-	rd, _ := parseRD("1:1")
+	m := newMDNS(mdnsCfg(false, map[string]int{"a": 1, "b": 1, "c": 2}))
+	b := &BGP{}
+	peer := func(addr string, on bool) *Peer {
+		return &Peer{addr: ip(addr), bgp: b, cfg: NeighborConfig{MDNS: on}}
+	}
+	from, other, off := peer("192.0.2.1", true), peer("192.0.2.2", true), peer("192.0.2.3", false)
+	b.peers = map[netip.Addr]*Peer{from.addr: from, other.addr: other, off.addr: off}
+	m.attach(b)
 	var links []string
-	local := func(n string, _ bool, d []byte) { links = append(links, n) }
-	peer := &Peer{addr: ip("192.0.2.1"), bgp: &BGP{}}
-	peer.bgp.peers = map[netip.Addr]*Peer{peer.addr: peer}
-	m.attach(peer.bgp)
 	var body []byte
-	m.forward(mdnsPacket{rd: rd, link: "a", data: make([]byte, 12), hops: mdnsHops}, local, func(a *Peer, msg []byte) { body = msg[bgpHeaderLen:] })
-	if !reflect.DeepEqual(links, []string{"b"}) || len(body) != 21 {
-		t.Fatal(links, body)
+	var sent []*Peer
+	local := func(n string, _ bool, d []byte) { links = append(links, n) }
+	remote := func(p *Peer, msg []byte) { sent, body = append(sent, p), msg[bgpHeaderLen:] }
+	m.forward(mdnsPacket{group: 1, link: "a", data: make([]byte, 12), hops: mdnsHops}, local, remote)
+	if !reflect.DeepEqual(links, []string{"b"}) || len(sent) != 2 || len(body) != 21 {
+		t.Fatal(links, sent, body)
 	}
 
-	m.receive(&Peer{addr: ip("192.0.2.2"), bgp: peer.bgp}, body)
-	m.receive(peer, body[:19])
-	other, _ := parseRD("1:2")
-	m.receive(peer, append(other[:], body[8:]...))
+	m.receive(off, body)
+	m.receive(from, body[:19])
 	if len(m.in) != 0 {
 		t.Fatal("unexpected import")
 	}
-	m.receive(peer, body)
+	m.receive(from, body)
 	if len(m.in) != 1 {
 		t.Fatal("missing import")
 	}
-	links = nil
-	m.forward(<-m.in, local, nil)
-	if !reflect.DeepEqual(links, []string{"a", "b"}) {
-		t.Fatal(links)
+	links, sent = nil, nil
+	m.forward(<-m.in, local, remote)
+	slices.Sort(links)
+	if !reflect.DeepEqual(links, []string{"a", "b"}) || !reflect.DeepEqual(sent, []*Peer{other}) {
+		t.Fatal(links, sent)
 	}
 }
 
@@ -87,9 +126,12 @@ func TestMDNSLive(t *testing.T) {
 		t.Fatal(err)
 	}
 	c.log = discardLogger()
-	newMDNS([]MDNSGroup{{"1:1", []string{"c"}, []string{"all"}}}).attach(c)
-	a.mdns = newMDNS([]MDNSGroup{{"1:1", []string{"a"}, []string{"127.0.0.2"}}})
-	newMDNS([]MDNSGroup{{"1:1", nil, []string{"all"}}}).attach(b)
+	// A activates one neighbor by name; B is a transit router with no groups.
+	a.peerAt(ip("127.0.0.2")).cfg.MDNS = true
+	newMDNS(mdnsCfg(true, map[string]int{"c": 1})).attach(c)
+	a.mdns = newMDNS(mdnsCfg(true, map[string]int{"a": 1}))
+	a.mdns.all = false
+	newMDNS(mdnsCfg(true, nil)).attach(b)
 	a.log, b.log = discardLogger(), discardLogger()
 	ctxA, cancelA := context.WithCancel(context.Background())
 	ctxB, cancelB := context.WithCancel(context.Background())
@@ -111,13 +153,12 @@ func TestMDNSLive(t *testing.T) {
 		return selected(ribA, "10.20.0.0/16") != nil && selected(ribA, "2001:db8:20::/48") != nil
 	})
 
-	rd, _ := parseRD("1:1")
 	query := []byte{0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 5, 'l', 'o', 'c', 'a', 'l', 0, 0, 12, 0, 1}
 
-	a.mdns.forward(mdnsPacket{rd: rd, link: "a", data: query, v6: true, hops: mdnsHops}, nil, (*Peer).sendMDNS)
+	a.mdns.forward(mdnsPacket{group: 1, link: "a", data: query, v6: true, hops: mdnsHops}, nil, (*Peer).sendMDNS)
 	select {
 	case got := <-c.mdns.in:
-		if got.hops != mdnsHops-2 || !got.v6 || got.rd != rd || !bytes.Equal(got.data, query) {
+		if got.hops != mdnsHops-2 || !got.v6 || got.group != 1 || !bytes.Equal(got.data, query) {
 			t.Fatal(got)
 		}
 	case <-time.After(3 * time.Second):
@@ -159,7 +200,7 @@ func TestMDNSKernel(t *testing.T) {
 			defer dst.Close()
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
-			m := newMDNS([]MDNSGroup{{"1:1", []string{"lan1", "lan2"}, nil}})
+			m := newMDNS(mdnsCfg(false, map[string]int{"lan1": 1, "lan2": 1}))
 			done := make(chan error, 1)
 			go func() { done <- m.run(ctx) }()
 			defer func() {
@@ -187,26 +228,43 @@ func TestMDNSKernel(t *testing.T) {
 
 func TestCLIMDNS(t *testing.T) {
 	f, c, out := newFakeRouter(t)
-	got := configure(t, c, out, "router bgp 65001", "address-family mdns", "rd 65000:1", "interface eth1", "interface eth2", "interface eth3", "no interface eth2", "neighbor all activate", "exit", "exit-address-family", "end")
-	if len(f.posted) == 0 {
-		t.Fatal(got)
+	apply := func(lines ...string) *Config {
+		t.Helper()
+		f.posted = nil
+		got := configure(t, c, out, lines...)
+		if len(f.posted) == 0 {
+			t.Fatal(got)
+		}
+		f.config = f.posted[len(f.posted)-1]
+		cfg, err := parseIOS(f.config)
+		if err != nil {
+			t.Fatalf("%v: %s", err, f.config)
+		}
+		return cfg
 	}
-	cfg, err := parseIOS(f.posted[len(f.posted)-1])
-	if err != nil || len(cfg.MDNS) != 1 || !cfg.MDNS[0].all() || !reflect.DeepEqual(cfg.MDNS[0].Interfaces, []string{"eth1", "eth3"}) {
-		t.Fatalf("%v: %s", err, f.posted)
+	group := func(cfg *Config, name string) int { return cfg.ensureInterface(name).MDNSGroup }
+
+	cfg := apply("interface eth0.10", "mdns group 10", "interface eth0.20", "mdns group 10", "exit",
+		"router bgp 65001", "address-family mdns", "neighbor 9.9.9.9 activate", "neighbor all activate", "exit-address-family", "end")
+	if group(cfg, "eth0.10") != 10 || group(cfg, "eth0.20") != 10 || !cfg.BGP.MDNSAll || !cfg.BGP.Neighbors[0].MDNS {
+		t.Fatal(f.config)
+	}
+	cfg = apply("interface eth0.10", "mdns group 20", "interface eth0.20", "no mdns group", "end")
+	if group(cfg, "eth0.10") != 20 || group(cfg, "eth0.20") != 0 {
+		t.Fatal(f.config)
+	}
+	cfg = apply("router bgp 65001", "address-family mdns", "no neighbor all activate", "end")
+	if cfg.BGP.MDNSAll || !cfg.BGP.Neighbors[0].MDNS {
+		t.Fatal(f.config)
+	}
+	cfg = apply("router bgp 65001", "no address-family mdns", "end")
+	if cfg.BGP.mdnsActive() || len(cfg.BGP.Neighbors) != 1 {
+		t.Fatal(f.config)
 	}
 }
 
 func TestMDNSAll(t *testing.T) {
-	cfg, err := parseIOS("router-id 1.1.1.1\nrouter bgp 65000\n address-family mdns\n  rd 1:1\n   neighbor all activate\n")
-	if err != nil {
-		t.Fatal(err)
-	}
-	got, err := parseIOS(renderIOS(cfg))
-	if err != nil || !reflect.DeepEqual(got.MDNS, cfg.MDNS) {
-		t.Fatal(err, renderIOS(cfg))
-	}
-	m := newMDNS(cfg.MDNS)
+	m := newMDNS(mdnsCfg(true, nil))
 	peer := func(vrf string) *Peer {
 		b := &BGP{vrf: vrf}
 		p := &Peer{addr: ip("2001:db8::1"), bgp: b}
@@ -218,16 +276,16 @@ func TestMDNSAll(t *testing.T) {
 	if !m.enabled(a) || !m.enabled(b) {
 		t.Fatal("missing speaker")
 	}
-	rd, _ := parseRD("1:1")
 	body := make([]byte, 21)
+	m.receive(a, body) // group 0
+	body[7], body[8] = 1, mdnsHops
 	m.receive(a, body)
-	copy(body, rd[:])
-	body[8] = mdnsHops
+	body[5], body[8] = 1, 1 // group number out of range
 	m.receive(a, body)
 	if len(m.in) != 0 {
-		t.Fatal("accepted unknown RD or invalid hop count")
+		t.Fatal("accepted a bad group or hop count")
 	}
-	body[8] = 129
+	body[5], body[8] = 0, 129
 	m.receive(a, body)
 	if len(m.in) != 1 {
 		t.Fatal("missing v6 packet")
@@ -266,32 +324,18 @@ func TestMDNSExamples(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(c.MDNS) != 1 || !c.MDNS[0].all() || len(c.MDNS[0].Interfaces) != want {
-			t.Fatalf("R%d: %+v", i+1, c.MDNS)
+		members := 0
+		for _, ic := range c.Interfaces {
+			if ic.MDNSGroup == 10 {
+				members++
+			}
+		}
+		if members != want || !c.BGP.mdnsActive() {
+			t.Fatalf("R%d: %d members", i+1, members)
 		}
 		got, err := parseIOS(renderIOS(c))
-		if err != nil || !reflect.DeepEqual(c.MDNS, got.MDNS) {
+		if err != nil || renderIOS(c) != renderIOS(got) {
 			t.Fatal(err, renderIOS(c))
 		}
 	}
-}
-
-func TestCLIMDNSRemove(t *testing.T) {
-	f, c, out := newFakeRouter(t)
-	apply := func(want int, lines ...string) {
-		t.Helper()
-		f.posted = nil
-		got := configure(t, c, out, append([]string{"router bgp 65001"}, lines...)...)
-		if len(f.posted) == 0 {
-			t.Fatal(got)
-		}
-		f.config = f.posted[len(f.posted)-1]
-		cfg, err := parseIOS(f.config)
-		if err != nil || len(cfg.MDNS) != want || cfg.BGP == nil || len(cfg.BGP.Neighbors) != 1 {
-			t.Fatalf("%v: %s", err, f.config)
-		}
-	}
-	apply(2, "address-family mdns", "rd 1:1", "interface eth1", "neighbor 9.9.9.9 activate", "exit", "rd 1:2", "neighbor all activate", "exit", "exit-address-family", "end")
-	apply(1, "address-family mdns", "no rd 1:2", "end")
-	apply(0, "no address-family mdns", "end")
 }

@@ -276,25 +276,26 @@ address. IPv6 stays IPv6 and IPv4 stays IPv4. Queries from ephemeral ports and u
 unsupported. Automatic input rules cover the configured links and group
 only. Explicit drops still apply.
 
-Private BGP OPEN capability 241 carries ASCII `MDNS2`. Upgrade both ends
-from `MDNS1` to resume discovery. Ordinary BGP routing works without this
-capability. Keep the direct WireGuard mesh capability on a different code
+Private BGP OPEN capability 241 carries ASCII `MDNS2`. It is offered only to
+neighbors activated in `address-family mdns`. Upgrade both ends together:
+older releases numbered groups differently. Ordinary BGP routing works without
+this capability. Keep the direct WireGuard mesh capability on a different code
 (default 249) or mDNS negotiation is disabled on those sessions.
-Type 241 messages contain an eight-byte RD, one control byte and up to
-4068 bytes of DNS. Bit 7 selects IPv6 when set. Bits 0 through 6 carry the
-remaining BGP hop budget (15 on first transmission, zero for local
-delivery only). With `neighbor all activate`, a router sends to every other negotiated
-session except the incoming peer. Explicit address policies deliver
-imports locally only. There is no route advertisement or replay.
+Type 241 messages contain the group number in eight bytes, one control byte and
+up to 4068 bytes of DNS. Bit 7 selects IPv6 when set. Bits 0 through 6 carry the
+remaining BGP hop budget (15 on first transmission, zero for local delivery
+only). A router sends to every other negotiated session except the incoming
+peer. There is no route advertisement or replay.
 Use trusted, protected sessions because discovery reveals service details
-and consumes BGP bandwidth. Each RD admits 100 distinct payloads per
-one-second window. Duplicates within the window and queue overflow drop.
+and consumes BGP bandwidth. Each group admits 100 distinct payloads per
+one-second window, and 256 groups can be active in one window. Duplicates
+within the window and queue overflow drop.
 
 | Symptom | Action |
 |---|---|
 | Startup reports an mdns socket error | Check the interface exists, supports multicast and has addresses for the desired families. Reload after recreating a link. |
 | Local discovery fails | Capture with `tcpdump -ni eth1 udp port 5353` on both links. Check firewall rules and competing reflectors. |
-| Remote discovery fails | Check `show bgp summary`, reciprocal membership, matching RDs and extension support. |
+| Remote discovery fails | Check `show bgp summary`, that both ends activate each other under `address-family mdns`, every router on the path does too, and group numbers match. |
 | Discovery works but connections fail | Check routing and firewall access to advertised addresses and ports. |
 
 To verify reflection on two veth pairs, run `TestMDNSKernel` in a disposable
