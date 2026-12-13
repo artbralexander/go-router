@@ -1,0 +1,91 @@
+# Upgrading the router VM
+
+The VM image can be upgraded from the CLI, from a web server or from a file on a USB stick
+or virtual DVD. The configuration, keys, leases and console passwords come along.
+
+This works on routers installed from an image built by this version or later. An older VM
+has a single system partition and must be **reinstalled once**: save its configuration
+(`show running-config`), recreate the VM (`.\vm\make-vm.ps1 -Replace` on Hyper-V, which
+erases the old disk) and paste the configuration back.
+
+## How it works
+
+The disk holds a boot partition, which is also the router's `flash:`, and two system
+slots, `a` and `b`.
+
+1. `install` writes the new image into the slot that is **not** running. The running
+   system is not touched.
+2. `reload` boots the new slot **once, on trial**. On that boot it copies the
+   configuration from the slot you came from.
+3. If the router comes up and reports no problem, the new slot becomes the default. If it
+   does not within about four minutes, it reboots into the old version, and `show boot`
+   says so. A kernel that panics reboots by itself after ten seconds, also into the old
+   version.
+
+A machine that hangs without panicking must be power cycled; it then starts the old
+version, because the trial is used up.
+
+## Get the image
+
+`bash vm/build.sh` writes `vm/out/bgprouter.upg` and `bgprouter.upg.sha256` next to the
+disk images. Choose the version name with `VERSION=... bash vm/build.sh`.
+
+## Upgrade
+
+```
+router# install http://192.0.2.10/bgprouter.upg
+router# reload
+```
+
+`install` takes any of these:
+
+| Source | Meaning |
+|---|---|
+| `http://...` or `https://...` | Download it. |
+| `usb:NAME` or `cdrom:NAME` | A file on a USB stick, CD/DVD or second disk (FAT, exFAT, ISO 9660 or ext4). `dir usb:` lists them. |
+| `flash:NAME` | A file already on the router. |
+| `/path/to/file` | A file in the Linux file system, for example one copied there from the console. |
+
+To fetch first and install later:
+
+```
+router# copy http://192.0.2.10/bgprouter.upg flash:
+router# verify flash:bgprouter.upg 9f2c...   ! the SHA-256 from bgprouter.upg.sha256
+router# install flash:bgprouter.upg
+router# reload
+```
+
+| Command | What it does |
+|---|---|
+| `dir flash:` (or `dir`), `dir usb:`, `dir cdrom:` | List files. |
+| `copy SOURCE flash:[NAME]` | Copy an image into `flash:`. It is kept only if it is complete and undamaged. |
+| `verify flash:NAME [SHA256]` | Check an image, and compare its SHA-256 if you give one. |
+| `delete flash:NAME` | Remove a file. |
+| `install SOURCE` | Write an image to the other slot and boot it once at the next reload. |
+| `install previous` | Go back to the version in the other slot, the same way. |
+| `show boot` | Which version is in each slot, which runs, and why the last upgrade failed. |
+| `reload` | Restart. It offers to save a changed configuration and asks for confirmation. |
+
+`flash:` is 512 MB and holds about two images. Delete old ones when a copy fails for lack
+of space.
+
+## USB sticks and virtual DVDs
+
+On real hardware and QEMU, plug the stick in (or attach it) and run `dir usb:`. Hyper-V
+generation 1 VMs cannot use a USB stick directly. Put the file on an ISO and attach that
+to the VM's DVD drive, or attach a second virtual disk holding it:
+
+```powershell
+Set-VMDvdDrive -VMName bgprouter -Path C:\images\upgrade.iso
+```
+
+then `install cdrom:bgprouter.upg`. An ISO made without long-name support shows names in
+upper case or shortened; `dir cdrom:` shows what the router sees.
+
+## Security
+
+- An image replaces the whole system, so install only images you built or trust. The
+  checks in the package catch damage, **not** tampering: images are not signed. Prefer
+  `https://`, or compare the SHA-256 with `verify`.
+- The commands are served only to the CLI on the router itself, not by the web UI or to
+  remote API clients. Every CLI user, including SSH users, can use them.

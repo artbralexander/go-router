@@ -8,12 +8,14 @@ output_log=/var/log/bgprouter.log
 error_log=/var/log/bgprouter.log
 
 depend() {
-	need net
+	need net localmount
 	after firewall
 }
 
 start_pre() {
 	mkdir -p /etc/bgprouter
+	# first boot after an upgrade: bring the configuration over from the other slot
+	/usr/local/bin/bgprouter system migrate || eerror "cannot copy the configuration from the other slot"
 	# physical ports start up and without addresses; the configuration supplies those
 	for d in /sys/class/net/*; do
 		[ -e "$d/device" ] || continue
@@ -22,4 +24,9 @@ start_pre() {
 		echo 0 > "/proc/sys/net/ipv4/conf/${d##*/}/rp_filter"
 		ip link set "${d##*/}" up
 	done
+}
+
+start_post() {
+	# after an upgrade, keep the new system only if it comes up healthy
+	/usr/local/bin/bgprouter system boot-check /etc/bgprouter/config.json >>/var/log/bgprouter.log 2>&1 &
 }

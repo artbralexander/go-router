@@ -71,6 +71,12 @@ func main() {
 			return
 		case "show":
 			os.Exit(runShow(os.Args[2:]))
+		case "system":
+			if err := runSystemTool(os.Args[2:]); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(1)
+			}
+			return
 		case "cli":
 			os.Exit(runCLI(os.Args[2:]))
 		}
@@ -432,7 +438,7 @@ func run(cfg *Config, cfgPath string) (bool, error) {
 			go func() { errc <- r.wan.Run(ctx) }()
 		}
 	}
-	servers := []*http.Server{{Addr: cfg.API, Handler: r.webHandler(nil)}}
+	servers := []*http.Server{{Addr: cfg.API, Handler: withSystemAPI(r.webHandler(nil))}}
 	if cfg.Web != nil {
 		servers = append(servers, &http.Server{Addr: cfg.Web.Listen, Handler: r.webHandler(cfg.Web),
 			ReadHeaderTimeout: 10 * time.Second})
