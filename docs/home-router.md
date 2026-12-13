@@ -222,7 +222,9 @@ ip nat inside source list 1 interface eth0 overload
   list or pool it names does not exist. The router's own traffic is not translated.
 - The router answers ARP on outside interfaces for pool and static global addresses, so
   they can be in the uplink's subnet. For this it adds a host route per address on a dummy
-  device, `bgprouter-nat`. Addresses outside the subnet must be routed to the router.
+  device, `bgprouter-nat`. A rejected ruleset leaves the existing proxy entries and
+  routes unchanged. If adding a proxy fails, the router removes the new route
+  unless another outside interface in that VRF needs it. Addresses outside the subnet must be routed to the router.
 - A static translation also lets the matching inbound connections through the firewall.
 - Not supported: extended access lists, route-maps in NAT statements, pools without
   `overload`, `ip nat outside source`, and `show ip nat translations`.

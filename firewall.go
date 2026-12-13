@@ -392,21 +392,24 @@ var runNft = applyFirewall
 // syncFirewall makes the kernel match the configuration: loads its ruleset, or removes
 // what an earlier configuration left when there is no firewall now.
 func syncFirewall(c *Config) error {
-	defer syncProxyARP(c)
 	if c.Firewall == nil {
-		if _, err := exec.LookPath("nft"); err != nil {
-			return nil
+		if _, err := exec.LookPath("nft"); err == nil {
+			if err := runNft(clearFirewallScript); err != nil {
+				slog.Debug("no firewall ruleset to remove", "err", err)
+				return nil
+			}
 		}
-		if err := runNft(clearFirewallScript); err != nil {
-			slog.Debug("no firewall ruleset to remove", "err", err)
+	} else {
+		script, err := compileRouterFirewall(c)
+		if err != nil {
+			return err
 		}
-		return nil
+		if err := runNft(script); err != nil {
+			return err
+		}
 	}
-	script, err := compileRouterFirewall(c)
-	if err != nil {
-		return err
-	}
-	return runNft(script)
+	syncProxyARP(c)
+	return nil
 }
 
 // canonicalConfig spells a configuration the way its IOS text reads back. A file may

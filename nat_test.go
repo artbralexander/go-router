@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"reflect"
 	"slices"
 	"strings"
@@ -150,6 +151,58 @@ func TestNATConfigureTerminal(t *testing.T) {
 	e.mustApply(t, "no access-list 1", "no ip access-list standard LAB", "no ip nat inside source list 1", "end")
 	if got := e.r.runningIOS(); strings.Contains(got, "access-list") || strings.Contains(got, "ip nat") {
 		t.Fatalf("left over: %s", got)
+	}
+}
+
+func TestNATRejectedFirewall(t *testing.T) {
+	c, err := parseIOS(natInterfaces + natStatements)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldIP, oldNft := runIP, runNft
+	t.Cleanup(func() { runIP, runNft = oldIP, oldNft })
+	runIP = func(args ...string) error { t.Errorf("unexpected ip %v", args); return nil }
+	rejected := errors.New("ruleset rejected")
+	runNft = func(string) error { return rejected }
+	if err := syncFirewall(c); !errors.Is(err, rejected) {
+		t.Fatal(err)
+	}
+}
+
+func TestNATPartialProxyARP(t *testing.T) {
+	c, err := parseIOS(natInterfaces + natStatements)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldIP, oldARP, oldRoutes := runIP, proxyARP, natRoutes
+	t.Cleanup(func() { runIP, proxyARP, natRoutes = oldIP, oldARP, oldRoutes })
+	proxyARP, natRoutes = map[string]string{}, map[natHostRoute]bool{}
+	route := natHostRoute{"203.0.113.20", ""}
+	deletes := 0
+	runIP = func(args ...string) error {
+		switch strings.Join(args, " ") {
+		case "neigh replace proxy 203.0.113.20 dev eth0":
+			return errors.New("neighbor failed")
+		case "route del 203.0.113.20/32 dev bgprouter-nat":
+			deletes++
+			if deletes == 1 {
+				return errors.New("busy")
+			}
+		}
+		return nil
+	}
+	syncProxyARP(c)
+	if deletes != 1 || !natRoutes[route] {
+		t.Fatal("failed rollback must be retried", deletes, natRoutes)
+	}
+	syncProxyARP(c)
+	if deletes != 2 || natRoutes[route] || len(natRoutes) != 4 {
+		t.Fatal("partial route remains", deletes, natRoutes)
+	}
+	c.Firewall.WAN = append(c.Firewall.WAN, "eth1")
+	syncProxyARP(c)
+	if deletes != 2 || !natRoutes[route] {
+		t.Fatal("shared route removed", deletes, natRoutes)
 	}
 }
 

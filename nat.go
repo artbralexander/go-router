@@ -330,7 +330,11 @@ func natGlobals(c *Config) map[string]string {
 	return out
 }
 
+// Several outside interfaces can share one host route in the same VRF.
+type natHostRoute struct{ addr, vrf string }
+
 var (
+	natRoutes  = map[natHostRoute]bool{}
 	proxyARPMu sync.Mutex
 	proxyARP   = map[string]string{} // "address interface" -> VRF, as added
 
@@ -367,26 +371,46 @@ func syncProxyARP(c *Config) {
 		if v, ok := want[k]; !ok || v != vrf {
 			addr, iface, _ := strings.Cut(k, " ")
 			try("neigh", "del", "proxy", addr, "dev", iface)
-			try(natRoute("del", addr, vrf)...)
 			delete(proxyARP, k)
 		}
 	}
-	if len(want) == 0 {
-		try("link", "del", natDevice) // also one a previous run left behind
-		return
+	if len(want) != 0 {
+		try("link", "add", natDevice, "type", "dummy") // fails when it exists
+		try("link", "set", natDevice, "up")
 	}
-	try("link", "add", natDevice, "type", "dummy") // fails when it exists
-	try("link", "set", natDevice, "up")
+	needed := map[natHostRoute]bool{}
 	for k, vrf := range want {
 		addr, iface, _ := strings.Cut(k, " ")
+		route := natHostRoute{addr, vrf}
 		err := runIP(natRoute("replace", addr, vrf)...)
 		if err == nil {
+			natRoutes[route] = true
 			err = runIP("neigh", "replace", "proxy", addr, "dev", iface)
+		}
+		if _, exists := proxyARP[k]; exists || err == nil {
+			needed[route] = true
 		}
 		if err != nil {
 			slog.Warn("nat: cannot answer ARP for a translated address", "address", addr, "interface", iface, "err", err)
 			continue
 		}
 		proxyARP[k] = vrf
+	}
+	// Roll back partial additions only after all outside interfaces have
+	// been considered. Retain failed deletions for the next reconciliation.
+	for route := range natRoutes {
+		if needed[route] {
+			continue
+		}
+		if err := runIP(natRoute("del", route.addr, route.vrf)...); err != nil {
+			slog.Warn("nat: cannot remove host route", "address", route.addr, "vrf", route.vrf, "err", err)
+			continue
+		}
+		delete(natRoutes, route)
+	}
+	if len(want) == 0 {
+		if err := runIP("link", "del", natDevice); err == nil {
+			clear(natRoutes)
+		}
 	}
 }
