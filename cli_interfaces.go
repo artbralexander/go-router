@@ -7,6 +7,7 @@ import (
 	"os"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 )
 
@@ -137,7 +138,7 @@ func interfacePrefix(name, partial string) bool {
 
 // Links that the router creates from their own interface block. They need both
 // ends (GRE) or a source and identity (PPPoE) before they are applied.
-var newVirtualPort = regexp.MustCompile(`(?i)^(?:tunnel|gre|dialer|dial|pppoe|ppp)[0-9]+$`)
+var newVirtualPort = regexp.MustCompile(`(?i)^(?:tunnel|gre|wg|dialer|dial|pppoe|ppp)[0-9]+$`)
 
 // Port-channels and bridge interfaces may be configured before their members, as on IOS.
 var newBundleRE = regexp.MustCompile(`^(?:po|bg)[1-9][0-9]{0,3}$`)
@@ -216,7 +217,17 @@ func (s *cfgSession) checkInterface(canon []string, remove bool) bool {
 
 func (s *cfgSession) needsDefinition(l *cfgLine) bool {
 	name, ok := strings.CutPrefix(l.text, "interface ")
-	if !ok || len(s.creating) == 0 || !s.creating[linuxName(name)] {
+	if !ok {
+		return false
+	}
+	// a WireGuard peer without its key cannot be applied, on a new interface or not
+	for _, child := range l.children {
+		if strings.HasPrefix(child.text, "wireguard peer ") &&
+			!slices.ContainsFunc(child.children, func(x *cfgLine) bool { return strings.HasPrefix(x.text, "public-key ") }) {
+			return true
+		}
+	}
+	if len(s.creating) == 0 || !s.creating[linuxName(name)] {
 		return false
 	}
 	var src, dst, transport, user bool
@@ -225,6 +236,9 @@ func (s *cfgSession) needsDefinition(l *cfgLine) bool {
 		dst = dst || strings.HasPrefix(line.text, "tunnel destination ")
 		transport = transport || strings.HasPrefix(line.text, "source interface ")
 		user = user || strings.HasPrefix(line.text, "ppp chap hostname ")
+	}
+	if wgIfNameRE.MatchString(linuxName(name)) {
+		return !slices.ContainsFunc(l.children, func(x *cfgLine) bool { return strings.HasPrefix(x.text, "wireguard private-key ") })
 	}
 	return !(src && dst || transport && user)
 }

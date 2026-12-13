@@ -86,6 +86,7 @@ interfaces on the router and those already in the configuration. `interface NAME
 | `vlanN` / `VlanN` | N is 1-4094 |
 | `poN` / `Port-channelN`, `bgN` | N is 1-9999; may be configured before the members |
 | `PARENT.N` | PARENT exists or is configured and is not a vlan interface; N is 1-4094 |
+| `wgN` | New [WireGuard tunnel](wireguard.md); needs `wireguard private-key` |
 | `TunnelN`, `greN` | New GRE tunnel; needs `tunnel source` and `tunnel destination` (`gre0` is reserved) |
 | `dialN`, `dialerN`, `pppoeN`, `pppN` | New PPPoE client; needs `source interface` and `ppp chap hostname` |
 
@@ -184,6 +185,25 @@ hyphens, starting with a letter, up to 15 characters.
 - If input policy drops traffic, allow the peer with a firewall rule such as
   `rule input accept in eth0 src 192.0.2.2/32 proto gre`. GRE uses IP protocol
   47 and has no ports. Apply forwarding policy separately to inner traffic.
+
+### WireGuard
+
+```
+interface wg0
+ ip address 10.9.0.1 255.255.255.0
+ wireguard private-key HOME
+ wireguard listen-port 51820
+ wireguard peer laptop
+  public-key BASE64-PUBLIC-KEY
+  preshared-key LAPTOP
+  allowed-ips 10.9.0.2/32
+  endpoint 203.0.113.5 port 51820
+  persistent-keepalive 25
+```
+
+Create the private key first with `crypto key generate wireguard HOME`.
+`wireguard mtu` changes the inner MTU. See [wireguard.md](wireguard.md) for
+every command, routing, keys and troubleshooting.
 
 ## Static routes
 

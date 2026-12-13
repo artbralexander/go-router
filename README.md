@@ -13,6 +13,7 @@ and FRR-style `show` output. A Docker lab checks it against FRR.
 | [docs/layer2.md](docs/layer2.md) | VLANs, trunks, bridging, spanning tree, port-channels, LLDP |
 | [docs/routing.md](docs/routing.md) | RIB and distances; BGP best path, advertisement, communities and policy; OSPF; IS-IS |
 | [docs/vrf-vpn.md](docs/vrf-vpn.md) | VRFs, MPLS VPNv4/VPNv6, EVPN type-5 and symmetric IRB |
+| [docs/wireguard.md](docs/wireguard.md) | WireGuard interfaces (`interface wgN`): keys, peers, routes and checks |
 | [docs/wg-mesh.md](docs/wg-mesh.md) | WireGuard mesh operator guide: site certificates, BGP discovery, per-VRF tunnels and the three-site lab |
 | [docs/wg-mesh-internals.md](docs/wg-mesh-internals.md) | WireGuard mesh technical reference: wire format, trust and admission rules, worker, path selection, security |
 | [docs/wg-mesh-design.md](docs/wg-mesh-design.md) | WireGuard mesh design history and decisions |
@@ -41,6 +42,7 @@ and FRR-style `show` output. A Docker lab checks it against FRR.
 | VRFs | Linux VRF devices, a separate RIB and BGP instance per VRF, and import/export by route target into VPNv4/VPNv6 (MPLS) and/or EVPN type 5. Import and export route-maps. |
 | RIB / FIB | One RIB per VRF, selecting by administrative distance. Routes go into the kernel over netlink with `proto bgp/ospf/isis/static`. |
 | WireGuard mesh | VRFs carried between sites in per-VRF WireGuard tunnels, with signed BGP discovery through anchor route servers, root-signed (or, less securely, shared-secret) certificates, a site cache, automatic direct eBGP sessions between sites, coordinated key rotation, and a `/metrics` endpoint. |
+| WireGuard | [`interface wgN`](docs/wireguard.md) with hand-configured peers, preshared keys and a key store, and `show wireguard`. |
 | VRF access | [GRE](docs/configuration.md#point-to-point-gre) and [PPPoE](docs/configuration.md#pppoe) with separate transport and session VRFs. DHCP clients and servers follow their interfaces. See the [VRF access lab](docs/operations.md#vrf-access-lab). |
 | Home router | DHCPv4 and [DHCPv6 address servers](docs/configuration.md#dhcpv6-lan-server), IPv6 router advertisements (SLAAC, RDNSS), WAN DHCPv4 client with DHCPv6 prefix delegation, a caching DNS forwarder, and an nftables firewall with NAT and port forwards. |
 | Management | Cisco-style CLI with line editing, history, Ctrl-R, Tab and instant `?`. HTTP JSON API. Embedded web UI. |

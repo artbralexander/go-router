@@ -87,6 +87,8 @@ type iosB struct {
 	vrf        int    // current "vrf definition" index
 	bgpVRF     string // current "address-family ipv4|ipv6 vrf NAME"
 	vrfDefined map[string]bool
+
+	wgPeer int // current "wireguard peer" index
 }
 
 func (n *cliNode) set(f func(b *iosB, t []string) error) *cliNode { n.apply = f; return n }
@@ -810,6 +812,7 @@ func buildIOSGrammar() map[string]*cliNode {
 	}
 	g[modeIf] = kw("", "",
 		greGrammar(),
+		wireGuardGrammar(),
 		kw("nat66", "IPv6 prefix translation on this interface",
 			kw("inside", "Inside interface").set(func(b *iosB, _ []string) error {
 				b.fw().NAT66Inside = appendUnique(b.fw().NAT66Inside, b.iface)
@@ -2313,6 +2316,11 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 		}
 		if ic.GRE != nil {
 			for _, line := range ic.GRE.lines() {
+				add(ic.Name, line)
+			}
+		}
+		if ic.WireGuard != nil {
+			for _, line := range ic.WireGuard.lines() {
 				add(ic.Name, line)
 			}
 		}

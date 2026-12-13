@@ -585,13 +585,13 @@ func vrfConnectedFilter(cfg *Config) func(string) bool {
 	return func(ifn string) bool { return !names[ifn] && !names[ifaceMaster(ifn)] }
 }
 
-// Create all transport VRFs before GRE, regardless of declaration order.
+// Create all transport VRFs before the tunnels, regardless of declaration order.
 type routerLinks struct {
 	vrfDataplane
 	indices map[string]int
 }
 
-func startRouterLinks(cfg *Config) (*routerLinks, func(), error) {
+func startRouterLinks(cfg *Config, keys *keyStore) (*routerLinks, func(), error) {
 	indices := map[string]int{}
 	var dp vrfDataplane
 	var err error
@@ -619,6 +619,13 @@ func startRouterLinks(cfg *Config) (*routerLinks, func(), error) {
 		cleanup()
 		return nil, nil, fmt.Errorf("GRE: %w", err)
 	}
+	stopWG, err := startWireGuard(cfg.Interfaces, keys, execRunner, func() (wgDataplane, error) { return newWGKernelAs(wgIfAlias) }, restarting.Load)
+	if err != nil {
+		stop()
+		cleanup()
+		return nil, nil, fmt.Errorf("WireGuard: %w", err)
+	}
+	stopTunnels := func() { stopWG(); stop() }
 	for _, ic := range cfg.Interfaces {
 		if cfg.dialDevice(ic.Name) {
 			continue
@@ -626,7 +633,7 @@ func startRouterLinks(cfg *Config) (*routerLinks, func(), error) {
 		if ic.VRF != "" {
 			err := dp.Enslave(ic.Name, indices[ic.VRF])
 			if err != nil {
-				stop()
+				stopTunnels()
 				cleanup()
 				return nil, nil, fmt.Errorf("vrf %s interface %s: %w", ic.VRF, ic.Name, err)
 			}
@@ -637,7 +644,7 @@ func startRouterLinks(cfg *Config) (*routerLinks, func(), error) {
 			}
 		}
 	}
-	return &routerLinks{dp, indices}, func() { stop(); cleanup() }, nil
+	return &routerLinks{dp, indices}, func() { stopTunnels(); cleanup() }, nil
 }
 
 // startVRFs creates L3VNIs, RIBs and BGP instances. It must

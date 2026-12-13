@@ -209,10 +209,25 @@ MSYS_NO_PATHCONV=1 docker run -i --rm --network none --cap-add NET_ADMIN --cap-a
   --entrypoint sh bgplab-gorouter -s < lab/gre.sh
 ```
 
+## WireGuard interfaces
+
+See [wireguard.md](wireguard.md). Start with `show wireguard`. To run the
+two-router test with real kernel WireGuard, build the lab image, then in Bash
+from the repository root:
+
+```sh
+MSYS_NO_PATHCONV=1 docker run --rm --cap-add NET_ADMIN --cap-add SYS_ADMIN \
+  --security-opt apparmor=unconfined --sysctl net.ipv6.conf.all.disable_ipv6=0 \
+  --entrypoint sh -v "$PWD/lab/wireguard.sh:/wireguard.sh" bgplab-gorouter /wireguard.sh
+```
+
 ## Troubleshooting
 
 | Symptom | Where to look |
 |---|---|
+| WireGuard `latest handshake: never` | Traffic must flow first, or set `persistent-keepalive`. Check the peer has our public key from `show crypto key wireguard`, the preshared keys match, the `endpoint` is right and UDP `listen-port` gets through. Both routers' clocks must not go backwards. |
+| WireGuard handshakes but no traffic | The source and destination must be inside the peer's `allowed-ips` on each end, and a subnet behind a peer needs an `ip route` ([wireguard.md](wireguard.md#routes)). |
+| `WireGuard interface left out` in the log | The named key is missing or unreadable. `show crypto key wireguard`; the key file must be mode 0600. |
 | `show boot` says the last upgrade failed | The new version did not come up healthy and the router returned to the old one. `/var/log/bgprouter.log` of the failed boot is in that slot: `mount /dev/sda2` or `sda3` from the Linux shell. Often the new version rejects the configuration. |
 | `install` or `copy` says the system has no second slot | The VM was installed from an image without upgrade support; reinstall it once. See [upgrades.md](upgrades.md). |
 | `dir usb:` finds nothing | The stick or DVD is not visible to the VM (Hyper-V generation 1 has no USB pass-through; use a DVD ISO), or its file system is not FAT, exFAT, ISO 9660 or ext4. |

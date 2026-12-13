@@ -20,15 +20,16 @@ var ethNameRE = regexp.MustCompile(`^eth[0-9]+$`)
 var (
 	l2Words      = []string{"switchport", "bridge-group", "channel-group", "lacp", "spanning-tree", "lldp"}
 	pppoeWords   = []string{"source", "ppp"}
-	routedOnly   = slices.Concat(l2Words, pppoeWords, []string{"tunnel"}) // plus encapsulation
+	routedOnly   = slices.Concat(l2Words, pppoeWords, []string{"tunnel", "wireguard"}) // plus encapsulation
 	notInterface = map[string][]string{
-		"physical":     slices.Concat(pppoeWords, []string{"tunnel", "encapsulation"}),
-		"port-channel": slices.Concat(pppoeWords, []string{"tunnel", "encapsulation", "channel-group", "lldp"}),
+		"physical":     slices.Concat(pppoeWords, []string{"tunnel", "wireguard", "encapsulation"}),
+		"port-channel": slices.Concat(pppoeWords, []string{"tunnel", "wireguard", "encapsulation", "channel-group", "lldp"}),
 		"subinterface": routedOnly,
 		"vlan":         slices.Concat(routedOnly, []string{"encapsulation"}),
 		"bridge":       slices.Concat(routedOnly, []string{"encapsulation"}),
-		"tunnel":       slices.Concat(l2Words, pppoeWords, []string{"encapsulation"}),
-		"PPPoE":        slices.Concat(l2Words, []string{"tunnel", "encapsulation", "ip address"}),
+		"tunnel":       slices.Concat(l2Words, pppoeWords, []string{"wireguard", "encapsulation"}),
+		"WireGuard":    slices.Concat(l2Words, pppoeWords, []string{"tunnel", "encapsulation"}),
+		"PPPoE":        slices.Concat(l2Words, []string{"tunnel", "wireguard", "encapsulation", "ip address"}),
 		"virtual":      slices.Concat(routedOnly, []string{"encapsulation"}),
 		"loopback": slices.Concat(routedOnly, []string{"encapsulation", "mpls", "vrf",
 			"ip nat", "nat66", "ip igmp", "ipv6 dhcp", "ipv6 nd"}),
@@ -75,6 +76,8 @@ func (s *cfgSession) interfaceKind(block *cfgLine) string {
 		return "bridge"
 	case dialDevice || pppNameRE.MatchString(name) || has("source interface ", "ppp "):
 		return "PPPoE"
+	case wgIfNameRE.MatchString(name) || has("wireguard "):
+		return "WireGuard"
 	case tunnelNameRE.MatchString(name) || has("tunnel "):
 		return "tunnel"
 	case ethNameRE.MatchString(name) || port != nil && port.Physical:

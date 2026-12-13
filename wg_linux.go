@@ -16,9 +16,12 @@ type wgKernel struct {
 	rt     *nlSock
 	gen    *nlSock
 	family uint16
+	alias  string // owner mark of the devices this handle may change
 }
 
-func newWGKernel() (wgDataplane, error) {
+func newWGKernel() (wgDataplane, error) { return newWGKernelAs(wgOwnerAlias) }
+
+func newWGKernelAs(alias string) (wgDataplane, error) {
 	rt, err := newNLSock()
 	if err != nil {
 		return nil, err
@@ -32,7 +35,7 @@ func newWGKernel() (wgDataplane, error) {
 	if err == nil {
 		var id uint16
 		if id, err = genlFamilyID(reply); err == nil {
-			return &wgKernel{rt: rt, gen: gen, family: id}, nil
+			return &wgKernel{rt: rt, gen: gen, family: id, alias: alias}, nil
 		}
 	}
 	rt.Close()
@@ -53,8 +56,8 @@ func (k *wgKernel) Close() error {
 func (k *wgKernel) CreateDevice(name string) error {
 	err := k.rt.request(syscall.RTM_NEWLINK, syscall.NLM_F_CREATE|syscall.NLM_F_EXCL, wgLinkCreateBody(name))
 	if errors.Is(err, syscall.EEXIST) {
-		if !ownedDevice(name) {
-			return fmt.Errorf("create %s: an interface of that name exists and is not managed by the mesh", name)
+		if !ownedDevice(name, k.alias) {
+			return fmt.Errorf("create %s: an interface of that name exists and is not managed by the router", name)
 		}
 		return nil
 	}
@@ -63,7 +66,7 @@ func (k *wgKernel) CreateDevice(name string) error {
 	}
 	i, err := net.InterfaceByName(name)
 	if err == nil {
-		err = k.rt.request(syscall.RTM_NEWLINK, 0, linkAliasBody(i.Index, wgOwnerAlias))
+		err = k.rt.request(syscall.RTM_NEWLINK, 0, linkAliasBody(i.Index, k.alias))
 	}
 	if err != nil {
 		// Only this creation path may roll back an unmarked device.
@@ -75,18 +78,18 @@ func (k *wgKernel) CreateDevice(name string) error {
 	return nil
 }
 
-func ownedDevice(name string) bool {
+func ownedDevice(name, owner string) bool {
 	alias, err := os.ReadFile("/sys/class/net/" + name + "/ifalias")
-	return err == nil && strings.TrimSuffix(string(alias), "\n") == wgOwnerAlias
+	return err == nil && strings.TrimSuffix(string(alias), "\n") == owner
 }
 
-func wgOwnedIndex(name string) (int, error) {
+func wgOwnedIndex(name, owner string) (int, error) {
 	i, err := net.InterfaceByName(name)
 	if err != nil {
 		return 0, err
 	}
-	if !ownedDevice(name) {
-		return 0, fmt.Errorf("interface %s is not managed by the mesh", name)
+	if !ownedDevice(name, owner) {
+		return 0, fmt.Errorf("interface %s is not managed by the router", name)
 	}
 	current, err := net.InterfaceByName(name)
 	if err != nil || current.Index != i.Index {
@@ -96,7 +99,7 @@ func wgOwnedIndex(name string) (int, error) {
 }
 
 func (k *wgKernel) DeleteDevice(name string) error {
-	index, err := wgOwnedIndex(name)
+	index, err := wgOwnedIndex(name, k.alias)
 	if err != nil {
 		if _, statErr := os.Stat("/sys/class/net/" + name); errors.Is(statErr, os.ErrNotExist) {
 			return nil // already gone
@@ -107,7 +110,7 @@ func (k *wgKernel) DeleteDevice(name string) error {
 }
 
 func (k *wgKernel) SetLink(name string, master, mtu int) error {
-	index, err := wgOwnedIndex(name)
+	index, err := wgOwnedIndex(name, k.alias)
 	if err != nil {
 		return err
 	}
@@ -127,7 +130,7 @@ func (k *wgKernel) Device(name string) (*wgDeviceState, error) {
 }
 
 func (k *wgKernel) Configure(c *wgDeviceChange) error {
-	index, err := wgOwnedIndex(c.Name)
+	index, err := wgOwnedIndex(c.Name, k.alias)
 	if err != nil {
 		return err
 	}
@@ -151,7 +154,7 @@ func (k *wgKernel) Owned() ([]string, error) {
 	}
 	var out []string
 	for _, i := range ifs {
-		if ownedDevice(i.Name) {
+		if ownedDevice(i.Name, k.alias) {
 			out = append(out, i.Name)
 		}
 	}

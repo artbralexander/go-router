@@ -14,7 +14,8 @@ package main
 //	kind: wireguard | ed25519 | cert
 //	data: <base64>
 //
-// wireguard and ed25519 hold the 32-byte private key (ed25519: the seed); cert holds a
+// wireguard and ed25519 hold the 32-byte private key (ed25519: the seed), preshared the
+// 32-byte symmetric key of a WireGuard peer; cert holds a
 // root-signed site certificate (public, kept here so it is managed like the keys).
 
 import (
@@ -39,6 +40,7 @@ const (
 	keyKindWireGuard = "wireguard"
 	keyKindEd25519   = "ed25519"
 	keyKindCert      = "cert"
+	keyKindPreshared = "preshared" // symmetric key of a WireGuard peer
 )
 
 var keyNameRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`)
@@ -127,7 +129,7 @@ func (s *keyStore) importKey(name, kind, b64 string) (storedKey, error) {
 		return storedKey{}, fmt.Errorf("key data: %w", err)
 	}
 	switch kind {
-	case keyKindWireGuard, keyKindEd25519:
+	case keyKindWireGuard, keyKindEd25519, keyKindPreshared:
 		if len(data) != 32 {
 			return storedKey{}, fmt.Errorf("%s key must be 32 bytes, got %d", kind, len(data))
 		}
@@ -216,7 +218,7 @@ func parseKeyFile(name, text string) (string, []byte, error) {
 		return "", nil, fmt.Errorf("key %s: malformed key file", name)
 	}
 	switch kind {
-	case keyKindWireGuard, keyKindEd25519:
+	case keyKindWireGuard, keyKindEd25519, keyKindPreshared:
 		if len(data) != 32 {
 			return "", nil, fmt.Errorf("key %s: wrong length", name)
 		}
@@ -235,6 +237,18 @@ func (s *keyStore) wireguardKey(name string) (secretKey, error) {
 	}
 	if kind != keyKindWireGuard {
 		return secretKey{}, fmt.Errorf("key %s is a %s key, not a wireguard key", name, kind)
+	}
+	return secretKey(data), nil
+}
+
+// presharedKey loads a WireGuard preshared key.
+func (s *keyStore) presharedKey(name string) (secretKey, error) {
+	kind, data, err := s.read(name)
+	if err != nil {
+		return secretKey{}, err
+	}
+	if kind != keyKindPreshared {
+		return secretKey{}, fmt.Errorf("key %s is a %s key, not a preshared key", name, kind)
 	}
 	return secretKey(data), nil
 }
