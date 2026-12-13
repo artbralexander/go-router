@@ -1028,7 +1028,8 @@ firewall
  input-policy accept|drop
  forward-policy accept|drop
  mss-clamp
- rule input|forward|output accept|drop|reject [in IF] [out IF] [src P] [dst P] [proto tcp|udp|icmp|icmpv6|gre] [dport N[-M]] [comment TEXT]
+ rule input|forward|output accept|drop|reject [in IF] [out IF] [src P] [dst P] [proto tcp|udp|icmp|icmpv6|gre] [dport N[-M]] [log] [comment TEXT]
+ rule input drop src 198.51.100.0/24 log comment blocked
 ```
 
 [home-router.md](home-router.md) explains what each service does.

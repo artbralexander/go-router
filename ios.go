@@ -1858,11 +1858,16 @@ func leaseTime(b *iosB, t []string) error {
 }
 
 // fwRuleChains builds "rule CHAIN ACTION [in IF] [out IF] [src P] [dst P]
-// [proto P] [dport N[-M]] [comment LINE]" with the options in that order.
+// [proto P] [dport N[-M]] [log] [comment LINE]" with the options in that order.
 func fwRuleChains() []*cliNode {
 	apply := func(b *iosB, t []string) error {
 		r := FWRule{Chain: t[1], Action: t[2]}
-		for i := 3; i+1 < len(t); i += 2 {
+		for i := 3; i < len(t); i += 2 {
+			if t[i] == "log" {
+				r.Log = true
+				i-- // a flag: it takes no value
+				continue
+			}
 			v := t[i+1]
 			switch t[i] {
 			case "in":
@@ -1914,13 +1919,20 @@ func fwRuleChains() []*cliNode {
 			return out
 		}},
 		{"dport", "Destination port or range", p("WORD", "Port or first-last")},
+		{"log", "Write matching packets to the kernel log", nil},
 		{"comment", "Rule comment", func([]*cliNode) []*cliNode { return []*cliNode{param("LINE", "Text").set(apply).many()} }},
 	}
 	// build from the last option backwards: each option's children are the options after it
 	var after []*cliNode
 	for i := len(opts) - 1; i >= 0; i-- {
 		o := opts[i]
-		node := kw(o.word, o.help, o.params(append([]*cliNode(nil), after...))...)
+		rest := append([]*cliNode(nil), after...)
+		var node *cliNode
+		if o.params == nil {
+			node = kw(o.word, o.help, rest...).set(apply).many()
+		} else {
+			node = kw(o.word, o.help, o.params(rest)...)
+		}
 		after = append([]*cliNode{node}, after...)
 	}
 	var chains []*cliNode
@@ -2998,6 +3010,9 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 					if kv[1] != "" {
 						line += " " + kv[0] + " " + kv[1]
 					}
+				}
+				if r.Log {
+					line += " log"
 				}
 				if r.Comment != "" {
 					line += " comment " + r.Comment

@@ -379,15 +379,14 @@ func TestFirewallCompile(t *testing.T) {
 		"type filter hook forward priority filter; policy drop;",
 		"ct state established,related accept",
 		`iifname "lo" accept`,
-		`tcp dport 179 accept comment "bgp"`,
-		`iifname "eth0" tcp dport 22 accept comment "ssh"`,
-		`iifname "lan1" ip daddr 192.168.2.0/24 drop`,
-		`ip6 saddr 2001:db8::/32 udp dport 1000-2000 reject`,
-		`iifname { "lan1" } accept comment "lan"`,
-		`iifname { "eth0" } udp dport { 68, 546 } accept comment "dhcp client"`,
-		`iifname { "eth0" } drop comment "wan"`,
+		`iifname "eth0" tcp dport 22 counter accept comment "ssh"`,
+		`iifname "lan1" ip daddr 192.168.2.0/24 counter drop`,
+		`ip6 saddr 2001:db8::/32 udp dport 1000-2000 counter reject`,
+		`iifname { "lan1" } counter accept comment "lan"`,
+		`iifname { "eth0" } udp dport { 68, 546 } counter accept comment "dhcp client"`,
+		`iifname { "eth0" } counter drop comment "wan"`,
 		"tcp flags syn tcp option maxseg size set rt mtu",
-		`iifname { "eth0" } ct status dnat accept`,
+		`iifname { "eth0" } ct status dnat counter accept`,
 		`iifname "eth0" tcp dport 8080 dnat to 10.50.0.10:80`,
 		`ip saddr 10.50.0.0/24 oifname != "lan1" masquerade`,
 		`oifname { "eth0" } masquerade`,
@@ -398,7 +397,7 @@ func TestFirewallCompile(t *testing.T) {
 		}
 	}
 	// user rules come before the zone drop, MSS clamping before everything in forward
-	if strings.Index(s, `tcp dport 22 accept`) > strings.Index(s, `drop comment "wan"`) {
+	if strings.Index(s, `tcp dport 22 counter accept`) > strings.Index(s, `counter drop comment "wan"`) {
 		t.Error("user input rule placed after the WAN drop")
 	}
 	fwd := s[strings.Index(s, "chain forward"):]

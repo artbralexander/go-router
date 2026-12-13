@@ -201,7 +201,7 @@ func TestDHCP6Persistence(t *testing.T) {
 func TestDHCP6Firewall(t *testing.T) {
 	c := &FirewallConfig{InputPolicy: "drop"}
 	script, err := compileFirewallWithDHCP6(c, &DHCP6Config{Interfaces: []DHCP6IfaceConf{{Name: "lan0"}}})
-	if err != nil || !strings.Contains(script, `iifname "lan0" ip6 saddr fe80::/10 udp sport 546 udp dport 547 accept`) {
+	if err != nil || !strings.Contains(script, `iifname "lan0" ip6 saddr fe80::/10 udp sport 546 udp dport 547 counter accept`) {
 		t.Fatal(script, err)
 	}
 	if plain, _ := compileFirewall(c); strings.Contains(plain, "547") {

@@ -1,0 +1,228 @@
+package main
+
+import (
+	"fmt"
+	"net"
+	"slices"
+	"strconv"
+	"strings"
+)
+
+// The firewall must not cut off what the router itself is configured to run. These
+// accept rules are derived from the configuration, so nothing is open for a feature
+// that is off, and a protocol is open only to its configured peers or interfaces.
+// They are added when the input chain would otherwise drop the traffic: under
+// "input-policy drop", or on a WAN ("ip nat outside") interface. User rules come
+// first, so an operator can still block any of it.
+
+type allowList struct {
+	c     *Config
+	lines []string
+	seen  map[string]bool
+}
+
+func (a *allowList) add(comment, format string, args ...any) {
+	l := fmt.Sprintf(format, args...) + " counter accept comment " + nftQuote(comment)
+	if !a.seen[l] {
+		a.seen[l] = true
+		a.lines = append(a.lines, l)
+	}
+}
+
+// ifaces matches a protocol's interfaces. A packet arriving on an interface of a VRF
+// shows the VRF device as its input interface, so that name is included too. An
+// interface configured by address only has no name to match: match any.
+func (a *allowList) ifaces(names []string) string {
+	var set []string
+	for _, n := range names {
+		if validIfname(n) != nil {
+			return ""
+		}
+		for _, x := range []string{n, a.c.interfaceVRF(n)} {
+			if x != "" && !slices.Contains(set, nftQuote(x)) {
+				set = append(set, nftQuote(x))
+			}
+		}
+	}
+	if len(set) == 0 {
+		return ""
+	}
+	return "iifname { " + strings.Join(set, ", ") + " } "
+}
+
+// notWAN excludes the WAN interfaces, for protocols whose peers are not configured.
+func (a *allowList) notWAN() string {
+	if a.c.Firewall == nil || len(a.c.Firewall.WAN) == 0 {
+		return ""
+	}
+	set, err := nftIfset(a.c.Firewall.WAN)
+	if err != nil {
+		return ""
+	}
+	return "iifname != " + set + " "
+}
+
+// from matches a configured peer address or prefix.
+func fromPeer(s string) (string, bool) {
+	s, _, _ = strings.Cut(s, "%")
+	m, err := nftPrefixMatch("saddr", s)
+	return m + " ", err == nil
+}
+
+func (a *allowList) bgp() {
+	b := a.c.BGP
+	if b == nil {
+		return
+	}
+	port := "179"
+	if _, p, err := net.SplitHostPort(b.Listen); err == nil {
+		if _, err := strconv.ParseUint(p, 10, 16); err == nil {
+			port = p
+		}
+	}
+	neighbors := slices.Clone(b.Neighbors)
+	for _, v := range a.c.VRFs {
+		if v.BGP != nil {
+			neighbors = append(neighbors, v.BGP.Neighbors...)
+		}
+	}
+	for _, n := range neighbors {
+		if m, ok := fromPeer(n.Address); ok {
+			a.add("bgp neighbor", "%stcp dport %s", m, port)
+			if b.effective(n).BFD {
+				a.add("bfd peer", "%sudp dport { 3784, 3785, 4784 }", m)
+			}
+		}
+	}
+	for _, r := range b.ListenRanges {
+		if m, ok := fromPeer(r.Prefix); ok {
+			a.add("bgp listen range", "%stcp dport %s", m, port)
+		}
+	}
+}
+
+// bfd covers explicit peers, and sessions whose peers are only known once an
+// adjacency is up: those are accepted from any interface but the WAN.
+func (a *allowList) bfd() {
+	const ports = "udp dport { 3784, 3785, 4784 }"
+	dynamic := false
+	if b := a.c.BFD; b != nil {
+		for _, p := range b.Peers {
+			if m, ok := fromPeer(p.Address); ok {
+				a.add("bfd peer", "%s%s", m, ports)
+			}
+		}
+	}
+	static := slices.Clone(a.c.StaticRoutes)
+	for _, v := range a.c.VRFs {
+		static = append(static, v.StaticRoutes...)
+	}
+	for _, r := range static {
+		if m, ok := fromPeer(r.NextHop); ok && r.BFD {
+			a.add("bfd peer", "%s%s", m, ports)
+		}
+	}
+	if o := a.c.OSPF; o != nil {
+		dynamic = dynamic || slices.ContainsFunc(o.Interfaces, func(i OSPFIfaceConf) bool { return i.BFD })
+	}
+	if o := a.c.OSPF6; o != nil {
+		dynamic = dynamic || slices.ContainsFunc(o.Interfaces, func(i OSPF6IfaceConf) bool { return i.BFD })
+	}
+	if s := a.c.ISIS; s != nil {
+		dynamic = dynamic || slices.ContainsFunc(s.Interfaces, func(i ISISIfaceConf) bool { return i.BFD })
+	}
+	if dynamic {
+		a.add("bfd", "%s%s", a.notWAN(), ports)
+	}
+}
+
+func (a *allowList) protocols() {
+	c := a.c
+	if o := c.OSPF; o != nil {
+		var names []string
+		for _, i := range o.Interfaces {
+			if !i.Passive {
+				names = append(names, i.Name)
+			}
+		}
+		if len(names) > 0 {
+			a.add("ospf", "%smeta l4proto 89", a.ifaces(names))
+		}
+	}
+	if o := c.OSPF6; o != nil {
+		var names []string
+		for _, i := range o.Interfaces {
+			names = append(names, i.Name)
+		}
+		if len(names) > 0 {
+			a.add("ospfv3", "%smeta nfproto ipv6 meta l4proto 89", a.ifaces(names))
+		}
+	}
+	if p := c.PIM; p != nil {
+		var names []string
+		for _, i := range p.Interfaces {
+			names = append(names, i.Name)
+		}
+		if len(names) > 0 {
+			a.add("pim, igmp", "%smeta l4proto { 2, 103 }", a.ifaces(names))
+		}
+	}
+	if m := c.MPLS; m != nil && len(m.Interfaces) > 0 {
+		a.add("ldp", "%smeta l4proto { tcp, udp } th dport 646", a.ifaces(m.Interfaces))
+	}
+	if d := c.DHCP; d != nil && len(d.Interfaces) > 0 {
+		var names []string
+		for _, i := range d.Interfaces {
+			names = append(names, i.Name)
+		}
+		a.add("dhcp server", "%sudp dport 67", a.ifaces(names))
+	}
+	if w := c.WAN; w != nil && validIfname(w.Interface) == nil {
+		if w.Mode == "dhcp" {
+			a.add("dhcp client", "%sudp dport 68", a.ifaces([]string{w.Interface}))
+		}
+		if w.DHCPv6PD {
+			a.add("dhcpv6 client", "%sudp dport 546", a.ifaces([]string{w.Interface}))
+		}
+	}
+	if c.EVPN != nil || slices.ContainsFunc(c.VRFs, func(v VRFConfig) bool { return v.VNI != 0 }) {
+		a.add("vxlan", "%sudp dport 4789", a.notWAN())
+	}
+	for _, ic := range c.Interfaces {
+		if ic.GRE != nil {
+			if m, ok := fromPeer(ic.GRE.Destination); ok {
+				a.add("gre tunnel", "%smeta l4proto 47", m)
+			}
+		}
+	}
+}
+
+// wireguard opens the mesh's UDP ports and the sessions that run inside its tunnels.
+func (a *allowList) wireguard() {
+	m := a.c.WGMesh
+	if m == nil {
+		return
+	}
+	a.add("wireguard mesh", "udp dport %d", m.listenPort())
+	inside := []string{nftQuote("wg-ctl")}
+	for _, v := range a.c.VRFs {
+		if v.WG != nil {
+			if v.WG.ListenPort != 0 {
+				a.add("wireguard overlay", "udp dport %d", v.WG.ListenPort)
+			}
+			inside = append(inside, nftQuote("wg-"+v.Name), nftQuote(v.Name))
+		}
+	}
+	a.add("bgp over the mesh", "iifname { %s } tcp dport 179", strings.Join(inside, ", "))
+}
+
+// controlPlaneRules lists the accept rules the configuration needs.
+func controlPlaneRules(c *Config) []string {
+	a := &allowList{c: c, seen: map[string]bool{}}
+	a.add("icmp", "meta l4proto { icmp, ipv6-icmp }")
+	a.bgp()
+	a.bfd()
+	a.protocols()
+	a.wireguard()
+	return a.lines
+}

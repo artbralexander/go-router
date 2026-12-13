@@ -1,7 +1,10 @@
 package main
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/netip"
 	"os/exec"
 	"strconv"
@@ -46,8 +49,9 @@ type FWRule struct {
 	Out     string `json:"out"`
 	Src     string `json:"src"`
 	Dst     string `json:"dst"`
-	Proto   string `json:"proto"` // tcp | udp | icmp | icmpv6 | gre
-	DPort   string `json:"dport"` // "22" or "8000-8080"
+	Proto   string `json:"proto"`         // tcp | udp | icmp | icmpv6 | gre
+	DPort   string `json:"dport"`         // "22" or "8000-8080"
+	Log     bool   `json:"log,omitempty"` // write matches to the kernel log
 	Comment string `json:"comment"`
 }
 
@@ -151,7 +155,10 @@ func compileRule(r FWRule) (string, error) {
 	}
 	switch r.Action {
 	case "accept", "drop", "reject":
-		parts = append(parts, r.Action)
+		if r.Log {
+			parts = append(parts, fmt.Sprintf("log prefix %s", nftQuote("fw "+r.Action+": ")))
+		}
+		parts = append(parts, "counter", r.Action)
 	default:
 		return "", fmt.Errorf("bad action %q", r.Action)
 	}
@@ -176,6 +183,15 @@ func compileFirewall(c *FirewallConfig) (string, error) {
 	return compileFirewallWithDHCP6(c, nil)
 }
 func compileFirewallWithDHCP6(c *FirewallConfig, d *DHCP6Config) (string, error) {
+	return compileRuleset(c, d, nil)
+}
+
+// compileRouterFirewall is compileFirewall plus what the rest of the router needs.
+func compileRouterFirewall(c *Config) (string, error) {
+	return compileRuleset(c.Firewall, c.DHCP6, controlPlaneRules(c))
+}
+
+func compileRuleset(c *FirewallConfig, d *DHCP6Config, control []string) (string, error) {
 	inPol, err := policy(c.InputPolicy)
 	if err != nil {
 		return "", err
@@ -222,31 +238,29 @@ func compileFirewallWithDHCP6(c *FirewallConfig, d *DHCP6Config) (string, error)
 	w("    ct state established,related accept")
 	w("    ct state invalid drop")
 	w("    iifname \"lo\" accept")
-	if inPol == "drop" {
-		// never cut the routing protocols, ND, DHCP or the local API
-		w("    meta l4proto { icmp, ipv6-icmp } accept")
-		w("    tcp dport 179 accept comment \"bgp\"")
-		w("    meta l4proto 89 accept comment \"ospf\"")
-		w("    udp dport { 67, 4789 } accept comment \"dhcp, vxlan\"")
-	}
 	if d != nil && inPol == "drop" {
 		for _, pool := range d.Interfaces {
 			if err := validIfname(pool.Name); err != nil {
 				return "", err
 			}
-			w("    iifname %q ip6 saddr fe80::/10 udp sport 546 udp dport 547 accept comment \"dhcpv6 server\"", pool.Name)
+			w("    iifname %q ip6 saddr fe80::/10 udp sport 546 udp dport 547 counter accept comment \"dhcpv6 server\"", pool.Name)
 		}
 	}
 	for _, l := range chains["input"] {
 		w("    %s", l)
 	}
+	if inPol == "drop" || wan != "" {
+		for _, l := range control {
+			w("    %s", l)
+		}
+	}
 	if lan != "" {
-		w("    iifname %s accept comment \"lan\"", lan)
+		w("    iifname %s counter accept comment \"lan\"", lan)
 	}
 	if wan != "" {
-		w("    iifname %s udp dport { 68, 546 } accept comment \"dhcp client\"", wan)
-		w("    iifname %s meta l4proto { icmp, ipv6-icmp } accept", wan)
-		w("    iifname %s drop comment \"wan\"", wan)
+		w("    iifname %s udp dport { 68, 546 } counter accept comment \"dhcp client\"", wan)
+		w("    iifname %s meta l4proto { icmp, ipv6-icmp } counter accept", wan)
+		w("    iifname %s counter drop comment \"wan\"", wan)
 	}
 	w("  }")
 	w("  chain forward {")
@@ -259,12 +273,12 @@ func compileFirewallWithDHCP6(c *FirewallConfig, d *DHCP6Config) (string, error)
 		w("    %s", l)
 	}
 	if lan != "" {
-		w("    iifname %s accept comment \"lan out\"", lan)
+		w("    iifname %s counter accept comment \"lan out\"", lan)
 	}
 	if wan != "" {
-		w("    iifname %s ct status dnat accept comment \"port forwards\"", wan)
-		w("    iifname %s meta l4proto ipv6-icmp accept", wan)
-		w("    iifname %s drop comment \"wan\"", wan)
+		w("    iifname %s ct status dnat counter accept comment \"port forwards\"", wan)
+		w("    iifname %s meta l4proto ipv6-icmp counter accept", wan)
+		w("    iifname %s counter drop comment \"wan\"", wan)
 	}
 	w("  }")
 	w("  chain output {")
@@ -326,6 +340,62 @@ func compileFirewallWithDHCP6(c *FirewallConfig, d *DHCP6Config) (string, error)
 	w("  }")
 	w("}")
 	return b.String(), nil
+}
+
+// clearFirewallScript removes our tables; declaring them first makes it succeed
+// when they are not there.
+const clearFirewallScript = "table inet bgprouter {}\ndelete table inet bgprouter\ntable ip bgprouter_nat {}\ndelete table ip bgprouter_nat\n"
+
+// runNft is replaced by tests.
+var runNft = applyFirewall
+
+// syncFirewall makes the kernel match the configuration: loads its ruleset, or removes
+// what an earlier configuration left when there is no firewall now.
+func syncFirewall(c *Config) error {
+	if c.Firewall == nil {
+		if _, err := exec.LookPath("nft"); err != nil {
+			return nil
+		}
+		if err := runNft(clearFirewallScript); err != nil {
+			slog.Debug("no firewall ruleset to remove", "err", err)
+		}
+		return nil
+	}
+	script, err := compileRouterFirewall(c)
+	if err != nil {
+		return err
+	}
+	return runNft(script)
+}
+
+// canonicalConfig spells a configuration the way its IOS text reads back. A file may
+// leave out a default that the rewritten text states (a neighbor's address families),
+// and that must not look like a change that needs a restart.
+func canonicalConfig(c *Config) *Config {
+	if d, err := parseIOS(renderIOS(c)); err == nil {
+		return d
+	}
+	return c
+}
+
+// liveChange reports how a new configuration can be applied without a restart:
+// firewall means the ruleset must be reloaded, policy that the routing policy must be.
+// Both false means a restart is needed.
+func liveChange(old, new *Config, bgpRunning bool) (firewall, policy bool) {
+	a, b := *old, *new
+	a.Firewall, b.Firewall = nil, nil
+	x, _ := json.Marshal(&a)
+	y, _ := json.Marshal(&b)
+	fx, _ := json.Marshal(old.Firewall)
+	fy, _ := json.Marshal(new.Firewall)
+	changed := !bytes.Equal(fx, fy)
+	switch {
+	case bytes.Equal(x, y):
+		return changed, false
+	case bgpRunning && policyOnlyChange(&a, &b):
+		return changed, true
+	}
+	return false, false
 }
 
 // applyFirewall loads the ruleset with nft(8).

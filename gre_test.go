@@ -37,7 +37,7 @@ firewall
 		t.Fatalf("%v\n%s", err, out)
 	}
 	rule, err := compileRule(c.Firewall.Rules[0])
-	if err != nil || !strings.Contains(rule, "meta l4proto 47 accept") {
+	if err != nil || !strings.Contains(rule, "meta l4proto 47 counter accept") {
 		t.Fatalf("%s %v", rule, err)
 	}
 }

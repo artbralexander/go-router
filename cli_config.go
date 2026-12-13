@@ -288,7 +288,7 @@ func (s *cfgSession) apply(text string) error {
 	if err := s.c.postText("/api/config?save=0", text); err != nil {
 		return err
 	}
-	if s.c.applied != "policy" {
+	if s.c.applied == "" { // applied live: nothing restarts
 		if msg := s.c.waitBack(); msg != "" {
 			return startError(msg)
 		}
