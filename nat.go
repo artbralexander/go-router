@@ -327,6 +327,7 @@ func natGlobals(c *Config) map[string]string {
 			out[a.String()+" "+i] = c.vrfOf(i)
 		}
 	}
+	nat64Globals(c, func(a netip.Addr, iface, vrf string) { out[a.String()+" "+iface] = vrf })
 	return out
 }
 

@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"errors"
+	"io"
 	"net"
 	"net/netip"
 	"sync/atomic"
@@ -95,3 +96,7 @@ func openLLDPConn(lldpIface) (lldpConn, error) { return nil, errNotLinux }
 
 func ensureBridgeSTPHelper() error    { return errNotLinux }
 func newRealRSTPHost(string) rstpHost { return nil }
+
+func openTUNDevice(string) (io.ReadWriteCloser, error) { return nil, errNotLinux }
+func nat64LinkOK(string, string) bool                  { return true }
+func newNAT64Fast(*nat64Plan) (nat64Fast, error)       { return nil, errNotLinux }
