@@ -1,7 +1,7 @@
 #!/bin/bash
 # Firewall against a real kernel and FRR: with "input-policy drop" the router still runs
 # BGP, OSPF and BFD with its peer and nothing else gets in; rules change without
-# resetting sessions; removing the firewall removes its tables.
+# resetting sessions; removing the firewall removes its tables. Then IOS-style NAT.
 # Run from the repo root in Git Bash (needs the bgplab-gorouter image):
 #   docker build -t bgplab-gorouter . && bash lab/firewall/verify.sh
 export MSYS_NO_PATHCONV=1
@@ -47,5 +47,13 @@ check "its tables are gone" sh -c '! docker exec fw-go nft list tables | grep -q
 check "the port is open again from anywhere" docker exec fw-fa nc -w 3 -z -s 10.96.1.50 10.96.1.2 179
 check "BGP still Established" sh -c 'docker exec fw-fa vtysh -c "show bgp summary json" | grep -q "\"state\":\"Established\""'
 check "go-router log: no errors" sh -c '! docker logs fw-go 2>&1 | grep -E "level=ERROR"'
+echo "== NAT, configured as on IOS =="
+for mode in plain vrf; do
+  out=$(docker run -i --rm --network none --cap-add NET_ADMIN --cap-add NET_RAW --cap-add SYS_ADMIN --security-opt apparmor:unconfined \
+    --sysctl net.ipv4.ip_forward=1 --entrypoint sh bgplab-gorouter -s $mode 2>/dev/null < nat-inside.sh)
+  echo "$out"
+  pass=$((pass + $(echo "$out" | grep -c '  PASS'))); fail=$((fail + $(echo "$out" | grep -c '  FAIL')))
+  check "$mode: the NAT checks ran" [ "$(echo "$out" | grep -c 'PASS\|FAIL')" = 10 ]
+done
 echo; echo "passed: $pass  failed: $fail"
 [ "$fail" = 0 ]

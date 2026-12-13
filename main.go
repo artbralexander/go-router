@@ -323,7 +323,7 @@ func run(cfg *Config, cfgPath string) (bool, error) {
 		return fail(fmt.Errorf("firewall: %w", err))
 	}
 	if cfg.Firewall != nil {
-		slog.Info("firewall applied", "rules", len(cfg.Firewall.Rules), "masquerade", len(cfg.Firewall.Masquerade),
+		slog.Info("firewall applied", "rules", len(cfg.Firewall.Rules), "source_nat", len(cfg.Firewall.SourceNAT),
 			"port_forwards", len(cfg.Firewall.PortForwards))
 	}
 	if cfg.DHCP6 != nil {

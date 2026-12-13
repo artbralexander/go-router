@@ -169,43 +169,91 @@ Ethernet and VLAN clients without PPPoE.
   learned on the WAN, over UDP and TCP.
 - Answers are cached for their TTL (`ip dns cache-size`, default 2000 entries).
 
-## Firewall and NAT ([firewall.go](../firewall.go))
+## Firewall and NAT ([firewall.go](../firewall.go), [nat.go](../nat.go))
 
-The configuration is compiled into an nftables ruleset (tables `inet bgprouter` and
-`ip bgprouter_nat`) and loaded atomically with `nft -f`. Filtering is done by the kernel.
+The configuration is compiled into an nftables ruleset (table `inet bgprouter`, plus
+`ip bgprouter_nat` and `ip6 bgprouter_nat` when something is translated) and loaded
+atomically with `nft -f`. Filtering and translation are done by the kernel.
 
 - **Zones:** `ip nat inside` marks an interface as LAN and `ip nat outside` as WAN.
   - LAN traffic is trusted.
-  - Traffic leaving through the WAN is masqueraded.
   - Traffic arriving on the WAN is dropped, unless it is a reply, a port forward, a DHCP
-    client reply or ICMP.
+    client reply or ICMP. This is where the router differs from IOS, which filters nothing
+    because of these two commands.
+  - **Marking an interface translates nothing.** Add the NAT statements below.
 - **Policies:** `input-policy` and `forward-policy` (default `accept`).
 - **Rules:** `rule input|forward|output accept|drop|reject [in IF] [out IF] [src P] [dst P] [proto ...] [dport N[-M]] [log] [comment ...]`.
   Rules are evaluated in the order written, before the automatic allowances and the zone
   defaults. `log` writes each match to the kernel log with the prefix `fw ACTION: `.
-- **Port forwards:** `ip nat inside source static tcp|udp LOCAL-IP LOCAL-PORT interface WAN-IF PORT`,
-  or `any PORT` for any of the router's own addresses. `ipv6 nat inside source static ...`
-  does the same for IPv6.
-- **Extra masquerading:** `ip nat masquerade source PREFIX out|out-not IF`, and
-  `ipv6 nat masquerade source PREFIX/LEN out|out-not IF` (IPv6 always needs a source).
 - **`mss-clamp`:** clamps the TCP MSS to the path MTU, for PPPoE and tunnels.
 
 `show firewall` prints the ruleset as the kernel currently holds it (`nft list table ...`).
 Every filter rule has a packet and byte counter, so it shows which rules are matching.
 Counters start again at zero whenever the ruleset is loaded.
 
-### IPv6
+### NAT
+
+NAT is configured as on Cisco IOS and is off until you write a statement. The usual home
+setup, sharing the uplink's address with the LAN:
+
+```
+interface eth0
+ ip nat outside
+interface lan0
+ ip nat inside
+!
+access-list 1 permit 192.168.1.0 0.0.0.255
+ip nat inside source list 1 interface eth0 overload
+```
+
+| Command | What it does |
+|---|---|
+| `access-list <1-99> permit\|deny SOURCE` | A standard access list. `SOURCE` is `any`, `host A.B.C.D`, or an address with an optional wildcard mask. First match wins; anything unmatched is denied. |
+| `ip access-list standard NAME`, then `permit`/`deny` lines | The same, with a name. |
+| `ip nat inside source list L interface IF overload` | Translates permitted inside sources to `IF`'s address when they leave through it. |
+| `ip nat pool NAME START END netmask M` (or `prefix-length N`) | Up to 256 addresses in one subnet. |
+| `ip nat inside source list L pool NAME overload` | Translates to the pool's addresses, leaving through any outside interface. |
+| `ip nat inside source static LOCAL GLOBAL` | One-to-one, in both directions. |
+| `ip nat inside source static tcp\|udp LOCAL PORT GLOBAL PORT` | Forwards one port of a global address. `extendable` is accepted and ignored. |
+| `ip nat inside source static tcp\|udp LOCAL PORT interface IF PORT` | The same on the outside interface's own address. |
+
+- Translation happens only between an `ip nat inside` interface and an `ip nat outside`
+  one. A statement does nothing while its interface is not marked, or while the access
+  list or pool it names does not exist. The router's own traffic is not translated.
+- The router answers ARP on outside interfaces for pool and static global addresses, so
+  they can be in the uplink's subnet. For this it adds a host route per address on a dummy
+  device, `bgprouter-nat`. Addresses outside the subnet must be routed to the router.
+- A static translation also lets the matching inbound connections through the firewall.
+- Not supported: extended access lists, route-maps in NAT statements, pools without
+  `overload`, `ip nat outside source`, and `show ip nat translations`.
+
+### NAT for IPv6 (NAT66)
+
+IPv6 is not translated unless you ask: hosts keep their own addresses, so to publish a
+LAN server add a rule, `rule forward accept in eth0 dst 2001:db8:10::5/128 proto tcp dport 443`.
+
+For a LAN on a prefix the provider does not route back to you (for example `fd00::/8`),
+translate it to one it does, as on IOS XE:
+
+```
+interface eth0
+ nat66 outside
+interface lan0
+ nat66 inside
+!
+nat66 prefix inside fd00:10::/64 outside 2001:db8:66::/64
+```
+
+The two prefixes must have the same length, and the outside prefix must be routed to the
+router (it does not answer neighbor discovery for it). NAT66 lets nothing in by itself:
+allow inbound traffic with a `rule forward accept ... dst` line naming the **inside**
+address. There is no IPv6 port forwarding or translation to the interface's address.
+
+### IPv6 filtering
 
 One ruleset filters both families: policies, zones, rules, counters and the automatic
 allowances below apply to IPv6 as they do to IPv4. The differences:
 
-- **No NAT by default.** `ip nat outside` translates IPv4 only. IPv6 hosts keep their own
-  addresses, so to publish a LAN server add a rule, not a port forward:
-  `rule forward accept in eth0 dst 2001:db8:10::5/128 proto tcp dport 443`.
-- **NAT66 is opt-in,** for a LAN on a prefix the provider does not route back to you
-  (for example a `fd00::/8` prefix): `ipv6 nat masquerade source fd00:10::/64 out eth0`.
-  Hosts with both kinds of address choose a source by destination, so announce only the
-  prefixes you mean them to use.
 - **ICMPv6 is accepted** from the WAN, including echo to LAN hosts: neighbor discovery and
   path MTU discovery depend on it. A `rule forward drop ... proto icmpv6` line comes first
   if you need to narrow it.

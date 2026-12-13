@@ -63,7 +63,8 @@
     </fieldset>
     <fieldset class="card">
       <legend>Firewall</legend>
-      <label class="check"><input type="checkbox" name="fw_on"> Block unsolicited traffic from the Internet, NAT for the LAN</label>
+      <label class="check"><input type="checkbox" name="fw_on"> Block unsolicited traffic from the Internet</label>
+      <label class="check"><input type="checkbox" name="nat_on"> NAT: share the Internet address with the LAN (IPv4)</label>
       <label class="check"><input type="checkbox" name="fw_mss"> Clamp TCP MSS to path MTU</label>
       <h3>Port forwards</h3>
       <table class="edit" id="pf" data-cols="proto:tcp|udp,dport:port,to:host:port"></table>

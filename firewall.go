@@ -18,14 +18,19 @@ import (
 // ============================================================================
 
 type FirewallConfig struct {
-	InputPolicy   string         `json:"input_policy"`   // accept (default) | drop
-	ForwardPolicy string         `json:"forward_policy"` // accept (default) | drop
-	Rules         []FWRule       `json:"rules"`
-	Masquerade    []FWMasquerade `json:"masquerade"`
-	PortForwards  []FWPortFwd    `json:"port_forwards"`
+	InputPolicy   string        `json:"input_policy"`   // accept (default) | drop
+	ForwardPolicy string        `json:"forward_policy"` // accept (default) | drop
+	Rules         []FWRule      `json:"rules"`
+	AccessLists   []AccessList  `json:"access_lists,omitempty"`
+	NATPools      []NATPool     `json:"nat_pools,omitempty"`
+	SourceNAT     []SourceNAT   `json:"source_nat,omitempty"`
+	PortForwards  []StaticNAT   `json:"port_forwards"`
+	NAT66         []NAT66Prefix `json:"nat66,omitempty"`
+	NAT66Inside   []string      `json:"nat66_inside,omitempty"`
+	NAT66Outside  []string      `json:"nat66_outside,omitempty"`
 	// Zones: LAN interfaces are trusted; traffic arriving on WAN interfaces is
-	// dropped unless it is a reply, a port forward, DHCP or ICMP. LAN->WAN
-	// traffic is masqueraded.
+	// dropped unless it is a reply, a port forward, DHCP or ICMP. LAN and WAN are
+	// also NAT's inside and outside (nat.go).
 	LAN      []string `json:"lan"`
 	WAN      []string `json:"wan"`
 	MSSClamp bool     `json:"mss_clamp"` // clamp TCP MSS to the path MTU (PPPoE, tunnels)
@@ -53,19 +58,6 @@ type FWRule struct {
 	DPort   string `json:"dport"`         // "22" or "8000-8080"
 	Log     bool   `json:"log,omitempty"` // write matches to the kernel log
 	Comment string `json:"comment"`
-}
-
-type FWMasquerade struct {
-	Src    string `json:"src"`     // source prefix to translate
-	Out    string `json:"out"`     // egress interface
-	OutNot string `json:"out_not"` // translate when leaving through anything but this interface
-}
-
-type FWPortFwd struct {
-	In    string `json:"in"`
-	Proto string `json:"proto"`
-	DPort int    `json:"dport"`
-	To    string `json:"to"` // ip:port
 }
 
 func nftQuote(s string) string { return strconv.Quote(s) }
@@ -329,10 +321,17 @@ func compileRuleset(c *FirewallConfig, d *DHCP6Config, control []string, vrfOf f
 		from(wan, wanVRF, "counter drop comment \"wan\"")
 	}
 	w("  }")
+	tr, err := compileNAT(c, inVRF)
+	if err != nil {
+		return "", err
+	}
 	w("  chain forward {")
 	w("    type filter hook forward priority filter; policy %s;", fwdPol)
 	if c.MSSClamp {
 		w("    tcp flags syn tcp option maxseg size set rt mtu")
+	}
+	for _, l := range tr.marks {
+		w("    %s", l)
 	}
 	w("    ct state established,related accept")
 	for _, l := range chains["forward"] {
@@ -342,7 +341,8 @@ func compileRuleset(c *FirewallConfig, d *DHCP6Config, control []string, vrfOf f
 		from(lan, lanVRF, "counter accept comment \"lan out\"")
 	}
 	if wan != "" {
-		from(wan, wanVRF, "ct status dnat counter accept comment \"port forwards\"")
+		// IPv6 is only translated by nat66, which must not open the inside to the outside
+		from(wan, wanVRF, "meta nfproto ipv4 ct status dnat counter accept comment \"port forwards\"")
 		from(wan, wanVRF, "meta l4proto ipv6-icmp counter accept")
 		from(wan, wanVRF, "counter drop comment \"wan\"")
 	}
@@ -354,73 +354,15 @@ func compileRuleset(c *FirewallConfig, d *DHCP6Config, control []string, vrfOf f
 	}
 	w("  }")
 	w("}")
-	// NAT: IPv4 and IPv6 need their own tables. The IPv6 one only gets chains when used.
-	var dnat4, dnat6, snat4, snat6 []string
-	for i, pf := range c.PortForwards {
-		if pf.Proto != "tcp" && pf.Proto != "udp" {
-			return "", fmt.Errorf("port forward %d: proto must be tcp or udp", i+1)
+	// NAT: IPv4 and IPv6 need their own tables, loaded only when used
+	nat := func(family string, lists, dnat, snat []string) {
+		if len(dnat)+len(snat) == 0 {
+			return
 		}
-		to, err := netip.ParseAddrPort(pf.To)
-		if err != nil || to.Addr().Is4In6() || to.Addr().Zone() != "" || to.Addr().IsLinkLocalUnicast() {
-			return "", fmt.Errorf("port forward %d: bad target %q", i+1, pf.To)
-		}
-		match := ""
-		if pf.In != "" {
-			if err := validIfname(pf.In); err != nil {
-				return "", err
-			}
-			match = "iifname " + nftQuote(pf.In) + " "
-		}
-		line := fmt.Sprintf("%s%s dport %d dnat to %s", match, pf.Proto, pf.DPort, to)
-		// "any" means any of the router's addresses, not traffic passing through it
-		if pf.In == "" {
-			line = "fib daddr type local " + line
-		}
-		if to.Addr().Is4() {
-			dnat4 = append(dnat4, line)
-		} else {
-			dnat6 = append(dnat6, line)
-		}
-	}
-	for i, m := range c.Masquerade {
-		var parts []string
-		v6 := false
-		if m.Src != "" {
-			p, err := netip.ParsePrefix(m.Src)
-			if err != nil || p.Addr().Is4In6() {
-				return "", fmt.Errorf("masquerade %d: bad src %q", i+1, m.Src)
-			}
-			if v6 = p.Addr().Is6(); v6 {
-				parts = append(parts, "ip6 saddr "+p.Masked().String())
-			} else {
-				parts = append(parts, "ip saddr "+p.Masked().String())
-			}
-		}
-		if m.Out != "" {
-			if err := validIfname(m.Out); err != nil {
-				return "", err
-			}
-			parts = append(parts, "oifname "+nftQuote(m.Out))
-		}
-		if m.OutNot != "" {
-			if err := validIfname(m.OutNot); err != nil {
-				return "", err
-			}
-			parts = append(parts, "oifname != "+nftQuote(m.OutNot))
-		}
-		line := strings.Join(parts, " ") + " masquerade"
-		if v6 {
-			snat6 = append(snat6, line)
-		} else {
-			snat4 = append(snat4, line)
-		}
-	}
-	if wan != "" {
-		// the zone translates IPv4 only: IPv6 keeps its global addresses
-		snat4 = append(snat4, "oifname "+wan+" masquerade")
-	}
-	nat := func(family string, dnat, snat []string) {
 		w("table %s bgprouter_nat {", family)
+		for _, l := range lists {
+			w("    %s", l)
+		}
 		w("  chain prerouting {")
 		w("    type nat hook prerouting priority dstnat; policy accept;")
 		for _, l := range dnat {
@@ -435,10 +377,8 @@ func compileRuleset(c *FirewallConfig, d *DHCP6Config, control []string, vrfOf f
 		w("  }")
 		w("}")
 	}
-	nat("ip", dnat4, snat4)
-	if len(dnat6)+len(snat6) > 0 {
-		nat("ip6", dnat6, snat6)
-	}
+	nat("ip", tr.lists, tr.dnat4, tr.snat4)
+	nat("ip6", nil, tr.dnat6, tr.snat6)
 	return b.String(), nil
 }
 
@@ -452,6 +392,7 @@ var runNft = applyFirewall
 // syncFirewall makes the kernel match the configuration: loads its ruleset, or removes
 // what an earlier configuration left when there is no firewall now.
 func syncFirewall(c *Config) error {
+	defer syncProxyARP(c)
 	if c.Firewall == nil {
 		if _, err := exec.LookPath("nft"); err != nil {
 			return nil
@@ -521,7 +462,7 @@ func firewallStatus() (string, error) {
 		return "", fmt.Errorf("nft: %s", strings.TrimSpace(string(out)))
 	}
 	for _, family := range []string{"ip", "ip6"} {
-		// the IPv6 table only exists when IPv6 NAT is configured
+		// the NAT tables only exist when something is translated
 		if nat, err := exec.Command("nft", "list", "table", family, "bgprouter_nat").Output(); err == nil {
 			out = append(out, nat...)
 		}

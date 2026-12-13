@@ -1,6 +1,6 @@
 #!/bin/bash
 # IPv6 through the firewall with both policies "drop": BGP, OSPFv3, BFD, router
-# advertisements, DHCPv6, forwarding between the zones, rules, NAT66 and port forwards
+# advertisements, DHCPv6, forwarding between the zones, rules and NAT66
 # against FRR; then the zones with their interfaces in a VRF.
 # Run from the repo root in Git Bash (needs the bgplab-gorouter image):
 #   bash lab/firewall/verify6.sh
@@ -50,16 +50,20 @@ cfg firewall "rule forward accept in eth0 dst 2001:db8:10::/64 proto tcp dport 8
 check "a forward rule lets it in" wan nc -w 3 -z "$host" 80
 check "the rule counted it" sh -c 'docker exec fw6-go nft list table inet bgprouter | grep -E "ip6 daddr 2001:db8:10::/64 tcp dport 80 counter packets [1-9]"'
 
-echo "== NAT66 and IPv6 port forwards =="
+echo "== NAT66 =="
 lan ip -6 addr add fd00:10::5/64 dev eth0 nodad
-check "an unannounced prefix cannot reach the WAN" sh -c '! docker exec fw6-go ip netns exec lanhost ping -6 -I fd00:10::5 -c1 -W2 fd96:2::3'
-cfg "ipv6 nat masquerade source fd00:10::/64 out eth0" >/dev/null
-check "masquerade translates it" lan ping -6 -I fd00:10::5 -c2 -W2 fd96:2::3
-cfg "ipv6 nat inside source static tcp fd00:10::5 80 interface eth0 8443" >/dev/null
-check "a port forward reaches the LAN host" sh -c 'docker exec fw6-fa nc -w 3 fd96:2::2 8443 </dev/null | grep -q lan80'
+wan ip -6 route add 2001:db8:66::/64 via fd96:2::2
+check "an untranslated private address cannot reach the WAN" sh -c '! docker exec fw6-go ip netns exec lanhost ping -6 -I fd00:10::5 -c1 -W2 fd96:2::3'
+cfg "interface eth0" "nat66 outside" "exit" "interface lan0" "nat66 inside" "exit" "nat66 prefix inside fd00:10::/64 outside 2001:db8:66::/64" >/dev/null
+check "NAT66 translates it" lan ping -6 -I fd00:10::5 -c2 -W2 fd96:2::3
+docker exec -d fw6-go ip netns exec lanhost sh -c 'sleep 15 | nc -s fd00:10::5 fd96:2::3 80'
+wait_for 12 "the outside sees the translated address" sh -c 'docker exec fw6-fa netstat -tn | grep -q 2001:db8:66::5'
+check "inbound to the translated address is refused by the firewall" sh -c '! docker exec fw6-fa nc -w 3 -z 2001:db8:66::5 80'
+cfg firewall "rule forward accept in eth0 dst fd00:10::5/128 proto tcp dport 80" >/dev/null
+check "a forward rule to the inside address lets it in" wan nc -w 3 -z 2001:db8:66::5 80
 check "show firewall includes the IPv6 NAT table" sh -c 'docker exec fw6-go bgprouter cli -c "show firewall" | grep -q "table ip6 bgprouter_nat"'
 check "the router did not restart for firewall changes" sh -c '[ "$(docker logs fw6-go 2>&1 | grep -c "router started")" = 1 ]'
-cfg "no firewall" "no ipv6 nat masquerade source fd00:10::/64 out eth0" "no ipv6 nat inside source static tcp fd00:10::5 80 interface eth0 8443" "interface eth0" "no ip nat outside" "exit" "interface lan0" "no ip nat inside" "exit" "interface lan1" "no ip nat inside" >/dev/null
+cfg "no firewall" "no nat66 prefix inside fd00:10::/64 outside 2001:db8:66::/64" "interface eth0" "no nat66 outside" "no ip nat outside" "exit" "interface lan0" "no nat66 inside" "no ip nat inside" "exit" "interface lan1" "no ip nat inside" >/dev/null
 check "removing it removes every table" sh -c '! docker exec fw6-go nft list tables | grep -q bgprouter'
 check "go-router log: no errors" sh -c '! docker logs fw6-go 2>&1 | grep -E "level=ERROR"'
 docker compose -f compose6.yml down >/dev/null 2>&1

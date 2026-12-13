@@ -1,0 +1,246 @@
+package main
+
+// IOS grammar and rendering for NAT and the standard access lists it uses.
+
+import (
+	"fmt"
+	"net/netip"
+	"slices"
+	"strconv"
+	"strings"
+)
+
+func (b *iosB) accessList(name string) *AccessList {
+	f := b.fw()
+	for i := range f.AccessLists {
+		if f.AccessLists[i].Name == name {
+			return &f.AccessLists[i]
+		}
+	}
+	f.AccessLists = append(f.AccessLists, AccessList{Name: name})
+	return &f.AccessLists[len(f.AccessLists)-1]
+}
+
+func numberedACL(name string) bool {
+	n, err := strconv.Atoi(name)
+	return err == nil && n >= 1 && n <= 99 && strconv.Itoa(n) == name
+}
+
+// aclSource reads "any", "host A", "A" or "A WILDCARD".
+func aclSource(t []string) (string, error) {
+	switch {
+	case t[0] == "any":
+		return "any", nil
+	case t[0] == "host":
+		return t[1] + "/32", nil
+	case len(t) == 1:
+		return t[0] + "/32", nil
+	}
+	w := netip.MustParseAddr(t[1]).As4()
+	mask := uint32(w[0])<<24 | uint32(w[1])<<16 | uint32(w[2])<<8 | uint32(w[3])
+	bits := 32
+	for ; mask&1 == 1; mask >>= 1 {
+		bits--
+	}
+	if mask != 0 {
+		return "", fmt.Errorf("wildcard %s is not supported: its ones must be contiguous at the end", t[1])
+	}
+	return netip.PrefixFrom(netip.MustParseAddr(t[0]), bits).Masked().String(), nil
+}
+
+// aclEntry is permit|deny followed by a source; name says which list the line is in.
+func aclEntry(name func(b *iosB, t []string) string, at int) []*cliNode {
+	set := func(b *iosB, t []string) error {
+		src, err := aclSource(t[at+1:])
+		if err != nil {
+			return err
+		}
+		l := b.accessList(name(b, t))
+		l.Entries = append(l.Entries, ACLEntry{Action: t[at], Source: src})
+		return nil
+	}
+	var out []*cliNode
+	for _, action := range []string{"permit", "deny"} {
+		out = append(out, kw(action, "Specify packets to "+action,
+			kw("any", "Any source host").set(set).many(),
+			kw("host", "A single host address", param("A.B.C.D", "Host address").set(set).many()),
+			param("A.B.C.D", "Address to match",
+				param("A.B.C.D", "Wildcard bits").set(set).many()).set(set).many()))
+	}
+	return out
+}
+
+// natGrammar is what goes under "ip nat" in global configuration.
+func natGrammar() *cliNode {
+	pool := func(b *iosB, t []string) error {
+		p := NATPool{Name: t[3], Start: t[4], End: t[5], Length: atoi(t[7])}
+		if t[6] == "netmask" {
+			mask := netip.MustParseAddr(t[7])
+			p.Length = maskBits(mask)
+			if m := ^uint32(0) << (32 - p.Length); m != addrToU32(mask) {
+				return fmt.Errorf("bad network mask %s", t[7])
+			}
+		}
+		if _, err := poolAddrs(p); err != nil {
+			return err
+		}
+		f := b.fw()
+		f.NATPools = append(slices.DeleteFunc(f.NATPools, func(x NATPool) bool { return x.Name == p.Name }), p)
+		return nil
+	}
+	list := func(b *iosB, t []string) error {
+		// ip nat inside source list NAME interface|pool X overload
+		r := SourceNAT{List: t[5]}
+		if t[6] == "interface" {
+			r.Interface = t[7]
+		} else {
+			r.Pool = t[7]
+		}
+		f := b.fw()
+		f.SourceNAT = append(slices.DeleteFunc(f.SourceNAT, func(x SourceNAT) bool { return x.List == r.List }), r)
+		return nil
+	}
+	oneToOne := func(b *iosB, t []string) error {
+		// ip nat inside source static LOCAL GLOBAL
+		b.fw().PortForwards = append(b.fw().PortForwards, StaticNAT{To: t[5], Glob: t[6]})
+		return nil
+	}
+	portFwd := func(b *iosB, t []string) error {
+		// ip nat inside source static PROTO LOCAL LPORT (interface IF | GLOBAL) GPORT [extendable]
+		s := StaticNAT{Proto: t[5], To: netip.AddrPortFrom(netip.MustParseAddr(t[6]), uint16(atoi(t[7]))).String()}
+		if t[8] == "interface" {
+			s.In, s.DPort = t[9], atoi(t[10])
+		} else {
+			s.Glob, s.DPort = t[8], atoi(t[9])
+		}
+		b.fw().PortForwards = append(b.fw().PortForwards, s)
+		return nil
+	}
+	static := func(proto string) *cliNode {
+		gport := func() *cliNode {
+			return param("<1-65535>", "Global (outside) port",
+				kw("extendable", "Accepted for IOS compatibility").set(portFwd).many()).set(portFwd).many()
+		}
+		return kw(proto, strings.ToUpper(proto)+" port translation",
+			param("A.B.C.D", "Inside local address",
+				param("<1-65535>", "Inside local port",
+					kw("interface", "Use an outside interface's address", interfaceParam("Interface name", gport())),
+					param("A.B.C.D", "Inside global address", gport()),
+				)))
+	}
+	overload := func() *cliNode {
+		return kw("overload", "Share the address between many inside hosts by port").set(list).many().key(6)
+	}
+	return kw("nat", "NAT configuration commands",
+		kw("pool", "Define a pool of addresses",
+			param("WORD", "Pool name",
+				param("A.B.C.D", "Start IP address",
+					param("A.B.C.D", "End IP address",
+						kw("netmask", "Specify the network mask", param("A.B.C.D", "Network mask").set(pool).key(4)),
+						kw("prefix-length", "Specify the prefix length", param("<1-32>", "Prefix length").set(pool).key(4)),
+					)))),
+		kw("inside", "Inside address translation",
+			kw("source", "Source address translation",
+				kw("list", "Translate sources an access list permits",
+					param("WORD", "Access list number or name",
+						kw("interface", "Use an interface's address", interfaceParam("Interface name", overload())),
+						kw("pool", "Use an address pool", param("WORD", "Pool name", overload())),
+					)),
+				kw("static", "Fixed translation",
+					static("tcp"), static("udp"),
+					param("A.B.C.D", "Inside local address",
+						param("A.B.C.D", "Inside global address").set(oneToOne).many())))),
+	)
+}
+
+// nat66Grammar is the global "nat66" command.
+func nat66Grammar() *cliNode {
+	prefix := func(b *iosB, t []string) error {
+		p := NAT66Prefix{Inside: t[3], Outside: t[5]}
+		if netip.MustParsePrefix(p.Inside).Bits() != netip.MustParsePrefix(p.Outside).Bits() {
+			return fmt.Errorf("the inside and outside prefixes must have the same length")
+		}
+		b.fw().NAT66 = append(b.fw().NAT66, p)
+		return nil
+	}
+	return kw("nat66", "IPv6-to-IPv6 prefix translation",
+		kw("prefix", "Translate between two prefixes",
+			kw("inside", "Prefix used inside", param("X:X::X/M", "Inside prefix",
+				kw("outside", "Prefix seen outside", param("X:X::X/M", "Outside prefix").set(prefix).many())))))
+}
+
+// accessListGrammar is the global numbered "access-list" command.
+func accessListGrammar() *cliNode {
+	return kw("access-list", "Add a standard access list entry",
+		param("<1-99>", "Standard access list number", aclEntry(func(_ *iosB, t []string) string { return t[1] }, 2)...))
+}
+
+// namedACLGrammar is "ip access-list standard NAME" and its sub-mode.
+func namedACLGrammar() (global, sub *cliNode) {
+	global = kw("access-list", "Named access list",
+		kw("standard", "Standard access list",
+			param("WORD", "Access list name").enter(modeACL).set(func(b *iosB, t []string) error {
+				b.acl = t[3]
+				b.accessList(b.acl)
+				return nil
+			})))
+	sub = kw("", "", aclEntry(func(b *iosB, _ []string) string { return b.acl }, 0)...)
+	return global, sub
+}
+
+// aclSourceText is the IOS spelling of an access list source.
+func aclSourceText(s string) string {
+	p, err := netip.ParsePrefix(s)
+	switch {
+	case err != nil:
+		return s
+	case p.Bits() == 32:
+		return p.Addr().String()
+	}
+	w := ^uint32(0) >> p.Bits()
+	return p.Addr().String() + " " + netip.AddrFrom4([4]byte{byte(w >> 24), byte(w >> 16), byte(w >> 8), byte(w)}).String()
+}
+
+// renderNAT writes the access lists and NAT statements.
+func renderNAT(f *FirewallConfig, w func(int, string, ...any), sep func()) {
+	for _, l := range f.AccessLists {
+		if numberedACL(l.Name) {
+			for _, e := range l.Entries {
+				w(0, "access-list %s %s %s", l.Name, e.Action, aclSourceText(e.Source))
+			}
+			continue
+		}
+		w(0, "ip access-list standard %s", l.Name)
+		for _, e := range l.Entries {
+			w(1, "%s %s", e.Action, aclSourceText(e.Source))
+		}
+	}
+	if len(f.AccessLists) > 0 {
+		sep()
+	}
+	for _, p := range f.NATPools {
+		w(0, "ip nat pool %s %s %s prefix-length %d", p.Name, p.Start, p.End, p.Length)
+	}
+	for _, r := range f.SourceNAT {
+		kind, name := "interface", r.Interface
+		if r.Pool != "" {
+			kind, name = "pool", r.Pool
+		}
+		w(0, "ip nat inside source list %s %s %s overload", r.List, kind, name)
+	}
+	for _, s := range f.PortForwards {
+		if s.Proto == "" {
+			w(0, "ip nat inside source static %s %s", s.To, s.Glob)
+			continue
+		}
+		to := netip.MustParseAddrPort(s.To)
+		outside := s.Glob
+		if s.In != "" {
+			outside = "interface " + s.In
+		}
+		w(0, "ip nat inside source static %s %s %d %s %d", s.Proto, to.Addr(), to.Port(), outside, s.DPort)
+	}
+	for _, p := range f.NAT66 {
+		w(0, "nat66 prefix inside %s outside %s", p.Inside, p.Outside)
+	}
+}

@@ -37,6 +37,7 @@ const (
 	modeEVPN     = "config-evpn"
 	modeVNI      = "config-evpn-vni"
 	modeFW       = "config-fw"
+	modeACL      = "config-std-nacl"
 	modeVRF      = "config-vrf"
 	modeBGPVRF   = "config-router-af-vrf"
 	modeBFD      = "config-bfd"
@@ -47,7 +48,7 @@ const (
 var modePrompt = map[string]string{
 	modeGlobal: "config", modeIf: "config-if", modeBGP: "config-router", modeBGPAF: "config-router-af",
 	modeOSPF: "config-router", modeOSPF6: "config-rtr", modeISIS: "config-router", modeDHCPPool: "dhcp-config", modeDHCP6Pool: "dhcp6-config",
-	modeEVPN: "config-evpn", modeVNI: "config-evpn-vni", modeFW: "config-fw",
+	modeEVPN: "config-evpn", modeVNI: "config-evpn-vni", modeFW: "config-fw", modeACL: "config-std-nacl",
 	modeVRF: "config-vrf", modeBGPVRF: "config-router-af",
 	modeBFD: "bfd", modeBFDPeer: "bfd-peer", modeBFDProf: "bfd-profile", modeVLAN: "config-vlan",
 }
@@ -57,6 +58,7 @@ type iosB struct {
 	c *Config
 
 	iface     string                     // current "interface"
+	acl       string                     // current "ip access-list standard"
 	groups    map[string]*NeighborConfig // BGP peer groups
 	listenLim int                        // bgp listen limit
 	bgpAF     string                     // current address family (ipv4, ipv6, evpn)
@@ -522,56 +524,6 @@ func buildIOSGrammar() map[string]*cliNode {
 		return param("X:X::X/M", "IPv6 prefix",
 			param("X:X::X", "IPv6 address of next-hop", dist(4+o), bfdNode()).set(ipRoute).many().key(4+o))
 	}
-	portFwd := func(b *iosB, t []string) error {
-		// ip nat inside source static PROTO LOCAL LPORT (interface IF | any) GPORT
-		pf := FWPortFwd{Proto: t[5], To: netip.AddrPortFrom(netip.MustParseAddr(t[6]), uint16(atoi(t[7]))).String()}
-		if t[8] == "interface" {
-			pf.In, pf.DPort = t[9], atoi(t[10])
-		} else {
-			pf.DPort = atoi(t[9])
-		}
-		b.fw().PortForwards = append(b.fw().PortForwards, pf)
-		return nil
-	}
-	natStatic := func(proto string) *cliNode {
-		gport := func() *cliNode { return param("<1-65535>", "Global (outside) port").set(portFwd).many() }
-		return kw(proto, strings.ToUpper(proto)+" port translation",
-			param("A.B.C.D", "Inside local address",
-				param("<1-65535>", "Inside local port",
-					kw("interface", "Outside interface", interfaceParam("Interface name", gport())),
-					kw("any", "Any outside interface", gport()),
-				)))
-	}
-	masq := func(b *iosB, t []string) error {
-		m := FWMasquerade{}
-		for i := 3; i+1 < len(t); i += 2 {
-			switch t[i] {
-			case "source":
-				m.Src = t[i+1]
-			case "out":
-				m.Out = t[i+1]
-			case "out-not":
-				m.OutNot = t[i+1]
-			}
-		}
-		b.fw().Masquerade = append(b.fw().Masquerade, m)
-		return nil
-	}
-	natStatic6 := func(proto string) *cliNode {
-		gport := func() *cliNode { return param("<1-65535>", "Global (outside) port").set(portFwd).many() }
-		return kw(proto, strings.ToUpper(proto)+" port translation",
-			param("X:X::X", "Inside local address",
-				param("<1-65535>", "Inside local port",
-					kw("interface", "Outside interface", interfaceParam("Interface name", gport())),
-					kw("any", "Any address of this router", gport()),
-				)))
-	}
-	masqOut := func() []*cliNode {
-		return []*cliNode{
-			kw("out", "Only when leaving through this interface", interfaceParam("Interface").set(masq).many()),
-			kw("out-not", "When leaving through any interface but this one", interfaceParam("Interface").set(masq).many()),
-		}
-	}
 	nameServer := param("A.B.C.D", "Domain server address").set(func(b *iosB, t []string) error {
 		b.nameServers = appendUnique(b.nameServers, t[len(t)-1])
 		return nil
@@ -579,7 +531,11 @@ func buildIOSGrammar() map[string]*cliNode {
 	nameServer6 := param("X:X::X", "Domain server address").set(nameServer.apply).many()
 	nameServer.children = []*cliNode{nameServer, nameServer6}
 	nameServer6.children = nameServer.children
+	namedACL, aclSub := namedACLGrammar()
+	g[modeACL] = aclSub
 	g[modeGlobal] = kw("", "",
+		accessListGrammar(),
+		nat66Grammar(),
 		kw("hostname", "Set system's network name",
 			param("WORD", "This system's network name").set(func(b *iosB, t []string) error { b.c.Hostname = t[1]; return nil })),
 		kw("service", "Modify use of network based services",
@@ -693,14 +649,8 @@ func buildIOSGrammar() map[string]*cliNode {
 						return nil
 					})),
 			),
-			kw("nat", "NAT configuration commands",
-				kw("inside", "Inside address translation",
-					kw("source", "Source address translation",
-						kw("static", "Static NAT (port forward)", natStatic("tcp"), natStatic("udp")))),
-				kw("masquerade", "Translate source addresses to the outgoing interface's address",
-					append([]*cliNode{kw("source", "Only these sources", param("A.B.C.D/M", "Source prefix", masqOut()...).set(masq).many())}, masqOut()...)...).
-					set(masq).many(),
-			),
+			natGrammar(),
+			namedACL,
 			kw("ssh", "Configure SSH server",
 				kw("server", "Enable the SSH server").set(func(b *iosB, _ []string) error { b.sshOn = true; b.ssh(); return nil }),
 				kw("port", "SSH port (default 22)",
@@ -731,13 +681,6 @@ func buildIOSGrammar() map[string]*cliNode {
 					}))),
 		),
 		kw("ipv6", "Global IPv6 configuration commands", dhcp6Global(),
-			kw("nat", "IPv6 NAT configuration commands",
-				kw("inside", "Inside address translation",
-					kw("source", "Source address translation",
-						kw("static", "Static NAT (port forward)", natStatic6("tcp"), natStatic6("udp")))),
-				kw("masquerade", "Translate source addresses to the outgoing interface's address",
-					kw("source", "Only these sources", param("X:X::X/M", "Source prefix",
-						append([]*cliNode(nil), masqOut()...)...).set(masq).many()))),
 			kw("unicast-routing", "Enable unicast routing").negatable().set(func(b *iosB, t []string) error {
 				v := t[0] != "no"
 				b.c.IPForwarding = &v
@@ -867,6 +810,15 @@ func buildIOSGrammar() map[string]*cliNode {
 	}
 	g[modeIf] = kw("", "",
 		greGrammar(),
+		kw("nat66", "IPv6 prefix translation on this interface",
+			kw("inside", "Inside interface").set(func(b *iosB, _ []string) error {
+				b.fw().NAT66Inside = appendUnique(b.fw().NAT66Inside, b.iface)
+				return nil
+			}),
+			kw("outside", "Outside interface").set(func(b *iosB, _ []string) error {
+				b.fw().NAT66Outside = appendUnique(b.fw().NAT66Outside, b.iface)
+				return nil
+			})),
 		kw("vrf", "VPN Routing/Forwarding parameters on the interface",
 			kw("forwarding", "Configure forwarding table",
 				param("WORD", "VRF name").set(func(b *iosB, t []string) error {
@@ -912,7 +864,7 @@ func buildIOSGrammar() map[string]*cliNode {
 				).set(dhcpClient),
 			),
 			kw("nat", "NAT interface commands",
-				kw("inside", "Inside interface (LAN: trusted, translated)").set(natSide(true)),
+				kw("inside", "Inside interface (LAN: trusted)").set(natSide(true)),
 				kw("outside", "Outside interface (WAN: unsolicited traffic dropped)").set(natSide(false)),
 			),
 			kw("ospf", "OSPF interface commands",
@@ -2435,6 +2387,12 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 		for _, l := range f.WAN {
 			add(l, "ip nat outside")
 		}
+		for _, l := range f.NAT66Inside {
+			add(l, "nat66 inside")
+		}
+		for _, l := range f.NAT66Outside {
+			add(l, "nat66 outside")
+		}
 	}
 	if pc := c.PIM; pc != nil {
 		for _, i := range pc.Interfaces {
@@ -2992,30 +2950,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 
 	// NAT and firewall
 	if f := c.Firewall; f != nil {
-		for _, pf := range f.PortForwards {
-			to := netip.MustParseAddrPort(pf.To)
-			out := "any"
-			if pf.In != "" {
-				out = "interface " + pf.In
-			}
-			w(0, "%s nat inside source static %s %s %d %s %d", ipWord(to.Addr()), pf.Proto, to.Addr(), to.Port(), out, pf.DPort)
-		}
-		for _, m := range f.Masquerade {
-			line := "ip nat masquerade"
-			if p, err := netip.ParsePrefix(m.Src); err == nil && p.Addr().Is6() {
-				line = "ipv6 nat masquerade"
-			}
-			if m.Src != "" {
-				line += " source " + m.Src
-			}
-			if m.Out != "" {
-				line += " out " + m.Out
-			}
-			if m.OutNot != "" {
-				line += " out-not " + m.OutNot
-			}
-			w(0, "%s", line)
-		}
+		renderNAT(f, w, sep)
 		if f.InputPolicy != "" || f.ForwardPolicy != "" || f.MSSClamp || len(f.Rules) > 0 {
 			w(0, "firewall")
 			if f.InputPolicy != "" {
@@ -3047,7 +2982,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 				w(1, "%s", line)
 			}
 		}
-		if len(f.PortForwards) > 0 || len(f.Masquerade) > 0 || f.InputPolicy != "" || f.ForwardPolicy != "" || f.MSSClamp || len(f.Rules) > 0 {
+		if len(f.SourceNAT)+len(f.NATPools)+len(f.PortForwards)+len(f.NAT66) > 0 || f.InputPolicy != "" || f.ForwardPolicy != "" || f.MSSClamp || len(f.Rules) > 0 {
 			sep()
 		}
 	}
