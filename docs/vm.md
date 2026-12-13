@@ -29,6 +29,45 @@ From PowerShell (the script asks for elevation; `-ExtraNics N` adds private-swit
 vmconnect localhost bgprouter
 ```
 
+### Two linked VMs
+
+```powershell
+.\vm\make-vm.ps1 -Pair            # bgprouter-1 and bgprouter-2
+```
+
+Each VM has `eth0` (`GigabitEthernet0/0/0`) on `-Switch` and `eth1` (`GigabitEthernet0/0/1`)
+on the private switch `bgprouter-link`. The script prints the commands that address the link.
+
+### Capturing the link between a pair
+
+Inside either VM, log in as `linux` and capture on `eth1`:
+
+```sh
+tcpdump -ni eth1
+tcpdump -ni eth1 -w /tmp/link.pcap    # save for Wireshark
+```
+
+To capture with Wireshark on the Windows host (it needs Npcap), create the pair with
+`-Capture`, then open `vEthernet (bgprouter-link)`:
+
+```powershell
+.\vm\make-vm.ps1 -Pair -Capture
+```
+
+A private switch gives the host no adapter, so `-Capture` makes the switch Internal and
+mirrors `eth1` of `bgprouter-1` to the host. It also unbinds everything except Npcap from the
+host adapter, so that Windows does not send DHCP or discovery traffic onto the link. The
+link is then less isolated than a private one: the host is attached to it. If you install
+Npcap after creating the pair, check that it is enabled on the adapter.
+
+Running `-Pair` again without `-Capture` makes the switch private again. Like any second run
+it needs `-Replace`, which erases both VMs' disks, so save their configurations first.
+
+| Symptom | Cause |
+|---|---|
+| DHCP, or UDP port 3702, from a `169.254.x.x` address | Windows itself: the host adapter still has its IP bindings (see `Get-NetAdapterBinding`) |
+| Nothing from the VMs in Wireshark | Ping across the link while capturing; if `tcpdump` in a VM sees it, the mirroring is off (`Get-VMNetworkAdapter -VMName bgprouter-1 -Name eth1` shows `PortMirroringMode`) |
+
 Add more network adapters in Hyper-V for routed interfaces (`GigabitEthernet0/0/N` is the
 kernel's `ethN`). Physical ports are brought up at boot with no IPv4 address: nothing gets an
 address until the router configuration says so. For an uplink that uses DHCP:
