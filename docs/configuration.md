@@ -280,6 +280,13 @@ router bgp 65001
   redistribute connected|static|ospf|isis|dhcp [route-map NAME]
  exit-address-family
  !
+ address-family mdns
+  rd 65000:10
+   interface eth1
+   neighbor all activate
+  exit
+ exit-address-family
+ !
  address-family ipv4 vrf NAME | ipv6 vrf NAME
   neighbor 10.200.1.2 remote-as 65100   ! CE neighbors; active in the AFs they appear in
   network ...
@@ -1126,52 +1133,105 @@ are configured as in IOS and described in [layer2.md](layer2.md): `vlan N`,
 
 ## IPv4 and IPv6 multicast DNS reflection
 
-Reflection is off by default. Use a route distinguisher (RD) to group trusted
-links that should discover each other's printers, speakers or other services.
+Under `router bgp`, enter `address-family mdns` and create a separate
+`rd ASN:NN` or `rd A.B.C.D:NN` block for each discovery group. Both IP
+versions are enabled together. Reflection is off by default. The CLI
+uses BGP address-family configuration and the wire protocol uses the
+[private MDNS2 extension](operations.md#mdns-reflection).
+
+### Three-router mDNS example
+
+R1 connects two local LANs to R3's LAN through R2. The point-to-point
+links carry IPv4 BGP sessions. Both multicast families use those sessions.
+These examples configure discovery only. Ensure separate routing and
+firewall policies allow access to the advertised services.
+
+**R1**
 
 ```text
-ip mdns 65000:10 interface eth1
-ip mdns 65000:10 interface eth2
-ip mdns 65000:10 peer 192.0.2.2
+hostname R1
+router-id 1.1.1.1
+interface eth0
+ ip address 192.0.2.1 255.255.255.252
+interface eth1
+ ip address 10.1.1.1 255.255.255.0
+ ipv6 address 2001:db8:11::1/64
+interface eth2
+ ip address 10.1.2.1 255.255.255.0
+ ipv6 address 2001:db8:12::1/64
+router bgp 65001
+ neighbor 192.0.2.2 remote-as 65002
+ address-family mdns
+  rd 65000:10
+   interface eth1
+   interface eth2
+   neighbor all activate
+  exit
+ exit-address-family
+end
 ```
 
-Omit the peer line for local reflection only. For remote discovery, configure
-the peer as a static BGP neighbor in the default instance. On 192.0.2.2,
-assuming this router is 192.0.2.1, add the reciprocal policy.
+**R2 (transit only)**
 
 ```text
-ip mdns 65000:10 interface eth3
-ip mdns 65000:10 peer 192.0.2.1
+hostname R2
+router-id 2.2.2.2
+interface eth0
+ ip address 192.0.2.2 255.255.255.252
+interface eth1
+ ip address 192.0.2.5 255.255.255.252
+router bgp 65002
+ neighbor 192.0.2.1 remote-as 65001
+ neighbor 192.0.2.6 remote-as 65003
+ address-family mdns
+  rd 65000:10
+   neighbor all activate
+  exit
+ exit-address-family
+end
 ```
 
-The first example corresponds to this JSON field.
-
-```json
-"mdns": [{"rd":"65000:10","interfaces":["eth1","eth2"],"peers":["192.0.2.2"]}]
-```
-
-To share the same RD across **all** capable BGP connections, use this
-configuration on each participating router.
+**R3**
 
 ```text
-ip mdns 65000:10 interface eth1
-ip mdns 65000:10 peer all
+hostname R3
+router-id 3.3.3.3
+interface eth0
+ ip address 192.0.2.6 255.255.255.252
+interface eth1
+ ip address 10.3.1.1 255.255.255.0
+ ipv6 address 2001:db8:31::1/64
+router bgp 65003
+ neighbor 192.0.2.5 remote-as 65002
+ address-family mdns
+  rd 65000:10
+   interface eth1
+   neighbor all activate
+  exit
+ exit-address-family
+end
 ```
 
-On a transit router, configure just `ip mdns 65000:10 peer all`
-(JSON `{"rd":"65000:10","peers":["all"]}`). Each hop must participate.
-This enables import, export and onward forwarding across iBGP, eBGP,
-dynamic neighbors, direct mesh sessions and VRF speakers, regardless of
-BGP transport family. **This crosses VRF and AS boundaries** and includes
-future peers. Use it only when every peer is trusted for that RD.
-Ordinary BGP route filters do not filter mDNS. Leave the RD unconfigured
-on routers that should never accept or relay its traffic.
+### mDNS policy options
 
-Use either `all` or explicit neighbor addresses per RD. Explicit peers
-remain one-hop only in the default BGP instance. Without `all`, each RD
-needs at least one local default-VRF interface and one other member.
-Each interface belongs to just one group. A peer may join multiple groups.
-Membership allows both import and export of **all** multicast queries and
-answers on that RD. Use separate RDs for separate trust domains. An RD
-does not create a VRF, install routes or grant access to the services.
-Avoid redundant paths between links. See [operations](operations.md#mdns-reflection).
+- For local reflection only, list two or more default-VRF interfaces
+  under an RD and omit neighbors. A BGP configuration is still required.
+- To limit R1 to one neighbor, replace `neighbor all activate` with
+  `neighbor 192.0.2.2 activate`. Repeat for other static neighbors in
+  the default BGP instance. Explicit membership delivers imports locally
+  only. Use matching RDs at both ends.
+- For transit, use `neighbor all activate` without any interfaces.
+  Never mix `all` and explicit addresses in one RD.
+- Use `no interface eth2` or `no neighbor all activate` inside an RD to
+  remove a member. Use `no rd 65000:10` inside the family to remove a
+  group or `no address-family mdns` under BGP to remove all groups.
+- The top-level JSON field for R1 is
+  `"mdns":[{"rd":"65000:10","interfaces":["eth1","eth2"],"peers":["all"]}]`.
+  Replace old global reflection commands with the BGP blocks shown above.
+
+`neighbor all activate` enables import, export and onward forwarding
+across iBGP, eBGP, dynamic neighbors, direct mesh sessions and VRF speakers.
+**This crosses VRF and AS boundaries** and includes future capable peers.
+Ordinary BGP route filters do not filter mDNS. Each interface belongs to
+one RD. A neighbor may join multiple RDs. Each RD shares all multicast
+queries and answers within that group. Avoid redundant reflection paths.

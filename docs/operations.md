@@ -283,7 +283,7 @@ capability. Keep the direct WireGuard mesh capability on a different code
 Type 241 messages contain an eight-byte RD, one control byte and up to
 4068 bytes of DNS. Bit 7 selects IPv6 when set. Bits 0 through 6 carry the
 remaining BGP hop budget (15 on first transmission, zero for local
-delivery only). With `peer all`, a router sends to every other negotiated
+delivery only). With `neighbor all activate`, a router sends to every other negotiated
 session except the incoming peer. Explicit address policies deliver
 imports locally only. There is no route advertisement or replay.
 Use trusted, protected sessions because discovery reveals service details

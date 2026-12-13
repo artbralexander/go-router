@@ -29,6 +29,8 @@ const (
 	modeGlobal   = "config"
 	modeIf       = "config-if"
 	modeBGP      = "config-router-bgp"
+	modeMDNS     = "config-router-mdns"
+	modeMDNSRD   = "config-router-mdns-rd"
 	modeBGPAF    = "config-router-af"
 	modeOSPF     = "config-router-ospf"
 	modeISIS     = "config-router-isis"
@@ -46,6 +48,7 @@ const (
 )
 
 var modePrompt = map[string]string{
+	modeMDNS: "config-router-af", modeMDNSRD: "config-router-af-rd",
 	modeGlobal: "config", modeIf: "config-if", modeBGP: "config-router", modeBGPAF: "config-router-af",
 	modeOSPF: "config-router", modeOSPF6: "config-rtr", modeISIS: "config-router", modeDHCPPool: "dhcp-config", modeDHCP6Pool: "dhcp6-config",
 	modeEVPN: "config-evpn", modeVNI: "config-evpn-vni", modeFW: "config-fw", modeACL: "config-std-nacl",
@@ -84,7 +87,8 @@ type iosB struct {
 	rmName string // current route-map
 	rmIdx  int
 
-	vrf        int    // current "vrf definition" index
+	vrf        int // current "vrf definition" index
+	mdnsRD     string
 	bgpVRF     string // current "address-family ipv4|ipv6 vrf NAME"
 	vrfDefined map[string]bool
 
@@ -604,9 +608,6 @@ func buildIOSGrammar() map[string]*cliNode {
 				kw("vrf", "Configure static route for a VPN Routing/Forwarding instance",
 					param("WORD", "VPN Routing/Forwarding instance name", v4routes(2)...)))...),
 			kw("name-server", "Specify address of name server to use", nameServer, nameServer6),
-			kw("mdns", "Reflect multicast DNS", param("RD", "Reflection group route distinguisher",
-				kw("interface", "Local link", interfaceParam("Interface").set(mdnsMember).many()),
-				kw("peer", "Trusted BGP neighbor", param("ADDRESS", "Neighbor address or all").set(mdnsMember).many()))),
 			kw("domain", "IP DNS Resolver",
 				kw("name", "Define the default domain name",
 					param("WORD", "Default domain name").set(func(b *iosB, t []string) error { b.domain = t[3]; return nil }))),
@@ -1375,6 +1376,7 @@ func buildIOSGrammar() map[string]*cliNode {
 		kw("neighbor", "Specify a neighbor router", append(addrParam("Neighbor address", nil, neighborCmds()...),
 			param("PEER-GROUP", "Peer-group name", neighborCmds()...))...),
 		kw("address-family", "Enter Address Family command mode",
+			kw("mdns", "IPv4 and IPv6 multicast DNS").enter(modeMDNS).set(func(*iosB, []string) error { return nil }),
 			kw("ipv4", "Address family", kw("unicast", "Address Family modifier").enter(modeBGPAF).set(af("ipv4")),
 				kw("multicast", "Address Family modifier").enter(modeBGPAF).set(af("ipv4-multicast")), afVRF("ipv4")).enter(modeBGPAF).set(af("ipv4")),
 			kw("ipv6", "Address family", kw("unicast", "Address Family modifier").enter(modeBGPAF).set(af("ipv6")),
@@ -1401,6 +1403,18 @@ func buildIOSGrammar() map[string]*cliNode {
 			return nil
 		}).many()),
 	}, afNeighbor...)
+	g[modeMDNS] = kw("", "", kw("rd", "Discovery group route distinguisher",
+		param("RD", "ASN:NN or A.B.C.D:NN").enter(modeMDNSRD).set(func(b *iosB, t []string) error {
+			if _, err := parseRD(t[1]); err != nil {
+				return err
+			}
+			b.mdnsRD = t[1]
+			return nil
+		})))
+	g[modeMDNSRD] = kw("", "",
+		kw("interface", "Reflect on this local link", interfaceParam("Interface name").set(mdnsMember).many()),
+		kw("neighbor", "Share discovery over BGP", param("ADDRESS", "Neighbor address or all",
+			kw("activate", "Enable import and export").set(mdnsMember).many())))
 	g[modeBGPAF] = kw("", "", kw("neighbor", "Specify a neighbor router", append(addrParam("Neighbor address", nil, meshAF...), param("PEER-GROUP", "Peer-group name", meshAF...))...))
 	g[modeBGPAF].children = append(g[modeBGPAF].children, networkNodes()...)
 	g[modeBGPAF].children = append(g[modeBGPAF].children, redist()...)
@@ -2236,14 +2250,6 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 	sep()
 
 	// DNS
-	for _, g := range c.MDNS {
-		for _, n := range g.Interfaces {
-			w(0, "ip mdns %s interface %s", g.RD, n)
-		}
-		for _, n := range g.Peers {
-			w(0, "ip mdns %s peer %s", g.RD, n)
-		}
-	}
 	if d := c.DNS; d != nil {
 		w(0, "ip dns server")
 		for _, l := range d.Listen {
@@ -2715,6 +2721,21 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 			w(1, "exit-address-family")
 		}
 		renderVRFBGP(w, c.VRFs)
+		if len(c.MDNS) > 0 {
+			w(1, "!")
+			w(1, "address-family mdns")
+			for _, g := range c.MDNS {
+				w(2, "rd %s", g.RD)
+				for _, n := range g.Interfaces {
+					w(3, "interface %s", n)
+				}
+				for _, n := range g.Peers {
+					w(3, "neighbor %s activate", n)
+				}
+				w(2, "exit")
+			}
+			w(1, "exit-address-family")
+		}
 		sep()
 	}
 	if o := c.OSPF6; o != nil {

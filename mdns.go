@@ -28,18 +28,18 @@ type MDNSGroup struct {
 
 func mdnsMember(b *iosB, t []string) error {
 	for i := range b.c.MDNS {
-		if b.c.MDNS[i].RD == t[2] {
+		if b.c.MDNS[i].RD == b.mdnsRD {
 			return b.c.MDNS[i].add(t)
 		}
 	}
-	b.c.MDNS = append(b.c.MDNS, MDNSGroup{RD: t[2]})
+	b.c.MDNS = append(b.c.MDNS, MDNSGroup{RD: b.mdnsRD})
 	return b.c.MDNS[len(b.c.MDNS)-1].add(t)
 }
 func (g *MDNSGroup) add(t []string) error {
-	if t[3] == "interface" {
-		g.Interfaces = appendUnique(g.Interfaces, t[4])
+	if t[0] == "interface" {
+		g.Interfaces = appendUnique(g.Interfaces, t[1])
 	} else {
-		g.Peers = appendUnique(g.Peers, t[4])
+		g.Peers = appendUnique(g.Peers, t[1])
 	}
 	return nil
 }
@@ -47,6 +47,9 @@ func (g *MDNSGroup) add(t []string) error {
 func (g MDNSGroup) all() bool { return len(g.Peers) == 1 && g.Peers[0] == "all" }
 
 func validateMDNS(c *Config) error {
+	if len(c.MDNS) > 0 && c.BGP == nil {
+		return fmt.Errorf("address-family mdns requires router bgp")
+	}
 	seen := map[routeDist]bool{}
 	links := map[string]bool{}
 	for _, g := range c.MDNS {
@@ -55,7 +58,7 @@ func validateMDNS(c *Config) error {
 			return err
 		}
 		if seen[rd] || (!g.all() && (len(g.Interfaces) == 0 || len(g.Interfaces)+len(g.Peers) < 2)) {
-			return fmt.Errorf("RD %s must be unique and have peer all or a local interface and another member", g.RD)
+			return fmt.Errorf("RD %s must be unique and have neighbor all activate or a local interface and another member", g.RD)
 		}
 		seen[rd] = true
 		for _, n := range g.Interfaces {
@@ -65,15 +68,12 @@ func validateMDNS(c *Config) error {
 			links[n] = true
 		}
 		if g.all() {
-			if c.BGP == nil {
-				return fmt.Errorf("peer all requires BGP")
-			}
 			continue
 		}
 		peers := map[netip.Addr]bool{}
 		for _, s := range g.Peers {
 			a, err := netip.ParseAddr(s)
-			if err != nil || peers[a] || c.BGP == nil || !slices.ContainsFunc(c.BGP.Neighbors, func(n NeighborConfig) bool { p, e := netip.ParseAddr(n.Address); return e == nil && p == a }) {
+			if err != nil || peers[a] || !slices.ContainsFunc(c.BGP.Neighbors, func(n NeighborConfig) bool { p, e := netip.ParseAddr(n.Address); return e == nil && p == a }) {
 				return fmt.Errorf("need a unique configured BGP neighbor, got %q", s)
 			}
 			peers[a] = true

@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"reflect"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -186,18 +187,18 @@ func TestMDNSKernel(t *testing.T) {
 
 func TestCLIMDNS(t *testing.T) {
 	f, c, out := newFakeRouter(t)
-	got := configure(t, c, out, "ip mdns 65000:1 interface eth1", "ip mdns 65000:1 interface eth2", "ip mdns 65000:1 interface eth3", "no ip mdns 65000:1 interface eth2", "end")
+	got := configure(t, c, out, "router bgp 65001", "address-family mdns", "rd 65000:1", "interface eth1", "interface eth2", "interface eth3", "no interface eth2", "neighbor all activate", "exit", "exit-address-family", "end")
 	if len(f.posted) == 0 {
 		t.Fatal(got)
 	}
 	cfg, err := parseIOS(f.posted[len(f.posted)-1])
-	if err != nil || len(cfg.MDNS) != 1 || !reflect.DeepEqual(cfg.MDNS[0].Interfaces, []string{"eth1", "eth3"}) {
+	if err != nil || len(cfg.MDNS) != 1 || !cfg.MDNS[0].all() || !reflect.DeepEqual(cfg.MDNS[0].Interfaces, []string{"eth1", "eth3"}) {
 		t.Fatalf("%v: %s", err, f.posted)
 	}
 }
 
 func TestMDNSAll(t *testing.T) {
-	cfg, err := parseIOS("router-id 1.1.1.1\nrouter bgp 65000\n exit\nip mdns 1:1 peer all\n")
+	cfg, err := parseIOS("router-id 1.1.1.1\nrouter bgp 65000\n address-family mdns\n  rd 1:1\n   neighbor all activate\n")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -243,4 +244,54 @@ func TestMDNSAll(t *testing.T) {
 		t.Fatal("incorrect fanout")
 	}
 	m.forward(<-m.in, nil, nil) // exhausted hop count
+}
+
+func TestMDNSExamples(t *testing.T) {
+	data, err := os.ReadFile("docs/configuration.md")
+	if os.IsNotExist(err) {
+		t.Skip("docs omitted from image build")
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, section, ok := strings.Cut(string(data), "### Three-router mDNS example")
+	if !ok {
+		t.Fatal("missing examples")
+	}
+	for i, want := range []int{2, 0, 1} {
+		_, rest, _ := strings.Cut(section, "```text")
+		example, tail, _ := strings.Cut(rest, "```")
+		section = tail
+		c, err := parseIOS(example)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(c.MDNS) != 1 || !c.MDNS[0].all() || len(c.MDNS[0].Interfaces) != want {
+			t.Fatalf("R%d: %+v", i+1, c.MDNS)
+		}
+		got, err := parseIOS(renderIOS(c))
+		if err != nil || !reflect.DeepEqual(c.MDNS, got.MDNS) {
+			t.Fatal(err, renderIOS(c))
+		}
+	}
+}
+
+func TestCLIMDNSRemove(t *testing.T) {
+	f, c, out := newFakeRouter(t)
+	apply := func(want int, lines ...string) {
+		t.Helper()
+		f.posted = nil
+		got := configure(t, c, out, append([]string{"router bgp 65001"}, lines...)...)
+		if len(f.posted) == 0 {
+			t.Fatal(got)
+		}
+		f.config = f.posted[len(f.posted)-1]
+		cfg, err := parseIOS(f.config)
+		if err != nil || len(cfg.MDNS) != want || cfg.BGP == nil || len(cfg.BGP.Neighbors) != 1 {
+			t.Fatalf("%v: %s", err, f.config)
+		}
+	}
+	apply(2, "address-family mdns", "rd 1:1", "interface eth1", "neighbor 9.9.9.9 activate", "exit", "rd 1:2", "neighbor all activate", "exit", "exit-address-family", "end")
+	apply(1, "address-family mdns", "no rd 1:2", "end")
+	apply(0, "no address-family mdns", "end")
 }

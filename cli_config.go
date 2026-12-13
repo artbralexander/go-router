@@ -108,6 +108,9 @@ func (s *cfgSession) root() *cliNode {
 		kw("end", "Exit configuration mode"),
 		kw("do", "Run an exec command", s.exec.children...),
 	)
+	if s.mode() == modeMDNS {
+		ch = append(ch, kw("exit-address-family", "Return to BGP configuration"))
+	}
 	return &cliNode{children: ch}
 }
 
@@ -167,6 +170,9 @@ func (s *cfgSession) handle(line string) (bool, error) {
 	}
 	first, rest, _ := strings.Cut(line, " ")
 	rest = strings.TrimSpace(rest)
+	if s.mode() == modeMDNS && strings.EqualFold(first, "exit-address-family") {
+		first = "exit"
+	}
 	word := ""
 	for _, w := range []string{"exit", "end", "do", "no"} {
 		if strings.HasPrefix(w, strings.ToLower(first)) && (len(first) >= 2 || w == "no" || w == "do") {
