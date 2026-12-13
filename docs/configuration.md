@@ -1024,6 +1024,8 @@ interface lan0
 !
 ip nat inside source static tcp 192.168.1.5 443 interface eth0 8443
 ip nat masquerade source 10.0.0.0/24 out-not lan0
+ipv6 nat inside source static tcp fd00:10::5 443 interface eth0 8443
+ipv6 nat masquerade source fd00:10::/64 out eth0
 firewall
  input-policy accept|drop
  forward-policy accept|drop

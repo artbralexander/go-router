@@ -93,6 +93,37 @@ func nftPrefixMatch(dir, s string) (string, error) {
 	return fmt.Sprintf("%s %s %s", fam, dir, p.Masked()), nil
 }
 
+// ruleFamily rejects a rule that mixes IPv4 and IPv6: nftables would load some of
+// these and they could never match.
+func ruleFamily(r FWRule) error {
+	family := ""
+	want := func(f, what string) error {
+		if family != "" && family != f {
+			return fmt.Errorf("%s is IPv%s but the rule already matches IPv%s", what, f, family)
+		}
+		family = f
+		return nil
+	}
+	for _, a := range []struct{ name, value string }{{"src", r.Src}, {"dst", r.Dst}} {
+		if m, err := nftPrefixMatch("saddr", a.value); a.value != "" && err == nil {
+			f := "4"
+			if strings.HasPrefix(m, "ip6 ") {
+				f = "6"
+			}
+			if err := want(f, a.name+" "+a.value); err != nil {
+				return err
+			}
+		}
+	}
+	switch r.Proto {
+	case "icmp":
+		return want("4", "proto icmp")
+	case "icmpv6":
+		return want("6", "proto icmpv6")
+	}
+	return nil
+}
+
 func compileRule(r FWRule) (string, error) {
 	var parts []string
 	if r.In != "" {
@@ -120,6 +151,9 @@ func compileRule(r FWRule) (string, error) {
 			return "", err
 		}
 		parts = append(parts, m)
+	}
+	if err := ruleFamily(r); err != nil {
+		return "", err
 	}
 	switch r.Proto {
 	case "":
@@ -183,15 +217,17 @@ func compileFirewall(c *FirewallConfig) (string, error) {
 	return compileFirewallWithDHCP6(c, nil)
 }
 func compileFirewallWithDHCP6(c *FirewallConfig, d *DHCP6Config) (string, error) {
-	return compileRuleset(c, d, nil)
+	return compileRuleset(c, d, nil, nil)
 }
 
 // compileRouterFirewall is compileFirewall plus what the rest of the router needs.
 func compileRouterFirewall(c *Config) (string, error) {
-	return compileRuleset(c.Firewall, c.DHCP6, controlPlaneRules(c))
+	return compileRuleset(c.Firewall, c.DHCP6, controlPlaneRules(c), c.vrfOf)
 }
 
-func compileRuleset(c *FirewallConfig, d *DHCP6Config, control []string) (string, error) {
+// vrfOf tells which VRF each interface is in ("" for none); nil when unknown.
+func compileRuleset(c *FirewallConfig, d *DHCP6Config, control []string, vrfOf func(string) string) (string, error) {
+	inVRF := func(name string) bool { return vrfOf != nil && vrfOf(name) != "" }
 	inPol, err := policy(c.InputPolicy)
 	if err != nil {
 		return "", err
@@ -214,8 +250,29 @@ func compileRuleset(c *FirewallConfig, d *DHCP6Config, control []string) (string
 			return "", fmt.Errorf("rule %d: %w", i+1, err)
 		}
 		chains[ch] = append(chains[ch], line)
+		if ch != "output" && r.In != "" && inVRF(r.In) {
+			chains[ch] = append(chains[ch], viaVRF(line))
+		}
 	}
 	lan, wan := "", ""
+	// the zone members that are in a VRF need a second match (see viaVRF)
+	lanVRF, wanVRF := "", ""
+	for _, z := range []struct {
+		names []string
+		set   *string
+	}{{c.LAN, &lanVRF}, {c.WAN, &wanVRF}} {
+		var members []string
+		for _, n := range z.names {
+			if inVRF(n) {
+				members = append(members, n)
+			}
+		}
+		if len(members) > 0 {
+			if *z.set, err = nftIfset(members); err != nil {
+				return "", err
+			}
+		}
+	}
 	if len(c.LAN) > 0 {
 		if lan, err = nftIfset(c.LAN); err != nil {
 			return "", fmt.Errorf("lan: %w", err)
@@ -228,10 +285,19 @@ func compileRuleset(c *FirewallConfig, d *DHCP6Config, control []string) (string
 	}
 	var b strings.Builder
 	w := func(f string, a ...any) { fmt.Fprintf(&b, f+"\n", a...) }
+	// from writes a rule about the packets that arrived from a zone
+	from := func(set, vrfSet, rest string) {
+		w("    iifname %s %s", set, rest)
+		if vrfSet != "" {
+			w("    meta sdifname %s %s", vrfSet, rest)
+		}
+	}
 	w("table inet bgprouter {}")
 	w("delete table inet bgprouter")
 	w("table ip bgprouter_nat {}")
 	w("delete table ip bgprouter_nat")
+	w("table ip6 bgprouter_nat {}")
+	w("delete table ip6 bgprouter_nat")
 	w("table inet bgprouter {")
 	w("  chain input {")
 	w("    type filter hook input priority filter; policy %s;", inPol)
@@ -255,12 +321,12 @@ func compileRuleset(c *FirewallConfig, d *DHCP6Config, control []string) (string
 		}
 	}
 	if lan != "" {
-		w("    iifname %s counter accept comment \"lan\"", lan)
+		from(lan, lanVRF, "counter accept comment \"lan\"")
 	}
 	if wan != "" {
-		w("    iifname %s udp dport { 68, 546 } counter accept comment \"dhcp client\"", wan)
-		w("    iifname %s meta l4proto { icmp, ipv6-icmp } counter accept", wan)
-		w("    iifname %s counter drop comment \"wan\"", wan)
+		from(wan, wanVRF, "udp dport { 68, 546 } counter accept comment \"dhcp client\"")
+		from(wan, wanVRF, "meta l4proto { icmp, ipv6-icmp } counter accept")
+		from(wan, wanVRF, "counter drop comment \"wan\"")
 	}
 	w("  }")
 	w("  chain forward {")
@@ -273,12 +339,12 @@ func compileRuleset(c *FirewallConfig, d *DHCP6Config, control []string) (string
 		w("    %s", l)
 	}
 	if lan != "" {
-		w("    iifname %s counter accept comment \"lan out\"", lan)
+		from(lan, lanVRF, "counter accept comment \"lan out\"")
 	}
 	if wan != "" {
-		w("    iifname %s ct status dnat counter accept comment \"port forwards\"", wan)
-		w("    iifname %s meta l4proto ipv6-icmp counter accept", wan)
-		w("    iifname %s counter drop comment \"wan\"", wan)
+		from(wan, wanVRF, "ct status dnat counter accept comment \"port forwards\"")
+		from(wan, wanVRF, "meta l4proto ipv6-icmp counter accept")
+		from(wan, wanVRF, "counter drop comment \"wan\"")
 	}
 	w("  }")
 	w("  chain output {")
@@ -288,15 +354,14 @@ func compileRuleset(c *FirewallConfig, d *DHCP6Config, control []string) (string
 	}
 	w("  }")
 	w("}")
-	w("table ip bgprouter_nat {")
-	w("  chain prerouting {")
-	w("    type nat hook prerouting priority dstnat; policy accept;")
+	// NAT: IPv4 and IPv6 need their own tables. The IPv6 one only gets chains when used.
+	var dnat4, dnat6, snat4, snat6 []string
 	for i, pf := range c.PortForwards {
 		if pf.Proto != "tcp" && pf.Proto != "udp" {
 			return "", fmt.Errorf("port forward %d: proto must be tcp or udp", i+1)
 		}
 		to, err := netip.ParseAddrPort(pf.To)
-		if err != nil || !to.Addr().Is4() {
+		if err != nil || to.Addr().Is4In6() || to.Addr().Zone() != "" || to.Addr().IsLinkLocalUnicast() {
 			return "", fmt.Errorf("port forward %d: bad target %q", i+1, pf.To)
 		}
 		match := ""
@@ -306,19 +371,30 @@ func compileRuleset(c *FirewallConfig, d *DHCP6Config, control []string) (string
 			}
 			match = "iifname " + nftQuote(pf.In) + " "
 		}
-		w("    %s%s dport %d dnat to %s", match, pf.Proto, pf.DPort, to)
+		line := fmt.Sprintf("%s%s dport %d dnat to %s", match, pf.Proto, pf.DPort, to)
+		// "any" means any of the router's addresses, not traffic passing through it
+		if pf.In == "" {
+			line = "fib daddr type local " + line
+		}
+		if to.Addr().Is4() {
+			dnat4 = append(dnat4, line)
+		} else {
+			dnat6 = append(dnat6, line)
+		}
 	}
-	w("  }")
-	w("  chain postrouting {")
-	w("    type nat hook postrouting priority srcnat; policy accept;")
 	for i, m := range c.Masquerade {
 		var parts []string
+		v6 := false
 		if m.Src != "" {
 			p, err := netip.ParsePrefix(m.Src)
-			if err != nil || !p.Addr().Is4() {
+			if err != nil || p.Addr().Is4In6() {
 				return "", fmt.Errorf("masquerade %d: bad src %q", i+1, m.Src)
 			}
-			parts = append(parts, "ip saddr "+p.Masked().String())
+			if v6 = p.Addr().Is6(); v6 {
+				parts = append(parts, "ip6 saddr "+p.Masked().String())
+			} else {
+				parts = append(parts, "ip saddr "+p.Masked().String())
+			}
 		}
 		if m.Out != "" {
 			if err := validIfname(m.Out); err != nil {
@@ -332,19 +408,43 @@ func compileRuleset(c *FirewallConfig, d *DHCP6Config, control []string) (string
 			}
 			parts = append(parts, "oifname != "+nftQuote(m.OutNot))
 		}
-		w("    %s masquerade", strings.Join(parts, " "))
+		line := strings.Join(parts, " ") + " masquerade"
+		if v6 {
+			snat6 = append(snat6, line)
+		} else {
+			snat4 = append(snat4, line)
+		}
 	}
 	if wan != "" {
-		w("    oifname %s masquerade", wan)
+		// the zone translates IPv4 only: IPv6 keeps its global addresses
+		snat4 = append(snat4, "oifname "+wan+" masquerade")
 	}
-	w("  }")
-	w("}")
+	nat := func(family string, dnat, snat []string) {
+		w("table %s bgprouter_nat {", family)
+		w("  chain prerouting {")
+		w("    type nat hook prerouting priority dstnat; policy accept;")
+		for _, l := range dnat {
+			w("    %s", l)
+		}
+		w("  }")
+		w("  chain postrouting {")
+		w("    type nat hook postrouting priority srcnat; policy accept;")
+		for _, l := range snat {
+			w("    %s", l)
+		}
+		w("  }")
+		w("}")
+	}
+	nat("ip", dnat4, snat4)
+	if len(dnat6)+len(snat6) > 0 {
+		nat("ip6", dnat6, snat6)
+	}
 	return b.String(), nil
 }
 
 // clearFirewallScript removes our tables; declaring them first makes it succeed
 // when they are not there.
-const clearFirewallScript = "table inet bgprouter {}\ndelete table inet bgprouter\ntable ip bgprouter_nat {}\ndelete table ip bgprouter_nat\n"
+const clearFirewallScript = "table inet bgprouter {}\ndelete table inet bgprouter\ntable ip bgprouter_nat {}\ndelete table ip bgprouter_nat\ntable ip6 bgprouter_nat {}\ndelete table ip6 bgprouter_nat\n"
 
 // runNft is replaced by tests.
 var runNft = applyFirewall
@@ -376,6 +476,12 @@ func canonicalConfig(c *Config) *Config {
 		return d
 	}
 	return c
+}
+
+// viaVRF turns a match on the input interface into one on the VRF member it arrived on.
+// Past routing, a packet from an interface in a VRF shows the VRF device as iifname.
+func viaVRF(rule string) string {
+	return strings.Replace(rule, "iifname ", "meta sdifname ", 1)
 }
 
 // liveChange reports how a new configuration can be applied without a restart:
@@ -414,6 +520,11 @@ func firewallStatus() (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("nft: %s", strings.TrimSpace(string(out)))
 	}
-	nat, _ := exec.Command("nft", "list", "table", "ip", "bgprouter_nat").CombinedOutput()
-	return string(out) + string(nat), nil
+	for _, family := range []string{"ip", "ip6"} {
+		// the IPv6 table only exists when IPv6 NAT is configured
+		if nat, err := exec.Command("nft", "list", "table", family, "bgprouter_nat").Output(); err == nil {
+			out = append(out, nat...)
+		}
+	}
+	return string(out), nil
 }

@@ -183,13 +183,40 @@ The configuration is compiled into an nftables ruleset (tables `inet bgprouter` 
 - **Rules:** `rule input|forward|output accept|drop|reject [in IF] [out IF] [src P] [dst P] [proto ...] [dport N[-M]] [log] [comment ...]`.
   Rules are evaluated in the order written, before the automatic allowances and the zone
   defaults. `log` writes each match to the kernel log with the prefix `fw ACTION: `.
-- **Port forwards:** `ip nat inside source static tcp|udp LOCAL-IP LOCAL-PORT interface WAN-IF PORT`.
-- **Extra masquerading:** `ip nat masquerade source PREFIX out|out-not IF`.
+- **Port forwards:** `ip nat inside source static tcp|udp LOCAL-IP LOCAL-PORT interface WAN-IF PORT`,
+  or `any PORT` for any of the router's own addresses. `ipv6 nat inside source static ...`
+  does the same for IPv6.
+- **Extra masquerading:** `ip nat masquerade source PREFIX out|out-not IF`, and
+  `ipv6 nat masquerade source PREFIX/LEN out|out-not IF` (IPv6 always needs a source).
 - **`mss-clamp`:** clamps the TCP MSS to the path MTU, for PPPoE and tunnels.
 
 `show firewall` prints the ruleset as the kernel currently holds it (`nft list table ...`).
 Every filter rule has a packet and byte counter, so it shows which rules are matching.
 Counters start again at zero whenever the ruleset is loaded.
+
+### IPv6
+
+One ruleset filters both families: policies, zones, rules, counters and the automatic
+allowances below apply to IPv6 as they do to IPv4. The differences:
+
+- **No NAT by default.** `ip nat outside` translates IPv4 only. IPv6 hosts keep their own
+  addresses, so to publish a LAN server add a rule, not a port forward:
+  `rule forward accept in eth0 dst 2001:db8:10::5/128 proto tcp dport 443`.
+- **NAT66 is opt-in,** for a LAN on a prefix the provider does not route back to you
+  (for example a `fd00::/8` prefix): `ipv6 nat masquerade source fd00:10::/64 out eth0`.
+  Hosts with both kinds of address choose a source by destination, so announce only the
+  prefixes you mean them to use.
+- **ICMPv6 is accepted** from the WAN, including echo to LAN hosts: neighbor discovery and
+  path MTU discovery depend on it. A `rule forward drop ... proto icmpv6` line comes first
+  if you need to narrow it.
+- A rule's `src`, `dst` and `proto icmp`/`icmpv6` must be of one family; a mix is rejected.
+  `proto icmp` is IPv4 only.
+
+### Interfaces in a VRF
+
+Zones and `rule ... in IF` work for interfaces in a VRF. After routing, the kernel names
+the VRF device as the input interface, so the router matches the member interface as well;
+`show firewall` shows both lines.
 
 ### What the router opens for itself
 

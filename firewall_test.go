@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -166,5 +167,86 @@ func TestSyncFirewallClears(t *testing.T) {
 	// without nft installed nothing runs; where it is, both tables are deleted
 	if got != "" && got != clearFirewallScript {
 		t.Fatal(got)
+	}
+}
+
+func TestFirewallIPv6NAT(t *testing.T) {
+	c, err := parseIOS(`router-id 192.0.2.1
+interface eth0
+ ip nat outside
+!
+ipv6 nat inside source static tcp 2001:db8:10::5 443 interface eth0 8443
+ipv6 nat inside source static udp 2001:db8:10::6 53 any 53
+ip nat inside source static tcp 10.0.0.5 80 any 8080
+ipv6 nat masquerade source fd00:10::/64 out eth0
+ip nat masquerade source 10.0.0.0/24 out eth0
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := compileRouterFirewall(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v6 := s[strings.Index(s, "table ip6 bgprouter_nat {\n  chain"):]
+	v4 := s[strings.Index(s, "table ip bgprouter_nat {\n  chain"):strings.Index(s, "table ip6 bgprouter_nat {\n  chain")]
+	for _, want := range []string{
+		`iifname "eth0" tcp dport 8443 dnat to [2001:db8:10::5]:443`,
+		`fib daddr type local udp dport 53 dnat to [2001:db8:10::6]:53`,
+		`ip6 saddr fd00:10::/64 oifname "eth0" masquerade`,
+	} {
+		if !strings.Contains(v6, want) {
+			t.Errorf("IPv6 NAT missing %q\n%s", want, s)
+		}
+	}
+	for _, want := range []string{`fib daddr type local tcp dport 8080 dnat to 10.0.0.5:80`, `ip saddr 10.0.0.0/24 oifname "eth0" masquerade`, `oifname { "eth0" } masquerade`} {
+		if !strings.Contains(v4, want) {
+			t.Errorf("IPv4 NAT missing %q\n%s", want, s)
+		}
+	}
+	if strings.Contains(v4, "2001:db8") || strings.Contains(v4, "fd00") {
+		t.Errorf("IPv6 in the IPv4 table:\n%s", v4)
+	}
+	text := renderIOS(c)
+	wantLines(t, text, "ipv6 nat inside source static tcp 2001:db8:10::5 443 interface eth0 8443",
+		"ipv6 nat masquerade source fd00:10::/64 out eth0", "ip nat masquerade source 10.0.0.0/24 out eth0")
+	d, err := parseIOS(text)
+	if err != nil || !reflect.DeepEqual(c.Firewall, d.Firewall) {
+		t.Fatalf("round trip: %v\n%s", err, text)
+	}
+	// without IPv6 NAT no chains are loaded for it
+	if s, _ := compileFirewall(&FirewallConfig{WAN: []string{"eth0"}}); strings.Contains(s, "table ip6 bgprouter_nat {\n  chain") {
+		t.Error("unused IPv6 NAT table created")
+	}
+}
+
+// Past routing, a packet from an interface in a VRF carries the VRF device as its input
+// interface, so zones and "in" rules need the member interface matched as well.
+func TestFirewallVRFMembers(t *testing.T) {
+	c := &Config{
+		Interfaces: []InterfaceConf{{Name: "eth0", VRF: "isp"}, {Name: "lan0", VRF: "isp"}},
+		Firewall: &FirewallConfig{WAN: []string{"eth0", "eth9"}, LAN: []string{"lan0"},
+			Rules: []FWRule{{Action: "drop", In: "eth0", Proto: "tcp", DPort: "23"}}},
+		EVPN: &EVPNConfig{},
+	}
+	s, err := compileRouterFirewall(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		`meta sdifname "eth0" tcp dport 23 counter drop`,
+		`meta sdifname { "eth0" } counter drop comment "wan"`,
+		`meta sdifname { "eth0" } ct status dnat counter accept`,
+		`meta sdifname { "lan0" } counter accept comment "lan out"`,
+		`iifname != { "eth0", "eth9" } meta sdifname != { "eth0" } udp dport 4789`,
+	} {
+		if !strings.Contains(s, want) {
+			t.Errorf("missing %q\n%s", want, s)
+		}
+	}
+	// the LAN accepts stay ahead of the WAN drops
+	fwd := s[strings.Index(s, "chain forward"):]
+	if strings.Index(fwd, `meta sdifname { "lan0" }`) > strings.Index(fwd, `drop comment "wan"`) {
+		t.Error("LAN member accept placed after the WAN drop")
 	}
 }

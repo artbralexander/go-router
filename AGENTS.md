@@ -321,7 +321,7 @@ which breaks TCP MD5 on kernels that have MPTCP.
 | [cli_interfaces.go](cli_interfaces.go) | Interface inventory and which ports are physical, Tab completion of names, checks on `interface` and `no interface`. Mark new grammar parameters that take an interface with `interfaceParam`. |
 | [lab/vrf-access.sh](lab/vrf-access.sh) | DHCP, GRE and PPPoE traffic across separate transport and service VRFs. |
 | dhcp, dns, ra, wan, firewall `.go` | Home-router services. |
-| [firewall_allow.go](firewall_allow.go) | The accept rules the router's own configuration needs under `input-policy drop` or a WAN zone. A new protocol or listener needs an entry here. Lab: `lab/firewall/verify.sh`. |
+| [firewall_allow.go](firewall_allow.go) | The accept rules the router's own configuration needs under `input-policy drop` or a WAN zone. A new protocol or listener needs an entry here. Labs: `lab/firewall/verify.sh` (IPv4) and `verify6.sh` (IPv6, and interfaces in a VRF). |
 
 ## How things fit together
 

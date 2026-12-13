@@ -557,6 +557,15 @@ func buildIOSGrammar() map[string]*cliNode {
 		b.fw().Masquerade = append(b.fw().Masquerade, m)
 		return nil
 	}
+	natStatic6 := func(proto string) *cliNode {
+		gport := func() *cliNode { return param("<1-65535>", "Global (outside) port").set(portFwd).many() }
+		return kw(proto, strings.ToUpper(proto)+" port translation",
+			param("X:X::X", "Inside local address",
+				param("<1-65535>", "Inside local port",
+					kw("interface", "Outside interface", interfaceParam("Interface name", gport())),
+					kw("any", "Any address of this router", gport()),
+				)))
+	}
 	masqOut := func() []*cliNode {
 		return []*cliNode{
 			kw("out", "Only when leaving through this interface", interfaceParam("Interface").set(masq).many()),
@@ -722,6 +731,13 @@ func buildIOSGrammar() map[string]*cliNode {
 					}))),
 		),
 		kw("ipv6", "Global IPv6 configuration commands", dhcp6Global(),
+			kw("nat", "IPv6 NAT configuration commands",
+				kw("inside", "Inside address translation",
+					kw("source", "Source address translation",
+						kw("static", "Static NAT (port forward)", natStatic6("tcp"), natStatic6("udp")))),
+				kw("masquerade", "Translate source addresses to the outgoing interface's address",
+					kw("source", "Only these sources", param("X:X::X/M", "Source prefix",
+						append([]*cliNode(nil), masqOut()...)...).set(masq).many()))),
 			kw("unicast-routing", "Enable unicast routing").negatable().set(func(b *iosB, t []string) error {
 				v := t[0] != "no"
 				b.c.IPForwarding = &v
@@ -1857,6 +1873,14 @@ func leaseTime(b *iosB, t []string) error {
 	return nil
 }
 
+// ipWord is the command word for an address's family.
+func ipWord(a netip.Addr) string {
+	if a.Is4() {
+		return "ip"
+	}
+	return "ipv6"
+}
+
 // fwRuleChains builds "rule CHAIN ACTION [in IF] [out IF] [src P] [dst P]
 // [proto P] [dport N[-M]] [log] [comment LINE]" with the options in that order.
 func fwRuleChains() []*cliNode {
@@ -2974,10 +2998,13 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 			if pf.In != "" {
 				out = "interface " + pf.In
 			}
-			w(0, "ip nat inside source static %s %s %d %s %d", pf.Proto, to.Addr(), to.Port(), out, pf.DPort)
+			w(0, "%s nat inside source static %s %s %d %s %d", ipWord(to.Addr()), pf.Proto, to.Addr(), to.Port(), out, pf.DPort)
 		}
 		for _, m := range f.Masquerade {
 			line := "ip nat masquerade"
+			if p, err := netip.ParsePrefix(m.Src); err == nil && p.Addr().Is6() {
+				line = "ipv6 nat masquerade"
+			}
 			if m.Src != "" {
 				line += " source " + m.Src
 			}

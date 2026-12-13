@@ -38,7 +38,7 @@ func (a *allowList) ifaces(names []string) string {
 		if validIfname(n) != nil {
 			return ""
 		}
-		for _, x := range []string{n, a.c.interfaceVRF(n)} {
+		for _, x := range []string{n, a.c.vrfOf(n)} {
 			if x != "" && !slices.Contains(set, nftQuote(x)) {
 				set = append(set, nftQuote(x))
 			}
@@ -59,7 +59,19 @@ func (a *allowList) notWAN() string {
 	if err != nil {
 		return ""
 	}
-	return "iifname != " + set + " "
+	out := "iifname != " + set + " "
+	var members []string
+	for _, n := range a.c.Firewall.WAN {
+		if a.c.vrfOf(n) != "" {
+			members = append(members, n)
+		}
+	}
+	if len(members) > 0 {
+		if set, err = nftIfset(members); err == nil {
+			out += "meta sdifname != " + set + " "
+		}
+	}
+	return out
 }
 
 // from matches a configured peer address or prefix.
@@ -146,7 +158,7 @@ func (a *allowList) protocols() {
 			}
 		}
 		if len(names) > 0 {
-			a.add("ospf", "%smeta l4proto 89", a.ifaces(names))
+			a.add("ospf", "%smeta nfproto ipv4 meta l4proto 89", a.ifaces(names))
 		}
 	}
 	if o := c.OSPF6; o != nil {
@@ -176,6 +188,13 @@ func (a *allowList) protocols() {
 			names = append(names, i.Name)
 		}
 		a.add("dhcp server", "%sudp dport 67", a.ifaces(names))
+	}
+	if d := c.DHCP6; d != nil && len(d.Interfaces) > 0 {
+		var names []string
+		for _, i := range d.Interfaces {
+			names = append(names, i.Name)
+		}
+		a.add("dhcpv6 server", "%sip6 saddr fe80::/10 udp sport 546 udp dport 547", a.ifaces(names))
 	}
 	if w := c.WAN; w != nil && validIfname(w.Interface) == nil {
 		if w.Mode == "dhcp" {

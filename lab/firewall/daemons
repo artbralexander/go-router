@@ -1,5 +1,6 @@
 bgpd=yes
 ospfd=yes
+ospf6d=yes
 bfdd=yes
 zebra=yes
 vtysh_enable=yes

@@ -233,6 +233,16 @@ func (c *Config) validateVRFs() error {
 	return nil
 }
 
+// vrfOf is interfaceVRF, also knowing the VRF of a PPPoE client's device.
+func (c *Config) vrfOf(name string) string {
+	for _, p := range c.PPPoE {
+		if p.Device == name && p.VRF != "" {
+			return p.VRF
+		}
+	}
+	return c.interfaceVRF(name)
+}
+
 func (c *Config) interfaceVRF(name string) string {
 	for _, ic := range c.Interfaces {
 		if ic.Name == name {

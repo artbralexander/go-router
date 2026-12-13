@@ -421,7 +421,10 @@ func TestFirewallRejectsBadInput(t *testing.T) {
 		{Rules: []FWRule{{Action: "accept", Src: "10.0.0.0/33"}}},
 		{PortForwards: []FWPortFwd{{Proto: "tcp", DPort: 80, To: "10.0.0.1"}}},
 		{PortForwards: []FWPortFwd{{Proto: "icmp", DPort: 80, To: "10.0.0.1:80"}}},
-		{Masquerade: []FWMasquerade{{Src: "2001:db8::/32"}}},
+		{PortForwards: []FWPortFwd{{Proto: "tcp", DPort: 80, To: "[fe80::1]:80"}}},
+		{Rules: []FWRule{{Action: "accept", Src: "10.0.0.0/24", Dst: "2001:db8::/64"}}},
+		{Rules: []FWRule{{Action: "accept", Src: "10.0.0.0/24", Proto: "icmpv6"}}},
+		{Rules: []FWRule{{Action: "accept", Dst: "2001:db8::/64", Proto: "icmp"}}},
 		{WAN: []string{"a very long interface name"}},
 		{LAN: []string{"lan;1"}},
 	}

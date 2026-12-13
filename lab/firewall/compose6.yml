@@ -1,0 +1,26 @@
+name: fw6lab
+services:
+  go:
+    image: bgplab-gorouter
+    container_name: fw6-go
+    cap_add: [NET_ADMIN, NET_RAW, SYS_ADMIN]
+    security_opt: [apparmor:unconfined]
+    sysctls:
+      - net.ipv4.ip_forward=1
+      - net.ipv6.conf.all.forwarding=1
+      - net.ipv6.conf.all.disable_ipv6=0
+      - net.ipv6.conf.default.disable_ipv6=0
+    entrypoint: ["sh","/etc/bgprouter/start6.sh"]
+    volumes: ["./go6.cfg:/etc/bgprouter/config.cfg:ro","./start6.sh:/etc/bgprouter/start6.sh:ro"]
+    networks: {n6: {ipv4_address: 10.96.2.2, ipv6_address: "fd96:2::2"}}
+  fa:
+    image: quay.io/frrouting/frr:10.2.1
+    privileged: true
+    container_name: fw6-fa
+    sysctls: [net.ipv6.conf.all.disable_ipv6=0]
+    volumes: ["./daemons:/etc/frr/daemons","./fa6.conf:/etc/frr/frr.conf"]
+    networks: {n6: {ipv4_address: 10.96.2.3, ipv6_address: "fd96:2::3"}}
+networks:
+  n6:
+    enable_ipv6: true
+    ipam: {config: [{subnet: 10.96.2.0/24}, {subnet: "fd96:2::/64"}]}
