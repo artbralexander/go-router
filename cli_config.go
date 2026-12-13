@@ -530,17 +530,20 @@ type startError string
 
 func (e startError) Error() string { return string(e) }
 
+// How long waitBack sleeps before it first asks, and between asks. Tests shorten both.
+var reloadSettle, reloadPoll = 300 * time.Millisecond, 250 * time.Millisecond
+
 // waitBack waits for the daemon to come back after a reload, and returns why the new
 // configuration was dropped, if it was.
 func (c *cliCtx) waitBack() string {
-	time.Sleep(300 * time.Millisecond)
+	time.Sleep(reloadSettle)
 	for i := 0; i < 40; i++ {
 		var v map[string]any
 		if c.get("/api/system", &v) == nil && v["reloading"] != true {
 			msg, _ := v["config_error"].(string)
 			return msg
 		}
-		time.Sleep(250 * time.Millisecond)
+		time.Sleep(reloadPoll)
 	}
 	fmt.Fprintln(c.out, "% The router did not come back; check its log")
 	return ""

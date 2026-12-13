@@ -49,14 +49,11 @@ type labIf6 struct {
 
 func newOSPF6Lab(t *testing.T) *ospf6Lab {
 	t.Helper()
-	oldTick, oldMin, oldRx, oldArr := ospfTick, minLSInterval, rxmtInterval, minLSArrival
-	ospfTick, minLSInterval, rxmtInterval, minLSArrival = 50*time.Millisecond, 200*time.Millisecond, 500*time.Millisecond, 10*time.Millisecond
 	ctx, cancel := context.WithCancel(context.Background())
 	l := &ospf6Lab{t: t, ctx: ctx, segs: map[string]*ospfSeg{}}
 	t.Cleanup(func() {
 		cancel()
 		l.wg.Wait()
-		ospfTick, minLSInterval, rxmtInterval, minLSArrival = oldTick, oldMin, oldRx, oldArr
 	})
 	return l
 }
@@ -151,6 +148,7 @@ func ospf6Full(o *OSPF6) int {
 }
 
 func TestOSPF6PointToPoint(t *testing.T) {
+	t.Parallel()
 	l := newOSPF6Lab(t)
 	r1 := l.router("r1", "1.1.1.1", OSPF6Config{},
 		labIf6{seg: "s", addr: "2001:db8:12::1/64", ll: "fe80::1", cost: 10}, labIf6{addr: "2001:db8:1::1/128", loop: true})
@@ -176,6 +174,7 @@ func TestOSPF6PointToPoint(t *testing.T) {
 }
 
 func TestOSPF6BroadcastDR(t *testing.T) {
+	t.Parallel()
 	l := newOSPF6Lab(t)
 	p1, p0 := 1, 0
 	mk := func(n int, prio *int) *OSPF6 {
@@ -229,6 +228,7 @@ func TestOSPF6BroadcastDR(t *testing.T) {
 
 // R1 (area 1) -- R2 (ABR) -- R3 (area 0)
 func TestOSPF6MultiAreaABR(t *testing.T) {
+	t.Parallel()
 	l := newOSPF6Lab(t)
 	r1 := l.router("r1", "1.1.1.1", OSPF6Config{Area: "0.0.0.1"},
 		labIf6{seg: "s12", addr: "2001:db8:12::1/64", ll: "fe80::11", cost: 10}, labIf6{addr: "2001:db8:1::1/128", loop: true})
@@ -260,6 +260,7 @@ func TestOSPF6MultiAreaABR(t *testing.T) {
 }
 
 func TestOSPF6AreaRange(t *testing.T) {
+	t.Parallel()
 	l := newOSPF6Lab(t)
 	l.router("r1", "1.1.1.1", OSPF6Config{Area: "0.0.0.1"},
 		labIf6{seg: "s12", addr: "2001:db8:12::1/64", ll: "fe80::11", cost: 10},
@@ -279,6 +280,7 @@ func TestOSPF6AreaRange(t *testing.T) {
 }
 
 func TestOSPF6External(t *testing.T) {
+	t.Parallel()
 	l := newOSPF6Lab(t)
 	r1 := l.router("r1", "1.1.1.1", OSPF6Config{},
 		labIf6{seg: "s", addr: "2001:db8:12::1/64", ll: "fe80::1", cost: 10})
@@ -305,6 +307,7 @@ func TestOSPF6External(t *testing.T) {
 }
 
 func TestOSPF6NeighborLoss(t *testing.T) {
+	t.Parallel()
 	l := newOSPF6Lab(t)
 	r1 := l.router("r1", "1.1.1.1", OSPF6Config{}, labIf6{seg: "s", addr: "2001:db8:12::1/64", ll: "fe80::1", cost: 10})
 	r2 := l.router("r2", "2.2.2.2", OSPF6Config{}, labIf6{seg: "s", addr: "2001:db8:12::2/64", ll: "fe80::2", cost: 10},
@@ -322,6 +325,7 @@ func TestOSPF6NeighborLoss(t *testing.T) {
 }
 
 func TestOSPF6ECMP(t *testing.T) {
+	t.Parallel()
 	l := newOSPF6Lab(t)
 	r1 := l.router("r1", "1.1.1.1", OSPF6Config{},
 		labIf6{seg: "a", addr: "2001:db8:a::1/64", ll: "fe80::a1", cost: 10}, labIf6{seg: "b", addr: "2001:db8:b::1/64", ll: "fe80::b1", cost: 10})
@@ -340,6 +344,7 @@ func TestOSPF6ECMP(t *testing.T) {
 // An interface that disappears (cable pulled, container disconnected) and comes
 // back must bring its adjacency and routes back without a restart.
 func TestOSPF6InterfaceFlap(t *testing.T) {
+	t.Parallel()
 	l := newOSPF6Lab(t)
 	r1 := l.router("r1", "1.1.1.1", OSPF6Config{}, labIf6{seg: "s", addr: "2001:db8:12::1/64", ll: "fe80::1", cost: 10})
 	l.router("r2", "2.2.2.2", OSPF6Config{}, labIf6{seg: "s", addr: "2001:db8:12::2/64", ll: "fe80::2", cost: 10},

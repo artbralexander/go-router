@@ -179,6 +179,7 @@ func lldpWait(t *testing.T, what string, f func() bool) {
 }
 
 func TestLLDPNeighborDiscovery(t *testing.T) {
+	t.Parallel()
 	hub := &lldpHub{conns: map[string]*hubConn{}, links: map[string]string{"a-eth0": "b-eth0", "b-eth0": "a-eth0"}}
 	a, stopA := lldpAgent(t, "ra", "a-eth0", 1, "interface a-eth0\n description to-rb\n", hub)
 	b, stopB := lldpAgent(t, "rb", "b-eth0", 2, "interface b-eth0\n switchport\n", hub)
@@ -201,6 +202,7 @@ func TestLLDPNeighborDiscovery(t *testing.T) {
 }
 
 func TestLLDPGoodbyeAndExpiry(t *testing.T) {
+	t.Parallel()
 	hub := &lldpHub{conns: map[string]*hubConn{}, links: map[string]string{"a-eth0": "b-eth0", "b-eth0": "a-eth0"}}
 	a, stopA := lldpAgent(t, "ra", "a-eth0", 1, "", hub)
 	_, stopB := lldpAgent(t, "rb", "b-eth0", 2, "", hub)

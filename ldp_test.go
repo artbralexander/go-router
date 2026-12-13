@@ -537,6 +537,7 @@ func TestLDPNetwork(t *testing.T) {
 // Targeted hellos form a session without a shared link, explicit null keeps a
 // label to the egress, and ECMP routes get one label per path.
 func TestLDPTargetedExplicitNullECMP(t *testing.T) {
+	t.Parallel()
 	if ln, err := net.Listen("tcp4", "127.0.2.1:0"); err != nil {
 		t.Skip("no extra loopback addresses: ", err)
 	} else {

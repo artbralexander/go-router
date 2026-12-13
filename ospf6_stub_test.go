@@ -37,6 +37,7 @@ func hasLSAType(o *OSPF6, typ uint16) bool {
 }
 
 func TestOSPF6StubAreaDefaultAndNoExternals(t *testing.T) {
+	t.Parallel()
 	r1, r2, r3 := stubNet(t, stub1, stub1)
 	eventually(t, 30*time.Second, "adjacencies", func() bool { return ospf6Full(r3) == 1 && ospf6Full(r1) == 1 })
 	addExternal(r3, "2001:db8:ee::/48")
@@ -62,6 +63,7 @@ func TestOSPF6StubAreaDefaultAndNoExternals(t *testing.T) {
 }
 
 func TestOSPF6TotallyStubby(t *testing.T) {
+	t.Parallel()
 	stubNS := []OSPF6AreaConf{{ID: "0.0.0.1", Type: "stub", NoSummary: true}}
 	r1, _, r3 := stubNet(t, stubNS, stubNS)
 	ospf6WantRoute(t, r1, "::/0", 11)
@@ -76,12 +78,14 @@ func TestOSPF6TotallyStubby(t *testing.T) {
 }
 
 func TestOSPF6StubDefaultCost(t *testing.T) {
+	t.Parallel()
 	ar := []OSPF6AreaConf{{ID: "0.0.0.1", Type: "stub", NoSummary: true, DefaultCost: 40}}
 	r1, _, _ := stubNet(t, ar, ar)
 	ospf6WantRoute(t, r1, "::/0", 50)
 }
 
 func TestOSPF6StubMismatchNoAdjacency(t *testing.T) {
+	t.Parallel()
 	// r1 believes the area is a stub, r2 does not: the E-bits differ
 	r1, r2, _ := stubNet(t, stub1, nil)
 	time.Sleep(3 * time.Second)

@@ -181,6 +181,7 @@ func authNet(t *testing.T, a1, a2 *OSPF6Auth) (r1, r2 *OSPF6) {
 }
 
 func TestOSPF6AuthAdjacency(t *testing.T) {
+	t.Parallel()
 	a := authCfg("hmac-sha-256")
 	r1, r2 := authNet(t, a, a)
 	eventually(t, 30*time.Second, "full with authentication", func() bool { return ospf6Full(r1) == 1 && ospf6Full(r2) == 1 })
@@ -188,6 +189,7 @@ func TestOSPF6AuthAdjacency(t *testing.T) {
 }
 
 func TestOSPF6AuthMismatchNoAdjacency(t *testing.T) {
+	t.Parallel()
 	good := authCfg("hmac-sha-256")
 	wrong := &OSPF6Auth{Algorithm: "hmac-sha-256", KeyID: 7, Key: "other"}
 	for name, pair := range map[string][2]*OSPF6Auth{"wrong key": {good, wrong}, "one side plain": {good, nil}} {

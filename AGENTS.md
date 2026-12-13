@@ -129,7 +129,7 @@ Describe what the feature does, when to use it, its defaults, and what can go wr
 ```sh
 gofmt -l .                       # must print nothing
 go vet . && GOOS=linux go vet .  # both platforms
-go test -count=1 .               # about 7 s
+go test -count=1 .               # about 40 s
 docker compose up -d --build && bash lab/verify.sh   # when protocol or dataplane code changed
 ```
 
@@ -145,14 +145,21 @@ others before you finish.
 
 | Layer | Command | Time | Needs |
 |---|---|---|---|
-| Unit and in-process tests | `go test -count=1 .` | ~7 s | Go only, any OS |
-| Linux and race detector | `docker run --rm -v "$(pwd -W):/src" -w /src golang:1.24 go test -race -count=1 .` | ~50 s (first run pulls the image) | Docker |
+| Unit and in-process tests | `go test -count=1 .` | ~40 s | Go only, any OS |
+| Linux and race detector | `docker run --rm -v "$(pwd -W):/src" -w /src golang:1.24 go test -race -count=1 .` | ~1-2 min (first run pulls the image) | Docker |
 | Lab against FRR | `docker compose up -d --build && bash lab/verify.sh` | checks ~3–4 min, plus the image build | Docker, Bash |
 
 ### Unit tests
 
 - Everything is in package `main`, so `go test .` runs all of it. Use `-count=1`: cached
   results hide flaky tests.
+- **Keep the suite fast.** Most of its time is spent waiting, not computing.
+  - A test that runs protocol labs on real timers calls `t.Parallel()`, and so do its
+    slow subtests.
+  - Parallel tests share package variables. A lab that needs short timers sets them once
+    in an `init` in its `_test.go` file; it never changes and restores them per test.
+  - The CLI end-to-end rig (`newE2ERig`) applies a reload before it answers, so tests do
+    not sleep waiting for one. Do not add fixed sleeps to it.
 - **Run a subset** with `-run`, which takes a regex over test names. Areas use common
   prefixes:
 

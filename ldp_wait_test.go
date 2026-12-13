@@ -25,6 +25,7 @@ func (n *noAddrNet) OpenHello(ifname string, local netip.Addr) (ldpHelloConn, er
 
 // A missing transport address must not end LDP (which would take the router down).
 func TestLDPWaitsForTransportAddress(t *testing.T) {
+	t.Parallel()
 	if ln, err := net.Listen("tcp4", "127.0.1.9:0"); err != nil {
 		t.Skip("no extra loopback addresses: ", err)
 	} else {

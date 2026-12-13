@@ -160,6 +160,7 @@ func TestBFDValidate(t *testing.T) {
 }
 
 func TestBFDSessionUpAndDetect(t *testing.T) {
+	t.Parallel()
 	w := newBFDWire()
 	a := w.node(t, "10.0.0.1", BFDConfig{Peers: []BFDPeerConf{fastBFD("10.0.0.2")}})
 	b := w.node(t, "10.0.0.2", BFDConfig{Peers: []BFDPeerConf{fastBFD("10.0.0.1")}})
@@ -203,6 +204,7 @@ func TestBFDNegotiatesSlowerPeer(t *testing.T) {
 }
 
 func TestBFDPassiveWaitsForPeer(t *testing.T) {
+	t.Parallel()
 	w := newBFDWire()
 	pas := fastBFD("10.0.0.2")
 	pas.Passive = true
@@ -216,6 +218,7 @@ func TestBFDPassiveWaitsForPeer(t *testing.T) {
 }
 
 func TestBFDShutdownSignalsPeer(t *testing.T) {
+	t.Parallel()
 	w := newBFDWire()
 	a := w.node(t, "10.0.0.1", BFDConfig{Peers: []BFDPeerConf{fastBFD("10.0.0.2")}})
 	sd := fastBFD("10.0.0.1")
@@ -231,6 +234,7 @@ func TestBFDShutdownSignalsPeer(t *testing.T) {
 }
 
 func TestBFDWatchCallbacks(t *testing.T) {
+	t.Parallel()
 	w := newBFDWire()
 	a := w.node(t, "10.0.0.1", BFDConfig{})
 	w.node(t, "10.0.0.2", BFDConfig{Peers: []BFDPeerConf{fastBFD("10.0.0.1")}})
@@ -397,6 +401,7 @@ func TestBFDCLIShow(t *testing.T) {
 // peer never answers the poll: its detect time shrinks as soon as it reads our
 // new interval.
 func TestBFDFastRateWithoutFinal(t *testing.T) {
+	t.Parallel()
 	w := newBFDWire()
 	var mu sync.Mutex
 	var times []time.Time
@@ -546,6 +551,7 @@ ip route 10.20.0.0/16 192.168.1.254 bfd multi-hop
 }
 
 func TestBFDStaticRouteFollowsSession(t *testing.T) {
+	t.Parallel()
 	w := newBFDWire()
 	a := w.node(t, "10.0.0.1", BFDConfig{})
 	w.node(t, "10.0.0.2", BFDConfig{Peers: []BFDPeerConf{fastBFD("10.0.0.1")}})
@@ -651,6 +657,7 @@ func echoPeer(peer string, demand bool) BFDPeerConf {
 }
 
 func TestBFDEchoDetectsAFailureControlPacketsWouldMissSoon(t *testing.T) {
+	t.Parallel()
 	w := newBFDWire()
 	a, cutA := echoNode(t, w, "10.0.0.1", echoPeer("10.0.0.2", false))
 	b, _ := echoNode(t, w, "10.0.0.2", echoPeer("10.0.0.1", false))
@@ -682,6 +689,7 @@ func TestBFDEchoDetectsAFailureControlPacketsWouldMissSoon(t *testing.T) {
 }
 
 func TestBFDEchoNeedsPeerSupport(t *testing.T) {
+	t.Parallel()
 	w := newBFDWire()
 	a, _ := echoNode(t, w, "10.0.0.1", echoPeer("10.0.0.2", false))
 	// the peer has no echo configured: it advertises Required Min Echo RX = 0
@@ -695,6 +703,7 @@ func TestBFDEchoNeedsPeerSupport(t *testing.T) {
 }
 
 func TestBFDDemandMode(t *testing.T) {
+	t.Parallel()
 	w := newBFDWire()
 	a, cutA := echoNode(t, w, "10.0.0.1", echoPeer("10.0.0.2", true)) // a demands
 	b, _ := echoNode(t, w, "10.0.0.2", echoPeer("10.0.0.1", false))

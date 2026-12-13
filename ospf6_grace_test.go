@@ -21,6 +21,7 @@ func ospf6Nbrs(o *OSPF6) (n int, helping bool) {
 // the routes until the grace period ends. Without the LSA, or with helper mode disabled, the
 // same silence kills the neighbor within the dead interval.
 func TestOSPF6GracefulRestartHelper(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name     string
 		grace    uint32
@@ -28,6 +29,7 @@ func TestOSPF6GracefulRestartHelper(t *testing.T) {
 		survives bool
 	}{{"helps", 12, false, true}, {"no grace LSA", 0, false, false}, {"helper disabled", 12, true, false}} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			l := newOSPF6Lab(t)
 			r1 := l.router("r1", "1.1.1.1", OSPF6Config{},
 				labIf6{seg: "s", addr: "2001:db8:12::1/64", ll: "fe80::1", cost: 10}, labIf6{addr: "2001:db8:1::1/128", loop: true})

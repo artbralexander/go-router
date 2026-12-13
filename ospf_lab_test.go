@@ -93,16 +93,19 @@ type labIf struct {
 	bcast bool // broadcast network type instead of point-to-point
 }
 
+// The OSPF labs run on short timers. They are set once for the whole test binary: labs
+// run in parallel, so a lab must not change or restore them.
+func init() {
+	ospfTick, minLSInterval, rxmtInterval, minLSArrival = 50*time.Millisecond, 200*time.Millisecond, 500*time.Millisecond, 10*time.Millisecond
+}
+
 func newOSPFLab(t *testing.T) *ospfLab {
 	t.Helper()
-	oldTick, oldMin, oldRx, oldArr := ospfTick, minLSInterval, rxmtInterval, minLSArrival
-	ospfTick, minLSInterval, rxmtInterval, minLSArrival = 50*time.Millisecond, 200*time.Millisecond, 500*time.Millisecond, 10*time.Millisecond
 	ctx, cancel := context.WithCancel(context.Background())
 	l := &ospfLab{t: t, ctx: ctx, segs: map[string]*ospfSeg{}}
 	t.Cleanup(func() {
 		cancel()
 		l.wg.Wait()
-		ospfTick, minLSInterval, rxmtInterval, minLSArrival = oldTick, oldMin, oldRx, oldArr
 	})
 	return l
 }
@@ -196,6 +199,7 @@ func ospfWantNoRoute(t *testing.T, o *OSPF, prefix string) {
 
 // R1 (area 1) -- R2 (ABR) -- R3 (area 0)
 func TestOSPFMultiAreaABR(t *testing.T) {
+	t.Parallel()
 	l := newOSPFLab(t)
 	r1 := l.router("r1", "1.1.1.1", OSPFConfig{Area: "0.0.0.1"},
 		labIf{seg: "s12", addr: "10.0.12.1/24", cost: 10}, labIf{addr: "10.1.1.1/32", loop: true})
@@ -235,6 +239,7 @@ func TestOSPFMultiAreaABR(t *testing.T) {
 }
 
 func TestOSPFAreaRange(t *testing.T) {
+	t.Parallel()
 	l := newOSPFLab(t)
 	r1 := l.router("r1", "1.1.1.1", OSPFConfig{Area: "0.0.0.1"},
 		labIf{seg: "s12", addr: "10.0.12.1/24", cost: 10},
@@ -254,6 +259,7 @@ func TestOSPFAreaRange(t *testing.T) {
 }
 
 func TestOSPFAreaRangeNotAdvertise(t *testing.T) {
+	t.Parallel()
 	l := newOSPFLab(t)
 	l.router("r1", "1.1.1.1", OSPFConfig{Area: "0.0.0.1"},
 		labIf{seg: "s12", addr: "10.0.12.1/24", cost: 10}, labIf{addr: "10.9.1.1/32", loop: true})
@@ -295,6 +301,7 @@ func stubLab(t *testing.T, kind string, noSummary bool) (r1, r2, r3 *OSPF) {
 }
 
 func TestOSPFExternalThroughABR(t *testing.T) {
+	t.Parallel()
 	l := newOSPFLab(t)
 	r1 := l.router("r1", "1.1.1.1", OSPFConfig{Area: "0.0.0.1"}, labIf{seg: "s12", addr: "10.0.12.1/24", cost: 10})
 	l.router("r2", "2.2.2.2", OSPFConfig{}, labIf{seg: "s12", addr: "10.0.12.2/24", area: "0.0.0.1", cost: 10}, labIf{seg: "s23", addr: "10.0.23.1/24", cost: 20})
@@ -311,6 +318,7 @@ func TestOSPFExternalThroughABR(t *testing.T) {
 }
 
 func TestOSPFStubArea(t *testing.T) {
+	t.Parallel()
 	r1, _, _ := stubLab(t, "stub", false)
 	r := ospfWantRoute(t, r1, "0.0.0.0/0", 0)
 	if r.NextHop != ip("10.0.12.2") || r.Metric != 11 {
@@ -327,6 +335,7 @@ func TestOSPFStubArea(t *testing.T) {
 }
 
 func TestOSPFTotallyStubbyArea(t *testing.T) {
+	t.Parallel()
 	r1, _, _ := stubLab(t, "stub", true)
 	ospfWantRoute(t, r1, "0.0.0.0/0", 11)
 	ospfWantNoRoute(t, r1, "10.3.3.3/32")
@@ -334,6 +343,7 @@ func TestOSPFTotallyStubbyArea(t *testing.T) {
 }
 
 func TestOSPFStubMismatchNoAdjacency(t *testing.T) {
+	t.Parallel()
 	l := newOSPFLab(t)
 	r1 := l.router("r1", "1.1.1.1", OSPFConfig{Area: "0.0.0.1", Areas: []OSPFAreaConf{{ID: "0.0.0.1", Type: "stub"}}},
 		labIf{seg: "s12", addr: "10.0.12.1/24", cost: 10})
@@ -350,6 +360,7 @@ func TestOSPFStubMismatchNoAdjacency(t *testing.T) {
 }
 
 func TestOSPFNSSA(t *testing.T) {
+	t.Parallel()
 	l := newOSPFLab(t)
 	area := OSPFAreaConf{ID: "0.0.0.1", Type: "nssa"}
 	r1 := l.router("r1", "1.1.1.1", OSPFConfig{Area: "0.0.0.1", Areas: []OSPFAreaConf{area}, Redistribute: []string{"static"}},
@@ -375,6 +386,7 @@ func TestOSPFNSSA(t *testing.T) {
 }
 
 func TestOSPFInterfaceFlap(t *testing.T) {
+	t.Parallel()
 	l := newOSPFLab(t)
 	r1 := l.router("r1", "1.1.1.1", OSPFConfig{}, labIf{seg: "s", addr: "10.0.12.1/24", cost: 10})
 	l.router("r2", "2.2.2.2", OSPFConfig{}, labIf{seg: "s", addr: "10.0.12.2/24", cost: 10}, labIf{addr: "10.2.2.2/32", loop: true})
@@ -387,6 +399,7 @@ func TestOSPFInterfaceFlap(t *testing.T) {
 
 // An interface that does not exist at start-up is retried instead of aborting.
 func TestOSPFInterfaceMissingAtStart(t *testing.T) {
+	t.Parallel()
 	l := newOSPFLab(t)
 	l.setDown("r1-a", true)
 	r1 := l.router("r1", "1.1.1.1", OSPFConfig{}, labIf{seg: "s", addr: "10.0.12.1/24", cost: 10})
