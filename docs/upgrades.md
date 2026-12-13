@@ -22,6 +22,12 @@ slots, `a` and `b`.
    says so. A kernel that panics reboots by itself after ten seconds, and one that cannot be
    loaded is skipped, also into the old version.
 
+While a trial is scheduled or in progress, the router refuses another `install`
+or `install previous`. Check `show boot` and let the trial finish first. The running
+slot must also be the default before the other slot can be changed. If the
+bootloader rejects a one-time boot, the router clears the new trial and migration
+markers and retains the previous failure report.
+
 A machine that hangs without panicking must be power cycled; it then starts the old
 version, because the trial is used up.
 

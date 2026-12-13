@@ -75,6 +75,10 @@ func newTestSystem(t *testing.T) *testSystem {
 			mounted = s.slots[dev]
 			return copyTree(mounted, mnt)
 		case "umount":
+			// Mirror deletions as well as additions when writing back the test slot.
+			if err := os.RemoveAll(mounted); err != nil {
+				return err
+			}
 			err := copyTree(args[0], mounted)
 			_ = os.RemoveAll(args[0])
 			return err
@@ -214,7 +218,18 @@ func TestUpgradeInstall(t *testing.T) {
 		t.Errorf("%+v %v", st, err)
 	}
 
-	// a failure leaves the slot marked empty and nothing armed
+	// A pending one-shot boot must not point to a half-written slot.
+	s.cmds = nil
+	if err := s.install(context.Background(), "flash:new.upg", io.Discard); err == nil || len(s.cmds) != 0 {
+		t.Fatal("replaced pending image", err, s.cmds)
+	}
+	if st, _ := s.status(); st.Next != "b" || st.Versions["b"] != "2.0" {
+		t.Fatal(st)
+	}
+
+	// A failure on a fresh install leaves the slot marked empty and nothing armed.
+	s = newTestSystem(t)
+	s.write(t, filepath.Join(s.flash(), "new.upg"), string(testPackage(t, "2.0", false)))
 	s.fail = "tar"
 	if err := s.install(context.Background(), "flash:new.upg", io.Discard); err == nil {
 		t.Fatal("tar failure ignored")
@@ -224,6 +239,51 @@ func TestUpgradeInstall(t *testing.T) {
 	}
 	if _, err := s.bootPrevious(); err == nil {
 		t.Error("an empty slot was armed")
+	}
+}
+
+func TestUpgradeProtectsFallback(t *testing.T) {
+	s := newTestSystem(t)
+	s.write(t, filepath.Join(s.flash(), "new.upg"), string(testPackage(t, "3", false)))
+	s.write(t, s.cmdline, "root=/dev/sda3 bgpslot=b")
+	trial := filepath.Join(s.boot, "trial")
+	s.write(t, trial, "b boot-0")
+	check := func() {
+		t.Helper()
+		if err := s.install(context.Background(), "flash:new.upg", io.Discard); err == nil {
+			t.Fatal("allowed install over fallback")
+		}
+		if _, err := s.bootPrevious(); err == nil || len(s.cmds) != 0 || s.slotVersion("a") != "1.0" {
+			t.Fatal("changed fallback", err, s.cmds)
+		}
+	}
+	check()
+	if readTrimmed(trial) != "b boot-0" {
+		t.Fatal("trial changed")
+	}
+	if err := os.Remove(trial); err != nil {
+		t.Fatal(err)
+	}
+	check() // missing marker, still running a non-default slot
+}
+
+func TestUpgradeArmFailure(t *testing.T) {
+	s := newTestSystem(t)
+	s.write(t, filepath.Join(s.boot, "b", "version"), "2")
+	s.write(t, filepath.Join(s.boot, "failed"), "previous failure")
+	s.fail = "extlinux"
+	if _, err := s.bootPrevious(); err == nil {
+		t.Fatal("bootloader failure ignored")
+	}
+	if st, err := s.status(); err != nil || st.Next != "" || st.Default != "a" || st.Failed != "previous failure" {
+		t.Fatal(st, err)
+	}
+	if _, err := os.Stat(filepath.Join(s.slots["/dev/sda3"], migrateMarker)); !os.IsNotExist(err) {
+		t.Fatal("migration still armed", err)
+	}
+	s.fail = ""
+	if _, err := s.bootPrevious(); err != nil {
+		t.Fatal(err)
 	}
 }
 

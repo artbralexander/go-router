@@ -565,6 +565,9 @@ func (u *upgrader) install(ctx context.Context, src string, out io.Writer) error
 	}
 	u.mu.Lock()
 	defer u.mu.Unlock()
+	if err := u.checkSlotChange(run); err != nil {
+		return err
+	}
 	name, ok := strings.CutPrefix(src, "flash:")
 	if !ok {
 		if name, err = u.copyIn(ctx, src, "", out); err != nil {
@@ -586,8 +589,9 @@ func (u *upgrader) install(ctx context.Context, src string, out io.Writer) error
 
 	// the slot is unusable until this finishes
 	bootDir := filepath.Join(u.boot, slot)
-	_ = os.Remove(filepath.Join(u.boot, "trial"))
-	_ = os.Remove(filepath.Join(bootDir, "version"))
+	if err := os.Remove(filepath.Join(bootDir, "version")); err != nil && !os.IsNotExist(err) {
+		return err
+	}
 	if err := os.MkdirAll(bootDir, 0o755); err != nil {
 		return err
 	}
@@ -666,11 +670,34 @@ func (u *upgrader) arm(run bootSlot, slot string) error {
 	if err != nil {
 		return err
 	}
-	_ = os.Remove(filepath.Join(u.boot, "failed"))
-	if err := writeFileSync(filepath.Join(u.boot, "trial"), []byte(slot+" "+readTrimmed(u.bootID)+"\n")); err != nil {
+	trial := filepath.Join(u.boot, "trial")
+	err = writeFileSync(trial, []byte(slot+" "+readTrimmed(u.bootID)+"\n"))
+	if err == nil {
+		err = u.run(nil, "extlinux", "--once="+slot, u.boot)
+		if err == nil {
+			_ = os.Remove(filepath.Join(u.boot, "failed"))
+			return nil
+		}
+		err = errors.Join(err, os.Remove(trial))
+	}
+	return errors.Join(err, u.withSlot(run.partition(slot), "rw", func(mnt string) error {
+		return os.Remove(filepath.Join(mnt, migrateMarker))
+	}))
+}
+
+// Both the running slot and the bootloader's fallback must be safe before
+// changing the other slot. bootCheck runs in a separate process and removes
+// the trial marker only after committing the new default or recording failure.
+func (u *upgrader) checkSlotChange(run bootSlot) error {
+	if _, err := os.Stat(filepath.Join(u.boot, "trial")); err == nil {
+		return errors.New("trial boot pending or in progress; check show boot before changing slots")
+	} else if !os.IsNotExist(err) {
 		return err
 	}
-	return u.run(nil, "extlinux", "--once="+slot, u.boot)
+	if u.defaultSlot() != run.Slot {
+		return errors.New("cannot confirm the running slot is the boot default; check show boot")
+	}
+	return nil
 }
 
 // bootPrevious arms the other slot, to go back to the version that ran before.
@@ -681,6 +708,9 @@ func (u *upgrader) bootPrevious() (string, error) {
 	}
 	u.mu.Lock()
 	defer u.mu.Unlock()
+	if err := u.checkSlotChange(run); err != nil {
+		return "", err
+	}
 	slot := otherSlot(run.Slot)
 	v := u.slotVersion(slot)
 	if v == "" {
