@@ -606,7 +606,7 @@ func buildIOSGrammar() map[string]*cliNode {
 			kw("name-server", "Specify address of name server to use", nameServer, nameServer6),
 			kw("mdns", "Reflect multicast DNS", param("RD", "Reflection group route distinguisher",
 				kw("interface", "Local link", interfaceParam("Interface").set(mdnsMember).many()),
-				kw("peer", "Trusted BGP neighbor", param("ADDRESS", "Neighbor address").set(mdnsMember).many()))),
+				kw("peer", "Trusted BGP neighbor", param("ADDRESS", "Neighbor address or all").set(mdnsMember).many()))),
 			kw("domain", "IP DNS Resolver",
 				kw("name", "Define the default domain name",
 					param("WORD", "Default domain name").set(func(b *iosB, t []string) error { b.domain = t[3]; return nil }))),

@@ -1124,7 +1124,7 @@ are configured as in IOS and described in [layer2.md](layer2.md): `vlan N`,
 `port-channel N lacp rate`, `port-channel load-balance`, `spanning-tree ...`,
 `mac address-table ...`, `lldp run|timer|holdtime`, `no lldp transmit|receive`.
 
-## IPv4 multicast DNS reflection
+## IPv4 and IPv6 multicast DNS reflection
 
 Reflection is off by default. Use a route distinguisher (RD) to group trusted
 links that should discover each other's printers, speakers or other services.
@@ -1150,7 +1150,26 @@ The first example corresponds to this JSON field.
 "mdns": [{"rd":"65000:10","interfaces":["eth1","eth2"],"peers":["192.0.2.2"]}]
 ```
 
-Each RD needs at least one local default-VRF interface and one other member.
+To share the same RD across **all** capable BGP connections, use this
+configuration on each participating router.
+
+```text
+ip mdns 65000:10 interface eth1
+ip mdns 65000:10 peer all
+```
+
+On a transit router, configure just `ip mdns 65000:10 peer all`
+(JSON `{"rd":"65000:10","peers":["all"]}`). Each hop must participate.
+This enables import, export and onward forwarding across iBGP, eBGP,
+dynamic neighbors, direct mesh sessions and VRF speakers, regardless of
+BGP transport family. **This crosses VRF and AS boundaries** and includes
+future peers. Use it only when every peer is trusted for that RD.
+Ordinary BGP route filters do not filter mDNS. Leave the RD unconfigured
+on routers that should never accept or relay its traffic.
+
+Use either `all` or explicit neighbor addresses per RD. Explicit peers
+remain one-hop only in the default BGP instance. Without `all`, each RD
+needs at least one local default-VRF interface and one other member.
 Each interface belongs to just one group. A peer may join multiple groups.
 Membership allows both import and export of **all** multicast queries and
 answers on that RD. Use separate RDs for separate trust domains. An RD

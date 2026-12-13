@@ -270,23 +270,29 @@ MSYS_NO_PATHCONV=1 docker run --rm --cap-add NET_ADMIN --cap-add SYS_ADMIN \
 
 ## mDNS reflection
 
-Linux joins 224.0.0.251 on each configured link and resends multicast DNS
-from UDP 5353 to UDP 5353 with TTL 255 and the router's source address.
-IPv6 transport, queries from ephemeral ports and unicast replies are
+Linux joins 224.0.0.251 and ff02::fb on each configured link and resends multicast DNS
+from UDP 5353 to UDP 5353 with TTL or hop limit 255 and the router's source
+address. IPv6 stays IPv6 and IPv4 stays IPv4. Queries from ephemeral ports and unicast replies are
 unsupported. Automatic input rules cover the configured links and group
 only. Explicit drops still apply.
 
-Private BGP OPEN capability 241 carries ASCII `MDNS1`. Only mutually
-enabled neighbors exchange type 241 messages containing an eight-byte
-wire RD followed by up to 4069 bytes of DNS payload. Imports go only to
-local links. There is no route advertisement, replay or BGP transit.
+Private BGP OPEN capability 241 carries ASCII `MDNS2`. Upgrade both ends
+from `MDNS1` to resume discovery. Ordinary BGP routing works without this
+capability. Keep the direct WireGuard mesh capability on a different code
+(default 249) or mDNS negotiation is disabled on those sessions.
+Type 241 messages contain an eight-byte RD, one control byte and up to
+4068 bytes of DNS. Bit 7 selects IPv6 when set. Bits 0 through 6 carry the
+remaining BGP hop budget (15 on first transmission, zero for local
+delivery only). With `peer all`, a router sends to every other negotiated
+session except the incoming peer. Explicit address policies deliver
+imports locally only. There is no route advertisement or replay.
 Use trusted, protected sessions because discovery reveals service details
 and consumes BGP bandwidth. Each RD admits 100 distinct payloads per
 one-second window. Duplicates within the window and queue overflow drop.
 
 | Symptom | Action |
 |---|---|
-| Startup reports an mdns socket error | Check the interface exists, has IPv4 and supports multicast. Reload after recreating a link. |
+| Startup reports an mdns socket error | Check the interface exists, supports multicast and has addresses for the desired families. Reload after recreating a link. |
 | Local discovery fails | Capture with `tcpdump -ni eth1 udp port 5353` on both links. Check firewall rules and competing reflectors. |
 | Remote discovery fails | Check `show bgp summary`, reciprocal membership, matching RDs and extension support. |
 | Discovery works but connections fail | Check routing and firewall access to advertised addresses and ports. |
@@ -299,6 +305,7 @@ simulated hosts share the router's network namespace.
 
 ```sh
 docker run --rm --cap-add NET_ADMIN -e BGPROUTER_MDNS_LAB=1 \
+  --sysctl net.ipv6.conf.all.disable_ipv6=0 --sysctl net.ipv6.conf.default.disable_ipv6=0 \
   --sysctl net.ipv4.conf.all.accept_local=1 \
   --sysctl net.ipv4.conf.all.rp_filter=0 --sysctl net.ipv4.conf.default.rp_filter=0 \
   -v "$PWD:/src" -w /src golang:1.24-alpine \

@@ -33,14 +33,17 @@ func TestMDNSPolicy(t *testing.T) {
 	m := newMDNS([]MDNSGroup{{"1:1", []string{"a", "b"}, []string{"192.0.2.1"}}, {"1:2", []string{"c", "d"}, nil}})
 	rd, _ := parseRD("1:1")
 	var links []string
-	local := func(n string, d []byte) { links = append(links, n) }
+	local := func(n string, _ bool, d []byte) { links = append(links, n) }
+	peer := &Peer{addr: ip("192.0.2.1"), bgp: &BGP{}}
+	peer.bgp.peers = map[netip.Addr]*Peer{peer.addr: peer}
+	m.attach(peer.bgp)
 	var body []byte
-	m.forward(mdnsPacket{rd, "a", make([]byte, 12)}, local, func(a netip.Addr, msg []byte) { body = msg[bgpHeaderLen:] })
-	if !reflect.DeepEqual(links, []string{"b"}) || len(body) != 20 {
+	m.forward(mdnsPacket{rd: rd, link: "a", data: make([]byte, 12), hops: mdnsHops}, local, func(a *Peer, msg []byte) { body = msg[bgpHeaderLen:] })
+	if !reflect.DeepEqual(links, []string{"b"}) || len(body) != 21 {
 		t.Fatal(links, body)
 	}
-	peer := ip("192.0.2.1")
-	m.receive(ip("192.0.2.2"), body)
+
+	m.receive(&Peer{addr: ip("192.0.2.2"), bgp: peer.bgp}, body)
 	m.receive(peer, body[:19])
 	other, _ := parseRD("1:2")
 	m.receive(peer, append(other[:], body[8:]...))
@@ -71,20 +74,37 @@ func TestMDNSLive(t *testing.T) {
 	b, err := newBGP(&BGPConfig{ASN: 65002, Listen: "127.0.0.2:" + strconv.Itoa(pb), HoldTime: 9, ConnectRetry: 1,
 		Networks: []string{"10.20.0.0/16", "2001:db8:20::/48"},
 		Neighbors: []NeighborConfig{{Address: "127.0.0.1", RemoteAS: 65001, Passive: true,
-			NextHopIPv6: "2001:db8::b"}}}, ip("2.2.2.2"), ribB)
+			NextHopIPv6: "2001:db8::b"}, {Address: "127.0.0.3", RemoteAS: 65003, Passive: true}}}, ip("2.2.2.2"), ribB)
 	if err != nil {
 		t.Fatal(err)
 	}
 
+	pc := freePort(t, "127.0.0.3")
+	c, err := newBGP(&BGPConfig{ASN: 65003, Listen: "127.0.0.3:" + strconv.Itoa(pc), HoldTime: 9, ConnectRetry: 1,
+		Neighbors: []NeighborConfig{{Address: "127.0.0.2", RemoteAS: 65002, Port: pb, LocalAddress: "127.0.0.3"}}}, ip("3.3.3.3"), newMainRIB(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.log = discardLogger()
+	newMDNS([]MDNSGroup{{"1:1", []string{"c"}, []string{"all"}}}).attach(c)
 	a.mdns = newMDNS([]MDNSGroup{{"1:1", []string{"a"}, []string{"127.0.0.2"}}})
-	b.mdns = newMDNS([]MDNSGroup{{"1:1", []string{"b"}, []string{"127.0.0.1"}}})
+	newMDNS([]MDNSGroup{{"1:1", nil, []string{"all"}}}).attach(b)
 	a.log, b.log = discardLogger(), discardLogger()
 	ctxA, cancelA := context.WithCancel(context.Background())
 	ctxB, cancelB := context.WithCancel(context.Background())
 	defer cancelA()
 	defer cancelB()
+	a.mdns.attach(a)
 	go a.Run(ctxA)
 	go b.Run(ctxB)
+	go c.Run(ctxB)
+	go b.mdns.run(ctxB)
+	waitFor(t, 10*time.Second, "second mDNS session", func() bool {
+		p := b.peerAt(ip("127.0.0.3"))
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		return p.est != nil && p.est.mdns
+	})
 
 	waitFor(t, 10*time.Second, "routes from B", func() bool {
 		return selected(ribA, "10.20.0.0/16") != nil && selected(ribA, "2001:db8:20::/48") != nil
@@ -92,10 +112,11 @@ func TestMDNSLive(t *testing.T) {
 
 	rd, _ := parseRD("1:1")
 	query := []byte{0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 5, 'l', 'o', 'c', 'a', 'l', 0, 0, 12, 0, 1}
-	a.mdns.forward(mdnsPacket{rd, "a", query}, nil, a.sendMDNS)
+
+	a.mdns.forward(mdnsPacket{rd: rd, link: "a", data: query, v6: true, hops: mdnsHops}, nil, (*Peer).sendMDNS)
 	select {
-	case got := <-b.mdns.in:
-		if got.rd != rd || !bytes.Equal(got.data, query) {
+	case got := <-c.mdns.in:
+		if got.hops != mdnsHops-2 || !got.v6 || got.rd != rd || !bytes.Equal(got.data, query) {
 			t.Fatal(got)
 		}
 	case <-time.After(3 * time.Second):
@@ -120,42 +141,47 @@ func TestMDNSKernel(t *testing.T) {
 		for i, prefix := range []string{"lan", "host"} {
 			run("addr", "add", "10.0."+id+"."+strconv.Itoa(i+1)+"/24", "dev", prefix+id)
 			run("link", "set", prefix+id, "up")
+			run("-6", "addr", "add", "fe80::"+id+strconv.Itoa(i+1)+"/64", "dev", prefix+id, "nodad")
 		}
 	}
-	src, err := openMDNS("host1")
-	if err != nil {
-		t.Fatal(err)
+	for _, v6 := range []bool{false, true} {
+		t.Run(strconv.FormatBool(v6), func(t *testing.T) {
+			src, err := openMDNS(mdnsLink{"host1", v6})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer src.Close()
+			dst, err := openMDNS(mdnsLink{"host2", v6})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer dst.Close()
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			m := newMDNS([]MDNSGroup{{"1:1", []string{"lan1", "lan2"}, nil}})
+			done := make(chan error, 1)
+			go func() { done <- m.run(ctx) }()
+			defer func() {
+				cancel()
+				if err := <-done; err != nil {
+					t.Error(err)
+				}
+			}()
+			query := []byte{0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 5, 'l', 'o', 'c', 'a', 'l', 0, 0, 12, 0, 1}
+			buf := make([]byte, 512)
+			for i := 0; i < 10; i++ {
+				if _, err := src.WriteToUDP(query, mdnsLink{"host1", v6}.addr()); err != nil {
+					t.Fatal(err)
+				}
+				dst.SetReadDeadline(time.Now().Add(250 * time.Millisecond))
+				n, a, err := dst.ReadFromUDP(buf)
+				if err == nil && a.Port == 5353 && (a.IP.To4() == nil) == v6 && bytes.Equal(query, buf[:n]) {
+					return
+				}
+			}
+			t.Fatal("no reflected query")
+		})
 	}
-	defer src.Close()
-	dst, err := openMDNS("host2")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer dst.Close()
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	m := newMDNS([]MDNSGroup{{"1:1", []string{"lan1", "lan2"}, nil}})
-	done := make(chan error, 1)
-	go func() { done <- m.run(ctx, nil) }()
-	defer func() {
-		cancel()
-		if err := <-done; err != nil {
-			t.Error(err)
-		}
-	}()
-	query := []byte{0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 5, 'l', 'o', 'c', 'a', 'l', 0, 0, 12, 0, 1}
-	buf := make([]byte, 512)
-	for i := 0; i < 10; i++ {
-		if _, err := src.WriteToUDP(query, mdnsAddr); err != nil {
-			t.Fatal(err)
-		}
-		dst.SetReadDeadline(time.Now().Add(250 * time.Millisecond))
-		n, a, err := dst.ReadFromUDP(buf)
-		if err == nil && a.String() == "10.0.2.1:5353" && bytes.Equal(query, buf[:n]) {
-			return
-		}
-	}
-	t.Fatal("no reflected query")
 }
 
 func TestCLIMDNS(t *testing.T) {
@@ -168,4 +194,53 @@ func TestCLIMDNS(t *testing.T) {
 	if err != nil || len(cfg.MDNS) != 1 || !reflect.DeepEqual(cfg.MDNS[0].Interfaces, []string{"eth1", "eth3"}) {
 		t.Fatalf("%v: %s", err, f.posted)
 	}
+}
+
+func TestMDNSAll(t *testing.T) {
+	cfg, err := parseIOS("router-id 1.1.1.1\nrouter bgp 65000\n exit\nip mdns 1:1 peer all\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := parseIOS(renderIOS(cfg))
+	if err != nil || !reflect.DeepEqual(got.MDNS, cfg.MDNS) {
+		t.Fatal(err, renderIOS(cfg))
+	}
+	m := newMDNS(cfg.MDNS)
+	peer := func(vrf string) *Peer {
+		b := &BGP{vrf: vrf}
+		p := &Peer{addr: ip("2001:db8::1"), bgp: b}
+		b.peers = map[netip.Addr]*Peer{p.addr: p}
+		m.attach(b)
+		return p
+	}
+	a, b := peer(""), peer("red")
+	if !m.enabled(a) || !m.enabled(b) {
+		t.Fatal("missing speaker")
+	}
+	rd, _ := parseRD("1:1")
+	body := make([]byte, 21)
+	m.receive(a, body)
+	copy(body, rd[:])
+	body[8] = mdnsHops
+	m.receive(a, body)
+	if len(m.in) != 0 {
+		t.Fatal("accepted unknown RD or invalid hop count")
+	}
+	body[8] = 129
+	m.receive(a, body)
+	if len(m.in) != 1 {
+		t.Fatal("missing v6 packet")
+	}
+	count := 0
+	m.forward(<-m.in, nil, func(p *Peer, msg []byte) {
+		if p != b || msg[bgpHeaderLen+8] != 128 {
+			t.Fatal("incorrect transit")
+		}
+		count++
+		m.receive(b, msg[bgpHeaderLen:])
+	})
+	if count != 1 || len(m.in) != 1 {
+		t.Fatal("incorrect fanout")
+	}
+	m.forward(<-m.in, nil, nil) // exhausted hop count
 }

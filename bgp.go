@@ -702,10 +702,13 @@ func (s *session) run() error {
 	b := s.peer.bgp
 	s.setState("OpenSent")
 	open := &bgpOpenMsg{ASN: b.openAS(s.peer.confed, s.peer.ibgp), HoldTime: uint16(s.peer.holdTime()), RouterID: b.routerID, Families: s.peer.families, AddPath: s.peer.addPathCaps()}
-	open.MDNS = !s.peer.cfg.WGDirect && b.mdns.enabled(s.peer.addr)
+	open.MDNS = b.mdns.enabled(s.peer)
 	meshCode := uint8(0)
 	if s.peer.cfg.WGDirect {
 		if meshCode = b.mesh.cfg.WGMesh.DirectPeering.capCode(); meshCode != 0 {
+			if meshCode == mdnsCap {
+				open.MDNS = false
+			}
 			open.MeshCode, open.MeshFams = meshCode, s.peer.families
 		}
 	}
@@ -829,7 +832,7 @@ func (s *session) run() error {
 			if !s.mdns {
 				return s.fail(notif(1, 3, typ))
 			}
-			b.mdns.receive(s.peer.addr, body)
+			b.mdns.receive(s.peer, body)
 		case bgpRouteRefresh:
 			b.routeRefresh(s, body)
 		case bgpOpen:

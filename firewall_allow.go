@@ -245,6 +245,7 @@ func controlPlaneRules(c *Config) []string {
 	a.bgp()
 	for _, g := range a.c.MDNS {
 		for _, n := range g.Interfaces {
+			a.add("mdns", "iifname %s ip6 daddr ff02::fb udp sport 5353 udp dport 5353", nftQuote(n))
 			a.add("mdns", "iifname %s ip daddr 224.0.0.251 udp sport 5353 udp dport 5353", nftQuote(n))
 		}
 	}

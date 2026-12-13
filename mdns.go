@@ -3,18 +3,21 @@ package main
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"net"
 	"net/netip"
 	"slices"
+	"syscall"
 	"time"
 )
 
 const (
 	mdnsCap     = 241
-	mdnsVersion = "MDNS1"
+	mdnsVersion = "MDNS2"
 	mdnsType    = 241
-	mdnsMax     = bgpMaxLen - bgpHeaderLen - 8
+	mdnsMax     = bgpMaxLen - bgpHeaderLen - 9
+	mdnsHops    = 16
 )
 
 type MDNSGroup struct {
@@ -41,6 +44,8 @@ func (g *MDNSGroup) add(t []string) error {
 	return nil
 }
 
+func (g MDNSGroup) all() bool { return len(g.Peers) == 1 && g.Peers[0] == "all" }
+
 func validateMDNS(c *Config) error {
 	seen := map[routeDist]bool{}
 	links := map[string]bool{}
@@ -49,8 +54,8 @@ func validateMDNS(c *Config) error {
 		if err != nil {
 			return err
 		}
-		if seen[rd] || len(g.Interfaces) == 0 || len(g.Interfaces)+len(g.Peers) < 2 {
-			return fmt.Errorf("RD %s must be unique and have a local interface and another member", g.RD)
+		if seen[rd] || (!g.all() && (len(g.Interfaces) == 0 || len(g.Interfaces)+len(g.Peers) < 2)) {
+			return fmt.Errorf("RD %s must be unique and have peer all or a local interface and another member", g.RD)
 		}
 		seen[rd] = true
 		for _, n := range g.Interfaces {
@@ -58,6 +63,12 @@ func validateMDNS(c *Config) error {
 				return fmt.Errorf("need a unique default VRF interface, got %q", n)
 			}
 			links[n] = true
+		}
+		if g.all() {
+			if c.BGP == nil {
+				return fmt.Errorf("peer all requires BGP")
+			}
+			continue
 		}
 		peers := map[netip.Addr]bool{}
 		for _, s := range g.Peers {
@@ -75,21 +86,30 @@ type mdnsPacket struct {
 	rd   routeDist
 	link string // empty for BGP imports
 	data []byte
+	v6   bool
+	from *Peer
+	hops byte
 }
 type mdnsRelay struct {
-	groups  map[routeDist]MDNSGroup
-	imports map[netip.Addr]map[routeDist]bool
-	in      chan mdnsPacket
+	speakers []*BGP
+	wildcard bool
+	groups   map[routeDist]MDNSGroup
+	imports  map[netip.Addr]map[routeDist]bool
+	in       chan mdnsPacket
 }
 
 func newMDNS(groups []MDNSGroup) *mdnsRelay {
 	if len(groups) == 0 {
 		return nil
 	}
-	m := &mdnsRelay{map[routeDist]MDNSGroup{}, map[netip.Addr]map[routeDist]bool{}, make(chan mdnsPacket, 128)}
+	m := &mdnsRelay{groups: map[routeDist]MDNSGroup{}, imports: map[netip.Addr]map[routeDist]bool{}, in: make(chan mdnsPacket, 128)}
 	for _, g := range groups {
 		rd, _ := parseRD(g.RD)
 		m.groups[rd] = g
+		if g.all() {
+			m.wildcard = true
+			continue
+		}
 		for _, s := range g.Peers {
 			a := netip.MustParseAddr(s)
 			if m.imports[a] == nil {
@@ -100,14 +120,27 @@ func newMDNS(groups []MDNSGroup) *mdnsRelay {
 	}
 	return m
 }
-func (m *mdnsRelay) enabled(a netip.Addr) bool { return m != nil && m.imports[a] != nil }
-func (m *mdnsRelay) receive(a netip.Addr, b []byte) {
-	if len(b) < 8 {
+
+func (m *mdnsRelay) attach(b *BGP) {
+	if m != nil {
+		b.mdns = m
+		m.speakers = append(m.speakers, b)
+	}
+}
+func (m *mdnsRelay) enabled(p *Peer) bool {
+	return m != nil && (m.wildcard || (p.bgp.vrf == "" && m.imports[p.addr] != nil))
+}
+func (m *mdnsRelay) receive(p *Peer, b []byte) {
+	if len(b) < 9 {
 		return
 	}
 	rd := routeDist(b[:8])
-	if m.imports[a][rd] {
-		m.offer(mdnsPacket{rd, "", b[8:]})
+	hops := b[8] & 127
+	if hops >= mdnsHops {
+		return
+	}
+	if m.groups[rd].all() || (p.bgp.vrf == "" && m.imports[p.addr][rd]) {
+		m.offer(mdnsPacket{rd: rd, from: p, v6: b[8]&128 != 0, hops: hops, data: b[9:]})
 	}
 }
 func (m *mdnsRelay) offer(p mdnsPacket) {
@@ -122,8 +155,7 @@ func (m *mdnsRelay) offer(p mdnsPacket) {
 }
 
 // Never let discovery traffic build a backlog behind routing updates.
-func (b *BGP) sendMDNS(a netip.Addr, msg []byte) {
-	p := b.peerAt(a)
+func (p *Peer) sendMDNS(msg []byte) {
 	if p == nil {
 		return
 	}
@@ -145,25 +177,51 @@ func (b *BGP) sendMDNS(a netip.Addr, msg []byte) {
 	}
 }
 
-func (m *mdnsRelay) forward(p mdnsPacket, local func(string, []byte), remote func(netip.Addr, []byte)) {
+func (m *mdnsRelay) forward(p mdnsPacket, local func(string, bool, []byte), remote func(*Peer, []byte)) {
 	g := m.groups[p.rd]
 	for _, n := range g.Interfaces {
 		if n != p.link {
-			local(n, p.data)
+			local(n, p.v6, p.data)
 		}
 	}
-	if p.link == "" || len(g.Peers) == 0 {
+	if len(g.Peers) == 0 || p.hops == 0 || (p.from != nil && !g.all()) {
 		return
 	}
-	msg := bgpMessage(mdnsType, append(p.rd[:], p.data...))
-	for _, s := range g.Peers {
-		remote(netip.MustParseAddr(s), msg)
+	flags := p.hops - 1
+	if p.v6 {
+		flags |= 128
+	}
+	msg := bgpMessage(mdnsType, append(append(p.rd[:], flags), p.data...))
+	for _, b := range m.speakers {
+		if g.all() {
+			for _, peer := range b.peerMap() {
+				if peer != p.from {
+					remote(peer, msg)
+				}
+			}
+		} else if b.vrf == "" {
+			for _, addr := range g.Peers {
+				if peer := b.peerAt(netip.MustParseAddr(addr)); peer != nil {
+					remote(peer, msg)
+				}
+			}
+		}
 	}
 }
 
-var mdnsAddr = &net.UDPAddr{IP: net.IPv4(224, 0, 0, 251), Port: 5353}
+type mdnsLink struct {
+	name string
+	v6   bool
+}
 
-func (m *mdnsRelay) read(ctx context.Context, c *net.UDPConn, rd routeDist, n string, errs chan<- error) {
+func (l mdnsLink) addr() *net.UDPAddr {
+	if l.v6 {
+		return &net.UDPAddr{IP: net.ParseIP("ff02::fb"), Zone: l.name, Port: 5353}
+	}
+	return &net.UDPAddr{IP: net.IPv4(224, 0, 0, 251), Port: 5353}
+}
+
+func (m *mdnsRelay) read(ctx context.Context, c *net.UDPConn, rd routeDist, l mdnsLink, errs chan<- error) {
 	buf := make([]byte, mdnsMax+1)
 	for {
 		size, src, err := c.ReadFromUDP(buf)
@@ -175,31 +233,46 @@ func (m *mdnsRelay) read(ctx context.Context, c *net.UDPConn, rd routeDist, n st
 			return
 		}
 		if src.Port == 5353 {
-			m.offer(mdnsPacket{rd, n, slices.Clone(buf[:size])})
+			m.offer(mdnsPacket{rd: rd, link: l.name, v6: l.v6, hops: mdnsHops, data: slices.Clone(buf[:size])})
 		}
 	}
 }
-func (m *mdnsRelay) run(ctx context.Context, b *BGP) error {
+func (m *mdnsRelay) run(ctx context.Context) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	links := map[string]*net.UDPConn{}
+	links := map[mdnsLink]*net.UDPConn{}
 	errs := make(chan error)
 	for rd, g := range m.groups {
 		for _, n := range g.Interfaces {
-			c, err := openMDNS(n)
-			if err != nil {
-				return fmt.Errorf("mdns %s: %w", n, err)
+			for _, v6 := range []bool{false, true} {
+				l := mdnsLink{n, v6}
+				c, err := openMDNS(l)
+				if err != nil && v6 && errors.Is(err, syscall.EAFNOSUPPORT) {
+					continue
+				}
+				if err != nil {
+					return fmt.Errorf("mdns %s: %w", n, err)
+				}
+				defer c.Close()
+				links[l] = c
+				go m.read(ctx, c, rd, l, errs)
 			}
-			defer c.Close()
-			links[n] = c
-			go m.read(ctx, c, rd, n, errs)
 		}
 	}
-	local := func(n string, d []byte) { links[n].WriteToUDP(d, mdnsAddr) }
+	local := func(n string, v6 bool, d []byte) {
+		l := mdnsLink{n, v6}
+		if c := links[l]; c != nil {
+			c.WriteToUDP(d, l.addr())
+		}
+	}
 	// Bound both duplicate state and fan-out per RD.
+	type digest struct {
+		v6   bool
+		hash [32]byte
+	}
 	type recent struct {
 		start  time.Time
-		hashes map[[32]byte]bool
+		hashes map[digest]bool
 	}
 	cache := map[routeDist]recent{}
 	for {
@@ -211,15 +284,15 @@ func (m *mdnsRelay) run(ctx context.Context, b *BGP) error {
 		case p := <-m.in:
 			r := cache[p.rd]
 			if time.Since(r.start) >= time.Second {
-				r = recent{time.Now(), map[[32]byte]bool{}}
+				r = recent{time.Now(), map[digest]bool{}}
 				cache[p.rd] = r
 			}
-			key := sha256.Sum256(p.data)
+			key := digest{p.v6, sha256.Sum256(p.data)}
 			if r.hashes[key] || len(r.hashes) >= 100 {
 				continue
 			}
 			r.hashes[key] = true
-			m.forward(p, local, b.sendMDNS)
+			m.forward(p, local, (*Peer).sendMDNS)
 		}
 	}
 }

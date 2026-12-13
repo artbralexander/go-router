@@ -739,6 +739,7 @@ func (r *Router) startVRFs(ctx context.Context, cfg *Config, errc chan<- error, 
 				return nil, fmt.Errorf("vrf %s: %w", name, err)
 			}
 			v.bgp.vrf = name
+			r.bgp.mdns.attach(v.bgp)
 			v.bgp.pol = cfg.policy
 		}
 		if mpls && p.vpn {
