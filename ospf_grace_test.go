@@ -38,6 +38,7 @@ func TestOSPFGraceLSACodec(t *testing.T) {
 // grace period ends, then drops them. Without the grace LSA the same silence kills the
 // neighbor within the dead interval.
 func TestOSPFGracefulRestartHelper(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name     string
 		grace    uint32
@@ -45,6 +46,7 @@ func TestOSPFGracefulRestartHelper(t *testing.T) {
 		survives bool
 	}{{"helps", 12, false, true}, {"no grace LSA", 0, false, false}, {"helper disabled", 12, true, false}} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			l := newOSPFLab(t)
 			r1 := l.router("r1", "1.1.1.1", OSPFConfig{},
 				labIf{seg: "s", addr: "10.0.0.1/24", cost: 10}, labIf{addr: "10.1.1.1/32", loop: true})

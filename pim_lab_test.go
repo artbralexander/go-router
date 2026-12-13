@@ -150,26 +150,24 @@ type pimLab struct {
 	routers map[string]*pimLabRouter
 	byAddr  map[netip.Addr]*pimLabRouter
 	wg      sync.WaitGroup
-	saved   [10]time.Duration
+}
+
+// The PIM labs run on short timers, set once: labs run in parallel.
+func init() {
+	pimTick, pimHelloEvery, pimJPEvery, pimKeepalive = 50*time.Millisecond, time.Second, time.Second, 6*time.Second
+	pimRegSuppress, pimRegProbe, pimPruneDelay = 2500*time.Millisecond, 600*time.Millisecond, 300*time.Millisecond
+	igmpQueryEvery, igmpMaxResp, pimOverrideDelay = 2*time.Second, 200*time.Millisecond, 300*time.Millisecond
+	igmpLastMember = 200 * time.Millisecond
 }
 
 func newPIMLab(t *testing.T) *pimLab {
 	t.Helper()
 	l := &pimLab{t: t, segs: map[string]*pimSegment{}, routers: map[string]*pimLabRouter{}, byAddr: map[netip.Addr]*pimLabRouter{}}
-	old := [10]time.Duration{pimTick, pimHelloEvery, pimJPEvery, pimKeepalive, pimRegSuppress, pimRegProbe, pimPruneDelay, igmpQueryEvery, igmpMaxResp, pimOverrideDelay}
-	pimTick, pimHelloEvery, pimJPEvery, pimKeepalive = 50*time.Millisecond, time.Second, time.Second, 6*time.Second
-	pimRegSuppress, pimRegProbe, pimPruneDelay = 2500*time.Millisecond, 600*time.Millisecond, 300*time.Millisecond
-	igmpQueryEvery, igmpMaxResp, pimOverrideDelay = 2*time.Second, 200*time.Millisecond, 300*time.Millisecond
-	oldLM := igmpLastMember
-	igmpLastMember = 200 * time.Millisecond
 	ctx, cancel := context.WithCancel(context.Background())
 	l.ctx = ctx
 	t.Cleanup(func() {
 		cancel()
 		l.wg.Wait()
-		pimTick, pimHelloEvery, pimJPEvery, pimKeepalive, pimRegSuppress, pimRegProbe, pimPruneDelay, igmpQueryEvery, igmpMaxResp, pimOverrideDelay =
-			old[0], old[1], old[2], old[3], old[4], old[5], old[6], old[7], old[8], old[9]
-		igmpLastMember = oldLM
 	})
 	return l
 }

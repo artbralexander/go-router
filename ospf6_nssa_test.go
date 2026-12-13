@@ -21,6 +21,7 @@ func nssaNet(t *testing.T, a1, a2 []OSPF6AreaConf) (r1, r2, r3 *OSPF6) {
 }
 
 func TestOSPF6NSSATranslation(t *testing.T) {
+	t.Parallel()
 	r1, r2, r3 := nssaNet(t, nssa1, nssa1)
 	eventually(t, 30*time.Second, "adjacencies", func() bool { return ospf6Full(r3) == 1 && ospf6Full(r1) == 1 })
 	addExternal(r1, "2001:db8:aa::/48") // an ASBR inside the NSSA
@@ -70,6 +71,7 @@ func TestOSPF6NSSATranslation(t *testing.T) {
 }
 
 func TestOSPF6NSSATotallyStubbyAndWithdraw(t *testing.T) {
+	t.Parallel()
 	ns := []OSPF6AreaConf{{ID: "0.0.0.1", Type: "nssa", NoSummary: true}}
 	r1, _, r3 := nssaNet(t, ns, ns)
 	eventually(t, 30*time.Second, "adjacencies", func() bool { return ospf6Full(r3) == 1 && ospf6Full(r1) == 1 })
@@ -81,6 +83,7 @@ func TestOSPF6NSSATotallyStubbyAndWithdraw(t *testing.T) {
 }
 
 func TestOSPF6NSSAMismatchNoAdjacency(t *testing.T) {
+	t.Parallel()
 	for name, a2 := range map[string][]OSPF6AreaConf{"plain": nil, "stub": stub1} {
 		t.Run(name, func(t *testing.T) {
 			r1, _, _ := nssaNet(t, nssa1, a2)

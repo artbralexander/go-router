@@ -2,6 +2,7 @@ package main
 
 import (
 	"io"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
@@ -13,6 +14,9 @@ import (
 // operator uses it. Anything that does not survive being shown, edited and posted back
 // again shows up here (a redacted secret, a hash that gets hashed twice, a block that
 // loses a line).
+
+// The fake router reloads at once, so the CLI need not wait.
+func init() { reloadSettle, reloadPoll = time.Millisecond, time.Millisecond }
 
 type e2eRig struct {
 	r    *Router
@@ -34,26 +38,21 @@ func newE2ERig(t *testing.T, initial string) *e2eRig {
 	if err := os.WriteFile(path, []byte(renderIOS(cfg)), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	srv := httptest.NewServer(r.webHandler(nil))
+	h := r.webHandler(nil)
+	// Stands in for the main loop: a reload makes the pending configuration the running
+	// one. It happens before the response is sent, so the CLI never has to wait for it.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		before := takePending()
+		h.ServeHTTP(w, req)
+		if c := takePending(); c != nil && c != before {
+			r.cfgMu.Lock()
+			r.cfg = c
+			r.cfgMu.Unlock()
+		}
+	}))
 	t.Cleanup(srv.Close)
 	setPending(nil)
 	t.Cleanup(func() { setPending(nil) })
-	stop := make(chan struct{})
-	t.Cleanup(func() { close(stop) })
-	go func() { // the main loop: a reload makes the pending configuration the running one
-		for {
-			select {
-			case <-r.reload:
-				if c := takePending(); c != nil {
-					r.cfgMu.Lock()
-					r.cfg = c
-					r.cfgMu.Unlock()
-				}
-			case <-stop:
-				return
-			}
-		}
-	}()
 	out := &strings.Builder{}
 	return &e2eRig{r: r, c: &cliCtx{api: strings.TrimPrefix(srv.URL, "http://"), out: out, host: "r"}, out: out, path: path}
 }

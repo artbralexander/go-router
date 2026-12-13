@@ -28,6 +28,7 @@ func vlinkNet(t *testing.T, vl bool) (l *ospfLab, r1, r2, r3, r4 *OSPF) {
 }
 
 func TestOSPFVirtualLink(t *testing.T) {
+	t.Parallel()
 	_, r1, r2, r3, r4 := vlinkNet(t, true)
 	// the virtual link comes up: R3 is attached to the backbone through R2
 	eventually(t, 30*time.Second, "virtual link adjacency", func() bool {
@@ -66,6 +67,7 @@ func TestOSPFVirtualLink(t *testing.T) {
 }
 
 func TestOSPFWithoutVirtualLinkAreaIsCutOff(t *testing.T) {
+	t.Parallel()
 	_, r1, _, r3, _ := vlinkNet(t, false)
 	eventually(t, 30*time.Second, "r3 neighbors", func() bool { return len(r3.Status().Neighbors) == 2 })
 	ospfWantRoute(t, r3, "10.4.4.4/32", 0)
@@ -73,6 +75,7 @@ func TestOSPFWithoutVirtualLinkAreaIsCutOff(t *testing.T) {
 }
 
 func TestOSPFVirtualLinkDownWhenTransitBreaks(t *testing.T) {
+	t.Parallel()
 	l, r1, _, r3, _ := vlinkNet(t, true)
 	ospfWantRoute(t, r1, "10.4.4.4/32", 60)
 	// the transit interface of r3 goes away: the far end becomes unreachable

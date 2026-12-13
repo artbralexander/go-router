@@ -63,6 +63,7 @@ func TestPIMNeighborsAndDR(t *testing.T) {
 }
 
 func TestPIMDRPriority(t *testing.T) {
+	t.Parallel()
 	l := newPIMLab(t)
 	hi, lo := 100, 1
 	a := l.router("A", "1.1.1.1", PIMConfig{}, nil, pimLabIf{seg: "lan", addr: "10.9.0.1/24", prio: &hi})
@@ -83,6 +84,7 @@ func TestPIMDRPriority(t *testing.T) {
 }
 
 func TestPIMSSMTree(t *testing.T) {
+	t.Parallel()
 	x := newPIMLine(t, false)
 	waitFor(t, 10*time.Second, "neighbors", func() bool { return len(x.r2.status().Neighbors) == 2 })
 	x.rcv.join("232.1.1.1", true, "10.1.0.100")
@@ -114,6 +116,7 @@ func TestPIMSSMTree(t *testing.T) {
 }
 
 func TestPIMASMRegisterAndSPT(t *testing.T) {
+	t.Parallel()
 	x := newPIMLine(t, true)
 	waitFor(t, 10*time.Second, "neighbors", func() bool { return len(x.r2.status().Neighbors) == 2 })
 	x.rcv.join("239.1.1.1", false)
@@ -175,6 +178,7 @@ func TestPIMASMNoReceiversStopsRegister(t *testing.T) {
 }
 
 func TestPIMLeaveRemovesState(t *testing.T) {
+	t.Parallel()
 	x := newPIMLine(t, true)
 	waitFor(t, 10*time.Second, "neighbors", func() bool { return len(x.r2.status().Neighbors) == 2 })
 	x.rcv.join("239.3.3.3", false)
