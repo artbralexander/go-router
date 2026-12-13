@@ -11,6 +11,8 @@ import (
 	"syscall"
 )
 
+func openMDNS(string) (*net.UDPConn, error) { return nil, errNotLinux }
+
 func startPPPoE(context.Context, []PPPoEConfig) ([]*pppoeWorker, func(), error) {
 	return nil, nil, errNotLinux
 }

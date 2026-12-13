@@ -226,6 +226,7 @@ func bgpMessage(typ uint8, body []byte) []byte {
 // ---------------------------------------------------------------- OPEN
 
 type bgpOpenMsg struct {
+	MDNS         bool
 	Version      uint8
 	ASN          uint32 // effective ASN (4-octet capability if present)
 	HoldTime     uint16
@@ -311,6 +312,10 @@ func encodeOpen(o *bgpOpenMsg) []byte {
 		}
 	}
 
+	if o.MDNS {
+		caps = append(caps, mdnsCap, byte(len(mdnsVersion)))
+		caps = append(caps, mdnsVersion...)
+	}
 	if o.MeshCode != 0 {
 		v := meshCapValue(o.MeshFams)
 		caps = append(caps, o.MeshCode, byte(len(v)))

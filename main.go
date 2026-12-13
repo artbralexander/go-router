@@ -256,10 +256,12 @@ func run(cfg *Config, cfgPath string) (bool, error) {
 			}
 		}
 	}
+	md := newMDNS(cfg.MDNS)
 	if cfg.BGP != nil {
 		if r.bgp, err = newBGP(cfg.BGP, cfg.routerID, r.mrib); err != nil {
 			return fail(err)
 		}
+		r.bgp.mdns = md
 		r.bgp.pol = cfg.policy
 		r.bgp.bfd = r.bfd
 		if cfg.EVPN != nil {
@@ -369,6 +371,9 @@ func run(cfg *Config, cfgPath string) (bool, error) {
 	}
 	if err := applySSH(cfg.SSH); err != nil {
 		slog.Warn("ssh server not configured", "proto", "ssh", "err", err)
+	}
+	if md != nil {
+		go func() { errc <- md.run(ctx, r.bgp) }()
 	}
 	if cfg.DNS != nil {
 		r.dns = newDNSServer(cfg.DNS)

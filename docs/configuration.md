@@ -1123,3 +1123,36 @@ are configured as in IOS and described in [layer2.md](layer2.md): `vlan N`,
 `switchport protected`, `bridge N protocol ieee`, `bridge-group N`, `channel-group N mode`,
 `port-channel N lacp rate`, `port-channel load-balance`, `spanning-tree ...`,
 `mac address-table ...`, `lldp run|timer|holdtime`, `no lldp transmit|receive`.
+
+## IPv4 multicast DNS reflection
+
+Reflection is off by default. Use a route distinguisher (RD) to group trusted
+links that should discover each other's printers, speakers or other services.
+
+```text
+ip mdns 65000:10 interface eth1
+ip mdns 65000:10 interface eth2
+ip mdns 65000:10 peer 192.0.2.2
+```
+
+Omit the peer line for local reflection only. For remote discovery, configure
+the peer as a static BGP neighbor in the default instance. On 192.0.2.2,
+assuming this router is 192.0.2.1, add the reciprocal policy.
+
+```text
+ip mdns 65000:10 interface eth3
+ip mdns 65000:10 peer 192.0.2.1
+```
+
+The first example corresponds to this JSON field.
+
+```json
+"mdns": [{"rd":"65000:10","interfaces":["eth1","eth2"],"peers":["192.0.2.2"]}]
+```
+
+Each RD needs at least one local default-VRF interface and one other member.
+Each interface belongs to just one group. A peer may join multiple groups.
+Membership allows both import and export of **all** multicast queries and
+answers on that RD. Use separate RDs for separate trust domains. An RD
+does not create a VRF, install routes or grant access to the services.
+Avoid redundant paths between links. See [operations](operations.md#mdns-reflection).

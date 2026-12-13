@@ -12,7 +12,8 @@ import (
 
 // Config is the top-level router configuration (JSON).
 type Config struct {
-	Hostname string `json:"hostname,omitempty"`
+	MDNS     []MDNSGroup `json:"mdns,omitempty"`
+	Hostname string      `json:"hostname,omitempty"`
 	// InterfaceNaming is "cisco" (GigabitEthernet0/0/1) or "linux" (eth1, the default) for
 	// how the configuration and the CLI spell interface names; both are accepted as input.
 	InterfaceNaming string          `json:"interface_naming,omitempty"`
@@ -594,6 +595,9 @@ func (c *Config) validateServices() error {
 		if err := w.validate(); err != nil {
 			return fmt.Errorf("wan: %w", err)
 		}
+	}
+	if err := validateMDNS(c); err != nil {
+		return fmt.Errorf("mdns: %w", err)
 	}
 	if d := c.DNS; d != nil {
 		if err := d.validate(); err != nil {

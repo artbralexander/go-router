@@ -23,6 +23,7 @@ import (
 // ============================================================================
 
 type BGP struct {
+	mdns      *mdnsRelay
 	mesh      *wgMesh
 	runCtx    context.Context // set by Run; automatic mesh peers start under it
 	bfd       *BFD            // set by main before Run when BFD is configured
@@ -568,6 +569,7 @@ func (p *Peer) resolveCollision(s *session) error {
 // ---------------------------------------------------------------- session
 
 type session struct {
+	mdns      bool
 	wgRefresh bool
 	wgIn      map[netip.Addr]*wgLearned
 	wgOut     map[netip.Addr][]byte
@@ -700,6 +702,7 @@ func (s *session) run() error {
 	b := s.peer.bgp
 	s.setState("OpenSent")
 	open := &bgpOpenMsg{ASN: b.openAS(s.peer.confed, s.peer.ibgp), HoldTime: uint16(s.peer.holdTime()), RouterID: b.routerID, Families: s.peer.families, AddPath: s.peer.addPathCaps()}
+	open.MDNS = !s.peer.cfg.WGDirect && b.mdns.enabled(s.peer.addr)
 	meshCode := uint8(0)
 	if s.peer.cfg.WGDirect {
 		if meshCode = b.mesh.cfg.WGMesh.DirectPeering.capCode(); meshCode != 0 {
@@ -723,6 +726,7 @@ func (s *session) run() error {
 	if err != nil {
 		return s.fail(err)
 	}
+	s.mdns = open.MDNS && string(o.Caps[mdnsCap]) == mdnsVersion
 	if s.peer.cfg.overlay() && (!b.mesh.canDial(s.peer.addr, o.ASN) || s.localAddr != b.mesh.id) {
 		return s.fail(notif(2, 2))
 	}
@@ -821,6 +825,11 @@ func (s *session) run() error {
 				return s.fail(err)
 			}
 			b.handleUpdate(s, u)
+		case mdnsType:
+			if !s.mdns {
+				return s.fail(notif(1, 3, typ))
+			}
+			b.mdns.receive(s.peer.addr, body)
 		case bgpRouteRefresh:
 			b.routeRefresh(s, body)
 		case bgpOpen:

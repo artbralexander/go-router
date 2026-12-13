@@ -267,3 +267,40 @@ MSYS_NO_PATHCONV=1 docker run --rm --cap-add NET_ADMIN --cap-add SYS_ADMIN \
 | `% Command does not apply to ...` | The command is for another kind of interface or address family: see [the table](configuration.md#commands-offered-for-each-interface-and-address-family). |
 | `% Cannot remove physical interface` | Expected: physical ports stay in the configuration. Remove the settings inside the block instead. |
 | `configure terminal` reports an error at `end` | The candidate is validated as a whole. Fix it, or type `abort`. |
+
+## mDNS reflection
+
+Linux joins 224.0.0.251 on each configured link and resends multicast DNS
+from UDP 5353 to UDP 5353 with TTL 255 and the router's source address.
+IPv6 transport, queries from ephemeral ports and unicast replies are
+unsupported. Automatic input rules cover the configured links and group
+only. Explicit drops still apply.
+
+Private BGP OPEN capability 241 carries ASCII `MDNS1`. Only mutually
+enabled neighbors exchange type 241 messages containing an eight-byte
+wire RD followed by up to 4069 bytes of DNS payload. Imports go only to
+local links. There is no route advertisement, replay or BGP transit.
+Use trusted, protected sessions because discovery reveals service details
+and consumes BGP bandwidth. Each RD admits 100 distinct payloads per
+one-second window. Duplicates within the window and queue overflow drop.
+
+| Symptom | Action |
+|---|---|
+| Startup reports an mdns socket error | Check the interface exists, has IPv4 and supports multicast. Reload after recreating a link. |
+| Local discovery fails | Capture with `tcpdump -ni eth1 udp port 5353` on both links. Check firewall rules and competing reflectors. |
+| Remote discovery fails | Check `show bgp summary`, reciprocal membership, matching RDs and extension support. |
+| Discovery works but connections fail | Check routing and firewall access to advertised addresses and ports. |
+
+To verify reflection on two veth pairs, run `TestMDNSKernel` in a disposable
+Linux container with iproute2 and NET_ADMIN. Inside the private lab daemon
+with the source copied to the working directory, run the following command.
+Only this test needs to accept locally sourced packets because both
+simulated hosts share the router's network namespace.
+
+```sh
+docker run --rm --cap-add NET_ADMIN -e BGPROUTER_MDNS_LAB=1 \
+  --sysctl net.ipv4.conf.all.accept_local=1 \
+  --sysctl net.ipv4.conf.all.rp_filter=0 --sysctl net.ipv4.conf.default.rp_filter=0 \
+  -v "$PWD:/src" -w /src golang:1.24-alpine \
+  sh -c 'apk add -q iproute2 && go test -count=1 -v -run MDNS .'
+```

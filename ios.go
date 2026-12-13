@@ -604,6 +604,9 @@ func buildIOSGrammar() map[string]*cliNode {
 				kw("vrf", "Configure static route for a VPN Routing/Forwarding instance",
 					param("WORD", "VPN Routing/Forwarding instance name", v4routes(2)...)))...),
 			kw("name-server", "Specify address of name server to use", nameServer, nameServer6),
+			kw("mdns", "Reflect multicast DNS", param("RD", "Reflection group route distinguisher",
+				kw("interface", "Local link", interfaceParam("Interface").set(mdnsMember).many()),
+				kw("peer", "Trusted BGP neighbor", param("ADDRESS", "Neighbor address").set(mdnsMember).many()))),
 			kw("domain", "IP DNS Resolver",
 				kw("name", "Define the default domain name",
 					param("WORD", "Default domain name").set(func(b *iosB, t []string) error { b.domain = t[3]; return nil }))),
@@ -2233,6 +2236,14 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 	sep()
 
 	// DNS
+	for _, g := range c.MDNS {
+		for _, n := range g.Interfaces {
+			w(0, "ip mdns %s interface %s", g.RD, n)
+		}
+		for _, n := range g.Peers {
+			w(0, "ip mdns %s peer %s", g.RD, n)
+		}
+	}
 	if d := c.DNS; d != nil {
 		w(0, "ip dns server")
 		for _, l := range d.Listen {
