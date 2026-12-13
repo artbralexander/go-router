@@ -54,9 +54,15 @@ func jmp32K(a *bpfAsm, op uint8, dst bpfReg, imm int32, to string) {
 	a.emit(bpfInsn{op: 0x06 | op | bpfK, dst: dst, imm: imm, jump: to}) // BPF_JMP32
 }
 
-// nat64Program generates the fast path.
+// nat64Program generates the fast path. Only /96 prefixes are translated in the
+// kernel; for others it leaves every packet to the translator.
 func nat64Program(s nat64ProgSpec) *bpfAsm {
 	a := newBPFAsm()
+	if s.prefix.Bits() != 96 {
+		a.movK(r0, tcActOK)
+		a.exit()
+		return a
+	}
 	l3 := int32(s.l3)
 	fp := func(reg bpfReg, off int32) { a.movX(reg, rFP); a.addK(reg, off) }
 	load := func(off, n int32, to int32) { // skb_load_bytes(ctx, off, fp+to, n); pass on error
@@ -166,9 +172,6 @@ func nat64Program(s nat64ProgSpec) *bpfAsm {
 	a.jK(bpfJNE, r1, 6, "pass")
 
 	// ---- IPv6 -> IPv4
-	if s.prefix.Bits() != 96 {
-		a.ja("pass")
-	}
 	load(l3, 48, sBuf)
 	a.ldx(bpfH, r1, rFP, sBuf+4) // payload length: no extension headers or trailing bytes
 	a.be(r1, 16)
@@ -293,9 +296,6 @@ func nat64Program(s nat64ProgSpec) *bpfAsm {
 
 	// ---- IPv4 -> IPv6
 	a.label("v4")
-	if s.prefix.Bits() != 96 {
-		a.ja("pass")
-	}
 	a.ldx(bpfB, r1, rFP, sBuf)
 	a.jK(bpfJNE, r1, 0x45, "pass") // options
 	a.ldx(bpfH, r1, rFP, sBuf+6)

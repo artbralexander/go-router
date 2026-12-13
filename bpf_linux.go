@@ -201,6 +201,9 @@ func newNAT64Maps() (*bpfNAT64, error) {
 
 // newNAT64Fast loads the program for a plan and attaches it to the device.
 func newNAT64Fast(p *nat64Plan) (nat64Fast, error) {
+	if p.Prefix.Bits() != 96 {
+		return nil, fmt.Errorf("the kernel fast path takes /96 prefixes only, not /%d", p.Prefix.Bits())
+	}
 	ifc, err := net.InterfaceByName(p.Device)
 	if err != nil {
 		return nil, err
@@ -230,6 +233,9 @@ func (b *bpfNAT64) program(l3 int16, p *nat64Plan) (int, error) {
 func (b *bpfNAT64) load(p *nat64Plan) error {
 	if b.prog >= 0 && b.prefix == p.Prefix {
 		return nil
+	}
+	if p.Prefix.Bits() != 96 {
+		return fmt.Errorf("the kernel fast path takes /96 prefixes only, not /%d", p.Prefix.Bits())
 	}
 	fd, err := b.program(0, p)
 	if err != nil {
