@@ -20,6 +20,7 @@ and FRR-style `show` output. A Docker lab checks it against FRR.
 | [docs/mpls.md](docs/mpls.md) | MPLS forwarding and LDP: what gets a label, push/swap/pop, the VM lab against FRR |
 | [docs/evpn.md](docs/evpn.md) | Layer-2 EVPN/VXLAN |
 | [docs/home-router.md](docs/home-router.md) | WAN, PPPoE, DHCP, router advertisements, DNS, firewall and NAT |
+| [docs/upgrades.md](docs/upgrades.md) | Upgrading the VM from a URL or USB stick, fallback and rollback |
 | [docs/operations.md](docs/operations.md) | Running the daemon, CLI, web UI, API, the lab, troubleshooting |
 | [docs/cli-reference.md](docs/cli-reference.md) | Every `show` command and every HTTP endpoint (a test keeps it complete) |
 | [docs/architecture.md](docs/architecture.md) | How the parts fit together |

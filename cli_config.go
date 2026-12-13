@@ -320,7 +320,15 @@ func (s *cfgSession) respell() {
 
 // nameLine spells the interface names in a typed line the way the router shows them.
 func (c *cliCtx) nameLine(line string) string {
-	return mapIfaceText(line, func(s string) string { return displayName(s, c.cisco) })
+	words := strings.Split(line, " ")
+	for i, w := range words {
+		// file names and URLs are not interface names, whatever they contain
+		if !strings.Contains(w, "://") && !strings.HasPrefix(w, "/") && !strings.HasPrefix(w, "flash:") &&
+			!strings.HasPrefix(w, "usb:") && !strings.HasPrefix(w, "cdrom:") {
+			words[i] = mapIfaceText(w, func(s string) string { return displayName(s, c.cisco) })
+		}
+	}
+	return strings.Join(words, " ")
 }
 
 // leave finishes configuration mode: what was entered is applied, and a note says whether

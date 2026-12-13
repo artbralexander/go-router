@@ -15,6 +15,7 @@ interface names (see [valid interface names](configuration.md#valid-interface-na
 | Command | Shows |
 |---|---|
 | `show version` | System hardware and software status |
+| `show boot` | System image slots, the running and default one, and the last failed upgrade (VM image; see [upgrades.md](upgrades.md)) |
 | `show running-config` | Current operating configuration |
 | `show running-config interface WORD` | Interface name |
 | `show tech-support` | Show system information for Tech-Support |
@@ -350,6 +351,8 @@ needs the header `X-Requested-With: bgprouter`.
 | `/api/dns` | DNS forwarder status, or 404 when unconfigured |
 | `/api/ra` | Router advertisement status, or 404 when unconfigured |
 | `/api/firewall` | Firewall, NAT and port-forward state |
+| `/api/system/boot`, `/api/system/dir` | System slots and files, for `show boot` and `dir`. These and the `/api/system/...` actions below exist only on the local API listener and answer only the router itself |
+| `/api/system/copy`, `/api/system/verify`, `/api/system/install`, `/api/system/boot-previous`, `/api/system/delete`, `/api/system/reload` | POST: the `copy`, `verify`, `install`, `install previous`, `delete` and `reload` commands; progress as text, a failure as a last line starting `%ERROR` |
 | `/api/ssh` | SSH server status |
 | `/api/wgmesh/status` | WireGuard mesh: the local advertisement and why it is idle |
 | `/api/wgmesh/paths` | WireGuard tunnel paths, handshakes, probes |

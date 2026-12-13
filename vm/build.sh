@@ -1,6 +1,8 @@
 #!/bin/bash
 # Builds vm/out/bgprouter.{raw,vhdx,qcow2}: a BIOS (Hyper-V generation 1) Alpine
-# image with bgprouter installed as a service. Needs Docker; run in Git Bash.
+# image with bgprouter installed as a service, and vm/out/bgprouter.upg, which
+# upgrades a running router ("install" in the CLI). Needs Docker; run in Git Bash.
+# VERSION names the build; it defaults to the source version, commit and date.
 set -eu
 cd "$(dirname "$0")/.."
 export MSYS_NO_PATHCONV=1
@@ -10,5 +12,11 @@ c=$(docker create bgplab-gorouter)
 docker cp "$c:/usr/local/bin/bgprouter" vm/stage/bgprouter
 docker rm "$c" >/dev/null
 cp vm/config.json vm/routershell vm/bgprouter.initd vm/stage/
-docker run --rm --privileged -v "$PWD/vm/stage:/in:ro" -v "$OUT:/out" -v "$PWD/vm/mkimage.sh:/mkimage.sh:ro" \
+if [ -z "${VERSION:-}" ]; then
+  VERSION="$(sed -n 's/^var version = "\(.*\)"$/\1/p' main.go)"
+  rev=$(git rev-parse --short HEAD 2>/dev/null || true)
+  [ -z "$rev" ] || VERSION="$VERSION-$rev"
+  VERSION="$VERSION-$(date +%Y%m%d%H%M)"
+fi
+docker run --rm --privileged -e "VERSION=$VERSION" -v "$PWD/vm/stage:/in:ro" -v "$OUT:/out" -v "$PWD/vm/mkimage.sh:/mkimage.sh:ro" \
   alpine:3.21 sh /mkimage.sh

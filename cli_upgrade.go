@@ -1,0 +1,161 @@
+package main
+
+// CLI commands for flash:, system images and reload, after IOS.
+
+import (
+	"bufio"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+)
+
+// systemPost runs a system command and prints its progress.
+func (c *cliCtx) systemPost(path string, q url.Values) error {
+	req, err := http.NewRequest(http.MethodPost, "http://"+c.api+path+"?"+q.Encode(), nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("X-Requested-With", "bgprouter")
+	resp, err := (&http.Client{}).Do(req) // downloads and installs take as long as they take
+	if err != nil {
+		return fmt.Errorf("cannot reach router daemon at %s", c.api)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		b, _ := io.ReadAll(resp.Body)
+		return errors.New(strings.TrimSpace(string(b)))
+	}
+	sc := bufio.NewScanner(resp.Body)
+	for sc.Scan() {
+		if msg, ok := strings.CutPrefix(sc.Text(), systemError); ok {
+			return errors.New(msg)
+		}
+		fmt.Fprintln(c.out, sc.Text())
+	}
+	return sc.Err()
+}
+
+func (c *cliCtx) dirFiles(fs string) error {
+	var l []FlashFile
+	if err := c.get("/api/system/dir?fs="+url.QueryEscape(fs), &l); err != nil {
+		return err
+	}
+	fmt.Fprintf(c.out, "Directory of %s\n\n", fs)
+	for _, f := range l {
+		fmt.Fprintf(c.out, "  %12d  %s\n", f.Size, f.Name)
+	}
+	if len(l) == 0 {
+		fmt.Fprintln(c.out, "  No files")
+	}
+	return nil
+}
+
+func (c *cliCtx) showBoot() error {
+	var s BootStatus
+	if err := c.get("/api/system/boot", &s); err != nil {
+		return err
+	}
+	for _, slot := range []string{"a", "b"} {
+		v := s.Versions[slot]
+		if v == "" {
+			v = "(empty)"
+		}
+		var marks []string
+		if slot == s.Slot {
+			marks = append(marks, "running")
+		}
+		if slot == s.Default {
+			marks = append(marks, "default")
+		}
+		if slot == s.Next {
+			marks = append(marks, "boots once at the next reload")
+		}
+		note := ""
+		if len(marks) > 0 {
+			note = "  [" + strings.Join(marks, ", ") + "]"
+		}
+		fmt.Fprintf(c.out, "Slot %s: %s%s\n", slot, v, note)
+	}
+	if s.Failed != "" {
+		fmt.Fprintf(c.out, "%% The last upgrade failed: %s\n", s.Failed)
+	}
+	return nil
+}
+
+// ask reads one answer; a script that ends here answers nothing.
+func (c *cliCtx) ask(prompt string) (string, bool) {
+	if c.readLine == nil {
+		return "", false
+	}
+	fmt.Fprint(c.out, prompt)
+	s, err := c.readLine("")
+	return strings.ToLower(strings.TrimSpace(s)), err == nil
+}
+
+var errReloadCancelled = errors.New("reload cancelled")
+
+func (c *cliCtx) reload() error {
+	run, e1 := c.getText("/api/config/ios")
+	saved, e2 := c.getText("/api/config/startup")
+	if e1 == nil && e2 == nil && configuredText(run) != configuredText(saved) {
+		a, ok := c.ask("System configuration has been modified. Save? [yes/no]: ")
+		switch {
+		case ok && strings.HasPrefix(a, "y"):
+			if err := c.writeMemory(); err != nil {
+				return err
+			}
+		case !ok || !strings.HasPrefix(a, "n"):
+			return errReloadCancelled
+		}
+	}
+	a, ok := c.ask("Proceed with reload? [confirm]")
+	fmt.Fprintln(c.out)
+	if !ok || (a != "" && !strings.HasPrefix(a, "y")) {
+		return errReloadCancelled
+	}
+	return c.systemPost("/api/system/reload", nil)
+}
+
+// copyFile is "copy SOURCE flash:[NAME]".
+func (c *cliCtx) copyFile(a []string) error {
+	name, ok := strings.CutPrefix(a[1], "flash:")
+	if !ok {
+		return errors.New("the destination must be flash: or flash:NAME")
+	}
+	return c.systemPost("/api/system/copy", url.Values{"source": {a[0]}, "name": {name}})
+}
+
+// systemCommands are the exec commands that work on flash: and system images.
+func systemCommands() []*cliNode {
+	dir := func(fs string) *cliNode {
+		return kw(fs, "Directory of "+fs).do(func(c *cliCtx, _ []string) error { return c.dirFiles(fs) })
+	}
+	verify := func(c *cliCtx, a []string) error {
+		q := url.Values{"name": {a[0]}}
+		if len(a) > 1 {
+			q.Set("sha256", a[1])
+		}
+		return c.systemPost("/api/system/verify", q)
+	}
+	return []*cliNode{
+		kw("dir", "List files", dir("flash:"), dir("usb:"), dir("cdrom:")).
+			do(func(c *cliCtx, _ []string) error { return c.dirFiles("flash:") }),
+		kw("verify", "Check a system image",
+			param("WORD", "flash:NAME", param("WORD", "Expected SHA-256").do(verify)).do(verify)),
+		kw("install", "Install a system image for the next reload",
+			kw("previous", "Go back to the version that ran before").do(func(c *cliCtx, _ []string) error {
+				return c.systemPost("/api/system/boot-previous", nil)
+			}),
+			param("WORD", "flash:NAME, usb:NAME, cdrom:NAME, http(s)://... or a path").do(func(c *cliCtx, a []string) error {
+				return c.systemPost("/api/system/install", url.Values{"source": {a[0]}})
+			})),
+		kw("delete", "Delete a file from flash:",
+			param("WORD", "flash:NAME").do(func(c *cliCtx, a []string) error {
+				return c.systemPost("/api/system/delete", url.Values{"name": {a[0]}})
+			})),
+		kw("reload", "Restart the router").do(func(c *cliCtx, _ []string) error { return c.reload() }),
+	}
+}

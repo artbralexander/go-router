@@ -256,6 +256,7 @@ func cliTree() *cliNode {
 	return kw("", "",
 		kw("show", "Show running system information",
 			kw("version", "System hardware and software status").do(func(c *cliCtx, _ []string) error { return c.showVersion() }),
+			kw("boot", "System image slots").do(func(c *cliCtx, _ []string) error { return c.showBoot() }),
 			kw("running-config", "Current operating configuration",
 				kw("interface", "Show interface configuration",
 					interfaceParam("Interface name").do(func(c *cliCtx, a []string) error { return c.showRunningInterface(a[0]) })),
@@ -426,6 +427,8 @@ func cliTree() *cliNode {
 			kw("running-config", "Copy from current system configuration",
 				kw("startup-config", "Copy to startup configuration").do(func(c *cliCtx, _ []string) error { return c.writeMemory() }),
 			),
+			param("WORD", "Image to copy: http(s)://..., usb:NAME, cdrom:NAME or a path",
+				param("WORD", "flash: or flash:NAME").do(func(c *cliCtx, a []string) error { return c.copyFile(a) })),
 		),
 		kw("clear", "Reset functions",
 			kw("ip", "IP",
@@ -440,7 +443,7 @@ func cliTree() *cliNode {
 		kw("terminal", "Set terminal line parameters", kw("length", "Set number of lines on a screen", param("<0-512>", "Number of lines").do(func(*cliCtx, []string) error { return nil }))),
 		kw("exit", "Exit from the EXEC").do(func(*cliCtx, []string) error { return errExit }),
 		kw("quit", "Exit from the EXEC").do(func(*cliCtx, []string) error { return errExit }),
-	)
+	).with(systemCommands()...)
 }
 
 var errExit = errors.New("exit")
@@ -852,6 +855,10 @@ func (c *cliCtx) showVersion() error {
 	}
 	fmt.Fprintf(c.out, "bgprouter Software, Version %s (%s)\n", sys.Version, sys.GoVersion)
 	fmt.Fprintf(c.out, "%s uptime is %s\n", sys.Hostname, sys.Uptime)
+	var boot BootStatus
+	if c.get("/api/system/boot", &boot) == nil {
+		fmt.Fprintf(c.out, "System image %s, running from slot %s\n", boot.Versions[boot.Slot], boot.Slot)
+	}
 	fmt.Fprintf(c.out, "Router ID %s\n", sys.RouterID)
 	fmt.Fprintf(c.out, "Routing protocols enabled: %s\n", strings.Join(sys.Protocols, ", "))
 	return nil

@@ -213,6 +213,9 @@ MSYS_NO_PATHCONV=1 docker run -i --rm --network none --cap-add NET_ADMIN --cap-a
 
 | Symptom | Where to look |
 |---|---|
+| `show boot` says the last upgrade failed | The new version did not come up healthy and the router returned to the old one. `/var/log/bgprouter.log` of the failed boot is in that slot: `mount /dev/sda2` or `sda3` from the Linux shell. Often the new version rejects the configuration. |
+| `install` or `copy` says the system has no second slot | The VM was installed from an image without upgrade support; reinstall it once. See [upgrades.md](upgrades.md). |
+| `dir usb:` finds nothing | The stick or DVD is not visible to the VM (Hyper-V generation 1 has no USB pass-through; use a DVD ISO), or its file system is not FAT, exFAT, ISO 9660 or ext4. |
 | DHCP binds but traffic uses the wrong table | Check `ip link show master transit` and `ip route show vrf transit`. Startup fails if a configured VRF member cannot be attached. Check the interface name and creation order. |
 | PPP session missing from blue | Verify pppd supports net-pre-up-script, the temporary directory permits execution and `ip link show master blue` includes the dial device. Check both `ip route show vrf blue` and `ip -6 route show vrf blue`. |
 | GRE with a transport VRF has no replies | Check `ip route get 192.0.2.2 vrf transit` and `ip -d link show Tunnel1`. The tunnel's master selects the inner table. |
