@@ -1221,12 +1221,76 @@ router bgp 65003
 end
 ```
 
+### Limiting services (service lists)
+
+Without a service list everything is shared. To limit a link, name the allowed
+services in a list and apply it `in`, `out` or both:
+
+| Applied to | `in` limits | `out` limits |
+|---|---|---|
+| interface | what devices on this LAN may advertise | what this LAN is shown |
+| neighbor under `address-family mdns` | what is accepted from the neighbor | what is sent to it |
+
+For example, let the guest LAN share only printers while the home LAN stays
+unrestricted:
+
+```text
+mdns service-list PRINTERS
+ match printer
+!
+interface eth1
+ description home: everything
+ mdns group 10
+interface eth2
+ description guests: printers only
+ mdns group 10
+ mdns service-list PRINTERS in
+ mdns service-list PRINTERS out
+```
+
+Guests find printers on the home LAN and nothing else, and only guest printers
+appear at home. Drop the `in` line to let guests advertise anything while still
+seeing only printers.
+
+`match` takes a service type such as `_http._tcp` or `_sleep-proxy._udp`, or one
+of these names:
+
+| Name | Service types |
+|---|---|
+| `printer` | `_ipp._tcp`, `_ipps._tcp`, `_printer._tcp`, `_pdl-datastream._tcp` |
+| `scanner` | `_uscan._tcp`, `_uscans._tcp`, `_scanner._tcp` |
+| `airplay` | `_airplay._tcp`, `_raop._tcp` |
+| `chromecast` | `_googlecast._tcp` |
+| `homekit` | `_hap._tcp`, `_hap._udp` |
+| `file-share` | `_smb._tcp`, `_afpovertcp._tcp`, `_nfs._tcp` |
+| `ssh` | `_ssh._tcp`, `_sftp-ssh._tcp` |
+
+How lists work:
+
+- A list only permits; whatever it does not match is removed. An empty list, or
+  `in` with a list that matches nothing, blocks every record.
+- Several lists in the same direction add up: `PRINTERS out` plus `TV out`
+  allows both.
+- A list must be defined before it is applied. Remove a use with
+  `no mdns service-list NAME in|out` (or `no neighbor X service-list NAME in|out`)
+  before `no mdns service-list NAME`.
+- A host's address records pass only if that host was seen offering an allowed
+  service. Reverse lookups and record types other than PTR, SRV, TXT, A, AAAA
+  and NSEC are removed from a limited link.
+- **Queries are never filtered**, so a limited LAN can still ask. It gets
+  answers only for allowed services.
+- Lists control discovery only. They are **not access control**: a device that
+  already knows an address can still connect. Use the firewall for that.
+- In JSON: `"mdns_service_lists":[{"name":"PRINTERS","match":["printer"]}]`, and
+  `"mdns_in"` / `"mdns_out"` (arrays of names) on an interface, neighbor or peer
+  group.
+
 ### mDNS options and limits
 
 - An activated neighbor exchanges **all** groups, and a router passes what it
-  receives on to its other activated neighbors. A group cannot be limited to
-  particular neighbors: a router delivers a group only to its own members, but
-  still carries it onwards.
+  receives on to its other activated neighbors. A router delivers a group only
+  to its own members, but still carries it onwards. Service lists limit *which
+  services* cross a neighbor, not which groups.
 - `neighbor NAME activate` also takes a peer group, which covers its members and
   the dynamic neighbors of a `bgp listen range`.
 - `neighbor all activate` carries mDNS on every session: all neighbors, VRF

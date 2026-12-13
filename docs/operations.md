@@ -296,6 +296,8 @@ within the window and queue overflow drop.
 | Startup reports an mdns socket error | Check the interface exists, supports multicast and has addresses for the desired families. Reload after recreating a link. |
 | Local discovery fails | Capture with `tcpdump -ni eth1 udp port 5353` on both links. Check firewall rules and competing reflectors. |
 | Remote discovery fails | Check `show bgp summary`, that both ends activate each other under `address-family mdns`, every router on the path does too, and group numbers match. |
+| Some services are missing on a LAN or remote router | Check `mdns service-list ... in` where they are advertised, `out` where they should appear, and neighbor lists on every router in between. Lists only permit what they `match`; check the service type with `tcpdump`. |
+| A limited LAN lists a service but cannot resolve its address | The router learns a host's addresses from its SRV records. Wait for the device to re-announce (usually within two minutes) after a reload. |
 | Discovery works but connections fail | Check routing and firewall access to advertised addresses and ports. |
 
 To verify reflection on two veth pairs, run `TestMDNSKernel` in a disposable

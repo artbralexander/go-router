@@ -339,3 +339,162 @@ func TestMDNSExamples(t *testing.T) {
 		}
 	}
 }
+
+// dnssd builds an announcement of one instance of a service on a host, with the
+// enumeration PTR and the host's address.
+func dnssd(service, host string) *mdnsMsg {
+	svc := []string{"_" + service, "_tcp", "local"}
+	inst := append([]string{"Dr. " + service}, svc...) // a dot inside a label
+	h := []string{host, "local"}
+	return &mdnsMsg{id: []byte{0, 0}, flags: []byte{0x84, 0}, sections: [3][]mdnsRR{{
+		{name: []string{"_services", "_dns-sd", "_udp", "local"}, typ: dnsTypePTR, class: 1, ttl: 120, target: svc},
+		{name: svc, typ: dnsTypePTR, class: 1, ttl: 120, target: inst},
+		{name: inst, typ: dnsTypeSRV, class: 1, ttl: 120, prefix: []byte{0, 0, 0, 0, 2, 119}, target: h},
+		{name: inst, typ: dnsTypeTXT, class: 1, ttl: 120, data: []byte{3, 'a', '=', 'b'}},
+	}, nil, {
+		{name: h, typ: dnsTypeA, class: 1, ttl: 120, data: []byte{10, 0, 0, 1}},
+	}}}
+}
+
+func TestMDNSFilter(t *testing.T) {
+	c, err := parseIOS("router-id 1.1.1.1\nmdns service-list PRINTERS\n match printer\ninterface eth1\n mdns group 1\n mdns service-list PRINTERS in\n mdns service-list PRINTERS out\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := newMDNS(c)
+	only := m.allow([]string{"PRINTERS"})
+	printer, tv := dnssd("ipp", "laser").encode(), dnssd("airplay", "tv").encode()
+
+	if got := m.filter(1, tv, nil); !bytes.Equal(got, tv) {
+		t.Fatal("unfiltered packet changed")
+	}
+	// an address alone passes only once its host is known to offer an allowed service
+	alone := dnssd("ipp", "laser")
+	alone.sections[0] = nil
+	if m.filter(1, alone.encode(), only) != nil {
+		t.Fatal("unknown host passed")
+	}
+	for _, d := range [][]byte{printer, tv} {
+		p := mdnsPacket{group: 1, data: d, link: "eth2"}
+		if !m.admit(&p) || !bytes.Equal(p.data, d) {
+			t.Fatal("unfiltered link changed the packet")
+		}
+	}
+	if !bytes.Equal(m.filter(1, alone.encode(), only), alone.encode()) {
+		t.Fatal("printer address dropped")
+	}
+	if m.filter(2, alone.encode(), only) != nil {
+		t.Fatal("host leaked between groups")
+	}
+	if m.filter(1, tv, only) != nil {
+		t.Fatal("airplay passed a printer list")
+	}
+	if got := m.filter(1, printer, only); !bytes.Equal(got, printer) {
+		t.Fatal("printer announcement changed")
+	}
+
+	// a mixed packet keeps only the printer, and stays stable when filtered again
+	mixed, other := dnssd("ipp", "laser"), dnssd("airplay", "tv")
+	for i := range mixed.sections {
+		mixed.sections[i] = append(mixed.sections[i], other.sections[i]...)
+	}
+	mixed.questions = []mdnsRR{{name: []string{"_airplay", "_tcp", "local"}, typ: dnsTypePTR, class: 1}}
+	got := m.filter(1, mixed.encode(), only)
+	msg, err := parseMDNS(got)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(msg.questions) != 1 || len(msg.sections[0]) != 4 || len(msg.sections[2]) != 1 || msg.sections[0][1].target[0] != "Dr. ipp" || msg.sections[2][0].name[0] != "laser" {
+		t.Fatalf("%+v", msg)
+	}
+	if !bytes.Equal(msg.encode(), got) || !bytes.Equal(m.filter(1, got, only), got) || len(got) >= len(mixed.encode()) {
+		t.Fatal("unstable encoding")
+	}
+	hinfo := append([]byte{0, 0, 0x84, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 'h', 0}, 0, 13, 0, 1, 0, 0, 0, 120, 0, 2, 0, 0)
+	if m.filter(1, hinfo, only) != nil {
+		t.Fatal("unparsed record type passed a filter")
+	}
+	// an empty list allows nothing, and junk does not pass a filter
+	if m.filter(1, printer, m.allow([]string{"NONE"})) != nil || m.filter(1, []byte{1, 2, 3}, only) != nil {
+		t.Fatal("not closed")
+	}
+}
+
+func TestMDNSFilterPoints(t *testing.T) {
+	text := "router-id 1.1.1.1\nmdns service-list PRINTERS\n match printer\n match _http._tcp\nmdns service-list NONE\n" +
+		"interface eth1\n mdns group 1\n mdns service-list PRINTERS out\ninterface eth2\n mdns group 1\n mdns service-list NONE in\n" +
+		"router bgp 65000\n neighbor 192.0.2.1 remote-as 65001\n address-family mdns\n  neighbor 192.0.2.1 activate\n" +
+		"  neighbor 192.0.2.1 service-list PRINTERS in\n  neighbor 192.0.2.1 service-list NONE out\n exit-address-family\n"
+	c, err := parseIOS(text)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := parseIOS(renderIOS(c))
+	if err != nil || renderIOS(got) != renderIOS(c) || !reflect.DeepEqual(got.MDNSLists, c.MDNSLists) || !reflect.DeepEqual(got.Interfaces, c.Interfaces) {
+		t.Fatal(err, renderIOS(c))
+	}
+	if _, err := parseIOS("router-id 1.1.1.1\ninterface eth1\n mdns service-list MISSING in\n"); err == nil {
+		t.Fatal("accepted an undefined list")
+	}
+	if _, err := parseIOS("router-id 1.1.1.1\nmdns service-list X\n match nonsense\n"); err == nil {
+		t.Fatal("accepted a bad match")
+	}
+
+	m := newMDNS(c)
+	b := &BGP{}
+	peer := &Peer{addr: ip("192.0.2.1"), bgp: b, cfg: c.BGP.Neighbors[0]}
+	b.peers = map[netip.Addr]*Peer{peer.addr: peer}
+	m.attach(b)
+	printer, tv := dnssd("ipp", "laser").encode(), dnssd("airplay", "tv").encode()
+
+	// in: interface and neighbor
+	for _, x := range []struct {
+		p    mdnsPacket
+		want bool
+	}{
+		{mdnsPacket{group: 1, link: "eth1", data: tv}, true},
+		{mdnsPacket{group: 1, link: "eth2", data: tv}, false},
+		{mdnsPacket{group: 1, from: peer, data: tv}, false},
+		{mdnsPacket{group: 1, from: peer, data: printer}, true},
+	} {
+		if m.admit(&x.p) != x.want {
+			t.Fatal(x.p.link, x.p.from != nil, x.want)
+		}
+	}
+	// out: interface and neighbor
+	var links []string
+	m.forward(mdnsPacket{group: 1, data: tv, hops: mdnsHops}, func(n string, _ bool, _ []byte) { links = append(links, n) },
+		func(*Peer, []byte) { t.Fatal("sent to a neighbor that allows nothing") })
+	if !reflect.DeepEqual(links, []string{"eth2"}) {
+		t.Fatal(links)
+	}
+}
+
+func TestCLIMDNSServiceList(t *testing.T) {
+	f, c, out := newFakeRouter(t)
+	apply := func(lines ...string) *Config {
+		t.Helper()
+		f.posted = nil
+		got := configure(t, c, out, lines...)
+		if len(f.posted) == 0 {
+			t.Fatal(got)
+		}
+		f.config = f.posted[len(f.posted)-1]
+		cfg, err := parseIOS(f.config)
+		if err != nil {
+			t.Fatalf("%v: %s", err, f.config)
+		}
+		return cfg
+	}
+	cfg := apply("mdns service-list PRINTERS", "match printer", "match airplay", "exit", "mdns service-list TV", "match airplay", "exit",
+		"interface eth0.10", "mdns group 1", "mdns service-list PRINTERS out", "mdns service-list TV out", "end")
+	ic := cfg.ensureInterface("eth0.10")
+	if len(cfg.MDNSLists) != 2 || !reflect.DeepEqual(ic.MDNSOut, []string{"PRINTERS", "TV"}) {
+		t.Fatal(f.config)
+	}
+	cfg = apply("mdns service-list PRINTERS", "no match airplay", "exit", "interface eth0.10", "no mdns service-list TV out", "exit", "no mdns service-list TV", "end")
+	ic = cfg.ensureInterface("eth0.10")
+	if len(cfg.MDNSLists) != 1 || !reflect.DeepEqual(cfg.MDNSLists[0].Match, []string{"printer"}) || !reflect.DeepEqual(ic.MDNSOut, []string{"PRINTERS"}) || ic.MDNSGroup != 1 {
+		t.Fatal(f.config)
+	}
+}

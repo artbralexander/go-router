@@ -30,6 +30,7 @@ const (
 	modeIf       = "config-if"
 	modeBGP      = "config-router-bgp"
 	modeMDNS     = "config-router-mdns"
+	modeMDNSList = "config-mdns-sl"
 	modeBGPAF    = "config-router-af"
 	modeOSPF     = "config-router-ospf"
 	modeISIS     = "config-router-isis"
@@ -47,7 +48,7 @@ const (
 )
 
 var modePrompt = map[string]string{
-	modeMDNS:   "config-router-af",
+	modeMDNS: "config-router-af", modeMDNSList: "config-mdns-sl",
 	modeGlobal: "config", modeIf: "config-if", modeBGP: "config-router", modeBGPAF: "config-router-af",
 	modeOSPF: "config-router", modeOSPF6: "config-rtr", modeISIS: "config-router", modeDHCPPool: "dhcp-config", modeDHCP6Pool: "dhcp6-config",
 	modeEVPN: "config-evpn", modeVNI: "config-evpn-vni", modeFW: "config-fw", modeACL: "config-std-nacl",
@@ -88,6 +89,7 @@ type iosB struct {
 
 	vrf        int    // current "vrf definition" index
 	bgpVRF     string // current "address-family ipv4|ipv6 vrf NAME"
+	mdnsList   string // current "mdns service-list"
 	vrfDefined map[string]bool
 
 	wgPeer int // current "wireguard peer" index
@@ -537,7 +539,19 @@ func buildIOSGrammar() map[string]*cliNode {
 	nameServer6.children = nameServer.children
 	namedACL, aclSub := namedACLGrammar()
 	g[modeACL] = aclSub
+	matchWords := []*cliNode{param("_SERVICE._tcp", "Service type, for example _http._tcp").set(mdnsMatch).many()}
+	for _, a := range mdnsAliases {
+		matchWords = append(matchWords, kw(a.name, a.help).set(mdnsMatch).many())
+	}
+	g[modeMDNSList] = kw("", "", kw("match", "Allow a service", matchWords...))
 	g[modeGlobal] = kw("", "",
+		kw("mdns", "Multicast DNS reflection",
+			kw("service-list", "Named list of allowed services",
+				param("WORD", "Service list name").enter(modeMDNSList).set(func(b *iosB, t []string) error {
+					b.mdnsList = t[2]
+					b.mdnsServiceList(t[2])
+					return nil
+				}))),
 		accessListGrammar(),
 		nat66Grammar(),
 		kw("hostname", "Set system's network name",
@@ -815,6 +829,18 @@ func buildIOSGrammar() map[string]*cliNode {
 	g[modeIf] = kw("", "",
 		greGrammar(),
 		kw("mdns", "Multicast DNS reflection",
+			kw("service-list", "Limit the services crossing this link",
+				param("WORD", "Service list name",
+					kw("in", "Records this LAN may advertise").set(func(b *iosB, t []string) error {
+						ic := b.ifConf(b.iface)
+						ic.MDNSIn = appendUnique(ic.MDNSIn, t[2])
+						return nil
+					}).many(),
+					kw("out", "Records sent to this LAN").set(func(b *iosB, t []string) error {
+						ic := b.ifConf(b.iface)
+						ic.MDNSOut = appendUnique(ic.MDNSOut, t[2])
+						return nil
+					}).many())),
 			kw("group", "Share discovery with the other members of a group",
 				param("<1-65535>", "Group number").set(func(b *iosB, t []string) error {
 					b.ifConf(b.iface).MDNSGroup = atoi(t[2])
@@ -1411,15 +1437,29 @@ func buildIOSGrammar() map[string]*cliNode {
 		b.neighbor(t[1]).MDNS = true
 		return nil
 	}
-	mdnsAF := kw("activate", "Carry multicast DNS on this session").set(mdnsActivate).many()
+	mdnsAF := []*cliNode{
+		kw("activate", "Carry multicast DNS on this session").set(mdnsActivate).many(),
+		kw("service-list", "Limit the services on this session",
+			param("WORD", "Service list name",
+				kw("in", "Records accepted from this neighbor").set(func(b *iosB, t []string) error {
+					n := b.neighbor(t[1])
+					n.MDNSIn = appendUnique(n.MDNSIn, t[3])
+					return nil
+				}).many(),
+				kw("out", "Records sent to this neighbor").set(func(b *iosB, t []string) error {
+					n := b.neighbor(t[1])
+					n.MDNSOut = appendUnique(n.MDNSOut, t[3])
+					return nil
+				}).many())),
+	}
 	g[modeMDNS] = kw("", "", kw("neighbor", "Specify a neighbor router",
-		append(addrParam("Neighbor address", nil, mdnsAF),
+		append(addrParam("Neighbor address", nil, mdnsAF...),
 			kw("all", "Every BGP session, including VRF and mesh sessions",
 				kw("activate", "Carry multicast DNS on every session").set(func(b *iosB, _ []string) error {
 					b.c.BGP.MDNSAll = true
 					return nil
 				}).many()),
-			param("PEER-GROUP", "Peer-group name", mdnsAF))...))
+			param("PEER-GROUP", "Peer-group name", mdnsAF...))...))
 	g[modeBGPAF] = kw("", "", kw("neighbor", "Specify a neighbor router", append(addrParam("Neighbor address", nil, meshAF...), param("PEER-GROUP", "Peer-group name", meshAF...))...))
 	g[modeBGPAF].children = append(g[modeBGPAF].children, networkNodes()...)
 	g[modeBGPAF].children = append(g[modeBGPAF].children, redist()...)
@@ -2349,6 +2389,12 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 		if ic.MDNSGroup != 0 {
 			add(ic.Name, fmt.Sprintf("mdns group %d", ic.MDNSGroup))
 		}
+		for _, n := range ic.MDNSIn {
+			add(ic.Name, "mdns service-list "+n+" in")
+		}
+		for _, n := range ic.MDNSOut {
+			add(ic.Name, "mdns service-list "+n+" out")
+		}
 		if ic.VLANID != 0 {
 			add(ic.Name, fmt.Sprintf("encapsulation dot1q %d", ic.VLANID))
 		}
@@ -2559,6 +2605,13 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 	renderMPLS(w, sep, c.MPLS)
 	renderVRFDefs(w, sep, c.VRFs)
 	renderWGMesh(w, sep, c.WGMesh)
+	for _, l := range c.MDNSLists {
+		w(0, "mdns service-list %s", l.Name)
+		for _, m := range l.Match {
+			w(1, "match %s", m)
+		}
+		sep()
+	}
 	sort.SliceStable(order, func(i, j int) bool { return ifaceLess(order[i], order[j]) })
 	for _, ref := range order {
 		w(0, "interface %s", ref)
@@ -2729,21 +2782,32 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 			w(1, "exit-address-family")
 		}
 		renderVRFBGP(w, c.VRFs)
-		if bg.mdnsActive() {
+		var mdnsLines []string
+		if bg.MDNSAll {
+			mdnsLines = append(mdnsLines, "neighbor all activate")
+		}
+		mdnsNeighbor := func(name string, n NeighborConfig) {
+			if n.MDNS {
+				mdnsLines = append(mdnsLines, "neighbor "+name+" activate")
+			}
+			for _, l := range n.MDNSIn {
+				mdnsLines = append(mdnsLines, "neighbor "+name+" service-list "+l+" in")
+			}
+			for _, l := range n.MDNSOut {
+				mdnsLines = append(mdnsLines, "neighbor "+name+" service-list "+l+" out")
+			}
+		}
+		for _, name := range groups {
+			mdnsNeighbor(name, bg.PeerGroups[name])
+		}
+		for _, n := range bg.Neighbors {
+			mdnsNeighbor(n.Address, n)
+		}
+		if len(mdnsLines) > 0 {
 			w(1, "!")
 			w(1, "address-family mdns")
-			if bg.MDNSAll {
-				w(2, "neighbor all activate")
-			}
-			for _, name := range groups {
-				if bg.PeerGroups[name].MDNS {
-					w(2, "neighbor %s activate", name)
-				}
-			}
-			for _, n := range bg.Neighbors {
-				if n.MDNS {
-					w(2, "neighbor %s activate", n.Address)
-				}
+			for _, l := range mdnsLines {
+				w(2, "%s", l)
 			}
 			w(1, "exit-address-family")
 		}

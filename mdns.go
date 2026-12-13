@@ -9,6 +9,7 @@ import (
 	"maps"
 	"net"
 	"slices"
+	"strings"
 	"syscall"
 	"time"
 )
@@ -39,8 +40,65 @@ func (bg *BGPConfig) mdnsActive() bool {
 	return bg.MDNSAll || slices.ContainsFunc(bg.Neighbors, func(n NeighborConfig) bool { return n.MDNS })
 }
 
+// mdnsServiceList returns a service list by name, creating it.
+func (b *iosB) mdnsServiceList(name string) *MDNSServiceList {
+	for i := range b.c.MDNSLists {
+		if b.c.MDNSLists[i].Name == name {
+			return &b.c.MDNSLists[i]
+		}
+	}
+	b.c.MDNSLists = append(b.c.MDNSLists, MDNSServiceList{Name: name})
+	return &b.c.MDNSLists[len(b.c.MDNSLists)-1]
+}
+
+// mdnsMatch is "match WORD" in a service list.
+func mdnsMatch(b *iosB, t []string) error {
+	word := strings.ToLower(t[1])
+	if _, err := mdnsMatchTypes(word); err != nil {
+		return err
+	}
+	l := b.mdnsServiceList(b.mdnsList)
+	l.Match = appendUnique(l.Match, word)
+	return nil
+}
+
 func validateMDNS(c *Config) error {
+	lists := map[string]bool{}
+	for _, l := range c.MDNSLists {
+		if l.Name == "" || lists[l.Name] {
+			return fmt.Errorf("service-list names must be unique and not empty, got %q", l.Name)
+		}
+		lists[l.Name] = true
+		for _, word := range l.Match {
+			if _, err := mdnsMatchTypes(word); err != nil {
+				return fmt.Errorf("service-list %s: %w", l.Name, err)
+			}
+		}
+	}
+	defined := func(where string, names ...[]string) error {
+		for _, n := range slices.Concat(names...) {
+			if !lists[n] {
+				return fmt.Errorf("%s: service-list %q is not defined", where, n)
+			}
+		}
+		return nil
+	}
+	if bg := c.BGP; bg != nil {
+		for name, g := range bg.PeerGroups {
+			if err := defined("peer-group "+name, g.MDNSIn, g.MDNSOut); err != nil {
+				return err
+			}
+		}
+		for _, n := range bg.Neighbors {
+			if err := defined("neighbor "+n.Address, n.MDNSIn, n.MDNSOut); err != nil {
+				return err
+			}
+		}
+	}
 	for _, ic := range c.Interfaces {
+		if err := defined("interface "+ic.Name, ic.MDNSIn, ic.MDNSOut); err != nil {
+			return err
+		}
 		switch {
 		case ic.MDNSGroup == 0:
 		case ic.MDNSGroup < 0 || ic.MDNSGroup > maxMDNSGroup:
@@ -64,13 +122,31 @@ type mdnsRelay struct {
 	speakers []*BGP
 	all      bool              // "neighbor all activate"
 	links    map[string]uint16 // interface -> group
+	// service lists and where they apply to interfaces
+	lists    map[string]mdnsAllow
+	ifaceIn  map[string][]string
+	ifaceOut map[string][]string
+	hosts    map[mdnsHost]map[string]time.Time // services of each host
 	in       chan mdnsPacket
 }
 
 // newMDNS returns nil when the configuration neither reflects nor relays mDNS.
 func newMDNS(c *Config) *mdnsRelay {
-	m := &mdnsRelay{links: map[string]uint16{}, in: make(chan mdnsPacket, 128)}
+	m := &mdnsRelay{links: map[string]uint16{}, in: make(chan mdnsPacket, 128),
+		lists: map[string]mdnsAllow{}, ifaceIn: map[string][]string{}, ifaceOut: map[string][]string{},
+		hosts: map[mdnsHost]map[string]time.Time{}}
+	for _, l := range c.MDNSLists {
+		a := mdnsAllow{}
+		for _, word := range l.Match {
+			types, _ := mdnsMatchTypes(word) // validated
+			for _, t := range types {
+				a[t] = true
+			}
+		}
+		m.lists[l.Name] = a
+	}
 	for _, ic := range c.Interfaces {
+		m.ifaceIn[ic.Name], m.ifaceOut[ic.Name] = ic.MDNSIn, ic.MDNSOut
 		if ic.MDNSGroup != 0 {
 			m.links[ic.Name] = uint16(ic.MDNSGroup)
 		}
@@ -141,8 +217,11 @@ func (p *Peer) sendMDNS(msg []byte) {
 
 func (m *mdnsRelay) forward(p mdnsPacket, local func(string, bool, []byte), remote func(*Peer, []byte)) {
 	for n, group := range m.links {
-		if group == p.group && n != p.link {
-			local(n, p.v6, p.data)
+		if group != p.group || n == p.link {
+			continue
+		}
+		if d := m.filter(p.group, p.data, m.allow(m.ifaceOut[n])); d != nil {
+			local(n, p.v6, d)
 		}
 	}
 	if p.hops == 0 {
@@ -152,11 +231,14 @@ func (m *mdnsRelay) forward(p mdnsPacket, local func(string, bool, []byte), remo
 	if p.v6 {
 		flags |= 128
 	}
-	msg := bgpMessage(mdnsType, append(append(binary.BigEndian.AppendUint64(nil, uint64(p.group)), flags), p.data...))
+	head := append(binary.BigEndian.AppendUint64(nil, uint64(p.group)), flags)
 	for _, b := range m.speakers {
 		for _, peer := range b.peerMap() {
-			if peer != p.from && m.enabled(peer) {
-				remote(peer, msg)
+			if peer == p.from || !m.enabled(peer) {
+				continue
+			}
+			if d := m.filter(p.group, p.data, m.allow(peer.cfg.MDNSOut)); d != nil {
+				remote(peer, bgpMessage(mdnsType, slices.Concat(head, d)))
 			}
 		}
 	}
@@ -234,6 +316,10 @@ func (m *mdnsRelay) run(ctx context.Context) error {
 		case err := <-errs:
 			return fmt.Errorf("mdns: %w", err)
 		case p := <-m.in:
+			// filter first, so a copy that was cut down does not hide a fuller one
+			if !m.admit(&p) {
+				continue
+			}
 			r, known := cache[p.group]
 			if !known && len(cache) >= mdnsActiveGroups {
 				maps.DeleteFunc(cache, func(_ uint16, r recent) bool { return time.Since(r.start) >= time.Second })

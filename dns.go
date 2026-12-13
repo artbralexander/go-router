@@ -95,11 +95,17 @@ type dnsQuestion struct {
 // readName decodes a (possibly compressed) domain name starting at off.
 // It returns the name and the offset just past it in the original stream.
 func readName(b []byte, off int) (string, int, error) {
+	labels, end, err := readLabels(b, off)
+	return strings.Join(labels, "."), end, err
+}
+
+// readLabels is readName keeping the labels apart, as a label may hold a dot.
+func readLabels(b []byte, off int) ([]string, int, error) {
 	var labels []string
-	end, jumps := -1, 0
+	end, jumps, size := -1, 0, 0
 	for {
 		if off >= len(b) {
-			return "", 0, errors.New("name out of range")
+			return nil, 0, errors.New("name out of range")
 		}
 		l := int(b[off])
 		switch {
@@ -107,10 +113,10 @@ func readName(b []byte, off int) (string, int, error) {
 			if end < 0 {
 				end = off + 1
 			}
-			return strings.Join(labels, "."), end, nil
+			return labels, end, nil
 		case l&0xc0 == 0xc0:
 			if off+1 >= len(b) || jumps > 20 {
-				return "", 0, errors.New("bad compression pointer")
+				return nil, 0, errors.New("bad compression pointer")
 			}
 			if end < 0 {
 				end = off + 2
@@ -119,9 +125,12 @@ func readName(b []byte, off int) (string, int, error) {
 			jumps++
 		default:
 			if off+1+l > len(b) {
-				return "", 0, errors.New("label out of range")
+				return nil, 0, errors.New("label out of range")
 			}
 			labels = append(labels, string(b[off+1:off+1+l]))
+			if size += 1 + l; size > 255 {
+				return nil, 0, errors.New("name too long")
+			}
 			off += 1 + l
 		}
 	}

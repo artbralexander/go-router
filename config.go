@@ -12,7 +12,9 @@ import (
 
 // Config is the top-level router configuration (JSON).
 type Config struct {
-	Hostname string `json:"hostname,omitempty"`
+	// MDNSLists are the "mdns service-list" filters.
+	MDNSLists []MDNSServiceList `json:"mdns_service_lists,omitempty"`
+	Hostname  string            `json:"hostname,omitempty"`
 	// InterfaceNaming is "cisco" (GigabitEthernet0/0/1) or "linux" (eth1, the default) for
 	// how the configuration and the CLI spell interface names; both are accepted as input.
 	InterfaceNaming string          `json:"interface_naming,omitempty"`
@@ -158,6 +160,10 @@ type NeighborConfig struct {
 	// MDNS carries mDNS on this session. It is not in Families, so it does not
 	// change which unicast families are on by default.
 	MDNS bool `json:"mdns,omitempty"`
+	// MDNSIn and MDNSOut name service lists for records received from and
+	// sent to this neighbor.
+	MDNSIn  []string `json:"mdns_in,omitempty"`
+	MDNSOut []string `json:"mdns_out,omitempty"`
 	// RRClient makes this iBGP neighbor a route reflector client.
 	RRClient bool `json:"route_reflector_client,omitempty"`
 	// MaxPrefix limits the prefixes accepted from the neighbor; exceeding it
@@ -329,6 +335,10 @@ type InterfaceConf struct {
 	// MDNSGroup reflects multicast DNS among the interfaces (and BGP sessions)
 	// with the same group number; 0 is off ("mdns group N").
 	MDNSGroup int `json:"mdns_group,omitempty"`
+	// MDNSIn and MDNSOut name service lists that limit what this link may
+	// advertise and what is sent to it.
+	MDNSIn  []string `json:"mdns_in,omitempty"`
+	MDNSOut []string `json:"mdns_out,omitempty"`
 	// WireGuard makes this a WireGuard tunnel interface (wg_if.go).
 	WireGuard *WireGuardConfig `json:"wireguard,omitempty"`
 }
