@@ -5,6 +5,7 @@ import (
 	"crypto/subtle"
 	"embed"
 	"encoding/json"
+	"fmt"
 	"io"
 	"io/fs"
 	"log/slog"
@@ -123,36 +124,58 @@ func (r *Router) webHandler(auth *WebConfig) http.Handler {
 		// ?save=0 (the CLI) applies the configuration without writing it to the file:
 		// like IOS, it is saved only by "write memory", so a bad change is undone by a restart.
 		save := req.URL.Query().Get("save") != "0"
+		// Routing policy and the firewall change on the running router; anything else
+		// restarts it. A new ruleset is loaded first, so one the kernel rejects is never saved.
+		var old *Config
+		firewall, policyOnly := false, false
+		if err == nil {
+			old = r.config()
+			was, now := old, cfg
+			if !isJSONConfig(body) {
+				was, now = canonicalConfig(old), canonicalConfig(cfg)
+			}
+			if firewall, policyOnly = liveChange(was, now, r.bgp != nil); firewall {
+				if e := syncFirewall(cfg); e != nil {
+					err = fmt.Errorf("firewall: %w", e)
+				}
+			}
+		}
 		if err == nil && save {
-			err = r.saveConfig(body)
+			if err = r.saveConfig(body); err != nil && firewall {
+				_ = syncFirewall(old)
+			}
 		}
 		if err != nil {
 			js(w, 400, map[string]any{"ok": false, "error": err.Error()})
 			return
 		}
-		policyOnly := r.bgp != nil && policyOnlyChange(r.config(), cfg)
+		live := firewall || policyOnly
 		switch {
 		case save:
 			setPending(nil)
 			slog.Info("configuration saved from web UI", "remote", req.RemoteAddr)
-		case policyOnly:
+		case live:
 			setPending(cfg)
 			slog.Info("configuration applied, not saved", "remote", req.RemoteAddr)
 		default:
 			applyPending(cfg)
 			slog.Info("configuration applied, not saved", "remote", req.RemoteAddr)
 		}
-		if policyOnly {
-			// routing policy only: apply to the running sessions (soft reset), no restart
-			r.bgp.ApplyPolicy(cfg.BGP, cfg.policy)
-			if r.vrfs != nil {
-				r.vrfs.ApplyPolicy(cfg)
+		if live {
+			applied := "firewall"
+			if policyOnly {
+				// apply to the running sessions (soft reset)
+				applied = "policy"
+				r.bgp.ApplyPolicy(cfg.BGP, cfg.policy)
+				if r.vrfs != nil {
+					r.vrfs.ApplyPolicy(cfg)
+				}
 			}
 			r.cfgMu.Lock()
 			r.cfg = cfg
 			r.cfgMu.Unlock()
-			slog.Info("routing policy applied without restart")
-			js(w, 200, map[string]any{"ok": true, "reloading": false, "applied": "policy"})
+			slog.Info(applied + " applied without restart")
+			js(w, 200, map[string]any{"ok": true, "reloading": false, "applied": applied})
 			return
 		}
 		js(w, 200, map[string]any{"ok": true, "reloading": true})

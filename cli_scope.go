@@ -31,7 +31,7 @@ var (
 		"PPPoE":        slices.Concat(l2Words, []string{"tunnel", "encapsulation", "ip address"}),
 		"virtual":      slices.Concat(routedOnly, []string{"encapsulation"}),
 		"loopback": slices.Concat(routedOnly, []string{"encapsulation", "mpls", "vrf",
-			"ip nat", "ip igmp", "ipv6 dhcp", "ipv6 nd"}),
+			"ip nat", "nat66", "ip igmp", "ipv6 dhcp", "ipv6 nd"}),
 	}
 )
 

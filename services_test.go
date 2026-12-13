@@ -366,8 +366,9 @@ func TestFirewallCompile(t *testing.T) {
 			{Action: "drop", In: "lan1", Dst: "192.168.2.0/24"},
 			{Action: "reject", Src: "2001:db8::/32", Proto: "udp", DPort: "1000-2000"},
 		},
-		Masquerade:   []FWMasquerade{{Src: "10.50.0.0/24", OutNot: "lan1"}},
-		PortForwards: []FWPortFwd{{In: "eth0", Proto: "tcp", DPort: 8080, To: "10.50.0.10:80"}},
+		AccessLists:  []AccessList{{Name: "1", Entries: []ACLEntry{{"permit", "10.50.0.0/24"}}}},
+		SourceNAT:    []SourceNAT{{List: "1", Interface: "eth0"}},
+		PortForwards: []StaticNAT{{In: "eth0", Proto: "tcp", DPort: 8080, To: "10.50.0.10:80"}},
 	}
 	s, err := compileFirewall(c)
 	if err != nil {
@@ -379,18 +380,17 @@ func TestFirewallCompile(t *testing.T) {
 		"type filter hook forward priority filter; policy drop;",
 		"ct state established,related accept",
 		`iifname "lo" accept`,
-		`tcp dport 179 accept comment "bgp"`,
-		`iifname "eth0" tcp dport 22 accept comment "ssh"`,
-		`iifname "lan1" ip daddr 192.168.2.0/24 drop`,
-		`ip6 saddr 2001:db8::/32 udp dport 1000-2000 reject`,
-		`iifname { "lan1" } accept comment "lan"`,
-		`iifname { "eth0" } udp dport { 68, 546 } accept comment "dhcp client"`,
-		`iifname { "eth0" } drop comment "wan"`,
+		`iifname "eth0" tcp dport 22 counter accept comment "ssh"`,
+		`iifname "lan1" ip daddr 192.168.2.0/24 counter drop`,
+		`ip6 saddr 2001:db8::/32 udp dport 1000-2000 counter reject`,
+		`iifname { "lan1" } counter accept comment "lan"`,
+		`iifname { "eth0" } udp dport { 68, 546 } counter accept comment "dhcp client"`,
+		`iifname { "eth0" } counter drop comment "wan"`,
 		"tcp flags syn tcp option maxseg size set rt mtu",
-		`iifname { "eth0" } ct status dnat accept`,
-		`iifname "eth0" tcp dport 8080 dnat to 10.50.0.10:80`,
-		`ip saddr 10.50.0.0/24 oifname != "lan1" masquerade`,
-		`oifname { "eth0" } masquerade`,
+		`iifname { "eth0" } meta nfproto ipv4 ct status dnat counter accept`,
+		`iifname "eth0" fib daddr . iif type local tcp dport 8080 dnat to 10.50.0.10:80`,
+		`ip saddr 10.50.0.0/24 masquerade`,
+		`iifname { "lan1" } oifname "eth0" jump list_1`,
 	}
 	for _, w := range want {
 		if !strings.Contains(s, w) {
@@ -398,7 +398,7 @@ func TestFirewallCompile(t *testing.T) {
 		}
 	}
 	// user rules come before the zone drop, MSS clamping before everything in forward
-	if strings.Index(s, `tcp dport 22 accept`) > strings.Index(s, `drop comment "wan"`) {
+	if strings.Index(s, `tcp dport 22 counter accept`) > strings.Index(s, `counter drop comment "wan"`) {
 		t.Error("user input rule placed after the WAN drop")
 	}
 	fwd := s[strings.Index(s, "chain forward"):]
@@ -420,9 +420,12 @@ func TestFirewallRejectsBadInput(t *testing.T) {
 		{Rules: []FWRule{{Action: "allow"}}},
 		{Rules: []FWRule{{Chain: "prerouting", Action: "accept"}}},
 		{Rules: []FWRule{{Action: "accept", Src: "10.0.0.0/33"}}},
-		{PortForwards: []FWPortFwd{{Proto: "tcp", DPort: 80, To: "10.0.0.1"}}},
-		{PortForwards: []FWPortFwd{{Proto: "icmp", DPort: 80, To: "10.0.0.1:80"}}},
-		{Masquerade: []FWMasquerade{{Src: "2001:db8::/32"}}},
+		{PortForwards: []StaticNAT{{Proto: "tcp", DPort: 80, To: "10.0.0.1"}}},
+		{PortForwards: []StaticNAT{{Proto: "icmp", DPort: 80, To: "10.0.0.1:80"}}},
+		{PortForwards: []StaticNAT{{Proto: "tcp", DPort: 80, To: "[fe80::1]:80"}}},
+		{Rules: []FWRule{{Action: "accept", Src: "10.0.0.0/24", Dst: "2001:db8::/64"}}},
+		{Rules: []FWRule{{Action: "accept", Src: "10.0.0.0/24", Proto: "icmpv6"}}},
+		{Rules: []FWRule{{Action: "accept", Dst: "2001:db8::/64", Proto: "icmp"}}},
 		{WAN: []string{"a very long interface name"}},
 		{LAN: []string{"lan;1"}},
 	}

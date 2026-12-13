@@ -231,6 +231,26 @@ func localAddrsFor(a netip.Addr) (v4, v6, ll netip.Addr, idx int) {
 
 // resolveIface6 finds an interface by name for OSPFv3: it needs a link-local
 // address, but no IPv4 address.
+// pendingIface6 is resolveIface6 for a service that can wait: an interface that exists
+// but has no link-local address yet (down, or no cable) is returned without one.
+func pendingIface6(name string) (*ifaceInfo, error) {
+	info, err := resolveIface6(name)
+	if err == nil {
+		return info, nil
+	}
+	ifc, e := net.InterfaceByName(name)
+	if e != nil {
+		return nil, err
+	}
+	addrs, e := ifc.Addrs()
+	if e != nil {
+		return nil, e
+	}
+	info = &ifaceInfo{Name: ifc.Name, Index: ifc.Index, MTU: ifc.MTU, MAC: ifc.HardwareAddr}
+	info.Addr6, info.LL = ipv6Addrs(addrs)
+	return info, nil
+}
+
 func resolveIface6(name string) (*ifaceInfo, error) {
 	var ifc *net.Interface
 	if want, err := netip.ParseAddr(name); err == nil {

@@ -125,7 +125,7 @@ same words exist in global mode.
 | VLAN, bridge, other virtual link | the above and `encapsulation` |
 | Tunnel | `source`, `ppp`, `encapsulation` and the layer 2 commands |
 | PPPoE client | `tunnel`, `encapsulation`, `ip address` and the layer 2 commands |
-| `lo` | as for a virtual link, plus `mpls`, `vrf`, `ip nat`, `ip igmp`, `ipv6 dhcp`, `ipv6 nd` |
+| `lo` | as for a virtual link, plus `mpls`, `vrf`, `ip nat`, `nat66`, `ip igmp`, `ipv6 dhcp`, `ipv6 nd` |
 
 The layer 2 commands are `switchport`, `bridge-group`, `channel-group`, `lacp`,
 `spanning-tree` and `lldp`. In BGP, `address-family ipv4` takes only IPv4 `network`
@@ -1022,13 +1022,21 @@ interface lan0
  ipv6 nd prefix 2001:db8:1::/64
  ipv6 nd managed-config-flag | ipv6 nd other-config-flag
 !
-ip nat inside source static tcp 192.168.1.5 443 interface eth0 8443
-ip nat masquerade source 10.0.0.0/24 out-not lan0
+access-list 1 permit 192.168.1.0 0.0.0.255   ! or: ip access-list standard NAME
+ip nat inside source list 1 interface eth0 overload
+ip nat pool PUBLIC 203.0.113.10 203.0.113.12 netmask 255.255.255.0   ! or prefix-length 24
+ip nat inside source list 2 pool PUBLIC overload
+ip nat inside source static 192.168.1.20 203.0.113.20                ! one-to-one
+ip nat inside source static tcp 192.168.1.5 443 interface eth0 8443  ! port forward
+ip nat inside source static tcp 192.168.1.6 80 203.0.113.21 80 extendable
+nat66 prefix inside fd00:10::/64 outside 2001:db8:66::/64            ! with nat66 inside|outside on interfaces
+
 firewall
  input-policy accept|drop
  forward-policy accept|drop
  mss-clamp
- rule input|forward|output accept|drop|reject [in IF] [out IF] [src P] [dst P] [proto tcp|udp|icmp|icmpv6|gre] [dport N[-M]] [comment TEXT]
+ rule input|forward|output accept|drop|reject [in IF] [out IF] [src P] [dst P] [proto tcp|udp|icmp|icmpv6|gre] [dport N[-M]] [log] [comment TEXT]
+ rule input drop src 198.51.100.0/24 log comment blocked
 ```
 
 [home-router.md](home-router.md) explains what each service does.

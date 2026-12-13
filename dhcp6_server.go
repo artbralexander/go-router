@@ -38,7 +38,7 @@ func startDH6(cfg *DHCP6Config) (*dh6Server, error) {
 	}
 	var infos []*ifaceInfo
 	for _, c := range cfg.Interfaces {
-		info, err := resolveIface6(c.Name)
+		info, err := pendingIface6(c.Name)
 		if err != nil {
 			return nil, err
 		}

@@ -45,6 +45,7 @@ type icmp6Conn interface {
 var allNodes = netip.MustParseAddr("ff02::1")
 
 type raIface struct {
+	name     string // fixed; ifc is replaced once the interface is usable
 	cfg      RAIfaceConf
 	ifc      *ifaceInfo
 	prefixes []netip.Prefix
@@ -166,20 +167,23 @@ type RADaemon struct {
 	now      func() time.Time
 	log      *slog.Logger
 	openSock func(*ifaceInfo) (icmp6Conn, error)
+	resolve  func(name string) (*ifaceInfo, error)
+	retry    time.Duration
 }
 
 func newRADaemon(cfg *RAConfig) (*RADaemon, error) {
-	d := &RADaemon{log: slog.With("svc", "ra"), openSock: openICMPv6Socket, now: time.Now}
+	d := &RADaemon{log: slog.With("svc", "ra"), openSock: openICMPv6Socket, now: time.Now,
+		resolve: resolveIface6, retry: 500 * time.Millisecond}
 	for _, c := range cfg.Interfaces {
 		info, err := resolveIface(c.Name, c.Address)
 		// A LAN numbered by PD may have only a link-local address at startup.
 		if err != nil && c.Address == "" && c.Name != "" {
-			info, err = resolveIface6(c.Name)
+			info, err = pendingIface6(c.Name)
 		}
 		if err != nil {
 			return nil, fmt.Errorf("ra: %w", err)
 		}
-		r := &raIface{cfg: c, ifc: info, interval: time.Duration(c.Interval) * time.Second, mtu: uint32(c.MTU),
+		r := &raIface{cfg: c, name: info.Name, ifc: info, interval: time.Duration(c.Interval) * time.Second, mtu: uint32(c.MTU),
 			kick: make(chan struct{}, 1)}
 		if r.interval == 0 {
 			r.interval = 200 * time.Second
@@ -219,20 +223,54 @@ func newRADaemon(cfg *RAConfig) (*RADaemon, error) {
 
 func (d *RADaemon) Run(ctx context.Context) error {
 	for _, r := range d.ifaces {
-		conn, err := d.openSock(r.ifc)
-		if err != nil {
-			return fmt.Errorf("ra %s: %w", r.ifc.Name, err)
-		}
-		d.log.Info("advertising", "if", r.ifc.Name, "prefixes", r.prefixes, "interval", r.interval)
-		go func() {
-			<-ctx.Done()
-			conn.Close()
-		}()
-		go d.listen(conn, r)
-		go d.periodic(ctx, conn, r)
+		go d.serve(ctx, r)
 	}
 	<-ctx.Done()
 	return nil
+}
+
+// open makes the socket for one interface, looking the interface up again if it had no
+// link-local address before.
+func (d *RADaemon) open(r *raIface) (icmp6Conn, error) {
+	info := r.ifc
+	if !info.LL.IsValid() {
+		var err error
+		if info, err = d.resolve(r.name); err != nil {
+			return nil, err
+		}
+		r.mu.Lock()
+		r.ifc = info
+		r.mu.Unlock()
+	}
+	return d.openSock(info)
+}
+
+// serve advertises on one interface. It waits for the interface to be usable rather than
+// failing: a link-local address cannot be bound while the kernel still checks it for
+// duplicates, and a port without a cable has none.
+func (d *RADaemon) serve(ctx context.Context, r *raIface) {
+	var conn icmp6Conn
+	for waiting := false; ; waiting = true {
+		var err error
+		if conn, err = d.open(r); err == nil {
+			break
+		}
+		if !waiting {
+			d.log.Info("waiting for the interface", "if", r.name, "err", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(d.retry):
+		}
+	}
+	d.log.Info("advertising", "if", r.name, "prefixes", r.prefixes, "interval", r.interval)
+	go func() {
+		<-ctx.Done()
+		conn.Close()
+	}()
+	go d.listen(conn, r)
+	d.periodic(ctx, conn, r)
 }
 
 func (d *RADaemon) periodic(ctx context.Context, conn icmp6Conn, r *raIface) {
@@ -280,7 +318,7 @@ func (d *RADaemon) listen(conn icmp6Conn, r *raIface) {
 // SetPrefix is the DHCPv6-PD hook: advertise p on ifname (valid == 0 withdraws it).
 func (d *RADaemon) SetPrefix(ifname string, p netip.Prefix, valid, pref time.Duration) {
 	for _, r := range d.ifaces {
-		if r.ifc.Name == ifname {
+		if r.name == ifname {
 			r.setDynamic(p, valid, pref, d.now())
 			return
 		}
@@ -299,7 +337,7 @@ type RAStatus struct {
 func (d *RADaemon) Status() []RAStatus {
 	var out []RAStatus
 	for _, r := range d.ifaces {
-		s := RAStatus{Interface: r.ifc.Name, Interval: r.interval.String(), Lifetime: int(r.lifetime)}
+		s := RAStatus{Interface: r.name, Interval: r.interval.String(), Lifetime: int(r.lifetime)}
 		for _, p := range r.prefixes {
 			s.Prefixes = append(s.Prefixes, p.String())
 		}

@@ -319,15 +319,11 @@ func run(cfg *Config, cfgPath string) (bool, error) {
 		r.pim.lookup = r.pimRPF
 		go func() { errc <- r.pim.Run(ctx, dp) }()
 	}
+	if err := syncFirewall(cfg); err != nil {
+		return fail(fmt.Errorf("firewall: %w", err))
+	}
 	if cfg.Firewall != nil {
-		script, err := compileFirewallWithDHCP6(cfg.Firewall, cfg.DHCP6)
-		if err != nil {
-			return fail(fmt.Errorf("firewall: %w", err))
-		}
-		if err := applyFirewall(script); err != nil {
-			return fail(fmt.Errorf("firewall: %w", err))
-		}
-		slog.Info("firewall applied", "rules", len(cfg.Firewall.Rules), "masquerade", len(cfg.Firewall.Masquerade),
+		slog.Info("firewall applied", "rules", len(cfg.Firewall.Rules), "source_nat", len(cfg.Firewall.SourceNAT),
 			"port_forwards", len(cfg.Firewall.PortForwards))
 	}
 	if cfg.DHCP6 != nil {

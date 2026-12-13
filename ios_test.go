@@ -43,7 +43,8 @@ interface lan0
 ip route 10.20.0.0 255.255.0.0 192.168.1.254
 ipv6 route 2001:db8:99::/48 fe80::1 5
 ip nat inside source static tcp 192.168.1.5 443 interface eth0 8443
-ip nat masquerade source 10.0.0.0/24 out-not lan0
+ip nat inside source list 1 interface eth0 overload
+access-list 1 permit 10.0.0.0 0.0.0.255
 firewall
  forward-policy drop
  mss-clamp
@@ -90,11 +91,11 @@ func TestIOSParseHomeRouter(t *testing.T) {
 	if !reflect.DeepEqual(f.LAN, []string{"lan0"}) || !reflect.DeepEqual(f.WAN, []string{"eth0"}) || f.ForwardPolicy != "drop" || !f.MSSClamp {
 		t.Errorf("firewall %+v", f)
 	}
-	if f.PortForwards[0] != (FWPortFwd{In: "eth0", Proto: "tcp", DPort: 8443, To: "192.168.1.5:443"}) {
+	if f.PortForwards[0] != (StaticNAT{In: "eth0", Proto: "tcp", DPort: 8443, To: "192.168.1.5:443"}) {
 		t.Errorf("port forward %+v", f.PortForwards[0])
 	}
-	if f.Masquerade[0] != (FWMasquerade{Src: "10.0.0.0/24", OutNot: "lan0"}) {
-		t.Errorf("masquerade %+v", f.Masquerade)
+	if f.SourceNAT[0] != (SourceNAT{List: "1", Interface: "eth0"}) || f.AccessLists[0].Entries[0] != (ACLEntry{"permit", "10.0.0.0/24"}) {
+		t.Errorf("nat %+v %+v", f.SourceNAT, f.AccessLists)
 	}
 	if r := f.Rules[0]; r.Chain != "input" || r.In != "eth0" || r.DPort != "22" || r.Comment != "ssh from anywhere" {
 		t.Errorf("rule %+v", r)

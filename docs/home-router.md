@@ -169,23 +169,134 @@ Ethernet and VLAN clients without PPPoE.
   learned on the WAN, over UDP and TCP.
 - Answers are cached for their TTL (`ip dns cache-size`, default 2000 entries).
 
-## Firewall and NAT ([firewall.go](../firewall.go))
+## Firewall and NAT ([firewall.go](../firewall.go), [nat.go](../nat.go))
 
-The configuration is compiled into an nftables ruleset (tables `inet bgprouter` and
-`ip bgprouter_nat`) and loaded atomically with `nft -f`. Filtering is done by the kernel.
+The configuration is compiled into an nftables ruleset (table `inet bgprouter`, plus
+`ip bgprouter_nat` and `ip6 bgprouter_nat` when something is translated) and loaded
+atomically with `nft -f`. Filtering and translation are done by the kernel.
 
 - **Zones:** `ip nat inside` marks an interface as LAN and `ip nat outside` as WAN.
   - LAN traffic is trusted.
-  - Traffic leaving through the WAN is masqueraded.
   - Traffic arriving on the WAN is dropped, unless it is a reply, a port forward, a DHCP
-    client reply or ICMP.
-- **Policies:** `input-policy` and `forward-policy` (default `accept`). With
-  `input-policy drop`, the router still accepts BGP (TCP 179), OSPF, DHCP, VXLAN (UDP
-  4789), ICMP/ND and loopback traffic, so a policy change cannot cut off routing.
-- **Rules:** `rule input|forward|output accept|drop|reject [in IF] [out IF] [src P] [dst P] [proto ...] [dport N[-M]] [comment ...]`.
-  Rules are evaluated before the zone defaults.
-- **Port forwards:** `ip nat inside source static tcp|udp LOCAL-IP LOCAL-PORT interface WAN-IF PORT`.
-- **Extra masquerading:** `ip nat masquerade source PREFIX out|out-not IF`.
+    client reply or ICMP. This is where the router differs from IOS, which filters nothing
+    because of these two commands.
+  - **Marking an interface translates nothing.** Add the NAT statements below.
+- **Policies:** `input-policy` and `forward-policy` (default `accept`).
+- **Rules:** `rule input|forward|output accept|drop|reject [in IF] [out IF] [src P] [dst P] [proto ...] [dport N[-M]] [log] [comment ...]`.
+  Rules are evaluated in the order written, before the automatic allowances and the zone
+  defaults. `log` writes each match to the kernel log with the prefix `fw ACTION: `.
 - **`mss-clamp`:** clamps the TCP MSS to the path MTU, for PPPoE and tunnels.
 
 `show firewall` prints the ruleset as the kernel currently holds it (`nft list table ...`).
+Every filter rule has a packet and byte counter, so it shows which rules are matching.
+Counters start again at zero whenever the ruleset is loaded.
+
+### NAT
+
+NAT is configured as on Cisco IOS and is off until you write a statement. The usual home
+setup, sharing the uplink's address with the LAN:
+
+```
+interface eth0
+ ip nat outside
+interface lan0
+ ip nat inside
+!
+access-list 1 permit 192.168.1.0 0.0.0.255
+ip nat inside source list 1 interface eth0 overload
+```
+
+| Command | What it does |
+|---|---|
+| `access-list <1-99> permit\|deny SOURCE` | A standard access list. `SOURCE` is `any`, `host A.B.C.D`, or an address with an optional wildcard mask. First match wins; anything unmatched is denied. |
+| `ip access-list standard NAME`, then `permit`/`deny` lines | The same, with a name. |
+| `ip nat inside source list L interface IF overload` | Translates permitted inside sources to `IF`'s address when they leave through it. |
+| `ip nat pool NAME START END netmask M` (or `prefix-length N`) | Up to 256 addresses in one subnet. |
+| `ip nat inside source list L pool NAME overload` | Translates to the pool's addresses, leaving through any outside interface. |
+| `ip nat inside source static LOCAL GLOBAL` | One-to-one, in both directions. |
+| `ip nat inside source static tcp\|udp LOCAL PORT GLOBAL PORT` | Forwards one port of a global address. `extendable` is accepted and ignored. |
+| `ip nat inside source static tcp\|udp LOCAL PORT interface IF PORT` | The same on the outside interface's own address. |
+
+- Translation happens only between an `ip nat inside` interface and an `ip nat outside`
+  one. A statement does nothing while its interface is not marked, or while the access
+  list or pool it names does not exist. The router's own traffic is not translated.
+- The router answers ARP on outside interfaces for pool and static global addresses, so
+  they can be in the uplink's subnet. For this it adds a host route per address on a dummy
+  device, `bgprouter-nat`. Addresses outside the subnet must be routed to the router.
+- A static translation also lets the matching inbound connections through the firewall.
+- Not supported: extended access lists, route-maps in NAT statements, pools without
+  `overload`, `ip nat outside source`, and `show ip nat translations`.
+
+### NAT for IPv6 (NAT66)
+
+IPv6 is not translated unless you ask: hosts keep their own addresses, so to publish a
+LAN server add a rule, `rule forward accept in eth0 dst 2001:db8:10::5/128 proto tcp dport 443`.
+
+For a LAN on a prefix the provider does not route back to you (for example `fd00::/8`),
+translate it to one it does, as on IOS XE:
+
+```
+interface eth0
+ nat66 outside
+interface lan0
+ nat66 inside
+!
+nat66 prefix inside fd00:10::/64 outside 2001:db8:66::/64
+```
+
+The two prefixes must have the same length, and the outside prefix must be routed to the
+router (it does not answer neighbor discovery for it). NAT66 lets nothing in by itself:
+allow inbound traffic with a `rule forward accept ... dst` line naming the **inside**
+address. There is no IPv6 port forwarding or translation to the interface's address.
+
+### IPv6 filtering
+
+One ruleset filters both families: policies, zones, rules, counters and the automatic
+allowances below apply to IPv6 as they do to IPv4. The differences:
+
+- **ICMPv6 is accepted** from the WAN, including echo to LAN hosts: neighbor discovery and
+  path MTU discovery depend on it. A `rule forward drop ... proto icmpv6` line comes first
+  if you need to narrow it.
+- A rule's `src`, `dst` and `proto icmp`/`icmpv6` must be of one family; a mix is rejected.
+  `proto icmp` is IPv4 only.
+
+### Interfaces in a VRF
+
+Zones and `rule ... in IF` work for interfaces in a VRF. After routing, the kernel names
+the VRF device as the input interface, so the router matches the member interface as well;
+`show firewall` shows both lines.
+
+### What the router opens for itself
+
+Under `input-policy drop`, and on `ip nat outside` interfaces under either policy, the
+router accepts what its own configuration needs. Nothing is opened for a feature that is
+not configured, and your `rule input` lines come first, so you can still block any of it.
+ICMP, ICMPv6, loopback and replies are always accepted.
+
+| Configured | Accepted |
+|---|---|
+| BGP neighbor or listen range (default instance and VRFs) | TCP to the BGP port from that address or prefix only |
+| OSPF, OSPFv3 | IP protocol 89 on their interfaces |
+| PIM | IGMP and PIM on its interfaces |
+| LDP (`mpls ip`) | TCP and UDP 646 on those interfaces |
+| BFD | UDP 3784, 3785 and 4784 from configured peers; for BFD under an IGP, from any interface except the WAN |
+| DHCP server, DHCPv6 server | UDP 67, or link-local DHCPv6, on the served interfaces |
+| DHCP client, prefix delegation | UDP 68, 546 on the WAN |
+| EVPN or an L3VNI | VXLAN (UDP 4789) from any interface except the WAN |
+| GRE tunnel | IP protocol 47 from the tunnel destination |
+| WireGuard mesh | its UDP listen ports, and BGP from inside the tunnels |
+
+SSH, the web UI, the API and DNS are not opened automatically. LAN interfaces are trusted;
+to reach them from anywhere else, add a rule, for example
+`rule input accept src 192.0.2.0/24 proto tcp dport 22`. For VXLAN across the WAN, add
+`rule input accept in eth0 proto udp dport 4789`.
+
+### Changing or removing the firewall
+
+A change to the firewall, the NAT lines or port forwards alone is loaded atomically into
+the running router: routing sessions stay up. Connections already established keep being
+accepted even if a new rule would now refuse them. A ruleset the kernel rejects is
+reported and not applied or saved. If a change also alters something else (for example the
+first firewall line turns IP forwarding on), the router restarts as for any other change.
+Removing the firewall configuration removes its tables from the kernel. Stopping the daemon
+leaves them loaded, so the router is not left open.

@@ -109,6 +109,9 @@ const clean = o => JSON.parse(JSON.stringify(o, (k, v) =>
 
 async function loadConfig() { cfg = await api("/api/config/raw"); return cfg; }
 
+// the setup page edits port forwards on the uplink; other static NAT is left alone
+const formForward = p => !!p.proto && !p.global;
+
 async function loadSetup() {
   const [c, ifs] = await Promise.all([loadConfig(), tryApi("/api/interfaces")]);
   ifaces = ifs || ifaces;
@@ -124,9 +127,9 @@ async function loadSetup() {
   f.dhcp_lease.value = d.lease_time || "";
   f.ra_on.checked = !!(c.ra?.interfaces || []).find(i => i.name === lanIf);
   f.dns_on.checked = !!c.dns; f.dns_domain.value = c.dns?.domain || ""; f.dns_up.value = (c.dns?.upstreams || []).join(", ");
-  f.fw_on.checked = !!(c.firewall?.wan?.length); f.fw_mss.checked = !!c.firewall?.mss_clamp;
+  f.fw_on.checked = !!(c.firewall?.wan?.length); f.nat_on.checked = !!(c.firewall?.source_nat?.length); f.fw_mss.checked = !!c.firewall?.mss_clamp;
   f.web_listen.value = c.web?.listen || ""; f.web_user.value = c.web?.username || ""; f.web_pass.value = c.web?.password || "";
-  editRows("pf", (c.firewall?.port_forwards || []).map(p => ({...p, dport: String(p.dport)})));
+  editRows("pf", (c.firewall?.port_forwards || []).filter(formForward).map(p => ({...p, dport: String(p.dport)})));
   editRows("static", d.static || []);
   syncSetup();
 }
@@ -162,8 +165,24 @@ $("#setup").onsubmit = async e => {
   } else if (c.ra) { if (raOthers.length) c.ra.interfaces = raOthers; else delete c.ra; }
   if (f.dns_on.checked) c.dns = {...(c.dns || {}), domain: f.dns_domain.value.trim(), upstreams: list(f.dns_up.value)};
   else delete c.dns;
-  c.firewall = {...(c.firewall || {}), lan: f.fw_on.checked && lan ? [lan] : undefined, wan: f.fw_on.checked && wanIf ? [wanIf] : undefined,
-    mss_clamp: f.fw_mss.checked || undefined, port_forwards: readRows("pf", ["dport"])};
+  // NAT and port forwards need the inside and outside marks, as on IOS
+  const forwards = readRows("pf", ["dport"]).map(p => ({...p, in: wanIf}));
+  const zones = f.fw_on.checked || f.nat_on.checked || forwards.length > 0;
+  const fw = c.firewall || {};
+  let lists = fw.access_lists || [], sourceNAT = fw.source_nat || [];
+  if (f.nat_on.checked && wanIf) {
+    // keep NAT statements written in the CLI; only add one when there is none
+    if (!sourceNAT.length) {
+      lists = [...lists.filter(l => l.name !== "NAT-LAN"), {name: "NAT-LAN", entries: [{action: "permit", source: "any"}]}];
+      sourceNAT = [{list: "NAT-LAN", interface: wanIf}];
+    }
+  } else {
+    lists = lists.filter(l => l.name !== "NAT-LAN");
+    sourceNAT = [];
+  }
+  c.firewall = {...fw, lan: zones && lan ? [lan] : undefined, wan: zones && wanIf ? [wanIf] : undefined,
+    access_lists: lists, source_nat: sourceNAT, mss_clamp: f.fw_mss.checked || undefined,
+    port_forwards: [...(fw.port_forwards || []).filter(p => !formForward(p)), ...forwards]};
   if (f.web_listen.value.trim()) c.web = {listen: f.web_listen.value.trim(), username: f.web_user.value.trim(), password: f.web_pass.value};
   else delete c.web;
   await save(clean(c), "#setup-err");
