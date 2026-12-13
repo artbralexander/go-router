@@ -116,12 +116,15 @@ LABEL $1
   APPEND root=/dev/sda$2 bgpslot=$1 rootfstype=ext4 modules=ext4,hv_storvsc,sd-mod panic=10 console=tty0 console=ttyS0,115200 quiet
 S
 }
-{ printf 'DEFAULT a\nPROMPT 0\nTIMEOUT 10\n'; slot_label a 2; slot_label b 3; } > /tmp/syslinux.cfg
+{ printf 'DEFAULT a\nONERROR a\nPROMPT 0\nTIMEOUT 10\n'; slot_label a 2; slot_label b 3; } > /tmp/syslinux.cfg
 echo "$VERSION" > /tmp/version
 mmd -i $IMG@@1M ::a ::b ::images
 mcopy -i $IMG@@1M /tmp/vmlinuz /tmp/initramfs /tmp/version ::a/
 mcopy -i $IMG@@1M /tmp/syslinux.cfg ::syslinux.cfg
 syslinux --offset 1048576 --install $IMG
+# the installer changes the boot sector but not FAT32's backup copy of it, which
+# fsck.vfat reports at every boot
+dd if=$IMG of=$IMG bs=512 skip=2048 seek=2054 count=1 conv=notrunc 2>/dev/null
 dd if=/usr/share/syslinux/mbr.bin of=$IMG bs=440 count=1 conv=notrunc 2>/dev/null
 
 # the second slot stays empty until the first upgrade

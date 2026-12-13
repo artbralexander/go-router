@@ -19,8 +19,8 @@ slots, `a` and `b`.
    configuration from the slot you came from.
 3. If the router comes up and reports no problem, the new slot becomes the default. If it
    does not within about four minutes, it reboots into the old version, and `show boot`
-   says so. A kernel that panics reboots by itself after ten seconds, also into the old
-   version.
+   says so. A kernel that panics reboots by itself after ten seconds, and one that cannot be
+   loaded is skipped, also into the old version.
 
 A machine that hangs without panicking must be power cycled; it then starts the old
 version, because the trial is used up.

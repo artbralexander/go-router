@@ -28,5 +28,9 @@ start_pre() {
 
 start_post() {
 	# after an upgrade, keep the new system only if it comes up healthy
-	/usr/local/bin/bgprouter system boot-check /etc/bgprouter/config.json >>/var/log/bgprouter.log 2>&1 &
+	# The reboot here covers a new binary too broken to run its own check.
+	{
+		/usr/local/bin/bgprouter system boot-check /etc/bgprouter/config.json ||
+			{ [ -f /boot/trial ] && [ "$(cut -d' ' -f2 /boot/trial)" != "$(cat /proc/sys/kernel/random/boot_id)" ] && reboot; }
+	} >>/var/log/bgprouter.log 2>&1 &
 }

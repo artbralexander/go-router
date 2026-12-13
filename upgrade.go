@@ -48,6 +48,9 @@ var flashNameRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]{0,99}$`)
 
 var bootDefaultRE = regexp.MustCompile(`(?m)^DEFAULT[ \t]+(\S+)`)
 
+// ONERROR is what the boot loader runs when a kernel cannot be loaded.
+var bootOnErrorRE = regexp.MustCompile(`(?m)^ONERROR[ \t]+\S+`)
+
 // upgrader works on the running system. The fields are replaced by tests.
 type upgrader struct {
 	boot    string // mount point of the boot partition
@@ -161,7 +164,8 @@ func (u *upgrader) setDefault(slot string) error {
 	if !bootDefaultRE.Match(b) {
 		return fmt.Errorf("%s has no DEFAULT line", p)
 	}
-	return writeFileSync(p, bootDefaultRE.ReplaceAll(b, []byte("DEFAULT "+slot)))
+	b = bootDefaultRE.ReplaceAll(b, []byte("DEFAULT "+slot))
+	return writeFileSync(p, bootOnErrorRE.ReplaceAll(b, []byte("ONERROR "+slot)))
 }
 
 func writeFileSync(p string, b []byte) error {

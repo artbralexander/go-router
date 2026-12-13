@@ -86,7 +86,7 @@ func newTestSystem(t *testing.T) *testSystem {
 	}
 	s.write(t, s.cmdline, "BOOT_IMAGE=/a/vmlinuz root=/dev/sda2 bgpslot=a quiet\n")
 	s.write(t, s.bootID, "boot-1\n")
-	s.write(t, filepath.Join(s.boot, "syslinux.cfg"), "DEFAULT a\nPROMPT 0\nLABEL a\nLABEL b\n")
+	s.write(t, filepath.Join(s.boot, "syslinux.cfg"), "DEFAULT a\nONERROR a\nPROMPT 0\nLABEL a\nLABEL b\n")
 	s.write(t, filepath.Join(s.boot, "a", "version"), "1.0\n")
 	for _, p := range s.slots {
 		s.write(t, filepath.Join(p, "etc", "keep"), "")
@@ -259,6 +259,9 @@ func TestUpgradeTrialBoot(t *testing.T) {
 	}
 	if st, _ := s.status(); st.Next != "" || st.Failed != "" {
 		t.Errorf("%+v", st)
+	}
+	if !strings.Contains(readTrimmed(filepath.Join(s.boot, "syslinux.cfg")), "ONERROR b") {
+		t.Error("ONERROR must follow the default")
 	}
 
 	s = arm(t) // healthy never: reboot, default unchanged
