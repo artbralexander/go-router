@@ -73,6 +73,8 @@ func newDPRig(t testing.TB, queues int, needMPLS bool) *dpRig {
 		"ip link add d3 type veth peer name s3",
 		"ip link add dpv type vrf table 88 && ip link set dpv up && ip link set d3 master dpv",
 		"ip link set s1 address 02:00:00:00:88:02 && ip link set s3 address 02:00:00:00:88:10",
+		// frames above the egress MTU must reach d0 to test the MTU checks
+		"ip link set g0 mtu 1600 && ip link set d0 mtu 1600",
 		"for d in g0 d0 d1 s1 d3 s3; do ip link set $d up; done",
 		"ip addr add 10.88.1.1/24 dev d1 && ip addr add 192.168.88.1/24 dev d3 && ip -6 addr add fd88::1/64 dev d3 nodad",
 		"ip neigh replace 10.88.1.2 lladdr 02:00:00:00:88:02 dev d1 nud permanent",
@@ -212,7 +214,8 @@ func (r *dpRig) capture(send func()) []string {
 			}
 			f := buf[:n]
 			et := binary.BigEndian.Uint16(f[12:])
-			if et == 0x0806 || et == 0x86dd && len(f) > 54 && f[20] == 58 && f[54] >= 133 && f[54] <= 137 {
+			// ARP, and IPv6 to multicast (neighbour discovery, MLD) the kernel sends itself
+			if et == 0x0806 || et == 0x86dd && len(f) > 38 && f[38] == 0xff {
 				continue
 			}
 			out = append(out, d+" "+hex.EncodeToString(f))
@@ -459,8 +462,8 @@ func TestMPLSDataplaneFailures(t *testing.T) {
 	for _, b := range []string{mplsBackendTC, "xdp-native"} {
 		r.backend(b, true)
 		r.route(100, "10.88.1.2", "d1", 200)
-		if n := len(r.capture(func() { r.send(fd, r.frame([]lse{{100, 0, 64}}, pl)) })); n != 1 {
-			t.Fatalf("%s: %d frames before the failure", b, n)
+		if got := r.capture(func() { r.send(fd, r.frame([]lse{{100, 0, 64}}, pl)) }); len(got) != 1 {
+			t.Fatalf("%s: %d frames before the failure: %v", b, len(got), got)
 		}
 		before := r.f.Status(false).Accelerated
 		dpSh(t, "ip link set d1 down")
@@ -476,8 +479,8 @@ func TestMPLSDataplaneFailures(t *testing.T) {
 		// the kernel removed its route with the device's address: LDP would
 		// install it again, as here
 		r.route(100, "10.88.1.2", "d1", 200)
-		if n := len(r.capture(func() { r.send(fd, r.frame([]lse{{100, 0, 64}}, pl)) })); n != 1 {
-			t.Errorf("%s: %d frames after the link returned", b, n)
+		if got := r.capture(func() { r.send(fd, r.frame([]lse{{100, 0, 64}}, pl)) }); len(got) != 1 {
+			t.Errorf("%s: %d frames after the link returned: %v", b, len(got), got)
 		}
 	}
 	// a crash: the runtime is dropped without detaching
