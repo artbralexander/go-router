@@ -1,5 +1,6 @@
 #!/bin/sh
-# Benchmarks of the three firewall backends with identical rulesets and traffic.
+# Benchmarks of the firewall backends with identical rulesets and traffic: nftables,
+# nftables with the flowtable, and XDP in native and in generic mode.
 # Same topology as accel.sh: lan and wan namespaces routed by bgprouter, the inbound
 # list on wan0. Traffic goes from wan to lan through the list; the permitted traffic
 # matches the last entry, so nftables walks the whole list for it. For each backend
@@ -15,6 +16,7 @@
 PROBE=${PROBE:-probe}
 SIZES=${BENCH_SIZES:-10 100 1000 10000}
 SECS=${BENCH_SECS:-5}
+QUEUES=${BENCH_QUEUES:-4}
 inns() { ns=$1; shift; ip netns exec "$ns" "$@"; }
 cli() { bgprouter cli "$@"; }
 cfg() { a=; for l in "$@"; do a="$a -c \"$l\""; done; eval bgprouter cli -c \"configure terminal\" $a -c end >/tmp/cli.log 2>&1; }
@@ -38,10 +40,13 @@ EOF
 then FT=yes; nft delete table inet fttest; fi
 ip link del fttest0
 echo "flowtable in kernel: $FT"
+echo "veth queues: $QUEUES"
 
 for side in lan wan; do
   ip netns add $side
-  ip link add ${side}0 type veth peer name eth0 netns $side
+  # QUEUES receive queues per veth (default 4): native XDP on a veth polls each queue
+  # in NAPI, so with one queue every packet is handled by one CPU
+  ip link add ${side}0 numtxqueues $QUEUES numrxqueues $QUEUES type veth peer name eth0 netns $side numtxqueues $QUEUES numrxqueues $QUEUES
   ip link set ${side}0 up
   inns $side ip link set lo up
   inns $side ip link set eth0 up
@@ -79,9 +84,32 @@ backend() {
   case $1 in
     nft) cfg firewall "no acceleration flowtable" "no acceleration xdp" ;;
     flowtable) cfg firewall "acceleration flowtable" "no acceleration xdp" ;;
-    xdp) cfg firewall "no acceleration flowtable" "acceleration xdp" ;;
+    xdp) cfg firewall "no acceleration flowtable" "acceleration xdp" "interface wan0" "firewall acceleration xdp" ;;
+    xdpgeneric) cfg firewall "no acceleration flowtable" "acceleration xdp" "interface wan0" "firewall acceleration xdp generic" ;;
   esac
-  sleep 2
+  # measure only once the router reports exactly this backend (a reload with
+  # thousands of entries takes a while in an emulated VM)
+  case $1 in
+    nft) want='^Active backends: nftables$' ;;
+    flowtable) want='^Active backends: nftables, flowtable \(software\)$' ;;
+    xdp) want='^Active backends: nftables, xdp \(1 interface' ;;
+    xdpgeneric) want='^Active backends: nftables, xdp \(1 interface' ;;
+  esac
+  i=0
+  while [ $i -lt 120 ]; do
+    if cli -c "show firewall acceleration" 2>/dev/null | grep -Eq "$want"; then
+      if [ $1 != xdpgeneric ] || cli -c "show firewall acceleration interfaces" | grep -Eq '^wan0 .* generic '; then
+        if [ $1 != xdp ] || cli -c "show firewall acceleration interfaces" | grep -Eq '^wan0 .* native '; then
+          sleep 2
+          echo "  $(cli -c "show firewall acceleration" | head -1)"
+          return 0
+        fi
+      fi
+    fi
+    sleep 1; i=$((i+1))
+  done
+  echo "  backend $1 did not become active: $(cli -c "show firewall acceleration" | head -1)"
+  return 1
 }
 
 busy() { awk '/^cpu / {print $2+$3+$4+$7+$8, $2+$3+$4+$5+$6+$7+$8}' /proc/stat; }
@@ -89,12 +117,15 @@ res() { echo "RESULT backend=$1 entries=$2 metric=$3 value=$4"; }
 
 for n in $SIZES; do
   start $n
-  for b in nft flowtable xdp; do
+  for b in nft flowtable xdp xdpgeneric; do
     if [ $b = flowtable ] && [ $FT = no ]; then
       res $b $n unsupported 1
       continue
     fi
-    backend $b
+    if ! backend $b; then
+      res $b $n error 1
+      continue
+    fi
     v=$(inns wan $PROBE stream 10.1.0.2:80 -t ${SECS}s -p 4 | awk '{print $2}')
     res $b $n gbps "$v"
     for frame in 64 512 1500; do
@@ -116,9 +147,9 @@ for n in $SIZES; do
     v=$(inns wan $PROBE cps 10.1.0.2:80 -t ${SECS}s -p 4 | awk '{print $2}')
     res $b $n cps "$v"
     v=$(inns wan $PROBE rtt 10.1.0.2:7 -n 2000 -w 1s)
-    res $b $n rtt_p50_us "$(echo "$v" | awk '{print $5}')"
-    res $b $n rtt_p99_us "$(echo "$v" | awk '{print $7}')"
-    if [ $b = xdp ]; then
+    res $b $n rtt_p50_us "$(echo "$v" | awk '{print $4}')"
+    res $b $n rtt_p99_us "$(echo "$v" | awk '{print $6}')"
+    if [ $b = xdp ] || [ $b = xdpgeneric ]; then
       cli -c "show firewall acceleration programs" | head -1 | sed 's/^/  /'
       cli -c "show firewall acceleration statistics" | sed -n '2p' | sed 's/^/  /'
     fi

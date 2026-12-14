@@ -28,7 +28,7 @@ cp "$here"/accel.sh "$here"/bench.sh "$work/files/"
 cat > "$work/files/run.sh" <<X
 rc-service bgprouter stop >/dev/null 2>&1
 echo "=== $marker START ==="
-BENCH_SIZES="${BENCH_SIZES:-10 100 1000 10000}" BENCH_SECS=${BENCH_SECS:-5} PROBE=/mnt/probe sh /mnt/$script
+BENCH_SIZES="${BENCH_SIZES:-10 100 1000 10000}" BENCH_SECS=${BENCH_SECS:-5} BENCH_QUEUES=${BENCH_QUEUES:-4} PROBE=/mnt/probe sh /mnt/$script
 X
 docker run --rm -v "$work:/work" alpine:3.21 sh -c \
   'apk add -q e2fsprogs >/dev/null && rm -f /work/data.img && truncate -s 64M /work/data.img && mkfs.ext4 -q -F -d /work/files /work/data.img'
