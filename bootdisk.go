@@ -155,7 +155,8 @@ func grubConfig(r bootRoots, modules, consoles string) string {
 	b.WriteString(`set timeout=1
 set default=a
 source /default.cfg
-set fallback="$default"
+# unlike default, fallback takes only the number of an entry, not its id
+if [ "$default" = b ]; then set fallback=1; else set fallback=0; fi
 load_env -f /grubenv next_entry
 if [ -n "$next_entry" ]; then
   set once="$next_entry"

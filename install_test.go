@@ -100,7 +100,7 @@ func TestBootConfigs(t *testing.T) {
 		t.Error("the VM images' command line changed:", img)
 	}
 	g := grubConfig(r, installedModules, installedConsoles)
-	for _, s := range []string{"source /default.cfg", "save_env -f /grubenv next_entry", "set fallback=",
+	for _, s := range []string{"source /default.cfg", "save_env -f /grubenv next_entry", `[ "$default" = b ]; then set fallback=1; else set fallback=0; fi`,
 		"--id b {\n  linux /b/vmlinuz root=UUID=bbbb bgpslot=b", "initrd /a/initramfs"} {
 		if !strings.Contains(g, s) {
 			t.Errorf("grub.cfg lacks %q:\n%s", s, g)
