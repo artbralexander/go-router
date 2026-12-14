@@ -26,6 +26,7 @@ import (
 	"net"
 	"os"
 	"sort"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -42,11 +43,25 @@ func main() {
 	}
 	cmd, addr := os.Args[1], os.Args[2]
 	fs := flag.NewFlagSet(cmd, flag.ExitOnError)
-	wait := fs.Duration("w", 2*time.Second, "timeout")
+	// durations also take plain seconds ("-w 1"), as ping and nc do
+	dflag := func(name string, def time.Duration, help string) *time.Duration {
+		d := def
+		fs.Func(name, help, func(v string) error {
+			if s, err := strconv.ParseFloat(v, 64); err == nil {
+				d = time.Duration(s * float64(time.Second))
+				return nil
+			}
+			x, err := time.ParseDuration(v)
+			d = x
+			return err
+		})
+		return &d
+	}
+	wait := dflag("w", 2*time.Second, "timeout")
 	n := fs.Int("n", 1, "count")
 	size := fs.Int("size", 18, "UDP payload bytes")
-	dur := fs.Duration("t", 5*time.Second, "duration")
-	every := fs.Duration("i", 500*time.Millisecond, "report interval")
+	dur := dflag("t", 5*time.Second, "duration")
+	every := dflag("i", 500*time.Millisecond, "report interval")
 	par := fs.Int("p", 4, "parallel senders")
 	fs.Parse(os.Args[3:])
 	switch cmd {

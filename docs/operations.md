@@ -213,6 +213,32 @@ The eBPF program itself is tested against the translator with `BPF_PROG_TEST_RUN
 tests need root:
 `docker run --rm --privileged -v "$(pwd -W):/src" -w /src golang:1.24 go test -count=1 -run 'BPF|NAT64' .`
 
+## Firewall acceleration lab
+
+[lab/fwaccel/verify.sh](../lab/fwaccel/verify.sh) runs
+[lab/fwaccel/accel.sh](../lab/fwaccel/accel.sh) in a privileged container. It routes
+between two network namespaces with access lists on the WAN interface. Each probe runs
+under all three backends (nftables, flowtable, XDP), and the decisions must be identical.
+The lab then revokes permits under a running stream, adds VLAN upper devices, recreates
+interfaces, kills and restarts the router, and runs NAT, NAT64 and VRFs next to it.
+Docker Desktop's kernel has no flowtable, so there the lab checks that the router reports
+the refusal and runs on nftables. [lab/fwaccel/vm.sh](../lab/fwaccel/vm.sh) runs the same
+script in the VM image under QEMU, whose kernel has the flowtable; `--bench` runs the
+benchmarks instead.
+
+```sh
+docker build -t bgplab-gorouter . && bash lab/fwaccel/verify.sh   # in your private daemon
+bash lab/fwaccel/vm.sh [--bench]                                   # needs vm/out/bgprouter.raw
+```
+
+The XDP program's kernel tests need root:
+`docker run --rm --privileged -v "$(pwd -W):/src" -w /src golang:1.24 go test -count=1 -run XDPKernel .`
+
+Acceleration problems are logged at WARN as `firewall acceleration: falling back to
+nftables` with `area` (flowtable, xdp, verifier, kernel), `interface` and `err`. The
+firewall is still in force when this happens; `show firewall acceleration errors` keeps
+the last 64.
+
 ## VRF access lab
 
 Build with `docker build -t vrf-access-test .` and run the isolated
@@ -287,6 +313,8 @@ MSYS_NO_PATHCONV=1 docker run --rm --cap-add NET_ADMIN --cap-add SYS_ADMIN \
 | GRE with a transport VRF has no replies | Check `ip route get 192.0.2.2 vrf transit` and `ip -d link show Tunnel1`. The tunnel's master selects the inner table. |
 | GRE up but no replies | Check `ip route get 192.0.2.2` for an underlay path, reverse the endpoints on the peer, match the keys and allow IP protocol 47. If only large packets fail, check the [tunnel MTU](configuration.md#point-to-point-gre). |
 | Something stopped working after `input-policy drop` | `show firewall` shows the counters. The router opens only what it is configured to run ([home-router.md](home-router.md#what-the-router-opens-for-itself)): a BGP neighbor must be configured by the address it connects from, and SSH and the web UI need their own rule unless they come in from a LAN interface. |
+| `firewall acceleration: falling back to nftables` in the log | Nothing is open: nftables enforces the whole policy. `show firewall acceleration` gives the reason per interface; [firewall-acceleration.md](firewall-acceleration.md#troubleshooting) lists the causes. |
+| Replies to LAN connections dropped after `ip access-group ... in` on the WAN | Extended access lists are stateless, as on IOS: permit the replies (`permit tcp any any established`, `permit udp any eq 53 any`). |
 | `waiting for the interface` from `svc=ra` | The LAN port has no IPv6 link-local address yet: no cable, or the address is still being checked. Advertisements start by themselves; `show interfaces` shows the link state. |
 | A LAN host cannot reach the internet over IPv6 | Check which source address it uses. A `fd00::/8` address needs `nat66`; a global one needs a route back from the provider (IPv6 is not translated by default). |
 | NAT logs `cannot answer ARP` or `cannot remove host route` | Check the outside interface, `ip neigh show proxy` and `ip route show table all dev bgprouter-nat`. The next firewall update retries failed route deletions. |

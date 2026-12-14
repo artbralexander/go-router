@@ -232,8 +232,17 @@ ip nat inside source list 1 interface eth0 overload
   routes unchanged. If adding a proxy fails, the router removes the new route
   unless another outside interface in that VRF needs it. Addresses outside the subnet must be routed to the router.
 - A static translation also lets the matching inbound connections through the firewall.
-- Not supported: extended access lists, route-maps in NAT statements, pools without
+- Not supported: route-maps in NAT statements, pools without
   `overload`, `ip nat outside source`, and `show ip nat translations`.
+
+### Extended access lists and acceleration
+
+`ip access-list extended`, numbered lists 100-199 and 2000-2699, `ipv6 access-list` and
+their use on interfaces (`ip access-group NAME in|out`, `ipv6 traffic-filter NAME in|out`)
+work as on IOS: stateless, first match, implicit deny. Unlike the firewall's `rule` lines,
+a changed list applies at once to established connections too. Optionally, an nftables
+flowtable offloads established connections, and XDP drops what inbound lists deny before
+the kernel's stack sees it. See [firewall-acceleration.md](firewall-acceleration.md).
 
 ### NAT64
 
@@ -309,7 +318,8 @@ to reach them from anywhere else, add a rule, for example
 
 A change to the firewall, the NAT lines or port forwards alone is loaded atomically into
 the running router: routing sessions stay up. Connections already established keep being
-accepted even if a new rule would now refuse them. A ruleset the kernel rejects is
+accepted even if a new rule would now refuse them; access lists are the exception, being
+stateless. A ruleset the kernel rejects is
 reported and not applied or saved. If a change also alters something else (for example the
 first firewall line turns IP forwarding on), the router restarts as for any other change.
 Removing the firewall configuration removes its tables from the kernel. Stopping the daemon
