@@ -311,7 +311,7 @@ wait_for 60 "EVPN L2 forwards again" docker exec go-router ip netns exec host1 p
 echo "== refused and failed changes =="
 sleep 5
 before=$(snapshot); cfg=$(running); traffic_start
-out=$(conf "ip route 10.0.0.0 255.0.0.0 bogus"); check "invalid static route refused" test -n "$out"
+out=$(conf "ip route 10.0.0.0 255.0.0.0 2001:db8::1"); check "invalid static route refused" test -n "$out"
 out=$(conf "ip http server 127.0.0.1:8179"); rc=$?  # the API already listens there
 check "a listener that cannot start is refused" test $rc -ne 0
 echo "$out" | grep '%' | head -3 | sed 's/^/        /'
