@@ -208,12 +208,24 @@ change "SSH server removed" "no ip ssh server" "no username lab ssh"
 
 change "GRE tunnel added" "interface Tunnel7" "tunnel mode gre ip" "tunnel source 10.91.1.2" "tunnel destination 10.91.1.3" "ip address 10.77.0.1 255.255.255.0"
 check "tunnel exists" docker exec go-router ip link show Tunnel7
+# a rebuilt or updated tunnel keeps its address and the routes through it
+kept() { # device, address, prefix
+  docker exec go-router ip -o -4 addr show dev "$1" | grep -q "$2" && docker exec go-router ip route | grep -q "^$3 "
+}
+change "static route through the GRE tunnel" "ip route 10.60.0.0 255.255.255.0 10.77.0.2"
+change "GRE tunnel rebuilt (TTL)" "interface Tunnel7" "tunnel ttl 32"
+check "the rebuilt tunnel has its address and route again" kept Tunnel7 10.77.0.1 10.60.0.0/24
+change "static route through the GRE tunnel removed" "no ip route 10.60.0.0 255.255.255.0 10.77.0.2"
 change "GRE tunnel removed" "no interface Tunnel7"
 check "tunnel is gone" sh -c '! docker exec go-router ip link show Tunnel7'
 
 cli -c "crypto key generate wireguard reconfig" >/dev/null
 change "WireGuard interface added" "interface wg7" "ip address 10.78.0.1 255.255.255.0" "wireguard private-key reconfig" "wireguard listen-port 51999"
 check "wg7 exists" docker exec go-router ip link show wg7
+change "static route through WireGuard" "ip route 10.61.0.0 255.255.255.0 10.78.0.2"
+change "WireGuard interface updated (port)" "interface wg7" "wireguard listen-port 51998"
+check "the updated device kept its address and route" kept wg7 10.78.0.1 10.61.0.0/24
+change "static route through WireGuard removed" "no ip route 10.61.0.0 255.255.255.0 10.78.0.2"
 change "WireGuard interface removed" "no interface wg7"
 check "wg7 is gone" sh -c '! docker exec go-router ip link show wg7'
 

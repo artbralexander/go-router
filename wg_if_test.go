@@ -141,7 +141,7 @@ func TestWireGuardLifecycle(t *testing.T) {
 	ks := wgTestKeys(t)
 	var cmds []string
 	run := func(args ...string) ([]byte, error) {
-		if args[1] == "-j" {
+		if args[1] == "-j" && args[2] != "addr" {
 			return []byte(`[{"ifname":"old","ifalias":"bgprouter:wireguard","linkinfo":{"info_kind":"wireguard"}},{"ifname":"wg-ctl","ifalias":"bgprouter:wg-mesh","linkinfo":{"info_kind":"wireguard"}},{"ifname":"manual","linkinfo":{"info_kind":"wireguard"}}]`), nil
 		}
 		cmds = append(cmds, strings.Join(args, " "))
@@ -170,7 +170,7 @@ func TestWireGuardLifecycle(t *testing.T) {
 	}
 	stop()
 	// only our own leftovers are removed: never the mesh's or a hand-made device
-	if want := []string{"ip link delete dev old", "ip addr flush dev wg0", "ip link delete dev old"}; !slices.Equal(cmds, want) {
+	if want := []string{"ip link delete dev old", "ip -j addr show dev wg0", "ip link delete dev old"}; !slices.Equal(cmds, want) {
 		t.Fatal(cmds)
 	}
 
@@ -185,7 +185,7 @@ func TestWireGuardLifecycle(t *testing.T) {
 	if d = f.changes[0]; len(d.Peers) != 3 || !d.Peers[0].Remove || d.Peers[0].PublicKey != gone || d.ReplacePeers {
 		t.Fatalf("%+v", d.Peers)
 	}
-	if want := []string{"ip link delete dev old", "ip addr flush dev wg0"}; !slices.Equal(cmds, want) {
+	if want := []string{"ip link delete dev old", "ip -j addr show dev wg0"}; !slices.Equal(cmds, want) {
 		t.Fatal(cmds)
 	}
 	reload = false

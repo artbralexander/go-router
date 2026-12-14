@@ -347,12 +347,21 @@ func TestCommitMode(t *testing.T) {
 // A restarted service binds the ports the old one held, so they must be free by the time
 // its run function returns.
 func TestDNSServeReleasesItsPorts(t *testing.T) {
-	probe, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
+	var addr netip.AddrPort
+	// a port free for both: Windows reserves ranges of them per protocol
+	for i := 0; !addr.IsValid(); i++ {
+		probe, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if pc, err := net.ListenPacket("udp", probe.Addr().String()); err == nil {
+			addr = netip.MustParseAddrPort(probe.Addr().String())
+			pc.Close()
+		} else if i > 20 {
+			t.Skip("no port free for both TCP and UDP:", err)
+		}
+		probe.Close()
 	}
-	addr := netip.MustParseAddrPort(probe.Addr().String())
-	probe.Close()
 	for i := 0; i < 50; i++ {
 		ctx, cancel := context.WithCancel(context.Background())
 		done := make(chan error, 1)
@@ -380,5 +389,103 @@ func TestClosingARIBClosesItsFIB(t *testing.T) {
 	m.Close()
 	if f.closed != 1 {
 		t.Errorf("closed %d times, want 1", f.closed)
+	}
+}
+
+// A tunnel updated in place may have lost what the interfaces unit set on it.
+func TestUpdateOfADependencyResynchronises(t *testing.T) {
+	var ran []string
+	spec := func(name string) func(*Config) any {
+		return func(c *Config) any {
+			if name == "device" {
+				return c.Hostname
+			}
+			return "same"
+		}
+	}
+	rec := newReconciler(func(_, _ *Config) []*unit {
+		mk := func(name string, resync bool, deps ...string) *unit {
+			return &unit{name: name, spec: spec(name), deps: deps, resync: resync, stop: func() {},
+				start:  func(*Config) error { ran = append(ran, "start "+name); return nil },
+				update: func(_, _ *Config) error { ran = append(ran, "update "+name); return nil }}
+		}
+		return []*unit{mk("device", false), mk("addresses", true, "device"), mk("other", false, "device")}
+	})
+	a, b := &Config{Hostname: "a"}, &Config{Hostname: "b"}
+	if _, err := rec.apply(nil, a); err != nil {
+		t.Fatal(err)
+	}
+	ran = nil
+	if _, err := rec.apply(a, b); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(ran, ", "); got != "update device, update addresses" {
+		t.Errorf("ran %q", got)
+	}
+}
+
+// Settings derived while parsing are not in the JSON form; the units that use them must
+// still notice a change.
+func TestUnitSpecsSeeDerivedSettings(t *testing.T) {
+	parse := func(mtu string) *Config {
+		c, err := parseIOS("router-id 192.0.2.1\ninterface eth0\n mtu 9000\n!\ninterface dial0\n" + mtu +
+			" source interface eth0\n ppp chap hostname subscriber\n")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	with, without := parse(" mtu 1500\n"), parse("")
+	r := &Router{st: newUnitState()}
+	for _, u := range r.units(with, without) {
+		if u.name != "pppoe eth0" {
+			continue
+		}
+		a, _ := specJSON(u, with)
+		b, _ := specJSON(u, without)
+		if a == b {
+			t.Errorf("removing the dialer's mtu looks like no change: %s", a)
+		}
+		return
+	}
+	t.Fatal("no pppoe unit")
+}
+
+// The addresses of a kept WireGuard device that are still configured are not touched.
+func TestDropWireGuardAddresses(t *testing.T) {
+	var ran []string
+	run := func(args ...string) ([]byte, error) {
+		if cmd := strings.Join(args, " "); !strings.Contains(cmd, "show") {
+			ran = append(ran, cmd)
+			return nil, nil
+		}
+		return []byte(`[{"addr_info":[{"local":"10.9.0.1","prefixlen":24},{"local":"10.9.1.1","prefixlen":24},{"local":"2001:db8:9::1","prefixlen":64}]}]`), nil
+	}
+	if err := dropWireGuardAddresses("wg0", []string{"10.9.0.1/24", "2001:db8:9::1/64"}, run); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(ran, "; "); got != "ip addr del 10.9.1.1/24 dev wg0" {
+		t.Errorf("ran %q", got)
+	}
+}
+
+type countingFIB struct{ replaced map[netip.Prefix]int }
+
+func (f *countingFIB) Replace(r *Route) error { f.replaced[r.Prefix]++; return nil }
+func (f *countingFIB) Delete(*Route) error    { return nil }
+
+func TestReinstallProgramsMatchingRoutesAgain(t *testing.T) {
+	f := &countingFIB{replaced: map[netip.Prefix]int{}}
+	m := newMainRIB(f)
+	a, b := netip.MustParsePrefix("198.51.100.0/24"), netip.MustParsePrefix("203.0.113.0/24")
+	for _, n := range []string{"10.9.0.0/24", "10.1.0.0/24"} {
+		m.Set(&Route{Prefix: netip.MustParsePrefix(n), Proto: "connected"})
+	}
+	m.Set(&Route{Prefix: a, NextHop: netip.MustParseAddr("10.9.0.2"), Proto: "static", Distance: 1})
+	m.Set(&Route{Prefix: b, NextHop: netip.MustParseAddr("10.1.0.2"), Proto: "static", Distance: 1})
+	tunnel := netip.MustParsePrefix("10.9.0.0/24")
+	m.Reinstall(func(r *Route) bool { return tunnel.Contains(r.NextHop) })
+	if f.replaced[a] != 2 || f.replaced[b] != 1 {
+		t.Errorf("replaced %v", f.replaced)
 	}
 }

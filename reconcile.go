@@ -39,7 +39,8 @@ type unit struct {
 	// is not configured.
 	spec func(*Config) any
 	// deps names units this one holds on to: when one of them is started, stopped or
-	// restarted, this unit is restarted too, or resynchronised if resync is set.
+	// restarted, this unit is restarted too. With resync set it is resynchronised
+	// instead, also after a dependency was only updated.
 	deps   []string
 	resync bool
 	start  func(*Config) error
@@ -171,7 +172,8 @@ func (r *reconciler) merged(target *Config) []*unit {
 
 func (r *reconciler) planLocked(units []*unit, target *Config) []unitChange {
 	var out []unitChange
-	cycled := map[string]bool{} // started, stopped or restarted
+	cycled := map[string]bool{}  // started, stopped or restarted
+	touched := map[string]bool{} // those, and the ones updated in place
 	for _, u := range units {
 		cur := r.running[u.name]
 		var was string
@@ -179,9 +181,14 @@ func (r *reconciler) planLocked(units []*unit, target *Config) []unitChange {
 			was, _ = specJSON(r.known[u.name], cur)
 		}
 		now, wanted := specJSON(u, target)
+		// an update of a device can undo what a resynchronising unit set on it
+		deps := cycled
+		if u.resync {
+			deps = touched
+		}
 		dep := ""
 		for _, d := range u.deps {
-			if cycled[d] {
+			if deps[d] {
 				dep = d
 				break
 			}
@@ -218,6 +225,7 @@ func (r *reconciler) planLocked(units []*unit, target *Config) []unitChange {
 		if c.Action == "start" || c.Action == "stop" || c.Action == "restart" {
 			cycled[u.name] = true
 		}
+		touched[u.name] = true
 		out = append(out, c)
 	}
 	return out

@@ -694,6 +694,23 @@ func (m *MainRIB) Flush(proto string) {
 	}
 }
 
+// Reinstall programs matching installed routes again. The kernel drops the routes
+// through a device or address that goes away, without the RIB hearing of it.
+func (m *MainRIB) Reinstall(match func(*Route) bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.fib == nil {
+		return
+	}
+	for p, e := range m.table {
+		if e.inst != nil && match(e.inst) {
+			if err := m.fib.Replace(e.inst); err != nil && !errors.Is(err, errFIBSkipped) {
+				slog.Warn("fib reinstall failed", "prefix", p, "err", err)
+			}
+		}
+	}
+}
+
 // SetConnected changes which interfaces' subnets belong to this RIB; the next scan of
 // the interfaces applies it.
 func (m *MainRIB) SetConnected(f func(ifname string) bool) {

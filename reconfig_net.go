@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"maps"
 	"net/netip"
+	"runtime"
 	"slices"
 	"time"
 )
@@ -66,7 +67,8 @@ func (r *Router) applyIfaces(c *Config) error {
 		if w.VRF != "" {
 			w.VRFIdx = r.st.vrfIdx[w.VRF]
 			// joining a VRF moves the addresses, so it comes before they are set
-			if had := r.st.ifaces[name]; had.VRF != w.VRF || had.VRFIdx != w.VRFIdx {
+			// (a recreated device has left the VRF even though nothing here changed)
+			if had := r.st.ifaces[name]; had.VRF != w.VRF || had.VRFIdx != w.VRFIdx || runtime.GOOS == "linux" && ifaceMaster(name) != w.VRF {
 				if err := dp.Enslave(name, w.VRFIdx); err != nil {
 					return fmtVRFIface(w.VRF, name, err)
 				}
@@ -79,9 +81,30 @@ func (r *Router) applyIfaces(c *Config) error {
 		}
 		r.st.ifaces[name] = w
 	}
-	r.mrib.scanConnected()
+	// routes through the router's own links may have gone with a link that was rebuilt
+	var own []netip.Prefix
+	for _, ic := range c.Interfaces {
+		if ic.GRE == nil && ic.WireGuard == nil && !loopbackRE.MatchString(ic.Name) {
+			continue
+		}
+		for _, a := range ic.Addresses {
+			if p, err := netip.ParsePrefix(a); err == nil {
+				own = append(own, p.Masked())
+			}
+		}
+	}
+	through := func(rt *Route) bool {
+		return slices.ContainsFunc(own, func(p netip.Prefix) bool { return p.Contains(rt.NextHop) })
+	}
+	ribs := []*MainRIB{r.mrib}
 	for _, v := range r.vrfs.list() {
-		v.mrib.scanConnected()
+		ribs = append(ribs, v.mrib)
+	}
+	for _, m := range ribs {
+		m.scanConnected()
+		if len(own) > 0 && r.live {
+			m.Reinstall(through)
+		}
 	}
 	return nil
 }

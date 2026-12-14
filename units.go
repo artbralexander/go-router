@@ -588,7 +588,17 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 				return &entries[i]
 			}
 			add(&unit{name: uname, class: classResource, deps: vrfUnits,
-				spec: func(c *Config) any { return find(c) },
+				spec: func(c *Config) any {
+					p := find(c)
+					if p == nil {
+						return nil
+					}
+					// the session MTU is derived from "mtu" lines and not part of the JSON
+					return struct {
+						P   *PPPoEConfig
+						MTU int
+					}{p, p.MTU}
+				},
 				start: func(c *Config) error {
 					workers, stop, err := startPPPoE(r.ctx, []PPPoEConfig{*find(c)})
 					if err != nil {
@@ -767,10 +777,13 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 			if c.WAN == nil {
 				return nil
 			}
+			// reject-dns and the parent port come from the PPPoE settings
 			return struct {
-				W   *WANConfig
-				VRF string
-			}{c.WAN, c.wanVRF()}
+				W         *WANConfig
+				VRF       string
+				RejectDNS bool
+				Parent    string
+			}{c.WAN, c.wanVRF(), c.WAN.rejectDNS, c.WAN.pppParent}
 		},
 		start: func(c *Config) error {
 			w := r.newRouterWAN(c)
