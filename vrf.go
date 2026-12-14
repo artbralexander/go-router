@@ -614,18 +614,25 @@ func startRouterLinks(cfg *Config, keys *keyStore) (*routerLinks, func(), error)
 			created = append(created, v.Name)
 		}
 	}
+	stopLo, err := startLoopbacks(cfg.Interfaces, execRunner)
+	if err != nil {
+		cleanup()
+		return nil, nil, fmt.Errorf("loopback: %w", err)
+	}
 	stop, err := startGRE(cfg.Interfaces, execRunner)
 	if err != nil {
+		stopLo()
 		cleanup()
 		return nil, nil, fmt.Errorf("GRE: %w", err)
 	}
 	stopWG, err := startWireGuard(cfg.Interfaces, keys, execRunner, func() (wgDataplane, error) { return newWGKernelAs(wgIfAlias) }, restarting.Load)
 	if err != nil {
 		stop()
+		stopLo()
 		cleanup()
 		return nil, nil, fmt.Errorf("WireGuard: %w", err)
 	}
-	stopTunnels := func() { stopWG(); stop() }
+	stopTunnels := func() { stopWG(); stop(); stopLo() }
 	for _, ic := range cfg.Interfaces {
 		if cfg.dialDevice(ic.Name) {
 			continue

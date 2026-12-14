@@ -241,6 +241,21 @@ MSYS_NO_PATHCONV=1 docker run -i --rm --network none --cap-add NET_ADMIN --cap-a
   --entrypoint sh bgplab-gorouter -s < lab/gre.sh
 ```
 
+## Loopback interfaces
+
+`interface LoopbackN` is a dummy device with the alias `bgprouter:loopback`
+(`ip -d link show Loopback0`). Like GRE links, these are removed at shutdown and on every
+reload that restarts the router, and created again from the configuration. A dummy device
+of the same name without the alias is used as it is and never removed. A link of another
+type with that name stops startup with a `loopback: ip link add ...` error.
+
+To check loopbacks and VRFs against a real kernel after building the lab image:
+
+```sh
+MSYS_NO_PATHCONV=1 docker run --rm --privileged -v "$(pwd -W)/lab:/lab:ro" \
+  --entrypoint sh bgplab-gorouter /lab/loopback.sh
+```
+
 ## WireGuard interfaces
 
 See [wireguard.md](wireguard.md). Start with `show wireguard`. To run the
@@ -258,6 +273,7 @@ MSYS_NO_PATHCONV=1 docker run --rm --cap-add NET_ADMIN --cap-add SYS_ADMIN \
 | Symptom | Where to look |
 |---|---|
 | A slot change is refused | Check `show boot`. Reload for a scheduled trial, then wait for the running slot to become the default. If the slots still disagree, inspect the boot log and `/boot/syslinux.cfg` before retrying. |
+| `% Invalid interface` for a VRF name, or a VRF missing from `show interfaces` | A VRF is not an interface. `show vrf` lists its members; put addresses on the member ports or on an `interface LoopbackN` with `vrf forwarding NAME`. |
 | WireGuard `latest handshake: never` | Traffic must flow first, or set `persistent-keepalive`. Check the peer has our public key from `show crypto key wireguard`, the preshared keys match, the `endpoint` is right and UDP `listen-port` gets through. Both routers' clocks must not go backwards. |
 | WireGuard handshakes but no traffic | The source and destination must be inside the peer's `allowed-ips` on each end, and a subnet behind a peer needs an `ip route` ([wireguard.md](wireguard.md#routes)). |
 | `WireGuard interface left out` in the log | The named key is missing or unreadable. `show crypto key wireguard`; the key file must be mode 0600. |

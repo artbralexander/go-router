@@ -48,6 +48,11 @@ type vrfParams struct {
 	evpnRTsDefault bool
 }
 
+// l3vniNames are the devices created for the L3VNI of a VRF.
+func l3vniNames(vni uint32) (bridge, vxlan string) {
+	return fmt.Sprintf("l3br%d", vni), fmt.Sprintf("l3vx%d", vni)
+}
+
 func parseRTs(list ...[]string) ([]uint64, error) {
 	var out []uint64
 	seen := map[uint64]bool{}

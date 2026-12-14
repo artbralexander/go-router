@@ -72,7 +72,7 @@ func resolveIface(name, addr string) (*ifaceInfo, error) {
 				Addr:   ip,
 				Prefix: netip.PrefixFrom(ip, ones).Masked(),
 				Bits:   ones,
-				Loop:   ifc.Flags&net.FlagLoopback != 0,
+				Loop:   ifc.Flags&net.FlagLoopback != 0 || isLoopback(ifc.Name),
 			}
 			info.Addr6, info.LL = ipv6Addrs(addrs)
 			return info, nil
@@ -274,7 +274,7 @@ func resolveIface6(name string) (*ifaceInfo, error) {
 	if err != nil {
 		return nil, err
 	}
-	info := &ifaceInfo{Name: ifc.Name, Index: ifc.Index, MTU: ifc.MTU, MAC: ifc.HardwareAddr, Loop: ifc.Flags&net.FlagLoopback != 0}
+	info := &ifaceInfo{Name: ifc.Name, Index: ifc.Index, MTU: ifc.MTU, MAC: ifc.HardwareAddr, Loop: ifc.Flags&net.FlagLoopback != 0 || isLoopback(ifc.Name)}
 	info.Addr6, info.LL = ipv6Addrs(addrs)
 	if !info.LL.IsValid() && !info.Loop {
 		return nil, fmt.Errorf("interface %q has no IPv6 link-local address", name)

@@ -14,6 +14,7 @@ import (
 //	po3        Port-channel3          (Po3)
 //	vlan10     Vlan10
 //
+// Loopback interfaces are "LoopbackN" under both schemes (lo0, loopback0).
 // Other names (lan0, wan, lo, p1) are left alone.
 
 const (
@@ -25,6 +26,7 @@ var (
 	ciscoGigRE  = regexp.MustCompile(`(?i)\b(?:gigabitethernet|gig|gi|g)0/0/(\d+)(\.\d+)?\b`)
 	ciscoPoRE   = regexp.MustCompile(`(?i)\b(?:port-channel|po)(\d+)(\.\d+)?\b`)
 	ciscoVlanRE = regexp.MustCompile(`(?i)\bvlan(\d+)\b`)
+	ciscoLoRE   = regexp.MustCompile(`(?i)\b(?:loopback|lo)(\d+)\b`)
 	linuxEthRE  = regexp.MustCompile(`\beth(\d+)(\.\d+)?\b`)
 	linuxPoRE   = regexp.MustCompile(`\bpo(\d+)(\.\d+)?\b`)
 	linuxVlanRE = regexp.MustCompile(`\bvlan(\d+)\b`)
@@ -38,6 +40,7 @@ var (
 // linuxName turns any accepted spelling of an interface name into the kernel's.
 func linuxName(s string) string {
 	s = ciscoGigRE.ReplaceAllString(s, "eth$1$2")
+	s = ciscoLoRE.ReplaceAllString(s, "Loopback$1")
 	s = ciscoPoRE.ReplaceAllString(s, "po$1$2")
 	return ciscoVlanRE.ReplaceAllString(s, "vlan$1")
 }

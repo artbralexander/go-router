@@ -15,6 +15,24 @@ import (
 // A physical device has a sysfs device link. Veth endpoints are the ports
 // presented to a container, unlike VLANs, bridges and other managed links.
 func (r *Router) interfaceViews() ([]ifaceView, error) {
+	all, err := r.allInterfaceViews()
+	if err != nil {
+		return nil, err
+	}
+	hidden := r.config().internalDevices()
+	// also any VRF device that is not in the running configuration
+	if r.inventory == nil && runtime.GOOS == "linux" {
+		if data, err := execRunner("ip", "-j", "link", "show", "type", "vrf"); err == nil {
+			links, _ := parseIPLinks(data)
+			for name := range links {
+				hidden[name] = true
+			}
+		}
+	}
+	return slices.DeleteFunc(all, func(v ifaceView) bool { return hidden[v.Name] }), nil
+}
+
+func (r *Router) allInterfaceViews() ([]ifaceView, error) {
 	if r.inventory != nil {
 		return r.inventory()
 	}
@@ -35,6 +53,9 @@ func (r *Router) interfaceViews() ([]ifaceView, error) {
 		_, deviceErr := os.Stat("/sys/class/net/" + i.Name + "/device")
 		v.Physical = i.Flags&net.FlagLoopback == 0 && (deviceErr == nil || virtualPort)
 		fillIfaceCounters(&v)
+		if loopbackRE.MatchString(i.Name) {
+			v.MAC = "" // the dummy device has one, a loopback does not
+		}
 		addrs, _ := i.Addrs()
 		for _, a := range addrs {
 			v.Addrs = append(v.Addrs, a.String())
@@ -54,7 +75,7 @@ func configuredText(text string) string {
 	lines := parseCfgTree(text)
 	keep := lines[:0]
 	for _, l := range lines {
-		if len(l.children) == 0 && strings.HasPrefix(l.text, "interface ") {
+		if name, ok := strings.CutPrefix(l.text, "interface "); ok && len(l.children) == 0 && !loopbackRE.MatchString(linuxName(name)) {
 			continue
 		}
 		keep = append(keep, l)
@@ -154,7 +175,7 @@ func validNewInterface(name string, known map[string]bool) bool {
 		tag := name[len(parent)+1:]
 		return known[parent] && !sviRE.MatchString(parent) && tag[0] != '0' && id <= 4094
 	}
-	if newBundleRE.MatchString(name) {
+	if newBundleRE.MatchString(name) || loopbackRE.MatchString(name) {
 		return true
 	}
 	return newVirtualPort.MatchString(name) && !strings.EqualFold(name, "gre0")

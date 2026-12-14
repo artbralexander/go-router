@@ -53,7 +53,7 @@ func (i ifaceView) primaryAddr() string {
 	return "unassigned"
 }
 
-func (i ifaceView) isLoopback() bool { return strings.HasPrefix(i.Name, "lo") }
+func (i ifaceView) isLoopback() bool { return strings.HasPrefix(strings.ToLower(i.Name), "lo") }
 
 func (c *cliCtx) interfaces(name string) ([]ifaceView, error) {
 	var all []ifaceView
