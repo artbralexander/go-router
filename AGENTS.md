@@ -326,6 +326,7 @@ which breaks TCP MD5 on kernels that have MPTCP.
 | [ospf.go](ospf.go), [ospf_pkt.go](ospf_pkt.go), [ospf6.go](ospf6.go), [isis.go](isis.go) | IGPs (OSPFv2, OSPFv3, IS-IS). Each watches its interfaces and re-opens one that vanishes and returns. |
 | [bfd.go](bfd.go), [bfd_pkt.go](bfd_pkt.go), [bfd_sock.go](bfd_sock.go) | BFD engine and sockets. Clients (BGP, OSPF, IS-IS, static routes) call `BFD.Watch`; callbacks run with no BFD lock held. |
 | [static.go](static.go) | Static route validation, and the interface routes that follow their link (`ip route P IFNAME`, `nexthop-vrf`). |
+| [lab/parity](lab/parity/verify.sh) | An FRR router's deployment over WireGuard, with bgprouter in its place. |
 | [rib.go](rib.go) recursion | BGP and static routes with a non-connected next hop are resolved through the IGP routes; unresolved ones stay in the RIB and out of the FIB. |
 | [sys_linux.go](sys_linux.go), [netlink_msg.go](netlink_msg.go) | Netlink socket, route messages (tables, onlink, MPLS encap), sysctls. |
 | [cli.go](cli.go), [cli_show.go](cli_show.go), [cli_config.go](cli_config.go), [lineedit.go](lineedit.go) | Exec-mode command tree, show output, `configure terminal`, line editor. |

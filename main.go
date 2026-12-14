@@ -227,6 +227,14 @@ func run(cfg *Config, cfgPath string) (bool, error) {
 			}
 		}
 	}
+	if leaksToVRF(cfg.StaticRoutes) {
+		// sessions to a peer behind an interface in another VRF arrive there
+		for _, k := range []string{"net/ipv4/tcp_l3mdev_accept", "net/ipv4/udp_l3mdev_accept"} {
+			if err := writeSysctl(k, "1"); err != nil {
+				slog.Warn("sysctl", "key", k, "err", err)
+			}
+		}
+	}
 	if err := applyL2(cfg); err != nil {
 		slog.Warn("layer 2 configuration incomplete", "proto", "l2", "err", err)
 	}

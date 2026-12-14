@@ -52,6 +52,11 @@ func (sr StaticRoute) check() error {
 	return nil
 }
 
+// leaksToVRF reports whether a route sends traffic into another VRF.
+func leaksToVRF(routes []StaticRoute) bool {
+	return slices.ContainsFunc(routes, func(sr StaticRoute) bool { return sr.NextHopVRF != "" && sr.NextHopVRF != "default" })
+}
+
 // route is the RIB candidate for sr; ifindex is that of sr.Interface, or 0.
 func (sr StaticRoute) route(ifindex int) *Route {
 	d := sr.Distance

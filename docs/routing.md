@@ -145,6 +145,8 @@ sourced multicast route in the lab, so that direction is covered by unit tests o
   capability is sent our IPv4 address in place of an IPv6 next hop, and if we have none
   on that session it is sent nothing. Unlike FRR it is never turned on by itself for
   link-local neighbors.
+- **IPv6 next hops to internal peers:** a route learned with a global and a link-local
+  next hop is passed to iBGP peers with the global address alone.
 - **next-hop-unchanged**, **shutdown**, **timers KEEPALIVE HOLD** (per neighbor),
   **disable-connected-check**: as in FRR.
 - **password:** TCP MD5 signatures (RFC 2385). The key is set on the outgoing socket

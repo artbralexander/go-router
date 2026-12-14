@@ -332,6 +332,9 @@ to the same prefix with a higher distance takes over. `show ip route` prints it 
 `nexthop-vrf NAME` installs the route only while the interface is in that VRF
 (`default` means no VRF), and logs a warning otherwise. It needs an interface: a next hop
 alone cannot be looked up in another VRF. Interface routes cannot use `bfd`.
+A `nexthop-vrf` route also turns on `net.ipv4.tcp_l3mdev_accept` and
+`udp_l3mdev_accept`, so that BGP and BFD in the default table can reach a peer behind that
+interface.
 `IFNAME NEXTHOP` may also be written `NEXTHOP IFNAME`.
 
 WireGuard needs one more thing: the destination must be in the peer's `allowed-ips`, or
