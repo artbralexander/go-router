@@ -44,7 +44,7 @@ expect {
 expect "assword:" { send "bgprouter\r" }
 expect "# " { send "mkdir -p /mnt && mount /dev/vda /mnt && sh /mnt/run.sh\r" }
 expect {
-  -re {$marker DONE[^\r\n]*} {}
+  -re {$marker DONE( passed=[0-9]+ failed=[0-9]+| ===)} {}
   timeout { puts "\nTIMEOUT"; exit 2 }
 }
 send "poweroff\r"

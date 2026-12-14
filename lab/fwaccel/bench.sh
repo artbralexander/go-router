@@ -26,12 +26,17 @@ echo "memory: $(awk '/MemTotal/ {print int($2/1024) " MiB"}' /proc/meminfo)"
 sysctl -qw net.ipv4.ip_forward=1 net.ipv6.conf.all.forwarding=1 2>/dev/null
 
 FT=no
-ip netns add fttest; ip -n fttest link add d0 type dummy
-if ip netns exec fttest nft -f - >/dev/null 2>&1 <<EOF
-table inet t { flowtable f { hook ingress priority filter; devices = { d0 }; } }
+ip link add fttest0 type veth peer name fttest1
+if nft -f - >/dev/null 2>&1 <<EOF
+table inet fttest {
+  flowtable f {
+    hook ingress priority filter
+    devices = { fttest0 }
+  }
+}
 EOF
-then FT=yes; fi
-ip netns del fttest
+then FT=yes; nft delete table inet fttest; fi
+ip link del fttest0
 echo "flowtable in kernel: $FT"
 
 for side in lan wan; do

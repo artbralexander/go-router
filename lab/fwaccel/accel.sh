@@ -28,12 +28,17 @@ inns() { ns=$1; shift; ip netns exec "$ns" "$@"; }
 
 sysctl -qw net.ipv4.ip_forward=1 net.ipv6.conf.all.forwarding=1 2>/dev/null || true
 if [ "$FLOWTABLE" = auto ]; then
-  ip netns add fttest; ip -n fttest link add d0 type dummy
-  if ip netns exec fttest nft -f - >/dev/null 2>&1 <<EOF
-table inet t { flowtable f { hook ingress priority filter; devices = { d0 }; } }
+  ip link add fttest0 type veth peer name fttest1
+  if nft -f - >/dev/null 2>&1 <<EOF
+table inet fttest {
+  flowtable f {
+    hook ingress priority filter
+    devices = { fttest0 }
+  }
+}
 EOF
-  then FLOWTABLE=yes; else FLOWTABLE=no; fi
-  ip netns del fttest
+  then FLOWTABLE=yes; nft delete table inet fttest; else FLOWTABLE=no; fi
+  ip link del fttest0
 fi
 
 setup_links() {
@@ -263,6 +268,7 @@ for b in nft flowtable xdp; do
   t2=$($PROBE now)
   wait $pull
   check "an unrelated change kept it flowing" sh -c "awk -v a=$t1 -v b=$t2 '\$1>a+500 && \$1<b {n++; if (\$2>0) ok++} END {exit !(n>0 && ok==n)}' /tmp/pull.$b"
+  awk -v a=$t1 -v b=$t2 '$1>a+500 && $1<b && $2==0 {z++} END {if (z) print "        empty intervals after the change:", z}' /tmp/pull.$b
   check "after revocation nothing more arrives" sh -c "awk -v b=$t2 '\$1>b+1500 {n++; if (\$2>0) bad++} END {exit !(n>0 && bad==0)}' /tmp/pull.$b"
   cfg "ip access-list extended WAN-IN" "no deny udp any any eq 6000" "permit tcp any eq 9100 any"
   sleep 1
@@ -346,8 +352,12 @@ is "the outside still cannot reach port 81" 0 arrive root input 'tcp dport 81' i
 echo "== NAT64 next to XDP =="
 cfg "interface lan0" "nat64 enable" "interface wan0" "nat64 enable" "exit" \
     "nat64 prefix stateful 2001:db8:64::/96" "nat64 v6v4 static 2001:db8:1::2 10.2.0.100"
-sleep 2
-check "IPv6 host pings an IPv4 host through NAT64" inns lan ping -6 -c2 -W2 2001:db8:64::a02:2
+# NAT64 is not a firewall change: the router restarts, which takes a while in an emulated VM
+wait_for 60 "NAT64 is up" sh -c 'bgprouter cli -c "show nat64 statistics" | grep -q "Prefix 2001:db8:64::/96"'
+inns lan ping -6 -c3 -W3 2001:db8:64::a02:2 >/dev/null 2>&1; r=$?
+check "IPv6 host pings an IPv4 host through NAT64" [ $r = 0 ]
+[ $r = 0 ] ||
+  { cli -c "show nat64 statistics"; grep -E "WARN|ERROR" /tmp/router.log | tail -3; } | sed 's/^/        /'
 check "XDP is still on wan0" xdp_on
 check "XDP passed the translated replies" sh -c 'bgprouter cli -c "show firewall acceleration statistics" | grep -E "permit icmp any any echo-reply +[1-9]"'
 
