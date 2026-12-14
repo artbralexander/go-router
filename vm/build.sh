@@ -1,7 +1,8 @@
 #!/bin/bash
 # Builds vm/out/bgprouter.{raw,vhdx,qcow2}: a BIOS (Hyper-V generation 1) Alpine
 # image with bgprouter installed as a service, and vm/out/bgprouter.upg, which
-# upgrades a running router ("install" in the CLI). Needs Docker; run in Git Bash.
+# upgrades a running router ("install" in the CLI), and vm/out/bgprouter.iso, which
+# installs one onto hardware from a USB stick or DVD. Needs Docker; run in Git Bash.
 # VERSION names the build; it defaults to the source version, commit and date.
 set -eu
 cd "$(dirname "$0")/.."
@@ -12,6 +13,7 @@ c=$(docker create bgplab-gorouter)
 docker cp "$c:/usr/local/bin/bgprouter" vm/stage/bgprouter
 docker rm "$c" >/dev/null
 cp vm/config.json vm/routershell vm/bgprouter.initd vm/stage/
+mkdir -p vm/stage/iso && cp vm/iso/* vm/stage/iso/
 if [ -z "${VERSION:-}" ]; then
   VERSION="$(sed -n 's/^var version = "\(.*\)"$/\1/p' main.go)"
   rev=$(git rev-parse --short HEAD 2>/dev/null || true)
