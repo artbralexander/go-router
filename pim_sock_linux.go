@@ -37,14 +37,13 @@ func openRawProto(proto int, ifc *ifaceInfo, ttl int, groups ...netip.Addr) (pkt
 	if err := syscall.SetsockoptIPMreqn(fd, syscall.IPPROTO_IP, syscall.IP_MULTICAST_IF, mreqn); err != nil {
 		return nil, fmt.Errorf("multicast if: %w", err)
 	}
-	c := &rawIPConn{fd: fd}
 	for _, g := range groups {
-		if err := c.join(ifc, g); err != nil {
+		if err := ipv4Membership(fd, syscall.IP_ADD_MEMBERSHIP, ifc, g); err != nil {
 			return nil, fmt.Errorf("join %s: %w", g, err)
 		}
 	}
 	ok = true
-	return c, nil
+	return newRawIPConn(fd)
 }
 
 func openPIMSocket(ifc *ifaceInfo) (pktConn, error) {
@@ -62,7 +61,7 @@ func openPIMUnicast() (pktConn, error) {
 		return nil, fmt.Errorf("raw socket: %w", err)
 	}
 	_ = syscall.SetsockoptInt(fd, syscall.IPPROTO_IP, syscall.IP_TTL, 64)
-	return &rawIPConn{fd: fd}, nil
+	return newRawIPConn(fd)
 }
 
 // ---------------------------------------------------------------------------
@@ -87,10 +86,9 @@ const (
 )
 
 type linuxMroute struct {
-	fd     int
+	sock   *sockFD
 	events chan mrEvent
 	once   sync.Once
-	done   chan struct{}
 }
 
 func newMrouteDP() (mrouteDP, error) {
@@ -107,7 +105,11 @@ func newMrouteDP() (mrouteDP, error) {
 		return nil, fmt.Errorf("MRT_INIT (kernel without multicast routing?): %w", err)
 	}
 	_ = syscall.SetsockoptInt(fd, syscall.IPPROTO_IP, mrtPIM, one)
-	m := &linuxMroute{fd: fd, events: make(chan mrEvent, 1024), done: make(chan struct{})}
+	sock, err := newSockFD(fd)
+	if err != nil {
+		return nil, err
+	}
+	m := &linuxMroute{sock: sock, events: make(chan mrEvent, 1024)}
 	go m.readLoop()
 	return m, nil
 }
@@ -115,14 +117,10 @@ func newMrouteDP() (mrouteDP, error) {
 func (m *linuxMroute) readLoop() {
 	buf := make([]byte, 65536)
 	for {
-		n, _, err := syscall.Recvfrom(m.fd, buf, 0)
+		n, _, err := m.sock.recvfrom(buf)
 		if err != nil {
 			if err == syscall.EINTR {
 				continue
-			}
-			select {
-			case <-m.done:
-			default:
 			}
 			return
 		}
@@ -161,12 +159,15 @@ func (m *linuxMroute) readLoop() {
 
 func (m *linuxMroute) Events() <-chan mrEvent { return m.events }
 
-func setsockoptRaw(fd, level, opt int, p unsafe.Pointer, l uintptr) error {
-	_, _, e := syscall.Syscall6(syscall.SYS_SETSOCKOPT, uintptr(fd), uintptr(level), uintptr(opt), uintptr(p), l, 0)
-	if e != 0 {
-		return e
-	}
-	return nil
+func (m *linuxMroute) setsockopt(opt int, b []byte) error {
+	return m.sock.control(func(fd int) error {
+		_, _, e := syscall.Syscall6(syscall.SYS_SETSOCKOPT, uintptr(fd), syscall.IPPROTO_IP, uintptr(opt),
+			uintptr(unsafe.Pointer(&b[0])), uintptr(len(b)), 0)
+		if e != 0 {
+			return e
+		}
+		return nil
+	})
 }
 
 func (m *linuxMroute) AddVIF(vif int, ifc *ifaceInfo, register bool) error {
@@ -180,13 +181,13 @@ func (m *linuxMroute) AddVIF(vif int, ifc *ifaceInfo, register bool) error {
 		b[2] = viffIfindex
 		binary.LittleEndian.PutUint32(b[8:], uint32(ifc.Index))
 	}
-	return setsockoptRaw(m.fd, syscall.IPPROTO_IP, mrtAddVIF, unsafe.Pointer(&b[0]), uintptr(len(b)))
+	return m.setsockopt(mrtAddVIF, b[:])
 }
 
 func (m *linuxMroute) DelVIF(vif int) error {
 	var b [16]byte
 	binary.LittleEndian.PutUint16(b[0:], uint16(vif))
-	return setsockoptRaw(m.fd, syscall.IPPROTO_IP, mrtDelVIF, unsafe.Pointer(&b[0]), uintptr(len(b)))
+	return m.setsockopt(mrtDelVIF, b[:])
 }
 
 func mfcctl(src, grp netip.Addr, iif int, oifs []int) [60]byte {
@@ -205,12 +206,12 @@ func mfcctl(src, grp netip.Addr, iif int, oifs []int) [60]byte {
 
 func (m *linuxMroute) SetMFC(src, grp netip.Addr, iif int, oifs []int) error {
 	b := mfcctl(src, grp, iif, oifs)
-	return setsockoptRaw(m.fd, syscall.IPPROTO_IP, mrtAddMFC, unsafe.Pointer(&b[0]), uintptr(len(b)))
+	return m.setsockopt(mrtAddMFC, b[:])
 }
 
 func (m *linuxMroute) DelMFC(src, grp netip.Addr) error {
 	b := mfcctl(src, grp, 0, nil)
-	return setsockoptRaw(m.fd, syscall.IPPROTO_IP, mrtDelMFC, unsafe.Pointer(&b[0]), uintptr(len(b)))
+	return m.setsockopt(mrtDelMFC, b[:])
 }
 
 func (m *linuxMroute) Packets(src, grp netip.Addr) (uint64, error) {
@@ -219,18 +220,22 @@ func (m *linuxMroute) Packets(src, grp netip.Addr) (uint64, error) {
 	s, g := src.As4(), grp.As4()
 	copy(b[0:4], s[:])
 	copy(b[4:8], g[:])
-	_, _, e := syscall.Syscall(syscall.SYS_IOCTL, uintptr(m.fd), siocGetSGCnt, uintptr(unsafe.Pointer(&b[0])))
-	if e != 0 {
-		return 0, e
+	err := m.sock.control(func(fd int) error {
+		if _, _, e := syscall.Syscall(syscall.SYS_IOCTL, uintptr(fd), siocGetSGCnt, uintptr(unsafe.Pointer(&b[0]))); e != 0 {
+			return e
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, err
 	}
 	return binary.LittleEndian.Uint64(b[8:]), nil
 }
 
 func (m *linuxMroute) Close() error {
 	m.once.Do(func() {
-		close(m.done)
-		_ = syscall.SetsockoptInt(m.fd, syscall.IPPROTO_IP, mrtDone, 1)
-		syscall.Close(m.fd)
+		_ = m.sock.control(func(fd int) error { return syscall.SetsockoptInt(fd, syscall.IPPROTO_IP, mrtDone, 1) })
+		m.sock.Close()
 	})
 	return nil
 }

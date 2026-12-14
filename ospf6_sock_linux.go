@@ -14,9 +14,9 @@ import (
 // info option gives the destination address of each datagram.
 
 type rawIP6Conn struct {
-	fd  int
-	ifx int
-	ll  netip.Addr // source address of everything we send
+	sock *sockFD
+	ifx  int
+	ll   netip.Addr // source address of everything we send
 }
 
 const (
@@ -54,32 +54,30 @@ func openOSPF6Socket(ifc *ifaceInfo) (pktConn, error) {
 			return nil, fmt.Errorf("setsockopt %d: %w", o.opt, err)
 		}
 	}
-	c := &rawIP6Conn{fd: fd, ifx: ifc.Index, ll: ifc.LL}
-	if err := c.Join(ifc, allSPF6Routers); err != nil {
+	if err := ipv6Membership(fd, ip6JoinGroup, ifc, allSPF6Routers); err != nil {
 		return nil, err
 	}
 	ok = true
-	return c, nil
+	sock, err := newSockFD(fd)
+	if err != nil {
+		return nil, err
+	}
+	return &rawIP6Conn{sock: sock, ifx: ifc.Index, ll: ifc.LL}, nil
 }
 
 // DisableChecksum turns off the kernel's pseudo-header checksum on send and
 // receive. With the authentication trailer (RFC 7166) the checksum field is
 // zero and the HMAC protects the packet.
 func (c *rawIP6Conn) DisableChecksum() error {
-	return syscall.SetsockoptInt(c.fd, syscall.IPPROTO_IPV6, ip6Checksum, -1)
+	return c.sock.control(func(fd int) error { return syscall.SetsockoptInt(fd, syscall.IPPROTO_IPV6, ip6Checksum, -1) })
 }
 
-func (c *rawIP6Conn) mreq(group netip.Addr, ifc *ifaceInfo) []byte {
+func ipv6Membership(fd, opt int, ifc *ifaceInfo, group netip.Addr) error {
 	b := make([]byte, 20)
 	g := group.As16()
 	copy(b, g[:])
 	*(*uint32)(unsafe.Pointer(&b[16])) = uint32(ifc.Index)
-	return b
-}
-
-func (c *rawIP6Conn) setMreq(opt int, ifc *ifaceInfo, group netip.Addr) error {
-	b := c.mreq(group, ifc)
-	_, _, e := syscall.Syscall6(syscall.SYS_SETSOCKOPT, uintptr(c.fd), syscall.IPPROTO_IPV6, uintptr(opt),
+	_, _, e := syscall.Syscall6(syscall.SYS_SETSOCKOPT, uintptr(fd), syscall.IPPROTO_IPV6, uintptr(opt),
 		uintptr(unsafe.Pointer(&b[0])), uintptr(len(b)), 0)
 	if e != 0 {
 		return fmt.Errorf("multicast %s: %w", group, e)
@@ -87,9 +85,11 @@ func (c *rawIP6Conn) setMreq(opt int, ifc *ifaceInfo, group netip.Addr) error {
 	return nil
 }
 
-func (c *rawIP6Conn) Join(ifc *ifaceInfo, g netip.Addr) error { return c.setMreq(ip6JoinGroup, ifc, g) }
+func (c *rawIP6Conn) Join(ifc *ifaceInfo, g netip.Addr) error {
+	return c.sock.control(func(fd int) error { return ipv6Membership(fd, ip6JoinGroup, ifc, g) })
+}
 func (c *rawIP6Conn) Leave(ifc *ifaceInfo, g netip.Addr) error {
-	return c.setMreq(ip6LeaveGroup, ifc, g)
+	return c.sock.control(func(fd int) error { return ipv6Membership(fd, ip6LeaveGroup, ifc, g) })
 }
 
 func (c *rawIP6Conn) Send(dst netip.Addr, pkt []byte) error {
@@ -98,7 +98,7 @@ func (c *rawIP6Conn) Send(dst netip.Addr, pkt []byte) error {
 		sa.ZoneId = uint32(c.ifx)
 	}
 	if !c.ll.IsValid() {
-		return syscall.Sendto(c.fd, pkt, 0, sa)
+		return c.sock.sendto(pkt, sa)
 	}
 	// Pin the source to the link-local address: while it is tentative or when a
 	// global address exists the kernel would otherwise pick another one.
@@ -110,13 +110,18 @@ func (c *rawIP6Conn) Send(dst netip.Addr, pkt []byte) error {
 	d := cm[syscall.CmsgLen(0):]
 	copy(d, a[:])
 	*(*uint32)(unsafe.Pointer(&d[16])) = uint32(c.ifx)
-	return syscall.Sendmsg(c.fd, pkt, cm, sa, 0)
+	return c.sock.write(func(fd int) error { return syscall.Sendmsg(fd, pkt, cm, sa, 0) })
 }
 
 func (c *rawIP6Conn) Recv(buf []byte) ([]byte, netip.Addr, netip.Addr, error) {
 	oob := make([]byte, 128)
 	for {
-		n, oobn, _, from, err := syscall.Recvmsg(c.fd, buf, oob, 0)
+		var n, oobn int
+		var from syscall.Sockaddr
+		err := c.sock.read(func(fd int) (e error) {
+			n, oobn, _, from, e = syscall.Recvmsg(fd, buf, oob, 0)
+			return e
+		})
 		if err != nil {
 			if err == syscall.EINTR {
 				continue
@@ -141,4 +146,4 @@ func (c *rawIP6Conn) Recv(buf []byte) ([]byte, netip.Addr, netip.Addr, error) {
 	}
 }
 
-func (c *rawIP6Conn) Close() error { return syscall.Close(c.fd) }
+func (c *rawIP6Conn) Close() error { return c.sock.Close() }
