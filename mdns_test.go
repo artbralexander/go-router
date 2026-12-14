@@ -129,19 +129,19 @@ func TestMDNSLive(t *testing.T) {
 	// A activates one neighbor by name; B is a transit router with no groups.
 	a.peerAt(ip("127.0.0.2")).cfg.MDNS = true
 	newMDNS(mdnsCfg(true, map[string]int{"c": 1})).attach(c)
-	a.mdns = newMDNS(mdnsCfg(true, map[string]int{"a": 1}))
-	a.mdns.all = false
+	a.mdns.Store(newMDNS(mdnsCfg(true, map[string]int{"a": 1})))
+	a.mdns.Load().all = false
 	newMDNS(mdnsCfg(true, nil)).attach(b)
 	a.log, b.log = discardLogger(), discardLogger()
 	ctxA, cancelA := context.WithCancel(context.Background())
 	ctxB, cancelB := context.WithCancel(context.Background())
 	defer cancelA()
 	defer cancelB()
-	a.mdns.attach(a)
+	a.mdns.Load().attach(a)
 	go a.Run(ctxA)
 	go b.Run(ctxB)
 	go c.Run(ctxB)
-	go b.mdns.run(ctxB)
+	go b.mdns.Load().run(ctxB)
 	waitFor(t, 10*time.Second, "second mDNS session", func() bool {
 		p := b.peerAt(ip("127.0.0.3"))
 		p.mu.Lock()
@@ -155,9 +155,9 @@ func TestMDNSLive(t *testing.T) {
 
 	query := []byte{0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 5, 'l', 'o', 'c', 'a', 'l', 0, 0, 12, 0, 1}
 
-	a.mdns.forward(mdnsPacket{group: 1, link: "a", data: query, v6: true, hops: mdnsHops}, nil, (*Peer).sendMDNS)
+	a.mdns.Load().forward(mdnsPacket{group: 1, link: "a", data: query, v6: true, hops: mdnsHops}, nil, (*Peer).sendMDNS)
 	select {
-	case got := <-c.mdns.in:
+	case got := <-c.mdns.Load().in:
 		if got.hops != mdnsHops-2 || !got.v6 || got.group != 1 || !bytes.Equal(got.data, query) {
 			t.Fatal(got)
 		}

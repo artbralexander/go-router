@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"fmt"
 	"log/slog"
 	"os/exec"
@@ -28,7 +27,7 @@ func enableMPLS() bool {
 
 // startMPLS creates LDP. It runs before the VRFs, so their labels are reserved
 // and their routes find transport labels. The returned function stops it.
-func (r *Router) startMPLS(ctx context.Context, cfg *Config, sup *supervisor) (func(), error) {
+func (r *Router) startMPLS(cfg *Config) (func(), error) {
 	mc := cfg.MPLS
 	if mc == nil {
 		return func() {}, nil
@@ -72,7 +71,7 @@ func (r *Router) startMPLS(ctx context.Context, cfg *Config, sup *supervisor) (f
 		if cfg.BGP != nil {
 			asn = cfg.BGP.ASN
 		}
-		p, err := cfg.VRFs[i].params(i, asn, cfg.routerID)
+		p, err := cfg.VRFs[i].params(r.st.slot(cfg.VRFs[i].Name, i), asn, cfg.routerID)
 		if err != nil {
 			return nil, fmt.Errorf("vrf %s: %w", cfg.VRFs[i].Name, err)
 		}
@@ -82,10 +81,11 @@ func (r *Router) startMPLS(ctx context.Context, cfg *Config, sup *supervisor) (f
 		}
 	}
 	r.ldp = newLDP(mc, cfg.routerID, r.mrib, nw, dp, reserved)
-	stop := sup.start(ctx, "ldp", r.ldp.Run)
+	l := r.ldp
+	stop := r.super.start(r.ctx, "ldp", l.Run)
 	stopTTL := func() {}
 	if dp != nil {
-		stopResponder, err := startTTLResponder(mc.Interfaces, mc.lsrID(cfg.routerID), r.ldp.installed, vpnLabels, &r.ttlReplies)
+		stopResponder, err := startTTLResponder(mc.Interfaces, mc.lsrID(cfg.routerID), l.installed, vpnLabels, &r.ttlReplies)
 		if err != nil {
 			slog.Warn("no ICMP time exceeded for labelled packets: traceroute will not show this hop", "proto", "mpls", "err", err)
 		} else {

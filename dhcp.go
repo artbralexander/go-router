@@ -566,10 +566,8 @@ func (d *DHCPServer) Run(ctx context.Context) error {
 			return fmt.Errorf("dhcp %s: %w", p.ifname, err)
 		}
 		d.log.Info("serving", "if", p.ifname, "range", fmt.Sprintf("%s-%s", u32ToAddr(p.start), u32ToAddr(p.end)), "router", p.router)
-		go func() {
-			<-ctx.Done()
-			conn.Close()
-		}()
+		// closed before Run returns, so a restarted server finds the port free
+		defer conn.Close()
 		go d.serve(conn, p)
 	}
 	for {

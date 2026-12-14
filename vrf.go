@@ -3,7 +3,9 @@ package main
 import (
 	"context"
 	"fmt"
+	"io"
 	"log/slog"
+	"maps"
 	"net"
 	"net/netip"
 	"slices"
@@ -80,6 +82,7 @@ type VRFs struct {
 	vtep   netip.Addr
 	log    *slog.Logger
 
+	listMu  sync.RWMutex // vrfs and byName, which are replaced, never changed in place
 	mu      sync.Mutex
 	rmacRef map[rmacKey]int
 
@@ -92,8 +95,12 @@ func newVRFs(global *BGP, pol *routePolicy, dp vrfDataplane, vtep netip.Addr) *V
 	m := &VRFs{global: global, byName: map[string]*VRF{}, dp: dp, pol: pol, vtep: vtep,
 		log: slog.With("proto", "vrf"), rmacRef: map[rmacKey]int{}, qsig: make(chan struct{}, 1)}
 	if global != nil {
+		global.mu.Lock()
 		global.onVPN = func(n nlri, best *bgpPath) { m.enqueue(leakEvent{n: n, best: best}) }
+		global.mu.Unlock()
+		global.pmu.Lock()
 		global.acceptVRF = m.accept
+		global.pmu.Unlock()
 	}
 	return m
 }
@@ -101,11 +108,15 @@ func newVRFs(global *BGP, pol *routePolicy, dp vrfDataplane, vtep netip.Addr) *V
 // add registers a VRF (its RIB and BGP instance already created).
 func (m *VRFs) add(v *VRF) {
 	v.imported = map[string]importedRoute{}
-	m.vrfs = append(m.vrfs, v)
-	m.byName[v.name] = v
 	if v.bgp != nil {
 		v.bgp.onBest = func(n nlri, best *bgpPath) { m.enqueue(leakEvent{vrf: v, n: n, best: best}) }
 	}
+	m.listMu.Lock()
+	defer m.listMu.Unlock()
+	m.vrfs = append(slices.Clone(m.vrfs), v)
+	byName := maps.Clone(m.byName)
+	byName[v.name] = v
+	m.byName = byName
 }
 
 // enqueue is called by BGP with its lock held: never block.
@@ -144,6 +155,9 @@ func (m *VRFs) drain() {
 		m.mu.Lock()
 		for _, ev := range q {
 			if ev.vrf != nil {
+				if m.lookup(ev.vrf.name) != ev.vrf {
+					continue // removed since the event was queued
+				}
 				m.exportRoute(ev.vrf, ev.n, ev.best)
 			} else {
 				m.importRoute(ev.n, ev.best)
@@ -281,7 +295,7 @@ func (m *VRFs) importRoute(n nlri, best *bgpPath) {
 			labels = labelsFromField(best.extra)
 		}
 	}
-	for _, v := range m.vrfs {
+	for _, v := range m.list() {
 		if v.bgp == nil {
 			continue
 		}
@@ -381,7 +395,7 @@ func (m *VRFs) accept(conn net.Conn, remote netip.Addr) *Peer {
 				if ipn, ok := a.(*net.IPNet); ok {
 					if ip, ok := netip.AddrFromSlice(ipn.IP); ok && ip.Unmap() == local {
 						vrf = ifaceMaster(ifc.Name)
-						if _, isVRF := m.byName[ifc.Name]; isVRF {
+						if isVRF := m.lookup(ifc.Name) != nil; isVRF {
 							vrf = ifc.Name
 						}
 					}
@@ -389,9 +403,9 @@ func (m *VRFs) accept(conn net.Conn, remote netip.Addr) *Peer {
 			}
 		}
 	}
-	for _, v := range m.vrfs {
+	for _, v := range m.list() {
 		if v.bgp != nil && (vrf == "" || v.name == vrf) {
-			if p := v.bgp.peers[remote]; p != nil {
+			if p := v.bgp.peerAt(remote); p != nil {
 				return p
 			}
 		}
@@ -412,6 +426,14 @@ type vrfFIB struct {
 	// default table rewrites only the routes whose transport changed. The VRF
 	// RIB calls every method with its lock held.
 	last map[netip.Prefix]*Route
+}
+
+// Close closes the table's own socket.
+func (f *vrfFIB) Close() error {
+	if c, ok := f.inner.(io.Closer); ok {
+		return c.Close()
+	}
+	return nil
 }
 
 func (f *vrfFIB) prep(r *Route) (*Route, error) {
@@ -484,7 +506,7 @@ func (m *VRFs) watchTransport(ctx context.Context, changed <-chan struct{}) {
 		case <-ctx.Done():
 			return
 		case <-changed:
-			for _, v := range m.vrfs {
+			for _, v := range m.list() {
 				v.mrib.ResyncMPLS()
 			}
 		}
@@ -521,7 +543,7 @@ func (m *VRFs) Status(ifaces []InterfaceConf) []VRFStatus {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	var out []VRFStatus
-	for _, v := range m.vrfs {
+	for _, v := range m.list() {
 		s := VRFStatus{Name: v.name, Table: v.p.table, VNI: v.cfg.VNI, Imported: len(v.imported)}
 		if v.mrib != nil {
 			s.Routes = len(v.mrib.Selected())
@@ -563,7 +585,7 @@ func (m *VRFs) get(name string) (*VRF, error) {
 	if m == nil {
 		return nil, fmt.Errorf("vrf %s not found", name)
 	}
-	v := m.byName[name]
+	v := m.lookup(name)
 	if v == nil {
 		return nil, fmt.Errorf("vrf %s not found", name)
 	}
@@ -586,197 +608,87 @@ func vrfConnectedFilter(cfg *Config) func(string) bool {
 }
 
 // Create all transport VRFs before the tunnels, regardless of declaration order.
-type routerLinks struct {
-	vrfDataplane
-	indices map[string]int
-}
-
-func startRouterLinks(cfg *Config, keys *keyStore) (*routerLinks, func(), error) {
-	indices := map[string]int{}
-	var dp vrfDataplane
-	var err error
-	var created []string
-	cleanup := func() {
-		for _, name := range created {
-			_ = dp.DeleteVRF(name)
-		}
-	}
-	if len(cfg.VRFs) > 0 {
-		dp, err = newVRFDataplane()
-		if err != nil {
-			return nil, nil, err
-		}
-		for i, v := range cfg.VRFs {
-			if indices[v.Name], err = dp.EnsureVRF(v.Name, v.tableID(i)); err != nil {
-				cleanup()
-				return nil, nil, fmt.Errorf("vrf %s: %w", v.Name, err)
-			}
-			created = append(created, v.Name)
-		}
-	}
-	stop, err := startGRE(cfg.Interfaces, execRunner)
-	if err != nil {
-		cleanup()
-		return nil, nil, fmt.Errorf("GRE: %w", err)
-	}
-	stopWG, err := startWireGuard(cfg.Interfaces, keys, execRunner, func() (wgDataplane, error) { return newWGKernelAs(wgIfAlias) }, restarting.Load)
-	if err != nil {
-		stop()
-		cleanup()
-		return nil, nil, fmt.Errorf("WireGuard: %w", err)
-	}
-	stopTunnels := func() { stopWG(); stop() }
-	for _, ic := range cfg.Interfaces {
-		if cfg.dialDevice(ic.Name) {
-			continue
-		}
-		if ic.VRF != "" {
-			err := dp.Enslave(ic.Name, indices[ic.VRF])
-			if err != nil {
-				stopTunnels()
-				cleanup()
-				return nil, nil, fmt.Errorf("vrf %s interface %s: %w", ic.VRF, ic.Name, err)
-			}
-		}
-		for _, a := range ic.Addresses {
-			if err := addrReplace(ic.Name, netip.MustParsePrefix(a), 0, 0); err != nil {
-				slog.Warn("interface address", "if", ic.Name, "addr", a, "err", err)
-			}
-		}
-	}
-	return &routerLinks{dp, indices}, func() { stopTunnels(); cleanup() }, nil
-}
-
-// startVRFs creates L3VNIs, RIBs and BGP instances. It must
-// run before the default BGP instance starts (it installs the leak hooks).
-// The returned function tears the dataplane down again.
-func (r *Router) startVRFs(ctx context.Context, cfg *Config, sup *supervisor, dp *routerLinks) (func(), error) {
-	if len(cfg.VRFs) == 0 {
-		return func() {}, nil
-	}
-	var vtep netip.Addr
-	if cfg.EVPN != nil {
-		vtep, _ = netip.ParseAddr(cfg.EVPN.VTEP)
-	}
-	var asn uint32
-	if cfg.BGP != nil {
-		asn = cfg.BGP.ASN
-	}
-	m := newVRFs(r.bgp, cfg.policy, dp, vtep)
-	if r.bgp != nil {
-		// let the default instance's listener accept sessions arriving in VRFs
-		for _, k := range []string{"net/ipv4/tcp_l3mdev_accept", "net/ipv4/udp_l3mdev_accept"} {
-			if err := writeSysctl(k, "1"); err != nil {
-				m.log.Warn("sysctl", "key", k, "err", err)
-			}
-		}
-	}
-	mpls := mplsAvailable()
-	if mpls {
-		_ = writeSysctl("net/mpls/platform_labels", "1048575")
-		for _, ic := range cfg.Interfaces {
-			if ic.VRF == "" {
-				_ = writeSysctl("net/mpls/conf/"+ic.Name+"/input", "1")
-			}
-		}
-	} else {
-		for _, v := range cfg.VRFs {
-			if v.RD != "" {
-				m.log.Warn("kernel MPLS routing not available (CONFIG_MPLS_ROUTING): VPNv4/VPNv6 routes are exchanged but not forwarded")
-				break
-			}
-		}
-	}
-	var cleanup []func()
-	done := func() {
-		for i := len(cleanup) - 1; i >= 0; i-- {
-			cleanup[i]()
-		}
-	}
-	for i := range cfg.VRFs {
-		vc := &cfg.VRFs[i]
-		name := vc.Name
-		p, err := vc.params(i, asn, cfg.routerID)
-		if err != nil {
-			done()
-			return nil, fmt.Errorf("vrf %s: %w", name, err)
-		}
-		idx := dp.indices[name]
-
-		v := &VRF{cfg: vc, p: p, name: name, idx: idx, rmac: routerMAC(cfg.routerID)}
-		if vc.VNI != 0 {
-			if v.brIdx, v.vxIdx, err = dp.EnsureL3VNI(idx, vc.VNI, vtep, v.rmac); err != nil {
-				done()
-				return nil, fmt.Errorf("vrf %s l3vni %d: %w", name, vc.VNI, err)
-			}
-			vni := vc.VNI
-			cleanup = append(cleanup, func() { _ = dp.DeleteL3VNI(vni) })
-		}
-		var fib FIB
-		if *cfg.InstallRoutes {
-			if inner, err := newTableFIB(p.table); err != nil {
-				m.log.Warn("vrf route installation disabled", "vrf", name, "err", err)
-			} else {
-				fib = &vrfFIB{inner: inner, global: r.mrib, mpls: mpls}
-			}
-		}
-		v.mrib = newMainRIB(fib)
-		v.mrib.name = name
-		v.mrib.connected = func(ifn string) bool { return ifaceMaster(ifn) == name }
-		go v.mrib.runConnected(ctx.Done())
-		cleanup = append(cleanup, v.mrib.Close)
-		for _, sr := range vc.StaticRoutes {
-			d := sr.Distance
-			if d == 0 {
-				d = distStatic
-			}
-			v.mrib.Set(&Route{Prefix: netip.MustParsePrefix(sr.Prefix).Masked(), NextHop: netip.MustParseAddr(sr.NextHop),
-				Proto: "static", Distance: uint8(d)})
-		}
-		if r.bgp != nil {
-			if v.bgp, err = newBGP(cfg.vrfBGPConfig(vc), cfg.routerID, v.mrib); err != nil {
-				done()
-				return nil, fmt.Errorf("vrf %s: %w", name, err)
-			}
-			v.bgp.vrf = name
-			r.bgp.mdns.attach(v.bgp)
-			v.bgp.pol = cfg.policy
-		}
-		if mpls && p.vpn {
-			label := p.label
-			if err := mplsPopToVRF(label, idx, true); err != nil {
-				m.log.Warn("mpls label", "vrf", name, "label", label, "err", err)
-			}
-			cleanup = append(cleanup, func() { _ = mplsPopToVRF(label, idx, false) })
-		}
-		m.add(v)
-	}
-	for _, v := range m.vrfs {
-		if v.bgp != nil {
-			sup.start(ctx, "bgp vrf "+v.name, v.bgp.Run)
-		}
-	}
-	sup.start(ctx, "vrf route leaking", m.Run)
-	if mpls {
-		go m.watchTransport(ctx, r.mrib.Subscribe())
-	}
-	r.vrfs = m
-	return done, nil
-}
-
 // ApplyPolicy switches the VRF instances and the leaker to a new compiled
 // policy (a live route-map change) and leaks every route again through it.
-// The VRF definitions themselves are unchanged (policyOnlyChange).
 func (m *VRFs) ApplyPolicy(cfg *Config) {
-	m.mu.Lock()
-	m.pol = cfg.policy
-	m.mu.Unlock()
-	for i, v := range m.vrfs {
-		if v.bgp != nil && i < len(cfg.VRFs) {
+	m.setPolicy(cfg.policy)
+	for _, v := range m.list() {
+		i := slices.IndexFunc(cfg.VRFs, func(c VRFConfig) bool { return c.Name == v.name })
+		if v.bgp != nil && i >= 0 {
 			v.bgp.ApplyPolicy(cfg.vrfBGPConfig(&cfg.VRFs[i]), cfg.policy)
 		}
 	}
 	m.releak()
+}
+
+func (m *VRFs) setPolicy(p *routePolicy) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.pol = p
+}
+
+// list and lookup read the set of VRFs, which changes while the router runs. They only
+// take listMu, so they may be called with any other lock held.
+func (m *VRFs) list() []*VRF {
+	if m == nil {
+		return nil
+	}
+	m.listMu.RLock()
+	defer m.listMu.RUnlock()
+	return m.vrfs
+}
+
+func (m *VRFs) lookup(name string) *VRF {
+	if m == nil {
+		return nil
+	}
+	m.listMu.RLock()
+	defer m.listMu.RUnlock()
+	return m.byName[name]
+}
+
+// remove withdraws everything one VRF exported and imported and forgets it. The other
+// VRFs are not touched.
+func (m *VRFs) remove(v *VRF) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if v.bgp != nil {
+		v.bgp.mu.Lock()
+		v.bgp.onBest = nil
+		var nlris []nlri
+		for n := range v.bgp.dests {
+			if n.Fam == famIPv4 || n.Fam == famIPv6 {
+				nlris = append(nlris, n)
+			}
+		}
+		v.bgp.mu.Unlock()
+		for _, n := range nlris {
+			m.exportRoute(v, n, nil)
+		}
+	}
+	for key, ir := range v.imported {
+		m.unrefRMAC(v, ir)
+		delete(v.imported, key)
+	}
+	m.listMu.Lock()
+	defer m.listMu.Unlock()
+	m.vrfs = slices.DeleteFunc(slices.Clone(m.vrfs), func(x *VRF) bool { return x == v })
+	byName := maps.Clone(m.byName)
+	delete(byName, v.name)
+	m.byName = byName
+}
+
+// stop unhooks the leaker from the default instance.
+func (m *VRFs) stop() {
+	if m.global == nil {
+		return
+	}
+	m.global.mu.Lock()
+	m.global.onVPN = nil
+	m.global.mu.Unlock()
+	m.global.pmu.Lock()
+	m.global.acceptVRF = nil
+	m.global.pmu.Unlock()
 }
 
 // releak queues every leakable best path again.
@@ -788,7 +700,7 @@ func (m *VRFs) releak() {
 			}
 		})
 	}
-	for _, v := range m.vrfs {
+	for _, v := range m.list() {
 		if v.bgp == nil {
 			continue
 		}

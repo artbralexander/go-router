@@ -1,0 +1,384 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"net/netip"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+)
+
+// testUnits builds units whose spec is a static route with the unit's name, so that a
+// test can add, change and remove them by editing a configuration.
+type unitLog struct {
+	calls []string
+	fail  map[string]bool // "start b" and so on fail once
+}
+
+func (l *unitLog) do(what string) error {
+	l.calls = append(l.calls, what)
+	if l.fail[what] {
+		delete(l.fail, what)
+		return errors.New("boom")
+	}
+	return nil
+}
+
+func (l *unitLog) units(_, _ *Config) []*unit {
+	mk := func(name string, deps []string, inPlace bool) *unit {
+		u := &unit{name: name, class: classProtocol, deps: deps,
+			spec: func(c *Config) any {
+				for _, r := range c.StaticRoutes {
+					if r.Prefix == name {
+						return r
+					}
+				}
+				return nil
+			},
+			start: func(*Config) error { return l.do("start " + name) },
+			stop:  func() { l.do("stop " + name) },
+		}
+		if inPlace {
+			u.update = func(_, _ *Config) error { return l.do("update " + name) }
+		}
+		return u
+	}
+	return []*unit{mk("a", nil, true), mk("b", []string{"a"}, false), mk("c", nil, true)}
+}
+
+// unitConfig describes units as "name=value".
+func unitConfig(spec ...string) *Config {
+	c := &Config{}
+	for _, s := range spec {
+		name, value, _ := strings.Cut(s, "=")
+		c.StaticRoutes = append(c.StaticRoutes, StaticRoute{Prefix: name, NextHop: value})
+	}
+	return c
+}
+
+func (l *unitLog) take() string {
+	out := strings.Join(l.calls, ", ")
+	l.calls = nil
+	return out
+}
+
+func TestReconcileTouchesOnlyWhatChanged(t *testing.T) {
+	l := &unitLog{fail: map[string]bool{}}
+	r := newReconciler(l.units)
+	cfg := unitConfig("a=1", "b=1", "c=1")
+	if _, err := r.apply(nil, cfg); err != nil {
+		t.Fatal(err)
+	}
+	if got := l.take(); got != "start a, start b, start c" {
+		t.Fatal(got)
+	}
+	steps := []struct {
+		next *Config
+		want string
+	}{
+		{unitConfig("a=1", "b=1", "c=1"), ""},
+		{unitConfig("a=1", "b=1", "c=2"), "update c"},
+		{unitConfig("a=2", "b=1", "c=2"), "update a"},         // an update does not disturb dependents
+		{unitConfig("a=2", "b=2", "c=2"), "stop b, start b"},  // b has no update
+		{unitConfig("b=2", "c=2"), "stop b, stop a, start b"}, // dependents stop first and follow
+		{unitConfig("a=2", "b=2", "c=2"), "stop b, start a, start b"},
+		{unitConfig("a=2", "b=2"), "stop c"},
+	}
+	for i, s := range steps {
+		if _, err := r.apply(cfg, s.next); err != nil {
+			t.Fatal(err)
+		}
+		if got := l.take(); got != s.want {
+			t.Fatalf("step %d: %q, want %q", i, got, s.want)
+		}
+		cfg = s.next
+	}
+	r.close()
+	if got := l.take(); got != "stop b, stop a" {
+		t.Fatal(got)
+	}
+}
+
+func TestReconcileRollsBack(t *testing.T) {
+	for _, tc := range []struct{ fail, next, want string }{
+		// a new unit cannot start: the change to c is undone, b is not touched
+		{"start a", "a=1 b=1 c=2", ""},
+		{"update c", "a=1 b=1 c=2", "update c, stop c, start c"},
+		{"start b", "a=1 b=2 c=1", "stop b, start b, start b"},
+	} {
+		l := &unitLog{fail: map[string]bool{}}
+		r := newReconciler(l.units)
+		old := unitConfig("a=1", "b=1", "c=1")
+		if tc.fail == "start a" {
+			old = unitConfig("b=1", "c=1")
+		}
+		if _, err := r.apply(nil, old); err != nil {
+			t.Fatal(err)
+		}
+		l.take()
+		l.fail[tc.fail] = true
+		if _, err := r.apply(old, unitConfig(strings.Fields(tc.next)...)); err == nil {
+			t.Fatalf("%s: the failure was not reported", tc.fail)
+		}
+		got := l.take()
+		if tc.want != "" && got != tc.want {
+			t.Errorf("%s: %q, want %q", tc.fail, got, tc.want)
+		}
+		if tc.want == "" && !strings.Contains(got, "start a") {
+			t.Errorf("%s: %q", tc.fail, got)
+		}
+		// afterwards the router is back where it was: nothing left to do
+		if p := r.plan(old); len(p) != 0 {
+			t.Errorf("%s: still differs from the previous configuration: %+v", tc.fail, p)
+		}
+	}
+}
+
+func TestReconcilePlanChangesNothing(t *testing.T) {
+	l := &unitLog{fail: map[string]bool{}}
+	r := newReconciler(l.units)
+	old := unitConfig("a=1", "b=1")
+	if _, err := r.apply(nil, old); err != nil {
+		t.Fatal(err)
+	}
+	l.take()
+	p := r.plan(unitConfig("a=1", "b=2", "c=1"))
+	if len(p) != 2 || p[0].Unit != "b" || p[0].Action != "restart" || !strings.Contains(p[0].Reason, "next_hop") || p[1].Action != "start" {
+		t.Fatalf("plan %+v", p)
+	}
+	if got := l.take(); got != "" {
+		t.Fatalf("a plan ran %q", got)
+	}
+}
+
+// The restart reasons decide which changes reset adjacencies.
+func TestRestartReasons(t *testing.T) {
+	bgp := &BGPConfig{ASN: 65001, Listen: ":179", Neighbors: []NeighborConfig{{Address: "10.0.0.2", RemoteAS: 65002}}}
+	for name, change := range map[string]func(*BGPConfig){
+		"neighbor": func(c *BGPConfig) {
+			c.Neighbors = append(c.Neighbors, NeighborConfig{Address: "10.0.0.3", RemoteAS: 3})
+		},
+		"network": func(c *BGPConfig) { c.Networks = []string{"10.1.0.0/16"} },
+		"timers":  func(c *BGPConfig) { c.HoldTime = 30 },
+		"paths":   func(c *BGPConfig) { c.MaximumPathsEBGP = 4 },
+	} {
+		c := *bgp
+		change(&c)
+		if why := bgpRestartReason(bgp, &c); why != "" {
+			t.Errorf("%s restarts BGP: %s", name, why)
+		}
+	}
+	for name, change := range map[string]func(*BGPConfig){
+		"local AS": func(c *BGPConfig) { c.ASN = 65009 },
+		"listen":   func(c *BGPConfig) { c.Listen = ":1179" },
+	} {
+		c := *bgp
+		change(&c)
+		if bgpRestartReason(bgp, &c) == "" {
+			t.Errorf("%s does not restart BGP", name)
+		}
+	}
+	a := ISISIfaceConf{Name: "eth0"}
+	b := a
+	b.Metric, b.HelloInterval = 50, 3
+	if isisCircuitFixed(a) != isisCircuitFixed(b) {
+		t.Error("an IS-IS metric change reopens the circuit")
+	}
+	b.Network = "broadcast"
+	if isisCircuitFixed(a) == isisCircuitFixed(b) {
+		t.Error("an IS-IS network type change keeps the circuit")
+	}
+	o := OSPFIfaceConf{Name: "eth0"}
+	p := o
+	p.Cost = 40
+	if ospfCircuit(o) != ospfCircuit(p) {
+		t.Error("an OSPF cost change reopens the interface")
+	}
+}
+
+// Changing one neighbor, a network or a description must leave the other established
+// sessions alone; removing a neighbor withdraws only its routes.
+func TestBGPReconfigureKeepsOtherSessions(t *testing.T) {
+	a, b := liveBGPPair(t)
+	waitFor(t, 15*time.Second, "session", func() bool { return established(a) == 1 && established(b) == 1 })
+	peer := a.peerAt(netip.MustParseAddr("127.0.0.2"))
+	peer.mu.Lock()
+	sess, since := peer.est, peer.upSince
+	peer.mu.Unlock()
+
+	cfg := *a.cfg
+	cfg.Networks = append(slices.Clone(cfg.Networks), "10.77.0.0/16")
+	cfg.Neighbors = slices.Clone(cfg.Neighbors)
+	cfg.Neighbors[0].Description = "uplink"
+	cfg.Neighbors = append(cfg.Neighbors, NeighborConfig{Address: "127.0.0.9", RemoteAS: 65099, Passive: true})
+	if err := a.reconfigure(&cfg, a.pol, false); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, 15*time.Second, "new network at the peer", func() bool { return hasRoute(b, "10.77.0.0/16") })
+	if a.peerAt(netip.MustParseAddr("127.0.0.9")) == nil {
+		t.Fatal("neighbor not added")
+	}
+
+	cfg2 := cfg
+	cfg2.Neighbors = cfg.Neighbors[:1]
+	cfg2.Networks = cfg.Networks[:len(cfg.Networks)-1]
+	if err := a.reconfigure(&cfg2, a.pol, false); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, 15*time.Second, "withdraw at the peer", func() bool { return !hasRoute(b, "10.77.0.0/16") })
+	if a.peerAt(netip.MustParseAddr("127.0.0.9")) != nil {
+		t.Fatal("neighbor not removed")
+	}
+	peer.mu.Lock()
+	defer peer.mu.Unlock()
+	if peer.est != sess || !peer.upSince.Equal(since) {
+		t.Fatal("the unaffected session was reset")
+	}
+}
+
+func established(b *BGP) (n int) {
+	for _, p := range b.peerMap() {
+		p.mu.Lock()
+		if p.est != nil {
+			n++
+		}
+		p.mu.Unlock()
+	}
+	return n
+}
+
+func hasRoute(b *BGP, prefix string) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	d := b.dests[prefixNLRI(netip.MustParsePrefix(prefix))]
+	return d != nil && d.best != nil
+}
+
+// liveBGPPair runs two speakers with a session over loopback TCP.
+func liveBGPPair(t *testing.T) (a, b *BGP) {
+	t.Helper()
+	pa, pb := freePort(t, "127.0.0.1"), freePort(t, "127.0.0.2")
+	mk := func(cfg *BGPConfig, id string) *BGP {
+		s, err := newBGP(cfg, netip.MustParseAddr(id), newMainRIB(nil))
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.log = discardLogger()
+		ctx, cancel := context.WithCancel(context.Background())
+		t.Cleanup(cancel)
+		go s.Run(ctx)
+		return s
+	}
+	b = mk(&BGPConfig{ASN: 65002, Listen: "127.0.0.2:" + strconv.Itoa(pb), HoldTime: 9, ConnectRetry: 1,
+		Neighbors: []NeighborConfig{{Address: "127.0.0.1", RemoteAS: 65001, Passive: true}}}, "2.2.2.2")
+	a = mk(&BGPConfig{ASN: 65001, Listen: "127.0.0.1:" + strconv.Itoa(pa), HoldTime: 9, ConnectRetry: 1,
+		Networks:  []string{"10.10.0.0/16"},
+		Neighbors: []NeighborConfig{{Address: "127.0.0.2", RemoteAS: 65002, Port: pb, LocalAddress: "127.0.0.1"}}}, "1.1.1.1")
+	return a, b
+}
+
+func TestStaticRoutesChangeIncrementally(t *testing.T) {
+	fib := &fakeFIB{}
+	r := &Router{mrib: newMainRIB(fib), st: newUnitState()}
+	cfg := func(routes ...string) *Config {
+		c := &Config{}
+		for _, s := range routes {
+			p, nh, _ := strings.Cut(s, " ")
+			c.StaticRoutes = append(c.StaticRoutes, StaticRoute{Prefix: p, NextHop: nh})
+		}
+		return c
+	}
+	r.applyStatic(cfg("10.1.0.0/16 192.0.2.1", "10.2.0.0/16 192.0.2.1"))
+	since := func(p string) time.Time {
+		for _, e := range r.mrib.All() {
+			if e.Prefix.String() == p {
+				return e.Since
+			}
+		}
+		return time.Time{}
+	}
+	kept := since("10.1.0.0/16")
+	r.applyStatic(cfg("10.1.0.0/16 192.0.2.1", "10.3.0.0/16 192.0.2.1"))
+	var got []string
+	for _, rt := range r.mrib.Selected() {
+		got = append(got, fmt.Sprint(rt.Prefix))
+	}
+	slices.Sort(got)
+	if strings.Join(got, " ") != "10.1.0.0/16 10.3.0.0/16" {
+		t.Fatal(got)
+	}
+	if !since("10.1.0.0/16").Equal(kept) {
+		t.Fatal("an unchanged route was replaced")
+	}
+}
+
+func TestCommitMode(t *testing.T) {
+	e := newE2ERig(t, "router-id 1.1.1.1\nservice commit-mode\nhostname r1\nend\n")
+	got := e.session(t, "hostname r2", "show configuration", "commit check")
+	// end of input at the confirmation discards
+	if e.r.config().Hostname != "r1" {
+		t.Fatalf("applied without commit:\n%s", got)
+	}
+	for _, want := range []string{"Commit mode", "- hostname r1", "+ hostname r2", "changes nothing that runs"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q in:\n%s", want, got)
+		}
+	}
+	got = e.session(t, "hostname r3", "commit", "end")
+	if e.r.config().Hostname != "r3" || !strings.Contains(got, "Commit complete") {
+		t.Fatalf("commit: %s", got)
+	}
+	got = e.session(t, "hostname r4", "discard", "show configuration", "end")
+	if e.r.config().Hostname != "r3" || !strings.Contains(got, "No uncommitted changes") {
+		t.Fatalf("discard: %s", got)
+	}
+	// turning it off is itself committed, after which lines apply at once again
+	got = e.session(t, "no service commit-mode", "commit", "hostname r5", "end")
+	if e.r.config().Hostname != "r5" || e.r.config().CommitMode {
+		t.Fatalf("leaving commit mode: %+v\n%s", e.r.config().CommitMode, got)
+	}
+}
+
+// A restarted service binds the ports the old one held, so they must be free by the time
+// its run function returns.
+func TestDNSServeReleasesItsPorts(t *testing.T) {
+	probe, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := netip.MustParseAddrPort(probe.Addr().String())
+	probe.Close()
+	for i := 0; i < 50; i++ {
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan error, 1)
+		go func() { done <- newDNSServer(&DNSConfig{}).Serve(ctx, []netip.AddrPort{addr}) }()
+		time.Sleep(time.Millisecond)
+		cancel()
+		if err := <-done; err != nil {
+			t.Fatalf("round %d: %v", i, err)
+		}
+	}
+}
+
+type closingFIB struct {
+	fakeFIB
+	closed int
+}
+
+func (f *closingFIB) Close() error { f.closed++; return nil }
+
+// Every VRF has a netlink socket of its own: removing the VRF must close it.
+func TestClosingARIBClosesItsFIB(t *testing.T) {
+	f := &closingFIB{}
+	m := newMainRIB(&vrfFIB{inner: f})
+	m.Close()
+	m.Close()
+	if f.closed != 1 {
+		t.Errorf("closed %d times, want 1", f.closed)
+	}
+}

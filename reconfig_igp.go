@@ -1,0 +1,351 @@
+package main
+
+import (
+	"context"
+	"net/netip"
+	"slices"
+	"time"
+)
+
+// Incremental IGP configuration. Costs, metrics, timers, priorities, BFD,
+// redistribution and the set of interfaces change on a running instance, which
+// re-originates its LSAs or LSPs and runs SPF again. Adjacencies on interfaces whose
+// circuit itself did not change stay up. Areas, identity and authentication of the
+// whole instance need a new one.
+
+// ---- OSPFv2
+
+func ospfRestartReason(old, new *OSPFConfig) string {
+	switch {
+	case old.Area != new.Area:
+		return "the default area changed"
+	case !jsonEqual(old.Areas, new.Areas):
+		return "area settings changed"
+	}
+	return ""
+}
+
+func ospfKey(c OSPFIfaceConf) string { return c.Name + "|" + c.Address }
+
+// ospfCircuit is what an open interface cannot change without being reopened.
+func ospfCircuit(c OSPFIfaceConf) string {
+	c.Cost, c.Priority, c.BFD = 0, nil, false
+	return marshal(c)
+}
+
+func (o *OSPF) reconfigure(cfg *OSPFConfig) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.cfg = cfg
+	want := map[string]OSPFIfaceConf{}
+	for _, ic := range cfg.Interfaces {
+		want[ospfKey(ic)] = ic
+	}
+	have := map[string]bool{}
+	for _, i := range slices.Clone(o.ifaces) {
+		if i.virt != nil {
+			continue
+		}
+		ic, ok := want[ospfKey(i.cfg)]
+		if !ok {
+			o.log.Info("interface removed", "if", i.ifc.Name)
+			o.detach(i)
+			continue
+		}
+		if ospfCircuit(i.cfg) != ospfCircuit(ic) {
+			o.log.Warn("configuration change resets adjacencies", "if", i.ifc.Name)
+			o.detach(i)
+			continue // opened again below
+		}
+		have[ospfKey(ic)] = true
+		i.cfg = ic
+		i.cost, i.prio = 10, 1
+		if ic.Cost > 0 {
+			i.cost = uint16(ic.Cost)
+		}
+		if ic.Priority != nil {
+			i.prio = uint8(*ic.Priority)
+		}
+		for _, n := range i.nbrs {
+			if !ic.BFD && n.bfdStop != nil {
+				n.bfdStop()
+				n.bfdStop = nil
+			}
+			o.bfdSync(n)
+		}
+	}
+	o.pending = nil
+	for _, ic := range cfg.Interfaces {
+		if !have[ospfKey(ic)] {
+			o.pending = append(o.pending, ic)
+		}
+	}
+	o.lastWatch = time.Time{}
+	o.dirty, o.spfDirty = true, true
+	o.updateRedist()
+	o.timers()
+}
+
+// shutdown releases what a stopped instance still holds: BFD watches and routes.
+func (o *OSPF) shutdown() {
+	o.mu.Lock()
+	for _, i := range slices.Clone(o.ifaces) {
+		o.detach(i)
+	}
+	o.mu.Unlock()
+	o.mrib.Flush("ospf")
+}
+
+// ---- OSPFv3
+
+func ospf6RestartReason(old, new *OSPF6Config) string {
+	switch {
+	case old.Area != new.Area:
+		return "the default area changed"
+	case !jsonEqual(old.Areas, new.Areas):
+		return "area settings changed"
+	case old.InstanceID != new.InstanceID:
+		return "the instance ID changed"
+	}
+	return ""
+}
+
+func ospf6Circuit(c OSPF6IfaceConf) string {
+	c.Cost, c.Priority, c.BFD = 0, nil, false
+	return marshal(c)
+}
+
+func (o *OSPF6) reconfigure(cfg *OSPF6Config) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.cfg = cfg
+	want := map[string]OSPF6IfaceConf{}
+	for _, ic := range cfg.Interfaces {
+		want[ic.Name] = ic
+	}
+	have := map[string]bool{}
+	for _, i := range slices.Clone(o.ifaces) {
+		ic, ok := want[i.cfg.Name]
+		if !ok {
+			o.log.Info("interface removed", "if", i.ifc.Name)
+			o.detach(i)
+			continue
+		}
+		if ospf6Circuit(i.cfg) != ospf6Circuit(ic) {
+			o.log.Warn("configuration change resets adjacencies", "if", i.ifc.Name)
+			o.detach(i)
+			continue
+		}
+		have[ic.Name] = true
+		i.cfg = ic
+		i.cost, i.prio = 10, 1
+		if ic.Cost > 0 {
+			i.cost = uint16(ic.Cost)
+		}
+		if ic.Priority != nil {
+			i.prio = uint8(*ic.Priority)
+		}
+		for _, n := range i.nbrs {
+			if !ic.BFD && n.bfdStop != nil {
+				n.bfdStop()
+				n.bfdStop = nil
+			}
+			o.bfdSync(n)
+		}
+	}
+	o.pending = nil
+	for _, ic := range cfg.Interfaces {
+		if !have[ic.Name] {
+			o.pending = append(o.pending, ic)
+		}
+	}
+	o.lastWatch = time.Time{}
+	o.dirty = true
+	o.updateRedist()
+	o.timers()
+}
+
+func (o *OSPF6) shutdown() {
+	o.mu.Lock()
+	for _, i := range slices.Clone(o.ifaces) {
+		o.detach(i)
+	}
+	o.mu.Unlock()
+	o.mrib.Flush("ospf6")
+}
+
+// ---- IS-IS
+
+func isisRestartReason(old, new *ISISConfig) string {
+	switch {
+	case old.NET != new.NET:
+		return "the NET changed"
+	case old.IsType != new.IsType:
+		return "is-type changed"
+	case old.MetricStyle != new.MetricStyle:
+		return "the metric style changed"
+	case old.Hostname != new.Hostname:
+		return "the dynamic hostname changed"
+	case !jsonEqual(old.AreaAuth, new.AreaAuth) || !jsonEqual(old.DomainAuth, new.DomainAuth):
+		return "area or domain authentication changed"
+	}
+	return ""
+}
+
+func isisKey(c ISISIfaceConf) string { return c.Name + "|" + c.Address }
+
+func isisCircuitFixed(c ISISIfaceConf) string {
+	c.Metric, c.Priority, c.BFD, c.HelloInterval, c.HelloMultiplier, c.CSNPInterval = 0, nil, false, 0, 0, 0
+	c.HelloPadding, c.PrefixSuppress = nil, false
+	return marshal(c)
+}
+
+func (s *ISIS) closeCircuit(c *isisCircuit) {
+	c.stopped.Store(true)
+	if c.conn != nil {
+		c.conn.Close()
+	}
+	for _, a := range slices.Clone(c.adjs) {
+		s.adjDown(c, a)
+	}
+	s.circuits = slices.DeleteFunc(s.circuits, func(x *isisCircuit) bool { return x == c })
+}
+
+func (s *ISIS) reconfigure(cfg *ISISConfig) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.cfg = cfg
+	want := map[string]ISISIfaceConf{}
+	for _, ic := range cfg.Interfaces {
+		want[isisKey(ic)] = ic
+	}
+	have := map[string]bool{}
+	used := map[byte]bool{}
+	for _, c := range slices.Clone(s.circuits) {
+		ic, ok := want[isisKey(c.cfg)]
+		if !ok || isisCircuitFixed(c.cfg) != isisCircuitFixed(ic) {
+			s.log.Warn("circuit removed or changed, its adjacencies reset", "if", c.ifc.Name)
+			s.closeCircuit(c)
+			continue
+		}
+		have[isisKey(ic)], used[c.id] = true, true
+		n := s.newCircuit(ic, c.ifc, c.id)
+		c.cfg, c.metric, c.prio, c.helloInt, c.mult, c.csnpInt, c.padding = ic, n.metric, n.prio, n.helloInt, n.mult, n.csnpInt, n.padding
+		for _, a := range c.adjs {
+			if !ic.BFD {
+				for _, stop := range a.bfdStop {
+					stop()
+				}
+				a.bfdStop = nil
+			}
+			s.bfdSync(c, a)
+		}
+	}
+	s.pending = nil
+	id := byte(1)
+	for _, ic := range cfg.Interfaces {
+		if have[isisKey(ic)] {
+			continue
+		}
+		for used[id] {
+			id++
+		}
+		used[id] = true
+		s.pending = append(s.pending, pendingCircuit{ic, id})
+	}
+	s.lastWatch = time.Time{}
+	s.markDirty()
+	s.markSPF()
+	s.updateRedist()
+	s.timers()
+}
+
+func (s *ISIS) shutdown() {
+	s.mu.Lock()
+	for _, c := range slices.Clone(s.circuits) {
+		s.closeCircuit(c)
+	}
+	s.mu.Unlock()
+	s.mrib.Flush("isis")
+}
+
+// ---- units
+
+type igpSpec[C any] struct {
+	C  *C
+	ID netip.Addr
+}
+
+// igpUnit builds the unit of a link-state protocol.
+func igpUnit[C any, P interface {
+	comparable
+	Run(context.Context) error
+	reconfigure(*C)
+	shutdown()
+}](r *Router, name string, field *P, conf func(*Config) *C, reason func(old, new *C) string,
+	create func(*Config) (P, error), attachBFD func(P, *BFD)) *unit {
+	u := &unit{name: name, class: classProtocol,
+		spec: func(c *Config) any {
+			if conf(c) == nil {
+				return nil
+			}
+			return igpSpec[C]{conf(c), c.routerID}
+		},
+		restart: func(old, new *Config) string {
+			if old.routerID != new.routerID {
+				return "the router ID changed"
+			}
+			return reason(conf(old), conf(new))
+		},
+		start: func(c *Config) error {
+			p, err := create(c)
+			if err != nil {
+				return err
+			}
+			if needBFD(c) {
+				r.ensureBFD(c)
+			}
+			attachBFD(p, r.bfd)
+			*field = p
+			r.onStop(name, func() {
+				p.shutdown()
+				var zero P
+				*field = zero
+			})
+			r.launch(name, name, p.Run)
+			return nil
+		},
+		update: func(_, c *Config) error {
+			if needBFD(c) {
+				r.ensureBFD(c)
+				attachBFD(*field, r.bfd)
+			}
+			(*field).reconfigure(conf(c))
+			return nil
+		}}
+	u.stop = func() { r.stopUnit(name) }
+	return u
+}
+
+func (r *Router) ospfUnit() *unit {
+	return igpUnit(r, "ospf", &r.ospf, func(c *Config) *OSPFConfig { return c.OSPF }, ospfRestartReason,
+		func(c *Config) (*OSPF, error) { return newOSPF(c.OSPF, c.routerID, r.mrib) },
+		func(o *OSPF, b *BFD) { o.mu.Lock(); o.bfd = b; o.mu.Unlock() })
+}
+
+func (r *Router) ospf6Unit() *unit {
+	return igpUnit(r, "ospf6", &r.ospf6, func(c *Config) *OSPF6Config { return c.OSPF6 }, ospf6RestartReason,
+		func(c *Config) (*OSPF6, error) { return newOSPF6(c.OSPF6, c.routerID, r.mrib) },
+		func(o *OSPF6, b *BFD) { o.mu.Lock(); o.bfd = b; o.mu.Unlock() })
+}
+
+func (r *Router) isisUnit() *unit {
+	return igpUnit(r, "isis", &r.isis, func(c *Config) *ISISConfig {
+		if c.ISIS == nil || c.ISIS.NET == "" {
+			return nil
+		}
+		return c.ISIS
+	}, isisRestartReason,
+		func(c *Config) (*ISIS, error) { return newISIS(c.ISIS, c.routerID, r.mrib) },
+		func(s *ISIS, b *BFD) { s.mu.Lock(); s.bfd = b; s.mu.Unlock() })
+}

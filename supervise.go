@@ -108,6 +108,9 @@ func (s *supervisor) unavailable(name string, err error) error {
 func (s *supervisor) start(ctx context.Context, name string, run func(context.Context) error) (stop func()) {
 	ctx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
+	s.mu.Lock()
+	strict := s.strict
+	s.mu.Unlock()
 	s.set(name, compRunning, nil)
 	go func() {
 		defer close(done)
@@ -125,7 +128,7 @@ func (s *supervisor) start(ctx context.Context, name string, run func(context.Co
 				return
 			}
 			s.set(name, compRetrying, err)
-			if s.strict && time.Since(first) < s.grace {
+			if strict && time.Since(first) < s.grace {
 				select {
 				case s.fatal <- err:
 				default:
@@ -145,5 +148,17 @@ func (s *supervisor) start(ctx context.Context, name string, run func(context.Co
 			s.set(name, compRunning, nil)
 		}
 	}()
-	return func() { cancel(); <-done }
+	return func() {
+		cancel()
+		<-done
+		s.mu.Lock()
+		delete(s.comps, name)
+		s.mu.Unlock()
+	}
+}
+
+func (s *supervisor) setStrict(strict bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.strict = strict
 }

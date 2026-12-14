@@ -213,6 +213,8 @@ func newTableFIB(table uint32) (FIB, error) {
 	return &netlinkFIB{nl: nl, table: table}, nil
 }
 
+func (f *netlinkFIB) Close() error { return f.nl.Close() }
+
 func (f *netlinkFIB) Replace(r *Route) error {
 	return f.nl.request(syscall.RTM_NEWROUTE, syscall.NLM_F_CREATE|syscall.NLM_F_REPLACE, routeMsg(syscall.RTM_NEWROUTE, r, f.table))
 }

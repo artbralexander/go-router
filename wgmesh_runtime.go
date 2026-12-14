@@ -90,6 +90,7 @@ func (m *wgMesh) run(ctx context.Context, done chan struct{}) {
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	for {
+		m.takeConfig(w)
 		now := time.Now()
 		v := &wgView{control: map[netip.Addr]uint32{}, links: map[string]map[netip.Addr]int{}}
 		if err := w.tick(v, now); err != nil {
@@ -572,4 +573,36 @@ func (m *MainRIB) wgReady(index int, owners map[netip.Prefix]netip.Addr) {
 			m.syncFIB(m.table[prefix], prefix, r)
 		}
 	}
+}
+
+// reconfigure hands the worker a new configuration. It compares what it wants with what
+// the kernel has, so tunnels and peers the change does not concern are left alone.
+func (m *wgMesh) reconfigure(c *Config, keys *keyStore) {
+	m.next.Store(&wgNext{c, c.WGMesh.trustFor(keys)})
+	m.signal()
+}
+
+// takeConfig switches the worker to a configuration handed to reconfigure.
+func (m *wgMesh) takeConfig(w *wgWorker) {
+	n := m.next.Swap(nil)
+	if n == nil {
+		return
+	}
+	m.b.mu.Lock()
+	m.cfg, m.trust = n.cfg, n.trust
+	m.b.mu.Unlock()
+	for _, v := range m.vrfs.list() {
+		if v.cfg.WG != nil && v.mrib != nil {
+			v.mrib.mu.Lock()
+			if !slices.Contains(v.mrib.subs, m.wake) {
+				v.mrib.subs = append(v.mrib.subs, m.wake)
+			}
+			v.mrib.mu.Unlock()
+		}
+	}
+}
+
+type wgNext struct {
+	cfg   *Config
+	trust meshTrust
 }

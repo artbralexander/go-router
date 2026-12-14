@@ -23,6 +23,6 @@ func (c *cliCtx) showProcesses() error {
 	if err := w.Flush(); err != nil {
 		return err
 	}
-	fmt.Fprintf(c.out, "\nRecovered from internal errors in input handling: %d\n", st.RecoveredPanics)
+	fmt.Fprintf(c.out, "\nRecovered from internal errors in input handling: %d\nGoroutines: %d\n", st.RecoveredPanics, st.Goroutines)
 	return nil
 }

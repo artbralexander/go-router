@@ -250,6 +250,11 @@ docker compose up -d --force-recreate        # also restart the FRR routers (aft
 - Run it in the background, or with a timeout of at least 10 minutes. A healthy run
   takes 3–4 minutes.
 
+**Live configuration changes:** `bash lab/reconfig.sh` (about 6 minutes, fresh lab) checks
+that changing the running router disturbs only what it should. Run it after changing
+[units.go](units.go), [reconcile.go](reconcile.go), a `reconfig_*.go` file or the way a
+component starts and stops.
+
 **Run the checks** from the repo root in Git Bash: `bash lab/verify.sh`.
 - The script sets `MSYS_NO_PATHCONV=1` itself. Set it too when you run `docker exec`
   by hand, or Git Bash rewrites paths like `/api/...`.
@@ -315,7 +320,8 @@ which breaks TCP MD5 on kernels that have MPTCP.
 
 | File(s) | Role |
 |---|---|
-| [main.go](main.go) | `run()` wires everything: RIB, interfaces, BGP, EVPN, VRFs, IGPs, services, HTTP API. Reload loop with rollback. |
+| [main.go](main.go) | `run()` starts the router through the reconciler and serves the HTTP API; `applyConfig`, `planConfig`, and the reload loop for the few settings that need a restart. |
+| [reconcile.go](reconcile.go), [units.go](units.go), [reconfig_net.go](reconfig_net.go), [reconfig_bgp.go](reconfig_bgp.go), [reconfig_igp.go](reconfig_igp.go), [reconfig_vrf.go](reconfig_vrf.go), [reconfig_svc.go](reconfig_svc.go), [cli_commit.go](cli_commit.go) | Incremental configuration: the reconciler, the units, in-place updates per protocol and service, commit mode. See [docs/reconfiguration.md](docs/reconfiguration.md). Lab: `lab/reconfig.sh`. |
 | [supervise.go](supervise.go), [guard.go](guard.go), [cli_processes.go](cli_processes.go) | Failure containment: components are retried alone, panics in parsers become errors. Start new long-running parts with `supervisor.start`; defer `recoverInput` in new parsers and add them to `TestParsersRejectRandomInput`. |
 | [config.go](config.go), [vrf_config.go](vrf_config.go) | JSON configuration model, defaults and validation (`parseConfig`). |
 | [ios.go](ios.go), [ios_policy.go](ios_policy.go) | IOS grammar (one `cliNode` tree per configuration mode), `parseIOS`, `renderIOS`. |
@@ -358,16 +364,20 @@ which breaks TCP MD5 on kernels that have MPTCP.
 - **Configuration has one model.** JSON and IOS text both end in `parseConfig`. `parseIOS`
   builds a `Config`, marshals it to JSON and runs that through the same validation.
   - `parseIOS(renderIOS(c))` must reproduce `c` exactly. Tests check this for the lab
-    configuration (`TestPolicyOnlyChange`) and for VRF configurations.
+    configuration (`TestLabConfigRendersUnchanged`) and for VRF configurations.
   - When you add a setting, add both the grammar and the rendering, plus a round-trip
     test.
 - **`configure terminal` edits text.** It edits the configuration as a text tree
   (`cfgLine`), then posts the whole text. Apply functions run only inside `parseIOS`.
   Sub-modes that reuse another mode's commands swap state during the walk; see
   `inVRFBGP`.
-- **Policy-only changes are applied live.** `policyOnlyChange` compares two
-  configurations with the policy fields stripped. When only policy differs, `web.go`
-  calls `BGP.ApplyPolicy` and `VRFs.ApplyPolicy` instead of restarting.
+- **Changes are reconciled, not reloaded.** [units.go](units.go) lists the router as units
+  in dependency order, each with its slice of the configuration (`spec`) and how to start,
+  stop, restart or update it; [reconcile.go](reconcile.go) applies the difference and rolls
+  back a failure. Startup is the same walk from nothing. A new feature needs a unit (or a
+  place in one), and everything its `update` or `stop` leaves behind (routes,
+  subscriptions, goroutines, kernel objects) must be taken back. See
+  [docs/reconfiguration.md](docs/reconfiguration.md).
 - **Lock discipline.**
   - BGP calls its hooks (`onBest`, `onVPN`, `onEVPN`) with `b.mu` held.
   - A hook may queue work, but must never call back into a BGP instance.

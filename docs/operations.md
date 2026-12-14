@@ -179,8 +179,16 @@ curl -s -X POST -H 'X-Requested-With: bgprouter' 'localhost:8179/api/bgp/clear?n
 curl -s -X POST -H 'X-Requested-With: bgprouter' --data-binary @new.conf localhost:8179/api/config
 ```
 
-A successful `POST /api/config` answers `{"ok":true,"reloading":true}`. For a policy-only
-change it answers `{"ok":true,"reloading":false,"applied":"policy"}` instead.
+A successful `POST /api/config` answers
+`{"ok":true,"reloading":false,"applied":"incremental","changes":[...]}`, where `changes`
+lists each part that was started, stopped, restarted or updated. `reloading` is `true`
+only when the daemon has to restart. `?plan=1` returns the list without applying anything.
+
+## Configuration changes
+
+A change is applied to the running router part by part; see
+[reconfiguration.md](reconfiguration.md). To find out why something reset, look for
+`configuration change disrupts` in the log: it names the unit, the reason and the class.
 
 ## The lab
 
@@ -196,6 +204,10 @@ docker exec -it go-router bgprouter cli
 docker exec frr-bgp vtysh -c "show bgp summary"
 docker compose down
 ```
+
+`bash lab/reconfig.sh` changes the configuration of the converged lab while traffic flows
+and checks that each change disturbs only what it concerns (about 6 minutes). Run it on a
+fresh lab. See [reconfiguration.md](reconfiguration.md#measured-disruption).
 
 MPLS forwarding and LDP need a kernel with MPLS, which Docker Desktop's lacks, so they have
 their own lab in a VM: `bash lab/mpls/run.sh` (see [mpls.md](mpls.md#testing)).

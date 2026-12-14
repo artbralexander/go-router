@@ -463,10 +463,8 @@ func (s *ISIS) Run(ctx context.Context) error {
 	}
 	s.mu.Unlock()
 	s.log.Info("started", "system_id", s.sys, "area", hex.EncodeToString(s.area), "hostname", s.hostname, "levels", s.rmask)
-	var redistCh <-chan struct{}
-	if len(s.cfg.Redistribute) > 0 {
-		redistCh = s.mrib.Subscribe()
-	}
+	redistCh := s.mrib.Subscribe()
+	defer s.mrib.Unsubscribe(redistCh)
 	tick := time.NewTicker(500 * time.Millisecond)
 	defer tick.Stop()
 	s.mu.Lock()

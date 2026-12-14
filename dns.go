@@ -532,7 +532,9 @@ func (d *DNSServer) Serve(ctx context.Context, addrs []netip.AddrPort) error {
 			pc.Close()
 			return fmt.Errorf("dns: %w", err)
 		}
-		go func() { <-ctx.Done(); pc.Close(); ln.Close() }()
+		// closed before Serve returns: a restarted forwarder binds the same ports
+		defer pc.Close()
+		defer ln.Close()
 		go d.serveUDP(ctx, pc)
 		go d.serveTCP(ctx, ln)
 	}

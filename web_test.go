@@ -108,14 +108,18 @@ func TestWebConfigRedactionAndSave(t *testing.T) {
 	if b, _ := os.ReadFile(path); string(b) != webTestConfig {
 		t.Fatal("config file changed by a rejected POST")
 	}
-	// save: the redacted password is kept, the old file becomes .bak, a reload is requested
+	// save: the redacted password is kept, the old file becomes .bak, and the route is
+	// applied to the running router without restarting it
 	var m map[string]any
 	json.Unmarshal([]byte(raw), &m)
 	m["static_routes"] = []any{map[string]any{"prefix": "10.8.0.0/16", "next_hop": "10.0.0.253"}}
 	nb, _ := json.Marshal(m)
 	code, body := webReq(t, "POST", srv.URL+"/api/config", string(nb), true, true)
-	if code != 200 || !strings.Contains(body, `"reloading":true`) {
+	if code != 200 || !strings.Contains(body, `"reloading":false`) {
 		t.Fatalf("save: %d %s", code, body)
+	}
+	if got := r.config().StaticRoutes; len(got) != 1 || got[0].Prefix != "10.8.0.0/16" {
+		t.Fatalf("running configuration not updated: %+v", got)
 	}
 	saved, err := loadConfig(path)
 	if err != nil {
@@ -129,6 +133,12 @@ func TestWebConfigRedactionAndSave(t *testing.T) {
 	}
 	if fi, _ := os.Stat(path); fi.Mode().Perm()&0o077 != 0 && os.PathSeparator == '/' {
 		t.Fatalf("config file mode %v is readable by others", fi.Mode())
+	}
+	// only what a running router cannot change asks for a restart
+	saved.API = "127.0.0.1:8180"
+	nb, _ = json.Marshal(saved)
+	if code, body := webReq(t, "POST", srv.URL+"/api/config", string(nb), true, true); code != 200 || !strings.Contains(body, `"reloading":true`) {
+		t.Fatalf("api address change: %d %s", code, body)
 	}
 	select {
 	case <-r.reload:
@@ -184,7 +194,6 @@ func TestWebConfigRoundTripKeepsSSHUsers(t *testing.T) {
 	if code, body := webReq(t, "POST", srv.URL+"/api/config?save=0", cfgText, true, true); code != 200 {
 		t.Fatalf("post: %d %s", code, body)
 	}
-	reloadTo(r)
 	for round := 0; round < 3; round++ {
 		code, shown := webReq(t, "GET", srv.URL+"/api/config/ios", "", true, false)
 		if code != 200 {
@@ -199,7 +208,6 @@ func TestWebConfigRoundTripKeepsSSHUsers(t *testing.T) {
 		if code, body := webReq(t, "POST", srv.URL+"/api/config?save=0", shown, true, true); code != 200 {
 			t.Fatalf("round %d: posting the shown configuration back failed: %d %s", round, code, body)
 		}
-		reloadTo(r)
 		cfg := r.config()
 		if cfg.Web == nil || cfg.Web.Password != "s3cret" {
 			t.Fatalf("round %d: web password changed: %+v", round, cfg.Web)
@@ -215,16 +223,5 @@ func TestRedactIOS(t *testing.T) {
 	want := "username admin secret ********\nusername alex ssh secret $6$abc$def\nusername alex ssh public-key ssh-ed25519 AAAA\nhostname r1"
 	if got := redactIOS(in); got != want {
 		t.Errorf("got\n%s\nwant\n%s", got, want)
-	}
-}
-
-// reloadTo does what the main loop does after a reload signal: the pending configuration
-// becomes the running one.
-func reloadTo(r *Router) {
-	<-r.reload
-	if c := takePending(); c != nil {
-		r.cfgMu.Lock()
-		r.cfg = c
-		r.cfgMu.Unlock()
 	}
 }

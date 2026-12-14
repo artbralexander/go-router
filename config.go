@@ -17,34 +17,37 @@ type Config struct {
 	Hostname  string            `json:"hostname,omitempty"`
 	// InterfaceNaming is "cisco" (GigabitEthernet0/0/1) or "linux" (eth1, the default) for
 	// how the configuration and the CLI spell interface names; both are accepted as input.
-	InterfaceNaming string          `json:"interface_naming,omitempty"`
-	RouterID        string          `json:"router_id"`
-	API             string          `json:"api"`
-	InstallRoutes   *bool           `json:"install_routes"`
-	BGP             *BGPConfig      `json:"bgp"`
-	OSPF            *OSPFConfig     `json:"ospf"`
-	ISIS            *ISISConfig     `json:"isis"`
-	OSPF6           *OSPF6Config    `json:"ospf6,omitempty"`
-	BFD             *BFDConfig      `json:"bfd,omitempty"`
-	PIM             *PIMConfig      `json:"pim,omitempty"`
-	EVPN            *EVPNConfig     `json:"evpn"`
-	MPLS            *MPLSConfig     `json:"mpls,omitempty"`
-	DHCP6           *DHCP6Config    `json:"dhcp6,omitempty"`
-	DHCP            *DHCPConfig     `json:"dhcp"`
-	RA              *RAConfig       `json:"ra"`
-	Firewall        *FirewallConfig `json:"firewall"`
-	WAN             *WANConfig      `json:"wan"`
-	DNS             *DNSConfig      `json:"dns"`
-	StaticRoutes    []StaticRoute   `json:"static_routes"`
-	IPForwarding    *bool           `json:"ip_forwarding"`
-	Web             *WebConfig      `json:"web"`
-	SSH             *SSHConfig      `json:"ssh,omitempty"`
-	PPPoE           []PPPoEConfig   `json:"pppoe,omitempty"`
-	L2              *L2Config       `json:"l2,omitempty"`
-	Interfaces      []InterfaceConf `json:"interfaces,omitempty"`
-	Policy          *PolicyConfig   `json:"policy,omitempty"`
-	VRFs            []VRFConfig     `json:"vrfs,omitempty"`
-	WGMesh          *WGMeshConfig   `json:"wireguard_mesh,omitempty"`
+	InterfaceNaming string `json:"interface_naming,omitempty"`
+	// CommitMode makes "configure terminal" collect changes until "commit" instead
+	// of applying each line. It does not change how the router runs.
+	CommitMode    bool            `json:"commit_mode,omitempty"`
+	RouterID      string          `json:"router_id"`
+	API           string          `json:"api"`
+	InstallRoutes *bool           `json:"install_routes"`
+	BGP           *BGPConfig      `json:"bgp"`
+	OSPF          *OSPFConfig     `json:"ospf"`
+	ISIS          *ISISConfig     `json:"isis"`
+	OSPF6         *OSPF6Config    `json:"ospf6,omitempty"`
+	BFD           *BFDConfig      `json:"bfd,omitempty"`
+	PIM           *PIMConfig      `json:"pim,omitempty"`
+	EVPN          *EVPNConfig     `json:"evpn"`
+	MPLS          *MPLSConfig     `json:"mpls,omitempty"`
+	DHCP6         *DHCP6Config    `json:"dhcp6,omitempty"`
+	DHCP          *DHCPConfig     `json:"dhcp"`
+	RA            *RAConfig       `json:"ra"`
+	Firewall      *FirewallConfig `json:"firewall"`
+	WAN           *WANConfig      `json:"wan"`
+	DNS           *DNSConfig      `json:"dns"`
+	StaticRoutes  []StaticRoute   `json:"static_routes"`
+	IPForwarding  *bool           `json:"ip_forwarding"`
+	Web           *WebConfig      `json:"web"`
+	SSH           *SSHConfig      `json:"ssh,omitempty"`
+	PPPoE         []PPPoEConfig   `json:"pppoe,omitempty"`
+	L2            *L2Config       `json:"l2,omitempty"`
+	Interfaces    []InterfaceConf `json:"interfaces,omitempty"`
+	Policy        *PolicyConfig   `json:"policy,omitempty"`
+	VRFs          []VRFConfig     `json:"vrfs,omitempty"`
+	WGMesh        *WGMeshConfig   `json:"wireguard_mesh,omitempty"`
 
 	routerID netip.Addr
 	policy   *routePolicy
