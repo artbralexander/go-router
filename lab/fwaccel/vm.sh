@@ -27,6 +27,7 @@ docker run --rm -v "$root:/src:ro" -v "$work/files:/o" -w /src -e CGO_ENABLED=0 
 cp "$here"/accel.sh "$here"/bench.sh "$work/files/"
 cat > "$work/files/run.sh" <<X
 rc-service bgprouter stop >/dev/null 2>&1
+modprobe -r tun 2>/dev/null   # the router must load it itself when NAT64 needs it
 echo "=== $marker START ==="
 BENCH_SIZES="${BENCH_SIZES:-10 100 1000 10000}" BENCH_SECS=${BENCH_SECS:-5} BENCH_QUEUES=${BENCH_QUEUES:-4} PROBE=/mnt/probe sh /mnt/$script
 X

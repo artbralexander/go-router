@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -20,7 +21,17 @@ const (
 // openTUNDevice creates a TUN device that carries bare IP packets. It goes away
 // when the file is closed, or when the router exits.
 func openTUNDevice(name string) (io.ReadWriteCloser, error) {
-	fd, err := syscall.Open("/dev/net/tun", syscall.O_RDWR|syscall.O_CLOEXEC, 0)
+	fd, err := openWithModule(func() (int, error) {
+		return syscall.Open("/dev/net/tun", syscall.O_RDWR|syscall.O_CLOEXEC, 0)
+	}, func() {
+		// a kernel that has TUN as a module (the VM image's) does not load it by itself
+		_ = exec.Command("modprobe", "tun").Run()
+		if _, err := os.Stat("/dev/net/tun"); os.IsNotExist(err) {
+			// no devtmpfs entry, as in a minimal /dev: the device is misc 10:200
+			_ = os.MkdirAll("/dev/net", 0o755)
+			_ = syscall.Mknod("/dev/net/tun", syscall.S_IFCHR|0o666, 10<<8|200)
+		}
+	})
 	if err != nil {
 		return nil, fmt.Errorf("open /dev/net/tun: %w", err)
 	}

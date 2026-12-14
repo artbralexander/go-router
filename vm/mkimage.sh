@@ -41,7 +41,7 @@ cat > $R/etc/fstab <<'N'
 /dev/sda2 / ext4 defaults,noatime 0 1
 /dev/sda1 /boot vfat defaults 0 2
 N
-printf 'vrf\nvxlan\nbridge\n8021q\nbonding\nveth\nnf_tables\nnf_nat\nnf_conntrack\nusb_storage\nvfat\nisofs\nwireguard\npppoe\nmpls_router\nmpls_iptunnel\nhv_netvsc\n' > $R/etc/modules
+printf 'vrf\nvxlan\nbridge\n8021q\nbonding\nveth\nnf_tables\nnf_nat\nnf_conntrack\nusb_storage\nvfat\nisofs\nwireguard\ntun\npppoe\nmpls_router\nmpls_iptunnel\nhv_netvsc\n' > $R/etc/modules
 # pppd reads CHAP passwords from here, and PPPoE does not start without the file
 mkdir -p $R/etc/ppp
 : > $R/etc/ppp/chap-secrets

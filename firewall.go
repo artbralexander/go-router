@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/netip"
 	"os/exec"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -556,6 +557,25 @@ func liveChange(old, new *Config, bgpRunning bool) (firewall, policy bool) {
 		return changed, true
 	}
 	return false, false
+}
+
+// fwEmpty reports whether a firewall section holds nothing at all: every field is
+// zero or an empty list. Such a section still turns the firewall on.
+func fwEmpty(f *FirewallConfig) bool {
+	v := reflect.ValueOf(*f)
+	for i := range v.NumField() {
+		switch x := v.Field(i); x.Kind() {
+		case reflect.Slice, reflect.Map:
+			if x.Len() > 0 {
+				return false
+			}
+		default:
+			if !x.IsZero() {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // sameConfig reports whether two configurations are identical: committing one

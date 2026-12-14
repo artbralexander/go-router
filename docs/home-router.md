@@ -322,5 +322,7 @@ accepted even if a new rule would now refuse them; access lists are the exceptio
 stateless. A ruleset the kernel rejects is
 reported and not applied or saved. If a change also alters something else (for example the
 first firewall line turns IP forwarding on), the router restarts as for any other change.
-Removing the firewall configuration removes its tables from the kernel. Stopping the daemon
+Removing the firewall configuration removes its tables from the kernel. A `firewall`
+line with nothing under it keeps the firewall on, with the default policies, and is kept
+in `show running-config`. Stopping the daemon
 leaves them loaded, so the router is not left open.

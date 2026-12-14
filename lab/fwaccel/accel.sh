@@ -27,7 +27,6 @@ cfg() { a=; for l in "$@"; do a="$a -c \"$l\""; done; eval bgprouter cli -c \"co
 inns() { ns=$1; shift; ip netns exec "$ns" "$@"; }
 
 sysctl -qw net.ipv4.ip_forward=1 net.ipv6.conf.all.forwarding=1 2>/dev/null || true
-modprobe tun 2>/dev/null   # NAT64 needs /dev/net/tun; the VM image does not load it by itself
 if [ "$FLOWTABLE" = auto ]; then
   ip link add fttest0 type veth peer name fttest1
   if nft -f - >/dev/null 2>&1 <<EOF

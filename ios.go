@@ -3115,7 +3115,9 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 		renderExtACLs(f, w, sep)
 		renderNAT(f, w, sep)
 		renderNAT64(f, w, sep)
-		if f.InputPolicy != "" || f.ForwardPolicy != "" || f.MSSClamp || len(f.Rules) > 0 || f.Acceleration != nil {
+		// a firewall with nothing configured (a bare "firewall" line) is still on: its
+		// ruleset is loaded. Nothing else would bring it back when the text is read.
+		if f.InputPolicy != "" || f.ForwardPolicy != "" || f.MSSClamp || len(f.Rules) > 0 || f.Acceleration != nil || fwEmpty(f) {
 			w(0, "firewall")
 			if f.InputPolicy != "" {
 				w(1, "input-policy %s", f.InputPolicy)
@@ -3147,7 +3149,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 				w(1, "%s", line)
 			}
 		}
-		if len(f.SourceNAT)+len(f.NATPools)+len(f.PortForwards)+len(f.NAT66) > 0 || f.InputPolicy != "" || f.ForwardPolicy != "" || f.MSSClamp || len(f.Rules) > 0 || f.Acceleration != nil {
+		if len(f.SourceNAT)+len(f.NATPools)+len(f.PortForwards)+len(f.NAT66) > 0 || f.InputPolicy != "" || f.ForwardPolicy != "" || f.MSSClamp || len(f.Rules) > 0 || f.Acceleration != nil || fwEmpty(f) {
 			sep()
 		}
 	}

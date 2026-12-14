@@ -13,12 +13,14 @@ import (
 	"fmt"
 	"hash/fnv"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net/netip"
 	"slices"
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -650,4 +652,15 @@ func nat64Status() []NAT64Status {
 		out = append(out, s)
 	}
 	return out
+}
+
+// openWithModule opens a device node, and when the node or its driver is missing
+// (ENOENT, ENODEV), calls load (modprobe) once and tries again.
+func openWithModule(open func() (int, error), load func()) (int, error) {
+	fd, err := open()
+	if err != nil && (errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENODEV)) {
+		load()
+		fd, err = open()
+	}
+	return fd, err
 }

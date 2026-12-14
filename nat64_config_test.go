@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -626,4 +627,30 @@ func TestCLIShowNAT64(t *testing.T) {
 	c, out = newStatusCLI(t, map[string]any{"/api/nat64": []NAT64Status{}})
 	cliRun(t, c, out, "show nat64 statistics")
 	wantLines(t, out.String(), "NAT64 is not translating (no complete nat64 configuration)")
+}
+
+// A missing TUN device (the VM image loads no tun module at boot) loads the module and
+// tries again; other errors are returned at once.
+func TestOpenWithModule(t *testing.T) {
+	for _, tc := range []struct {
+		first     error
+		loads, fd int
+	}{
+		{syscall.ENOENT, 1, 7},
+		{syscall.ENODEV, 1, 7},
+		{syscall.EACCES, 0, -1},
+		{nil, 0, 7},
+	} {
+		tries, loads := 0, 0
+		fd, err := openWithModule(func() (int, error) {
+			tries++
+			if tries == 1 && tc.first != nil {
+				return -1, tc.first
+			}
+			return 7, nil
+		}, func() { loads++ })
+		if loads != tc.loads || fd != tc.fd || (tc.fd == -1) != (err != nil) {
+			t.Errorf("%v: fd %d err %v loads %d", tc.first, fd, err, loads)
+		}
+	}
 }

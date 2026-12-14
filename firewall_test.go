@@ -219,3 +219,34 @@ func TestFirewallVRFMembers(t *testing.T) {
 		t.Error("LAN member accept placed after the WAN drop")
 	}
 }
+
+// A bare "firewall" line turns the firewall on with nothing else configured. Rendering
+// it must keep it, or saving and reloading the configuration would remove the ruleset.
+func TestBareFirewallRoundTrip(t *testing.T) {
+	c, err := parseIOS("router-id 192.0.2.1\nfirewall\n!\nend\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Firewall == nil {
+		t.Fatal("a bare firewall line is not a firewall")
+	}
+	text := renderIOS(c)
+	d, err := parseIOS(text)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.Firewall == nil || !strings.Contains(text, "\nfirewall\n") {
+		t.Fatalf("the firewall was lost:\n%s", text)
+	}
+	if !sameConfig(canonicalConfig(c), canonicalConfig(d)) {
+		t.Error("round trip changed the configuration")
+	}
+	// a firewall that other lines bring about gains no empty block
+	n, err := parseIOS("router-id 192.0.2.1\ninterface eth0\n ip nat outside\n!\nend\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if text := renderIOS(n); strings.Contains(text, "\nfirewall\n") {
+		t.Errorf("an empty block was added:\n%s", text)
+	}
+}
