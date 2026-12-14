@@ -109,6 +109,8 @@ backend() {
     sleep 1; i=$((i+1))
   done
   echo "  backend $1 did not become active: $(cli -c "show firewall acceleration" | head -1)"
+  { echo "cli:"; cat /tmp/cli.log; echo "running:"; cli -c "show running-config" | sed -n '/^firewall/,$p'
+    echo "log:"; grep -Ev "level=INFO msg=\"(router started|firewall applied)" /tmp/router.log | tail -8 | cut -c1-240; } | sed 's/^/    /'
   return 1
 }
 

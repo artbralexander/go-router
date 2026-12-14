@@ -273,3 +273,47 @@ func TestKernelQuery(t *testing.T) {
 		}
 	}
 }
+
+// A change the router takes longer to apply than the CLI waits (a firewall with thousands
+// of entries on a slow machine): the CLI must not report it as rejected and then post its
+// old text back with the next command, which would undo the change.
+func TestCLIE2ESlowApplyIsNotUndone(t *testing.T) {
+	e := newE2ERig(t, "router-id 1.1.1.1\nhostname r1\ninterface eth0\n ip address 10.0.0.1 255.255.255.0\nend\n")
+	saved := cliPostTimeout
+	cliPostTimeout = 100 * time.Millisecond
+	defer func() { cliPostTimeout = saved }()
+	// in front of the rig: the first change is applied, but answered late
+	target := "http://" + e.c.api
+	slow := 1
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		out, err := http.NewRequest(req.Method, target+req.URL.String(), req.Body)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		out.Header = req.Header
+		resp, err := http.DefaultClient.Do(out)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		if req.Method == http.MethodPost && slow > 0 {
+			slow--
+			time.Sleep(400 * time.Millisecond)
+		}
+		w.WriteHeader(resp.StatusCode)
+		w.Write(b)
+	}))
+	defer proxy.Close()
+	e.c.api = strings.TrimPrefix(proxy.URL, "http://")
+	out := e.session(t, "hostname r2", "interface eth0", "description uplink", "end")
+	if !strings.Contains(out, "did not answer") || strings.Contains(out, "Configuration rejected") {
+		t.Errorf("output:\n%s", out)
+	}
+	c := e.r.config()
+	if c.Hostname != "r2" || !strings.Contains(renderIOS(c), " description uplink") {
+		t.Errorf("the slow change was undone:\n%s", renderIOS(c))
+	}
+}
