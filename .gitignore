@@ -9,3 +9,4 @@
 .vscode/
 vm/out/
 vm/stage/
+lab/fwaccel/probe.bin

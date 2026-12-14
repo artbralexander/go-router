@@ -848,6 +848,16 @@ func TestAccelFlowtableFollowsDevices(t *testing.T) {
 	if len(g.nft) != 2 || !strings.Contains(g.nft[1], `devices = { "eth0", "eth1" }`) {
 		t.Errorf("not reloaded: %d %q", len(g.nft), g.nft[len(g.nft)-1])
 	}
+	// eth1 is deleted and created again under the same name: reloaded to rejoin
+	g.index["eth1"] = 30
+	fwAccel.check()
+	if len(g.nft) != 3 {
+		t.Errorf("a recreated member was not added back: %d loads", len(g.nft))
+	}
+	fwAccel.check()
+	if len(g.nft) != 3 {
+		t.Errorf("reloaded without a change: %d loads", len(g.nft))
+	}
 	st := fwAccel.status(false)
 	var lines []string
 	for _, i := range st.Interfaces {

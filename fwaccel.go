@@ -273,6 +273,7 @@ type fwAccelRT struct {
 	cfg       *Config
 	pol       *fwPolicy
 	ftDevs    []string // in the loaded ruleset
+	ftIdx     []int    // their interface indexes when it was loaded
 	ftOpts    fwCompileOpts
 	ftNote    string
 	xdp       map[string]*xdpIfState
@@ -297,6 +298,7 @@ func (rt *fwAccelRT) loaded(c *Config, pol *fwPolicy, devs []string, opts fwComp
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
 	rt.cfg, rt.pol, rt.ftDevs, rt.ftOpts = c, pol, devs, opts
+	rt.ftIdx = ftIndexes(devs)
 	rt.ftNote = ""
 	for _, f := range failures {
 		rt.recordErr("flowtable", "", f)
@@ -422,7 +424,10 @@ func (rt *fwAccelRT) check() {
 	rt.applyXDPLocked(pol.Accel.XDPIfaces)
 	reload := false
 	if pol.Accel.Flowtable && !rt.ftOpts.NoFlowtable {
-		reload = !slices.Equal(ftDevices(&pol.Accel, rt.ftOpts), rt.ftDevs)
+		// a member that appeared, vanished, or was created again (the kernel drops a
+		// deleted device from the flowtable, and never adds its successor)
+		devs := ftDevices(&pol.Accel, rt.ftOpts)
+		reload = !slices.Equal(devs, rt.ftDevs) || !slices.Equal(ftIndexes(devs), rt.ftIdx)
 	}
 	resync := rt.resync
 	rt.mu.Unlock()
@@ -430,6 +435,14 @@ func (rt *fwAccelRT) check() {
 	if reload && resync != nil {
 		resync()
 	}
+}
+
+func ftIndexes(devs []string) []int {
+	out := make([]int, len(devs))
+	for i, d := range devs {
+		out[i], _ = xdpLinkIndex(d)
+	}
+	return out
 }
 
 func (rt *fwAccelRT) startWatcher() {
