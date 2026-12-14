@@ -10,15 +10,104 @@ bash vm/build.sh        # Git Bash, needs Docker
 ```
 
 The script takes the binary from the `bgplab-gorouter` image (building it if absent) and
-assembles the disk in a privileged Alpine container: an MBR disk with a 128 MiB FAT16 boot
-partition (syslinux) and an ext4 root, with the Hyper-V drivers (`hv_vmbus`, `hv_storvsc`,
-`hv_netvsc`) in the initramfs. Output, in `vm/out/`:
+assembles the images in a privileged Alpine container. The disk is an MBR disk with three
+partitions: a 512 MiB FAT32 boot partition, which is also the router's `flash:`, and two
+640 MiB ext4 system slots for [upgrades](upgrades.md). The initramfs has drivers for
+SATA/AHCI, NVMe, USB storage, eMMC, virtio and Hyper-V. Output, in `vm/out/`:
 
 | File | Use |
 |---|---|
 | `bgprouter.vhdx` | Hyper-V generation 1 |
 | `bgprouter.qcow2` | QEMU/KVM (`-drive file=bgprouter.qcow2`) |
 | `bgprouter.raw` | any hypervisor, or `dd` to a disk |
+| `bgprouter.upg` | [upgrades](upgrades.md) a running router |
+| `bgprouter.iso` | [installs on hardware](#install-on-hardware) from a USB stick or DVD |
+
+The disk images boot by BIOS only. The ISO, and a disk installed from it, boot by BIOS
+or UEFI.
+
+## Install on hardware
+
+`bgprouter.iso` boots a live copy of the router from a USB stick or a CD/DVD. The router
+does not start in it and no disk is touched until you run the install command. The machine
+needs an x86_64 CPU, 1 GiB of RAM and a disk of at least 2 GB.
+
+### Write the stick
+
+The same file works as a disk image for a stick and as a disc image for a DVD.
+
+- **Linux:** find the stick with `lsblk`, then write to the whole device, not a partition.
+  This erases it:
+
+  ```sh
+  sudo dd if=bgprouter.iso of=/dev/sdX bs=4M conv=fsync status=progress
+  ```
+
+- **Windows:** use [Rufus](https://rufus.ie) and choose **DD image mode** when it asks, or
+  use balenaEtcher. In Rufus's ISO mode the stick is rearranged and does not boot on BIOS.
+
+### Firmware settings
+
+- **Secure Boot must be off.** The boot loader is not signed.
+- BIOS (legacy/CSM) and UEFI both work. Choose the stick or drive in the boot menu.
+- Set the SATA controller to **AHCI**, not RAID, or the disk may not be found.
+
+### Install
+
+At the console (screen or serial port, 115200 baud), log in as `linux` (password
+`bgprouter`) and run:
+
+```
+# bgprouter system install
+
+Disks:
+  NAME            SIZE  BUS      MODEL
+  sda         240.1 GB  sata     Samsung SSD 870
+
+Disk to install to (empty to cancel): sda
+
+EVERYTHING on this disk will be erased:
+  sda         240.1 GB  sata     Samsung SSD 870
+Type sda to continue: sda
+Checking the system image...
+...
+Installed version 1.0-abc1234 on sda (240.1 GB).
+Remove the USB stick or CD/DVD, then type "reboot".
+```
+
+| Command | What it does |
+|---|---|
+| `bgprouter system install` | Lists the disks and asks which to use. |
+| `bgprouter system install sda` | Uses `sda`, after you type its name to confirm. |
+| `bgprouter system install sda --yes` | No questions, for scripts. |
+
+The disk the live system booted from, a disk with a mounted file system, active swap or
+RAID/LVM membership, a read-only disk and a disk under 2 GB are refused, with the reason.
+**Everything on the chosen disk is erased**, including other operating systems.
+
+The disk gets the same layout as the VM images, except that the two system slots share the
+whole disk after the boot partition (up to 2 TB in total). There is no separate data
+partition: the configuration lives in the running slot and follows the router through
+[upgrades](upgrades.md). The disk boots by BIOS and by UEFI, and names its partitions by
+UUID, so it does not matter which device name it gets later.
+
+**Configuration.** The installed router starts with the live system's
+`/etc/bgprouter/config.json`. To install a prepared one, edit or copy it there before
+installing. Passwords changed with `passwd` in the live system are carried over too.
+
+Every file is read back and checked before the boot loaders are written. If anything fails,
+or you press Ctrl-C, the message names the step and the disk is left unbootable; run the
+command again.
+
+### After the first boot
+
+1. Remove the stick or disc and `reboot`.
+2. Log in as `root` for the router CLI (password `bgprouter`), then change both passwords
+   with `passwd` from the `linux` login.
+3. Configure the interfaces: see [First boot](#first-boot). `show interfaces` lists the
+   ports the router found.
+
+Upgrade it like any router VM, with [`install`](upgrades.md) from the CLI.
 
 ## Hyper-V
 

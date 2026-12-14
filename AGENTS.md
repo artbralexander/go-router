@@ -23,16 +23,21 @@ cd ../bgprouter-<feature>                                     # work, test and c
 - Merge into `main` only when the checks pass and the user wants it.
 - Always run `git push origin main` after merging into `main` or committing directly
   to `main`. No separate push request is needed. Verify that the push succeeded.
-- **After every merge into `main`, rebuild the VM image from `main` and boot-test it.**
-  This step is required: the Hyper-V and QEMU images must never lag the code. Build in a
-  private daemon named after the main checkout, as in
-  [the VM image commands](#give-each-worktree-its-own-test-environment), but from the
+- **After every merge into `main`, rebuild the VM images and the installer ISO from
+  `main` and boot-test them.** This step is required: the Hyper-V and QEMU images and the
+  ISO must never lag the code. Build in a private daemon named after the main checkout, as
+  in [the VM image commands](#give-each-worktree-its-own-test-environment), but from the
   `main` checkout and with `VERSION` set, because the source copy has no `.git`:
-  `VERSION=<version>-$(git rev-parse --short HEAD)-$(date +%Y%m%d%H%M)`. Copy
-  `vm/out/` back to the host. Then boot `vm/out/bgprouter.raw` under QEMU: log in on the
-  serial console (`linux` / `bgprouter`) and check that `rc-service bgprouter status`
-  says started and that `bgprouter cli -c "show version"` shows the merged commit.
-  `lab/wgmesh/vm-boot.sh` shows how to drive QEMU with `expect` in a container.
+  `VERSION=<version>-$(git rev-parse --short HEAD)-$(date +%Y%m%d%H%M)`. The build must
+  produce `vm/out/bgprouter.iso` too. Copy `vm/out/` back to the host. Then:
+  - boot `vm/out/bgprouter.raw` under QEMU: log in on the serial console (`linux` /
+    `bgprouter`) and check that `rc-service bgprouter status` says started and that
+    `bgprouter cli -c "show version"` shows the merged commit. `lab/wgmesh/vm-boot.sh`
+    shows how to drive QEMU with `expect` in a container.
+  - boot `vm/out/bgprouter.iso` under QEMU, install it onto a blank disk, boot the
+    installed disk and make the same two checks there. `lab/install/vm.sh` does it (run it
+    inside the private daemon; `/dev/kvm` makes it fast), with `EXPECT=<commit>`:
+    `EXPECT=$(git rev-parse --short HEAD) bash lab/install/vm.sh vm/out/bgprouter.iso`
 - When the branch is merged, remove it: `git worktree remove ../bgprouter-<feature>` and
   `git branch -d <feature>`.
 - Do not touch another agent's worktree or branch.
@@ -69,7 +74,9 @@ git ls-files -co --exclude-standard -z | tar --null -T - -c | docker exec -i $la
 # --force-recreate: running containers still hold the config files of the previous copy
 docker exec -w $src $lab sh -c 'docker compose up -d --build --force-recreate && bash lab/verify.sh'
 
-# VM image: when needed on a branch, and always after a merge into main (see above)
+# VM images and installer ISO: when needed on a branch, and always after a merge into
+# main (see above). vm/build.sh writes vm/out/bgprouter.iso as well, and the docker cp
+# below brings it back with the rest of vm/out/
 # build the lab image first: vm/build.sh reuses an existing one, even if it is stale.
 # The copy has no .git, so pass VERSION or the image loses its commit.
 ver="$(sed -n 's/^var version = "\(.*\)"$/\1/p' main.go)-$(git rev-parse --short HEAD)-$(date +%Y%m%d%H%M)"
@@ -356,7 +363,8 @@ which breaks TCP MD5 on kernels that have MPTCP.
 | [lab/vrf-access.sh](lab/vrf-access.sh) | DHCP, GRE and PPPoE traffic across separate transport and service VRFs. |
 | [mdns.go](mdns.go), [mdns_linux.go](mdns_linux.go), [mdns_filter.go](mdns_filter.go), [mdns_test.go](mdns_test.go) | Interface groups, dual-stack multicast reflection, private BGP transport and service-list filtering (DNS-SD record parsing and rewriting). |
 | dhcp, dns, ra, wan, firewall `.go` | Home-router services. |
-| [upgrade.go](upgrade.go), [upgrade_api.go](upgrade_api.go), [cli_upgrade.go](cli_upgrade.go) | VM upgrades: package format, image sources, A/B slot install, trial boot and configuration migration (`bgprouter system`, run by `vm/bgprouter.initd`); local-only API. The disk layout is made by `vm/mkimage.sh`. See [docs/upgrades.md](docs/upgrades.md). VM test: `lab/upgrade/vm.sh`. |
+| [upgrade.go](upgrade.go), [upgrade_api.go](upgrade_api.go), [cli_upgrade.go](cli_upgrade.go) | VM upgrades: package format, image sources, A/B slot install, trial boot and configuration migration (`bgprouter system`, run by `vm/bgprouter.initd`); local-only API. The disk layout comes from [bootdisk.go](bootdisk.go). See [docs/upgrades.md](docs/upgrades.md). VM test: `lab/upgrade/vm.sh`. |
+| [bootdisk.go](bootdisk.go), [install.go](install.go), [vm/mkimage.sh](vm/mkimage.sh), [vm/iso/](vm/iso/) | The installer ISO and `bgprouter system install`, see [docs/vm.md](docs/vm.md#install-on-hardware): partition layout, MBR, syslinux and GRUB menus and disk choice (pure; `mkimage.sh` builds the VM images with the same code); the installer; the live system's init and boot menus. A step added to the installer must keep the order that leaves a failed disk unbootable. Lab: `lab/install/vm.sh` (QEMU). |
 | [nat.go](nat.go), [ios_nat.go](ios_nat.go) | IOS-style NAT: standard access lists, pools, static and dynamic statements, NAT66, proxy ARP for global addresses; grammar and rendering. Lab: the NAT part of `lab/firewall/verify.sh`. |
 | [nat64.go](nat64.go), [nat64_xlat.go](nat64_xlat.go), [nat64_bpf.go](nat64_bpf.go), [bpf_asm.go](bpf_asm.go), [bpf_linux.go](bpf_linux.go), [nat64_linux.go](nat64_linux.go), [ios_nat64.go](ios_nat64.go), [cli_nat64.go](cli_nat64.go) | Stateful NAT64 per VRF, see [docs/nat64.md](docs/nat64.md): model, planner and runtime (TUN device, routes, nft rules); the RFC 7915 translator and bindings; the eBPF tc fast path, generated by a hand-written assembler and loaded with `bpf(2)` and rtnetlink; IOS XE grammar and `show nat64`. The program must produce exactly what the translator does: `nat64_bpf_linux_test.go` checks that against the kernel and needs root (`docker run --privileged golang:1.24`). Lab: `lab/nat64/verify.sh`. |
 | [acl.go](acl.go), [ios_acl.go](ios_acl.go), [fwaccel.go](fwaccel.go), [xdp_acl.go](xdp_acl.go), [xdp_linux.go](xdp_linux.go), [bpf_disasm.go](bpf_disasm.go), [ct_msg.go](ct_msg.go), [cli_fwaccel.go](cli_fwaccel.go) | Extended access lists and firewall acceleration, see [docs/firewall-acceleration.md](docs/firewall-acceleration.md): the shared policy form (`buildFWPolicy`) and its reference evaluator, the nftables chains, eligibility (`planAccel`), the bit-vector XDP classifier and its program, eBPF validation and disassembly, XDP attachment and the runtime that reloads incrementally and never fails open, conntrack flow dump, `show firewall acceleration`. `bpf_interp_test.go` is an eBPF interpreter for differential tests; `xdp_acl_linux_test.go` needs root. Labs: `lab/fwaccel/verify.sh` (Docker), `lab/fwaccel/vm.sh [--bench]` (QEMU, flowtable). |
