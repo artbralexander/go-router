@@ -1478,6 +1478,27 @@ func buildIOSGrammar() map[string]*cliNode {
 			return nil
 		}).many()),
 	}, afNeighbor...)
+	// default-originate inside an address family applies to that family only.
+	originate := func(b *iosB, t []string, routeMap string) error {
+		fam := b.bgpAF
+		if fam != "ipv4" && fam != "ipv6" {
+			return fmt.Errorf("default-originate applies to IPv4 and IPv6 unicast")
+		}
+		n := b.neighbor(t[1])
+		if routeMap != "" && n.DefaultOriginateMap != "" && n.DefaultOriginateMap != routeMap {
+			return fmt.Errorf("one default-originate route-map per neighbor: %s is already set", n.DefaultOriginateMap)
+		}
+		n.DefaultOriginate = true
+		n.DefaultOriginateFamilies = appendUnique(n.DefaultOriginateFamilies, fam)
+		if routeMap != "" {
+			n.DefaultOriginateMap = routeMap
+		}
+		return nil
+	}
+	meshAF = append(meshAF, kw("default-originate", "Originate default route to this neighbor",
+		kw("route-map", "Route-map to specify criteria to originate default",
+			param("WORD", "route-map name").set(func(b *iosB, t []string) error { return originate(b, t, t[4]) }))).
+		set(func(b *iosB, t []string) error { return originate(b, t, "") }))
 	mdnsActivate := func(b *iosB, t []string) error {
 		b.neighbor(t[1]).MDNS = true
 		return nil
@@ -2804,6 +2825,17 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 				}
 				return line
 			}
+			originate := func(name string, n NeighborConfig) {
+				if n.DefaultOriginate && contains(n.DefaultOriginateFamilies, fam) {
+					lines = append(lines, withRM("neighbor "+name+" default-originate", n.DefaultOriginateMap))
+				}
+			}
+			for _, name := range groups {
+				originate(name, bg.PeerGroups[name])
+			}
+			for _, n := range bg.Neighbors {
+				originate(n.Address, n)
+			}
 			for _, nw := range bg.Networks {
 				p := netip.MustParsePrefix(nw)
 				switch {
@@ -3417,7 +3449,7 @@ func renderNeighborOptions(w func(int, string, ...any), n NeighborConfig) {
 	if n.AdvertiseMap != "" {
 		w(1, "neighbor %s advertise-map %s %s-map %s", n.Address, n.AdvertiseMap, n.ConditionType, n.ConditionMap)
 	}
-	if n.DefaultOriginate {
+	if n.DefaultOriginate && len(n.DefaultOriginateFamilies) == 0 { // else in the address family
 		if n.DefaultOriginateMap != "" {
 			w(1, "neighbor %s default-originate route-map %s", n.Address, n.DefaultOriginateMap)
 		} else {

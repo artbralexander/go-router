@@ -1312,7 +1312,7 @@ func (b *BGP) defaultOriginate(s *session) {
 		return
 	}
 	for _, fam := range []afiSafi{famIPv4, famIPv6} {
-		if !s.families[fam] {
+		if only := s.peer.cfg.DefaultOriginateFamilies; !s.families[fam] || len(only) > 0 && !slices.Contains(only, fam.String()) {
 			continue
 		}
 		p := netip.PrefixFrom(netip.IPv4Unspecified(), 0)

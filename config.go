@@ -189,6 +189,9 @@ type NeighborConfig struct {
 	// DefaultOriginate advertises 0.0.0.0/0 (and ::/0) to this neighbor.
 	DefaultOriginate    bool   `json:"default_originate,omitempty"`
 	DefaultOriginateMap string `json:"default_originate_route_map,omitempty"`
+	// DefaultOriginateFamilies limits DefaultOriginate to "ipv4" and/or "ipv6"
+	// (set inside an address family); empty means every unicast family.
+	DefaultOriginateFamilies []string `json:"default_originate_families,omitempty"`
 	// Conditional advertisement: routes matching AdvertiseMap are sent only while
 	// ConditionMap has (ConditionType "exist") or lacks ("non-exist") a match in the
 	// BGP table.

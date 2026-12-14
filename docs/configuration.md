@@ -380,7 +380,7 @@ router bgp 65001
  neighbor 10.91.1.3 as-override
  neighbor 10.91.1.3 remove-private-as [all [replace-as]]
  neighbor 10.91.1.3 local-as N [no-prepend [replace-as]]
- neighbor 10.91.1.3 default-originate [route-map NAME]
+ neighbor 10.91.1.3 default-originate [route-map NAME]   ! both families; in an address-family, that one only
  neighbor 10.91.1.3 advertise-map ADV (exist-map|non-exist-map) COND   ! conditional advertisement
  neighbor 10.91.1.3 next-hop-unchanged
  neighbor 10.91.1.3 timers KEEPALIVE HOLD

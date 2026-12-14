@@ -128,7 +128,9 @@ sourced multicast route in the lab, so that direction is covered by unit tests o
   neighbor down for that many minutes.
 - **allowas-in [N]**, **as-override**, **remove-private-as [all [replace-as]]**,
   **local-as N [no-prepend [replace-as]]**: AS path rewriting as in FRR.
-- **default-originate [route-map NAME]:** sends 0.0.0.0/0 and ::/0. Outbound policy does
+- **default-originate [route-map NAME]:** under `router bgp` it sends 0.0.0.0/0 and ::/0;
+  inside `address-family ipv4|ipv6 unicast` only the default of that family, as in FRR. A
+  neighbor adds its own families to those of its peer group. Outbound policy does
   not apply to it; the route-map is applied to the default route itself, and a deny
   suppresses it (FRR's conditional matching against the RIB is not implemented).
 - **advertise-map A exist-map|non-exist-map C:** conditional advertisement. Routes
