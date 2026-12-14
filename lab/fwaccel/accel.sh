@@ -27,6 +27,7 @@ cfg() { a=; for l in "$@"; do a="$a -c \"$l\""; done; eval bgprouter cli -c \"co
 inns() { ns=$1; shift; ip netns exec "$ns" "$@"; }
 
 sysctl -qw net.ipv4.ip_forward=1 net.ipv6.conf.all.forwarding=1 2>/dev/null || true
+modprobe tun 2>/dev/null   # NAT64 needs /dev/net/tun; the VM image does not load it by itself
 if [ "$FLOWTABLE" = auto ]; then
   ip link add fttest0 type veth peer name fttest1
   if nft -f - >/dev/null 2>&1 <<EOF
@@ -255,7 +256,7 @@ cfg firewall "no acceleration flowtable"
 for b in nft flowtable xdp; do
   echo "== backend $b: revoking a permit stops a running connection =="
   backend $b
-  inns lan $PROBE pull 10.2.0.2:9100 -t 9s -i 250ms > /tmp/pull.$b 2>/dev/null &
+  inns lan $PROBE pull 10.2.0.2:9100 -t 9s -i 500ms > /tmp/pull.$b 2>/dev/null &
   pull=$!
   sleep 3
   if [ $b = flowtable ] && [ "$FLOWTABLE" = yes ]; then
@@ -357,7 +358,8 @@ wait_for 60 "NAT64 is up" sh -c 'bgprouter cli -c "show nat64 statistics" | grep
 inns lan ping -6 -c3 -W3 2001:db8:64::a02:2 >/dev/null 2>&1; r=$?
 check "IPv6 host pings an IPv4 host through NAT64" [ $r = 0 ]
 [ $r = 0 ] ||
-  { cli -c "show nat64 statistics"; grep -E "WARN|ERROR" /tmp/router.log | tail -3; } | sed 's/^/        /'
+  { cat /tmp/cli.log; cli -c "show nat64 statistics"; cli -c "show running-config" | grep -i nat64
+    grep -E "WARN|ERROR|nat64|reload|started" /tmp/router.log | tail -6 | cut -c1-300; } | sed 's/^/        /'
 check "XDP is still on wan0" xdp_on
 check "XDP passed the translated replies" sh -c 'bgprouter cli -c "show firewall acceleration statistics" | grep -E "permit icmp any any echo-reply +[1-9]"'
 
