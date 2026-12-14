@@ -54,10 +54,14 @@ type installer struct {
 	media string
 	out   io.Writer
 	wait  time.Duration // for partition device nodes
+	// access to disk and partition devices; replaced by tests
+	writeAt func(dev string, off int64, b []byte) error
+	readAt  func(dev string, off int64, n int) ([]byte, error)
 }
 
 func newInstaller(out io.Writer) *installer {
-	return &installer{upgrader: system, dev: "/dev", proc: "/proc", media: liveMedia, out: out, wait: 10 * time.Second}
+	return &installer{upgrader: system, dev: "/dev", proc: "/proc", media: liveMedia, out: out, wait: 10 * time.Second,
+		writeAt: writeDevice, readAt: readDevice}
 }
 
 // liveDevice is the device the live system booted from: "sr0", "sdb".
@@ -146,8 +150,8 @@ func (i *installer) command(ctx context.Context, args []string, in *bufio.Reader
 	return i.install(ctx, d)
 }
 
-// writeAt writes to a disk or partition device.
-func (i *installer) writeAt(dev string, off int64, b []byte) error {
+// writeDevice writes to a disk or partition device.
+func writeDevice(dev string, off int64, b []byte) error {
 	f, err := os.OpenFile(dev, os.O_WRONLY, 0)
 	if err != nil {
 		return err
@@ -162,7 +166,7 @@ func (i *installer) writeAt(dev string, off int64, b []byte) error {
 	return err
 }
 
-func readAt(dev string, off int64, n int) ([]byte, error) {
+func readDevice(dev string, off int64, n int) ([]byte, error) {
 	f, err := os.Open(dev)
 	if err != nil {
 		return nil, err
@@ -389,7 +393,7 @@ func (i *installer) copySystem(p installPlan) error {
 func (i *installer) verifyDisk(p installPlan) error {
 	_ = i.run(nil, "sync")
 	_ = os.WriteFile(filepath.Join(i.proc, "sys", "vm", "drop_caches"), []byte("3\n"), 0o200)
-	got, err := readAt(p.disk, mbrTableOffset, sectorSize-mbrTableOffset)
+	got, err := i.readAt(p.disk, mbrTableOffset, sectorSize-mbrTableOffset)
 	if err != nil || !bytes.Equal(got, p.table(false)) {
 		return fmt.Errorf("the partition table was not stored: %v", err)
 	}
@@ -498,7 +502,7 @@ func (i *installer) makeBootable(p installPlan) error {
 		return err
 	}
 	// the installer changes the boot sector but not FAT32's backup copy of it
-	sector, err := readAt(p.boot, 0, sectorSize)
+	sector, err := i.readAt(p.boot, 0, sectorSize)
 	if err != nil {
 		return err
 	}

@@ -258,8 +258,39 @@ func installPackage(t *testing.T, version string, features []string) []byte {
 	return buf.Bytes()
 }
 
+// memDisk stands for disk devices: the pages that were written, by device.
+type memDisk map[string]map[int64]*[4096]byte
+
+func (m memDisk) each(dev string, off int64, n int, fn func(page *[4096]byte, from, at, size int)) {
+	if m[dev] == nil {
+		m[dev] = map[int64]*[4096]byte{}
+	}
+	for done := 0; done < n; {
+		at := off + int64(done)
+		page, from := at/4096, int(at%4096)
+		if m[dev][page] == nil {
+			m[dev][page] = new([4096]byte)
+		}
+		size := min(4096-from, n-done)
+		fn(m[dev][page], from, done, size)
+		done += size
+	}
+}
+
+func (m memDisk) write(dev string, off int64, b []byte) error {
+	m.each(dev, off, len(b), func(p *[4096]byte, from, at, size int) { copy(p[from:from+size], b[at:]) })
+	return nil
+}
+
+func (m memDisk) read(dev string, off int64, n int) ([]byte, error) {
+	b := make([]byte, n)
+	m.each(dev, off, n, func(p *[4096]byte, from, at, size int) { copy(b[at:at+size], p[from:]) })
+	return b, nil
+}
+
 type testInstaller struct {
 	*installer
+	mem   memDisk
 	cmds  []string
 	fail  string
 	disk  string // the file standing for /dev/sda
@@ -268,7 +299,7 @@ type testInstaller struct {
 }
 
 // newTestInstaller is a live system booted from sdb with a blank 4 GB disk sda.
-// Devices are files and directories: mounting a partition shows its directory.
+// The disk is in memory; mounting a partition shows a directory.
 func newTestInstaller(t *testing.T) *testInstaller {
 	t.Helper()
 	d := t.TempDir()
@@ -290,12 +321,10 @@ func newTestInstaller(t *testing.T) *testInstaller {
 	write("media/bgprouter.upg", string(installPackage(t, "3.0", []string{featureUUIDRoot})))
 	fakeDisk(t, filepath.Join(d, "sys"), "sda", 4*testGB)
 	fakeDisk(t, filepath.Join(d, "sys"), "sdb", testGB*16)
-	s := &testInstaller{disk: filepath.Join(d, "dev", "sda"), saved: map[string]string{}, out: &bytes.Buffer{}}
-	write("dev/sda", "old contents")
-	if err := os.Truncate(s.disk, 4*testGB); err != nil {
-		t.Skip("no sparse files here:", err)
-	}
+	s := &testInstaller{mem: memDisk{}, disk: filepath.Join(d, "dev", "sda"), saved: map[string]string{}, out: &bytes.Buffer{}}
+	_ = s.mem.write(s.disk, 0, []byte("old contents"))
 	s.installer = &installer{dev: filepath.Join(d, "dev"), proc: filepath.Join(d, "proc"), media: filepath.Join(d, "media"), out: s.out,
+		writeAt: s.mem.write, readAt: s.mem.read,
 		upgrader: &upgrader{root: filepath.Join(d, "root"), work: filepath.Join(d, "work"), sys: filepath.Join(d, "sys")}}
 	mounted := map[string]string{}
 	s.run = func(stdin io.Reader, name string, args ...string) error {
@@ -311,12 +340,7 @@ func newTestInstaller(t *testing.T) *testInstaller {
 		switch name {
 		case "blockdev": // the partitions appear
 			for _, p := range []string{"sda1", "sda2", "sda3"} {
-				f, err := os.OpenFile(filepath.Join(d, "dev", p), os.O_CREATE|os.O_WRONLY, 0o644)
-				if err != nil {
-					return err
-				}
-				_ = f.Truncate(eraseBytes) // room for a boot sector and its copy
-				_ = f.Close()
+				write("dev/"+p, "") // the device node
 			}
 		case "mount":
 			dev := filepath.Base(args[len(args)-2])
@@ -371,7 +395,7 @@ func (s *testInstaller) file(t *testing.T, p string) string {
 // sector0 is the first sector of the disk.
 func (s *testInstaller) sector0(t *testing.T) []byte {
 	t.Helper()
-	b, err := readAt(s.disk, 0, 512)
+	b, err := s.mem.read(s.disk, 0, 512)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -491,7 +515,7 @@ func TestImageLayout(t *testing.T) {
 	if i, err := os.Stat(img); err != nil || i.Size() != (2048+1048576+2*1310720)*512 {
 		t.Error(err)
 	}
-	b, err := readAt(img, 446, 66)
+	b, err := readDevice(img, 446, 66)
 	if err != nil || b[0] != 0x80 || b[4] != partFAT32 || b[64] != 0x55 {
 		t.Error(b, err)
 	}
