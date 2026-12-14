@@ -833,6 +833,39 @@ func TestNAT64WellKnownPrefixRules(t *testing.T) {
 	if !dropped(x, udp4(netip.MustParseAddr("10.0.0.1"), in, 1), false) {
 		t.Error("private IPv4 source translated under the well-known prefix")
 	}
+	priv := netip.MustParseAddr("10.0.0.1")
+	if !dropped(x, ping4(priv, in, 0, 8), false) {
+		t.Error("echo reply from a private source translated under the well-known prefix")
+	}
+}
+
+// A router with a private address (often the NAT64 router itself, on a narrow
+// uplink) reports "fragmentation needed". The error must reach the IPv6 host even
+// under the well-known prefix, or path MTU discovery breaks.
+func TestNAT64ICMPErrorFromPrivateRouter(t *testing.T) {
+	x := testXlat()
+	inside := out6to4(t, x, tcp6(host6, srv6, 0x10, nil, 1400)).src
+	quoted := tcp4(inside, srv4, 0x10, 1400)[:548]
+	for _, r := range []string{"10.2.0.1", "192.168.1.1", "100.64.0.1"} {
+		router := netip.MustParseAddr(r)
+		m := l4(pICMP, router, inside, icmpMsg(3, 4, 1400, quoted))
+		b := out4to6(t, x, mk4(router, inside, pICMP, 64, 0, 1, 0, m))
+		if b.src != nat64Embed(nat64WKP, router) || b.l4[0] != 2 || binary.BigEndian.Uint32(b.l4[4:]) != 1420 {
+			t.Errorf("%s: type %d mtu %d from %s", r, b.l4[0], binary.BigEndian.Uint32(b.l4[4:]), b.src)
+		}
+		m = l4(pICMP, router, inside, icmpMsg(11, 0, 0, quoted))
+		if b := out4to6(t, x, mk4(router, inside, pICMP, 64, 0, 1, 0, m)); b.l4[0] != 3 {
+			t.Errorf("%s: time exceeded became type %d", r, b.l4[0])
+		}
+	}
+	// but not from loopback, multicast or the internal range
+	for _, r := range []string{"127.0.0.1", "224.0.0.1", "198.18.0.9"} {
+		router := netip.MustParseAddr(r)
+		m := l4(pICMP, router, inside, icmpMsg(3, 4, 1400, quoted))
+		if !dropped(x, mk4(router, inside, pICMP, 64, 0, 1, 0, m), false) {
+			t.Errorf("error from %s translated", r)
+		}
+	}
 }
 
 func TestNAT64OtherPrefixLengths(t *testing.T) {

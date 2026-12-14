@@ -607,6 +607,16 @@ func (x *nat64Xlat) from4(p, out []byte) []byte {
 	return r
 }
 
+// icmp4Error reports whether p (IPv4, header length ihl) is an unfragmented ICMP
+// error message: destination unreachable, time exceeded or parameter problem.
+func icmp4Error(p []byte, ihl int) bool {
+	if p[9] != 1 || binary.BigEndian.Uint16(p[6:])&0x3fff != 0 || len(p) <= ihl {
+		return false
+	}
+	t := p[ihl]
+	return t == 3 || t == 11 || t == 12
+}
+
 func (x *nat64Xlat) xlat4(s *nat64Snap, p, out []byte, inner bool) []byte {
 	if len(p) < 20 || p[0]>>4 != 4 {
 		return nil
@@ -639,6 +649,13 @@ func (x *nat64Xlat) xlat4(s *nat64Snap, p, out []byte, inner bool) []byte {
 			x.stats.noBinding.Add(1)
 		}
 		src6, ok1 = s.remoteTo6(src)
+		if !ok1 && icmp4Error(p, ihl) && unicast4(src) && !s.static4[src].IsValid() {
+			// An error from a router with a private address (often the router
+			// itself: "fragmentation needed" on a narrow uplink). RFC 6791 leaves
+			// its IPv6 source to the operator; embedding it, even under the
+			// well-known prefix, keeps path MTU discovery and traceroute working.
+			src6, ok1 = nat64Embed(s.prefix, src), true
+		}
 	}
 	if !ok1 || !ok2 {
 		return nil

@@ -84,10 +84,10 @@ check "ping an IPv4 host through 64:ff9b::/96" ip netns exec lan ping -6 -c3 -W2
 check "the IPv4 host sees the outside address" seen "icmp type echo-request" 10.2.0.1 ip netns exec lan ping -6 -c2 -W2 $S
 check "the device is up" sh -c "ip link show dev $dev | grep -q UP"
 [ "$mode" = vrf ] && check "the device is in the VRF" sh -c "ip link show dev $dev | grep -q 'master isp'"
-check "the kernel fast path is attached" sh -c "cli -c 'show nat64 statistics' | grep -q 'Kernel fast path: ebpf'"
+check "the kernel fast path is attached" sh -c "bgprouter cli -c 'show nat64 statistics' | grep -q 'Kernel fast path: ebpf'"
 check "tc egress program on the device" sh -c "tc filter show dev $dev egress | grep -q 'bpf.*direct-action'"
-check "show nat64 translations lists the host" sh -c "cli -c 'show nat64 translations' | grep -Eq '2001:db8:1::2 +198\.18\.'"
-check "show nat64 translations lists the static mapping" sh -c "cli -c 'show nat64 translations' | grep -Eq '2001:db8:1::80 +10\.2\.0\.80 +static'"
+check "show nat64 translations lists the host" sh -c "bgprouter cli -c 'show nat64 translations' | grep -Eq '2001:db8:1::2 +198\.18\.'"
+check "show nat64 translations lists the static mapping" sh -c "bgprouter cli -c 'show nat64 translations' | grep -Eq '2001:db8:1::80 +10\.2\.0\.80 +static'"
 check "TCP through NAT64" sh -c "timeout 20 ip netns exec lan nc -w 3 $S 80 </dev/null | grep -q hello"
 check "3 MB download intact" download
 check "3 MB upload intact" upload
@@ -106,7 +106,11 @@ check "private IPv4 under the well-known prefix is refused" no ip netns exec lan
 
 # path MTU: a narrower uplink must be discovered through the translator
 ip link set wan0 mtu 1400
-check "big ping finds the path MTU" sh -c "ip netns exec lan ping -6 -s 1400 -c 6 -i 0.5 -W 2 $S | grep -Eq ' [1-9][0-9]* (packets )?received'"
+# a big ping draws "fragmentation needed" from the router's private address, which
+# must come back as Packet Too Big (MTU + 20) even under the well-known prefix; the
+# fragmented echo requests that follow are not translated (RFC 7915), TCP is
+ip netns exec lan ping -6 -s 1400 -c 2 -W 2 $S >/dev/null 2>&1
+check "a big ping teaches the host the path MTU" sh -c "ip netns exec lan ip -6 route get $S | grep -q 'mtu 1420'"
 check "upload over the narrower uplink intact" upload
 check "download over the narrower uplink intact" download
 ip link set wan0 mtu 1500
@@ -115,7 +119,7 @@ ip link set wan0 mtu 1500
 cfg -c "nat64 prefix stateful 2001:db8:64::/96"
 check "a new prefix is used at once" ip netns exec lan ping -6 -c2 -W2 2001:db8:64::c000:250
 check "and the old one is gone" no ip netns exec lan ping -6 -c1 -W2 $S
-check "the binding survived the change" sh -c "cli -c 'show nat64 translations' | grep -Eq '2001:db8:1::2 +198\.18\.'"
+check "the binding survived the change" sh -c "bgprouter cli -c 'show nat64 translations' | grep -Eq '2001:db8:1::2 +198\.18\.'"
 check "private IPv4 under a network-specific prefix is fine" ip netns exec lan ping -6 -c2 -W2 2001:db8:64::a02:2
 cfg -c "no nat64 prefix stateful 2001:db8:64::/96"
 check "without a prefix the device goes" no ip link show dev $dev

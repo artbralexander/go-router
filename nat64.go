@@ -355,6 +355,21 @@ func nat64Globals(c *Config, add func(addr netip.Addr, iface, vrf string)) {
 	}
 }
 
+// nat64Routed lists the static IPv4 addresses that NAT64 routes into its own
+// device. Proxy ARP for them needs no host route on the NAT dummy device: the
+// kernel answers for a proxied address that routes out of another interface, and
+// a dummy route would replace the NAT64 one and swallow the traffic.
+func nat64Routed(c *Config) map[natHostRoute]bool {
+	out := map[natHostRoute]bool{}
+	plans, _ := planNAT64(c)
+	for _, p := range plans {
+		for _, m := range p.Static {
+			out[natHostRoute{m[1].String(), p.VRF}] = true
+		}
+	}
+	return out
+}
+
 // ---------------------------------------------------------------------------
 // runtime
 

@@ -14,7 +14,7 @@ for mode in plain vrf; do
     --entrypoint sh bgplab-gorouter -s $mode 2>/dev/null < inside.sh)
   echo "$out"
   pass=$((pass + $(echo "$out" | grep -c '  PASS'))); fail=$((fail + $(echo "$out" | grep -c '  FAIL')))
-  want=31; [ "$mode" = vrf ] && want=32
+  want=30; [ "$mode" = vrf ] && want=31
   check "$mode: all the NAT64 checks ran" [ "$(echo "$out" | grep -c 'PASS\|FAIL')" = $want ]
 done
 echo; echo "passed: $pass  failed: $fail"

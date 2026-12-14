@@ -61,8 +61,12 @@ Defaults and rules:
   forbids it: 10/8, 172.16/12, 192.168/16, 100.64/10, 169.254/16 and the other
   non-global ranges are dropped in both directions. To reach private IPv4 hosts, use a
   network-specific prefix such as `64:ff9b:1::/96` (RFC 8215) or one from your own space.
-  An ICMP error that a router with a private address sends is dropped too, so under
-  the well-known prefix `traceroute` shows `*` for those hops.
+  ICMP errors are the exception: an error from a router with a private address (such
+  as the NAT64 router itself reporting *fragmentation needed* for a narrow uplink) is
+  translated with that address embedded in the prefix (RFC 6791 leaves the choice to
+  the operator). Without that, path MTU discovery would break, and `traceroute` would
+  show `*` for private hops. Loopback, multicast and internal-range sources are still
+  dropped.
 - **Addresses the router answers ARP for:** pool addresses and static IPv4 addresses that
   fall in the subnet of a `nat64 enable` interface. It does this as for `ip nat`, with a
   host route on the `bgprouter-nat` device. Other pool and static addresses must be
@@ -250,7 +254,9 @@ bytes larger and 8 more with a fragment header, still fits the device's 1500. Th
 sends *fragmentation needed* for larger IPv4 packets with DF set, and fragments the
 others. The translator turns the IPv6 side's *packet too big* into *fragmentation
 needed* and back. It sets DF on IPv4 packets larger than 1260 bytes that were not
-fragments (RFC 7915).
+fragments (RFC 7915). A large `ping` is a poor test of this: the host learns the
+smaller MTU, then fragments its echo requests, and fragmented ICMP is not translated.
+Check `ip -6 route get` on the host for the learned MTU, or use TCP.
 
 **Firewall.** In table `inet bgprouter` the forward chain accepts IPv6 from the `nat64
 enable` interfaces into the device, IPv4 to the static addresses into the device, and

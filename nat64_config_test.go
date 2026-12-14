@@ -292,6 +292,43 @@ nat64 v6v4 static 2001:db8:1::81 192.0.2.81
 	}
 }
 
+// A static NAT64 address is routed into the NAT64 device. Proxy ARP for it must not
+// add the NAT dummy host route, which would replace that route; pool addresses
+// still get one. A dummy route left from an earlier configuration is removed.
+func TestNAT64ProxyARPLeavesStaticRoutesAlone(t *testing.T) {
+	c := nat64Config(t, nat64Base+`ipv6 access-list L
+ permit ipv6 any any
+!
+nat64 prefix stateful 64:ff9b::/96
+nat64 v4 pool P 203.0.113.50 203.0.113.50
+nat64 v6v4 list L pool P overload
+nat64 v6v4 static 2001:db8:1::80 203.0.113.80
+`)
+	var cmds []string
+	oldIP, oldARP, oldRoutes := runIP, proxyARP, natRoutes
+	t.Cleanup(func() { runIP, proxyARP, natRoutes = oldIP, oldARP, oldRoutes })
+	proxyARP = map[string]string{}
+	natRoutes = map[natHostRoute]bool{{"203.0.113.80", ""}: true} // from before
+	runIP = func(args ...string) error { cmds = append(cmds, strings.Join(args, " ")); return nil }
+	syncProxyARP(c)
+	for _, want := range []string{
+		"route replace 203.0.113.50/32 dev bgprouter-nat",
+		"neigh replace proxy 203.0.113.50 dev eth0",
+		"neigh replace proxy 203.0.113.80 dev eth0",
+		"route del 203.0.113.80/32 dev bgprouter-nat",
+	} {
+		if !slices.Contains(cmds, want) {
+			t.Errorf("missing %q in %q", want, cmds)
+		}
+	}
+	if slices.Contains(cmds, "route replace 203.0.113.80/32 dev bgprouter-nat") {
+		t.Errorf("dummy route for a static NAT64 address: %q", cmds)
+	}
+	if natRoutes[natHostRoute{"203.0.113.80", ""}] {
+		t.Error("stale dummy route still tracked")
+	}
+}
+
 func TestNAT64InternalRangeOverlap(t *testing.T) {
 	text := "router-id 192.0.2.1\ninterface eth0\n ip address 198.18.5.1/24\n nat64 enable\n!\nnat64 prefix stateful 64:ff9b::/96\nnat64 v6v4 static 2001:db8::1 203.0.113.9\n"
 	if _, err := parseIOS(text); err == nil || !strings.Contains(err.Error(), "internal range") {
