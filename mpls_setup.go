@@ -42,6 +42,8 @@ func (r *Router) startMPLS(cfg *Config) (func(), error) {
 		if dp, err = newMPLSDataplane(); err != nil {
 			return nil, fmt.Errorf("mpls dataplane: %w", err)
 		}
+		// every backend programs the kernel's table through the mirror
+		dp = r.mfwd.setLinux(dp)
 		ttl := "1"
 		if mc.NoPropagateTTL {
 			ttl = "0"
@@ -92,7 +94,7 @@ func (r *Router) startMPLS(cfg *Config) (func(), error) {
 			stopTTL = stopResponder
 		}
 	}
-	return func() { stopTTL(); stop() }, nil
+	return func() { stopTTL(); stop(); r.mfwd.setLinux(nil) }, nil
 }
 
 // mplsStatus is LDP's status with the VPN labels of the VRFs added.

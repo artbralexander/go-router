@@ -39,6 +39,7 @@ type Router struct {
 	rstp    *RSTP
 	evpn    *EVPN
 	ldp     *LDP
+	mfwd    *mplsFwd // the label table and the forwarding backend
 	// ICMP time exceeded sent for labelled packets
 	ttlReplies atomic.Uint64
 	vrfs       *VRFs
@@ -296,7 +297,7 @@ func startRouter(ctx context.Context, cfg *Config, cfgPath string, strict bool) 
 		}
 	}
 	r := &Router{cfg: cfg, mrib: newMainRIB(fib), started: time.Now(), cfgPath: cfgPath, reload: make(chan struct{}, 1),
-		super: newSupervisor(strict), st: newUnitState()}
+		super: newSupervisor(strict), st: newUnitState(), mfwd: newMPLSFwd()}
 	var cancel context.CancelFunc
 	r.ctx, cancel = context.WithCancel(ctx)
 	r.cancel = cancel
@@ -304,6 +305,11 @@ func startRouter(ctx context.Context, cfg *Config, cfgPath string, strict bool) 
 	r.wg.Add(1)
 	go func() { defer r.wg.Done(); r.mrib.runConnected(r.ctx.Done()) }()
 	// tunnels an earlier process left behind would stop new ones from being created
+	if runtime.GOOS == "linux" && *cfg.InstallRoutes {
+		// a fast path an earlier process left attached would forward with its old
+		// labels; the mpls-forwarding unit attaches a new one if configured
+		mplsAccelCleanup(nil)
+	}
 	if runtime.GOOS == "linux" {
 		if err := cleanGRE(execRunner); err != nil {
 			slog.Warn("GRE cleanup", "err", err)
@@ -662,6 +668,13 @@ func (r *Router) apiHandler() http.Handler {
 			return
 		}
 		js(w, r.pim.Status())
+	})
+	mux.HandleFunc("/api/mpls/forwarding", func(w http.ResponseWriter, req *http.Request) {
+		if r.config().MPLS == nil {
+			http.Error(w, "mpls not configured", 404)
+			return
+		}
+		js(w, r.mfwd.Status(req.URL.Query().Get("labels") != ""))
 	})
 	mux.HandleFunc("/api/mpls", func(w http.ResponseWriter, _ *http.Request) {
 		if r.ldp == nil {

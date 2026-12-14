@@ -227,10 +227,10 @@ func (r *Router) startVRF(uname, name string, c *Config) (err error) {
 	}
 	if mpls && p.vpn {
 		label := p.label
-		if err := mplsPopToVRF(label, idx, true); err != nil {
+		if err := r.mfwd.popToVRF(label, idx, name, true); err != nil {
 			m.log.Warn("mpls label", "vrf", name, "label", label, "err", err)
 		}
-		r.onStop(uname, func() { _ = mplsPopToVRF(label, idx, false) })
+		r.onStop(uname, func() { _ = r.mfwd.popToVRF(label, idx, name, false) })
 	}
 	if r.ldp != nil {
 		r.ldp.reserve(p.label)
