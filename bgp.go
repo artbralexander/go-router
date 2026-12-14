@@ -382,7 +382,7 @@ func (p *Peer) watchBFD() func() {
 	if b == nil || !p.cfg.BFD {
 		return nil
 	}
-	local, _ := netip.ParseAddr(p.cfg.LocalAddress)
+	local, _ := sourceAddr(p.cfg.LocalAddress, p.addr)
 	// FRR runs BFD multihop for iBGP, ebgp-multihop and GTSM neighbors.
 	multi := p.ibgp || p.cfg.EBGPMultihop > 1 || p.cfg.TTLSecurity > 0
 	if multi && !local.IsValid() {
@@ -417,8 +417,14 @@ func (p *Peer) run(ctx context.Context) {
 		if idle && !p.cfg.Passive && !p.quiet() && (!p.cfg.overlay() || p.bgp.mesh.canDial(p.addr, 0)) {
 			p.setState("Connect")
 			d := net.Dialer{Timeout: 5 * time.Second}
-			if la, err := netip.ParseAddr(p.cfg.LocalAddress); err == nil {
-				d.LocalAddr = &net.TCPAddr{IP: la.AsSlice()}
+			// resolved on every attempt: the interface's address may change
+			var la netip.Addr
+			var sourceErr error
+			if !p.cfg.overlay() {
+				la, sourceErr = sourceAddr(p.cfg.LocalAddress, p.addr)
+			}
+			if la.IsValid() {
+				d.LocalAddr = &net.TCPAddr{IP: la.AsSlice(), Zone: la.Zone()}
 			}
 			ttl, minTTL := bgpTTLs(&p.cfg)
 			device := p.bgp.vrf
@@ -427,7 +433,11 @@ func (p *Peer) run(ctx context.Context) {
 				d.LocalAddr = &net.TCPAddr{IP: p.bgp.mesh.id.AsSlice()}
 			}
 			d.Control = bgpDialControl(device, p.addr, p.cfg.Password, ttl, minTTL)
-			conn, err := d.DialContext(ctx, "tcp", netip.AddrPortFrom(p.addr, uint16(p.cfg.Port)).String())
+			var conn net.Conn
+			err := sourceErr // never fall back to another source address
+			if err == nil {
+				conn, err = d.DialContext(ctx, "tcp", netip.AddrPortFrom(p.addr, uint16(p.cfg.Port)).String())
+			}
 			if err == nil {
 				go p.handleConn(conn, true)
 			} else {

@@ -14,6 +14,7 @@ import (
 //	po3        Port-channel3          (Po3)
 //	vlan10     Vlan10
 //
+// Loopback interfaces are "LoopbackN" under both schemes (lo0, loopback0).
 // Other names (lan0, wan, lo, p1) are left alone.
 
 const (
@@ -25,6 +26,9 @@ var (
 	ciscoGigRE  = regexp.MustCompile(`(?i)\b(?:gigabitethernet|gig|gi|g)0/0/(\d+)(\.\d+)?\b`)
 	ciscoPoRE   = regexp.MustCompile(`(?i)\b(?:port-channel|po)(\d+)(\.\d+)?\b`)
 	ciscoVlanRE = regexp.MustCompile(`(?i)\bvlan(\d+)\b`)
+	ciscoLoRE   = regexp.MustCompile(`(?i)\b(?:loopback|lo)(\d+)\b`)
+	// IOS also takes "interface loopback 0", where a name is expected
+	spacedLoRE  = regexp.MustCompile(`(?i)\b((?:int[a-z]*|update-source|source) +)loopback +(\d+)\b`)
 	linuxEthRE  = regexp.MustCompile(`\beth(\d+)(\.\d+)?\b`)
 	linuxPoRE   = regexp.MustCompile(`\bpo(\d+)(\.\d+)?\b`)
 	linuxVlanRE = regexp.MustCompile(`\bvlan(\d+)\b`)
@@ -35,9 +39,12 @@ var (
 	subIfaceRE = regexp.MustCompile(`^([a-z][a-z0-9_-]*[0-9])\.([0-9]{1,4})$`)
 )
 
+func joinLoopback(line string) string { return spacedLoRE.ReplaceAllString(line, "${1}Loopback$2") }
+
 // linuxName turns any accepted spelling of an interface name into the kernel's.
 func linuxName(s string) string {
 	s = ciscoGigRE.ReplaceAllString(s, "eth$1$2")
+	s = ciscoLoRE.ReplaceAllString(s, "Loopback$1")
 	s = ciscoPoRE.ReplaceAllString(s, "po$1$2")
 	return ciscoVlanRE.ReplaceAllString(s, "vlan$1")
 }
@@ -71,7 +78,7 @@ func mapIfaceText(text string, f func(string) string) string {
 			strings.HasPrefix(strings.TrimSpace(l), "public-key ") {
 			continue
 		}
-		lines[i] = f(head) + tail
+		lines[i] = f(joinLoopback(head)) + tail
 	}
 	return strings.Join(lines, "\n")
 }

@@ -148,9 +148,6 @@ func (bg *BGPConfig) checkPeerRole(w string, n NeighborConfig) error {
 	if n.meshPeer() && n.RemoteAS == bg.ASN {
 		return fmt.Errorf("%s: mesh sessions need eBGP", w)
 	}
-	if n.LocalAddress == "Loopback0" && !n.WGOverlay {
-		return fmt.Errorf("%s: Loopback0 needs transport overlay", w)
-	}
 	if n.RRClient && n.RemoteAS != bg.ASN {
 		return fmt.Errorf("%s: route-reflector-client needs an iBGP neighbor", w)
 	}

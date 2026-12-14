@@ -17,6 +17,7 @@ import (
 	"strings"
 	"text/tabwriter"
 	"time"
+	"unicode"
 )
 
 // ============================================================================
@@ -137,6 +138,10 @@ func (c *cliCtx) now() time.Time {
 // paramValid checks a token against a parameter placeholder.
 func paramValid(word, tok string) bool {
 	switch word {
+	case "IFNAME":
+		// an interface name, never something that could be a mistyped address
+		_, err := netip.ParseAddr(tok)
+		return err != nil && strings.IndexFunc(tok, unicode.IsLetter) >= 0 && validIfname(tok) == nil
 	case "A.B.C.D":
 		a, err := netip.ParseAddr(tok)
 		return err == nil && a.Is4()

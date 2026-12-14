@@ -728,6 +728,9 @@ func buildIOSGrammar() map[string]*cliNode {
 		kw("interface", "Select an interface to configure",
 			interfaceParam("Interface name (or an address to select the interface owning it)").enter(modeIf).set(func(b *iosB, t []string) error {
 				b.iface = t[1]
+				if loopbackRE.MatchString(b.iface) {
+					b.ifConf(b.iface) // the block alone creates the interface
+				}
 				return nil
 			})),
 		kw("router", "Enable a routing process",
@@ -1200,7 +1203,7 @@ func buildIOSGrammar() map[string]*cliNode {
 				kw("connection-mode", "Specify passive or active connection",
 					kw("passive", "Don't initiate connections").set(nb(func(n *NeighborConfig, _ []string) error { n.Passive = true; return nil })))),
 			kw("update-source", "Source address of BGP sessions",
-				kw("Loopback0", "Mesh site loopback").set(nb(func(n *NeighborConfig, _ []string) error { n.LocalAddress = "Loopback0"; return nil })),
+				interfaceNameParam("Interface whose address is used").set(nb(func(n *NeighborConfig, t []string) error { n.LocalAddress = t[3]; return nil })),
 				param("A.B.C.D", "Local address").set(nb(func(n *NeighborConfig, t []string) error { n.LocalAddress = t[3]; return nil })),
 				param("X:X::X", "Local address").set(nb(func(n *NeighborConfig, t []string) error { n.LocalAddress = t[3]; return nil }))),
 			kw("next-hop-self", "Disable the next hop calculation for this neighbor").set(nb(func(n *NeighborConfig, _ []string) error {

@@ -115,7 +115,7 @@ const formForward = p => !!p.proto && !p.global;
 async function loadSetup() {
   const [c, ifs] = await Promise.all([loadConfig(), tryApi("/api/interfaces")]);
   ifaces = ifs || ifaces;
-  const f = $("#setup"), names = ifaces.filter(i => i.name !== "lo").map(i => i.name);
+  const f = $("#setup"), names = ifaces.filter(i => !/^(lo|Loopback\d+)$/.test(i.name)).map(i => i.name);
   const wan = c.wan || {}, firstDhcp = (c.dhcp?.interfaces || [])[0] || {};
   const lanIf = firstDhcp.name || c.firewall?.lan?.[0] || c.ra?.interfaces?.[0]?.name || names.find(n => n !== wan.interface) || "";
   const opts = sel => [""].concat(names).map(n => `<option${n === sel ? " selected" : ""} value="${esc(n)}">${esc(n || "— none —")}</option>`).join("");

@@ -78,7 +78,7 @@ interface eth1
 
 func TestCLIInterfaceValidation(t *testing.T) {
 	e := newE2ERig(t, "router-id 1.1.1.1\n")
-	for _, name := range []string{"typo", "eth999", "Gi0/0/88", "eth9.2", "eth1.0", "eth1.4095", "vlan4095", "vlan0", "eth0.1.2", "eth1.042", "po0", "po10000", "bg0", "Loopback0", "2001:db8::77"} {
+	for _, name := range []string{"typo", "eth999", "Gi0/0/88", "eth9.2", "eth1.0", "eth1.4095", "vlan4095", "vlan0", "eth0.1.2", "eth1.042", "po0", "po10000", "bg0", "Loopback01", "2001:db8::77"} {
 		got := e.session(t, "interface "+name, "description bogus", "end")
 		if !strings.Contains(got, "Invalid interface") || strings.Contains(e.r.runningIOS(), "bogus") {
 			t.Errorf("%s: %s", name, got)
