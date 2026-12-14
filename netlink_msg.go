@@ -130,7 +130,7 @@ func routeMsg(typ uint16, r *Route, table uint32) []byte {
 			return rtattr(body, rtaMultipath, multipathNHs(r))
 		} else {
 			if nh.IsValid() {
-				body = rtattr(body, rtaGateway, nh.AsSlice())
+				body = gatewayAttr(body, r.Prefix.Addr(), nh)
 			}
 			if r.Ifindex > 0 {
 				body = rtattr(body, rtaOif, nlU32(uint32(r.Ifindex)))
@@ -142,6 +142,15 @@ func routeMsg(typ uint16, r *Route, table uint32) []byte {
 		}
 	}
 	return body
+}
+
+// gatewayAttr appends the next hop of a route to dst. An IPv4 destination with
+// an IPv6 gateway (RFC 8950) needs RTA_VIA, which names the address family.
+func gatewayAttr(b []byte, dst, gw netip.Addr) []byte {
+	if dst.Is4() && gw.Is6() {
+		return rtattr(b, rtaVia, append(binary.NativeEndian.AppendUint16(nil, afINET6), gw.AsSlice()...))
+	}
+	return rtattr(b, rtaGateway, gw.AsSlice())
 }
 
 // mplsRouteMsg builds "label L: pop and look up in the VRF device" (AF_MPLS).
@@ -164,7 +173,7 @@ func multipathNHs(r *Route) []byte {
 		if r.Prefix.Addr().Is6() && gw.Is4() {
 			gw = netip.AddrFrom16(gw.As16())
 		}
-		attrs := rtattr(nil, rtaGateway, gw.AsSlice())
+		attrs := gatewayAttr(nil, r.Prefix.Addr(), gw)
 		if len(p.Labels) > 0 {
 			attrs = rtattr(attrs, rtaEncapType, binary.NativeEndian.AppendUint16(nil, lwtunnelEncapMPLS))
 			attrs = rtattr(attrs, rtaEncap|nlaFNested, rtattr(nil, mplsIPTunnelDst, mplsLabelStack(p.Labels)))

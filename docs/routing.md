@@ -138,6 +138,13 @@ sourced multicast route in the lab, so that direction is covered by unit tests o
   or matches nothing (non-exist-map) among the best IPv4/IPv6 unicast routes. Other routes
   are unaffected. The condition is re-evaluated one second after the table changes (FRR
   polls every 60 s) and when the session comes up. Verified against FRR in `lab/condadv`.
+- **capability extended-nexthop:** IPv4 routes with IPv6 next hops (RFC 8950), for a
+  session over IPv6 between links that may have no IPv4 addresses. Both ends must offer
+  it (FRR: `neighbor X capability extended-nexthop`). The kernel route is `ip route
+  PREFIX via inet6 ADDRESS`, which needs Linux 5.2 or later. A neighbor without the
+  capability is sent our IPv4 address in place of an IPv6 next hop, and if we have none
+  on that session it is sent nothing. Unlike FRR it is never turned on by itself for
+  link-local neighbors.
 - **next-hop-unchanged**, **shutdown**, **timers KEEPALIVE HOLD** (per neighbor),
   **disable-connected-check**: as in FRR.
 - **password:** TCP MD5 signatures (RFC 2385). The key is set on the outgoing socket

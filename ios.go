@@ -1279,6 +1279,11 @@ func buildIOSGrammar() map[string]*cliNode {
 					kw("profile", "BFD profile", param("WORD", "Profile name").set(nb(func(n *NeighborConfig, t []string) error { n.BFD, n.BFDProfile = true, t[5]; return nil }))),
 				).set(nb(func(n *NeighborConfig, _ []string) error { n.BFD = true; return nil }))),
 			kw("graceful-restart-disable", "Disable the graceful restart capability toward this neighbor").set(nb(func(n *NeighborConfig, _ []string) error { n.GracefulRestartDisable = true; return nil })),
+			kw("capability", "Advertise capability to the peer",
+				kw("extended-nexthop", "IPv4 routes with IPv6 next hops (RFC 8950)").set(nb(func(n *NeighborConfig, _ []string) error {
+					n.ExtendedNextHop = true
+					return nil
+				}))),
 			kw("disable-connected-check", "One-hop away EBGP peer using loopback address").set(nb(func(n *NeighborConfig, _ []string) error { n.DisableConnectedCheck = true; return nil })),
 			kw("password", "Set a password",
 				param("WORD", "The password").set(nb(func(n *NeighborConfig, t []string) error { n.Password = t[3]; return nil }))),
@@ -3408,6 +3413,9 @@ func renderNeighborOptions(w func(int, string, ...any), n NeighborConfig) {
 	}
 	if n.TTLSecurity > 0 {
 		w(1, "neighbor %s ttl-security hops %d", n.Address, n.TTLSecurity)
+	}
+	if n.ExtendedNextHop {
+		w(1, "neighbor %s capability extended-nexthop", n.Address)
 	}
 	if n.DisableConnectedCheck {
 		w(1, "neighbor %s disable-connected-check", n.Address)

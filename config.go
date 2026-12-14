@@ -215,6 +215,9 @@ type NeighborConfig struct {
 	AddPath string `json:"addpath,omitempty"`
 	// SendLargeASPath etc. are not needed. DisableConnectedCheck allows eBGP over non-connected hops.
 	DisableConnectedCheck bool `json:"disable_connected_check,omitempty"`
+	// ExtendedNextHop advertises IPv4 routes with IPv6 next hops (RFC 8950)
+	// on an IPv6 session, when the neighbor offers the same.
+	ExtendedNextHop bool `json:"capability_extended_nexthop,omitempty"`
 	// GracefulRestartDisable turns off graceful restart toward this neighbor.
 	GracefulRestartDisable bool `json:"graceful_restart_disable,omitempty"`
 }

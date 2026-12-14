@@ -157,7 +157,7 @@ func (b *BGP) exportAdd(s *session, n nlri) {
 		}
 	}
 	for _, p := range send {
-		if n.Fam == famIPv4 {
+		if n.Fam == famIPv4 && !p.a.NextHop.Is6() {
 			s.enqueue(encodeUpdate(&bgpUpdateMsg{Attrs: p.a, NLRI: []netip.Prefix{n.Prefix}, NLRIIDs: []uint32{p.id}}, s.as4))
 		} else {
 			s.enqueue(encodeMPUpdateAP(n.Fam, p.a, []nlri{n}, []uint32{p.id}, nil, nil, s.as4, func(nlri) []byte { return nil }))
