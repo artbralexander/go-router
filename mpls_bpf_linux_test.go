@@ -14,6 +14,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"syscall"
 	"testing"
 )
 
@@ -32,6 +33,19 @@ func newMPLSKernelRig(t *testing.T) *mplsKernelRig {
 	}
 	if _, err := exec.LookPath("ip"); err != nil {
 		t.Skip("needs iproute2")
+	}
+	// root without privileges (the image build): no eBPF, no devices, no sysctls
+	fd, err := bpfMapNew(bpfMapArray, 4, 4, 1)
+	if err != nil {
+		t.Skipf("no eBPF maps here: %v", err)
+	}
+	syscall.Close(fd)
+	if err := exec.Command("ip", "link", "add", "mkprobe", "type", "dummy").Run(); err != nil {
+		t.Skip("cannot create network devices here (run in a privileged container)")
+	}
+	_ = exec.Command("ip", "link", "del", "mkprobe").Run()
+	if err := os.WriteFile("/proc/sys/net/ipv4/ip_forward", []byte("1"), 0o644); err != nil {
+		t.Skipf("cannot set sysctls here: %v", err)
 	}
 	r := &mplsKernelRig{t: t, idx: map[string]int{}, mac: map[string][]byte{}, nbr: map[string][]byte{}}
 	sh := func(cmd string) {
