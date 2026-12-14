@@ -26,6 +26,7 @@ import (
 	"syscall"
 	"testing"
 	"time"
+	"unsafe"
 )
 
 type dpRig struct {
@@ -87,9 +88,12 @@ func newDPRig(t testing.TB, queues int, needMPLS bool) *dpRig {
 		dpSh(t, "sysctl -qw net.mpls.platform_labels=1048575 net.mpls.conf.d0.input=1 net.mpls.ip_ttl_propagate=1")
 	}
 	// the generator's frames and the fast path's redirects need NAPI on the
-	// receiving veths
+	// receiving veths: without it, a veth with no XDP program drops what
+	// another device redirects to it
 	for _, d := range []string{"d0", "s1", "s3"} {
-		_ = exec.Command("ethtool", "-K", d, "gro", "on").Run()
+		if err := setGRO(d, true); err != nil {
+			t.Fatalf("enable GRO on %s: %v", d, err)
+		}
 	}
 	t.Cleanup(func() {
 		for _, d := range []string{"g0", "d1", "d3", "dpv"} {
@@ -518,4 +522,41 @@ func TestMPLSDataplaneFailures(t *testing.T) {
 	if out, _ := exec.Command("tc", "filter", "show", "dev", "d0", "ingress").CombinedOutput(); bytes.Contains(out, []byte("bgpr_mpls")) {
 		t.Errorf("tc filter left: %s", out)
 	}
+}
+
+// setGRO switches generic receive offload with the ethtool ioctl, so that the
+// rig needs no ethtool binary (the router image has none), and reads it back.
+func setGRO(dev string, on bool) error {
+	const siocEthtool, ethtoolGGRO, ethtoolSGRO = 0x8946, 0x2b, 0x2c
+	fd, err := syscall.Socket(syscall.AF_INET, syscall.SOCK_DGRAM, 0)
+	if err != nil {
+		return err
+	}
+	defer syscall.Close(fd)
+	call := func(cmd, data uint32) (uint32, error) {
+		val := [2]uint32{cmd, data}
+		var ifr [40]byte
+		copy(ifr[:15], dev)
+		*(*unsafe.Pointer)(unsafe.Pointer(&ifr[16])) = unsafe.Pointer(&val)
+		_, _, e := syscall.Syscall(syscall.SYS_IOCTL, uintptr(fd), siocEthtool, uintptr(unsafe.Pointer(&ifr)))
+		if e != 0 {
+			return 0, e
+		}
+		return val[1], nil
+	}
+	want := uint32(0)
+	if on {
+		want = 1
+	}
+	if _, err := call(ethtoolSGRO, want); err != nil {
+		return err
+	}
+	got, err := call(ethtoolGGRO, 0)
+	if err != nil {
+		return err
+	}
+	if got != want {
+		return fmt.Errorf("GRO is %d after setting %d", got, want)
+	}
+	return nil
 }

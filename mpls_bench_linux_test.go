@@ -533,6 +533,10 @@ func (b *benchRig) run(c benchCase, dur time.Duration) benchResult {
 	}
 	s0, s1 := generate(dur, 64, c.cores)
 	r := benchResult{benchCase: c, sent: s1.gen - s0.gen, got: s1.pkts - s0.pkts, bytes: s1.bytes - s0.bytes, secs: s1.t.Sub(s0.t).Seconds()}
+	if r.got == 0 {
+		// a rate of zero is a broken rig, not a result
+		t.Errorf("%s %s %dB: nothing reached the sink (%d frames generated); %s", c.backend, c.op, c.size, r.sent, benchDevStats())
+	}
 	if r.got > 0 {
 		r.cpuNS = float64(s1.busy-s0.busy) / float64(r.got)
 	}
@@ -585,6 +589,21 @@ func (r benchResult) row() string {
 
 const benchHeader = "| backend | op | frame B | LFIB | labels | labels used | cores | Mpps | Gbit/s | loss % | CPU ns/pkt | prog ns | latency µs p50 / p99 | accelerated | punted |\n|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"
 
+// benchDevStats gives the veths' packet and drop counters, for a run that
+// delivered nothing.
+func benchDevStats() string {
+	var s strings.Builder
+	for _, d := range []string{"g0", "d0", "d1", "s1", "d3", "s3"} {
+		fmt.Fprintf(&s, "%s:", d)
+		for _, k := range []string{"rx_packets", "rx_dropped", "tx_packets", "tx_dropped"} {
+			v, _ := os.ReadFile("/sys/class/net/" + d + "/statistics/" + k)
+			fmt.Fprintf(&s, " %s=%s", k, strings.TrimSpace(string(v)))
+		}
+		s.WriteString("; ")
+	}
+	return s.String()
+}
+
 func benchEnv() string {
 	var s strings.Builder
 	sh := func(c string) string {
@@ -594,7 +613,7 @@ func benchEnv() string {
 	fmt.Fprintf(&s, "- kernel: `%s`\n", sh("uname -srm"))
 	fmt.Fprintf(&s, "- CPU: %s, %d CPUs online\n", sh("grep -m1 'model name' /proc/cpuinfo | cut -d: -f2"), runtime.NumCPU())
 	fmt.Fprintf(&s, "- virtualisation: %s\n", sh("cat /sys/class/dmi/id/product_name 2>/dev/null; grep -m1 -o hypervisor /proc/cpuinfo"))
-	fmt.Fprintf(&s, "- devices: veth (driver `%s`), GRO on d0, s1 and s3; MTU 1500\n", sh("ethtool -i d0 2>/dev/null | head -1 | cut -d' ' -f2"))
+	fmt.Fprintf(&s, "- devices: veth pairs, GRO on d0, s1 and s3 (set and read back by the rig); MTU 1500\n")
 	fmt.Fprintf(&s, "- BPF JIT: %s, MPLS in the kernel: %v\n", sh("cat /proc/sys/net/core/bpf_jit_enable 2>/dev/null || echo 'always on (no sysctl)'"), mplsAvailable())
 	return s.String()
 }

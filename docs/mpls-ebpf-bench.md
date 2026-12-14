@@ -7,6 +7,11 @@ extrapolated. **No physical NIC was available.** All runs use veth pairs on virt
 machines, so they say nothing direct about native XDP on hardware drivers. They compare
 the code paths with each other on the same machine.
 
+There are three environments. **C is the reference**: the router's own VM image on
+Hyper-V, with kernel MPLS and a CPU that is virtualised by the hardware, not emulated.
+A has no kernel MPLS, and B emulates the CPU, so their numbers are kept as a check: B
+agreed with C on which backend is faster in every case.
+
 ## Method
 
 ```
@@ -204,6 +209,90 @@ so we report no figure for it. The fast path maps took 19 MB of memlock here, fo
 131 072-entry capacity that took 57 MB on 6.6: newer kernels charge the hash map only for
 the entries in use.
 
+## Environment C: the router VM on Hyper-V, with kernel MPLS (reference)
+
+- The router's VM image (`bgprouter.vhdx`, Linux 6.12.120-0-lts with `mpls_router`) in a
+  Hyper-V generation 1 VM on the same host as environment A: AMD Ryzen 7 5800X, 10 vCPUs,
+  2 GiB. Hardware virtualisation, so the rates are real for this host.
+- Full benchmark: 3 runs of 2 s per row, up to 8 generator cores.
+- Run: `.\lab\mpls\hyperv-bench.ps1` (it asks for elevation). It also ran the
+  equivalence tests in this VM, which passed.
+
+| Case | linux (kernel MPLS) | XDP native | XDP generic | tc | kernel IPv4 (ref.) | XDP drop (ref.) |
+|---|---|---|---|---|---|---|
+| swap, 64 B | 1.128 Mpps | **1.879** | 1.041 | 0.876 | 0.675 | 3.930 |
+| swap, 512 B | 1.086 | **1.933** | 1.035 | 0.872 | 0.643 | 3.950 |
+| swap, 1500 B | 1.126 (13.5 Gbit/s) | **1.893** (22.7 Gbit/s) | 1.019 | 0.889 | 0.661 | 3.990 |
+| swap, 1 000 labels used evenly, 64 B | 1.109 | **1.894** | 1.030 | 0.889 | | |
+| swap, 10 000 labels used evenly | 0.986 | **1.529** | 0.871 | 0.470 | | |
+| swap, 100 000 labels used evenly | 1.060 | **1.513** | 0.890 | 0.777 | | |
+| swap, 3-label stack, 128 B | 1.092 | **1.896** | 0.849 | 0.884 | | |
+| swap to 2 labels (push), 128 B | 0.890 | **1.858** | 0.815 | 0.716 | | |
+| PHP, last label, 128 B | 1.063 | **1.787** | 0.955 | 0.939 (kernel) | | |
+| VPN pop into a VRF, 128 B | 0.509 | **1.791** | 1.110 | 0.604 (kernel) | | |
+
+Frame size makes no difference to any backend: the cost is per packet. Estimated
+forwarding cost per packet (CPU ns/pkt minus the drop row, swap, 64 B): **linux ≈ 630 ns,
+XDP native ≈ 280, XDP generic ≈ 710, tc ≈ 900**, kernel IPv4 ≈ 1 240. The fast path
+program itself runs for about 175 ns (`prog ns`), about 145 ns more than a bare redirect.
+Latency with one frame in flight (p50 / p99): native 0.8 / 1.3 µs, linux 1.2 / 2.0, generic
+1.3 / 2.0, tc 1.6 / 2.4, IPv4 2.0 / 3.1.
+
+Cores (swap, 64 B, 1 000 labels; loss is generated minus forwarded):
+
+| Cores | linux | XDP native | XDP generic | tc | kernel IPv4 |
+|---|---|---|---|---|---|
+| 1 | 0.898 Mpps | **1.827** | 0.994 | 0.717 | 0.634 |
+| 2 | 1.848 (0.7 % loss) | **3.718** | 1.877 | 1.625 | 1.114 |
+| 4 | 2.968 (24 %) | **7.095** | 2.940 (17 %) | 2.827 (6 %) | 2.249 |
+| 8 | 2.714 (61 %) | **12.473** (0 %) | 2.595 (59 %) | 2.581 (54 %) | 3.082 (23 %) |
+
+What this adds to environments A and B:
+
+- **The ranking is the same as in the emulated VM, and the ratios are close.** Native XDP
+  forwards 1.67 times the kernel's rate for a swap (B: 1.67), 1.68 times for PHP, 2.1
+  times for a push (B: 2.1) and 3.5 times for a VPN pop (B: 2.7). tc reaches 0.78 of the
+  kernel's rate for a swap, and generic XDP 0.92.
+- **Generic XDP beats the kernel only on VPN pops** (2.2 times): the kernel's path through
+  the VRF device is its slowest case, as in B.
+- **Only native XDP scales here.** Every path that builds a socket buffer stops at about
+  3 Mpps from 4 cores on and drops most of what it is offered at 8, while native XDP grows
+  almost linearly to 12.5 Mpps with no loss. In this rig the generator, the device under
+  test and the sink share each core, so the saturation point is the rig's as much as the
+  kernel's. The comparison between backends is the result, not the absolute ceiling.
+- **The kernel's label table does not care about its size**; it is a flat array indexed
+  by label. The fast path's hash map loses about 20 % when 10 000 or more labels are used
+  evenly (cache misses), and native XDP is then still 1.4 to 1.6 times the kernel. tc
+  measured 0.470 Mpps with a p99 latency of 30 µs at 10 000 labels, below its 100 000-label
+  rate; we did not find the cause, and report the number as measured.
+- **Run to run variation is about 20 %.** The one-core rows of the cores table were
+  measured later than the frame size table and came out lower for linux (0.898 against
+  1.128 Mpps) and tc. Compare backends inside one table.
+- Under tc, VPN pops handed to the kernel measured 0.604 Mpps against 0.509 for `linux`
+  alone. The handover cannot make the kernel faster; we take this as variation as well.
+
+Label table updates, 10 000 labels one at a time:
+
+| Backend | Total | p50 | p99 |
+|---|---|---|---|
+| linux (kernel only) | 106 ms | 5.9 µs | 48 µs |
+| tc | 138 ms | 8.9 µs | 62 µs |
+| XDP generic | 136 ms | 8.9 µs | 61 µs |
+| XDP native | 139 ms | 8.8 µs | 55 µs |
+
+The fast path adds about 3 µs per update to the kernel's netlink write. Its maps took
+38 MB of memlock here with 10 CPUs, against 19 MB in B with 4: the per-CPU counter maps
+grow with the number of CPUs.
+
+**A benchmark bug this run found.** The first run in this VM delivered nothing on every
+path through the kernel stack and still passed. The rig enabled GRO on the receiving veths
+with the `ethtool` binary, which the router image does not have; without GRO, a veth with
+no XDP program drops what is redirected to it. The rig now sets GRO through the ethtool
+ioctl and fails if it does not stick, and a run that delivers no packets now fails the
+benchmark with the devices' counters, instead of reporting a rate of zero. Only the test
+rig was affected: the router checks every 250 ms whether a veth's peer can receive
+redirected frames (netdev `xdp-features`) and otherwise hands the packet to the kernel.
+
 ## Correctness
 
 | Check | Result |
@@ -231,24 +320,31 @@ Problems these found and fixed during the work:
 ## Findings
 
 1. **Native XDP is the only backend that is faster than the kernel.** Against kernel
-   MPLS (emulated VM) it forwards 1.7 times the packets per core for swap and PHP, and
-   2.7 times for VPN pops. On the Hyper-V VM it needs about 400 ns per swap against about
-   1 170 ns for tc, and scales to 8 cores without loss.
-2. **tc and generic XDP are slower than the kernel's own MPLS forwarding.** In the VM
-   that has kernel MPLS (emulated CPU), the kernel switches labels at 0.21 Mpps per core,
-   generic XDP at 0.18 and tc at 0.15. Both pay for the socket buffer like the kernel and
-   run the program on top. On the Hyper-V VM they did beat the kernel's IPv4 forwarding,
-   but kernel MPLS is much cheaper than kernel IPv4, so that comparison does not carry
-   over.
+   MPLS on a hardware-virtualised CPU (environment C) it forwards 1.67 times the packets
+   per core for a swap (1.88 against 1.13 Mpps), 2.1 times for a push and 3.5 times for a
+   VPN pop. It costs about 280 ns per swap against about 630 ns for the kernel, and it
+   scales to 8 cores (12.5 Mpps) without loss, where the kernel paths stop at about
+   3 Mpps.
+2. **tc and generic XDP are slower than the kernel's own MPLS forwarding** for swap, push
+   and PHP: tc reaches 0.78 of the kernel's rate for a swap, generic XDP 0.92. Both pay
+   for the socket buffer like the kernel and run the program on top. Generic XDP is
+   faster only for VPN pops (2.2 times), because the kernel's path through the VRF device
+   is slow. The emulated VM (B) showed the same ranking; the WSL2 VM (A) could only
+   compare them with kernel IPv4, which is much slower than kernel MPLS.
 3. **tc cannot pop.** `bpf_skb_adjust_room` takes only IP packets, so PHP and VPN egress
    go to the kernel under tc. On a P router most traffic is swapped, so tc still covers
    it; on a PE it covers only transit.
 4. **Hardware XDP is untested.** veth's native XDP is not a NIC driver: no DMA, no
    descriptor rings, no `ndo_xdp_xmit` batching to hardware. The difference between XDP
    and the socket-buffer paths is usually larger on real NICs, but we did not measure it.
-5. **Correctness costs nothing measurable.** The "decide before write" structure (every
-   check before the first byte changes) and the punt path keep the program at about 270
-   ns, about 210 ns above a bare redirect.
+5. **Correctness costs little.** The "decide before write" structure (every check before
+   the first byte changes) and the punt path keep the program at about 175 ns per swap
+   (environment C), about 145 ns above a bare redirect.
+6. **Large label tables cost the fast path some of its lead.** With 10 000 or more labels
+   used evenly, the hash map loses about 20 %; the kernel's flat label array does not.
+   Native XDP stays 1.4 to 1.6 times the kernel.
+7. **Label updates stay cheap.** The fast path adds about 3 µs to each update's 6 µs
+   netlink write (p50), and a change applies to the next packet.
 
 ## Recommendations
 
@@ -258,13 +354,15 @@ Problems these found and fixed during the work:
   whose drivers support XDP, where the CPU limits the forwarding rate. P routers and
   PEs with much VPN traffic gain the most.
 - **Do not use `ebpf-tc`, or generic XDP, for performance.** They are slower than the
-  kernel. They remain useful only to test the fast path on a machine without native XDP.
+  kernel for label switching. Generic XDP is faster only for VPN pops, which is not
+  enough to recommend it: on a mixed PE it slows the transit traffic. Both remain useful
+  to test the fast path on a machine without native XDP.
 - `hybrid` falls back to tc where native XDP is missing, so on such interfaces it is
   slower than `linux`. Prefer per-interface settings: `ebpf-xdp` with `xdp-mode native`
   on the interfaces that support it, `linux` on the others.
 - Do not use native XDP on veth unless the peers have tx checksum offload off.
-- Before relying on it, run `lab/mpls/run.sh --bench` and the benchmark on the target
-  hardware: the numbers here are virtual.
+- Before relying on it, run the equivalence tests and the benchmark on the target
+  hardware: the numbers here come from veth pairs in VMs.
 
 ## Reproducing
 
@@ -272,10 +370,22 @@ Problems these found and fixed during the work:
 # environment A (needs root and Docker; no MPLS needed)
 docker run --rm --privileged -v "$PWD:/src" -w /src -e MPLS_DATAPLANE=1 -e MPLS_BENCH=1 \
   -e MPLS_BENCH_OUT=/src/bench.md golang:1.24-alpine \
-  sh -c 'apk add -q iproute2 ethtool && go test -count=1 -v -timeout 90m -run TestMPLSBench .'
+  sh -c 'apk add -q iproute2 && go test -count=1 -v -timeout 90m -run TestMPLSBench .'
 # environment B: the VM image with MPLS under QEMU; equivalence tests and a shorter benchmark
 bash lab/mpls/run.sh --bench          # report: vm/stage/mpls/bench.md
 ```
+
+```powershell
+# environment C: the VM image under Hyper-V; equivalence tests and the full benchmark
+.\lab\mpls\hyperv-bench.ps1 -Image vm\out\bgprouter.vhdx -Memory 2GB   # asks for elevation
+# report: vm/stage/mpls/bench-hyperv.md, console log: vm/stage/mpls-hyperv/console.log
+```
+
+The Hyper-V script builds the test binary and a data disk with Docker, then, elevated,
+creates the VM `bgprouter-mpls-bench` with no network adapter, drives its serial console
+through a named pipe, and deletes the VM when the run ends. `-Quick` runs the shorter
+benchmark; `-Cpus` sets the vCPUs (the benchmark uses up to 8 cores and one more for
+itself).
 
 `MPLS_BENCH_QUICK=1` runs fewer cases, and `MPLS_BENCH_REPS=N` changes the number of
 repetitions.
