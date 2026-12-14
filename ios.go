@@ -862,6 +862,11 @@ func buildIOSGrammar() map[string]*cliNode {
 					b.ifConf(b.iface).VRF = t[2]
 					return nil
 				}))),
+		kw("mtu", "Set the interface Maximum Transmission Unit (MTU)",
+			param("<68-9216>", "MTU size in bytes").set(func(b *iosB, t []string) error {
+				b.ifConf(b.iface).MTU = atoi(t[1])
+				return nil
+			})),
 		kw("description", "Interface specific description",
 			param("LINE", "Characters describing this interface").set(func(b *iosB, t []string) error {
 				b.ifConf(b.iface).Description = t[1]
@@ -2400,6 +2405,9 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 		}
 		if ic.Description != "" {
 			add(ic.Name, "description "+ic.Description)
+		}
+		if ic.MTU != 0 {
+			add(ic.Name, fmt.Sprintf("mtu %d", ic.MTU))
 		}
 		v4 := 0
 		for _, a := range ic.Addresses {

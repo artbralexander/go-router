@@ -107,7 +107,8 @@ wait_for 30 "h3 -> h2 (label stack swapped by us in transit)" "ns h3 ping -c2 -W
 wait_for 30 "h3 -> h2 IPv6" "ns h3 ping -6 -c2 -W2 fd00:2::10"
 capture "p1a p2a" mpls "ns h1 ping -c2 192.168.2.10" > /tmp/vpn.txt
 wait_for 1 "VPN packets carry two labels" "grep -qE 'MPLS \(label [0-9]+, [^)]*\)[[:space:]]*\(label 2000,' /tmp/vpn.txt"
-wait_for 10 "large packets cross the VPN (fragmented or PMTU)" "ns h1 ping -c2 -W3 -s 1472 192.168.2.10"
+wait_for 10 "core links have the configured mtu 1508" "[ \$(cat /sys/class/net/p1a/mtu) = 1508 ] && cli 'show running-config' | grep -q 'mtu 1508'"
+wait_for 10 "1500-byte packets cross the VPN unfragmented (two labels, DF set)" "ns h1 ping -M do -c2 -W3 -s 1472 192.168.2.10"
 wait_for 10 "TCP across the VPN" "(ns h2 sh -c 'echo hello | timeout 20 nc -l -p 5000' &) ; sleep 1; ns h1 sh -c 'echo | timeout 10 nc 192.168.2.10 5000' | grep -q hello"
 
 echo "== traceroute through labelled paths"

@@ -33,6 +33,12 @@ link - p2a none p2 to-pe1 10.1.2.2/24
 link - pe3a none pe3 to-pe1 10.1.3.2/24
 link p1 to-pe2 10.1.11.1/24 pe2 to-p1 10.1.11.2/24
 link p2 to-pe2 10.1.12.1/24 pe2 to-p2 10.1.12.2/24
+# A full-size tenant packet carries two labels across the core, so the core links take
+# 1508 bytes. bgprouter's side is "mtu 1508" in pe1.cfg.
+for x in "p1 to-pe1" "p2 to-pe1" "pe3 to-pe1" "p1 to-pe2" "pe2 to-p1" "p2 to-pe2" "pe2 to-p2"; do
+  set -- $x
+  ip netns exec $1 ip link set $2 mtu 1508
+done
 link - h1a none h1 eth0 192.168.1.10/24,fd00:1::10/64
 link pe2 to-h2 none h2 eth0 192.168.2.10/24,fd00:2::10/64
 link pe3 to-h3 none h3 eth0 192.168.3.10/24,fd00:3::10/64

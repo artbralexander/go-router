@@ -325,6 +325,7 @@ which breaks TCP MD5 on kernels that have MPTCP.
 | [wg_if.go](wg_if.go), [wg_if_api.go](wg_if_api.go), [cli_wg_if.go](cli_wg_if.go) | Plain WireGuard interfaces (`interface wgN`): model, validation, grammar, lifecycle, key and status API, `show wireguard` and `crypto key`. Uses the netlink client of the mesh with its own owner alias. Unlike GRE, the devices survive a reload and are updated in place. See [docs/wireguard.md](docs/wireguard.md); lab `lab/wireguard.sh`. |
 | [gre.go](gre.go), [gre_test.go](gre_test.go), [lab/gre.sh](lab/gre.sh) | GRE interface grammar, validation, Linux iproute2 lifecycle, unit and dual-stack traffic tests. |
 | [cli_scope.go](cli_scope.go) | Narrows a configuration mode's grammar to the interface type or BGP address family being configured. A new interface command may need an entry in `notInterface`. |
+| [mtu.go](mtu.go) | Interface `mtu`: validation, the keeper that sets and restores kernel MTUs and watches for late devices. PPPoE session MTUs come from `pppSessions`. Lab: `lab/mtu.sh`. |
 | [iface_names.go](iface_names.go) | Cisco/Linux interface name mapping at the text boundary (`parseIOS`/`renderIOS`, CLI JSON); dot1q subinterfaces `ethN.M`. |
 | [cli_interfaces.go](cli_interfaces.go) | Interface inventory and which ports are physical, Tab completion of names, checks on `interface` and `no interface`. Mark new grammar parameters that take an interface with `interfaceParam`. |
 | [lab/vrf-access.sh](lab/vrf-access.sh) | DHCP, GRE and PPPoE traffic across separate transport and service VRFs. |

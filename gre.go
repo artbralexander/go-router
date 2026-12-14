@@ -167,7 +167,11 @@ func startGRE(interfaces []InterfaceConf, run l2Runner) (func(), error) {
 		}
 	}
 	for _, ic := range tunnels {
-		if err := ic.GRE.create(ic.Name, run); err != nil {
+		g := *ic.GRE
+		if g.MTU == 0 {
+			g.MTU = ic.MTU
+		}
+		if err := g.create(ic.Name, run); err != nil {
 			stop()
 			return nil, err
 		}

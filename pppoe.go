@@ -24,6 +24,16 @@ type PPPoEConfig struct {
 	Local        string `json:"local,omitempty"`
 	First        string `json:"first,omitempty"`
 	Sessions     int    `json:"sessions,omitempty"`
+	// MTU is the session MTU, taken from the "mtu" of the dialer (client) or of the
+	// port (server) by pppSessions; 0 means 1492.
+	MTU int `json:"-"`
+}
+
+func (p PPPoEConfig) sessionMTU() int {
+	if p.MTU != 0 {
+		return p.MTU
+	}
+	return pppoeMTU
 }
 
 var pppoeInterface = regexp.MustCompile("^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,14}$")
@@ -33,10 +43,21 @@ var pppoeUser = regexp.MustCompile("^[a-zA-Z0-9_@.+-]{1,128}$")
 // interface never leaves a second, stale VRF on the PPPoE command.
 func (c *Config) pppSessions() ([]PPPoEConfig, error) {
 	entries := append([]PPPoEConfig(nil), c.PPPoE...)
+	mtus := map[string]int{}
+	for _, ic := range c.Interfaces {
+		mtus[ic.Name] = ic.MTU
+	}
 	for i := range entries {
 		p := &entries[i]
 		if p.Role != "client" {
+			if m := mtus[p.Interface]; m != 0 {
+				p.MTU = m - pppoeOverhead
+			}
 			continue
+		}
+		p.MTU = mtus[p.Device]
+		if m := mtus[p.Interface]; p.MTU == 0 && m != 0 && m-pppoeOverhead < pppoeMTU {
+			p.MTU = m - pppoeOverhead
 		}
 		for _, ic := range c.Interfaces {
 			if ic.Name != p.Device {

@@ -396,7 +396,11 @@ func startWireGuard(interfaces []InterfaceConf, keys *keyStore, run l2Runner, op
 		}
 	}
 	for _, ic := range tunnels {
-		if err := ic.WireGuard.apply(ic.Name, changes[ic.Name], dp, run); err != nil {
+		w := *ic.WireGuard
+		if w.MTU == 0 {
+			w.MTU = ic.MTU // the interface's "mtu" command
+		}
+		if err := w.apply(ic.Name, changes[ic.Name], dp, run); err != nil {
 			stop()
 			return nil, fmt.Errorf("interface %s: %w", ic.Name, err)
 		}

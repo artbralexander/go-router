@@ -43,6 +43,7 @@ and FRR-style `show` output. A Docker lab checks it against FRR.
 | RIB / FIB | One RIB per VRF, selecting by administrative distance. Routes go into the kernel over netlink with `proto bgp/ospf/isis/static`. |
 | WireGuard mesh | VRFs carried between sites in per-VRF WireGuard tunnels, with signed BGP discovery through anchor route servers, root-signed (or, less securely, shared-secret) certificates, a site cache, automatic direct eBGP sessions between sites, coordinated key rotation, and a `/metrics` endpoint. |
 | WireGuard | [`interface wgN`](docs/wireguard.md) with hand-configured peers, preshared keys and a key store, and `show wireguard`. |
+| Interfaces | [`mtu` on any interface](docs/configuration.md#mtu-and-jumbo-frames): jumbo frames, room for MPLS labels, and 1500-byte PPPoE sessions (RFC 4638). |
 | VRF access | [GRE](docs/configuration.md#point-to-point-gre) and [PPPoE](docs/configuration.md#pppoe) with separate transport and session VRFs. DHCP clients and servers follow their interfaces. See the [VRF access lab](docs/operations.md#vrf-access-lab). |
 | Home router | DHCPv4 and [DHCPv6 address servers](docs/configuration.md#dhcpv6-lan-server), IPv6 router advertisements (SLAAC, RDNSS), WAN DHCPv4 client with DHCPv6 prefix delegation, a caching DNS forwarder, and an nftables firewall with NAT and port forwards. |
 | Management | Cisco-style CLI with line editing, history, Ctrl-R, Tab and instant `?`. HTTP JSON API. Embedded web UI. |

@@ -181,6 +181,19 @@ What the checks cover:
 - **VRFs:** type-5 routes with pings; VPNv4/VPNv6 exchange and import.
 - **Stability:** IS-IS LSPs stop changing.
 
+## MTU lab
+
+`lab/mtu.sh` checks interface MTUs against a real kernel and pppd: a 1500-byte PPPoE
+session over a 1508-byte port, subinterfaces, tunnels, SVIs, and removal of `mtu`. Run it
+in a private Docker daemon on a host with PPP support:
+
+```sh
+docker build -t mtu-lab . && bash lab/mtu.sh
+```
+
+The MPLS VM lab (`lab/mpls/run.sh`) checks that 1500-byte packets cross a two-label
+core with `mtu 1508`.
+
 ## VRF access lab
 
 Build with `docker build -t vrf-access-test .` and run the isolated
@@ -250,7 +263,10 @@ MSYS_NO_PATHCONV=1 docker run --rm --cap-add NET_ADMIN --cap-add SYS_ADMIN \
 | A VPN route is in the VRF RIB without `*` | No label switched path to the PE: a router on the way runs no LDP, or the PE's loopback is only in the IGP as part of a summary. |
 | `traceroute` shows `*` for an MPLS hop | bgprouter answers for labelled packets itself (`ttl_expired_replies` in `/api/mpls` counts them). Other Linux routers never do. With `-debug`, `ttl exceeded reply` says why one was not sent, for example no ARP entry. See [mpls.md](mpls.md#traceroute). |
 | Labels are exchanged but traffic is dropped | `ip -f mpls route`; `/proc/sys/net/mpls/conf/IF/input` must be 1; a kernel without MPLS logs `kernel MPLS routing not available`. |
-| Small pings pass across the core, large transfers stall | MTU: each label adds 4 bytes. |
+| Small pings pass across the core, large transfers stall | MTU: each label adds 4 bytes. Set `mtu` on both ends of every core link ([MTU](configuration.md#mtu-and-jumbo-frames)) and check with `ping -M do -s 1472` from a customer host. |
+| `cannot set interface MTU` in the log | The driver or a parent device does not allow the size. `ip -d link show IF` lists `maxmtu`; the parent of a VLAN device must be at least as large. |
+| OSPF neighbor stuck with `dbd mtu mismatch` | The two ends of the link have different MTUs. Set the same `mtu` on both. |
+| PPPoE session stays at 1492 with `mtu 1500` | The concentrator does not offer RFC 4638. The source interface must really be 1508 (`show interfaces`), including the parent of a VLAN. |
 | Route selected (`>`) but not in the kernel (`*` missing) | `-debug` log lines `fib install failed` / `fib install skipped`. MPLS routes are skipped when the kernel has no MPLS. |
 | VRF routes missing | `show vrf detail` (route targets), `show bgp ipv4 vpn` / `show bgp l2vpn evpn` (were the routes received?), and the VRF's import map. |
 | Type-5 traffic not flowing | `ip neigh show dev l3br<VNI>` (router MAC entries), `bridge fdb show dev l3vx<VNI>`, and `ip route show vrf NAME`. |

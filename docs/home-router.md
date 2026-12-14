@@ -42,7 +42,8 @@ IP addresses. Use the ISP's authenticator name for an ISP connection. All
 server interfaces share the bgprouter account list. CHAP authenticates the
 subscriber only. PPPoE traffic is unencrypted.
 
-Sessions use IPv4 IPCP with MTU/MRU 1492. When IPv6 is configured, IPv6CP
+Sessions use IPv4 IPCP with MTU/MRU 1492 unless
+[`mtu` says otherwise](configuration.md#pppoe). When IPv6 is configured, IPv6CP
 negotiates link-local addresses. The server assigns one /64 per IPv4 pool
 slot, uses address ::1 within that subnet and sends router advertisements
 every ten seconds. The client uses SLAAC on the PPP link. A subscriber may get
