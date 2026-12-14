@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"slices"
 	"sort"
+	"strings"
 	"strconv"
 	"time"
 	"weak"
@@ -1312,7 +1313,7 @@ func (b *BGP) defaultOriginate(s *session) {
 		return
 	}
 	for _, fam := range []afiSafi{famIPv4, famIPv6} {
-		if only := s.peer.cfg.DefaultOriginateFamilies; !s.families[fam] || len(only) > 0 && !slices.Contains(only, fam.String()) {
+		if only := s.peer.cfg.DefaultOriginateFamilies; !s.families[fam] || len(only) > 0 && !slices.Contains(only, strings.TrimSuffix(fam.String(), "-unicast")) {
 			continue
 		}
 		p := netip.PrefixFrom(netip.IPv4Unspecified(), 0)
