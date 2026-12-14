@@ -31,11 +31,16 @@ import (
 
 // upgradeManifest is manifest.json, the first member of an upgrade package (a tar).
 type upgradeManifest struct {
-	Format  int                    `json:"format"`
-	Product string                 `json:"product"`
-	Version string                 `json:"version"`
-	Files   map[string]packageFile `json:"files"`
+	Format   int                    `json:"format"`
+	Product  string                 `json:"product"`
+	Version  string                 `json:"version"`
+	Features []string               `json:"features,omitempty"`
+	Files    map[string]packageFile `json:"files"`
 }
+
+// featureUUIDRoot marks a system that runs from a disk whose kernel command line
+// names the slot by file system UUID, which installed disks do.
+const featureUUIDRoot = "uuid-root"
 
 type packageFile struct {
 	Size   int64  `json:"size"`
@@ -59,6 +64,8 @@ type upgrader struct {
 	cmdline string // /proc/cmdline
 	bootID  string // /proc/sys/kernel/random/boot_id
 	sys     string // /sys/block
+	mounts  string // /proc/self/mountinfo
+	efi     string // /sys/firmware/efi, present when booted by UEFI
 	run     func(stdin io.Reader, name string, args ...string) error
 
 	mu sync.Mutex // one change at a time
@@ -67,6 +74,7 @@ type upgrader struct {
 var system = &upgrader{
 	boot: "/boot", root: "/", work: "/run/bgprouter-slot", cmdline: "/proc/cmdline",
 	bootID: "/proc/sys/kernel/random/boot_id", sys: "/sys/block", run: runSystem,
+	mounts: "/proc/self/mountinfo", efi: "/sys/firmware/efi",
 }
 
 func runSystem(stdin io.Reader, name string, args ...string) error {
@@ -98,17 +106,50 @@ func (u *upgrader) running() (bootSlot, error) {
 			s.Slot = v
 		}
 		if v, ok := strings.CutPrefix(f, "root="); ok {
-			s.Disk = strings.TrimRight(v, "0123456789")
-			// nvme0n1p2 names partition p2 of nvme0n1
-			if t, ok := strings.CutSuffix(s.Disk, "p"); ok && t != "" && t[len(t)-1] >= '0' && t[len(t)-1] <= '9' {
-				s.Disk = t
+			if strings.HasPrefix(v, "UUID=") {
+				v = u.rootDevice()
 			}
+			s.Disk = diskOfPartition(v)
 		}
 	}
 	if (s.Slot != "a" && s.Slot != "b") || !strings.HasPrefix(s.Disk, "/dev/") {
 		return s, errNoSlots
 	}
 	return s, nil
+}
+
+// diskOfPartition strips the partition number: /dev/sda2 is on /dev/sda, and
+// /dev/nvme0n1p2 on /dev/nvme0n1.
+func diskOfPartition(dev string) string {
+	disk := strings.TrimRight(dev, "0123456789")
+	if t, ok := strings.CutSuffix(disk, "p"); ok && t != "" && t[len(t)-1] >= '0' && t[len(t)-1] <= '9' {
+		return t
+	}
+	return disk
+}
+
+// rootDevice is the device mounted on "/". The kernel command line of an
+// installed disk names a UUID, and device names depend on what else is plugged
+// in, so ask which device was mounted.
+func (u *upgrader) rootDevice() string {
+	b, err := os.ReadFile(u.mounts)
+	if err != nil {
+		return ""
+	}
+	for _, l := range strings.Split(string(b), "\n") {
+		f := strings.Fields(l)
+		if len(f) < 5 || f[4] != "/" {
+			continue
+		}
+		// field 3 is major:minor, which each partition names in sysfs
+		files, _ := filepath.Glob(filepath.Join(u.sys, "*", "*", "dev"))
+		for _, file := range files {
+			if readTrimmed(file) == f[2] {
+				return "/dev/" + filepath.Base(filepath.Dir(file))
+			}
+		}
+	}
+	return ""
 }
 
 func otherSlot(s string) string {
@@ -165,6 +206,12 @@ func (u *upgrader) setDefault(slot string) error {
 		return fmt.Errorf("%s has no DEFAULT line", p)
 	}
 	b = bootDefaultRE.ReplaceAll(b, []byte("DEFAULT "+slot))
+	// an installed disk has a second boot loader, for UEFI, with its own default
+	if g := filepath.Join(u.boot, "default.cfg"); fileExists(g) {
+		if err := writeFileSync(g, []byte(grubDefault(slot))); err != nil {
+			return err
+		}
+	}
 	return writeFileSync(p, bootOnErrorRE.ReplaceAll(b, []byte("ONERROR "+slot)))
 }
 
@@ -585,6 +632,16 @@ func (u *upgrader) install(ctx context.Context, src string, out io.Writer) error
 	}
 	slot := otherSlot(run.Slot)
 	dev := run.partition(slot)
+	// A disk made by the installer boots its slots by UUID: the new file system
+	// takes the UUID the boot menu names, and the image must understand that.
+	root, mkfs := dev, []string{"-q", "-F", "-L", "bgp-" + slot}
+	cfg := readTrimmed(filepath.Join(u.boot, "syslinux.cfg"))
+	if id, ok := strings.CutPrefix(slotRoot(cfg, slot), "UUID="); ok {
+		if !slices.Contains(m.Features, featureUUIDRoot) {
+			return fmt.Errorf("version %s is older than the installer and cannot run from an installed disk", m.Version)
+		}
+		root, mkfs = "UUID="+id, append(mkfs, "-U", id)
+	}
 	fmt.Fprintf(out, "Installing version %s into slot %s (%s)...\n", m.Version, slot, dev)
 
 	// the slot is unusable until this finishes
@@ -595,7 +652,7 @@ func (u *upgrader) install(ctx context.Context, src string, out io.Writer) error
 	if err := os.MkdirAll(bootDir, 0o755); err != nil {
 		return err
 	}
-	if err := u.run(nil, "mkfs.ext4", "-q", "-F", "-L", "bgp-"+slot, dev); err != nil {
+	if err := u.run(nil, "mkfs.ext4", append(mkfs, dev)...); err != nil {
 		return err
 	}
 	err = u.withSlot(dev, "rw", func(mnt string) error {
@@ -604,31 +661,10 @@ func (u *upgrader) install(ctx context.Context, src string, out io.Writer) error
 			return err
 		}
 		defer f.Close()
-		_, err = readPackage(f, func(member string, r io.Reader) error {
-			if member == "rootfs.tar.gz" {
-				return u.run(r, "tar", "-xzf", "-", "-C", mnt)
-			}
-			w, err := os.Create(filepath.Join(bootDir, member))
-			if err != nil {
-				return err
-			}
-			_, err = io.Copy(w, r)
-			if e := w.Sync(); err == nil {
-				err = e
-			}
-			if e := w.Close(); err == nil {
-				err = e
-			}
-			return err
-		})
-		if err != nil {
+		if _, err = readPackage(f, u.unpack(mnt, bootDir)); err != nil {
 			return err
 		}
-		fstab := fmt.Sprintf("%s / ext4 defaults,noatime 0 1\n%s /boot vfat defaults 0 2\n", dev, run.part("1"))
-		if err := os.MkdirAll(filepath.Join(mnt, "etc"), 0o755); err != nil {
-			return err
-		}
-		return os.WriteFile(filepath.Join(mnt, "etc", "fstab"), []byte(fstab), 0o644)
+		return writeFstab(mnt, root, u.bootSpec(run))
 	})
 	if err != nil {
 		return err
@@ -641,6 +677,47 @@ func (u *upgrader) install(ctx context.Context, src string, out io.Writer) error
 	}
 	fmt.Fprintf(out, "Installed. Version %s boots at the next \"reload\"; if it does not come up,\nthe router returns to the version running now.\n", m.Version)
 	return nil
+}
+
+// unpack writes the members of a package: the root file system into mnt, the
+// kernel and initramfs into the slot's directory on the boot partition.
+func (u *upgrader) unpack(mnt, bootDir string) func(string, io.Reader) error {
+	return func(member string, r io.Reader) error {
+		if member == "rootfs.tar.gz" {
+			return u.run(r, "tar", "-xzf", "-", "-C", mnt)
+		}
+		w, err := os.Create(filepath.Join(bootDir, member))
+		if err != nil {
+			return err
+		}
+		_, err = io.Copy(w, r)
+		if e := w.Sync(); err == nil {
+			err = e
+		}
+		if e := w.Close(); err == nil {
+			err = e
+		}
+		return err
+	}
+}
+
+// bootSpec is how fstab names the boot partition: as the running system does,
+// else by device.
+func (u *upgrader) bootSpec(run bootSlot) string {
+	for _, l := range strings.Split(readTrimmed(filepath.Join(u.root, "etc", "fstab")), "\n") {
+		if f := strings.Fields(l); len(f) > 1 && f[1] == "/boot" {
+			return f[0]
+		}
+	}
+	return run.part("1")
+}
+
+func writeFstab(mnt, root, boot string) error {
+	fstab := fmt.Sprintf("%s / ext4 defaults,noatime 0 1\n%s /boot vfat defaults 0 2\n", root, boot)
+	if err := os.MkdirAll(filepath.Join(mnt, "etc"), 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(mnt, "etc", "fstab"), []byte(fstab), 0o644)
 }
 
 func (u *upgrader) withSlot(dev, mode string, fn func(mnt string) error) (err error) {
@@ -673,7 +750,7 @@ func (u *upgrader) arm(run bootSlot, slot string) error {
 	trial := filepath.Join(u.boot, "trial")
 	err = writeFileSync(trial, []byte(slot+" "+readTrimmed(u.bootID)+"\n"))
 	if err == nil {
-		err = u.run(nil, "extlinux", "--once="+slot, u.boot)
+		err = u.bootOnce(slot)
 		if err == nil {
 			_ = os.Remove(filepath.Join(u.boot, "failed"))
 			return nil
@@ -683,6 +760,16 @@ func (u *upgrader) arm(run bootSlot, slot string) error {
 	return errors.Join(err, u.withSlot(run.partition(slot), "rw", func(mnt string) error {
 		return os.Remove(filepath.Join(mnt, migrateMarker))
 	}))
+}
+
+// bootOnce tells the boot loader in use to start slot at the next boot only:
+// GRUB when the router was booted by UEFI, else syslinux.
+func (u *upgrader) bootOnce(slot string) error {
+	env := filepath.Join(u.boot, "grubenv")
+	if fileExists(u.efi) && fileExists(env) {
+		return writeFileSync(env, grubEnv(map[string]string{"next_entry": slot}))
+	}
+	return u.run(nil, "extlinux", "--once="+slot, u.boot)
 }
 
 // Both the running slot and the bootloader's fallback must be safe before
