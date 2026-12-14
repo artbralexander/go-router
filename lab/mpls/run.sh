@@ -2,27 +2,37 @@
 # MPLS/LDP interoperability test against FRR on a kernel with MPLS: builds bgprouter and a
 # test image (the VM image plus FRR), boots it under QEMU in a container and runs test.sh
 # inside it. Run from Git Bash: bash lab/mpls/run.sh
-#   --shell   instead boot the image with SSH on the container's port 22 for debugging
-#   --keep    reuse the image built by the previous run
+#   --shell        instead boot the image with SSH on the container's port 22 for debugging
+#   --keep         reuse the image built by the previous run
+#   --backend B    run with "mpls forwarding backend B" (linux, ebpf-tc, ebpf-xdp, hybrid)
 set -eu
 export MSYS_NO_PATHCONV=1
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
 command -v cygpath >/dev/null && { here=$(cygpath -m "$here"); root=$(cygpath -m "$root"); }
 work=$root/vm/stage/mpls
-mode=test keep=
-for a in "$@"; do case $a in --shell) mode=shell ;; --keep) keep=1 ;; *) echo "usage: run.sh [--shell] [--keep]" >&2; exit 2 ;; esac; done
+mode=test keep= backend=linux
+while [ $# -gt 0 ]; do
+  case $1 in
+    --shell) mode=shell ;;
+    --keep) keep=1 ;;
+    --backend) backend=$2; shift ;;
+    *) echo "usage: run.sh [--shell] [--keep] [--backend linux|ebpf-tc|ebpf-xdp|hybrid]" >&2; exit 2 ;;
+  esac
+  shift
+done
 
 if [ -z "$keep" ] || [ ! -f "$work/out/bgprouter.raw" ]; then
   mkdir -p "$work/in" "$work/out"
   docker run --rm -v "$root:/src:ro" -v "$work/in:/o" -w /src -e CGO_ENABLED=0 golang:1.24-alpine \
     go build -trimpath -ldflags="-s -w" -o /o/bgprouter .
   cp "$root"/vm/config.json "$root"/vm/routershell "$root"/vm/bgprouter.initd "$work/in/"
-  docker run --rm --privileged -e EXTRA_PKGS=frr -v "$work/in:/in:ro" -v "$work/out:/out" \
+  docker run --rm --privileged -e EXTRA_PKGS="frr ethtool" -v "$work/in:/in:ro" -v "$work/out:/out" \
     -v "$root/vm/mkimage.sh:/mkimage.sh:ro" alpine:3.21 sh /mkimage.sh >/dev/null
 fi
 rm -rf "$work/files"; mkdir -p "$work/files"
 cp "$here"/setup.sh "$here"/test.sh "$here"/*.cfg "$here"/*.conf "$work/files/"
+echo "$backend" > "$work/files/backend"
 docker run --rm -v "$work:/work" alpine:3.21 sh -c \
   'apk add -q e2fsprogs >/dev/null && rm -f /work/data.img && truncate -s 16M /work/data.img && mkfs.ext4 -q -F -d /work/files /work/data.img'
 
@@ -67,4 +77,5 @@ X
 docker run --rm -e QEMU="$qemu" -v "$work:/work" alpine:3.21 \
   sh -c 'apk add -q qemu-system-x86_64 expect >/dev/null && expect /work/test.exp' > "$work/out.txt" 2>&1 || true
 tr -d '\r' < "$work/out.txt" | sed -n '/=== MPLS VM TEST START/,$p'
+cp "$work/out.txt" "$work/out-$backend.txt"
 grep -q 'MPLS VM TEST DONE passed=[0-9]* failed=0' "$work/out.txt"

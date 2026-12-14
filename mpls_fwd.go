@@ -258,11 +258,12 @@ type mplsFwd struct {
 	backend  string
 	why      string // why the fast path is not running
 	newAccel func(*mplsAccelPlan) (mplsAccel, error)
+	popVRF   func(label uint32, vrfIdx int, add bool) error // the kernel's VPN label
 	errs     []MPLSAccelError
 }
 
 func newMPLSFwd() *mplsFwd {
-	return &mplsFwd{entries: map[uint32]*mplsFwdEntry{}, newAccel: newMPLSAccel}
+	return &mplsFwd{entries: map[uint32]*mplsFwdEntry{}, newAccel: newMPLSAccel, popVRF: mplsPopToVRF}
 }
 
 // setLinux sets the kernel table LDP programs, and returns what LDP must use.
@@ -328,9 +329,9 @@ func (f *mplsFwd) popToVRF(label uint32, vrfIdx int, vrf string, add bool) error
 			f.unmap(e)
 			delete(f.entries, label)
 		}
-		return mplsPopToVRF(label, vrfIdx, false)
+		return f.popVRF(label, vrfIdx, false)
 	}
-	if err := mplsPopToVRF(label, vrfIdx, true); err != nil {
+	if err := f.popVRF(label, vrfIdx, true); err != nil {
 		return err
 	}
 	e := f.entries[label]
