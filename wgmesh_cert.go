@@ -94,7 +94,8 @@ func issueCert(c wgCert, root ed25519.PrivateKey) []byte {
 
 // parseCert decodes a certificate without checking its signature. It returns the
 // signed part as received.
-func parseCert(b []byte) (*wgCert, []byte, []byte, error) {
+func parseCert(b []byte) (_ *wgCert, _ []byte, _ []byte, err error) {
+	defer recoverInput("wg-mesh certificate", &err)
 	c := &wgCert{}
 	seen := map[uint8]bool{}
 	all := b

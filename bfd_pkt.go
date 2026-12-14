@@ -108,7 +108,8 @@ func (p *bfdPacket) encode() []byte {
 var errBFDShort = errors.New("bfd: packet too short")
 
 // parseBFD validates a control packet as RFC 5880 6.8.6 requires.
-func parseBFD(b []byte) (*bfdPacket, error) {
+func parseBFD(b []byte) (_ *bfdPacket, err error) {
+	defer recoverInput("bfd packet", &err)
 	if len(b) < bfdLen {
 		return nil, errBFDShort
 	}

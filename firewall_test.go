@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -107,68 +109,6 @@ func TestFirewallAllowsInterfaceProtocols(t *testing.T) {
 	}
 }
 
-func TestLiveChange(t *testing.T) {
-	load := func(extra string) *Config {
-		c, err := parseIOS("router-id 192.0.2.1\nrouter bgp 65001\n neighbor 10.0.0.2 remote-as 65002\n" + extra)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return c
-	}
-	base := load("!\nfirewall\n input-policy accept\n")
-	for name, tc := range map[string]struct {
-		next             string
-		firewall, policy bool
-	}{
-		"rule added":      {"!\nfirewall\n input-policy accept\n rule input drop proto tcp dport 23\n", true, false},
-		"neighbor added":  {" neighbor 10.0.0.3 remote-as 65003\n!\nfirewall\n input-policy accept\n", false, false},
-		"rule and router": {" neighbor 10.0.0.3 remote-as 65003\n!\nfirewall\n input-policy drop\n", false, false},
-		"rule and policy": {" neighbor 10.0.0.2 weight 10\n!\nfirewall\n input-policy drop\n", true, true},
-	} {
-		firewall, policy := liveChange(base, load(tc.next), true)
-		if firewall != tc.firewall || policy != tc.policy {
-			t.Errorf("%s: firewall=%v policy=%v", name, firewall, policy)
-		}
-	}
-}
-
-// Committing a configuration that changes nothing (a "no" form of a line that is
-// not there) has nothing to apply: it must not restart the router.
-func TestLiveChangeNothing(t *testing.T) {
-	c, err := parseIOS("router-id 192.0.2.1\ninterface eth0\n ip address 10.0.0.1/24\n!\nfirewall\n input-policy drop\n")
-	if err != nil {
-		t.Fatal(err)
-	}
-	d, err := parseIOS(renderIOS(c))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !sameConfig(canonicalConfig(c), canonicalConfig(d)) {
-		t.Error("a rendered configuration differs from its source")
-	}
-	d.Firewall.InputPolicy = "accept"
-	if sameConfig(canonicalConfig(c), canonicalConfig(d)) {
-		t.Error("a change is not seen")
-	}
-}
-
-// A startup file that leaves defaults out must still allow a live change after the CLI
-// rewrites it.
-func TestLiveChangeFromHandWrittenFile(t *testing.T) {
-	load := func(s string) *Config {
-		c, err := parseIOS(s)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return c
-	}
-	start := load("router-id 192.0.2.1\nrouter bgp 65001\n neighbor 10.0.0.2 remote-as 65002\n!\nfirewall\n input-policy drop\n")
-	edited := load(renderIOS(start) + "!\nfirewall\n rule input accept proto tcp dport 22\n")
-	if firewall, policy := liveChange(canonicalConfig(start), canonicalConfig(edited), true); !firewall || policy {
-		t.Fatalf("firewall=%v policy=%v: a rule must not restart the router", firewall, policy)
-	}
-}
-
 // Removing the firewall must remove its rules from the kernel.
 func TestSyncFirewallClears(t *testing.T) {
 	old := runNft
@@ -249,4 +189,11 @@ func TestBareFirewallRoundTrip(t *testing.T) {
 	if text := renderIOS(n); strings.Contains(text, "\nfirewall\n") {
 		t.Errorf("an empty block was added:\n%s", text)
 	}
+}
+
+// sameConfig reports whether two configurations are identical.
+func sameConfig(a, b *Config) bool {
+	x, _ := json.Marshal(a)
+	y, _ := json.Marshal(b)
+	return bytes.Equal(x, y)
 }

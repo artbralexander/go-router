@@ -1,0 +1,173 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"math/rand"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+func testSupervisor(strict bool) *supervisor {
+	s := newSupervisor(strict)
+	s.minDelay, s.maxDelay = time.Millisecond, 4*time.Millisecond
+	return s
+}
+
+func compByName(s *supervisor, name string) componentStatus {
+	for _, c := range s.Status() {
+		if c.Name == name {
+			return c
+		}
+	}
+	return componentStatus{}
+}
+
+func TestSupervisorRetriesFailedComponentAlone(t *testing.T) {
+	s := testSupervisor(false)
+	var runs, released atomic.Int32
+	healthy := make(chan struct{})
+	stopOther := s.start(context.Background(), "other", func(ctx context.Context) error {
+		<-ctx.Done()
+		return nil
+	})
+	stop := s.start(context.Background(), "flaky", func(ctx context.Context) error {
+		context.AfterFunc(ctx, func() { released.Add(1) })
+		if runs.Add(1) < 4 {
+			return errors.New("port busy")
+		}
+		close(healthy)
+		<-ctx.Done()
+		return nil
+	})
+	select {
+	case <-healthy:
+	case <-time.After(5 * time.Second):
+		t.Fatal("component was not retried")
+	}
+	if c := compByName(s, "flaky"); c.State != compRunning || c.Restarts != 3 || c.LastError != "port busy" {
+		t.Fatalf("status %+v", c)
+	}
+	if c := compByName(s, "other"); c.State != compRunning || c.Restarts != 0 {
+		t.Fatalf("other component disturbed: %+v", c)
+	}
+	stop()
+	stopOther()
+	// every attempt had its own context, cancelled when the attempt ended
+	for i := 0; released.Load() != 4 && i < 1000; i++ {
+		time.Sleep(time.Millisecond)
+	}
+	if released.Load() != 4 {
+		t.Fatalf("released %d attempt contexts, want 4", released.Load())
+	}
+	select {
+	case err := <-s.fatal:
+		t.Fatalf("unexpected fatal error %v", err)
+	default:
+	}
+}
+
+func TestSupervisorStrictStartIsFatal(t *testing.T) {
+	s := testSupervisor(true)
+	stop := s.start(context.Background(), "bgp", func(context.Context) error { return errors.New("bad listen") })
+	defer stop()
+	select {
+	case err := <-s.fatal:
+		if err.Error() != "bad listen" {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("no fatal error while a new configuration starts")
+	}
+}
+
+func TestSupervisorUnavailable(t *testing.T) {
+	boom := errors.New("no such interface")
+	if err := testSupervisor(true).unavailable("dhcp", boom); err != boom {
+		t.Fatalf("strict: %v", err)
+	}
+	s := testSupervisor(false)
+	if err := s.unavailable("dhcp", boom); err != nil {
+		t.Fatal(err)
+	}
+	if d := s.degraded(); len(d) != 1 || d[0] != "dhcp" {
+		t.Fatalf("degraded %v", d)
+	}
+}
+
+func TestSupervisorStopWaits(t *testing.T) {
+	s := testSupervisor(false)
+	var done atomic.Bool
+	stop := s.start(context.Background(), "slow", func(ctx context.Context) error {
+		<-ctx.Done()
+		time.Sleep(20 * time.Millisecond)
+		done.Store(true)
+		return nil
+	})
+	stop()
+	if !done.Load() {
+		t.Fatal("stop returned while the component was still running")
+	}
+}
+
+func TestRecoverInput(t *testing.T) {
+	before := recoveredPanics.Load()
+	parse := func(b []byte) (v byte, err error) {
+		defer recoverInput("test", &err)
+		return b[3], nil
+	}
+	if _, err := parse(nil); err == nil {
+		t.Fatal("panic was not turned into an error")
+	}
+	if recoveredPanics.Load() != before+1 {
+		t.Fatal("panic not counted")
+	}
+}
+
+// No parser may need its guard: random and truncated input has to be refused by the
+// parser's own checks. A failure here is a real bug that the guard would hide.
+func TestParsersRejectRandomInput(t *testing.T) {
+	parsers := map[string]func([]byte){
+		"bfd": func(b []byte) { parseBFD(b) }, "bgp open": func(b []byte) { decodeOpen(b) },
+		"bgp update":         func(b []byte) { decodeUpdateAP(b, true, nil) },
+		"bgp update addpath": func(b []byte) { decodeUpdateAP(b, false, func(afiSafi) bool { return true }) },
+		"dhcp":               func(b []byte) { parseDHCP(b) }, "dns question": func(b []byte) { parseQuestion(b) },
+		"dns records": func(b []byte) { walkRRs(b, func(int) {}) }, "igmp": func(b []byte) { parseIGMP(b) },
+		"isis hello": func(b []byte) { parseHelloTLVs(b) }, "isis lsp": func(b []byte) { parseLSPOpt(b, false) },
+		"ldp": func(b []byte) { ldpParsePDU(b) }, "lldp": func(b []byte) { ParseLLDPDU(b) },
+		"mdns": func(b []byte) { parseMDNS(b) }, "ospf": func(b []byte) { parseOSPF(b) },
+		"ospf hello": func(b []byte) { decodeHello(b) }, "ospf lsa": func(b []byte) { parseLSA(b) },
+		"ospf router lsa": func(b []byte) { decodeRouterLSA(b) }, "ospf network lsa": func(b []byte) { decodeNetworkLSA(b) },
+		"ospf external lsa": func(b []byte) { decodeExternalLSA(b) }, "ospf summary": func(b []byte) { decodeSummaryLSA(b) },
+		"ospf3": func(b []byte) { parseOSPF6(b) }, "ospf3 hello": func(b []byte) { decodeHello6(b) },
+		"ospf3 lsa": func(b []byte) { parseLSA6(b) }, "ospf3 router": func(b []byte) { decodeRouter6LSA(b) },
+		"ospf3 network": func(b []byte) { decodeNetwork6LSA(b) }, "ospf3 link": func(b []byte) { decodeLink6LSA(b) },
+		"ospf3 intra": func(b []byte) { decodeIntraPfx6LSA(b) }, "ospf3 inter": func(b []byte) { decodeInterPfx6LSA(b) },
+		"ospf3 asbr": func(b []byte) { decodeInterRtr6LSA(b) }, "ospf3 external": func(b []byte) { decodeExternal6LSA(b) },
+		"pim": func(b []byte) { pimParse(b) }, "pim hello": func(b []byte) { parsePIMHello(b) },
+		"pim join": func(b []byte) { parsePIMJoinPrune(b) }, "pim register": func(b []byte) { parsePIMRegister(b) },
+		"pim stop": func(b []byte) { parsePIMRegisterStop(b) }, "dhcp6": func(b []byte) { parseDH6(b) },
+		"dhcp6 pd": func(b []byte) { parseIAPD(b) }, "bpdu": func(b []byte) { DecodeBPDU(b) },
+		"tunnel encap": func(b []byte) { decodeTunnelEncap(b) }, "wg cert": func(b []byte) { parseCert(b) },
+		"wg endpoint": func(b []byte) { parseWGEndpoint(b) },
+	}
+	for name, parse := range parsers {
+		rng := rand.New(rand.NewSource(1))
+		before := recoveredPanics.Load()
+		for i := 0; i < 20000 && recoveredPanics.Load() == before; i++ {
+			b := make([]byte, rng.Intn(96))
+			rng.Read(b)
+			// small values exercise the length fields further than uniform bytes do
+			if i%2 == 0 {
+				for j := range b {
+					b[j] %= 24
+				}
+			}
+			parse(b)
+		}
+		if recoveredPanics.Load() != before {
+			t.Errorf("%s: parser panicked on random input", name)
+		}
+	}
+}

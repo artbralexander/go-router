@@ -1,0 +1,929 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"maps"
+	"net"
+	"net/http"
+	"net/netip"
+	"runtime"
+	"slices"
+	"time"
+)
+
+// The router's units, in dependency order: kernel links first, then the RIB and the
+// protocols, then the services. See reconcile.go for how they are used.
+
+// unitState is what the units keep between changes. It is only touched by a
+// reconciliation (one at a time).
+type unitState struct {
+	stops     map[string]func() // how to stop each running unit
+	vrfIdx    map[string]int    // VRF devices
+	slots     map[string]int    // stable VRF number, for default tables and labels
+	ifaces    map[string]appliedIface
+	static    *staticState
+	vrfStatic map[string]*staticLinks
+	prevDHCP  *DHCPServer // leases survive a restart of the DHCP server
+	pppoe     map[string][]*pppoeWorker
+	pd        map[string]func() // the last delegated prefix per interface, to replay
+}
+
+func newUnitState() *unitState {
+	return &unitState{stops: map[string]func(){}, vrfIdx: map[string]int{}, slots: map[string]int{},
+		ifaces: map[string]appliedIface{}, vrfStatic: map[string]*staticLinks{},
+		pppoe: map[string][]*pppoeWorker{}, pd: map[string]func(){}}
+}
+
+func (s *unitState) slot(name string, preferred int) int {
+	if n, ok := s.slots[name]; ok {
+		return n
+	}
+	used := map[int]bool{}
+	for _, n := range s.slots {
+		used[n] = true
+	}
+	n := preferred
+	for used[n] {
+		n++
+	}
+	s.slots[name] = n
+	return n
+}
+
+// launch runs a component under the supervisor as (part of) a unit.
+func (r *Router) launch(unit, component string, run func(context.Context) error) {
+	stop := r.super.start(r.ctx, component, run)
+	prev := r.st.stops[unit]
+	r.st.stops[unit] = func() {
+		stop()
+		if prev != nil {
+			prev()
+		}
+	}
+}
+
+// onStop adds work to do when the unit stops; the last added runs first.
+func (r *Router) onStop(unit string, f func()) {
+	prev := r.st.stops[unit]
+	r.st.stops[unit] = func() {
+		f()
+		if prev != nil {
+			prev()
+		}
+	}
+}
+
+func (r *Router) stopUnit(unit string) {
+	if f := r.st.stops[unit]; f != nil {
+		delete(r.st.stops, unit)
+		f()
+	}
+}
+
+// optional lets a service that cannot be created at boot stay off instead of stopping
+// the router. After boot a failure rolls the change back.
+func (r *Router) optional(name string, err error) error {
+	if err == nil {
+		return nil
+	}
+	if r.live {
+		return err
+	}
+	return r.super.unavailable(name, err)
+}
+
+func (r *Router) units(old, target *Config) []*unit {
+	var list []*unit
+	add := func(u *unit) *unit {
+		if u.stop == nil {
+			name := u.name
+			u.stop = func() { r.stopUnit(name) }
+		}
+		list = append(list, u)
+		return u
+	}
+	// same makes start double as the in-place update
+	same := func(u *unit) *unit {
+		u.update = func(_, c *Config) error { return u.start(c) }
+		return add(u)
+	}
+	names := func(f func(*Config) []string) []string {
+		set := map[string]bool{}
+		for _, c := range []*Config{old, target} {
+			if c != nil {
+				for _, n := range f(c) {
+					set[n] = true
+				}
+			}
+		}
+		return slices.Sorted(maps.Keys(set))
+	}
+	vrfNames := names(func(c *Config) (out []string) {
+		for _, v := range c.VRFs {
+			out = append(out, v.Name)
+		}
+		return
+	})
+	greNames := names(func(c *Config) (out []string) {
+		for _, ic := range c.Interfaces {
+			if ic.GRE != nil {
+				out = append(out, ic.Name)
+			}
+		}
+		return
+	})
+
+	// ---- kernel links
+
+	same(&unit{name: "forwarding", class: classResource,
+		spec: func(c *Config) any { return c.IPForwarding },
+		start: func(c *Config) error {
+			v := "0"
+			if *c.IPForwarding {
+				v = "1"
+			}
+			if v == "0" && !r.live {
+				return nil // at boot, leave forwarding as the system has it
+			}
+			for _, k := range []string{"net/ipv4/ip_forward", "net/ipv6/conf/all/forwarding"} {
+				if err := writeSysctl(k, v); err != nil {
+					slog.Warn("set forwarding", "sysctl", k, "err", err)
+				}
+			}
+			return nil
+		}})
+
+	same(&unit{name: "layer2", class: classResource,
+		spec: func(c *Config) any {
+			ics := slices.Clone(c.Interfaces)
+			for i := range ics {
+				ics[i].Description = ""
+			}
+			return struct {
+				L2    *L2Config
+				Ifacs []InterfaceConf
+			}{c.L2, ics}
+		},
+		start: func(c *Config) error {
+			if err := applyL2(c); err != nil {
+				slog.Warn("layer 2 configuration incomplete", "proto", "l2", "err", err)
+			}
+			return nil
+		}})
+
+	loopbacks := &unit{name: "loopbacks", class: classResource,
+		spec: func(c *Config) any {
+			names := []string{}
+			for _, ic := range c.Interfaces {
+				if loopbackRE.MatchString(ic.Name) {
+					names = append(names, ic.Name)
+				}
+			}
+			return struct{ N []string }{names}
+		},
+		start: func(c *Config) error {
+			stop, err := startLoopbacks(c.Interfaces, execRunner)
+			if err != nil {
+				return fmt.Errorf("loopback: %w", err)
+			}
+			r.onStop("loopbacks", stop)
+			return nil
+		},
+		update: func(_, c *Config) error {
+			if err := syncLoopbacks(c.Interfaces, execRunner); err != nil {
+				return fmt.Errorf("loopback: %w", err)
+			}
+			return nil
+		}}
+	add(loopbacks)
+
+	var vrfDevices []string
+	for _, name := range vrfNames {
+		uname := "vrf-device " + name
+		vrfDevices = append(vrfDevices, uname)
+		add(&unit{name: uname, class: classResource,
+			spec: func(c *Config) any {
+				i := slices.IndexFunc(c.VRFs, func(v VRFConfig) bool { return v.Name == name })
+				if i < 0 {
+					return nil
+				}
+				return struct{ Table uint32 }{c.VRFs[i].tableID(r.st.slot(name, i))}
+			},
+			start: func(c *Config) error {
+				i := slices.IndexFunc(c.VRFs, func(v VRFConfig) bool { return v.Name == name })
+				dp, err := r.vrfDP()
+				if err != nil {
+					return err
+				}
+				idx, err := dp.EnsureVRF(name, c.VRFs[i].tableID(r.st.slot(name, i)))
+				if err != nil {
+					return err
+				}
+				r.st.vrfIdx[name] = idx
+				r.onStop(uname, func() {
+					_ = dp.DeleteVRF(name)
+					delete(r.st.vrfIdx, name)
+				})
+				return nil
+			}})
+	}
+
+	tunnels := []string{"loopbacks"} // and the other links made here
+	for _, name := range greNames {
+		uname := "gre " + name
+		tunnels = append(tunnels, uname)
+		find := func(c *Config) *InterfaceConf {
+			i := slices.IndexFunc(c.Interfaces, func(ic InterfaceConf) bool { return ic.Name == name && ic.GRE != nil })
+			if i < 0 {
+				return nil
+			}
+			return &c.Interfaces[i]
+		}
+		add(&unit{name: uname, class: classResource, deps: vrfDevices,
+			spec: func(c *Config) any {
+				ic := find(c)
+				if ic == nil {
+					return nil
+				}
+				g := *ic.GRE
+				if g.MTU == 0 {
+					g.MTU = ic.MTU
+				}
+				// "tunnel source <interface>": the tunnel follows that interface's address
+				if source, err := tunnelSource(c.Interfaces, g.Source); err == nil {
+					g.Source = source
+				}
+				return g
+			},
+			start: func(c *Config) error {
+				ic := find(c)
+				g := *ic.GRE
+				if g.MTU == 0 {
+					g.MTU = ic.MTU
+				}
+				source, err := tunnelSource(c.Interfaces, g.Source)
+				if err != nil {
+					return fmt.Errorf("GRE: %w", err)
+				}
+				g.Source = source
+				if err := g.create(name, execRunner); err != nil {
+					_ = greLink(execRunner, "delete", "dev", name)
+					return fmt.Errorf("GRE: %w", err)
+				}
+				r.onStop(uname, func() {
+					if err := greLink(execRunner, "delete", "dev", name); err != nil {
+						slog.Warn("GRE cleanup", "if", name, "err", err)
+					}
+				})
+				return nil
+			}})
+	}
+
+	wireguardUnit := &unit{name: "wireguard", class: classResource,
+		spec: func(c *Config) any {
+			type wg struct {
+				Name string
+				MTU  int
+				W    any
+			}
+			var out []wg
+			for _, ic := range c.Interfaces {
+				if ic.WireGuard != nil {
+					out = append(out, wg{ic.Name, ic.MTU, ic.WireGuard})
+				}
+			}
+			return out
+		}}
+	wireguardUnit.start = func(c *Config) error {
+		// devices are created or updated in place, and ones no longer configured removed
+		stop, err := startWireGuard(c.Interfaces, keyStoreFor(r.cfgPath), execRunner,
+			func() (wgDataplane, error) { return newWGKernelAs(wgIfAlias) }, restarting.Load)
+		if err != nil {
+			return fmt.Errorf("WireGuard: %w", err)
+		}
+		delete(r.st.stops, "wireguard")
+		r.onStop("wireguard", stop)
+		return nil
+	}
+	same(wireguardUnit)
+	tunnels = append(tunnels, "wireguard")
+
+	same(&unit{name: "interfaces", class: classResource, resync: true, deps: append(slices.Clone(vrfDevices), tunnels...),
+		spec:  func(c *Config) any { return struct{ I map[string]appliedIface }{r.wantIfaces(c)} },
+		start: r.applyIfaces})
+
+	same(&unit{name: "mtu", class: classResource, resync: true, deps: tunnels,
+		spec: func(c *Config) any {
+			return struct {
+				M map[string]int
+				S map[string]bool
+			}{c.kernelMTUs(), c.selfManaged()}
+		},
+		start: func(c *Config) error {
+			if runtime.GOOS != "linux" {
+				return nil
+			}
+			r.stopUnit("mtu")
+			mtus, own := c.kernelMTUs(), c.selfManaged()
+			kernelMTU.apply(mtus, own)
+			if len(mtus) > 0 {
+				r.launch("mtu", "mtu", func(ctx context.Context) error { kernelMTU.watch(ctx, mtus, own); return nil })
+			}
+			return nil
+		}})
+
+	// ---- routing
+
+	add(&unit{name: "static", class: classResource,
+		spec: func(c *Config) any { return struct{ R []StaticRoute }{c.StaticRoutes} },
+		start: func(c *Config) error {
+			r.applyStatic(c)
+			r.onStop("static", r.dropStatic)
+			return nil
+		},
+		update: func(_, c *Config) error { r.applyStatic(c); return nil }})
+
+	add(&unit{name: "bfd", class: classProtocol,
+		// once it runs it stays: its clients hold on to it
+		spec: func(c *Config) any {
+			if !needBFD(c) && r.bfd == nil {
+				return nil
+			}
+			return struct{ B *BFDConfig }{c.BFD}
+		},
+		start: func(c *Config) error {
+			r.ensureBFD(c)
+			return nil
+		},
+		update: func(_, c *Config) error { r.bfd.Reconfigure(c.BFD); return nil }})
+
+	add(r.bgpUnit())
+
+	add(&unit{name: "evpn", class: classProtocol, deps: []string{"bgp"},
+		spec: func(c *Config) any {
+			if c.EVPN == nil || c.BGP == nil {
+				return nil
+			}
+			return struct {
+				E   *EVPNConfig
+				ASN uint32
+				ID  netip.Addr
+			}{c.EVPN, c.BGP.ASN, c.routerID}
+		},
+		start: func(c *Config) error {
+			dp, err := newEVPNDataplane()
+			var e *EVPN
+			if err == nil {
+				e, err = newEVPN(c.EVPN, r.bgp, c.routerID, dp)
+			}
+			if err != nil {
+				return r.optional("evpn", fmt.Errorf("evpn: %w", err))
+			}
+			r.evpn = e
+			r.onStop("evpn", func() {
+				var keep []uint32
+				// VNIs that stay configured keep their devices across the restart
+				if next := r.target; next != nil && next.EVPN != nil && next.BGP != nil {
+					for _, v := range next.EVPN.VNIs {
+						keep = append(keep, v.VNI)
+					}
+				}
+				e.Withdraw(keep)
+				r.evpn = nil
+			})
+			r.launch("evpn", "evpn", e.Run)
+			r.bgp.ReplayEVPN()
+			return nil
+		}})
+
+	add(&unit{name: "mpls", class: classProtocol,
+		spec: func(c *Config) any {
+			if c.MPLS == nil {
+				return nil
+			}
+			return struct {
+				M  *MPLSConfig
+				ID netip.Addr
+			}{c.MPLS, c.routerID}
+		},
+		start: func(c *Config) error {
+			stop, err := r.startMPLS(c)
+			if err != nil {
+				return err
+			}
+			r.onStop("mpls", func() { stop(); r.ldp = nil; r.mrib.SetLabeler(nil); r.mrib.Relabel() })
+			return nil
+		}})
+
+	add(&unit{name: "vrfs", class: classProtocol, deps: []string{"bgp"},
+		spec: func(c *Config) any {
+			if len(c.VRFs) == 0 {
+				return nil
+			}
+			var vtep string
+			if c.EVPN != nil {
+				vtep = c.EVPN.VTEP
+			}
+			return struct{ VTEP string }{vtep}
+		},
+		start: r.startVRFs})
+
+	var vrfUnits []string
+	for _, name := range vrfNames {
+		u := r.vrfUnit(name)
+		u.deps = []string{"bgp", "vrfs", "vrf-device " + name}
+		vrfUnits = append(vrfUnits, u.name)
+		add(u)
+	}
+
+	add(r.meshUnit())
+	add(r.ospfUnit())
+	add(r.ospf6Unit())
+	add(r.isisUnit())
+
+	add(&unit{name: "pim", class: classProtocol,
+		spec: func(c *Config) any {
+			if c.PIM == nil {
+				return nil
+			}
+			return struct {
+				P  *PIMConfig
+				ID netip.Addr
+			}{c.PIM, c.routerID}
+		},
+		start: func(c *Config) error {
+			dp, err := newMrouteDP()
+			var p *PIM
+			if err == nil {
+				if p, err = newPIM(c.PIM, c.routerID, r.mrib); err != nil {
+					dp.Close()
+				}
+			}
+			if err != nil {
+				return r.optional("pim", fmt.Errorf("pim: %w", err))
+			}
+			p.lookup = r.pimRPF
+			r.pim = p
+			r.onStop("pim", func() { r.pim = nil })
+			r.launch("pim", "pim", func(ctx context.Context) error { return p.Run(ctx, dp) })
+			return nil
+		}})
+
+	// ---- services
+
+	same(&unit{name: "firewall", class: classResource,
+		spec: firewallSpec,
+		start: func(c *Config) error {
+			if err := syncFirewall(c); err != nil {
+				return fmt.Errorf("firewall: %w", err)
+			}
+			if c.Firewall != nil {
+				slog.Info("firewall applied", "rules", len(c.Firewall.Rules), "source_nat", len(c.Firewall.SourceNAT),
+					"port_forwards", len(c.Firewall.PortForwards))
+			}
+			return nil
+		}})
+
+	r.serviceUnits(add, old, target, vrfUnits)
+	return list
+}
+
+// firewallSpec is the ruleset itself: whatever changes it, loads it again, atomically.
+func firewallSpec(c *Config) any {
+	s := struct {
+		On     bool
+		Script string
+		Err    string
+		NAT    any
+	}{On: c.Firewall != nil}
+	if c.Firewall != nil {
+		var err error
+		if s.Script, err = compileRouterFirewall(c); err != nil {
+			s.Err = err.Error()
+		}
+		s.NAT = c.Firewall
+	}
+	return s
+}
+
+func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUnits []string) {
+	add(&unit{name: "dhcp6", class: classResource,
+		spec: func(c *Config) any { return c.DHCP6 },
+		start: func(c *Config) error {
+			s, err := startDH6(c.DHCP6)
+			if err != nil {
+				return r.optional("dhcp6", fmt.Errorf("dhcp6: %w", err))
+			}
+			r.setService(func() { r.dhcp6 = s })
+			r.onStop("dhcp6", func() { r.setService(func() { r.dhcp6 = nil }); s.close() })
+			r.replayPD()
+			return nil
+		}})
+
+	// the addresses of the interfaces a service listens on are part of what it is
+	ifAddrs := func(c *Config, names []string) map[string][]string {
+		out := map[string][]string{}
+		for _, ic := range c.Interfaces {
+			if slices.Contains(names, ic.Name) {
+				out[ic.Name] = ic.Addresses
+			}
+		}
+		return out
+	}
+	dhcpNames := func(c *Config) (out []string) {
+		if c.DHCP != nil {
+			for _, i := range c.DHCP.Interfaces {
+				out = append(out, i.Name)
+			}
+		}
+		return
+	}
+
+	add(&unit{name: "dhcp", class: classResource,
+		spec: func(c *Config) any {
+			if c.DHCP == nil {
+				return nil
+			}
+			return struct {
+				D     *DHCPConfig
+				DNS   bool
+				Addrs map[string][]string
+			}{c.DHCP, c.DNS != nil, ifAddrs(c, dhcpNames(c))}
+		},
+		start: func(c *Config) error {
+			d, err := newDHCPServer(c.DHCP, c.DNS != nil)
+			if err != nil {
+				return r.optional("dhcp", err)
+			}
+			d.adopt(r.st.prevDHCP)
+			r.setService(func() { r.dhcp = d })
+			r.onStop("dhcp", func() { r.st.prevDHCP = d; r.setService(func() { r.dhcp = nil }) })
+			r.launch("dhcp", "dhcp", d.Run)
+			return nil
+		}})
+
+	seen := map[string]bool{}
+	for _, c := range []*Config{old, target} {
+		if c == nil {
+			continue
+		}
+		for _, p := range c.PPPoE {
+			name := p.Interface
+			if seen[name] {
+				continue
+			}
+			seen[name] = true
+			uname := "pppoe " + name
+			find := func(c *Config) *PPPoEConfig {
+				entries, err := c.pppSessions()
+				if err != nil {
+					return nil
+				}
+				i := slices.IndexFunc(entries, func(e PPPoEConfig) bool { return e.Interface == name })
+				if i < 0 {
+					return nil
+				}
+				return &entries[i]
+			}
+			add(&unit{name: uname, class: classResource, deps: vrfUnits,
+				spec: func(c *Config) any {
+					p := find(c)
+					if p == nil {
+						return nil
+					}
+					// the session MTU is derived from "mtu" lines and not part of the JSON
+					return struct {
+						P   *PPPoEConfig
+						MTU int
+					}{p, p.MTU}
+				},
+				start: func(c *Config) error {
+					workers, stop, err := startPPPoE(r.ctx, []PPPoEConfig{*find(c)})
+					if err != nil {
+						return r.optional("pppoe", err)
+					}
+					r.setService(func() { r.st.pppoe[name] = workers; r.collectPPPoE() })
+					r.onStop(uname, func() {
+						stop()
+						r.setService(func() { delete(r.st.pppoe, name); r.collectPPPoE() })
+					})
+					return nil
+				}})
+		}
+	}
+
+	add(&unit{name: "lldp", class: classResource,
+		spec: func(c *Config) any {
+			if c.L2 == nil || c.L2.LLDP == nil {
+				return nil
+			}
+			// the devices behind the VRFs are not ports
+			return struct {
+				L    *LLDPConfig
+				Skip []string
+			}{c.L2.LLDP, slices.Sorted(maps.Keys(c.internalDevices()))}
+		},
+		start: func(c *Config) error {
+			l := newLLDP(c)
+			r.lldp = l
+			r.onStop("lldp", func() { r.lldp = nil })
+			r.launch("lldp", "lldp", l.Run)
+			return nil
+		},
+		// names and descriptions are advertised: take them up without saying goodbye
+		update: nil})
+
+	add(&unit{name: "spanning-tree", class: classProtocol,
+		spec: func(c *Config) any {
+			l := c.L2
+			if l == nil || l.STP == nil || l.STP.Mode != "rstp" {
+				return nil
+			}
+			return struct {
+				S    *STPConf
+				Conf any
+			}{l.STP, fmt.Sprintf("%+v", rstpConfFrom(l))}
+		},
+		start: func(c *Config) error {
+			h := newRealRSTPHost(switchBridge)
+			if h == nil {
+				return nil
+			}
+			s := newRSTP(c, h)
+			r.rstp = s
+			r.onStop("spanning-tree", func() { r.rstp = nil })
+			r.launch("spanning-tree", "rstp", s.Run)
+			return nil
+		}})
+
+	ssh := &unit{name: "ssh", class: classResource,
+		spec: func(c *Config) any { return struct{ S *SSHConfig }{c.SSH} },
+		start: func(c *Config) error {
+			if err := applySSH(c.SSH); err != nil {
+				slog.Warn("ssh server not configured", "proto", "ssh", "err", err)
+			}
+			return nil
+		}}
+	ssh.update = func(_, c *Config) error { return ssh.start(c) }
+	add(ssh)
+
+	add(&unit{name: "mdns", class: classResource, deps: append([]string{"bgp"}, vrfUnits...),
+		spec: mdnsSpec,
+		start: func(c *Config) error {
+			md := newMDNS(c)
+			if md == nil {
+				return nil
+			}
+			if r.bgp != nil {
+				md.attach(r.bgp)
+			}
+			for _, v := range r.vrfs.list() {
+				if v.bgp != nil {
+					md.attach(v.bgp)
+				}
+			}
+			r.onStop("mdns", md.detach)
+			r.launch("mdns", "mdns", md.run)
+			return nil
+		}})
+
+	add(&unit{name: "dns", class: classResource,
+		spec: func(c *Config) any {
+			if c.DNS == nil {
+				return nil
+			}
+			return struct {
+				D     *DNSConfig
+				DHCP  []string
+				Addrs map[string][]string
+			}{c.DNS, dhcpNames(c), ifAddrs(c, dhcpNames(c))}
+		},
+		start: func(c *Config) error {
+			d := newDNSServer(c.DNS)
+			d.leases = func() map[string]netip.Addr {
+				if s := r.dhcpServer(); s != nil {
+					return s.Hosts()
+				}
+				return nil
+			}
+			var addrs []netip.AddrPort
+			for _, l := range c.DNS.Listen {
+				ap, _ := dnsListenAddr(l)
+				addrs = append(addrs, ap)
+			}
+			if len(addrs) == 0 {
+				addrs = append(addrs, netip.MustParseAddrPort("127.0.0.1:53"))
+				if r.dhcp != nil {
+					for _, p := range r.dhcp.pools {
+						addrs = append(addrs, netip.AddrPortFrom(p.serverIP, 53))
+					}
+				}
+			}
+			var listen []string
+			for _, a := range addrs {
+				listen = append(listen, a.String())
+			}
+			if r.wan != nil {
+				d.SetUpstreams(r.wan.upstreamDNS())
+			}
+			r.setService(func() { r.dns, r.dnsAddr = d, listen })
+			r.onStop("dns", func() { r.setService(func() { r.dns, r.dnsAddr = nil, nil }) })
+			r.launch("dns", "dns", func(ctx context.Context) error { return d.Serve(ctx, addrs) })
+			return nil
+		}})
+
+	add(&unit{name: "ra", class: classResource, deps: []string{"dhcp6"},
+		spec: func(c *Config) any {
+			if c.RA == nil {
+				return nil
+			}
+			return struct {
+				R   *RAConfig
+				DNS bool
+			}{c.RA, c.DNS != nil}
+		},
+		start: func(c *Config) error {
+			ra := *c.RA // copy: the running config must not show derived settings
+			ra.Interfaces = slices.Clone(c.RA.Interfaces)
+			for i, iface := range ra.Interfaces {
+				if r.dhcp6 != nil && r.dhcp6.pools[iface.Name] != nil {
+					ra.Interfaces[i].Managed = true
+				}
+				if c.DNS != nil && len(iface.RDNSS) == 0 {
+					ra.Interfaces[i].RDNSSSelf = true
+				}
+			}
+			d, err := newRADaemon(&ra)
+			if err != nil {
+				return r.optional("ra", err)
+			}
+			r.setService(func() { r.ra = d })
+			r.onStop("ra", func() { r.setService(func() { r.ra = nil }) })
+			r.launch("ra", "ra", d.Run)
+			r.replayPD()
+			return nil
+		}})
+
+	wanVRF := func(c *Config) []string {
+		if c == nil || c.WAN == nil {
+			return nil
+		}
+		return []string{"vrf " + c.wanVRF()}
+	}
+	add(&unit{name: "wan", class: classResource, deps: append(wanVRF(old), wanVRF(target)...),
+		spec: func(c *Config) any {
+			if c.WAN == nil {
+				return nil
+			}
+			// reject-dns and the parent port come from the PPPoE settings
+			return struct {
+				W         *WANConfig
+				VRF       string
+				RejectDNS bool
+				Parent    string
+			}{c.WAN, c.wanVRF(), c.WAN.rejectDNS, c.WAN.pppParent}
+		},
+		start: func(c *Config) error {
+			w := r.newRouterWAN(c)
+			w.onDNS = func(servers []netip.Addr) {
+				if d := r.dnsServer(); d != nil {
+					d.SetUpstreams(servers)
+				}
+			}
+			w.onPD = r.delegated
+			r.wan = w
+			r.onStop("wan", func() {
+				if w.cfg.Mode == "static" {
+					w.mrib.Delete("static", netip.MustParsePrefix("0.0.0.0/0"))
+				}
+				w.mrib.Flush("dhcp")
+				r.wan = nil
+				clear(r.st.pd)
+			})
+			r.launch("wan", "wan", w.Run)
+			return nil
+		}})
+
+	web := &unit{name: "web", class: classResource,
+		spec:  func(c *Config) any { return c.Web },
+		start: r.startWeb}
+	add(web)
+}
+
+// startWeb serves the web UI. The listener is retried: its address may appear later.
+func (r *Router) startWeb(c *Config) error {
+	web := &http.Server{Addr: c.Web.Listen, Handler: r.webHandler(c.Web), ReadHeaderTimeout: 10 * time.Second}
+	first, err := net.Listen("tcp", web.Addr)
+	if err != nil && (r.live || r.super.strict) {
+		return fmt.Errorf("http %s: %w", web.Addr, err)
+	}
+	r.onStop("web", func() {
+		// the request that changes the web UI may have come through it: let it finish
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			if web.Shutdown(ctx) != nil {
+				_ = web.Close()
+			}
+		}()
+	})
+	// stop accepting before the replacement listens
+	var ln net.Listener = first
+	var current net.Listener = first
+	stopped := make(chan struct{})
+	stop := r.super.start(r.ctx, "web", func(ctx context.Context) error {
+		l := ln
+		ln = nil
+		if l == nil {
+			var err error
+			if l, err = net.Listen("tcp", web.Addr); err != nil {
+				return fmt.Errorf("http %s: %w", web.Addr, err)
+			}
+			current = l
+		}
+		errc := make(chan error, 1)
+		go func() { errc <- web.Serve(l) }()
+		select {
+		case <-ctx.Done():
+			_ = l.Close()
+			return nil
+		case err := <-errc:
+			if errors.Is(err, http.ErrServerClosed) {
+				return nil
+			}
+			return fmt.Errorf("http %s: %w", web.Addr, err)
+		}
+	})
+	r.onStop("web", func() {
+		close(stopped)
+		stop()
+		if current != nil {
+			_ = current.Close()
+		}
+	})
+	return nil
+}
+
+// setService changes a pointer that goroutines of other services read.
+func (r *Router) setService(f func()) {
+	r.svcMu.Lock()
+	defer r.svcMu.Unlock()
+	f()
+}
+
+func (r *Router) dhcpServer() *DHCPServer {
+	r.svcMu.Lock()
+	defer r.svcMu.Unlock()
+	return r.dhcp
+}
+
+func (r *Router) dnsServer() *DNSServer {
+	r.svcMu.Lock()
+	defer r.svcMu.Unlock()
+	return r.dns
+}
+
+// delegated takes a prefix from the WAN client to the LAN services, and remembers it for
+// a service that starts again.
+func (r *Router) delegated(name string, prefix netip.Prefix, valid, pref time.Duration) {
+	at := time.Now()
+	deliver := func() {
+		r.svcMu.Lock()
+		dh, ra := r.dhcp6, r.ra
+		r.svcMu.Unlock()
+		left := func(d time.Duration) time.Duration {
+			if d >= 1<<32*time.Second-time.Hour {
+				return d
+			}
+			return max(d-time.Since(at), 0)
+		}
+		if dh != nil {
+			dh.setPrefix(name, prefix, left(valid), left(pref))
+		}
+		if ra != nil {
+			ra.SetPrefix(name, prefix, left(valid), left(pref))
+		}
+	}
+	r.setService(func() { r.st.pd[name] = deliver })
+	deliver()
+}
+
+func (r *Router) replayPD() {
+	r.svcMu.Lock()
+	all := slices.Collect(maps.Values(r.st.pd))
+	r.svcMu.Unlock()
+	for _, deliver := range all {
+		deliver()
+	}
+}
+
+func (r *Router) collectPPPoE() {
+	var all []*pppoeWorker
+	for _, name := range slices.Sorted(maps.Keys(r.st.pppoe)) {
+		all = append(all, r.st.pppoe[name]...)
+	}
+	r.pppoe = all
+}

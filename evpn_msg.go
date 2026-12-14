@@ -260,7 +260,8 @@ func decodeEVPNNLRI(b []byte, extras map[nlri][]byte) ([]nlri, error) {
 }
 
 // decodeEVPNKey rebuilds a route (without extras) from its key.
-func decodeEVPNKey(k string) (*evpnRoute, error) {
+func decodeEVPNKey(k string) (_ *evpnRoute, err error) {
+	defer recoverInput("evpn route", &err)
 	return evpnFromKey(k, nil)
 }
 

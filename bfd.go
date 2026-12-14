@@ -112,6 +112,7 @@ type bfdSession struct {
 	verify                 bool // the current Poll Sequence verifies a demand-mode session
 	pollAt, pollDeadline   time.Time
 
+	profile  string // the profile its client or configured peer named
 	minTTL   int    // multihop: lowest acceptable received TTL
 	ttlDrops uint64 // packets dropped for a bad TTL
 	advTx    uint32 // DesiredMinTx currently advertised
@@ -330,7 +331,7 @@ func (b *BFD) addConfigured() {
 		la, _ := netip.ParseAddr(p.LocalAddress)
 		mult, rx, tx, pas, shut := b.resolveParams(p.Profile, p.BFDProfile)
 		s := b.newSession(bfdKey{a, la, p.Interface, p.Multihop}, mult, rx, tx, pas, shut)
-		s.configured, s.desc = true, p.Description
+		s.configured, s.desc, s.profile = true, p.Description, p.Profile
 		b.setEcho(s, p.Profile, p.BFDProfile)
 		if p.MinimumTTL > 0 {
 			s.minTTL = p.MinimumTTL
@@ -356,6 +357,7 @@ func (b *BFD) Watch(peer, local netip.Addr, iface string, multi bool, profile st
 		// Client sessions accept any TTL from a multihop peer (FRR does the same):
 		// the peer may be several hops away. Configured peers default to 254.
 		s.minTTL = 1
+		s.profile = profile
 	}
 	b.nextCli++
 	id := b.nextCli
@@ -719,7 +721,7 @@ func (b *BFD) Status() BFDStatus {
 
 // watchStaticBFD installs a static route while its BFD session is up and
 // withdraws it when the session goes down (FRR: "ip route ... bfd").
-func watchStaticBFD(b *BFD, m *MainRIB, sr StaticRoute) {
+func watchStaticBFD(b *BFD, m *MainRIB, sr StaticRoute) (cancel func()) {
 	p := netip.MustParsePrefix(sr.Prefix).Masked()
 	nh := netip.MustParseAddr(sr.NextHop)
 	src, _ := netip.ParseAddr(sr.BFDSource)
@@ -727,7 +729,7 @@ func watchStaticBFD(b *BFD, m *MainRIB, sr StaticRoute) {
 	if d == 0 {
 		d = distStatic
 	}
-	b.Watch(nh, src, "", sr.BFDMultihop, sr.BFDProfile, func(up bool) {
+	return b.Watch(nh, src, "", sr.BFDMultihop, sr.BFDProfile, func(up bool) {
 		if up {
 			m.Set(&Route{Prefix: p, NextHop: nh, Proto: "static", Distance: uint8(d)})
 		} else {

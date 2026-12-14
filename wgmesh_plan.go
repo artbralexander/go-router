@@ -162,7 +162,7 @@ func (m *wgMesh) plans(local *wgSiteAdvert, sites map[netip.Addr]*wgLearned) []*
 	if m.vrfs == nil {
 		return plans
 	}
-	for _, v := range m.vrfs.vrfs {
+	for _, v := range m.vrfs.list() {
 		w := v.cfg.WG
 		if w == nil || w.ListenPort == 0 || !v.p.vpn || len(v.p.exportRT) == 0 || v.idx == 0 {
 			continue

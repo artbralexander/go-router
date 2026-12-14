@@ -291,6 +291,7 @@ func (p *PIM) Run(ctx context.Context, dp mrouteDP) error {
 	var ribCh <-chan struct{}
 	if p.mrib != nil {
 		ribCh = p.mrib.Subscribe()
+		defer p.mrib.Unsubscribe(ribCh)
 	}
 	for {
 		select {

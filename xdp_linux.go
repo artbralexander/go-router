@@ -146,7 +146,7 @@ func linkAttrs(index int) (map[uint16][]byte, error) {
 	return parseAttrs(resp[16:]), nil
 }
 
-func linkKind(a map[uint16][]byte) string {
+func attrKind(a map[uint16][]byte) string {
 	if li, ok := a[iflaLinkInfo]; ok {
 		if k, ok := parseAttrs(li)[iflaInfoKind]; ok {
 			return strings.TrimRight(string(k), "\x00")
@@ -204,7 +204,7 @@ func xdpDeviceCheck(name string, index int) error {
 	if err != nil {
 		return err
 	}
-	switch k := linkKind(a); k {
+	switch k := attrKind(a); k {
 	case "bridge", "bond", "team", "vrf", "openvswitch":
 		return fmt.Errorf("a %s device: its traffic arrives on member ports", k)
 	}
@@ -214,7 +214,7 @@ func xdpDeviceCheck(name string, index int) error {
 		if err != nil {
 			return err
 		}
-		if k := linkKind(ma); k != "vrf" {
+		if k := attrKind(ma); k != "vrf" {
 			return fmt.Errorf("a port of a %s device: nftables sees its packets on the master", k)
 		}
 	}
@@ -222,7 +222,7 @@ func xdpDeviceCheck(name string, index int) error {
 	for _, u := range uppers {
 		up := strings.TrimPrefix(filepath.Base(u), "upper_")
 		if ui, err := net.InterfaceByName(up); err == nil {
-			if ua, err := linkAttrs(ui.Index); err == nil && linkKind(ua) == "vrf" {
+			if ua, err := linkAttrs(ui.Index); err == nil && attrKind(ua) == "vrf" {
 				continue
 			}
 		}

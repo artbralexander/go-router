@@ -1,0 +1,138 @@
+# Changing the configuration of a running router
+
+A change touches only the part of the router it concerns. Sessions, adjacencies, routes,
+timers and uptime counters elsewhere are left alone. The CLI, the web UI, the HTTP API
+and `SIGHUP` all use the same mechanism.
+
+## How a change is applied
+
+1. The new configuration is validated. An invalid one changes nothing.
+2. The router compares it with the running one, unit by unit. A unit is one protocol
+   instance, service or resource (`bgp`, `ospf`, `vrf red`, `gre Tunnel0`, `dhcp`, ...).
+3. Units that are no longer wanted or must be rebuilt stop first, dependents before what
+   they depend on. Then units are updated or started in dependency order.
+4. If a step fails, the router goes back to the previous configuration, and the change is
+   refused with the reason. A component that starts and fails within 300 ms (a port
+   already in use, say) counts as a failed step.
+
+Every change is logged. Anything that interrupts something is logged at `WARN` with the
+unit, the reason and the class:
+
+```
+level=WARN msg="configuration change disrupts" unit="vrf red" action=restart class=2 reason="the VRF's RD, route targets, label, table or VNI changed"
+```
+
+To see what a change would do before making it, use [commit mode](#commit-mode) and
+`commit check`, or `POST /api/config?plan=1` with the configuration as the body.
+
+## Commit mode
+
+By default every configuration line applies as it is typed, as on IOS. With
+
+```
+service commit-mode
+```
+
+`configure terminal` only builds a candidate. Turn it off again with
+`no service commit-mode` followed by `commit`.
+
+| Command | Does |
+|---|---|
+| `commit` | Applies the whole candidate as one change. If it is refused, the running configuration is unchanged and the candidate is kept for correction. |
+| `commit check` | Validates the candidate and lists each unit that would change, and whether that disrupts it |
+| `show configuration` | Lines the commit would remove (`-`) and add (`+`) |
+| `discard` | Drops the changes and stays in configuration mode |
+| `abort` | Drops the changes and leaves |
+| `end`, `exit` | Ask `commit them? [yes/no/cancel]` if anything is uncommitted |
+
+`commit` is refused if another session changed the running configuration meanwhile.
+Commit mode applies to the CLI only; the web UI and API always apply what they post.
+`write memory` is still needed to keep a committed change across a restart.
+
+## What each change does
+
+Classes:
+
+1. **Update**: applied to the running instance, nothing is reset.
+2. **Resource restart**: one neighbor, interface, VRF or service is rebuilt.
+3. **Instance restart**: one protocol instance is rebuilt; others keep running.
+4. **Full restart**: the whole router.
+
+| Configuration | Class | Notes |
+|---|---|---|
+| `hostname`, interface `description`, `service commit-mode`, `service interface-naming`, secrets | 1 | No protocol is involved |
+| Static routes (`ip route`, `ipv6 route`), also in a VRF | 1 | Only the changed prefixes |
+| Interface addresses and `vrf forwarding` | 1 | Only the changed addresses; a changed subnet resets the adjacencies on that interface |
+| `mtu` | 1 | |
+| Layer 2: VLANs, switchports, port-channels and LACP | 1 | The kernel is given only the differences |
+| Firewall, NAT, NAT64, access lists | 1 | The ruleset is replaced in one kernel transaction. Existing connections are tracked through it. |
+| SSH server and users | 1 | |
+| Route-maps, prefix, community and AS-path lists | 1 | Every BGP session is soft-reset (route refresh). A peer that supports neither route refresh nor stored routes is reset. |
+| Neighbor route-map, prefix-list, weight, `send-community`, soft reconfiguration, advertise map, description | 1 | Only that neighbor is evaluated again |
+| BGP `network`, `redistribute`, `aggregate-address`, `maximum-paths`, best-path options | 1 | |
+| BGP timers | 1 | Used by sessions established afterwards |
+| BGP neighbor added or removed | 2 | Only that neighbor |
+| Neighbor remote AS, password, families, addresses, TTL, BFD and other session settings | 2 | Only that session |
+| Peer group | 2 | Neighbors that inherit a changed session setting |
+| BGP router ID, local AS, listen address, confederation, cluster ID, dampening, listen ranges, graceful restart, default local preference, `neighbor all activate` (mDNS) | 3 | The default instance; VRF BGP, EVPN, the mesh and mDNS follow it |
+| OSPF, OSPFv3 cost, priority, timers, BFD, redistribution | 1 | LSAs are re-originated and SPF runs; adjacencies stay. A hello or dead interval that no longer matches the neighbor drops it, as anywhere. |
+| OSPF, OSPFv3 interface added or removed | 1 | Other adjacencies stay |
+| OSPF, OSPFv3 interface area, network type, passive, authentication | 2 | Adjacencies on that interface |
+| OSPF, OSPFv3 areas (stub, NSSA, ranges, virtual links), default area, router ID, instance ID | 3 | |
+| IS-IS metric, priority, hello and CSNP timers, BFD, redistribution, default originate, overload, maximum paths | 1 | LSPs are re-originated and SPF runs; adjacencies stay |
+| IS-IS interface added or removed | 1 | Other adjacencies stay |
+| IS-IS circuit type, network type, passive, authentication | 2 | That circuit |
+| IS-IS NET, is-type, metric style, dynamic hostname, area or domain authentication | 3 | |
+| BFD profiles and configured peers | 1 | Up sessions renegotiate timers with a poll sequence and stay up |
+| VRF added or removed | 2 | Only that VRF and what is in it |
+| VRF static routes, neighbors, networks, redistribution, import and export maps | 1 | |
+| VRF RD, route targets, label, table, VNI | 2 | That VRF is rebuilt, sessions included |
+| GRE tunnel | 2 | That tunnel |
+| `interface LoopbackN` added or removed | 1 | Only that device; other loopbacks stay |
+| `tunnel source <interface>`, `update-source <interface>` | 2 | The tunnel or session that uses it |
+| WireGuard interface and peers | 1 | Devices are updated in place; unchanged peers keep their handshakes |
+| WireGuard mesh, VRF `wireguard-overlay` | 1 | Only tunnels and peers that differ. The site ID or metrics listener: 3. |
+| DHCP server | 2 | Leases are carried over for addresses the pools still serve. Routing is not touched. |
+| DHCPv6 server | 2 | Bindings not in the lease file are lost; clients renew. RA restarts with it. |
+| DNS, router advertisements, mDNS, web UI, LLDP | 2 | DNS loses its cache |
+| PPPoE | 2 | Only the changed session |
+| WAN uplink | 2 | DHCP and prefix delegation start over |
+| PIM | 3 | |
+| Rapid spanning tree settings | 3 | Ports may go through discarding again |
+| MPLS and LDP | 3 | LDP sessions re-establish. Adding or removing a VRF does not restart it. |
+| EVPN VTEP or VNIs | 3 | EVPN routes are withdrawn and learned again. VXLAN devices of kept VNIs stay; removed ones are deleted, their bridge is left. |
+| `ip routing` / `ipv6 unicast-routing` | 1 | Sets the kernel switch |
+| Local API address, `install_routes` (JSON only) | 4 | The daemon restarts: the API socket is how the change arrives, and route installation is fixed when the kernel table is opened |
+
+## Measured disruption
+
+[lab/reconfig.sh](../lab/reconfig.sh) changes a converged router that is forwarding to FRR
+and reads the session and adjacency counters on the FRR side. Four flows send a ping every
+0.1 s, so one lost packet is about 0.1 s of outage.
+
+| Change | What was reset | Packets lost |
+|---|---|---|
+| About 40 changes: hostname, description, static route, neighbor add and remove, redistribution, route-map, OSPF cost, IS-IS metric, BFD timers, DHCP, DNS, firewall, web UI, SSH, GRE, WireGuard interface, VRF add and remove | Nothing. No route left a kernel table, no BGP TCP connection opened or closed. | 0 |
+| Password on the EVPN neighbor, then removed | That BGP session | About 50 (5 s) on the two EVPN flows, 0 on the others |
+| OSPF interface in area 1 made passive and back | That adjacency | 0 |
+| IS-IS LAN circuit made point-to-point and back | The adjacencies on that circuit | 0 |
+| VNI added and removed (EVPN instance restart) | No session or adjacency | 0 or 1 on the EVPN L2 flow |
+| A refused change, a listener that cannot start, commit mode | Nothing | 0 |
+| 200 changes in a row | Nothing. Goroutines, file descriptors and kernel links did not grow. | 0 |
+
+The WireGuard mesh, MPLS and LDP, PIM, rapid spanning tree, LACP, PPPoE, WAN and NAT64 are
+not part of this lab: their behaviour in the table above is by design and unit test, not
+measured under traffic.
+
+## Limitations
+
+- An interface restart class of 2 for IGPs means the neighbor on that link learns of it
+  by its dead or hold timer; no goodbye is sent.
+- Class 3 restarts withdraw the protocol's routes until it converges again. Graceful
+  restart is not used to hide it.
+- A newly added LDP-facing VRF label can collide with a label LDP already advertised for
+  a prefix. Give the VRF an explicit label if so.
+- Rollback restores the configuration, not protocol state: what was restarted to reach
+  the new configuration restarts again.
+- Failures that appear later than 300 ms after a change (an interface that never comes
+  up) do not roll it back; `show processes` reports them and they are retried.

@@ -140,6 +140,7 @@ type helloInfo struct {
 }
 
 func parseHelloTLVs(b []byte) *helloInfo {
+	defer recoverInput("isis hello", nil)
 	h := &helloInfo{}
 	for _, t := range parseTLVs(b) {
 		switch t.t {

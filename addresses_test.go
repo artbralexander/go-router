@@ -1,34 +1,22 @@
 package main
 
 import (
-	"net/netip"
 	"slices"
 	"strings"
 	"testing"
 )
 
-func TestSyncAddresses(t *testing.T) {
-	var deleted []string
-	del := func(name string, p netip.Prefix) error {
-		deleted = append(deleted, name+" "+p.String())
-		return nil
+func TestStaleAddresses(t *testing.T) {
+	had := appliedIface{Addrs: []string{"10.0.0.1/24", "2001:db8::1/64"}}
+	if got := staleAddresses(had, had); len(got) != 0 {
+		t.Fatal(got)
 	}
-	applied := map[string][]netip.Prefix{}
-	cfg := &Config{Interfaces: []InterfaceConf{{Name: "eth0", Addresses: []string{"10.0.0.1/24", "2001:db8::1/64"}}}}
-	syncAddresses(cfg, applied, del)
-	syncAddresses(cfg, applied, del)
-	if len(deleted) != 0 {
-		t.Fatal(deleted)
+	if got := staleAddresses(had, appliedIface{Addrs: []string{"10.0.0.2/24", "2001:db8::1/64"}}); !slices.Equal(got, []string{"10.0.0.1/24"}) {
+		t.Fatal(got)
 	}
-	cfg.Interfaces[0].Addresses = []string{"10.0.0.2/24"}
-	syncAddresses(cfg, applied, del)
-	if !slices.Equal(deleted, []string{"eth0 10.0.0.1/24", "eth0 2001:db8::1/64"}) {
-		t.Fatal(deleted)
-	}
-	deleted = nil
-	syncAddresses(&Config{}, applied, del)
-	if !slices.Equal(deleted, []string{"eth0 10.0.0.2/24"}) || len(applied) != 0 {
-		t.Fatal(deleted, applied)
+	// the interface is no longer configured at all
+	if got := staleAddresses(had, appliedIface{}); !slices.Equal(got, had.Addrs) {
+		t.Fatal(got)
 	}
 }
 

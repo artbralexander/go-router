@@ -150,7 +150,8 @@ var errOSPF6Auth = errors.New("ospfv3 authentication failed")
 
 // openOSPF6 verifies the trailer behind the OSPFv3 packet in data and returns the
 // packet without it. last holds the highest sequence number seen per router.
-func openOSPF6(data []byte, src netip.Addr, a *OSPF6Auth, last map[uint32]uint64) ([]byte, error) {
+func openOSPF6(data []byte, src netip.Addr, a *OSPF6Auth, last map[uint32]uint64) (_ []byte, err error) {
+	defer recoverInput("ospfv3 authentication", &err)
 	if len(data) < 16 {
 		return nil, errOSPF6Auth
 	}

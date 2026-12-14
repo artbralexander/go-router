@@ -11,9 +11,20 @@ Both formats describe the same model and go through the same validation.
 |---|---|
 | `configure terminal` in the CLI | Changes apply to the running router. Use `write memory` to save them to disk. |
 | Save in the web UI, `POST /api/config` | The whole configuration is validated and written; the old file is kept as `<config>.bak`. |
-| Only routing policy changed: route-maps, prefix-lists, community and AS-path lists, neighbor `route-map`/`prefix-list`/`weight`/`send-community`/`soft-reconfiguration` | Applied live. Sessions are soft-reset, none goes down. VRF instances and route leaking pick up the new policy too. |
-| Anything else | The router restarts in-process. If the new configuration fails to start, the previous one is restored. |
 | `SIGHUP` | Reloads the file from disk. |
+
+A change touches only the part it concerns: sessions, adjacencies and routes elsewhere are
+left alone. A change that fails is refused and the previous configuration stays. See
+[reconfiguration.md](reconfiguration.md) for what each change interrupts.
+
+To collect lines and apply them as one change, turn on commit mode:
+
+```
+service commit-mode
+```
+
+`configure terminal` then builds a candidate that `commit` applies; see
+[commit mode](reconfiguration.md#commit-mode). It is off by default.
 
 In `configure terminal`:
 - Commands may be abbreviated (`int`, `nei`).
@@ -29,14 +40,11 @@ In `configure terminal`:
 - `do write memory` (or `do write`) saves from inside configuration mode; other `do`
   commands see everything entered so far.
 - Pasted input is applied in one go once the pasted lines have been read, and so is a
-  script (`bgprouter cli -c ...`, piped input), so a paste is one reload. If the router
+  script (`bgprouter cli -c ...`, piped input), so a paste is one change. If the router
   refuses the batch, the lines are replayed one at a time to find and report the bad one.
 - A process can be turned on without configuring anything under it: `router bgp 65000`,
   `router ospf 1`, `ipv6 router ospf 1`, `router isis` (idle until a `net` is set), `bfd`,
   `vrf definition NAME` are kept when the mode is left empty.
-- Each applied line that is not a policy-only change restarts the router in-process, so a
-  change such as the RSTP settings briefly disturbs forwarding. Lines that change nothing
-  are not applied.
 
 ## Global settings
 
@@ -316,7 +324,29 @@ ip route 10.20.0.0 255.255.0.0 192.168.1.254 [DISTANCE]
 ip route 10.20.0.0/16 192.168.1.254
 ipv6 route 2001:db8:99::/48 fe80::1 [DISTANCE]
 ip route vrf NAME 10.50.0.0 255.255.0.0 10.210.1.2
+! out of an interface, with or without a next hop
+ip route 192.168.8.0 255.255.255.0 wg6
+ip route 10.30.0.0/16 wg6 10.99.0.2 [DISTANCE]
+! through an interface that is in another VRF (route leaking)
+ipv6 route 2001:db8:2::/64 wg1 nexthop-vrf overlay
 ```
+
+An **interface route** follows its link. It is installed while the device exists and is
+up, so the device may be created after the router starts (for example by `wg-quick`), and
+it is removed within about two seconds of the link going down. While it is out, a route
+to the same prefix with a higher distance takes over. `show ip route` prints it as
+`directly connected, IFNAME`.
+
+`nexthop-vrf NAME` installs the route only while the interface is in that VRF
+(`default` means no VRF), and logs a warning otherwise. It needs an interface: a next hop
+alone cannot be looked up in another VRF. Interface routes cannot use `bfd`.
+A `nexthop-vrf` route also turns on `net.ipv4.tcp_l3mdev_accept` and
+`udp_l3mdev_accept`, so that BGP and BFD in the default table can reach a peer behind that
+interface.
+`IFNAME NEXTHOP` may also be written `NEXTHOP IFNAME`.
+
+WireGuard needs one more thing: the destination must be in the peer's `allowed-ips`, or
+the tunnel drops the packet ([wireguard.md](wireguard.md#routes)).
 
 ## Administrative distances
 
@@ -361,7 +391,8 @@ router bgp 65001
  neighbor 10.91.1.3 as-override
  neighbor 10.91.1.3 remove-private-as [all [replace-as]]
  neighbor 10.91.1.3 local-as N [no-prepend [replace-as]]
- neighbor 10.91.1.3 default-originate [route-map NAME]
+ neighbor 10.91.1.3 default-originate [route-map NAME]   ! both families; in an address-family, that one only
+ neighbor 2001:db8::3 capability extended-nexthop   ! IPv4 routes with IPv6 next hops (RFC 8950)
  neighbor 10.91.1.3 advertise-map ADV (exist-map|non-exist-map) COND   ! conditional advertisement
  neighbor 10.91.1.3 next-hop-unchanged
  neighbor 10.91.1.3 timers KEEPALIVE HOLD
@@ -508,8 +539,8 @@ interface eth1
 In JSON this is the `mpls` object: `interfaces`, `router_id`, `transport_address`,
 `label_min`, `label_max`, `hello_interval`, `hello_holdtime`, `targeted_holdtime`,
 `holdtime`, `explicit_null`, `host_routes_only`, `no_propagate_ttl`, `accept_targeted`, and
-`neighbors` (each `address`, `targeted`, `password`). Changing any of these restarts the
-router in-process. [mpls.md](mpls.md) explains the behaviour.
+`neighbors` (each `address`, `targeted`, `password`). Changing any of these restarts MPLS
+and LDP only; other protocols keep running. [mpls.md](mpls.md) explains the behaviour.
 
 ## OSPF
 

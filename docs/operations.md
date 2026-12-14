@@ -61,6 +61,34 @@ bgprouter -config /etc/bgprouter/config.json [-debug]
   writable. The Docker lab copies a read-only file to `/var/lib/bgprouter/config.json`
   for this reason.
 
+### Failure handling
+
+One failing part must not take the router down. There are three layers:
+
+| What goes wrong | What happens |
+|---|---|
+| A parser hits an internal error (a panic) on a packet from the network | The packet is dropped as malformed, which for BGP or LDP resets that one session. The log has `recovered from a panic` with a stack trace; `show processes` counts it. |
+| A component cannot start or stops with an error (a port in use, an address or interface not there yet) | Only that component is retried, after 1 s and then twice as long each time, up to 1 minute. The log says `component failed, restarting it`. |
+| A service cannot be created at boot (DHCP, DHCPv6, RA, PIM, EVPN, PPPoE) | It stays off (`failed` in `show processes`) until the configuration is applied again. The rest runs. |
+| Anything else crashes the daemon | The VM image runs it under OpenRC `supervise-daemon`, which starts it again after 2 s. Under Docker, set a restart policy. |
+
+Some failures still stop the start, on purpose: an invalid configuration, the firewall
+(running without it would be open), VRF, GRE and WireGuard devices, and the local API.
+
+**A configuration you have just applied is held to a higher standard.** If a component
+fails within 10 s of a reload, the router goes back to the previous configuration, as
+before. Only at boot is a failing component left to retry.
+
+Limits:
+
+- Panics in protocol loops are not recovered in place: they hold locks, and a hung router
+  is worse than a restarted one. The daemon restart covers them.
+- After a crash, routes the dead process installed stay in the kernel and keep
+  forwarding. The new process replaces the ones it learns again; a route that
+  disappeared in between remains until the next reboot.
+- A restart after a crash loses changes not saved with `write memory`.
+- An upgrade on trial is rejected while any component is `retrying` or `failed`.
+
 ### Docker image
 
 The [Dockerfile](../Dockerfile) builds a static binary, running `go vet` and `go test`
@@ -151,10 +179,16 @@ curl -s -X POST -H 'X-Requested-With: bgprouter' 'localhost:8179/api/bgp/clear?n
 curl -s -X POST -H 'X-Requested-With: bgprouter' --data-binary @new.conf localhost:8179/api/config
 ```
 
-A successful `POST /api/config` answers `{"ok":true,"reloading":true}`. For a policy-only
-change it answers `{"ok":true,"reloading":false,"applied":"policy"}` instead, and for a
-configuration identical to the running one (for example a `no` form of a line that is not
-there) `"applied":"nothing"`: the router is not restarted.
+A successful `POST /api/config` answers
+`{"ok":true,"reloading":false,"applied":"incremental","changes":[...]}`, where `changes`
+lists each part that was started, stopped, restarted or updated. `reloading` is `true`
+only when the daemon has to restart. `?plan=1` returns the list without applying anything.
+
+## Configuration changes
+
+A change is applied to the running router part by part; see
+[reconfiguration.md](reconfiguration.md). To find out why something reset, look for
+`configuration change disrupts` in the log: it names the unit, the reason and the class.
 
 ## The lab
 
@@ -170,6 +204,10 @@ docker exec -it go-router bgprouter cli
 docker exec frr-bgp vtysh -c "show bgp summary"
 docker compose down
 ```
+
+`bash lab/reconfig.sh` changes the configuration of the converged lab while traffic flows
+and checks that each change disturbs only what it concerns (about 6 minutes). Run it on a
+fresh lab. See [reconfiguration.md](reconfiguration.md#measured-disruption).
 
 MPLS forwarding and LDP need a kernel with MPLS, which Docker Desktop's lacks, so they have
 their own lab in a VM: `bash lab/mpls/run.sh` (see [mpls.md](mpls.md#testing)).
@@ -284,6 +322,26 @@ MSYS_NO_PATHCONV=1 docker run --rm --privileged -v "$(pwd -W)/lab:/lab:ro" \
   --entrypoint sh bgplab-gorouter /lab/loopback.sh
 ```
 
+## Replacing an FRR router
+
+`lab/parity` copies an FRR deployment: WireGuard tunnels and a VRF created outside the
+router, OSPFv2/v3 and BFD over the tunnels, iBGP between loopbacks with route reflection,
+an eBGP peer on an IPv6-only tunnel inside the VRF, and a multihop eBGP upstream. Run it
+when changing static routes, next-hop handling or BGP export:
+
+```sh
+docker build -t bgplab-gorouter . && bash lab/parity/verify.sh
+```
+
+The configuration is IOS syntax, not FRR's. When converting one, watch for:
+
+- OSPF on a WireGuard interface needs `ip ospf network point-to-point` (FRR infers it).
+- Forwarding needs `ip routing` and `ipv6 unicast-routing`.
+- `route-reflector-client`, `addpath-tx-all-paths` and `remove-private-as` go under
+  `router bgp`, not under `address-family`.
+- A prefix list rejects `ge` equal to the prefix length: write `P/44`, or `P/44 le 48`.
+- A neighbor with no `activate` line carries both IPv4 and IPv6 unicast.
+
 ## WireGuard interfaces
 
 See [wireguard.md](wireguard.md). Start with `show wireguard`. To run the
@@ -300,10 +358,14 @@ MSYS_NO_PATHCONV=1 docker run --rm --cap-add NET_ADMIN --cap-add SYS_ADMIN \
 
 | Symptom | Where to look |
 |---|---|
+| A protocol or service is missing but the router is up | `show processes`: `retrying` or `failed` with the reason ([failure handling](#failure-handling)). |
+| The router restarted by itself | `/var/log/bgprouter.log` has the Go panic trace before the new start. |
 | A slot change is refused | Check `show boot`. Reload for a scheduled trial, then wait for the running slot to become the default. If the slots still disagree, inspect the boot log and `/boot/syslinux.cfg` before retrying. |
 | `% Invalid interface` for a VRF name, or a VRF missing from `show interfaces` | A VRF is not an interface. `show vrf` lists its members; put addresses on the member ports or on an `interface LoopbackN` with `vrf forwarding NAME`. |
 | A BGP neighbor stays `Active` with `update-source: NAME has no IPv4 address` (or `no interface NAME`) | `show ip interface brief`: the interface named by `update-source` must exist and have an address of the neighbor's family. |
 | An interface lost its address after `vrf forwarding` | Intended, as on IOS. Enter `ip address` and `ipv6 address` again inside the interface block. |
+| A BGP peer behind an interface in a VRF never establishes | `sysctl net.ipv4.tcp_l3mdev_accept` must be 1. The router sets it for a `nexthop-vrf` static route, but cannot in a container with a read-only `/proc/sys`. |
+| An interface static route is missing from `show ip route` | The interface must exist and be up, and with `nexthop-vrf` it must be in that VRF (`show vrf`; the log says `static route not installed`). The router looks again every two seconds. |
 | WireGuard `latest handshake: never` | Traffic must flow first, or set `persistent-keepalive`. Check the peer has our public key from `show crypto key wireguard`, the preshared keys match, the `endpoint` is right and UDP `listen-port` gets through. Both routers' clocks must not go backwards. |
 | WireGuard handshakes but no traffic | The source and destination must be inside the peer's `allowed-ips` on each end, and a subnet behind a peer needs an `ip route` ([wireguard.md](wireguard.md#routes)). |
 | `WireGuard interface left out` in the log | The named key is missing or unreadable. `show crypto key wireguard`; the key file must be mode 0600. |
@@ -325,6 +387,7 @@ MSYS_NO_PATHCONV=1 docker run --rm --cap-add NET_ADMIN --cap-add SYS_ADMIN \
 | NAT64 logs `no eBPF fast path, translating every packet in user space` | NAT64 works, but slower. The reason follows: no BPF permission (the container needs `--privileged` or `CAP_BPF`), a prefix that is not /96, or an old kernel. |
 | A LAN host cannot reach the internet over IPv4 | NAT is off until configured: you need `ip nat inside` and `ip nat outside` on the interfaces, an access list that permits the host, and `ip nat inside source list ... overload`. `show firewall` should list `table ip bgprouter_nat`. |
 | A new drop rule does not stop an existing connection | Established connections are accepted before the rules. They end when the connection closes or its conntrack entry expires. |
+| No IPv4 routes from or to a neighbor on an IPv6 session | Without `capability extended-nexthop` on both ends, IPv4 routes need IPv4 next hops: each side needs an IPv4 address on the session's interface. |
 | BGP session flaps with "UPDATE Message Error" | The peer's log says which attribute it rejected. Check the families both sides activate. |
 | `LDP is not running: cannot use transport address` | No interface has the LSR ID (by default the router ID). Configure it, for example on `lo` ([mpls.md](mpls.md)). LDP starts by itself. |
 | An LDP neighbor is missing from `show mpls ldp discovery` | `mpls ip` on both ends, UDP 646 not filtered, and `show mpls interfaces` says operational. Targeted neighbors need `targeted` (or `targeted-hello accept`) on the far end too. |

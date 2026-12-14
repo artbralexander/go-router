@@ -194,6 +194,8 @@ func newTableFIB(table uint32) (FIB, error) {
 	return &netlinkFIB{nl: nl, table: table}, nil
 }
 
+func (f *netlinkFIB) Close() error { return f.nl.Close() }
+
 func (f *netlinkFIB) Replace(r *Route) error {
 	return f.nl.request(syscall.RTM_NEWROUTE, syscall.NLM_F_CREATE|syscall.NLM_F_REPLACE, routeMsg(syscall.RTM_NEWROUTE, r, f.table))
 }
@@ -250,7 +252,7 @@ func mplsPopToVRF(label uint32, vrfIdx int, add bool) error {
 // ---------------------------------------------------------------------------
 
 type rawIPConn struct {
-	fd int
+	sock *sockFD
 }
 
 func openOSPFSocket(ifc *ifaceInfo) (pktConn, error) {
@@ -274,34 +276,42 @@ func openOSPFSocket(ifc *ifaceInfo) (pktConn, error) {
 	if err := syscall.SetsockoptIPMreqn(fd, syscall.IPPROTO_IP, syscall.IP_MULTICAST_IF, mreqn); err != nil {
 		return nil, fmt.Errorf("multicast if: %w", err)
 	}
-	c := &rawIPConn{fd: fd}
-	if err := c.join(ifc, allSPFRouters); err != nil {
+	if err := ipv4Membership(fd, syscall.IP_ADD_MEMBERSHIP, ifc, allSPFRouters); err != nil {
 		return nil, err
 	}
 	ok = true
-	return c, nil
+	return newRawIPConn(fd)
 }
 
-func (c *rawIPConn) join(ifc *ifaceInfo, group netip.Addr) error {
+func newRawIPConn(fd int) (pktConn, error) {
+	sock, err := newSockFD(fd)
+	if err != nil {
+		return nil, err
+	}
+	return &rawIPConn{sock}, nil
+}
+
+func ipv4Membership(fd, opt int, ifc *ifaceInfo, group netip.Addr) error {
 	mreq := &syscall.IPMreqn{Multiaddr: group.As4(), Address: ifc.Addr.As4(), Ifindex: int32(ifc.Index)}
-	return syscall.SetsockoptIPMreqn(c.fd, syscall.IPPROTO_IP, syscall.IP_ADD_MEMBERSHIP, mreq)
+	return syscall.SetsockoptIPMreqn(fd, syscall.IPPROTO_IP, opt, mreq)
 }
 
-func (c *rawIPConn) Join(ifc *ifaceInfo, group netip.Addr) error { return c.join(ifc, group) }
+func (c *rawIPConn) Join(ifc *ifaceInfo, group netip.Addr) error {
+	return c.sock.control(func(fd int) error { return ipv4Membership(fd, syscall.IP_ADD_MEMBERSHIP, ifc, group) })
+}
 
 func (c *rawIPConn) Leave(ifc *ifaceInfo, group netip.Addr) error {
-	mreq := &syscall.IPMreqn{Multiaddr: group.As4(), Address: ifc.Addr.As4(), Ifindex: int32(ifc.Index)}
-	return syscall.SetsockoptIPMreqn(c.fd, syscall.IPPROTO_IP, syscall.IP_DROP_MEMBERSHIP, mreq)
+	return c.sock.control(func(fd int) error { return ipv4Membership(fd, syscall.IP_DROP_MEMBERSHIP, ifc, group) })
 }
 
 func (c *rawIPConn) Send(dst netip.Addr, pkt []byte) error {
-	return syscall.Sendto(c.fd, pkt, 0, &syscall.SockaddrInet4{Addr: dst.As4()})
+	return c.sock.sendto(pkt, &syscall.SockaddrInet4{Addr: dst.As4()})
 }
 
 // Recv returns the OSPF payload (IP header stripped), source and destination.
 func (c *rawIPConn) Recv(buf []byte) ([]byte, netip.Addr, netip.Addr, error) {
 	for {
-		n, _, err := syscall.Recvfrom(c.fd, buf, 0)
+		n, _, err := c.sock.recvfrom(buf)
 		if err != nil {
 			if err == syscall.EINTR {
 				continue
@@ -319,16 +329,15 @@ func (c *rawIPConn) Recv(buf []byte) ([]byte, netip.Addr, netip.Addr, error) {
 	}
 }
 
-func (c *rawIPConn) Close() error { return syscall.Close(c.fd) }
+func (c *rawIPConn) Close() error { return c.sock.Close() }
 
 // ---------------------------------------------------------------------------
 // AF_PACKET socket for IS-IS (802.3 + LLC frames)
 // ---------------------------------------------------------------------------
 
 type packetConn struct {
-	fd    int
-	ifc   *ifaceInfo
-	close chan struct{}
+	sock *sockFD
+	ifc  *ifaceInfo
 }
 
 func htons(v uint16) uint16 { return v<<8 | v>>8 }
@@ -352,7 +361,11 @@ func openISISSocket(ifc *ifaceInfo) (frameConn, error) {
 		syscall.Close(fd)
 		return nil, fmt.Errorf("allmulti: %w", err)
 	}
-	return &packetConn{fd: fd, ifc: ifc}, nil
+	sock, err := newSockFD(fd)
+	if err != nil {
+		return nil, err
+	}
+	return &packetConn{sock: sock, ifc: ifc}, nil
 }
 
 func (c *packetConn) Send(dst net.HardwareAddr, pdu []byte) error {
@@ -364,13 +377,13 @@ func (c *packetConn) Send(dst net.HardwareAddr, pdu []byte) error {
 	frame = append(frame, pdu...)
 	var a [8]byte
 	copy(a[:], dst)
-	return syscall.Sendto(c.fd, frame, 0, &syscall.SockaddrLinklayer{Ifindex: c.ifc.Index, Halen: 6, Addr: a})
+	return c.sock.sendto(frame, &syscall.SockaddrLinklayer{Ifindex: c.ifc.Index, Halen: 6, Addr: a})
 }
 
 // Recv returns the IS-IS PDU (after the LLC header) and the source MAC.
 func (c *packetConn) Recv(buf []byte) ([]byte, net.HardwareAddr, error) {
 	for {
-		n, from, err := syscall.Recvfrom(c.fd, buf, 0)
+		n, from, err := c.sock.recvfrom(buf)
 		if err != nil {
 			if err == syscall.EINTR {
 				continue
@@ -400,7 +413,7 @@ func (c *packetConn) Recv(buf []byte) ([]byte, net.HardwareAddr, error) {
 	}
 }
 
-func (c *packetConn) Close() error { return syscall.Close(c.fd) }
+func (c *packetConn) Close() error { return c.sock.Close() }
 
 // ---------------------------------------------------------------------------
 // Device-bound sockets for DHCP and Router Advertisements
@@ -427,8 +440,8 @@ func listenUDPDevice(ifname string, port int) (net.PacketConn, error) {
 }
 
 type icmp6Sock struct {
-	fd  int
-	idx int
+	sock *sockFD
+	idx  int
 }
 
 func openICMPv6Socket(ifc *ifaceInfo) (icmp6Conn, error) {
@@ -462,16 +475,20 @@ func openICMPv6Socket(ifc *ifaceInfo) (icmp6Conn, error) {
 		}
 	}
 	ok = true
-	return &icmp6Sock{fd: fd, idx: ifc.Index}, nil
+	sock, err := newSockFD(fd)
+	if err != nil {
+		return nil, err
+	}
+	return &icmp6Sock{sock: sock, idx: ifc.Index}, nil
 }
 
 func (s *icmp6Sock) Send(dst netip.Addr, pkt []byte) error {
-	return syscall.Sendto(s.fd, pkt, 0, &syscall.SockaddrInet6{Addr: dst.As16(), ZoneId: uint32(s.idx)})
+	return s.sock.sendto(pkt, &syscall.SockaddrInet6{Addr: dst.As16(), ZoneId: uint32(s.idx)})
 }
 
 func (s *icmp6Sock) Recv(buf []byte) ([]byte, netip.Addr, error) {
 	for {
-		n, from, err := syscall.Recvfrom(s.fd, buf, 0)
+		n, from, err := s.sock.recvfrom(buf)
 		if err == syscall.EINTR {
 			continue
 		}
@@ -486,7 +503,7 @@ func (s *icmp6Sock) Recv(buf []byte) ([]byte, netip.Addr, error) {
 	}
 }
 
-func (s *icmp6Sock) Close() error { return syscall.Close(s.fd) }
+func (s *icmp6Sock) Close() error { return s.sock.Close() }
 
 // ---------------------------------------------------------------------------
 // Interface addresses (RTM_NEWADDR / RTM_DELADDR)
@@ -711,4 +728,29 @@ func listenDHCP6Server(info *ifaceInfo) (net.PacketConn, error) {
 		return nil, err
 	}
 	return conn, nil
+}
+
+// isVRFDevice reports whether name is a kernel VRF device. sysfs does not say,
+// so the link's kind is read over netlink.
+func isVRFDevice(name string) bool {
+	ifc, err := net.InterfaceByName(name)
+	if err != nil {
+		return false
+	}
+	data, err := syscall.NetlinkRIB(syscall.RTM_GETLINK, syscall.AF_UNSPEC)
+	if err != nil {
+		return false
+	}
+	msgs, err := syscall.ParseNetlinkMessage(data)
+	if err != nil {
+		return false
+	}
+	for _, m := range msgs {
+		if m.Header.Type != syscall.RTM_NEWLINK || len(m.Data) < syscall.SizeofIfInfomsg ||
+			int(int32(binary.NativeEndian.Uint32(m.Data[4:]))) != ifc.Index {
+			continue
+		}
+		return linkKind(m.Data[syscall.SizeofIfInfomsg:]) == "vrf"
+	}
+	return false
 }

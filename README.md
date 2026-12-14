@@ -10,6 +10,7 @@ and FRR-style `show` output. A Docker lab checks it against FRR.
 | Document | Covers |
 |---|---|
 | [docs/configuration.md](docs/configuration.md) | Every configuration command, how changes are applied, the JSON format |
+| [docs/reconfiguration.md](docs/reconfiguration.md) | What each configuration change interrupts, commit mode, rollback |
 | [docs/layer2.md](docs/layer2.md) | VLANs, trunks, bridging, spanning tree, port-channels, LLDP |
 | [docs/routing.md](docs/routing.md) | RIB and distances; BGP best path, advertisement, communities and policy; OSPF; IS-IS |
 | [docs/vrf-vpn.md](docs/vrf-vpn.md) | VRFs, MPLS VPNv4/VPNv6, EVPN type-5 and symmetric IRB |
@@ -34,7 +35,7 @@ and FRR-style `show` output. A Docker lab checks it against FRR.
 | Area | What is implemented |
 |---|---|
 | BGP | BGP-4 with 4-byte AS numbers. MP-BGP for IPv4/IPv6 unicast, VPNv4/VPNv6 (RFC 4364/4659) and L2VPN EVPN. Route refresh, soft reconfiguration inbound, graceful restart (helper), route reflection, peer groups, network and redistribute statements. A full internet table (1M+ routes) is tested. |
-| Policy | Prefix-lists. Standard, expanded, large and extended community lists. AS-path lists. Route-maps with on-match/goto/call. Every FRR community type. Policy-only changes are applied live, with no session reset. |
+| Policy | Prefix-lists. Standard, expanded, large and extended community lists. AS-path lists. Route-maps with on-match/goto/call. Every FRR community type. Policy changes are applied live, with no session reset. |
 | IGPs | OSPFv2 (multi-area, ABR, NSSA, virtual links, graceful-restart helper, summarisation, authentication) and OSPFv3 (RFC 5340, multi-area, stub and NSSA areas, ECMP). IS-IS Level 1/2 with broadcast and point-to-point circuits, authentication, attached bit, ECMP, IPv4 and IPv6. Interfaces that vanish and return are picked up again. |
 | Layer 2 | VLANs with access/trunk ports and SVIs, classic bridge groups, 802.1D spanning tree and rapid spanning tree (RSTP, implemented natively), LACP and static port-channels, MAC table, LLDP (tested against lldpd). IOS commands; see [docs/layer2.md](docs/layer2.md). |
 | Multicast | PIM sparse mode (static RPs, SSM, register, SPT switchover) with IGMPv2/v3, kernel forwarding, and IPv4/IPv6 multicast BGP address families. Interoperates with FRR pimd. |
@@ -105,10 +106,10 @@ forwarding and LDP are tested against FRR in a VM with its own kernel:
 
 The configuration file is either IOS-style text or JSON; the format is detected
 automatically. `show running-config` always renders IOS text. Changes made with
-`configure terminal` or the web UI are validated as a whole and saved, then applied:
-- **Policy-only changes** (route-maps, prefix-lists, neighbor policy) take effect live.
-- **Any other change** restarts the router in-process. If the new configuration fails to
-  start, the router rolls back to the previous one.
+`configure terminal` or the web UI are validated as a whole, then applied to the running
+router part by part: a change interrupts only what it concerns, and one that fails is
+rolled back. With `service commit-mode` the CLI collects changes until `commit`. See
+[docs/reconfiguration.md](docs/reconfiguration.md).
 
 ```
 hostname pe1

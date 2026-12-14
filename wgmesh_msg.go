@@ -99,7 +99,8 @@ func (e wgEndpoint) bytes() []byte {
 	return e.body()
 }
 
-func parseWGEndpoint(x []byte) (wgEndpoint, error) {
+func parseWGEndpoint(x []byte) (_ wgEndpoint, err error) {
+	defer recoverInput("wg-mesh endpoint", &err)
 	var e wgEndpoint
 	if len(x) < 4 {
 		return e, errWGContainer

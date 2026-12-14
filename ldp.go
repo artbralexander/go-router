@@ -225,6 +225,7 @@ func (l *LDP) Run(ctx context.Context) error {
 	go l.accept(ln)
 	go l.receiveHellos(tc, "")
 	rib := l.mrib.Subscribe()
+	defer l.mrib.Unsubscribe(rib)
 	tick := time.NewTicker(500 * time.Millisecond)
 	defer tick.Stop()
 	l.mu.Lock()
@@ -1090,4 +1091,11 @@ func (l *LDP) shutdown() {
 	l.mu.Unlock()
 	l.mrib.Relabel()
 	l.wg.Wait()
+}
+
+// reserve keeps LDP from allocating a label a VRF uses (one added while LDP runs).
+func (l *LDP) reserve(label uint32) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.used[label] = true
 }

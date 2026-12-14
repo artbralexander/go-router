@@ -128,7 +128,9 @@ sourced multicast route in the lab, so that direction is covered by unit tests o
   neighbor down for that many minutes.
 - **allowas-in [N]**, **as-override**, **remove-private-as [all [replace-as]]**,
   **local-as N [no-prepend [replace-as]]**: AS path rewriting as in FRR.
-- **default-originate [route-map NAME]:** sends 0.0.0.0/0 and ::/0. Outbound policy does
+- **default-originate [route-map NAME]:** under `router bgp` it sends 0.0.0.0/0 and ::/0;
+  inside `address-family ipv4|ipv6 unicast` only the default of that family, as in FRR. A
+  neighbor adds its own families to those of its peer group. Outbound policy does
   not apply to it; the route-map is applied to the default route itself, and a deny
   suppresses it (FRR's conditional matching against the RIB is not implemented).
 - **advertise-map A exist-map|non-exist-map C:** conditional advertisement. Routes
@@ -136,6 +138,15 @@ sourced multicast route in the lab, so that direction is covered by unit tests o
   or matches nothing (non-exist-map) among the best IPv4/IPv6 unicast routes. Other routes
   are unaffected. The condition is re-evaluated one second after the table changes (FRR
   polls every 60 s) and when the session comes up. Verified against FRR in `lab/condadv`.
+- **capability extended-nexthop:** IPv4 routes with IPv6 next hops (RFC 8950), for a
+  session over IPv6 between links that may have no IPv4 addresses. Both ends must offer
+  it (FRR: `neighbor X capability extended-nexthop`). The kernel route is `ip route
+  PREFIX via inet6 ADDRESS`, which needs Linux 5.2 or later. A neighbor without the
+  capability is sent our IPv4 address in place of an IPv6 next hop, and if we have none
+  on that session it is sent nothing. Unlike FRR it is never turned on by itself for
+  link-local neighbors.
+- **IPv6 next hops to internal peers:** a route learned with a global and a link-local
+  next hop is passed to iBGP peers with the global address alone.
 - **next-hop-unchanged**, **shutdown**, **timers KEEPALIVE HOLD** (per neighbor),
   **disable-connected-check**: as in FRR.
 - **password:** TCP MD5 signatures (RFC 2385). The key is set on the outgoing socket

@@ -97,9 +97,9 @@ func (h *linuxRSTPHost) Flush(port string) error {
 }
 
 type rstpSock struct {
-	fd  int
-	idx int
-	mac [6]byte
+	sock *sockFD
+	idx  int
+	mac  [6]byte
 }
 
 const ethP8022 = 0x0004 // ETH_P_802_2: frames with an LLC header
@@ -124,20 +124,24 @@ func (h *linuxRSTPHost) Open(p rstpPortInfo) (rstpConn, error) {
 	copy(mreq[8:], bpduMulticast)
 	const solPacket, packetAddMembership = 263, 1
 	_ = syscall.SetsockoptString(fd, solPacket, packetAddMembership, string(mreq)) // best effort
-	return &rstpSock{fd: fd, idx: idx, mac: p.MAC}, nil
+	sock, err := newSockFD(fd)
+	if err != nil {
+		return nil, err
+	}
+	return &rstpSock{sock: sock, idx: idx, mac: p.MAC}, nil
 }
 
 func (s *rstpSock) Send(bpdu []byte) error {
 	var a [8]byte
 	copy(a[:], bpduMulticast)
-	return syscall.Sendto(s.fd, EncodeBPDUFrame(s.mac, bpdu), 0,
+	return s.sock.sendto(EncodeBPDUFrame(s.mac, bpdu),
 		&syscall.SockaddrLinklayer{Ifindex: s.idx, Halen: 6, Addr: a, Protocol: htons(ethP8022)})
 }
 
 func (s *rstpSock) Recv() ([]byte, error) {
 	frame := make([]byte, 2048)
 	for {
-		n, from, err := syscall.Recvfrom(s.fd, frame, 0)
+		n, from, err := s.sock.recvfrom(frame)
 		if err != nil {
 			if err == syscall.EINTR {
 				continue
@@ -155,4 +159,4 @@ func (s *rstpSock) Recv() ([]byte, error) {
 	}
 }
 
-func (s *rstpSock) Close() error { return syscall.Close(s.fd) }
+func (s *rstpSock) Close() error { return s.sock.Close() }

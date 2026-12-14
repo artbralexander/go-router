@@ -145,10 +145,14 @@ func runSystemTool(args []string) error {
 			}
 			defer resp.Body.Close()
 			var s struct {
-				Error string `json:"config_error"`
+				Error    string   `json:"config_error"`
+				Degraded []string `json:"degraded"`
 			}
 			if resp.StatusCode != 200 || json.NewDecoder(resp.Body).Decode(&s) != nil || s.Error != "" {
 				return fmt.Errorf("the router reports a problem: %s %s", resp.Status, s.Error)
+			}
+			if len(s.Degraded) > 0 {
+				return fmt.Errorf("components not working: %s", strings.Join(s.Degraded, ", "))
 			}
 			return nil
 		}, 4*time.Minute, 20*time.Second)

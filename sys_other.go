@@ -119,3 +119,4 @@ func conntrackOffloaded() ([]FlowEntry, error) { return nil, errNotLinux }
 func kernelAccelCaps() map[string]string {
 	return map[string]string{"kernel": "not Linux: nftables, flowtables and XDP are unavailable"}
 }
+func isVRFDevice(string) bool { return false }

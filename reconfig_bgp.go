@@ -1,0 +1,331 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"maps"
+	"net/netip"
+	"reflect"
+	"slices"
+)
+
+// Incremental BGP configuration: neighbors, networks, redistribution, aggregates,
+// policy and path selection change on a running speaker. What identifies the speaker
+// or its listener needs a new instance.
+
+// jsonEqual compares two configuration values as they would be written.
+func jsonEqual(a, b any) bool {
+	x, _ := json.Marshal(a)
+	y, _ := json.Marshal(b)
+	return string(x) == string(y)
+}
+
+// bgpFixed is the part of a BGP configuration that cannot change in place.
+func bgpFixed(c *BGPConfig) string {
+	x := *c
+	x.Neighbors, x.PeerGroups, x.Networks, x.MulticastNetworks = nil, nil, nil, nil
+	x.NetworkRouteMap, x.RedistRouteMap, x.Redistribute, x.Aggregates = nil, nil, nil, nil
+	x.HoldTime, x.ConnectRetry, x.MaximumPathsEBGP, x.MaximumPathsIBGP = 0, 0, 0, 0
+	x.AlwaysCompareMED, x.DeterministicMED, x.ASPathIgnore = false, false, false
+	x.ASPathMultipathRelax, x.CompareRouterID, x.MEDMissingAsWorst = false, false, false
+	b, _ := json.Marshal(&x)
+	return string(b)
+}
+
+func bgpRestartReason(old, new *BGPConfig) string {
+	a, b := bgpFixed(old), bgpFixed(new)
+	if a == b {
+		return ""
+	}
+	return "changed: " + changedPaths(a, b)
+}
+
+// neighborPolicy clears the settings that only need routes to be evaluated again.
+func neighborPolicy(n NeighborConfig) NeighborConfig {
+	n.RouteMapIn, n.RouteMapOut, n.PrefixListIn, n.PrefixListOut = "", "", "", ""
+	n.NoSendCommunity, n.Weight, n.SoftReconfigIn = nil, 0, false
+	n.AdvertiseMap, n.ConditionMap, n.ConditionType = "", "", ""
+	n.Description = ""
+	return n
+}
+
+func effectiveNeighbors(c *BGPConfig) map[netip.Addr]NeighborConfig {
+	out := map[netip.Addr]NeighborConfig{}
+	for _, n := range c.Neighbors {
+		n = c.effective(n)
+		if a, err := netip.ParseAddr(n.Address); err == nil {
+			if n.Port == 0 {
+				n.Port = 179
+			}
+			out[a.Unmap()] = n
+		}
+	}
+	return out
+}
+
+func prefixSet(list []string) map[netip.Prefix]string {
+	out := map[netip.Prefix]string{}
+	for _, s := range list {
+		if p, err := netip.ParsePrefix(s); err == nil {
+			out[p.Masked()] = s
+		}
+	}
+	return out
+}
+
+// reconfigure applies cfg, which bgpRestartReason allowed, to the running speaker.
+// policyChanged says the route-maps or lists themselves changed, which every session
+// must be evaluated against again (a soft reset, not a session reset).
+func (b *BGP) reconfigure(cfg *BGPConfig, pol *routePolicy, policyChanged bool) error {
+	// build every new neighbor first, so that a bad one changes nothing
+	b.mu.Lock()
+	old := *b.cfg
+	b.mu.Unlock()
+	was, now := effectiveNeighbors(&old), effectiveNeighbors(cfg)
+
+	b.mu.Lock()
+	b.pmu.Lock()
+	c := b.cfg
+	c.Neighbors, c.PeerGroups = cfg.Neighbors, cfg.PeerGroups
+	c.Networks, c.MulticastNetworks = cfg.Networks, cfg.MulticastNetworks
+	c.NetworkRouteMap, c.RedistRouteMap = cfg.NetworkRouteMap, cfg.RedistRouteMap
+	c.Redistribute, c.Aggregates = cfg.Redistribute, cfg.Aggregates
+	c.HoldTime, c.ConnectRetry = cfg.HoldTime, cfg.ConnectRetry
+	c.MaximumPathsEBGP, c.MaximumPathsIBGP = cfg.MaximumPathsEBGP, cfg.MaximumPathsIBGP
+	c.AlwaysCompareMED, c.DeterministicMED, c.ASPathIgnore = cfg.AlwaysCompareMED, cfg.DeterministicMED, cfg.ASPathIgnore
+	c.ASPathMultipathRelax, c.CompareRouterID, c.MEDMissingAsWorst = cfg.ASPathMultipathRelax, cfg.CompareRouterID, cfg.MEDMissingAsWorst
+	b.pmu.Unlock()
+	b.pol = pol
+	b.mu.Unlock()
+
+	// ---- neighbors
+	var add []NeighborConfig
+	for a, n := range was {
+		m, ok := now[a]
+		switch {
+		case !ok:
+			b.log.Info("neighbor removed", "peer", a)
+			b.removePeer(a)
+		case !jsonEqual(neighborPolicy(n), neighborPolicy(m)):
+			b.log.Warn("configuration change resets the session", "peer", a, "reason", changedPaths(marshal(neighborPolicy(n)), marshal(neighborPolicy(m))))
+			b.removePeer(a)
+			add = append(add, m)
+		case !jsonEqual(n, m):
+			b.updatePeer(a, m, !policyChanged)
+		}
+	}
+	for a, m := range now {
+		if _, ok := was[a]; !ok {
+			add = append(add, m)
+		}
+	}
+	// neighbors created from a listen range follow their peer group
+	for a, p := range b.peerMap() {
+		if p.dynamic != "" && !reflect.DeepEqual(old.PeerGroups[p.cfg.PeerGroup], cfg.PeerGroups[p.cfg.PeerGroup]) {
+			b.removePeer(a)
+		}
+	}
+	for _, n := range add {
+		p, err := b.buildPeer(n)
+		if err != nil {
+			return err
+		}
+		if err := b.addPeer(p); err != nil {
+			return err
+		}
+	}
+
+	// ---- routes this speaker originates
+	b.mu.Lock()
+	b.updateNetworks(&old, cfg, policyChanged)
+	b.updateAggregates(&old, cfg)
+	if old.MaximumPathsEBGP != cfg.MaximumPathsEBGP || old.MaximumPathsIBGP != cfg.MaximumPathsIBGP ||
+		old.AlwaysCompareMED != cfg.AlwaysCompareMED || old.DeterministicMED != cfg.DeterministicMED ||
+		old.ASPathIgnore != cfg.ASPathIgnore || old.ASPathMultipathRelax != cfg.ASPathMultipathRelax ||
+		old.CompareRouterID != cfg.CompareRouterID || old.MEDMissingAsWorst != cfg.MEDMissingAsWorst {
+		for _, n := range slices.Collect(maps.Keys(b.dests)) {
+			b.recompute(n)
+		}
+	}
+	b.mu.Unlock()
+	select {
+	case b.redistKick <- struct{}{}:
+	default:
+	}
+	if policyChanged {
+		b.ApplyPolicy(cfg, pol)
+	}
+	return nil
+}
+
+func marshal(v any) string {
+	j, _ := json.Marshal(v)
+	return string(j)
+}
+
+// updateNetworks originates and withdraws "network" statements; b.mu is held.
+func (b *BGP) updateNetworks(old, cfg *BGPConfig, policyChanged bool) {
+	want := prefixSet(cfg.Networks)
+	for p := range b.networks {
+		if _, ok := want[p]; ok {
+			continue
+		}
+		delete(b.networks, p)
+		delete(b.netRM, p)
+		if r, ok := b.redist[p]; ok {
+			b.originate(prefixNLRI(p), &pathAttrs{Origin: originIncomplete, MED: r.Metric, HasMED: true}, cfg.RedistRouteMap[r.Proto])
+		} else {
+			b.removePath(prefixNLRI(p), nil)
+		}
+	}
+	for p, s := range want {
+		rm := cfg.NetworkRouteMap[s]
+		if b.networks[p] && b.netRM[p] == rm && !policyChanged {
+			continue
+		}
+		b.networks[p] = true
+		delete(b.netRM, p)
+		if rm != "" {
+			b.netRM[p] = rm
+		}
+		b.originate(prefixNLRI(p), &pathAttrs{Origin: originIGP}, rm)
+	}
+	if !maps.Equal(old.RedistRouteMap, cfg.RedistRouteMap) {
+		for p, r := range b.redist {
+			if !b.networks[p] {
+				b.originate(prefixNLRI(p), &pathAttrs{Origin: originIncomplete, MED: r.Metric, HasMED: true}, cfg.RedistRouteMap[r.Proto])
+			}
+		}
+	}
+	multi := prefixSet(cfg.MulticastNetworks)
+	for p := range b.mnetworks {
+		if _, ok := multi[p]; !ok {
+			delete(b.mnetworks, p)
+			b.removePath(mcastNLRI(p), nil)
+		}
+	}
+	for p := range multi {
+		if !b.mnetworks[p] {
+			b.mnetworks[p] = true
+			b.originate(mcastNLRI(p), &pathAttrs{Origin: originIGP}, "")
+		}
+	}
+}
+
+// updateAggregates withdraws removed aggregates and originates new ones; b.mu is held.
+func (b *BGP) updateAggregates(old, cfg *BGPConfig) {
+	if jsonEqual(old.Aggregates, cfg.Aggregates) {
+		return
+	}
+	for _, a := range b.aggs {
+		a.count = 0
+		b.syncAggregate(a)
+	}
+	b.aggs = nil
+	b.initAggregates()
+	for n, d := range b.dests {
+		if d.best != nil && (n.Fam == famIPv4 || n.Fam == famIPv6) {
+			for _, a := range b.aggs {
+				if a.covers(n.Prefix) {
+					a.count++
+				}
+			}
+		}
+	}
+	for _, a := range b.aggs {
+		b.syncAggregate(a)
+	}
+}
+
+// addPeer starts a new neighbor on the running speaker.
+func (b *BGP) addPeer(p *Peer) error {
+	b.pmu.Lock()
+	ctx, ln := b.runCtx, b.ln
+	if b.peers[p.addr] != nil {
+		b.pmu.Unlock()
+		return fmt.Errorf("neighbor %s already exists", p.addr)
+	}
+	b.peers[p.addr] = p
+	b.pmu.Unlock()
+	b.log.Info("neighbor added", "peer", p.addr, "remote_as", p.cfg.RemoteAS)
+	if ln != nil && p.cfg.Password != "" {
+		if err := listenerMD5(ln, p.addr, p.cfg.Password); err != nil {
+			b.log.Warn("tcp md5 key for incoming connections", "peer", p.addr, "err", err)
+		}
+	}
+	if ctx == nil {
+		return nil // not running yet: Run starts it
+	}
+	b.startPeer(ctx, p)
+	return nil
+}
+
+// removePeer ends one neighbor: its sessions get a Cease and its routes are withdrawn,
+// including any kept for a graceful restart.
+func (b *BGP) removePeer(a netip.Addr) {
+	b.pmu.Lock()
+	p, ln := b.peers[a], b.ln
+	delete(b.peers, a)
+	b.pmu.Unlock()
+	if p == nil {
+		return
+	}
+	p.removed.Store(true)
+	p.mu.Lock()
+	cancel := p.cancel
+	sessions := slices.Collect(maps.Keys(p.sessions))
+	p.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	for _, s := range sessions {
+		s.abort(notif(6, 3)) // Cease: peer de-configured
+	}
+	if ln != nil && p.cfg.Password != "" {
+		if err := listenerMD5(ln, a, ""); err != nil {
+			b.log.Debug("remove tcp md5 key", "peer", a, "err", err)
+		}
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if st := b.stale[p]; st != nil {
+		st.timer.Stop()
+		delete(b.stale, p)
+	}
+	// withdraw now rather than when the reader goroutine notices
+	for n, d := range b.dests {
+		for _, x := range slices.Clone(d.paths) {
+			if x.src != nil && x.src.peer == p && x.importKey == "" {
+				x.stale = false
+				b.removePathID(n, x.src, x.rid)
+			}
+		}
+	}
+}
+
+// updatePeer changes a neighbor's description and policy without touching the session.
+func (b *BGP) updatePeer(a netip.Addr, n NeighborConfig, softReset bool) {
+	p := b.peerAt(a)
+	if p == nil {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	p.mu.Lock()
+	policyOnly := p.cfg
+	p.cfg.Description = n.Description
+	p.cfg.RouteMapIn, p.cfg.RouteMapOut, p.cfg.PrefixListIn, p.cfg.PrefixListOut = n.RouteMapIn, n.RouteMapOut, n.PrefixListIn, n.PrefixListOut
+	p.cfg.NoSendCommunity, p.cfg.Weight = n.NoSendCommunity, n.Weight
+	p.cfg.SoftReconfigIn = n.SoftReconfigIn
+	p.cfg.AdvertiseMap, p.cfg.ConditionMap, p.cfg.ConditionType = n.AdvertiseMap, n.ConditionMap, n.ConditionType
+	policyOnly.Description = n.Description
+	changed := !jsonEqual(policyOnly, p.cfg)
+	s := p.est
+	p.mu.Unlock()
+	if !changed || !softReset || s == nil {
+		return
+	}
+	if _, ok := b.sessions[s]; ok {
+		b.softReset(s, n)
+	}
+}

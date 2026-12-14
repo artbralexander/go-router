@@ -194,34 +194,9 @@ func TestApplyPolicyLive(t *testing.T) {
 	}
 }
 
-func TestPolicyOnlyChange(t *testing.T) {
-	parse := func(s string) *Config {
-		t.Helper()
-		c, err := parseIOS(s)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return c
-	}
-	base := "router-id 1.1.1.1\nrouter bgp 65000\n neighbor 10.0.0.2 remote-as 65002\n"
-	rm := "route-map RM permit 10\n set local-preference 200\n"
-	old := parse(base)
-	for name, c := range map[string]struct {
-		text string
-		want bool
-	}{
-		"route-map added and applied": {base + " neighbor 10.0.0.2 route-map RM in\n" + rm, true},
-		"soft-reconfiguration":        {base + " neighbor 10.0.0.2 soft-reconfiguration inbound\n", true},
-		"send-community":              {base + " no neighbor 10.0.0.2 send-community large\n", true},
-		"new neighbor":                {base + " neighbor 10.0.0.3 remote-as 65003\n", false},
-		"hostname":                    {"hostname x\n" + base, false},
-		"remote-as":                   {"router-id 1.1.1.1\nrouter bgp 65000\n neighbor 10.0.0.2 remote-as 65009\n", false},
-	} {
-		if got := policyOnlyChange(old, parse(c.text)); got != c.want {
-			t.Errorf("%s: policyOnlyChange = %v, want %v", name, got, c.want)
-		}
-	}
-	// a JSON configuration and its IOS rendering describe the same router
+// A JSON configuration and its IOS rendering describe the same router, so saving one as
+// the other changes nothing.
+func TestLabConfigRendersUnchanged(t *testing.T) {
 	data, err := os.ReadFile("lab/gorouter.json")
 	if err != nil {
 		t.Fatal(err)
@@ -230,11 +205,12 @@ func TestPolicyOnlyChange(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !policyOnlyChange(lab, parse(renderIOS(lab))) {
-		t.Error("lab JSON config and its IOS rendering must compare equal outside policy")
+	again, err := parseIOS(renderIOS(lab))
+	if err != nil {
+		t.Fatal(err)
 	}
-	if policyOnlyChange(parse("router-id 1.1.1.1\n"), parse("router-id 1.1.1.1\n")) {
-		t.Error("no BGP: nothing to apply live")
+	if !jsonEqual(canonicalConfig(lab), canonicalConfig(again)) {
+		t.Error("lab JSON config and its IOS rendering differ")
 	}
 }
 

@@ -91,7 +91,8 @@ func sealOSPF(pkt []byte, a *OSPFAuth, seq uint32) []byte {
 // openOSPF verifies a received packet against the interface's authentication
 // and returns it without the trailing digest. last tracks the highest
 // cryptographic sequence number seen per router id (replay protection).
-func openOSPF(pkt []byte, a *OSPFAuth, last map[uint32]uint32) ([]byte, error) {
+func openOSPF(pkt []byte, a *OSPFAuth, last map[uint32]uint32) (_ []byte, err error) {
+	defer recoverInput("ospf authentication", &err)
 	if len(pkt) < 24 {
 		return nil, errors.New("short ospf packet")
 	}

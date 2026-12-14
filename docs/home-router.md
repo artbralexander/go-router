@@ -316,12 +316,11 @@ to reach them from anywhere else, add a rule, for example
 
 ### Changing or removing the firewall
 
-A change to the firewall, the NAT lines or port forwards alone is loaded atomically into
-the running router: routing sessions stay up. Connections already established keep being
+A change to the firewall, the NAT lines or port forwards is loaded atomically into the
+running router: routing sessions stay up. Connections already established keep being
 accepted even if a new rule would now refuse them; access lists are the exception, being
-stateless. A ruleset the kernel rejects is
-reported and not applied or saved. If a change also alters something else (for example the
-first firewall line turns IP forwarding on), the router restarts as for any other change.
+stateless. A ruleset the kernel rejects is reported and not applied or saved. See
+[reconfiguration.md](reconfiguration.md).
 Removing the firewall configuration removes its tables from the kernel. A `firewall`
 line with nothing under it keeps the firewall on, with the default policies, and is kept
 in `show running-config`. Stopping the daemon

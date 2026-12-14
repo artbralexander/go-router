@@ -40,7 +40,8 @@ var errTunnelEncap = errors.New("malformed tunnel encapsulation attribute")
 // malformed as a whole: the TLV structure cannot be walked. RFC 9012 section 13 says to
 // discard it (attribute-discard); it never resets the session. TLVs whose known
 // sub-TLVs are wrong are not an error here; validTunnelTLV judges them one by one.
-func decodeTunnelEncap(v []byte) ([]tunnelTLV, error) {
+func decodeTunnelEncap(v []byte) (_ []tunnelTLV, err error) {
+	defer recoverInput("tunnel encapsulation", &err)
 	var out []tunnelTLV
 	for len(v) > 0 {
 		if len(v) < 4 {

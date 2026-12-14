@@ -3,8 +3,10 @@ package main
 import (
 	"fmt"
 	"log/slog"
+	"maps"
 	"regexp"
 	"runtime"
+	"slices"
 )
 
 // "interface LoopbackN" is a dummy device the router creates, as a loopback is on IOS.
@@ -119,4 +121,42 @@ func startLoopbacks(interfaces []InterfaceConf, run l2Runner) (func(), error) {
 		}
 	}
 	return stop, nil
+}
+
+// syncLoopbacks makes the devices of a running router match the configuration: those
+// that stay are not touched, so their addresses and whatever uses them stay up.
+func syncLoopbacks(interfaces []InterfaceConf, run l2Runner) error {
+	want := map[string]bool{}
+	for _, ic := range interfaces {
+		if loopbackRE.MatchString(ic.Name) {
+			want[ic.Name] = true
+		}
+	}
+	links, err := dummyLinks(run)
+	if err != nil {
+		if len(want) == 0 {
+			return nil
+		}
+		return err
+	}
+	for _, name := range slices.Sorted(maps.Keys(links)) {
+		if links[name].Alias == loopbackAlias && !want[name] {
+			if err := greLink(run, "delete", "dev", name); err != nil {
+				return err
+			}
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(want)) {
+		if _, ok := links[name]; ok {
+			err = greLink(run, "set", "dev", name, "up")
+		} else if err = greLink(run, "add", "name", name, "type", "dummy"); err == nil {
+			if err = greLink(run, "set", "dev", name, "alias", loopbackAlias, "up"); err != nil {
+				_ = greLink(run, "delete", "dev", name)
+			}
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }

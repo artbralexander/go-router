@@ -145,7 +145,7 @@ func (r *Router) newRouterWAN(c *Config) *WAN {
 		}
 	}
 	if name != "" {
-		return newWAN(c.WAN, r.vrfs.byName[name].mrib)
+		return newWAN(c.WAN, r.vrfs.lookup(name).mrib)
 	}
 	return newWAN(c.WAN, r.mrib)
 }
@@ -209,7 +209,17 @@ func (w *WAN) Run(ctx context.Context) error {
 	}
 	w.publishDNS()
 	if w.cfg.DHCPv6PD {
-		go w.runPD(ctx)
+		// wait for it to let go of its port before Run returns
+		pdCtx, stop := context.WithCancel(ctx)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			w.runPD(pdCtx)
+		}()
+		defer func() {
+			stop()
+			<-done
+		}()
 	}
 	if w.cfg.Mode == "none" {
 		w.setState("ipv6-only")
@@ -388,6 +398,7 @@ func (w *WAN) runDHCP4(ctx context.Context) error {
 		return fmt.Errorf("wan dhcp: %w", err)
 	}
 	go func() { <-ctx.Done(); conn.Close() }()
+	defer conn.Close()
 	mac, err := w.mac(w.cfg.Interface)
 	if err != nil {
 		return fmt.Errorf("wan dhcp: %w", err)
@@ -594,7 +605,8 @@ func parseDH6Opts(b []byte) ([]dh6Opt, error) {
 	return out, nil
 }
 
-func parseDH6(b []byte) (*dh6Msg, error) {
+func parseDH6(b []byte) (_ *dh6Msg, err error) {
+	defer recoverInput("dhcpv6 message", &err)
 	if len(b) < 4 {
 		return nil, errors.New("short dhcpv6 message")
 	}
@@ -637,7 +649,8 @@ func encodeIAPD(iaid uint32, hint *iaPD, hintLen int) []byte {
 }
 
 // parseIAPD returns the first usable delegated prefix, or the server's status error.
-func parseIAPD(data []byte) (*iaPD, error) {
+func parseIAPD(data []byte) (_ *iaPD, err error) {
+	defer recoverInput("dhcpv6 prefix delegation", &err)
 	if len(data) < 12 {
 		return nil, errors.New("short IA_PD")
 	}
@@ -871,6 +884,7 @@ func (w *WAN) runPDOn(ctx context.Context, zone string) {
 		return
 	}
 	go func() { <-ctx.Done(); conn.Close() }()
+	defer conn.Close()
 	device := w.cfg.Interface
 	if w.cfg.pppParent != "" {
 		device = w.cfg.pppParent

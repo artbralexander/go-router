@@ -149,7 +149,8 @@ wait_for 30 "VPN on two paths again" "[ \$(ip route show vrf red 192.168.2.0/24 
 
 echo "== label withdraw and session reset"
 ns pe2 ip link add lb1 type dummy; ns pe2 ip link set lb1 up; ns pe2 ip addr add 10.255.0.22/32 dev lb1
-wait_for 60 "a new loopback on PE2 gets labels" "ip route show 10.255.0.22 | grep -q 'encap mpls'"
+# the route can take a neighbor's label a moment before our own is allocated
+wait_for 60 "a new loopback on PE2 gets labels" "ip route show 10.255.0.22 | grep -q 'encap mpls' && [ -n \"\$(local_label 10.255.0.22/32)\" ]"
 NEW=$(local_label 10.255.0.22/32)
 ns pe2 ip link del lb1
 # FRR keeps advertising the deleted loopback, so neighbors' bindings may remain
@@ -185,7 +186,7 @@ echo "== stop"
 # expected: BGP sessions drop when a configuration change restarts the router, and
 # installs fail for a moment after a link goes down
 logbad=$(grep -E 'level=(WARN|ERROR)|WARN|ERROR' /var/log/pe1.log | grep -v -e 'fib delete failed' -e 'use of closed network connection' -e 'network is unreachable' \
-  -e 'proto=bgp .*connection reset by peer' | head -20)
+  -e 'proto=bgp .*connection reset by peer' -e 'configuration change disrupts' | head -20)
 if [ -z "$logbad" ]; then ok "no warnings or errors in the router log"; else bad "warnings or errors in the router log"; echo "$logbad" | sed 's/^/    /'; fi
 pkill -x bgprouter
 wait_for 30 "FRR drops our labels when the router stops" "! v p1 show mpls ldp neighbor | grep '10.255.0.1 ' | grep -q OPERATIONAL"

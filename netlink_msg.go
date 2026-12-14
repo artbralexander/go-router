@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/binary"
 	"net/netip"
+	"strings"
 )
 
 // Portable rtnetlink message encoding (used by the Linux FIB; kept free of
@@ -27,6 +28,7 @@ const (
 
 	rtTableMain     = 254
 	rtScopeUniverse = 0
+	rtScopeLink     = 253
 	rtScopeNowhere  = 255
 	rtnUnicast      = 1
 	rtnhFOnlink     = 4
@@ -106,6 +108,9 @@ func routeMsg(typ uint16, r *Route, table uint32) []byte {
 	if r.Onlink && typ == rtmNewRoute {
 		flags |= rtnhFOnlink
 	}
+	if typ == rtmNewRoute && family == afINET && !r.NextHop.IsValid() && r.Ifindex > 0 && len(r.Alt) == 0 {
+		scope = rtScopeLink // a route to an interface, without a gateway
+	}
 	// struct rtmsg
 	body := []byte{family, uint8(r.Prefix.Bits()), 0, 0, tb, routeProto(r.Proto), scope, rtnUnicast}
 	body = binary.NativeEndian.AppendUint32(body, flags)
@@ -126,7 +131,7 @@ func routeMsg(typ uint16, r *Route, table uint32) []byte {
 			return rtattr(body, rtaMultipath, multipathNHs(r))
 		} else {
 			if nh.IsValid() {
-				body = rtattr(body, rtaGateway, nh.AsSlice())
+				body = gatewayAttr(body, r.Prefix.Addr(), nh)
 			}
 			if r.Ifindex > 0 {
 				body = rtattr(body, rtaOif, nlU32(uint32(r.Ifindex)))
@@ -138,6 +143,15 @@ func routeMsg(typ uint16, r *Route, table uint32) []byte {
 		}
 	}
 	return body
+}
+
+// gatewayAttr appends the next hop of a route to dst. An IPv4 destination with
+// an IPv6 gateway (RFC 8950) needs RTA_VIA, which names the address family.
+func gatewayAttr(b []byte, dst, gw netip.Addr) []byte {
+	if dst.Is4() && gw.Is6() {
+		return rtattr(b, rtaVia, append(binary.NativeEndian.AppendUint16(nil, afINET6), gw.AsSlice()...))
+	}
+	return rtattr(b, rtaGateway, gw.AsSlice())
 }
 
 // mplsRouteMsg builds "label L: pop and look up in the VRF device" (AF_MPLS).
@@ -160,7 +174,7 @@ func multipathNHs(r *Route) []byte {
 		if r.Prefix.Addr().Is6() && gw.Is4() {
 			gw = netip.AddrFrom16(gw.As16())
 		}
-		attrs := rtattr(nil, rtaGateway, gw.AsSlice())
+		attrs := gatewayAttr(nil, r.Prefix.Addr(), gw)
 		if len(p.Labels) > 0 {
 			attrs = rtattr(attrs, rtaEncapType, binary.NativeEndian.AppendUint16(nil, lwtunnelEncapMPLS))
 			attrs = rtattr(attrs, rtaEncap|nlaFNested, rtattr(nil, mplsIPTunnelDst, mplsLabelStack(p.Labels)))
@@ -229,4 +243,23 @@ func parseAttrs(b []byte) map[uint16][]byte {
 		b = b[al:]
 	}
 	return out
+}
+
+// linkKind finds IFLA_INFO_KIND inside the IFLA_LINKINFO of a link's attributes.
+func linkKind(attrs []byte) string {
+	const linkInfo, infoKind, typeMask = 18, 1, 0x3fff
+	find := func(b []byte, want uint16) []byte {
+		for len(b) >= 4 {
+			n := int(binary.NativeEndian.Uint16(b))
+			if n < 4 || n > len(b) {
+				break
+			}
+			if binary.NativeEndian.Uint16(b[2:])&typeMask == want {
+				return b[4:n]
+			}
+			b = b[min((n+3)&^3, len(b)):]
+		}
+		return nil
+	}
+	return strings.TrimRight(string(find(find(attrs, linkInfo), infoKind)), "\x00")
 }

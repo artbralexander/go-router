@@ -6,7 +6,9 @@ package main
 // docs/wireguard.md.
 
 import (
+	"bytes"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"net/netip"
@@ -400,7 +402,7 @@ func startWireGuard(interfaces []InterfaceConf, keys *keyStore, run l2Runner, op
 		if w.MTU == 0 {
 			w.MTU = ic.MTU // the interface's "mtu" command
 		}
-		if err := w.apply(ic.Name, changes[ic.Name], dp, run); err != nil {
+		if err := w.apply(ic.Name, ic.Addresses, changes[ic.Name], dp, run); err != nil {
 			stop()
 			return nil, fmt.Errorf("interface %s: %w", ic.Name, err)
 		}
@@ -409,7 +411,7 @@ func startWireGuard(interfaces []InterfaceConf, keys *keyStore, run l2Runner, op
 }
 
 // apply brings one device to the configured state, whether it is new or kept.
-func (w *WireGuardConfig) apply(name string, change *wgDeviceChange, dp wgDataplane, run l2Runner) error {
+func (w *WireGuardConfig) apply(name string, addresses []string, change *wgDeviceChange, dp wgDataplane, run l2Runner) error {
 	if err := dp.CreateDevice(name); err != nil {
 		return err
 	}
@@ -433,13 +435,52 @@ func (w *WireGuardConfig) apply(name string, change *wgDeviceChange, dp wgDatapl
 	if err := dp.Configure(change); err != nil {
 		return err
 	}
-	// Addresses are added again by the caller; this drops those no longer configured.
-	if out, err := run("ip", "addr", "flush", "dev", name); err != nil {
-		return fmt.Errorf("flush addresses: %w: %s", err, strings.TrimSpace(string(out)))
+	if err := dropWireGuardAddresses(name, addresses, run); err != nil {
+		return err
 	}
 	mtu := w.MTU
 	if mtu == 0 {
 		mtu = wgDefaultMTU
 	}
 	return dp.SetLink(name, -1, mtu)
+}
+
+// dropWireGuardAddresses removes the addresses of a kept device that are no longer
+// configured. The others stay: the kernel drops the routes through an address when it
+// goes, so flushing them all would take routes the router believes are installed.
+func dropWireGuardAddresses(name string, keep []string, run l2Runner) error {
+	out, err := run("ip", "-j", "addr", "show", "dev", name)
+	if err != nil {
+		return fmt.Errorf("list addresses: %w: %s", err, strings.TrimSpace(string(out)))
+	}
+	var links []struct {
+		Addrs []struct {
+			Local string `json:"local"`
+			Len   int    `json:"prefixlen"`
+		} `json:"addr_info"`
+	}
+	if len(bytes.TrimSpace(out)) > 0 {
+		if err := json.Unmarshal(out, &links); err != nil {
+			return fmt.Errorf("list addresses: %w", err)
+		}
+	}
+	want := map[netip.Prefix]bool{}
+	for _, a := range keep {
+		if p, err := netip.ParsePrefix(a); err == nil {
+			want[p] = true
+		}
+	}
+	for _, l := range links {
+		for _, a := range l.Addrs {
+			ip, err := netip.ParseAddr(a.Local)
+			if err != nil || want[netip.PrefixFrom(ip, a.Len)] {
+				continue
+			}
+			p := netip.PrefixFrom(ip, a.Len).String()
+			if out, err := run("ip", "addr", "del", p, "dev", name); err != nil {
+				return fmt.Errorf("remove address %s: %w: %s", p, err, strings.TrimSpace(string(out)))
+			}
+		}
+	}
+	return nil
 }

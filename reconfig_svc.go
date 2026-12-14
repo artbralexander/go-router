@@ -1,0 +1,256 @@
+package main
+
+import (
+	"context"
+	"maps"
+	"net/netip"
+	"slices"
+)
+
+// Lifecycle helpers of the BGP, mesh and service units.
+
+// ---- BGP
+
+func (r *Router) bgpUnit() *unit {
+	type spec struct {
+		B   *BGPConfig
+		Pol *PolicyConfig
+		ID  netip.Addr
+	}
+	u := &unit{name: "bgp", class: classProtocol,
+		spec: func(c *Config) any {
+			if c.BGP == nil {
+				return nil
+			}
+			return spec{c.BGP, c.Policy, c.routerID}
+		},
+		restart: func(old, new *Config) string {
+			if old.routerID != new.routerID {
+				return "the router ID changed"
+			}
+			return bgpRestartReason(old.BGP, new.BGP)
+		},
+		start: func(c *Config) error {
+			// the speaker changes its configuration in place, so it gets its own copy
+			cfg := *c.BGP
+			b, err := newBGP(&cfg, c.routerID, r.mrib)
+			if err != nil {
+				return err
+			}
+			if needBFD(c) {
+				r.ensureBFD(c)
+			}
+			b.pol, b.bfd = c.policy, r.bfd
+			r.bgp = b
+			r.bgpRef.Store(b)
+			r.onStop("bgp", func() {
+				r.mrib.Flush("bgp")
+				r.bgpRef.Store(nil)
+				r.bgp = nil
+			})
+			r.launch("bgp", "bgp", b.Run)
+			r.onStop("bgp", b.Shutdown) // runs first: tell the peers
+			return nil
+		},
+		update: func(old, c *Config) error {
+			if needBFD(c) {
+				r.ensureBFD(c)
+				r.bgp.mu.Lock()
+				r.bgp.bfd = r.bfd
+				r.bgp.mu.Unlock()
+			}
+			return r.bgp.reconfigure(c.BGP, c.policy, !jsonEqual(old.Policy, c.Policy))
+		}}
+	u.stop = func() { r.stopUnit("bgp") }
+	return u
+}
+
+// ReplayEVPN hands the current best paths to a hook installed late.
+func (b *BGP) ReplayEVPN() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.onEVPN == nil {
+		return
+	}
+	for n, d := range b.dests {
+		if n.Fam == famEVPN && d.best != nil {
+			b.onEVPN(n, d.best)
+		}
+	}
+}
+
+// ---- EVPN
+
+// Withdraw removes what a stopped EVPN instance advertised and programmed, and the
+// VXLAN devices of VNIs that are not in keep.
+func (e *EVPN) Withdraw(keep []uint32) {
+	e.bgp.mu.Lock()
+	e.bgp.onEVPN = nil
+	e.bgp.mu.Unlock()
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for _, p := range e.progs {
+		e.unprogram(p)
+	}
+	clear(e.progs)
+	for _, v := range e.sortedVNIs() {
+		for _, n := range v.local {
+			e.bgp.RemoveLocal(n)
+		}
+		clear(v.local)
+		e.bgp.RemoveLocal(e.imetNLRI(v))
+		if d, ok := e.dp.(interface{ DeleteVNI(*evpnVNI) error }); ok && !slices.Contains(keep, v.vni) {
+			if err := d.DeleteVNI(v); err != nil {
+				e.log.Warn("remove vni", "vni", v.vni, "err", err)
+			}
+		}
+	}
+}
+
+// ---- DHCP
+
+// adopt takes over the leases of the server this one replaces, for addresses its pools
+// still serve.
+func (d *DHCPServer) adopt(old *DHCPServer) {
+	if old == nil {
+		return
+	}
+	for _, p := range d.pools {
+		for _, o := range old.pools {
+			if o.ifname != p.ifname {
+				continue
+			}
+			o.mu.Lock()
+			leases := maps.Clone(o.leases)
+			o.mu.Unlock()
+			p.mu.Lock()
+			for a, l := range leases {
+				if p.prefix.Contains(a) {
+					p.leases[a] = l
+				}
+			}
+			p.mu.Unlock()
+		}
+	}
+}
+
+// ---- WAN
+
+// upstreamDNS is what the uplink has learned, for a forwarder that starts later.
+func (w *WAN) upstreamDNS() []netip.Addr {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.servers()
+}
+
+// wanVRF is the VRF the uplink lives in, "" for the default one.
+func (c *Config) wanVRF() string {
+	if c.WAN == nil {
+		return ""
+	}
+	name := c.interfaceVRF(c.WAN.Interface)
+	for _, p := range c.PPPoE {
+		if p.Device == c.WAN.Interface && p.VRF != "" {
+			name = p.VRF
+		}
+	}
+	return name
+}
+
+// ---- mDNS
+
+func mdnsSpec(c *Config) any {
+	type iface struct {
+		Group   int
+		In, Out []string
+	}
+	s := struct {
+		Lists  []MDNSServiceList
+		Ifaces map[string]iface
+		All    bool
+		Peers  []string
+	}{Lists: c.MDNSLists, Ifaces: map[string]iface{}}
+	for _, ic := range c.Interfaces {
+		if ic.MDNSGroup != 0 || len(ic.MDNSIn) > 0 || len(ic.MDNSOut) > 0 {
+			s.Ifaces[ic.Name] = iface{ic.MDNSGroup, ic.MDNSIn, ic.MDNSOut}
+		}
+	}
+	if c.BGP != nil {
+		s.All = c.BGP.MDNSAll
+		for a, n := range effectiveNeighbors(c.BGP) {
+			if n.MDNS {
+				s.Peers = append(s.Peers, a.String())
+			}
+		}
+		slices.Sort(s.Peers)
+	}
+	if len(s.Ifaces) == 0 && !c.BGP.mdnsActive() {
+		return nil
+	}
+	return s
+}
+
+// ---- WireGuard mesh
+
+func (r *Router) meshUnit() *unit {
+	type meshVRF struct {
+		Name, RD string
+		RT       []string
+		WG       any
+		Table    uint32
+	}
+	u := &unit{name: "wireguard-mesh", class: classProtocol, deps: []string{"bgp", "vrfs"},
+		spec: func(c *Config) any {
+			if c.WGMesh == nil || c.BGP == nil {
+				return nil
+			}
+			var vrfs []meshVRF
+			for i, v := range c.VRFs {
+				vrfs = append(vrfs, meshVRF{v.Name, v.RD, append(slices.Clone(v.ImportRT), v.ExportRT...), v.WG, v.tableID(r.st.slot(v.Name, i))})
+			}
+			return struct {
+				M    *WGMeshConfig
+				VRFs []meshVRF
+				ID   netip.Addr
+			}{c.WGMesh, vrfs, c.routerID}
+		},
+		restart: func(old, new *Config) string {
+			if old.WGMesh.SiteID != new.WGMesh.SiteID {
+				return "the site ID changed"
+			}
+			if old.WGMesh.MetricsListen != new.WGMesh.MetricsListen {
+				return "the metrics listener changed"
+			}
+			return ""
+		}}
+	u.stop = func() { r.stopUnit("wireguard-mesh") }
+	u.start = func(c *Config) error {
+		if needBFD(c) {
+			r.ensureBFD(c)
+			r.bgp.mu.Lock()
+			r.bgp.bfd = r.bfd
+			r.bgp.mu.Unlock()
+		}
+		m := newWGMesh(c, r.bgp, r.vrfs, keyStoreFor(r.cfgPath))
+		b := r.bgp
+		b.mu.Lock()
+		b.mesh = m
+		b.mu.Unlock()
+		ctx, cancel := context.WithCancel(r.ctx)
+		done := make(chan struct{})
+		go m.run(ctx, done)
+		r.onStop("wireguard-mesh", func() {
+			cancel()
+			<-done
+			b.mu.Lock()
+			b.mesh = nil
+			b.mu.Unlock()
+		})
+		return nil
+	}
+	u.update = func(_, c *Config) error {
+		r.bgp.mesh.reconfigure(c, keyStoreFor(r.cfgPath))
+		return nil
+	}
+	return u
+}

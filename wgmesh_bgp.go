@@ -53,6 +53,7 @@ type wgView struct {
 	problem string
 }
 type wgMesh struct {
+	next     atomic.Pointer[wgNext]
 	cfg      *Config
 	id       netip.Addr
 	trust    meshTrust
@@ -92,7 +93,7 @@ func newWGMesh(c *Config, b *BGP, vs *VRFs, keys *keyStore) *wgMesh {
 	m := &wgMesh{cfg: c, b: b, id: id, vrfs: vs, keys: keys, trust: c.WGMesh.trustFor(keys), highest: map[netip.Addr]wgVersion{}, cut: map[netip.Addr][32]byte{}}
 	m.wake = make(chan struct{}, 1)
 	if vs != nil {
-		for _, v := range vs.vrfs {
+		for _, v := range vs.list() {
 			if v.cfg.WG != nil && v.mrib != nil {
 				v.mrib.mu.Lock()
 				v.mrib.subs = append(v.mrib.subs, m.wake)
@@ -286,7 +287,7 @@ func (m *wgMesh) allowExport(best *bgpPath, s *session) bool {
 		return m.cfg.WGMesh.role() == wgRoleAnchor && s.peer.cfg.RouteServerClient && best.src.peer.cfg.overlay() && m.vpnPath(best)
 	}
 	if m.vrfs != nil {
-		for _, v := range m.vrfs.vrfs {
+		for _, v := range m.vrfs.list() {
 			if v.cfg.WG != nil && v.cfg.WG.ListenPort != 0 && v.p.vpn && v.p.rd == best.NLRI.RD && len(v.p.exportRT) > 0 {
 				return true
 			}
