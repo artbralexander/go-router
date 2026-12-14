@@ -100,3 +100,11 @@ func TestExtendedNextHopConfig(t *testing.T) {
 		t.Fatal(text)
 	}
 }
+
+func TestLocalAddrsSkipLoopbackNextHop(t *testing.T) {
+	// only meaningful where the host's loopback also carries ::1
+	v4, _, _, idx := localAddrsFor(ip("::1"))
+	if idx != 0 && v4.IsLoopback() {
+		t.Fatalf("127.0.0.0/8 offered as the IPv4 next hop: %s", v4)
+	}
+}

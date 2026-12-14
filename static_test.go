@@ -118,3 +118,14 @@ func TestRouteMsgInterfaceOnly(t *testing.T) {
 		t.Fatalf("scope %d", got[6])
 	}
 }
+
+func TestDefaultTableSkipsForeignVRFMembers(t *testing.T) {
+	masters := map[string]string{"wg1": "overlay", "eth1": "br0", "red0": "red"}
+	keep := defaultTableFilter(map[string]bool{"red": true}, func(n string) string { return masters[n] },
+		func(n string) bool { return n == "overlay" || n == "red" })
+	for name, want := range map[string]bool{"eth0": true, "eth1": true, "wg1": false, "red0": false, "red": false} {
+		if keep(name) != want {
+			t.Errorf("%s: kept=%v", name, !want)
+		}
+	}
+}

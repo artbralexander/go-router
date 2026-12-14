@@ -6,8 +6,10 @@ import (
 	"log/slog"
 	"net"
 	"net/netip"
+	"os"
 	"slices"
 	"sort"
+	"strings"
 	"sync"
 )
 
@@ -575,14 +577,26 @@ func (m *VRFs) get(name string) (*VRF, error) {
 // vrfConnectedFilter keeps interfaces that belong to a VRF (and the VRF
 // devices themselves) out of the default table's connected routes.
 func vrfConnectedFilter(cfg *Config) func(string) bool {
-	if len(cfg.VRFs) == 0 {
-		return nil
-	}
 	names := map[string]bool{}
 	for _, v := range cfg.VRFs {
 		names[v.Name] = true
 	}
-	return func(ifn string) bool { return !names[ifn] && !names[ifaceMaster(ifn)] }
+	return defaultTableFilter(names, ifaceMaster, isVRFDevice)
+}
+
+// defaultTableFilter also drops the members of a VRF the configuration does not
+// mention: something else made it, and its subnets are not in the default table.
+func defaultTableFilter(vrfs map[string]bool, master func(string) string, isVRF func(string) bool) func(string) bool {
+	return func(ifn string) bool {
+		m := master(ifn)
+		return !vrfs[ifn] && !vrfs[m] && (m == "" || !isVRF(m))
+	}
+}
+
+// isVRFDevice reports whether name is a kernel VRF device.
+func isVRFDevice(name string) bool {
+	data, err := os.ReadFile("/sys/class/net/" + name + "/uevent")
+	return err == nil && slices.Contains(strings.Fields(string(data)), "DEVTYPE=vrf")
 }
 
 // Create all transport VRFs before the tunnels, regardless of declaration order.
