@@ -33,6 +33,22 @@ type RAIfaceConf struct {
 	Other     bool     `json:"other"`   // O flag (DHCPv6 for other config)
 	NoDefault bool     `json:"no_default_route"`
 	RDNSSSelf bool     `json:"rdnss_self"` // advertise the router's own address as DNS server
+	// NAT64Prefix is sent in a PREF64 option (RFC 8781), so hosts can synthesize
+	// IPv6 addresses for IPv4 ones without DNS64.
+	NAT64Prefix string `json:"nat64_prefix,omitempty"`
+}
+
+// pref64Codes maps a NAT64 prefix length to its PREF64 prefix length code.
+var pref64Codes = map[int]uint16{96: 0, 64: 1, 56: 2, 48: 3, 40: 4, 32: 5}
+
+// appendPREF64 adds a PREF64 option (RFC 8781). The lifetime is in seconds; it is
+// sent in units of 8 seconds, rounded up, at most 65528.
+func appendPREF64(b []byte, p netip.Prefix, lifetime time.Duration) []byte {
+	scaled := min((uint32(lifetime/time.Second)+7)/8, 8191)
+	b = append(b, 38, 2)
+	b = binary.BigEndian.AppendUint16(b, uint16(scaled)<<3|pref64Codes[p.Bits()])
+	a := p.Masked().Addr().As16()
+	return append(b, a[:12]...)
 }
 
 // icmp6Conn is a per-interface raw ICMPv6 socket.
@@ -50,6 +66,7 @@ type raIface struct {
 	ifc      *ifaceInfo
 	prefixes []netip.Prefix
 	rdnss    []netip.Addr
+	pref64   netip.Prefix
 	interval time.Duration
 	lifetime uint16
 	mtu      uint32
@@ -151,6 +168,10 @@ func (r *raIface) buildRAAt(now time.Time) []byte {
 		}
 	}
 	r.mu.Unlock()
+	if r.pref64.IsValid() {
+		// RFC 8781: at least three times the longest interval between advertisements
+		b = appendPREF64(b, r.pref64, 3*r.interval)
+	}
 	if len(rdnss) > 0 {
 		b = append(b, 25, byte(1+2*len(rdnss)), 0, 0)
 		b = binary.BigEndian.AppendUint32(b, uint32(r.interval/time.Second)*3)
@@ -215,6 +236,13 @@ func newRADaemon(cfg *RAConfig) (*RADaemon, error) {
 				return nil, fmt.Errorf("ra %s: bad rdnss %q", c.Name, s)
 			}
 			r.rdnss = append(r.rdnss, a)
+		}
+		if c.NAT64Prefix != "" {
+			p, err := parsePREF64(c.NAT64Prefix)
+			if err != nil {
+				return nil, fmt.Errorf("ra %s: %w", c.Name, err)
+			}
+			r.pref64 = p
 		}
 		d.ifaces = append(d.ifaces, r)
 	}
@@ -330,6 +358,7 @@ type RAStatus struct {
 	Interface string   `json:"interface"`
 	Prefixes  []string `json:"prefixes"`
 	RDNSS     []string `json:"rdnss,omitempty"`
+	NAT64     string   `json:"nat64_prefix,omitempty"`
 	Interval  string   `json:"interval"`
 	Lifetime  int      `json:"router_lifetime"`
 }
@@ -338,6 +367,9 @@ func (d *RADaemon) Status() []RAStatus {
 	var out []RAStatus
 	for _, r := range d.ifaces {
 		s := RAStatus{Interface: r.name, Interval: r.interval.String(), Lifetime: int(r.lifetime)}
+		if r.pref64.IsValid() {
+			s.NAT64 = r.pref64.String()
+		}
 		for _, p := range r.prefixes {
 			s.Prefixes = append(s.Prefixes, p.String())
 		}
@@ -354,4 +386,13 @@ func (d *RADaemon) Status() []RAStatus {
 		out = append(out, s)
 	}
 	return out
+}
+
+// parsePREF64 checks a prefix for the PREF64 option: an RFC 6052 length.
+func parsePREF64(s string) (netip.Prefix, error) {
+	p, err := netip.ParsePrefix(s)
+	if _, ok := pref64Codes[p.Bits()]; err != nil || !p.Addr().Is6() || p.Addr().Is4In6() || !ok {
+		return p, fmt.Errorf("nat64-prefix %s: need an IPv6 prefix of length 32, 40, 48, 56, 64 or 96", s)
+	}
+	return p.Masked(), nil
 }

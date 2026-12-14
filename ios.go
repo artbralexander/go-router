@@ -52,7 +52,7 @@ var modePrompt = map[string]string{
 	modeGlobal: "config", modeIf: "config-if", modeBGP: "config-router", modeBGPAF: "config-router-af",
 	modeOSPF: "config-router", modeOSPF6: "config-rtr", modeISIS: "config-router", modeDHCPPool: "dhcp-config", modeDHCP6Pool: "dhcp6-config",
 	modeEVPN: "config-evpn", modeVNI: "config-evpn-vni", modeFW: "config-fw", modeACL: "config-std-nacl",
-	modeVRF: "config-vrf", modeBGPVRF: "config-router-af",
+	modeVRF: "config-vrf", modeBGPVRF: "config-router-af", modeIPv6ACL: "config-ipv6-acl",
 	modeBFD: "bfd", modeBFDPeer: "bfd-peer", modeBFDProf: "bfd-profile", modeVLAN: "config-vlan",
 }
 
@@ -62,6 +62,7 @@ type iosB struct {
 
 	iface     string                     // current "interface"
 	acl       string                     // current "ip access-list standard"
+	acl6      string                     // current "ipv6 access-list"
 	groups    map[string]*NeighborConfig // BGP peer groups
 	listenLim int                        // bgp listen limit
 	bgpAF     string                     // current address family (ipv4, ipv6, evpn)
@@ -539,6 +540,8 @@ func buildIOSGrammar() map[string]*cliNode {
 	nameServer6.children = nameServer.children
 	namedACL, aclSub := namedACLGrammar()
 	g[modeACL] = aclSub
+	ipv6ACL, ipv6ACLSub := ipv6ACLGrammar()
+	g[modeIPv6ACL] = ipv6ACLSub
 	matchWords := []*cliNode{param("_SERVICE._tcp", "Service type, for example _http._tcp").set(mdnsMatch).many()}
 	for _, a := range mdnsAliases {
 		matchWords = append(matchWords, kw(a.name, a.help).set(mdnsMatch).many())
@@ -554,6 +557,7 @@ func buildIOSGrammar() map[string]*cliNode {
 				}))),
 		accessListGrammar(),
 		nat66Grammar(),
+		nat64Grammar(),
 		kw("hostname", "Set system's network name",
 			param("WORD", "This system's network name").set(func(b *iosB, t []string) error { b.c.Hostname = t[1]; return nil })),
 		kw("service", "Modify use of network based services",
@@ -698,7 +702,7 @@ func buildIOSGrammar() map[string]*cliNode {
 						return nil
 					}))),
 		),
-		kw("ipv6", "Global IPv6 configuration commands", dhcp6Global(),
+		kw("ipv6", "Global IPv6 configuration commands", dhcp6Global(), ipv6ACL,
 			kw("unicast-routing", "Enable unicast routing").negatable().set(func(b *iosB, t []string) error {
 				v := t[0] != "no"
 				b.c.IPForwarding = &v
@@ -847,6 +851,7 @@ func buildIOSGrammar() map[string]*cliNode {
 					return nil
 				}))),
 		wireGuardGrammar(),
+		nat64IfGrammar(),
 		kw("nat66", "IPv6 prefix translation on this interface",
 			kw("inside", "Inside interface").set(func(b *iosB, _ []string) error {
 				b.fw().NAT66Inside = appendUnique(b.fw().NAT66Inside, b.iface)
@@ -1053,6 +1058,14 @@ func buildIOSGrammar() map[string]*cliNode {
 								r.RDNSS = appendUnique(r.RDNSS, t[5])
 							})).many())),
 					kw("no-default-route", "Advertise router lifetime 0 (not a default router)").set(raSet(func(r *RAIfaceConf, _ []string) { r.NoDefault = true })),
+					kw("nat64-prefix", "Advertise a NAT64 prefix (PREF64, RFC 8781)",
+						param("X:X::X/M", "NAT64 prefix of length 32, 40, 48, 56, 64 or 96").set(func(b *iosB, t []string) error {
+							p, err := parsePREF64(t[4])
+							if err != nil {
+								return err
+							}
+							return raSet(func(r *RAIfaceConf, _ []string) { r.NAT64Prefix = p.String() })(b, t)
+						})),
 				).set(raSet(func(*RAIfaceConf, []string) {})),
 				kw("prefix", "Advertise an on-link SLAAC prefix",
 					param("X:X::X/M", "IPv6 prefix").set(raSet(func(r *RAIfaceConf, t []string) {
@@ -2472,6 +2485,11 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 		for _, l := range f.NAT66Outside {
 			add(l, "nat66 outside")
 		}
+		if f.NAT64 != nil {
+			for _, l := range f.NAT64.Interfaces {
+				add(l, "nat64 enable")
+			}
+		}
 	}
 	if pc := c.PIM; pc != nil {
 		for _, i := range pc.Interfaces {
@@ -2585,6 +2603,9 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 			}
 			if r.NoDefault {
 				add(ref, "ipv6 nd ra no-default-route")
+			}
+			if r.NAT64Prefix != "" {
+				add(ref, "ipv6 nd ra nat64-prefix "+r.NAT64Prefix)
 			}
 			for _, p := range r.Prefixes {
 				add(ref, "ipv6 nd prefix "+p)
@@ -3066,6 +3087,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 	// NAT and firewall
 	if f := c.Firewall; f != nil {
 		renderNAT(f, w, sep)
+		renderNAT64(f, w, sep)
 		if f.InputPolicy != "" || f.ForwardPolicy != "" || f.MSSClamp || len(f.Rules) > 0 {
 			w(0, "firewall")
 			if f.InputPolicy != "" {

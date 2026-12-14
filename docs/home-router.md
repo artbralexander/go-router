@@ -156,7 +156,12 @@ Ethernet and VLAN clients without PPPoE.
   200 s by default), and replies to router solicitations.
 - The RAs advertise the interface's /64s for SLAAC, or the prefixes given with
   `ipv6 nd prefix`.
-- Options: RDNSS (RFC 8106), MTU, router lifetime, and the M/O flags.
+- Options: RDNSS (RFC 8106), MTU, router lifetime, the M/O flags, and the NAT64 prefix
+  (PREF64, RFC 8781) with `ipv6 nd ra nat64-prefix X:X::X/M`. PREF64 tells hosts the
+  prefix to synthesize IPv6 addresses for IPv4 literals without DNS64 (iOS, macOS and
+  Android use it). It is sent with a lifetime of three times the RA interval. The
+  prefix must have an RFC 6052 length, and it is not checked against `nat64 prefix
+  stateful`.
   `no-default-route` advertises the router without making it a default router.
 
 ## DNS forwarder ([dns.go](../dns.go))
@@ -228,6 +233,12 @@ ip nat inside source list 1 interface eth0 overload
 - A static translation also lets the matching inbound connections through the firewall.
 - Not supported: extended access lists, route-maps in NAT statements, pools without
   `overload`, `ip nat outside source`, and `show ip nat translations`.
+
+### NAT64
+
+IPv6-only hosts can reach IPv4 hosts through stateful NAT64 (`nat64 enable`,
+`nat64 prefix stateful`, `nat64 v6v4 list ... overload`), in the default instance and in
+VRFs. See [nat64.md](nat64.md).
 
 ### NAT for IPv6 (NAT66)
 
