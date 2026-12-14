@@ -13,7 +13,11 @@ Two optional backends make parts of it cheaper without changing what it decides:
 
 nftables stays the authority. Every packet that one of the backends does not drop still
 goes through the full ruleset: zones, rules, conntrack, NAT and the access lists
-themselves. Both backends are off by default, and they are configured per interface.
+themselves. Both backends are off by default, and nothing turns them on implicitly. A
+backend runs only on an interface that has its `firewall acceleration` line *and* when the
+matching global `acceleration` switch is set under `firewall`. Access lists, zones, NAT,
+the web UI's setup page and the VM image's default configuration all leave acceleration
+off. `TestAccelOffByDefault` checks this.
 
 - [Configuration](#configuration)
 - [Extended access lists](#extended-access-lists)

@@ -236,6 +236,48 @@ firewall
 	}
 }
 
+// Acceleration is never on unless asked for: a full firewall with access lists, zones
+// and NAT gets no flowtable and no XDP, and neither the global switch nor an interface
+// line turns a backend on without the other.
+func TestAccelOffByDefault(t *testing.T) {
+	base := `router-id 1.1.1.1
+ip access-list extended EDGE
+ deny tcp any any eq 23
+ permit ip any any
+interface eth0
+ ip address 192.0.2.1/24
+ ip access-group EDGE in
+ ip access-group EDGE out
+ ip nat outside
+interface eth1
+ ip address 10.1.0.1/24
+ ip access-group EDGE in
+ ip nat inside
+firewall
+ input-policy drop
+`
+	ifOnly := strings.Replace(base, " ip nat outside\n", " ip nat outside\n firewall acceleration flowtable\n firewall acceleration xdp\n", 1)
+	for name, cfg := range map[string]string{
+		"nothing configured":     base,
+		"interface lines only":   ifOnly,
+		"global flowtable only":  base + " acceleration flowtable\n",
+		"global xdp only":        base + " acceleration xdp\n",
+		"global switches, no if": base + " acceleration flowtable\n acceleration xdp\n",
+	} {
+		c := aclConfig(t, cfg)
+		script, pol, err := compileRouterFirewallOpts(c, fwCompileOpts{})
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if pol.Accel.used() || len(pol.Accel.FTMembers) > 0 || len(pol.Accel.XDPIfaces) > 0 {
+			t.Errorf("%s: acceleration is on: %+v", name, pol.Accel)
+		}
+		if strings.Contains(script, "flowtable") || strings.Contains(script, "flow add") {
+			t.Errorf("%s: the ruleset has a flowtable:\n%s", name, script)
+		}
+	}
+}
+
 func TestACLMissingListPermits(t *testing.T) {
 	c := aclConfig(t, "router-id 1.1.1.1\ninterface eth0\n ip access-group NOPE in\n")
 	s, err := compileRouterFirewall(c)
