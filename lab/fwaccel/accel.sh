@@ -82,9 +82,7 @@ ipv6 access-list WAN6
 
 write_config() { # write_config [VRF]
   vrfdef= vrfif=
-  if [ -n "$1" ]; then vrfdef="vrf definition $1
- address-family ipv4
- address-family ipv6"; vrfif=" vrf forwarding $1"; fi
+  if [ -n "$1" ]; then vrfdef="vrf definition $1"; vrfif=" vrf forwarding $1"; fi
   cat >/tmp/r.cfg <<CFG
 router-id 192.0.2.1
 ip routing
@@ -298,12 +296,14 @@ is "the new wan0 still denies" 0 arrive lan prerouting 'tcp dport 81' inns wan $
 is "and permits" 1 arrive lan prerouting 'tcp dport 80' inns wan $PROBE connect 10.1.0.2:80 -w 1
 
 echo "== the router crashes: the policy stays, and the restart takes over =="
+cli -c "write memory" >/dev/null   # the restart reads the file: keep "acceleration xdp" in it
 kill -9 "$(pidof bgprouter)"; sleep 1
 check "XDP stays attached without the router" xdp_on
 is "denied traffic stays denied" 0 arrive lan prerouting 'tcp dport 81' inns wan $PROBE connect 10.1.0.2:81 -w 1
 start_router
 check "the restarted router took the program over" sh -c 'bgprouter cli -c "show firewall acceleration interfaces" | grep -E "^wan0 .* (native|generic) "'
-check "one program on wan0" sh -c '[ $(ip link show wan0 | grep -o "xdp[a-z]*/id:[0-9]*" | wc -l) = 1 ]'
+# iproute2 prints "prog/xdp id N", or one "prog/xdpdrv" and one "prog/xdpgeneric" line for two
+is "one program on wan0" 1 sh -c 'ip -d link show wan0 | grep -c "prog/xdp"'
 kill -9 "$(pidof bgprouter)"; sleep 1
 sed -i '/firewall acceleration xdp/d' /tmp/r.cfg
 start_router
@@ -345,14 +345,15 @@ is "the outside still cannot reach port 81" 0 arrive root input 'tcp dport 81' i
 
 echo "== NAT64 next to XDP =="
 cfg "interface lan0" "nat64 enable" "interface wan0" "nat64 enable" "exit" \
-    "nat64 prefix stateful 64:ff9b::/96" "nat64 v6v4 static 2001:db8:1::2 10.2.0.100"
+    "nat64 prefix stateful 2001:db8:64::/96" "nat64 v6v4 static 2001:db8:1::2 10.2.0.100"
 sleep 2
-check "IPv6 host pings an IPv4 host through NAT64" inns lan ping -6 -c2 -W2 64:ff9b::a02:2
+check "IPv6 host pings an IPv4 host through NAT64" inns lan ping -6 -c2 -W2 2001:db8:64::a02:2
 check "XDP is still on wan0" xdp_on
 check "XDP passed the translated replies" sh -c 'bgprouter cli -c "show firewall acceleration statistics" | grep -E "permit icmp any any echo-reply +[1-9]"'
 
 echo "== VRF =="
 stop_router
+inns wan ip route replace 10.1.0.0/24 via 10.2.0.1   # the NAT section took it away
 write_config blue
 start_router
 for b in nft xdp; do
@@ -360,7 +361,7 @@ for b in nft xdp; do
   probes | grep -E '^(tcp80|tcp81|udp5353|ping|spoofed|v6tcp80|v6tcp81|v6ping)=' > /tmp/vrf.$b
 done
 check "in a VRF, nftables and XDP decide alike" cmp /tmp/vrf.nft /tmp/vrf.xdp
-check "and as the lists say" sh -c "[ \"\$(sort /tmp/vrf.xdp | tr '\\n' ' ')\" = 'ping=1 spoofed=0 tcp80=1 tcp81=0 udp5353=0 v6ping=1 v6tcp80=1 v6tcp81=0 ' ]"
+is "and as the lists say" "ping=1 spoofed=0 tcp80=1 tcp81=0 udp5353=0 v6ping=1 v6tcp80=1 v6tcp81=0" sh -c "sort /tmp/vrf.xdp | tr '\\n' ' ' | sed 's/ \$//'"
 backend flowtable
 check "VRF interfaces stay out of the flowtable, with the reason" sh -c 'bgprouter cli -c "show firewall acceleration interfaces" | grep "^wan0" | grep -q "in vrf blue"'
 
