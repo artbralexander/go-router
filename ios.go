@@ -2703,6 +2703,9 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 		for _, n := range m.Interfaces {
 			add(n, "mpls ip")
 		}
+		for _, b := range m.IfBackends {
+			add(b.Name, "mpls forwarding backend "+b.Backend)
+		}
 	}
 	renderMPLS(w, sep, c.MPLS)
 	renderVRFDefs(w, sep, c.VRFs)

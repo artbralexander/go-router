@@ -404,10 +404,11 @@ func (r *Router) units(old, target *Config) []*unit {
 			if c.MPLS == nil {
 				return nil
 			}
+			// not the forwarding backend: changing it must not restart LDP
 			return struct {
 				M  *MPLSConfig
 				ID netip.Addr
-			}{c.MPLS, c.routerID}
+			}{c.MPLS.ldpOnly(), c.routerID}
 		},
 		start: func(c *Config) error {
 			stop, err := r.startMPLS(c)
@@ -415,6 +416,33 @@ func (r *Router) units(old, target *Config) []*unit {
 				return err
 			}
 			r.onStop("mpls", func() { stop(); r.ldp = nil; r.mrib.SetLabeler(nil); r.mrib.Relabel() })
+			return nil
+		}})
+
+	// The MPLS forwarding backend: attaches the eBPF fast path and fills its maps
+	// from the label table. Updated in place; LDP and the VRFs never restart for it.
+	add(&unit{name: "mpls-forwarding", class: classResource,
+		spec: func(c *Config) any {
+			if c.MPLS == nil {
+				return nil
+			}
+			p := planMPLSAccel(c)
+			if p == nil {
+				return nil
+			}
+			return struct {
+				Backend string
+				Plan    *mplsAccelPlan
+			}{c.MPLS.backend(), p}
+		},
+		start: func(c *Config) error {
+			r.mfwd.configure(c.MPLS.backend(), planMPLSAccel(c))
+			r.onStop("mpls-forwarding", func() { r.mfwd.configure(mplsBackendLinux, nil) })
+			return nil
+		},
+		restart: func(_, _ *Config) string { return "" },
+		update: func(_, c *Config) error {
+			r.mfwd.configure(c.MPLS.backend(), planMPLSAccel(c))
 			return nil
 		}})
 

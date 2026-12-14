@@ -521,6 +521,11 @@ mpls ldp explicit-null                            ! advertise label 0 for connec
 mpls ldp label allocate global host-routes        ! labels for /32 prefixes only
 mpls label range MIN MAX                          ! default 16 1048575
 no mpls ip propagate-ttl                          ! hide the core from traceroute
+mpls forwarding backend linux|ebpf-tc|ebpf-xdp|hybrid ! who forwards labelled packets, default linux
+mpls forwarding xdp-mode auto|native|generic      ! XDP attach mode for ebpf-xdp, default auto
+mpls forwarding entries N                         ! fast path table size, 1024-1048576, default 16384
+interface eth1
+ mpls forwarding backend linux|ebpf-tc|ebpf-xdp|hybrid ! override the global backend here
 ```
 
 Example of a provider edge with one core link:
@@ -541,6 +546,32 @@ In JSON this is the `mpls` object: `interfaces`, `router_id`, `transport_address
 `holdtime`, `explicit_null`, `host_routes_only`, `no_propagate_ttl`, `accept_targeted`, and
 `neighbors` (each `address`, `targeted`, `password`). Changing any of these restarts MPLS
 and LDP only; other protocols keep running. [mpls.md](mpls.md) explains the behaviour.
+
+### MPLS forwarding backend (experimental)
+
+By default the kernel forwards labelled packets. An eBPF fast path can forward the
+common cases in front of it, and hands everything else to the kernel:
+
+```
+mpls forwarding backend hybrid      ! native XDP where the driver supports it, tc elsewhere
+!
+interface eth3
+ mpls ip
+ mpls forwarding backend linux      ! keep this link on the kernel
+```
+
+- `ebpf-tc`: a tc ingress program; swaps and pushes, leaves pops to the kernel.
+- `ebpf-xdp`: an XDP program; swap, push, PHP and VPN pop. `mpls forwarding xdp-mode
+  native` refuses generic XDP, `generic` forces it, `auto` tries native first.
+- `hybrid`: native XDP, or tc where the driver has no native XDP.
+
+Only native XDP forwards faster than the kernel; tc and generic XDP are slower
+([measurements](mpls-ebpf-bench.md)). Changing the backend restarts no protocol. The fast path keeps the incoming traffic class
+on a swap, where Linux clears it. It needs a kernel with MPLS as its fallback. VPN labels
+stay with the kernel while a firewall is configured. Measured results and the full
+design: [mpls-ebpf.md](mpls-ebpf.md), [mpls-ebpf-bench.md](mpls-ebpf-bench.md). JSON:
+`forwarding_backend`, `forwarding_xdp_mode`, `forwarding_entries` and
+`interface_backends` (`[{"name": "eth3", "backend": "linux"}]`) in the `mpls` object.
 
 ## OSPF
 

@@ -144,7 +144,7 @@ Every word can be abbreviated as long as it stays unique (`sh ip ro`). Output fi
 | Services | `show ip dhcp binding`, `show ipv6 ra`, `show wan`, `show dns`, `show firewall` |
 | Layer 2 | `show vlan [brief]`, `show spanning-tree`, `show mac address-table`, `show etherchannel [summary]`, `show lldp neighbors [detail]` |
 | BFD | `show bfd peers [brief \| counters]` |
-| MPLS | `show mpls ldp neighbor \| discovery \| bindings`, `show mpls forwarding-table`, `show mpls interfaces`, `show mpls label range` |
+| MPLS | `show mpls ldp neighbor \| discovery \| bindings`, `show mpls forwarding-table`, `show mpls interfaces`, `show mpls label range`, `show mpls forwarding backend \| statistics`, `show mpls acceleration [errors]` |
 | Multicast | `show ip pim neighbor \| interface \| rp mapping`, `show ip mroute`, `show ip igmp groups \| interface` |
 | WireGuard mesh | `show wireguard mesh [paths \| sites]` |
 | Access and DHCPv6 | `show pppoe`, `show ipv6 dhcp binding` |
@@ -354,6 +354,24 @@ MSYS_NO_PATHCONV=1 docker run --rm --cap-add NET_ADMIN --cap-add SYS_ADMIN \
   --entrypoint sh -v "$PWD/lab/wireguard.sh:/wireguard.sh" bgplab-gorouter /wireguard.sh
 ```
 
+## MPLS forwarding backends
+
+The eBPF MPLS fast path ([mpls-ebpf.md](mpls-ebpf.md)) is off by default. When it runs:
+
+- `show mpls acceleration` counts packets it forwarded (`forwarded_swap`, `forwarded_pop`,
+  `forwarded_vrf`) and handed to the kernel (`punt_*`, by reason). Handing over is
+  normal: the kernel forwards those packets as before.
+- Log lines start with `mpls fast path:` (level WARN): an attach that failed and is
+  retried every 5 seconds, a detach that failed, or the egress map. The last 50 are in
+  `show mpls acceleration errors`.
+- At start the daemon removes any XDP program and tc filter named `bgpr_mpls` that a
+  previous run left behind (log: `mpls: removed an XDP fast path left by an earlier run`).
+- XDP-redirected frames are invisible to tcpdump on the router.
+- Labs: `bash lab/mpls/run.sh --backend ebpf-xdp` (also `ebpf-tc`, `hybrid`) runs the FRR
+  interop lab with a backend (`ebpf-xdp-native` forces native XDP on the lab's veths);
+  `bash lab/mpls/run.sh --equiv` runs the byte-level equivalence tests in the VM, and
+  `--bench` adds the benchmark ([mpls-ebpf-bench.md](mpls-ebpf-bench.md)).
+
 ## Troubleshooting
 
 | Symptom | Where to look |
@@ -399,6 +417,11 @@ MSYS_NO_PATHCONV=1 docker run --rm --cap-add NET_ADMIN --cap-add SYS_ADMIN \
 | A route has no label | `show mpls ldp bindings P/L`: is there a remote binding from the neighbor that owns the next hop? BGP and default routes never get labels; `host-routes` limits them to /32s. |
 | A VPN route is in the VRF RIB without `*` | No label switched path to the PE: a router on the way runs no LDP, or the PE's loopback is only in the IGP as part of a summary. |
 | `traceroute` shows `*` for an MPLS hop | bgprouter answers for labelled packets itself (`ttl_expired_replies` in `/api/mpls` counts them). Other Linux routers never do. With `-debug`, `ttl exceeded reply` says why one was not sent, for example no ARP entry. See [mpls.md](mpls.md#traceroute). |
+| `mpls forwarding backend` is set but `show mpls forwarding backend` says `linux` on an interface | `show mpls acceleration errors`: the kernel lacks MPLS, the interface is not Ethernet, another XDP program or firewall acceleration holds the hook, or the attach failed (retried every 5 s). The log has `mpls fast path: IF: ...`. |
+| The fast path is attached but `punt_*` counters grow | `show mpls acceleration` names the reason ([mpls-ebpf.md](mpls-ebpf.md#what-is-always-handed-to-the-kernel)). `punt_no_neighbor` falls when ARP resolves; `punt_egress_unavailable` on veth means the peer needs GRO or XDP; `punt_tc_cannot_pop` is normal with `ebpf-tc`. The kernel still forwards these packets. |
+| Ping crosses an MPLS router with `xdp-mode native` on veth, but TCP (BGP, LDP between other routers) fails | The veth peers leave checksums to offload, and native XDP loses that on a redirect. Turn off tx checksumming on the peers (`ethtool -K PEER tx off`), or use `xdp-mode auto`, which takes generic XDP on veth. The log warns `native XDP on veth`. |
+| tcpdump does not see MPLS traffic that clearly flows | XDP redirects frames past the kernel's packet taps. Capture on the neighbour, or set the interface to `mpls forwarding backend linux` while capturing. |
+| `errors` in `show mpls acceleration` is not 0 | A frame was dropped after being rewritten; this should not happen. Switch the backend to `linux` and report it with `show mpls acceleration errors`. |
 | Labels are exchanged but traffic is dropped | `ip -f mpls route`; `/proc/sys/net/mpls/conf/IF/input` must be 1; a kernel without MPLS logs `kernel MPLS routing not available`. |
 | Small pings pass across the core, large transfers stall | MTU: each label adds 4 bytes. Set `mtu` on both ends of every core link ([MTU](configuration.md#mtu-and-jumbo-frames)) and check with `ping -M do -s 1472` from a customer host. |
 | `cannot set interface MTU` in the log | The driver or a parent device does not allow the size. `ip -d link show IF` lists `maxmtu`; the parent of a VLAN device must be at least as large. |

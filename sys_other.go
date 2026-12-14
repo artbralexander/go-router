@@ -64,6 +64,11 @@ func startTTLResponder([]string, netip.Addr, func(uint32) (lfibEntry, bool), map
 
 func mplsPopToVRF(uint32, int, bool) error { return errNotLinux }
 
+func newMPLSAccel(*mplsAccelPlan) (mplsAccel, error) {
+	return nil, errors.New("the eBPF MPLS fast path needs Linux")
+}
+func mplsAccelCleanup(map[string]bool) {}
+
 func newVRFDataplane() (vrfDataplane, error)          { return nil, errNotLinux }
 func openOSPF6Socket(ifc *ifaceInfo) (pktConn, error) { return nil, errNotLinux }
 

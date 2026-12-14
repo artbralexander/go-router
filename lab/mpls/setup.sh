@@ -78,5 +78,25 @@ for x in "p1 10.255.0.11" "p2 10.255.0.12" "pe2 10.255.0.2" "pe3 10.255.0.3"; do
 done
 sleep 2
 for n in p1 p2 pe2 pe3; do vtysh -N $n -f /etc/frr/$n/frr.conf >/var/log/vtysh-$n.log 2>&1 || { echo "vtysh $n failed"; cat /var/log/vtysh-$n.log; }; done
+# Native XDP on our side redirects frames into these veths; the peer must be able to
+# take them (GRO gives the veth the NAPI context that needs). The same for every
+# backend, so the runs differ only in the backend.
+for x in "p1 to-pe1" "p2 to-pe1" "pe3 to-pe1" "h1 eth0"; do
+  set -- $x
+  ip netns exec $1 ethtool -K $2 gro on >/dev/null 2>&1 || echo "ethtool: cannot enable GRO on $1 $2"
+done
 cp /mnt/pe1.cfg /tmp/pe1.cfg
+BACKEND=$(cat /mnt/backend 2>/dev/null || echo linux)
+case $BACKEND in
+linux) ;;
+ebpf-xdp-native)
+  # native XDP on veth: the peers must not leave checksums to offload, or TCP
+  # redirected by XDP arrives with bad checksums (see docs/mpls-ebpf.md)
+  for x in "p1 to-pe1" "p2 to-pe1" "pe3 to-pe1"; do
+    set -- $x
+    ip netns exec $1 ethtool -K $2 tx off >/dev/null 2>&1 || echo "ethtool: cannot turn off tx checksumming on $1 $2"
+  done
+  { echo "mpls forwarding backend ebpf-xdp"; echo "mpls forwarding xdp-mode native"; cat /mnt/pe1.cfg; } > /tmp/pe1.cfg ;;
+*) { echo "mpls forwarding backend $BACKEND"; cat /mnt/pe1.cfg; } > /tmp/pe1.cfg ;;
+esac
 bgprouter -config /tmp/pe1.cfg >>/var/log/pe1.log 2>&1 </dev/null &

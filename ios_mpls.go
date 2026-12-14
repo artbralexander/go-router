@@ -7,8 +7,10 @@ import "slices"
 //	mpls label range 100 199999
 //	mpls ldp router-id 10.0.0.1
 //	mpls ldp neighbor 10.0.0.2 targeted
+//	mpls forwarding backend hybrid
 //	interface eth1
 //	 mpls ip
+//	 mpls forwarding backend linux
 
 func (b *iosB) mpls() *MPLSConfig {
 	if b.c.MPLS == nil {
@@ -40,6 +42,14 @@ func mplsGlobal() *cliNode {
 		return kw(word, help).set(func(b *iosB, _ []string) error { set(b.mpls()); return nil })
 	}
 	return kw("mpls", "Multiprotocol Label Switching",
+		kw("forwarding", "How labelled packets are forwarded",
+			mplsBackendNode(func(b *iosB, v string) { b.mpls().Backend = v }),
+			kw("xdp-mode", "Where the XDP fast path runs (ebpf-xdp)",
+				kw("auto", "In the driver if it can, else the generic hook").set(func(b *iosB, _ []string) error { b.mpls().XDPMode = "auto"; return nil }).key(3),
+				kw("native", "Only in the driver").set(func(b *iosB, _ []string) error { b.mpls().XDPMode = "native"; return nil }).key(3),
+				kw("generic", "Only in the kernel's generic XDP hook").set(func(b *iosB, _ []string) error { b.mpls().XDPMode = "generic"; return nil }).key(3)),
+			kw("entries", "Size of the fast path's label table",
+				param("<1024-1048576>", "Labels").set(func(b *iosB, t []string) error { b.mpls().AccelEntries = atoi(t[3]); return nil }).key(3))),
 		kw("ip", "MPLS forwarding",
 			kw("propagate-ttl", "Copy the IP TTL into labels (\"no\" hides the core from traceroute)").negatable().set(func(b *iosB, t []string) error {
 				b.mpls().NoPropagateTTL = t[0] == "no"
@@ -85,7 +95,22 @@ func flag2(word, help string, set func(b *iosB, t []string)) *cliNode {
 	return kw(word, help).set(func(b *iosB, t []string) error { set(b, t); return nil })
 }
 
-// mplsInterface is "mpls ip" in interface mode.
+// mplsBackendNode is "backend linux|ebpf-tc|ebpf-xdp|hybrid".
+func mplsBackendNode(set func(b *iosB, v string)) *cliNode {
+	n := kw("backend", "Forwarding backend (eBPF backends are experimental)")
+	for _, c := range []struct{ word, help string }{
+		{mplsBackendLinux, "The kernel's MPLS forwarding (default)"},
+		{mplsBackendTC, "eBPF at tc ingress: label swaps, the rest in the kernel"},
+		{mplsBackendXDP, "eBPF in XDP: swaps and pops, the rest in the kernel"},
+		{mplsBackendHybrid, "Native XDP where the driver supports it, else tc"},
+	} {
+		w := c.word
+		n.children = append(n.children, kw(w, c.help).set(func(b *iosB, _ []string) error { set(b, w); return nil }).key(3))
+	}
+	return n
+}
+
+// mplsInterface is "mpls ip" and "mpls forwarding backend" in interface mode.
 func mplsInterface() *cliNode {
 	return kw("mpls", "MPLS on this interface",
 		kw("ip", "Run LDP and accept labelled packets").set(func(b *iosB, _ []string) error {
@@ -95,7 +120,14 @@ func mplsInterface() *cliNode {
 				m.Interfaces = append(m.Interfaces, name)
 			}
 			return nil
-		}))
+		}),
+		kw("forwarding", "How labelled packets arriving here are forwarded",
+			mplsBackendNode(func(b *iosB, v string) {
+				name, _ := ifRef(b.iface)
+				m := b.mpls()
+				m.IfBackends = slices.DeleteFunc(m.IfBackends, func(x MPLSIfBackend) bool { return x.Name == name })
+				m.IfBackends = append(m.IfBackends, MPLSIfBackend{Name: name, Backend: v})
+			})))
 }
 
 func renderMPLS(w func(depth int, f string, a ...any), sep func(), m *MPLSConfig) {
@@ -106,6 +138,15 @@ func renderMPLS(w func(depth int, f string, a ...any), sep func(), m *MPLSConfig
 	line := func(f string, a ...any) { n++; w(0, f, a...) }
 	if m.NoPropagateTTL {
 		line("no mpls ip propagate-ttl")
+	}
+	if m.Backend != "" {
+		line("mpls forwarding backend %s", m.Backend)
+	}
+	if m.XDPMode != "" {
+		line("mpls forwarding xdp-mode %s", m.XDPMode)
+	}
+	if m.AccelEntries != 0 {
+		line("mpls forwarding entries %d", m.AccelEntries)
 	}
 	if m.LabelMin != 0 || m.LabelMax != 0 {
 		lo, hi := m.labelRange()

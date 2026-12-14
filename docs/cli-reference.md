@@ -292,6 +292,10 @@ from the `linux` shell:
 | `show mpls ldp discovery` | Hello adjacencies (link and targeted) |
 | `show mpls ldp bindings` | Label information base: local and received labels, which are in use |
 | `show mpls ldp bindings A.B.C.D/M` | The bindings of one prefix |
+| `show mpls forwarding backend` | Configured and active forwarding backend, and per interface the backend, the hook in use (`xdp-native`, `xdp-generic`, `tc`, `linux`), the program ID and why it is not attached |
+| `show mpls forwarding statistics` | Per label: whether the fast path has it, packets, bytes, packets it handed to the kernel, and why a label is not in it |
+| `show mpls acceleration` | The eBPF fast path: TTL mode, VPN pop, table use and capacity, map memory, programs and their size, per-reason counters, egress devices |
+| `show mpls acceleration errors` | Why the fast path, an interface or a label is not accelerated; forwarding errors; recent events |
 
 ## WireGuard mesh and PPPoE
 
@@ -381,6 +385,7 @@ needs the header `X-Requested-With: bgprouter`.
 | `/api/isis` | IS-IS adjacencies, database, topology |
 | `/api/bfd` | BFD sessions and counters |
 | `/api/mpls` | LDP discovery, neighbors, bindings, the label forwarding table and `ttl_expired_replies` (404 without MPLS) |
+| `/api/mpls/forwarding` | The MPLS forwarding backend and fast path: interfaces, counters, map use, egress devices, exclusions, events; `?labels=1` adds per-label statistics (404 without MPLS) |
 | `/api/evpn` | EVPN routes, VNIs and the MAC table |
 | `/api/pim` | PIM neighbors, RPs and multicast routes (404 when PIM is off) |
 | `/api/dhcp/leases` | DHCPv4 leases |

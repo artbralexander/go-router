@@ -36,6 +36,14 @@ type MPLSConfig struct {
 	// AcceptTargeted answers targeted hellos from unconfigured neighbors.
 	AcceptTargeted bool          `json:"accept_targeted,omitempty"`
 	Neighbors      []LDPNeighbor `json:"neighbors,omitempty"`
+	// Backend forwards labelled packets: linux (the default, the kernel's MPLS
+	// code) or one of the experimental eBPF fast paths ebpf-tc, ebpf-xdp and
+	// hybrid, which hand the kernel every packet they cannot forward exactly as it
+	// would (mpls_fwd.go). IfBackends overrides it per receiving interface.
+	Backend      string          `json:"forwarding_backend,omitempty"`
+	XDPMode      string          `json:"forwarding_xdp_mode,omitempty"` // auto (default), native, generic
+	AccelEntries int             `json:"forwarding_entries,omitempty"`  // size of the fast path's label map
+	IfBackends   []MPLSIfBackend `json:"interface_backends,omitempty"`
 }
 
 // LDPNeighbor holds per-neighbor settings, keyed by the neighbor's LSR ID.
@@ -115,6 +123,9 @@ func (c *MPLSConfig) validate() error {
 		if t.v < 0 || t.v > 65535 {
 			return fmt.Errorf("mpls.%s must be 0-65535 seconds", t.name)
 		}
+	}
+	if err := validateMPLSForwarding(c); err != nil {
+		return err
 	}
 	if c.Holdtime != 0 && c.Holdtime < 3 {
 		return fmt.Errorf("mpls.holdtime must be at least 3 seconds")
