@@ -140,7 +140,7 @@ def install_run(medium, fw, disk):
     check(run + ": the live system runs, the router does not", "status: stopped" in out, out)
     out = vm.sh("echo BOOT=$(cat /etc/bgprouter-live); cat /proc/mounts")
     boot = out.split("BOOT=")[1].split()[0]
-    mounted = [w for w in out.split() if w.startswith("/dev/")]
+    mounted = [w[0] for w in (l.split() for l in out.splitlines()) if w and w[0].startswith("/dev/")]
     check(run + ": only the boot medium is mounted", all(w in ("/dev/" + boot, "/dev/loop0") for w in mounted), out)
     if disk == "sata":
         # a USB stick is also an sd disk
