@@ -294,10 +294,8 @@ func (o *OSPF6) Run(ctx context.Context) error {
 	}
 	o.dirty = true
 	o.mu.Unlock()
-	var redistCh <-chan struct{}
-	if len(o.cfg.Redistribute) > 0 {
-		redistCh = o.mrib.Subscribe()
-	}
+	redistCh := o.mrib.Subscribe()
+	defer o.mrib.Unsubscribe(redistCh)
 	tick := time.NewTicker(ospfTick)
 	defer tick.Stop()
 	o.mu.Lock()

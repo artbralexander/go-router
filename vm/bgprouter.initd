@@ -2,8 +2,12 @@
 description="bgprouter routing daemon"
 command=/usr/local/bin/bgprouter
 command_args="-config /etc/bgprouter/config.json"
-command_background=true
 pidfile=/run/bgprouter.pid
+# supervise-daemon starts the router again if it dies, so a crash is an outage of
+# seconds instead of one that lasts until somebody notices
+supervisor=supervise-daemon
+respawn_delay=2
+respawn_max=0
 output_log=/var/log/bgprouter.log
 error_log=/var/log/bgprouter.log
 

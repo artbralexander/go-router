@@ -1,0 +1,246 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/netip"
+	"slices"
+)
+
+// VRF units: the leaker (shared), one device per VRF and one instance (RIB, BGP) per VRF.
+
+func fmtVRFIface(vrf, ifname string, err error) error {
+	return fmt.Errorf("vrf %s interface %s: %w", vrf, ifname, err)
+}
+
+// vrfDP opens the netlink handle VRF devices are managed through.
+func (r *Router) vrfDP() (vrfDataplane, error) {
+	if r.vrfdp == nil {
+		dp, err := newVRFDataplane()
+		if err != nil {
+			return nil, err
+		}
+		r.vrfdp = dp
+	}
+	return r.vrfdp, nil
+}
+
+// startVRFs creates the route leaker. It hooks into the default BGP instance.
+func (r *Router) startVRFs(c *Config) error {
+	var vtep netip.Addr
+	if c.EVPN != nil {
+		vtep, _ = netip.ParseAddr(c.EVPN.VTEP)
+	}
+	dp, err := r.vrfDP()
+	if err != nil {
+		return err
+	}
+	m := newVRFs(r.bgp, c.policy, dp, vtep)
+	if r.bgp != nil {
+		// let the default instance's listener accept sessions arriving in VRFs
+		for _, k := range []string{"net/ipv4/tcp_l3mdev_accept", "net/ipv4/udp_l3mdev_accept"} {
+			if err := writeSysctl(k, "1"); err != nil {
+				m.log.Warn("sysctl", "key", k, "err", err)
+			}
+		}
+	}
+	mpls := mplsAvailable()
+	if mpls {
+		_ = writeSysctl("net/mpls/platform_labels", "1048575")
+	} else {
+		for _, v := range c.VRFs {
+			if v.RD != "" {
+				m.log.Warn("kernel MPLS routing not available (CONFIG_MPLS_ROUTING): VPNv4/VPNv6 routes are exchanged but not forwarded")
+				break
+			}
+		}
+	}
+	r.vrfs = m
+	r.onStop("vrfs", func() { m.stop(); r.vrfs = nil })
+	r.launch("vrfs", "vrf route leaking", m.Run)
+	if mpls {
+		changed := r.mrib.Subscribe()
+		r.onStop("vrfs", func() { r.mrib.Unsubscribe(changed) })
+		r.launch("vrfs", "vrf label transport", func(ctx context.Context) error { m.watchTransport(ctx, changed); return nil })
+	}
+	return nil
+}
+
+// vrfSpec is what one VRF instance is built from.
+type vrfSpec struct {
+	V    VRFConfig
+	BGP  *BGPConfig
+	ASN  uint32
+	ID   netip.Addr
+	Pol  *PolicyConfig
+	MPLS []string // interfaces that accept labelled packets
+}
+
+func (r *Router) vrfSpecOf(c *Config, name string) *vrfSpec {
+	i := slices.IndexFunc(c.VRFs, func(v VRFConfig) bool { return v.Name == name })
+	if i < 0 {
+		return nil
+	}
+	s := &vrfSpec{V: c.VRFs[i], ID: c.routerID, Pol: c.Policy}
+	if c.BGP != nil {
+		s.ASN, s.BGP = c.BGP.ASN, c.vrfBGPConfig(&c.VRFs[i])
+	}
+	for _, ic := range c.Interfaces {
+		if ic.VRF == "" {
+			s.MPLS = append(s.MPLS, ic.Name)
+		}
+	}
+	return s
+}
+
+// identity is the part of a VRF that cannot change under its routes: the RD, route
+// targets, label, table and VNI.
+func (r *Router) identity(c *Config, name string) string {
+	i := slices.IndexFunc(c.VRFs, func(v VRFConfig) bool { return v.Name == name })
+	v := c.VRFs[i]
+	var asn uint32
+	if c.BGP != nil {
+		asn = c.BGP.ASN
+	}
+	p, err := v.params(r.st.slot(name, i), asn, c.routerID)
+	if err != nil {
+		return err.Error()
+	}
+	b, _ := json.Marshal([]any{p.table, p.label, p.rd.String(), p.vpn, p.evpnRD.String(), rtStrings(p.exportRT),
+		rtStrings(p.evpnExportRT), fmt.Sprint(p.importRT), fmt.Sprint(p.evpnImportRT), v.VNI, c.routerID, asn})
+	return string(b)
+}
+
+func (r *Router) vrfUnit(name string) *unit {
+	uname := "vrf " + name
+	u := &unit{name: uname, class: classResource,
+		spec: func(c *Config) any {
+			if s := r.vrfSpecOf(c, name); s != nil {
+				return s
+			}
+			return nil
+		},
+		restart: func(old, new *Config) string {
+			if r.identity(old, name) != r.identity(new, name) {
+				return "the VRF's RD, route targets, label, table or VNI changed"
+			}
+			if a, b := r.vrfSpecOf(old, name), r.vrfSpecOf(new, name); a.BGP != nil && b.BGP != nil {
+				return bgpRestartReason(a.BGP, b.BGP)
+			}
+			return ""
+		}}
+	u.stop = func() { r.stopUnit(uname) }
+	u.start = func(c *Config) error { return r.startVRF(uname, name, c) }
+	u.update = func(old, c *Config) error {
+		v := r.vrfs.lookup(name)
+		if v == nil {
+			return fmt.Errorf("vrf %s is not running", name)
+		}
+		i := slices.IndexFunc(c.VRFs, func(v VRFConfig) bool { return v.Name == name })
+		vc := c.VRFs[i]
+		r.vrfs.mu.Lock()
+		v.cfg = &vc
+		r.vrfs.mu.Unlock()
+		r.st.vrfStatic[name].set(vc.StaticRoutes)
+		policyChanged := !jsonEqual(old.Policy, c.Policy)
+		if v.bgp != nil && c.BGP != nil {
+			r.vrfs.setPolicy(c.policy)
+			if err := v.bgp.reconfigure(c.vrfBGPConfig(&vc), c.policy, policyChanged); err != nil {
+				return err
+			}
+			r.vrfs.releak() // import and export maps may differ
+		}
+		return nil
+	}
+	return u
+}
+
+func (r *Router) startVRF(uname, name string, c *Config) (err error) {
+	i := slices.IndexFunc(c.VRFs, func(v VRFConfig) bool { return v.Name == name })
+	vc := c.VRFs[i]
+	var asn uint32
+	if c.BGP != nil {
+		asn = c.BGP.ASN
+	}
+	p, err := vc.params(r.st.slot(name, i), asn, c.routerID)
+	if err != nil {
+		return fmt.Errorf("vrf %s: %w", name, err)
+	}
+	m := r.vrfs
+	defer func() {
+		if err != nil {
+			r.stopUnit(uname)
+		}
+	}()
+	idx := r.st.vrfIdx[name]
+	v := &VRF{cfg: &vc, p: p, name: name, idx: idx, rmac: routerMAC(c.routerID)}
+	if vc.VNI != 0 {
+		var vtep netip.Addr
+		if c.EVPN != nil {
+			vtep, _ = netip.ParseAddr(c.EVPN.VTEP)
+		}
+		if v.brIdx, v.vxIdx, err = m.dp.EnsureL3VNI(idx, vc.VNI, vtep, v.rmac); err != nil {
+			return fmt.Errorf("vrf %s l3vni %d: %w", name, vc.VNI, err)
+		}
+		vni := vc.VNI
+		r.onStop(uname, func() { _ = m.dp.DeleteL3VNI(vni) })
+	}
+	mpls := mplsAvailable()
+	if mpls {
+		for _, ic := range c.Interfaces {
+			if ic.VRF == "" {
+				_ = writeSysctl("net/mpls/conf/"+ic.Name+"/input", "1")
+			}
+		}
+	}
+	var fib FIB
+	if *c.InstallRoutes {
+		if inner, err := newTableFIB(p.table); err != nil {
+			m.log.Warn("vrf route installation disabled", "vrf", name, "err", err)
+		} else {
+			fib = &vrfFIB{inner: inner, global: r.mrib, mpls: mpls}
+		}
+	}
+	v.mrib = newMainRIB(fib)
+	v.mrib.name = name
+	v.mrib.connected = func(ifn string) bool { return ifaceMaster(ifn) == name }
+	vctx, cancel := context.WithCancel(r.ctx)
+	done := make(chan struct{})
+	go func() { defer close(done); v.mrib.runConnected(vctx.Done()) }()
+	r.onStop(uname, func() { cancel(); <-done; v.mrib.Close() })
+	statics := newStaticLinks(v.mrib, kernelLink)
+	statics.set(vc.StaticRoutes)
+	stop := statics.follow(vctx)
+	r.st.vrfStatic[name] = statics
+	r.onStop(uname, func() { stop(); delete(r.st.vrfStatic, name) })
+	if r.bgp != nil {
+		if v.bgp, err = newBGP(c.vrfBGPConfig(&vc), c.routerID, v.mrib); err != nil {
+			return fmt.Errorf("vrf %s: %w", name, err)
+		}
+		v.bgp.vrf = name
+		v.bgp.pol = c.policy
+		v.bgp.bfd = r.bfd
+		if md := r.bgp.mdns.Load(); md != nil {
+			md.attach(v.bgp)
+		}
+	}
+	if mpls && p.vpn {
+		label := p.label
+		if err := mplsPopToVRF(label, idx, true); err != nil {
+			m.log.Warn("mpls label", "vrf", name, "label", label, "err", err)
+		}
+		r.onStop(uname, func() { _ = mplsPopToVRF(label, idx, false) })
+	}
+	if r.ldp != nil {
+		r.ldp.reserve(p.label)
+	}
+	m.add(v)
+	r.onStop(uname, func() { m.remove(v) })
+	if b := v.bgp; b != nil {
+		r.launch(uname, "bgp vrf "+name, b.Run)
+		r.onStop(uname, b.Shutdown)
+	}
+	m.releak() // VPN routes already known may belong to this VRF
+	return nil
+}

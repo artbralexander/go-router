@@ -120,3 +120,28 @@ func TestCLILoopbackInVRF(t *testing.T) {
 		t.Fatalf("not removed:\n%s", e.r.runningIOS())
 	}
 }
+
+// A live change creates and removes only the loopbacks that differ.
+func TestSyncLoopbacksKeepsTheOthers(t *testing.T) {
+	var ran []string
+	run := func(args ...string) ([]byte, error) {
+		cmd := strings.Join(args, " ")
+		if strings.Contains(cmd, "show type dummy") {
+			return []byte(`[{"ifname":"Loopback0","ifalias":"bgprouter:loopback"},{"ifname":"Loopback1","ifalias":"bgprouter:loopback"},{"ifname":"other0"}]`), nil
+		}
+		ran = append(ran, cmd)
+		return nil, nil
+	}
+	if err := syncLoopbacks([]InterfaceConf{{Name: "Loopback0"}, {Name: "Loopback2"}}, run); err != nil {
+		t.Fatal(err)
+	}
+	got := strings.Join(ran, "\n")
+	for _, want := range []string{"delete dev Loopback1", "add name Loopback2 type dummy"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q in:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "delete dev Loopback0") || strings.Contains(got, "other0") {
+		t.Errorf("touched a device that stays:\n%s", got)
+	}
+}

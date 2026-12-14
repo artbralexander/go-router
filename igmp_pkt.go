@@ -116,7 +116,8 @@ func igmpMaxRespTime(code byte) int {
 	return (mant | 0x10) << (exp + 3)
 }
 
-func parseIGMP(b []byte) (*igmpMsg, error) {
+func parseIGMP(b []byte) (_ *igmpMsg, err error) {
+	defer recoverInput("igmp packet", &err)
 	if len(b) < 8 || ipChecksum(b) != 0 {
 		return nil, errIGMP
 	}

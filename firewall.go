@@ -1,8 +1,6 @@
 package main
 
 import (
-	"bytes"
-	"encoding/json"
 	"fmt"
 	"log/slog"
 	"net/netip"
@@ -442,26 +440,6 @@ func canonicalConfig(c *Config) *Config {
 // Past routing, a packet from an interface in a VRF shows the VRF device as iifname.
 func viaVRF(rule string) string {
 	return strings.Replace(rule, "iifname ", "meta sdifname ", 1)
-}
-
-// liveChange reports how a new configuration can be applied without a restart:
-// firewall means the ruleset must be reloaded, policy that the routing policy must be.
-// Both false means a restart is needed.
-func liveChange(old, new *Config, bgpRunning bool) (firewall, policy bool) {
-	a, b := *old, *new
-	a.Firewall, b.Firewall = nil, nil
-	x, _ := json.Marshal(&a)
-	y, _ := json.Marshal(&b)
-	fx, _ := json.Marshal(old.Firewall)
-	fy, _ := json.Marshal(new.Firewall)
-	changed := !bytes.Equal(fx, fy)
-	switch {
-	case bytes.Equal(x, y):
-		return changed, false
-	case bgpRunning && policyOnlyChange(&a, &b):
-		return changed, true
-	}
-	return false, false
 }
 
 // applyFirewall loads the ruleset with nft(8).

@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"io"
 	"log/slog"
 	"net/netip"
 	"slices"
@@ -95,6 +96,7 @@ type MainRIB struct {
 	wgIndex   int
 	wgAllowed map[netip.Prefix]netip.Addr
 	mu        sync.Mutex
+	scan      sync.Mutex
 	fib       FIB
 	table     map[netip.Prefix]*ribEntry
 	byProto   map[string]map[netip.Prefix]*Route // candidates per protocol
@@ -476,17 +478,27 @@ func (m *MainRIB) runConnected(stop <-chan struct{}) {
 	t := time.NewTicker(5 * time.Second)
 	defer t.Stop()
 	for {
-		set := map[netip.Prefix]*Route{}
-		for p, idx := range connectedPrefixes(m.connected) {
-			set[p] = &Route{Prefix: p, Proto: "connected", Ifindex: idx, Distance: distConnected}
-		}
-		m.Replace("connected", set)
+		m.scanConnected()
 		select {
 		case <-stop:
 			return
 		case <-t.C:
 		}
 	}
+}
+
+// scanConnected takes up the subnets attached to this RIB's interfaces now.
+func (m *MainRIB) scanConnected() {
+	m.scan.Lock() // two scans must not finish out of order
+	defer m.scan.Unlock()
+	m.mu.Lock()
+	keep := m.connected
+	m.mu.Unlock()
+	set := map[netip.Prefix]*Route{}
+	for p, idx := range connectedPrefixes(keep) {
+		set[p] = &Route{Prefix: p, Proto: "connected", Ifindex: idx, Distance: distConnected}
+	}
+	m.Replace("connected", set)
 }
 
 // Close removes everything we installed in the kernel.
@@ -502,6 +514,12 @@ func (m *MainRIB) Close() {
 			e.inst = nil
 		}
 	}
+	// The FIB may own a netlink socket (every VRF has its own), so let go of it, and
+	// stop using it: the descriptor number may be given out again.
+	if c, ok := m.fib.(io.Closer); ok {
+		_ = c.Close()
+	}
+	m.fib = nil
 }
 
 func prefixLess(a, b netip.Prefix) bool {
@@ -668,4 +686,51 @@ func (m *MainRIB) resyncDeps(p netip.Prefix) {
 			delete(m.deps, nh)
 		}
 	}
+}
+
+// Unsubscribe stops signalling a channel Subscribe returned.
+func (m *MainRIB) Unsubscribe(ch <-chan struct{}) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.subs = slices.DeleteFunc(m.subs, func(s chan struct{}) bool { return s == ch })
+}
+
+// Flush removes every route of one protocol: its instance has stopped.
+func (m *MainRIB) Flush(proto string) {
+	m.mu.Lock()
+	var ps []netip.Prefix
+	for p, e := range m.table {
+		if _, r := e.cand(proto); r != nil {
+			ps = append(ps, p)
+		}
+	}
+	m.mu.Unlock()
+	for _, p := range ps {
+		m.Delete(proto, p)
+	}
+}
+
+// Reinstall programs matching installed routes again. The kernel drops the routes
+// through a device or address that goes away, without the RIB hearing of it.
+func (m *MainRIB) Reinstall(match func(*Route) bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.fib == nil {
+		return
+	}
+	for p, e := range m.table {
+		if e.inst != nil && match(e.inst) {
+			if err := m.fib.Replace(e.inst); err != nil && !errors.Is(err, errFIBSkipped) {
+				slog.Warn("fib reinstall failed", "prefix", p, "err", err)
+			}
+		}
+	}
+}
+
+// SetConnected changes which interfaces' subnets belong to this RIB; the next scan of
+// the interfaces applies it.
+func (m *MainRIB) SetConnected(f func(ifname string) bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.connected = f
 }

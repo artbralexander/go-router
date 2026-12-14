@@ -28,7 +28,8 @@ func lspNewer(seqA uint32, lifeA int, seqB uint32, lifeB int) int {
 
 func parseLSP(b []byte) (*isisLSP, error) { return parseLSPOpt(b, true) }
 
-func parseLSPOpt(b []byte, checkSum bool) (*isisLSP, error) {
+func parseLSPOpt(b []byte, checkSum bool) (_ *isisLSP, err error) {
+	defer recoverInput("isis lsp", &err)
 	if len(b) < 27 {
 		return nil, errors.New("short lsp")
 	}

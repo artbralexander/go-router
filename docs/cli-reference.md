@@ -18,6 +18,7 @@ interface names (see [valid interface names](configuration.md#valid-interface-na
 | `show boot` | System image slots, the running and default one, and the last failed upgrade (VM image; see [upgrades.md](upgrades.md)) |
 | `show running-config` | Current operating configuration |
 | `show running-config interface WORD` | Interface name |
+| `show processes` | Router components (one per protocol or service), their state, restarts and last error, and how many bad inputs were recovered from and how many goroutines run ([operations.md](operations.md#failure-handling)) |
 | `show tech-support` | Show system information for Tech-Support |
 | `show logging` | Show the contents of logging buffers |
 | `show startup-config` | Contents of startup configuration |
@@ -322,6 +323,20 @@ installed outside the router RIB. Check a DHCPv4 gateway with
 | `show route-map` | route-map information |
 | `show route-map WORD` | route-map name |
 
+## Commit mode
+
+With `service commit-mode`, `configure terminal` builds a candidate
+([reconfiguration.md](reconfiguration.md#commit-mode)). These commands are then available in
+configuration mode:
+
+| Command | Does |
+|---|---|
+| `commit` | Apply the candidate |
+| `commit check` | Validate it and list what would change |
+| `show configuration` | Lines the commit would remove and add |
+| `discard` | Drop the changes and stay |
+| `abort` | Drop the changes and leave |
+
 ## HTTP API
 
 All endpoints are on `127.0.0.1:8179`. `GET` returns JSON. Use `?vrf=NAME` for routing and BGP queries. DHCP, WAN and PPPoE status span the router. A `POST`
@@ -329,7 +344,8 @@ needs the header `X-Requested-With: bgprouter`.
 
 | Endpoint | Returns |
 |---|---|
-| `/api/system` | Hostname, router ID, ASN and the protocols that are running; `reloading`, and `config_error` when the last applied change failed to start |
+| `/api/processes` | Components with `state`, `restarts` and `last_error`, `recovered_panics` and `goroutines` |
+| `/api/system` | Hostname, router ID, ASN and the protocols that are running; `reloading`, and `config_error` when the last applied change failed to start; `degraded` lists components that are not working |
 | `/api/interfaces` | Interfaces, addresses, counters, and whether each is physical |
 | `/api/l2` | VLANs, bridge ports, MAC table, port-channels, spanning tree |
 | `/api/lldp` | LLDP neighbors |
@@ -365,7 +381,7 @@ needs the header `X-Requested-With: bgprouter`.
 | `/api/wgmesh/status` | WireGuard mesh: the local advertisement and why it is idle |
 | `/api/wgmesh/paths` | WireGuard tunnel paths, handshakes, probes |
 | `/api/wgmesh/sites` | Every known mesh site, certificate expiry, stale, direct neighbor |
-| `/api/config` | `GET` the running configuration as JSON; `POST` a new one (validated, applied, rolled back on failure) |
+| `/api/config` | `GET` the running configuration as JSON; `POST` a new one (validated, applied part by part, rolled back on failure; the answer lists the `changes`). `?plan=1` lists them without applying anything; `?save=0` applies without saving |
 | `/api/config/ios` | The running configuration as IOS text |
 | `/api/logs` | `?n=N`: the last N log lines |
 | `/metrics` | Prometheus text for the WireGuard mesh, only on the `metrics listen` address (not on 8179) |

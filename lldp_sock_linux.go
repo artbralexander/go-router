@@ -8,9 +8,9 @@ import (
 )
 
 type lldpSock struct {
-	fd  int
-	ifc lldpIface
-	idx int
+	sock *sockFD
+	ifc  lldpIface
+	idx  int
 }
 
 func openLLDPConn(ifc lldpIface) (lldpConn, error) {
@@ -34,19 +34,23 @@ func openLLDPConn(ifc lldpIface) (lldpConn, error) {
 	copy(mreq[8:], lldpMulticast)
 	const solPacket, packetAddMembership = 263, 1
 	_ = syscall.SetsockoptString(fd, solPacket, packetAddMembership, string(mreq)) // best effort
-	return &lldpSock{fd: fd, ifc: ifc, idx: idx}, nil
+	sock, err := newSockFD(fd)
+	if err != nil {
+		return nil, err
+	}
+	return &lldpSock{sock: sock, ifc: ifc, idx: idx}, nil
 }
 
 func (s *lldpSock) Send(pdu []byte) error {
 	var a [8]byte
 	copy(a[:], lldpMulticast)
-	return syscall.Sendto(s.fd, EncodeLLDPFrame(s.ifc.MAC, pdu), 0, &syscall.SockaddrLinklayer{Ifindex: s.idx, Halen: 6, Addr: a, Protocol: htons(lldpEtherType)})
+	return s.sock.sendto(EncodeLLDPFrame(s.ifc.MAC, pdu), &syscall.SockaddrLinklayer{Ifindex: s.idx, Halen: 6, Addr: a, Protocol: htons(lldpEtherType)})
 }
 
 func (s *lldpSock) Recv(buf []byte) (int, error) {
 	frame := make([]byte, len(buf)+14)
 	for {
-		n, from, err := syscall.Recvfrom(s.fd, frame, 0)
+		n, from, err := s.sock.recvfrom(frame)
 		if err != nil {
 			if err == syscall.EINTR {
 				continue
@@ -63,7 +67,7 @@ func (s *lldpSock) Recv(buf []byte) (int, error) {
 	}
 }
 
-func (s *lldpSock) Close() error { return syscall.Close(s.fd) }
+func (s *lldpSock) Close() error { return s.sock.Close() }
 
 func ifaceIndex(name string) (int, error) {
 	i, err := net.InterfaceByName(name)

@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/netip"
 	"slices"
+	"sync"
 	"time"
 )
 
@@ -82,6 +83,7 @@ func kernelLink(name string) (int, bool, string) {
 
 // staticLinks keeps the static routes of the prefixes that name an interface.
 type staticLinks struct {
+	mu       sync.Mutex // the configured routes change under the follower
 	mrib     *MainRIB
 	prefixes []netip.Prefix
 	routes   map[netip.Prefix][]StaticRoute
@@ -91,6 +93,12 @@ type staticLinks struct {
 
 // sync installs, for each prefix, its usable route with the lowest distance.
 func (s *staticLinks) sync() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.syncLocked()
+}
+
+func (s *staticLinks) syncLocked() {
 	for _, p := range s.prefixes {
 		var best *Route
 		for _, sr := range s.routes[p] {
@@ -123,30 +131,56 @@ func (s *staticLinks) sync() {
 	}
 }
 
-// startStaticRoutes installs routes into m and returns a function that stops
-// following the interfaces; call it before closing m. Routes with BFD are left
-// to watchStaticBFD.
-func startStaticRoutes(ctx context.Context, m *MainRIB, routes []StaticRoute, lookup linkLookup) func() {
-	s := &staticLinks{mrib: m, routes: map[netip.Prefix][]StaticRoute{}, lookup: lookup, wrongVRF: map[string]bool{}}
+func newStaticLinks(m *MainRIB, lookup linkLookup) *staticLinks {
+	return &staticLinks{mrib: m, routes: map[netip.Prefix][]StaticRoute{}, lookup: lookup, wrongVRF: map[string]bool{}}
+}
+
+// set replaces the configured routes. Only the prefixes whose lines changed are
+// touched; routes with BFD are left to watchStaticBFD.
+func (s *staticLinks) set(routes []StaticRoute) {
+	next := map[netip.Prefix][]StaticRoute{}
+	var order, linked []netip.Prefix
 	for _, sr := range routes {
 		if sr.BFD {
 			continue
 		}
 		p := netip.MustParsePrefix(sr.Prefix).Masked()
-		s.routes[p] = append(s.routes[p], sr)
-		if sr.Interface != "" && !slices.Contains(s.prefixes, p) {
-			s.prefixes = append(s.prefixes, p)
+		if next[p] == nil {
+			order = append(order, p)
+		}
+		next[p] = append(next[p], sr)
+		if sr.Interface != "" && !slices.Contains(linked, p) {
+			linked = append(linked, p)
 		}
 	}
-	for _, sr := range routes {
-		if p := netip.MustParsePrefix(sr.Prefix).Masked(); !sr.BFD && !slices.Contains(s.prefixes, p) {
-			m.Set(sr.route(0))
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for p := range s.routes {
+		if next[p] == nil {
+			s.mrib.Delete("static", p)
 		}
 	}
-	if len(s.prefixes) == 0 {
-		return func() {}
+	for _, p := range order {
+		if !slices.Contains(linked, p) && !slices.Equal(s.routes[p], next[p]) {
+			for _, sr := range next[p] {
+				s.mrib.Set(sr.route(0))
+			}
+		}
 	}
-	s.sync()
+	s.routes, s.prefixes = next, linked
+	s.syncLocked()
+}
+
+// forget makes set treat p as new, after somebody else removed its route.
+func (s *staticLinks) forget(p netip.Prefix) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.routes, p)
+}
+
+// follow keeps the interface routes in step with their links; the returned
+// function stops it.
+func (s *staticLinks) follow(ctx context.Context) (stop func()) {
 	ctx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
 	go func() {
@@ -163,4 +197,12 @@ func startStaticRoutes(ctx context.Context, m *MainRIB, routes []StaticRoute, lo
 		}
 	}()
 	return func() { cancel(); <-done }
+}
+
+// startStaticRoutes installs routes into m and returns a function that stops
+// following the interfaces; call it before closing m.
+func startStaticRoutes(ctx context.Context, m *MainRIB, routes []StaticRoute, lookup linkLookup) func() {
+	s := newStaticLinks(m, lookup)
+	s.set(routes)
+	return s.follow(ctx)
 }

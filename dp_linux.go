@@ -344,3 +344,7 @@ func (d *linuxEVPNDataplane) DelRMAC(brIdx, vxIdx int, vtep netip.Addr, rmac net
 	err2 := d.DelRemoteMAC(&evpnVNI{brIdx: brIdx, vxIdx: vxIdx}, rmac, vtep)
 	return errors.Join(err1, err2)
 }
+
+// DeleteVNI removes the VXLAN device of an L2 VNI. The bridge stays: it may hold ports
+// the router did not add.
+func (d *linuxEVPNDataplane) DeleteVNI(v *evpnVNI) error { return d.deleteLink(v.vxlan) }

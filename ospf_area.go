@@ -244,6 +244,7 @@ func encodeSummaryLSA(mask, metric uint32) []byte {
 }
 
 func decodeSummaryLSA(body []byte) (mask, metric uint32, ok bool) {
+	defer recoverInput("ospf summary lsa", nil)
 	if len(body) < 8 {
 		return 0, 0, false
 	}

@@ -160,10 +160,18 @@ func newMDNS(c *Config) *mdnsRelay {
 
 func (m *mdnsRelay) attach(b *BGP) {
 	if m != nil {
-		b.mdns = m
+		b.mdns.Store(m)
 		m.speakers = append(m.speakers, b)
 	}
 }
+
+// detach unhooks a relay that is stopping from its BGP instances.
+func (m *mdnsRelay) detach() {
+	for _, b := range m.speakers {
+		b.mdns.CompareAndSwap(m, nil)
+	}
+}
+
 func (m *mdnsRelay) enabled(p *Peer) bool {
 	return m != nil && (m.all || p.cfg.MDNS)
 }

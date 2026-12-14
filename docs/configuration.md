@@ -11,9 +11,20 @@ Both formats describe the same model and go through the same validation.
 |---|---|
 | `configure terminal` in the CLI | Changes apply to the running router. Use `write memory` to save them to disk. |
 | Save in the web UI, `POST /api/config` | The whole configuration is validated and written; the old file is kept as `<config>.bak`. |
-| Only routing policy changed: route-maps, prefix-lists, community and AS-path lists, neighbor `route-map`/`prefix-list`/`weight`/`send-community`/`soft-reconfiguration` | Applied live. Sessions are soft-reset, none goes down. VRF instances and route leaking pick up the new policy too. |
-| Anything else | The router restarts in-process. If the new configuration fails to start, the previous one is restored. |
 | `SIGHUP` | Reloads the file from disk. |
+
+A change touches only the part it concerns: sessions, adjacencies and routes elsewhere are
+left alone. A change that fails is refused and the previous configuration stays. See
+[reconfiguration.md](reconfiguration.md) for what each change interrupts.
+
+To collect lines and apply them as one change, turn on commit mode:
+
+```
+service commit-mode
+```
+
+`configure terminal` then builds a candidate that `commit` applies; see
+[commit mode](reconfiguration.md#commit-mode). It is off by default.
 
 In `configure terminal`:
 - Commands may be abbreviated (`int`, `nei`).
@@ -29,14 +40,11 @@ In `configure terminal`:
 - `do write memory` (or `do write`) saves from inside configuration mode; other `do`
   commands see everything entered so far.
 - Pasted input is applied in one go once the pasted lines have been read, and so is a
-  script (`bgprouter cli -c ...`, piped input), so a paste is one reload. If the router
+  script (`bgprouter cli -c ...`, piped input), so a paste is one change. If the router
   refuses the batch, the lines are replayed one at a time to find and report the bad one.
 - A process can be turned on without configuring anything under it: `router bgp 65000`,
   `router ospf 1`, `ipv6 router ospf 1`, `router isis` (idle until a `net` is set), `bfd`,
   `vrf definition NAME` are kept when the mode is left empty.
-- Each applied line that is not a policy-only change restarts the router in-process, so a
-  change such as the RSTP settings briefly disturbs forwarding. Lines that change nothing
-  are not applied.
 
 ## Global settings
 
@@ -531,8 +539,8 @@ interface eth1
 In JSON this is the `mpls` object: `interfaces`, `router_id`, `transport_address`,
 `label_min`, `label_max`, `hello_interval`, `hello_holdtime`, `targeted_holdtime`,
 `holdtime`, `explicit_null`, `host_routes_only`, `no_propagate_ttl`, `accept_targeted`, and
-`neighbors` (each `address`, `targeted`, `password`). Changing any of these restarts the
-router in-process. [mpls.md](mpls.md) explains the behaviour.
+`neighbors` (each `address`, `targeted`, `password`). Changing any of these restarts MPLS
+and LDP only; other protocols keep running. [mpls.md](mpls.md) explains the behaviour.
 
 ## OSPF
 

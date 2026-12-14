@@ -94,7 +94,8 @@ func EncodeBPDU(b *BPDU) []byte {
 
 // DecodeBPDU parses BPDU bytes. Unknown versions above 2 are read as version 2, as the
 // standard requires.
-func DecodeBPDU(raw []byte) (*BPDU, error) {
+func DecodeBPDU(raw []byte) (_ *BPDU, err error) {
+	defer recoverInput("bpdu", &err)
 	if len(raw) < 4 {
 		return nil, errors.New("bpdu: too short")
 	}

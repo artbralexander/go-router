@@ -61,6 +61,34 @@ bgprouter -config /etc/bgprouter/config.json [-debug]
   writable. The Docker lab copies a read-only file to `/var/lib/bgprouter/config.json`
   for this reason.
 
+### Failure handling
+
+One failing part must not take the router down. There are three layers:
+
+| What goes wrong | What happens |
+|---|---|
+| A parser hits an internal error (a panic) on a packet from the network | The packet is dropped as malformed, which for BGP or LDP resets that one session. The log has `recovered from a panic` with a stack trace; `show processes` counts it. |
+| A component cannot start or stops with an error (a port in use, an address or interface not there yet) | Only that component is retried, after 1 s and then twice as long each time, up to 1 minute. The log says `component failed, restarting it`. |
+| A service cannot be created at boot (DHCP, DHCPv6, RA, PIM, EVPN, PPPoE) | It stays off (`failed` in `show processes`) until the configuration is applied again. The rest runs. |
+| Anything else crashes the daemon | The VM image runs it under OpenRC `supervise-daemon`, which starts it again after 2 s. Under Docker, set a restart policy. |
+
+Some failures still stop the start, on purpose: an invalid configuration, the firewall
+(running without it would be open), VRF, GRE and WireGuard devices, and the local API.
+
+**A configuration you have just applied is held to a higher standard.** If a component
+fails within 10 s of a reload, the router goes back to the previous configuration, as
+before. Only at boot is a failing component left to retry.
+
+Limits:
+
+- Panics in protocol loops are not recovered in place: they hold locks, and a hung router
+  is worse than a restarted one. The daemon restart covers them.
+- After a crash, routes the dead process installed stay in the kernel and keep
+  forwarding. The new process replaces the ones it learns again; a route that
+  disappeared in between remains until the next reboot.
+- A restart after a crash loses changes not saved with `write memory`.
+- An upgrade on trial is rejected while any component is `retrying` or `failed`.
+
 ### Docker image
 
 The [Dockerfile](../Dockerfile) builds a static binary, running `go vet` and `go test`
@@ -151,8 +179,16 @@ curl -s -X POST -H 'X-Requested-With: bgprouter' 'localhost:8179/api/bgp/clear?n
 curl -s -X POST -H 'X-Requested-With: bgprouter' --data-binary @new.conf localhost:8179/api/config
 ```
 
-A successful `POST /api/config` answers `{"ok":true,"reloading":true}`. For a policy-only
-change it answers `{"ok":true,"reloading":false,"applied":"policy"}` instead.
+A successful `POST /api/config` answers
+`{"ok":true,"reloading":false,"applied":"incremental","changes":[...]}`, where `changes`
+lists each part that was started, stopped, restarted or updated. `reloading` is `true`
+only when the daemon has to restart. `?plan=1` returns the list without applying anything.
+
+## Configuration changes
+
+A change is applied to the running router part by part; see
+[reconfiguration.md](reconfiguration.md). To find out why something reset, look for
+`configuration change disrupts` in the log: it names the unit, the reason and the class.
 
 ## The lab
 
@@ -168,6 +204,10 @@ docker exec -it go-router bgprouter cli
 docker exec frr-bgp vtysh -c "show bgp summary"
 docker compose down
 ```
+
+`bash lab/reconfig.sh` changes the configuration of the converged lab while traffic flows
+and checks that each change disturbs only what it concerns (about 6 minutes). Run it on a
+fresh lab. See [reconfiguration.md](reconfiguration.md#measured-disruption).
 
 MPLS forwarding and LDP need a kernel with MPLS, which Docker Desktop's lacks, so they have
 their own lab in a VM: `bash lab/mpls/run.sh` (see [mpls.md](mpls.md#testing)).
@@ -292,6 +332,8 @@ MSYS_NO_PATHCONV=1 docker run --rm --cap-add NET_ADMIN --cap-add SYS_ADMIN \
 
 | Symptom | Where to look |
 |---|---|
+| A protocol or service is missing but the router is up | `show processes`: `retrying` or `failed` with the reason ([failure handling](#failure-handling)). |
+| The router restarted by itself | `/var/log/bgprouter.log` has the Go panic trace before the new start. |
 | A slot change is refused | Check `show boot`. Reload for a scheduled trial, then wait for the running slot to become the default. If the slots still disagree, inspect the boot log and `/boot/syslinux.cfg` before retrying. |
 | `% Invalid interface` for a VRF name, or a VRF missing from `show interfaces` | A VRF is not an interface. `show vrf` lists its members; put addresses on the member ports or on an `interface LoopbackN` with `vrf forwarding NAME`. |
 | A BGP neighbor stays `Active` with `update-source: NAME has no IPv4 address` (or `no interface NAME`) | `show ip interface brief`: the interface named by `update-source` must exist and have an address of the neighbor's family. |

@@ -1,9 +1,7 @@
 package main
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -23,18 +21,21 @@ import (
 // ============================================================================
 
 type BGP struct {
-	mdns      *mdnsRelay
-	mesh      *wgMesh
-	runCtx    context.Context // set by Run; automatic mesh peers start under it
-	bfd       *BFD            // set by main before Run when BFD is configured
-	cfg       *BGPConfig
-	routerID  netip.Addr
-	mrib      *MainRIB
-	peers     map[netip.Addr]*Peer
-	aggs      []*aggState
-	condTimer *time.Timer  // pending conditional-advertisement evaluation; guarded by mu
-	pmu       sync.RWMutex // guards peers once dynamic neighbors can be added
-	log       *slog.Logger
+	mdns atomic.Pointer[mdnsRelay]
+	ln   net.Listener // the default instance's; guarded by pmu
+
+	redistKick chan struct{}
+	mesh       *wgMesh
+	runCtx     context.Context // set by Run; automatic mesh peers start under it
+	bfd        *BFD            // set by main before Run when BFD is configured
+	cfg        *BGPConfig
+	routerID   netip.Addr
+	mrib       *MainRIB
+	peers      map[netip.Addr]*Peer
+	aggs       []*aggState
+	condTimer  *time.Timer  // pending conditional-advertisement evaluation; guarded by mu
+	pmu        sync.RWMutex // guards peers once dynamic neighbors can be added
+	log        *slog.Logger
 
 	mu        sync.Mutex // guards everything below (the BGP RIB)
 	dests     map[nlri]*bgpDest
@@ -73,45 +74,21 @@ type BGP struct {
 func newBGP(cfg *BGPConfig, routerID netip.Addr, mrib *MainRIB) (*BGP, error) {
 	b := &BGP{
 		cfg: cfg, routerID: routerID, mrib: mrib,
-		peers:    map[netip.Addr]*Peer{},
-		log:      slog.With("proto", "bgp"),
-		dests:    map[nlri]*bgpDest{},
-		sessions: map[*session]struct{}{},
-		networks: map[netip.Prefix]bool{},
-		redist:   map[netip.Prefix]Route{},
-		netRM:    map[netip.Prefix]string{},
+		peers:      map[netip.Addr]*Peer{},
+		log:        slog.With("proto", "bgp"),
+		dests:      map[nlri]*bgpDest{},
+		sessions:   map[*session]struct{}{},
+		networks:   map[netip.Prefix]bool{},
+		redist:     map[netip.Prefix]Route{},
+		redistKick: make(chan struct{}, 1),
+		netRM:      map[netip.Prefix]string{},
 	}
 	for _, n := range cfg.Neighbors {
-		n = cfg.effective(n)
-		a, err := netip.ParseAddr(n.Address)
+		p, err := b.buildPeer(cfg.effective(n))
 		if err != nil {
-			return nil, fmt.Errorf("bad neighbor address %q", n.Address)
+			return nil, err
 		}
-		a = a.Unmap()
-		if !n.hasRemoteAS() {
-			return nil, fmt.Errorf("neighbor %s: remote_as required", a)
-		}
-		if n.Port == 0 {
-			n.Port = 179
-		}
-		p := &Peer{bgp: b, cfg: n, addr: a, ibgp: n.RemoteAS == cfg.ASN, confed: isConfedPeer(cfg, n.RemoteAS), state: "Idle", kick: make(chan struct{}, 1)}
-		fams := n.Families
-		if len(fams) == 0 {
-			fams = []string{"ipv4", "ipv6"}
-		}
-		for _, f := range fams {
-			fam, err := parseFamily(f)
-			if err != nil {
-				return nil, fmt.Errorf("neighbor %s: %w", a, err)
-			}
-			p.families = append(p.families, fam)
-		}
-		if n.NextHopIPv6 != "" {
-			if p.nh6, err = netip.ParseAddr(n.NextHopIPv6); err != nil || !p.nh6.Is6() {
-				return nil, fmt.Errorf("neighbor %s: bad next_hop_ipv6", a)
-			}
-		}
-		b.peers[a] = p
+		b.peers[p.addr] = p
 	}
 	b.initAggregates()
 	if cfg.Dampening != nil {
@@ -141,6 +118,48 @@ func newBGP(cfg *BGPConfig, routerID netip.Addr, mrib *MainRIB) (*BGP, error) {
 	return b, nil
 }
 
+// buildPeer makes the neighbor an effective (peer group applied) configuration describes.
+func (b *BGP) buildPeer(n NeighborConfig) (*Peer, error) {
+	a, err := netip.ParseAddr(n.Address)
+	if err != nil {
+		return nil, fmt.Errorf("bad neighbor address %q", n.Address)
+	}
+	a = a.Unmap()
+	if !n.hasRemoteAS() {
+		return nil, fmt.Errorf("neighbor %s: remote_as required", a)
+	}
+	if n.Port == 0 {
+		n.Port = 179
+	}
+	p := &Peer{bgp: b, cfg: n, addr: a, ibgp: n.RemoteAS == b.cfg.ASN, confed: isConfedPeer(b.cfg, n.RemoteAS), state: "Idle", kick: make(chan struct{}, 1)}
+	fams := n.Families
+	if len(fams) == 0 {
+		fams = []string{"ipv4", "ipv6"}
+	}
+	for _, f := range fams {
+		fam, err := parseFamily(f)
+		if err != nil {
+			return nil, fmt.Errorf("neighbor %s: %w", a, err)
+		}
+		p.families = append(p.families, fam)
+	}
+	if n.NextHopIPv6 != "" {
+		if p.nh6, err = netip.ParseAddr(n.NextHopIPv6); err != nil || !p.nh6.Is6() {
+			return nil, fmt.Errorf("neighbor %s: bad next_hop_ipv6", a)
+		}
+	}
+	return p, nil
+}
+
+// startPeer runs a neighbor until the speaker stops or the neighbor is removed.
+func (b *BGP) startPeer(ctx context.Context, p *Peer) {
+	ctx, cancel := context.WithCancel(ctx)
+	p.mu.Lock()
+	p.cancel = cancel
+	p.mu.Unlock()
+	go p.run(ctx)
+}
+
 func (b *BGP) Run(ctx context.Context) error {
 	b.pmu.Lock()
 	b.runCtx = ctx
@@ -160,7 +179,7 @@ func (b *BGP) Run(ctx context.Context) error {
 	if b.vrf != "" {
 		b.log.Info("vrf instance started", "vrf", b.vrf, "asn", b.cfg.ASN)
 		for _, p := range b.peerMap() {
-			go p.run(ctx)
+			b.startPeer(ctx, p)
 		}
 		go b.redistLoop(ctx)
 		<-ctx.Done()
@@ -183,8 +202,11 @@ func (b *BGP) Run(ctx context.Context) error {
 				b.log.Warn("tcp md5 key for incoming connections", "peer", a, "err", err)
 			}
 		}
-		go p.run(ctx)
+		b.startPeer(ctx, p)
 	}
+	b.pmu.Lock()
+	b.ln = ln
+	b.pmu.Unlock()
 	go b.redistLoop(ctx)
 	for {
 		conn, err := ln.Accept()
@@ -295,14 +317,15 @@ func (b *BGP) Shutdown() {
 }
 
 func (b *BGP) redistLoop(ctx context.Context) {
-	if len(b.cfg.Redistribute) == 0 {
-		return
-	}
 	ch := b.mrib.Subscribe()
+	defer b.mrib.Unsubscribe(ch)
 	tick := time.NewTicker(10 * time.Second)
 	defer tick.Stop()
 	for {
-		set := b.mrib.RedistSet("bgp", b.cfg.Redistribute)
+		b.mu.Lock()
+		protos := b.cfg.Redistribute
+		b.mu.Unlock()
+		set := b.mrib.RedistSet("bgp", protos)
 		b.mu.Lock()
 		for p := range b.redist {
 			if _, ok := set[p]; !ok {
@@ -326,6 +349,7 @@ func (b *BGP) redistLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ch:
+		case <-b.redistKick:
 		case <-tick.C:
 		}
 	}
@@ -351,6 +375,7 @@ type Peer struct {
 	dynamic    string // listen range this neighbor was created from
 	quietUntil time.Time
 	lastError  string
+	removed    atomic.Bool // de-configured: keep nothing of it
 	msgIn      atomic.Uint64
 	msgOut     atomic.Uint64
 	cancel     context.CancelFunc // automatic mesh peers: stops run
@@ -406,7 +431,9 @@ func (p *Peer) run(ctx context.Context) {
 	if cancel := p.watchBFD(); cancel != nil {
 		defer cancel()
 	}
+	p.bgp.pmu.RLock() // a live change may be writing the timers
 	retry := time.Duration(p.bgp.cfg.ConnectRetry) * time.Second
+	p.bgp.pmu.RUnlock()
 	for {
 		p.mu.Lock()
 		idle := len(p.sessions) == 0
@@ -479,6 +506,8 @@ func (p *Peer) holdTime() int {
 	if p.cfg.HoldTime > 0 {
 		return p.cfg.HoldTime
 	}
+	p.bgp.pmu.RLock()
+	defer p.bgp.pmu.RUnlock()
 	return p.bgp.cfg.HoldTime
 }
 
@@ -513,6 +542,9 @@ func (p *Peer) handleConn(conn net.Conn, outbound bool) {
 	}
 	p.sessions[s] = struct{}{}
 	p.mu.Unlock()
+	if p.removed.Load() {
+		s.close() // removed while this connection was being made
+	}
 
 	err := s.run()
 
@@ -713,7 +745,7 @@ func (s *session) run() error {
 	b := s.peer.bgp
 	s.setState("OpenSent")
 	open := &bgpOpenMsg{ASN: b.openAS(s.peer.confed, s.peer.ibgp), HoldTime: uint16(s.peer.holdTime()), RouterID: b.routerID, Families: s.peer.families, AddPath: s.peer.addPathCaps()}
-	open.MDNS = b.mdns.enabled(s.peer)
+	open.MDNS = b.mdns.Load().enabled(s.peer)
 	open.ExtNextHop = s.peer.cfg.ExtendedNextHop
 	meshCode := uint8(0)
 	if s.peer.cfg.WGDirect {
@@ -845,7 +877,7 @@ func (s *session) run() error {
 			if !s.mdns {
 				return s.fail(notif(1, 3, typ))
 			}
-			b.mdns.receive(s.peer, body)
+			b.mdns.Load().receive(s.peer, body)
 		case bgpRouteRefresh:
 			b.routeRefresh(s, body)
 		case bgpOpen:
@@ -947,28 +979,23 @@ func (b *BGP) ClearSoft(target string, in, out bool) error {
 	return errors.Join(errs...)
 }
 
-// policyOnlyChange reports whether two BGP configurations differ only in routing
-// policy (which can be applied to running sessions).
-func policyOnlyChange(old, new *Config) bool {
-	strip := func(c *Config) []byte {
-		x := *c
-		x.Policy, x.policy = nil, nil
-		if c.BGP != nil {
-			bg := *c.BGP
-			bg.NetworkRouteMap, bg.RedistRouteMap = nil, nil
-			bg.Neighbors = append([]NeighborConfig(nil), c.BGP.Neighbors...)
-			for i := range bg.Neighbors {
-				n := &bg.Neighbors[i]
-				n.RouteMapIn, n.RouteMapOut, n.PrefixListIn, n.PrefixListOut = "", "", "", ""
-				n.NoSendCommunity, n.Weight, n.SoftReconfigIn = nil, 0, false
-				n.AdvertiseMap, n.ConditionMap, n.ConditionType = "", "", ""
-			}
-			x.BGP = &bg
-		}
-		j, _ := json.Marshal(&x)
-		return j
+// softReset evaluates one session's routes again in both directions; b.mu is held.
+// A peer that supports neither route refresh nor stored routes is hard reset.
+func (b *BGP) softReset(s *session, n NeighborConfig) {
+	if !n.SoftReconfigIn {
+		s.adjIn = nil // turned off: drop the stored routes
 	}
-	return old.BGP != nil && new.BGP != nil && bytes.Equal(strip(old), strip(new))
+	if err := b.softIn(s); err != nil {
+		b.log.Warn("policy change needs a hard reset", "neighbor", n.Address, "err", err)
+		go s.abort(notif(6, 6)) // Cease / Other Configuration Change
+		return
+	}
+	if n.SoftReconfigIn && s.adjIn == nil {
+		// turned on: start storing; the route refresh just sent fills it
+		s.adjIn = map[nlri]adjInRoute{}
+	}
+	b.evalCond(s)
+	b.softOut(s)
 }
 
 // ApplyPolicy switches to a new routing policy on the running speaker: the
@@ -1009,20 +1036,7 @@ func (b *BGP) ApplyPolicy(cfg *BGPConfig, pol *routePolicy) {
 		if _, ok := b.sessions[s]; !ok {
 			continue
 		}
-		if !n.SoftReconfigIn {
-			s.adjIn = nil // turned off: drop the stored routes
-		}
-		if err := b.softIn(s); err != nil {
-			b.log.Warn("policy change needs a hard reset", "neighbor", a, "err", err)
-			go s.abort(notif(6, 6)) // Cease / Other Configuration Change
-			continue
-		}
-		if n.SoftReconfigIn && s.adjIn == nil {
-			// turned on: start storing; the route refresh just sent fills it
-			s.adjIn = map[nlri]adjInRoute{}
-		}
-		b.evalCond(s)
-		b.softOut(s)
+		b.softReset(s, n)
 	}
 	// re-originate with the new network/redistribute route-maps
 	for p := range b.networks {

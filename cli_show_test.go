@@ -428,6 +428,22 @@ func configureLines(t *testing.T, c *cliCtx, out *strings.Builder, lines ...stri
 	return out.String()
 }
 
+// "no neighbor" takes the address-family lines of the neighbor with it.
+func TestCLINoNeighborRemovesAddressFamilyLines(t *testing.T) {
+	for _, line := range []string{"no neighbor 10.1.1.1", "no neighbor 10.1.1.1 remote-as 65002"} {
+		f, c, out := newFakeRouter(t)
+		configure(t, c, out, "router bgp 65001", "neighbor 10.1.1.1 remote-as 65002",
+			"address-family ipv4 unicast", "neighbor 10.1.1.1 activate", "exit", "end")
+		configure(t, c, out, "router bgp 65001", line, "end")
+		f.mu.Lock()
+		got := f.config
+		f.mu.Unlock()
+		if strings.Contains(got, "10.1.1.1") {
+			t.Errorf("%s left lines behind:\n%s\n%s", line, got, out)
+		}
+	}
+}
+
 func TestCLIConfigureTerminal(t *testing.T) {
 	f, c, out := newFakeRouter(t)
 	got := configure(t, c, out,

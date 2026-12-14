@@ -585,6 +585,8 @@ func buildIOSGrammar() map[string]*cliNode {
 		kw("hostname", "Set system's network name",
 			param("WORD", "This system's network name").set(func(b *iosB, t []string) error { b.c.Hostname = t[1]; return nil })),
 		kw("service", "Modify use of network based services",
+			kw("commit-mode", `Hold configuration changes until "commit" (default: apply each line)`).
+				set(func(b *iosB, _ []string) error { b.c.CommitMode = true; return nil }),
 			kw("interface-naming", "How interfaces are named in the configuration and the CLI",
 				kw("cisco", "GigabitEthernet0/0/1, Port-channel1, Vlan10").set(func(b *iosB, _ []string) error { b.c.InterfaceNaming = namingCisco; return nil }),
 				kw("linux", "eth1, po1, vlan10 (the kernel's names)").set(func(b *iosB, _ []string) error { b.c.InterfaceNaming = namingLinux; return nil }))),
@@ -2306,6 +2308,9 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 	}
 	if c.InterfaceNaming == namingCisco {
 		w(0, "service interface-naming cisco")
+	}
+	if c.CommitMode {
+		w(0, "service commit-mode")
 	}
 	w(0, "router-id %s", c.RouterID)
 	if c.IPForwarding != nil {

@@ -41,6 +41,9 @@ type cfgSession struct {
 	entered bool     // the last line only entered a sub-mode
 	soft    bool     // an entered block has not been applied yet
 	force   bool     // apply every line at once (replaying a refused batch)
+
+	deferred bool   // commit mode: nothing applies until "commit"
+	base     string // the configuration the candidate started from
 }
 
 // cfgSnap is a restorable editing state: the tree as text plus where in it we are.
@@ -109,6 +112,9 @@ func (s *cfgSession) root() *cliNode {
 		kw("end", "Exit configuration mode"),
 		kw("do", "Run an exec command", s.exec.children...),
 	)
+	if s.deferred {
+		ch = append(ch, commitNodes()...)
+	}
 	if s.mode() == modeMDNS {
 		ch = append(ch, kw("exit-address-family", "Return to BGP configuration"))
 	}
@@ -124,6 +130,7 @@ func (c *cliCtx) configure() error {
 	s.cur = renderCfgTree(s.tree)
 	s.good = s.snapshot()
 	fmt.Fprintln(c.out, "Enter configuration commands, one per line.  End with CNTL/Z.")
+	s.startCommitMode()
 	c.candidate = s
 	defer func() { c.cur = nil; c.candidate = nil }()
 	for {
@@ -131,6 +138,14 @@ func (c *cliCtx) configure() error {
 		line, err := c.readLine(s.prompt())
 		if err != nil { // EOF: like "end"
 			line = "end"
+		}
+		if s.deferred {
+			if handled, done := s.commitCommand(line); handled {
+				if done {
+					return nil
+				}
+				continue
+			}
 		}
 		done, err := s.handle(line)
 		if done {
@@ -243,6 +258,9 @@ func (s *cfgSession) settle() {
 // flush applies the candidate to the running configuration. A refusal rolls the candidate
 // back; a refused batch is replayed line by line so each bad line is reported alone.
 func (s *cfgSession) flush() {
+	if s.deferred {
+		return // "commit" applies the candidate
+	}
 	if !s.dirty && s.soft {
 		// a mode was entered and left empty: apply it, but a block that is not valid on its
 		// own (no complaint yet; the operator may be about to fill it in) is not an error
@@ -344,6 +362,9 @@ func (c *cliCtx) nameLine(line string) string {
 // leave finishes configuration mode: what was entered is applied, and a note says whether
 // the running configuration is saved.
 func (s *cfgSession) leave() bool {
+	if !s.confirmExit() {
+		return false
+	}
 	s.flush()
 	run, e1 := s.c.getText("/api/config/ios")
 	saved, e2 := s.c.getText("/api/config/startup")
@@ -541,6 +562,15 @@ func (s *cfgSession) negate(line string) {
 		keep = s.dropAddresses(keep, "disabling", leftVRF)
 	}
 	*list = keep
+	// As on IOS, removing a neighbor also removes what was said about it in the address
+	// families; left behind, those lines would name a neighbor with no remote-as.
+	if s.mode() == modeBGP && len(canon) >= 2 && canon[0] == "neighbor" && (len(canon) == 2 || canon[2] == "remote-as") {
+		for _, l := range *list {
+			if strings.HasPrefix(l.text, "address-family ") && !strings.Contains(l.text, " vrf ") {
+				l.children = slices.DeleteFunc(l.children, func(c *cfgLine) bool { return tokensHavePrefix(c.text, canon[:2]) })
+			}
+		}
+	}
 	if removed == 0 {
 		fmt.Fprintf(s.c.out, "%% Nothing to remove: \"%s\" is not configured here\n", text)
 	}
@@ -624,7 +654,7 @@ func (c *cliCtx) getText(path string) (string, error) {
 }
 
 func (c *cliCtx) postText(path, body string) error {
-	cl := http.Client{Timeout: 10 * time.Second}
+	cl := http.Client{Timeout: 60 * time.Second}
 	req, err := http.NewRequest(http.MethodPost, "http://"+c.api+path, strings.NewReader(body))
 	if err != nil {
 		return err
@@ -651,6 +681,30 @@ func (c *cliCtx) postText(path, body string) error {
 		c.applied = ok.Applied
 	}
 	return nil
+}
+
+// postJSON posts a configuration and decodes the answer.
+func (c *cliCtx) postJSON(path, body string, out any) error {
+	req, err := http.NewRequest(http.MethodPost, "http://"+c.api+path, strings.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "text/plain")
+	req.Header.Set("X-Requested-With", "bgprouter")
+	resp, err := (&http.Client{Timeout: 30 * time.Second}).Do(req)
+	if err != nil {
+		return fmt.Errorf("cannot reach router daemon at %s", c.api)
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != 200 {
+		var e struct{ Error string }
+		if jsonUnmarshal(b, &e) == nil && e.Error != "" {
+			return errors.New(e.Error)
+		}
+		return errors.New(strings.TrimSpace(string(b)))
+	}
+	return jsonUnmarshal(b, out)
 }
 
 func (c *cliCtx) showStartup() error {

@@ -5,7 +5,6 @@ import (
 	"crypto/subtle"
 	"embed"
 	"encoding/json"
-	"fmt"
 	"io"
 	"io/fs"
 	"log/slog"
@@ -44,6 +43,8 @@ func (r *Router) webHandler(auth *WebConfig) http.Handler {
 	}
 	status := func(path string, f func() any) {
 		mux.HandleFunc("GET "+path, func(w http.ResponseWriter, _ *http.Request) {
+			r.stateMu.RLock()
+			defer r.stateMu.RUnlock()
 			v := f()
 			if v == nil {
 				http.Error(w, "not configured", http.StatusNotFound)
@@ -127,71 +128,58 @@ func (r *Router) webHandler(auth *WebConfig) http.Handler {
 		if err == nil && !isJSONConfig(body) {
 			body = []byte(renderIOS(cfg)) // store IOS text in canonical form
 		}
+		// ?plan=1 only reports what the change would disrupt.
+		if err == nil && req.URL.Query().Get("plan") == "1" {
+			js(w, 200, map[string]any{"ok": true, "changes": r.planConfig(cfg)})
+			return
+		}
 		// ?save=0 (the CLI) applies the configuration without writing it to the file:
 		// like IOS, it is saved only by "write memory", so a bad change is undone by a restart.
 		save := req.URL.Query().Get("save") != "0"
-		// Routing policy and the firewall change on the running router; anything else
-		// restarts it. A new ruleset is loaded first, so one the kernel rejects is never saved.
-		var old *Config
-		firewall, policyOnly := false, false
-		if err == nil {
-			old = r.config()
-			was, now := old, cfg
-			if !isJSONConfig(body) {
-				was, now = canonicalConfig(old), canonicalConfig(cfg)
-			}
-			if firewall, policyOnly = liveChange(was, now, r.bgp != nil); firewall {
-				if e := syncFirewall(cfg); e != nil {
-					err = fmt.Errorf("firewall: %w", e)
-				}
-			}
+		if err != nil {
+			js(w, 400, map[string]any{"ok": false, "error": err.Error()})
+			return
 		}
+		if why := needsFullRestart(r.config(), cfg); why != "" {
+			if save {
+				if err = r.saveConfig(body); err != nil {
+					js(w, 400, map[string]any{"ok": false, "error": err.Error()})
+					return
+				}
+				setPending(nil)
+			} else {
+				applyPending(cfg)
+			}
+			slog.Warn("configuration change needs a full restart", "reason", why, "remote", req.RemoteAddr)
+			js(w, 200, map[string]any{"ok": true, "reloading": true, "reason": why})
+			go func() {
+				time.Sleep(200 * time.Millisecond)
+				select {
+				case r.reload <- struct{}{}:
+				default:
+				}
+			}()
+			return
+		}
+		old := r.config()
+		res, err := r.applyConfig(cfg)
 		if err == nil && save {
-			if err = r.saveConfig(body); err != nil && firewall {
-				_ = syncFirewall(old)
+			if err = r.saveConfig(body); err != nil {
+				_, _ = r.applyConfig(old)
 			}
 		}
 		if err != nil {
 			js(w, 400, map[string]any{"ok": false, "error": err.Error()})
 			return
 		}
-		live := firewall || policyOnly
-		switch {
-		case save:
+		if save {
 			setPending(nil)
 			slog.Info("configuration saved from web UI", "remote", req.RemoteAddr)
-		case live:
+		} else {
 			setPending(cfg)
 			slog.Info("configuration applied, not saved", "remote", req.RemoteAddr)
-		default:
-			applyPending(cfg)
-			slog.Info("configuration applied, not saved", "remote", req.RemoteAddr)
 		}
-		if live {
-			applied := "firewall"
-			if policyOnly {
-				// apply to the running sessions (soft reset)
-				applied = "policy"
-				r.bgp.ApplyPolicy(cfg.BGP, cfg.policy)
-				if r.vrfs != nil {
-					r.vrfs.ApplyPolicy(cfg)
-				}
-			}
-			r.cfgMu.Lock()
-			r.cfg = cfg
-			r.cfgMu.Unlock()
-			slog.Info(applied + " applied without restart")
-			js(w, 200, map[string]any{"ok": true, "reloading": false, "applied": applied})
-			return
-		}
-		js(w, 200, map[string]any{"ok": true, "reloading": true})
-		go func() {
-			time.Sleep(200 * time.Millisecond)
-			select {
-			case r.reload <- struct{}{}:
-			default:
-			}
-		}()
+		js(w, 200, map[string]any{"ok": true, "reloading": false, "applied": "incremental", "changes": res.Changes})
 	})
 	return secureHandler(mux, auth)
 }
