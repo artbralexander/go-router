@@ -532,6 +532,9 @@ func (c *Config) validateServices() error {
 	if err := validateWireGuard(c); err != nil {
 		return err
 	}
+	if err := c.validateLoopbacks(); err != nil {
+		return err
+	}
 	for i, ic := range c.Interfaces {
 		if err := validIfname(ic.Name); err != nil {
 			return fmt.Errorf("interfaces[%d]: %w", i, err)

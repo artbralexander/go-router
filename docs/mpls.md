@@ -17,10 +17,10 @@ The code is in [ldp.go](../ldp.go), [ldp_pkt.go](../ldp_pkt.go), [mpls.go](../mp
   interface (normally a loopback). Until some interface has that address, LDP does not
   start: it retries twice a second, the log and `show mpls ldp discovery` give the reason,
   and the rest of the router runs normally. A new router has no address at all, so on the
-  VM image add one to `lo` (there are no `LoopbackN` interfaces):
+  VM image add one on a [loopback](configuration.md#loopback-interfaces):
 
   ```
-  interface lo
+  interface Loopback0
    ip address 10.255.255.1 255.255.255.255
   ```
 - MTU: each label adds 4 bytes, and a VPN packet carries at least two. Set
@@ -40,7 +40,7 @@ The code is in [ldp.go](../ldp.go), [ldp_pkt.go](../ldp_pkt.go), [mpls.go](../mp
 ```
 mpls ldp router-id 10.255.0.1            ! default: router-id
 !
-interface loop0
+interface Loopback0
  ip address 10.255.0.1/32
  ip ospf 1 area 0.0.0.0
 !

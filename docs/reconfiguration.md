@@ -88,6 +88,8 @@ Classes:
 | VRF static routes, neighbors, networks, redistribution, import and export maps | 1 | |
 | VRF RD, route targets, label, table, VNI | 2 | That VRF is rebuilt, sessions included |
 | GRE tunnel | 2 | That tunnel |
+| `interface LoopbackN` added or removed | 1 | Only that device; other loopbacks stay |
+| `tunnel source <interface>`, `update-source <interface>` | 2 | The tunnel or session that uses it |
 | WireGuard interface and peers | 1 | Devices are updated in place; unchanged peers keep their handshakes |
 | WireGuard mesh, VRF `wireguard-overlay` | 1 | Only tunnels and peers that differ. The site ID or metrics listener: 3. |
 | DHCP server | 2 | Leases are carried over for addresses the pools still serve. Routing is not touched. |

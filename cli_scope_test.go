@@ -32,7 +32,7 @@ func TestCLIModeScope(t *testing.T) {
 	refused("a PPPoE interface", "interface dial0", "ip address 192.0.2.1 255.255.255.0")
 	refused("a PPPoE interface", "interface dial0", "tunnel source 192.0.2.1")
 	// these exist globally: they must not run there instead
-	refused("a loopback interface", "interface lo", "mpls ip")
+	refused("a system loopback interface", "interface lo", "mpls ip")
 	refused("a virtual interface", "interface loop0", "lldp transmit")
 
 	refused("the IPv4 address family", "router bgp 65000", "address-family ipv4 unicast", "network 2001:db8::/64")

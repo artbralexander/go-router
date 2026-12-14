@@ -29,6 +29,11 @@ func (r *Router) wantIfaces(c *Config) map[string]appliedIface {
 	return out
 }
 
+// staleAddresses lists what was set on an interface and is no longer wanted there.
+func staleAddresses(had, now appliedIface) []string {
+	return slices.DeleteFunc(slices.Clone(had.Addrs), func(a string) bool { return slices.Contains(now.Addrs, a) })
+}
+
 // applyIfaces adds and removes exactly the addresses and VRF memberships that differ
 // from what was applied before.
 func (r *Router) applyIfaces(c *Config) error {
@@ -40,11 +45,11 @@ func (r *Router) applyIfaces(c *Config) error {
 	for _, name := range slices.Sorted(maps.Keys(r.st.ifaces)) {
 		had := r.st.ifaces[name]
 		now := want[name]
-		for _, a := range had.Addrs {
-			if !slices.Contains(now.Addrs, a) {
-				if err := addrDelete(name, netip.MustParsePrefix(a)); err != nil {
-					slog.Debug("remove interface address", "if", name, "addr", a, "err", err)
-				}
+		// The kernel keeps an address until somebody deletes it, and keeps IPv4 addresses
+		// when a link joins a VRF.
+		for _, a := range staleAddresses(had, now) {
+			if err := addrDelete(name, netip.MustParsePrefix(a)); err != nil {
+				slog.Debug("remove interface address", "if", name, "addr", a, "err", err)
 			}
 		}
 		if had.VRF != "" && now.VRF == "" && dp != nil {

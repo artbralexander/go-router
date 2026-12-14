@@ -23,7 +23,9 @@ Each `vrf definition NAME` gets:
 - **A Linux VRF device** `NAME`, bound to its own kernel routing table. The router attaches
   interfaces with `vrf forwarding NAME` before assigning configured addresses.
   Attaching a link can drop IPv6 addresses. PPP interfaces join their session
-  VRF when pppd creates them on each dial.
+  VRF when pppd creates them on each dial. The device is internal: the CLI and web UI
+  neither list it nor let you configure it. Addresses that belong to the VRF itself go on
+  a [loopback interface](configuration.md#loopback-interfaces) in it.
 - **Its own RIB.** Its connected routes come only from the VRF's interfaces. The default
   RIB in turn ignores those interfaces.
 - **Its own BGP instance**, with the same AS and router ID as the default instance. It

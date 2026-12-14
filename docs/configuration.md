@@ -75,6 +75,57 @@ An interface may be referenced by name or by one of its addresses: `interface 10
 selects the interface that owns that address. If several interfaces own it (the same
 address in two VRFs, for example), name the interface instead.
 
+### Loopback interfaces
+
+`interface LoopbackN` (N is 0-9999999; `lo0` and `loopback0` are accepted too) creates a
+loopback. Entering the block is enough to create it, and `no interface LoopbackN` removes
+it. It can be put in a VRF:
+
+```
+vrf definition red
+!
+interface Loopback0                 ! in the global table
+ ip address 10.255.0.1 255.255.255.255
+ ip ospf 1 area 0.0.0.0
+!
+interface Loopback1                 ! in VRF red
+ vrf forwarding red
+ ip address 10.9.0.1 255.255.255.255
+```
+
+- A loopback takes addresses, `vrf forwarding`, `description`, `mtu`, and the OSPF, OSPFv3,
+  IS-IS and PIM commands. The protocols advertise its addresses as host routes (for a /32
+  or /128) and send no hellos on it.
+- It cannot be a tunnel or a switch port.
+- On Linux it is a dummy device with the alias `bgprouter:loopback`. The router removes
+  only the devices it marked this way. A dummy device with the same name that something
+  else created is used as it is.
+- Linux's own `lo` is still there as `interface lo`. It cannot join a VRF.
+- `interface loopback 0`, with a space, is accepted as well.
+
+#### Using an interface as a source address
+
+`neighbor ... update-source` and `tunnel source` take an address or an interface name, as
+on IOS. A loopback is the usual choice for iBGP:
+
+```
+router bgp 65000
+ neighbor 10.255.0.2 remote-as 65000
+ neighbor 10.255.0.2 update-source Loopback0
+!
+interface Tunnel1
+ tunnel source Loopback0
+ tunnel destination 192.0.2.2
+```
+
+| Command | Address used | If there is none |
+|---|---|---|
+| `update-source NAME` | The interface's first address of the neighbor's family, looked up on each connection attempt | The session stays down, and the neighbor's last error says `update-source: NAME has no IPv4 address`. No other source is used |
+| `tunnel source NAME` | The first IPv4 `ip address` in that interface's configuration | The configuration is rejected. An address from DHCP or set outside the router does not count |
+
+A mesh neighbor (`transport overlay`) with `update-source Loopback0` uses the site ID, as
+before.
+
 ### MTU and jumbo frames
 
 `mtu <68-9216>` under `interface` sets the largest IP packet the interface carries. It
@@ -145,13 +196,15 @@ interfaces on the router and those already in the configuration. `interface NAME
 | `vlanN` / `VlanN` | N is 1-4094 |
 | `poN` / `Port-channelN`, `bgN` | N is 1-9999; may be configured before the members |
 | `PARENT.N` | PARENT exists or is configured and is not a vlan interface; N is 1-4094 |
+| `LoopbackN`, `loN` | N is 0-9999999; see [loopback interfaces](#loopback-interfaces) |
 | `wgN` | New [WireGuard tunnel](wireguard.md); needs `wireguard private-key` |
 | `TunnelN`, `greN` | New GRE tunnel; needs `tunnel source` and `tunnel destination` (`gre0` is reserved) |
 | `dialN`, `dialerN`, `pppoeN`, `pppN` | New PPPoE client; needs `source interface` and `ppp chap hostname` |
 
 Anything else is refused with `% Invalid interface`, so a mistyped port name creates
-nothing. A link that something else creates, such as a dummy interface used as a loopback,
-must exist before it can be configured. These checks apply to `configure terminal`; a
+nothing. A link that something else creates, such as a veth pair,
+must exist before it can be configured. The devices behind a VRF are not interfaces: see
+[VRFs](#vrfs). These checks apply to `configure terminal`; a
 configuration file or an API upload may name an interface that does not exist yet.
 
 ### Cisco interface names and subinterfaces
@@ -299,7 +352,7 @@ router bgp 65001
  neighbor 10.91.1.3 remote-as external|internal  ! any AS but ours (learned from the OPEN) | ours
  neighbor 10.91.1.3 description TEXT
  neighbor 10.91.1.3 port N
- neighbor 10.91.1.3 update-source A.B.C.D
+ neighbor 10.91.1.3 update-source A.B.C.D|INTERFACE
  neighbor 10.91.1.3 transport connection-mode passive
  neighbor 10.91.1.3 next-hop-self
  neighbor 10.91.1.3 next-hop-ipv6 X:X::X     ! IPv6 next hop over an IPv4 session
@@ -403,6 +456,28 @@ vrf definition NAME
 ```
 
 [vrf-vpn.md](vrf-vpn.md) explains how VRFs work.
+
+Also as on IOS, `vrf forwarding NAME` in `configure terminal` removes the interface's
+`ip address` and `ipv6 address` lines, and so does `no vrf forwarding`:
+
+```
+% Interface eth1 IPv4 disabled and address(es) removed due to enabling VRF red
+```
+
+Enter the addresses again after it. Entering the VRF the interface is already in changes
+nothing, and a VRF without a `vrf definition` is refused with `% VRF NAME not configured`.
+A configuration file or API upload is taken as written, with both the VRF and the
+addresses.
+
+An address removed from the configuration, in this way or with `no ip address`, is also
+deleted from the kernel interface when the change is applied.
+
+As on IOS, a VRF is not an interface. The Linux devices behind it (the VRF device, named
+after the VRF, and `l3brVNI` and `l3vxVNI` for an L3VNI) are left out of every `show`
+command, Tab completion and the web UI. `interface NAME` refuses them, and a
+configuration that names one is rejected. A VRF cannot be called `lo` or `LoopbackN`.
+`show vrf` lists each VRF's interfaces. To give a VRF an address of its own, add a
+[loopback](#loopback-interfaces) to it.
 
 ## MPLS and LDP
 

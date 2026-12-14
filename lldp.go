@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"net"
 	"net/netip"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -96,8 +97,16 @@ func (c *LLDPConfig) interval() int { return orInt(c.Interval, 30) }
 func (c *LLDPConfig) holdtime() int { return orInt(c.Holdtime, 120) }
 
 func newLLDP(cfg *Config) *LLDP {
-	return &LLDP{cfg: cfg, conf: *cfg.L2.LLDP, open: openLLDPConn, ifaces: lldpSystemIfaces, now: time.Now, scan: 5 * time.Second,
+	return &LLDP{cfg: cfg, conf: *cfg.L2.LLDP, open: openLLDPConn, ifaces: lldpPorts(cfg), now: time.Now, scan: 5 * time.Second,
 		ports: map[string]*lldpPort{}, nbrs: map[lldpKey]*lldpNeighbor{}}
+}
+
+// lldpPorts is lldpSystemIfaces without the devices behind the VRFs.
+func lldpPorts(cfg *Config) func() []lldpIface {
+	internal := cfg.internalDevices()
+	return func() []lldpIface {
+		return slices.DeleteFunc(lldpSystemIfaces(), func(i lldpIface) bool { return internal[i.Name] })
+	}
 }
 
 // lldpSystemIfaces lists the Ethernet interfaces LLDP runs on: physical-style ports, not
@@ -109,7 +118,7 @@ func lldpSystemIfaces() []lldpIface {
 	}
 	var out []lldpIface
 	for _, i := range ifs {
-		if i.Flags&net.FlagLoopback != 0 || len(i.HardwareAddr) != 6 || managedRE.MatchString(i.Name) ||
+		if i.Flags&net.FlagLoopback != 0 || isLoopback(i.Name) || len(i.HardwareAddr) != 6 || managedRE.MatchString(i.Name) ||
 			strings.HasPrefix(i.Name, "vxlan") || strings.HasPrefix(i.Name, "pimreg") || strings.HasPrefix(i.Name, "docker") {
 			continue
 		}

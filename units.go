@@ -173,6 +173,32 @@ func (r *Router) units(old, target *Config) []*unit {
 			return nil
 		}})
 
+	loopbacks := &unit{name: "loopbacks", class: classResource,
+		spec: func(c *Config) any {
+			names := []string{}
+			for _, ic := range c.Interfaces {
+				if loopbackRE.MatchString(ic.Name) {
+					names = append(names, ic.Name)
+				}
+			}
+			return struct{ N []string }{names}
+		},
+		start: func(c *Config) error {
+			stop, err := startLoopbacks(c.Interfaces, execRunner)
+			if err != nil {
+				return fmt.Errorf("loopback: %w", err)
+			}
+			r.onStop("loopbacks", stop)
+			return nil
+		},
+		update: func(_, c *Config) error {
+			if err := syncLoopbacks(c.Interfaces, execRunner); err != nil {
+				return fmt.Errorf("loopback: %w", err)
+			}
+			return nil
+		}}
+	add(loopbacks)
+
 	var vrfDevices []string
 	for _, name := range vrfNames {
 		uname := "vrf-device " + name
@@ -204,7 +230,7 @@ func (r *Router) units(old, target *Config) []*unit {
 			}})
 	}
 
-	var tunnels []string
+	tunnels := []string{"loopbacks"} // and the other links made here
 	for _, name := range greNames {
 		uname := "gre " + name
 		tunnels = append(tunnels, uname)
@@ -225,6 +251,10 @@ func (r *Router) units(old, target *Config) []*unit {
 				if g.MTU == 0 {
 					g.MTU = ic.MTU
 				}
+				// "tunnel source <interface>": the tunnel follows that interface's address
+				if source, err := tunnelSource(c.Interfaces, g.Source); err == nil {
+					g.Source = source
+				}
 				return g
 			},
 			start: func(c *Config) error {
@@ -233,6 +263,11 @@ func (r *Router) units(old, target *Config) []*unit {
 				if g.MTU == 0 {
 					g.MTU = ic.MTU
 				}
+				source, err := tunnelSource(c.Interfaces, g.Source)
+				if err != nil {
+					return fmt.Errorf("GRE: %w", err)
+				}
+				g.Source = source
 				if err := g.create(name, execRunner); err != nil {
 					_ = greLink(execRunner, "delete", "dev", name)
 					return fmt.Errorf("GRE: %w", err)
@@ -574,7 +609,11 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 			if c.L2 == nil || c.L2.LLDP == nil {
 				return nil
 			}
-			return struct{ L *LLDPConfig }{c.L2.LLDP}
+			// the devices behind the VRFs are not ports
+			return struct {
+				L    *LLDPConfig
+				Skip []string
+			}{c.L2.LLDP, slices.Sorted(maps.Keys(c.internalDevices()))}
 		},
 		start: func(c *Config) error {
 			l := newLLDP(c)

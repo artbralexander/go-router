@@ -1189,7 +1189,7 @@ be bound to another VRF today. The nft fence gives the same guarantee for forwar
 
 | Item | Today | Needed |
 |---|---|---|
-| `interface LoopbackN` | not mapped | dummy device `loopbackN` (`lo` is left alone), with addresses; name mapping in `iface_names.go` |
+| `interface LoopbackN` | done: a dummy device `LoopbackN` (`lo` is left alone), see [configuration](configuration.md#loopback-interfaces) | nothing |
 | `interface DialerN`, `ip address negotiated` | [PPPoE](configuration.md#pppoe) uses `source interface` on the dial interface and negotiates IPv4 automatically | accept `ip address negotiated` as an explicit spelling |
 | `address-family ipv4\|ipv6` under `vrf definition` with per-family RTs | route targets are flat (one list for both families) | per-family import/export RTs in the model, with the grammar, rendering and round trip. The flat form stays accepted. |
 | `mpls label range A B` | fixed per-VRF labels from 1000 | label allocator range; per-VRF labels are taken from it unless set with `mpls label` |

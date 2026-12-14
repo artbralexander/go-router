@@ -260,10 +260,6 @@ func (d *linuxEVPNDataplane) Enslave(ifname string, vrfIdx int) error {
 	return d.setMasterUp(idx, vrfIdx)
 }
 
-func l3vniNames(vni uint32) (bridge, vxlan string) {
-	return fmt.Sprintf("l3br%d", vni), fmt.Sprintf("l3vx%d", vni)
-}
-
 func (d *linuxEVPNDataplane) EnsureL3VNI(vrfIdx int, vni uint32, vtep netip.Addr, rmac net.HardwareAddr) (int, int, error) {
 	br, vx := l3vniNames(vni)
 	if _, err := ifIndex(br); err != nil {
