@@ -10,6 +10,7 @@ for t in TestMPLSKernel TestMPLSDataplane; do
   if MPLS_DATAPLANE=1 $here/bgprouter.test -test.count=1 -test.v -test.timeout 30m -test.run "$t" 2>&1 | tee /tmp/$t.out | grep -E '^(=== RUN|--- |    mpls_)|^(ok|FAIL|PASS)'; then :; fi
   if grep -q '^PASS' /tmp/$t.out && ! grep -q -- '--- FAIL' /tmp/$t.out; then pass=$((pass+1)); echo "PASS $t"; else fail=$((fail+1)); echo "FAIL $t"; fi
 done
+[ -f $here/nobench ] && { echo "=== MPLS VM TEST DONE passed=$pass failed=$fail"; exit; }
 MPLS_DATAPLANE=1 MPLS_BENCH=1 MPLS_BENCH_QUICK=1 MPLS_BENCH_OUT=/tmp/bench.md \
   $here/bgprouter.test -test.count=1 -test.v -test.timeout 60m -test.run TestMPLSBench > /tmp/bench.out 2>&1
 if [ -s /tmp/bench.md ]; then pass=$((pass+1)); echo "PASS TestMPLSBench"; else fail=$((fail+1)); echo "FAIL TestMPLSBench"; tail -30 /tmp/bench.out; fi

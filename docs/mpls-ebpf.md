@@ -3,9 +3,10 @@
 The kernel's MPLS code (`mpls_router`) forwards labelled packets by default. bgprouter can
 also put an eBPF program in front of it, on XDP or on tc ingress, that forwards the common
 cases itself and hands everything else to the kernel unchanged. This is **experimental**
-and **off by default**. The measured results are in [mpls-ebpf-bench.md](mpls-ebpf-bench.md):
-on the machines we could test, the fast path is not clearly faster than the kernel in
-every case, so read them before you turn it on.
+and **off by default**. The measured results are in [mpls-ebpf-bench.md](mpls-ebpf-bench.md).
+In short, only **native XDP** forwards faster than the kernel (about 1.7 times for a swap
+in our VM). The tc and generic XDP programs are *slower* than the kernel's own MPLS
+forwarding: use them to test, not to accelerate.
 
 | Backend | What forwards labelled packets |
 |---|---|
@@ -13,6 +14,12 @@ every case, so read them before you turn it on.
 | `ebpf-tc` | A tc ingress program (clsact, `bgpr_mpls`) swaps labels and pushes up to three. It cannot pop labels, so PHP and VPN labels go to the kernel. |
 | `ebpf-xdp` | An XDP program does swap, push, PHP and VPN pop. It attaches in native mode when the driver supports it and in generic mode otherwise (`mpls forwarding xdp-mode`). |
 | `hybrid` | Native XDP where the driver supports it, tc everywhere else. Generic XDP is never used. |
+
+On **veth** devices, `auto` and `hybrid` do not use native XDP (they take generic XDP and
+tc). A veth peer can hand over packets whose checksum is still to be computed by offload.
+Native XDP drops that state on a redirect, so forwarded TCP would arrive corrupt.
+`xdp-mode native` forces it anyway and logs a warning; then turn off tx checksumming on
+the peers (`ethtool -K PEER tx off`). Physical NICs do not have this problem.
 
 In every mode the kernel remains the fallback: the program forwards only what it is
 sure it forwards the way the kernel would, and returns everything else untouched.
@@ -150,6 +157,20 @@ Labels that never go into the map (see `show mpls acceleration errors`):
 - The fast path needs the kernel's MPLS forwarding as its fallback. Without
   `CONFIG_MPLS_ROUTING` it does not start, and `show mpls forwarding backend` says why.
 
+## Known limitations
+
+- Only native XDP is faster than the kernel; tc and generic XDP are slower
+  ([mpls-ebpf-bench.md](mpls-ebpf-bench.md)).
+- tc cannot pop labels; PHP and VPN egress stay in the kernel under `ebpf-tc`.
+- IPv4 next hops only; at most 8 ECMP paths and 3 outgoing labels per entry.
+- The traffic class is kept on a swap, where Linux clears it.
+- No VLAN-tagged, multicast MPLS or GSO frames; no XDP multi-buffer (jumbo frames
+  larger than a page go to the kernel or are refused by the driver for XDP).
+- ECMP picks a path with its own hash, not the kernel's, so a flow may take a different
+  (equally valid) path than under the kernel.
+- Expiring TTLs, ICMP errors, fragmentation and everything unusual stay with the kernel.
+- Tested on veth only: no physical NIC was available.
+
 ## Commands
 
 ```
@@ -170,6 +191,6 @@ statistics).
 | `TestMPLSBPF*` | The program in the eBPF interpreter: swap, push, pop, VPN, ECMP, 18 punt cases unchanged, 3000 random entries and frames against a reference model of the kernel's code, 15000 random frames per hook. | `go test` |
 | `TestMPLSFwd*`, `TestMPLSForwarding*`, `TestIOSMPLSForwarding*` | Ordering of kernel and map writes, failures, backend switches, the plan, grammar and rendering, show commands. | `go test` |
 | `TestMPLSKernel*` | The kernel's verifier accepts every variant; real XDP and tc forwarding on veth. | root: `docker run --privileged golang:1.24-alpine` |
-| `TestMPLSDataplane*` | Byte-for-byte equivalence with the kernel's MPLS forwarding for 28 cases (swap, push, PHP, VPN v4/v6, TTL 0/1/2, MTU edges, malformed, explicit null, Router Alert, no neighbour), both TTL modes, every backend; 2000 updates under traffic and a withdrawal; link down, crash cleanup. | VM: `bash lab/mpls/run.sh --bench` |
-| `lab/mpls/test.sh --backend B` | The FRR interop lab with each backend: counters show the fast path forwards swaps, PHP and VPN pops; backend switches on the running router reset no session. | `bash lab/mpls/run.sh --backend ebpf-xdp` |
+| `TestMPLSDataplane*` | Byte-for-byte equivalence with the kernel's MPLS forwarding for 28 cases (swap, push, PHP, VPN v4/v6, TTL 0/1/2, MTU edges, malformed, explicit null, Router Alert, no neighbour), both TTL modes, every backend; 2000 updates under traffic and a withdrawal; link down, crash cleanup. | VM: `bash lab/mpls/run.sh --equiv` (with the benchmark: `--bench`) |
+| `lab/mpls/test.sh` with `run.sh --backend B` (also `ebpf-xdp-native`) | The FRR interop lab with each backend: counters show the fast path forwards swaps, PHP and VPN pops; backend switches on the running router reset no session. | `bash lab/mpls/run.sh --backend ebpf-xdp` |
 | `TestMPLSBench` | The benchmark in [mpls-ebpf-bench.md](mpls-ebpf-bench.md). | `MPLS_BENCH=1`, see that page |

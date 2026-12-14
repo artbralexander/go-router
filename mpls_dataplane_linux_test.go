@@ -77,6 +77,8 @@ func newDPRig(t testing.TB, queues int, needMPLS bool) *dpRig {
 		"ip link set g0 mtu 1600 && ip link set d0 mtu 1600",
 		"for d in g0 d0 d1 s1 d3 s3; do ip link set $d up; done",
 		"ip addr add 10.88.1.1/24 dev d1 && ip addr add 192.168.88.1/24 dev d3 && ip -6 addr add fd88::1/64 dev d3 nodad",
+		// the sinks only receive: what reaches them is not forwarded back
+		"sysctl -qw net.ipv4.conf.s1.forwarding=0 net.ipv4.conf.s3.forwarding=0 net.ipv6.conf.s1.forwarding=0 net.ipv6.conf.s3.forwarding=0",
 		"ip neigh replace 10.88.1.2 lladdr 02:00:00:00:88:02 dev d1 nud permanent",
 		"ip neigh replace 192.168.88.10 lladdr 02:00:00:00:88:10 dev d3 nud permanent",
 		"ip -6 neigh replace fd88::10 lladdr 02:00:00:00:88:10 dev d3 nud permanent",
@@ -133,7 +135,7 @@ func (r *dpRig) backend(b string, ttl bool) {
 		r.f.configure(b, nil)
 		return
 	}
-	mode, xmode := map[string]string{mplsBackendTC: "tc", "xdp-native": "xdp-native", "xdp-generic": "xdp-generic", mplsBackendHybrid: "xdp-native"}[b], "auto"
+	mode, xmode := map[string]string{mplsBackendTC: "tc", "xdp-native": "xdp-native", "xdp-generic": "xdp-generic", mplsBackendHybrid: "tc"}[b], "auto" // hybrid: tc on veth
 	cfgB := b
 	switch b {
 	case "xdp-native":
@@ -174,17 +176,25 @@ func (r *dpRig) route(label uint32, nh string, dev string, out ...uint32) {
 
 func htonsU(v uint16) uint16 { return v<<8 | v>>8 }
 
-func packetSock(t testing.TB, dev string, idx int) int {
+func openPacketSock(t testing.TB, idx int) int {
 	t.Helper()
 	fd, err := syscall.Socket(syscall.AF_PACKET, syscall.SOCK_RAW, int(htonsU(syscall.ETH_P_ALL)))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := syscall.Bind(fd, &syscall.SockaddrLinklayer{Protocol: htonsU(syscall.ETH_P_ALL), Ifindex: idx}); err != nil {
-		t.Fatalf("bind %s: %v", dev, err)
+		syscall.Close(fd)
+		t.Fatalf("bind %d: %v", idx, err)
 	}
 	tv := syscall.Timeval{Usec: 20000}
 	_ = syscall.SetsockoptTimeval(fd, syscall.SOL_SOCKET, syscall.SO_RCVTIMEO, &tv)
+	return fd
+}
+
+// packetSock is a packet socket closed when the test ends.
+func packetSock(t testing.TB, dev string, idx int) int {
+	t.Helper()
+	fd := openPacketSock(t, idx)
 	t.Cleanup(func() { syscall.Close(fd) })
 	return fd
 }
@@ -193,23 +203,28 @@ func packetSock(t testing.TB, dev string, idx int) int {
 // IPv6 neighbour discovery.
 func (r *dpRig) capture(send func()) []string {
 	r.t.Helper()
-	var out []string
-	for _, d := range []string{"s1", "s3"} {
-		fd := packetSock(r.t, d, r.idx[d])
-		defer syscall.Close(fd)
-		buf := make([]byte, 9000)
+	devs := []string{"s1", "s3"}
+	fds := make([]int, len(devs))
+	buf := make([]byte, 9000)
+	for i, d := range devs {
+		fds[i] = openPacketSock(r.t, r.idx[d])
+		defer syscall.Close(fds[i])
 		for { // drain
-			if n, _, _ := syscall.Recvfrom(fd, buf, syscall.MSG_DONTWAIT); n <= 0 {
+			if n, _, _ := syscall.Recvfrom(fds[i], buf, syscall.MSG_DONTWAIT); n <= 0 {
 				break
 			}
 		}
-		if d == "s1" {
-			send()
-		}
-		end := time.Now().Add(150 * time.Millisecond)
-		for time.Now().Before(end) {
-			n, _, err := syscall.Recvfrom(fd, buf, 0)
-			if err != nil || n < 14 {
+	}
+	send()
+	time.Sleep(100 * time.Millisecond)
+	var out []string
+	for i, d := range devs {
+		for {
+			n, _, err := syscall.Recvfrom(fds[i], buf, syscall.MSG_DONTWAIT)
+			if err != nil || n <= 0 {
+				break
+			}
+			if n < 14 {
 				continue
 			}
 			f := buf[:n]

@@ -148,7 +148,61 @@ charge for the maps; a label entry is 272 bytes (8 paths of 3 labels). With the 
 
 ## Environment B: QEMU VM with kernel MPLS (emulated CPU)
 
-VM_RESULTS
+- Linux 6.12.120-0-lts (the VM image's Alpine kernel) with `mpls_router`, under QEMU
+  **without KVM** (the test host offers no nested virtualisation). The CPU is emulated by
+  TCG: everything runs several times slower than on hardware, and the emulation does not
+  slow every instruction mix equally. **Use these numbers only to compare backends with
+  each other, inside this table.**
+- 4 vCPUs, so at most 2 generator cores; one run of 1.5 s per row
+  (`MPLS_BENCH_QUICK`); BPF JIT on.
+- Run: `bash lab/mpls/run.sh --bench`.
+
+| Case | linux (kernel MPLS) | XDP native | XDP generic | tc | kernel IPv4 (ref.) | XDP drop (ref.) |
+|---|---|---|---|---|---|---|
+| swap, 64 B | 0.215 Mpps | **0.359** | 0.181 | 0.149 | 0.121 | 0.799 |
+| swap, 512 B | 0.196 | **0.360** | 0.188 | 0.154 | 0.117 | 0.859 |
+| swap, 1500 B | 0.202 | **0.348** | 0.191 | 0.158 | 0.120 | 0.898 |
+| swap, 100 000 labels used evenly | 0.207 | **0.320** | 0.167 | 0.146 | | |
+| swap, 3-label stack, 128 B | 0.205 | **0.356** | 0.183 | 0.154 | | |
+| swap to 2 labels (push), 128 B | 0.168 | **0.361** | 0.159 | 0.125 | | |
+| PHP, last label, 128 B | 0.198 | **0.352** | 0.180 | 0.169 (kernel) | | |
+| VPN pop into a VRF, 128 B | 0.137 | **0.365** | 0.208 | 0.116 (kernel) | | |
+| swap, 64 B, 2 cores | 0.363 | **0.701** | 0.326 | 0.277 | 0.218 | 1.699 |
+
+Estimated forwarding cost per packet in this VM (CPU ns/pkt minus the drop row, swap,
+64 B): **linux ≈ 3 360 ns, XDP native ≈ 1 510, XDP generic ≈ 4 290, tc ≈ 5 480**, kernel
+IPv4 ≈ 6 990. Latency with one frame in flight (p50): native 4.2 µs, linux 7.0, generic
+7.5, tc 9.8, IPv4 13.5.
+
+What this shows, in the only environment where the kernel's MPLS forwarding runs:
+
+- **The kernel's MPLS forwarding is faster than tc and generic XDP** for swap, push and
+  PHP. Those two pay for the socket buffer like the kernel, and then run the program on
+  top. They are not useful as accelerators.
+- **Native XDP is about 1.7 times the kernel's rate** for a swap and PHP, 2.1 times for a
+  push, and 2.7 times for a VPN pop, where the kernel's path through the VRF device is
+  the slowest case.
+- Generic XDP beats the kernel only on VPN pops (0.208 against 0.137 Mpps).
+- When tc hands PHP and VPN packets to the kernel, they forward at nearly the kernel's
+  own rate: the program costs about 500 ns (emulated) before handing over.
+- MPLS label switching in the kernel is cheaper than its IPv4 forwarding (0.215 against
+  0.121 Mpps). The WSL2 kernel, which lacks MPLS, is therefore no stand-in for it there.
+
+Label table updates in this VM, 10 000 labels one at a time (netlink to the kernel, then
+the map):
+
+| Backend | Total | p50 | p99 |
+|---|---|---|---|
+| linux (kernel only) | 908 ms | 50 µs | 527 µs |
+| tc | 1 273 ms | 78 µs | 662 µs |
+| XDP generic | 1 122 ms | 74 µs | 586 µs |
+| XDP native | 1 257 ms | 77 µs | 703 µs |
+
+The fast path adds about 25 µs (emulated) per update to the kernel's netlink write. The
+kernel slab change we tried to measure for the kernel's label routes was lost in noise,
+so we report no figure for it. The fast path maps took 19 MB of memlock here, for the same
+131 072-entry capacity that took 57 MB on 6.6: newer kernels charge the hash map only for
+the entries in use.
 
 ## Correctness
 
@@ -156,10 +210,10 @@ VM_RESULTS
 |---|---|
 | eBPF interpreter, `go test` (`TestMPLSBPF*`) | 3000 random label entries and frames against a model of `af_mpls.c` (swap, push, PHP, TTL modes, checksums); 18 punt cases leave the frame unchanged; 15 000 random frames per hook never crash or forward garbage. Pass. |
 | Kernel verifier and forwarding (`TestMPLSKernel*`, WSL2 6.6 and the VM's 6.12) | All six program variants load; swap/push/pop/VPN forward on real veths. Pass. |
-| Byte equivalence with the kernel (`TestMPLSDataplaneEquivalence`, VM 6.12) | EQUIV_RESULT |
-| Updates under traffic (`TestMPLSDataplaneUpdates`) | UPDATES_RESULT |
-| Link down, device return, crash cleanup (`TestMPLSDataplaneFailures`) | FAILURES_RESULT |
-| FRR interop lab, `lab/mpls/run.sh --backend B` | LAB_RESULT |
+| Byte equivalence with the kernel (`TestMPLSDataplaneEquivalence`, VM 6.12) | 28 cases (swap with TC, under labels, push to 2 and 3; PHP to IPv4/IPv6, above a label, to non-IP and truncated payloads; VPN IPv4/IPv6, to the router, without a route; TTL 0/1/2; no neighbour; unknown label; explicit null; Router Alert; truncated label; MTU 1500/1501 out, with and without push), each with both TTL modes, for tc, XDP generic, XDP native and hybrid against the kernel: 224 comparisons. All identical byte for byte, except 24 that differ only in the traffic class of a swapped label (by design, see [mpls-ebpf.md](mpls-ebpf.md#traffic-class)). Pass. |
+| Updates under traffic (`TestMPLSDataplaneUpdates`) | 2000 changes of a label's outgoing label while it carries traffic, then a withdrawal, per backend: no frame with a label never configured, none forwarded after the withdrawal (beyond what the veth ring held). Pass. In the VM an update took about 100 µs through netlink and the map. |
+| Link down, device return, crash cleanup (`TestMPLSDataplaneFailures`) | Outgoing link down: nothing accelerated to it; link back: forwarding resumes; programs left by a killed process are removed at the next start. Pass. |
+| FRR interop lab, `lab/mpls/run.sh --backend B` | Against FRR 10.2.1 (LDP, MD5, ECMP, BGP-free core, VPNv4/VPNv6 6VPE, traceroute, TTL modes, link failure, label withdrawal, explicit null, label range), plus per backend: fast path counters prove it forwarded swaps, PHP and VPN pops; switching the backend on the running router and per interface resets no LDP or BGP session; nothing left after stop. `linux` 83/83, `ebpf-tc` 99/99, `hybrid` 99/99 (tc on veth), `ebpf-xdp` 100/100 (generic on veth), `ebpf-xdp-native` 100/100. |
 
 Problems these found and fixed during the work:
 
@@ -176,16 +230,16 @@ Problems these found and fixed during the work:
 
 ## Findings
 
-1. **Native XDP is the only backend that is clearly faster.** On the same virtual
-   machine it forwards a label swap in about 400 ns of CPU against about 1 170 ns for tc,
-   and scales to 8 cores without loss. Generic XDP and tc save less, because most of
-   their cost is the socket buffer, which they still build.
-2. **The kernel's own MPLS forwarding could not be measured at full speed.** The VM with
-   MPLS emulates its CPU (no KVM on the test host), so its numbers are only relative; see
-   environment B. On the Hyper-V VM, plain IPv4 forwarding by the kernel (≈ 1 620 ns) is
-   the closest reference. MPLS forwarding in the kernel is a simpler path than IPv4
-   (no netfilter, no route cache), so expect it to sit between tc and IPv4, not below
-   native XDP.
+1. **Native XDP is the only backend that is faster than the kernel.** Against kernel
+   MPLS (emulated VM) it forwards 1.7 times the packets per core for swap and PHP, and
+   2.7 times for VPN pops. On the Hyper-V VM it needs about 400 ns per swap against about
+   1 170 ns for tc, and scales to 8 cores without loss.
+2. **tc and generic XDP are slower than the kernel's own MPLS forwarding.** In the VM
+   that has kernel MPLS (emulated CPU), the kernel switches labels at 0.21 Mpps per core,
+   generic XDP at 0.18 and tc at 0.15. Both pay for the socket buffer like the kernel and
+   run the program on top. On the Hyper-V VM they did beat the kernel's IPv4 forwarding,
+   but kernel MPLS is much cheaper than kernel IPv4, so that comparison does not carry
+   over.
 3. **tc cannot pop.** `bpf_skb_adjust_room` takes only IP packets, so PHP and VPN egress
    go to the kernel under tc. On a P router most traffic is swapped, so tc still covers
    it; on a PE it covers only transit.
@@ -200,11 +254,14 @@ Problems these found and fixed during the work:
 
 - Keep `linux` the default. The kernel handles every case, and the fast path's gain
   shows only under load.
-- For a P router or the core-facing side of a PE with NICs that support native XDP, and
-  where the CPU limits the forwarding rate, use `hybrid`. It gives native XDP where it is
-  available and never generic XDP, which gains little.
-- Do not use `ebpf-xdp` with generic mode for performance: it is slower than native and
-  no more capable than tc.
+- Use the fast path only with **native XDP**: `ebpf-xdp` with `xdp-mode native`, on NICs
+  whose drivers support XDP, where the CPU limits the forwarding rate. P routers and
+  PEs with much VPN traffic gain the most.
+- **Do not use `ebpf-tc`, or generic XDP, for performance.** They are slower than the
+  kernel. They remain useful only to test the fast path on a machine without native XDP.
+- `hybrid` falls back to tc where native XDP is missing, so on such interfaces it is
+  slower than `linux`. Prefer per-interface settings: `ebpf-xdp` with `xdp-mode native`
+  on the interfaces that support it, `linux` on the others.
 - Do not use native XDP on veth unless the peers have tx checksum offload off.
 - Before relying on it, run `lab/mpls/run.sh --bench` and the benchmark on the target
   hardware: the numbers here are virtual.

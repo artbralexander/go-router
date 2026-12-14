@@ -10,19 +10,21 @@
 #   --bench        instead run the dataplane equivalence tests and the benchmark of the
 #                  MPLS backends (bench-vm.sh) on 4 vCPUs; the report goes to
 #                  vm/stage/mpls/bench.md
+#   --equiv        the same without the benchmark
 set -eu
 export MSYS_NO_PATHCONV=1
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
 command -v cygpath >/dev/null && { here=$(cygpath -m "$here"); root=$(cygpath -m "$root"); }
 work=$root/vm/stage/mpls
-mode=test keep= backend=linux
+mode=test keep= backend=linux equiv=
 while [ $# -gt 0 ]; do
   case $1 in
     --shell) mode=shell ;;
     --keep) keep=1 ;;
     --backend) backend=$2; shift ;;
     --bench) mode=bench ;;
+    --equiv) mode=bench; equiv=1 ;;
     *) echo "usage: run.sh [--shell] [--keep] [--backend linux|ebpf-tc|ebpf-xdp|ebpf-xdp-native|hybrid] [--bench]" >&2; exit 2 ;;
   esac
   shift
@@ -39,6 +41,7 @@ fi
 rm -rf "$work/files"; mkdir -p "$work/files"
 cp "$here"/setup.sh "$here"/test.sh "$here"/bench-vm.sh "$here"/*.cfg "$here"/*.conf "$work/files/"
 echo "$backend" > "$work/files/backend"
+[ -n "$equiv" ] && touch "$work/files/nobench"
 smp=2 disk=16M
 if [ $mode = bench ]; then
   docker run --rm -v "$root:/src:ro" -v "$work/files:/o" -w /src -e CGO_ENABLED=0 golang:1.24-alpine \

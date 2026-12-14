@@ -565,7 +565,8 @@ interface eth3
   native` refuses generic XDP, `generic` forces it, `auto` tries native first.
 - `hybrid`: native XDP, or tc where the driver has no native XDP.
 
-Changing the backend restarts no protocol. The fast path keeps the incoming traffic class
+Only native XDP forwards faster than the kernel; tc and generic XDP are slower
+([measurements](mpls-ebpf-bench.md)). Changing the backend restarts no protocol. The fast path keeps the incoming traffic class
 on a swap, where Linux clears it. It needs a kernel with MPLS as its fallback. VPN labels
 stay with the kernel while a firewall is configured. Measured results and the full
 design: [mpls-ebpf.md](mpls-ebpf.md), [mpls-ebpf-bench.md](mpls-ebpf-bench.md). JSON:

@@ -368,8 +368,9 @@ The eBPF MPLS fast path ([mpls-ebpf.md](mpls-ebpf.md)) is off by default. When i
   previous run left behind (log: `mpls: removed an XDP fast path left by an earlier run`).
 - XDP-redirected frames are invisible to tcpdump on the router.
 - Labs: `bash lab/mpls/run.sh --backend ebpf-xdp` (also `ebpf-tc`, `hybrid`) runs the FRR
-  interop lab with a backend; `bash lab/mpls/run.sh --bench` runs the byte-level
-  equivalence tests and the benchmark in the VM ([mpls-ebpf-bench.md](mpls-ebpf-bench.md)).
+  interop lab with a backend (`ebpf-xdp-native` forces native XDP on the lab's veths);
+  `bash lab/mpls/run.sh --equiv` runs the byte-level equivalence tests in the VM, and
+  `--bench` adds the benchmark ([mpls-ebpf-bench.md](mpls-ebpf-bench.md)).
 
 ## Troubleshooting
 
@@ -414,6 +415,7 @@ The eBPF MPLS fast path ([mpls-ebpf.md](mpls-ebpf.md)) is off by default. When i
 | `traceroute` shows `*` for an MPLS hop | bgprouter answers for labelled packets itself (`ttl_expired_replies` in `/api/mpls` counts them). Other Linux routers never do. With `-debug`, `ttl exceeded reply` says why one was not sent, for example no ARP entry. See [mpls.md](mpls.md#traceroute). |
 | `mpls forwarding backend` is set but `show mpls forwarding backend` says `linux` on an interface | `show mpls acceleration errors`: the kernel lacks MPLS, the interface is not Ethernet, another XDP program or firewall acceleration holds the hook, or the attach failed (retried every 5 s). The log has `mpls fast path: IF: ...`. |
 | The fast path is attached but `punt_*` counters grow | `show mpls acceleration` names the reason ([mpls-ebpf.md](mpls-ebpf.md#what-is-always-handed-to-the-kernel)). `punt_no_neighbor` falls when ARP resolves; `punt_egress_unavailable` on veth means the peer needs GRO or XDP; `punt_tc_cannot_pop` is normal with `ebpf-tc`. The kernel still forwards these packets. |
+| Ping crosses an MPLS router with `xdp-mode native` on veth, but TCP (BGP, LDP between other routers) fails | The veth peers leave checksums to offload, and native XDP loses that on a redirect. Turn off tx checksumming on the peers (`ethtool -K PEER tx off`), or use `xdp-mode auto`, which takes generic XDP on veth. The log warns `native XDP on veth`. |
 | tcpdump does not see MPLS traffic that clearly flows | XDP redirects frames past the kernel's packet taps. Capture on the neighbour, or set the interface to `mpls forwarding backend linux` while capturing. |
 | `errors` in `show mpls acceleration` is not 0 | A frame was dropped after being rewritten; this should not happen. Switch the backend to `linux` and report it with `show mpls acceleration errors`. |
 | Labels are exchanged but traffic is dropped | `ip -f mpls route`; `/proc/sys/net/mpls/conf/IF/input` must be 1; a kernel without MPLS logs `kernel MPLS routing not available`. |
