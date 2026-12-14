@@ -547,11 +547,17 @@ func nftACLRule(p *aclProg, i int) string {
 		ip = "ip6"
 	}
 	var parts []string
+	pfx := func(p netip.Prefix) string {
+		if p.IsSingleIP() {
+			return p.Addr().String()
+		}
+		return p.String()
+	}
 	if r.Src.Bits() > 0 {
-		parts = append(parts, ip+" saddr "+r.Src.String())
+		parts = append(parts, ip+" saddr "+pfx(r.Src))
 	}
 	if r.Dst.Bits() > 0 {
-		parts = append(parts, ip+" daddr "+r.Dst.String())
+		parts = append(parts, ip+" daddr "+pfx(r.Dst))
 	}
 	icmp := "icmp"
 	if p.V6 {

@@ -66,7 +66,7 @@ func bpfMapNewFlags(typ, key, value, entries, flags uint32) (int, error) {
 	binary.NativeEndian.PutUint32(attr[8:], value)
 	binary.NativeEndian.PutUint32(attr[12:], entries)
 	binary.NativeEndian.PutUint32(attr[16:], flags)
-	copy(attr[48:63], "bgpr_acl")
+	copy(attr[28:43], "bgpr_acl") // map_name
 	fd, err := bpfSys(bpfMapCreate, attr)
 	if err != nil {
 		return -1, fmt.Errorf("bpf map create (type %d): %w", typ, err)
@@ -293,6 +293,7 @@ func (x *xdpACL) closeFDs() {
 			syscall.Close(fd)
 		}
 	}
+	x.prog, x.maps = -1, [5]int{-1, -1, -1, -1, -1}
 }
 
 // Close detaches the program if the device still runs it, and frees the maps.
@@ -305,37 +306,25 @@ func (x *xdpACL) Close() {
 	x.closeFDs()
 }
 
-// xdpAttachACL builds the maps and program for a plan and attaches it,
-// replacing old (or a program a previous run of the router left) atomically
-// when the mode allows. Any failure leaves the device as it was, except that a
-// mode change detaches the old program first.
-func xdpAttachACL(p xdpIfPlan, old xdpAttachment) (xdpAttachment, error) {
-	ifc, err := net.InterfaceByName(p.Iface)
-	if err != nil {
-		return nil, err
-	}
-	if err := xdpDeviceCheck(p.Iface, ifc.Index); err != nil {
-		return nil, err
-	}
-	t, err := buildXDPTables(p.In4, p.In6)
-	if err != nil {
-		return nil, err
-	}
-	x := &xdpACL{iface: p.Iface, index: ifc.Index, words: t.W, cntN: t.Cnt}
-	ok := false
+// newXDPACL creates and fills the maps of a classifier and loads its program.
+func newXDPACL(t *xdpTables) (_ *xdpACL, err error) {
+	x := &xdpACL{words: t.W, cntN: t.Cnt}
 	defer func() {
-		if !ok {
+		if err != nil {
 			x.closeFDs()
 		}
 	}()
-	nLPM := uint32(len(t.LPM))
 	maps := []struct{ typ, key, val, n, flags uint32 }{
-		{bpfMapLPMTrie, xdpLPMKey, uint32(8 * t.W), nLPM, bpfFNoPrealloc},
+		{bpfMapLPMTrie, xdpLPMKey, uint32(8 * t.W), uint32(len(t.LPM)), bpfFNoPrealloc},
 		{bpfMapArray, 4, 4, 6 * 65536, 0},
 		{bpfMapArray, 4, uint32(8 * t.W), uint32(len(t.BM)), 0},
 		{bpfMapPerCPUArray, 4, 16, uint32(t.Cnt), 0},
 		{bpfMapPerCPUArray, 4, 8, xdpStatCount, 0},
 	}
+	for i := range x.maps {
+		x.maps[i] = -1
+	}
+	x.prog = -1
 	for i, m := range maps {
 		if x.maps[i], err = bpfMapNewFlags(m.typ, m.key, m.val, m.n, m.flags); err != nil {
 			return nil, err
@@ -383,6 +372,36 @@ func xdpAttachACL(p xdpIfPlan, old xdpAttachment) (xdpAttachment, error) {
 	if x.progID, _, err = bpfProgInfo(x.prog); err != nil {
 		return nil, err
 	}
+	return x, nil
+}
+
+// xdpAttachACL builds the maps and program for a plan and attaches it,
+// replacing old (or a program a previous run of the router left) atomically
+// when the mode allows. Any failure leaves the device as it was, except that a
+// mode change detaches the old program first.
+func xdpAttachACL(p xdpIfPlan, old xdpAttachment) (xdpAttachment, error) {
+	ifc, err := net.InterfaceByName(p.Iface)
+	if err != nil {
+		return nil, err
+	}
+	if err := xdpDeviceCheck(p.Iface, ifc.Index); err != nil {
+		return nil, err
+	}
+	t, err := buildXDPTables(p.In4, p.In6)
+	if err != nil {
+		return nil, err
+	}
+	x, err := newXDPACL(t)
+	if err != nil {
+		return nil, err
+	}
+	x.iface, x.index = p.Iface, ifc.Index
+	ok := false
+	defer func() {
+		if !ok {
+			x.closeFDs()
+		}
+	}()
 	// what is attached now
 	curID, curFlags, err := xdpAttached(x.index)
 	if err != nil {

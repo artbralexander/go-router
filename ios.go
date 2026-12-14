@@ -52,7 +52,7 @@ var modePrompt = map[string]string{
 	modeGlobal: "config", modeIf: "config-if", modeBGP: "config-router", modeBGPAF: "config-router-af",
 	modeOSPF: "config-router", modeOSPF6: "config-rtr", modeISIS: "config-router", modeDHCPPool: "dhcp-config", modeDHCP6Pool: "dhcp6-config",
 	modeEVPN: "config-evpn", modeVNI: "config-evpn-vni", modeFW: "config-fw", modeACL: "config-std-nacl",
-	modeVRF: "config-vrf", modeBGPVRF: "config-router-af", modeIPv6ACL: "config-ipv6-acl",
+	modeVRF: "config-vrf", modeBGPVRF: "config-router-af", modeIPv6ACL: "config-ipv6-acl", modeExtACL: "config-ext-nacl",
 	modeBFD: "bfd", modeBFDPeer: "bfd-peer", modeBFDProf: "bfd-profile", modeVLAN: "config-vlan",
 }
 
@@ -63,6 +63,7 @@ type iosB struct {
 	iface     string                     // current "interface"
 	acl       string                     // current "ip access-list standard"
 	acl6      string                     // current "ipv6 access-list"
+	ext       string                     // current "ip access-list extended"
 	groups    map[string]*NeighborConfig // BGP peer groups
 	listenLim int                        // bgp listen limit
 	bgpAF     string                     // current address family (ipv4, ipv6, evpn)
@@ -540,6 +541,9 @@ func buildIOSGrammar() map[string]*cliNode {
 	nameServer6.children = nameServer.children
 	namedACL, aclSub := namedACLGrammar()
 	g[modeACL] = aclSub
+	extACL, extACLSub := extACLGrammar()
+	namedACL.children = append(namedACL.children, extACL)
+	g[modeExtACL] = extACLSub
 	ipv6ACL, ipv6ACLSub := ipv6ACLGrammar()
 	g[modeIPv6ACL] = ipv6ACLSub
 	matchWords := []*cliNode{param("_SERVICE._tcp", "Service type, for example _http._tcp").set(mdnsMatch).many()}
@@ -1887,7 +1891,17 @@ func buildIOSGrammar() map[string]*cliNode {
 			kw("drop", "Drop").set(func(b *iosB, _ []string) error { b.fw().ForwardPolicy = "drop"; return nil })),
 		kw("mss-clamp", "Clamp TCP MSS to the path MTU").set(func(b *iosB, _ []string) error { b.fw().MSSClamp = true; return nil }),
 		kw("rule", "Add a filter rule", fwRuleChains()...),
+		fwAccelGrammar(),
 	)
+	g[modeIf].children = append(g[modeIf].children, fwInterfaceGrammar())
+	for _, c := range g[modeIf].children {
+		switch c.word {
+		case "ip":
+			c.children = append(c.children, accessGroupGrammar(false))
+		case "ipv6":
+			c.children = append(c.children, accessGroupGrammar(true))
+		}
+	}
 	addPolicyGrammar(g)
 	g[modeGlobal].children = append(g[modeGlobal].children, pppoeGrammar(), mplsGlobal())
 	g[modeIf].children = append(g[modeIf].children, mplsInterface())
@@ -2496,6 +2510,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 		for _, l := range f.NAT66Outside {
 			add(l, "nat66 outside")
 		}
+		renderFWInterface(f, add)
 		if f.NAT64 != nil {
 			for _, l := range f.NAT64.Interfaces {
 				add(l, "nat64 enable")
@@ -3097,9 +3112,10 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 
 	// NAT and firewall
 	if f := c.Firewall; f != nil {
+		renderExtACLs(f, w, sep)
 		renderNAT(f, w, sep)
 		renderNAT64(f, w, sep)
-		if f.InputPolicy != "" || f.ForwardPolicy != "" || f.MSSClamp || len(f.Rules) > 0 {
+		if f.InputPolicy != "" || f.ForwardPolicy != "" || f.MSSClamp || len(f.Rules) > 0 || f.Acceleration != nil {
 			w(0, "firewall")
 			if f.InputPolicy != "" {
 				w(1, "input-policy %s", f.InputPolicy)
@@ -3110,6 +3126,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 			if f.MSSClamp {
 				w(1, "mss-clamp")
 			}
+			renderFWAccel(f, w)
 			for _, r := range f.Rules {
 				ch := r.Chain
 				if ch == "" {
@@ -3130,7 +3147,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 				w(1, "%s", line)
 			}
 		}
-		if len(f.SourceNAT)+len(f.NATPools)+len(f.PortForwards)+len(f.NAT66) > 0 || f.InputPolicy != "" || f.ForwardPolicy != "" || f.MSSClamp || len(f.Rules) > 0 {
+		if len(f.SourceNAT)+len(f.NATPools)+len(f.PortForwards)+len(f.NAT66) > 0 || f.InputPolicy != "" || f.ForwardPolicy != "" || f.MSSClamp || len(f.Rules) > 0 || f.Acceleration != nil {
 			sep()
 		}
 	}

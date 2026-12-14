@@ -21,6 +21,64 @@ var sizeNames = map[uint8]string{bpfW: "u32", bpfH: "u16", bpfB: "u8", bpfDW: "u
 
 func (r bpfReg) String() string { return fmt.Sprintf("r%d", uint8(r)) }
 
+// reachable marks the instructions control can reach from the first.
+func (a *bpfAsm) reachable() []bool {
+	seen := make([]bool, len(a.insns))
+	work := []int{0}
+	for len(work) > 0 {
+		pc := work[len(work)-1]
+		work = work[:len(work)-1]
+		if pc < 0 || pc >= len(a.insns) || seen[pc] {
+			continue
+		}
+		seen[pc] = true
+		i := a.insns[pc]
+		if i.op == bpfLD|bpfDW|bpfIMM {
+			if pc+1 < len(a.insns) {
+				seen[pc+1] = true
+			}
+			work = append(work, pc+2)
+			continue
+		}
+		class, op := i.op&0x07, i.op&0xf0
+		if class == bpfJMP || class == 0x06 {
+			switch op {
+			case bpfEXIT:
+				continue
+			case bpfCALL:
+				work = append(work, pc+1)
+				continue
+			}
+			if to, ok := a.labels[i.jump]; ok {
+				work = append(work, to)
+			}
+			if op == bpfJA {
+				continue
+			}
+		}
+		work = append(work, pc+1)
+	}
+	return seen
+}
+
+// prune removes instructions control never reaches, which the kernel refuses.
+func (a *bpfAsm) prune() {
+	live := a.reachable()
+	newPC := make([]int, len(a.insns)+1)
+	var out []bpfInsn
+	for pc, in := range a.insns {
+		newPC[pc] = len(out)
+		if live[pc] {
+			out = append(out, in)
+		}
+	}
+	newPC[len(a.insns)] = len(out)
+	for l, pc := range a.labels {
+		a.labels[l] = newPC[pc]
+	}
+	a.insns = out
+}
+
 // validate checks registers, opcodes, jump targets and the program's end.
 func (a *bpfAsm) validate() error {
 	n := len(a.insns)
@@ -98,6 +156,11 @@ func (a *bpfAsm) validate() error {
 			}
 		default:
 			return bad(pc, "unknown instruction class")
+		}
+	}
+	for pc, ok := range a.reachable() {
+		if !ok {
+			return bad(pc, "unreachable instruction (call prune)")
 		}
 	}
 	last := a.insns[n-1]

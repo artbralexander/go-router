@@ -711,6 +711,7 @@ func xdpACLProgram(s xdpProgSpec) *bpfAsm {
 	outcome("vlan", xdpStatVLAN, xdpPass)
 	outcome("notip", xdpStatNotIP, xdpPass)
 	outcome("nolist", xdpStatNoList, xdpPass)
+	a.prune()
 	return a
 }
 
