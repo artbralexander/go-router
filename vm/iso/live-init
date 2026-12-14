@@ -2,7 +2,8 @@
 # /init of the installer ISO (see vm/mkimage.sh). It finds the medium it booted
 # from, a CD/DVD or a USB stick, and starts the system in its squashfs image with
 # changes kept in RAM. No local disk is written: each candidate is only mounted
-# read-only, long enough to see whether it is the installer.
+# read-only, long enough to see whether it is the installer, and only as a file
+# system of the medium. (A read-only ext4 mount would still replay a journal.)
 /bin/busybox mkdir -p /proc /sys /dev /tmp /newroot /media/install /live/ro /live/rw /bin /sbin /usr/bin /usr/sbin
 /bin/busybox --install -s
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
@@ -30,7 +31,9 @@ while [ -z "$dev" ]; do
 	find /sys/devices -name modalias -exec cat {} + 2>/dev/null | sort -u | xargs modprobe -a -q 2>/dev/null
 	for d in /dev/sr* /dev/sd* /dev/vd* /dev/nvme*n* /dev/mmcblk*; do
 		[ -b "$d" ] || continue
-		mount -o ro "$d" /media/install 2>/dev/null || continue
+		# vfat: a stick that a Windows tool rewrote as plain files
+		mount -t iso9660 -o ro "$d" /media/install 2>/dev/null ||
+			mount -t vfat -o ro "$d" /media/install 2>/dev/null || continue
 		if [ "$(cat /media/install/live/id 2>/dev/null)" = "$id" ]; then
 			dev=${d#/dev/}
 			break

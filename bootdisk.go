@@ -223,6 +223,7 @@ type diskInfo struct {
 	Transport string
 	Parts     []string
 	ReadOnly  bool
+	BlockSize int    // bytes in a logical sector
 	Boot      bool   // the live system was booted from it
 	InUse     string // why it is in use: mounted, swap, part of an array
 }
@@ -246,6 +247,8 @@ func (d diskInfo) refusal() string {
 		return d.InUse
 	case d.ReadOnly:
 		return "it is read-only"
+	case d.BlockSize > sectorSize:
+		return fmt.Sprintf("it has %d-byte sectors, the layout needs %d", d.BlockSize, sectorSize)
 	case d.Bytes < minDiskBytes(defaultBootMB, defaultSlotMB):
 		return "too small: the system needs " + sizeText(minDiskBytes(defaultBootMB, defaultSlotMB))
 	}
@@ -341,7 +344,8 @@ func scanDisks(sysBlock, mounts, swaps, boot string) ([]diskInfo, error) {
 		if err != nil {
 			full = dir
 		}
-		d := diskInfo{Name: name, Bytes: sectors * sectorSize, ReadOnly: read("ro") == "1",
+		block, _ := strconv.Atoi(read("queue/logical_block_size"))
+		d := diskInfo{Name: name, BlockSize: block, Bytes: sectors * sectorSize, ReadOnly: read("ro") == "1",
 			Model:     strings.TrimSpace(read("device/vendor") + " " + read("device/model")),
 			Transport: diskTransport(name, full)}
 		if strings.HasPrefix(read("device/vendor"), "0x") {

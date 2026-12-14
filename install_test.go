@@ -123,12 +123,14 @@ func TestDiskRefusals(t *testing.T) {
 	mounted.Name, mounted.InUse, mounted.Parts = "sdc", "a file system on it is mounted", nil
 	ro.Name, ro.ReadOnly, ro.Parts = "sdd", true, nil
 	small.Name, small.Bytes, small.Parts = "sde", testGB, nil
-	disks := []diskInfo{ok, boot, mounted, ro, small}
+	big := ok
+	big.Name, big.BlockSize, big.Parts = "sdf", 4096, nil
+	disks := []diskInfo{ok, boot, mounted, ro, small, big}
 	if c := candidateDisks(disks); len(c) != 1 || c[0].Name != "sda" {
 		t.Error(c)
 	}
 	for name, why := range map[string]string{"sdb": "booted from it", "sdc": "mounted", "/dev/sdd": "read-only",
-		"sde": "too small", "sdz": "no such disk", "sda1": "is a partition", "": "no such disk"} {
+		"sde": "too small", "sdf": "4096-byte sectors", "sdz": "no such disk", "sda1": "is a partition", "": "no such disk"} {
 		if _, err := chooseDisk(disks, name); err == nil || !strings.Contains(err.Error(), why) {
 			t.Errorf("%q: %v, want %q", name, err, why)
 		}
@@ -183,6 +185,13 @@ func TestScanDisks(t *testing.T) {
 	fakeDisk(t, sys, "loop0", testGB)
 	fakeDisk(t, sys, "sr0", testGB)
 	fakeDisk(t, sys, "sdd", 0) // a card reader without a card
+	fakeDisk(t, sys, "sde", 8*testGB)
+	if err := os.MkdirAll(filepath.Join(sys, "sde", "queue"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sys, "sde", "queue", "logical_block_size"), []byte("4096\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.MkdirAll(filepath.Join(sys, "mmcblk0", "mmcblk0p1", "holders", "md0"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -196,7 +205,8 @@ func TestScanDisks(t *testing.T) {
 		got[d.Name] = d.refusal()
 	}
 	want := map[string]string{"sda": "the live system was booted from it", "sdb": "a file system on it is mounted",
-		"nvme0n1": "it holds active swap", "mmcblk0": "it is part of md0 (RAID or volume group)", "sdc": ""}
+		"nvme0n1": "it holds active swap", "mmcblk0": "it is part of md0 (RAID or volume group)", "sdc": "",
+		"sde": "it has 4096-byte sectors, the layout needs 512"}
 	if len(got) != len(want) {
 		t.Fatal(got)
 	}

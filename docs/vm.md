@@ -82,7 +82,8 @@ Remove the USB stick or CD/DVD, then type "reboot".
 | `bgprouter system install sda --yes` | No questions, for scripts. |
 
 The disk the live system booted from, a disk with a mounted file system, active swap or
-RAID/LVM membership, a read-only disk and a disk under 2 GB are refused, with the reason.
+RAID/LVM membership, a read-only disk, a disk with 4096-byte sectors ("4Kn") and a disk
+under 2 GB are refused, with the reason.
 **Everything on the chosen disk is erased**, including other operating systems.
 
 The disk gets the same layout as the VM images, except that the two system slots share the
