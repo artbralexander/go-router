@@ -449,6 +449,21 @@ vrf definition NAME
 
 [vrf-vpn.md](vrf-vpn.md) explains how VRFs work.
 
+Also as on IOS, `vrf forwarding NAME` in `configure terminal` removes the interface's
+`ip address` and `ipv6 address` lines, and so does `no vrf forwarding`:
+
+```
+% Interface eth1 IPv4 disabled and address(es) removed due to enabling VRF red
+```
+
+Enter the addresses again after it. Entering the VRF the interface is already in changes
+nothing, and a VRF without a `vrf definition` is refused with `% VRF NAME not configured`.
+A configuration file or API upload is taken as written, with both the VRF and the
+addresses.
+
+An address removed from the configuration, in this way or with `no ip address`, is also
+deleted from the kernel interface when the change is applied.
+
 As on IOS, a VRF is not an interface. The Linux devices behind it (the VRF device, named
 after the VRF, and `l3brVNI` and `l3vxVNI` for an L3VNI) are left out of every `show`
 command, Tab completion and the web UI. `interface NAME` refuses them, and a

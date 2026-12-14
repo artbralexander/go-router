@@ -275,6 +275,7 @@ MSYS_NO_PATHCONV=1 docker run --rm --cap-add NET_ADMIN --cap-add SYS_ADMIN \
 | A slot change is refused | Check `show boot`. Reload for a scheduled trial, then wait for the running slot to become the default. If the slots still disagree, inspect the boot log and `/boot/syslinux.cfg` before retrying. |
 | `% Invalid interface` for a VRF name, or a VRF missing from `show interfaces` | A VRF is not an interface. `show vrf` lists its members; put addresses on the member ports or on an `interface LoopbackN` with `vrf forwarding NAME`. |
 | A BGP neighbor stays `Active` with `update-source: NAME has no IPv4 address` (or `no interface NAME`) | `show ip interface brief`: the interface named by `update-source` must exist and have an address of the neighbor's family. |
+| An interface lost its address after `vrf forwarding` | Intended, as on IOS. Enter `ip address` and `ipv6 address` again inside the interface block. |
 | WireGuard `latest handshake: never` | Traffic must flow first, or set `persistent-keepalive`. Check the peer has our public key from `show crypto key wireguard`, the preshared keys match, the `endpoint` is right and UDP `listen-port` gets through. Both routers' clocks must not go backwards. |
 | WireGuard handshakes but no traffic | The source and destination must be inside the peer's `allowed-ips` on each end, and a subnet behind a peer needs an `ip route` ([wireguard.md](wireguard.md#routes)). |
 | `WireGuard interface left out` in the log | The named key is missing or unreadable. `show crypto key wireguard`; the key file must be mode 0600. |

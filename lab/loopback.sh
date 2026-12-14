@@ -10,6 +10,9 @@ ip link set wan up
 ip -n peer link set lo up
 ip -n peer addr add 192.0.2.2/30 dev underlay
 ip -n peer link set underlay up
+ip link add lan type veth peer name lanpeer
+ip link set lan up
+ip link set lanpeer up
 cat >/tmp/peer.conf <<'EOC'
 router-id 192.0.2.2
 ip route 10.8.0.1 255.255.255.255 192.0.2.1
@@ -30,6 +33,8 @@ interface Loopback0
 interface Loopback1
  ip address 10.8.0.1 255.255.255.255
 interface Loopback2
+interface lan
+ ip address 10.7.0.1 255.255.255.0
 interface Tunnel1
  tunnel source Loopback1
  tunnel destination 192.0.2.2
@@ -65,6 +70,15 @@ bgp=$(cli "show ip bgp neighbors")
 echo "$bgp" | grep -q Established || { echo "$bgp"; fail "no BGP session from Loopback1"; }
 ping -c2 -W2 10.0.0.2 >/dev/null || fail "no traffic through the tunnel sourced from Loopback1"
 kill -TERM "$peer"
+
+# as on IOS, moving an interface into a VRF removes its addresses, from the kernel too
+ip addr show lan | grep -q 10.7.0.1/24 || fail "lan has no address"
+moved=$(printf '%s\n' "configure terminal" "interface lan" "vrf forwarding red" "end" | bgprouter cli)
+echo "$moved"
+echo "$moved" | grep -q "removed due to enabling VRF red" || fail "no message about the removed address"
+sleep 8
+ip link show lan | grep -q 'master red' || fail "lan is not in vrf red"
+if ip addr show lan | grep -q 10.7.0.1; then fail "the old address is still on lan"; fi
 kill -TERM "$pid"
 wait "$pid"
 if ip link show Loopback0 2>/dev/null || ip link show red 2>/dev/null; then fail "devices left behind"; fi

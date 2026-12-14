@@ -633,6 +633,7 @@ func startRouterLinks(cfg *Config, keys *keyStore) (*routerLinks, func(), error)
 		return nil, nil, fmt.Errorf("WireGuard: %w", err)
 	}
 	stopTunnels := func() { stopWG(); stop(); stopLo() }
+	syncAddresses(cfg, appliedAddresses, addrDelete)
 	for _, ic := range cfg.Interfaces {
 		if cfg.dialDevice(ic.Name) {
 			continue

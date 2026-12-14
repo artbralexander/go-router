@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 )
@@ -464,6 +465,12 @@ func (s *cfgSession) set(line string) {
 		s.entered = true
 		return
 	}
+	// as on IOS, the VRF must exist first
+	moving := s.mode() == modeIf && len(canon) == 3 && canon[0] == "vrf" && canon[1] == "forwarding"
+	if moving && !s.vrfDefined(canon[2]) {
+		fmt.Fprintf(s.c.out, "%% VRF %s not configured\n", canon[2])
+		return
+	}
 	k := keyOf(n, canon, root)
 	var keep []*cfgLine
 	for _, l := range *list {
@@ -479,6 +486,9 @@ func (s *cfgSession) set(line string) {
 			}
 		}
 		keep = append(keep, l)
+	}
+	if moving && !slices.ContainsFunc(*list, func(l *cfgLine) bool { return l.text == text }) {
+		keep = s.dropAddresses(keep, "enabling", canon[2])
 	}
 	*list = append(keep, &cfgLine{text: text})
 }
@@ -516,13 +526,19 @@ func (s *cfgSession) negate(line string) {
 		return
 	}
 	var keep []*cfgLine
-	removed := 0
+	removed, leftVRF := 0, ""
 	for _, l := range *list {
 		if tokensHavePrefix(l.text, canon) {
 			removed++
+			if name, ok := strings.CutPrefix(l.text, "vrf forwarding "); ok && s.mode() == modeIf {
+				leftVRF = name
+			}
 			continue
 		}
 		keep = append(keep, l)
+	}
+	if leftVRF != "" {
+		keep = s.dropAddresses(keep, "disabling", leftVRF)
 	}
 	*list = keep
 	if removed == 0 {

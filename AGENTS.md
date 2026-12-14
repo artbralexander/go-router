@@ -341,6 +341,7 @@ which breaks TCP MD5 on kernels that have MPTCP.
 | [iface_names.go](iface_names.go) | Cisco/Linux interface name mapping at the text boundary (`parseIOS`/`renderIOS`, CLI JSON); dot1q subinterfaces `ethN.M`. |
 | [loopback.go](loopback.go), [lab/loopback.sh](lab/loopback.sh) | `interface LoopbackN` as dummy devices, and the list of devices internal to VRFs that the CLI hides. |
 | [source.go](source.go) | Resolving `update-source` and `tunnel source` given as an interface name. |
+| [addresses.go](addresses.go) | Deleting addresses that left the configuration, and dropping them when `vrf forwarding` changes. |
 | [cli_interfaces.go](cli_interfaces.go) | Interface inventory and which ports are physical, Tab completion of names, checks on `interface` and `no interface`. Mark new grammar parameters that take an interface with `interfaceParam`. |
 | [lab/vrf-access.sh](lab/vrf-access.sh) | DHCP, GRE and PPPoE traffic across separate transport and service VRFs. |
 | [mdns.go](mdns.go), [mdns_linux.go](mdns_linux.go), [mdns_filter.go](mdns_filter.go), [mdns_test.go](mdns_test.go) | Interface groups, dual-stack multicast reflection, private BGP transport and service-list filtering (DNS-SD record parsing and rewriting). |
