@@ -109,6 +109,9 @@ func newDPRig(t testing.TB, queues int, needMPLS bool) *dpRig {
 		r.ldp = r.f.setLinux(dp)
 	} else {
 		r.ldp = r.f.setLinux(&fakeLinuxLFIB{log: &fwdLog{}, fail: map[uint32]bool{}})
+		r.f.popVRF = func(uint32, int, bool) error { return nil } // the fast path only
+		mplsAccelNeedsKernel = false
+		t.Cleanup(func() { mplsAccelNeedsKernel = true })
 	}
 	t.Cleanup(func() { r.f.configure(mplsBackendLinux, nil) })
 	return r

@@ -76,8 +76,12 @@ func bpfMapNewNamed(typ, key, value, entries, flags uint32, name string) (int, e
 }
 
 // newMPLSAccel creates the maps and starts the attachment loop.
+// mplsAccelNeedsKernel is false only in benchmarks on kernels without MPLS, which
+// measure the fast path alone.
+var mplsAccelNeedsKernel = true
+
 func newMPLSAccel(p *mplsAccelPlan) (mplsAccel, error) {
-	if !mplsAvailable() {
+	if mplsAccelNeedsKernel && !mplsAvailable() {
 		return nil, errors.New("the kernel has no MPLS forwarding (CONFIG_MPLS_ROUTING), which the fast path needs as its fallback")
 	}
 	b, err := newBPFMPLSMaps(p.Entries)

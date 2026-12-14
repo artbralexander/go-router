@@ -19,13 +19,20 @@ cli() { bgprouter cli -c "$1"; }
 v() { n=$1; shift; vtysh -N $n -c "$*"; }
 ns() { n=$1; shift; ip netns exec $n "$@"; }
 # capture "IF..." FILTER COMMAND: run COMMAND while capturing on each interface, then
-# print each packet on one line
+# print each packet on one line. NS/IF captures in a namespace: on the far end of
+# our link it sees what we send and receive whatever the backend, while a capture on
+# our side misses frames that XDP redirects (they bypass the kernel's taps).
 capture() {
   pids=
-  for i in $1; do tcpdump -lnv -i $i "$2" >/tmp/cap.$i 2>/dev/null & pids="$pids $!"; done
+  for i in $1; do
+    case $i in
+    */*) ip netns exec ${i%/*} tcpdump -lnv -i ${i#*/} "$2" >/tmp/cap.${i##*/} 2>/dev/null & pids="$pids $!" ;;
+    *) tcpdump -lnv -i $i "$2" >/tmp/cap.$i 2>/dev/null & pids="$pids $!" ;;
+    esac
+  done
   sleep 2; eval "$3" >/dev/null 2>&1; sleep 2
   kill -INT $pids 2>/dev/null; wait $pids 2>/dev/null
-  for i in $1; do cat /tmp/cap.$i; done | awk '/^[0-9]/ {if (l) print l; l=$0; next} {l=l " " $0} END {print l}'
+  for i in $1; do cat /tmp/cap.${i##*/}; done | awk '/^[0-9]/ {if (l) print l; l=$0; next} {l=l " " $0} END {print l}'
 }
 # configure LINE...: enter configuration mode on the router
 configure() { { echo "configure terminal"; for l in "$@"; do echo "$l"; done; echo end; } | bgprouter cli; }
@@ -74,10 +81,10 @@ wait_for 30 "ping PE2 -> PE1 loopback over the LSP" "ns pe2 ping -c2 -W2 -I 10.2
 # either P may take the flow, so capture on both core links
 capture "p1a p2a" mpls "ping -c2 -I 10.255.0.1 10.255.0.2" > /tmp/own.txt
 wait_for 1 "our own packets leave labelled" "grep -q 'MPLS (label .*ICMP echo request' /tmp/own.txt"
-capture pe3a mpls "ns pe3 ping -c2 -I 10.255.0.3 10.255.0.2" > /tmp/transit-in.txt
+capture pe3/to-pe1 mpls "ns pe3 ping -c2 -I 10.255.0.3 10.255.0.2" > /tmp/transit-in.txt
 wait_for 1 "transit: PE3 sends us packets with our label $L" "grep -q 'label $L,' /tmp/transit-in.txt"
 wait_for 10 "transit: PE3 -> PE2 through our swap" "ns pe3 ping -c2 -W2 -I 10.255.0.3 10.255.0.2"
-capture pe3a 'icmp or mpls' "ns pe2 ping -c2 -I 10.255.0.2 10.255.0.3" > /tmp/php.txt
+capture pe3/to-pe1 'icmp or mpls' "ns pe2 ping -c2 -I 10.255.0.2 10.255.0.3" > /tmp/php.txt
 wait_for 1 "PHP: we send PE3's traffic unlabelled" "grep -q 'ICMP echo request' /tmp/php.txt && ! grep 'ICMP echo request' /tmp/php.txt | grep -q 'MPLS'"
 
 echo "== BGP over the LSPs (the P routers have no BGP)"
@@ -138,6 +145,24 @@ if [ "$B" != linux ]; then
   wait_for 5 "no forwarding errors" "[ \$(ctr errors) = 0 ]"
   wait_for 5 "show mpls acceleration" "cli 'show mpls acceleration' | grep -q 'fast path running'"
   wait_for 5 "show mpls forwarding statistics counts our label for PE2" "cli 'show mpls forwarding statistics' | grep -E '^$(local_label $PE2) ' | grep -q yes"
+fi
+
+if [ "$B" != linux ]; then
+  echo "== switching the backend on the running router"
+  n0=$(sessions)
+  configure "mpls forwarding backend linux"
+  wait_for 20 "linux: no fast path left on the interfaces" "cli 'show mpls forwarding backend' | grep -q 'Forwarding backend: linux' && ! ip link show p1a | grep -q 'prog/xdp' && ! tc filter show dev p1a ingress 2>/dev/null | grep -q bgpr_mpls"
+  wait_for 10 "traffic flows through the kernel" "ns h1 ping -c2 -W2 192.168.2.10 && ns pe3 ping -c2 -W2 -I 10.255.0.3 10.255.0.2"
+  configure "mpls forwarding backend $B"
+  wait_for 20 "back to $B" "[ \$(cli 'show mpls forwarding backend' | grep -cE '^(p1a|p2a|pe3a) .* $mode ') = 3 ]"
+  s0=$(ctr forwarded_swap)
+  wait_for 10 "traffic takes the fast path again" "ns pe3 ping -c5 -i0.1 -W2 -I 10.255.0.3 10.255.0.2 >/dev/null && [ \$(ctr forwarded_swap) -ge $((s0+5)) ]"
+  configure "interface pe3a" "mpls forwarding backend linux"
+  wait_for 20 "per interface: pe3a back to the kernel, the others stay" "! cli 'show mpls forwarding backend' | grep -qE '^pe3a ' && ! ip link show pe3a | grep -q 'prog/xdp' && [ \$(cli 'show mpls forwarding backend' | grep -cE '^(p1a|p2a) .* $mode ') = 2 ]"
+  wait_for 10 "and forwards in the kernel" "ns pe3 ping -c2 -W2 -I 10.255.0.3 10.255.0.2"
+  configure "interface pe3a" "no mpls forwarding backend linux"
+  wait_for 20 "pe3a back on the fast path" "cli 'show mpls forwarding backend' | grep -qE '^pe3a .* $mode '"
+  wait_for 1 "no LDP or BGP session was reset by the switches" "[ \$(sessions) = $n0 ] || { grep -E 'session up|session established' /var/log/pe1.log | tail -n +$((n0+1)); false; }"
 fi
 
 echo "== traceroute through labelled paths"
@@ -217,24 +242,6 @@ echo "== FRR advertising explicit null"
 vtysh -N pe3 -c 'configure terminal' -c 'mpls ldp' -c 'address-family ipv4' -c 'label local advertise explicit-null' >/dev/null
 wait_for 45 "we push explicit null toward PE3" "ip route show 10.255.0.3 | grep -q 'encap mpls  0 '"
 wait_for 30 "and it delivers" "ping -c2 -W2 -I 10.255.0.1 10.255.0.3"
-
-if [ "$B" != linux ]; then
-  echo "== switching the backend on the running router"
-  n0=$(sessions)
-  configure "mpls forwarding backend linux"
-  wait_for 20 "linux: no fast path left on the interfaces" "cli 'show mpls forwarding backend' | grep -q 'Forwarding backend: linux' && ! ip link show p1a | grep -q 'prog/xdp' && ! tc filter show dev p1a ingress 2>/dev/null | grep -q bgpr_mpls"
-  wait_for 10 "traffic flows through the kernel" "ns h3 ping -c2 -W2 192.168.2.10 && ns h1 ping -c2 -W2 192.168.2.10"
-  configure "mpls forwarding backend $B"
-  wait_for 20 "back to $B" "[ \$(cli 'show mpls forwarding backend' | grep -cE '^(p1a|p2a|pe3a) .* $mode ') = 3 ]"
-  s0=$(ctr forwarded_swap)
-  wait_for 10 "traffic takes the fast path again" "ns pe3 ping -c5 -i0.1 -W2 -I 10.255.0.3 10.255.0.2 >/dev/null && [ \$(ctr forwarded_swap) -ge $((s0+5)) ]"
-  configure "interface pe3a" "mpls forwarding backend linux"
-  wait_for 20 "per interface: pe3a back to the kernel, the others stay" "! cli 'show mpls forwarding backend' | grep -qE '^pe3a ' && ! ip link show pe3a | grep -q 'prog/xdp' && [ \$(cli 'show mpls forwarding backend' | grep -cE '^(p1a|p2a) .* $mode ') = 2 ]"
-  wait_for 10 "and forwards in the kernel" "ns pe3 ping -c2 -W2 -I 10.255.0.3 10.255.0.2"
-  configure "interface pe3a" "no mpls forwarding backend linux"
-  wait_for 20 "pe3a back on the fast path" "cli 'show mpls forwarding backend' | grep -qE '^pe3a .* $mode '"
-  wait_for 1 "no LDP or BGP session was reset by the switches" "[ \$(sessions) = $n0 ]"
-fi
 
 echo "== stop"
 # expected: BGP sessions drop when a configuration change restarts the router, and

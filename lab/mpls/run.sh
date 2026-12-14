@@ -5,6 +5,9 @@
 #   --shell        instead boot the image with SSH on the container's port 22 for debugging
 #   --keep         reuse the image built by the previous run
 #   --backend B    run with "mpls forwarding backend B" (linux, ebpf-tc, ebpf-xdp, hybrid)
+#   --bench        instead run the dataplane equivalence tests and the benchmark of the
+#                  MPLS backends (bench-vm.sh) on 4 vCPUs; the report goes to
+#                  vm/stage/mpls/bench.md
 set -eu
 export MSYS_NO_PATHCONV=1
 here=$(cd "$(dirname "$0")" && pwd)
@@ -17,7 +20,8 @@ while [ $# -gt 0 ]; do
     --shell) mode=shell ;;
     --keep) keep=1 ;;
     --backend) backend=$2; shift ;;
-    *) echo "usage: run.sh [--shell] [--keep] [--backend linux|ebpf-tc|ebpf-xdp|hybrid]" >&2; exit 2 ;;
+    --bench) mode=bench ;;
+    *) echo "usage: run.sh [--shell] [--keep] [--backend linux|ebpf-tc|ebpf-xdp|hybrid] [--bench]" >&2; exit 2 ;;
   esac
   shift
 done
@@ -31,14 +35,20 @@ if [ -z "$keep" ] || [ ! -f "$work/out/bgprouter.raw" ]; then
     -v "$root/vm/mkimage.sh:/mkimage.sh:ro" alpine:3.21 sh /mkimage.sh >/dev/null
 fi
 rm -rf "$work/files"; mkdir -p "$work/files"
-cp "$here"/setup.sh "$here"/test.sh "$here"/*.cfg "$here"/*.conf "$work/files/"
+cp "$here"/setup.sh "$here"/test.sh "$here"/bench-vm.sh "$here"/*.cfg "$here"/*.conf "$work/files/"
 echo "$backend" > "$work/files/backend"
+smp=2 disk=16M
+if [ $mode = bench ]; then
+  docker run --rm -v "$root:/src:ro" -v "$work/files:/o" -w /src -e CGO_ENABLED=0 golang:1.24-alpine \
+    go test -c -o /o/bgprouter.test .
+  smp=4 disk=96M
+fi
 docker run --rm -v "$work:/work" alpine:3.21 sh -c \
-  'apk add -q e2fsprogs >/dev/null && rm -f /work/data.img && truncate -s 16M /work/data.img && mkfs.ext4 -q -F -d /work/files /work/data.img'
+  "apk add -q e2fsprogs >/dev/null && rm -f /work/data.img && truncate -s $disk /work/data.img && mkfs.ext4 -q -F -d /work/files /work/data.img"
 
 # The test files go on a virtio disk: the image boots from /dev/sda, and a second SCSI or
 # IDE disk would sometimes be probed first and take that name.
-qemu='qemu-system-x86_64 -m 1536 -smp 2 -nographic -drive file=/work/out/bgprouter.raw,format=raw,snapshot=on -drive file=/work/data.img,format=raw,if=virtio,snapshot=on -nic user,model=e1000,hostfwd=tcp::22-:22 -serial mon:stdio'
+qemu="qemu-system-x86_64 -m 1536 -smp $smp -nographic -drive file=/work/out/bgprouter.raw,format=raw,snapshot=on -drive file=/work/data.img,format=raw,if=virtio,snapshot=on -nic user,model=e1000,hostfwd=tcp::22-:22 -serial mon:stdio"
 login='set timeout 2400
 eval spawn $env(QEMU)
 expect {
@@ -64,9 +74,11 @@ X
   echo "  docker exec -it $vm sshpass -p bgprouter ssh -o StrictHostKeyChecking=no linux@127.0.0.1"
   exit 0
 fi
+script=test.sh
+[ $mode = bench ] && script=bench-vm.sh
 cat > "$work/test.exp" <<X
 $login
-expect "# " { send "sh /mnt/test.sh\r" }
+expect "# " { send "sh /mnt/$script\r" }
 expect {
   -re {MPLS VM TEST DONE passed=\d+ failed=\d+} {}
   timeout { puts "\nTIMEOUT"; exit 2 }
@@ -77,5 +89,10 @@ X
 docker run --rm -e QEMU="$qemu" -v "$work:/work" alpine:3.21 \
   sh -c 'apk add -q qemu-system-x86_64 expect >/dev/null && expect /work/test.exp' > "$work/out.txt" 2>&1 || true
 tr -d '\r' < "$work/out.txt" | sed -n '/=== MPLS VM TEST START/,$p'
+if [ $mode = bench ]; then
+  tr -d '\r' < "$work/out.txt" | sed -n '/^=== BENCH REPORT START/,/^=== BENCH REPORT END/p' | sed '1d;$d' > "$work/bench.md"
+  grep -q 'MPLS VM TEST DONE passed=[0-9]* failed=0' "$work/out.txt"
+  exit
+fi
 cp "$work/out.txt" "$work/out-$backend.txt"
 grep -q 'MPLS VM TEST DONE passed=[0-9]* failed=0' "$work/out.txt"

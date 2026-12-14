@@ -110,6 +110,14 @@ A labelled prefix whose next hop has no binding for it (the neighbor runs no LDP
 session is down) is routed as plain IP by the ingress router and has no entry in the label
 table, so transit labelled packets for it are dropped.
 
+### Forwarding backend
+
+The kernel forwards labelled packets unless `mpls forwarding backend` selects the
+experimental eBPF fast path (`ebpf-tc`, `ebpf-xdp` or `hybrid`). It forwards swaps,
+pushes, PHP and VPN pops in front of the kernel from the same label table, and hands the
+rest to the kernel unchanged. See [mpls-ebpf.md](mpls-ebpf.md) and the measurements in
+[mpls-ebpf-bench.md](mpls-ebpf-bench.md).
+
 ### TTL
 
 By default the IP TTL is copied into the label (`mpls ip propagate-ttl`), so core routers
