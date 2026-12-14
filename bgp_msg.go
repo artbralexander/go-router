@@ -332,7 +332,8 @@ func encodeOpen(o *bgpOpenMsg) []byte {
 	return bgpMessage(bgpOpen, b)
 }
 
-func decodeOpen(b []byte) (*bgpOpenMsg, error) {
+func decodeOpen(b []byte) (_ *bgpOpenMsg, err error) {
+	defer recoverInput("bgp open", &err)
 	if len(b) < 10 {
 		return nil, notif(1, 2)
 	}
@@ -711,7 +712,8 @@ func decodeUpdate(b []byte, as4 bool) (*bgpUpdateMsg, error) { return decodeUpda
 
 // decodeUpdateAP decodes an UPDATE; addPath says which families carry ADD-PATH
 // path identifiers (RFC 7911) in their NLRI.
-func decodeUpdateAP(b []byte, as4 bool, addPath func(afiSafi) bool) (*bgpUpdateMsg, error) {
+func decodeUpdateAP(b []byte, as4 bool, addPath func(afiSafi) bool) (_ *bgpUpdateMsg, err error) {
+	defer recoverInput("bgp update", &err)
 	ap := func(f afiSafi) bool { return addPath != nil && f.isPrefix() && addPath(f) }
 	if len(b) < 4 {
 		return nil, notif(3, 1)
@@ -721,7 +723,6 @@ func decodeUpdateAP(b []byte, as4 bool, addPath func(afiSafi) bool) (*bgpUpdateM
 		return nil, notif(3, 1)
 	}
 	u := &bgpUpdateMsg{}
-	var err error
 	if ap(famIPv4) {
 		u.Withdrawn, u.WithdrawnIDs, err = decodePrefixesID(b[2:2+wl], false)
 	} else {

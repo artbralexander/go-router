@@ -103,7 +103,8 @@ func trimTo(s string, n int) string {
 }
 
 // ParseLLDPDU decodes an LLDPDU. The first three TLVs must be chassis ID, port ID and TTL.
-func ParseLLDPDU(b []byte) (*LLDPDU, error) {
+func ParseLLDPDU(b []byte) (_ *LLDPDU, err error) {
+	defer recoverInput("lldp pdu", &err)
 	d := &LLDPDU{}
 	seen := 0
 	for len(b) >= 2 {

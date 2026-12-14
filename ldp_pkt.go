@@ -185,7 +185,8 @@ func ldpPDULen(h []byte) (int, error) {
 
 // ldpParsePDU splits a PDU into its identifier and messages. Message and TLV
 // values alias b.
-func ldpParsePDU(b []byte) (ldpID, []ldpMsg, error) {
+func ldpParsePDU(b []byte) (_ ldpID, _ []ldpMsg, err error) {
+	defer recoverInput("ldp pdu", &err)
 	var id ldpID
 	if len(b) < ldpHeaderLen {
 		return id, nil, errors.New("ldp: short PDU")
@@ -253,7 +254,8 @@ func (h ldpHello) msg(id uint32) ldpMsg {
 	return m
 }
 
-func ldpParseHello(m *ldpMsg) (ldpHello, error) {
+func ldpParseHello(m *ldpMsg) (_ ldpHello, err error) {
+	defer recoverInput("ldp hello", &err)
 	v := m.tlv(ldpTLVHelloParams)
 	if len(v) < 4 {
 		return ldpHello{}, errors.New("ldp: hello without common parameters")
@@ -286,7 +288,8 @@ func (s ldpSessionParams) msg(id uint32) ldpMsg {
 	return ldpMsg{Type: ldpMsgInit, ID: id, TLVs: []ldpTLV{{Type: ldpTLVSession, Value: v}}}
 }
 
-func ldpParseInit(m *ldpMsg) (ldpSessionParams, error) {
+func ldpParseInit(m *ldpMsg) (_ ldpSessionParams, err error) {
+	defer recoverInput("ldp init", &err)
 	v := m.tlv(ldpTLVSession)
 	if len(v) < 14 {
 		return ldpSessionParams{}, errors.New("ldp: initialization without session parameters")
@@ -325,7 +328,8 @@ func ldpAddressMsg(typ uint16, id uint32, addrs []netip.Addr) ldpMsg {
 	return ldpMsg{Type: typ, ID: id, TLVs: []ldpTLV{{Type: ldpTLVAddressList, Value: v}}}
 }
 
-func ldpParseAddresses(m *ldpMsg) ([]netip.Addr, error) {
+func ldpParseAddresses(m *ldpMsg) (_ []netip.Addr, err error) {
+	defer recoverInput("ldp addresses", &err)
 	v := m.tlv(ldpTLVAddressList)
 	if len(v) < 2 {
 		return nil, errors.New("ldp: address message without an address list")
@@ -411,6 +415,7 @@ func ldpLabelMsg(typ uint16, id uint32, fecs []ldpFEC, label int64) ldpMsg {
 }
 
 func ldpParseLabelMsg(m *ldpMsg) (fecs []ldpFEC, label int64, err error) {
+	defer recoverInput("ldp label message", &err)
 	label = -1
 	f := m.tlv(ldpTLVFEC)
 	if f == nil {

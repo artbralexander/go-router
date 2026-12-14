@@ -316,6 +316,7 @@ which breaks TCP MD5 on kernels that have MPTCP.
 | File(s) | Role |
 |---|---|
 | [main.go](main.go) | `run()` wires everything: RIB, interfaces, BGP, EVPN, VRFs, IGPs, services, HTTP API. Reload loop with rollback. |
+| [supervise.go](supervise.go), [guard.go](guard.go), [cli_processes.go](cli_processes.go) | Failure containment: components are retried alone, panics in parsers become errors. Start new long-running parts with `supervisor.start`; defer `recoverInput` in new parsers and add them to `TestParsersRejectRandomInput`. |
 | [config.go](config.go), [vrf_config.go](vrf_config.go) | JSON configuration model, defaults and validation (`parseConfig`). |
 | [ios.go](ios.go), [ios_policy.go](ios_policy.go) | IOS grammar (one `cliNode` tree per configuration mode), `parseIOS`, `renderIOS`. |
 | [rib.go](rib.go) | `MainRIB`: per-protocol candidates, selection by distance, FIB sync, connected routes. One instance per VRF. |

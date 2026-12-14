@@ -115,7 +115,8 @@ func buildOSPF(typ uint8, rid, area uint32, body []byte) []byte {
 	return b
 }
 
-func parseOSPF(b []byte) (ospfHeader, []byte, error) {
+func parseOSPF(b []byte) (_ ospfHeader, _ []byte, err error) {
+	defer recoverInput("ospf packet", &err)
 	var h ospfHeader
 	if len(b) < 24 || b[0] != 2 {
 		return h, nil, errors.New("bad ospf header")
@@ -173,7 +174,8 @@ func encodeHello(h *ospfHelloPkt) []byte {
 	return b
 }
 
-func decodeHello(b []byte) (*ospfHelloPkt, error) {
+func decodeHello(b []byte) (_ *ospfHelloPkt, err error) {
+	defer recoverInput("ospf hello", &err)
 	if len(b) < 20 {
 		return nil, errors.New("short hello")
 	}
@@ -244,7 +246,8 @@ func parseLSAHeader(b []byte) (*ospfLSA, error) {
 }
 
 // parseLSA parses one full LSA from b and returns it plus the bytes consumed.
-func parseLSA(b []byte) (*ospfLSA, int, error) {
+func parseLSA(b []byte) (_ *ospfLSA, _ int, err error) {
+	defer recoverInput("ospf lsa", &err)
 	l, err := parseLSAHeader(b)
 	if err != nil {
 		return nil, 0, err
@@ -332,6 +335,7 @@ func encodeRouterLSA(flags uint8, links []routerLink) []byte {
 }
 
 func decodeRouterLSA(body []byte) (flags uint8, links []routerLink) {
+	defer recoverInput("ospf router lsa", nil)
 	if len(body) < 4 {
 		return 0, nil
 	}
@@ -353,6 +357,7 @@ func decodeRouterLSA(body []byte) (flags uint8, links []routerLink) {
 }
 
 func decodeNetworkLSA(body []byte) (mask uint32, routers []uint32) {
+	defer recoverInput("ospf network lsa", nil)
 	if len(body) < 4 {
 		return 0, nil
 	}
@@ -371,6 +376,7 @@ type externalLSA struct {
 }
 
 func decodeExternalLSA(body []byte) (externalLSA, bool) {
+	defer recoverInput("ospf external lsa", nil)
 	if len(body) < 16 {
 		return externalLSA{}, false
 	}

@@ -136,7 +136,8 @@ func readLabels(b []byte, off int) ([]string, int, error) {
 	}
 }
 
-func parseQuestion(b []byte) (*dnsQuestion, error) {
+func parseQuestion(b []byte) (_ *dnsQuestion, err error) {
+	defer recoverInput("dns question", &err)
 	if len(b) < 12 || binary.BigEndian.Uint16(b[4:]) != 1 {
 		return nil, errors.New("expected exactly one question")
 	}
@@ -161,7 +162,8 @@ func appendName(b []byte, name string) []byte {
 
 // walkRRs calls f with the offset of each resource record's TTL field
 // (answer, authority and additional sections; OPT records are skipped).
-func walkRRs(b []byte, f func(ttlOff int)) error {
+func walkRRs(b []byte, f func(ttlOff int)) (err error) {
+	defer recoverInput("dns records", &err)
 	if len(b) < 12 {
 		return errors.New("short message")
 	}

@@ -47,6 +47,7 @@ func pimMessage(typ byte, body []byte) []byte {
 
 // pimParse validates the header and checksum and returns the type and body.
 func pimParse(b []byte) (typ byte, body []byte, err error) {
+	defer recoverInput("pim packet", &err)
 	if len(b) < 4 {
 		return 0, nil, errPIMShort
 	}
@@ -111,7 +112,8 @@ func (h *pimHelloMsg) encode() []byte {
 	return pimMessage(pimHello, b)
 }
 
-func parsePIMHello(body []byte) (*pimHelloMsg, error) {
+func parsePIMHello(body []byte) (_ *pimHelloMsg, err error) {
+	defer recoverInput("pim hello", &err)
 	h := &pimHelloMsg{}
 	for len(body) > 0 {
 		if len(body) < 4 {
@@ -245,7 +247,8 @@ func (m *pimJoinPruneMsg) encode() []byte {
 	return pimMessage(pimJoinPrune, b)
 }
 
-func parsePIMJoinPrune(body []byte) (*pimJoinPruneMsg, error) {
+func parsePIMJoinPrune(body []byte) (_ *pimJoinPruneMsg, err error) {
+	defer recoverInput("pim join/prune", &err)
 	up, rest, err := parseEncUnicast(body)
 	if err != nil {
 		return nil, err
@@ -310,7 +313,8 @@ func (m *pimRegisterMsg) encode() []byte {
 	return pimMessage(pimRegister, append(b, m.Packet...))
 }
 
-func parsePIMRegister(body []byte) (*pimRegisterMsg, error) {
+func parsePIMRegister(body []byte) (_ *pimRegisterMsg, err error) {
+	defer recoverInput("pim register", &err)
 	if len(body) < 4 {
 		return nil, errPIMShort
 	}
@@ -323,6 +327,7 @@ func encodePIMRegisterStop(group, source netip.Addr) []byte {
 }
 
 func parsePIMRegisterStop(body []byte) (group, source netip.Addr, err error) {
+	defer recoverInput("pim register-stop", &err)
 	g, _, r, err := parseEncGroup(body)
 	if err != nil {
 		return

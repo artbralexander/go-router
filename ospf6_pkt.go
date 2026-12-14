@@ -61,7 +61,8 @@ func buildOSPF6(typ uint8, rid, area uint32, inst uint8, body []byte) []byte {
 	return b
 }
 
-func parseOSPF6(b []byte) (ospf6Header, []byte, error) {
+func parseOSPF6(b []byte) (_ ospf6Header, _ []byte, err error) {
+	defer recoverInput("ospfv3 packet", &err)
 	var h ospf6Header
 	if len(b) < 16 || b[0] != ospf6Version {
 		return h, nil, errors.New("bad ospfv3 header")
@@ -99,7 +100,8 @@ func encodeHello6(h *ospf6Hello) []byte {
 	return b
 }
 
-func decodeHello6(b []byte) (*ospf6Hello, error) {
+func decodeHello6(b []byte) (_ *ospf6Hello, err error) {
+	defer recoverInput("ospfv3 hello", &err)
 	if len(b) < 20 {
 		return nil, errors.New("short hello")
 	}
@@ -161,7 +163,8 @@ func parseLSA6Header(b []byte) (*lsa6, error) {
 	}, nil
 }
 
-func parseLSA6(b []byte) (*lsa6, int, error) {
+func parseLSA6(b []byte) (_ *lsa6, _ int, err error) {
+	defer recoverInput("ospfv3 lsa", &err)
 	l, err := parseLSA6Header(b)
 	if err != nil {
 		return nil, 0, err
@@ -279,6 +282,7 @@ func encodeRouter6LSA(flags uint8, opts uint32, links []router6Link) []byte {
 }
 
 func decodeRouter6LSA(b []byte) (flags uint8, opts uint32, links []router6Link) {
+	defer recoverInput("ospfv3 router lsa", nil)
 	if len(b) < 4 {
 		return
 	}
@@ -300,6 +304,7 @@ func encodeNetwork6LSA(opts uint32, routers []uint32) []byte {
 }
 
 func decodeNetwork6LSA(b []byte) (routers []uint32) {
+	defer recoverInput("ospfv3 network lsa", nil)
 	if len(b) < 4 {
 		return
 	}
@@ -323,6 +328,7 @@ func encodeLink6LSA(prio uint8, opts uint32, ll netip.Addr, prefixes []netip.Pre
 }
 
 func decodeLink6LSA(b []byte) (ll netip.Addr, prefixes []pfx6) {
+	defer recoverInput("ospfv3 link lsa", nil)
 	if len(b) < 24 {
 		return
 	}
@@ -355,6 +361,7 @@ func encodeIntraPfx6LSA(refType uint16, refID, refAdv uint32, prefixes []pfx6) [
 }
 
 func decodeIntraPfx6LSA(b []byte) (refType uint16, refID, refAdv uint32, prefixes []pfx6) {
+	defer recoverInput("ospfv3 intra-prefix lsa", nil)
 	if len(b) < 12 {
 		return
 	}
@@ -380,6 +387,7 @@ func encodeInterPfx6LSA(metric uint32, p netip.Prefix) []byte {
 }
 
 func decodeInterPfx6LSA(b []byte) (metric uint32, p netip.Prefix, ok bool) {
+	defer recoverInput("ospfv3 inter-prefix lsa", nil)
 	if len(b) < 4 {
 		return
 	}
@@ -394,6 +402,7 @@ func encodeInterRtr6LSA(opts uint32, metric, rid uint32) []byte {
 }
 
 func decodeInterRtr6LSA(b []byte) (metric, rid uint32, ok bool) {
+	defer recoverInput("ospfv3 inter-router lsa", nil)
 	if len(b) < 12 {
 		return
 	}
@@ -439,6 +448,7 @@ func encodeNSSA6LSA(p netip.Prefix, metric uint32, e2 bool, fwd netip.Addr, prop
 func nssa6Propagate(b []byte) bool { return len(b) > 5 && b[5]&pfxOptP != 0 }
 
 func decodeExternal6LSA(b []byte) (p netip.Prefix, metric uint32, e2 bool, fwd netip.Addr, ok bool) {
+	defer recoverInput("ospfv3 external lsa", nil)
 	if len(b) < 4 {
 		return
 	}

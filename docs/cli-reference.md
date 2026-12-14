@@ -18,6 +18,7 @@ interface names (see [valid interface names](configuration.md#valid-interface-na
 | `show boot` | System image slots, the running and default one, and the last failed upgrade (VM image; see [upgrades.md](upgrades.md)) |
 | `show running-config` | Current operating configuration |
 | `show running-config interface WORD` | Interface name |
+| `show processes` | Router components (one per protocol or service), their state, restarts and last error, and how many bad inputs were recovered from ([operations.md](operations.md#failure-handling)) |
 | `show tech-support` | Show system information for Tech-Support |
 | `show logging` | Show the contents of logging buffers |
 | `show startup-config` | Contents of startup configuration |
@@ -329,7 +330,8 @@ needs the header `X-Requested-With: bgprouter`.
 
 | Endpoint | Returns |
 |---|---|
-| `/api/system` | Hostname, router ID, ASN and the protocols that are running; `reloading`, and `config_error` when the last applied change failed to start |
+| `/api/processes` | Components with `state`, `restarts` and `last_error`, and `recovered_panics` |
+| `/api/system` | Hostname, router ID, ASN and the protocols that are running; `reloading`, and `config_error` when the last applied change failed to start; `degraded` lists components that are not working |
 | `/api/interfaces` | Interfaces, addresses, counters, and whether each is physical |
 | `/api/l2` | VLANs, bridge ports, MAC table, port-channels, spanning tree |
 | `/api/lldp` | LLDP neighbors |

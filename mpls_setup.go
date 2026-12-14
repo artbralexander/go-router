@@ -28,7 +28,7 @@ func enableMPLS() bool {
 
 // startMPLS creates LDP. It runs before the VRFs, so their labels are reserved
 // and their routes find transport labels. The returned function stops it.
-func (r *Router) startMPLS(ctx context.Context, cfg *Config, errc chan<- error) (func(), error) {
+func (r *Router) startMPLS(ctx context.Context, cfg *Config, sup *supervisor) (func(), error) {
 	mc := cfg.MPLS
 	if mc == nil {
 		return func() {}, nil
@@ -82,24 +82,17 @@ func (r *Router) startMPLS(ctx context.Context, cfg *Config, errc chan<- error) 
 		}
 	}
 	r.ldp = newLDP(mc, cfg.routerID, r.mrib, nw, dp, reserved)
-	ctx, cancel := context.WithCancel(ctx)
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		if err := r.ldp.Run(ctx); err != nil {
-			errc <- err
-		}
-	}()
+	stop := sup.start(ctx, "ldp", r.ldp.Run)
 	stopTTL := func() {}
 	if dp != nil {
-		stop, err := startTTLResponder(mc.Interfaces, mc.lsrID(cfg.routerID), r.ldp.installed, vpnLabels, &r.ttlReplies)
+		stopResponder, err := startTTLResponder(mc.Interfaces, mc.lsrID(cfg.routerID), r.ldp.installed, vpnLabels, &r.ttlReplies)
 		if err != nil {
 			slog.Warn("no ICMP time exceeded for labelled packets: traceroute will not show this hop", "proto", "mpls", "err", err)
 		} else {
-			stopTTL = stop
+			stopTTL = stopResponder
 		}
 	}
-	return func() { stopTTL(); cancel(); <-done }, nil
+	return func() { stopTTL(); stop() }, nil
 }
 
 // mplsStatus is LDP's status with the VPN labels of the VRFs added.

@@ -93,7 +93,8 @@ type mdnsMsg struct {
 
 // parseMDNS decodes a message. Records of types that discovery does not need
 // are left out, because their data may hold compression pointers.
-func parseMDNS(b []byte) (*mdnsMsg, error) {
+func parseMDNS(b []byte) (_ *mdnsMsg, err error) {
+	defer recoverInput("mdns packet", &err)
 	bad := errors.New("bad mdns message")
 	if len(b) < 12 {
 		return nil, bad

@@ -594,7 +594,8 @@ func parseDH6Opts(b []byte) ([]dh6Opt, error) {
 	return out, nil
 }
 
-func parseDH6(b []byte) (*dh6Msg, error) {
+func parseDH6(b []byte) (_ *dh6Msg, err error) {
+	defer recoverInput("dhcpv6 message", &err)
 	if len(b) < 4 {
 		return nil, errors.New("short dhcpv6 message")
 	}
@@ -637,7 +638,8 @@ func encodeIAPD(iaid uint32, hint *iaPD, hintLen int) []byte {
 }
 
 // parseIAPD returns the first usable delegated prefix, or the server's status error.
-func parseIAPD(data []byte) (*iaPD, error) {
+func parseIAPD(data []byte) (_ *iaPD, err error) {
+	defer recoverInput("dhcpv6 prefix delegation", &err)
 	if len(data) < 12 {
 		return nil, errors.New("short IA_PD")
 	}

@@ -109,7 +109,8 @@ func (p *dhcpPacket) optAddr(code uint8) netip.Addr {
 	return netip.Addr{}
 }
 
-func parseDHCP(b []byte) (*dhcpPacket, error) {
+func parseDHCP(b []byte) (_ *dhcpPacket, err error) {
+	defer recoverInput("dhcp packet", &err)
 	if len(b) < 240 || !bytesEqual(b[236:240], dhcpMagic) {
 		return nil, errors.New("not a DHCP packet")
 	}

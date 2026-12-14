@@ -650,7 +650,7 @@ func startRouterLinks(cfg *Config, keys *keyStore) (*routerLinks, func(), error)
 // startVRFs creates L3VNIs, RIBs and BGP instances. It must
 // run before the default BGP instance starts (it installs the leak hooks).
 // The returned function tears the dataplane down again.
-func (r *Router) startVRFs(ctx context.Context, cfg *Config, errc chan<- error, dp *routerLinks) (func(), error) {
+func (r *Router) startVRFs(ctx context.Context, cfg *Config, sup *supervisor, dp *routerLinks) (func(), error) {
 	if len(cfg.VRFs) == 0 {
 		return func() {}, nil
 	}
@@ -753,10 +753,10 @@ func (r *Router) startVRFs(ctx context.Context, cfg *Config, errc chan<- error, 
 	}
 	for _, v := range m.vrfs {
 		if v.bgp != nil {
-			go func() { errc <- v.bgp.Run(ctx) }()
+			sup.start(ctx, "bgp vrf "+v.name, v.bgp.Run)
 		}
 	}
-	go func() { errc <- m.Run(ctx) }()
+	sup.start(ctx, "vrf route leaking", m.Run)
 	if mpls {
 		go m.watchTransport(ctx, r.mrib.Subscribe())
 	}

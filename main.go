@@ -49,6 +49,7 @@ type Router struct {
 	dns        *DNSServer
 	dnsAddr    []string
 
+	super   *supervisor
 	cfgPath string
 	reload  chan struct{}
 	cfgMu   sync.Mutex // guards cfg once the API is serving (live policy changes swap it)
@@ -92,6 +93,9 @@ func main() {
 		slog.NewTextHandler(logBuffer, &slog.HandlerOptions{Level: level}))))
 
 	rolledBack := false
+	// strict: the configuration being started was just applied, so a component that
+	// fails to start rolls it back. At boot it is retried instead.
+	strict := false
 	for {
 		// A configuration applied from the CLI but not yet saved ("write memory") runs
 		// instead of the file; a restart of the daemon goes back to the file.
@@ -104,11 +108,12 @@ func main() {
 				os.Exit(1)
 			}
 		}
-		reload, err := run(cfg, *cfgPath)
+		reload, err := run(cfg, *cfgPath, strict)
 		if err != nil && fromPending {
 			slog.Error("unsaved configuration failed, going back to the previous one", "err", err)
 			revertPending(err)
 			time.Sleep(time.Second)
+			strict = false // going back to what worked before
 			continue
 		}
 		if err != nil {
@@ -118,6 +123,7 @@ func main() {
 				if b, rerr := os.ReadFile(bak); rerr == nil && os.WriteFile(*cfgPath, b, 0o600) == nil {
 					os.Remove(bak)
 					rolledBack = true
+					strict = false
 					time.Sleep(time.Second)
 					continue
 				}
@@ -128,7 +134,7 @@ func main() {
 		if !reload {
 			return
 		}
-		rolledBack = false
+		rolledBack, strict = false, true
 		slog.Info("reloading configuration")
 		time.Sleep(500 * time.Millisecond) // let listeners close
 	}
@@ -195,7 +201,7 @@ func fileExists(p string) bool {
 
 // run starts the router and blocks until shutdown. reload reports that a new
 // configuration was requested (web UI save or SIGHUP).
-func run(cfg *Config, cfgPath string) (bool, error) {
+func run(cfg *Config, cfgPath string, strict bool) (bool, error) {
 	var fib FIB
 	if *cfg.InstallRoutes {
 		f, err := newFIB()
@@ -217,7 +223,8 @@ func run(cfg *Config, cfgPath string) (bool, error) {
 
 	defer r.mrib.Close()
 
-	errc := make(chan error, 16+2*len(cfg.VRFs))
+	sup := newSupervisor(strict)
+	r.super = sup
 	var err error
 	fail := func(err error) (bool, error) { return false, err }
 	if *cfg.IPForwarding {
@@ -263,7 +270,7 @@ func run(cfg *Config, cfgPath string) (bool, error) {
 	}
 	if needBFD(cfg) {
 		r.bfd = newBFD(cfg.BFD)
-		go func() { errc <- r.bfd.Run(ctx) }()
+		sup.start(ctx, "bfd", r.bfd.Run)
 		for _, sr := range cfg.StaticRoutes {
 			if sr.BFD {
 				watchStaticBFD(r.bfd, r.mrib, sr)
@@ -280,21 +287,25 @@ func run(cfg *Config, cfgPath string) (bool, error) {
 		r.bgp.bfd = r.bfd
 		if cfg.EVPN != nil {
 			dp, err := newEVPNDataplane()
+			if err == nil {
+				r.evpn, err = newEVPN(cfg.EVPN, r.bgp, cfg.routerID, dp)
+			}
 			if err != nil {
-				return fail(fmt.Errorf("evpn dataplane: %w", err))
+				r.evpn = nil
+				if err := sup.unavailable("evpn", fmt.Errorf("evpn: %w", err)); err != nil {
+					return fail(err)
+				}
+			} else {
+				sup.start(ctx, "evpn", r.evpn.Run)
 			}
-			if r.evpn, err = newEVPN(cfg.EVPN, r.bgp, cfg.routerID, dp); err != nil {
-				return fail(err)
-			}
-			go func() { errc <- r.evpn.Run(ctx) }()
 		}
 	}
-	stopMPLS, err := r.startMPLS(ctx, cfg, errc)
+	stopMPLS, err := r.startMPLS(ctx, cfg, sup)
 	if err != nil {
 		return fail(err)
 	}
 	defer func() { cancel(); stopMPLS() }()
-	stopVRFs, err := r.startVRFs(ctx, cfg, errc, dp)
+	stopVRFs, err := r.startVRFs(ctx, cfg, sup, dp)
 	if err != nil {
 		return fail(err)
 	}
@@ -306,40 +317,45 @@ func run(cfg *Config, cfgPath string) (bool, error) {
 		defer func() { cancel(); <-done }()
 	}
 	if r.bgp != nil {
-		go func() { errc <- r.bgp.Run(ctx) }()
+		sup.start(ctx, "bgp", r.bgp.Run)
 	}
 	if cfg.OSPF != nil {
 		if r.ospf, err = newOSPF(cfg.OSPF, cfg.routerID, r.mrib); err != nil {
 			return fail(err)
 		}
 		r.ospf.bfd = r.bfd
-		go func() { errc <- r.ospf.Run(ctx) }()
+		sup.start(ctx, "ospf", r.ospf.Run)
 	}
 	if cfg.OSPF6 != nil {
 		if r.ospf6, err = newOSPF6(cfg.OSPF6, cfg.routerID, r.mrib); err != nil {
 			return fail(err)
 		}
 		r.ospf6.bfd = r.bfd
-		go func() { errc <- r.ospf6.Run(ctx) }()
+		sup.start(ctx, "ospf6", r.ospf6.Run)
 	}
 	if cfg.ISIS != nil && cfg.ISIS.NET != "" {
 		if r.isis, err = newISIS(cfg.ISIS, cfg.routerID, r.mrib); err != nil {
 			return fail(err)
 		}
 		r.isis.bfd = r.bfd
-		go func() { errc <- r.isis.Run(ctx) }()
+		sup.start(ctx, "isis", r.isis.Run)
 	}
 	if cfg.PIM != nil {
 		dp, err := newMrouteDP()
+		if err == nil {
+			if r.pim, err = newPIM(cfg.PIM, cfg.routerID, r.mrib); err != nil {
+				r.pim = nil
+				dp.Close()
+			}
+		}
 		if err != nil {
-			return fail(fmt.Errorf("pim: %w", err))
+			if err := sup.unavailable("pim", fmt.Errorf("pim: %w", err)); err != nil {
+				return fail(err)
+			}
+		} else {
+			r.pim.lookup = r.pimRPF
+			sup.start(ctx, "pim", func(ctx context.Context) error { return r.pim.Run(ctx, dp) })
 		}
-		if r.pim, err = newPIM(cfg.PIM, cfg.routerID, r.mrib); err != nil {
-			dp.Close()
-			return fail(err)
-		}
-		r.pim.lookup = r.pimRPF
-		go func() { errc <- r.pim.Run(ctx, dp) }()
 	}
 	if err := syncFirewall(cfg); err != nil {
 		return fail(fmt.Errorf("firewall: %w", err))
@@ -349,17 +365,24 @@ func run(cfg *Config, cfgPath string) (bool, error) {
 			"port_forwards", len(cfg.Firewall.PortForwards))
 	}
 	if cfg.DHCP6 != nil {
-		r.dhcp6, err = startDH6(cfg.DHCP6)
-		if err != nil {
-			return fail(fmt.Errorf("dhcp6: %w", err))
+		if r.dhcp6, err = startDH6(cfg.DHCP6); err != nil {
+			r.dhcp6 = nil
+			if err := sup.unavailable("dhcp6", fmt.Errorf("dhcp6: %w", err)); err != nil {
+				return fail(err)
+			}
+		} else {
+			defer r.dhcp6.close()
 		}
-		defer r.dhcp6.close()
 	}
 	if cfg.DHCP != nil {
 		if r.dhcp, err = newDHCPServer(cfg.DHCP, cfg.DNS != nil); err != nil {
-			return fail(err)
+			r.dhcp = nil
+			if err := sup.unavailable("dhcp", err); err != nil {
+				return fail(err)
+			}
+		} else {
+			sup.start(ctx, "dhcp", r.dhcp.Run)
 		}
-		go func() { errc <- r.dhcp.Run(ctx) }()
 	}
 	if len(cfg.PPPoE) > 0 {
 		entries, err := cfg.pppSessions()
@@ -368,26 +391,29 @@ func run(cfg *Config, cfgPath string) (bool, error) {
 		}
 		workers, stop, err := startPPPoE(ctx, entries)
 		if err != nil {
-			return false, err
+			if err := sup.unavailable("pppoe", err); err != nil {
+				return fail(err)
+			}
+		} else {
+			r.pppoe = workers
+			defer stop()
 		}
-		r.pppoe = workers
-		defer stop()
 	}
 	if cfg.L2 != nil && cfg.L2.LLDP != nil {
 		r.lldp = newLLDP(cfg)
-		go func() { errc <- r.lldp.Run(ctx) }()
+		sup.start(ctx, "lldp", r.lldp.Run)
 	}
 	if l := cfg.L2; l != nil && l.STP != nil && l.STP.Mode == "rstp" {
 		if h := newRealRSTPHost(switchBridge); h != nil {
 			r.rstp = newRSTP(cfg, h)
-			go func() { errc <- r.rstp.Run(ctx) }()
+			sup.start(ctx, "rstp", r.rstp.Run)
 		}
 	}
 	if err := applySSH(cfg.SSH); err != nil {
 		slog.Warn("ssh server not configured", "proto", "ssh", "err", err)
 	}
 	if md != nil {
-		go func() { errc <- md.run(ctx) }()
+		sup.start(ctx, "mdns", md.run)
 	}
 	if cfg.DNS != nil {
 		r.dns = newDNSServer(cfg.DNS)
@@ -410,7 +436,7 @@ func run(cfg *Config, cfgPath string) (bool, error) {
 		for _, a := range addrs {
 			r.dnsAddr = append(r.dnsAddr, a.String())
 		}
-		go func() { errc <- r.dns.Serve(ctx, addrs) }()
+		sup.start(ctx, "dns", func(ctx context.Context) error { return r.dns.Serve(ctx, addrs) })
 	}
 	if cfg.RA != nil {
 		ra := *cfg.RA // copy: the running config must not show derived settings
@@ -430,9 +456,13 @@ func run(cfg *Config, cfgPath string) (bool, error) {
 			}
 		}
 		if r.ra, err = newRADaemon(&ra); err != nil {
-			return fail(err)
+			r.ra = nil
+			if err := sup.unavailable("ra", err); err != nil {
+				return fail(err)
+			}
+		} else {
+			sup.start(ctx, "ra", r.ra.Run)
 		}
-		go func() { errc <- r.ra.Run(ctx) }()
 	}
 	if cfg.WAN != nil {
 		r.wan = r.newRouterWAN(cfg)
@@ -454,7 +484,7 @@ func run(cfg *Config, cfgPath string) (bool, error) {
 			go func() { defer close(done); _ = r.wan.Run(ctx) }()
 			defer func() { cancel(); <-done }()
 		} else {
-			go func() { errc <- r.wan.Run(ctx) }()
+			sup.start(ctx, "wan", r.wan.Run)
 		}
 	}
 	servers := []*http.Server{{Addr: cfg.API, Handler: withSystemAPI(r.webHandler(nil))}}
@@ -462,16 +492,40 @@ func run(cfg *Config, cfgPath string) (bool, error) {
 		servers = append(servers, &http.Server{Addr: cfg.Web.Listen, Handler: r.webHandler(cfg.Web),
 			ReadHeaderTimeout: 10 * time.Second})
 	}
-	for _, srv := range servers {
-		ln, err := net.Listen("tcp", srv.Addr)
-		if err != nil {
-			return fail(fmt.Errorf("http %s: %w", srv.Addr, err))
+	// The local API is what the CLI and health checks use, so it must listen. The web UI
+	// is retried: its address may appear only later.
+	ln, err := net.Listen("tcp", servers[0].Addr)
+	if err != nil {
+		return fail(fmt.Errorf("http %s: %w", servers[0].Addr, err))
+	}
+	go func() {
+		if err := servers[0].Serve(ln); err != nil && err != http.ErrServerClosed {
+			slog.Warn("http server", "err", err)
 		}
-		go func() {
-			if err := srv.Serve(ln); err != nil && err != http.ErrServerClosed {
-				slog.Warn("http server", "err", err)
+	}()
+	if len(servers) > 1 {
+		web := servers[1]
+		serve := func(ln net.Listener) error {
+			if err := web.Serve(ln); err != nil && err != http.ErrServerClosed {
+				return fmt.Errorf("http %s: %w", web.Addr, err)
 			}
-		}()
+			return nil
+		}
+		first, err := net.Listen("tcp", web.Addr)
+		if err != nil && strict {
+			return fail(fmt.Errorf("http %s: %w", web.Addr, err))
+		}
+		sup.start(ctx, "web", func(context.Context) error {
+			ln := first
+			first = nil
+			if ln == nil {
+				var err error
+				if ln, err = net.Listen("tcp", web.Addr); err != nil {
+					return fmt.Errorf("http %s: %w", web.Addr, err)
+				}
+			}
+			return serve(ln)
+		})
 	}
 	restarting.Store(false)
 	slog.Info("router started", "router_id", cfg.routerID, "api", cfg.API)
@@ -483,10 +537,8 @@ func run(cfg *Config, cfgPath string) (bool, error) {
 		reload = true
 	case <-r.reload:
 		reload = true
-	case err = <-errc:
-		if err != nil {
-			slog.Error("protocol failed", "err", err)
-		}
+	case err = <-sup.fatal:
+		slog.Error("the new configuration did not start", "err", err)
 	}
 	restarting.Store(reload)
 	slog.Info("shutting down")
@@ -564,6 +616,13 @@ func (r *Router) apiHandler() http.Handler {
 		}
 		js(w, all)
 	})
+	mux.HandleFunc("/api/processes", func(w http.ResponseWriter, _ *http.Request) {
+		out := processStatus{Components: []componentStatus{}, RecoveredPanics: recoveredPanics.Load()}
+		if r.super != nil {
+			out.Components = r.super.Status()
+		}
+		js(w, out)
+	})
 	mux.HandleFunc("/api/system", func(w http.ResponseWriter, _ *http.Request) {
 		host, _ := os.Hostname()
 		if r.config().Hostname != "" {
@@ -596,7 +655,7 @@ func (r *Router) apiHandler() http.Handler {
 		js(w, map[string]any{"Hostname": host, "RouterID": r.config().routerID.String(), "Version": version,
 			"GoVersion": runtime.Version(), "Uptime": time.Since(r.started).Round(time.Second).String(),
 			"Protocols": protos, "ASN": asn, "hostname": host, "interface_naming": r.config().InterfaceNaming,
-			"reloading": restarting.Load(), "config_error": lastApplyError()})
+			"reloading": restarting.Load(), "config_error": lastApplyError(), "degraded": r.degraded()})
 	})
 	mux.HandleFunc("/api/config", func(w http.ResponseWriter, _ *http.Request) {
 		c := *r.config()
@@ -818,6 +877,18 @@ func (r *Router) apiHandler() http.Handler {
 		js(w, r.isis.Status())
 	})
 	return mux
+}
+
+type processStatus struct {
+	Components      []componentStatus `json:"components"`
+	RecoveredPanics uint64            `json:"recovered_panics"`
+}
+
+func (r *Router) degraded() []string {
+	if r.super == nil {
+		return []string{}
+	}
+	return r.super.degraded()
 }
 
 // runShow is a minimal non-interactive client for the API (the Cisco-style CLI comes later).
