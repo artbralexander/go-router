@@ -89,6 +89,14 @@ func interfaceParam(help string, children ...*cliNode) *cliNode {
 	return n
 }
 
+// interfaceNameParam is interfaceParam for a place that also takes an address: it matches
+// only what cannot be one.
+func interfaceNameParam(help string, children ...*cliNode) *cliNode {
+	n := param("IFNAME", help, children...)
+	n.interfaceArg = true
+	return n
+}
+
 // Include interfaces configured in a paste before their kernel links exist.
 func interfaceBlocks(tree []*cfgLine) map[string]bool {
 	names := map[string]bool{}

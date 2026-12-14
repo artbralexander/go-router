@@ -41,19 +41,23 @@ func validateGRE(c *Config) error {
 		if !greName.MatchString(ic.Name) || managedRE.MatchString(ic.Name) || ic.Name == "gre0" || c.L2.port(ic.Name) != nil {
 			return fmt.Errorf("interface %s: GRE needs a dedicated routed interface name", ic.Name)
 		}
-		for _, s := range []string{g.Source, g.Destination} {
+		source, err := tunnelSource(c.Interfaces, g.Source)
+		if err != nil {
+			return fmt.Errorf("interface %s: %w", ic.Name, err)
+		}
+		for _, s := range []string{source, g.Destination} {
 			a, err := netip.ParseAddr(s)
 			if err != nil || !a.Is4() || !a.IsGlobalUnicast() && !a.IsLinkLocalUnicast() {
 				return fmt.Errorf("interface %s: expected unicast GRE IPv4 endpoint, got %q", ic.Name, s)
 			}
 		}
-		if g.Source == g.Destination {
+		if source == g.Destination {
 			return fmt.Errorf("interface %s: GRE endpoints must differ", ic.Name)
 		}
 		if g.TTL < 0 || g.TTL > 255 {
 			return fmt.Errorf("interface %s: invalid GRE TTL", ic.Name)
 		}
-		id := tunnel{local: g.Source, remote: g.Destination}
+		id := tunnel{local: source, remote: g.Destination}
 		maxMTU := 65535 - 24
 		if g.Key != nil {
 			id.key = *g.Key
@@ -90,7 +94,8 @@ func greGrammar() *cliNode {
 	return kw("tunnel", "Point-to-point tunnel",
 		kw("mode", "Encapsulation", kw("gre", "Generic Routing Encapsulation", kw("ip", "IPv4 transport").set(apply(func(*GREConfig, string) {})))),
 		kw("vrf", "Outer routing table", param("WORD", "Transport VRF").set(apply(func(g *GREConfig, s string) { g.VRF = s }))),
-		kw("source", "Outer source", param("A.B.C.D", "Local address").set(apply(func(g *GREConfig, s string) { g.Source = s }))),
+		kw("source", "Outer source", param("A.B.C.D", "Local address").set(apply(func(g *GREConfig, s string) { g.Source = s })),
+			interfaceNameParam("Interface whose address is used").set(apply(func(g *GREConfig, s string) { g.Source = s }))),
 		kw("destination", "Outer destination", param("A.B.C.D", "Remote address").set(apply(func(g *GREConfig, s string) { g.Destination = s }))),
 		kw("ttl", "Outer TTL", param("<1-255>", "Hop limit").set(apply(func(g *GREConfig, s string) { g.TTL = atoi(s) }))),
 		kw("mtu", "Tunnel MTU", param("<68-65511>", "Inner packet bytes").set(apply(func(g *GREConfig, s string) { g.MTU = atoi(s) }))),
@@ -168,6 +173,10 @@ func startGRE(interfaces []InterfaceConf, run l2Runner) (func(), error) {
 	}
 	for _, ic := range tunnels {
 		g := *ic.GRE
+		if g.Source, err = tunnelSource(interfaces, g.Source); err != nil {
+			stop()
+			return nil, err
+		}
 		if g.MTU == 0 {
 			g.MTU = ic.MTU
 		}

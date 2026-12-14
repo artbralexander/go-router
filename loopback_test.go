@@ -22,11 +22,7 @@ func TestLoopbackNames(t *testing.T) {
 }
 
 func TestLoopbackConfig(t *testing.T) {
-	c, err := parseIOS("router-id 1.1.1.1\nvrf definition red\ninterface lo0\ninterface loopback 1\n")
-	if err == nil {
-		t.Fatalf("a spaced name was accepted: %+v", c.Interfaces)
-	}
-	c, err = parseIOS("router-id 1.1.1.1\nvrf definition red\ninterface lo0\ninterface loopback1\n vrf forwarding red\n ip address 10.9.0.1 255.255.255.255\n")
+	c, err := parseIOS("router-id 1.1.1.1\nvrf definition red\ninterface lo0\ninterface loopback 1\n vrf forwarding red\n ip address 10.9.0.1 255.255.255.255\n")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,7 +108,7 @@ func TestCLILoopbackInVRF(t *testing.T) {
 
 	e.mustApply(t, "interface lo0", "end")
 	wantLines(t, e.r.runningIOS(), "interface Loopback0")
-	e.mustApply(t, "interface loopback0", "vrf forwarding red", "ip address 10.9.0.1 255.255.255.255", "end")
+	e.mustApply(t, "int loopback 0", "vrf forwarding red", "ip address 10.9.0.1 255.255.255.255", "end")
 	run := e.r.runningIOS()
 	if strings.Count(run, "interface Loopback0") != 1 {
 		t.Fatalf("spellings made two blocks:\n%s", run)

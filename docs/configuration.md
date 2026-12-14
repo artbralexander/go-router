@@ -93,8 +93,30 @@ interface Loopback1                 ! in VRF red
   only the devices it marked this way. A dummy device with the same name that something
   else created is used as it is.
 - Linux's own `lo` is still there as `interface lo`. It cannot join a VRF.
-- `neighbor ... update-source` and `tunnel source` still take an address, not a loopback
-  name (`update-source Loopback0` is only for the [WireGuard mesh](#wireguard-mesh)).
+- `interface loopback 0`, with a space, is accepted as well.
+
+#### Using an interface as a source address
+
+`neighbor ... update-source` and `tunnel source` take an address or an interface name, as
+on IOS. A loopback is the usual choice for iBGP:
+
+```
+router bgp 65000
+ neighbor 10.255.0.2 remote-as 65000
+ neighbor 10.255.0.2 update-source Loopback0
+!
+interface Tunnel1
+ tunnel source Loopback0
+ tunnel destination 192.0.2.2
+```
+
+| Command | Address used | If there is none |
+|---|---|---|
+| `update-source NAME` | The interface's first address of the neighbor's family, looked up on each connection attempt | The session stays down, and the neighbor's last error says `update-source: NAME has no IPv4 address`. No other source is used |
+| `tunnel source NAME` | The first IPv4 `ip address` in that interface's configuration | The configuration is rejected. An address from DHCP or set outside the router does not count |
+
+A mesh neighbor (`transport overlay`) with `update-source Loopback0` uses the site ID, as
+before.
 
 ### MTU and jumbo frames
 
@@ -322,7 +344,7 @@ router bgp 65001
  neighbor 10.91.1.3 remote-as external|internal  ! any AS but ours (learned from the OPEN) | ours
  neighbor 10.91.1.3 description TEXT
  neighbor 10.91.1.3 port N
- neighbor 10.91.1.3 update-source A.B.C.D
+ neighbor 10.91.1.3 update-source A.B.C.D|INTERFACE
  neighbor 10.91.1.3 transport connection-mode passive
  neighbor 10.91.1.3 next-hop-self
  neighbor 10.91.1.3 next-hop-ipv6 X:X::X     ! IPv6 next hop over an IPv4 session

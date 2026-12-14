@@ -27,6 +27,8 @@ var (
 	ciscoPoRE   = regexp.MustCompile(`(?i)\b(?:port-channel|po)(\d+)(\.\d+)?\b`)
 	ciscoVlanRE = regexp.MustCompile(`(?i)\bvlan(\d+)\b`)
 	ciscoLoRE   = regexp.MustCompile(`(?i)\b(?:loopback|lo)(\d+)\b`)
+	// IOS also takes "interface loopback 0", where a name is expected
+	spacedLoRE  = regexp.MustCompile(`(?i)\b((?:int[a-z]*|update-source|source) +)loopback +(\d+)\b`)
 	linuxEthRE  = regexp.MustCompile(`\beth(\d+)(\.\d+)?\b`)
 	linuxPoRE   = regexp.MustCompile(`\bpo(\d+)(\.\d+)?\b`)
 	linuxVlanRE = regexp.MustCompile(`\bvlan(\d+)\b`)
@@ -36,6 +38,8 @@ var (
 	// a subinterface: parent device, dot, VLAN id
 	subIfaceRE = regexp.MustCompile(`^([a-z][a-z0-9_-]*[0-9])\.([0-9]{1,4})$`)
 )
+
+func joinLoopback(line string) string { return spacedLoRE.ReplaceAllString(line, "${1}Loopback$2") }
 
 // linuxName turns any accepted spelling of an interface name into the kernel's.
 func linuxName(s string) string {
@@ -74,7 +78,7 @@ func mapIfaceText(text string, f func(string) string) string {
 			strings.HasPrefix(strings.TrimSpace(l), "public-key ") {
 			continue
 		}
-		lines[i] = f(head) + tail
+		lines[i] = f(joinLoopback(head)) + tail
 	}
 	return strings.Join(lines, "\n")
 }

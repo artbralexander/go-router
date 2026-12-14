@@ -329,7 +329,7 @@ func (s *cfgSession) respell() {
 
 // nameLine spells the interface names in a typed line the way the router shows them.
 func (c *cliCtx) nameLine(line string) string {
-	words := strings.Split(line, " ")
+	words := strings.Split(joinLoopback(line), " ")
 	for i, w := range words {
 		// file names and URLs are not interface names, whatever they contain
 		if !looksLikeWGKey(w) && !strings.Contains(w, "://") && !strings.HasPrefix(w, "/") && !strings.HasPrefix(w, "flash:") &&
