@@ -516,8 +516,8 @@ interface eth1
 In JSON this is the `mpls` object: `interfaces`, `router_id`, `transport_address`,
 `label_min`, `label_max`, `hello_interval`, `hello_holdtime`, `targeted_holdtime`,
 `holdtime`, `explicit_null`, `host_routes_only`, `no_propagate_ttl`, `accept_targeted`, and
-`neighbors` (each `address`, `targeted`, `password`). Changing any of these restarts the
-router in-process. [mpls.md](mpls.md) explains the behaviour.
+`neighbors` (each `address`, `targeted`, `password`). Changing any of these restarts MPLS
+and LDP only; other protocols keep running. [mpls.md](mpls.md) explains the behaviour.
 
 ## OSPF
 

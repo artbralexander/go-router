@@ -26,15 +26,16 @@ document explains how its parts fit together; the per-file code map is in
    EVPN ◄─► BGP (l2vpn evpn) ─► bridge / VXLAN / FDB over netlink
 ```
 
-- **Startup.** `main` loads the configuration and calls `run()`, which builds everything
-  and blocks. After Layer 2 setup, `startRouterLinks` creates all VRF devices
-  before GRE so a tunnel can reference any transport VRF. It attaches interfaces
-  and assigns addresses before the connected route scans start. `startVRFs`
-  builds the per-VRF routing instances. The WAN uses its interface's RIB.
-  PPP links appear later, so pppd attaches them before address negotiation.
-- **Restart.** A non-policy configuration change makes `run()` return with "reload";
-  `main` then loads the new file and calls `run()` again. If `run()` fails, `main` falls
-  back to `<config>.bak` once.
+- **Startup.** `main` loads the configuration and calls `run()`, which builds the router
+  through the reconciler and blocks. The router is a list of units in dependency order
+  ([units.go](../units.go)): kernel links (Layer 2, loopbacks, VRF devices, tunnels), then
+  interface addresses, the RIB and the protocols, then the services. Startup walks the
+  list from nothing. The WAN uses its interface's RIB. PPP links appear later, so pppd
+  attaches them before address negotiation.
+- **Changes.** A new configuration is compared unit by unit, and only the units that
+  differ are stopped, started, restarted or updated; a failure reconciles back to the
+  previous configuration. `run()` returns to reload only for the API address and
+  `install_routes`. See [reconfiguration.md](reconfiguration.md).
 - **Concurrency.** Each protocol runs in its own goroutines and reports errors on a shared
   channel. Shutdown cancels one context.
 
