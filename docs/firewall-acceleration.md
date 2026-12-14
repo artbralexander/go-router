@@ -148,6 +148,7 @@ An interface is excluded from the flowtable, with the reason, when:
 | Reason | Why |
 |---|---|
 | It is in a VRF | Routed packets carry the VRF device as their interface, and a flowtable cannot hold a VRF device. VRF traffic is never offloaded. The other backends work in VRFs. |
+| It has an outbound access list (`ip access-group ... out`, `ipv6 traffic-filter ... out`) | Outbound lists run in `postrouting`, after source NAT and after the forward hook where connections are offloaded. After a change flushes the flowtable, the next packet of a connection would be offloaded first and denied by the new list only afterwards, and its later packets would skip the list. Use inbound lists on members. |
 | One of its access lists has a `log` entry | Offloaded packets would not be logged. |
 | One of its access lists has an `established` entry | Offloaded packets would not have their TCP flags checked. |
 | The device does not exist | A flowtable can only name existing devices. The router adds the interface as soon as it appears. |
@@ -156,7 +157,10 @@ Why the remaining access-list entries are safe to offload:
 
 - An entry matches on addresses, protocol, ports and ICMP type. These are the same for
   every packet of a TCP or UDP connection.
-- A connection is offloaded only after packets in both directions have passed every list
+- Inbound lists run in the `raw` hook, before the forward hook that offloads. A packet
+  that reaches `flow add` has passed the inbound list of its interface, under the policy
+  in force at that moment.
+- A connection is offloaded only after packets in both directions have passed the lists
   on their way.
 - Without `log` and `established`, the later packets of that connection would get the
   same verdict. The flowtable skips checks whose answer is already known.

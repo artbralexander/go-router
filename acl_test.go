@@ -127,7 +127,9 @@ func TestACLNftables(t *testing.T) {
 	old := fwLinkPresent
 	fwLinkPresent = func(n string) bool { return n != "eth9" }
 	defer func() { fwLinkPresent = old }()
-	c := aclConfig(t, aclIOS+"interface eth9\n firewall acceleration flowtable\n")
+	// the outbound list on eth2, outside the flowtable (see TestACLFlowtableOutboundExcluded)
+	text := strings.Replace(aclIOS, " ip access-group 101 out\n", "", 1)
+	c := aclConfig(t, text+"interface eth2\n ip access-group 101 out\ninterface eth9\n firewall acceleration flowtable\n")
 	s, pol, err := compileRouterFirewallOpts(c, fwCompileOpts{})
 	if err != nil {
 		t.Fatal(err)
@@ -136,7 +138,7 @@ func TestACLNftables(t *testing.T) {
 		"  chain acl_in {", "    type filter hook prerouting priority raw; policy accept;",
 		`    iifname "eth0" meta nfproto ipv4 jump acl0`, `    iifname "eth0" meta nfproto ipv6 jump acl1`,
 		"  chain acl_out {", "    type filter hook postrouting priority srcnat + 10; policy accept;",
-		`    oifname "eth1" meta nfproto ipv4 jump acl2`,
+		`    oifname "eth2" meta nfproto ipv4 jump acl2`,
 		`    ip daddr 192.0.2.10 tcp dport 443 counter accept comment "ip WAN-IN #1"`,
 		`    ip saddr 198.51.100.0/24 tcp dport 1000-2000 tcp flags & (ack | rst) != 0 counter accept comment "ip WAN-IN #2"`,
 		`    udp sport 53 log prefix "acl WAN-IN deny: " counter drop comment "ip WAN-IN #3"`,
@@ -189,6 +191,29 @@ func TestACLNftables(t *testing.T) {
 	}
 	if strip(s) != plain {
 		t.Errorf("acceleration changed the policy:\n%s\n---\n%s", strip(s), plain)
+	}
+}
+
+// An outbound list runs after the forward hook that offloads connections: after a
+// change, a connection could be offloaded by a packet the new list then drops, and
+// its later packets would skip the list. Such interfaces stay out of the flowtable.
+func TestACLFlowtableOutboundExcluded(t *testing.T) {
+	c := aclConfig(t, aclIOS)
+	_, pol, err := compileRouterFirewallOpts(c, fwCompileOpts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slices.Contains(pol.Accel.FTMembers, "eth1") {
+		t.Errorf("eth1 has an outbound list but is a member: %v", pol.Accel.FTMembers)
+	}
+	found := false
+	for _, e := range pol.Accel.Excluded {
+		if e.Interface == "eth1" && e.Backend == "flowtable" && strings.Contains(e.Reason, "outbound access list 101") {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("no reason for eth1: %+v", pol.Accel.Excluded)
 	}
 }
 

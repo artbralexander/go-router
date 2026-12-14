@@ -150,6 +150,13 @@ func ftIneligible(iface string, p *fwPolicy, vrfOf func(string) string, enabled 
 		if b.Iface != iface || b.Prog == nil {
 			continue
 		}
+		if b.Out {
+			// The outbound list runs in postrouting, after the forward hook where
+			// connections are offloaded. Once a change flushes the flowtable, the next
+			// packet of a connection would be offloaded in forward and only then denied
+			// by the new list, and its successors would skip the list.
+			return fmt.Sprintf("outbound access list %s: it runs after the point where connections are offloaded, so a changed list could be bypassed", b.List)
+		}
 		for _, r := range b.Prog.Rules {
 			switch {
 			case r.Log:
@@ -212,9 +219,9 @@ func nftFlowtable(devs []string, plan *accelPlan, opts fwCompileOpts, w func(str
 
 // nftFlowOffload is the forward-chain rule that offloads a connection. It comes
 // before "ct state established,related accept": a packet reaching it has passed
-// the inbound list of its interface and will pass the outbound one, and both
-// lists of a member decide on addresses, protocol and ports alone, which do not
-// change within a connection. TCP connections are offloaded once established
+// the inbound list of its interface (in the raw hook, before forward). Members
+// have no outbound list (ftIneligible), and their inbound lists decide on
+// addresses, protocol and ports alone, which do not change within a connection. TCP connections are offloaded once established
 // (the kernel skips SYN, FIN and RST), UDP ones on their first reply.
 func nftFlowOffload(devs []string) (string, error) {
 	if len(devs) == 0 {
