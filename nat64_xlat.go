@@ -412,6 +412,10 @@ func clampMSS(tcp []byte, mss uint16) {
 // from6 translates a packet read from the device that the kernel routed to the
 // prefix. It returns the IPv4 packet, written into out, or nil to drop it.
 func (x *nat64Xlat) from6(p, out []byte) []byte {
+	// the kernel's own neighbor discovery and MLD on the device: not traffic
+	if len(p) >= 40 && (p[24] == 0xff || p[8] == 0xfe && p[9]&0xc0 == 0x80) {
+		return nil
+	}
 	x.stats.in6.Add(1)
 	r := x.xlat6(x.snap.Load(), p, out, false)
 	if r == nil {

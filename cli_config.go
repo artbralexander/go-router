@@ -586,6 +586,9 @@ func (c *cliCtx) showRA() error {
 		for _, d := range r.RDNSS {
 			fmt.Fprintf(c.out, "  dns server %s\n", d)
 		}
+		if r.NAT64 != "" {
+			fmt.Fprintf(c.out, "  nat64 prefix %s\n", r.NAT64)
+		}
 	}
 	return nil
 }

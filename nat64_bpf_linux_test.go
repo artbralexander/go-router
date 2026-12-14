@@ -9,6 +9,7 @@ package main
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"math/rand"
 	"net/netip"
 	"os"
@@ -314,6 +315,9 @@ func TestBPFProgramLoadErrorShowsVerifierLog(t *testing.T) {
 
 	code, _ := a.assemble()
 	_, err := bpfProgNew(bpfProgSchedCl, code, "bad")
+	if errors.Is(err, syscall.EPERM) {
+		t.Skip("no permission to load eBPF programs here")
+	}
 	if err == nil || !strings.Contains(err.Error(), "R0 !read_ok") {
 		t.Fatalf("err = %v", err)
 	}

@@ -42,6 +42,7 @@ func nat64IfGrammar() *cliNode {
 		kw("enable", "Translate between IPv6 and IPv4 on this interface").set(func(b *iosB, _ []string) error {
 			n := b.nat64()
 			n.Interfaces = appendUnique(n.Interfaces, b.iface)
+			slices.Sort(n.Interfaces) // as the interfaces are rendered
 			return nil
 		}))
 }

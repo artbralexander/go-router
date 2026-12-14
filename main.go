@@ -703,6 +703,7 @@ func (r *Router) apiHandler() http.Handler {
 	mux.HandleFunc("/api/wgmesh/status", func(w http.ResponseWriter, _ *http.Request) {
 		js(w, localMeshStatus(r.config(), keyStoreFor(r.cfgPath), time.Now(), meshInterfaceAddresses))
 	})
+	mux.HandleFunc("/api/nat64", func(w http.ResponseWriter, _ *http.Request) { js(w, nat64Status()) })
 	mux.HandleFunc("/api/pppoe", func(w http.ResponseWriter, _ *http.Request) { js(w, pppoeStatus(r.pppoe)) })
 	mux.HandleFunc("/api/lldp", func(w http.ResponseWriter, _ *http.Request) {
 		if r.lldp == nil {

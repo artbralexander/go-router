@@ -1058,6 +1058,14 @@ func buildIOSGrammar() map[string]*cliNode {
 								r.RDNSS = appendUnique(r.RDNSS, t[5])
 							})).many())),
 					kw("no-default-route", "Advertise router lifetime 0 (not a default router)").set(raSet(func(r *RAIfaceConf, _ []string) { r.NoDefault = true })),
+					kw("nat64-prefix", "Advertise a NAT64 prefix (PREF64, RFC 8781)",
+						param("X:X::X/M", "NAT64 prefix of length 32, 40, 48, 56, 64 or 96").set(func(b *iosB, t []string) error {
+							p, err := parsePREF64(t[4])
+							if err != nil {
+								return err
+							}
+							return raSet(func(r *RAIfaceConf, _ []string) { r.NAT64Prefix = p.String() })(b, t)
+						})),
 				).set(raSet(func(*RAIfaceConf, []string) {})),
 				kw("prefix", "Advertise an on-link SLAAC prefix",
 					param("X:X::X/M", "IPv6 prefix").set(raSet(func(r *RAIfaceConf, t []string) {
@@ -2595,6 +2603,9 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 			}
 			if r.NoDefault {
 				add(ref, "ipv6 nd ra no-default-route")
+			}
+			if r.NAT64Prefix != "" {
+				add(ref, "ipv6 nd ra nat64-prefix "+r.NAT64Prefix)
 			}
 			for _, p := range r.Prefixes {
 				add(ref, "ipv6 nd prefix "+p)

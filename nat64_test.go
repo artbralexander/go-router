@@ -948,3 +948,20 @@ func TestNAT64Counters(t *testing.T) {
 		t.Errorf("in6 %d out4 %d in4 %d out6 %d dropped %d", c.in6.Load(), c.out4.Load(), c.in4.Load(), c.out6.Load(), c.dropped.Load())
 	}
 }
+
+func TestNAT64IgnoresDeviceHousekeeping(t *testing.T) {
+	x := testXlat()
+	ll := netip.MustParseAddr("fe80::1")
+	for _, p := range [][]byte{
+		mk6(ll, netip.MustParseAddr("ff02::16"), pICMP6, 1, 0, icmpMsg(143, 0, 0, nil)),
+		mk6(ll, netip.MustParseAddr("ff02::2"), pICMP6, 255, 0, icmpMsg(133, 0, 0, nil)),
+		mk6(ll, srv6, pUDP, 64, 0, udpDgram(1, 2, nil)),
+	} {
+		if !dropped(x, p, true) {
+			t.Error("translated")
+		}
+	}
+	if x.stats.in6.Load() != 0 || x.stats.dropped.Load() != 0 {
+		t.Errorf("counted: in %d dropped %d", x.stats.in6.Load(), x.stats.dropped.Load())
+	}
+}
