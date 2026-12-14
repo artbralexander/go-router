@@ -23,6 +23,16 @@ cd ../bgprouter-<feature>                                     # work, test and c
 - Merge into `main` only when the checks pass and the user wants it.
 - Always run `git push origin main` after merging into `main` or committing directly
   to `main`. No separate push request is needed. Verify that the push succeeded.
+- **After every merge into `main`, rebuild the VM image from `main` and boot-test it.**
+  This step is required: the Hyper-V and QEMU images must never lag the code. Build in a
+  private daemon named after the main checkout, as in
+  [the VM image commands](#give-each-worktree-its-own-test-environment), but from the
+  `main` checkout and with `VERSION` set, because the source copy has no `.git`:
+  `VERSION=<version>-$(git rev-parse --short HEAD)-$(date +%Y%m%d%H%M)`. Copy
+  `vm/out/` back to the host. Then boot `vm/out/bgprouter.raw` under QEMU: log in on the
+  serial console (`linux` / `bgprouter`) and check that `rc-service bgprouter status`
+  says started and that `bgprouter cli -c "show version"` shows the merged commit.
+  `lab/wgmesh/vm-boot.sh` shows how to drive QEMU with `expect` in a container.
 - When the branch is merged, remove it: `git worktree remove ../bgprouter-<feature>` and
   `git branch -d <feature>`.
 - Do not touch another agent's worktree or branch.
@@ -59,9 +69,11 @@ git ls-files -co --exclude-standard -z | tar --null -T - -c | docker exec -i $la
 # --force-recreate: running containers still hold the config files of the previous copy
 docker exec -w $src $lab sh -c 'docker compose up -d --build --force-recreate && bash lab/verify.sh'
 
-# VM image, when needed
-# build the lab image first: vm/build.sh reuses an existing one, even if it is stale
-docker exec -w $src $lab sh -c 'docker compose build && bash vm/build.sh'
+# VM image: when needed on a branch, and always after a merge into main (see above)
+# build the lab image first: vm/build.sh reuses an existing one, even if it is stale.
+# The copy has no .git, so pass VERSION or the image loses its commit.
+ver="$(sed -n 's/^var version = "\(.*\)"$/\1/p' main.go)-$(git rev-parse --short HEAD)-$(date +%Y%m%d%H%M)"
+docker exec -w $src $lab sh -c "docker compose build && VERSION=$ver bash vm/build.sh"
 mkdir -p vm/out && docker cp $lab:$src/vm/out/. vm/out/
 
 # when the branch is merged
