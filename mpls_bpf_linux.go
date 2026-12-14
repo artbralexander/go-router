@@ -259,20 +259,37 @@ func (b *bpfMPLS) attach(st *mplsIfRT) error {
 		return fmt.Errorf("not an Ethernet device (type %s): Linux forwards its MPLS packets", t)
 	}
 	ttl := b.plan.PropagateTTL
+	// A veth peer hands over packets whose checksum is left to offload
+	// (CHECKSUM_PARTIAL). Native XDP turns them into bare frames and a redirect
+	// loses that state, so TCP through the router would arrive with bad checksums.
+	// Physical NICs never receive such packets.
+	veth := false
+	if a, err := linkAttrs(st.index); err == nil {
+		veth = attrKind(a) == "veth"
+	}
 	var modes []string
 	switch st.plan.Backend {
 	case mplsBackendTC:
 		modes = []string{"tc"}
 	case mplsBackendHybrid:
 		modes = []string{"xdp-native", "tc"}
+		if veth {
+			modes = []string{"tc"}
+		}
 	default:
 		switch st.plan.XDPMode {
 		case "native":
 			modes = []string{"xdp-native"}
+			if veth && st.mode != "xdp-native" {
+				b.logf("%s: native XDP on veth: packets the peer sends with checksum offload leave with bad checksums; turn off its tx checksumming (ethtool -K PEER tx off) or use xdp-mode auto", st.plan.Iface)
+			}
 		case "generic":
 			modes = []string{"xdp-generic"}
 		default:
 			modes = []string{"xdp-native", "xdp-generic"}
+			if veth {
+				modes = []string{"xdp-generic"}
+			}
 		}
 	}
 	var errs []error

@@ -304,6 +304,10 @@ func (b *benchRig) sinkFor(dev int, tsOff int) {
 // install puts the LFIB for an operation in place (through the kernel and the map,
 // as LDP does), timing each update.
 func (b *benchRig) install(op string, n int, depthOut int) {
+	b.installAs(b.f.backend, op, n, depthOut)
+}
+
+func (b *benchRig) installAs(name, op string, n int, depthOut int) {
 	key := fmt.Sprintf("%s/%d/%d", op, n, depthOut)
 	if b.installed == key {
 		return
@@ -331,7 +335,7 @@ func (b *benchRig) install(op string, n int, depthOut int) {
 	b.installed = key
 	sort.Slice(lat, func(i, j int) bool { return lat[i] < lat[j] })
 	st := b.f.Status(false)
-	b.upd = append(b.upd, fmt.Sprintf("| %s | %s | %d | %.1f | %.1f | %.1f | %d |", b.f.backend, op, n,
+	b.upd = append(b.upd, fmt.Sprintf("| %s | %s | %d | %.1f | %.1f | %.1f | %d |", name, op, n,
 		float64(all.Microseconds())/1000, us(lat[len(lat)/2]), us(lat[len(lat)*99/100]), st.MapMemory))
 }
 
@@ -591,7 +595,7 @@ func benchEnv() string {
 	fmt.Fprintf(&s, "- CPU: %s, %d CPUs online\n", sh("grep -m1 'model name' /proc/cpuinfo | cut -d: -f2"), runtime.NumCPU())
 	fmt.Fprintf(&s, "- virtualisation: %s\n", sh("cat /sys/class/dmi/id/product_name 2>/dev/null; grep -m1 -o hypervisor /proc/cpuinfo"))
 	fmt.Fprintf(&s, "- devices: veth (driver `%s`), GRO on d0, s1 and s3; MTU 1500\n", sh("ethtool -i d0 2>/dev/null | head -1 | cut -d' ' -f2"))
-	fmt.Fprintf(&s, "- BPF JIT: %s, MPLS in the kernel: %v\n", sh("cat /proc/sys/net/core/bpf_jit_enable"), mplsAvailable())
+	fmt.Fprintf(&s, "- BPF JIT: %s, MPLS in the kernel: %v\n", sh("cat /proc/sys/net/core/bpf_jit_enable 2>/dev/null || echo 'always on (no sysctl)'"), mplsAvailable())
 	return s.String()
 }
 
@@ -711,7 +715,7 @@ func TestMPLSBench(t *testing.T) {
 		b.backend(be, true)
 		b.installed = ""
 		ms0 := readMeminfo()
-		b.install("swap", 10000, 1)
+		b.installAs(be, "swap", 10000, 1)
 		ms1 := readMeminfo()
 		b.upd[len(b.upd)-1] += fmt.Sprintf(" %d |", (ms1["Slab"]-ms0["Slab"])*1024)
 	}

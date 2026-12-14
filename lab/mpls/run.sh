@@ -4,7 +4,9 @@
 # inside it. Run from Git Bash: bash lab/mpls/run.sh
 #   --shell        instead boot the image with SSH on the container's port 22 for debugging
 #   --keep         reuse the image built by the previous run
-#   --backend B    run with "mpls forwarding backend B" (linux, ebpf-tc, ebpf-xdp, hybrid)
+#   --backend B    run with "mpls forwarding backend B" (linux, ebpf-tc, ebpf-xdp, hybrid), or
+#                  ebpf-xdp-native: ebpf-xdp with xdp-mode native and the peers' tx checksum
+#                  offload off
 #   --bench        instead run the dataplane equivalence tests and the benchmark of the
 #                  MPLS backends (bench-vm.sh) on 4 vCPUs; the report goes to
 #                  vm/stage/mpls/bench.md
@@ -21,7 +23,7 @@ while [ $# -gt 0 ]; do
     --keep) keep=1 ;;
     --backend) backend=$2; shift ;;
     --bench) mode=bench ;;
-    *) echo "usage: run.sh [--shell] [--keep] [--backend linux|ebpf-tc|ebpf-xdp|hybrid] [--bench]" >&2; exit 2 ;;
+    *) echo "usage: run.sh [--shell] [--keep] [--backend linux|ebpf-tc|ebpf-xdp|ebpf-xdp-native|hybrid] [--bench]" >&2; exit 2 ;;
   esac
   shift
 done

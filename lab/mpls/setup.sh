@@ -87,5 +87,16 @@ for x in "p1 to-pe1" "p2 to-pe1" "pe3 to-pe1" "h1 eth0"; do
 done
 cp /mnt/pe1.cfg /tmp/pe1.cfg
 BACKEND=$(cat /mnt/backend 2>/dev/null || echo linux)
-[ "$BACKEND" = linux ] || { echo "mpls forwarding backend $BACKEND"; cat /mnt/pe1.cfg; } > /tmp/pe1.cfg
+case $BACKEND in
+linux) ;;
+ebpf-xdp-native)
+  # native XDP on veth: the peers must not leave checksums to offload, or TCP
+  # redirected by XDP arrives with bad checksums (see docs/mpls-ebpf.md)
+  for x in "p1 to-pe1" "p2 to-pe1" "pe3 to-pe1"; do
+    set -- $x
+    ip netns exec $1 ethtool -K $2 tx off >/dev/null 2>&1 || echo "ethtool: cannot turn off tx checksumming on $1 $2"
+  done
+  { echo "mpls forwarding backend ebpf-xdp"; echo "mpls forwarding xdp-mode native"; cat /mnt/pe1.cfg; } > /tmp/pe1.cfg ;;
+*) { echo "mpls forwarding backend $BACKEND"; cat /mnt/pe1.cfg; } > /tmp/pe1.cfg ;;
+esac
 bgprouter -config /tmp/pe1.cfg >>/var/log/pe1.log 2>&1 </dev/null &
