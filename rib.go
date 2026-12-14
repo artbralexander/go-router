@@ -219,6 +219,19 @@ func (m *MainRIB) Set(r *Route) {
 	}
 }
 
+// Reassert writes the installed static interface route of p again: the kernel
+// drops such routes when the link goes down, without a notification we read.
+func (m *MainRIB) Reassert(p netip.Prefix) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if e := m.table[p]; e != nil && e.inst != nil && e.inst.Proto == "static" && e.inst.Ifindex != 0 && m.fib != nil {
+		if err := m.fib.Replace(e.inst); err != nil {
+			m.logFIB(p, e.inst, err)
+			e.inst = nil
+		}
+	}
+}
+
 // Delete removes the route of proto for prefix.
 func (m *MainRIB) Delete(proto string, p netip.Prefix) {
 	m.mu.Lock()
@@ -323,7 +336,7 @@ func (m *MainRIB) syncFIB(e *ribEntry, p netip.Prefix, best *Route) {
 		if want.Ifindex == 0 || m.wgIndex != want.Ifindex || !want.wgPeer.IsValid() || m.wgAllowed[p] != want.wgPeer {
 			want = nil
 		}
-	} else if want != nil && (want.Proto == "connected" || !want.NextHop.IsValid()) {
+	} else if want != nil && (want.Proto == "connected" || !want.NextHop.IsValid() && !(want.Proto == "static" && want.Ifindex != 0)) {
 		want = nil
 	}
 	if want != nil && want.needsResolve() {
@@ -558,7 +571,10 @@ func (m *MainRIB) resolveHop(a netip.Addr, depth int) resolved {
 			default:
 				out.fec = r.Prefix
 				for _, pa := range r.paths() {
-					if pa.Addr.IsValid() && pa.Ifindex == 0 && !pa.Addr.IsLinkLocalUnicast() {
+					if r.Proto == "static" && !pa.Addr.IsValid() && pa.Ifindex != 0 {
+						// a destination routed to an interface is itself the neighbor there
+						out.paths = append(out.paths, PathNH{Addr: a, Ifindex: pa.Ifindex})
+					} else if pa.Addr.IsValid() && pa.Ifindex == 0 && !pa.Addr.IsLinkLocalUnicast() {
 						sub := m.resolveHop(pa.Addr, depth+1)
 						if !sub.ok {
 							continue

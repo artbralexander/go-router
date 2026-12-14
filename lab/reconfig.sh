@@ -226,6 +226,10 @@ change "static route through WireGuard" "ip route 10.61.0.0 255.255.255.0 10.78.
 change "WireGuard interface updated (port)" "interface wg7" "wireguard listen-port 51998"
 check "the updated device kept its address and route" kept wg7 10.78.0.1 10.61.0.0/24
 change "static route through WireGuard removed" "no ip route 10.61.0.0 255.255.255.0 10.78.0.2"
+change "static route out of an interface" "ip route 10.62.0.0 255.255.255.0 wg7"
+check "interface route is in the kernel" sh -c 'docker exec go-router ip route | grep -q "^10.62.0.0/24 dev wg7"'
+change "static route out of an interface removed" "no ip route 10.62.0.0 255.255.255.0 wg7"
+check "interface route left the kernel" sh -c '! docker exec go-router ip route | grep -q "^10.62.0.0/24"'
 change "WireGuard interface removed" "no interface wg7"
 check "wg7 is gone" sh -c '! docker exec go-router ip link show wg7'
 

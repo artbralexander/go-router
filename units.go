@@ -20,19 +20,20 @@ import (
 // unitState is what the units keep between changes. It is only touched by a
 // reconciliation (one at a time).
 type unitState struct {
-	stops    map[string]func() // how to stop each running unit
-	vrfIdx   map[string]int    // VRF devices
-	slots    map[string]int    // stable VRF number, for default tables and labels
-	ifaces   map[string]appliedIface
-	static   map[netip.Prefix]staticState
-	prevDHCP *DHCPServer // leases survive a restart of the DHCP server
-	pppoe    map[string][]*pppoeWorker
-	pd       map[string]func() // the last delegated prefix per interface, to replay
+	stops     map[string]func() // how to stop each running unit
+	vrfIdx    map[string]int    // VRF devices
+	slots     map[string]int    // stable VRF number, for default tables and labels
+	ifaces    map[string]appliedIface
+	static    *staticState
+	vrfStatic map[string]*staticLinks
+	prevDHCP  *DHCPServer // leases survive a restart of the DHCP server
+	pppoe     map[string][]*pppoeWorker
+	pd        map[string]func() // the last delegated prefix per interface, to replay
 }
 
 func newUnitState() *unitState {
 	return &unitState{stops: map[string]func(){}, vrfIdx: map[string]int{}, slots: map[string]int{},
-		ifaces: map[string]appliedIface{}, static: map[netip.Prefix]staticState{},
+		ifaces: map[string]appliedIface{}, vrfStatic: map[string]*staticLinks{},
 		pppoe: map[string][]*pppoeWorker{}, pd: map[string]func(){}}
 }
 

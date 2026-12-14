@@ -296,6 +296,26 @@ MSYS_NO_PATHCONV=1 docker run --rm --privileged -v "$(pwd -W)/lab:/lab:ro" \
   --entrypoint sh bgplab-gorouter /lab/loopback.sh
 ```
 
+## Replacing an FRR router
+
+`lab/parity` copies an FRR deployment: WireGuard tunnels and a VRF created outside the
+router, OSPFv2/v3 and BFD over the tunnels, iBGP between loopbacks with route reflection,
+an eBGP peer on an IPv6-only tunnel inside the VRF, and a multihop eBGP upstream. Run it
+when changing static routes, next-hop handling or BGP export:
+
+```sh
+docker build -t bgplab-gorouter . && bash lab/parity/verify.sh
+```
+
+The configuration is IOS syntax, not FRR's. When converting one, watch for:
+
+- OSPF on a WireGuard interface needs `ip ospf network point-to-point` (FRR infers it).
+- Forwarding needs `ip routing` and `ipv6 unicast-routing`.
+- `route-reflector-client`, `addpath-tx-all-paths` and `remove-private-as` go under
+  `router bgp`, not under `address-family`.
+- A prefix list rejects `ge` equal to the prefix length: write `P/44`, or `P/44 le 48`.
+- A neighbor with no `activate` line carries both IPv4 and IPv6 unicast.
+
 ## WireGuard interfaces
 
 See [wireguard.md](wireguard.md). Start with `show wireguard`. To run the
@@ -318,6 +338,8 @@ MSYS_NO_PATHCONV=1 docker run --rm --cap-add NET_ADMIN --cap-add SYS_ADMIN \
 | `% Invalid interface` for a VRF name, or a VRF missing from `show interfaces` | A VRF is not an interface. `show vrf` lists its members; put addresses on the member ports or on an `interface LoopbackN` with `vrf forwarding NAME`. |
 | A BGP neighbor stays `Active` with `update-source: NAME has no IPv4 address` (or `no interface NAME`) | `show ip interface brief`: the interface named by `update-source` must exist and have an address of the neighbor's family. |
 | An interface lost its address after `vrf forwarding` | Intended, as on IOS. Enter `ip address` and `ipv6 address` again inside the interface block. |
+| A BGP peer behind an interface in a VRF never establishes | `sysctl net.ipv4.tcp_l3mdev_accept` must be 1. The router sets it for a `nexthop-vrf` static route, but cannot in a container with a read-only `/proc/sys`. |
+| An interface static route is missing from `show ip route` | The interface must exist and be up, and with `nexthop-vrf` it must be in that VRF (`show vrf`; the log says `static route not installed`). The router looks again every two seconds. |
 | WireGuard `latest handshake: never` | Traffic must flow first, or set `persistent-keepalive`. Check the peer has our public key from `show crypto key wireguard`, the preshared keys match, the `endpoint` is right and UDP `listen-port` gets through. Both routers' clocks must not go backwards. |
 | WireGuard handshakes but no traffic | The source and destination must be inside the peer's `allowed-ips` on each end, and a subnet behind a peer needs an `ip route` ([wireguard.md](wireguard.md#routes)). |
 | `WireGuard interface left out` in the log | The named key is missing or unreadable. `show crypto key wireguard`; the key file must be mode 0600. |
@@ -336,6 +358,7 @@ MSYS_NO_PATHCONV=1 docker run --rm --cap-add NET_ADMIN --cap-add SYS_ADMIN \
 | NAT64 logs `no eBPF fast path, translating every packet in user space` | NAT64 works, but slower. The reason follows: no BPF permission (the container needs `--privileged` or `CAP_BPF`), a prefix that is not /96, or an old kernel. |
 | A LAN host cannot reach the internet over IPv4 | NAT is off until configured: you need `ip nat inside` and `ip nat outside` on the interfaces, an access list that permits the host, and `ip nat inside source list ... overload`. `show firewall` should list `table ip bgprouter_nat`. |
 | A new drop rule does not stop an existing connection | Established connections are accepted before the rules. They end when the connection closes or its conntrack entry expires. |
+| No IPv4 routes from or to a neighbor on an IPv6 session | Without `capability extended-nexthop` on both ends, IPv4 routes need IPv4 next hops: each side needs an IPv4 address on the session's interface. |
 | BGP session flaps with "UPDATE Message Error" | The peer's log says which attribute it rejected. Check the families both sides activate. |
 | `LDP is not running: cannot use transport address` | No interface has the LSR ID (by default the router ID). Configure it, for example on `lo` ([mpls.md](mpls.md)). LDP starts by itself. |
 | An LDP neighbor is missing from `show mpls ldp discovery` | `mpls ip` on both ends, UDP 646 not filtered, and `show mpls interfaces` says operational. Targeted neighbors need `targeted` (or `targeted-hello accept`) on the far end too. |

@@ -100,3 +100,5 @@ func newRealRSTPHost(string) rstpHost { return nil }
 func openTUNDevice(string) (io.ReadWriteCloser, error) { return nil, errNotLinux }
 func nat64LinkOK(string, string) bool                  { return true }
 func newNAT64Fast(*nat64Plan) (nat64Fast, error)       { return nil, errNotLinux }
+
+func isVRFDevice(string) bool { return false }

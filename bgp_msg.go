@@ -249,6 +249,21 @@ type bgpOpenMsg struct {
 	MeshCode uint8
 	MeshFams []afiSafi
 	Caps     map[uint8][]byte
+	// ExtNextHop offers IPv4 unicast with an IPv6 next hop (RFC 8950).
+	ExtNextHop bool
+}
+
+const capExtNextHop = 5
+
+// offersExtNextHop reports whether the capability lists IPv4 unicast with an
+// IPv6 next hop: entries of AFI (2), SAFI (2) and next hop AFI (2).
+func offersExtNextHop(v []byte) bool {
+	for ; len(v) >= 6; v = v[6:] {
+		if binary.BigEndian.Uint16(v) == 1 && binary.BigEndian.Uint16(v[2:]) == 1 && binary.BigEndian.Uint16(v[4:]) == 2 {
+			return true
+		}
+	}
+	return false
 }
 
 // meshCapVersion is the first byte of the mesh-membership capability value.
@@ -312,6 +327,9 @@ func encodeOpen(o *bgpOpenMsg) []byte {
 		}
 	}
 
+	if o.ExtNextHop {
+		caps = append(caps, capExtNextHop, 6, 0, 1, 0, 1, 0, 2)
+	}
 	if o.MDNS {
 		caps = append(caps, mdnsCap, byte(len(mdnsVersion)))
 		caps = append(caps, mdnsVersion...)

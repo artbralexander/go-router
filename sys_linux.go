@@ -733,3 +733,28 @@ func listenDHCP6Server(info *ifaceInfo) (net.PacketConn, error) {
 	}
 	return conn, nil
 }
+
+// isVRFDevice reports whether name is a kernel VRF device. sysfs does not say,
+// so the link's kind is read over netlink.
+func isVRFDevice(name string) bool {
+	ifc, err := net.InterfaceByName(name)
+	if err != nil {
+		return false
+	}
+	data, err := syscall.NetlinkRIB(syscall.RTM_GETLINK, syscall.AF_UNSPEC)
+	if err != nil {
+		return false
+	}
+	msgs, err := syscall.ParseNetlinkMessage(data)
+	if err != nil {
+		return false
+	}
+	for _, m := range msgs {
+		if m.Header.Type != syscall.RTM_NEWLINK || len(m.Data) < syscall.SizeofIfInfomsg ||
+			int(int32(binary.NativeEndian.Uint32(m.Data[4:]))) != ifc.Index {
+			continue
+		}
+		return linkKind(m.Data[syscall.SizeofIfInfomsg:]) == "vrf"
+	}
+	return false
+}

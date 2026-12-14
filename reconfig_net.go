@@ -121,56 +121,63 @@ func (r *Router) vrfDPIfNeeded(want map[string]appliedIface) (vrfDataplane, erro
 }
 
 type staticState struct {
-	route  StaticRoute
-	cancel func() // BFD watch
+	links *staticLinks
+	stop  func()                 // stops following the interfaces
+	bfd   map[StaticRoute]func() // the routes BFD watches, by line
 }
 
-// applyStatic changes only the static routes that differ. The RIB holds one static
-// route per prefix, so the last line for a prefix wins, as at startup.
+// applyStatic changes only the static routes that differ.
 func (r *Router) applyStatic(c *Config) {
-	want := map[netip.Prefix]StaticRoute{}
+	s := r.st.static
+	if s == nil {
+		links := newStaticLinks(r.mrib, kernelLink)
+		s = &staticState{links: links, stop: links.follow(r.ctx), bfd: map[StaticRoute]func(){}}
+		r.st.static = s
+	}
+	watched := map[StaticRoute]bool{}
 	for _, sr := range c.StaticRoutes {
-		if sr.Distance == 0 {
-			sr.Distance = distStatic
-		}
-		want[netip.MustParsePrefix(sr.Prefix).Masked()] = sr
-	}
-	for p, old := range r.st.static {
-		if now, ok := want[p]; ok && now == old.route {
-			continue
-		}
-		if old.cancel != nil {
-			old.cancel()
-		}
-		// a replaced plain route is overwritten below without ever being withdrawn
-		if now, ok := want[p]; !ok || now.BFD || old.route.BFD {
-			r.mrib.Delete("static", p)
-		}
-		delete(r.st.static, p)
-	}
-	for p, sr := range want {
-		if _, ok := r.st.static[p]; ok {
-			continue
-		}
-		s := staticState{route: sr}
 		if sr.BFD {
-			r.ensureBFD(c)
-			s.cancel = watchStaticBFD(r.bfd, r.mrib, sr)
-		} else {
-			r.mrib.Set(&Route{Prefix: p, NextHop: netip.MustParseAddr(sr.NextHop), Proto: "static", Distance: uint8(sr.Distance)})
+			watched[sr] = true
 		}
-		r.st.static[p] = s
+	}
+	for sr, cancel := range s.bfd {
+		if !watched[sr] {
+			cancel()
+			p := netip.MustParsePrefix(sr.Prefix).Masked()
+			r.mrib.Delete("static", p)
+			s.links.forget(p) // a plain line for the prefix takes over
+			delete(s.bfd, sr)
+		}
+	}
+	if leaksToVRF(c.StaticRoutes) {
+		// sessions to a peer behind an interface in another VRF arrive there
+		for _, k := range []string{"net/ipv4/tcp_l3mdev_accept", "net/ipv4/udp_l3mdev_accept"} {
+			if err := writeSysctl(k, "1"); err != nil {
+				slog.Warn("sysctl", "key", k, "err", err)
+			}
+		}
+	}
+	s.links.set(c.StaticRoutes)
+	for _, sr := range c.StaticRoutes {
+		if sr.BFD && s.bfd[sr] == nil {
+			r.ensureBFD(c)
+			s.bfd[sr] = watchStaticBFD(r.bfd, r.mrib, sr)
+		}
 	}
 }
 
 func (r *Router) dropStatic() {
-	for p, s := range r.st.static {
-		if s.cancel != nil {
-			s.cancel()
-		}
-		r.mrib.Delete("static", p)
-		delete(r.st.static, p)
+	s := r.st.static
+	if s == nil {
+		return
 	}
+	s.stop()
+	s.links.set(nil)
+	for sr, cancel := range s.bfd {
+		cancel()
+		r.mrib.Delete("static", netip.MustParsePrefix(sr.Prefix).Masked())
+	}
+	r.st.static = nil
 }
 
 // ensureBFD starts the BFD engine the first time something needs it.

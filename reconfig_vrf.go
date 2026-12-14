@@ -142,7 +142,7 @@ func (r *Router) vrfUnit(name string) *unit {
 		r.vrfs.mu.Lock()
 		v.cfg = &vc
 		r.vrfs.mu.Unlock()
-		applyVRFStatics(v.mrib, vc.StaticRoutes)
+		r.st.vrfStatic[name].set(vc.StaticRoutes)
 		policyChanged := !jsonEqual(old.Policy, c.Policy)
 		if v.bgp != nil && c.BGP != nil {
 			r.vrfs.setPolicy(c.policy)
@@ -154,19 +154,6 @@ func (r *Router) vrfUnit(name string) *unit {
 		return nil
 	}
 	return u
-}
-
-func applyVRFStatics(m *MainRIB, routes []StaticRoute) {
-	set := map[netip.Prefix]*Route{}
-	for _, sr := range routes {
-		d := sr.Distance
-		if d == 0 {
-			d = distStatic
-		}
-		p := netip.MustParsePrefix(sr.Prefix).Masked()
-		set[p] = &Route{Prefix: p, NextHop: netip.MustParseAddr(sr.NextHop), Proto: "static", Distance: uint8(d)}
-	}
-	m.Replace("static", set)
 }
 
 func (r *Router) startVRF(uname, name string, c *Config) (err error) {
@@ -222,7 +209,11 @@ func (r *Router) startVRF(uname, name string, c *Config) (err error) {
 	done := make(chan struct{})
 	go func() { defer close(done); v.mrib.runConnected(vctx.Done()) }()
 	r.onStop(uname, func() { cancel(); <-done; v.mrib.Close() })
-	applyVRFStatics(v.mrib, vc.StaticRoutes)
+	statics := newStaticLinks(v.mrib, kernelLink)
+	statics.set(vc.StaticRoutes)
+	stop := statics.follow(vctx)
+	r.st.vrfStatic[name] = statics
+	r.onStop(uname, func() { stop(); delete(r.st.vrfStatic, name) })
 	if r.bgp != nil {
 		if v.bgp, err = newBGP(c.vrfBGPConfig(&vc), c.routerID, v.mrib); err != nil {
 			return fmt.Errorf("vrf %s: %w", name, err)

@@ -284,7 +284,7 @@ func liveBGPPair(t *testing.T) (a, b *BGP) {
 
 func TestStaticRoutesChangeIncrementally(t *testing.T) {
 	fib := &fakeFIB{}
-	r := &Router{mrib: newMainRIB(fib), st: newUnitState()}
+	r := &Router{mrib: newMainRIB(fib), st: newUnitState(), ctx: t.Context()}
 	cfg := func(routes ...string) *Config {
 		c := &Config{}
 		for _, s := range routes {

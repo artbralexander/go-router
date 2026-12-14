@@ -205,7 +205,8 @@ func localAddrsFor(a netip.Addr) (v4, v6, ll netip.Addr, idx int) {
 			if ip == a {
 				owns = true
 			}
-			if ip.Is4() && !c4.IsValid() {
+			// 127.0.0.1 is on lo beside the real addresses and is no next hop
+			if ip.Is4() && !c4.IsValid() && !ip.IsLoopback() {
 				c4 = ip
 			}
 		}
