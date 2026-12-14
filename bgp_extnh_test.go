@@ -108,3 +108,17 @@ func TestLocalAddrsSkipLoopbackNextHop(t *testing.T) {
 		t.Fatalf("127.0.0.0/8 offered as the IPv4 next hop: %s", v4)
 	}
 }
+
+func TestReflectedNextHopDropsLinkLocal(t *testing.T) {
+	b, se, si := policyBGP(t, nil, NeighborConfig{})
+	from := &session{peer: &Peer{addr: ip("2001:db8::9"), cfg: NeighborConfig{RemoteAS: 65001}}}
+	p := &bgpPath{NLRI: prefixNLRI(pfx("2001:db8:200::/48")), src: from, Attrs: &pathAttrs{Origin: originIGP,
+		NextHop: ip("2001:db8::9"), LinkLocal: ip("fe80::9"), ASPath: []asSegment{{asSequence, []uint32{65001}}}}}
+	if a := b.exportAttrs(si, p); a == nil || a.NextHop != ip("2001:db8::9") || a.LinkLocal.IsValid() {
+		t.Fatalf("to iBGP: %+v", a)
+	}
+	se.local6, se.local6LL = ip("2001:db8::1"), ip("fe80::1")
+	if a := b.exportAttrs(se, p); a == nil || a.NextHop != se.local6 || a.LinkLocal != se.local6LL {
+		t.Fatalf("to eBGP we are the next hop on that link: %+v", a)
+	}
+}

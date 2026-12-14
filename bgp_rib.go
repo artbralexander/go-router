@@ -954,6 +954,11 @@ func (b *BGP) exportAttrs(s *session, best *bgpPath) *pathAttrs {
 			}
 		}
 	}
+	// A link-local next hop belongs to the link it was learned on: an internal
+	// peer gets the global address alone (RFC 2545).
+	if fam == famIPv6 && !nhSelf && peerIBGP && a.NextHop.IsValid() && !a.NextHop.IsLinkLocalUnicast() {
+		a.LinkLocal = netip.Addr{}
+	}
 	// a next hop learned over IPv6 (RFC 8950), passed on unchanged
 	if fam == famIPv4 && !nhSelf && (a.NextHop.Is6() || !a.NextHop.IsValid() && a.LinkLocal.IsValid()) {
 		// a neighbor without the capability cannot use it, and a link-local
