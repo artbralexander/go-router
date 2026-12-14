@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/binary"
 	"net/netip"
+	"strings"
 )
 
 // Portable rtnetlink message encoding (used by the Linux FIB; kept free of
@@ -223,4 +224,23 @@ func lfibMsg(label uint32, paths []lfibPath) []byte {
 		body = rtattr(body, rtaMultipath, nhs)
 	}
 	return body
+}
+
+// linkKind finds IFLA_INFO_KIND inside the IFLA_LINKINFO of a link's attributes.
+func linkKind(attrs []byte) string {
+	const linkInfo, infoKind, typeMask = 18, 1, 0x3fff
+	find := func(b []byte, want uint16) []byte {
+		for len(b) >= 4 {
+			n := int(binary.NativeEndian.Uint16(b))
+			if n < 4 || n > len(b) {
+				break
+			}
+			if binary.NativeEndian.Uint16(b[2:])&typeMask == want {
+				return b[4:n]
+			}
+			b = b[min((n+3)&^3, len(b)):]
+		}
+		return nil
+	}
+	return strings.TrimRight(string(find(find(attrs, linkInfo), infoKind)), "\x00")
 }

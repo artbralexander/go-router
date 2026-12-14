@@ -129,3 +129,13 @@ func TestDefaultTableSkipsForeignVRFMembers(t *testing.T) {
 		}
 	}
 }
+
+func TestLinkKind(t *testing.T) {
+	attrs := rtattr(rtattr(nil, 3, []byte("overlay\x00")), 18, rtattr(nil, 1, []byte("vrf\x00")))
+	if got := linkKind(attrs); got != "vrf" {
+		t.Errorf("kind %q", got)
+	}
+	if got := linkKind(rtattr(nil, 3, []byte("eth0\x00"))); got != "" {
+		t.Errorf("kind of a plain link %q", got)
+	}
+}

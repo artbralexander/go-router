@@ -1372,10 +1372,15 @@ func (b *BGP) defaultOriginate(s *session) {
 			}
 		}
 		s.adjOut[n] = struct{}{}
+		// with ADD-PATH every NLRI carries an identifier; real paths count from 1
+		var ids []uint32
+		if s.addTX[fam] {
+			ids = []uint32{0}
+		}
 		if fam == famIPv4 && !a.NextHop.Is6() {
-			s.enqueue(encodeUpdate(&bgpUpdateMsg{Attrs: a, NLRI: []netip.Prefix{p}}, s.as4))
+			s.enqueue(encodeUpdate(&bgpUpdateMsg{Attrs: a, NLRI: []netip.Prefix{p}, NLRIIDs: ids}, s.as4))
 		} else {
-			s.enqueue(encodeMPUpdate(fam, a, []nlri{n}, nil, s.as4, func(nlri) []byte { return nil }))
+			s.enqueue(encodeMPUpdateAP(fam, a, []nlri{n}, ids, nil, nil, s.as4, func(nlri) []byte { return nil }))
 		}
 	}
 }

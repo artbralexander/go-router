@@ -72,3 +72,18 @@ func TestDefaultOriginateSendsOnlyItsFamily(t *testing.T) {
 		t.Error("did not send the IPv6 default")
 	}
 }
+
+func TestDefaultOriginateWithAddPath(t *testing.T) {
+	b, se, _ := policyBGP(t, nil, NeighborConfig{DefaultOriginate: true})
+	se.families = map[afiSafi]bool{famIPv4: true}
+	se.addTX = map[afiSafi]bool{famIPv4: true}
+	se.qsig = make(chan struct{}, 1)
+	b.defaultOriginate(se)
+	if len(se.queue) != 1 {
+		t.Fatalf("%d messages", len(se.queue))
+	}
+	u, err := decodeUpdateAP(se.queue[0][19:], false, func(afiSafi) bool { return true })
+	if err != nil || len(u.NLRI) != 1 || u.NLRI[0] != pfx("0.0.0.0/0") {
+		t.Fatalf("an ADD-PATH peer cannot read it: %v %+v", err, u)
+	}
+}

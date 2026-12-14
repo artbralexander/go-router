@@ -6,10 +6,8 @@ import (
 	"log/slog"
 	"net"
 	"net/netip"
-	"os"
 	"slices"
 	"sort"
-	"strings"
 	"sync"
 )
 
@@ -591,12 +589,6 @@ func defaultTableFilter(vrfs map[string]bool, master func(string) string, isVRF 
 		m := master(ifn)
 		return !vrfs[ifn] && !vrfs[m] && (m == "" || !isVRF(m))
 	}
-}
-
-// isVRFDevice reports whether name is a kernel VRF device.
-func isVRFDevice(name string) bool {
-	data, err := os.ReadFile("/sys/class/net/" + name + "/uevent")
-	return err == nil && slices.Contains(strings.Fields(string(data)), "DEVTYPE=vrf")
 }
 
 // Create all transport VRFs before the tunnels, regardless of declaration order.
