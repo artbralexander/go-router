@@ -230,11 +230,25 @@ func run(cfg *Config, cfgPath string) (bool, error) {
 	if err := applyL2(cfg); err != nil {
 		slog.Warn("layer 2 configuration incomplete", "proto", "l2", "err", err)
 	}
+	// Physical MTUs go first: tunnels size themselves from their underlay. The second
+	// pass covers the tunnels. Both come before the protocols read the MTUs.
+	mtus, ownMTU := cfg.kernelMTUs(), cfg.selfManaged()
+	if runtime.GOOS == "linux" {
+		kernelMTU.apply(mtus, ownMTU)
+	}
 	dp, stopLinks, err := startRouterLinks(cfg, keyStoreFor(cfgPath))
 	if err != nil {
 		return fail(err)
 	}
 	defer stopLinks()
+	if runtime.GOOS == "linux" {
+		kernelMTU.apply(mtus, ownMTU)
+		if len(mtus) > 0 {
+			done := make(chan struct{})
+			go func() { defer close(done); kernelMTU.watch(ctx, mtus, ownMTU) }()
+			defer func() { cancel(); <-done }()
+		}
+	}
 	go r.mrib.runConnected(ctx.Done())
 	for _, sr := range cfg.StaticRoutes {
 		d := sr.Distance

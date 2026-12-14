@@ -56,6 +56,7 @@ username NAME secret PASSWORD     ! web UI basic auth (required unless it listen
 interface eth1
  description TEXT
  vrf forwarding NAME               ! put the interface into a VRF
+ mtu 9000                          ! interface MTU (see "MTU and jumbo frames")
  ip address 10.0.0.1 255.255.255.0 [secondary]
  ipv6 address 2001:db8::1/64
  ip ospf 1 area 0.0.0.0            ! enable OSPF (see below)
@@ -65,6 +66,56 @@ interface eth1
 An interface may be referenced by name or by one of its addresses: `interface 10.91.2.2`
 selects the interface that owns that address. If several interfaces own it (the same
 address in two VRFs, for example), name the interface instead.
+
+### MTU and jumbo frames
+
+`mtu <68-9216>` under `interface` sets the largest IP packet the interface carries. It
+works on every kind of interface: physical ports, port-channels, subinterfaces, `vlanN`,
+`bgN`, GRE and WireGuard tunnels, and PPPoE dialers. Without it the router leaves the
+MTU alone. Ethernet ports are normally 1500.
+
+```
+interface eth1                     ! a core port with jumbo frames
+ mtu 9000
+!
+interface eth1.100                 ! a subinterface needs the room on its parent too
+ mtu 9000
+```
+
+The JSON form is `"mtu": 9000` in the `interfaces` entry. `no mtu N` puts back the value
+the device had before the router changed it. `show interfaces` shows the MTU the kernel
+is using.
+
+What the hardware and the network must allow:
+
+- **Both ends of a link, and every switch between them, must take the size.** A port set
+  to 9000 facing one at 1500 passes small packets and loses large ones. OSPF also
+  refuses the adjacency when the neighbor's MTU is larger than ours (`dbd mtu mismatch`
+  in the log).
+- **A virtual machine needs the host to allow jumbo frames** on the virtual switch and
+  the physical adapter.
+- **A driver may support less than 9216.** The kernel then refuses the value, the router
+  logs `cannot set interface MTU` and keeps running with the old one.
+
+Rules the configuration is checked against:
+
+| Setting | Requirement |
+|---|---|
+| Interface with an IPv6 address | `mtu` at least 1280 |
+| Subinterface | No larger than the parent's `mtu`. Above 1500 the parent must set `mtu` |
+| Member of a port-channel | Not allowed: set it on the port-channel |
+| PPPoE dialer above 1492 | The source interface needs `mtu` of at least the dialer's plus 8 |
+| `tunnel mtu` or `wireguard mtu` as well | Both must agree; either one is enough |
+| WireGuard mesh device (`wg-ctl`, `wg-VRF`) | Not allowed: the [mesh](#wireguard-mesh) has its own `mtu` |
+
+A `vlanN` interface larger than the switch bridge raises the bridge (`sw0`) with it. The
+switch ports still need their own `mtu`. An interface that appears after startup, or
+is created again, gets its MTU within five seconds; this includes the VXLAN devices
+EVPN creates, if you name one in an `interface` block.
+
+For MPLS, raise the MTU on the core links: see [mpls.md](mpls.md). There is no separate
+`mpls mtu` or `ip mtu` command; Linux has one MTU per interface for IP and labelled
+packets together.
 
 ### Physical interfaces
 
@@ -819,6 +870,25 @@ interface pppoe0
  ppp default-route
  ppp reject-dns
 ```
+
+A session has an MTU and MRU of 1492, because PPPoE takes 8 bytes of a 1500-byte
+frame. If the provider supports baby jumbo frames (RFC 4638), a full 1500-byte session
+needs a larger port and an explicit MTU on the dialer:
+
+```text
+interface eth0
+ mtu 1508
+!
+interface pppoe0
+ mtu 1500
+ source interface eth0
+ ppp chap hostname alice@example.net
+```
+
+For a provider that uses a VLAN, set `mtu 1508` on both `eth0` and `eth0.35`. The
+session stays at 1492 if the access concentrator does not accept the larger size; check
+with `show interfaces pppoe0`. On the concentrator side, `mtu 1508` on the server's
+interface lets subscribers negotiate up to 1500.
 
 IPv4 negotiation is automatic. Each optional `ppp` switch is off by
 default. Use `no ppp reject-dns` to accept DNS again or

@@ -23,9 +23,17 @@ The code is in [ldp.go](../ldp.go), [ldp_pkt.go](../ldp_pkt.go), [mpls.go](../mp
   interface lo
    ip address 10.255.255.1 255.255.255.255
   ```
-- MTU: each label adds 4 bytes. Give core links an MTU of at least 1508 to carry two
-  labels over 1500-byte packets. Otherwise large packets are fragmented or rely on path
-  MTU discovery.
+- MTU: each label adds 4 bytes, and a VPN packet carries at least two. Set
+  [`mtu 1508`](configuration.md#mtu-and-jumbo-frames) or more on every core link, on
+  both ends, to carry 1500-byte customer packets (1512 with a third label). Otherwise
+  large packets are fragmented or rely on path MTU discovery. Customer-facing interfaces
+  stay at 1500:
+
+  ```
+  interface eth1                   ! toward the core
+   mtu 9000
+   mpls ip
+  ```
 
 ## Configuration
 

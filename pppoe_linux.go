@@ -24,8 +24,6 @@ func kernelPPPoE() string {
 // directly from /etc/ppp/chap-secrets on both ends.
 const pppoeServerOptions = `name bgprouter
 require-chap
-mtu 1492
-mru 1492
 nodefaultroute6
 nodefaultroute
 lcp-echo-interval 10
@@ -38,10 +36,11 @@ func (p PPPoEConfig) command(pppd, options string) []string {
 			"-q", pppd, "-I", p.Interface, "-O", options,
 			"-L", p.Local, "-R", p.First, "-N", strconv.Itoa(p.Sessions)}
 	}
+	mtu := strconv.Itoa(p.sessionMTU())
 	args := []string{pppd, "nodetach", "plugin", "pppoe.so", "nic-" + p.Interface,
 		"ifname", p.Device, "user", p.Username, "noauth",
 		"refuse-pap", "refuse-eap", "refuse-mschap", "refuse-mschap-v2",
-		"noipdefault", "mtu", "1492", "mru", "1492",
+		"noipdefault", "mtu", mtu, "mru", mtu,
 		"lcp-echo-interval", "10", "lcp-echo-failure", "3"}
 	if p.RejectDNS {
 		args = append(args, "noresolvconf")
@@ -70,7 +69,7 @@ func (p PPPoEConfig) command(pppd, options string) []string {
 func (p PPPoEConfig) writeOptions(base string) (string, error) {
 	opts := ""
 	if p.Role == "server" {
-		opts = pppoeServerOptions
+		opts = pppoeServerOptions + fmt.Sprintf("mtu %d\nmru %d\n", p.sessionMTU(), p.sessionMTU())
 		if p.IPv6Pool != "" {
 			opts += "+ipv6\n"
 		} else {
@@ -273,7 +272,7 @@ func (p PPPoEConfig) refreshIPv6(next map[int]time.Time, servers map[int]func(),
 				continue
 			}
 		}
-		if err := advertisePPP(info, prefix); err != nil {
+		if err := advertisePPP(info, prefix, p.sessionMTU()); err != nil {
 			slog.Warn("PPPoE router advertisement", "device", dev.Name, "err", err)
 			continue
 		}
@@ -325,13 +324,13 @@ func (p PPPoEConfig) ipv6Links() (map[int]uint32, error) {
 	return links, nil
 }
 
-func advertisePPP(info *ifaceInfo, prefix netip.Prefix) error {
+func advertisePPP(info *ifaceInfo, prefix netip.Prefix, mtu int) error {
 	conn, err := openICMPv6Socket(info)
 	if err != nil {
 		return err
 	}
 	defer conn.Close()
-	r := raIface{ifc: info, prefixes: []netip.Prefix{prefix}, mtu: 1492, lifetime: 60}
+	r := raIface{ifc: info, prefixes: []netip.Prefix{prefix}, mtu: uint32(mtu), lifetime: 60}
 	return conn.Send(allNodes, r.buildRA())
 }
 

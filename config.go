@@ -329,6 +329,8 @@ type InterfaceConf struct {
 	Description string   `json:"description,omitempty"`
 	Addresses   []string `json:"addresses,omitempty"` // CIDR, IPv4 and IPv6
 	VRF         string   `json:"vrf,omitempty"`       // "vrf forwarding NAME"
+	// MTU is the interface MTU ("mtu N", mtu.go); 0 leaves the device as it is.
+	MTU int `json:"mtu,omitempty"`
 	// VLANID is the dot1q tag of a subinterface (eth1.100); 0 means the name's suffix.
 	VLANID int        `json:"vlan_id,omitempty"`
 	GRE    *GREConfig `json:"gre,omitempty"`
@@ -494,6 +496,9 @@ func parseConfig(data []byte) (*Config, error) {
 		return nil, err
 	}
 	if err := c.validateWGMesh(); err != nil {
+		return nil, err
+	}
+	if err := c.validateMTU(); err != nil {
 		return nil, err
 	}
 	if err := c.validatePolicy(); err != nil {
