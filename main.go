@@ -250,17 +250,7 @@ func run(cfg *Config, cfgPath string) (bool, error) {
 		}
 	}
 	go r.mrib.runConnected(ctx.Done())
-	for _, sr := range cfg.StaticRoutes {
-		d := sr.Distance
-		if d == 0 {
-			d = distStatic
-		}
-		if sr.BFD {
-			continue // installed by watchStatic once its BFD session is up
-		}
-		r.mrib.Set(&Route{Prefix: netip.MustParsePrefix(sr.Prefix).Masked(), NextHop: netip.MustParseAddr(sr.NextHop),
-			Proto: "static", Distance: uint8(d)})
-	}
+	defer startStaticRoutes(ctx, r.mrib, cfg.StaticRoutes, kernelLink)()
 	if needBFD(cfg) {
 		r.bfd = newBFD(cfg.BFD)
 		go func() { errc <- r.bfd.Run(ctx) }()

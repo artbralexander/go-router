@@ -91,7 +91,7 @@ func routeFlags(e RIBEntry) string {
 
 func (c *cliCtx) routeLine(e RIBEntry) string {
 	age := fmtAge(e.Since, c.now())
-	if e.Proto == "connected" {
+	if e.Proto == "connected" || e.Proto == "static" && !e.NextHop.IsValid() {
 		return fmt.Sprintf("%s %s is directly connected, %s, %s", routeFlags(e), e.Prefix, orDash(e.Iface), age)
 	}
 	via := "unknown"
@@ -203,7 +203,7 @@ func (c *cliCtx) showRouteDetail(fam, arg string) error {
 		if e.FIB {
 			fib = "*"
 		}
-		if e.Proto == "connected" {
+		if e.Proto == "connected" || e.Proto == "static" && !e.NextHop.IsValid() {
 			fmt.Fprintf(c.out, "  %s directly connected, %s\n\n", fib, orDash(e.Iface))
 		} else {
 			fmt.Fprintf(c.out, "  %s %s, via %s\n\n", fib, e.NextHop, orDash(e.Iface))

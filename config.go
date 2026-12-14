@@ -314,8 +314,12 @@ type ISISIfaceConf struct {
 // StaticRoute is a manually configured route (administrative distance 1 by default).
 type StaticRoute struct {
 	Prefix   string `json:"prefix"`
-	NextHop  string `json:"next_hop"`
+	NextHop  string `json:"next_hop,omitempty"`
 	Distance int    `json:"distance"`
+	// Interface sends the traffic out of this device, with or without a next
+	// hop; NextHopVRF requires it to be in that VRF (static.go).
+	Interface  string `json:"interface,omitempty"`
+	NextHopVRF string `json:"nexthop_vrf,omitempty"`
 	// BFD installs the route only while a BFD session to the next hop is up.
 	BFD         bool   `json:"bfd,omitempty"`
 	BFDMultihop bool   `json:"bfd_multihop,omitempty"`
@@ -563,26 +567,8 @@ func (c *Config) validateServices() error {
 		}
 	}
 	for i, sr := range c.StaticRoutes {
-		p, err := netip.ParsePrefix(sr.Prefix)
-		if err != nil {
-			return fmt.Errorf("static_routes[%d]: bad prefix %q", i, sr.Prefix)
-		}
-		nh, err := netip.ParseAddr(sr.NextHop)
-		if err != nil || nh.Is4() != p.Addr().Is4() {
-			return fmt.Errorf("static_routes[%d]: bad next_hop %q", i, sr.NextHop)
-		}
-		if sr.BFD {
-			if sr.BFDSource != "" {
-				if sa, err := netip.ParseAddr(sr.BFDSource); err != nil || sa.Is4() != nh.Is4() {
-					return fmt.Errorf("static_routes[%d]: bad bfd_source %q", i, sr.BFDSource)
-				}
-			}
-			if sr.BFDMultihop && sr.BFDSource == "" {
-				return fmt.Errorf("static_routes[%d]: a multihop BFD session needs bfd_source", i)
-			}
-		}
-		if sr.Distance < 0 || sr.Distance > 255 {
-			return fmt.Errorf("static_routes[%d]: distance must be 0-255", i)
+		if err := sr.check(); err != nil {
+			return fmt.Errorf("static_routes[%d]: %w", i, err)
 		}
 	}
 	if c.Firewall != nil {

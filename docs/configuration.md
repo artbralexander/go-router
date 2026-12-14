@@ -316,7 +316,26 @@ ip route 10.20.0.0 255.255.0.0 192.168.1.254 [DISTANCE]
 ip route 10.20.0.0/16 192.168.1.254
 ipv6 route 2001:db8:99::/48 fe80::1 [DISTANCE]
 ip route vrf NAME 10.50.0.0 255.255.0.0 10.210.1.2
+! out of an interface, with or without a next hop
+ip route 192.168.8.0 255.255.255.0 wg6
+ip route 10.30.0.0/16 wg6 10.99.0.2 [DISTANCE]
+! through an interface that is in another VRF (route leaking)
+ipv6 route 2001:db8:2::/64 wg1 nexthop-vrf overlay
 ```
+
+An **interface route** follows its link. It is installed while the device exists and is
+up, so the device may be created after the router starts (for example by `wg-quick`), and
+it is removed within about two seconds of the link going down. While it is out, a route
+to the same prefix with a higher distance takes over. `show ip route` prints it as
+`directly connected, IFNAME`.
+
+`nexthop-vrf NAME` installs the route only while the interface is in that VRF
+(`default` means no VRF), and logs a warning otherwise. It needs an interface: a next hop
+alone cannot be looked up in another VRF. Interface routes cannot use `bfd`.
+`IFNAME NEXTHOP` may also be written `NEXTHOP IFNAME`.
+
+WireGuard needs one more thing: the destination must be in the peer's `allowed-ips`, or
+the tunnel drops the packet ([wireguard.md](wireguard.md#routes)).
 
 ## Administrative distances
 

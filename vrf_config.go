@@ -170,13 +170,8 @@ func (c *Config) validateVRFs() error {
 			return fmt.Errorf("vrf %s: rd/vni need router bgp", v.Name)
 		}
 		for j, sr := range v.StaticRoutes {
-			pfx, err := netip.ParsePrefix(sr.Prefix)
-			if err != nil {
-				return fmt.Errorf("vrf %s static route %d: bad prefix %q", v.Name, j, sr.Prefix)
-			}
-			nh, err := netip.ParseAddr(sr.NextHop)
-			if err != nil || nh.Is4() != pfx.Addr().Is4() {
-				return fmt.Errorf("vrf %s static route %d: bad next hop %q", v.Name, j, sr.NextHop)
+			if err := sr.check(); err != nil {
+				return fmt.Errorf("vrf %s static route %d: %w", v.Name, j, err)
 			}
 		}
 		if b := v.BGP; b != nil {

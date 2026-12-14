@@ -733,14 +733,7 @@ func (r *Router) startVRFs(ctx context.Context, cfg *Config, errc chan<- error, 
 		v.mrib.connected = func(ifn string) bool { return ifaceMaster(ifn) == name }
 		go v.mrib.runConnected(ctx.Done())
 		cleanup = append(cleanup, v.mrib.Close)
-		for _, sr := range vc.StaticRoutes {
-			d := sr.Distance
-			if d == 0 {
-				d = distStatic
-			}
-			v.mrib.Set(&Route{Prefix: netip.MustParsePrefix(sr.Prefix).Masked(), NextHop: netip.MustParseAddr(sr.NextHop),
-				Proto: "static", Distance: uint8(d)})
-		}
+		cleanup = append(cleanup, startStaticRoutes(ctx, v.mrib, vc.StaticRoutes, kernelLink))
 		if r.bgp != nil {
 			if v.bgp, err = newBGP(cfg.vrfBGPConfig(vc), cfg.routerID, v.mrib); err != nil {
 				done()

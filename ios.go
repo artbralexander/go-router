@@ -457,27 +457,33 @@ func buildIOSGrammar() map[string]*cliNode {
 		if err != nil {
 			return err
 		}
-		sr := StaticRoute{Prefix: p.Masked().String(), NextHop: args[0]}
-		args = args[1:]
-		if len(args) > 0 && args[0] != "bfd" {
-			sr.Distance = atoi(args[0])
-			args = args[1:]
-		}
-		if len(args) > 0 && args[0] == "bfd" {
-			sr.BFD = true
-			for i := 1; i < len(args); i++ {
-				switch args[i] {
-				case "multi-hop":
-					sr.BFDMultihop = true
-				case "source", "profile":
-					if i+1 < len(args) {
-						if args[i] == "source" {
-							sr.BFDSource = args[i+1]
-						} else {
-							sr.BFDProfile = args[i+1]
-						}
-						i++
-					}
+		sr := StaticRoute{Prefix: p.Masked().String()}
+		for i := 0; i < len(args); i++ {
+			value := func() string {
+				if i+1 >= len(args) {
+					return ""
+				}
+				i++
+				return args[i]
+			}
+			switch a := args[i]; a {
+			case "bfd":
+				sr.BFD = true
+			case "multi-hop":
+				sr.BFDMultihop = true
+			case "source":
+				sr.BFDSource = value()
+			case "profile":
+				sr.BFDProfile = value()
+			case "nexthop-vrf":
+				sr.NextHopVRF = value()
+			default:
+				if _, err := netip.ParseAddr(a); err == nil {
+					sr.NextHop = a
+				} else if d, err := strconv.Atoi(a); err == nil {
+					sr.Distance = d
+				} else {
+					sr.Interface = a
 				}
 			}
 		}
@@ -518,18 +524,36 @@ func buildIOSGrammar() map[string]*cliNode {
 	dist := func(k int) *cliNode {
 		return param("<1-255>", "Distance metric for this route", bfdNode()).set(ipRoute).many().key(k)
 	}
+	// ifOpts is what may follow an interface (and its next hop): distance and nexthop-vrf.
+	ifOpts := func(k int) []*cliNode {
+		nhvrf := func(next ...*cliNode) *cliNode {
+			return kw("nexthop-vrf", "VRF the interface is in",
+				param("WORD", "VRF name", next...).set(ipRoute).many().key(k))
+		}
+		d := func(next ...*cliNode) *cliNode {
+			return param("<1-255>", "Distance metric for this route", next...).set(ipRoute).many().key(k)
+		}
+		return []*cliNode{d(nhvrf()), nhvrf(d())}
+	}
+	// routeTail is what follows the prefix, whose last token is number k-1:
+	// NEXTHOP [IFNAME] or IFNAME [NEXTHOP].
+	routeTail := func(addr, help string, k int) []*cliNode {
+		ifAfter := interfaceNameParam("Outgoing interface", ifOpts(k+1)...).set(ipRoute).many().key(k + 1)
+		nhAfter := param(addr, help, ifOpts(k+1)...).set(ipRoute).many().key(k + 1)
+		return []*cliNode{
+			param(addr, help, dist(k), bfdNode(), ifAfter).set(ipRoute).many().key(k),
+			interfaceNameParam("Outgoing interface", append(ifOpts(k), nhAfter)...).set(ipRoute).many().key(k),
+		}
+	}
 	v4routes := func(o int) []*cliNode {
 		return []*cliNode{
 			param("A.B.C.D", "Destination prefix",
-				param("A.B.C.D", "Destination prefix mask",
-					param("A.B.C.D", "Forwarding router's address", dist(5+o), bfdNode()).set(ipRoute).many().key(5+o))),
-			param("A.B.C.D/M", "Destination prefix",
-				param("A.B.C.D", "Forwarding router's address", dist(4+o), bfdNode()).set(ipRoute).many().key(4+o)),
+				param("A.B.C.D", "Destination prefix mask", routeTail("A.B.C.D", "Forwarding router's address", 5+o)...)),
+			param("A.B.C.D/M", "Destination prefix", routeTail("A.B.C.D", "Forwarding router's address", 4+o)...),
 		}
 	}
 	v6route := func(o int) *cliNode {
-		return param("X:X::X/M", "IPv6 prefix",
-			param("X:X::X", "IPv6 address of next-hop", dist(4+o), bfdNode()).set(ipRoute).many().key(4+o))
+		return param("X:X::X/M", "IPv6 prefix", routeTail("X:X::X", "IPv6 address of next-hop", 4+o)...)
 	}
 	nameServer := param("A.B.C.D", "Domain server address").set(func(b *iosB, t []string) error {
 		b.nameServers = appendUnique(b.nameServers, t[len(t)-1])
@@ -3195,14 +3219,18 @@ func staticRouteLine(sr StaticRoute, vrf string) string {
 	if vrf != "" {
 		v = "vrf " + vrf + " "
 	}
+	via := strings.TrimSpace(sr.Interface + " " + sr.NextHop)
 	line := ""
 	if p.Addr().Is4() {
-		line = fmt.Sprintf("ip route %s%s %s %s", v, p.Addr(), maskString(p.Bits()), sr.NextHop)
+		line = fmt.Sprintf("ip route %s%s %s %s", v, p.Addr(), maskString(p.Bits()), via)
 	} else {
-		line = fmt.Sprintf("ipv6 route %s%s %s", v, p, sr.NextHop)
+		line = fmt.Sprintf("ipv6 route %s%s %s", v, p, via)
 	}
 	if sr.Distance != 0 {
 		line += fmt.Sprintf(" %d", sr.Distance)
+	}
+	if sr.NextHopVRF != "" {
+		line += " nexthop-vrf " + sr.NextHopVRF
 	}
 	if sr.BFD {
 		line += " bfd"

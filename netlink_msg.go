@@ -27,6 +27,7 @@ const (
 
 	rtTableMain     = 254
 	rtScopeUniverse = 0
+	rtScopeLink     = 253
 	rtScopeNowhere  = 255
 	rtnUnicast      = 1
 	rtnhFOnlink     = 4
@@ -105,6 +106,9 @@ func routeMsg(typ uint16, r *Route, table uint32) []byte {
 	var flags uint32
 	if r.Onlink && typ == rtmNewRoute {
 		flags |= rtnhFOnlink
+	}
+	if typ == rtmNewRoute && family == afINET && !r.NextHop.IsValid() && r.Ifindex > 0 && len(r.Alt) == 0 {
+		scope = rtScopeLink // a route to an interface, without a gateway
 	}
 	// struct rtmsg
 	body := []byte{family, uint8(r.Prefix.Bits()), 0, 0, tb, routeProto(r.Proto), scope, rtnUnicast}
