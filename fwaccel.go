@@ -674,7 +674,7 @@ func (rt *fwAccelRT) status(disasm bool) FWAccelStatus {
 		}
 		st.XDPStats = append(st.XDPStats, c)
 		info := s.att.Info()
-		info.Interface = n
+		info.Interface, info.Mode = n, s.att.Mode()
 		info.Loaded = s.since
 		if !disasm {
 			info.Disassembly = nil

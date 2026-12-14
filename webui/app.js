@@ -48,8 +48,8 @@ function show(tab) {
 
 let ifaces = [];
 async function refreshStatus() {
-  const [sys, wan, dns, leases, ifs, bgp] = await Promise.all(
-    ["/api/system", "/api/wan", "/api/dns", "/api/dhcp/leases", "/api/interfaces", "/api/bgp/neighbors"].map(tryApi));
+  const [sys, wan, dns, leases, ifs, bgp, accel] = await Promise.all(
+    ["/api/system", "/api/wan", "/api/dns", "/api/dhcp/leases", "/api/interfaces", "/api/bgp/neighbors", "/api/firewall/acceleration"].map(tryApi));
   if (sys) {
     $("#hostname").textContent = sys.Hostname; $("#ver").textContent = "v" + sys.Version;
     document.title = sys.Hostname + " · bgprouter";
@@ -72,6 +72,16 @@ async function refreshStatus() {
   if (bgp) table($("#bgp"), [["Neighbor", "address"], ["AS", "remote_as"], ["State", "", r => statePill(r.state)], ["Up/Down", "uptime"],
     ["Prefixes received", "", r => esc(Object.entries(r.prefixes_received || {}).map(([k, v]) => k + " " + v).join(", "))],
     ["Description", "description"]], bgp);
+  const used = accel && (accel.flowtable || accel.xdp || (accel.interfaces || []).length);
+  $("#accel-card").hidden = !used;
+  if (used) {
+    const drops = (accel.xdp_statistics || []).reduce((n, x) => n + (x.counters.denied || 0) + (x.counters.implicit_deny || 0), 0);
+    dl($("#accel"), [["Backends", accel.backends.join(", ")], ["Flowtable devices", (accel.flowtable_status.devices || []).join(", ") || "none"],
+      ["Note", accel.flowtable_status.note], ["Dropped in XDP", String(drops)],
+      ["Errors", (accel.errors || []).length ? (accel.errors.length + ", last: " + accel.errors[accel.errors.length - 1].message) : ""]]);
+    table($("#accel-if"), [["Interface", "name"], ["Flowtable", "flowtable"], ["XDP", "xdp"], ["In IPv4", "in_acl"], ["In IPv6", "in_acl6"],
+      ["Reason", "reason"]], accel.interfaces, "No interface is accelerated");
+  }
 }
 setInterval(() => { if (current === "status" && !document.hidden) refreshStatus(); }, 5000);
 
@@ -128,6 +138,7 @@ async function loadSetup() {
   f.ra_on.checked = !!(c.ra?.interfaces || []).find(i => i.name === lanIf);
   f.dns_on.checked = !!c.dns; f.dns_domain.value = c.dns?.domain || ""; f.dns_up.value = (c.dns?.upstreams || []).join(", ");
   f.fw_on.checked = !!(c.firewall?.wan?.length); f.nat_on.checked = !!(c.firewall?.source_nat?.length); f.fw_mss.checked = !!c.firewall?.mss_clamp;
+  f.fw_ft.checked = !!c.firewall?.acceleration?.flowtable;
   f.web_listen.value = c.web?.listen || ""; f.web_user.value = c.web?.username || ""; f.web_pass.value = c.web?.password || "";
   editRows("pf", (c.firewall?.port_forwards || []).filter(formForward).map(p => ({...p, dport: String(p.dport)})));
   editRows("static", d.static || []);
@@ -183,6 +194,12 @@ $("#setup").onsubmit = async e => {
   c.firewall = {...fw, lan: zones && lan ? [lan] : undefined, wan: zones && wanIf ? [wanIf] : undefined,
     access_lists: lists, source_nat: sourceNAT, mss_clamp: f.fw_mss.checked || undefined,
     port_forwards: [...(fw.port_forwards || []).filter(p => !formForward(p)), ...forwards]};
+  // flowtable acceleration between the LAN and WAN interfaces; XDP settings made in the CLI are kept
+  const accelIfs = (c.firewall.acceleration_interfaces || []).map(a => ({...a, flowtable: [lan, wanIf].includes(a.name) ? f.fw_ft.checked || undefined : a.flowtable}));
+  if (f.fw_ft.checked) for (const n of [lan, wanIf].filter(Boolean)) if (!accelIfs.find(a => a.name === n)) accelIfs.push({name: n, flowtable: true});
+  c.firewall.acceleration = {...(fw.acceleration || {}), flowtable: f.fw_ft.checked || undefined,
+    hardware_offload: f.fw_ft.checked ? fw.acceleration?.hardware_offload : undefined};
+  c.firewall.acceleration_interfaces = accelIfs.filter(a => a.flowtable || a.xdp);
   if (f.web_listen.value.trim()) c.web = {listen: f.web_listen.value.trim(), username: f.web_user.value.trim(), password: f.web_pass.value};
   else delete c.web;
   await save(clean(c), "#setup-err");
