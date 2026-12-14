@@ -457,27 +457,33 @@ func buildIOSGrammar() map[string]*cliNode {
 		if err != nil {
 			return err
 		}
-		sr := StaticRoute{Prefix: p.Masked().String(), NextHop: args[0]}
-		args = args[1:]
-		if len(args) > 0 && args[0] != "bfd" {
-			sr.Distance = atoi(args[0])
-			args = args[1:]
-		}
-		if len(args) > 0 && args[0] == "bfd" {
-			sr.BFD = true
-			for i := 1; i < len(args); i++ {
-				switch args[i] {
-				case "multi-hop":
-					sr.BFDMultihop = true
-				case "source", "profile":
-					if i+1 < len(args) {
-						if args[i] == "source" {
-							sr.BFDSource = args[i+1]
-						} else {
-							sr.BFDProfile = args[i+1]
-						}
-						i++
-					}
+		sr := StaticRoute{Prefix: p.Masked().String()}
+		for i := 0; i < len(args); i++ {
+			value := func() string {
+				if i+1 >= len(args) {
+					return ""
+				}
+				i++
+				return args[i]
+			}
+			switch a := args[i]; a {
+			case "bfd":
+				sr.BFD = true
+			case "multi-hop":
+				sr.BFDMultihop = true
+			case "source":
+				sr.BFDSource = value()
+			case "profile":
+				sr.BFDProfile = value()
+			case "nexthop-vrf":
+				sr.NextHopVRF = value()
+			default:
+				if _, err := netip.ParseAddr(a); err == nil {
+					sr.NextHop = a
+				} else if d, err := strconv.Atoi(a); err == nil {
+					sr.Distance = d
+				} else {
+					sr.Interface = a
 				}
 			}
 		}
@@ -518,18 +524,36 @@ func buildIOSGrammar() map[string]*cliNode {
 	dist := func(k int) *cliNode {
 		return param("<1-255>", "Distance metric for this route", bfdNode()).set(ipRoute).many().key(k)
 	}
+	// ifOpts is what may follow an interface (and its next hop): distance and nexthop-vrf.
+	ifOpts := func(k int) []*cliNode {
+		nhvrf := func(next ...*cliNode) *cliNode {
+			return kw("nexthop-vrf", "VRF the interface is in",
+				param("WORD", "VRF name", next...).set(ipRoute).many().key(k))
+		}
+		d := func(next ...*cliNode) *cliNode {
+			return param("<1-255>", "Distance metric for this route", next...).set(ipRoute).many().key(k)
+		}
+		return []*cliNode{d(nhvrf()), nhvrf(d())}
+	}
+	// routeTail is what follows the prefix, whose last token is number k-1:
+	// NEXTHOP [IFNAME] or IFNAME [NEXTHOP].
+	routeTail := func(addr, help string, k int) []*cliNode {
+		ifAfter := interfaceNameParam("Outgoing interface", ifOpts(k+1)...).set(ipRoute).many().key(k + 1)
+		nhAfter := param(addr, help, ifOpts(k+1)...).set(ipRoute).many().key(k + 1)
+		return []*cliNode{
+			param(addr, help, dist(k), bfdNode(), ifAfter).set(ipRoute).many().key(k),
+			interfaceNameParam("Outgoing interface", append(ifOpts(k), nhAfter)...).set(ipRoute).many().key(k),
+		}
+	}
 	v4routes := func(o int) []*cliNode {
 		return []*cliNode{
 			param("A.B.C.D", "Destination prefix",
-				param("A.B.C.D", "Destination prefix mask",
-					param("A.B.C.D", "Forwarding router's address", dist(5+o), bfdNode()).set(ipRoute).many().key(5+o))),
-			param("A.B.C.D/M", "Destination prefix",
-				param("A.B.C.D", "Forwarding router's address", dist(4+o), bfdNode()).set(ipRoute).many().key(4+o)),
+				param("A.B.C.D", "Destination prefix mask", routeTail("A.B.C.D", "Forwarding router's address", 5+o)...)),
+			param("A.B.C.D/M", "Destination prefix", routeTail("A.B.C.D", "Forwarding router's address", 4+o)...),
 		}
 	}
 	v6route := func(o int) *cliNode {
-		return param("X:X::X/M", "IPv6 prefix",
-			param("X:X::X", "IPv6 address of next-hop", dist(4+o), bfdNode()).set(ipRoute).many().key(4+o))
+		return param("X:X::X/M", "IPv6 prefix", routeTail("X:X::X", "IPv6 address of next-hop", 4+o)...)
 	}
 	nameServer := param("A.B.C.D", "Domain server address").set(func(b *iosB, t []string) error {
 		b.nameServers = appendUnique(b.nameServers, t[len(t)-1])
@@ -1255,6 +1279,11 @@ func buildIOSGrammar() map[string]*cliNode {
 					kw("profile", "BFD profile", param("WORD", "Profile name").set(nb(func(n *NeighborConfig, t []string) error { n.BFD, n.BFDProfile = true, t[5]; return nil }))),
 				).set(nb(func(n *NeighborConfig, _ []string) error { n.BFD = true; return nil }))),
 			kw("graceful-restart-disable", "Disable the graceful restart capability toward this neighbor").set(nb(func(n *NeighborConfig, _ []string) error { n.GracefulRestartDisable = true; return nil })),
+			kw("capability", "Advertise capability to the peer",
+				kw("extended-nexthop", "IPv4 routes with IPv6 next hops (RFC 8950)").set(nb(func(n *NeighborConfig, _ []string) error {
+					n.ExtendedNextHop = true
+					return nil
+				}))),
 			kw("disable-connected-check", "One-hop away EBGP peer using loopback address").set(nb(func(n *NeighborConfig, _ []string) error { n.DisableConnectedCheck = true; return nil })),
 			kw("password", "Set a password",
 				param("WORD", "The password").set(nb(func(n *NeighborConfig, t []string) error { n.Password = t[3]; return nil }))),
@@ -1454,6 +1483,27 @@ func buildIOSGrammar() map[string]*cliNode {
 			return nil
 		}).many()),
 	}, afNeighbor...)
+	// default-originate inside an address family applies to that family only.
+	originate := func(b *iosB, t []string, routeMap string) error {
+		fam := b.bgpAF
+		if fam != "ipv4" && fam != "ipv6" {
+			return fmt.Errorf("default-originate applies to IPv4 and IPv6 unicast")
+		}
+		n := b.neighbor(t[1])
+		if routeMap != "" && n.DefaultOriginateMap != "" && n.DefaultOriginateMap != routeMap {
+			return fmt.Errorf("one default-originate route-map per neighbor: %s is already set", n.DefaultOriginateMap)
+		}
+		n.DefaultOriginate = true
+		n.DefaultOriginateFamilies = appendUnique(n.DefaultOriginateFamilies, fam)
+		if routeMap != "" {
+			n.DefaultOriginateMap = routeMap
+		}
+		return nil
+	}
+	meshAF = append(meshAF, kw("default-originate", "Originate default route to this neighbor",
+		kw("route-map", "Route-map to specify criteria to originate default",
+			param("WORD", "route-map name").set(func(b *iosB, t []string) error { return originate(b, t, t[4]) }))).
+		set(func(b *iosB, t []string) error { return originate(b, t, "") }))
 	mdnsActivate := func(b *iosB, t []string) error {
 		b.neighbor(t[1]).MDNS = true
 		return nil
@@ -2780,6 +2830,17 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 				}
 				return line
 			}
+			originate := func(name string, n NeighborConfig) {
+				if n.DefaultOriginate && contains(n.DefaultOriginateFamilies, fam) {
+					lines = append(lines, withRM("neighbor "+name+" default-originate", n.DefaultOriginateMap))
+				}
+			}
+			for _, name := range groups {
+				originate(name, bg.PeerGroups[name])
+			}
+			for _, n := range bg.Neighbors {
+				originate(n.Address, n)
+			}
 			for _, nw := range bg.Networks {
 				p := netip.MustParsePrefix(nw)
 				switch {
@@ -3195,14 +3256,18 @@ func staticRouteLine(sr StaticRoute, vrf string) string {
 	if vrf != "" {
 		v = "vrf " + vrf + " "
 	}
+	via := strings.TrimSpace(sr.Interface + " " + sr.NextHop)
 	line := ""
 	if p.Addr().Is4() {
-		line = fmt.Sprintf("ip route %s%s %s %s", v, p.Addr(), maskString(p.Bits()), sr.NextHop)
+		line = fmt.Sprintf("ip route %s%s %s %s", v, p.Addr(), maskString(p.Bits()), via)
 	} else {
-		line = fmt.Sprintf("ipv6 route %s%s %s", v, p, sr.NextHop)
+		line = fmt.Sprintf("ipv6 route %s%s %s", v, p, via)
 	}
 	if sr.Distance != 0 {
 		line += fmt.Sprintf(" %d", sr.Distance)
+	}
+	if sr.NextHopVRF != "" {
+		line += " nexthop-vrf " + sr.NextHopVRF
 	}
 	if sr.BFD {
 		line += " bfd"
@@ -3349,6 +3414,9 @@ func renderNeighborOptions(w func(int, string, ...any), n NeighborConfig) {
 	if n.TTLSecurity > 0 {
 		w(1, "neighbor %s ttl-security hops %d", n.Address, n.TTLSecurity)
 	}
+	if n.ExtendedNextHop {
+		w(1, "neighbor %s capability extended-nexthop", n.Address)
+	}
 	if n.DisableConnectedCheck {
 		w(1, "neighbor %s disable-connected-check", n.Address)
 	}
@@ -3389,7 +3457,7 @@ func renderNeighborOptions(w func(int, string, ...any), n NeighborConfig) {
 	if n.AdvertiseMap != "" {
 		w(1, "neighbor %s advertise-map %s %s-map %s", n.Address, n.AdvertiseMap, n.ConditionType, n.ConditionMap)
 	}
-	if n.DefaultOriginate {
+	if n.DefaultOriginate && len(n.DefaultOriginateFamilies) == 0 { // else in the address family
 		if n.DefaultOriginateMap != "" {
 			w(1, "neighbor %s default-originate route-map %s", n.Address, n.DefaultOriginateMap)
 		} else {

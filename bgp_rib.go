@@ -8,6 +8,7 @@ import (
 	"slices"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 	"weak"
 )
@@ -751,13 +752,26 @@ func (b *BGP) pathRoute(p netip.Prefix, best *bgpPath) *Route {
 		dist = distIBGP
 	}
 	r := &Route{Prefix: p, NextHop: best.Attrs.NextHop, Proto: "bgp", Distance: dist, Metric: best.Attrs.MED}
-	if p.Addr().Is6() && (!r.NextHop.IsValid() || r.NextHop.IsLinkLocalUnicast()) {
+	// an IPv6 next hop, also for an IPv4 prefix (RFC 8950), may be link-local
+	if !r.NextHop.Is4() && (p.Addr().Is6() || best.Attrs.LinkLocal.IsValid()) && (!r.NextHop.IsValid() || r.NextHop.IsLinkLocalUnicast()) {
 		r.NextHop, r.Ifindex = best.Attrs.LinkLocal, best.src.ifindex
 	}
 	if !r.NextHop.IsValid() {
 		return nil
 	}
 	return r
+}
+
+// selfNextHop4 is our next hop for an IPv4 route sent to s: our IPv4 address,
+// or with RFC 8950 our IPv6 address on an IPv6 session.
+func (s *session) selfNextHop4(fam afiSafi) (nh, ll netip.Addr, ok bool) {
+	if fam == famIPv4 && s.extNH && s.peer.addr.Is6() {
+		if s.local6.IsValid() {
+			return s.local6, s.local6LL, true
+		}
+		return s.local6LL, netip.Addr{}, s.local6LL.IsValid()
+	}
+	return s.local4, netip.Addr{}, s.local4.IsValid()
 }
 
 // exportMany advertises the best path of every destination in ns (sorted) to s.
@@ -796,14 +810,14 @@ func (b *BGP) exportMany(s *session, ns []nlri) {
 	}
 	for _, k := range order {
 		g := groups[k]
-		room := bgpMaxLen - 19 - 4 - len(encodeAttrs(g.a, s.as4, g.a.NextHop.Is4())) - 40
+		room := bgpMaxLen - 19 - 4 - len(encodeAttrs(g.a, s.as4, g.a.NextHop.Is4())) - 80
 		per := max(1, room/5) // an IPv4 NLRI is at most 5 bytes
 		if g.nlris[0].Fam == famIPv6 {
 			per = max(1, room/17)
 		}
 		for i := 0; i < len(g.nlris); i += per {
 			chunk := g.nlris[i:min(i+per, len(g.nlris))]
-			if chunk[0].Fam == famIPv4 {
+			if chunk[0].Fam == famIPv4 && !g.a.NextHop.Is6() {
 				ps := make([]netip.Prefix, len(chunk))
 				for j, n := range chunk {
 					ps[j] = n.Prefix
@@ -831,7 +845,7 @@ func (b *BGP) exportTo(s *session, n nlri, best *bgpPath) {
 	a := b.exportAttrs(s, best)
 	if a != nil {
 		s.adjOut[n] = struct{}{}
-		if n.Fam == famIPv4 {
+		if n.Fam == famIPv4 && !a.NextHop.Is6() {
 			s.enqueue(encodeUpdate(&bgpUpdateMsg{Attrs: a, NLRI: []netip.Prefix{n.Prefix}}, s.as4))
 		} else {
 			extra := best.extra
@@ -916,10 +930,10 @@ func (b *BGP) exportAttrs(s *session, best *bgpPath) *pathAttrs {
 	if nhSelf {
 		switch fam {
 		case famIPv4, famIPv4M:
-			if !s.local4.IsValid() {
+			var ok bool
+			if a.NextHop, a.LinkLocal, ok = s.selfNextHop4(fam); !ok {
 				return nil
 			}
-			a.NextHop, a.LinkLocal = s.local4, netip.Addr{}
 		case famIPv6, famIPv6M:
 			a.NextHop, a.LinkLocal = s.local6, s.local6LL
 			if !a.NextHop.IsValid() {
@@ -938,6 +952,24 @@ func (b *BGP) exportAttrs(s *session, best *bgpPath) *pathAttrs {
 			if !a.NextHop.IsValid() {
 				return nil
 			}
+		}
+	}
+	// A link-local next hop belongs to the link it was learned on: an internal
+	// peer gets the global address alone (RFC 2545).
+	if fam == famIPv6 && !nhSelf && peerIBGP && a.NextHop.IsValid() && !a.NextHop.IsLinkLocalUnicast() {
+		a.LinkLocal = netip.Addr{}
+	}
+	// a next hop learned over IPv6 (RFC 8950), passed on unchanged
+	if fam == famIPv4 && !nhSelf && (a.NextHop.Is6() || !a.NextHop.IsValid() && a.LinkLocal.IsValid()) {
+		// a neighbor without the capability cannot use it, and a link-local
+		// address means nothing beyond its own link: send our own instead
+		if !s.extNH || !a.NextHop.IsValid() {
+			var ok bool
+			if a.NextHop, a.LinkLocal, ok = s.selfNextHop4(fam); !ok {
+				return nil
+			}
+		} else {
+			a.LinkLocal = netip.Addr{}
 		}
 	}
 	if isVPN(fam) && !a.NextHop.IsValid() {
@@ -1312,7 +1344,7 @@ func (b *BGP) defaultOriginate(s *session) {
 		return
 	}
 	for _, fam := range []afiSafi{famIPv4, famIPv6} {
-		if !s.families[fam] {
+		if only := s.peer.cfg.DefaultOriginateFamilies; !s.families[fam] || len(only) > 0 && !slices.Contains(only, strings.TrimSuffix(fam.String(), "-unicast")) {
 			continue
 		}
 		p := netip.PrefixFrom(netip.IPv4Unspecified(), 0)
@@ -1328,7 +1360,7 @@ func (b *BGP) defaultOriginate(s *session) {
 			b.prependOut(a, s)
 		}
 		if fam == famIPv4 {
-			a.NextHop = s.local4
+			a.NextHop, a.LinkLocal, _ = s.selfNextHop4(fam)
 		} else {
 			a.NextHop, a.LinkLocal = s.local6, s.local6LL
 			if !a.NextHop.IsValid() {
@@ -1345,10 +1377,15 @@ func (b *BGP) defaultOriginate(s *session) {
 			}
 		}
 		s.adjOut[n] = struct{}{}
-		if fam == famIPv4 {
-			s.enqueue(encodeUpdate(&bgpUpdateMsg{Attrs: a, NLRI: []netip.Prefix{p}}, s.as4))
+		// with ADD-PATH every NLRI carries an identifier; real paths count from 1
+		var ids []uint32
+		if s.addTX[fam] {
+			ids = []uint32{0}
+		}
+		if fam == famIPv4 && !a.NextHop.Is6() {
+			s.enqueue(encodeUpdate(&bgpUpdateMsg{Attrs: a, NLRI: []netip.Prefix{p}, NLRIIDs: ids}, s.as4))
 		} else {
-			s.enqueue(encodeMPUpdate(fam, a, []nlri{n}, nil, s.as4, func(nlri) []byte { return nil }))
+			s.enqueue(encodeMPUpdateAP(fam, a, []nlri{n}, ids, nil, nil, s.as4, func(nlri) []byte { return nil }))
 		}
 	}
 }

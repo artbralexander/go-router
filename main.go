@@ -227,6 +227,14 @@ func run(cfg *Config, cfgPath string) (bool, error) {
 			}
 		}
 	}
+	if leaksToVRF(cfg.StaticRoutes) {
+		// sessions to a peer behind an interface in another VRF arrive there
+		for _, k := range []string{"net/ipv4/tcp_l3mdev_accept", "net/ipv4/udp_l3mdev_accept"} {
+			if err := writeSysctl(k, "1"); err != nil {
+				slog.Warn("sysctl", "key", k, "err", err)
+			}
+		}
+	}
 	if err := applyL2(cfg); err != nil {
 		slog.Warn("layer 2 configuration incomplete", "proto", "l2", "err", err)
 	}
@@ -250,17 +258,7 @@ func run(cfg *Config, cfgPath string) (bool, error) {
 		}
 	}
 	go r.mrib.runConnected(ctx.Done())
-	for _, sr := range cfg.StaticRoutes {
-		d := sr.Distance
-		if d == 0 {
-			d = distStatic
-		}
-		if sr.BFD {
-			continue // installed by watchStatic once its BFD session is up
-		}
-		r.mrib.Set(&Route{Prefix: netip.MustParsePrefix(sr.Prefix).Masked(), NextHop: netip.MustParseAddr(sr.NextHop),
-			Proto: "static", Distance: uint8(d)})
-	}
+	defer startStaticRoutes(ctx, r.mrib, cfg.StaticRoutes, kernelLink)()
 	if needBFD(cfg) {
 		r.bfd = newBFD(cfg.BFD)
 		go func() { errc <- r.bfd.Run(ctx) }()

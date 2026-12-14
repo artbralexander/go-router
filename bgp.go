@@ -579,6 +579,7 @@ func (p *Peer) resolveCollision(s *session) error {
 // ---------------------------------------------------------------- session
 
 type session struct {
+	extNH     bool // IPv4 routes may carry IPv6 next hops (RFC 8950)
 	mdns      bool
 	wgRefresh bool
 	wgIn      map[netip.Addr]*wgLearned
@@ -713,6 +714,7 @@ func (s *session) run() error {
 	s.setState("OpenSent")
 	open := &bgpOpenMsg{ASN: b.openAS(s.peer.confed, s.peer.ibgp), HoldTime: uint16(s.peer.holdTime()), RouterID: b.routerID, Families: s.peer.families, AddPath: s.peer.addPathCaps()}
 	open.MDNS = b.mdns.enabled(s.peer)
+	open.ExtNextHop = s.peer.cfg.ExtendedNextHop
 	meshCode := uint8(0)
 	if s.peer.cfg.WGDirect {
 		if meshCode = b.mesh.cfg.WGMesh.DirectPeering.capCode(); meshCode != 0 {
@@ -782,6 +784,7 @@ func (s *session) run() error {
 		return s.fail(notif(2, 7))
 	}
 	s.negotiateAddPath(open.AddPath, o.AddPath)
+	s.extNH = open.ExtNextHop && offersExtNextHop(o.Caps[capExtNextHop])
 	if err := s.peer.resolveCollision(s); err != nil {
 		_ = s.write(encodeNotification(notif(6, 7)))
 		return err

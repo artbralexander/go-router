@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/netip"
 	"reflect"
+	"slices"
 	"sort"
 )
 
@@ -17,6 +18,8 @@ func (bg *BGPConfig) effective(n NeighborConfig) NeighborConfig {
 	if n.RemoteAS != 0 || n.RemoteASType != "" {
 		g.RemoteAS, g.RemoteASType = 0, "" // the neighbor's own remote-as wins
 	}
+	// default-originate is inherited per address family, not as one setting
+	origin := originateFamilies(n, g)
 	nv, gv := reflect.ValueOf(&n).Elem(), reflect.ValueOf(g)
 	for i := 0; i < nv.NumField(); i++ {
 		switch nv.Type().Field(i).Name {
@@ -27,7 +30,26 @@ func (bg *BGPConfig) effective(n NeighborConfig) NeighborConfig {
 			nv.Field(i).Set(gv.Field(i))
 		}
 	}
+	n.DefaultOriginateFamilies = origin
 	return bg.resolveAS(n)
+}
+
+// originateFamilies merges the families a neighbor and its group originate the
+// default route in; nil means every family (or none, without DefaultOriginate).
+func originateFamilies(n, g NeighborConfig) []string {
+	switch {
+	case !n.DefaultOriginate:
+		return g.DefaultOriginateFamilies
+	case !g.DefaultOriginate:
+		return n.DefaultOriginateFamilies
+	case len(n.DefaultOriginateFamilies) == 0 || len(g.DefaultOriginateFamilies) == 0:
+		return nil
+	}
+	out := slices.Clone(g.DefaultOriginateFamilies)
+	for _, f := range n.DefaultOriginateFamilies {
+		out = appendUnique(out, f)
+	}
+	return out
 }
 
 // resolveAS turns "remote-as internal" into our AS. "external" keeps RemoteAS 0:
@@ -183,6 +205,11 @@ func checkNeighbor(w string, n NeighborConfig) error {
 	}
 	if n.RouteServer && n.RouteServerClient {
 		return fmt.Errorf("%s: a neighbor cannot be both route-server and route-server-client", w)
+	}
+	for _, f := range n.DefaultOriginateFamilies {
+		if f != "ipv4" && f != "ipv6" {
+			return fmt.Errorf("%s: default_originate_families must be ipv4 or ipv6", w)
+		}
 	}
 	switch n.RemovePrivateAS {
 	case "", "all", "replace":

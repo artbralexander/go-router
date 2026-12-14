@@ -189,6 +189,9 @@ type NeighborConfig struct {
 	// DefaultOriginate advertises 0.0.0.0/0 (and ::/0) to this neighbor.
 	DefaultOriginate    bool   `json:"default_originate,omitempty"`
 	DefaultOriginateMap string `json:"default_originate_route_map,omitempty"`
+	// DefaultOriginateFamilies limits DefaultOriginate to "ipv4" and/or "ipv6"
+	// (set inside an address family); empty means every unicast family.
+	DefaultOriginateFamilies []string `json:"default_originate_families,omitempty"`
 	// Conditional advertisement: routes matching AdvertiseMap are sent only while
 	// ConditionMap has (ConditionType "exist") or lacks ("non-exist") a match in the
 	// BGP table.
@@ -212,6 +215,9 @@ type NeighborConfig struct {
 	AddPath string `json:"addpath,omitempty"`
 	// SendLargeASPath etc. are not needed. DisableConnectedCheck allows eBGP over non-connected hops.
 	DisableConnectedCheck bool `json:"disable_connected_check,omitempty"`
+	// ExtendedNextHop advertises IPv4 routes with IPv6 next hops (RFC 8950)
+	// on an IPv6 session, when the neighbor offers the same.
+	ExtendedNextHop bool `json:"capability_extended_nexthop,omitempty"`
 	// GracefulRestartDisable turns off graceful restart toward this neighbor.
 	GracefulRestartDisable bool `json:"graceful_restart_disable,omitempty"`
 }
@@ -314,8 +320,12 @@ type ISISIfaceConf struct {
 // StaticRoute is a manually configured route (administrative distance 1 by default).
 type StaticRoute struct {
 	Prefix   string `json:"prefix"`
-	NextHop  string `json:"next_hop"`
+	NextHop  string `json:"next_hop,omitempty"`
 	Distance int    `json:"distance"`
+	// Interface sends the traffic out of this device, with or without a next
+	// hop; NextHopVRF requires it to be in that VRF (static.go).
+	Interface  string `json:"interface,omitempty"`
+	NextHopVRF string `json:"nexthop_vrf,omitempty"`
 	// BFD installs the route only while a BFD session to the next hop is up.
 	BFD         bool   `json:"bfd,omitempty"`
 	BFDMultihop bool   `json:"bfd_multihop,omitempty"`
@@ -563,26 +573,8 @@ func (c *Config) validateServices() error {
 		}
 	}
 	for i, sr := range c.StaticRoutes {
-		p, err := netip.ParsePrefix(sr.Prefix)
-		if err != nil {
-			return fmt.Errorf("static_routes[%d]: bad prefix %q", i, sr.Prefix)
-		}
-		nh, err := netip.ParseAddr(sr.NextHop)
-		if err != nil || nh.Is4() != p.Addr().Is4() {
-			return fmt.Errorf("static_routes[%d]: bad next_hop %q", i, sr.NextHop)
-		}
-		if sr.BFD {
-			if sr.BFDSource != "" {
-				if sa, err := netip.ParseAddr(sr.BFDSource); err != nil || sa.Is4() != nh.Is4() {
-					return fmt.Errorf("static_routes[%d]: bad bfd_source %q", i, sr.BFDSource)
-				}
-			}
-			if sr.BFDMultihop && sr.BFDSource == "" {
-				return fmt.Errorf("static_routes[%d]: a multihop BFD session needs bfd_source", i)
-			}
-		}
-		if sr.Distance < 0 || sr.Distance > 255 {
-			return fmt.Errorf("static_routes[%d]: distance must be 0-255", i)
+		if err := sr.check(); err != nil {
+			return fmt.Errorf("static_routes[%d]: %w", i, err)
 		}
 	}
 	if c.Firewall != nil {

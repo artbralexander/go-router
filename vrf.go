@@ -575,14 +575,20 @@ func (m *VRFs) get(name string) (*VRF, error) {
 // vrfConnectedFilter keeps interfaces that belong to a VRF (and the VRF
 // devices themselves) out of the default table's connected routes.
 func vrfConnectedFilter(cfg *Config) func(string) bool {
-	if len(cfg.VRFs) == 0 {
-		return nil
-	}
 	names := map[string]bool{}
 	for _, v := range cfg.VRFs {
 		names[v.Name] = true
 	}
-	return func(ifn string) bool { return !names[ifn] && !names[ifaceMaster(ifn)] }
+	return defaultTableFilter(names, ifaceMaster, isVRFDevice)
+}
+
+// defaultTableFilter also drops the members of a VRF the configuration does not
+// mention: something else made it, and its subnets are not in the default table.
+func defaultTableFilter(vrfs map[string]bool, master func(string) string, isVRF func(string) bool) func(string) bool {
+	return func(ifn string) bool {
+		m := master(ifn)
+		return !vrfs[ifn] && !vrfs[m] && (m == "" || !isVRF(m))
+	}
 }
 
 // Create all transport VRFs before the tunnels, regardless of declaration order.
@@ -733,14 +739,7 @@ func (r *Router) startVRFs(ctx context.Context, cfg *Config, errc chan<- error, 
 		v.mrib.connected = func(ifn string) bool { return ifaceMaster(ifn) == name }
 		go v.mrib.runConnected(ctx.Done())
 		cleanup = append(cleanup, v.mrib.Close)
-		for _, sr := range vc.StaticRoutes {
-			d := sr.Distance
-			if d == 0 {
-				d = distStatic
-			}
-			v.mrib.Set(&Route{Prefix: netip.MustParsePrefix(sr.Prefix).Masked(), NextHop: netip.MustParseAddr(sr.NextHop),
-				Proto: "static", Distance: uint8(d)})
-		}
+		cleanup = append(cleanup, startStaticRoutes(ctx, v.mrib, vc.StaticRoutes, kernelLink))
 		if r.bgp != nil {
 			if v.bgp, err = newBGP(cfg.vrfBGPConfig(vc), cfg.routerID, v.mrib); err != nil {
 				done()
