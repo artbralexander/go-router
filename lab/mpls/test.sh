@@ -19,20 +19,36 @@ cli() { bgprouter cli -c "$1"; }
 v() { n=$1; shift; vtysh -N $n -c "$*"; }
 ns() { n=$1; shift; ip netns exec $n "$@"; }
 # capture "IF..." FILTER COMMAND: run COMMAND while capturing on each interface, then
-# print each packet on one line
+# print each packet on one line. NS/IF captures in a namespace: on the far end of
+# our link it sees what we send and receive whatever the backend, while a capture on
+# our side misses frames that XDP redirects (they bypass the kernel's taps).
 capture() {
   pids=
-  for i in $1; do tcpdump -lnv -i $i "$2" >/tmp/cap.$i 2>/dev/null & pids="$pids $!"; done
+  for i in $1; do
+    case $i in
+    */*) ip netns exec ${i%/*} tcpdump -lnv -i ${i#*/} "$2" >/tmp/cap.${i##*/} 2>/dev/null & pids="$pids $!" ;;
+    *) tcpdump -lnv -i $i "$2" >/tmp/cap.$i 2>/dev/null & pids="$pids $!" ;;
+    esac
+  done
   sleep 2; eval "$3" >/dev/null 2>&1; sleep 2
   kill -INT $pids 2>/dev/null; wait $pids 2>/dev/null
-  for i in $1; do cat /tmp/cap.$i; done | awk '/^[0-9]/ {if (l) print l; l=$0; next} {l=l " " $0} END {print l}'
+  for i in $1; do cat /tmp/cap.${i##*/}; done | awk '/^[0-9]/ {if (l) print l; l=$0; next} {l=l " " $0} END {print l}'
 }
 # configure LINE...: enter configuration mode on the router
 configure() { { echo "configure terminal"; for l in "$@"; do echo "$l"; done; echo end; } | bgprouter cli; }
 # local_label PREFIX: the router's label for PREFIX
 local_label() { cli "show mpls ldp bindings $1" | awk '/local binding/ {print $NF; exit}'; }
+# the forwarding backend under test (run.sh --backend), and its fast path counters
+B=$(cat $here/backend 2>/dev/null || echo linux)
+# on veth, which the lab uses, auto and hybrid stay away from native XDP
+case $B in ebpf-xdp) mode=xdp-generic ;; ebpf-xdp-native) mode=xdp-native ;; *) mode=tc ;; esac
+# the backend's name in the configuration
+CB=$B; [ "$B" = ebpf-xdp-native ] && CB=ebpf-xdp
+ctr() { wget -qO- http://127.0.0.1:8179/api/mpls/forwarding | sed -n "s/.*\"$1\": *\([0-9]*\).*/\1/p" | head -1; }
+# sessions: how many LDP and BGP sessions came up so far
+sessions() { grep -cE 'session up|session established' /var/log/pe1.log; }
 
-echo "=== MPLS VM TEST START $(uname -r)"
+echo "=== MPLS VM TEST START $(uname -r) backend $B"
 sh $here/setup.sh
 PE2=10.255.0.2/32
 
@@ -68,10 +84,10 @@ wait_for 30 "ping PE2 -> PE1 loopback over the LSP" "ns pe2 ping -c2 -W2 -I 10.2
 # either P may take the flow, so capture on both core links
 capture "p1a p2a" mpls "ping -c2 -I 10.255.0.1 10.255.0.2" > /tmp/own.txt
 wait_for 1 "our own packets leave labelled" "grep -q 'MPLS (label .*ICMP echo request' /tmp/own.txt"
-capture pe3a mpls "ns pe3 ping -c2 -I 10.255.0.3 10.255.0.2" > /tmp/transit-in.txt
+capture pe3/to-pe1 mpls "ns pe3 ping -c2 -I 10.255.0.3 10.255.0.2" > /tmp/transit-in.txt
 wait_for 1 "transit: PE3 sends us packets with our label $L" "grep -q 'label $L,' /tmp/transit-in.txt"
 wait_for 10 "transit: PE3 -> PE2 through our swap" "ns pe3 ping -c2 -W2 -I 10.255.0.3 10.255.0.2"
-capture pe3a 'icmp or mpls' "ns pe2 ping -c2 -I 10.255.0.2 10.255.0.3" > /tmp/php.txt
+capture pe3/to-pe1 'icmp or mpls' "ns pe2 ping -c2 -I 10.255.0.2 10.255.0.3" > /tmp/php.txt
 wait_for 1 "PHP: we send PE3's traffic unlabelled" "grep -q 'ICMP echo request' /tmp/php.txt && ! grep 'ICMP echo request' /tmp/php.txt | grep -q 'MPLS'"
 
 echo "== BGP over the LSPs (the P routers have no BGP)"
@@ -111,6 +127,47 @@ wait_for 10 "core links have the configured mtu 1508" "[ \$(cat /sys/class/net/p
 wait_for 10 "1500-byte packets cross the VPN unfragmented (two labels, DF set)" "ns h1 ping -M do -c2 -W3 -s 1472 192.168.2.10"
 wait_for 10 "TCP across the VPN" "(ns h2 sh -c 'echo hello | timeout 20 nc -l -p 5000' &) ; sleep 1; ns h1 sh -c 'echo | timeout 10 nc 192.168.2.10 5000' | grep -q hello"
 
+if [ "$B" != linux ]; then
+  echo "== forwarding backend $B"
+  wait_for 30 "fast path attached to the three core interfaces ($mode)" "[ \$(cli 'show mpls forwarding backend' | grep -cE '^(p1a|p2a|pe3a) .* $mode ') = 3 ]"
+  s0=$(ctr forwarded_swap)
+  ns pe3 ping -c20 -i0.05 -W2 -I 10.255.0.3 10.255.0.2 >/dev/null
+  wait_for 5 "transit swaps are forwarded by the fast path" "[ \$(ctr forwarded_swap) -ge $((s0+20)) ]"
+  p0=$(ctr forwarded_pop); t0=$(ctr punt_tc_cannot_pop)
+  ns pe2 ping -c20 -i0.05 -W2 -I 10.255.0.2 10.255.0.3 >/dev/null
+  if [ "$mode" = tc ]; then
+    wait_for 5 "tc hands penultimate hop pops to the kernel" "[ \$(ctr punt_tc_cannot_pop) -ge $((t0+20)) ]"
+  else
+    wait_for 5 "penultimate hop pops are forwarded by the fast path" "[ \$(ctr forwarded_pop) -ge $((p0+20)) ]"
+  fi
+  v0=$(ctr forwarded_vrf)
+  ns h2 ping -c20 -i0.05 -W2 192.168.1.10 >/dev/null; ns h3 ping -6 -c5 -i0.1 -W2 fd00:1::10 >/dev/null
+  if [ "$mode" != tc ]; then
+    wait_for 5 "VPN labels (IPv4 and IPv6) are popped into the VRF by the fast path" "[ \$(ctr forwarded_vrf) -ge $((v0+25)) ]"
+  fi
+  wait_for 5 "no forwarding errors" "[ \$(ctr errors) = 0 ]"
+  wait_for 5 "show mpls acceleration" "cli 'show mpls acceleration' | grep -q 'fast path running'"
+  wait_for 5 "show mpls forwarding statistics counts our label for PE2" "cli 'show mpls forwarding statistics' | grep -E '^$(local_label $PE2) ' | grep -q yes"
+fi
+
+if [ "$B" != linux ]; then
+  echo "== switching the backend on the running router"
+  n0=$(sessions)
+  configure "mpls forwarding backend linux"
+  wait_for 20 "linux: no fast path left on the interfaces" "cli 'show mpls forwarding backend' | grep -q 'Forwarding backend: linux' && ! ip link show p1a | grep -q xdp && ! tc filter show dev p1a ingress 2>/dev/null | grep -q bgpr_mpls"
+  wait_for 10 "traffic flows through the kernel" "ns h1 ping -c2 -W2 192.168.2.10 && ns pe3 ping -c2 -W2 -I 10.255.0.3 10.255.0.2"
+  configure "mpls forwarding backend $CB"
+  wait_for 20 "back to $CB" "[ \$(cli 'show mpls forwarding backend' | grep -cE '^(p1a|p2a|pe3a) .* $mode ') = 3 ]"
+  s0=$(ctr forwarded_swap)
+  wait_for 10 "traffic takes the fast path again" "ns pe3 ping -c5 -i0.1 -W2 -I 10.255.0.3 10.255.0.2 >/dev/null && [ \$(ctr forwarded_swap) -ge $((s0+5)) ]"
+  configure "interface pe3a" "mpls forwarding backend linux"
+  wait_for 20 "per interface: pe3a back to the kernel, the others stay" "! cli 'show mpls forwarding backend' | grep -qE '^pe3a ' && ! ip link show pe3a | grep -q xdp && [ \$(cli 'show mpls forwarding backend' | grep -cE '^(p1a|p2a) .* $mode ') = 2 ]"
+  wait_for 10 "and forwards in the kernel" "ns pe3 ping -c2 -W2 -I 10.255.0.3 10.255.0.2"
+  configure "interface pe3a" "no mpls forwarding backend linux"
+  wait_for 20 "pe3a back on the fast path" "cli 'show mpls forwarding backend' | grep -qE '^pe3a .* $mode '"
+  wait_for 1 "no LDP or BGP session was reset by the switches" "[ \$(sessions) = $n0 ] || { grep -E 'session up|session established' /var/log/pe1.log | tail -n +$((n0+1)); false; }"
+fi
+
 echo "== traceroute through labelled paths"
 # only bgprouter answers for labelled packets; the Linux P routers stay silent
 # hop N HOST ARGS...: the address that answered for hop N
@@ -120,6 +177,10 @@ wait_for 10 "penultimate hop: we answer before popping" "hop 2 pe2 -s 10.255.0.2
 wait_for 20 "VPN transit: the reply follows the label stack" "[ \"\$(hop 2 h3 192.168.2.10)\" = 10.1.3.1 ]"
 wait_for 20 "VPN egress: the reply is routed in the VRF" "[ \"\$(hop 2 h3 192.168.1.10)\" = 10.1.3.1 ]"
 wait_for 5 "the replies are counted" "wget -qO- http://127.0.0.1:8179/api/mpls | grep -qE '\"ttl_expired_replies\": *[1-9]'"
+
+if [ "$B" != linux ]; then
+  wait_for 5 "expiring labels are handed to the kernel and its responder" "[ \$(ctr punt_ttl_expiring) -gt 0 ]"
+fi
 
 echo "== TTL propagation"
 # The P routers send no "time exceeded" for labelled packets and Linux does not copy a
@@ -155,6 +216,9 @@ NEW=$(local_label 10.255.0.22/32)
 ns pe2 ip link del lb1
 # FRR keeps advertising the deleted loopback, so neighbors' bindings may remain
 wait_for 60 "removing it withdraws our label and its forwarding entry" "[ -z \"\$(ip -f mpls route show $NEW)\" ] && ! cli 'show mpls ldp bindings 10.255.0.22/32' | grep -q 'local binding' && ! ip route show 10.255.0.22 | grep -q ."
+if [ "$B" != linux ]; then
+  wait_for 10 "the withdrawn label $NEW left the fast path" "! cli 'show mpls forwarding statistics' | grep -q '^$NEW '"
+fi
 v p2 clear mpls ldp neighbor >/dev/null
 wait_for 45 "session with P2 recovers after clear" "cli 'show mpls ldp neighbor' | grep -A3 'Ident: 10.255.0.12:0' | grep -q 'State: Oper' && [ \$(ip route show $PE2 | grep -c 'encap mpls') = 2 ]"
 wait_for 10 "ping after the reset" "ns h1 ping -c2 -W2 192.168.2.10"
@@ -186,10 +250,11 @@ echo "== stop"
 # expected: BGP sessions drop when a configuration change restarts the router, and
 # installs fail for a moment after a link goes down
 logbad=$(grep -E 'level=(WARN|ERROR)|WARN|ERROR' /var/log/pe1.log | grep -v -e 'fib delete failed' -e 'use of closed network connection' -e 'network is unreachable' \
-  -e 'proto=bgp .*connection reset by peer' -e 'configuration change disrupts' | head -20)
+  -e 'proto=bgp .*connection reset by peer' -e 'configuration change disrupts' -e 'native XDP on veth' | head -20)
 if [ -z "$logbad" ]; then ok "no warnings or errors in the router log"; else bad "warnings or errors in the router log"; echo "$logbad" | sed 's/^/    /'; fi
 pkill -x bgprouter
 wait_for 30 "FRR drops our labels when the router stops" "! v p1 show mpls ldp neighbor | grep '10.255.0.1 ' | grep -q OPERATIONAL"
 wait_for 10 "the router removed its label routes and labelled routes" "[ -z \"\$(ip -f mpls route show)\" ] && ! ip route show | grep -q 'encap mpls'"
+wait_for 5 "and its fast path" "! ip link | grep -q xdp && ! tc filter show dev p1a ingress 2>/dev/null | grep -q bgpr_mpls"
 
 echo "=== MPLS VM TEST DONE passed=$pass failed=$fail"

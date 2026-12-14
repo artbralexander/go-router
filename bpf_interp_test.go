@@ -30,6 +30,11 @@ type vmMap struct {
 	key, val int
 	arr      [][]byte
 	lpm      []vmLPM
+	hash     map[string][]byte
+}
+
+func newVMHash(key, val int) *vmMap {
+	return &vmMap{typ: 1, key: key, val: val, hash: map[string][]byte{}}
 }
 
 type vmLPM struct {
@@ -47,6 +52,8 @@ func newVMArray(n, val int) *vmMap {
 
 func (m *vmMap) lookup(k []byte) []byte {
 	switch m.typ {
+	case 1:
+		return m.hash[string(k)]
 	case 2, 6:
 		i := binary.NativeEndian.Uint32(k)
 		if int(i) >= len(m.arr) {
@@ -80,6 +87,23 @@ func (m *vmMap) lookup(k []byte) []byte {
 type bpfVM struct {
 	maps  map[int]*vmMap
 	steps int
+	// fib answers bpf_fib_lookup: it fills the 64-byte parameters in place and
+	// returns the result code
+	fib func(params []byte, flags int64) int64
+}
+
+// vmRun is one packet for runProg.
+type vmRun struct {
+	frame   []byte
+	tc      bool // a tc classifier (struct __sk_buff); otherwise XDP
+	ifindex int
+	gso     bool
+}
+
+type vmResult struct {
+	verdict  uint64
+	frame    []byte // the packet as the program left it
+	redirect int    // the device bpf_redirect named
 }
 
 type vmInsn struct {
@@ -100,9 +124,32 @@ func decodeBPF(code []byte) []vmInsn {
 
 // runXDP runs a program on a frame and returns its verdict.
 func (vm *bpfVM) runXDP(code []byte, frame []byte) (uint64, error) {
+	res, err := vm.runProg(code, vmRun{frame: frame})
+	return res.verdict, err
+}
+
+// runProg runs a program on a packet. Packet pointers taken before a helper that
+// moves the packet's head point into memory that no longer exists, so a program
+// that uses one fails here as the verifier would refuse it.
+func (vm *bpfVM) runProg(code []byte, in vmRun) (vmResult, error) {
+	const headroom = 256
+	var res vmResult
+	vm.steps = 0
+	buf := make([]byte, headroom+len(in.frame))
+	copy(buf[headroom:], in.frame)
+	start := headroom
 	prog := decodeBPF(code)
-	pkt := &vmMem{name: "packet", b: frame}
-	ctx := &vmMem{name: "ctx", b: make([]byte, 24)}
+	pkt := &vmMem{name: "packet", b: buf[start:]}
+	ctx := &vmMem{name: "ctx", b: make([]byte, 192)}
+	newHead := func(delta int) bool {
+		if start+delta < 0 || len(buf)-(start+delta) < 14 {
+			return false
+		}
+		start += delta
+		pkt.b, pkt.name = nil, "stale packet"
+		pkt = &vmMem{name: "packet", b: buf[start:]}
+		return true
+	}
 	stack := &vmMem{name: "stack", b: make([]byte, 512), ptrs: map[int64]vmVal{}}
 	var r [11]vmVal
 	r[1] = vmVal{mem: ctx}
@@ -113,11 +160,31 @@ func (vm *bpfVM) runXDP(code []byte, frame []byte) (uint64, error) {
 		}
 		at := p.off + int64(off)
 		if p.mem == ctx {
+			if in.tc {
+				switch at {
+				case 0:
+					return vmVal{n: uint64(len(pkt.b))}, nil
+				case 40:
+					return vmVal{n: uint64(in.ifindex)}, nil
+				case 76:
+					return vmVal{mem: pkt}, nil
+				case 80:
+					return vmVal{mem: pkt, off: int64(len(pkt.b))}, nil
+				case 176:
+					if in.gso {
+						return vmVal{n: 1400}, nil
+					}
+					return vmVal{}, nil
+				}
+				return vmVal{}, fmt.Errorf("ctx load at %d", at)
+			}
 			switch at {
 			case 0:
 				return vmVal{mem: pkt}, nil
 			case 4:
-				return vmVal{mem: pkt, off: int64(len(frame))}, nil
+				return vmVal{mem: pkt, off: int64(len(pkt.b))}, nil
+			case 12:
+				return vmVal{n: uint64(in.ifindex)}, nil
 			}
 			return vmVal{}, fmt.Errorf("ctx load at %d", at)
 		}
@@ -144,7 +211,7 @@ func (vm *bpfVM) runXDP(code []byte, frame []byte) (uint64, error) {
 		return vmVal{n: v}, nil
 	}
 	store := func(p vmVal, off int16, size int, v vmVal) error {
-		if p.mem == nil || p.mem == ctx || p.mem == pkt {
+		if p.mem == nil || p.mem == ctx {
 			return fmt.Errorf("store to %v", p.mem)
 		}
 		at := p.off + int64(off)
@@ -184,7 +251,7 @@ func (vm *bpfVM) runXDP(code []byte, frame []byte) (uint64, error) {
 	for pc := 0; pc < len(prog); pc++ {
 		vm.steps++
 		if vm.steps > 1_000_000 {
-			return 0, fmt.Errorf("too many steps")
+			return res, fmt.Errorf("too many steps")
 		}
 		i := prog[pc]
 		class := i.op & 7
@@ -228,7 +295,7 @@ func (vm *bpfVM) runXDP(code []byte, frame []byte) (uint64, error) {
 				case op == bpfSUB && d.mem != nil && d.mem == src.mem:
 					r[i.dst] = vmVal{n: uint64(d.off - src.off)}
 				default:
-					return 0, fmt.Errorf("pc %d: pointer arithmetic %#x", pc, i.op)
+					return res, fmt.Errorf("pc %d: pointer arithmetic %#x", pc, i.op)
 				}
 				continue
 			}
@@ -252,7 +319,7 @@ func (vm *bpfVM) runXDP(code []byte, frame []byte) (uint64, error) {
 			case bpfRSH:
 				v = a >> (b & 63)
 			default:
-				return 0, fmt.Errorf("pc %d: ALU op %#x", pc, op)
+				return res, fmt.Errorf("pc %d: ALU op %#x", pc, op)
 			}
 			if class == bpfALU {
 				v = uint64(uint32(v))
@@ -261,16 +328,30 @@ func (vm *bpfVM) runXDP(code []byte, frame []byte) (uint64, error) {
 		case bpfLDX:
 			v, err := load(r[i.src], i.off, sizes[i.op&0x18])
 			if err != nil {
-				return 0, fmt.Errorf("pc %d: %w", pc, err)
+				return res, fmt.Errorf("pc %d: %w", pc, err)
 			}
 			r[i.dst] = v
 		case bpfST:
 			if err := store(r[i.dst], i.off, sizes[i.op&0x18], vmVal{n: uint64(int64(i.imm))}); err != nil {
-				return 0, fmt.Errorf("pc %d: %w", pc, err)
+				return res, fmt.Errorf("pc %d: %w", pc, err)
 			}
 		case bpfSTX:
+			if i.op&0xe0 == bpfATOMIC {
+				if i.imm != bpfADD {
+					return res, fmt.Errorf("pc %d: atomic op %#x", pc, i.imm)
+				}
+				size := sizes[i.op&0x18]
+				old, err := load(r[i.dst], i.off, size)
+				if err != nil {
+					return res, fmt.Errorf("pc %d: %w", pc, err)
+				}
+				if err := store(r[i.dst], i.off, size, vmVal{n: old.n + r[i.src].n}); err != nil {
+					return res, fmt.Errorf("pc %d: %w", pc, err)
+				}
+				continue
+			}
 			if err := store(r[i.dst], i.off, sizes[i.op&0x18], r[i.src]); err != nil {
-				return 0, fmt.Errorf("pc %d: %w", pc, err)
+				return res, fmt.Errorf("pc %d: %w", pc, err)
 			}
 		case bpfLD:
 			if i.src == bpfPseudoMapFD {
@@ -283,18 +364,74 @@ func (vm *bpfVM) runXDP(code []byte, frame []byte) (uint64, error) {
 			op := i.op & 0xf0
 			switch op {
 			case bpfEXIT:
-				return r[0].n, nil
+				res.verdict, res.frame = r[0].n, bytes.Clone(pkt.b)
+				return res, nil
 			case bpfCALL:
-				if i.imm != fnMapLookup {
-					return 0, fmt.Errorf("pc %d: helper %d", pc, i.imm)
+				clobber := func(v vmVal) {
+					for j := 1; j <= 5; j++ {
+						r[j] = vmVal{}
+					}
+					r[0] = v
+				}
+				switch i.imm {
+				case fnMapLookup:
+				case fnFibLookup:
+					p := r[2]
+					if p.mem == nil || p.off < 0 || p.off+64 > int64(len(p.mem.b)) || r[3].n != 64 {
+						return res, fmt.Errorf("pc %d: bad fib parameters", pc)
+					}
+					if vm.fib == nil {
+						return res, fmt.Errorf("pc %d: no fib", pc)
+					}
+					clobber(vmVal{n: uint64(vm.fib(p.mem.b[p.off:p.off+64], int64(r[4].n)))})
+					continue
+				case fnRedirect:
+					res.redirect = int(r[1].n)
+					v := uint64(xdpRedirect)
+					if in.tc {
+						v = tcActRedirect
+					}
+					clobber(vmVal{n: v})
+					continue
+				case fnXDPAdjustHead:
+					if in.tc || r[1].mem != ctx {
+						return res, fmt.Errorf("pc %d: bpf_xdp_adjust_head", pc)
+					}
+					v := uint64(0)
+					if !newHead(int(int32(r[2].n))) {
+						v = uint64(1<<64 - 22) // -EINVAL
+					}
+					clobber(vmVal{n: v})
+					continue
+				case fnSkbChangeHead:
+					if !in.tc || r[1].mem != ctx {
+						return res, fmt.Errorf("pc %d: bpf_skb_change_head", pc)
+					}
+					v := uint64(0)
+					if !newHead(-int(r[2].n)) {
+						v = uint64(1<<64 - 22)
+					} else {
+						clear(pkt.b[:r[2].n])
+					}
+					clobber(vmVal{n: v})
+					continue
+				case fnSkbPullData:
+					if !in.tc {
+						return res, fmt.Errorf("pc %d: bpf_skb_pull_data in XDP", pc)
+					}
+					newHead(0) // the helper invalidates packet pointers
+					clobber(vmVal{})
+					continue
+				default:
+					return res, fmt.Errorf("pc %d: helper %d", pc, i.imm)
 				}
 				m := vm.maps[r[1].mfd]
 				if m == nil {
-					return 0, fmt.Errorf("pc %d: no map %d", pc, r[1].mfd)
+					return res, fmt.Errorf("pc %d: no map %d", pc, r[1].mfd)
 				}
 				kp := r[2]
 				if kp.mem == nil || kp.off < 0 || kp.off+int64(m.key) > int64(len(kp.mem.b)) {
-					return 0, fmt.Errorf("pc %d: bad key pointer", pc)
+					return res, fmt.Errorf("pc %d: bad key pointer", pc)
 				}
 				v := m.lookup(kp.mem.b[kp.off : kp.off+int64(m.key)])
 				for j := 1; j <= 5; j++ {
@@ -318,7 +455,7 @@ func (vm *bpfVM) runXDP(code []byte, frame []byte) (uint64, error) {
 			switch {
 			case a.mem != nil && b.mem != nil:
 				if a.mem != b.mem {
-					return 0, fmt.Errorf("pc %d: comparing pointers to different memory", pc)
+					return res, fmt.Errorf("pc %d: comparing pointers to different memory", pc)
 				}
 				x, y = uint64(a.off), uint64(b.off)
 			case a.mem != nil: // a map value against NULL
@@ -346,16 +483,16 @@ func (vm *bpfVM) runXDP(code []byte, frame []byte) (uint64, error) {
 			case bpfJSET:
 				t = x&y != 0
 			default:
-				return 0, fmt.Errorf("pc %d: jump op %#x", pc, op)
+				return res, fmt.Errorf("pc %d: jump op %#x", pc, op)
 			}
 			if t {
 				pc += int(i.off)
 			}
 		default:
-			return 0, fmt.Errorf("pc %d: class %#x", pc, class)
+			return res, fmt.Errorf("pc %d: class %#x", pc, class)
 		}
 	}
-	return 0, fmt.Errorf("ran off the end")
+	return res, fmt.Errorf("ran off the end")
 }
 
 // vmXDP is a classifier loaded into the interpreter.
