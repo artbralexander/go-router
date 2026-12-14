@@ -194,6 +194,25 @@ docker build -t mtu-lab . && bash lab/mtu.sh
 The MPLS VM lab (`lab/mpls/run.sh`) checks that 1500-byte packets cross a two-label
 core with `mtu 1508`.
 
+## NAT64 lab
+
+[lab/nat64/verify.sh](../lab/nat64/verify.sh) runs NAT64 against a real kernel, once in
+the default instance and once with both interfaces in a VRF. Each pass runs in a
+privileged container (for the TUN device and the eBPF program), with an IPv6-only LAN and an
+IPv4 host in network namespaces. It checks ping, TCP and UDP through
+`64:ff9b::/96`, 3 MB transfers both ways, and that most packets went through the kernel
+fast path. It also checks the access list, a static mapping reached from IPv4 (with proxy
+ARP), path MTU discovery over a narrower uplink, a prefix change on the running router,
+and that the device goes away with the configuration.
+
+```sh
+docker build -t bgplab-gorouter . && bash lab/nat64/verify.sh   # in your private daemon
+```
+
+The eBPF program itself is tested against the translator with `BPF_PROG_TEST_RUN`; those
+tests need root:
+`docker run --rm --privileged -v "$(pwd -W):/src" -w /src golang:1.24 go test -count=1 -run 'BPF|NAT64' .`
+
 ## VRF access lab
 
 Build with `docker build -t vrf-access-test .` and run the isolated
@@ -253,6 +272,8 @@ MSYS_NO_PATHCONV=1 docker run --rm --cap-add NET_ADMIN --cap-add SYS_ADMIN \
 | `waiting for the interface` from `svc=ra` | The LAN port has no IPv6 link-local address yet: no cable, or the address is still being checked. Advertisements start by themselves; `show interfaces` shows the link state. |
 | A LAN host cannot reach the internet over IPv6 | Check which source address it uses. A `fd00::/8` address needs `nat66`; a global one needs a route back from the provider (IPv6 is not translated by default). |
 | NAT logs `cannot answer ARP` or `cannot remove host route` | Check the outside interface, `ip neigh show proxy` and `ip route show table all dev bgprouter-nat`. The next firewall update retries failed route deletions. |
+| IPv6-only hosts cannot reach IPv4 through NAT64 | `show nat64 statistics`: *not translating* means a piece of the configuration is missing; growing *access list* drops mean the list does not permit the host. [nat64.md](nat64.md#troubleshooting) has the full table. |
+| NAT64 logs `no eBPF fast path, translating every packet in user space` | NAT64 works, but slower. The reason follows: no BPF permission (the container needs `--privileged` or `CAP_BPF`), a prefix that is not /96, or an old kernel. |
 | A LAN host cannot reach the internet over IPv4 | NAT is off until configured: you need `ip nat inside` and `ip nat outside` on the interfaces, an access list that permits the host, and `ip nat inside source list ... overload`. `show firewall` should list `table ip bgprouter_nat`. |
 | A new drop rule does not stop an existing connection | Established connections are accepted before the rules. They end when the connection closes or its conntrack entry expires. |
 | BGP session flaps with "UPDATE Message Error" | The peer's log says which attribute it rejected. Check the families both sides activate. |

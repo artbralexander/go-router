@@ -1113,6 +1113,7 @@ interface lan0
  ipv6 nd ra                           ! send router advertisements, plus optional lines:
  ipv6 nd ra interval S | ipv6 nd ra lifetime S | ipv6 nd ra mtu N
  ipv6 nd ra dns server X:X::X | ipv6 nd ra no-default-route
+ ipv6 nd ra nat64-prefix 64:ff9b::/96 ! PREF64 option (RFC 8781)
  ipv6 nd prefix 2001:db8:1::/64
  ipv6 nd managed-config-flag | ipv6 nd other-config-flag
 !
@@ -1124,6 +1125,13 @@ ip nat inside source static 192.168.1.20 203.0.113.20                ! one-to-on
 ip nat inside source static tcp 192.168.1.5 443 interface eth0 8443  ! port forward
 ip nat inside source static tcp 192.168.1.6 80 203.0.113.21 80 extendable
 nat66 prefix inside fd00:10::/64 outside 2001:db8:66::/64            ! with nat66 inside|outside on interfaces
+! stateful NAT64, see nat64.md; "nat64 enable" on the IPv6 and IPv4 interfaces
+ipv6 access-list LAN6
+ permit ipv6 2001:db8:1::/64 any
+nat64 prefix stateful 64:ff9b::/96 [vrf NAME]
+nat64 v4 pool P64 203.0.113.50 203.0.113.53
+nat64 v6v4 list LAN6 interface eth0 [vrf NAME] overload             ! or: pool P64
+nat64 v6v4 static 2001:db8:1::80 203.0.113.80 [vrf NAME]
 
 firewall
  input-policy accept|drop

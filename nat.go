@@ -327,6 +327,7 @@ func natGlobals(c *Config) map[string]string {
 			out[a.String()+" "+i] = c.vrfOf(i)
 		}
 	}
+	nat64Globals(c, func(a netip.Addr, iface, vrf string) { out[a.String()+" "+iface] = vrf })
 	return out
 }
 
@@ -379,15 +380,20 @@ func syncProxyARP(c *Config) {
 		try("link", "set", natDevice, "up")
 	}
 	needed := map[natHostRoute]bool{}
+	routed := nat64Routed(c)
 	for k, vrf := range want {
 		addr, iface, _ := strings.Cut(k, " ")
 		route := natHostRoute{addr, vrf}
-		err := runIP(natRoute("replace", addr, vrf)...)
+		var err error
+		if !routed[route] {
+			if err = runIP(natRoute("replace", addr, vrf)...); err == nil {
+				natRoutes[route] = true
+			}
+		}
 		if err == nil {
-			natRoutes[route] = true
 			err = runIP("neigh", "replace", "proxy", addr, "dev", iface)
 		}
-		if _, exists := proxyARP[k]; exists || err == nil {
+		if _, exists := proxyARP[k]; !routed[route] && (exists || err == nil) {
 			needed[route] = true
 		}
 		if err != nil {

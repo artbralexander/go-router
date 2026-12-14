@@ -28,6 +28,9 @@ type FirewallConfig struct {
 	NAT66         []NAT66Prefix `json:"nat66,omitempty"`
 	NAT66Inside   []string      `json:"nat66_inside,omitempty"`
 	NAT66Outside  []string      `json:"nat66_outside,omitempty"`
+	// NAT64 and the IPv6 access lists its overload statements name (nat64.go)
+	NAT64           *NAT64Config     `json:"nat64,omitempty"`
+	IPv6AccessLists []IPv6AccessList `json:"ipv6_access_lists,omitempty"`
 	// Zones: LAN interfaces are trusted; traffic arriving on WAN interfaces is
 	// dropped unless it is a reply, a port forward, DHCP or ICMP. LAN and WAN are
 	// also NAT's inside and outside (nat.go).
@@ -209,16 +212,21 @@ func compileFirewall(c *FirewallConfig) (string, error) {
 	return compileFirewallWithDHCP6(c, nil)
 }
 func compileFirewallWithDHCP6(c *FirewallConfig, d *DHCP6Config) (string, error) {
-	return compileRuleset(c, d, nil, nil)
+	return compileRuleset(c, d, nil, nil, nil)
 }
 
 // compileRouterFirewall is compileFirewall plus what the rest of the router needs.
 func compileRouterFirewall(c *Config) (string, error) {
-	return compileRuleset(c.Firewall, c.DHCP6, controlPlaneRules(c), c.vrfOf)
+	n64, err := planNAT64(c)
+	if err != nil {
+		return "", err
+	}
+	return compileRuleset(c.Firewall, c.DHCP6, controlPlaneRules(c), c.vrfOf, n64)
 }
 
 // vrfOf tells which VRF each interface is in ("" for none); nil when unknown.
-func compileRuleset(c *FirewallConfig, d *DHCP6Config, control []string, vrfOf func(string) string) (string, error) {
+// n64 is what NAT64 translates.
+func compileRuleset(c *FirewallConfig, d *DHCP6Config, control []string, vrfOf func(string) string, n64 []nat64Plan) (string, error) {
 	inVRF := func(name string) bool { return vrfOf != nil && vrfOf(name) != "" }
 	inPol, err := policy(c.InputPolicy)
 	if err != nil {
@@ -325,6 +333,11 @@ func compileRuleset(c *FirewallConfig, d *DHCP6Config, control []string, vrfOf f
 	if err != nil {
 		return "", err
 	}
+	fwd64, snat64, err := nat64Rules(n64)
+	if err != nil {
+		return "", err
+	}
+	tr.snat4 = append(tr.snat4, snat64...)
 	w("  chain forward {")
 	w("    type filter hook forward priority filter; policy %s;", fwdPol)
 	if c.MSSClamp {
@@ -335,6 +348,9 @@ func compileRuleset(c *FirewallConfig, d *DHCP6Config, control []string, vrfOf f
 	}
 	w("    ct state established,related accept")
 	for _, l := range chains["forward"] {
+		w("    %s", l)
+	}
+	for _, l := range fwd64 {
 		w("    %s", l)
 	}
 	if lan != "" {
@@ -396,7 +412,6 @@ func syncFirewall(c *Config) error {
 		if _, err := exec.LookPath("nft"); err == nil {
 			if err := runNft(clearFirewallScript); err != nil {
 				slog.Debug("no firewall ruleset to remove", "err", err)
-				return nil
 			}
 		}
 	} else {
@@ -409,7 +424,8 @@ func syncFirewall(c *Config) error {
 		}
 	}
 	syncProxyARP(c)
-	return nil
+	plans, _ := planNAT64(c) // compileRouterFirewall has checked it
+	return nat64Sync(plans)
 }
 
 // canonicalConfig spells a configuration the way its IOS text reads back. A file may

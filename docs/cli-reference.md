@@ -95,7 +95,7 @@ interface names (see [valid interface names](configuration.md#valid-interface-na
 | `show ipv6 route ospf` | Ospf routes |
 | `show ipv6 route isis` | Isis routes |
 | `show ipv6 route dhcp` | Dhcp routes |
-| `show ipv6 ra` | Router advertisement status |
+| `show ipv6 ra` | Router advertisement status: interval, lifetime, prefixes, DNS servers and the PREF64 NAT64 prefix |
 
 ## BGP
 
@@ -302,6 +302,8 @@ interface names (see [valid interface names](configuration.md#valid-interface-na
 | Command | Shows |
 |---|---|
 | `show firewall` | Firewall and NAT ruleset |
+| `show nat64 translations` | NAT64 bindings: each IPv6 host and the IPv4 address it is translated to, static or dynamic, age and idle time ([nat64.md](nat64.md#watching-it-work)) |
+| `show nat64 statistics` | Per VRF: NAT64 device, prefix, overload target, whether the eBPF kernel fast path is attached, and packet and drop counters for both paths |
 | `show wan` | WAN address, gateway, DNS and delegated prefix state when configured |
 | `show dns` | DNS forwarder status |
 | `show dhcp binding` | DHCP address bindings |
@@ -356,6 +358,7 @@ needs the header `X-Requested-With: bgprouter`.
 | `/api/dns` | DNS forwarder status, or 404 when unconfigured |
 | `/api/ra` | Router advertisement status, or 404 when unconfigured |
 | `/api/firewall` | Firewall, NAT and port-forward state |
+| `/api/nat64` | NAT64 per VRF: device, prefix, fast path, bindings and counters (an empty list when nothing translates) |
 | `/api/system/boot`, `/api/system/dir` | System slots and files, for `show boot` and `dir`. These and the `/api/system/...` actions below exist only on the local API listener and answer only the router itself |
 | `/api/system/copy`, `/api/system/verify`, `/api/system/install`, `/api/system/boot-previous`, `/api/system/delete`, `/api/system/reload` | POST: the `copy`, `verify`, `install`, `install previous`, `delete` and `reload` commands; progress as text, a failure as a last line starting `%ERROR` |
 | `/api/ssh` | SSH server status |

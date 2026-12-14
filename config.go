@@ -586,6 +586,9 @@ func (c *Config) validateServices() error {
 		if _, err := compileFirewallWithDHCP6(c.Firewall, c.DHCP6); err != nil {
 			return fmt.Errorf("firewall: %w", err)
 		}
+		if _, err := planNAT64(c); err != nil {
+			return err
+		}
 	}
 	if c.DHCP6 != nil {
 		if err := c.DHCP6.validate(c); err != nil {
