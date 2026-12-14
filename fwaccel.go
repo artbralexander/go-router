@@ -382,13 +382,15 @@ func (rt *fwAccelRT) applyXDPLocked(plans []xdpIfPlan) {
 		switch {
 		case same && st.att != nil && devErr == nil:
 			continue // unchanged: keep the program and its counters
-		case same && st.att == nil && st.err != "" && (!st.devErr || devErr != nil):
-			// failed before on the same device with the same plan; retry only once a
-			// device problem has gone, and report a new problem once
-			if devErr != nil && devErr.Error() != st.err {
+		case same && st.att == nil && st.err != "" && devErr != nil:
+			// still unsuitable: report a new problem once
+			if devErr.Error() != st.err {
 				rt.recordErr("xdp", p.Iface, devErr.Error())
 				st.err, st.devErr = devErr.Error(), true
 			}
+			continue
+		case same && st.att == nil && st.err != "" && !st.devErr && time.Since(st.since) < xdpRetryAfter:
+			// failed to load or attach: tried again now and then, not on every pass
 			continue
 		}
 		if devErr != nil {
@@ -411,13 +413,19 @@ func (rt *fwAccelRT) applyXDPLocked(plans []xdpIfPlan) {
 			if old != nil {
 				old.Close()
 			}
-			rt.recordErr(xdpErrArea(err), p.Iface, err.Error())
-			*st = xdpIfState{plan: p, hash: h, ifindex: idx, err: err.Error()}
+			if !same || err.Error() != st.err { // a retry that fails alike is not news
+				rt.recordErr(xdpErrArea(err), p.Iface, err.Error())
+			}
+			*st = xdpIfState{plan: p, hash: h, ifindex: idx, err: err.Error(), since: time.Now()}
 			continue
 		}
 		*st = xdpIfState{plan: p, hash: h, att: att, ifindex: idx, since: time.Now()}
 	}
 }
+
+// xdpRetryAfter is how long the watcher waits before it tries again to load or
+// attach a classifier that failed (a transient kernel error, memory).
+var xdpRetryAfter = 30 * time.Second
 
 func xdpErrArea(err error) string {
 	if strings.Contains(err.Error(), "verifier") || strings.Contains(err.Error(), "program load") {

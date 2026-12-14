@@ -99,7 +99,16 @@ func bpfProgNew(typ uint32, insns []byte, name string) (int, error) {
 	binary.NativeEndian.PutUint32(attr[28:], uint32(len(log)))
 	binary.NativeEndian.PutUint64(attr[32:], ptr(log))
 	copy(attr[48:63], name)
-	fd, err := bpfSys(bpfProgLoad, attr)
+	// The verifier gives up with EAGAIN when a signal is pending, and the Go runtime
+	// sends them all the time (goroutine preemption): try again, as libbpf does.
+	var fd int
+	var err error
+	for try := 0; try < 10; try++ {
+		clear(log)
+		if fd, err = bpfSys(bpfProgLoad, attr); !errors.Is(err, syscall.EAGAIN) {
+			break
+		}
+	}
 	runtime.KeepAlive(insns)
 	runtime.KeepAlive(license)
 	runtime.KeepAlive(log)

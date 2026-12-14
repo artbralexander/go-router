@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -284,7 +285,8 @@ func TestCLIE2ESlowApplyIsNotUndone(t *testing.T) {
 	defer func() { cliPostTimeout = saved }()
 	// in front of the rig: the first change is applied, but answered late
 	target := "http://" + e.c.api
-	slow := 1
+	var slow atomic.Int32
+	slow.Store(1)
 	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		out, err := http.NewRequest(req.Method, target+req.URL.String(), req.Body)
 		if err != nil {
@@ -299,8 +301,7 @@ func TestCLIE2ESlowApplyIsNotUndone(t *testing.T) {
 		}
 		defer resp.Body.Close()
 		b, _ := io.ReadAll(resp.Body)
-		if req.Method == http.MethodPost && slow > 0 {
-			slow--
+		if req.Method == http.MethodPost && slow.Add(-1) == 0 {
 			time.Sleep(400 * time.Millisecond)
 		}
 		w.WriteHeader(resp.StatusCode)

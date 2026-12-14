@@ -836,6 +836,20 @@ func TestAccelXDPUpperDevice(t *testing.T) {
 	if len(g.attaches) != n || len(fwAccel.status(false).Errors) != 2 {
 		t.Errorf("retried: %v errors %+v", g.attaches, fwAccel.status(false).Errors)
 	}
+	// after a while it is tried again; the same failure is not recorded twice, and a
+	// transient one clears
+	saved := xdpRetryAfter
+	xdpRetryAfter = 0
+	defer func() { xdpRetryAfter = saved }()
+	g.failNext = errors.New("native: operation not supported")
+	fwAccel.check()
+	if len(fwAccel.status(false).Errors) != 2 || fwAccel.xdp["eth0"].att != nil {
+		t.Errorf("same failure again: errors %+v", fwAccel.status(false).Errors)
+	}
+	fwAccel.check()
+	if fwAccel.xdp["eth0"].att == nil || len(g.attaches) != n+1 {
+		t.Errorf("not attached after the failure cleared: %v", g.attaches)
+	}
 }
 
 func TestAccelXDPIncremental(t *testing.T) {

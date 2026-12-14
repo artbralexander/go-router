@@ -23,6 +23,7 @@ themselves. Both backends are off by default, and they are configured per interf
 - [Watching it work](#watching-it-work)
 - [Troubleshooting](#troubleshooting)
 - [Tests](#tests)
+- [Choosing a backend](#choosing-a-backend)
 - [Measured performance](#measured-performance)
 
 ## Configuration
@@ -360,7 +361,7 @@ Active backends: nftables, flowtable (software), xdp (1 interface(s))
 Flowtable: enabled, hardware offload requested; devices eth0 lan0
   hardware offload refused by the devices; software flowtable in use
 XDP: enabled
-Kernel: bpf_lpm_trie yes, kernel 6.12.13-0-lts, nf_flow_table_module yes, xdp_program yes
+Kernel: bpf_lpm_trie yes, kernel 6.12.120-0-lts, nf_flow_table_module yes, xdp_program yes
 
 Interface  Flowtable  XDP     In IPv4  In IPv6  Reason
 eth0       member     native  WAN-IN   WAN6-IN
@@ -431,6 +432,38 @@ It checks the following:
 - **Restarts.** It kills and restarts the router, then restarts it without XDP.
 - **Combinations.** It runs NAT overload and NAT64 next to XDP, and moves the interfaces
   into a VRF.
+
+## Choosing a backend
+
+The measurements in [firewall-acceleration-bench.md](firewall-acceleration-bench.md)
+support the following. They come from veth pairs in Docker and in an emulated VM, not
+from physical NICs; test on your own hardware before relying on a number.
+
+- **The flowtable** speeds up established TCP and UDP connections once the inbound list
+  is long, because offloaded packets skip the list.
+  - With 10000 entries in the VM, TCP throughput rose from 0.7 to 5.7 Gbit/s, and the
+    UDP round trip fell from 1.9 ms to 0.6 ms.
+  - With short lists it makes little difference.
+  - It does nothing for new connections, for denied traffic, or for one-way UDP floods
+    (they never become established).
+- **XDP** makes dropping denied traffic cheap, and the cost does not grow with the list.
+  - With 10000 entries the router absorbed a denied flood about 38 times faster than
+    nftables alone in Docker, and about 30 times faster in the VM.
+  - It does not make permitted traffic faster: permitted packets still go through the
+    nftables list, which stays the authority.
+  - Use it on an interface that receives unwanted traffic, typically the WAN.
+- **Native XDP on a veth or other virtual device can cost a lot of throughput.** The
+  kernel's native XDP for veth handles packets one page at a time and gives up GSO and
+  GRO. In the measurements, TCP through native XDP on veth dropped to a fraction of the
+  nftables rate.
+  - On virtual devices, use `firewall acceleration xdp generic`: it dropped as fast,
+    and permitted traffic stayed close to the nftables rate.
+  - On a physical NIC with driver XDP, native mode runs before the kernel allocates
+    anything. These measurements say nothing about that case.
+- **Both together:** XDP on the WAN interface and the flowtable between WAN and LAN do
+  not conflict. XDP drops first, and the flowtable carries what nftables accepted. On an
+  interface with an outbound list, logging, or `established`, the flowtable is not used
+  (see above).
 
 ## Measured performance
 
