@@ -205,7 +205,8 @@ func TestWebConfigRoundTripKeepsSSHUsers(t *testing.T) {
 		if !strings.Contains(shown, "username admin secret ********") || !strings.Contains(shown, "username alex ssh secret $6$") {
 			t.Fatalf("redaction:\n%s", shown)
 		}
-		if code, body := webReq(t, "POST", srv.URL+"/api/config?save=0", shown, true, true); code != 200 {
+		code, body := webReq(t, "POST", srv.URL+"/api/config?save=0", shown, true, true)
+		if code != 200 {
 			t.Fatalf("round %d: posting the shown configuration back failed: %d %s", round, code, body)
 		}
 		cfg := r.config()

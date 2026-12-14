@@ -288,6 +288,21 @@ func (s *cfgSession) flush() {
 	}
 	lines := s.batch
 	s.dirty, s.batch = false, nil
+	if errors.As(err, new(errNoAnswer)) {
+		// the router may have applied it: continue from what it runs, not from the
+		// text before the change, which a later command would post back
+		fmt.Fprintf(s.c.out, "%% %v\n", err)
+		if text, e := s.c.getText("/api/config/ios"); e == nil {
+			sn := s.snapshot()
+			sn.text = text
+			s.restore(sn)
+			s.good = s.snapshot()
+			s.cur = renderCfgTree(s.tree)
+		} else {
+			s.restore(s.good)
+		}
+		return
+	}
 	s.restore(s.good)
 	// replaying a batch that failed to start would restart the router once per line
 	var failed startError
@@ -639,8 +654,28 @@ func (c *cliCtx) showRA() error {
 	return nil
 }
 
+// How long the CLI waits for the daemon. Applying a change loads the whole firewall,
+// which takes seconds with thousands of access-list entries on a slow machine: a
+// shorter wait would report a change as failed that the router then applies.
+var (
+	cliGetTimeout  = 30 * time.Second
+	cliPostTimeout = 2 * time.Minute
+)
+
+// errNoAnswer: the daemon did not answer a change in time. It may still apply it.
+type errNoAnswer struct{ wait time.Duration }
+
+func (e errNoAnswer) Error() string {
+	return fmt.Sprintf("the router did not answer within %v; it may still apply the change: check \"show running-config\"", e.wait)
+}
+
+func isTimeout(err error) bool {
+	var t interface{ Timeout() bool }
+	return errors.As(err, &t) && t.Timeout()
+}
+
 func (c *cliCtx) getText(path string) (string, error) {
-	cl := http.Client{Timeout: 5 * time.Second}
+	cl := http.Client{Timeout: cliGetTimeout}
 	resp, err := cl.Get("http://" + c.api + path)
 	if err != nil {
 		return "", fmt.Errorf("cannot reach router daemon at %s", c.api)
@@ -654,7 +689,7 @@ func (c *cliCtx) getText(path string) (string, error) {
 }
 
 func (c *cliCtx) postText(path, body string) error {
-	cl := http.Client{Timeout: 60 * time.Second}
+	cl := http.Client{Timeout: cliPostTimeout}
 	req, err := http.NewRequest(http.MethodPost, "http://"+c.api+path, strings.NewReader(body))
 	if err != nil {
 		return err
@@ -663,6 +698,9 @@ func (c *cliCtx) postText(path, body string) error {
 	req.Header.Set("X-Requested-With", "bgprouter")
 	resp, err := cl.Do(req)
 	if err != nil {
+		if isTimeout(err) {
+			return errNoAnswer{cliPostTimeout}
+		}
 		return fmt.Errorf("cannot reach router daemon at %s", c.api)
 	}
 	defer resp.Body.Close()

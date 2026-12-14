@@ -134,33 +134,7 @@ func ipv6ACLGrammar() (global, sub *cliNode) {
 			b.ipv6ACL(b.acl6)
 			return nil
 		}))
-	set := func(b *iosB, t []string) error {
-		src, i := ace6(t, 2)
-		dst, _ := ace6(t, i)
-		l := b.ipv6ACL(b.acl6)
-		l.Entries = append(l.Entries, IPv6ACE{Action: t[0], Source: src, Destination: dst})
-		return nil
-	}
-	addr := func(help string, children ...*cliNode) []*cliNode {
-		return []*cliNode{
-			kw("any", "Any "+help, children...),
-			kw("host", "A single "+help, param("X:X::X", "IPv6 address", children...)),
-			param("X:X::X/M", "IPv6 "+help+" prefix", children...),
-		}
-	}
-	dst := addr("destination")
-	for _, n := range dst {
-		if n.word == "host" {
-			n.children[0].set(set).many()
-		} else {
-			n.set(set).many()
-		}
-	}
-	var actions []*cliNode
-	for _, a := range []string{"permit", "deny"} {
-		actions = append(actions, kw(a, "Specify packets to "+a, kw("ipv6", "Any IPv6 protocol", addr("source", dst...)...)))
-	}
-	return global, kw("", "", actions...)
+	return global, kw("", "", ipv6ACEGrammar()...)
 }
 
 func ace6Text(s string) string {
@@ -175,7 +149,7 @@ func renderNAT64(f *FirewallConfig, w func(int, string, ...any), sep func()) {
 	for _, l := range f.IPv6AccessLists {
 		w(0, "ipv6 access-list %s", l.Name)
 		for _, e := range l.Entries {
-			w(1, "%s ipv6 %s %s", e.Action, ace6Text(e.Source), ace6Text(e.Destination))
+			w(1, "%s", aceText(e, true))
 		}
 	}
 	if len(f.IPv6AccessLists) > 0 {

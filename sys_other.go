@@ -101,4 +101,22 @@ func openTUNDevice(string) (io.ReadWriteCloser, error) { return nil, errNotLinux
 func nat64LinkOK(string, string) bool                  { return true }
 func newNAT64Fast(*nat64Plan) (nat64Fast, error)       { return nil, errNotLinux }
 
+// firewall acceleration (xdp_linux.go)
+func xdpAttachACL(xdpIfPlan, xdpAttachment) (xdpAttachment, error) {
+	return nil, errors.New("XDP needs Linux")
+}
+func linkIndexByName(name string) (int, error) {
+	ifc, err := net.InterfaceByName(name)
+	if err != nil {
+		return 0, err
+	}
+	return ifc.Index, nil
+}
+func xdpDetachStale(map[string]bool)           {}
+func xdpDeviceCheck(string, int) error         { return nil }
+func ftSetup()                                 {}
+func conntrackOffloaded() ([]FlowEntry, error) { return nil, errNotLinux }
+func kernelAccelCaps() map[string]string {
+	return map[string]string{"kernel": "not Linux: nftables, flowtables and XDP are unavailable"}
+}
 func isVRFDevice(string) bool { return false }

@@ -303,6 +303,13 @@ interface names (see [valid interface names](configuration.md#valid-interface-na
 | Command | Shows |
 |---|---|
 | `show firewall` | Firewall and NAT ruleset |
+| `show firewall acceleration` | Acceleration backends in use, kernel capabilities, per-interface flowtable and XDP state with the reason for each exclusion, access-list entries left to nftables ([firewall-acceleration.md](firewall-acceleration.md#watching-it-work)) |
+| `show firewall acceleration interfaces` | Only the per-interface table: flowtable member or excluded, XDP mode, inbound lists, reasons |
+| `show firewall acceleration statistics` | Per XDP interface: drops, passes, fallbacks to nftables by reason, packets and bytes per access-list entry; flowtable totals |
+| `show firewall acceleration flows` | Connections offloaded to the flowtable (software or hardware) with their tuples and counters |
+| `show firewall acceleration programs` | Loaded XDP programs: id, mode, instructions, maps, load time |
+| `show firewall acceleration programs detail` | The same with the disassembly of each program |
+| `show firewall acceleration errors` | The last 64 acceleration errors: kernel refusals, verifier logs, attachment failures |
 | `show nat64 translations` | NAT64 bindings: each IPv6 host and the IPv4 address it is translated to, static or dynamic, age and idle time ([nat64.md](nat64.md#watching-it-work)) |
 | `show nat64 statistics` | Per VRF: NAT64 device, prefix, overload target, whether the eBPF kernel fast path is attached, and packet and drop counters for both paths |
 | `show wan` | WAN address, gateway, DNS and delegated prefix state when configured |
@@ -353,6 +360,8 @@ needs the header `X-Requested-With: bgprouter`.
 | `/api/rib` | The RIB with candidates per protocol |
 | `/api/wireguard` | WireGuard interfaces and the kernel's state of their peers |
 | `/api/wireguard/keys` | Stored keys without their secrets. `POST ?name=N&kind=wireguard\|preshared` generates (empty body) or imports (base64 body) and `DELETE ?name=N` removes; both only from the router itself |
+| `/api/firewall/acceleration` | Firewall acceleration state, as `show firewall acceleration`; `?disasm=1` adds the XDP disassembly |
+| `/api/firewall/acceleration/flows` | Connections in the flowtable, read from conntrack |
 | `/api/vrfs` | VRFs and their routes |
 | `/api/bgp/neighbors` | BGP neighbors and session state |
 | `/api/bgp/rib` | BGP RIB (Loc-RIB) |

@@ -723,6 +723,20 @@ func (r *Router) apiHandler() http.Handler {
 		}
 		js(w, out)
 	})
+	mux.HandleFunc("/api/firewall/acceleration", func(w http.ResponseWriter, req *http.Request) {
+		js(w, fwAccel.status(req.URL.Query().Get("disasm") != ""))
+	})
+	mux.HandleFunc("/api/firewall/acceleration/flows", func(w http.ResponseWriter, _ *http.Request) {
+		flows, err := ctFlowsFn()
+		if err != nil {
+			http.Error(w, err.Error(), 500)
+			return
+		}
+		if flows == nil {
+			flows = []FlowEntry{}
+		}
+		js(w, flows)
+	})
 	mux.HandleFunc("/api/evpn", func(w http.ResponseWriter, _ *http.Request) {
 		if r.evpn == nil {
 			http.Error(w, "evpn not configured", 404)

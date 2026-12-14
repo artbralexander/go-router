@@ -172,7 +172,8 @@ func nat66Grammar() *cliNode {
 // accessListGrammar is the global numbered "access-list" command.
 func accessListGrammar() *cliNode {
 	return kw("access-list", "Add a standard access list entry",
-		param("<1-99>", "Standard access list number", aclEntry(func(_ *iosB, t []string) string { return t[1] }, 2)...))
+		append([]*cliNode{param("<1-99>", "Standard access list number", aclEntry(func(_ *iosB, t []string) string { return t[1] }, 2)...)},
+			numberedExtGrammar()...)...)
 }
 
 // namedACLGrammar is "ip access-list standard NAME" and its sub-mode.

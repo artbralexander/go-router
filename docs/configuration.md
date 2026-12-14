@@ -1245,7 +1245,34 @@ firewall
  mss-clamp
  rule input|forward|output accept|drop|reject [in IF] [out IF] [src P] [dst P] [proto tcp|udp|icmp|icmpv6|gre] [dport N[-M]] [log] [comment TEXT]
  rule input drop src 198.51.100.0/24 log comment blocked
+ acceleration flowtable [hardware-offload]   ! see firewall-acceleration.md
+ acceleration xdp
+!
+ip access-list extended WAN-IN                 ! or: access-list 100-199|2000-2699 ...
+ permit tcp any host 192.168.1.5 eq 443
+ permit tcp any any established
+ permit udp any eq 53 any
+ permit udp any any range 33434 33534
+ deny   tcp any any neq 22 log                 ! also: lt N, gt N
+ permit icmp any any echo-reply                ! echo, unreachable, time-exceeded, ...
+ permit esp any any                            ! gre, esp, ahp, ospf, pim, igmp or <0-255>
+ipv6 access-list WAN6-IN
+ permit icmp any any packet-too-big            ! nd-ns, nd-na, router-advertisement, ...
+ permit tcp any 2001:db8:1::/64 eq 443
+interface eth0
+ ip access-group WAN-IN in                     ! or out
+ ipv6 traffic-filter WAN6-IN in
+ firewall acceleration flowtable
+ firewall acceleration xdp [native|generic]
 ```
+
+ICMP type names in IPv4 lists: `echo-reply`, `unreachable`, `source-quench`, `redirect`,
+`echo`, `router-advertisement`, `router-solicitation`, `time-exceeded`, `parameter-problem`, `timestamp-request`,
+`timestamp-reply`. In IPv6 lists: `unreachable`, `packet-too-big`, `time-exceeded`,
+`parameter-problem`, `echo-request`, `echo-reply`, `router-solicitation`,
+`router-advertisement`, `nd-ns`, `nd-na`. Ports compare with `eq`, `neq`, `lt`, `gt` or
+`range`. [firewall-acceleration.md](firewall-acceleration.md) describes the lists and both
+acceleration backends.
 
 [home-router.md](home-router.md) explains what each service does.
 

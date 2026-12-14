@@ -28,6 +28,7 @@
   <div class="card"><h2>DHCP clients</h2><table id="leases"></table></div>
   <div class="card"><h2>Interfaces</h2><table id="ifaces"></table></div>
   <div class="card" id="bgp-card" hidden><h2>BGP neighbors</h2><table id="bgp"></table></div>
+  <div class="card" id="accel-card" hidden><h2>Firewall acceleration</h2><dl id="accel"></dl><table id="accel-if"></table></div>
 </section>
 
 <section id="tab-setup" hidden>
@@ -66,6 +67,7 @@
       <label class="check"><input type="checkbox" name="fw_on"> Block unsolicited traffic from the Internet</label>
       <label class="check"><input type="checkbox" name="nat_on"> NAT: share the Internet address with the LAN (IPv4)</label>
       <label class="check"><input type="checkbox" name="fw_mss"> Clamp TCP MSS to path MTU</label>
+      <label class="check"><input type="checkbox" name="fw_ft"> Accelerate established connections between LAN and WAN (flowtable)</label>
       <h3>Port forwards</h3>
       <table class="edit" id="pf" data-cols="proto:tcp|udp,dport:port,to:host:port"></table>
       <button type="button" class="add" data-for="pf">+ Add port forward</button>

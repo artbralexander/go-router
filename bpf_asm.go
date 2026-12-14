@@ -51,6 +51,7 @@ const (
 
 	bpfADD  = 0x00
 	bpfSUB  = 0x10
+	bpfMUL  = 0x20
 	bpfOR   = 0x40
 	bpfAND  = 0x50
 	bpfLSH  = 0x60
@@ -173,6 +174,12 @@ func (a *bpfAsm) st(size uint8, dst bpfReg, off int16, imm int32) {
 // xadd atomically adds src to the 64-bit word at dst+off.
 func (a *bpfAsm) xadd(dst bpfReg, off int16, src bpfReg) {
 	a.emit(bpfInsn{op: bpfSTX | bpfATOMIC | bpfDW, dst: dst, src: src, off: off, imm: bpfADD})
+}
+
+// ldImm64 loads a 64-bit constant.
+func (a *bpfAsm) ldImm64(dst bpfReg, v uint64) {
+	a.emit(bpfInsn{op: bpfLD | bpfDW | bpfIMM, dst: dst, imm: int32(uint32(v))})
+	a.emit(bpfInsn{imm: int32(uint32(v >> 32))})
 }
 
 // ldMapFD loads a map's file descriptor; the kernel replaces it with the map.
