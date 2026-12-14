@@ -67,12 +67,6 @@ type IPv6AccessList struct {
 	Entries []IPv6ACE `json:"entries"`
 }
 
-type IPv6ACE struct {
-	Action      string `json:"action"`      // permit | deny
-	Source      string `json:"source"`      // "any" or an IPv6 prefix
-	Destination string `json:"destination"` // "any" or an IPv6 prefix
-}
-
 func nat64PoolRange(p NAT64Pool) (netip.Addr, netip.Addr, error) {
 	start, err1 := netip.ParseAddr(p.Start)
 	end, err2 := netip.ParseAddr(p.End)
@@ -178,12 +172,19 @@ func planNAT64(c *Config) ([]nat64Plan, error) {
 		pools[p.Name] = [2]netip.Addr{s, e}
 	}
 	acls := map[string][]nat64ACE{}
+	nat64Lists := map[string]bool{}
+	for _, d := range n.Dynamic {
+		nat64Lists[d.List] = true
+	}
 	for _, l := range c.Firewall.IPv6AccessLists {
 		for _, e := range l.Entries {
 			src, err1 := ace6Prefix(e.Source)
 			dst, err2 := ace6Prefix(e.Destination)
 			if err := errors.Join(err1, err2); err != nil || e.Action != "permit" && e.Action != "deny" {
 				return nil, fmt.Errorf("ipv6 access-list %s: bad entry %s %s %s", l.Name, e.Action, e.Source, e.Destination)
+			}
+			if nat64Lists[l.Name] && (e.Protocol != "" || e.SourcePort != "" || e.DestPort != "" || e.ICMPType != nil || e.Established) {
+				return nil, fmt.Errorf("ipv6 access-list %s: nat64 matches addresses only, not %q", l.Name, aceText(e, true))
 			}
 			acls[l.Name] = append(acls[l.Name], nat64ACE{e.Action == "permit", src, dst})
 		}

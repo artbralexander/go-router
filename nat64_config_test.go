@@ -78,7 +78,7 @@ nat64 v6v4 static 2001:db8:2::80 198.51.100.80 vrf red
 	}
 	acl := c.Firewall.IPv6AccessLists[0]
 	if acl.Name != "LAN6" || !reflect.DeepEqual(acl.Entries, []IPv6ACE{
-		{"deny", "2001:db8:1::66/128", "any"}, {"permit", "2001:db8:1::/64", "any"}}) {
+		{Action: "deny", Source: "2001:db8:1::66/128", Destination: "any"}, {Action: "permit", Source: "2001:db8:1::/64", Destination: "any"}}) {
 		t.Fatalf("%+v", acl)
 	}
 	out := renderIOS(c)

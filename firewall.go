@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"sync"
 )
 
 // ============================================================================
@@ -31,6 +32,11 @@ type FirewallConfig struct {
 	// NAT64 and the IPv6 access lists its overload statements name (nat64.go)
 	NAT64           *NAT64Config     `json:"nat64,omitempty"`
 	IPv6AccessLists []IPv6AccessList `json:"ipv6_access_lists,omitempty"`
+	// Interface access lists (acl.go) and their acceleration (fwaccel.go)
+	ExtAccessLists  []ExtAccessList    `json:"extended_access_lists,omitempty"`
+	AccessGroups    []AccessGroup      `json:"access_groups,omitempty"`
+	Acceleration    *FWAcceleration    `json:"acceleration,omitempty"`
+	AccelInterfaces []FWAccelInterface `json:"acceleration_interfaces,omitempty"`
 	// Zones: LAN interfaces are trusted; traffic arriving on WAN interfaces is
 	// dropped unless it is a reply, a port forward, DHCP or ICMP. LAN and WAN are
 	// also NAT's inside and outside (nat.go).
@@ -217,24 +223,47 @@ func compileFirewallWithDHCP6(c *FirewallConfig, d *DHCP6Config) (string, error)
 
 // compileRouterFirewall is compileFirewall plus what the rest of the router needs.
 func compileRouterFirewall(c *Config) (string, error) {
+	s, _, err := compileRouterFirewallOpts(c, fwCompileOpts{})
+	return s, err
+}
+
+func compileRouterFirewallOpts(c *Config, opts fwCompileOpts) (string, *fwPolicy, error) {
 	n64, err := planNAT64(c)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
-	return compileRuleset(c.Firewall, c.DHCP6, controlPlaneRules(c), c.vrfOf, n64)
+	return compileRulesetOpts(c.Firewall, c.DHCP6, controlPlaneRules(c), c.vrfOf, n64, opts)
+}
+
+func compileRuleset(c *FirewallConfig, d *DHCP6Config, control []string, vrfOf func(string) string, n64 []nat64Plan) (string, error) {
+	s, _, err := compileRulesetOpts(c, d, control, vrfOf, n64, fwCompileOpts{})
+	return s, err
 }
 
 // vrfOf tells which VRF each interface is in ("" for none); nil when unknown.
 // n64 is what NAT64 translates.
-func compileRuleset(c *FirewallConfig, d *DHCP6Config, control []string, vrfOf func(string) string, n64 []nat64Plan) (string, error) {
+func compileRulesetOpts(c *FirewallConfig, d *DHCP6Config, control []string, vrfOf func(string) string, n64 []nat64Plan, opts fwCompileOpts) (string, *fwPolicy, error) {
+	s, pol, err := compileRulesetPol(c, d, control, vrfOf, n64, opts)
+	return s, pol, err
+}
+
+func compileRulesetPol(c *FirewallConfig, d *DHCP6Config, control []string, vrfOf func(string) string, n64 []nat64Plan, opts fwCompileOpts) (_ string, pol *fwPolicy, err error) {
 	inVRF := func(name string) bool { return vrfOf != nil && vrfOf(name) != "" }
+	if pol, err = buildFWPolicy(c, vrfOf); err != nil {
+		return "", nil, err
+	}
+	ftDevs := ftDevices(&pol.Accel, opts)
+	flowAdd, err := nftFlowOffload(ftDevs)
+	if err != nil {
+		return "", nil, err
+	}
 	inPol, err := policy(c.InputPolicy)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	fwdPol, err := policy(c.ForwardPolicy)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	chains := map[string][]string{}
 	for i, r := range c.Rules {
@@ -243,11 +272,11 @@ func compileRuleset(c *FirewallConfig, d *DHCP6Config, control []string, vrfOf f
 			ch = "forward"
 		}
 		if ch != "input" && ch != "forward" && ch != "output" {
-			return "", fmt.Errorf("rule %d: bad chain %q", i+1, ch)
+			return "", nil, fmt.Errorf("rule %d: bad chain %q", i+1, ch)
 		}
 		line, err := compileRule(r)
 		if err != nil {
-			return "", fmt.Errorf("rule %d: %w", i+1, err)
+			return "", nil, fmt.Errorf("rule %d: %w", i+1, err)
 		}
 		chains[ch] = append(chains[ch], line)
 		if ch != "output" && r.In != "" && inVRF(r.In) {
@@ -269,18 +298,18 @@ func compileRuleset(c *FirewallConfig, d *DHCP6Config, control []string, vrfOf f
 		}
 		if len(members) > 0 {
 			if *z.set, err = nftIfset(members); err != nil {
-				return "", err
+				return "", nil, err
 			}
 		}
 	}
 	if len(c.LAN) > 0 {
 		if lan, err = nftIfset(c.LAN); err != nil {
-			return "", fmt.Errorf("lan: %w", err)
+			return "", nil, fmt.Errorf("lan: %w", err)
 		}
 	}
 	if len(c.WAN) > 0 {
 		if wan, err = nftIfset(c.WAN); err != nil {
-			return "", fmt.Errorf("wan: %w", err)
+			return "", nil, fmt.Errorf("wan: %w", err)
 		}
 	}
 	var b strings.Builder
@@ -299,6 +328,9 @@ func compileRuleset(c *FirewallConfig, d *DHCP6Config, control []string, vrfOf f
 	w("table ip6 bgprouter_nat {}")
 	w("delete table ip6 bgprouter_nat")
 	w("table inet bgprouter {")
+	if err := nftFlowtable(ftDevs, &pol.Accel, opts, w); err != nil {
+		return "", nil, err
+	}
 	w("  chain input {")
 	w("    type filter hook input priority filter; policy %s;", inPol)
 	w("    ct state established,related accept")
@@ -307,7 +339,7 @@ func compileRuleset(c *FirewallConfig, d *DHCP6Config, control []string, vrfOf f
 	if d != nil && inPol == "drop" {
 		for _, pool := range d.Interfaces {
 			if err := validIfname(pool.Name); err != nil {
-				return "", err
+				return "", nil, err
 			}
 			w("    iifname %q ip6 saddr fe80::/10 udp sport 546 udp dport 547 counter accept comment \"dhcpv6 server\"", pool.Name)
 		}
@@ -331,11 +363,11 @@ func compileRuleset(c *FirewallConfig, d *DHCP6Config, control []string, vrfOf f
 	w("  }")
 	tr, err := compileNAT(c, inVRF)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	fwd64, snat64, err := nat64Rules(n64)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	tr.snat4 = append(tr.snat4, snat64...)
 	w("  chain forward {")
@@ -345,6 +377,9 @@ func compileRuleset(c *FirewallConfig, d *DHCP6Config, control []string, vrfOf f
 	}
 	for _, l := range tr.marks {
 		w("    %s", l)
+	}
+	if flowAdd != "" {
+		w("    %s", flowAdd)
 	}
 	w("    ct state established,related accept")
 	for _, l := range chains["forward"] {
@@ -369,6 +404,7 @@ func compileRuleset(c *FirewallConfig, d *DHCP6Config, control []string, vrfOf f
 		w("    %s", l)
 	}
 	w("  }")
+	aclNftChains(pol, w)
 	w("}")
 	// NAT: IPv4 and IPv6 need their own tables, loaded only when used
 	nat := func(family string, lists, dnat, snat []string) {
@@ -395,7 +431,7 @@ func compileRuleset(c *FirewallConfig, d *DHCP6Config, control []string, vrfOf f
 	}
 	nat("ip", tr.lists, tr.dnat4, tr.snat4)
 	nat("ip6", nil, tr.dnat6, tr.snat6)
-	return b.String(), nil
+	return b.String(), pol, nil
 }
 
 // clearFirewallScript removes our tables; declaring them first makes it succeed
@@ -408,24 +444,82 @@ var runNft = applyFirewall
 // syncFirewall makes the kernel match the configuration: loads its ruleset, or removes
 // what an earlier configuration left when there is no firewall now.
 func syncFirewall(c *Config) error {
+	fwMu.Lock()
+	defer fwMu.Unlock()
 	if c.Firewall == nil {
 		if _, err := exec.LookPath("nft"); err == nil {
 			if err := runNft(clearFirewallScript); err != nil {
 				slog.Debug("no firewall ruleset to remove", "err", err)
 			}
 		}
-	} else {
-		script, err := compileRouterFirewall(c)
-		if err != nil {
-			return err
-		}
-		if err := runNft(script); err != nil {
-			return err
-		}
+		fwAccel.reset()
+	} else if err := loadFirewall(c); err != nil {
+		return err
 	}
 	syncProxyARP(c)
 	plans, _ := planNAT64(c) // compileRouterFirewall has checked it
 	return nat64Sync(plans)
+}
+
+func init() {
+	// the watcher reloads the current configuration when flowtable members
+	// appear or vanish
+	fwAccel.resync = func() {
+		fwMu.Lock()
+		defer fwMu.Unlock()
+		if c := fwAccel.current(); c != nil && c.Firewall != nil {
+			if err := loadFirewall(c); err != nil {
+				slog.Warn("firewall reload for acceleration failed", "err", err)
+			}
+		}
+	}
+}
+
+// fwMu serialises loads of the ruleset: configuration changes and the
+// acceleration watcher.
+var fwMu sync.Mutex
+
+// loadFirewall loads the ruleset and then the XDP classifiers. When the kernel
+// refuses the flowtable it retries without hardware offload, then without the
+// flowtable's counter, then without the flowtable: acceleration is lost, the
+// policy never is. The classifiers follow only a ruleset that loaded, so they
+// never enforce a list nftables does not.
+func loadFirewall(c *Config) error {
+	var failures []string
+	var opts fwCompileOpts
+	for {
+		script, pol, err := compileRouterFirewallOpts(c, opts)
+		if err != nil {
+			return err
+		}
+		devs := ftDevices(&pol.Accel, opts)
+		err = runNft(script)
+		if err != nil {
+			if len(devs) == 0 {
+				return err // the ruleset without a flowtable was refused: a real error
+			}
+			what := "flowtable"
+			switch {
+			case pol.Accel.HWOffload && !opts.NoHWOffload:
+				what, opts.NoHWOffload = "flowtable hardware offload", true
+			case !opts.NoCounter:
+				what, opts.NoCounter = "flowtable counter", true
+			default:
+				opts.NoFlowtable = true
+			}
+			failures = append(failures, fmt.Sprintf("kernel refused the %s: %v", what, err))
+			continue
+		}
+		fwAccel.loaded(c, pol, devs, opts, failures)
+		if len(devs) > 0 {
+			ftSetup()
+		}
+		fwAccel.applyXDP(pol.Accel.XDPIfaces)
+		if pol.Accel.used() {
+			fwAccel.startWatcher()
+		}
+		return nil
+	}
 }
 
 // canonicalConfig spells a configuration the way its IOS text reads back. A file may

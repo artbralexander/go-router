@@ -211,3 +211,22 @@ func lfibMsg(label uint32, paths []lfibPath) []byte {
 	}
 	return body
 }
+
+// parseAttrs splits a netlink attribute stream.
+func parseAttrs(b []byte) map[uint16][]byte {
+	out := map[uint16][]byte{}
+	for len(b) >= 4 {
+		l := int(binary.NativeEndian.Uint16(b[0:2]))
+		t := binary.NativeEndian.Uint16(b[2:4]) & 0x3fff
+		if l < 4 || l > len(b) {
+			break
+		}
+		out[t] = b[4:l]
+		al := (l + 3) &^ 3
+		if al > len(b) {
+			break
+		}
+		b = b[al:]
+	}
+	return out
+}

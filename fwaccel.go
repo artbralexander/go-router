@@ -1,0 +1,685 @@
+package main
+
+// ============================================================================
+// Firewall acceleration. nftables stays the authoritative firewall; two optional
+// backends speed it up without changing what it decides:
+//
+//   flowtable  established TCP and UDP connections between member interfaces
+//              are forwarded by the kernel's flowtable (nf_flow_table) from the
+//              ingress hook, skipping the rest of the stack; NAT included. Only
+//              interfaces the eligibility analysis accepts are members.
+//   xdp        an interface's inbound access lists are also compiled into an
+//              XDP program (xdp_acl.go) that drops denied packets in the driver.
+//              It never accepts anything: what it does not drop continues to
+//              the stack and to nftables.
+//
+// The plan (planAccel) is part of the shared policy (fwPolicy); the runtime
+// (fwAccelRT) applies it, records why something is not accelerated, and falls
+// back to plain nftables whenever acceleration cannot be set up.
+// ============================================================================
+
+import (
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+)
+
+// FWAcceleration is "acceleration flowtable|xdp" under "firewall": the backends
+// that may be used. Interfaces opt in with FWAccelInterface.
+type FWAcceleration struct {
+	Flowtable       bool `json:"flowtable,omitempty"`
+	HardwareOffload bool `json:"hardware_offload,omitempty"`
+	XDP             bool `json:"xdp,omitempty"`
+}
+
+// FWAccelInterface is "firewall acceleration ..." under an interface.
+type FWAccelInterface struct {
+	Name      string `json:"name"`
+	Flowtable bool   `json:"flowtable,omitempty"`
+	XDP       string `json:"xdp,omitempty"` // "" (off), auto, native, generic
+}
+
+// accelPlan is what the configuration asks for after the eligibility analysis.
+type accelPlan struct {
+	Flowtable bool // the global switches
+	HWOffload bool
+	XDP       bool
+	FTMembers []string // interfaces that may join the flowtable
+	XDPIfaces []xdpIfPlan
+	Excluded  []AccelExclusion
+}
+
+type xdpIfPlan struct {
+	Iface    string
+	Mode     string // auto, native, generic
+	In4, In6 *aclProg
+}
+
+// AccelExclusion says why an interface does not use a backend it asked for.
+type AccelExclusion struct {
+	Interface string `json:"interface"`
+	Backend   string `json:"backend"`
+	Reason    string `json:"reason"`
+}
+
+func (f *FirewallConfig) accelIf(name string) *FWAccelInterface {
+	for i := range f.AccelInterfaces {
+		if f.AccelInterfaces[i].Name == name {
+			return &f.AccelInterfaces[i]
+		}
+	}
+	return nil
+}
+
+// planAccel is the eligibility analysis. A backend is used for an interface
+// only when doing so cannot change what the authoritative ruleset decides.
+func planAccel(f *FirewallConfig, p *fwPolicy, vrfOf func(string) string) (accelPlan, error) {
+	var plan accelPlan
+	if a := f.Acceleration; a != nil {
+		plan.Flowtable, plan.HWOffload, plan.XDP = a.Flowtable, a.HardwareOffload && a.Flowtable, a.XDP
+	}
+	exclude := func(iface, backend, why string) {
+		plan.Excluded = append(plan.Excluded, AccelExclusion{iface, backend, why})
+	}
+	seen := map[string]bool{}
+	for _, ai := range f.AccelInterfaces {
+		if err := validIfname(ai.Name); err != nil {
+			return plan, err
+		}
+		if seen[ai.Name] {
+			return plan, fmt.Errorf("interface %s: acceleration configured twice", ai.Name)
+		}
+		seen[ai.Name] = true
+		switch ai.XDP {
+		case "", "auto", "native", "generic":
+		default:
+			return plan, fmt.Errorf("interface %s: bad XDP mode %q", ai.Name, ai.XDP)
+		}
+		if ai.Flowtable {
+			if why := ftIneligible(ai.Name, p, vrfOf, plan.Flowtable); why != "" {
+				exclude(ai.Name, "flowtable", why)
+			} else {
+				plan.FTMembers = append(plan.FTMembers, ai.Name)
+			}
+		}
+		if ai.XDP != "" {
+			in4, in6 := p.binding(ai.Name, false, false), p.binding(ai.Name, false, true)
+			x := xdpIfPlan{Iface: ai.Name, Mode: ai.XDP}
+			if in4 != nil {
+				x.In4 = in4.Prog
+			}
+			if in6 != nil {
+				x.In6 = in6.Prog
+			}
+			n := 0
+			for _, q := range []*aclProg{x.In4, x.In6} {
+				if q != nil {
+					n = max(n, len(q.Rules))
+				}
+			}
+			switch {
+			case !plan.XDP:
+				exclude(ai.Name, "xdp", "\"acceleration xdp\" is not enabled under firewall")
+			case x.In4 == nil && x.In6 == nil:
+				exclude(ai.Name, "xdp", "no inbound access list with entries: nothing for XDP to drop")
+			case n > xdpMaxWords*64:
+				exclude(ai.Name, "xdp", fmt.Sprintf("%d entries: XDP takes at most %d per family", n, xdpMaxWords*64))
+			default:
+				plan.XDPIfaces = append(plan.XDPIfaces, x)
+			}
+		}
+	}
+	return plan, nil
+}
+
+// ftIneligible says why an interface cannot join the flowtable ("" if it can).
+func ftIneligible(iface string, p *fwPolicy, vrfOf func(string) string, enabled bool) string {
+	if !enabled {
+		return "\"acceleration flowtable\" is not enabled under firewall"
+	}
+	if vrfOf != nil {
+		if v := vrfOf(iface); v != "" {
+			return "in vrf " + v + ": routed packets show the VRF device, which a flowtable cannot hold, so VRF traffic is never offloaded"
+		}
+	}
+	for _, b := range p.Bindings {
+		if b.Iface != iface || b.Prog == nil {
+			continue
+		}
+		for _, r := range b.Prog.Rules {
+			switch {
+			case r.Log:
+				return fmt.Sprintf("access list %s logs packets (%s); offloaded packets would not be logged", b.List, r.Text)
+			case r.Established:
+				return fmt.Sprintf("access list %s matches TCP flags (%s); offloaded packets would not be checked", b.List, r.Text)
+			}
+		}
+	}
+	return ""
+}
+
+// fwCompileOpts are the fallbacks the loader tries when the kernel refuses part
+// of the acceleration.
+type fwCompileOpts struct {
+	NoFlowtable bool
+	NoHWOffload bool
+	NoCounter   bool
+}
+
+// fwLinkPresent tells whether a device exists; a flowtable cannot name a
+// missing one. Replaced on Linux and by tests.
+var fwLinkPresent = func(string) bool { return true }
+
+// ftDevices is the flowtable's device list for this load.
+func ftDevices(plan *accelPlan, opts fwCompileOpts) []string {
+	if !plan.Flowtable || opts.NoFlowtable {
+		return nil
+	}
+	var out []string
+	for _, m := range plan.FTMembers {
+		if fwLinkPresent(m) {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+// nftFlowtable writes the flowtable declaration into table inet bgprouter.
+func nftFlowtable(devs []string, plan *accelPlan, opts fwCompileOpts, w func(string, ...any)) error {
+	if len(devs) == 0 {
+		return nil
+	}
+	set, err := nftIfset(devs)
+	if err != nil {
+		return err
+	}
+	w("  flowtable ft {")
+	w("    hook ingress priority filter;")
+	w("    devices = %s;", set)
+	if plan.HWOffload && !opts.NoHWOffload {
+		w("    flags offload;")
+	}
+	if !opts.NoCounter {
+		w("    counter")
+	}
+	w("  }")
+	return nil
+}
+
+// nftFlowOffload is the forward-chain rule that offloads a connection. It comes
+// before "ct state established,related accept": a packet reaching it has passed
+// the inbound list of its interface and will pass the outbound one, and both
+// lists of a member decide on addresses, protocol and ports alone, which do not
+// change within a connection. TCP connections are offloaded once established
+// (the kernel skips SYN, FIN and RST), UDP ones on their first reply.
+func nftFlowOffload(devs []string) (string, error) {
+	if len(devs) == 0 {
+		return "", nil
+	}
+	set, err := nftIfset(devs)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("iifname %s oifname %s meta l4proto { tcp, udp } ct state established flow add @ft", set, set), nil
+}
+
+// ---------------------------------------------------------------------------
+// runtime
+
+// xdpAttachment is an attached classifier (xdp_linux.go).
+type xdpAttachment interface {
+	Ifindex() int
+	Mode() string // native | generic
+	Info() XDPProgram
+	Counters() (stats map[string]uint64, rules []uint64PairCount)
+	Close() // detach (if still ours) and release the maps
+}
+
+// uint64PairCount is a rule counter: packets and bytes.
+type uint64PairCount struct{ Packets, Bytes uint64 }
+
+// kernel hooks, replaced by tests; the defaults (sys_other.go, xdp_linux.go)
+// refuse on other systems.
+var (
+	xdpAttachFn  = xdpAttachACL
+	xdpLinkIndex = linkIndexByName
+	xdpCleanupFn = xdpDetachStale
+	ctFlowsFn    = conntrackOffloaded
+)
+
+type xdpIfState struct {
+	plan    xdpIfPlan
+	hash    string
+	att     xdpAttachment
+	ifindex int
+	err     string
+	since   time.Time
+}
+
+// AccelError is one recorded failure.
+type AccelError struct {
+	Time      time.Time `json:"time"`
+	Area      string    `json:"area"` // flowtable | xdp | verifier | kernel
+	Interface string    `json:"interface,omitempty"`
+	Message   string    `json:"message"`
+}
+
+type fwAccelRT struct {
+	mu        sync.Mutex
+	cfg       *Config
+	pol       *fwPolicy
+	ftDevs    []string // in the loaded ruleset
+	ftOpts    fwCompileOpts
+	ftNote    string
+	xdp       map[string]*xdpIfState
+	errs      []AccelError
+	cleaned   bool
+	watchOnce sync.Once
+	resync    func() // reloads the firewall (set by syncFirewall)
+}
+
+var fwAccel = &fwAccelRT{xdp: map[string]*xdpIfState{}}
+
+func (rt *fwAccelRT) recordErr(area, iface, msg string) {
+	rt.errs = append(rt.errs, AccelError{time.Now(), area, iface, msg})
+	if len(rt.errs) > 64 {
+		rt.errs = rt.errs[len(rt.errs)-64:]
+	}
+	slog.Warn("firewall acceleration: falling back to nftables", "area", area, "interface", iface, "err", msg)
+}
+
+// loaded records what the ruleset that was just loaded contains.
+func (rt *fwAccelRT) loaded(c *Config, pol *fwPolicy, devs []string, opts fwCompileOpts, failures []string) {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	rt.cfg, rt.pol, rt.ftDevs, rt.ftOpts = c, pol, devs, opts
+	rt.ftNote = ""
+	for _, f := range failures {
+		rt.recordErr("flowtable", "", f)
+	}
+	switch {
+	case pol.Accel.Flowtable && len(pol.Accel.FTMembers) > 0 && opts.NoFlowtable:
+		rt.ftNote = "the kernel refused the flowtable; connections take the normal path"
+	case pol.Accel.HWOffload && opts.NoHWOffload && len(devs) > 0:
+		rt.ftNote = "hardware offload refused by the devices; software flowtable in use"
+	}
+}
+
+func (rt *fwAccelRT) current() *Config {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	return rt.cfg
+}
+
+// specHash identifies what a classifier enforces, to skip reloading it.
+func specHash(x xdpIfPlan) string {
+	b, _ := json.Marshal([]any{x.Mode, x.In4, x.In6})
+	return string(b)
+}
+
+// applyXDP makes the attached classifiers match the plan. A classifier that
+// cannot be updated is detached: the interface falls back to nftables alone and
+// is never left enforcing an older list.
+func (rt *fwAccelRT) applyXDP(plans []xdpIfPlan) {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	rt.applyXDPLocked(plans)
+}
+
+func (rt *fwAccelRT) applyXDPLocked(plans []xdpIfPlan) {
+	want := map[string]bool{}
+	for _, p := range plans {
+		want[p.Iface] = true
+	}
+	if !rt.cleaned {
+		// programs a previous run left attached (after a crash) to interfaces
+		// that no longer ask for one
+		rt.cleaned = true
+		xdpCleanupFn(want)
+	}
+	for name, st := range rt.xdp {
+		if !want[name] {
+			if st.att != nil {
+				st.att.Close()
+			}
+			delete(rt.xdp, name)
+		}
+	}
+	for _, p := range plans {
+		h := specHash(p)
+		st := rt.xdp[p.Iface]
+		if st == nil {
+			st = &xdpIfState{}
+			rt.xdp[p.Iface] = st
+		}
+		idx, err := xdpLinkIndex(p.Iface)
+		if err != nil {
+			if st.att != nil {
+				st.att.Close()
+			}
+			*st = xdpIfState{plan: p, hash: h, err: "device not present; attached when it appears"}
+			continue
+		}
+		if st.att != nil && st.hash == h && st.att.Ifindex() == idx {
+			continue // unchanged: keep the program and its counters
+		}
+		old := st.att
+		if old != nil && old.Ifindex() != idx {
+			old.Close() // the device was recreated
+			old = nil
+		}
+		att, err := xdpAttachFn(p, old)
+		if err != nil {
+			if old != nil {
+				old.Close()
+			}
+			rt.recordErr(xdpErrArea(err), p.Iface, err.Error())
+			*st = xdpIfState{plan: p, hash: h, err: err.Error()}
+			continue
+		}
+		*st = xdpIfState{plan: p, hash: h, att: att, ifindex: idx, since: time.Now()}
+	}
+}
+
+func xdpErrArea(err error) string {
+	if strings.Contains(err.Error(), "verifier") || strings.Contains(err.Error(), "program load") {
+		return "verifier"
+	}
+	return "xdp"
+}
+
+// reset detaches everything (no firewall configured).
+func (rt *fwAccelRT) reset() {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	for name, st := range rt.xdp {
+		if st.att != nil {
+			st.att.Close()
+		}
+		delete(rt.xdp, name)
+	}
+	if !rt.cleaned {
+		rt.cleaned = true
+		xdpCleanupFn(nil)
+	}
+	rt.cfg, rt.pol, rt.ftDevs = nil, nil, nil
+}
+
+// check is run by the watcher: interfaces that appeared, vanished or were
+// recreated get their classifier again, and a change in which flowtable members
+// exist reloads the ruleset.
+func (rt *fwAccelRT) check() {
+	rt.mu.Lock()
+	pol := rt.pol
+	if pol == nil {
+		rt.mu.Unlock()
+		return
+	}
+	rt.applyXDPLocked(pol.Accel.XDPIfaces)
+	reload := false
+	if pol.Accel.Flowtable && !rt.ftOpts.NoFlowtable {
+		reload = !slices.Equal(ftDevices(&pol.Accel, rt.ftOpts), rt.ftDevs)
+	}
+	resync := rt.resync
+	rt.mu.Unlock()
+	// resync takes fwMu then rt.mu; this goroutine holds neither now
+	if reload && resync != nil {
+		resync()
+	}
+}
+
+func (rt *fwAccelRT) startWatcher() {
+	rt.watchOnce.Do(func() {
+		go func() {
+			for range time.Tick(3 * time.Second) {
+				rt.check()
+			}
+		}()
+	})
+}
+
+// used reports whether the configuration asks for any acceleration.
+func (p *accelPlan) used() bool { return len(p.FTMembers) > 0 || len(p.XDPIfaces) > 0 }
+
+// ---------------------------------------------------------------------------
+// status, for "show firewall acceleration" and /api/firewall/acceleration
+
+type FWAccelStatus struct {
+	Flowtable       bool                `json:"flowtable"`
+	HardwareOffload bool                `json:"hardware_offload"`
+	XDP             bool                `json:"xdp"`
+	Backends        []string            `json:"backends"`
+	FT              FlowtableStatus     `json:"flowtable_status"`
+	Interfaces      []AccelIfaceStatus  `json:"interfaces"`
+	Rules           []AccelRuleStatus   `json:"rules"`
+	Excluded        []AccelExclusion    `json:"excluded"`
+	Errors          []AccelError        `json:"errors"`
+	Kernel          map[string]string   `json:"kernel"`
+	XDPStats        []XDPIfaceCounters  `json:"xdp_statistics"`
+	Programs        []XDPProgram        `json:"programs"`
+	Bindings        []AccelBindingState `json:"bindings"`
+}
+
+type FlowtableStatus struct {
+	Devices         []string `json:"devices"`
+	HardwareOffload bool     `json:"hardware_offload"`
+	Counter         bool     `json:"counter"`
+	Note            string   `json:"note,omitempty"`
+}
+
+type AccelIfaceStatus struct {
+	Name      string `json:"name"`
+	Flowtable string `json:"flowtable"` // member | excluded | not configured | device missing
+	XDP       string `json:"xdp"`       // native | generic | excluded | failed | ...
+	InACL     string `json:"in_acl,omitempty"`
+	InACL6    string `json:"in_acl6,omitempty"`
+	Reason    string `json:"reason,omitempty"`
+}
+
+type AccelRuleStatus struct {
+	List   string `json:"list"`
+	Family string `json:"family"`
+	Seq    int    `json:"seq"`
+	Text   string `json:"text"`
+	XDP    string `json:"xdp"` // "enforced" or why not
+}
+
+type AccelBindingState struct {
+	Interface string `json:"interface"`
+	Direction string `json:"direction"`
+	Family    string `json:"family"`
+	List      string `json:"list"`
+	Note      string `json:"note,omitempty"`
+}
+
+type XDPIfaceCounters struct {
+	Interface string            `json:"interface"`
+	Mode      string            `json:"mode"`
+	Counters  map[string]uint64 `json:"counters"`
+	Rules     []XDPRuleCounter  `json:"rules"`
+}
+
+type XDPRuleCounter struct {
+	Family  string `json:"family"`
+	Seq     int    `json:"seq"` // 0 for the implicit deny
+	Text    string `json:"text"`
+	Packets uint64 `json:"packets"`
+	Bytes   uint64 `json:"bytes"`
+}
+
+type XDPProgram struct {
+	Interface    string    `json:"interface"`
+	Mode         string    `json:"mode"`
+	ProgID       uint32    `json:"prog_id"`
+	Instructions int       `json:"instructions"`
+	Words        int       `json:"bitmap_words"`
+	Maps         []string  `json:"maps"`
+	Loaded       time.Time `json:"loaded"`
+	Disassembly  []string  `json:"disassembly,omitempty"`
+}
+
+// FlowEntry is an offloaded connection.
+type FlowEntry struct {
+	Proto    string `json:"proto"`
+	Original string `json:"original"` // "src:port -> dst:port" as the originator sent it
+	Reply    string `json:"reply"`    // the reply direction, after NAT
+	Hardware bool   `json:"hardware"`
+	Packets  uint64 `json:"packets"`
+	Bytes    uint64 `json:"bytes"`
+}
+
+var kernelCapsFn = kernelAccelCaps
+
+// status builds the operator's view; disasm adds the programs' instructions.
+func (rt *fwAccelRT) status(disasm bool) FWAccelStatus {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	st := FWAccelStatus{Backends: []string{"nftables"}, Kernel: kernelCapsFn()}
+	st.Errors = slices.Clone(rt.errs)
+	if rt.pol == nil {
+		return st
+	}
+	plan := rt.pol.Accel
+	st.Flowtable, st.HardwareOffload, st.XDP = plan.Flowtable, plan.HWOffload, plan.XDP
+	st.Excluded = plan.Excluded
+	if len(rt.ftDevs) > 0 {
+		kind := "software"
+		if plan.HWOffload && !rt.ftOpts.NoHWOffload {
+			kind = "hardware offload"
+		}
+		st.Backends = append(st.Backends, "flowtable ("+kind+")")
+	}
+	st.FT = FlowtableStatus{Devices: rt.ftDevs, HardwareOffload: plan.HWOffload && !rt.ftOpts.NoHWOffload && len(rt.ftDevs) > 0,
+		Counter: !rt.ftOpts.NoCounter && len(rt.ftDevs) > 0, Note: rt.ftNote}
+	attached := 0
+	for _, s := range rt.xdp {
+		if s.att != nil {
+			attached++
+		}
+	}
+	if attached > 0 {
+		st.Backends = append(st.Backends, fmt.Sprintf("xdp (%d interface(s))", attached))
+	}
+	// interfaces
+	names := map[string]bool{}
+	if rt.cfg != nil && rt.cfg.Firewall != nil {
+		for _, ai := range rt.cfg.Firewall.AccelInterfaces {
+			names[ai.Name] = true
+		}
+	}
+	for _, b := range rt.pol.Bindings {
+		names[b.Iface] = true
+	}
+	for _, n := range slices.Sorted(func(y func(string) bool) {
+		for k := range names {
+			if !y(k) {
+				return
+			}
+		}
+	}) {
+		is := AccelIfaceStatus{Name: n, Flowtable: "-", XDP: "-"}
+		if b := rt.pol.binding(n, false, false); b != nil {
+			is.InACL = b.List
+		}
+		if b := rt.pol.binding(n, false, true); b != nil {
+			is.InACL6 = b.List
+		}
+		var reasons []string
+		for _, e := range plan.Excluded {
+			if e.Interface == n {
+				reasons = append(reasons, e.Backend+": "+e.Reason)
+				if e.Backend == "flowtable" {
+					is.Flowtable = "excluded"
+				} else {
+					is.XDP = "excluded"
+				}
+			}
+		}
+		if slices.Contains(plan.FTMembers, n) {
+			is.Flowtable = "member"
+			if !slices.Contains(rt.ftDevs, n) {
+				is.Flowtable = "inactive"
+				if !rt.ftOpts.NoFlowtable {
+					reasons = append(reasons, "flowtable: device not present")
+				}
+			}
+		}
+		if s := rt.xdp[n]; s != nil {
+			if s.att != nil {
+				is.XDP = s.att.Mode()
+			} else {
+				is.XDP = "fallback"
+				reasons = append(reasons, "xdp: "+s.err)
+			}
+		}
+		is.Reason = strings.Join(reasons, "; ")
+		st.Interfaces = append(st.Interfaces, is)
+	}
+	// rules of the lists bound inbound where XDP is asked for, and every binding
+	seenProg := map[*aclProg]bool{}
+	for _, b := range rt.pol.Bindings {
+		bs := AccelBindingState{Interface: b.Iface, Direction: map[bool]string{false: "in", true: "out"}[b.Out],
+			Family: map[bool]string{false: "ipv4", true: "ipv6"}[b.V6], List: b.List}
+		if b.Prog == nil {
+			bs.Note = "list missing or empty: everything is permitted, as on IOS"
+		}
+		st.Bindings = append(st.Bindings, bs)
+		if b.Prog == nil || seenProg[b.Prog] {
+			continue
+		}
+		seenProg[b.Prog] = true
+		for i, r := range b.Prog.Rules {
+			x := "enforced"
+			if r.XDPDefer != "" {
+				x = "deferred to nftables: " + r.XDPDefer
+			}
+			st.Rules = append(st.Rules, AccelRuleStatus{List: b.List, Family: b.Prog.family(), Seq: i + 1, Text: r.Text, XDP: x})
+		}
+	}
+	for _, n := range slices.Sorted(func(y func(string) bool) {
+		for k := range rt.xdp {
+			if !y(k) {
+				return
+			}
+		}
+	}) {
+		s := rt.xdp[n]
+		if s.att == nil {
+			continue
+		}
+		stats, rules := s.att.Counters()
+		c := XDPIfaceCounters{Interface: n, Mode: s.att.Mode(), Counters: stats}
+		idx := 0
+		for _, p := range []*aclProg{s.plan.In4, s.plan.In6} {
+			if p == nil {
+				continue
+			}
+			for i := 0; i <= len(p.Rules); i++ {
+				rc := XDPRuleCounter{Family: p.family(), Seq: i + 1}
+				if i == len(p.Rules) {
+					rc.Seq, rc.Text = 0, "implicit deny"
+				} else {
+					rc.Text = p.Rules[i].Text
+				}
+				if idx < len(rules) {
+					rc.Packets, rc.Bytes = rules[idx].Packets, rules[idx].Bytes
+				}
+				idx++
+				c.Rules = append(c.Rules, rc)
+			}
+		}
+		st.XDPStats = append(st.XDPStats, c)
+		info := s.att.Info()
+		info.Interface = n
+		info.Loaded = s.since
+		if !disasm {
+			info.Disassembly = nil
+		}
+		st.Programs = append(st.Programs, info)
+	}
+	return st
+}
