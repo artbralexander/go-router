@@ -152,7 +152,9 @@ curl -s -X POST -H 'X-Requested-With: bgprouter' --data-binary @new.conf localho
 ```
 
 A successful `POST /api/config` answers `{"ok":true,"reloading":true}`. For a policy-only
-change it answers `{"ok":true,"reloading":false,"applied":"policy"}` instead.
+change it answers `{"ok":true,"reloading":false,"applied":"policy"}` instead, and for a
+configuration identical to the running one (for example a `no` form of a line that is not
+there) `"applied":"nothing"`: the router is not restarted.
 
 ## The lab
 

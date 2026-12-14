@@ -1223,7 +1223,7 @@ ip access-list extended WAN-IN                 ! or: access-list 100-199|2000-26
  permit udp any eq 53 any
  permit udp any any range 33434 33534
  deny   tcp any any neq 22 log                 ! also: lt N, gt N
- permit icmp any any echo-reply                ! echo-request, unreachable, time-exceeded, ...
+ permit icmp any any echo-reply                ! echo, unreachable, time-exceeded, ...
  permit esp any any                            ! gre, esp, ahp, ospf, pim, igmp or <0-255>
 ipv6 access-list WAN6-IN
  permit icmp any any packet-too-big            ! nd-ns, nd-na, router-advertisement, ...
@@ -1236,7 +1236,7 @@ interface eth0
 ```
 
 ICMP type names in IPv4 lists: `echo-reply`, `unreachable`, `source-quench`, `redirect`,
-`echo` or `echo-request`, `time-exceeded`, `parameter-problem`, `timestamp-request`,
+`echo`, `router-advertisement`, `router-solicitation`, `time-exceeded`, `parameter-problem`, `timestamp-request`,
 `timestamp-reply`. In IPv6 lists: `unreachable`, `packet-too-big`, `time-exceeded`,
 `parameter-problem`, `echo-request`, `echo-reply`, `router-solicitation`,
 `router-advertisement`, `nd-ns`, `nd-na`. Ports compare with `eq`, `neq`, `lt`, `gt` or

@@ -113,6 +113,7 @@ func linkIndexByName(name string) (int, error) {
 	return ifc.Index, nil
 }
 func xdpDetachStale(map[string]bool)           {}
+func xdpDeviceCheck(string, int) error         { return nil }
 func ftSetup()                                 {}
 func conntrackOffloaded() ([]FlowEntry, error) { return nil, errNotLinux }
 func kernelAccelCaps() map[string]string {

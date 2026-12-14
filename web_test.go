@@ -196,10 +196,14 @@ func TestWebConfigRoundTripKeepsSSHUsers(t *testing.T) {
 		if !strings.Contains(shown, "username admin secret ********") || !strings.Contains(shown, "username alex ssh secret $6$") {
 			t.Fatalf("redaction:\n%s", shown)
 		}
-		if code, body := webReq(t, "POST", srv.URL+"/api/config?save=0", shown, true, true); code != 200 {
+		code, body := webReq(t, "POST", srv.URL+"/api/config?save=0", shown, true, true)
+		if code != 200 {
 			t.Fatalf("round %d: posting the shown configuration back failed: %d %s", round, code, body)
 		}
-		reloadTo(r)
+		// the shown configuration is the running one: nothing to apply, no restart
+		if !strings.Contains(body, `"applied":"nothing"`) {
+			t.Fatalf("round %d: the unchanged configuration was not recognised: %s", round, body)
+		}
 		cfg := r.config()
 		if cfg.Web == nil || cfg.Web.Password != "s3cret" {
 			t.Fatalf("round %d: web password changed: %+v", round, cfg.Web)

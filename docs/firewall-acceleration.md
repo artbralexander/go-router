@@ -31,7 +31,7 @@ themselves. Both backends are off by default, and they are configured per interf
 ip access-list extended WAN-IN
  permit tcp any host 10.1.0.2 eq 80
  permit udp any any eq 53
- permit icmp any any echo-request
+ permit icmp any any echo
  deny   tcp any any range 8000 8010 log
 !
 ipv6 access-list WAN6-IN
@@ -102,8 +102,8 @@ ipv6 access-list NAME
 - **PORT** (TCP and UDP only): `eq N`, `neq N`, `lt N`, `gt N` or `range LOW HIGH`, after
   the source, the destination or both.
 - **ICMP-TYPE:** a number or a name.
-  - IPv4 names: `echo-reply`, `unreachable`, `source-quench`, `redirect`, `echo`
-    (also `echo-request`), `time-exceeded`, `parameter-problem`, `timestamp-request`,
+  - IPv4 names: `echo-reply`, `unreachable`, `source-quench`, `redirect`, `echo`,
+    `router-advertisement`, `router-solicitation`, `time-exceeded`, `parameter-problem`, `timestamp-request`,
     `timestamp-reply`.
   - IPv6 names: `unreachable`, `packet-too-big`, `time-exceeded`, `parameter-problem`,
     `echo-request`, `echo-reply`, `router-solicitation`, `router-advertisement`,

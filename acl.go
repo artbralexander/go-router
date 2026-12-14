@@ -350,7 +350,16 @@ func aceText(e ACE, v6 bool) string {
 		parts = append(parts, e.DestPort)
 	}
 	if e.ICMPType != nil {
-		parts = append(parts, strconv.Itoa(*e.ICMPType))
+		// a named type is written by its name, as IOS shows it; with a code, by number
+		name := strconv.Itoa(*e.ICMPType)
+		if e.ICMPCode == nil {
+			for n, v := range icmpNames(v6) {
+				if v == *e.ICMPType {
+					name = n
+				}
+			}
+		}
+		parts = append(parts, name)
 		if e.ICMPCode != nil {
 			parts = append(parts, strconv.Itoa(*e.ICMPCode))
 		}

@@ -558,6 +558,14 @@ func liveChange(old, new *Config, bgpRunning bool) (firewall, policy bool) {
 	return false, false
 }
 
+// sameConfig reports whether two configurations are identical: committing one
+// over the other has nothing to apply, and must not restart the router.
+func sameConfig(a, b *Config) bool {
+	x, _ := json.Marshal(a)
+	y, _ := json.Marshal(b)
+	return bytes.Equal(x, y)
+}
+
 // applyFirewall loads the ruleset with nft(8).
 func applyFirewall(script string) error {
 	cmd := exec.Command("nft", "-f", "-")

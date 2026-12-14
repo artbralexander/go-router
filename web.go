@@ -133,13 +133,14 @@ func (r *Router) webHandler(auth *WebConfig) http.Handler {
 		// Routing policy and the firewall change on the running router; anything else
 		// restarts it. A new ruleset is loaded first, so one the kernel rejects is never saved.
 		var old *Config
-		firewall, policyOnly := false, false
+		firewall, policyOnly, unchanged := false, false, false
 		if err == nil {
 			old = r.config()
 			was, now := old, cfg
 			if !isJSONConfig(body) {
 				was, now = canonicalConfig(old), canonicalConfig(cfg)
 			}
+			unchanged = sameConfig(was, now)
 			if firewall, policyOnly = liveChange(was, now, r.bgp != nil); firewall {
 				if e := syncFirewall(cfg); e != nil {
 					err = fmt.Errorf("firewall: %w", e)
@@ -155,7 +156,7 @@ func (r *Router) webHandler(auth *WebConfig) http.Handler {
 			js(w, 400, map[string]any{"ok": false, "error": err.Error()})
 			return
 		}
-		live := firewall || policyOnly
+		live := firewall || policyOnly || unchanged
 		switch {
 		case save:
 			setPending(nil)
@@ -169,6 +170,9 @@ func (r *Router) webHandler(auth *WebConfig) http.Handler {
 		}
 		if live {
 			applied := "firewall"
+			if unchanged {
+				applied = "nothing"
+			}
 			if policyOnly {
 				// apply to the running sessions (soft reset)
 				applied = "policy"

@@ -132,6 +132,26 @@ func TestLiveChange(t *testing.T) {
 	}
 }
 
+// Committing a configuration that changes nothing (a "no" form of a line that is
+// not there) has nothing to apply: it must not restart the router.
+func TestLiveChangeNothing(t *testing.T) {
+	c, err := parseIOS("router-id 192.0.2.1\ninterface eth0\n ip address 10.0.0.1/24\n!\nfirewall\n input-policy drop\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := parseIOS(renderIOS(c))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !sameConfig(canonicalConfig(c), canonicalConfig(d)) {
+		t.Error("a rendered configuration differs from its source")
+	}
+	d.Firewall.InputPolicy = "accept"
+	if sameConfig(canonicalConfig(c), canonicalConfig(d)) {
+		t.Error("a change is not seen")
+	}
+}
+
 // A startup file that leaves defaults out must still allow a live change after the CLI
 // rewrites it.
 func TestLiveChangeFromHandWrittenFile(t *testing.T) {

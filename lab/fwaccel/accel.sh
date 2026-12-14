@@ -19,6 +19,9 @@ pass=0 fail=0
 check() { n=$1; shift; if "$@" >/dev/null 2>&1; then echo "  PASS  $n"; pass=$((pass+1)); else echo "  FAIL  $n"; fail=$((fail+1)); fi; }
 wait_for() { t=$1 n=$2; shift 2; i=0; while [ $i -lt $t ]; do if "$@" >/dev/null 2>&1; then echo "  PASS  $n"; pass=$((pass+1)); return; fi; sleep 1; i=$((i+1)); done; echo "  FAIL  $n"; fail=$((fail+1)); }
 no() { ! "$@"; }
+same() { [ "$1" = "$2" ]; }
+# is NAME WANT CMD...: CMD (a shell function too) prints WANT
+is() { n=$1 want=$2; shift 2; got=$("$@"); check "$n" same "$got" "$want"; [ "$got" = "$want" ] || echo "        got: $got"; }
 cli() { bgprouter cli "$@"; }
 cfg() { a=; for l in "$@"; do a="$a -c \"$l\""; done; eval bgprouter cli -c \"configure terminal\" $a -c end >/tmp/cli.log 2>&1; }
 inns() { ns=$1; shift; ip netns exec "$ns" "$@"; }
@@ -95,6 +98,7 @@ $vrfif
  ip address 10.1.0.1/24
  ipv6 address 2001:db8:1::1/64
  firewall acceleration flowtable
+ firewall acceleration xdp
 !
 interface wan0
 $vrfif
@@ -184,7 +188,6 @@ servers() {
 }
 
 xdp_on() { ip link show wan0 | grep -q 'xdp'; }
-same() { [ "$1" = "$2" ]; }
 
 echo "=== FWACCEL TEST START (flowtable in kernel: $FLOWTABLE) ==="
 setup_links
@@ -218,6 +221,7 @@ for b in nft flowtable xdp; do
 done
 check "nftables and flowtable decide alike" cmp /tmp/decisions.nft /tmp/decisions.flowtable
 check "nftables and XDP decide alike" cmp /tmp/decisions.nft /tmp/decisions.xdp
+echo "        pids: $(pidof bgprouter) (was $pid0), starts: $(grep -c 'router started' /tmp/router.log) (was $starts0)"
 check "switching backends restarted nothing" sh -c "[ \"\$(pidof bgprouter)\" = $pid0 ] && [ \$(grep -c 'router started' /tmp/router.log) = $starts0 ]"
 
 echo "== XDP drops what the list denies before nftables =="
@@ -233,13 +237,17 @@ check "show programs: instructions and maps" sh -c 'bgprouter cli -c "show firew
 check "show programs detail: disassembly" sh -c 'bgprouter cli -c "show firewall acceleration programs detail" | grep -q "call bpf_map_lookup_elem#1"'
 
 echo "== an entry XDP cannot enforce (log) is left to nftables =="
+cfg firewall "acceleration flowtable" "acceleration xdp"
 cfg "ip access-list extended WAN-IN" "deny tcp any any eq 2222 log"
 sleep 1
 check "show: the entry is deferred" sh -c 'bgprouter cli -c "show firewall acceleration" | grep -q "eq 2222 log: logs every packet"'
-check "its packets are still dropped" sh -c "[ \$(arrive lan prerouting 'tcp dport 2222' inns wan $PROBE connect 10.1.0.2:2222 -w 1) = 0 ]"
-check "and logged" sh -c 'dmesg 2>/dev/null | grep -q "acl WAN-IN deny" || ! dmesg >/dev/null 2>&1'
+is "its packets are still dropped" 0 arrive lan prerouting 'tcp dport 2222' inns wan $PROBE connect 10.1.0.2:2222 -w 1
+# the kernel log of a container's network namespace stays empty (nf_log_all_netns):
+# the log rule's counter shows that nftables, not XDP, dropped them
+check "and logged" sh -c 'nft list table inet bgprouter | grep "acl WAN-IN deny" | grep -Eq "counter packets [1-9]"'
 check "wan0 left the flowtable (its list logs)" sh -c 'bgprouter cli -c "show firewall acceleration interfaces" | grep "^wan0" | grep -q "logs packets"'
 cfg "ip access-list extended WAN-IN" "no deny tcp any any eq 2222 log"
+cfg firewall "no acceleration flowtable"
 
 for b in nft flowtable xdp; do
   echo "== backend $b: revoking a permit stops a running connection =="
@@ -268,7 +276,7 @@ backend xdp
 ip link add link wan0 name wan0.100 type vlan id 100
 wait_for 10 "XDP detached from wan0 (upper device)" no xdp_on
 check "show: the reason" sh -c 'bgprouter cli -c "show firewall acceleration interfaces" | grep "^wan0" | grep -q "upper device wan0.100"'
-check "denied traffic is still dropped" sh -c "[ \$(arrive lan prerouting 'tcp dport 81' inns wan $PROBE connect 10.1.0.2:81 -w 1) = 0 ]"
+is "denied traffic is still dropped" 0 arrive lan prerouting 'tcp dport 81' inns wan $PROBE connect 10.1.0.2:81 -w 1
 ip link del wan0.100
 wait_for 10 "XDP back on wan0 when the VLAN is gone" xdp_on
 
@@ -286,13 +294,13 @@ inns wan ip route add 10.1.0.0/24 via 10.2.0.1
 inns wan ip -6 route add 2001:db8:1::/64 via 2001:db8:2::1
 servers
 wait_for 15 "XDP attached to the new wan0" xdp_on
-check "the new wan0 still denies" sh -c "[ \$(arrive lan prerouting 'tcp dport 81' inns wan $PROBE connect 10.1.0.2:81 -w 1) = 0 ]"
-check "and permits" sh -c "[ \$(arrive lan prerouting 'tcp dport 80' inns wan $PROBE connect 10.1.0.2:80 -w 1) = 1 ]"
+is "the new wan0 still denies" 0 arrive lan prerouting 'tcp dport 81' inns wan $PROBE connect 10.1.0.2:81 -w 1
+is "and permits" 1 arrive lan prerouting 'tcp dport 80' inns wan $PROBE connect 10.1.0.2:80 -w 1
 
 echo "== the router crashes: the policy stays, and the restart takes over =="
 kill -9 "$(pidof bgprouter)"; sleep 1
 check "XDP stays attached without the router" xdp_on
-check "denied traffic stays denied" sh -c "[ \$(arrive lan prerouting 'tcp dport 81' inns wan $PROBE connect 10.1.0.2:81 -w 1) = 0 ]"
+is "denied traffic stays denied" 0 arrive lan prerouting 'tcp dport 81' inns wan $PROBE connect 10.1.0.2:81 -w 1
 start_router
 check "the restarted router took the program over" sh -c 'bgprouter cli -c "show firewall acceleration interfaces" | grep -E "^wan0 .* (native|generic) "'
 check "one program on wan0" sh -c '[ $(ip link show wan0 | grep -o "xdp[a-z]*/id:[0-9]*" | wc -l) = 1 ]'
@@ -300,7 +308,7 @@ kill -9 "$(pidof bgprouter)"; sleep 1
 sed -i '/firewall acceleration xdp/d' /tmp/r.cfg
 start_router
 check "a restart without XDP removes the stale program" no xdp_on
-check "and nftables still denies" sh -c "[ \$(arrive lan prerouting 'tcp dport 81' inns wan $PROBE connect 10.1.0.2:81 -w 1) = 0 ]"
+is "and nftables still denies" 0 arrive lan prerouting 'tcp dport 81' inns wan $PROBE connect 10.1.0.2:81 -w 1
 
 echo "== back to the full configuration =="
 stop_router
@@ -333,10 +341,11 @@ if [ "$FLOWTABLE" = yes ]; then
 fi
 backend xdp
 check "translated connection opens with XDP" inns lan $PROBE connect 10.2.0.2:9000 -w 2
-check "the outside still cannot reach port 81" sh -c "[ \$(arrive root input 'tcp dport 81' inns wan $PROBE connect 10.2.0.1:81 -w 1) = 0 ]"
+is "the outside still cannot reach port 81" 0 arrive root input 'tcp dport 81' inns wan $PROBE connect 10.2.0.1:81 -w 1
 
 echo "== NAT64 next to XDP =="
-cfg "interface lan0" "nat64 enable" "nat64 prefix stateful 64:ff9b::/96" "nat64 v6v4 static 2001:db8:1::2 10.2.0.100"
+cfg "interface lan0" "nat64 enable" "interface wan0" "nat64 enable" "exit" \
+    "nat64 prefix stateful 64:ff9b::/96" "nat64 v6v4 static 2001:db8:1::2 10.2.0.100"
 sleep 2
 check "IPv6 host pings an IPv4 host through NAT64" inns lan ping -6 -c2 -W2 64:ff9b::a02:2
 check "XDP is still on wan0" xdp_on
@@ -356,5 +365,6 @@ backend flowtable
 check "VRF interfaces stay out of the flowtable, with the reason" sh -c 'bgprouter cli -c "show firewall acceleration interfaces" | grep "^wan0" | grep -q "in vrf blue"'
 
 check "router log: no errors" sh -c '! grep "level=ERROR" /tmp/router.log'
+grep "level=ERROR" /tmp/router.log | head -5 | sed 's/^/        /'
 stop_router
 echo "=== FWACCEL TEST DONE passed=$pass failed=$fail ==="

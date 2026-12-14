@@ -83,8 +83,8 @@ func TestACLIOSRoundTrip(t *testing.T) {
 	out := renderIOS(c)
 	wantLines(t, out, "ip access-list extended WAN-IN", " permit tcp any host 192.0.2.10 eq 443",
 		" permit tcp 198.51.100.0 0.0.0.255 any range 1000 2000 established", " deny udp any eq 53 any log",
-		" permit icmp any any 8", " permit icmp any any 3 4", " permit 47 any any", " deny ip any 10.0.0.0 0.255.255.255",
-		"access-list 101 deny tcp any any neq 22", " permit tcp any host 2001:db8::10 eq 443", " permit icmp any any 128",
+		" permit icmp any any echo", " permit icmp any any 3 4", " permit 47 any any", " deny ip any 10.0.0.0 0.255.255.255",
+		"access-list 101 deny tcp any any neq 22", " permit tcp any host 2001:db8::10 eq 443", " permit icmp any any echo-request",
 		" ip access-group WAN-IN in", " ipv6 traffic-filter WAN6 in", " ip access-group 101 out",
 		" firewall acceleration flowtable", " firewall acceleration xdp", " firewall acceleration xdp generic",
 		" acceleration flowtable hardware-offload", " acceleration xdp")
@@ -685,11 +685,13 @@ type accelRig struct {
 	index    map[string]int
 	nft      []string
 	nftErr   func(string) error
+	devErr   map[string]error
 }
 
 func newAccelRig(t *testing.T) *accelRig {
-	g := &accelRig{index: map[string]int{"eth0": 2, "eth1": 3}}
-	saved := []any{xdpAttachFn, xdpLinkIndex, xdpCleanupFn, runNft, fwLinkPresent, kernelCapsFn}
+	g := &accelRig{index: map[string]int{"eth0": 2, "eth1": 3}, devErr: map[string]error{}}
+	saved := []any{xdpAttachFn, xdpLinkIndex, xdpCleanupFn, runNft, fwLinkPresent, kernelCapsFn, xdpDeviceFn}
+	xdpDeviceFn = func(n string, _ int) error { return g.devErr[n] }
 	xdpAttachFn = func(p xdpIfPlan, old xdpAttachment) (xdpAttachment, error) {
 		if err := g.failNext; err != nil {
 			g.failNext = nil
@@ -728,6 +730,7 @@ func newAccelRig(t *testing.T) *accelRig {
 		runNft = saved[3].(func(string) error)
 		fwLinkPresent = saved[4].(func(string) bool)
 		kernelCapsFn = saved[5].(func() map[string]string)
+		xdpDeviceFn = saved[6].(func(string, int) error)
 	})
 	return g
 }
@@ -796,6 +799,42 @@ func TestAccelFallsBackToNftables(t *testing.T) {
 	g.nftErr = func(string) error { return errors.New("syntax error") }
 	if err := syncFirewall(aclConfig(t, accelBase+" mss-clamp\n input-policy drop\n")); err == nil {
 		t.Error("a refused ruleset was accepted")
+	}
+}
+
+// A VLAN on an interface that runs a program: the watcher detaches it, reports
+// the reason once, and attaches again when the VLAN is gone. A failure that is
+// not about the device is not retried every pass.
+func TestAccelXDPUpperDevice(t *testing.T) {
+	g := newAccelRig(t)
+	if err := syncFirewall(aclConfig(t, accelBase)); err != nil {
+		t.Fatal(err)
+	}
+	g.devErr["eth0"] = errors.New("has the upper device eth0.100 (VLAN, macvlan or similar)")
+	fwAccel.check()
+	fwAccel.check()
+	if s := fwAccel.xdp["eth0"]; s.att != nil || !slices.Equal(g.closed, []string{"eth0"}) {
+		t.Fatalf("still attached: %+v closed %v", s, g.closed)
+	}
+	st := fwAccel.status(false)
+	if len(st.Errors) != 1 || !strings.Contains(st.Interfaces[0].Reason, "upper device eth0.100") {
+		t.Errorf("errors %+v reason %q", st.Errors, st.Interfaces[0].Reason)
+	}
+	delete(g.devErr, "eth0")
+	fwAccel.check()
+	if s := fwAccel.xdp["eth0"]; s.att == nil || len(g.attaches) != 2 {
+		t.Fatalf("not reattached: %+v %v", s, g.attaches)
+	}
+	// the driver refuses: recorded once, not retried until something changes
+	g.failNext = errors.New("native: operation not supported")
+	if err := syncFirewall(aclConfig(t, strings.Replace(accelBase, "eq 23", "eq 24", 1))); err != nil {
+		t.Fatal(err)
+	}
+	n := len(g.attaches)
+	fwAccel.check()
+	fwAccel.check()
+	if len(g.attaches) != n || len(fwAccel.status(false).Errors) != 2 {
+		t.Errorf("retried: %v errors %+v", g.attaches, fwAccel.status(false).Errors)
 	}
 }
 

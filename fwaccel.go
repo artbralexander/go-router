@@ -254,6 +254,7 @@ type uint64PairCount struct{ Packets, Bytes uint64 }
 var (
 	xdpAttachFn  = xdpAttachACL
 	xdpLinkIndex = linkIndexByName
+	xdpDeviceFn  = xdpDeviceCheck
 	xdpCleanupFn = xdpDetachStale
 	ctFlowsFn    = conntrackOffloaded
 )
@@ -264,6 +265,7 @@ type xdpIfState struct {
 	att     xdpAttachment
 	ifindex int
 	err     string
+	devErr  bool // err is about the device (xdpDeviceFn), which can change
 	since   time.Time
 }
 
@@ -373,8 +375,31 @@ func (rt *fwAccelRT) applyXDPLocked(plans []xdpIfPlan) {
 			*st = xdpIfState{plan: p, hash: h, err: "device not present; attached when it appears"}
 			continue
 		}
-		if st.att != nil && st.hash == h && st.att.Ifindex() == idx {
+		// checked on every pass: an upper device (a VLAN) can appear on an
+		// interface that already runs a program
+		devErr := xdpDeviceFn(p.Iface, idx)
+		same := st.hash == h && (st.att != nil && st.att.Ifindex() == idx || st.att == nil && st.ifindex == idx)
+		switch {
+		case same && st.att != nil && devErr == nil:
 			continue // unchanged: keep the program and its counters
+		case same && st.att == nil && st.err != "" && (!st.devErr || devErr != nil):
+			// failed before on the same device with the same plan; retry only once a
+			// device problem has gone, and report a new problem once
+			if devErr != nil && devErr.Error() != st.err {
+				rt.recordErr("xdp", p.Iface, devErr.Error())
+				st.err, st.devErr = devErr.Error(), true
+			}
+			continue
+		}
+		if devErr != nil {
+			// nftables enforces the list alone; a program kept on an unsuitable
+			// device would also judge the upper device's traffic
+			if st.att != nil {
+				st.att.Close()
+			}
+			rt.recordErr("xdp", p.Iface, devErr.Error())
+			*st = xdpIfState{plan: p, hash: h, ifindex: idx, err: devErr.Error(), devErr: true}
+			continue
 		}
 		old := st.att
 		if old != nil && old.Ifindex() != idx {
@@ -387,7 +412,7 @@ func (rt *fwAccelRT) applyXDPLocked(plans []xdpIfPlan) {
 				old.Close()
 			}
 			rt.recordErr(xdpErrArea(err), p.Iface, err.Error())
-			*st = xdpIfState{plan: p, hash: h, err: err.Error()}
+			*st = xdpIfState{plan: p, hash: h, ifindex: idx, err: err.Error()}
 			continue
 		}
 		*st = xdpIfState{plan: p, hash: h, att: att, ifindex: idx, since: time.Now()}
