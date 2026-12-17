@@ -93,6 +93,12 @@ func (c *Config) validateBGP() error {
 	if bg == nil {
 		return nil
 	}
+	if bg.BMPCollector != "" {
+		ap, e := netip.ParseAddrPort(bg.BMPCollector)
+		if e != nil || ap.Port() == 0 || ap.Addr().IsUnspecified() || ap.Addr().IsMulticast() {
+			return fmt.Errorf("BMP collector needs a unicast IP:port")
+		}
+	}
 	for _, r := range bg.FlowRules {
 		if _, e := localFlow(r); e != nil {
 			return e

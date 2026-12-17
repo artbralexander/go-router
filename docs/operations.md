@@ -517,3 +517,9 @@ docker run --rm --cap-add NET_ADMIN -e BGPROUTER_MDNS_LAB=1 \
 | Rule present but no drop | Check FlowSpec installed or install failed logs and `tc filter show dev eth2 ingress` | Check interface, privileges and packet headers. The limit is 128 installed rules. Failed updates retry after five seconds and can leave the previous rule set active. |
 
 Reserve clsact ingress preference 49150 and handle 0x464c for this program. A normal stop removes it. After an unclean exit check for a stale bgp_flow filter before repurposing the interface. Test with `FLOW_KERNEL=1 go test -run TestFlowSpecKernel .` in a privileged Linux container.
+
+### BMP collector availability
+
+| Symptom | Check | Action |
+|---|---|---|
+| Collector keeps receiving full tables | Check BMP collector disconnected logs for a write timeout or full queue | Check collector throughput and the management path. A backlog of 4096 events triggers a fresh snapshot. The router retries after five seconds without resetting BGP. |

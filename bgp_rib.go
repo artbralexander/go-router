@@ -335,6 +335,12 @@ func (b *BGP) sessionUp(s *session) {
 		b.rtcPeer(1)
 	}
 	b.sessions[s] = struct{}{}
+	if s.bmp != nil {
+		s.bmp.up = time.Now()
+		if b.bmp != nil {
+			b.bmpSend(s.bmpUp())
+		}
+	}
 	b.evalCond(s)
 	b.sendFullTable(s)
 }
@@ -372,6 +378,16 @@ func (b *BGP) sessionDown(s *session) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	delete(b.sessions, s)
+	if s.bmp != nil && b.bmp != nil {
+		reason := s.bmp.down
+		if len(reason) == 0 {
+			reason = []byte{4}
+		}
+		if s.bfdFailed.Load() {
+			reason = append([]byte{1}, encodeNotification(notif(6, 10))...)
+		}
+		b.bmpSend(bmpFrame(2, append(s.bmpHeader(time.Now()), reason...)))
+	}
 	if s.families[famRTC] {
 		b.rtcPeer(-1)
 	}

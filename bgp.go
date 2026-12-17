@@ -21,6 +21,7 @@ import (
 // ============================================================================
 
 type BGP struct {
+	bmp         *bmpStream
 	flowChanged chan struct{}
 	roas        roaTable
 	mdns        atomic.Pointer[mdnsRelay]
@@ -168,6 +169,10 @@ func (b *BGP) Run(ctx context.Context) error {
 	b.pmu.Lock()
 	b.runCtx = ctx
 	b.pmu.Unlock()
+	if addr := b.cfg.BMPCollector; addr != "" {
+		stop := newSupervisor(false).start(ctx, "bmp", func(c context.Context) error { return b.runBMP(c, addr) })
+		defer stop()
+	}
 	if iface := b.cfg.FlowInterface; iface != "" {
 		stop := newSupervisor(false).start(ctx, "flowspec", func(c context.Context) error { return b.runFlows(c, iface) })
 		defer stop()
@@ -671,6 +676,14 @@ func (p *Peer) handleConn(conn net.Conn, outbound bool) {
 	p.mu.Unlock()
 	if wasEst {
 		p.bgp.log.Warn("session down", "peer", p.addr, "err", err)
+		if s.bmp != nil {
+			switch e := err.(type) {
+			case *receivedNotification:
+				s.bmp.down = append([]byte{3}, encodeNotification(e.n)...)
+			case *notifyError:
+				s.bmp.down = append([]byte{1}, encodeNotification(e)...)
+			}
+		}
 		p.bgp.sessionDown(s)
 	} else if err != nil && !errors.Is(err, errCollision) {
 		p.bgp.log.Debug("connection closed", "peer", p.addr, "err", err)
@@ -716,6 +729,7 @@ func (p *Peer) resolveCollision(s *session) error {
 // ---------------------------------------------------------------- session
 
 type session struct {
+	bmp       *bmpPeer
 	rovIn     map[rovKey]rovRoute
 	bfdFailed atomic.Bool
 	extNH     bool // IPv4 routes may carry IPv6 next hops (RFC 8950)
@@ -867,7 +881,8 @@ func (s *session) run() error {
 	if b.cfg.GracefulRestart && !s.peer.cfg.GracefulRestartDisable {
 		open.GRTime = uint16(orInt(b.cfg.RestartTime, 120))
 	}
-	if err := s.write(encodeOpen(open)); err != nil {
+	sentOpen := encodeOpen(open)
+	if err := s.write(sentOpen); err != nil {
 		return err
 	}
 	typ, body, err := s.read(4 * time.Minute)
@@ -907,6 +922,9 @@ func (s *session) run() error {
 		return s.fail(notif(2, 3))
 	}
 	s.remoteID = o.RouterID
+	if b.cfg.BMPCollector != "" && !s.peer.cfg.meshPeer() {
+		s.bmp = &bmpPeer{sent: sentOpen, received: bgpMessage(bgpOpen, body), routes: map[bmpKey]adjInRoute{}}
+	}
 	s.as4 = o.FourByteAS
 	s.refresh = o.RouteRefresh
 	if o.GRSeen && !s.peer.cfg.GracefulRestartDisable {
@@ -987,6 +1005,7 @@ func (s *session) run() error {
 			if err != nil {
 				return s.fail(err)
 			}
+			b.bmpUpdate(s, u, body)
 			b.handleUpdate(s, u)
 		case mdnsType:
 			if !s.mdns {

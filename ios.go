@@ -1421,6 +1421,7 @@ func buildIOSGrammar() map[string]*cliNode {
 			kw("flowspec", "Distributed traffic filtering",
 				kw("interface", "Enforce on ingress", param("WORD", "Linux interface").set(func(b *iosB, t []string) error { b.c.BGP.FlowInterface = linuxName(t[3]); return nil })),
 				kw("discard", "Originate discard rule", param("WORD", "Prefix[,protocol,dport]").set(func(b *iosB, t []string) error { b.c.BGP.FlowRules = appendUnique(b.c.BGP.FlowRules, t[3]); return nil }))),
+			kw("bmp", "BGP Monitoring Protocol", kw("collector", "BMP v3 collector", param("WORD", "IP:port").set(func(b *iosB, t []string) error { b.c.BGP.BMPCollector = t[3]; return nil }))),
 			kw("ebgp-requires-policy", "Require explicit import and export policies").set(func(b *iosB, _ []string) error { b.c.BGP.RequirePolicy = true; return nil }),
 			kw("rpki", "Origin validation", kw("cache", "RTR v1 validator", param("WORD", "IP:port").set(func(b *iosB, t []string) error { b.c.BGP.RPKICache = t[3]; return nil })),
 				kw("reject-invalid", "Reject invalid origins").set(func(b *iosB, _ []string) error { b.c.BGP.RejectInvalid = true; return nil })),
@@ -2779,6 +2780,9 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 		}
 		if bg.ConnectRetry != 0 && bg.ConnectRetry != 5 {
 			w(1, "bgp connect-retry %d", bg.ConnectRetry)
+		}
+		if bg.BMPCollector != "" {
+			w(1, "bgp bmp collector %s", bg.BMPCollector)
 		}
 		if bg.FlowInterface != "" {
 			w(1, "bgp flowspec interface %s", bg.FlowInterface)

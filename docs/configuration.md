@@ -1638,3 +1638,12 @@ router bgp 65000
 Enable SAFI 133 in both directions. Each flowspec-accept grants this trusted controller permission to discard traffic to that destination prefix and its more specifics. No grants exist by default. Never grant more than the controller should be able to block. Normal BGP loop checks and route-map filters still apply. This uses explicit authorization in place of inferring authority from unicast routes.
 
 The optional discard statement originates a destination prefix, optionally followed by numeric TCP (6) or UDP (17) and a destination port, separated by commas. A destination alone discards all traffic to it. Without an interface, the router exchanges rules only. An interface enables Linux tc ingress enforcement of both learned and local rules. JSON uses `flowspec_interface`, `flowspec_discard` (array), neighbor `flowspec_accept` (array) and families `ipv4-flowspec` and `ipv6-flowspec`.
+
+## BMP monitoring
+
+```
+router bgp 65000
+ bgp bmp collector 192.0.2.10:11019
+```
+
+Set `bmp_collector` to one IP:port or [IPv6]:port in BGP JSON. This is disabled by default. Changing the collector restarts BGP. Use a protected management network. BMP sends routes, including policy rejects, and peer OPEN messages in plaintext to the configured collector.

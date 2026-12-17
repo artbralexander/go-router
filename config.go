@@ -54,6 +54,7 @@ type Config struct {
 }
 
 type BGPConfig struct {
+	BMPCollector  string   `json:"bmp_collector,omitempty"`
 	FlowInterface string   `json:"flowspec_interface,omitempty"`
 	FlowRules     []string `json:"flowspec_discard,omitempty"`
 	RPKICache     string   `json:"rpki_cache,omitempty"`
