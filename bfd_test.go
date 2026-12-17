@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -773,5 +774,60 @@ func TestBFDEchoPacketAndFrame(t *testing.T) {
 	}
 	if fr[14+20+2] != 0x0e || fr[14+20+3] != 0xc9 { // port 3785
 		t.Errorf("UDP destination port %x", fr[36:38])
+	}
+}
+
+func TestBFDGTSMInterop(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		hops  int
+		multi bool
+		ibgp  bool
+		count int
+	}{
+		{"ios", 1, false, false, 2},
+		{"frr", 1, true, false, 2},
+		{"routed", 2, true, false, 1},
+		{"ibgp", 1, true, true, 1},
+		{"direct", 0, false, false, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := newBFD(nil)
+			local := ip("192.0.2.1")
+			b.srcFor = func(netip.Addr) netip.Addr { return local }
+			b.dial = func(peer, _ netip.Addr, _ string, multi bool) (bfdSender, error) {
+				return &bfdMemSender{local: local, peer: peer, multi: multi}, nil
+			}
+			conn, other := net.Pipe()
+			defer conn.Close()
+			defer other.Close()
+			p := &Peer{bgp: &BGP{bfd: b, log: discardLogger()}, addr: ip("192.0.2.2"), cfg: NeighborConfig{TTLSecurity: tc.hops, BFD: true}, ibgp: tc.ibgp, est: &session{conn: conn}}
+			cancel := p.watchBFD()
+			if len(b.sessions) != tc.count {
+				t.Fatalf("got %d sessions", len(b.sessions))
+			}
+			var target *bfdSession
+			for k, s := range b.sessions {
+				if k.multi == tc.multi {
+					target = s
+				}
+			}
+			if target == nil {
+				t.Fatal("missing peer session")
+			}
+			now := time.Now()
+			runAll(b.setState(target, bfdUp, 0, now))
+			if err := conn.SetDeadline(now.Add(time.Second)); err != nil {
+				t.Fatal("reset on Up")
+			}
+			runAll(b.setState(target, bfdDown, 0, now))
+			if err := conn.SetDeadline(now); err == nil {
+				t.Fatal("BGP connection survived BFD failure")
+			}
+			cancel()
+			if len(b.sessions) != 0 {
+				t.Fatal("orphaned BFD sessions")
+			}
+		})
 	}
 }

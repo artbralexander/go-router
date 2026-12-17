@@ -408,12 +408,12 @@ func (p *Peer) watchBFD() func() {
 		return nil
 	}
 	local, _ := sourceAddr(p.cfg.LocalAddress, p.addr)
-	// FRR runs BFD multihop for iBGP, ebgp-multihop and GTSM neighbors.
+	// FRR uses multihop BFD with GTSM, even on a directly attached link.
 	multi := p.ibgp || p.cfg.EBGPMultihop > 1 || p.cfg.TTLSecurity > 0
 	if multi && !local.IsValid() {
 		p.bgp.log.Warn("bfd multihop needs local-address; session uses the route's source", "peer", p.addr)
 	}
-	return b.Watch(p.addr, local, "", multi, p.cfg.BFDProfile, func(up bool) {
+	reset := func(up bool) {
 		if up {
 			return
 		}
@@ -424,7 +424,26 @@ func (p *Peer) watchBFD() func() {
 			p.bgp.log.Warn("bfd down, resetting session", "peer", p.addr)
 			s.conn.Close()
 		}
-	})
+	}
+	cancel := b.Watch(p.addr, local, "", multi, p.cfg.BFDProfile, reset)
+	if p.ibgp || p.cfg.EBGPMultihop > 1 || p.cfg.TTLSecurity != 1 {
+		return cancel
+	}
+	// IOS XE uses single-hop BFD for directly connected eBGP even with
+	// TTL security. Use the same key as OSPF so both clients share the
+	// discriminator. Only a session that reached Up can trigger a reset.
+	if !local.IsValid() && b.srcFor != nil {
+		local = b.srcFor(p.addr)
+	}
+	var name string
+	if local.IsValid() {
+		_, _, _, idx := localAddrsFor(local)
+		if ifc, err := net.InterfaceByIndex(idx); err == nil {
+			name = ifc.Name
+		}
+	}
+	single := b.Watch(p.addr, local, name, false, p.cfg.BFDProfile, reset)
+	return func() { single(); cancel() }
 }
 
 func (p *Peer) run(ctx context.Context) {
