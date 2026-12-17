@@ -290,6 +290,7 @@ loop:
 // startRouter brings up every unit of the configuration.
 func startRouter(ctx context.Context, cfg *Config, cfgPath string, strict bool) (*Router, error) {
 	vppdp := newVPPDP()
+	vppdp.prep = vppPrepDoor
 	var fib FIB
 	if *cfg.InstallRoutes {
 		f, err := newFIB()

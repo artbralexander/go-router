@@ -443,6 +443,12 @@ func (f *vrfFIB) Close() error {
 	return nil
 }
 
+func (f *vrfFIB) connected(r *Route, on bool) {
+	if cf, ok := f.inner.(connectedFIB); ok {
+		cf.connected(r, on)
+	}
+}
+
 func (f *vrfFIB) prep(r *Route) (*Route, error) {
 	if r.Encap != "mpls" {
 		return r, nil

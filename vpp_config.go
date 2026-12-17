@@ -165,11 +165,6 @@ func (c *Config) validateVPP() error {
 		return err
 	}
 	for _, ic := range c.Interfaces {
-		if m := subIfaceRE.FindStringSubmatch(ic.Name); m != nil {
-			if _, ok := v.port(m[1]); ok {
-				return fmt.Errorf("interface %s: VLAN subinterfaces of dataplane vpp ports are not supported", ic.Name)
-			}
-		}
 		if _, ok := v.port(ic.Name); !ok {
 			continue
 		}
@@ -178,35 +173,102 @@ func (c *Config) validateVPP() error {
 			return fmt.Errorf("dataplane vpp port %s must be an Ethernet interface", ic.Name)
 		}
 	}
-	// VPP would need its own VXLAN tunnels, bridge domains and L2 FIB, which the
-	// router does not program: refuse rather than forward nothing
-	switch {
-	case c.EVPN != nil:
-		return fmt.Errorf("dataplane vpp: EVPN is not supported with the VPP dataplane")
-	case c.WGMesh != nil:
-		return fmt.Errorf("dataplane vpp: the WireGuard mesh is not supported with the VPP dataplane")
-	}
-	for _, vc := range c.VRFs {
-		if vc.VNI != 0 {
-			return fmt.Errorf("dataplane vpp: vrf %s: an L3VNI (EVPN type-5) is not supported with the VPP dataplane", vc.Name)
-		}
-	}
-	if why := vppFirewallConflict(c.Firewall); why != "" {
-		return fmt.Errorf("dataplane vpp: VPP forwards without the kernel's netfilter, so %s would not apply: remove it or the VPP dataplane", why)
-	}
+	// Everything else the kernel dataplane does stays available: a port whose
+	// traffic the kernel must see runs in kernel mode (vppPortModes), and VPP
+	// hands the kernel what it cannot forward itself (docs/vpp.md#parity).
 	if m := c.MPLS; m != nil {
 		for _, name := range m.Interfaces {
-			b := m.ifBackend(name)
-			_, inVPP := v.port(name)
-			switch {
-			case inVPP && b != mplsBackendVPP:
-				return fmt.Errorf("interface %s is forwarded by VPP: set mpls forwarding backend vpp (globally or on the interface)", name)
-			case !inVPP && b == mplsBackendVPP && slices.ContainsFunc(m.IfBackends, func(x MPLSIfBackend) bool { return x.Name == name }):
+			if _, inVPP := v.port(name); !inVPP && m.ifBackend(name) == mplsBackendVPP && slices.ContainsFunc(m.IfBackends, func(x MPLSIfBackend) bool { return x.Name == name }) {
 				return fmt.Errorf("interface %s: mpls forwarding backend vpp needs the interface to be a dataplane vpp port", name)
 			}
 		}
 	}
 	return nil
+}
+
+// vppPortModes says, per port, why the kernel must handle its traffic ("": VPP
+// forwards it). Such a port is cross-connected to its mirror at layer 2, so
+// that every frame reaches Linux as it would without VPP: netfilter and NAT,
+// bridges and VLANs, IS-IS and PIM, DHCP and PPPoE all keep working, at the
+// kernel's speed. The firewall features act on all forwarded traffic, so they
+// put every port there.
+func vppPortModes(c *Config) map[string]string {
+	v := c.VPP
+	if v == nil {
+		return nil
+	}
+	out := map[string]string{}
+	set := func(name, why string) {
+		if _, ok := v.port(name); ok && out[name] == "" {
+			out[name] = why
+		}
+	}
+	if why := vppFirewallConflict(c.Firewall); why != "" {
+		for _, p := range v.Ports {
+			set(p.Name, why)
+		}
+	}
+	for _, ic := range c.Interfaces {
+		if m := subIfaceRE.FindStringSubmatch(ic.Name); m != nil {
+			set(m[1], "VLAN subinterface "+ic.Name)
+		}
+		if ic.VLANID != 0 {
+			set(ic.Name, "VLAN")
+		}
+	}
+	if l := c.L2; l != nil {
+		for _, p := range l.Ports {
+			switch {
+			case p.Mode != "" || p.Switchport:
+				set(p.Name, "switchport")
+			case p.BridgeGroup != 0:
+				set(p.Name, "bridge-group")
+			case p.ChannelGroup != 0:
+				set(p.Name, "port-channel member")
+			}
+		}
+	}
+	if e := c.EVPN; e != nil {
+		for _, vn := range e.VNIs {
+			for _, p := range vn.Ports {
+				set(p.Name, fmt.Sprintf("EVPN VNI %d access port", vn.VNI))
+			}
+		}
+	}
+	if is := c.ISIS; is != nil {
+		for _, i := range is.Interfaces {
+			set(i.Name, "IS-IS (OSI frames)")
+		}
+	}
+	if pm := c.PIM; pm != nil {
+		for _, i := range pm.Interfaces {
+			set(i.Name, "PIM (multicast forwarding)")
+		}
+	}
+	if d := c.DHCP; d != nil {
+		for _, i := range d.Interfaces {
+			set(i.Name, "DHCP server")
+		}
+	}
+	if w := c.WAN; w != nil {
+		set(w.Interface, "WAN")
+	}
+	for _, p := range c.PPPoE {
+		set(p.Interface, "PPPoE")
+	}
+	if b := c.BGP; b != nil && b.FlowInterface != "" {
+		for _, p := range v.Ports {
+			set(p.Name, "BGP FlowSpec filter")
+		}
+	}
+	if m := c.MPLS; m != nil {
+		for _, name := range m.Interfaces {
+			if b := m.ifBackend(name); b != mplsBackendVPP {
+				set(name, "mpls forwarding backend "+b)
+			}
+		}
+	}
+	return out
 }
 
 // vppFirewallConflict names a firewall feature that filters or translates
@@ -234,6 +296,8 @@ func vppFirewallConflict(f *FirewallConfig) string {
 		return "an interface access-group"
 	case f.Acceleration != nil:
 		return "firewall acceleration"
+	case f.MSSClamp:
+		return "TCP MSS clamping"
 	}
 	return ""
 }
@@ -289,14 +353,20 @@ func vppStartupConf(v *VPPConfig, p vppPaths) string {
 		}
 		f("}")
 	}
-	// linux-cp only for the mirrors (punt and inject). Its netlink plugin, and
-	// its syncing of addresses and link state, stay off: bgprouter is the only
-	// writer of VPP's interfaces and FIB (vpp_fib.go).
+	// Only the plugins bgprouter uses: linux-cp for the mirrors (punt and
+	// inject, not its netlink syncing: bgprouter is the only writer of VPP's
+	// interfaces and FIB), taps for them, and the port drivers. The others would
+	// take traffic that belongs to Linux: VXLAN, WireGuard, GRE, IKEv2 and DHCP
+	// claim their UDP ports or protocols, LLDP and OSI (IS-IS) their frames.
 	f("plugins {")
+	f("  plugin default { disable }")
 	f("  plugin linux_cp_plugin.so { enable }")
-	f("  plugin linux_nl_plugin.so { disable }")
-	if !dpdk {
-		f("  plugin dpdk_plugin.so { disable }")
+	f("  plugin tap_plugin.so { enable }")
+	if slices.ContainsFunc(v.Ports, func(p VPPPort) bool { return p.AFPacket != "" }) {
+		f("  plugin af_packet_plugin.so { enable }")
+	}
+	if dpdk {
+		f("  plugin dpdk_plugin.so { enable }")
 	}
 	f("}")
 	if dpdk {

@@ -25,17 +25,22 @@ type vppMPLSWant struct {
 	EOSProto uint8
 	Paths    []vppPathWant
 	Deag     uint32 // pop and look up in this IP table (a VPN label)
+	// Kernel: hand the packet, label and all, to the kernel through the main
+	// table's door; its label table, written first, has the same entry.
+	Kernel bool
 }
 
+// vppKernelLabel: both entries of a label go to the kernel.
+var vppKernelLabel = []vppMPLSWant{{EOS: true, EOSProto: vppNHIP4, Kernel: true}, {EOS: false, Kernel: true}}
+
 // vppLabelRoutes returns the VPP entries of a label, or why VPP cannot take
-// it. port gives the VPP port of a kernel ifindex.
+// it. port gives the VPP-forwarded port of a kernel ifindex. What VPP cannot
+// forward itself goes to the kernel: a VPN label (one label serves IPv4 and
+// IPv6, and VPP's end-of-stack entry has one payload protocol), and a next hop
+// that is not through a VPP-forwarded port.
 func vppLabelRoutes(e *mplsFwdEntry, port func(int) (string, bool)) ([]vppMPLSWant, string) {
 	if e.VRF != "" {
-		if e.VRFTable == 0 {
-			return nil, "VPN label: no VRF table"
-		}
-		// VPP's end-of-stack entry has one payload protocol: VPN labels pop to IPv4
-		return []vppMPLSWant{{EOS: true, EOSProto: vppNHIP4, Deag: e.VRFTable}}, ""
+		return vppKernelLabel, ""
 	}
 	if len(e.Paths) == 0 {
 		return nil, "no next hop"
@@ -45,7 +50,7 @@ func vppLabelRoutes(e *mplsFwdEntry, port func(int) (string, bool)) ([]vppMPLSWa
 	for _, p := range e.Paths {
 		name, ok := port(p.Ifindex)
 		if !ok {
-			return nil, fmt.Sprintf("next hop %s is not through a VPP port", p.NextHop.Unmap())
+			return vppKernelLabel, ""
 		}
 		var out []uint32
 		for _, l := range p.Out {
@@ -152,10 +157,18 @@ func (a *vppMPLS) Apply(p *mplsAccelPlan) {
 }
 
 // build gives the API form of a label's entries.
-func vppBuildMPLS(label uint32, ws []vppMPLSWant, swIf map[string]uint32) ([]*vppMPLSRoute, error) {
+func vppBuildMPLS(label uint32, ws []vppMPLSWant, swIf map[string]uint32, door func() (vppPath, bool)) ([]*vppMPLSRoute, error) {
 	var out []*vppMPLSRoute
 	for _, w := range ws {
 		r := &vppMPLSRoute{Label: label, EOS: w.EOS, EOSProto: w.EOSProto}
+		if w.Kernel {
+			p, ok := door()
+			if !ok {
+				return nil, fmt.Errorf("no VPP-forwarded port in the main table to hand it to the kernel")
+			}
+			p.TableID, p.Labels = 0, []uint32{label} // the same label: the kernel's entry
+			r.Paths = []vppPath{p}
+		}
 		if w.Deag != 0 {
 			r.Paths = []vppPath{{SwIfIndex: vppNoIf, TableID: w.Deag, Proto: vppNHIP4, NextHop: netip.IPv4Unspecified()}}
 		}
@@ -197,7 +210,7 @@ func (a *vppMPLS) SetEntry(e *mplsFwdEntry) (string, error) {
 	var rs []*vppMPLSRoute
 	if why == "" {
 		var err error
-		if rs, err = vppBuildMPLS(e.Label, ws, swIf); err != nil {
+		if rs, err = vppBuildMPLS(e.Label, ws, swIf, a.dp.mainDoor); err != nil {
 			why = err.Error()
 		}
 	}
@@ -294,10 +307,17 @@ func (d *vppDP) client() (vppClient, map[string]uint32) {
 	return d.api, maps.Clone(d.swIf)
 }
 
-// portOf gives the port behind a kernel ifindex.
+// portOf gives the VPP-forwarded port behind a kernel ifindex.
 func (d *vppDP) portOf(ifindex int) (string, bool) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	n := d.name(ifindex)
-	return n, d.ports[n]
+	return n, d.vppPort(n)
+}
+
+// mainDoor is the main table's door, for labels the kernel forwards.
+func (d *vppDP) mainDoor() (vppPath, bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.door(0, false)
 }

@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/netip"
 	"strings"
 )
@@ -52,6 +53,16 @@ const (
 	vppMsgMPLSEnableReply     = "sw_interface_set_mpls_enable_reply_e8d4e804"
 	vppMsgIPMrouteAddDel      = "ip_mroute_add_del_0dd7e790"
 	vppMsgIPMrouteReply       = "ip_mroute_add_del_reply_1992deab"
+	vppMsgL2Xconnect          = "sw_interface_set_l2_xconnect_4fa28a85"
+	vppMsgL2XconnectReply     = "sw_interface_set_l2_xconnect_reply_e8d4e804"
+	vppMsgNeighbor            = "ip_neighbor_add_del_0607c257"
+	vppMsgNeighborReply       = "ip_neighbor_add_del_reply_1992deab"
+	vppMsgSetPunt             = "set_punt_47d0e347"
+	vppMsgSetPuntReply        = "set_punt_reply_e8d4e804"
+	vppMsgRAConfig            = "sw_interface_ip6nd_ra_config_3eb00b1c"
+	vppMsgRAConfigReply       = "sw_interface_ip6nd_ra_config_reply_e8d4e804"
+	vppMsgLCPEthertype        = "lcp_ethertype_enable_f893dae1"
+	vppMsgLCPEthertypeReply   = "lcp_ethertype_enable_reply_e8d4e804"
 	vppMsgLCPPairGet          = "lcp_itf_pair_get_f75ba505"
 	vppMsgLCPPairGetReply     = "lcp_itf_pair_get_reply_53b48f5d"
 	vppMsgLCPPairDetails      = "lcp_itf_pair_details_8b5481af"
@@ -69,7 +80,9 @@ var vppMessages = []string{
 	vppMsgIPTableAddDel, vppMsgIPTableAddDelReply, vppMsgIPRouteAddDel, vppMsgIPRouteAddDelReply,
 	vppMsgIPRouteDump, vppMsgIPRouteDetails, vppMsgMPLSTableAddDel, vppMsgMPLSTableReply,
 	vppMsgMPLSRouteAddDel, vppMsgMPLSRouteReply, vppMsgMPLSRouteDump, vppMsgMPLSRouteDetails,
-	vppMsgMPLSEnable, vppMsgMPLSEnableReply, vppMsgIPMrouteAddDel, vppMsgIPMrouteReply, vppMsgLCPPairGet, vppMsgLCPPairGetReply, vppMsgLCPPairDetails,
+	vppMsgMPLSEnable, vppMsgMPLSEnableReply, vppMsgIPMrouteAddDel, vppMsgIPMrouteReply,
+	vppMsgL2Xconnect, vppMsgL2XconnectReply, vppMsgNeighbor, vppMsgNeighborReply, vppMsgSetPunt, vppMsgSetPuntReply,
+	vppMsgRAConfig, vppMsgRAConfigReply, vppMsgLCPEthertype, vppMsgLCPEthertypeReply, vppMsgLCPPairGet, vppMsgLCPPairGetReply, vppMsgLCPPairDetails,
 }
 
 // ---------------------------------------------------------------- framing
@@ -406,6 +419,85 @@ func vppIPTableMsg(id uint16, client, ctx uint32, add, v6 bool, table uint32) []
 	e.u32(table)
 	e.bool(v6)
 	e.str(fmt.Sprintf("bgprouter-%d", table), 64)
+	return e.b
+}
+
+// vppXconnectMsg sends what arrives on rx out of tx at layer 2 (enable), or
+// puts rx back into layer 3.
+func vppXconnectMsg(id uint16, client, ctx, rx, tx uint32, enable bool) []byte {
+	e := vppRequest(id, client, ctx)
+	e.u32(rx)
+	e.u32(tx)
+	e.bool(enable)
+	return e.b
+}
+
+// vppNeighborMsg adds or removes a static neighbour that puts no host route in
+// the FIB.
+func vppNeighborMsg(id uint16, client, ctx uint32, add bool, sw uint32, mac net.HardwareAddr, ip netip.Addr) []byte {
+	e := vppRequest(id, client, ctx)
+	e.bool(add)
+	e.u32(sw)
+	e.u8(1 | 2) // STATIC | NO_FIB_ENTRY
+	var m [6]byte
+	copy(m[:], mac)
+	e.b = append(e.b, m[:]...)
+	if ip.Is6() {
+		e.u8(1)
+	} else {
+		e.u8(0)
+	}
+	e.addrUnion(ip)
+	return e.b
+}
+
+// IP protocols for set_punt.
+const (
+	vppProtoICMP = 1
+	vppProtoUDP  = 17
+)
+
+// vppPuntL4Msg makes VPP hand UDP to a port (all: 0xffff, the ports nothing
+// in VPP claims) to the host, where linux-cp passes it to the mirror.
+func vppPuntL4Msg(id uint16, client, ctx uint32, v6 bool, proto uint8, port uint16) []byte {
+	e := vppRequest(id, client, ctx)
+	e.bool(true)
+	e.u32(0) // PUNT_API_TYPE_L4
+	e.bool(v6)
+	e.u8(proto)
+	e.u16(port)
+	return e.b
+}
+
+// vppPuntProtoMsg hands every packet of an IP protocol addressed to VPP to the host.
+func vppPuntProtoMsg(id uint16, client, ctx uint32, v6 bool, proto uint8) []byte {
+	e := vppRequest(id, client, ctx)
+	e.bool(true)
+	e.u32(1) // PUNT_API_TYPE_IP_PROTO
+	e.bool(v6)
+	e.u8(proto)
+	e.u16(0) // the union is as long as its longest member (l4)
+	return e.b
+}
+
+// vppRASuppressMsg stops VPP's own router advertisements on an interface:
+// Linux sends the router's, from the mirror.
+func vppRASuppressMsg(id uint16, client, ctx, sw uint32) []byte {
+	e := vppRequest(id, client, ctx)
+	e.u32(sw)
+	e.u8(1)                          // suppress
+	e.b = append(e.b, 0, 0, 0, 0, 0) // managed, other, ll_option, send_unicast, cease
+	e.bool(false)                    // is_no
+	e.u8(0)                          // default_router
+	for range 5 {
+		e.u32(0) // intervals, lifetime, initial count and interval: unchanged
+	}
+	return e.b
+}
+
+func vppEthertypeMsg(id uint16, client, ctx uint32, et uint16) []byte {
+	e := vppRequest(id, client, ctx)
+	e.u16(et)
 	return e.b
 }
 

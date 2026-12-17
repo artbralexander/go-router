@@ -87,14 +87,9 @@ func TestVPPValidation(t *testing.T) {
 		"dataplane vpp\n port eth1 dpdk 0000:00:08.0\n port eth2 dpdk 0000:00:08.0\n",
 		"dataplane vpp\n port eth1 dpdk 0000:00:08.0\n buffers 10\n",
 		"mpls forwarding backend vpp\ninterface eth1\n mpls ip\n", // no VPP
-		// a VPP port's labels cannot go to the kernel, which never sees them
-		"dataplane vpp\n port eth1 dpdk 0000:00:08.0\ninterface eth1\n mpls ip\n",
 		// vpp only on VPP ports, and not mixed with eBPF
 		"dataplane vpp\n port eth1 dpdk 0000:00:08.0\ninterface eth2\n mpls ip\n mpls forwarding backend vpp\n",
 		"dataplane vpp\n port eth1 dpdk 0000:00:08.0\nmpls forwarding backend hybrid\ninterface eth1\n mpls ip\n mpls forwarding backend vpp\ninterface eth2\n mpls ip\n",
-		// VPP-forwarded traffic never meets netfilter
-		"dataplane vpp\n port eth1 dpdk 0000:00:08.0\nfirewall\n forward-policy drop\n",
-		"dataplane vpp\n port eth1 dpdk 0000:00:08.0\nip nat pool p 192.0.2.1 192.0.2.9 prefix-length 24\n",
 	} {
 		if _, err := parseIOS("router-id 1.1.1.1\n" + bad); err == nil {
 			t.Errorf("accepted %q", bad)
@@ -117,14 +112,15 @@ func TestVPPStartupFiles(t *testing.T) {
 	for _, l := range []string{
 		"  cli-listen /run/x/cli.sock", "  startup-config /run/x/setup.vpp", "api-segment { prefix bgprouter }",
 		"  main-core 1", "  workers 2", "  buffers-per-numa 65536",
-		"  plugin linux_cp_plugin.so { enable }", "  plugin linux_nl_plugin.so { disable }",
+		"  plugin default { disable }", "  plugin linux_cp_plugin.so { enable }", "  plugin tap_plugin.so { enable }",
+		"  plugin af_packet_plugin.so { enable }", "  plugin dpdk_plugin.so { enable }",
 		"  dev 0000:00:08.0 { name eth1 num-rx-queues 2 }", "  dev 0000:00:09.0 { name eth2 }",
 	} {
 		if !strings.Contains(conf, l+"\n") {
 			t.Errorf("startup.conf lacks %q:\n%s", l, conf)
 		}
 	}
-	if strings.Contains(conf, "lcp-sync") || strings.Contains(conf, "linux-nl") {
+	if strings.Contains(conf, "lcp-sync") || strings.Contains(conf, "linux-nl") || strings.Contains(conf, "linux_nl") {
 		t.Errorf("bgprouter must be the only writer of VPP's state:\n%s", conf)
 	}
 	if strings.Contains(conf, "dpdk_plugin.so { disable }") || strings.Contains(conf, "page-size 4k") {
@@ -133,7 +129,7 @@ func TestVPPStartupFiles(t *testing.T) {
 	// AF_PACKET alone: no DPDK, no huge pages
 	lab := vppCfg(t, "router-id 1.1.1.1\ndataplane vpp\n port eth1 af-packet veth1\n").VPP
 	conf = vppStartupConf(lab, paths)
-	if !strings.Contains(conf, "dpdk_plugin.so { disable }") || !strings.Contains(conf, "page-size 4k") || strings.Contains(conf, "dpdk {") {
+	if strings.Contains(conf, "dpdk_plugin") || !strings.Contains(conf, "page-size 4k") || strings.Contains(conf, "dpdk {") {
 		t.Errorf("af-packet startup.conf:\n%s", conf)
 	}
 
@@ -325,5 +321,33 @@ func TestVPPIfWants(t *testing.T) {
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("got %+v", got)
+	}
+}
+
+// Parity with the kernel dataplane: a port whose traffic the kernel must see
+// is handed to it, with the reason, instead of the feature being refused.
+func TestVPPPortModes(t *testing.T) {
+	base := "router-id 1.1.1.1\ndataplane vpp\n port eth1 dpdk 0000:00:08.0\n port eth2 dpdk 0000:00:09.0\n port eth3 af-packet v3\n"
+	for _, tc := range []struct {
+		extra string
+		want  map[string]string
+	}{
+		{"", map[string]string{}},
+		{"firewall\n forward-policy drop\n", map[string]string{"eth1": "forward-policy drop", "eth2": "forward-policy drop", "eth3": "forward-policy drop"}},
+		{"ip nat pool p 192.0.2.1 192.0.2.9 prefix-length 24\n", map[string]string{"eth1": "NAT", "eth2": "NAT", "eth3": "NAT"}},
+		{"interface eth2.10\n ip address 10.10.0.1/24\n", map[string]string{"eth2": "VLAN subinterface eth2.10"}},
+		{"interface eth1\n mpls ip\n", map[string]string{"eth1": "mpls forwarding backend linux"}},
+		{"mpls forwarding backend vpp\ninterface eth1\n mpls ip\n", map[string]string{}},
+		{"interface eth3\n ip address 10.3.0.1/24\n ip router isis\nrouter isis\n net 49.0001.0000.0000.0001.00\n", map[string]string{"eth3": "IS-IS (OSI frames)"}},
+	} {
+		c := vppCfg(t, base+tc.extra)
+		if got := vppPortModes(c); !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%q: modes %v, want %v", tc.extra, got, tc.want)
+		}
+	}
+	// the modes reach VPP with the ports' other settings
+	c := vppCfg(t, base+"interface eth2.10\n ip address 10.10.0.1/24\n")
+	if w := vppIfWants(c, func(string) uint32 { return 0 }); w["eth2"].Kernel == "" || w["eth1"].Kernel != "" {
+		t.Errorf("wants %+v", w)
 	}
 }

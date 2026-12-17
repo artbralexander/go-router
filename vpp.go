@@ -67,8 +67,10 @@ type VPPPortStatus struct {
 	Kernel  string `json:"kernel_driver"`   // a DPDK NIC's driver before VPP took it
 	Table   uint32 `json:"table,omitempty"` // its VRF's table
 	Error   string `json:"error,omitempty"`
-	LinkUp  bool   `json:"link_up"`           // the mirror's state
-	Ifindex int    `json:"ifindex,omitempty"` // the mirror's
+	LinkUp  bool   `json:"link_up"`               // the mirror's state
+	Ifindex int    `json:"ifindex,omitempty"`     // the mirror's
+	Mode    string `json:"kernel_mode,omitempty"` // why the kernel handles its traffic
+	Door    bool   `json:"door,omitempty"`        // VPP hands its table's kernel routes to its mirror
 }
 
 type vppRuntime struct {
@@ -430,17 +432,27 @@ func (r *Router) syncVPPIfaces(c *Config) {
 	r.vppdp.setIfaces(vppIfWants(c, func(vrf string) uint32 { return r.vrfTable(c, vrf) }))
 }
 
+// vppPrepDoor readies a door's mirror for the traffic VPP hands the kernel:
+// it arrives from sources behind other ports (loose reverse-path filter), and
+// may carry labels.
+func vppPrepDoor(name string) {
+	_ = writeSysctl("net/ipv4/conf/"+name+"/rp_filter", "2")
+	_ = writeSysctl("net/mpls/conf/"+name+"/input", "1")
+}
+
 // vppIfWants is what VPP should have on each port: the VRF's table, the
-// addresses, and the MTU (vppDefaultMTU unless the interface has one).
+// addresses, and the MTU (vppDefaultMTU unless the interface has one), or,
+// for a port the kernel must handle, why.
 func vppIfWants(c *Config, table func(vrf string) uint32) map[string]vppIfWant {
 	mtus := c.kernelMTUs()
+	modes := vppPortModes(c)
 	ifs := map[string]vppIfWant{}
 	for _, p := range c.VPP.Ports {
 		mtu := mtus[p.Name]
 		if mtu == 0 {
 			mtu = vppDefaultMTU
 		}
-		ifs[p.Name] = vppIfWant{MTU: mtu}
+		ifs[p.Name] = vppIfWant{MTU: mtu, Kernel: modes[p.Name]}
 	}
 	for _, ic := range c.Interfaces {
 		w, ok := ifs[ic.Name]
@@ -511,7 +523,12 @@ func (r *Router) handleVPP(w http.ResponseWriter, req *http.Request) {
 		fib := r.vppdp.Status()
 		st.FIB = &fib
 		for i := range st.Ports {
-			st.Ports[i].Table = r.vppdp.table(st.Ports[i].Name)
+			p := &st.Ports[i]
+			p.Table = r.vppdp.table(p.Name)
+			p.Mode = fib.Modes[p.Name]
+			for _, d := range fib.Doors {
+				p.Door = p.Door || d == p.Name
+			}
 		}
 		js(w, st)
 		return

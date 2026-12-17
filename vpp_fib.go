@@ -7,6 +7,14 @@ package main
 // VPP second, and a removal goes to VPP first (and waits for it) and then to
 // the kernel, as mplsFwd orders the label table.
 //
+// Parity with the kernel dataplane: what VPP cannot forward itself goes to the
+// kernel, which has the same routes. A route through an interface that is not
+// a VPP-forwarded port (a tunnel, a loopback, a VXLAN bridge, a port in kernel
+// mode) is written to VPP with one path, out of the tap of a VPP port in the
+// route's table into that port's mirror (the table's "door"); the kernel then
+// forwards it as it would without VPP. A port in kernel mode is cross-connected
+// to its mirror at layer 2, so that the kernel sees all of its traffic.
+//
 // Changes are queued and written by one goroutine in pipelined batches through
 // the binary API (vppapi.go). When the API connects (VPP started or restarted),
 // a reconcile reads VPP's tables back and writes only the difference, so a VPP
@@ -31,31 +39,48 @@ type vppKey struct {
 	Prefix netip.Prefix
 }
 
-// vppPathWant is one path: through a port (by Linux name) or, with no port, a
-// next hop VPP resolves itself in the route's table.
+// vppPathWant is one path: through an interface (by Linux name; Kernel when
+// it has none the router knows) or, with neither, a next hop VPP resolves
+// itself in the route's table.
 type vppPathWant struct {
 	Port    string
+	Kernel  bool
 	NextHop netip.Addr
 	Labels  []uint32
 }
 
 type vppRouteWant struct {
 	Paths []vppPathWant
+	// Connected: the subnet of an interface. VPP makes those of its own
+	// ports itself; the others go to the kernel.
+	Connected bool
+	layout    uint64 // in have: the port modes and doors it was written with
 }
 
-// vppIfWant is what a port has in VPP.
+// vppIfWant is what a port has in VPP. Kernel, when set, says why the kernel
+// handles the port's traffic (vppPortModes): it is then cross-connected to its
+// mirror and has nothing else in VPP.
 type vppIfWant struct {
-	Table uint32
-	Addrs []netip.Prefix
-	MTU   int
+	Table  uint32
+	Addrs  []netip.Prefix
+	MTU    int
+	Kernel string
 }
+
+// The next hops of the routes VPP hands to the kernel: never on the wire, they
+// only name the static neighbour (the mirror's MAC) on the door's tap.
+var (
+	vppKernelNH4 = netip.MustParseAddr("169.254.255.254")
+	vppKernelNH6 = netip.MustParseAddr("fe80::ffff:ffff:ffff:fffe")
+)
 
 type VPPFIBStatus struct {
 	Connected     bool              `json:"connected"`
-	RIBRoutes     int               `json:"rib_routes"`  // routes the RIBs installed in the kernel
-	Wanted        int               `json:"wanted"`      // of them through VPP ports
-	KernelOnly    int               `json:"kernel_only"` // of them not through VPP ports
-	InVPP         int               `json:"in_vpp"`      // written to VPP
+	RIBRoutes     int               `json:"rib_routes"` // routes the RIBs installed in the kernel
+	Wanted        int               `json:"wanted"`     // of them through VPP ports
+	ToKernel      int               `json:"to_kernel"`  // of them handed to the kernel by VPP
+	PortOwn       int               `json:"port_own"`   // subnets of VPP ports (VPP's own routes)
+	InVPP         int               `json:"in_vpp"`     // written to VPP
 	Pending       int               `json:"pending"`
 	Failed        int               `json:"failed"`
 	Writes        uint64            `json:"writes"`
@@ -67,6 +92,8 @@ type VPPFIBStatus struct {
 	Removed       int               `json:"reconcile_removed"`
 	Unchanged     int               `json:"reconcile_unchanged"`
 	Ports         map[string]uint32 `json:"ports,omitempty"` // mirror -> VPP sw_if_index
+	Modes         map[string]string `json:"modes,omitempty"` // port -> why the kernel handles it
+	Doors         map[uint32]string `json:"doors,omitempty"` // table -> port whose mirror takes the kernel's routes
 }
 
 type vppDP struct {
@@ -87,8 +114,14 @@ type vppDP struct {
 	names   map[int]string           // ifindex -> name cache
 	api     vppClient                // nil: not connected
 	swIf    map[string]uint32        // mirror name -> VPP interface
-	gen     uint64                   // bumped by every change
-	done    uint64                   // the generation VPP has
+	tapIf   map[string]uint32        // mirror name -> VPP side of its tap
+	doors   map[uint32]string        // table -> door port, as written
+	layout  uint64                   // bumped when modes or doors change
+	global  bool                     // punts and ethertypes are set
+	macOf   func(name string) net.HardwareAddr
+	prep    func(name string) // readies a door mirror in Linux
+	gen     uint64            // bumped by every change
+	done    uint64            // the generation VPP has
 	kick    chan struct{}
 	stop    chan struct{}
 	wg      sync.WaitGroup
@@ -103,7 +136,7 @@ type vppDP struct {
 }
 
 func newVPPDP() *vppDP {
-	d := &vppDP{ifName: kernelIfName, ports: map[string]bool{}, routes: map[vppKey]*vppRouteWant{},
+	d := &vppDP{ifName: kernelIfName, macOf: kernelMAC, prep: func(string) {}, doors: map[uint32]string{}, ports: map[string]bool{}, routes: map[vppKey]*vppRouteWant{},
 		have: map[vppKey]*vppRouteWant{}, failed: map[vppKey]string{}, ifs: map[string]vppIfWant{},
 		ifsHave: map[string]vppIfWant{}, tables: map[uint32]bool{}, dirty: map[vppKey]bool{}, names: map[int]string{}}
 	d.cond = sync.NewCond(&d.mu)
@@ -138,11 +171,11 @@ func (d *vppDP) name(ifindex int) string {
 	return n
 }
 
-// want turns a kernel route into its VPP form, or nil when no path goes
-// through a VPP port (VXLAN and WireGuard routes never do). Caller holds mu.
+// want turns a kernel route into its VPP form, or nil when it has no path.
+// VXLAN and WireGuard routes go to the kernel whole. Caller holds mu.
 func (d *vppDP) want(r *Route) *vppRouteWant {
 	if r.Encap == "vxlan" || r.Encap == "wireguard" {
-		return nil
+		return &vppRouteWant{Paths: []vppPathWant{{Kernel: true}}}
 	}
 	w := &vppRouteWant{}
 	for _, p := range r.paths() {
@@ -153,11 +186,9 @@ func (d *vppDP) want(r *Route) *vppRouteWant {
 			}
 		}
 		if p.Ifindex != 0 {
-			n := d.name(p.Ifindex)
-			if !d.ports[n] {
-				continue // through an interface VPP does not own
+			if pw.Port = d.name(p.Ifindex); pw.Port == "" {
+				pw.Kernel = true
 			}
-			pw.Port = n
 		} else if !pw.NextHop.IsValid() {
 			continue
 		}
@@ -173,9 +204,20 @@ func (a *vppRouteWant) same(b *vppRouteWant) bool {
 	if a == nil || b == nil {
 		return a == b
 	}
-	return slices.EqualFunc(a.Paths, b.Paths, func(x, y vppPathWant) bool {
-		return x.Port == y.Port && x.NextHop == y.NextHop && slices.Equal(x.Labels, y.Labels)
+	return a.Connected == b.Connected && slices.EqualFunc(a.Paths, b.Paths, func(x, y vppPathWant) bool {
+		return x.Port == y.Port && x.Kernel == y.Kernel && x.NextHop == y.NextHop && slices.Equal(x.Labels, y.Labels)
 	})
+}
+
+// current: VPP has w as the ports and doors are now. Caller holds mu.
+func (d *vppDP) current(k vppKey, w *vppRouteWant) bool {
+	h := d.have[k]
+	return w.same(h) && (h == nil || h.layout == d.layout)
+}
+
+// vppPort: a port VPP forwards for (not in kernel mode). Caller holds mu.
+func (d *vppDP) vppPort(name string) bool {
+	return d.ports[name] && d.ifs[name].Kernel == ""
 }
 
 // replace records an installed route; VPP gets it asynchronously.
@@ -189,9 +231,42 @@ func (d *vppDP) replace(table uint32, r *Route) {
 	w := d.want(r)
 	old, had := d.routes[k]
 	d.routes[k] = w
-	if had && old.same(w) && !d.dirty[k] && (w == nil || d.have[k].same(w)) {
+	if had && old.same(w) && !d.dirty[k] && (w == nil || d.current(k, w)) {
 		return
 	}
+	d.mark(k)
+}
+
+// connected records the subnet of an interface (on) or forgets it: the RIB
+// installs no kernel route for it, but VPP needs one for the subnets that are
+// not on its own ports.
+func (d *vppDP) connected(table uint32, r *Route, on bool) {
+	if !d.enabled.Load() {
+		return
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	k := vppKey{table, r.Prefix.Masked()}
+	old, had := d.routes[k]
+	if !on {
+		if !had || old == nil || !old.Connected {
+			return
+		}
+		delete(d.routes, k)
+		if d.have[k] == nil && !d.dirty[k] {
+			delete(d.failed, k)
+			return
+		}
+		d.mark(k)
+		d.waitLocked(d.gen)
+		return
+	}
+	n := d.name(r.Ifindex)
+	w := &vppRouteWant{Connected: true, Paths: []vppPathWant{{Port: n, Kernel: n == ""}}}
+	if had && old.same(w) {
+		return
+	}
+	d.routes[k] = w
 	d.mark(k)
 }
 
@@ -265,7 +340,7 @@ func (d *vppDP) setIfaces(ifs map[string]vppIfWant) {
 }
 
 func ifEqual(a, b vppIfWant) bool {
-	return a.Table == b.Table && a.MTU == b.MTU && slices.Equal(a.Addrs, b.Addrs)
+	return a.Table == b.Table && a.MTU == b.MTU && a.Kernel == b.Kernel && slices.Equal(a.Addrs, b.Addrs)
 }
 
 // ---------------------------------------------------------------- connection
@@ -279,13 +354,14 @@ func (d *vppDP) connect(api vppClient) error {
 		return fmt.Errorf("vpp: linux-cp pairs: %w", err)
 	}
 	d.mu.Lock()
-	d.swIf = map[string]uint32{}
+	d.swIf, d.tapIf = map[string]uint32{}, map[string]uint32{}
 	for _, p := range pairs {
 		d.swIf[p.HostName] = p.Phy
+		d.tapIf[p.HostName] = p.Host
 	}
 	d.names = map[int]string{} // the mirrors are new devices
 	d.api = api
-	d.ifsHave, d.tables = map[string]vppIfWant{}, map[uint32]bool{}
+	d.ifsHave, d.tables, d.doors, d.global = map[string]vppIfWant{}, map[uint32]bool{}, map[uint32]string{}, false
 	d.mu.Unlock()
 	if err := d.reconcile(); err != nil {
 		d.disconnect()
@@ -317,7 +393,7 @@ func (d *vppDP) disconnect() {
 		d.api = nil
 	}
 	// what VPP had is unknown until the next reconcile
-	d.have, d.ifsHave = map[vppKey]*vppRouteWant{}, map[string]vppIfWant{}
+	d.have, d.ifsHave, d.doors, d.global = map[vppKey]*vppRouteWant{}, map[string]vppIfWant{}, map[uint32]string{}, false
 	for k := range d.routes {
 		d.dirty[k] = true
 	}
@@ -389,8 +465,15 @@ func (d *vppDP) fail(k vppKey, what string, err error) {
 // routeOps queues the operation that takes VPP from have to want for k. Caller holds mu.
 func (d *vppDP) routeOps(k vppKey, ops []vppOp, after []func(error)) ([]vppOp, []func(error)) {
 	w, have := d.routes[k], d.have[k]
-	if w.same(have) {
+	if d.current(k, w) {
 		return ops, after
+	}
+	if w != nil && w.Connected && d.vppPort(w.Paths[0].Port) {
+		w = nil // VPP's own: it has the port's address
+		if have == nil {
+			delete(d.failed, k)
+			return ops, after
+		}
 	}
 	if w == nil {
 		ops = append(ops, d.routeOp(false, k, have))
@@ -424,10 +507,36 @@ func (d *vppDP) routeOps(k vppKey, ops []vppOp, after []func(error)) ([]vppOp, [
 			delete(d.have, k)
 			return
 		}
-		d.have[k] = w
+		d.have[k] = d.stamp(w)
 		delete(d.failed, k)
 	})
 	return ops, after
+}
+
+// stamp is what have keeps: w with the layout it was written with.
+func (d *vppDP) stamp(w *vppRouteWant) *vppRouteWant {
+	cp := *w
+	cp.layout = d.layout
+	return &cp
+}
+
+// toKernel: a route VPP hands to the kernel. Caller holds mu.
+func (d *vppDP) toKernel(w *vppRouteWant) bool {
+	return slices.ContainsFunc(w.Paths, func(p vppPathWant) bool { return p.Kernel || p.Port != "" && !d.vppPort(p.Port) })
+}
+
+// door is the path into the kernel for table t: out of the tap of a VPP port
+// in that table, to its mirror. Caller holds mu.
+func (d *vppDP) door(t uint32, v6 bool) (vppPath, bool) {
+	name, ok := d.doors[t]
+	if !ok {
+		return vppPath{}, false
+	}
+	p := vppPath{SwIfIndex: d.tapIf[name], TableID: t, Type: vppPathNormal, NextHop: vppKernelNH4, Proto: vppNHIP4}
+	if v6 {
+		p.NextHop, p.Proto = vppKernelNH6, vppNHIP6
+	}
+	return p, true
 }
 
 func (d *vppDP) routeOp(add bool, k vppKey, w *vppRouteWant) vppOp {
@@ -442,6 +551,15 @@ func (d *vppDP) routeOp(add bool, k vppKey, w *vppRouteWant) vppOp {
 // build makes the API form of a route. Caller holds mu.
 func (d *vppDP) build(k vppKey, w *vppRouteWant) (*vppRoute, string) {
 	r := &vppRoute{Table: k.Table, Prefix: k.Prefix}
+	if d.toKernel(w) {
+		// the kernel has the same route and does the rest (labels included)
+		p, ok := d.door(k.Table, k.Prefix.Addr().Is6())
+		if !ok {
+			return nil, fmt.Sprintf("no VPP-forwarded port in table %d to hand it to the kernel", k.Table)
+		}
+		r.Paths = []vppPath{p}
+		return r, ""
+	}
 	for _, p := range w.Paths {
 		vp := vppPath{SwIfIndex: vppNoIf, TableID: k.Table, Type: vppPathNormal, NextHop: p.NextHop, Labels: p.Labels}
 		if p.Port != "" {
@@ -509,13 +627,48 @@ func vppPuntOps(ops []vppOp, after []func(error), sw uint32, name string, table 
 	return ops, after
 }
 
+// vppPuntUDP are UDP ports VPP's core claims for itself (BFD): the router's
+// BFD runs in Linux, so they are punted like every port nothing claims.
+var vppPuntUDP = []uint16{3784, 3785, 4784}
+
+// globalOps hands VPP's host-bound traffic to Linux as the kernel dataplane
+// would see it: UDP (BFD, DNS, DHCP, WireGuard, VXLAN, LDP hellos), IPv4 ICMP
+// (Linux answers pings, under the input firewall), LLDP and LACP frames. VPP
+// keeps ARP, ND and IPv6 echo, which it needs or answers itself. Caller holds mu.
+func (d *vppDP) globalOps(ops []vppOp, after []func(error), note func(string) func(error)) ([]vppOp, []func(error)) {
+	add := func(desc, msg, reply string, b func(id uint16, c, ctx uint32) []byte) {
+		ops = append(ops, vppOp{Desc: desc, Msg: msg, Reply: reply, Build: b})
+		after = append(after, note(desc))
+	}
+	for _, v6 := range []bool{false, true} {
+		add(fmt.Sprintf("punt udp v6=%v", v6), vppMsgSetPunt, vppMsgSetPuntReply, func(id uint16, c, ctx uint32) []byte {
+			return vppPuntL4Msg(id, c, ctx, v6, vppProtoUDP, 0xffff)
+		})
+		for _, port := range vppPuntUDP {
+			add(fmt.Sprintf("punt udp %d v6=%v", port, v6), vppMsgSetPunt, vppMsgSetPuntReply, func(id uint16, c, ctx uint32) []byte {
+				return vppPuntL4Msg(id, c, ctx, v6, vppProtoUDP, port)
+			})
+		}
+	}
+	add("punt icmp", vppMsgSetPunt, vppMsgSetPuntReply, func(id uint16, c, ctx uint32) []byte { return vppPuntProtoMsg(id, c, ctx, false, vppProtoICMP) })
+	for _, et := range []uint16{0x88cc, 0x8809} {
+		add(fmt.Sprintf("punt ethertype %#04x", et), vppMsgLCPEthertype, vppMsgLCPEthertypeReply, func(id uint16, c, ctx uint32) []byte { return vppEthertypeMsg(id, c, ctx, et) })
+	}
+	d.global = true
+	return ops, after
+}
+
 // ifOps brings every port to what it should have. A port whose table changes
 // loses its addresses first: VPP refuses to move an interface with addresses.
 // IPv6 is enabled only once the port is in its table: enabling it makes the
 // port accept on VPP's own IPv6 multicast entries (all-nodes, solicited-node)
 // of the table it is in then, and a later table change leaves them behind, so
 // that neighbour discovery fails in the new table. A table change therefore
-// turns IPv6 off and on again around the rebinding. Caller holds mu.
+// turns IPv6 off and on again around the rebinding.
+//
+// A port in kernel mode has nothing in VPP but the cross-connect with its tap.
+// Each table's door is its first VPP-forwarded port; when doors or modes
+// change, every route is rewritten. Caller holds mu.
 func (d *vppDP) ifOps(ops []vppOp, after []func(error)) ([]vppOp, []func(error)) {
 	ignore := func(error) {}
 	note := func(what string) func(error) {
@@ -531,18 +684,49 @@ func (d *vppDP) ifOps(ops []vppOp, after []func(error)) ([]vppOp, []func(error))
 		ops = append(ops, vppOp{Desc: desc, Msg: msg, Reply: reply, Build: b})
 		after = append(after, f)
 	}
+	xconnect := func(name string, phy, tap uint32, on bool, f func(error)) {
+		add(fmt.Sprintf("xconnect %s %v", name, on), vppMsgL2Xconnect, vppMsgL2XconnectReply, func(id uint16, c, ctx uint32) []byte { return vppXconnectMsg(id, c, ctx, phy, tap, on) }, f)
+		add(fmt.Sprintf("xconnect %s tap %v", name, on), vppMsgL2Xconnect, vppMsgL2XconnectReply, func(id uint16, c, ctx uint32) []byte { return vppXconnectMsg(id, c, ctx, tap, phy, on) }, f)
+	}
+	if !d.global {
+		ops, after = d.globalOps(ops, after, note)
+	}
+	relayout := false
 	for _, name := range slices.Sorted(maps.Keys(d.ports)) {
 		sw, ok := d.swIf[name]
 		if !ok {
 			continue
 		}
+		tap := d.tapIf[name]
 		w := d.ifs[name]
 		h, known := d.ifsHave[name]
+		if w.Kernel != "" {
+			if !known || h.Kernel == "" {
+				if known {
+					ops, after = vppPuntOps(ops, after, sw, name, h.Table, false, ignore)
+				}
+				add("addresses clear "+name, vppMsgAddDelAddress, vppMsgAddDelAddressReply, func(id uint16, c, ctx uint32) []byte {
+					return vppAddressMsg(id, c, ctx, sw, false, true, netip.MustParsePrefix("0.0.0.0/0"))
+				}, ignore)
+				add("ip6 disable "+name, vppMsgIP6Enable, vppMsgIP6EnableReply, func(id uint16, c, ctx uint32) []byte { return vppIfEnableMsg(id, c, ctx, sw, false) }, ignore)
+				add("up "+name, vppMsgSetFlags, vppMsgSetFlagsReply, func(id uint16, c, ctx uint32) []byte { return vppIfFlagsMsg(id, c, ctx, sw, true) }, note("up "+name))
+				xconnect(name, sw, tap, true, note("kernel mode "+name))
+				relayout = true
+			}
+			d.ifsHave[name] = vppIfWant{Kernel: w.Kernel}
+			continue
+		}
+		if known && h.Kernel != "" {
+			xconnect(name, sw, tap, false, note("vpp mode "+name))
+			known, h = false, vppIfWant{}
+			relayout = true
+		}
 		if !known {
 			add("up "+name, vppMsgSetFlags, vppMsgSetFlagsReply, func(id uint16, c, ctx uint32) []byte { return vppIfFlagsMsg(id, c, ctx, sw, true) }, note("up "+name))
 		}
 		if known && h.Table != w.Table {
 			ops, after = vppPuntOps(ops, after, sw, name, h.Table, false, ignore)
+			relayout = true
 		}
 		if !known || h.Table != w.Table {
 			add("addresses clear "+name, vppMsgAddDelAddress, vppMsgAddDelAddressReply, func(id uint16, c, ctx uint32) []byte {
@@ -561,6 +745,7 @@ func (d *vppDP) ifOps(ops []vppOp, after []func(error)) ([]vppOp, []func(error))
 				}, note(fmt.Sprintf("table %s %d", name, w.Table)))
 			}
 			add("ip6 enable "+name, vppMsgIP6Enable, vppMsgIP6EnableReply, func(id uint16, c, ctx uint32) []byte { return vppIfEnableMsg(id, c, ctx, sw, true) }, note("ip6 enable "+name))
+			add("ra suppress "+name, vppMsgRAConfig, vppMsgRAConfigReply, func(id uint16, c, ctx uint32) []byte { return vppRASuppressMsg(id, c, ctx, sw) }, note("ra suppress "+name))
 			ops, after = vppPuntOps(ops, after, sw, name, w.Table, true, note("multicast punt "+name))
 		}
 		for _, a := range h.Addrs {
@@ -584,6 +769,57 @@ func (d *vppDP) ifOps(ops []vppOp, after []func(error)) ([]vppOp, []func(error))
 			}, note(fmt.Sprintf("mtu %s", name)))
 		}
 		d.ifsHave[name] = w
+	}
+
+	// doors: the first VPP-forwarded port of each table whose mirror is known
+	doors := map[uint32]string{}
+	for _, name := range slices.Sorted(maps.Keys(d.ports)) {
+		w := d.ifs[name]
+		_, hasPhy := d.swIf[name]
+		_, hasTap := d.tapIf[name]
+		if w.Kernel != "" || !hasPhy || !hasTap {
+			continue
+		}
+		if _, taken := doors[w.Table]; !taken && len(d.macOf(name)) == 6 {
+			doors[w.Table] = name
+		}
+	}
+	for t, old := range d.doors {
+		if doors[t] != old {
+			ops, after = d.doorNeighbors(ops, after, old, false, ignore)
+		}
+	}
+	for t, name := range doors {
+		if d.doors[t] != name {
+			d.prep(name)
+			ops, after = d.doorNeighbors(ops, after, name, true, note("door "+name))
+			relayout = true
+		}
+	}
+	if len(doors) != len(d.doors) {
+		relayout = true
+	}
+	d.doors = doors
+	if relayout {
+		d.layout++
+		for k := range d.routes {
+			d.dirty[k] = true
+		}
+		for k := range d.have {
+			d.dirty[k] = true
+		}
+	}
+	return ops, after
+}
+
+// doorNeighbors adds (or removes) the static neighbours that send the kernel's
+// routes out of a door's tap to its mirror. Caller holds mu.
+func (d *vppDP) doorNeighbors(ops []vppOp, after []func(error), name string, add bool, f func(error)) ([]vppOp, []func(error)) {
+	tap, mac := d.tapIf[name], d.macOf(name)
+	for _, nh := range []netip.Addr{vppKernelNH4, vppKernelNH6} {
+		ops = append(ops, vppOp{Desc: fmt.Sprintf("door %s %s add=%v", name, nh, add), Msg: vppMsgNeighbor, Reply: vppMsgNeighborReply,
+			Build: func(id uint16, c, ctx uint32) []byte { return vppNeighborMsg(id, c, ctx, add, tap, mac, nh) }})
+		after = append(after, f)
 	}
 	return ops, after
 }
@@ -644,7 +880,7 @@ func (d *vppDP) reconcile() error {
 			continue
 		}
 		if b, why := d.build(k, w); why == "" && vppSameRoute(b, r) {
-			d.have[k] = w
+			d.have[k] = d.stamp(w)
 			delete(d.dirty, k)
 			same++
 			continue
@@ -652,7 +888,7 @@ func (d *vppDP) reconcile() error {
 		d.dirty[k] = true
 	}
 	for k, w := range d.routes {
-		if w != nil && d.have[k] == nil {
+		if w != nil && d.have[k] == nil && !(w.Connected && d.vppPort(w.Paths[0].Port)) {
 			d.dirty[k] = true
 			if _, there := inVPP[k]; !there {
 				added++
@@ -727,11 +963,20 @@ func (d *vppDP) Status() VPPFIBStatus {
 	st := VPPFIBStatus{Connected: d.api != nil, RIBRoutes: len(d.routes), InVPP: len(d.have), Pending: len(d.dirty),
 		Failed: len(d.failed), Writes: d.writes, WriteErrors: d.writeErrs, LastError: d.lastErr,
 		ReconcileMs: d.rec.took.Milliseconds(), Added: d.rec.added, Removed: d.rec.removed, Unchanged: d.rec.unchgd,
-		Ports: maps.Clone(d.swIf)}
+		Ports: maps.Clone(d.swIf), Modes: map[string]string{}, Doors: maps.Clone(d.doors)}
+	for n, w := range d.ifs {
+		if w.Kernel != "" {
+			st.Modes[n] = w.Kernel
+		}
+	}
 	for _, w := range d.routes {
-		if w == nil {
-			st.KernelOnly++
-		} else {
+		switch {
+		case w == nil:
+		case w.Connected && d.vppPort(w.Paths[0].Port):
+			st.PortOwn++
+		case d.toKernel(w):
+			st.ToKernel++
+		default:
 			st.Wanted++
 		}
 	}
@@ -763,6 +1008,11 @@ func (f *vppTeeFIB) Delete(r *Route) error {
 	return f.inner.Delete(r)
 }
 
+// connected passes an interface subnet to VPP (the kernel has it already).
+func (f *vppTeeFIB) connected(r *Route, on bool) {
+	f.dp.connected(f.table, r, on)
+}
+
 func (f *vppTeeFIB) refreshMapped() {
 	if inner, ok := f.inner.(interface{ refreshMapped() }); ok {
 		inner.refreshMapped()
@@ -774,6 +1024,14 @@ func (f *vppTeeFIB) Close() error {
 		return c.Close()
 	}
 	return nil
+}
+
+func kernelMAC(name string) net.HardwareAddr {
+	ifi, err := net.InterfaceByName(name)
+	if err != nil {
+		return nil
+	}
+	return ifi.HardwareAddr
 }
 
 func kernelIfName(ifindex int) (string, error) {

@@ -37,7 +37,7 @@ func (c *cliCtx) showDataplane() error {
 	}
 	fmt.Fprintf(c.out, "  Startup file: %s\n  CLI socket: %s\n", st.Startup, st.CLISocket)
 	w := c.tab()
-	fmt.Fprintln(w, "Port\tDriver\tDevice\tVPP interface\tMirror\tTable\tNote")
+	fmt.Fprintln(w, "Port\tDriver\tDevice\tVPP interface\tMirror\tTable\tForwarding\tNote")
 	for _, p := range st.Ports {
 		mirror := "missing"
 		if p.Mirror {
@@ -54,7 +54,13 @@ func (c *cliCtx) showDataplane() error {
 		if note == "" && p.Kernel != "" {
 			note = "kernel driver " + p.Kernel
 		}
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", p.Name, p.Driver, p.Device, p.VPPName, mirror, table, note)
+		fwd := "VPP"
+		if p.Mode != "" {
+			fwd = "kernel (" + p.Mode + ")"
+		} else if p.Door {
+			fwd = "VPP, door"
+		}
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", p.Name, p.Driver, p.Device, p.VPPName, mirror, table, fwd, note)
 	}
 	return w.Flush()
 }
@@ -81,9 +87,10 @@ func (c *cliCtx) showVPPFIB() error {
 		conn = "connected"
 	}
 	fmt.Fprintf(c.out, "VPP API: %s\n", conn)
-	fmt.Fprintf(c.out, "  Routes installed by the RIBs: %d\n", st.RIBRoutes)
-	fmt.Fprintf(c.out, "    through VPP ports:          %d\n", st.Wanted)
-	fmt.Fprintf(c.out, "    through other interfaces:   %d (not in VPP)\n", st.KernelOnly)
+	fmt.Fprintf(c.out, "  Routes from the RIBs:         %d\n", st.RIBRoutes)
+	fmt.Fprintf(c.out, "    forwarded by VPP:           %d\n", st.Wanted)
+	fmt.Fprintf(c.out, "    handed to the kernel:       %d\n", st.ToKernel)
+	fmt.Fprintf(c.out, "    subnets of VPP ports:       %d (VPP's own)\n", st.PortOwn)
 	fmt.Fprintf(c.out, "  Routes in VPP:                %d\n", st.InVPP)
 	fmt.Fprintf(c.out, "  Pending:                      %d\n", st.Pending)
 	fmt.Fprintf(c.out, "  Failed:                       %d\n", st.Failed)

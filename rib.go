@@ -330,7 +330,21 @@ func (m *MainRIB) reselect(p netip.Prefix) bool {
 	return changed
 }
 
+// connectedFIB is a FIB that also wants the subnets of interfaces, which the
+// kernel installs itself (the VPP dataplane hands those of tunnels and
+// loopbacks to the kernel).
+type connectedFIB interface {
+	connected(r *Route, on bool)
+}
+
 func (m *MainRIB) syncFIB(e *ribEntry, p netip.Prefix, best *Route) {
+	if cf, ok := m.fib.(connectedFIB); ok {
+		if best != nil && best.Proto == "connected" {
+			cf.connected(best, true)
+		} else {
+			cf.connected(&Route{Prefix: p}, false)
+		}
+	}
 	inst := e.inst
 	want := best
 	if want != nil && want.Encap == "wireguard" {

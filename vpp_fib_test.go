@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"maps"
+	"net"
 	"net/netip"
 	"reflect"
 	"slices"
@@ -25,6 +26,10 @@ type fakeVPP struct {
 	mplsOn map[uint32]bool
 	mfib   map[string]bool   // "table group accept|local sw"
 	ip6In  map[uint32]uint32 // sw_if_index -> table it was in when IPv6 was enabled
+	neigh  map[string]bool   // "sw ip mac" of static neighbours
+	xc     map[uint32]uint32 // rx -> tx of layer 2 cross-connects
+	punts  []string          // set_punt and ethertype requests, decoded
+	raOff  map[uint32]bool
 	pairs  []vppLCPPair
 	ops    []string         // descriptions, in order
 	fail   map[string]error // Desc prefix -> error
@@ -35,7 +40,7 @@ type fakeVPP struct {
 func newFakeVPP(pairs ...vppLCPPair) *fakeVPP {
 	f := &fakeVPP{ids: map[string]uint16{}, routes: map[vppKey]*vppRoute{}, mpls: map[string]*vppMPLSRoute{},
 		addrs: map[uint32][]netip.Prefix{}, tables: map[uint32]uint32{}, mtu: map[uint32]uint32{}, up: map[uint32]bool{},
-		mplsOn: map[uint32]bool{}, mfib: map[string]bool{}, ip6In: map[uint32]uint32{}, pairs: pairs, fail: map[string]error{}}
+		mplsOn: map[uint32]bool{}, mfib: map[string]bool{}, ip6In: map[uint32]uint32{}, neigh: map[string]bool{}, xc: map[uint32]uint32{}, raOff: map[uint32]bool{}, pairs: pairs, fail: map[string]error{}}
 	for i, m := range append([]string{vppMsgSockclntCreate}, vppMessages...) {
 		f.ids[m] = uint16(100 + i)
 	}
@@ -128,6 +133,37 @@ func (f *fakeVPP) apply(msg string, b []byte) error {
 			return vppErrno(-81) // VPP refuses to move an interface with addresses
 		}
 		f.tables[sw] = t
+	case vppMsgNeighbor:
+		add := d.u8() == 1
+		sw := d.u32()
+		if d.u8() != 3 {
+			return fmt.Errorf("neighbour not static without a FIB entry")
+		}
+		mac := net.HardwareAddr(d.take(6))
+		ip := d.addrUnion(d.u8() == 1)
+		key := fmt.Sprintf("%d %s %s", sw, ip, mac)
+		if add {
+			f.neigh[key] = true
+		} else {
+			delete(f.neigh, key)
+		}
+	case vppMsgL2Xconnect:
+		rx, tx := d.u32(), d.u32()
+		if d.u8() == 1 {
+			f.xc[rx] = tx
+		} else {
+			delete(f.xc, rx)
+		}
+	case vppMsgSetPunt:
+		d.u8()
+		typ := d.u32()
+		v6, proto, port := d.u8(), d.u8(), d.u16()
+		f.punts = append(f.punts, fmt.Sprintf("type %d v6 %d proto %d port %d", typ, v6, proto, port))
+	case vppMsgLCPEthertype:
+		f.punts = append(f.punts, fmt.Sprintf("ethertype %#04x", d.u16()))
+	case vppMsgRAConfig:
+		sw := d.u32()
+		f.raOff[sw] = d.u8() == 1
 	case vppMsgIP6Enable:
 		// like VPP: enabling IPv6 registers the port on the IPv6 multicast
 		// entries of the table it is in at that moment
@@ -249,6 +285,9 @@ func vppRig(t *testing.T) (*vppDP, *fakeVPP, *[]string) {
 		}
 		return "", fmt.Errorf("no device %d", i)
 	}
+	d.macOf = func(n string) net.HardwareAddr {
+		return map[string]net.HardwareAddr{"eth1": {2, 0, 0, 0, 0, 1}, "eth2": {2, 0, 0, 0, 0, 2}}[n]
+	}
 	d.configure([]string{"eth1", "eth2"})
 	f := newFakeVPP(vppLCPPair{Phy: 1, Host: 11, HostName: "eth1"}, vppLCPPair{Phy: 2, Host: 12, HostName: "eth2"})
 	log := &[]string{}
@@ -282,8 +321,12 @@ func TestVPPFIBRoutes(t *testing.T) {
 	if r := f.route(0, "10.9.0.0/16"); r == nil || len(r.Paths) != 1 || r.Paths[0].SwIfIndex != 1 || r.Paths[0].NextHop != netip.MustParseAddr("10.1.0.2") {
 		t.Errorf("port route %+v", r)
 	}
-	if f.route(0, "10.8.0.0/16") != nil {
-		t.Error("a route through a kernel interface went to VPP")
+	// through a kernel interface: to the kernel, out of eth1's tap (11) to its mirror
+	if r := f.route(0, "10.8.0.0/16"); r == nil || len(r.Paths) != 1 || r.Paths[0].SwIfIndex != 11 || r.Paths[0].NextHop != vppKernelNH4 {
+		t.Errorf("kernel route %+v", r)
+	}
+	if !f.neigh["11 169.254.255.254 02:00:00:00:00:01"] || !f.neigh["11 fe80::ffff:ffff:ffff:fffe 02:00:00:00:00:01"] {
+		t.Errorf("door neighbours %v", f.neigh)
 	}
 	if r := f.route(0, "10.7.0.0/16"); r == nil || r.Paths[0].SwIfIndex != vppNoIf {
 		t.Errorf("recursive route %+v", r)
@@ -301,7 +344,7 @@ func TestVPPFIBRoutes(t *testing.T) {
 		t.Error("VRF table not created before its routes")
 	}
 	st := d.Status()
-	if st.RIBRoutes != 6 || st.Wanted != 5 || st.KernelOnly != 1 || st.InVPP != 5 || st.Pending != 0 {
+	if st.RIBRoutes != 6 || st.Wanted != 5 || st.ToKernel != 1 || st.InVPP != 6 || st.Pending != 0 || st.Doors[0] != "eth1" {
 		t.Errorf("status %+v", st)
 	}
 
@@ -321,11 +364,23 @@ func TestVPPFIBRoutes(t *testing.T) {
 	if got := f.take(); len(got) != 0 {
 		t.Errorf("rewrote an unchanged route: %q", got)
 	}
-	// a route that moves off the ports leaves VPP
+	// a route that moves off the ports goes to the kernel
 	_ = tee.Replace(rt("10.9.0.0/16", "10.9.0.9", 9))
 	d.sync()
-	if f.route(0, "10.9.0.0/16") != nil {
-		t.Error("route moved to a kernel interface stayed in VPP")
+	if r := f.route(0, "10.9.0.0/16"); r == nil || r.Paths[0].SwIfIndex != 11 {
+		t.Errorf("route moved to a kernel interface: %+v", r)
+	}
+	// a VRF route through a port of the main table (route leaking) stays in VPP,
+	// across tables; one through a kernel interface in a table without VPP
+	// ports cannot be handed to the kernel
+	_ = vrf.Replace(rt("10.40.0.0/16", "10.1.0.2", 5))
+	_ = vrf.Replace(rt("10.41.0.0/16", "10.9.0.2", 9))
+	d.sync()
+	if r := f.route(1001, "10.40.0.0/16"); r == nil || r.Paths[0].SwIfIndex != 1 {
+		t.Errorf("leaked route %+v", r)
+	}
+	if f.route(1001, "10.41.0.0/16") != nil || !strings.Contains(d.Status().LastError+fmt.Sprint(d.failed), "no VPP-forwarded port in table 1001") {
+		t.Errorf("doorless route: in VPP %v, failed %v", f.route(1001, "10.41.0.0/16"), d.failed)
 	}
 }
 
@@ -483,12 +538,14 @@ func TestVPPLabelRoutes(t *testing.T) {
 	if len(ws[0].Paths[0].Labels) != 0 || !slices.Equal(ws[1].Paths[0].Labels, []uint32{ldpImplicitNull}) {
 		t.Errorf("php %+v", ws)
 	}
+	// the kernel pops VPN labels (one label for IPv4 and IPv6) and forwards
+	// what is not through a VPP port
 	ws, _ = vppLabelRoutes(&mplsFwdEntry{Label: 1000, VRF: "red", VRFTable: 1001}, port)
-	if len(ws) != 1 || ws[0].Deag != 1001 || ws[0].EOSProto != vppNHIP4 {
+	if !reflect.DeepEqual(ws, vppKernelLabel) {
 		t.Errorf("vpn %+v", ws)
 	}
-	if _, why := vppLabelRoutes(&mplsFwdEntry{Label: 102, Paths: []lfibPath{{NextHop: nh("10.9.0.2"), Ifindex: 9}}}, port); !strings.Contains(why, "not through a VPP port") {
-		t.Errorf("kernel link: %q", why)
+	if ws, why := vppLabelRoutes(&mplsFwdEntry{Label: 102, Paths: []lfibPath{{NextHop: nh("10.9.0.2"), Ifindex: 9}}}, port); why != "" || !reflect.DeepEqual(ws, vppKernelLabel) {
+		t.Errorf("kernel link: %+v %q", ws, why)
 	}
 }
 
@@ -522,11 +579,15 @@ func TestMPLSFwdVPP(t *testing.T) {
 	if f.mpls["100/false"] == nil {
 		t.Error("label 100 non-eos missing")
 	}
-	if r := f.mpls["1000/true"]; r == nil || r.Paths[0].SwIfIndex != vppNoIf || r.Paths[0].TableID != 1001 || r.EOSProto != vppNHIP4 {
+	// to the kernel with the label kept, out of the main table's door
+	if r := f.mpls["1000/true"]; r == nil || r.Paths[0].SwIfIndex != 11 || r.Paths[0].NextHop != vppKernelNH4 || !slices.Equal(r.Paths[0].Labels, []uint32{1000}) {
 		t.Errorf("VPN label %+v", r)
 	}
+	if r := f.mpls["101/false"]; r == nil || r.Paths[0].SwIfIndex != 11 || !slices.Equal(r.Paths[0].Labels, []uint32{101}) {
+		t.Errorf("label through a kernel link %+v", r)
+	}
 	st := fw.Status(true)
-	if !st.Active || st.Entries != 2 || st.Ineligible != 1 {
+	if !st.Active || st.Entries != 3 || st.Ineligible != 0 {
 		t.Errorf("status %+v", st)
 	}
 	// a change replaces in place: no delete first
@@ -555,5 +616,95 @@ func TestMPLSFwdVPP(t *testing.T) {
 	_ = fw.popToVRF(1000, 9, 1001, "red", false)
 	if g.mpls["1000/true"] != nil {
 		t.Error("VPN label not deleted")
+	}
+}
+
+// A port in kernel mode is cross-connected with its tap and has nothing else
+// in VPP; routes through it go to the kernel through another port's mirror.
+// Back in VPP mode, it gets its addresses again.
+func TestVPPFIBKernelMode(t *testing.T) {
+	d, f, _ := vppRig(t)
+	p := netip.MustParsePrefix
+	d.setIfaces(map[string]vppIfWant{"eth1": {Addrs: []netip.Prefix{p("10.1.0.1/24")}}, "eth2": {Kernel: "NAT", Addrs: []netip.Prefix{p("10.2.0.1/24")}}})
+	if err := d.connect(f); err != nil {
+		t.Fatal(err)
+	}
+	tee := &vppTeeFIB{inner: orderFIB{&[]string{}}, dp: d}
+	_ = tee.Replace(rt("10.20.0.0/16", "10.2.0.2", 6)) // through the kernel-mode port
+	_ = tee.Replace(rt("10.10.0.0/16", "10.1.0.2", 5))
+	d.sync()
+	if f.xc[2] != 12 || f.xc[12] != 2 || len(f.addrs[2]) != 0 || f.xc[1] != 0 {
+		t.Errorf("kernel mode: xc %v addrs %v", f.xc, f.addrs)
+	}
+	if r := f.route(0, "10.20.0.0/16"); r == nil || r.Paths[0].SwIfIndex != 11 || r.Paths[0].NextHop != vppKernelNH4 {
+		t.Errorf("route through a kernel-mode port %+v", r)
+	}
+	if r := f.route(0, "10.10.0.0/16"); r == nil || r.Paths[0].SwIfIndex != 1 {
+		t.Errorf("VPP route %+v", r)
+	}
+	if st := d.Status(); st.Modes["eth2"] != "NAT" || st.ToKernel != 1 || st.Wanted != 1 {
+		t.Errorf("status %+v", st)
+	}
+	// UDP, BFD's ports and IPv4 ICMP are punted, LLDP and LACP too; VPP's RAs are off
+	for _, want := range []string{"type 0 v6 0 proto 17 port 65535", "type 0 v6 1 proto 17 port 65535", "type 0 v6 0 proto 17 port 3784", "type 1 v6 0 proto 1 port 0", "ethertype 0x88cc", "ethertype 0x8809"} {
+		if !slices.Contains(f.punts, want) {
+			t.Errorf("punts %q lack %q", f.punts, want)
+		}
+	}
+	if !f.raOff[1] {
+		t.Error("VPP's router advertisements not suppressed")
+	}
+	// eth2 back to VPP: the cross-connect goes, the address and the VPP path come back
+	d.setIfaces(map[string]vppIfWant{"eth1": {Addrs: []netip.Prefix{p("10.1.0.1/24")}}, "eth2": {Addrs: []netip.Prefix{p("10.2.0.1/24")}}})
+	d.sync()
+	if len(f.xc) != 0 || len(f.addrs[2]) != 1 {
+		t.Errorf("back to VPP: xc %v addrs %v", f.xc, f.addrs)
+	}
+	if r := f.route(0, "10.20.0.0/16"); r == nil || r.Paths[0].SwIfIndex != 2 {
+		t.Errorf("route rewritten after the mode change: %+v", r)
+	}
+	// the door moves when its port leaves VPP: eth2 takes over
+	d.setIfaces(map[string]vppIfWant{"eth1": {Kernel: "PIM (multicast forwarding)"}, "eth2": {Addrs: []netip.Prefix{p("10.2.0.1/24")}}})
+	d.sync()
+	if r := f.route(0, "10.10.0.0/16"); r == nil || r.Paths[0].SwIfIndex != 12 {
+		t.Errorf("door after eth1 left VPP: %+v", r)
+	}
+	if f.neigh["11 169.254.255.254 02:00:00:00:00:01"] || !f.neigh["12 169.254.255.254 02:00:00:00:00:02"] {
+		t.Errorf("door neighbours %v", f.neigh)
+	}
+}
+
+// Subnets of interfaces reach VPP: those of kernel interfaces (a loopback, a
+// tunnel) go to the kernel, those of VPP ports are VPP's own.
+func TestVPPFIBConnected(t *testing.T) {
+	d, f, _ := vppRig(t)
+	if err := d.connect(f); err != nil {
+		t.Fatal(err)
+	}
+	tee := &vppTeeFIB{inner: orderFIB{&[]string{}}, dp: d}
+	var cf connectedFIB = tee
+	cf.connected(&Route{Prefix: netip.MustParsePrefix("172.16.0.0/24"), Ifindex: 9, Proto: "connected"}, true)
+	cf.connected(&Route{Prefix: netip.MustParsePrefix("10.1.0.0/24"), Ifindex: 5, Proto: "connected"}, true)
+	d.sync()
+	if r := f.route(0, "172.16.0.0/24"); r == nil || r.Paths[0].SwIfIndex != 11 {
+		t.Errorf("loopback subnet %+v", r)
+	}
+	if f.route(0, "10.1.0.0/24") != nil {
+		t.Error("a port's own subnet was written")
+	}
+	if st := d.Status(); st.PortOwn != 1 || st.ToKernel != 1 || st.InVPP != 1 {
+		t.Errorf("status %+v", st)
+	}
+	// a route of another protocol replaces it; removing the subnet leaves it
+	cf.connected(&Route{Prefix: netip.MustParsePrefix("172.16.0.0/24")}, false)
+	d.sync()
+	if f.route(0, "172.16.0.0/24") != nil {
+		t.Error("withdrawn subnet stayed")
+	}
+	_ = tee.Replace(rt("10.30.0.0/16", "10.1.0.2", 5))
+	cf.connected(&Route{Prefix: netip.MustParsePrefix("10.30.0.0/16")}, false) // not a subnet: no effect
+	d.sync()
+	if f.route(0, "10.30.0.0/16") == nil {
+		t.Error("a non-connected route was removed")
 	}
 }
