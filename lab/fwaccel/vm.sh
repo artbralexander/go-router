@@ -18,6 +18,7 @@ if [ -z "$keep" ] || [ ! -f "$work/out/bgprouter.raw" ]; then
   docker run --rm -v "$root:/src:ro" -v "$work/in:/o" -w /src -e CGO_ENABLED=0 golang:1.24-alpine \
     go build -trimpath -ldflags="-s -w" -o /o/bgprouter .
   cp "$root"/vm/config.json "$root"/vm/routershell "$root"/vm/bgprouter.initd "$work/in/"
+  mkdir -p "$work/in/iso" && cp "$root"/vm/iso/* "$work/in/iso/"   # mkimage.sh builds the live system too
   docker run --rm --privileged -v "$work/in:/in:ro" -v "$work/out:/out" \
     -v "$root/vm/mkimage.sh:/mkimage.sh:ro" alpine:3.21 sh /mkimage.sh >/dev/null
 fi
