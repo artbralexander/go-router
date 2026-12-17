@@ -16,3 +16,12 @@ func loopRIB() *MainRIB {
 	testConnected(m, "127.0.0.0/8", "2001:db8::/32")
 	return m
 }
+
+func ribSelected(m *MainRIB, p string) *Route {
+	for _, r := range m.Selected() {
+		if r.Prefix == netip.MustParsePrefix(p) {
+			return &r
+		}
+	}
+	return nil
+}

@@ -17,7 +17,7 @@ func TestFlowSpecLive(t *testing.T) {
 		if !passive {
 			c.FlowRules = []string{"192.0.2.1/32,6,443", "2001:db8:123::/48,17,53"}
 		}
-		b, err := newBGP(c, ip(local), newMainRIB(nil))
+		b, err := newBGP(c, ip(local), loopRIB())
 		if err != nil {
 			t.Fatal(err)
 		}

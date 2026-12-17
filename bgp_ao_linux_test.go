@@ -26,7 +26,7 @@ func TestTCPAOLive(t *testing.T) {
 			c.Networks = []string{"192.0.2.0/24"}
 		}
 		c.Neighbors[0].TCPAO = nAO
-		b, err := newBGP(c, ip(local), newMainRIB(nil))
+		b, err := newBGP(c, ip(local), loopRIB())
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -47,7 +47,7 @@ func TestBMPLive(t *testing.T) {
 		} else {
 			c.Networks = []string{"192.0.2.0/24"}
 		}
-		b, err := newBGP(c, ip(local), newMainRIB(nil))
+		b, err := newBGP(c, ip(local), loopRIB())
 		if err != nil {
 			t.Fatal(err)
 		}

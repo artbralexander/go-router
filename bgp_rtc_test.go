@@ -96,7 +96,7 @@ func TestRTCLive(t *testing.T) {
 	mk := func(local, peer string, asn, remote uint32, passive bool) *BGP {
 		n := NeighborConfig{Address: peer, LocalAddress: local, RemoteAS: remote, Passive: passive, Port: port, Families: []string{"rtfilter"}}
 		c := &BGPConfig{ASN: asn, HoldTime: 9, ConnectRetry: 1, Neighbors: []NeighborConfig{n}, Listen: local + ":" + strconv.Itoa(port)}
-		b, err := newBGP(c, ip(local), newMainRIB(nil))
+		b, err := newBGP(c, ip(local), loopRIB())
 		if err != nil {
 			t.Fatal(err)
 		}

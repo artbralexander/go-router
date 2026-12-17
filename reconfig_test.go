@@ -264,7 +264,7 @@ func liveBGPPair(t *testing.T) (a, b *BGP) {
 	t.Helper()
 	pa, pb := freePort(t, "127.0.0.1"), freePort(t, "127.0.0.2")
 	mk := func(cfg *BGPConfig, id string) *BGP {
-		s, err := newBGP(cfg, netip.MustParseAddr(id), newMainRIB(nil))
+		s, err := newBGP(cfg, netip.MustParseAddr(id), loopRIB())
 		if err != nil {
 			t.Fatal(err)
 		}

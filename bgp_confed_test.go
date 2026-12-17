@@ -225,7 +225,7 @@ func TestConfedIOSRoundTrip(t *testing.T) {
 func TestConfedLive(t *testing.T) {
 	px, pa, pb := freePort(t, "127.0.0.1"), freePort(t, "127.0.0.2"), freePort(t, "127.0.0.3")
 	mk := func(c *BGPConfig, id string) *BGP {
-		b, err := newBGP(c, ip(id), newMainRIB(nil))
+		b, err := newBGP(c, ip(id), loopRIB())
 		if err != nil {
 			t.Fatal(err)
 		}

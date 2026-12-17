@@ -108,7 +108,7 @@ end
 // Multicast routes cross a real session, stay out of the FIB, and unicast is unaffected.
 func TestMulticastLive(t *testing.T) {
 	pa, pb := freePort(t, "127.0.0.1"), freePort(t, "127.0.0.2")
-	ribA, ribB := newMainRIB(nil), newMainRIB(nil)
+	ribA, ribB := loopRIB(), loopRIB()
 	fams := []string{"ipv4", "ipv6", "ipv4-multicast", "ipv6-multicast"}
 	a, err := newBGP(&BGPConfig{ASN: 65001, Listen: "127.0.0.1:" + strconv.Itoa(pa), HoldTime: 9, ConnectRetry: 1,
 		Networks: []string{"10.10.0.0/16"}, MulticastNetworks: []string{"10.77.0.0/16"},
@@ -157,7 +157,7 @@ func TestMulticastLive(t *testing.T) {
 }
 
 func TestMcastRPF(t *testing.T) {
-	b, err := newBGP(&BGPConfig{ASN: 65001}, ip("1.1.1.1"), newMainRIB(nil))
+	b, err := newBGP(&BGPConfig{ASN: 65001}, ip("1.1.1.1"), loopRIB())
 	if err != nil {
 		t.Fatal(err)
 	}

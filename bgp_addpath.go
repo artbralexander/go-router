@@ -97,7 +97,7 @@ func (b *BGP) addPathPaths(d *bgpDest) []*bgpPath {
 	}
 	ps := make([]*bgpPath, 0, len(d.paths))
 	for _, x := range d.paths {
-		if !x.damped {
+		if !x.damped && !x.unreach {
 			ps = append(ps, x)
 		}
 	}
