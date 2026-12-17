@@ -1417,6 +1417,9 @@ func buildIOSGrammar() map[string]*cliNode {
 				param("<1-65535>", "Seconds").set(func(b *iosB, t []string) error { b.c.BGP.ConnectRetry = atoi(t[2]); return nil })),
 			kw("router-id", "Override configured router identifier",
 				param("A.B.C.D", "Router ID").set(func(b *iosB, t []string) error { b.c.RouterID = t[2]; return nil })),
+			kw("ebgp-requires-policy", "Require explicit import and export policies").set(func(b *iosB, _ []string) error { b.c.BGP.RequirePolicy = true; return nil }),
+			kw("rpki", "Origin validation", kw("cache", "RTR v1 validator", param("WORD", "IP:port").set(func(b *iosB, t []string) error { b.c.BGP.RPKICache = t[3]; return nil })),
+				kw("reject-invalid", "Reject invalid origins").set(func(b *iosB, _ []string) error { b.c.BGP.RejectInvalid = true; return nil })),
 			kw("always-compare-med", "Allow comparing MED from different neighbors").set(func(b *iosB, _ []string) error { b.c.BGP.AlwaysCompareMED = true; return nil }),
 			kw("dampening", "Enable route-flap dampening",
 				param("<1-45>", "Half-life in minutes",
@@ -2788,7 +2791,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 		for _, o := range []struct {
 			on   bool
 			text string
-		}{{bg.AlwaysCompareMED, "bgp always-compare-med"}, {bg.DeterministicMED, "bgp deterministic-med"},
+		}{{bg.RequirePolicy, "bgp ebgp-requires-policy"}, {bg.RPKICache != "", "bgp rpki cache " + bg.RPKICache}, {bg.RejectInvalid, "bgp rpki reject-invalid"}, {bg.AlwaysCompareMED, "bgp always-compare-med"}, {bg.DeterministicMED, "bgp deterministic-med"},
 			{bg.ASPathIgnore, "bgp bestpath as-path ignore"}, {bg.ASPathMultipathRelax, "bgp bestpath as-path multipath-relax"},
 			{bg.CompareRouterID, "bgp bestpath compare-routerid"}, {bg.MEDMissingAsWorst, "bgp bestpath med missing-as-worst"}} {
 			if o.on {

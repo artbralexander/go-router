@@ -93,6 +93,14 @@ func (c *Config) validateBGP() error {
 	if bg == nil {
 		return nil
 	}
+	if bg.RPKICache != "" {
+		ap, e := netip.ParseAddrPort(bg.RPKICache)
+		if e != nil || ap.Port() == 0 || ap.Addr().IsUnspecified() || ap.Addr().IsMulticast() {
+			return fmt.Errorf("rpki cache needs a unicast IP:port")
+		}
+	} else if bg.RejectInvalid {
+		return fmt.Errorf("rpki reject-invalid requires cache")
+	}
 	names := make([]string, 0, len(bg.PeerGroups))
 	for name := range bg.PeerGroups {
 		names = append(names, name)

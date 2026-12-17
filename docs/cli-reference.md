@@ -399,3 +399,5 @@ needs the header `X-Requested-With: bgprouter`.
 | `/api/config/ios` | The running configuration as IOS text |
 | `/api/logs` | `?n=N`: the last N log lines |
 | `/metrics` | Prometheus text for the WireGuard mesh, only on the `metrics listen` address (not on 8179) |
+
+When a BGP RPKI cache is configured, prefix detail includes the validation result on received unicast paths. The corresponding `/api/bgp/rib` field is `rpki` (valid, invalid or not-found). Rejected routes are absent from the accepted table.

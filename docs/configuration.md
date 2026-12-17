@@ -1601,3 +1601,19 @@ router bgp 65001
 ```
 
 Use `neighbor X bfd [single-hop|multi-hop] [strict-mode] [profile NAME]` or the equivalent `fall-over bfd` spelling. The mode overrides automatic selection. In JSON set `bfd` to true with optional `bfd_mode` and `bfd_strict`. Without strict-mode, BGP can start before BFD becomes Up.
+
+## BGP origin validation and eBGP policies
+
+```
+router bgp 65001
+ bgp ebgp-requires-policy
+ bgp rpki cache 127.0.0.1:3323
+ bgp rpki reject-invalid
+ neighbor 192.0.2.2 remote-as 65002
+ neighbor 192.0.2.2 route-map FROM-UPSTREAM in
+ neighbor 192.0.2.2 route-map TO-UPSTREAM out
+```
+
+Define both route-maps before using this example. The three BGP switches default off. Their JSON fields are `ebgp_requires_policy`, `rpki_cache` (one IP:port, bracket an IPv6 address), and `rpki_reject_invalid`. A cache alone monitors origins. Rejection requires a cache. These global changes require a BGP restart.
+
+The policy requirement applies separately to each direction on external neighbors, including route servers. A route-map satisfies its direction. A prefix-list counts only for address families on which prefix filters run. Synthetic defaults also require export policy. Confederation members and iBGP are exempt. Existing sessions can be Established with no exchanged routes when a policy is missing.

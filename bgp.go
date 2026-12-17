@@ -21,6 +21,7 @@ import (
 // ============================================================================
 
 type BGP struct {
+	roas roaTable
 	mdns atomic.Pointer[mdnsRelay]
 	ln   net.Listener // the default instance's; guarded by pmu
 
@@ -166,6 +167,10 @@ func (b *BGP) Run(ctx context.Context) error {
 	b.pmu.Lock()
 	b.runCtx = ctx
 	b.pmu.Unlock()
+	if addr := b.cfg.RPKICache; addr != "" {
+		stop := newSupervisor(false).start(ctx, "rpki", func(c context.Context) error { b.runRTR(c, addr); return nil })
+		defer stop()
+	}
 	if b.damp != nil {
 		go b.dampLoop(ctx, 5*time.Second)
 	}
@@ -701,6 +706,7 @@ func (p *Peer) resolveCollision(s *session) error {
 // ---------------------------------------------------------------- session
 
 type session struct {
+	rovIn     map[rovKey]rovRoute
 	bfdFailed atomic.Bool
 	extNH     bool // IPv4 routes may carry IPv6 next hops (RFC 8950)
 	mdns      bool

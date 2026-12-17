@@ -501,3 +501,10 @@ docker run --rm --cap-add NET_ADMIN -e BGPROUTER_MDNS_LAB=1 \
 | Symptom | Check | Action |
 |---|---|---|
 | Strict peer retries OPEN or reports Cease 6/10 | Compare `show bfd peers` with the BGP source and both peers' modes | Match UDP 3784 for single-hop or 4784 for multi-hop, check TTL and ensure at least one BFD speaker is active. |
+
+### RPKI and eBGP troubleshooting
+
+| Symptom | Check | Action |
+|---|---|---|
+| All origins are not-found | Look for RPKI cache synchronized, unavailable or data expired in the log | Check the validator, address, RTR version and TCP connectivity. Last good data survives a disconnect until the advertised expiration. |
+| External BGP session up with no prefixes | Check ebgp-requires-policy and inbound and outbound neighbor filters | Define and attach explicit filters before enabling the requirement. Review default route export separately. |

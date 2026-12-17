@@ -1052,6 +1052,9 @@ func (p *routePolicy) apply(name string, r *polRoute, depth int) bool {
 // path weight, and false when the route is denied. Caller holds b.mu.
 func (b *BGP) importPolicy(s *session, n nlri, a *pathAttrs) (*pathAttrs, uint32, bool) {
 	cfg := &s.peer.cfg
+	if b.cfg.RequirePolicy && !s.peer.ibgp && !s.peer.confed && cfg.RouteMapIn == "" && !(n.Fam.isPrefix() && cfg.PrefixListIn != "") {
+		return nil, 0, false
+	}
 	weight := cfg.Weight
 	if containsU32(a.Communities, commGracefulShutdown) {
 		a = a.clone()
@@ -1078,6 +1081,9 @@ func (b *BGP) importPolicy(s *session, n nlri, a *pathAttrs) (*pathAttrs, uint32
 func (b *BGP) exportPolicy(s *session, best *bgpPath, a *pathAttrs) *pathAttrs {
 	cfg := &s.peer.cfg
 	n := best.NLRI
+	if b.cfg.RequirePolicy && !s.peer.ibgp && !s.peer.confed && cfg.RouteMapOut == "" && !(n.Fam.isPrefix() && cfg.PrefixListOut != "") {
+		return nil
+	}
 	if cfg.PrefixListOut != "" && n.Fam.isPrefix() && !b.pol.PrefixListPermits(cfg.PrefixListOut, n.Prefix) {
 		return nil
 	}

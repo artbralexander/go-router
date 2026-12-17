@@ -17,12 +17,13 @@ import (
 // Adj-RIB-Out (session.adjOut), for every negotiated address family.
 
 type bgpPath struct {
-	NLRI    nlri
-	Attrs   *pathAttrs
-	extra   []byte   // EVPN ESI/labels (non-key route fields)
-	src     *session // nil = locally originated
-	learned time.Time
-	weight  uint32 // local to this router; locally originated paths default to 32768
+	validation string
+	NLRI       nlri
+	Attrs      *pathAttrs
+	extra      []byte   // EVPN ESI/labels (non-key route fields)
+	src        *session // nil = locally originated
+	learned    time.Time
+	weight     uint32 // local to this router; locally originated paths default to 32768
 	// importKey identifies a path a VRF imported from a VPN or EVPN type-5
 	// route (src is nil); vpn says how to forward it.
 	importKey string
@@ -155,12 +156,24 @@ func (b *BGP) withdrawPathID(s *session, n nlri, id uint32) {
 	if s.adjIn != nil {
 		delete(s.adjIn, n)
 	}
+	delete(s.rovIn, rovKey{n, id})
 	b.dampWithdraw(s, n)
 	b.removePathID(n, s, id)
 }
 
 // importPath runs the inbound checks and policy and installs or removes the path.
 func (b *BGP) importPath(s *session, n nlri, id uint32, a *pathAttrs, extra []byte) {
+	validation := b.rov(n, a)
+	if validation != "" {
+		if s.rovIn == nil {
+			s.rovIn = map[rovKey]rovRoute{}
+		}
+		s.rovIn[rovKey{n, id}] = rovRoute{adjInRoute{a, extra, id}, validation}
+		if validation == "invalid" && b.cfg.RejectInvalid {
+			b.removePathID(n, s, id)
+			return
+		}
+	}
 	if !s.peer.ibgp && (a.countAS(b.cfg.ASN) > s.peer.cfg.AllowASIn || b.confedLoop(a, s.peer.confed)) {
 		b.removePathID(n, s, id) // AS loop: treat as withdraw
 		return
@@ -185,7 +198,7 @@ func (b *BGP) importPath(s *session, n nlri, id uint32, a *pathAttrs, extra []by
 		return
 	}
 	d := b.dest(n)
-	np := &bgpPath{NLRI: n, Attrs: a, extra: extra, src: s, learned: time.Now(), weight: weight, rid: id}
+	np := &bgpPath{validation: validation, NLRI: n, Attrs: a, extra: extra, src: s, learned: time.Now(), weight: weight, rid: id}
 	for i, x := range d.paths {
 		if x.matches(s, id) {
 			if x.src != s {
@@ -1133,25 +1146,26 @@ type BGPNeighborStatus struct {
 }
 
 type BGPRouteStatus struct {
-	Family    string `json:"family"`
-	Prefix    string `json:"prefix"`
-	Best      bool   `json:"best"`
-	Internal  bool   `json:"internal,omitempty"`
-	PeerID    string `json:"peer_router_id,omitempty"`
-	Age       string `json:"age,omitempty"`
-	NextHop   string `json:"next_hop"`
-	From      string `json:"from"`
-	ASPath    string `json:"as_path"`
-	Origin    string `json:"origin"`
-	MED       string `json:"med"`
-	LocalPref string `json:"local_pref"`
-	ExtComm   string `json:"ext_communities,omitempty"`
-	Labels    string `json:"labels,omitempty"`
-	Weight    uint32 `json:"weight"`
-	Comm      string `json:"communities,omitempty"`
-	LargeComm string `json:"large_communities,omitempty"`
-	Imported  string `json:"imported_from,omitempty"` // VRF: the VPN route this was imported from
-	RD        string `json:"rd,omitempty"`            // VPN families: the route distinguisher (Prefix is the plain prefix)
+	Validation string `json:"rpki,omitempty"`
+	Family     string `json:"family"`
+	Prefix     string `json:"prefix"`
+	Best       bool   `json:"best"`
+	Internal   bool   `json:"internal,omitempty"`
+	PeerID     string `json:"peer_router_id,omitempty"`
+	Age        string `json:"age,omitempty"`
+	NextHop    string `json:"next_hop"`
+	From       string `json:"from"`
+	ASPath     string `json:"as_path"`
+	Origin     string `json:"origin"`
+	MED        string `json:"med"`
+	LocalPref  string `json:"local_pref"`
+	ExtComm    string `json:"ext_communities,omitempty"`
+	Labels     string `json:"labels,omitempty"`
+	Weight     uint32 `json:"weight"`
+	Comm       string `json:"communities,omitempty"`
+	LargeComm  string `json:"large_communities,omitempty"`
+	Imported   string `json:"imported_from,omitempty"` // VRF: the VPN route this was imported from
+	RD         string `json:"rd,omitempty"`            // VPN families: the route distinguisher (Prefix is the plain prefix)
 }
 
 func (b *BGP) NeighborStatus() []BGPNeighborStatus {
@@ -1260,7 +1274,7 @@ func (b *BGP) RIBStatus() []BGPRouteStatus {
 
 // routeStatus describes one path for the API and CLI.
 func routeStatus(n nlri, x *bgpPath, best bool) BGPRouteStatus {
-	r := BGPRouteStatus{Family: n.Fam.String(), Prefix: n.String(), Best: best, ASPath: x.Attrs.asPathString(),
+	r := BGPRouteStatus{Validation: x.validation, Family: n.Fam.String(), Prefix: n.String(), Best: best, ASPath: x.Attrs.asPathString(),
 		Origin: []string{"i", "e", "?"}[x.Attrs.Origin], From: "local", ExtComm: extCommsText(x.Attrs.ExtCommunities),
 		Weight: x.weight, Comm: communitiesString(x.Attrs.Communities), LargeComm: largeCommsString(x.Attrs.LargeCommunities)}
 	if isVPN(n.Fam) {
@@ -1450,6 +1464,15 @@ func (b *BGP) defaultOriginate(s *session) {
 		if rm := s.peer.cfg.DefaultOriginateMap; rm != "" {
 			r := &polRoute{n: n, a: a, peer: s.peer.addr, ebgpOut: !s.peer.ibgp}
 			if !b.pol.Apply(rm, r) {
+				continue
+			}
+		}
+		if b.cfg.RequirePolicy && !s.peer.ibgp && !s.peer.confed {
+			a = b.exportPolicy(s, &bgpPath{NLRI: n, Attrs: a}, a)
+			if a == nil {
+				if _, sent := s.adjOut[n]; sent {
+					b.exportTo(s, n, nil)
+				}
 				continue
 			}
 		}

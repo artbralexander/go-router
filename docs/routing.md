@@ -463,3 +463,11 @@ IGMP reports from a host.
 ### BFD startup for BGP
 
 Explicit single-hop and multi-hop override GTSM and AS-based selection. Strict mode advertises capability 74. After exchanging OPEN, it waits for BFD Up before sending KEEPALIVE, even with legacy peers. It checks again before entering Established. The wait is limited to the negotiated hold time or 30 seconds, whichever is shorter (30 seconds for zero hold). In automatic dual mode either watcher can satisfy startup. Loss of an Up watcher resets the BGP session and bypasses graceful restart retention. A Cease/BFD Down notification is attempted with a bounded close delay.
+
+### RPKI origin validation
+
+Use a trusted validating cache on loopback or an isolated management path. The router consumes validated prefix/ASN records over plain TCP (RTR v1, RFC 8210). The validator is responsible for signatures, repositories and trust anchors. BGP origin validation does not authenticate the whole path.
+
+For received IPv4 and IPv6 unicast routes, including labeled unicast, the router checks the origin AS before inbound policy. A covering record authorizing both origin and prefix length yields valid. A covered route with no authorization is invalid. AS zero never authorizes an origin. Routes without covering data are not-found. Only invalid routes are dropped by reject-invalid. This means routes can be accepted before initial sync and after cache expiry.
+
+A completed End-of-Data replaces the active records. Serial queries and notifications update them. Incomplete batches never replace the current snapshot. The router retains the received paths (including ADD-PATH IDs) for revalidation, so allow memory for a second route index, even for rejected paths. VPN and EVPN routes are outside the validation scope.

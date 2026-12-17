@@ -54,11 +54,14 @@ type Config struct {
 }
 
 type BGPConfig struct {
-	ASN          uint32   `json:"asn"`
-	Listen       string   `json:"listen"`
-	HoldTime     int      `json:"hold_time"`
-	ConnectRetry int      `json:"connect_retry"`
-	Networks     []string `json:"networks"`
+	RPKICache     string   `json:"rpki_cache,omitempty"`
+	RejectInvalid bool     `json:"rpki_reject_invalid,omitempty"`
+	RequirePolicy bool     `json:"ebgp_requires_policy,omitempty"`
+	ASN           uint32   `json:"asn"`
+	Listen        string   `json:"listen"`
+	HoldTime      int      `json:"hold_time"`
+	ConnectRetry  int      `json:"connect_retry"`
+	Networks      []string `json:"networks"`
 	// MulticastNetworks are originated into the IPv4/IPv6 multicast address
 	// families (SAFI 2); the family follows from the prefix.
 	MulticastNetworks []string `json:"multicast_networks,omitempty"`

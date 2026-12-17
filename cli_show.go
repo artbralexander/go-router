@@ -588,6 +588,9 @@ func (c *cliCtx) showBGPPrefix(fam, arg string) error {
 		}
 		fmt.Fprintf(c.out, "    %s from %s (%s)\n", r.NextHop, from, orDash(id))
 		attrs := []string{"Origin " + origins[r.Origin]}
+		if r.Validation != "" {
+			attrs = append(attrs, "RPKI "+r.Validation)
+		}
 		if r.MED != "" {
 			attrs = append(attrs, "metric "+r.MED)
 		}
