@@ -8,6 +8,7 @@ import (
 	"slices"
 	"sort"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -116,6 +117,11 @@ type MainRIB struct {
 	deps     map[netip.Addr]map[netip.Prefix]struct{}
 	resGen   uint64
 	resCache map[netip.Addr]resolved
+
+	// failed holds the prefixes whose selected route the kernel refused; they are
+	// tried again by RetryFailed (see fibwatch.go). quietFIB mutes the log there.
+	failed   map[netip.Prefix]struct{}
+	quietFIB bool
 
 	// labeler is LDP's answer to "which label does the neighbor at nexthop want
 	// for fec" (see label.go). It is called with mu held, so it must not lock.
@@ -353,8 +359,12 @@ func (m *MainRIB) syncFIB(e *ribEntry, p netip.Prefix, best *Route) {
 		return
 	}
 	if want == nil {
+		delete(m.failed, p)
 		if inst != nil {
-			if err := m.fib.Delete(inst); err != nil {
+			if err := m.fib.Delete(inst); errors.Is(err, syscall.ESRCH) {
+				// the kernel had dropped it already, with its interface
+				slog.Debug("fib delete: route already gone", "prefix", p)
+			} else if err != nil {
 				slog.Warn("fib delete failed", "prefix", p, "err", err)
 			}
 			e.inst = nil
@@ -366,10 +376,16 @@ func (m *MainRIB) syncFIB(e *ribEntry, p netip.Prefix, best *Route) {
 		_ = m.fib.Delete(inst)
 	}
 	if err := m.fib.Replace(want); err != nil {
-		m.logFIB(p, want, err)
+		if !m.quietFIB {
+			m.logFIB(p, want, err)
+		}
 		e.inst = nil
+		if !errors.Is(err, errFIBSkipped) {
+			m.failInstall(p) // an interface that is not ready, say: tried again later
+		}
 		return
 	}
+	delete(m.failed, p)
 	e.inst = want
 }
 

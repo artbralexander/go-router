@@ -13,6 +13,21 @@ Each routing table (the default one and one per VRF) has a `MainRIB` ([rib.go](.
   kernel.
 - Selected routes are written to the kernel over netlink with a protocol tag, so
   `ip route` shows `proto bgp`, `ospf`, `isis` or `static`.
+- **The kernel is followed, not trusted to keep routes.** Linux drops every route
+  through an interface that goes administratively down, loses its address or is deleted
+  (a PPPoE redial, a DHCP address change, `ip link set down`), and for IPv4 it does not
+  say so. The router listens to the kernel's link, address and route events
+  ([fibwatch.go](../fibwatch.go)):
+  - when an interface changes between up and down, appears, disappears, or gains or
+    loses an address, the attached subnets are read again at once and every installed
+    route through that interface is written again;
+  - when the kernel reports that one of our routes was deleted by something else
+    (`ip route del`, another daemon), the route is written again;
+  - a route the kernel refuses, because its interface is down or not there yet, is
+    marked not installed (no `*` in `show ip route`) and tried again after each such
+    event and every 30 seconds.
+  The component is `fib-monitor` in `show processes`. It does not run with
+  `no fib-install`.
 - **Connected routes** are owned by the kernel. The RIB keeps them in sync with interface
   addresses but never programs them itself.
 - **Redistribution** works on what is selected in the RIB. For example, `redistribute ospf`

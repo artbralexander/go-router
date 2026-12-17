@@ -131,6 +131,8 @@ func TestParsersRejectRandomInput(t *testing.T) {
 	parsers := map[string]func([]byte){
 		"bfd": func(b []byte) { parseBFD(b) }, "bgp open": func(b []byte) { decodeOpen(b) },
 		"bgp update":         func(b []byte) { decodeUpdateAP(b, true, nil) },
+		"kernel route event": func(b []byte) { parseKernelEvent(rtmDelRoute, b) },
+		"kernel link event":  func(b []byte) { parseKernelEvent(rtmNewLink, b) },
 		"bgp update addpath": func(b []byte) { decodeUpdateAP(b, false, func(afiSafi) bool { return true }) },
 		"dhcp":               func(b []byte) { parseDHCP(b) }, "dns question": func(b []byte) { parseQuestion(b) },
 		"dns records": func(b []byte) { walkRRs(b, func(int) {}) }, "igmp": func(b []byte) { parseIGMP(b) },

@@ -347,6 +347,7 @@ which breaks TCP MD5 on kernels that have MPTCP.
 | [static.go](static.go) | Static route validation, and the interface routes that follow their link (`ip route P IFNAME`, `nexthop-vrf`). |
 | [lab/parity](lab/parity/verify.sh) | An FRR router's deployment over WireGuard, with bgprouter in its place. |
 | [rib.go](rib.go) recursion | BGP and static routes with a non-connected next hop are resolved through the IGP routes; unresolved ones stay in the RIB and out of the FIB. |
+| [fibwatch.go](fibwatch.go), [fibwatch_linux.go](fibwatch_linux.go) | Keeping the kernel in step with the RIB: the kernel drops routes when an interface goes down or loses an address, without telling for IPv4. The monitor reads rtnetlink link, address and route-delete events (a socket filter drops the route additions), writes the routes through a changed interface again and retries what the kernel refused. `e.inst` must only be set when the kernel has the route. `fibwatch_linux_test.go` needs root and iproute2 (the command is in the file). |
 | [sys_linux.go](sys_linux.go), [netlink_msg.go](netlink_msg.go) | Netlink socket, route messages (tables, onlink, MPLS encap), sysctls. |
 | [cli.go](cli.go), [cli_show.go](cli_show.go), [cli_config.go](cli_config.go), [lineedit.go](lineedit.go) | Exec-mode command tree, show output, `configure terminal`, line editor. |
 | [web.go](web.go), [webui/](webui/) | HTTP API helpers and the embedded single-page UI. |

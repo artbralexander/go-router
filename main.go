@@ -43,6 +43,7 @@ type Router struct {
 	// ICMP time exceeded sent for labelled packets
 	ttlReplies atomic.Uint64
 	vrfs       *VRFs
+	stopFIBMon func()
 	vrfdp      vrfDataplane
 	dhcp6      *dh6Server
 	dhcp       *DHCPServer
@@ -336,6 +337,10 @@ func startRouter(ctx context.Context, cfg *Config, cfgPath string, strict bool) 
 	}
 	r.live = true
 	r.super.setStrict(false)
+	if fib != nil && runtime.GOOS == "linux" {
+		// the kernel drops routes behind our back: follow it (fibwatch.go)
+		r.stopFIBMon = r.super.start(r.ctx, "fib-monitor", r.watchKernel)
+	}
 	return r, nil
 }
 
@@ -344,6 +349,9 @@ func (r *Router) stop() {
 		r.bgp.Shutdown()
 	}
 	r.target = nil
+	if r.stopFIBMon != nil {
+		r.stopFIBMon()
+	}
 	r.rec.close()
 	r.cancel()
 	r.wg.Wait()

@@ -435,6 +435,13 @@ func (f *vrfFIB) refreshMapped() {
 	}
 }
 
+func (f *vrfFIB) kernelTable() (table, port uint32) {
+	if inner, ok := f.inner.(interface{ kernelTable() (uint32, uint32) }); ok {
+		return inner.kernelTable()
+	}
+	return 0, 0
+}
+
 // Close closes the table's own socket.
 func (f *vrfFIB) Close() error {
 	if c, ok := f.inner.(io.Closer); ok {

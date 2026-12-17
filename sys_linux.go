@@ -199,6 +199,16 @@ func newTableFIB(table uint32) (FIB, error) {
 
 func (f *netlinkFIB) Close() error { return f.nl.Close() }
 
+// kernelTable is the table the FIB writes and the netlink port it writes from.
+func (f *netlinkFIB) kernelTable() (table, port uint32) {
+	if sa, err := syscall.Getsockname(f.nl.fd); err == nil {
+		if nl, ok := sa.(*syscall.SockaddrNetlink); ok {
+			port = nl.Pid
+		}
+	}
+	return f.table, port
+}
+
 func (f *netlinkFIB) Replace(r *Route) error {
 	if err := f.nl.request(syscall.RTM_NEWROUTE, syscall.NLM_F_CREATE|syscall.NLM_F_REPLACE, routeMsg(syscall.RTM_NEWROUTE, r, f.table)); err != nil {
 		return err
