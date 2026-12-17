@@ -283,7 +283,7 @@ func liveBGPPair(t *testing.T) (a, b *BGP) {
 }
 
 func TestStaticRoutesChangeIncrementally(t *testing.T) {
-	fib := &fakeFIB{}
+	fib := &fakeFIB{routes: map[netip.Prefix]Route{}}
 	r := &Router{mrib: newMainRIB(fib), st: newUnitState(), ctx: t.Context()}
 	cfg := func(routes ...string) *Config {
 		c := &Config{}
@@ -293,6 +293,7 @@ func TestStaticRoutesChangeIncrementally(t *testing.T) {
 		}
 		return c
 	}
+	testConnected(r.mrib, "192.0.2.0/24")
 	r.applyStatic(cfg("10.1.0.0/16 192.0.2.1", "10.2.0.0/16 192.0.2.1"))
 	since := func(p string) time.Time {
 		for _, e := range r.mrib.All() {
@@ -306,7 +307,9 @@ func TestStaticRoutesChangeIncrementally(t *testing.T) {
 	r.applyStatic(cfg("10.1.0.0/16 192.0.2.1", "10.3.0.0/16 192.0.2.1"))
 	var got []string
 	for _, rt := range r.mrib.Selected() {
-		got = append(got, fmt.Sprint(rt.Prefix))
+		if rt.Proto == "static" {
+			got = append(got, fmt.Sprint(rt.Prefix))
+		}
 	}
 	slices.Sort(got)
 	if strings.Join(got, " ") != "10.1.0.0/16 10.3.0.0/16" {

@@ -103,7 +103,7 @@ func TestMDNSPolicy(t *testing.T) {
 
 func TestMDNSLive(t *testing.T) {
 	pa, pb := freePort(t, "127.0.0.1"), freePort(t, "127.0.0.2")
-	ribA, ribB := newMainRIB(nil), newMainRIB(nil)
+	ribA, ribB := loopRIB(), loopRIB()
 	a, err := newBGP(&BGPConfig{ASN: 65001, Listen: "127.0.0.1:" + strconv.Itoa(pa), HoldTime: 9, ConnectRetry: 1,
 		Networks: []string{"10.10.0.0/16"},
 		Neighbors: []NeighborConfig{{Address: "127.0.0.2", RemoteAS: 65002, Port: pb, LocalAddress: "127.0.0.1",
@@ -121,7 +121,7 @@ func TestMDNSLive(t *testing.T) {
 
 	pc := freePort(t, "127.0.0.3")
 	c, err := newBGP(&BGPConfig{ASN: 65003, Listen: "127.0.0.3:" + strconv.Itoa(pc), HoldTime: 9, ConnectRetry: 1,
-		Neighbors: []NeighborConfig{{Address: "127.0.0.2", RemoteAS: 65002, Port: pb, LocalAddress: "127.0.0.3"}}}, ip("3.3.3.3"), newMainRIB(nil))
+		Neighbors: []NeighborConfig{{Address: "127.0.0.2", RemoteAS: 65002, Port: pb, LocalAddress: "127.0.0.3"}}}, ip("3.3.3.3"), loopRIB())
 	if err != nil {
 		t.Fatal(err)
 	}

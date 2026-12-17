@@ -58,6 +58,7 @@ func TestInterfaceStaticRouteParse(t *testing.T) {
 func TestInterfaceStaticRouteFollowsLink(t *testing.T) {
 	fib := &fakeFIB{routes: map[netip.Prefix]Route{}}
 	m := newMainRIB(fib)
+	testConnected(m, "10.0.0.0/24")
 	links := map[string]struct {
 		idx    int
 		up     bool
