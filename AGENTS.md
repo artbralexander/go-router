@@ -337,6 +337,7 @@ which breaks TCP MD5 on kernels that have MPTCP.
 | [bgp_ao.go](bgp_ao.go), [bgp_ao_linux.go](bgp_ao_linux.go) | TCP-AO socket key layout, installation and verification. |
 | [bmp.go](bmp.go) | BMP v3 collector stream and pre-policy routing snapshots. |
 | [rpki.go](rpki.go) (RTR v1 and origin validation), [bgp.go](bgp.go), [bgp_rib.go](bgp_rib.go), [bgp_msg.go](bgp_msg.go) | BGP sessions and FSM; Loc-RIB, best path, export, Adj-RIB-In/Out; wire codec. |
+| [bgp_rfc7606_test.go](bgp_rfc7606_test.go) | Error handling for malformed UPDATEs (RFC 7606), implemented in `decodeUpdateOpts` ([bgp_msg.go](bgp_msg.go)) and `handleUpdate`: which errors withdraw the routes, which drop the attribute, which still reset the session. A new attribute needs its case here. |
 | [bgp_rtc.go](bgp_rtc.go), [bgp_rtc_test.go](bgp_rtc_test.go) | Route Target Constraints (RFC 4684), membership and VPN export filtering. |
 | [bgp_lu.go](bgp_lu.go), [bgp_lu_test.go](bgp_lu_test.go) | BGP labeled unicast (SAFI 4), label bindings and tests. FRR lab in [lab/bgp-lu](lab/bgp-lu/verify.sh). |
 | [vpn_msg.go](vpn_msg.go), [vrf.go](vrf.go) | VPN NLRI, RDs and labels; VRF runtime, route leaking, VRF FIB. See [docs/vrf-vpn.md](docs/vrf-vpn.md). |

@@ -75,6 +75,31 @@ The winner goes into the RIB with distance 20 (eBGP) or 200 (iBGP).
   the router id); a route that carries our router id or cluster id is dropped. Both
   attributes are removed toward eBGP. Routes are never sent back to the neighbor they came from, nor to an
   eBGP neighbor whose AS is already in the AS path.
+- **Malformed UPDATE messages (RFC 7606):** a bad path attribute does not reset the
+  session. One malformed route that travels through many networks would otherwise take
+  down every session it crosses, again each time it is re-sent.
+  - **Treat-as-withdraw:** the routes the message announces (the NLRI field and
+    MP_REACH_NLRI) are removed as if the neighbor had withdrawn them; the withdrawals in
+    the same message still apply. This is done for:
+    - a wrong length or value in ORIGIN, AS_PATH (also an unknown segment type or an
+      empty segment), NEXT_HOP, MULTI_EXIT_DISC, LOCAL_PREF, COMMUNITIES, EXTENDED
+      COMMUNITIES, LARGE_COMMUNITY (an empty community attribute counts), ORIGINATOR_ID
+      and CLUSTER_LIST;
+    - wrong Optional or Transitive flags on one of those attributes or on
+      ATOMIC_AGGREGATE or AGGREGATOR;
+    - a missing ORIGIN or AS_PATH, or a missing NEXT_HOP when the NLRI field has routes;
+    - an attribute that is longer than the path attributes field.
+  - **Attribute discard:** a malformed ATOMIC_AGGREGATE or AGGREGATOR is dropped and the
+    route is used without it. When an attribute appears twice, the first one counts.
+  - **From an eBGP neighbor**, LOCAL_PREF, ORIGINATOR_ID and CLUSTER_LIST are ignored,
+    well-formed or not. Confederation peers count as internal here.
+  - **Still a session reset** (NOTIFICATION, UPDATE Message Error): a message whose
+    lengths do not add up, an NLRI field or MP_REACH_NLRI / MP_UNREACH_NLRI that cannot
+    be parsed, either of those two attributes appearing twice, and an unrecognized
+    well-known attribute. Nothing can be withdrawn when the routes cannot be read.
+  - A withdrawn route stays out until the neighbor sends it again well-formed. If the
+    neighbor keeps sending the bad attribute, that prefix is missing: see
+    [operations](operations.md#failure-handling) for how to notice.
 - **Unknown and tunnel attributes:**
   - Unknown optional transitive attributes are passed on with the Partial bit set.
     Unknown non-transitive ones are dropped.

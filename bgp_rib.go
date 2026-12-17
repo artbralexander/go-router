@@ -259,7 +259,12 @@ func (b *BGP) handleUpdate(s *session, u *bgpUpdateMsg) {
 			b.endOfRIB(s.peer, famIPv4)
 		}
 	}
+	bad := u.Malformed != ""
+	b.noteMalformed(s, u)
 	base := u.Attrs
+	if bad {
+		base = nil // the attributes of a malformed UPDATE are never used
+	}
 	if base != nil && !s.peer.ibgp && !s.peer.confed && base.HasLocalPref {
 		base = base.clone()
 		base.HasLocalPref = false // LOCAL_PREF from eBGP is ignored
@@ -272,10 +277,21 @@ func (b *BGP) handleUpdate(s *session, u *bgpUpdateMsg) {
 			b.withdrawPathID(s, nlri{Fam: famIPv4, Prefix: p}, idAt(u.WithdrawnIDs, i))
 		}
 		for i, p := range u.NLRI {
+			if bad {
+				b.withdrawPathID(s, nlri{Fam: famIPv4, Prefix: p}, idAt(u.NLRIIDs, i))
+				continue
+			}
 			b.addPathID(s, nlri{Fam: famIPv4, Prefix: p}, idAt(u.NLRIIDs, i), base, nil)
 		}
 	}
 	if r := u.MPUnreach; r != nil && s.families[r.Fam] {
+		for i, n := range r.NLRI {
+			n.Fam = n.Fam.ribFamily()
+			b.withdrawPathID(s, n, idAt(r.IDs, i))
+		}
+	}
+	if r := u.MPReach; r != nil && s.families[r.Fam] && bad {
+		// RFC 7606 treat-as-withdraw: as if every route of the message had been withdrawn
 		for i, n := range r.NLRI {
 			n.Fam = n.Fam.ribFamily()
 			b.withdrawPathID(s, n, idAt(r.IDs, i))
@@ -297,6 +313,38 @@ func (b *BGP) handleUpdate(s *session, u *bgpUpdateMsg) {
 			}
 			n.Fam = n.Fam.ribFamily()
 			b.addPathID(s, n, idAt(r.IDs, i), a, extra)
+		}
+	}
+}
+
+// noteMalformed counts and logs what RFC 7606 error handling did to an UPDATE: the
+// session stays up, so this is the only trace of it. Caller holds mu.
+func (b *BGP) noteMalformed(s *session, u *bgpUpdateMsg) {
+	if u.Malformed == "" && len(u.Discarded) == 0 {
+		return
+	}
+	if len(u.Discarded) > 0 {
+		s.peer.discarded.Add(uint64(len(u.Discarded)))
+	}
+	routes := len(u.NLRI)
+	if u.MPReach != nil {
+		routes += len(u.MPReach.NLRI)
+	}
+	if u.Malformed != "" {
+		s.peer.malformed.Add(1)
+	}
+	if now := time.Now(); now.Sub(s.malformedLog) >= time.Minute {
+		s.malformedLog = now
+		if u.Malformed != "" {
+			b.log.Warn("malformed UPDATE: routes treated as withdrawn, session kept", "peer", s.peer.addr,
+				"reason", u.Malformed, "routes", routes, "total", s.peer.malformed.Load())
+		} else {
+			names := make([]string, len(u.Discarded))
+			for i, t := range u.Discarded {
+				names[i] = attrName(t)
+			}
+			b.log.Warn("malformed attribute discarded, routes kept", "peer", s.peer.addr,
+				"attributes", strings.Join(names, ", "), "total", s.peer.discarded.Load())
 		}
 	}
 }
@@ -1153,17 +1201,21 @@ func (b *BGP) exportAttrs(s *session, best *bgpPath) *pathAttrs {
 // ---------------------------------------------------------------- status
 
 type BGPNeighborStatus struct {
-	Address      string            `json:"address"`
-	RemoteAS     uint32            `json:"remote_as"`
-	Type         string            `json:"type"`
-	State        string            `json:"state"`
-	RouterID     string            `json:"router_id,omitempty"`
-	Uptime       string            `json:"uptime,omitempty"`
-	Families     []string          `json:"families,omitempty"`
-	PfxRcvd      map[string]int    `json:"prefixes_received,omitempty"`
-	PfxSent      map[string]int    `json:"prefixes_sent,omitempty"`
-	MsgIn        uint64            `json:"msg_in"`
-	MsgOut       uint64            `json:"msg_out"`
+	Address  string         `json:"address"`
+	RemoteAS uint32         `json:"remote_as"`
+	Type     string         `json:"type"`
+	State    string         `json:"state"`
+	RouterID string         `json:"router_id,omitempty"`
+	Uptime   string         `json:"uptime,omitempty"`
+	Families []string       `json:"families,omitempty"`
+	PfxRcvd  map[string]int `json:"prefixes_received,omitempty"`
+	PfxSent  map[string]int `json:"prefixes_sent,omitempty"`
+	MsgIn    uint64         `json:"msg_in"`
+	MsgOut   uint64         `json:"msg_out"`
+	// RFC 7606: UPDATEs whose routes were treated as withdrawn, and malformed
+	// attributes that were dropped, since the daemon started.
+	Malformed    uint64            `json:"malformed_updates,omitempty"`
+	Discarded    uint64            `json:"discarded_attributes,omitempty"`
 	LastError    string            `json:"last_error,omitempty"`
 	Description  string            `json:"description,omitempty"`
 	Configured   []string          `json:"configured_families,omitempty"`
@@ -1240,7 +1292,7 @@ func (b *BGP) NeighborStatus() []BGPNeighborStatus {
 		p.mu.Lock()
 		st := BGPNeighborStatus{
 			Address: p.addr.String(), RemoteAS: p.remoteAS(), State: p.state, Type: "ebgp",
-			MsgIn: p.msgIn.Load(), MsgOut: p.msgOut.Load(), LastError: p.lastError, Description: p.cfg.Description,
+			MsgIn: p.msgIn.Load(), MsgOut: p.msgOut.Load(), Malformed: p.malformed.Load(), Discarded: p.discarded.Load(), LastError: p.lastError, Description: p.cfg.Description,
 			SoftIn: p.cfg.SoftReconfigIn,
 		}
 		if p.confed {

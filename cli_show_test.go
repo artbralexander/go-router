@@ -70,7 +70,8 @@ func fakeNeighbors() []BGPNeighborStatus {
 			Families: []string{"ipv4-unicast", "ipv6-unicast"}, Configured: []string{"ipv4-unicast", "ipv6-unicast"},
 			PfxRcvd: map[string]int{"ipv4-unicast": 2, "ipv6-unicast": 1}, PfxSent: map[string]int{"ipv4-unicast": 4, "ipv6-unicast": 2},
 			MsgIn: 120, MsgOut: 99, Description: "frr-bgp"},
-		{Address: "10.91.4.3", RemoteAS: 65004, Type: "ebgp", State: "Active", Configured: []string{"l2vpn-evpn"}, LastError: "connection refused"},
+		{Address: "10.91.4.3", RemoteAS: 65004, Type: "ebgp", State: "Active", Configured: []string{"l2vpn-evpn"}, LastError: "connection refused",
+			Malformed: 3, Discarded: 1},
 	}
 }
 
