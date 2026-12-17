@@ -5,11 +5,13 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 )
@@ -114,12 +116,18 @@ func withSystemAPI(next http.Handler) http.Handler {
 	return mux
 }
 
-// runSystemTool is "bgprouter system migrate|boot-check", run by the service script.
+// runSystemTool is "bgprouter system ...": migrate and boot-check are run by the
+// service script, install by the operator on the installer's live system, and
+// image-layout by vm/mkimage.sh.
 func runSystemTool(args []string) error {
 	if len(args) < 1 {
-		return fmt.Errorf("usage: bgprouter system migrate|boot-check [config]")
+		return errors.New("usage: bgprouter system install [DISK] [--yes] | migrate | boot-check [config]")
 	}
 	switch args[0] {
+	case "install":
+		return runSystemInstall(args[1:], os.Stdin, os.Stdout)
+	case "image-layout":
+		return imageLayout(args[1:], os.Stdout)
 	case "migrate":
 		err := system.migrate()
 		if run, e := system.running(); err != nil && e == nil && system.defaultSlot() != run.Slot {

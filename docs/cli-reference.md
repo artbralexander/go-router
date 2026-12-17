@@ -24,6 +24,13 @@ interface names (see [valid interface names](configuration.md#valid-interface-na
 | `show startup-config` | Contents of startup configuration |
 | `show clock` | Display the system clock |
 
+The installer is not a router command. On the [installer ISO](vm.md#install-on-hardware),
+from the `linux` shell:
+
+| Shell command | Description |
+|---|---|
+| `bgprouter system install [DISK] [--yes]` | Write the router onto a disk; without `DISK`, list the disks and ask |
+
 ## Interfaces and layer 2
 
 | Command | Shows |

@@ -1,17 +1,18 @@
 #!/bin/sh
 # Runs inside a privileged alpine container (see vm/build.sh).
-# Inputs: /in/bgprouter (static binary), /in/config.json, /in/bgprouter.initd
-# Outputs: /out/bgprouter.raw, bgprouter.vhdx, bgprouter.qcow2, and the upgrade package
-# bgprouter.upg with its bgprouter.upg.sha256
+# Inputs: /in/bgprouter (static binary), /in/config.json, /in/bgprouter.initd, /in/iso
+# Outputs: /out/bgprouter.raw, bgprouter.vhdx, bgprouter.qcow2, the upgrade package
+# bgprouter.upg with its bgprouter.upg.sha256, and the installer bgprouter.iso
 #
 # Disk: a boot partition, which is also the router's flash:, and two system slots of
-# the same size, so that an upgrade never writes the running system.
+# the same size, so that an upgrade never writes the running system. The layout and
+# boot menu come from the router binary (bootdisk.go), as for installed disks.
 set -eu
 VERSION=${VERSION:-unknown}
 BOOT_MB=${BOOT_MB:-512}
 SLOT_MB=${SLOT_MB:-640}
 R=/rootfs
-apk add --no-cache e2fsprogs dosfstools mtools syslinux util-linux sfdisk qemu-img openssl >/dev/null
+apk add --no-cache e2fsprogs dosfstools mtools syslinux qemu-img openssl grub grub-efi xorriso squashfs-tools >/dev/null
 
 mkdir -p $R/etc/apk
 cp -r /etc/apk/keys $R/etc/apk/
@@ -20,7 +21,7 @@ echo "https://dl-cdn.alpinelinux.org/alpine/v3.21/community" >> $R/etc/apk/repos
 # linux-lts, not linux-virt: the virt kernel has no PPPoE. linux-firmware-none keeps out
 # the firmware blobs a virtual machine never loads.
 apk add --root $R --initdb --no-scripts alpine-base linux-lts linux-firmware-none mkinitfs openrc \
-  iproute2 iputils tcpdump nftables ppp-pppoe rp-pppoe ca-certificates-bundle e2fsprogs dosfstools openssh-server openssh-keygen syslinux ${EXTRA_PKGS:-} >/dev/null
+  iproute2 iputils tcpdump nftables ppp-pppoe rp-pppoe ca-certificates-bundle e2fsprogs dosfstools openssh-server openssh-keygen syslinux mtools ${EXTRA_PKGS:-} >/dev/null
 
 install -m 0755 /in/bgprouter $R/usr/local/bin/bgprouter
 install -m 0755 /in/routershell $R/usr/local/bin/routershell
@@ -69,8 +70,16 @@ sed -i '/ttyS0/d' $R/etc/inittab
 echo 'ttyS0::respawn:/sbin/getty -L 115200 ttyS0 vt100' >> $R/etc/inittab
 mkdir -p $R/etc/mkinitfs/features.d
 printf 'kernel/drivers/hv\nkernel/drivers/scsi/hv_storvsc.ko*\nkernel/drivers/scsi/scsi_transport_fc.ko*\n' > $R/etc/mkinitfs/features.d/hyperv.modules
-echo 'features="base ext4 scsi ata virtio hyperv"' > $R/etc/mkinitfs/mkinitfs.conf
+# every disk a router may be installed on: SATA/AHCI, NVMe, USB, eMMC, virtio, Hyper-V
+echo 'features="base ext4 scsi ata nvme usb mmc virtio hyperv cdrom"' > $R/etc/mkinitfs/mkinitfs.conf
+# the UEFI boot loader of the ISO, and of the disks "system install" writes
+mkdir -p $R/usr/share/bgprouter
+grub-mkstandalone -O x86_64-efi -o $R/usr/share/bgprouter/BOOTX64.EFI \
+  --modules="part_msdos part_gpt fat iso9660 linux normal configfile search search_fs_file regexp loadenv test echo" \
+  "boot/grub/grub.cfg=/in/iso/grub-stub.cfg"
 
+cp /in/iso/live-init $R/tmp/live-init
+chmod 755 $R/tmp/live-init
 for p in proc sys dev; do mount --bind /$p $R/$p; done
 cp /etc/resolv.conf $R/etc/resolv.conf
 chroot $R /bin/busybox sh -e <<'C'
@@ -80,7 +89,10 @@ for s in localmount hwdrivers modules sysctl hostname bootmisc syslog networking
 for s in bgprouter local; do rc-update add $s default; done
 K=$(ls /lib/modules | head -1)
 mkinitfs -o /boot/initramfs-lts $K
+mkinitfs -i /tmp/live-init -F "base ext4 scsi ata nvme usb mmc virtio hyperv cdrom squashfs" -o /tmp/initramfs-live $K
 C
+mv "${R:?}"/tmp/initramfs-live /tmp/live-initramfs
+rm "${R:?}"/tmp/live-init
 HASH=$(openssl passwd -6 bgprouter)
 sed -i "s|^root:[^:]*:|root:$HASH:|" $R/etc/shadow
 # root logs straight into the router CLI; user "linux" (uid 0) gets a Linux shell
@@ -90,45 +102,29 @@ echo 'linux:x:0:0:linux shell:/root:/bin/ash' >> $R/etc/passwd
 echo "linux:$HASH:19000:0:::::" >> $R/etc/shadow
 for p in dev sys proc; do umount $R/$p; done
 
-SLOT_SECTORS=$((SLOT_MB*2048))
-A_START=$((2048 + BOOT_MB*2048))
-B_START=$((A_START + SLOT_SECTORS))
-TOTAL=$(((B_START + SLOT_SECTORS)*512))
 IMG=/out/bgprouter.raw
-rm -f $IMG; truncate -s $TOTAL $IMG
-sfdisk $IMG >/dev/null <<S
-label: dos
-start=2048, size=$((BOOT_MB*2048)), type=c, bootable
-start=$A_START, size=$SLOT_SECTORS, type=83
-start=$B_START, size=$SLOT_SECTORS, type=83
-S
-mkfs.vfat -F32 --offset 2048 $IMG $((BOOT_MB*1024)) >/dev/null
+rm -f $IMG; mkdir -p /tmp/bootfiles
+layout=$(/in/bgprouter system image-layout $IMG /tmp/bootfiles $BOOT_MB $SLOT_MB)
+eval "$layout"
+BOOT_OFFSET=$((BOOT_START*512))
+mkfs.vfat -F32 --offset $BOOT_START $IMG $((BOOT_MB*1024)) >/dev/null
 
 cp $R/boot/vmlinuz-lts /tmp/vmlinuz
 cp $R/boot/initramfs-lts /tmp/initramfs
-rm -rf $R/boot/*
+rm -rf "${R:?}"/boot/*
 
-slot_label() {
-  cat <<S
-LABEL $1
-  LINUX /$1/vmlinuz
-  INITRD /$1/initramfs
-  APPEND root=/dev/sda$2 bgpslot=$1 rootfstype=ext4 modules=ext4,hv_storvsc,sd-mod panic=10 console=tty0 console=ttyS0,115200 quiet
-S
-}
-{ printf 'DEFAULT a\nONERROR a\nPROMPT 0\nTIMEOUT 10\n'; slot_label a 2; slot_label b 3; } > /tmp/syslinux.cfg
 echo "$VERSION" > /tmp/version
-mmd -i $IMG@@1M ::a ::b ::images
-mcopy -i $IMG@@1M /tmp/vmlinuz /tmp/initramfs /tmp/version ::a/
-mcopy -i $IMG@@1M /tmp/syslinux.cfg ::syslinux.cfg
-syslinux --offset 1048576 --install $IMG
+mmd -i $IMG@@$BOOT_OFFSET ::a ::b ::images
+mcopy -i $IMG@@$BOOT_OFFSET /tmp/vmlinuz /tmp/initramfs /tmp/version ::a/
+mcopy -i $IMG@@$BOOT_OFFSET /tmp/bootfiles/syslinux.cfg ::syslinux.cfg
+syslinux --offset $BOOT_OFFSET --install $IMG
 # the installer changes the boot sector but not FAT32's backup copy of it, which
 # fsck.vfat reports at every boot
-dd if=$IMG of=$IMG bs=512 skip=2048 seek=2054 count=1 conv=notrunc 2>/dev/null
+dd if=$IMG of=$IMG bs=512 skip=$BOOT_START seek=$((BOOT_START+6)) count=1 conv=notrunc 2>/dev/null
 dd if=/usr/share/syslinux/mbr.bin of=$IMG bs=440 count=1 conv=notrunc 2>/dev/null
 
 # the second slot stays empty until the first upgrade
-mke2fs -q -t ext4 -L bgp-a -d $R -E offset=$((A_START*512)) $IMG $((SLOT_MB*1024))k
+mke2fs -q -t ext4 -L bgp-a -d $R -E offset=$((A_START*512)) $IMG $((SLOT_SECTORS/2))k
 
 # the upgrade package: a tar whose first member describes the rest
 mkdir -p /tmp/pkg
@@ -137,11 +133,58 @@ tar -C $R -czf /tmp/pkg/rootfs.tar.gz .
 member() {
   printf '"%s":{"size":%s,"sha256":"%s"}' "$1" "$(stat -c %s /tmp/pkg/$1)" "$(sha256sum /tmp/pkg/$1 | cut -d' ' -f1)"
 }
-printf '{"format":1,"product":"bgprouter","version":"%s","files":{%s,%s,%s}}\n' \
+printf '{"format":1,"product":"bgprouter","version":"%s","features":["uuid-root"],"files":{%s,%s,%s}}\n' \
   "$VERSION" "$(member vmlinuz)" "$(member initramfs)" "$(member rootfs.tar.gz)" > /tmp/pkg/manifest.json
 tar -C /tmp/pkg -cf /out/bgprouter.upg manifest.json vmlinuz initramfs rootfs.tar.gz
 (cd /out && sha256sum bgprouter.upg > bgprouter.upg.sha256)
 
 qemu-img convert -f raw -O vhdx -o subformat=dynamic $IMG /out/bgprouter.vhdx
 qemu-img convert -f raw -O qcow2 -c $IMG /out/bgprouter.qcow2
+
+# ---------------------------------------------------------------- installer ISO
+# The live system is the same root file system, compressed, with the router not
+# started and a banner. It carries the upgrade package, which "system install"
+# writes to the disk.
+rm "${R:?}"/etc/runlevels/default/bgprouter
+: > $R/etc/fstab
+# either login gives a shell: there is no router running for the CLI to talk to
+sed -i 's|^\(root:.*\):/usr/local/bin/routershell$|\1:/bin/ash|' $R/etc/passwd
+cat > $R/etc/issue <<N
+
+  bgprouter $VERSION installer (live system). Nothing has been written to this machine.
+
+  Log in as "linux" (password "bgprouter") and run:
+
+      bgprouter system install
+
+N
+cat > $R/etc/motd <<'N'
+
+  Live system: the router is not running and changes are lost at reboot.
+  "bgprouter system install" writes it to a disk. A configuration saved in
+  /etc/bgprouter/config.json and passwords set with "passwd" are carried over.
+
+N
+ISO=/tmp/iso
+mkdir -p $ISO/live $ISO/isolinux $ISO/boot/grub
+cp /tmp/vmlinuz $ISO/live/vmlinuz
+cp /tmp/live-initramfs $ISO/live/initramfs
+cp /out/bgprouter.upg $ISO/bgprouter.upg
+id=$(echo "$VERSION" | tr ' ' '-')
+echo "$id" > $ISO/live/id
+mksquashfs $R $ISO/live/rootfs.squashfs -comp xz -noappend -quiet -no-progress
+sed "s|@ID@|$id|" /in/iso/isolinux.cfg > $ISO/isolinux/isolinux.cfg
+sed "s|@ID@|$id|" /in/iso/live.cfg > $ISO/boot/grub/live.cfg
+cp /usr/share/syslinux/isolinux.bin /usr/share/syslinux/ldlinux.c32 $ISO/isolinux/
+# the EFI system partition, seen by firmware as a partition of a USB stick and as
+# the El Torito UEFI image of a DVD
+EFI=$ISO/boot/grub/efi.img
+truncate -s $(( ($(stat -c %s $R/usr/share/bgprouter/BOOTX64.EFI) / 1048576 + 2) * 1048576 )) $EFI
+mkfs.vfat $EFI >/dev/null
+mmd -i $EFI ::EFI ::EFI/BOOT
+mcopy -i $EFI $R/usr/share/bgprouter/BOOTX64.EFI ::EFI/BOOT/BOOTX64.EFI
+xorriso -as mkisofs -quiet -o /out/bgprouter.iso -V BGPROUTER -J -r \
+  -isohybrid-mbr /usr/share/syslinux/isohdpfx.bin \
+  -c isolinux/boot.cat -b isolinux/isolinux.bin -no-emul-boot -boot-load-size 4 -boot-info-table \
+  -eltorito-alt-boot -e boot/grub/efi.img -no-emul-boot -isohybrid-gpt-basdat $ISO
 ls -l /out

@@ -1,0 +1,59 @@
+#!/bin/busybox sh
+# /init of the installer ISO (see vm/mkimage.sh). It finds the medium it booted
+# from, a CD/DVD or a USB stick, and starts the system in its squashfs image with
+# changes kept in RAM. No local disk is written: each candidate is only mounted
+# read-only, long enough to see whether it is the installer, and only as a file
+# system of the medium. (A read-only ext4 mount would still replay a journal.)
+/bin/busybox mkdir -p /proc /sys /dev /tmp /newroot /media/install /live/ro /live/rw /bin /sbin /usr/bin /usr/sbin
+/bin/busybox --install -s
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+mount -t proc -o noexec,nosuid,nodev proc /proc
+mount -t sysfs -o noexec,nosuid,nodev sysfs /sys
+mount -t devtmpfs -o exec,nosuid,mode=0755 devtmpfs /dev
+dmesg -n 1
+
+fail() {
+	echo "bgprouter live: $1"
+	echo "This shell is for finding out why; see docs/operations.md."
+	exec sh
+}
+
+for m in loop squashfs overlay isofs vfat nls_cp437 nls_iso8859_1 sd_mod sr_mod usb-storage uas \
+	xhci-pci ehci-pci ahci nvme virtio_pci virtio_blk virtio_scsi hv_vmbus hv_storvsc mmc_block sdhci-pci; do
+	modprobe -q "$m" 2>/dev/null
+done
+id=$(sed -n 's/.*bgpiso=\([^ ]*\).*/\1/p' /proc/cmdline)
+echo "bgprouter live: looking for the boot medium..."
+dev=
+tries=0
+while [ -z "$dev" ]; do
+	# drivers for whatever has appeared, USB devices a few seconds after their bus
+	find /sys/devices -name modalias -exec cat {} + 2>/dev/null | sort -u | xargs modprobe -a -q 2>/dev/null
+	for d in /dev/sr* /dev/sd* /dev/vd* /dev/nvme*n* /dev/mmcblk*; do
+		[ -b "$d" ] || continue
+		# vfat: a stick that a Windows tool rewrote as plain files
+		mount -t iso9660 -o ro "$d" /media/install 2>/dev/null ||
+			mount -t vfat -o ro "$d" /media/install 2>/dev/null || continue
+		if [ "$(cat /media/install/live/id 2>/dev/null)" = "$id" ]; then
+			dev=${d#/dev/}
+			break
+		fi
+		umount /media/install
+	done
+	[ -n "$dev" ] && break
+	tries=$((tries + 1))
+	[ $tries -lt 60 ] || fail "the boot medium was not found"
+	sleep 1
+done
+
+mount -t squashfs -o ro,loop /media/install/live/rootfs.squashfs /live/ro || fail "cannot mount rootfs.squashfs"
+mount -t tmpfs -o mode=0755,size=75% tmpfs /live/rw
+mkdir -p /live/rw/upper /live/rw/work
+mount -t overlay -o lowerdir=/live/ro,upperdir=/live/rw/upper,workdir=/live/rw/work overlay /newroot || fail "cannot set up the writable root"
+# tells "bgprouter system install" that it may run, and which disk to leave alone
+echo "$dev" > /newroot/etc/bgprouter-live
+mkdir -p /newroot/media/install
+mount --move /media/install /newroot/media/install
+mount --move /dev /newroot/dev
+umount /proc /sys
+exec switch_root /newroot /sbin/init

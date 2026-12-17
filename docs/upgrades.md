@@ -3,6 +3,9 @@
 The VM image can be upgraded from the CLI, from a web server or from a file on a USB stick
 or virtual DVD. The configuration, keys, leases and console passwords come along.
 
+It works on the VM images and on machines
+[installed from the ISO](vm.md#install-on-hardware).
+
 This works on routers installed from an image built by this version or later. An older VM
 has a single system partition and must be **reinstalled once**: save its configuration
 (`show running-config`), recreate the VM (`.\vm\make-vm.ps1 -Replace` on Hyper-V, which
@@ -11,7 +14,11 @@ erases the old disk) and paste the configuration back.
 ## How it works
 
 The disk holds a boot partition, which is also the router's `flash:`, and two system
-slots, `a` and `b`.
+slots, `a` and `b`. The VM images boot with syslinux. A disk installed from the ISO also
+has GRUB for UEFI: on a UEFI machine the one-time boot and the default are set for GRUB,
+on a BIOS machine for syslinux. Its boot menu names each slot by file system UUID, so
+`install` keeps a slot's UUID, and refuses an image older than the installer, which could
+not boot there.
 
 1. `install` writes the new image into the slot that is **not** running. The running
    system is not touched.
@@ -32,6 +39,9 @@ A machine that hangs without panicking must be power cycled; it then starts the 
 version, because the trial is used up.
 
 ## Get the image
+
+The installer itself is the shell command `bgprouter system install`, which runs only on
+the ISO's live system; see [Install on hardware](vm.md#install-on-hardware).
 
 `bash vm/build.sh` writes `vm/out/bgprouter.upg` and `bgprouter.upg.sha256` next to the
 disk images. Choose the version name with `VERSION=... bash vm/build.sh`.
