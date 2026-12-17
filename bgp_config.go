@@ -158,6 +158,9 @@ func (c *Config) validateBGP() error {
 		if !ok {
 			return fmt.Errorf("listen range %s: peer-group %q is not defined", lr.Prefix, lr.PeerGroup)
 		}
+		if g.TCPAO != nil {
+			return fmt.Errorf("TCP-AO requires a static peer")
+		}
 		if !g.hasRemoteAS() {
 			return fmt.Errorf("listen range %s: peer-group %s needs a remote-as", lr.Prefix, lr.PeerGroup)
 		}
@@ -199,6 +202,14 @@ func (bg *BGPConfig) checkPeerRole(w string, n NeighborConfig) error {
 }
 
 func checkNeighbor(w string, n NeighborConfig) error {
+	if k := n.TCPAO; k != nil {
+		if err := k.validate(); err != nil {
+			return fmt.Errorf("%s: %w", w, err)
+		}
+		if n.Password != "" || n.meshPeer() {
+			return fmt.Errorf("%s: TCP-AO cannot be combined with TCP MD5 or mesh", w)
+		}
+	}
 	if n.BFDMode != "" && n.BFDMode != "single-hop" && n.BFDMode != "multi-hop" {
 		return fmt.Errorf("%s: invalid BFD mode", w)
 	}

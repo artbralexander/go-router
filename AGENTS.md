@@ -327,6 +327,7 @@ which breaks TCP MD5 on kernels that have MPTCP.
 | [ios.go](ios.go), [ios_policy.go](ios_policy.go) | IOS grammar (one `cliNode` tree per configuration mode), `parseIOS`, `renderIOS`. |
 | [rib.go](rib.go) | `MainRIB`: per-protocol candidates, selection by distance, FIB sync, connected routes. One instance per VRF. |
 | [flowspec.go](flowspec.go), [flowspec_bpf.go](flowspec_bpf.go), [flowspec_linux.go](flowspec_linux.go) | FlowSpec SAFI 133, validation, tc classifier and attachment. |
+| [bgp_ao.go](bgp_ao.go), [bgp_ao_linux.go](bgp_ao_linux.go) | TCP-AO socket key layout, installation and verification. |
 | [bmp.go](bmp.go) | BMP v3 collector stream and pre-policy routing snapshots. |
 | [rpki.go](rpki.go) (RTR v1 and origin validation), [bgp.go](bgp.go), [bgp_rib.go](bgp_rib.go), [bgp_msg.go](bgp_msg.go) | BGP sessions and FSM; Loc-RIB, best path, export, Adj-RIB-In/Out; wire codec. |
 | [bgp_rtc.go](bgp_rtc.go), [bgp_rtc_test.go](bgp_rtc_test.go) | Route Target Constraints (RFC 4684), membership and VPN export filtering. |

@@ -219,6 +219,11 @@ func (b *BGP) Run(ctx context.Context) error {
 		ln.Close()
 	}()
 	for a, p := range b.peerMap() {
+		if k := p.cfg.TCPAO; k != nil {
+			if err := listenerAO(ln, a, k, false); err != nil {
+				b.log.Warn("TCP-AO listener key failed", "peer", a, "error", err)
+			}
+		}
 		if p.cfg.Password != "" {
 			if err := listenerMD5(ln, a, p.cfg.Password); err != nil {
 				b.log.Warn("tcp md5 key for incoming connections", "peer", a, "err", err)
@@ -569,7 +574,8 @@ func (p *Peer) run(ctx context.Context) {
 				device = "wg-ctl"
 				d.LocalAddr = &net.TCPAddr{IP: p.bgp.mesh.id.AsSlice()}
 			}
-			d.Control = bgpDialControl(device, p.addr, p.cfg.Password, ttl, minTTL)
+			d.SetMultipathTCP(false)
+			d.Control = bgpDialControl(device, p.addr, p.cfg.Password, ttl, minTTL, p.cfg.TCPAO)
 			var conn net.Conn
 			err := sourceErr // never fall back to another source address
 			if err == nil {
@@ -628,6 +634,13 @@ func (p *Peer) setState(s string) {
 }
 
 func (p *Peer) handleConn(conn net.Conn, outbound bool) {
+	if k := p.cfg.TCPAO; k != nil {
+		if err := checkAOConn(conn, k); err != nil {
+			conn.Close()
+			p.bgp.log.Warn("TCP-AO verification failed", "peer", p.addr, "error", err)
+			return
+		}
+	}
 	s := &session{
 		peer: p, conn: conn, outbound: outbound,
 		done: make(chan struct{}), qsig: make(chan struct{}, 1),

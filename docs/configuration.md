@@ -1647,3 +1647,15 @@ router bgp 65000
 ```
 
 Set `bmp_collector` to one IP:port or [IPv6]:port in BGP JSON. This is disabled by default. Changing the collector restarts BGP. Use a protected management network. BMP sends routes, including policy rejects, and peer OPEN messages in plaintext to the configured collector.
+
+## TCP Authentication Option
+
+```
+router bgp 65001
+ neighbor 192.0.2.2 remote-as 65002
+ neighbor 192.0.2.2 tcp-ao hmac-sha-1-96 5 7 example-only-key
+```
+
+Configure a static global neighbor on a Linux host with CONFIG_TCP_AO. The parameters are algorithm (`hmac-sha-1-96` or `aes-128-cmac-96`), send ID, receive ID and master key. IDs range from 0 to 255. Reverse the two IDs at the far end, use the same algorithm and a shared random key. Replace the example with a private value, 1 to 80 bytes without spaces. JSON uses `tcp_ao` with `algorithm`, `send_id`, `receive_id` and `key`. Treat running configuration and backups as secrets.
+
+AO is off by default. Do not combine AO with the MD5 password command. Listen ranges, VRF sessions and mesh peers cannot use this setting. Only one key is active per neighbor. Key replacement resets the session.

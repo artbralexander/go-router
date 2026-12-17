@@ -1299,6 +1299,20 @@ func buildIOSGrammar() map[string]*cliNode {
 				set(nb(func(n *NeighborConfig, _ []string) error { n.EBGPMultihop = 255; return nil })),
 			kw("ttl-security", "BGP ttl security check",
 				kw("hops", "Maximum number of hops", param("<1-254>", "Hop count").set(nb(func(n *NeighborConfig, t []string) error { n.TTLSecurity = atoi(t[4]); return nil })))),
+			kw("tcp-ao", "Authenticate the session with TCP-AO",
+				param("WORD", "hmac-sha-1-96 or aes-128-cmac-96",
+					param("<0-255>", "Send key ID", param("<0-255>", "Receive key ID", param("WORD", "Master key").set(nb(func(n *NeighborConfig, t []string) error {
+						send, e := strconv.ParseUint(t[4], 10, 8)
+						if e != nil {
+							return e
+						}
+						recv, e := strconv.ParseUint(t[5], 10, 8)
+						if e != nil {
+							return e
+						}
+						n.TCPAO = &TCPAOConfig{Algorithm: t[3], SendID: uint8(send), ReceiveID: uint8(recv), Key: t[6]}
+						return nil
+					})))))),
 			kw("flowspec-accept", "Trust discard rules within destination", param("WORD", "Destination prefix").set(nb(func(n *NeighborConfig, t []string) error { n.FlowAccept = appendUnique(n.FlowAccept, t[3]); return nil }))),
 			bfdNeighbor(),
 			kw("fall-over", "Session failover on peer failure", bfdNeighbor()),
@@ -3530,6 +3544,9 @@ func renderNeighborOptions(w func(int, string, ...any), n NeighborConfig) {
 			line += " profile " + n.BFDProfile
 		}
 		w(1, "neighbor %s %s", n.Address, line)
+	}
+	if k := n.TCPAO; k != nil {
+		w(1, "neighbor %s tcp-ao %s %d %d %s", n.Address, k.Algorithm, k.SendID, k.ReceiveID, k.Key)
 	}
 	if n.Password != "" {
 		w(1, "neighbor %s password %s", n.Address, n.Password)

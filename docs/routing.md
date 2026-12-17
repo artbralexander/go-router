@@ -481,3 +481,7 @@ Best-path changes wake a worker that compiles a complete eBPF classifier and rep
 ### BGP Monitoring Protocol
 
 The global BGP speaker opens an outbound BMP v3 connection (RFC 7854) for pre-policy monitoring. Initiation identifies the router. Peer Up includes both OPENs. Route Monitoring forwards received UPDATEs and Peer Down reports session loss. The router stores an additional pre-policy index by family, NLRI and path ID when monitoring is enabled. On reconnect it snapshots the current peers, sends their routes and End-of-RIB markers, then catches up on queued events. Private mesh peers are excluded. There is no post-policy feed, route mirroring or statistics stream.
+
+### TCP-AO
+
+The Linux kernel signs and verifies segments (RFC 5925 and RFC 5926). The daemon installs host-specific master keys on the listener and before active connect. It requests 96-bit MACs and disables multipath TCP. An AO peer must also pass a socket check on the established connection before the BGP OPEN. Unsupported operating systems, unsigned connections and failed AO key installation cannot silently fall back to an unauthenticated BGP session. AO provides authentication and integrity. It does not encrypt BGP traffic.

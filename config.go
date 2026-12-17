@@ -126,9 +126,10 @@ type AggregateConfig struct {
 }
 
 type NeighborConfig struct {
-	FlowAccept  []string `json:"flowspec_accept,omitempty"`
-	WGDiscovery []string `json:"wireguard_discovery,omitempty"`
-	WGOverlay   bool     `json:"transport_overlay,omitempty"`
+	TCPAO       *TCPAOConfig `json:"tcp_ao,omitempty"`
+	FlowAccept  []string     `json:"flowspec_accept,omitempty"`
+	WGDiscovery []string     `json:"wireguard_discovery,omitempty"`
+	WGOverlay   bool         `json:"transport_overlay,omitempty"`
 	// WGDirect marks an automatic session between two sites (wgmesh_direct.go). It is never
 	// configured, so it has no JSON or IOS form.
 	WGDirect  bool     `json:"-"`

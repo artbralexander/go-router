@@ -755,8 +755,12 @@ func applyTTLs(fd int, v6 bool, ttl, minTTL int) error {
 
 // bgpDialControl prepares an outgoing BGP socket: device binding for a VRF, the
 // MD5 key for the peer, and the TTL settings, all before connect.
-func bgpDialControl(vrf string, peer netip.Addr, password string, ttl, minTTL int) func(network, address string, c syscall.RawConn) error {
-	if vrf == "" && password == "" && ttl == 0 && minTTL == 0 {
+func bgpDialControl(vrf string, peer netip.Addr, password string, ttl, minTTL int, ao ...*TCPAOConfig) func(network, address string, c syscall.RawConn) error {
+	var k *TCPAOConfig
+	if len(ao) > 0 {
+		k = ao[0]
+	}
+	if k == nil && vrf == "" && password == "" && ttl == 0 && minTTL == 0 {
 		return nil
 	}
 	return func(network, _ string, c syscall.RawConn) error {
@@ -776,6 +780,11 @@ func bgpDialControl(vrf string, peer netip.Addr, password string, ttl, minTTL in
 					return
 				}
 				if serr = setsockoptBytes(f, syscall.IPPROTO_TCP, tcpMD5SigOpt, b); serr != nil {
+					return
+				}
+			}
+			if k != nil {
+				if serr = setTCPAO(f, peer, k, v6, false); serr != nil {
 					return
 				}
 			}

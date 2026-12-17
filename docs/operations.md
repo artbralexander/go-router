@@ -523,3 +523,11 @@ Reserve clsact ingress preference 49150 and handle 0x464c for this program. A no
 | Symptom | Check | Action |
 |---|---|---|
 | Collector keeps receiving full tables | Check BMP collector disconnected logs for a write timeout or full queue | Check collector throughput and the management path. A backlog of 4096 events triggers a fresh snapshot. The router retries after five seconds without resetting BGP. |
+
+### TCP-AO troubleshooting
+
+| Symptom | Check | Action |
+|---|---|---|
+| TCP-AO listener key failed, protocol unavailable, or connection timeouts | Verify Linux CONFIG_TCP_AO, algorithm support and reciprocal key IDs | Use a kernel built with AO. Check the far-end key, source address and both IDs. Authentication failure can look like silent TCP loss. |
+
+The stock Alpine VM kernel may omit AO. Verify kernel support before rollout. To require signed IPv4 and IPv6 sockets, wrong-key rejection, unsigned rejection and a live BGP route in tests, run `AO_KERNEL=1 go test -count=1 -run TCPAO .` on the target kernel. Without that variable the socket test can skip unsupported kernels.

@@ -76,11 +76,16 @@ func bfdListenControl(network, address string, c syscall.RawConn) error        {
 func bfdTTL([]byte) int                                                        { return -1 }
 func bfdControl(string) func(network, address string, c syscall.RawConn) error { return nil }
 
-func bgpDialControl(string, netip.Addr, string, int, int) func(network, address string, c syscall.RawConn) error {
+func bgpDialControl(_ string, _ netip.Addr, _ string, _ int, _ int, ao ...*TCPAOConfig) func(network, address string, c syscall.RawConn) error {
+	if len(ao) > 0 && ao[0] != nil {
+		return func(string, string, syscall.RawConn) error { return errNotLinux }
+	}
 	return nil
 }
-func listenerMD5(net.Listener, netip.Addr, string) error { return errNotLinux }
-func connTTLs(net.Conn, int, int) error                  { return nil }
+func listenerAO(net.Listener, netip.Addr, *TCPAOConfig, bool) error { return errNotLinux }
+func checkAOConn(net.Conn, *TCPAOConfig) error                      { return errNotLinux }
+func listenerMD5(net.Listener, netip.Addr, string) error            { return errNotLinux }
+func connTTLs(net.Conn, int, int) error                             { return nil }
 
 func openPIMSocket(*ifaceInfo) (pktConn, error)  { return nil, errNotLinux }
 func openIGMPSocket(*ifaceInfo) (pktConn, error) { return nil, errNotLinux }
