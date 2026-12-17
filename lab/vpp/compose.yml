@@ -1,0 +1,8 @@
+# Override for the parity run (lab/vpp/parity.sh): go-router on the VPP dataplane.
+services:
+  gorouter:
+    build:
+      context: .
+      dockerfile: lab/vpp/Dockerfile.gorouter
+    image: bgplab-gorouter-vpp
+    privileged: true

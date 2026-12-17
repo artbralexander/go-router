@@ -3,7 +3,10 @@
 # programming VPP itself over the binary API (no linux-nl, no lcp-sync), between a
 # host (namespace host1) and an FRR OSPF and OSPFv3 neighbour (namespace peer), with
 # two more ports in VRF red (hosts host3, host4), dual stack. All ports are AF_PACKET.
-# Prints PASS/FAIL.
+# Parity with the kernel dataplane: host5 sits behind k5, a kernel interface VPP
+# does not own (VPP hands its traffic to the kernel), host6 behind VLAN 100 of
+# vpp5, a port in kernel mode; static nexthop-vrf routes leak between the main
+# table and VRF red; BFD (UDP) with FRR. Prints PASS/FAIL.
 check() { n=$1; shift; if "$@" >/dev/null 2>&1; then echo "  PASS  $n"; else echo "  FAIL  $n"; fi; }
 wait_for() { s=$1 n=$2; shift 2; i=0; while [ $i -lt "$s" ]; do "$@" >/dev/null 2>&1 && break; sleep 1; i=$((i+1)); done; check "$n" "$@"; }
 no() { ! "$@"; }
@@ -40,6 +43,15 @@ ip netns exec peer ip addr add 10.99.0.1/32 dev lo
 ip netns exec peer ip -6 addr add 2001:db8:99::1/128 dev lo
 ip netns exec host4 ip addr add 10.97.0.1/32 dev lo
 ip netns exec host4 ip -6 addr add 2001:db8:97::1/128 dev lo
+# host5: behind a kernel interface (no VPP port)
+ip netns add host5
+ip link add k5 type veth peer name eth0 netns host5
+ip netns exec host5 sh -c 'ip link set lo up; ip addr add 10.95.0.10/24 dev eth0; ip -6 addr add 2001:db8:95::10/64 dev eth0 nodad; ip link set eth0 up; ip route add default via 10.95.0.1; ip -6 route add default via 2001:db8:95::1'
+# host6: VLAN 100 on vpp5, a port in kernel mode (its subinterface)
+ip netns add host6
+ip link add veth5 type veth peer name eth0 netns host6
+ip netns exec host6 sh -c 'ip link set lo up; ip link set eth0 up; ip link add link eth0 name eth0.100 type vlan id 100; ip addr add 10.96.0.10/24 dev eth0.100; ip link set eth0.100 up; ip route add default via 10.96.0.1'
+ip netns exec host6 ethtool -K eth0 tx off >/dev/null; ethtool -K veth5 tx off >/dev/null
 
 # the FRR neighbour: OSPF and OSPFv3, announcing its loopback and (for the churn
 # test) kernel routes
@@ -61,8 +73,9 @@ chown frr:frr /run/peer/frr.conf
 ip netns exec peer /usr/lib/frr/zebra -d -N peer -i /run/peer/zebra.pid --vty_socket /run/peer -z /run/peer/zserv.api -f /run/peer/frr.conf 2>/dev/null
 ip netns exec peer /usr/lib/frr/ospfd -d -N peer -i /run/peer/ospfd.pid --vty_socket /run/peer -z /run/peer/zserv.api -f /run/peer/frr.conf 2>/dev/null
 ip netns exec peer /usr/lib/frr/ospf6d -d -N peer -i /run/peer/ospf6d.pid --vty_socket /run/peer -z /run/peer/zserv.api -f /run/peer/frr.conf 2>/dev/null
+ip netns exec peer /usr/lib/frr/bfdd -d -N peer -i /run/peer/bfdd.pid --vty_socket /run/peer -z /run/peer/zserv.api 2>/dev/null
 # FRR 8.4 (Ubuntu 24.04) ignores "ipv6 ospf6 area" read from the file: set it live
-i=0; until vtysh --vty_socket /run/peer -c "configure terminal" -c "interface eth0" -c "ipv6 ospf6 area 0" >/dev/null 2>&1 || [ $i -ge 20 ]; do sleep 0.5; i=$((i+1)); done
+i=0; until vtysh --vty_socket /run/peer -c "configure terminal" -c "interface eth0" -c "ipv6 ospf6 area 0" -c "ip ospf bfd" >/dev/null 2>&1 || [ $i -ge 20 ]; do sleep 0.5; i=$((i+1)); done
 
 cat >/tmp/r.cfg <<CFG
 hostname vpplab
@@ -75,6 +88,7 @@ dataplane vpp
  port vpp2 af-packet veth2
  port vpp3 af-packet veth3
  port vpp4 af-packet veth4
+ port vpp5 af-packet veth5
 !
 interface vpp1
  ip address 10.91.1.1/24
@@ -86,6 +100,7 @@ interface vpp2
  ip address 10.91.2.1/24
  ipv6 address 2001:db8:91:2::1/64
  ip ospf 1 area 0
+ ip ospf bfd
  ipv6 ospf 1 area 0
 !
 interface vpp3
@@ -98,12 +113,25 @@ interface vpp4
  ip address 10.94.0.1/24
  ipv6 address 2001:db8:94::1/64
 !
+interface vpp5.100
+ encapsulation dot1q 100
+ ip address 10.96.0.1/24
+!
+interface k5
+ ip address 10.95.0.1/24
+ ipv6 address 2001:db8:95::1/64
+!
 router ospf 1
 !
 ipv6 router ospf 1
 !
 ip route vrf red 10.97.0.0 255.255.255.0 10.94.0.10
 ipv6 route vrf red 2001:db8:97::/64 2001:db8:94::10
+! route leaking: host4's subnet (VRF red) into the main table, host1's into red
+ip route 10.94.0.0 255.255.255.0 vpp4 nexthop-vrf red
+ip route vrf red 10.91.1.0 255.255.255.0 vpp1 nexthop-vrf default
+ipv6 route 2001:db8:94::/64 vpp4 nexthop-vrf red
+ipv6 route vrf red 2001:db8:91:1::/64 vpp1 nexthop-vrf default
 !
 end
 CFG
@@ -154,6 +182,27 @@ check "IPv6 VRF red: host3 reaches 2001:db8:97::1 behind host4" ip netns exec ho
 check "IPv6: VPP forwarded the VRF pings (host-veth4 tx +3)" [ $(( $(txc host-veth4) - before )) -ge 3 ]
 check "IPv6 VRFs are apart: host1 cannot reach host3" no ip netns exec host1 ping -6 -c 1 -W 1 2001:db8:93::10
 
+echo "== Route leaking (static nexthop-vrf) =="
+check "leaked route in VPP's main table, out of a VRF port" sh -c "$V show ip fib 10.94.0.0/24 | grep -q host-veth4"
+check "leaked route in VPP's table 1001, out of a main-table port" sh -c "$V show ip fib table 1001 10.91.1.0/24 | grep -q host-veth1"
+before=$(txc host-veth4)
+check "host1 (main) reaches host4 (VRF red)" ip netns exec host1 ping -c 10 -i 0.05 -W 2 10.94.0.10
+check "VPP forwarded the leaked traffic (host-veth4 tx +$(( $(txc host-veth4) - before )), at least 10)" [ $(( $(txc host-veth4) - before )) -ge 10 ]
+check "IPv6: host1 (main) reaches host4 (VRF red)" ip netns exec host1 ping -6 -c 3 -W 2 2001:db8:94::10
+check "only the leaked subnets: host1 still cannot reach host3" no ip netns exec host1 ping -c 1 -W 1 10.93.0.10
+
+echo "== Kernel fallback =="
+check "a kernel interface's subnet is in VPP, handed to the kernel" sh -c "$V show ip fib 10.95.0.0/24 | grep -q 169.254.255.254"
+check "host1 reaches host5 behind kernel interface k5" ip netns exec host1 ping -c 5 -i 0.1 -W 2 10.95.0.10
+check "IPv6: host1 reaches host5" ip netns exec host1 ping -6 -c 3 -W 2 2001:db8:95::10
+check "the kernel forwarded them (k5 tx)" sh -c '[ $(cat /sys/class/net/k5/statistics/tx_packets) -ge 5 ]'
+check "port vpp5 in kernel mode (its VLAN subinterface)" sh -c 'bgprouter cli -c "show dataplane" | grep "^vpp5" | grep -q "kernel (VLAN subinterface vpp5.100)"'
+check "vpp5 is cross-connected to its mirror in VPP" sh -c "$V show mode host-veth5 | grep -q 'l2 xconnect'"
+check "host1 reaches host6 on VLAN 100 of the kernel-mode port" ip netns exec host1 ping -c 5 -i 0.1 -W 2 10.96.0.10
+check "the router answers pings itself (ICMP punted to Linux)" ip netns exec host1 ping -c 2 -W 2 10.91.1.1
+wait_for 60 "BFD with FRR over a VPP port (UDP 3784 punted)" sh -c 'bgprouter cli -c "show bfd peers brief" | grep "10.91.2.10" | grep -qi up'
+check "show dataplane vpp fib counts the kernel's routes" sh -c 'bgprouter cli -c "show dataplane vpp fib" | grep -q "handed to the kernel: *[1-9]"'
+
 echo "== Route churn =="
 base=$(fib "Routes in VPP")
 for round in 1 2; do
@@ -186,7 +235,10 @@ wait_for 30 "IPv6 addresses back in VPP" sh -c "$V show interface address | grep
 wait_for 90 "OSPFv3 comes back" sh -c 'bgprouter cli -c "show ipv6 ospf neighbor" | grep -qi full'
 wait_for 60 "IPv6 forwarding comes back" ip netns exec host1 ping -6 -c 2 -W 2 2001:db8:99::1
 wait_for 30 "IPv6 VRF forwarding comes back" ip netns exec host3 ping -6 -c 2 -W 2 2001:db8:97::1
-check "routes in VPP match the RIB again" sh -c 'o=$(bgprouter cli -c "show dataplane vpp fib"); w=$(echo "$o" | sed -n "s/^ *through VPP ports: *\([0-9]*\).*/\1/p"); v=$(echo "$o" | sed -n "s/^ *Routes in VPP: *\([0-9]*\).*/\1/p"); [ "$w" = "$v" ]'
+check "routes in VPP match the RIB again" sh -c 'o=$(bgprouter cli -c "show dataplane vpp fib"); w=$(echo "$o" | sed -n "s/^ *forwarded by VPP: *\([0-9]*\).*/\1/p"); k=$(echo "$o" | sed -n "s/^ *handed to the kernel: *\([0-9]*\).*/\1/p"); v=$(echo "$o" | sed -n "s/^ *Routes in VPP: *\([0-9]*\).*/\1/p"); [ $((w + k)) = "$v" ]'
+wait_for 60 "kernel fallback comes back" ip netns exec host1 ping -c 2 -W 2 10.95.0.10
+wait_for 30 "kernel-mode port comes back" ip netns exec host1 ping -c 2 -W 2 10.96.0.10
+wait_for 30 "leaked route comes back" ip netns exec host1 ping -c 2 -W 2 10.94.0.10
 
 echo "== API against VPP 26.10 =="
 out=$(VPP_API_SOCK=/run/bgprouter/vpp/api.sock VPP_CLI_SOCK=/run/bgprouter/vpp/cli.sock VPP_LIVE_ROUTES=100000 \

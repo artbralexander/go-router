@@ -142,6 +142,15 @@ Describe what the feature does, when to use it, its defaults, and what can go wr
   enforces this. When you edit with Python on Windows, use `open(p, 'w', newline='')`: a
   CRLF shebang makes the container exit with "no such file or directory".
 - **Add unit tests with every feature.** The user asks for this explicitly.
+- **Every new feature must work on both dataplanes: the Linux kernel and VPP
+  (`dataplane vpp`, see [docs/vpp.md](docs/vpp.md)).** On VPP, forward in VPP where
+  VPP can: program it over the binary API ([vppapi_msg.go](vppapi_msg.go),
+  [vpp_fib.go](vpp_fib.go)). Where it cannot, hand the traffic to the kernel through
+  the fallback (a kernel-mode port or the door), and name the reason in
+  `vppPortModes` so that `show dataplane` shows it. A feature that only works on the
+  kernel dataplane is not finished. Test both: unit tests with the fake VPP API in
+  `vpp_fib_test.go`, and a check in `lab/vpp/inside.sh` (run with
+  `bash lab/vpp/verify.sh`) next to the kernel lab's check.
 
 ## Checks before you finish
 

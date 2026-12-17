@@ -1,0 +1,24 @@
+# go-router on the VPP dataplane, for the parity run of the main lab
+# (lab/vpp/parity.sh): the lab's router with every Docker interface handed to
+# VPP as an AF_PACKET port, mirrored into Linux under its own name.
+FROM golang:1.24-alpine AS build
+WORKDIR /src
+COPY go.mod ./
+COPY *.go ./
+COPY webui ./webui
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /bgprouter .
+
+FROM ubuntu:24.04
+ARG VPP_VERSION=26.10-release
+RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+      ca-certificates curl gpg iproute2 iputils-ping ethtool tcpdump nftables netcat-openbsd jq procps >/dev/null \
+ && mkdir -p /etc/apt/keyrings \
+ && curl -fsSL https://packagecloud.io/fdio/release/gpgkey | gpg --dearmor >/etc/apt/keyrings/fdio.gpg \
+ && echo "deb [signed-by=/etc/apt/keyrings/fdio.gpg] https://packagecloud.io/fdio/release/ubuntu/ noble main" >/etc/apt/sources.list.d/fdio.list \
+ && apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+      vpp=$VPP_VERSION vpp-plugin-core=$VPP_VERSION libvppinfra=$VPP_VERSION >/dev/null \
+ && rm -rf /var/lib/apt/lists/*
+COPY --from=build /bgprouter /usr/local/bin/bgprouter
+COPY lab/gorouter-start.sh /usr/local/bin/gorouter-start
+COPY lab/vpp/gorouter-vpp.sh /usr/local/bin/gorouter-vpp
+ENTRYPOINT ["sh", "/usr/local/bin/gorouter-vpp"]
