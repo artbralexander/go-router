@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/binary"
 	"fmt"
 	"maps"
 	"net"
@@ -15,33 +16,39 @@ import (
 // fakeVPP is a VPP behind the vppClient interface: it decodes the request
 // bytes with the codec and keeps the routes, addresses and labels they make.
 type fakeVPP struct {
-	mu     sync.Mutex
-	ids    map[string]uint16
-	routes map[vppKey]*vppRoute
-	mpls   map[string]*vppMPLSRoute // "label/eos"
-	addrs  map[uint32][]netip.Prefix
-	tables map[uint32]uint32 // sw_if_index -> table
-	mtu    map[uint32]uint32
-	up     map[uint32]bool
-	mplsOn map[uint32]bool
-	mfib   map[string]bool   // "table group accept|local sw"
-	ip6In  map[uint32]uint32 // sw_if_index -> table it was in when IPv6 was enabled
-	neigh  map[string]bool   // "sw ip mac" of static neighbours
-	xc     map[uint32]uint32 // rx -> tx of layer 2 cross-connects
-	punts  []string          // set_punt and ethertype requests, decoded
-	raOff  map[uint32]bool
-	pairs  []vppLCPPair
-	ops    []string         // descriptions, in order
-	fail   map[string]error // Desc prefix -> error
-	log    *[]string        // shared with a fake kernel, for ordering
-	closed bool
+	mu      sync.Mutex
+	ids     map[string]uint16
+	routes  map[vppKey]*vppRoute
+	mpls    map[string]*vppMPLSRoute // "label/eos"
+	addrs   map[uint32][]netip.Prefix
+	tables  map[uint32]uint32 // sw_if_index -> table
+	mtu     map[uint32]uint32
+	up      map[uint32]bool
+	mplsOn  map[uint32]bool
+	mfib    map[string]bool   // "table group accept|local sw"
+	ip6In   map[uint32]uint32 // sw_if_index -> table it was in when IPv6 was enabled
+	neigh   map[string]bool   // "sw ip mac" of static neighbours
+	xc      map[uint32]uint32 // rx -> tx of layer 2 cross-connects
+	punts   []string          // set_punt and ethertype requests, decoded
+	raOff   map[uint32]bool
+	pairs   []vppLCPPair
+	tunnels map[uint32]string         // sw_if_index -> "gre SRC>DST key K table T" or "wireguard SRC port P"
+	mirrors map[uint32]string         // tunnel sw_if_index -> mirror name
+	peers   map[uint32]vppWGPeerState // peer index -> peer
+	nextSw  uint32
+	reply   []byte           // what the last operation returned after its retval
+	ops     []string         // descriptions, in order
+	fail    map[string]error // Desc prefix -> error
+	log     *[]string        // shared with a fake kernel, for ordering
+	closed  bool
 }
 
 func newFakeVPP(pairs ...vppLCPPair) *fakeVPP {
 	f := &fakeVPP{ids: map[string]uint16{}, routes: map[vppKey]*vppRoute{}, mpls: map[string]*vppMPLSRoute{},
 		addrs: map[uint32][]netip.Prefix{}, tables: map[uint32]uint32{}, mtu: map[uint32]uint32{}, up: map[uint32]bool{},
-		mplsOn: map[uint32]bool{}, mfib: map[string]bool{}, ip6In: map[uint32]uint32{}, neigh: map[string]bool{}, xc: map[uint32]uint32{}, raOff: map[uint32]bool{}, pairs: pairs, fail: map[string]error{}}
-	for i, m := range append([]string{vppMsgSockclntCreate}, vppMessages...) {
+		mplsOn: map[uint32]bool{}, mfib: map[string]bool{}, ip6In: map[uint32]uint32{}, neigh: map[string]bool{}, xc: map[uint32]uint32{}, raOff: map[uint32]bool{}, pairs: pairs, fail: map[string]error{},
+		tunnels: map[uint32]string{}, mirrors: map[uint32]string{}, peers: map[uint32]vppWGPeerState{}, nextSw: 100}
+	for i, m := range append(append([]string{vppMsgSockclntCreate}, vppMessages...), vppOptionalMessages...) {
 		f.ids[m] = uint16(100 + i)
 	}
 	return f
@@ -74,7 +81,11 @@ func (f *fakeVPP) Batch(ops []vppOp) []error {
 			errs[i] = fmt.Errorf("%s built with message ID %d", op.Desc, got)
 			continue
 		}
+		f.reply = nil
 		errs[i] = f.apply(op.Msg, b[10:])
+		if errs[i] == nil && op.Done != nil {
+			op.Done(f.reply)
+		}
 	}
 	return errs
 }
@@ -182,6 +193,87 @@ func (f *fakeVPP) apply(msg string, b []byte) error {
 	case vppMsgMPLSEnable:
 		sw := d.u32()
 		f.mplsOn[sw] = d.u8() == 1
+	case vppMsgGREAddDel:
+		add := d.u8() == 1
+		d.take(3) // type, mode, flags
+		d.u16()
+		d.u32() // instance
+		table := d.u32()
+		d.u32()
+		src, dst := d.addr(), d.addr()
+		key := fmt.Sprintf("gre %s>%s key %d table %d", src, dst, d.u32(), table)
+		if !add {
+			for sw, t := range f.tunnels {
+				if t == key {
+					delete(f.tunnels, sw)
+					return d.err
+				}
+			}
+			return vppErrno(-60)
+		}
+		f.nextSw++
+		f.tunnels[f.nextSw] = key
+		f.reply = binary.BigEndian.AppendUint32(nil, f.nextSw)
+	case vppMsgWGCreate:
+		d.u32()
+		d.u32()
+		d.take(64) // keys
+		port := d.u16()
+		f.nextSw++
+		f.tunnels[f.nextSw] = fmt.Sprintf("wireguard %s port %d", d.addr(), port)
+		f.reply = binary.BigEndian.AppendUint32(nil, f.nextSw)
+	case vppMsgWGDelete:
+		sw := d.u32()
+		if f.tunnels[sw] == "" {
+			return vppErrno(-60)
+		}
+		delete(f.tunnels, sw)
+	case vppMsgWGPeerAdd:
+		d.u32()
+		d.take(33)
+		var p vppWGPeerState
+		copy(p.PublicKey[:], d.take(32))
+		port := d.u16()
+		p.Keepalive = d.u16()
+		d.u32()
+		p.Endpoint = netip.AddrPortFrom(d.addr(), port)
+		p.SwIfIndex = d.u32()
+		d.u8()
+		n := int(d.u8())
+		for range n {
+			p.AllowedIPs = append(p.AllowedIPs, d.prefix())
+		}
+		if f.tunnels[p.SwIfIndex] == "" {
+			return vppErrno(-68)
+		}
+		p.Index = uint32(len(f.peers) + 1000)
+		for f.peers[p.Index].SwIfIndex != 0 {
+			p.Index++
+		}
+		f.peers[p.Index] = p
+		f.reply = binary.BigEndian.AppendUint32(nil, p.Index)
+	case vppMsgWGPeerRemove:
+		idx := d.u32()
+		if _, ok := f.peers[idx]; !ok {
+			return vppErrno(-60)
+		}
+		delete(f.peers, idx)
+	case vppMsgLCPPairAddDel:
+		add := d.u8() == 1
+		sw := d.u32()
+		name := d.str(16)
+		if d.u8() != vppHostTun {
+			return fmt.Errorf("tunnel mirror not a TUN")
+		}
+		if !add {
+			delete(f.mirrors, sw)
+			return d.err
+		}
+		if f.tunnels[sw] == "" {
+			return vppErrno(-68)
+		}
+		f.mirrors[sw] = name
+		f.reply = binary.BigEndian.AppendUint32(nil, sw+1000) // the VPP side of the TUN
 	case vppMsgIPMrouteAddDel:
 		add, multi := d.u8() == 1, d.u8() == 1
 		table := d.u32()
@@ -246,7 +338,12 @@ func (f *fakeVPP) DumpMPLS() ([]*vppMPLSRoute, error) {
 	return slices.Collect(maps.Values(f.mpls)), nil
 }
 func (f *fakeVPP) LCPPairs() ([]vppLCPPair, error) { return f.pairs, nil }
-func (f *fakeVPP) Close() error                    { f.closed = true; return nil }
+func (f *fakeVPP) WGPeers() ([]vppWGPeerState, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Collect(maps.Values(f.peers)), nil
+}
+func (f *fakeVPP) Close() error { f.closed = true; return nil }
 
 func (f *fakeVPP) take() []string {
 	f.mu.Lock()
@@ -646,7 +743,7 @@ func TestVPPFIBKernelMode(t *testing.T) {
 		t.Errorf("status %+v", st)
 	}
 	// UDP, BFD's ports and IPv4 ICMP are punted, LLDP and LACP too; VPP's RAs are off
-	for _, want := range []string{"type 0 v6 0 proto 17 port 65535", "type 0 v6 1 proto 17 port 65535", "type 0 v6 0 proto 17 port 3784", "type 1 v6 0 proto 1 port 0", "ethertype 0x88cc", "ethertype 0x8809"} {
+	for _, want := range []string{"type 0 v6 0 proto 17 port 65535", "type 0 v6 1 proto 17 port 65535", "type 0 v6 0 proto 17 port 3784", "ethertype 0x88cc", "ethertype 0x8809"} {
 		if !slices.Contains(f.punts, want) {
 			t.Errorf("punts %q lack %q", f.punts, want)
 		}

@@ -31,6 +31,9 @@ func (c *cliCtx) showWireGuard(iface string) error {
 			continue
 		}
 		fmt.Fprintf(c.out, "  public key: %s\n  listening port: %d\n", d.PublicKey, d.ListenPort)
+		if d.Dataplane == "vpp" {
+			fmt.Fprintln(c.out, "  forwarded by VPP")
+		}
 		for _, p := range d.Peers {
 			name := p.Name
 			if name == "" {
@@ -48,7 +51,16 @@ func (c *cliCtx) showWireGuard(iface string) error {
 				allowed = "(none)"
 			}
 			fmt.Fprintf(c.out, "\n  peer: %s\n    public key: %s\n    endpoint: %s\n    allowed ips: %s\n", name, p.PublicKey, endpoint, allowed)
-			fmt.Fprintf(c.out, "    latest handshake: %s\n    transfer: %d bytes received, %d bytes sent\n", handshake, p.RxBytes, p.TxBytes)
+			if p.Established != nil {
+				// VPP reports whether the session is up, not when or how much
+				state := "not established"
+				if *p.Established {
+					state = "established"
+				}
+				fmt.Fprintf(c.out, "    session: %s\n", state)
+			} else {
+				fmt.Fprintf(c.out, "    latest handshake: %s\n    transfer: %d bytes received, %d bytes sent\n", handshake, p.RxBytes, p.TxBytes)
+			}
 			if p.Keepalive != 0 {
 				fmt.Fprintf(c.out, "    persistent keepalive: every %ds\n", p.Keepalive)
 			}

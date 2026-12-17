@@ -10,6 +10,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 )
@@ -20,6 +21,7 @@ type wgIfStatus struct {
 	ListenPort int              `json:"listen_port,omitempty"`
 	Problem    string           `json:"problem,omitempty"`
 	Peers      []wgIfPeerStatus `json:"peers,omitempty"`
+	Dataplane  string           `json:"dataplane,omitempty"` // "vpp": VPP carries it
 }
 
 type wgIfPeerStatus struct {
@@ -31,6 +33,8 @@ type wgIfPeerStatus struct {
 	LastHandshake time.Time `json:"last_handshake"`
 	RxBytes       uint64    `json:"rx_bytes"`
 	TxBytes       uint64    `json:"tx_bytes"`
+	// Established: VPP's view of the session, which has no handshake times
+	Established *bool `json:"established,omitempty"`
 }
 
 // wireGuardStatus joins the configured interfaces with what the kernel reports.
@@ -98,7 +102,18 @@ func (r *Router) registerWireGuard(mux *http.ServeMux) {
 		_ = json.NewEncoder(w).Encode(v)
 	}
 	mux.HandleFunc("/api/wireguard", func(w http.ResponseWriter, _ *http.Request) {
-		js(w, wireGuardStatus(r.config(), func() (wgDataplane, error) { return newWGKernelAs(wgIfAlias) }))
+		c := r.config()
+		st := wireGuardStatus(c, func() (wgDataplane, error) { return newWGKernelAs(wgIfAlias) })
+		if c.VPP != nil {
+			modes := vppTunnelModes(c)
+			for i, s := range st {
+				ic := c.Interfaces[slices.IndexFunc(c.Interfaces, func(ic InterfaceConf) bool { return ic.Name == s.Interface })]
+				if m, ok := modes[ic.Name]; ok && m == "" {
+					st[i] = r.vppdp.wgStatus(ic)
+				}
+			}
+		}
+		js(w, st)
 	})
 	mux.HandleFunc("GET /api/wireguard/keys", func(w http.ResponseWriter, _ *http.Request) {
 		js(w, wireGuardKeys(keyStoreFor(r.cfgPath)))

@@ -169,7 +169,10 @@ func (r *Router) units(old, target *Config) []*unit {
 			if c.VPP == nil {
 				return nil
 			}
-			return c.VPP
+			return struct {
+				V *VPPConfig
+				P []string
+			}{c.VPP, vppPlugins(c)}
 		},
 		start: r.startVPPUnit})
 
@@ -259,11 +262,15 @@ func (r *Router) units(old, target *Config) []*unit {
 			}
 			return &c.Interfaces[i]
 		}
-		add(&unit{name: uname, class: classResource, deps: vrfDevices,
+		add(&unit{name: uname, class: classResource, deps: append(slices.Clone(vrfDevices), "vpp"),
 			spec: func(c *Config) any {
 				ic := find(c)
 				if ic == nil {
 					return nil
+				}
+				if c.VPP != nil && vppTunnelModes(c)[name] == "" {
+					// VPP carries it: what it gets, MTU included
+					return struct{ VPP *vppTunnel }{vppGRETunnel(c, *ic, func(vrf string) uint32 { return r.vrfTable(c, vrf) })}
 				}
 				g := *ic.GRE
 				if g.MTU == 0 {
@@ -277,6 +284,15 @@ func (r *Router) units(old, target *Config) []*unit {
 			},
 			start: func(c *Config) error {
 				ic := find(c)
+				if c.VPP != nil && vppTunnelModes(c)[name] == "" {
+					t := vppGRETunnel(c, *ic, func(vrf string) uint32 { return r.vrfTable(c, vrf) })
+					if err := r.vppdp.setTunnel(name, t); err != nil {
+						_ = r.vppdp.setTunnel(name, nil)
+						return fmt.Errorf("GRE: %w", err)
+					}
+					r.onStop(uname, func() { _ = r.vppdp.setTunnel(name, nil) })
+					return nil
+				}
 				g := *ic.GRE
 				if g.MTU == 0 {
 					g.MTU = ic.MTU
@@ -299,30 +315,71 @@ func (r *Router) units(old, target *Config) []*unit {
 			}})
 	}
 
-	wireguardUnit := &unit{name: "wireguard", class: classResource,
+	wireguardUnit := &unit{name: "wireguard", class: classResource, deps: []string{"vpp"},
 		spec: func(c *Config) any {
 			type wg struct {
 				Name string
 				MTU  int
 				W    any
+				Mode string // "kernel", or "vpp SOURCE"
 			}
 			var out []wg
+			modes := vppTunnelModes(c)
 			for _, ic := range c.Interfaces {
 				if ic.WireGuard != nil {
-					out = append(out, wg{ic.Name, ic.MTU, ic.WireGuard})
+					mode := "kernel"
+					if m, ok := modes[ic.Name]; ok && m == "" {
+						src, _ := vppWGSource(c, ic.WireGuard)
+						mode = "vpp " + src.String()
+					}
+					out = append(out, wg{ic.Name, ic.MTU, ic.WireGuard, mode})
 				}
 			}
 			return out
 		}}
 	wireguardUnit.start = func(c *Config) error {
-		// devices are created or updated in place, and ones no longer configured removed
-		stop, err := startWireGuard(c.Interfaces, keyStoreFor(r.cfgPath), execRunner,
+		keys := keyStoreFor(r.cfgPath)
+		modes := vppTunnelModes(c)
+		inVPP := func(ic InterfaceConf) bool {
+			m, ok := modes[ic.Name]
+			return ic.WireGuard != nil && c.VPP != nil && ok && m == ""
+		}
+		// VPP's that are no longer VPP's go first, so that the kernel can take the name
+		for _, n := range r.vppdp.tunnelNames("wireguard") {
+			if !slices.ContainsFunc(c.Interfaces, func(ic InterfaceConf) bool { return ic.Name == n && inVPP(ic) }) {
+				_ = r.vppdp.setTunnel(n, nil)
+			}
+		}
+		// the kernel's: created or updated in place, and ones no longer configured
+		// removed (those VPP now carries included)
+		kernel := slices.DeleteFunc(slices.Clone(c.Interfaces), inVPP)
+		stop, err := startWireGuard(kernel, keys, execRunner,
 			func() (wgDataplane, error) { return newWGKernelAs(wgIfAlias) }, restarting.Load)
 		if err != nil {
 			return fmt.Errorf("WireGuard: %w", err)
 		}
+		for _, ic := range c.Interfaces {
+			if !inVPP(ic) {
+				continue
+			}
+			t, err := vppWGTunnel(c, ic, keys)
+			if err != nil {
+				slog.Warn("WireGuard interface left out", "if", ic.Name, "err", err)
+				continue
+			}
+			if err := r.vppdp.setTunnel(ic.Name, t); err != nil {
+				return fmt.Errorf("WireGuard: %w", err)
+			}
+		}
 		delete(r.st.stops, "wireguard")
-		r.onStop("wireguard", stop)
+		r.onStop("wireguard", func() {
+			stop()
+			if !restarting.Load() {
+				for _, n := range r.vppdp.tunnelNames("wireguard") {
+					_ = r.vppdp.setTunnel(n, nil)
+				}
+			}
+		})
 		return nil
 	}
 	same(wireguardUnit)

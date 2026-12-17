@@ -21,6 +21,9 @@ type vppOp struct {
 	Msg   string
 	Reply string
 	Build func(id uint16, client, ctx uint32) []byte
+	// Done, if set, gets the reply after its return value when the operation
+	// succeeded: the sw_if_index of a created interface, a peer's index.
+	Done func(rest []byte)
 }
 
 // vppClient is what the dataplane needs from VPP (faked in tests).
@@ -30,6 +33,7 @@ type vppClient interface {
 	DumpRoutes(table uint32, v6 bool) ([]*vppRoute, error)
 	DumpMPLS() ([]*vppMPLSRoute, error)
 	LCPPairs() ([]vppLCPPair, error)
+	WGPeers() ([]vppWGPeerState, error)
 	Close() error
 }
 
@@ -113,6 +117,11 @@ func (a *vppAPI) window(ops []vppOp, errs []error) error {
 	defer a.conn.SetDeadline(time.Time{})
 	ctxs := make([]uint32, len(ops))
 	for i, op := range ops {
+		if a.ids[op.Msg] == 0 || a.ids[op.Reply] == 0 {
+			// a plugin VPP did not load: never sent, so no reply to wait for
+			errs[i] = fmt.Errorf("VPP lacks message %s (its plugin is not loaded)", op.Msg)
+			continue
+		}
 		ctxs[i] = a.next()
 		if err := vppWriteFrame(a.w, op.Build(a.ids[op.Msg], a.client, ctxs[i])); err != nil {
 			return err
@@ -122,6 +131,9 @@ func (a *vppAPI) window(ops []vppOp, errs []error) error {
 		return err
 	}
 	for i, op := range ops {
+		if ctxs[i] == 0 {
+			continue
+		}
 		msg, err := vppReadFrame(a.r)
 		if err != nil {
 			return err
@@ -134,6 +146,9 @@ func (a *vppAPI) window(ops []vppOp, errs []error) error {
 			return fmt.Errorf("vpp api: %s: unexpected reply (message %d, context %d)", op.Desc, id, ctx)
 		}
 		errs[i] = vppRetval(rest)
+		if errs[i] == nil && op.Done != nil {
+			op.Done(rest[4:])
+		}
 	}
 	return nil
 }
@@ -226,6 +241,24 @@ func (a *vppAPI) LCPPairs() ([]vppLCPPair, error) {
 	a.mu.Unlock()
 	err := a.dump(msg, vppMsgLCPPairDetails, func(rest []byte) error {
 		p, err := vppParseLCPPairDetails(rest)
+		if err == nil {
+			out = append(out, p)
+		}
+		return err
+	})
+	return out, err
+}
+
+func (a *vppAPI) WGPeers() ([]vppWGPeerState, error) {
+	if a.ids[vppMsgWGPeersDump] == 0 {
+		return nil, fmt.Errorf("VPP has no wireguard plugin loaded")
+	}
+	var out []vppWGPeerState
+	a.mu.Lock()
+	msg := vppWGPeersDumpMsg(a.ids[vppMsgWGPeersDump], a.client, a.next())
+	a.mu.Unlock()
+	err := a.dump(msg, vppMsgWGPeersDetails, func(rest []byte) error {
+		p, err := vppParseWGPeer(rest)
 		if err == nil {
 			out = append(out, p)
 		}

@@ -62,6 +62,19 @@ func (c *cliCtx) showDataplane() error {
 		}
 		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", p.Name, p.Driver, p.Device, p.VPPName, mirror, table, fwd, note)
 	}
+	if err := w.Flush(); err != nil || len(st.Tunnels) == 0 {
+		return err
+	}
+	fmt.Fprintln(c.out)
+	w = c.tab()
+	fmt.Fprintln(w, "Tunnel\tKind\tForwarding\tVPP interface")
+	for _, t := range st.Tunnels {
+		fwd, sw := "VPP", t.VPP
+		if t.Kernel != "" {
+			fwd, sw = "kernel ("+t.Kernel+")", "-"
+		}
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", t.Name, t.Kind, fwd, sw)
+	}
 	return w.Flush()
 }
 

@@ -6,7 +6,9 @@
 # Parity with the kernel dataplane: host5 sits behind k5, a kernel interface VPP
 # does not own (VPP hands its traffic to the kernel), host6 behind VLAN 100 of
 # vpp5, a port in kernel mode; static nexthop-vrf routes leak between the main
-# table and VRF red; BFD (UDP) with FRR. Prints PASS/FAIL.
+# table and VRF red; BFD (UDP) with FRR. A GRE tunnel (with OSPF across it) and
+# a WireGuard tunnel to kernel tunnels in the peer's namespace, both carried by
+# VPP. Prints PASS/FAIL.
 check() { n=$1; shift; if "$@" >/dev/null 2>&1; then echo "  PASS  $n"; else echo "  FAIL  $n"; fi; }
 wait_for() { s=$1 n=$2; shift 2; i=0; while [ $i -lt "$s" ]; do "$@" >/dev/null 2>&1 && break; sleep 1; i=$((i+1)); done; check "$n" "$@"; }
 no() { ! "$@"; }
@@ -42,10 +44,21 @@ mk host4 4 10.94.0.10/24 10.94.0.1 2001:db8:94::10/64 2001:db8:94::1
 ip netns exec peer ip addr add 10.99.0.1/32 dev lo
 ip netns exec peer ip -6 addr add 2001:db8:99::1/128 dev lo
 ip netns exec host4 ip addr add 10.97.0.1/32 dev lo
+# tunnels to the peer: host1's .11 is reached back through GRE, .12 through
+# WireGuard, so that VPP decapsulates on the way back too
+ip netns exec host1 ip addr add 10.91.1.11/24 dev eth0
+ip netns exec host1 ip addr add 10.91.1.12/24 dev eth0
+ip netns exec peer sh -c 'ip tunnel add gre1 mode gre local 10.91.2.10 remote 10.91.2.1 key 42 && ip addr add 10.110.0.2/30 dev gre1 && ip link set gre1 up && ip addr add 10.202.0.1/32 dev lo && ip route add 10.91.1.11/32 via 10.110.0.1 dev gre1'
+mkdir -p /tmp/keys && chmod 700 /tmp/keys
+wg genkey >/tmp/peer.key; rkey=$(wg genkey)
+printf 'bgprouter-key v1\nkind: wireguard\ndata: %s\n' "$rkey" >/tmp/keys/LAB; chmod 600 /tmp/keys/LAB
+peerpub=$(wg pubkey </tmp/peer.key); rpub=$(echo "$rkey" | wg pubkey)
+ip netns exec peer sh -c "ip link add wgp type wireguard && wg set wgp private-key /tmp/peer.key listen-port 51820 peer $rpub endpoint 10.91.2.1:51820 allowed-ips 10.100.0.1/32,10.91.1.12/32 && ip addr add 10.100.0.2/24 dev wgp && ip link set wgp up && ip addr add 10.201.0.1/32 dev lo && ip route add 10.91.1.12/32 dev wgp"
 ip netns exec host4 ip -6 addr add 2001:db8:97::1/128 dev lo
 # host5: behind a kernel interface (no VPP port)
 ip netns add host5
 ip link add k5 type veth peer name eth0 netns host5
+ip link set k5 up
 ip netns exec host5 sh -c 'ip link set lo up; ip addr add 10.95.0.10/24 dev eth0; ip -6 addr add 2001:db8:95::10/64 dev eth0 nodad; ip link set eth0 up; ip route add default via 10.95.0.1; ip -6 route add default via 2001:db8:95::1'
 # host6: VLAN 100 on vpp5, a port in kernel mode (its subinterface)
 ip netns add host6
@@ -75,7 +88,8 @@ ip netns exec peer /usr/lib/frr/ospfd -d -N peer -i /run/peer/ospfd.pid --vty_so
 ip netns exec peer /usr/lib/frr/ospf6d -d -N peer -i /run/peer/ospf6d.pid --vty_socket /run/peer -z /run/peer/zserv.api -f /run/peer/frr.conf 2>/dev/null
 ip netns exec peer /usr/lib/frr/bfdd -d -N peer -i /run/peer/bfdd.pid --vty_socket /run/peer -z /run/peer/zserv.api 2>/dev/null
 # FRR 8.4 (Ubuntu 24.04) ignores "ipv6 ospf6 area" read from the file: set it live
-i=0; until vtysh --vty_socket /run/peer -c "configure terminal" -c "interface eth0" -c "ipv6 ospf6 area 0" -c "ip ospf bfd" >/dev/null 2>&1 || [ $i -ge 20 ]; do sleep 0.5; i=$((i+1)); done
+i=0; until vtysh --vty_socket /run/peer -c "configure terminal" -c "interface eth0" -c "ipv6 ospf6 area 0" -c "ip ospf bfd" \
+  -c "interface gre1" -c "ip ospf network point-to-point" -c "ip ospf cost 1000" -c "router ospf" -c "network 10.110.0.0/30 area 0" >/dev/null 2>&1 || [ $i -ge 20 ]; do sleep 0.5; i=$((i+1)); done
 
 cat >/tmp/r.cfg <<CFG
 hostname vpplab
@@ -121,6 +135,26 @@ interface k5
  ip address 10.95.0.1/24
  ipv6 address 2001:db8:95::1/64
 !
+interface Tunnel1
+ tunnel source vpp2
+ tunnel destination 10.91.2.10
+ tunnel key 42
+ ip address 10.110.0.1/30
+ ip ospf 1 area 0
+ ip ospf network point-to-point
+ ip ospf cost 1000
+!
+interface wg0
+ ip address 10.100.0.1/24
+ wireguard private-key LAB
+ wireguard listen-port 51820
+ wireguard peer far
+  public-key $peerpub
+  allowed-ips 10.100.0.2/32
+  allowed-ips 10.201.0.0/24
+  endpoint 10.91.2.10 port 51820
+  persistent-keepalive 5
+!
 router ospf 1
 !
 ipv6 router ospf 1
@@ -132,6 +166,8 @@ ip route 10.94.0.0 255.255.255.0 vpp4 nexthop-vrf red
 ip route vrf red 10.91.1.0 255.255.255.0 vpp1 nexthop-vrf default
 ipv6 route 2001:db8:94::/64 vpp4 nexthop-vrf red
 ipv6 route vrf red 2001:db8:91:1::/64 vpp1 nexthop-vrf default
+ip route 10.202.0.0 255.255.255.0 10.110.0.2
+ip route 10.201.0.0 255.255.255.0 wg0
 !
 end
 CFG
@@ -199,8 +235,22 @@ check "the kernel forwarded them (k5 tx)" sh -c '[ $(cat /sys/class/net/k5/stati
 check "port vpp5 in kernel mode (its VLAN subinterface)" sh -c 'bgprouter cli -c "show dataplane" | grep "^vpp5" | grep -q "kernel (VLAN subinterface vpp5.100)"'
 check "vpp5 is cross-connected to its mirror in VPP" sh -c "$V show mode host-veth5 | grep -q 'l2 xconnect'"
 check "host1 reaches host6 on VLAN 100 of the kernel-mode port" ip netns exec host1 ping -c 5 -i 0.1 -W 2 10.96.0.10
-check "the router answers pings itself (ICMP punted to Linux)" ip netns exec host1 ping -c 2 -W 2 10.91.1.1
+check "the router answers pings to its addresses (VPP answers ICMP echo)" ip netns exec host1 ping -c 2 -W 2 10.91.1.1
 wait_for 60 "BFD with FRR over a VPP port (UDP 3784 punted)" sh -c 'bgprouter cli -c "show bfd peers brief" | grep "10.91.2.10" | grep -qi up'
+echo "== Tunnels in VPP =="
+check "the GRE tunnel is VPP's (key 42)" sh -c "$V show gre tunnel | grep -q 'dst 10.91.2.10'"
+check "its mirror Tunnel1 is a TUN in Linux" sh -c 'ip -d link show Tunnel1 | grep -q tun'
+wait_for 60 "OSPF across the GRE tunnel (multicast decapsulated and punted)" sh -c 'bgprouter cli -c "show ip ospf neighbor" | grep Tunnel1 | grep -qi full'
+before=$(txc gre0)
+check "host1 reaches the peer through GRE, both ways" ip netns exec host1 ping -I 10.91.1.11 -c 5 -i 0.1 -W 2 10.202.0.1
+check "VPP encapsulated it (gre0 tx +$(( $(txc gre0) - before )))" [ $(( $(txc gre0) - before )) -ge 5 ]
+wait_for 30 "WireGuard handshake between VPP and the kernel" sh -c 'ip netns exec peer wg show wgp latest-handshakes | awk "{exit !(\$2 > 0)}"'
+check "show wireguard: forwarded by VPP, established" sh -c 'o=$(bgprouter cli -c "show wireguard"); echo "$o" | grep -q "forwarded by VPP" && echo "$o" | grep -q "session: established"'
+before=$(txc wg0)
+check "host1 reaches the peer through WireGuard, both ways" ip netns exec host1 ping -I 10.91.1.12 -c 5 -i 0.1 -W 2 10.201.0.1
+check "VPP encrypted it (wg0 tx +$(( $(txc wg0) - before )))" [ $(( $(txc wg0) - before )) -ge 5 ]
+check "the peer received it encrypted" sh -c 'ip netns exec peer wg show wgp transfer | awk "{exit !(\$2 > 0)}"'
+check "show dataplane lists the tunnels" sh -c 'o=$(bgprouter cli -c "show dataplane"); echo "$o" | grep Tunnel1 | grep -q VPP && echo "$o" | grep wg0 | grep -q VPP'
 check "show dataplane vpp fib counts the kernel's routes" sh -c 'bgprouter cli -c "show dataplane vpp fib" | grep -q "handed to the kernel: *[1-9]"'
 
 echo "== Route churn =="
@@ -239,6 +289,8 @@ check "routes in VPP match the RIB again" sh -c 'o=$(bgprouter cli -c "show data
 wait_for 60 "kernel fallback comes back" ip netns exec host1 ping -c 2 -W 2 10.95.0.10
 wait_for 30 "kernel-mode port comes back" ip netns exec host1 ping -c 2 -W 2 10.96.0.10
 wait_for 30 "leaked route comes back" ip netns exec host1 ping -c 2 -W 2 10.94.0.10
+wait_for 60 "GRE tunnel comes back" ip netns exec host1 ping -I 10.91.1.11 -c 2 -W 2 10.202.0.1
+wait_for 60 "WireGuard tunnel comes back" ip netns exec host1 ping -I 10.91.1.12 -c 2 -W 2 10.201.0.1
 
 echo "== API against VPP 26.10 =="
 out=$(VPP_API_SOCK=/run/bgprouter/vpp/api.sock VPP_CLI_SOCK=/run/bgprouter/vpp/cli.sock VPP_LIVE_ROUTES=100000 \

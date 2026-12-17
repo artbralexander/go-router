@@ -91,9 +91,10 @@ type VPPFIBStatus struct {
 	Added         int               `json:"reconcile_added"`
 	Removed       int               `json:"reconcile_removed"`
 	Unchanged     int               `json:"reconcile_unchanged"`
-	Ports         map[string]uint32 `json:"ports,omitempty"` // mirror -> VPP sw_if_index
-	Modes         map[string]string `json:"modes,omitempty"` // port -> why the kernel handles it
-	Doors         map[uint32]string `json:"doors,omitempty"` // table -> port whose mirror takes the kernel's routes
+	Ports         map[string]uint32 `json:"ports,omitempty"`   // mirror -> VPP sw_if_index
+	Modes         map[string]string `json:"modes,omitempty"`   // port -> why the kernel handles it
+	Doors         map[uint32]string `json:"doors,omitempty"`   // table -> port whose mirror takes the kernel's routes
+	Tunnels       map[string]string `json:"tunnels,omitempty"` // tunnel -> its VPP interface, or why not yet
 }
 
 type vppDP struct {
@@ -120,11 +121,16 @@ type vppDP struct {
 	global  bool                     // punts and ethertypes are set
 	macOf   func(name string) net.HardwareAddr
 	prep    func(name string) // readies a door mirror in Linux
-	gen     uint64            // bumped by every change
-	done    uint64            // the generation VPP has
-	kick    chan struct{}
-	stop    chan struct{}
-	wg      sync.WaitGroup
+	// tunnels (vpp_tunnel.go): wanted, in VPP, and why one failed
+	tuns     map[string]*vppTunnel
+	tunSt    map[string]*vppTunState
+	tunErr   map[string]string
+	mirrorUp func(name string, mtu int) // brings a new tunnel mirror up in Linux
+	gen      uint64                     // bumped by every change
+	done     uint64                     // the generation VPP has
+	kick     chan struct{}
+	stop     chan struct{}
+	wg       sync.WaitGroup
 
 	writes, writeErrs uint64
 	lastErr           string
@@ -136,7 +142,9 @@ type vppDP struct {
 }
 
 func newVPPDP() *vppDP {
-	d := &vppDP{ifName: kernelIfName, macOf: kernelMAC, prep: func(string) {}, doors: map[uint32]string{}, ports: map[string]bool{}, routes: map[vppKey]*vppRouteWant{},
+	d := &vppDP{ifName: kernelIfName, macOf: kernelMAC, prep: func(string) {}, mirrorUp: func(string, int) {},
+		tuns: map[string]*vppTunnel{}, tunSt: map[string]*vppTunState{}, tunErr: map[string]string{},
+		doors: map[uint32]string{}, ports: map[string]bool{}, routes: map[vppKey]*vppRouteWant{},
 		have: map[vppKey]*vppRouteWant{}, failed: map[vppKey]string{}, ifs: map[string]vppIfWant{},
 		ifsHave: map[string]vppIfWant{}, tables: map[uint32]bool{}, dirty: map[vppKey]bool{}, names: map[int]string{}}
 	d.cond = sync.NewCond(&d.mu)
@@ -151,10 +159,14 @@ func (d *vppDP) configure(ports []string) {
 	for _, p := range ports {
 		d.ports[p] = true
 	}
+	for n := range d.tuns {
+		d.ports[n] = true
+	}
 	d.enabled.Store(len(ports) > 0)
 	if len(ports) == 0 {
 		d.routes, d.have, d.failed, d.dirty = map[vppKey]*vppRouteWant{}, map[vppKey]*vppRouteWant{}, map[vppKey]string{}, map[vppKey]bool{}
 		d.ifs, d.ifsHave = map[string]vppIfWant{}, map[string]vppIfWant{}
+		d.tuns, d.tunSt, d.tunErr = map[string]*vppTunnel{}, map[string]*vppTunState{}, map[string]string{}
 	}
 	d.names = map[int]string{}
 }
@@ -392,8 +404,9 @@ func (d *vppDP) disconnect() {
 		_ = d.api.Close()
 		d.api = nil
 	}
-	// what VPP had is unknown until the next reconcile
+	// what VPP had is unknown until the next reconcile; its tunnels go with it
 	d.have, d.ifsHave, d.doors, d.global = map[vppKey]*vppRouteWant{}, map[string]vppIfWant{}, map[uint32]string{}, false
+	d.tunSt, d.tunErr = map[string]*vppTunState{}, map[string]string{}
 	for k := range d.routes {
 		d.dirty[k] = true
 	}
@@ -423,6 +436,7 @@ func (d *vppDP) flush() bool {
 	g := d.gen
 	var ops []vppOp
 	var after []func(err error)
+	ops, after, tunMore := d.tunnelOps(ops, after)
 	if d.ifDirty {
 		d.ifDirty = false
 		ops, after = d.ifOps(ops, after)
@@ -437,7 +451,7 @@ func (d *vppDP) flush() bool {
 		n++
 		ops, after = d.routeOps(k, ops, after)
 	}
-	more := len(d.dirty) > 0 || d.ifDirty
+	more := len(d.dirty) > 0 || d.ifDirty || tunMore
 	d.mu.Unlock()
 
 	errs := api.Batch(ops)
@@ -568,9 +582,14 @@ func (d *vppDP) build(k vppKey, w *vppRouteWant) (*vppRoute, string) {
 				return nil, "port " + p.Port + " has no VPP interface"
 			}
 			vp.SwIfIndex = sw
+			if !p.NextHop.IsValid() && d.wgPort(p.Port) {
+				// VPP picks a WireGuard peer by the next hop, among its
+				// allowed IPs: the route's own address is one of them
+				vp.NextHop = k.Prefix.Addr()
+			}
 		}
 		vp.Proto = vppNHIP4
-		if p.NextHop.Is6() || !p.NextHop.IsValid() && k.Prefix.Addr().Is6() {
+		if vp.NextHop.Is6() || !vp.NextHop.IsValid() && k.Prefix.Addr().Is6() {
 			vp.Proto = vppNHIP6
 		}
 		r.Paths = append(r.Paths, vp)
@@ -650,7 +669,6 @@ func (d *vppDP) globalOps(ops []vppOp, after []func(error), note func(string) fu
 			})
 		}
 	}
-	add("punt icmp", vppMsgSetPunt, vppMsgSetPuntReply, func(id uint16, c, ctx uint32) []byte { return vppPuntProtoMsg(id, c, ctx, false, vppProtoICMP) })
 	for _, et := range []uint16{0x88cc, 0x8809} {
 		add(fmt.Sprintf("punt ethertype %#04x", et), vppMsgLCPEthertype, vppMsgLCPEthertypeReply, func(id uint16, c, ctx uint32) []byte { return vppEthertypeMsg(id, c, ctx, et) })
 	}
@@ -963,7 +981,7 @@ func (d *vppDP) Status() VPPFIBStatus {
 	st := VPPFIBStatus{Connected: d.api != nil, RIBRoutes: len(d.routes), InVPP: len(d.have), Pending: len(d.dirty),
 		Failed: len(d.failed), Writes: d.writes, WriteErrors: d.writeErrs, LastError: d.lastErr,
 		ReconcileMs: d.rec.took.Milliseconds(), Added: d.rec.added, Removed: d.rec.removed, Unchanged: d.rec.unchgd,
-		Ports: maps.Clone(d.swIf), Modes: map[string]string{}, Doors: maps.Clone(d.doors)}
+		Ports: maps.Clone(d.swIf), Modes: map[string]string{}, Doors: maps.Clone(d.doors), Tunnels: d.tunnelStatus()}
 	for n, w := range d.ifs {
 		if w.Kernel != "" {
 			st.Modes[n] = w.Kernel

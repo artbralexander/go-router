@@ -12,6 +12,7 @@ package main
 
 import (
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -30,6 +31,35 @@ type VPPConfig struct {
 	// starts (vm.nr_hugepages), when DPDK ports need them; 0 leaves the system's
 	// setting alone.
 	Hugepages int `json:"hugepages,omitempty"`
+
+	// plugins VPP loads besides the fixed ones, from the rest of the
+	// configuration (vppPlugins); not part of "dataplane vpp".
+	plugins []string
+}
+
+// vppPlugins are the plugins the configuration needs VPP to load for its
+// tunnels and sessions. Each claims traffic (GRE claims IP protocol 47, PPPoE
+// its ethertypes), so it is loaded only when VPP carries what it is for.
+func vppPlugins(c *Config) []string {
+	if c.VPP == nil {
+		return nil
+	}
+	set := map[string]bool{}
+	for _, ic := range c.Interfaces {
+		if vppTunnelModes(c)[ic.Name] != "" {
+			continue
+		}
+		switch {
+		case ic.GRE != nil:
+			set["gre"] = true
+		case ic.WireGuard != nil:
+			set["wireguard"] = true
+		}
+	}
+	if len(vppPPPoEPorts(c)) > 0 {
+		set["pppoe"] = true
+	}
+	return slices.Sorted(maps.Keys(set))
 }
 
 // VPPPort is one interface VPP forwards for. Name is the Linux name of its TAP
@@ -162,6 +192,9 @@ func (c *Config) validateVPP() error {
 		return nil
 	}
 	if err := v.validate(); err != nil {
+		return err
+	}
+	if err := vppValidateTunnels(c); err != nil {
 		return err
 	}
 	for _, ic := range c.Interfaces {
@@ -367,6 +400,14 @@ func vppStartupConf(v *VPPConfig, p vppPaths) string {
 	}
 	if dpdk {
 		f("  plugin dpdk_plugin.so { enable }")
+	}
+	for _, pl := range v.plugins {
+		f("  plugin %s_plugin.so { enable }", pl)
+		if pl == "wireguard" {
+			// ChaCha20-Poly1305 for the tunnels
+			f("  plugin crypto_native_plugin.so { enable }")
+			f("  plugin crypto_openssl_plugin.so { enable }")
+		}
 	}
 	f("}")
 	if dpdk {

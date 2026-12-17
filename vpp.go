@@ -46,16 +46,25 @@ var vppShow = map[string]string{
 }
 
 type VPPStatus struct {
-	Running   bool            `json:"running"`
-	PID       int             `json:"pid,omitempty"`
-	Version   string          `json:"version,omitempty"`
-	Starts    int             `json:"starts"`
-	Since     string          `json:"since,omitempty"`
-	LastError string          `json:"last_error,omitempty"`
-	Startup   string          `json:"startup_conf"`
-	CLISocket string          `json:"cli_socket"`
-	Ports     []VPPPortStatus `json:"ports"`
-	FIB       *VPPFIBStatus   `json:"fib,omitempty"`
+	Running   bool              `json:"running"`
+	PID       int               `json:"pid,omitempty"`
+	Version   string            `json:"version,omitempty"`
+	Starts    int               `json:"starts"`
+	Since     string            `json:"since,omitempty"`
+	LastError string            `json:"last_error,omitempty"`
+	Startup   string            `json:"startup_conf"`
+	CLISocket string            `json:"cli_socket"`
+	Ports     []VPPPortStatus   `json:"ports"`
+	Tunnels   []VPPTunnelStatus `json:"tunnels,omitempty"`
+	FIB       *VPPFIBStatus     `json:"fib,omitempty"`
+}
+
+// VPPTunnelStatus is a GRE or WireGuard interface under "dataplane vpp".
+type VPPTunnelStatus struct {
+	Name   string `json:"name"`
+	Kind   string `json:"kind"`             // gre, wireguard
+	Kernel string `json:"kernel,omitempty"` // why the kernel carries it
+	VPP    string `json:"vpp,omitempty"`    // its VPP interface, or why it is not there yet
 }
 
 type VPPPortStatus struct {
@@ -367,7 +376,9 @@ func (v *vppRuntime) Status() VPPStatus {
 // connects to its API, which brings VPP's interfaces and FIB in line with the
 // router (vpp_fib.go). The units after it then find the interfaces.
 func (r *Router) startVPPUnit(c *Config) error {
-	rt := newVPPRuntime(c.VPP)
+	vc := *c.VPP
+	vc.plugins = vppPlugins(c)
+	rt := newVPPRuntime(&vc)
 	if err := rt.prepare(); err != nil {
 		return r.optional("vpp", fmt.Errorf("dataplane vpp: %w", err))
 	}
@@ -440,6 +451,13 @@ func vppPrepDoor(name string) {
 	_ = writeSysctl("net/mpls/conf/"+name+"/input", "1")
 }
 
+// vppMirrorUp brings up the Linux mirror of a tunnel VPP has just created.
+func vppMirrorUp(name string, mtu int) {
+	if out, err := exec.Command("ip", "link", "set", "dev", name, "mtu", strconv.Itoa(mtu), "up").CombinedOutput(); err != nil {
+		slog.Warn("vpp: cannot bring the tunnel mirror up", "proto", "vpp", "if", name, "err", strings.TrimSpace(string(out)))
+	}
+}
+
 // vppIfWants is what VPP should have on each port: the VRF's table, the
 // addresses, and the MTU (vppDefaultMTU unless the interface has one), or,
 // for a port the kernel must handle, why.
@@ -453,6 +471,13 @@ func vppIfWants(c *Config, table func(vrf string) uint32) map[string]vppIfWant {
 			mtu = vppDefaultMTU
 		}
 		ifs[p.Name] = vppIfWant{MTU: mtu, Kernel: modes[p.Name]}
+	}
+	// the tunnels VPP carries are ports too, once created (vpp_tunnel.go)
+	for name, why := range vppTunnelModes(c) {
+		i := slices.IndexFunc(c.Interfaces, func(ic InterfaceConf) bool { return ic.Name == name })
+		if why == "" && i >= 0 {
+			ifs[name] = vppIfWant{MTU: vppTunnelMTU(c.Interfaces[i])}
+		}
 	}
 	for _, ic := range c.Interfaces {
 		w, ok := ifs[ic.Name]
@@ -495,6 +520,8 @@ func (r *Router) afterVPPRestart(rt *vppRuntime, mk func(*mplsAccelPlan) (mplsAc
 		slog.Warn("vpp restart: layer 2", "proto", "vpp", "err", err)
 	}
 	r.st.reinstall = true
+	// the tunnels come back with their mirrors before those get their addresses
+	r.vppdp.waitTunnels()
 	if err := r.applyIfaces(c); err != nil {
 		slog.Warn("vpp restart: interfaces", "proto", "vpp", "err", err)
 	}
@@ -522,6 +549,16 @@ func (r *Router) handleVPP(w http.ResponseWriter, req *http.Request) {
 		st := rt.Status()
 		fib := r.vppdp.Status()
 		st.FIB = &fib
+		c := r.config()
+		for name, why := range vppTunnelModes(c) {
+			ic := c.Interfaces[slices.IndexFunc(c.Interfaces, func(ic InterfaceConf) bool { return ic.Name == name })]
+			kind := "gre"
+			if ic.WireGuard != nil {
+				kind = "wireguard"
+			}
+			st.Tunnels = append(st.Tunnels, VPPTunnelStatus{Name: name, Kind: kind, Kernel: why, VPP: fib.Tunnels[name]})
+		}
+		slices.SortFunc(st.Tunnels, func(a, b VPPTunnelStatus) int { return strings.Compare(a.Name, b.Name) })
 		for i := range st.Ports {
 			p := &st.Ports[i]
 			p.Table = r.vppdp.table(p.Name)

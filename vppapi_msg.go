@@ -66,7 +66,39 @@ const (
 	vppMsgLCPPairGet          = "lcp_itf_pair_get_f75ba505"
 	vppMsgLCPPairGetReply     = "lcp_itf_pair_get_reply_53b48f5d"
 	vppMsgLCPPairDetails      = "lcp_itf_pair_details_8b5481af"
+
+	// tunnels and sessions, from plugins loaded only when the configuration
+	// needs them (vppOptionalMessages)
+	vppMsgLCPPairAddDel     = "lcp_itf_pair_add_del_v2_40482b80"
+	vppMsgLCPPairAddDelRply = "lcp_itf_pair_add_del_v2_reply_39452f52"
+	vppMsgGREAddDel         = "gre_tunnel_add_del_v2_7d9576de"
+	vppMsgGREAddDelReply    = "gre_tunnel_add_del_v2_reply_5383d31f"
+	vppMsgWGCreate          = "wireguard_interface_create_a530137e"
+	vppMsgWGCreateReply     = "wireguard_interface_create_reply_5383d31f"
+	vppMsgWGDelete          = "wireguard_interface_delete_f9e6675e"
+	vppMsgWGDeleteReply     = "wireguard_interface_delete_reply_e8d4e804"
+	vppMsgWGPeerAdd         = "wireguard_peer_add_v2_4a07ba90"
+	vppMsgWGPeerAddReply    = "wireguard_peer_add_v2_reply_084a0cd3"
+	vppMsgWGPeerRemove      = "wireguard_peer_remove_3b74607a"
+	vppMsgWGPeerRemoveReply = "wireguard_peer_remove_reply_e8d4e804"
+	vppMsgWGPeersDump       = "wireguard_peers_v2_dump_3b74607a"
+	vppMsgWGPeersDetails    = "wireguard_peers_v2_details_f5b86f42"
+	vppMsgPPPoESession      = "pppoe_add_del_session_f6fd759e"
+	vppMsgPPPoESessionReply = "pppoe_add_del_session_reply_5383d31f"
+	vppMsgPPPoECP           = "pppoe_add_del_cp_eacd9aaa"
+	vppMsgPPPoECPReply      = "pppoe_add_del_cp_reply_e8d4e804"
 )
+
+// vppOptionalMessages belong to the gre, wireguard and pppoe plugins, which
+// VPP loads only when the configuration has a tunnel or a session for them: a
+// VPP without them is not refused, and an operation that needs one fails.
+var vppOptionalMessages = []string{
+	vppMsgLCPPairAddDel, vppMsgLCPPairAddDelRply, vppMsgGREAddDel, vppMsgGREAddDelReply,
+	vppMsgWGCreate, vppMsgWGCreateReply, vppMsgWGDelete, vppMsgWGDeleteReply,
+	vppMsgWGPeerAdd, vppMsgWGPeerAddReply, vppMsgWGPeerRemove, vppMsgWGPeerRemoveReply,
+	vppMsgWGPeersDump, vppMsgWGPeersDetails, vppMsgPPPoESession, vppMsgPPPoESessionReply,
+	vppMsgPPPoECP, vppMsgPPPoECPReply,
+}
 
 // vppSockclntCreateID is the one message ID a client must know before it has
 // the table: VPP registers its socket client messages first.
@@ -654,4 +686,157 @@ func vppParseLCPPairGetReply(rest []byte) (uint32, error) {
 	}
 	c := d.u32()
 	return c, d.err
+}
+
+// ---------------------------------------------------------------- tunnels
+
+// address: the family (u8) and the union.
+func (e *vppEnc) addr(a netip.Addr) {
+	if a.Is6() {
+		e.u8(1)
+	} else {
+		e.u8(0)
+	}
+	e.addrUnion(a)
+}
+
+func (d *vppDec) addr() netip.Addr { return d.addrUnion(d.u8() == 1) }
+
+// linux-cp host interface types
+const (
+	vppHostTap = 0
+	vppHostTun = 1
+)
+
+// vppLCPPairMsg pairs a VPP interface with a new Linux mirror (a TUN for a
+// tunnel), or removes the pair and the mirror. The reply carries the VPP side
+// of the mirror.
+func vppLCPPairMsg(id uint16, client, ctx uint32, add bool, sw uint32, host string, typ uint8) []byte {
+	e := vppRequest(id, client, ctx)
+	e.bool(add)
+	e.u32(sw)
+	e.str(host, 16)
+	e.u8(typ)
+	e.str("", 32) // netns: the router's
+	return e.b
+}
+
+// GRE tunnel encap/decap flags (tunnel_types.api).
+const vppTunnelCopyHopLimit = 64
+
+// vppGREMsg creates or deletes a point-to-point layer 3 GRE tunnel. The outer
+// TTL is copied from the inner packet, as Linux does by default.
+func vppGREMsg(id uint16, client, ctx uint32, add bool, t *vppTunnel) []byte {
+	e := vppRequest(id, client, ctx)
+	e.bool(add)
+	e.u8(0) // type L3
+	e.u8(0) // mode P2P
+	e.u8(vppTunnelCopyHopLimit)
+	e.u16(0)          // session_id (ERSPAN)
+	e.u32(0xffffffff) // instance: VPP picks
+	e.u32(t.OuterTable)
+	e.u32(vppNoIf)
+	e.addr(t.Src)
+	e.addr(t.Dst)
+	e.u32(t.Key)
+	return e.b
+}
+
+// vppWGCreateMsg creates a WireGuard interface with the router's key, its UDP
+// port and the address its packets leave from.
+func vppWGCreateMsg(id uint16, client, ctx uint32, t *vppTunnel) []byte {
+	e := vppRequest(id, client, ctx)
+	e.u32(0xffffffff) // user_instance
+	e.u32(vppNoIf)
+	e.b = append(e.b, t.PrivateKey[:]...)
+	e.b = append(e.b, make([]byte, 32)...) // public key: VPP derives it
+	e.u16(t.Port)
+	e.addr(t.Src)
+	e.bool(false) // generate_key
+	return e.b
+}
+
+func vppSwIfMsg(id uint16, client, ctx, sw uint32) []byte {
+	e := vppRequest(id, client, ctx)
+	e.u32(sw)
+	return e.b
+}
+
+func vppU32Msg(id uint16, client, ctx, v uint32) []byte { return vppSwIfMsg(id, client, ctx, v) }
+
+// vppWGPeerMsg adds a peer to a WireGuard interface.
+func vppWGPeerMsg(id uint16, client, ctx, sw uint32, p *vppWGPeer) []byte {
+	e := vppRequest(id, client, ctx)
+	e.u32(0) // peer_index: VPP assigns it
+	e.b = append(e.b, p.PSK[:]...)
+	e.bool(p.HasPSK)
+	e.b = append(e.b, p.PublicKey[:]...)
+	e.u16(p.Endpoint.Port())
+	e.u16(p.Keepalive)
+	e.u32(0) // table of the endpoint
+	e.addr(p.Endpoint.Addr())
+	e.u32(sw)
+	e.u8(0) // flags
+	e.u8(uint8(len(p.AllowedIPs)))
+	for _, a := range p.AllowedIPs {
+		e.prefix(a)
+	}
+	return e.b
+}
+
+// vppWGPeerState is a peer as VPP reports it.
+type vppWGPeerState struct {
+	Index       uint32
+	PublicKey   [32]byte
+	Endpoint    netip.AddrPort
+	Keepalive   uint16
+	SwIfIndex   uint32
+	Established bool
+	AllowedIPs  []netip.Prefix
+}
+
+func vppParseWGPeer(rest []byte) (vppWGPeerState, error) {
+	d := &vppDec{b: rest}
+	var p vppWGPeerState
+	p.Index = d.u32()
+	d.take(33) // preshared key and whether it is set: never reported
+	copy(p.PublicKey[:], d.take(32))
+	port := d.u16()
+	p.Keepalive = d.u16()
+	d.u32() // table
+	p.Endpoint = netip.AddrPortFrom(d.addr(), port)
+	p.SwIfIndex = d.u32()
+	p.Established = d.u8()&2 != 0
+	n := int(d.u8())
+	for i := 0; i < n && d.err == nil; i++ {
+		p.AllowedIPs = append(p.AllowedIPs, d.prefix())
+	}
+	return p, d.err
+}
+
+func vppWGPeersDumpMsg(id uint16, client, ctx uint32) []byte {
+	return vppU32Msg(id, client, ctx, 0xffffffff)
+}
+
+// vppPPPoESessionMsg adds or removes a PPPoE session: VPP then carries its IP
+// traffic, and hands the rest (LCP, IPCP, discovery) to the control interface.
+func vppPPPoESessionMsg(id uint16, client, ctx uint32, add bool, s *vppPPPoESession) []byte {
+	e := vppRequest(id, client, ctx)
+	e.bool(add)
+	e.u16(s.ID)
+	e.addr(s.Peer)
+	e.u32(s.Table)
+	var m [6]byte
+	copy(m[:], s.MAC)
+	e.b = append(e.b, m[:]...)
+	return e.b
+}
+
+// vppPPPoECPMsg names the interface that gets the PPPoE frames VPP does not
+// carry itself: the tap of the port's mirror, where pppd runs.
+func vppPPPoECPMsg(id uint16, client, ctx, sw uint32, add bool) []byte {
+	e := vppRequest(id, client, ctx)
+	e.u32(sw)
+	e.bool(add)
+	return e.b
 }
