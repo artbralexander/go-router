@@ -157,3 +157,22 @@ there is traffic: `latest handshake: never` is normal on an idle tunnel without
 - The kernel needs WireGuard. The VM image loads it.
 - Static routes and BGP are the tested ways to route over a tunnel. OSPF, IS-IS
   and OSPFv3 over `wgN` are not tested.
+
+## With the VPP dataplane
+
+With `dataplane vpp`, VPP carries a WireGuard interface when one of its ports in the
+global table has an address to send from ([vpp.md](vpp.md#tunnels-in-vpp)):
+
+- The tunnel is VPP's, and Linux has a TUN device of the same name (`wg0`) for the
+  router's own traffic. `ip link` shows no WireGuard device, and `wg show` knows nothing
+  of it.
+- `show wireguard` says `forwarded by VPP`, and per peer `session: established` (or
+  not) instead of the latest handshake and the byte counts, which VPP does not keep per
+  peer. `show dataplane vpp interfaces` has the tunnel's counters.
+- Without `listen-port`, the port is 51820 + N for `wgN` rather than a random one.
+- Peers change in place, as with the kernel. A change of the private key, the listen
+  port or the address the tunnel sends from creates the tunnel again, and every peer
+  makes a new handshake.
+- VPP needs its crypto engines (package `vpp-crypto-engines`).
+- Without such an address, the tunnel stays a kernel device, and VPP hands the routes
+  through it to the kernel.

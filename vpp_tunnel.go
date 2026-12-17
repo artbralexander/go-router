@@ -539,3 +539,10 @@ func vppValidateTunnels(c *Config) error {
 	}
 	return nil
 }
+
+// setOSI says whether VPP loads the osi plugin, which the IS-IS punt needs.
+func (d *vppDP) setOSI(on bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.osi = on
+}

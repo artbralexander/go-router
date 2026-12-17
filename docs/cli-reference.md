@@ -297,8 +297,8 @@ from the `linux` shell:
 | `show mpls ldp bindings A.B.C.D/M` | The bindings of one prefix |
 | `show mpls forwarding backend` | Configured and active forwarding backend, and per interface the backend, the hook in use (`xdp-native`, `xdp-generic`, `tc`, `linux`), the program ID and why it is not attached |
 | `show mpls forwarding statistics` | Per label: whether the fast path has it, packets, bytes, packets it handed to the kernel, and why a label is not in it |
-| `show dataplane` | The VPP dataplane: VPP's process, version, starts and last error, files; per port the driver, device, VPP interface, mirror (ifindex, up) and VRF table |
-| `show dataplane vpp fib` | Routes the RIBs installed, through VPP ports and not, routes in VPP, pending and failed writes, API writes and errors, the last error and the last reconcile (unchanged, added, removed) |
+| `show dataplane` | The VPP dataplane: VPP's process, version, starts and last error, files; per port the driver, device, VPP interface, mirror (ifindex, up), VRF table and forwarding mode (`VPP`, `VPP, door`, `kernel (reason)`); per GRE and WireGuard tunnel the dataplane that carries it and its VPP interface |
+| `show dataplane vpp fib` | Routes the RIBs installed: forwarded by VPP, handed to the kernel, subnets of VPP ports (VPP's own); routes in VPP, pending and failed writes, API writes and errors, the last error and the last reconcile (unchanged, added, removed) |
 | `show dataplane vpp interfaces` | VPP: `show interface` (counters per VPP interface) |
 | `show dataplane vpp hardware` | VPP: `show hardware-interfaces` (NIC, driver, queues) |
 | `show dataplane vpp lcp` | VPP: `show lcp` (linux-cp pairs: port and mirror) |
@@ -308,8 +308,8 @@ from the `linux` shell:
 | `show dataplane vpp ipv6` | VPP: `show ip6 fib summary` |
 | `show dataplane vpp runtime` | VPP: `show runtime` (time per graph node, vectors per call) |
 | `show dataplane vpp version` | VPP: `show version` |
-| `show dataplane` | The VPP dataplane: VPP's process, version, starts and last error, files; per port the driver, device, VPP interface, mirror (ifindex, up) and VRF table |
-| `show dataplane vpp fib` | Routes the RIBs installed, through VPP ports and not, routes in VPP, pending and failed writes, API writes and errors, the last error and the last reconcile (unchanged, added, removed) |
+| `show dataplane` | The VPP dataplane: VPP's process, version, starts and last error, files; per port the driver, device, VPP interface, mirror (ifindex, up), VRF table and forwarding mode (`VPP`, `VPP, door`, `kernel (reason)`); per GRE and WireGuard tunnel the dataplane that carries it and its VPP interface |
+| `show dataplane vpp fib` | Routes the RIBs installed: forwarded by VPP, handed to the kernel, subnets of VPP ports (VPP's own); routes in VPP, pending and failed writes, API writes and errors, the last error and the last reconcile (unchanged, added, removed) |
 | `show dataplane vpp interfaces` | VPP: `show interface` (counters per VPP interface) |
 | `show dataplane vpp hardware` | VPP: `show hardware-interfaces` (NIC, driver, queues) |
 | `show dataplane vpp lcp` | VPP: `show lcp` (linux-cp pairs: port and mirror) |
@@ -326,7 +326,7 @@ from the `linux` shell:
 
 | Command | Shows |
 |---|---|
-| `show wireguard` | [WireGuard interfaces](wireguard.md): keys, ports, peers, handshakes and traffic |
+| `show wireguard` | [WireGuard interfaces](wireguard.md): keys, ports, peers, handshakes and traffic; for a tunnel VPP carries, "forwarded by VPP" and per peer whether the session is established |
 | `show wireguard interface WORD` | One WireGuard interface |
 | `show crypto key wireguard` | Stored WireGuard keys and their public keys |
 | `show wireguard mesh` | Check local site advertisement |

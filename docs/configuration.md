@@ -297,6 +297,10 @@ hyphens, starting with a letter, up to 15 characters.
 - If input policy drops traffic, allow the peer with a firewall rule such as
   `rule input accept in eth0 src 192.0.2.2/32 proto gre`. GRE uses IP protocol
   47 and has no ports. Apply forwarding policy separately to inner traffic.
+- With `dataplane vpp`, VPP carries the tunnel when `tunnel source` is an address of a
+  VPP port, and Linux has a TUN device of the tunnel's name for the router's own
+  traffic. `tunnel ttl` is then refused: VPP copies the inner TTL
+  ([vpp.md](vpp.md#tunnels-in-vpp)).
 
 ### WireGuard
 
@@ -1361,10 +1365,20 @@ mpls forwarding backend vpp                ! labels on VPP ports are forwarded b
 - A port's MTU, in VPP and on its mirror, is the interface's `mtu`, or 1500 without one
   (VPP itself would report 9000 for an AF_PACKET port). Set `mtu` to what the link and
   its neighbours use: OSPF does not come up across an MTU mismatch.
-- Refused with `dataplane vpp`: firewall features that act on forwarded traffic
-  (`forward-policy drop`, forward rules, WAN zones, NAT, NAT66, NAT64, access groups,
-  firewall acceleration), EVPN, VRF L3VNIs, the WireGuard mesh, VLAN subinterfaces of
-  ports, and `mpls ip` on a port without `mpls forwarding backend vpp`.
+- Every other feature keeps working ([vpp.md](vpp.md#parity-with-the-kernel-dataplane)).
+  Features that need the kernel to see a port's frames put that port in **kernel
+  mode**, where the kernel forwards its traffic: VLAN subinterfaces, bridges and
+  port-channels, EVPN access ports, PIM, the DHCP server, PPPoE, a WAN zone, and `mpls ip`
+  with a backend other than `vpp`. The firewall features that act on forwarded traffic
+  (`forward-policy drop`, forward rules, NAT, NAT66, NAT64, access groups, firewall
+  acceleration, MSS clamping) and FlowSpec filtering put every port in kernel mode.
+  `show dataplane` says which mode each port is in, and why.
+- Routes through interfaces VPP does not forward for (loopbacks, kernel interfaces,
+  VXLAN, kernel-mode ports) are handed to the kernel by VPP. Static `nexthop-vrf` routes
+  leak between VRFs as without VPP.
+- GRE and WireGuard interfaces whose source is on a VPP port are carried by VPP; others
+  stay in the kernel ([vpp.md](vpp.md#tunnels-in-vpp)). `tunnel ttl` is refused on a GRE
+  tunnel VPP carries.
 
 ## JSON format
 

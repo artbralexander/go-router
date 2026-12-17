@@ -119,6 +119,7 @@ type vppDP struct {
 	doors   map[uint32]string        // table -> door port, as written
 	layout  uint64                   // bumped when modes or doors change
 	global  bool                     // punts and ethertypes are set
+	osi     bool                     // VPP loads the osi plugin: punt IS-IS
 	macOf   func(name string) net.HardwareAddr
 	prep    func(name string) // readies a door mirror in Linux
 	// tunnels (vpp_tunnel.go): wanted, in VPP, and why one failed
@@ -669,7 +670,9 @@ func (d *vppDP) globalOps(ops []vppOp, after []func(error), note func(string) fu
 			})
 		}
 	}
-	add("punt osi is-is", vppMsgLCPOSIProto, vppMsgLCPOSIProtoReply, func(id uint16, c, ctx uint32) []byte { return vppOSIProtoMsg(id, c, ctx, 0x83) })
+	if d.osi {
+		add("punt osi is-is", vppMsgLCPOSIProto, vppMsgLCPOSIProtoReply, func(id uint16, c, ctx uint32) []byte { return vppOSIProtoMsg(id, c, ctx, 0x83) })
+	}
 	for _, et := range []uint16{0x88cc, 0x8809} {
 		add(fmt.Sprintf("punt ethertype %#04x", et), vppMsgLCPEthertype, vppMsgLCPEthertypeReply, func(id uint16, c, ctx uint32) []byte { return vppEthertypeMsg(id, c, ctx, et) })
 	}

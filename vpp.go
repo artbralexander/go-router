@@ -390,6 +390,7 @@ func (r *Router) startVPPUnit(c *Config) error {
 	r.onStop("vpp", func() { r.vppdp.configure(nil) })
 	r.onStop("vpp", rt.restoreNICs)
 	r.vppdp.configure(names)
+	r.vppdp.setOSI(slices.Contains(vc.plugins, "osi"))
 	r.syncVPPIfaces(c)
 	firstUp := make(chan struct{}, 1)
 	mk := func(p *mplsAccelPlan) (mplsAccel, error) { return newVPPMPLS(p, r.vppdp) }

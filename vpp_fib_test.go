@@ -389,6 +389,7 @@ func vppRig(t *testing.T) (*vppDP, *fakeVPP, *[]string) {
 		return map[string]net.HardwareAddr{"eth1": {2, 0, 0, 0, 0, 1}, "eth2": {2, 0, 0, 0, 0, 2}}[n]
 	}
 	d.configure([]string{"eth1", "eth2"})
+	d.setOSI(true)
 	f := newFakeVPP(vppLCPPair{Phy: 1, Host: 11, HostName: "eth1"}, vppLCPPair{Phy: 2, Host: 12, HostName: "eth2"})
 	log := &[]string{}
 	f.log = log

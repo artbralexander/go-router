@@ -378,12 +378,14 @@ With `dataplane vpp` ([vpp.md](vpp.md)) VPP forwards for its ports, and bgproute
 VPP's FIB itself.
 
 - `show dataplane` should say `running`, and every port's mirror `up`.
-  `show dataplane vpp fib` should show `Routes in VPP` equal to `through VPP ports`, and
-  nothing pending or failed.
+  `show dataplane vpp fib` should show `Routes in VPP` equal to `forwarded by VPP` plus
+  `handed to the kernel`, and nothing pending or failed. Ports and tunnels show which
+  dataplane forwards them (`VPP`, `VPP, door`, `kernel (reason)`).
 - Log lines (proto `vpp`): `vpp running` (pid, start count), `vpp reconciled`
   (unchanged, to add, to remove, time), `vpp restarted: restoring interfaces, routes and
   labels`, `vpp route` and `vpp interface` (a write VPP refused, with its error),
-  `stopping the VPP an earlier run left`.
+  `stopping the VPP an earlier run left`, `vpp tunnel` (a tunnel VPP refused, with the
+  step: create, mirror, peer).
 - VPP's own log is `/run/bgprouter/vpp/vpp.log`, what it printed `vpp.out`. Its CLI:
   `vppctl -s /run/bgprouter/vpp/cli.sock`.
 - Lab: `bash lab/vpp/verify.sh` (in the worktree's private Docker daemon) builds an
@@ -444,10 +446,13 @@ VPP's FIB itself.
 | `vpp api: VPP lacks message ...` | The installed VPP is not 26.10 and has changed that message (another CRC), or the `linux_cp` plugin is not loaded. Install VPP 26.10 with `vpp-plugin-core`. |
 | `vpp did not bring up its ports ... missing NAME` | `setup.vpp` failed for that port: `vpp.log` has the command's error. For `af-packet`, the device must exist; for `dpdk`, `show dataplane vpp hardware` lists what DPDK took. |
 | `Routes in VPP` is lower than `through VPP ports` | `Pending` drains on its own. `Failed` counts routes VPP refused: `show dataplane vpp fib` has the last error, the log `vpp route` each one. A route through a port with no VPP interface is reported, not sent. |
-| Traffic between VPP ports and a GRE or WireGuard interface is dropped | Routes through kernel-only interfaces are not in VPP (`through other interfaces` in `show dataplane vpp fib`). This is a limit of the VPP dataplane ([vpp.md](vpp.md#limits)). |
+| Traffic from a VPP port to a kernel interface, tunnel or kernel-mode port is dropped | VPP hands it to the kernel through the table's door: `show dataplane` must show a port marked `VPP, door` in that table (a table with no VPP-forwarded port has none, and `show dataplane vpp fib` counts its routes as failed). The kernel must forward: `ip routing` / `ipv6 unicast-routing`, or `net.ipv4.ip_forward` and `net.ipv6.conf.all.forwarding`. |
+| A GRE or WireGuard tunnel is `kernel (...)` in `show dataplane` | Its source is not an address of a VPP-forwarded port (the reason names it). It works, at the kernel's speed. Put the source on a port, or leave it. |
+| A tunnel is `failed: ...` in `show dataplane` | VPP refused a step (create, mirror, peer); the log has a `vpp tunnel` line. `VPP lacks message`: the `gre` or `wireguard` plugin did not load (`vpp.log`). A mirror name taken by an existing Linux device fails the mirror step. |
+| WireGuard to a VPP tunnel never completes a handshake | `show dataplane vpp errors` counting "Peer error" under `wg4-input`: VPP has no crypto engine for ChaCha20-Poly1305. Install `vpp-crypto-engines` (VPP 26.10). Otherwise check the keys and that the endpoint reaches the port's address. |
 | OSPF or BGP over a VPP port does not come up | The protocols use the mirror: `ip addr show PORT` must have the address and be up, and `show dataplane vpp errors` shows whether VPP dropped the packets instead of punting them. "Multicast RPF check failed" means the port has no mFIB entry for link-local multicast (the log has a `vpp interface` warning for `multicast punt`). OSPF stuck in ExStart/Exchange is an MTU mismatch: the port's `mtu` (default 1500) must match the neighbour's. |
 | IPv6 hosts on a VPP port in a VRF get no neighbour advertisement from the router | `show dataplane vpp errors` counts "Multicast RPF check failed" for their solicitations: the port's IPv6 was enabled in another table. `show dataplane vpp fib` has the `ip6 enable` error, if any; a restart of VPP (or of the router) rebuilds the port in the right order. |
-| Labelled packets arriving on a VPP port are dropped | `show mpls forwarding statistics`: a label VPP cannot take (next hop not through a VPP port) is dropped; there is no kernel fallback. `show dataplane vpp mpls` shows VPP's entries. |
+| Labelled packets arriving on a VPP port are dropped | Labels VPP cannot forward itself (VPN labels, next hops not through a VPP port) go to the kernel through the main table's door: the kernel needs `CONFIG_MPLS_ROUTING` and must have the label (`show mpls forwarding`). `show dataplane vpp mpls` shows VPP's entries. |
 | Labels are exchanged but traffic is dropped | `ip -f mpls route`; `/proc/sys/net/mpls/conf/IF/input` must be 1; a kernel without MPLS logs `kernel MPLS routing not available`. |
 | Small pings pass across the core, large transfers stall | MTU: each label adds 4 bytes. Set `mtu` on both ends of every core link ([MTU](configuration.md#mtu-and-jumbo-frames)) and check with `ping -M do -s 1472` from a customer host. |
 | `cannot set interface MTU` in the log | The driver or a parent device does not allow the size. `ip -d link show IF` lists `maxmtu`; the parent of a VLAN device must be at least as large. |

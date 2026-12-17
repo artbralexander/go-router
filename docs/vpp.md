@@ -23,16 +23,21 @@ kernel.
    NIC ══ DPDK ══► VPP "eth1" ───────── forwards in VPP ───────────┘
 ```
 
-- **Forwarded traffic** stays in VPP: in on a port, through VPP's FIB, out on a port.
+- **Forwarded traffic** stays in VPP: in on a port, through VPP's FIB, out on a port,
+  or into a GRE or WireGuard tunnel VPP carries.
 - **Traffic for the router itself** (OSPF and IS-IS hellos, BGP, LDP and BFD sessions,
   ARP and ND, ICMP to the router, DHCP) is punted to the mirror and reaches Linux.
 - **Traffic the router sends** leaves through the mirror; VPP sends it out of the port.
+- **Everything else the kernel dataplane does keeps working** ([parity](#parity-with-the-kernel-dataplane)):
+  what VPP cannot forward itself it hands to the kernel, which has the same routes.
 
 ## When to use it
 
 Use it to forward more packets per second than the kernel can on the same hardware, on
-NICs that DPDK supports. Do not use it for a home router, or where you need the firewall
-or NAT on forwarded traffic (see [limits](#limits)). Leave it off when the kernel is fast
+NICs that DPDK supports. Every feature works with it, but some run at the kernel's speed:
+the firewall and NAT put every port in kernel mode, and PPPoE, VLAN subinterfaces,
+bridges and PIM put their port in kernel mode ([parity](#parity-with-the-kernel-dataplane)).
+A home router behind NAT therefore gains nothing. Leave it off when the kernel is fast
 enough: it adds a second dataplane to run and debug.
 
 ## Design
@@ -93,11 +98,10 @@ a VPP that restarts has its mirrors back before bgprouter reconnects.
 ### Neighbours
 
 VPP resolves ARP and ND itself on its ports, and answers for the router's addresses.
-bgprouter programs no neighbours: the configuration has no static ARP entries, and the
-features that need programmed neighbours (EVPN's MAC/IP routes, the L3VNI's router MACs)
-are refused with `dataplane vpp` (see [EVPN](#evpn)). The kernel keeps its own neighbour
-table on the mirrors for the router's own traffic. The two are independent, as on any
-router with a separate forwarding plane.
+bgprouter programs one kind of neighbour: the static entries of each table's
+[door](#parity-with-the-kernel-dataplane). The kernel keeps its own neighbour table on the
+mirrors for the router's own traffic, and for what VPP hands it. The two are
+independent, as on any router with a separate forwarding plane.
 
 ### Talking to VPP: the binary API
 
@@ -121,7 +125,17 @@ Messages used: `sockclnt_create`/`delete`, `control_ping`, `sw_interface_set_fla
 `sw_interface_add_del_address`, `sw_interface_set_table`, `sw_interface_set_mtu`,
 `sw_interface_ip6_enable_disable`, `ip_table_add_del`, `ip_route_add_del`,
 `ip_route_dump`, `mpls_table_add_del`, `mpls_route_add_del`, `mpls_route_dump`,
-`sw_interface_set_mpls_enable`, `ip_mroute_add_del`, `lcp_itf_pair_get`.
+`sw_interface_set_mpls_enable`, `ip_mroute_add_del`, `lcp_itf_pair_get`,
+`sw_interface_set_l2_xconnect`, `ip_neighbor_add_del`, `set_punt`,
+`sw_interface_ip6nd_ra_config`, `lcp_ethertype_enable`. Optional, from plugins loaded
+only when a tunnel or IS-IS needs them (a VPP without them is not refused, and only the
+operation that needs one fails): `lcp_osi_proto_enable`, `lcp_itf_pair_add_del_v2`,
+`gre_tunnel_add_del_v2`, `wireguard_interface_create`/`delete`,
+`wireguard_peer_add_v2`/`remove`, `wireguard_peers_v2_dump`.
+
+VPP 26.10's `lcp_ethertype_enable` handler applies `htons` to a field the API has already
+converted to host order, so bgprouter sends the ethertype byte-swapped; sent as the API
+file describes it, VPP answers -7 (invalid value) for LLDP and LACP.
 
 `vppctl` would have been simpler, but it starts a process and parses text for every
 command. Measured in the lab against VPP 26.10 (`TestVPPAPILive`, 100 000 /32 routes,
@@ -144,10 +158,11 @@ whether VPP runs or not:
   path with no interface (a BGP next hop the kernel resolves) as a next hop VPP resolves
   itself, in the same table. Equal-cost paths, IPv6, IPv4 routes with IPv6 next hops,
   and labels (VPN routes, already resolved to their transport by the VRF FIB) go with
-  the route. A route with no path through a port (through a GRE, WireGuard or other
-  kernel interface, or a VXLAN route) is **not** written to VPP: it is counted as
-  "through other interfaces", and VPP forwards such traffic by its next less specific
-  route, or drops it.
+  the route. A route through an interface VPP does not forward for (a kernel
+  interface, a loopback, a VXLAN or wg-mesh route, a port in kernel mode) is written to
+  VPP pointing at the kernel, through the table's door
+  ([parity](#parity-with-the-kernel-dataplane)). The subnets of the kernel's interfaces
+  are written the same way, so that VPP sends their traffic to the kernel.
 - **Ports.** Per port: up, IPv6 enabled, its VRF's table (IPv4 and IPv6, created in VPP
   as needed), its addresses, its MTU (the interface's `mtu`, or 1500), and the mFIB
   entries that hand link-local multicast to the mirror. They come from the configuration
@@ -169,13 +184,118 @@ whether VPP runs or not:
   prefixes, neighbours' host routes, drops) are left alone. A route VPP already has
   right is not written again.
 
+### Parity with the kernel dataplane
+
+Every feature the kernel dataplane has works with `dataplane vpp`. VPP forwards what it
+can; the rest goes through the kernel, which has every route as well. There are two
+mechanisms.
+
+**The door: routes VPP hands to the kernel.** In each table, the first VPP-forwarded
+port whose mirror bgprouter knows is the table's door. A route VPP cannot forward
+itself is written to VPP with one path: out of the door's tap (VPP's side of the
+mirror), to next hop `169.254.255.254` (IPv4) or `fe80::ffff:ffff:ffff:fffe` (IPv6).
+A static neighbour that adds no FIB entry maps both to the mirror's MAC, so the packet
+reaches Linux on the mirror, and the kernel forwards it by its own route (out of a
+tunnel, a loopback, a kernel-mode port, a VXLAN bridge). bgprouter sets the door
+mirror's `rp_filter` to loose (traffic from behind other ports arrives there) and
+accepts MPLS on it. Labels follow the same path: a label whose next hop is not through
+a VPP-forwarded port, and every VPN label, is written to VPP as "forward to the door
+with the same label", and the kernel's label table does the rest. When the doors or the
+port modes change, every route is rewritten. A table with no VPP-forwarded port has no
+door; its routes stay with the kernel, and `show dataplane vpp fib` counts them as
+failed with that reason.
+
+**Kernel mode: ports whose every frame the kernel must see.** Some features act on
+frames VPP would consume or forward without Linux seeing them. Their ports run in kernel
+mode: VPP cross-connects the port and its mirror at layer 2 in both directions, and
+keeps no address, table or route on it. Linux then sees all of the port's traffic, as
+without VPP, and forwards it.
+
+| Feature | Ports in kernel mode | Why |
+|---|---|---|
+| Firewall: `forward-policy drop`, forward rules, interface access groups, NAT, NAT66, NAT64, firewall acceleration, TCP MSS clamping | all | they act on forwarded traffic, which only the kernel's netfilter sees |
+| A WAN zone | the WAN interface | the same, and DHCP client on it |
+| VLAN subinterface `PORT.N` or `vlan` | the parent port | VPP would not tag or untag for Linux's VLAN devices |
+| `switchport`, `bridge-group`, `channel-group` | that port | Linux bridges and bonds need the frames |
+| EVPN access port | that port | the kernel's VXLAN bridge |
+| PIM | its interfaces | multicast forwarding is the kernel's |
+| DHCP server | its interfaces | broadcast requests to the router |
+| PPPoE (client or server) | its interface | see [PPPoE](#pppoe) |
+| BGP FlowSpec filtering (`flowspec interface`) | all | the filter is a tc classifier |
+| `mpls ip` with a backend other than `vpp` | that port | the label table it uses is not VPP's |
+
+`show dataplane` names each port's forwarding mode and reason. Everything else runs on
+VPP-forwarded ports. For the router's own traffic, bgprouter asks VPP at every start to
+hand Linux all UDP that VPP itself does not claim (BFD, DHCP, RIP, VXLAN, LDP discovery,
+the WireGuard mesh, kernel WireGuard), LLDP and LACP frames, and IS-IS (OSI) frames. VPP
+answers pings to the router's addresses itself; it suppresses its own IPv6 router
+advertisements on the ports, so that only the router's RA service sends them, from the
+mirror.
+
+The kernel must be allowed to forward (`ip routing`/`ipv6 unicast-routing`, or the
+system's `net.ipv4.ip_forward` and `net.ipv6.conf.all.forwarding`), or what VPP hands it
+is dropped.
+
+**Route leaking** works as without VPP: a static route through an interface in another
+VRF (`nexthop-vrf`) becomes a VPP path out of that interface, whose own table is then
+used, in both directions. VPN routes imported between VRFs are labelled or tunnelled,
+and go to VPP like any other.
+
+### Tunnels in VPP
+
+GRE and WireGuard interfaces are forwarded by VPP when their source is VPP's:
+
+- bgprouter creates the tunnel in VPP over the API (`gre_tunnel_add_del_v2`,
+  `wireguard_interface_create` and one `wireguard_peer_add_v2` per peer), and pairs it
+  with a Linux **TUN** mirror of the configured name (`lcp_itf_pair_add_del_v2`), brought
+  up with the tunnel's MTU. From then on the tunnel is a port: its VRF table, addresses,
+  MTU, multicast punts (OSPF across the tunnel works) and routes are set as for any
+  port. The tunnel units wait until the mirror exists, so that the interfaces unit can
+  configure it.
+- **GRE** goes to VPP when `tunnel source` is an address of a VPP-forwarded port in the
+  tunnel's `tunnel vrf`; the outer table is that VRF's. The key is supported. VPP copies
+  the inner TTL, as Linux does by default; `tunnel ttl` is refused for a tunnel VPP
+  carries. Changing the source, destination, key or VRF creates the tunnel again.
+- **WireGuard** goes to VPP when a VPP-forwarded port in the global table has an address
+  to send from: the one on a peer's subnet, else the first of the peers' IP version. The
+  listen port is the configured one, else 51820 + N for `wgN` (VPP needs one). Peers are
+  added, changed and removed in place: the others keep their sessions. VPP picks a peer
+  by the route's next hop, among the peers' allowed IPs; a route through the tunnel with
+  no next hop gets its own address as next hop, which is in the allowed IPs of the peer
+  it is for. `show wireguard` says "forwarded by VPP" and, per peer, whether the session
+  is established: VPP keeps no handshake times or byte counts per peer.
+- A tunnel VPP does not carry stays a kernel device, and VPP hands the routes through it
+  to the kernel. `show dataplane` lists the tunnels and which dataplane carries each.
+- VPP loads the `gre` and `wireguard` plugins only when a tunnel needs them, because each
+  claims traffic (IP protocol 47, its UDP ports). A change to that set restarts VPP.
+  WireGuard needs VPP's crypto engines (package `vpp-crypto-engines`): without them VPP
+  rejects every handshake ("Peer error" in `show dataplane vpp errors`).
+- The WireGuard mesh's devices are the kernel's.
+
+### PPPoE
+
+PPPoE works with `dataplane vpp`, but the kernel forwards its sessions: the port runs in
+kernel mode. VPP's `pppoe` plugin was examined and does not fit a router whose PPPoE
+control plane is pppd in Linux:
+
+- It is built as an access concentrator whose control plane sits behind one control
+  interface. It learns which port leads to a MAC only from frames arriving from the
+  wire, and drops what the control interface sends to a MAC it has not learned: a
+  **client**'s first discovery frame, a broadcast from the router, never leaves.
+- On the **server** side, IP packets the router itself sends to a subscriber (answers to
+  pings, DNS, anything from Linux) enter VPP through the control interface as session
+  frames, where the plugin finds no session for them and drops them.
+- Neither handles the IPv6 control traffic (ND, RA, DHCPv6 prefix delegation) that the
+  router's PPPoE IPv6 support needs.
+
 ### Restarts
 
 - **VPP exits:** bgprouter's supervisor starts it again (growing delays). VPP runs its
   startup script, which creates the AF_PACKET ports and the mirrors. bgprouter then
   reconnects and reconciles (a new VPP is empty, so everything is written), puts back
   what the kernel lost with the old mirrors (addresses, VRF membership, MTUs, every
-  route), and programs the labels again from the label table.
+  route), and programs the labels again from the label table. Tunnels VPP carries are
+  created again, with their mirrors, before the interfaces get their addresses back.
 - **bgprouter starts and a VPP from an earlier run is still there:** VPP runs as a
   child that dies with bgprouter (`PR_SET_PDEATHSIG`), so this happens only if that
   failed. bgprouter keeps VPP's PID in `/run/bgprouter/vpp/vpp.pid`; at start it stops
@@ -188,7 +308,8 @@ whether VPP runs or not:
 
 - **VPP 26.10 with the `linux_cp` plugin**, installed as `vpp` and `vppctl` on `PATH`
   (Debian/Ubuntu: packages `vpp` and `vpp-plugin-core` from
-  packagecloud.io/fdio/release; add `vpp-plugin-dpdk` for DPDK ports). Another release
+  packagecloud.io/fdio/release; add `vpp-plugin-dpdk` for DPDK ports, and
+  `vpp-crypto-engines` for WireGuard tunnels). Another release
   works only if the messages above have the same CRCs; bgprouter says which one differs.
   **The Alpine VM image and the installer ISO do not include VPP**: VPP is not packaged
   for Alpine (musl). Run bgprouter on a glibc distribution to use this dataplane.
@@ -238,7 +359,9 @@ mpls forwarding backend vpp
 
 - Use the port's name (`NAME`) everywhere else in the configuration: `interface NAME`,
   OSPF, `mpls ip`, `vrf forwarding`, `mtu`.
-- A port must be an Ethernet NIC: not a loopback, GRE or WireGuard interface.
+- A port must be an Ethernet NIC: not a loopback, GRE or WireGuard interface. Tunnels
+  need no `port` line: VPP carries them when their source is on a port
+  ([tunnels](#tunnels-in-vpp)).
 - JSON: `vpp` with `ports` (a list of `{"name", "pci", "rx_queues"}` or
   `{"name", "af_packet"}`), `main_core`, `workers`, `buffers`, `hugepages`.
 
@@ -249,7 +372,10 @@ mpls forwarding backend vpp
   the mirrors follow (interfaces and addresses, MTU, layer 2, the MPLS backend), every
   route is installed again in the kernel, and the reconcile writes VPP.
 - **A port's addresses, VRF and MTU change live**, in the kernel and in VPP, without
-  restarting VPP.
+  restarting VPP, and so does a port's mode (VPP or kernel).
+- **Tunnels change live.** A change to the plugins VPP loads restarts it: adding the
+  first GRE or WireGuard tunnel VPP carries, removing the last one, and adding or
+  removing `router isis`.
 - **Removing `dataplane vpp`** stops VPP and gives the DPDK NICs back to the kernel
   drivers they had, so the kernel interfaces come back without a reboot.
 
@@ -259,9 +385,8 @@ mpls forwarding backend vpp
 kernel's ([mpls-ebpf.md](mpls-ebpf.md)). The one writer of the label table, `mplsFwd`,
 writes each label to the kernel first and then to VPP, and removes it from VPP first.
 
-- An `mpls ip` interface that is a VPP port **must** use the `vpp` backend, globally or
-  per interface: VPP receives its labelled packets and the kernel never sees them. The
-  configuration is refused otherwise.
+- An `mpls ip` interface that is a VPP port and uses another backend runs in kernel
+  mode, so that the kernel sees its labelled packets.
 - The global `mpls forwarding backend vpp` applies to VPP ports only; other `mpls ip`
   interfaces stay with the kernel. It cannot be combined with the eBPF backends.
 - Each transit label becomes two VPP entries, end of stack and not, with all ECMP
@@ -270,21 +395,24 @@ writes each label to the kernel first and then to VPP, and removes it from VPP f
 - A change rewrites the entry in one step (`mpls_route_add_del` without multipath
   replaces its paths). If VPP refuses one entry of a label, bgprouter removes the label
   from VPP rather than leave it half written, and reports why.
-- A VPN label pops into the VRF's **IPv4** table: VPP's end-of-stack entry has a single
-  payload protocol, and bgprouter uses one label per VRF. IPv6 VPN traffic (6VPE)
-  arriving on a VPP port is therefore not forwarded.
-- **There is no fallback to the kernel.** A label VPP cannot take (a next hop through an
-  interface that is not a VPP port, or no next hop) is dropped by VPP if it arrives on a
-  port. `show mpls forwarding statistics` lists such labels with the reason.
+- **VPN labels go to the kernel**, through the main table's door with the label kept:
+  the kernel pops it into the VRF, for IPv4 and IPv6 alike. So does a label whose next
+  hop is not through a VPP-forwarded port. This needs `CONFIG_MPLS_ROUTING`.
+- A label whose door changes later keeps its old entry until the label itself changes.
 
 ## EVPN
 
-**Not supported.** EVPN needs VXLAN tunnels, bridge domains, the L2 FIB and, for type-5
-routes, an L3VNI with router MACs, all of which would have to be programmed in VPP.
-bgprouter does not program them, so the configuration is refused with `dataplane vpp`
-when it has `evpn`, a VRF with a `vni` (L3VNI), or the WireGuard mesh, instead of
-forwarding nothing. VLAN subinterfaces of ports are refused too: without
-`lcp-auto-subint`, bgprouter would have to create them in VPP, which it does not yet.
+EVPN works, and the kernel forwards it. The VXLAN tunnels, bridges, the L2 FIB and the
+L3VNIs stay kernel devices, as without VPP:
+
+- VXLAN packets to the router arrive on a VPP port and are punted to the mirror (VPP
+  claims no VXLAN port), and the kernel's VXLAN device takes them.
+- EVPN access ports run in kernel mode, in the kernel's bridges.
+- Type-5 routes and other routes through VXLAN devices are written to VPP through the
+  door, so traffic from a VPP port into an L3VNI reaches the kernel.
+
+Programming VXLAN, bridge domains and router MACs into VPP itself would make EVPN
+forward at VPP's speed; it is not done.
 
 ## Operating it
 
@@ -311,36 +439,37 @@ device, VPP interface, mirror and table. `show dataplane vpp fib` compares the r
 VPP with the RIBs: routes installed, through VPP ports or not, written to VPP, pending,
 failed, the last error and the last reconcile. `show dataplane vpp WORD` passes a fixed
 VPP command through: `interfaces`, `hardware`, `lcp`, `errors`, `mpls`, `ip`, `ipv6`,
-`runtime`, `version` ([cli-reference.md](cli-reference.md)).
+`runtime`, `version` ([cli-reference.md](cli-reference.md)). Per tunnel, `show
+dataplane` says which dataplane carries it and its VPP interface (or why it is not
+there yet).
 
 ## Limits
 
-- **No firewall or NAT on forwarded traffic.** VPP forwards without the kernel's
-  netfilter. The configuration is refused if it has `forward-policy drop`, forward
-  rules, a WAN zone, NAT, NAT66, NAT64, interface access groups or firewall
-  acceleration. The input chain still protects the router itself, because punted
-  traffic passes through Linux.
-- **Routes through kernel-only interfaces** (GRE, WireGuard, other NICs) are not in VPP:
-  traffic from a VPP port to them follows VPP's less specific route or is dropped.
+- **What the kernel forwards runs at the kernel's speed**: kernel-mode ports, the door,
+  PPPoE, EVPN, tunnels VPP does not carry. The door is one port's tap per table, which
+  limits what VPP can hand the kernel to that tap's rate.
 - **tcpdump on a mirror** sees only what is punted to Linux and what the router sends,
   not forwarded traffic. Use VPP's `pcap trace` or capture on a neighbour.
 - Kernel features configured on a mirror do not apply to forwarded traffic: tc, XDP,
   `ip rule`, bridges.
-- Not supported on VPP ports: EVPN, L3VNIs, the WireGuard mesh, VLAN subinterfaces, PIM
-  multicast forwarding, the eBPF fast paths.
+- The eBPF fast paths do not run on VPP ports (XDP and tc act on the mirrors, which see
+  no forwarded traffic).
 
 ## Tests
 
 | Test | What it checks |
 |---|---|
-| `TestIOSVPPRoundTrip`, `TestVPPValidation` | Grammar, rendering, round trip; refused combinations (firewall, NAT, kernel MPLS on a VPP port, mixed backends, bad PCI addresses, duplicate devices, EVPN, L3VNI, subinterfaces). |
+| `TestIOSVPPRoundTrip`, `TestVPPValidation`, `TestVPPPortModes` | Grammar, rendering, round trip; refused combinations (mixed MPLS backends, bad PCI addresses, duplicate devices, a tunnel as a port); which ports run in kernel mode, and why. |
+| `TestVPPFIBKernelMode`, `TestVPPFIBConnected` | Cross-connects in and out of kernel mode, the doors and their neighbours, routes rewritten when they change; subnets of kernel interfaces written through the door, VPP ports' own left to VPP. |
+| `TestVPPTunnelModes`, `TestVPPTunnelLifecycle`, `TestVPPAPITunnelMessages` | Which tunnels VPP carries and why not; the plugins; GRE and WireGuard created, paired with TUN mirrors, configured as ports, recreated on a change, peers changed in place, routes through them (WireGuard next hops), restored after a VPP restart, removed; failures reported; the tunnel messages' layout; an operation of a plugin VPP did not load failing alone. |
 | `TestVPPStartupFiles` | `startup.conf` for DPDK and for AF_PACKET only, linux-nl off and no lcp-sync; `setup.vpp`. |
 | `TestVPPAPIFraming`, `TestVPPAPIRouteLayout`, `TestVPPAPIMessages`, `TestVPPAPIClient` | The codec at fixed byte offsets and back; the client against a fake VPP socket: registration, pipelining across windows, dumps, a VPP missing a message. |
 | `TestVPPFIBRoutes`, `TestVPPFIBFailures`, `TestVPPFIBReconcile`, `TestVPPFIBInterfaces` | Against a fake VPP that decodes the requests: which routes go to VPP (ports, kernel-only, recursive, IPv6, ECMP, labels, VRF tables), the kernel/VPP order both ways, no rewrite of unchanged routes, failures and retries, reconcile (stale, wrong, right and VPP's own entries), a VPP restart, port addresses, tables and MTU, the multicast entries that follow a port's VRF, IPv6 enabled only in the port's own table (also after a VRF change). |
 | `TestVPPLabelRoutes`, `TestMPLSFwdVPP` | Label entries (swap, PHP, VPN, kernel next hop); programming through the label mirror, in-place replacement, no half-written label, refill after a restart. |
 | `TestVPPUnits`, `TestVPPProcess*`, `TestVPPVhostCheck`, `TestVPPIfWants` | Unit dependencies; the child process: waiting for the mirrors, bringing them up at MTU 1500 on every start, restarts, failures at start; the `/dev/vhost-net` check; each port's table, addresses and MTU (default 1500). |
 | `TestVPPAPILive` | The client against a real VPP (run by the lab): 100000 labelled routes written, dumped and read back, deleted; an MPLS entry; the rate against `vppctl`. |
-| `bash lab/vpp/verify.sh` | Real VPP 26.10, AF_PACKET ports, linux-nl not loaded, dual stack: mirrors and pairs, port addresses (IPv4 and IPv6) and a VRF port's table set over the API, OSPF and OSPFv3 with FRR through the punt path, the OSPF and OSPFv3 routes (link-local next hop) and IPv4 and IPv6 VRF static routes written to VPP, IPv4 and IPv6 pings forwarded by VPP (VPP's counters, not the kernel's) in the default table and in the VRF, VRF isolation for both families, two rounds of 2000 IPv4 routes and one of 1000 IPv6 routes of churn, recovery after `kill -9` of VPP (OSPF, OSPFv3, IPv4 and IPv6 forwarding in both tables, the route count matching the RIB), no router errors other than the forced restart, `TestVPPAPILive`. 57 checks, about 10 minutes. |
+| `bash lab/vpp/verify.sh` | Real VPP 26.10, AF_PACKET ports, linux-nl not loaded, dual stack: mirrors and pairs, port addresses (IPv4 and IPv6) and a VRF port's table set over the API, OSPF and OSPFv3 with FRR through the punt path, the OSPF and OSPFv3 routes (link-local next hop) and IPv4 and IPv6 VRF static routes written to VPP, IPv4 and IPv6 pings forwarded by VPP (VPP's counters, not the kernel's) in the default table and in the VRF, VRF isolation for both families, two rounds of 2000 IPv4 routes and one of 1000 IPv6 routes of churn, recovery after `kill -9` of VPP (OSPF, OSPFv3, IPv4 and IPv6 forwarding in both tables, the route count matching the RIB), no router errors other than the forced restart, `TestVPPAPILive`. Parity: static `nexthop-vrf` route leaking between the main table and a VRF (IPv4 and IPv6, through VPP), a host behind a kernel interface reached through the door (both families), a kernel-mode port carrying a VLAN subinterface, BFD with FRR (UDP punt), a GRE tunnel (key, OSPF across it) and a WireGuard tunnel to kernel peers, both encapsulating in VPP, and all of it again after VPP is killed. 89 checks, about 12 minutes. |
+| `bash lab/vpp/parity.sh` | The main lab (`lab/verify.sh`, FRR for BGP, OSPF, OSPFv3, IS-IS, BFD, EVPN, VRFs, PIM) against go-router running `dataplane vpp`, every lab network an AF_PACKET port. |
 
 MPLS forwarding in VPP is checked against real VPP only at the API level (an entry
 written and read back): the Docker lab kernel has no MPLS for LDP's kernel table, and the
