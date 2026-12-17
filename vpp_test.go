@@ -178,6 +178,7 @@ func TestVPPUnits(t *testing.T) {
 // A fake VPP: the test binary started with BGPR_FAKE_VPP makes the CLI socket
 // file VPP would and lives for BGPR_FAKE_VPP ms (0: exits failing at once).
 func init() {
+	vppVhostNet = ""
 	life := os.Getenv("BGPR_FAKE_VPP")
 	if life == "" {
 		return
@@ -265,5 +266,30 @@ func TestVPPProcessStartFailure(t *testing.T) {
 	vppStartTimeout = 700 * time.Millisecond
 	if err := v.run(context.Background()); err == nil || !strings.Contains(err.Error(), "missing eth1") {
 		t.Errorf("no mirror: %v", err)
+	}
+}
+
+// Without /dev/vhost-net linux-cp makes no mirrors: prepare says so, after
+// trying to load the module.
+func TestVPPVhostCheck(t *testing.T) {
+	var ran []string
+	run := func(args ...string) ([]byte, error) { ran = append(ran, strings.Join(args, " ")); return nil, nil }
+	dir := t.TempDir()
+	old := vppVhostNet
+	defer func() { vppVhostNet = old }()
+	vppVhostNet = filepath.Join(dir, "vhost-net")
+	err := vppCheckVhost(run)
+	if err == nil || !strings.Contains(err.Error(), "vhost_net") {
+		t.Fatalf("missing device: %v", err)
+	}
+	if len(ran) != 1 || ran[0] != "modprobe vhost_net" {
+		t.Fatalf("ran %q", ran)
+	}
+	if err := os.WriteFile(vppVhostNet, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ran = nil
+	if err := vppCheckVhost(run); err != nil || len(ran) != 0 {
+		t.Fatalf("present: %v %q", err, ran)
 	}
 }

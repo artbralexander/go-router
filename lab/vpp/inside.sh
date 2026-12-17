@@ -10,6 +10,10 @@ V="vppctl -s /run/bgprouter/vpp/cli.sock"
 vpp() { $V "$@"; }
 cli() { bgprouter cli -c "$1" 2>&1; }
 
+# linux-cp opens /dev/vhost-net for its taps; the module is loaded in the lab
+# kernel but a container has no node for it
+[ -e /dev/vhost-net ] || mknod /dev/vhost-net c 10 238
+
 # veth pairs: vethN is the kernel device VPP reads, eth0 the far end
 mk() { # mk NS N ADDR GW
   ip netns add $1

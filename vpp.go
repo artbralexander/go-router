@@ -110,6 +110,26 @@ func (v *vppRuntime) cli(cmd string) (string, error) {
 }
 
 // prepare finds VPP, writes its files and readies the devices.
+// vppVhostNet is the device linux-cp opens for every mirror tap; "" skips the
+// check (tests).
+var vppVhostNet = "/dev/vhost-net"
+
+// vppCheckVhost loads vhost_net if needed: without /dev/vhost-net linux-cp
+// cannot create a single mirror, and VPP would only report missing ports.
+func vppCheckVhost(run func(args ...string) ([]byte, error)) error {
+	if vppVhostNet == "" {
+		return nil
+	}
+	if _, err := os.Stat(vppVhostNet); err == nil {
+		return nil
+	}
+	_, _ = run("modprobe", "vhost_net")
+	if _, err := os.Stat(vppVhostNet); err != nil {
+		return fmt.Errorf("dataplane vpp: linux-cp needs %s (kernel module vhost_net): %w", vppVhostNet, err)
+	}
+	return nil
+}
+
 func (v *vppRuntime) prepare() error {
 	var err error
 	if v.vppBin, err = exec.LookPath("vpp"); err != nil {
@@ -139,6 +159,9 @@ func (v *vppRuntime) prepare() error {
 	}
 	if v.cfg.dpdk() {
 		_, _ = v.exec("modprobe", "vfio-pci")
+	}
+	if err := vppCheckVhost(v.exec); err != nil {
+		return err
 	}
 	for _, p := range v.cfg.Ports {
 		switch {

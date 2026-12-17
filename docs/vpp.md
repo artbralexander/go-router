@@ -171,6 +171,9 @@ whether VPP runs or not:
   works only if the messages above have the same CRCs; bgprouter says which one differs.
   **The Alpine VM image and the installer ISO do not include VPP**: VPP is not packaged
   for Alpine (musl). Run bgprouter on a glibc distribution to use this dataplane.
+- **`/dev/vhost-net`** (kernel module `vhost_net`): linux-cp creates each mirror as a
+  vhost-backed tap. bgprouter loads the module if the device is missing and refuses to
+  start VPP without it. In a container, create the node: `mknod /dev/vhost-net c 10 238`.
 - **DPDK ports:** a NIC DPDK supports, the `vfio-pci` module and an IOMMU (or `vfio` in
   no-IOMMU mode), and huge pages (`hugepages`, below).
 - **CPU:** VPP polls its NICs, so a forwarding thread uses a whole core all the time.
