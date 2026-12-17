@@ -428,6 +428,12 @@ type vrfFIB struct {
 	last map[netip.Prefix]*Route
 }
 
+func (f *vrfFIB) refreshMapped() {
+	if inner, ok := f.inner.(interface{ refreshMapped() }); ok {
+		inner.refreshMapped()
+	}
+}
+
 // Close closes the table's own socket.
 func (f *vrfFIB) Close() error {
 	if c, ok := f.inner.(io.Closer); ok {

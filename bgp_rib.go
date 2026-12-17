@@ -752,6 +752,11 @@ func (b *BGP) pathRoute(p netip.Prefix, best *bgpPath) *Route {
 		dist = distIBGP
 	}
 	r := &Route{Prefix: p, NextHop: best.Attrs.NextHop, Proto: "bgp", Distance: dist, Metric: best.Attrs.MED}
+	// IOS XE can send an IPv4-mapped next hop in IPv6 MP_REACH. Keep
+	// the wire attribute intact, but resolve the gateway in the IPv4 RIB.
+	if p.Addr().Is6() && r.NextHop.Is4In6() {
+		r.NextHop = r.NextHop.Unmap()
+	}
 	// an IPv6 next hop, also for an IPv4 prefix (RFC 8950), may be link-local
 	if !r.NextHop.Is4() && (p.Addr().Is6() || best.Attrs.LinkLocal.IsValid()) && (!r.NextHop.IsValid() || r.NextHop.IsLinkLocalUnicast()) {
 		r.NextHop, r.Ifindex = best.Attrs.LinkLocal, best.src.ifindex

@@ -122,3 +122,28 @@ func TestReflectedNextHopDropsLinkLocal(t *testing.T) {
 		t.Fatalf("to eBGP we are the next hop on that link: %+v", a)
 	}
 }
+
+func TestBGPMappedIPv6Gateway(t *testing.T) {
+	f := &fakeFIB{routes: map[netip.Prefix]Route{}}
+	m := newMainRIB(f)
+	p := pfx("2001:db8:241::/64")
+	link := pfx("10.40.0.0/24")
+	a := &pathAttrs{NextHop: ip("::ffff:10.40.0.2")}
+	r := new(BGP).pathRoute(p, &bgpPath{src: &session{peer: &Peer{}}, Attrs: a})
+	if r.NextHop != ip("10.40.0.2") || !a.NextHop.Is4In6() {
+		t.Fatal("wrong MP_REACH or RIB gateway")
+	}
+	m.Set(r)
+	if m.Installed(p) {
+		t.Fatal("unreachable gateway installed")
+	}
+	m.Set(&Route{Prefix: link, Proto: "connected", Ifindex: 7})
+	got := f.routes[p]
+	if got.Ifindex != 7 || !got.Onlink || got.NextHop != r.NextHop {
+		t.Fatalf("bad forwarding route: %+v", got)
+	}
+	m.Delete("connected", link)
+	if m.Installed(p) {
+		t.Fatal("gateway survived withdrawal")
+	}
+}

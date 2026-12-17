@@ -96,7 +96,12 @@ The winner goes into the RIB with distance 20 (eBGP) or 200 (iBGP).
 - **Toward iBGP neighbors:** the next hop is left unchanged, unless `next-hop-self` is set
   or the route is local.
 - **IPv6 over an IPv4 session:** the IPv6 next hop is the session's IPv6 address, or
-  `next-hop-ipv6`.
+  `next-hop-ipv6`. On receive, IOS XE may instead send a mapped gateway such as
+  `::ffff:10.40.0.2` for an IPv6 prefix. BGP retains that attribute and resolves
+  `10.40.0.2` through the IPv4 RIB. Linux sends native IPv6 frames to the MAC
+  learned by ARP on the resolved link. The router refreshes the dynamic mapped
+  neighbor every five seconds while referenced, leaving static neighbors alone.
+  The adjacent router must forward IPv6. This does not tunnel IPv6 through IPv4.
 - **VPN routes:** the next hop is the local IPv4 address (IPv4-mapped for VPNv6).
 - **EVPN routes** keep the VTEP address as their next hop.
 - **Well-known communities:**
@@ -153,8 +158,12 @@ sourced multicast route in the lab, so that direction is covered by unit tests o
   before connect and on the listening socket for incoming connections, so an unsigned or
   wrongly signed segment never reaches the session. Verified against FRR in the lab.
 - **ttl-security hops N** (RFC 5082) sends with TTL 255 and drops packets with a TTL below
-  256-N (`IP_MINTTL`). **ebgp-multihop N** sets the outgoing TTL. With `bfd`, GTSM,
-  multihop and iBGP neighbors use a multihop BFD session, as FRR does.
+  256-N (`IP_MINTTL`). **ebgp-multihop N** sets the outgoing TTL. With `bfd`, iBGP,
+  multihop and GTSM neighbors use multihop BFD. For directly connected eBGP
+  with `ttl-security hops 1`, bgprouter also watches single-hop BFD (IOS XE)
+  alongside multihop BFD (FRR). A transition out of Up on either resets BGP.
+  An unused session that never reached Up does not reset the connection.
+  Single-hop BFD still requires TTL 255.
 - **aggregate-address PREFIX [as-set] [summary-only]:** originated while at least one
   more specific route is selected. `summary-only` stops the more specifics being
   advertised. Without `as-set` the route carries ATOMIC_AGGREGATE.
