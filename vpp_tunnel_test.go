@@ -70,6 +70,14 @@ func TestVPPTunnelModes(t *testing.T) {
 		t.Errorf("plugins %v", got)
 	}
 	vc := *c.VPP
+	isis := &Config{ISIS: c.ISIS}
+	if isis.ISIS == nil {
+		isis.ISIS = &ISISConfig{}
+	}
+	isis.VPP = c.VPP
+	if got := vppPlugins(isis); !reflect.DeepEqual(got, []string{"osi", "ppp"}) {
+		t.Fatalf("IS-IS plugins: %v, want osi with ppp", got)
+	}
 	vc.plugins = vppPlugins(c)
 	conf := vppStartupConf(&vc, vppPaths{})
 	for _, p := range []string{"gre_plugin.so", "wireguard_plugin.so"} {

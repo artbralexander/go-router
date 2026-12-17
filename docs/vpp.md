@@ -270,6 +270,9 @@ GRE and WireGuard interfaces are forwarded by VPP when their source is VPP's:
   claims traffic (IP protocol 47, its UDP ports). A change to that set restarts VPP.
   WireGuard needs VPP's crypto engines (package `vpp-crypto-engines`): without them VPP
   rejects every handshake ("Peer error" in `show dataplane vpp errors`).
+- With IS-IS configured VPP also loads `osi`, which hands IS-IS frames to the mirrors,
+  and `ppp`, without which `osi` fails to initialise ("ppp_plugin.so is not loaded" in
+  `vpp.out`) and VPP exits at startup.
 - The WireGuard mesh's devices are the kernel's.
 
 ### PPPoE

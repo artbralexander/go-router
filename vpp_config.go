@@ -57,7 +57,10 @@ func vppPlugins(c *Config) []string {
 		}
 	}
 	if c.ISIS != nil {
-		set["osi"] = true // IS-IS frames reach the mirrors through it (lcp_osi_proto_enable)
+		// IS-IS frames reach the mirrors through osi (lcp_osi_proto_enable).
+		// Its init registers with ppp and fails, and VPP exits, without it.
+		set["osi"] = true
+		set["ppp"] = true
 	}
 	return slices.Sorted(maps.Keys(set))
 }
