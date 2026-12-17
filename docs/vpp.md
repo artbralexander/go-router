@@ -65,10 +65,24 @@ Control-plane traffic must reach Linux. There were two ways:
 | | (a) keep linux-cp, pairs only (chosen) | (b) own taps and punt redirects |
 |---|---|---|
 | Mirror | `lcp create`: a TAP in Linux with the port's name and MAC | a VPP `tap` per port, named and addressed by bgprouter |
-| Router's own traffic | linux-cp punts what is addressed to the router, ARP/ND copies and link-local multicast to the mirror | `ip punt redirect` per port and protocol, plus mroutes for 224.0.0.0/24 and ff02::/16 |
+| Router's own traffic | linux-cp punts what VPP hands to the host (unicast to the router, ARP/ND copies) to the mirror; bgprouter adds mFIB entries so that link-local multicast reaches the host too | `ip punt redirect` per port and protocol, plus the same mFIB entries |
 | Traffic the router sends | linux-cp cross-connects the mirror to the port | an L2 cross-connect (or xconnect feature) per tap |
 | Code in bgprouter | none for the path itself | taps, punt rules, cross-connects, multicast entries, restored after each VPP restart |
 | Risk | depends on linux-cp's punt path (stable across releases) | every protocol needs a punt rule; a missing one breaks a protocol silently |
+
+Two things lcp-sync used to do fall to bgprouter, and the lab found both:
+
+- **Link-local multicast.** VPP drops multicast that its mFIB has no entry for
+  ("Multicast RPF check failed" in `show dataplane vpp errors`), and OSPF hellos
+  (224.0.0.5) are such packets. For each port bgprouter adds `(*, 224.0.0.0/24)` and
+  `(*, ff02::/16)` with the port as an accepting interface, and a forward-to-local
+  path, in the port's table (`ip_mroute_add_del`). linux-cp punts what reaches the host
+  to the mirror. ND and the all-nodes groups have VPP's own, more specific entries.
+- **The mirror's link state and MTU.** linux-cp creates the mirror down, with the MTU VPP
+  reports for the port (9000 for an af-packet port). bgprouter brings each mirror up
+  after every VPP start, and gives each port, in VPP and on the mirror, its configured
+  `mtu`, or 1500. A mirror with a larger MTU than its neighbours leaves OSPF stuck in
+  ExStart/Exchange (the DD packets carry the MTU).
 
 linux-cp's pair code is the part of the plugin that does exactly this, and it changes
 little between releases; its syncing (linux-nl, lcp-sync) is what we replaced. (b) would
@@ -107,7 +121,7 @@ Messages used: `sockclnt_create`/`delete`, `control_ping`, `sw_interface_set_fla
 `sw_interface_add_del_address`, `sw_interface_set_table`, `sw_interface_set_mtu`,
 `sw_interface_ip6_enable_disable`, `ip_table_add_del`, `ip_route_add_del`,
 `ip_route_dump`, `mpls_table_add_del`, `mpls_route_add_del`, `mpls_route_dump`,
-`sw_interface_set_mpls_enable`, `lcp_itf_pair_get`.
+`sw_interface_set_mpls_enable`, `ip_mroute_add_del`, `lcp_itf_pair_get`.
 
 `vppctl` would have been simpler, but it starts a process and parses text for every
 command. Measured in the lab against VPP 26.10: VPPCTL_RATE per route through `vppctl`,
@@ -133,8 +147,9 @@ whether VPP runs or not:
   "through other interfaces", and VPP forwards such traffic by its next less specific
   route, or drops it.
 - **Ports.** Per port: up, IPv6 enabled, its VRF's table (IPv4 and IPv6, created in VPP
-  as needed), its addresses and MTU. They come from the configuration and are applied
-  live when the `interfaces` and `mtu` units run. A table change removes the port's
+  as needed), its addresses, its MTU (the interface's `mtu`, or 1500), and the mFIB
+  entries that hand link-local multicast to the mirror. They come from the configuration
+  and are applied live when the `interfaces` and `mtu` units run. A table change removes the port's
   addresses, rebinds it and adds them back, because VPP refuses to move an interface
   with addresses.
 - **Writing.** Changes are queued and coalesced by prefix; one goroutine writes them in

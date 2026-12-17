@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -224,7 +225,7 @@ func TestVPPProcess(t *testing.T) {
 	ups := 0
 	inner := v.exec
 	v.exec = func(args ...string) ([]byte, error) {
-		if strings.Join(args, " ") == "ip link set dev eth1 up" {
+		if strings.Join(args, " ") == "ip link set dev eth1 mtu 1500 up" {
 			ups++
 			return nil, nil
 		}
@@ -304,5 +305,25 @@ func TestVPPVhostCheck(t *testing.T) {
 	ran = nil
 	if err := vppCheckVhost(dev, run); err != nil || len(ran) != 0 {
 		t.Fatalf("present: %v %q", err, ran)
+	}
+}
+
+// Each port's VRF table, addresses and MTU: a port with no mtu gets
+// vppDefaultMTU, so that VPP and the mirror agree with the neighbours.
+func TestVPPIfWants(t *testing.T) {
+	c := vppCfg(t, strings.Replace(vppIOS, " mpls ip\n", " mpls ip\n mtu 9000\n", 1))
+	got := vppIfWants(c, func(vrf string) uint32 {
+		if vrf != "red" {
+			t.Errorf("table of %q", vrf)
+		}
+		return 1001
+	})
+	want := map[string]vppIfWant{
+		"eth1": {Addrs: []netip.Prefix{netip.MustParsePrefix("10.1.0.1/24")}, MTU: 9000},
+		"eth2": {Table: 1001, Addrs: []netip.Prefix{netip.MustParsePrefix("10.2.0.1/24")}, MTU: vppDefaultMTU},
+		"lab3": {MTU: vppDefaultMTU},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got %+v", got)
 	}
 }

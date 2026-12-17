@@ -23,6 +23,7 @@ type fakeVPP struct {
 	mtu    map[uint32]uint32
 	up     map[uint32]bool
 	mplsOn map[uint32]bool
+	mfib   map[string]bool // "table group accept|local sw"
 	pairs  []vppLCPPair
 	ops    []string         // descriptions, in order
 	fail   map[string]error // Desc prefix -> error
@@ -33,7 +34,7 @@ type fakeVPP struct {
 func newFakeVPP(pairs ...vppLCPPair) *fakeVPP {
 	f := &fakeVPP{ids: map[string]uint16{}, routes: map[vppKey]*vppRoute{}, mpls: map[string]*vppMPLSRoute{},
 		addrs: map[uint32][]netip.Prefix{}, tables: map[uint32]uint32{}, mtu: map[uint32]uint32{}, up: map[uint32]bool{},
-		mplsOn: map[uint32]bool{}, pairs: pairs, fail: map[string]error{}}
+		mplsOn: map[uint32]bool{}, mfib: map[string]bool{}, pairs: pairs, fail: map[string]error{}}
 	for i, m := range append([]string{vppMsgSockclntCreate}, vppMessages...) {
 		f.ids[m] = uint16(100 + i)
 	}
@@ -135,6 +136,35 @@ func (f *fakeVPP) apply(msg string, b []byte) error {
 	case vppMsgMPLSEnable:
 		sw := d.u32()
 		f.mplsOn[sw] = d.u8() == 1
+	case vppMsgIPMrouteAddDel:
+		add, multi := d.u8() == 1, d.u8() == 1
+		table := d.u32()
+		d.u32() // entry flags
+		d.u32() // rpf_id
+		af := d.u8()
+		bits := d.u16()
+		grp := d.take(16)
+		d.take(16) // source
+		if !multi || d.u8() != 1 {
+			return fmt.Errorf("mroute: one path, multipath")
+		}
+		flags := d.u32()
+		path := d.path()
+		sw := path.SwIfIndex
+		a := netip.AddrFrom16([16]byte(grp))
+		if af == 0 {
+			a = netip.AddrFrom4([4]byte(grp[:4]))
+		}
+		kind := map[uint32]string{vppMfibAccept: "accept", vppMfibForward: "local"}[flags]
+		if kind == "local" && (sw != vppNoIf || path.Type != vppPathLocal) {
+			return fmt.Errorf("mroute: forward that is not local")
+		}
+		key := fmt.Sprintf("%d %s %s %d", table, netip.PrefixFrom(a, int(bits)), kind, sw)
+		if add {
+			f.mfib[key] = true
+		} else {
+			delete(f.mfib, key)
+		}
 	}
 	return d.err
 }
@@ -407,6 +437,21 @@ func TestVPPFIBInterfaces(t *testing.T) {
 	d.setIfaces(map[string]vppIfWant{"eth1": {Addrs: []netip.Prefix{p("10.1.0.1/24"), p("10.1.1.1/24")}, MTU: 9000}, "eth2": {Table: 1002, Addrs: []netip.Prefix{p("10.2.0.1/24")}}})
 	if f.tables[2] != 1002 || len(f.addrs[2]) != 1 {
 		t.Errorf("VRF change: table %d addrs %v ops %q", f.tables[2], f.addrs[2], f.take())
+	}
+	// link-local multicast is accepted on each port in its table and handed to
+	// the host (linux-cp punts it to the mirror); it follows a VRF change
+	var got []string
+	for k := range f.mfib {
+		got = append(got, k)
+	}
+	slices.Sort(got)
+	want := []string{
+		"0 224.0.0.0/24 accept 1", "0 224.0.0.0/24 local 4294967295", "0 ff02::/16 accept 1", "0 ff02::/16 local 4294967295",
+		"1001 224.0.0.0/24 local 4294967295", "1001 ff02::/16 local 4294967295",
+		"1002 224.0.0.0/24 accept 2", "1002 224.0.0.0/24 local 4294967295", "1002 ff02::/16 accept 2", "1002 ff02::/16 local 4294967295",
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("mfib %q", got)
 	}
 }
 

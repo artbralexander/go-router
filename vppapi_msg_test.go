@@ -107,6 +107,14 @@ func TestVPPAPIMessages(t *testing.T) {
 	if len(tbl) != 10+1+4+1+64 || binary.BigEndian.Uint32(tbl[11:]) != 1001 || tbl[15] != 1 || !strings.HasPrefix(string(tbl[16:]), "bgprouter-1001") {
 		t.Errorf("table % x", tbl[:20])
 	}
+	// ip_mroute_add_del: header, is_add, is_multipath, table, entry flags,
+	// rpf_id, mprefix (af, u16 length, group, source), n_paths, itf_flags, path
+	mr := vppMrouteMsg(1, 2, 3, true, 1001, netip.MustParsePrefix("ff02::/16"), vppMfibAccept, vppPath{SwIfIndex: 4, TableID: 1001, Proto: vppNHIP6})
+	if len(mr) != 10+2+12+1+2+32+1+4+vppPathLen || mr[10] != 1 || mr[11] != 1 || binary.BigEndian.Uint32(mr[12:]) != 1001 ||
+		mr[24] != 1 || binary.BigEndian.Uint16(mr[25:]) != 16 || mr[27] != 0xff || mr[28] != 2 || mr[59] != 1 ||
+		binary.BigEndian.Uint32(mr[60:]) != vppMfibAccept || binary.BigEndian.Uint32(mr[64:]) != 4 {
+		t.Errorf("mroute % x", mr)
+	}
 	// the socket client's registration reply carries the message table
 	e := &vppEnc{}
 	e.u16(16)

@@ -50,6 +50,8 @@ const (
 	vppMsgMPLSRouteDetails    = "mpls_route_details_9b5043dc"
 	vppMsgMPLSEnable          = "sw_interface_set_mpls_enable_ae6cfcfb"
 	vppMsgMPLSEnableReply     = "sw_interface_set_mpls_enable_reply_e8d4e804"
+	vppMsgIPMrouteAddDel      = "ip_mroute_add_del_0dd7e790"
+	vppMsgIPMrouteReply       = "ip_mroute_add_del_reply_1992deab"
 	vppMsgLCPPairGet          = "lcp_itf_pair_get_f75ba505"
 	vppMsgLCPPairGetReply     = "lcp_itf_pair_get_reply_53b48f5d"
 	vppMsgLCPPairDetails      = "lcp_itf_pair_details_8b5481af"
@@ -67,7 +69,7 @@ var vppMessages = []string{
 	vppMsgIPTableAddDel, vppMsgIPTableAddDelReply, vppMsgIPRouteAddDel, vppMsgIPRouteAddDelReply,
 	vppMsgIPRouteDump, vppMsgIPRouteDetails, vppMsgMPLSTableAddDel, vppMsgMPLSTableReply,
 	vppMsgMPLSRouteAddDel, vppMsgMPLSRouteReply, vppMsgMPLSRouteDump, vppMsgMPLSRouteDetails,
-	vppMsgMPLSEnable, vppMsgMPLSEnableReply, vppMsgLCPPairGet, vppMsgLCPPairGetReply, vppMsgLCPPairDetails,
+	vppMsgMPLSEnable, vppMsgMPLSEnableReply, vppMsgIPMrouteAddDel, vppMsgIPMrouteReply, vppMsgLCPPairGet, vppMsgLCPPairGetReply, vppMsgLCPPairDetails,
 }
 
 // ---------------------------------------------------------------- framing
@@ -404,6 +406,36 @@ func vppIPTableMsg(id uint16, client, ctx uint32, add, v6 bool, table uint32) []
 	e.u32(table)
 	e.bool(v6)
 	e.str(fmt.Sprintf("bgprouter-%d", table), 64)
+	return e.b
+}
+
+// mFIB interface flags (mfib_types.api).
+const (
+	vppMfibAccept  = 2
+	vppMfibForward = 4
+)
+
+// vppMrouteMsg adds or removes one path of the (*, G) entry grp in a table:
+// is_multipath, so that the entry's other paths stay. path.Type
+// vppPathLocal with no interface is "forward to this host".
+func vppMrouteMsg(id uint16, client, ctx uint32, add bool, table uint32, grp netip.Prefix, itfFlags uint32, path vppPath) []byte {
+	e := vppRequest(id, client, ctx)
+	e.bool(add)
+	e.bool(true) // is_multipath
+	e.u32(table)
+	e.u32(0) // entry_flags
+	e.u32(0) // rpf_id
+	if grp.Addr().Is6() {
+		e.u8(1)
+	} else {
+		e.u8(0)
+	}
+	e.u16(uint16(grp.Bits()))
+	e.addrUnion(grp.Addr())
+	e.addrUnion(netip.Addr{}) // source: any
+	e.u8(1)
+	e.u32(itfFlags)
+	e.path(path)
 	return e.b
 }
 

@@ -475,6 +475,40 @@ func (d *vppDP) tableOps(t uint32, ops []vppOp, after []func(error)) ([]vppOp, [
 	return ops, after
 }
 
+// vppPuntGroups are the link-local multicast groups VPP hands to the mirrors:
+// OSPF, OSPFv3, RIP, VRRP, PIM, IS-IS over IP and the rest live there, and VPP
+// drops multicast its mFIB has no entry for (RPF check). VPP answers ND and the
+// all-nodes groups itself.
+var vppPuntGroups = []netip.Prefix{netip.MustParsePrefix("224.0.0.0/24"), netip.MustParsePrefix("ff02::/16")}
+
+// vppPuntOps accepts the groups on a port in its table, and forwards them to
+// this host, where linux-cp sends them to the mirror. Removing a port's accept
+// leaves the table's forward-local, which other ports may still use.
+func vppPuntOps(ops []vppOp, after []func(error), sw uint32, name string, table uint32, add bool, f func(error)) ([]vppOp, []func(error)) {
+	for _, g := range vppPuntGroups {
+		proto := uint32(vppNHIP4)
+		if g.Addr().Is6() {
+			proto = vppNHIP6
+		}
+		accept := vppPath{SwIfIndex: sw, TableID: table, Type: vppPathNormal, Proto: proto}
+		ops = append(ops, vppOp{Desc: fmt.Sprintf("mroute %s accept %s table %d add=%v", g, name, table, add), Msg: vppMsgIPMrouteAddDel, Reply: vppMsgIPMrouteReply,
+			Build: func(id uint16, c, ctx uint32) []byte {
+				return vppMrouteMsg(id, c, ctx, add, table, g, vppMfibAccept, accept)
+			}})
+		after = append(after, f)
+		if !add {
+			continue
+		}
+		local := vppPath{SwIfIndex: vppNoIf, TableID: table, Type: vppPathLocal, Proto: proto}
+		ops = append(ops, vppOp{Desc: fmt.Sprintf("mroute %s local table %d", g, table), Msg: vppMsgIPMrouteAddDel, Reply: vppMsgIPMrouteReply,
+			Build: func(id uint16, c, ctx uint32) []byte {
+				return vppMrouteMsg(id, c, ctx, true, table, g, vppMfibForward, local)
+			}})
+		after = append(after, f)
+	}
+	return ops, after
+}
+
 // ifOps brings every port to what it should have. A port whose table changes
 // loses its addresses first: VPP refuses to move an interface with addresses.
 // Caller holds mu.
@@ -504,6 +538,9 @@ func (d *vppDP) ifOps(ops []vppOp, after []func(error)) ([]vppOp, []func(error))
 			add("up "+name, vppMsgSetFlags, vppMsgSetFlagsReply, func(id uint16, c, ctx uint32) []byte { return vppIfFlagsMsg(id, c, ctx, sw, true) }, note("up "+name))
 			add("ip6 enable "+name, vppMsgIP6Enable, vppMsgIP6EnableReply, func(id uint16, c, ctx uint32) []byte { return vppIfEnableMsg(id, c, ctx, sw, true) }, note("ip6 enable "+name))
 		}
+		if known && h.Table != w.Table {
+			ops, after = vppPuntOps(ops, after, sw, name, h.Table, false, ignore)
+		}
 		if !known || h.Table != w.Table {
 			add("addresses clear "+name, vppMsgAddDelAddress, vppMsgAddDelAddressReply, func(id uint16, c, ctx uint32) []byte {
 				return vppAddressMsg(id, c, ctx, sw, false, true, netip.MustParsePrefix("0.0.0.0/0"))
@@ -517,6 +554,7 @@ func (d *vppDP) ifOps(ops []vppOp, after []func(error)) ([]vppOp, []func(error))
 					return vppSetTableMsg(id, c, ctx, sw, v6, w.Table)
 				}, note(fmt.Sprintf("table %s %d", name, w.Table)))
 			}
+			ops, after = vppPuntOps(ops, after, sw, name, w.Table, true, note("multicast punt "+name))
 		}
 		for _, a := range h.Addrs {
 			if !slices.Contains(w.Addrs, a) {

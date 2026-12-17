@@ -110,6 +110,10 @@ func (v *vppRuntime) cli(cmd string) (string, error) {
 }
 
 // prepare finds VPP, writes its files and readies the devices.
+// vppDefaultMTU is a port's MTU, in VPP and on its mirror, when the interface
+// has no mtu of its own.
+const vppDefaultMTU = 1500
+
 // vppVhostNet is the device linux-cp opens for every mirror tap; "" skips the
 // check (tests).
 var vppVhostNet = "/dev/vhost-net"
@@ -223,9 +227,11 @@ func (v *vppRuntime) run(ctx context.Context) error {
 		}
 	}
 	// Without lcp-sync nothing brings the mirrors up, and the protocols cannot
-	// use a mirror that is down. VPP's side is set up by vppDP.
+	// use a mirror that is down. linux-cp gives a mirror the MTU VPP reports for
+	// the port (9000 for af-packet), which OSPF neighbours refuse: start from the
+	// default, and the mtu unit sets a configured one. VPP's side is set by vppDP.
 	for _, p := range v.cfg.Ports {
-		if out, err := v.exec("ip", "link", "set", "dev", p.Name, "up"); err != nil {
+		if out, err := v.exec("ip", "link", "set", "dev", p.Name, "mtu", strconv.Itoa(vppDefaultMTU), "up"); err != nil {
 			slog.Warn("vpp: cannot bring the mirror up", "proto", "vpp", "port", p.Name, "err", strings.TrimSpace(string(out)))
 		}
 	}
@@ -421,10 +427,20 @@ func (r *Router) syncVPPIfaces(c *Config) {
 	if c.VPP == nil || r.vppdp == nil {
 		return
 	}
+	r.vppdp.setIfaces(vppIfWants(c, func(vrf string) uint32 { return r.vrfTable(c, vrf) }))
+}
+
+// vppIfWants is what VPP should have on each port: the VRF's table, the
+// addresses, and the MTU (vppDefaultMTU unless the interface has one).
+func vppIfWants(c *Config, table func(vrf string) uint32) map[string]vppIfWant {
 	mtus := c.kernelMTUs()
 	ifs := map[string]vppIfWant{}
 	for _, p := range c.VPP.Ports {
-		ifs[p.Name] = vppIfWant{MTU: mtus[p.Name]}
+		mtu := mtus[p.Name]
+		if mtu == 0 {
+			mtu = vppDefaultMTU
+		}
+		ifs[p.Name] = vppIfWant{MTU: mtu}
 	}
 	for _, ic := range c.Interfaces {
 		w, ok := ifs[ic.Name]
@@ -432,7 +448,7 @@ func (r *Router) syncVPPIfaces(c *Config) {
 			continue
 		}
 		if ic.VRF != "" {
-			w.Table = r.vrfTable(c, ic.VRF)
+			w.Table = table(ic.VRF)
 		}
 		for _, a := range ic.Addresses {
 			if p, err := netip.ParsePrefix(a); err == nil {
@@ -441,7 +457,7 @@ func (r *Router) syncVPPIfaces(c *Config) {
 		}
 		ifs[ic.Name] = w
 	}
-	r.vppdp.setIfaces(ifs)
+	return ifs
 }
 
 // vrfTable is the kernel table of a VRF in c.

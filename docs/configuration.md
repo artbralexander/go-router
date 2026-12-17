@@ -1358,6 +1358,9 @@ mpls forwarding backend vpp                ! labels on VPP ports are forwarded b
 
 - Any change under `dataplane vpp` restarts VPP; a port's addresses, VRF and MTU change
   live.
+- A port's MTU, in VPP and on its mirror, is the interface's `mtu`, or 1500 without one
+  (VPP itself would report 9000 for an AF_PACKET port). Set `mtu` to what the link and
+  its neighbours use: OSPF does not come up across an MTU mismatch.
 - Refused with `dataplane vpp`: firewall features that act on forwarded traffic
   (`forward-policy drop`, forward rules, WAN zones, NAT, NAT66, NAT64, access groups,
   firewall acceleration), EVPN, VRF L3VNIs, the WireGuard mesh, VLAN subinterfaces of
