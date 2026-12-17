@@ -220,7 +220,23 @@ func fakeVPPRuntime(t *testing.T, life string) *vppRuntime {
 func TestVPPProcess(t *testing.T) {
 	v := fakeVPPRuntime(t, "400")
 	var ready []int
-	v.ready = func(n int) error { ready = append(ready, n); return nil }
+	// the mirrors are brought up before the API client is told
+	ups := 0
+	inner := v.exec
+	v.exec = func(args ...string) ([]byte, error) {
+		if strings.Join(args, " ") == "ip link set dev eth1 up" {
+			ups++
+			return nil, nil
+		}
+		return inner(args...)
+	}
+	v.ready = func(n int) error {
+		if ups != n {
+			t.Errorf("start %d: mirror brought up %d times", n, ups)
+		}
+		ready = append(ready, n)
+		return nil
+	}
 	for i := 0; i < 2; i++ {
 		_ = os.Remove(v.paths.CLI)
 		err := v.run(context.Background())
@@ -274,22 +290,19 @@ func TestVPPProcessStartFailure(t *testing.T) {
 func TestVPPVhostCheck(t *testing.T) {
 	var ran []string
 	run := func(args ...string) ([]byte, error) { ran = append(ran, strings.Join(args, " ")); return nil, nil }
-	dir := t.TempDir()
-	old := vppVhostNet
-	defer func() { vppVhostNet = old }()
-	vppVhostNet = filepath.Join(dir, "vhost-net")
-	err := vppCheckVhost(run)
+	dev := filepath.Join(t.TempDir(), "vhost-net")
+	err := vppCheckVhost(dev, run)
 	if err == nil || !strings.Contains(err.Error(), "vhost_net") {
 		t.Fatalf("missing device: %v", err)
 	}
 	if len(ran) != 1 || ran[0] != "modprobe vhost_net" {
 		t.Fatalf("ran %q", ran)
 	}
-	if err := os.WriteFile(vppVhostNet, nil, 0o600); err != nil {
+	if err := os.WriteFile(dev, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	ran = nil
-	if err := vppCheckVhost(run); err != nil || len(ran) != 0 {
+	if err := vppCheckVhost(dev, run); err != nil || len(ran) != 0 {
 		t.Fatalf("present: %v %q", err, ran)
 	}
 }

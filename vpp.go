@@ -116,16 +116,16 @@ var vppVhostNet = "/dev/vhost-net"
 
 // vppCheckVhost loads vhost_net if needed: without /dev/vhost-net linux-cp
 // cannot create a single mirror, and VPP would only report missing ports.
-func vppCheckVhost(run func(args ...string) ([]byte, error)) error {
-	if vppVhostNet == "" {
+func vppCheckVhost(dev string, run func(args ...string) ([]byte, error)) error {
+	if dev == "" {
 		return nil
 	}
-	if _, err := os.Stat(vppVhostNet); err == nil {
+	if _, err := os.Stat(dev); err == nil {
 		return nil
 	}
 	_, _ = run("modprobe", "vhost_net")
-	if _, err := os.Stat(vppVhostNet); err != nil {
-		return fmt.Errorf("dataplane vpp: linux-cp needs %s (kernel module vhost_net): %w", vppVhostNet, err)
+	if _, err := os.Stat(dev); err != nil {
+		return fmt.Errorf("dataplane vpp: linux-cp needs %s (kernel module vhost_net): %w", dev, err)
 	}
 	return nil
 }
@@ -160,7 +160,7 @@ func (v *vppRuntime) prepare() error {
 	if v.cfg.dpdk() {
 		_, _ = v.exec("modprobe", "vfio-pci")
 	}
-	if err := vppCheckVhost(v.exec); err != nil {
+	if err := vppCheckVhost(vppVhostNet, v.exec); err != nil {
 		return err
 	}
 	for _, p := range v.cfg.Ports {
@@ -220,6 +220,13 @@ func (v *vppRuntime) run(ctx context.Context) error {
 			<-exited
 			return nil
 		case <-tick.C:
+		}
+	}
+	// Without lcp-sync nothing brings the mirrors up, and the protocols cannot
+	// use a mirror that is down. VPP's side is set up by vppDP.
+	for _, p := range v.cfg.Ports {
+		if out, err := v.exec("ip", "link", "set", "dev", p.Name, "up"); err != nil {
+			slog.Warn("vpp: cannot bring the mirror up", "proto", "vpp", "port", p.Name, "err", strings.TrimSpace(string(out)))
 		}
 	}
 	ver, _ := v.cli("show version")

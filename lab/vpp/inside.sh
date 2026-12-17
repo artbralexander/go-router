@@ -81,7 +81,8 @@ ip route vrf red 10.97.0.0 255.255.255.0 10.94.0.10
 end
 CFG
 bgprouter -config /tmp/r.cfg >/tmp/router.log 2>&1 &
-txc() { vpp show interface "$1" | awk '/tx packets/ {print $3; exit}'; }
+# VPP omits a counter that is still zero
+txc() { vpp show interface "$1" | awk '/tx packets/ {n=$3; exit} END {print n+0}'; }
 fib() { cli "show dataplane vpp fib" | sed -n "s/^ *$1: *\([0-9]*\).*/\1/p"; }
 
 echo "== VPP, programmed by bgprouter =="
