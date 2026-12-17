@@ -429,6 +429,30 @@ router bgp 65001
 A neighbor with no `activate` line in any address family gets IPv4 and IPv6 unicast.
 [routing.md](routing.md) explains best-path selection, next hops and communities.
 
+### BGP labeled unicast
+
+```
+router bgp 65001
+ neighbor 10.40.0.2 remote-as 65007
+ address-family ipv4 unicast
+  neighbor 10.40.0.2 activate
+  neighbor 10.40.0.2 send-label
+  network 172.16.0.0 mask 255.255.255.0
+ exit-address-family
+ address-family ipv6 unicast
+  neighbor 10.40.0.2 activate
+  neighbor 10.40.0.2 send-label explicit-null
+  network 2001:db8:172::/64
+ exit-address-family
+```
+
+By default a peer exchanges plain unicast. Under IPv4 or IPv6, `send-label`
+selects labeled unicast instead and activates the family. The JSON neighbor
+setting for the example is `"send_label":{"ipv4":"implicit-null","ipv6":"explicit-null"}`.
+Give the link an IPv6 address for IPv6 export. Configure MPLS input on
+the receiving link for explicit null and use a kernel with MPLS support.
+See [routing](routing.md#labeled-unicast) for label behavior.
+
 ## Routing policy
 
 ```

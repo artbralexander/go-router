@@ -180,6 +180,17 @@ func (bg *BGPConfig) checkPeerRole(w string, n NeighborConfig) error {
 }
 
 func checkNeighbor(w string, n NeighborConfig) error {
+	for f, mode := range n.SendLabel {
+		if (f != "ipv4" && f != "ipv6") || (mode != "implicit-null" && mode != "explicit-null") {
+			return fmt.Errorf("%s: invalid send-label family or mode %s %s", w, f, mode)
+		}
+		if len(n.Families) != 0 && !slices.Contains(n.Families, f) && !slices.Contains(n.Families, f+"-unicast") {
+			return fmt.Errorf("%s: send-label requires %s activation", w, f)
+		}
+		if n.meshPeer() {
+			return fmt.Errorf("%s: send-label cannot be used with wireguard overlay or discovery", w)
+		}
+	}
 	if n.meshPeer() {
 		if n.discovery() && n.overlay() {
 			return fmt.Errorf("%s: discovery and overlay require separate sessions", w)

@@ -140,18 +140,19 @@ type NeighborConfig struct {
 	RouteServer bool `json:"route_server,omitempty"`
 	// RouteServerClient makes us a route server toward this neighbor: no AS
 	// prepend, next hop and MED unchanged.
-	RouteServerClient bool     `json:"route_server_client,omitempty"`
-	Port              int      `json:"port"`
-	Passive           bool     `json:"passive"`
-	NextHopSelf       bool     `json:"next_hop_self"`
-	LocalAddress      string   `json:"local_address"`
-	Families          []string `json:"families"`
-	NextHopIPv6       string   `json:"next_hop_ipv6"`
-	Description       string   `json:"description"`
-	RouteMapIn        string   `json:"route_map_in,omitempty"`
-	RouteMapOut       string   `json:"route_map_out,omitempty"`
-	PrefixListIn      string   `json:"prefix_list_in,omitempty"`
-	PrefixListOut     string   `json:"prefix_list_out,omitempty"`
+	RouteServerClient bool              `json:"route_server_client,omitempty"`
+	Port              int               `json:"port"`
+	Passive           bool              `json:"passive"`
+	NextHopSelf       bool              `json:"next_hop_self"`
+	LocalAddress      string            `json:"local_address"`
+	Families          []string          `json:"families"`
+	SendLabel         map[string]string `json:"send_label,omitempty"` // ipv4/ipv6 -> implicit-null or explicit-null
+	NextHopIPv6       string            `json:"next_hop_ipv6"`
+	Description       string            `json:"description"`
+	RouteMapIn        string            `json:"route_map_in,omitempty"`
+	RouteMapOut       string            `json:"route_map_out,omitempty"`
+	PrefixListIn      string            `json:"prefix_list_in,omitempty"`
+	PrefixListOut     string            `json:"prefix_list_out,omitempty"`
 	// NoSendCommunity lists community types not sent: standard, extended, large
 	NoSendCommunity []string `json:"no_send_community,omitempty"`
 	Weight          uint32   `json:"weight,omitempty"`

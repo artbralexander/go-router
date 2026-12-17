@@ -56,3 +56,50 @@ func appendLUNLRI(b []byte, n nlri, field []byte) []byte {
 	b = append(b, field...)
 	return append(b, n.Prefix.Addr().AsSlice()[:(n.Prefix.Bits()+7)/8]...)
 }
+
+func (c NeighborConfig) wireFamily(f afiSafi) afiSafi {
+	if f == famIPv4 && c.SendLabel["ipv4"] != "" {
+		return famLU4
+	}
+	if f == famIPv6 && c.SendLabel["ipv6"] != "" {
+		return famLU6
+	}
+	return f
+}
+
+// wireFamily maps a common RIB key to the negotiated SAFI.
+func (s *session) wireFamily(f afiSafi) afiSafi {
+	if f == famIPv4 && s.families[famLU4] {
+		return famLU4
+	}
+	if f == famIPv6 && s.families[famLU6] {
+		return famLU6
+	}
+	return f
+}
+
+func (s *session) luLabel(f afiSafi, a *pathAttrs, best *bgpPath) []byte {
+	// An unchanged next hop owns its binding. Never propagate its label
+	// after next-hop-self. At this hop we can terminate the LSP and route IP.
+	if best != nil && best.src != nil && a.NextHop == best.Attrs.NextHop && len(best.extra) == 3 {
+		return best.extra
+	}
+	v := uint32(labelImplicitNul)
+	if f == famLU4 && s.peer.cfg.SendLabel["ipv4"] == "explicit-null" {
+		v = 0
+	}
+	if f == famLU6 && s.peer.cfg.SendLabel["ipv6"] == "explicit-null" {
+		v = 2
+	}
+	return mplsLabelField(v, true)
+}
+
+// Accept explicit null only for the matching payload family. Other
+// reserved labels (e.g. Router Alert) cannot be data-plane bindings.
+func validLU(f afiSafi, field []byte) bool {
+	if len(field) != 3 {
+		return false
+	}
+	v := readLabel(field) >> 4
+	return v >= 16 || v == labelImplicitNul || v == 0 && f == famLU4 || v == 2 && f == famLU6
+}

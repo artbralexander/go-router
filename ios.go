@@ -1506,6 +1506,22 @@ func buildIOSGrammar() map[string]*cliNode {
 		}
 		return nil
 	}
+	sendLabel := func(b *iosB, t []string) error {
+		if b.bgpAF != "ipv4" && b.bgpAF != "ipv6" {
+			return fmt.Errorf("send-label applies to IPv4 and IPv6 unicast")
+		}
+		n := b.neighbor(t[1])
+		if n.SendLabel == nil {
+			n.SendLabel = map[string]string{}
+		}
+		mode := "implicit-null"
+		if len(t) > 3 {
+			mode = "explicit-null"
+		}
+		n.SendLabel[b.bgpAF] = mode
+		return activate(b, t)
+	}
+	meshAF = append(meshAF, kw("send-label", "Exchange labeled unicast routes", kw("explicit-null", "Advertise explicit null instead of implicit null").set(sendLabel)).set(sendLabel))
 	meshAF = append(meshAF, kw("default-originate", "Originate default route to this neighbor",
 		kw("route-map", "Route-map to specify criteria to originate default",
 			param("WORD", "route-map name").set(func(b *iosB, t []string) error { return originate(b, t, t[4]) }))).
@@ -2821,6 +2837,13 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 		for _, fam := range []string{"ipv4", "ipv6", "ipv4-multicast", "ipv6-multicast", "ipv4-vpn", "ipv6-vpn", "evpn"} {
 			var lines []string
 			meshLines := func(name string, n NeighborConfig) {
+				if mode := n.SendLabel[fam]; mode != "" {
+					line := "neighbor " + name + " send-label"
+					if mode == "explicit-null" {
+						line += " explicit-null"
+					}
+					lines = append(lines, line)
+				}
 				if contains(n.WGDiscovery, fam) {
 					lines = append(lines, "neighbor "+name+" tunnel-encapsulation wireguard send receive")
 				}

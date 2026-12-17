@@ -634,7 +634,12 @@ func (m *MainRIB) resolveRoute(p netip.Prefix, r *Route) *Route {
 		default:
 			direct = false
 			for _, x := range rs.paths {
-				out = appendPath(out, m.push(rs.fec, x))
+				via := m.push(rs.fec, x)
+				// A BGP-LU service label sits below the transport label.
+				if len(h.Labels) > 0 {
+					via.Labels = append(slices.Clone(via.Labels), h.Labels...)
+				}
+				out = appendPath(out, via)
 			}
 		}
 	}

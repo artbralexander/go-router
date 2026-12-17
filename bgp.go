@@ -141,7 +141,7 @@ func (b *BGP) buildPeer(n NeighborConfig) (*Peer, error) {
 		if err != nil {
 			return nil, fmt.Errorf("neighbor %s: %w", a, err)
 		}
-		p.families = append(p.families, fam)
+		p.families = append(p.families, n.wireFamily(fam))
 	}
 	if n.NextHopIPv6 != "" {
 		if p.nh6, err = netip.ParseAddr(n.NextHopIPv6); err != nil || !p.nh6.Is6() {
@@ -295,7 +295,7 @@ func (b *BGP) dynamicPeer(ctx context.Context, ra netip.Addr) *Peer {
 	}
 	for _, f := range fams {
 		if fam, err := parseFamily(f); err == nil {
-			p.families = append(p.families, fam)
+			p.families = append(p.families, cfg.wireFamily(fam))
 		}
 	}
 	b.peers[ra] = p

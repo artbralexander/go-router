@@ -109,6 +109,23 @@ The winner goes into the RIB with distance 20 (eBGP) or 200 (iBGP).
   - `no-export` and `local-AS` routes are not sent to eBGP neighbors.
   - `graceful-shutdown` sets local preference to 0 on receipt (RFC 8326).
 
+### Labeled unicast
+
+BGP-LU ([RFC 8277](https://www.rfc-editor.org/rfc/rfc8277)) exchanges an IPv4
+or IPv6 prefix and one label using SAFI 4. Each neighbor uses one SAFI per
+unicast family. Negotiation requires a matching peer. Labeled and plain
+paths compete in the same unicast table and use the same route policies.
+ADD-PATH and the Multiple Labels capability are not negotiated for SAFI 4.
+
+The selected path pushes the advertised label, except implicit null (3),
+which sends IP. Recursive resolution puts an LDP transport label outside
+the BGP label when available. A replacement updates the binding in place.
+An unchanged labeled next hop keeps its label on reflection. For local
+origination or next-hop-self the router terminates the LSP and routes IP.
+It signals implicit null by default or explicit null (IPv4 0, IPv6 2)
+when requested. It does not allocate a separate transit swap label per
+prefix. VPN transport resolution still uses the connected network or IGP/LDP.
+
 ### Multicast address families
 
 `address-family ipv4 multicast` and `ipv6 multicast` (AFI 1/2, SAFI 2) carry routes used for

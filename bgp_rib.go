@@ -233,7 +233,7 @@ func (b *BGP) handleUpdate(s *session, u *bgpUpdateMsg) {
 	if len(u.Withdrawn) == 0 && len(u.NLRI) == 0 && u.MPReach == nil {
 		switch {
 		case u.MPUnreach != nil && len(u.MPUnreach.NLRI) == 0:
-			b.endOfRIB(s.peer, u.MPUnreach.Fam) // End-of-RIB (RFC 4724)
+			b.endOfRIB(s.peer, u.MPUnreach.Fam.ribFamily()) // End-of-RIB (RFC 4724)
 		case u.MPUnreach == nil && u.Attrs == nil:
 			b.endOfRIB(s.peer, famIPv4)
 		}
@@ -256,6 +256,7 @@ func (b *BGP) handleUpdate(s *session, u *bgpUpdateMsg) {
 	}
 	if r := u.MPUnreach; r != nil && s.families[r.Fam] {
 		for i, n := range r.NLRI {
+			n.Fam = n.Fam.ribFamily()
 			b.withdrawPathID(s, n, idAt(r.IDs, i))
 		}
 	}
@@ -267,7 +268,14 @@ func (b *BGP) handleUpdate(s *session, u *bgpUpdateMsg) {
 		}
 		a = b.intern(a)
 		for i, n := range r.NLRI {
-			b.addPathID(s, n, idAt(r.IDs, i), a, r.labels[n])
+			extra := r.labels[n]
+			if n.Fam.labeled() && !validLU(n.Fam, extra) {
+				n.Fam = n.Fam.ribFamily()
+				b.withdrawPathID(s, n, 0)
+				continue
+			}
+			n.Fam = n.Fam.ribFamily()
+			b.addPathID(s, n, idAt(r.IDs, i), a, extra)
 		}
 	}
 }
@@ -347,7 +355,7 @@ func (b *BGP) sessionDown(s *session) {
 	for n, d := range b.dests {
 		for _, x := range d.paths {
 			if x.src == s {
-				if x.importKey == "" && s.grFams[n.Fam] && !s.peer.cfg.overlay() && !s.peer.removed.Load() {
+				if x.importKey == "" && s.grFams[s.wireFamily(n.Fam)] && !s.peer.cfg.overlay() && !s.peer.removed.Load() {
 					x.stale = true
 					kept[n.Fam] = true
 				} else {
@@ -399,7 +407,7 @@ func (b *BGP) resendFamily(s *session, fam afiSafi) {
 	}
 	ns := make([]nlri, 0, len(b.dests))
 	for n := range b.dests {
-		if n.Fam == fam {
+		if n.Fam == fam.ribFamily() {
 			ns = append(ns, n)
 		}
 	}
@@ -721,7 +729,7 @@ func (b *BGP) syncMainRIB(p netip.Prefix, best *bgpPath, multi []*bgpPath) {
 	}
 	for _, m := range multi {
 		if q := b.pathRoute(p, m); q != nil {
-			r.Alt = append(r.Alt, PathNH{Addr: q.NextHop, Ifindex: q.Ifindex})
+			r.Alt = append(r.Alt, PathNH{Addr: q.NextHop, Ifindex: q.Ifindex, Labels: q.Labels})
 		}
 	}
 	b.mrib.Set(r)
@@ -752,6 +760,12 @@ func (b *BGP) pathRoute(p netip.Prefix, best *bgpPath) *Route {
 		dist = distIBGP
 	}
 	r := &Route{Prefix: p, NextHop: best.Attrs.NextHop, Proto: "bgp", Distance: dist, Metric: best.Attrs.MED}
+	if len(best.extra) == 3 {
+		label := readLabel(best.extra) >> 4
+		if label != labelImplicitNul {
+			r.Labels = []uint32{label}
+		}
+	}
 	// IOS XE can send an IPv4-mapped next hop in IPv6 MP_REACH. Keep
 	// the wire attribute intact, but resolve the gateway in the IPv4 RIB.
 	if p.Addr().Is6() && r.NextHop.Is4In6() {
@@ -840,7 +854,8 @@ func (b *BGP) exportTo(s *session, n nlri, best *bgpPath) {
 	if s.peer.cfg.discovery() {
 		return
 	}
-	if !s.families[n.Fam] {
+	wire := s.wireFamily(n.Fam)
+	if !s.families[wire] {
 		return
 	}
 	if s.addTX[n.Fam] {
@@ -848,6 +863,19 @@ func (b *BGP) exportTo(s *session, n nlri, best *bgpPath) {
 		return
 	}
 	a := b.exportAttrs(s, best)
+	if wire.labeled() {
+		k := n
+		k.Fam = wire
+		if a != nil && (wire != famLU4 || a.NextHop.Is4()) {
+			s.adjOut[n] = struct{}{}
+			label := s.luLabel(wire, a, best)
+			s.enqueue(encodeMPUpdate(wire, a, []nlri{k}, nil, s.as4, func(nlri) []byte { return label }))
+		} else if _, ok := s.adjOut[n]; ok {
+			delete(s.adjOut, n)
+			s.enqueue(encodeMPUpdate(wire, nil, nil, []nlri{k}, s.as4, nil))
+		}
+		return
+	}
 	if a != nil {
 		s.adjOut[n] = struct{}{}
 		if n.Fam == famIPv4 && !a.NextHop.Is6() {
@@ -1099,7 +1127,7 @@ func (b *BGP) NeighborStatus() []BGPNeighborStatus {
 				if rcvd[x.src] == nil {
 					rcvd[x.src] = map[string]int{}
 				}
-				rcvd[x.src][n.Fam.String()]++
+				rcvd[x.src][x.src.wireFamily(n.Fam).String()]++
 			}
 		}
 	}
@@ -1107,7 +1135,7 @@ func (b *BGP) NeighborStatus() []BGPNeighborStatus {
 	for s := range b.sessions {
 		m := map[string]int{}
 		for n := range s.adjOut {
-			m[n.Fam.String()]++
+			m[s.wireFamily(n.Fam).String()]++
 		}
 		if s.peer.cfg.discovery() {
 			rcvd[s] = map[string]int{}
@@ -1122,7 +1150,7 @@ func (b *BGP) NeighborStatus() []BGPNeighborStatus {
 		if s.adjIn != nil {
 			st := map[string]int{}
 			for n := range s.adjIn {
-				st[n.Fam.String()]++
+				st[s.wireFamily(n.Fam).String()]++
 			}
 			stored[s] = st
 		}
@@ -1228,7 +1256,7 @@ func routeStatus(n nlri, x *bgpPath, best bool) BGPRouteStatus {
 			r.Labels = strconv.FormatUint(uint64(v.Labels[0]), 10)
 		}
 	}
-	if isVPN(n.Fam) {
+	if isVPN(n.Fam) || (n.Fam == famIPv4 || n.Fam == famIPv6) && len(x.extra) == 3 {
 		if ls := labelsFromField(x.extra); len(ls) > 0 {
 			r.Labels = strconv.FormatUint(uint64(ls[0]), 10)
 		}
@@ -1334,7 +1362,13 @@ func (b *BGP) AdjRIBOut(addr string) ([]BGPRouteStatus, error) {
 		if a == nil {
 			continue
 		}
-		r := routeStatus(n, &bgpPath{NLRI: n, Attrs: a, extra: d.best.extra, weight: d.best.weight}, true)
+		extra := d.best.extra
+		if wire := s.wireFamily(n.Fam); wire.labeled() {
+			extra = s.luLabel(wire, a, d.best)
+		} else if n.Fam == famIPv4 || n.Fam == famIPv6 {
+			extra = nil
+		}
+		r := routeStatus(n, &bgpPath{NLRI: n, Attrs: a, extra: extra, weight: d.best.weight}, true)
 		out = append(out, r)
 	}
 	return out, nil
@@ -1349,7 +1383,8 @@ func (b *BGP) defaultOriginate(s *session) {
 		return
 	}
 	for _, fam := range []afiSafi{famIPv4, famIPv6} {
-		if only := s.peer.cfg.DefaultOriginateFamilies; !s.families[fam] || len(only) > 0 && !slices.Contains(only, strings.TrimSuffix(fam.String(), "-unicast")) {
+		wire := s.wireFamily(fam)
+		if only := s.peer.cfg.DefaultOriginateFamilies; !s.families[wire] || len(only) > 0 && !slices.Contains(only, strings.TrimSuffix(fam.String(), "-unicast")) {
 			continue
 		}
 		p := netip.PrefixFrom(netip.IPv4Unspecified(), 0)
@@ -1382,6 +1417,11 @@ func (b *BGP) defaultOriginate(s *session) {
 			}
 		}
 		s.adjOut[n] = struct{}{}
+		if wire.labeled() {
+			n.Fam = wire
+			s.enqueue(encodeMPUpdate(wire, a, []nlri{n}, nil, s.as4, func(nlri) []byte { return s.luLabel(wire, a, nil) }))
+			continue
+		}
 		// with ADD-PATH every NLRI carries an identifier; real paths count from 1
 		var ids []uint32
 		if s.addTX[fam] {
