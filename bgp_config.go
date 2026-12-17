@@ -93,6 +93,11 @@ func (c *Config) validateBGP() error {
 	if bg == nil {
 		return nil
 	}
+	for _, r := range bg.FlowRules {
+		if _, e := localFlow(r); e != nil {
+			return e
+		}
+	}
 	if bg.RPKICache != "" {
 		ap, e := netip.ParseAddrPort(bg.RPKICache)
 		if e != nil || ap.Port() == 0 || ap.Addr().IsUnspecified() || ap.Addr().IsMulticast() {
@@ -193,6 +198,12 @@ func checkNeighbor(w string, n NeighborConfig) error {
 	}
 	if !n.BFD && (n.BFDStrict || n.BFDMode != "") {
 		return fmt.Errorf("%s: BFD mode requires BFD", w)
+	}
+	for _, v := range n.FlowAccept {
+		p, e := netip.ParsePrefix(v)
+		if e != nil || p.Masked() != p || p.Addr().Is4In6() {
+			return fmt.Errorf("%s: invalid FlowSpec scope", w)
+		}
 	}
 	if n.RTCDefault && !slices.Contains(n.Families, "rtfilter") {
 		return fmt.Errorf("%s: RT default requires rtfilter", w)

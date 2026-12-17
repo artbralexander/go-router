@@ -1617,3 +1617,24 @@ router bgp 65001
 Define both route-maps before using this example. The three BGP switches default off. Their JSON fields are `ebgp_requires_policy`, `rpki_cache` (one IP:port, bracket an IPv6 address), and `rpki_reject_invalid`. A cache alone monitors origins. Rejection requires a cache. These global changes require a BGP restart.
 
 The policy requirement applies separately to each direction on external neighbors, including route servers. A route-map satisfies its direction. A prefix-list counts only for address families on which prefix filters run. Synthetic defaults also require export policy. Confederation members and iBGP are exempt. Existing sessions can be Established with no exchanged routes when a policy is missing.
+
+## FlowSpec
+
+```
+router bgp 65000
+ bgp flowspec interface eth2
+ bgp flowspec discard 192.0.2.8/32,17,53
+ neighbor 10.0.0.2 remote-as 65000
+ neighbor 10.0.0.2 flowspec-accept 192.0.2.0/24
+ neighbor 10.0.0.2 flowspec-accept 2001:db8:1::/48
+ address-family ipv4 flowspec
+  neighbor 10.0.0.2 activate
+ exit-address-family
+ address-family ipv6 flowspec
+  neighbor 10.0.0.2 activate
+ exit-address-family
+```
+
+Enable SAFI 133 in both directions. Each flowspec-accept grants this trusted controller permission to discard traffic to that destination prefix and its more specifics. No grants exist by default. Never grant more than the controller should be able to block. Normal BGP loop checks and route-map filters still apply. This uses explicit authorization in place of inferring authority from unicast routes.
+
+The optional discard statement originates a destination prefix, optionally followed by numeric TCP (6) or UDP (17) and a destination port, separated by commas. A destination alone discards all traffic to it. Without an interface, the router exchanges rules only. An interface enables Linux tc ingress enforcement of both learned and local rules. JSON uses `flowspec_interface`, `flowspec_discard` (array), neighbor `flowspec_accept` (array) and families `ipv4-flowspec` and `ipv6-flowspec`.

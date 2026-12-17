@@ -84,6 +84,10 @@ func (f afiSafi) is6p() bool { return f == famIPv6 || f == famIPv6M }
 
 func (f afiSafi) String() string {
 	switch f {
+	case famFlow4:
+		return "ipv4-flowspec"
+	case famFlow6:
+		return "ipv6-flowspec"
 	case famRTC:
 		return "rtfilter"
 	case famLU4:
@@ -110,6 +114,10 @@ func (f afiSafi) String() string {
 
 func parseFamily(s string) (afiSafi, error) {
 	switch strings.ToLower(s) {
+	case "ipv4-flowspec":
+		return famFlow4, nil
+	case "ipv6-flowspec":
+		return famFlow6, nil
 	case "rtfilter":
 		return famRTC, nil
 	case "ipv4", "ipv4-unicast":
@@ -133,6 +141,7 @@ func parseFamily(s string) (afiSafi, error) {
 // nlri is a family-qualified route key. Prefix families use Prefix; EVPN uses EVPN
 // (the canonical route encoding without the label-dependent fields).
 type nlri struct {
+	Flow   string
 	Fam    afiSafi
 	Prefix netip.Prefix
 	EVPN   string
@@ -155,6 +164,12 @@ func prefixNLRI(p netip.Prefix) nlri {
 }
 
 func (n nlri) String() string {
+	if n.Fam.flow() {
+		if r, e := parseFlow(n); e == nil {
+			return r.String()
+		}
+		return fmt.Sprintf("unsupported %x", n.Flow)
+	}
 	if n.Fam == famRTC {
 		return rtcName(n.Prefix)
 	}
@@ -173,6 +188,9 @@ func (n nlri) String() string {
 func nlriLess(a, b nlri) bool {
 	if a.Fam != b.Fam {
 		return a.Fam < b.Fam
+	}
+	if a.Fam.flow() {
+		return a.Flow < b.Flow
 	}
 	if a.Fam == famEVPN {
 		return a.EVPN < b.EVPN
@@ -739,6 +757,8 @@ func decodeMPNLRI(fam afiSafi, b []byte, labels map[nlri][]byte) ([]nlri, error)
 		return out, nil
 	case famRTC:
 		return decodeRTC(b)
+	case famFlow4, famFlow6:
+		return decodeFlows(fam, b)
 	case famLU4, famLU6:
 		return decodeLUNLRI(fam, b, labels)
 	case famEVPN:
@@ -1143,6 +1163,9 @@ func encodeUpdate(u *bgpUpdateMsg, as4 bool) []byte {
 }
 
 func appendNLRI(b []byte, n nlri, label []byte) []byte {
+	if n.Fam.flow() {
+		return appendFlow(b, n)
+	}
 	if n.Fam.labeled() {
 		return appendLUNLRI(b, n, label)
 	}
@@ -1178,7 +1201,10 @@ func encodeMPUpdateAP(fam afiSafi, a *pathAttrs, reach []nlri, reachIDs []uint32
 		v := binary.BigEndian.AppendUint16(nil, fam.afi())
 		v = append(v, fam.safi())
 		nh := a.NextHop.AsSlice()
-		if a.LinkLocal.IsValid() && a.NextHop.Is6() {
+		if fam.flow() {
+			nh = nil
+		}
+		if !fam.flow() && a.LinkLocal.IsValid() && a.NextHop.Is6() {
 			nh = append(nh, a.LinkLocal.AsSlice()...)
 		}
 		if isVPN(fam) {

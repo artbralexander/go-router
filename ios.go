@@ -1299,6 +1299,7 @@ func buildIOSGrammar() map[string]*cliNode {
 				set(nb(func(n *NeighborConfig, _ []string) error { n.EBGPMultihop = 255; return nil })),
 			kw("ttl-security", "BGP ttl security check",
 				kw("hops", "Maximum number of hops", param("<1-254>", "Hop count").set(nb(func(n *NeighborConfig, t []string) error { n.TTLSecurity = atoi(t[4]); return nil })))),
+			kw("flowspec-accept", "Trust discard rules within destination", param("WORD", "Destination prefix").set(nb(func(n *NeighborConfig, t []string) error { n.FlowAccept = appendUnique(n.FlowAccept, t[3]); return nil }))),
 			bfdNeighbor(),
 			kw("fall-over", "Session failover on peer failure", bfdNeighbor()),
 			kw("graceful-restart-disable", "Disable the graceful restart capability toward this neighbor").set(nb(func(n *NeighborConfig, _ []string) error { n.GracefulRestartDisable = true; return nil })),
@@ -1417,6 +1418,9 @@ func buildIOSGrammar() map[string]*cliNode {
 				param("<1-65535>", "Seconds").set(func(b *iosB, t []string) error { b.c.BGP.ConnectRetry = atoi(t[2]); return nil })),
 			kw("router-id", "Override configured router identifier",
 				param("A.B.C.D", "Router ID").set(func(b *iosB, t []string) error { b.c.RouterID = t[2]; return nil })),
+			kw("flowspec", "Distributed traffic filtering",
+				kw("interface", "Enforce on ingress", param("WORD", "Linux interface").set(func(b *iosB, t []string) error { b.c.BGP.FlowInterface = linuxName(t[3]); return nil })),
+				kw("discard", "Originate discard rule", param("WORD", "Prefix[,protocol,dport]").set(func(b *iosB, t []string) error { b.c.BGP.FlowRules = appendUnique(b.c.BGP.FlowRules, t[3]); return nil }))),
 			kw("ebgp-requires-policy", "Require explicit import and export policies").set(func(b *iosB, _ []string) error { b.c.BGP.RequirePolicy = true; return nil }),
 			kw("rpki", "Origin validation", kw("cache", "RTR v1 validator", param("WORD", "IP:port").set(func(b *iosB, t []string) error { b.c.BGP.RPKICache = t[3]; return nil })),
 				kw("reject-invalid", "Reject invalid origins").set(func(b *iosB, _ []string) error { b.c.BGP.RejectInvalid = true; return nil })),
@@ -1484,9 +1488,9 @@ func buildIOSGrammar() map[string]*cliNode {
 		kw("address-family", "Enter Address Family command mode",
 			kw("mdns", "IPv4 and IPv6 multicast DNS").enter(modeMDNS).set(func(*iosB, []string) error { return nil }),
 			kw("ipv4", "Address family", kw("unicast", "Address Family modifier").enter(modeBGPAF).set(af("ipv4")),
-				kw("multicast", "Address Family modifier").enter(modeBGPAF).set(af("ipv4-multicast")), afVRF("ipv4")).enter(modeBGPAF).set(af("ipv4")),
+				kw("flowspec", "Flow Specification").enter(modeBGPAF).set(af("ipv4-flowspec")), kw("multicast", "Address Family modifier").enter(modeBGPAF).set(af("ipv4-multicast")), afVRF("ipv4")).enter(modeBGPAF).set(af("ipv4")),
 			kw("ipv6", "Address family", kw("unicast", "Address Family modifier").enter(modeBGPAF).set(af("ipv6")),
-				kw("multicast", "Address Family modifier").enter(modeBGPAF).set(af("ipv6-multicast")), afVRF("ipv6")).enter(modeBGPAF).set(af("ipv6")),
+				kw("flowspec", "Flow Specification").enter(modeBGPAF).set(af("ipv6-flowspec")), kw("multicast", "Address Family modifier").enter(modeBGPAF).set(af("ipv6-multicast")), afVRF("ipv6")).enter(modeBGPAF).set(af("ipv6")),
 			kw("l2vpn", "Address family", kw("evpn", "Address Family modifier").enter(modeBGPAF).set(af("evpn"))),
 			kw("rtfilter", "Route Target membership", kw("unicast", "Address Family modifier").enter(modeBGPAF).set(af("rtfilter"))).enter(modeBGPAF).set(af("rtfilter")),
 			kw("vpnv4", "Address family", kw("unicast", "Address Family modifier").enter(modeBGPAF).set(af("ipv4-vpn"))).enter(modeBGPAF).set(af("ipv4-vpn")),
@@ -2776,6 +2780,12 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 		if bg.ConnectRetry != 0 && bg.ConnectRetry != 5 {
 			w(1, "bgp connect-retry %d", bg.ConnectRetry)
 		}
+		if bg.FlowInterface != "" {
+			w(1, "bgp flowspec interface %s", bg.FlowInterface)
+		}
+		for _, r := range bg.FlowRules {
+			w(1, "bgp flowspec discard %s", r)
+		}
 		if bg.ClusterID != "" {
 			w(1, "bgp cluster-id %s", bg.ClusterID)
 		}
@@ -2859,7 +2869,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 			}
 			renderNeighbor(w, n)
 		}
-		for _, fam := range []string{"ipv4", "ipv6", "ipv4-multicast", "ipv6-multicast", "ipv4-vpn", "ipv6-vpn", "rtfilter", "evpn"} {
+		for _, fam := range []string{"ipv4", "ipv6", "ipv4-multicast", "ipv6-multicast", "ipv4-vpn", "ipv6-vpn", "rtfilter", "ipv4-flowspec", "ipv6-flowspec", "evpn"} {
 			var lines []string
 			meshLines := func(name string, n NeighborConfig) {
 				if mode := n.SendLabel[fam]; mode != "" {
@@ -2942,7 +2952,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 			}
 			w(1, "!")
 			w(1, "address-family %s", map[string]string{"ipv4": "ipv4 unicast", "ipv6": "ipv6 unicast", "ipv4-multicast": "ipv4 multicast", "ipv6-multicast": "ipv6 multicast", "evpn": "l2vpn evpn",
-				"rtfilter": "rtfilter unicast", "ipv4-vpn": "vpnv4 unicast", "ipv6-vpn": "vpnv6 unicast"}[fam])
+				"ipv4-flowspec": "ipv4 flowspec", "ipv6-flowspec": "ipv6 flowspec", "rtfilter": "rtfilter unicast", "ipv4-vpn": "vpnv4 unicast", "ipv6-vpn": "vpnv6 unicast"}[fam])
 			for _, l := range lines {
 				w(2, "%s", l)
 			}
@@ -3454,6 +3464,9 @@ func renderVRFBGP(w func(depth int, f string, a ...any), vrfs []VRFConfig) {
 // renderNeighborOptions writes the per-neighbor options that have no address
 // family: limits, AS rewriting, timers and security.
 func renderNeighborOptions(w func(int, string, ...any), n NeighborConfig) {
+	for _, p := range n.FlowAccept {
+		w(1, "neighbor %s flowspec-accept %s", n.Address, p)
+	}
 	if n.MaxPrefix > 0 {
 		l := fmt.Sprintf("neighbor %s maximum-prefix %d", n.Address, n.MaxPrefix)
 		if n.MaxPrefixWarnOnly {

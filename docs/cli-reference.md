@@ -401,3 +401,12 @@ needs the header `X-Requested-With: bgprouter`.
 | `/metrics` | Prometheus text for the WireGuard mesh, only on the `metrics listen` address (not on 8179) |
 
 When a BGP RPKI cache is configured, prefix detail includes the validation result on received unicast paths. The corresponding `/api/bgp/rib` field is `rpki` (valid, invalid or not-found). Rejected routes are absent from the accepted table.
+
+| Command | Purpose |
+|---|---|
+| `show bgp ipv4 flowspec` | List accepted IPv4 FlowSpec paths and match criteria. |
+| `show bgp ipv6 flowspec` | List accepted IPv6 FlowSpec paths and match criteria. |
+
+The BGP table shows control-plane state. Verify the active classifier separately with tc and the daemon log.
+
+Use `show bgp ipv4 flowspec summary` or `show bgp ipv6 flowspec summary` to check the sessions and prefix counts.

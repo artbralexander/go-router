@@ -508,3 +508,12 @@ docker run --rm --cap-add NET_ADMIN -e BGPROUTER_MDNS_LAB=1 \
 |---|---|---|
 | All origins are not-found | Look for RPKI cache synchronized, unavailable or data expired in the log | Check the validator, address, RTR version and TCP connectivity. Last good data survives a disconnect until the advertised expiration. |
 | External BGP session up with no prefixes | Check ebgp-requires-policy and inbound and outbound neighbor filters | Define and attach explicit filters before enabling the requirement. Review default route export separately. |
+
+### FlowSpec troubleshooting
+
+| Symptom | Check | Action |
+|---|---|---|
+| Received rule absent | Check neighbor scope, AF activation, route-map and discard action | Check all match components and use a destination within the authorized range. |
+| Rule present but no drop | Check FlowSpec installed or install failed logs and `tc filter show dev eth2 ingress` | Check interface, privileges and packet headers. The limit is 128 installed rules. Failed updates retry after five seconds and can leave the previous rule set active. |
+
+Reserve clsact ingress preference 49150 and handle 0x464c for this program. A normal stop removes it. After an unclean exit check for a stale bgp_flow filter before repurposing the interface. Test with `FLOW_KERNEL=1 go test -run TestFlowSpecKernel .` in a privileged Linux container.

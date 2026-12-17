@@ -125,3 +125,5 @@ func kernelAccelCaps() map[string]string {
 	return map[string]string{"kernel": "not Linux: nftables, flowtables and XDP are unavailable"}
 }
 func isVRFDevice(string) bool { return false }
+
+func applyFlows(string, []flowRule) error { return errNotLinux }

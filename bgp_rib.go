@@ -163,6 +163,10 @@ func (b *BGP) withdrawPathID(s *session, n nlri, id uint32) {
 
 // importPath runs the inbound checks and policy and installs or removes the path.
 func (b *BGP) importPath(s *session, n nlri, id uint32, a *pathAttrs, extra []byte) {
+	if n.Fam.flow() && !acceptsFlow(s, n, a) {
+		b.removePathID(n, s, id)
+		return
+	}
 	validation := b.rov(n, a)
 	if validation != "" {
 		if s.rovIn == nil {
@@ -379,7 +383,7 @@ func (b *BGP) sessionDown(s *session) {
 	for n, d := range b.dests {
 		for _, x := range d.paths {
 			if x.src == s {
-				if !s.bfdFailed.Load() && x.importKey == "" && s.grFams[s.wireFamily(n.Fam)] && !s.peer.cfg.overlay() && !s.peer.removed.Load() {
+				if !n.Fam.flow() && !s.bfdFailed.Load() && x.importKey == "" && s.grFams[s.wireFamily(n.Fam)] && !s.peer.cfg.overlay() && !s.peer.removed.Load() {
 					x.stale = true
 					kept[n.Fam] = true
 				} else {
@@ -727,6 +731,11 @@ func (b *BGP) recompute(n nlri) {
 		}
 	}()
 	switch n.Fam {
+	case famFlow4, famFlow6:
+		select {
+		case b.flowChanged <- struct{}{}:
+		default:
+		}
 	case famIPv4, famIPv6:
 		b.syncMainRIB(n.Prefix, best, multi)
 		if b.onBest != nil {
@@ -1110,6 +1119,9 @@ func (b *BGP) exportAttrs(s *session, best *bgpPath) *pathAttrs {
 		}
 	}
 	a = b.exportPolicy(s, best, a)
+	if fam.flow() && a != nil && !discardAction(a) {
+		return nil
+	}
 	if a != nil && isVPN(fam) && s.families[famRTC] && !s.rtc.permits(a.ExtCommunities) {
 		return nil
 	}

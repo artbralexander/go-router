@@ -21,9 +21,10 @@ import (
 // ============================================================================
 
 type BGP struct {
-	roas roaTable
-	mdns atomic.Pointer[mdnsRelay]
-	ln   net.Listener // the default instance's; guarded by pmu
+	flowChanged chan struct{}
+	roas        roaTable
+	mdns        atomic.Pointer[mdnsRelay]
+	ln          net.Listener // the default instance's; guarded by pmu
 
 	redistKick chan struct{}
 	mesh       *wgMesh
@@ -77,9 +78,9 @@ type BGP struct {
 func newBGP(cfg *BGPConfig, routerID netip.Addr, mrib *MainRIB) (*BGP, error) {
 	b := &BGP{
 		cfg: cfg, routerID: routerID, mrib: mrib,
-		peers:      map[netip.Addr]*Peer{},
-		log:        slog.With("proto", "bgp"),
-		dests:      map[nlri]*bgpDest{},
+		peers:       map[netip.Addr]*Peer{},
+		log:         slog.With("proto", "bgp"),
+		flowChanged: make(chan struct{}, 1), dests: map[nlri]*bgpDest{},
 		sessions:   map[*session]struct{}{},
 		networks:   map[netip.Prefix]bool{},
 		redist:     map[netip.Prefix]Route{},
@@ -167,6 +168,10 @@ func (b *BGP) Run(ctx context.Context) error {
 	b.pmu.Lock()
 	b.runCtx = ctx
 	b.pmu.Unlock()
+	if iface := b.cfg.FlowInterface; iface != "" {
+		stop := newSupervisor(false).start(ctx, "flowspec", func(c context.Context) error { return b.runFlows(c, iface) })
+		defer stop()
+	}
 	if addr := b.cfg.RPKICache; addr != "" {
 		stop := newSupervisor(false).start(ctx, "rpki", func(c context.Context) error { b.runRTR(c, addr); return nil })
 		defer stop()
@@ -175,6 +180,11 @@ func (b *BGP) Run(ctx context.Context) error {
 		go b.dampLoop(ctx, 5*time.Second)
 	}
 	b.mu.Lock()
+	for _, text := range b.cfg.FlowRules {
+		if n, e := localFlow(text); e == nil {
+			b.setLocal(n, &pathAttrs{Origin: originIGP, ExtCommunities: []uint64{flowDiscard}}, nil)
+		}
+	}
 	for p := range b.mnetworks {
 		b.originate(mcastNLRI(p), &pathAttrs{Origin: originIGP}, "")
 	}

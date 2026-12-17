@@ -54,6 +54,8 @@ type Config struct {
 }
 
 type BGPConfig struct {
+	FlowInterface string   `json:"flowspec_interface,omitempty"`
+	FlowRules     []string `json:"flowspec_discard,omitempty"`
 	RPKICache     string   `json:"rpki_cache,omitempty"`
 	RejectInvalid bool     `json:"rpki_reject_invalid,omitempty"`
 	RequirePolicy bool     `json:"ebgp_requires_policy,omitempty"`
@@ -123,6 +125,7 @@ type AggregateConfig struct {
 }
 
 type NeighborConfig struct {
+	FlowAccept  []string `json:"flowspec_accept,omitempty"`
 	WGDiscovery []string `json:"wireguard_discovery,omitempty"`
 	WGOverlay   bool     `json:"transport_overlay,omitempty"`
 	// WGDirect marks an automatic session between two sites (wgmesh_direct.go). It is never
