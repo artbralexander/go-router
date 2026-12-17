@@ -57,6 +57,8 @@ const (
 type afiSafi uint32
 
 const (
+	famLU4  = afiSafi(1<<8 | 4)
+	famLU6  = afiSafi(2<<8 | 4)
 	famIPv4 = afiSafi(1<<8 | 1)
 	famIPv6 = afiSafi(2<<8 | 1)
 	// SAFI 2: multicast RPF routes (RFC 4760). They live in the BGP table only and
@@ -82,6 +84,10 @@ func (f afiSafi) is6p() bool { return f == famIPv6 || f == famIPv6M }
 
 func (f afiSafi) String() string {
 	switch f {
+	case famLU4:
+		return "ipv4-labeled-unicast"
+	case famLU6:
+		return "ipv6-labeled-unicast"
 	case famIPv4M:
 		return "ipv4-multicast"
 	case famIPv6M:
@@ -718,6 +724,8 @@ func decodeMPNLRI(fam afiSafi, b []byte, labels map[nlri][]byte) ([]nlri, error)
 			out[i] = nlri{Fam: fam, Prefix: p}
 		}
 		return out, nil
+	case famLU4, famLU6:
+		return decodeLUNLRI(fam, b, labels)
 	case famEVPN:
 		return decodeEVPNNLRI(b, labels)
 	case famVPNv4, famVPNv6:
@@ -907,6 +915,9 @@ func decodeUpdateAP(b []byte, as4 bool, addPath func(afiSafi) bool) (_ *bgpUpdat
 			}
 			r := &mpReach{Fam: fam, labels: map[nlri][]byte{}}
 			nh := v[4 : 4+nhl]
+			if (fam == famLU4 && nhl != 4) || (fam == famLU6 && nhl != 16 && nhl != 32) {
+				return nil, notif(3, 9)
+			}
 			switch {
 			case isVPN(fam):
 				r.NextHop, r.LinkLocal = decodeVPNNextHop(nh)
@@ -1117,6 +1128,9 @@ func encodeUpdate(u *bgpUpdateMsg, as4 bool) []byte {
 }
 
 func appendNLRI(b []byte, n nlri, label []byte) []byte {
+	if n.Fam.labeled() {
+		return appendLUNLRI(b, n, label)
+	}
 	if n.Fam == famEVPN {
 		return appendEVPNNLRI(b, n, label)
 	}
