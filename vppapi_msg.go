@@ -67,8 +67,10 @@ const (
 	vppMsgLCPPairGetReply     = "lcp_itf_pair_get_reply_53b48f5d"
 	vppMsgLCPPairDetails      = "lcp_itf_pair_details_8b5481af"
 
-	// tunnels and sessions, from plugins loaded only when the configuration
+	// tunnels, from plugins loaded only when the configuration
 	// needs them (vppOptionalMessages)
+	vppMsgLCPOSIProto       = "lcp_osi_proto_enable_bdd70c87"
+	vppMsgLCPOSIProtoReply  = "lcp_osi_proto_enable_reply_e8d4e804"
 	vppMsgLCPPairAddDel     = "lcp_itf_pair_add_del_v2_40482b80"
 	vppMsgLCPPairAddDelRply = "lcp_itf_pair_add_del_v2_reply_39452f52"
 	vppMsgGREAddDel         = "gre_tunnel_add_del_v2_7d9576de"
@@ -83,21 +85,17 @@ const (
 	vppMsgWGPeerRemoveReply = "wireguard_peer_remove_reply_e8d4e804"
 	vppMsgWGPeersDump       = "wireguard_peers_v2_dump_3b74607a"
 	vppMsgWGPeersDetails    = "wireguard_peers_v2_details_f5b86f42"
-	vppMsgPPPoESession      = "pppoe_add_del_session_f6fd759e"
-	vppMsgPPPoESessionReply = "pppoe_add_del_session_reply_5383d31f"
-	vppMsgPPPoECP           = "pppoe_add_del_cp_eacd9aaa"
-	vppMsgPPPoECPReply      = "pppoe_add_del_cp_reply_e8d4e804"
 )
 
-// vppOptionalMessages belong to the gre, wireguard and pppoe plugins, which
-// VPP loads only when the configuration has a tunnel or a session for them: a
+// vppOptionalMessages belong to the gre and wireguard plugins, which VPP
+// loads only when the configuration has a tunnel for them: a
 // VPP without them is not refused, and an operation that needs one fails.
 var vppOptionalMessages = []string{
+	vppMsgLCPOSIProto, vppMsgLCPOSIProtoReply,
 	vppMsgLCPPairAddDel, vppMsgLCPPairAddDelRply, vppMsgGREAddDel, vppMsgGREAddDelReply,
 	vppMsgWGCreate, vppMsgWGCreateReply, vppMsgWGDelete, vppMsgWGDeleteReply,
 	vppMsgWGPeerAdd, vppMsgWGPeerAddReply, vppMsgWGPeerRemove, vppMsgWGPeerRemoveReply,
-	vppMsgWGPeersDump, vppMsgWGPeersDetails, vppMsgPPPoESession, vppMsgPPPoESessionReply,
-	vppMsgPPPoECP, vppMsgPPPoECPReply,
+	vppMsgWGPeersDump, vppMsgWGPeersDetails,
 }
 
 // vppSockclntCreateID is the one message ID a client must know before it has
@@ -527,9 +525,13 @@ func vppRASuppressMsg(id uint16, client, ctx, sw uint32) []byte {
 	return e.b
 }
 
+// vppEthertypeMsg hands frames of an ethertype to the mirrors (and the
+// mirrors' to the ports). VPP 26.10's handler applies htons to the field after
+// the API has already turned it to host order, so the field travels
+// byte-swapped for the lookup to find the ethertype.
 func vppEthertypeMsg(id uint16, client, ctx uint32, et uint16) []byte {
 	e := vppRequest(id, client, ctx)
-	e.u16(et)
+	e.u16(et<<8 | et>>8)
 	return e.b
 }
 
@@ -818,25 +820,9 @@ func vppWGPeersDumpMsg(id uint16, client, ctx uint32) []byte {
 	return vppU32Msg(id, client, ctx, 0xffffffff)
 }
 
-// vppPPPoESessionMsg adds or removes a PPPoE session: VPP then carries its IP
-// traffic, and hands the rest (LCP, IPCP, discovery) to the control interface.
-func vppPPPoESessionMsg(id uint16, client, ctx uint32, add bool, s *vppPPPoESession) []byte {
+// vppOSIProtoMsg hands OSI frames of a protocol (IS-IS: 0x83) to the mirrors.
+func vppOSIProtoMsg(id uint16, client, ctx uint32, proto uint8) []byte {
 	e := vppRequest(id, client, ctx)
-	e.bool(add)
-	e.u16(s.ID)
-	e.addr(s.Peer)
-	e.u32(s.Table)
-	var m [6]byte
-	copy(m[:], s.MAC)
-	e.b = append(e.b, m[:]...)
-	return e.b
-}
-
-// vppPPPoECPMsg names the interface that gets the PPPoE frames VPP does not
-// carry itself: the tap of the port's mirror, where pppd runs.
-func vppPPPoECPMsg(id uint16, client, ctx, sw uint32, add bool) []byte {
-	e := vppRequest(id, client, ctx)
-	e.u32(sw)
-	e.bool(add)
+	e.u8(proto)
 	return e.b
 }

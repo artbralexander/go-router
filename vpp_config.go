@@ -38,8 +38,8 @@ type VPPConfig struct {
 }
 
 // vppPlugins are the plugins the configuration needs VPP to load for its
-// tunnels and sessions. Each claims traffic (GRE claims IP protocol 47, PPPoE
-// its ethertypes), so it is loaded only when VPP carries what it is for.
+// tunnels. Each claims traffic (GRE IP protocol 47, WireGuard its UDP
+// ports), so it is loaded only when VPP carries a tunnel of its kind.
 func vppPlugins(c *Config) []string {
 	if c.VPP == nil {
 		return nil
@@ -56,8 +56,8 @@ func vppPlugins(c *Config) []string {
 			set["wireguard"] = true
 		}
 	}
-	if len(vppPPPoEPorts(c)) > 0 {
-		set["pppoe"] = true
+	if c.ISIS != nil {
+		set["osi"] = true // IS-IS frames reach the mirrors through it (lcp_osi_proto_enable)
 	}
 	return slices.Sorted(maps.Keys(set))
 }
@@ -268,11 +268,6 @@ func vppPortModes(c *Config) map[string]string {
 			}
 		}
 	}
-	if is := c.ISIS; is != nil {
-		for _, i := range is.Interfaces {
-			set(i.Name, "IS-IS (OSI frames)")
-		}
-	}
 	if pm := c.PIM; pm != nil {
 		for _, i := range pm.Interfaces {
 			set(i.Name, "PIM (multicast forwarding)")
@@ -286,6 +281,9 @@ func vppPortModes(c *Config) map[string]string {
 	if w := c.WAN; w != nil {
 		set(w.Interface, "WAN")
 	}
+	// VPP's pppoe plugin is an access concentrator for a control plane in
+	// VPP: it cannot send a client's broadcast discovery, nor pass the
+	// server's own IP packets to subscribers (docs/vpp.md#pppoe)
 	for _, p := range c.PPPoE {
 		set(p.Interface, "PPPoE")
 	}
@@ -402,12 +400,9 @@ func vppStartupConf(v *VPPConfig, p vppPaths) string {
 		f("  plugin dpdk_plugin.so { enable }")
 	}
 	for _, pl := range v.plugins {
+		// WireGuard's ChaCha20-Poly1305 comes from VPP's crypto engines
+		// (package vpp-crypto-engines), which VPP loads without a plugin entry
 		f("  plugin %s_plugin.so { enable }", pl)
-		if pl == "wireguard" {
-			// ChaCha20-Poly1305 for the tunnels
-			f("  plugin crypto_native_plugin.so { enable }")
-			f("  plugin crypto_openssl_plugin.so { enable }")
-		}
 	}
 	f("}")
 	if dpdk {

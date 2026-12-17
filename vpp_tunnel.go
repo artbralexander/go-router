@@ -22,7 +22,6 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
-	"net"
 	"net/netip"
 	"slices"
 	"strings"
@@ -539,17 +538,4 @@ func vppValidateTunnels(c *Config) error {
 		}
 	}
 	return nil
-}
-
-// vppPPPoEPorts are the ports whose PPPoE sessions VPP carries (none yet: see
-// docs/vpp.md#pppoe).
-func vppPPPoEPorts(c *Config) map[string]bool { return nil }
-
-// vppPPPoESession is a PPPoE session VPP carries: the peer's MAC and address,
-// the session ID, and the table its traffic is routed in.
-type vppPPPoESession struct {
-	ID    uint16
-	MAC   net.HardwareAddr
-	Peer  netip.Addr
-	Table uint32
 }

@@ -669,6 +669,7 @@ func (d *vppDP) globalOps(ops []vppOp, after []func(error), note func(string) fu
 			})
 		}
 	}
+	add("punt osi is-is", vppMsgLCPOSIProto, vppMsgLCPOSIProtoReply, func(id uint16, c, ctx uint32) []byte { return vppOSIProtoMsg(id, c, ctx, 0x83) })
 	for _, et := range []uint16{0x88cc, 0x8809} {
 		add(fmt.Sprintf("punt ethertype %#04x", et), vppMsgLCPEthertype, vppMsgLCPEthertypeReply, func(id uint16, c, ctx uint32) []byte { return vppEthertypeMsg(id, c, ctx, et) })
 	}
@@ -763,7 +764,9 @@ func (d *vppDP) ifOps(ops []vppOp, after []func(error)) ([]vppOp, []func(error))
 				}, note(fmt.Sprintf("table %s %d", name, w.Table)))
 			}
 			add("ip6 enable "+name, vppMsgIP6Enable, vppMsgIP6EnableReply, func(id uint16, c, ctx uint32) []byte { return vppIfEnableMsg(id, c, ctx, sw, true) }, note("ip6 enable "+name))
-			add("ra suppress "+name, vppMsgRAConfig, vppMsgRAConfigReply, func(id uint16, c, ctx uint32) []byte { return vppRASuppressMsg(id, c, ctx, sw) }, note("ra suppress "+name))
+			if d.tuns[name] == nil { // VPP sends no RAs on tunnels, and refuses the setting
+				add("ra suppress "+name, vppMsgRAConfig, vppMsgRAConfigReply, func(id uint16, c, ctx uint32) []byte { return vppRASuppressMsg(id, c, ctx, sw) }, note("ra suppress "+name))
+			}
 			ops, after = vppPuntOps(ops, after, sw, name, w.Table, true, note("multicast punt "+name))
 		}
 		for _, a := range h.Addrs {

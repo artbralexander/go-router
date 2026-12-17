@@ -338,7 +338,7 @@ func TestVPPPortModes(t *testing.T) {
 		{"interface eth2.10\n ip address 10.10.0.1/24\n", map[string]string{"eth2": "VLAN subinterface eth2.10"}},
 		{"interface eth1\n mpls ip\n", map[string]string{"eth1": "mpls forwarding backend linux"}},
 		{"mpls forwarding backend vpp\ninterface eth1\n mpls ip\n", map[string]string{}},
-		{"interface eth3\n ip address 10.3.0.1/24\n ip router isis\nrouter isis\n net 49.0001.0000.0000.0001.00\n", map[string]string{"eth3": "IS-IS (OSI frames)"}},
+		{"interface eth3\n ip address 10.3.0.1/24\n ip router isis\nrouter isis\n net 49.0001.0000.0000.0001.00\n", map[string]string{}}, // IS-IS frames are punted (lcp_osi_proto_enable)
 	} {
 		c := vppCfg(t, base+tc.extra)
 		if got := vppPortModes(c); !reflect.DeepEqual(got, tc.want) {

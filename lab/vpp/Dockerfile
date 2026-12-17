@@ -16,7 +16,7 @@ RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq 
  && curl -fsSL https://packagecloud.io/fdio/release/gpgkey | gpg --dearmor >/etc/apt/keyrings/fdio.gpg \
  && echo "deb [signed-by=/etc/apt/keyrings/fdio.gpg] https://packagecloud.io/fdio/release/ubuntu/ noble main" >/etc/apt/sources.list.d/fdio.list \
  && apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
-      vpp=$VPP_VERSION vpp-plugin-core=$VPP_VERSION libvppinfra=$VPP_VERSION >/dev/null \
+      vpp=$VPP_VERSION vpp-plugin-core=$VPP_VERSION vpp-crypto-engines=$VPP_VERSION libvppinfra=$VPP_VERSION >/dev/null \
  && rm -rf /var/lib/apt/lists/*
 COPY --from=build /bgprouter /usr/local/bin/bgprouter
 COPY --from=build /vpptest /usr/local/bin/vpptest

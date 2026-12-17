@@ -170,8 +170,11 @@ func (f *fakeVPP) apply(msg string, b []byte) error {
 		typ := d.u32()
 		v6, proto, port := d.u8(), d.u8(), d.u16()
 		f.punts = append(f.punts, fmt.Sprintf("type %d v6 %d proto %d port %d", typ, v6, proto, port))
+	case vppMsgLCPOSIProto:
+		f.punts = append(f.punts, fmt.Sprintf("osi %#02x", d.u8()))
 	case vppMsgLCPEthertype:
-		f.punts = append(f.punts, fmt.Sprintf("ethertype %#04x", d.u16()))
+		et := d.u16()
+		f.punts = append(f.punts, fmt.Sprintf("ethertype %#04x", et<<8|et>>8)) // swapped on the wire
 	case vppMsgRAConfig:
 		sw := d.u32()
 		f.raOff[sw] = d.u8() == 1
@@ -743,7 +746,7 @@ func TestVPPFIBKernelMode(t *testing.T) {
 		t.Errorf("status %+v", st)
 	}
 	// UDP, BFD's ports and IPv4 ICMP are punted, LLDP and LACP too; VPP's RAs are off
-	for _, want := range []string{"type 0 v6 0 proto 17 port 65535", "type 0 v6 1 proto 17 port 65535", "type 0 v6 0 proto 17 port 3784", "ethertype 0x88cc", "ethertype 0x8809"} {
+	for _, want := range []string{"type 0 v6 0 proto 17 port 65535", "type 0 v6 1 proto 17 port 65535", "type 0 v6 0 proto 17 port 3784", "ethertype 0x88cc", "ethertype 0x8809", "osi 0x83"} {
 		if !slices.Contains(f.punts, want) {
 			t.Errorf("punts %q lack %q", f.punts, want)
 		}

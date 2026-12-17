@@ -72,7 +72,7 @@ func TestVPPTunnelModes(t *testing.T) {
 	vc := *c.VPP
 	vc.plugins = vppPlugins(c)
 	conf := vppStartupConf(&vc, vppPaths{})
-	for _, p := range []string{"gre_plugin.so", "wireguard_plugin.so", "crypto_openssl_plugin.so"} {
+	for _, p := range []string{"gre_plugin.so", "wireguard_plugin.so"} {
 		if !strings.Contains(conf, "plugin "+p+" { enable }") {
 			t.Errorf("startup.conf lacks %s:\n%s", p, conf)
 		}
