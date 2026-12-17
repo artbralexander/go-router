@@ -9,6 +9,9 @@ Run a command interactively (`bgprouter cli`), one-shot (`bgprouter cli -c "show
 the API. Commands that take a VRF also accept `vrf NAME` (for example `show ip route vrf red`); the
 `vrf` forms are not repeated below. `?` lists what can follow, Tab completes keywords and
 interface names (see [valid interface names](configuration.md#valid-interface-names-in-configuration-mode)).
+After `interface`, Tab and `?` also offer the types the router can create (`Loopback`, `Dialer`, `pppoe`,
+`Tunnel`, `gre`, `wg`, `Vlan`, `Port-channel`, `bg`) when no existing interface matches what you typed:
+`interface Loo<Tab>` gives `interface Loopback`, and you add the number.
 
 ## System
 

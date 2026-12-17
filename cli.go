@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -32,6 +33,7 @@ import (
 
 type cliNode struct {
 	interfaceArg bool // complete this parameter from the daemon inventory
+	newIface     bool // ...and offer the types of interface that can be created
 
 	word     string // literal keyword, or a parameter placeholder like "A.B.C.D" / "WORD"
 	param    bool
@@ -589,6 +591,15 @@ func help(root *cliNode, line string) []string {
 			out = append(out, fmt.Sprintf("  %-*s  %s", w, ch.word, ch.help))
 		}
 	}
+	for _, ch := range n.children {
+		if ch.newIface {
+			for _, s := range newInterfaceTypes {
+				if strings.HasPrefix(strings.ToLower(s.name), strings.ToLower(partial)) {
+					out = append(out, fmt.Sprintf("  %-*s  %s", w, s.name, s.help))
+				}
+			}
+		}
+	}
 	if (n.run != nil || n.apply != nil) && partial == "" {
 		out = append(out, fmt.Sprintf("  %-*s", w, "<cr>"))
 	}
@@ -742,9 +753,10 @@ func completeWithInterfaces(root *cliNode, line string, names func() []string) (
 	}
 	lp := strings.ToLower(partial)
 	var cands []string
-	var interfaces bool
+	var interfaces, stems bool
 	for _, ch := range n.children {
 		interfaces = interfaces || ch.interfaceArg
+		stems = stems || ch.newIface
 		if ch.param {
 			continue
 		}
@@ -762,11 +774,22 @@ func completeWithInterfaces(root *cliNode, line string, names func() []string) (
 			}
 		}
 	}
+	if stems && len(cands) == 0 { // an existing interface wins; its type stem is for a new one
+		for _, s := range newInterfaceTypes {
+			if strings.HasPrefix(strings.ToLower(s.name), lp) {
+				cands = append(cands, s.name)
+			}
+		}
+	}
 	sort.Strings(cands)
+	cands = slices.Compact(cands)
 	switch len(cands) {
 	case 0:
 		return line, nil
 	case 1:
+		if slices.ContainsFunc(newInterfaceTypes, func(s ifaceType) bool { return s.name == cands[0] }) {
+			return base + cands[0], nil // the number comes next
+		}
 		return base + cands[0] + " ", nil
 	}
 	lcp := cands[0]

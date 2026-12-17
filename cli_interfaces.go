@@ -83,6 +83,24 @@ func configuredText(text string) string {
 	return renderCfgTree(keep)
 }
 
+// ifaceType is a kind of interface that "interface TYPE N" can create.
+type ifaceType struct{ name, help string }
+
+// newInterfaceTypes are completed after "interface", as IOS completes its interface types,
+// so a new Loopback or PPPoE interface can be typed with Tab. Keep them in step with
+// validNewInterface.
+var newInterfaceTypes = []ifaceType{
+	{"Loopback", "Loopback interface"},
+	{"Dialer", "Dialer interface (PPPoE client)"},
+	{"pppoe", "PPPoE client interface"},
+	{"Tunnel", "Tunnel interface"},
+	{"gre", "GRE tunnel interface"},
+	{"wg", "WireGuard interface"},
+	{"Vlan", "Switch VLAN interface"},
+	{"Port-channel", "Ethernet channel of interfaces"},
+	{"bg", "Bridge interface"},
+}
+
 func interfaceParam(help string, children ...*cliNode) *cliNode {
 	n := param("WORD", help, children...)
 	n.interfaceArg = true
@@ -270,4 +288,11 @@ func (s *cfgSession) needsDefinition(l *cfgLine) bool {
 		return !slices.ContainsFunc(l.children, func(x *cfgLine) bool { return strings.HasPrefix(x.text, "wireguard private-key ") })
 	}
 	return !(src && dst || transport && user)
+}
+
+// newIfaceParam is interfaceParam for "interface": it also completes the types that can be created.
+func newIfaceParam(help string, children ...*cliNode) *cliNode {
+	n := interfaceParam(help, children...)
+	n.newIface = true
+	return n
 }
