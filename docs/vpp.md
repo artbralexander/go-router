@@ -153,7 +153,11 @@ whether VPP runs or not:
   entries that hand link-local multicast to the mirror. They come from the configuration
   and are applied live when the `interfaces` and `mtu` units run. A table change removes the port's
   addresses, rebinds it and adds them back, because VPP refuses to move an interface
-  with addresses.
+  with addresses. IPv6 is enabled on a port only after it is in its table, and turned
+  off and on again around a table change: enabling IPv6 registers the port on VPP's own
+  IPv6 multicast entries (all-nodes, solicited-node) in the table it is in at that
+  moment, and they do not follow the port. A port enabled in the wrong table answers no
+  neighbour solicitations in its VRF ("Multicast RPF check failed").
 - **Writing.** Changes are queued and coalesced by prefix; one goroutine writes them in
   batches of up to 16384, pipelined. A route whose write fails is kept as failed, with
   VPP's error, and written again when it next changes or at the next reconcile.
@@ -332,11 +336,11 @@ VPP command through: `interfaces`, `hardware`, `lcp`, `errors`, `mpls`, `ip`, `i
 | `TestIOSVPPRoundTrip`, `TestVPPValidation` | Grammar, rendering, round trip; refused combinations (firewall, NAT, kernel MPLS on a VPP port, mixed backends, bad PCI addresses, duplicate devices, EVPN, L3VNI, subinterfaces). |
 | `TestVPPStartupFiles` | `startup.conf` for DPDK and for AF_PACKET only, linux-nl off and no lcp-sync; `setup.vpp`. |
 | `TestVPPAPIFraming`, `TestVPPAPIRouteLayout`, `TestVPPAPIMessages`, `TestVPPAPIClient` | The codec at fixed byte offsets and back; the client against a fake VPP socket: registration, pipelining across windows, dumps, a VPP missing a message. |
-| `TestVPPFIBRoutes`, `TestVPPFIBFailures`, `TestVPPFIBReconcile`, `TestVPPFIBInterfaces` | Against a fake VPP that decodes the requests: which routes go to VPP (ports, kernel-only, recursive, IPv6, ECMP, labels, VRF tables), the kernel/VPP order both ways, no rewrite of unchanged routes, failures and retries, reconcile (stale, wrong, right and VPP's own entries), a VPP restart, port addresses, tables and MTU, the multicast entries that follow a port's VRF. |
+| `TestVPPFIBRoutes`, `TestVPPFIBFailures`, `TestVPPFIBReconcile`, `TestVPPFIBInterfaces` | Against a fake VPP that decodes the requests: which routes go to VPP (ports, kernel-only, recursive, IPv6, ECMP, labels, VRF tables), the kernel/VPP order both ways, no rewrite of unchanged routes, failures and retries, reconcile (stale, wrong, right and VPP's own entries), a VPP restart, port addresses, tables and MTU, the multicast entries that follow a port's VRF, IPv6 enabled only in the port's own table (also after a VRF change). |
 | `TestVPPLabelRoutes`, `TestMPLSFwdVPP` | Label entries (swap, PHP, VPN, kernel next hop); programming through the label mirror, in-place replacement, no half-written label, refill after a restart. |
 | `TestVPPUnits`, `TestVPPProcess*`, `TestVPPVhostCheck`, `TestVPPIfWants` | Unit dependencies; the child process: waiting for the mirrors, bringing them up at MTU 1500 on every start, restarts, failures at start; the `/dev/vhost-net` check; each port's table, addresses and MTU (default 1500). |
 | `TestVPPAPILive` | The client against a real VPP (run by the lab): 100000 labelled routes written, dumped and read back, deleted; an MPLS entry; the rate against `vppctl`. |
-| `bash lab/vpp/verify.sh` | Real VPP 26.10, AF_PACKET ports, linux-nl not loaded: mirrors and pairs, port addresses and a VRF port's table set over the API, OSPF with FRR through the punt path, the OSPF route and a VRF static route written to VPP, pings forwarded by VPP (VPP's counters, not the kernel's) in the default table and in the VRF, VRF isolation, two rounds of 2000-route churn, recovery after `kill -9` of VPP (OSPF, forwarding, VRF forwarding, the route count matching the RIB), no router errors other than the forced restart, `TestVPPAPILive`. 37 checks, about 8 minutes. |
+| `bash lab/vpp/verify.sh` | Real VPP 26.10, AF_PACKET ports, linux-nl not loaded, dual stack: mirrors and pairs, port addresses (IPv4 and IPv6) and a VRF port's table set over the API, OSPF and OSPFv3 with FRR through the punt path, the OSPF and OSPFv3 routes (link-local next hop) and IPv4 and IPv6 VRF static routes written to VPP, IPv4 and IPv6 pings forwarded by VPP (VPP's counters, not the kernel's) in the default table and in the VRF, VRF isolation for both families, two rounds of 2000 IPv4 routes and one of 1000 IPv6 routes of churn, recovery after `kill -9` of VPP (OSPF, OSPFv3, IPv4 and IPv6 forwarding in both tables, the route count matching the RIB), no router errors other than the forced restart, `TestVPPAPILive`. 57 checks, about 10 minutes. |
 
 MPLS forwarding in VPP is checked against real VPP only at the API level (an entry
 written and read back): the Docker lab kernel has no MPLS for LDP's kernel table, and the

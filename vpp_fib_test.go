@@ -23,7 +23,8 @@ type fakeVPP struct {
 	mtu    map[uint32]uint32
 	up     map[uint32]bool
 	mplsOn map[uint32]bool
-	mfib   map[string]bool // "table group accept|local sw"
+	mfib   map[string]bool   // "table group accept|local sw"
+	ip6In  map[uint32]uint32 // sw_if_index -> table it was in when IPv6 was enabled
 	pairs  []vppLCPPair
 	ops    []string         // descriptions, in order
 	fail   map[string]error // Desc prefix -> error
@@ -34,7 +35,7 @@ type fakeVPP struct {
 func newFakeVPP(pairs ...vppLCPPair) *fakeVPP {
 	f := &fakeVPP{ids: map[string]uint16{}, routes: map[vppKey]*vppRoute{}, mpls: map[string]*vppMPLSRoute{},
 		addrs: map[uint32][]netip.Prefix{}, tables: map[uint32]uint32{}, mtu: map[uint32]uint32{}, up: map[uint32]bool{},
-		mplsOn: map[uint32]bool{}, mfib: map[string]bool{}, pairs: pairs, fail: map[string]error{}}
+		mplsOn: map[uint32]bool{}, mfib: map[string]bool{}, ip6In: map[uint32]uint32{}, pairs: pairs, fail: map[string]error{}}
 	for i, m := range append([]string{vppMsgSockclntCreate}, vppMessages...) {
 		f.ids[m] = uint16(100 + i)
 	}
@@ -127,6 +128,15 @@ func (f *fakeVPP) apply(msg string, b []byte) error {
 			return vppErrno(-81) // VPP refuses to move an interface with addresses
 		}
 		f.tables[sw] = t
+	case vppMsgIP6Enable:
+		// like VPP: enabling IPv6 registers the port on the IPv6 multicast
+		// entries of the table it is in at that moment
+		sw := d.u32()
+		if d.u8() == 1 {
+			f.ip6In[sw] = f.tables[sw]
+		} else {
+			delete(f.ip6In, sw)
+		}
 	case vppMsgSetMTU:
 		sw := d.u32()
 		f.mtu[sw] = d.u32()
@@ -424,6 +434,9 @@ func TestVPPFIBInterfaces(t *testing.T) {
 		t.Fatal(err)
 	}
 	d.sync()
+	if f.ip6In[1] != 0 || f.ip6In[2] != 1001 {
+		t.Errorf("IPv6 enabled in tables %v, want the port's own", f.ip6In)
+	}
 	if !f.up[1] || !f.up[2] || f.tables[2] != 1001 || f.tables[1] != 0 || f.mtu[1] != 9000 || len(f.addrs[1]) != 2 || len(f.addrs[2]) != 1 {
 		t.Fatalf("interfaces up %v tables %v mtu %v addrs %v", f.up, f.tables, f.mtu, f.addrs)
 	}
@@ -435,8 +448,8 @@ func TestVPPFIBInterfaces(t *testing.T) {
 	}
 	// a VRF change clears the addresses, rebinds and adds them back
 	d.setIfaces(map[string]vppIfWant{"eth1": {Addrs: []netip.Prefix{p("10.1.0.1/24"), p("10.1.1.1/24")}, MTU: 9000}, "eth2": {Table: 1002, Addrs: []netip.Prefix{p("10.2.0.1/24")}}})
-	if f.tables[2] != 1002 || len(f.addrs[2]) != 1 {
-		t.Errorf("VRF change: table %d addrs %v ops %q", f.tables[2], f.addrs[2], f.take())
+	if f.tables[2] != 1002 || len(f.addrs[2]) != 1 || f.ip6In[2] != 1002 {
+		t.Errorf("VRF change: table %d addrs %v IPv6 in %d ops %q", f.tables[2], f.addrs[2], f.ip6In[2], f.take())
 	}
 	// link-local multicast is accepted on each port in its table and handed to
 	// the host (linux-cp punts it to the mirror); it follows a VRF change

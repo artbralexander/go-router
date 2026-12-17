@@ -511,7 +511,11 @@ func vppPuntOps(ops []vppOp, after []func(error), sw uint32, name string, table 
 
 // ifOps brings every port to what it should have. A port whose table changes
 // loses its addresses first: VPP refuses to move an interface with addresses.
-// Caller holds mu.
+// IPv6 is enabled only once the port is in its table: enabling it makes the
+// port accept on VPP's own IPv6 multicast entries (all-nodes, solicited-node)
+// of the table it is in then, and a later table change leaves them behind, so
+// that neighbour discovery fails in the new table. A table change therefore
+// turns IPv6 off and on again around the rebinding. Caller holds mu.
 func (d *vppDP) ifOps(ops []vppOp, after []func(error)) ([]vppOp, []func(error)) {
 	ignore := func(error) {}
 	note := func(what string) func(error) {
@@ -536,7 +540,6 @@ func (d *vppDP) ifOps(ops []vppOp, after []func(error)) ([]vppOp, []func(error))
 		h, known := d.ifsHave[name]
 		if !known {
 			add("up "+name, vppMsgSetFlags, vppMsgSetFlagsReply, func(id uint16, c, ctx uint32) []byte { return vppIfFlagsMsg(id, c, ctx, sw, true) }, note("up "+name))
-			add("ip6 enable "+name, vppMsgIP6Enable, vppMsgIP6EnableReply, func(id uint16, c, ctx uint32) []byte { return vppIfEnableMsg(id, c, ctx, sw, true) }, note("ip6 enable "+name))
 		}
 		if known && h.Table != w.Table {
 			ops, after = vppPuntOps(ops, after, sw, name, h.Table, false, ignore)
@@ -546,6 +549,9 @@ func (d *vppDP) ifOps(ops []vppOp, after []func(error)) ([]vppOp, []func(error))
 				return vppAddressMsg(id, c, ctx, sw, false, true, netip.MustParsePrefix("0.0.0.0/0"))
 			}, ignore)
 			h.Addrs = nil
+			if known {
+				add("ip6 disable "+name, vppMsgIP6Enable, vppMsgIP6EnableReply, func(id uint16, c, ctx uint32) []byte { return vppIfEnableMsg(id, c, ctx, sw, false) }, ignore)
+			}
 			if w.Table != 0 && !d.tables[w.Table] {
 				ops, after = d.tableOps(w.Table, ops, after)
 			}
@@ -554,6 +560,7 @@ func (d *vppDP) ifOps(ops []vppOp, after []func(error)) ([]vppOp, []func(error))
 					return vppSetTableMsg(id, c, ctx, sw, v6, w.Table)
 				}, note(fmt.Sprintf("table %s %d", name, w.Table)))
 			}
+			add("ip6 enable "+name, vppMsgIP6Enable, vppMsgIP6EnableReply, func(id uint16, c, ctx uint32) []byte { return vppIfEnableMsg(id, c, ctx, sw, true) }, note("ip6 enable "+name))
 			ops, after = vppPuntOps(ops, after, sw, name, w.Table, true, note("multicast punt "+name))
 		}
 		for _, a := range h.Addrs {
