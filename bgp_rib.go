@@ -230,6 +230,10 @@ func (b *BGP) checkMaxPrefix(s *session) {
 func (b *BGP) handleUpdate(s *session, u *bgpUpdateMsg) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if s.families[famRTC] {
+		s.rtc.batch = true
+		defer b.rtcFlush(s)
+	}
 	if len(u.Withdrawn) == 0 && len(u.NLRI) == 0 && u.MPReach == nil {
 		switch {
 		case u.MPUnreach != nil && len(u.MPUnreach.NLRI) == 0:
@@ -310,6 +314,9 @@ func (b *BGP) intern(a *pathAttrs) *pathAttrs {
 func (b *BGP) sessionUp(s *session) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if s.families[famRTC] {
+		b.rtcPeer(1)
+	}
 	b.sessions[s] = struct{}{}
 	b.evalCond(s)
 	b.sendFullTable(s)
@@ -328,6 +335,7 @@ func (b *BGP) sendFullTable(s *session) {
 	sort.Slice(ns, func(i, j int) bool { return nlriLess(ns[i], ns[j]) })
 	b.exportMany(s, ns)
 	b.defaultOriginate(s)
+	b.rtcDefault(s)
 	// End-of-RIB markers (RFC 4724)
 	fams := make([]afiSafi, 0, len(s.families))
 	for f := range s.families {
@@ -347,6 +355,9 @@ func (b *BGP) sessionDown(s *session) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	delete(b.sessions, s)
+	if s.families[famRTC] {
+		b.rtcPeer(-1)
+	}
 	if s.peer.cfg.discovery() {
 		b.mesh.signal()
 		return
@@ -400,6 +411,9 @@ func (b *BGP) routeRefresh(s *session, body []byte) {
 // resendFamily re-evaluates export policy for every route of fam toward s,
 // sending updates and withdrawing routes that are no longer permitted. Caller holds mu.
 func (b *BGP) resendFamily(s *session, fam afiSafi) {
+	if fam == famRTC {
+		b.rtcDefault(s)
+	}
 	if s.peer.cfg.discovery() {
 		s.wgRefresh = true
 		b.mesh.signal()
@@ -686,7 +700,9 @@ func (b *BGP) recompute(n nlri) {
 	if len(d.paths) == 0 {
 		delete(b.dests, n)
 	}
-	if best == d.best && slices.Equal(multi, d.multi) {
+	if n.Fam == famRTC {
+		b.rtcReconcile(n, usable)
+	} else if best == d.best && slices.Equal(multi, d.multi) {
 		b.exportAddAll(n) // ADD-PATH peers also care about the other paths
 		return
 	}
@@ -862,6 +878,12 @@ func (b *BGP) exportTo(s *session, n nlri, best *bgpPath) {
 		b.exportAdd(s, n)
 		return
 	}
+	if n.Fam == famRTC {
+		if n.Prefix.Bits() == 0 && s.peer.cfg.RTCDefault {
+			return
+		}
+		best = b.rtcBest(s, n, best)
+	}
 	a := b.exportAttrs(s, best)
 	if wire.labeled() {
 		k := n
@@ -914,7 +936,7 @@ func (b *BGP) reflectLoop(a *pathAttrs) bool {
 }
 
 func (b *BGP) exportAttrs(s *session, best *bgpPath) *pathAttrs {
-	if best == nil || best.src == s {
+	if best == nil || best.src == s && !(best.NLRI.Fam == famRTC && s.peer.cfg.RRClient && rtcOrigin(best.NLRI.Prefix) == b.cfg.ASN) {
 		return nil
 	}
 	if s.peer.cfg.discovery() {
@@ -962,6 +984,11 @@ func (b *BGP) exportAttrs(s *session, best *bgpPath) *pathAttrs {
 	}
 	if nhSelf {
 		switch fam {
+		case famRTC:
+			a.NextHop, a.LinkLocal = s.local4, netip.Addr{}
+			if !a.NextHop.IsValid() {
+				a.NextHop = s.local6
+			}
 		case famIPv4, famIPv4M:
 			var ok bool
 			if a.NextHop, a.LinkLocal, ok = s.selfNextHop4(fam); !ok {
@@ -1062,7 +1089,17 @@ func (b *BGP) exportAttrs(s *session, best *bgpPath) *pathAttrs {
 			a.HasMED = false // MED is non-transitive across ASes
 		}
 	}
+	if fam == famRTC && s.peer.cfg.RRClient && rtcOrigin(best.NLRI.Prefix) == b.cfg.ASN {
+		a.OriginatorID = b.routerID
+		a.NextHop, a.LinkLocal = s.localAddr, netip.Addr{}
+		if !a.NextHop.IsValid() {
+			a.NextHop = s.local4
+		}
+	}
 	a = b.exportPolicy(s, best, a)
+	if a != nil && isVPN(fam) && s.families[famRTC] && !s.rtc.permits(a.ExtCommunities) {
+		return nil
+	}
 	if a != nil && s.peer.cfg.overlay() {
 		a.NextHop, a.LinkLocal = b.mesh.id, netip.Addr{}
 		if best.src != nil {

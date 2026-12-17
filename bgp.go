@@ -63,7 +63,9 @@ type BGP struct {
 	// accepted from an unknown address.
 	acceptVRF func(conn net.Conn, remote netip.Addr) *Peer
 
-	stale map[*Peer]*staleState // graceful restart: peers whose routes are stale
+	rtcRefs  map[uint64]int
+	rtcPeers int
+	stale    map[*Peer]*staleState // graceful restart: peers whose routes are stale
 
 	// attrIntern shares identical attribute sets between paths: a full table has
 	// one set per few prefixes. Entries are weak so unused sets are freed.
@@ -648,6 +650,7 @@ type session struct {
 	as4       bool
 	hold      time.Duration
 	refresh   bool
+	rtc       rtcFilter
 	families  map[afiSafi]bool // negotiated
 	grFams    map[afiSafi]bool // families whose routes the peer asks us to keep across a restart
 	grTime    time.Duration

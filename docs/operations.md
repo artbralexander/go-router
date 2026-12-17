@@ -489,3 +489,9 @@ docker run --rm --cap-add NET_ADMIN -e BGPROUTER_MDNS_LAB=1 \
   -v "$PWD:/src" -w /src golang:1.24-alpine \
   sh -c 'apk add -q iproute2 && go test -count=1 -v -run MDNS .'
 ```
+
+## Diagnosing RTC
+
+| Symptom | Check | Action |
+|---|---|---|
+| VPN session up but advertised routes missing | Check Route Target Filter in `show bgp summary` and the peer's import RTs against the exported extended communities | Correct the importing VRF targets or request default membership on a collector. Check outbound policies on each hop. |

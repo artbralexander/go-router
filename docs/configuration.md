@@ -1573,3 +1573,21 @@ How lists work:
   JSON field are no longer accepted. Replace them **before** upgrading: give
   each former `rd` a group number and move its `interface` lines to
   `mdns group N` on those interfaces.
+
+## Route Target Constraints
+
+Enable RTC on each VPN peer that supports it. Keep the VPN families activated too.
+
+```
+router bgp 65001
+ neighbor 192.0.2.2 remote-as 65001
+ address-family vpnv4 unicast
+  neighbor 192.0.2.2 activate
+ exit-address-family
+ address-family rtfilter unicast
+  neighbor 192.0.2.2 activate
+  neighbor 192.0.2.2 default-originate
+ exit-address-family
+```
+
+Omit default-originate on a PE that wants only its own imported targets. A collector or route reflector can use it to request all routes from this neighbor. JSON uses the family `rtfilter` and optional neighbor `rtfilter_default`. See [VRF and VPN](vrf-vpn.md).

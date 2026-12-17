@@ -250,7 +250,7 @@ func (c *cliCtx) showRouteSummary(fam string) error {
 
 // ---------------------------------------------------------------- BGP
 
-var famTitle = map[string]string{"ipv4-labeled-unicast": "IPv4 Labeled Unicast", "ipv6-labeled-unicast": "IPv6 Labeled Unicast", "ipv4-unicast": "IPv4 Unicast", "ipv6-unicast": "IPv6 Unicast", "l2vpn-evpn": "L2VPN EVPN",
+var famTitle = map[string]string{"rtfilter": "Route Target Filter", "ipv4-labeled-unicast": "IPv4 Labeled Unicast", "ipv6-labeled-unicast": "IPv6 Labeled Unicast", "ipv4-unicast": "IPv4 Unicast", "ipv6-unicast": "IPv6 Unicast", "l2vpn-evpn": "L2VPN EVPN",
 	"ipv4-vpn": "IPv4 VPN", "ipv6-vpn": "IPv6 VPN", "ipv4-multicast": "IPv4 Multicast", "ipv6-multicast": "IPv6 Multicast"}
 
 type bgpSys struct {
@@ -275,7 +275,7 @@ func (c *cliCtx) showBGPSummary(fams ...string) error {
 	_ = c.get("/api/bgp/rib", &rib)
 	sys := c.bgpSystem()
 	if len(fams) == 0 {
-		fams = []string{"ipv4-unicast", "ipv6-unicast", "ipv4-labeled-unicast", "ipv6-labeled-unicast", "ipv4-multicast", "ipv6-multicast", "ipv4-vpn", "ipv6-vpn", "l2vpn-evpn"}
+		fams = []string{"ipv4-unicast", "ipv6-unicast", "ipv4-labeled-unicast", "ipv6-labeled-unicast", "ipv4-multicast", "ipv6-multicast", "ipv4-vpn", "ipv6-vpn", "rtfilter", "l2vpn-evpn"}
 	}
 	printed := false
 	for _, fam := range fams {

@@ -1468,6 +1468,7 @@ func buildIOSGrammar() map[string]*cliNode {
 			kw("ipv6", "Address family", kw("unicast", "Address Family modifier").enter(modeBGPAF).set(af("ipv6")),
 				kw("multicast", "Address Family modifier").enter(modeBGPAF).set(af("ipv6-multicast")), afVRF("ipv6")).enter(modeBGPAF).set(af("ipv6")),
 			kw("l2vpn", "Address family", kw("evpn", "Address Family modifier").enter(modeBGPAF).set(af("evpn"))),
+			kw("rtfilter", "Route Target membership", kw("unicast", "Address Family modifier").enter(modeBGPAF).set(af("rtfilter"))).enter(modeBGPAF).set(af("rtfilter")),
 			kw("vpnv4", "Address family", kw("unicast", "Address Family modifier").enter(modeBGPAF).set(af("ipv4-vpn"))).enter(modeBGPAF).set(af("ipv4-vpn")),
 			kw("vpnv6", "Address family", kw("unicast", "Address Family modifier").enter(modeBGPAF).set(af("ipv6-vpn"))).enter(modeBGPAF).set(af("ipv6-vpn")),
 		),
@@ -1492,6 +1493,10 @@ func buildIOSGrammar() map[string]*cliNode {
 	// default-originate inside an address family applies to that family only.
 	originate := func(b *iosB, t []string, routeMap string) error {
 		fam := b.bgpAF
+		if fam == "rtfilter" && routeMap == "" {
+			b.neighbor(t[1]).RTCDefault = true
+			return activate(b, t)
+		}
 		if fam != "ipv4" && fam != "ipv6" {
 			return fmt.Errorf("default-originate applies to IPv4 and IPv6 unicast")
 		}
@@ -2834,7 +2839,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 			}
 			renderNeighbor(w, n)
 		}
-		for _, fam := range []string{"ipv4", "ipv6", "ipv4-multicast", "ipv6-multicast", "ipv4-vpn", "ipv6-vpn", "evpn"} {
+		for _, fam := range []string{"ipv4", "ipv6", "ipv4-multicast", "ipv6-multicast", "ipv4-vpn", "ipv6-vpn", "rtfilter", "evpn"} {
 			var lines []string
 			meshLines := func(name string, n NeighborConfig) {
 				if mode := n.SendLabel[fam]; mode != "" {
@@ -2877,6 +2882,9 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 				return line
 			}
 			originate := func(name string, n NeighborConfig) {
+				if fam == "rtfilter" && n.RTCDefault {
+					lines = append(lines, "neighbor "+name+" default-originate")
+				}
 				if n.DefaultOriginate && contains(n.DefaultOriginateFamilies, fam) {
 					lines = append(lines, withRM("neighbor "+name+" default-originate", n.DefaultOriginateMap))
 				}
@@ -2914,7 +2922,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 			}
 			w(1, "!")
 			w(1, "address-family %s", map[string]string{"ipv4": "ipv4 unicast", "ipv6": "ipv6 unicast", "ipv4-multicast": "ipv4 multicast", "ipv6-multicast": "ipv6 multicast", "evpn": "l2vpn evpn",
-				"ipv4-vpn": "vpnv4 unicast", "ipv6-vpn": "vpnv6 unicast"}[fam])
+				"rtfilter": "rtfilter unicast", "ipv4-vpn": "vpnv4 unicast", "ipv6-vpn": "vpnv6 unicast"}[fam])
 			for _, l := range lines {
 				w(2, "%s", l)
 			}

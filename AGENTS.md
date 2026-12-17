@@ -327,6 +327,7 @@ which breaks TCP MD5 on kernels that have MPTCP.
 | [ios.go](ios.go), [ios_policy.go](ios_policy.go) | IOS grammar (one `cliNode` tree per configuration mode), `parseIOS`, `renderIOS`. |
 | [rib.go](rib.go) | `MainRIB`: per-protocol candidates, selection by distance, FIB sync, connected routes. One instance per VRF. |
 | [bgp.go](bgp.go), [bgp_rib.go](bgp_rib.go), [bgp_msg.go](bgp_msg.go) | BGP sessions and FSM; Loc-RIB, best path, export, Adj-RIB-In/Out; wire codec. |
+| [bgp_rtc.go](bgp_rtc.go), [bgp_rtc_test.go](bgp_rtc_test.go) | Route Target Constraints (RFC 4684), membership and VPN export filtering. |
 | [bgp_lu.go](bgp_lu.go), [bgp_lu_test.go](bgp_lu_test.go) | BGP labeled unicast (SAFI 4), label bindings and tests. FRR lab in [lab/bgp-lu](lab/bgp-lu/verify.sh). |
 | [vpn_msg.go](vpn_msg.go), [vrf.go](vrf.go) | VPN NLRI, RDs and labels; VRF runtime, route leaking, VRF FIB. See [docs/vrf-vpn.md](docs/vrf-vpn.md). |
 | [evpn.go](evpn.go), [evpn_msg.go](evpn_msg.go), [dp_linux.go](dp_linux.go) | EVPN type 2/3/5; bridge, VXLAN, FDB, neighbor and VRF devices over netlink. |

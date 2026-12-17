@@ -84,6 +84,8 @@ func (f afiSafi) is6p() bool { return f == famIPv6 || f == famIPv6M }
 
 func (f afiSafi) String() string {
 	switch f {
+	case famRTC:
+		return "rtfilter"
 	case famLU4:
 		return "ipv4-labeled-unicast"
 	case famLU6:
@@ -108,6 +110,8 @@ func (f afiSafi) String() string {
 
 func parseFamily(s string) (afiSafi, error) {
 	switch strings.ToLower(s) {
+	case "rtfilter":
+		return famRTC, nil
 	case "ipv4", "ipv4-unicast":
 		return famIPv4, nil
 	case "ipv6", "ipv6-unicast":
@@ -151,6 +155,9 @@ func prefixNLRI(p netip.Prefix) nlri {
 }
 
 func (n nlri) String() string {
+	if n.Fam == famRTC {
+		return rtcName(n.Prefix)
+	}
 	if n.Fam == famEVPN {
 		if r, err := decodeEVPNKey(n.EVPN); err == nil {
 			return r.String()
@@ -724,6 +731,8 @@ func decodeMPNLRI(fam afiSafi, b []byte, labels map[nlri][]byte) ([]nlri, error)
 			out[i] = nlri{Fam: fam, Prefix: p}
 		}
 		return out, nil
+	case famRTC:
+		return decodeRTC(b)
 	case famLU4, famLU6:
 		return decodeLUNLRI(fam, b, labels)
 	case famEVPN:

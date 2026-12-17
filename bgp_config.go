@@ -180,6 +180,12 @@ func (bg *BGPConfig) checkPeerRole(w string, n NeighborConfig) error {
 }
 
 func checkNeighbor(w string, n NeighborConfig) error {
+	if n.RTCDefault && !slices.Contains(n.Families, "rtfilter") {
+		return fmt.Errorf("%s: RT default requires rtfilter", w)
+	}
+	if n.meshPeer() && slices.Contains(n.Families, "rtfilter") {
+		return fmt.Errorf("%s: rtfilter is incompatible with mesh sessions", w)
+	}
 	for f, mode := range n.SendLabel {
 		if (f != "ipv4" && f != "ipv6") || (mode != "implicit-null" && mode != "explicit-null") {
 			return fmt.Errorf("%s: invalid send-label family or mode %s %s", w, f, mode)
