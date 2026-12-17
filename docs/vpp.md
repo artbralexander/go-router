@@ -124,9 +124,11 @@ Messages used: `sockclnt_create`/`delete`, `control_ping`, `sw_interface_set_fla
 `sw_interface_set_mpls_enable`, `ip_mroute_add_del`, `lcp_itf_pair_get`.
 
 `vppctl` would have been simpler, but it starts a process and parses text for every
-command. Measured in the lab against VPP 26.10: VPPCTL_RATE per route through `vppctl`,
-against API_RATE routes per second through the API. One million routes would take
-VPPCTL_MILLION through `vppctl`. `show dataplane vpp WORD` still uses `vppctl`, for
+command. Measured in the lab against VPP 26.10 (`TestVPPAPILive`, 100 000 /32 routes,
+AF_PACKET lab under Docker on WSL2): about 1.4 ms per route through `vppctl` (about 720
+routes per second), against about 81 000 routes per second added and 90 000 per second
+deleted through the API, and a dump of all 100 000 in 0.24 s. One million routes would
+take about 23 minutes through `vppctl`, and about 12 seconds through the API. `show dataplane vpp WORD` still uses `vppctl`, for
 VPP's own text output.
 
 ### The VPP FIB backend
@@ -330,11 +332,11 @@ VPP command through: `interfaces`, `hardware`, `lcp`, `errors`, `mpls`, `ip`, `i
 | `TestIOSVPPRoundTrip`, `TestVPPValidation` | Grammar, rendering, round trip; refused combinations (firewall, NAT, kernel MPLS on a VPP port, mixed backends, bad PCI addresses, duplicate devices, EVPN, L3VNI, subinterfaces). |
 | `TestVPPStartupFiles` | `startup.conf` for DPDK and for AF_PACKET only, linux-nl off and no lcp-sync; `setup.vpp`. |
 | `TestVPPAPIFraming`, `TestVPPAPIRouteLayout`, `TestVPPAPIMessages`, `TestVPPAPIClient` | The codec at fixed byte offsets and back; the client against a fake VPP socket: registration, pipelining across windows, dumps, a VPP missing a message. |
-| `TestVPPFIBRoutes`, `TestVPPFIBFailures`, `TestVPPFIBReconcile`, `TestVPPFIBInterfaces` | Against a fake VPP that decodes the requests: which routes go to VPP (ports, kernel-only, recursive, IPv6, ECMP, labels, VRF tables), the kernel/VPP order both ways, no rewrite of unchanged routes, failures and retries, reconcile (stale, wrong, right and VPP's own entries), a VPP restart, port addresses, tables and MTU. |
+| `TestVPPFIBRoutes`, `TestVPPFIBFailures`, `TestVPPFIBReconcile`, `TestVPPFIBInterfaces` | Against a fake VPP that decodes the requests: which routes go to VPP (ports, kernel-only, recursive, IPv6, ECMP, labels, VRF tables), the kernel/VPP order both ways, no rewrite of unchanged routes, failures and retries, reconcile (stale, wrong, right and VPP's own entries), a VPP restart, port addresses, tables and MTU, the multicast entries that follow a port's VRF. |
 | `TestVPPLabelRoutes`, `TestMPLSFwdVPP` | Label entries (swap, PHP, VPN, kernel next hop); programming through the label mirror, in-place replacement, no half-written label, refill after a restart. |
-| `TestVPPUnits`, `TestVPPProcess*` | Unit dependencies; the child process: waiting for the mirrors, restarts, failures at start. |
+| `TestVPPUnits`, `TestVPPProcess*`, `TestVPPVhostCheck`, `TestVPPIfWants` | Unit dependencies; the child process: waiting for the mirrors, bringing them up at MTU 1500 on every start, restarts, failures at start; the `/dev/vhost-net` check; each port's table, addresses and MTU (default 1500). |
 | `TestVPPAPILive` | The client against a real VPP (run by the lab): 100000 labelled routes written, dumped and read back, deleted; an MPLS entry; the rate against `vppctl`. |
-| `bash lab/vpp/verify.sh` | Real VPP 26.10, AF_PACKET ports, linux-nl not loaded: mirrors and pairs, port addresses and a VRF port's table set over the API, OSPF with FRR through the punt path, the OSPF route and a VRF static route written to VPP, pings forwarded by VPP (VPP's counters, not the kernel's) in the default table and in the VRF, VRF isolation, two rounds of 2000-route churn, recovery after `kill -9` of VPP with the route count matching the RIB, `TestVPPAPILive`. |
+| `bash lab/vpp/verify.sh` | Real VPP 26.10, AF_PACKET ports, linux-nl not loaded: mirrors and pairs, port addresses and a VRF port's table set over the API, OSPF with FRR through the punt path, the OSPF route and a VRF static route written to VPP, pings forwarded by VPP (VPP's counters, not the kernel's) in the default table and in the VRF, VRF isolation, two rounds of 2000-route churn, recovery after `kill -9` of VPP (OSPF, forwarding, VRF forwarding, the route count matching the RIB), no router errors other than the forced restart, `TestVPPAPILive`. 37 checks, about 8 minutes. |
 
 MPLS forwarding in VPP is checked against real VPP only at the API level (an entry
 written and read back): the Docker lab kernel has no MPLS for LDP's kernel table, and the
