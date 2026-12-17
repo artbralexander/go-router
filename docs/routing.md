@@ -96,13 +96,35 @@ The winner goes into the RIB with distance 20 (eBGP) or 200 (iBGP).
 - **Toward iBGP neighbors:** the next hop is left unchanged, unless `next-hop-self` is set
   or the route is local.
 - **IPv6 over an IPv4 session:** the IPv6 next hop is the session's IPv6 address, or
-  `next-hop-ipv6`.
+  `next-hop-ipv6`. On receive, IOS XE may instead send a mapped gateway such as
+  `::ffff:10.40.0.2` for an IPv6 prefix. BGP retains that attribute and resolves
+  `10.40.0.2` through the IPv4 RIB. Linux sends native IPv6 frames to the MAC
+  learned by ARP on the resolved link. The router refreshes the dynamic mapped
+  neighbor every five seconds while referenced, leaving static neighbors alone.
+  The adjacent router must forward IPv6. This does not tunnel IPv6 through IPv4.
 - **VPN routes:** the next hop is the local IPv4 address (IPv4-mapped for VPNv6).
 - **EVPN routes** keep the VTEP address as their next hop.
 - **Well-known communities:**
   - `no-advertise` routes are not sent to anyone.
   - `no-export` and `local-AS` routes are not sent to eBGP neighbors.
   - `graceful-shutdown` sets local preference to 0 on receipt (RFC 8326).
+
+### Labeled unicast
+
+BGP-LU ([RFC 8277](https://www.rfc-editor.org/rfc/rfc8277)) exchanges an IPv4
+or IPv6 prefix and one label using SAFI 4. Each neighbor uses one SAFI per
+unicast family. Negotiation requires a matching peer. Labeled and plain
+paths compete in the same unicast table and use the same route policies.
+ADD-PATH and the Multiple Labels capability are not negotiated for SAFI 4.
+
+The selected path pushes the advertised label, except implicit null (3),
+which sends IP. Recursive resolution puts an LDP transport label outside
+the BGP label when available. A replacement updates the binding in place.
+An unchanged labeled next hop keeps its label on reflection. For local
+origination or next-hop-self the router terminates the LSP and routes IP.
+It signals implicit null by default or explicit null (IPv4 0, IPv6 2)
+when requested. It does not allocate a separate transit swap label per
+prefix. VPN transport resolution still uses the connected network or IGP/LDP.
 
 ### Multicast address families
 
@@ -153,8 +175,12 @@ sourced multicast route in the lab, so that direction is covered by unit tests o
   before connect and on the listening socket for incoming connections, so an unsigned or
   wrongly signed segment never reaches the session. Verified against FRR in the lab.
 - **ttl-security hops N** (RFC 5082) sends with TTL 255 and drops packets with a TTL below
-  256-N (`IP_MINTTL`). **ebgp-multihop N** sets the outgoing TTL. With `bfd`, GTSM,
-  multihop and iBGP neighbors use a multihop BFD session, as FRR does.
+  256-N (`IP_MINTTL`). **ebgp-multihop N** sets the outgoing TTL. With `bfd`, iBGP,
+  multihop and GTSM neighbors use multihop BFD. For directly connected eBGP
+  with `ttl-security hops 1`, bgprouter also watches single-hop BFD (IOS XE)
+  alongside multihop BFD (FRR). A transition out of Up on either resets BGP.
+  An unused session that never reached Up does not reset the connection.
+  Single-hop BFD still requires TTL 255.
 - **aggregate-address PREFIX [as-set] [summary-only]:** originated while at least one
   more specific route is selected. `summary-only` stops the more specifics being
   advertised. Without `as-set` the route carries ATOMIC_AGGREGATE.
@@ -433,3 +459,29 @@ Show commands: `show ip pim neighbor`, `show ip pim interface`, `show ip pim rp 
 `show ip mroute`, `show ip igmp groups`, `show ip igmp interface`. Verified against FRR
 pimd in the lab: neighbors, an RP on either router, register, shortest-path switchover and
 IGMP reports from a host.
+
+### BFD startup for BGP
+
+Explicit single-hop and multi-hop override GTSM and AS-based selection. Strict mode advertises capability 74. After exchanging OPEN, it waits for BFD Up before sending KEEPALIVE, even with legacy peers. It checks again before entering Established. The wait is limited to the negotiated hold time or 30 seconds, whichever is shorter (30 seconds for zero hold). In automatic dual mode either watcher can satisfy startup. Loss of an Up watcher resets the BGP session and bypasses graceful restart retention. A Cease/BFD Down notification is attempted with a bounded close delay.
+
+### RPKI origin validation
+
+Use a trusted validating cache on loopback or an isolated management path. The router consumes validated prefix/ASN records over plain TCP (RTR v1, RFC 8210). The validator is responsible for signatures, repositories and trust anchors. BGP origin validation does not authenticate the whole path.
+
+For received IPv4 and IPv6 unicast routes, including labeled unicast, the router checks the origin AS before inbound policy. A covering record authorizing both origin and prefix length yields valid. A covered route with no authorization is invalid. AS zero never authorizes an origin. Routes without covering data are not-found. Only invalid routes are dropped by reject-invalid. This means routes can be accepted before initial sync and after cache expiry.
+
+A completed End-of-Data replaces the active records. Serial queries and notifications update them. Incomplete batches never replace the current snapshot. The router retains the received paths (including ADD-PATH IDs) for revalidation, so allow memory for a second route index, even for rejected paths. VPN and EVPN routes are outside the validation scope.
+
+### FlowSpec
+
+IPv4 and IPv6 SAFI 133 use MP_REACH with no next hop and a zero traffic-rate-bytes community for discard. The router accepts destination, optional source, protocol, destination or source port, either-port equality, ICMP type and code, packet length and DSCP. Numeric tests allow comparisons joined with AND. Unsupported components such as TCP flags, fragment conditions, IPv6 nonzero offsets or OR chains invalidate the whole rule. Rate limiting, marking and redirects are unsupported. These rules do not program IP routes or survive graceful restart.
+
+Best-path changes wake a worker that compiles a complete eBPF classifier and replaces one tc filter. A matching packet is discarded. Other traffic continues to the next classifier. The classifier reads Ethernet IPv4/IPv6 directly. Transport tests require ordinary headers, TCP/UDP or ICMP as appropriate, and no noninitial IPv4 fragment. Tagged frames, IPv4 options and IPv6 extension chains can bypass transport matches. No reassembly is performed. Use separate firewall policy for traffic requiring complete coverage.
+
+### BGP Monitoring Protocol
+
+The global BGP speaker opens an outbound BMP v3 connection (RFC 7854) for pre-policy monitoring. Initiation identifies the router. Peer Up includes both OPENs. Route Monitoring forwards received UPDATEs and Peer Down reports session loss. The router stores an additional pre-policy index by family, NLRI and path ID when monitoring is enabled. On reconnect it snapshots the current peers, sends their routes and End-of-RIB markers, then catches up on queued events. Private mesh peers are excluded. There is no post-policy feed, route mirroring or statistics stream.
+
+### TCP-AO
+
+The Linux kernel signs and verifies segments (RFC 5925 and RFC 5926). The daemon installs host-specific master keys on the listener and before active connect. It requests 96-bit MACs and disables multipath TCP. An AO peer must also pass a socket check on the established connection before the BGP OPEN. Unsupported operating systems, unsigned connections and failed AO key installation cannot silently fall back to an unauthenticated BGP session. AO provides authentication and integrity. It does not encrypt BGP traffic.

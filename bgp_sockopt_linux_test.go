@@ -87,3 +87,30 @@ func TestTTLOptionsLive(t *testing.T) {
 		t.Errorf("ttl %d minttl %d", ttl, min)
 	}
 }
+
+func TestBGPMappedNeighborTracking(t *testing.T) {
+	h := mappedHop{ip("10.40.0.2"), 7}
+	r := &Route{Prefix: pfx("2001:db8:241::/64"), Proto: "bgp", NextHop: h.addr, Ifindex: h.index}
+	// Start with another route sharing this gateway. No new gateway
+	// should need a netlink dump as these routes change.
+	f := &netlinkFIB{mapped: map[mappedHop]int{h: 1}, mappedRoutes: make(map[netip.Prefix][]mappedHop)}
+	f.trackMapped(r.Prefix, mappedHops(r))
+	f.trackMapped(r.Prefix, mappedHops(r))
+	if f.mapped[h] != 2 {
+		t.Fatal("replacement changed reference count", f.mapped)
+	}
+	r.Encap = "vxlan"
+	f.trackMapped(r.Prefix, mappedHops(r))
+	if f.mapped[h] != 1 || len(f.mappedRoutes) != 0 {
+		t.Fatal("EVPN retained ARP mapping")
+	}
+	r.Encap = ""
+	r.NextHop = ip("2001:db8::1")
+	if len(mappedHops(r)) != 0 {
+		t.Fatal("native IPv6 needs no ARP mirror")
+	}
+	r.Alt = []PathNH{{Addr: h.addr, Ifindex: h.index}}
+	if got := mappedHops(r); len(got) != 1 || got[0] != h {
+		t.Fatalf("mixed ECMP: %v", got)
+	}
+}

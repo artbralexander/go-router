@@ -17,12 +17,13 @@ import (
 // Adj-RIB-Out (session.adjOut), for every negotiated address family.
 
 type bgpPath struct {
-	NLRI    nlri
-	Attrs   *pathAttrs
-	extra   []byte   // EVPN ESI/labels (non-key route fields)
-	src     *session // nil = locally originated
-	learned time.Time
-	weight  uint32 // local to this router; locally originated paths default to 32768
+	validation string
+	NLRI       nlri
+	Attrs      *pathAttrs
+	extra      []byte   // EVPN ESI/labels (non-key route fields)
+	src        *session // nil = locally originated
+	learned    time.Time
+	weight     uint32 // local to this router; locally originated paths default to 32768
 	// importKey identifies a path a VRF imported from a VPN or EVPN type-5
 	// route (src is nil); vpn says how to forward it.
 	importKey string
@@ -155,12 +156,28 @@ func (b *BGP) withdrawPathID(s *session, n nlri, id uint32) {
 	if s.adjIn != nil {
 		delete(s.adjIn, n)
 	}
+	delete(s.rovIn, rovKey{n, id})
 	b.dampWithdraw(s, n)
 	b.removePathID(n, s, id)
 }
 
 // importPath runs the inbound checks and policy and installs or removes the path.
 func (b *BGP) importPath(s *session, n nlri, id uint32, a *pathAttrs, extra []byte) {
+	if n.Fam.flow() && !acceptsFlow(s, n, a) {
+		b.removePathID(n, s, id)
+		return
+	}
+	validation := b.rov(n, a)
+	if validation != "" {
+		if s.rovIn == nil {
+			s.rovIn = map[rovKey]rovRoute{}
+		}
+		s.rovIn[rovKey{n, id}] = rovRoute{adjInRoute{a, extra, id}, validation}
+		if validation == "invalid" && b.cfg.RejectInvalid {
+			b.removePathID(n, s, id)
+			return
+		}
+	}
 	if !s.peer.ibgp && (a.countAS(b.cfg.ASN) > s.peer.cfg.AllowASIn || b.confedLoop(a, s.peer.confed)) {
 		b.removePathID(n, s, id) // AS loop: treat as withdraw
 		return
@@ -185,7 +202,7 @@ func (b *BGP) importPath(s *session, n nlri, id uint32, a *pathAttrs, extra []by
 		return
 	}
 	d := b.dest(n)
-	np := &bgpPath{NLRI: n, Attrs: a, extra: extra, src: s, learned: time.Now(), weight: weight, rid: id}
+	np := &bgpPath{validation: validation, NLRI: n, Attrs: a, extra: extra, src: s, learned: time.Now(), weight: weight, rid: id}
 	for i, x := range d.paths {
 		if x.matches(s, id) {
 			if x.src != s {
@@ -230,10 +247,14 @@ func (b *BGP) checkMaxPrefix(s *session) {
 func (b *BGP) handleUpdate(s *session, u *bgpUpdateMsg) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if s.families[famRTC] {
+		s.rtc.batch = true
+		defer b.rtcFlush(s)
+	}
 	if len(u.Withdrawn) == 0 && len(u.NLRI) == 0 && u.MPReach == nil {
 		switch {
 		case u.MPUnreach != nil && len(u.MPUnreach.NLRI) == 0:
-			b.endOfRIB(s.peer, u.MPUnreach.Fam) // End-of-RIB (RFC 4724)
+			b.endOfRIB(s.peer, u.MPUnreach.Fam.ribFamily()) // End-of-RIB (RFC 4724)
 		case u.MPUnreach == nil && u.Attrs == nil:
 			b.endOfRIB(s.peer, famIPv4)
 		}
@@ -256,6 +277,7 @@ func (b *BGP) handleUpdate(s *session, u *bgpUpdateMsg) {
 	}
 	if r := u.MPUnreach; r != nil && s.families[r.Fam] {
 		for i, n := range r.NLRI {
+			n.Fam = n.Fam.ribFamily()
 			b.withdrawPathID(s, n, idAt(r.IDs, i))
 		}
 	}
@@ -267,7 +289,14 @@ func (b *BGP) handleUpdate(s *session, u *bgpUpdateMsg) {
 		}
 		a = b.intern(a)
 		for i, n := range r.NLRI {
-			b.addPathID(s, n, idAt(r.IDs, i), a, r.labels[n])
+			extra := r.labels[n]
+			if n.Fam.labeled() && !validLU(n.Fam, extra) {
+				n.Fam = n.Fam.ribFamily()
+				b.withdrawPathID(s, n, 0)
+				continue
+			}
+			n.Fam = n.Fam.ribFamily()
+			b.addPathID(s, n, idAt(r.IDs, i), a, extra)
 		}
 	}
 }
@@ -302,7 +331,16 @@ func (b *BGP) intern(a *pathAttrs) *pathAttrs {
 func (b *BGP) sessionUp(s *session) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if s.families[famRTC] {
+		b.rtcPeer(1)
+	}
 	b.sessions[s] = struct{}{}
+	if s.bmp != nil {
+		s.bmp.up = time.Now()
+		if b.bmp != nil {
+			b.bmpSend(s.bmpUp())
+		}
+	}
 	b.evalCond(s)
 	b.sendFullTable(s)
 }
@@ -320,6 +358,7 @@ func (b *BGP) sendFullTable(s *session) {
 	sort.Slice(ns, func(i, j int) bool { return nlriLess(ns[i], ns[j]) })
 	b.exportMany(s, ns)
 	b.defaultOriginate(s)
+	b.rtcDefault(s)
 	// End-of-RIB markers (RFC 4724)
 	fams := make([]afiSafi, 0, len(s.families))
 	for f := range s.families {
@@ -339,6 +378,19 @@ func (b *BGP) sessionDown(s *session) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	delete(b.sessions, s)
+	if s.bmp != nil && b.bmp != nil {
+		reason := s.bmp.down
+		if len(reason) == 0 {
+			reason = []byte{4}
+		}
+		if s.bfdFailed.Load() {
+			reason = append([]byte{1}, encodeNotification(notif(6, 10))...)
+		}
+		b.bmpSend(bmpFrame(2, append(s.bmpHeader(time.Now()), reason...)))
+	}
+	if s.families[famRTC] {
+		b.rtcPeer(-1)
+	}
 	if s.peer.cfg.discovery() {
 		b.mesh.signal()
 		return
@@ -347,7 +399,7 @@ func (b *BGP) sessionDown(s *session) {
 	for n, d := range b.dests {
 		for _, x := range d.paths {
 			if x.src == s {
-				if x.importKey == "" && s.grFams[n.Fam] && !s.peer.cfg.overlay() && !s.peer.removed.Load() {
+				if !n.Fam.flow() && !s.bfdFailed.Load() && x.importKey == "" && s.grFams[s.wireFamily(n.Fam)] && !s.peer.cfg.overlay() && !s.peer.removed.Load() {
 					x.stale = true
 					kept[n.Fam] = true
 				} else {
@@ -392,6 +444,9 @@ func (b *BGP) routeRefresh(s *session, body []byte) {
 // resendFamily re-evaluates export policy for every route of fam toward s,
 // sending updates and withdrawing routes that are no longer permitted. Caller holds mu.
 func (b *BGP) resendFamily(s *session, fam afiSafi) {
+	if fam == famRTC {
+		b.rtcDefault(s)
+	}
 	if s.peer.cfg.discovery() {
 		s.wgRefresh = true
 		b.mesh.signal()
@@ -399,7 +454,7 @@ func (b *BGP) resendFamily(s *session, fam afiSafi) {
 	}
 	ns := make([]nlri, 0, len(b.dests))
 	for n := range b.dests {
-		if n.Fam == fam {
+		if n.Fam == fam.ribFamily() {
 			ns = append(ns, n)
 		}
 	}
@@ -678,7 +733,9 @@ func (b *BGP) recompute(n nlri) {
 	if len(d.paths) == 0 {
 		delete(b.dests, n)
 	}
-	if best == d.best && slices.Equal(multi, d.multi) {
+	if n.Fam == famRTC {
+		b.rtcReconcile(n, usable)
+	} else if best == d.best && slices.Equal(multi, d.multi) {
 		b.exportAddAll(n) // ADD-PATH peers also care about the other paths
 		return
 	}
@@ -690,6 +747,11 @@ func (b *BGP) recompute(n nlri) {
 		}
 	}()
 	switch n.Fam {
+	case famFlow4, famFlow6:
+		select {
+		case b.flowChanged <- struct{}{}:
+		default:
+		}
 	case famIPv4, famIPv6:
 		b.syncMainRIB(n.Prefix, best, multi)
 		if b.onBest != nil {
@@ -721,7 +783,7 @@ func (b *BGP) syncMainRIB(p netip.Prefix, best *bgpPath, multi []*bgpPath) {
 	}
 	for _, m := range multi {
 		if q := b.pathRoute(p, m); q != nil {
-			r.Alt = append(r.Alt, PathNH{Addr: q.NextHop, Ifindex: q.Ifindex})
+			r.Alt = append(r.Alt, PathNH{Addr: q.NextHop, Ifindex: q.Ifindex, Labels: q.Labels})
 		}
 	}
 	b.mrib.Set(r)
@@ -752,6 +814,17 @@ func (b *BGP) pathRoute(p netip.Prefix, best *bgpPath) *Route {
 		dist = distIBGP
 	}
 	r := &Route{Prefix: p, NextHop: best.Attrs.NextHop, Proto: "bgp", Distance: dist, Metric: best.Attrs.MED}
+	if len(best.extra) == 3 {
+		label := readLabel(best.extra) >> 4
+		if label != labelImplicitNul {
+			r.Labels = []uint32{label}
+		}
+	}
+	// IOS XE can send an IPv4-mapped next hop in IPv6 MP_REACH. Keep
+	// the wire attribute intact, but resolve the gateway in the IPv4 RIB.
+	if p.Addr().Is6() && r.NextHop.Is4In6() {
+		r.NextHop = r.NextHop.Unmap()
+	}
 	// an IPv6 next hop, also for an IPv4 prefix (RFC 8950), may be link-local
 	if !r.NextHop.Is4() && (p.Addr().Is6() || best.Attrs.LinkLocal.IsValid()) && (!r.NextHop.IsValid() || r.NextHop.IsLinkLocalUnicast()) {
 		r.NextHop, r.Ifindex = best.Attrs.LinkLocal, best.src.ifindex
@@ -835,14 +908,34 @@ func (b *BGP) exportTo(s *session, n nlri, best *bgpPath) {
 	if s.peer.cfg.discovery() {
 		return
 	}
-	if !s.families[n.Fam] {
+	wire := s.wireFamily(n.Fam)
+	if !s.families[wire] {
 		return
 	}
 	if s.addTX[n.Fam] {
 		b.exportAdd(s, n)
 		return
 	}
+	if n.Fam == famRTC {
+		if n.Prefix.Bits() == 0 && s.peer.cfg.RTCDefault {
+			return
+		}
+		best = b.rtcBest(s, n, best)
+	}
 	a := b.exportAttrs(s, best)
+	if wire.labeled() {
+		k := n
+		k.Fam = wire
+		if a != nil && (wire != famLU4 || a.NextHop.Is4()) {
+			s.adjOut[n] = struct{}{}
+			label := s.luLabel(wire, a, best)
+			s.enqueue(encodeMPUpdate(wire, a, []nlri{k}, nil, s.as4, func(nlri) []byte { return label }))
+		} else if _, ok := s.adjOut[n]; ok {
+			delete(s.adjOut, n)
+			s.enqueue(encodeMPUpdate(wire, nil, nil, []nlri{k}, s.as4, nil))
+		}
+		return
+	}
 	if a != nil {
 		s.adjOut[n] = struct{}{}
 		if n.Fam == famIPv4 && !a.NextHop.Is6() {
@@ -881,7 +974,7 @@ func (b *BGP) reflectLoop(a *pathAttrs) bool {
 }
 
 func (b *BGP) exportAttrs(s *session, best *bgpPath) *pathAttrs {
-	if best == nil || best.src == s {
+	if best == nil || best.src == s && !(best.NLRI.Fam == famRTC && s.peer.cfg.RRClient && rtcOrigin(best.NLRI.Prefix) == b.cfg.ASN) {
 		return nil
 	}
 	if s.peer.cfg.discovery() {
@@ -929,6 +1022,11 @@ func (b *BGP) exportAttrs(s *session, best *bgpPath) *pathAttrs {
 	}
 	if nhSelf {
 		switch fam {
+		case famRTC:
+			a.NextHop, a.LinkLocal = s.local4, netip.Addr{}
+			if !a.NextHop.IsValid() {
+				a.NextHop = s.local6
+			}
 		case famIPv4, famIPv4M:
 			var ok bool
 			if a.NextHop, a.LinkLocal, ok = s.selfNextHop4(fam); !ok {
@@ -1029,7 +1127,20 @@ func (b *BGP) exportAttrs(s *session, best *bgpPath) *pathAttrs {
 			a.HasMED = false // MED is non-transitive across ASes
 		}
 	}
+	if fam == famRTC && s.peer.cfg.RRClient && rtcOrigin(best.NLRI.Prefix) == b.cfg.ASN {
+		a.OriginatorID = b.routerID
+		a.NextHop, a.LinkLocal = s.localAddr, netip.Addr{}
+		if !a.NextHop.IsValid() {
+			a.NextHop = s.local4
+		}
+	}
 	a = b.exportPolicy(s, best, a)
+	if fam.flow() && a != nil && !discardAction(a) {
+		return nil
+	}
+	if a != nil && isVPN(fam) && s.families[famRTC] && !s.rtc.permits(a.ExtCommunities) {
+		return nil
+	}
 	if a != nil && s.peer.cfg.overlay() {
 		a.NextHop, a.LinkLocal = b.mesh.id, netip.Addr{}
 		if best.src != nil {
@@ -1063,25 +1174,26 @@ type BGPNeighborStatus struct {
 }
 
 type BGPRouteStatus struct {
-	Family    string `json:"family"`
-	Prefix    string `json:"prefix"`
-	Best      bool   `json:"best"`
-	Internal  bool   `json:"internal,omitempty"`
-	PeerID    string `json:"peer_router_id,omitempty"`
-	Age       string `json:"age,omitempty"`
-	NextHop   string `json:"next_hop"`
-	From      string `json:"from"`
-	ASPath    string `json:"as_path"`
-	Origin    string `json:"origin"`
-	MED       string `json:"med"`
-	LocalPref string `json:"local_pref"`
-	ExtComm   string `json:"ext_communities,omitempty"`
-	Labels    string `json:"labels,omitempty"`
-	Weight    uint32 `json:"weight"`
-	Comm      string `json:"communities,omitempty"`
-	LargeComm string `json:"large_communities,omitempty"`
-	Imported  string `json:"imported_from,omitempty"` // VRF: the VPN route this was imported from
-	RD        string `json:"rd,omitempty"`            // VPN families: the route distinguisher (Prefix is the plain prefix)
+	Validation string `json:"rpki,omitempty"`
+	Family     string `json:"family"`
+	Prefix     string `json:"prefix"`
+	Best       bool   `json:"best"`
+	Internal   bool   `json:"internal,omitempty"`
+	PeerID     string `json:"peer_router_id,omitempty"`
+	Age        string `json:"age,omitempty"`
+	NextHop    string `json:"next_hop"`
+	From       string `json:"from"`
+	ASPath     string `json:"as_path"`
+	Origin     string `json:"origin"`
+	MED        string `json:"med"`
+	LocalPref  string `json:"local_pref"`
+	ExtComm    string `json:"ext_communities,omitempty"`
+	Labels     string `json:"labels,omitempty"`
+	Weight     uint32 `json:"weight"`
+	Comm       string `json:"communities,omitempty"`
+	LargeComm  string `json:"large_communities,omitempty"`
+	Imported   string `json:"imported_from,omitempty"` // VRF: the VPN route this was imported from
+	RD         string `json:"rd,omitempty"`            // VPN families: the route distinguisher (Prefix is the plain prefix)
 }
 
 func (b *BGP) NeighborStatus() []BGPNeighborStatus {
@@ -1094,7 +1206,7 @@ func (b *BGP) NeighborStatus() []BGPNeighborStatus {
 				if rcvd[x.src] == nil {
 					rcvd[x.src] = map[string]int{}
 				}
-				rcvd[x.src][n.Fam.String()]++
+				rcvd[x.src][x.src.wireFamily(n.Fam).String()]++
 			}
 		}
 	}
@@ -1102,7 +1214,7 @@ func (b *BGP) NeighborStatus() []BGPNeighborStatus {
 	for s := range b.sessions {
 		m := map[string]int{}
 		for n := range s.adjOut {
-			m[n.Fam.String()]++
+			m[s.wireFamily(n.Fam).String()]++
 		}
 		if s.peer.cfg.discovery() {
 			rcvd[s] = map[string]int{}
@@ -1117,7 +1229,7 @@ func (b *BGP) NeighborStatus() []BGPNeighborStatus {
 		if s.adjIn != nil {
 			st := map[string]int{}
 			for n := range s.adjIn {
-				st[n.Fam.String()]++
+				st[s.wireFamily(n.Fam).String()]++
 			}
 			stored[s] = st
 		}
@@ -1190,7 +1302,7 @@ func (b *BGP) RIBStatus() []BGPRouteStatus {
 
 // routeStatus describes one path for the API and CLI.
 func routeStatus(n nlri, x *bgpPath, best bool) BGPRouteStatus {
-	r := BGPRouteStatus{Family: n.Fam.String(), Prefix: n.String(), Best: best, ASPath: x.Attrs.asPathString(),
+	r := BGPRouteStatus{Validation: x.validation, Family: n.Fam.String(), Prefix: n.String(), Best: best, ASPath: x.Attrs.asPathString(),
 		Origin: []string{"i", "e", "?"}[x.Attrs.Origin], From: "local", ExtComm: extCommsText(x.Attrs.ExtCommunities),
 		Weight: x.weight, Comm: communitiesString(x.Attrs.Communities), LargeComm: largeCommsString(x.Attrs.LargeCommunities)}
 	if isVPN(n.Fam) {
@@ -1223,7 +1335,7 @@ func routeStatus(n nlri, x *bgpPath, best bool) BGPRouteStatus {
 			r.Labels = strconv.FormatUint(uint64(v.Labels[0]), 10)
 		}
 	}
-	if isVPN(n.Fam) {
+	if isVPN(n.Fam) || (n.Fam == famIPv4 || n.Fam == famIPv6) && len(x.extra) == 3 {
 		if ls := labelsFromField(x.extra); len(ls) > 0 {
 			r.Labels = strconv.FormatUint(uint64(ls[0]), 10)
 		}
@@ -1329,7 +1441,13 @@ func (b *BGP) AdjRIBOut(addr string) ([]BGPRouteStatus, error) {
 		if a == nil {
 			continue
 		}
-		r := routeStatus(n, &bgpPath{NLRI: n, Attrs: a, extra: d.best.extra, weight: d.best.weight}, true)
+		extra := d.best.extra
+		if wire := s.wireFamily(n.Fam); wire.labeled() {
+			extra = s.luLabel(wire, a, d.best)
+		} else if n.Fam == famIPv4 || n.Fam == famIPv6 {
+			extra = nil
+		}
+		r := routeStatus(n, &bgpPath{NLRI: n, Attrs: a, extra: extra, weight: d.best.weight}, true)
 		out = append(out, r)
 	}
 	return out, nil
@@ -1344,7 +1462,8 @@ func (b *BGP) defaultOriginate(s *session) {
 		return
 	}
 	for _, fam := range []afiSafi{famIPv4, famIPv6} {
-		if only := s.peer.cfg.DefaultOriginateFamilies; !s.families[fam] || len(only) > 0 && !slices.Contains(only, strings.TrimSuffix(fam.String(), "-unicast")) {
+		wire := s.wireFamily(fam)
+		if only := s.peer.cfg.DefaultOriginateFamilies; !s.families[wire] || len(only) > 0 && !slices.Contains(only, strings.TrimSuffix(fam.String(), "-unicast")) {
 			continue
 		}
 		p := netip.PrefixFrom(netip.IPv4Unspecified(), 0)
@@ -1376,7 +1495,21 @@ func (b *BGP) defaultOriginate(s *session) {
 				continue
 			}
 		}
+		if b.cfg.RequirePolicy && !s.peer.ibgp && !s.peer.confed {
+			a = b.exportPolicy(s, &bgpPath{NLRI: n, Attrs: a}, a)
+			if a == nil {
+				if _, sent := s.adjOut[n]; sent {
+					b.exportTo(s, n, nil)
+				}
+				continue
+			}
+		}
 		s.adjOut[n] = struct{}{}
+		if wire.labeled() {
+			n.Fam = wire
+			s.enqueue(encodeMPUpdate(wire, a, []nlri{n}, nil, s.as4, func(nlri) []byte { return s.luLabel(wire, a, nil) }))
+			continue
+		}
 		// with ADD-PATH every NLRI carries an identifier; real paths count from 1
 		var ids []uint32
 		if s.addTX[fam] {

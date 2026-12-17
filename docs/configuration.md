@@ -429,6 +429,30 @@ router bgp 65001
 A neighbor with no `activate` line in any address family gets IPv4 and IPv6 unicast.
 [routing.md](routing.md) explains best-path selection, next hops and communities.
 
+### BGP labeled unicast
+
+```
+router bgp 65001
+ neighbor 10.40.0.2 remote-as 65007
+ address-family ipv4 unicast
+  neighbor 10.40.0.2 activate
+  neighbor 10.40.0.2 send-label
+  network 172.16.0.0 mask 255.255.255.0
+ exit-address-family
+ address-family ipv6 unicast
+  neighbor 10.40.0.2 activate
+  neighbor 10.40.0.2 send-label explicit-null
+  network 2001:db8:172::/64
+ exit-address-family
+```
+
+By default a peer exchanges plain unicast. Under IPv4 or IPv6, `send-label`
+selects labeled unicast instead and activates the family. The JSON neighbor
+setting for the example is `"send_label":{"ipv4":"implicit-null","ipv6":"explicit-null"}`.
+Give the link an IPv6 address for IPv6 export. Configure MPLS input on
+the receiving link for explicit null and use a kernel with MPLS support.
+See [routing](routing.md#labeled-unicast) for label behavior.
+
 ## Routing policy
 
 ```
@@ -1549,3 +1573,89 @@ How lists work:
   JSON field are no longer accepted. Replace them **before** upgrading: give
   each former `rd` a group number and move its `interface` lines to
   `mdns group N` on those interfaces.
+
+## Route Target Constraints
+
+Enable RTC on each VPN peer that supports it. Keep the VPN families activated too.
+
+```
+router bgp 65001
+ neighbor 192.0.2.2 remote-as 65001
+ address-family vpnv4 unicast
+  neighbor 192.0.2.2 activate
+ exit-address-family
+ address-family rtfilter unicast
+  neighbor 192.0.2.2 activate
+  neighbor 192.0.2.2 default-originate
+ exit-address-family
+```
+
+Omit default-originate on a PE that wants only its own imported targets. A collector or route reflector can use it to request all routes from this neighbor. JSON uses the family `rtfilter` and optional neighbor `rtfilter_default`. See [VRF and VPN](vrf-vpn.md).
+
+### BGP BFD mode and strict startup
+
+```
+router bgp 65001
+ neighbor 192.0.2.2 remote-as 65002
+ neighbor 192.0.2.2 fall-over bfd single-hop strict-mode
+```
+
+Use `neighbor X bfd [single-hop|multi-hop] [strict-mode] [profile NAME]` or the equivalent `fall-over bfd` spelling. The mode overrides automatic selection. In JSON set `bfd` to true with optional `bfd_mode` and `bfd_strict`. Without strict-mode, BGP can start before BFD becomes Up.
+
+## BGP origin validation and eBGP policies
+
+```
+router bgp 65001
+ bgp ebgp-requires-policy
+ bgp rpki cache 127.0.0.1:3323
+ bgp rpki reject-invalid
+ neighbor 192.0.2.2 remote-as 65002
+ neighbor 192.0.2.2 route-map FROM-UPSTREAM in
+ neighbor 192.0.2.2 route-map TO-UPSTREAM out
+```
+
+Define both route-maps before using this example. The three BGP switches default off. Their JSON fields are `ebgp_requires_policy`, `rpki_cache` (one IP:port, bracket an IPv6 address), and `rpki_reject_invalid`. A cache alone monitors origins. Rejection requires a cache. These global changes require a BGP restart.
+
+The policy requirement applies separately to each direction on external neighbors, including route servers. A route-map satisfies its direction. A prefix-list counts only for address families on which prefix filters run. Synthetic defaults also require export policy. Confederation members and iBGP are exempt. Existing sessions can be Established with no exchanged routes when a policy is missing.
+
+## FlowSpec
+
+```
+router bgp 65000
+ bgp flowspec interface eth2
+ bgp flowspec discard 192.0.2.8/32,17,53
+ neighbor 10.0.0.2 remote-as 65000
+ neighbor 10.0.0.2 flowspec-accept 192.0.2.0/24
+ neighbor 10.0.0.2 flowspec-accept 2001:db8:1::/48
+ address-family ipv4 flowspec
+  neighbor 10.0.0.2 activate
+ exit-address-family
+ address-family ipv6 flowspec
+  neighbor 10.0.0.2 activate
+ exit-address-family
+```
+
+Enable SAFI 133 in both directions. Each flowspec-accept grants this trusted controller permission to discard traffic to that destination prefix and its more specifics. No grants exist by default. Never grant more than the controller should be able to block. Normal BGP loop checks and route-map filters still apply. This uses explicit authorization in place of inferring authority from unicast routes.
+
+The optional discard statement originates a destination prefix, optionally followed by numeric TCP (6) or UDP (17) and a destination port, separated by commas. A destination alone discards all traffic to it. Without an interface, the router exchanges rules only. An interface enables Linux tc ingress enforcement of both learned and local rules. JSON uses `flowspec_interface`, `flowspec_discard` (array), neighbor `flowspec_accept` (array) and families `ipv4-flowspec` and `ipv6-flowspec`.
+
+## BMP monitoring
+
+```
+router bgp 65000
+ bgp bmp collector 192.0.2.10:11019
+```
+
+Set `bmp_collector` to one IP:port or [IPv6]:port in BGP JSON. This is disabled by default. Changing the collector restarts BGP. Use a protected management network. BMP sends routes, including policy rejects, and peer OPEN messages in plaintext to the configured collector.
+
+## TCP Authentication Option
+
+```
+router bgp 65001
+ neighbor 192.0.2.2 remote-as 65002
+ neighbor 192.0.2.2 tcp-ao hmac-sha-1-96 5 7 example-only-key
+```
+
+Configure a static global neighbor on a Linux host with CONFIG_TCP_AO. The parameters are algorithm (`hmac-sha-1-96` or `aes-128-cmac-96`), send ID, receive ID and master key. IDs range from 0 to 255. Reverse the two IDs at the far end, use the same algorithm and a shared random key. Replace the example with a private value, 1 to 80 bytes without spaces. JSON uses `tcp_ao` with `algorithm`, `send_id`, `receive_id` and `key`. Treat running configuration and backups as secrets.
+
+AO is off by default. Do not combine AO with the MD5 password command. Listen ranges, VRF sessions and mesh peers cannot use this setting. Only one key is active per neighbor. Key replacement resets the session.

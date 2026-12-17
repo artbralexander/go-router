@@ -124,11 +124,12 @@ type MainRIB struct {
 
 // resolved is the outcome of resolving one next hop.
 type resolved struct {
-	gen    uint64
-	paths  []PathNH // nil with ok: the next hop is directly connected
-	ok     bool
-	direct bool
-	fec    netip.Prefix // the IGP route the next hop resolved through
+	gen     uint64
+	paths   []PathNH // nil with ok: the next hop is directly connected
+	ok      bool
+	direct  bool
+	ifindex int          // output device of a connected gateway
+	fec     netip.Prefix // the IGP route the next hop resolved through
 }
 
 // ribEntry is everything known about one prefix. Routes are immutable once
@@ -499,6 +500,11 @@ func (m *MainRIB) scanConnected() {
 		set[p] = &Route{Prefix: p, Proto: "connected", Ifindex: idx, Distance: distConnected}
 	}
 	m.Replace("connected", set)
+	m.mu.Lock()
+	if f, ok := m.fib.(interface{ refreshMapped() }); ok {
+		f.refreshMapped()
+	}
+	m.mu.Unlock()
 }
 
 // Close removes everything we installed in the kernel.
@@ -567,7 +573,7 @@ func (m *MainRIB) resolveHop(a netip.Addr, depth int) resolved {
 		if r, ok := m.lookupIGP(a); ok {
 			switch {
 			case r.Proto == "connected":
-				out.ok, out.direct, out.fec = true, true, r.Prefix
+				out.ok, out.direct, out.fec, out.ifindex = true, true, r.Prefix, r.Ifindex
 			default:
 				out.fec = r.Prefix
 				for _, pa := range r.paths() {
@@ -620,11 +626,20 @@ func (m *MainRIB) resolveRoute(p netip.Prefix, r *Route) *Route {
 		switch {
 		case !rs.ok:
 		case rs.direct:
+			if p.Addr().Is6() && h.Addr.Is4() && r.Proto == "bgp" {
+				h.Ifindex = rs.ifindex
+				direct = false
+			}
 			out = appendPath(out, h)
 		default:
 			direct = false
 			for _, x := range rs.paths {
-				out = appendPath(out, m.push(rs.fec, x))
+				via := m.push(rs.fec, x)
+				// A BGP-LU service label sits below the transport label.
+				if len(h.Labels) > 0 {
+					via.Labels = append(slices.Clone(via.Labels), h.Labels...)
+				}
+				out = appendPath(out, via)
 			}
 		}
 	}
@@ -635,6 +650,19 @@ func (m *MainRIB) resolveRoute(p netip.Prefix, r *Route) *Route {
 		return r
 	}
 	cp := *r
+	if p.Addr().Is6() && r.Proto == "bgp" {
+		for i, h := range out {
+			if !h.Addr.Is4() {
+				continue
+			}
+			cp.Onlink = true
+			if h.Ifindex == 0 {
+				// Recursive resolution through a static gateway may have
+				// left device selection to the kernel.
+				out[i].Ifindex = m.resolveHop(h.Addr, 0).ifindex
+			}
+		}
+	}
 	cp.NextHop, cp.Ifindex, cp.Labels, cp.Alt = out[0].Addr, out[0].Ifindex, out[0].Labels, nil
 	if len(out) > 1 {
 		cp.Alt = out[1:]

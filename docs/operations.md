@@ -427,6 +427,9 @@ The eBPF MPLS fast path ([mpls-ebpf.md](mpls-ebpf.md)) is off by default. When i
 | `cannot set interface MTU` in the log | The driver or a parent device does not allow the size. `ip -d link show IF` lists `maxmtu`; the parent of a VLAN device must be at least as large. |
 | OSPF neighbor stuck with `dbd mtu mismatch` | The two ends of the link have different MTUs. Set the same `mtu` on both. |
 | PPPoE session stays at 1492 with `mtu 1500` | The concentrator does not offer RFC 4638. The source interface must really be 1508 (`show interfaces`), including the parent of a VLAN. |
+| IPv6 prefix has a mapped BGP next hop but traffic stalls | Compare `show bgp ipv6 unicast`, `ip -6 route`, `ip neigh` and `ip -6 neigh` on the egress link. Check IPv4 reachability, ARP and IPv6 forwarding at the peer. Allow a five-second scan after ARP resolves. Check logs for `mapped gateway neighbor dump failed` or `mapped gateway neighbor update failed` and check for a conflicting permanent entry. |
+| Two BFD sessions for one eBGP peer with TTL security | With one hop, `show bfd peers` can show one Up and one Down. IOS XE typically answers single-hop and FRR multihop. The FRR lab checks the multihop session explicitly. If both stay Down, verify UDP 3784 or 4784 and the local address. A session that never came Up provides no failure detection. |
+| Labeled unicast shows NoNeg or no routes | Run `bash lab/bgp-lu/verify.sh` after building the private lab image to check dual-stack exchange with FRR. Check `show bgp summary` on both peers for SAFI 4, then the unicast prefix detail for Label. FRR uses `address-family ipv4 labeled-unicast`. On IOS XE check `show ip bgp labels` and the neighbor's Invalid Labels counter. An outbound route map may need `set mpls-label`. For actual label push check `ip -d route`, `ip -6 route` and kernel MPLS support. Implicit null (3) leaves the packet unlabeled. |
 | Route selected (`>`) but not in the kernel (`*` missing) | `-debug` log lines `fib install failed` / `fib install skipped`. MPLS routes are skipped when the kernel has no MPLS. |
 | VRF routes missing | `show vrf detail` (route targets), `show bgp ipv4 vpn` / `show bgp l2vpn evpn` (were the routes received?), and the VRF's import map. |
 | Type-5 traffic not flowing | `ip neigh show dev l3br<VNI>` (router MAC entries), `bridge fdb show dev l3vx<VNI>`, and `ip route show vrf NAME`. |
@@ -490,3 +493,45 @@ docker run --rm --cap-add NET_ADMIN -e BGPROUTER_MDNS_LAB=1 \
   -v "$PWD:/src" -w /src golang:1.24-alpine \
   sh -c 'apk add -q iproute2 && go test -count=1 -v -run MDNS .'
 ```
+
+## Diagnosing RTC
+
+| Symptom | Check | Action |
+|---|---|---|
+| VPN session up but advertised routes missing | Check Route Target Filter in `show bgp summary` and the peer's import RTs against the exported extended communities | Correct the importing VRF targets or request default membership on a collector. Check outbound policies on each hop. |
+
+### BGP waiting for BFD
+
+| Symptom | Check | Action |
+|---|---|---|
+| Strict peer retries OPEN or reports Cease 6/10 | Compare `show bfd peers` with the BGP source and both peers' modes | Match UDP 3784 for single-hop or 4784 for multi-hop, check TTL and ensure at least one BFD speaker is active. |
+
+### RPKI and eBGP troubleshooting
+
+| Symptom | Check | Action |
+|---|---|---|
+| All origins are not-found | Look for RPKI cache synchronized, unavailable or data expired in the log | Check the validator, address, RTR version and TCP connectivity. Last good data survives a disconnect until the advertised expiration. |
+| External BGP session up with no prefixes | Check ebgp-requires-policy and inbound and outbound neighbor filters | Define and attach explicit filters before enabling the requirement. Review default route export separately. |
+
+### FlowSpec troubleshooting
+
+| Symptom | Check | Action |
+|---|---|---|
+| Received rule absent | Check neighbor scope, AF activation, route-map and discard action | Check all match components and use a destination within the authorized range. |
+| Rule present but no drop | Check FlowSpec installed or install failed logs and `tc filter show dev eth2 ingress` | Check interface, privileges and packet headers. The limit is 128 installed rules. Failed updates retry after five seconds and can leave the previous rule set active. |
+
+Reserve clsact ingress preference 49150 and handle 0x464c for this program. A normal stop removes it. After an unclean exit check for a stale bgp_flow filter before repurposing the interface. Test with `FLOW_KERNEL=1 go test -run TestFlowSpecKernel .` in a privileged Linux container.
+
+### BMP collector availability
+
+| Symptom | Check | Action |
+|---|---|---|
+| Collector keeps receiving full tables | Check BMP collector disconnected logs for a write timeout or full queue | Check collector throughput and the management path. A backlog of 4096 events triggers a fresh snapshot. The router retries after five seconds without resetting BGP. |
+
+### TCP-AO troubleshooting
+
+| Symptom | Check | Action |
+|---|---|---|
+| TCP-AO listener key failed, protocol unavailable, or connection timeouts | Verify Linux CONFIG_TCP_AO, algorithm support and reciprocal key IDs | Use a kernel built with AO. Check the far-end key, source address and both IDs. Authentication failure can look like silent TCP loss. |
+
+The stock Alpine VM kernel may omit AO. Verify kernel support before rollout. To require signed IPv4 and IPv6 sockets, wrong-key rejection, unsigned rejection and a live BGP route in tests, run `AO_KERNEL=1 go test -count=1 -run TCPAO .` on the target kernel. Without that variable the socket test can skip unsupported kernels.

@@ -173,3 +173,9 @@ MPLS forwarding, including VPNs over LDP, is covered by [lab/mpls](../lab/mpls/r
 
 Not covered by the labs:
 - BGP sessions with CEs inside a VRF. The unit tests cover leaking with CE paths, but not the VRF-bound TCP session itself.
+
+## Route Target Constraints
+
+RFC 4684 membership uses AFI 1 and SAFI 132. Each imported VRF route target generates one membership with the local ASN, shared until the last VRF stops importing it. These routes stay in BGP. For peers negotiating rtfilter, VPNv4 and VPNv6 export starts empty. An exact target or target prefix from that peer permits matching routes after outbound policy. A default membership requests all routes. Withdrawals recheck the remaining ranges. Receivers track interests even on non-winning paths. The filter does not cover EVPN. Sessions without negotiated RTC retain normal VPN export.
+
+The sender groups membership changes within an UPDATE before scanning the VPN table. Large sets of individual updates can still require multiple scans. Configure the RT family on every required reflector hop or request the default membership explicitly.

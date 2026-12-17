@@ -54,11 +54,17 @@ type Config struct {
 }
 
 type BGPConfig struct {
-	ASN          uint32   `json:"asn"`
-	Listen       string   `json:"listen"`
-	HoldTime     int      `json:"hold_time"`
-	ConnectRetry int      `json:"connect_retry"`
-	Networks     []string `json:"networks"`
+	BMPCollector  string   `json:"bmp_collector,omitempty"`
+	FlowInterface string   `json:"flowspec_interface,omitempty"`
+	FlowRules     []string `json:"flowspec_discard,omitempty"`
+	RPKICache     string   `json:"rpki_cache,omitempty"`
+	RejectInvalid bool     `json:"rpki_reject_invalid,omitempty"`
+	RequirePolicy bool     `json:"ebgp_requires_policy,omitempty"`
+	ASN           uint32   `json:"asn"`
+	Listen        string   `json:"listen"`
+	HoldTime      int      `json:"hold_time"`
+	ConnectRetry  int      `json:"connect_retry"`
+	Networks      []string `json:"networks"`
 	// MulticastNetworks are originated into the IPv4/IPv6 multicast address
 	// families (SAFI 2); the family follows from the prefix.
 	MulticastNetworks []string `json:"multicast_networks,omitempty"`
@@ -120,12 +126,16 @@ type AggregateConfig struct {
 }
 
 type NeighborConfig struct {
-	WGDiscovery []string `json:"wireguard_discovery,omitempty"`
-	WGOverlay   bool     `json:"transport_overlay,omitempty"`
+	TCPAO       *TCPAOConfig `json:"tcp_ao,omitempty"`
+	FlowAccept  []string     `json:"flowspec_accept,omitempty"`
+	WGDiscovery []string     `json:"wireguard_discovery,omitempty"`
+	WGOverlay   bool         `json:"transport_overlay,omitempty"`
 	// WGDirect marks an automatic session between two sites (wgmesh_direct.go). It is never
 	// configured, so it has no JSON or IOS form.
-	WGDirect bool     `json:"-"`
-	WGVPN    []string `json:"wireguard_next_hop,omitempty"`
+	WGDirect  bool     `json:"-"`
+	WGVPN     []string `json:"wireguard_next_hop,omitempty"`
+	BFDMode   string   `json:"bfd_mode,omitempty"`
+	BFDStrict bool     `json:"bfd_strict,omitempty"`
 	// BFD ties the session to a BFD session with the same peer: when BFD
 	// reports the peer down, the BGP session is reset. BFDProfile names the timers.
 	BFD        bool   `json:"bfd,omitempty"`
@@ -140,18 +150,19 @@ type NeighborConfig struct {
 	RouteServer bool `json:"route_server,omitempty"`
 	// RouteServerClient makes us a route server toward this neighbor: no AS
 	// prepend, next hop and MED unchanged.
-	RouteServerClient bool     `json:"route_server_client,omitempty"`
-	Port              int      `json:"port"`
-	Passive           bool     `json:"passive"`
-	NextHopSelf       bool     `json:"next_hop_self"`
-	LocalAddress      string   `json:"local_address"`
-	Families          []string `json:"families"`
-	NextHopIPv6       string   `json:"next_hop_ipv6"`
-	Description       string   `json:"description"`
-	RouteMapIn        string   `json:"route_map_in,omitempty"`
-	RouteMapOut       string   `json:"route_map_out,omitempty"`
-	PrefixListIn      string   `json:"prefix_list_in,omitempty"`
-	PrefixListOut     string   `json:"prefix_list_out,omitempty"`
+	RouteServerClient bool              `json:"route_server_client,omitempty"`
+	Port              int               `json:"port"`
+	Passive           bool              `json:"passive"`
+	NextHopSelf       bool              `json:"next_hop_self"`
+	LocalAddress      string            `json:"local_address"`
+	Families          []string          `json:"families"`
+	SendLabel         map[string]string `json:"send_label,omitempty"` // ipv4/ipv6 -> implicit-null or explicit-null
+	NextHopIPv6       string            `json:"next_hop_ipv6"`
+	Description       string            `json:"description"`
+	RouteMapIn        string            `json:"route_map_in,omitempty"`
+	RouteMapOut       string            `json:"route_map_out,omitempty"`
+	PrefixListIn      string            `json:"prefix_list_in,omitempty"`
+	PrefixListOut     string            `json:"prefix_list_out,omitempty"`
 	// NoSendCommunity lists community types not sent: standard, extended, large
 	NoSendCommunity []string `json:"no_send_community,omitempty"`
 	Weight          uint32   `json:"weight,omitempty"`
@@ -192,6 +203,7 @@ type NeighborConfig struct {
 	// DefaultOriginate advertises 0.0.0.0/0 (and ::/0) to this neighbor.
 	DefaultOriginate    bool   `json:"default_originate,omitempty"`
 	DefaultOriginateMap string `json:"default_originate_route_map,omitempty"`
+	RTCDefault          bool   `json:"rtfilter_default,omitempty"`
 	// DefaultOriginateFamilies limits DefaultOriginate to "ipv4" and/or "ipv6"
 	// (set inside an address family); empty means every unicast family.
 	DefaultOriginateFamilies []string `json:"default_originate_families,omitempty"`

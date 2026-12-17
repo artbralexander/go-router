@@ -111,6 +111,7 @@ func (m *VRFs) add(v *VRF) {
 	if v.bgp != nil {
 		v.bgp.onBest = func(n nlri, best *bgpPath) { m.enqueue(leakEvent{vrf: v, n: n, best: best}) }
 	}
+	m.global.rtcVRF(v.p.importRT, 1)
 	m.listMu.Lock()
 	defer m.listMu.Unlock()
 	m.vrfs = append(slices.Clone(m.vrfs), v)
@@ -428,6 +429,12 @@ type vrfFIB struct {
 	last map[netip.Prefix]*Route
 }
 
+func (f *vrfFIB) refreshMapped() {
+	if inner, ok := f.inner.(interface{ refreshMapped() }); ok {
+		inner.refreshMapped()
+	}
+}
+
 // Close closes the table's own socket.
 func (f *vrfFIB) Close() error {
 	if c, ok := f.inner.(io.Closer); ok {
@@ -676,6 +683,7 @@ func (m *VRFs) remove(v *VRF) {
 		m.unrefRMAC(v, ir)
 		delete(v.imported, key)
 	}
+	m.global.rtcVRF(v.p.importRT, -1)
 	m.listMu.Lock()
 	defer m.listMu.Unlock()
 	m.vrfs = slices.DeleteFunc(slices.Clone(m.vrfs), func(x *VRF) bool { return x == v })

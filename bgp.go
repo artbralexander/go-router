@@ -21,8 +21,11 @@ import (
 // ============================================================================
 
 type BGP struct {
-	mdns atomic.Pointer[mdnsRelay]
-	ln   net.Listener // the default instance's; guarded by pmu
+	bmp         *bmpStream
+	flowChanged chan struct{}
+	roas        roaTable
+	mdns        atomic.Pointer[mdnsRelay]
+	ln          net.Listener // the default instance's; guarded by pmu
 
 	redistKick chan struct{}
 	mesh       *wgMesh
@@ -63,7 +66,9 @@ type BGP struct {
 	// accepted from an unknown address.
 	acceptVRF func(conn net.Conn, remote netip.Addr) *Peer
 
-	stale map[*Peer]*staleState // graceful restart: peers whose routes are stale
+	rtcRefs  map[uint64]int
+	rtcPeers int
+	stale    map[*Peer]*staleState // graceful restart: peers whose routes are stale
 
 	// attrIntern shares identical attribute sets between paths: a full table has
 	// one set per few prefixes. Entries are weak so unused sets are freed.
@@ -74,9 +79,9 @@ type BGP struct {
 func newBGP(cfg *BGPConfig, routerID netip.Addr, mrib *MainRIB) (*BGP, error) {
 	b := &BGP{
 		cfg: cfg, routerID: routerID, mrib: mrib,
-		peers:      map[netip.Addr]*Peer{},
-		log:        slog.With("proto", "bgp"),
-		dests:      map[nlri]*bgpDest{},
+		peers:       map[netip.Addr]*Peer{},
+		log:         slog.With("proto", "bgp"),
+		flowChanged: make(chan struct{}, 1), dests: map[nlri]*bgpDest{},
 		sessions:   map[*session]struct{}{},
 		networks:   map[netip.Prefix]bool{},
 		redist:     map[netip.Prefix]Route{},
@@ -141,7 +146,7 @@ func (b *BGP) buildPeer(n NeighborConfig) (*Peer, error) {
 		if err != nil {
 			return nil, fmt.Errorf("neighbor %s: %w", a, err)
 		}
-		p.families = append(p.families, fam)
+		p.families = append(p.families, n.wireFamily(fam))
 	}
 	if n.NextHopIPv6 != "" {
 		if p.nh6, err = netip.ParseAddr(n.NextHopIPv6); err != nil || !p.nh6.Is6() {
@@ -164,10 +169,27 @@ func (b *BGP) Run(ctx context.Context) error {
 	b.pmu.Lock()
 	b.runCtx = ctx
 	b.pmu.Unlock()
+	if addr := b.cfg.BMPCollector; addr != "" {
+		stop := newSupervisor(false).start(ctx, "bmp", func(c context.Context) error { return b.runBMP(c, addr) })
+		defer stop()
+	}
+	if iface := b.cfg.FlowInterface; iface != "" {
+		stop := newSupervisor(false).start(ctx, "flowspec", func(c context.Context) error { return b.runFlows(c, iface) })
+		defer stop()
+	}
+	if addr := b.cfg.RPKICache; addr != "" {
+		stop := newSupervisor(false).start(ctx, "rpki", func(c context.Context) error { b.runRTR(c, addr); return nil })
+		defer stop()
+	}
 	if b.damp != nil {
 		go b.dampLoop(ctx, 5*time.Second)
 	}
 	b.mu.Lock()
+	for _, text := range b.cfg.FlowRules {
+		if n, e := localFlow(text); e == nil {
+			b.setLocal(n, &pathAttrs{Origin: originIGP, ExtCommunities: []uint64{flowDiscard}}, nil)
+		}
+	}
 	for p := range b.mnetworks {
 		b.originate(mcastNLRI(p), &pathAttrs{Origin: originIGP}, "")
 	}
@@ -197,6 +219,11 @@ func (b *BGP) Run(ctx context.Context) error {
 		ln.Close()
 	}()
 	for a, p := range b.peerMap() {
+		if k := p.cfg.TCPAO; k != nil {
+			if err := listenerAO(ln, a, k, false); err != nil {
+				b.log.Warn("TCP-AO listener key failed", "peer", a, "error", err)
+			}
+		}
 		if p.cfg.Password != "" {
 			if err := listenerMD5(ln, a, p.cfg.Password); err != nil {
 				b.log.Warn("tcp md5 key for incoming connections", "peer", a, "err", err)
@@ -295,7 +322,7 @@ func (b *BGP) dynamicPeer(ctx context.Context, ra netip.Addr) *Peer {
 	}
 	for _, f := range fams {
 		if fam, err := parseFamily(f); err == nil {
-			p.families = append(p.families, fam)
+			p.families = append(p.families, cfg.wireFamily(fam))
 		}
 	}
 	b.peers[ra] = p
@@ -368,6 +395,7 @@ type Peer struct {
 	kick     chan struct{}
 
 	mu         sync.Mutex
+	bfdKeys    []bfdKey
 	state      string
 	sessions   map[*session]struct{}
 	est        *session
@@ -408,23 +436,110 @@ func (p *Peer) watchBFD() func() {
 		return nil
 	}
 	local, _ := sourceAddr(p.cfg.LocalAddress, p.addr)
-	// FRR runs BFD multihop for iBGP, ebgp-multihop and GTSM neighbors.
+	// FRR uses multihop BFD with GTSM, even on a directly attached link.
 	multi := p.ibgp || p.cfg.EBGPMultihop > 1 || p.cfg.TTLSecurity > 0
+	if p.cfg.BFDMode != "" {
+		multi = p.cfg.BFDMode == "multi-hop"
+	}
 	if multi && !local.IsValid() {
 		p.bgp.log.Warn("bfd multihop needs local-address; session uses the route's source", "peer", p.addr)
 	}
-	return b.Watch(p.addr, local, "", multi, p.cfg.BFDProfile, func(up bool) {
+	reset := func(up bool) {
 		if up {
 			return
 		}
 		p.mu.Lock()
 		s := p.est
+		if s != nil {
+			s.bfdFailed.Store(true)
+		}
 		p.mu.Unlock()
 		if s != nil {
 			p.bgp.log.Warn("bfd down, resetting session", "peer", p.addr)
-			s.conn.Close()
+			// Do not block BFD receive while writing the Cease.
+			if s.done == nil {
+				s.conn.Close()
+				return
+			}
+			go s.abort(notif(6, 10))
+			time.AfterFunc(50*time.Millisecond, s.close)
 		}
-	})
+	}
+	if multi && !local.IsValid() && b.srcFor != nil {
+		local = b.srcFor(p.addr)
+	}
+	key := bfdKey{p.addr, local, "", multi}
+	cancel := b.Watch(p.addr, local, "", multi, p.cfg.BFDProfile, reset)
+	p.mu.Lock()
+	p.bfdKeys = []bfdKey{key}
+	p.mu.Unlock()
+	if p.cfg.BFDMode != "" || p.ibgp || p.cfg.EBGPMultihop > 1 || p.cfg.TTLSecurity != 1 {
+		return cancel
+	}
+	// IOS XE uses single-hop BFD for directly connected eBGP even with
+	// TTL security. Use the same key as OSPF so both clients share the
+	// discriminator. Only a session that reached Up can trigger a reset.
+	if !local.IsValid() && b.srcFor != nil {
+		local = b.srcFor(p.addr)
+	}
+	var name string
+	if local.IsValid() {
+		_, _, _, idx := localAddrsFor(local)
+		if ifc, err := net.InterfaceByIndex(idx); err == nil {
+			name = ifc.Name
+		}
+	}
+	single := b.Watch(p.addr, local, name, false, p.cfg.BFDProfile, reset)
+	p.mu.Lock()
+	p.bfdKeys = append(p.bfdKeys, bfdKey{p.addr, local, name, false})
+	p.mu.Unlock()
+	return func() { single(); cancel() }
+}
+
+// Called with p.mu held. Query actual state, including sessions already
+// Up when BGP joined an existing BFD watcher.
+func (p *Peer) bfdReady() bool {
+	if !p.cfg.BFDStrict {
+		return true
+	}
+	for _, k := range p.bfdKeys {
+		if p.bgp.bfd.IsUp(k.peer, k.local, k.iface, k.multi) {
+			return true
+		}
+	}
+	return false
+}
+
+// Local strict mode also covers peers that predate capability 74.
+// Allow both speakers to exchange OPEN before waiting for BFD.
+func (s *session) waitBFD() error {
+	p := s.peer
+	if !p.cfg.BFDStrict {
+		return nil
+	}
+	wait := s.hold
+	if wait == 0 || wait > 30*time.Second {
+		wait = 30 * time.Second
+	}
+	timeout := time.NewTimer(wait)
+	defer timeout.Stop()
+	tick := time.NewTicker(20 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		p.mu.Lock()
+		ready := p.bfdReady()
+		p.mu.Unlock()
+		if ready {
+			return nil
+		}
+		select {
+		case <-s.done:
+			return net.ErrClosed
+		case <-timeout.C:
+			return s.fail(notif(6, 10))
+		case <-tick.C:
+		}
+	}
 }
 
 func (p *Peer) run(ctx context.Context) {
@@ -459,7 +574,8 @@ func (p *Peer) run(ctx context.Context) {
 				device = "wg-ctl"
 				d.LocalAddr = &net.TCPAddr{IP: p.bgp.mesh.id.AsSlice()}
 			}
-			d.Control = bgpDialControl(device, p.addr, p.cfg.Password, ttl, minTTL)
+			d.SetMultipathTCP(false)
+			d.Control = bgpDialControl(device, p.addr, p.cfg.Password, ttl, minTTL, p.cfg.TCPAO)
 			var conn net.Conn
 			err := sourceErr // never fall back to another source address
 			if err == nil {
@@ -518,6 +634,13 @@ func (p *Peer) setState(s string) {
 }
 
 func (p *Peer) handleConn(conn net.Conn, outbound bool) {
+	if k := p.cfg.TCPAO; k != nil {
+		if err := checkAOConn(conn, k); err != nil {
+			conn.Close()
+			p.bgp.log.Warn("TCP-AO verification failed", "peer", p.addr, "error", err)
+			return
+		}
+	}
 	s := &session{
 		peer: p, conn: conn, outbound: outbound,
 		done: make(chan struct{}), qsig: make(chan struct{}, 1),
@@ -566,6 +689,14 @@ func (p *Peer) handleConn(conn net.Conn, outbound bool) {
 	p.mu.Unlock()
 	if wasEst {
 		p.bgp.log.Warn("session down", "peer", p.addr, "err", err)
+		if s.bmp != nil {
+			switch e := err.(type) {
+			case *receivedNotification:
+				s.bmp.down = append([]byte{3}, encodeNotification(e.n)...)
+			case *notifyError:
+				s.bmp.down = append([]byte{1}, encodeNotification(e)...)
+			}
+		}
 		p.bgp.sessionDown(s)
 	} else if err != nil && !errors.Is(err, errCollision) {
 		p.bgp.log.Debug("connection closed", "peer", p.addr, "err", err)
@@ -611,6 +742,9 @@ func (p *Peer) resolveCollision(s *session) error {
 // ---------------------------------------------------------------- session
 
 type session struct {
+	bmp       *bmpPeer
+	rovIn     map[rovKey]rovRoute
+	bfdFailed atomic.Bool
 	extNH     bool // IPv4 routes may carry IPv6 next hops (RFC 8950)
 	mdns      bool
 	wgRefresh bool
@@ -629,6 +763,7 @@ type session struct {
 	as4       bool
 	hold      time.Duration
 	refresh   bool
+	rtc       rtcFilter
 	families  map[afiSafi]bool // negotiated
 	grFams    map[afiSafi]bool // families whose routes the peer asks us to keep across a restart
 	grTime    time.Duration
@@ -744,7 +879,7 @@ func (s *session) fail(err error) error {
 func (s *session) run() error {
 	b := s.peer.bgp
 	s.setState("OpenSent")
-	open := &bgpOpenMsg{ASN: b.openAS(s.peer.confed, s.peer.ibgp), HoldTime: uint16(s.peer.holdTime()), RouterID: b.routerID, Families: s.peer.families, AddPath: s.peer.addPathCaps()}
+	open := &bgpOpenMsg{BFDStrict: s.peer.cfg.BFDStrict, ASN: b.openAS(s.peer.confed, s.peer.ibgp), HoldTime: uint16(s.peer.holdTime()), RouterID: b.routerID, Families: s.peer.families, AddPath: s.peer.addPathCaps()}
 	open.MDNS = b.mdns.Load().enabled(s.peer)
 	open.ExtNextHop = s.peer.cfg.ExtendedNextHop
 	meshCode := uint8(0)
@@ -759,7 +894,8 @@ func (s *session) run() error {
 	if b.cfg.GracefulRestart && !s.peer.cfg.GracefulRestartDisable {
 		open.GRTime = uint16(orInt(b.cfg.RestartTime, 120))
 	}
-	if err := s.write(encodeOpen(open)); err != nil {
+	sentOpen := encodeOpen(open)
+	if err := s.write(sentOpen); err != nil {
 		return err
 	}
 	typ, body, err := s.read(4 * time.Minute)
@@ -799,6 +935,9 @@ func (s *session) run() error {
 		return s.fail(notif(2, 3))
 	}
 	s.remoteID = o.RouterID
+	if b.cfg.BMPCollector != "" && !s.peer.cfg.meshPeer() {
+		s.bmp = &bmpPeer{sent: sentOpen, received: bgpMessage(bgpOpen, body), routes: map[bmpKey]adjInRoute{}}
+	}
 	s.as4 = o.FourByteAS
 	s.refresh = o.RouteRefresh
 	if o.GRSeen && !s.peer.cfg.GracefulRestartDisable {
@@ -817,6 +956,9 @@ func (s *session) run() error {
 	}
 	s.negotiateAddPath(open.AddPath, o.AddPath)
 	s.extNH = open.ExtNextHop && offersExtNextHop(o.Caps[capExtNextHop])
+	if err := s.waitBFD(); err != nil {
+		return err
+	}
 	if err := s.peer.resolveCollision(s); err != nil {
 		_ = s.write(encodeNotification(notif(6, 7)))
 		return err
@@ -842,6 +984,10 @@ func (s *session) run() error {
 		p.mu.Unlock()
 		_ = s.write(encodeNotification(notif(6, 7)))
 		return errCollision
+	}
+	if !p.bfdReady() {
+		p.mu.Unlock()
+		return s.fail(notif(6, 10))
 	}
 	s.state = "Established"
 	p.state = "Established"
@@ -872,6 +1018,7 @@ func (s *session) run() error {
 			if err != nil {
 				return s.fail(err)
 			}
+			b.bmpUpdate(s, u, body)
 			b.handleUpdate(s, u)
 		case mdnsType:
 			if !s.mdns {

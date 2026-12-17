@@ -333,12 +333,17 @@ which breaks TCP MD5 on kernels that have MPTCP.
 | [config.go](config.go), [vrf_config.go](vrf_config.go) | JSON configuration model, defaults and validation (`parseConfig`). |
 | [ios.go](ios.go), [ios_policy.go](ios_policy.go) | IOS grammar (one `cliNode` tree per configuration mode), `parseIOS`, `renderIOS`. |
 | [rib.go](rib.go) | `MainRIB`: per-protocol candidates, selection by distance, FIB sync, connected routes. One instance per VRF. |
-| [bgp.go](bgp.go), [bgp_rib.go](bgp_rib.go), [bgp_msg.go](bgp_msg.go) | BGP sessions and FSM; Loc-RIB, best path, export, Adj-RIB-In/Out; wire codec. |
+| [flowspec.go](flowspec.go), [flowspec_bpf.go](flowspec_bpf.go), [flowspec_linux.go](flowspec_linux.go) | FlowSpec SAFI 133, validation, tc classifier and attachment. |
+| [bgp_ao.go](bgp_ao.go), [bgp_ao_linux.go](bgp_ao_linux.go) | TCP-AO socket key layout, installation and verification. |
+| [bmp.go](bmp.go) | BMP v3 collector stream and pre-policy routing snapshots. |
+| [rpki.go](rpki.go) (RTR v1 and origin validation), [bgp.go](bgp.go), [bgp_rib.go](bgp_rib.go), [bgp_msg.go](bgp_msg.go) | BGP sessions and FSM; Loc-RIB, best path, export, Adj-RIB-In/Out; wire codec. |
+| [bgp_rtc.go](bgp_rtc.go), [bgp_rtc_test.go](bgp_rtc_test.go) | Route Target Constraints (RFC 4684), membership and VPN export filtering. |
+| [bgp_lu.go](bgp_lu.go), [bgp_lu_test.go](bgp_lu_test.go) | BGP labeled unicast (SAFI 4), label bindings and tests. FRR lab in [lab/bgp-lu](lab/bgp-lu/verify.sh). |
 | [vpn_msg.go](vpn_msg.go), [vrf.go](vrf.go) | VPN NLRI, RDs and labels; VRF runtime, route leaking, VRF FIB. See [docs/vrf-vpn.md](docs/vrf-vpn.md). |
 | [evpn.go](evpn.go), [evpn_msg.go](evpn_msg.go), [dp_linux.go](dp_linux.go) | EVPN type 2/3/5; bridge, VXLAN, FDB, neighbor and VRF devices over netlink. |
 | [policy.go](policy.go) | Communities, prefix/community/as-path lists, route-maps (`routePolicy.Apply`). |
 | [ospf.go](ospf.go), [ospf_pkt.go](ospf_pkt.go), [ospf6.go](ospf6.go), [isis.go](isis.go) | IGPs (OSPFv2, OSPFv3, IS-IS). Each watches its interfaces and re-opens one that vanishes and returns. |
-| [bfd.go](bfd.go), [bfd_pkt.go](bfd_pkt.go), [bfd_sock.go](bfd_sock.go) | BFD engine and sockets. Clients (BGP, OSPF, IS-IS, static routes) call `BFD.Watch`; callbacks run with no BFD lock held. |
+| [bgp_bfd_test.go](bgp_bfd_test.go) (strict startup), [bfd.go](bfd.go), [bfd_pkt.go](bfd_pkt.go), [bfd_sock.go](bfd_sock.go) | BFD engine and sockets. Clients (BGP, OSPF, IS-IS, static routes) call `BFD.Watch`; callbacks run with no BFD lock held. |
 | [static.go](static.go) | Static route validation, and the interface routes that follow their link (`ip route P IFNAME`, `nexthop-vrf`). |
 | [lab/parity](lab/parity/verify.sh) | An FRR router's deployment over WireGuard, with bgprouter in its place. |
 | [rib.go](rib.go) recursion | BGP and static routes with a non-connected next hop are resolved through the IGP routes; unresolved ones stay in the RIB and out of the FIB. |

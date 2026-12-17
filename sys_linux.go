@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/netip"
 	"os"
@@ -173,8 +174,10 @@ func (s *nlSock) dump(typ uint16, body []byte) ([]syscall.NetlinkMessage, error)
 // ---------------------------------------------------------------- FIB
 
 type netlinkFIB struct {
-	nl    *nlSock
-	table uint32 // kernel routing table (main unless a VRF)
+	nl           *nlSock
+	table        uint32 // kernel routing table (main unless a VRF)
+	mappedRoutes map[netip.Prefix][]mappedHop
+	mapped       map[mappedHop]int // number of routes using each ARP mapping
 }
 
 func newFIB() (FIB, error) {
@@ -197,11 +200,130 @@ func newTableFIB(table uint32) (FIB, error) {
 func (f *netlinkFIB) Close() error { return f.nl.Close() }
 
 func (f *netlinkFIB) Replace(r *Route) error {
-	return f.nl.request(syscall.RTM_NEWROUTE, syscall.NLM_F_CREATE|syscall.NLM_F_REPLACE, routeMsg(syscall.RTM_NEWROUTE, r, f.table))
+	if err := f.nl.request(syscall.RTM_NEWROUTE, syscall.NLM_F_CREATE|syscall.NLM_F_REPLACE, routeMsg(syscall.RTM_NEWROUTE, r, f.table)); err != nil {
+		return err
+	}
+	f.trackMapped(r.Prefix, mappedHops(r))
+	return nil
 }
 
 func (f *netlinkFIB) Delete(r *Route) error {
+	f.trackMapped(r.Prefix, nil)
 	return f.nl.request(syscall.RTM_DELROUTE, 0, routeMsg(syscall.RTM_DELROUTE, r, f.table))
+}
+
+// Linux needs an IPv6 gateway for IPv6 routes. A mapped address
+// cannot answer ND, so mirror the IPv4 neighbor on the same interface.
+// The RIB lock serializes route changes and the connected scan.
+type mappedHop struct {
+	addr  netip.Addr
+	index int
+}
+
+func mappedHops(r *Route) []mappedHop {
+	if r.Proto != "bgp" || !r.Prefix.Addr().Is6() || r.Encap != "" || (!r.NextHop.Is4() && len(r.Alt) == 0) {
+		return nil
+	}
+	var hops []mappedHop
+	for _, h := range r.paths() {
+		if h.Addr.Is4() && h.Ifindex > 0 && len(h.Labels) == 0 {
+			hops = append(hops, mappedHop{h.Addr, h.Ifindex})
+		}
+	}
+	return hops
+}
+
+func (f *netlinkFIB) trackMapped(p netip.Prefix, hops []mappedHop) {
+	old := f.mappedRoutes[p]
+	if len(old) == 0 && len(hops) == 0 {
+		return
+	}
+	if f.mapped == nil {
+		f.mapped = make(map[mappedHop]int)
+		f.mappedRoutes = make(map[netip.Prefix][]mappedHop)
+	}
+	refresh := false
+	for _, h := range hops {
+		f.mapped[h]++
+		if f.mapped[h] == 1 {
+			refresh = true
+		}
+	}
+	for _, h := range old {
+		f.mapped[h]--
+		if f.mapped[h] == 0 {
+			delete(f.mapped, h)
+		}
+	}
+	if len(hops) > 0 {
+		f.mappedRoutes[p] = hops
+	} else {
+		delete(f.mappedRoutes, p)
+	}
+	if refresh {
+		f.refreshMapped()
+	}
+}
+
+// Use expiring entries so a stopped daemon cannot strand a permanent
+// neighbor. Never replace static entries installed by an operator or EVPN.
+func (f *netlinkFIB) refreshMapped() {
+	if len(f.mapped) == 0 {
+		return
+	}
+	msgs, err := f.nl.dump(syscall.RTM_GETNEIGH, ndmsgFamily(syscall.AF_UNSPEC, 0, 0, 0))
+	if err != nil {
+		slog.Warn("mapped gateway neighbor dump failed", "err", err)
+		return
+	}
+	const nudIncomplete, nudFailed = 0x01, 0x20
+	arp := make(map[mappedHop][]byte)
+	static := make(map[mappedHop]bool)
+	for _, m := range msgs {
+		d := m.Data
+		if m.Header.Type != syscall.RTM_NEWNEIGH || len(d) < 12 || (d[0] != syscall.AF_INET && d[0] != syscall.AF_INET6) {
+			continue
+		}
+		attrs := parseAttrs(d[12:])
+		a, ok := netip.AddrFromSlice(attrs[ndaDst])
+		if !ok {
+			continue
+		}
+		h := mappedHop{a.Unmap(), int(binary.NativeEndian.Uint32(d[4:8]))}
+		if f.mapped[h] == 0 {
+			continue
+		}
+		state := binary.NativeEndian.Uint16(d[8:10])
+		if a.Is4In6() {
+			static[h] = state&(nudPermanent|nudNoARP) != 0
+		} else if a.Is4() && state&(nudIncomplete|nudFailed) == 0 && len(attrs[ndaLLAddr]) == 6 {
+			arp[h] = attrs[ndaLLAddr]
+		}
+	}
+	for h := range f.mapped {
+		if static[h] {
+			continue
+		}
+		mac := arp[h]
+		if mac == nil {
+			// An iBGP next hop need not be the TCP peer. Ask the kernel
+			// to resolve it even if no IPv4 traffic has used it yet.
+			const ntfUse = 1
+			body := ndmsgFamily(syscall.AF_INET, h.index, 0, ntfUse)
+			body = rtattr(body, ndaDst, h.addr.AsSlice())
+			if err := f.nl.request(syscall.RTM_NEWNEIGH, syscall.NLM_F_CREATE, body); err != nil {
+				slog.Debug("mapped gateway ARP probe failed", "gateway", h.addr, "ifindex", h.index, "err", err)
+			}
+			continue
+		}
+		body := ndmsgFamily(syscall.AF_INET6, h.index, nudReachable, 0)
+		a := h.addr.As16()
+		body = rtattr(body, ndaDst, a[:])
+		body = rtattr(body, ndaLLAddr, mac)
+		if err := f.nl.request(syscall.RTM_NEWNEIGH, syscall.NLM_F_CREATE|syscall.NLM_F_REPLACE, body); err != nil {
+			slog.Warn("mapped gateway neighbor update failed", "gateway", h.addr, "ifindex", h.index, "err", err)
+		}
+	}
 }
 
 // mplsAvailable reports whether the kernel can forward MPLS (CONFIG_MPLS_ROUTING).
@@ -633,8 +755,12 @@ func applyTTLs(fd int, v6 bool, ttl, minTTL int) error {
 
 // bgpDialControl prepares an outgoing BGP socket: device binding for a VRF, the
 // MD5 key for the peer, and the TTL settings, all before connect.
-func bgpDialControl(vrf string, peer netip.Addr, password string, ttl, minTTL int) func(network, address string, c syscall.RawConn) error {
-	if vrf == "" && password == "" && ttl == 0 && minTTL == 0 {
+func bgpDialControl(vrf string, peer netip.Addr, password string, ttl, minTTL int, ao ...*TCPAOConfig) func(network, address string, c syscall.RawConn) error {
+	var k *TCPAOConfig
+	if len(ao) > 0 {
+		k = ao[0]
+	}
+	if k == nil && vrf == "" && password == "" && ttl == 0 && minTTL == 0 {
 		return nil
 	}
 	return func(network, _ string, c syscall.RawConn) error {
@@ -654,6 +780,11 @@ func bgpDialControl(vrf string, peer netip.Addr, password string, ttl, minTTL in
 					return
 				}
 				if serr = setsockoptBytes(f, syscall.IPPROTO_TCP, tcpMD5SigOpt, b); serr != nil {
+					return
+				}
+			}
+			if k != nil {
+				if serr = setTCPAO(f, peer, k, v6, false); serr != nil {
 					return
 				}
 			}

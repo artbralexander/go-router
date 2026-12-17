@@ -125,7 +125,7 @@ from the `linux` shell:
 | `show ip bgp neighbors X:X::X received-routes` | Routes received before inbound policy (soft-reconfiguration inbound) |
 | `show ip bgp neighbors X:X::X advertised-routes` | Routes advertised to the neighbor (after outbound policy) |
 | `show bgp` | BGP information |
-| `show bgp summary` | Summary of BGP neighbor status (all address families) |
+| `show bgp summary` | Summary of BGP neighbor status including IPv4 and IPv6 Labeled Unicast. The unicast prefix detail includes Label for received BGP-LU bindings. |
 | `show bgp neighbors` | Detailed information on BGP neighbor connections |
 | `show bgp neighbors A.B.C.D` | Neighbor address |
 | `show bgp neighbors A.B.C.D routes` | Routes learned from the neighbor (after inbound policy) |
@@ -406,3 +406,14 @@ needs the header `X-Requested-With: bgprouter`.
 | `/api/config/ios` | The running configuration as IOS text |
 | `/api/logs` | `?n=N`: the last N log lines |
 | `/metrics` | Prometheus text for the WireGuard mesh, only on the `metrics listen` address (not on 8179) |
+
+When a BGP RPKI cache is configured, prefix detail includes the validation result on received unicast paths. The corresponding `/api/bgp/rib` field is `rpki` (valid, invalid or not-found). Rejected routes are absent from the accepted table.
+
+| Command | Purpose |
+|---|---|
+| `show bgp ipv4 flowspec` | List accepted IPv4 FlowSpec paths and match criteria. |
+| `show bgp ipv6 flowspec` | List accepted IPv6 FlowSpec paths and match criteria. |
+
+The BGP table shows control-plane state. Verify the active classifier separately with tc and the daemon log.
+
+Use `show bgp ipv4 flowspec summary` or `show bgp ipv6 flowspec summary` to check the sessions and prefix counts.

@@ -93,6 +93,25 @@ func (c *Config) validateBGP() error {
 	if bg == nil {
 		return nil
 	}
+	if bg.BMPCollector != "" {
+		ap, e := netip.ParseAddrPort(bg.BMPCollector)
+		if e != nil || ap.Port() == 0 || ap.Addr().IsUnspecified() || ap.Addr().IsMulticast() {
+			return fmt.Errorf("BMP collector needs a unicast IP:port")
+		}
+	}
+	for _, r := range bg.FlowRules {
+		if _, e := localFlow(r); e != nil {
+			return e
+		}
+	}
+	if bg.RPKICache != "" {
+		ap, e := netip.ParseAddrPort(bg.RPKICache)
+		if e != nil || ap.Port() == 0 || ap.Addr().IsUnspecified() || ap.Addr().IsMulticast() {
+			return fmt.Errorf("rpki cache needs a unicast IP:port")
+		}
+	} else if bg.RejectInvalid {
+		return fmt.Errorf("rpki reject-invalid requires cache")
+	}
 	names := make([]string, 0, len(bg.PeerGroups))
 	for name := range bg.PeerGroups {
 		names = append(names, name)
@@ -139,6 +158,9 @@ func (c *Config) validateBGP() error {
 		if !ok {
 			return fmt.Errorf("listen range %s: peer-group %q is not defined", lr.Prefix, lr.PeerGroup)
 		}
+		if g.TCPAO != nil {
+			return fmt.Errorf("TCP-AO requires a static peer")
+		}
 		if !g.hasRemoteAS() {
 			return fmt.Errorf("listen range %s: peer-group %s needs a remote-as", lr.Prefix, lr.PeerGroup)
 		}
@@ -180,6 +202,43 @@ func (bg *BGPConfig) checkPeerRole(w string, n NeighborConfig) error {
 }
 
 func checkNeighbor(w string, n NeighborConfig) error {
+	if k := n.TCPAO; k != nil {
+		if err := k.validate(); err != nil {
+			return fmt.Errorf("%s: %w", w, err)
+		}
+		if n.Password != "" || n.meshPeer() {
+			return fmt.Errorf("%s: TCP-AO cannot be combined with TCP MD5 or mesh", w)
+		}
+	}
+	if n.BFDMode != "" && n.BFDMode != "single-hop" && n.BFDMode != "multi-hop" {
+		return fmt.Errorf("%s: invalid BFD mode", w)
+	}
+	if !n.BFD && (n.BFDStrict || n.BFDMode != "") {
+		return fmt.Errorf("%s: BFD mode requires BFD", w)
+	}
+	for _, v := range n.FlowAccept {
+		p, e := netip.ParsePrefix(v)
+		if e != nil || p.Masked() != p || p.Addr().Is4In6() {
+			return fmt.Errorf("%s: invalid FlowSpec scope", w)
+		}
+	}
+	if n.RTCDefault && !slices.Contains(n.Families, "rtfilter") {
+		return fmt.Errorf("%s: RT default requires rtfilter", w)
+	}
+	if n.meshPeer() && slices.Contains(n.Families, "rtfilter") {
+		return fmt.Errorf("%s: rtfilter is incompatible with mesh sessions", w)
+	}
+	for f, mode := range n.SendLabel {
+		if (f != "ipv4" && f != "ipv6") || (mode != "implicit-null" && mode != "explicit-null") {
+			return fmt.Errorf("%s: invalid send-label family or mode %s %s", w, f, mode)
+		}
+		if len(n.Families) != 0 && !slices.Contains(n.Families, f) && !slices.Contains(n.Families, f+"-unicast") {
+			return fmt.Errorf("%s: send-label requires %s activation", w, f)
+		}
+		if n.meshPeer() {
+			return fmt.Errorf("%s: send-label cannot be used with wireguard overlay or discovery", w)
+		}
+	}
 	if n.meshPeer() {
 		if n.discovery() && n.overlay() {
 			return fmt.Errorf("%s: discovery and overlay require separate sessions", w)

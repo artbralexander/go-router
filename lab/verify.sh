@@ -232,7 +232,8 @@ check "go-router: unsigned TCP connection to FRR's BGP port is refused (MD5 enfo
 check "go-router: neighbor has ttl-security and password in its configuration" sh -c 'docker exec go-router bgprouter cli -c "show running-config" | grep -q "neighbor 10.91.1.3 ttl-security hops 1"'
 
 echo "== BFD (vs FRR bfdd): BGP, OSPFv2 and OSPFv3 clients =="
-wait_for 60 "go-router: BFD session to frr-bgp (10.91.1.3) is up" sh -c 'docker exec go-router bgprouter cli -c "show bfd peers brief" | grep -q "10.91.1.3.*up"'
+# GTSM probes both modes. Only the multihop session tracks FRR.
+wait_for 60 "go-router: BFD session to frr-bgp (10.91.1.3) is up" sh -c 'docker exec go-router bgprouter cli -c "show bfd peers" | grep -F -A4 "peer 10.91.1.3 multihop " | grep -q "Status: up"'
 wait_for 60 "go-router: BFD session to frr-ospf (10.91.2.3) is up (OSPFv2 client)" sh -c 'docker exec go-router bgprouter cli -c "show bfd peers brief" | grep -q "10.91.2.3.*up"'
 wait_for 60 "go-router: BFD session to frr-ospf link-local (OSPFv3 client) is up" sh -c 'docker exec go-router bgprouter cli -c "show bfd peers brief" | grep -q "fe80.*up"'
 wait_for 60 "FRR: bfdd sees go-router up (frr-bgp)" sh -c 'docker exec frr-bgp vtysh -c "show bfd peers brief" | grep -q "10.91.1.2.*up"'
@@ -242,13 +243,13 @@ check "go-router counters show traffic both ways" sh -c 'docker exec go-router b
 wait_for 30 "static route with BFD (10.99.0.0/24 via frr-bgp) installed once the session is up" sh -c 'docker exec go-router ip route | grep -q "^10.99.0.0/24 via 10.91.1.3"'
 echo "-- peers freeze (docker pause): BFD must beat the BGP hold time (30 s) and OSPF dead interval (40 s)"
 docker pause frr-bgp frr-ospf >/dev/null
-wait_for 5 "go-router: BFD to frr-bgp down within 5 s" sh -c 'docker exec go-router bgprouter cli -c "show bfd peers brief" | grep -q "10.91.1.3.*down"'
+wait_for 5 "go-router: BFD to frr-bgp down within 5 s" sh -c 'docker exec go-router bgprouter cli -c "show bfd peers" | grep -F -A4 "peer 10.91.1.3 multihop " | grep -q "Status: down"'
 check "go-router: BGP session to frr-bgp reset by BFD (not waiting for the hold timer)" sh -c '! docker exec go-router bgprouter cli -c "show bgp neighbors 10.91.1.3" | grep -q "BGP state = Established"'
 wait_for 5 "go-router: BFD static route withdrawn while the next hop is frozen" sh -c '! docker exec go-router ip route | grep -q "^10.99.0.0/24"'
 wait_for 5 "go-router: OSPF neighbor 10.91.2.3 (backbone) dropped by BFD" sh -c '! docker exec go-router bgprouter cli -c "show ip ospf neighbor" | grep -E " 10\.91\.2\.3 +eth[0-9]+$" | grep -q FULL'
 docker unpause frr-bgp frr-ospf >/dev/null
 wait_for 90 "BFD static route is back" sh -c 'docker exec go-router ip route | grep -q "^10.99.0.0/24 via 10.91.1.3"'
-wait_for 90 "BFD sessions recover" sh -c 'docker exec go-router bgprouter cli -c "show bfd peers brief" | grep -q "10.91.1.3.*up"'
+wait_for 90 "BFD sessions recover" sh -c 'docker exec go-router bgprouter cli -c "show bfd peers" | grep -F -A4 "peer 10.91.1.3 multihop " | grep -q "Status: up"'
 wait_for 90 "BGP session recovers" sh -c 'docker exec go-router bgprouter cli -c "show bgp neighbors 10.91.1.3" | grep -q "BGP state = Established"'
 wait_for 90 "OSPF neighbor recovers" sh -c 'docker exec go-router bgprouter cli -c "show ip ospf neighbor" | grep -E " 10\.91\.2\.3 +eth[0-9]+$" | grep -q FULL'
 

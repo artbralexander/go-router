@@ -1,0 +1,20 @@
+name: lulab
+services:
+  go:
+    image: bgplab-gorouter
+    cap_add: [NET_ADMIN, NET_RAW]
+    entrypoint: ["bgprouter","-config","/go.json"]
+    volumes: ["./go.json:/go.json:ro"]
+    networks: {link: {ipv4_address: 10.98.41.2, ipv6_address: "2001:db8:41::2"}}
+  frr:
+    image: quay.io/frrouting/frr:10.2.1
+    privileged: true
+    volumes: ["../addpath/daemons:/etc/frr/daemons","./frr.conf:/etc/frr/frr.conf"]
+    networks: {link: {ipv4_address: 10.98.41.3, ipv6_address: "2001:db8:41::3"}}
+networks:
+  link:
+    enable_ipv6: true
+    ipam:
+      config:
+        - subnet: 10.98.41.0/24
+        - subnet: "2001:db8:41::/64"

@@ -245,6 +245,12 @@ func (b *BGP) addPeer(p *Peer) error {
 		b.pmu.Unlock()
 		return fmt.Errorf("neighbor %s already exists", p.addr)
 	}
+	if ln != nil && p.cfg.TCPAO != nil {
+		if err := listenerAO(ln, p.addr, p.cfg.TCPAO, false); err != nil {
+			b.pmu.Unlock()
+			return err
+		}
+	}
 	b.peers[p.addr] = p
 	b.pmu.Unlock()
 	b.log.Info("neighbor added", "peer", p.addr, "remote_as", p.cfg.RemoteAS)
@@ -288,6 +294,11 @@ func (b *BGP) removePeer(a netip.Addr) {
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if ln != nil && p.cfg.TCPAO != nil {
+		if err := listenerAO(ln, p.addr, p.cfg.TCPAO, true); err != nil {
+			b.log.Warn("TCP-AO key removal failed", "peer", a, "error", err)
+		}
+	}
 	if st := b.stale[p]; st != nil {
 		st.timer.Stop()
 		delete(b.stale, p)
