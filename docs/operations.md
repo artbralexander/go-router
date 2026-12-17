@@ -495,3 +495,9 @@ docker run --rm --cap-add NET_ADMIN -e BGPROUTER_MDNS_LAB=1 \
 | Symptom | Check | Action |
 |---|---|---|
 | VPN session up but advertised routes missing | Check Route Target Filter in `show bgp summary` and the peer's import RTs against the exported extended communities | Correct the importing VRF targets or request default membership on a collector. Check outbound policies on each hop. |
+
+### BGP waiting for BFD
+
+| Symptom | Check | Action |
+|---|---|---|
+| Strict peer retries OPEN or reports Cease 6/10 | Compare `show bfd peers` with the BGP source and both peers' modes | Match UDP 3784 for single-hop or 4784 for multi-hop, check TTL and ensure at least one BFD speaker is active. |

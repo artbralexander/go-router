@@ -1591,3 +1591,13 @@ router bgp 65001
 ```
 
 Omit default-originate on a PE that wants only its own imported targets. A collector or route reflector can use it to request all routes from this neighbor. JSON uses the family `rtfilter` and optional neighbor `rtfilter_default`. See [VRF and VPN](vrf-vpn.md).
+
+### BGP BFD mode and strict startup
+
+```
+router bgp 65001
+ neighbor 192.0.2.2 remote-as 65002
+ neighbor 192.0.2.2 fall-over bfd single-hop strict-mode
+```
+
+Use `neighbor X bfd [single-hop|multi-hop] [strict-mode] [profile NAME]` or the equivalent `fall-over bfd` spelling. The mode overrides automatic selection. In JSON set `bfd` to true with optional `bfd_mode` and `bfd_strict`. Without strict-mode, BGP can start before BFD becomes Up.

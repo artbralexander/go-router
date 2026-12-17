@@ -239,6 +239,7 @@ func bgpMessage(typ uint8, body []byte) []byte {
 // ---------------------------------------------------------------- OPEN
 
 type bgpOpenMsg struct {
+	BFDStrict    bool
 	MDNS         bool
 	Version      uint8
 	ASN          uint32 // effective ASN (4-octet capability if present)
@@ -315,6 +316,9 @@ func encodeOpen(o *bgpOpenMsg) []byte {
 		caps = append(caps, 1, 4)
 		caps = binary.BigEndian.AppendUint16(caps, f.afi())
 		caps = append(caps, 0, f.safi())
+	}
+	if o.BFDStrict {
+		caps = append(caps, 74, 0)
 	}
 	caps = append(caps, 2, 0) // route refresh
 	caps = append(caps, 65, 4)
@@ -447,6 +451,8 @@ func decodeOpen(b []byte) (_ *bgpOpenMsg, err error) {
 					}
 					o.AddPath[mkFam(binary.BigEndian.Uint16(t), t[2])] = t[3] & 3
 				}
+			case 74:
+				o.BFDStrict = clen == 0
 			case 65:
 				if clen == 4 {
 					o.FourByteAS = true

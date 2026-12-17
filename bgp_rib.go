@@ -366,7 +366,7 @@ func (b *BGP) sessionDown(s *session) {
 	for n, d := range b.dests {
 		for _, x := range d.paths {
 			if x.src == s {
-				if x.importKey == "" && s.grFams[s.wireFamily(n.Fam)] && !s.peer.cfg.overlay() && !s.peer.removed.Load() {
+				if !s.bfdFailed.Load() && x.importKey == "" && s.grFams[s.wireFamily(n.Fam)] && !s.peer.cfg.overlay() && !s.peer.removed.Load() {
 					x.stale = true
 					kept[n.Fam] = true
 				} else {

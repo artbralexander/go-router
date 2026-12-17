@@ -459,3 +459,7 @@ Show commands: `show ip pim neighbor`, `show ip pim interface`, `show ip pim rp 
 `show ip mroute`, `show ip igmp groups`, `show ip igmp interface`. Verified against FRR
 pimd in the lab: neighbors, an RP on either router, register, shortest-path switchover and
 IGMP reports from a host.
+
+### BFD startup for BGP
+
+Explicit single-hop and multi-hop override GTSM and AS-based selection. Strict mode advertises capability 74. After exchanging OPEN, it waits for BFD Up before sending KEEPALIVE, even with legacy peers. It checks again before entering Established. The wait is limited to the negotiated hold time or 30 seconds, whichever is shorter (30 seconds for zero hold). In automatic dual mode either watcher can satisfy startup. Loss of an Up watcher resets the BGP session and bypasses graceful restart retention. A Cease/BFD Down notification is attempted with a bounded close delay.

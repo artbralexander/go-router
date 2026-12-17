@@ -1197,6 +1197,28 @@ func buildIOSGrammar() map[string]*cliNode {
 	nb := func(f func(n *NeighborConfig, t []string) error) func(b *iosB, t []string) error {
 		return func(b *iosB, t []string) error { return f(b.neighbor(t[1]), t) }
 	}
+	bfdNeighbor := func() *cliNode {
+		apply := nb(func(n *NeighborConfig, t []string) error {
+			n.BFD = true
+			for i := 3; i < len(t); i++ {
+				switch t[i] {
+				case "single-hop", "multi-hop":
+					n.BFDMode = t[i]
+				case "strict-mode":
+					n.BFDStrict = true
+				case "profile":
+					n.BFDProfile = t[i+1]
+					return nil
+				}
+			}
+			return nil
+		})
+		profile := func() *cliNode { return kw("profile", "BFD profile", param("WORD", "Profile name").set(apply)) }
+		strict := func() *cliNode {
+			return kw("strict-mode", "Require BFD Up before BGP establishment", profile()).set(apply)
+		}
+		return kw("bfd", "Detect failure with BFD", profile(), strict(), kw("single-hop", "Direct BFD", strict(), profile()).set(apply), kw("multi-hop", "Multihop BFD", strict(), profile()).set(apply)).set(apply)
+	}
 	neighborCmds := func() []*cliNode {
 		return []*cliNode{
 			kw("remote-as", "Specify a BGP neighbor",
@@ -1277,13 +1299,8 @@ func buildIOSGrammar() map[string]*cliNode {
 				set(nb(func(n *NeighborConfig, _ []string) error { n.EBGPMultihop = 255; return nil })),
 			kw("ttl-security", "BGP ttl security check",
 				kw("hops", "Maximum number of hops", param("<1-254>", "Hop count").set(nb(func(n *NeighborConfig, t []string) error { n.TTLSecurity = atoi(t[4]); return nil })))),
-			kw("bfd", "Tie this neighbor to a BFD session",
-				kw("profile", "BFD profile", param("WORD", "Profile name").set(nb(func(n *NeighborConfig, t []string) error { n.BFD, n.BFDProfile = true, t[4]; return nil }))),
-			).set(nb(func(n *NeighborConfig, _ []string) error { n.BFD = true; return nil })),
-			kw("fall-over", "Session failover on peer failure",
-				kw("bfd", "Detect failure with BFD",
-					kw("profile", "BFD profile", param("WORD", "Profile name").set(nb(func(n *NeighborConfig, t []string) error { n.BFD, n.BFDProfile = true, t[5]; return nil }))),
-				).set(nb(func(n *NeighborConfig, _ []string) error { n.BFD = true; return nil }))),
+			bfdNeighbor(),
+			kw("fall-over", "Session failover on peer failure", bfdNeighbor()),
 			kw("graceful-restart-disable", "Disable the graceful restart capability toward this neighbor").set(nb(func(n *NeighborConfig, _ []string) error { n.GracefulRestartDisable = true; return nil })),
 			kw("capability", "Advertise capability to the peer",
 				kw("extended-nexthop", "IPv4 routes with IPv6 next hops (RFC 8950)").set(nb(func(n *NeighborConfig, _ []string) error {
@@ -3482,11 +3499,17 @@ func renderNeighborOptions(w func(int, string, ...any), n NeighborConfig) {
 		w(1, "neighbor %s graceful-restart-disable", n.Address)
 	}
 	if n.BFD {
-		if n.BFDProfile != "" {
-			w(1, "neighbor %s bfd profile %s", n.Address, n.BFDProfile)
-		} else {
-			w(1, "neighbor %s bfd", n.Address)
+		line := "bfd"
+		if n.BFDMode != "" {
+			line += " " + n.BFDMode
 		}
+		if n.BFDStrict {
+			line += " strict-mode"
+		}
+		if n.BFDProfile != "" {
+			line += " profile " + n.BFDProfile
+		}
+		w(1, "neighbor %s %s", n.Address, line)
 	}
 	if n.Password != "" {
 		w(1, "neighbor %s password %s", n.Address, n.Password)

@@ -124,8 +124,10 @@ type NeighborConfig struct {
 	WGOverlay   bool     `json:"transport_overlay,omitempty"`
 	// WGDirect marks an automatic session between two sites (wgmesh_direct.go). It is never
 	// configured, so it has no JSON or IOS form.
-	WGDirect bool     `json:"-"`
-	WGVPN    []string `json:"wireguard_next_hop,omitempty"`
+	WGDirect  bool     `json:"-"`
+	WGVPN     []string `json:"wireguard_next_hop,omitempty"`
+	BFDMode   string   `json:"bfd_mode,omitempty"`
+	BFDStrict bool     `json:"bfd_strict,omitempty"`
 	// BFD ties the session to a BFD session with the same peer: when BFD
 	// reports the peer down, the BGP session is reset. BFDProfile names the timers.
 	BFD        bool   `json:"bfd,omitempty"`

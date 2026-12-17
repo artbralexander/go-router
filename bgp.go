@@ -370,6 +370,7 @@ type Peer struct {
 	kick     chan struct{}
 
 	mu         sync.Mutex
+	bfdKeys    []bfdKey
 	state      string
 	sessions   map[*session]struct{}
 	est        *session
@@ -412,6 +413,9 @@ func (p *Peer) watchBFD() func() {
 	local, _ := sourceAddr(p.cfg.LocalAddress, p.addr)
 	// FRR uses multihop BFD with GTSM, even on a directly attached link.
 	multi := p.ibgp || p.cfg.EBGPMultihop > 1 || p.cfg.TTLSecurity > 0
+	if p.cfg.BFDMode != "" {
+		multi = p.cfg.BFDMode == "multi-hop"
+	}
 	if multi && !local.IsValid() {
 		p.bgp.log.Warn("bfd multihop needs local-address; session uses the route's source", "peer", p.addr)
 	}
@@ -421,14 +425,30 @@ func (p *Peer) watchBFD() func() {
 		}
 		p.mu.Lock()
 		s := p.est
+		if s != nil {
+			s.bfdFailed.Store(true)
+		}
 		p.mu.Unlock()
 		if s != nil {
 			p.bgp.log.Warn("bfd down, resetting session", "peer", p.addr)
-			s.conn.Close()
+			// Do not block BFD receive while writing the Cease.
+			if s.done == nil {
+				s.conn.Close()
+				return
+			}
+			go s.abort(notif(6, 10))
+			time.AfterFunc(50*time.Millisecond, s.close)
 		}
 	}
+	if multi && !local.IsValid() && b.srcFor != nil {
+		local = b.srcFor(p.addr)
+	}
+	key := bfdKey{p.addr, local, "", multi}
 	cancel := b.Watch(p.addr, local, "", multi, p.cfg.BFDProfile, reset)
-	if p.ibgp || p.cfg.EBGPMultihop > 1 || p.cfg.TTLSecurity != 1 {
+	p.mu.Lock()
+	p.bfdKeys = []bfdKey{key}
+	p.mu.Unlock()
+	if p.cfg.BFDMode != "" || p.ibgp || p.cfg.EBGPMultihop > 1 || p.cfg.TTLSecurity != 1 {
 		return cancel
 	}
 	// IOS XE uses single-hop BFD for directly connected eBGP even with
@@ -445,7 +465,56 @@ func (p *Peer) watchBFD() func() {
 		}
 	}
 	single := b.Watch(p.addr, local, name, false, p.cfg.BFDProfile, reset)
+	p.mu.Lock()
+	p.bfdKeys = append(p.bfdKeys, bfdKey{p.addr, local, name, false})
+	p.mu.Unlock()
 	return func() { single(); cancel() }
+}
+
+// Called with p.mu held. Query actual state, including sessions already
+// Up when BGP joined an existing BFD watcher.
+func (p *Peer) bfdReady() bool {
+	if !p.cfg.BFDStrict {
+		return true
+	}
+	for _, k := range p.bfdKeys {
+		if p.bgp.bfd.IsUp(k.peer, k.local, k.iface, k.multi) {
+			return true
+		}
+	}
+	return false
+}
+
+// Local strict mode also covers peers that predate capability 74.
+// Allow both speakers to exchange OPEN before waiting for BFD.
+func (s *session) waitBFD() error {
+	p := s.peer
+	if !p.cfg.BFDStrict {
+		return nil
+	}
+	wait := s.hold
+	if wait == 0 || wait > 30*time.Second {
+		wait = 30 * time.Second
+	}
+	timeout := time.NewTimer(wait)
+	defer timeout.Stop()
+	tick := time.NewTicker(20 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		p.mu.Lock()
+		ready := p.bfdReady()
+		p.mu.Unlock()
+		if ready {
+			return nil
+		}
+		select {
+		case <-s.done:
+			return net.ErrClosed
+		case <-timeout.C:
+			return s.fail(notif(6, 10))
+		case <-tick.C:
+		}
+	}
 }
 
 func (p *Peer) run(ctx context.Context) {
@@ -632,6 +701,7 @@ func (p *Peer) resolveCollision(s *session) error {
 // ---------------------------------------------------------------- session
 
 type session struct {
+	bfdFailed atomic.Bool
 	extNH     bool // IPv4 routes may carry IPv6 next hops (RFC 8950)
 	mdns      bool
 	wgRefresh bool
@@ -766,7 +836,7 @@ func (s *session) fail(err error) error {
 func (s *session) run() error {
 	b := s.peer.bgp
 	s.setState("OpenSent")
-	open := &bgpOpenMsg{ASN: b.openAS(s.peer.confed, s.peer.ibgp), HoldTime: uint16(s.peer.holdTime()), RouterID: b.routerID, Families: s.peer.families, AddPath: s.peer.addPathCaps()}
+	open := &bgpOpenMsg{BFDStrict: s.peer.cfg.BFDStrict, ASN: b.openAS(s.peer.confed, s.peer.ibgp), HoldTime: uint16(s.peer.holdTime()), RouterID: b.routerID, Families: s.peer.families, AddPath: s.peer.addPathCaps()}
 	open.MDNS = b.mdns.Load().enabled(s.peer)
 	open.ExtNextHop = s.peer.cfg.ExtendedNextHop
 	meshCode := uint8(0)
@@ -839,6 +909,9 @@ func (s *session) run() error {
 	}
 	s.negotiateAddPath(open.AddPath, o.AddPath)
 	s.extNH = open.ExtNextHop && offersExtNextHop(o.Caps[capExtNextHop])
+	if err := s.waitBFD(); err != nil {
+		return err
+	}
 	if err := s.peer.resolveCollision(s); err != nil {
 		_ = s.write(encodeNotification(notif(6, 7)))
 		return err
@@ -864,6 +937,10 @@ func (s *session) run() error {
 		p.mu.Unlock()
 		_ = s.write(encodeNotification(notif(6, 7)))
 		return errCollision
+	}
+	if !p.bfdReady() {
+		p.mu.Unlock()
+		return s.fail(notif(6, 10))
 	}
 	s.state = "Established"
 	p.state = "Established"

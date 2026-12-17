@@ -180,6 +180,12 @@ func (bg *BGPConfig) checkPeerRole(w string, n NeighborConfig) error {
 }
 
 func checkNeighbor(w string, n NeighborConfig) error {
+	if n.BFDMode != "" && n.BFDMode != "single-hop" && n.BFDMode != "multi-hop" {
+		return fmt.Errorf("%s: invalid BFD mode", w)
+	}
+	if !n.BFD && (n.BFDStrict || n.BFDMode != "") {
+		return fmt.Errorf("%s: BFD mode requires BFD", w)
+	}
 	if n.RTCDefault && !slices.Contains(n.Families, "rtfilter") {
 		return fmt.Errorf("%s: RT default requires rtfilter", w)
 	}
