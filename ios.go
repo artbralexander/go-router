@@ -756,7 +756,7 @@ func buildIOSGrammar() map[string]*cliNode {
 					return nil
 				}))),
 		kw("interface", "Select an interface to configure",
-			interfaceParam("Interface name (or an address to select the interface owning it)").enter(modeIf).set(func(b *iosB, t []string) error {
+			newIfaceParam("Interface name (or an address to select the interface owning it)").enter(modeIf).set(func(b *iosB, t []string) error {
 				b.iface = t[1]
 				if loopbackRE.MatchString(b.iface) {
 					b.ifConf(b.iface) // the block alone creates the interface
