@@ -132,3 +132,7 @@ func kernelAccelCaps() map[string]string {
 func isVRFDevice(string) bool { return false }
 
 func applyFlows(string, []flowRule) error { return errNotLinux }
+
+func vppProcAttr() *syscall.SysProcAttr { return nil }
+
+func vppKillStale(string) error { return nil }

@@ -372,6 +372,23 @@ The eBPF MPLS fast path ([mpls-ebpf.md](mpls-ebpf.md)) is off by default. When i
   `bash lab/mpls/run.sh --equiv` runs the byte-level equivalence tests in the VM, and
   `--bench` adds the benchmark ([mpls-ebpf-bench.md](mpls-ebpf-bench.md)).
 
+## VPP dataplane
+
+With `dataplane vpp` ([vpp.md](vpp.md)) VPP forwards for its ports, and bgprouter writes
+VPP's FIB itself.
+
+- `show dataplane` should say `running`, and every port's mirror `up`.
+  `show dataplane vpp fib` should show `Routes in VPP` equal to `through VPP ports`, and
+  nothing pending or failed.
+- Log lines (proto `vpp`): `vpp running` (pid, start count), `vpp reconciled`
+  (unchanged, to add, to remove, time), `vpp restarted: restoring interfaces, routes and
+  labels`, `vpp route` and `vpp interface` (a write VPP refused, with its error),
+  `stopping the VPP an earlier run left`.
+- VPP's own log is `/run/bgprouter/vpp/vpp.log`, what it printed `vpp.out`. Its CLI:
+  `vppctl -s /run/bgprouter/vpp/cli.sock`.
+- Lab: `bash lab/vpp/verify.sh` (in the worktree's private Docker daemon) builds an
+  Ubuntu image with VPP 26.10 and FRR and runs the checks in [vpp.md](vpp.md#tests).
+
 ## Troubleshooting
 
 | Symptom | Where to look |
@@ -422,6 +439,13 @@ The eBPF MPLS fast path ([mpls-ebpf.md](mpls-ebpf.md)) is off by default. When i
 | Ping crosses an MPLS router with `xdp-mode native` on veth, but TCP (BGP, LDP between other routers) fails | The veth peers leave checksums to offload, and native XDP loses that on a redirect. Turn off tx checksumming on the peers (`ethtool -K PEER tx off`), or use `xdp-mode auto`, which takes generic XDP on veth. The log warns `native XDP on veth`. |
 | tcpdump does not see MPLS traffic that clearly flows | XDP redirects frames past the kernel's packet taps. Capture on the neighbour, or set the interface to `mpls forwarding backend linux` while capturing. |
 | `errors` in `show mpls acceleration` is not 0 | A frame was dropped after being rewritten; this should not happen. Switch the backend to `linux` and report it with `show mpls acceleration errors`. |
+| `show dataplane` says VPP is not running | `vpp.out` and `vpp.log` in `/run/bgprouter/vpp/`: VPP refused a `startup.conf` setting, found no huge pages (`hugepages`), or DPDK could not take the NIC (the kernel interface was up, no `vfio-pci`, no IOMMU). `show processes` shows the retries. |
+| `vpp api: VPP lacks message ...` | The installed VPP is not 26.10 and has changed that message (another CRC), or the `linux_cp` plugin is not loaded. Install VPP 26.10 with `vpp-plugin-core`. |
+| `vpp did not bring up its ports ... missing NAME` | `setup.vpp` failed for that port: `vpp.log` has the command's error. For `af-packet`, the device must exist; for `dpdk`, `show dataplane vpp hardware` lists what DPDK took. |
+| `Routes in VPP` is lower than `through VPP ports` | `Pending` drains on its own. `Failed` counts routes VPP refused: `show dataplane vpp fib` has the last error, the log `vpp route` each one. A route through a port with no VPP interface is reported, not sent. |
+| Traffic between VPP ports and a GRE or WireGuard interface is dropped | Routes through kernel-only interfaces are not in VPP (`through other interfaces` in `show dataplane vpp fib`). This is a limit of the VPP dataplane ([vpp.md](vpp.md#limits)). |
+| OSPF or BGP over a VPP port does not come up | The protocols use the mirror: `ip addr show PORT` must have the address, and `show dataplane vpp errors` shows whether VPP dropped the packets instead of punting them. |
+| Labelled packets arriving on a VPP port are dropped | `show mpls forwarding statistics`: a label VPP cannot take (next hop not through a VPP port) is dropped; there is no kernel fallback. `show dataplane vpp mpls` shows VPP's entries. |
 | Labels are exchanged but traffic is dropped | `ip -f mpls route`; `/proc/sys/net/mpls/conf/IF/input` must be 1; a kernel without MPLS logs `kernel MPLS routing not available`. |
 | Small pings pass across the core, large transfers stall | MTU: each label adds 4 bytes. Set `mtu` on both ends of every core link ([MTU](configuration.md#mtu-and-jumbo-frames)) and check with `ping -M do -s 1472` from a customer host. |
 | `cannot set interface MTU` in the log | The driver or a parent device does not allow the size. `ip -d link show IF` lists `maxmtu`; the parent of a VLAN device must be at least as large. |

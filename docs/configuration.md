@@ -545,11 +545,11 @@ mpls ldp explicit-null                            ! advertise label 0 for connec
 mpls ldp label allocate global host-routes        ! labels for /32 prefixes only
 mpls label range MIN MAX                          ! default 16 1048575
 no mpls ip propagate-ttl                          ! hide the core from traceroute
-mpls forwarding backend linux|ebpf-tc|ebpf-xdp|hybrid ! who forwards labelled packets, default linux
+mpls forwarding backend linux|ebpf-tc|ebpf-xdp|hybrid|vpp ! who forwards labelled packets, default linux
 mpls forwarding xdp-mode auto|native|generic      ! XDP attach mode for ebpf-xdp, default auto
 mpls forwarding entries N                         ! fast path table size, 1024-1048576, default 16384
 interface eth1
- mpls forwarding backend linux|ebpf-tc|ebpf-xdp|hybrid ! override the global backend here
+ mpls forwarding backend linux|ebpf-tc|ebpf-xdp|hybrid|vpp ! override the global backend here
 ```
 
 Example of a provider edge with one core link:
@@ -1330,6 +1330,38 @@ ICMP type names in IPv4 lists: `echo-reply`, `unreachable`, `source-quench`, `re
 acceleration backends.
 
 [home-router.md](home-router.md) explains what each service does.
+
+## VPP dataplane
+
+`dataplane vpp` hands ports to [FD.io VPP](https://fd.io), which forwards for them
+(DPDK, or AF_PACKET in labs). Each port is mirrored into Linux under its name, so the
+rest of the configuration uses it as an ordinary interface. bgprouter programs VPP's FIB,
+the ports' addresses, tables and MTUs, and the labels itself, over VPP's binary API.
+Experimental, off by default, and it needs VPP 26.10 installed; see
+[vpp.md](vpp.md) for the design, requirements and limits.
+
+```
+dataplane vpp
+ port eth1 dpdk 0000:00:08.0 rx-queues 2   ! a NIC through DPDK; mirror eth1
+ port lab3 af-packet veth3                 ! a kernel device through AF_PACKET; mirror lab3
+ cpu main-core 1
+ cpu workers 2
+ buffers 65536
+ hugepages 1024
+!
+interface eth1
+ ip address 10.1.0.1/24
+ mpls ip
+!
+mpls forwarding backend vpp                ! labels on VPP ports are forwarded by VPP
+```
+
+- Any change under `dataplane vpp` restarts VPP; a port's addresses, VRF and MTU change
+  live.
+- Refused with `dataplane vpp`: firewall features that act on forwarded traffic
+  (`forward-policy drop`, forward rules, WAN zones, NAT, NAT66, NAT64, access groups,
+  firewall acceleration), EVPN, VRF L3VNIs, the WireGuard mesh, VLAN subinterfaces of
+  ports, and `mpls ip` on a port without `mpls forwarding backend vpp`.
 
 ## JSON format
 

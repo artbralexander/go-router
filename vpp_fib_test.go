@@ -1,0 +1,501 @@
+package main
+
+import (
+	"fmt"
+	"maps"
+	"net/netip"
+	"reflect"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+)
+
+// fakeVPP is a VPP behind the vppClient interface: it decodes the request
+// bytes with the codec and keeps the routes, addresses and labels they make.
+type fakeVPP struct {
+	mu     sync.Mutex
+	ids    map[string]uint16
+	routes map[vppKey]*vppRoute
+	mpls   map[string]*vppMPLSRoute // "label/eos"
+	addrs  map[uint32][]netip.Prefix
+	tables map[uint32]uint32 // sw_if_index -> table
+	mtu    map[uint32]uint32
+	up     map[uint32]bool
+	mplsOn map[uint32]bool
+	pairs  []vppLCPPair
+	ops    []string         // descriptions, in order
+	fail   map[string]error // Desc prefix -> error
+	log    *[]string        // shared with a fake kernel, for ordering
+	closed bool
+}
+
+func newFakeVPP(pairs ...vppLCPPair) *fakeVPP {
+	f := &fakeVPP{ids: map[string]uint16{}, routes: map[vppKey]*vppRoute{}, mpls: map[string]*vppMPLSRoute{},
+		addrs: map[uint32][]netip.Prefix{}, tables: map[uint32]uint32{}, mtu: map[uint32]uint32{}, up: map[uint32]bool{},
+		mplsOn: map[uint32]bool{}, pairs: pairs, fail: map[string]error{}}
+	for i, m := range append([]string{vppMsgSockclntCreate}, vppMessages...) {
+		f.ids[m] = uint16(100 + i)
+	}
+	return f
+}
+
+func (f *fakeVPP) Batch(ops []vppOp) []error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	errs := make([]error, len(ops))
+	for i, op := range ops {
+		f.ops = append(f.ops, op.Desc)
+		if f.log != nil {
+			*f.log = append(*f.log, "vpp "+op.Desc)
+		}
+		if id, ok := f.ids[op.Msg]; !ok || id == 0 {
+			errs[i] = fmt.Errorf("unknown message %s", op.Msg)
+			continue
+		}
+		failed := false
+		for p, err := range f.fail {
+			if strings.HasPrefix(op.Desc, p) {
+				errs[i], failed = err, true
+			}
+		}
+		if failed {
+			continue
+		}
+		b := op.Build(f.ids[op.Msg], 7, uint32(i+1))
+		if got := uint16(b[0])<<8 | uint16(b[1]); got != f.ids[op.Msg] {
+			errs[i] = fmt.Errorf("%s built with message ID %d", op.Desc, got)
+			continue
+		}
+		errs[i] = f.apply(op.Msg, b[10:])
+	}
+	return errs
+}
+
+func (f *fakeVPP) apply(msg string, b []byte) error {
+	d := &vppDec{b: b}
+	switch msg {
+	case vppMsgIPRouteAddDel:
+		add := d.u8() == 1
+		if d.u8() != 0 {
+			return fmt.Errorf("multipath add")
+		}
+		r, err := vppParseIPRouteDetails(d.b)
+		if err != nil {
+			return err
+		}
+		k := vppKey{r.Table, r.Prefix}
+		if !add {
+			if f.routes[k] == nil {
+				return vppErrno(-60)
+			}
+			delete(f.routes, k)
+			return nil
+		}
+		f.routes[k] = r
+	case vppMsgMPLSRouteAddDel:
+		add := d.u8() == 1
+		d.u8()
+		r, err := vppParseMPLSRouteDetails(d.b)
+		if err != nil {
+			return err
+		}
+		k := fmt.Sprintf("%d/%v", r.Label, r.EOS)
+		if add {
+			f.mpls[k] = r
+		} else {
+			delete(f.mpls, k)
+		}
+	case vppMsgAddDelAddress:
+		sw := d.u32()
+		add, all := d.u8() == 1, d.u8() == 1
+		p := d.prefix()
+		switch {
+		case all:
+			f.addrs[sw] = nil
+		case add:
+			f.addrs[sw] = append(f.addrs[sw], p)
+		default:
+			f.addrs[sw] = slices.DeleteFunc(f.addrs[sw], func(x netip.Prefix) bool { return x == p })
+		}
+	case vppMsgSetTable:
+		sw := d.u32()
+		d.u8()
+		t := d.u32()
+		if len(f.addrs[sw]) > 0 {
+			return vppErrno(-81) // VPP refuses to move an interface with addresses
+		}
+		f.tables[sw] = t
+	case vppMsgSetMTU:
+		sw := d.u32()
+		f.mtu[sw] = d.u32()
+	case vppMsgSetFlags:
+		sw := d.u32()
+		f.up[sw] = d.u32() == 1
+	case vppMsgMPLSEnable:
+		sw := d.u32()
+		f.mplsOn[sw] = d.u8() == 1
+	}
+	return d.err
+}
+
+func (f *fakeVPP) DumpRoutes(table uint32, v6 bool) ([]*vppRoute, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []*vppRoute
+	for k, r := range f.routes {
+		if k.Table == table && k.Prefix.Addr().Is6() == v6 {
+			// what VPP sends back went through the codec
+			e := &vppEnc{}
+			e.u32(r.Table)
+			e.u32(0)
+			e.prefix(r.Prefix)
+			e.u8(uint8(len(r.Paths)))
+			for _, p := range r.Paths {
+				e.path(p)
+			}
+			back, err := vppParseIPRouteDetails(e.b)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, back)
+		}
+	}
+	return out, nil
+}
+
+func (f *fakeVPP) DumpMPLS() ([]*vppMPLSRoute, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Collect(maps.Values(f.mpls)), nil
+}
+func (f *fakeVPP) LCPPairs() ([]vppLCPPair, error) { return f.pairs, nil }
+func (f *fakeVPP) Close() error                    { f.closed = true; return nil }
+
+func (f *fakeVPP) take() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	o := f.ops
+	f.ops = nil
+	return o
+}
+
+func (f *fakeVPP) route(table uint32, p string) *vppRoute {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.routes[vppKey{table, netip.MustParsePrefix(p)}]
+}
+
+// orderFIB is a kernel FIB that logs into the same list as the fake VPP.
+type orderFIB struct{ log *[]string }
+
+func (o orderFIB) Replace(r *Route) error {
+	*o.log = append(*o.log, "kernel replace "+r.Prefix.String())
+	return nil
+}
+func (o orderFIB) Delete(r *Route) error {
+	*o.log = append(*o.log, "kernel delete "+r.Prefix.String())
+	return nil
+}
+
+// vppRig: ports eth1 (ifindex 5, sw 1) and eth2 (ifindex 6, sw 2); eth9
+// (ifindex 9) is a kernel interface.
+func vppRig(t *testing.T) (*vppDP, *fakeVPP, *[]string) {
+	t.Helper()
+	d := newVPPDP()
+	d.ifName = func(i int) (string, error) {
+		if n, ok := map[int]string{5: "eth1", 6: "eth2", 9: "eth9"}[i]; ok {
+			return n, nil
+		}
+		return "", fmt.Errorf("no device %d", i)
+	}
+	d.configure([]string{"eth1", "eth2"})
+	f := newFakeVPP(vppLCPPair{Phy: 1, Host: 11, HostName: "eth1"}, vppLCPPair{Phy: 2, Host: 12, HostName: "eth2"})
+	log := &[]string{}
+	f.log = log
+	t.Cleanup(d.disconnect)
+	return d, f, log
+}
+
+func rt(p, nh string, ifindex int, alt ...PathNH) *Route {
+	r := &Route{Prefix: netip.MustParsePrefix(p), Ifindex: ifindex, Alt: alt}
+	if nh != "" {
+		r.NextHop = netip.MustParseAddr(nh)
+	}
+	return r
+}
+
+func TestVPPFIBRoutes(t *testing.T) {
+	d, f, log := vppRig(t)
+	if err := d.connect(f); err != nil {
+		t.Fatal(err)
+	}
+	tee := &vppTeeFIB{inner: orderFIB{log}, dp: d, table: 0}
+	vrf := &vppTeeFIB{inner: orderFIB{log}, dp: d, table: 1001}
+	_ = tee.Replace(rt("10.9.0.0/16", "10.1.0.2", 5))                                                            // through a port
+	_ = tee.Replace(rt("10.8.0.0/16", "10.9.0.2", 9))                                                            // a kernel interface
+	_ = tee.Replace(rt("10.7.0.0/16", "192.0.2.1", 0))                                                           // recursive
+	_ = tee.Replace(rt("2001:db8:7::/48", "fe80::1", 6))                                                         // IPv6
+	_ = tee.Replace(rt("10.6.0.0/16", "10.1.0.2", 5, PathNH{Addr: netip.MustParseAddr("10.2.0.2"), Ifindex: 6})) // ECMP
+	_ = vrf.Replace(&Route{Prefix: netip.MustParsePrefix("172.16.0.0/24"), NextHop: netip.MustParseAddr("10.1.0.2"), Ifindex: 5, Labels: []uint32{300, 1000}})
+	d.sync()
+	if r := f.route(0, "10.9.0.0/16"); r == nil || len(r.Paths) != 1 || r.Paths[0].SwIfIndex != 1 || r.Paths[0].NextHop != netip.MustParseAddr("10.1.0.2") {
+		t.Errorf("port route %+v", r)
+	}
+	if f.route(0, "10.8.0.0/16") != nil {
+		t.Error("a route through a kernel interface went to VPP")
+	}
+	if r := f.route(0, "10.7.0.0/16"); r == nil || r.Paths[0].SwIfIndex != vppNoIf {
+		t.Errorf("recursive route %+v", r)
+	}
+	if r := f.route(0, "2001:db8:7::/48"); r == nil || r.Paths[0].Proto != vppNHIP6 || r.Paths[0].SwIfIndex != 2 {
+		t.Errorf("IPv6 route %+v", r)
+	}
+	if r := f.route(0, "10.6.0.0/16"); r == nil || len(r.Paths) != 2 {
+		t.Errorf("ECMP route %+v", r)
+	}
+	if r := f.route(1001, "172.16.0.0/24"); r == nil || !slices.Equal(r.Paths[0].Labels, []uint32{300, 1000}) {
+		t.Errorf("labelled VRF route %+v", r)
+	}
+	if !slices.Contains(f.take(), "table add 1001 v6=false") {
+		t.Error("VRF table not created before its routes")
+	}
+	st := d.Status()
+	if st.RIBRoutes != 6 || st.Wanted != 5 || st.KernelOnly != 1 || st.InVPP != 5 || st.Pending != 0 {
+		t.Errorf("status %+v", st)
+	}
+
+	// kernel first on the way in; VPP first, and done, on the way out
+	*log = nil
+	_ = tee.Replace(rt("10.5.0.0/16", "10.1.0.2", 5))
+	d.sync()
+	_ = tee.Delete(rt("10.5.0.0/16", "10.1.0.2", 5))
+	want := []string{"kernel replace 10.5.0.0/16", "vpp route add 0 10.5.0.0/16", "vpp route del 0 10.5.0.0/16", "kernel delete 10.5.0.0/16"}
+	if !reflect.DeepEqual(*log, want) {
+		t.Errorf("order\n got %q\nwant %q", *log, want)
+	}
+	// an unchanged route is not written again
+	f.take()
+	_ = tee.Replace(rt("10.9.0.0/16", "10.1.0.2", 5))
+	d.sync()
+	if got := f.take(); len(got) != 0 {
+		t.Errorf("rewrote an unchanged route: %q", got)
+	}
+	// a route that moves off the ports leaves VPP
+	_ = tee.Replace(rt("10.9.0.0/16", "10.9.0.9", 9))
+	d.sync()
+	if f.route(0, "10.9.0.0/16") != nil {
+		t.Error("route moved to a kernel interface stayed in VPP")
+	}
+}
+
+func TestVPPFIBFailures(t *testing.T) {
+	d, f, _ := vppRig(t)
+	tee := &vppTeeFIB{inner: orderFIB{&[]string{}}, dp: d}
+	// without VPP, routes are kept and nothing waits
+	_ = tee.Replace(rt("10.9.0.0/16", "10.1.0.2", 5))
+	_ = tee.Delete(rt("10.9.0.0/16", "10.1.0.2", 5))
+	_ = tee.Replace(rt("10.4.0.0/16", "10.1.0.2", 5))
+	f.fail["route add 0 10.4.0.0/16"] = vppErrno(-7)
+	if err := d.connect(f); err != nil {
+		t.Fatal(err)
+	}
+	d.sync()
+	st := d.Status()
+	if st.Failed != 1 || st.InVPP != 0 || !strings.Contains(st.LastError, "invalid next hop") {
+		t.Errorf("status %+v", st)
+	}
+	// the next change of the route tries again
+	delete(f.fail, "route add 0 10.4.0.0/16")
+	_ = tee.Replace(rt("10.4.0.0/16", "10.1.0.3", 5))
+	d.sync()
+	if st := d.Status(); st.Failed != 0 || st.InVPP != 1 {
+		t.Errorf("after retry %+v", st)
+	}
+	// a port without a VPP interface: reported, not sent
+	d.mu.Lock()
+	delete(d.swIf, "eth2")
+	d.mu.Unlock()
+	_ = tee.Replace(rt("10.3.0.0/16", "10.2.0.2", 6))
+	d.sync()
+	d.mu.Lock()
+	why := d.failed[vppKey{0, netip.MustParsePrefix("10.3.0.0/16")}]
+	d.mu.Unlock()
+	if !strings.Contains(why, "no VPP interface") {
+		t.Errorf("failed %q", why)
+	}
+}
+
+// A VPP that holds state (an earlier run, or one that restarted) is reconciled:
+// what the router does not want goes, what is right stays, the rest is written.
+func TestVPPFIBReconcile(t *testing.T) {
+	d, f, _ := vppRig(t)
+	nh := netip.MustParseAddr
+	path := func(sw uint32, a string) []vppPath {
+		return []vppPath{{SwIfIndex: sw, Type: vppPathNormal, Proto: vppNHIP4, NextHop: nh(a)}}
+	}
+	f.routes[vppKey{0, netip.MustParsePrefix("10.9.0.0/16")}] = &vppRoute{Prefix: netip.MustParsePrefix("10.9.0.0/16"), Paths: path(1, "10.1.0.2")} // right
+	f.routes[vppKey{0, netip.MustParsePrefix("10.8.0.0/16")}] = &vppRoute{Prefix: netip.MustParsePrefix("10.8.0.0/16"), Paths: path(1, "10.1.0.2")} // stale
+	f.routes[vppKey{0, netip.MustParsePrefix("10.7.0.0/16")}] = &vppRoute{Prefix: netip.MustParsePrefix("10.7.0.0/16"), Paths: path(1, "10.1.0.9")} // wrong
+	// VPP's own: an attached prefix, a neighbour's host route, a local address
+	f.routes[vppKey{0, netip.MustParsePrefix("10.1.0.0/24")}] = &vppRoute{Prefix: netip.MustParsePrefix("10.1.0.0/24"), Paths: []vppPath{{SwIfIndex: 1, Type: vppPathNormal, NextHop: netip.IPv4Unspecified()}}}
+	f.routes[vppKey{0, netip.MustParsePrefix("10.1.0.2/32")}] = &vppRoute{Prefix: netip.MustParsePrefix("10.1.0.2/32"), Paths: path(1, "10.1.0.2")}
+	f.routes[vppKey{0, netip.MustParsePrefix("10.1.0.1/32")}] = &vppRoute{Prefix: netip.MustParsePrefix("10.1.0.1/32"), Paths: []vppPath{{SwIfIndex: 1, Type: vppPathLocal}}}
+	tee := &vppTeeFIB{inner: orderFIB{&[]string{}}, dp: d}
+	for _, r := range []*Route{rt("10.9.0.0/16", "10.1.0.2", 5), rt("10.7.0.0/16", "10.1.0.2", 5), rt("10.6.0.0/16", "10.1.0.2", 5)} {
+		_ = tee.Replace(r)
+	}
+	if err := d.connect(f); err != nil {
+		t.Fatal(err)
+	}
+	d.sync()
+	var got []string
+	for k := range f.routes {
+		got = append(got, k.Prefix.String())
+	}
+	slices.Sort(got)
+	want := []string{"10.1.0.0/24", "10.1.0.1/32", "10.1.0.2/32", "10.6.0.0/16", "10.7.0.0/16", "10.9.0.0/16"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("VPP after reconcile %q, want %q", got, want)
+	}
+	if r := f.route(0, "10.7.0.0/16"); r.Paths[0].NextHop != nh("10.1.0.2") {
+		t.Errorf("wrong route not corrected: %+v", r)
+	}
+	st := d.Status()
+	if st.Unchanged != 1 || st.Removed != 1 || st.Added != 1 || st.InVPP != 3 {
+		t.Errorf("reconcile %+v", st)
+	}
+	for _, op := range f.take() {
+		if strings.Contains(op, "10.9.0.0/16") {
+			t.Errorf("rewrote a route VPP had right: %s", op)
+		}
+	}
+
+	// VPP restarts empty: everything comes back from the router's copy
+	d.disconnect()
+	if !f.closed {
+		t.Error("API not closed")
+	}
+	g := newFakeVPP(f.pairs...)
+	if err := d.connect(g); err != nil {
+		t.Fatal(err)
+	}
+	d.sync()
+	if len(g.routes) != 3 || d.Status().Added != 3 {
+		t.Errorf("after restart %d routes, %+v", len(g.routes), d.Status())
+	}
+}
+
+func TestVPPFIBInterfaces(t *testing.T) {
+	d, f, _ := vppRig(t)
+	p := netip.MustParsePrefix
+	d.setIfaces(map[string]vppIfWant{"eth1": {Addrs: []netip.Prefix{p("10.1.0.1/24"), p("2001:db8:1::1/64")}, MTU: 9000}, "eth2": {Table: 1001, Addrs: []netip.Prefix{p("10.2.0.1/24")}}})
+	if err := d.connect(f); err != nil {
+		t.Fatal(err)
+	}
+	d.sync()
+	if !f.up[1] || !f.up[2] || f.tables[2] != 1001 || f.tables[1] != 0 || f.mtu[1] != 9000 || len(f.addrs[1]) != 2 || len(f.addrs[2]) != 1 {
+		t.Fatalf("interfaces up %v tables %v mtu %v addrs %v", f.up, f.tables, f.mtu, f.addrs)
+	}
+	f.take()
+	// an address change touches only that address
+	d.setIfaces(map[string]vppIfWant{"eth1": {Addrs: []netip.Prefix{p("10.1.0.1/24"), p("10.1.1.1/24")}, MTU: 9000}, "eth2": {Table: 1001, Addrs: []netip.Prefix{p("10.2.0.1/24")}}})
+	if got := f.take(); !reflect.DeepEqual(got, []string{"address del eth1 2001:db8:1::1/64", "address add eth1 10.1.1.1/24"}) {
+		t.Errorf("address change %q", got)
+	}
+	// a VRF change clears the addresses, rebinds and adds them back
+	d.setIfaces(map[string]vppIfWant{"eth1": {Addrs: []netip.Prefix{p("10.1.0.1/24"), p("10.1.1.1/24")}, MTU: 9000}, "eth2": {Table: 1002, Addrs: []netip.Prefix{p("10.2.0.1/24")}}})
+	if f.tables[2] != 1002 || len(f.addrs[2]) != 1 {
+		t.Errorf("VRF change: table %d addrs %v ops %q", f.tables[2], f.addrs[2], f.take())
+	}
+}
+
+func TestVPPLabelRoutes(t *testing.T) {
+	port := func(i int) (string, bool) {
+		n, ok := map[int]string{5: "eth1", 6: "eth2"}[i]
+		return n, ok
+	}
+	nh := netip.MustParseAddr
+	ws, why := vppLabelRoutes(&mplsFwdEntry{Label: 100, Paths: []lfibPath{{NextHop: nh("10.1.0.2"), Ifindex: 5, Out: []uint32{200}}}}, port)
+	if why != "" || len(ws) != 2 || !ws[0].EOS || ws[1].EOS || !slices.Equal(ws[0].Paths[0].Labels, []uint32{200}) {
+		t.Errorf("swap %+v %q", ws, why)
+	}
+	// PHP: the end-of-stack entry pops to IP, the other keeps the stack below
+	ws, _ = vppLabelRoutes(&mplsFwdEntry{Label: 101, Paths: []lfibPath{{NextHop: nh("10.1.0.2"), Ifindex: 5, Out: []uint32{ldpImplicitNull}}}}, port)
+	if len(ws[0].Paths[0].Labels) != 0 || !slices.Equal(ws[1].Paths[0].Labels, []uint32{ldpImplicitNull}) {
+		t.Errorf("php %+v", ws)
+	}
+	ws, _ = vppLabelRoutes(&mplsFwdEntry{Label: 1000, VRF: "red", VRFTable: 1001}, port)
+	if len(ws) != 1 || ws[0].Deag != 1001 || ws[0].EOSProto != vppNHIP4 {
+		t.Errorf("vpn %+v", ws)
+	}
+	if _, why := vppLabelRoutes(&mplsFwdEntry{Label: 102, Paths: []lfibPath{{NextHop: nh("10.9.0.2"), Ifindex: 9}}}, port); !strings.Contains(why, "not through a VPP port") {
+		t.Errorf("kernel link: %q", why)
+	}
+}
+
+// The label table programs VPP through the same mirror as the eBPF maps, and
+// fills a VPP that has (re)started from it.
+func TestMPLSFwdVPP(t *testing.T) {
+	d, f, _ := vppRig(t)
+	fw, log, _, dp := newFwdRig(t)
+	mk := func(p *mplsAccelPlan) (mplsAccel, error) { return newVPPMPLS(p, d) }
+	plan := &mplsAccelPlan{VPP: true, Entries: mplsDefaultEntries, Ifaces: []mplsIfPlan{{Iface: "eth1", Backend: "vpp", VPPName: "eth1"}}}
+	fw.configure(mplsBackendVPP, plan)
+	if st := fw.Status(false); st.Active || !strings.Contains(st.Reason, "VPP is not running") {
+		t.Errorf("without VPP: %+v", st)
+	}
+	_ = dp.Replace(100, []lfibPath{{NextHop: netip.MustParseAddr("10.1.0.2"), Ifindex: 5, Out: []uint32{200}}})
+	_ = dp.Replace(101, []lfibPath{{NextHop: netip.MustParseAddr("10.9.0.2"), Ifindex: 9, Out: []uint32{201}}})
+	_ = fw.popToVRF(1000, 9, 1001, "red", true)
+	if !slices.Contains(log.ops, "kernel set 100") {
+		t.Errorf("kernel not programmed: %q", log.ops)
+	}
+	if err := d.connect(f); err != nil {
+		t.Fatal(err)
+	}
+	fw.setVPP(mk)
+	if !f.mplsOn[1] {
+		t.Error("MPLS not enabled on eth1")
+	}
+	if r := f.mpls["100/true"]; r == nil || r.Paths[0].SwIfIndex != 1 || !slices.Equal(r.Paths[0].Labels, []uint32{200}) {
+		t.Errorf("label 100 eos %+v", r)
+	}
+	if f.mpls["100/false"] == nil {
+		t.Error("label 100 non-eos missing")
+	}
+	if r := f.mpls["1000/true"]; r == nil || r.Paths[0].SwIfIndex != vppNoIf || r.Paths[0].TableID != 1001 || r.EOSProto != vppNHIP4 {
+		t.Errorf("VPN label %+v", r)
+	}
+	st := fw.Status(true)
+	if !st.Active || st.Entries != 2 || st.Ineligible != 1 {
+		t.Errorf("status %+v", st)
+	}
+	// a change replaces in place: no delete first
+	f.take()
+	_ = dp.Replace(100, []lfibPath{{NextHop: netip.MustParseAddr("10.1.0.2"), Ifindex: 5, Out: []uint32{202}}})
+	if got := f.take(); !reflect.DeepEqual(got, []string{"mpls add 100 eos=true", "mpls add 100 eos=false"}) {
+		t.Errorf("replace %q", got)
+	}
+	// VPP reports an error: the label is taken out, not left half-written
+	f.fail["mpls add 100 eos=false"] = vppErrno(-68)
+	_ = dp.Replace(100, []lfibPath{{NextHop: netip.MustParseAddr("10.1.0.2"), Ifindex: 5, Out: []uint32{203}}})
+	if f.mpls["100/true"] != nil {
+		t.Error("half-written label left in VPP")
+	}
+	delete(f.fail, "mpls add 100 eos=false")
+	// a VPP restart: the new one is programmed from the mirror
+	g := newFakeVPP(f.pairs...)
+	if err := d.connect(g); err != nil {
+		t.Fatal(err)
+	}
+	fw.setVPP(mk)
+	if g.mpls["1000/true"] == nil || !g.mplsOn[1] {
+		t.Errorf("refill: %v", slices.Collect(maps.Keys(g.mpls)))
+	}
+	_ = dp.Delete(1000)
+	_ = fw.popToVRF(1000, 9, 1001, "red", false)
+	if g.mpls["1000/true"] != nil {
+		t.Error("VPN label not deleted")
+	}
+}

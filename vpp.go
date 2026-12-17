@@ -1,0 +1,496 @@
+package main
+
+// Running VPP for "dataplane vpp" (vpp_config.go): the router writes VPP's
+// startup files, runs VPP as a supervised child process, waits until every
+// port's TAP mirror exists, and puts back what the kernel lost when a VPP that
+// exited is started again (addresses, routes, labels). See docs/vpp.md.
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"maps"
+	"net"
+	"net/http"
+	"net/netip"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+)
+
+var (
+	vppRunDir       = "/run/bgprouter/vpp"
+	vppStartTimeout = 90 * time.Second
+	vppPCIRoot      = "/sys/bus/pci"
+)
+
+// vppShow are the VPP commands "show dataplane vpp WORD" passes through.
+var vppShow = map[string]string{
+	"interfaces": "show interface",
+	"hardware":   "show hardware-interfaces",
+	"lcp":        "show lcp",
+	"errors":     "show errors",
+	"mpls":       "show mpls fib",
+	"ip":         "show ip fib summary",
+	"ipv6":       "show ip6 fib summary",
+	"runtime":    "show runtime",
+	"version":    "show version",
+}
+
+type VPPStatus struct {
+	Running   bool            `json:"running"`
+	PID       int             `json:"pid,omitempty"`
+	Version   string          `json:"version,omitempty"`
+	Starts    int             `json:"starts"`
+	Since     string          `json:"since,omitempty"`
+	LastError string          `json:"last_error,omitempty"`
+	Startup   string          `json:"startup_conf"`
+	CLISocket string          `json:"cli_socket"`
+	Ports     []VPPPortStatus `json:"ports"`
+	FIB       *VPPFIBStatus   `json:"fib,omitempty"`
+}
+
+type VPPPortStatus struct {
+	Name    string `json:"name"`
+	Driver  string `json:"driver"`
+	Device  string `json:"device"`
+	VPPName string `json:"vpp_interface"`
+	Mirror  bool   `json:"mirror"`          // the TAP exists in Linux
+	Kernel  string `json:"kernel_driver"`   // a DPDK NIC's driver before VPP took it
+	Table   uint32 `json:"table,omitempty"` // its VRF's table
+	Error   string `json:"error,omitempty"`
+	LinkUp  bool   `json:"link_up"`           // the mirror's state
+	Ifindex int    `json:"ifindex,omitempty"` // the mirror's
+}
+
+type vppRuntime struct {
+	cfg    *VPPConfig
+	paths  vppPaths
+	vppBin string
+	ctlBin string
+	exec   func(args ...string) ([]byte, error)
+	// mirror reports whether a port's TAP exists in Linux
+	mirror func(name string) bool
+	// ready runs every time VPP is up with its ports; n counts the starts. An
+	// error counts as a failed start.
+	ready func(n int) error
+	// down runs when VPP has exited
+	down func()
+	// startErr receives the error of a first start that failed
+	startErr chan error
+
+	mu      sync.Mutex
+	pid     int
+	starts  int
+	since   time.Time
+	lastErr string
+	version string
+	drivers map[string]string // PCI address -> kernel driver it had
+	ok      bool              // it has been up once
+}
+
+func newVPPRuntime(cfg *VPPConfig) *vppRuntime {
+	return &vppRuntime{cfg: cfg, paths: newVPPPaths(vppRunDir), exec: execRunner,
+		mirror:   func(name string) bool { _, err := net.InterfaceByName(name); return err == nil },
+		startErr: make(chan error, 1), drivers: map[string]string{}}
+}
+
+// cli runs one VPP command through vppctl.
+func (v *vppRuntime) cli(cmd string) (string, error) {
+	out, err := v.exec(append([]string{v.ctlBin, "-s", v.paths.CLI}, strings.Fields(cmd)...)...)
+	return string(out), err
+}
+
+// prepare finds VPP, writes its files and readies the devices.
+func (v *vppRuntime) prepare() error {
+	var err error
+	if v.vppBin, err = exec.LookPath("vpp"); err != nil {
+		return fmt.Errorf("vpp is not installed: %w", err)
+	}
+	if v.ctlBin, err = exec.LookPath("vppctl"); err != nil {
+		return fmt.Errorf("vppctl is not installed: %w", err)
+	}
+	if err := os.MkdirAll(v.paths.Dir, 0o750); err != nil {
+		return err
+	}
+	if err := os.WriteFile(v.paths.Conf, []byte(vppStartupConf(v.cfg, v.paths)), 0o640); err != nil {
+		return err
+	}
+	// a VPP left from an earlier run holds the NICs, the mirror names and the
+	// sockets: it is stopped, and this one starts clean
+	if err := vppKillStale(v.paths.PID); err != nil {
+		return err
+	}
+	if err := os.WriteFile(v.paths.Setup, []byte(vppSetup(v.cfg)), 0o640); err != nil {
+		return err
+	}
+	if v.cfg.Hugepages > 0 {
+		if err := writeSysctl("vm/nr_hugepages", strconv.Itoa(v.cfg.Hugepages)); err != nil {
+			slog.Warn("vpp: cannot reserve huge pages", "proto", "vpp", "err", err)
+		}
+	}
+	if v.cfg.dpdk() {
+		_, _ = v.exec("modprobe", "vfio-pci")
+	}
+	for _, p := range v.cfg.Ports {
+		switch {
+		case p.PCI != "":
+			v.drivers[p.PCI] = pciDriver(p.PCI)
+			// DPDK skips a NIC whose kernel interface is up
+			if dev := pciNetdev(p.PCI); dev != "" {
+				_, _ = v.exec("ip", "link", "set", "dev", dev, "down")
+			}
+		default:
+			// AF_PACKET reads only a device that is up
+			if out, err := v.exec("ip", "link", "set", "dev", p.AFPacket, "up"); err != nil {
+				return fmt.Errorf("dataplane vpp port %s: af-packet device %s: %s", p.Name, p.AFPacket, strings.TrimSpace(string(out)))
+			}
+		}
+	}
+	return nil
+}
+
+// run is one life of the VPP process, under the supervisor: it returns when VPP
+// exits, and the supervisor starts it again.
+func (v *vppRuntime) run(ctx context.Context) error {
+	logf, err := os.OpenFile(filepath.Join(v.paths.Dir, "vpp.out"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o640)
+	if err != nil {
+		return err
+	}
+	defer logf.Close()
+	cmd := exec.CommandContext(ctx, v.vppBin, "-c", v.paths.Conf)
+	cmd.Stdout, cmd.Stderr = logf, logf
+	cmd.SysProcAttr = vppProcAttr()
+	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
+	cmd.WaitDelay = 10 * time.Second
+	if err := cmd.Start(); err != nil {
+		return v.failed(fmt.Errorf("start vpp: %w", err))
+	}
+	_ = os.WriteFile(v.paths.PID, []byte(strconv.Itoa(cmd.Process.Pid)), 0o640)
+	defer os.Remove(v.paths.PID)
+	exited := make(chan error, 1)
+	go func() { exited <- cmd.Wait() }()
+	if v.down != nil {
+		defer v.down()
+	}
+	deadline := time.NewTimer(vppStartTimeout)
+	defer deadline.Stop()
+	tick := time.NewTicker(250 * time.Millisecond)
+	defer tick.Stop()
+	for !v.up() {
+		select {
+		case err := <-exited:
+			return v.failed(fmt.Errorf("vpp exited while starting (%v): see %s and %s/vpp.out", err, v.paths.Log, v.paths.Dir))
+		case <-deadline.C:
+			_ = cmd.Process.Kill()
+			<-exited
+			return v.failed(fmt.Errorf("vpp did not bring up its ports within %s: missing %s (see %s)", vppStartTimeout, strings.Join(v.missing(), ", "), v.paths.Log))
+		case <-ctx.Done():
+			<-exited
+			return nil
+		case <-tick.C:
+		}
+	}
+	ver, _ := v.cli("show version")
+	v.mu.Lock()
+	v.pid, v.since, v.lastErr, v.version = cmd.Process.Pid, time.Now(), "", strings.TrimSpace(ver)
+	v.starts++
+	n := v.starts
+	v.mu.Unlock()
+	slog.Info("vpp running", "proto", "vpp", "pid", cmd.Process.Pid, "start", n, "ports", len(v.cfg.Ports))
+	if v.ready != nil {
+		if err := v.ready(n); err != nil {
+			_ = cmd.Process.Kill()
+			<-exited
+			v.mu.Lock()
+			v.pid = 0
+			v.mu.Unlock()
+			return v.failed(fmt.Errorf("vpp api: %w", err))
+		}
+	}
+	v.mu.Lock()
+	v.ok = true
+	v.mu.Unlock()
+	err = <-exited
+	v.mu.Lock()
+	v.pid = 0
+	v.mu.Unlock()
+	if ctx.Err() != nil {
+		return nil
+	}
+	return v.failed(fmt.Errorf("vpp exited: %v", err))
+}
+
+func (v *vppRuntime) failed(err error) error {
+	v.mu.Lock()
+	v.lastErr = err.Error()
+	first := !v.ok
+	v.mu.Unlock()
+	if first {
+		select {
+		case v.startErr <- err:
+		default:
+		}
+	}
+	return err
+}
+
+// up: VPP answers and every port's mirror exists.
+func (v *vppRuntime) up() bool {
+	if _, err := os.Stat(v.paths.CLI); err != nil {
+		return false
+	}
+	if out, err := v.cli("show version"); err != nil || !strings.Contains(out, "vpp") {
+		return false
+	}
+	return len(v.missing()) == 0
+}
+
+func (v *vppRuntime) missing() []string {
+	var out []string
+	for _, p := range v.cfg.Ports {
+		if !v.mirror(p.Name) {
+			out = append(out, p.Name)
+		}
+	}
+	return out
+}
+
+// restoreNICs gives the DPDK NICs back to the kernel drivers they had, so that
+// removing the dataplane brings the interfaces back without a reboot.
+func (v *vppRuntime) restoreNICs() {
+	for pci, drv := range v.drivers {
+		if drv == "" || drv == "vfio-pci" || drv == "uio_pci_generic" || drv == "igb_uio" {
+			continue
+		}
+		dev := filepath.Join(vppPCIRoot, "devices", pci)
+		if cur := pciDriver(pci); cur != "" && cur != drv {
+			_ = os.WriteFile(filepath.Join(dev, "driver", "unbind"), []byte(pci), 0o200)
+		}
+		_ = os.WriteFile(filepath.Join(dev, "driver_override"), []byte("\n"), 0o200)
+		if err := os.WriteFile(filepath.Join(vppPCIRoot, "drivers_probe"), []byte(pci), 0o200); err != nil {
+			slog.Warn("vpp: cannot give the NIC back to the kernel", "proto", "vpp", "pci", pci, "driver", drv, "err", err)
+		}
+	}
+}
+
+func pciDriver(pci string) string {
+	l, err := os.Readlink(filepath.Join(vppPCIRoot, "devices", pci, "driver"))
+	if err != nil {
+		return ""
+	}
+	return filepath.Base(l)
+}
+
+func pciNetdev(pci string) string {
+	ents, err := os.ReadDir(filepath.Join(vppPCIRoot, "devices", pci, "net"))
+	if err != nil || len(ents) == 0 {
+		return ""
+	}
+	return ents[0].Name()
+}
+
+func (v *vppRuntime) Status() VPPStatus {
+	v.mu.Lock()
+	st := VPPStatus{Running: v.pid != 0, PID: v.pid, Version: v.version, Starts: v.starts, LastError: v.lastErr,
+		Startup: v.paths.Conf, CLISocket: v.paths.CLI}
+	if !v.since.IsZero() && v.pid != 0 {
+		st.Since = v.since.UTC().Format(time.RFC3339)
+	}
+	drivers := maps.Clone(v.drivers)
+	v.mu.Unlock()
+	for _, p := range v.cfg.Ports {
+		ps := VPPPortStatus{Name: p.Name, Driver: p.driver(), Device: p.PCI, VPPName: p.vppName()}
+		if p.AFPacket != "" {
+			ps.Device = p.AFPacket
+		}
+		ps.Kernel = drivers[p.PCI]
+		if ifi, err := net.InterfaceByName(p.Name); err == nil {
+			ps.Mirror, ps.Ifindex, ps.LinkUp = true, ifi.Index, ifi.Flags&net.FlagUp != 0
+		} else if st.Running {
+			ps.Error = "no TAP mirror in Linux"
+		}
+		st.Ports = append(st.Ports, ps)
+	}
+	return st
+}
+
+// ---------------------------------------------------------------- the unit
+
+// startVPPUnit runs VPP, waits until its ports are mirrored into Linux, and
+// connects to its API, which brings VPP's interfaces and FIB in line with the
+// router (vpp_fib.go). The units after it then find the interfaces.
+func (r *Router) startVPPUnit(c *Config) error {
+	rt := newVPPRuntime(c.VPP)
+	if err := rt.prepare(); err != nil {
+		return r.optional("vpp", fmt.Errorf("dataplane vpp: %w", err))
+	}
+	var names []string
+	for _, p := range c.VPP.Ports {
+		names = append(names, p.Name)
+	}
+	// stops run last-added first: the NICs go back to the kernel after VPP exited
+	r.onStop("vpp", func() { r.vppdp.configure(nil) })
+	r.onStop("vpp", rt.restoreNICs)
+	r.vppdp.configure(names)
+	r.syncVPPIfaces(c)
+	firstUp := make(chan struct{}, 1)
+	mk := func(p *mplsAccelPlan) (mplsAccel, error) { return newVPPMPLS(p, r.vppdp) }
+	rt.ready = func(n int) error {
+		api, err := dialVPPAPI(rt.paths.API)
+		if err != nil {
+			return err
+		}
+		if err := r.vppdp.connect(api); err != nil {
+			return err
+		}
+		if n == 1 {
+			firstUp <- struct{}{}
+			return nil
+		}
+		// VPP came back: its mirrors are new devices, empty of what the router
+		// had put on them
+		go r.afterVPPRestart(rt, mk)
+		return nil
+	}
+	rt.down = func() {
+		r.vppdp.disconnect()
+		r.mfwd.setVPP(nil)
+	}
+	r.launch("vpp", "vpp", rt.run)
+	select {
+	case <-firstUp:
+	case err := <-rt.startErr:
+		r.stopUnit("vpp")
+		return r.optional("vpp", fmt.Errorf("dataplane vpp: %w", err))
+	case <-r.ctx.Done():
+		return r.ctx.Err()
+	}
+	r.vpp.Store(rt)
+	r.mfwd.setVPP(mk)
+	r.onStop("vpp", func() { r.mfwd.setVPP(nil); r.vpp.CompareAndSwap(rt, nil) })
+	if r.live {
+		// VPP started by a change: the kernel dropped the routes through the old
+		// mirrors (or VPP is new, and has none yet); "interfaces" puts them back
+		// after the addresses, and the tee gives them to VPP
+		r.st.reinstall = true
+	}
+	return nil
+}
+
+// syncVPPIfaces gives the ports their VRF tables, addresses and MTUs in VPP.
+func (r *Router) syncVPPIfaces(c *Config) {
+	if c.VPP == nil || r.vppdp == nil {
+		return
+	}
+	mtus := c.kernelMTUs()
+	ifs := map[string]vppIfWant{}
+	for _, p := range c.VPP.Ports {
+		ifs[p.Name] = vppIfWant{MTU: mtus[p.Name]}
+	}
+	for _, ic := range c.Interfaces {
+		w, ok := ifs[ic.Name]
+		if !ok {
+			continue
+		}
+		if ic.VRF != "" {
+			w.Table = r.vrfTable(c, ic.VRF)
+		}
+		for _, a := range ic.Addresses {
+			if p, err := netip.ParsePrefix(a); err == nil {
+				w.Addrs = append(w.Addrs, p)
+			}
+		}
+		ifs[ic.Name] = w
+	}
+	r.vppdp.setIfaces(ifs)
+}
+
+// vrfTable is the kernel table of a VRF in c.
+func (r *Router) vrfTable(c *Config, vrf string) uint32 {
+	i := slices.IndexFunc(c.VRFs, func(v VRFConfig) bool { return v.Name == vrf })
+	if i < 0 {
+		return 0
+	}
+	return c.VRFs[i].tableID(r.st.slot(vrf, i))
+}
+
+// afterVPPRestart puts back what the kernel dropped with the old mirrors: VLAN
+// subinterfaces, addresses and VRF membership, MTUs, routes, and VPP's labels.
+func (r *Router) afterVPPRestart(rt *vppRuntime, mk func(*mplsAccelPlan) (mplsAccel, error)) {
+	r.stateMu.Lock()
+	defer r.stateMu.Unlock()
+	if r.vpp.Load() != rt {
+		return // stopped meanwhile
+	}
+	c := canonicalConfig(r.config())
+	slog.Warn("vpp restarted: restoring interfaces, routes and labels", "proto", "vpp")
+	if err := applyL2(c); err != nil {
+		slog.Warn("vpp restart: layer 2", "proto", "vpp", "err", err)
+	}
+	r.st.reinstall = true
+	if err := r.applyIfaces(c); err != nil {
+		slog.Warn("vpp restart: interfaces", "proto", "vpp", "err", err)
+	}
+	kernelMTU.apply(c.kernelMTUs(), c.selfManaged())
+	r.mfwd.setVPP(mk)
+}
+
+func (r *Router) handleVPP(w http.ResponseWriter, req *http.Request) {
+	js := func(w http.ResponseWriter, v any) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(v)
+	}
+	rt := r.vpp.Load()
+	if rt == nil {
+		if r.config().VPP == nil {
+			http.Error(w, "dataplane vpp not configured", 404)
+		} else {
+			http.Error(w, "vpp is not running: see show logging", 503)
+		}
+		return
+	}
+	what := req.URL.Query().Get("show")
+	switch what {
+	case "":
+		st := rt.Status()
+		fib := r.vppdp.Status()
+		st.FIB = &fib
+		for i := range st.Ports {
+			st.Ports[i].Table = r.vppdp.table(st.Ports[i].Name)
+		}
+		js(w, st)
+		return
+	case "fib":
+		r.vppdp.sync()
+		js(w, r.vppdp.Status())
+		return
+	}
+	cmd, ok := vppShow[what]
+	if !ok {
+		http.Error(w, "unknown vpp show: use one of "+strings.Join(slices.Sorted(maps.Keys(vppShow)), ", "), 400)
+		return
+	}
+	out, err := rt.cli(cmd)
+	if err != nil {
+		http.Error(w, errors.Join(err, errors.New(strings.TrimSpace(out))).Error(), 502)
+		return
+	}
+	js(w, map[string]string{"command": cmd, "output": out})
+}
+
+// vppTee puts a VPP tee in front of a VRF's kernel table.
+func (r *Router) vppTee(inner FIB, table uint32) FIB {
+	if r.vppdp == nil {
+		return inner
+	}
+	return &vppTeeFIB{inner: inner, dp: r.vppdp, table: table}
+}

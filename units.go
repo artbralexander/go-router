@@ -29,6 +29,9 @@ type unitState struct {
 	prevDHCP  *DHCPServer // leases survive a restart of the DHCP server
 	pppoe     map[string][]*pppoeWorker
 	pd        map[string]func() // the last delegated prefix per interface, to replay
+	// reinstall: VPP's mirrors were recreated, and the kernel dropped every route
+	// through them; the next applyIfaces programs all routes again
+	reinstall bool
 }
 
 func newUnitState() *unitState {
@@ -156,7 +159,21 @@ func (r *Router) units(old, target *Config) []*unit {
 			return nil
 		}})
 
-	same(&unit{name: "layer2", class: classResource,
+	// VPP forwards for its ports, which Linux sees as TAP mirrors: it starts
+	// before everything that configures interfaces, and a restart of it (any
+	// change to "dataplane vpp") rebuilds the mirrors, so those units follow it.
+	// Port tables, addresses and MTUs are set in VPP live by "interfaces" and
+	// "mtu" (syncVPPIfaces).
+	add(&unit{name: "vpp", class: classProtocol,
+		spec: func(c *Config) any {
+			if c.VPP == nil {
+				return nil
+			}
+			return c.VPP
+		},
+		start: r.startVPPUnit})
+
+	same(&unit{name: "layer2", class: classResource, deps: []string{"vpp"},
 		spec: func(c *Config) any {
 			ics := slices.Clone(c.Interfaces)
 			for i := range ics {
@@ -311,11 +328,11 @@ func (r *Router) units(old, target *Config) []*unit {
 	same(wireguardUnit)
 	tunnels = append(tunnels, "wireguard")
 
-	same(&unit{name: "interfaces", class: classResource, resync: true, deps: append(slices.Clone(vrfDevices), tunnels...),
+	same(&unit{name: "interfaces", class: classResource, resync: true, deps: append(append(slices.Clone(vrfDevices), tunnels...), "vpp"),
 		spec:  func(c *Config) any { return struct{ I map[string]appliedIface }{r.wantIfaces(c)} },
 		start: r.applyIfaces})
 
-	same(&unit{name: "mtu", class: classResource, resync: true, deps: tunnels,
+	same(&unit{name: "mtu", class: classResource, resync: true, deps: append(slices.Clone(tunnels), "vpp"),
 		spec: func(c *Config) any {
 			return struct {
 				M map[string]int
@@ -329,6 +346,7 @@ func (r *Router) units(old, target *Config) []*unit {
 			r.stopUnit("mtu")
 			mtus, own := c.kernelMTUs(), c.selfManaged()
 			kernelMTU.apply(mtus, own)
+			r.syncVPPIfaces(c)
 			if len(mtus) > 0 {
 				r.launch("mtu", "mtu", func(ctx context.Context) error { kernelMTU.watch(ctx, mtus, own); return nil })
 			}
@@ -421,7 +439,7 @@ func (r *Router) units(old, target *Config) []*unit {
 
 	// The MPLS forwarding backend: attaches the eBPF fast path and fills its maps
 	// from the label table. Updated in place; LDP and the VRFs never restart for it.
-	add(&unit{name: "mpls-forwarding", class: classResource,
+	add(&unit{name: "mpls-forwarding", class: classResource, deps: []string{"vpp"},
 		spec: func(c *Config) any {
 			if c.MPLS == nil {
 				return nil

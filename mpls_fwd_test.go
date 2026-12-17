@@ -84,7 +84,7 @@ func TestMPLSForwardingPlan(t *testing.T) {
 		t.Errorf("linux backend planned %+v", p)
 	}
 	p := planMPLSAccel(cfg(mplsFwdIOS))
-	want := []mplsIfPlan{{"eth1", "hybrid", "native"}, {"eth3", "ebpf-tc", "native"}}
+	want := []mplsIfPlan{{Iface: "eth1", Backend: "hybrid", XDPMode: "native"}, {Iface: "eth3", Backend: "ebpf-tc", XDPMode: "native"}}
 	if p == nil || !reflect.DeepEqual(p.Ifaces, want) || !p.VRFPop || !p.PropagateTTL || p.Entries != 65536 {
 		t.Fatalf("plan %+v", p)
 	}
@@ -97,7 +97,7 @@ func TestMPLSForwardingPlan(t *testing.T) {
 	// interface: hybrid falls back to tc, ebpf-xdp to the kernel
 	fw := "interface eth1\n mpls ip\n firewall acceleration xdp\ninterface eth2\n mpls ip\n firewall acceleration xdp\n mpls forwarding backend ebpf-xdp\n!\nfirewall\n acceleration xdp\n"
 	p = planMPLSAccel(cfg("mpls forwarding backend hybrid\nno mpls ip propagate-ttl\n" + fw))
-	if p == nil || p.VRFPop || p.PropagateTTL || !reflect.DeepEqual(p.Ifaces, []mplsIfPlan{{"eth1", "ebpf-tc", "auto"}}) || len(p.Excluded) != 2 {
+	if p == nil || p.VRFPop || p.PropagateTTL || !reflect.DeepEqual(p.Ifaces, []mplsIfPlan{{Iface: "eth1", Backend: "ebpf-tc", XDPMode: "auto"}}) || len(p.Excluded) != 2 {
 		t.Fatalf("firewall plan %+v", p)
 	}
 }
@@ -193,7 +193,7 @@ func newFwdRig(t *testing.T) (*mplsFwd, *fwdLog, *[]*fakeAccel, mplsDataplane) {
 }
 
 func testPlan(entries int) *mplsAccelPlan {
-	return &mplsAccelPlan{Ifaces: []mplsIfPlan{{"eth1", "ebpf-xdp", "auto"}}, Entries: entries, VRFPop: true, PropagateTTL: true}
+	return &mplsAccelPlan{Ifaces: []mplsIfPlan{{Iface: "eth1", Backend: "ebpf-xdp", XDPMode: "auto"}}, Entries: entries, VRFPop: true, PropagateTTL: true}
 }
 
 func TestMPLSFwdOrdering(t *testing.T) {
@@ -205,8 +205,8 @@ func TestMPLSFwdOrdering(t *testing.T) {
 	if err := dp.Delete(100); err != nil {
 		t.Fatal(err)
 	}
-	_ = f.popToVRF(1000, 9, "red", true)
-	_ = f.popToVRF(1000, 9, "red", false)
+	_ = f.popToVRF(1000, 9, 1001, "red", true)
+	_ = f.popToVRF(1000, 9, 1001, "red", false)
 	// the kernel learns first and forgets last: a punted packet always finds an
 	// entry at least as new as the one the fast path used
 	want := []string{"kernel set 100", "map set 100", "map del 100", "kernel del 100", "kernel vrf 1000 true", "map set 1000", "map del 1000", "kernel vrf 1000 false"}
@@ -223,7 +223,7 @@ func TestMPLSFwdBackendSwitch(t *testing.T) {
 	// entries programmed while the backend is linux reach only the kernel
 	_ = dp.Replace(100, []lfibPath{lpath("10.1.1.2", 2, 200)})
 	_ = dp.Replace(101, []lfibPath{lpath("fe80::1", 2, 200)}) // the fast path cannot take it
-	_ = f.popToVRF(1000, 9, "red", true)
+	_ = f.popToVRF(1000, 9, 1001, "red", true)
 	if len(*made) != 0 {
 		t.Fatal("fast path started for linux")
 	}

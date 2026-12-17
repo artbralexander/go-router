@@ -21,6 +21,7 @@ and FRR-style `show` output. A Docker lab checks it against FRR.
 | [docs/wg-mesh-overnight.md](docs/wg-mesh-overnight.md) | Report on the site cache, direct peering, key rotation, observability and shared-secret work: what passed, what failed, decisions to review |
 | [docs/mpls.md](docs/mpls.md) | MPLS forwarding and LDP: what gets a label, push/swap/pop, the VM lab against FRR |
 | [docs/mpls-ebpf.md](docs/mpls-ebpf.md) | Experimental eBPF MPLS fast path (tc, XDP, hybrid): design, fallback rules, commands |
+| [docs/vpp.md](docs/vpp.md) | Experimental VPP/DPDK dataplane: bgprouter programs VPP over its binary API; design, configuration, MPLS, limits, the lab |
 | [docs/mpls-ebpf-bench.md](docs/mpls-ebpf-bench.md) | Measured comparison of the MPLS forwarding backends, and what we recommend |
 | [docs/evpn.md](docs/evpn.md) | Layer-2 EVPN/VXLAN |
 | [docs/home-router.md](docs/home-router.md) | WAN, PPPoE, DHCP, router advertisements, DNS, firewall and NAT |

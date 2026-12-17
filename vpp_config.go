@@ -1,0 +1,434 @@
+package main
+
+// The VPP dataplane ("dataplane vpp"): FD.io VPP forwards for the ports listed
+// here, taking the NICs away from the kernel with DPDK (or reading them through
+// AF_PACKET, for labs). VPP's linux-cp plugin gives each port a TAP mirror in
+// Linux under the port's name, so the rest of the router (addresses, the IGPs,
+// BGP, LDP, the services) keeps working on a kernel interface of that name; the
+// linux-nl plugin copies the kernel's addresses, neighbours and routes into
+// VPP's FIB. Labels are programmed into VPP by the MPLS backend "vpp"
+// (vpp_mpls.go). This file is the model, its validation and the two files VPP
+// starts from; vpp.go runs it. See docs/vpp.md.
+
+import (
+	"fmt"
+	"regexp"
+	"slices"
+	"strings"
+)
+
+type VPPConfig struct {
+	Ports []VPPPort `json:"ports"`
+	// MainCore and Workers are VPP's "cpu" section: the core of the main thread
+	// (VPP's default when nil) and the number of worker threads (none by default:
+	// the main thread forwards).
+	MainCore *int `json:"main_core,omitempty"`
+	Workers  int  `json:"workers,omitempty"`
+	// Buffers per NUMA node (VPP's default when 0).
+	Buffers int `json:"buffers,omitempty"`
+	// Hugepages is the number of 2 MiB pages the router reserves before VPP
+	// starts (vm.nr_hugepages), when DPDK ports need them; 0 leaves the system's
+	// setting alone.
+	Hugepages int `json:"hugepages,omitempty"`
+}
+
+// VPPPort is one interface VPP forwards for. Name is the Linux name of its TAP
+// mirror, the name the rest of the configuration uses.
+type VPPPort struct {
+	Name string `json:"name"`
+	// PCI hands a NIC to DPDK (0000:00:08.0); the VPP interface takes Name too.
+	PCI      string `json:"pci,omitempty"`
+	RxQueues int    `json:"rx_queues,omitempty"`
+	// AFPacket reads a kernel device through AF_PACKET instead (VPP interface
+	// host-<device>); it must not be Name, which the mirror takes.
+	AFPacket string `json:"af_packet,omitempty"`
+}
+
+const (
+	vppDriverDPDK     = "dpdk"
+	vppDriverAFPacket = "af-packet"
+)
+
+func (p VPPPort) driver() string {
+	if p.PCI != "" {
+		return vppDriverDPDK
+	}
+	return vppDriverAFPacket
+}
+
+// vppName is the port's interface name inside VPP.
+func (p VPPPort) vppName() string {
+	if p.PCI != "" {
+		return p.Name
+	}
+	return "host-" + p.AFPacket
+}
+
+func (v *VPPConfig) port(name string) (VPPPort, bool) {
+	if v == nil {
+		return VPPPort{}, false
+	}
+	i := slices.IndexFunc(v.Ports, func(p VPPPort) bool { return p.Name == name })
+	if i < 0 {
+		return VPPPort{}, false
+	}
+	return v.Ports[i], true
+}
+
+func (v *VPPConfig) dpdk() bool {
+	return v != nil && slices.ContainsFunc(v.Ports, func(p VPPPort) bool { return p.PCI != "" })
+}
+
+var pciAddrRE = regexp.MustCompile(`^[0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]$`)
+
+func (v *VPPConfig) validate() error {
+	if len(v.Ports) == 0 {
+		return fmt.Errorf("dataplane vpp: configure at least one port")
+	}
+	names, devs := map[string]bool{}, map[string]bool{}
+	for _, p := range v.Ports {
+		if err := validIfname(p.Name); err != nil {
+			return fmt.Errorf("dataplane vpp port: %w", err)
+		}
+		if names[p.Name] {
+			return fmt.Errorf("dataplane vpp port %s is listed twice", p.Name)
+		}
+		names[p.Name] = true
+		switch {
+		case (p.PCI == "") == (p.AFPacket == ""):
+			return fmt.Errorf("dataplane vpp port %s: give either a PCI address (dpdk) or a device (af-packet)", p.Name)
+		case p.PCI != "" && !pciAddrRE.MatchString(p.PCI):
+			return fmt.Errorf("dataplane vpp port %s: bad PCI address %q (want 0000:00:08.0)", p.Name, p.PCI)
+		case p.RxQueues < 0 || p.RxQueues > 64:
+			return fmt.Errorf("dataplane vpp port %s: rx-queues must be 1-64", p.Name)
+		case p.RxQueues != 0 && p.PCI == "":
+			return fmt.Errorf("dataplane vpp port %s: rx-queues needs a dpdk port", p.Name)
+		}
+		dev := p.PCI
+		if p.AFPacket != "" {
+			if err := validIfname(p.AFPacket); err != nil {
+				return fmt.Errorf("dataplane vpp port %s: %w", p.Name, err)
+			}
+			if p.AFPacket == p.Name {
+				return fmt.Errorf("dataplane vpp port %s: the af-packet device must have another name: the TAP mirror takes %s", p.Name, p.Name)
+			}
+			dev = p.AFPacket
+		}
+		if devs[dev] {
+			return fmt.Errorf("dataplane vpp: %s is used by two ports", dev)
+		}
+		devs[dev] = true
+	}
+	for _, p := range v.Ports {
+		if names[p.AFPacket] {
+			return fmt.Errorf("dataplane vpp port %s: af-packet device %s is another port's mirror", p.Name, p.AFPacket)
+		}
+	}
+	switch {
+	case v.MainCore != nil && (*v.MainCore < 0 || *v.MainCore > 1023):
+		return fmt.Errorf("dataplane vpp cpu main-core must be 0-1023")
+	case v.Workers < 0 || v.Workers > 64:
+		return fmt.Errorf("dataplane vpp cpu workers must be 0-64")
+	case v.Buffers != 0 && (v.Buffers < 4096 || v.Buffers > 4194304):
+		return fmt.Errorf("dataplane vpp buffers must be 4096-4194304")
+	case v.Hugepages < 0 || v.Hugepages > 1048576:
+		return fmt.Errorf("dataplane vpp hugepages must be 0-1048576")
+	}
+	return nil
+}
+
+// validateVPP checks what the rest of the configuration asks of VPP's ports.
+func (c *Config) validateVPP() error {
+	v := c.VPP
+	if m := c.MPLS; m != nil {
+		uses := map[string]bool{}
+		for _, name := range m.Interfaces {
+			b := m.ifBackend(name)
+			if _, inVPP := v.port(name); b == mplsBackendVPP && !inVPP {
+				b = mplsBackendLinux // the global "vpp" leaves the kernel's interfaces to it
+			}
+			uses[b] = true
+		}
+		if m.backend() == mplsBackendVPP || uses[mplsBackendVPP] {
+			if v == nil {
+				return fmt.Errorf("mpls forwarding backend vpp needs dataplane vpp")
+			}
+			if uses[mplsBackendTC] || uses[mplsBackendXDP] || uses[mplsBackendHybrid] {
+				return fmt.Errorf("mpls forwarding backend vpp cannot be combined with the eBPF backends")
+			}
+		}
+	}
+	if v == nil {
+		return nil
+	}
+	if err := v.validate(); err != nil {
+		return err
+	}
+	for _, ic := range c.Interfaces {
+		if m := subIfaceRE.FindStringSubmatch(ic.Name); m != nil {
+			if _, ok := v.port(m[1]); ok {
+				return fmt.Errorf("interface %s: VLAN subinterfaces of dataplane vpp ports are not supported", ic.Name)
+			}
+		}
+		if _, ok := v.port(ic.Name); !ok {
+			continue
+		}
+		switch {
+		case ic.GRE != nil, ic.WireGuard != nil, loopbackRE.MatchString(ic.Name):
+			return fmt.Errorf("dataplane vpp port %s must be an Ethernet interface", ic.Name)
+		}
+	}
+	// VPP would need its own VXLAN tunnels, bridge domains and L2 FIB, which the
+	// router does not program: refuse rather than forward nothing
+	switch {
+	case c.EVPN != nil:
+		return fmt.Errorf("dataplane vpp: EVPN is not supported with the VPP dataplane")
+	case c.WGMesh != nil:
+		return fmt.Errorf("dataplane vpp: the WireGuard mesh is not supported with the VPP dataplane")
+	}
+	for _, vc := range c.VRFs {
+		if vc.VNI != 0 {
+			return fmt.Errorf("dataplane vpp: vrf %s: an L3VNI (EVPN type-5) is not supported with the VPP dataplane", vc.Name)
+		}
+	}
+	if why := vppFirewallConflict(c.Firewall); why != "" {
+		return fmt.Errorf("dataplane vpp: VPP forwards without the kernel's netfilter, so %s would not apply: remove it or the VPP dataplane", why)
+	}
+	if m := c.MPLS; m != nil {
+		for _, name := range m.Interfaces {
+			b := m.ifBackend(name)
+			_, inVPP := v.port(name)
+			switch {
+			case inVPP && b != mplsBackendVPP:
+				return fmt.Errorf("interface %s is forwarded by VPP: set mpls forwarding backend vpp (globally or on the interface)", name)
+			case !inVPP && b == mplsBackendVPP && slices.ContainsFunc(m.IfBackends, func(x MPLSIfBackend) bool { return x.Name == name }):
+				return fmt.Errorf("interface %s: mpls forwarding backend vpp needs the interface to be a dataplane vpp port", name)
+			}
+		}
+	}
+	return nil
+}
+
+// vppFirewallConflict names a firewall feature that filters or translates
+// forwarded traffic. Traffic VPP forwards never reaches netfilter, so the router
+// refuses the combination instead of silently not filtering. The input chain
+// still protects the router: what VPP hands to Linux goes through it.
+func vppFirewallConflict(f *FirewallConfig) string {
+	if f == nil {
+		return ""
+	}
+	switch {
+	case f.ForwardPolicy == "drop":
+		return "forward-policy drop"
+	case slices.ContainsFunc(f.Rules, func(r FWRule) bool { return r.Chain == "forward" }):
+		return "a forward rule"
+	case len(f.WAN) > 0:
+		return "a WAN zone"
+	case len(f.NATPools)+len(f.SourceNAT)+len(f.PortForwards) > 0:
+		return "NAT"
+	case len(f.NAT66) > 0:
+		return "NAT66"
+	case f.NAT64 != nil:
+		return "NAT64"
+	case len(f.AccessGroups) > 0:
+		return "an interface access-group"
+	case f.Acceleration != nil:
+		return "firewall acceleration"
+	}
+	return ""
+}
+
+// ---------------------------------------------------------------- VPP's files
+
+// vppPaths are where a running VPP keeps its files.
+type vppPaths struct {
+	Dir, Conf, Setup, CLI, API, Stats, Log, PID string
+}
+
+func newVPPPaths(dir string) vppPaths {
+	j := func(f string) string { return dir + "/" + f }
+	return vppPaths{Dir: dir, Conf: j("startup.conf"), Setup: j("setup.vpp"), CLI: j("cli.sock"),
+		API: j("api.sock"), Stats: j("stats.sock"), Log: j("vpp.log"), PID: j("vpp.pid")}
+}
+
+// vppStartupConf renders VPP's startup.conf.
+func vppStartupConf(v *VPPConfig, p vppPaths) string {
+	var b strings.Builder
+	f := func(format string, a ...any) { fmt.Fprintf(&b, format+"\n", a...) }
+	f("# written by bgprouter: changes are overwritten")
+	f("unix {")
+	f("  nodaemon")
+	f("  cli-listen %s", p.CLI)
+	f("  cli-no-pager")
+	f("  log %s", p.Log)
+	f("  runtime-dir %s", p.Dir)
+	f("  startup-config %s", p.Setup)
+	f("}")
+	// a private shared memory prefix and sockets: another VPP on the host is not ours
+	f("api-segment { prefix bgprouter }")
+	f("socksvr { socket-name %s }", p.API)
+	f("statseg { socket-name %s }", p.Stats)
+	if v.MainCore != nil || v.Workers > 0 {
+		f("cpu {")
+		if v.MainCore != nil {
+			f("  main-core %d", *v.MainCore)
+		}
+		if v.Workers > 0 {
+			f("  workers %d", v.Workers)
+		}
+		f("}")
+	}
+	dpdk := v.dpdk()
+	if v.Buffers > 0 || !dpdk {
+		f("buffers {")
+		if v.Buffers > 0 {
+			f("  buffers-per-numa %d", v.Buffers)
+		}
+		if !dpdk {
+			f("  page-size 4k") // AF_PACKET needs no hugepages
+		}
+		f("}")
+	}
+	// linux-cp only for the mirrors (punt and inject). Its netlink plugin, and
+	// its syncing of addresses and link state, stay off: bgprouter is the only
+	// writer of VPP's interfaces and FIB (vpp_fib.go).
+	f("plugins {")
+	f("  plugin linux_cp_plugin.so { enable }")
+	f("  plugin linux_nl_plugin.so { disable }")
+	if !dpdk {
+		f("  plugin dpdk_plugin.so { disable }")
+	}
+	f("}")
+	if dpdk {
+		f("dpdk {")
+		for _, pt := range v.Ports {
+			if pt.PCI == "" {
+				continue
+			}
+			if pt.RxQueues > 0 {
+				f("  dev %s { name %s num-rx-queues %d }", pt.PCI, pt.Name, pt.RxQueues)
+			} else {
+				f("  dev %s { name %s }", pt.PCI, pt.Name)
+			}
+		}
+		f("}")
+	}
+	return b.String()
+}
+
+// vppSetup renders the CLI script VPP runs at every start (unix startup-config):
+// the ports and their Linux mirrors, which only a restart of VPP can change.
+// Everything that can change live (link state, tables, addresses, MTU, routes,
+// labels) bgprouter sets over the API once VPP is up.
+func vppSetup(v *VPPConfig) string {
+	var b strings.Builder
+	for _, p := range v.Ports {
+		if p.AFPacket != "" {
+			fmt.Fprintf(&b, "create host-interface name %s\n", p.AFPacket)
+		}
+		fmt.Fprintf(&b, "lcp create %s host-if %s\n", p.vppName(), p.Name)
+	}
+	return b.String()
+}
+
+// ---------------------------------------------------------------- IOS grammar
+//
+//	dataplane vpp
+//	 cpu main-core 1
+//	 cpu workers 2
+//	 buffers 65536
+//	 hugepages 1024
+//	 port eth1 dpdk 0000:00:08.0 rx-queues 2
+//	 port eth2 af-packet veth2
+
+const modeVPP = "config-dataplane-vpp"
+
+func init() { modePrompt[modeVPP] = "config-dp-vpp" }
+
+func (b *iosB) vpp() *VPPConfig {
+	if b.c.VPP == nil {
+		b.c.VPP = &VPPConfig{}
+	}
+	return b.c.VPP
+}
+
+func (b *iosB) vppPort(name string) *VPPPort {
+	v := b.vpp()
+	for i := range v.Ports {
+		if v.Ports[i].Name == name {
+			return &v.Ports[i]
+		}
+	}
+	v.Ports = append(v.Ports, VPPPort{Name: name})
+	return &v.Ports[len(v.Ports)-1]
+}
+
+func addVPPGrammar(g map[string]*cliNode) {
+	g[modeGlobal].children = append(g[modeGlobal].children,
+		kw("dataplane", "Forwarding plane",
+			kw("vpp", "FD.io VPP forwards for the ports configured here (DPDK)").enter(modeVPP).set(func(b *iosB, _ []string) error {
+				b.vpp()
+				return nil
+			})))
+	dpdk := func(b *iosB, t []string) error {
+		p := b.vppPort(t[1])
+		*p = VPPPort{Name: t[1], PCI: strings.ToLower(t[3])}
+		if len(t) > 5 {
+			p.RxQueues = atoi(t[5])
+		}
+		return nil
+	}
+	g[modeVPP] = kw("", "",
+		kw("port", "An interface VPP forwards for, mirrored into Linux under this name",
+			interfaceParam("Linux name of the port (its TAP mirror)",
+				kw("dpdk", "Hand a NIC to VPP through DPDK",
+					param("WORD", "PCI address, for example 0000:00:08.0",
+						kw("rx-queues", "Receive queues",
+							param("<1-64>", "Queues").set(dpdk).key(2)),
+					).set(dpdk).key(2)),
+				kw("af-packet", "Read a kernel device through AF_PACKET (labs, no DPDK)",
+					param("WORD", "Kernel device").set(func(b *iosB, t []string) error {
+						*b.vppPort(t[1]) = VPPPort{Name: t[1], AFPacket: t[3]}
+						return nil
+					}).key(2)))),
+		kw("cpu", "Threads",
+			kw("main-core", "Core of the main thread",
+				param("<0-1023>", "Core").set(func(b *iosB, t []string) error { n := atoi(t[2]); b.vpp().MainCore = &n; return nil })),
+			kw("workers", "Worker threads (default none: the main thread forwards)",
+				param("<0-64>", "Threads").set(func(b *iosB, t []string) error { b.vpp().Workers = atoi(t[2]); return nil }))),
+		kw("buffers", "Packet buffers per NUMA node",
+			param("<4096-4194304>", "Buffers").set(func(b *iosB, t []string) error { b.vpp().Buffers = atoi(t[1]); return nil })),
+		kw("hugepages", "2 MiB huge pages to reserve before VPP starts",
+			param("<0-1048576>", "Pages").set(func(b *iosB, t []string) error { b.vpp().Hugepages = atoi(t[1]); return nil })),
+	)
+}
+
+func renderVPP(w func(depth int, f string, a ...any), sep func(), v *VPPConfig) {
+	if v == nil {
+		return
+	}
+	w(0, "dataplane vpp")
+	if v.MainCore != nil {
+		w(1, "cpu main-core %d", *v.MainCore)
+	}
+	if v.Workers != 0 {
+		w(1, "cpu workers %d", v.Workers)
+	}
+	if v.Buffers != 0 {
+		w(1, "buffers %d", v.Buffers)
+	}
+	if v.Hugepages != 0 {
+		w(1, "hugepages %d", v.Hugepages)
+	}
+	for _, p := range v.Ports {
+		switch {
+		case p.PCI != "" && p.RxQueues != 0:
+			w(1, "port %s dpdk %s rx-queues %d", p.Name, p.PCI, p.RxQueues)
+		case p.PCI != "":
+			w(1, "port %s dpdk %s", p.Name, p.PCI)
+		default:
+			w(1, "port %s af-packet %s", p.Name, p.AFPacket)
+		}
+	}
+	sep()
+}

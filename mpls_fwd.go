@@ -30,12 +30,14 @@ const (
 	mplsBackendTC     = "ebpf-tc"
 	mplsBackendXDP    = "ebpf-xdp"
 	mplsBackendHybrid = "hybrid"
+	// VPP forwards labelled packets arriving on its ports (vpp_mpls.go)
+	mplsBackendVPP = "vpp"
 
 	mplsDefaultEntries = 16384
 	mplsMaxEntries     = 1 << 20
 )
 
-var mplsBackends = []string{mplsBackendLinux, mplsBackendTC, mplsBackendXDP, mplsBackendHybrid}
+var mplsBackends = []string{mplsBackendLinux, mplsBackendTC, mplsBackendXDP, mplsBackendHybrid, mplsBackendVPP}
 
 // MPLSIfBackend overrides the backend for packets arriving on one interface.
 type MPLSIfBackend struct {
@@ -107,8 +109,9 @@ func (c *MPLSConfig) ldpOnly() *MPLSConfig {
 // mplsIfPlan is how packets arriving on one interface are forwarded.
 type mplsIfPlan struct {
 	Iface   string
-	Backend string // the configured one: ebpf-tc, ebpf-xdp, hybrid
+	Backend string // the configured one: ebpf-tc, ebpf-xdp, hybrid, vpp
 	XDPMode string // auto, native, generic
+	VPPName string // the port's interface in VPP (backend vpp)
 }
 
 // mplsAccelPlan is what the fast path needs from the configuration.
@@ -119,6 +122,8 @@ type mplsAccelPlan struct {
 	VRFPopWhy    string // why not
 	Entries      int
 	Excluded     []AccelExclusion
+	// VPP: the labels go to VPP's MPLS FIB, not to the eBPF maps
+	VPP bool
 }
 
 // planMPLSAccel returns nil when no interface uses a fast path.
@@ -151,6 +156,14 @@ func planMPLSAccel(c *Config) *mplsAccelPlan {
 		if b == mplsBackendLinux {
 			continue
 		}
+		if b == mplsBackendVPP {
+			// the global "vpp" leaves interfaces VPP does not own to the kernel
+			if pt, ok := c.VPP.port(name); ok {
+				p.VPP = true
+				p.Ifaces = append(p.Ifaces, mplsIfPlan{Iface: name, Backend: b, VPPName: pt.vppName()})
+			}
+			continue
+		}
 		if fwXDP[name] && b != mplsBackendTC {
 			why := "firewall acceleration uses XDP on this interface"
 			if b == mplsBackendXDP {
@@ -176,6 +189,7 @@ type mplsFwdEntry struct {
 	Paths    []lfibPath
 	VRF      string
 	VRFIndex int
+	VRFTable uint32 // the VRF's kernel table (VPP looks the payload up there)
 
 	slot    uint32
 	hasSlot bool
@@ -245,6 +259,12 @@ type mplsAccel interface {
 	Close()
 }
 
+// mplsEntryAccel is a fast path that takes entries rather than map values (VPP).
+// SetEntry replaces the label; why says why it cannot take it.
+type mplsEntryAccel interface {
+	SetEntry(e *mplsFwdEntry) (why string, err error)
+}
+
 // mplsFwd is the single owner of the kernel label table and of the fast path's
 // maps.
 type mplsFwd struct {
@@ -258,8 +278,10 @@ type mplsFwd struct {
 	backend  string
 	why      string // why the fast path is not running
 	newAccel func(*mplsAccelPlan) (mplsAccel, error)
-	popVRF   func(label uint32, vrfIdx int, add bool) error // the kernel's VPN label
-	errs     []MPLSAccelError
+	// newVPP makes the VPP backend; nil while no VPP runs
+	newVPP func(*mplsAccelPlan) (mplsAccel, error)
+	popVRF func(label uint32, vrfIdx int, add bool) error // the kernel's VPN label
+	errs   []MPLSAccelError
 }
 
 func newMPLSFwd() *mplsFwd {
@@ -321,7 +343,7 @@ func (f *mplsFwd) delete(label uint32) error {
 }
 
 // popToVRF adds or removes a VPN label, in the kernel and in the fast path.
-func (f *mplsFwd) popToVRF(label uint32, vrfIdx int, vrf string, add bool) error {
+func (f *mplsFwd) popToVRF(label uint32, vrfIdx int, table uint32, vrf string, add bool) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if !add {
@@ -339,7 +361,7 @@ func (f *mplsFwd) popToVRF(label uint32, vrfIdx int, vrf string, add bool) error
 		e = &mplsFwdEntry{Label: label}
 		f.entries[label] = e
 	}
-	e.Paths, e.VRF, e.VRFIndex = nil, vrf, vrfIdx
+	e.Paths, e.VRF, e.VRFIndex, e.VRFTable = nil, vrf, vrfIdx, table
 	f.program(e)
 	return nil
 }
@@ -349,6 +371,22 @@ func (f *mplsFwd) popToVRF(label uint32, vrfIdx int, vrf string, add bool) error
 func (f *mplsFwd) program(e *mplsFwdEntry) {
 	if f.accel == nil {
 		e.inMap, e.reason = false, ""
+		return
+	}
+	if ea, ok := f.accel.(mplsEntryAccel); ok {
+		// VPP takes the entry itself: no map slots
+		why, err := ea.SetEntry(e)
+		switch {
+		case err != nil:
+			f.unmap(e)
+			e.reason = "not programmed: " + err.Error()
+			f.errorf("label %d: %v", e.Label, err)
+		case why != "":
+			f.unmap(e)
+			e.reason = why
+		default:
+			e.inMap, e.reason = true, ""
+		}
 		return
 	}
 	if !e.hasSlot {
@@ -409,6 +447,10 @@ func (f *mplsFwd) errorf(format string, a ...any) {
 func (f *mplsFwd) configure(backend string, p *mplsAccelPlan) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.configureLocked(backend, p)
+}
+
+func (f *mplsFwd) configureLocked(backend string, p *mplsAccelPlan) {
 	f.backend = backend
 	if p == nil || len(p.Ifaces) == 0 {
 		f.stopAccel()
@@ -418,11 +460,18 @@ func (f *mplsFwd) configure(backend string, p *mplsAccelPlan) {
 		}
 		return
 	}
-	rebuild := f.accel == nil || f.plan == nil || f.plan.Entries != p.Entries
+	rebuild := f.accel == nil || f.plan == nil || f.plan.Entries != p.Entries || f.plan.VPP != p.VPP
 	refill := rebuild || f.plan.VRFPop != p.VRFPop
 	if rebuild {
 		f.stopAccel()
-		a, err := f.newAccel(p)
+		mk := f.newAccel
+		if p.VPP {
+			mk = f.newVPP
+			if mk == nil {
+				mk = func(*mplsAccelPlan) (mplsAccel, error) { return nil, fmt.Errorf("VPP is not running") }
+			}
+		}
+		a, err := mk(p)
 		if err != nil {
 			f.plan, f.why = p, err.Error()
 			f.errorf("fast path not started: %v", err)
@@ -437,6 +486,19 @@ func (f *mplsFwd) configure(backend string, p *mplsAccelPlan) {
 			f.program(f.entries[l])
 		}
 	}
+}
+
+// setVPP gives the forwarding table a running VPP (nil: none), and programs it
+// from the mirror again: a VPP that has just started has an empty MPLS FIB.
+func (f *mplsFwd) setVPP(mk func(*mplsAccelPlan) (mplsAccel, error)) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.newVPP = mk
+	if f.plan == nil || !f.plan.VPP {
+		return
+	}
+	f.stopAccel()
+	f.configureLocked(f.backend, f.plan)
 }
 
 func (f *mplsFwd) stopAccel() {

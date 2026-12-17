@@ -1,0 +1,141 @@
+#!/bin/sh
+# Runs inside the bgplab-vpp container (verify.sh): bgprouter with "dataplane vpp",
+# programming VPP itself over the binary API (no linux-nl, no lcp-sync), between a
+# host (namespace host1) and an FRR OSPF neighbour (namespace peer), with two more
+# ports in VRF red (hosts host3, host4). All ports are AF_PACKET. Prints PASS/FAIL.
+check() { n=$1; shift; if "$@" >/dev/null 2>&1; then echo "  PASS  $n"; else echo "  FAIL  $n"; fi; }
+wait_for() { s=$1 n=$2; shift 2; i=0; while [ $i -lt "$s" ]; do "$@" >/dev/null 2>&1 && break; sleep 1; i=$((i+1)); done; check "$n" "$@"; }
+no() { ! "$@"; }
+V="vppctl -s /run/bgprouter/vpp/cli.sock"
+vpp() { $V "$@"; }
+cli() { bgprouter cli -c "$1" 2>&1; }
+
+# veth pairs: vethN is the kernel device VPP reads, eth0 the far end
+mk() { # mk NS N ADDR GW
+  ip netns add $1
+  ip link add veth$2 type veth peer name eth0 netns $1
+  ip netns exec $1 ip link set lo up
+  ip netns exec $1 ip addr add $3 dev eth0
+  ip netns exec $1 ip link set eth0 up
+  [ -n "$4" ] && ip netns exec $1 ip route add default via $4
+  # AF_PACKET hands VPP frames whose checksum the veth would have filled in
+  ip netns exec $1 ethtool -K eth0 tx off >/dev/null
+  ethtool -K veth$2 tx off >/dev/null
+}
+mk host1 1 10.91.1.10/24 10.91.1.1
+mk peer 2 10.91.2.10/24
+mk host3 3 10.93.0.10/24 10.93.0.1
+mk host4 4 10.94.0.10/24 10.94.0.1
+ip netns exec peer ip addr add 10.99.0.1/32 dev lo
+ip netns exec host4 ip addr add 10.97.0.1/32 dev lo
+
+# the FRR neighbour: OSPF, announcing its loopback and (for the churn test) kernel routes
+mkdir -p /run/peer && chown frr:frr /run/peer
+cat >/run/peer/frr.conf <<CFG
+hostname peer
+router ospf
+ ospf router-id 10.255.0.2
+ network 10.91.2.0/24 area 0
+ redistribute connected
+ redistribute kernel
+CFG
+chown frr:frr /run/peer/frr.conf
+ip netns exec peer /usr/lib/frr/zebra -d -N peer -i /run/peer/zebra.pid --vty_socket /run/peer -z /run/peer/zserv.api -f /run/peer/frr.conf 2>/dev/null
+ip netns exec peer /usr/lib/frr/ospfd -d -N peer -i /run/peer/ospfd.pid --vty_socket /run/peer -z /run/peer/zserv.api -f /run/peer/frr.conf 2>/dev/null
+
+cat >/tmp/r.cfg <<CFG
+hostname vpplab
+router-id 10.255.0.1
+!
+vrf definition red
+!
+dataplane vpp
+ port vpp1 af-packet veth1
+ port vpp2 af-packet veth2
+ port vpp3 af-packet veth3
+ port vpp4 af-packet veth4
+!
+interface vpp1
+ ip address 10.91.1.1/24
+!
+interface vpp2
+ ip address 10.91.2.1/24
+ ip ospf 1 area 0
+!
+interface vpp3
+ vrf forwarding red
+ ip address 10.93.0.1/24
+!
+interface vpp4
+ vrf forwarding red
+ ip address 10.94.0.1/24
+!
+router ospf 1
+!
+ip route vrf red 10.97.0.0 255.255.255.0 10.94.0.10
+!
+end
+CFG
+bgprouter -config /tmp/r.cfg >/tmp/router.log 2>&1 &
+txc() { vpp show interface "$1" | awk '/tx packets/ {print $3; exit}'; }
+fib() { cli "show dataplane vpp fib" | sed -n "s/^ *$1: *\([0-9]*\).*/\1/p"; }
+
+echo "== VPP, programmed by bgprouter =="
+wait_for 60 "VPP runs and mirrors its ports" sh -c 'bgprouter cli -c "show dataplane" | grep -q "running, pid"'
+check "linux-nl is not loaded" sh -c "! $V show plugins | grep -q linux_nl"
+check "no lcp-sync in startup.conf" sh -c '! grep -q "lcp-sync\|linux-nl {" /run/bgprouter/vpp/startup.conf'
+check "linux-cp pairs" sh -c "$V show lcp | grep -q 'host-veth2.*vpp2'"
+wait_for 20 "port addresses set over the API" sh -c "$V show interface address | grep -q 10.91.1.1/24"
+check "VRF port bound to table 1001 in VPP" sh -c "$V show interface address | grep -A2 host-veth3 | grep -q 'fib_idx\|1001\|10.93.0.1/24'; $V show ip fib table 1001 | grep -q 10.93.0.0/24"
+check "API connected" sh -c 'bgprouter cli -c "show dataplane vpp fib" | grep -q "VPP API: connected"'
+
+echo "== Control plane through the mirrors =="
+wait_for 90 "OSPF adjacency with FRR (punted to Linux)" sh -c 'bgprouter cli -c "show ip ospf neighbor" | grep -q Full'
+wait_for 30 "OSPF route in the kernel" sh -c 'ip route show 10.99.0.1 | grep -q "via 10.91.2.10 dev vpp2"'
+wait_for 30 "bgprouter wrote the OSPF route to VPP" sh -c "$V show ip fib 10.99.0.1/32 | grep -q '10.91.2.10 host-veth2'"
+wait_for 30 "VRF static route in VPP table 1001" sh -c "$V show ip fib table 1001 10.97.0.0/24 | grep -q '10.94.0.10 host-veth4'"
+
+echo "== Forwarding in VPP =="
+before=$(txc host-veth2); kbefore=$(cat /sys/class/net/vpp2/statistics/tx_packets)
+check "host1 reaches the OSPF prefix" ip netns exec host1 ping -c 5 -i 0.2 -W 2 10.99.0.1
+after=$(txc host-veth2); kafter=$(cat /sys/class/net/vpp2/statistics/tx_packets)
+check "VPP forwarded them (host-veth2 tx +5)" [ $((after - before)) -ge 5 ]
+check "the kernel did not (mirror vpp2 tx +$((kafter - kbefore)), under 5)" [ $((kafter - kbefore)) -lt 5 ]
+before=$(txc host-veth4)
+check "VRF red: host3 reaches 10.97.0.1 behind host4" ip netns exec host3 ping -c 3 -i 0.2 -W 2 10.97.0.1
+check "VPP forwarded the VRF pings (host-veth4 tx +3)" [ $(( $(txc host-veth4) - before )) -ge 3 ]
+check "VRFs are apart: host1 cannot reach host3" no ip netns exec host1 ping -c 1 -W 1 10.93.0.10
+
+echo "== Route churn =="
+base=$(fib "Routes in VPP")
+for round in 1 2; do
+  for i in $(seq 0 1999); do echo "route add 10.200.$((i/250)).$((i%250))/32 dev lo"; done | ip netns exec peer ip -batch -
+  wait_for 90 "round $round: 2000 OSPF externals in VPP" sh -c "[ \$(bgprouter cli -c 'show dataplane vpp fib' | sed -n 's/^ *Routes in VPP: *\([0-9]*\).*/\1/p') -ge $((base + 2000)) ]"
+  check "round $round: VPP's FIB has them" sh -c "$V show ip fib 10.200.7.249/32 | grep -q 10.91.2.10"
+  for i in $(seq 0 1999); do echo "route del 10.200.$((i/250)).$((i%250))/32 dev lo"; done | ip netns exec peer ip -batch -
+  wait_for 90 "round $round: withdrawn from VPP" sh -c "[ \$(bgprouter cli -c 'show dataplane vpp fib' | sed -n 's/^ *Routes in VPP: *\([0-9]*\).*/\1/p') -eq $base ]"
+  check "round $round: VPP's FIB lost them" sh -c "! $V show ip fib 10.200.7.249/32 | grep -q 10.91.2.10"
+done
+check "no failed VPP writes" sh -c 'bgprouter cli -c "show dataplane vpp fib" | grep -q "Failed: *0"'
+
+echo "== VPP restart =="
+kill -9 "$(pidof vpp)"
+wait_for 90 "bgprouter starts VPP again" sh -c 'bgprouter cli -c "show dataplane" | grep -q "Starts: 2"'
+wait_for 30 "reconciled against the new VPP" sh -c 'bgprouter cli -c "show dataplane vpp fib" | grep -q "Last reconcile"'
+wait_for 30 "addresses back in VPP" sh -c "$V show interface address | grep -q 10.91.1.1/24"
+wait_for 30 "addresses back on the mirrors" sh -c 'ip addr show vpp1 | grep -q 10.91.1.1/24'
+wait_for 90 "OSPF comes back" sh -c 'bgprouter cli -c "show ip ospf neighbor" | grep -q Full'
+wait_for 60 "forwarding comes back" ip netns exec host1 ping -c 2 -W 2 10.99.0.1
+wait_for 30 "VRF forwarding comes back" ip netns exec host3 ping -c 2 -W 2 10.97.0.1
+check "routes in VPP match the RIB again" sh -c 'o=$(bgprouter cli -c "show dataplane vpp fib"); w=$(echo "$o" | sed -n "s/^ *through VPP ports: *\([0-9]*\).*/\1/p"); v=$(echo "$o" | sed -n "s/^ *Routes in VPP: *\([0-9]*\).*/\1/p"); [ "$w" = "$v" ]'
+
+echo "== API against VPP 26.10 =="
+out=$(VPP_API_SOCK=/run/bgprouter/vpp/api.sock VPP_CLI_SOCK=/run/bgprouter/vpp/cli.sock VPP_LIVE_ROUTES=100000 \
+  vpptest -test.run 'TestVPPAPILive$' -test.v -test.count=1 2>&1)
+echo "$out" | grep -E 'API:|vppctl:|lcp pairs' | sed 's/^/    /'
+check "codec and client against real VPP (100000 routes, MPLS)" sh -c "echo '$out' | grep -q '^--- PASS: TestVPPAPILive'"
+
+echo "== Logs =="
+check "no router errors" no grep -E 'level=ERROR' /tmp/router.log
+grep -E 'WARN|ERROR' /tmp/router.log | head -20 | sed 's/^/    log: /'
+cli "show dataplane vpp fib" | sed 's/^/    /'

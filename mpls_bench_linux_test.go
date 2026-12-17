@@ -644,7 +644,7 @@ func TestMPLSBench(t *testing.T) {
 			_ = xdpSet(r.idx[d], -1, xdpFlagsDrv)
 		}
 	}()
-	if err := r.f.popToVRF(benchVPNLabel, r.idx["dpv"], "dpv", true); err != nil {
+	if err := r.f.popToVRF(benchVPNLabel, r.idx["dpv"], 0, "dpv", true); err != nil {
 		t.Fatal(err)
 	}
 	backends := []string{mplsBackendTC, "xdp-generic", "xdp-native"}

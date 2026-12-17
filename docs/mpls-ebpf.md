@@ -14,6 +14,7 @@ forwarding: use them to test, not to accelerate.
 | `ebpf-tc` | A tc ingress program (clsact, `bgpr_mpls`) swaps labels and pushes up to three. It cannot pop labels, so PHP and VPN labels go to the kernel. |
 | `ebpf-xdp` | An XDP program does swap, push, PHP and VPN pop. It attaches in native mode when the driver supports it and in generic mode otherwise (`mpls forwarding xdp-mode`). |
 | `hybrid` | Native XDP where the driver supports it, tc everywhere else. Generic XDP is never used. |
+| `vpp` | VPP's MPLS FIB, for labelled packets arriving on `dataplane vpp` ports ([vpp.md](vpp.md#mpls)). Required on those ports; other interfaces stay with the kernel. There is no fallback to the kernel. |
 
 On **veth** devices, `auto` and `hybrid` do not use native XDP (they take generic XDP and
 tc). A veth peer can hand over packets whose checksum is still to be computed by offload.
@@ -27,7 +28,7 @@ sure it forwards the way the kernel would, and returns everything else untouched
 ## Configuration
 
 ```
-mpls forwarding backend hybrid             ! linux | ebpf-tc | ebpf-xdp | hybrid; default linux
+mpls forwarding backend hybrid             ! linux | ebpf-tc | ebpf-xdp | hybrid | vpp; default linux
 mpls forwarding xdp-mode native            ! for ebpf-xdp: auto (default) | native | generic
 mpls forwarding entries 65536              ! fast path table size, 1024-1048576; default 16384
 !

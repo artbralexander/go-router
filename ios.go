@@ -2022,6 +2022,7 @@ func buildIOSGrammar() map[string]*cliNode {
 	g[modeIf].children = append(g[modeIf].children, pppoeInterfaceGrammar()...)
 	g[modeVLAN] = l2VLANMode()
 	addWGMeshGrammar(g)
+	addVPPGrammar(g)
 	return g
 }
 
@@ -2767,6 +2768,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 			add(b.Name, "mpls forwarding backend "+b.Backend)
 		}
 	}
+	renderVPP(w, sep, c.VPP)
 	renderMPLS(w, sep, c.MPLS)
 	renderVRFDefs(w, sep, c.VRFs)
 	renderWGMesh(w, sep, c.WGMesh)

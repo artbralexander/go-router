@@ -1,0 +1,533 @@
+package main
+
+// VPP binary API codec: the socket transport's framing and the messages the
+// VPP dataplane uses, encoded by hand from VPP's .api.json definitions (VPP
+// 26.10). Every integer is big-endian; a request starts with the message ID,
+// the client index and a context, a reply with the message ID, the context and
+// usually a return value. Message IDs are not fixed: the client looks them up
+// by "name_crc" in the table VPP sends when the socket client connects, so a
+// VPP whose message layout changed (a different CRC) is refused rather than
+// misread. See vppapi.go for the client and docs/vpp.md for the design.
+
+import (
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"io"
+	"net/netip"
+	"strings"
+)
+
+// The messages, by name and CRC.
+const (
+	vppMsgSockclntCreate      = "sockclnt_create_455fb9c4"
+	vppMsgSockclntCreateReply = "sockclnt_create_reply_35166268"
+	vppMsgSockclntDelete      = "sockclnt_delete_8ac76db6"
+	vppMsgSockclntDeleteReply = "sockclnt_delete_reply_8f38b1ee"
+	vppMsgControlPing         = "control_ping_51077d14"
+	vppMsgControlPingReply    = "control_ping_reply_f6b0b8ca"
+	vppMsgSetFlags            = "sw_interface_set_flags_f5aec1b8"
+	vppMsgSetFlagsReply       = "sw_interface_set_flags_reply_e8d4e804"
+	vppMsgAddDelAddress       = "sw_interface_add_del_address_5463d73b"
+	vppMsgAddDelAddressReply  = "sw_interface_add_del_address_reply_e8d4e804"
+	vppMsgSetTable            = "sw_interface_set_table_df42a577"
+	vppMsgSetTableReply       = "sw_interface_set_table_reply_e8d4e804"
+	vppMsgSetMTU              = "sw_interface_set_mtu_5cbe85e5"
+	vppMsgSetMTUReply         = "sw_interface_set_mtu_reply_e8d4e804"
+	vppMsgIP6Enable           = "sw_interface_ip6_enable_disable_ae6cfcfb"
+	vppMsgIP6EnableReply      = "sw_interface_ip6_enable_disable_reply_e8d4e804"
+	vppMsgIPTableAddDel       = "ip_table_add_del_0ffdaec0"
+	vppMsgIPTableAddDelReply  = "ip_table_add_del_reply_e8d4e804"
+	vppMsgIPRouteAddDel       = "ip_route_add_del_b8ecfe0d"
+	vppMsgIPRouteAddDelReply  = "ip_route_add_del_reply_1992deab"
+	vppMsgIPRouteDump         = "ip_route_dump_b9d2e09e"
+	vppMsgIPRouteDetails      = "ip_route_details_bda8f315"
+	vppMsgMPLSTableAddDel     = "mpls_table_add_del_57817512"
+	vppMsgMPLSTableReply      = "mpls_table_add_del_reply_e8d4e804"
+	vppMsgMPLSRouteAddDel     = "mpls_route_add_del_8e1d1e07"
+	vppMsgMPLSRouteReply      = "mpls_route_add_del_reply_1992deab"
+	vppMsgMPLSRouteDump       = "mpls_route_dump_935fdefa"
+	vppMsgMPLSRouteDetails    = "mpls_route_details_9b5043dc"
+	vppMsgMPLSEnable          = "sw_interface_set_mpls_enable_ae6cfcfb"
+	vppMsgMPLSEnableReply     = "sw_interface_set_mpls_enable_reply_e8d4e804"
+	vppMsgLCPPairGet          = "lcp_itf_pair_get_f75ba505"
+	vppMsgLCPPairGetReply     = "lcp_itf_pair_get_reply_53b48f5d"
+	vppMsgLCPPairDetails      = "lcp_itf_pair_details_8b5481af"
+)
+
+// vppSockclntCreateID is the one message ID a client must know before it has
+// the table: VPP registers its socket client messages first.
+const vppSockclntCreateID = 15
+
+// vppMessages are the messages the client needs; a VPP without one is refused.
+var vppMessages = []string{
+	vppMsgSockclntDelete, vppMsgSockclntDeleteReply, vppMsgControlPing, vppMsgControlPingReply,
+	vppMsgSetFlags, vppMsgSetFlagsReply, vppMsgAddDelAddress, vppMsgAddDelAddressReply,
+	vppMsgSetTable, vppMsgSetTableReply, vppMsgSetMTU, vppMsgSetMTUReply, vppMsgIP6Enable, vppMsgIP6EnableReply,
+	vppMsgIPTableAddDel, vppMsgIPTableAddDelReply, vppMsgIPRouteAddDel, vppMsgIPRouteAddDelReply,
+	vppMsgIPRouteDump, vppMsgIPRouteDetails, vppMsgMPLSTableAddDel, vppMsgMPLSTableReply,
+	vppMsgMPLSRouteAddDel, vppMsgMPLSRouteReply, vppMsgMPLSRouteDump, vppMsgMPLSRouteDetails,
+	vppMsgMPLSEnable, vppMsgMPLSEnableReply, vppMsgLCPPairGet, vppMsgLCPPairGetReply, vppMsgLCPPairDetails,
+}
+
+// ---------------------------------------------------------------- framing
+
+// A frame is a 16-byte header (8 bytes unused, the length big-endian, 4
+// unused) and the message.
+const vppFrameHeader = 16
+
+func vppWriteFrame(w io.Writer, msg []byte) error {
+	b := make([]byte, vppFrameHeader+len(msg))
+	binary.BigEndian.PutUint32(b[8:12], uint32(len(msg)))
+	copy(b[vppFrameHeader:], msg)
+	_, err := w.Write(b)
+	return err
+}
+
+const vppMaxFrame = 64 << 20
+
+func vppReadFrame(r io.Reader) ([]byte, error) {
+	var h [vppFrameHeader]byte
+	if _, err := io.ReadFull(r, h[:]); err != nil {
+		return nil, err
+	}
+	n := binary.BigEndian.Uint32(h[8:12])
+	if n < 2 || n > vppMaxFrame {
+		return nil, fmt.Errorf("vpp api: frame of %d bytes", n)
+	}
+	b := make([]byte, n)
+	if _, err := io.ReadFull(r, b); err != nil {
+		return nil, err
+	}
+	return b, nil
+}
+
+// ---------------------------------------------------------------- encoding
+
+type vppEnc struct{ b []byte }
+
+func (e *vppEnc) u8(v uint8)   { e.b = append(e.b, v) }
+func (e *vppEnc) u16(v uint16) { e.b = binary.BigEndian.AppendUint16(e.b, v) }
+func (e *vppEnc) u32(v uint32) { e.b = binary.BigEndian.AppendUint32(e.b, v) }
+func (e *vppEnc) bool(v bool) {
+	if v {
+		e.u8(1)
+	} else {
+		e.u8(0)
+	}
+}
+
+// str is a fixed-size string field: n bytes, NUL padded.
+func (e *vppEnc) str(s string, n int) {
+	b := make([]byte, n)
+	copy(b[:n-1], s)
+	e.b = append(e.b, b...)
+}
+
+// request starts a request: message ID, client index, context.
+func vppRequest(id uint16, client, ctx uint32) *vppEnc {
+	e := &vppEnc{b: make([]byte, 0, 64)}
+	e.u16(id)
+	e.u32(client)
+	e.u32(ctx)
+	return e
+}
+
+// addressUnion: 16 bytes, IPv4 in the first four.
+func (e *vppEnc) addrUnion(a netip.Addr) {
+	var u [16]byte
+	switch {
+	case a.Is4():
+		v := a.As4()
+		copy(u[:], v[:])
+	case a.Is6():
+		u = a.As16()
+	}
+	e.b = append(e.b, u[:]...)
+}
+
+// prefix: address family (u8), the union, the length.
+func (e *vppEnc) prefix(p netip.Prefix) {
+	if p.Addr().Is6() {
+		e.u8(1)
+	} else {
+		e.u8(0)
+	}
+	e.addrUnion(p.Addr())
+	e.u8(uint8(p.Bits()))
+}
+
+// Path types and next-hop protocols (fib_types.api).
+const (
+	vppPathNormal = 0
+	vppPathLocal  = 1
+	vppPathDrop   = 2
+
+	vppNHIP4  = 0
+	vppNHIP6  = 1
+	vppNHMPLS = 2
+
+	vppNoIf    = 0xffffffff
+	vppMaxLbls = 16
+	vppPathLen = 167 // the size of vl_api_fib_path_t
+)
+
+// vppPath is one fib_path.
+type vppPath struct {
+	SwIfIndex uint32 // vppNoIf: resolve the next hop recursively
+	TableID   uint32 // for a recursive next hop, or the table to look up in
+	Weight    uint8
+	Type      uint32
+	Proto     uint32
+	NextHop   netip.Addr
+	Labels    []uint32
+}
+
+func (e *vppEnc) path(p vppPath) {
+	start := len(e.b)
+	e.u32(p.SwIfIndex)
+	e.u32(p.TableID)
+	e.u32(0) // rpf_id
+	w := p.Weight
+	if w == 0 {
+		w = 1
+	}
+	e.u8(w)
+	e.u8(0) // preference
+	e.u32(p.Type)
+	e.u32(0) // flags
+	e.u32(p.Proto)
+	e.addrUnion(p.NextHop)
+	e.u32(0) // via_label
+	e.u32(0) // obj_id
+	e.u32(0) // classify_table_index
+	e.u8(uint8(len(p.Labels)))
+	for i := 0; i < vppMaxLbls; i++ {
+		var l uint32
+		if i < len(p.Labels) {
+			l = p.Labels[i]
+		}
+		e.u8(0) // is_uniform: pipe model, as the kernel's default
+		e.u32(l)
+		e.u8(0) // ttl: VPP's default
+		e.u8(0) // exp
+	}
+	if len(e.b)-start != vppPathLen {
+		panic("vpp fib_path size")
+	}
+}
+
+// ---------------------------------------------------------------- decoding
+
+type vppDec struct {
+	b   []byte
+	err error
+}
+
+func (d *vppDec) take(n int) []byte {
+	if d.err != nil || len(d.b) < n {
+		d.err = errors.New("vpp api: short message")
+		return make([]byte, n)
+	}
+	v := d.b[:n]
+	d.b = d.b[n:]
+	return v
+}
+func (d *vppDec) u8() uint8   { return d.take(1)[0] }
+func (d *vppDec) u16() uint16 { return binary.BigEndian.Uint16(d.take(2)) }
+func (d *vppDec) u32() uint32 { return binary.BigEndian.Uint32(d.take(4)) }
+func (d *vppDec) i32() int32  { return int32(d.u32()) }
+func (d *vppDec) str(n int) string {
+	b := d.take(n)
+	if i := strings.IndexByte(string(b), 0); i >= 0 {
+		b = b[:i]
+	}
+	return string(b)
+}
+
+func (d *vppDec) addrUnion(v6 bool) netip.Addr {
+	u := d.take(16)
+	if v6 {
+		return netip.AddrFrom16([16]byte(u))
+	}
+	return netip.AddrFrom4([4]byte(u[:4]))
+}
+
+func (d *vppDec) prefix() netip.Prefix {
+	v6 := d.u8() == 1
+	a := d.addrUnion(v6)
+	return netip.PrefixFrom(a, int(d.u8()))
+}
+
+func (d *vppDec) path() vppPath {
+	var p vppPath
+	p.SwIfIndex = d.u32()
+	p.TableID = d.u32()
+	d.u32() // rpf_id
+	p.Weight = d.u8()
+	d.u8() // preference
+	p.Type = d.u32()
+	d.u32() // flags
+	p.Proto = d.u32()
+	p.NextHop = d.addrUnion(p.Proto == vppNHIP6)
+	d.take(12) // via_label, obj_id, classify_table_index
+	n := int(d.u8())
+	for i := 0; i < vppMaxLbls; i++ {
+		d.u8()
+		l := d.u32()
+		d.take(2)
+		if i < n {
+			p.Labels = append(p.Labels, l)
+		}
+	}
+	return p
+}
+
+// vppHeader reads a reply's message ID and context.
+func vppHeader(msg []byte) (id uint16, ctx uint32, rest []byte, err error) {
+	if len(msg) < 6 {
+		return 0, 0, nil, errors.New("vpp api: short message")
+	}
+	return binary.BigEndian.Uint16(msg), binary.BigEndian.Uint32(msg[2:6]), msg[6:], nil
+}
+
+// vppRetval reads a reply's return value: 0 is success, the rest VPP's error
+// numbers (vnet/api_errno.h).
+func vppRetval(rest []byte) error {
+	if len(rest) < 4 {
+		return errors.New("vpp api: short reply")
+	}
+	if rv := int32(binary.BigEndian.Uint32(rest)); rv != 0 {
+		return vppErrno(rv)
+	}
+	return nil
+}
+
+type vppErrno int32
+
+func (e vppErrno) Error() string {
+	if s, ok := vppErrnos[int32(e)]; ok {
+		return fmt.Sprintf("vpp error %d (%s)", int32(e), s)
+	}
+	return fmt.Sprintf("vpp error %d", int32(e))
+}
+
+// The errors VPP returns for the messages used here.
+var vppErrnos = map[int32]string{
+	-1: "unspecified", -2: "invalid value", -3: "invalid value", -7: "invalid next hop", -8: "unknown",
+	-53: "no such table", -54: "no such table", -60: "no such entry", -68: "invalid interface",
+	-81: "address in use", -86: "already exists", -102: "no such fib",
+}
+
+// ---------------------------------------------------------------- messages
+
+// vppSockclntCreate is the first message, before the client has an index.
+func vppSockclntCreate(name string, ctx uint32) []byte {
+	e := &vppEnc{}
+	e.u16(vppSockclntCreateID)
+	e.u32(ctx)
+	e.str(name, 64)
+	return e.b
+}
+
+// vppParseSockclntCreateReply returns the client index and the message table.
+func vppParseSockclntCreateReply(msg []byte) (uint32, map[string]uint16, error) {
+	d := &vppDec{b: msg}
+	d.u16() // message ID
+	client := d.u32()
+	d.u32() // context
+	resp := d.i32()
+	d.u32() // index
+	n := int(d.u16())
+	table := make(map[string]uint16, n)
+	for i := 0; i < n && d.err == nil; i++ {
+		id := d.u16()
+		table[d.str(64)] = id
+	}
+	if d.err != nil {
+		return 0, nil, d.err
+	}
+	if resp != 0 {
+		return 0, nil, fmt.Errorf("vpp api: sockclnt_create: %w", vppErrno(resp))
+	}
+	return client, table, nil
+}
+
+func vppIfFlagsMsg(id uint16, client, ctx, swIf uint32, up bool) []byte {
+	e := vppRequest(id, client, ctx)
+	e.u32(swIf)
+	if up {
+		e.u32(1) // IF_STATUS_API_FLAG_ADMIN_UP
+	} else {
+		e.u32(0)
+	}
+	return e.b
+}
+
+func vppAddressMsg(id uint16, client, ctx, swIf uint32, add, delAll bool, p netip.Prefix) []byte {
+	e := vppRequest(id, client, ctx)
+	e.u32(swIf)
+	e.bool(add)
+	e.bool(delAll)
+	e.prefix(p)
+	return e.b
+}
+
+func vppSetTableMsg(id uint16, client, ctx, swIf uint32, v6 bool, table uint32) []byte {
+	e := vppRequest(id, client, ctx)
+	e.u32(swIf)
+	e.bool(v6)
+	e.u32(table)
+	return e.b
+}
+
+// vppSetMTUMsg sets the L3, IPv4, IPv6 and MPLS MTU of an interface.
+func vppSetMTUMsg(id uint16, client, ctx, swIf uint32, mtu uint32) []byte {
+	e := vppRequest(id, client, ctx)
+	e.u32(swIf)
+	for i := 0; i < 4; i++ {
+		e.u32(mtu)
+	}
+	return e.b
+}
+
+func vppIfEnableMsg(id uint16, client, ctx, swIf uint32, on bool) []byte {
+	e := vppRequest(id, client, ctx)
+	e.u32(swIf)
+	e.bool(on)
+	return e.b
+}
+
+func vppIPTableMsg(id uint16, client, ctx uint32, add, v6 bool, table uint32) []byte {
+	e := vppRequest(id, client, ctx)
+	e.bool(add)
+	e.u32(table)
+	e.bool(v6)
+	e.str(fmt.Sprintf("bgprouter-%d", table), 64)
+	return e.b
+}
+
+// vppRoute is an IP route as VPP holds it.
+type vppRoute struct {
+	Table  uint32
+	Prefix netip.Prefix
+	Paths  []vppPath
+}
+
+// vppIPRouteMsg adds (replacing every path) or deletes a route.
+func vppIPRouteMsg(id uint16, client, ctx uint32, add bool, r *vppRoute) []byte {
+	e := vppRequest(id, client, ctx)
+	e.bool(add)
+	e.bool(false) // is_multipath: the paths replace the route's
+	e.u32(r.Table)
+	e.u32(0) // stats_index
+	e.prefix(r.Prefix)
+	e.u8(uint8(len(r.Paths)))
+	for _, p := range r.Paths {
+		e.path(p)
+	}
+	return e.b
+}
+
+func vppIPRouteDumpMsg(id uint16, client, ctx uint32, table uint32, v6 bool) []byte {
+	e := vppRequest(id, client, ctx)
+	e.u32(table)
+	e.bool(v6)
+	e.str("", 64)
+	return e.b
+}
+
+func vppParseIPRouteDetails(rest []byte) (*vppRoute, error) {
+	d := &vppDec{b: rest}
+	r := &vppRoute{Table: d.u32()}
+	d.u32() // stats_index
+	r.Prefix = d.prefix()
+	n := int(d.u8())
+	for i := 0; i < n && d.err == nil; i++ {
+		r.Paths = append(r.Paths, d.path())
+	}
+	return r, d.err
+}
+
+func vppMPLSTableMsg(id uint16, client, ctx uint32, add bool, table uint32) []byte {
+	e := vppRequest(id, client, ctx)
+	e.bool(add)
+	e.u32(table)
+	e.str("", 64)
+	return e.b
+}
+
+// vppMPLSRoute is one entry of VPP's MPLS FIB: a label and its end-of-stack bit.
+type vppMPLSRoute struct {
+	Label    uint32
+	EOS      bool
+	EOSProto uint8 // the payload's protocol after the pop, for an EOS entry (vppNH*)
+	Paths    []vppPath
+}
+
+func vppMPLSRouteMsg(id uint16, client, ctx uint32, add bool, r *vppMPLSRoute) []byte {
+	e := vppRequest(id, client, ctx)
+	e.bool(add)
+	e.bool(false) // the paths replace the entry's
+	e.u32(0)      // table 0
+	e.u32(r.Label)
+	e.bool(r.EOS)
+	e.u8(r.EOSProto)
+	e.bool(false) // multicast
+	e.u8(uint8(len(r.Paths)))
+	for _, p := range r.Paths {
+		e.path(p)
+	}
+	return e.b
+}
+
+func vppMPLSRouteDumpMsg(id uint16, client, ctx uint32) []byte {
+	e := vppRequest(id, client, ctx)
+	e.u32(0)
+	e.str("", 64)
+	return e.b
+}
+
+func vppParseMPLSRouteDetails(rest []byte) (*vppMPLSRoute, error) {
+	d := &vppDec{b: rest}
+	d.u32() // table
+	r := &vppMPLSRoute{Label: d.u32()}
+	r.EOS = d.u8() == 1
+	r.EOSProto = d.u8()
+	d.u8() // multicast
+	n := int(d.u8())
+	for i := 0; i < n && d.err == nil; i++ {
+		r.Paths = append(r.Paths, d.path())
+	}
+	return r, d.err
+}
+
+func vppLCPPairGetMsg(id uint16, client, ctx, cursor uint32) []byte {
+	e := vppRequest(id, client, ctx)
+	e.u32(cursor)
+	return e.b
+}
+
+// vppLCPPair is a linux-cp pair: the VPP interface and its Linux mirror.
+type vppLCPPair struct {
+	Phy, Host uint32
+	HostName  string
+}
+
+func vppParseLCPPairDetails(rest []byte) (vppLCPPair, error) {
+	d := &vppDec{b: rest}
+	p := vppLCPPair{Phy: d.u32(), Host: d.u32()}
+	d.u32() // vif_index
+	p.HostName = d.str(16)
+	return p, d.err
+}
+
+// vppParseLCPPairGetReply returns the cursor of the next page (~0: done).
+func vppParseLCPPairGetReply(rest []byte) (uint32, error) {
+	d := &vppDec{b: rest}
+	if rv := d.i32(); rv != 0 {
+		return 0, vppErrno(rv)
+	}
+	c := d.u32()
+	return c, d.err
+}

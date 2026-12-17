@@ -1,0 +1,99 @@
+package main
+
+import (
+	"fmt"
+	"maps"
+	"slices"
+)
+
+// show dataplane [vpp WORD]: the VPP dataplane (vpp.go).
+
+func vppShowNode() *cliNode {
+	n := kw("vpp", "VPP's own view")
+	for _, w := range slices.Sorted(maps.Keys(vppShow)) {
+		cmd := vppShow[w]
+		n.children = append(n.children, kw(w, "VPP: "+cmd).do(func(c *cliCtx, _ []string) error { return c.showVPPRaw(w) }))
+	}
+	n.children = append(n.children, kw("fib", "Routes the router wrote to VPP, against the RIB").do(func(c *cliCtx, _ []string) error { return c.showVPPFIB() }))
+	return kw("dataplane", "Forwarding plane (dataplane vpp)", n).do(func(c *cliCtx, _ []string) error { return c.showDataplane() })
+}
+
+func (c *cliCtx) showDataplane() error {
+	var st VPPStatus
+	if err := c.get("/api/dataplane", &st); err != nil {
+		return err
+	}
+	state := "not running"
+	if st.Running {
+		state = fmt.Sprintf("running, pid %d, since %s", st.PID, st.Since)
+	}
+	fmt.Fprintf(c.out, "Dataplane: VPP, %s\n", state)
+	if st.Version != "" {
+		fmt.Fprintf(c.out, "  Version: %s\n", st.Version)
+	}
+	fmt.Fprintf(c.out, "  Starts: %d\n", st.Starts)
+	if st.LastError != "" {
+		fmt.Fprintf(c.out, "  Last error: %s\n", st.LastError)
+	}
+	fmt.Fprintf(c.out, "  Startup file: %s\n  CLI socket: %s\n", st.Startup, st.CLISocket)
+	w := c.tab()
+	fmt.Fprintln(w, "Port\tDriver\tDevice\tVPP interface\tMirror\tTable\tNote")
+	for _, p := range st.Ports {
+		mirror := "missing"
+		if p.Mirror {
+			mirror = fmt.Sprintf("ifindex %d, down", p.Ifindex)
+			if p.LinkUp {
+				mirror = fmt.Sprintf("ifindex %d, up", p.Ifindex)
+			}
+		}
+		table := "main"
+		if p.Table != 0 {
+			table = fmt.Sprint(p.Table)
+		}
+		note := p.Error
+		if note == "" && p.Kernel != "" {
+			note = "kernel driver " + p.Kernel
+		}
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", p.Name, p.Driver, p.Device, p.VPPName, mirror, table, note)
+	}
+	return w.Flush()
+}
+
+func (c *cliCtx) showVPPRaw(what string) error {
+	var out struct {
+		Command string `json:"command"`
+		Output  string `json:"output"`
+	}
+	if err := c.get("/api/dataplane?show="+what, &out); err != nil {
+		return err
+	}
+	fmt.Fprint(c.out, out.Output)
+	return nil
+}
+
+func (c *cliCtx) showVPPFIB() error {
+	var st VPPFIBStatus
+	if err := c.get("/api/dataplane?show=fib", &st); err != nil {
+		return err
+	}
+	conn := "not connected"
+	if st.Connected {
+		conn = "connected"
+	}
+	fmt.Fprintf(c.out, "VPP API: %s\n", conn)
+	fmt.Fprintf(c.out, "  Routes installed by the RIBs: %d\n", st.RIBRoutes)
+	fmt.Fprintf(c.out, "    through VPP ports:          %d\n", st.Wanted)
+	fmt.Fprintf(c.out, "    through other interfaces:   %d (not in VPP)\n", st.KernelOnly)
+	fmt.Fprintf(c.out, "  Routes in VPP:                %d\n", st.InVPP)
+	fmt.Fprintf(c.out, "  Pending:                      %d\n", st.Pending)
+	fmt.Fprintf(c.out, "  Failed:                       %d\n", st.Failed)
+	fmt.Fprintf(c.out, "  API writes: %d, errors: %d\n", st.Writes, st.WriteErrors)
+	if st.LastError != "" {
+		fmt.Fprintf(c.out, "  Last error: %s\n", st.LastError)
+	}
+	if st.LastReconcile != "" {
+		fmt.Fprintf(c.out, "  Last reconcile: %s, %d ms: %d unchanged, %d added, %d removed\n",
+			st.LastReconcile, st.ReconcileMs, st.Unchanged, st.Added, st.Removed)
+	}
+	return nil
+}

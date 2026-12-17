@@ -199,7 +199,7 @@ func (r *Router) startVRF(uname, name string, c *Config) (err error) {
 		if inner, err := newTableFIB(p.table); err != nil {
 			m.log.Warn("vrf route installation disabled", "vrf", name, "err", err)
 		} else {
-			fib = &vrfFIB{inner: inner, global: r.mrib, mpls: mpls}
+			fib = &vrfFIB{inner: r.vppTee(inner, p.table), global: r.mrib, mpls: mpls}
 		}
 	}
 	v.mrib = newMainRIB(fib)
@@ -227,10 +227,10 @@ func (r *Router) startVRF(uname, name string, c *Config) (err error) {
 	}
 	if mpls && p.vpn {
 		label := p.label
-		if err := r.mfwd.popToVRF(label, idx, name, true); err != nil {
+		if err := r.mfwd.popToVRF(label, idx, p.table, name, true); err != nil {
 			m.log.Warn("mpls label", "vrf", name, "label", label, "err", err)
 		}
-		r.onStop(uname, func() { _ = r.mfwd.popToVRF(label, idx, name, false) })
+		r.onStop(uname, func() { _ = r.mfwd.popToVRF(label, idx, p.table, name, false) })
 	}
 	if r.ldp != nil {
 		r.ldp.reserve(p.label)

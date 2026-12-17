@@ -1,0 +1,269 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+)
+
+const vppIOS = `hostname pe1
+router-id 10.255.0.1
+!
+interface eth1
+ ip address 10.1.0.1/24
+ mpls ip
+!
+interface eth2
+ vrf forwarding red
+ ip address 10.2.0.1/24
+!
+vrf definition red
+!
+dataplane vpp
+ cpu main-core 1
+ cpu workers 2
+ buffers 65536
+ hugepages 1024
+ port eth1 dpdk 0000:00:08.0 rx-queues 2
+ port eth2 dpdk 0000:00:09.0
+ port lab3 af-packet veth3
+!
+mpls forwarding backend vpp
+!
+end
+`
+
+func vppCfg(t *testing.T, text string) *Config {
+	t.Helper()
+	c, err := parseIOS(text)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+func TestIOSVPPRoundTrip(t *testing.T) {
+	c := vppCfg(t, vppIOS)
+	v := c.VPP
+	if v == nil || v.MainCore == nil || *v.MainCore != 1 || v.Workers != 2 || v.Buffers != 65536 || v.Hugepages != 1024 {
+		t.Fatalf("parsed %+v", v)
+	}
+	want := []VPPPort{{Name: "eth1", PCI: "0000:00:08.0", RxQueues: 2}, {Name: "eth2", PCI: "0000:00:09.0"}, {Name: "lab3", AFPacket: "veth3"}}
+	if !reflect.DeepEqual(v.Ports, want) {
+		t.Fatalf("ports %+v", v.Ports)
+	}
+	text := renderIOS(c)
+	for _, l := range []string{"dataplane vpp", " port eth1 dpdk 0000:00:08.0 rx-queues 2", " port lab3 af-packet veth3", " cpu workers 2", "mpls forwarding backend vpp"} {
+		if !strings.Contains(text, l+"\n") {
+			t.Errorf("rendered text lacks %q:\n%s", l, text)
+		}
+	}
+	again := vppCfg(t, text)
+	if !reflect.DeepEqual(again.VPP, c.VPP) || !reflect.DeepEqual(again.MPLS, c.MPLS) {
+		t.Errorf("round trip changed\n%+v\n%+v", c.VPP, again.VPP)
+	}
+	// a port line replaces the earlier one of the same name
+	c = vppCfg(t, "router-id 1.1.1.1\ndataplane vpp\n port eth1 dpdk 0000:00:08.0\n port eth1 af-packet veth1\n")
+	if !reflect.DeepEqual(c.VPP.Ports, []VPPPort{{Name: "eth1", AFPacket: "veth1"}}) {
+		t.Errorf("replaced port %+v", c.VPP.Ports)
+	}
+}
+
+func TestVPPValidation(t *testing.T) {
+	for _, bad := range []string{
+		"dataplane vpp\n",                            // no port
+		"dataplane vpp\n port eth1 dpdk 00:08.0\n",   // short PCI address
+		"dataplane vpp\n port eth1 af-packet eth1\n", // the mirror takes the name
+		"dataplane vpp\n port eth1 af-packet v1\n port eth2 af-packet v1\n",
+		"dataplane vpp\n port eth1 af-packet eth2\n port eth2 af-packet v2\n", // a device is another port's mirror
+		"dataplane vpp\n port eth1 dpdk 0000:00:08.0\n port eth2 dpdk 0000:00:08.0\n",
+		"dataplane vpp\n port eth1 dpdk 0000:00:08.0\n buffers 10\n",
+		"mpls forwarding backend vpp\ninterface eth1\n mpls ip\n", // no VPP
+		// a VPP port's labels cannot go to the kernel, which never sees them
+		"dataplane vpp\n port eth1 dpdk 0000:00:08.0\ninterface eth1\n mpls ip\n",
+		// vpp only on VPP ports, and not mixed with eBPF
+		"dataplane vpp\n port eth1 dpdk 0000:00:08.0\ninterface eth2\n mpls ip\n mpls forwarding backend vpp\n",
+		"dataplane vpp\n port eth1 dpdk 0000:00:08.0\nmpls forwarding backend hybrid\ninterface eth1\n mpls ip\n mpls forwarding backend vpp\ninterface eth2\n mpls ip\n",
+		// VPP-forwarded traffic never meets netfilter
+		"dataplane vpp\n port eth1 dpdk 0000:00:08.0\nfirewall\n forward-policy drop\n",
+		"dataplane vpp\n port eth1 dpdk 0000:00:08.0\nip nat pool p 192.0.2.1 192.0.2.9 prefix-length 24\n",
+	} {
+		if _, err := parseIOS("router-id 1.1.1.1\n" + bad); err == nil {
+			t.Errorf("accepted %q", bad)
+		}
+	}
+	// the global vpp backend leaves the kernel's own interfaces to the kernel
+	c := vppCfg(t, "router-id 1.1.1.1\ndataplane vpp\n port eth1 dpdk 0000:00:08.0\nmpls forwarding backend vpp\ninterface eth1\n mpls ip\ninterface eth2\n mpls ip\n")
+	p := planMPLSAccel(c)
+	if p == nil || !p.VPP || !reflect.DeepEqual(p.Ifaces, []mplsIfPlan{{Iface: "eth1", Backend: "vpp", VPPName: "eth1"}}) {
+		t.Errorf("plan %+v", p)
+	}
+	// the firewall's input side protects the router and is allowed
+	vppCfg(t, "router-id 1.1.1.1\ndataplane vpp\n port eth1 dpdk 0000:00:08.0\nfirewall\n input-policy drop\n")
+}
+
+func TestVPPStartupFiles(t *testing.T) {
+	c := vppCfg(t, vppIOS)
+	paths := newVPPPaths("/run/x")
+	conf := vppStartupConf(c.VPP, paths)
+	for _, l := range []string{
+		"  cli-listen /run/x/cli.sock", "  startup-config /run/x/setup.vpp", "api-segment { prefix bgprouter }",
+		"  main-core 1", "  workers 2", "  buffers-per-numa 65536",
+		"  plugin linux_cp_plugin.so { enable }", "  plugin linux_nl_plugin.so { disable }",
+		"  dev 0000:00:08.0 { name eth1 num-rx-queues 2 }", "  dev 0000:00:09.0 { name eth2 }",
+	} {
+		if !strings.Contains(conf, l+"\n") {
+			t.Errorf("startup.conf lacks %q:\n%s", l, conf)
+		}
+	}
+	if strings.Contains(conf, "lcp-sync") || strings.Contains(conf, "linux-nl") {
+		t.Errorf("bgprouter must be the only writer of VPP's state:\n%s", conf)
+	}
+	if strings.Contains(conf, "dpdk_plugin.so { disable }") || strings.Contains(conf, "page-size 4k") {
+		t.Errorf("DPDK disabled with DPDK ports:\n%s", conf)
+	}
+	// AF_PACKET alone: no DPDK, no huge pages
+	lab := vppCfg(t, "router-id 1.1.1.1\ndataplane vpp\n port eth1 af-packet veth1\n").VPP
+	conf = vppStartupConf(lab, paths)
+	if !strings.Contains(conf, "dpdk_plugin.so { disable }") || !strings.Contains(conf, "page-size 4k") || strings.Contains(conf, "dpdk {") {
+		t.Errorf("af-packet startup.conf:\n%s", conf)
+	}
+
+	got := strings.Split(strings.TrimSpace(vppSetup(c.VPP)), "\n")
+	want := []string{
+		"lcp create eth1 host-if eth1",
+		"lcp create eth2 host-if eth2",
+		"create host-interface name veth3",
+		"lcp create host-veth3 host-if lab3",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("setup script\n got %q\nwant %q", got, want)
+	}
+}
+
+// Changing the VPP dataplane restarts VPP and the units that configure its
+// mirrors, not the routing protocols.
+func TestVPPUnits(t *testing.T) {
+	r := &Router{mfwd: newMPLSFwd(), st: newUnitState()}
+	base := "router-id 10.0.0.1\ninterface eth1\n ip address 10.1.0.1/24\n mpls ip\n ip ospf 1 area 0\nrouter ospf 1\nmpls forwarding backend vpp\n"
+	old := vppCfg(t, base+"dataplane vpp\n port eth1 af-packet veth1\n")
+	next := vppCfg(t, base+"dataplane vpp\n port eth1 af-packet veth1\n cpu workers 1\n")
+	var changed []string
+	deps := map[string][]string{}
+	for _, u := range r.units(old, next) {
+		if !reflect.DeepEqual(u.spec(old), u.spec(next)) {
+			changed = append(changed, u.name)
+		}
+		deps[u.name] = u.deps
+	}
+	if !reflect.DeepEqual(changed, []string{"vpp"}) {
+		t.Errorf("changed %v", changed)
+	}
+	for _, u := range []string{"layer2", "interfaces", "mtu", "mpls-forwarding"} {
+		if !slices.Contains(deps[u], "vpp") {
+			t.Errorf("%s does not follow vpp: %v", u, deps[u])
+		}
+	}
+}
+
+// ---------------------------------------------------------------- the process
+
+// A fake VPP: the test binary started with BGPR_FAKE_VPP makes the CLI socket
+// file VPP would and lives for BGPR_FAKE_VPP ms (0: exits failing at once).
+func init() {
+	life := os.Getenv("BGPR_FAKE_VPP")
+	if life == "" {
+		return
+	}
+	ms, _ := strconv.Atoi(life)
+	if ms == 0 {
+		fmt.Fprintln(os.Stderr, "vpp: failed to map huge pages")
+		os.Exit(1)
+	}
+	conf, _ := os.ReadFile(os.Args[len(os.Args)-1])
+	for _, l := range strings.Split(string(conf), "\n") {
+		if s, ok := strings.CutPrefix(strings.TrimSpace(l), "cli-listen "); ok {
+			_ = os.WriteFile(s, nil, 0o600)
+		}
+	}
+	time.Sleep(time.Duration(ms) * time.Millisecond)
+	os.Exit(2)
+}
+
+func fakeVPPRuntime(t *testing.T, life string) *vppRuntime {
+	t.Setenv("BGPR_FAKE_VPP", life)
+	dir := t.TempDir()
+	v := newVPPRuntime(&VPPConfig{Ports: []VPPPort{{Name: "eth1", AFPacket: "veth1"}}})
+	v.paths = newVPPPaths(filepath.ToSlash(dir))
+	v.vppBin, v.ctlBin = os.Args[0], "vppctl"
+	v.exec = func(args ...string) ([]byte, error) {
+		if _, err := os.Stat(v.paths.CLI); err != nil {
+			return []byte("connect: no such file"), err
+		}
+		return []byte("vpp v24.10-release built by test\n"), nil
+	}
+	v.mirror = func(string) bool { return true }
+	if err := os.WriteFile(v.paths.Conf, []byte(vppStartupConf(v.cfg, v.paths)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return v
+}
+
+func TestVPPProcess(t *testing.T) {
+	v := fakeVPPRuntime(t, "400")
+	var ready []int
+	v.ready = func(n int) error { ready = append(ready, n); return nil }
+	for i := 0; i < 2; i++ {
+		_ = os.Remove(v.paths.CLI)
+		err := v.run(context.Background())
+		if err == nil || !strings.Contains(err.Error(), "vpp exited") {
+			t.Errorf("run %d: %v", i, err)
+		}
+	}
+	if !reflect.DeepEqual(ready, []int{1, 2}) {
+		t.Errorf("ready %v", ready)
+	}
+	st := v.Status()
+	if st.Running || st.Starts != 2 || !strings.Contains(st.Version, "v24.10") || !strings.Contains(st.LastError, "vpp exited") {
+		t.Errorf("status %+v", st)
+	}
+
+	// stopping it is not a failure
+	v = fakeVPPRuntime(t, "60000")
+	ctx, cancel := context.WithCancel(context.Background())
+	v.ready = func(int) error { cancel(); return nil }
+	if err := v.run(ctx); err != nil {
+		t.Errorf("stopped: %v", err)
+	}
+}
+
+func TestVPPProcessStartFailure(t *testing.T) {
+	v := fakeVPPRuntime(t, "0")
+	err := v.run(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "exited while starting") {
+		t.Fatalf("run: %v", err)
+	}
+	select {
+	case e := <-v.startErr:
+		if e.Error() != err.Error() {
+			t.Errorf("start error %v", e)
+		}
+	default:
+		t.Error("first start failure not reported")
+	}
+	// ports that never appear
+	v = fakeVPPRuntime(t, "60000")
+	v.mirror = func(string) bool { return false }
+	defer func(d time.Duration) { vppStartTimeout = d }(vppStartTimeout)
+	vppStartTimeout = 700 * time.Millisecond
+	if err := v.run(context.Background()); err == nil || !strings.Contains(err.Error(), "missing eth1") {
+		t.Errorf("no mirror: %v", err)
+	}
+}

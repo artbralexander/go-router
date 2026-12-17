@@ -100,9 +100,16 @@ func (r *Router) applyIfaces(c *Config) error {
 	for _, v := range r.vrfs.list() {
 		ribs = append(ribs, v.mrib)
 	}
+	// VPP's ports get their tables and addresses after the kernel's mirrors
+	r.syncVPPIfaces(c)
+	all := r.st.reinstall
+	r.st.reinstall = false
 	for _, m := range ribs {
 		m.scanConnected()
-		if len(own) > 0 && r.live {
+		switch {
+		case all:
+			m.Reinstall(func(*Route) bool { return true })
+		case len(own) > 0 && r.live:
 			m.Reinstall(through)
 		}
 	}

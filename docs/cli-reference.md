@@ -297,6 +297,28 @@ from the `linux` shell:
 | `show mpls ldp bindings A.B.C.D/M` | The bindings of one prefix |
 | `show mpls forwarding backend` | Configured and active forwarding backend, and per interface the backend, the hook in use (`xdp-native`, `xdp-generic`, `tc`, `linux`), the program ID and why it is not attached |
 | `show mpls forwarding statistics` | Per label: whether the fast path has it, packets, bytes, packets it handed to the kernel, and why a label is not in it |
+| `show dataplane` | The VPP dataplane: VPP's process, version, starts and last error, files; per port the driver, device, VPP interface, mirror (ifindex, up) and VRF table |
+| `show dataplane vpp fib` | Routes the RIBs installed, through VPP ports and not, routes in VPP, pending and failed writes, API writes and errors, the last error and the last reconcile (unchanged, added, removed) |
+| `show dataplane vpp interfaces` | VPP: `show interface` (counters per VPP interface) |
+| `show dataplane vpp hardware` | VPP: `show hardware-interfaces` (NIC, driver, queues) |
+| `show dataplane vpp lcp` | VPP: `show lcp` (linux-cp pairs: port and mirror) |
+| `show dataplane vpp errors` | VPP: `show errors` (drop and punt counters per node) |
+| `show dataplane vpp mpls` | VPP: `show mpls fib` |
+| `show dataplane vpp ip` | VPP: `show ip fib summary` |
+| `show dataplane vpp ipv6` | VPP: `show ip6 fib summary` |
+| `show dataplane vpp runtime` | VPP: `show runtime` (time per graph node, vectors per call) |
+| `show dataplane vpp version` | VPP: `show version` |
+| `show dataplane` | The VPP dataplane: VPP's process, version, starts and last error, files; per port the driver, device, VPP interface, mirror (ifindex, up) and VRF table |
+| `show dataplane vpp fib` | Routes the RIBs installed, through VPP ports and not, routes in VPP, pending and failed writes, API writes and errors, the last error and the last reconcile (unchanged, added, removed) |
+| `show dataplane vpp interfaces` | VPP: `show interface` (counters per VPP interface) |
+| `show dataplane vpp hardware` | VPP: `show hardware-interfaces` (NIC, driver, queues) |
+| `show dataplane vpp lcp` | VPP: `show lcp` (linux-cp pairs: port and mirror) |
+| `show dataplane vpp errors` | VPP: `show errors` (drop and punt counters per node) |
+| `show dataplane vpp mpls` | VPP: `show mpls fib` |
+| `show dataplane vpp ip` | VPP: `show ip fib summary` |
+| `show dataplane vpp ipv6` | VPP: `show ip6 fib summary` |
+| `show dataplane vpp runtime` | VPP: `show runtime` (time per graph node, vectors per call) |
+| `show dataplane vpp version` | VPP: `show version` |
 | `show mpls acceleration` | The eBPF fast path: TTL mode, VPN pop, table use and capacity, map memory, programs and their size, per-reason counters, egress devices |
 | `show mpls acceleration errors` | Why the fast path, an interface or a label is not accelerated; forwarding errors; recent events |
 
@@ -389,6 +411,8 @@ needs the header `X-Requested-With: bgprouter`.
 | `/api/bfd` | BFD sessions and counters |
 | `/api/mpls` | LDP discovery, neighbors, bindings, the label forwarding table and `ttl_expired_replies` (404 without MPLS) |
 | `/api/mpls/forwarding` | The MPLS forwarding backend and fast path: interfaces, counters, map use, egress devices, exclusions, events; `?labels=1` adds per-label statistics (404 without MPLS) |
+| `/api/dataplane` | The VPP dataplane: process, ports and `fib` (the VPP FIB status); `?show=fib` the FIB status alone (after the queued writes are done); `?show=WORD` one of VPP's show commands as `{"command", "output"}` (404 without `dataplane vpp`, 503 while VPP is not running) |
+| `/api/dataplane` | The VPP dataplane: process, ports and `fib` (the VPP FIB status); `?show=fib` the FIB status alone (after the queued writes are done); `?show=WORD` one of VPP's show commands as `{"command", "output"}` (404 without `dataplane vpp`, 503 while VPP is not running) |
 | `/api/evpn` | EVPN routes, VNIs and the MAC table |
 | `/api/pim` | PIM neighbors, RPs and multicast routes (404 when PIM is off) |
 | `/api/dhcp/leases` | DHCPv4 leases |

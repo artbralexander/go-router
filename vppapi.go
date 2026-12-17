@@ -1,0 +1,251 @@
+package main
+
+// VPP binary API client over the socket transport (api.sock). One connection,
+// used by one writer at a time: requests are pipelined, up to vppWindow at a
+// time, and VPP answers them in order. A dump is followed by a control_ping,
+// whose reply marks the end of the details. The codec is in vppapi_msg.go.
+
+import (
+	"bufio"
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"sync"
+	"time"
+)
+
+// vppOp is one request: the message name, its reply, and how to build it.
+type vppOp struct {
+	Desc  string // for logs and tests: "route add 1001 10.0.0.0/24"
+	Msg   string
+	Reply string
+	Build func(id uint16, client, ctx uint32) []byte
+}
+
+// vppClient is what the dataplane needs from VPP (faked in tests).
+type vppClient interface {
+	// Batch runs the operations in order and returns one error per operation.
+	Batch(ops []vppOp) []error
+	DumpRoutes(table uint32, v6 bool) ([]*vppRoute, error)
+	DumpMPLS() ([]*vppMPLSRoute, error)
+	LCPPairs() ([]vppLCPPair, error)
+	Close() error
+}
+
+const (
+	vppWindow      = 512
+	vppCallTimeout = 60 * time.Second
+)
+
+type vppAPI struct {
+	mu     sync.Mutex
+	conn   net.Conn
+	r      *bufio.Reader
+	w      *bufio.Writer
+	client uint32
+	ids    map[string]uint16
+	ctx    uint32
+}
+
+// dialVPPAPI connects and registers as a client.
+func dialVPPAPI(path string) (*vppAPI, error) {
+	conn, err := net.DialTimeout("unix", path, 5*time.Second)
+	if err != nil {
+		return nil, err
+	}
+	a := &vppAPI{conn: conn, r: bufio.NewReaderSize(conn, 1<<16), w: bufio.NewWriterSize(conn, 1<<16)}
+	_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
+	if err := vppWriteFrame(a.w, vppSockclntCreate(fmt.Sprintf("bgprouter-%d", os.Getpid()), 1)); err == nil {
+		err = a.w.Flush()
+	}
+	var msg []byte
+	if err == nil {
+		msg, err = vppReadFrame(a.r)
+	}
+	if err == nil {
+		a.client, a.ids, err = vppParseSockclntCreateReply(msg)
+	}
+	if err != nil {
+		conn.Close()
+		return nil, fmt.Errorf("vpp api %s: %w", path, err)
+	}
+	_ = conn.SetDeadline(time.Time{})
+	for _, m := range vppMessages {
+		if _, ok := a.ids[m]; !ok {
+			conn.Close()
+			return nil, fmt.Errorf("vpp api: VPP lacks message %s (a different VPP version, or the linux_cp plugin is not loaded)", m)
+		}
+	}
+	return a, nil
+}
+
+func (a *vppAPI) next() uint32 {
+	a.ctx++
+	if a.ctx == 0 {
+		a.ctx = 1
+	}
+	return a.ctx
+}
+
+// Batch pipelines the operations, vppWindow at a time.
+func (a *vppAPI) Batch(ops []vppOp) []error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	errs := make([]error, len(ops))
+	for start := 0; start < len(ops); start += vppWindow {
+		end := min(start+vppWindow, len(ops))
+		if err := a.window(ops[start:end], errs[start:end]); err != nil {
+			for i := start; i < len(ops); i++ {
+				if errs[i] == nil {
+					errs[i] = err
+				}
+			}
+			return errs
+		}
+	}
+	return errs
+}
+
+// window sends ops and reads their replies; an error return is a broken connection.
+func (a *vppAPI) window(ops []vppOp, errs []error) error {
+	_ = a.conn.SetDeadline(time.Now().Add(vppCallTimeout))
+	defer a.conn.SetDeadline(time.Time{})
+	ctxs := make([]uint32, len(ops))
+	for i, op := range ops {
+		ctxs[i] = a.next()
+		if err := vppWriteFrame(a.w, op.Build(a.ids[op.Msg], a.client, ctxs[i])); err != nil {
+			return err
+		}
+	}
+	if err := a.w.Flush(); err != nil {
+		return err
+	}
+	for i, op := range ops {
+		msg, err := vppReadFrame(a.r)
+		if err != nil {
+			return err
+		}
+		id, ctx, rest, err := vppHeader(msg)
+		if err != nil {
+			return err
+		}
+		if id != a.ids[op.Reply] || ctx != ctxs[i] {
+			return fmt.Errorf("vpp api: %s: unexpected reply (message %d, context %d)", op.Desc, id, ctx)
+		}
+		errs[i] = vppRetval(rest)
+	}
+	return nil
+}
+
+// dump sends a dump request and a control_ping, and hands each details message to each.
+func (a *vppAPI) dump(msg []byte, details string, each func(rest []byte) error) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	_ = a.conn.SetDeadline(time.Now().Add(vppCallTimeout))
+	defer a.conn.SetDeadline(time.Time{})
+	ctx := binaryCtx(msg)
+	ping := vppRequest(a.ids[vppMsgControlPing], a.client, a.next()).b
+	if err := vppWriteFrame(a.w, msg); err != nil {
+		return err
+	}
+	if err := vppWriteFrame(a.w, ping); err != nil {
+		return err
+	}
+	if err := a.w.Flush(); err != nil {
+		return err
+	}
+	pingCtx := binaryCtx(ping)
+	var first error
+	for {
+		m, err := vppReadFrame(a.r)
+		if err != nil {
+			return err
+		}
+		id, c, rest, err := vppHeader(m)
+		if err != nil {
+			return err
+		}
+		switch {
+		case id == a.ids[vppMsgControlPingReply] && c == pingCtx:
+			return first
+		case id == a.ids[details] && c == ctx:
+			if err := each(rest); err != nil && first == nil {
+				first = err
+			}
+		default:
+			// a get-style reply (lcp_itf_pair_get_reply) or something unsolicited
+			if id == a.ids[vppMsgLCPPairGetReply] && c == ctx {
+				if _, err := vppParseLCPPairGetReply(rest); err != nil && first == nil {
+					first = err
+				}
+			}
+		}
+	}
+}
+
+// binaryCtx reads the context of a request built by vppRequest.
+func binaryCtx(msg []byte) uint32 {
+	return uint32(msg[6])<<24 | uint32(msg[7])<<16 | uint32(msg[8])<<8 | uint32(msg[9])
+}
+
+func (a *vppAPI) DumpRoutes(table uint32, v6 bool) ([]*vppRoute, error) {
+	var out []*vppRoute
+	a.mu.Lock()
+	msg := vppIPRouteDumpMsg(a.ids[vppMsgIPRouteDump], a.client, a.next(), table, v6)
+	a.mu.Unlock()
+	err := a.dump(msg, vppMsgIPRouteDetails, func(rest []byte) error {
+		r, err := vppParseIPRouteDetails(rest)
+		if err == nil {
+			out = append(out, r)
+		}
+		return err
+	})
+	return out, err
+}
+
+func (a *vppAPI) DumpMPLS() ([]*vppMPLSRoute, error) {
+	var out []*vppMPLSRoute
+	a.mu.Lock()
+	msg := vppMPLSRouteDumpMsg(a.ids[vppMsgMPLSRouteDump], a.client, a.next())
+	a.mu.Unlock()
+	err := a.dump(msg, vppMsgMPLSRouteDetails, func(rest []byte) error {
+		r, err := vppParseMPLSRouteDetails(rest)
+		if err == nil {
+			out = append(out, r)
+		}
+		return err
+	})
+	return out, err
+}
+
+func (a *vppAPI) LCPPairs() ([]vppLCPPair, error) {
+	var out []vppLCPPair
+	a.mu.Lock()
+	msg := vppLCPPairGetMsg(a.ids[vppMsgLCPPairGet], a.client, a.next(), 0)
+	a.mu.Unlock()
+	err := a.dump(msg, vppMsgLCPPairDetails, func(rest []byte) error {
+		p, err := vppParseLCPPairDetails(rest)
+		if err == nil {
+			out = append(out, p)
+		}
+		return err
+	})
+	return out, err
+}
+
+func (a *vppAPI) Close() error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if id, ok := a.ids[vppMsgSockclntDelete]; ok {
+		e := vppRequest(id, a.client, a.next())
+		e.u32(a.client)
+		_ = a.conn.SetDeadline(time.Now().Add(time.Second))
+		if vppWriteFrame(a.w, e.b) == nil && a.w.Flush() == nil {
+			_, _ = vppReadFrame(a.r)
+		}
+	}
+	return a.conn.Close()
+}
+
+var errVPPDown = errors.New("vpp is not running")

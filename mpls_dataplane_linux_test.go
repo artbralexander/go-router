@@ -147,7 +147,7 @@ func (r *dpRig) backend(b string, ttl bool) {
 	case "xdp-generic":
 		cfgB, xmode = mplsBackendXDP, "generic"
 	}
-	r.f.configure(cfgB, &mplsAccelPlan{Ifaces: []mplsIfPlan{{"d0", cfgB, xmode}}, PropagateTTL: ttl, VRFPop: true, Entries: 131072})
+	r.f.configure(cfgB, &mplsAccelPlan{Ifaces: []mplsIfPlan{{Iface: "d0", Backend: cfgB, XDPMode: xmode}}, PropagateTTL: ttl, VRFPop: true, Entries: 131072})
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		st := r.f.Status(false)
@@ -330,7 +330,7 @@ func TestMPLSDataplaneEquivalence(t *testing.T) {
 	r.route(102, "10.88.1.2", "d1")
 	r.route(103, "10.88.1.3", "d1", 203) // nobody answers ARP for it
 	r.route(104, "10.88.1.2", "d1", 204, 205, 206)
-	if err := r.f.popToVRF(1000, r.idx["dpv"], "dpv", true); err != nil {
+	if err := r.f.popToVRF(1000, r.idx["dpv"], 0, "dpv", true); err != nil {
 		t.Fatal(err)
 	}
 	fd := packetSock(t, "g0", r.idx["g0"])

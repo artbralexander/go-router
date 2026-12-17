@@ -95,14 +95,15 @@ func flag2(word, help string, set func(b *iosB, t []string)) *cliNode {
 	return kw(word, help).set(func(b *iosB, t []string) error { set(b, t); return nil })
 }
 
-// mplsBackendNode is "backend linux|ebpf-tc|ebpf-xdp|hybrid".
+// mplsBackendNode is "backend linux|ebpf-tc|ebpf-xdp|hybrid|vpp".
 func mplsBackendNode(set func(b *iosB, v string)) *cliNode {
-	n := kw("backend", "Forwarding backend (eBPF backends are experimental)")
+	n := kw("backend", "Forwarding backend (eBPF and VPP backends are experimental)")
 	for _, c := range []struct{ word, help string }{
 		{mplsBackendLinux, "The kernel's MPLS forwarding (default)"},
 		{mplsBackendTC, "eBPF at tc ingress: label swaps, the rest in the kernel"},
 		{mplsBackendXDP, "eBPF in XDP: swaps and pops, the rest in the kernel"},
 		{mplsBackendHybrid, "Native XDP where the driver supports it, else tc"},
+		{mplsBackendVPP, "VPP's MPLS FIB, on dataplane vpp ports"},
 	} {
 		w := c.word
 		n.children = append(n.children, kw(w, c.help).set(func(b *iosB, _ []string) error { set(b, w); return nil }).key(3))

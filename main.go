@@ -39,7 +39,9 @@ type Router struct {
 	rstp    *RSTP
 	evpn    *EVPN
 	ldp     *LDP
-	mfwd    *mplsFwd // the label table and the forwarding backend
+	mfwd    *mplsFwd                   // the label table and the forwarding backend
+	vpp     atomic.Pointer[vppRuntime] // "dataplane vpp", while VPP runs
+	vppdp   *vppDP                     // what VPP's interfaces and FIB should hold
 	// ICMP time exceeded sent for labelled packets
 	ttlReplies atomic.Uint64
 	vrfs       *VRFs
@@ -287,16 +289,18 @@ loop:
 
 // startRouter brings up every unit of the configuration.
 func startRouter(ctx context.Context, cfg *Config, cfgPath string, strict bool) (*Router, error) {
+	vppdp := newVPPDP()
 	var fib FIB
 	if *cfg.InstallRoutes {
 		f, err := newFIB()
 		if err != nil {
 			slog.Warn("kernel route installation disabled", "err", err)
 		} else {
-			fib = f
+			// the kernel first, then VPP for routes through its ports (vpp_fib.go)
+			fib = &vppTeeFIB{inner: f, dp: vppdp}
 		}
 	}
-	r := &Router{cfg: cfg, mrib: newMainRIB(fib), started: time.Now(), cfgPath: cfgPath, reload: make(chan struct{}, 1),
+	r := &Router{vppdp: vppdp, cfg: cfg, mrib: newMainRIB(fib), started: time.Now(), cfgPath: cfgPath, reload: make(chan struct{}, 1),
 		super: newSupervisor(strict), st: newUnitState(), mfwd: newMPLSFwd()}
 	var cancel context.CancelFunc
 	r.ctx, cancel = context.WithCancel(ctx)
@@ -669,6 +673,7 @@ func (r *Router) apiHandler() http.Handler {
 		}
 		js(w, r.pim.Status())
 	})
+	mux.HandleFunc("/api/dataplane", r.handleVPP)
 	mux.HandleFunc("/api/mpls/forwarding", func(w http.ResponseWriter, req *http.Request) {
 		if r.config().MPLS == nil {
 			http.Error(w, "mpls not configured", 404)
