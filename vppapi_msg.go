@@ -334,10 +334,10 @@ func vppSockclntCreate(name string, ctx uint32) []byte {
 func vppParseSockclntCreateReply(msg []byte) (uint32, map[string]uint16, error) {
 	d := &vppDec{b: msg}
 	d.u16() // message ID
-	client := d.u32()
+	d.u32() // client_index: not ours; VPP echoes the request's
 	d.u32() // context
 	resp := d.i32()
-	d.u32() // index
+	client := d.u32() // index: what every request must carry as client_index
 	n := int(d.u16())
 	table := make(map[string]uint16, n)
 	for i := 0; i < n && d.err == nil; i++ {

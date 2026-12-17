@@ -110,17 +110,17 @@ func TestVPPAPIMessages(t *testing.T) {
 	// the socket client's registration reply carries the message table
 	e := &vppEnc{}
 	e.u16(16)
-	e.u32(9) // client index
+	e.u32(0) // client_index of the header: not the client's
 	e.u32(1)
-	e.u32(0) // response
-	e.u32(0)
+	e.u32(0)       // response
+	e.u32(0x10009) // index: the client's
 	e.u16(2)
 	e.u16(300)
 	e.str(vppMsgIPRouteAddDel, 64)
 	e.u16(301)
 	e.str(vppMsgControlPing, 64)
 	client, table, err := vppParseSockclntCreateReply(e.b)
-	if err != nil || client != 9 || table[vppMsgIPRouteAddDel] != 300 || table[vppMsgControlPing] != 301 {
+	if err != nil || client != 0x10009 || table[vppMsgIPRouteAddDel] != 300 || table[vppMsgControlPing] != 301 {
 		t.Errorf("registration %d %v %v", client, table, err)
 	}
 	if err := vppRetval([]byte{0xff, 0xff, 0xff, 0xc4}); err == nil || !strings.Contains(err.Error(), "-60 (no such entry)") {
@@ -160,11 +160,12 @@ func fakeVPPServer(t *testing.T, missing string) string {
 			return
 		}
 		e := &vppEnc{}
+		const index = 0x20005
 		e.u16(16)
-		e.u32(5)
-		e.u32(binary.BigEndian.Uint32(reg[2:]))
 		e.u32(0)
+		e.u32(binary.BigEndian.Uint32(reg[6:]))
 		e.u32(0)
+		e.u32(index)
 		e.u16(uint16(len(ids)))
 		for m, id := range ids {
 			e.u16(id)
@@ -182,6 +183,10 @@ func fakeVPPServer(t *testing.T, missing string) string {
 			m, err := vppReadFrame(c)
 			if err != nil {
 				return
+			}
+			// like VPP, ignore a request from an unknown client
+			if binary.BigEndian.Uint32(m[2:]) != index {
+				continue
 			}
 			name := names[binary.BigEndian.Uint16(m)]
 			ctx := binary.BigEndian.Uint32(m[6:])
@@ -206,7 +211,7 @@ func TestVPPAPIClient(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer a.Close()
-	if a.client != 5 {
+	if a.client != 0x20005 {
 		t.Errorf("client index %d", a.client)
 	}
 	// more than one window, pipelined
