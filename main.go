@@ -558,7 +558,10 @@ func (r *Router) apiHandler() http.Handler {
 			"GoVersion": runtime.Version(), "Uptime": time.Since(r.started).Round(time.Second).String(),
 			"Protocols": protos, "ASN": asn, "hostname": host, "interface_naming": r.config().InterfaceNaming,
 			"reloading": restarting.Load(), "config_error": lastApplyError(), "degraded": r.degraded(),
-			"config_boot": cfgMgr(r.cfgPath).bootInfo()})
+			"config_boot": cfgMgr(r.cfgPath).bootInfo(),
+			// the same in snake_case, as every other endpoint spells its keys (the capitalised ones stay for old clients)
+			"router_id": r.config().routerID.String(), "version": version, "go_version": runtime.Version(),
+			"uptime": time.Since(r.started).Round(time.Second).String(), "protocols": protos, "asn": asn})
 	})
 	mux.HandleFunc("/api/config", func(w http.ResponseWriter, _ *http.Request) {
 		js(w, redactedConfig(r.config())) // every secret hidden (cfgmgmt_redact.go)

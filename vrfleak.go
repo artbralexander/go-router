@@ -139,7 +139,8 @@ type vrfLeaker struct {
 	pairs  []leakPair
 	rts    map[string][]uint64 // export route targets per source, for the maps
 	pol    *routePolicy
-	counts map[string]int // leaked routes per importing VRF
+	bgpSrc map[string]leakBGPSrc // protocols area: what each VRF's BGP table holds (vrfleak_bgp.go)
+	counts map[string]int        // leaked routes per importing VRF
 	dsts   map[string]*MainRIB
 	kick   chan struct{}
 	cancel context.CancelFunc
@@ -155,6 +156,7 @@ func (l *vrfLeaker) configure(ctx context.Context, c *Config) {
 	l.mu.Lock()
 	l.pairs = leakPairs(c)
 	l.pol = c.policy
+	l.bgpSrc = leakBGPSources(c)
 	l.rts = map[string][]uint64{}
 	for _, v := range c.VRFs {
 		if exp, err := parseRTs(v.RouteTargets, v.ExportRT); err == nil {
@@ -285,6 +287,7 @@ func (l *vrfLeaker) sync() {
 				if lr == nil || !leakFilter(l.pol, pr, lr, l.rts[pr.Src]) {
 					continue
 				}
+				lr.LeakBGP = l.bgpSrc[pr.Src].has(r)
 				want[r.Prefix] = lr
 			}
 		}
@@ -354,7 +357,8 @@ func (r *Router) vrfLeakUnit(deps []string) *unit {
 			return struct {
 				P []leakPair
 				M map[string][]RouteMapEntry
-			}{pairs, used}
+				B map[string]leakBGPSrc // protocols area (vrfleak_bgp.go)
+			}{pairs, used, leakBGPSources(c)}
 		},
 		start: func(c *Config) error {
 			l := newVRFLeaker(r.ribOf)

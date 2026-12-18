@@ -28,6 +28,7 @@ func bgpFixed(c *BGPConfig) string {
 	x.HoldTime, x.ConnectRetry, x.MaximumPathsEBGP, x.MaximumPathsIBGP = 0, 0, 0, 0
 	x.AlwaysCompareMED, x.DeterministicMED, x.ASPathIgnore = false, false, false
 	x.ASPathMultipathRelax, x.CompareRouterID, x.MEDMissingAsWorst = false, false, false
+	x.Distance = nil // updated in place (bgp_qol.go)
 	b, _ := json.Marshal(&x)
 	return string(b)
 }
@@ -94,6 +95,7 @@ func (b *BGP) reconfigure(cfg *BGPConfig, pol *routePolicy, policyChanged bool) 
 	c.MaximumPathsEBGP, c.MaximumPathsIBGP = cfg.MaximumPathsEBGP, cfg.MaximumPathsIBGP
 	c.AlwaysCompareMED, c.DeterministicMED, c.ASPathIgnore = cfg.AlwaysCompareMED, cfg.DeterministicMED, cfg.ASPathIgnore
 	c.ASPathMultipathRelax, c.CompareRouterID, c.MEDMissingAsWorst = cfg.ASPathMultipathRelax, cfg.CompareRouterID, cfg.MEDMissingAsWorst
+	c.Distance = cfg.Distance
 	b.pmu.Unlock()
 	b.pol = pol
 	b.mu.Unlock()
@@ -139,6 +141,7 @@ func (b *BGP) reconfigure(cfg *BGPConfig, pol *routePolicy, policyChanged bool) 
 	b.mu.Lock()
 	b.updateNetworks(&old, cfg, policyChanged)
 	b.updateAggregates(&old, cfg)
+	b.distanceChanged(&old, cfg) // protocols area (bgp_qol.go)
 	if old.MaximumPathsEBGP != cfg.MaximumPathsEBGP || old.MaximumPathsIBGP != cfg.MaximumPathsIBGP ||
 		old.AlwaysCompareMED != cfg.AlwaysCompareMED || old.DeterministicMED != cfg.DeterministicMED ||
 		old.ASPathIgnore != cfg.ASPathIgnore || old.ASPathMultipathRelax != cfg.ASPathMultipathRelax ||

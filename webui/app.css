@@ -36,3 +36,5 @@ button.del{border:0;background:none;color:var(--bad);padding:.2rem .4rem}
 .pill.ok{color:var(--ok)}.pill.bad{color:var(--bad)}.pill.warn{color:var(--warn)}
 #route-filter{margin-bottom:.6rem}
 #toast{position:fixed;right:1rem;bottom:1rem;background:var(--fg);color:var(--bg);padding:.6rem 1rem;border-radius:8px;z-index:5}
+button:disabled{opacity:.45;cursor:not-allowed}
+.readonly table.edit,.readonly form input,.readonly form select{pointer-events:none;opacity:.7}

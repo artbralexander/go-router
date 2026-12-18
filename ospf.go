@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/netip"
 	"slices"
 	"sort"
@@ -65,9 +66,10 @@ type OSPF struct {
 	lastOrig map[lsaKey]time.Time
 	dirty    bool
 	spfDirty bool
-	redist   map[netip.Prefix]Route
+	redist   map[netip.Prefix]igpExternal
 	routes   map[netip.Prefix]*Route
 	rx       chan ospfRx
+	qol      ospfQoL // protocols area: policy, default origination, max-metric (igp_policy.go)
 
 	bfd       *BFD
 	ctx       context.Context
@@ -150,12 +152,15 @@ func newOSPF(cfg *OSPFConfig, rid netip.Addr, mrib *MainRIB) (*OSPF, error) {
 		lsdb:     map[lsaKey]*ospfLSA{},
 		own:      map[lsaKey]*ospfLSA{},
 		lastOrig: map[lsaKey]time.Time{},
-		redist:   map[netip.Prefix]Route{},
+		redist:   map[netip.Prefix]igpExternal{},
 		routes:   map[netip.Prefix]*Route{},
 		rx:       make(chan ospfRx, 256),
+		qol:      ospfQoL{started: time.Now()},
 		openSock: openOSPFSocket,
 		resolve:  resolveIface,
 	}
+	o.qol.user, o.qol.scan = cfg, scanIPv4 // protocols area: network statements (ospf_network.go)
+	o.cfg = expandNetworks(cfg, o.qol.scan())
 	if err := o.initAreas(); err != nil {
 		return nil, err
 	}
@@ -178,7 +183,7 @@ func (o *OSPF) initIface(ctx context.Context, ic OSPFIfaceConf) (*ospfIface, err
 		aid = addrToU32(a)
 	}
 	i := &ospfIface{area: aid, ar: o.areaFor(aid), cfg: ic, ifc: info, cost: 10, prio: 1, nbrs: map[netip.Addr]*ospfNbr{}, authSeq: map[uint32]uint32{},
-		p2p: ic.Network == "point-to-point", passive: ic.Passive || info.Loop}
+		p2p: ic.Network == "point-to-point", passive: ic.Passive || info.Loop || o.cfg.passiveByDefault(info.Name, ic.Address)}
 	if ic.Cost > 0 {
 		i.cost = uint16(ic.Cost)
 	}
@@ -228,6 +233,7 @@ func (o *OSPF) watchIfaces() {
 		return
 	}
 	o.lastWatch = time.Now()
+	o.syncNetworks() // protocols area (ospf_network.go)
 	for _, i := range slices.Clone(o.ifaces) {
 		if i.virt != nil {
 			continue
@@ -255,8 +261,8 @@ func (o *OSPF) watchIfaces() {
 }
 
 func (o *OSPF) Run(ctx context.Context) error {
-	o.ctx = ctx
 	o.mu.Lock()
+	o.ctx = ctx // under the lock: reconfigure reads it (watchIfaces)
 	for _, ic := range o.cfg.Interfaces {
 		i, err := o.initIface(ctx, ic)
 		if err != nil {
@@ -375,6 +381,7 @@ func (o *OSPF) deadFor(i *ospfIface) time.Duration {
 
 func (o *OSPF) timers() {
 	o.watchIfaces()
+	o.maxMetricTick()
 	now := time.Now()
 	for _, i := range o.ifaces {
 		if i.passive {
@@ -1222,16 +1229,11 @@ func (o *OSPF) updateRedist() {
 			delete(set, p)
 		}
 	}
-	if len(set) != len(o.redist) {
+	ext := o.externals(set)
+	if !maps.EqualFunc(ext, o.redist, igpExternal.sameExt) {
 		o.dirty = true
-	} else {
-		for p := range set {
-			if _, ok := o.redist[p]; !ok {
-				o.dirty = true
-			}
-		}
 	}
-	o.redist = set
+	o.redist = ext
 }
 
 // areaLinks builds the router LSA links of area a, and the network LSAs of the
@@ -1313,7 +1315,7 @@ func (o *OSPF) originateAll() {
 		if len(a.ifaces) == 0 {
 			continue
 		}
-		links := o.areaLinks(a, want)
+		links := o.maxMetricLinks(o.areaLinks(a, want))
 		var flags uint8
 		if abr {
 			flags |= 0x01 // B: area border router
@@ -1332,13 +1334,13 @@ func (o *OSPF) originateAll() {
 		}
 	}
 	if asbr && hasExtArea {
-		for p := range o.redist {
+		for p, x := range o.redist {
 			id := addrToU32(p.Addr())
 			k := lsaKey{lsaExternal, id, o.rid, 0}
 			if _, clash := want[k]; clash {
 				k.ID = id | ^addrToU32(maskOf(p.Bits())) // RFC 2328 appendix E
 			}
-			want[k] = encodeExternalLSA(addrToU32(maskOf(p.Bits())), externalMetric)
+			want[k] = encodeExternalLSATag(addrToU32(maskOf(p.Bits())), x.Metric, !x.e1, 0, x.Tag)
 		}
 	}
 	_ = hasNSSA
@@ -1370,13 +1372,16 @@ func (o *OSPF) nssaExternals(a *ospfArea, want map[lsaKey][]byte) {
 			break
 		}
 	}
-	for p := range o.redist {
+	for p, x := range o.redist {
+		if o.qol.defOrig && p.Bits() == 0 {
+			continue // default-information originate makes a type 5 only, as on IOS
+		}
 		id := addrToU32(p.Addr())
 		k := lsaKey{lsaNSSA, id, o.rid, a.id}
 		if _, clash := want[k]; clash {
 			k.ID = id | ^addrToU32(maskOf(p.Bits()))
 		}
-		want[k] = encodeExternalLSAFull(addrToU32(maskOf(p.Bits())), externalMetric, true, fwd)
+		want[k] = encodeExternalLSATag(addrToU32(maskOf(p.Bits())), x.Metric, !x.e1, fwd, x.Tag)
 	}
 	// an NSSA ABR floods a default into the NSSA: a type 7 default for a plain
 	// NSSA, a type 3 default (see summariesInto) for a totally-NSSA area
@@ -1507,6 +1512,9 @@ type OSPFStatus struct {
 	ABR        bool                 `json:"abr,omitempty"`
 	ASBR       bool                 `json:"asbr,omitempty"`
 	Areas      []OSPFAreaStatus     `json:"areas,omitempty"`
+	// protocols area: links advertised with the maximum metric, default originated
+	MaxMetric        bool `json:"max_metric,omitempty"`
+	DefaultOriginate bool `json:"default_originate,omitempty"`
 }
 
 func (o *OSPF) Status() OSPFStatus {
@@ -1553,6 +1561,7 @@ func (o *OSPF) Status() OSPFStatus {
 			Area: map[bool]string{true: "", false: u32ToAddr(l.Area).String()}[l.Type == lsaExternal]})
 	}
 	st.ABR, st.ASBR = o.isABR(), len(o.redist) > 0
+	st.MaxMetric, st.DefaultOriginate = o.qol.maxMetric, o.qol.defOrig
 	for id, a := range o.areas {
 		if len(a.ifaces) == 0 {
 			continue

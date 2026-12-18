@@ -168,9 +168,31 @@ complete. [configuration.md](configuration.md) covers configuration mode.
 ## Web UI
 
 Enable the web UI with `ip http server ADDR:PORT` and `username NAME secret PASSWORD`.
-It is a single page embedded in the binary, with no external assets. It shows system
-status, interfaces, the routing table, BGP neighbors, DHCP clients, WAN status, static
-routes and DNS. It can also edit the configuration as JSON: validate it, then save it.
+It is a single page embedded in the binary, with no external assets. Four tabs:
+
+- **Status** (refreshed every 5 s): system, WAN and DNS; interfaces; DHCP clients with
+  their pool; and, each only when configured, NTP, multi-WAN uplinks (state, gateway,
+  weight, share of new connections), VRRP groups (state, effective priority, master),
+  firewall zone pairs with per-class counters, access lists that are applied with
+  per-entry counters, QoS service policies with per-class counters, BGP neighbors and
+  firewall acceleration. These panels are read-only views of the endpoints the CLI's
+  `show` commands use (`/api/ntp`, `/api/multi-wan`, `/api/vrrp`, `/api/firewall/zones`,
+  `/api/firewall/access-lists`, `/api/qos`); configure the features in the CLI.
+- **Setup**: WAN, LAN, DHCP, router advertisements, DNS forwarder, NAT, port forwards,
+  reservations and the web login. Saving keeps everything the form does not show (other
+  pools, CLI-written NAT, TLS, more web users, privilege levels, access classes).
+- **Routing**: static routes and the routing table.
+- **Advanced**: the whole configuration as IOS text (as `show running-config` prints it)
+  and as JSON. Both validate (`POST /api/config/validate`) and save (`POST /api/config`)
+  through the same parser and validation as the CLI, so every section the CLI accepts
+  (zones, QoS, VRRP, multi-WAN, ...) can be edited here. Secrets show as `********` and
+  keep their running value when saved unchanged.
+
+**Privilege levels:** a login below privilege 15 (`username NAME privilege N secret ...`,
+see [system.md](system.md)) sees every tab, but the router refuses its changes with
+`403 privilege level 15 is required to change the router`; the page marks itself
+`Read-only (privilege N)` and disables its save buttons. `ip http access-class` limits
+which addresses reach the UI at all.
 
 Security:
 - **A password is required**, on every address. The configuration keeps it as a
@@ -876,6 +898,11 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | Small pings pass across the core, large transfers stall | MTU: each label adds 4 bytes. Set `mtu` on both ends of every core link ([MTU](configuration.md#mtu-and-jumbo-frames)) and check with `ping -M do -s 1472` from a customer host. |
 | `cannot set interface MTU` in the log | The driver or a parent device does not allow the size. `ip -d link show IF` lists `maxmtu`; the parent of a VLAN device must be at least as large. |
 | OSPF neighbor stuck with `dbd mtu mismatch` | The two ends of the link have different MTUs. Set the same `mtu` on both. |
+| OSPF does not run on an interface a `network` statement covers | The statement matches the interface's IPv4 address, rescanned every 2 s: check `ip -4 addr show IF` and that the prefix and wildcard cover it. Interfaces in a VRF are never matched. The log says `network statements match other interfaces` when the set changes. |
+| `default-information originate` advertises nothing | Without `always` the RIB needs a default route from another protocol (`show ip route 0.0.0.0`). A route-map that denies the default withdraws it. `show ip ospf` prints `Originating a default route` while it is advertised. NSSAs need `area N nssa default-information-originate`. |
+| Neighbours route around the router after a restart | `max-metric router-lsa on-startup N` is in effect for N seconds (`show ip ospf`: `Originating router-LSAs with maximum metric`; the log says `max-metric router-lsa active=false` when it ends). |
+| A redistributed route is missing from OSPF or BGP | The `redistribute ... route-map` denied it: check `match source-protocol` (the RIB protocol: `connected`, `static`, `ospf`, ...) and `match tag`. A route that matches no entry is denied. |
+| A route leaked from another VRF is not advertised to the VRF's BGP neighbours | Only routes in the source VRF's BGP table go to the importing VRF's BGP: the source must learn them by BGP or originate them (`redistribute`, `network` in `address-family ipv4 vrf SOURCE`). The importing VRF needs a BGP address family. |
 | PPPoE session stays at 1492 with `mtu 1500` | The concentrator does not offer RFC 4638. The source interface must really be 1508 (`show interfaces`), including the parent of a VLAN. |
 | IPv6 prefix has a mapped BGP next hop but traffic stalls | Compare `show bgp ipv6 unicast`, `ip -6 route`, `ip neigh` and `ip -6 neigh` on the egress link. Check IPv4 reachability, ARP and IPv6 forwarding at the peer. Allow a five-second scan after ARP resolves. Check logs for `mapped gateway neighbor dump failed` or `mapped gateway neighbor update failed` and check for a conflicting permanent entry. |
 | Two BFD sessions for one eBGP peer with TTL security | With one hop, `show bfd peers` can show one Up and one Down. IOS XE typically answers single-hop and FRR multihop. The FRR lab checks the multihop session explicitly. If both stay Down, verify UDP 3784 or 4784 and the local address. A session that never came Up provides no failure detection. |

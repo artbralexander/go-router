@@ -404,8 +404,21 @@ and [ospf_pkt.go](../ospf_pkt.go) implement RFC 2328 and the NSSA of RFC 3101:
 - **Authentication:** simple password and MD5 (RFC 2328 appendix D), with a monotonic
   cryptographic sequence number against replays.
 - Redistributed routes are originated as type-5 external LSAs (type 7 in an NSSA).
-  Received E1 and E2 externals are both handled.
-- Passive interfaces are advertised but form no adjacencies.
+  Received E1 and E2 externals are both handled. Each `redistribute` line can set the
+  metric (default 20), the type (default E2) and a route-map that filters routes and
+  sets metric, type and the LSA's route tag ([igp_policy.go](../igp_policy.go)).
+- `default-information originate` adds a type 5 default, conditional on a default in the
+  RIB unless `always`; it takes the same metric, type and route-map options.
+- Passive interfaces are advertised but form no adjacencies; `passive-interface default`
+  makes that the rule and `no passive-interface NAME` the exception.
+- `network PREFIX WILDCARD area A` statements ([ospf_network.go](../ospf_network.go))
+  are expanded into interfaces from a scan of the kernel's IPv4 addresses every 2
+  seconds; the expanded set is applied with the same in-place reconfiguration as a
+  configuration change.
+- `max-metric router-lsa` (RFC 6987) sets the metric of transit, point-to-point and
+  virtual links in our router LSAs to 65535 (stub links keep theirs), permanently or for
+  `on-startup` seconds after the process starts. `distance` changes the administrative
+  distance of OSPF routes.
 - Not implemented: virtual links, demand circuits, opaque LSAs (graceful restart, TE),
   point-to-multipoint and NBMA networks.
 

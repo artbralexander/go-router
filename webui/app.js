@@ -48,21 +48,23 @@ function show(tab) {
 
 let ifaces = [];
 async function refreshStatus() {
-  const [sys, wan, dns, leases, ifs, bgp, accel] = await Promise.all(
-    ["/api/system", "/api/wan", "/api/dns", "/api/dhcp/leases", "/api/interfaces", "/api/bgp/neighbors", "/api/firewall/acceleration"].map(tryApi));
+  const [sys, wan, dns, leases, ifs, bgp, accel, ntp, mwan, vrrp, zones, acls, qos] = await Promise.all(
+    ["/api/system", "/api/wan", "/api/dns", "/api/dhcp/leases", "/api/interfaces", "/api/bgp/neighbors", "/api/firewall/acceleration",
+      "/api/ntp", "/api/multi-wan", "/api/vrrp", "/api/firewall/zones", "/api/firewall/access-lists", "/api/qos"].map(tryApi));
   if (sys) {
-    $("#hostname").textContent = sys.Hostname; $("#ver").textContent = "v" + sys.Version;
-    document.title = sys.Hostname + " · bgprouter";
-    dl($("#sys"), [["Uptime", sys.Uptime], ["Router ID", sys.RouterID], ["Version", sys.Version + " (" + sys.GoVersion + ")"],
-      ["Protocols", (sys.Protocols || []).join(", ") || "—"], ["AS", sys.ASN || ""]]);
+    $("#hostname").textContent = sys.hostname; $("#ver").textContent = "v" + sys.version;
+    document.title = sys.hostname + " · bgprouter";
+    dl($("#sys"), [["Uptime", sys.uptime], ["Router ID", sys.router_id], ["Version", sys.version + " (" + sys.go_version + ")"],
+      ["Protocols", (sys.protocols || []).join(", ") || "—"], ["AS", sys.asn || ""]]);
   }
   if (wan) dl($("#wan"), [["State", statePill(wan.state), true], ["Interface", wan.interface], ["Address", wan.address],
     ["Gateway", wan.gateway], ["DNS", (wan.dns || []).join(", ")], ["Lease until", wan.lease_expires && new Date(wan.lease_expires).toLocaleString()],
     ["IPv6 prefix", wan.delegated_prefix], ["PD state", wan.pd_state], ["LAN prefixes", (wan.lan_prefixes || []).join(", ")]]);
   if (dns) dl($("#dns"), [["Listening", (dns.listen || []).join(", ")], ["Upstreams", (dns.upstreams || []).join(", ") || "none yet"],
     ["Domain", dns.domain], ["Cache", `${dns.cached} entries, ${dns.cache_hits} hits / ${dns.cache_misses} misses`]]);
-  table($("#leases"), [["Address", "ip"], ["MAC", "mac"], ["Hostname", "hostname"], ["Expires in", "expires"], ["State", "state"], ["Interface", "interface"]],
-    leases, "No DHCP clients");
+  table($("#leases"), [["Address", "ip"], ["MAC", "mac"], ["Hostname", "hostname"], ["Expires in", "expires"], ["State", "state"], ["Pool", "pool"],
+    ["Interface", "interface"]], leases, "No DHCP clients");
+  serviceCards(ntp, mwan, vrrp, zones, acls, qos);
   if (ifs) {
     ifaces = ifs;
     table($("#ifaces"), [["Name", "name"], ["State", "", r => r.up ? pill("up", "ok") : pill("down", "bad")], ["MTU", "mtu"], ["MAC", "mac"],
@@ -82,6 +84,38 @@ async function refreshStatus() {
     table($("#accel-if"), [["Interface", "name"], ["Flowtable", "flowtable"], ["XDP", "xdp"], ["In IPv4", "in_acl"], ["In IPv6", "in_acl6"],
       ["Reason", "reason"]], accel.interfaces, "No interface is accelerated");
   }
+}
+// read-only panels of the services that are configured; each card stays hidden otherwise
+const bytes = n => n >= 1e9 ? (n / 1e9).toFixed(1) + " GB" : n >= 1e6 ? (n / 1e6).toFixed(1) + " MB" : n >= 1e3 ? (n / 1e3).toFixed(1) + " kB" : (n || 0) + " B";
+const counts = r => esc(`${r.packets || 0} packets, ${bytes(r.bytes)}`);
+function serviceCards(ntp, mwan, vrrp, zones, acls, qos) {
+  $("#ntp-card").hidden = !ntp;
+  if (ntp) dl($("#ntp"), [["State", statePill(ntp.synchronized ? "synchronized" : "unsynchronized"), true], ["Stratum", String(ntp.stratum)],
+    ["Reference", ntp.reference], ["Offset", ntp.offset_ms !== undefined ? ntp.offset_ms.toFixed(3) + " ms" : ""], ["Last update", ntp.last_update],
+    ["Serving", ntp.serving ? `yes, ${ntp.served} answered, ${ntp.refused} refused` : "no"], ["Error", ntp.clock_error || ntp.serve_error]]);
+  const up = (mwan && mwan.configured && mwan.uplinks) || [];
+  $("#mwan-card").hidden = !up.length;
+  table($("#mwan"), [["Uplink", "name"], ["Interface", "interface"], ["State", "", r => pill(r.state, r.state === "active" ? "ok" : r.state === "standby" ? "warn" : "bad")],
+    ["Gateway", "", r => esc([r.gateway, r.gateway6].filter(Boolean).join(", "))], ["Weight", "weight"], ["Share v4/v6", "", r => esc(`${r.share_ipv4}% / ${r.share_ipv6}%`)],
+    ["Reason", "reason"]], up);
+  $("#vrrp-card").hidden = !(vrrp && vrrp.length);
+  table($("#vrrp"), [["Interface", "interface"], ["Group", "id"], ["Family", "family"], ["VRF", "vrf"],
+    ["State", "", r => pill(r.state, r.state === "Master" ? "ok" : r.state === "Backup" ? "warn" : "bad")],
+    ["Priority", "", r => esc(r.effective_priority === r.priority ? r.priority : `${r.effective_priority} (configured ${r.priority})`)],
+    ["Addresses", "", r => esc((r.addresses || []).join(", "))], ["Master", "master_address"]], vrrp || []);
+  const pairs = (zones && zones.zone_pairs) || [];
+  $("#zones-card").hidden = !pairs.length;
+  table($("#zones"), [["Zone pair", "name"], ["Source", "source"], ["Destination", "destination"], ["Policy", "policy"],
+    ["Classes", "", r => (r.classes || []).map(c => `${esc(c.class)} ${pill(c.action, c.action === "drop" ? "bad" : "ok")} ${counts(c)}`).join("<br>")]], pairs);
+  const used = (acls || []).filter(a => (a.bindings || []).length);
+  $("#acl-card").hidden = !used.length;
+  table($("#acls"), [["Access list", "name"], ["Type", "type"], ["Applied", "", r => esc(r.bindings.join(", "))],
+    ["Entries", "", r => (r.entries || []).filter(e => !e.remark).map(e => `${esc(e.sequence + " " + e.text)} <span class="muted">(${counts(e)})</span>`).join("<br>")]], used);
+  const qi = (qos && qos.interfaces) || [];
+  $("#qos-card").hidden = !qi.length;
+  table($("#qos"), [["Interface", "interface"], ["Direction", "direction"], ["Policy", "policy"], ["Queues", "queues"],
+    ["Classes", "", r => (r.classes || []).map(c => `${esc(c.path || c.class)} <span class="muted">(${counts(c)})</span>`).join("<br>")],
+    ["Problem", "problem"]], qi);
 }
 setInterval(() => { if (current === "status" && !document.hidden) refreshStatus(); }, 5000);
 
@@ -200,7 +234,8 @@ $("#setup").onsubmit = async e => {
   c.firewall.acceleration = {...(fw.acceleration || {}), flowtable: f.fw_ft.checked || undefined,
     hardware_offload: f.fw_ft.checked ? fw.acceleration?.hardware_offload : undefined};
   c.firewall.acceleration_interfaces = accelIfs.filter(a => a.flowtable || a.xdp);
-  if (f.web_listen.value.trim()) c.web = {listen: f.web_listen.value.trim(), username: f.web_user.value.trim(), password: f.web_pass.value};
+  // keep what the form does not show: TLS, more users, privilege levels, access classes, VRF
+  if (f.web_listen.value.trim()) c.web = {...(c.web || {}), listen: f.web_listen.value.trim(), username: f.web_user.value.trim(), password: f.web_pass.value};
   else delete c.web;
   await save(clean(c), "#setup-err");
 };
@@ -228,7 +263,17 @@ $("#save-routes").onclick = async () => {
 
 // ---------------------------------------------------------------- raw JSON
 
-async function loadRaw() { $("#raw").value = JSON.stringify(await loadConfig(), null, 2); }
+async function loadRaw() {
+  const [c, ios] = await Promise.all([loadConfig(), api("/api/config/ios").catch(e => "! " + e.message)]);
+  $("#raw").value = JSON.stringify(c, null, 2);
+  $("#ios").value = ios;
+}
+// IOS text goes to the same endpoints as JSON: the router tells them apart
+$("#validate-ios").onclick = async () => {
+  try { await api("/api/config/validate", {method: "POST", body: $("#ios").value}); $("#ios-err").textContent = ""; toast("Configuration is valid"); }
+  catch (e) { $("#ios-err").textContent = e.message; }
+};
+$("#save-ios").onclick = () => save($("#ios").value, "#ios-err");
 function rawBody(errSel) {
   try { return JSON.parse($("#raw").value); } catch (e) { $(errSel).textContent = "JSON: " + e.message; return null; }
 }
@@ -243,7 +288,7 @@ $("#save-raw").onclick = async () => { const b = rawBody("#raw-err"); if (b) awa
 
 async function save(body, errSel) {
   $(errSel).textContent = "";
-  try { await api("/api/config", {method: "POST", body: JSON.stringify(body)}); }
+  try { await api("/api/config", {method: "POST", body: typeof body === "string" ? body : JSON.stringify(body)}); }
   catch (e) { $(errSel).textContent = e.message; return; }
   toast("Saved — applying…", 20000);
   await new Promise(r => setTimeout(r, 1500));
@@ -260,5 +305,13 @@ async function save(body, errSel) {
   }
   toast("Router did not come back — check the console", 8000);
 }
+
+// below privilege 15 the router refuses every change: say so and offer none
+tryApi("/api/system/session").then(s => {
+  if (!s || !s.privilege || s.privilege >= 15) return;
+  document.body.classList.add("readonly");
+  $("#ro").textContent = `Read-only (privilege ${s.privilege})`; $("#ro").hidden = false;
+  $$("button.primary, button.add, button.del, #validate, #validate-ios").forEach(b => b.disabled = true);
+});
 
 show(location.hash.slice(1) || "status");

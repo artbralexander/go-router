@@ -34,9 +34,9 @@ agents read it but do not edit it. The feature matrix is [vyos-parity.md](vyos-p
 | 2 | Diagnostics (agent 12) | `vp-diag` | done, merged |
 | 3 | QoS (agent 9) | `vp-qos` | done, merged |
 | 3 | Monitoring and telemetry (agent 13) | `vp-monitoring` | done, merged |
-| 3 | Routing protocol quality of life (agent 14) | `vp-protocols` | started (running: monitoring, protocols) |
-| 3 | CLI and web UI consistency (agent 15) | `vp-cli` | started (running: monitoring, protocols, cli) |
-| 1-4 | Independent QA (agent 16) | `vp-qa` | phases 1 and 2 merged; phase 3 after wave 2 |
+| 3 | Routing protocol quality of life (agent 14) | `vp-protocols` | done, merged |
+| 3 | CLI and web UI consistency (agent 15) | `vp-cli` | done, merged |
+| 1-4 | Independent QA (agent 16) | `vp-qa` | phases 1 and 2 merged; phase 3 started (VPP proof, branch-office scenario) |
 
 ## Integration contract
 
@@ -297,3 +297,22 @@ P0/P1 gaps; kernel dependencies.
   VPP ports in kernel mode; fixed cfgmgmt redaction of several groups and repeated lines;
   lab/monitoring 18/0, verify 144/0, reconfig 142/0). Full -race on parity after merge: ok 169 s.
   Another load flake seen by the agent: TestISISBroadcastDIS timed out once inside an image build.
+- 2026-12-18: vp-cli merged (no-form fixes for free text and implied lines; grammar, no-form and
+  endpoint-documentation tests; show privilege, show ip vrf; web UI status panels, IOS editor,
+  read-only below privilege 15; web setup no longer wipes TLS/users/access classes; snake_case API
+  keys; verify 152/0, reconfig 142/0, -race ok). Exceptions handed to vp-protocols: OSPF interface
+  settings imply area 0; BGP neighbor without activate is active in both families; no interface
+  completion for flowspec interface and route-map match interface.
+- 2026-12-18: vp-protocols merged (OSPF/OSPFv3 redistribute metric/metric-type/route-map,
+  default-information originate, network statements, passive-interface default, max-metric,
+  distance bgp / OSPF distance, route-map match source-protocol/tag, set tag/metric-type,
+  continue, show ip bgp regexp/community/longer-prefixes; VRF-leaked routes into the importing
+  VRF's BGP (PARTIAL: attributes not carried); fixed an OSPF ctx data race and external LSAs not
+  re-originated on metric change; verify 152/0, reconfig 142/0, -race ok). `go test` ok after the
+  merge. The agent was resumed for the three CLI-consistency exceptions in its area.
+- 2026-12-18: vp-protocols follow-up merged. BEHAVIOUR CHANGE (IOS text only): per-interface
+  `ip ospf`/`ipv6 ospf` settings no longer enable OSPF without an area line, a covering
+  `network` or `passive-interface` (as IOS); JSON configs unchanged. Interface completion for
+  flowspec interface and route-map match interface. OPEN DECISION for the user: BGP neighbors
+  without `activate` are active in both unicast families, so an IPv6 neighbor cannot be
+  deactivated; fixing it needs `no bgp default ipv4-unicast` semantics or a migration.

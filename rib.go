@@ -47,6 +47,9 @@ type Route struct {
 	// Tag and Name come from the static route's "tag" and "name".
 	Tag  uint32 `json:"tag,omitempty"`
 	Name string `json:"name,omitempty"`
+	// LeakBGP marks a route leaked from another VRF's BGP table: the importing
+	// VRF's BGP advertises it (protocols area, vrfleak_bgp.go).
+	LeakBGP bool `json:"leak_bgp,omitempty"`
 
 	wgPeer netip.Addr // signed site owning this prefix on the WireGuard device
 	since  time.Time  // when this candidate last changed (not part of same())
@@ -83,7 +86,7 @@ func (r *Route) same(o *Route) bool {
 	return o != nil && r.Prefix == o.Prefix && r.NextHop == o.NextHop && r.Ifindex == o.Ifindex &&
 		r.Proto == o.Proto && r.Distance == o.Distance && r.Metric == o.Metric &&
 		r.wgPeer == o.wgPeer && r.Encap == o.Encap && r.Onlink == o.Onlink && r.VNI == o.VNI && slices.Equal(r.Labels, o.Labels) &&
-		r.Type == o.Type && r.Weight == o.Weight && r.Tag == o.Tag && r.Name == o.Name &&
+		r.Type == o.Type && r.Weight == o.Weight && r.Tag == o.Tag && r.Name == o.Name && r.LeakBGP == o.LeakBGP &&
 		slices.EqualFunc(r.Alt, o.Alt, func(a, b PathNH) bool {
 			return a.Addr == b.Addr && a.Ifindex == b.Ifindex && slices.Equal(a.Labels, b.Labels) && a.Weight == b.Weight
 		})
