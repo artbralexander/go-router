@@ -206,7 +206,7 @@ func (r *Router) techAPI(mux *http.ServeMux, js func(http.ResponseWriter, any)) 
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
-		js(w, TechResult{File: path, Size: n})
+		_ = newDiagStream(w).send(TechResult{File: path, Size: n}) // one line, as the CLI reads it
 	}))
 }
 

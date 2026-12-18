@@ -92,6 +92,6 @@ func diagHandlers(mux *http.ServeMux, env func() diagEnv, js func(http.ResponseW
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		js(w, res)
+		_ = newDiagStream(w).send(res) // one line, as the CLI reads it
 	})
 }
