@@ -750,7 +750,7 @@ func (m ogSvc) nft(v6 bool) string {
 		if m.ICMPType >= 0 {
 			return fmt.Sprintf("%s type %d", icmp, m.ICMPType)
 		}
-		return "meta l4proto " + map[bool]string{false: "icmp", true: "ipv6-icmp"}[v6]
+		return "meta l4proto " + map[bool]string{false: "icmp", true: "icmpv6"}[v6]
 	}
 	return "meta l4proto " + strconv.Itoa(m.Proto)
 }

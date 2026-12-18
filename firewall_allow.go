@@ -290,7 +290,7 @@ func (a *allowList) wireguard() {
 // controlPlaneRules lists the accept rules the configuration needs.
 func controlPlaneRules(c *Config) []string {
 	a := &allowList{c: c, seen: map[string]bool{}}
-	a.add("icmp", "meta l4proto { icmp, ipv6-icmp }")
+	a.add("icmp", "meta l4proto { icmp, icmpv6 }")
 	a.bgp()
 	for _, ic := range a.c.Interfaces {
 		if ic.MDNSGroup != 0 {

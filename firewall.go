@@ -297,7 +297,7 @@ func compileRule(r FWRule) (string, error) {
 	case "icmp":
 		parts = append(parts, "meta l4proto icmp")
 	case "icmpv6":
-		parts = append(parts, "meta l4proto ipv6-icmp")
+		parts = append(parts, "meta l4proto icmpv6")
 	default:
 		return "", fmt.Errorf("bad proto %q", r.Proto)
 	}
@@ -485,7 +485,7 @@ func compileRulesetPol(c *FirewallConfig, d *DHCP6Config, control []string, vrfO
 	}
 	if wan != "" {
 		from(wan, wanVRF, "udp dport { 68, 546 } counter accept comment \"dhcp client\"")
-		from(wan, wanVRF, "meta l4proto { icmp, ipv6-icmp } counter accept")
+		from(wan, wanVRF, "meta l4proto { icmp, icmpv6 } counter accept")
 		from(wan, wanVRF, "counter drop comment \"wan\"")
 	}
 	w("  }")
@@ -522,7 +522,7 @@ func compileRulesetPol(c *FirewallConfig, d *DHCP6Config, control []string, vrfO
 	if wan != "" {
 		// IPv6 is only translated by nat66, which must not open the inside to the outside
 		from(wan, wanVRF, "meta nfproto ipv4 ct status dnat counter accept comment \"port forwards\"")
-		from(wan, wanVRF, "meta l4proto ipv6-icmp counter accept")
+		from(wan, wanVRF, "meta l4proto icmpv6 counter accept")
 		from(wan, wanVRF, "counter drop comment \"wan\"")
 	}
 	w("  }")

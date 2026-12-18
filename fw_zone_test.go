@@ -126,7 +126,7 @@ func TestZoneNftables(t *testing.T) {
 		"  chain zp_IN_2dOUT {",
 		"    meta nfproto ipv4 tcp dport 23 goto zp_IN_2dOUT_c0",
 		"    meta nfproto ipv4 meta l4proto tcp goto zp_IN_2dOUT_c1",
-		"    meta nfproto ipv6 meta l4proto ipv6-icmp goto zp_IN_2dOUT_c1",
+		"    meta nfproto ipv6 meta l4proto icmpv6 goto zp_IN_2dOUT_c1",
 		"    goto zp_IN_2dOUT_c2",
 		`    meta l4proto tcp log prefix "zbf IN-OUT NOISE reject: " counter reject with tcp reset comment "zone-pair IN-OUT class NOISE"`,
 		`    log prefix "zbf IN-OUT NOISE reject: " counter reject with icmpx type port-unreachable comment "zone-pair IN-OUT class NOISE/2"`,
