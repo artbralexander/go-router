@@ -20,6 +20,7 @@ and FRR-style `show` output. A Docker lab checks it against FRR.
 | [docs/multi-wan.md](docs/multi-wan.md) | Several Internet uplinks: health checks, failover, weighted balancing, connection persistence, per-uplink NAT |
 | [docs/vrrp.md](docs/vrrp.md) | VRRPv3 (IPv4 and IPv6): a redundant gateway address, tracking, preemption, sync groups |
 | [docs/wireguard.md](docs/wireguard.md) | WireGuard interfaces (`interface wgN`): keys, peers, routes and checks |
+| [docs/qos.md](docs/qos.md) | Quality of service (IOS MQC): class-maps, policy-maps, shaping, priority and bandwidth classes, policing, DSCP marking, fq_codel and cake, `show policy-map interface` |
 | [docs/tunnels.md](docs/tunnels.md) | IP tunnels (`interface TunnelN`): GRE over IPv4 and IPv6, IPIP, 6in4, IPv6 tunnels, tunnel options, TCP MSS clamping |
 | [docs/wg-mesh.md](docs/wg-mesh.md) | WireGuard mesh operator guide: site certificates, BGP discovery, per-VRF tunnels and the three-site lab |
 | [docs/wg-mesh-internals.md](docs/wg-mesh-internals.md) | WireGuard mesh technical reference: wire format, trust and admission rules, worker, path selection, security |
