@@ -36,7 +36,7 @@ agents read it but do not edit it. The feature matrix is [vyos-parity.md](vyos-p
 | 3 | Monitoring and telemetry (agent 13) | `vp-monitoring` | done, merged |
 | 3 | Routing protocol quality of life (agent 14) | `vp-protocols` | done, merged |
 | 3 | CLI and web UI consistency (agent 15) | `vp-cli` | done, merged |
-| 1-4 | Independent QA (agent 16) | `vp-qa` | phases 1 and 2 merged; phase 3 started (VPP proof, branch-office scenario) |
+| 1-4 | Independent QA (agent 16) | `vp-qa` | phases 1, 2 and 3 merged |
 
 ## Integration contract
 
@@ -316,3 +316,10 @@ P0/P1 gaps; kernel dependencies.
   flowspec interface and route-map match interface. OPEN DECISION for the user: BGP neighbors
   without `activate` are active in both unicast families, so an IPv6 neighbor cannot be
   deactivated; fixing it needs `no bgp default ipv4-unicast` semantics or a migration.
+- 2026-12-18: QA phase 3 merged (lab/vpp/home.sh 41/0, scenario branch 34/0, equiv-branch 8/2 from
+  the SNMP defect). Fixed by QA: live port-mode changes now reach VPP (the `mtu` unit's spec holds
+  `vppPortModes`); network DHCP pools put their ports in kernel mode on VPP; IPv6 addresses
+  survive a link flap (`keep_addr_on_down`). Fixed by the coordinator: nft rules use `icmpv6`
+  (no /etc/protocols dependency); `snmp-server community` lines are shown as written (as IOS) so
+  `no snmp-server community NAME` works. Matrix rows annotated with the VPP evidence. Full
+  regression of every lab on parity started.
