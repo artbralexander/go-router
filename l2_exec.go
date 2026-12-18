@@ -122,6 +122,7 @@ func parseIPLinks(b []byte) (map[string]l2Link, error) {
 				LACPRate string `json:"lacp_rate"`
 				Hash     string `json:"xmit_hash_policy"`
 				VLANID   int    `json:"id"`
+				Protocol string `json:"protocol"`
 			} `json:"info_data"`
 		} `json:"linkinfo"`
 		Link string `json:"link"`
@@ -133,7 +134,7 @@ func parseIPLinks(b []byte) (map[string]l2Link, error) {
 	for _, r := range raw {
 		out[r.Name] = l2Link{Kind: r.LinkInfo.Kind, Master: r.Master, Alias: r.Alias,
 			BondMode: r.LinkInfo.Data.Mode, LACPRate: r.LinkInfo.Data.LACPRate, Hash: r.LinkInfo.Data.Hash,
-			VLAN: r.LinkInfo.Data.VLANID, Parent: r.Link}
+			VLAN: r.LinkInfo.Data.VLANID, Parent: r.Link, Proto: r.LinkInfo.Data.Protocol}
 	}
 	return out, nil
 }

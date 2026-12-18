@@ -2044,6 +2044,7 @@ func buildIOSGrammar() map[string]*cliNode {
 	addVPPGrammar(g)
 	addL2VPNGrammar(g)
 	addObjGroupGrammar(g) // firewall: object groups
+	addIfaceGrammar(g)    // interfaces area (ios_iface.go)
 	routingGrammar(g)
 	return g
 }
@@ -2463,6 +2464,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 	sep()
 
 	renderL2Global(w, sep, c.L2)
+	renderNeighbors(w, sep, c) // interfaces area (ios_iface.go)
 	for _, p := range c.PPPoE {
 		if p.Role == "server" {
 			w(0, "%s", p.serverLine())
@@ -2571,8 +2573,8 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 		for _, n := range ic.MDNSOut {
 			add(ic.Name, "mdns service-list "+n+" out")
 		}
-		if ic.VLANID != 0 {
-			add(ic.Name, fmt.Sprintf("encapsulation dot1q %d", ic.VLANID))
+		if l := ic.encapLine(); l != "" { // interfaces area: QinQ (ios_iface.go)
+			add(ic.Name, l)
 		}
 		if ic.Description != "" {
 			add(ic.Name, "description "+ic.Description)
@@ -2593,6 +2595,9 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 			} else {
 				add(ic.Name, "ipv6 address "+p.String())
 			}
+		}
+		for _, l := range ifaceSettingLines(ic) { // interfaces area (ios_iface.go)
+			add(ic.Name, l)
 		}
 	}
 	for _, p := range c.PPPoE {

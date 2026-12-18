@@ -22,10 +22,14 @@ type appliedIface struct {
 func (r *Router) wantIfaces(c *Config) map[string]appliedIface {
 	out := map[string]appliedIface{}
 	for _, ic := range c.Interfaces {
-		if c.dialDevice(ic.Name) || ic.VRF == "" && len(ic.Addresses) == 0 {
+		addrs := ic.Addresses
+		if u := c.unnumberedAddrs(ic); len(u) > 0 { // interfaces area: "ip unnumbered" (iface_config.go)
+			addrs = append(slices.Clone(addrs), u...)
+		}
+		if c.dialDevice(ic.Name) || ic.VRF == "" && len(addrs) == 0 {
 			continue
 		}
-		out[ic.Name] = appliedIface{VRF: ic.VRF, Addrs: ic.Addresses}
+		out[ic.Name] = appliedIface{VRF: ic.VRF, Addrs: addrs}
 	}
 	return out
 }

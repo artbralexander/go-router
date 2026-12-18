@@ -146,3 +146,7 @@ func conntrackDump(string) ([]CTEntry, error)   { return nil, errNotLinux }
 func conntrackList(CTFilter) ([]CTEntry, error) { return nil, errNotLinux }
 func conntrackDelete(CTFilter) (int, error)     { return 0, errNotLinux }
 func conntrackLimits() (count, max int)         { return -1, -1 }
+
+// interfaces area (ethtool_linux.go)
+func ethtoolGet(string) (ethSettings, error) { return ethSettings{}, errNotLinux }
+func ethtoolSet(string, ethSettings) error   { return errNotLinux }

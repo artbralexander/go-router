@@ -2,6 +2,8 @@ package main
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -30,6 +32,7 @@ type l2Link struct {
 	Hash     string // for bonds: xmit_hash_policy
 	VLAN     int    // for VLAN devices: the 802.1Q id
 	Parent   string // for VLAN devices: the underlying device
+	Proto    string // for VLAN devices: 802.1Q or 802.1ad
 }
 
 type vlanFlags struct{ PVID, Untagged bool }
@@ -128,15 +131,45 @@ func planL2(cfg *Config, st l2State) ([]l2Cmd, error) {
 	type subDev struct {
 		name, parent string
 		vlan         int
+		proto        string
 	}
 	var subs []subDev
+	outers := map[string]subDev{} // QinQ: the devices carrying the outer tag
+	shut := map[string]bool{}     // "shutdown" (iface_links.go keeps them down)
 	for _, ic := range cfg.Interfaces {
+		shut[ic.Name] = ic.Shutdown
 		if parent, _, ok := subInterface(ic.Name); ok {
-			subs = append(subs, subDev{ic.Name, parent, ic.vlan()})
+			if outer, _, qinq := ic.qinqOuter(); qinq {
+				outers[outer] = subDev{outer, parent, ic.vlan(), ic.vlanProto()}
+				subs = append(subs, subDev{ic.Name, outer, ic.InnerVLAN, "802.1Q"})
+				want[outer] = true
+			} else {
+				subs = append(subs, subDev{ic.Name, parent, ic.vlan(), ic.vlanProto()})
+			}
 			want[ic.Name] = true
 		}
 	}
 	sort.Slice(subs, func(i, j int) bool { return subs[i].name < subs[j].name })
+	// up brings a device up, unless it is configured "shutdown"
+	up := func(dev string) {
+		if shut[dev] {
+			run("ip", "link", "set", dev, "down")
+		} else {
+			run("ip", "link", "set", dev, "up")
+		}
+	}
+	// dropped notes a deleted device and the VLAN devices on it, which the kernel
+	// deletes with it
+	removed := map[string]bool{}
+	var dropped func(dev string)
+	dropped = func(dev string) {
+		removed[dev] = true
+		for n, lk := range st.Links {
+			if lk.Parent == dev && lk.Kind == "vlan" && !removed[n] {
+				dropped(n)
+			}
+		}
+	}
 
 	// ---- remove what an earlier configuration created
 	var gone []string
@@ -145,15 +178,27 @@ func planL2(cfg *Config, st l2State) ([]l2Cmd, error) {
 			gone = append(gone, n)
 		}
 	}
-	sort.Slice(gone, func(i, j int) bool { // VLAN devices before the bridges under them
-		gi, gj := strings.HasPrefix(gone[i], "vlan"), strings.HasPrefix(gone[j], "vlan")
-		if gi != gj {
-			return gi
+	rank := func(n string) int { // VLAN devices before the bridges under them, QinQ outer devices last
+		switch {
+		case strings.HasPrefix(n, "vlan"):
+			return 0
+		case qinqOuterRE.MatchString(n):
+			return 2
+		}
+		return 1
+	}
+	sort.Slice(gone, func(i, j int) bool {
+		if ri, rj := rank(gone[i]), rank(gone[j]); ri != rj {
+			return ri < rj
 		}
 		return gone[i] < gone[j]
 	})
 	for _, n := range gone {
+		if removed[n] {
+			continue // went with the device under it
+		}
 		run("ip", "link", "del", n)
+		dropped(n)
 	}
 
 	// ---- port roles
@@ -236,7 +281,7 @@ func planL2(cfg *Config, st l2State) ([]l2Cmd, error) {
 			run(append([]string{"ip", "link", "add", dev, "type", "bridge"}, opts...)...)
 		}
 		run("ip", "link", "set", dev, "alias", l2Alias)
-		run("ip", "link", "set", dev, "up")
+		up(dev)
 	}
 	if needSw {
 		stp, prio, fwd, hello, maxAge := 0, 0, 0, 0, 0
@@ -272,22 +317,40 @@ func planL2(cfg *Config, st l2State) ([]l2Cmd, error) {
 		}
 		run("ip", "link", "set", dev, "alias", l2Alias)
 		run("bridge", "vlan", "add", "dev", switchBridge, "vid", strconv.Itoa(id), "self")
-		run("ip", "link", "set", dev, "up")
+		up(dev)
 	}
 
-	// ---- subinterfaces: 802.1Q devices on routed ports (GigabitEthernet0/0/1.100)
-	for _, sd := range subs {
+	// ---- subinterfaces: 802.1Q devices on routed ports (GigabitEthernet0/0/1.100), and
+	// for QinQ the outer-tag devices under them (eth1.q100, eth1.ad100)
+	mkVLAN := func(sd subDev) {
 		lk, exists := st.Links[sd.name]
-		if exists && lk.Alias == l2Alias && (lk.VLAN != sd.vlan || lk.Parent != sd.parent) && lk.Kind == "vlan" {
-			run("ip", "link", "del", sd.name) // the tag or the parent changed
+		exists = exists && !removed[sd.name]
+		if exists && lk.Alias == l2Alias && lk.Kind == "vlan" && (lk.VLAN != sd.vlan || lk.Parent != sd.parent || orStr(lk.Proto, "802.1Q") != sd.proto) {
+			run("ip", "link", "del", sd.name) // the tag, its protocol or the parent changed
+			dropped(sd.name)
 			exists = false
 		}
 		if !exists {
-			run("ip", "link", "add", "link", sd.parent, "name", sd.name, "type", "vlan", "id", strconv.Itoa(sd.vlan))
+			a := []string{"ip", "link", "add", "link", sd.parent, "name", sd.name, "type", "vlan"}
+			if sd.proto != "802.1Q" {
+				a = append(a, "protocol", sd.proto)
+			}
+			run(append(a, "id", strconv.Itoa(sd.vlan))...)
 			run("ip", "link", "set", sd.name, "alias", l2Alias)
 		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(outers)) {
+		sd := outers[name]
+		mkVLAN(sd)
 		soft("ip", "link", "set", sd.parent, "up")
 		run("ip", "link", "set", sd.name, "up")
+	}
+	for _, sd := range subs {
+		mkVLAN(sd)
+		if _, qinq := outers[sd.parent]; !qinq {
+			soft("ip", "link", "set", sd.parent, "up")
+		}
+		up(sd.name)
 	}
 
 	// ---- enslave: bond members first, then everything into bridges
@@ -314,11 +377,11 @@ func planL2(cfg *Config, st l2State) ([]l2Cmd, error) {
 				run("ip", "link", "set", n, "down") // a bond only takes down interfaces
 			}
 			run("ip", "link", "set", n, "master", m)
-			run("ip", "link", "set", n, "up")
+			up(n)
 		}
 		if pass == 0 {
 			for _, ch := range l.Channels {
-				run("ip", "link", "set", channelDev(ch.ID), "up")
+				up(channelDev(ch.ID))
 			}
 		}
 	}

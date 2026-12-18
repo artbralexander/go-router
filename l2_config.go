@@ -101,7 +101,9 @@ var (
 	bgIfRE    = regexp.MustCompile(`^bg([0-9]{1,4})$`)
 	poIfRE    = regexp.MustCompile(`^po([0-9]{1,4})$`)
 	macRE     = regexp.MustCompile(`^[0-9a-fA-F]{2}(:[0-9a-fA-F]{2}){5}$`)
-	managedRE = regexp.MustCompile(`^(sw0|bg[0-9]+|po[0-9]+|vlan[0-9]+|[a-z][a-z0-9_-]*[0-9]\.[0-9]{1,4})$`)
+	managedRE = regexp.MustCompile(`^(sw0|bg[0-9]+|po[0-9]+|vlan[0-9]+|[a-z][a-z0-9_-]*[0-9]\.(q|ad)?[0-9]{1,4})$`)
+	// the outer-tag device of QinQ subinterfaces (iface_config.go)
+	qinqOuterRE = regexp.MustCompile(`^[a-z][a-z0-9_-]*[0-9]\.(q|ad)[0-9]{1,4}$`)
 )
 
 func (c *L2Config) port(name string) *L2Port {
