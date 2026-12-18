@@ -32,7 +32,7 @@ agents read it but do not edit it. The feature matrix is [vyos-parity.md](vyos-p
 | 2 | Tunnels (agent 8) | `vp-tunnels` | done, merged |
 | 2 | System management (agent 10) | `vp-system` | done, merged |
 | 2 | Diagnostics (agent 12) | `vp-diag` | done, merged |
-| 3 | QoS (agent 9) | `vp-qos` | pending |
+| 3 | QoS (agent 9) | `vp-qos` | started (running: isolation, qos) |
 | 3 | Monitoring and telemetry (agent 13) | `vp-monitoring` | pending |
 | 3 | Routing protocol quality of life (agent 14) | `vp-protocols` | pending |
 | 3 | CLI and web UI consistency (agent 15) | `vp-cli` | pending |
@@ -94,7 +94,7 @@ Packet marks and ip rule preferences are allocated; set marks only with a mask
 | NAT, VRF translations (`nat_vrf.go`) | bit 27 + bits 0-15 (mask `0x0800ffff`) | 990 |
 | Policy routing (`pbr.go`) | bits 16-23 (mask `0x00ff0000`) | 500 + 2 per action (`ip policy rule-priority`) |
 | Multi-WAN (`mwan*.go`) | bits 24-26 (mask `0x07000000`) | 601-647; tables 1000301-1000307 |
-| Free for later areas (QoS) | bits 28-31: ask the coordinator first | ask the coordinator |
+| QoS (`vp-qos`), if it needs marks | bits 28-31 (mask `0xf0000000`) | ask the coordinator |
 
 Known overlap: PBR uses 500 + 2 per action, so more than about 50 PBR actions reach 600 and
 share preferences with multi-WAN (and above 245 actions, NAT's 990). A shared preference does
