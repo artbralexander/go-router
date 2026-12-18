@@ -60,9 +60,34 @@ Owner: branch `vp-nat`.
 
 | Feature | VyOS equivalent | Before | Now | Pri | Cfg | Show | Tests | DP | Missing / limitations |
 |---|---|---|---|---|---|---|---|---|---|
-| _audit pending_ | | | | | | | | | |
+| Source NAT overload on an interface (DHCP/PPPoE address) | nat source ... translation address masquerade | PARTIAL: `ip nat inside source list L interface IF overload` worked (lab-tested), nothing to inspect it with | COMPLETE | P0 | yes | yes | yes | yes | - |
+| Pools and ranges | translation address A-B | PARTIAL: pool with `overload` only, proxy ARP | PARTIAL | P1 | yes | yes (pool use in statistics) | yes | yes (firewall lab) | pools without `overload` (IOS one-to-one dynamic) rejected by the grammar |
+| Static one-to-one NAT | static/bidirectional rules | PARTIAL: worked (lab-tested), not shown anywhere but the raw ruleset | COMPLETE | P0 | yes | yes (listed in translations) | yes | yes | - |
+| Port forwards (destination NAT) | nat destination ... translation port | PARTIAL: single ports worked (lab-tested), no counters or translations view | COMPLETE | P0 | yes | yes | yes | yes | - |
+| Port-range forwards | destination port 60000-61000 | MISSING | COMPLETE: `... GPORT range LAST` | P1 | yes | yes | yes | yes | ports kept (inside port must equal outside); no offset mapping |
+| Hairpin NAT | separate hairpin source+destination rules | MISSING | COMPLETE: `ip nat hairpin` | P0 | yes | yes (hairpin counters) | yes | yes | interface-address forwards hairpin any router address except the inside interface's own |
+| NAT exemptions / negated matches | exclude, `!` matches | PARTIAL: deny lines of standard lists (source only) | COMPLETE: deny lines of standard and extended lists (destination, protocol, ports) | P1 | yes | yes (exempt counters) | yes | yes | - |
+| Extended ACL / protocol-specific NAT | protocol, destination in source rules | MISSING: only standard lists; an extended list name silently translated nothing | COMPLETE | P1 | yes | yes | yes | yes | - |
+| Object-group matches | group address-group / port-group | MISSING | COMPLETE through extended access lists (network groups as nft sets, service groups expanded) | P1 | yes | yes | yes | yes | IPv4 members only (NAT44) |
+| Route-map based NAT | - | MISSING | MISSING | P2 | - | - | - | - | needs route-map `match ip address` / `match interface`, owned by routing (vp-routing); pending |
+| Ordered rules | rule numbers | PARTIAL: statics first, dynamics in configuration order | PARTIAL (unchanged, documented) | P2 | yes | yes | yes | - | no explicit rule numbers (IOS has none either) |
+| Multiple WAN interfaces | one rule per outbound-interface | PARTIAL: worked with one list per interface, undocumented | COMPLETE: per-egress-interface statements, documented, lab-tested | P0 | yes | yes | yes | yes | the same list cannot be used twice (IOS replaces); route-map form pending |
+| VRF-aware NAT, overlapping VRFs | - | PARTIAL: inside and outside in the same VRF work (mark); no `vrf` keyword, no zones | PARTIAL (unchanged) | P2 | - | - | yes | yes (firewall lab, VRF pass) | `vrf NAME` on statements and conntrack zones per VRF not implemented: overlapping inside addresses in different VRFs unsupported |
+| NAT66 / NPTv6 | nat66 source/destination prefix | COMPLETE (stateful prefix translation) | COMPLETE; counters, `show nat66 translations`, `clear nat66 translation *` | P1 | yes | yes | yes | yes | not checksum-neutral RFC 6296 NPTv6; no IPv6 port forwards |
+| NAT64 | nat64 | COMPLETE (own area docs) | COMPLETE, unchanged; excluded from `show/clear ip nat translations` | P2 | yes | yes | yes | yes (nat64 lab) | - |
+| Conntrack timeouts | system conntrack timeout ... | MISSING | COMPLETE: `ip nat translation tcp-timeout\|udp-timeout\|icmp-timeout\|finrst-timeout\|syn-timeout\|timeout`, originals restored | P1 | yes | yes (`show conntrack statistics`) | yes | yes | global for all connections (Linux has one table); per-rule timeouts not offered |
+| Conntrack table size | system conntrack table-size | MISSING | COMPLETE: `ip nat translation max-entries` | P1 | yes | yes | yes | - (writable only in the host netns) | hash size not set |
+| Show translations | show nat source/destination translations | MISSING | COMPLETE: `show ip nat translations [tcp\|udp\|icmp\|inside A\|outside A] [verbose]` | P0 | - | yes | yes | yes | - |
+| NAT statistics with per-rule counters | show nat ... statistics | MISSING (only raw `show firewall`) | COMPLETE: `show ip nat statistics`, `clear ip nat statistics` | P1 | - | yes | yes | yes | counters reset when the ruleset reloads |
+| Show conntrack with filters | show conntrack table ipv4 | MISSING | COMPLETE: `show conntrack [ipv4\|ipv6\|protocol\|address\|source\|destination\|port\|zone\|nat] [detail]`, `show conntrack statistics` | P1 | - | yes | yes | yes | VRF filter needs zones (not set) |
+| Selective clearing | reset conntrack, reset nat translation | MISSING | COMPLETE: `clear ip nat translation *\|inside\|outside`, `clear nat66 translation *`, `clear conntrack FILTERS\|all` | P1 | - | yes | yes | yes | - |
+| Conntrack API for other areas | - | MISSING (only offloaded-flow dump) | COMPLETE: foundation in `parity` (ct_msg.go, ct_linux.go) | P1 | - | - | yes (incl. kernel test) | yes | - |
+| Connections survive unrelated reconfiguration | commit without flush | IMPLEMENTED BUT UNTESTED | COMPLETE: lab checks a NAT'd TCP connection through firewall, NAT and interface changes keeps its conntrack entry | P0 | - | - | - | yes | - |
+| Conntrack helpers (FTP, SIP, ...) | system conntrack modules | MISSING | MISSING | P2 | - | - | - | - | not started |
+| `ip nat outside source` | - | MISSING | MISSING | P3 | - | - | - | - | not started |
+| VPP dataplane | - | NAT puts all ports in kernel mode (named in `show dataplane`) | unchanged: new NAT features ride on the same fallback; conntrack settings apply to the kernel table | - | - | - | yes (existing) | - | no NAT in VPP itself |
 
-Notes for nat and connection tracking: none yet.
+Notes for nat and connection tracking: operator guide [nat.md](nat.md); lab `lab/nat/verify.sh` (45 checks). Bug found: an `ip nat inside source list` naming an extended access list compiled to nothing without an error (now translated). Route-map NAT waits for route-map `match ip address`/`match interface` from the routing area.
 
 
 ## 3. DNS
@@ -71,9 +96,35 @@ Owner: branch `vp-dns`.
 
 | Feature | VyOS equivalent | Before | Now | Pri | Cfg | Show | Tests | DP | Missing / limitations |
 |---|---|---|---|---|---|---|---|---|---|
-| _audit pending_ | | | | | | | | | |
+| Caching forwarder, LAN listeners | `service dns forwarding listen-address` | PARTIAL: DHCPv4 pool addresses and 127.0.0.1 only; IPv6 RDNSS address not served | COMPLETE: 127.0.0.1, ::1, DHCP/DHCPv6/RA interfaces, `ip dns listen [interface]`, follows address changes, bound per interface | P0 | yes | yes | yes | yes | |
+| Client ACL, never an open resolver | `allow-from` | MISSING: answered anyone who reached the port | COMPLETE: LAN subnets by default, `ip dns server access-group`, WAN refused | P0 | yes | yes | yes | yes | |
+| Port 53 under input-policy drop | (firewall) | MISSING: not opened | COMPLETE: opened on listening interfaces only | P0 | - | yes | yes | yes | |
+| Multiple upstreams, failover, health, timeout, retry | `name-server`, `system name-server` | PARTIAL: tried in order, no health, no timeout setting | COMPLETE: health hold-down, SERVFAIL/REFUSED move on, `ip domain timeout/retry` | P0 | yes | yes | yes | yes | |
+| Upstreams per VRF, source interface | `vrf` (1.4: limited) | MISSING | COMPLETE: `ip name-server vrf`, VRF listeners, WAN-learned servers in the WAN VRF, `ip domain lookup source-interface` | P1 | yes | yes | yes | yes | |
+| Conditional forwarding, split DNS views | `domain NAME name-server` | MISSING | COMPLETE: IOS XE `ip dns view`, `view-list`, `name-list`, interface `ip dns view-group` | P1 | yes | yes | yes | yes | |
+| Local domain, search list | `system domain-name`, `domain-search` | PARTIAL: domain only | COMPLETE: `ip domain name`, `ip domain list` for single-label names | P1 | yes | yes | yes | yes | DHCP/RA hand out the domain through their own settings |
+| Local records A/AAAA/CNAME/MX/SRV/TXT/NS/PTR, wildcards, auto PTR | `static-host-mapping`, authoritative-domain records | PARTIAL: A/AAAA via `ip host` | COMPLETE | P1 | yes | yes (`show hosts`) | yes | yes | no authoritative zones beyond local records |
+| Hosts-file import | (none) | MISSING | COMPLETE: `ip dns hosts-file`, reloaded on change | P2 | yes | yes | yes | yes | |
+| DHCP lease names | `dhcp-server hostfile-update` | PARTIAL: DHCPv4 names | COMPLETE for DHCPv4 (names filtered, static wins) | P1 | - | yes | yes | yes | DHCPv6 leases have no names (DHCP area) |
+| Cache size, TTL limits, negative caching | `cache-size`, `negative-ttl` | PARTIAL: size only, negative answers 60 s regardless of SOA | COMPLETE: RFC 2308, `ip dns cache min-ttl/max-ttl/negative-ttl` | P1 | yes | yes | yes | yes | |
+| show/clear cache, statistics, query logging | `show dns forwarding statistics`, `reset dns forwarding` | PARTIAL: counters | COMPLETE: `show dns`, `show dns cache`, `clear dns cache`, `ip dns logging` | P1 | yes | yes | yes | yes | |
+| Rebinding protection | (dnsmasq `stop-dns-rebind`; not in 1.4 pdns) | MISSING | COMPLETE with allow list | P2 | yes | yes | yes | yes | |
+| Rate limit | (none) | MISSING | COMPLETE: per client, IPv6 per /64 | P2 | yes | yes | yes | - | silent drop, not lab-tested under load |
+| EDNS(0), TCP, TC, malformed input | (pdns-recursor) | PARTIAL: no EDNS, no TC handling | COMPLETE: 1232 buffer, TC to TCP upstream, BADVERS, FORMERR, fuzz test | P0 | - | yes | yes | yes | |
+| Serve stale | (pdns-recursor `serve-stale-extensions`) | MISSING | COMPLETE: `ip dns cache serve-stale` (RFC 8767), off by default | P2 | yes | yes | yes | - | |
+| Live reconfiguration keeps the cache | (restarts) | MISSING: every change restarted, cache dropped | COMPLETE | P1 | - | - | yes | yes | |
+| DoT / DoH upstreams | (none in 1.4) | MISSING | COMPLETE: RFC 7858/8484, certificate and SNI checked | P2 | yes | yes | yes | - | lab has no trusted CA; unit-tested with a test CA |
+| DNS64 | `dns64-prefix` | MISSING | COMPLETE: per VRF, NAT64 prefix by default, PTR | P2 | yes | yes | yes | yes | |
+| Private reverse zones | (pdns default) | MISSING | COMPLETE: `ip dns private-reverse-zones` | P2 | yes | - | yes | - | |
+| DNSSEC | `dnssec` | MISSING | PARTIAL: DO/CD/AD pass-through, no validation (stated in dns.md) | P2 | - | - | yes | - | no validation |
+| Dynamic DNS client | `service dns dynamic` | MISSING | COMPLETE: dyndns2 HTTP and RFC 2136 + TSIG (HMAC-SHA256/512), `show ip ddns update` | P1 | yes | yes | yes | yes (HTTP) | RFC 2136 lab-tested against the unit-test server only |
+| VPP dataplane | | - | COMPLETE: host service through the mirrors, no kernel-mode port needed | P1 | - | - | - | no | not run in lab/vpp |
 
-Notes for dns: none yet.
+Notes for dns: see [dns.md](dns.md). Lab `bash lab/dns/verify.sh`. Defects found and fixed in
+existing code: RDNSS announced the router where nothing listened (IPv6 clients had no
+DNS); `ip host` without `ip dns server` was dropped silently; port 53 was closed under
+`input-policy drop`; WAN-learned servers ignored the WAN VRF; every DNS change dropped
+the cache; negative answers ignored the SOA; `ip name-server A B` kept only the last.
 
 
 ## 4. DHCP, DHCPv6 and router advertisements

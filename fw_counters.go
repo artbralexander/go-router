@@ -25,9 +25,9 @@ var nftListTable = func() ([]byte, error) {
 	return exec.Command("nft", "-j", "list", "table", "inet", "bgprouter").Output()
 }
 
-// parseNftCounters reads the counters of the rules with a comment from nft -j.
+// fwParseCounters reads the counters of the rules with a comment from nft -j.
 // Keys are the exact comments.
-func parseNftCounters(data []byte) map[string]fwCount {
+func fwParseCounters(data []byte) map[string]fwCount {
 	var doc struct {
 		Nftables []map[string]json.RawMessage `json:"nftables"`
 	}
@@ -76,7 +76,7 @@ func (s *fwCounterState) read() map[string]fwCount {
 	if err != nil {
 		return map[string]fwCount{}
 	}
-	cur := parseNftCounters(data)
+	cur := fwParseCounters(data)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for k, v := range cur {
@@ -96,7 +96,7 @@ func (s *fwCounterState) clear(match func(key string) bool) int {
 	if err != nil {
 		return 0
 	}
-	cur := parseNftCounters(data)
+	cur := fwParseCounters(data)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	n := 0

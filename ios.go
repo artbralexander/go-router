@@ -75,12 +75,8 @@ type iosB struct {
 	pdLAN     []PDLANConf
 
 	nameServers []string
-	domain      string
-	hosts       map[string]string
-	dnsOn       bool
-	sshOn       bool // "ip ssh server" present: SSH settings without it are ignored
-	dnsListen   []string
-	dnsCache    int
+	sshOn       bool      // "ip ssh server" present: SSH settings without it are ignored
+	dnsb        *dnsBuild // DNS and dynamic DNS lines (ios_dns.go)
 
 	vlan    int // current "vlan N"
 	bfdPeer int // current BFD peer / profile index
@@ -563,13 +559,6 @@ func buildIOSGrammar() map[string]*cliNode {
 	v6route := func(o int) *cliNode {
 		return param("X:X::X/M", "IPv6 prefix", routeTail("X:X::X", "IPv6 address of next-hop", 4+o)...)
 	}
-	nameServer := param("A.B.C.D", "Domain server address").set(func(b *iosB, t []string) error {
-		b.nameServers = appendUnique(b.nameServers, t[len(t)-1])
-		return nil
-	}).many()
-	nameServer6 := param("X:X::X", "Domain server address").set(nameServer.apply).many()
-	nameServer.children = []*cliNode{nameServer, nameServer6}
-	nameServer6.children = nameServer.children
 	namedACL, aclSub := namedACLGrammar()
 	g[modeACL] = aclSub
 	extACL, extACLSub := extACLGrammar()
@@ -664,28 +653,6 @@ func buildIOSGrammar() map[string]*cliNode {
 			kw("route", "Establish static routes", append(v4routes(0),
 				kw("vrf", "Configure static route for a VPN Routing/Forwarding instance",
 					param("WORD", "VPN Routing/Forwarding instance name", v4routes(2)...)))...),
-			kw("name-server", "Specify address of name server to use", nameServer, nameServer6),
-			kw("domain", "IP DNS Resolver",
-				kw("name", "Define the default domain name",
-					param("WORD", "Default domain name").set(func(b *iosB, t []string) error { b.domain = t[3]; return nil }))),
-			kw("dns", "Configure DNS server for a zone",
-				kw("server", "Enable the DNS forwarder").set(func(b *iosB, _ []string) error { b.dnsOn = true; return nil }),
-				kw("listen", "Address to answer on",
-					param("WORD", "address[:port]").set(func(b *iosB, t []string) error {
-						b.dnsListen = appendUnique(b.dnsListen, t[3])
-						return nil
-					}).many()),
-				kw("cache-size", "Number of cached answers",
-					param("<1-1000000>", "Entries").set(func(b *iosB, t []string) error { b.dnsCache = atoi(t[3]); return nil })),
-			),
-			kw("host", "Add an entry to the ip hostname table",
-				param("WORD", "Name of host", addrParam("Host address", func(b *iosB, t []string) error {
-					if b.hosts == nil {
-						b.hosts = map[string]string{}
-					}
-					b.hosts[t[2]] = t[3]
-					return nil
-				})...)),
 			kw("dhcp", "Configure DHCP server",
 				kw("database", "Lease database file",
 					param("WORD", "File path").set(func(b *iosB, t []string) error {
@@ -2043,6 +2010,7 @@ func buildIOSGrammar() map[string]*cliNode {
 	addWGMeshGrammar(g)
 	addVPPGrammar(g)
 	addL2VPNGrammar(g)
+	addDNSGrammar(g)
 	addObjGroupGrammar(g) // firewall: object groups
 	addFWGrammar(g)       // firewall: time ranges, policies
 	routingGrammar(g)
@@ -2346,17 +2314,8 @@ func (b *iosB) finish() error {
 	if !b.sshOn {
 		c.SSH = nil // the other ssh lines stay in the text but do nothing
 	}
-	if c.DNS == nil && (b.dnsOn || len(b.dnsListen) > 0 || b.dnsCache > 0) {
-		c.DNS = &DNSConfig{}
-	}
-	if c.DNS != nil {
-		c.DNS.Domain, c.DNS.Hosts, c.DNS.Listen, c.DNS.CacheSize = b.domain, b.hosts, b.dnsListen, b.dnsCache
-		c.DNS.Upstreams = b.nameServers
-	} else if len(b.nameServers) > 0 {
-		if c.WAN == nil {
-			return fmt.Errorf("ip name-server needs \"ip dns server\" or a WAN interface")
-		}
-		c.WAN.DNS = b.nameServers
+	if err := b.finishDNS(); err != nil {
+		return err
 	}
 	if w := c.WAN; w != nil {
 		v := b.autocfg[w.Interface]
@@ -2472,30 +2431,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 	sep()
 
 	// DNS
-	if d := c.DNS; d != nil {
-		w(0, "ip dns server")
-		for _, l := range d.Listen {
-			w(0, "ip dns listen %s", l)
-		}
-		if d.CacheSize != 0 && d.CacheSize != 2000 {
-			w(0, "ip dns cache-size %d", d.CacheSize)
-		}
-		if d.Domain != "" && d.Domain != "lan" {
-			w(0, "ip domain name %s", d.Domain)
-		}
-		for _, s := range d.Upstreams {
-			w(0, "ip name-server %s", s)
-		}
-		for _, h := range sortedKeys(d.Hosts) {
-			w(0, "ip host %s %s", h, d.Hosts[h])
-		}
-		sep()
-	} else if c.WAN != nil && len(c.WAN.DNS) > 0 {
-		for _, s := range c.WAN.DNS {
-			w(0, "ip name-server %s", s)
-		}
-		sep()
-	}
+	renderDNS(w, sep, c)
 
 	renderDHCP6(w, sep, c.DHCP6)
 	// DHCP
@@ -2798,6 +2734,9 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 	xcIfs, xcLines := l2vpnInterfaceLines(c.L2VPN)
 	for i := range xcIfs {
 		add(xcIfs[i], xcLines[i])
+	}
+	for _, l := range dnsInterfaceLines(c) {
+		add(l[0], l[1])
 	}
 	renderMPLS(w, sep, c.MPLS)
 	renderL2VPN(w, sep, c.L2VPN)
@@ -3294,6 +3233,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 
 	renderObjectGroups(c, w, sep) // firewall: object groups
 	// NAT and firewall
+	renderConntrack(c.Conntrack, w, sep)
 	if f := c.Firewall; f != nil {
 		renderTimeRanges(f, w, sep)
 		renderExtACLs(f, w, sep)

@@ -147,7 +147,7 @@ Every word can be abbreviated as long as it stays unique (`sh ip ro`). Output fi
 | VRFs | `show vrf [detail]` |
 | IGPs | `show ip ospf [neighbor \| interface \| database \| route]`, `show isis neighbors \| database \| route` |
 | EVPN | `show evpn vni`, `show evpn mac [vni all]` |
-| Services | `show ip dhcp binding`, `show ipv6 ra`, `show wan`, `show dns`, `show firewall` |
+| Services | `show ip dhcp binding`, `show ipv6 ra`, `show wan`, `show dns`, `show dns cache`, `show hosts`, `show ip ddns update`, `show firewall` |
 | Layer 2 | `show vlan [brief]`, `show spanning-tree`, `show mac address-table`, `show etherchannel [summary]`, `show lldp neighbors [detail]` |
 | BFD | `show bfd peers [brief \| counters]` |
 | MPLS | `show mpls ldp neighbor \| discovery \| bindings`, `show mpls forwarding-table`, `show mpls interfaces`, `show mpls label range`, `show mpls forwarding backend \| statistics`, `show mpls acceleration [errors]` |
@@ -283,6 +283,33 @@ docker build -t mtu-lab . && bash lab/mtu.sh
 The MPLS VM lab (`lab/mpls/run.sh`) checks that 1500-byte packets cross a two-label
 core with `mtu 1508`.
 
+## NAT lab
+
+[lab/nat/verify.sh](../lab/nat/verify.sh) runs NAT in one privileged router container
+with an inside bridge, two uplinks and hosts in network namespaces: overload, multi-WAN,
+an extended list with an object group and an exemption, port forwards and a port range,
+hairpin, NAT66, a TCP connection that survives firewall, NAT and interface changes (same
+conntrack entry), the show and clear commands, conntrack timeouts and their restoration.
+
+```sh
+docker compose build gorouter && bash lab/nat/verify.sh   # in your private daemon
+```
+
+The conntrack netlink code has a test against a real kernel, `TestConntrackKernel`
+(root and nft; the command is in [ct_linux_test.go](../ct_linux_test.go)).
+
+Operational notes for NAT and connection tracking ([nat.md](nat.md)):
+
+- Firewall and NAT changes reload the ruleset but leave the connection table alone:
+  established connections keep their translation. `clear ip nat translation *` or
+  `clear conntrack ...` delete entries on purpose.
+- `ip nat translation ...` writes kernel sysctls. The router logs
+  `conntrack: kernel refused setting` (with the sysctl) when it cannot, and
+  `show conntrack statistics` marks it *not applied*. The original values are kept in
+  `/run/bgprouter/conntrack-sysctl.json`.
+- NAT rule counters (`show ip nat statistics`) start at zero whenever the ruleset is
+  reloaded.
+
 ## NAT64 lab
 
 [lab/nat64/verify.sh](../lab/nat64/verify.sh) runs NAT64 against a real kernel, once in
@@ -387,6 +414,17 @@ scenario prints the router log, `show wan`, the ruleset and the servers' logs.
 | `cannot build bgplab-qa` | The lab image `bgplab-gorouter` is missing: `docker compose build gorouter`. |
 | WAN checks fail, router log `no lease ... i/o timeout` | The ISP's DHCP server did not answer, or reverse-path filtering dropped its OFFER (the scenario sets `rp_filter=0`, as the VM image does). |
 | Scenario E's diff names a route table by number (`table 1001`) | No VRF device owns that table any more: a stale table. |
+
+## DNS lab
+
+`bash lab/dns/verify.sh` (in your private daemon, after `docker compose build gorouter`;
+about a minute) runs the router in one privileged container with dnsmasq upstreams and
+dig clients in namespaces. It checks forwarding over UDP and TCP, truncation and the TCP
+retry upstream, EDNS, the RDNSS address over IPv6, caching, every local record type,
+DHCP client names, hosts files, split DNS views, a VRF with its own upstream, DNS64,
+rebinding protection, that the WAN and a guest LAN reaching another LAN's address get
+nothing, live changes keeping the cache, and a dyndns2 update. It reuses the QA scenario
+image (`lab/scenarios/Dockerfile`).
 
 ## GRE tunnels
 
@@ -578,6 +616,12 @@ label, 4 for the control word and 14 for the inner Ethernet header.
 | The web UI answers `429 too many failed logins` | Five wrong passwords from that address within a minute. Wait a minute; if it was not you, the log names the address. |
 | The browser warns about the web UI's certificate | It is self-signed. Compare its SHA-256 fingerprint with the one in the log line `web UI serves HTTPS`, or install a certificate from your CA in `/var/lib/bgprouter/web.crt` and `web.key`. |
 | LAN clients get SERVFAIL for some names; `show dns` shows `busy` rising | Every upstream slot is waiting on a slow or unreachable upstream, or a client floods queries. Check the upstreams (`ip name-server`, or the WAN's) with `ping` and a direct query; local names and cached answers keep working meanwhile. |
+| A client gets REFUSED from the router's DNS; `show dns` counts `refused` | Its address is not on a LAN subnet (a WAN, a routed network behind another router, a VPN), or `ip dns server access-group` does not permit it. Permit it in an access list and set `ip dns server access-group NAME`. See [dns.md](dns.md#where-it-listens-and-who-may-ask). |
+| IPv6 clients get no DNS answers | The forwarder listens on the RA/DHCPv6 interfaces' addresses by default; with `ip dns listen` you must list the IPv6 address or use `ip dns listen interface`. `show dns` lists the listeners; the log says `dns listener` with the error when a bind fails (address not yet configured: retried every 5 s). |
+| `show dns` shows an upstream `down` with a certificate error | A DoT/DoH forwarder's certificate does not match the `tls NAME` or the URL's host, or is not signed by a CA in the system roots. Fix the name; there is no fallback to plain DNS. |
+| A name resolves to fewer addresses than elsewhere; the log says `possible DNS rebinding` | `ip dns rebinding-protection` removed private addresses from a public answer. Allow the domain with `ip dns rebinding-protection allow DOMAIN` if it is yours. |
+| `show ip ddns update` says `blocked` | The provider refused permanently (bad password, unknown host, abuse) or the DNS server answered REFUSED/NOTAUTH/NOTZONE. The log line `dynamic DNS update refused` has the answer. Fix the method; changing it retries. |
+| `show ip ddns update` says `waiting for an address` | The interface has no IPv4 address (for `<a>`) or no global IPv6 address (for `<a6>`). |
 | A DHCP client behind a relay gets no address | Relayed requests (`giaddr` set) are not answered: the server has no relay support. Serve that subnet from a router with an interface on it. `debug` logging shows `relayed request ignored`. |
 | A BGP route is in `show bgp ipv4 unicast` without `*`, or `(inaccessible)` in its detail, and is not in `show ip route` | Its next hop is unreachable: `show ip route A.B.C.D` for the next hop must find a connected, static or IGP route (a BGP route does not count). For iBGP, set `next-hop-self` on the border router or put the border subnet in the IGP. The log has `next hop changed ... reachable=false` when a next hop is lost. |
 | A static route is configured but another protocol's route for the prefix is used | The static route's gateway is unreachable, so the route is passed over ([routing](routing.md#rib-and-fib)). `/api/rib` shows it with `"unresolved": true`. It takes over when the gateway's subnet is up. |
@@ -616,6 +660,10 @@ label, 4 for the control word and 14 for the inner Ethernet header.
 | Replies to LAN connections dropped after `ip access-group ... in` on the WAN | Extended access lists are stateless, as on IOS: permit the replies (`permit tcp any any established`, `permit udp any eq 53 any`). |
 | `waiting for the interface` from `svc=ra` | The LAN port has no IPv6 link-local address yet: no cable, or the address is still being checked. Advertisements start by themselves; `show interfaces` shows the link state. |
 | A LAN host cannot reach the internet over IPv6 | Check which source address it uses. A `fd00::/8` address needs `nat66`; a global one needs a route back from the provider (IPv6 is not translated by default). |
+| LAN hosts are not translated, or a port forward does not answer | `show ip nat statistics` (both interface lists, the statement's counters, *Exempt*) and `show ip nat translations`; the full table is in [nat.md](nat.md#troubleshooting). |
+| A port forward works from the internet but not from the LAN | Configure `ip nat hairpin`. |
+| New connections fail; the kernel logs `nf_conntrack: table full` | `show conntrack statistics`; raise `ip nat translation max-entries` or shorten the timeouts. |
+| The router logs `conntrack: kernel refused setting` | `/proc/sys` is read-only (container) or the setting exists only in the host's namespace (`nf_conntrack_max`); `show conntrack statistics` shows which. |
 | NAT logs `cannot answer ARP` or `cannot remove host route` | Check the outside interface, `ip neigh show proxy` and `ip route show table all dev bgprouter-nat`. The next firewall update retries failed route deletions. |
 | IPv6-only hosts cannot reach IPv4 through NAT64 | `show nat64 statistics`: *not translating* means a piece of the configuration is missing; growing *access list* drops mean the list does not permit the host. [nat64.md](nat64.md#troubleshooting) has the full table. |
 | NAT64 logs `no eBPF fast path, translating every packet in user space` | NAT64 works, but slower. The reason follows: no BPF permission (the container needs `--privileged` or `CAP_BPF`), a prefix that is not /96, or an old kernel. |

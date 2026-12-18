@@ -1470,7 +1470,17 @@ ip nat inside source list 2 pool PUBLIC overload
 ip nat inside source static 192.168.1.20 203.0.113.20                ! one-to-one
 ip nat inside source static tcp 192.168.1.5 443 interface eth0 8443  ! port forward
 ip nat inside source static tcp 192.168.1.6 80 203.0.113.21 80 extendable
+ip nat inside source static udp 192.168.1.7 27015 interface eth0 27015 range 27030 ! a port range, same ports inside
+ip access-list extended NAT-OUT                                      ! extended lists and object groups work too
+ deny   ip any 10.20.0.0 0.0.255.255                                 ! exemption: to the VPN untranslated
+ permit ip 192.168.1.0 0.0.0.255 any
+ip nat inside source list NAT-OUT interface eth1 overload            ! a second uplink: one statement per list
+ip nat hairpin                                                       ! inside hosts reach forwards by the public address
+ip nat translation tcp-timeout 86400                                 ! conntrack timeouts in seconds, for all connections:
+ip nat translation udp-timeout 300                                   !  also icmp-timeout, finrst-timeout, syn-timeout,
+ip nat translation max-entries 262144                                !  timeout (other protocols); max-entries: table size
 nat66 prefix inside fd00:10::/64 outside 2001:db8:66::/64            ! with nat66 inside|outside on interfaces
+! the NAT guide, with what each statement does and how to watch it: nat.md
 ! stateful NAT64, see nat64.md; "nat64 enable" on the IPv6 and IPv4 interfaces
 ipv6 access-list LAN6
  permit ipv6 2001:db8:1::/64 any
@@ -1627,6 +1637,90 @@ interface eth0
 (default `warn`). Every rule counts; `show access-lists` and `show policy-map type inspect
 zone-pair` print the counts, `clear access-list counters` and `clear zone-pair counter`
 reset them ([firewall.md](firewall.md#counters-and-show-commands)).
+
+## DNS forwarder and dynamic DNS
+
+[dns.md](dns.md) explains each setting. Every line needs `ip dns server`; all have a
+`no` form. Defaults are shown in comments.
+
+```
+ip dns server
+ip dns server access-group NAME            ! clients allowed (standard ACL / IPv6 ACL); default: LAN subnets
+ip dns server view-group LIST              ! split DNS for all clients
+ip dns listen 192.168.1.1 [port 53]        ! replaces the default listeners
+ip dns listen interface eth2               ! all addresses of an interface, in its VRF
+ip dns cache-size 2000
+ip dns cache min-ttl 0                     ! max-ttl 86400, negative-ttl 3600
+ip dns cache serve-stale                   ! RFC 8767, off by default
+ip dns logging                             ! log every query
+ip dns rate-limit 100                      ! queries per second per client (IPv6: per /64)
+ip dns rebinding-protection
+ip dns rebinding-protection allow corp.example
+ip dns dns64 [vrf NAME] [prefix 64:ff9b::/96]   ! default: the VRF's NAT64 prefix
+ip dns private-reverse-zones               ! RFC 6303 reverse zones answered locally
+ip dns hosts-file /etc/hosts.lan
+ip domain name home                        ! local domain, default lan
+ip domain list corp.example                ! search list for single-label names
+ip domain timeout 2                        ! seconds per attempt
+ip domain retry 0
+ip domain lookup source-interface eth0
+ip name-server 9.9.9.9 2620:fe::fe
+ip name-server vrf red 10.9.0.53
+ip host nas 192.168.1.5 fd00::5
+ip host home. mx 10 mail.home              ! trailing dot: fully qualified (domain apex)
+ip host _sip._udp.home srv 10 60 5060 pbx
+ip host www cname nas
+ip host home. txt v=spf1 mx -all
+ip host home. ns ns1.home
+ip host 9.1.168.192.in-addr.arpa ptr printer.home
+ip host *.dev 192.168.1.50
+ip host vrf red files 10.9.0.7
+ip host view corp intranet 10.1.1.1
+ip dns name-list 1 permit \.corp\.example$
+!
+ip dns view corp                           ! or: ip dns view vrf NAME VIEW
+ dns forwarder 10.1.1.53
+ dns forwarder 1.1.1.1 tls one.one.one.one
+ dns forwarder 9.9.9.9 port 443 https https://dns.quad9.net/dns-query
+ dns forwarder vrf red 10.9.0.53 port 5353
+ dns forwarding source-interface eth0
+!
+ip dns view-list split
+ view corp 10
+  restrict name-group 1
+  restrict source access-group staff
+ view default 20
+!
+interface eth3
+ ip dns view-group split                   ! overrides the global view group
+!
+ip ddns update method dyn
+ HTTP
+  add https://user:pass@dyn.example/nic/update?hostname=<h>&myip=<a>&myipv6=<a6>
+ interval maximum 1 0 0 0                  ! days hours minutes seconds
+!
+ip ddns update method nsu
+ DDNS
+  server 198.51.100.53 [port 53]
+  zone example.net
+  ttl 300
+  key upd.example.net hmac-sha256 BASE64SECRET   ! or hmac-sha512
+ interval minimum 0 0 5 0                  ! default 60 s
+!
+interface eth0
+ ip ddns update hostname home.example.net
+ ip ddns update dyn
+```
+
+In the CLI, type Ctrl-V before `?` to enter it literally in a URL.
+
+In JSON, the forwarder is `"dns"` (fields `listen`, `listen_interfaces`, `access_group`,
+`view_group`, `interface_view_groups`, `upstreams`, `vrf_upstreams`, `domain`, `search`,
+`timeout`, `retry`, `source_interface`, `hosts` (name to space-separated addresses),
+`records`, `hosts_files`, `name_lists`, `views`, `view_lists`, `cache_size`, `min_ttl`,
+`max_ttl`, `negative_ttl`, `serve_stale`, `logging`, `rate_limit`,
+`rebinding_protection`, `rebinding_allow`, `dns64`, `private_reverse_zones`) and dynamic
+DNS is `"ddns"` (`methods`, `interfaces`).
 
 ## VPP dataplane
 

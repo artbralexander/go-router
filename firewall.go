@@ -29,6 +29,7 @@ type FirewallConfig struct {
 	NAT66         []NAT66Prefix `json:"nat66,omitempty"`
 	NAT66Inside   []string      `json:"nat66_inside,omitempty"`
 	NAT66Outside  []string      `json:"nat66_outside,omitempty"`
+	NATHairpin    bool          `json:"nat_hairpin,omitempty"` // ip nat hairpin (nat.go)
 	// NAT64 and the IPv6 access lists its overload statements name (nat64.go)
 	NAT64           *NAT64Config     `json:"nat64,omitempty"`
 	IPv6AccessLists []IPv6AccessList `json:"ipv6_access_lists,omitempty"`
@@ -630,7 +631,7 @@ func loadFirewall(c *Config) error {
 		}
 		devs := ftDevices(&pol.Accel, opts)
 		if data, e := nftListTable(); e == nil {
-			script = keepCounters(script, parseNftCounters(data))
+			script = keepCounters(script, fwParseCounters(data))
 		}
 		err = fibHint(runNft(script))
 		if err != nil {

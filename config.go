@@ -53,9 +53,12 @@ type Config struct {
 	Policy       *PolicyConfig   `json:"policy,omitempty"`
 	VRFs         []VRFConfig     `json:"vrfs,omitempty"`
 	WGMesh       *WGMeshConfig   `json:"wireguard_mesh,omitempty"`
+	DDNS         *DDNSConfig     `json:"ddns,omitempty"`          // DNS area: dynamic DNS client (dns_ddns.go)
 	ObjectGroups []ObjectGroup   `json:"object_groups,omitempty"` // firewall: object groups (objgroup.go)
 	IPSLA        []IPSLAConfig   `json:"ip_sla,omitempty"`        // routing: "ip sla" probes (track.go)
 	Tracks       []TrackConfig   `json:"tracks,omitempty"`        // routing: "track" objects (track.go)
+	// NAT and connection tracking: ip nat translation ... (ct_config.go)
+	Conntrack *ConntrackConfig `json:"conntrack,omitempty"`
 
 	routerID netip.Addr
 	policy   *routePolicy
@@ -632,6 +635,9 @@ func (c *Config) validateServices() error {
 			return err
 		}
 	}
+	if err := c.Conntrack.validate(); err != nil {
+		return err
+	}
 	if c.DHCP6 != nil {
 		if err := c.DHCP6.validate(c); err != nil {
 			return fmt.Errorf("dhcp6: %w", err)
@@ -671,6 +677,9 @@ func (c *Config) validateServices() error {
 		if err := d.validate(); err != nil {
 			return fmt.Errorf("dns: %w", err)
 		}
+	}
+	if err := validateDNS(c); err != nil {
+		return err
 	}
 	if w := c.Web; w != nil {
 		if w.Listen == "" {
