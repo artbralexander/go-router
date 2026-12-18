@@ -4,8 +4,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"regexp"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
