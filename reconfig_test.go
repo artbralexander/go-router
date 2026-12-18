@@ -109,7 +109,8 @@ func TestReconcileRollsBack(t *testing.T) {
 		// a new unit cannot start: the change to c is undone, b is not touched
 		{"start a", "a=1 b=1 c=2", ""},
 		{"update c", "a=1 b=1 c=2", "update c, stop c, start c"},
-		{"start b", "a=1 b=2 c=1", "stop b, start b, start b"},
+		// what b's failed start set up is taken back before the rollback starts it again
+		{"start b", "a=1 b=2 c=1", "stop b, start b, stop b, start b"},
 	} {
 		l := &unitLog{fail: map[string]bool{}}
 		r := newReconciler(l.units)
@@ -136,6 +137,19 @@ func TestReconcileRollsBack(t *testing.T) {
 		if p := r.plan(old); len(p) != 0 {
 			t.Errorf("%s: still differs from the previous configuration: %+v", tc.fail, p)
 		}
+	}
+}
+
+// A unit that fails to start at startup is stopped too: its start may have left
+// something behind before it failed.
+func TestReconcileStopsAFailedStart(t *testing.T) {
+	l := &unitLog{fail: map[string]bool{"start b": true}}
+	r := newReconciler(l.units)
+	if _, err := r.apply(nil, unitConfig("a=1", "b=1", "c=1")); err == nil {
+		t.Fatal("the failure was not reported")
+	}
+	if got := l.take(); got != "start a, start b, stop b, stop a" {
+		t.Fatal(got)
 	}
 }
 

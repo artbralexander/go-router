@@ -70,9 +70,20 @@ type FWRule struct {
 
 func nftQuote(s string) string { return strconv.Quote(s) }
 
+// validIfname accepts the names Linux accepts that are safe to put in an nftables
+// script, an iproute2 argument or a sysfs path: 1 to 15 letters, digits, '.', '-' and
+// '_', not "." or "..". It lists what is allowed rather than what is not, so a
+// character nobody thought of (a newline, '#', '/') cannot slip through.
 func validIfname(s string) error {
-	if len(s) == 0 || len(s) > 15 || strings.ContainsAny(s, " \"'\\;{}") {
+	if len(s) == 0 || len(s) > 15 || s == "." || s == ".." {
 		return fmt.Errorf("bad interface name %q", s)
+	}
+	for _, c := range []byte(s) {
+		switch {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9', c == '.', c == '-', c == '_':
+		default:
+			return fmt.Errorf("bad interface name %q", s)
+		}
 	}
 	return nil
 }

@@ -134,6 +134,9 @@ measured under traffic.
 - A newly added LDP-facing VRF label can collide with a label LDP already advertised for
   a prefix. Give the VRF an explicit label if so.
 - Rollback restores the configuration, not protocol state: what was restarted to reach
-  the new configuration restarts again.
+  the new configuration restarts again. A unit whose start failed is stopped first, so
+  whatever it had set up before the failure (a listener, a goroutine, a kernel device)
+  is taken back before it starts again, and at startup a failed start leaves nothing
+  running.
 - Failures that appear later than 300 ms after a change (an interface that never comes
   up) do not roll it back; `show processes` reports them and they are retried.

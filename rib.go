@@ -400,11 +400,13 @@ func (m *MainRIB) syncFIB(e *ribEntry, p netip.Prefix, best *Route) {
 		}
 		return
 	}
-	// Replacing a route installed with a different protocol id needs a delete first.
-	if inst != nil && inst.Proto != want.Proto {
-		_ = m.fib.Delete(inst)
-	}
+	// The kernel keys a route by table, prefix and metric, not by protocol: the replace
+	// swaps a route of another protocol in place, with no moment without a route.
 	if err := m.fib.Replace(want); err != nil {
+		if inst != nil && inst.Proto != want.Proto {
+			// the kernel still has the route of the protocol the RIB has left
+			_ = m.fib.Delete(inst)
+		}
 		if !m.quietFIB {
 			m.logFIB(p, want, err)
 		}

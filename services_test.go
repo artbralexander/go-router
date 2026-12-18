@@ -435,3 +435,17 @@ func TestFirewallRejectsBadInput(t *testing.T) {
 		}
 	}
 }
+
+func TestValidIfnameAllowList(t *testing.T) {
+	for _, ok := range []string{"eth0", "eth0.100", "wg-mesh", "br_lan", "nat64-red", "Loopback0", "123456789012345"} {
+		if err := validIfname(ok); err != nil {
+			t.Errorf("%q refused: %v", ok, err)
+		}
+	}
+	for _, bad := range []string{"", ".", "..", "1234567890123456", "eth0\n", "a#b", "a/b", "eth0:1", "a b", "a\"b",
+		"a;b", "a{b", "a\\b", "a$b", "a*", "eth\x00", "é"} {
+		if validIfname(bad) == nil {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+}
