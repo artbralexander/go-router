@@ -225,7 +225,8 @@ without VPP, and forwards it.
 | `switchport`, `bridge-group`, `channel-group` | that port | Linux bridges and bonds need the frames |
 | EVPN access port, when EVPN runs in the kernel | that port | the kernel's VXLAN bridge (see [EVPN](#evpn)) |
 | PIM | its interfaces | multicast forwarding is the kernel's |
-| DHCP server | its interfaces | broadcast requests to the router |
+| DHCP server | its interfaces (not network pools: relayed requests are unicast to the router) | broadcast requests to the router |
+| DHCP relay, DHCPv6 relay | interfaces with `ip helper-address` or `ipv6 dhcp relay destination` | client broadcasts and multicasts for the relay agent |
 | PPPoE (client or server) | its interface | see [PPPoE](#pppoe) |
 | BGP FlowSpec filtering (`flowspec interface`) | all | the filter is a tc classifier |
 | `mpls ip` with a backend other than `vpp` | that port | the label table it uses is not VPP's |

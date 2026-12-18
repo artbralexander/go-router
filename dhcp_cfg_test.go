@@ -219,3 +219,29 @@ func TestDHCPRelayForwardAndReply(t *testing.T) {
 		t.Fatalf("status %+v", st)
 	}
 }
+
+// Relay agents and relayed pools open what they need under a drop policy, and on VPP the
+// relay's ports stay with the kernel, while a network pool claims no port.
+func TestDHCPRelayFirewallAndVPP(t *testing.T) {
+	c := &Config{
+		Firewall: &FirewallConfig{InputPolicy: "drop"},
+		DHCP:     &DHCPConfig{Interfaces: []DHCPIfaceConf{{Name: "lan0"}, {Name: "far", Network: "10.20.0.0/24"}}},
+		DHCPRelay: &DHCPRelayConfig{Interfaces: []DHCPRelayIface{{Name: "eth3", Servers: []DHCPRelayServer{{Address: "10.0.0.1"}}}},
+			Interfaces6: []DHCP6RelayIface{{Name: "eth4"}}},
+	}
+	s := strings.Join(controlPlaneRules(c), "\n")
+	for _, want := range []string{`iifname { "lan0" } udp dport 67`, `udp sport 67 udp dport 67`, `iifname { "eth3" } udp dport 67`,
+		`iifname { "eth4" } ip6 saddr fe80::/10 udp sport 546 udp dport 547`, `udp sport 547 udp dport 547`} {
+		if !strings.Contains(s, want) {
+			t.Errorf("missing %q in\n%s", want, s)
+		}
+	}
+	if strings.Contains(s, `"far"`) {
+		t.Errorf("network pool used as an interface:\n%s", s)
+	}
+	base := "router-id 1.1.1.1\ndataplane vpp\n port eth1 dpdk 0000:00:08.0\n port eth2 dpdk 0000:00:09.0\n"
+	v := vppCfg(t, base+"interface eth1\n ip address 10.1.0.1/24\n ip helper-address 10.9.9.9\n!\ninterface eth2\n ip address 10.2.0.1/24\n ipv6 address 2001:db8:2::1/64\n ipv6 dhcp relay destination 2001:db8::547\n!\nip dhcp pool far\n network 10.20.0.0/24\n")
+	if got := vppPortModes(v); !reflect.DeepEqual(got, map[string]string{"eth1": "DHCP relay", "eth2": "DHCPv6 relay"}) {
+		t.Errorf("modes %v", got)
+	}
+}

@@ -322,6 +322,8 @@ ICMP, ICMPv6, loopback and replies are always accepted.
 | LDP (`mpls ip`) | TCP and UDP 646 on those interfaces |
 | BFD | UDP 3784, 3785 and 4784 from configured peers; for BFD under an IGP, from any interface except the WAN |
 | DHCP server, DHCPv6 server | UDP 67, or link-local DHCPv6, on the served interfaces |
+| DHCP network pools (relayed requests) | UDP 67 from source port 67, any interface |
+| DHCP relay, DHCPv6 relay | UDP 67, or link-local DHCPv6, on the relay interfaces; server replies to UDP 67 or 547 from the same port |
 | DHCP client, prefix delegation | UDP 68, 546 on the WAN |
 | EVPN or an L3VNI | VXLAN (UDP 4789) from any interface except the WAN |
 | GRE tunnel | IP protocol 47 from the tunnel destination |

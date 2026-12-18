@@ -184,10 +184,37 @@ func (a *allowList) protocols() {
 	}
 	if d := c.DHCP; d != nil && len(d.Interfaces) > 0 {
 		var names []string
+		relayed := false
 		for _, i := range d.Interfaces {
+			if i.Network != "" {
+				relayed = true // a pool for relay agents: requests come from anywhere
+				continue
+			}
 			names = append(names, i.Name)
 		}
-		a.add("dhcp server", "%sudp dport 67", a.ifaces(names))
+		if len(names) > 0 {
+			a.add("dhcp server", "%sudp dport 67", a.ifaces(names))
+		}
+		if relayed {
+			a.add("dhcp server, relayed requests", "udp sport 67 udp dport 67")
+		}
+	}
+	if r := c.DHCPRelay; r != nil && (len(r.Interfaces) > 0 || len(r.Interfaces6) > 0) {
+		var v4, v6 []string
+		for _, i := range r.Interfaces {
+			v4 = append(v4, i.Name)
+		}
+		for _, i := range r.Interfaces6 {
+			v6 = append(v6, i.Name)
+		}
+		if len(v4) > 0 {
+			a.add("dhcp relay, clients", "%sudp dport 67", a.ifaces(v4))
+			a.add("dhcp relay, server replies", "udp sport 67 udp dport 67")
+		}
+		if len(v6) > 0 {
+			a.add("dhcpv6 relay, clients", "%sip6 saddr fe80::/10 udp sport 546 udp dport 547", a.ifaces(v6))
+			a.add("dhcpv6 relay, server replies", "meta nfproto ipv6 udp sport 547 udp dport 547")
+		}
 	}
 	if d := c.DHCP6; d != nil && len(d.Interfaces) > 0 {
 		var names []string

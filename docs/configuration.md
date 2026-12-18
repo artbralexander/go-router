@@ -1601,7 +1601,7 @@ mpls forwarding backend vpp                ! labels on VPP ports are forwarded b
 - Every other feature keeps working ([vpp.md](vpp.md#parity-with-the-kernel-dataplane)).
   Features that need the kernel to see a port's frames put that port in **kernel
   mode**, where the kernel forwards its traffic: VLAN subinterfaces, bridges and
-  port-channels, EVPN access ports, PIM, the DHCP server, PPPoE, a WAN zone, and `mpls ip`
+  port-channels, EVPN access ports, PIM, the DHCP server, DHCP relays, PPPoE, a WAN zone, and `mpls ip`
   with a backend other than `vpp`. The firewall features that act on forwarded traffic
   (`forward-policy drop`, forward rules, NAT, NAT66, NAT64, access groups, firewall
   acceleration, MSS clamping) and FlowSpec filtering put every port in kernel mode.
