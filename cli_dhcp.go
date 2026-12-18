@@ -27,6 +27,7 @@ func (r *Router) dhcpAPI(mux *http.ServeMux) {
 		enc.SetIndent("", "  ")
 		_ = enc.Encode(v)
 	}
+	r.dhcp6API(mux, js) // clear ipv6 dhcp binding (dhcp6_static.go)
 	server := func(w http.ResponseWriter) *DHCPServer {
 		d := r.dhcpServer()
 		if d == nil {

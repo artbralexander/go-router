@@ -451,6 +451,7 @@ func cliTree() *cliNode {
 				kw("bgp", "Clear BGP connections", clearTargets()...),
 				dhcpClearNode(),
 			),
+			kw("ipv6", "IPv6", dhcp6ClearNode()), // DHCP area
 		),
 		ciscoPing(),
 		ciscoTop()[0], ciscoTop()[1],

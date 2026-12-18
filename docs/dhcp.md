@@ -176,6 +176,18 @@ interface eth0
 - `show wan` (`GET /api/wan`) shows the state, address, server, lease, renewal and
   rebinding times, distance and installed routes.
 
+## DHCPv6 server additions
+
+The DHCPv6 address server (IA_NA) is described in
+[home-router.md](home-router.md#dhcpv6-address-server). Two additions:
+
+- **Reservations by DUID:** `address 2001:db8:1::50 client-id DUID` in an `ipv6 dhcp
+  pool`; in a delegated pool the address is a host ID (`::50`) that follows the prefix.
+- **Clearing:** `clear ipv6 dhcp binding *|X:X::X` (`POST /api/dhcp6/clear`).
+
+The server does not delegate prefixes (IA_PD) to downstream routers and does not answer
+relayed DHCPv6 messages; the router can relay them to a server that does.
+
 ## DHCPv6 prefix delegation client
 
 `ipv6 dhcp client pd [hint ::/56]` on the WAN asks for a prefix, and every LAN with
@@ -246,7 +258,7 @@ DNS servers, search list, routes, preference and suppression.
 |---|---|
 | A client gets no address | `show ip dhcp pool`: `exhausted`? `show ip dhcp server statistics`: are DISCOVERs counted? The firewall rules above with `input-policy drop`. |
 | A client behind a relay gets no address | A network pool whose network holds the relay's `giaddr`, in the VRF the request arrives in; a route back to the relay; `show ip dhcp relay` on the relay router. |
-| A client keeps its old address after a range change | It is only moved when it renews (NAK) or restarts; `clear ip dhcp binding A` forces it at the next renewal. |
+| A client keeps its old address after a range change | It is moved when it next renews (a NAK at T1, half the lease) or restarts its DHCP client. |
 | WAN gets no lease | `show wan` state and the log line `no lease`; the server must answer on the WAN's link. |
 | Hosts do not use the router for IPv6 | `show ipv6 ra`: suppressed? Router lifetime 0 (`no-default-route`)? |
 

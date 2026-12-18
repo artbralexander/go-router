@@ -1467,9 +1467,16 @@ ipv6 dhcp pool lan0
  dns-server 2001:db8:1::53
  domain-name home.example
  lease 3600
+ address 2001:db8:1::50 client-id 0003.0001.0211.2233.4455   ! reservation by DUID
 !
 ipv6 dhcp database /var/lib/bgprouter/dhcp6.json
 ```
+
+A reservation gives the client with that DUID (as `show ipv6 dhcp binding` prints it)
+its address, inside or outside the range but in the pool's /64; no other client gets
+it. In a delegated pool the address is a host ID (`address ::50 client-id ...`) placed
+in the LAN's current /64. JSON: `static` (`address`, `duid`). `clear ipv6 dhcp binding
+*|X:X::X` forgets leases.
 
 Use one pool per LAN. Both endpoints are inclusive and must be in the same
 on-link /64. Use your own IPv6 prefix and DNS server. The DNS list (up to

@@ -88,7 +88,7 @@ from the `linux` shell:
 | `show ip route ospf` | Ospf routes |
 | `show ip route isis` | Isis routes |
 | `show ip route dhcp` | Dhcp routes |
-| `show ip dhcp binding` | DHCP leases: address (and VRF), client identifier or MAC, time left (or `infinite`), `automatic` or `manual` (reserved), state (`active`, `offered`, `expired`), pool, host name ([dhcp.md](dhcp.md#inspecting-and-clearing)) |
+| `show ip dhcp binding` | DHCP leases: address (and VRF), client identifier or MAC, time left (or `infinite`), `automatic` or `manual` (reserved), state (`active`, `offered`, `expired`), pool, host name ([dhcp.md](dhcp.md#leases-persistence-and-clearing)) |
 | `show ip dhcp binding A.B.C.D` | One lease |
 | `show ip dhcp pool` | Each pool: network and where it serves (interface, network, relay agents), VRF, use in percent, lease time, total, leased, offered, reserved, declined and excluded addresses, and per range leased/total; says when a pool is exhausted |
 | `show ip dhcp pool WORD` | One pool |
@@ -466,6 +466,7 @@ needs the header `X-Requested-With: bgprouter`.
 | `/api/dhcp/conflicts` | Declined (quarantined) addresses |
 | `/api/dhcp/stats` | DHCPv4 server counters; `POST` resets them (`clear ip dhcp server statistics`) |
 | `/api/dhcp/clear` | `POST` `?address=*|A.B.C.D` with optional `&pool=NAME`, `&vrf=NAME`, `&conflicts=1`: removes leases (or quarantined addresses); returns `{"cleared": N}` |
+| `/api/dhcp6/clear` | `POST` `?address=*|X:X::X`: removes DHCPv6 leases (`clear ipv6 dhcp binding`); returns `{"cleared": N}` |
 | `/api/dhcp/relay` | DHCPv4 and DHCPv6 relay agents and their counters (404 when no relay is configured) |
 | `/api/dhcp6/leases` | DHCPv6 address leases |
 | `/api/pppoe` | PPPoE workers and kernel sessions by source port |
