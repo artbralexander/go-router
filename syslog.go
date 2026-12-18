@@ -316,7 +316,7 @@ type logHandler struct {
 }
 
 func (l *logHandler) Enabled(_ context.Context, lv slog.Level) bool {
-	return lv >= l.hub.set.Load().min
+	return lv >= l.hub.set.Load().min || debugWanted(lv) // "debug ..." (diag_debug.go)
 }
 
 func subsystemOf(a slog.Attr) (string, bool) {
@@ -339,6 +339,9 @@ func (l *logHandler) Handle(ctx context.Context, r slog.Record) error {
 	gen := s.gen
 	if v, ok := s.perSub[sub]; ok && sub != "" {
 		gen = v
+	}
+	if debugging(sub) { // "debug ..." (diag_debug.go)
+		gen = min(gen, slog.LevelDebug)
 	}
 	if r.Level < gen {
 		return nil

@@ -710,6 +710,7 @@ func (p *Peer) holdTime() int {
 }
 
 func (p *Peer) setState(s string) {
+	p.bgp.log.Debug("neighbor state", "peer", p.addr, "state", s) // "debug ip bgp"
 	p.mu.Lock()
 	p.state = s
 	p.mu.Unlock()
