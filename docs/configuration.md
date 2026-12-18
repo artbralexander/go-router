@@ -203,7 +203,10 @@ interfaces on the router and those already in the configuration. `interface NAME
 | `dialN`, `dialerN`, `pppoeN`, `pppN` | New PPPoE client; needs `source interface` and `ppp chap hostname` |
 
 Anything else is refused with `% Invalid interface`, so a mistyped port name creates
-nothing. A link that something else creates, such as a veth pair,
+nothing. Every interface name in the configuration is 1 to 15 characters of letters,
+digits, `.`, `-` and `_` (after Cisco names are mapped to Linux ones); other characters
+are refused even where Linux would allow them, because the names go into nftables
+scripts and `ip` commands. A link that something else creates, such as a veth pair,
 must exist before it can be configured. The devices behind a VRF are not interfaces: see
 [VRFs](#vrfs). These checks apply to `configure terminal`; a
 configuration file or an API upload may name an interface that does not exist yet.

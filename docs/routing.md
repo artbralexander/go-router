@@ -19,7 +19,8 @@ Each routing table (the default one and one per VRF) has a `MainRIB` ([rib.go](.
 - In the output, `>` marks the selected route and `*` marks a route programmed in the
   kernel.
 - Selected routes are written to the kernel over netlink with a protocol tag, so
-  `ip route` shows `proto bgp`, `ospf`, `isis` or `static`.
+  `ip route` shows `proto bgp`, `ospf`, `isis` or `static`. When a prefix moves to
+  another protocol, the route is replaced in place: there is no moment without one.
 - **The kernel is followed, not trusted to keep routes.** Linux drops every route
   through an interface that goes administratively down, loses its address or is deleted
   (a PPPoE redial, a DHCP address change, `ip link set down`), and for IPv4 it does not

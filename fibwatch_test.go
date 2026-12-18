@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"net/netip"
+	"strings"
 	"testing"
 	"time"
 )
@@ -292,5 +293,46 @@ func TestFIBMonitorFollowsKernelEvents(t *testing.T) {
 	cancel()
 	if err := <-done; err != nil {
 		t.Fatal(err)
+	}
+}
+
+// opsFIB records the kernel operations, in order.
+type opsFIB struct {
+	kernelFIB
+	ops []string
+}
+
+func (f *opsFIB) Replace(r *Route) error {
+	f.ops = append(f.ops, "replace "+r.Proto)
+	return f.kernelFIB.Replace(r)
+}
+func (f *opsFIB) Delete(r *Route) error {
+	f.ops = append(f.ops, "delete "+r.Proto)
+	return f.kernelFIB.Delete(r)
+}
+
+// A prefix that moves to another protocol is replaced in place: deleting it first
+// would leave a moment with no route. If the replace fails, the old protocol's route
+// is not left behind in the kernel.
+func TestFIBProtocolChangeReplacesInPlace(t *testing.T) {
+	fib := &opsFIB{kernelFIB: *newKernelFIB()}
+	m := newMainRIB(fib)
+	p := pfx("10.1.0.0/16")
+	m.Set(&Route{Prefix: p, NextHop: ip("10.0.5.2"), Ifindex: 5, Proto: "ospf", Distance: distOSPF})
+	m.Set(&Route{Prefix: p, NextHop: ip("10.0.5.3"), Ifindex: 5, Proto: "static", Distance: 1})
+	if got := strings.Join(fib.ops, ", "); got != "replace ospf, replace static" {
+		t.Fatal(got)
+	}
+	if r := fib.routes[p]; r.Proto != "static" {
+		t.Fatalf("kernel has %+v", r)
+	}
+	fib.ops = nil
+	fib.down[6] = true
+	m.Set(&Route{Prefix: p, NextHop: ip("10.0.6.2"), Ifindex: 6, Proto: "isis", Distance: 0})
+	if got := strings.Join(fib.ops, ", "); got != "replace isis, delete static" {
+		t.Fatal(got)
+	}
+	if _, ok := fib.routes[p]; ok || m.Installed(p) {
+		t.Fatal("the static route stayed in the kernel")
 	}
 }
