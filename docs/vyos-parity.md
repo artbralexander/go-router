@@ -37,9 +37,34 @@ Owner: branch `vp-nat`.
 
 | Feature | VyOS equivalent | Before | Now | Pri | Cfg | Show | Tests | DP | Missing / limitations |
 |---|---|---|---|---|---|---|---|---|---|
-| _audit pending_ | | | | | | | | | |
+| Source NAT overload on an interface (DHCP/PPPoE address) | nat source ... translation address masquerade | PARTIAL: `ip nat inside source list L interface IF overload` worked (lab-tested), nothing to inspect it with | COMPLETE | P0 | yes | yes | yes | yes | - |
+| Pools and ranges | translation address A-B | PARTIAL: pool with `overload` only, proxy ARP | PARTIAL | P1 | yes | yes (pool use in statistics) | yes | yes (firewall lab) | pools without `overload` (IOS one-to-one dynamic) rejected by the grammar |
+| Static one-to-one NAT | static/bidirectional rules | PARTIAL: worked (lab-tested), not shown anywhere but the raw ruleset | COMPLETE | P0 | yes | yes (listed in translations) | yes | yes | - |
+| Port forwards (destination NAT) | nat destination ... translation port | PARTIAL: single ports worked (lab-tested), no counters or translations view | COMPLETE | P0 | yes | yes | yes | yes | - |
+| Port-range forwards | destination port 60000-61000 | MISSING | COMPLETE: `... GPORT range LAST` | P1 | yes | yes | yes | yes | ports kept (inside port must equal outside); no offset mapping |
+| Hairpin NAT | separate hairpin source+destination rules | MISSING | COMPLETE: `ip nat hairpin` | P0 | yes | yes (hairpin counters) | yes | yes | interface-address forwards hairpin any router address except the inside interface's own |
+| NAT exemptions / negated matches | exclude, `!` matches | PARTIAL: deny lines of standard lists (source only) | COMPLETE: deny lines of standard and extended lists (destination, protocol, ports) | P1 | yes | yes (exempt counters) | yes | yes | - |
+| Extended ACL / protocol-specific NAT | protocol, destination in source rules | MISSING: only standard lists; an extended list name silently translated nothing | COMPLETE | P1 | yes | yes | yes | yes | - |
+| Object-group matches | group address-group / port-group | MISSING | COMPLETE through extended access lists (network groups as nft sets, service groups expanded) | P1 | yes | yes | yes | yes | IPv4 members only (NAT44) |
+| Route-map based NAT | - | MISSING | MISSING | P2 | - | - | - | - | needs route-map `match ip address` / `match interface`, owned by routing (vp-routing); pending |
+| Ordered rules | rule numbers | PARTIAL: statics first, dynamics in configuration order | PARTIAL (unchanged, documented) | P2 | yes | yes | yes | - | no explicit rule numbers (IOS has none either) |
+| Multiple WAN interfaces | one rule per outbound-interface | PARTIAL: worked with one list per interface, undocumented | COMPLETE: per-egress-interface statements, documented, lab-tested | P0 | yes | yes | yes | yes | the same list cannot be used twice (IOS replaces); route-map form pending |
+| VRF-aware NAT, overlapping VRFs | - | PARTIAL: inside and outside in the same VRF work (mark); no `vrf` keyword, no zones | PARTIAL (unchanged) | P2 | - | - | yes | yes (firewall lab, VRF pass) | `vrf NAME` on statements and conntrack zones per VRF not implemented: overlapping inside addresses in different VRFs unsupported |
+| NAT66 / NPTv6 | nat66 source/destination prefix | COMPLETE (stateful prefix translation) | COMPLETE; counters, `show nat66 translations`, `clear nat66 translation *` | P1 | yes | yes | yes | yes | not checksum-neutral RFC 6296 NPTv6; no IPv6 port forwards |
+| NAT64 | nat64 | COMPLETE (own area docs) | COMPLETE, unchanged; excluded from `show/clear ip nat translations` | P2 | yes | yes | yes | yes (nat64 lab) | - |
+| Conntrack timeouts | system conntrack timeout ... | MISSING | COMPLETE: `ip nat translation tcp-timeout\|udp-timeout\|icmp-timeout\|finrst-timeout\|syn-timeout\|timeout`, originals restored | P1 | yes | yes (`show conntrack statistics`) | yes | yes | global for all connections (Linux has one table); per-rule timeouts not offered |
+| Conntrack table size | system conntrack table-size | MISSING | COMPLETE: `ip nat translation max-entries` | P1 | yes | yes | yes | - (writable only in the host netns) | hash size not set |
+| Show translations | show nat source/destination translations | MISSING | COMPLETE: `show ip nat translations [tcp\|udp\|icmp\|inside A\|outside A] [verbose]` | P0 | - | yes | yes | yes | - |
+| NAT statistics with per-rule counters | show nat ... statistics | MISSING (only raw `show firewall`) | COMPLETE: `show ip nat statistics`, `clear ip nat statistics` | P1 | - | yes | yes | yes | counters reset when the ruleset reloads |
+| Show conntrack with filters | show conntrack table ipv4 | MISSING | COMPLETE: `show conntrack [ipv4\|ipv6\|protocol\|address\|source\|destination\|port\|zone\|nat] [detail]`, `show conntrack statistics` | P1 | - | yes | yes | yes | VRF filter needs zones (not set) |
+| Selective clearing | reset conntrack, reset nat translation | MISSING | COMPLETE: `clear ip nat translation *\|inside\|outside`, `clear nat66 translation *`, `clear conntrack FILTERS\|all` | P1 | - | yes | yes | yes | - |
+| Conntrack API for other areas | - | MISSING (only offloaded-flow dump) | COMPLETE: foundation in `parity` (ct_msg.go, ct_linux.go) | P1 | - | - | yes (incl. kernel test) | yes | - |
+| Connections survive unrelated reconfiguration | commit without flush | IMPLEMENTED BUT UNTESTED | COMPLETE: lab checks a NAT'd TCP connection through firewall, NAT and interface changes keeps its conntrack entry | P0 | - | - | - | yes | - |
+| Conntrack helpers (FTP, SIP, ...) | system conntrack modules | MISSING | MISSING | P2 | - | - | - | - | not started |
+| `ip nat outside source` | - | MISSING | MISSING | P3 | - | - | - | - | not started |
+| VPP dataplane | - | NAT puts all ports in kernel mode (named in `show dataplane`) | unchanged: new NAT features ride on the same fallback; conntrack settings apply to the kernel table | - | - | - | yes (existing) | - | no NAT in VPP itself |
 
-Notes for nat and connection tracking: none yet.
+Notes for nat and connection tracking: operator guide [nat.md](nat.md); lab `lab/nat/verify.sh` (45 checks). Bug found: an `ip nat inside source list` naming an extended access list compiled to nothing without an error (now translated). Route-map NAT waits for route-map `match ip address`/`match interface` from the routing area.
 
 
 ## 3. DNS
