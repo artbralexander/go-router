@@ -23,6 +23,9 @@ import (
 var version = "0.3.0"
 
 type Router struct {
+	// fwdSaved: the kernel forwarding values from before the router turned
+	// forwarding on, restored when it is turned off (the "forwarding" unit).
+	fwdSaved  map[string]string
 	inventory func() ([]ifaceView, error) // optional inventory provider
 
 	started time.Time

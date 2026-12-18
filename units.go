@@ -144,25 +144,25 @@ func (r *Router) units(old, target *Config) []*unit {
 	// Forwarding off means "leave it as the system has it", at boot and live:
 	// turning it off restores the values from before the router first turned
 	// it on, so removing it ends in the state a fresh boot would have.
+	// The saved values live on the Router: units are rebuilt for every change.
 	fwdKeys := []string{"net/ipv4/ip_forward", "net/ipv6/conf/all/forwarding"}
-	var fwdSaved map[string]string
 	same(&unit{name: "forwarding", class: classResource,
 		spec: func(c *Config) any { return c.IPForwarding },
 		start: func(c *Config) error {
 			if !*c.IPForwarding {
-				for k, v := range fwdSaved {
+				for k, v := range r.fwdSaved {
 					if err := writeSysctl(k, v); err != nil {
 						slog.Warn("restore forwarding", "sysctl", k, "err", err)
 					}
 				}
-				fwdSaved = nil
+				r.fwdSaved = nil
 				return nil
 			}
-			if fwdSaved == nil {
-				fwdSaved = map[string]string{}
+			if r.fwdSaved == nil {
+				r.fwdSaved = map[string]string{}
 				for _, k := range fwdKeys {
 					if v, err := readSysctl(k); err == nil {
-						fwdSaved[k] = v
+						r.fwdSaved[k] = v
 					}
 				}
 			}
