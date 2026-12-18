@@ -217,9 +217,34 @@ Owner: branch `vp-wan-ha`.
 
 | Feature | VyOS equivalent | Before | Now | Pri | Cfg | Show | Tests | DP | Missing / limitations |
 |---|---|---|---|---|---|---|---|---|---|
-| _audit pending_ | | | | | | | | | |
+| Several WAN uplinks, each with a default route | `load-balancing wan interface-health` | MISSING: one WAN interface only ("only one WAN interface is supported"); failover by tracked floating statics | COMPLETE: `wan uplink NAME` with `interface`, `ip next-hop A.B.C.D\|dhcp\|interface`, `ipv6 next-hop X:X::X\|autoconfig\|interface`; several DHCP clients (`ip address dhcp` on every uplink); per-uplink tables; up to 7 | P0 | yes | `show wan uplinks [detail]`, `/api/multi-wan` | yes | yes (2 DHCP uplinks) | static and PPPoE (`interface`) uplinks unit-tested only; further DHCP clients take no client options (PD, classless routes) |
+| Health monitoring bound to an uplink | `interface-health ... test ... type ping/ttl/user-defined` | PARTIAL: `ip sla` ICMP/TCP/HTTP/DNS and `track`, not tied to an uplink | COMPLETE: `track N` per uplink; probes with `source-interface` always leave through their uplink (oif rule to its table, also while down) | P0 | yes | yes | yes | yes (upstream failure with the link up) | - |
+| Thresholds and hold-down | `failure-count`, `success-count` | PARTIAL: track `delay up/down`, lists with thresholds | COMPLETE: track delays and threshold lists apply to uplinks | P1 | yes | yes | yes | yes | no count-based thresholds (use delays) |
+| Failover and recovery | failover mode | PARTIAL: floating static routes | COMPLETE: link, gateway (DHCP lease) and track health; `metric` orders uplinks; log `multi-wan uplink down/up` | P0 | yes | yes | yes | yes (upstream and link failure, recovery) | existing connections are not moved back |
+| Weighted load balancing | `weight` | MISSING | COMPLETE: `weight`, per connection (nft numgen) or per source (`wan load-balance hash source-address`, jhash); router's own traffic: weighted multipath default | P1 | yes | shares in `show wan uplinks` | yes | yes (3:1, hashing) | - |
+| Connection persistence | sticky connections (conntrack marks) | MISSING | COMPLETE: conntrack mark per connection (bits 24-26), restored on every packet; inbound connections keep their uplink | P0 | automatic | `show conntrack` mark | yes | yes (long-lived TCP through a weight change) | - |
+| Per-uplink NAT and reply routing | `nat` per interface, connmark | PARTIAL: NAT per outside interface | COMPLETE: NAT per uplink interface; replies by connmark and `from ADDR` rules | P0 | yes | yes | yes | yes (no un-NATed packets) | - |
+| PBR to a chosen uplink | `rule ... interface` | COMPLETE (routing area): `set ip next-hop verify-availability ... track` | COMPLETE: documented with multi-WAN | P1 | yes | yes | yes | yes (routing lab) | - |
+| DHCP gateway tracking | dhcp interface default route | PARTIAL: one DHCP client | COMPLETE: tables follow lease gateway changes | P1 | yes | yes | yes | yes (gateway change) | - |
+| Flush connections on failover | `flush-connections` | MISSING | COMPLETE: `flush-connections` deletes the failed uplink's connections (mark and address) | P1 | yes | count in detail | yes | yes | - |
+| Multi-WAN IPv6 | IPv6 in load-balancing | MISSING | COMPLETE: per-uplink IPv6 gateways, balancing and multipath default | P1 | yes | yes | yes | yes | no NPTv6/NAT66 per uplink here (NAT area) |
+| Multi-WAN in a VRF | - | MISSING | IMPLEMENTED BUT UNTESTED: all uplinks in one VRF, rules use its table | P2 | yes | yes | yes | no | one VRF per router |
+| Multi-WAN on VPP | - | - | NOT APPLICABLE: rejected with `dataplane vpp` (conntrack marks and ip rules) | P2 | - | - | yes | - | - |
+| VRRP IPv4/IPv6 | `high-availability vrrp group` | MISSING (unmerged `vrrp` branch) | COMPLETE: VRRPv3 (RFC 9568), IOS `vrrp N address-family ipv4\|ipv6` and the VRRPv2 one-liners, priority, timers in ms, several addresses | P0 | yes | `show vrrp [brief\|detail\|interface\|vrf]`, `/api/vrrp` | yes | yes (two-router lab) | no address owner (255), no VRRPv2 speaker, no authentication |
+| Preemption and delay | `preempt`, `preempt-delay` | MISSING | COMPLETE | P1 | yes | yes | yes | yes | - |
+| Tracking with priority decrement | `track interface/script`, `health-check` | MISSING | COMPLETE: `track N decrement D` on any track object | P1 | yes | yes | yes | yes (uplink failure) | - |
+| Sync groups | `sync-group` | MISSING | COMPLETE (extension): `sync-group WORD`, lowest member priority, a fault takes all members to backup | P1 | yes | yes | yes | yes | members in one VRF |
+| GARP / unsolicited NA | `garp` | MISSING | COMPLETE: 3 at takeover, one with each of the first advertisements | P1 | automatic | - | yes | yes (host follows the new master) | count and interval not configurable |
+| Virtual MAC | `rfc3768-compatibility` | MISSING | COMPLETE: `virtual-mac` (macvlan, alias `bgprouter:vrrp`) | P2 | yes | MAC in detail | yes | yes | interface features do not see traffic to the macvlan (documented) |
+| VRRP in a VRF | VRF in vrrp | MISSING | COMPLETE | P1 | yes | `show vrrp vrf` | yes | yes (VRF lab pass) | - |
+| VRRP on VPP | - | - | PARTIAL: the group's interface stays in the kernel (`show dataplane` reason `VRRP`) | P2 | - | yes | yes | no | - |
+| Transition scripts | `transition-script` | MISSING | MISSING | P2 | - | - | - | - | log line `VRRP state` only |
+| Conntrack synchronisation | `service conntrack-sync` | MISSING | DEFERRED: needs a state replication protocol (conntrackd-like) with its own security model; out of scope for this wave | P1 | - | - | - | - | connections through the master break at a failover |
 
-Notes for multi-wan and high availability: none yet.
+Notes for multi-wan and high availability: labs `lab/mwan/verify.sh` (40 checks) and
+`lab/vrrp/verify.sh` (77 checks, global table and VRF). Packet and connection marks use
+bits 24-26 (mask `0x07000000`); ip rules 601-647; routing tables 1000301-1000307; nftables
+table `inet bgprouter_mwan`.
 
 
 ## 8. VPN and tunnels
