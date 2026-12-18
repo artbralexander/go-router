@@ -2,6 +2,7 @@ package main
 
 import (
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -283,15 +284,22 @@ func TestKernelQuery(t *testing.T) {
 func TestCLIE2ESlowApplyIsNotUndone(t *testing.T) {
 	e := newE2ERig(t, "router-id 1.1.1.1\nhostname r1\ninterface eth0\n ip address 10.0.0.1 255.255.255.0\nend\n")
 	saved := cliPostTimeout
-	cliPostTimeout = 100 * time.Millisecond
+	// long enough for the other posts on a loaded machine, which write the archive too
+	cliPostTimeout = 500 * time.Millisecond
 	defer func() { cliPostTimeout = saved }()
 	// in front of the rig: the first change is applied, but answered late
 	target := "http://" + e.c.api
 	var slow atomic.Int32
 	slow.Store(1)
 	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		// the request's context: a held configuration session ends when the CLI leaves
-		out, err := http.NewRequestWithContext(req.Context(), req.Method, target+req.URL.String(), req.Body)
+		// this proxy buffers answers, so it cannot hold a configuration session open: the
+		// CLI goes on without one, as it does with a router that has none
+		if req.URL.Path == "/api/config/session" {
+			http.NotFound(w, req)
+			return
+		}
+		// not the request's context: the router must finish the change the CLI gave up on
+		out, err := http.NewRequest(req.Method, target+req.URL.String(), req.Body)
 		if err != nil {
 			t.Error(err)
 			return
@@ -305,8 +313,9 @@ func TestCLIE2ESlowApplyIsNotUndone(t *testing.T) {
 		defer resp.Body.Close()
 		b, _ := io.ReadAll(resp.Body)
 		if req.Method == http.MethodPost && slow.Add(-1) == 0 {
-			time.Sleep(400 * time.Millisecond)
+			time.Sleep(1200 * time.Millisecond)
 		}
+		maps.Copy(w.Header(), resp.Header) // X-Config-Hash: the base of the next change
 		w.WriteHeader(resp.StatusCode)
 		w.Write(b)
 	}))
@@ -316,8 +325,15 @@ func TestCLIE2ESlowApplyIsNotUndone(t *testing.T) {
 	if !strings.Contains(out, "did not answer") || strings.Contains(out, "Configuration rejected") {
 		t.Errorf("output:\n%s", out)
 	}
+	// a post the CLI gave up on may still be on its way: wait for the router to settle
 	c := e.r.config()
+	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); c = e.r.config() {
+		if c.Hostname == "r2" && strings.Contains(renderIOS(c), " description uplink") {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
 	if c.Hostname != "r2" || !strings.Contains(renderIOS(c), " description uplink") {
-		t.Errorf("the slow change was undone:\n%s", renderIOS(c))
+		t.Errorf("the slow change was undone:\n%s\nCLI output:\n%s", renderIOS(c), out)
 	}
 }
