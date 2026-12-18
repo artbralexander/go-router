@@ -79,15 +79,18 @@ func (s *tsigServer) handle(req []byte) []byte {
 	s.updates = append(s.updates, m.Auth)
 	s.mu.Unlock()
 
+	s.mu.Lock()
+	rcode, sign := s.rcode, s.sign
+	s.mu.Unlock()
 	resp := append([]byte(nil), req[:12]...)
 	resp[2] |= 0x80
-	resp[3] = byte(s.rcode)
+	resp[3] = byte(rcode)
 	binary.BigEndian.PutUint16(resp[4:], 1)
 	binary.BigEndian.PutUint16(resp[6:], 0)
 	binary.BigEndian.PutUint16(resp[8:], 0)
 	binary.BigEndian.PutUint16(resp[10:], 0)
 	resp = append(resp, req[12:12+len(m.QName)+4]...)
-	if !s.sign {
+	if !sign {
 		return resp
 	}
 	now := uint64(time.Now().Unix())
@@ -144,6 +147,8 @@ func TestDDNSRFC2136WithTSIG(t *testing.T) {
 		t.Fatalf("%q %v %v", res, err, srv.errs)
 	}
 	got := func(i int) string {
+		srv.mu.Lock()
+		defer srv.mu.Unlock()
 		var out []string
 		for _, rr := range srv.updates[i] {
 			data := ""
@@ -165,13 +170,17 @@ func TestDDNSRFC2136WithTSIG(t *testing.T) {
 		t.Fatalf("update section %q", g)
 	}
 	// an unsigned answer is not trusted
+	srv.mu.Lock()
 	srv.sign = false
+	srv.mu.Unlock()
 	if _, err := ddnsRFC2136(ctx, u, "", "gw.dyn.example", v4, v6, st); err == nil || !strings.Contains(err.Error(), "not signed") {
 		t.Fatalf("unsigned answer: %v", err)
 	}
 	// a wrong secret: the server drops it, so the request times out; with the
 	// right key but a REFUSED answer the error is permanent
+	srv.mu.Lock()
 	srv.sign, srv.rcode = true, rcodeRefused
+	srv.mu.Unlock()
 	if _, err := ddnsRFC2136(ctx, u, "", "gw.dyn.example", v4, v6, st); !errors.Is(err, errDDNSPermanent) {
 		t.Fatalf("REFUSED: %v", err)
 	}
