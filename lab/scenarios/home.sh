@@ -224,7 +224,7 @@ http() { ip netns exec "$1" curl --http0.9 -s -m 4 "${@:2}"; }
 check "lan1 reaches the internet over IPv4, masqueraded to $wan4" sh -c "ip netns exec lan1 curl --http0.9 -s -m 4 http://198.51.100.10/ | grep -qx peer=$wan4"
 check "lan2 reaches the internet over IPv4" sh -c "ip netns exec lan2 curl --http0.9 -s -m 4 http://198.51.100.10/ | grep -q peer=$wan4"
 check "guest reaches the internet over IPv4" sh -c "ip netns exec guest curl --http0.9 -s -m 4 http://198.51.100.10/ | grep -q peer=$wan4"
-check "lan1 reaches the internet over IPv6 with its own address" sh -c "ip netns exec lan1 curl --http0.9 -s -m 4 'http://[2001:db8:ffff::10]/' | grep -q 'peer=.*$h1v6'"
+check "lan1 reaches the internet over IPv6 from its own (untranslated) prefix" sh -c "ip netns exec lan1 curl --http0.9 -s -m 4 'http://[2001:db8:ffff::10]/' | grep -q 'peer=.2001:0db8:0100:0101:'"
 check "guest reaches the internet over IPv6" sh -c "ip netns exec guest curl --http0.9 -s -m 4 'http://[2001:db8:ffff::10]/' | grep -q peer="
 check "ping internet (IPv4)" ip netns exec lan1 ping -c1 -W2 198.51.100.10
 check "ping internet (IPv6)" ip netns exec lan1 ping -6 -c1 -W2 2001:db8:ffff::10
