@@ -74,6 +74,7 @@ type Router struct {
 	cfgMu   sync.Mutex // guards cfg once the API is serving (live policy changes swap it)
 
 	rtg routingRuntime // routing area: tracking, VRF RIBs (routing.go)
+	sys systemRuntime  // system area: NTP, web logins (system_unit.go)
 }
 
 func (r *Router) config() *Config {
@@ -112,8 +113,8 @@ func main() {
 	if *debug {
 		level = slog.LevelDebug
 	}
-	slog.SetDefault(slog.New(newTeeHandler(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level}),
-		slog.NewTextHandler(logBuffer, &slog.HandlerOptions{Level: level}))))
+	// console, buffer, syslog servers and the persistent file (syslog.go)
+	slog.SetDefault(slog.New(logs.handler(level)))
 
 	rolledBack := false
 	cfgMgr(*cfgPath).checkUnconfirmed() // a confirmed commit on trial when the router stopped
@@ -240,7 +241,7 @@ func run(cfg *Config, cfgPath string, strict bool) (bool, error) {
 	// cancel first: components must see the end before they are waited for
 	defer func() { cancel(); r.stop() }()
 
-	api := &http.Server{Handler: withSystemAPI(r.webHandler(nil)), ConnContext: markAPISocket, ReadHeaderTimeout: 10 * time.Second}
+	api := &http.Server{Handler: withSystemAPI(r.webHandler(nil)), ConnContext: markAPISocketPeer, ReadHeaderTimeout: 10 * time.Second}
 	// The local API is what the CLI and health checks use, so it must listen.
 	ln, err := listenAPI(cfg.API)
 	if err != nil {
@@ -646,6 +647,7 @@ func (r *Router) apiHandler() http.Handler {
 		js(w, r.ospf.Status())
 	})
 	r.registerWireGuard(mux)
+	r.registerSystemAPI(mux) // system area: clock, NTP, logging, resources, reload schedule (system_unit.go)
 	mux.HandleFunc("/api/wgmesh/paths", func(w http.ResponseWriter, _ *http.Request) {
 		var result wgPaths
 		if r.bgp != nil && r.bgp.mesh != nil {

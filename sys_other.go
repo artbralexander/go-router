@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"sync/atomic"
 	"syscall"
+	"time"
 )
 
 func openMDNS(mdnsLink) (*net.UDPConn, error) { return nil, errNotLinux }
@@ -166,3 +167,17 @@ func (pbrNoKernel) DelRule(pbrRule) error                   { return errNotLinux
 func (pbrNoKernel) SetRoute(pbrRoute) error                 { return errNotLinux }
 func (pbrNoKernel) ClearTable(bool, uint32) error           { return errNotLinux }
 func (pbrNoKernel) Counters() (map[string][2]uint64, error) { return nil, errNotLinux }
+
+// system area (system_linux.go): host name and clock need Linux
+func setKernelHostname(string) error                { return errNotLinux }
+func newKernelClock() clockControl                  { return noClock{} }
+func kernelClockState() (bool, time.Duration, bool) { return false, 0, false }
+func setSystemClock(time.Time) error                { return errNotLinux }
+
+type noClock struct{}
+
+func (noClock) Step(time.Duration) error                  { return errNotLinux }
+func (noClock) Slew(time.Duration) error                  { return errNotLinux }
+func (noClock) Synced(time.Duration, time.Duration) error { return errNotLinux }
+func diskUsage(string) (uint64, uint64, uint64, bool)     { return 0, 0, 0, false }
+func peerUID(net.Conn) int                                { return -1 }

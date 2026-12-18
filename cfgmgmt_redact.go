@@ -28,6 +28,8 @@ import (
 // first group. The text is the line without its indentation.
 var secretLineRE = []*regexp.Regexp{
 	regexp.MustCompile(`^username \S+ secret (.+)$`),
+	regexp.MustCompile(`^username \S+ privilege \d+ secret (.+)$`),               // system area: web users
+	regexp.MustCompile(`^ntp authentication-key \d+ (?:md5|sha1|sha256) (\S+)$`), // system area
 	regexp.MustCompile(`^neighbor \S+ password (.+)$`),
 	regexp.MustCompile(`^neighbor \S+ tcp-ao \S+ \d+ \d+ (\S+)$`),
 	regexp.MustCompile(`^mpls ldp neighbor \S+ password (.+)$`),
@@ -51,6 +53,8 @@ var secretFields = map[reflect.Type][]string{
 	reflect.TypeOf(OSPF6Auth{}):      {"Key"},
 	reflect.TypeOf(ISISAuth{}):       {"Key"},
 	reflect.TypeOf(DDNSUpdate{}):     {"Secret"},
+	reflect.TypeOf(NTPKey{}):         {"Secret"},   // system area
+	reflect.TypeOf(WebUser{}):        {"Password"}, // system area
 }
 
 // redactLine returns a line with its secret replaced, and whether it had one.

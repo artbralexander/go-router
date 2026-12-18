@@ -295,5 +295,6 @@ func controlPlaneRules(c *Config) []string {
 	a.bfd()
 	a.protocols()
 	a.wireguard()
+	a.system() // system area: NTP server (system_unit.go)
 	return a.lines
 }

@@ -65,6 +65,7 @@ type Config struct {
 	ConfigMgmt *CfgMgmtConfig   `json:"config_management,omitempty"` // configuration management (cfgmgmt.go)
 
 	Neighbors []StaticNeighbor `json:"static_neighbors,omitempty"` // interfaces: "arp", "ipv6 neighbor" (iface_config.go)
+	System    *SystemConfig    `json:"system,omitempty"`           // system area: clock, NTP, logging, lines, banners (system.go)
 
 	routerID netip.Addr
 	policy   *routePolicy
@@ -424,6 +425,12 @@ type WebConfig struct {
 	Username string `json:"username"`
 	Password string `json:"password"`      // a $6$ hash once parsed
 	TLS      bool   `json:"tls,omitempty"` // HTTPS ("ip http secure-server")
+	// system area (mgmt.go): more users, privilege levels, access classes, VRF
+	Privilege    int       `json:"privilege,omitempty"` // of Username: 1-15, 0 means 15
+	Users        []WebUser `json:"users,omitempty"`
+	AccessClass  string    `json:"access_class,omitempty"`      // ip http access-class ACL
+	AccessClass6 string    `json:"ipv6_access_class,omitempty"` // ip http access-class ipv6 ACL
+	VRF          string    `json:"vrf,omitempty"`               // ip http vrf NAME: listen in that VRF
 }
 
 func loadConfig(path string) (*Config, error) {
@@ -586,6 +593,9 @@ func parseConfig(data []byte) (*Config, error) {
 	if err := c.validatePolicy(); err != nil {
 		return nil, err
 	}
+	if err := c.validateSystem(); err != nil { // system area (system.go)
+		return nil, err
+	}
 	return &c, nil
 }
 
@@ -744,6 +754,9 @@ func (c *Config) validateServices() error {
 		}
 		if w.Username == "" {
 			w.Username = "admin"
+		}
+		if err := w.validateUsers(c); err != nil { // system area (mgmt.go)
+			return err
 		}
 	}
 	if c.IPForwarding == nil {
