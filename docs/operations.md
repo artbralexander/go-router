@@ -513,6 +513,8 @@ label, 4 for the control word and 14 for the inner Ethernet header.
 
 | Symptom | Where to look |
 |---|---|
+| A track object stays down; `show track N` names an `ip sla` operation whose return code is `Unknown` | The operation is not scheduled: add `ip sla schedule N life forever start-time now` (the IOS default is `start-time pending`). See [policy-routing.md](policy-routing.md#troubleshooting). |
+| `show ip sla statistics` reports `Error` | The probe's socket could not be opened: its `vrf`, `source-interface` or `source-ip` does not exist on the router. The log line `ip sla return code changed` gives the reason. |
 | A route is in our BGP table but a neighbor never receives it; the log says `route not advertised: its path attributes do not fit in a BGP message` | Its attributes are longer than a 4096-byte UPDATE allows: usually a very long AS path (prepending gone wrong) or thousands of communities added by policy. `show bgp neighbors` counts such routes. Strip communities in the outbound route-map or fix the prepend. |
 | An iBGP session fails with `Bad BGP Identifier` | Both routers have the same router ID, which RFC 6286 allows only between different ASes. Give each its own `router-id`. |
 | The web UI answers `the web UI needs a password` | The configuration has `ip http server` but no `username NAME secret PASSWORD` (allowed on loopback in older versions). Add the user. |

@@ -53,6 +53,8 @@ type Config struct {
 	Policy       *PolicyConfig   `json:"policy,omitempty"`
 	VRFs         []VRFConfig     `json:"vrfs,omitempty"`
 	WGMesh       *WGMeshConfig   `json:"wireguard_mesh,omitempty"`
+	IPSLA        []IPSLAConfig   `json:"ip_sla,omitempty"` // routing: "ip sla" probes (track.go)
+	Tracks       []TrackConfig   `json:"tracks,omitempty"` // routing: "track" objects (track.go)
 
 	routerID netip.Addr
 	policy   *routePolicy
@@ -614,6 +616,9 @@ func (c *Config) validateServices() error {
 		if err := sr.check(); err != nil {
 			return fmt.Errorf("static_routes[%d]: %w", i, err)
 		}
+	}
+	if err := validateRouting(c); err != nil { // routing area (routing.go)
+		return err
 	}
 	if c.Firewall != nil {
 		if _, err := compileFirewallWithDHCP6(c.Firewall, c.DHCP6); err != nil {

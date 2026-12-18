@@ -71,6 +71,8 @@ type Router struct {
 	cfgPath string
 	reload  chan struct{}
 	cfgMu   sync.Mutex // guards cfg once the API is serving (live policy changes swap it)
+
+	rtg routingRuntime // routing area: tracking, VRF RIBs (routing.go)
 }
 
 func (r *Router) config() *Config {
@@ -788,6 +790,7 @@ func (r *Router) apiHandler() http.Handler {
 		}
 		js(w, l.Status(q.URL.Query().Get("macs") != ""))
 	})
+	r.routingAPI(mux, js) // routing area: ip sla, track (routing.go)
 	mux.HandleFunc("/api/isis", func(w http.ResponseWriter, _ *http.Request) {
 		if r.isis == nil {
 			http.Error(w, "isis not configured", 404)

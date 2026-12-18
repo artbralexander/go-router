@@ -99,6 +99,8 @@ type iosB struct {
 	pwClass string // current "pseudowire-class"
 	l2vfi   string // current "l2vpn vfi context"
 	bdomain int    // current "bridge-domain"
+
+	rtg iosRouting // routing area: current "ip sla" and "track" (ios_track.go)
 }
 
 func (n *cliNode) set(f func(b *iosB, t []string) error) *cliNode { n.apply = f; return n }
@@ -588,6 +590,7 @@ func buildIOSGrammar() map[string]*cliNode {
 					return nil
 				}))),
 		accessListGrammar(),
+		trackGrammar(),
 		nat66Grammar(),
 		nat64Grammar(),
 		kw("hostname", "Set system's network name",
@@ -656,6 +659,7 @@ func buildIOSGrammar() map[string]*cliNode {
 				b.c.IPForwarding = &v
 				return nil
 			}),
+			slaGrammar(),
 			kw("route", "Establish static routes", append(v4routes(0),
 				kw("vrf", "Configure static route for a VPN Routing/Forwarding instance",
 					param("WORD", "VPN Routing/Forwarding instance name", v4routes(2)...)))...),
@@ -2038,6 +2042,7 @@ func buildIOSGrammar() map[string]*cliNode {
 	addWGMeshGrammar(g)
 	addVPPGrammar(g)
 	addL2VPNGrammar(g)
+	routingGrammar(g)
 	return g
 }
 
@@ -3264,6 +3269,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 	}
 
 	renderPolicy(w, sep, c.Policy)
+	renderTracking(c, w, sep)
 
 	// static routes
 	for _, sr := range c.StaticRoutes {
