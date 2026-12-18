@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -563,4 +564,40 @@ func diagShowNodes() []*cliNode {
 		captureShowNode(),
 		kw("debugging", "State of each debugging option").do(func(c *cliCtx, _ []string) error { return c.showDebugging() }),
 	}
+}
+
+// showMACAddress is "show mac address-table address H.H.H": where a MAC address was
+// learned (any VLAN).
+func (c *cliCtx) showMACAddress(mac string) error {
+	hw, err := net.ParseMAC(mac)
+	if err != nil {
+		return fmt.Errorf("bad MAC address %q", mac)
+	}
+	st, err := c.l2Status()
+	if err != nil {
+		return err
+	}
+	w := c.tab()
+	fmt.Fprintln(w, "Vlan\tMac Address\tType\tPorts")
+	n := 0
+	for _, m := range st.MACs {
+		if x, err := net.ParseMAC(m.MAC); err != nil || !bytes.Equal(x, hw) {
+			continue
+		}
+		typ := map[bool]string{true: "STATIC", false: "DYNAMIC"}[m.Static]
+		v := strconv.Itoa(m.VLAN)
+		if m.VLAN == 0 {
+			v = "-"
+		}
+		_, a := fmtBID("0." + strings.ReplaceAll(m.MAC, ":", ""))
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", v, a, typ, m.Port)
+		n++
+	}
+	w.Flush()
+	fmt.Fprintf(c.out, "Total Mac Addresses for this criterion: %d\n", n)
+	return nil
+}
+
+func macAddressNode() *cliNode {
+	return kw("address", "Address keyword", param("H.H.H", "48 bit MAC address").do(func(c *cliCtx, a []string) error { return c.showMACAddress(a[0]) }))
 }

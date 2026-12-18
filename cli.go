@@ -304,6 +304,7 @@ func cliTree() *cliNode {
 					kw("interface", "Interface keyword", interfaceParam("Interface name").do(func(c *cliCtx, a []string) error { return c.showMACTable(0, a[0], "") })),
 					kw("dynamic", "Dynamic entries").do(func(c *cliCtx, _ []string) error { return c.showMACTable(0, "", "dynamic") }),
 					kw("static", "Static entries").do(func(c *cliCtx, _ []string) error { return c.showMACTable(0, "", "static") }),
+					macAddressNode(), // diagnostics (cli_diag.go)
 				).do(func(c *cliCtx, _ []string) error { return c.showMACTable(0, "", "") }),
 			),
 			kw("etherchannel", "EtherChannel information",

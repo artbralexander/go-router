@@ -32,6 +32,16 @@ func captureAPI(mux *http.ServeMux, js func(http.ResponseWriter, any)) {
 		}
 		js(w, map[string]string{"message": msg})
 	})
+	// the packets themselves are for privilege 15 only, as in IOS
+	local = func(pattern string, h http.HandlerFunc) {
+		mux.Handle(pattern, localOnly(func(w http.ResponseWriter, req *http.Request) {
+			if lvl, _ := requestPrivilege(req); lvl < privAdmin {
+				http.Error(w, "privilege level 15 is required to read captured packets", http.StatusForbidden)
+				return
+			}
+			h(w, req)
+		}))
+	}
 	local("GET /api/diag/capture/buffer", func(w http.ResponseWriter, req *http.Request) {
 		l, err := captures.buffer(req.URL.Query().Get("name"), req.URL.Query().Get("hex") != "")
 		if err != nil {

@@ -41,6 +41,7 @@ and FRR-style `show` output. A Docker lab checks it against FRR.
 | [docs/vm.md](docs/vm.md#install-on-hardware) | Installing on hardware from the bootable ISO (USB stick or DVD, BIOS or UEFI) |
 | [docs/upgrades.md](docs/upgrades.md) | Upgrading the VM from a URL or USB stick, fallback and rollback |
 | [docs/system.md](docs/system.md) | System management: host name, time zone, NTP client and server, the router's own DNS, banners, users and privilege levels, access classes and the management VRF, session timeouts, syslog and persistent logging, scheduled reloads, resources and hardware |
+| [docs/diagnostics.md](docs/diagnostics.md) | Diagnostics: ping, traceroute, mtr and TCP tests per VRF, the kernel's forwarding decision (`show ip cef`), open ports, packet capture, `debug`, the support archive |
 | [docs/operations.md](docs/operations.md) | Running the daemon, CLI, web UI, API, the lab, troubleshooting |
 | [docs/cli-reference.md](docs/cli-reference.md) | Every `show` command and every HTTP endpoint (a test keeps it complete) |
 | [docs/architecture.md](docs/architecture.md) | How the parts fit together |

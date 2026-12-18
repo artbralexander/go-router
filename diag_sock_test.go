@@ -2,6 +2,8 @@ package main
 
 import (
 	"encoding/binary"
+	"io"
+	"net/http"
 	"strings"
 	"testing"
 )
@@ -59,4 +61,21 @@ func TestCLIOpenPorts(t *testing.T) {
 		t.Errorf("vrf filter:\n%s", got)
 	}
 	wantLines(t, cliRun(t, c, out, "show control-plane host open-ports vrf blue"), "% VRF blue does not exist")
+}
+
+func TestCLIMACAddress(t *testing.T) {
+	old := diagTestRoutes
+	defer func() { diagTestRoutes = old }()
+	diagTestRoutes = func(mux *http.ServeMux) {
+		mux.HandleFunc("/api/l2", func(w http.ResponseWriter, _ *http.Request) {
+			io.WriteString(w, `{"macs":[{"mac":"aa:bb:cc:00:00:01","vlan":10,"port":"eth1"},{"mac":"aa:bb:cc:00:00:02","vlan":10,"port":"eth2","static":true}]}`)
+		})
+	}
+	c, out, _ := diagRig(t)
+	got := cliRun(t, c, out, "show mac address-table address aabb.cc00.0002")
+	if !strings.Contains(got, "eth2") || strings.Contains(got, "eth1") || !strings.Contains(got, "STATIC") {
+		t.Errorf("%s", got)
+	}
+	wantLines(t, cliRun(t, c, out, "show mac address-table address aa:bb:cc:00:00:09"), "Total Mac Addresses for this criterion: 0")
+	wantLines(t, cliRun(t, c, out, "show mac address-table address nonsense"), "% Invalid input")
 }
