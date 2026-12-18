@@ -226,15 +226,19 @@ s_quick() {
     if grep -qU $'\r' "$f"; then echo "  FAIL  $f has CRLF line endings"; rc=1; fi
   done
   [ $rc -eq 0 ] && echo "  PASS  shell scripts parse and have LF line endings"
-  gotest "$d" -count=1 -run "${2:-IOS|CLI|Config|Diff|Transcript|Stateful|Reconcile|Docs|Operator|LabLib}" || rc=1
+  gotest "$d" -count=1 -run "${2:-IOS|CLI|Config|Diff|Sweep|Scenario|Stateful|Reconcile|Docs|Operator}" || rc=1
+  # every benchmark once, so that none rots between the runs that measure them
+  if go test -run '^$' -bench . -benchtime 1x . > "$d/bench-smoke.log" 2>&1; then echo "  PASS  benchmarks run"; else echo "  FAIL  benchmarks run"; tail -n 20 "$d/bench-smoke.log" | sed 's/^/          | /'; rc=1; fi
   return $rc
 }
 s_unit() { gotest "$1" -count=1 ${2:+-run "$2"}; }
-s_cli() { gotest "$1" -count=1 -run "${2:-CLI|LineEditor|Complete|Transcript|Help}"; }
-s_config() { gotest "$1" -count=1 -run "${2:-Diff|Lifecycle|IOS|Config|Reconcile|Reload|Commit|Validation|RoundTrip}"; }
+s_cli() { gotest "$1" -count=1 -run "${2:-CLI|LineEditor|Complete|Scenario|Help|CommitMode}"; }
+# every configuration command swept (LAB_SWEEP=all), not the one in six of the unit suite
+s_config() { LAB_SWEEP=all gotest "$1" -count=1 -run "${2:-Diff|Sweep|Scenario|IOS|Config|Reconcile|Reload|Commit|Validation|RoundTrip}"; }
 s_stateful() {
-  echo "  ----  seed $LAB_SEED, ${LAB_ITER:-20000} operations (LAB_ITER); reproduce: LAB_SEED=$LAB_SEED LAB_ITER=${LAB_ITER:-20000} go test -count=1 -run 'Stateful' ."
-  LAB_ITER=${LAB_ITER:-20000} gotest "$1" -count=1 -timeout 60m -run "${2:-Stateful}"
+  local iter=${LAB_ITER:-40} steps=${LAB_STEPS:-400}
+  echo "  ----  $iter sequences of $steps operations, the first from seed $LAB_SEED; reproduce one: LAB_SEED=<seed> LAB_STEPS=$steps go test -count=1 -run TestStatefulConfig ."
+  LAB_ITER=$iter LAB_STEPS=$steps gotest "$1" -count=1 -timeout 60m -run "${2:-Stateful}"
 }
 s_scale() { BGPSCALE=${BGPSCALE:-1000000} gotest "$1" -count=1 -timeout 60m -run "${2:-TestBGPFullTable}" -v; }
 s_bench() {
