@@ -70,7 +70,7 @@ func TestCLIShowInterfaceDetail(t *testing.T) {
 		"Hardware is Ethernet, address is 0242.0a00.0001 (bia 0242.0a00.0001)",
 		"Description: uplink to isp",
 		"Internet address is 10.0.0.1/24",
-		"Internet address is 10.0.0.9/24",
+		"Secondary address 10.0.0.9/24",
 		"IPv6 address is 2001:db8::1/64",
 		"MTU 1500 bytes",
 		"Encapsulation ARPA",

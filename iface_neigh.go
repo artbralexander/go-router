@@ -174,12 +174,9 @@ func (k *neighKeeper) watch(ctx context.Context) {
 func (r *Router) startNeighbors(c *Config) error {
 	kernelNeighbors.set(wantNeighbors(c))
 	kernelNeighbors.apply()
+	// the unit only stops with the router, which leaves the entries in place
 	if r.st.stops["neighbors"] == nil {
 		r.launch("neighbors", "neighbors", func(ctx context.Context) error { kernelNeighbors.watch(ctx); return nil })
-		r.onStop("neighbors", func() {
-			kernelNeighbors.set(neighSpec{})
-			kernelNeighbors.apply()
-		})
 	}
 	return nil
 }

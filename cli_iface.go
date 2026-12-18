@@ -203,14 +203,13 @@ func ifaceDetailLines(i ifaceView) []string {
 	if i.LinkNote != "" {
 		out = append(out, "  Not in effect: "+i.LinkNote)
 	}
-	switch {
-	case i.LastChangeSecs > 0:
+	if i.LinkChanged {
 		out = append(out, fmt.Sprintf("  Last link state change %s ago, %d link flaps", fmtAgo(i.LastChangeSecs), i.Flaps))
-	case i.LastChangeSecs < 0:
-		out = append(out, fmt.Sprintf("  No link state change since the router started, %d link flaps", i.Flaps))
+	} else if i.Index != 0 {
+		out = append(out, "  No link state change since the router started, 0 link flaps")
 	}
 	cleared := "never"
-	if i.ClearedSecs > 0 {
+	if i.Cleared {
 		cleared = fmtAgo(i.ClearedSecs)
 	}
 	out = append(out, "  Last clearing of \"show interface\" counters "+cleared,

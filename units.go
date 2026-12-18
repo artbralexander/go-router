@@ -433,20 +433,12 @@ func (r *Router) units(old, target *Config) []*unit {
 	// once the addresses are set (iface_links.go, iface_neigh.go)
 	same(&unit{name: "links", class: classResource, resync: true,
 		deps: append(slices.Clone(tunnels), "layer2", "loopbacks", "pw-ether", "interfaces", "vpp"),
-		spec: func(c *Config) any {
-			if w := wantLinks(c); len(w) > 0 {
-				return struct{ L map[string]linkWant }{w}
-			}
-			return nil
-		},
+		// always running, so that removing the last setting is an update that restores
+		// the devices, not a stop reported as disruptive
+		spec:  func(c *Config) any { return struct{ L map[string]linkWant }{wantLinks(c)} },
 		start: r.startLinks})
 	same(&unit{name: "neighbors", class: classResource, resync: true, deps: []string{"interfaces", "links", "vpp"},
-		spec: func(c *Config) any {
-			if s := wantNeighbors(c); !s.empty() {
-				return s
-			}
-			return nil
-		},
+		spec:  func(c *Config) any { return wantNeighbors(c) },
 		start: r.startNeighbors})
 
 	same(&unit{name: "link-monitor", class: classResource, // always on: counters, rates, link history (iface_stats.go)

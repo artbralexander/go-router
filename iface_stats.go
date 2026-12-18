@@ -166,8 +166,8 @@ func (s *ifStatsStore) observeLocked(name string, index int, admin, up, event bo
 	}
 	h.up = up
 	h.lastChange = s.now()
-	if !up {
-		h.flaps++
+	if !up && admin {
+		h.flaps++ // the link went down by itself, not by "shutdown"
 	}
 	state := "down"
 	if up {
@@ -201,7 +201,7 @@ func (s *ifStatsStore) decorate(views []ifaceView) {
 		}
 		if o, ok := s.offsets[v.Name]; ok {
 			if o.index == v.Index && o.c.sub(v) {
-				v.ClearedSecs = int64(now.Sub(o.at).Seconds())
+				v.Cleared, v.ClearedSecs = true, int64(now.Sub(o.at).Seconds())
 			} else {
 				delete(s.offsets, v.Name)
 			}
@@ -209,9 +209,7 @@ func (s *ifStatsStore) decorate(views []ifaceView) {
 		if h := s.links[v.Name]; h != nil && h.index == v.Index {
 			v.Flaps = h.flaps
 			if !h.lastChange.IsZero() {
-				v.LastChangeSecs = int64(now.Sub(h.lastChange).Seconds())
-			} else {
-				v.LastChangeSecs = -1
+				v.LinkChanged, v.LastChangeSecs = true, int64(now.Sub(h.lastChange).Seconds())
 			}
 		}
 	}

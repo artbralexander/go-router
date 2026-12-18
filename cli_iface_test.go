@@ -93,14 +93,14 @@ func TestLinkHistory(t *testing.T) {
 	now = now.Add(30 * time.Second)
 	vs := []ifaceView{{Name: "eth1", Index: 2}, {Name: "eth2", Index: 3}}
 	s.decorate(vs)
-	if vs[0].Flaps != 2 || vs[0].LastChangeSecs != 30 {
+	if vs[0].Flaps != 1 || !vs[0].LinkChanged || vs[0].LastChangeSecs != 30 { // "shutdown" is no flap
 		t.Errorf("history %+v", vs[0])
 	}
 	// a link event for a recreated device starts a new history
 	s.observe("eth1", 9, true, true)
 	vs = []ifaceView{{Name: "eth1", Index: 9}}
 	s.decorate(vs)
-	if vs[0].Flaps != 0 || vs[0].LastChangeSecs != -1 {
+	if vs[0].Flaps != 0 || vs[0].LinkChanged {
 		t.Errorf("recreated %+v", vs[0])
 	}
 }

@@ -935,9 +935,11 @@ type ifaceView struct {
 	OutBitsPerSec  uint64 `json:"out_bps,omitempty"`
 	InPktsPerSec   uint64 `json:"in_pps,omitempty"`
 	OutPktsPerSec  uint64 `json:"out_pps,omitempty"`
-	ClearedSecs    int64  `json:"cleared_secs,omitempty"`     // since "clear counters"; 0: never
+	Cleared        bool   `json:"cleared,omitempty"`          // "clear counters" was used
+	ClearedSecs    int64  `json:"cleared_secs,omitempty"`     // since then
 	Flaps          int    `json:"flaps,omitempty"`            // link down events seen
-	LastChangeSecs int64  `json:"last_change_secs,omitempty"` // since the last link change; -1: none seen
+	LinkChanged    bool   `json:"link_changed,omitempty"`     // a link change was seen since the router started
+	LastChangeSecs int64  `json:"last_change_secs,omitempty"` // since then
 }
 
 func (c *cliCtx) showInterfaces() error {

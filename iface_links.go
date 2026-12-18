@@ -246,12 +246,10 @@ func (r *Router) startLinks(c *Config) error {
 	kernelLinks.set(wantLinks(c))
 	kernelLinks.apply()
 	r.syncVPPIfaces(c) // a VPP port's admin state
+	// The unit only stops with the router: the devices keep their settings then, as
+	// they keep their addresses.
 	if r.st.stops["links"] == nil {
 		r.launch("links", "links", func(ctx context.Context) error { kernelLinks.watch(ctx); return nil })
-		r.onStop("links", func() {
-			kernelLinks.set(nil)
-			kernelLinks.apply()
-		})
 	}
 	return nil
 }
