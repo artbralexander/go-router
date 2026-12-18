@@ -28,15 +28,15 @@ agents read it but do not edit it. The feature matrix is [vyos-parity.md](vyos-p
 | 1 | Static routing, VRF, policy routing (agent 6) | `vp-routing` | done, fully merged |
 | 1 | Configuration management and recovery (agent 11) | `vp-config` | done, merged |
 | 2 | Interfaces and layer 2 (agent 5) | `vp-interfaces` | done, merged |
-| 2 | Multi-WAN and HA, VRRP port (agent 7) | `vp-wan-ha` | started |
+| 2 | Multi-WAN and HA, VRRP port (agent 7) | `vp-wan-ha` | done, merged |
 | 2 | Tunnels (agent 8) | `vp-tunnels` | pending |
-| 2 | System management (agent 10) | `vp-system` | started |
-| 2 | Diagnostics (agent 12) | `vp-diag` | pending |
+| 2 | System management (agent 10) | `vp-system` | resumed (the only agent running) |
+| 2 | Diagnostics (agent 12) | `vp-diag` | paused: 0 commits, 14 uncommitted files in the worktree |
 | 3 | QoS (agent 9) | `vp-qos` | pending |
 | 3 | Monitoring and telemetry (agent 13) | `vp-monitoring` | pending |
 | 3 | Routing protocol quality of life (agent 14) | `vp-protocols` | pending |
 | 3 | CLI and web UI consistency (agent 15) | `vp-cli` | pending |
-| 1-4 | Independent QA (agent 16) | `vp-qa` | phase 1 merged; phase 2 (adversarial review of wave 1, scenario B-lite) started |
+| 1-4 | Independent QA (agent 16) | `vp-qa` | phases 1 and 2 merged; phase 3 after wave 2 |
 
 ## Integration contract
 
@@ -93,7 +93,12 @@ Packet marks and ip rule preferences are allocated; set marks only with a mask
 |---|---|---|
 | NAT, VRF translations (`nat_vrf.go`) | bit 27 + bits 0-15 (mask `0x0800ffff`) | 990 |
 | Policy routing (`pbr.go`) | bits 16-23 (mask `0x00ff0000`) | 500 + 2 per action (`ip policy rule-priority`) |
-| Free for later areas (multi-WAN, QoS) | bits 24-26, 28-31: ask the coordinator first | ask the coordinator |
+| Multi-WAN (`mwan*.go`) | bits 24-26 (mask `0x07000000`) | 601-647; tables 1000301-1000307 |
+| Free for later areas (QoS) | bits 28-31: ask the coordinator first | ask the coordinator |
+
+Known overlap: PBR uses 500 + 2 per action, so more than about 50 PBR actions reach 600 and
+share preferences with multi-WAN (and above 245 actions, NAT's 990). A shared preference does
+not break routing but leaves the order between those rules unspecified.
 
 nftables: a subsystem that needs its own rules uses its own table (for example
 `table inet bgprouter_pbr`) and replaces it atomically with one `nft -f` script that
@@ -228,3 +233,24 @@ P0/P1 gaps; kernel dependencies.
   Missing: port security, LACP port priority; speed/duplex never tested on a real NIC. FRR lab
   note: the EVPN type-5 L3VNI sometimes starts with RD 0.0.0.0:3 and fails verify.sh's VRF red
   section on a first start; a recreate clears it. Started vp-system (running: wan-ha, qa, system).
+- 2026-12-18: QA phase 2 merged (scenarios home-zones 66/1, vrf 26/0, equiv-home/equiv-vrf 8/2 each).
+  Coordinator fixed on parity: zone order lost in the IOS round trip (orderZones), forwarding
+  rendered as explicit `ip routing` when implied and WAN accept_ra not restored on removal, and
+  the configuration archive logging ERROR on every change with a read-only config directory
+  (lab/l2 50/3 after the interfaces+config combination; now one WARN). Open: with zones, a WAN
+  host can reach a port-forward target by its private address (firewall follow-up; IOS parity
+  but weaker than the legacy firewall); DNS ACL treats a routed non-NAT uplink as LAN; matrix
+  COMPLETE claims without dataplane proof (VPP rows of firewall/DNS/DHCP, DHCP server in VRF,
+  DHCPv6 reservations, DNS rate limit) to be corrected in the summary.
+  After the interfaces merge: interfaces 78/0, lifecycle 86/0, verify 141/0, reconfig 142/0.
+  Started vp-diag (running: wan-ha, system, diag).
+- 2026-12-18: TestTrackerStates is flaky under extreme load only (failed in an image build beside labs; passes 200x alone, 20x with the routing tests, 3 full Linux runs). Dispatcher reviewed: no lost wakeup, no unscheduled probes. The failure message now prints the events; investigate when it recurs.
+- 2026-12-18: the user asked for at most ONE agent at a time (token use). Stopped vp-system and
+  vp-diag mid-work; their uncommitted edits stay in ../bgprouter-vp-system and ../bgprouter-vp-diag
+  for a later resume (they were writing round-trip and unit tests). Only vp-wan-ha keeps running.
+  Start the next agent only after the current one finishes, one at a time.
+- 2026-12-18: vp-wan-ha merged (multi-WAN uplinks with health, failover, weighted balancing, conntrack
+  mark persistence, per-uplink NAT, IPv6; VRRPv3 v4/v6 ported from `vrrp` into a unit with
+  preempt delay, tracking, sync groups, virtual MAC, VRF; lab/mwan 40/0, lab/vrrp 77/0, verify
+  141/0, reconfig 142/0). Conntrack sync DEFERRED. Coordinator fixed PBR reading
+  `suppress_prefixlength` where `ip -j rule` prints `suppress_prefixlen`. Resumed vp-system.

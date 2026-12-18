@@ -87,9 +87,7 @@ func (r *Router) startDNS(c *Config) error {
 	}
 	d := newDNSServerPlan(p)
 	d.leases = r.dnsLeases
-	if r.wan != nil {
-		d.SetUpstreams(r.wan.upstreamDNS())
-	}
+	d.SetUpstreams(r.wanUpstreams()) // every WAN client's (ha.go)
 	r.setService(func() { r.dns = d })
 	r.onStop("dns", func() { r.setService(func() { r.dns = nil }) })
 	r.launch("dns", "dns", d.Serve)

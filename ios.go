@@ -98,6 +98,7 @@ type iosB struct {
 	fwst  fwParseState // firewall: object groups, zones, policies (ios_objgroup.go)
 	rtg   iosRouting   // routing area: current "ip sla" and "track" (ios_track.go)
 	sysst iosSystem    // system area: current "line" (ios_system.go)
+	ha    iosHA        // multi-WAN and HA: current VRRP group and uplink (ios_vrrp.go)
 }
 
 func (n *cliNode) set(f func(b *iosB, t []string) error) *cliNode { n.apply = f; return n }
@@ -352,7 +353,7 @@ func (b *iosB) wan(iface string) (*WANConfig, error) {
 		b.c.WAN = &WANConfig{Interface: iface, Mode: "none"}
 	}
 	if b.c.WAN.Interface != iface {
-		return nil, fmt.Errorf("only one WAN interface is supported (already %s)", b.c.WAN.Interface)
+		return b.wanExtra(iface), nil // multi-WAN: a further uplink (ios_mwan.go)
 	}
 	return b.c.WAN, nil
 }
@@ -1841,6 +1842,7 @@ func buildIOSGrammar() map[string]*cliNode {
 	addIfaceGrammar(g)    // interfaces area (ios_iface.go)
 	addFWGrammar(g)       // firewall: time ranges, policies
 	routingGrammar(g)
+	haGrammar(g)         // multi-WAN and HA: vrrp, wan uplink (ios_vrrp.go, ios_mwan.go)
 	addCfgMgmtGrammar(g) // configuration management (ios_cfgmgmt.go)
 	addSystemGrammar(g)  // system area: clock, NTP, logging, lines, banners (ios_system.go)
 	return g
@@ -2108,6 +2110,7 @@ func (b *iosB) inVRFBGP(f func() error) error {
 
 func (b *iosB) finish() error {
 	c := b.c
+	b.orderZones() // firewall: zone order follows the "zone security" blocks (ios_zone.go)
 	for dev, i := range b.dialers {
 		p := c.PPPoE[i]
 		if p.Interface == "" || p.Username == "" {
@@ -2141,6 +2144,7 @@ func (b *iosB) finish() error {
 	} else if len(b.pdLAN) > 0 {
 		return fmt.Errorf("ipv6 address dhcp-pd needs \"ipv6 dhcp client pd\" on the WAN interface")
 	}
+	b.finishWANExtra(b.autocfg) // multi-WAN (ios_mwan.go)
 	if c.BGP != nil && c.BGP.ASN == 0 {
 		return fmt.Errorf("router bgp is missing its AS number")
 	}
@@ -2189,11 +2193,13 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 	renderCfgMgmt(w, c.ConfigMgmt) // configuration management (ios_cfgmgmt.go)
 	w(0, "router-id %s", c.RouterID)
 	if c.IPForwarding != nil {
+		// Only what differs from the default parseConfig gives: writing the default
+		// out would keep forwarding on after the features that implied it are gone.
 		homeDefault := c.WAN != nil || c.DHCP != nil || c.DHCP6 != nil || c.Firewall != nil
-		if *c.IPForwarding {
+		if *c.IPForwarding && !homeDefault {
 			w(0, "ip routing")
 			w(0, "ipv6 unicast-routing")
-		} else if homeDefault {
+		} else if !*c.IPForwarding && homeDefault {
 			w(0, "no ip routing")
 		}
 	}
@@ -2396,6 +2402,9 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 		}
 	}
 	renderPBRInterface(c, add) // routing: ip policy route-map (ios_pbr.go)
+	// HA: vrrp and the further DHCP uplinks of multi-WAN (ios_vrrp.go, ios_mwan.go)
+	renderVRRPInterface(c, add)
+	renderWANExtra(c, add)
 	if pc := c.PIM; pc != nil {
 		for _, i := range pc.Interfaces {
 			ref := ifLabel(i.Name, i.Address)
@@ -3019,6 +3028,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 
 	renderPolicy(w, sep, c.Policy)
 	renderTracking(c, w, sep)
+	renderMWAN(c, w, sep) // multi-WAN (ios_mwan.go)
 
 	// static routes
 	for _, sr := range c.StaticRoutes {

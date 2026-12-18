@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"slices"
 	"time"
 )
 
@@ -150,6 +151,14 @@ func wanDHCPClientGrammar() *cliNode {
 // dhcpRouteSet is what a lease installs: the classless static routes when the server
 // sent them (RFC 3442: the router option is then ignored), else the default route.
 func (w *WAN) dhcpRouteSet(l *dhcpcLease) []*Route {
+	if w.noDefault.Load() {
+		// a multi-WAN uplink installs the default route (mwan.go)
+		return slices.DeleteFunc(w.dhcpRouteSet1(l), func(r *Route) bool { return r.Prefix.Bits() == 0 })
+	}
+	return w.dhcpRouteSet1(l)
+}
+
+func (w *WAN) dhcpRouteSet1(l *dhcpcLease) []*Route {
 	d := w.cfg.distance()
 	if len(l.Routes) == 0 {
 		if !l.Router.IsValid() {

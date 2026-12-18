@@ -93,6 +93,10 @@ list of its own (they can have the same entries). Existing connections keep thei
 translation when the route changes; clear them (`clear ip nat translation *`) to move them
 to the new uplink at once.
 
+With [`wan uplink`](multi-wan.md), each connection stays on the uplink it started on (and so
+keeps its translation), new connections are shared by weight, and `flush-connections` clears
+a failed uplink's connections.
+
 ## Publishing servers (static translations)
 
 ```

@@ -424,7 +424,7 @@ networks. Build the lab image, then run one scenario or all, in your
 
 ```sh
 docker compose build gorouter
-bash lab/scenarios/run.sh home        # or recovery, lifecycle, all
+bash lab/scenarios/run.sh home        # or home-zones, vrf, recovery, lifecycle, equiv-home, equiv-vrf, all
 ```
 
 | Scenario | Script | What it checks | Time |
@@ -432,6 +432,9 @@ bash lab/scenarios/run.sh home        # or recovery, lifecycle, all
 | A, home router | `home.sh` | DHCPv4 and DHCPv6-PD on the WAN (kea), SLAAC from the ISP's RAs, PD subnets and RAs on two LANs and a guest LAN, DHCP pools, DNS forwarder (also on the RA's RDNSS address, and closed on the WAN), masquerade, a port forward, firewall with `input-policy drop`, guest isolation. Positive and negative checks, IPv4 and IPv6. | ~2 min |
 | D, configuration recovery | `recovery.sh` | A disruptive CLI change applies at once, is lost on a reboot (the container recreated with its configuration volume) until `write memory`, then persists; `POST /api/config`; invalid changes leave the running configuration alone; commit-confirm and startup recovery. | ~2 min |
 | E, mixed lifecycle | `lifecycle.sh` | Ten steps that add, change and remove DHCP, DNS, firewall rules, static routes, a VLAN and VRFs. After each: no BGP session reset to an unrelated peer, no daemon restart, no ERROR logged. At the end the kernel state (links, addresses, all route tables, rules, nftables, sysctls, listening sockets) and the goroutine count are diffed against a fresh boot of the final configuration. | ~3 min |
+| A2, home router with zones | `home.sh` with `QA_HOME_CONF=home-zones.conf` (`run.sh home-zones`) | Scenario A with the guest LAN isolated by an IOS zone-based firewall (`self` zone, zone-pairs) instead of input rules, a port forward with hairpin NAT, a DNS view for the guest LAN, and DHCP options 42, 119 and 121 as a client receives them; `show policy-map type inspect zone-pair` counters and `show firewall explain`. | ~2 min |
+| B, VRF homelab | `vrf.sh` (`vrf.conf`) | Two VRFs with the same subnet NATed out of one WAN (including the same 5-tuple from both at once) with a port forward each, PBR sending the global LAN out of a second uplink (IPv4 and IPv6) while the router's own traffic and the VRFs keep the main uplink, a shared-services VRF leaked by route target to one VRF only, and zones per VRF. | ~1 min |
+| Incremental equivalence | `equiv.sh CONF` (`run.sh equiv-home`, `equiv-vrf`) | Builds the configuration up one top-level block per CLI session, then takes it down in reverse. After the build-up the running configuration and kernel state must equal a fresh boot of the configuration; after the take-down the kernel state must equal a fresh boot of the base (`hostname`, `router-id`, the web user and listener). No block refused, no daemon restart, no ERROR. | ~2 min each |
 
 Every check prints `PASS`, `FAIL` or `SKIP`, then a summary listing the failed checks; the
 exit status is non-zero on any `FAIL`. `SKIP` names a feature the router does not have
@@ -444,6 +447,8 @@ scenario prints the router log, `show wan`, the ruleset and the servers' logs.
 | `cannot build bgplab-qa` | The lab image `bgplab-gorouter` is missing: `docker compose build gorouter`. |
 | WAN checks fail, router log `no lease ... i/o timeout` | The ISP's DHCP server did not answer. The client reads replies through a packet socket, so reverse-path filtering no longer drops them. |
 | Scenario E's diff names a route table by number (`table 1001`) | No VRF device owns that table any more: a stale table. |
+| An equivalence run's `running configuration equals the final one` fails with lines only reordered | The rendering of that section depends on the order in which its parts were configured: `parseIOS(renderIOS(c))` is not stable for it. |
+| An equivalence take-down leaves sysctls (`forwarding`, `accept_ra`) changed | The removed feature set them and nothing restores them, or an implicit default was rendered as an explicit command (`ip routing`) and survives the removal. |
 
 ## DNS lab
 
@@ -648,6 +653,26 @@ next hop has no ARP entry. If small frames pass but large ones do not, check GRO
 the AC (log) and the MTU of the core path, which must fit the frame plus 4 bytes per
 label, 4 for the control word and 14 for the inner Ethernet header.
 
+## Multi-WAN and VRRP
+
+Both labs need the lab image (`docker compose build gorouter`) and run in your private
+Docker daemon: one privileged container with network namespaces, no compose project.
+
+| Lab | Checks |
+|---|---|
+| `bash lab/mwan/verify.sh` | Two DHCP uplinks (ISPs are bgprouter DHCP servers), probes bound to each uplink, failover order, a long-lived connection and its mark, 3:1 weighted balancing, per-source hashing, an upstream failure with the link up, flushing, recovery, a link failure, IPv6, a DHCP gateway change, clean removal. About 4 minutes |
+| `bash lab/vrrp/verify.sh` | Two routers and a host, in the global table and again in VRF `blue`: election, master loss with gratuitous ARP, preempt delay, tracked uplink failure, live priority change, sync group fault, virtual MAC, removal |
+
+Log lines:
+
+| Line | Meaning |
+|---|---|
+| `multi-wan uplink down` (`uplink`, `reason`) | The uplink stopped carrying new connections: shut down, interface missing or down, no gateway or DHCP lease, or its track down |
+| `multi-wan uplink up` | It is healthy again |
+| `multi-wan: connections of a failed uplink flushed` | `flush-connections` deleted this many connections |
+| `multi-wan: kernel update` at WARN | A kernel step failed (nftables, ip rule, route); it is retried every second |
+| `VRRP state` (`interface`, `group`, `family`, `vrf`, `state`, `was`, `master`, `priority`, `reason`) | A group changed state |
+
 ## Troubleshooting
 
 | Symptom | Where to look |
@@ -671,6 +696,9 @@ label, 4 for the control word and 14 for the inner Ethernet header.
 | `show ip policy` shows `routed normally` for an entry, or packets ignore the policy | The state names why (track down, next hop not directly connected, interface down). Otherwise compare `ip rule` and `ip route show table 10000NN` with the marks in `nft list table inet bgprouter_pbr`; the log line `policy routing not fully installed` and the `%` line of `show ip policy` give kernel errors. See [policy-routing.md](policy-routing.md#troubleshooting-pbr). |
 | A route is in our BGP table but a neighbor never receives it; the log says `route not advertised: its path attributes do not fit in a BGP message` | Its attributes are longer than a 4096-byte UPDATE allows: usually a very long AS path (prepending gone wrong) or thousands of communities added by policy. `show bgp neighbors` counts such routes. Strip communities in the outbound route-map or fix the prepend. |
 | An iBGP session fails with `Bad BGP Identifier` | Both routers have the same router ID, which RFC 6286 allows only between different ASes. Give each its own `router-id`. |
+| A multi-WAN uplink stays `down` | `show wan uplinks` names the reason: `no DHCP lease` (`show dhcp client`), `track N down` (the probe must use `source-interface` of the uplink; `show ip sla statistics`), `link down`. See [multi-wan.md](multi-wan.md#troubleshooting) |
+| Connections through a failed uplink hang for minutes | Add `flush-connections` to the uplink, so that they are deleted when it goes down and start again elsewhere |
+| Both VRRP routers are master | They do not hear each other's advertisements: `show vrrp` counts them; check firewalls, the group number and family, and that 224.0.0.18 / ff02::12 pass the switch. See [vrrp.md](vrrp.md#troubleshooting) |
 | The web UI answers `the web UI needs a password` | The configuration has `ip http server` but no `username NAME secret PASSWORD` (allowed on loopback in older versions). Add the user. |
 | The web UI answers `429 too many failed logins` | Five wrong passwords from that address within a minute. Wait a minute; if it was not you, the log names the address. |
 | The browser warns about the web UI's certificate | It is self-signed. Compare its SHA-256 fingerprint with the one in the log line `web UI serves HTTPS`, or install a certificate from your CA in `/var/lib/bgprouter/web.crt` and `web.key`. |
@@ -793,7 +821,7 @@ label, 4 for the control word and 14 for the inner Ethernet header.
 | `% the configuration is locked by USER` | Another session holds the exclusive lock (`show configuration lock`). It ends with that session; `clear configuration lock` takes it away. |
 | `% Commit refused: the running configuration was changed by another session` | Someone else committed first. The CLI enters your lines again on top: check `show configuration` and `commit` again. |
 | `% ... the secret is hidden (********)` | A configuration with a hidden secret was posted for a line the running configuration does not have (a new or renamed neighbor). Type the secret. |
-| `configuration archive: revision not written` (ERROR) | The archive directory is not writable or the disk is full. The change was made; only its record is missing. Free space or fix `archive path`. |
+| `configuration archive: revisions are not being written; changes still apply` (WARN, logged once until writes work again) | The archive directory is not writable (for example a read-only configuration directory) or the disk is full. Changes are made; only their records are missing, so `rollback` cannot reach them. Free space or point `archive path` at a writable directory; `configuration archive: revisions are written again` confirms it. |
 | `% Configuration rejected:` after a pause | The change was valid but could not start (for example a missing device or helper). The router went back to the configuration it ran before; the log line `unsaved configuration failed` has the reason. |
 | A new VM has no address and SSH cannot reach it | Expected. Configure one from the console: `ip address ...` or `ip address dhcp` on the uplink ([vm.md](vm.md)). |
 | `% Invalid interface` in configuration mode | The name is mistyped, or the link does not exist: check `show interfaces`. See [valid names](configuration.md#valid-interface-names-in-configuration-mode). |

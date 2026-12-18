@@ -66,6 +66,9 @@ type Config struct {
 
 	Neighbors []StaticNeighbor `json:"static_neighbors,omitempty"` // interfaces: "arp", "ipv6 neighbor" (iface_config.go)
 	System    *SystemConfig    `json:"system,omitempty"`           // system area: clock, NTP, logging, lines, banners (system.go)
+	VRRP      []VRRPGroup      `json:"vrrp,omitempty"`             // HA: vrrp groups (vrrp.go)
+	MultiWAN  *MultiWANConfig  `json:"multi_wan,omitempty"`        // multi-WAN: wan uplink, wan load-balance (mwan.go)
+	WANExtra  []*WANConfig     `json:"wan_extra,omitempty"`        // multi-WAN: DHCP clients of further uplinks (mwan.go)
 
 	routerID netip.Addr
 	policy   *routePolicy
@@ -671,6 +674,9 @@ func (c *Config) validateServices() error {
 	// nat: the VRFs NAT statements name (nat_vrf.go)
 	bindNATVRFs(c)
 	if err := validateRouting(c); err != nil { // routing area (routing.go)
+		return err
+	}
+	if err := validateHA(c); err != nil { // multi-WAN and HA (vrrp.go, mwan.go)
 		return err
 	}
 	if c.Firewall != nil {
