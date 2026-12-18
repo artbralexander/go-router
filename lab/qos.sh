@@ -1,0 +1,215 @@
+#!/bin/sh
+# QoS (docs/qos.md) against a real kernel: shaping rate, priority under congestion,
+# fq_codel, policing drops, DSCP marking, removal. Run in an isolated router container:
+#   docker run -i --rm --network none --cap-add NET_ADMIN --cap-add SYS_ADMIN \
+#     --entrypoint sh bgplab-gorouter -s < lab/qos.sh
+# The router runs in the container's namespace; "lan" is a host behind it, "isp" the
+# far end of its uplink "wan". Traffic is TCP from busybox nc, latency from ping -Q.
+set -u
+pass=0 fail=0
+check() { # name cmd...
+	name=$1; shift
+	if "$@" >/dev/null 2>&1; then pass=$((pass + 1)); echo "  PASS $name"; else fail=$((fail + 1)); echo "  FAIL $name"; fi
+}
+wait_for() { # seconds name cmd...
+	t=$1 name=$2; shift 2
+	i=0
+	while [ $i -lt "$t" ]; do
+		if "$@" >/dev/null 2>&1; then pass=$((pass + 1)); echo "  PASS $name"; return; fi
+		sleep 1; i=$((i + 1))
+	done
+	fail=$((fail + 1)); echo "  FAIL $name"
+}
+I="ip netns exec isp"
+L="ip netns exec lan"
+
+# rate PORT SECONDS: send TCP from lan to isp:PORT for SECONDS (at least 6), print the
+# bit/s received in the steady state (from second 2 to 2 seconds before the end)
+rate() {
+	rm -f /tmp/rx$1
+	$I sh -c "nc -l -p $1 >/tmp/rx$1 2>/dev/null" &
+	l=$!
+	sleep 0.5
+	$L timeout $2 nc 192.0.2.2 $1 </dev/zero 2>/dev/null &
+	s=$!
+	sleep 2
+	b1=$(wc -c </tmp/rx$1)
+	sleep $(($2 - 4))
+	b2=$(wc -c </tmp/rx$1)
+	wait $s 2>/dev/null
+	sleep 1
+	kill $l 2>/dev/null; wait $l 2>/dev/null
+	echo $(( (b2 - b1) * 8 / ($2 - 4) ))
+}
+# avg ARGS...: the average RTT in ms (integer) of a ping from lan to isp
+avg() {
+	$L ping -c 15 -i 0.2 -W 5 "$@" 192.0.2.2 | sed -n 's|.*= [0-9.]*/\([0-9]*\)[.0-9]*/.*|\1|p'
+}
+between() { [ "$1" -ge "$2" ] && [ "$1" -le "$3" ]; }
+
+echo "== setup"
+ip netns add isp
+ip netns add lan
+ip link add wan type veth peer name up0 netns isp
+ip link add lan0 type veth peer name host netns lan
+ip link set wan up
+ip link set lan0 up
+ip -n isp link set lo up
+ip -n isp link set up0 up
+ip -n isp addr add 192.0.2.2/30 dev up0
+ip -n isp route add 10.10.0.0/24 via 192.0.2.1
+ip -n lan link set lo up
+ip -n lan link set host up
+ip -n lan addr add 10.10.0.2/24 dev host
+ip -n lan route add default via 10.10.0.1
+# the far end counts what arrives marked AF41
+$I nft -f - <<'EOF'
+table inet count {
+	chain in {
+		type filter hook input priority 0; policy accept;
+		tcp dport 5003 ip dscp af41 counter comment "marked"
+		tcp dport 5001 ip dscp af41 counter comment "unmarked"
+	}
+}
+EOF
+# a qdisc someone else installed: never touched
+tc qdisc add dev lan0 root handle 1: pfifo limit 500
+
+cat >/tmp/qos.conf <<'EOF'
+hostname qos
+router-id 192.0.2.1
+ip routing
+!
+ip access-list extended TO-5002
+ permit tcp any any eq 5002
+ip access-list extended TO-5003
+ permit tcp any any eq 5003
+class-map match-any VOICE
+ match dscp ef
+class-map match-all POLICED
+ match access-group name TO-5002
+class-map match-all MARK
+ match access-group name TO-5003
+policy-map CHILD
+ class VOICE
+  priority 1000
+ class class-default
+  queue-limit 1000 packets
+policy-map WAN
+ class class-default
+  shape average 4000000
+  service-policy CHILD
+policy-map LAN-IN
+ class POLICED
+  police cir 1000000 bc 15000 conform-action transmit exceed-action drop
+ class MARK
+  set dscp af41
+!
+interface wan
+ ip address 192.0.2.1 255.255.255.252
+ service-policy output WAN
+!
+interface lan0
+ ip address 10.10.0.1 255.255.255.0
+ service-policy input LAN-IN
+EOF
+bgprouter -config /tmp/qos.conf >/tmp/router.log 2>&1 &
+pid=$!
+
+echo "== queues"
+wait_for 20 "wan has the HTB tree (handle 4242:)" sh -c 'tc qdisc show dev wan | grep -q "qdisc htb 4242: root"'
+check "the shaper is 4 Mbit/s" sh -c 'tc class show dev wan | grep "class htb 4242:1 root" | grep -q "rate 4Mbit ceil 4Mbit"'
+check "VOICE is a priority class capped at 1 Mbit/s" sh -c 'tc class show dev wan | grep "4242:11 " | grep -q "prio 0 rate 1Mbit ceil 1Mbit"'
+check "class-default has a 1000 packet FIFO" sh -c 'tc qdisc show dev wan | grep -q "pfifo 12: parent 4242:12 limit 1000p"'
+check "the foreign qdisc on lan0 stays" sh -c 'tc qdisc show dev lan0 | grep -q "pfifo 1: root"'
+check "table inet bgprouter_qos is loaded" nft list table inet bgprouter_qos
+wait_for 20 "lan reaches isp" $L ping -c1 -W1 192.0.2.2
+
+echo "== shaping"
+r=$(rate 5001 8)
+echo "     bulk TCP through the shaper: $r bit/s"
+check "TCP gets the shaped rate (3.4-4.1 Mbit/s of payload)" between "$r" 3400000 4100000
+
+echo "== priority under congestion"
+$I sh -c 'nc -l -p 5001 >/dev/null 2>&1' &
+sleep 0.5
+$L timeout 14 nc 192.0.2.2 5001 </dev/zero 2>/dev/null &
+bulk=$!
+sleep 3
+ef=$(avg -Q 0xb8)
+be=$(avg)
+wait $bulk
+echo "     RTT under load: EF ${ef:-?} ms, best effort ${be:-?} ms"
+check "EF pings stay fast (< 60 ms)" between "${ef:-9999}" 0 59
+check "best-effort pings queue behind the bulk flow (> 150 ms)" between "${be:-0}" 150 100000
+check "VOICE counted EF packets" sh -c 'bgprouter cli -c "show policy-map interface wan" | grep -A1 "Class-map: VOICE" | grep -Eq " [1-9][0-9]* packets"'
+
+echo "== policing and marking (input on lan0)"
+sleep 4 # the bulk flow's queue drains
+r=$(rate 5002 12)
+echo "     TCP through the 1 Mbit/s policer: $r bit/s"
+# nftables' bucket holds one second at the CIR plus bc (docs/qos.md), so a window of a
+# few seconds can see up to bucket/window above the CIR
+check "the policer holds TCP near its CIR (0.3-1.2 Mbit/s over 8 s)" between "$r" 300000 1200000
+check "the policer dropped packets" sh -c 'bgprouter cli -c "show policy-map interface lan0" | grep -Eq "exceeded [1-9][0-9]* packets"'
+rate 5003 6 >/dev/null
+check "packets to 5003 arrive marked AF41" sh -c "$I nft list table inet count | grep 'comment \"marked\"' | grep -qv 'packets 0 '"
+check "other packets are not marked" sh -c "$I nft list table inet count | grep 'comment \"unmarked\"' | grep -q 'packets 0 '"
+check "show policy-map interface lists both directions" sh -c 'out=$(bgprouter cli -c "show policy-map interface"); echo "$out";
+	echo "$out" | grep -q "Service-policy output: WAN" && echo "$out" | grep -q "Service-policy input: LAN-IN" && echo "$out" | grep -q "Class-map: MARK"'
+
+echo "== fq_codel (live change)"
+{ echo "configure terminal"; echo "policy-map CHILD"; echo "class class-default"; echo "no queue-limit 1000 packets"; echo "fair-queue"; echo end; } | bgprouter cli >/dev/null
+wait_for 20 "class-default now has fq_codel" sh -c 'tc qdisc show dev wan | grep -q "fq_codel 12: parent 4242:12"'
+$I sh -c 'nc -l -p 5001 >/dev/null 2>&1' &
+sleep 0.5
+$L timeout 12 nc 192.0.2.2 5001 </dev/zero 2>/dev/null &
+bulk=$!
+sleep 3
+be=$(avg)
+wait $bulk
+echo "     best-effort RTT under load with fq_codel: ${be:-?} ms"
+check "fq_codel keeps a sparse flow fast (< 60 ms)" between "${be:-9999}" 0 59
+
+echo "== cake"
+if tc qdisc add dev lo root handle 9: cake bandwidth 1mbit 2>/dev/null; then
+	tc qdisc del dev lo root
+	{ echo "configure terminal"; echo "policy-map HOME"; echo "class class-default"; echo "shape average 3000000"; echo "fair-queue cake";
+	  echo "interface wan"; echo "service-policy output HOME"; echo end; } | bgprouter cli >/dev/null
+	wait_for 20 "wan is one cake qdisc at 3 Mbit/s" sh -c 'tc qdisc show dev wan | grep -q "cake 4242: root .*bandwidth 3Mbit"'
+	r=$(rate 5001 6)
+	echo "     TCP through cake: $r bit/s"
+	check "cake shapes TCP (2.2-3.2 Mbit/s)" between "$r" 2200000 3200000
+	{ echo "configure terminal"; echo "interface wan"; echo "service-policy output WAN"; echo end; } | bgprouter cli >/dev/null
+else
+	echo "     (this kernel has no sch_cake: checking that the failure is reported)"
+	{ echo "configure terminal"; echo "policy-map HOME"; echo "class class-default"; echo "shape average 3000000"; echo "fair-queue cake";
+	  echo "interface wan"; echo "service-policy output HOME"; echo end; } | bgprouter cli >/dev/null
+	wait_for 20 "show reports that cake is missing" sh -c 'bgprouter cli -c "show policy-map interface wan" | grep -q "queues not in place"'
+	check "the WARN names the interface" grep -q 'qos: queues not applied.*interface=wan' /tmp/router.log
+	{ echo "configure terminal"; echo "interface wan"; echo "service-policy output WAN"; echo end; } | bgprouter cli >/dev/null
+	wait_for 20 "back to the HTB tree" sh -c 'tc qdisc show dev wan | grep -q "qdisc htb 4242: root"'
+fi
+
+echo "== removal"
+{ echo "configure terminal"; echo "interface wan"; echo "no service-policy output WAN"; echo end; } | bgprouter cli >/dev/null
+wait_for 20 "wan's queues are removed" sh -c '! tc qdisc show dev wan | grep -q 4242:'
+check "the input policy still polices" nft list chain inet bgprouter_qos input
+{ echo "configure terminal"; echo "interface lan0"; echo "no service-policy input LAN-IN"; echo end; } | bgprouter cli >/dev/null
+wait_for 20 "the table goes with the last policy" sh -c '! nft list table inet bgprouter_qos'
+{ echo "configure terminal"; echo "interface wan"; echo "service-policy output WAN"; echo end; } | bgprouter cli >/dev/null
+wait_for 20 "queues are back after reattaching" sh -c 'tc qdisc show dev wan | grep -q "qdisc htb 4242: root"'
+ip link del wan
+ip link add wan type veth peer name up0 netns isp
+ip link set wan up
+wait_for 30 "the keeper rebuilds the queues on a recreated device" sh -c 'tc qdisc show dev wan | grep -q "qdisc htb 4242: root"'
+
+echo "== cleanup"
+kill -TERM "$pid"
+wait "$pid"
+check "our queues are removed at shutdown" sh -c '! tc qdisc show | grep -q "4242: root"'
+check "the table is removed at shutdown" sh -c '! nft list table inet bgprouter_qos'
+check "the foreign qdisc on lan0 is still there" sh -c 'tc qdisc show dev lan0 | grep -q "pfifo 1: root"'
+grep -E 'WARN|ERROR' /tmp/router.log | head -20
+echo "passed: $pass  failed: $fail"
+[ "$fail" = 0 ]
