@@ -31,7 +31,7 @@ agents read it but do not edit it. The feature matrix is [vyos-parity.md](vyos-p
 | 2 | Multi-WAN and HA, VRRP port (agent 7) | `vp-wan-ha` | done, merged |
 | 2 | Tunnels (agent 8) | `vp-tunnels` | started |
 | 2 | System management (agent 10) | `vp-system` | done, merged |
-| 2 | Diagnostics (agent 12) | `vp-diag` | resumed (the only agent running) |
+| 2 | Diagnostics (agent 12) | `vp-diag` | done, merged |
 | 3 | QoS (agent 9) | `vp-qos` | pending |
 | 3 | Monitoring and telemetry (agent 13) | `vp-monitoring` | pending |
 | 3 | Routing protocol quality of life (agent 14) | `vp-protocols` | pending |
@@ -264,3 +264,9 @@ P0/P1 gaps; kernel dependencies.
 - 2026-12-18: the user allowed two agents at a time. Started vp-tunnels (running: diag, tunnels).
   Lab rerun on parity: scenarios all pass except home-zones' known WAN-to-private-address case
   (66/1); equiv 10/0 twice; reconfig 142/0; mwan 40/0; vrrp 77/0.
+- 2026-12-18: vp-diag merged (in-daemon ping/traceroute/mtr/test tcp with IOS output, VRF and
+  IPv6; show ip/ipv6 cef from the kernel's FIB lookup; open ports via sock_diag; monitor capture
+  to pcap; debug/undebug; show tech-support archive; lab/diag 49/0, verify 141/0). It found a P0:
+  a VRF table without a default falls through to the main table. Started vp-isolation for that
+  and for the zone firewall letting WAN hosts reach a port-forward target's private address
+  (running: tunnels, isolation).
