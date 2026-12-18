@@ -221,3 +221,4 @@ P0/P1 gaps; kernel dependencies.
   TestIncrementalChangesEqualAFreshStart; lab/cfgmgmt 60/0 incl. a real web-UI lock-out rolled
   back). It found scenario D's commit-confirm and configure-replace checks were vacuous and
   fixed them. Wave 1 complete. QA phase 2 started (3 agents: interfaces, wan-ha, qa).
+- 2026-12-18: with all of wave 1 merged: lab/cfgmgmt 60/0, scenarios home 57/0, recovery 34/0/1 (the skip is covered by lab/cfgmgmt's web-UI lock-out), lifecycle 86/0, verify.sh 141/0.
