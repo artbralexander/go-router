@@ -411,6 +411,9 @@ type InterfaceConf struct {
 	Unnumbered    string   `json:"unnumbered,omitempty"`     // "ip unnumbered IF"
 	ProxyARP      bool     `json:"proxy_arp,omitempty"`      // "ip proxy-arp"
 	ProxyND       []string `json:"proxy_nd,omitempty"`       // "ipv6 nd proxy X:X::X"
+	// tunnels area (tcp_mss.go): TCP MSS clamping of forwarded SYNs, 0 is off
+	TCPAdjustMSS  int `json:"tcp_adjust_mss,omitempty"`  // "ip tcp adjust-mss N"
+	TCPAdjustMSS6 int `json:"tcp_adjust_mss6,omitempty"` // "ipv6 tcp adjust-mss N"
 }
 
 // vlan is the 802.1Q id a subinterface carries.
@@ -619,6 +622,9 @@ func (c *Config) validateServices() error {
 		return fmt.Errorf("interface_naming must be cisco or linux, got %q", c.InterfaceNaming)
 	}
 	if err := validateGRE(c); err != nil {
+		return err
+	}
+	if err := validateTCPMSS(c); err != nil { // tunnels area (tcp_mss.go)
 		return err
 	}
 	if err := validateWireGuard(c); err != nil {

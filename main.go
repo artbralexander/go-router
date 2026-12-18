@@ -651,6 +651,7 @@ func (r *Router) apiHandler() http.Handler {
 		js(w, r.ospf.Status())
 	})
 	r.registerWireGuard(mux)
+	r.registerTunnels(mux)   // tunnels area: tunnel interfaces, TCP MSS clamping (cli_tunnel.go)
 	r.registerSystemAPI(mux) // system area: clock, NTP, logging, resources, reload schedule (system_unit.go)
 	mux.HandleFunc("/api/wgmesh/paths", func(w http.ResponseWriter, _ *http.Request) {
 		var result wgPaths
