@@ -374,6 +374,9 @@ func TestSystemAPIIsLocalOnly(t *testing.T) {
 	call := func(remote, header string) int {
 		req := httptest.NewRequest(http.MethodPost, "/api/system/reload", nil)
 		req.RemoteAddr = remote
+		if remote == "@" { // the server behind the socket marks its connections
+			req = req.WithContext(markAPISocket(req.Context(), nil))
+		}
 		if header != "" {
 			req.Header.Set("X-Requested-With", header)
 		}
@@ -384,8 +387,25 @@ func TestSystemAPIIsLocalOnly(t *testing.T) {
 	if c := call("192.0.2.9:4000", "bgprouter"); c != http.StatusForbidden {
 		t.Error("remote caller got", c)
 	}
-	if c := call("127.0.0.1:4000", ""); c == http.StatusOK {
+	// a loopback address proves nothing: the web listener has those too
+	if c := call("127.0.0.1:4000", "bgprouter"); c != http.StatusForbidden {
+		t.Error("a TCP caller on loopback got", c)
+	}
+	if c := call("@", ""); c != http.StatusForbidden {
 		t.Error("a request without the CLI's header got", c)
+	}
+	// read-only, so that the test can ask for real: the socket's caller gets through,
+	// the same request over TCP does not
+	for remote, want := range map[string]bool{"@": true, "127.0.0.1:4000": false} {
+		req := httptest.NewRequest(http.MethodGet, "/api/system/boot", nil)
+		if req.RemoteAddr = remote; want {
+			req = req.WithContext(markAPISocket(req.Context(), nil))
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		if (w.Code != http.StatusForbidden) != want {
+			t.Errorf("GET /api/system/boot from %q: %d", remote, w.Code)
+		}
 	}
 	// the web listener does not have these endpoints at all
 	r := &Router{cfg: &Config{}}

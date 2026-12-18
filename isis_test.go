@@ -315,6 +315,7 @@ func TestISISLSPFragmentation(t *testing.T) {
 	r1 := n.router(c1, isisIf{"eth0", "l12", "10.0.12.1/24"}, isisIf{"lo", "", "1.1.1.1/32"})
 	r2 := n.router(c2, isisIf{"eth0", "l12", "10.0.12.2/24"}, isisIf{"lo", "", "2.2.2.2/32"})
 	r1.s.cfg.Redistribute = []string{"static"}
+	testConnected(r1.rib, "192.0.2.0/24")
 	for i := 0; i < 200; i++ {
 		r1.rib.Set(&Route{Prefix: netip.MustParsePrefix(fmt.Sprintf("172.16.%d.0/24", i)), NextHop: ip("192.0.2.1"), Proto: "static", Distance: 1})
 	}

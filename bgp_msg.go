@@ -104,6 +104,8 @@ func (f afiSafi) String() string {
 		return "ipv6-unicast"
 	case famEVPN:
 		return "l2vpn-evpn"
+	case famVPLS:
+		return "l2vpn-vpls"
 	case famVPNv4:
 		return "ipv4-vpn"
 	case famVPNv6:
@@ -130,6 +132,8 @@ func parseFamily(s string) (afiSafi, error) {
 		return famIPv6M, nil
 	case "evpn", "l2vpn-evpn":
 		return famEVPN, nil
+	case "vpls", "l2vpn-vpls":
+		return famVPLS, nil
 	case "vpnv4", "ipv4-vpn":
 		return famVPNv4, nil
 	case "vpnv6", "ipv6-vpn":
@@ -173,6 +177,9 @@ func (n nlri) String() string {
 	if n.Fam == famRTC {
 		return rtcName(n.Prefix)
 	}
+	if n.Fam == famVPLS {
+		return vplsKeyString(n.EVPN, nil)
+	}
 	if n.Fam == famEVPN {
 		if r, err := decodeEVPNKey(n.EVPN); err == nil {
 			return r.String()
@@ -192,7 +199,7 @@ func nlriLess(a, b nlri) bool {
 	if a.Fam.flow() {
 		return a.Flow < b.Flow
 	}
-	if a.Fam == famEVPN {
+	if a.Fam == famEVPN || a.Fam == famVPLS {
 		return a.EVPN < b.EVPN
 	}
 	if a.RD != b.RD {
@@ -681,6 +688,45 @@ type bgpUpdateMsg struct {
 	WithdrawnIDs, NLRIIDs []uint32
 	MPReach               *mpReach
 	MPUnreach             *mpUnreach
+	// Malformed says why the routes this UPDATE announces must be treated as withdrawn
+	// (RFC 7606); "" for a well-formed one. Withdrawals in the message still apply.
+	Malformed string
+	// Discarded lists the malformed attributes that were dropped while the routes
+	// were kept (RFC 7606 "attribute discard").
+	Discarded []uint8
+}
+
+// updateOpts is what the session negotiated, as far as decoding an UPDATE needs it.
+type updateOpts struct {
+	as4     bool
+	addPath func(afiSafi) bool // families whose NLRI carry ADD-PATH identifiers (RFC 7911)
+	// external: the neighbor is an eBGP one (not a confederation member), so
+	// LOCAL_PREF, ORIGINATOR_ID and CLUSTER_LIST are discarded (RFC 7606 section 7).
+	external bool
+}
+
+// attrFlagsWant is the Optional and Transitive bits each attribute must carry. A
+// mismatch is an attribute flags error: treat-as-withdraw (RFC 7606 section 3.c).
+var attrFlagsWant = map[uint8]uint8{
+	attrOrigin: flagTransitive, attrASPath: flagTransitive, attrNextHop: flagTransitive,
+	attrLocalPref: flagTransitive, attrAtomicAggregate: flagTransitive,
+	attrMED: flagOptional, attrOriginatorID: flagOptional, attrClusterList: flagOptional,
+	attrAggregator: flagOptional | flagTransitive, attrCommunities: flagOptional | flagTransitive,
+	attrExtCommunities: flagOptional | flagTransitive, attrLargeCommunity: flagOptional | flagTransitive,
+}
+
+var attrNames = map[uint8]string{
+	attrOrigin: "ORIGIN", attrASPath: "AS_PATH", attrNextHop: "NEXT_HOP", attrMED: "MULTI_EXIT_DISC",
+	attrLocalPref: "LOCAL_PREF", attrAtomicAggregate: "ATOMIC_AGGREGATE", attrAggregator: "AGGREGATOR",
+	attrCommunities: "COMMUNITIES", attrOriginatorID: "ORIGINATOR_ID", attrClusterList: "CLUSTER_LIST",
+	attrExtCommunities: "EXTENDED_COMMUNITIES", attrLargeCommunity: "LARGE_COMMUNITY",
+}
+
+func attrName(t uint8) string {
+	if n := attrNames[t]; n != "" {
+		return n
+	}
+	return "attribute " + strconv.Itoa(int(t))
 }
 
 // decodePrefixesID decodes prefixes preceded by a 4-byte path identifier (RFC 7911).
@@ -763,6 +809,8 @@ func decodeMPNLRI(fam afiSafi, b []byte, labels map[nlri][]byte) ([]nlri, error)
 		return decodeLUNLRI(fam, b, labels)
 	case famEVPN:
 		return decodeEVPNNLRI(b, labels)
+	case famVPLS:
+		return decodeVPLSNLRI(b, labels)
 	case famVPNv4, famVPNv6:
 		return decodeVPNNLRI(fam, b, labels)
 	}
@@ -773,8 +821,18 @@ func decodeUpdate(b []byte, as4 bool) (*bgpUpdateMsg, error) { return decodeUpda
 
 // decodeUpdateAP decodes an UPDATE; addPath says which families carry ADD-PATH
 // path identifiers (RFC 7911) in their NLRI.
-func decodeUpdateAP(b []byte, as4 bool, addPath func(afiSafi) bool) (_ *bgpUpdateMsg, err error) {
+func decodeUpdateAP(b []byte, as4 bool, addPath func(afiSafi) bool) (*bgpUpdateMsg, error) {
+	return decodeUpdateOpts(b, updateOpts{as4: as4, addPath: addPath})
+}
+
+// decodeUpdateOpts decodes an UPDATE with the error handling of RFC 7606. An error is
+// returned, and the session reset, only when the message cannot be taken apart: its
+// framing, the NLRI fields, or MP_REACH_NLRI / MP_UNREACH_NLRI. A malformed attribute
+// otherwise either marks the message (Malformed: its routes are treated as withdrawn)
+// or is dropped (Discarded), and the session stays up.
+func decodeUpdateOpts(b []byte, o updateOpts) (_ *bgpUpdateMsg, err error) {
 	defer recoverInput("bgp update", &err)
+	as4, addPath := o.as4, o.addPath
 	ap := func(f afiSafi) bool { return addPath != nil && f.isPrefix() && addPath(f) }
 	if len(b) < 4 {
 		return nil, notif(3, 1)
@@ -806,123 +864,177 @@ func decodeUpdateAP(b []byte, as4 bool, addPath func(afiSafi) bool) (_ *bgpUpdat
 	if err != nil {
 		return nil, notif(3, 10)
 	}
+	// withdraw marks the routes of the message as malformed: treat-as-withdraw. The
+	// first reason is kept, and decoding goes on to find MP_REACH_NLRI, whose routes
+	// are withdrawn too.
+	withdraw := func(why string) {
+		if u.Malformed == "" {
+			u.Malformed = why
+		}
+	}
 	if al == 0 {
 		if len(u.NLRI) > 0 {
-			return nil, notif(3, 3, attrOrigin)
+			withdraw("no path attributes")
 		}
 		return u, nil
 	}
 	a := &pathAttrs{}
 	seen := map[uint8]bool{}
 	for len(attrBytes) > 0 {
+		// An attribute that does not fit in the attributes field: what follows it
+		// cannot be found, the NLRI field after the attributes still can (section 4).
 		if len(attrBytes) < 3 {
-			return nil, notif(3, 1)
+			withdraw("truncated attribute header")
+			break
 		}
 		flags, typ := attrBytes[0], attrBytes[1]
 		var l, hl int
 		if flags&flagExtLen != 0 {
 			if len(attrBytes) < 4 {
-				return nil, notif(3, 1)
+				withdraw("truncated attribute header")
+				break
 			}
 			l, hl = int(binary.BigEndian.Uint16(attrBytes[2:4])), 4
 		} else {
 			l, hl = int(attrBytes[2]), 3
 		}
 		if len(attrBytes) < hl+l {
-			return nil, notif(3, 5)
+			withdraw(attrName(typ) + " is longer than the path attributes")
+			break
 		}
 		v := attrBytes[hl : hl+l]
 		attrBytes = attrBytes[hl+l:]
 		if seen[typ] {
-			return nil, notif(3, 1)
+			if typ == attrMPReach || typ == attrMPUnreach {
+				return nil, notif(3, 1) // section 3.g: the only duplicates that reset the session
+			}
+			continue // any other attribute: all but the first are discarded
 		}
 		seen[typ] = true
+		if want, ok := attrFlagsWant[typ]; ok && flags&(flagOptional|flagTransitive) != want {
+			withdraw(attrName(typ) + " has wrong attribute flags")
+			continue
+		}
+		badLen := func() { withdraw(attrName(typ) + " has a bad length") }
+		discard := func() { u.Discarded = append(u.Discarded, typ) }
 		switch typ {
 		case attrOrigin:
-			if l != 1 || v[0] > 2 {
-				return nil, notif(3, 6)
+			if l != 1 {
+				badLen()
+			} else if v[0] > 2 {
+				withdraw("ORIGIN has an undefined value")
+			} else {
+				a.Origin = v[0]
 			}
-			a.Origin = v[0]
 		case attrASPath:
 			w := 2
 			if as4 {
 				w = 4
 			}
+			var segs []asSegment
+			ok := true
 			for len(v) > 0 {
 				if len(v) < 2 {
-					return nil, notif(3, 11)
+					ok = false
+					break
 				}
 				st, cnt := v[0], int(v[1])
-				if (st < asSet || st > asConfedSet) || len(v) < 2+cnt*w {
-					return nil, notif(3, 11)
+				// section 7.2: unknown segment type, empty segment, or one that overruns
+				if st < asSet || st > asConfedSet || cnt == 0 || len(v) < 2+cnt*w {
+					ok = false
+					break
 				}
 				seg := asSegment{Type: st}
 				for i := 0; i < cnt; i++ {
-					o := 2 + i*w
+					off := 2 + i*w
 					if as4 {
-						seg.ASNs = append(seg.ASNs, binary.BigEndian.Uint32(v[o:]))
+						seg.ASNs = append(seg.ASNs, binary.BigEndian.Uint32(v[off:]))
 					} else {
-						seg.ASNs = append(seg.ASNs, uint32(binary.BigEndian.Uint16(v[o:])))
+						seg.ASNs = append(seg.ASNs, uint32(binary.BigEndian.Uint16(v[off:])))
 					}
 				}
-				a.ASPath = append(a.ASPath, seg)
+				segs = append(segs, seg)
 				v = v[2+cnt*w:]
+			}
+			if !ok {
+				withdraw("AS_PATH is malformed")
+			} else {
+				a.ASPath = segs
 			}
 		case attrNextHop:
 			if l != 4 {
-				return nil, notif(3, 8)
+				badLen()
+			} else {
+				a.NextHop = addr4(v)
 			}
-			a.NextHop = addr4(v)
 		case attrMED:
 			if l != 4 {
-				return nil, notif(3, 5)
+				badLen()
+			} else {
+				a.MED, a.HasMED = binary.BigEndian.Uint32(v), true
 			}
-			a.MED, a.HasMED = binary.BigEndian.Uint32(v), true
 		case attrLocalPref:
-			if l != 4 {
-				return nil, notif(3, 5)
+			if o.external {
+				// from an external neighbor it is ignored, whatever it holds
+			} else if l != 4 {
+				badLen()
+			} else {
+				a.LocalPref, a.HasLocalPref = binary.BigEndian.Uint32(v), true
 			}
-			a.LocalPref, a.HasLocalPref = binary.BigEndian.Uint32(v), true
 		case attrAtomicAggregate:
-			a.AtomicAggregate = true
+			if l != 0 {
+				discard()
+			} else {
+				a.AtomicAggregate = true
+			}
 		case attrAggregator:
 			if as4 && l == 8 {
 				a.AggregatorAS, a.AggregatorAddr = binary.BigEndian.Uint32(v), addr4(v[4:])
 			} else if !as4 && l == 6 {
 				a.AggregatorAS, a.AggregatorAddr = uint32(binary.BigEndian.Uint16(v)), addr4(v[2:])
 			} else {
-				return nil, notif(3, 5)
+				discard()
 			}
 		case attrCommunities:
-			if l%4 != 0 {
-				return nil, notif(3, 5)
+			if l == 0 || l%4 != 0 {
+				badLen()
+				break
 			}
 			for i := 0; i < l; i += 4 {
 				a.Communities = append(a.Communities, binary.BigEndian.Uint32(v[i:]))
 			}
 		case attrExtCommunities:
-			if l%8 != 0 {
-				return nil, notif(3, 5)
+			if l == 0 || l%8 != 0 {
+				badLen()
+				break
 			}
 			for i := 0; i < l; i += 8 {
 				a.ExtCommunities = append(a.ExtCommunities, binary.BigEndian.Uint64(v[i:]))
 			}
 		case attrLargeCommunity:
-			if l%12 != 0 {
-				return nil, notif(3, 5)
+			if l == 0 || l%12 != 0 {
+				badLen()
+				break
 			}
 			for i := 0; i < l; i += 12 {
 				a.LargeCommunities = append(a.LargeCommunities, largeComm{binary.BigEndian.Uint32(v[i:]),
 					binary.BigEndian.Uint32(v[i+4:]), binary.BigEndian.Uint32(v[i+8:])})
 			}
 		case attrOriginatorID:
-			if l != 4 {
-				return nil, notif(3, 5)
+			if o.external {
+				// route reflection attributes mean nothing from an external neighbor
+			} else if l != 4 {
+				badLen()
+			} else {
+				a.OriginatorID = addr4(v)
 			}
-			a.OriginatorID = addr4(v)
 		case attrClusterList:
-			if l%4 != 0 || l == 0 {
-				return nil, notif(3, 5)
+			if o.external {
+				break
+			}
+			if l == 0 || l%4 != 0 {
+				badLen()
+				break
 			}
 			for i := 0; i < l; i += 4 {
 				a.ClusterList = append(a.ClusterList, addr4(v[i:]))
@@ -1010,15 +1122,16 @@ func decodeUpdateAP(b []byte, as4 bool, addPath func(afiSafi) bool) (_ *bgpUpdat
 			}
 		}
 	}
+	// a missing well-known mandatory attribute: treat-as-withdraw (section 3.d)
 	if len(u.NLRI) > 0 || (u.MPReach != nil && len(u.MPReach.NLRI) > 0) {
 		for _, t := range []uint8{attrOrigin, attrASPath} {
 			if !seen[t] {
-				return nil, notif(3, 3, t)
+				withdraw(attrName(t) + " is missing")
 			}
 		}
 	}
 	if len(u.NLRI) > 0 && !seen[attrNextHop] {
-		return nil, notif(3, 3, attrNextHop)
+		withdraw("NEXT_HOP is missing")
 	}
 	u.Attrs = a
 	return u, nil
@@ -1171,6 +1284,9 @@ func appendNLRI(b []byte, n nlri, label []byte) []byte {
 	}
 	if n.Fam == famEVPN {
 		return appendEVPNNLRI(b, n, label)
+	}
+	if n.Fam == famVPLS {
+		return appendVPLSNLRI(b, n, label)
 	}
 	if isVPN(n.Fam) {
 		return appendVPNNLRI(b, n, label)

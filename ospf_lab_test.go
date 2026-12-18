@@ -272,6 +272,7 @@ func TestOSPFAreaRangeNotAdvertise(t *testing.T) {
 }
 
 func addStatic(o *OSPF, prefix string) {
+	testConnected(o.mrib, "192.0.2.0/24") // the gateway must be reachable for the route to be used
 	o.mrib.Set(&Route{Prefix: netip.MustParsePrefix(prefix), NextHop: ip("192.0.2.1"), Proto: "static", Distance: 1})
 }
 

@@ -23,7 +23,7 @@ the earlier NAT, trust and session proposals.
 | Q5 | **BFD over the tunnel, on by default.** | Section 5.4. Per (VRF, site), between the tunnel addresses; `bfd false` turns it off. A VRF without a `wg_tunnel_address` gets one derived from `bfd_subnet` (section 10). |
 | Q6 | **One RD per site.** | The examples use a different RD at each site; RTs are shared. |
 | Q7 | The 3850s need LDP (no Inter-AS Option B). **Do not implement LDP yet**: there is no working MPLS in the test environment. | **Option A (VRF-lite) is the boundary.** Milestone d2 (iBGP VPN to the RR, with LDP) is deferred. |
-| Q8 | Undecided. | `/metrics` is served on the API listener (127.0.0.1:8179). An optional `metrics_listen` address exposes it off-box, and is off by default. |
+| Q8 | Undecided. | `/metrics` is served on the local API (a Unix socket since the API left TCP). An optional `metrics_listen` address exposes it off-box, and is off by default. |
 | Q9a | **Superseded by section 16:** sites may have no static IPv4 and may sit behind NAT or CGNAT. No design element may assume a site knows its own public address. | Section 16. Endpoint data moves from sub-TLV 6 into endpoint records. |
 | Q9 | Every site has a public IPv4 address; go-router **is** the NAT device; tunnels carry both IPv4 and IPv6. | Assumption 1 holds: each endpoint is a public IPv4 address on go-router itself. The underlay is IPv4 and the overlay is dual-stack, so the default MTU is 1420. go-router's own firewall must accept the WireGuard ports and mesh BGP/BFD on the WAN side, and must not NAT the WireGuard traffic (section 9.4). |
 
@@ -52,7 +52,7 @@ with the project's rules. Both shape everything after them.
 | Session security | TCP MD5 (RFC 2385), GTSM (`ttl-security hops`), `maximum-prefix` (warning-only and restart variants), BFD. **No TCP-AO.** | `bgp_sockopt.go`, `config.go` |
 | nftables | The firewall renders an nft script and runs `nft -f -`. | `firewall.go` |
 | IGPs | IS-IS, OSPFv2 and OSPFv3. **No LDP.** | |
-| Observability | JSON API on `127.0.0.1:8179`; the Cisco-style CLI is a client of it. **No Prometheus endpoint.** `slog` structured logs. | `web.go`, `cli*.go` |
+| Observability | JSON API on a local listener (now a Unix socket); the Cisco-style CLI is a client of it. **No Prometheus endpoint.** `slog` structured logs. | `web.go`, `cli*.go` |
 | Pure planner pattern | `planL2`: config plus kernel state gives a list of operations, which is unit-tested without a kernel. The WireGuard reconciler will copy this pattern. | `l2_plan.go` |
 
 **Lab kernel (Docker Desktop, WSL2 6.6.87):** `ip link add type wireguard` works and VRFs

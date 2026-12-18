@@ -98,12 +98,17 @@ type vmRun struct {
 	tc      bool // a tc classifier (struct __sk_buff); otherwise XDP
 	ifindex int
 	gso     bool
+	// an accelerated VLAN tag (skb->vlan_tci, outside the packet data)
+	vlanPresent bool
+	vlanTCI     uint16
+	vlanProto   uint16 // network order as the kernel keeps it
 }
 
 type vmResult struct {
 	verdict  uint64
 	frame    []byte // the packet as the program left it
 	redirect int    // the device bpf_redirect named
+	vlanPop  bool   // bpf_skb_vlan_pop removed the accelerated tag
 }
 
 type vmInsn struct {
@@ -166,6 +171,12 @@ func (vm *bpfVM) runProg(code []byte, in vmRun) (vmResult, error) {
 					return vmVal{n: uint64(len(pkt.b))}, nil
 				case 40:
 					return vmVal{n: uint64(in.ifindex)}, nil
+				case 20:
+					return vmVal{n: uint64(b2i(in.vlanPresent && !res.vlanPop))}, nil
+				case 24:
+					return vmVal{n: uint64(in.vlanTCI)}, nil
+				case 28:
+					return vmVal{n: uint64(in.vlanProto)}, nil
 				case 76:
 					return vmVal{mem: pkt}, nil
 				case 80:
@@ -412,6 +423,53 @@ func (vm *bpfVM) runProg(code []byte, in vmRun) (vmResult, error) {
 						v = uint64(1<<64 - 22)
 					} else {
 						clear(pkt.b[:r[2].n])
+					}
+					clobber(vmVal{n: v})
+					continue
+				case fnSkbVlanPop:
+					if !in.tc || r[1].mem != ctx {
+						return res, fmt.Errorf("pc %d: bpf_skb_vlan_pop", pc)
+					}
+					res.vlanPop = true
+					newHead(0)
+					clobber(vmVal{})
+					continue
+				case fnSkbLoadBytes, fnSkbStoreBytes:
+					// (skb, offset, buffer, length[, flags]): the buffer is on the stack
+					if !in.tc || r[1].mem != ctx {
+						return res, fmt.Errorf("pc %d: helper %d outside tc", pc, i.imm)
+					}
+					off, p, n := int64(r[2].n), r[3], int64(r[4].n)
+					if p.mem == nil || p.mem == ctx || n <= 0 || p.off < 0 || p.off+n > int64(len(p.mem.b)) {
+						return res, fmt.Errorf("pc %d: helper %d: bad buffer", pc, i.imm)
+					}
+					v := uint64(1<<64 - 14) // -EFAULT
+					if off >= 0 && off+n <= int64(len(pkt.b)) {
+						v = 0
+						if i.imm == fnSkbLoadBytes {
+							copy(p.mem.b[p.off:p.off+n], pkt.b[off:off+n])
+							for k := range p.mem.ptrs {
+								if k < p.off+n && k+8 > p.off {
+									delete(p.mem.ptrs, k)
+								}
+							}
+						} else {
+							copy(pkt.b[off:off+n], p.mem.b[p.off:p.off+n])
+							newHead(0) // packet pointers are invalid after a store
+						}
+					}
+					clobber(vmVal{n: v})
+					continue
+				case fnSkbChangeTail:
+					if !in.tc || r[1].mem != ctx {
+						return res, fmt.Errorf("pc %d: bpf_skb_change_tail", pc)
+					}
+					n := int(r[2].n)
+					v := uint64(1<<64 - 22)
+					if n >= 14 && n <= len(pkt.b) { // shrinking only
+						buf = buf[:start+n]
+						newHead(0)
+						v = 0
 					}
 					clobber(vmVal{n: v})
 					continue

@@ -8,6 +8,7 @@ import (
 	"slices"
 	"sort"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -60,10 +61,13 @@ func (r *Route) paths() []PathNH {
 // protocol's route for a prefix, with the selected one and FIB state marked.
 type RIBEntry struct {
 	Route
-	Selected bool      `json:"selected"`
-	FIB      bool      `json:"fib"`
-	Since    time.Time `json:"since"`
-	Iface    string    `json:"interface,omitempty"`
+	Selected bool `json:"selected"`
+	FIB      bool `json:"fib"`
+	// Unresolved: the next hop is not reachable through a connected, static or IGP
+	// route, so the candidate cannot be selected.
+	Unresolved bool      `json:"unresolved,omitempty"`
+	Since      time.Time `json:"since"`
+	Iface      string    `json:"interface,omitempty"`
 }
 
 func (r *Route) same(o *Route) bool {
@@ -110,12 +114,20 @@ type MainRIB struct {
 	name      string // "" for the default VRF
 
 	// Recursive next hops (iBGP loopbacks, static routes through a remote
-	// gateway): the FIB gets the IGP route's gateway and interface. deps maps a
-	// next hop to the prefixes that resolve through it, so they are reprogrammed
-	// when the route to it changes; resCache memoizes lookups per generation.
+	// gateway): the FIB gets the IGP route's gateway and interface. A candidate
+	// whose next hop does not resolve is not selected: the next best one is. deps
+	// maps a next hop to the prefixes with a candidate that resolves through it,
+	// so they are selected again when the route to it changes; resCache memoizes
+	// lookups per generation.
 	deps     map[netip.Addr]map[netip.Prefix]struct{}
 	resGen   uint64
 	resCache map[netip.Addr]resolved
+	resDepth int // nesting of resyncDeps: a change may make other prefixes change
+
+	// failed holds the prefixes whose selected route the kernel refused; they are
+	// tried again by RetryFailed (see fibwatch.go). quietFIB mutes the log there.
+	failed   map[netip.Prefix]struct{}
+	quietFIB bool
 
 	// labeler is LDP's answer to "which label does the neighbor at nexthop want
 	// for fec" (see label.go). It is called with mu held, so it must not lock.
@@ -130,6 +142,7 @@ type resolved struct {
 	direct  bool
 	ifindex int          // output device of a connected gateway
 	fec     netip.Prefix // the IGP route the next hop resolved through
+	metric  uint32       // that route's metric: the IGP cost to the next hop
 }
 
 // ribEntry is everything known about one prefix. Routes are immutable once
@@ -184,6 +197,11 @@ func (m *MainRIB) put(r *Route) bool {
 		e.cands[i] = &cp
 	} else {
 		e.cands = append(e.cands, &cp)
+	}
+	if cp.needsResolve() {
+		for _, h := range cp.paths() {
+			m.depend(h.Addr, r.Prefix)
+		}
 	}
 	if r.Proto != "bgp" { // BGP never uses Replace; skip the index for the big table
 		pm := m.byProto[r.Proto]
@@ -310,6 +328,9 @@ func (m *MainRIB) reselect(p netip.Prefix) bool {
 	}
 	var best *Route
 	for _, r := range e.cands {
+		if !m.usable(r) {
+			continue // its next hop is unreachable: the next candidate takes over
+		}
 		if best == nil || r.Distance < best.Distance ||
 			(r.Distance == best.Distance && r.Metric < best.Metric) ||
 			(r.Distance == best.Distance && r.Metric == best.Metric && r.Proto < best.Proto) {
@@ -367,8 +388,12 @@ func (m *MainRIB) syncFIB(e *ribEntry, p netip.Prefix, best *Route) {
 		return
 	}
 	if want == nil {
+		delete(m.failed, p)
 		if inst != nil {
-			if err := m.fib.Delete(inst); err != nil {
+			if err := m.fib.Delete(inst); errors.Is(err, syscall.ESRCH) {
+				// the kernel had dropped it already, with its interface
+				slog.Debug("fib delete: route already gone", "prefix", p)
+			} else if err != nil {
 				slog.Warn("fib delete failed", "prefix", p, "err", err)
 			}
 			e.inst = nil
@@ -380,10 +405,16 @@ func (m *MainRIB) syncFIB(e *ribEntry, p netip.Prefix, best *Route) {
 		_ = m.fib.Delete(inst)
 	}
 	if err := m.fib.Replace(want); err != nil {
-		m.logFIB(p, want, err)
+		if !m.quietFIB {
+			m.logFIB(p, want, err)
+		}
 		e.inst = nil
+		if !errors.Is(err, errFIBSkipped) {
+			m.failInstall(p) // an interface that is not ready, say: tried again later
+		}
 		return
 	}
+	delete(m.failed, p)
 	e.inst = want
 }
 
@@ -419,6 +450,7 @@ func (m *MainRIB) All() []RIBEntry {
 			re := RIBEntry{Route: *r, Since: r.since, Selected: e.sel != nil && e.sel.Proto == r.Proto}
 			// connected routes are owned by the kernel; others count once programmed
 			re.FIB = re.Selected && (r.Proto == "connected" || (e.inst != nil && e.inst.Proto == r.Proto))
+			re.Unresolved = !m.usable(r)
 			if re.FIB && r.Encap == "" && e.inst != nil {
 				re.Labels, re.Alt = pushedLabels(r, e.inst)
 			}
@@ -589,7 +621,7 @@ func (m *MainRIB) resolveHop(a netip.Addr, depth int) resolved {
 			case r.Proto == "connected":
 				out.ok, out.direct, out.fec, out.ifindex = true, true, r.Prefix, r.Ifindex
 			default:
-				out.fec = r.Prefix
+				out.fec, out.metric = r.Prefix, r.Metric
 				for _, pa := range r.paths() {
 					if r.Proto == "static" && !pa.Addr.IsValid() && pa.Ifindex != 0 {
 						// a destination routed to an interface is itself the neighbor there
@@ -629,13 +661,7 @@ func (m *MainRIB) resolveRoute(p netip.Prefix, r *Route) *Route {
 	var out []PathNH
 	direct := true
 	for _, h := range hops {
-		if m.deps == nil {
-			m.deps = map[netip.Addr]map[netip.Prefix]struct{}{}
-		}
-		if m.deps[h.Addr] == nil {
-			m.deps[h.Addr] = map[netip.Prefix]struct{}{}
-		}
-		m.deps[h.Addr][p] = struct{}{}
+		m.depend(h.Addr, p)
 		rs := m.resolveHop(h.Addr, 0)
 		switch {
 		case !rs.ok:
@@ -710,19 +736,68 @@ func (m *MainRIB) push(fec netip.Prefix, hop PathNH) PathNH {
 	return hop
 }
 
-// resyncDeps reprograms the routes whose next hop is covered by the changed prefix p.
+// depend records that a candidate for p resolves through next hop nh. Caller holds mu.
+func (m *MainRIB) depend(nh netip.Addr, p netip.Prefix) {
+	if !nh.IsValid() {
+		return
+	}
+	if m.deps == nil {
+		m.deps = map[netip.Addr]map[netip.Prefix]struct{}{}
+	}
+	if m.deps[nh] == nil {
+		m.deps[nh] = map[netip.Prefix]struct{}{}
+	}
+	m.deps[nh][p] = struct{}{}
+}
+
+// usable reports whether r can forward: a route that needs its next hop resolved
+// is usable once one of its next hops is reachable. Caller holds mu.
+func (m *MainRIB) usable(r *Route) bool {
+	if !r.needsResolve() {
+		return true
+	}
+	for _, h := range r.paths() {
+		if m.resolveHop(h.Addr, 0).ok {
+			return true
+		}
+	}
+	return false
+}
+
+// NextHopState reports whether a route through next hop a could be installed, and
+// the metric of the route a resolves through (0 on a connected network). BGP uses it
+// to leave unreachable paths out of best path selection and to prefer the nearest
+// exit. BGP routes are never used to reach a next hop.
+func (m *MainRIB) NextHopState(a netip.Addr) (ok bool, metric uint32) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	rs := m.resolveHop(a, 0)
+	return rs.ok, rs.metric
+}
+
+// resyncDeps selects again, and reprograms, the prefixes with a candidate whose next
+// hop is covered by the changed prefix p: one that was unreachable may be usable now,
+// and the other way round.
 func (m *MainRIB) resyncDeps(p netip.Prefix) {
+	// A prefix selected here can be what a third one resolves through. Routes that
+	// resolve through each other could go round for ever, so the chain is cut; such
+	// routes are not usable either way.
+	if m.resDepth >= 8 {
+		return
+	}
+	m.resDepth++
+	defer func() { m.resDepth-- }()
 	for nh, set := range m.deps {
 		if !p.Contains(nh) {
 			continue
 		}
 		for q := range set {
 			e := m.table[q]
-			if e == nil || e.sel == nil || !e.sel.needsResolve() {
+			if e == nil || !slices.ContainsFunc(e.cands, (*Route).needsResolve) {
 				delete(set, q)
 				continue
 			}
-			m.syncFIB(e, q, e.sel)
+			m.reselect(q)
 		}
 		if len(set) == 0 {
 			delete(m.deps, nh)

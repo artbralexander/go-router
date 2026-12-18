@@ -220,6 +220,24 @@ func (r *Router) units(old, target *Config) []*unit {
 		}}
 	add(loopbacks)
 
+	// interface pw-etherN: the veth pairs exist before their addresses are set
+	add(&unit{name: "pw-ether", class: classResource,
+		spec: func(c *Config) any { return struct{ N []string }{pwEtherNames(c.Interfaces)} },
+		start: func(c *Config) error {
+			stop, err := startPWEthers(c.Interfaces, execRunner)
+			if err != nil {
+				return fmt.Errorf("pw-ether: %w", err)
+			}
+			r.onStop("pw-ether", stop)
+			return nil
+		},
+		update: func(_, c *Config) error {
+			if err := syncPWEthers(c.Interfaces, execRunner); err != nil {
+				return fmt.Errorf("pw-ether: %w", err)
+			}
+			return nil
+		}})
+
 	var vrfDevices []string
 	for _, name := range vrfNames {
 		uname := "vrf-device " + name
@@ -251,7 +269,7 @@ func (r *Router) units(old, target *Config) []*unit {
 			}})
 	}
 
-	tunnels := []string{"loopbacks"} // and the other links made here
+	tunnels := []string{"loopbacks", "pw-ether"} // and the other links made here
 	for _, name := range greNames {
 		uname := "gre " + name
 		tunnels = append(tunnels, uname)
@@ -503,6 +521,54 @@ func (r *Router) units(old, target *Config) []*unit {
 				return err
 			}
 			r.onStop("mpls", func() { stop(); r.ldp = nil; r.mrib.SetLabeler(nil); r.mrib.Relabel() })
+			return nil
+		}})
+
+	// L2VPN: pseudowires and VPLS over the MPLS core. Restarted with LDP or BGP,
+	// updated in place otherwise.
+	add(&unit{name: "l2vpn", class: classProtocol, deps: []string{"mpls", "bgp", "pw-ether"},
+		spec: func(c *Config) any {
+			if c.L2VPN == nil || c.MPLS == nil {
+				return nil
+			}
+			return c.L2VPN
+		},
+		start: func(c *Config) error {
+			if r.ldp == nil {
+				return r.optional("l2vpn", fmt.Errorf("l2vpn: LDP is not running"))
+			}
+			dp, err := newL2Dataplane()
+			if err != nil {
+				return r.optional("l2vpn", fmt.Errorf("l2vpn dataplane: %w", err))
+			}
+			l := newL2VPN(c, r.ldp, r.bgp, r.mrib, dp, slog.Default().With("proto", "l2vpn"))
+			r.l2vpn = l
+			r.onStop("l2vpn", func() {
+				if l.bgp != nil {
+					l.bgp.mu.Lock()
+					l.bgp.onVPLS = nil
+					l.bgp.mu.Unlock()
+				}
+				l.Stop()
+				r.l2vpn = nil
+			})
+			if r.bgp != nil {
+				r.bgp.mu.Lock()
+				r.bgp.onVPLS = l.onVPLS
+				for n, d := range r.bgp.dests {
+					if n.Fam == famVPLS && d.best != nil {
+						l.onVPLS(n, d.best)
+					}
+				}
+				r.bgp.mu.Unlock()
+			}
+			r.launch("l2vpn", "l2vpn", l.Run)
+			return nil
+		},
+		update: func(_, c *Config) error {
+			if l := r.l2vpn; l != nil {
+				l.configure(c)
+			}
 			return nil
 		}})
 

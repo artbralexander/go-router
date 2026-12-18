@@ -61,7 +61,7 @@ def ibgp_peers(n):
 
 def go_config(n):
     kind, asn, idx = NODES[n]
-    cfg = {"router_id": lo(n), "api": "127.0.0.1:8179"}
+    cfg = {"router_id": lo(n)}
     bgp = {"asn": asn, "hold_time": 30, "graceful_restart": True, "networks": [], "neighbors": [], "redistribute": []}
     nbrs = bgp["neighbors"]
     policy = {}

@@ -28,10 +28,16 @@ type bgpPath struct {
 	// route (src is nil); vpn says how to forward it.
 	importKey string
 	vpn       *vpnImport
-	stale     bool   // kept from a restarting peer (graceful restart helper)
-	damped    bool   // suppressed by route flap dampening
-	rid       uint32 // ADD-PATH identifier received with the route
-	sid       uint32 // ADD-PATH identifier we advertise it under
+	stale     bool // kept from a restarting peer (graceful restart helper)
+	// Next hop tracking, set by pathUsable: the next hop the path resolves through
+	// (invalid when it needs no resolving), whether it is unreachable, and the IGP
+	// metric to it.
+	nh      netip.Addr
+	unreach bool
+	igp     uint32
+	damped  bool   // suppressed by route flap dampening
+	rid     uint32 // ADD-PATH identifier received with the route
+	sid     uint32 // ADD-PATH identifier we advertise it under
 }
 
 // vpnImport is the data plane information of an imported VPN route.
@@ -259,7 +265,12 @@ func (b *BGP) handleUpdate(s *session, u *bgpUpdateMsg) {
 			b.endOfRIB(s.peer, famIPv4)
 		}
 	}
+	bad := u.Malformed != ""
+	b.noteMalformed(s, u)
 	base := u.Attrs
+	if bad {
+		base = nil // the attributes of a malformed UPDATE are never used
+	}
 	if base != nil && !s.peer.ibgp && !s.peer.confed && base.HasLocalPref {
 		base = base.clone()
 		base.HasLocalPref = false // LOCAL_PREF from eBGP is ignored
@@ -272,10 +283,21 @@ func (b *BGP) handleUpdate(s *session, u *bgpUpdateMsg) {
 			b.withdrawPathID(s, nlri{Fam: famIPv4, Prefix: p}, idAt(u.WithdrawnIDs, i))
 		}
 		for i, p := range u.NLRI {
+			if bad {
+				b.withdrawPathID(s, nlri{Fam: famIPv4, Prefix: p}, idAt(u.NLRIIDs, i))
+				continue
+			}
 			b.addPathID(s, nlri{Fam: famIPv4, Prefix: p}, idAt(u.NLRIIDs, i), base, nil)
 		}
 	}
 	if r := u.MPUnreach; r != nil && s.families[r.Fam] {
+		for i, n := range r.NLRI {
+			n.Fam = n.Fam.ribFamily()
+			b.withdrawPathID(s, n, idAt(r.IDs, i))
+		}
+	}
+	if r := u.MPReach; r != nil && s.families[r.Fam] && bad {
+		// RFC 7606 treat-as-withdraw: as if every route of the message had been withdrawn
 		for i, n := range r.NLRI {
 			n.Fam = n.Fam.ribFamily()
 			b.withdrawPathID(s, n, idAt(r.IDs, i))
@@ -297,6 +319,38 @@ func (b *BGP) handleUpdate(s *session, u *bgpUpdateMsg) {
 			}
 			n.Fam = n.Fam.ribFamily()
 			b.addPathID(s, n, idAt(r.IDs, i), a, extra)
+		}
+	}
+}
+
+// noteMalformed counts and logs what RFC 7606 error handling did to an UPDATE: the
+// session stays up, so this is the only trace of it. Caller holds mu.
+func (b *BGP) noteMalformed(s *session, u *bgpUpdateMsg) {
+	if u.Malformed == "" && len(u.Discarded) == 0 {
+		return
+	}
+	if len(u.Discarded) > 0 {
+		s.peer.discarded.Add(uint64(len(u.Discarded)))
+	}
+	routes := len(u.NLRI)
+	if u.MPReach != nil {
+		routes += len(u.MPReach.NLRI)
+	}
+	if u.Malformed != "" {
+		s.peer.malformed.Add(1)
+	}
+	if now := time.Now(); now.Sub(s.malformedLog) >= time.Minute {
+		s.malformedLog = now
+		if u.Malformed != "" {
+			b.log.Warn("malformed UPDATE: routes treated as withdrawn, session kept", "peer", s.peer.addr,
+				"reason", u.Malformed, "routes", routes, "total", s.peer.malformed.Load())
+		} else {
+			names := make([]string, len(u.Discarded))
+			for i, t := range u.Discarded {
+				names[i] = attrName(t)
+			}
+			b.log.Warn("malformed attribute discarded, routes kept", "peer", s.peer.addr,
+				"attributes", strings.Join(names, ", "), "total", s.peer.discarded.Load())
 		}
 	}
 }
@@ -546,6 +600,10 @@ func (b *BGP) better(x, y *bgpPath) bool {
 	if xi, yi := x.internal(), y.internal(); xi != yi {
 		return !xi
 	}
+	// the nearest exit: lowest IGP metric to the next hop (RFC 4271 9.1.2.2 e)
+	if x.igp != y.igp {
+		return x.igp < y.igp
+	}
 	// a direct mesh session beats the same route learned through an anchor
 	if xd, yd := x.src != nil && x.src.peer.cfg.WGDirect, y.src != nil && y.src.peer.cfg.WGDirect; xd != yd {
 		return xd
@@ -630,7 +688,7 @@ func (b *BGP) multipaths(paths []*bgpPath, best *bgpPath) []*bgpPath {
 	}
 	var out []*bgpPath
 	for _, x := range paths {
-		if x == best || x.src == nil || x.vpn != nil || x.internal() != best.internal() || x.weight != best.weight {
+		if x == best || x.src == nil || x.vpn != nil || x.internal() != best.internal() || x.weight != best.weight || x.igp != best.igp {
 			continue
 		}
 		xa, ba := x.Attrs, best.Attrs
@@ -717,10 +775,11 @@ func (b *BGP) recompute(n nlri) {
 		return
 	}
 	usable := d.paths
-	if b.damp != nil {
+	if b.damp != nil || b.nhTrack {
 		usable = make([]*bgpPath, 0, len(d.paths))
 		for _, x := range d.paths {
-			if !x.damped {
+			// pathUsable runs for a damped path too: it keeps the path's next hop state
+			if ok := b.pathUsable(n, x); ok && !x.damped {
 				usable = append(usable, x)
 			}
 		}
@@ -760,6 +819,10 @@ func (b *BGP) recompute(n nlri) {
 	case famVPNv4, famVPNv6:
 		if b.onVPN != nil {
 			b.onVPN(n, best)
+		}
+	case famVPLS:
+		if b.onVPLS != nil {
+			b.onVPLS(n, best)
 		}
 	case famEVPN:
 		if b.onEVPN != nil {
@@ -1017,8 +1080,8 @@ func (b *BGP) exportAttrs(s *session, best *bgpPath) *pathAttrs {
 	a := best.Attrs.clone()
 	fam := best.NLRI.Fam
 	nhSelf := !peerIBGP && !s.peer.confed && !s.peer.cfg.NextHopUnchanged && !s.peer.cfg.RouteServerClient || best.src == nil || s.peer.cfg.NextHopSelf
-	if fam == famEVPN {
-		nhSelf = false // EVPN next hop is the originating VTEP
+	if fam == famEVPN || fam == famVPLS && best.src == nil {
+		nhSelf = false // EVPN next hop is the originating VTEP; a local VPLS route carries the PE address
 	}
 	if nhSelf {
 		switch fam {
@@ -1153,17 +1216,21 @@ func (b *BGP) exportAttrs(s *session, best *bgpPath) *pathAttrs {
 // ---------------------------------------------------------------- status
 
 type BGPNeighborStatus struct {
-	Address      string            `json:"address"`
-	RemoteAS     uint32            `json:"remote_as"`
-	Type         string            `json:"type"`
-	State        string            `json:"state"`
-	RouterID     string            `json:"router_id,omitempty"`
-	Uptime       string            `json:"uptime,omitempty"`
-	Families     []string          `json:"families,omitempty"`
-	PfxRcvd      map[string]int    `json:"prefixes_received,omitempty"`
-	PfxSent      map[string]int    `json:"prefixes_sent,omitempty"`
-	MsgIn        uint64            `json:"msg_in"`
-	MsgOut       uint64            `json:"msg_out"`
+	Address  string         `json:"address"`
+	RemoteAS uint32         `json:"remote_as"`
+	Type     string         `json:"type"`
+	State    string         `json:"state"`
+	RouterID string         `json:"router_id,omitempty"`
+	Uptime   string         `json:"uptime,omitempty"`
+	Families []string       `json:"families,omitempty"`
+	PfxRcvd  map[string]int `json:"prefixes_received,omitempty"`
+	PfxSent  map[string]int `json:"prefixes_sent,omitempty"`
+	MsgIn    uint64         `json:"msg_in"`
+	MsgOut   uint64         `json:"msg_out"`
+	// RFC 7606: UPDATEs whose routes were treated as withdrawn, and malformed
+	// attributes that were dropped, since the daemon started.
+	Malformed    uint64            `json:"malformed_updates,omitempty"`
+	Discarded    uint64            `json:"discarded_attributes,omitempty"`
 	LastError    string            `json:"last_error,omitempty"`
 	Description  string            `json:"description,omitempty"`
 	Configured   []string          `json:"configured_families,omitempty"`
@@ -1192,8 +1259,12 @@ type BGPRouteStatus struct {
 	Weight     uint32 `json:"weight"`
 	Comm       string `json:"communities,omitempty"`
 	LargeComm  string `json:"large_communities,omitempty"`
-	Imported   string `json:"imported_from,omitempty"` // VRF: the VPN route this was imported from
-	RD         string `json:"rd,omitempty"`            // VPN families: the route distinguisher (Prefix is the plain prefix)
+	// Inaccessible: the next hop is unreachable, so the path takes no part in best
+	// path selection. IGPMetric is the metric of the route to the next hop.
+	Inaccessible bool   `json:"inaccessible,omitempty"`
+	IGPMetric    uint32 `json:"igp_metric,omitempty"`
+	Imported     string `json:"imported_from,omitempty"` // VRF: the VPN route this was imported from
+	RD           string `json:"rd,omitempty"`            // VPN families: the route distinguisher (Prefix is the plain prefix)
 }
 
 func (b *BGP) NeighborStatus() []BGPNeighborStatus {
@@ -1240,7 +1311,7 @@ func (b *BGP) NeighborStatus() []BGPNeighborStatus {
 		p.mu.Lock()
 		st := BGPNeighborStatus{
 			Address: p.addr.String(), RemoteAS: p.remoteAS(), State: p.state, Type: "ebgp",
-			MsgIn: p.msgIn.Load(), MsgOut: p.msgOut.Load(), LastError: p.lastError, Description: p.cfg.Description,
+			MsgIn: p.msgIn.Load(), MsgOut: p.msgOut.Load(), Malformed: p.malformed.Load(), Discarded: p.discarded.Load(), LastError: p.lastError, Description: p.cfg.Description,
 			SoftIn: p.cfg.SoftReconfigIn,
 		}
 		if p.confed {
@@ -1305,6 +1376,7 @@ func routeStatus(n nlri, x *bgpPath, best bool) BGPRouteStatus {
 	r := BGPRouteStatus{Validation: x.validation, Family: n.Fam.String(), Prefix: n.String(), Best: best, ASPath: x.Attrs.asPathString(),
 		Origin: []string{"i", "e", "?"}[x.Attrs.Origin], From: "local", ExtComm: extCommsText(x.Attrs.ExtCommunities),
 		Weight: x.weight, Comm: communitiesString(x.Attrs.Communities), LargeComm: largeCommsString(x.Attrs.LargeCommunities)}
+	r.Inaccessible, r.IGPMetric = x.unreach, x.igp
 	if isVPN(n.Fam) {
 		r.RD, r.Prefix = n.RD.String(), n.Prefix.String()
 	}
@@ -1348,6 +1420,11 @@ func routeStatus(n nlri, x *bgpPath, best bool) BGPRouteStatus {
 	}
 	if x.Attrs.HasLocalPref {
 		r.LocalPref = strconv.FormatUint(uint64(x.Attrs.LocalPref), 10)
+	}
+	if n.Fam == famVPLS {
+		if vr, err := decodeVPLSKey(n.EVPN, x.extra); err == nil && vr.VBS > 0 {
+			r.Labels = fmt.Sprintf("%d-%d", vr.LabelBase, vr.LabelBase+uint32(vr.VBS)-1)
+		}
 	}
 	if n.Fam == famEVPN {
 		if er, err := evpnFromKey(n.EVPN, x.extra); err == nil && len(er.Labels) > 0 {

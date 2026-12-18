@@ -368,7 +368,7 @@ func TestAddPathIOSRoundTrip(t *testing.T) {
 func TestAddPathLive(t *testing.T) {
 	p1, p2, pa, pr := freePort(t, "127.0.0.1"), freePort(t, "127.0.0.2"), freePort(t, "127.0.0.3"), freePort(t, "127.0.0.4")
 	mk := func(c *BGPConfig, id string) *BGP {
-		b, err := newBGP(c, ip(id), newMainRIB(nil))
+		b, err := newBGP(c, ip(id), loopRIB())
 		if err != nil {
 			t.Fatal(err)
 		}

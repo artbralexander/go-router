@@ -39,12 +39,14 @@ type Router struct {
 	rstp    *RSTP
 	evpn    *EVPN
 	ldp     *LDP
+	l2vpn   *L2VPN
 	mfwd    *mplsFwd                   // the label table and the forwarding backend
 	vpp     atomic.Pointer[vppRuntime] // "dataplane vpp", while VPP runs
 	vppdp   *vppDP                     // what VPP's interfaces and FIB should hold
 	// ICMP time exceeded sent for labelled packets
 	ttlReplies atomic.Uint64
 	vrfs       *VRFs
+	stopFIBMon func()
 	vrfdp      vrfDataplane
 	dhcp6      *dh6Server
 	dhcp       *DHCPServer
@@ -96,6 +98,8 @@ func main() {
 			return
 		case "cli":
 			os.Exit(runCLI(os.Args[2:]))
+		case "api":
+			os.Exit(runAPITool(os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
 		}
 	}
 	cfgPath := flag.String("config", "/etc/bgprouter/config.json", "configuration file")
@@ -232,11 +236,15 @@ func run(cfg *Config, cfgPath string, strict bool) (bool, error) {
 	// cancel first: components must see the end before they are waited for
 	defer func() { cancel(); r.stop() }()
 
-	api := &http.Server{Addr: cfg.API, Handler: withSystemAPI(r.webHandler(nil))}
+	api := &http.Server{Handler: withSystemAPI(r.webHandler(nil)), ConnContext: markAPISocket, ReadHeaderTimeout: 10 * time.Second}
 	// The local API is what the CLI and health checks use, so it must listen.
-	ln, err := net.Listen("tcp", api.Addr)
+	ln, err := listenAPI(cfg.API)
 	if err != nil {
-		return false, fmt.Errorf("http %s: %w", api.Addr, err)
+		return false, err
+	}
+	if cfg.apiWasTCP != "" {
+		slog.Warn("the local API no longer listens on TCP: the configured address is ignored, use the socket",
+			"configured", cfg.apiWasTCP, "socket", cfg.API)
 	}
 	go func() {
 		if err := api.Serve(ln); err != nil && err != http.ErrServerClosed {
@@ -343,6 +351,10 @@ func startRouter(ctx context.Context, cfg *Config, cfgPath string, strict bool) 
 	}
 	r.live = true
 	r.super.setStrict(false)
+	if fib != nil && runtime.GOOS == "linux" {
+		// the kernel drops routes behind our back: follow it (fibwatch.go)
+		r.stopFIBMon = r.super.start(r.ctx, "fib-monitor", r.watchKernel)
+	}
 	return r, nil
 }
 
@@ -351,6 +363,9 @@ func (r *Router) stop() {
 		r.bgp.Shutdown()
 	}
 	r.target = nil
+	if r.stopFIBMon != nil {
+		r.stopFIBMon()
+	}
 	r.rec.close()
 	r.cancel()
 	r.wg.Wait()
@@ -376,7 +391,7 @@ func (r *Router) checkStarted(started []string) error {
 func needsFullRestart(old, new *Config) string {
 	switch {
 	case old.API != new.API:
-		return "the local API address changed"
+		return "the local API socket changed"
 	case *old.InstallRoutes != *new.InstallRoutes:
 		return "install_routes changed"
 	}
@@ -765,6 +780,14 @@ func (r *Router) apiHandler() http.Handler {
 		}
 		js(w, r.evpn.Status())
 	})
+	mux.HandleFunc("/api/l2vpn", func(w http.ResponseWriter, q *http.Request) {
+		l := r.l2vpn
+		if l == nil {
+			http.Error(w, "l2vpn not configured", 404)
+			return
+		}
+		js(w, l.Status(q.URL.Query().Get("macs") != ""))
+	})
 	mux.HandleFunc("/api/isis", func(w http.ResponseWriter, _ *http.Request) {
 		if r.isis == nil {
 			http.Error(w, "isis not configured", 404)
@@ -794,10 +817,7 @@ func (r *Router) degraded() []string {
 
 // runShow is a minimal non-interactive client for the API (the Cisco-style CLI comes later).
 func runShow(args []string) int {
-	api := os.Getenv("BGPROUTER_API")
-	if api == "" {
-		api = "127.0.0.1:8179"
-	}
+	api := apiAddress()
 	paths := map[string]string{
 		"routes": "/api/routes", "bgp": "/api/bgp/neighbors", "bgp-rib": "/api/bgp/rib",
 		"ospf": "/api/ospf", "ospf6": "/api/ospf6", "isis": "/api/isis",
@@ -806,9 +826,10 @@ func runShow(args []string) int {
 		fmt.Fprintln(os.Stderr, "usage: bgprouter show routes|bgp|bgp-rib|ospf|isis")
 		return 2
 	}
-	resp, err := http.Get("http://" + api + paths[args[0]])
+	cl, base := apiClient(api, 10*time.Second)
+	resp, err := cl.Get(base + paths[args[0]])
 	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
+		fmt.Fprintln(os.Stderr, apiUnreachable(api, err))
 		return 1
 	}
 	defer resp.Body.Close()

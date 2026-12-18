@@ -6,6 +6,7 @@ import (
 	"net/netip"
 	"net/url"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -275,7 +276,7 @@ func (c *cliCtx) showBGPSummary(fams ...string) error {
 	_ = c.get("/api/bgp/rib", &rib)
 	sys := c.bgpSystem()
 	if len(fams) == 0 {
-		fams = []string{"ipv4-unicast", "ipv6-unicast", "ipv4-labeled-unicast", "ipv6-labeled-unicast", "ipv4-multicast", "ipv6-multicast", "ipv4-vpn", "ipv6-vpn", "rtfilter", "ipv4-flowspec", "ipv6-flowspec", "l2vpn-evpn"}
+		fams = []string{"ipv4-unicast", "ipv6-unicast", "ipv4-labeled-unicast", "ipv6-labeled-unicast", "ipv4-multicast", "ipv6-multicast", "ipv4-vpn", "ipv6-vpn", "rtfilter", "ipv4-flowspec", "ipv6-flowspec", "l2vpn-evpn", "l2vpn-vpls"}
 	}
 	printed := false
 	for _, fam := range fams {
@@ -379,6 +380,9 @@ func (c *cliCtx) showBGPNeighbors(addr string) error {
 		}
 		fmt.Fprintln(c.out, "  Message statistics:")
 		fmt.Fprintf(c.out, "    Total messages: %d received, %d sent\n", n.MsgIn, n.MsgOut)
+		if n.Malformed > 0 || n.Discarded > 0 {
+			fmt.Fprintf(c.out, "    Malformed updates: %d treated as withdrawn, %d attributes discarded\n", n.Malformed, n.Discarded)
+		}
 		fams := n.Families
 		if len(fams) == 0 {
 			fams = n.Configured
@@ -410,6 +414,9 @@ func (c *cliCtx) showBGPNeighbors(addr string) error {
 
 func bgpStatus(r BGPRouteStatus, rejected bool) string {
 	st := "*"
+	if r.Inaccessible {
+		st = " " // not valid: the next hop is unreachable
+	}
 	if r.Best {
 		st += ">"
 	} else {
@@ -586,7 +593,13 @@ func (c *cliCtx) showBGPPrefix(fam, arg string) error {
 		if from == "local" {
 			from, id = "0.0.0.0", sys.RouterID
 		}
-		fmt.Fprintf(c.out, "    %s from %s (%s)\n", r.NextHop, from, orDash(id))
+		nh := r.NextHop
+		if r.Inaccessible {
+			nh += " (inaccessible)"
+		} else if r.IGPMetric != 0 {
+			nh += fmt.Sprintf(" (metric %d)", r.IGPMetric)
+		}
+		fmt.Fprintf(c.out, "    %s from %s (%s)\n", nh, from, orDash(id))
 		attrs := []string{"Origin " + origins[r.Origin]}
 		if r.Validation != "" {
 			attrs = append(attrs, "RPKI "+r.Validation)
@@ -607,6 +620,9 @@ func (c *cliCtx) showBGPPrefix(fam, arg string) error {
 			attrs = append(attrs, "valid", "internal")
 		default:
 			attrs = append(attrs, "valid", "external")
+		}
+		if r.Inaccessible { // as on IOS: a path with an unreachable next hop is not valid
+			attrs = slices.DeleteFunc(attrs, func(s string) bool { return s == "valid" })
 		}
 		if r.Best {
 			attrs = append(attrs, "best")

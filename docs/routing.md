@@ -9,10 +9,32 @@ Each routing table (the default one and one per VRF) has a `MainRIB` ([rib.go](.
 
 - Every protocol offers candidate routes. The RIB keeps all of them and selects one per
   prefix by administrative distance; `show ip route` lists every candidate.
+- **A candidate whose next hop is unreachable is not selected.** A static or BGP route
+  through a gateway that is not on a connected network needs a connected, static or IGP
+  route to that gateway (never a BGP one). Without it the candidate is passed over and
+  the next one by distance is used: a floating static route or an IGP route for the same
+  prefix. It takes over again as soon as the gateway is reachable. `/api/rib` marks such
+  a candidate `unresolved`, and it is not redistributed. Routes that resolve only through
+  each other are never used.
 - In the output, `>` marks the selected route and `*` marks a route programmed in the
   kernel.
 - Selected routes are written to the kernel over netlink with a protocol tag, so
   `ip route` shows `proto bgp`, `ospf`, `isis` or `static`.
+- **The kernel is followed, not trusted to keep routes.** Linux drops every route
+  through an interface that goes administratively down, loses its address or is deleted
+  (a PPPoE redial, a DHCP address change, `ip link set down`), and for IPv4 it does not
+  say so. The router listens to the kernel's link, address and route events
+  ([fibwatch.go](../fibwatch.go)):
+  - when an interface changes between up and down, appears, disappears, or gains or
+    loses an address, the attached subnets are read again at once and every installed
+    route through that interface is written again;
+  - when the kernel reports that one of our routes was deleted by something else
+    (`ip route del`, another daemon), the route is written again;
+  - a route the kernel refuses, because its interface is down or not there yet, is
+    marked not installed (no `*` in `show ip route`) and tried again after each such
+    event and every 30 seconds.
+  The component is `fib-monitor` in `show processes`. It does not run with
+  `no fib-install`.
 - **Connected routes** are owned by the kernel. The RIB keeps them in sync with interface
   addresses but never programs them itself.
 - **Redistribution** works on what is selected in the RIB. For example, `redistribute ospf`
@@ -62,9 +84,29 @@ The comparison stops at the first step that differs:
 5. Lowest origin: IGP, then EGP, then incomplete.
 6. Lowest MED, compared only between paths from the same neighboring AS.
 7. eBGP over iBGP. Paths imported into a VRF from VPN/EVPN routes count as iBGP.
-8. Lowest router ID, then lowest peer address.
+8. Lowest IGP metric to the next hop (the nearest exit). A next hop on a connected
+   network has metric 0.
+9. Lowest router ID, then lowest peer address.
 
 The winner goes into the RIB with distance 20 (eBGP) or 200 (iBGP).
+
+**Next hop tracking.** An IPv4 or IPv6 unicast path learned from a neighbor takes part
+in this comparison only while its next hop is reachable, by the rule the RIB uses
+(above): through a connected, static or IGP route, the default route included, but
+never through a BGP route. A path with an unreachable next hop stays in the table,
+shown without `*` in `show bgp ipv4 unicast` and as `(inaccessible)` in the prefix
+detail. It is not installed and not advertised, and another path for the prefix is used.
+
+- The speaker follows the RIB: when the route to a next hop appears, goes away or
+  changes its metric, the prefixes behind that next hop are selected again. The log
+  says `next hop changed`.
+- Equal-cost multipath (`maximum-paths`) takes only paths with the same IGP metric as
+  the best one.
+- This is always on, as on IOS. An iBGP neighbor's routes are unusable until an IGP or
+  static route reaches their next hops: run `next-hop-self` on the border routers or
+  carry the border subnets in the IGP.
+- Not checked: locally originated routes, and the VPN, EVPN, FlowSpec and RTC families,
+  which do not forward through this next hop lookup.
 
 ### Advertisement
 
@@ -75,6 +117,31 @@ The winner goes into the RIB with distance 20 (eBGP) or 200 (iBGP).
   the router id); a route that carries our router id or cluster id is dropped. Both
   attributes are removed toward eBGP. Routes are never sent back to the neighbor they came from, nor to an
   eBGP neighbor whose AS is already in the AS path.
+- **Malformed UPDATE messages (RFC 7606):** a bad path attribute does not reset the
+  session. One malformed route that travels through many networks would otherwise take
+  down every session it crosses, again each time it is re-sent.
+  - **Treat-as-withdraw:** the routes the message announces (the NLRI field and
+    MP_REACH_NLRI) are removed as if the neighbor had withdrawn them; the withdrawals in
+    the same message still apply. This is done for:
+    - a wrong length or value in ORIGIN, AS_PATH (also an unknown segment type or an
+      empty segment), NEXT_HOP, MULTI_EXIT_DISC, LOCAL_PREF, COMMUNITIES, EXTENDED
+      COMMUNITIES, LARGE_COMMUNITY (an empty community attribute counts), ORIGINATOR_ID
+      and CLUSTER_LIST;
+    - wrong Optional or Transitive flags on one of those attributes or on
+      ATOMIC_AGGREGATE or AGGREGATOR;
+    - a missing ORIGIN or AS_PATH, or a missing NEXT_HOP when the NLRI field has routes;
+    - an attribute that is longer than the path attributes field.
+  - **Attribute discard:** a malformed ATOMIC_AGGREGATE or AGGREGATOR is dropped and the
+    route is used without it. When an attribute appears twice, the first one counts.
+  - **From an eBGP neighbor**, LOCAL_PREF, ORIGINATOR_ID and CLUSTER_LIST are ignored,
+    well-formed or not. Confederation peers count as internal here.
+  - **Still a session reset** (NOTIFICATION, UPDATE Message Error): a message whose
+    lengths do not add up, an NLRI field or MP_REACH_NLRI / MP_UNREACH_NLRI that cannot
+    be parsed, either of those two attributes appearing twice, and an unrecognized
+    well-known attribute. Nothing can be withdrawn when the routes cannot be read.
+  - A withdrawn route stays out until the neighbor sends it again well-formed. If the
+    neighbor keeps sending the bad attribute, that prefix is missing: see
+    [operations](operations.md#failure-handling) for how to notice.
 - **Unknown and tunnel attributes:**
   - Unknown optional transitive attributes are passed on with the Partial bit set.
     Unknown non-transitive ones are dropped.
@@ -144,7 +211,11 @@ sourced multicast route in the lab, so that direction is covered by unit tests o
   prefix and creates a passive dynamic neighbor from the group (`bgp listen limit N`).
 - A session that fails before it is established (refused, or closed during OPEN) is
   retried at the `bgp connect-retry` interval; only the loss of an established session is
-  retried at once.
+  retried at once. Unless it flaps: an established session that ends in an error (not a
+  Cease) within 60 s holds the neighbor idle, refusing incoming connections too, for 1 s,
+  doubling at each further flap up to 2 minutes (RFC 4271 peer oscillation damping).
+  Otherwise a peer whose UPDATEs are rejected, or that rejects ours, would reconnect and
+  fail many times a second.
 - **maximum-prefix N [warning-only] [restart MIN]:** exceeding the limit sends
   Cease/Maximum Prefixes (6/1), or only logs with `warning-only`. `restart` keeps the
   neighbor down for that many minutes.

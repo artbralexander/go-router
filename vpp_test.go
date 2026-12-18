@@ -338,6 +338,10 @@ func TestVPPPortModes(t *testing.T) {
 		{"interface eth2.10\n ip address 10.10.0.1/24\n", map[string]string{"eth2": "VLAN subinterface eth2.10"}},
 		{"interface eth1\n mpls ip\n", map[string]string{"eth1": "mpls forwarding backend linux"}},
 		{"mpls forwarding backend vpp\ninterface eth1\n mpls ip\n", map[string]string{}},
+		{"mpls forwarding backend vpp\nmpls ldp router-id 10.255.0.1\ninterface eth1\n ip address 10.0.1.1/24\n mpls ip\ninterface eth3.20\n xconnect 10.255.0.2 1000 encapsulation mpls\n",
+			map[string]string{"eth1": "L2VPN pseudowire core (decapsulation in the kernel)", "eth3": "L2VPN attachment circuit"}},
+		{"mpls forwarding backend vpp\nmpls ldp router-id 10.255.0.1\ninterface eth1\n ip address 10.0.1.1/24\n mpls ip\ninterface eth2\n xconnect 10.255.0.2 1000 encapsulation mpls\n",
+			map[string]string{"eth1": "L2VPN pseudowire core (decapsulation in the kernel)", "eth2": "L2VPN attachment circuit"}},
 		{"interface eth3\n ip address 10.3.0.1/24\n ip router isis\nrouter isis\n net 49.0001.0000.0000.0001.00\n", map[string]string{}}, // IS-IS frames are punted (lcp_osi_proto_enable)
 	} {
 		c := vppCfg(t, base+tc.extra)

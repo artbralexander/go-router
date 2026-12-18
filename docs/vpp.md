@@ -36,7 +36,7 @@ kernel.
 Use it to forward more packets per second than the kernel can on the same hardware, on
 NICs that DPDK supports. Every feature works with it, but some run at the kernel's speed:
 the firewall and NAT put every port in kernel mode, and PPPoE, VLAN subinterfaces,
-bridges and PIM put their port in kernel mode ([parity](#parity-with-the-kernel-dataplane)).
+bridges, PIM and L2VPN pseudowires put their port in kernel mode ([parity](#parity-with-the-kernel-dataplane)).
 A home router behind NAT therefore gains nothing. Leave it off when the kernel is fast
 enough: it adds a second dataplane to run and debug.
 
@@ -229,6 +229,8 @@ without VPP, and forwards it.
 | PPPoE (client or server) | its interface | see [PPPoE](#pppoe) |
 | BGP FlowSpec filtering (`flowspec interface`) | all | the filter is a tc classifier |
 | `mpls ip` with a backend other than `vpp` | that port | the label table it uses is not VPP's |
+| L2VPN: an `xconnect` or a `bridge-domain` member, when an xconnect or VFI is configured | the attachment circuit's port (the parent of `PORT.N`) | pseudowires are eBPF programs on the kernel's devices ([l2vpn.md](l2vpn.md)) |
+| L2VPN with an xconnect or VFI | every `mpls ip` port | the pseudowire decapsulation runs on the kernel's core interfaces; VPP would drop the pseudowire labels it does not know |
 
 `show dataplane` names each port's forwarding mode and reason. Everything else runs on
 VPP-forwarded ports. For the router's own traffic, bgprouter asks VPP at every start to

@@ -25,6 +25,7 @@ vrf definition transit
 EOF
 cat >/tmp/server.conf <<'EOF'
 router-id 192.0.2.1
+api socket /run/bgprouter-isp/api.sock
 EOF
 cat /tmp/common >>/tmp/server.conf
 cat >>/tmp/server.conf <<'EOF'
@@ -78,7 +79,7 @@ sleep 6
 ip route show vrf transit | grep 'default via 192.0.2.1'
 test -z "$(ip route show default)"
 udhcpc6 -i wan -f -n -q -t 4 -T 2 -s /bin/true
-isp bgprouter cli -c 'show ipv6 dhcp binding' | grep '2001:db8:1::100'
+isp bgprouter cli -a /run/bgprouter-isp/api.sock -c 'show ipv6 dhcp binding' | grep '2001:db8:1::100'
 ping -I blue -c2 -W2 10.0.0.1
 ping -6 -I blue -c2 -W2 2001:db8::1
 kill -TERM "$pid"

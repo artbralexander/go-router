@@ -50,9 +50,16 @@ type BGP struct {
 	redist    map[netip.Prefix]Route
 	// onEVPN is called (with mu held) whenever the best path of an EVPN route changes.
 	onEVPN func(n nlri, best *bgpPath)
+	// onVPLS is called (with mu held) whenever the best path of a VPLS route changes.
+	onVPLS func(n nlri, best *bgpPath)
 	// pol is the compiled routing policy (route-maps, prefix-lists, community lists).
 	pol   *routePolicy
 	netRM map[netip.Prefix]string
+	// Next hop tracking (bgp_nexthop.go): nhTrack turns it on, nh is what the main
+	// RIB last said about each next hop a path resolves through.
+	nhTrack bool
+	nh      map[netip.Addr]nhState
+	nhKept  int // size of nh after unused next hops were last dropped
 
 	// VRF instances: vrf names the VRF device sessions are bound to; they do
 	// not listen themselves (the default instance hands connections over).
@@ -87,6 +94,7 @@ func newBGP(cfg *BGPConfig, routerID netip.Addr, mrib *MainRIB) (*BGP, error) {
 		redist:     map[netip.Prefix]Route{},
 		redistKick: make(chan struct{}, 1),
 		netRM:      map[netip.Prefix]string{},
+		nhTrack:    mrib != nil,
 	}
 	for _, n := range cfg.Neighbors {
 		p, err := b.buildPeer(cfg.effective(n))
@@ -204,6 +212,7 @@ func (b *BGP) Run(ctx context.Context) error {
 			b.startPeer(ctx, p)
 		}
 		go b.redistLoop(ctx)
+		go b.nextHopLoop(ctx)
 		<-ctx.Done()
 		return nil
 	}
@@ -235,6 +244,7 @@ func (b *BGP) Run(ctx context.Context) error {
 	b.ln = ln
 	b.pmu.Unlock()
 	go b.redistLoop(ctx)
+	go b.nextHopLoop(ctx)
 	for {
 		conn, err := ln.Accept()
 		if err != nil {
@@ -258,7 +268,11 @@ func (b *BGP) Run(ctx context.Context) error {
 			continue
 		}
 		if p.quiet() {
-			b.log.Info("rejecting connection: neighbor shut down", "addr", ra)
+			why := "neighbor shut down"
+			if !p.cfg.Shutdown {
+				why = "neighbor held off (flapping or maximum-prefix)"
+			}
+			b.log.Info("rejecting connection: "+why, "addr", ra)
 			conn.Close()
 			continue
 		}
@@ -402,10 +416,13 @@ type Peer struct {
 	upSince    time.Time
 	dynamic    string // listen range this neighbor was created from
 	quietUntil time.Time
+	flaps      int // consecutive short-lived sessions, for oscillation damping
 	lastError  string
 	removed    atomic.Bool // de-configured: keep nothing of it
 	msgIn      atomic.Uint64
 	msgOut     atomic.Uint64
+	malformed  atomic.Uint64      // UPDATEs whose routes were treated as withdrawn (RFC 7606)
+	discarded  atomic.Uint64      // malformed attributes dropped from UPDATEs that were kept
 	cancel     context.CancelFunc // automatic mesh peers: stops run
 	learnedAS  atomic.Uint32      // the AS of a "remote-as external" neighbor, from its OPEN
 }
@@ -602,6 +619,58 @@ func (p *Peer) run(ctx context.Context) {
 	}
 }
 
+// Peer oscillation damping (RFC 4271 section 8.1.1, DampPeerOscillations). A
+// session that ends in an error before it has been up for flapStable is a flap:
+// the peer is then held idle, connections refused both ways, for flapIdleBase,
+// doubled at each further flap up to flapIdleMax. Without it a peer that resets
+// the session on every UPDATE (or whose UPDATEs we reject) reconnects at once and
+// flaps many times a second.
+var (
+	flapStable   = 60 * time.Second
+	flapIdleBase = time.Second
+	flapIdleMax  = 2 * time.Minute
+)
+
+// dampOscillation records how an established session ended and returns how long
+// the peer is held idle (0: reconnect now).
+func (p *Peer) dampOscillation(err error) time.Duration {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if err == nil || time.Since(p.upSince) >= flapStable || isCease(err) {
+		p.flaps = 0
+		return 0
+	}
+	p.flaps++
+	d := flapIdleBase << min(p.flaps-1, 10)
+	if d > flapIdleMax || d <= 0 {
+		d = flapIdleMax
+	}
+	if until := time.Now().Add(d); until.After(p.quietUntil) {
+		p.quietUntil = until
+	}
+	return d
+}
+
+func (p *Peer) flapCount() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.flaps
+}
+
+// isCease reports a Cease NOTIFICATION, sent or received: an administrative end
+// (shutdown, reset, configuration change), not a flap.
+func isCease(err error) bool {
+	var sent *notifyError
+	var got *receivedNotification
+	switch {
+	case errors.As(err, &sent):
+		return sent.Code == 6
+	case errors.As(err, &got):
+		return got.n.Code == 6
+	}
+	return false
+}
+
 // holdOff keeps the peer from reconnecting for d (maximum-prefix restart).
 func (p *Peer) holdOff(d time.Duration) {
 	p.mu.Lock()
@@ -706,6 +775,10 @@ func (p *Peer) handleConn(conn net.Conn, outbound bool) {
 	if !wasEst {
 		return
 	}
+	if d := p.dampOscillation(err); d > 0 {
+		p.bgp.log.Warn("session flapping, holding off", "peer", p.addr, "for", d, "flaps", p.flapCount())
+		return
+	}
 	select {
 	case p.kick <- struct{}{}:
 	default:
@@ -775,9 +848,12 @@ type session struct {
 	done      chan struct{}
 	closeOnce sync.Once
 
-	nrecv  int               // paths received from the peer, for maximum-prefix; guarded by BGP.mu
-	maxHit bool              // maximum-prefix already tripped
-	adjOut map[nlri]struct{} // guarded by BGP.mu
+	nrecv  int  // paths received from the peer, for maximum-prefix; guarded by BGP.mu
+	maxHit bool // maximum-prefix already tripped
+	// malformedLog is when a malformed UPDATE of this session was last logged: a peer
+	// that keeps sending one must not fill the log. Guarded by BGP.mu.
+	malformedLog time.Time
+	adjOut       map[nlri]struct{} // guarded by BGP.mu
 	// ADD-PATH (RFC 7911): families where we receive / send path identifiers, and
 	// the identifiers advertised per prefix. Guarded by BGP.mu.
 	addRX, addTX map[afiSafi]bool
@@ -1014,7 +1090,8 @@ func (s *session) run() error {
 		switch typ {
 		case bgpKeepalive:
 		case bgpUpdate:
-			u, err := decodeUpdateAP(body, s.as4, func(f afiSafi) bool { return s.addRX[f] })
+			u, err := decodeUpdateOpts(body, updateOpts{as4: s.as4, addPath: func(f afiSafi) bool { return s.addRX[f] },
+				external: !s.peer.ibgp && !s.peer.confed})
 			if err != nil {
 				return s.fail(err)
 			}

@@ -95,6 +95,10 @@ type iosB struct {
 	vrfDefined map[string]bool
 
 	wgPeer int // current "wireguard peer" index
+
+	pwClass string // current "pseudowire-class"
+	l2vfi   string // current "l2vpn vfi context"
+	bdomain int    // current "bridge-domain"
 }
 
 func (n *cliNode) set(f func(b *iosB, t []string) error) *cliNode { n.apply = f; return n }
@@ -602,8 +606,10 @@ func buildIOSGrammar() map[string]*cliNode {
 			return nil
 		}),
 		kw("api", "Local management API",
-			kw("listen", "Listen address",
-				param("WORD", "address:port").set(func(b *iosB, t []string) error { b.c.API = t[2]; return nil }))),
+			kw("socket", "Unix socket the CLI connects to",
+				param("WORD", "Absolute path, default "+defaultAPISocket).set(func(b *iosB, t []string) error { b.c.API = t[2]; return nil })),
+			kw("listen", "Obsolete: the API has no TCP listener, the address is ignored",
+				param("WORD", "address:port").set(func(b *iosB, t []string) error { return nil }))),
 		kw("username", "Establish user name authentication (web UI; SSH with the ssh keyword)",
 			param("WORD", "User name",
 				kw("ssh", "SSH login for this user (the shell is the router CLI)",
@@ -758,7 +764,7 @@ func buildIOSGrammar() map[string]*cliNode {
 		kw("interface", "Select an interface to configure",
 			newIfaceParam("Interface name (or an address to select the interface owning it)").enter(modeIf).set(func(b *iosB, t []string) error {
 				b.iface = t[1]
-				if loopbackRE.MatchString(b.iface) {
+				if loopbackRE.MatchString(b.iface) || strings.HasPrefix(b.iface, "pw-ether") {
 					b.ifConf(b.iface) // the block alone creates the interface
 				}
 				return nil
@@ -1506,7 +1512,8 @@ func buildIOSGrammar() map[string]*cliNode {
 				kw("flowspec", "Flow Specification").enter(modeBGPAF).set(af("ipv4-flowspec")), kw("multicast", "Address Family modifier").enter(modeBGPAF).set(af("ipv4-multicast")), afVRF("ipv4")).enter(modeBGPAF).set(af("ipv4")),
 			kw("ipv6", "Address family", kw("unicast", "Address Family modifier").enter(modeBGPAF).set(af("ipv6")),
 				kw("flowspec", "Flow Specification").enter(modeBGPAF).set(af("ipv6-flowspec")), kw("multicast", "Address Family modifier").enter(modeBGPAF).set(af("ipv6-multicast")), afVRF("ipv6")).enter(modeBGPAF).set(af("ipv6")),
-			kw("l2vpn", "Address family", kw("evpn", "Address Family modifier").enter(modeBGPAF).set(af("evpn"))),
+			kw("l2vpn", "Address family", kw("evpn", "Address Family modifier").enter(modeBGPAF).set(af("evpn")),
+				kw("vpls", "Virtual Private LAN Service (BGP auto-discovery and signalling)").enter(modeBGPAF).set(af("vpls"))),
 			kw("rtfilter", "Route Target membership", kw("unicast", "Address Family modifier").enter(modeBGPAF).set(af("rtfilter"))).enter(modeBGPAF).set(af("rtfilter")),
 			kw("vpnv4", "Address family", kw("unicast", "Address Family modifier").enter(modeBGPAF).set(af("ipv4-vpn"))).enter(modeBGPAF).set(af("ipv4-vpn")),
 			kw("vpnv6", "Address family", kw("unicast", "Address Family modifier").enter(modeBGPAF).set(af("ipv6-vpn"))).enter(modeBGPAF).set(af("ipv6-vpn")),
@@ -2023,6 +2030,7 @@ func buildIOSGrammar() map[string]*cliNode {
 	g[modeVLAN] = l2VLANMode()
 	addWGMeshGrammar(g)
 	addVPPGrammar(g)
+	addL2VPNGrammar(g)
 	return g
 }
 
@@ -2400,8 +2408,8 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 	if c.InstallRoutes != nil && !*c.InstallRoutes {
 		w(0, "no fib-install")
 	}
-	if c.API != "" && c.API != "127.0.0.1:8179" {
-		w(0, "api listen %s", c.API)
+	if c.API != "" && c.API != defaultAPISocket {
+		w(0, "api socket %s", c.API)
 	}
 	if c.Web != nil {
 		w(0, "ip http server %s", c.Web.Listen)
@@ -2769,7 +2777,12 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 		}
 	}
 	renderVPP(w, sep, c.VPP)
+	xcIfs, xcLines := l2vpnInterfaceLines(c.L2VPN)
+	for i := range xcIfs {
+		add(xcIfs[i], xcLines[i])
+	}
 	renderMPLS(w, sep, c.MPLS)
+	renderL2VPN(w, sep, c.L2VPN)
 	renderVRFDefs(w, sep, c.VRFs)
 	renderWGMesh(w, sep, c.WGMesh)
 	for _, l := range c.MDNSLists {
@@ -2889,7 +2902,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 			}
 			renderNeighbor(w, n)
 		}
-		for _, fam := range []string{"ipv4", "ipv6", "ipv4-multicast", "ipv6-multicast", "ipv4-vpn", "ipv6-vpn", "rtfilter", "ipv4-flowspec", "ipv6-flowspec", "evpn"} {
+		for _, fam := range []string{"ipv4", "ipv6", "ipv4-multicast", "ipv6-multicast", "ipv4-vpn", "ipv6-vpn", "rtfilter", "ipv4-flowspec", "ipv6-flowspec", "evpn", "vpls"} {
 			var lines []string
 			meshLines := func(name string, n NeighborConfig) {
 				if mode := n.SendLabel[fam]; mode != "" {
@@ -2971,7 +2984,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 				continue
 			}
 			w(1, "!")
-			w(1, "address-family %s", map[string]string{"ipv4": "ipv4 unicast", "ipv6": "ipv6 unicast", "ipv4-multicast": "ipv4 multicast", "ipv6-multicast": "ipv6 multicast", "evpn": "l2vpn evpn",
+			w(1, "address-family %s", map[string]string{"ipv4": "ipv4 unicast", "ipv6": "ipv6 unicast", "ipv4-multicast": "ipv4 multicast", "ipv6-multicast": "ipv6 multicast", "evpn": "l2vpn evpn", "vpls": "l2vpn vpls",
 				"ipv4-flowspec": "ipv4 flowspec", "ipv6-flowspec": "ipv6 flowspec", "rtfilter": "rtfilter unicast", "ipv4-vpn": "vpnv4 unicast", "ipv6-vpn": "vpnv6 unicast"}[fam])
 			for _, l := range lines {
 				w(2, "%s", l)

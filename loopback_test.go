@@ -98,6 +98,29 @@ func TestVRFDevicesHidden(t *testing.T) {
 	}
 }
 
+// The L2VPN dataplane's veth pairs and bridges are internal: never listed, so
+// never written into the configuration as interfaces.
+func TestL2VPNDevicesHidden(t *testing.T) {
+	e := newE2ERig(t, "router-id 1.1.1.1\n")
+	e.r.inventory = func() ([]ifaceView, error) {
+		return []ifaceView{{Name: "eth0", Physical: true}, {Name: "l2pw0i"}, {Name: "l2pw0o"}, {Name: "l2pw12i"}, {Name: "l2bd200"}, {Name: "l2pwx"}, {Name: "ac-ce1"}}, nil
+	}
+	views, err := e.r.interfaceViews()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, v := range views {
+		names = append(names, v.Name)
+	}
+	if !slices.Equal(names, []string{"eth0", "l2pwx", "ac-ce1"}) {
+		t.Fatalf("listed %q", names)
+	}
+	if run := e.r.runningIOS(); strings.Contains(run, "l2pw0") || strings.Contains(run, "l2bd") {
+		t.Fatalf("internal device in the configuration:\n%s", run)
+	}
+}
+
 func TestCLILoopbackInVRF(t *testing.T) {
 	e := newE2ERig(t, "router-id 1.1.1.1\nvrf definition red\n")
 	e.r.inventory = func() ([]ifaceView, error) {

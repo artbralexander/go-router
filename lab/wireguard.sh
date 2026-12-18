@@ -19,10 +19,11 @@ ip -n peer addr add 198.51.100.1/24 dev lan
 
 mkdir /tmp/a /tmp/b
 echo 'router-id 192.0.2.1' >/tmp/a/router.conf
-echo 'router-id 192.0.2.2' >/tmp/b/router.conf
+# two daemons on one filesystem: the second has its own API socket
+printf 'router-id 192.0.2.2\napi socket /run/bgprouter-b/api.sock\n' >/tmp/b/router.conf
 
 a() { bgprouter cli "$@"; }
-b() { ip netns exec peer bgprouter cli "$@"; }
+b() { ip netns exec peer bgprouter cli -a /run/bgprouter-b/api.sock "$@"; }
 start_a() { bgprouter -config /tmp/a/router.conf >/tmp/a/log 2>&1 & pid_a=$!; }
 start_b() { ip netns exec peer bgprouter -config /tmp/b/router.conf >/tmp/b/log 2>&1 & pid_b=$!; }
 fail() {

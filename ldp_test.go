@@ -74,7 +74,7 @@ func TestLDPParseErrors(t *testing.T) {
 		t.Error("a /33 FEC parsed")
 	}
 	// elements we do not know end the list without an error
-	if f, err := ldpParseFEC([]byte{ldpFECPrefix, 0, 1, 32, 1, 2, 3, 4, 0x80, 9, 9}); err != nil || len(f) != 1 {
+	if f, err := ldpParseFEC([]byte{ldpFECPrefix, 0, 1, 32, 1, 2, 3, 4, 0x83, 9, 9}); err != nil || len(f) != 1 {
 		t.Errorf("unknown element: %v %v", f, err)
 	}
 }

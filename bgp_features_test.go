@@ -4,6 +4,7 @@ import (
 	"net/netip"
 	"slices"
 	"testing"
+	"time"
 )
 
 func asPath(a *pathAttrs) []uint32 {
@@ -398,5 +399,34 @@ func TestBGPDefaultOriginate(t *testing.T) {
 		if got != tc.want {
 			t.Errorf("%s: advertised=%v, want %v", tc.name, got, tc.want)
 		}
+	}
+}
+
+// A session that ends in an error soon after it came up is a flap: the peer is
+// held idle, longer at each flap; a Cease or a session that stayed up resets it.
+func TestBGPPeerOscillationDamping(t *testing.T) {
+	p := &Peer{}
+	p.upSince = time.Now()
+	for i, want := range []time.Duration{time.Second, 2 * time.Second, 4 * time.Second} {
+		if d := p.dampOscillation(notif(3, 9)); d != want {
+			t.Fatalf("flap %d: hold %v, want %v", i+1, d, want)
+		}
+		if !p.quiet() {
+			t.Fatalf("flap %d: not quiet", i+1)
+		}
+	}
+	for i := 0; i < 20; i++ {
+		p.dampOscillation(&receivedNotification{n: notif(3, 1)})
+	}
+	if d := p.dampOscillation(notif(4, 0)); d != flapIdleMax {
+		t.Errorf("capped hold %v", d)
+	}
+	if d := p.dampOscillation(notif(6, 4)); d != 0 || p.flaps != 0 {
+		t.Errorf("cease: hold %v flaps %d", d, p.flaps)
+	}
+	p.dampOscillation(notif(3, 9))
+	p.upSince = time.Now().Add(-2 * flapStable)
+	if d := p.dampOscillation(notif(3, 9)); d != 0 || p.flaps != 0 {
+		t.Errorf("after a stable session: hold %v flaps %d", d, p.flaps)
 	}
 }

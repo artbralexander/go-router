@@ -22,7 +22,8 @@ type Config struct {
 	// of applying each line. It does not change how the router runs.
 	CommitMode    bool         `json:"commit_mode,omitempty"`
 	RouterID      string       `json:"router_id"`
-	API           string       `json:"api"`
+	API           string       `json:"api"` // path of the local API socket
+	apiWasTCP     string       // the HOST:PORT an older configuration asked for
 	InstallRoutes *bool        `json:"install_routes"`
 	BGP           *BGPConfig   `json:"bgp"`
 	OSPF          *OSPFConfig  `json:"ospf"`
@@ -46,6 +47,7 @@ type Config struct {
 	SSH          *SSHConfig      `json:"ssh,omitempty"`
 	PPPoE        []PPPoEConfig   `json:"pppoe,omitempty"`
 	L2           *L2Config       `json:"l2,omitempty"`
+	L2VPN        *L2VPNConfig    `json:"l2vpn,omitempty"`
 	Interfaces   []InterfaceConf `json:"interfaces,omitempty"`
 	Policy       *PolicyConfig   `json:"policy,omitempty"`
 	VRFs         []VRFConfig     `json:"vrfs,omitempty"`
@@ -429,8 +431,16 @@ func parseConfig(data []byte) (*Config, error) {
 			}
 		}
 	}
+	if _, _, err := net.SplitHostPort(c.API); err == nil && !isSocketPath(c.API) {
+		// HOST:PORT from before the API moved to a socket: start anyway, on the default
+		// socket, so that an upgraded router keeps its CLI. run() warns.
+		c.apiWasTCP, c.API = c.API, ""
+	}
 	if c.API == "" {
-		c.API = "127.0.0.1:8179"
+		c.API = defaultAPISocket
+	}
+	if err := validAPISocket(c.API); err != nil {
+		return nil, err
 	}
 	if c.InstallRoutes == nil {
 		t := true
@@ -528,6 +538,9 @@ func parseConfig(data []byte) (*Config, error) {
 	if err := c.validateWGMesh(); err != nil {
 		return nil, err
 	}
+	if err := c.validateL2VPN(); err != nil {
+		return nil, err
+	}
 	if err := c.validateMTU(); err != nil {
 		return nil, err
 	}
@@ -557,6 +570,9 @@ func (c *Config) validateServices() error {
 		return err
 	}
 	if err := validateWireGuard(c); err != nil {
+		return err
+	}
+	if err := c.validatePWEthers(); err != nil {
 		return err
 	}
 	if err := c.validateLoopbacks(); err != nil {

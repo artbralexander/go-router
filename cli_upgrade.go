@@ -14,14 +14,15 @@ import (
 
 // systemPost runs a system command and prints its progress.
 func (c *cliCtx) systemPost(path string, q url.Values) error {
-	req, err := http.NewRequest(http.MethodPost, "http://"+c.api+path+"?"+q.Encode(), nil)
+	cl, base := apiClient(c.api, 0) // downloads and installs take as long as they take
+	req, err := http.NewRequest(http.MethodPost, base+path+"?"+q.Encode(), nil)
 	if err != nil {
 		return err
 	}
 	req.Header.Set("X-Requested-With", "bgprouter")
-	resp, err := (&http.Client{}).Do(req) // downloads and installs take as long as they take
+	resp, err := cl.Do(req)
 	if err != nil {
-		return fmt.Errorf("cannot reach router daemon at %s", c.api)
+		return apiUnreachable(c.api, err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {

@@ -135,7 +135,7 @@ func TestWebConfigRedactionAndSave(t *testing.T) {
 		t.Fatalf("config file mode %v is readable by others", fi.Mode())
 	}
 	// only what a running router cannot change asks for a restart
-	saved.API = "127.0.0.1:8180"
+	saved.API = "/run/bgprouter/other.sock"
 	nb, _ = json.Marshal(saved)
 	if code, body := webReq(t, "POST", srv.URL+"/api/config", string(nb), true, true); code != 200 || !strings.Contains(body, `"reloading":true`) {
 		t.Fatalf("api address change: %d %s", code, body)

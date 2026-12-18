@@ -123,17 +123,17 @@ func TestBGPUpdate2ByteAS(t *testing.T) {
 }
 
 func TestBGPUpdateMissingMandatory(t *testing.T) {
-	// NLRI with ORIGIN only: must report missing well-known attribute (3/3)
+	// NLRI with ORIGIN only: a missing well-known attribute. RFC 7606 section 3.d: the
+	// routes are treated as withdrawn and the session is kept (RFC 4271 reset it, 3/3).
 	var attrs []byte
 	attrs = appendAttr(attrs, flagTransitive, attrOrigin, []byte{0})
 	b := binary.BigEndian.AppendUint16(nil, 0)
 	b = binary.BigEndian.AppendUint16(b, uint16(len(attrs)))
 	b = append(b, attrs...)
 	b = appendPrefix(b, pfx("10.0.0.0/8"))
-	_, err := decodeUpdate(b, true)
-	ne, ok := err.(*notifyError)
-	if !ok || ne.Code != 3 || ne.Subcode != 3 || ne.Data[0] != attrASPath {
-		t.Fatalf("got %v", err)
+	u, err := decodeUpdate(b, true)
+	if err != nil || u.Malformed != "AS_PATH is missing" || len(u.NLRI) != 1 {
+		t.Fatalf("got %v, %+v", err, u)
 	}
 }
 

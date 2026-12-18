@@ -1,7 +1,7 @@
 # CLI and API reference
 
 Every `show` command the router has, and every HTTP endpoint behind them. The CLI is a client of the
-daemon's HTTP API on `127.0.0.1:8179`, so each command below is one or more of the endpoints at the end.
+daemon's HTTP API on the Unix socket `/run/bgprouter/api.sock`, so each command below is one or more of the endpoints at the end.
 This file is checked by a test (`TestOperatorReferenceCoversCommands`): a new `show` command or endpoint
 that is not listed here fails the build.
 
@@ -224,6 +224,8 @@ from the `linux` shell:
 | `show bgp ipv6 vpn neighbors X:X::X advertised-routes` | Routes advertised to the neighbor (after outbound policy) |
 | `show bgp l2vpn evpn` | Ethernet VPN |
 | `show bgp l2vpn evpn summary` | Summary of BGP neighbor status |
+| `show bgp l2vpn vpls` | VPLS routes: auto-discovery (`RD ... PE ...`) and label blocks (`RD ... VE N offset M`) with their label range (`base-last`), next hop and extended communities |
+| `show bgp l2vpn vpls summary` | Neighbors with the `l2vpn vpls` family |
 | `show bgp community-list` | List community-list |
 | `show bgp community-list WORD` | List name |
 | `show bgp large-community-list` | List large-community list |
@@ -283,6 +285,25 @@ from the `linux` shell:
 | `show evpn vni` | VNI information |
 | `show evpn mac` | MAC addresses |
 | `show evpn mac vni all` | All VNIs |
+
+## L2VPN
+
+Pseudowires and VPLS ([l2vpn.md](l2vpn.md)). All of these read `/api/l2vpn`; without
+any L2VPN configuration they print `% L2VPN is not configured`.
+
+| Command | Shows |
+|---|---|
+| `show l2vpn` | Router ID, pseudowires up and down per kind (`xconnect`, `vfi`), counts of VFIs, bridge domains and VPLS routes, and dataplane errors |
+| `show l2vpn atom vc` | One line per pseudowire: local interface (or `VFI NAME`), circuit type, peer, VC ID (and remote VE), UP/DOWN |
+| `show l2vpn atom vc detail` | Per pseudowire: device, bridge domain, peer and VC ID, down reason, imposed label stack, out interface, next hop, last change, signalling and FEC, PW status (local/remote, Status TLV support), local and remote labels, MTU and PW type at both ends, control word, the peer's description and VCCV, packet/byte/drop counters |
+| `show mpls l2transport vc` | Same as `show l2vpn atom vc` |
+| `show mpls l2transport vc detail` | Same as `show l2vpn atom vc detail` |
+| `show l2vpn vfi` | Per VFI: VPN ID, signalling (manual LDP, BGP-AD with LDP, BGP), bridge domain, RD, route targets, VPLS ID or VE ID, VE range and label blocks; its pseudowires with peer, remote VE, labels, state and down reason |
+| `show l2vpn vfi name WORD` | One VFI |
+| `show l2vpn mac` | MAC addresses learned in every bridge domain: port (an interface, or `pw PEER`), VLAN, age; `(local)` for the router's own |
+| `show bridge-domain` | Per bridge domain: Linux device, MAC ageing, MAC withdrawal, attachment circuits up/down, the VFI and its pseudowires |
+| `show bridge-domain <1-16384>` | One bridge domain |
+| `show bridge-domain <1-16384> mac` | The MAC addresses of one bridge domain |
 
 ## MPLS and LDP
 
@@ -382,7 +403,7 @@ configuration mode:
 
 ## HTTP API
 
-All endpoints are on `127.0.0.1:8179`. `GET` returns JSON. Use `?vrf=NAME` for routing and BGP queries. DHCP, WAN and PPPoE status span the router. A `POST`
+All endpoints are on the Unix socket `/run/bgprouter/api.sock` (`bgprouter api PATH`, see [operations](operations.md#http-api)). `GET` returns JSON. Use `?vrf=NAME` for routing and BGP queries. DHCP, WAN and PPPoE status span the router. A `POST`
 needs the header `X-Requested-With: bgprouter`.
 
 | Endpoint | Returns |
@@ -393,14 +414,14 @@ needs the header `X-Requested-With: bgprouter`.
 | `/api/l2` | VLANs, bridge ports, MAC table, port-channels, spanning tree |
 | `/api/lldp` | LLDP neighbors |
 | `/api/routes` | Routing table (all protocols) |
-| `/api/rib` | The RIB with candidates per protocol |
+| `/api/rib` | The RIB with candidates per protocol. `unresolved` marks a candidate that cannot be selected because its next hop is unreachable. |
 | `/api/wireguard` | WireGuard interfaces and the kernel's state of their peers |
 | `/api/wireguard/keys` | Stored keys without their secrets. `POST ?name=N&kind=wireguard\|preshared` generates (empty body) or imports (base64 body) and `DELETE ?name=N` removes; both only from the router itself |
 | `/api/firewall/acceleration` | Firewall acceleration state, as `show firewall acceleration`; `?disasm=1` adds the XDP disassembly |
 | `/api/firewall/acceleration/flows` | Connections in the flowtable, read from conntrack |
 | `/api/vrfs` | VRFs and their routes |
-| `/api/bgp/neighbors` | BGP neighbors and session state |
-| `/api/bgp/rib` | BGP RIB (Loc-RIB) |
+| `/api/bgp/neighbors` | BGP neighbors and session state. `malformed_updates` and `discarded_attributes` count what RFC 7606 error handling did since the daemon started (left out while 0); `show bgp neighbors` prints them as `Malformed updates`. |
+| `/api/bgp/rib` | BGP RIB (Loc-RIB). `inaccessible` marks a path left out of best path selection because its next hop is unreachable; `igp_metric` is the metric of the route to the next hop. |
 | `/api/bgp/received` | Routes received from a neighbor (Adj-RIB-In) |
 | `/api/bgp/advertised` | Routes advertised to a neighbor (Adj-RIB-Out) |
 | `/api/bgp/dampened` | Dampened and flapping paths (404 when dampening is off) |
@@ -414,6 +435,7 @@ needs the header `X-Requested-With: bgprouter`.
 | `/api/dataplane` | The VPP dataplane: process, ports and `fib` (the VPP FIB status); `?show=fib` the FIB status alone (after the queued writes are done); `?show=WORD` one of VPP's show commands as `{"command", "output"}` (404 without `dataplane vpp`, 503 while VPP is not running) |
 | `/api/dataplane` | The VPP dataplane: process, ports and `fib` (the VPP FIB status); `?show=fib` the FIB status alone (after the queued writes are done); `?show=WORD` one of VPP's show commands as `{"command", "output"}` (404 without `dataplane vpp`, 503 while VPP is not running) |
 | `/api/evpn` | EVPN routes, VNIs and the MAC table |
+| `/api/l2vpn` | Pseudowires (labels, transport, negotiation, counters, down reason), VFIs with label blocks, bridge domains, VPLS routes and dataplane errors; `?macs=1` adds the learned MACs per bridge domain (404 when L2VPN is not configured) |
 | `/api/pim` | PIM neighbors, RPs and multicast routes (404 when PIM is off) |
 | `/api/dhcp/leases` | DHCPv4 leases |
 | `/api/dhcp6/leases` | DHCPv6 address leases |
@@ -423,7 +445,7 @@ needs the header `X-Requested-With: bgprouter`.
 | `/api/ra` | Router advertisement status, or 404 when unconfigured |
 | `/api/firewall` | Firewall, NAT and port-forward state |
 | `/api/nat64` | NAT64 per VRF: device, prefix, fast path, bindings and counters (an empty list when nothing translates) |
-| `/api/system/boot`, `/api/system/dir` | System slots and files, for `show boot` and `dir`. These and the `/api/system/...` actions below exist only on the local API listener and answer only the router itself |
+| `/api/system/boot`, `/api/system/dir` | System slots and files, for `show boot` and `dir`. These and the `/api/system/...` actions below exist only on the local API socket |
 | `/api/system/copy`, `/api/system/verify`, `/api/system/install`, `/api/system/boot-previous`, `/api/system/delete`, `/api/system/reload` | POST: the `copy`, `verify`, `install`, `install previous`, `delete` and `reload` commands; progress as text, a failure as a last line starting `%ERROR` |
 | `/api/ssh` | SSH server status |
 | `/api/wgmesh/status` | WireGuard mesh: the local advertisement and why it is idle |
@@ -432,7 +454,7 @@ needs the header `X-Requested-With: bgprouter`.
 | `/api/config` | `GET` the running configuration as JSON; `POST` a new one (validated, applied part by part, rolled back on failure; the answer lists the `changes`). `?plan=1` lists them without applying anything; `?save=0` applies without saving |
 | `/api/config/ios` | The running configuration as IOS text |
 | `/api/logs` | `?n=N`: the last N log lines |
-| `/metrics` | Prometheus text for the WireGuard mesh, only on the `metrics listen` address (not on 8179) |
+| `/metrics` | Prometheus text for the WireGuard mesh, only on the `metrics listen` address (not on the API socket) |
 
 When a BGP RPKI cache is configured, prefix detail includes the validation result on received unicast paths. The corresponding `/api/bgp/rib` field is `rpki` (valid, invalid or not-found). Rejected routes are absent from the accepted table.
 

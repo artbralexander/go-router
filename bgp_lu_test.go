@@ -134,7 +134,7 @@ func TestBGPLULive(t *testing.T) {
 		if !passive {
 			c.Networks = []string{"192.0.2.0/24", "2001:db8:123::/48"}
 		}
-		b, err := newBGP(c, ip(local), newMainRIB(nil))
+		b, err := newBGP(c, ip(local), loopRIB())
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -68,6 +68,8 @@ One failing part must not take the router down. There are three layers:
 | What goes wrong | What happens |
 |---|---|
 | A parser hits an internal error (a panic) on a packet from the network | The packet is dropped as malformed, which for BGP or LDP resets that one session. The log has `recovered from a panic` with a stack trace; `show processes` counts it. |
+| A BGP neighbor sends an UPDATE with a malformed attribute | The session stays up (RFC 7606, see [routing](routing.md)). The routes of that message are withdrawn, or only the attribute is dropped. The log has `malformed UPDATE: routes treated as withdrawn, session kept` with the reason, or `malformed attribute discarded, routes kept`, at most once a minute per session. `show bgp neighbors` counts both under `Malformed updates`. A prefix that is missing from one neighbor while that counter grows is being sent malformed: capture it with BMP or on the wire and report it to the neighbor. |
+| An interface goes down and up, loses an address, or is deleted and created again; or a route is deleted from the kernel by hand | Linux drops the routes through it. The `fib-monitor` component writes them again: `interface or address change: routes through it written again` in the log. See [routing](routing.md#rib-and-fib). |
 | A component cannot start or stops with an error (a port in use, an address or interface not there yet) | Only that component is retried, after 1 s and then twice as long each time, up to 1 minute. The log says `component failed, restarting it`. |
 | A service cannot be created at boot (DHCP, DHCPv6, RA, PIM, EVPN, PPPoE) | It stays off (`failed` in `show processes`) until the configuration is applied again. The rest runs. |
 | Anything else crashes the daemon | The VM image runs it under OpenRC `supervise-daemon`, which starts it again after 2 s. Under Docker, set a restart policy. |
@@ -103,12 +105,14 @@ The entrypoint is [lab/gorouter-start.sh](../lab/gorouter-start.sh). The contain
 ```sh
 bgprouter cli                         # interactive
 bgprouter cli -c "show ip route" -c "show bgp summary"     # script
-bgprouter cli -a 10.0.0.1:8179        # another daemon (or set BGPROUTER_API)
+bgprouter cli -a /run/r2/api.sock     # another daemon on this machine (or set BGPROUTER_API)
 bgprouter show routes|bgp|bgp-rib|ospf|isis                 # raw JSON
+bgprouter api /api/bgp/neighbors      # any endpoint, as it is answered
 ```
 
-The CLI is a client of the HTTP API. It works from any machine that can reach the API;
-by default the API listens on loopback only.
+The CLI is a client of the HTTP API, which it reaches through the daemon's Unix socket
+(see [HTTP API](#http-api)). It works on the router only, as root or as a member of the
+group `bgprouter`; from another machine, log in over SSH.
 
 ### Line editor
 
@@ -169,15 +173,43 @@ Security:
 ## HTTP API
 
 The main endpoints are in the [README](../README.md#http-api); every endpoint is listed in the
-[CLI and API reference](cli-reference.md#http-api). The API is meant
-for local tools; protect it with the listen address (default `127.0.0.1:8179`).
+[CLI and API reference](cli-reference.md#http-api). 
+
+The API is served on a Unix socket, `/run/bgprouter/api.sock` (`api socket PATH` moves
+it). There is no TCP listener for it: the only way to the API over the network is the
+web UI's listener, with its password.
+
+**The socket's file permissions are the access control.** Whoever can open it has the
+whole router: every `show`, the configuration with its secrets, and `configure`. It is
+created with mode `0660`, owner root, and the group `bgprouter` when that group exists,
+so it answers root and the members of that group and nobody else. The router creates the
+group and puts the SSH users of `username NAME ssh ...` in it, because their login shell
+is the CLI. To let another local account use the CLI, add it to the group
+(`addgroup NAME bgprouter`); do not loosen the mode.
+
+`bgprouter api` makes one request and prints the answer, and `curl` can use the socket
+too:
 
 ```sh
-curl -s localhost:8179/api/bgp/neighbors
-curl -s 'localhost:8179/api/rib?vrf=red'
-curl -s -X POST -H 'X-Requested-With: bgprouter' 'localhost:8179/api/bgp/clear?neighbor=10.91.1.3&mode=soft'
-curl -s -X POST -H 'X-Requested-With: bgprouter' --data-binary @new.conf localhost:8179/api/config
+bgprouter api /api/bgp/neighbors
+bgprouter api '/api/rib?vrf=red'
+bgprouter api -X POST '/api/bgp/clear?neighbor=10.91.1.3&mode=soft'
+bgprouter api -d @new.conf /api/config          # "-d -" reads standard input; a body means POST
+curl -s --unix-socket /run/bgprouter/api.sock http://router/api/bgp/neighbors
+curl -s --unix-socket /run/bgprouter/api.sock -X POST -H 'X-Requested-With: bgprouter' --data-binary @new.conf http://router/api/config
 ```
+
+`bgprouter api` exits 0 on success and 1, with the answer on standard error, when the
+daemon refuses the request. `-a SOCKET` or `BGPROUTER_API` names another daemon's socket.
+
+- **Several daemons on one machine** (network namespaces, tests) each need their own
+  `api socket`: namespaces separate TCP ports, not file names. A second daemon on the
+  same path refuses to start: `another daemon is serving it`.
+- **A socket left by a daemon that was killed** is replaced at the next start.
+- **Upgrading from a version with `api listen` or the JSON key `"api": "HOST:PORT"`:**
+  the address is ignored, the default socket is used, and the log warns once at start.
+  Scripts that used `curl localhost:8179/...` must change to one of the forms above; a
+  remote `bgprouter cli -a HOST:PORT` no longer works, use SSH to the router instead.
 
 A successful `POST /api/config` answers
 `{"ok":true,"reloading":false,"applied":"incremental","changes":[...]}`, where `changes`
@@ -393,10 +425,86 @@ VPP's FIB itself.
 - Lab: `bash lab/vpp/verify.sh` (in the worktree's private Docker daemon) builds an
   Ubuntu image with VPP 26.10 and FRR and runs the checks in [vpp.md](vpp.md#tests).
 
+## L2VPN: pseudowires and VPLS
+
+How it works: [l2vpn.md](l2vpn.md). Configuration:
+[configuration.md](configuration.md#l2vpn-pseudowires-and-vpls).
+
+- `show l2vpn` gives the counts of pseudowires up and down per kind, and the dataplane
+  errors. Start here.
+- `show l2vpn atom vc` (or `show mpls l2transport vc`) lists every pseudowire.
+  `... detail` shows a pseudowire's labels, imposed label stack, out interface, next hop,
+  what the peer signalled (MTU, PW type, status, VCCV, description), the control word,
+  the counters and, when it is down, the reason.
+- `show l2vpn vfi` shows each VFI's discovery and signalling, its label blocks and its
+  pseudowires with the reason they are down. `show bridge-domain` lists ports and their
+  state, and `show l2vpn mac` (or `show bridge-domain ID mac`) the learned MACs. A MAC
+  learned from a pseudowire is shown as `pw PEER`.
+- `show bgp l2vpn vpls` lists the auto-discovery routes (`RD ... PE ...`) and the label
+  blocks (`RD ... VE N offset M`, with their label range).
+- The manager computes everything again every few seconds and on every LDP, BGP or link
+  event, so a missed event costs at most one pass.
+
+Log lines (all start with `l2vpn:`):
+
+| Line | Level | Meaning |
+|---|---|---|
+| `l2vpn: pseudowire up` / `l2vpn: pseudowire down` | INFO | State change, with `pw`, `peer` and `reason` |
+| `l2vpn: MAC withdrawal received` | INFO | A peer asked us to flush MACs (`macs=0`: all but those learned from it) |
+| `l2vpn: attachment circuit down, MAC withdrawal sent` | INFO | An AC of a bridge domain went down; the LDP pseudowires of its VFI were told |
+| `l2vpn: program pseudowire` / `remove pseudowire` / `program bridge-domain` / `remove bridge-domain` / `cross-connect` | WARN | The kernel refused a dataplane change. It is also in `show l2vpn` under `Dataplane errors` and is retried on the next pass |
+| `l2vpn: decapsulation on core interfaces` | WARN | The receive program could not be attached to an `mpls ip` interface, usually because another XDP program (the MPLS XDP fast path) is there |
+| `l2vpn: MAC flush` | WARN | Flushing MACs from a bridge failed |
+| `l2vpn: out of labels for a VPLS label block` | WARN | The label range has no room for a block (`mpls label range`) |
+| `l2vpn: cannot turn GRO off` / `cannot turn LRO off` | WARN | The AC's driver keeps aggregating frames. Frames above the MTU are dropped, so large TCP transfers stall |
+| `l2vpn: removed a device left by an earlier run` / `removed a decapsulation program left by an earlier run` | INFO | Startup cleanup of objects with the alias `bgprouter:l2vpn` |
+
+### Pseudowire down: the reason
+
+`show l2vpn atom vc detail` and `show l2vpn vfi` give the reason a pseudowire is down:
+
+| Reason | What to check |
+|---|---|
+| `no LDP session with the peer` | `show mpls ldp neighbor`: the targeted session to the peer's router ID. The peer must answer targeted hellos (a peer that has no pseudowire to us yet needs `mpls ldp discovery targeted-hello accept` or its equivalent), and its router ID must be reachable. |
+| `waiting for the peer's label` | The peer has no matching pseudowire: compare the peer address, VC ID (or `vpn id`), and for BGP-AD the `vpls-id` and route targets. Check the peer's own `show` output for its reason. |
+| `the peer released our label: ...` | The peer refused our mapping; the text is its status code (often a type or MTU it does not accept). |
+| `MTU mismatch: local A, remote B` | Make `mtu` equal at both ends (xconnect `mtu`, VFI `mtu`, or the peer's interface MTU). |
+| `PW type mismatch: local ..., remote ...` | `vc type ethernet` or `vlan` must be the same on both PEs. |
+| `control word mismatch: ...` / `control word negotiation: ...` | One end requires the control word and the other has none. Remove `control-word` / `no control-word` on one side (negotiate), or set both the same. With BGP signalling the flag must match. |
+| `no labelled path to the peer` | `show mpls forwarding-table` and `show ip route PEER`: there must be an LDP (or labelled BGP) path to the peer's router ID, a /32. |
+| `attachment circuit down` | The xconnect's port or subinterface is down (`show interfaces`). |
+| `local fault ...` / `remote fault: ...` | Status signalled in the PW Status TLV or by label withdrawal; the remote text says which side (AC or PSN) is faulty. |
+| `VE ID collision: PE uses our VE ID` / `VE ID used by more than one PE` | Two sites of the VFI share a `ve id`. Every PE needs its own. |
+| `waiting for a label block covering VE N` | The remote PE has not advertised a block that covers our VE ID N yet: `show bgp l2vpn vpls`. Check its `ve range`, route targets, and the `l2vpn vpls` family on the session. |
+| `remote encapsulation type N is not VPLS` | The remote PE's Layer2 Info community is for another service. |
+| `no local label block` | No label block for this VFI: see `out of labels` in the log. |
+| `not signalled (no labels left?)` | LDP has not allocated a label for the pseudowire: check `mpls label range`. |
+| Pseudowire up, ping works, but TCP between the CEs stalls or large pings are lost | Core MTU: the core must carry the customer frame plus 22 bytes, plus 4 per transport label or core VLAN tag. Raise the core MTU, or lower the CEs' MTU (1478 over a 1500-byte core). |
+| `pw-etherN` is down, or has no carrier | Its pseudowire is down: `show l2vpn atom vc detail` gives the reason. The interface keeps its addresses; the carrier follows the pseudowire. |
+| `interface pw-etherN: a device of that name exists and is not managed by the router` | A device of that name, without the alias `bgprouter:pw-ether`, was there first. Delete it or use another number. |
+| VFI shows `Not active: ...` and has no pseudowires | The VFI is not complete yet: `no vpn id`, `not a member of any bridge-domain` (add `member vfi NAME` to a `bridge-domain`), `autodiscovery bgp needs router bgp`, or `no ve id (signaling bgp)`. Add the missing line. |
+
+If pseudowires are up but no traffic passes: compare the counters in
+`show l2vpn atom vc detail` at both ends. `send` that rises while the peer's `receive`
+stays flat points to the core, or to the decapsulation program missing on the peer's
+core interface (`show l2vpn`, `Dataplane errors`). A rising `no neighbour` count means the
+next hop has no ARP entry. If small frames pass but large ones do not, check GRO/LRO on
+the AC (log) and the MTU of the core path, which must fit the frame plus 4 bytes per
+label, 4 for the control word and 14 for the inner Ethernet header.
+
 ## Troubleshooting
 
 | Symptom | Where to look |
 |---|---|
+| A BGP route is in `show bgp ipv4 unicast` without `*`, or `(inaccessible)` in its detail, and is not in `show ip route` | Its next hop is unreachable: `show ip route A.B.C.D` for the next hop must find a connected, static or IGP route (a BGP route does not count). For iBGP, set `next-hop-self` on the border router or put the border subnet in the IGP. The log has `next hop changed ... reachable=false` when a next hop is lost. |
+| A static route is configured but another protocol's route for the prefix is used | The static route's gateway is unreachable, so the route is passed over ([routing](routing.md#rib-and-fib)). `/api/rib` shows it with `"unresolved": true`. It takes over when the gateway's subnet is up. |
+| The log says `a route was removed from the kernel by something else; installed again` | Something other than the router deleted a route the router installed: a manual `ip route del` or `flush`, or another routing daemon or DHCP client writing the same table. The router puts the route back each time, so find and stop the other writer; two daemons that both insist will fight. |
+| A route is selected (`>`) but not installed (no `*`) in `show ip route` | The kernel refused it, usually because the outgoing interface is down or has no address yet: `fib install failed` in the log gives the kernel's reason. It is tried again when an interface or address changes and every 30 seconds; `routes the kernel had refused are installed` reports success. |
+| The log says `kernel events were lost; every installed route was written again` | The monitor's socket overflowed, so it could not know what the kernel dropped and rewrote the whole table to be safe. Harmless once; if it repeats, something is churning routes or interfaces very fast. |
+| The CLI says `cannot reach router daemon at /run/bgprouter/api.sock` | The daemon is not running, or it serves another socket: look for `api socket` in its configuration and pass that path with `-a` or `BGPROUTER_API`. In a container or namespace setup, the CLI must see the same `/run` as the daemon. |
+| The CLI says `no permission to use /run/bgprouter/api.sock` | The socket answers root and the group `bgprouter` only. Run the CLI as root, or add the account to the group and log in again. |
+| The daemon exits with `api socket ...: another daemon is serving it` | Two daemons share one socket path. Give each its own `api socket PATH`. |
+| After an upgrade, `curl localhost:8179` is refused | The API moved from TCP to a Unix socket: see [HTTP API](#http-api). The log line `the local API no longer listens on TCP` names the ignored address. |
 | No bootable device after installing from the ISO, or the stick does not boot | Secure Boot must be off. Check that the disk is in the firmware's boot order, and on an old BIOS that legacy boot is enabled. A stick must be written as a disk image (`dd`, or Rufus in DD mode), not by copying the file or in ISO mode. |
 | Stuck in the emergency shell, `root not found` or `Mounting root: failed` | The kernel cannot find the disk named on its command line. Run `cat /proc/cmdline` and `blkid`: the `root=UUID=` must be listed. If the disk is missing altogether, set the controller to AHCI (not RAID) in the firmware. A live system that says the boot medium was not found: try another USB port, and check that the stick was written completely. |
 | `bgprouter system install` refuses my disk, or does not list it | The message gives the reason: it is the boot medium, something on it is mounted or swap or in a RAID or volume group (`swapoff`, `umount`, `mdadm --stop`), it is read-only, it is under 2 GB, or it has 4096-byte sectors (some NVMe drives can be switched to 512-byte sectors with the vendor's tool; the image has none). A disk that is not listed at all was not detected: check `dmesg`, and the controller mode (AHCI). "runs on the installer's live system" means you are not booted from the ISO. |
@@ -432,6 +540,7 @@ VPP's FIB itself.
 | A new drop rule does not stop an existing connection | Established connections are accepted before the rules. They end when the connection closes or its conntrack entry expires. |
 | No IPv4 routes from or to a neighbor on an IPv6 session | Without `capability extended-nexthop` on both ends, IPv4 routes need IPv4 next hops: each side needs an IPv4 address on the session's interface. |
 | BGP session flaps with "UPDATE Message Error" | The peer's log says which attribute it rejected. Check the families both sides activate. |
+| `session flapping, holding off` (WARN, with `for` and `flaps`) | A session ended in an error less than 60 s after it came up. The neighbor is held idle, refusing connections both ways, for 1 s, then 2, 4, ... up to 2 minutes at each further flap (RFC 4271 peer oscillation damping). A Cease (shutdown, clear, configuration change) or a session that stayed up 60 s resets the count. Fix the error in the preceding `session down` line; `show ip bgp neighbors` shows it as the last error. |
 | `LDP is not running: cannot use transport address` | No interface has the LSR ID (by default the router ID). Configure it, for example on `lo` ([mpls.md](mpls.md)). LDP starts by itself. |
 | An LDP neighbor is missing from `show mpls ldp discovery` | `mpls ip` on both ends, UDP 646 not filtered, and `show mpls interfaces` says operational. Targeted neighbors need `targeted` (or `targeted-hello accept`) on the far end too. |
 | Discovery works but the session never reaches `Oper` | The transport address (by default the LSR ID) must be reachable in the IGP and configured on a local interface. TCP 646 must pass, and both ends need the same password. Log lines: `session down`, `rejecting session: no hello adjacency`. |

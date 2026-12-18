@@ -401,6 +401,7 @@ func cliTree() *cliNode {
 				}),
 				kw("l2vpn", "Layer 2 VPN address family",
 					kw("evpn", "Ethernet VPN", bgpFamily("l2vpn-evpn")...).do(func(c *cliCtx, _ []string) error { return c.showBGP("l2vpn-evpn", "") }),
+					bgpVPLSNode(),
 				),
 				commList("community-list", "List community-list"),
 				commList("large-community-list", "List large-community list"),
@@ -422,8 +423,10 @@ func cliTree() *cliNode {
 			kw("dhcp", "DHCP server information",
 				kw("binding", "DHCP address bindings").do(func(c *cliCtx, _ []string) error { return c.showDHCP() }),
 			),
-			kw("mpls", "MPLS information", append(mplsShowNodes(), mplsFwdShowNodes()...)...),
+			kw("mpls", "MPLS information", append(append(mplsShowNodes(), mplsFwdShowNodes()...), l2transportShowNode())...),
 			vppShowNode(),
+			l2vpnShowNode(),
+			bridgeDomainShowNode(),
 			kw("evpn", "EVPN information",
 				kw("vni", "VNI information").do(func(c *cliCtx, _ []string) error { return c.showEVPNVNI() }),
 				kw("mac", "MAC addresses", kw("vni", "VNI", kw("all", "All VNIs").do(func(c *cliCtx, _ []string) error { return c.showEVPNMAC() }))).do(func(c *cliCtx, _ []string) error { return c.showEVPNMAC() }),
@@ -610,10 +613,7 @@ func help(root *cliNode, line string) []string {
 // ---------------------------------------------------------------- driver
 
 func runCLI(args []string) int {
-	api := os.Getenv("BGPROUTER_API")
-	if api == "" {
-		api = "127.0.0.1:8179"
-	}
+	api := apiAddress()
 	var cmds []string
 	for i := 0; i < len(args); i++ {
 		switch args[i] {
@@ -837,10 +837,10 @@ func (c *cliCtx) exec(root *cliNode, line string) error {
 }
 
 func (c *cliCtx) get(path string, v any) error {
-	cl := http.Client{Timeout: 5 * time.Second}
-	resp, err := cl.Get("http://" + c.api + c.apiPath(path))
+	cl, base := apiClient(c.api, 5*time.Second)
+	resp, err := cl.Get(base + c.apiPath(path))
 	if err != nil {
-		return fmt.Errorf("cannot reach router daemon at %s", c.api)
+		return apiUnreachable(c.api, err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
@@ -858,15 +858,15 @@ func (c *cliCtx) get(path string, v any) error {
 }
 
 func (c *cliCtx) post(path string) error {
-	cl := http.Client{Timeout: 5 * time.Second}
-	req, err := http.NewRequest(http.MethodPost, "http://"+c.api+c.apiPath(path), nil)
+	cl, base := apiClient(c.api, 5*time.Second)
+	req, err := http.NewRequest(http.MethodPost, base+c.apiPath(path), nil)
 	if err != nil {
 		return err
 	}
 	req.Header.Set("X-Requested-With", "bgprouter")
 	resp, err := cl.Do(req)
 	if err != nil {
-		return fmt.Errorf("cannot reach router daemon at %s", c.api)
+		return apiUnreachable(c.api, err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
