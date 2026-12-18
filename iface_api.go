@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"os"
@@ -91,6 +92,14 @@ func (r *Router) ifaceAPI(mux *http.ServeMux, js func(http.ResponseWriter, any))
 		}
 		js(w, map[string]int{"interfaces": len(names)})
 	})
+	mux.HandleFunc("/api/l2/snooping", func(w http.ResponseWriter, _ *http.Request) {
+		st, err := readSnooping(r.config())
+		if err != nil {
+			http.Error(w, err.Error(), 500)
+			return
+		}
+		js(w, st)
+	})
 	mux.HandleFunc("/api/l2/clear-mac", func(w http.ResponseWriter, req *http.Request) {
 		if req.Method != http.MethodPost {
 			http.Error(w, "POST only", http.StatusMethodNotAllowed)
@@ -117,6 +126,92 @@ func (r *Router) ifaceAPI(mux *http.ServeMux, js func(http.ResponseWriter, any))
 		}
 		js(w, map[string]int{"bridges": len(cmds)})
 	})
+}
+
+// SnoopingStatus is GET /api/l2/snooping: IGMP/MLD snooping per bridge and the groups
+// the bridges have learned (the kernel's MDB).
+type SnoopingStatus struct {
+	Bridges []SnoopingBridge `json:"bridges"`
+	Groups  []MDBEntry       `json:"groups"`
+}
+
+type SnoopingBridge struct {
+	Name     string `json:"name"`
+	Snooping bool   `json:"snooping"`
+	Querier  bool   `json:"querier"`
+}
+
+type MDBEntry struct {
+	Bridge string `json:"bridge"`
+	Port   string `json:"port"`
+	Group  string `json:"group"`
+	VLAN   int    `json:"vlan,omitempty"`
+	State  string `json:"state"` // temp (learned) or permanent
+}
+
+func readSnooping(c *Config) (SnoopingStatus, error) {
+	st := SnoopingStatus{Bridges: []SnoopingBridge{}, Groups: []MDBEntry{}}
+	brs := managedBridges(c)
+	for _, b := range brs {
+		rd := func(f string) bool {
+			v, _ := os.ReadFile("/sys/class/net/" + b + "/bridge/" + f)
+			return strings.TrimSpace(string(v)) == "1"
+		}
+		st.Bridges = append(st.Bridges, SnoopingBridge{Name: b, Snooping: rd("multicast_snooping"), Querier: rd("multicast_querier")})
+	}
+	if len(brs) == 0 {
+		return st, nil
+	}
+	out, err := execRunner("bridge", "-j", "mdb", "show")
+	if err != nil {
+		return st, fmt.Errorf("bridge mdb: %v: %s", err, out)
+	}
+	all, err := parseMDB(out)
+	if err != nil {
+		return st, err
+	}
+	for _, e := range all {
+		if slices.Contains(brs, e.Bridge) {
+			st.Groups = append(st.Groups, e)
+		}
+	}
+	return st, nil
+}
+
+// parseMDB reads "bridge -j mdb show".
+func parseMDB(b []byte) ([]MDBEntry, error) {
+	var raw []struct {
+		MDB []struct {
+			Dev   string `json:"dev"`
+			Port  string `json:"port"`
+			Grp   string `json:"grp"`
+			State string `json:"state"`
+			VID   int    `json:"vid"`
+		} `json:"mdb"`
+	}
+	if err := json.Unmarshal(b, &raw); err != nil {
+		return nil, fmt.Errorf("bridge mdb: %v", err)
+	}
+	out := []MDBEntry{}
+	for _, r := range raw {
+		for _, m := range r.MDB {
+			out = append(out, MDBEntry{Bridge: m.Dev, Port: m.Port, Group: m.Grp, VLAN: m.VID, State: m.State})
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		a, b := out[i], out[j]
+		if a.Bridge != b.Bridge {
+			return a.Bridge < b.Bridge
+		}
+		if a.VLAN != b.VLAN {
+			return a.VLAN < b.VLAN
+		}
+		if a.Group != b.Group {
+			return a.Group < b.Group
+		}
+		return a.Port < b.Port
+	})
+	return out, nil
 }
 
 // managedBridges are the bridges whose MAC tables "clear mac address-table" flushes:

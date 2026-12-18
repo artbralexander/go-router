@@ -56,6 +56,14 @@ func ifaceCLI(root *cliNode) *cliNode {
 		replace(show, arp())
 		if ip := child(show, "ip"); ip != nil {
 			replace(ip, arp())
+			igmp := child(ip, "igmp")
+			if igmp == nil {
+				igmp = kw("igmp", "IGMP information")
+				ip.children = append(ip.children, igmp)
+			}
+			igmp.children = append(igmp.children, kw("snooping", "IGMP/MLD snooping on the switch and bridge groups",
+				kw("groups", "Groups the bridges have learned").do(func(c *cliCtx, _ []string) error { return c.showSnooping(true) }),
+			).do(func(c *cliCtx, _ []string) error { return c.showSnooping(false) }))
 		}
 		if ip6 := child(show, "ipv6"); ip6 != nil {
 			replace(ip6, nd())
@@ -269,4 +277,33 @@ func (s *cfgSession) trunkAllowedEdit(canon []string) ([]string, bool, error) {
 		return nil, false, err
 	}
 	return append(slices.Clone(pre), orStr(list, "all")), true, nil
+}
+
+func (c *cliCtx) showSnooping(groups bool) error {
+	var st SnoopingStatus
+	if err := c.get("/api/l2/snooping", &st); err != nil {
+		return err
+	}
+	w := c.tab()
+	if !groups {
+		onOff := map[bool]string{true: "Enabled", false: "Disabled"}
+		fmt.Fprintln(w, "Bridge\tSnooping\tQuerier")
+		for _, b := range st.Bridges {
+			fmt.Fprintf(w, "%s\t%s\t%s\n", b.Name, onOff[b.Snooping], onOff[b.Querier])
+		}
+		return w.Flush()
+	}
+	fmt.Fprintln(w, "Bridge\tVlan\tGroup\tPort\tType")
+	for _, g := range st.Groups {
+		vlan := "-"
+		if g.VLAN != 0 {
+			vlan = strconv.Itoa(g.VLAN)
+		}
+		typ := "dynamic"
+		if g.State == "permanent" {
+			typ = "static"
+		}
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", g.Bridge, vlan, g.Group, g.Port, typ)
+	}
+	return w.Flush()
 }

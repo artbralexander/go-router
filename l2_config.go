@@ -33,6 +33,10 @@ type L2Config struct {
 	LLDP        *LLDPConfig `json:"lldp,omitempty"`
 	// LACPSystemPriority is "lacp system-priority N" (default 32768).
 	LACPSystemPriority int `json:"lacp_system_priority,omitempty"`
+	// IGMP/MLD snooping on the switch and the bridge groups: on unless "no ip igmp
+	// snooping"; "ip igmp snooping querier" makes the bridges send queries.
+	NoSnooping      bool `json:"no_igmp_snooping,omitempty"`
+	SnoopingQuerier bool `json:"igmp_snooping_querier,omitempty"`
 }
 
 type VLANConf struct {

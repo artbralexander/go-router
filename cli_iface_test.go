@@ -230,3 +230,24 @@ func TestCLIClearMACRequest(t *testing.T) {
 	out = cliRun(t, e.c, e.out, "clear mac address-table dynamic interface eth1")
 	wantLines(t, out, "not a port")
 }
+
+func TestParseMDB(t *testing.T) {
+	in := `[{"mdb":[{"index":5,"dev":"sw0","port":"eth2","grp":"239.1.1.1","state":"temp","flags":[],"vid":10,"timer":"  255.12"},
+{"index":5,"dev":"sw0","port":"eth1","grp":"ff0e::1","state":"permanent","flags":[],"vid":10}],"router":{}}]`
+	got, err := parseMDB([]byte(in))
+	if err != nil || len(got) != 2 || got[0].Group != "239.1.1.1" || got[0].Port != "eth2" || got[0].VLAN != 10 || got[1].State != "permanent" {
+		t.Fatalf("%+v %v", got, err)
+	}
+	if _, err := parseMDB([]byte("garbage")); err == nil {
+		t.Error("malformed output accepted")
+	}
+	if got, err := parseMDB([]byte("[]")); err != nil || len(got) != 0 {
+		t.Errorf("%v %v", got, err)
+	}
+}
+
+func TestCLIShowSnooping(t *testing.T) {
+	e := newE2ERig(t, "router-id 1.1.1.1\n")
+	wantLines(t, cliRun(t, e.c, e.out, "show ip igmp snooping"), "Bridge  Snooping  Querier")
+	wantLines(t, cliRun(t, e.c, e.out, "show ip igmp snooping groups"), "Bridge  Vlan  Group  Port  Type")
+}

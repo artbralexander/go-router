@@ -1657,7 +1657,8 @@ are configured as in IOS and described in [layer2.md](layer2.md): `vlan N`,
 `switchport protected`, `bridge N protocol ieee`, `bridge-group N`, `channel-group N mode`,
 `port-channel N lacp rate`, `port-channel load-balance`, `port-channel N mode`,
 `port-channel N min-links`, `port-channel N link-monitor mii|arp`, `port-channel N arp-target`,
-`port-channel N primary`, `lacp system-priority`, `spanning-tree ...`,
+`port-channel N primary`, `lacp system-priority`, `no ip igmp snooping`,
+`ip igmp snooping querier`, `spanning-tree ...`,
 `mac address-table ...`, `lldp run|timer|holdtime`, `no lldp transmit|receive`.
 
 A static active-backup channel with ARP monitoring:

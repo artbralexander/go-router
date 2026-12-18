@@ -190,6 +190,25 @@ the switch and the bridge groups (all, one VLAN, or one port); static entries st
 uses the kernel's bulk FDB flush (`bridge fdb flush`, Linux 5.19 or later); on an older
 kernel the command fails with the kernel's error and nothing is flushed.
 
+## IGMP and MLD snooping
+
+The switch (`sw0`) and the bridge groups snoop IGMP and MLD membership reports, as the
+Linux bridge does by default: multicast goes only to ports with listeners (and to
+ports where a multicast router was seen).
+
+```
+no ip igmp snooping            ! flood multicast to every port in the VLAN instead
+ip igmp snooping querier       ! the bridges send IGMP and MLD queries
+```
+
+- The kernel has one switch for both protocols: `no ip igmp snooping` also turns MLD
+  snooping off.
+- Without a querier on the segment (a multicast router or `ip igmp snooping querier`),
+  learned groups age out after about 260 s and receivers stop getting traffic. Enable
+  the querier on a switch with no multicast router.
+- `show ip igmp snooping` shows the state per bridge, `show ip igmp snooping groups` the
+  groups learned per VLAN and port.
+
 ## LLDP
 
 ```

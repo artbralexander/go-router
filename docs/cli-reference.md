@@ -58,6 +58,8 @@ from the `linux` shell:
 | `show mac address-table static` | Static entries |
 | `show etherchannel` | EtherChannel information |
 | `show etherchannel summary` | One-line summary per channel-group |
+| `show ip igmp snooping` | IGMP/MLD snooping and querier state of the switch (`sw0`) and the bridge groups |
+| `show ip igmp snooping groups` | Multicast groups the bridges have learned (IPv4 and IPv6), per VLAN and port, from the kernel's MDB |
 | `show etherchannel detail` | Per channel: bonding mode, link monitor, LACP rate and system priority, min-links, primary and active member; per member: link, bundled, speed, duplex, link failures, LACP partner |
 | `show lldp` | LLDP information |
 | `show lldp neighbors` | LLDP neighbor information |
@@ -443,6 +445,7 @@ needs the header `X-Requested-With: bgprouter`.
 | `/api/interfaces` | Interfaces, addresses, counters, and whether each is physical |
 | `/api/interfaces/clear-counters` | `POST [?interface=IF]`: `clear counters` |
 | `/api/neighbors` | `?family=ipv4\|ipv6[&interface=IF][&vrf=NAME]`: the ARP or ND table of one routing table |
+| `/api/l2/snooping` | Snooping state per bridge and the learned groups (`show ip igmp snooping`) |
 | `/api/l2/clear-mac` | POST, `?vlan=N` or `?interface=IF`: flush learned MAC entries (`clear mac address-table dynamic`) |
 | `/api/neighbors/clear` | `POST ?family=ipv4\|ipv6[&interface=IF][&vrf=NAME]`: flush the dynamic entries |
 | `/api/l2` | VLANs, bridge ports, MAC table, port-channels, spanning tree |

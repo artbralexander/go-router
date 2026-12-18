@@ -403,6 +403,14 @@ func renderL2Global(w func(int, string, ...any), sep func(), l *L2Config) {
 		}
 		wrote = true
 	}
+	if l.NoSnooping {
+		w(0, "no ip igmp snooping")
+		wrote = true
+	}
+	if l.SnoopingQuerier {
+		w(0, "ip igmp snooping querier")
+		wrote = true
+	}
 	if l.MACAging != 0 {
 		w(0, "mac address-table aging-time %d", l.MACAging)
 		wrote = true

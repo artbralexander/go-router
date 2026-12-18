@@ -140,3 +140,32 @@ Link Failure Count: 0
 		t.Fatalf("%+v", cs.Members)
 	}
 }
+
+func TestIGMPSnooping(t *testing.T) {
+	ios := "router-id 1.1.1.1\nno ip igmp snooping\nvlan 10\ninterface eth1\n switchport access vlan 10\ninterface eth3\n bridge-group 2\nbridge 2\nend\n"
+	c, err := parseIOS(ios)
+	if err != nil || !c.L2.NoSnooping {
+		t.Fatalf("%v %+v", err, c.L2)
+	}
+	txt := renderIOS(c)
+	if !strings.Contains(txt, "no ip igmp snooping") {
+		t.Errorf("rendering:\n%s", txt)
+	}
+	if c2, err := parseIOS(txt); err != nil || renderIOS(c2) != txt {
+		t.Errorf("round trip: %v", err)
+	}
+	cmds := plan(t, ios, l2State{})
+	has(t, cmds, "ip link add sw0 type bridge stp_state 0 ageing_time 30000 vlan_filtering 1 vlan_default_pvid 0 mcast_snooping 0",
+		"ip link add bg2 type bridge stp_state 0 ageing_time 30000 mcast_snooping 0")
+	// snooping back on: only bridges the kernel has with snooping off are touched
+	on := "router-id 1.1.1.1\nip igmp snooping querier\nvlan 10\ninterface eth1\n switchport access vlan 10\nend\n"
+	st := l2State{Links: map[string]l2Link{"sw0": {Kind: "bridge", Alias: l2Alias, SnoopOff: true}}}
+	cmds = plan(t, on, st)
+	has(t, cmds, "ip link set sw0 type bridge stp_state 0 ageing_time 30000 vlan_filtering 1 mcast_snooping 1 mcast_querier 1")
+	st = l2State{Links: map[string]l2Link{"sw0": {Kind: "bridge", Alias: l2Alias, Querier: true}}}
+	cmds = plan(t, "router-id 1.1.1.1\nvlan 10\ninterface eth1\n switchport access vlan 10\nend\n", st)
+	has(t, cmds, "ip link set sw0 type bridge stp_state 0 ageing_time 30000 vlan_filtering 1 mcast_querier 0")
+	// the defaults add nothing
+	cmds = plan(t, "router-id 1.1.1.1\nvlan 10\ninterface eth1\n switchport access vlan 10\nend\n", l2State{})
+	lacks(t, cmds, "mcast_")
+}

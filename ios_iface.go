@@ -110,6 +110,22 @@ func addIfaceGrammar(g map[string]*cliNode) {
 		}
 	}
 
+	// global: IGMP/MLD snooping on the switch and bridge groups
+	for _, c := range g[modeGlobal].children {
+		if c.word == "ip" {
+			c.children = append(c.children, kw("igmp", "Global IGMP configuration",
+				kw("snooping", "Snoop IGMP and MLD membership on the switch and bridge groups (on by default)",
+					kw("querier", "Send IGMP and MLD queries when no multicast router does").set(func(b *iosB, _ []string) error {
+						b.l2().SnoopingQuerier = true
+						return nil
+					}),
+				).negatable().set(func(b *iosB, t []string) error {
+					b.l2().NoSnooping = t[0] == "no"
+					return nil
+				})))
+		}
+	}
+
 	// global: static ARP and IPv6 neighbor entries
 	arp := func(b *iosB, t []string) error {
 		i := 1

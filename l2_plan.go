@@ -40,6 +40,9 @@ type l2Link struct {
 	MinLinks    int
 	Primary     string
 	SysPrio     int
+	// bridges: multicast snooping and querier as the kernel has them
+	SnoopOff bool
+	Querier  bool
 }
 
 type vlanFlags struct{ PVID, Untagged bool }
@@ -308,6 +311,14 @@ func planL2(cfg *Config, st l2State) ([]l2Cmd, error) {
 		return o
 	}
 	mkBridge := func(dev string, opts []string) {
+		// IGMP/MLD snooping: kernel default (on, no querier) unless configured otherwise
+		have := st.Links[dev]
+		if l.NoSnooping || have.SnoopOff {
+			opts = append(opts, "mcast_snooping", map[bool]string{true: "0", false: "1"}[l.NoSnooping])
+		}
+		if l.SnoopingQuerier || have.Querier {
+			opts = append(opts, "mcast_querier", map[bool]string{true: "1", false: "0"}[l.SnoopingQuerier])
+		}
 		if _, ok := st.Links[dev]; ok {
 			run(append([]string{"ip", "link", "set", dev, "type", "bridge"}, opts...)...)
 		} else {
