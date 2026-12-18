@@ -69,6 +69,7 @@ type cliCtx struct {
 	vrf      string                              // VRF of the running show command ("" = default)
 	// capture runs a command and returns its output (tests replace it; nil = exec).
 	capture func(name string, args ...string) ([]byte, error)
+	line    string // the command line being run (diagnostics read their options from it)
 }
 
 // apiPath adds the current VRF to an API path.
@@ -273,7 +274,7 @@ func cliTree() *cliNode {
 				kw("interface", "Show interface configuration",
 					interfaceParam("Interface name").do(func(c *cliCtx, a []string) error { return c.showRunningInterface(a[0]) })),
 			).do(running),
-			kw("tech-support", "Show system information for Tech-Support").do(func(c *cliCtx, _ []string) error { return c.showTechSupport() }),
+			kw("tech-support", "Show system information for Tech-Support", techArchiveNode()).do(func(c *cliCtx, _ []string) error { return c.showTechSupport() }),
 			kw("logging", "Show the contents of logging buffers", loggingShowNodes()...).do(func(c *cliCtx, _ []string) error { return c.showLoggingFull(200) }),
 			kw("startup-config", "Contents of startup configuration").do(func(c *cliCtx, _ []string) error { return c.showStartup() }),
 		).with(cfgMgmtShowNodes()...).with(systemShowNodes()...).with( // archive, commit history, locks: cli_cfgmgmt.go
@@ -303,6 +304,7 @@ func cliTree() *cliNode {
 					kw("interface", "Interface keyword", interfaceParam("Interface name").do(func(c *cliCtx, a []string) error { return c.showMACTable(0, a[0], "") })),
 					kw("dynamic", "Dynamic entries").do(func(c *cliCtx, _ []string) error { return c.showMACTable(0, "", "dynamic") }),
 					kw("static", "Static entries").do(func(c *cliCtx, _ []string) error { return c.showMACTable(0, "", "static") }),
+					macAddressNode(), // diagnostics (cli_diag.go)
 				).do(func(c *cliCtx, _ []string) error { return c.showMACTable(0, "", "") }),
 			),
 			kw("etherchannel", "EtherChannel information",
@@ -336,6 +338,7 @@ func cliTree() *cliNode {
 				kw("ssh", "Information on SSH").do(func(c *cliCtx, _ []string) error { return c.showIPSSH() }),
 				kw("protocols", "IP routing protocol process parameters and statistics").do(func(c *cliCtx, _ []string) error { return c.showIPProtocols() }),
 				ipSLAShowNode(), staticShowNode("ipv4"), pbrShowNode(false), // routing area (cli_track.go, cli_static.go)
+				cefNodes("ipv4"), // diagnostics (diag_route.go)
 				pimShowNodes()[0], pimShowNodes()[1], pimShowNodes()[2],
 				kw("arp", "IP ARP table").do(func(c *cliCtx, _ []string) error { return c.runLocal("ip", "-4", "neighbor", "show") }),
 				kw("route", "IP routing table", append(routeCmds("ipv4"), vrfNode(func() *cliNode {
@@ -383,6 +386,7 @@ func cliTree() *cliNode {
 				).do(func(c *cliCtx, _ []string) error { return c.showOSPF6() }),
 				kw("ra", "Router advertisement status").do(func(c *cliCtx, _ []string) error { return c.showRA() }),
 				staticShowNode("ipv6"), pbrShowNode(true), // routing area (cli_static.go, cli_pbr.go)
+				cefNodes("ipv6"), // diagnostics (diag_route.go)
 			),
 			kw("bgp", "BGP information",
 				kw("summary", "Summary of BGP neighbor status (all address families)").do(func(c *cliCtx, _ []string) error { return c.showBGPSummary() }),
@@ -447,7 +451,7 @@ func cliTree() *cliNode {
 				kw("mac", "MAC addresses", kw("vni", "VNI", kw("all", "All VNIs").do(func(c *cliCtx, _ []string) error { return c.showEVPNMAC() }))).do(func(c *cliCtx, _ []string) error { return c.showEVPNMAC() }),
 			),
 			kw("isis", "IS-IS information", isisShowNodes()...),
-		),
+		).with(diagShowNodes()...), // diagnostics (cli_diag.go)
 		kw("configure", "Enter configuration mode",
 			kw("terminal", "Configure from the terminal", configureTerminalNodes()...).do(func(c *cliCtx, _ []string) error { return c.configure() }),
 		).with(configureNodes()...).do(func(c *cliCtx, _ []string) error { return c.configure() }),
@@ -483,15 +487,11 @@ func cliTree() *cliNode {
 			loggingClearNode(), // system area (cli_system.go)
 		),
 		clockExecNode(),
-		ciscoPing(),
 		ciscoTop()[0], ciscoTop()[1],
-		kw("traceroute", "Trace route to destination", param("WORD", "Trace route to destination address or hostname").do(func(c *cliCtx, a []string) error {
-			return c.runLocal("traceroute", a[0])
-		})),
 		kw("terminal", "Set terminal line parameters", kw("length", "Set number of lines on a screen", param("<0-512>", "Number of lines").do(func(*cliCtx, []string) error { return nil }))),
 		kw("exit", "Exit from the EXEC").do(func(*cliCtx, []string) error { return errExit }),
 		kw("quit", "Exit from the EXEC").do(func(*cliCtx, []string) error { return errExit }),
-	).with(systemCommands()...)) // interfaces area (cli_iface.go)
+	).with(systemCommands()...).with(diagExecNodes()...)) // interfaces area (cli_iface.go); diagnostics (cli_diag.go)
 }
 
 var errExit = errors.New("exit")
@@ -854,6 +854,7 @@ func (c *cliCtx) exec(root *cliNode, line string) error {
 		return c.runFiltered(func() error { return c.exec(root, cmd) }, op, arg)
 	}
 	line = c.nameLine(cmd) // gi0/0/1 and eth1 both mean what the router calls the port
+	c.line = line
 	n, args, err := parse(root, line)
 	if err != nil {
 		var ce *cliError

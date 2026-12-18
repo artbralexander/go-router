@@ -675,6 +675,20 @@ Log lines:
 
 ## Troubleshooting
 
+For reachability, the forwarding decision, open ports, packet capture, debugging and the
+support archive see [diagnostics.md](diagnostics.md): `ping`/`traceroute`/`mtr`/`test tcp`
+run in the daemon and take `vrf NAME`, `show ip cef [vrf V] ADDR detail` shows the
+kernel's decision next to the RIB's, `monitor capture` captures to a pcap file, and
+`show tech-support archive` collects everything support needs (secrets removed) into one
+file. A capture costs CPU on a busy interface (every packet is filtered in the daemon);
+debug output goes to the logging buffer (`show logging`), not the console.
+
+| Symptom | Check |
+|---|---|
+| `ping` prints `% accepted on the router's local API socket only` | Diagnostics run only from the router's CLI, not over the web listener. |
+| `ping vrf X` fails while the host answers from the VRF's neighbors | `show ip cef vrf X DEST detail`, then `show firewall explain`; with `source`, the address must be in that VRF. |
+| A capture stays at 0 packets | Direction or filter family wrong, or the flow is offloaded (flowtable, XDP), which bypasses packet sockets. |
+
 | Symptom | Where to look |
 |---|---|
 | `show clock` starts with `*` though `ntp server` is configured | No server is usable. `show ntp associations detail` gives each server's last error: no reply (routing, VRF, firewall on the server's side), `authentication failed` (key or `ntp trusted-key`), `kiss code DENY` (the server refuses us; asked again after an hour), `server is not synchronised`. `show ntp status` shows `clock error` when the kernel refused the change (a container without `CAP_SYS_TIME`). |

@@ -375,9 +375,23 @@ Owner: branch `vp-diag`.
 
 | Feature | VyOS equivalent | Before | Now | Pri | Cfg | Show | Tests | DP | Missing / limitations |
 |---|---|---|---|---|---|---|---|---|---|
-| _audit pending_ | | | | | | | | | |
+| ping, VRF-aware, IOS options | `ping HOST [vrf] [count] [size] [interface] [ttl] [tos] [do-not-fragment] ...` | PARTIAL (CLI shelled out to iputils/busybox `ping`, output parsed by regex; `ip vrf exec`; no ttl/tos/interval/data, no IPv6 link-local zone, no extended ping) | COMPLETE: in the daemon over ICMP sockets bound to the VRF; source address or interface; size, repeat, timeout, interval, df-bit, ttl, tos, data; extended (interactive) ping; Ctrl-C | P0 | exec | `ping` | unit + lab | kernel and VPP (own traffic) | IOS `sweep` and `validate` not done |
+| traceroute | `traceroute HOST [vrf] ...` | PARTIAL (shell-out, destination only, no VRF) | COMPLETE: UDP (IOS) or ICMP probes, probe count, ttl range, port, timeout, numeric, VRF, source; IOS marks | P0 | exec | `traceroute` | unit + lab | both | TCP probes |
+| mtr | `mtr HOST` | MISSING | COMPLETE (extension `mtr`): rounds of ICMP echo per hop, loss/last/avg/best/worst/stdev, multiple addresses per hop | P1 | exec | `mtr` | unit + lab | both | report mode only (no live screen) |
+| TCP connect test | `telnet HOST PORT`, `monitor ... ` | MISSING | COMPLETE (extension `test tcp`): connect time, banner, refused/timeout/unreachable, VRF, source | P1 | exec | `test tcp` | unit + lab | both | |
+| Route lookup with the kernel's decision | `show ip route A.B.C.D`, `ip route get` | PARTIAL (`show ip route A.B.C.D`: RIB only) | COMPLETE: `show ip[v6] cef [vrf] A [exact-route SRC] [input-interface IF] [detail]` (RTM_GETROUTE, fib-match, RIB comparison) | P0 | - | `show ip cef` | unit + lab | kernel table (VPP mirrors it) | PBR marks are set in nftables before the lookup, so its effect is not shown (pointer to `show ip policy`) |
+| Open ports / sockets per VRF | `show system connections`? (`ss`) | MISSING | COMPLETE: `show control-plane host open-ports [vrf]` via sock_diag, VRF/device, process | P1 | - | yes | unit + lab | both | |
+| Packet capture | `monitor traffic interface X [filter]`, `tcpdump` | MISSING (no tcpdump in the image) | COMPLETE: IOS XE `monitor capture` points: interfaces/direction, filter, limits, start/stop/clear/delete, decoded buffer and hex dump, pcap export and API download | P1 | exec | `show monitor capture` | unit + lab | kernel; on VPP ports only punted traffic | filter is our own language (no or/not); filtering in the daemon (no kernel BPF), so costly on busy links; no live display |
+| Debug per subsystem | `monitor log`, `set system ... debug` | MISSING (only the `-debug` flag for everything) | COMPLETE: `debug ip bgp\|ip ospf\|ipv6 ospf\|isis\|mpls ldp\|ip pim\|ip dhcp server\|domain\|spanning-tree\|lldp\|all`, `undebug`, `show debugging`; runtime overlay on the system area's `logging level` | P1 | runtime | `show debugging`, `show logging` | unit + lab | n/a | only topics whose components log at debug level; BGP got state/UPDATE debug lines; no `terminal monitor` streaming |
+| Support bundle | `generate tech-support archive` | PARTIAL (`show tech-support` printed 11 shows, with the running configuration) | COMPLETE: `show tech-support archive [FILE]`: redacted config (IOS+JSON), 22 show commands, kernel state, logs, keeps 5 | P0 | - | yes | unit + lab | both | |
+| MAC address lookup | `show bridge X mac` | PARTIAL (table by VLAN/interface) | COMPLETE: `show mac address-table address H.H.H` | P2 | - | yes | unit | kernel | |
+| Live interface rates | `monitor interfaces` | PARTIAL (rates in `show interfaces counters`, interfaces area) | unchanged | P2 | - | - | - | - | no refreshing screen |
+| Logs | `show log`, `monitor log` | system area (`show logging`) | reused; debug output goes there | - | | | | | |
 
-Notes for operational commands and diagnostics: none yet.
+Notes for operational commands and diagnostics: ping/traceroute/mtr/test tcp, capture, debug and
+the archive answer only on the local API socket and need privilege 15 (captured packets too);
+the web UI cannot run them. Concurrency is capped (16 probes, 8 capture points, 64 MB per
+capture). Guide: [diagnostics.md](diagnostics.md).
 
 
 ## 13. Monitoring and telemetry

@@ -2,7 +2,6 @@ package main
 
 import (
 	"encoding/json"
-	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -179,100 +178,6 @@ func TestCiscoMAC(t *testing.T) {
 	}
 	if got := ciscoMAC("bogus"); got != "bogus" {
 		t.Error(got)
-	}
-}
-
-func TestParsePing(t *testing.T) {
-	p, err := parsePing("10.0.0.2 repeat 3 size 200 timeout 1 source 10.0.0.1 df-bit")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if p.Dest != "10.0.0.2" || p.Repeat != 3 || p.Size != 200 || p.Timeout != 1 || p.Source != "10.0.0.1" || !p.DF {
-		t.Errorf("%+v", p)
-	}
-	p, _ = parsePing("ip 10.0.0.2")
-	if p.Dest != "10.0.0.2" || p.Repeat != 5 || p.Size != 100 || p.Timeout != 2 {
-		t.Errorf("defaults: %+v", p)
-	}
-	if p, err = parsePing("ipv6 2001:db8::1 rep 2 si 80"); err != nil || p.Repeat != 2 || p.Size != 80 {
-		t.Errorf("abbreviations: %+v %v", p, err)
-	}
-	for _, bad := range []string{"", "10.0.0.2 repeat", "10.0.0.2 repeat x", "10.0.0.2 repeat 0", "10.0.0.2 size 10", "10.0.0.2 size 99999", "10.0.0.2 bogus 1", "10.0.0.2 repeat 99999999", "10.0.0.2 timeout 99999", "10.0.0.2 s 5"} {
-		if _, err := parsePing(bad); err == nil {
-			t.Errorf("%q accepted", bad)
-		}
-	}
-}
-
-func TestPingArgs(t *testing.T) {
-	p := &pingOpts{Dest: "10.0.0.2", Repeat: 3, Size: 100, Timeout: 2, Source: "eth0", DF: true}
-	got := strings.Join(p.args(), " ")
-	if got != "ping -c 3 -W 2 -s 72 -I eth0 -M do 10.0.0.2" {
-		t.Errorf("%s", got)
-	}
-	p = &pingOpts{Dest: "2001:db8::1", Repeat: 1, Size: 100, Timeout: 1, VRF: "red"}
-	if got = strings.Join(p.args(), " "); got != "ip vrf exec red ping -6 -c 1 -W 1 -s 52 2001:db8::1" {
-		t.Errorf("%s", got)
-	}
-}
-
-func TestFormatPing(t *testing.T) {
-	iputils := `PING 10.0.0.2 (10.0.0.2) 72(100) bytes of data.
-80 bytes from 10.0.0.2: icmp_seq=1 ttl=64 time=0.321 ms
-80 bytes from 10.0.0.2: icmp_seq=2 ttl=64 time=0.411 ms
-80 bytes from 10.0.0.2: icmp_seq=4 ttl=64 time=0.500 ms
-
---- 10.0.0.2 ping statistics ---
-5 packets transmitted, 3 received, 40% packet loss, time 4003ms
-rtt min/avg/max/mdev = 0.321/0.411/0.500/0.074 ms
-`
-	p := &pingOpts{Dest: "10.0.0.2", Repeat: 5, Size: 100, Timeout: 2}
-	got := formatPing(p, iputils)
-	wantLines(t, got, "Type escape sequence to abort.", "Sending 5, 100-byte ICMP Echos to 10.0.0.2, timeout is 2 seconds:",
-		"!!.!.", "Success rate is 60 percent (3/5), round-trip min/avg/max = 0/0/1 ms")
-	busybox := `PING 10.0.0.2 (10.0.0.2): 72 data bytes
-80 bytes from 10.0.0.2: seq=0 ttl=64 time=1.200 ms
-80 bytes from 10.0.0.2: seq=1 ttl=64 time=2.600 ms
-
---- 10.0.0.2 ping statistics ---
-2 packets transmitted, 2 packets received, 0% packet loss
-round-trip min/avg/max = 1.200/1.900/2.600 ms
-`
-	p = &pingOpts{Dest: "10.0.0.2", Repeat: 2, Size: 100, Timeout: 2}
-	wantLines(t, formatPing(p, busybox), "!!", "Success rate is 100 percent (2/2), round-trip min/avg/max = 1/2/3 ms")
-	dead := "PING 10.0.0.9 (10.0.0.9) 72(100) bytes of data.\n\n--- 10.0.0.9 ping statistics ---\n3 packets transmitted, 0 received, 100% packet loss\n"
-	p = &pingOpts{Dest: "10.0.0.9", Repeat: 3, Size: 100, Timeout: 1}
-	got = formatPing(p, dead)
-	wantLines(t, got, "...", "Success rate is 0 percent (0/3)")
-	if strings.Contains(got, "round-trip") {
-		t.Error("no round-trip line without replies")
-	}
-}
-
-func TestCLIPing(t *testing.T) {
-	c, out := ciscoRig(t)
-	var gotArgs []string
-	c.capture = func(name string, args ...string) ([]byte, error) {
-		gotArgs = append([]string{name}, args...)
-		return []byte("64 bytes from 10.0.0.2: icmp_seq=1 ttl=64 time=0.2 ms\n64 bytes from 10.0.0.2: icmp_seq=2 ttl=64 time=0.2 ms\n2 packets transmitted, 2 received, 0% packet loss\nrtt min/avg/max/mdev = 0.2/0.2/0.2/0\n"), nil
-	}
-	got := cliRun(t, c, out, "ping 10.0.0.2 repeat 2 size 64")
-	wantLines(t, got, "Sending 2, 64-byte ICMP Echos to 10.0.0.2", "!!", "Success rate is 100 percent (2/2)")
-	if strings.Join(gotArgs, " ") != "ping -c 2 -W 2 -s 36 10.0.0.2" {
-		t.Errorf("command %v", gotArgs)
-	}
-	cliRun(t, c, out, "ping vrf red 10.0.0.2 repeat 1")
-	if strings.Join(gotArgs, " ") != "ip vrf exec red ping -c 1 -W 2 -s 72 10.0.0.2" {
-		t.Errorf("vrf command %v", gotArgs)
-	}
-	c.capture = func(string, ...string) ([]byte, error) {
-		return []byte("ping: bad address 'nosuchhost'\n"), fmt.Errorf("exit status 1")
-	}
-	if got = cliRun(t, c, out, "ping nosuchhost"); !strings.Contains(got, "Unrecognized host or address") {
-		t.Errorf("bad host: %q", got)
-	}
-	if got = cliRun(t, c, out, "ping 10.0.0.2 repeat nope"); !strings.Contains(got, "Invalid repeat") {
-		t.Errorf("bad option: %q", got)
 	}
 }
 

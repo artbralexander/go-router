@@ -4,8 +4,6 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
-	"os/exec"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -357,185 +355,10 @@ func interfaceBlock(text string, names ...string) string {
 	return strings.Join(out, "\n") + "\n!\n"
 }
 
-// ---------------------------------------------------------------- ping
-
-type pingOpts struct {
-	Dest    string
-	VRF     string
-	Repeat  int
-	Size    int // IP datagram size, as IOS counts it
-	Timeout int // seconds
-	Source  string
-	DF      bool
-}
-
-var pingOptNames = []string{"repeat", "size", "timeout", "source", "df-bit"}
-
-// parsePing reads "DEST [repeat N] [size N] [timeout N] [source ADDR|IFACE] [df-bit]".
-func parsePing(line string) (*pingOpts, error) {
-	f := strings.Fields(line)
-	p := &pingOpts{Repeat: 5, Size: 100, Timeout: 2}
-	if len(f) > 0 && (f[0] == "ip" || f[0] == "ipv6") {
-		f = f[1:]
-	}
-	if len(f) == 0 {
-		return nil, fmt.Errorf("Incomplete command.")
-	}
-	p.Dest = f[0]
-	f = f[1:]
-	for len(f) > 0 {
-		var opt string
-		for _, n := range pingOptNames {
-			if strings.HasPrefix(n, strings.ToLower(f[0])) {
-				if opt != "" {
-					return nil, fmt.Errorf("Ambiguous command: %q", f[0])
-				}
-				opt = n
-			}
-		}
-		if opt == "" {
-			return nil, fmt.Errorf("Invalid input detected at '%s'", f[0])
-		}
-		if opt == "df-bit" {
-			p.DF = true
-			f = f[1:]
-			continue
-		}
-		if len(f) < 2 {
-			return nil, fmt.Errorf("Incomplete command.")
-		}
-		val := f[1]
-		f = f[2:]
-		if opt == "source" {
-			p.Source = val
-			continue
-		}
-		n, err := strconv.Atoi(val)
-		if err != nil || n < 1 {
-			return nil, fmt.Errorf("Invalid %s %q", opt, val)
-		}
-		switch opt {
-		case "repeat":
-			if n > 100000 {
-				return nil, fmt.Errorf("repeat count must be 1-100000")
-			}
-			p.Repeat = n
-		case "size":
-			if n < 28 || n > 18024 {
-				return nil, fmt.Errorf("size must be 28-18024")
-			}
-			p.Size = n
-		case "timeout":
-			if n > 3600 {
-				return nil, fmt.Errorf("timeout must be 1-3600")
-			}
-			p.Timeout = n
-		}
-	}
-	return p, nil
-}
-
-// args builds the iputils/busybox ping command line.
-func (p *pingOpts) args() []string {
-	var a []string
-	if p.VRF != "" {
-		a = append(a, "ip", "vrf", "exec", p.VRF)
-	}
-	a = append(a, "ping")
-	if strings.Contains(p.Dest, ":") {
-		a = append(a, "-6")
-	}
-	payload := p.Size - 28
-	if strings.Contains(p.Dest, ":") {
-		payload = p.Size - 48
-	}
-	a = append(a, "-c", strconv.Itoa(p.Repeat), "-W", strconv.Itoa(p.Timeout), "-s", strconv.Itoa(max(payload, 0)))
-	if p.Source != "" {
-		a = append(a, "-I", p.Source)
-	}
-	if p.DF {
-		a = append(a, "-M", "do")
-	}
-	return append(a, p.Dest)
-}
-
-var (
-	pingSeqRE   = regexp.MustCompile(`(?:icmp_)?seq[=:](\d+)`)
-	pingSentRE  = regexp.MustCompile(`(\d+) packets transmitted, (\d+) (?:packets )?received`)
-	pingRTTRE   = regexp.MustCompile(`min/avg/max(?:/mdev)? = ([\d.]+)/([\d.]+)/([\d.]+)`)
-	pingBadRE   = regexp.MustCompile(`(?i)unreachable|bad address|unknown host|name or service not known|network is unreachable`)
-	pingUnparse = fmt.Errorf("could not run ping")
-)
-
-// formatPing turns ping's output into IOS's "!!!!!" form.
-func formatPing(p *pingOpts, output string) string {
-	var sb strings.Builder
-	sb.WriteString("Type escape sequence to abort.\n")
-	fmt.Fprintf(&sb, "Sending %d, %d-byte ICMP Echos to %s, timeout is %d seconds:\n", p.Repeat, p.Size, p.Dest, p.Timeout)
-	got := map[int]bool{}
-	base := -1
-	for _, m := range pingSeqRE.FindAllStringSubmatch(output, -1) {
-		n, _ := strconv.Atoi(m[1])
-		if base < 0 || n < base {
-			base = n
-		}
-		got[n] = true
-	}
-	if base < 0 {
-		base = 0
-	}
-	ok := 0
-	for i := 0; i < p.Repeat; i++ {
-		if got[base+i] {
-			sb.WriteByte('!')
-			ok++
-		} else {
-			sb.WriteByte('.')
-		}
-	}
-	sb.WriteByte('\n')
-	if m := pingSentRE.FindStringSubmatch(output); m != nil {
-		if r, err := strconv.Atoi(m[2]); err == nil {
-			ok = r
-		}
-	}
-	fmt.Fprintf(&sb, "Success rate is %d percent (%d/%d)", ok*100/max(p.Repeat, 1), ok, p.Repeat)
-	if m := pingRTTRE.FindStringSubmatch(output); m != nil && ok > 0 {
-		ms := func(s string) int { f, _ := strconv.ParseFloat(s, 64); return int(f + 0.5) }
-		fmt.Fprintf(&sb, ", round-trip min/avg/max = %d/%d/%d ms", ms(m[1]), ms(m[2]), ms(m[3]))
-	}
-	sb.WriteByte('\n')
-	return sb.String()
-}
-
-func (c *cliCtx) runPing(vrf, line string) error {
-	p, err := parsePing(line)
-	if err != nil {
-		return err
-	}
-	p.VRF = vrf
-	args := p.args()
-	var out []byte
-	if c.capture != nil {
-		out, err = c.capture(args[0], args[1:]...)
-	} else {
-		out, err = exec.Command(args[0], args[1:]...).CombinedOutput()
-	}
-	text := string(out)
-	if err != nil && len(out) == 0 {
-		return fmt.Errorf("%v: %w", pingUnparse, err)
-	}
-	if pingBadRE.MatchString(text) && !pingSeqRE.MatchString(text) && !pingSentRE.MatchString(text) {
-		return fmt.Errorf("%% Unrecognized host or address, or protocol not running.")
-	}
-	fmt.Fprint(c.out, formatPing(p, text))
-	return nil
-}
-
 // ---------------------------------------------------------------- tech-support
 
-var techSupport = []string{"show version", "show clock", "show running-config", "show ip interface brief", "show ip route",
-	"show ip protocols", "show bgp summary", "show ip ospf neighbor", "show isis neighbor", "show ipv6 route", "show logging"}
+// techSupport is the archive's list (diag_tech.go) with the running configuration.
+var techSupport = append([]string{"show running-config"}, techShows...)
 
 func (c *cliCtx) showTechSupport() error {
 	root := cliTree()
@@ -547,17 +370,6 @@ func (c *cliCtx) showTechSupport() error {
 }
 
 // ---------------------------------------------------------------- nodes
-
-func ciscoPing() *cliNode {
-	vrf := kw("vrf", "VRF ping", param("WORD", "VRF name",
-		param("LINE", "Ping destination [repeat N] [size N] [timeout N] [source ADDR] [df-bit]").do(func(c *cliCtx, a []string) error {
-			return c.runPing(a[0], a[1])
-		})))
-	return kw("ping", "Send echo messages", vrf,
-		param("LINE", "Ping destination [repeat N] [size N] [timeout N] [source ADDR] [df-bit]").do(func(c *cliCtx, a []string) error {
-			return c.runPing("", a[0])
-		}))
-}
 
 func ciscoTop() []*cliNode {
 	nop := func(*cliCtx, []string) error { return nil }

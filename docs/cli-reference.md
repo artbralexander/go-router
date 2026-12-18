@@ -501,6 +501,27 @@ NAT and connection tracking clear commands ([nat.md](nat.md#clearing)):
 | `show route-map` | route-map information; entries used by policy routing add `Policy routing matches: N packets, M bytes` |
 | `show route-map WORD` | route-map name |
 
+## Diagnostics
+
+See [diagnostics.md](diagnostics.md). The exec commands `ping`, `traceroute`, `mtr`,
+`test tcp`, `monitor capture`, `debug` and `undebug` are described there.
+
+| Command | Shows |
+|---|---|
+| `show ip cef A.B.C.D`, `show ip cef A.B.C.D detail` | The kernel's forwarding decision for a destination (matched prefix, table, next hop or drop type); `detail` adds the kernel route's protocol and the RIB's longest match. `vrf NAME` after `cef` looks in a VRF |
+| `show ip cef A.B.C.D input-interface WORD`, `show ip cef A.B.C.D input-interface WORD detail` | The same, as if the packet had arrived on an interface (needs `exact-route` for the source) |
+| `show ip cef exact-route A.B.C.D A.B.C.D`, `show ip cef exact-route A.B.C.D A.B.C.D detail` | The decision for one source and destination |
+| `show ip cef exact-route A.B.C.D A.B.C.D input-interface WORD`, `show ip cef exact-route A.B.C.D A.B.C.D input-interface WORD detail` | The same, arriving on an interface |
+| `show ipv6 cef X:X::X`, `show ipv6 cef X:X::X detail`, `show ipv6 cef X:X::X input-interface WORD`, `show ipv6 cef X:X::X input-interface WORD detail` | IPv6 forwarding decision |
+| `show ipv6 cef exact-route X:X::X X:X::X`, `show ipv6 cef exact-route X:X::X X:X::X detail`, `show ipv6 cef exact-route X:X::X X:X::X input-interface WORD`, `show ipv6 cef exact-route X:X::X X:X::X input-interface WORD detail` | IPv6 decision for one source and destination |
+| `show control-plane host open-ports` | The router's TCP and UDP sockets with state, VRF or device, and process; `vrf NAME` limits to one VRF |
+| `show mac address-table address H.H.H` | The VLAN and port where a MAC address was learned |
+| `show monitor capture`, `show monitor capture WORD` | Capture points: interfaces, filter, limits, state, packets captured and seen, why it stopped |
+| `show monitor capture WORD buffer`, `show monitor capture WORD buffer brief` | One line per captured packet: time, interface, direction, addresses, ports, protocol, length |
+| `show monitor capture WORD buffer dump` | The same with the bytes in hexadecimal |
+| `show debugging` | The debug topics that are on |
+| `show tech-support archive`, `show tech-support archive WORD` | Write the support archive (tar.gz) to the default directory or a new file |
+
 ## Clear commands of the interfaces area
 
 | Command | Does |
@@ -569,6 +590,14 @@ needs the header `X-Requested-With: bgprouter`.
 
 | Endpoint | Returns |
 |---|---|
+| `/api/diag/ping`, `/api/diag/traceroute`, `/api/diag/mtr` | `POST` JSON options (`dest`, `vrf`, `family`, `source`, ...): a stream of JSON lines (`start`, one per probe or round, `done`); local socket only |
+| `/api/diag/tcp` | `POST {"dest","port",...}`: `test tcp` result; local socket only |
+| `/api/diag/route` | `?dest=A[&src=S][&iif=IF][&vrf=V]`: the kernel's forwarding decision (`show ip cef`) |
+| `/api/diag/sockets` | `[?vrf=V]`: the router's TCP and UDP sockets |
+| `/api/diag/debug` | Debug topics and which are on; `POST ?topic=WORDS&on=true\|false` (local socket) |
+| `/api/diag/capture` | Capture points; `POST` a request (`name`, `action`: interface, match, limit, start, stop, clear, delete, export) on the local socket |
+| `/api/diag/capture/buffer`, `/api/diag/capture/pcap` | `?name=N[&hex=1]`: the captured packets decoded, or as a pcap file; local socket, privilege 15 |
+| `/api/diag/tech-support` | `POST {"file": PATH}` or `{}`: write the support archive, returns its path and size; local socket |
 | `/api/processes` | Components with `state`, `restarts` and `last_error`, `recovered_panics` and `goroutines` |
 | `/api/system` | Hostname, router ID, ASN and the protocols that are running; `reloading`, and `config_error` when the last applied change failed to start; `degraded` lists components that are not working |
 | `/api/interfaces` | Interfaces, addresses, counters, and whether each is physical |

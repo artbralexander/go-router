@@ -569,7 +569,12 @@ there yet).
   PPPoE, EVPN when it cannot run in VPP, tunnels VPP does not carry. The door is one port's tap per table, which
   limits what VPP can hand the kernel to that tap's rate.
 - **tcpdump on a mirror** sees only what is punted to Linux and what the router sends,
-  not forwarded traffic. Use VPP's `pcap trace` or capture on a neighbour.
+  not forwarded traffic. Use VPP's `pcap trace` or capture on a neighbour. The same holds
+  for `monitor capture` ([diagnostics.md](diagnostics.md#packet-capture)) on a VPP port.
+- **Diagnostics** (`ping`, `traceroute`, `mtr`, `test tcp`) are the router's own traffic:
+  their sockets live in the kernel and leave through the mirrors, which VPP forwards, so
+  they work unchanged. `show ip cef` shows the kernel's table, which the VPP tee keeps
+  equal to VPP's FIB; `show dataplane` shows VPP's own view.
 - Kernel features configured on a mirror do not apply to forwarded traffic: tc, XDP,
   `ip rule`, bridges.
 - The eBPF fast paths do not run on VPP ports (XDP and tc act on the mirrors, which see

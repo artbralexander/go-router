@@ -251,6 +251,8 @@ func (b *BGP) checkMaxPrefix(s *session) {
 
 // handleUpdate applies a received UPDATE from session s.
 func (b *BGP) handleUpdate(s *session, u *bgpUpdateMsg) {
+	b.log.Debug("UPDATE received", "peer", s.peer.addr, "nlri", len(u.NLRI), "withdrawn", len(u.Withdrawn),
+		"mp_reach", u.MPReach != nil, "mp_unreach", u.MPUnreach != nil, "malformed", u.Malformed) // "debug ip bgp"
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if s.families[famRTC] {

@@ -168,6 +168,15 @@ func (pbrNoKernel) SetRoute(pbrRoute) error                 { return errNotLinux
 func (pbrNoKernel) ClearTable(bool, uint32) error           { return errNotLinux }
 func (pbrNoKernel) Counters() (map[string][2]uint64, error) { return nil, errNotLinux }
 
+// diagnostics (diag_linux.go)
+func diagControl(diagSockOpts) func(network, address string, c syscall.RawConn) error {
+	return func(string, string, syscall.RawConn) error { return errNotLinux }
+}
+func diagSetTTL(syscall.RawConn, bool, int) error  { return errNotLinux }
+func kernelRouteGet(routeGetReq, *FwdLookup) error { return errNotLinux }
+func kernelSockets() ([]SocketEntry, error)        { return nil, errNotLinux }
+func openCapSource(string, int) (capSource, error) { return nil, errNotLinux }
+
 // system area (system_linux.go): host name and clock need Linux
 func setKernelHostname(string) error                { return errNotLinux }
 func newKernelClock() clockControl                  { return noClock{} }
