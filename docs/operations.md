@@ -397,6 +397,17 @@ scenario prints the router log, `show wan`, the ruleset and the servers' logs.
 | WAN checks fail, router log `no lease ... i/o timeout` | The ISP's DHCP server did not answer, or reverse-path filtering dropped its OFFER (the scenario sets `rp_filter=0`, as the VM image does). |
 | Scenario E's diff names a route table by number (`table 1001`) | No VRF device owns that table any more: a stale table. |
 
+## DNS lab
+
+`bash lab/dns/verify.sh` (in your private daemon, after `docker compose build gorouter`;
+about a minute) runs the router in one privileged container with dnsmasq upstreams and
+dig clients in namespaces. It checks forwarding over UDP and TCP, truncation and the TCP
+retry upstream, EDNS, the RDNSS address over IPv6, caching, every local record type,
+DHCP client names, hosts files, split DNS views, a VRF with its own upstream, DNS64,
+rebinding protection, that the WAN and a guest LAN reaching another LAN's address get
+nothing, live changes keeping the cache, and a dyndns2 update. It reuses the QA scenario
+image (`lab/scenarios/Dockerfile`).
+
 ## GRE tunnels
 
 Linux needs GRE support, iproute2 and network administration privileges.
