@@ -820,6 +820,10 @@ func (b *BGP) recompute(n nlri) {
 		if b.onVPN != nil {
 			b.onVPN(n, best)
 		}
+	case famVPLS:
+		if b.onVPLS != nil {
+			b.onVPLS(n, best)
+		}
 	case famEVPN:
 		if b.onEVPN != nil {
 			b.onEVPN(n, best)
@@ -1076,8 +1080,8 @@ func (b *BGP) exportAttrs(s *session, best *bgpPath) *pathAttrs {
 	a := best.Attrs.clone()
 	fam := best.NLRI.Fam
 	nhSelf := !peerIBGP && !s.peer.confed && !s.peer.cfg.NextHopUnchanged && !s.peer.cfg.RouteServerClient || best.src == nil || s.peer.cfg.NextHopSelf
-	if fam == famEVPN {
-		nhSelf = false // EVPN next hop is the originating VTEP
+	if fam == famEVPN || fam == famVPLS && best.src == nil {
+		nhSelf = false // EVPN next hop is the originating VTEP; a local VPLS route carries the PE address
 	}
 	if nhSelf {
 		switch fam {
@@ -1416,6 +1420,11 @@ func routeStatus(n nlri, x *bgpPath, best bool) BGPRouteStatus {
 	}
 	if x.Attrs.HasLocalPref {
 		r.LocalPref = strconv.FormatUint(uint64(x.Attrs.LocalPref), 10)
+	}
+	if n.Fam == famVPLS {
+		if vr, err := decodeVPLSKey(n.EVPN, x.extra); err == nil && vr.VBS > 0 {
+			r.Labels = fmt.Sprintf("%d-%d", vr.LabelBase, vr.LabelBase+uint32(vr.VBS)-1)
+		}
 	}
 	if n.Fam == famEVPN {
 		if er, err := evpnFromKey(n.EVPN, x.extra); err == nil && len(er.Labels) > 0 {

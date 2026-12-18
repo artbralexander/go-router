@@ -134,3 +134,5 @@ func kernelAccelCaps() map[string]string {
 func isVRFDevice(string) bool { return false }
 
 func applyFlows(string, []flowRule) error { return errNotLinux }
+
+func newL2Dataplane() (l2Dataplane, error) { return nil, errNotLinux }

@@ -29,7 +29,7 @@ func (r *Router) interfaceViews() ([]ifaceView, error) {
 			}
 		}
 	}
-	return slices.DeleteFunc(all, func(v ifaceView) bool { return hidden[v.Name] }), nil
+	return slices.DeleteFunc(all, func(v ifaceView) bool { return hidden[v.Name] || isL2VPNDevice(v.Name) }), nil
 }
 
 func (r *Router) allInterfaceViews() ([]ifaceView, error) {

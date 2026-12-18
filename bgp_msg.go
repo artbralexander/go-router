@@ -104,6 +104,8 @@ func (f afiSafi) String() string {
 		return "ipv6-unicast"
 	case famEVPN:
 		return "l2vpn-evpn"
+	case famVPLS:
+		return "l2vpn-vpls"
 	case famVPNv4:
 		return "ipv4-vpn"
 	case famVPNv6:
@@ -130,6 +132,8 @@ func parseFamily(s string) (afiSafi, error) {
 		return famIPv6M, nil
 	case "evpn", "l2vpn-evpn":
 		return famEVPN, nil
+	case "vpls", "l2vpn-vpls":
+		return famVPLS, nil
 	case "vpnv4", "ipv4-vpn":
 		return famVPNv4, nil
 	case "vpnv6", "ipv6-vpn":
@@ -173,6 +177,9 @@ func (n nlri) String() string {
 	if n.Fam == famRTC {
 		return rtcName(n.Prefix)
 	}
+	if n.Fam == famVPLS {
+		return vplsKeyString(n.EVPN, nil)
+	}
 	if n.Fam == famEVPN {
 		if r, err := decodeEVPNKey(n.EVPN); err == nil {
 			return r.String()
@@ -192,7 +199,7 @@ func nlriLess(a, b nlri) bool {
 	if a.Fam.flow() {
 		return a.Flow < b.Flow
 	}
-	if a.Fam == famEVPN {
+	if a.Fam == famEVPN || a.Fam == famVPLS {
 		return a.EVPN < b.EVPN
 	}
 	if a.RD != b.RD {
@@ -802,6 +809,8 @@ func decodeMPNLRI(fam afiSafi, b []byte, labels map[nlri][]byte) ([]nlri, error)
 		return decodeLUNLRI(fam, b, labels)
 	case famEVPN:
 		return decodeEVPNNLRI(b, labels)
+	case famVPLS:
+		return decodeVPLSNLRI(b, labels)
 	case famVPNv4, famVPNv6:
 		return decodeVPNNLRI(fam, b, labels)
 	}
@@ -1275,6 +1284,9 @@ func appendNLRI(b []byte, n nlri, label []byte) []byte {
 	}
 	if n.Fam == famEVPN {
 		return appendEVPNNLRI(b, n, label)
+	}
+	if n.Fam == famVPLS {
+		return appendVPLSNLRI(b, n, label)
 	}
 	if isVPN(n.Fam) {
 		return appendVPNNLRI(b, n, label)

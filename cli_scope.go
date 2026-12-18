@@ -21,17 +21,17 @@ var (
 	l2Words     = []string{"switchport", "bridge-group", "channel-group", "lacp", "spanning-tree", "lldp"}
 	pppoeWords  = []string{"source", "ppp"}
 	routedOnly  = slices.Concat(l2Words, pppoeWords, []string{"tunnel", "wireguard"}) // plus encapsulation
-	notLoopback = slices.Concat(routedOnly, []string{"encapsulation", "mpls", "mdns",
+	notLoopback = slices.Concat(routedOnly, []string{"encapsulation", "mpls", "mdns", "xconnect",
 		"ip nat", "nat66", "nat64", "ip igmp", "ipv6 dhcp", "ipv6 nd"})
 	notInterface = map[string][]string{
 		"physical":        slices.Concat(pppoeWords, []string{"tunnel", "wireguard", "encapsulation"}),
 		"port-channel":    slices.Concat(pppoeWords, []string{"tunnel", "wireguard", "encapsulation", "channel-group", "lldp"}),
 		"subinterface":    routedOnly,
-		"vlan":            slices.Concat(routedOnly, []string{"encapsulation"}),
-		"bridge":          slices.Concat(routedOnly, []string{"encapsulation"}),
-		"tunnel":          slices.Concat(l2Words, pppoeWords, []string{"wireguard", "encapsulation"}),
-		"WireGuard":       slices.Concat(l2Words, pppoeWords, []string{"tunnel", "encapsulation"}),
-		"PPPoE":           slices.Concat(l2Words, []string{"tunnel", "wireguard", "encapsulation", "ip address"}),
+		"vlan":            slices.Concat(routedOnly, []string{"encapsulation", "xconnect"}),
+		"bridge":          slices.Concat(routedOnly, []string{"encapsulation", "xconnect"}),
+		"tunnel":          slices.Concat(l2Words, pppoeWords, []string{"wireguard", "encapsulation", "xconnect"}),
+		"WireGuard":       slices.Concat(l2Words, pppoeWords, []string{"tunnel", "encapsulation", "xconnect"}),
+		"PPPoE":           slices.Concat(l2Words, []string{"tunnel", "wireguard", "encapsulation", "ip address", "xconnect"}),
 		"virtual":         slices.Concat(routedOnly, []string{"encapsulation"}),
 		"loopback":        notLoopback,
 		"system loopback": slices.Concat(notLoopback, []string{"vrf"}),

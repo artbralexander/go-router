@@ -276,7 +276,7 @@ func (c *cliCtx) showBGPSummary(fams ...string) error {
 	_ = c.get("/api/bgp/rib", &rib)
 	sys := c.bgpSystem()
 	if len(fams) == 0 {
-		fams = []string{"ipv4-unicast", "ipv6-unicast", "ipv4-labeled-unicast", "ipv6-labeled-unicast", "ipv4-multicast", "ipv6-multicast", "ipv4-vpn", "ipv6-vpn", "rtfilter", "ipv4-flowspec", "ipv6-flowspec", "l2vpn-evpn"}
+		fams = []string{"ipv4-unicast", "ipv6-unicast", "ipv4-labeled-unicast", "ipv6-labeled-unicast", "ipv4-multicast", "ipv6-multicast", "ipv4-vpn", "ipv6-vpn", "rtfilter", "ipv4-flowspec", "ipv6-flowspec", "l2vpn-evpn", "l2vpn-vpls"}
 	}
 	printed := false
 	for _, fam := range fams {

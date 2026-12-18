@@ -77,6 +77,7 @@ type ldpSession struct {
 	msgID     uint32
 	maxPDU    int
 	keepalive time.Duration
+	pwRemote  map[string]*pwRemote // pseudowire mappings received, by pwFEC.key(true)
 }
 
 type ldpIface struct {
@@ -130,6 +131,14 @@ type LDP struct {
 	wg        sync.WaitGroup
 	closeDone bool
 	waiting   string // why the sockets are not open yet
+
+	// pseudowires (ldp_pw.go)
+	pws       map[string]*pwLocal
+	pwLastSig string              // the pseudowire states L2VPN was last woken for
+	pwPeers   map[netip.Addr]bool // remote PEs: targeted hellos go to them and are accepted from them
+	pwNotify  chan struct{}
+	pwVersion uint64
+	macFlush  []MACFlush // MAC withdrawals received, for L2VPN to take
 }
 
 // ldpLabels is the snapshot the RIB reads without any lock: for each FEC the
@@ -142,7 +151,7 @@ func newLDP(cfg *MPLSConfig, routerID netip.Addr, mrib *MainRIB, nw ldpNet, dp m
 		mrib: mrib, net: nw, dp: dp, log: slog.Default().With("proto", "ldp"),
 		ifaces: map[string]*ldpIface{}, adjs: map[ldpAdjKey]*ldpAdj{}, sessions: map[ldpID]*ldpSession{},
 		dials: map[ldpID]*ldpDial{}, local: map[netip.Prefix]*ldpLocal{}, used: map[uint32]bool{},
-		lfib: map[uint32]lfibEntry{}, dirty: make(chan struct{}, 1),
+		lfib: map[uint32]lfibEntry{}, dirty: make(chan struct{}, 1), pwNotify: make(chan struct{}, 1),
 	}
 	for _, r := range reserved { // VRF labels
 		l.used[r] = true
@@ -373,6 +382,9 @@ func (l *LDP) sendTargeted() {
 			to[netip.MustParseAddr(n.Address)] = true
 		}
 	}
+	for a := range l.pwPeers {
+		to[a] = true
+	}
 	for k, a := range l.adjs {
 		if k.iface == "" {
 			if _, ok := to[a.source]; !ok {
@@ -440,7 +452,7 @@ func (l *LDP) hello(iface string, id ldpID, src netip.Addr, h ldpHello, now time
 		if n == nil {
 			n = l.neighborConf(id.LSR)
 		}
-		if !(n != nil && n.Targeted) && !(l.cfg.AcceptTargeted && h.Request) {
+		if !(n != nil && n.Targeted) && !(l.cfg.AcceptTargeted && h.Request) && !l.pwPeers[src] && !l.pwPeers[id.LSR] {
 			return
 		}
 		ours, def = orDefault(l.cfg.TargetHoldtime, 45), 45
@@ -713,6 +725,7 @@ func (l *LDP) closeSession(s *ldpSession, status uint32, why string) {
 		delete(l.sessions, s.peer)
 	}
 	l.log.Info("session down", "neighbor", s.peer, "reason", why)
+	l.pwSessionChanged()
 	l.kick()
 }
 
@@ -798,10 +811,16 @@ func (l *LDP) receive(s *ldpSession, m *ldpMsg) {
 		}
 		if code&ldpStatusFatal != 0 {
 			l.closeSession(s, 0, "neighbor sent "+ldpStatusName(code))
+		} else if code&0x3FFFFFFF == ldpStatusPWStatus {
+			l.pwStatusNotification(s, m)
 		} else {
 			l.log.Debug("notification", "neighbor", s.peer, "status", ldpStatusName(code))
 		}
 	case ldpMsgAddress, ldpMsgAddressWithdraw:
+		if m.Type == ldpMsgAddressWithdraw && m.tlv(ldpTLVFEC) != nil {
+			l.macWithdraw(s, m) // RFC 4762 section 6.2: a MAC address withdrawal
+			return
+		}
 		addrs, err := ldpParseAddresses(m)
 		if err != nil {
 			bad(err)
@@ -822,7 +841,9 @@ func (l *LDP) receive(s *ldpSession, m *ldpMsg) {
 			return
 		}
 		for _, f := range fecs {
-			if !f.Wildcard {
+			if f.PW != nil {
+				l.pwMapping(s, m, f.PW, uint32(label))
+			} else if !f.Wildcard {
 				s.bindings[f.Prefix] = uint32(label)
 			}
 		}
@@ -835,6 +856,10 @@ func (l *LDP) receive(s *ldpSession, m *ldpMsg) {
 		}
 		match := func(v uint32) bool { return label < 0 || uint32(label) == v }
 		for _, f := range fecs {
+			if f.PW != nil {
+				l.pwLabelWithdraw(s, f.PW)
+				continue
+			}
 			if f.Wildcard {
 				maps.DeleteFunc(s.bindings, func(_ netip.Prefix, v uint32) bool { return match(v) })
 			} else if v, ok := s.bindings[f.Prefix]; ok && match(v) {
@@ -850,6 +875,10 @@ func (l *LDP) receive(s *ldpSession, m *ldpMsg) {
 			return
 		}
 		for _, f := range fecs {
+			if f.PW != nil {
+				l.pwLabelRequest(s, m, f.PW)
+				continue
+			}
 			if loc := l.local[f.Prefix]; loc != nil && !f.Wildcard {
 				r := ldpLabelMsg(ldpMsgLabelMapping, l.nextID(), []ldpFEC{f}, int64(loc.label))
 				r.TLVs = append(r.TLVs, ldpTLV{Type: ldpTLVRequestID, Value: []byte{byte(m.ID >> 24), byte(m.ID >> 16), byte(m.ID >> 8), byte(m.ID)}})
@@ -859,7 +888,17 @@ func (l *LDP) receive(s *ldpSession, m *ldpMsg) {
 			}
 		}
 	case ldpMsgLabelRelease, ldpMsgLabelAbort:
-		// labels are not reused soon after a withdraw, so releases need no bookkeeping
+		// labels are not reused soon after a withdraw, so releases need no
+		// bookkeeping; a pseudowire's label released by the peer does
+		if m.Type == ldpMsgLabelRelease {
+			if fecs, label, err := ldpParseLabelMsg(m); err == nil {
+				for _, f := range fecs {
+					if f.PW != nil {
+						l.pwLabelRelease(s, m, f.PW, label)
+					}
+				}
+			}
+		}
 	default:
 		if !m.Unknown {
 			l.send(s, ldpNotification(l.nextID(), ldpStatusUnknownMsg, m.ID, m.Type))
@@ -886,6 +925,7 @@ func (l *LDP) operational(s *ldpSession) {
 		msgs = append(msgs, ldpLabelMsg(ldpMsgLabelMapping, l.nextID(), []ldpFEC{{Prefix: p}}, int64(l.local[p].label)))
 	}
 	l.send(s, msgs...)
+	l.pwSessionChanged()
 }
 
 // allocate returns a free label, or false when the range is used up.

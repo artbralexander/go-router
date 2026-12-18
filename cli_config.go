@@ -115,7 +115,7 @@ func (s *cfgSession) root() *cliNode {
 	if s.deferred {
 		ch = append(ch, commitNodes()...)
 	}
-	if s.mode() == modeMDNS {
+	if isAFMode(s.mode()) {
 		ch = append(ch, kw("exit-address-family", "Return to BGP configuration"))
 	}
 	return &cliNode{children: ch}
@@ -178,6 +178,10 @@ func (s *cfgSession) incompleteInterface() bool {
 	return (source || ppp) && !(source && user)
 }
 
+// isAFMode reports whether a mode is a BGP address family, which IOS leaves with
+// exit-address-family as well as exit.
+func isAFMode(m string) bool { return m == modeMDNS || m == modeBGPAF || m == modeBGPVRF }
+
 // handle runs one configuration-mode line; done ends the session.
 func (s *cfgSession) handle(line string) (bool, error) {
 	line = strings.TrimSpace(line)
@@ -186,7 +190,7 @@ func (s *cfgSession) handle(line string) (bool, error) {
 	}
 	first, rest, _ := strings.Cut(line, " ")
 	rest = strings.TrimSpace(rest)
-	if s.mode() == modeMDNS && strings.EqualFold(first, "exit-address-family") {
+	if isAFMode(s.mode()) && strings.EqualFold(first, "exit-address-family") {
 		first = "exit"
 	}
 	word := ""

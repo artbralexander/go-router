@@ -224,6 +224,8 @@ from the `linux` shell:
 | `show bgp ipv6 vpn neighbors X:X::X advertised-routes` | Routes advertised to the neighbor (after outbound policy) |
 | `show bgp l2vpn evpn` | Ethernet VPN |
 | `show bgp l2vpn evpn summary` | Summary of BGP neighbor status |
+| `show bgp l2vpn vpls` | VPLS routes: auto-discovery (`RD ... PE ...`) and label blocks (`RD ... VE N offset M`) with their label range (`base-last`), next hop and extended communities |
+| `show bgp l2vpn vpls summary` | Neighbors with the `l2vpn vpls` family |
 | `show bgp community-list` | List community-list |
 | `show bgp community-list WORD` | List name |
 | `show bgp large-community-list` | List large-community list |
@@ -283,6 +285,25 @@ from the `linux` shell:
 | `show evpn vni` | VNI information |
 | `show evpn mac` | MAC addresses |
 | `show evpn mac vni all` | All VNIs |
+
+## L2VPN
+
+Pseudowires and VPLS ([l2vpn.md](l2vpn.md)). All of these read `/api/l2vpn`; without
+any L2VPN configuration they print `% L2VPN is not configured`.
+
+| Command | Shows |
+|---|---|
+| `show l2vpn` | Router ID, pseudowires up and down per kind (`xconnect`, `vfi`), counts of VFIs, bridge domains and VPLS routes, and dataplane errors |
+| `show l2vpn atom vc` | One line per pseudowire: local interface (or `VFI NAME`), circuit type, peer, VC ID (and remote VE), UP/DOWN |
+| `show l2vpn atom vc detail` | Per pseudowire: device, bridge domain, peer and VC ID, down reason, imposed label stack, out interface, next hop, last change, signalling and FEC, PW status (local/remote, Status TLV support), local and remote labels, MTU and PW type at both ends, control word, the peer's description and VCCV, packet/byte/drop counters |
+| `show mpls l2transport vc` | Same as `show l2vpn atom vc` |
+| `show mpls l2transport vc detail` | Same as `show l2vpn atom vc detail` |
+| `show l2vpn vfi` | Per VFI: VPN ID, signalling (manual LDP, BGP-AD with LDP, BGP), bridge domain, RD, route targets, VPLS ID or VE ID, VE range and label blocks; its pseudowires with peer, remote VE, labels, state and down reason |
+| `show l2vpn vfi name WORD` | One VFI |
+| `show l2vpn mac` | MAC addresses learned in every bridge domain: port (an interface, or `pw PEER`), VLAN, age; `(local)` for the router's own |
+| `show bridge-domain` | Per bridge domain: Linux device, MAC ageing, MAC withdrawal, attachment circuits up/down, the VFI and its pseudowires |
+| `show bridge-domain <1-16384>` | One bridge domain |
+| `show bridge-domain <1-16384> mac` | The MAC addresses of one bridge domain |
 
 ## MPLS and LDP
 
@@ -390,6 +411,7 @@ needs the header `X-Requested-With: bgprouter`.
 | `/api/mpls` | LDP discovery, neighbors, bindings, the label forwarding table and `ttl_expired_replies` (404 without MPLS) |
 | `/api/mpls/forwarding` | The MPLS forwarding backend and fast path: interfaces, counters, map use, egress devices, exclusions, events; `?labels=1` adds per-label statistics (404 without MPLS) |
 | `/api/evpn` | EVPN routes, VNIs and the MAC table |
+| `/api/l2vpn` | Pseudowires (labels, transport, negotiation, counters, down reason), VFIs with label blocks, bridge domains, VPLS routes and dataplane errors; `?macs=1` adds the learned MACs per bridge domain (404 when L2VPN is not configured) |
 | `/api/pim` | PIM neighbors, RPs and multicast routes (404 when PIM is off) |
 | `/api/dhcp/leases` | DHCPv4 leases |
 | `/api/dhcp6/leases` | DHCPv6 address leases |

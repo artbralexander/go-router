@@ -404,6 +404,71 @@ The eBPF MPLS fast path ([mpls-ebpf.md](mpls-ebpf.md)) is off by default. When i
   `bash lab/mpls/run.sh --equiv` runs the byte-level equivalence tests in the VM, and
   `--bench` adds the benchmark ([mpls-ebpf-bench.md](mpls-ebpf-bench.md)).
 
+## L2VPN: pseudowires and VPLS
+
+How it works: [l2vpn.md](l2vpn.md). Configuration:
+[configuration.md](configuration.md#l2vpn-pseudowires-and-vpls).
+
+- `show l2vpn` gives the counts of pseudowires up and down per kind, and the dataplane
+  errors. Start here.
+- `show l2vpn atom vc` (or `show mpls l2transport vc`) lists every pseudowire.
+  `... detail` shows a pseudowire's labels, imposed label stack, out interface, next hop,
+  what the peer signalled (MTU, PW type, status, VCCV, description), the control word,
+  the counters and, when it is down, the reason.
+- `show l2vpn vfi` shows each VFI's discovery and signalling, its label blocks and its
+  pseudowires with the reason they are down. `show bridge-domain` lists ports and their
+  state, and `show l2vpn mac` (or `show bridge-domain ID mac`) the learned MACs. A MAC
+  learned from a pseudowire is shown as `pw PEER`.
+- `show bgp l2vpn vpls` lists the auto-discovery routes (`RD ... PE ...`) and the label
+  blocks (`RD ... VE N offset M`, with their label range).
+- The manager computes everything again every few seconds and on every LDP, BGP or link
+  event, so a missed event costs at most one pass.
+
+Log lines (all start with `l2vpn:`):
+
+| Line | Level | Meaning |
+|---|---|---|
+| `l2vpn: pseudowire up` / `l2vpn: pseudowire down` | INFO | State change, with `pw`, `peer` and `reason` |
+| `l2vpn: MAC withdrawal received` | INFO | A peer asked us to flush MACs (`macs=0`: all but those learned from it) |
+| `l2vpn: attachment circuit down, MAC withdrawal sent` | INFO | An AC of a bridge domain went down; the LDP pseudowires of its VFI were told |
+| `l2vpn: program pseudowire` / `remove pseudowire` / `program bridge-domain` / `remove bridge-domain` / `cross-connect` | WARN | The kernel refused a dataplane change. It is also in `show l2vpn` under `Dataplane errors` and is retried on the next pass |
+| `l2vpn: decapsulation on core interfaces` | WARN | The receive program could not be attached to an `mpls ip` interface, usually because another XDP program (the MPLS XDP fast path) is there |
+| `l2vpn: MAC flush` | WARN | Flushing MACs from a bridge failed |
+| `l2vpn: out of labels for a VPLS label block` | WARN | The label range has no room for a block (`mpls label range`) |
+| `l2vpn: cannot turn GRO off` / `cannot turn LRO off` | WARN | The AC's driver keeps aggregating frames. Frames above the MTU are dropped, so large TCP transfers stall |
+| `l2vpn: removed a device left by an earlier run` / `removed a decapsulation program left by an earlier run` | INFO | Startup cleanup of objects with the alias `bgprouter:l2vpn` |
+
+### Pseudowire down: the reason
+
+`show l2vpn atom vc detail` and `show l2vpn vfi` give the reason a pseudowire is down:
+
+| Reason | What to check |
+|---|---|
+| `no LDP session with the peer` | `show mpls ldp neighbor`: the targeted session to the peer's router ID. The peer must answer targeted hellos (a peer that has no pseudowire to us yet needs `mpls ldp discovery targeted-hello accept` or its equivalent), and its router ID must be reachable. |
+| `waiting for the peer's label` | The peer has no matching pseudowire: compare the peer address, VC ID (or `vpn id`), and for BGP-AD the `vpls-id` and route targets. Check the peer's own `show` output for its reason. |
+| `the peer released our label: ...` | The peer refused our mapping; the text is its status code (often a type or MTU it does not accept). |
+| `MTU mismatch: local A, remote B` | Make `mtu` equal at both ends (xconnect `mtu`, VFI `mtu`, or the peer's interface MTU). |
+| `PW type mismatch: local ..., remote ...` | `vc type ethernet` or `vlan` must be the same on both PEs. |
+| `control word mismatch: ...` / `control word negotiation: ...` | One end requires the control word and the other has none. Remove `control-word` / `no control-word` on one side (negotiate), or set both the same. With BGP signalling the flag must match. |
+| `no labelled path to the peer` | `show mpls forwarding-table` and `show ip route PEER`: there must be an LDP (or labelled BGP) path to the peer's router ID, a /32. |
+| `attachment circuit down` | The xconnect's port or subinterface is down (`show interfaces`). |
+| `local fault ...` / `remote fault: ...` | Status signalled in the PW Status TLV or by label withdrawal; the remote text says which side (AC or PSN) is faulty. |
+| `VE ID collision: PE uses our VE ID` / `VE ID used by more than one PE` | Two sites of the VFI share a `ve id`. Every PE needs its own. |
+| `waiting for a label block covering VE N` | The remote PE has not advertised a block that covers our VE ID N yet: `show bgp l2vpn vpls`. Check its `ve range`, route targets, and the `l2vpn vpls` family on the session. |
+| `remote encapsulation type N is not VPLS` | The remote PE's Layer2 Info community is for another service. |
+| `no local label block` | No label block for this VFI: see `out of labels` in the log. |
+| `not signalled (no labels left?)` | LDP has not allocated a label for the pseudowire: check `mpls label range`. |
+| Pseudowire up, ping works, but TCP between the CEs stalls or large pings are lost | Core MTU: the core must carry the customer frame plus 22 bytes, plus 4 per transport label or core VLAN tag. Raise the core MTU, or lower the CEs' MTU (1478 over a 1500-byte core). |
+| VFI shows `Not active: ...` and has no pseudowires | The VFI is not complete yet: `no vpn id`, `not a member of any bridge-domain` (add `member vfi NAME` to a `bridge-domain`), `autodiscovery bgp needs router bgp`, or `no ve id (signaling bgp)`. Add the missing line. |
+
+If pseudowires are up but no traffic passes: compare the counters in
+`show l2vpn atom vc detail` at both ends. `send` that rises while the peer's `receive`
+stays flat points to the core, or to the decapsulation program missing on the peer's
+core interface (`show l2vpn`, `Dataplane errors`). A rising `no neighbour` count means the
+next hop has no ARP entry. If small frames pass but large ones do not, check GRO/LRO on
+the AC (log) and the MTU of the core path, which must fit the frame plus 4 bytes per
+label, 4 for the control word and 14 for the inner Ethernet header.
+
 ## Troubleshooting
 
 | Symptom | Where to look |
@@ -452,6 +517,7 @@ The eBPF MPLS fast path ([mpls-ebpf.md](mpls-ebpf.md)) is off by default. When i
 | A new drop rule does not stop an existing connection | Established connections are accepted before the rules. They end when the connection closes or its conntrack entry expires. |
 | No IPv4 routes from or to a neighbor on an IPv6 session | Without `capability extended-nexthop` on both ends, IPv4 routes need IPv4 next hops: each side needs an IPv4 address on the session's interface. |
 | BGP session flaps with "UPDATE Message Error" | The peer's log says which attribute it rejected. Check the families both sides activate. |
+| `session flapping, holding off` (WARN, with `for` and `flaps`) | A session ended in an error less than 60 s after it came up. The neighbor is held idle, refusing connections both ways, for 1 s, then 2, 4, ... up to 2 minutes at each further flap (RFC 4271 peer oscillation damping). A Cease (shutdown, clear, configuration change) or a session that stayed up 60 s resets the count. Fix the error in the preceding `session down` line; `show ip bgp neighbors` shows it as the last error. |
 | `LDP is not running: cannot use transport address` | No interface has the LSR ID (by default the router ID). Configure it, for example on `lo` ([mpls.md](mpls.md)). LDP starts by itself. |
 | An LDP neighbor is missing from `show mpls ldp discovery` | `mpls ip` on both ends, UDP 646 not filtered, and `show mpls interfaces` says operational. Targeted neighbors need `targeted` (or `targeted-hello accept`) on the far end too. |
 | Discovery works but the session never reaches `Oper` | The transport address (by default the LSR ID) must be reachable in the IGP and configured on a local interface. TCP 646 must pass, and both ends need the same password. Log lines: `session down`, `rejecting session: no hello adjacency`. |

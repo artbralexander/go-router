@@ -20,6 +20,8 @@ and FRR-style `show` output. A Docker lab checks it against FRR.
 | [docs/wg-mesh-design.md](docs/wg-mesh-design.md) | WireGuard mesh design history and decisions |
 | [docs/wg-mesh-overnight.md](docs/wg-mesh-overnight.md) | Report on the site cache, direct peering, key rotation, observability and shared-secret work: what passed, what failed, decisions to review |
 | [docs/mpls.md](docs/mpls.md) | MPLS forwarding and LDP: what gets a label, push/swap/pop, the VM lab against FRR |
+| [docs/l2vpn.md](docs/l2vpn.md) | Ethernet pseudowires (EoMPLS) and VPLS: signalling, label blocks, the eBPF dataplane, limits |
+| [docs/l2vpn-interop.md](docs/l2vpn-interop.md) | L2VPN test results against Cisco IOS XE and between bgprouter PEs |
 | [docs/mpls-ebpf.md](docs/mpls-ebpf.md) | Experimental eBPF MPLS fast path (tc, XDP, hybrid): design, fallback rules, commands |
 | [docs/mpls-ebpf-bench.md](docs/mpls-ebpf-bench.md) | Measured comparison of the MPLS forwarding backends, and what we recommend |
 | [docs/evpn.md](docs/evpn.md) | Layer-2 EVPN/VXLAN |
@@ -44,6 +46,7 @@ and FRR-style `show` output. A Docker lab checks it against FRR.
 | Multicast | PIM sparse mode (static RPs, SSM, register, SPT switchover) with IGMPv2/v3, kernel forwarding, and IPv4/IPv6 multicast BGP address families. Interoperates with FRR pimd. |
 | BFD | RFC 5880/5881/5883 sessions (single hop and multihop, IPv4 and IPv6) with BGP, OSPFv2, OSPFv3, IS-IS and static-route clients. Interoperates with FRR bfdd. |
 | MPLS / LDP | LDP (RFC 5036) with link and targeted sessions and TCP MD5; label push, swap and penultimate hop popping; BGP-free core; VPNv4/VPNv6 (6VPE) over LDP transport, as PE or P. Tested against FRR ldpd; see [docs/mpls.md](docs/mpls.md). |
+| L2VPN | Ethernet pseudowires (`xconnect`, RFC 4447/4448) on ports and VLAN subinterfaces, and VPLS: manual LDP members (RFC 4762), BGP auto-discovery with LDP FEC 129 (RFC 6074) or BGP signalling (RFC 4761). Bridge domains with MAC withdrawal and split horizon; an eBPF dataplane over the kernel bridge. See [docs/l2vpn.md](docs/l2vpn.md). |
 | EVPN / VXLAN | Type 2/3 routes (VLAN-based service, ingress replication). Type 5 IP prefix routes with symmetric IRB (L3VNI per VRF). |
 | VRFs | Linux VRF devices, a separate RIB and BGP instance per VRF, and import/export by route target into VPNv4/VPNv6 (MPLS) and/or EVPN type 5. Import and export route-maps. |
 | RIB / FIB | One RIB per VRF, selecting by administrative distance. Routes go into the kernel over netlink with `proto bgp/ospf/isis/static`. |

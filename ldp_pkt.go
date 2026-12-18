@@ -348,11 +348,12 @@ func ldpParseAddresses(m *ldpMsg) (_ []netip.Addr, err error) {
 	return out, nil
 }
 
-// ldpFEC is one forwarding equivalence class element: an IPv4 prefix, or the
-// wildcard used by withdraws and releases.
+// ldpFEC is one forwarding equivalence class element: an IPv4 prefix, the
+// wildcard used by withdraws and releases, or a pseudowire (pw_msg.go).
 type ldpFEC struct {
 	Wildcard bool
 	Prefix   netip.Prefix
+	PW       *pwFEC
 }
 
 func ldpFECValue(fecs []ldpFEC) []byte {
@@ -360,6 +361,10 @@ func ldpFECValue(fecs []ldpFEC) []byte {
 	for _, f := range fecs {
 		if f.Wildcard {
 			v = append(v, ldpFECWildcard)
+			continue
+		}
+		if f.PW != nil {
+			v = f.PW.append(v)
 			continue
 		}
 		bits := f.Prefix.Bits()
@@ -397,6 +402,13 @@ func ldpParseFEC(v []byte) ([]ldpFEC, error) {
 				out = append(out, ldpFEC{Prefix: netip.PrefixFrom(netip.AddrFrom4(a), bits).Masked()})
 			}
 			v = v[4+n:]
+		case ldpFECPWid, ldpFECGenPW:
+			pw, n, err := parsePWFEC(v)
+			if err != nil {
+				return out, err
+			}
+			out = append(out, ldpFEC{PW: pw})
+			v = v[n:]
 		default:
 			return out, nil
 		}

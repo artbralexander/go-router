@@ -211,7 +211,11 @@ sourced multicast route in the lab, so that direction is covered by unit tests o
   prefix and creates a passive dynamic neighbor from the group (`bgp listen limit N`).
 - A session that fails before it is established (refused, or closed during OPEN) is
   retried at the `bgp connect-retry` interval; only the loss of an established session is
-  retried at once.
+  retried at once. Unless it flaps: an established session that ends in an error (not a
+  Cease) within 60 s holds the neighbor idle, refusing incoming connections too, for 1 s,
+  doubling at each further flap up to 2 minutes (RFC 4271 peer oscillation damping).
+  Otherwise a peer whose UPDATEs are rejected, or that rejects ours, would reconnect and
+  fail many times a second.
 - **maximum-prefix N [warning-only] [restart MIN]:** exceeding the limit sends
   Cease/Maximum Prefixes (6/1), or only logs with `warning-only`. `restart` keeps the
   neighbor down for that many minutes.

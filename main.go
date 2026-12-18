@@ -39,6 +39,7 @@ type Router struct {
 	rstp    *RSTP
 	evpn    *EVPN
 	ldp     *LDP
+	l2vpn   *L2VPN
 	mfwd    *mplsFwd // the label table and the forwarding backend
 	// ICMP time exceeded sent for labelled packets
 	ttlReplies atomic.Uint64
@@ -770,6 +771,14 @@ func (r *Router) apiHandler() http.Handler {
 			return
 		}
 		js(w, r.evpn.Status())
+	})
+	mux.HandleFunc("/api/l2vpn", func(w http.ResponseWriter, q *http.Request) {
+		l := r.l2vpn
+		if l == nil {
+			http.Error(w, "l2vpn not configured", 404)
+			return
+		}
+		js(w, l.Status(q.URL.Query().Get("macs") != ""))
 	})
 	mux.HandleFunc("/api/isis", func(w http.ResponseWriter, _ *http.Request) {
 		if r.isis == nil {

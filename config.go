@@ -45,6 +45,7 @@ type Config struct {
 	SSH           *SSHConfig      `json:"ssh,omitempty"`
 	PPPoE         []PPPoEConfig   `json:"pppoe,omitempty"`
 	L2            *L2Config       `json:"l2,omitempty"`
+	L2VPN         *L2VPNConfig    `json:"l2vpn,omitempty"`
 	Interfaces    []InterfaceConf `json:"interfaces,omitempty"`
 	Policy        *PolicyConfig   `json:"policy,omitempty"`
 	VRFs          []VRFConfig     `json:"vrfs,omitempty"`
@@ -530,6 +531,9 @@ func parseConfig(data []byte) (*Config, error) {
 		return nil, err
 	}
 	if err := c.validateWGMesh(); err != nil {
+		return nil, err
+	}
+	if err := c.validateL2VPN(); err != nil {
 		return nil, err
 	}
 	if err := c.validateMTU(); err != nil {

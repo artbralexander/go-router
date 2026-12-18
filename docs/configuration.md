@@ -241,10 +241,13 @@ same words exist in global mode.
 | PPPoE client | `tunnel`, `encapsulation`, `ip address` and the layer 2 commands |
 | `lo` | as for a virtual link, plus `mpls`, `vrf`, `ip nat`, `nat66`, `ip igmp`, `ipv6 dhcp`, `ipv6 nd` |
 
+`xconnect` is offered only on physical ports, port-channels, subinterfaces and other
+virtual links: not on loopbacks, tunnels, WireGuard, PPPoE, VLAN or bridge interfaces.
+
 The layer 2 commands are `switchport`, `bridge-group`, `channel-group`, `lacp`,
 `spanning-tree` and `lldp`. In BGP, `address-family ipv4` takes only IPv4 `network`
-prefixes and `ipv6` only IPv6 ones; the `vpnv4`, `vpnv6` and `l2vpn evpn` families take
-only `neighbor` commands. `no` is not limited, so a setting that arrived from a
+prefixes and `ipv6` only IPv6 ones; the `vpnv4`, `vpnv6`, `l2vpn evpn` and `l2vpn vpls`
+families take only `neighbor` commands. `no` is not limited, so a setting that arrived from a
 configuration file can always be removed. Files and API uploads are checked by the
 router's normal validation, not by these lists.
 
@@ -409,7 +412,7 @@ router bgp 65001
  aggregate-address PREFIX [as-set] [summary-only]
  no neighbor 10.91.1.3 send-community [standard|extended|large|both|all]
  !
- address-family ipv4 unicast | ipv6 unicast | ipv4 multicast | ipv6 multicast | vpnv4 unicast | vpnv6 unicast | l2vpn evpn
+ address-family ipv4 unicast | ipv6 unicast | ipv4 multicast | ipv6 multicast | vpnv4 unicast | vpnv6 unicast | l2vpn evpn | l2vpn vpls
   neighbor 10.91.1.3 activate
   network 172.16.0.0 mask 255.255.255.0 [route-map NAME]
   network 2001:db8:172::/64 [route-map NAME]
@@ -597,6 +600,136 @@ stay with the kernel while a firewall is configured. Measured results and the fu
 design: [mpls-ebpf.md](mpls-ebpf.md), [mpls-ebpf-bench.md](mpls-ebpf-bench.md). JSON:
 `forwarding_backend`, `forwarding_xdp_mode`, `forwarding_entries` and
 `interface_backends` (`[{"name": "eth3", "backend": "linux"}]`) in the `mpls` object.
+
+## L2VPN: pseudowires and VPLS
+
+Ethernet pseudowires (EoMPLS, RFC 4447/4448) and VPLS (RFC 4761, 4762, 6074) run over the
+MPLS core that the `mpls` commands above build. Every L2VPN command needs `mpls ip` on the
+core interfaces and an LDP router ID; VFIs with auto-discovery also need `router bgp`. The
+grammar follows IOS XE.
+
+```
+l2vpn router-id A.B.C.D                 ! PE address in BGP auto-discovery and FEC 129 (default: the LDP router ID)
+!
+pseudowire-class NAME                   ! settings shared by several pseudowires
+ encapsulation mpls                     ! the only encapsulation; accepted and always shown
+ control-word                           ! require the control word; "no control-word" never uses it
+ vc type ethernet|vlan                  ! PW type 5 (port, the default) or 4 (VLAN tag carried)
+ no status                              ! signal faults by withdrawing the label, not with the PW Status TLV
+!
+interface eth3                          ! point-to-point: the whole port...
+ xconnect A.B.C.D VCID encapsulation mpls [pw-class NAME] [mtu N]
+interface eth4.100                      ! ...or one VLAN of it
+ xconnect 10.255.0.2 200 encapsulation mpls
+!
+l2vpn vfi context NAME                  ! a VPLS instance
+ vpn id N                               ! required; the same on every PE of the VPN
+ mtu N                                  ! MTU signalled to the other PEs, 64-9216, default 1500
+ control-word                           ! as in a pseudowire-class ("no control-word" to never use it)
+ member A.B.C.D encapsulation mpls [pw-class NAME]   ! manual neighbor, LDP FEC 128 with VC ID = vpn id
+ autodiscovery bgp signaling ldp|bgp    ! find the other PEs with BGP (address-family l2vpn vpls)
+  rd ASN:NN                             ! default ASN:VPN-ID
+  route-target [both|import|export] ASN:NN   ! default ASN:VPN-ID both ways; "route-target X" means both
+  vpls-id ASN:NN                        ! signaling ldp only: the FEC 129 AGI, default ASN:VPN-ID
+  ve id N                               ! signaling bgp only, required: this site's VE ID, 1-16383
+  ve range N                            ! signaling bgp only: label block size, 2-100, default 10
+!
+bridge-domain ID                        ! 1-16384: a learning bridge
+ member INTERFACE                       ! an attachment circuit (port or subinterface); repeat for more
+ member vfi NAME                        ! at most one VFI
+ mac aging-time SECONDS                 ! 10-1000000, default 300
+ no mac withdrawal                      ! do not send LDP MAC withdrawal when a circuit goes down
+!
+router bgp 65000
+ address-family l2vpn vpls              ! AFI 25 / SAFI 65, for VFIs with autodiscovery
+  neighbor A.B.C.D activate
+  neighbor A.B.C.D suppress-signaling-protocol ldp   ! accepted for IOS compatibility, not stored
+```
+
+Which signalling a pseudowire uses depends on where it is configured:
+
+| Configured as | Signalling | Must match on the other PE |
+|---|---|---|
+| `xconnect` | LDP FEC 128, PW ID = the VC ID | peer address, VC ID, MTU, `vc type` |
+| VFI `member` | LDP FEC 128, PW ID = `vpn id` (RFC 4762) | `vpn id`, MTU, `vc type` |
+| `autodiscovery bgp signaling ldp` | BGP auto-discovery (RFC 6074), then LDP FEC 129 | `vpls-id`, route targets, MTU |
+| `autodiscovery bgp signaling bgp` | BGP label blocks (RFC 4761) | route targets, MTU, control word; a unique `ve id` per site |
+
+Example: a PE with one EoMPLS port and one VPLS that finds its peers with BGP.
+
+```
+mpls ldp router-id 10.255.0.1
+!
+pseudowire-class VLAN
+ encapsulation mpls
+ vc type vlan
+!
+l2vpn vfi context CUSTOMER-A
+ vpn id 100
+ autodiscovery bgp signaling bgp
+  ve id 1
+!
+bridge-domain 100
+ member eth2
+ member eth3.100
+ member vfi CUSTOMER-A
+!
+interface eth1
+ ip address 10.1.1.1/24
+ ip ospf 1 area 0.0.0.0
+ mpls ip
+!
+interface eth4
+ xconnect 10.255.0.2 1000 encapsulation mpls pw-class VLAN mtu 1500
+!
+router bgp 65000
+ neighbor 10.255.0.2 remote-as 65000
+ neighbor 10.255.0.2 send-community extended
+ !
+ address-family l2vpn vpls
+  neighbor 10.255.0.2 activate
+ exit-address-family
+```
+
+Defaults: the control word is negotiated (offered when the dataplane supports it) unless
+a class or VFI says `control-word` or `no control-word`; the MTU is 1500; the PW Status TLV
+is used; MAC withdrawal is sent; RD, route targets and VPLS ID are `ASN:VPN-ID` with the
+`router bgp` AS number.
+
+What the configuration check refuses, with the line it names:
+
+- any L2VPN command without MPLS (`needs MPLS`);
+- an attachment circuit that is also a core (`mpls ip`) interface, a switch port, or used
+  twice (by two `xconnect`s, two bridge domains, or both);
+- two pseudowires to the same peer with the same ID: an `xconnect` VC ID that equals the
+  `vpn id` of a VFI with that peer as a `member`;
+- a `pw-class` that is not defined, two VFIs with the same `vpn id`, a VFI in two
+  bridge domains;
+- `rd`, `route-target`, `vpls-id` or `ve` without `autodiscovery`, `vpls-id` with
+  `signaling bgp`, and `ve` with `signaling ldp`.
+
+`configure terminal` applies every line as it is typed, so a VFI that is not complete yet
+is accepted and stays down: one without `vpn id`, one in no bridge domain, one with
+`autodiscovery` before `router bgp` exists, and one with `signaling bgp` but no `ve id`.
+`show l2vpn vfi` prints the reason (`Not active: no vpn id`) until the missing line is
+added.
+
+Changing `signaling ldp` to `bgp` in `configure terminal` needs `no autodiscovery` first;
+a second `autodiscovery` line with the other signalling is refused. `control-word` and
+`no control-word` are both stored settings: to go back to negotiation, delete the line
+from the configuration (or the class) rather than typing `no`. Remember
+`address-family l2vpn vpls` / `activate` on the BGP sessions to the other PEs: without
+it, auto-discovered VFIs find no neighbors. `neighbor X send-community extended` is
+accepted, but route targets and the Layer2 Info community are always sent in this
+family.
+
+In JSON this is the `l2vpn` object: `router_id`; `pseudowire_classes` (each `name`,
+`control_word` (`include`/`exclude`), `vc_type`, `no_status_tlv`); `xconnects` (each
+`interface`, `peer`, `vc_id`, `pw_class`, `mtu`); `vfis` (each `name`, `vpn_id`, `members`
+(`peer`, `pw_class`), `autodiscovery` (`ldp`/`bgp`), `rd`, `import_rt`, `export_rt`,
+`vpls_id`, `ve_id`, `ve_range`, `control_word`, `mtu`); `bridge_domains` (each `id`,
+`interfaces`, `vfi`, `mac_aging`, `no_mac_withdraw`). BGP neighbors carry the family as
+`vpls` in `families`.
 
 ## OSPF
 
