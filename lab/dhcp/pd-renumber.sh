@@ -13,7 +13,7 @@ veth wan0 isp
 veth lan1 lan1
 nsx isp ip link set eth0 name isp0
 nsx isp ip -6 addr add 2001:db8:f::1/64 dev isp0 nodad
-nsx lan1 sysctl -qw net.ipv6.conf.eth0.accept_ra=2
+nsx lan1 sysctl -qw net.ipv6.conf.eth0.accept_ra=2 net.ipv6.conf.eth0.accept_ra_rt_info_max_plen=64
 for i in $(seq 1 30); do
   nsx isp ip -6 addr show dev isp0 scope link | grep -v tentative | grep -q fe80 &&
     ip -6 addr show dev wan0 scope link | grep -v tentative | grep -q fe80 && break
@@ -74,4 +74,14 @@ wait_for 30 "host deprecates its old address (preferred lifetime 0)" sh -c 'ip n
 check "RA advertises the new prefix and the new DNS address" sh -c 'ip netns exec lan1 rdisc6 -1 eth0 > /tmp/ra.txt; grep -q "2001:db8:b00:1::/64" /tmp/ra.txt && grep -A0 -i "Recursive DNS" /tmp/ra.txt | grep -q "2001:db8:b00:1::1"'
 check "RA no longer names the old DNS address" sh -c '! grep -q "2001:db8:a00:1::1" /tmp/ra.txt'
 check "show wan reports the new delegation" sh -c 'bgprouter cli -c "show wan" | grep -q "2001:db8:b00"'
+
+section "RA options on the wire"
+cfg "interface lan1" "ipv6 nd router-preference high" "ipv6 nd ra dns search-list home.example" \
+  "ipv6 nd ra route 2001:db8:100::/48 preference low lifetime 900" "ipv6 nd prefix 2001:db8:c00::/64 600 300 off-link" >/dev/null
+wait_for 20 "router preference, search list, route and prefix flags reach the host" sh -c 'ip netns exec lan1 rdisc6 -1 eth0 > /tmp/ra2.txt;
+  grep -qi "preference *: *high" /tmp/ra2.txt && grep -qi "home.example" /tmp/ra2.txt && grep -qi "Route *: *2001:db8:100::/48" /tmp/ra2.txt &&
+  grep -A4 "2001:db8:c00::/64" /tmp/ra2.txt | grep -qi "On-link *: *No"'
+check "the host installs the advertised route" sh -c 'ip netns exec lan1 ip -6 route show 2001:db8:100::/48 | grep -q via'
+cfg "interface lan1" "ipv6 nd ra suppress all" >/dev/null
+refuse "suppress all: no answer to a solicitation" sh -c 'ip netns exec lan1 rdisc6 -1 -w 1500 -r 2 eth0'
 summary

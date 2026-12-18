@@ -270,5 +270,11 @@ DNS servers, search list, routes, preference and suppression.
   address present and strict rp_filter. Run it in a privileged container without
   networking that has bgprouter, iproute2, busybox udhcpc and tcpdump:
   `docker run --rm --privileged --network none -v "$PWD/lab:/lab:ro" --entrypoint sh bgplab-gorouter /lab/dhcp/verify.sh`.
+- `lab/dhcp/pd-renumber.sh`: the WAN's PD client against Kea, which then renumbers
+  (restarts with another pool and no memory of the delegation): the LAN moves to the new
+  prefix, hosts deprecate the old addresses, the RA's DNS address follows; then RA
+  options (preference, search list, route information, off-link prefix) as `rdisc6` and
+  the host's kernel see them, and `suppress all`. Runs in the QA image:
+  `docker run --rm --privileged --network none -v "$PWD/lab:/lab:ro" bgplab-qa bash /lab/dhcp/pd-renumber.sh`.
 - `lab/dhcp-dns.sh` (DHCP names in DNS), `lab/verify-dhcp6.sh` (DHCPv6), and the QA
   scenarios `bash lab/scenarios/run.sh home` (WAN client against Kea and dnsmasq).
