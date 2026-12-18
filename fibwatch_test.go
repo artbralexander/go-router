@@ -336,3 +336,21 @@ func TestFIBProtocolChangeReplacesInPlace(t *testing.T) {
 		t.Fatal("the static route stayed in the kernel")
 	}
 }
+
+// The router never hands a RIB the kernel FIB itself: startRouter and the VRF dataplane
+// put the VPP tee in front of it. The kernel monitor must still find the table behind
+// it. Without that, "ip route del" of a route the router installed was never repaired
+// (found by lab/resilience, section fib-repair).
+func TestKernelMonitorFindsTheTableBehindTheTee(t *testing.T) {
+	fib := newKernelFIB()
+	m := newMainRIB(&vppTeeFIB{inner: fib, dp: newVPPDP()})
+	table, port, ok := m.kernelTable()
+	if !ok || table != rtTableMain || port != 4242 {
+		t.Fatalf("kernelTable through the tee = %d, %d, %v; want %d, 4242, true", table, port, ok, rtTableMain)
+	}
+	// and through the VRF wrapper around a tee, as the VRF dataplane builds it
+	v := newMainRIB(&vrfFIB{inner: &vppTeeFIB{inner: fib, dp: newVPPDP(), table: 1001}})
+	if table, _, ok := v.kernelTable(); !ok || table != rtTableMain {
+		t.Fatalf("kernelTable through vrfFIB and the tee = %d, %v", table, ok)
+	}
+}
