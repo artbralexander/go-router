@@ -303,3 +303,10 @@ P0/P1 gaps; kernel dependencies.
   keys; verify 152/0, reconfig 142/0, -race ok). Exceptions handed to vp-protocols: OSPF interface
   settings imply area 0; BGP neighbor without activate is active in both families; no interface
   completion for flowspec interface and route-map match interface.
+- 2026-12-18: vp-protocols merged (OSPF/OSPFv3 redistribute metric/metric-type/route-map,
+  default-information originate, network statements, passive-interface default, max-metric,
+  distance bgp / OSPF distance, route-map match source-protocol/tag, set tag/metric-type,
+  continue, show ip bgp regexp/community/longer-prefixes; VRF-leaked routes into the importing
+  VRF's BGP (PARTIAL: attributes not carried); fixed an OSPF ctx data race and external LSAs not
+  re-originated on metric change; verify 152/0, reconfig 142/0, -race ok). `go test` ok after the
+  merge. The agent was resumed for the three CLI-consistency exceptions in its area.
