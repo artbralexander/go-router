@@ -56,6 +56,12 @@ func sourceAddr(spec string, dest netip.Addr) (netip.Addr, error) {
 // tunnelSource resolves "tunnel source". An interface must have its IPv4 address in the
 // configuration: the tunnel is created with it, before DHCP could supply one.
 func tunnelSource(interfaces []InterfaceConf, spec string) (string, error) {
+	return tunnelSourceFamily(interfaces, spec, false)
+}
+
+// tunnelSourceFamily is tunnelSource for a tunnel over IPv4 or, with v6, over IPv6:
+// the interface's first global IPv6 address in the configuration.
+func tunnelSourceFamily(interfaces []InterfaceConf, spec string, v6 bool) (string, error) {
 	if _, err := netip.ParseAddr(spec); err == nil || spec == "" {
 		return spec, nil
 	}
@@ -64,10 +70,13 @@ func tunnelSource(interfaces []InterfaceConf, spec string) (string, error) {
 			continue
 		}
 		for _, s := range ic.Addresses {
-			if p, err := netip.ParsePrefix(s); err == nil && p.Addr().Is4() {
+			if p, err := netip.ParsePrefix(s); err == nil && p.Addr().Is4() != v6 && (!v6 || p.Addr().IsGlobalUnicast()) {
 				return p.Addr().String(), nil
 			}
 		}
+	}
+	if v6 {
+		return "", fmt.Errorf("tunnel source %s: the interface needs a global \"ipv6 address\" in the configuration", spec)
 	}
 	return "", fmt.Errorf("tunnel source %s: the interface needs an \"ip address\" in the configuration", spec)
 }

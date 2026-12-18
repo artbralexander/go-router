@@ -317,6 +317,7 @@ func cliTree() *cliNode {
 			kw("wireguard", "WireGuard information", wireGuardShowNode(),
 				kw("mesh", "Check local site advertisement", kw("paths", "Show WireGuard path health and AllowedIPs").do(func(c *cliCtx, _ []string) error { return c.showWGPaths() }), kw("sites", "Show every known site with certificate expiry").do(func(c *cliCtx, _ []string) error { return c.showWGSites() })).do(func(c *cliCtx, _ []string) error { return c.showWGMesh() })).do(func(c *cliCtx, _ []string) error { return c.showWireGuard("") }),
 			kw("pppoe", "PPPoE workers and kernel sessions").do(showPPPoE),
+			kw("tunnel", "Tunnel interfaces and TCP MSS clamping").do(func(c *cliCtx, _ []string) error { return c.showTunnels() }), // tunnels area (cli_tunnel.go)
 			kw("processes", "Router components and their health", processNodes()...).do(func(c *cliCtx, _ []string) error { return c.showProcesses() }),
 			kw("lldp", "LLDP information",
 				kw("neighbors", "LLDP neighbor information",

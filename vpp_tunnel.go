@@ -395,7 +395,9 @@ func vppTunnelModes(c *Config) map[string]string {
 		switch {
 		case ic.GRE != nil:
 			out[ic.Name] = ""
-			if _, why := vppGRESource(c, ic.GRE); why != "" {
+			if why := tunnelKernelReason(ic); why != "" {
+				out[ic.Name] = why
+			} else if _, why := vppGRESource(c, ic.GRE); why != "" {
 				out[ic.Name] = why
 			}
 		case ic.WireGuard != nil:
@@ -430,7 +432,7 @@ func vppPortAddrsIn(c *Config, vrf string, modes map[string]string) []netip.Pref
 }
 
 func vppGRESource(c *Config, g *GREConfig) (netip.Addr, string) {
-	src, err := tunnelSource(c.Interfaces, g.Source)
+	src, err := g.resolveSource(c.Interfaces)
 	if err != nil {
 		return netip.Addr{}, err.Error()
 	}
@@ -539,6 +541,9 @@ func vppValidateTunnels(c *Config) error {
 	for _, ic := range c.Interfaces {
 		if ic.GRE != nil && modes[ic.Name] == "" && ic.GRE.TTL != 0 {
 			return errors.New("dataplane vpp: interface " + ic.Name + ": VPP copies the inner TTL to a GRE tunnel it carries: remove \"tunnel ttl\", or use a tunnel source that is not on a VPP port")
+		}
+		if err := vppValidateTunnelOptions(ic, modes); err != nil { // tunnels area (tcp_mss.go)
+			return err
 		}
 	}
 	return nil

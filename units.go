@@ -310,7 +310,7 @@ func (r *Router) units(old, target *Config) []*unit {
 					g.MTU = ic.MTU
 				}
 				// "tunnel source <interface>": the tunnel follows that interface's address
-				if source, err := tunnelSource(c.Interfaces, g.Source); err == nil {
+				if source, err := g.resolveSource(c.Interfaces); err == nil {
 					g.Source = source
 				}
 				return g
@@ -330,7 +330,7 @@ func (r *Router) units(old, target *Config) []*unit {
 				if g.MTU == 0 {
 					g.MTU = ic.MTU
 				}
-				source, err := tunnelSource(c.Interfaces, g.Source)
+				source, err := g.resolveSource(c.Interfaces)
 				if err != nil {
 					return fmt.Errorf("GRE: %w", err)
 				}
@@ -711,6 +711,12 @@ func (r *Router) units(old, target *Config) []*unit {
 			}
 			return nil
 		}})
+
+	// tunnels area: TCP MSS clamping (tcp_mss.go); always present, so that a table an
+	// earlier process left is removed
+	same(&unit{name: "tcp-mss", class: classResource,
+		spec:  func(c *Config) any { return struct{ Script string }{tcpMSSScript(c)} },
+		start: r.startTCPMSS})
 
 	// connection tracking settings (ct_config.go): always present, so that removing
 	// them puts back what the kernel had
