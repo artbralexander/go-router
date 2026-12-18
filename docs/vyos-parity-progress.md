@@ -22,10 +22,10 @@ agents read it but do not edit it. The feature matrix is [vyos-parity.md](vyos-p
 | Wave | Area | Branch | State |
 |---|---|---|---|
 | 1 | Firewall and security policy (agent 1) | `vp-firewall` | started |
-| 1 | NAT and connection tracking (agent 2) | `vp-nat` | merged; follow-up for VRF-aware NAT and conntrack zones in progress |
+| 1 | NAT and connection tracking (agent 2) | `vp-nat` | merged, including VRF-aware NAT; route-map NAT pending |
 | 1 | DNS (agent 3) | `vp-dns` | merged |
 | 1 | DHCP, DHCPv6, RA (agent 4) | `vp-dhcp` | started |
-| 1 | Static routing, VRF, policy routing (agent 6) | `vp-routing` | started |
+| 1 | Static routing, VRF, policy routing (agent 6) | `vp-routing` | merged up to c68204f; still working |
 | 1 | Configuration management and recovery (agent 11) | `vp-config` | started |
 | 2 | Interfaces and layer 2 (agent 5) | `vp-interfaces` | started |
 | 2 | Multi-WAN and HA, VRRP port (agent 7) | `vp-wan-ha` | pending |
@@ -85,6 +85,15 @@ code:
 | Routing (6) | `static.go`, `rib.go` static parts, `vrf.go` local leaking, new `pbr*.go` (`ip rule`, fwmark tables, `route-map` based PBR as on IOS: `ip policy route-map`) |
 | Config management (11) | `cli_commit.go`, configuration persistence, archive/rollback, `configure replace`, commit confirm, locking, startup recovery |
 | Coordinator | `parity` branch, `docs/vyos-parity-progress.md`, the layout of `docs/vyos-parity.md` |
+
+Packet marks and ip rule preferences are allocated; set marks only with a mask
+(`meta mark set meta mark and ~MASK or VALUE`), never by overwriting the whole mark:
+
+| Owner | Mark bits | ip rule preferences |
+|---|---|---|
+| NAT, VRF translations (`nat_vrf.go`) | bit 27 + bits 0-15 (mask `0x0800ffff`) | 990 |
+| Policy routing (`pbr.go`) | bits 16-23 (mask `0x00ff0000`) | 500 + 2 per action (`ip policy rule-priority`) |
+| Free for later areas (multi-WAN, QoS) | bits 24-26, 28-31: ask the coordinator first | ask the coordinator |
 
 nftables: a subsystem that needs its own rules uses its own table (for example
 `table inet bgprouter_pbr`) and replaces it atomically with one `nft -f` script that
@@ -177,3 +186,9 @@ P0/P1 gaps; kernel dependencies.
   55/1/1 (the failure is the WAN DHCP source address). QA defects A2 and the DNS low items fixed.
   The ra unit now announces RDNSS only on interfaces where the forwarder listens. Disk ran down
   to 1.3 GB again (Go build cache 13 GB); cleared to 15 GB free.
+- 2026-12-18: vp-nat follow-up merged: `vrf NAME` on NAT statements, conntrack zone per VRF
+  (= table id), de-NAT routing by mark + ip rule 990; lab/nat 61/0. vp-routing merged at
+  c68204f (floating/weighted/discard/tracked statics, PBR, local VRF leaking by route target,
+  route-map packet matches; verify.sh 141/0, lab/routing 39/0). Conflict in ios.go: routing
+  moved `ip route` to ios_static.go while DNS moved name servers to ios_dns.go; kept both moves.
+  Mark/rule allocation added to the contract.
