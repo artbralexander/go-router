@@ -32,15 +32,15 @@ func init() {
 
 // fwParseState is the firewall's part of the IOS interpreter state.
 type fwParseState struct {
-	og       string // current object group
-	cmap     string // current "class-map type inspect"
-	pmap     string // current "policy-map type inspect"
-	pclass   string // current "class type inspect" in a policy-map
-	pmapPar  string // current "parameter-map type inspect"
-	zone     string // current "zone security"
+	og       string   // current object group
+	cmap     string   // current "class-map type inspect"
+	pmap     string   // current "policy-map type inspect"
+	pclass   string   // current "class type inspect" in a policy-map
+	pmapPar  string   // current "parameter-map type inspect"
+	zone     string   // current "zone security"
 	zoneDecl []string // "zone security" blocks in the order they appear (orderZones)
-	zonePair string // current "zone-pair security"
-	timeR    string // current "time-range"
+	zonePair string   // current "zone-pair security"
+	timeR    string   // current "time-range"
 }
 
 func (b *iosB) objGroup() *ObjectGroup {

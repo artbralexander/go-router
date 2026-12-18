@@ -2191,11 +2191,13 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 	renderCfgMgmt(w, c.ConfigMgmt) // configuration management (ios_cfgmgmt.go)
 	w(0, "router-id %s", c.RouterID)
 	if c.IPForwarding != nil {
+		// Only what differs from the default parseConfig gives: writing the default
+		// out would keep forwarding on after the features that implied it are gone.
 		homeDefault := c.WAN != nil || c.DHCP != nil || c.DHCP6 != nil || c.Firewall != nil
-		if *c.IPForwarding {
+		if *c.IPForwarding && !homeDefault {
 			w(0, "ip routing")
 			w(0, "ipv6 unicast-routing")
-		} else if homeDefault {
+		} else if !*c.IPForwarding && homeDefault {
 			w(0, "no ip routing")
 		}
 	}
