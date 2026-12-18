@@ -301,11 +301,18 @@ func TestTrackerStates(t *testing.T) {
 	if tr.Up(1) || tr.Configured(1) {
 		t.Fatal("removed object still there")
 	}
-	eventually(t, 10*time.Second, "events delivered", func() bool {
+	const want = "6:true 1:true 6:false 6:true 6:false 1:false"
+	got := func() string {
 		mu.Lock()
 		defer mu.Unlock()
-		return strings.Join(events, " ") == "6:true 1:true 6:false 6:true 6:false 1:false"
-	})
+		return strings.Join(events, " ")
+	}
+	for end := time.Now().Add(10 * time.Second); got() != want && time.Now().Before(end); {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if g := got(); g != want {
+		t.Fatalf("events %q, want %q", g, want)
+	}
 }
 
 // An operation or object whose configuration did not change keeps its statistics and state.
