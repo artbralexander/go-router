@@ -64,7 +64,8 @@ sudo ./bgprouter -config /etc/bgprouter/config.json [-debug]
 ```
 
 The daemon needs `CAP_NET_ADMIN` (plus `CAP_NET_RAW` for OSPF/IS-IS/DHCP). It serves its
-API on `127.0.0.1:8179` by default, and the CLI and web UI both use that API.
+API on a Unix socket, `/run/bgprouter/api.sock`, which the CLI connects to; the web UI
+serves the same API on its own listener.
 
 ### The lab
 
@@ -174,7 +175,8 @@ Any output can be filtered with `| include`, `| exclude`, `| begin`, `| section`
 
 The table lists the main endpoints; [docs/cli-reference.md](docs/cli-reference.md) lists all of them and every `show` command.
 
-The API listens on `127.0.0.1:8179` and returns JSON. Endpoints marked `?vrf=NAME`
+The API listens on the Unix socket `/run/bgprouter/api.sock` and returns JSON
+(`bgprouter api /api/...`, or `curl --unix-socket`). Endpoints marked `?vrf=NAME`
 accept a VRF name; leave it out for the default table.
 
 | Endpoint | Content |

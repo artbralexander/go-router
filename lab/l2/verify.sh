@@ -9,7 +9,7 @@ check() { local n=$1; shift; if "$@" >/dev/null 2>&1; then echo "  PASS  $n"; pa
 wait_for() { local t=$1 n=$2; shift 2; local i; for ((i=0;i<t;i+=3)); do "$@" >/dev/null 2>&1 && { echo "  PASS  $n"; pass=$((pass+1)); return; }; sleep 3; done; echo "  FAIL  $n"; fail=$((fail+1)); }
 L=l2-lab
 dut() { docker exec $L bgprouter cli -c "$1"; }
-sw()  { docker exec $L ip netns exec "$1" bgprouter cli -c "$2"; }
+sw()  { docker exec $L ip netns exec "$1" bgprouter cli -a "/run/bgprouter-$1/api.sock" -c "$2"; }
 ns()  { local n=$1; shift; docker exec $L ip netns exec "$n" "$@"; }
 ping1() { ns "$1" ping -c2 -W2 "$2"; }
 docker compose build >/dev/null 2>&1
@@ -38,13 +38,13 @@ echo "== trunk to sw2 and spanning tree =="
 wait_for 90 "h1 -> h4 across the trunk (VLAN 10)" ping1 h1 10.10.0.14
 wait_for 30 "h3 -> h5 across the trunk (VLAN 20)" ping1 h3 10.20.0.15
 wait_for 60 "DUT is the spanning-tree root (priority 4096)" sh -c "docker exec $L bgprouter cli -c 'show spanning-tree' | grep -q 'This bridge is the root'"
-wait_for 60 "sw2 blocks exactly one of its two uplinks" sh -c "[ \$(docker exec $L ip netns exec sw2 bgprouter cli -c 'show spanning-tree' | grep -c BLK) = 1 ]"
+wait_for 60 "sw2 blocks exactly one of its two uplinks" sh -c "[ \$(docker exec $L ip netns exec sw2 bgprouter cli -a /run/bgprouter-sw2/api.sock -c 'show spanning-tree' | grep -c BLK) = 1 ]"
 check "DUT forwards on both trunk ports" sh -c "! docker exec $L bgprouter cli -c 'show spanning-tree' | grep -E '^t[12] ' | grep -q BLK"
 check "kernel agrees: sw2 has a blocking port" sh -c "docker exec $L ip netns exec sw2 bridge link show | grep -q 'state blocking'"
 # take down the DUT port that carries traffic: the blocked link must take over
 docker exec $L ip link set t1 down; docker exec $L ip link set t2 down; docker exec $L ip link set t1 up; docker exec $L ip link set t2 up
 wait_for 90 "STP reconverges after a link flap: h1 -> h4" ping1 h1 10.10.0.14
-wait_for 60 "STP topology is stable again: one blocking port on sw2" sh -c "[ \$(docker exec $L ip netns exec sw2 bgprouter cli -c 'show spanning-tree' | grep -c BLK) = 1 ]"
+wait_for 60 "STP topology is stable again: one blocking port on sw2" sh -c "[ \$(docker exec $L ip netns exec sw2 bgprouter cli -a /run/bgprouter-sw2/api.sock -c 'show spanning-tree' | grep -c BLK) = 1 ]"
 
 echo "== LACP port-channel to sw3 =="
 wait_for 90 "po1 bundles both links (LACP)" sh -c "docker exec $L bgprouter cli -c 'show etherchannel summary' | grep -q 'l1(P)' && docker exec $L bgprouter cli -c 'show etherchannel summary' | grep -q 'l2(P)'"
@@ -68,7 +68,7 @@ wait_for 60 "lldpd sees the DUT" sh -c "docker exec $L ip netns exec lp lldpcli 
 check "lldpd sees the DUT's management address" sh -c "docker exec $L ip netns exec lp lldpcli show neighbors | grep -q '10.99.0.1'"
 check "lldpd sees the DUT's capabilities (Router)" sh -c "docker exec $L ip netns exec lp lldpcli show neighbors | grep -qi 'Capability:.*Router'"
 wait_for 60 "DUT sees sw2 over the bridged trunk (bridge capability)" sh -c "docker exec $L bgprouter cli -c 'show lldp neighbors' | grep -q sw2"
-wait_for 60 "sw2 sees the DUT" sh -c "docker exec $L ip netns exec sw2 bgprouter cli -c 'show lldp neighbors' | grep -q dut"
+wait_for 60 "sw2 sees the DUT" sh -c "docker exec $L ip netns exec sw2 bgprouter cli -a /run/bgprouter-sw2/api.sock -c 'show lldp neighbors' | grep -q dut"
 wait_for 60 "DUT sees sw3 through the port-channel members" sh -c "docker exec $L bgprouter cli -c 'show lldp neighbors' | grep -q sw3"
 
 echo "== subinterfaces and Cisco names =="

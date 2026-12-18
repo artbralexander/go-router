@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"net"
 	"net/http"
 	"os"
 	"strings"
@@ -146,8 +145,8 @@ func runSystemTool(args []string) error {
 			if err != nil {
 				return err
 			}
-			cl := http.Client{Timeout: 5 * time.Second}
-			resp, err := cl.Get("http://" + cfg.API + "/api/system")
+			cl, base := apiClient(cfg.API, 5*time.Second)
+			resp, err := cl.Get(base + "/api/system")
 			if err != nil {
 				return err
 			}
@@ -168,12 +167,12 @@ func runSystemTool(args []string) error {
 	return fmt.Errorf("unknown system command %q", args[0])
 }
 
-// localOnly accepts requests from the router itself only.
+// localOnly accepts requests that came in on the local API socket only: not from the
+// web listener, whatever address the caller has.
 func localOnly(h http.HandlerFunc) http.Handler {
 	return secureHandler(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		host, _, err := net.SplitHostPort(req.RemoteAddr)
-		if ip := net.ParseIP(host); err != nil || ip == nil || !ip.IsLoopback() {
-			http.Error(w, "system commands are accepted from the router itself only", http.StatusForbidden)
+		if !fromAPISocket(req) {
+			http.Error(w, "accepted on the router's local API socket only (use the CLI on the router)", http.StatusForbidden)
 			return
 		}
 		h(w, req)

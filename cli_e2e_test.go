@@ -42,7 +42,7 @@ func newE2ERig(t *testing.T, initial string) *e2eRig {
 	h := r.webHandler(nil)
 	// Stands in for the main loop: a reload makes the pending configuration the running
 	// one. It happens before the response is sent, so the CLI never has to wait for it.
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		before := takePending()
 		h.ServeHTTP(w, req)
 		if c := takePending(); c != nil && c != before {
@@ -51,6 +51,8 @@ func newE2ERig(t *testing.T, initial string) *e2eRig {
 			r.cfgMu.Unlock()
 		}
 	}))
+	srv.Config.ConnContext = markAPISocket // the rig is the local API, as the socket is
+	srv.Start()
 	t.Cleanup(srv.Close)
 	setPending(nil)
 	t.Cleanup(func() { setPending(nil) })

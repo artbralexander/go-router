@@ -312,7 +312,7 @@ echo "== refused and failed changes =="
 sleep 5
 before=$(snapshot); cfg=$(running); traffic_start
 out=$(conf "ip route 10.0.0.0 255.0.0.0 2001:db8::1"); check "invalid static route refused" test -n "$out"
-out=$(conf "ip http server 127.0.0.1:8179"); rc=$?  # the API already listens there
+out=$(conf "ip http server 127.0.0.1:179"); rc=$?  # BGP already listens there
 check "a listener that cannot start is refused" test $rc -ne 0
 echo "$out" | grep '%' | head -3 | sed 's/^/        /'
 out=$(cli -c "configure terminal" -c "service commit-mode" -c end)

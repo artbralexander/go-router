@@ -15,6 +15,7 @@ ip link set lan up
 ip link set lanpeer up
 cat >/tmp/peer.conf <<'EOC'
 router-id 192.0.2.2
+api socket /run/bgprouter-peer/api.sock
 ip route 10.8.0.1 255.255.255.255 192.0.2.1
 interface Tunnel1
  tunnel source 192.0.2.2

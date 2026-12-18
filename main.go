@@ -94,6 +94,8 @@ func main() {
 			return
 		case "cli":
 			os.Exit(runCLI(os.Args[2:]))
+		case "api":
+			os.Exit(runAPITool(os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
 		}
 	}
 	cfgPath := flag.String("config", "/etc/bgprouter/config.json", "configuration file")
@@ -230,11 +232,15 @@ func run(cfg *Config, cfgPath string, strict bool) (bool, error) {
 	// cancel first: components must see the end before they are waited for
 	defer func() { cancel(); r.stop() }()
 
-	api := &http.Server{Addr: cfg.API, Handler: withSystemAPI(r.webHandler(nil))}
+	api := &http.Server{Handler: withSystemAPI(r.webHandler(nil)), ConnContext: markAPISocket, ReadHeaderTimeout: 10 * time.Second}
 	// The local API is what the CLI and health checks use, so it must listen.
-	ln, err := net.Listen("tcp", api.Addr)
+	ln, err := listenAPI(cfg.API)
 	if err != nil {
-		return false, fmt.Errorf("http %s: %w", api.Addr, err)
+		return false, err
+	}
+	if cfg.apiWasTCP != "" {
+		slog.Warn("the local API no longer listens on TCP: the configured address is ignored, use the socket",
+			"configured", cfg.apiWasTCP, "socket", cfg.API)
 	}
 	go func() {
 		if err := api.Serve(ln); err != nil && err != http.ErrServerClosed {
@@ -369,7 +375,7 @@ func (r *Router) checkStarted(started []string) error {
 func needsFullRestart(old, new *Config) string {
 	switch {
 	case old.API != new.API:
-		return "the local API address changed"
+		return "the local API socket changed"
 	case *old.InstallRoutes != *new.InstallRoutes:
 		return "install_routes changed"
 	}
@@ -786,10 +792,7 @@ func (r *Router) degraded() []string {
 
 // runShow is a minimal non-interactive client for the API (the Cisco-style CLI comes later).
 func runShow(args []string) int {
-	api := os.Getenv("BGPROUTER_API")
-	if api == "" {
-		api = "127.0.0.1:8179"
-	}
+	api := apiAddress()
 	paths := map[string]string{
 		"routes": "/api/routes", "bgp": "/api/bgp/neighbors", "bgp-rib": "/api/bgp/rib",
 		"ospf": "/api/ospf", "ospf6": "/api/ospf6", "isis": "/api/isis",
@@ -798,9 +801,10 @@ func runShow(args []string) int {
 		fmt.Fprintln(os.Stderr, "usage: bgprouter show routes|bgp|bgp-rib|ospf|isis")
 		return 2
 	}
-	resp, err := http.Get("http://" + api + paths[args[0]])
+	cl, base := apiClient(api, 10*time.Second)
+	resp, err := cl.Get(base + paths[args[0]])
 	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
+		fmt.Fprintln(os.Stderr, apiUnreachable(api, err))
 		return 1
 	}
 	defer resp.Body.Close()

@@ -349,6 +349,7 @@ which breaks TCP MD5 on kernels that have MPTCP.
 | [rib.go](rib.go) recursion | BGP and static routes with a non-connected next hop are resolved through the IGP routes; unresolved ones stay in the RIB and out of the FIB. |
 | [sys_linux.go](sys_linux.go), [netlink_msg.go](netlink_msg.go) | Netlink socket, route messages (tables, onlink, MPLS encap), sysctls. |
 | [cli.go](cli.go), [cli_show.go](cli_show.go), [cli_config.go](cli_config.go), [lineedit.go](lineedit.go) | Exec-mode command tree, show output, `configure terminal`, line editor. |
+| [apisock.go](apisock.go) | The local API's Unix socket: listener (permissions set before the socket gets its name), the client every CLI request uses, `bgprouter api`. `localOnly` handlers answer only requests that arrived on it. A lab that runs several daemons on one filesystem gives each its own `api socket`. |
 | [web.go](web.go), [webui/](webui/) | HTTP API helpers and the embedded single-page UI. |
 | [l2_config.go](l2_config.go), [l2_plan.go](l2_plan.go), [l2_exec.go](l2_exec.go), [l2_status.go](l2_status.go), [ios_l2.go](ios_l2.go), [cli_l2.go](cli_l2.go) | Layer 2: model and validation, `planL2` (pure: config + kernel state -> `ip`/`bridge` commands), executor and kernel readers, status for `show`, IOS grammar. See [docs/layer2.md](docs/layer2.md); lab in `lab/l2`. |
 | [tunnelencap.go](tunnelencap.go), [wgmesh_msg.go](wgmesh_msg.go), [wgmesh_cert.go](wgmesh_cert.go), [wgmesh_config.go](wgmesh_config.go), [keystore.go](keystore.go), [wg_msg.go](wg_msg.go), [wg_linux.go](wg_linux.go), [wgmesh_bgp.go](wgmesh_bgp.go), [wgmesh_local.go](wgmesh_local.go), [wgmesh_plan.go](wgmesh_plan.go), [wgmesh_runtime.go](wgmesh_runtime.go), [wgmesh_cache.go](wgmesh_cache.go), [wgmesh_shared.go](wgmesh_shared.go), [wgmesh_direct.go](wgmesh_direct.go), [wgmesh_rotate.go](wgmesh_rotate.go), [wgmesh_metrics.go](wgmesh_metrics.go), [wgmesh_tool.go](wgmesh_tool.go), [cli_wgmesh.go](cli_wgmesh.go) | WireGuard mesh, see [docs/wg-mesh-internals.md](docs/wg-mesh-internals.md) (how it works) and [docs/wg-mesh.md](docs/wg-mesh.md) (operating it): RFC 9012 attribute, signed site adverts and certificates, discovery and VPN route admission, a single worker that owns every OS change, a pure planner, and the generic-netlink client (devices it creates carry the alias `bgprouter:wg-mesh`; others are never touched). Lab: `lab/wgmesh/verify.sh`, VM check: `lab/wgmesh/vm-boot.sh`. `TestWGKernel` needs root: run it in `docker run --privileged golang:1.24`. |
@@ -379,7 +380,7 @@ which breaks TCP MD5 on kernels that have MPTCP.
 ## How things fit together
 
 - **The CLI is a client.** Every command goes through the daemon's HTTP API on
-  `127.0.0.1:8179`. Show commands fetch JSON and format it client-side. VRF-scoped
+  the Unix socket `/run/bgprouter/api.sock`. Show commands fetch JSON and format it client-side. VRF-scoped
   commands set `cliCtx.vrf`, which `get`/`post` turn into `?vrf=` (see `inVRF` in
   [cli.go](cli.go)).
 - **Configuration has one model.** JSON and IOS text both end in `parseConfig`. `parseIOS`

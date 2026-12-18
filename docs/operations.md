@@ -103,12 +103,14 @@ The entrypoint is [lab/gorouter-start.sh](../lab/gorouter-start.sh). The contain
 ```sh
 bgprouter cli                         # interactive
 bgprouter cli -c "show ip route" -c "show bgp summary"     # script
-bgprouter cli -a 10.0.0.1:8179        # another daemon (or set BGPROUTER_API)
+bgprouter cli -a /run/r2/api.sock     # another daemon on this machine (or set BGPROUTER_API)
 bgprouter show routes|bgp|bgp-rib|ospf|isis                 # raw JSON
+bgprouter api /api/bgp/neighbors      # any endpoint, as it is answered
 ```
 
-The CLI is a client of the HTTP API. It works from any machine that can reach the API;
-by default the API listens on loopback only.
+The CLI is a client of the HTTP API, which it reaches through the daemon's Unix socket
+(see [HTTP API](#http-api)). It works on the router only, as root or as a member of the
+group `bgprouter`; from another machine, log in over SSH.
 
 ### Line editor
 
@@ -169,15 +171,43 @@ Security:
 ## HTTP API
 
 The main endpoints are in the [README](../README.md#http-api); every endpoint is listed in the
-[CLI and API reference](cli-reference.md#http-api). The API is meant
-for local tools; protect it with the listen address (default `127.0.0.1:8179`).
+[CLI and API reference](cli-reference.md#http-api). 
+
+The API is served on a Unix socket, `/run/bgprouter/api.sock` (`api socket PATH` moves
+it). There is no TCP listener for it: the only way to the API over the network is the
+web UI's listener, with its password.
+
+**The socket's file permissions are the access control.** Whoever can open it has the
+whole router: every `show`, the configuration with its secrets, and `configure`. It is
+created with mode `0660`, owner root, and the group `bgprouter` when that group exists,
+so it answers root and the members of that group and nobody else. The router creates the
+group and puts the SSH users of `username NAME ssh ...` in it, because their login shell
+is the CLI. To let another local account use the CLI, add it to the group
+(`addgroup NAME bgprouter`); do not loosen the mode.
+
+`bgprouter api` makes one request and prints the answer, and `curl` can use the socket
+too:
 
 ```sh
-curl -s localhost:8179/api/bgp/neighbors
-curl -s 'localhost:8179/api/rib?vrf=red'
-curl -s -X POST -H 'X-Requested-With: bgprouter' 'localhost:8179/api/bgp/clear?neighbor=10.91.1.3&mode=soft'
-curl -s -X POST -H 'X-Requested-With: bgprouter' --data-binary @new.conf localhost:8179/api/config
+bgprouter api /api/bgp/neighbors
+bgprouter api '/api/rib?vrf=red'
+bgprouter api -X POST '/api/bgp/clear?neighbor=10.91.1.3&mode=soft'
+bgprouter api -d @new.conf /api/config          # "-d -" reads standard input; a body means POST
+curl -s --unix-socket /run/bgprouter/api.sock http://router/api/bgp/neighbors
+curl -s --unix-socket /run/bgprouter/api.sock -X POST -H 'X-Requested-With: bgprouter' --data-binary @new.conf http://router/api/config
 ```
+
+`bgprouter api` exits 0 on success and 1, with the answer on standard error, when the
+daemon refuses the request. `-a SOCKET` or `BGPROUTER_API` names another daemon's socket.
+
+- **Several daemons on one machine** (network namespaces, tests) each need their own
+  `api socket`: namespaces separate TCP ports, not file names. A second daemon on the
+  same path refuses to start: `another daemon is serving it`.
+- **A socket left by a daemon that was killed** is replaced at the next start.
+- **Upgrading from a version with `api listen` or the JSON key `"api": "HOST:PORT"`:**
+  the address is ignored, the default socket is used, and the log warns once at start.
+  Scripts that used `curl localhost:8179/...` must change to one of the forms above; a
+  remote `bgprouter cli -a HOST:PORT` no longer works, use SSH to the router instead.
 
 A successful `POST /api/config` answers
 `{"ok":true,"reloading":false,"applied":"incremental","changes":[...]}`, where `changes`
@@ -376,6 +406,10 @@ The eBPF MPLS fast path ([mpls-ebpf.md](mpls-ebpf.md)) is off by default. When i
 
 | Symptom | Where to look |
 |---|---|
+| The CLI says `cannot reach router daemon at /run/bgprouter/api.sock` | The daemon is not running, or it serves another socket: look for `api socket` in its configuration and pass that path with `-a` or `BGPROUTER_API`. In a container or namespace setup, the CLI must see the same `/run` as the daemon. |
+| The CLI says `no permission to use /run/bgprouter/api.sock` | The socket answers root and the group `bgprouter` only. Run the CLI as root, or add the account to the group and log in again. |
+| The daemon exits with `api socket ...: another daemon is serving it` | Two daemons share one socket path. Give each its own `api socket PATH`. |
+| After an upgrade, `curl localhost:8179` is refused | The API moved from TCP to a Unix socket: see [HTTP API](#http-api). The log line `the local API no longer listens on TCP` names the ignored address. |
 | No bootable device after installing from the ISO, or the stick does not boot | Secure Boot must be off. Check that the disk is in the firmware's boot order, and on an old BIOS that legacy boot is enabled. A stick must be written as a disk image (`dd`, or Rufus in DD mode), not by copying the file or in ISO mode. |
 | Stuck in the emergency shell, `root not found` or `Mounting root: failed` | The kernel cannot find the disk named on its command line. Run `cat /proc/cmdline` and `blkid`: the `root=UUID=` must be listed. If the disk is missing altogether, set the controller to AHCI (not RAID) in the firmware. A live system that says the boot medium was not found: try another USB port, and check that the stick was written completely. |
 | `bgprouter system install` refuses my disk, or does not list it | The message gives the reason: it is the boot medium, something on it is mounted or swap or in a RAID or volume group (`swapoff`, `umount`, `mdadm --stop`), it is read-only, it is under 2 GB, or it has 4096-byte sectors (some NVMe drives can be switched to 512-byte sectors with the vendor's tool; the image has none). A disk that is not listed at all was not detected: check `dmesg`, and the controller mode (AHCI). "runs on the installer's live system" means you are not booted from the ISO. |

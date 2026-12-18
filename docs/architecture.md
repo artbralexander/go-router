@@ -7,7 +7,7 @@ document explains how its parts fit together; the per-file code map is in
 ## Process structure
 
 ```
-                         ┌────────────────────────── HTTP API :8179 ──── CLI (bgprouter cli), web UI, curl
+                         ┌────────────────────────── HTTP API (Unix socket) ──── CLI (bgprouter cli); web UI on its own listener
                          │
  config file ─► parseConfig / parseIOS ─► run()
                          │
