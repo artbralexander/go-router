@@ -99,8 +99,10 @@ for f in $(ls -r /tmp/blocks/*); do
   grep -qxF "$head1" /tmp/base.conf && continue
   if [[ $head1 == interface\ * ]]; then
     args=("$head1")
-    while IFS= read -r l; do args+=("no ${l# }"); done < <(tail -n +2 "$f" | tac)
-    [[ $head1 == *.* ]] && args=("no $head1")   # subinterfaces go away entirely
+    # the interface's own lines; deeper ones (a vrrp group's) go with theirs
+    while IFS= read -r l; do args+=("no ${l# }"); done < <(tail -n +2 "$f" | grep -v '^  ' | tac)
+    # subinterfaces and virtual interfaces go away entirely
+    [[ $head1 == *.* || $head1 =~ ^interface\ (Tunnel|Loopback|wg|vlan|pw-ether|Port-channel) ]] && args=("no $head1")
   else
     args=("no $head1")
   fi
