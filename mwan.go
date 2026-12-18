@@ -39,6 +39,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/netip"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -582,4 +583,36 @@ func mwanExclude(c *Config) []string {
 	}
 	slices.Sort(out)
 	return slices.Compact(out)
+}
+
+var mwanCounterRe = regexp.MustCompile(`chain conn(\d+) \{[^}]*counter packets (\d+)`)
+
+func parseMWANCounters(s string) map[int]uint64 {
+	out := map[int]uint64{}
+	for _, m := range mwanCounterRe.FindAllStringSubmatch(s, -1) {
+		n, _ := strconv.Atoi(m[1])
+		v, _ := strconv.ParseUint(m[2], 10, 64)
+		out[n] = v
+	}
+	return out
+}
+
+// parseRAGateway picks the gateway of a default route learned from router
+// advertisements out of "ip -j -6 route show default dev X".
+func parseRAGateway(s string) netip.Addr {
+	var raw []map[string]any
+	if json.Unmarshal([]byte(s), &raw) != nil {
+		return netip.Addr{}
+	}
+	for _, r := range raw {
+		if p, _ := r["protocol"].(string); p != "ra" {
+			continue
+		}
+		if g, ok := r["gateway"].(string); ok {
+			if a, err := netip.ParseAddr(g); err == nil {
+				return a
+			}
+		}
+	}
+	return netip.Addr{}
 }

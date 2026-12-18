@@ -58,7 +58,7 @@ func (c *cliCtx) showVRRP(brief bool, iface string) error {
 			}
 			master := s.MasterAddr
 			if s.State == "Master" {
-				master += "(local)"
+				master = s.Local + "(local)"
 			}
 			if master == "" {
 				master = "-"

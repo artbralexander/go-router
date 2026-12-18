@@ -251,6 +251,9 @@ func validateVRRP(c *Config) error {
 					return fmt.Errorf("%s: %s is not a unicast IPv6 address", where, a)
 				}
 				if a.IsLinkLocalUnicast() {
+					if !g.VirtualMAC {
+						return fmt.Errorf("%s: a link-local virtual address needs virtual-mac (a second link-local address on the interface would be taken for its own)", where)
+					}
 					lls++
 					if lls > 1 {
 						return fmt.Errorf("%s: one link-local address only", where)
