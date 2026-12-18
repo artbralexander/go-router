@@ -45,7 +45,7 @@ Owner: branch `vp-firewall`.
 | IPv6 neighbor discovery protected | VyOS default rules | MISSING: user rules came first | COMPLETE: NDP (hop limit 255) and MLD accepted before rules and zone-pairs | P0 | automatic | explain | yes | yes | only an inbound IPv6 access list can drop them |
 | Atomic updates, no bypass by acceleration | atomic commit | PARTIAL: atomic table swap; established and offloaded flows kept running after a permit was removed | COMPLETE: offload only after the current policy, reply tuple checked; test proves the ruleset structure | P0 | — | `show firewall acceleration` | yes | yes without flowtable (WSL2 has none); flowtable needs `lab/fwaccel/vm.sh` | — |
 | Packet tracer | — (VyOS has none) | MISSING | COMPLETE: `show firewall explain` | P1 | — | yes | yes | yes | NAT, rate and connection limits not evaluated |
-| VPP dataplane | — | PARTIAL: some features sent ports to the kernel | COMPLETE: zones, RPF, bogons, rules without a chain also send ports to the kernel, with the reason in `show dataplane` | P1 | — | `show dataplane` | yes | no (VPP lab not run) | — |
+| VPP dataplane | — | PARTIAL: some features sent ports to the kernel | COMPLETE: zones, RPF, bogons, rules without a chain also send ports to the kernel, with the reason in `show dataplane` | P1 | — | `show dataplane` | yes | yes | — QA phase 3 (`lab/vpp/home.sh`): zones and NAT added live move the port to the kernel and WAN to LAN is dropped; before f73e368 a live change did not reach VPP. |
 | GeoIP and domain groups | `geoip`, `domain-group` | MISSING | MISSING | P3 | — | — | — | — | — |
 
 Notes for firewall and security policy: the zone-based firewall follows IOS, so between
@@ -88,7 +88,7 @@ Owner: branch `vp-nat`.
 | Connections survive unrelated reconfiguration | commit without flush | IMPLEMENTED BUT UNTESTED | COMPLETE: lab checks a NAT'd TCP connection through firewall, NAT and interface changes keeps its conntrack entry | P0 | - | - | - | yes | - |
 | Conntrack helpers (FTP, SIP, ...) | system conntrack modules | MISSING | MISSING | P2 | - | - | - | - | not started |
 | `ip nat outside source` | - | MISSING | MISSING | P3 | - | - | - | - | not started |
-| VPP dataplane | - | NAT puts all ports in kernel mode (named in `show dataplane`) | unchanged: new NAT features ride on the same fallback; conntrack settings apply to the kernel table | - | - | - | yes (existing) | - | no NAT in VPP itself |
+| VPP dataplane | - | NAT puts all ports in kernel mode (named in `show dataplane`) | unchanged: new NAT features ride on the same fallback; conntrack settings apply to the kernel table | - | - | - | yes (existing) | yes | no NAT in VPP itself QA phase 3: translated to the outside address through the VPP fallback, shown in `show ip nat translations` (DP yes). |
 
 Notes for nat and connection tracking: operator guide [nat.md](nat.md); lab `lab/nat/verify.sh` (61 checks). Bug found: an `ip nat inside source list` naming an extended access list compiled to nothing without an error (now translated). Route-map NAT waits for route-map `match ip address`/`match interface` from the routing area.
 
@@ -112,7 +112,7 @@ Owner: branch `vp-dns`.
 | Cache size, TTL limits, negative caching | `cache-size`, `negative-ttl` | PARTIAL: size only, negative answers 60 s regardless of SOA | COMPLETE: RFC 2308, `ip dns cache min-ttl/max-ttl/negative-ttl` | P1 | yes | yes | yes | yes | |
 | show/clear cache, statistics, query logging | `show dns forwarding statistics`, `reset dns forwarding` | PARTIAL: counters | COMPLETE: `show dns`, `show dns cache`, `clear dns cache`, `ip dns logging` | P1 | yes | yes | yes | yes | |
 | Rebinding protection | (dnsmasq `stop-dns-rebind`; not in 1.4 pdns) | MISSING | COMPLETE with allow list | P2 | yes | yes | yes | yes | |
-| Rate limit | (none) | MISSING | COMPLETE: per client, IPv6 per /64 | P2 | yes | yes | yes | - | silent drop, not lab-tested under load |
+| Rate limit | (none) | MISSING | COMPLETE: per client, IPv6 per /64 | P2 | yes | yes | yes | yes | silent drop, not lab-tested under load QA phase 3: a burst of 40 queries at rate-limit 5 got 10 answers, on VPP (DP yes). |
 | EDNS(0), TCP, TC, malformed input | (pdns-recursor) | PARTIAL: no EDNS, no TC handling | COMPLETE: 1232 buffer, TC to TCP upstream, BADVERS, FORMERR, fuzz test | P0 | - | yes | yes | yes | |
 | Serve stale | (pdns-recursor `serve-stale-extensions`) | MISSING | COMPLETE: `ip dns cache serve-stale` (RFC 8767), off by default | P2 | yes | yes | yes | - | |
 | Live reconfiguration keeps the cache | (restarts) | MISSING: every change restarted, cache dropped | COMPLETE | P1 | - | - | yes | yes | |
@@ -121,7 +121,7 @@ Owner: branch `vp-dns`.
 | Private reverse zones | (pdns default) | MISSING | COMPLETE: `ip dns private-reverse-zones` | P2 | yes | - | yes | - | |
 | DNSSEC | `dnssec` | MISSING | PARTIAL: DO/CD/AD pass-through, no validation (stated in dns.md) | P2 | - | - | yes | - | no validation |
 | Dynamic DNS client | `service dns dynamic` | MISSING | COMPLETE: dyndns2 HTTP and RFC 2136 + TSIG (HMAC-SHA256/512), `show ip ddns update` | P1 | yes | yes | yes | yes (HTTP) | RFC 2136 lab-tested against the unit-test server only |
-| VPP dataplane | | - | COMPLETE: host service through the mirrors, no kernel-mode port needed | P1 | - | - | - | no | not run in lab/vpp |
+| VPP dataplane | | - | COMPLETE: host service through the mirrors, no kernel-mode port needed | P1 | - | - | - | yes | QA phase 3: IPv4 and IPv6 answers on VPP ports (DP yes); a port without DHCP or RA needs `ip dns listen interface`. |
 
 Notes for dns: see [dns.md](dns.md). Lab `bash lab/dns/verify.sh`. Defects found and fixed in
 existing code: RDNSS announced the router where nothing listened (IPv6 clients had no
@@ -145,7 +145,7 @@ Owner: branch `vp-dhcp`. Guide: [dhcp.md](dhcp.md).
 | Clear bindings, conflicts, statistics | `clear dhcp-server lease` | MISSING | COMPLETE | P1 | - | `show ip dhcp conflict`, `server statistics` | yes | yes | |
 | Pool exhaustion visible | `show dhcp server statistics` | MISSING | COMPLETE | P1 | - | `exhausted`, log | yes | yes | |
 | Options: routers, DNS, domain, search (119), classless routes (121), NTP, PXE, custom | `option ...`, `static-route`, `bootfile-*`, `tftp-server-name` | PARTIAL (3, 6, 15) | COMPLETE | P0 | yes | - | yes | yes | NTP, TFTP name etc. via `option N` |
-| Server in VRFs | `vrf` (1.5) | PARTIAL (interface VRF) | COMPLETE | P1 | yes | VRF column | yes | no | relayed VRF path unit-tested only |
+| Server in VRFs | `vrf` (1.5) | PARTIAL (interface VRF) | COMPLETE | P1 | yes | VRF column | yes | yes | relayed VRF path unit-tested only QA phase 3: lease from a `vrf red` network pool on a VPP port (DP yes from f73e368: network pools left their ports in VPP before). |
 | In-place pool changes | commit without restart | MISSING (unit restart) | COMPLETE | P1 | - | log | yes | yes | adding/moving pools restarts the server (leases kept) |
 | DHCP relay with option 82 | `service dhcp-relay` | MISSING | COMPLETE | P0 | yes | `show ip dhcp relay` | yes | yes | |
 | Server answers relayed requests | (built in) | MISSING (dropped) | COMPLETE | P0 | yes | yes | yes | yes | |
@@ -156,7 +156,7 @@ Owner: branch `vp-dhcp`. Guide: [dhcp.md](dhcp.md).
 | Classless static routes (121) | (built in) | MISSING | COMPLETE | P1 | yes | `show wan` | yes | yes | |
 | Release on removal, T1/T2 sanity | `release` | MISSING | COMPLETE | P1 | - | - | yes | yes | lease kept at router shutdown (on purpose) |
 | DHCPv6 server IA_NA | `service dhcpv6-server` | COMPLETE | COMPLETE | P1 | yes | `show ipv6 dhcp binding` | yes | yes (existing lab) | |
-| DHCPv6 reservations by DUID, clear | `static-mapping ... duid` | MISSING | COMPLETE | P1 | yes | yes | yes | no | |
+| DHCPv6 reservations by DUID, clear | `static-mapping ... duid` | MISSING | COMPLETE | P1 | yes | yes | yes | yes | QA phase 3: dhclient with a DUID-LL got its reserved address (DP yes). |
 | DHCPv6 IA_PD server | `prefix-delegation` | MISSING (PPPoE only) | MISSING | P1 | | | | | delegation to downstream routers on Ethernet not implemented |
 | DHCPv6 server for relayed messages | (built in) | MISSING | MISSING | P2 | | | | | |
 | DHCPv6-PD client, several LANs | `dhcpv6-options pd N interface` | COMPLETE | COMPLETE | P0 | yes | `show wan` | yes | yes | |
@@ -165,7 +165,7 @@ Owner: branch `vp-dhcp`. Guide: [dhcp.md](dhcp.md).
 | RA: prefix lifetimes, off-link, no-autoconfig | `prefix ... valid-lifetime`, `no-on-link-flag`, `no-autonomous-flag` | MISSING | COMPLETE | P1 | yes | yes | yes | yes | |
 | RA: router preference, route information, DNSSL, min interval | `default-preference`, `route`, `name-server`/`dnssl`, `interval min` | MISSING | COMPLETE | P1 | yes | yes | yes | yes | |
 | RA: suppression | `no-send-advert` | MISSING | COMPLETE | P2 | yes | yes | yes | yes | no final RA with lifetime 0 |
-| VPP dataplane | - | PARTIAL (server ports in kernel mode) | COMPLETE | P1 | - | `show dataplane` | yes | no | relay ports in kernel mode; not run in the VPP lab |
+| VPP dataplane | - | PARTIAL (server ports in kernel mode) | COMPLETE | P1 | - | `show dataplane` | yes | yes | relay ports in kernel mode; not run in the VPP lab QA phase 3: interface and network pools proven on VPP (network pools from f73e368); relay untested. |
 
 Notes for dhcp, dhcpv6 and router advertisements:
 - The lease API the DNS service uses: `GET /api/dhcp/leases` (`DHCPServer.Leases()`, `Hosts()`); the RA's own DNS addresses: `RADaemon.DNSAddrs()` and `OnDNSChange`.
@@ -376,7 +376,7 @@ Owner: branch `vp-system`.
 | NTP server for clients | `service ntp allow-client` | MISSING | COMPLETE: `ntp access-group serve-only`, `ntp master`, rate limit per client, firewall entry | P2 | yes | yes | yes | - | |
 | Router's own DNS resolution | `system name-server` | MISSING: `/etc/resolv.conf` unmanaged (the VM shipped the build container's) | COMPLETE: `ip domain lookup` manages resolv.conf (local forwarder, configured or WAN-learned servers, search list) and `ip host` in `/etc/hosts` | P0 | yes | - | yes | - | |
 | Management VRF | `vrf bind-to-all`, `service ssh vrf` | MISSING | PARTIAL: web UI (`ip http vrf`), NTP and syslog per VRF | P1 | yes | yes | yes | - | sshd cannot be bound to a VRF yet |
-| Access classes for SSH and web | `service ssh access-control`, firewall | MISSING | COMPLETE: `line vty` `access-class`/`ipv6 access-class`, `ip http access-class [ipv6]`, nftables table `inet bgprouter_mgmt` plus a check in the web server | P0 | yes | yes (nft counters) | yes | - | not lab-tested on VPP: there SSH and web traffic reach the kernel through the punt path, where the nft input hook sees it |
+| Access classes for SSH and web | `service ssh access-control`, firewall | MISSING | COMPLETE: `line vty` `access-class`/`ipv6 access-class`, `ip http access-class [ipv6]`, nftables table `inet bgprouter_mgmt` plus a check in the web server | P0 | yes | yes (nft counters) | yes | - | not lab-tested on VPP: there SSH and web traffic reach the kernel through the punt path, where the nft input hook sees it QA phase 3: web `ip http access-class` proven on a VPP port; SSH access-class not lab-tested. |
 | Local users, hashed passwords | `system login user` | PARTIAL: one web user; a second `username secret` replaced the first | COMPLETE: several web users, `$6$` hashes, redacted in exports | P0 | yes | - | yes | - | |
 | Privilege levels (admin / operator) | `level admin/operator` (removed in 1.4) | MISSING | COMPLETE: privilege 1-15 for web and SSH users; below 15 the API is read only, CLI prompt `>` and `configure` refused; local root stays 15 | P1 | yes | yes (`/api/system/session`) | yes | - | two effective levels (read only, full); no per-command authorisation; no RADIUS/TACACS+ |
 | Session timeout | `service ssh client-keepalive-interval`, login timeout | MISSING | COMPLETE: `line vty`/`line console` `exec-timeout` in the CLI | P1 | yes | - | - | - | applies to the CLI, not to an SSH shell outside it |
