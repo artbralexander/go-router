@@ -3292,6 +3292,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 	if f := c.Firewall; f != nil {
 		renderTimeRanges(f, w, sep)
 		renderExtACLs(f, w, sep)
+		renderZones(f, w, sep)
 		renderNAT(f, w, sep)
 		renderNAT64(f, w, sep)
 		// a firewall with nothing configured (a bare "firewall" line) is still on: its

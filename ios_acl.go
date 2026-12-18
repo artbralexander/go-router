@@ -523,6 +523,17 @@ func renderExtACLs(f *FirewallConfig, w func(int, string, ...any), sep func()) {
 
 // renderFWInterface adds the interface lines of access groups and acceleration.
 func renderFWInterface(f *FirewallConfig, add func(iface, line string)) {
+	renderZoneMembers(f, add)
+	for _, v := range f.VerifyUnicast {
+		line := map[bool]string{false: "ip", true: "ipv6"}[v.IPv6] + " verify unicast source reachable-via " + v.Mode
+		if v.AllowDefault {
+			line += " allow-default"
+		}
+		add(v.Interface, line)
+	}
+	for _, i := range f.DropBogons {
+		add(i, "firewall drop-bogons")
+	}
 	for _, g := range f.AccessGroups {
 		word := "ip access-group"
 		if g.IPv6 {

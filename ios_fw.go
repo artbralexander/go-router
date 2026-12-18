@@ -5,6 +5,7 @@ package main
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 )
@@ -20,6 +21,23 @@ var monthNames = []string{"january", "february", "march", "april", "may", "june"
 
 // addFWGrammar adds the firewall's global commands.
 func addFWGrammar(g map[string]*cliNode) {
+	addZoneGrammar(g)
+	for _, c := range g[modeIf].children {
+		switch c.word {
+		case "ip":
+			c.children = append(c.children, verifyGrammar(false))
+		case "ipv6":
+			c.children = append(c.children, verifyGrammar(true))
+		case "firewall":
+			c.children = append(c.children, kw("drop-bogons", "Drop packets from special-use and private sources (extension)").set(func(b *iosB, _ []string) error {
+				f := b.fw()
+				if !slices.Contains(f.DropBogons, b.iface) {
+					f.DropBogons = append(f.DropBogons, b.iface)
+				}
+				return nil
+			}))
+		}
+	}
 	g[modeGlobal].children = append(g[modeGlobal].children,
 		kw("time-range", "Define a time range",
 			param("WORD", "Time range name").enter(modeTimeRange).set(func(b *iosB, t []string) error {
@@ -97,6 +115,27 @@ func fwLevelNodes() []*cliNode {
 		out = append(out, kw(l, "Level "+l).set(func(b *iosB, t []string) error { b.fw().LogLevel = t[1]; return nil }))
 	}
 	return out
+}
+
+// verifyGrammar is "ip|ipv6 verify unicast source reachable-via rx|any allow-default".
+func verifyGrammar(v6 bool) *cliNode {
+	set := func(b *iosB, t []string) error {
+		v := VerifyUnicast{Interface: b.iface, IPv6: v6, Mode: t[5], AllowDefault: t[len(t)-1] == "allow-default"}
+		f := b.fw()
+		f.VerifyUnicast = append(slices.DeleteFunc(f.VerifyUnicast, func(x VerifyUnicast) bool {
+			return x.Interface == v.Interface && x.IPv6 == v6
+		}), v)
+		return nil
+	}
+	mode := func(word, help string) *cliNode {
+		return kw(word, help, kw("allow-default", "Accept a source reachable only through the default route").set(set)).set(set)
+	}
+	return kw("verify", "Enable per packet validation",
+		kw("unicast", "Enable per packet validation for unicast",
+			kw("source", "Validation by source address",
+				kw("reachable-via", "Specify the reachability check",
+					mode("rx", "The source is reachable through the input interface (strict)"),
+					mode("any", "The source is reachable through any interface (loose)")))))
 }
 
 // clockText pads H:MM to HH:MM.

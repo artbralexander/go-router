@@ -48,6 +48,12 @@ type FirewallConfig struct {
 	TimeRanges []TimeRange `json:"time_ranges,omitempty"`
 	// LogLevel is the syslog level of every firewall log line ("" warn)
 	LogLevel string `json:"log_level,omitempty"`
+	// Zones is the zone-based policy firewall (fw_zone.go)
+	Zones *ZoneFirewall `json:"zone_firewall,omitempty"`
+	// VerifyUnicast is "ip|ipv6 verify unicast source reachable-via" (fw_rpf.go)
+	VerifyUnicast []VerifyUnicast `json:"verify_unicast,omitempty"`
+	// DropBogons are the interfaces that drop packets from special-use sources
+	DropBogons []string `json:"drop_bogons,omitempty"`
 
 	// groups are the configuration's object groups (Config.ObjectGroups), bound by
 	// bindObjectGroups before the firewall is compiled
@@ -87,6 +93,9 @@ func (f *FirewallConfig) normalize() error {
 		return fmt.Errorf("firewall: bad log level %q", f.LogLevel)
 	}
 	seen := map[string]bool{}
+	if err := f.checkRPF(); err != nil {
+		return err
+	}
 	for i := range f.TimeRanges {
 		t := &f.TimeRanges[i]
 		if err := t.check(); err != nil {
@@ -357,7 +366,7 @@ func compileRulesetPol(c *FirewallConfig, d *DHCP6Config, control []string, vrfO
 		return "", nil, err
 	}
 	ftDevs := ftDevices(&pol.Accel, opts)
-	flowAdd, err := nftFlowOffload(ftDevs)
+	zbf, err := planZones(c)
 	if err != nil {
 		return "", nil, err
 	}
@@ -435,9 +444,11 @@ func compileRulesetPol(c *FirewallConfig, d *DHCP6Config, control []string, vrfO
 	if err := nftFlowtable(ftDevs, &pol.Accel, opts, w); err != nil {
 		return "", nil, err
 	}
+	// the zone firewall's chains, and the jumps into them
+	zbfIn, zbfFwd, zbfOut := zbf.chains(w, vrfOf)
 	w("  chain input {")
 	w("    type filter hook input priority filter; policy %s;", inPol)
-	w("    ct state established,related accept")
+	fwStateRules(w)
 	w("    ct state invalid drop")
 	w("    iifname \"lo\" accept")
 	if d != nil && inPol == "drop" {
@@ -451,10 +462,13 @@ func compileRulesetPol(c *FirewallConfig, d *DHCP6Config, control []string, vrfO
 	for _, l := range chains["input"] {
 		w("    %s", l)
 	}
-	if inPol == "drop" || wan != "" {
+	if inPol == "drop" || wan != "" || len(zbfIn) > 0 {
 		for _, l := range control {
 			w("    %s", l)
 		}
+	}
+	for _, l := range zbfIn {
+		w("    %s", l)
 	}
 	if lan != "" {
 		from(lan, lanVRF, "counter accept comment \"lan\"")
@@ -482,14 +496,14 @@ func compileRulesetPol(c *FirewallConfig, d *DHCP6Config, control []string, vrfO
 	for _, l := range tr.marks {
 		w("    %s", l)
 	}
-	if flowAdd != "" {
-		w("    %s", flowAdd)
-	}
-	w("    ct state established,related accept")
+	fwStateRules(w)
 	for _, l := range chains["forward"] {
 		w("    %s", l)
 	}
 	for _, l := range fwd64 {
+		w("    %s", l)
+	}
+	for _, l := range zbfFwd {
 		w("    %s", l)
 	}
 	if lan != "" {
@@ -507,7 +521,16 @@ func compileRulesetPol(c *FirewallConfig, d *DHCP6Config, control []string, vrfO
 	for _, l := range chains["output"] {
 		w("    %s", l)
 	}
+	for _, l := range zbfOut {
+		w("    %s", l)
+	}
 	w("  }")
+	if err := nftRPFChain(c, w); err != nil {
+		return "", nil, err
+	}
+	if err := nftOffloadChain(ftDevs, pol, w); err != nil {
+		return "", nil, err
+	}
 	aclNftChains(pol, w)
 	w("}")
 	// NAT: IPv4 and IPv6 need their own tables, loaded only when used
@@ -597,6 +620,9 @@ func loadFirewall(c *Config) error {
 			return err
 		}
 		devs := ftDevices(&pol.Accel, opts)
+		if data, e := nftListTable(); e == nil {
+			script = keepCounters(script, parseNftCounters(data))
+		}
 		err = runNft(script)
 		if err != nil {
 			if len(devs) == 0 {

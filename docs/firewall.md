@@ -176,3 +176,140 @@ firewall.
 firewall
  log-level info
 ```
+
+## Stateful filtering
+
+Every chain starts with the connection-tracking rules:
+
+```
+ct state established ct direction reply accept
+ct state related accept
+ct status expected accept
+ct state invalid drop        # input chain
+```
+
+Only *replies* of a connection, and related packets (ICMP errors, a data connection a
+helper expects), are accepted without a look at the policy. Packets in the original
+direction of an established connection go through the policy again. So when you change a
+policy so that it now drops a connection, the connection's next packet is dropped: you do
+not have to clear connection tracking. The same holds with the flowtable: a connection is
+offloaded only by a packet that has just passed the current policy, and a reload of the
+ruleset empties the flowtable (it is part of the table that is replaced). The details are
+in [firewall-acceleration.md](firewall-acceleration.md#policy-changes).
+
+To match connection state in an access list, use `established` (TCP packets with ACK or
+RST) or TCP flags (`match-all +syn -ack` for a new connection).
+
+## Zone-based firewall
+
+The zone-based policy firewall works as on IOS: interfaces are members of security zones,
+and traffic from one zone to another is allowed only by a zone-pair's inspect policy.
+
+```
+zone security INSIDE
+ description the LAN
+zone security OUTSIDE
+interface eth0
+ zone-member security OUTSIDE
+interface eth1
+ zone-member security INSIDE
+!
+ip access-list extended WEB-SERVERS
+ permit tcp any host 10.3.0.10 eq 443
+class-map type inspect match-any OUT-PROTOS
+ match protocol tcp
+ match protocol udp
+ match protocol icmp
+class-map type inspect match-all WEB
+ match access-group name WEB-SERVERS
+ match protocol tcp
+parameter-map type inspect LIMITS
+ sessions maximum 100
+policy-map type inspect IN-OUT
+ class type inspect OUT-PROTOS
+  police rate 8000000 burst 100000
+  inspect LIMITS
+ class class-default
+  drop log
+zone-pair security IN-OUT source INSIDE destination OUTSIDE
+ service-policy type inspect IN-OUT
+zone-pair security OUT-SELF source OUTSIDE destination self
+ service-policy type inspect TO-ROUTER
+```
+
+Rules:
+
+| Traffic | Result |
+|---|---|
+| Between two interfaces of one zone | allowed, unless a zone-pair from the zone to itself has a policy |
+| From one zone to another | only what the zone-pair's policy inspects or passes; no zone-pair, nothing |
+| Between a zone member and an interface in no zone | dropped |
+| Between two interfaces in no zone | not the zone firewall's business: access lists and the rest of the firewall decide |
+| To and from the router (zone `self`) | allowed, unless a zone-pair names `self` |
+| Replies of an allowed connection | allowed by connection tracking |
+
+- `zone-member security NAME` creates the zone if there is no `zone security NAME`.
+  An interface in a VRF is matched by its name too, so zones work in VRFs (the VRF
+  device itself is not a member).
+- `class-map type inspect [match-any|match-all] NAME` takes `match access-group name
+  ACL` (or a number `<100-2699>`), `match protocol APP` and `match class-map NAME`.
+  `match-all` is the default. A `match-all` class takes at most one access list.
+  The `APP` names are ports: `http` (80), `https` (443), `ssh` (22), `telnet` (23),
+  `ftp` (21), `smtp` (25), `pop3` (110), `imap` (143), `bgp` (179), `ntp` (UDP 123),
+  `snmp` (UDP 161), `syslog` (UDP 514), `tftp` (UDP 69), `dns` (TCP and UDP 53),
+  `isakmp` (UDP 500), `ipsec-nat-t` (UDP 4500), and the protocols `tcp`, `udp`, `icmp`
+  (ICMP and ICMPv6), `gre`, `esp`. There is no deep packet inspection: `http` is TCP
+  port 80, whatever runs on it.
+- Inside a class, an access list's `permit` entries select packets for the class and
+  `deny` entries send them on to the next class.
+- `policy-map type inspect NAME` lists classes in order; `class class-default` comes last
+  and drops by default. Actions:
+  - `inspect [PARAMETER-MAP]`: allow, and allow the replies. A parameter map with
+    `sessions maximum N` limits the number of connections of the class (nftables
+    `ct count`); new connections beyond it are dropped and counted.
+  - `pass [log]`: allow. Unlike IOS, replies are allowed too: the router tracks every
+    connection, so `pass` and `inspect` differ only in that `pass` takes no parameter
+    map.
+  - `drop [log]`.
+  - `reject [TYPE] [log]` (extension): drop and answer with `tcp-reset` (TCP reset,
+    ICMP port unreachable for other protocols), `port-unreachable` (default),
+    `host-unreachable`, `no-route` or `admin-prohibited`.
+  - `police rate BPS [burst BYTES]` or `police rate PPS pps [burst PACKETS]`: traffic of
+    the class above the rate is dropped before the action; combine it with an action.
+- `zone-pair security NAME source Z|self destination Z|self` and its `service-policy
+  type inspect POLICY`. A zone-pair with no policy drops everything between its zones.
+- Order in each chain: inbound access lists, connection tracking, `firewall rule`
+  entries, the control-plane accept rules (routing protocols, DHCP and so on; see below),
+  the zone firewall, then the LAN/WAN zones and `input-policy`/`forward-policy`.
+  A zone-pair to `self` therefore does not cut BGP, OSPF or the other protocols the
+  configuration itself runs.
+
+`show zone security`, `show zone-pair security` and `show policy-map type inspect
+zone-pair` show the zones, the zone-pairs and the packets each class matched.
+
+## Reverse-path and bogon filtering
+
+```
+interface eth0
+ ip verify unicast source reachable-via rx allow-default
+ ipv6 verify unicast source reachable-via any allow-default
+ firewall drop-bogons
+```
+
+- `ip verify unicast source reachable-via rx|any allow-default` (and the `ipv6` form)
+  drops packets whose source address the router could not route back to: `rx` (strict)
+  needs the route back to leave through the interface the packet came in on, `any`
+  (loose) needs a route back at all. For an interface in a VRF, the VRF's table decides.
+  The check is nftables' `fib` expression in a `prerouting` chain that runs before the
+  access lists.
+- `allow-default` is required: the kernel's lookup always uses the default route if there
+  is one, so the router cannot offer IOS's behaviour without it. A router with a default
+  route therefore passes almost everything in `any` mode; `rx` remains useful.
+- `firewall drop-bogons` (extension) drops packets that arrive on the interface with a
+  source address from special-use space: IPv4 `0.0.0.0/8`, `10.0.0.0/8`, `100.64.0.0/10`,
+  `127.0.0.0/8`, `169.254.0.0/16`, `172.16.0.0/12`, `192.0.0.0/24`, `192.0.2.0/24`,
+  `192.168.0.0/16`, `198.18.0.0/15`, `198.51.100.0/24`, `203.0.113.0/24`, multicast and
+  `240.0.0.0/4`; IPv6 `::1`, IPv4-mapped, `100::/64`, `2001:db8::/32`, `3ffe::/16`,
+  `fc00::/7`, `fec0::/10` and multicast. Link-local IPv6 is allowed (neighbor discovery
+  needs it). Use it on internet-facing interfaces only: it drops the private addresses
+  of a LAN.

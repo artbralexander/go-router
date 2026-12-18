@@ -150,7 +150,9 @@ func TestACLNftables(t *testing.T) {
 		`    icmpv6 type 135 counter accept comment "ipv6 WAN6 nd 135"`,
 		`    tcp dport != 22 counter drop comment "ip 101 seq 10"`,
 		"  flowtable ft {", "    hook ingress priority filter;", `    devices = { "eth1" };`, "    flags offload;", "    counter",
-		`    iifname { "eth1" } oifname { "eth1" } meta l4proto { tcp, udp } ct state established flow add @ft`)
+		"  chain ft_offload {", "    type filter hook forward priority filter + 10; policy accept;",
+		`    ct direction original ct state established meta l4proto { tcp, udp } iifname { "eth1" } oifname vmap { "eth1" : goto ft_add }`,
+		"  chain ft_add {", "    flow add @ft")
 	// eth0's list logs and matches TCP flags: not a member; eth9 is missing
 	if !slices.Equal(pol.Accel.FTMembers, []string{"eth1", "eth9"}) {
 		t.Errorf("members %v", pol.Accel.FTMembers)
@@ -162,9 +164,10 @@ func TestACLNftables(t *testing.T) {
 	if len(pol.Accel.XDPIfaces) != 1 || pol.Accel.XDPIfaces[0].Iface != "eth0" {
 		t.Errorf("xdp %+v", pol.Accel.XDPIfaces) // eth1 has no inbound list
 	}
-	// the flow offload comes before the established accept
-	if strings.Index(s, "flow add @ft") > strings.Index(s, "chain forward {\n    type filter hook forward priority filter; policy accept;\n    iifname { \"eth1\" }")+400 {
-		t.Error("flow add is not at the top of the forward chain")
+	// connections are offloaded only after the forward chain accepted a packet of
+	// the original direction (TestFlowtableCannotBypassNewPolicy)
+	if fwd := s[strings.Index(s, "chain forward {"):]; strings.Contains(fwd[:strings.Index(fwd, "\n  }")], "flow add") {
+		t.Error("the forward chain offloads before its policy")
 	}
 	// without acceleration the ruleset is the same apart from the flowtable
 	plain, _, err := compileRouterFirewallOpts(c, fwCompileOpts{NoFlowtable: true})
@@ -179,7 +182,7 @@ func TestACLNftables(t *testing.T) {
 		in := false
 		for _, l := range strings.Split(x, "\n") {
 			switch {
-			case strings.HasPrefix(l, "  flowtable"):
+			case strings.HasPrefix(l, "  flowtable"), strings.HasPrefix(l, "  chain ft_"), strings.HasPrefix(l, "  chain ftchk_"):
 				in = true
 			case in && l == "  }":
 				in = false
