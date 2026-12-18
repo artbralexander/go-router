@@ -222,10 +222,11 @@ func TestMWANPlan(t *testing.T) {
 }
 
 func TestMWANParsers(t *testing.T) {
+	// as iproute2 6.x prints it ("ip -j rule show")
 	js := `[{"priority":0,"src":"all","table":"local"},
-{"priority":601,"src":"192.0.2.2","table":"main","suppress_prefixlength":0},
+{"priority":601,"src":"192.0.2.2","table":"main","suppress_prefixlen":0},
 {"priority":621,"src":"all","fwmark":"0x1000000","fwmask":"0x7000000","table":"1000301"},
-{"priority":641,"src":"all","oifname":"eth1","table":"1000301"},
+{"priority":641,"src":"all","oif":"eth1","table":"1000301"},
 {"priority":32766,"src":"all","table":"main"}]`
 	rs, err := parseMWANRules(js, false)
 	if err != nil || len(rs) != 3 {

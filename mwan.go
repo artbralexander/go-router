@@ -551,8 +551,12 @@ func parseMWANRules(s string, v6 bool) ([]mwanRule, error) {
 			}
 			r.From = a
 		}
-		if oif, ok := m["oifname"].(string); ok {
-			r.Oif = oif
+		// iproute2 prints "oif" and "suppress_prefixlen" ("oifname" and
+		// "suppress_prefixlength" are accepted too)
+		for _, k := range []string{"oif", "oifname"} {
+			if oif, ok := m[k].(string); ok {
+				r.Oif = oif
+			}
 		}
 		if _, ok := m["fwmark"]; ok {
 			mark, _ := num(m["fwmark"])
@@ -560,9 +564,9 @@ func parseMWANRules(s string, v6 bool) ([]mwanRule, error) {
 		}
 		t, _ := num(m["table"])
 		r.Table = uint32(t)
-		if _, ok := m["suppress_prefixlength"]; ok {
-			r.Suppress = true
-		}
+		_, s1 := m["suppress_prefixlen"]
+		_, s2 := m["suppress_prefixlength"]
+		r.Suppress = s1 || s2
 		out = append(out, r)
 	}
 	return out, nil
