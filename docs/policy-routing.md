@@ -317,6 +317,23 @@ next hop, interface, table, mark and counters.
   marks and rules, so the kernel forwards that port's traffic. `ip local policy` works
   unchanged, since the router's own traffic is routed by the kernel.
 
+### Lab
+
+`lab/routing.sh` checks static routes, tracking, local VRF leaking and policy routing
+against a real kernel, with hosts and two gateways in network namespaces (39 checks, about
+two minutes). Run it in your private Docker daemon after building the lab image:
+
+```sh
+docker run --rm --privileged -v "$PWD/lab:/lab:ro" --entrypoint sh bgplab-gorouter /lab/routing.sh
+```
+
+It covers: a tracked default route that fails over to a floating one and back, weighted
+ECMP, `Null0` and `unreachable`, an IPv6 static route, `nexthop-vrf` both ways, leaking
+between two VRFs while a third VRF with the same addresses stays isolated, PBR by source
+(IPv4 and IPv6) with `verify-availability` following a track object, `ip local policy`,
+`set vrf`, the counters, and that removing the policies removes the table, rules and
+routes.
+
 ### Troubleshooting PBR
 
 | Symptom | Check |

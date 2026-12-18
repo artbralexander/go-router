@@ -371,6 +371,9 @@ MSYS_NO_PATHCONV=1 docker run --rm --privileged -v "$(pwd -W)/lab:/lab:ro" \
   --entrypoint sh bgplab-gorouter /lab/loopback.sh
 ```
 
+Static routes, tracking, local VRF leaking and policy routing have the same kind of lab,
+`/lab/routing.sh` ([policy-routing.md](policy-routing.md#lab)).
+
 ## Replacing an FRR router
 
 `lab/parity` copies an FRR deployment: WireGuard tunnels and a VRF created outside the
