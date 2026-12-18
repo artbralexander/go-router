@@ -184,8 +184,9 @@ check "blue too" seen wan 10.2.0.1 ns hblue ping -c2 -W2 10.2.0.2
 # the same tuple from both hosts at once; wan0's host must not answer with port unreachable
 ns wan sh -c "nft add table ip quiet; nft add chain ip quiet out '{ type filter hook output priority 0; }'; nft add rule ip quiet out icmp type destination-unreachable drop"
 for v in red blue; do ns h$v sh -c "(echo $v; sleep 8) | nc -u -p 5000 10.2.0.2 9000 >/tmp/$v.udp" & done
-sleep 2
-check "identical tuples in two VRFs are two connections" sh -c 'bgprouter cli -c "show conntrack vrf red port 9000" | grep -q "^1 connections" && bgprouter cli -c "show conntrack vrf blue port 9000" | grep -q "^1 connections"'
+two() { bgprouter cli -c "show conntrack port 9000 detail"; bgprouter cli -c "show conntrack vrf red port 9000" | grep -q "^1 connections" && bgprouter cli -c "show conntrack vrf blue port 9000" | grep -q "^1 connections"; }
+for i in 1 2 3 4 5 6 7 8 9 10; do two >/dev/null && break; sleep 0.5; done
+check "identical tuples in two VRFs are two connections" two
 gport() { bgprouter cli -c "show ip nat translations vrf $1" | awk '$1=="udp" && $3=="10.9.0.2:5000" {n=split($2,a,":"); print a[n]}'; }
 pr=$(gport red); pb=$(gport blue)
 check "with different outside ports ($pr, $pb)" sh -c "[ -n '$pr' ] && [ -n '$pb' ] && [ '$pr' != '$pb' ]"
