@@ -140,3 +140,9 @@ func vppProcAttr() *syscall.SysProcAttr { return nil }
 func vppKillStale(string) error { return nil }
 
 func newL2Dataplane() (l2Dataplane, error) { return nil, errNotLinux }
+
+// connection tracking (ct_linux.go)
+func conntrackDump(string) ([]CTEntry, error)   { return nil, errNotLinux }
+func conntrackList(CTFilter) ([]CTEntry, error) { return nil, errNotLinux }
+func conntrackDelete(CTFilter) (int, error)     { return 0, errNotLinux }
+func conntrackLimits() (count, max int)         { return -1, -1 }
