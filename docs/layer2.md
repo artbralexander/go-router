@@ -11,9 +11,10 @@ bonding code with `ip` and `bridge` (iproute2), so the dataplane is the kernel's
 | Switch ports | `switchport mode access\|trunk` | ports of the VLAN-aware bridge `sw0` |
 | SVI | `interface vlan10` + `ip address` | VLAN device `vlan10` on `sw0` |
 | Bridge group | `bridge 1 protocol ieee`, `bridge-group 1` | VLAN-unaware bridge `bg1` |
-| Port-channel | `channel-group 1 mode active\|passive\|on` | bond `po1` (802.3ad or balance-xor) |
+| Port-channel | `channel-group 1 mode active\|passive\|on`, `port-channel 1 mode\|min-links\|link-monitor\|primary`, `lacp system-priority` | bond `po1` (802.3ad, or balance-xor, active-backup, broadcast, balance-rr, balance-tlb, balance-alb) |
 | Spanning tree | `spanning-tree mode stp\|rstp` | kernel 802.1D on `sw0` / `bgN`; 802.1w RSTP run by bgprouter itself on `sw0` |
-| MAC table | `mac address-table aging-time`, `static` | bridge FDB |
+| MAC table | `mac address-table aging-time`, `static`; `clear mac address-table dynamic` | bridge FDB |
+| IGMP/MLD snooping | on by default; `no ip igmp snooping`, `ip igmp snooping querier` | bridge `mcast_snooping`, `mcast_querier`, MDB |
 | LLDP | `lldp run` | built-in agent (AF_PACKET, ethertype 0x88cc) |
 
 ## Switch ports and VLANs

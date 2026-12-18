@@ -70,9 +70,40 @@ Owner: branch `vp-interfaces`.
 
 | Feature | VyOS equivalent | Before | Now | Pri | Cfg | Show | Tests | DP | Missing / limitations |
 |---|---|---|---|---|---|---|---|---|---|
-| _audit pending_ | | | | | | | | | |
+| Description | `interfaces ethernet X description` | COMPLETE | COMPLETE | P0 | yes | yes | yes | - |  |
+| Administrative shutdown | `... disable` | MISSING | COMPLETE | P0 | yes | yes | yes | yes | Not on `lo` or PPPoE dialers. VPP: port admin-down in VPP and its mirror |
+| MTU | `mtu` | COMPLETE | COMPLETE | P0 | yes | yes | yes | yes | Verified, unchanged (`lab/mtu.sh`) |
+| MAC address override | `mac` | MISSING | COMPLETE | P1 | yes | yes | yes | yes | Refused on VPP ports |
+| Multiple / secondary addresses | `address` (repeated) | PARTIAL | COMPLETE | P0 | yes | yes | yes | yes | Before: `show interfaces` printed secondaries as the primary address |
+| Unnumbered | `ip source-validation`/n.a. (VyOS has no unnumbered) | MISSING | COMPLETE | P2 | yes | yes | yes | yes | IPv4 only (as IOS). VPP: port in kernel mode |
+| Loopback / dummy | `interfaces dummy`, `loopback` | COMPLETE | COMPLETE | P0 | yes | yes | yes | yes | Verified, unchanged (`lab/loopback.sh`) |
+| 802.1Q subinterfaces | `vif` | COMPLETE | COMPLETE | P0 | yes | yes | yes | yes |  |
+| QinQ / 802.1ad | `vif-s ... vif-c`, `protocol 802.1ad` | MISSING | COMPLETE | P1 | yes | yes | yes | yes | Outer device `PARENT.qN`/`PARENT.adN` is shared by its inner VLANs; names must fit 15 characters |
+| VLAN-aware bridge, access/trunk, native VLAN | `interfaces bridge ... enable-vlan`, `native-vlan` | COMPLETE | COMPLETE | P0 | yes | yes | yes | yes | Kernel only (VPP: ports in kernel mode) |
+| Trunk allowed VLAN add/remove/except/none | `allowed-vlan` (repeated) | MISSING | COMPLETE | P1 | yes | yes | yes | yes | Running config shows the resulting list, as IOS |
+| Protected ports | `isolated` (bridge member) | COMPLETE | COMPLETE | P2 | yes | yes | yes | - | Verified unchanged in `lab/l2` |
+| Bridge MAC ageing, static MAC | `aging`, static FDB | COMPLETE | COMPLETE | P1 | yes | yes | yes | yes |  |
+| MAC table show / clear | `show bridge X macs`, `clear ...` | PARTIAL | COMPLETE | P1 | - | yes | yes | yes | Clear needs Linux 5.19 (bulk FDB flush) |
+| Port security | n.a. in VyOS | MISSING | MISSING | P2 | - | - | - | - | Not implemented (would need nft bridge rules) |
+| LACP: rate, system priority, min-links | `bonding ... lacp-rate`, `system-mac`, `min-links` | PARTIAL | COMPLETE | P1 | yes | yes | yes | partial | Before: rate only. LACP port priority is not implemented (recent kernels only) |
+| Bonding modes active-backup, balance-xor, broadcast, rr, tlb, alb; primary | `bonding mode`, `primary` | PARTIAL | COMPLETE | P1 | yes | yes | yes | yes | Before: 802.3ad and balance-xor only. Mode/hash/system-priority changes and removing `primary` recreate the bond |
+| MII / ARP link monitoring | `arp-monitor`, MII | PARTIAL | COMPLETE | P1 | yes | yes | yes | yes | Before: MII 100 ms fixed. ARP only for static channels |
+| Bond member state | `show interfaces bonding X slaves` | PARTIAL | COMPLETE | P1 | - | yes | yes | yes | `show etherchannel detail`: mode, monitor, active member, link failures, speed, partner |
+| Speed / duplex / autonegotiation | `speed`, `duplex` | MISSING | COMPLETE | P1 | yes | yes | yes | partial | Legacy ETHTOOL_GSET/SSET ioctl; lab has only veths (refusal path and read-back verified, real NIC not). Refused on VPP ports |
+| Counters, error counters, rates, clear counters | `show interfaces counters`, `clear interfaces counters` | PARTIAL | COMPLETE | P0 | - | yes | yes | yes | Clear keeps an offset; kernel counters unchanged. VPP ports: mirror counters |
+| Link state monitoring, flaps, last change, logging | `show log`, interface events | MISSING | COMPLETE | P1 | - | yes | yes | yes | rtnetlink link events; history since daemon start |
+| Proxy ARP per interface | `ip enable-proxy-arp` | MISSING | COMPLETE | P1 | yes | yes | yes | yes | VPP: port in kernel mode |
+| Proxy NDP | `ipv6 ... ndp-proxy` (rolling) | MISSING | COMPLETE | P2 | yes | yes | yes | yes | Per address (`ipv6 nd proxy X`). VPP: kernel mode |
+| Static ARP / ND | `protocols static arp`, neighbor | MISSING | COMPLETE | P1 | yes | yes | yes | yes | Per VRF. VPP: port in kernel mode |
+| ARP / ND tables show and clear (VRF) | `show arp`, `reset arp` | PARTIAL | COMPLETE | P0 | - | yes | yes | yes | Before: raw `ip neigh` output, local CLI only, no VRF filter, no clear |
+| IGMP/MLD snooping, querier | `igmp snooping`, `querier` | PARTIAL | COMPLETE | P1 | yes | yes | yes | partial | Before: kernel default on, not configurable or visible. One switch for IGMP and MLD; groups verified with a static MDB entry, not a real report |
+| LLDP | `service lldp` | COMPLETE | COMPLETE | P1 | yes | yes | yes | yes | Verified unchanged |
 
-Notes for interfaces and layer 2: none yet.
+Notes for interfaces and layer 2: everything is applied by reconciler units (`links`,
+`neighbors`, `link-monitor`, and the existing `layer2` planner) that remember the kernel's
+original value and restore it when the setting is removed; settings are not undone when the
+daemon stops. Operator guide: [interfaces.md](interfaces.md); switching:
+[layer2.md](layer2.md). Lab: `lab/interfaces/verify.sh`.
 
 
 ## 6. Static routing, VRFs and policy routing
