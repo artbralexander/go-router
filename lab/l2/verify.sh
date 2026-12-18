@@ -86,7 +86,7 @@ check "removing 'switchport protected' restores it" sh -c "docker exec $L bgprou
 check "the change was not saved (config files untouched, needs write memory)" sh -c "! docker exec $L cat /lab/dut.cfg | grep -q protected"
 
 echo "== logs =="
-check "DUT log: no unexpected warnings or errors" sh -c "! docker logs $L 2>&1 | grep -E 'level=(ERROR|WARN)' | grep -vE 'sysctl|ssh server|layer 2 command failed.*(mstpctl|rc-service)|bfd|session down'"
+check "DUT log: no unexpected warnings or errors" sh -c "! docker logs $L 2>&1 | grep -E 'level=(ERROR|WARN)' | grep -vE 'sysctl|ssh server|layer 2 command failed.*(mstpctl|rc-service)|bfd|session down|configuration archive: revisions are not being written'"
 check "sw2 log: no errors" sh -c "! docker exec $L cat /var/log/lab/sw2.log | grep -E 'level=(ERROR)'"
 check "sw3 log: no errors" sh -c "! docker exec $L cat /var/log/lab/sw3.log | grep -E 'level=(ERROR)'"
 check "no crash anywhere" sh -c "! docker logs $L 2>&1 | grep -iE 'panic|goroutine [0-9]+ \[|SIGSEGV'"

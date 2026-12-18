@@ -97,6 +97,9 @@ type cfgManager struct {
 	// mu makes a change one step: the checks, the apply and the record.
 	mu   sync.Mutex
 	arch *archive
+	// archErr is the last archive write error, logged once rather than on every
+	// change (a read-only configuration directory fails every write the same way)
+	archErr string
 
 	stateMu  sync.Mutex // trial, sessions, lock, boot
 	trial    *cfgTrial
@@ -354,8 +357,13 @@ func (cm *cfgManager) ensureRecorded(c *Config, text string) int {
 func (cm *cfgManager) record(text string, m changeMeta) revision {
 	rev, err := cm.arch.add(revision{User: m.User, Session: m.Session, Source: m.Source, Comment: m.Comment,
 		Saved: m.Save && cm.startupText() == text}, text)
-	if err != nil {
-		slog.Error("configuration archive: revision not written", "err", err)
+	switch {
+	case err != nil && err.Error() != cm.archErr:
+		slog.Warn("configuration archive: revisions are not being written; changes still apply", "err", err)
+		cm.archErr = err.Error()
+	case err == nil && cm.archErr != "":
+		slog.Info("configuration archive: revisions are written again")
+		cm.archErr = ""
 	}
 	return rev
 }
