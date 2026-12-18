@@ -715,6 +715,32 @@ func (s *cfgSession) negate(line string) {
 	if removed == 0 {
 		fmt.Fprintf(s.c.out, "%% Nothing to remove: \"%s\" is not configured here\n", text)
 	}
+	// As on IOS, removing a routing process takes the interfaces out of it. Left behind,
+	// their lines would configure the process again and "no router ospf 1" would do
+	// nothing without saying so.
+	if s.mode() == modeGlobal && removed > 0 {
+		var drop [][]string
+		switch {
+		case len(canon) >= 2 && canon[0] == "router" && canon[1] == "ospf":
+			drop = [][]string{{"ip", "ospf"}}
+		case len(canon) >= 3 && canon[0] == "ipv6" && canon[1] == "router" && canon[2] == "ospf":
+			drop = [][]string{{"ipv6", "ospf"}}
+		case len(canon) >= 2 && canon[0] == "router" && canon[1] == "isis":
+			drop = [][]string{{"ip", "router", "isis"}, {"ipv6", "router", "isis"}, {"isis"}}
+		}
+		for _, l := range *list {
+			if len(drop) == 0 || !strings.HasPrefix(l.text, "interface ") {
+				continue
+			}
+			before := len(l.children)
+			l.children = slices.DeleteFunc(l.children, func(c *cfgLine) bool {
+				return slices.ContainsFunc(drop, func(p []string) bool { return tokensHavePrefix(c.text, p) })
+			})
+			if len(l.children) != before {
+				fmt.Fprintf(s.c.out, "%% Interface %s removed from the routing process\n", strings.TrimPrefix(l.text, "interface "))
+			}
+		}
+	}
 }
 
 // startError is a configuration that passed validation but did not start; the daemon has
