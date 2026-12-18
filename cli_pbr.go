@@ -37,6 +37,9 @@ func (c *cliCtx) showPolicyRouting(v6 bool) error {
 	if st.Error != "" {
 		fmt.Fprintf(c.out, "%% %s\n", st.Error)
 	}
+	if st.Note != "" {
+		fmt.Fprintf(c.out, "Note: %s\n", st.Note)
+	}
 	for _, cl := range sortedPBRClauses(st.Clauses) {
 		if cl.Family != fam {
 			continue

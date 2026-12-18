@@ -184,7 +184,11 @@ clauses say where they go. The route-map takes effect when you apply it:
   router sends itself.
 
 Nothing is policy routed until a route-map is applied. Packets addressed to the router, and
-broadcast and multicast packets, are never policy routed.
+broadcast and multicast packets, are never policy routed. The router recognises its own
+addresses with nftables' `fib` expression. A kernel without it (`nft_fib`, missing in
+Docker Desktop's WSL2 kernel) gets a script that lists the addresses of the configuration
+instead: addresses learned by DHCP or SLAAC are then not excluded. `show ip policy` says
+`Note: the kernel has no nft fib expression ...` when that happens.
 
 The code is in [pbr.go](../pbr.go) (model, validation, compiler, runtime),
 [pbr_linux.go](../pbr_linux.go) (nft and ip), [ios_pbr.go](../ios_pbr.go) (grammar) and

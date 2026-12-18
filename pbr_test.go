@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -282,9 +283,16 @@ type fakePBR struct {
 	routes  map[pbrTableKey]pbrRoute
 	cleared []pbrTableKey
 	fail    error
+	noFib   bool
 }
 
-func (f *fakePBR) Load(s string) error       { f.script = s; return nil }
+func (f *fakePBR) Load(s string) error {
+	if f.noFib && strings.Contains(s, "fib ") {
+		return errors.New("Error: Could not process rule: No such file or directory\n fib daddr")
+	}
+	f.script = s
+	return nil
+}
 func (f *fakePBR) Rules() ([]pbrRule, error) { return slices.Clone(f.rules), nil }
 func (f *fakePBR) AddRule(r pbrRule) error   { f.rules = append(f.rules, r); return f.fail }
 func (f *fakePBR) DelRule(r pbrRule) error {
@@ -454,5 +462,53 @@ func TestRouteMapMatchInterface(t *testing.T) {
 	bgp := in + "router bgp 65000\n neighbor 192.0.2.9 remote-as 65001\n address-family ipv4 unicast\n  neighbor 192.0.2.9 route-map NAT out\n"
 	if _, err := parseIOS(bgp); err == nil || !strings.Contains(err.Error(), "not routes") {
 		t.Errorf("bgp: %v", err)
+	}
+}
+
+func TestBGPRouteMapReferencesChecked(t *testing.T) {
+	base := "router-id 1.1.1.1\nip access-list extended A\n permit ip any any\nroute-map P permit 10\n match ip address A\n" +
+		"router bgp 65000\n neighbor 192.0.2.9 remote-as 65001\n"
+	if _, err := parseIOS(base + " address-family ipv4 unicast\n  neighbor 192.0.2.9 default-originate route-map P\n"); err == nil || !strings.Contains(err.Error(), "not routes") {
+		t.Errorf("default-originate: %v", err)
+	}
+	// aggregate route-maps exist in the JSON model only
+	c, err := parseIOS(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]string{"NONE": "not defined", "P": "not routes"} {
+		c.BGP.Aggregates = []AggregateConfig{{Prefix: "10.0.0.0/8", RouteMap: name}}
+		js, _ := json.Marshal(c)
+		if _, err := parseConfig(js); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("aggregate route-map %s: %v", name, err)
+		}
+	}
+}
+
+func TestPBRWithoutFib(t *testing.T) {
+	c, err := parseIOS(pbrIOS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prog, _ := compilePBR(c)
+	for _, want := range []string{"meta pkttype { broadcast, multicast } return", "ip daddr { 10.1.0.1, 10.3.0.1, 192.0.2.2, 198.51.100.2 } return",
+		"ip6 daddr { 2001:db8:1::1, 2001:db8:2::2 } return"} {
+		if !strings.Contains(prog.ScriptNoFib, want) {
+			t.Errorf("no-fib script lacks %q:\n%s", want, prog.ScriptNoFib)
+		}
+	}
+	if strings.Contains(prog.ScriptNoFib, "fib ") {
+		t.Error("no-fib script uses fib")
+	}
+	be := &fakePBR{routes: map[pbrTableKey]pbrRoute{}, noFib: true}
+	m := newPBRManager(be, pbrEnv{})
+	if err := m.configure(nil, prog); err != nil {
+		t.Fatal(err)
+	}
+	if be.script != prog.ScriptNoFib || !strings.Contains(m.status().Note, "fib") {
+		t.Errorf("fallback not loaded: %q", m.status().Note)
+	}
+	if err := m.configure(nil, prog); err != nil {
+		t.Fatal(err)
 	}
 }

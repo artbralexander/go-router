@@ -362,10 +362,13 @@ type pbrBinding struct {
 
 // pbrProgram is everything policy routing derives from the configuration.
 type pbrProgram struct {
-	Script   string
-	Actions  []pbrAction
-	Bindings []pbrBinding
-	Priority int
+	Script string
+	// ScriptNoFib is Script for a kernel without nft_fib: the router's own
+	// addresses are those of the configuration
+	ScriptNoFib string
+	Actions     []pbrAction
+	Bindings    []pbrBinding
+	Priority    int
 }
 
 func (p *pbrProgram) marked() []pbrAction {
@@ -555,27 +558,64 @@ func compilePBR(c *Config) (*pbrProgram, error) {
 			pre = append(pre, fmt.Sprintf("    iifname %s meta nfproto %s jump p%d", nftQuote(bd.Interface), fam, bd.Policy))
 		}
 	}
-	// traffic to the router itself, broadcasts and multicast are never policy routed
-	if len(pre) > 0 {
-		w("  chain prerouting {")
-		w("    type filter hook prerouting priority mangle; policy accept;")
-		w("    fib daddr . iif type { local, broadcast, multicast } return")
-		for _, l := range pre {
-			w("%s", l)
+	// traffic to the router itself, broadcasts and multicast are never policy
+	// routed. The fib expression knows every local address; a kernel without
+	// nft_fib gets the addresses the configuration gives the interfaces.
+	var own4, own6 []string
+	for _, i := range c.Interfaces {
+		for _, a := range i.Addresses {
+			if p, err := netip.ParsePrefix(a); err == nil {
+				if p.Addr().Is4() {
+					own4 = append(own4, p.Addr().String())
+				} else {
+					own6 = append(own6, p.Addr().String())
+				}
+			}
 		}
-		w("  }")
 	}
-	if len(out) > 0 {
-		w("  chain output {")
-		w("    type route hook output priority mangle; policy accept;")
-		w("    fib daddr type { local, broadcast, multicast } return")
-		for _, l := range out {
-			w("%s", l)
+	slices.Sort(own4)
+	slices.Sort(own6)
+	own4, own6 = slices.Compact(own4), slices.Compact(own6)
+	head := b.String()
+	tail := func(fib bool) string {
+		var t strings.Builder
+		tw := func(format string, a ...any) { fmt.Fprintf(&t, format+"\n", a...) }
+		local := func(iif string) {
+			tw("    meta pkttype { broadcast, multicast } return")
+			if fib {
+				tw("    fib daddr%s type { local, broadcast, multicast } return", iif)
+				return
+			}
+			if len(own4) > 0 {
+				tw("    ip daddr { %s } return", strings.Join(own4, ", "))
+			}
+			if len(own6) > 0 {
+				tw("    ip6 daddr { %s } return", strings.Join(own6, ", "))
+			}
 		}
-		w("  }")
+		if len(pre) > 0 {
+			tw("  chain prerouting {")
+			tw("    type filter hook prerouting priority mangle; policy accept;")
+			local(" . iif")
+			for _, l := range pre {
+				tw("%s", l)
+			}
+			tw("  }")
+		}
+		if len(out) > 0 {
+			tw("  chain output {")
+			tw("    type route hook output priority mangle; policy accept;")
+			local("")
+			for _, l := range out {
+				tw("%s", l)
+			}
+			tw("  }")
+		}
+		tw("}")
+		return t.String()
 	}
-	w("}")
-	prog.Script = b.String()
+	prog.Script = head + tail(true)
+	prog.ScriptNoFib = head + tail(false)
 	return prog, nil
 }
 
@@ -756,6 +796,7 @@ type pbrManager struct {
 	env       pbrEnv
 	prog      *pbrProgram
 	loaded    string
+	noFib     string // why the script without the fib expression is loaded
 	routes    map[pbrTableKey]pbrRoute
 	resolved  []pbrResolved
 	err       error
@@ -781,9 +822,14 @@ func (p *pbrManager) configure(ctx context.Context, prog *pbrProgram) error {
 	p.subs = nil
 	p.prog = prog
 	var err error
-	if prog.Script != p.loaded {
+	if prog.Script != p.loaded && (prog.ScriptNoFib == "" || prog.ScriptNoFib != p.loaded) {
 		if err = p.be.Load(prog.Script); err == nil {
-			p.loaded = prog.Script
+			p.loaded, p.noFib = prog.Script, ""
+		} else if prog.ScriptNoFib != "" && strings.Contains(err.Error(), "fib") {
+			if err2 := p.be.Load(prog.ScriptNoFib); err2 == nil {
+				p.log.Warn("policy routing without the nft fib expression: the router's own addresses are those configured", "err", err)
+				p.loaded, p.noFib, err = prog.ScriptNoFib, "the kernel has no nft fib expression: the router's own addresses are those configured", nil
+			}
 		}
 	}
 	if p.subscribe != nil {
@@ -950,6 +996,7 @@ type PBRStatus struct {
 	Clauses      []PBRClauseStatus  `json:"clauses"`
 	RulePriority int                `json:"rule_priority,omitempty"`
 	Error        string             `json:"error,omitempty"`
+	Note         string             `json:"note,omitempty"`
 }
 
 type PBRBindingStatus struct {
@@ -996,6 +1043,7 @@ func (p *pbrManager) status() PBRStatus {
 	if p.err != nil {
 		out.Error = p.err.Error()
 	}
+	out.Note = p.noFib
 	for _, b := range p.prog.Bindings {
 		out.Bindings = append(out.Bindings, PBRBindingStatus{Interface: b.Interface, VRF: b.VRF, Family: pbrFamily(b.V6), RouteMap: b.RouteMap})
 	}

@@ -831,6 +831,17 @@ func (c *Config) validatePolicy() error {
 			return err
 		}
 	}
+	// routing: route-maps that were not checked at all (existence, packet-only clauses)
+	for _, ag := range c.BGP.Aggregates {
+		if err := rm("aggregate-address "+ag.Prefix, ag.RouteMap); err != nil {
+			return err
+		}
+	}
+	for _, n := range c.BGP.Neighbors {
+		if err := rm("neighbor "+n.Address+" default-originate", c.BGP.effective(n).DefaultOriginateMap); err != nil {
+			return err
+		}
+	}
 	for proto, name := range c.BGP.RedistRouteMap {
 		if !contains(c.BGP.Redistribute, proto) {
 			return fmt.Errorf("redistribute %s route-map: protocol is not redistributed", proto)
