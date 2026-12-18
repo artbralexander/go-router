@@ -53,6 +53,7 @@ type Config struct {
 	Policy       *PolicyConfig   `json:"policy,omitempty"`
 	VRFs         []VRFConfig     `json:"vrfs,omitempty"`
 	WGMesh       *WGMeshConfig   `json:"wireguard_mesh,omitempty"`
+	DDNS         *DDNSConfig     `json:"ddns,omitempty"`          // DNS area: dynamic DNS client (dns_ddns.go)
 	ObjectGroups []ObjectGroup   `json:"object_groups,omitempty"` // firewall: object groups (objgroup.go)
 	IPSLA        []IPSLAConfig   `json:"ip_sla,omitempty"`        // routing: "ip sla" probes (track.go)
 	Tracks       []TrackConfig   `json:"tracks,omitempty"`        // routing: "track" objects (track.go)
@@ -676,6 +677,9 @@ func (c *Config) validateServices() error {
 		if err := d.validate(); err != nil {
 			return fmt.Errorf("dns: %w", err)
 		}
+	}
+	if err := validateDNS(c); err != nil {
+		return err
 	}
 	if w := c.Web; w != nil {
 		if w.Listen == "" {

@@ -175,23 +175,30 @@ Ethernet and VLAN clients without PPPoE.
 
 ## DNS forwarder ([dns.go](../dns.go))
 
-- `ip dns server` answers on the DHCP interfaces and on 127.0.0.1, unless
-  `ip dns listen` says otherwise.
-- **Local names:** names of DHCP clients and `ip host` entries are answered under the
-  local domain (`ip domain name`, default `lan`), with their reverse PTR records.
-- **Everything else** is forwarded to `ip name-server` upstreams, or to the servers
-  learned on the WAN, over UDP and TCP.
-- Answers are cached for their TTL (`ip dns cache-size`, default 2000 entries).
+[dns.md](dns.md) describes the forwarder in full. In short:
+
+- `ip dns server` answers on 127.0.0.1, ::1 and the addresses of the interfaces that run
+  DHCP, DHCPv6 or router advertisements, unless `ip dns listen` says otherwise. Only
+  clients on LAN subnets (or those an `ip dns server access-group` permits) get answers;
+  the WAN is refused.
+- **Local names:** names of DHCP clients and `ip host` entries (A, AAAA, CNAME, MX, SRV,
+  TXT, NS, PTR, wildcards) are answered under the local domain (`ip domain name`,
+  default `lan`), with their reverse PTR records, plus hosts files.
+- **Everything else** is forwarded to `ip name-server` upstreams (per VRF too, or over
+  DoT/DoH from a view), or to the servers learned on the WAN, over UDP and TCP, with
+  failover and health tracking.
+- Answers are cached for their TTL (`ip dns cache-size`, default 2000 entries), negative
+  answers per RFC 2308.
 - **Spoofing:** each upstream query has a random transaction ID of its own and leaves
   from a random port; the client's ID is put back in the answer. An answer is taken
-  only from the server asked, with that ID and the same question. The client's ID is
-  not used upstream because clients often pick predictable ones, and a forged answer
-  would reach every client through the cache.
+  only from the server asked, with that ID and the same question.
 - **Load:** at most 256 UDP queries per listening address wait for upstreams at once,
   and 64 TCP connections. When all are taken (upstreams slow or down, or a flood), the
   forwarder keeps reading: local names and cached answers are still served, and
   anything that needs an upstream gets SERVFAIL at once, so clients try their other
   server. `show dns` counts these under `busy`.
+- Dynamic DNS (`ip ddns update method`) publishes the WAN address: see
+  [dns.md](dns.md#dynamic-dns).
 
 ## Firewall and NAT ([firewall.go](../firewall.go), [nat.go](../nat.go))
 
@@ -330,7 +337,9 @@ ICMP, ICMPv6, loopback and replies are always accepted.
 | GRE tunnel | IP protocol 47 from the tunnel destination |
 | WireGuard mesh | its UDP listen ports, and BGP from inside the tunnels |
 
-SSH, the web UI, the API and DNS are not opened automatically. LAN interfaces are trusted;
+The DNS forwarder's port 53 is opened on the interfaces it listens on (never the WAN unless
+named in `ip dns listen interface`). SSH, the web UI and the API are not opened
+automatically. LAN interfaces are trusted;
 to reach them from anywhere else, add a rule, for example
 `rule input accept src 192.0.2.0/24 proto tcp dport 22`. For VXLAN across the WAN, add
 `rule input accept in eth0 proto udp dport 4789`.

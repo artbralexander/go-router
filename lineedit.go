@@ -168,6 +168,10 @@ func (e *lineEditor) key(r rune) (done bool, line string, err error) {
 	case '?':
 		e.showHelp()
 		return
+	case 22: // Ctrl-V: the next character is taken literally, as on IOS ('?' in a URL)
+		if r2, _, err := e.in.ReadRune(); err == nil && r2 >= 32 {
+			e.insert(r2)
+		}
 	case 27:
 		e.escape()
 	default:

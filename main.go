@@ -53,7 +53,7 @@ type Router struct {
 	ra         *RADaemon
 	wan        *WAN
 	dns        *DNSServer
-	dnsAddr    []string
+	ddns       *DDNSClient // dynamic DNS client (dns_ddns.go)
 
 	super  *supervisor
 	rec    *reconciler
@@ -668,6 +668,11 @@ func (r *Router) apiHandler() http.Handler {
 		js(w, localMeshStatus(r.config(), keyStoreFor(r.cfgPath), time.Now(), meshInterfaceAddresses))
 	})
 	mux.HandleFunc("/api/nat64", func(w http.ResponseWriter, _ *http.Request) { js(w, nat64Status()) })
+	// DNS area (dns_unit.go)
+	mux.HandleFunc("/api/dns/cache", r.handleDNSCache)
+	mux.HandleFunc("/api/dns/cache/clear", r.handleDNSCacheClear)
+	mux.HandleFunc("/api/dns/hosts", r.handleDNSHosts)
+	mux.HandleFunc("/api/ddns", r.handleDDNS)
 	// NAT and connection tracking (nat_api.go)
 	mux.HandleFunc("/api/nat/translations", r.apiNATTranslations)
 	mux.HandleFunc("/api/nat/statistics", r.apiNATStatistics)
