@@ -2038,6 +2038,7 @@ func buildIOSGrammar() map[string]*cliNode {
 	addWGMeshGrammar(g)
 	addVPPGrammar(g)
 	addL2VPNGrammar(g)
+	addCfgMgmtGrammar(g) // configuration management (ios_cfgmgmt.go)
 	return g
 }
 
@@ -2402,6 +2403,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 	if c.CommitMode {
 		w(0, "service commit-mode")
 	}
+	renderCfgMgmt(w, c.ConfigMgmt) // configuration management (ios_cfgmgmt.go)
 	w(0, "router-id %s", c.RouterID)
 	if c.IPForwarding != nil {
 		homeDefault := c.WAN != nil || c.DHCP != nil || c.DHCP6 != nil || c.Firewall != nil
@@ -3364,21 +3366,6 @@ func configFromBytes(data []byte) (*Config, error) {
 		return parseConfig(data)
 	}
 	return parseIOS(string(data))
-}
-
-// redactIOS hides the web UI password in rendered configuration text. SSH users
-// ("username NAME ssh secret HASH") are left alone: they hold crypt(3) hashes, as on IOS,
-// and a client that edits and posts the text back must be able to return them unchanged.
-func redactIOS(text string) string {
-	var out []string
-	for _, l := range strings.Split(text, "\n") {
-		if f := strings.Fields(l); len(f) >= 4 && f[0] == "username" && f[2] == "secret" {
-			i := strings.Index(l, " secret ")
-			l = l[:i] + " secret " + redacted
-		}
-		out = append(out, l)
-	}
-	return strings.Join(out, "\n")
 }
 
 func staticRouteLine(sr StaticRoute, vrf string) string {

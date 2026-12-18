@@ -290,7 +290,8 @@ func TestCLIE2ESlowApplyIsNotUndone(t *testing.T) {
 	var slow atomic.Int32
 	slow.Store(1)
 	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		out, err := http.NewRequest(req.Method, target+req.URL.String(), req.Body)
+		// the request's context: a held configuration session ends when the CLI leaves
+		out, err := http.NewRequestWithContext(req.Context(), req.Method, target+req.URL.String(), req.Body)
 		if err != nil {
 			t.Error(err)
 			return

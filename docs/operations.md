@@ -59,7 +59,13 @@ bgprouter -config /etc/bgprouter/config.json [-debug]
 - **Saved configuration:** changes saved through the API, CLI or web UI are written back
   to the `-config` file, with the previous version kept as `.bak`, so that file must be
   writable. The Docker lab copies a read-only file to `/var/lib/bgprouter/config.json`
-  for this reason.
+  for this reason. Every write is atomic (temporary file, flush, rename, flush of the
+  directory).
+- **Configuration archive:** every change is kept as a revision in `archive/` next to the
+  configuration file (or `archive path`), at most 100 by default; see
+  [config-management.md](config-management.md). It needs a little disk: one file the size
+  of the configuration per revision. A confirmed change on trial leaves
+  `<config>.confirm-pending` until it is confirmed or rolled back.
 
 ### Failure handling
 
@@ -611,6 +617,14 @@ label, 4 for the control word and 14 for the inner Ethernet header.
 | A PPPoE session does not come up | `show pppoe` (worker state, kernel session), the log for the PPP negotiation, and that `/dev/ppp` exists (kernel PPP support). |
 | No DHCPv6 leases | `show ipv6 dhcp binding`; the LAN needs an `ipv6 dhcp pool` whose address range lies in the interface's on-link /64, and clients must ask for IA_NA (SLAAC-only hosts never appear). |
 | A saved configuration was rolled back | The log line after `configuration saved` gives the start error. The previous file is `<config>.bak`. |
+| `STARTUP CONFIGURATION FAILED TO LOAD: running the last known good configuration instead` (ERROR) | The startup file does not load; the log names the error and what runs instead. The broken file is kept as `<config>.failed`. Compare with `show archive config differences startup-config running-config` if it loads at all, then `write memory` to save what runs, or fix the file and `copy FILE startup-config`. |
+| `UNCONFIRMED CONFIGURATION ROLLED BACK BY RESTART` (ERROR) | The router restarted while a confirmed change was on trial: it runs the saved configuration. `show archive` has the details; apply the change again if it was wanted. |
+| `confirmed commit not confirmed in time: rolling back` (WARN) | Nobody ran `configure confirm` in time; the configuration from before the trial runs again (revision source `revert`). |
+| `% ... is on trial until ...` | Someone's confirmed change is waiting. `show configuration lock` names them; `configure confirm` keeps it, `configure revert now` rolls it back. `write memory` is refused until then. |
+| `% the configuration is locked by USER` | Another session holds the exclusive lock (`show configuration lock`). It ends with that session; `clear configuration lock` takes it away. |
+| `% Commit refused: the running configuration was changed by another session` | Someone else committed first. The CLI enters your lines again on top: check `show configuration` and `commit` again. |
+| `% ... the secret is hidden (********)` | A configuration with a hidden secret was posted for a line the running configuration does not have (a new or renamed neighbor). Type the secret. |
+| `configuration archive: revision not written` (ERROR) | The archive directory is not writable or the disk is full. The change was made; only its record is missing. Free space or fix `archive path`. |
 | `% Configuration rejected:` after a pause | The change was valid but could not start (for example a missing device or helper). The router went back to the configuration it ran before; the log line `unsaved configuration failed` has the reason. |
 | A new VM has no address and SSH cannot reach it | Expected. Configure one from the console: `ip address ...` or `ip address dhcp` on the uplink ([vm.md](vm.md)). |
 | `% Invalid interface` in configuration mode | The name is mistyped, or the link does not exist: check `show interfaces`. See [valid names](configuration.md#valid-interface-names-in-configuration-mode). |

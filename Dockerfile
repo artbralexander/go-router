@@ -6,6 +6,7 @@ COPY *.go ./
 COPY webui ./webui
 COPY lab ./lab
 COPY vm/config.json ./vm/config.json
+COPY testdata ./testdata
 RUN go vet ./... && CGO_ENABLED=0 go test ./... && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /bgprouter .
 
 # ---- runtime ----

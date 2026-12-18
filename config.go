@@ -53,6 +53,7 @@ type Config struct {
 	Policy       *PolicyConfig   `json:"policy,omitempty"`
 	VRFs         []VRFConfig     `json:"vrfs,omitempty"`
 	WGMesh       *WGMeshConfig   `json:"wireguard_mesh,omitempty"`
+	ConfigMgmt   *CfgMgmtConfig  `json:"config_management,omitempty"` // configuration management (cfgmgmt.go)
 
 	routerID netip.Addr
 	policy   *routePolicy
@@ -421,6 +422,9 @@ func parseConfig(data []byte) (*Config, error) {
 		return nil, err
 	}
 	if err := c.validateVPP(); err != nil {
+		return nil, err
+	}
+	if err := c.ConfigMgmt.validate(); err != nil { // configuration management (cfgmgmt.go)
 		return nil, err
 	}
 	if m := c.MPLS; m != nil {
