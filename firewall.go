@@ -43,6 +43,33 @@ type FirewallConfig struct {
 	LAN      []string `json:"lan"`
 	WAN      []string `json:"wan"`
 	MSSClamp bool     `json:"mss_clamp"` // clamp TCP MSS to the path MTU (PPPoE, tunnels)
+
+	// groups are the configuration's object groups (Config.ObjectGroups), bound by
+	// bindObjectGroups before the firewall is compiled
+	groups *ogSet
+}
+
+// objGroups returns the bound object groups; none (every reference fails) when
+// nothing was bound.
+func (f *FirewallConfig) objGroups() *ogSet {
+	if f.groups == nil {
+		s, _ := buildObjectGroups(nil)
+		return s
+	}
+	return f.groups
+}
+
+// bindObjectGroups resolves the configuration's object groups and hands them to
+// the firewall.
+func bindObjectGroups(c *Config) error {
+	s, err := c.objGroups()
+	if err != nil {
+		return err
+	}
+	if c.Firewall != nil {
+		c.Firewall.groups = s
+	}
+	return nil
 }
 
 func nftIfset(names []string) (string, error) {
@@ -239,6 +266,9 @@ func compileRouterFirewall(c *Config) (string, error) {
 }
 
 func compileRouterFirewallOpts(c *Config, opts fwCompileOpts) (string, *fwPolicy, error) {
+	if err := bindObjectGroups(c); err != nil {
+		return "", nil, err
+	}
 	n64, err := planNAT64(c)
 	if err != nil {
 		return "", nil, err
@@ -554,6 +584,9 @@ func viaVRF(rule string) string {
 func fwEmpty(f *FirewallConfig) bool {
 	v := reflect.ValueOf(*f)
 	for i := range v.NumField() {
+		if !v.Type().Field(i).IsExported() {
+			continue
+		}
 		switch x := v.Field(i); x.Kind() {
 		case reflect.Slice, reflect.Map:
 			if x.Len() > 0 {

@@ -361,6 +361,45 @@ interface.
 WireGuard needs one more thing: the destination must be in the peer's `allowed-ips`, or
 the tunnel drops the packet ([wireguard.md](wireguard.md#routes)).
 
+## Reachability tracking (IP SLA and track)
+
+`ip sla` operations probe a target; `track` objects turn a probe, an interface's line
+protocol, a route or a list of other objects into an up/down state that other features
+follow. Nothing runs until an operation is scheduled. The full description, defaults and
+troubleshooting are in [policy-routing.md](policy-routing.md).
+
+```
+ip sla 1
+ icmp-echo 192.0.2.1 source-interface eth0      ! or source-ip A.B.C.D, IPv6 too
+  frequency 10                                  ! seconds, default 60
+  timeout 1000                                  ! ms, default 5000
+  threshold 500                                 ! ms, default 5000
+  vrf red                                       ! probe from a VRF's table
+ip sla 2
+ tcp-connect 192.0.2.10 443
+ip sla 3
+ http get http://192.0.2.80/health
+ip sla schedule 1 life forever start-time now   ! life default 3600; start-time default pending
+ip sla schedule 2 life forever start-time after 00:00:30
+!
+track 1 ip sla 1 reachability                   ! or "state": only OK counts
+ delay down 10 up 5
+track 2 interface eth1 line-protocol
+track 3 ip route 10.0.0.0 255.0.0.0 reachability
+ ip vrf red
+track 4 ipv6 route 2001:db8::/32 reachability
+track 5 list boolean and                        ! or "or"
+ object 1
+ object 2 not
+```
+
+Remove with `no ip sla N`, `no ip sla schedule N`, `no track N`, and inside a track
+`no delay`, `no object N`, `no ip vrf`. JSON: `ip_sla` (`id`, `type` = `icmp-echo`,
+`tcp-connect` or `http-get`, `target`, `port`, `source_ip`, `source_interface`, `vrf`,
+`frequency`, `timeout`, `threshold`, `schedule` with `life`, `start`, `start_after`) and
+`tracks` (`id`, `type` = `ip-sla`, `interface`, `ip-route` or `list`, `ip_sla`, `sla_mode`,
+`interface`, `route`, `vrf`, `list_op`, `objects`, `delay_up`, `delay_down`).
+
 ## Administrative distances
 
 The RIB of each VRF selects one route per prefix by distance. The lowest distance wins.
@@ -1476,6 +1515,39 @@ ICMP type names in IPv4 lists: `echo-reply`, `unreachable`, `source-quench`, `re
 acceleration backends.
 
 [home-router.md](home-router.md) explains what each service does.
+
+### Object groups
+
+Named groups of addresses, services, MAC addresses or interfaces, used by access lists
+(`permit object-group SVC object-group SRC object-group DST`) and by NAT and policy
+routing. [firewall.md](firewall.md#object-groups) describes them.
+
+```
+object-group network SERVERS          ! IOS XE; IPv6 members allowed
+ description web servers
+ host 192.0.2.10
+ 192.0.2.64 255.255.255.192           ! or 192.0.2.64/26
+ range 192.0.2.200 192.0.2.203
+ 2001:db8:1::/64
+ group-object MORE-SERVERS            ! nest a group of the same type
+object-group service WEB
+ tcp eq 443
+ tcp-udp range 8000 8010
+ udp source range 1000 2000 eq 53
+ icmp echo
+ icmpv6 echo-request
+ esp
+object-group mac PRINTERS             ! extension
+ 0011.2233.4455
+object-group interface INSIDE         ! extension
+ interface eth1
+ip access-list extended WAN-IN
+ permit object-group WEB any object-group SERVERS
+```
+
+JSON: a top-level `object_groups` list of `{"name", "type", "description", "entries"}`, each
+entry one of `{"address"}`, `{"range": "A-B"}`, `{"group"}`,
+`{"protocol", "source_port", "port", "icmp_type"}`, `{"mac"}` or `{"interface"}`.
 
 ## VPP dataplane
 

@@ -108,6 +108,19 @@ from the `linux` shell:
 | `show ipv6 route dhcp` | Dhcp routes |
 | `show ipv6 ra` | Router advertisement status: interval, lifetime, prefixes, DNS servers and the PREF64 NAT64 prefix |
 
+## Tracking and policy routing
+
+See [policy-routing.md](policy-routing.md).
+
+| Command | Shows |
+|---|---|
+| `show ip sla statistics` | Every `ip sla` operation: latest round trip and return code, successes, failures, state, time to live |
+| `show ip sla statistics <1-2147483647>` | One operation |
+| `show ip sla summary` | One line per operation: type, target, VRF, RTT, return code, state |
+| `show track` | Every track object: what it watches, its state, changes and last change, delays and a pending delayed change, the operation's latest result, and the clients ("Tracked by") |
+| `show track <1-1000>` | One track object |
+| `show track brief` | One line per track object |
+
 ## BGP
 
 | Command | Shows |
@@ -360,6 +373,8 @@ any L2VPN configuration they print `% L2VPN is not configured`.
 | Command | Shows |
 |---|---|
 | `show firewall` | Firewall and NAT ruleset |
+| `show object-group` | Object groups as configured, with the member count after nested groups are expanded ([firewall.md](firewall.md#object-groups)); `GET /api/object-groups` |
+| `show object-group WORD` | One object group |
 | `show firewall acceleration` | Acceleration backends in use, kernel capabilities, per-interface flowtable and XDP state with the reason for each exclusion, access-list entries left to nftables ([firewall-acceleration.md](firewall-acceleration.md#watching-it-work)) |
 | `show firewall acceleration interfaces` | Only the per-interface table: flowtable member or excluded, XDP mode, inbound lists, reasons |
 | `show firewall acceleration statistics` | Per XDP interface: drops, passes, fallbacks to nftables by reason, packets and bytes per access-list entry; flowtable totals |
@@ -430,6 +445,8 @@ needs the header `X-Requested-With: bgprouter`.
 | `/api/ospf6` | OSPFv3 state |
 | `/api/isis` | IS-IS adjacencies, database, topology |
 | `/api/bfd` | BFD sessions and counters |
+| `/api/ip-sla` | `ip sla` operations: type, target, VRF, state (`pending`, `active`, `finished`), latest RTT, return code and error, successes, failures, `life_left` (-1 forever) |
+| `/api/track` | Track objects: configuration, `up`, `changes`, `last_change`, `pending` and `pending_at` for a change a delay holds back, the operation's latest result, `tracked_by` |
 | `/api/mpls` | LDP discovery, neighbors, bindings, the label forwarding table and `ttl_expired_replies` (404 without MPLS) |
 | `/api/mpls/forwarding` | The MPLS forwarding backend and fast path: interfaces, counters, map use, egress devices, exclusions, events; `?labels=1` adds per-label statistics (404 without MPLS) |
 | `/api/dataplane` | The VPP dataplane: process, ports and `fib` (the VPP FIB status); `?show=fib` the FIB status alone (after the queued writes are done); `?show=WORD` one of VPP's show commands as `{"command", "output"}` (404 without `dataplane vpp`, 503 while VPP is not running) |

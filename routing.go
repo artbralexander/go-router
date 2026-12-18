@@ -1,0 +1,103 @@
+package main
+
+import (
+	"maps"
+	"net/http"
+	"sync"
+	"sync/atomic"
+)
+
+// The routing area's glue to the Router: its runtime state, units, API and the
+// validation that spans sections (static routes naming tracks and VRFs).
+
+// routingRuntime is the routing area's state on the Router.
+type routingRuntime struct {
+	mu      sync.Mutex
+	tracker *Tracker
+	// ribs maps a VRF name to its RIB, for lookups across tables from goroutines that
+	// must not wait for a reconciliation (which holds stateMu while it runs).
+	ribs atomic.Pointer[map[string]*MainRIB]
+}
+
+// tracker returns the router's track engine, starting it the first time.
+func (r *Router) tracker() *Tracker {
+	r.rtg.mu.Lock()
+	defer r.rtg.mu.Unlock()
+	if r.rtg.tracker == nil {
+		r.rtg.tracker = newTracker(r.ctx, r.ribOf)
+	}
+	return r.rtg.tracker
+}
+
+// trackerIfRunning returns the engine without starting it.
+func (r *Router) trackerIfRunning() *Tracker {
+	r.rtg.mu.Lock()
+	defer r.rtg.mu.Unlock()
+	return r.rtg.tracker
+}
+
+// ribOf returns the RIB of a VRF ("" or "default": the global one), or nil.
+func (r *Router) ribOf(vrf string) *MainRIB {
+	if vrf == "" || vrf == "default" {
+		return r.mrib
+	}
+	if m := r.rtg.ribs.Load(); m != nil {
+		return (*m)[vrf]
+	}
+	return nil
+}
+
+// publishVRFRIB records (m != nil) or forgets a VRF's RIB for ribOf.
+func (r *Router) publishVRFRIB(name string, m *MainRIB) {
+	r.rtg.mu.Lock()
+	defer r.rtg.mu.Unlock()
+	next := map[string]*MainRIB{}
+	if cur := r.rtg.ribs.Load(); cur != nil {
+		next = maps.Clone(*cur)
+	}
+	if m == nil {
+		delete(next, name)
+	} else {
+		next[name] = m
+	}
+	r.rtg.ribs.Store(&next)
+}
+
+// trackUnit runs the "ip sla" operations and "track" objects. It changes in place:
+// an operation or object whose lines did not change keeps its state.
+func (r *Router) trackUnit() *unit {
+	return &unit{name: "track", class: classResource,
+		spec: func(c *Config) any {
+			if len(c.IPSLA) == 0 && len(c.Tracks) == 0 {
+				return nil
+			}
+			return struct {
+				S []IPSLAConfig
+				T []TrackConfig
+			}{c.IPSLA, c.Tracks}
+		},
+		start: func(c *Config) error {
+			r.tracker().Configure(c.IPSLA, c.Tracks)
+			r.onStop("track", func() { r.tracker().Configure(nil, nil) })
+			return nil
+		},
+		update: func(_, c *Config) error {
+			r.tracker().Configure(c.IPSLA, c.Tracks)
+			return nil
+		}}
+}
+
+// routingAPI registers the routing area's endpoints.
+func (r *Router) routingAPI(mux *http.ServeMux, js func(http.ResponseWriter, any)) {
+	mux.HandleFunc("/api/ip-sla", func(w http.ResponseWriter, _ *http.Request) {
+		js(w, r.trackerIfRunning().SLAStatus())
+	})
+	mux.HandleFunc("/api/track", func(w http.ResponseWriter, _ *http.Request) {
+		js(w, r.trackerIfRunning().TrackStatus())
+	})
+}
+
+// validateRouting checks what spans the routing area's sections.
+func validateRouting(c *Config) error {
+	return validateTracking(c)
+}
