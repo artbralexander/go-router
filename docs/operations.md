@@ -167,7 +167,22 @@ status, interfaces, the routing table, BGP neighbors, DHCP clients, WAN status, 
 routes and DNS. It can also edit the configuration as JSON: validate it, then save it.
 
 Security:
-- HTTP basic authentication is required unless the listener is on loopback.
+- **A password is required**, on every address. The configuration keeps it as a
+  SHA-512 crypt hash (`username admin secret $6$...`), as IOS keeps a `secret`: a
+  plaintext password is hashed when the configuration is read. A configuration from an
+  older version with a loopback web UI and no password still loads, but the web UI then
+  answers every request with `the web UI needs a password` until one is set.
+- **HTTPS:** `ip http secure-server` makes the listener serve HTTPS (TLS 1.2 or later).
+  The first start creates a self-signed certificate for the hostname, `localhost` and the
+  listen address, in `/var/lib/bgprouter/web.crt` and `web.key`, and keeps it; the log
+  line `web UI serves HTTPS` gives its SHA-256 fingerprint to compare with what the
+  browser shows. Replace the two files with a certificate from your own CA and restart
+  the web UI (`no ip http server`, then `ip http server` again); a file that does not
+  load is reported, never overwritten. Without HTTPS on a non-loopback address the log
+  warns that the password crosses the network readable (`web UI over plain HTTP`).
+- **Failed logins** are limited to five a minute per source address; after that the
+  address gets `429 Too Many Requests` for a minute, even with the right password, and
+  the log says `web UI: too many failed logins, source blocked for a minute`.
 - Requests that change state must carry `X-Requested-With: bgprouter`.
 - A strict Content-Security-Policy is set, and the page cannot be framed.
 - Passwords are redacted in every API response.
@@ -500,6 +515,9 @@ label, 4 for the control word and 14 for the inner Ethernet header.
 |---|---|
 | A route is in our BGP table but a neighbor never receives it; the log says `route not advertised: its path attributes do not fit in a BGP message` | Its attributes are longer than a 4096-byte UPDATE allows: usually a very long AS path (prepending gone wrong) or thousands of communities added by policy. `show bgp neighbors` counts such routes. Strip communities in the outbound route-map or fix the prepend. |
 | An iBGP session fails with `Bad BGP Identifier` | Both routers have the same router ID, which RFC 6286 allows only between different ASes. Give each its own `router-id`. |
+| The web UI answers `the web UI needs a password` | The configuration has `ip http server` but no `username NAME secret PASSWORD` (allowed on loopback in older versions). Add the user. |
+| The web UI answers `429 too many failed logins` | Five wrong passwords from that address within a minute. Wait a minute; if it was not you, the log names the address. |
+| The browser warns about the web UI's certificate | It is self-signed. Compare its SHA-256 fingerprint with the one in the log line `web UI serves HTTPS`, or install a certificate from your CA in `/var/lib/bgprouter/web.crt` and `web.key`. |
 | A BGP route is in `show bgp ipv4 unicast` without `*`, or `(inaccessible)` in its detail, and is not in `show ip route` | Its next hop is unreachable: `show ip route A.B.C.D` for the next hop must find a connected, static or IGP route (a BGP route does not count). For iBGP, set `next-hop-self` on the border router or put the border subnet in the IGP. The log has `next hop changed ... reachable=false` when a next hop is lost. |
 | A static route is configured but another protocol's route for the prefix is used | The static route's gateway is unreachable, so the route is passed over ([routing](routing.md#rib-and-fib)). `/api/rib` shows it with `"unresolved": true`. It takes over when the gateway's subnet is up. |
 | The log says `a route was removed from the kernel by something else; installed again` | Something other than the router deleted a route the router installed: a manual `ip route del` or `flush`, or another routing daemon or DHCP client writing the same table. The router puts the route back each time, so find and stop the other writer; two daemons that both insist will fight. |

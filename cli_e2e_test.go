@@ -106,7 +106,7 @@ func TestCLIE2EManySessionsKeepSecrets(t *testing.T) {
 	if cfg.SSH.Users[0].Secret != alex {
 		t.Errorf("alex's hash changed (hashed again?):\n%s\n%s", alex, cfg.SSH.Users[0].Secret)
 	}
-	if cfg.Web == nil || cfg.Web.Password != "websecret" || cfg.Web.Username != "admin" {
+	if cfg.Web == nil || !webPasswordMatches(cfg.Web.Password, "websecret") || cfg.Web.Username != "admin" {
 		t.Errorf("web login damaged: %+v", cfg.Web)
 	}
 	if len(cfg.SSH.Users[0].Keys) != 1 {

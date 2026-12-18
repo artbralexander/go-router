@@ -58,7 +58,7 @@ func TestIOSParseHomeRouter(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Hostname != "home-gw" || c.RouterID != "192.168.1.1" || c.Web.Listen != "192.168.1.1:80" || c.Web.Password != "correct horse" {
+	if c.Hostname != "home-gw" || c.RouterID != "192.168.1.1" || c.Web.Listen != "192.168.1.1:80" || !webPasswordMatches(c.Web.Password, "correct horse") {
 		t.Errorf("globals: %q %q %+v", c.Hostname, c.RouterID, c.Web)
 	}
 	if c.DNS == nil || c.DNS.Domain != "home" || !reflect.DeepEqual(c.DNS.Upstreams, []string{"1.1.1.1", "2606:4700:4700::1111"}) ||

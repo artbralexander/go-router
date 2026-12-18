@@ -997,9 +997,13 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 // startWeb serves the web UI. The listener is retried: its address may appear later.
 func (r *Router) startWeb(c *Config) error {
 	web := &http.Server{Addr: c.Web.Listen, Handler: r.webHandler(c.Web), ReadHeaderTimeout: 10 * time.Second}
-	first, err := net.Listen("tcp", web.Addr)
+	first, err := webListen(c)
 	if err != nil && (r.live || r.super.strict) {
 		return fmt.Errorf("http %s: %w", web.Addr, err)
+	}
+	if host, _, _ := net.SplitHostPort(web.Addr); !c.Web.TLS && !isLoopbackHost(host) {
+		slog.Warn("web UI over plain HTTP: its password crosses the network unencrypted; use \"ip http secure-server\"",
+			"listen", web.Addr)
 	}
 	r.onStop("web", func() {
 		// the request that changes the web UI may have come through it: let it finish
@@ -1020,7 +1024,7 @@ func (r *Router) startWeb(c *Config) error {
 		ln = nil
 		if l == nil {
 			var err error
-			if l, err = net.Listen("tcp", web.Addr); err != nil {
+			if l, err = webListen(c); err != nil {
 				return fmt.Errorf("http %s: %w", web.Addr, err)
 			}
 			current = l

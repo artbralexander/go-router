@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"os"
 	"slices"
+	"strings"
 )
 
 // Config is the top-level router configuration (JSON).
@@ -387,7 +388,8 @@ func (ic InterfaceConf) vlan() int {
 type WebConfig struct {
 	Listen   string `json:"listen"`
 	Username string `json:"username"`
-	Password string `json:"password"`
+	Password string `json:"password"`      // a $6$ hash once parsed
+	TLS      bool   `json:"tls,omitempty"` // HTTPS ("ip http secure-server")
 }
 
 func loadConfig(path string) (*Config, error) {
@@ -662,12 +664,28 @@ func (c *Config) validateServices() error {
 		}
 	}
 	if w := c.Web; w != nil {
+		if w.Listen == "" {
+			return fmt.Errorf("web: no listen address (ip http server ADDR:PORT)")
+		}
 		host, _, err := net.SplitHostPort(w.Listen)
 		if err != nil {
 			return fmt.Errorf("web.listen: %w", err)
 		}
+		// Off loopback a password is required. On loopback one is too, but a
+		// configuration without it from older versions still loads: the web UI then
+		// refuses every request (webAuth) instead of the router refusing to start.
 		if a, err := netip.ParseAddr(host); (err != nil || !a.IsLoopback()) && w.Password == "" {
 			return fmt.Errorf("web: a password is required when listening on %s", w.Listen)
+		}
+		if strings.ContainsAny(w.Password, "\r\n") {
+			return fmt.Errorf("web: the password must be one line")
+		}
+		if w.Password != "" && w.Password != redacted && !strings.HasPrefix(w.Password, "$6$") {
+			h, err := hashSecret(w.Password)
+			if err != nil {
+				return err
+			}
+			w.Password = h // stored and shown as a hash, as IOS does with "secret"
 		}
 		if w.Username == "" {
 			w.Username = "admin"

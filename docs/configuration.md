@@ -56,7 +56,8 @@ no fib-install                    ! compute routes, do not program the kernel
 api socket PATH                   ! Unix socket of the local API (default /run/bgprouter/api.sock)
 api listen ADDR:PORT              ! obsolete: accepted and ignored, the API has no TCP listener
 ip http server ADDR:PORT          ! web UI
-username NAME secret PASSWORD     ! web UI basic auth (required unless it listens on loopback)
+ip http secure-server             ! serve it over HTTPS (self-signed certificate, kept)
+username NAME secret PASSWORD     ! web UI login, required; stored as a $6$ hash
 ```
 
 ## Interfaces

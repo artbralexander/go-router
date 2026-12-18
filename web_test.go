@@ -125,7 +125,7 @@ func TestWebConfigRedactionAndSave(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if saved.Web.Password != "s3cret" || saved.StaticRoutes[0].Prefix != "10.8.0.0/16" {
+	if !webPasswordMatches(saved.Web.Password, "s3cret") || saved.StaticRoutes[0].Prefix != "10.8.0.0/16" {
 		t.Fatalf("saved config %+v %+v", saved.Web, saved.StaticRoutes)
 	}
 	if b, _ := os.ReadFile(path + ".bak"); string(b) != webTestConfig {
@@ -210,7 +210,7 @@ func TestWebConfigRoundTripKeepsSSHUsers(t *testing.T) {
 			t.Fatalf("round %d: posting the shown configuration back failed: %d %s", round, code, body)
 		}
 		cfg := r.config()
-		if cfg.Web == nil || cfg.Web.Password != "s3cret" {
+		if cfg.Web == nil || !webPasswordMatches(cfg.Web.Password, "s3cret") {
 			t.Fatalf("round %d: web password changed: %+v", round, cfg.Web)
 		}
 		if cfg.SSH == nil || len(cfg.SSH.Users) != 1 || !strings.HasPrefix(cfg.SSH.Users[0].Secret, "$6$") || len(cfg.SSH.Users[0].Keys) != 1 {
