@@ -26,6 +26,20 @@ Each `vrf definition NAME` gets:
   VRF when pppd creates them on each dial. The device is internal: the CLI and web UI
   neither list it nor let you configure it. Addresses that belong to the VRF itself go on
   a [loopback interface](configuration.md#loopback-interfaces) in it.
+- **An unreachable default route in its table**, IPv4 and IPv6, with metric 4278198272
+  (`unreachable default metric 4278198272` in `ip route show vrf NAME`), as the kernel's
+  VRF documentation recommends. Without it, a lookup that finds nothing in the VRF's
+  table goes on to the next `ip rule` (the main table, after the l3mdev rule at 1000),
+  and hosts in the VRF reach global destinations. With it, a packet to a destination the
+  VRF has no route for is dropped and the sender gets ICMP unreachable. Any default
+  route the VRF's RIB installs (static, BGP, `nexthop-vrf default`, a leaked route) has a
+  lower metric and wins. The route has protocol `boot`, which the RIB never uses, so the
+  RIB neither replaces nor removes it; the router removes it when it removes the VRF
+  (unreachable routes have no device, so they would outlive the VRF device). To give a
+  VRF a way out to the internet, configure a default route in it, for example
+  `ip route vrf NAME 0.0.0.0 0.0.0.0 eth0 203.0.113.1 nexthop-vrf default`.
+  On `dataplane vpp`, a VRF is a FIB of its own whose default entry drops, so traffic
+  VPP forwards never leaves the VRF either; ports the kernel forwards use the kernel table.
 - **Its own RIB.** Its connected routes come only from the VRF's interfaces. The default
   RIB in turn ignores those interfaces.
 - **Its own BGP instance**, with the same AS and router ID as the default instance. It
@@ -200,6 +214,9 @@ The API exposes the same data: `GET /api/vrfs`, plus `?vrf=NAME` on `/api/rib`,
 - route exchange in both directions, IPv4 and IPv6;
 - kernel routes and router-MAC neighbor entries;
 - isolation from the default table;
+- the IPv4 and IPv6 unreachable defaults in the VRF table, lookups that stop in the VRF
+  (`ip route get ... vrf red` fails), and `host3` getting ICMP unreachable for an address
+  only the main table has;
 - ping and ping6 between `host3` and `host4`.
 
 **VRF `blue`** (MPLS VPN, against `frr-bgp`):

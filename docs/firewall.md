@@ -278,6 +278,18 @@ Rules:
     the class above the rate is dropped before the action; combine it with an action.
 - `zone-pair security NAME source Z|self destination Z|self` and its `service-policy
   type inspect POLICY`. A zone-pair with no policy drops everything between its zones.
+- **NAT outside to NAT inside: only what destination NAT translated.** IPv4 from an
+  interface that is a zone member and `ip nat outside` to one that is a zone member and
+  `ip nat inside` reaches the zone-pair's policy only if a port forward or a one-to-one
+  static translation (`ip nat inside source static`) translated it (`ct status dnat`);
+  everything else is dropped first (counter comment `nat outside to inside without
+  destination NAT`). The policy's access list names the inside (private) address, as on
+  IOS; without this rule an outside host that routes the private subnet to the router
+  would reach the server by its private address. Replies to connections opened from the
+  inside are accepted before the zones and are not affected. IPv6 is not translated and
+  is left to the policy. To publish hosts with routed (public) addresses, put them on an
+  interface without `ip nat inside`. `show firewall explain` shows the step: a packet to
+  a forward's inside address and port is taken as translated.
 - A class has one action. To change it in `configure terminal`, remove the old one first
   (`no inspect`, then `drop`); two actions are refused.
 - Order in each chain: inbound access lists, connection tracking, `firewall rule`
