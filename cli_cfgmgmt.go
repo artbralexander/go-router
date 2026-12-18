@@ -648,7 +648,11 @@ func (c *cliCtx) reportReplace(res replaceAnswer, list bool) {
 	if res.Trial != nil {
 		fmt.Fprintf(c.out, "It is rolled back at %s unless confirmed with \"configure confirm\".\n", res.Trial.Deadline.Local().Format(time.TimeOnly))
 	}
-	fmt.Fprintln(c.out, `Use "write memory" to keep it across restarts.`)
+	run, e1 := c.getText("/api/config/ios")
+	saved, e2 := c.getText("/api/config/startup")
+	if res.Trial != nil || e1 != nil || e2 != nil || configuredText(run) != configuredText(saved) {
+		fmt.Fprintln(c.out, `Use "write memory" to keep it across restarts.`)
+	}
 }
 
 type replaceOptions struct {

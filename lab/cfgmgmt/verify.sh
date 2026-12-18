@@ -14,6 +14,12 @@
 export MSYS_NO_PATHCONV=1
 dir=$(cd "$(dirname "$0")" && pwd)
 . "$dir/../scenarios/lib.sh"
+# as lib.sh's check, but a failure shows the end of what the command printed
+check() {
+  local n=$1 out; shift
+  if out=$("$@" 2>&1); then echo "  PASS  $n"; pass=$((pass+1))
+  else echo "  FAIL  $n"; echo "$out" | tail -5 | sed 's/^/        /'; fail=$((fail+1)); failed+=("$n"); fi
+}
 image=${QA_IMAGE:-bgplab-qa}
 docker build -q -t "$image" "$dir/../scenarios" >/dev/null || { echo "cannot build $image (is bgplab-gorouter built?)"; exit 2; }
 c=qa-cfgmgmt vol=qa-cfgmgmt-cfg
@@ -35,6 +41,9 @@ state() {
   d sh -c 'ip -4 addr show dev lan0 | grep inet; ip -4 route show; nft list ruleset 2>/dev/null' |
     sed -E 's/ (packets|bytes) [0-9]+//g; s/ # handle [0-9]+//; s/ expires [0-9]+sec//' | sort
 }
+# ok CMD...: CMD succeeds and prints no "%" error line (shown on failure)
+ok() { local out; out=$("$@" 2>&1); local rc=$?; echo "$out"; [ $rc = 0 ] && ! echo "$out" | grep '^%' | grep -vq 'write memory'; }
+rev() { d sh -c "bgprouter api /api/config/archive | jq '[.revisions[] | select($1)] | last | .id'"; }
 same() { [ "$1" = "$2" ] || { diff <(echo "$1") <(echo "$2") | head -20 >&2; return 1; }; }
 docker volume rm -f $vol >/dev/null 2>&1
 trap 'docker rm -f $c >/dev/null 2>&1; docker volume rm -f $vol >/dev/null 2>&1' EXIT
@@ -73,7 +82,7 @@ d ip netns exec mgmt curl -s -m5 -u admin:labpass -H 'X-Requested-With: bgproute
 check "configure confirm from the console" sh -c "docker exec $c bgprouter cli -c 'configure confirm' | grep -q confirmed"
 sleep 35
 refuse "still locked out after the deadline: it was confirmed" reachable
-check "rollback configuration last 1" sh -c "docker exec $c bgprouter cli -c 'rollback configuration last 1' 2>&1 | ! grep -q '%'"
+check "rollback configuration last 1" ok cli -c "rollback configuration last 1"
 wait_for 10 "the web UI answers after the rollback" reachable
 
 section "a restart during a trial starts the saved configuration"
@@ -83,7 +92,7 @@ check "the trial runs" sh -c "docker exec $c bgprouter cli -c 'show running-conf
 check "a marker records it" docker exec $c test -f $conf.confirm-pending
 check "the router restarts" up
 check "the saved configuration runs, not the trial" sh -c "docker exec $c bgprouter cli -c 'show running-config' | grep -q '^hostname cm$'"
-check "show archive says the trial was rolled back by the restart" sh -c "docker exec $c bgprouter cli -c 'show archive' | grep -qi unconfirmed"
+check "show archive says the trial was rolled back by the restart" sh -c "docker exec $c bgprouter cli -c 'show archive' | grep -q 'not confirmed before the router restarted'"
 check "/api/system says so" sh -c "docker exec $c bgprouter api /api/system | grep -q unconfirmed"
 check "the log says so" sh -c "docker logs $c 2>&1 | grep -q 'UNCONFIRMED CONFIGURATION ROLLED BACK BY RESTART'"
 check "the archive survived the restart" sh -c "docker exec $c bgprouter cli -c 'show archive' | grep -q lockout"
@@ -95,7 +104,7 @@ check "another CLI session is refused" sh -c "docker exec $c bgprouter cli -c 'c
 refuse "the web UI is refused" sh -c "docker exec $c ip netns exec mgmt curl -sf -m3 -u admin:labpass -H 'X-Requested-With: bgprouter' --data-binary @/tmp/run.conf 'http://10.88.0.1:8080/api/config?save=0'"
 refuse "nothing changed" sh -c "docker exec $c bgprouter cli -c 'show running-config' | grep -q 'hostname other'"
 check "clear configuration lock" sh -c "docker exec $c bgprouter cli -c 'clear configuration lock' | grep -q released"
-check "another session can change it now" sh -c "docker exec $c bgprouter cli -c 'configure terminal' -c 'hostname other' -c end 2>&1 | ! grep -qi locked"
+check "another session can change it now" ok cli -c "configure terminal" -c "hostname other" -c end
 wait_for 30 "the holder is told when it types its next line" sh -c "docker exec $c cat /tmp/holder.out | grep -q 'lock of this session was cleared'"
 cli -c "configure terminal" -c "hostname cm" -c end >/dev/null 2>&1
 
@@ -106,9 +115,9 @@ cli -c "configure terminal" -c "interface lan0" -c "ip address 10.88.7.1 255.255
   -c "firewall" -c "rule input drop src 198.51.100.0/24" -c "end" >/dev/null 2>&1
 changed=$(state)
 refuse "the changes reached the kernel" same "$base" "$changed"
-check "configure replace startup-config force" sh -c "docker exec $c bgprouter cli -c 'configure replace startup-config force' 2>&1 | ! grep -q '%'"
+check "configure replace startup-config force" ok cli -c "configure replace startup-config force"
 check "the kernel is as before the changes" same "$base" "$(state)"
-check "rollback configuration to the changed revision" sh -c "docker exec $c bgprouter cli -c \"rollback configuration to \$(docker exec $c bgprouter api /api/config/archive | jq '[.revisions[] | select(.source==\"cli\")] | last | .id')\" 2>&1 | ! grep -q '%'"
+check "rollback configuration to the changed revision" ok cli -c "rollback configuration to $(rev '.source=="cli"')"
 check "the kernel is as after the changes" same "$changed" "$(state)"
 check "write memory" sh -c "docker exec $c bgprouter cli -c 'write memory' | grep -q OK"
 check "the router restarts" up
@@ -134,6 +143,7 @@ check "the running configuration is unchanged" reachable
 check "the router restarts" up
 check "it runs the factory default" sh -c "docker exec $c bgprouter cli -c 'show running-config' | grep -q '^hostname bgprouter'"
 check "the erased configuration is in the archive" sh -c "docker exec $c bgprouter cli -c 'show archive' | grep -q erase"
-check "configure replace from the archive restores it" sh -c "docker exec $c bgprouter cli -c \"configure replace \$(docker exec $c bgprouter api /api/config/archive | jq '[.revisions[] | select(.saved and .source==\"write-memory\")] | last | .id') force\" 2>&1 | ! grep -q '%'"
+erased=$(rev '.source=="erase"')
+check "configure replace from the archive restores it" ok cli -c "configure replace $(rev ".saved and .id < $erased") force"
 wait_for 10 "the web UI answers again" reachable
 summary

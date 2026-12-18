@@ -96,7 +96,7 @@ else
   skip "commit confirmed: lock-out change (input-policy drop) rolls back" "a management path outside the API socket to lose"
 fi
 feature "configure replace with the saved configuration" "configure replace (vp-config)" \
-  sh -c "docker exec $c bgprouter cli -c 'configure replace nvram:startup-config force' 2>&1 | ! grep -qiE 'invalid|unknown|%'"
+  sh -c "! docker exec $c bgprouter cli -c 'configure replace nvram:startup-config force' 2>&1 | grep -qiE 'invalid|unknown|%'"
 
 section "startup recovery"
 d sh -c 'printf "interface lan0\n ip address 10.77.1.1 255.255.255.0\nthis is not a command\n" > /var/lib/bgprouter/router.conf'
