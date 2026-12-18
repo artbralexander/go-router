@@ -267,6 +267,15 @@ show reload
 
 JSON: `GET /api/system/resources[?top=N]`.
 
+## Lab check
+
+`lab/system.sh` runs two routers in one privileged container (see the comment at its top
+for the command) and checks on a real kernel: host name and time zone files, NTP client
+against the second router's NTP server, syslog over UDP in RFC 5424, persistent logging,
+the access-class rules in nftables (a denied source is dropped, loopback still works),
+read-only privilege in the web API, the refused `reload in` in a container, and that
+removing the commands restores the files and removes the nft table.
+
 ## Shutdown and reboot
 
 `reload` (and a scheduled reload) run the system's `reboot`, so OpenRC stops the router
