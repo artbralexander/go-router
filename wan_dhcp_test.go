@@ -2,8 +2,11 @@ package main
 
 import (
 	"context"
+	"encoding/binary"
+	"errors"
 	"net"
 	"net/netip"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -139,5 +142,29 @@ func TestWANPDStopRemovesLANAddresses(t *testing.T) {
 		if !running && (last.del || len(withdrawn) != 0) {
 			t.Errorf("shutdown removed the LAN address: %+v", *ops)
 		}
+	}
+}
+
+// A Renew answered with NoBinding (the server lost the delegation) is told apart from
+// other failures, so the client solicits again instead of renewing until expiry; an
+// IA_PD with the old prefix at lifetime 0 and a new one selects the new one.
+func TestPDNoBindingAndRenumber(t *testing.T) {
+	ia := make([]byte, 12)
+	binary.BigEndian.PutUint32(ia, 1)
+	nb := appendDH6Opts(slices.Clone(ia), []dh6Opt{{o6Status, append(dh6Status(3), "gone"...)}})
+	if _, err := parseIAPD(nb); !errors.Is(err, errDH6NoBinding) {
+		t.Fatalf("NoBinding: %v", err)
+	}
+	pfx := func(p string, pref, valid uint32) []byte {
+		b := binary.BigEndian.AppendUint32(nil, pref)
+		b = binary.BigEndian.AppendUint32(b, valid)
+		pp := netip.MustParsePrefix(p)
+		b = append(b, byte(pp.Bits()))
+		return append(b, pp.Addr().AsSlice()...)
+	}
+	both := appendDH6Opts(slices.Clone(ia), []dh6Opt{{o6IAPrefix, pfx("2001:db8:1::/56", 0, 0)}, {o6IAPrefix, pfx("2001:db8:2::/56", 1800, 3600)}})
+	got, err := parseIAPD(both)
+	if err != nil || got.Prefix != netip.MustParsePrefix("2001:db8:2::/56") {
+		t.Fatalf("%+v %v", got, err)
 	}
 }

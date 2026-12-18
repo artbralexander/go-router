@@ -731,6 +731,8 @@ func encodeIAPD(iaid uint32, hint *iaPD, hintLen int) []byte {
 }
 
 // parseIAPD returns the first usable delegated prefix, or the server's status error.
+var errDH6NoBinding = errors.New("server has no binding for the IA (NoBinding)")
+
 func parseIAPD(data []byte) (_ *iaPD, err error) {
 	defer recoverInput("dhcpv6 prefix delegation", &err)
 	if len(data) < 12 {
@@ -746,6 +748,9 @@ func parseIAPD(data []byte) (_ *iaPD, err error) {
 	for _, o := range opts {
 		switch o.Code {
 		case o6Status:
+			if len(o.Data) >= 2 && binary.BigEndian.Uint16(o.Data) == 3 {
+				return nil, errDH6NoBinding
+			}
 			if len(o.Data) >= 2 && binary.BigEndian.Uint16(o.Data) != 0 {
 				return nil, fmt.Errorf("server status %d: %s", binary.BigEndian.Uint16(o.Data), o.Data[2:])
 			}
@@ -978,6 +983,7 @@ func (w *WAN) runPDOn(ctx context.Context, zone string) {
 	}
 	c := &dhcp6Client{conn: conn, ifname: zone, duid: duidLL(mac), iaid: 1, rejectDNS: w.cfg.rejectDNS, hint: w.cfg.PDLength}
 	backoff := time.Second
+	var last *iaPD // the delegation before a new Solicit
 	for ctx.Err() == nil {
 		w.setPD("soliciting", nil, nil)
 		ia, server, dns, err := c.obtain(ctx)
@@ -993,7 +999,11 @@ func (w *WAN) runPDOn(ctx context.Context, zone string) {
 			continue
 		}
 		backoff = time.Second
+		if last != nil && last.Prefix != ia.Prefix {
+			w.applyPD(last, true) // renumbered: deprecate the old prefix on the LANs
+		}
 		w.bindPD(ia, dns)
+		last = ia
 		w.maintainPD(ctx, c, ia, server)
 	}
 }
@@ -1062,7 +1072,14 @@ func (w *WAN) maintainPD(ctx context.Context, c *dhcp6Client, ia *iaPD, server [
 		}
 		rep, err := c.exchange(ctx, c.msg(typ, srv, ia), 2*time.Second, dh6Reply)
 		if err == nil {
-			if nia, err := parseIAPD(rep.get(o6IAPD)); err == nil {
+			nia, err := parseIAPD(rep.get(o6IAPD))
+			if errors.Is(err, errDH6NoBinding) {
+				// the server forgot the delegation (RFC 8415 18.2.10.1): ask again; the
+				// caller withdraws this prefix if the new one differs
+				w.log.Warn("delegated prefix unknown to the server; soliciting again", "prefix", ia.Prefix)
+				return
+			}
+			if err == nil {
 				if nia.Prefix != ia.Prefix {
 					w.applyPD(ia, true)
 				}
