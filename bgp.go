@@ -379,6 +379,7 @@ func (b *BGP) redistLoop(ctx context.Context) {
 		protos := b.cfg.Redistribute
 		b.mu.Unlock()
 		set := b.mrib.RedistSet("bgp", protos)
+		addLeakedBGP(b.mrib, set) // protocols area (vrfleak_bgp.go)
 		b.mu.Lock()
 		for p := range b.redist {
 			if _, ok := set[p]; !ok {
@@ -394,7 +395,7 @@ func (b *BGP) redistLoop(ctx context.Context) {
 			}
 			b.redist[p] = r
 			if !b.networks[p] {
-				b.originate(prefixNLRI(p), &pathAttrs{Origin: originIncomplete, MED: r.Metric, HasMED: true}, b.cfg.RedistRouteMap[r.Proto])
+				b.originateRedist(r)
 			}
 		}
 		b.mu.Unlock()
@@ -1311,7 +1312,7 @@ func (b *BGP) ApplyPolicy(cfg *BGPConfig, pol *routePolicy) {
 	}
 	for p, r := range b.redist {
 		if !b.networks[p] {
-			b.originate(prefixNLRI(p), &pathAttrs{Origin: originIncomplete, MED: r.Metric, HasMED: true}, b.cfg.RedistRouteMap[r.Proto])
+			b.originateRedist(r)
 		}
 	}
 }

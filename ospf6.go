@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/netip"
 	"slices"
 	"sort"
@@ -38,13 +39,15 @@ type OSPF6 struct {
 	lastOrig map[lsa6Key]time.Time
 	dirty    bool
 	spfDirty bool
-	redist   map[netip.Prefix]Route
+	redist   map[netip.Prefix]igpExternal
 	routes   map[netip.Prefix]*Route
 	table    map[netip.Prefix]*route6
 	asbrs    map[uint32]*route6 // every reachable router
 	ids      map[idKey6]uint32
 	nextID   uint32
 	rx       chan ospf6Rx
+
+	qol ospf6QoL // protocols area (igp_policy.go)
 
 	bfd       *BFD
 	ctx       context.Context
@@ -137,7 +140,7 @@ func newOSPF6(cfg *OSPF6Config, rid netip.Addr, mrib *MainRIB) (*OSPF6, error) {
 		lsdb:     map[lsa6Key]*lsa6{},
 		own:      map[lsa6Key]*lsa6{},
 		lastOrig: map[lsa6Key]time.Time{},
-		redist:   map[netip.Prefix]Route{},
+		redist:   map[netip.Prefix]igpExternal{},
 		routes:   map[netip.Prefix]*Route{},
 		rx:       make(chan ospf6Rx, 256),
 		openSock: openOSPF6Socket,
@@ -204,7 +207,7 @@ func (o *OSPF6) initIface(ctx context.Context, ic OSPF6IfaceConf) (*ospf6Iface, 
 		aid = addrToU32(a)
 	}
 	i := &ospf6Iface{cfg: ic, ifc: info, id: uint32(info.Index), cost: 10, prio: 1, nbrs: map[uint32]*ospf6Nbr{}, authSeq: map[uint32]uint64{},
-		p2p: ic.Network == "point-to-point", passive: ic.Passive || info.Loop, area: aid}
+		p2p: ic.Network == "point-to-point", passive: ic.Passive || info.Loop || o.cfg.passiveByDefault(info.Name, ic.Name), area: aid}
 	if ic.Cost > 0 {
 		i.cost = uint16(ic.Cost)
 	}
@@ -280,8 +283,8 @@ func (o *OSPF6) watchIfaces() {
 }
 
 func (o *OSPF6) Run(ctx context.Context) error {
-	o.ctx = ctx
 	o.mu.Lock()
+	o.ctx = ctx // under the lock: reconfigure reads it
 	for _, ic := range o.cfg.Interfaces {
 		i, err := o.initIface(ctx, ic)
 		if err != nil {
@@ -1249,14 +1252,9 @@ func (o *OSPF6) updateRedist() {
 			delete(set, a.Masked())
 		}
 	}
-	if len(set) != len(o.redist) {
+	ext := o.externals(set)
+	if !maps.EqualFunc(ext, o.redist, igpExternal.sameExt) {
 		o.dirty = true
-	} else {
-		for p := range set {
-			if _, ok := o.redist[p]; !ok {
-				o.dirty = true
-			}
-		}
 	}
-	o.redist = set
+	o.redist = ext
 }

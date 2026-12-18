@@ -1850,6 +1850,7 @@ func buildIOSGrammar() map[string]*cliNode {
 	addSystemGrammar(g)  // system area: clock, NTP, logging, lines, banners (ios_system.go)
 	addQoSGrammar(g)     // QoS area: class-map, policy-map, service-policy (ios_qos.go)
 
+	addProtocolGrammar(g) // protocols area: OSPF and route-map options (ios_protocols.go)
 	// monitoring: snmp-server, flow, ip http metrics (ios_snmp.go, ios_flow.go)
 	addMonitoringGrammar(g)
 	return g
@@ -2644,6 +2645,9 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 		if bg.MaximumPathsEBGP > 0 {
 			w(1, "maximum-paths %d", bg.MaximumPathsEBGP)
 		}
+		if d := bg.Distance; d != nil { // protocols area (bgp_qol.go)
+			w(1, "distance bgp %d %d %d", d.External, d.Internal, d.Local)
+		}
 		if bg.MaximumPathsIBGP > 0 {
 			w(1, "maximum-paths ibgp %d", bg.MaximumPathsIBGP)
 		}
@@ -2826,8 +2830,9 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 				w(1, "passive-interface %s", i.Name)
 			}
 		}
+		renderIGPOptions(w, &o.IGPOptions) // protocols area (ios_protocols.go)
 		for _, r := range o.Redistribute {
-			w(1, "redistribute %s", r)
+			w(1, "%s", igpRedistLine(r, o.RedistOptions[r]))
 		}
 		for _, a := range o.Areas {
 			if a.Type == "stub" || a.Type == "nssa" {
@@ -2871,8 +2876,10 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 				w(1, "passive-interface %s", ifLabel(i.Name, i.Address))
 			}
 		}
+		renderIGPOptions(w, &o.IGPOptions) // protocols area (ios_protocols.go)
+		renderOSPFv2(w, o)
 		for _, r := range o.Redistribute {
-			w(1, "redistribute %s", r)
+			w(1, "%s", igpRedistLine(r, o.RedistOptions[r]))
 		}
 		for _, a := range o.Areas {
 			switch a.Type {

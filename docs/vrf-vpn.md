@@ -149,7 +149,14 @@ vrf definition cust1
   route targets, or a VRF, takes the leaked routes away.
 - Before this, route targets on a VRF without `rd` or `vni` had no effect. Two VRFs that
   share a route target now leak, also when they export to BGP VPN as well: that is what
-  IOS does. Leaked routes are not advertised to B's BGP neighbors.
+  IOS does.
+- BGP: as on IOS, B's BGP advertises the leaked routes that are in A's BGP table, to B's
+  CE neighbors (and, if B has an `rd`, to VPN peers): routes A learned by BGP, and routes
+  A's BGP originates (`redistribute PROTO` or a `network` statement for the prefix in
+  `address-family ipv4|ipv6 vrf A`). B needs a BGP address family of its own. B
+  originates them itself, with origin incomplete and the metric as MED: A's AS path and
+  communities are not carried over. A leaked connected or static route that A's BGP does
+  not originate stays out of B's BGP; `show ip route vrf B` lists both kinds as `V`.
 - The global table does not take part: use a static route with `nexthop-vrf`
   ([configuration.md](configuration.md#static-routes)) for that.
 

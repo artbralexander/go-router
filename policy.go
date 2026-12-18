@@ -1,10 +1,12 @@
 package main
 
 import (
+	"cmp"
 	"fmt"
 	"math"
 	"net/netip"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -271,6 +273,10 @@ type RouteMapMatch struct {
 	// match interface NAME...: the packet's output interface (NAT route-maps);
 	// policy routing and BGP reject it
 	Interface []string `json:"interface,omitempty"`
+	// protocols area (igp_policy.go): the protocol a redistributed route comes
+	// from ("bgp" for paths learned from peers) and its tag
+	SourceProtocol string  `json:"source_protocol,omitempty"`
+	Tag            *uint32 `json:"tag,omitempty"`
 }
 
 type RouteMapSet struct {
@@ -295,6 +301,9 @@ type RouteMapSet struct {
 	ExtCommunityNone    bool     `json:"extcommunity_none,omitempty"`
 	NextHop             string   `json:"next_hop,omitempty"` // A.B.C.D | peer-address | unchanged
 	NextHop6            string   `json:"next_hop_v6,omitempty"`
+	// protocols area: the tag and external metric type of routes redistributed into OSPF
+	Tag        *uint32 `json:"tag,omitempty"`
+	MetricType string  `json:"metric_type,omitempty"` // type-1 | type-2
 	// policy routing only (pbr.go)
 	NextHopVerify   []PBRVerifyHop `json:"next_hop_verify,omitempty"` // set ip next-hop verify-availability
 	DefaultNextHop  string         `json:"default_next_hop,omitempty"`
@@ -507,6 +516,12 @@ func (p *routePolicy) compileEntry(name string, e RouteMapEntry) (*rmEntry, erro
 		if r.peer, err = netip.ParseAddr(m.Peer); err != nil {
 			return fail("bad peer %q", m.Peer)
 		}
+	}
+	if m.SourceProtocol != "" && !slices.Contains(routeSourceProtocols, m.SourceProtocol) {
+		return fail("match source-protocol must be one of %s", strings.Join(routeSourceProtocols, ", "))
+	}
+	if s.MetricType != "" && s.MetricType != "type-1" && s.MetricType != "type-2" {
+		return fail("set metric-type must be type-1 or type-2")
 	}
 	switch m.EVPNRouteType {
 	case "", "macip", "multicast", "prefix":
@@ -775,6 +790,10 @@ type polRoute struct {
 	nhPeer      bool // set ip next-hop peer-address
 	nhUnchanged bool // set ip next-hop unchanged
 	ebgpOut     bool // outbound to an eBGP peer: our AS is already first in the path
+
+	proto      string // source protocol of a redistributed route ("" = bgp)
+	tag        uint32 // route tag (match tag, set tag)
+	metricType string // set metric-type
 }
 
 func (p *routePolicy) matches(e *rmEntry, r *polRoute) bool {
@@ -814,6 +833,12 @@ func (p *routePolicy) matches(e *rmEntry, r *polRoute) bool {
 		return false
 	}
 	if m.Peer != "" && r.peer != e.peer {
+		return false
+	}
+	if m.SourceProtocol != "" && m.SourceProtocol != cmp.Or(r.proto, "bgp") {
+		return false
+	}
+	if m.Tag != nil && r.tag != *m.Tag {
 		return false
 	}
 	if m.EVPNRouteType != "" || m.EVPNVNI != 0 {
@@ -862,6 +887,12 @@ func (p *routePolicy) applySets(e *rmEntry, r *polRoute) {
 	}
 	if s.Weight != nil {
 		r.weight = *s.Weight
+	}
+	if s.Tag != nil {
+		r.tag = *s.Tag
+	}
+	if s.MetricType != "" {
+		r.metricType = s.MetricType
 	}
 	if s.Origin != "" {
 		a.Origin = uint8(originCode(s.Origin))

@@ -16,6 +16,7 @@ type OSPF6Config struct {
 	Redistribute    []string         `json:"redistribute"`
 	Interfaces      []OSPF6IfaceConf `json:"interfaces"`
 	Areas           []OSPF6AreaConf  `json:"areas,omitempty"`
+	IGPOptions                       // protocols area (igp_policy.go)
 }
 
 type OSPF6IfaceConf struct {

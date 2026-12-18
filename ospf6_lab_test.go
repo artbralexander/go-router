@@ -288,7 +288,7 @@ func TestOSPF6External(t *testing.T) {
 		labIf6{seg: "s", addr: "2001:db8:12::2/64", ll: "fe80::2", cost: 10})
 	eventually(t, 30*time.Second, "full", func() bool { return ospf6Full(r1) == 1 })
 	r2.mu.Lock()
-	r2.redist = map[netip.Prefix]Route{netip.MustParsePrefix("2001:db8:ee::/48"): {Metric: 77}}
+	r2.redist = map[netip.Prefix]igpExternal{netip.MustParsePrefix("2001:db8:ee::/48"): {Route: Route{Metric: 77}}}
 	r2.dirty = true
 	r2.mu.Unlock()
 	r := ospf6WantRoute(t, r1, "2001:db8:ee::/48", 77)
@@ -300,7 +300,7 @@ func TestOSPF6External(t *testing.T) {
 	}
 	// withdrawn: flushed everywhere
 	r2.mu.Lock()
-	r2.redist = map[netip.Prefix]Route{}
+	r2.redist = map[netip.Prefix]igpExternal{}
 	r2.dirty = true
 	r2.mu.Unlock()
 	eventually(t, 30*time.Second, "withdrawn", func() bool { _, ok := r1.route("2001:db8:ee::/48"); return !ok })

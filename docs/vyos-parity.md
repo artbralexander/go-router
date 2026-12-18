@@ -489,9 +489,38 @@ Owner: branch `vp-protocols`.
 
 | Feature | VyOS equivalent | Before | Now | Pri | Cfg | Show | Tests | DP | Missing / limitations |
 |---|---|---|---|---|---|---|---|---|---|
-| _audit pending_ | | | | | | | | | |
+| BGP peer groups, dynamic neighbors | `peer-group`, `listen range` | COMPLETE | COMPLETE | P1 | `neighbor X peer-group`, `bgp listen range` | `show bgp summary` | yes | yes (FRR) | |
+| `remote-as internal/external`, `local-as no-prepend replace-as`, `allowas-in`, `as-override`, `remove-private-as` | same | COMPLETE | COMPLETE | P1 | yes | neighbors | yes | yes (FRR) | |
+| Maximum prefix with warning-only / restart | `maximum-prefix` | COMPLETE | COMPLETE | P1 | yes | neighbors | yes | yes | |
+| `default-originate route-map`, conditional advertisement | `default-originate`, `advertise-map exist/non-exist-map` | COMPLETE | COMPLETE | P1 | yes | | yes | yes (lab/condadv) | |
+| Multipath, `as-path multipath-relax`, aggregates `summary-only`/`as-set` | `maximum-paths`, `bestpath`, `aggregate-address` | COMPLETE | COMPLETE | P1 | yes | yes | yes | yes | |
+| `network`/`redistribute ... route-map` into BGP | same | COMPLETE | COMPLETE | P0 | yes | | yes | yes | the route-map now sees the RIB protocol and tag |
+| Redistribution into OSPF/OSPFv3 with metric, metric-type, route-map | `redistribute X metric/metric-type/route-map` | MISSING (fixed E2/20, no filter) | COMPLETE | P1 | `redistribute P [metric N] [metric-type 1\|2] [route-map M]` | `show ip ospf database` | yes | yes (FRR sees E1, tag 77) | OSPFv3 LSAs carry no route tag; IS-IS has no redistribute route-map (P2) |
+| Default origination into OSPF/OSPFv3 | `default-information originate [always] [metric] [metric-type] [route-map]` | MISSING (NSSA type 7 only) | COMPLETE | P0 | yes | `show ip ospf` line | yes | yes (FRR E1 default, OSPFv3 ::/0) | not flooded into NSSAs (use `area N nssa default-information-originate`) |
+| OSPF `network ... area` statements | `area N network` | MISSING (per-interface `ip ospf area` only) | COMPLETE | P1 | `network A W area X`, `network P/M area X` | `show ip ospf interface` | yes | yes (FRR learns 10.95.0.0/24, PIM RPF over it) | one address per interface; default VRF only; 2 s rescan |
+| `passive-interface default` | `passive-interface default` | MISSING | COMPLETE | P1 | `passive-interface default`, `no passive-interface IF\|ADDR` | `show ip ospf interface` | yes | yes (lab) | `no passive-interface` takes a name (or, OSPFv2, the address) |
+| `max-metric router-lsa [on-startup]` | `max-metric router-lsa` | MISSING | COMPLETE | P2 | yes | `show ip ospf` line | yes (incl. on-startup expiry) | - | OSPFv2 only; no `wait-for-bgp`; OSPFv3 `stub-router` missing |
+| Administrative distance | `distance bgp`, `distance ospf` | MISSING | COMPLETE | P2 | `distance bgp E I L`, OSPF `distance N` | `show ip route` | yes | yes (eBGP at 21) | global BGP only (VRF and VPN routes keep 20/200); no per-route-type OSPF distances |
+| Route-map `match source-protocol`, `match tag`, `set tag`, `set metric-type`, `continue` | same | MISSING (`on-match` only) | COMPLETE | P1 | yes | `show route-map` | yes | yes (tag 77 in FRR) | `set tag` acts on OSPF redistribution only; `continue` is shown as `on-match` |
+| `set metric +/-`, `set as-path prepend last-as` | same | COMPLETE | COMPLETE | P2 | yes | | yes | - | |
+| `show ip bgp regexp / community / longer-prefixes` | `show ip bgp regexp`, `community` | MISSING | COMPLETE | P1 | - | yes | yes | yes (regexp in lab) | no `prefix-list`/`route-map`/`filter-list` filters (P2) |
+| Neighbor routes, received/advertised routes, soft clear | `show ip bgp neighbors X ...`, `clear ip bgp X soft in/out` | COMPLETE | COMPLETE | P0 | - | yes | yes | yes | |
+| Graceful shutdown | `bgp graceful-shutdown`, GSHUT community | PARTIAL (received GSHUT lowers local-pref) | PARTIAL | P2 | | | yes | - | no global `bgp graceful-shutdown` to send it (DEFERRED) |
+| Neighbor shutdown with message | `shutdown message` | PARTIAL (`neighbor X shutdown`) | PARTIAL | P3 | | | | - | no RFC 8203 message |
+| OSPF stub, NSSA, totally stubby, area range, authentication, per-interface cost/priority/network | `area`, `interface` | COMPLETE | COMPLETE | P0 | yes | yes | yes | yes (FRR) | no `auto-cost reference-bandwidth` (cost 10 unless set, P2), no HMAC-SHA for OSPFv2 (MD5 only, P2) |
+| IS-IS levels, metric style, overload, default-information, authentication | `protocols isis` | COMPLETE | COMPLETE | P1 | yes | yes | yes | yes (FRR) | no redistribute route-map/metric (P2) |
+| BFD per protocol with profiles | `bfd profile`, `neighbor X bfd profile` | COMPLETE | COMPLETE | P1 | yes | `show bfd peers` | yes | yes | |
+| Local VRF leaks in the importing VRF's BGP | `import vrf` / RT import | MISSING (not advertised) | PARTIAL | P1 | (automatic, as on IOS) | `show ip route vrf` (`V`) | yes | - | only routes in the source VRF's BGP table; AS path and communities not carried over; no Docker lab check |
 
-Notes for routing protocol quality of life: none yet.
+Notes for routing protocol quality of life: code in `igp_policy.go`, `ospf_network.go`,
+`bgp_qol.go`, `vrfleak_bgp.go`, `ios_protocols.go`, `cli_protocols.go`; tests in
+`protocols_test.go` (grammar round trips, validation, route-map semantics, in-memory OSPF
+labs for redistribution, default origination, distance, passive default, max-metric expiry,
+network statements, OSPFv3 default). FRR interop in `lab/verify.sh` section "routing
+protocol options" (the lab configuration now uses a network statement, `passive-interface
+default`, `default-information originate always`, a redistribute route-map with
+`match source-protocol`/`set tag` and `distance bgp 21 200 200`). All of it is control
+plane: both dataplanes receive routes through the same RIB, nothing VPP-specific changed.
 
 
 ## 15. CLI and web UI consistency

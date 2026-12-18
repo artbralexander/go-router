@@ -186,6 +186,9 @@ See [multi-wan.md](multi-wan.md) and [vrrp.md](vrrp.md).
 | `show ip bgp flap-statistics` | Display flap statistics of routes |
 | `show ip bgp A.B.C.D` | Network in the BGP routing table (longest match) |
 | `show ip bgp A.B.C.D/M` | Exact prefix |
+| `show ip bgp A.B.C.D/M longer-prefixes` | The prefix and the more specific routes it covers |
+| `show ip bgp regexp LINE` | Paths whose AS path matches the regular expression (`_` matches a delimiter, as in as-path lists) |
+| `show ip bgp community LINE` | Paths carrying every community given (AA:NN, a well-known name, or GA:LD1:LD2 for large communities) |
 | `show ip bgp neighbors` | Detailed information on BGP neighbor connections |
 | `show ip bgp neighbors A.B.C.D` | Neighbor address |
 | `show ip bgp neighbors A.B.C.D routes` | Routes learned from the neighbor (after inbound policy) |
@@ -213,6 +216,9 @@ See [multi-wan.md](multi-wan.md) and [vrrp.md](vrrp.md).
 | `show bgp ipv4 unicast flap-statistics` | Display flap statistics of routes |
 | `show bgp ipv4 unicast A.B.C.D` | Network in the BGP routing table (longest match) |
 | `show bgp ipv4 unicast A.B.C.D/M` | Exact prefix |
+| `show bgp ipv4 unicast A.B.C.D/M longer-prefixes` | The prefix and the more specific routes it covers |
+| `show bgp ipv4 unicast regexp LINE` | Paths whose AS path matches the regular expression (`_` matches a delimiter, as in as-path lists) |
+| `show bgp ipv4 unicast community LINE` | Paths carrying every community given (AA:NN, a well-known name, or GA:LD1:LD2 for large communities) |
 | `show bgp ipv4 unicast neighbors` | Detailed information on BGP neighbor connections |
 | `show bgp ipv4 unicast neighbors A.B.C.D` | Neighbor address |
 | `show bgp ipv4 unicast neighbors A.B.C.D routes` | Routes learned from the neighbor (after inbound policy) |
@@ -226,6 +232,9 @@ See [multi-wan.md](multi-wan.md) and [vrrp.md](vrrp.md).
 | `show bgp ipv4 multicast summary` | Summary of BGP neighbor status |
 | `show bgp ipv4 multicast A.B.C.D` | Network in the BGP routing table (longest match) |
 | `show bgp ipv4 multicast A.B.C.D/M` | Exact prefix |
+| `show bgp ipv4 multicast A.B.C.D/M longer-prefixes` | The prefix and the more specific routes it covers |
+| `show bgp ipv4 multicast regexp LINE` | Paths whose AS path matches the regular expression (`_` matches a delimiter, as in as-path lists) |
+| `show bgp ipv4 multicast community LINE` | Paths carrying every community given (AA:NN, a well-known name, or GA:LD1:LD2 for large communities) |
 | `show bgp ipv4 multicast neighbors` | Detailed information on BGP neighbor connections |
 | `show bgp ipv4 multicast neighbors A.B.C.D` | Neighbor address |
 | `show bgp ipv4 multicast neighbors A.B.C.D routes` | Routes learned from the neighbor (after inbound policy) |
@@ -239,6 +248,9 @@ See [multi-wan.md](multi-wan.md) and [vrrp.md](vrrp.md).
 | `show bgp ipv4 vpn summary` | Summary of BGP neighbor status |
 | `show bgp ipv4 vpn A.B.C.D` | Network in the BGP routing table (longest match) |
 | `show bgp ipv4 vpn A.B.C.D/M` | Exact prefix |
+| `show bgp ipv4 vpn A.B.C.D/M longer-prefixes` | The prefix and the more specific routes it covers |
+| `show bgp ipv4 vpn regexp LINE` | Paths whose AS path matches the regular expression (`_` matches a delimiter, as in as-path lists) |
+| `show bgp ipv4 vpn community LINE` | Paths carrying every community given (AA:NN, a well-known name, or GA:LD1:LD2 for large communities) |
 | `show bgp ipv4 vpn neighbors` | Detailed information on BGP neighbor connections |
 | `show bgp ipv4 vpn neighbors A.B.C.D` | Neighbor address |
 | `show bgp ipv4 vpn neighbors A.B.C.D routes` | Routes learned from the neighbor (after inbound policy) |
@@ -255,6 +267,9 @@ See [multi-wan.md](multi-wan.md) and [vrrp.md](vrrp.md).
 | `show bgp ipv6 unicast flap-statistics` | Display flap statistics of routes |
 | `show bgp ipv6 unicast X:X::X` | Network in the BGP routing table (longest match) |
 | `show bgp ipv6 unicast X:X::X/M` | Exact prefix |
+| `show bgp ipv6 unicast X:X::X/M longer-prefixes` | The prefix and the more specific routes it covers |
+| `show bgp ipv6 unicast regexp LINE` | Paths whose AS path matches the regular expression (`_` matches a delimiter, as in as-path lists) |
+| `show bgp ipv6 unicast community LINE` | Paths carrying every community given (AA:NN, a well-known name, or GA:LD1:LD2 for large communities) |
 | `show bgp ipv6 unicast neighbors` | Detailed information on BGP neighbor connections |
 | `show bgp ipv6 unicast neighbors A.B.C.D` | Neighbor address |
 | `show bgp ipv6 unicast neighbors A.B.C.D routes` | Routes learned from the neighbor (after inbound policy) |
@@ -268,6 +283,9 @@ See [multi-wan.md](multi-wan.md) and [vrrp.md](vrrp.md).
 | `show bgp ipv6 multicast summary` | Summary of BGP neighbor status |
 | `show bgp ipv6 multicast X:X::X` | Network in the BGP routing table (longest match) |
 | `show bgp ipv6 multicast X:X::X/M` | Exact prefix |
+| `show bgp ipv6 multicast X:X::X/M longer-prefixes` | The prefix and the more specific routes it covers |
+| `show bgp ipv6 multicast regexp LINE` | Paths whose AS path matches the regular expression (`_` matches a delimiter, as in as-path lists) |
+| `show bgp ipv6 multicast community LINE` | Paths carrying every community given (AA:NN, a well-known name, or GA:LD1:LD2 for large communities) |
 | `show bgp ipv6 multicast neighbors` | Detailed information on BGP neighbor connections |
 | `show bgp ipv6 multicast neighbors A.B.C.D` | Neighbor address |
 | `show bgp ipv6 multicast neighbors A.B.C.D routes` | Routes learned from the neighbor (after inbound policy) |
@@ -281,6 +299,9 @@ See [multi-wan.md](multi-wan.md) and [vrrp.md](vrrp.md).
 | `show bgp ipv6 vpn summary` | Summary of BGP neighbor status |
 | `show bgp ipv6 vpn X:X::X` | Network in the BGP routing table (longest match) |
 | `show bgp ipv6 vpn X:X::X/M` | Exact prefix |
+| `show bgp ipv6 vpn X:X::X/M longer-prefixes` | The prefix and the more specific routes it covers |
+| `show bgp ipv6 vpn regexp LINE` | Paths whose AS path matches the regular expression (`_` matches a delimiter, as in as-path lists) |
+| `show bgp ipv6 vpn community LINE` | Paths carrying every community given (AA:NN, a well-known name, or GA:LD1:LD2 for large communities) |
 | `show bgp ipv6 vpn neighbors` | Detailed information on BGP neighbor connections |
 | `show bgp ipv6 vpn neighbors A.B.C.D` | Neighbor address |
 | `show bgp ipv6 vpn neighbors A.B.C.D routes` | Routes learned from the neighbor (after inbound policy) |
@@ -317,6 +338,12 @@ See [multi-wan.md](multi-wan.md) and [vrrp.md](vrrp.md).
 | `show ipv6 ospf interface` | Interface information |
 | `show ipv6 ospf database` | Database summary |
 | `show ipv6 ospf route` | OSPFv3 routing table |
+
+`show ip ospf` and `show ipv6 ospf` add `Originating a default route` while
+`default-information originate` advertises one, and `show ip ospf` adds `Originating
+router-LSAs with maximum metric` while `max-metric router-lsa` is in effect. The JSON of
+`GET /api/ospf` has `default_originate` and `max_metric`, that of `GET /api/ospf6`
+`default_originate`.
 
 ## IS-IS
 

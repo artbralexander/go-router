@@ -132,6 +132,8 @@ type BGPConfig struct {
 	DefaultLocalPref     uint32 `json:"default_local_preference,omitempty"`
 	// Aggregates are summary routes originated while a more specific exists.
 	Aggregates []AggregateConfig `json:"aggregates,omitempty"`
+
+	Distance *BGPDistance `json:"distance,omitempty"` // protocols area: distance bgp (bgp_qol.go)
 	// MDNSAll carries mDNS on every session, including VRF, dynamic and mesh
 	// sessions ("neighbor all activate" in address-family mdns).
 	MDNSAll bool `json:"mdns_all,omitempty"`
@@ -273,6 +275,10 @@ type OSPFConfig struct {
 	Areas []OSPFAreaConf `json:"areas,omitempty"`
 	// GRHelperDisable turns off graceful restart helper mode (RFC 3623), on by default.
 	GRHelperDisable bool `json:"graceful_restart_helper_disable,omitempty"`
+
+	IGPOptions                // protocols area: redistribute options, default-information, passive default, distance (igp_policy.go)
+	MaxMetric  *OSPFMaxMetric `json:"max_metric,omitempty"` // protocols area (igp_policy.go)
+	Networks   []OSPFNetwork  `json:"networks,omitempty"`   // protocols area (ospf_network.go)
 }
 
 type OSPFIfaceConf struct {
@@ -632,6 +638,9 @@ func (c *Config) validateServices() error {
 		return err
 	}
 	if err := validateTCPMSS(c); err != nil { // tunnels area (tcp_mss.go)
+		return err
+	}
+	if err := validateIGPOptions(c); err != nil { // protocols area (igp_policy.go)
 		return err
 	}
 	if err := validateQoS(c); err != nil { // QoS area (qos_config.go)
