@@ -9,6 +9,7 @@
 <body>
 <header>
   <div class="brand"><span class="logo">◆</span> <b id="hostname">bgprouter</b> <span id="ver" class="muted"></span></div>
+  <span id="ro" class="pill warn" hidden></span>
   <nav>
     <button data-tab="status" class="on">Status</button>
     <button data-tab="setup">Setup</button>
@@ -24,10 +25,16 @@
     <div class="card"><h2>System</h2><dl id="sys"></dl></div>
     <div class="card"><h2>Internet (WAN)</h2><dl id="wan"><dd class="muted">Not configured</dd></dl></div>
     <div class="card"><h2>DNS</h2><dl id="dns"><dd class="muted">Not configured</dd></dl></div>
+    <div class="card" id="ntp-card" hidden><h2>Time (NTP)</h2><dl id="ntp"></dl></div>
   </div>
+  <div class="card" id="mwan-card" hidden><h2>Uplinks (multi-WAN)</h2><table id="mwan"></table></div>
+  <div class="card" id="vrrp-card" hidden><h2>VRRP</h2><table id="vrrp"></table></div>
   <div class="card"><h2>DHCP clients</h2><table id="leases"></table></div>
   <div class="card"><h2>Interfaces</h2><table id="ifaces"></table></div>
   <div class="card" id="bgp-card" hidden><h2>BGP neighbors</h2><table id="bgp"></table></div>
+  <div class="card" id="zones-card" hidden><h2>Firewall zone pairs</h2><table id="zones"></table></div>
+  <div class="card" id="acl-card" hidden><h2>Access lists</h2><table id="acls"></table></div>
+  <div class="card" id="qos-card" hidden><h2>QoS</h2><table id="qos"></table></div>
   <div class="card" id="accel-card" hidden><h2>Firewall acceleration</h2><dl id="accel"></dl><table id="accel-if"></table></div>
 </section>
 
@@ -101,6 +108,14 @@
 </section>
 
 <section id="tab-advanced" hidden>
+  <div class="card">
+    <h2>Configuration (IOS)</h2>
+    <p class="muted">The running configuration as <code>show running-config</code> prints it, secrets hidden (a hidden
+      secret is kept when you save). Every section the CLI accepts is accepted here, and goes through the same validation.</p>
+    <textarea id="ios" spellcheck="false"></textarea>
+    <div class="actions"><button type="button" id="validate-ios">Validate</button>
+      <button type="button" class="primary" id="save-ios">Save &amp; apply</button><span class="err" id="ios-err"></span></div>
+  </div>
   <div class="card">
     <h2>Configuration (JSON)</h2>
     <p class="muted">The full configuration, including BGP, OSPF, IS-IS and EVPN. Saving validates it, keeps the

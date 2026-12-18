@@ -506,6 +506,9 @@ func nodeAt(root *cliNode, canon []string, k int) *cliNode {
 
 func tokensHavePrefix(line string, prefix []string) bool {
 	t := strings.Fields(line)
+	if slices.ContainsFunc(prefix, func(w string) bool { return strings.Contains(w, " ") }) {
+		prefix = strings.Fields(strings.Join(prefix, " ")) // free text (LINE) is one argument of several words
+	}
 	if len(t) < len(prefix) {
 		return false
 	}
@@ -630,6 +633,7 @@ func (s *cfgSession) negate(line string) {
 		keep = s.dropAddresses(keep, "disabling", leftVRF)
 	}
 	*list = keep
+	s.negateCascade(canon) // cli_negate.go
 	// As on IOS, removing a neighbor also removes what was said about it in the address
 	// families; left behind, those lines would name a neighbor with no remote-as.
 	if s.mode() == modeBGP && len(canon) >= 2 && canon[0] == "neighbor" && (len(canon) == 2 || canon[2] == "remote-as") {

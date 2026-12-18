@@ -38,17 +38,23 @@ func TestOperatorReferenceCoversCommands(t *testing.T) {
 	for _, m := range missing {
 		t.Errorf("docs/cli-reference.md does not list %q", m)
 	}
-	// Every route registered in main.go and the mesh metrics server.
+	// Every route registered anywhere (main.go, each area's API file, the mesh metrics
+	// server), with or without a method in its pattern. The reference may quote the path
+	// alone or with its method and query: `/api/x`, `GET /api/x?vrf=`.
+	files, _ := filepath.Glob("*.go")
 	var src []byte
-	for _, f := range []string{"main.go", "wgmesh_metrics.go"} {
+	for _, f := range files {
+		if strings.HasSuffix(f, "_test.go") {
+			continue
+		}
 		s, err := os.ReadFile(f)
 		if err != nil {
 			t.Fatal(err)
 		}
 		src = append(src, s...)
 	}
-	for _, m := range regexp.MustCompile(`HandleFunc\("(/[^"]*)"`).FindAllStringSubmatch(string(src), -1) {
-		if !strings.Contains(doc, "`"+m[1]+"`") {
+	for _, m := range regexp.MustCompile(`HandleFunc\("(?:[A-Z]+ )?(/[^"]*)"`).FindAllStringSubmatch(string(src), -1) {
+		if !regexp.MustCompile("[` ]" + regexp.QuoteMeta(m[1]) + "[`?]").MatchString(doc) {
 			t.Errorf("docs/cli-reference.md does not list the endpoint %s", m[1])
 		}
 	}
