@@ -23,9 +23,29 @@ After `interface`, Tab and `?` also offer the types the router can create (`Loop
 | `show running-config interface WORD` | Interface name |
 | `show processes` | Router components (one per protocol or service), their state, restarts and last error, and how many bad inputs were recovered from and how many goroutines run ([operations.md](operations.md#failure-handling)) |
 | `show tech-support` | Show system information for Tech-Support |
-| `show logging` | Show the contents of logging buffers |
+| `show logging` | Logging destinations (console, buffer, syslog hosts with sent/dropped/error counters, persistent files, subsystem levels), then the buffer ([system.md](system.md#logging)) |
+| `show logging persistent` | The last 500 lines of the persistent log files |
 | `show startup-config` | Contents of startup configuration |
-| `show clock` | Display the system clock |
+| `show clock` | The system clock in the configured time zone; a leading `*` means not synchronised |
+| `show clock detail` | Also the time source: NTP, another NTP client, or none |
+| `show ntp associations` | NTP servers: state (`*` system peer, `+` candidate, `x` falseticker), ref ID, stratum, when, poll, reach, delay, offset, jitter |
+| `show ntp associations detail` | Per server: address, VRF, source, version, counters, root delay and dispersion, authentication, last error |
+| `show ntp status` | Synchronised or not, stratum, reference, offset, clock steps and slews, kernel state, serving counters |
+| `show reload` | The scheduled reload, its reason and who scheduled it |
+| `show processes cpu` | CPU use (5 s, 1 min, 5 min), load average, and Linux processes by PID |
+| `show processes cpu sorted` | The same, busiest first |
+| `show processes memory` | System memory and swap; the router's heap and goroutines |
+| `show platform` | Vendor, product, board, BIOS, CPU, memory and kernel |
+| `show inventory` | Chassis and serial number, network ports (driver, PCI ID, MAC), disks |
+| `show environment` | Hardware sensors with thresholds and state |
+| `show environment all` | The same as `show environment` |
+| `show environment temperature` | Temperature sensors only |
+| `show file systems` | Mounted file systems with size, free space and use |
+
+Exec commands of the system area ([system.md](system.md)): `clock set hh:mm:ss DAY MONTH YEAR`,
+`reload in MMM|HHH:MM [REASON]`, `reload at HH:MM [DAY MONTH] [REASON]`, `reload cancel`,
+`clear logging`. They need privilege 15; at a lower privilege the prompt ends in `>`
+and `configure` is refused.
 
 The installer is not a router command. On the [installer ISO](vm.md#install-on-hardware),
 from the `linux` shell:
@@ -642,6 +662,15 @@ needs the header `X-Requested-With: bgprouter`.
 | `/api/config/file` | Local socket only: `GET ?path=P` reads a file, `POST ?path=P&from=running\|startup` writes the configuration to one |
 | `/api/config/erase` | `POST ?confirm=yes`, local socket only: `erase startup-config` |
 | `/api/logs` | `?n=N`: the last N log lines |
+| `/api/logs/clear` | POST: `clear logging` |
+| `/api/logs/persistent` | `?n=N`: the last N lines of the persistent log files; 404 when persistent logging is off |
+| `/api/logging` | Logging levels, destinations and counters (`show logging`) |
+| `/api/system/clock` | GET: time, zone, UTC offset, `source` (`ntp`, `kernel`, `none`), `synchronized`. POST `?time=RFC3339` (local socket only): `clock set` |
+| `/api/ntp` | NTP status and associations; 404 when NTP is not configured |
+| `/api/system/resources` | `?top=N`: uptime, load, CPU, the N busiest processes, memory, file systems, sensors, platform |
+| `/api/system/session` | The caller's user and privilege, the exec banner, exec-timeouts, a scheduled reload, whether a confirmed commit is on trial |
+| `/api/system/reload/schedule` | GET: the scheduled reload. POST `?in=MMM\|HHH:MM` or `?at=HH:MM[&date=DAY MONTH][&reason=TEXT]` (local socket only): schedule one |
+| `/api/system/reload/cancel` | POST (local socket only): `reload cancel` |
 | `/metrics` | Prometheus text for the WireGuard mesh, only on the `metrics listen` address (not on the API socket) |
 
 When a BGP RPKI cache is configured, prefix detail includes the validation result on received unicast paths. The corresponding `/api/bgp/rib` field is `rpki` (valid, invalid or not-found). Rejected routes are absent from the accepted table.

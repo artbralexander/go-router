@@ -9,8 +9,22 @@ import (
 	"net/netip"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
+
+// webUserMatches checks a login against the first user and the further ones.
+func webUserMatches(cfg *WebConfig, user, pass string) bool {
+	if subtle.ConstantTimeCompare([]byte(user), []byte(cfg.Username)) == 1 {
+		return webPasswordMatches(cfg.Password, pass)
+	}
+	for _, u := range cfg.Users {
+		if subtle.ConstantTimeCompare([]byte(user), []byte(u.Name)) == 1 {
+			return webPasswordMatches(u.Password, pass)
+		}
+	}
+	return false
+}
 
 // Logins to the web UI. The password is kept as a SHA-512 crypt hash ($6$, as SSH
 // users' are): parseConfig hashes a plaintext one. Checking a hash costs milliseconds
@@ -32,6 +46,10 @@ type webFailures struct {
 type webAuth struct {
 	cfg *WebConfig
 	now func() time.Time
+	// system area (mgmt.go): the configuration can change in place, and the access
+	// classes decide who may even ask
+	live  atomic.Pointer[WebConfig]
+	allow atomic.Pointer[func(netip.Addr) bool]
 
 	mu    sync.Mutex
 	fails map[netip.Addr]*webFailures
@@ -39,7 +57,21 @@ type webAuth struct {
 }
 
 func newWebAuth(cfg *WebConfig) *webAuth {
-	return &webAuth{cfg: cfg, now: time.Now, fails: map[netip.Addr]*webFailures{}, ok: map[[32]byte]time.Time{}}
+	a := &webAuth{cfg: cfg, now: time.Now, fails: map[netip.Addr]*webFailures{}, ok: map[[32]byte]time.Time{}}
+	a.live.Store(cfg)
+	return a
+}
+
+// config is the web configuration in force (it changes in place, see Router.updateWeb).
+func (a *webAuth) config() *WebConfig { return a.live.Load() }
+
+// setConfig takes a new user list; remembered logins are forgotten.
+func (a *webAuth) setConfig(c *WebConfig, allow func(netip.Addr) bool) {
+	a.live.Store(c)
+	a.allow.Store(&allow)
+	a.mu.Lock()
+	clear(a.ok)
+	a.mu.Unlock()
 }
 
 // webPasswordMatches compares a password with the stored one: a $6$ hash, or (only in
@@ -66,11 +98,22 @@ func remoteAddr(req *http.Request) netip.Addr {
 
 // check answers whether the request may go on, and writes the refusal when not.
 func (a *webAuth) check(w http.ResponseWriter, req *http.Request) bool {
-	if a.cfg.Password == "" {
+	_, ok := a.checkUser(w, req)
+	return ok
+}
+
+// checkUser is check that also says who logged in, with which privilege.
+func (a *webAuth) checkUser(w http.ResponseWriter, req *http.Request) (privInfo, bool) {
+	cfg := a.config()
+	if f := a.allow.Load(); f != nil && *f != nil && !(*f)(remoteAddr(req)) {
+		http.Error(w, "access from this address is not permitted (ip http access-class)", http.StatusForbidden)
+		return privInfo{}, false
+	}
+	if cfg.Password == "" {
 		// a configuration from before a password was required everywhere: it still
 		// loads, but the web UI does not serve it
 		http.Error(w, "the web UI needs a password: configure \"username NAME secret PASSWORD\"", http.StatusForbidden)
-		return false
+		return privInfo{}, false
 	}
 	src, now := remoteAddr(req), a.now()
 	a.mu.Lock()
@@ -84,18 +127,18 @@ func (a *webAuth) check(w http.ResponseWriter, req *http.Request) bool {
 	if blocked {
 		w.Header().Set("Retry-After", "60")
 		http.Error(w, "too many failed logins: wait a minute", http.StatusTooManyRequests)
-		return false
+		return privInfo{}, false
 	}
 	u, p, ok := req.BasicAuth()
 	if ok && a.verify(u, p, now) {
-		return true
+		return privInfo{level: cfg.privilegeOf(u), user: u}, true
 	}
 	if ok { // no credentials at all is the browser asking for the dialog, not a failure
 		a.failed(src, u, now)
 	}
 	w.Header().Set("WWW-Authenticate", `Basic realm="bgprouter", charset="UTF-8"`)
 	http.Error(w, "authentication required", http.StatusUnauthorized)
-	return false
+	return privInfo{}, false
 }
 
 func (a *webAuth) verify(user, pass string, now time.Time) bool {
@@ -106,7 +149,7 @@ func (a *webAuth) verify(user, pass string, now time.Time) bool {
 	if cached && now.Before(until) {
 		return true
 	}
-	if subtle.ConstantTimeCompare([]byte(user), []byte(a.cfg.Username)) != 1 || !webPasswordMatches(a.cfg.Password, pass) {
+	if !webUserMatches(a.config(), user, pass) {
 		return false
 	}
 	a.mu.Lock()

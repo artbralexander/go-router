@@ -95,9 +95,10 @@ type iosB struct {
 	l2vfi   string // current "l2vpn vfi context"
 	bdomain int    // current "bridge-domain"
 
-	fwst fwParseState // firewall: object groups, zones, policies (ios_objgroup.go)
-	rtg  iosRouting   // routing area: current "ip sla" and "track" (ios_track.go)
-	ha   iosHA        // multi-WAN and HA: current VRRP group and uplink (ios_vrrp.go)
+	fwst  fwParseState // firewall: object groups, zones, policies (ios_objgroup.go)
+	rtg   iosRouting   // routing area: current "ip sla" and "track" (ios_track.go)
+	sysst iosSystem    // system area: current "line" (ios_system.go)
+	ha    iosHA        // multi-WAN and HA: current VRRP group and uplink (ios_vrrp.go)
 }
 
 func (n *cliNode) set(f func(b *iosB, t []string) error) *cliNode { n.apply = f; return n }
@@ -499,12 +500,9 @@ func buildIOSGrammar() map[string]*cliNode {
 						}).many())),
 				kw("secret", "Specify the password",
 					param("LINE", "The password").set(func(b *iosB, t []string) error {
-						if b.c.Web == nil {
-							b.c.Web = &WebConfig{}
-						}
-						b.c.Web.Username, b.c.Web.Password = t[1], t[3]
+						b.webUser(t[1], t[3], privAdmin) // system area: several users (ios_system.go)
 						return nil
-					})))),
+					}).key(2)))),
 		kw("ip", "Global IP configuration subcommands",
 			kw("multicast-routing", "Enable IP multicast forwarding").set(func(b *iosB, _ []string) error { b.pim(); return nil }),
 			kw("pim", "PIM global configuration subcommands",
@@ -1846,6 +1844,7 @@ func buildIOSGrammar() map[string]*cliNode {
 	routingGrammar(g)
 	haGrammar(g)         // multi-WAN and HA: vrrp, wan uplink (ios_vrrp.go, ios_mwan.go)
 	addCfgMgmtGrammar(g) // configuration management (ios_cfgmgmt.go)
+	addSystemGrammar(g)  // system area: clock, NTP, logging, lines, banners (ios_system.go)
 	return g
 }
 
@@ -2215,7 +2214,9 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 		if c.Web.TLS {
 			w(0, "ip http secure-server")
 		}
-		if c.Web.Password != "" {
+		if c.Web.Password != "" && c.Web.Privilege != 0 { // system area: privilege levels
+			w(0, "username %s privilege %d secret %s", c.Web.Username, c.Web.Privilege, c.Web.Password)
+		} else if c.Web.Password != "" {
 			w(0, "username %s secret %s", c.Web.Username, c.Web.Password)
 		}
 	}
@@ -2245,6 +2246,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 			}
 		}
 	}
+	renderSystem(w, c) // system area (ios_system.go)
 	sep()
 
 	renderL2Global(w, sep, c.L2)

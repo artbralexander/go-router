@@ -677,6 +677,13 @@ Log lines:
 
 | Symptom | Where to look |
 |---|---|
+| `show clock` starts with `*` though `ntp server` is configured | No server is usable. `show ntp associations detail` gives each server's last error: no reply (routing, VRF, firewall on the server's side), `authentication failed` (key or `ntp trusted-key`), `kiss code DENY` (the server refuses us; asked again after an hour), `server is not synchronised`. `show ntp status` shows `clock error` when the kernel refused the change (a container without `CAP_SYS_TIME`). |
+| The log says `offset ... is over the 1000 s limit: not followed` | The clock is far off after it was synchronised once; NTP will not jump that far on its own. Set it with `clock set`, or restart the router to let NTP step it at the first synchronisation. |
+| A syslog server receives nothing | `show logging` lists each host with sent, dropped and error counters and the last error. UDP errors are rare (no route, or no `vrf`); for TCP, `not connected` with a refusal means nothing listens there. Check `logging trap` is not stricter than the messages you expect. |
+| SSH or the web UI refuses a client after `access-class` | Denied sources are dropped in nftables before the service sees them: `nft list table inet bgprouter_mgmt` shows the rules and counters. The web UI also answers `403 access from this address is not permitted`. Loopback is always allowed. |
+| A web or SSH user cannot change anything | Its privilege is below 15 (`username NAME privilege 1`, `username NAME ssh privilege 1`): changes fail with `403 privilege level 15 is required to change the router`, and the CLI prompt ends in `>`. |
+| `reload in` answers `reload needs the VM or installed image` | Scheduled reloads reboot the machine; in a container there is nothing to reboot. |
+| `hostname not set in the system` in the log | The kernel refused `sethostname` (a container without `CAP_SYS_ADMIN`). The router's own name is still used in its output and logs. |
 | Traffic between two zones is dropped though nothing denies it | Between zones, only a zone-pair's policy allows traffic, and an interface in a zone cannot talk to an interface in no zone. `show firewall explain in IF out IF ...` names the step; `show zone security` lists the members. |
 | A guest network with `ip nat inside` reaches the web UI | Without zones, `ip nat inside` makes the interface trusted. Put it in a zone with a zone-pair to `self` ([firewall.md](firewall.md#nat-inside-trust-and-zones)). |
 | A running connection stopped after a firewall change | Intended: packets of established connections in the original direction are checked against the new policy. Add a permit for it. |

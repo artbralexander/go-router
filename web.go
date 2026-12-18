@@ -66,6 +66,11 @@ func (r *Router) webHandler(auth *WebConfig) http.Handler {
 		return r.ra.Status()
 	})
 	r.registerConfigAPI(mux) // configuration management: cfgmgmt_api.go
+	if auth != nil {         // system area: logins and access classes change in place (mgmt.go)
+		login := newWebAuth(auth)
+		r.sys.webAuth.Store(login)
+		return secureHandlerWith(mux, login)
+	}
 	return secureHandler(mux, auth)
 }
 
@@ -74,6 +79,11 @@ func secureHandler(next http.Handler, auth *WebConfig) http.Handler {
 	if auth != nil {
 		login = newWebAuth(auth)
 	}
+	return secureHandlerWith(next, login)
+}
+
+// secureHandlerWith is secureHandler with the login state given (nil: the socket).
+func secureHandlerWith(next http.Handler, login *webAuth) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		h := w.Header()
 		h.Set("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'")
@@ -83,7 +93,19 @@ func secureHandler(next http.Handler, auth *WebConfig) http.Handler {
 		h.Set("Cache-Control", "no-store")
 		// the web listener always asks for the password; the local API socket (auth nil)
 		// is guarded by its file permissions
-		if login != nil && !login.check(w, req) {
+		if login != nil {
+			who, ok := login.checkUser(w, req)
+			if !ok {
+				return
+			}
+			req = req.WithContext(withPrivilege(req.Context(), who.level, who.user))
+		} else if fromAPISocket(req) {
+			lvl, user := socketLevel(req)
+			req = req.WithContext(withPrivilege(req.Context(), lvl, user))
+		}
+		// privilege 0-14: read only (system area, mgmt.go)
+		if lvl, _ := requestPrivilege(req); lvl < privAdmin && !readOnlyAllowed(req) {
+			http.Error(w, "privilege level 15 is required to change the router", http.StatusForbidden)
 			return
 		}
 		if req.Method != http.MethodGet && req.Method != http.MethodHead && req.Header.Get("X-Requested-With") != "bgprouter" {

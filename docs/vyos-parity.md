@@ -306,9 +306,35 @@ Owner: branch `vp-system`.
 
 | Feature | VyOS equivalent | Before | Now | Pri | Cfg | Show | Tests | DP | Missing / limitations |
 |---|---|---|---|---|---|---|---|---|---|
-| _audit pending_ | | | | | | | | | |
+| Host name, domain | `system host-name`, `domain-name` | PARTIAL: in the configuration and prompts only, the kernel host name was never set | COMPLETE: kernel and `/etc/hostname`, restored on removal; domain from `ip domain name` | P0 | yes | yes | yes | - | |
+| Time zone | `system time-zone` | MISSING | COMPLETE: `clock timezone NAME` or fixed offset, `/etc/localtime` from the embedded zone database, used by logs and `show clock` | P0 | yes | yes | yes | - | no `clock summer-time` (use a zone name) |
+| NTP client | `service ntp server` (chrony) | MISSING: nothing set the clock | COMPLETE: Go client, several servers, selection with falseticker rejection, prefer, iburst, poll range, slew/step discipline, kernel sync status | P0 | yes | yes | yes | - | SNTP-grade discipline (no frequency estimation of its own), no peering, broadcast, NTS |
+| NTP in a VRF, source, authentication | `vrf`, `source-address`, (no auth in 1.4) | MISSING | COMPLETE: `ntp server vrf`, `ntp source`/`source`, MD5/SHA-1/SHA-256 keys, `ntp authenticate`, `trusted-key` | P1 | yes | yes | yes | - | |
+| NTP server for clients | `service ntp allow-client` | MISSING | COMPLETE: `ntp access-group serve-only`, `ntp master`, rate limit per client, firewall entry | P2 | yes | yes | yes | - | |
+| Router's own DNS resolution | `system name-server` | MISSING: `/etc/resolv.conf` unmanaged (the VM shipped the build container's) | COMPLETE: `ip domain lookup` manages resolv.conf (local forwarder, configured or WAN-learned servers, search list) and `ip host` in `/etc/hosts` | P0 | yes | - | yes | - | |
+| Management VRF | `vrf bind-to-all`, `service ssh vrf` | MISSING | PARTIAL: web UI (`ip http vrf`), NTP and syslog per VRF | P1 | yes | yes | yes | - | sshd cannot be bound to a VRF yet |
+| Access classes for SSH and web | `service ssh access-control`, firewall | MISSING | COMPLETE: `line vty` `access-class`/`ipv6 access-class`, `ip http access-class [ipv6]`, nftables table `inet bgprouter_mgmt` plus a check in the web server | P0 | yes | yes (nft counters) | yes | - | not lab-tested on VPP: there SSH and web traffic reach the kernel through the punt path, where the nft input hook sees it |
+| Local users, hashed passwords | `system login user` | PARTIAL: one web user; a second `username secret` replaced the first | COMPLETE: several web users, `$6$` hashes, redacted in exports | P0 | yes | - | yes | - | |
+| Privilege levels (admin / operator) | `level admin/operator` (removed in 1.4) | MISSING | COMPLETE: privilege 1-15 for web and SSH users; below 15 the API is read only, CLI prompt `>` and `configure` refused; local root stays 15 | P1 | yes | yes (`/api/system/session`) | yes | - | two effective levels (read only, full); no per-command authorisation; no RADIUS/TACACS+ |
+| Session timeout | `service ssh client-keepalive-interval`, login timeout | MISSING | COMPLETE: `line vty`/`line console` `exec-timeout` in the CLI | P1 | yes | - | - | - | applies to the CLI, not to an SSH shell outside it |
+| Banners | `system login banner pre-login/post-login` | MISSING | COMPLETE: `banner motd/login/exec` (`/etc/motd`, sshd `Banner`, CLI start) | P2 | yes | - | yes | - | |
+| SSH server | `service ssh` | COMPLETE: OS sshd | COMPLETE (unchanged; login banner and user privilege added) | P0 | yes | yes | yes | - | |
+| Remote syslog | `system syslog host` | MISSING | COMPLETE: UDP and TCP (RFC 5424, RFC 6587 framing), VRF, source interface, facility, trap level, queue with drop counter | P0 | yes | yes | yes | - | no TLS syslog |
+| Per-subsystem log levels | (`system syslog global facility`) | PARTIAL: one global `-debug` | COMPLETE: `logging level SUBSYSTEM LEVEL`, console and buffer levels | P1 | yes | yes | yes | - | |
+| Persistent logging with rotation | journald, logrotate | PARTIAL: OpenRC log file, never rotated | COMPLETE: `logging persistent` with size and file size | P1 | yes | yes | yes | - | the OpenRC output file of the VM is rotated only when the service starts (over 1 MiB) |
+| show / clear logging | `show log`, `delete log` | PARTIAL: buffer only | COMPLETE: destinations and counters, buffer, persistent files, `clear logging` | P1 | - | yes | yes | - | |
+| Uptime, CPU, memory, disk | `show system uptime/cpu/memory/storage` | PARTIAL: daemon uptime in `show version` | COMPLETE: system uptime, `show processes cpu [sorted]`, `show processes memory`, `show file systems` | P1 | - | yes | yes | - | |
+| Hardware, temperatures | `show hardware`, `show system sensors` | MISSING | COMPLETE: `show platform`, `show inventory`, `show environment [temperature]` from DMI, sysfs and hwmon | P2 | - | yes | yes | - | virtual machines expose no sensors |
+| Reboot, scheduled reload | `reboot`, `reboot at/in`, `reboot cancel` | PARTIAL: `reload` now | COMPLETE: `reload in/at/cancel`, `show reload`, warnings, kept across a daemon restart, warns during a confirmed-commit trial | P1 | - | yes | yes | - | needs the VM or installed image; no `poweroff` command |
 
-Notes for system management and services: none yet.
+Notes for system management and services:
+
+- Everything is in the router binary; no OS package was added. The VM image needs none
+  (zone data is embedded, sshd was already there).
+- Behaviour that changed for existing configurations: `hostname` now sets the system
+  host name (the IOS meaning). Everything else is off until configured.
+- Not done: binding sshd to a VRF, `clock summer-time`, TLS syslog, AAA (RADIUS/TACACS+),
+  per-command authorisation.
 
 
 ## 11. Configuration management and recovery

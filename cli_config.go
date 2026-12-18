@@ -129,6 +129,9 @@ func (c *cliCtx) configure() error { return c.configureAs("") }
 
 // configureAs runs a configuration session; source "merge" is "copy FILE running-config".
 func (c *cliCtx) configureAs(source string) error {
+	if c.priv > 0 && c.priv < privAdmin {
+		return errNotPrivileged // the API refuses the change anyway (system area)
+	}
 	text, err := c.readRunning()
 	if err != nil {
 		return err

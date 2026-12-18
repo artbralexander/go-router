@@ -24,6 +24,20 @@ type SSHConfig struct {
 	Retries    int       `json:"retries,omitempty"` // authentication attempts per connection (default 3)
 	Timeout    int       `json:"timeout,omitempty"` // seconds allowed for login (default 120)
 	Users      []SSHUser `json:"users,omitempty"`
+
+	// LoginBanner is derived from "banner login" (system area), not configured here:
+	// sshd shows /etc/issue before the password prompt.
+	LoginBanner bool `json:"-"`
+}
+
+// sshWithBanner is the SSH configuration with the login banner from the system area.
+func sshWithBanner(c *Config) *SSHConfig {
+	if c.SSH == nil {
+		return nil
+	}
+	s := *c.SSH
+	s.LoginBanner = c.System != nil && c.System.Banners != nil && c.System.Banners.Login != ""
+	return &s
 }
 
 // SSHUser is one account. Secret is a SHA-512 crypt hash ("$6$..."): plaintext given in
@@ -32,6 +46,8 @@ type SSHUser struct {
 	Name   string   `json:"name"`
 	Secret string   `json:"secret,omitempty"`
 	Keys   []string `json:"keys,omitempty"`
+	// Privilege 1-14 makes the user's CLI read-only (mgmt.go); 0 means 15.
+	Privilege int `json:"privilege,omitempty"`
 }
 
 var sshNameRE = regexp.MustCompile(`^[a-z_][a-z0-9_-]{0,31}$`)
@@ -104,6 +120,12 @@ func (c *SSHConfig) validate() error {
 				return fmt.Errorf("user %s: %w", u.Name, err)
 			}
 		}
+		if u.Privilege < 0 || u.Privilege > privAdmin {
+			return fmt.Errorf("user %s: privilege must be 1-15", u.Name)
+		}
+		if u.Privilege == privAdmin {
+			u.Privilege = 0
+		}
 		if u.Secret == "" && len(u.Keys) == 0 {
 			return fmt.Errorf("user %s needs a secret or a public key", u.Name)
 		}
@@ -144,6 +166,9 @@ func sshdConfig(c *SSHConfig) string {
 	w("AllowTcpForwarding no")
 	w("AllowAgentForwarding no")
 	w("PrintMotd yes")
+	if c.LoginBanner {
+		w("Banner /etc/issue")
+	}
 	return sb.String()
 }
 

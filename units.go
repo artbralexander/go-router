@@ -898,9 +898,18 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 		}})
 
 	ssh := &unit{name: "ssh", class: classResource,
-		spec: func(c *Config) any { return struct{ S *SSHConfig }{c.SSH} },
+		spec: func(c *Config) any {
+			if s := sshWithBanner(c); s != nil {
+				return struct {
+					S      *SSHConfig
+					Banner bool
+				}{s, s.LoginBanner}
+			}
+			return struct{ S *SSHConfig }{nil}
+		},
 		start: func(c *Config) error {
-			if err := applySSH(c.SSH); err != nil {
+			setSSHPrivileges(c.SSH) // system area: read-only CLI users (mgmt.go)
+			if err := applySSH(sshWithBanner(c)); err != nil {
 				slog.Warn("ssh server not configured", "proto", "ssh", "err", err)
 			}
 			return nil
@@ -1008,17 +1017,22 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 			return nil
 		}})
 
-	r.haUnits(old, target, add) // multi-WAN and HA: further WAN clients, multi-wan, vrrp (ha.go)
+	r.systemUnits(old, target, add) // system area: clock, NTP, logging, banners, resolver (system_unit.go)
+	r.haUnits(old, target, add)     // multi-WAN and HA: further WAN clients, multi-wan, vrrp (ha.go)
 
 	web := &unit{name: "web", class: classResource,
 		spec:  func(c *Config) any { return c.Web },
-		start: r.startWeb}
+		start: r.startWeb,
+		// users, privileges and access classes change in place (system area, mgmt.go)
+		restart: webRestartReason,
+		update:  func(_, c *Config) error { return r.updateWeb(c) }}
 	add(web)
 }
 
 // startWeb serves the web UI. The listener is retried: its address may appear later.
 func (r *Router) startWeb(c *Config) error {
 	web := &http.Server{Addr: c.Web.Listen, Handler: r.webHandler(c.Web), ReadHeaderTimeout: 10 * time.Second}
+	_ = r.updateWeb(c) // system area: access classes (mgmt.go)
 	first, err := webListen(c)
 	if err != nil && (r.live || r.super.strict) {
 		return fmt.Errorf("http %s: %w", web.Addr, err)
