@@ -174,6 +174,7 @@ func diagControl(diagSockOpts) func(network, address string, c syscall.RawConn) 
 }
 func diagSetTTL(syscall.RawConn, bool, int) error  { return errNotLinux }
 func kernelRouteGet(routeGetReq, *FwdLookup) error { return errNotLinux }
+func kernelSockets() ([]SocketEntry, error)        { return nil, errNotLinux }
 
 // system area (system_linux.go): host name and clock need Linux
 func setKernelHostname(string) error                { return errNotLinux }

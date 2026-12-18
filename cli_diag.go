@@ -559,6 +559,7 @@ func diagExecNodes() []*cliNode {
 // diagShowNodes are the show commands of the diagnostics area.
 func diagShowNodes() []*cliNode {
 	return []*cliNode{
+		openPortsNode(),
 		kw("debugging", "State of each debugging option").do(func(c *cliCtx, _ []string) error { return c.showDebugging() }),
 	}
 }

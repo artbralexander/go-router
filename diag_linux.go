@@ -3,6 +3,10 @@ package main
 // Linux socket options of the diagnostic probes (diag_icmp.go).
 
 import (
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
 	"syscall"
 )
 
@@ -98,4 +102,71 @@ func kernelRouteGet(r routeGetReq, l *FwdLookup) error {
 		}
 	}
 	return nil
+}
+
+// kernelSockets dumps the TCP and UDP sockets of every family with sock_diag and
+// names the process that holds each.
+func kernelSockets() ([]SocketEntry, error) {
+	s, err := newNLSockProto(4) // NETLINK_SOCK_DIAG
+	if err != nil {
+		return nil, err
+	}
+	defer s.Close()
+	var out []SocketEntry
+	for _, q := range [][2]byte{{syscall.AF_INET, 6}, {syscall.AF_INET6, 6}, {syscall.AF_INET, 17}, {syscall.AF_INET6, 17}} {
+		msgs, err := s.dump(20, inetDiagReq(q[0], q[1])) // SOCK_DIAG_BY_FAMILY
+		if err != nil {
+			return nil, err
+		}
+		for _, m := range msgs {
+			if e, ok := parseInetDiag(m.Data, q[1]); ok {
+				out = append(out, e)
+			}
+		}
+	}
+	procs := socketOwners()
+	for i := range out {
+		if out[i].ifindex > 0 {
+			out[i].Device = ifNameOf(out[i].ifindex)
+		}
+		if p, ok := procs[out[i].Inode]; ok {
+			out[i].Process, out[i].PID = p.name, p.pid
+		}
+	}
+	return out, nil
+}
+
+type sockOwner struct {
+	name string
+	pid  int
+}
+
+// socketOwners maps socket inodes to the processes that hold them.
+func socketOwners() map[uint32]sockOwner {
+	out := map[uint32]sockOwner{}
+	dirs, _ := filepath.Glob("/proc/[0-9]*/fd")
+	for _, d := range dirs {
+		pid, _ := strconv.Atoi(filepath.Base(filepath.Dir(d)))
+		fds, err := os.ReadDir(d)
+		if err != nil {
+			continue
+		}
+		name := ""
+		for _, f := range fds {
+			l, err := os.Readlink(filepath.Join(d, f.Name()))
+			if err != nil || !strings.HasPrefix(l, "socket:[") {
+				continue
+			}
+			ino, err := strconv.ParseUint(strings.TrimSuffix(strings.TrimPrefix(l, "socket:["), "]"), 10, 32)
+			if err != nil {
+				continue
+			}
+			if name == "" {
+				b, _ := os.ReadFile(filepath.Join(filepath.Dir(d), "comm"))
+				name = strings.TrimSpace(string(b))
+			}
+			out[uint32(ino)] = sockOwner{name, pid}
+		}
+	}
+	return out
 }

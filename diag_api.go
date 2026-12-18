@@ -29,6 +29,7 @@ func diagHandlers(mux *http.ServeMux, env func() diagEnv, js func(http.ResponseW
 	local := func(pattern string, h http.HandlerFunc) { mux.Handle(pattern, localOnly(h)) }
 	debugAPI(mux, js)
 	fwdLookupAPI(mux, func() []string { return env().vrfs() }, js)
+	socketsAPI(mux, func() []string { return env().vrfs() }, js)
 	// stream runs a probe whose events go out one per line. A request that is not
 	// valid fails with 400 before the stream starts.
 	stream := func(w http.ResponseWriter, req *http.Request, body any, run func(ctx context.Context, emit func(any) error) error) {
