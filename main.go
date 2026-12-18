@@ -304,6 +304,7 @@ func startRouter(ctx context.Context, cfg *Config, cfgPath string, strict bool) 
 	}
 	r := &Router{vppdp: vppdp, cfg: cfg, mrib: newMainRIB(fib), started: time.Now(), cfgPath: cfgPath, reload: make(chan struct{}, 1),
 		super: newSupervisor(strict), st: newUnitState(), mfwd: newMPLSFwd()}
+	vppdp.mirrorAdded = r.vppMirrorAdded
 	var cancel context.CancelFunc
 	r.ctx, cancel = context.WithCancel(ctx)
 	r.cancel = cancel

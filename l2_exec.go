@@ -1,20 +1,32 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"os/exec"
 	"runtime"
+	"slices"
 	"strings"
 )
 
 type l2Runner func(args ...string) ([]byte, error)
 
+// execRunner runs a command. It returns standard output only, unless the
+// command fails: then standard error too, for the message. Notices on
+// standard error must not reach a parser: Ubuntu's iproute2 prints "info:
+// Using default fan map value" whenever a VXLAN device exists, in the middle
+// of "ip -j link" output.
 func execRunner(args ...string) ([]byte, error) {
-	out, err := exec.Command(args[0], args[1:]...).CombinedOutput()
-	return out, err
+	var stdout, stderr bytes.Buffer
+	cmd := exec.Command(args[0], args[1:]...)
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if err := cmd.Run(); err != nil {
+		return append(stdout.Bytes(), stderr.Bytes()...), err
+	}
+	return stdout.Bytes(), nil
 }
 
 // applyL2 makes the kernel match the layer 2 configuration.
@@ -36,10 +48,13 @@ func applyL2(cfg *Config) error {
 func applyL2With(cfg *Config, run l2Runner) error {
 	st, err := readL2State(run)
 	if err != nil {
-		if cfg.L2 == nil {
+		if cfg.L2 == nil && !slices.ContainsFunc(cfg.Interfaces, func(ic InterfaceConf) bool {
+			_, _, ok := subInterface(ic.Name)
+			return ok
+		}) {
 			return nil // nothing to clean up and no tools: not a layer 2 system
 		}
-		return err
+		return err // subinterfaces to create
 	}
 	cmds, err := planL2(cfg, st)
 	if err != nil {

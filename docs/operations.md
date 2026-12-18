@@ -384,7 +384,9 @@ VPP's FIB itself.
 - Log lines (proto `vpp`): `vpp running` (pid, start count), `vpp reconciled`
   (unchanged, to add, to remove, time), `vpp restarted: restoring interfaces, routes and
   labels`, `vpp route` and `vpp interface` (a write VPP refused, with its error),
-  `stopping the VPP an earlier run left`, `vpp tunnel` (a tunnel VPP refused, with the
+  `stopping the VPP an earlier run left`, `vpp evpn` (a VNI step VPP refused: bridge
+  domain, BVI, tunnel, static MAC or neighbour, with the VNI), `evpn stays in the kernel`
+  (proto `evpn`, at start: why EVPN does not run in VPP), `vpp tunnel` (a tunnel VPP refused, with the
   step: create, mirror, peer).
 - VPP's own log is `/run/bgprouter/vpp/vpp.log`, what it printed `vpp.out`. Its CLI:
   `vppctl -s /run/bgprouter/vpp/cli.sock`.
@@ -452,6 +454,10 @@ VPP's FIB itself.
 | WireGuard to a VPP tunnel never completes a handshake | `show dataplane vpp errors` counting "Peer error" under `wg4-input`: VPP has no crypto engine for ChaCha20-Poly1305. Install `vpp-crypto-engines` (VPP 26.10). Otherwise check the keys and that the endpoint reaches the port's address. |
 | OSPF or BGP over a VPP port does not come up | The protocols use the mirror: `ip addr show PORT` must have the address and be up, and `show dataplane vpp errors` shows whether VPP dropped the packets instead of punting them. "Multicast RPF check failed" means the port has no mFIB entry for link-local multicast (the log has a `vpp interface` warning for `multicast punt`). OSPF stuck in ExStart/Exchange is an MTU mismatch: the port's `mtu` (default 1500) must match the neighbour's. |
 | IPv6 hosts on a VPP port in a VRF get no neighbour advertisement from the router | `show dataplane vpp errors` counts "Multicast RPF check failed" for their solicitations: the port's IPv6 was enabled in another table. `show dataplane vpp fib` has the `ip6 enable` error, if any; a restart of VPP (or of the router) rebuilds the port in the right order. |
+| `show dataplane` says `EVPN: kernel (...)` | The VTEP source is not an address of a VPP-forwarded port, or an access port is in kernel mode for another feature (the reason names it). EVPN works, in the kernel. Put the VTEP address on a VPP port (not a loopback), and keep the access ports free of kernel-mode features. |
+| A VNI is `failed` or stays `pending` in `show dataplane` | The log has `vpp evpn` lines with VPP's error. `VPP lacks message`: the `vxlan` plugin did not load (`vpp.log`). A mirror name (the VNI's bridge name) taken by an existing Linux device fails the BVI mirror step. |
+| EVPN hosts in VPP cannot reach a remote VTEP's hosts | `show evpn vni` must list the remote VTEP (its IMET route), `show dataplane vpp interfaces` a `vxlan_tunnelN` whose counters move, and `vppctl ... show bridge-domain VNI detail` the tunnel with split-horizon group 1. `show errors` counting `no such tunnel` under `vxlan4-input`: a VTEP sends VXLAN to the router with no tunnel for it (no IMET or type-2 route from it yet). In a lab over AF_PACKET and veths, frames decapsulated by VPP and dropped by the kernel on the way out mean TX checksum offload is on at the sender: `ethtool -K DEV tx off` ([vpp.md](vpp.md#a-lab-caveat-checksum-offload-over-af_packet)). |
+| Type-5 traffic from a VPP port into a VRF's L3VNI is dropped | `show dataplane vpp fib` has `L3VNI N is not in VPP yet` while the VNI is pending. `vppctl ... show ip neighbor` must map the remote VTEP to its router MAC on the BVI (from the type-5 route); `show ip fib table T PREFIX` must point at the VTEP on the BVI. |
 | Labelled packets arriving on a VPP port are dropped | Labels VPP cannot forward itself (VPN labels, next hops not through a VPP port) go to the kernel through the main table's door: the kernel needs `CONFIG_MPLS_ROUTING` and must have the label (`show mpls forwarding`). `show dataplane vpp mpls` shows VPP's entries. |
 | Labels are exchanged but traffic is dropped | `ip -f mpls route`; `/proc/sys/net/mpls/conf/IF/input` must be 1; a kernel without MPLS logs `kernel MPLS routing not available`. |
 | Small pings pass across the core, large transfers stall | MTU: each label adds 4 bytes. Set `mtu` on both ends of every core link ([MTU](configuration.md#mtu-and-jumbo-frames)) and check with `ping -M do -s 1472` from a customer host. |

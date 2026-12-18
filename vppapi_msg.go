@@ -463,6 +463,14 @@ func vppSetMTUMsg(id uint16, client, ctx, swIf uint32, mtu uint32) []byte {
 	return e.b
 }
 
+// vppIP4On is the flag of sw_interface_ip4_enable_disable that turns IPv4 on.
+// VPP 26.10's handler passes the flag to the ip4-not-enabled feature itself,
+// so 1 adds that drop feature and 0 removes it (checked against VPP 26.10 in
+// the lab: a fresh BVI holds one reference, 0 clears it, and 0 again is a
+// no-op). Like the ethertype of lcp_ethertype_enable, recheck it when the
+// message's CRC changes.
+const vppIP4On = false
+
 func vppIfEnableMsg(id uint16, client, ctx, swIf uint32, on bool) []byte {
 	e := vppRequest(id, client, ctx)
 	e.u32(swIf)

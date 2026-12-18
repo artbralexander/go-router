@@ -419,7 +419,9 @@ func (f *fakeVPP) apply(msg string, b []byte) error {
 		f.l2fib[key] = sw
 	case vppMsgIP4Enable:
 		sw := d.u32()
-		f.ip4On[sw] = d.u8() == 1
+		// VPP 26.10 inverts the flag (see vppIP4On): 0 removes the
+		// ip4-not-enabled feature, 1 adds it
+		f.ip4On[sw] = d.u8() == 0
 	case vppMsgIPMrouteAddDel:
 		add, multi := d.u8() == 1, d.u8() == 1
 		table := d.u32()

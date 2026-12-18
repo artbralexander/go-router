@@ -462,7 +462,11 @@ func vppPrepDoor(name string) {
 
 // vppMirrorUp brings up the Linux mirror of a tunnel VPP has just created.
 func vppMirrorUp(name string, mtu int) {
-	if out, err := exec.Command("ip", "link", "set", "dev", name, "mtu", strconv.Itoa(mtu), "up").CombinedOutput(); err != nil {
+	args := []string{"link", "set", "dev", name, "up"}
+	if mtu > 0 { // 0: as VPP made it (a BVI's mirror)
+		args = append(args, "mtu", strconv.Itoa(mtu))
+	}
+	if out, err := exec.Command("ip", args...).CombinedOutput(); err != nil {
 		slog.Warn("vpp: cannot bring the tunnel mirror up", "proto", "vpp", "if", name, "err", strings.TrimSpace(string(out)))
 	}
 }
@@ -549,6 +553,19 @@ func (r *Router) afterVPPRestart(rt *vppRuntime, mk func(*mplsAccelPlan) (mplsAc
 	}
 	kernelMTU.apply(c.kernelMTUs(), c.selfManaged())
 	r.mfwd.setVPP(mk)
+}
+
+// vppMirrorAdded gives a mirror that VPP created late (a VNI's BVI, created
+// by the evpn unit after the interfaces unit ran) its addresses and VRF.
+func (r *Router) vppMirrorAdded(name string) {
+	r.stateMu.Lock()
+	defer r.stateMu.Unlock()
+	if r.vpp.Load() == nil {
+		return // stopped meanwhile
+	}
+	if err := r.applyIfaces(canonicalConfig(r.config())); err != nil {
+		slog.Warn("vpp: interfaces after a new mirror", "proto", "vpp", "if", name, "err", err)
+	}
 }
 
 func (r *Router) handleVPP(w http.ResponseWriter, req *http.Request) {

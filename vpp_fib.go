@@ -132,6 +132,9 @@ type vppDP struct {
 	tunSt    map[string]*vppTunState
 	tunErr   map[string]string
 	mirrorUp func(name string, mtu int) // brings a new tunnel mirror up in Linux
+	// mirrorAdded is told, in its own goroutine, of a mirror VPP created after
+	// the interfaces were set up (a VNI's BVI): its addresses go on it then
+	mirrorAdded func(name string)
 	// EVPN (vpp_evpn.go): on, the wanted bridge domains per VNI (kept across
 	// VPP restarts), what VPP has, why one failed, and the BVIs' mirrors
 	evpn     bool
@@ -155,7 +158,7 @@ type vppDP struct {
 }
 
 func newVPPDP() *vppDP {
-	d := &vppDP{ifName: kernelIfName, macOf: kernelMAC, prep: func(string) {}, mirrorUp: func(string, int) {},
+	d := &vppDP{ifName: kernelIfName, macOf: kernelMAC, prep: func(string) {}, mirrorUp: func(string, int) {}, mirrorAdded: func(string) {},
 		tuns: map[string]*vppTunnel{}, tunSt: map[string]*vppTunState{}, tunErr: map[string]string{},
 		bds: map[uint32]*vppBDWant{}, bdSt: map[uint32]*vppBDState{}, bdErr: map[uint32]string{}, bviPorts: map[string]bool{},
 		doors: map[uint32]string{}, ports: map[string]bool{}, routes: map[vppKey]*vppRouteWant{},

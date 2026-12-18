@@ -297,7 +297,7 @@ from the `linux` shell:
 | `show mpls ldp bindings A.B.C.D/M` | The bindings of one prefix |
 | `show mpls forwarding backend` | Configured and active forwarding backend, and per interface the backend, the hook in use (`xdp-native`, `xdp-generic`, `tc`, `linux`), the program ID and why it is not attached |
 | `show mpls forwarding statistics` | Per label: whether the fast path has it, packets, bytes, packets it handed to the kernel, and why a label is not in it |
-| `show dataplane` | The VPP dataplane: VPP's process, version, starts and last error, files; per port the driver, device, VPP interface, mirror (ifindex, up), VRF table and forwarding mode (`VPP`, `VPP, door`, `kernel (reason)`); per GRE and WireGuard tunnel the dataplane that carries it and its VPP interface |
+| `show dataplane` | The VPP dataplane: VPP's process, version, starts and last error, files; per port the driver, device, VPP interface, mirror (ifindex, up), VRF table and forwarding mode (`VPP`, `VPP, door`, `kernel (reason)`); per GRE and WireGuard tunnel the dataplane that carries it and its VPP interface; EVPN: `VPP` or `kernel (reason)`, and per VNI in VPP its kind (L2 or L3), VRF table, BVI, state (`pending`, `ready`, `failed: ...`), remote VTEPs, flood list and static MAC count. An access port in VPP reads `VPP, VNI N bridge domain` |
 | `show dataplane vpp fib` | Routes the RIBs installed: forwarded by VPP, handed to the kernel, subnets of VPP ports (VPP's own); routes in VPP, pending and failed writes, API writes and errors, the last error and the last reconcile (unchanged, added, removed) |
 | `show dataplane vpp interfaces` | VPP: `show interface` (counters per VPP interface) |
 | `show dataplane vpp hardware` | VPP: `show hardware-interfaces` (NIC, driver, queues) |
@@ -308,7 +308,7 @@ from the `linux` shell:
 | `show dataplane vpp ipv6` | VPP: `show ip6 fib summary` |
 | `show dataplane vpp runtime` | VPP: `show runtime` (time per graph node, vectors per call) |
 | `show dataplane vpp version` | VPP: `show version` |
-| `show dataplane` | The VPP dataplane: VPP's process, version, starts and last error, files; per port the driver, device, VPP interface, mirror (ifindex, up), VRF table and forwarding mode (`VPP`, `VPP, door`, `kernel (reason)`); per GRE and WireGuard tunnel the dataplane that carries it and its VPP interface |
+| `show dataplane` | The VPP dataplane: VPP's process, version, starts and last error, files; per port the driver, device, VPP interface, mirror (ifindex, up), VRF table and forwarding mode (`VPP`, `VPP, door`, `kernel (reason)`); per GRE and WireGuard tunnel the dataplane that carries it and its VPP interface; EVPN: `VPP` or `kernel (reason)`, and per VNI in VPP its kind (L2 or L3), VRF table, BVI, state (`pending`, `ready`, `failed: ...`), remote VTEPs, flood list and static MAC count. An access port in VPP reads `VPP, VNI N bridge domain` |
 | `show dataplane vpp fib` | Routes the RIBs installed: forwarded by VPP, handed to the kernel, subnets of VPP ports (VPP's own); routes in VPP, pending and failed writes, API writes and errors, the last error and the last reconcile (unchanged, added, removed) |
 | `show dataplane vpp interfaces` | VPP: `show interface` (counters per VPP interface) |
 | `show dataplane vpp hardware` | VPP: `show hardware-interfaces` (NIC, driver, queues) |

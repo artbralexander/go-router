@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"os"
 	"strings"
 	"testing"
 )
@@ -346,5 +347,51 @@ func TestRunL2Errors(t *testing.T) {
 	k = &fakeKernel{failOn: "ip link add", failMsg: "RTNETLINK answers: File exists"}
 	if err := runL2(cmds, k.run); err != nil {
 		t.Errorf("File exists is fine: %v", err)
+	}
+}
+
+// TestExecRunnerStdoutOnly: a notice on standard error (Ubuntu's iproute2
+// prints one for every VXLAN device) must not reach a JSON parser; a failure
+// still carries it. The test binary itself is the command.
+func TestExecRunnerStdoutOnly(t *testing.T) {
+	if mode := os.Getenv("BGPROUTER_EXEC_HELPER"); mode != "" {
+		fmt.Print(`[{"ifname":`)
+		fmt.Fprintln(os.Stderr, "info: Using default fan map value (33)")
+		fmt.Print(`"eth1"}]`)
+		if mode == "fail" {
+			os.Exit(2)
+		}
+		os.Exit(0)
+	}
+	run := func(mode string) ([]byte, error) {
+		t.Setenv("BGPROUTER_EXEC_HELPER", mode)
+		return execRunner(os.Args[0], "-test.run", "^TestExecRunnerStdoutOnly$")
+	}
+	out, err := run("ok")
+	if err != nil || string(out) != `[{"ifname":"eth1"}]` {
+		t.Errorf("success: %q, %v", out, err)
+	}
+	out, err = run("fail")
+	if err == nil || !strings.Contains(string(out), "fan map") {
+		t.Errorf("failure: %q, %v", out, err)
+	}
+}
+
+// TestApplyL2ReadErrorWithSubinterfaces: a kernel state that cannot be read
+// is only ignored when there is no layer 2 work at all, not when dot1q
+// subinterfaces must be created (they were silently left out after a VPP
+// restart).
+func TestApplyL2ReadErrorWithSubinterfaces(t *testing.T) {
+	k := &fakeKernel{failOn: "ip -j -d link show", failMsg: "boom"}
+	c, _ := parseIOS("router-id 1.1.1.1\ninterface eth1\n ip address 10.0.0.1/24\nend\n")
+	if err := applyL2With(c, k.run); err != nil {
+		t.Errorf("no layer 2 work: %v", err)
+	}
+	c, err := parseIOS("router-id 1.1.1.1\ninterface eth1.100\n ip address 10.0.1.1/24\nend\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := applyL2With(c, k.run); err == nil {
+		t.Error("a subinterface to create, and the kernel state unread: no error")
 	}
 }

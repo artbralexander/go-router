@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // evpnVPPConfig: EVPN with its VTEP on VPP port vpp1, access port vpp2 in VNI
@@ -154,6 +155,8 @@ func (f *fakeVPP) bviOf(bd uint32) uint32 {
 // everything again after VPP restarts.
 func TestVPPEVPNL2(t *testing.T) {
 	d, f := evpnRig(t)
+	added := make(chan string, 4)
+	d.mirrorAdded = func(name string) { added <- name }
 	// the access port waits for its domain and blocks nothing
 	d.sync()
 	if f.bdOf(2) != 0 {
@@ -180,6 +183,14 @@ func TestVPPEVPNL2(t *testing.T) {
 		}
 	}
 	check(f, "created")
+	select {
+	case n := <-added:
+		if n != "br10100" {
+			t.Errorf("mirror added: %q", n)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("the BVI's new mirror was not reported, so it would get no addresses")
+	}
 	if st := d.Status(); st.Ports["br10100"] == 0 || st.Doors[0] != "eth1" {
 		t.Errorf("the BVI's mirror is a port, not a door: %+v %+v", st.Ports, st.Doors)
 	}

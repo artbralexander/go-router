@@ -510,6 +510,11 @@ func (d *vppDP) evpnOps(ops []vppOp, after []func(error)) ([]vppOp, []func(error
 					}
 				}
 			}
+			// the BVI joins, then gets its table and IP
+			add(op(fmt.Sprintf("bvi join %d", vni), vppMsgL2Bridge, vppMsgL2BridgeReply,
+				func(id uint16, c, ctx uint32) []byte {
+					return vppL2BridgeMsg(id, c, ctx, bvi, vni, vppL2PortBVI, 0, true)
+				}), step("bvi join"))
 			if cfg.L3 {
 				if cfg.Table != 0 && !d.tables[cfg.Table] {
 					ops, after = d.tableOps(cfg.Table, ops, after)
@@ -521,14 +526,10 @@ func (d *vppDP) evpnOps(ops []vppOp, after []func(error)) ([]vppOp, []func(error
 				// no address: IP is turned on explicitly, or VPP drops what
 				// the BVI receives (ip4-not-enabled)
 				add(op(fmt.Sprintf("bvi ip4 %d", vni), vppMsgIP4Enable, vppMsgIP4EnableReply,
-					func(id uint16, c, ctx uint32) []byte { return vppIfEnableMsg(id, c, ctx, bvi, true) }), step("bvi ip4 enable"))
+					func(id uint16, c, ctx uint32) []byte { return vppIfEnableMsg(id, c, ctx, bvi, vppIP4On) }), step("bvi ip4 enable"))
 				add(op(fmt.Sprintf("bvi ip6 %d", vni), vppMsgIP6Enable, vppMsgIP6EnableReply,
 					func(id uint16, c, ctx uint32) []byte { return vppIfEnableMsg(id, c, ctx, bvi, true) }), step("bvi ip6 enable"))
 			}
-			add(op(fmt.Sprintf("bvi join %d", vni), vppMsgL2Bridge, vppMsgL2BridgeReply,
-				func(id uint16, c, ctx uint32) []byte {
-					return vppL2BridgeMsg(id, c, ctx, bvi, vni, vppL2PortBVI, 0, true)
-				}), step("bvi join"))
 			add(op(fmt.Sprintf("bvi up %d", vni), vppMsgSetFlags, vppMsgSetFlagsReply,
 				func(id uint16, c, ctx uint32) []byte { return vppIfFlagsMsg(id, c, ctx, bvi, true) }), step("bvi up"))
 			if m := cfg.Mirror; m != "" {
@@ -546,6 +547,7 @@ func (d *vppDP) evpnOps(ops []vppOp, after []func(error)) ([]vppOp, []func(error
 					d.ports[m], d.bviPorts[m] = true, true
 					d.mirrorUp(m, 0)
 					d.ifDirty = true
+					go d.mirrorAdded(m)
 				})
 			}
 			// the setup's last step decides

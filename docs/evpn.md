@@ -37,6 +37,16 @@ advertised as type-2 routes, and withdrawn when the kernel ages them out. A MAC 
 already known from a remote type-2 route is never advertised as local, so it cannot flap
 between VTEPs.
 
+## With the VPP dataplane
+
+With `dataplane vpp`, VPP forwards EVPN when the VTEP source is an address of a
+VPP-forwarded port and every access port is a VPP port: one bridge domain per VNI, one
+VXLAN tunnel per remote VTEP, type-2 routes as static L2 FIB entries, type-3 routes as
+flooding, local MACs learned by VPP (read every 2 seconds instead of the kernel FDB),
+and the L3VNIs of VRFs through a BVI with the router MAC. The bridge name (`br<VNI>`)
+is then the BVI's Linux mirror, where the router's own address in the VNI goes.
+Otherwise EVPN stays in the kernel, as described here. See [vpp.md](vpp.md#evpn).
+
 ## Inspecting
 
 ```

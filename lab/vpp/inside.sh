@@ -8,7 +8,9 @@
 # vpp5, a port in kernel mode; static nexthop-vrf routes leak between the main
 # table and VRF red; BFD (UDP) with FRR. A GRE tunnel (with OSPF across it) and
 # a WireGuard tunnel to kernel tunnels in the peer's namespace, both carried by
-# VPP. Prints PASS/FAIL.
+# VPP. EVPN in VPP against FRR with kernel VXLAN (namespace vtep, behind vpp6):
+# L2 VNI 10100 between host7 (access port vpp7) and host8, and VRF red's L3VNI
+# 5000 (type-5) between host3/host4 and host9. Prints PASS/FAIL.
 check() { n=$1; shift; if "$@" >/dev/null 2>&1; then echo "  PASS  $n"; else echo "  FAIL  $n"; fi; }
 wait_for() { s=$1 n=$2; shift 2; i=0; while [ $i -lt "$s" ]; do "$@" >/dev/null 2>&1 && break; sleep 1; i=$((i+1)); done; check "$n" "$@"; }
 no() { ! "$@"; }
@@ -68,6 +70,52 @@ ip link add veth5 type veth peer name eth0 netns host6
 ip netns exec host6 sh -c 'ip link set lo up; ip link set eth0 up; ip link add link eth0 name eth0.100 type vlan id 100; ip addr add 10.96.0.10/24 dev eth0.100; ip link set eth0.100 up; ip route add default via 10.96.0.1'
 ip netns exec host6 ethtool -K eth0 tx off >/dev/null; ethtool -K veth5 tx off >/dev/null
 
+# EVPN: a second VTEP (FRR with kernel VXLAN, as lab/frr-evpn) behind vpp6,
+# host8 on its VNI 10100 and host9 in its VRF red (L3VNI 5000); host7 behind
+# access port vpp7 on the router's side of VNI 10100
+mk vtep 6 10.91.6.10/24 "" 2001:db8:91:6::10/64
+mk host7 7 10.150.0.7/24 "" 2001:db8:150::7/64
+ip netns exec host7 ip link set eth0 address 02:aa:00:00:00:07
+ip netns exec vtep sh -c '
+  sysctl -qw net.ipv4.ip_forward=1 net.ipv6.conf.all.forwarding=1
+  ip link add br10100 type bridge && ip link set br10100 addrgenmode none up
+  ip link add vxlan10100 type vxlan id 10100 local 10.91.6.10 dstport 4789 nolearning
+  ip link set vxlan10100 master br10100 addrgenmode none up
+  ip link add red type vrf table 1001 && ip link set red up
+  ip link add br5000 type bridge && ip link set br5000 master red addrgenmode none up
+  ip link add vxlan5000 type vxlan id 5000 local 10.91.6.10 dstport 4789 nolearning
+  ip link set vxlan5000 master br5000 addrgenmode none up'
+for n in 8 9; do
+  ip netns add host$n
+  ip netns exec host$n sysctl -qw net.ipv6.conf.all.disable_ipv6=0 net.ipv6.conf.default.disable_ipv6=0
+  ip link add h$n netns vtep type veth peer name eth0 netns host$n
+  ip netns exec host$n sh -c "ip link set lo up; ip link set eth0 address 02:aa:00:00:00:0$n mtu 1450 up; ethtool -K eth0 tx off >/dev/null"
+  ip netns exec vtep ethtool -K h$n tx off >/dev/null
+done
+ip netns exec host8 sh -c 'ip addr add 10.150.0.8/24 dev eth0; ip -6 addr add 2001:db8:150::8/64 dev eth0 nodad'
+ip netns exec vtep sh -c 'ip link set h8 master br10100 up; ip link set h9 master red up; ip addr add 10.98.0.1/24 dev h9; ip -6 addr add 2001:db8:98::1/64 dev h9 nodad'
+ip netns exec host9 sh -c 'ip addr add 10.98.0.10/24 dev eth0; ip -6 addr add 2001:db8:98::10/64 dev eth0 nodad; ip route add default via 10.98.0.1; ip -6 route add default via 2001:db8:98::1'
+ip netns exec host7 ip link set eth0 mtu 1450
+mkdir -p /run/vtep && chown frr:frr /run/vtep
+printf 'hostname vtep\n' >/run/vtep/frr.conf && chown frr:frr /run/vtep/frr.conf
+for dm in zebra bgpd; do
+  ip netns exec vtep /usr/lib/frr/$dm -d -N vtep -i /run/vtep/$dm.pid --vty_socket /run/vtep -z /run/vtep/zserv.api -f /run/vtep/frr.conf 2>/dev/null
+done
+# configured live, as for the peer (FRR 8.4 drops some file settings)
+i=0; until vtysh --vty_socket /run/vtep -c "configure terminal" \
+  -c "vrf red" -c "vni 5000" -c "exit-vrf" \
+  -c "router bgp 65004" -c "bgp router-id 10.91.6.10" -c "no bgp ebgp-requires-policy" \
+  -c "neighbor 10.91.6.1 remote-as 65001" -c "neighbor 10.91.6.1 timers 3 9" \
+  -c "address-family ipv4 unicast" -c "no neighbor 10.91.6.1 activate" -c "exit-address-family" \
+  -c "address-family l2vpn evpn" -c "neighbor 10.91.6.1 activate" -c "advertise-all-vni" \
+  -c "vni 10100" -c "route-target import 65000:10100" -c "route-target export 65000:10100" -c "exit-vni" -c "exit-address-family" \
+  -c "router bgp 65004 vrf red" -c "bgp router-id 10.91.6.10" -c "no bgp ebgp-requires-policy" \
+  -c "address-family ipv4 unicast" -c "redistribute connected" -c "exit-address-family" \
+  -c "address-family ipv6 unicast" -c "redistribute connected" -c "exit-address-family" \
+  -c "address-family l2vpn evpn" -c "advertise ipv4 unicast" -c "advertise ipv6 unicast" \
+  -c "route-target import 65000:5000" -c "route-target export 65000:5000" >/dev/null 2>&1 || [ $i -ge 20 ]; do sleep 0.5; i=$((i+1)); done
+FV="vtysh --vty_socket /run/vtep"
+
 # the FRR neighbour: OSPF and OSPFv3, announcing its loopback and (for the churn
 # test) kernel routes
 mkdir -p /run/peer && chown frr:frr /run/peer
@@ -98,6 +146,8 @@ hostname vpplab
 router-id 10.255.0.1
 !
 vrf definition red
+ vni 5000
+ route-target both 65000:5000
 !
 dataplane vpp
  port vpp1 af-packet veth1
@@ -105,6 +155,16 @@ dataplane vpp
  port vpp3 af-packet veth3
  port vpp4 af-packet veth4
  port vpp5 af-packet veth5
+ port vpp6 af-packet veth6
+ port vpp7 af-packet veth7
+!
+interface vpp6
+ ip address 10.91.6.1/24
+ ipv6 address 2001:db8:91:6::1/64
+!
+interface br10100
+ ip address 10.150.0.1/24
+ ipv6 address 2001:db8:150::1/64
 !
 interface vpp1
  ip address 10.91.1.1/24
@@ -160,6 +220,23 @@ interface wg0
 router ospf 1
 !
 ipv6 router ospf 1
+!
+router bgp 65001
+ bgp router-id 10.255.0.1
+ neighbor 10.91.6.10 remote-as 65004
+ neighbor 10.91.6.10 timers 3 9
+ address-family l2vpn evpn
+  neighbor 10.91.6.10 activate
+ exit-address-family
+ address-family ipv4 vrf red
+  redistribute connected
+ exit-address-family
+!
+l2vpn evpn
+ vtep source 10.91.6.1
+ vni 10100
+  route-target both 65000:10100
+  member interface vpp7
 !
 ip route vrf red 10.97.0.0 255.255.255.0 10.94.0.10
 ipv6 route vrf red 2001:db8:97::/64 2001:db8:94::10
@@ -256,6 +333,42 @@ check "the peer received it encrypted" sh -c 'ip netns exec peer wg show wgp tra
 check "show dataplane lists the tunnels" sh -c 'o=$(bgprouter cli -c "show dataplane"); echo "$o" | grep Tunnel1 | grep -q VPP && echo "$o" | grep wg0 | grep -q VPP'
 check "show dataplane vpp fib counts the kernel's routes" sh -c 'bgprouter cli -c "show dataplane vpp fib" | grep -q "handed to the kernel: *[1-9]"'
 
+echo "== EVPN in VPP =="
+# the counters of the VXLAN tunnel to the far VTEP for a VNI
+vxif() { echo "vxlan_tunnel$($V show vxlan tunnel | sed -n "s/^\[\([0-9]*\)\].*dst 10.91.6.10.* vni $1 .*/\1/p" | head -1)"; }
+rxc() { vpp show interface "$1" | awk '/rx packets/ {n=$NF; exit} END {print n+0}'; }
+check "show dataplane: EVPN in VPP" sh -c 'bgprouter cli -c "show dataplane" | grep -q "^EVPN: VPP"'
+check "access port vpp7 is in VNI 10100's bridge domain" sh -c 'bgprouter cli -c "show dataplane" | grep "^vpp7" | grep -q "VPP, VNI 10100 bridge domain"'
+check "vxlan plugin loaded, no kernel VXLAN device for VNI 10100" sh -c "$V show plugins | grep -q vxlan_plugin && ! ip link show vxlan10100"
+wait_for 90 "EVPN session with FRR" sh -c 'bgprouter cli -c "show bgp l2vpn evpn summary" | grep 10.91.6.10 | grep -qv -iE "idle|active|connect"'
+wait_for 60 "IMET from FRR: a VXLAN tunnel in VPP, split horizon" sh -c "$V show bridge-domain 10100 detail | grep -E 'vxlan_tunnel[0-9]+ +[0-9]+ +[0-9]+ +1 '"
+check "the router's VNI is present in Linux: br10100 is the BVI's mirror" sh -c "$V show lcp | grep -q 'bvi.*br10100' && ip -d link show br10100 | grep -q tun"
+wait_for 30 "L2: host7 reaches host8 across VNI 10100" ip netns exec host7 ping -c 2 -W 2 10.150.0.8
+t=$(vxif 10100); before=$(txc "$t"); rbefore=$(rxc "$t")
+check "L2: 20 pings host7 -> host8" ip netns exec host7 ping -c 20 -i 0.05 -W 2 10.150.0.8
+check "VPP encapsulated them ($t tx +$(( $(txc "$t") - before )))" [ $(( $(txc "$t") - before )) -ge 20 ]
+check "VPP decapsulated the replies ($t rx +$(( $(rxc "$t") - rbefore )))" [ $(( $(rxc "$t") - rbefore )) -ge 20 ]
+check "IPv6 L2: host7 reaches host8" ip netns exec host7 ping -6 -c 3 -W 2 2001:db8:150::8
+wait_for 30 "VPP learned host7's MAC on the access port" sh -c "$V show l2fib all | grep 02:aa:00:00:00:07 | grep -q host-veth7"
+wait_for 30 "the router advertises it: FRR has host7's MAC behind 10.91.6.1" sh -c "$FV -c 'show evpn mac vni 10100' | grep 02:aa:00:00:00:07 | grep -q 10.91.6.1"
+wait_for 30 "FRR's host8 MAC is static in VPP, into the tunnel" sh -c "$V show l2fib all | grep 02:aa:00:00:00:08 | grep -q vxlan_tunnel"
+check "show evpn mac: host7 local, host8 remote" sh -c 'o=$(bgprouter cli -c "show evpn mac vni all"); echo "$o" | grep 02:aa:00:00:00:07 | grep -q local && echo "$o" | grep 02:aa:00:00:00:08 | grep -q 10.91.6.10'
+check "VPP learns nothing through the tunnel" sh -c "! $V show l2fib all | grep vxlan_tunnel | grep -v ' \* ' | grep -q ."
+wait_for 30 "IRB: host7 reaches the router on br10100 (the BVI)" ip netns exec host7 ping -c 2 -W 2 10.150.0.1
+check "IRB: host8 reaches it across the VNI" ip netns exec host8 ping -c 2 -W 2 10.150.0.1
+check "IRB IPv6: host8 reaches the router" ip netns exec host8 ping -6 -c 2 -W 2 2001:db8:150::1
+wait_for 60 "type-5: FRR's 10.98.0.0/24 in VPP table 1001 via the BVI" sh -c "$V show ip fib table 1001 10.98.0.0/24 | grep -q '10.91.6.10 bvi'"
+check "type-5: the remote router MAC is a neighbour on the BVI" sh -c "$V show ip neighbor | grep 10.91.6.10 | grep -q bvi"
+wait_for 60 "type-5: host3 (VRF red) reaches host9 behind FRR" ip netns exec host3 ping -c 2 -W 2 10.98.0.10
+t=$(vxif 5000); before=$(txc "$t"); rbefore=$(rxc "$t"); kbefore=$(cat /sys/class/net/l3vx5000/statistics/tx_packets 2>/dev/null || echo 0)
+check "type-5: 20 pings host3 -> host9" ip netns exec host3 ping -c 20 -i 0.05 -W 2 10.98.0.10
+check "VPP encapsulated them ($t tx +$(( $(txc "$t") - before )))" [ $(( $(txc "$t") - before )) -ge 20 ]
+check "VPP decapsulated the replies ($t rx +$(( $(rxc "$t") - rbefore )))" [ $(( $(rxc "$t") - rbefore )) -ge 20 ]
+check "the kernel's L3VNI did not (l3vx5000 tx +$(( $(cat /sys/class/net/l3vx5000/statistics/tx_packets 2>/dev/null || echo 0) - kbefore )))" [ $(( $(cat /sys/class/net/l3vx5000/statistics/tx_packets 2>/dev/null || echo 0) - kbefore )) -lt 5 ]
+wait_for 60 "type-5 IPv6: via the VTEP's IPv4-mapped address (::ffff:10.91.6.10) on the BVI" sh -c "$V show ip6 fib table 1001 2001:db8:98::/64 | grep -q '::ffff:a5b:60a bvi'"
+wait_for 30 "type-5 IPv6: host4 (VRF red) reaches host9" ip netns exec host4 ping -6 -c 3 -W 2 2001:db8:98::10
+check "show dataplane: both VNIs ready" sh -c 'o=$(bgprouter cli -c "show dataplane"); echo "$o" | grep -E "^5000 +L3 +1001" | grep -q ready && echo "$o" | grep -E "^10100 +L2" | grep -q ready'
+
 echo "== Route churn =="
 base=$(fib "Routes in VPP")
 for round in 1 2; do
@@ -294,6 +407,11 @@ wait_for 30 "kernel-mode port comes back" ip netns exec host1 ping -c 2 -W 2 10.
 wait_for 30 "leaked route comes back" ip netns exec host1 ping -c 2 -W 2 10.94.0.10
 wait_for 60 "GRE tunnel comes back" ip netns exec host1 ping -c 2 -W 2 10.202.0.1
 wait_for 60 "WireGuard tunnel comes back" ip netns exec host1 ping -c 2 -W 2 10.201.0.1
+wait_for 60 "EVPN L2 comes back" ip netns exec host7 ping -c 2 -W 2 10.150.0.8
+wait_for 60 "EVPN type-5 comes back" ip netns exec host3 ping -c 2 -W 2 10.98.0.10
+wait_for 30 "EVPN type-5 IPv6 comes back" ip netns exec host4 ping -6 -c 2 -W 2 2001:db8:98::10
+wait_for 30 "MACs learned again after the restart" sh -c "$V show l2fib all | grep 02:aa:00:00:00:07 | grep -q host-veth7"
+wait_for 30 "IRB comes back" ip netns exec host8 ping -c 2 -W 2 10.150.0.1
 
 echo "== API against VPP 26.10 =="
 out=$(VPP_API_SOCK=/run/bgprouter/vpp/api.sock VPP_CLI_SOCK=/run/bgprouter/vpp/cli.sock VPP_LIVE_ROUTES=100000 \
@@ -306,3 +424,6 @@ check "no router errors before the forced VPP restart" no sh -c "head -n $logn /
 check "after it, only the expected one (vpp exited: signal: killed)" no sh -c "tail -n +$((logn + 1)) /tmp/router.log | grep -E 'level=ERROR' | grep -v 'component=vpp err=\"vpp exited: signal: killed\"'"
 grep -E 'WARN|ERROR' /tmp/router.log | head -20 | sed 's/^/    log: /'
 cli "show dataplane vpp fib" | sed 's/^/    /'
+# HOLD=1 keeps the lab up after the checks, for debugging:
+# docker run -d --privileged --network none -e HOLD=1 bgplab-vpp, then docker exec
+if [ -n "$HOLD" ]; then sleep infinity; fi
