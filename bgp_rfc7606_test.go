@@ -277,7 +277,7 @@ func TestBGPLiveMalformedUpdateKeepsSession(t *testing.T) {
 	defer ln.Close()
 	b, err := newBGP(&BGPConfig{ASN: 65000, ConnectRetry: 1, HoldTime: 90, Listen: "127.0.0.1:0",
 		Neighbors: []NeighborConfig{{Address: "127.0.0.1", RemoteAS: 65002, Port: ln.Addr().(*net.TCPAddr).Port}}},
-		netip.MustParseAddr("1.1.1.1"), newMainRIB(nil))
+		netip.MustParseAddr("1.1.1.1"), loopRIB())
 	if err != nil {
 		t.Fatal(err)
 	}
