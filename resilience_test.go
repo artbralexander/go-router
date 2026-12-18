@@ -156,6 +156,7 @@ func TestParsersRejectRandomInput(t *testing.T) {
 		"conntrack":   func(b []byte) { parseCTEntry(b) },
 		"snmp":        func(b []byte) { decodeSNMP(b) }, // monitoring
 		"snmp scoped": func(b []byte) { (&snmpMessage{}).decodeScopedPDU(b) },
+		"flow export": func(b []byte) { (&flowCollector{}).decode(b) },
 	}
 	for name, parse := range parsers {
 		rng := rand.New(rand.NewSource(1))
