@@ -104,6 +104,9 @@ check "go-router kernel: vrf red route via VTEP onlink" sh -c 'docker exec go-ro
 check "go-router kernel: IPv6 vrf red route via IPv4-mapped VTEP" sh -c 'docker exec go-router ip -6 route show vrf red | grep -q "2001:db8:200:2::/64 via ::ffff:10.91.4.3 dev l3br5000.*onlink"'
 check "go-router kernel: router MAC neighbor for FRR VTEP" sh -c 'docker exec go-router ip neigh show dev l3br5000 | grep -q "10.91.4.3 lladdr .*PERMANENT"'
 check "VRF red isolated from the default table" sh -c '! docker exec go-router ip route show | grep -q "10.200."'
+check "vrf red table: unreachable defaults (IPv4, IPv6)" sh -c 'docker exec go-router ip route show vrf red | grep -q "^unreachable default .*metric 4278198272" && docker exec go-router ip -6 route show vrf red | grep -q "^unreachable default .*metric 4278198272"'
+check "vrf red lookups stop in the VRF (no fall-through to main)" sh -c '! docker exec go-router ip route get 192.168.1.1 vrf red && ! docker exec go-router ip -6 route get 2001:db8:1::1 vrf red'
+check "host3 (vrf red) cannot reach a global-only address" sh -c 'docker exec go-router ip netns exec host3 ping -c1 -W2 192.168.1.1 | grep -qi unreachable'
 wait_for 20 "host3 -> host4 routed across L3VNI 5000" docker exec go-router ip netns exec host3 ping -c2 -W1 10.200.2.10
 check "host4 -> host3 routed across L3VNI 5000" docker exec frr-evpn ip netns exec host4 ping -c2 -W1 10.200.1.10
 wait_for 20 "ping6 host3 -> host4 across L3VNI 5000" docker exec go-router ip netns exec host3 ping -6 -c2 -W1 2001:db8:200:2::10

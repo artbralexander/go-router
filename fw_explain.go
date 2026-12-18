@@ -302,6 +302,15 @@ func (x *FWExplain) zbfStep(p *zbfPlan, f *FirewallConfig, k FWPacket, a aclPkt)
 		x.Steps = append(x.Steps, FWStep{stage, fmt.Sprintf("between zone %s and an interface in no zone", strings.TrimSpace(src+dst)), "drop"})
 		return "drop", true
 	}
+	if k.In != "" && k.Out != "" && !k.v6() && slices.Contains(p.NATOut, k.In) && slices.Contains(p.NATIn, k.Out) {
+		// natGuard: only what destination NAT translated goes on to the policy
+		if fwd, ok := natForwardTo(f, k); ok {
+			x.Steps = append(x.Steps, FWStep{stage, fmt.Sprintf("ip nat outside to ip nat inside: taken as translated by %s; sent to the inside address itself, it would be dropped", fwd), "continue"})
+		} else {
+			x.Steps = append(x.Steps, FWStep{stage, "ip nat outside to ip nat inside without destination NAT (" + natGuardComment + ")", "drop"})
+			return "drop", true
+		}
+	}
 	key := [2]string{src, dst}
 	pol := p.Pairs[key]
 	if pol == nil {
@@ -428,4 +437,26 @@ func fwRuleText(r FWRule) string {
 		}
 	}
 	return line
+}
+
+// natForwardTo names the static translation whose inside local address (and
+// port) is the packet's destination.
+func natForwardTo(f *FirewallConfig, k FWPacket) (string, bool) {
+	for _, pf := range f.PortForwards {
+		local, port, err := staticPorts(pf)
+		if err != nil || local != k.Dst {
+			continue
+		}
+		if pf.Proto == "" {
+			return "ip nat inside source static " + pf.To + " " + pf.Glob, true
+		}
+		last := port
+		if pf.PortEnd != 0 {
+			last = pf.PortEnd
+		}
+		if k.Proto == map[string]int{"tcp": 6, "udp": 17}[pf.Proto] && k.DPort >= port && k.DPort <= last {
+			return fmt.Sprintf("ip nat inside source static %s %s", pf.Proto, pf.To), true
+		}
+	}
+	return "", false
 }

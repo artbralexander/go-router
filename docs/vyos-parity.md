@@ -51,7 +51,10 @@ Owner: branch `vp-firewall`.
 Notes for firewall and security policy: the zone-based firewall follows IOS, so between
 zones nothing passes without a zone-pair, and an interface in a zone cannot talk to one in
 no zone. `pass` allows replies too (everything is connection-tracked). Operator guide:
-[firewall.md](firewall.md).
+[firewall.md](firewall.md). Isolation fix: with zones, IPv4 from an `ip nat outside` member to an
+`ip nat inside` member passes only when destination NAT translated it (`ct status dnat`), so a
+WAN host no longer reaches a port-forward target by its private address (lab/scenarios
+home-zones; `TestZoneNATGuard`). IPv6 (no NAT) is left to the zone-pair policy.
 
 
 ## 2. NAT and connection tracking
@@ -240,6 +243,10 @@ Owner: branch `vp-routing`.
 Notes for static routing, VRFs and policy routing: labs `lab/routing.sh` (static,
 tracking, leaking, PBR; kernel). The lab kernel (WSL2) has no `nft_fib`: PBR falls back
 to the configured addresses there. Not built here: per-VRF diagnostics (diagnostics area).
+Isolation fix: each VRF table gets an IPv4 and IPv6 `unreachable default` (metric 4278198272),
+so a VRF without a default route no longer falls through to the main table; removed with the
+VRF. On VPP the VRF's own FIB drops unmatched traffic. Checks in `lab/verify.sh` (VRF red),
+`TestVRFUnreachableMsg`, `TestVRFUnreachableKernel` (root), `TestVPPVRFTableDropsUnmatched`.
 
 
 ## 7. Multi-WAN and high availability

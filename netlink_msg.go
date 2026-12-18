@@ -290,3 +290,36 @@ func linkKind(attrs []byte) string {
 	}
 	return strings.TrimRight(string(find(find(attrs, linkInfo), infoKind)), "\x00")
 }
+
+// The unreachable default of a VRF table. Without it, a lookup that finds no
+// route in the VRF's table goes on to the next ip rule, the main table, and
+// hosts in the VRF reach global destinations. The kernel's VRF documentation
+// (Documentation/networking/vrf.rst) recommends this route with the highest
+// metric short of the reserved ones, so that any default route the RIB installs
+// (metric 0 for IPv4, 1024 for IPv6) wins over it. It carries protocol "boot",
+// not one the RIB uses, so a RIB delete of a discard default never matches it.
+const (
+	vrfUnreachableMetric = 4278198272
+	rtaPriority          = 6
+	rtprotBoot           = 3
+)
+
+// vrfUnreachableMsg builds the RTM_NEWROUTE/RTM_DELROUTE body of that route.
+func vrfUnreachableMsg(typ uint16, table uint32, v6 bool) []byte {
+	family, dst := uint8(afINET), netip.IPv4Unspecified()
+	if v6 {
+		family, dst = afINET6, netip.IPv6Unspecified()
+	}
+	tb := uint8(table)
+	if table > 255 {
+		tb = 0
+	}
+	scope := uint8(rtScopeUniverse)
+	if typ == rtmDelRoute {
+		scope = rtScopeNowhere
+	}
+	body := []byte{family, 0, 0, 0, tb, rtprotBoot, scope, rtnUnreachable, 0, 0, 0, 0}
+	body = rtattr(body, rtaDst, dst.AsSlice())
+	body = rtattr(body, rtaTable, nlU32(table))
+	return rtattr(body, rtaPriority, nlU32(vrfUnreachableMetric))
+}

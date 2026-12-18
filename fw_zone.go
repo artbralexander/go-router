@@ -243,6 +243,10 @@ type zbfPlan struct {
 	PairName map[[2]string]string
 	Self     bool // some zone-pair names self
 	LogLevel string
+	// NATOut and NATIn are the zone members that are "ip nat outside" and "ip
+	// nat inside". IPv4 from the first to the second is forwarded only when
+	// destination NAT translated it (natGuard).
+	NATOut, NATIn []string
 }
 
 func (p *zbfPlan) on() bool { return p != nil && len(p.Zones) > 0 }
@@ -277,6 +281,18 @@ func planZones(f *FirewallConfig) (*zbfPlan, error) {
 			plan.Zones[zn.Name] = append(plan.Zones[zn.Name], m)
 		}
 	}
+	for _, m := range f.WAN {
+		if member[m] != "" {
+			plan.NATOut = append(plan.NATOut, m)
+		}
+	}
+	for _, m := range f.LAN {
+		if member[m] != "" {
+			plan.NATIn = append(plan.NATIn, m)
+		}
+	}
+	sort.Strings(plan.NATOut)
+	sort.Strings(plan.NATIn)
 	seen := map[string]bool{}
 	for _, cm := range z.ClassMaps {
 		if err := validObjName(cm.Name); err != nil {
@@ -634,6 +650,9 @@ func (p *zbfPlan) chains(w func(string, ...any), vrfOf func(string) string) (in,
 		w("  }")
 	}
 	w("  chain zbf_fwd {")
+	for _, l := range p.natGuard(vrfOf) {
+		w("    %s", l)
+	}
 	if l := vmap("meta sdifname", func(m string) (string, bool) { return m, vrfOf != nil && vrfOf(m) != "" }); l != "" {
 		w("    %s", l)
 	}
@@ -699,6 +718,41 @@ func (p *zbfPlan) chains(w func(string, ...any), vrfOf func(string) string) (in,
 	out = append(out, "jump zbf_out")
 	return
 }
+
+// natGuard: IPv4 from an "ip nat outside" zone member to an "ip nat inside" one
+// passes the zone-pair's policy only if destination NAT (a port forward or a
+// one-to-one static translation) translated it. Without this, a host on the
+// outside that routes the inside's private addresses to the router reaches the
+// port-forward target by its private address, since the class's access list
+// names that address. Replies are accepted before the zones by connection
+// tracking, so connections opened from the inside are not affected. In a VRF,
+// a forwarded packet shows the VRF device as iifname and the port as sdifname.
+func (p *zbfPlan) natGuard(vrfOf func(string) string) []string {
+	if len(p.NATOut) == 0 || len(p.NATIn) == 0 {
+		return nil
+	}
+	quote := func(names []string) string {
+		q := make([]string, len(names))
+		for i, n := range names {
+			q[i] = nftQuote(n)
+		}
+		return "{ " + strings.Join(q, ", ") + " }"
+	}
+	rest := fmt.Sprintf("oifname %s ct status ! dnat counter drop comment %s", quote(p.NATIn), nftQuote(natGuardComment))
+	out := []string{"meta nfproto ipv4 iifname " + quote(p.NATOut) + " " + rest}
+	var inVRF []string
+	for _, m := range p.NATOut {
+		if vrfOf != nil && vrfOf(m) != "" {
+			inVRF = append(inVRF, m)
+		}
+	}
+	if len(inVRF) > 0 {
+		out = append(out, "meta nfproto ipv4 meta sdifname "+quote(inVRF)+" "+rest)
+	}
+	return out
+}
+
+const natGuardComment = "nat outside to inside without destination NAT"
 
 func sortedPairs(m map[[2]string]*zbfPolicy) [][2]string {
 	var out [][2]string
