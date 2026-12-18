@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/binary"
+	"fmt"
 	"net/netip"
 	"reflect"
 	"slices"
@@ -501,5 +502,82 @@ func TestCLIConfigureProtocolOptions(t *testing.T) {
 	o = e.r.config().OSPF
 	if o.PassiveDefault || len(o.NonPassive) != 0 || len(o.Redistribute) != 0 || o.RedistOptions != nil || o.DefaultInfo != nil {
 		t.Errorf("after removal %+v", o)
+	}
+}
+
+// Interface settings alone ("ip ospf cost", "ipv6 ospf bfd") do not run OSPF on the
+// interface, as on IOS: only an area statement, a covering network statement or
+// "passive-interface" does.
+func TestOSPFSettingsDoNotEnable(t *testing.T) {
+	text := "router-id 1.1.1.1\ninterface eth0\n ip address 10.0.1.1 255.255.255.0\n ip ospf cost 20\n ipv6 ospf cost 30\n" +
+		"interface eth1\n ip address 10.0.2.1 255.255.255.0\n ip ospf 1 area 0\n ip ospf cost 5\n ipv6 ospf 1 area 0\n" +
+		"router ospf 1\nipv6 router ospf 1\n"
+	c, err := parseIOS(text)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inactive := map[string]bool{}
+	for _, ic := range c.OSPF.Interfaces {
+		inactive["v2 "+ic.Name] = ic.Inactive
+	}
+	for _, ic := range c.OSPF6.Interfaces {
+		inactive["v3 "+ic.Name] = ic.Inactive
+	}
+	want := map[string]bool{"v2 eth0": true, "v2 eth1": false, "v3 eth0": true, "v3 eth1": false}
+	if !reflect.DeepEqual(inactive, want) {
+		t.Fatalf("inactive %v", inactive)
+	}
+	out := renderIOS(c)
+	if strings.Count(out, "ip ospf 1 area") != 1 || strings.Count(out, "ipv6 ospf 1 area") != 1 || !strings.Contains(out, " ip ospf cost 20\n") {
+		t.Errorf("render:\n%s", out)
+	}
+	if back, err := parseIOS(out); err != nil || !reflect.DeepEqual(back.OSPF, c.OSPF) || !reflect.DeepEqual(back.OSPF6, c.OSPF6) {
+		t.Errorf("round trip %v\n%s", err, out)
+	}
+	addrs := []ifAddr{{"eth0", pfx("10.0.1.1/24")}, {"eth1", pfx("10.0.2.1/24")}}
+	eff := expandNetworks(c.OSPF, addrs)
+	if len(eff.Interfaces) != 1 || eff.Interfaces[0].Name != "eth1" {
+		t.Errorf("runs on %+v", eff.Interfaces)
+	}
+	if a := activeOSPF6(c.OSPF6); len(a.Interfaces) != 1 || a.Interfaces[0].Name != "eth1" || len(c.OSPF6.Interfaces) != 2 {
+		t.Errorf("ospf6 runs on %+v", a.Interfaces)
+	}
+	// a network statement that covers the interface enables it, keeping its cost
+	c.OSPF.Networks = []OSPFNetwork{{"10.0.1.0/24", "0.0.0.1"}}
+	eff = expandNetworks(c.OSPF, addrs)
+	var got []string
+	for _, ic := range eff.Interfaces {
+		got = append(got, fmt.Sprintf("%s|%s|%d|%v", ic.Name, ic.Area, ic.Cost, ic.Inactive))
+	}
+	if !slices.Contains(got, "eth0|0.0.0.1|20|false") {
+		t.Errorf("network did not enable: %v", got)
+	}
+}
+
+// Interface arguments of these commands complete from the interface inventory.
+func TestProtocolInterfaceArgsComplete(t *testing.T) {
+	g := buildIOSGrammar()
+	find := func(n *cliNode, words ...string) *cliNode {
+		for _, w := range words {
+			var next *cliNode
+			for _, ch := range n.children {
+				if ch.word == w {
+					next = ch
+				}
+			}
+			if next == nil {
+				t.Fatalf("no %q", w)
+			}
+			n = next
+		}
+		return n
+	}
+	for _, n := range []*cliNode{
+		find(g[modeBGP], "bgp", "flowspec", "interface"),
+		find(g[modeRouteMap], "match", "interface"),
+	} {
+		if len(n.children) != 1 || !n.children[0].interfaceArg {
+			t.Errorf("%s: argument does not complete interface names", n.word)
+		}
 	}
 }

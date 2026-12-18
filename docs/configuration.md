@@ -1192,6 +1192,13 @@ interface eth2
  ip ospf message-digest-key ID md5 KEY          ! MD5, up to 16 characters
 ```
 
+OSPF runs on an interface only when `ip ospf 1 area` (`ipv6 ospf 1 area` for OSPFv3),
+a covering `network` statement or `passive-interface` names it, as on IOS. Settings such
+as `ip ospf cost` or `ip ospf bfd` on their own do not enable it: they wait until one
+of those does, so `no ip ospf 1 area 0` stops OSPF on the interface and keeps its
+settings (JSON marks such an entry `"inactive": true`). `passive-interface NAME` by
+itself still runs OSPF on the interface, passively, as before.
+
 A router with interfaces in the backbone and another area is an ABR. The first area
 named becomes the process default; JSON has `area` for the default plus an `area` per
 interface and an `areas` list for stub, NSSA and range settings.

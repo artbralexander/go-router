@@ -122,6 +122,7 @@ func ospf6Circuit(c OSPF6IfaceConf) string {
 }
 
 func (o *OSPF6) reconfigure(cfg *OSPF6Config) {
+	cfg = activeOSPF6(cfg)
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	o.cfg = cfg
