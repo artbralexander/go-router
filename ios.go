@@ -99,6 +99,7 @@ type iosB struct {
 	rtg   iosRouting   // routing area: current "ip sla" and "track" (ios_track.go)
 	sysst iosSystem    // system area: current "line" (ios_system.go)
 	ha    iosHA        // multi-WAN and HA: current VRRP group and uplink (ios_vrrp.go)
+	qosst iosQoS       // QoS area: current class-map, policy-map, class (ios_qos.go)
 }
 
 func (n *cliNode) set(f func(b *iosB, t []string) error) *cliNode { n.apply = f; return n }
@@ -1846,6 +1847,7 @@ func buildIOSGrammar() map[string]*cliNode {
 	haGrammar(g)         // multi-WAN and HA: vrrp, wan uplink (ios_vrrp.go, ios_mwan.go)
 	addCfgMgmtGrammar(g) // configuration management (ios_cfgmgmt.go)
 	addSystemGrammar(g)  // system area: clock, NTP, logging, lines, banners (ios_system.go)
+	addQoSGrammar(g)     // QoS area: class-map, policy-map, service-policy (ios_qos.go)
 	return g
 }
 
@@ -2339,6 +2341,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 			add(ic.Name, l)
 		}
 	}
+	renderQoSInterfaces(c.QoS, add) // QoS area (ios_qos.go)
 	for _, p := range c.PPPoE {
 		if p.Role == "client" {
 			for _, line := range p.clientLines() {
@@ -3100,6 +3103,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 			sep()
 		}
 	}
+	renderQoS(c.QoS, w, sep) // QoS area (ios_qos.go)
 	w(0, "end")
 	return b.String()
 }

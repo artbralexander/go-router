@@ -79,6 +79,7 @@ type Router struct {
 
 	rtg routingRuntime // routing area: tracking, VRF RIBs (routing.go)
 	sys systemRuntime  // system area: NTP, web logins (system_unit.go)
+	qos qosRuntime     // QoS area: applied queues (qos_unit.go)
 }
 
 func (r *Router) config() *Config {
@@ -653,6 +654,7 @@ func (r *Router) apiHandler() http.Handler {
 	r.registerWireGuard(mux)
 	r.registerTunnels(mux)   // tunnels area: tunnel interfaces, TCP MSS clamping (cli_tunnel.go)
 	r.registerSystemAPI(mux) // system area: clock, NTP, logging, resources, reload schedule (system_unit.go)
+	r.registerQoSAPI(mux)    // QoS area: policy-maps and their counters (cli_qos.go)
 	mux.HandleFunc("/api/wgmesh/paths", func(w http.ResponseWriter, _ *http.Request) {
 		var result wgPaths
 		if r.bgp != nil && r.bgp.mesh != nil {

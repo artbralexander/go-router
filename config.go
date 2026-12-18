@@ -69,6 +69,7 @@ type Config struct {
 	VRRP      []VRRPGroup      `json:"vrrp,omitempty"`             // HA: vrrp groups (vrrp.go)
 	MultiWAN  *MultiWANConfig  `json:"multi_wan,omitempty"`        // multi-WAN: wan uplink, wan load-balance (mwan.go)
 	WANExtra  []*WANConfig     `json:"wan_extra,omitempty"`        // multi-WAN: DHCP clients of further uplinks (mwan.go)
+	QoS       *QoSConfig       `json:"qos,omitempty"`              // QoS area: class-maps, policy-maps, service-policy (qos_config.go)
 
 	routerID netip.Addr
 	policy   *routePolicy
@@ -625,6 +626,9 @@ func (c *Config) validateServices() error {
 		return err
 	}
 	if err := validateTCPMSS(c); err != nil { // tunnels area (tcp_mss.go)
+		return err
+	}
+	if err := validateQoS(c); err != nil { // QoS area (qos_config.go)
 		return err
 	}
 	if err := validateWireGuard(c); err != nil {
