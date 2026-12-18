@@ -27,10 +27,10 @@ agents read it but do not edit it. The feature matrix is [vyos-parity.md](vyos-p
 | 1 | DHCP, DHCPv6, RA (agent 4) | `vp-dhcp` | done, merged |
 | 1 | Static routing, VRF, policy routing (agent 6) | `vp-routing` | done, fully merged |
 | 1 | Configuration management and recovery (agent 11) | `vp-config` | done, merged |
-| 2 | Interfaces and layer 2 (agent 5) | `vp-interfaces` | started |
+| 2 | Interfaces and layer 2 (agent 5) | `vp-interfaces` | done, merged |
 | 2 | Multi-WAN and HA, VRRP port (agent 7) | `vp-wan-ha` | started |
 | 2 | Tunnels (agent 8) | `vp-tunnels` | pending |
-| 2 | System management (agent 10) | `vp-system` | pending |
+| 2 | System management (agent 10) | `vp-system` | started |
 | 2 | Diagnostics (agent 12) | `vp-diag` | pending |
 | 3 | QoS (agent 9) | `vp-qos` | pending |
 | 3 | Monitoring and telemetry (agent 13) | `vp-monitoring` | pending |
@@ -222,3 +222,9 @@ P0/P1 gaps; kernel dependencies.
   back). It found scenario D's commit-confirm and configure-replace checks were vacuous and
   fixed them. Wave 1 complete. QA phase 2 started (3 agents: interfaces, wan-ha, qa).
 - 2026-12-18: with all of wave 1 merged: lab/cfgmgmt 60/0, scenarios home 57/0, recovery 34/0/1 (the skip is covered by lab/cfgmgmt's web-UI lock-out), lifecycle 86/0, verify.sh 141/0.
+- 2026-12-18: vp-interfaces merged (shutdown, MAC override, speed/duplex, QinQ, unnumbered, proxy
+  ARP/NDP, static neighbours, counters + clear, link monitoring, bonding modes and monitoring,
+  allowed-VLAN edits, MAC table clear, IGMP snooping; lab/interfaces 78/0, l2 53/0 on its branch).
+  Missing: port security, LACP port priority; speed/duplex never tested on a real NIC. FRR lab
+  note: the EVPN type-5 L3VNI sometimes starts with RD 0.0.0.0:3 and fails verify.sh's VRF red
+  section on a first start; a recreate clears it. Started vp-system (running: wan-ha, qa, system).
