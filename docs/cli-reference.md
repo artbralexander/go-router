@@ -95,7 +95,13 @@ from the `linux` shell:
 | `show ip route ospf` | Ospf routes |
 | `show ip route isis` | Isis routes |
 | `show ip route dhcp` | Dhcp routes |
-| `show ip dhcp binding` | DHCP address bindings |
+| `show ip dhcp binding` | DHCP leases: address (and VRF), client identifier or MAC, time left (or `infinite`), `automatic` or `manual` (reserved), state (`active`, `offered`, `expired`), pool, host name ([dhcp.md](dhcp.md#leases-persistence-and-clearing)) |
+| `show ip dhcp binding A.B.C.D` | One lease |
+| `show ip dhcp pool` | Each pool: network and where it serves (interface, network, relay agents), VRF, use in percent, lease time, total, leased, offered, reserved, declined and excluded addresses, and per range leased/total; says when a pool is exhausted |
+| `show ip dhcp pool WORD` | One pool |
+| `show ip dhcp conflict` | Addresses a client declined (found in use): quarantined for 10 minutes, with the client that reported them |
+| `show ip dhcp server statistics` | Messages received and sent by type, relayed requests, dropped and malformed packets, DISCOVERs refused because the pool was exhausted |
+| `show ip dhcp relay` | DHCPv4 and DHCPv6 relay agents: interface, its address (giaddr or link address), VRF, servers; whether option 82 is inserted and its policy; counters (`to-server`, `to-client`, `dropped`, and the same for DHCPv6) |
 | `show ip prefix-list` | Build a prefix list |
 | `show ip prefix-list WORD` | Name of a prefix list |
 | `show ipv6 dhcp binding` | DHCPv6 address leases |
@@ -114,7 +120,7 @@ from the `linux` shell:
 | `show ipv6 route ospf` | Ospf routes |
 | `show ipv6 route isis` | Isis routes |
 | `show ipv6 route dhcp` | Dhcp routes |
-| `show ipv6 ra` | Router advertisement status: interval, lifetime, prefixes, DNS servers and the PREF64 NAT64 prefix |
+| `show ipv6 ra` | Router advertisement status: interval (and minimum), lifetime, prefixes with lifetimes and flags, DNS servers and search list, routes, router preference, suppression and the PREF64 NAT64 prefix |
 
 ## Tracking and policy routing
 
@@ -128,6 +134,10 @@ See [policy-routing.md](policy-routing.md).
 | `show track` | Every track object: what it watches, its state, changes and last change, delays and a pending delayed change, the operation's latest result, and the clients ("Tracked by") |
 | `show track <1-1000>` | One track object |
 | `show track brief` | One line per track object |
+| `show ip static route` | Every static route line of the global table: `>` used, `B` a backup (with its distance), `D` cannot forward now, with the reason (track down, interface down or missing, next hop unreachable) |
+| `show ipv6 static route` | The same for IPv6 lines |
+| `show ip policy` | Interfaces with `ip policy route-map` (and `local`), then per route-map entry and VRF: the action, its state (active, or why the packets are routed normally) and the packets and bytes it matched |
+| `show ipv6 policy` | The same for `ipv6 policy route-map` |
 
 ## BGP
 
@@ -383,6 +393,22 @@ any L2VPN configuration they print `% L2VPN is not configured`.
 | `show firewall` | Firewall and NAT ruleset |
 | `show object-group` | Object groups as configured, with the member count after nested groups are expanded ([firewall.md](firewall.md#object-groups)); `GET /api/object-groups` |
 | `show object-group WORD` | One object group |
+| `show access-lists` | Every access list with its entries, sequence numbers and per-entry packet and byte counters, and where it is applied ([firewall.md](firewall.md#counters-and-show-commands)); `GET /api/firewall/access-lists` |
+| `show access-lists WORD` | One access list |
+| `show ip access-lists` | The IPv4 access lists (standard and extended) |
+| `show ip access-lists WORD` | One IPv4 access list |
+| `show ipv6 access-list` | The IPv6 access lists |
+| `show ipv6 access-list WORD` | One IPv6 access list |
+| `show zone security` | Security zones and their member interfaces, and the system zone `self`; `GET /api/firewall/zones` |
+| `show zone security WORD` | One zone |
+| `show zone-pair security` | Zone-pairs: source and destination zone, service policy |
+| `show zone-pair security WORD` | One zone-pair |
+| `show policy-map type inspect zone-pair` | Per zone-pair and class: action, packets and bytes, packets dropped by `police` and new sessions dropped by `sessions maximum` |
+| `show policy-map type inspect zone-pair WORD` | One zone-pair |
+| `show firewall explain LINE` | Trace a packet through the firewall: `in IF\|self [out IF\|self] tcp\|udp\|icmp\|PROTO SRC [SPORT] DST [DPORT] [state new\|established\|related\|invalid] [flags syn,ack] [icmp-type N] [icmp-code N] [vrf NAME]`. Without `out`, the route to the destination picks the output interface. Prints each stage (reverse-path check, inbound access list, connection state, rules, zone-pair class, LAN/WAN zones, default policy, outbound access list), the rule that decided and the result ([firewall.md](firewall.md#explaining-a-packet)); `GET /api/firewall/explain?in=&out=&proto=&src=&dst=&sport=&dport=&state=&flags=&icmp-type=&icmp-code=&vrf=` |
+| `clear access-list counters [WORD]` | Reset the counters of all access lists, or one; `POST /api/firewall/counters/clear?what=access-list&name=` |
+| `clear ipv6 access-list [WORD]` | Reset the counters of the IPv6 access lists; `what=ipv6-access-list` |
+| `clear zone-pair [WORD] counter` | Reset the zone-pair class counters; `what=zone-pair` |
 | `show firewall acceleration` | Acceleration backends in use, kernel capabilities, per-interface flowtable and XDP state with the reason for each exclusion, access-list entries left to nftables ([firewall-acceleration.md](firewall-acceleration.md#watching-it-work)) |
 | `show firewall acceleration interfaces` | Only the per-interface table: flowtable member or excluded, XDP mode, inbound lists, reasons |
 | `show firewall acceleration statistics` | Per XDP interface: drops, passes, fallbacks to nftables by reason, packets and bytes per access-list entry; flowtable totals |
@@ -390,11 +416,28 @@ any L2VPN configuration they print `% L2VPN is not configured`.
 | `show firewall acceleration programs` | Loaded XDP programs: id, mode, instructions, maps, load time |
 | `show firewall acceleration programs detail` | The same with the disassembly of each program |
 | `show firewall acceleration errors` | The last 64 acceleration errors: kernel refusals, verifier logs, attachment failures |
+| `show ip nat translations` | Static translations, then each translated IPv4 connection: inside global, inside local, outside local, outside global ([nat.md](nat.md#watching-it-work)); `GET /api/nat/translations` |
+| `show ip nat translations tcp`, `show ip nat translations udp`, `show ip nat translations icmp` | One protocol's translations |
+| `show ip nat translations inside A.B.C.D`, `show ip nat translations outside A.B.C.D` | The translations of one inside host (inside local address), or to one outside host |
+| `show ip nat translations vrf WORD`, `show ip nat translations vrf WORD verbose` | The static translations and connections of one VRF's statements (`vrf default`: of the global table's); verbose names the zone and VRF ([nat.md](nat.md#inside-hosts-in-vrfs)) |
+| `show ip nat translations verbose`, `show ip nat translations tcp verbose`, `show ip nat translations udp verbose`, `show ip nat translations icmp verbose`, `show ip nat translations inside A.B.C.D verbose`, `show ip nat translations outside A.B.C.D verbose` | The same with time left, TCP state, flags, packets, bytes and the conntrack id |
+| `show ip nat statistics` | Active translations, inside and outside interfaces, hairpin, per statement the translations made (inbound, outbound, hairpin) and exempted, pool use, connection table size; `GET /api/nat/statistics` |
+| `show nat66 translations`, `show nat66 translations verbose` | Translated IPv6 connections (NAT66) |
+| `show conntrack`, `show conntrack detail` | The connection table: protocol, both tuples, TCP state, seconds left, flags (`detail`: ids, marks, zones, per-direction counters); `GET /api/conntrack` |
+| `show conntrack ipv4`, `show conntrack ipv6`, `show conntrack nat`, `show conntrack protocol WORD`, `show conntrack address WORD`, `show conntrack source WORD`, `show conntrack destination WORD`, `show conntrack port <1-65535>`, `show conntrack zone <0-65535>`, `show conntrack vrf WORD` | Filtered: by family, translated only, protocol name or number, an address or prefix at either end, the originator, the original destination, a port, a zone, the zone of a VRF's NAT statements |
+| `show conntrack ipv4 LINE`, `show conntrack ipv6 LINE`, `show conntrack nat LINE`, `show conntrack protocol WORD LINE`, `show conntrack address WORD LINE`, `show conntrack source WORD LINE`, `show conntrack destination WORD LINE`, `show conntrack port <1-65535> LINE`, `show conntrack zone <0-65535> LINE`, `show conntrack vrf WORD LINE` | More filters after the first, in any order, and `detail`: `show conntrack protocol tcp port 443 detail` |
+| `show conntrack statistics` | Entries against `nf_conntrack_max`, by protocol and TCP state, translated count, and each connection tracking setting as the kernel has it, configured value and refusal; `GET /api/conntrack/statistics` |
 | `show nat64 translations` | NAT64 bindings: each IPv6 host and the IPv4 address it is translated to, static or dynamic, age and idle time ([nat64.md](nat64.md#watching-it-work)) |
 | `show nat64 statistics` | Per VRF: NAT64 device, prefix, overload target, whether the eBPF kernel fast path is attached, and packet and drop counters for both paths |
 | `show wan` | WAN address, gateway, DNS and delegated prefix state when configured |
-| `show dns` | DNS forwarder status |
-| `show dhcp binding` | DHCP address bindings |
+| `show dns` | DNS forwarder status: domain, listeners, upstream servers with health, views, ACL, statistics, hosts files ([dns.md](dns.md#status-and-troubleshooting)) |
+| `show dns cache` | Cached answers: name, type, view, remaining TTL, rcode, records |
+| `show dns cache WORD` | The cached answers for one name |
+| `show hosts` | Local names: `ip host` records, hosts files, DHCP clients, automatic PTRs, with their VRF or view |
+| `show ip ddns update` | Dynamic DNS per interface: current addresses, what each method published, last result, next attempt |
+| `clear dns cache [NAME]` | Empty the DNS cache, or drop one name |
+| `show dhcp binding` | DHCP address bindings (as `show ip dhcp binding`) |
+| `show dhcp binding A.B.C.D`, `show dhcp pool`, `show dhcp pool WORD`, `show dhcp conflict`, `show dhcp server statistics`, `show dhcp relay` | The same as the `show ip dhcp` forms |
 
 For [PPPoE](configuration.md#pppoe), `show pppoe` identifies the source
 port. Use `show running-config` to find its dial interface. On Linux,
@@ -402,12 +445,25 @@ port. Use `show running-config` to find its dial interface. On Linux,
 installed outside the router RIB. Check a DHCPv4 gateway with
 `show ip route vrf blue`.
 
+NAT and connection tracking clear commands ([nat.md](nat.md#clearing)):
+
+| Command | Does |
+|---|---|
+| `clear ip nat translation *` | Delete every translated IPv4 connection (NAT64's are left alone) |
+| `clear ip nat translation inside GLOBAL LOCAL [outside LOCAL GLOBAL]` | Delete one inside host's translations to one global address |
+| `clear ip nat translation outside LOCAL GLOBAL` | Delete the translations to one outside host |
+| `clear ip nat translation vrf WORD` | Delete every translated connection of one VRF's statements |
+| `clear ip nat statistics` | Reset the per-statement counters of `show ip nat statistics` |
+| `clear nat66 translation *` | Delete every translated IPv6 connection |
+| `clear conntrack FILTERS` | Delete the connections the `show conntrack` filters select, translated or not |
+| `clear conntrack all` | Empty the connection table |
+
 ## Other
 
 | Command | Shows |
 |---|---|
 | `show bridge` | Bridge Forwarding/Filtering Database |
-| `show route-map` | route-map information |
+| `show route-map` | route-map information; entries used by policy routing add `Policy routing matches: N packets, M bytes` |
 | `show route-map WORD` | route-map name |
 
 ## Clear commands of the interfaces area
@@ -468,6 +524,9 @@ needs the header `X-Requested-With: bgprouter`.
 | `/api/isis` | IS-IS adjacencies, database, topology |
 | `/api/bfd` | BFD sessions and counters |
 | `/api/ip-sla` | `ip sla` operations: type, target, VRF, state (`pending`, `active`, `finished`), latest RTT, return code and error, successes, failures, `life_left` (-1 forever) |
+| `/api/static` | Static route lines of a table (`?vrf=NAME`): each `line` as configured, `active`, and `down`, the reason it is not used |
+| `/api/pbr` | Policy routing: `bindings` (interface, VRF, family, route-map) and `clauses` per route-map entry, family and VRF (`set`, `state`, `next_hop`, `interface`, `table`, `mark`, `packets`, `bytes`), `rule_priority`, `error` |
+| `/api/vrf-leak` | Local route leaking between VRFs: per direction `from`, `to`, `route_targets`, `export_map`, `import_map`, and `routes`, the number of leaked routes in the importing VRF ([vrf-vpn.md](vrf-vpn.md#local-route-leaking)) |
 | `/api/track` | Track objects: configuration, `up`, `changes`, `last_change`, `pending` and `pending_at` for a change a delay holds back, the operation's latest result, `tracked_by` |
 | `/api/mpls` | LDP discovery, neighbors, bindings, the label forwarding table and `ttl_expired_replies` (404 without MPLS) |
 | `/api/mpls/forwarding` | The MPLS forwarding backend and fast path: interfaces, counters, map use, egress devices, exclusions, events; `?labels=1` adds per-label statistics (404 without MPLS) |
@@ -476,13 +535,30 @@ needs the header `X-Requested-With: bgprouter`.
 | `/api/evpn` | EVPN routes, VNIs and the MAC table |
 | `/api/l2vpn` | Pseudowires (labels, transport, negotiation, counters, down reason), VFIs with label blocks, bridge domains, VPLS routes and dataplane errors; `?macs=1` adds the learned MACs per bridge domain (404 when L2VPN is not configured) |
 | `/api/pim` | PIM neighbors, RPs and multicast routes (404 when PIM is off) |
-| `/api/dhcp/leases` | DHCPv4 leases |
+| `/api/dhcp/leases` | DHCPv4 leases (404 without a DHCP server). The DNS service reads the active ones with a host name |
+| `/api/dhcp/pools` | DHCPv4 pools and their utilisation |
+| `/api/dhcp/conflicts` | Declined (quarantined) addresses |
+| `/api/dhcp/stats` | DHCPv4 server counters; `POST` resets them (`clear ip dhcp server statistics`) |
+| `/api/dhcp/clear` | `POST` `?address=*|A.B.C.D` with optional `&pool=NAME`, `&vrf=NAME`, `&conflicts=1`: removes leases (or quarantined addresses); returns `{"cleared": N}` |
+| `/api/dhcp6/clear` | `POST` `?address=*|X:X::X`: removes DHCPv6 leases (`clear ipv6 dhcp binding`); returns `{"cleared": N}` |
+| `/api/dhcp/relay` | DHCPv4 and DHCPv6 relay agents and their counters (404 when no relay is configured) |
 | `/api/dhcp6/leases` | DHCPv6 address leases |
 | `/api/pppoe` | PPPoE workers and kernel sessions by source port |
 | `/api/wan` | WAN status including DHCPv6-PD, or 404 when unconfigured |
 | `/api/dns` | DNS forwarder status, or 404 when unconfigured. `busy` counts queries that arrived with every upstream slot taken |
+| `/api/dns/cache` | DNS cache entries (`?name=` filters, `?limit=` caps, default 1000) and the total, or 404 when unconfigured |
+| `/api/dns/cache/clear` | POST: empty the DNS cache, or one name with `?name=`; returns the number of entries dropped |
+| `/api/dns/hosts` | Local DNS names with type, data, source and scope, or 404 when unconfigured |
+| `/api/ddns` | Dynamic DNS status per interface, or 404 when unconfigured |
 | `/api/ra` | Router advertisement status, or 404 when unconfigured |
 | `/api/firewall` | Firewall, NAT and port-forward state |
+| `/api/nat/translations` | NAT translations; `?family=ipv6` for NAT66, filters as for `/api/conntrack` |
+| `/api/nat/statistics` | NAT statistics: interfaces, per-statement counters, pools, table size |
+| `/api/nat/clear` | POST: delete translated connections, `?all=1` or filters (`inside-global`, `inside-local`, `outside`, `proto`, ...; `family=ipv6` for NAT66); answers `{"deleted": N}` |
+| `/api/nat/statistics/clear` | POST: reset the per-statement counters |
+| `/api/conntrack` | Connection table entries. Filters: `family`, `proto`, `address`, `source`, `destination`, `port`, `sport`, `dport`, `zone`, `nat` (`nat`, `snat`, `dnat`), `inside-local`, `inside-global`, `outside`, `vrf` (the zone of a VRF's NAT statements; `default`: zone 0); an unknown filter is an error. Entries carry `zone` and `reply_zone` (directional zones) and `vrf` |
+| `/api/conntrack/statistics` | Table size and limit, counts by protocol and TCP state, connection tracking settings |
+| `/api/conntrack/clear` | POST: delete the entries the filters select; without a filter it needs `all=1`. Answers `{"deleted": N}` |
 | `/api/nat64` | NAT64 per VRF: device, prefix, fast path, bindings and counters (an empty list when nothing translates) |
 | `/api/system/boot`, `/api/system/dir` | System slots and files, for `show boot` and `dir`. These and the `/api/system/...` actions below exist only on the local API socket |
 | `/api/system/copy`, `/api/system/verify`, `/api/system/install`, `/api/system/boot-previous`, `/api/system/delete`, `/api/system/reload` | POST: the `copy`, `verify`, `install`, `install previous`, `delete` and `reload` commands; progress as text, a failure as a last line starting `%ERROR` |

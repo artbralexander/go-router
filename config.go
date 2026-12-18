@@ -53,9 +53,15 @@ type Config struct {
 	Policy       *PolicyConfig   `json:"policy,omitempty"`
 	VRFs         []VRFConfig     `json:"vrfs,omitempty"`
 	WGMesh       *WGMeshConfig   `json:"wireguard_mesh,omitempty"`
+	DDNS         *DDNSConfig     `json:"ddns,omitempty"`          // DNS area: dynamic DNS client (dns_ddns.go)
 	ObjectGroups []ObjectGroup   `json:"object_groups,omitempty"` // firewall: object groups (objgroup.go)
 	IPSLA        []IPSLAConfig   `json:"ip_sla,omitempty"`        // routing: "ip sla" probes (track.go)
 	Tracks       []TrackConfig   `json:"tracks,omitempty"`        // routing: "track" objects (track.go)
+	// NAT and connection tracking: ip nat translation ... (ct_config.go)
+	Conntrack *ConntrackConfig `json:"conntrack,omitempty"`
+
+	PBR       *PBRConfig       `json:"policy_routing,omitempty"` // routing: "ip policy route-map" (pbr.go)
+	DHCPRelay *DHCPRelayConfig `json:"dhcp_relay,omitempty"`     // DHCP area: ip helper-address, ipv6 dhcp relay
 
 	Neighbors []StaticNeighbor `json:"static_neighbors,omitempty"` // interfaces: "arp", "ipv6 neighbor" (iface_config.go)
 
@@ -356,6 +362,17 @@ type StaticRoute struct {
 	BFDMultihop bool   `json:"bfd_multihop,omitempty"`
 	BFDSource   string `json:"bfd_source,omitempty"`
 	BFDProfile  string `json:"bfd_profile,omitempty"`
+	// Type makes a discard route: "blackhole" (Null0), "unreachable" or "prohibit".
+	Type string `json:"type,omitempty"`
+	// Track installs the route only while that track object is up.
+	Track int `json:"track,omitempty"`
+	// Name and Tag label the route ("name", "tag"); Tag is carried into the RIB.
+	Name string `json:"name,omitempty"`
+	Tag  uint32 `json:"tag,omitempty"`
+	// Permanent keeps the route while its interface is down or its next hop unresolved.
+	Permanent bool `json:"permanent,omitempty"`
+	// Weight is this next hop's share among the lines of the same prefix and distance.
+	Weight int `json:"weight,omitempty"`
 }
 
 // InterfaceConf holds addresses the router assigns to an interface itself.
@@ -637,6 +654,8 @@ func (c *Config) validateServices() error {
 	if err := bindObjectGroups(c); err != nil { // firewall: object groups
 		return err
 	}
+	// nat: the VRFs NAT statements name (nat_vrf.go)
+	bindNATVRFs(c)
 	if err := validateRouting(c); err != nil { // routing area (routing.go)
 		return err
 	}
@@ -648,22 +667,26 @@ func (c *Config) validateServices() error {
 			return err
 		}
 	}
+	if err := c.Conntrack.validate(); err != nil {
+		return err
+	}
 	if c.DHCP6 != nil {
 		if err := c.DHCP6.validate(c); err != nil {
 			return fmt.Errorf("dhcp6: %w", err)
 		}
 	}
 	if c.DHCP != nil {
-		for i, d := range c.DHCP.Interfaces {
-			if d.Name == "" && d.Address == "" {
-				return fmt.Errorf("dhcp.interfaces[%d]: name or address required", i)
-			}
-			for _, a := range append([]string{d.RangeStart, d.RangeEnd}, d.DNS...) {
-				if x, err := netip.ParseAddr(a); err != nil || !x.Is4() {
-					return fmt.Errorf("dhcp.interfaces[%d]: bad address %q", i, a)
-				}
-			}
+		if err := c.DHCP.validate(c); err != nil {
+			return fmt.Errorf("dhcp: %w", err)
 		}
+	}
+	if c.DHCPRelay != nil {
+		if err := c.DHCPRelay.validate(c); err != nil {
+			return fmt.Errorf("dhcp relay: %w", err)
+		}
+	}
+	if err := c.RA.validate(); err != nil {
+		return fmt.Errorf("ra: %w", err)
 	}
 	if w := c.WAN; w != nil {
 		for _, p := range c.PPPoE {
@@ -687,6 +710,9 @@ func (c *Config) validateServices() error {
 		if err := d.validate(); err != nil {
 			return fmt.Errorf("dns: %w", err)
 		}
+	}
+	if err := validateDNS(c); err != nil {
+		return err
 	}
 	if w := c.Web; w != nil {
 		if w.Listen == "" {
@@ -737,6 +763,9 @@ func (c *Config) validatePolicy() error {
 	rm := func(where, name string) error {
 		if _, ok := p.rm[name]; name != "" && !ok {
 			return fmt.Errorf("%s: route-map %q is not defined", where, name)
+		}
+		if why := pbrOnlyClause(c.Policy, name); why != "" { // routing: pbr.go
+			return fmt.Errorf("%s: route-map %q: %s", where, name, why)
 		}
 		return nil
 	}
@@ -828,6 +857,17 @@ func (c *Config) validatePolicy() error {
 			return fmt.Errorf("network %s route-map: no such network statement", pfx)
 		}
 		if err := rm("network "+pfx, name); err != nil {
+			return err
+		}
+	}
+	// routing: route-maps that were not checked at all (existence, packet-only clauses)
+	for _, ag := range c.BGP.Aggregates {
+		if err := rm("aggregate-address "+ag.Prefix, ag.RouteMap); err != nil {
+			return err
+		}
+	}
+	for _, n := range c.BGP.Neighbors {
+		if err := rm("neighbor "+n.Address+" default-originate", c.BGP.effective(n).DefaultOriginateMap); err != nil {
 			return err
 		}
 	}

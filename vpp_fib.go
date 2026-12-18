@@ -48,6 +48,9 @@ type vppPathWant struct {
 	NextHop netip.Addr
 	Labels  []uint32
 	VNI     uint32 // EVPN type-5: via the L3VNI's BVI to the VTEP NextHop
+	Weight  uint8  // share of an ECMP route (0 means 1)
+	// Discard is a static discard route's type: blackhole, unreachable or prohibit.
+	Discard string
 }
 
 type vppRouteWant struct {
@@ -219,9 +222,13 @@ func (d *vppDP) want(r *Route) *vppRouteWant {
 	if r.Encap == "vxlan" || r.Encap == "wireguard" {
 		return &vppRouteWant{Paths: []vppPathWant{{Kernel: true}}}
 	}
+	if r.Type != "" {
+		// a static discard route: VPP drops (and answers) itself
+		return &vppRouteWant{Paths: []vppPathWant{{Discard: r.Type}}}
+	}
 	w := &vppRouteWant{}
 	for _, p := range r.paths() {
-		pw := vppPathWant{NextHop: p.Addr.Unmap()}
+		pw := vppPathWant{NextHop: p.Addr.Unmap(), Weight: p.Weight}
 		for _, l := range p.Labels {
 			if l != ldpImplicitNull {
 				pw.Labels = append(pw.Labels, l)
@@ -247,7 +254,8 @@ func (a *vppRouteWant) same(b *vppRouteWant) bool {
 		return a == b
 	}
 	return a.Connected == b.Connected && slices.EqualFunc(a.Paths, b.Paths, func(x, y vppPathWant) bool {
-		return x.Port == y.Port && x.Kernel == y.Kernel && x.NextHop == y.NextHop && slices.Equal(x.Labels, y.Labels) && x.VNI == y.VNI
+		return x.Port == y.Port && x.Kernel == y.Kernel && x.NextHop == y.NextHop && slices.Equal(x.Labels, y.Labels) && x.VNI == y.VNI &&
+			x.Weight == y.Weight && x.Discard == y.Discard
 	})
 }
 
@@ -613,7 +621,15 @@ func (d *vppDP) build(k vppKey, w *vppRouteWant) (*vppRoute, string) {
 		return r, ""
 	}
 	for _, p := range w.Paths {
-		vp := vppPath{SwIfIndex: vppNoIf, TableID: k.Table, Type: vppPathNormal, NextHop: p.NextHop, Labels: p.Labels}
+		vp := vppPath{SwIfIndex: vppNoIf, TableID: k.Table, Type: vppPathNormal, NextHop: p.NextHop, Labels: p.Labels, Weight: p.Weight}
+		switch p.Discard {
+		case "blackhole":
+			vp.Type = vppPathDrop
+		case "unreachable":
+			vp.Type = vppPathUnreach
+		case "prohibit":
+			vp.Type = vppPathProhibit
+		}
 		if p.VNI != 0 {
 			bvi, ok := d.bdBVI(p.VNI)
 			if !ok {

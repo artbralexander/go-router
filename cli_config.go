@@ -663,6 +663,7 @@ func (c *cliCtx) showRA() error {
 		if r.NAT64 != "" {
 			fmt.Fprintf(c.out, "  nat64 prefix %s\n", r.NAT64)
 		}
+		showRAExtra(c.out, r)
 	}
 	return nil
 }

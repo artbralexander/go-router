@@ -55,5 +55,14 @@ for mode in plain vrf; do
   pass=$((pass + $(echo "$out" | grep -c '  PASS'))); fail=$((fail + $(echo "$out" | grep -c '  FAIL')))
   check "$mode: the NAT checks ran" [ "$(echo "$out" | grep -c 'PASS\|FAIL')" = 10 ]
 done
+echo "== zone firewall, access lists, reverse path (zones.sh) =="
+for mode in plain vrf; do
+  out=$(docker run -i --rm --network none --cap-add NET_ADMIN --cap-add NET_RAW --cap-add SYS_ADMIN --security-opt apparmor:unconfined \
+    --sysctl net.ipv4.ip_forward=1 --sysctl net.ipv6.conf.all.forwarding=1 --sysctl net.ipv6.conf.all.disable_ipv6=0 --sysctl net.ipv4.tcp_l3mdev_accept=1 \
+    --entrypoint sh bgplab-gorouter -s $mode 2>/dev/null < zones.sh)
+  echo "$out"
+  pass=$((pass + $(echo "$out" | grep -c '  PASS'))); fail=$((fail + $(echo "$out" | grep -c '  FAIL')))
+  check "$mode: the zone checks ran" [ "$(echo "$out" | grep -c 'PASS\|FAIL')" = 36 ]
+done
 echo; echo "passed: $pass  failed: $fail"
 [ "$fail" = 0 ]

@@ -18,6 +18,8 @@ type DHCP6IfaceConf struct {
 	DNS        []string `json:"dns,omitempty"`
 	Domain     string   `json:"domain,omitempty"`
 	LeaseTime  int      `json:"lease_time,omitempty"`
+
+	Static []DHCP6StaticConf `json:"static,omitempty"` // reservations by DUID (DHCP area)
 }
 
 func dh6Address(s string) netip.Addr {
@@ -62,6 +64,9 @@ func (d *DHCP6Config) validate(c *Config) error {
 		}
 		if p.LeaseTime != 0 && (p.LeaseTime < 60 || p.LeaseTime > 31536000) {
 			return fmt.Errorf("%s: lease must be 60-31536000 seconds", p.Name)
+		}
+		if err := p.validateStatic(); err != nil {
+			return fmt.Errorf("%s: %w", p.Name, err)
 		}
 		if len(p.DNS) > 8 {
 			return fmt.Errorf("%s: too many DNS servers", p.Name)
@@ -121,7 +126,8 @@ func dhcp6PoolMode() *cliNode {
 		}).key(1))
 	}
 	return kw("", "",
-		kw("address", "Dynamic addresses", kw("range", "Full IPv6 addresses", addr()), kw("delegated", "Host IDs within delegated LAN /64", addr())),
+		kw("address", "Dynamic addresses", kw("range", "Full IPv6 addresses", addr()), kw("delegated", "Host IDs within delegated LAN /64", addr()),
+			dhcp6StaticGrammar()),
 		kw("dns-server", "Recursive DNS servers", param("X:X::X", "IPv6 address").set(func(b *iosB, t []string) error { b.dhcp6Pool().DNS = t[1:]; return nil }).repeat()),
 		kw("domain-name", "DNS search domain", param("WORD", "Domain").set(func(b *iosB, t []string) error { b.dhcp6Pool().Domain = t[1]; return nil })),
 		kw("lease", "Valid lifetime", param("<60-31536000>", "Seconds").set(func(b *iosB, t []string) error { b.dhcp6Pool().LeaseTime = atoi(t[1]); return nil })))
@@ -149,6 +155,9 @@ func renderDHCP6(w func(int, string, ...any), sep func(), d *DHCP6Config) {
 		}
 		if p.LeaseTime > 0 {
 			w(1, "lease %d", p.LeaseTime)
+		}
+		for _, r := range p.Static {
+			w(1, "address %s client-id %s", r.Address, r.DUID)
 		}
 		sep()
 	}

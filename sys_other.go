@@ -38,6 +38,9 @@ func newWGKernel() (wgDataplane, error)         { return nil, errNotLinux }
 func newWGKernelAs(string) (wgDataplane, error) { return nil, errNotLinux }
 
 func listenUDPDevice(ifname string, port int) (net.PacketConn, error) { return nil, errNotLinux }
+func listenDHCPClient4(string) (net.PacketConn, error)                { return nil, errNotLinux }
+
+func listenDHCPConn(bool, string, int) (dhcpConn, error) { return nil, errNotLinux }
 
 func openICMPv6Socket(ifc *ifaceInfo) (icmp6Conn, error) { return nil, errNotLinux }
 
@@ -151,3 +154,15 @@ func conntrackLimits() (count, max int)         { return -1, -1 }
 func ethtoolGet(string) (ethSettings, error)                 { return ethSettings{}, errNotLinux }
 func ethtoolSet(string, ethSettings) error                   { return errNotLinux }
 func readLinkEvents(context.Context, chan<- linkEvent) error { return errNotLinux }
+
+// policy routing (pbr_linux.go)
+type pbrNoKernel struct{}
+
+func newPBRBackend() pbrBackend                             { return pbrNoKernel{} }
+func (pbrNoKernel) Load(string) error                       { return errNotLinux }
+func (pbrNoKernel) Rules() ([]pbrRule, error)               { return nil, errNotLinux }
+func (pbrNoKernel) AddRule(pbrRule) error                   { return errNotLinux }
+func (pbrNoKernel) DelRule(pbrRule) error                   { return errNotLinux }
+func (pbrNoKernel) SetRoute(pbrRoute) error                 { return errNotLinux }
+func (pbrNoKernel) ClearTable(bool, uint32) error           { return errNotLinux }
+func (pbrNoKernel) Counters() (map[string][2]uint64, error) { return nil, errNotLinux }

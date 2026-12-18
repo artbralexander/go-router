@@ -219,13 +219,14 @@ without VPP, and forwards it.
 
 | Feature | Ports in kernel mode | Why |
 |---|---|---|
-| Firewall: `forward-policy drop`, forward rules, interface access groups, NAT, NAT66, NAT64, firewall acceleration, TCP MSS clamping | all | they act on forwarded traffic, which only the kernel's netfilter sees |
+| Firewall: `forward-policy drop`, forward rules (in JSON, a rule without a chain is one), interface access groups, the zone-based firewall (`zone security`), `ip verify unicast`, `firewall drop-bogons`, NAT, NAT66, NAT64, firewall acceleration, TCP MSS clamping | all | they act on forwarded traffic, which only the kernel's netfilter sees |
 | A WAN zone | the WAN interface | the same, and DHCP client on it |
 | VLAN subinterface `PORT.N` or `vlan` | the parent port | VPP would not tag or untag for Linux's VLAN devices |
 | `switchport`, `bridge-group`, `channel-group` | that port | Linux bridges and bonds need the frames |
 | EVPN access port, when EVPN runs in the kernel | that port | the kernel's VXLAN bridge (see [EVPN](#evpn)) |
 | PIM | its interfaces | multicast forwarding is the kernel's |
-| DHCP server | its interfaces | broadcast requests to the router |
+| DHCP server | its interfaces (not network pools: relayed requests are unicast to the router) | broadcast requests to the router |
+| DHCP relay, DHCPv6 relay | interfaces with `ip helper-address` or `ipv6 dhcp relay destination` | client broadcasts and multicasts for the relay agent |
 | PPPoE (client or server) | its interface | see [PPPoE](#pppoe) |
 | BGP FlowSpec filtering (`flowspec interface`) | all | the filter is a tc classifier |
 | `mpls ip` with a backend other than `vpp` | that port | the label table it uses is not VPP's |
@@ -238,6 +239,10 @@ down. `mac-address`, `speed`, `duplex` and `no negotiation auto` are refused on 
 port: VPP owns the NIC through DPDK, and the kernel's ethtool settings would not reach it.
 QinQ subinterfaces (`second-dot1q`, `dot1ad`) put their parent port in kernel mode like
 any `PORT.N`.
+
+The DNS forwarder and the dynamic DNS client need no kernel-mode port: queries to the
+router's addresses (UDP and TCP 53) and the answers to its own upstream queries reach
+Linux through the mirrors like other traffic for the router ([dns.md](dns.md#vpp-dataplane)).
 
 `show dataplane` names each port's forwarding mode and reason. Everything else runs on
 VPP-forwarded ports. For the router's own traffic, bgprouter asks VPP at every start to
@@ -255,6 +260,18 @@ is dropped.
 VRF (`nexthop-vrf`) becomes a VPP path out of that interface, whose own table is then
 used, in both directions. VPN routes imported between VRFs are labelled or tunnelled,
 and go to VPP like any other.
+
+**Policy routing** (`ip policy route-map`) uses the kernel's packet marks and ip rules,
+which VPP has no equivalent for: a port with a policy is put into kernel mode, and `show
+dataplane` names the reason `policy routing (ip policy route-map)`. `ip local policy` needs
+nothing from VPP. See [policy-routing.md](policy-routing.md#dataplanes-1).
+
+**Static routes** go to VPP like other routes. A `nexthop-vrf` route with a next hop alone
+becomes a path through the gateway and port found in the other table. ECMP lines keep their
+`weight` (the path weight of `ip_route_add_del`). `Null0`, `unreachable` and `prohibit`
+become `drop`, `icmp-unreachable` and `icmp-prohibit` paths, so VPP discards the traffic
+itself. The reconciliation after a VPP restart does not read discard routes back from
+VPP's dump (it cannot tell them from VPP's own); it writes them again.
 
 ### Tunnels in VPP
 

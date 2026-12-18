@@ -1,0 +1,345 @@
+# NAT and connection tracking
+
+This is the operator guide for network address translation and the kernel's connection
+table: what to configure for a typical home or small-office uplink, how to see what is
+translated, how to clear it, and what to check when something does not work. NAT64 has its
+own guide, [nat64.md](nat64.md); the firewall zones that `ip nat inside` and
+`ip nat outside` also set are in [home-router.md](home-router.md#firewall-and-nat-firewallgo-natgo)
+and [firewall.md](firewall.md).
+
+The commands copy Cisco IOS. Where IOS has no equivalent, the command is marked
+*bgprouter* below. Nothing translates until a NAT statement says so: marking interfaces
+inside and outside only sets the firewall zones.
+
+## How it works
+
+- The statements compile into the nftables tables `ip bgprouter_nat` and
+  `ip6 bgprouter_nat`, which exist only while something is translated. They are loaded
+  atomically with the rest of the firewall ([firewall.go](../firewall.go), [nat.go](../nat.go)).
+- Translation is stateful: the kernel's connection tracking (conntrack) remembers each
+  translated connection, and the NAT rules only see its first packet. Reloading the
+  ruleset does not touch the connection table, so **changing the configuration does not
+  break established connections**, translated or not (checked by `lab/nat/verify.sh`).
+- Static translations come before dynamic ones. Statements of one kind apply in the
+  order they are written; the first one that translates a connection wins.
+- Every NAT rule has a counter. Because the rules see one packet per connection, the
+  counters count translations made, not packets. `show ip nat statistics` adds them up
+  per statement.
+
+## Sharing an uplink (overload)
+
+```
+interface eth0
+ ip address dhcp
+ ip nat outside
+interface lan0
+ ip address 192.168.1.1/24
+ ip nat inside
+!
+access-list 1 permit 192.168.1.0 0.0.0.255
+ip nat inside source list 1 interface eth0 overload
+```
+
+The interface form follows the interface's current address, so it works with DHCP and
+PPPoE uplinks whose address changes. `ip nat pool NAME START END netmask M|prefix-length N`
+and `ip nat inside source list L pool NAME overload` translate to a range of up to 256
+addresses instead; the router answers ARP for them on the outside interfaces.
+
+### Access lists, exemptions and object groups
+
+The list may be a standard list (`access-list 1-99`, `ip access-list standard NAME`) or an
+extended one (`access-list 100-199|2000-2699`, `ip access-list extended NAME`). As on IOS,
+`permit` lines translate and `deny` lines exempt: a denied connection is left untranslated
+by this statement. With an extended list you can exempt by destination (traffic into a VPN),
+translate only some protocols, and use object groups ([firewall.md](firewall.md#object-groups)):
+
+```
+object-group network VPN-SITES
+ 10.20.0.0 255.255.0.0
+ 10.30.0.0/16
+!
+ip access-list extended NAT-OUT
+ deny   ip any object-group VPN-SITES          ! to the VPN: keep the real address
+ permit ip 192.168.1.0 0.0.0.255 any
+!
+ip nat inside source list NAT-OUT interface eth0 overload
+```
+
+Network groups become nftables sets in the NAT table; a service group writes one rule per
+member. An IPv6 member of a group is ignored here (NAT44). A statement that names a list
+that does not exist, or a list with no entries, translates nothing; a list naming an
+unknown object group is rejected.
+
+### Several uplinks (multi-WAN)
+
+A connection is translated to the address of the interface it leaves by. Give each outside
+interface its own statement; the routing table (static routes, policy routing, a
+[failover setup](routing.md)) decides which one a connection uses:
+
+```
+interface eth0
+ ip nat outside
+interface eth1
+ ip nat outside
+!
+access-list 1 permit 192.168.1.0 0.0.0.255
+access-list 2 permit 192.168.1.0 0.0.0.255
+ip nat inside source list 1 interface eth0 overload
+ip nat inside source list 2 interface eth1 overload
+```
+
+As on IOS, a second statement with the same list replaces the first, so each uplink needs a
+list of its own (they can have the same entries). Existing connections keep their
+translation when the route changes; clear them (`clear ip nat translation *`) to move them
+to the new uplink at once.
+
+## Publishing servers (static translations)
+
+```
+ip nat inside source static 192.168.1.20 203.0.113.20                     ! one-to-one, both ways
+ip nat inside source static tcp 192.168.1.5 443 interface eth0 8443        ! port forward on the uplink's address
+ip nat inside source static tcp 192.168.1.6 80 203.0.113.21 80 extendable  ! on another global address
+ip nat inside source static udp 192.168.1.7 27015 interface eth0 27015 range 27030
+```
+
+- A static translation also lets the matching inbound connections through the firewall's
+  WAN zone. Connections the server opens itself leave with the global address and port.
+- `range LAST` (*bgprouter*) forwards the ports from the first one to `LAST` and keeps
+  them: the inside port must equal the outside one. Use it for games and RTP media.
+- Two forwards may not claim the same outside address, protocol and port; overlapping
+  ranges are rejected.
+- `extendable` is accepted for IOS compatibility and changes nothing.
+
+### Hairpin NAT
+
+Without it, an inside host that connects to the public address of a port forward is not
+translated, and the connection fails. `ip nat hairpin` (*bgprouter*; IOS needs NAT
+Virtual Interfaces for this) makes every static translation reachable from the inside by
+its outside address:
+
+```
+ip nat hairpin
+```
+
+The router translates the destination to the server, and the client's address to the
+router's own inside address, so that the server's answer comes back through the router. The
+server therefore sees the router as the client. For a forward on an interface's address,
+a connection from the inside to any of the router's addresses other than the inside
+interface's own is hairpinned.
+
+## Inside hosts in VRFs
+
+As on IOS, `vrf NAME` on a statement translates the hosts of a VRF to an outside interface
+in the global table. Several VRFs may use the same inside addresses (two customers, or
+two copies of one site, behind one uplink):
+
+```
+vrf definition red
+vrf definition blue
+!
+interface eth0
+ ip address 203.0.113.2 255.255.255.0
+ ip nat outside
+interface eth1
+ vrf forwarding red
+ ip address 192.168.1.1 255.255.255.0
+ ip nat inside
+interface eth2
+ vrf forwarding blue
+ ip address 192.168.1.1 255.255.255.0
+ ip nat inside
+!
+! the VRFs' way out: a default route through the global uplink
+ip route vrf red 0.0.0.0 0.0.0.0 eth0 203.0.113.1 nexthop-vrf default
+ip route vrf blue 0.0.0.0 0.0.0.0 eth0 203.0.113.1 nexthop-vrf default
+!
+access-list 1 permit 192.168.1.0 0.0.0.255
+ip nat inside source list 1 interface eth0 vrf red overload
+ip nat inside source list 1 interface eth0 vrf blue overload
+ip nat inside source static tcp 192.168.1.5 443 interface eth0 8443 vrf red
+ip nat inside source static tcp 192.168.1.5 443 interface eth0 9443 vrf blue
+ip nat inside source static 192.168.1.20 203.0.113.20 vrf red
+```
+
+- A statement with `vrf NAME` translates only what arrives on the VRF's `ip nat inside`
+  interfaces. The same list may serve several VRFs, one statement each; a second statement
+  with the same list and VRF replaces the first.
+- The VRFs need a route to the outside interface (`nexthop-vrf default`, see
+  [configuration.md](configuration.md)); the router routes the answers back into the right
+  VRF itself.
+- Static translations work in both directions. Their outside interface must be in the global
+  table, and `ip nat hairpin` does not apply to them.
+- Statements without `vrf` keep their behaviour: they translate the global table's inside
+  interfaces, and also inside interfaces of a VRF whose outside interface is in the same
+  VRF. A VRF's own statements come first.
+- The VRF's table id must be 1-65535 (the default, 1001 and up, is): it is also the
+  conntrack zone.
+
+How it works: connection tracking keys connections by their addresses and ports, so the same
+host and port in two VRFs would be one connection. Each VRF with statements has a conntrack
+zone, its table id, set before tracking (chain `zones` of `ip bgprouter_nat`, prerouting at
+priority raw):
+
+- Packets from the VRF's inside interfaces get the zone in the *original* direction only.
+  The reply direction stays in zone 0, where the translated tuples (outside address and
+  port) are unique anyway, so the answers from the outside find their connection.
+- For a static translation, packets to its global address (and port) get the zone in the
+  *reply* direction, and packets from its local address (and port) that the global table
+  routes to an outside interface get it in both directions.
+
+The answers (and the first packets of static translations) arrive on the outside interface,
+whose table cannot tell the VRFs apart. Chain `vrf_routing` (prerouting, priority mangle)
+copies the zone into the packet mark (bit 27 and the table id in bits 0-15, mask
+`0x0800ffff`), and an ip rule at preference 990 per VRF sends marked packets to the VRF's
+table:
+
+```
+router# show ip nat translations vrf red verbose
+router$ ip rule show pref 990
+990:	from all fwmark 0x80003e9/0x800ffff lookup 1001
+```
+
+## IPv6: NAT66
+
+IPv6 is not translated unless you ask. For a LAN on a prefix the provider does not route
+(for example `fd00::/8`), translate the prefix, as IOS XE does:
+
+```
+interface eth0
+ nat66 outside
+interface lan0
+ nat66 inside
+!
+nat66 prefix inside fd00:10::/64 outside 2001:db8:66::/64
+```
+
+The prefixes must have the same length. The host part is kept, so each inside host has a
+fixed outside address (prefix translation in the spirit of RFC 6296, but stateful: the kernel
+tracks each connection, and the checksum-neutral mapping of the RFC is not used). The outside
+prefix must be routed to the router. NAT66 lets nothing in by itself; allow inbound
+connections with a firewall rule naming the inside address.
+
+## Connection tracking settings
+
+Linux keeps one connection table for NAT and the stateful firewall. These commands, IOS's
+NAT timeouts, set the kernel's timeouts for **every** tracked connection:
+
+| Command | Kernel settings (`/proc/sys/net/netfilter/`) | Kernel default |
+|---|---|---|
+| `ip nat translation tcp-timeout S` | `nf_conntrack_tcp_timeout_established` | 432000 (5 days) |
+| `ip nat translation udp-timeout S` | `nf_conntrack_udp_timeout`, `nf_conntrack_udp_timeout_stream` | 30, 120 |
+| `ip nat translation icmp-timeout S` | `nf_conntrack_icmp_timeout`, `nf_conntrack_icmpv6_timeout` | 30 |
+| `ip nat translation finrst-timeout S` | `nf_conntrack_tcp_timeout_fin_wait`, `_close_wait`, `_last_ack`, `_time_wait`, `_close` | 120, 60, 30, 120, 10 |
+| `ip nat translation syn-timeout S` | `nf_conntrack_tcp_timeout_syn_sent`, `_syn_recv` | 120, 60 |
+| `ip nat translation timeout S` | `nf_conntrack_generic_timeout` (other protocols) | 600 |
+| `ip nat translation max-entries N` | `nf_conntrack_max`, the size of the table | depends on memory |
+
+- Unset, the kernel's own values apply. The values found before the first change are kept
+  in `/run/bgprouter/conntrack-sysctl.json`; `no ip nat translation ...` writes them back,
+  also after a restart of the daemon.
+- A setting the kernel refuses is logged (`conntrack: kernel refused setting`) and shown in
+  `show conntrack statistics`; the others still apply. In a container `/proc/sys` is often
+  read-only, and `nf_conntrack_max` can only be changed in the host's own network
+  namespace.
+- A full table drops new connections (the kernel logs `nf_conntrack: table full`). Raise
+  `max-entries`, or shorten `udp-timeout` when many short UDP flows (DNS) fill it.
+- A new value applies to connections as their next packet arrives.
+
+## Watching it work
+
+| Command | What it shows |
+|---|---|
+| `show ip nat translations` | Static translations, then every translated IPv4 connection in IOS's four columns: inside global, inside local, outside local and outside global (the two outside ones are the same: outside addresses are not translated) |
+| `show ip nat translations tcp\|udp\|icmp` | One protocol |
+| `show ip nat translations inside A.B.C.D` | The connections of one inside host (its inside local address) |
+| `show ip nat translations outside A.B.C.D` | The connections to one outside host |
+| `show ip nat translations vrf NAME [verbose]` | The static translations and connections of one VRF's statements (`vrf default`: those of the global table) |
+| `... verbose` | Also the time left, TCP state, flags, packets, bytes, the conntrack id, and the zone and VRF of a VRF's translation |
+| `show ip nat statistics` | Active translations, inside and outside interfaces, per statement the translations made (inbound, outbound, hairpin) and the connections exempted by `deny` lines, pool use, the size of the connection table |
+| `show nat66 translations [verbose]` | Translated IPv6 connections |
+| `show conntrack [FILTERS] [detail]` | The whole connection table, translated or not. Filters, in any order: `ipv4`, `ipv6`, `protocol P`, `address A[/M]` (either end, either direction), `source A[/M]`, `destination A[/M]`, `port N`, `zone N`, `vrf NAME` (the zone of a VRF's statements), `nat` |
+| `show conntrack statistics` | Entries against the limit, by protocol and TCP state, and every timeout as the kernel has it |
+
+Example:
+
+```
+router# show ip nat translations
+Pro   Inside global        Inside local       Outside local     Outside global
+tcp   203.0.113.2:8443     192.168.1.5:443    ---               ---
+tcp   203.0.113.2:40000    192.168.1.10:40000 198.51.100.7:443  198.51.100.7:443
+Total number of translations: 2
+```
+
+The statistics count since the ruleset was last loaded (any firewall or NAT change reloads
+it) or since `clear ip nat statistics`.
+
+## Clearing
+
+| Command | Effect |
+|---|---|
+| `clear ip nat translation *` | Deletes every translated IPv4 connection (not NAT64's, see [nat64.md](nat64.md)). The hosts open new connections, which are translated by the current statements |
+| `clear ip nat translation inside GLOBAL LOCAL [outside LOCAL GLOBAL]` | The connections of one inside host translated to one global address |
+| `clear ip nat translation outside LOCAL GLOBAL` | The connections to one outside host (local and global are the same) |
+| `clear ip nat translation vrf NAME` | Every translated connection of one VRF's statements |
+| `clear nat66 translation *` | Every translated IPv6 connection |
+| `clear ip nat statistics` | Resets the per-statement counters |
+| `clear conntrack FILTERS` | Deletes the connections the filters select, translated or not (same filters as `show conntrack`) |
+| `clear conntrack all` | Empties the connection table |
+
+Clearing a connection does not send anything to its ends. An open TCP connection usually
+breaks: its next packet starts a new entry, with a new translation or refused by the
+firewall, and the application reconnects. Clear after changing NAT statements when existing
+connections must take the new translation.
+
+## Interactions
+
+- **Firewall:** `ip nat outside` is also the WAN zone: unsolicited inbound traffic is
+  dropped except port forwards (`ct status dnat`). Your `rule forward` lines come first.
+- **Firewall acceleration:** offloaded connections keep their translation; the flowtable
+  applies it ([firewall-acceleration.md](firewall-acceleration.md)).
+- **VRFs:** inside and outside interfaces may be in a VRF (both in the same one): the
+  forward chain marks connections from inside interfaces in a VRF, because past routing the
+  kernel names the VRF device as the input interface. Inside hosts of VRFs behind a global
+  uplink, with overlapping addresses, need `vrf NAME` on the statements
+  ([above](#inside-hosts-in-vrfs)).
+- **Packet marks and ip rules:** VRF translations use packet mark bit 27 with the table id in
+  bits 0-15, and ip rules at preference 990. Do not use these for anything else.
+- **VPP:** NAT, NAT66 and NAT64 act on forwarded traffic, which only the kernel's netfilter
+  sees, so with `dataplane vpp` they put every VPP port in kernel mode
+  (`show dataplane` names "NAT"). The connection tracking settings apply to the kernel's
+  table only. See [vpp.md](vpp.md).
+- **WireGuard and GRE:** tunnel interfaces can be inside or outside like any other.
+
+## Not supported
+
+`ip nat outside source`, pools without `overload`, `ip nat inside source route-map`,
+`vrf NAME` with an outside interface in another VRF than the global table for static
+translations, NAT66 per VRF, connection helpers (FTP, SIP ALGs), and checksum-neutral NPTv6.
+
+## Troubleshooting
+
+| Symptom | Check |
+|---|---|
+| Nothing is translated | `show ip nat statistics`: both an inside and an outside interface must be listed, and the statement's counter must grow. A statement whose list or pool does not exist, or whose interface is not `ip nat outside`, does nothing. `show firewall` shows the NAT table. |
+| A host is not translated | `show ip nat statistics`: a growing *Exempt* count means a `deny` line of the list matched. |
+| A port forward does not answer from the outside | `show ip nat translations` must list it; `show conntrack destination OUTSIDE-ADDR port N` shows whether connections arrive. The server's default route must point at the router. |
+| A port forward works from outside but not from the LAN | Configure `ip nat hairpin`. |
+| Connections use the wrong uplink after a failover | They keep their translation: `clear ip nat translation *`. |
+| New connections fail under load; the kernel logs `table full` | `show conntrack statistics`: raise `ip nat translation max-entries` or shorten the timeouts. |
+| A timeout is shown as *not applied* | The kernel refused it: in a container `/proc/sys` is read-only, and `nf_conntrack_max` is writable only in the host's network namespace. |
+| A VRF's hosts are not translated | The VRF needs a route to the outside interface (`show ip route vrf NAME`); `show ip nat statistics` must count for its statement. |
+| A VRF's hosts send, but the answers do not arrive | `ip rule show pref 990` must list the VRF's table; the log says `nat: vrf translation rule not installed` when the kernel refused it. `show conntrack vrf NAME detail` shows the zones. |
+| A VRF's static translation does not answer from the outside | Its outside interface must be in the global table, and the global table must route the outside host through an `ip nat outside` interface. |
+| `vrf NAME is not configured` | The statement names a VRF without `vrf definition NAME`. |
+| `show ip nat statistics` says `rule counters: ...` | `nft` could not list the NAT table: is `nft` installed, does the router run as root? |
+
+## Lab
+
+`bash lab/nat/verify.sh` (in your private Docker daemon, after `docker compose build
+gorouter`) runs one privileged router container with an inside bridge, two uplinks and
+hosts in network namespaces. It checks overload, multi-WAN, an extended list with an object
+group and an exemption, port forwards and a port range, hairpin, NAT66, two VRFs with the same inside host behind
+one uplink (the same UDP tuple from both at once, the answers reaching each, a static
+translation into each, `show`/`clear ... vrf`), a TCP connection
+that keeps running through firewall, NAT and interface changes with the same conntrack
+entry, the show and clear commands, the timeouts and their restoration, and removal.

@@ -31,6 +31,9 @@ const (
 	rtScopeLink     = 253
 	rtScopeNowhere  = 255
 	rtnUnicast      = 1
+	rtnBlackhole    = 6
+	rtnUnreachable  = 7
+	rtnProhibit     = 8
 	rtnhFOnlink     = 4
 	rtprotStatic    = 4
 
@@ -112,11 +115,14 @@ func routeMsg(typ uint16, r *Route, table uint32) []byte {
 		scope = rtScopeLink // a route to an interface, without a gateway
 	}
 	// struct rtmsg
-	body := []byte{family, uint8(r.Prefix.Bits()), 0, 0, tb, routeProto(r.Proto), scope, rtnUnicast}
+	body := []byte{family, uint8(r.Prefix.Bits()), 0, 0, tb, routeProto(r.Proto), scope, routeType(r.Type)}
 	body = binary.NativeEndian.AppendUint32(body, flags)
 	body = rtattr(body, rtaDst, r.Prefix.Addr().AsSlice())
 	if table != rtTableMain {
 		body = rtattr(body, rtaTable, nlU32(table))
+	}
+	if r.Type != "" {
+		return body // a discard route has no next hop; the delete must name the type too
 	}
 	if typ == rtmNewRoute {
 		nh := r.NextHop.Unmap()
@@ -143,6 +149,19 @@ func routeMsg(typ uint16, r *Route, table uint32) []byte {
 		}
 	}
 	return body
+}
+
+// routeType is the rtm_type of a static route's Type.
+func routeType(t string) uint8 {
+	switch t {
+	case "blackhole":
+		return rtnBlackhole
+	case "unreachable":
+		return rtnUnreachable
+	case "prohibit":
+		return rtnProhibit
+	}
+	return rtnUnicast
 }
 
 // gatewayAttr appends the next hop of a route to dst. An IPv4 destination with
@@ -174,14 +193,22 @@ func multipathNHs(r *Route) []byte {
 		if r.Prefix.Addr().Is6() && gw.Is4() {
 			gw = netip.AddrFrom16(gw.As16())
 		}
-		attrs := gatewayAttr(nil, r.Prefix.Addr(), gw)
+		var attrs []byte
+		if gw.IsValid() {
+			attrs = gatewayAttr(nil, r.Prefix.Addr(), gw)
+		}
 		if len(p.Labels) > 0 {
 			attrs = rtattr(attrs, rtaEncapType, binary.NativeEndian.AppendUint16(nil, lwtunnelEncapMPLS))
 			attrs = rtattr(attrs, rtaEncap|nlaFNested, rtattr(nil, mplsIPTunnelDst, mplsLabelStack(p.Labels)))
 		}
 		h := make([]byte, 8)
 		binary.NativeEndian.PutUint16(h[0:], uint16(8+len(attrs)))
-		h[2] = flags
+		if gw.IsValid() {
+			h[2] = flags
+		}
+		if p.Weight > 1 {
+			h[3] = p.Weight - 1 // rtnh_hops: the weight minus one
+		}
 		binary.NativeEndian.PutUint32(h[4:], uint32(p.Ifindex))
 		out = append(append(out, h...), attrs...)
 	}

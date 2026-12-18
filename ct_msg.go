@@ -29,6 +29,7 @@ const (
 
 	ctaTupleIP    = 1
 	ctaTupleProto = 2
+	ctaTupleZone  = 3
 
 	ctaIPv4Src = 1
 	ctaIPv4Dst = 2
@@ -104,8 +105,9 @@ type CTEntry struct {
 	Flags        []string `json:"flags,omitempty"`
 	Timeout      uint32   `json:"timeout"` // seconds left
 	Mark         uint32   `json:"mark,omitempty"`
-	Zone         uint16   `json:"zone,omitempty"`
-	VRF          string   `json:"vrf,omitempty"` // from the zone (natZone)
+	Zone         uint16   `json:"zone,omitempty"`       // of the original direction
+	ReplyZone    uint16   `json:"reply_zone,omitempty"` // of the reply direction
+	VRF          string   `json:"vrf,omitempty"`        // whose zone it is (nat_vrf.go)
 	OrigPackets  uint64   `json:"orig_packets,omitempty"`
 	OrigBytes    uint64   `json:"orig_bytes,omitempty"`
 	ReplyPackets uint64   `json:"reply_packets,omitempty"`
@@ -207,8 +209,17 @@ func parseCTEntry(msg []byte) (e CTEntry, err error) {
 		return 0
 	}
 	e.Status, e.Timeout, e.Mark, e.ID = be32(ctaStatus), be32(ctaTimeout), be32(ctaMark), be32(ctaID)
+	// a zone of both directions is CTA_ZONE, one of a single direction is in
+	// that direction's tuple
 	if z := a[ctaZone]; len(z) == 2 {
 		e.Zone = binary.BigEndian.Uint16(z)
+		e.ReplyZone = e.Zone
+	}
+	if z := parseAttrs(a[ctaTupleOrig])[ctaTupleZone]; len(z) == 2 {
+		e.Zone = binary.BigEndian.Uint16(z)
+	}
+	if z := parseAttrs(a[ctaTupleReply])[ctaTupleZone]; len(z) == 2 {
+		e.ReplyZone = binary.BigEndian.Uint16(z)
 	}
 	if pi, ok := a[ctaProtoinfo]; ok {
 		tcp := parseAttrs(parseAttrs(pi)[ctaProtoinfoTCP])
@@ -330,6 +341,12 @@ type CTFilter struct {
 	InsideLocal  netip.Addr
 	InsideGlobal netip.Addr
 	Outside      netip.Addr
+	// NotSrc leaves out connections whose originator it holds (not a query
+	// parameter: NAT uses it to leave NAT64's internal range alone).
+	NotSrc netip.Prefix
+	// VRF selects the static translations of a VRF ("default": of none) in
+	// "show ip nat translations"; its connections are selected by Zone.
+	VRF string
 }
 
 // anyFilter selects everything.
@@ -361,15 +378,25 @@ func (e *CTEntry) natAddrs() (inLocal, inGlobal, outside netip.AddrPort, ok bool
 	return
 }
 
+// zoneID is the zone a connection belongs to: that of its original direction,
+// or else that of its reply direction (a static translation in a VRF, opened
+// from the outside).
+func (e *CTEntry) zoneID() uint16 {
+	if e.Zone != 0 {
+		return e.Zone
+	}
+	return e.ReplyZone
+}
+
 // Match tells whether the filter selects an entry.
 func (f *CTFilter) Match(e *CTEntry) bool {
 	if f.Family != "" && f.Family != e.Family || f.Proto != 0 && f.Proto != e.ProtoNum ||
-		f.Zone >= 0 && uint16(f.Zone) != e.Zone {
+		f.Zone >= 0 && uint16(f.Zone) != e.zoneID() {
 		return false
 	}
 	o, r := e.Original, e.Reply
 	if f.Addr.IsValid() && !f.Addr.Contains(o.Src) && !f.Addr.Contains(o.Dst) && !f.Addr.Contains(r.Src) && !f.Addr.Contains(r.Dst) ||
-		f.Src.IsValid() && !f.Src.Contains(o.Src) || f.Dst.IsValid() && !f.Dst.Contains(o.Dst) {
+		f.Src.IsValid() && !f.Src.Contains(o.Src) || f.Dst.IsValid() && !f.Dst.Contains(o.Dst) || f.NotSrc.IsValid() && f.NotSrc.Contains(o.Src) {
 		return false
 	}
 	if f.Port != 0 && f.Port != o.SPort && f.Port != o.DPort && f.Port != r.SPort && f.Port != r.DPort ||

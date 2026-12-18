@@ -234,6 +234,9 @@ const (
 	vppPathNormal = 0
 	vppPathLocal  = 1
 	vppPathDrop   = 2
+	// FIB_API_PATH_TYPE_ICMP_UNREACH and _PROHIBIT: drop and answer with ICMP
+	vppPathUnreach  = 5
+	vppPathProhibit = 6
 
 	vppNHIP4  = 0
 	vppNHIP6  = 1

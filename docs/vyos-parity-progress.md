@@ -21,14 +21,14 @@ agents read it but do not edit it. The feature matrix is [vyos-parity.md](vyos-p
 
 | Wave | Area | Branch | State |
 |---|---|---|---|
-| 1 | Firewall and security policy (agent 1) | `vp-firewall` | started |
-| 1 | NAT and connection tracking (agent 2) | `vp-nat` | started |
-| 1 | DNS (agent 3) | `vp-dns` | started |
-| 1 | DHCP, DHCPv6, RA (agent 4) | `vp-dhcp` | started |
-| 1 | Static routing, VRF, policy routing (agent 6) | `vp-routing` | started |
+| 1 | Firewall and security policy (agent 1) | `vp-firewall` | done, merged |
+| 1 | NAT and connection tracking (agent 2) | `vp-nat` | merged, including VRF-aware NAT; route-map NAT pending |
+| 1 | DNS (agent 3) | `vp-dns` | merged |
+| 1 | DHCP, DHCPv6, RA (agent 4) | `vp-dhcp` | done, merged |
+| 1 | Static routing, VRF, policy routing (agent 6) | `vp-routing` | done, fully merged |
 | 1 | Configuration management and recovery (agent 11) | `vp-config` | started |
 | 2 | Interfaces and layer 2 (agent 5) | `vp-interfaces` | started |
-| 2 | Multi-WAN and HA, VRRP port (agent 7) | `vp-wan-ha` | pending |
+| 2 | Multi-WAN and HA, VRRP port (agent 7) | `vp-wan-ha` | started |
 | 2 | Tunnels (agent 8) | `vp-tunnels` | pending |
 | 2 | System management (agent 10) | `vp-system` | pending |
 | 2 | Diagnostics (agent 12) | `vp-diag` | pending |
@@ -85,6 +85,15 @@ code:
 | Routing (6) | `static.go`, `rib.go` static parts, `vrf.go` local leaking, new `pbr*.go` (`ip rule`, fwmark tables, `route-map` based PBR as on IOS: `ip policy route-map`) |
 | Config management (11) | `cli_commit.go`, configuration persistence, archive/rollback, `configure replace`, commit confirm, locking, startup recovery |
 | Coordinator | `parity` branch, `docs/vyos-parity-progress.md`, the layout of `docs/vyos-parity.md` |
+
+Packet marks and ip rule preferences are allocated; set marks only with a mask
+(`meta mark set meta mark and ~MASK or VALUE`), never by overwriting the whole mark:
+
+| Owner | Mark bits | ip rule preferences |
+|---|---|---|
+| NAT, VRF translations (`nat_vrf.go`) | bit 27 + bits 0-15 (mask `0x0800ffff`) | 990 |
+| Policy routing (`pbr.go`) | bits 16-23 (mask `0x00ff0000`) | 500 + 2 per action (`ip policy rule-priority`) |
+| Free for later areas (multi-WAN, QoS) | bits 24-26, 28-31: ask the coordinator first | ask the coordinator |
 
 nftables: a subsystem that needs its own rules uses its own table (for example
 `table inet bgprouter_pbr`) and replaces it atomically with one `nft -f` script that
@@ -164,3 +173,39 @@ P0/P1 gaps; kernel dependencies.
   unparsable startup config exits, saves not fsynced (config); dhcp and dns units restart on
   small changes (dhcp, dns); no hairpin NAT (nat); `ip nat inside` doubles as trusted zone
   (firewall, design).
+- 2026-12-18: vp-nat merged (hairpin NAT, port-range forwards, extended and object-group NAT
+  lists, per-rule counters, conntrack timeouts/max, show/clear for NAT, NAT66 and conntrack;
+  lab/nat 45/0, lab/firewall 40/0, verify.sh 141/0). Pending: VRF NAT (follow-up running),
+  route-map NAT (needs the routing agent's route-map `match ip address` foundation), pools
+  without overload, `ip nat outside source`, conntrack helpers, NPTv6.
+- 2026-12-18: the user asked for a feature-status summary when all agents finish.
+- 2026-12-18: the user asked not to start wave 2 or 3 agents automatically (usage budget). Running agents finish; start any new agent only when the user asks.
+- 2026-12-18: vp-dns merged (forwarder rewrite: per-interface/VRF listeners, client ACL, failover,
+  DoT/DoH, views, local records, cache with negative caching and serve-stale, DNS64, DDNS
+  dyndns2 + RFC 2136/TSIG; no DNSSEC validation). lab/dns 41/0, verify.sh 141/0, scenario A
+  55/1/1 (the failure is the WAN DHCP source address). QA defects A2 and the DNS low items fixed.
+  The ra unit now announces RDNSS only on interfaces where the forwarder listens. Disk ran down
+  to 1.3 GB again (Go build cache 13 GB); cleared to 15 GB free.
+- 2026-12-18: vp-nat follow-up merged: `vrf NAME` on NAT statements, conntrack zone per VRF
+  (= table id), de-NAT routing by mark + ip rule 990; lab/nat 61/0. vp-routing merged at
+  c68204f (floating/weighted/discard/tracked statics, PBR, local VRF leaking by route target,
+  route-map packet matches; verify.sh 141/0, lab/routing 39/0). Conflict in ios.go: routing
+  moved `ip route` to ios_static.go while DNS moved name servers to ios_dns.go; kept both moves.
+  Mark/rule allocation added to the contract.
+- 2026-12-18: vp-routing finished (nothing beyond c68204f to merge). Behaviour change to flag to
+  the user: VRFs that share a route target without `rd`/`vni` now leak routes locally (as on
+  IOS); before, the route target did nothing. Open: PBR cannot match DSCP (ACLs lack `dscp`,
+  firewall area), VRF delete/interface move stale-route check not verified by routing (QA
+  lifecycle scenario covers part), leaked routes not advertised to the importing VRF's BGP.
+- 2026-12-18: vp-firewall merged (ACL seq/remarks/inactive/time-range/more matches, IOS zone-based
+  firewall incl. self zone, stateful re-evaluation: only replies/related bypass the policy, offload
+  after policy, uRPF, drop-bogons, counters, show firewall explain; lab/firewall 114/0, verify6 31/0).
+  Behaviour change: removing a permit now stops established connections. vp-dhcp merged (pools,
+  relay + option 82, options, WAN client over AF_PACKET, DHCPv6 reservations, PD renumbering, RA
+  options; lab/dhcp 19/0, pd-renumber 13/0, scenario home 57/0 on its branch). Conflicts: one
+  `clear ipv6` keyword with both children; PBR and DHCPRelay Config fields. TestTrackerStates
+  waited only 2 s for event delivery and failed under load: raised to 10 s on parity.
+  Combined labs on parity before these two merges: verify.sh 141/0, nat 61/0, dns 41/0.
+  Open: lifecycle scenario check "DNS listening on lan0" fails on parity (DNS default listeners).
+- 2026-12-18: the user asked to continue with later waves but with at most 2-3 agents at a time.
+  Started vp-wan-ha (multi-WAN, VRRP port). Running: config, interfaces, wan-ha.
