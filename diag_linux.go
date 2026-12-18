@@ -74,3 +74,28 @@ func diagSetTTL(rc syscall.RawConn, v6 bool, ttl int) error {
 	}
 	return serr
 }
+
+// kernelRouteGet asks the kernel how it forwards r.Dst: the resolved route, then the
+// route that matched (prefix, protocol, metric).
+func kernelRouteGet(r routeGetReq, l *FwdLookup) error {
+	s, err := newNLSock()
+	if err != nil {
+		return err
+	}
+	defer s.Close()
+	b, err := s.query(syscall.RTM_GETROUTE, routeGetMsg(r))
+	if err != nil {
+		return err
+	}
+	if err := parseRouteGet(b, l, ifNameOf); err != nil {
+		return err
+	}
+	r.FibMatch = true
+	if b, err = s.query(syscall.RTM_GETROUTE, routeGetMsg(r)); err == nil {
+		var m FwdLookup
+		if parseRouteGet(b, &m, ifNameOf) == nil {
+			l.Prefix, l.Proto, l.Metric = m.Prefix, m.Proto, m.Metric
+		}
+	}
+	return nil
+}

@@ -337,6 +337,7 @@ func cliTree() *cliNode {
 				kw("ssh", "Information on SSH").do(func(c *cliCtx, _ []string) error { return c.showIPSSH() }),
 				kw("protocols", "IP routing protocol process parameters and statistics").do(func(c *cliCtx, _ []string) error { return c.showIPProtocols() }),
 				ipSLAShowNode(), staticShowNode("ipv4"), pbrShowNode(false), // routing area (cli_track.go, cli_static.go)
+				cefNodes("ipv4"), // diagnostics (diag_route.go)
 				pimShowNodes()[0], pimShowNodes()[1], pimShowNodes()[2],
 				kw("arp", "IP ARP table").do(func(c *cliCtx, _ []string) error { return c.runLocal("ip", "-4", "neighbor", "show") }),
 				kw("route", "IP routing table", append(routeCmds("ipv4"), vrfNode(func() *cliNode {
@@ -384,6 +385,7 @@ func cliTree() *cliNode {
 				).do(func(c *cliCtx, _ []string) error { return c.showOSPF6() }),
 				kw("ra", "Router advertisement status").do(func(c *cliCtx, _ []string) error { return c.showRA() }),
 				staticShowNode("ipv6"), pbrShowNode(true), // routing area (cli_static.go, cli_pbr.go)
+				cefNodes("ipv6"), // diagnostics (diag_route.go)
 			),
 			kw("bgp", "BGP information",
 				kw("summary", "Summary of BGP neighbor status (all address families)").do(func(c *cliCtx, _ []string) error { return c.showBGPSummary() }),

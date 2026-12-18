@@ -172,7 +172,8 @@ func (pbrNoKernel) Counters() (map[string][2]uint64, error) { return nil, errNot
 func diagControl(diagSockOpts) func(network, address string, c syscall.RawConn) error {
 	return func(string, string, syscall.RawConn) error { return errNotLinux }
 }
-func diagSetTTL(syscall.RawConn, bool, int) error { return errNotLinux }
+func diagSetTTL(syscall.RawConn, bool, int) error  { return errNotLinux }
+func kernelRouteGet(routeGetReq, *FwdLookup) error { return errNotLinux }
 
 // system area (system_linux.go): host name and clock need Linux
 func setKernelHostname(string) error                { return errNotLinux }
