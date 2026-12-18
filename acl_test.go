@@ -139,18 +139,20 @@ func TestACLNftables(t *testing.T) {
 		`    iifname "eth0" meta nfproto ipv4 jump acl0`, `    iifname "eth0" meta nfproto ipv6 jump acl1`,
 		"  chain acl_out {", "    type filter hook postrouting priority srcnat + 10; policy accept;",
 		`    oifname "eth2" meta nfproto ipv4 jump acl2`,
-		`    ip daddr 192.0.2.10 tcp dport 443 counter accept comment "ip WAN-IN #1"`,
-		`    ip saddr 198.51.100.0/24 tcp dport 1000-2000 tcp flags & (ack | rst) != 0 counter accept comment "ip WAN-IN #2"`,
-		`    udp sport 53 log prefix "acl WAN-IN deny: " counter drop comment "ip WAN-IN #3"`,
-		`    icmp type 8 counter accept comment "ip WAN-IN #4"`,
-		`    icmp type 3 icmp code 4 counter accept comment "ip WAN-IN #5"`,
-		`    meta l4proto 47 counter accept comment "ip WAN-IN #6"`,
-		`    ip daddr 10.0.0.0/8 counter drop comment "ip WAN-IN #7"`,
+		`    ip daddr 192.0.2.10 tcp dport 443 counter accept comment "ip WAN-IN seq 10"`,
+		`    ip saddr 198.51.100.0/24 tcp dport 1000-2000 tcp flags & (ack | rst) != 0 counter accept comment "ip WAN-IN seq 20"`,
+		`    udp sport 53 log prefix "acl WAN-IN deny: " counter drop comment "ip WAN-IN seq 30"`,
+		`    icmp type 8 counter accept comment "ip WAN-IN seq 40"`,
+		`    icmp type 3 icmp code 4 counter accept comment "ip WAN-IN seq 50"`,
+		`    meta l4proto 47 counter accept comment "ip WAN-IN seq 60"`,
+		`    ip daddr 10.0.0.0/8 counter drop comment "ip WAN-IN seq 70"`,
 		`    counter drop comment "ip WAN-IN implicit deny"`,
-		`    icmpv6 type 135 counter accept comment "ipv6 WAN6 #5"`,
-		`    tcp dport != 22 counter drop comment "ip 101 #1"`,
+		`    icmpv6 type 135 counter accept comment "ipv6 WAN6 nd 135"`,
+		`    tcp dport != 22 counter drop comment "ip 101 seq 10"`,
 		"  flowtable ft {", "    hook ingress priority filter;", `    devices = { "eth1" };`, "    flags offload;", "    counter",
-		`    iifname { "eth1" } oifname { "eth1" } meta l4proto { tcp, udp } ct state established flow add @ft`)
+		"  chain ft_offload {", "    type filter hook forward priority filter + 10; policy accept;",
+		`    ct direction original ct state established meta l4proto { tcp, udp } iifname { "eth1" } oifname vmap { "eth1" : goto ft_add }`,
+		"  chain ft_add {", "    flow add @ft")
 	// eth0's list logs and matches TCP flags: not a member; eth9 is missing
 	if !slices.Equal(pol.Accel.FTMembers, []string{"eth1", "eth9"}) {
 		t.Errorf("members %v", pol.Accel.FTMembers)
@@ -162,9 +164,10 @@ func TestACLNftables(t *testing.T) {
 	if len(pol.Accel.XDPIfaces) != 1 || pol.Accel.XDPIfaces[0].Iface != "eth0" {
 		t.Errorf("xdp %+v", pol.Accel.XDPIfaces) // eth1 has no inbound list
 	}
-	// the flow offload comes before the established accept
-	if strings.Index(s, "flow add @ft") > strings.Index(s, "chain forward {\n    type filter hook forward priority filter; policy accept;\n    iifname { \"eth1\" }")+400 {
-		t.Error("flow add is not at the top of the forward chain")
+	// connections are offloaded only after the forward chain accepted a packet of
+	// the original direction (TestFlowtableCannotBypassNewPolicy)
+	if fwd := s[strings.Index(s, "chain forward {"):]; strings.Contains(fwd[:strings.Index(fwd, "\n  }")], "flow add") {
+		t.Error("the forward chain offloads before its policy")
 	}
 	// without acceleration the ruleset is the same apart from the flowtable
 	plain, _, err := compileRouterFirewallOpts(c, fwCompileOpts{NoFlowtable: true})
@@ -179,7 +182,7 @@ func TestACLNftables(t *testing.T) {
 		in := false
 		for _, l := range strings.Split(x, "\n") {
 			switch {
-			case strings.HasPrefix(l, "  flowtable"):
+			case strings.HasPrefix(l, "  flowtable"), strings.HasPrefix(l, "  chain ft_"), strings.HasPrefix(l, "  chain ftchk_"):
 				in = true
 			case in && l == "  }":
 				in = false

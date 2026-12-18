@@ -82,3 +82,391 @@ nftables match for a group (`NftAddrMatch`, `NftServiceMatches`, `NftIfaceMatch`
 `NftMACMatch`), and `NftDecls`, which writes the `set` declarations a table needs. Named
 sets belong to one table: a subsystem with its own table declares the sets it uses there,
 in the same script.
+
+## Access lists
+
+Extended (`ip access-list extended NAME`, `access-list 100-199|2000-2699`) and IPv6
+(`ipv6 access-list NAME`) access lists filter packets on an interface, bound with
+`ip access-group NAME in|out` and `ipv6 traffic-filter NAME in|out`. They are stateless, as
+on IOS: every packet is checked, replies included. The first matching entry decides; a list
+ends in an implicit deny (IPv6 lists permit neighbor discovery first, as IOS does). Inbound
+lists run in nftables' prerouting hook at priority raw, before connection tracking and
+destination NAT; outbound lists run in postrouting after source NAT. The router's own
+packets are not checked by an outbound list.
+
+### Sequence numbers, remarks and inactive entries
+
+```
+ip access-list extended EDGE
+ 5 remark management from the office
+ 10 permit tcp 192.0.2.0 0.0.0.255 any eq 22
+ 15 permit tcp any any eq 443          ! inserted between 10 and 20
+ 20 deny ip any any log
+ 30 permit ip any any inactive         ! kept in the configuration, not used
+!
+ipv6 access-list EDGE6
+ remark management
+ permit tcp 2001:db8::/32 any eq 22
+ sequence 15 permit tcp any any eq 443
+```
+
+Every entry of a named list has a sequence number. An entry entered without one gets the
+highest number so far plus 10, and the list is kept in number order. `show running-config`
+shows the numbers of extended lists (as IOS XE does); IPv6 lists show `sequence N` only
+where the number is not the one the entry would have got anyway. Remove an entry with
+`no 15` (`no sequence 15` in an IPv6 list) or with its full text (`no permit tcp any any eq
+443`). A sequence number used twice in one list is rejected.
+
+`remark TEXT` (up to 100 characters) is a comment that matches nothing. `inactive` at the
+end of an entry is an extension: the entry stays in the configuration and in `show
+access-lists`, but is not loaded, so a rule can be switched off without losing it.
+
+### Matches
+
+After the addresses (and ports), an entry takes these options in any order:
+
+| Option | Matches |
+|---|---|
+| `established` | TCP with ACK or RST set (IOS). |
+| `ack`, `fin`, `psh`, `rst`, `syn`, `urg` | TCP packets with that flag set; several together mean all of them. |
+| `match-all +FLAG -FLAG ...` | TCP packets whose listed flags are set (`+`) or clear (`-`), others ignored. |
+| `match-any +FLAG ...` | TCP packets with at least one of the flags set (`+` only). |
+| `dscp N` | DSCP value 0-63, or a name: `default`, `ef`, `af11`-`af43` (`af11`, `af12`, `af13`, `af21`, `af22`, `af23`, `af31`, `af32`, `af33`, `af41`, `af42`, `af43`), `cs1`-`cs7` (`cs1`, `cs2`, `cs3`, `cs4`, `cs5`, `cs6`, `cs7`). |
+| `ttl eq\|neq\|lt\|gt N`, `ttl range A B` | IPv4 TTL; in an IPv6 list, the hop limit. |
+| `packet-length eq\|neq\|lt\|gt N`, `packet-length range A B` | The IP packet length, header included (NX-OS syntax). |
+| `time-range NAME` | Only while the time range is active. |
+| `mac-source H.H.H`, `mac-source object-group NAME` | The source MAC address (extension). Inbound lists only. |
+| `log [COOKIE]`, `log-input` | Log each match to the kernel log; the cookie becomes the message prefix (at most 20 characters, and not an option keyword or the start of one). |
+
+`fragments` is not supported: the kernel reassembles fragments before nftables sees them.
+
+The flags, TTL, length, DSCP, time range and MAC address can change between the packets of
+one connection, so an interface whose inbound list uses one of them stays out of the
+flowtable, and XDP leaves such entries to nftables ([firewall-acceleration.md](firewall-acceleration.md)).
+
+### Time ranges
+
+```
+time-range OFFICE-HOURS
+ absolute start 08:00 01 january 2027 end 18:00 31 december 2027
+ periodic weekdays 08:00 to 18:00
+ periodic saturday 22:00 to 02:00      ! past midnight: until 02:00 on Sunday
+!
+ip access-list extended GUESTS
+ permit tcp any any eq 443 time-range OFFICE-HOURS
+```
+
+`absolute [start HH:MM DAY MONTH YEAR] [end HH:MM DAY MONTH YEAR]` names the month in full:
+`january`, `february`, `march`, `april`, `may`, `june`, `july`, `august`, `september`,
+`october`, `november`, `december`. `periodic DAYS FROM to TO` takes one or more of `monday`, `tuesday`, `wednesday`, `thursday`, `friday`, `saturday`, `sunday`, `daily`, `weekdays`
+and `weekend`; `TO` is exclusive. Several `periodic` lines add up; `absolute` limits them
+all. With no `periodic` line the range is active between its absolute start and end.
+nftables compares the time itself (`meta day`, `meta hour`, `meta time`), in the local time
+zone of the router when the ruleset is loaded: change the time zone, then reload the
+firewall.
+
+### Logging
+
+`log` writes a kernel log line (`dmesg`, syslog) for each matching packet with the prefix
+`acl NAME permit:` or `acl NAME deny:`, or the entry's cookie. `log-level LEVEL` in
+`firewall` mode sets the syslog level of every firewall log line (`emerg`, `alert`, `crit`,
+`err`, `warn` (default), `notice`, `info`, `debug`):
+
+```
+firewall
+ log-level info
+```
+
+## Stateful filtering
+
+Every chain starts with the connection-tracking rules:
+
+```
+ct state established ct direction reply accept
+ct state related accept
+ct status expected accept
+ct state invalid drop        # input chain
+```
+
+Only *replies* of a connection, and related packets (ICMP errors, a data connection a
+helper expects), are accepted without a look at the policy. Packets in the original
+direction of an established connection go through the policy again. So when you change a
+policy so that it now drops a connection, the connection's next packet is dropped: you do
+not have to clear connection tracking. The same holds with the flowtable: a connection is
+offloaded only by a packet that has just passed the current policy, and a reload of the
+ruleset empties the flowtable (it is part of the table that is replaced). The details are
+in [firewall-acceleration.md](firewall-acceleration.md#policy-changes).
+
+To match connection state in an access list, use `established` (TCP packets with ACK or
+RST) or TCP flags (`match-all +syn -ack` for a new connection).
+
+## Zone-based firewall
+
+The zone-based policy firewall works as on IOS: interfaces are members of security zones,
+and traffic from one zone to another is allowed only by a zone-pair's inspect policy.
+
+```
+zone security INSIDE
+ description the LAN
+zone security OUTSIDE
+interface eth0
+ zone-member security OUTSIDE
+interface eth1
+ zone-member security INSIDE
+!
+ip access-list extended WEB-SERVERS
+ permit tcp any host 10.3.0.10 eq 443
+class-map type inspect match-any OUT-PROTOS
+ match protocol tcp
+ match protocol udp
+ match protocol icmp
+class-map type inspect match-all WEB
+ match access-group name WEB-SERVERS
+ match protocol tcp
+parameter-map type inspect LIMITS
+ sessions maximum 100
+policy-map type inspect IN-OUT
+ class type inspect OUT-PROTOS
+  police rate 8000000 burst 100000
+  inspect LIMITS
+ class class-default
+  drop log
+zone-pair security IN-OUT source INSIDE destination OUTSIDE
+ service-policy type inspect IN-OUT
+zone-pair security OUT-SELF source OUTSIDE destination self
+ service-policy type inspect TO-ROUTER
+```
+
+Rules:
+
+| Traffic | Result |
+|---|---|
+| Between two interfaces of one zone | allowed, unless a zone-pair from the zone to itself has a policy |
+| From one zone to another | only what the zone-pair's policy inspects or passes; no zone-pair, nothing |
+| Between a zone member and an interface in no zone | dropped |
+| Between two interfaces in no zone | not the zone firewall's business: access lists and the rest of the firewall decide |
+| To and from the router (zone `self`) | allowed, unless a zone-pair names `self` |
+| Replies of an allowed connection | allowed by connection tracking |
+
+- `zone-member security NAME` creates the zone if there is no `zone security NAME`.
+  An interface in a VRF is matched by its name too, so zones work in VRFs (the VRF
+  device itself is not a member).
+- `class-map type inspect [match-any|match-all] NAME` takes `match access-group name
+  ACL` (or a number `<100-2699>`), `match protocol APP` and `match class-map NAME`.
+  `match-all` is the default. A `match-all` class takes at most one access list.
+  The `APP` names are ports: `http` (80), `https` (443), `ssh` (22), `telnet` (23),
+  `ftp` (21), `smtp` (25), `pop3` (110), `imap` (143), `bgp` (179), `ntp` (UDP 123),
+  `snmp` (UDP 161), `syslog` (UDP 514), `tftp` (UDP 69), `dns` (TCP and UDP 53),
+  `isakmp` (UDP 500), `ipsec-nat-t` (UDP 4500), and the protocols `tcp`, `udp`, `icmp`
+  (ICMP and ICMPv6), `gre`, `esp`. There is no deep packet inspection: `http` is TCP
+  port 80, whatever runs on it.
+- Inside a class, an access list's `permit` entries select packets for the class and
+  `deny` entries send them on to the next class.
+- `policy-map type inspect NAME` lists classes in order; `class class-default` comes last
+  and drops by default. Actions:
+  - `inspect [PARAMETER-MAP]`: allow, and allow the replies. A parameter map with
+    `sessions maximum N` limits the number of connections of the class (nftables
+    `ct count`); new connections beyond it are dropped and counted.
+  - `pass [log]`: allow. Unlike IOS, replies are allowed too: the router tracks every
+    connection, so `pass` and `inspect` differ only in that `pass` takes no parameter
+    map.
+  - `drop [log]`.
+  - `reject [TYPE] [log]` (extension): drop and answer with `tcp-reset` (TCP reset,
+    ICMP port unreachable for other protocols), `port-unreachable` (default),
+    `host-unreachable`, `no-route` or `admin-prohibited`.
+  - `police rate BPS [burst BYTES]` or `police rate PPS pps [burst PACKETS]`: traffic of
+    the class above the rate is dropped before the action; combine it with an action.
+- `zone-pair security NAME source Z|self destination Z|self` and its `service-policy
+  type inspect POLICY`. A zone-pair with no policy drops everything between its zones.
+- A class has one action. To change it in `configure terminal`, remove the old one first
+  (`no inspect`, then `drop`); two actions are refused.
+- Order in each chain: inbound access lists, connection tracking, `firewall rule`
+  entries, the control-plane accept rules (routing protocols, DHCP and so on; see below),
+  the zone firewall, then the LAN/WAN zones and `input-policy`/`forward-policy`.
+  A zone-pair to `self` therefore does not cut BGP, OSPF or the other protocols the
+  configuration itself runs. Those allowances ([firewall_allow.go](../firewall_allow.go))
+  are: ICMP and ICMPv6 to the router from anywhere; BGP and BFD from configured
+  neighbors; OSPF, OSPFv3, PIM, IGMP and LDP on the interfaces that run them; the DHCP
+  and DHCPv6 server on pool interfaces; the DHCP clients on the WAN interface; WireGuard
+  and GRE endpoints; and, when configured, VXLAN and multi-hop BFD from any interface
+  that is not `ip nat outside`. A zone-pair to `self` cannot drop these (ping to the router
+  in particular); everything else (SSH, the web UI, DNS, SNMP) it can.
+
+`show zone security`, `show zone-pair security` and `show policy-map type inspect
+zone-pair` show the zones, the zone-pairs and the packets each class matched.
+
+## Reverse-path and bogon filtering
+
+```
+interface eth0
+ ip verify unicast source reachable-via rx allow-default
+ ipv6 verify unicast source reachable-via any allow-default
+ firewall drop-bogons
+```
+
+- `ip verify unicast source reachable-via rx|any allow-default` (and the `ipv6` form)
+  drops packets whose source address the router could not route back to: `rx` (strict)
+  needs the route back to leave through the interface the packet came in on, `any`
+  (loose) needs a route back at all. For an interface in a VRF, the VRF's table decides.
+  The check is nftables' `fib` expression, in `prerouting` chains of the tables
+  `ip bgprouter_rpf` and `ip6 bgprouter_rpf` (priority `raw - 10`, before the access
+  lists). It needs the kernel modules `nft_fib_ipv4` and `nft_fib_ipv6`; without one, the
+  change is refused with a message naming the module (Docker Desktop's WSL2 kernel has no
+  `nft_fib_ipv6`, so IPv6 reverse-path checks need the VM image or another kernel).
+  `nft list table ip bgprouter_rpf` shows how many packets each check dropped.
+- `allow-default` is required: the kernel's lookup always uses the default route if there
+  is one, so the router cannot offer IOS's behaviour without it. A router with a default
+  route therefore passes almost everything in `any` mode; `rx` remains useful.
+- `firewall drop-bogons` (extension) drops packets that arrive on the interface with a
+  source address from special-use space: IPv4 `0.0.0.0/8`, `10.0.0.0/8`, `100.64.0.0/10`,
+  `127.0.0.0/8`, `169.254.0.0/16`, `172.16.0.0/12`, `192.0.0.0/24`, `192.0.2.0/24`,
+  `192.168.0.0/16`, `198.18.0.0/15`, `198.51.100.0/24`, `203.0.113.0/24`, multicast and
+  `240.0.0.0/4`; IPv6 `::1`, IPv4-mapped, `100::/64`, `2001:db8::/32`, `3ffe::/16`,
+  `fc00::/7`, `fec0::/10` and multicast. Link-local IPv6 is allowed (neighbor discovery
+  needs it). Use it on internet-facing interfaces only: it drops the private addresses
+  of a LAN.
+
+## Counters and show commands
+
+Every rule the firewall writes counts packets and bytes. The counters of an access list
+entry exist where the list is applied (`ip access-group`, `ipv6 traffic-filter`); a list
+used only by a zone-pair class is counted per class instead.
+
+```
+router# show access-lists EDGE
+Extended IP access list EDGE
+    10 remark web
+    20 permit tcp any any eq 443 (7 matches, 700 bytes)
+    30 deny ip any any log (1 match, 60 bytes)
+    applied to: eth0 in
+router# show policy-map type inspect zone-pair IN-OUT
+policy exists on zp IN-OUT
+  Zone-pair: IN-OUT
+
+  Service-policy inspect : IN-OUT
+
+    Class-map: ALL (match-any)
+      inspect
+      5 packets, 500 bytes
+      Maximum sessions 5: 2 new sessions dropped
+
+    Class-map: class-default
+      drop
+      9 packets, 900 bytes
+```
+
+- An entry whose time range is not active now shows `time-range inactive`.
+- A list applied to several interfaces sums them.
+- Counters survive changes to the configuration: when the router replaces the ruleset, it
+  writes each rule's current counts into the new one (matched by the rule's comment, which
+  names the list and sequence number). An entry whose sequence number changed starts
+  from zero.
+- `clear access-list counters [NAME]`, `clear ipv6 access-list [NAME]` and `clear
+  zone-pair [NAME] counter` reset the counters shown. They do not touch the kernel's
+  counters: the router remembers the values at the time of the clear and subtracts them.
+  A restart of the router resets everything.
+- With the XDP fast path, packets the XDP program drops never reach nftables and are not
+  in these counters; `show firewall acceleration statistics` counts them.
+- The values are also at `GET /api/firewall/access-lists` and `GET /api/firewall/zones`.
+
+## Explaining a packet
+
+`show firewall explain` runs a packet through the same decision the ruleset makes, in Go,
+without sending anything, and names the rule that decided at each stage:
+
+```
+router# show firewall explain in eth1 out eth0 tcp 10.1.0.5 10.9.9.9 443
+Packet: tcp 10.1.0.5:49152 -> 10.9.9.9:443, from eth1 to eth0, new
+Stage          Verdict  Rule
+zone firewall  accept   zone-pair IN-OUT (INSIDE -> OUTSIDE), policy-map IN-OUT, class ALL (protocol tcp): inspect (at most 5 sessions)
+Result: ACCEPT
+```
+
+- `in self` is a packet the router sends; leaving out `out` (or `out self` for a packet to
+  the router) makes the router look the destination up in its routing table, in the VRF
+  given by `vrf NAME` (by default the input interface's VRF).
+- The source port defaults to 49152; a TCP packet is a SYN unless `state` says the
+  connection exists or `flags` lists the flags.
+- The trace covers the reverse-path check, bogons, inbound access lists, connection state,
+  `firewall rule` entries, the zone firewall, the LAN/WAN zones, the default policy and
+  outbound access lists. It does not cover NAT (it notes where NAT would rewrite the
+  packet), connection limits and rate limits (it says when a rule has one), or the kernel's
+  own checks such as `rp_filter`.
+- It shows what the configuration says, not what the kernel did with a real packet. When
+  the two disagree, compare with the counters (`show access-lists`) and
+  `nft list table inet bgprouter`.
+
+## NAT inside, trust and zones
+
+Without zones, `ip nat inside` does two things: the interface is the inside of NAT, and it
+is a trusted LAN (everything from it is accepted, to the router and forwarded). A guest
+network that needs NAT would therefore be trusted too. As soon as an interface is a
+`zone-member security`, `ip nat inside` means NAT only: the zone firewall decides what the
+interface may reach, and traffic to the router with no zone-pair to `self` goes to the
+input policy (`input-policy`, default `accept`). `ip nat outside` keeps dropping
+unsolicited traffic to the router, unless a zone-pair to `self` allows it first.
+
+Configurations without zones behave as before. To take a guest network out of the
+trusted LAN, put every interface in a zone (traffic from a zone member to an interface in
+no zone is dropped) and give the guest zone its own pairs:
+
+```
+zone security LAN
+zone security GUEST
+zone security WAN
+interface eth0
+ ip nat outside
+ zone-member security WAN
+interface eth1
+ ip nat inside
+ zone-member security LAN
+interface eth2
+ ip nat inside
+ zone-member security GUEST
+!
+ip access-list extended GUEST-TO-ROUTER
+ permit udp any host 10.2.0.1 eq 53
+ permit udp any any eq 67
+class-map type inspect match-any ANY
+ match protocol tcp
+ match protocol udp
+ match protocol icmp
+class-map type inspect match-all GUEST-SERVICES
+ match access-group name GUEST-TO-ROUTER
+policy-map type inspect ALLOW
+ class type inspect ANY
+  inspect
+policy-map type inspect GUEST-SELF
+ class type inspect GUEST-SERVICES
+  pass
+zone-pair security LAN-WAN source LAN destination WAN
+ service-policy type inspect ALLOW
+zone-pair security LAN-SELF source LAN destination self
+ service-policy type inspect ALLOW
+zone-pair security GUEST-WAN source GUEST destination WAN
+ service-policy type inspect ALLOW
+zone-pair security GUEST-SELF source GUEST destination self
+ service-policy type inspect GUEST-SELF
+```
+
+The guest gets DNS on its own gateway address and DHCP, and nothing else of the router;
+it cannot reach the LAN because there is no GUEST-LAN pair.
+
+## IPv6 neighbor discovery is protected
+
+The input chain accepts neighbor and router discovery (ICMPv6 types 133-136 with hop limit
+255, which only a packet from the link itself can have) and MLD from link-local sources
+before any `firewall rule`, zone-pair or input policy. A blanket `rule input drop in IF` or
+a zone-pair to `self` with `class-default drop` does not break IPv6 on the link. To drop
+them anyway, deny them explicitly in an inbound IPv6 access list (`ipv6 traffic-filter
+NAME in`), which runs before the input chain; IPv6 access lists already permit neighbor
+discovery implicitly, as on IOS, unless an entry denies it.
+
+## Anti-spoofing defaults
+
+The VM image and the lab set `rp_filter` to 0 on every interface: asymmetric routing,
+BFD echo and MPLS need it, and the router cannot know which interfaces carry asymmetric
+traffic. So there is no reverse-path check by default. Configure it per interface with
+`ip verify unicast source reachable-via rx|any allow-default` (see
+[Reverse-path and bogon filtering](#reverse-path-and-bogon-filtering)), and add
+`firewall drop-bogons` on internet-facing interfaces.

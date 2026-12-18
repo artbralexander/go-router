@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"net/netip"
 	"slices"
 	"strings"
 	"sync"
@@ -159,6 +160,8 @@ func ftIneligible(iface string, p *fwPolicy, vrfOf func(string) string, enabled 
 		}
 		for _, r := range b.Prog.Rules {
 			switch {
+			case r.perPacket() != "":
+				return fmt.Sprintf("access list %s %s (%s); offloaded packets would not be checked", b.List, r.perPacket(), r.Text)
 			case r.Log:
 				return fmt.Sprintf("access list %s logs packets (%s); offloaded packets would not be logged", b.List, r.Text)
 			case r.Established:
@@ -217,21 +220,145 @@ func nftFlowtable(devs []string, plan *accelPlan, opts fwCompileOpts, w func(str
 	return nil
 }
 
-// nftFlowOffload is the forward-chain rule that offloads a connection. It comes
-// before "ct state established,related accept": a packet reaching it has passed
-// the inbound list of its interface (in the raw hook, before forward). Members
-// have no outbound list (ftIneligible), and their inbound lists decide on
-// addresses, protocol and ports alone, which do not change within a connection. TCP connections are offloaded once established
-// (the kernel skips SYN, FIN and RST), UDP ones on their first reply.
-func nftFlowOffload(devs []string) (string, error) {
+// nftOffloadChain writes the chain that offloads connections to the flowtable.
+//
+// It is a base chain of its own on the forward hook, after the filter chain
+// (priority filter + 10): it sees only packets the forward chain accepted, so a
+// connection is offloaded only by a packet that has just passed the whole
+// current policy. Only packets of the original direction offload: the forward
+// chain accepts replies of established connections without the policy, and a
+// reply must not offload a connection whose original direction the policy no
+// longer allows.
+//
+// Offloaded packets skip the prerouting hook too, where the inbound access lists
+// run. The packet that offloads has passed its own interface's list, but the
+// replies would skip the list of the interface they arrive on (the original
+// packet's output interface). So, where that interface has an inbound list, the
+// connection is offloaded only when its reply tuple passes the list (ftchk_*),
+// evaluated now, under the policy just loaded.
+//
+// Every ruleset load replaces the table, and with it the flowtable: offloaded
+// connections fall back to the normal path and are offloaded again only through
+// this chain, under the new policy. Members have no outbound list (ftIneligible),
+// and their inbound lists decide on addresses, protocol and ports alone, which do
+// not change within a connection.
+func nftOffloadChain(devs []string, pol *fwPolicy, w func(string, ...any)) error {
 	if len(devs) == 0 {
-		return "", nil
+		return nil
 	}
 	set, err := nftIfset(devs)
 	if err != nil {
-		return "", err
+		return err
 	}
-	return fmt.Sprintf("iifname %s oifname %s meta l4proto { tcp, udp } ct state established flow add @ft", set, set), nil
+	var targets []string
+	for _, d := range devs {
+		b := pol.binding(d, false, false)
+		b6 := pol.binding(d, false, true)
+		if (b == nil || b.Prog == nil) && (b6 == nil || b6.Prog == nil) {
+			targets = append(targets, nftQuote(d)+" : goto ft_add")
+			continue
+		}
+		name := "ftchk_" + ogIdent(d)
+		targets = append(targets, nftQuote(d)+" : goto "+name)
+		w("  chain %s {", name)
+		for _, bb := range []*aclBinding{b, b6} {
+			fam := "ipv4"
+			if bb == b6 {
+				fam = "ipv6"
+			}
+			if bb == nil || bb.Prog == nil {
+				w("    meta nfproto %s goto ft_add", fam)
+				continue
+			}
+			for i := range bb.Prog.Rules {
+				for _, l := range ctReplyRule(bb.Prog, i) {
+					w("    meta nfproto %s %s", fam, l)
+				}
+			}
+			w("    meta nfproto %s return comment %s", fam, nftQuote("implicit deny: not offloaded"))
+		}
+		w("  }")
+	}
+	w("  chain ft_add {")
+	w("    flow add @ft")
+	w("  }")
+	w("  chain ft_offload {")
+	w("    type filter hook forward priority filter + 10; policy accept;")
+	w("    ct direction original ct state established meta l4proto { tcp, udp } iifname %s oifname vmap { %s }", set, strings.Join(targets, ", "))
+	w("  }")
+	return nil
+}
+
+// ctReplyRule is an inbound access-list entry applied to a connection's reply
+// tuple: a permit offloads (goto ft_add), a deny does not (return). Entries that
+// cannot match TCP or UDP are left out.
+func ctReplyRule(p *aclProg, i int) []string {
+	r := p.Rules[i]
+	verdict := "return"
+	if r.Permit {
+		verdict = "goto ft_add"
+	}
+	fam := "ip"
+	if p.V6 {
+		fam = "ip6"
+	}
+	var parts []string
+	pfx := func(x netip.Prefix) string {
+		if x.IsSingleIP() {
+			return x.Addr().String()
+		}
+		return x.String()
+	}
+	if r.Src.Bits() > 0 {
+		parts = append(parts, "ct reply "+fam+" saddr "+pfx(r.Src))
+	}
+	if r.Dst.Bits() > 0 {
+		parts = append(parts, "ct reply "+fam+" daddr "+pfx(r.Dst))
+	}
+	sfx := map[bool]string{false: "4", true: "6"}[p.V6]
+	if r.SrcName != "" {
+		parts = append(parts, "ct reply "+fam+" saddr @"+ogSetName(sfx, r.SrcName))
+	}
+	if r.DstName != "" {
+		parts = append(parts, "ct reply "+fam+" daddr @"+ogSetName(sfx, r.DstName))
+	}
+	type svc struct {
+		proto      int
+		sport, dpt string
+	}
+	var svcs []svc
+	switch {
+	case r.Svc != nil:
+		for _, m := range r.Svc.Members {
+			if (m.Proto == 6 || m.Proto == 17) && ((p.V6 && m.V6) || (!p.V6 && m.V4)) {
+				svcs = append(svcs, svc{m.Proto, m.SPortSpec, m.DPortSpec})
+			}
+		}
+		if len(svcs) == 0 {
+			return nil
+		}
+	case r.Proto == 6 || r.Proto == 17:
+		svcs = []svc{{r.Proto, r.SPortSpec, r.DPortSpec}}
+	case r.Proto >= 0 || r.ICMPType >= 0:
+		return nil // not TCP or UDP: never a flowtable connection
+	default:
+		svcs = []svc{{-1, "", ""}}
+	}
+	var out []string
+	for _, s := range svcs {
+		line := slices.Clone(parts)
+		if s.proto >= 0 {
+			line = append(line, fmt.Sprintf("ct reply protocol %d", s.proto))
+		}
+		if s.sport != "" {
+			line = append(line, "ct reply proto-src "+nftPorts(s.sport))
+		}
+		if s.dpt != "" {
+			line = append(line, "ct reply proto-dst "+nftPorts(s.dpt))
+		}
+		out = append(out, strings.Join(append(line, verdict), " "))
+	}
+	return out
 }
 
 // ---------------------------------------------------------------------------

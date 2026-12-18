@@ -378,7 +378,7 @@ func TestFirewallCompile(t *testing.T) {
 		"table inet bgprouter {}\ndelete table inet bgprouter\n", // idempotent atomic replace
 		"type filter hook input priority filter; policy drop;",
 		"type filter hook forward priority filter; policy drop;",
-		"ct state established,related accept",
+		"ct state established ct direction reply accept",
 		`iifname "lo" accept`,
 		`iifname "eth0" tcp dport 22 counter accept comment "ssh"`,
 		`iifname "lan1" ip daddr 192.168.2.0/24 counter drop`,

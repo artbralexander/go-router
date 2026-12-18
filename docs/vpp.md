@@ -219,7 +219,7 @@ without VPP, and forwards it.
 
 | Feature | Ports in kernel mode | Why |
 |---|---|---|
-| Firewall: `forward-policy drop`, forward rules, interface access groups, NAT, NAT66, NAT64, firewall acceleration, TCP MSS clamping | all | they act on forwarded traffic, which only the kernel's netfilter sees |
+| Firewall: `forward-policy drop`, forward rules (in JSON, a rule without a chain is one), interface access groups, the zone-based firewall (`zone security`), `ip verify unicast`, `firewall drop-bogons`, NAT, NAT66, NAT64, firewall acceleration, TCP MSS clamping | all | they act on forwarded traffic, which only the kernel's netfilter sees |
 | A WAN zone | the WAN interface | the same, and DHCP client on it |
 | VLAN subinterface `PORT.N` or `vlan` | the parent port | VPP would not tag or untag for Linux's VLAN devices |
 | `switchport`, `bridge-group`, `channel-group` | that port | Linux bridges and bonds need the frames |

@@ -180,6 +180,9 @@ func planNAT64(c *Config) ([]nat64Plan, error) {
 	}
 	for _, l := range c.Firewall.IPv6AccessLists {
 		for _, e := range l.Entries {
+			if e.Action == "remark" || e.Inactive || !nat64Lists[l.Name] { // firewall: comments, and lists NAT64 does not use
+				continue
+			}
 			src, err1 := ace6Prefix(e.Source)
 			dst, err2 := ace6Prefix(e.Destination)
 			if err := errors.Join(err1, err2); err != nil || e.Action != "permit" && e.Action != "deny" {

@@ -379,6 +379,22 @@ any L2VPN configuration they print `% L2VPN is not configured`.
 | `show firewall` | Firewall and NAT ruleset |
 | `show object-group` | Object groups as configured, with the member count after nested groups are expanded ([firewall.md](firewall.md#object-groups)); `GET /api/object-groups` |
 | `show object-group WORD` | One object group |
+| `show access-lists` | Every access list with its entries, sequence numbers and per-entry packet and byte counters, and where it is applied ([firewall.md](firewall.md#counters-and-show-commands)); `GET /api/firewall/access-lists` |
+| `show access-lists WORD` | One access list |
+| `show ip access-lists` | The IPv4 access lists (standard and extended) |
+| `show ip access-lists WORD` | One IPv4 access list |
+| `show ipv6 access-list` | The IPv6 access lists |
+| `show ipv6 access-list WORD` | One IPv6 access list |
+| `show zone security` | Security zones and their member interfaces, and the system zone `self`; `GET /api/firewall/zones` |
+| `show zone security WORD` | One zone |
+| `show zone-pair security` | Zone-pairs: source and destination zone, service policy |
+| `show zone-pair security WORD` | One zone-pair |
+| `show policy-map type inspect zone-pair` | Per zone-pair and class: action, packets and bytes, packets dropped by `police` and new sessions dropped by `sessions maximum` |
+| `show policy-map type inspect zone-pair WORD` | One zone-pair |
+| `show firewall explain LINE` | Trace a packet through the firewall: `in IF\|self [out IF\|self] tcp\|udp\|icmp\|PROTO SRC [SPORT] DST [DPORT] [state new\|established\|related\|invalid] [flags syn,ack] [icmp-type N] [icmp-code N] [vrf NAME]`. Without `out`, the route to the destination picks the output interface. Prints each stage (reverse-path check, inbound access list, connection state, rules, zone-pair class, LAN/WAN zones, default policy, outbound access list), the rule that decided and the result ([firewall.md](firewall.md#explaining-a-packet)); `GET /api/firewall/explain?in=&out=&proto=&src=&dst=&sport=&dport=&state=&flags=&icmp-type=&icmp-code=&vrf=` |
+| `clear access-list counters [WORD]` | Reset the counters of all access lists, or one; `POST /api/firewall/counters/clear?what=access-list&name=` |
+| `clear ipv6 access-list [WORD]` | Reset the counters of the IPv6 access lists; `what=ipv6-access-list` |
+| `clear zone-pair [WORD] counter` | Reset the zone-pair class counters; `what=zone-pair` |
 | `show firewall acceleration` | Acceleration backends in use, kernel capabilities, per-interface flowtable and XDP state with the reason for each exclusion, access-list entries left to nftables ([firewall-acceleration.md](firewall-acceleration.md#watching-it-work)) |
 | `show firewall acceleration interfaces` | Only the per-interface table: flowtable member or excluded, XDP mode, inbound lists, reasons |
 | `show firewall acceleration statistics` | Per XDP interface: drops, passes, fallbacks to nftables by reason, packets and bytes per access-list entry; flowtable totals |

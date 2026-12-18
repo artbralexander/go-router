@@ -477,7 +477,13 @@ ip nat inside source list NAT interface eth0 overload
 		`ip saddr @og4_USERS tcp dport 80 counter masquerade comment "list 1 out"`,
 		`ip saddr @og4_USERS tcp dport 443 counter masquerade comment "list 1 out"`,
 		`ip saddr @og4_USERS udp dport 443 counter masquerade comment "list 1 out"`)
-	mustNotContain(t, s, "og6_VPN", "icmpv6")
+	mustNotContain(t, s, "og6_VPN")
+	// the firewall's input chain accepts neighbor discovery (icmpv6); the NAT table must not
+	if i := strings.Index(s, "table ip bgprouter_nat {\n"); i < 0 {
+		t.Fatalf("no NAT table:\n%s", s)
+	} else {
+		mustNotContain(t, s[i:], "icmpv6")
+	}
 	// an unknown group is an error, not a silent "translate nothing"
 	if _, err := parseIOS(natInterfaces + "ip access-list extended NAT\n permit ip object-group NONE any\n!\nip nat inside source list NAT interface eth0 overload\n"); err == nil {
 		t.Error("unknown object group accepted")

@@ -1624,6 +1624,32 @@ acceleration backends.
 
 [home-router.md](home-router.md) explains what each service does.
 
+### Access list sequence numbers, remarks and further matches
+
+```
+time-range WORK
+ periodic weekdays 08:00 to 18:00
+ absolute start 08:00 01 january 2027 end 18:00 31 december 2027
+ip access-list extended EDGE
+ 5 remark ssh from the office
+ 10 permit tcp 192.0.2.0 0.0.0.255 any eq 22 time-range WORK
+ 20 permit tcp any any match-all +syn -ack log NEWCONN
+ 30 deny tcp any any syn fin                     ! also ack psh rst urg, match-any +rst +fin
+ 40 permit udp any any dscp ef ttl lt 5          ! dscp 0-63 or a name, ttl eq|neq|lt|gt|range
+ 50 permit ip any any packet-length range 64 1500 log-input
+ 60 deny ip any any mac-source 0011.2233.4455 inactive
+ipv6 access-list EDGE6
+ remark web
+ sequence 15 permit tcp any any eq 443
+firewall
+ log-level info                                  ! syslog level of firewall log lines
+```
+
+[firewall.md](firewall.md#access-lists) explains each option, `remark`, `inactive` and
+`time-range`. JSON: entries take `sequence`, `remark` (with action `remark`), `inactive`,
+`dscp`, `ttl`, `packet_length`, `tcp_flags`, `time_range`, `log_cookie`, `mac_source`;
+`firewall.time_ranges` and `firewall.log_level`.
+
 ### Object groups
 
 Named groups of addresses, services, MAC addresses or interfaces, used by access lists
@@ -1656,6 +1682,59 @@ ip access-list extended WAN-IN
 JSON: a top-level `object_groups` list of `{"name", "type", "description", "entries"}`, each
 entry one of `{"address"}`, `{"range": "A-B"}`, `{"group"}`,
 `{"protocol", "source_port", "port", "icmp_type"}`, `{"mac"}` or `{"interface"}`.
+
+### Zone-based firewall
+
+IOS zone-based policy firewall: zones, zone members, inspect class and policy maps, and
+zone-pairs (including `self`, the router). [firewall.md](firewall.md#zone-based-firewall)
+describes the rules and the actions.
+
+```
+zone security INSIDE
+zone security OUTSIDE
+interface eth1
+ zone-member security INSIDE
+interface eth0
+ zone-member security OUTSIDE
+class-map type inspect match-any WEB      ! match-all is the default
+ match protocol https
+ match access-group name WEB-SERVERS
+parameter-map type inspect LIMITS
+ sessions maximum 1000
+policy-map type inspect IN-OUT
+ class type inspect WEB
+  inspect LIMITS                          ! or pass, drop [log], reject [tcp-reset|...]
+  police rate 8000000 burst 100000        ! or police rate 100 pps burst 10
+ class class-default
+  drop log
+zone-pair security IN-OUT source INSIDE destination OUTSIDE
+ service-policy type inspect IN-OUT
+```
+
+JSON: `firewall.zone_firewall` with `zones` (`name`, `description`, `members`),
+`class_maps`, `policy_maps`, `parameter_maps` and `zone_pairs`. An interface in a zone is
+no longer trusted by `ip nat inside` ([firewall.md](firewall.md#nat-inside-trust-and-zones)).
+
+### Reverse-path and bogon filtering
+
+```
+interface eth0
+ ip verify unicast source reachable-via rx allow-default    ! strict; any = loose
+ ipv6 verify unicast source reachable-via any allow-default
+ firewall drop-bogons                                        ! extension
+```
+
+`allow-default` is required (the kernel always considers the default route). JSON:
+`firewall.verify_unicast` (`interface`, `ipv6`, `mode`, `allow_default`) and
+`firewall.drop_bogons` (interface names). Off by default; see
+[firewall.md](firewall.md#reverse-path-and-bogon-filtering).
+
+### Firewall logging and counters
+
+`log-level LEVEL` under `firewall` sets the syslog level of the firewall's log lines
+(default `warn`). Every rule counts; `show access-lists` and `show policy-map type inspect
+zone-pair` print the counts, `clear access-list counters` and `clear zone-pair counter`
+reset them ([firewall.md](firewall.md#counters-and-show-commands)).
 
 ## DNS forwarder and dynamic DNS
 

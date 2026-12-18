@@ -362,7 +362,7 @@ func vppFirewallConflict(f *FirewallConfig) string {
 	switch {
 	case f.ForwardPolicy == "drop":
 		return "forward-policy drop"
-	case slices.ContainsFunc(f.Rules, func(r FWRule) bool { return r.Chain == "forward" }):
+	case slices.ContainsFunc(f.Rules, func(r FWRule) bool { return r.Chain == "forward" || r.Chain == "" }):
 		return "a forward rule"
 	case len(f.WAN) > 0:
 		return "a WAN zone"
@@ -378,6 +378,12 @@ func vppFirewallConflict(f *FirewallConfig) string {
 		return "firewall acceleration"
 	case f.MSSClamp:
 		return "TCP MSS clamping"
+	case f.Zones != nil && len(f.Zones.Zones) > 0:
+		return "the zone-based firewall"
+	case len(f.VerifyUnicast) > 0:
+		return "ip verify unicast"
+	case len(f.DropBogons) > 0:
+		return "firewall drop-bogons"
 	}
 	return ""
 }
