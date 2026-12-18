@@ -26,7 +26,7 @@ agents read it but do not edit it. The feature matrix is [vyos-parity.md](vyos-p
 | 1 | DNS (agent 3) | `vp-dns` | merged |
 | 1 | DHCP, DHCPv6, RA (agent 4) | `vp-dhcp` | done, merged |
 | 1 | Static routing, VRF, policy routing (agent 6) | `vp-routing` | done, fully merged |
-| 1 | Configuration management and recovery (agent 11) | `vp-config` | started |
+| 1 | Configuration management and recovery (agent 11) | `vp-config` | done, merged |
 | 2 | Interfaces and layer 2 (agent 5) | `vp-interfaces` | started |
 | 2 | Multi-WAN and HA, VRRP port (agent 7) | `vp-wan-ha` | started |
 | 2 | Tunnels (agent 8) | `vp-tunnels` | pending |
@@ -36,7 +36,7 @@ agents read it but do not edit it. The feature matrix is [vyos-parity.md](vyos-p
 | 3 | Monitoring and telemetry (agent 13) | `vp-monitoring` | pending |
 | 3 | Routing protocol quality of life (agent 14) | `vp-protocols` | pending |
 | 3 | CLI and web UI consistency (agent 15) | `vp-cli` | pending |
-| 1-4 | Independent QA (agent 16) | `vp-qa` | phase 1 done and merged (scenario harness); phase 2 after wave 1 |
+| 1-4 | Independent QA (agent 16) | `vp-qa` | phase 1 merged; phase 2 (adversarial review of wave 1, scenario B-lite) started |
 
 ## Integration contract
 
@@ -215,3 +215,9 @@ P0/P1 gaps; kernel dependencies.
   are vp-config features), lifecycle 86/0 after fixing the check for device-bound DNS listeners.
   How to run each lab correctly: scratchpad coord-labs2.sh (routing.sh and dhcp/verify.sh run
   inside `docker run --privileged ... bgplab-gorouter`, pd-renumber in bgplab-qa).
+- 2026-12-18: vp-config merged cleanly (archive, diffs, rollback, configure replace, commit confirmed
+  with the timer in the daemon and rollback on restart, locks with base-hash conflict checks,
+  crash-safe writes, startup recovery, redaction, TestEveryConfigFieldIsRendered,
+  TestIncrementalChangesEqualAFreshStart; lab/cfgmgmt 60/0 incl. a real web-UI lock-out rolled
+  back). It found scenario D's commit-confirm and configure-replace checks were vacuous and
+  fixed them. Wave 1 complete. QA phase 2 started (3 agents: interfaces, wan-ha, qa).
