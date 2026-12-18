@@ -123,7 +123,11 @@ new object that starts down; its clients see it go down if it was up.
 
 ## Using a track object
 
-Features that follow a track object (static routes, multi-WAN, VRRP) use the Go API below.
+| Client | Command | What happens |
+|---|---|---|
+| Static route | `ip route ... track N` | The line is used only while track N is up; a floating route takes over meanwhile. See [static routes](configuration.md#static-routes) |
+
+Other features (multi-WAN, VRRP) use the same objects through the Go API below.
 
 ### Go API
 

@@ -353,6 +353,17 @@ type StaticRoute struct {
 	BFDMultihop bool   `json:"bfd_multihop,omitempty"`
 	BFDSource   string `json:"bfd_source,omitempty"`
 	BFDProfile  string `json:"bfd_profile,omitempty"`
+	// Type makes a discard route: "blackhole" (Null0), "unreachable" or "prohibit".
+	Type string `json:"type,omitempty"`
+	// Track installs the route only while that track object is up.
+	Track int `json:"track,omitempty"`
+	// Name and Tag label the route ("name", "tag"); Tag is carried into the RIB.
+	Name string `json:"name,omitempty"`
+	Tag  uint32 `json:"tag,omitempty"`
+	// Permanent keeps the route while its interface is down or its next hop unresolved.
+	Permanent bool `json:"permanent,omitempty"`
+	// Weight is this next hop's share among the lines of the same prefix and distance.
+	Weight int `json:"weight,omitempty"`
 }
 
 // InterfaceConf holds addresses the router assigns to an interface itself.

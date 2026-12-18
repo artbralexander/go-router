@@ -120,6 +120,8 @@ See [policy-routing.md](policy-routing.md).
 | `show track` | Every track object: what it watches, its state, changes and last change, delays and a pending delayed change, the operation's latest result, and the clients ("Tracked by") |
 | `show track <1-1000>` | One track object |
 | `show track brief` | One line per track object |
+| `show ip static route` | Every static route line of the global table: `>` used, `B` a backup (with its distance), `D` cannot forward now, with the reason (track down, interface down or missing, next hop unreachable) |
+| `show ipv6 static route` | The same for IPv6 lines |
 
 ## BGP
 
@@ -444,6 +446,7 @@ needs the header `X-Requested-With: bgprouter`.
 | `/api/isis` | IS-IS adjacencies, database, topology |
 | `/api/bfd` | BFD sessions and counters |
 | `/api/ip-sla` | `ip sla` operations: type, target, VRF, state (`pending`, `active`, `finished`), latest RTT, return code and error, successes, failures, `life_left` (-1 forever) |
+| `/api/static` | Static route lines of a table (`?vrf=NAME`): each `line` as configured, `active`, and `down`, the reason it is not used |
 | `/api/track` | Track objects: configuration, `up`, `changes`, `last_change`, `pending` and `pending_at` for a change a delay holds back, the operation's latest result, `tracked_by` |
 | `/api/mpls` | LDP discovery, neighbors, bindings, the label forwarding table and `ttl_expired_replies` (404 without MPLS) |
 | `/api/mpls/forwarding` | The MPLS forwarding backend and fast path: interfaces, counters, map use, egress devices, exclusions, events; `?labels=1` adds per-label statistics (404 without MPLS) |
