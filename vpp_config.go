@@ -290,6 +290,8 @@ func vppBaseModes(c *Config) map[string]string {
 	ifaceVPPModes(c, set)  // interfaces area: proxy ARP/ND, static neighbors, unnumbered (iface_config.go)
 	tunnelVPPModes(c, set) // tunnels area: TCP MSS clamping, sources of kernel tunnels (tcp_mss.go)
 	qosVPPModes(c, set)    // QoS area: service-policy (qos_config.go)
+	// monitoring: flow monitors read kernel conntrack (mon_unit.go)
+	monitoringVPPModes(c, set)
 	if pm := c.PIM; pm != nil {
 		for _, i := range pm.Interfaces {
 			set(i.Name, "PIM (multicast forwarding)")

@@ -65,6 +65,8 @@ func (r *Router) webHandler(auth *WebConfig) http.Handler {
 		}
 		return r.ra.Status()
 	})
+	// monitoring: ip http metrics (metrics.go)
+	mux.HandleFunc("GET /metrics", r.handleMetrics)
 	r.registerConfigAPI(mux) // configuration management: cfgmgmt_api.go
 	if auth != nil {         // system area: logins and access classes change in place (mgmt.go)
 		login := newWebAuth(auth)

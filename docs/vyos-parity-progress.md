@@ -33,10 +33,10 @@ agents read it but do not edit it. The feature matrix is [vyos-parity.md](vyos-p
 | 2 | System management (agent 10) | `vp-system` | done, merged |
 | 2 | Diagnostics (agent 12) | `vp-diag` | done, merged |
 | 3 | QoS (agent 9) | `vp-qos` | done, merged |
-| 3 | Monitoring and telemetry (agent 13) | `vp-monitoring` | started (running: qos, monitoring) |
+| 3 | Monitoring and telemetry (agent 13) | `vp-monitoring` | done, merged |
 | 3 | Routing protocol quality of life (agent 14) | `vp-protocols` | started (running: monitoring, protocols) |
 | 3 | CLI and web UI consistency (agent 15) | `vp-cli` | started (running: monitoring, protocols, cli) |
-| 1-4 | Independent QA (agent 16) | `vp-qa` | phases 1 and 2 merged; phase 3 after wave 2 |
+| 1-4 | Independent QA (agent 16) | `vp-qa` | phases 1 and 2 merged; phase 3 started (VPP proof, branch-office scenario) |
 
 ## Integration contract
 
@@ -291,3 +291,9 @@ P0/P1 gaps; kernel dependencies.
   verify 141/0, reconfig 142/0, -race ok). Bits 28-31 remain free. After the merge one full
   `go test` failed in TestOSPF6ECMP (timeout under load; passes alone in 1.2 s, and two full
   reruns passed): a load-sensitive flake like TestTrackerStates.
+- 2026-12-18: vp-monitoring merged (SNMP v1/v2c/v3 USM MD5/SHA + AES-128, IF-MIB/IP-MIB/BGP4-MIB/
+  OSPF/host resources, traps v2c/v3; Flexible NetFlow v9/IPFIX from conntrack events with ct labels
+  set by `inet bgprouter_flow`; `ip http metrics` Prometheus; VPP counters via vppctl, flow-monitored
+  VPP ports in kernel mode; fixed cfgmgmt redaction of several groups and repeated lines;
+  lab/monitoring 18/0, verify 144/0, reconfig 142/0). Full -race on parity after merge: ok 169 s.
+  Another load flake seen by the agent: TestISISBroadcastDIS timed out once inside an image build.
