@@ -292,6 +292,12 @@ func vppBaseModes(c *Config) map[string]string {
 			set(i.Name, "PIM (multicast forwarding)")
 		}
 	}
+	// routing: the kernel's ip rules and nft marks do policy routing (pbr.go)
+	if p := c.PBR; p != nil {
+		for _, i := range p.Interfaces {
+			set(i.Name, "policy routing (ip policy route-map)")
+		}
+	}
 	if d := c.DHCP; d != nil {
 		for _, i := range d.Interfaces {
 			set(i.Name, "DHCP server")

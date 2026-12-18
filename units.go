@@ -440,6 +440,7 @@ func (r *Router) units(old, target *Config) []*unit {
 			return nil
 		},
 		update: func(_, c *Config) error { r.applyStatic(c); return nil }})
+	add(r.pbrUnit()) // policy routing (pbr.go)
 
 	add(&unit{name: "bfd", class: classProtocol,
 		// once it runs it stays: its clients hold on to it
@@ -621,6 +622,7 @@ func (r *Router) units(old, target *Config) []*unit {
 		vrfUnits = append(vrfUnits, u.name)
 		add(u)
 	}
+	add(r.vrfLeakUnit(vrfUnits)) // routing: local leaking between VRFs (vrfleak.go)
 
 	add(r.meshUnit())
 	add(r.ospfUnit())

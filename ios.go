@@ -439,126 +439,7 @@ func buildIOSGrammar() map[string]*cliNode {
 	g := map[string]*cliNode{}
 
 	// ---- global
-	ipRoute := func(b *iosB, t []string) error {
-		// ip route [vrf NAME] P M NH [D] | ip route P/L NH [D] | ipv6 route P/L NH [D]
-		args := t[2:]
-		vrf := ""
-		if args[0] == "vrf" {
-			vrf, args = args[1], args[2:]
-		}
-		var p netip.Prefix
-		var err error
-		if strings.Contains(args[0], "/") {
-			p, err = netip.ParsePrefix(args[0])
-			args = args[1:]
-		} else {
-			var bits int
-			if bits, err = maskToBits(args[1]); err == nil {
-				p = netip.PrefixFrom(netip.MustParseAddr(args[0]), bits)
-			}
-			args = args[2:]
-		}
-		if err != nil {
-			return err
-		}
-		sr := StaticRoute{Prefix: p.Masked().String()}
-		for i := 0; i < len(args); i++ {
-			value := func() string {
-				if i+1 >= len(args) {
-					return ""
-				}
-				i++
-				return args[i]
-			}
-			switch a := args[i]; a {
-			case "bfd":
-				sr.BFD = true
-			case "multi-hop":
-				sr.BFDMultihop = true
-			case "source":
-				sr.BFDSource = value()
-			case "profile":
-				sr.BFDProfile = value()
-			case "nexthop-vrf":
-				sr.NextHopVRF = value()
-			default:
-				if _, err := netip.ParseAddr(a); err == nil {
-					sr.NextHop = a
-				} else if d, err := strconv.Atoi(a); err == nil {
-					sr.Distance = d
-				} else {
-					sr.Interface = a
-				}
-			}
-		}
-		if vrf != "" {
-			v := b.curVRFNamed(vrf)
-			v.StaticRoutes = append(v.StaticRoutes, sr)
-			return nil
-		}
-		b.c.StaticRoutes = append(b.c.StaticRoutes, sr)
-		return nil
-	}
-	// bfdNode builds "bfd [multi-hop] [source A] [profile P]" with the options in any order.
-	var bfdOptNodes func(used string) []*cliNode
-	bfdOptNodes = func(used string) []*cliNode {
-		var out []*cliNode
-		if !strings.Contains(used, "m") {
-			n := kw("multi-hop", "Multihop BFD session").set(ipRoute)
-			n.children = bfdOptNodes(used + "m")
-			out = append(out, n)
-		}
-		if !strings.Contains(used, "s") {
-			v := param("WORD", "BFD source address").set(ipRoute)
-			v.children = bfdOptNodes(used + "s")
-			out = append(out, kw("source", "BFD source address", v))
-		}
-		if !strings.Contains(used, "p") {
-			v := param("WORD", "BFD profile name").set(ipRoute)
-			v.children = bfdOptNodes(used + "p")
-			out = append(out, kw("profile", "BFD profile", v))
-		}
-		return out
-	}
-	bfdNode := func() *cliNode {
-		n := kw("bfd", "Install the route only while BFD to the next hop is up").set(ipRoute)
-		n.children = bfdOptNodes("")
-		return n
-	}
-	dist := func(k int) *cliNode {
-		return param("<1-255>", "Distance metric for this route", bfdNode()).set(ipRoute).many().key(k)
-	}
-	// ifOpts is what may follow an interface (and its next hop): distance and nexthop-vrf.
-	ifOpts := func(k int) []*cliNode {
-		nhvrf := func(next ...*cliNode) *cliNode {
-			return kw("nexthop-vrf", "VRF the interface is in",
-				param("WORD", "VRF name", next...).set(ipRoute).many().key(k))
-		}
-		d := func(next ...*cliNode) *cliNode {
-			return param("<1-255>", "Distance metric for this route", next...).set(ipRoute).many().key(k)
-		}
-		return []*cliNode{d(nhvrf()), nhvrf(d())}
-	}
-	// routeTail is what follows the prefix, whose last token is number k-1:
-	// NEXTHOP [IFNAME] or IFNAME [NEXTHOP].
-	routeTail := func(addr, help string, k int) []*cliNode {
-		ifAfter := interfaceNameParam("Outgoing interface", ifOpts(k+1)...).set(ipRoute).many().key(k + 1)
-		nhAfter := param(addr, help, ifOpts(k+1)...).set(ipRoute).many().key(k + 1)
-		return []*cliNode{
-			param(addr, help, dist(k), bfdNode(), ifAfter).set(ipRoute).many().key(k),
-			interfaceNameParam("Outgoing interface", append(ifOpts(k), nhAfter)...).set(ipRoute).many().key(k),
-		}
-	}
-	v4routes := func(o int) []*cliNode {
-		return []*cliNode{
-			param("A.B.C.D", "Destination prefix",
-				param("A.B.C.D", "Destination prefix mask", routeTail("A.B.C.D", "Forwarding router's address", 5+o)...)),
-			param("A.B.C.D/M", "Destination prefix", routeTail("A.B.C.D", "Forwarding router's address", 4+o)...),
-		}
-	}
-	v6route := func(o int) *cliNode {
-		return param("X:X::X/M", "IPv6 prefix", routeTail("X:X::X", "IPv6 address of next-hop", 4+o)...)
-	}
+	v4routes, v6route := staticRouteGrammar() // ios_static.go
 	namedACL, aclSub := namedACLGrammar()
 	g[modeACL] = aclSub
 	extACL, extACLSub := extACLGrammar()
@@ -2594,6 +2475,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 			}
 		}
 	}
+	renderPBRInterface(c, add) // routing: ip policy route-map (ios_pbr.go)
 	if pc := c.PIM; pc != nil {
 		for _, i := range pc.Interfaces {
 			ref := ifLabel(i.Name, i.Address)
@@ -3328,40 +3210,6 @@ func redactIOS(text string) string {
 		out = append(out, l)
 	}
 	return strings.Join(out, "\n")
-}
-
-func staticRouteLine(sr StaticRoute, vrf string) string {
-	p := netip.MustParsePrefix(sr.Prefix)
-	v := ""
-	if vrf != "" {
-		v = "vrf " + vrf + " "
-	}
-	via := strings.TrimSpace(sr.Interface + " " + sr.NextHop)
-	line := ""
-	if p.Addr().Is4() {
-		line = fmt.Sprintf("ip route %s%s %s %s", v, p.Addr(), maskString(p.Bits()), via)
-	} else {
-		line = fmt.Sprintf("ipv6 route %s%s %s", v, p, via)
-	}
-	if sr.Distance != 0 {
-		line += fmt.Sprintf(" %d", sr.Distance)
-	}
-	if sr.NextHopVRF != "" {
-		line += " nexthop-vrf " + sr.NextHopVRF
-	}
-	if sr.BFD {
-		line += " bfd"
-		if sr.BFDMultihop {
-			line += " multi-hop"
-		}
-		if sr.BFDSource != "" {
-			line += " source " + sr.BFDSource
-		}
-		if sr.BFDProfile != "" {
-			line += " profile " + sr.BFDProfile
-		}
-	}
-	return line
 }
 
 func renderVRFDefs(w func(depth int, f string, a ...any), sep func(), vrfs []VRFConfig) {

@@ -253,6 +253,18 @@ VRF (`nexthop-vrf`) becomes a VPP path out of that interface, whose own table is
 used, in both directions. VPN routes imported between VRFs are labelled or tunnelled,
 and go to VPP like any other.
 
+**Policy routing** (`ip policy route-map`) uses the kernel's packet marks and ip rules,
+which VPP has no equivalent for: a port with a policy is put into kernel mode, and `show
+dataplane` names the reason `policy routing (ip policy route-map)`. `ip local policy` needs
+nothing from VPP. See [policy-routing.md](policy-routing.md#dataplanes-1).
+
+**Static routes** go to VPP like other routes. A `nexthop-vrf` route with a next hop alone
+becomes a path through the gateway and port found in the other table. ECMP lines keep their
+`weight` (the path weight of `ip_route_add_del`). `Null0`, `unreachable` and `prohibit`
+become `drop`, `icmp-unreachable` and `icmp-prohibit` paths, so VPP discards the traffic
+itself. The reconciliation after a VPP restart does not read discard routes back from
+VPP's dump (it cannot tell them from VPP's own); it writes them again.
+
 ### Tunnels in VPP
 
 GRE and WireGuard interfaces are forwarded by VPP when their source is VPP's:

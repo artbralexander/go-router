@@ -129,33 +129,25 @@ func (r *Router) vrfDPIfNeeded(want map[string]appliedIface) (vrfDataplane, erro
 
 type staticState struct {
 	links *staticLinks
-	stop  func()                 // stops following the interfaces
-	bfd   map[StaticRoute]func() // the routes BFD watches, by line
+	stop  func() // stops following and removes the routes
+}
+
+// newStatics makes the static route manager of a table.
+func (r *Router) newStatics(m *MainRIB, vrf string) *staticLinks {
+	s := newStaticLinks(m, kernelLink)
+	s.vrf, s.tracker, s.ribOf = vrf, r.tracker, r.ribOf
+	return s
 }
 
 // applyStatic changes only the static routes that differ.
 func (r *Router) applyStatic(c *Config) {
 	s := r.st.static
 	if s == nil {
-		links := newStaticLinks(r.mrib, kernelLink)
-		s = &staticState{links: links, stop: links.follow(r.ctx), bfd: map[StaticRoute]func(){}}
+		links := r.newStatics(r.mrib, "")
+		s = &staticState{links: links, stop: links.follow(r.ctx)}
 		r.st.static = s
 	}
-	watched := map[StaticRoute]bool{}
-	for _, sr := range c.StaticRoutes {
-		if sr.BFD {
-			watched[sr] = true
-		}
-	}
-	for sr, cancel := range s.bfd {
-		if !watched[sr] {
-			cancel()
-			p := netip.MustParsePrefix(sr.Prefix).Masked()
-			r.mrib.Delete("static", p)
-			s.links.forget(p) // a plain line for the prefix takes over
-			delete(s.bfd, sr)
-		}
-	}
+	s.links.bfd = func() *BFD { r.ensureBFD(c); return r.bfd } // BFD runs in the default table only
 	if leaksToVRF(c.StaticRoutes) {
 		// sessions to a peer behind an interface in another VRF arrive there
 		for _, k := range []string{"net/ipv4/tcp_l3mdev_accept", "net/ipv4/udp_l3mdev_accept"} {
@@ -165,12 +157,6 @@ func (r *Router) applyStatic(c *Config) {
 		}
 	}
 	s.links.set(c.StaticRoutes)
-	for _, sr := range c.StaticRoutes {
-		if sr.BFD && s.bfd[sr] == nil {
-			r.ensureBFD(c)
-			s.bfd[sr] = watchStaticBFD(r.bfd, r.mrib, sr)
-		}
-	}
 }
 
 func (r *Router) dropStatic() {
@@ -179,11 +165,6 @@ func (r *Router) dropStatic() {
 		return
 	}
 	s.stop()
-	s.links.set(nil)
-	for sr, cancel := range s.bfd {
-		cancel()
-		r.mrib.Delete("static", netip.MustParsePrefix(sr.Prefix).Masked())
-	}
 	r.st.static = nil
 }
 

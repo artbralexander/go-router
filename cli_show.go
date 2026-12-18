@@ -22,10 +22,11 @@ import (
 
 var routeCodes = map[string]string{
 	"connected": "C", "static": "S", "bgp": "B", "ospf": "O", "ospf6": "O", "isis": "i", "dhcp": "D", "kernel": "K",
+	"leak": "V", // routing: leaked from another VRF on this router (vrfleak.go)
 }
 
 const routeLegend = `Codes: K - kernel route, C - connected, S - static, D - DHCP,
-       B - BGP, O - OSPF, i - IS-IS,
+       B - BGP, O - OSPF, i - IS-IS, V - leaked from a VRF,
        > - selected route, * - FIB route, r - rejected route
 `
 
@@ -92,15 +93,24 @@ func routeFlags(e RIBEntry) string {
 
 func (c *cliCtx) routeLine(e RIBEntry) string {
 	age := fmtAge(e.Since, c.now())
-	if e.Proto == "connected" || e.Proto == "static" && !e.NextHop.IsValid() {
+	if e.Type != "" { // a static discard route (static.go)
+		return fmt.Sprintf("%s %s [%d/%d] is directly connected, %s, %s", routeFlags(e), e.Prefix, e.Distance, e.Metric, staticDiscard[e.Type], age)
+	}
+	if e.Proto == "connected" || e.Proto == "static" && !e.NextHop.IsValid() && len(e.Alt) == 0 {
 		return fmt.Sprintf("%s %s is directly connected, %s, %s", routeFlags(e), e.Prefix, orDash(e.Iface), age)
 	}
 	via := "unknown"
 	if e.NextHop.IsValid() {
 		via = e.NextHop.String()
 	}
+	if !e.NextHop.IsValid() && e.Iface != "" {
+		via = "directly connected"
+	}
 	if e.Iface != "" {
 		via += ", " + e.Iface
+	}
+	if e.Weight > 1 || len(e.Alt) > 0 && slices.ContainsFunc(e.Alt, func(p PathNH) bool { return p.Weight > 1 }) {
+		via += fmt.Sprintf(", weight %d", max(e.Weight, 1))
 	}
 	switch e.Encap {
 	case "mpls":
@@ -118,8 +128,14 @@ func (c *cliCtx) routeLine(e RIBEntry) string {
 	line := fmt.Sprintf("%s %s [%d/%d] via %s", routeFlags(e), e.Prefix, e.Distance, e.Metric, via)
 	for _, p := range e.Alt {
 		alt := p.Addr.String()
+		if !p.Addr.IsValid() {
+			alt = "directly connected"
+		}
 		if p.Iface != "" {
 			alt += ", " + p.Iface
+		}
+		if p.Weight > 1 || e.Weight > 1 {
+			alt += fmt.Sprintf(", weight %d", max(p.Weight, 1))
 		}
 		if len(p.Labels) > 0 {
 			alt += ", label " + labelsText(p.Labels)
@@ -204,7 +220,12 @@ func (c *cliCtx) showRouteDetail(fam, arg string) error {
 		if e.FIB {
 			fib = "*"
 		}
-		if e.Proto == "connected" || e.Proto == "static" && !e.NextHop.IsValid() {
+		if e.Tag != 0 || e.Name != "" { // static route labels (static.go)
+			fmt.Fprintf(c.out, "  Tag %d, name %s\n", e.Tag, orDash(e.Name))
+		}
+		if e.Type != "" {
+			fmt.Fprintf(c.out, "  %s directly connected, %s\n\n", fib, staticDiscard[e.Type])
+		} else if e.Proto == "connected" || e.Proto == "static" && !e.NextHop.IsValid() {
 			fmt.Fprintf(c.out, "  %s directly connected, %s\n\n", fib, orDash(e.Iface))
 		} else {
 			fmt.Fprintf(c.out, "  %s %s, via %s\n\n", fib, e.NextHop, orDash(e.Iface))
@@ -751,9 +772,13 @@ func (c *cliCtx) runFiltered(f func() error, op, arg string) error {
 // ---------------------------------------------------------------- routing policy
 
 func (c *cliCtx) policyConfig() (*PolicyConfig, error) {
+	// the running configuration; /api/config/raw is the startup file, which is IOS
+	// text unless it was written as JSON
 	var cfg Config
-	if err := c.get("/api/config/raw", &cfg); err != nil {
-		return nil, err
+	if err := c.get("/api/config", &cfg); err != nil {
+		if err := c.get("/api/config/raw", &cfg); err != nil {
+			return nil, err
+		}
 	}
 	if cfg.Policy == nil {
 		return &PolicyConfig{}, nil
@@ -767,6 +792,10 @@ func (c *cliCtx) showRouteMap(name string) error {
 		return err
 	}
 	found := false
+	var pbr *PBRStatus // routing: policy routing counters (cli_pbr.go)
+	if st := new(PBRStatus); c.get("/api/pbr", st) == nil {
+		pbr = st
+	}
 	for _, n := range sortedKeys(p.RouteMaps) {
 		if name != "" && n != name {
 			continue
@@ -803,6 +832,9 @@ func (c *cliCtx) showRouteMap(name string) error {
 				fmt.Fprintf(c.out, "    Goto %s\n", strings.TrimPrefix(e.OnMatch, "goto "))
 			default:
 				fmt.Fprintln(c.out, "    Exit routemap")
+			}
+			if pk, by, ok := pbrMatches(pbr, n, e.Seq); ok {
+				fmt.Fprintf(c.out, "  Policy routing matches: %d packets, %d bytes\n", pk, by)
 			}
 		}
 	}

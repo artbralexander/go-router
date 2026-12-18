@@ -146,3 +146,15 @@ func conntrackDump(string) ([]CTEntry, error)   { return nil, errNotLinux }
 func conntrackList(CTFilter) ([]CTEntry, error) { return nil, errNotLinux }
 func conntrackDelete(CTFilter) (int, error)     { return 0, errNotLinux }
 func conntrackLimits() (count, max int)         { return -1, -1 }
+
+// policy routing (pbr_linux.go)
+type pbrNoKernel struct{}
+
+func newPBRBackend() pbrBackend                             { return pbrNoKernel{} }
+func (pbrNoKernel) Load(string) error                       { return errNotLinux }
+func (pbrNoKernel) Rules() ([]pbrRule, error)               { return nil, errNotLinux }
+func (pbrNoKernel) AddRule(pbrRule) error                   { return errNotLinux }
+func (pbrNoKernel) DelRule(pbrRule) error                   { return errNotLinux }
+func (pbrNoKernel) SetRoute(pbrRoute) error                 { return errNotLinux }
+func (pbrNoKernel) ClearTable(bool, uint32) error           { return errNotLinux }
+func (pbrNoKernel) Counters() (map[string][2]uint64, error) { return nil, errNotLinux }

@@ -60,6 +60,8 @@ type Config struct {
 	// NAT and connection tracking: ip nat translation ... (ct_config.go)
 	Conntrack *ConntrackConfig `json:"conntrack,omitempty"`
 
+	PBR *PBRConfig `json:"policy_routing,omitempty"` // routing: "ip policy route-map" (pbr.go)
+
 	routerID netip.Addr
 	policy   *routePolicy
 }
@@ -357,6 +359,17 @@ type StaticRoute struct {
 	BFDMultihop bool   `json:"bfd_multihop,omitempty"`
 	BFDSource   string `json:"bfd_source,omitempty"`
 	BFDProfile  string `json:"bfd_profile,omitempty"`
+	// Type makes a discard route: "blackhole" (Null0), "unreachable" or "prohibit".
+	Type string `json:"type,omitempty"`
+	// Track installs the route only while that track object is up.
+	Track int `json:"track,omitempty"`
+	// Name and Tag label the route ("name", "tag"); Tag is carried into the RIB.
+	Name string `json:"name,omitempty"`
+	Tag  uint32 `json:"tag,omitempty"`
+	// Permanent keeps the route while its interface is down or its next hop unresolved.
+	Permanent bool `json:"permanent,omitempty"`
+	// Weight is this next hop's share among the lines of the same prefix and distance.
+	Weight int `json:"weight,omitempty"`
 }
 
 // InterfaceConf holds addresses the router assigns to an interface itself.
@@ -733,6 +746,9 @@ func (c *Config) validatePolicy() error {
 		if _, ok := p.rm[name]; name != "" && !ok {
 			return fmt.Errorf("%s: route-map %q is not defined", where, name)
 		}
+		if why := pbrOnlyClause(c.Policy, name); why != "" { // routing: pbr.go
+			return fmt.Errorf("%s: route-map %q: %s", where, name, why)
+		}
 		return nil
 	}
 	pl := func(where, name string) error {
@@ -823,6 +839,17 @@ func (c *Config) validatePolicy() error {
 			return fmt.Errorf("network %s route-map: no such network statement", pfx)
 		}
 		if err := rm("network "+pfx, name); err != nil {
+			return err
+		}
+	}
+	// routing: route-maps that were not checked at all (existence, packet-only clauses)
+	for _, ag := range c.BGP.Aggregates {
+		if err := rm("aggregate-address "+ag.Prefix, ag.RouteMap); err != nil {
+			return err
+		}
+	}
+	for _, n := range c.BGP.Neighbors {
+		if err := rm("neighbor "+n.Address+" default-originate", c.BGP.effective(n).DefaultOriginateMap); err != nil {
 			return err
 		}
 	}

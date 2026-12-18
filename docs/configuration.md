@@ -342,21 +342,76 @@ ip route 192.168.8.0 255.255.255.0 wg6
 ip route 10.30.0.0/16 wg6 10.99.0.2 [DISTANCE]
 ! through an interface that is in another VRF (route leaking)
 ipv6 route 2001:db8:2::/64 wg1 nexthop-vrf overlay
+! through a next hop looked up in another VRF, or in the global table
+ip route vrf red 10.60.0.0 255.255.0.0 10.0.0.1 nexthop-vrf blue
+ip route vrf red 0.0.0.0 0.0.0.0 192.0.2.1 nexthop-vrf default
+! two next hops sharing the traffic 3:1, and a floating backup
+ip route 0.0.0.0 0.0.0.0 192.0.2.1 weight 3 name isp-a track 1
+ip route 0.0.0.0 0.0.0.0 192.0.2.2 weight 1 name isp-b track 2
+ip route 0.0.0.0 0.0.0.0 198.51.100.1 250 name lte
+! discard routes
+ip route 10.0.0.0 255.0.0.0 Null0 250
+ip route 172.16.0.0/12 unreachable
+ipv6 route 2001:db8:dead::/48 prohibit
 ```
+
+After the prefix comes where the traffic goes, then options in any order:
+
+| Part | Meaning |
+|---|---|
+| `NEXTHOP` | A gateway. It may be several hops away: it is resolved through connected, static and IGP routes (never BGP, never the route itself). |
+| `IFNAME [NEXTHOP]` | Out of an interface (also `NEXTHOP IFNAME`). The gateway, if given, is taken to be on that link (on-link). |
+| `Null0` | Discard silently (kernel `blackhole`). |
+| `unreachable`, `prohibit` | Discard and answer ICMP destination unreachable (host unreachable), or administratively prohibited. These two are an extension: IOS has only `Null0` (FRR calls the first `reject`). |
+| `DISTANCE` | 1-255, default 1. A higher distance makes a floating route. |
+| `track N` | The line is used only while [track object](policy-routing.md#track-objects) N is up. |
+| `permanent` | The line is used even while its interface is down or its next hop does not resolve (IOS `permanent`). Not with `track` or `bfd`. |
+| `weight N` | 1-255: the line's share of the traffic among the lines used together (below). An extension; the default is 1. |
+| `tag N` | 1-4294967295. Carried into the RIB and shown by `show ip route PREFIX`. |
+| `name WORD` | A label, shown by `show ip route PREFIX` and `show ip static route`. |
+| `nexthop-vrf NAME` | The interface or next hop is in another table: a VRF, or `default` for the global table (FRR's syntax). |
+| `bfd [multi-hop] [source A] [profile P]` | The line is used only while BFD to the next hop is up (global table only). |
+
+**How the lines of one prefix combine.** A line can forward when its track object and
+BFD session (if any) are up, its interface exists and is up, and its next hop resolves.
+Among those that can, the lowest distance wins, and *all* lines with that distance are
+installed together as one multipath (ECMP) route, each with its weight; the kernel hashes
+flows across them. The others are backups: when the better lines cannot forward, the next
+distance takes over, within two seconds for a link and at once for a track object, BFD or
+a change in the routing table. Between two lines of the same distance a discard line and a
+forwarding line do not mix: the first one configured is used. The static route then
+competes with the other protocols' routes for the prefix by distance
+([administrative distances](#administrative-distances)).
+
+Mix next hops and interfaces in one ECMP group only when every gateway is on a connected
+network: an interface makes the route on-link, and an on-link route is not resolved
+recursively.
 
 An **interface route** follows its link. It is installed while the device exists and is
 up, so the device may be created after the router starts (for example by `wg-quick`), and
-it is removed within about two seconds of the link going down. While it is out, a route
-to the same prefix with a higher distance takes over. `show ip route` prints it as
+it is removed within about two seconds of the link going down. `show ip route` prints it as
 `directly connected, IFNAME`.
 
-`nexthop-vrf NAME` installs the route only while the interface is in that VRF
-(`default` means no VRF), and logs a warning otherwise. It needs an interface: a next hop
-alone cannot be looked up in another VRF. Interface routes cannot use `bfd`.
-A `nexthop-vrf` route also turns on `net.ipv4.tcp_l3mdev_accept` and
+`nexthop-vrf NAME` with an interface installs the route only while the interface is in
+that VRF (`default` means no VRF), and logs a warning otherwise. With a next hop alone, the
+next hop is looked up in that VRF's table: the route is installed through the gateway and
+interface found there, and follows that table's changes. Return traffic needs a route the
+other way. A `nexthop-vrf` route also turns on `net.ipv4.tcp_l3mdev_accept` and
 `udp_l3mdev_accept`, so that BGP and BFD in the default table can reach a peer behind that
-interface.
-`IFNAME NEXTHOP` may also be written `NEXTHOP IFNAME`.
+interface. Link-local next hops in another VRF need the interface.
+
+Each line is identified by its prefix and where it goes: typing the same prefix and next
+hop again with other options replaces the line. `no ip route PREFIX MASK NEXTHOP` removes
+one line, `no ip route PREFIX MASK` every line of the prefix. In JSON a line is an entry of
+`static_routes` (or a VRF's `static_routes`) with `prefix`, `next_hop`, `interface`,
+`distance`, `nexthop_vrf`, `type` (`blackhole`, `unreachable`, `prohibit`), `track`,
+`permanent`, `weight`, `tag`, `name` and the `bfd_*` fields.
+
+`show ip static route [vrf NAME]` (and `show ipv6 static route`) lists every line and
+whether it is used (`>`), a backup (`B`), or cannot forward now (`D`, with the reason).
+
+With `dataplane vpp`, static routes, weights and the discard routes are written to VPP
+(`drop`, `ip4-icmp-unreachable`/`prohibit` paths); see [vpp.md](vpp.md).
 
 WireGuard needs one more thing: the destination must be in the peer's `allowed-ips`, or
 the tunnel drops the packet ([wireguard.md](wireguard.md#routes)).
@@ -399,6 +454,47 @@ Remove with `no ip sla N`, `no ip sla schedule N`, `no track N`, and inside a tr
 `frequency`, `timeout`, `threshold`, `schedule` with `life`, `start`, `start_after`) and
 `tracks` (`id`, `type` = `ip-sla`, `interface`, `ip-route` or `list`, `ip_sla`, `sla_mode`,
 `interface`, `route`, `vrf`, `list_op`, `objects`, `delay_up`, `delay_down`).
+
+## Policy-based routing
+
+A `route-map` applied to an interface's incoming packets (`ip policy route-map`) or to the
+router's own packets (`ip local policy route-map`) chooses their next hop, interface, VRF or
+table by access list and packet length. Nothing is policy routed until a route-map is
+applied. The full description, how it maps onto nftables marks and ip rules, and
+troubleshooting are in [policy-routing.md](policy-routing.md#policy-based-routing).
+
+```
+route-map PBR permit 10
+ match ip address WEB [MORE...]                ! extended/standard access lists, any of them
+ match ipv6 address WEB6                       ! IPv6 policy only
+ match length 0 1500
+ set ip next-hop 192.0.2.1                     ! must be directly connected
+route-map PBR permit 20
+ set ip next-hop verify-availability 192.0.2.1 10 track 1
+ set ip next-hop verify-availability 198.51.100.1 20 track 2
+route-map PBR permit 30
+ set ip default next-hop 198.51.100.1          ! only without a specific route; ipv6 too
+route-map OTHER permit 10
+ set interface tun0                            ! or: set vrf NAME, set table N
+ set ipv6 next-hop 2001:db8:2::1
+!
+interface eth1
+ ip policy route-map PBR
+ ipv6 policy route-map PBR
+ip local policy route-map OTHER                ! the router's own traffic; ipv6 local too
+ip policy rule-priority 500                    ! first ip rule priority (default 500)
+```
+
+`match interface NAME [NAME...]` (the packet's output interface) is for NAT route-maps;
+policy routing and BGP reject it. Each entry may have one forwarding action per family. A route-map applied with `ip policy`
+may only use these clauses, and a route-map with them cannot be used by BGP. Remove with
+`no ip policy route-map NAME`, `no ip local policy route-map NAME`, `no ip policy
+rule-priority`, and inside the route-map `no match ip address ...`, `no set ...`. JSON:
+`policy_routing` (`interfaces` with `name`, `route_map`, `route_map_v6`; `local`,
+`local_v6`, `rule_priority`) and in route-map entries `match.ip_address`,
+`match.ipv6_address`, `match.length_min`, `match.length_max`, `match.interface`, `set.next_hop`,
+`set.next_hop_v6`, `set.next_hop_verify` (`seq`, `addr`, `track`), `set.default_next_hop`,
+`set.default_next_hop_v6`, `set.interface`, `set.vrf`, `set.table`.
 
 ## Administrative distances
 
