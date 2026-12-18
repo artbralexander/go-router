@@ -179,6 +179,81 @@ conf "interface eth1" "speed 100" >/dev/null
 wait_for 10 "a refused speed is reported" sh -c 'bgprouter cli -c "show interfaces eth1" | grep -q "Not in effect: link settings"'
 conf "interface eth1" "no speed" >/dev/null
 
+echo "== port-channel modes"
+ip netns add h6
+for i in 6 7; do
+  ip link add eth$i type veth peer name p$i netns h6
+  ip link set eth$i up
+done
+# a backup member drops what it receives: both ends prefer the same link
+h h6 ip link add bond0 type bond mode active-backup miimon 50
+h h6 ip link set p6 master bond0
+h h6 ip link set p7 master bond0
+h h6 ip link set bond0 type bond primary p7
+h h6 ip link set bond0 up
+h h6 ip addr add 10.6.0.10/24 dev bond0
+conf "port-channel 6 mode active-backup" "port-channel 6 primary eth7" "port-channel 6 link-monitor mii 50" \
+  "port-channel 6 min-links 1" "interface eth6" "channel-group 6 mode on" "interface eth7" "channel-group 6 mode on" \
+  "interface po6" "ip address 10.6.0.1 255.255.255.0" >/dev/null
+wait_for 15 "active-backup bond created" grep -q "fault-tolerance (active-backup)" /proc/net/bonding/po6
+check "primary member is active" grep -q "Currently Active Slave: eth7" /proc/net/bonding/po6
+check "MII interval" grep -q "MII Polling Interval (ms): 50" /proc/net/bonding/po6
+check "min_links" sh -c 'ip -d link show po6 | grep -q "min_links 1"'
+wait_for 15 "traffic over the bond" h h6 ping -c1 -W1 10.6.0.1
+check "show etherchannel detail" sh -c 'bgprouter cli -c "show etherchannel detail" | grep -q "Mode: active-backup"'
+check "show etherchannel detail: active member" sh -c 'bgprouter cli -c "show etherchannel detail" | grep -q "Active member: eth7"'
+idx=$(cat /sys/class/net/po6/ifindex)
+conf "port-channel 6 link-monitor arp 200" "port-channel 6 arp-target 10.6.0.10" >/dev/null
+wait_for 15 "ARP monitoring set" grep -q "ARP Polling Interval (ms): 200" /proc/net/bonding/po6
+check "ARP target set" grep -q "10.6.0.10" /proc/net/bonding/po6
+check "changed in place (same bond)" sh -c "[ \$(cat /sys/class/net/po6/ifindex) = $idx ]"
+h h6 ip link set p7 down
+wait_for 15 "failover to the other member" grep -q "Currently Active Slave: eth6" /proc/net/bonding/po6
+wait_for 15 "traffic after failover" h h6 ping -c1 -W1 10.6.0.1
+h h6 ip link set p7 up
+conf "no port-channel 6 primary" "no port-channel 6 mode active-backup" >/dev/null
+wait_for 15 "back to balance-xor" grep -q "load balancing (xor)" /proc/net/bonding/po6
+conf "no interface po6" "interface eth6" "no channel-group 6 mode on" "interface eth7" "no channel-group 6 mode on" \
+  "no port-channel 6 link-monitor arp 200" "no port-channel 6 arp-target 10.6.0.10" "no port-channel 6 min-links 1" \
+  "no port-channel 6 link-monitor mii 50" "no port-channel 6" >/dev/null
+wait_for 15 "bond removed" sh -c '! ip link show po6'
+
+echo "== switch: allowed VLANs, MAC table, snooping"
+for i in 7 8; do
+  ip netns add h$i
+  ip link add eth$((i + 1)) type veth peer name eth0 netns h$i
+  ip link set eth$((i + 1)) up
+  h h$i ip link set eth0 up
+done
+# h7 on trunk eth8 (VLAN 10 tagged), h8 on access port eth9 (VLAN 10)
+h h7 ip link add link eth0 name eth0.10 type vlan id 10
+h h7 ip link set eth0.10 up
+h h7 ip addr add 10.10.0.7/24 dev eth0.10
+h h8 ip addr add 10.10.0.8/24 dev eth0
+mac8=$(h h8 cat /sys/class/net/eth0/address)
+conf "vlan 10" "vlan 20" "interface eth9" "switchport access vlan 10" "interface eth8" "switchport mode trunk" \
+  "switchport trunk allowed vlan 20" >/dev/null
+wait_for 15 "trunk carries VLAN 20" sh -c 'bridge vlan show dev eth8 | grep -qw 20'
+never "and not VLAN 10" h h7 ping -c1 -W1 10.10.0.8
+conf "interface eth8" "switchport trunk allowed vlan add 10" >/dev/null
+wait_for 15 "allowed vlan add" sh -c 'bridge vlan show dev eth8 | grep -qw 10'
+wait_for 15 "traffic in the added VLAN" h h7 ping -c1 -W1 10.10.0.8
+check "running configuration shows one list" sh -c 'bgprouter cli -c "show running-config" | grep -q "switchport trunk allowed vlan 10,20"'
+conf "interface eth8" "switchport trunk allowed vlan remove 20" >/dev/null
+wait_for 15 "allowed vlan remove" sh -c '! bridge vlan show dev eth8 | grep -qw 20'
+check "learned MAC" sh -c "bridge fdb show br sw0 | grep -q '$mac8'"
+check "clear mac address-table dynamic vlan 10" sh -c '[ -z "$(bgprouter cli -c "clear mac address-table dynamic vlan 10" 2>&1)" ]'
+check "learned MAC cleared" sh -c "! bridge fdb show br sw0 | grep '$mac8' | grep -qv permanent"
+check "snooping on by default" grep -q 1 /sys/class/net/sw0/bridge/multicast_snooping
+conf "no ip igmp snooping" >/dev/null
+wait_for 15 "no ip igmp snooping" grep -q 0 /sys/class/net/sw0/bridge/multicast_snooping
+conf "ip igmp snooping" "ip igmp snooping querier" >/dev/null
+wait_for 15 "snooping back on" grep -q 1 /sys/class/net/sw0/bridge/multicast_snooping
+wait_for 15 "querier" grep -q 1 /sys/class/net/sw0/bridge/multicast_querier
+check "show ip igmp snooping" sh -c 'bgprouter cli -c "show ip igmp snooping" | grep -q "sw0 .*Enabled .*Enabled"'
+bridge mdb add dev sw0 port eth9 grp 239.1.1.1 permanent vid 10
+check "show ip igmp snooping groups" sh -c 'bgprouter cli -c "show ip igmp snooping groups" | grep -q "239.1.1.1 .*eth9"'
+
 echo "== stop"
 kill -TERM "$pid"
 wait "$pid"
