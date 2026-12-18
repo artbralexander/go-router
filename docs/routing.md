@@ -9,6 +9,13 @@ Each routing table (the default one and one per VRF) has a `MainRIB` ([rib.go](.
 
 - Every protocol offers candidate routes. The RIB keeps all of them and selects one per
   prefix by administrative distance; `show ip route` lists every candidate.
+- **A candidate whose next hop is unreachable is not selected.** A static or BGP route
+  through a gateway that is not on a connected network needs a connected, static or IGP
+  route to that gateway (never a BGP one). Without it the candidate is passed over and
+  the next one by distance is used: a floating static route or an IGP route for the same
+  prefix. It takes over again as soon as the gateway is reachable. `/api/rib` marks such
+  a candidate `unresolved`, and it is not redistributed. Routes that resolve only through
+  each other are never used.
 - In the output, `>` marks the selected route and `*` marks a route programmed in the
   kernel.
 - Selected routes are written to the kernel over netlink with a protocol tag, so
@@ -62,9 +69,29 @@ The comparison stops at the first step that differs:
 5. Lowest origin: IGP, then EGP, then incomplete.
 6. Lowest MED, compared only between paths from the same neighboring AS.
 7. eBGP over iBGP. Paths imported into a VRF from VPN/EVPN routes count as iBGP.
-8. Lowest router ID, then lowest peer address.
+8. Lowest IGP metric to the next hop (the nearest exit). A next hop on a connected
+   network has metric 0.
+9. Lowest router ID, then lowest peer address.
 
 The winner goes into the RIB with distance 20 (eBGP) or 200 (iBGP).
+
+**Next hop tracking.** An IPv4 or IPv6 unicast path learned from a neighbor takes part
+in this comparison only while its next hop is reachable, by the rule the RIB uses
+(above): through a connected, static or IGP route, the default route included, but
+never through a BGP route. A path with an unreachable next hop stays in the table,
+shown without `*` in `show bgp ipv4 unicast` and as `(inaccessible)` in the prefix
+detail. It is not installed and not advertised, and another path for the prefix is used.
+
+- The speaker follows the RIB: when the route to a next hop appears, goes away or
+  changes its metric, the prefixes behind that next hop are selected again. The log
+  says `next hop changed`.
+- Equal-cost multipath (`maximum-paths`) takes only paths with the same IGP metric as
+  the best one.
+- This is always on, as on IOS. An iBGP neighbor's routes are unusable until an IGP or
+  static route reaches their next hops: run `next-hop-self` on the border routers or
+  carry the border subnets in the IGP.
+- Not checked: locally originated routes, and the VPN, EVPN, FlowSpec and RTC families,
+  which do not forward through this next hop lookup.
 
 ### Advertisement
 

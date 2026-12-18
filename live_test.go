@@ -45,7 +45,7 @@ func selected(m *MainRIB, p string) *Route {
 // TestBGPLive runs two speakers over loopback TCP and exchanges IPv4 and IPv6 routes.
 func TestBGPLive(t *testing.T) {
 	pa, pb := freePort(t, "127.0.0.1"), freePort(t, "127.0.0.2")
-	ribA, ribB := newMainRIB(nil), newMainRIB(nil)
+	ribA, ribB := loopRIB(), loopRIB()
 	a, err := newBGP(&BGPConfig{ASN: 65001, Listen: "127.0.0.1:" + strconv.Itoa(pa), HoldTime: 9, ConnectRetry: 1,
 		Networks: []string{"10.10.0.0/16"},
 		Neighbors: []NeighborConfig{{Address: "127.0.0.2", RemoteAS: 65002, Port: pb, LocalAddress: "127.0.0.1",
@@ -161,10 +161,10 @@ func TestEVPNLive(t *testing.T) {
 	evpnFam := []string{"evpn"}
 	a, _ := newBGP(&BGPConfig{ASN: 65001, Listen: "127.0.0.1:" + strconv.Itoa(pa), HoldTime: 9, ConnectRetry: 1,
 		Neighbors: []NeighborConfig{{Address: "127.0.0.2", RemoteAS: 65002, Port: pb, LocalAddress: "127.0.0.1", Families: evpnFam}}},
-		ip("1.1.1.1"), newMainRIB(nil))
+		ip("1.1.1.1"), loopRIB())
 	b, _ := newBGP(&BGPConfig{ASN: 65002, Listen: "127.0.0.2:" + strconv.Itoa(pb), HoldTime: 9, ConnectRetry: 1,
 		Neighbors: []NeighborConfig{{Address: "127.0.0.1", RemoteAS: 65001, Passive: true, Families: evpnFam}}},
-		ip("2.2.2.2"), newMainRIB(nil))
+		ip("2.2.2.2"), loopRIB())
 	a.log, b.log = discardLogger(), discardLogger()
 	dpA, dpB := newFakeDP("aa:aa:aa:00:00:01"), newFakeDP("bb:bb:bb:00:00:02")
 	vni := []EVPNVNIConf{{VNI: 100, RouteTarget: "65000:100"}}

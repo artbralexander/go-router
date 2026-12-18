@@ -108,6 +108,7 @@ func TestBGPFullTable(t *testing.T) {
 	fib := &fakeFIB{routes: map[netip.Prefix]Route{}}
 	b := &BGP{cfg: &BGPConfig{ASN: 65000}, mrib: newMainRIB(fib), dests: map[nlri]*bgpDest{},
 		sessions: map[*session]struct{}{}, pol: mustPolicy(t, &PolicyConfig{}), log: discardLogger()}
+	testConnected(b.mrib, "10.0.0.0/16", "2001:db8::/64")
 	fams := map[afiSafi]bool{famIPv4: true, famIPv6: true}
 	mk := func(addr string, ibgp bool, as uint32) *session {
 		return &session{peer: &Peer{addr: ip(addr), ibgp: ibgp, cfg: NeighborConfig{RemoteAS: as}}, remoteID: ip(addr), local4: ip("10.0.0.1"),
@@ -160,7 +161,7 @@ func TestBGPFullTable(t *testing.T) {
 	ibgp.qmu.Unlock()
 	t.Logf("peer 2 (second path for every prefix): %v (%.0f routes/s)", d2, float64(n+n6)/d2.Seconds())
 	b.mu.Lock()
-	dests, inFIB := len(b.dests), len(b.mrib.Selected())
+	dests, inFIB := len(b.dests), len(b.mrib.Selected())-2 // without the two connected subnets
 	b.mu.Unlock()
 	t.Logf("destinations %d, selected %d, heap %.0f MB (%.0f bytes per destination)", dests, inFIB, heapMB(), (heapMB()-base)*(1<<20)/float64(dests))
 	if dests != n+n6 || inFIB != n+n6 {

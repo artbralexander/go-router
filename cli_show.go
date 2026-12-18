@@ -6,6 +6,7 @@ import (
 	"net/netip"
 	"net/url"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -413,6 +414,9 @@ func (c *cliCtx) showBGPNeighbors(addr string) error {
 
 func bgpStatus(r BGPRouteStatus, rejected bool) string {
 	st := "*"
+	if r.Inaccessible {
+		st = " " // not valid: the next hop is unreachable
+	}
 	if r.Best {
 		st += ">"
 	} else {
@@ -589,7 +593,13 @@ func (c *cliCtx) showBGPPrefix(fam, arg string) error {
 		if from == "local" {
 			from, id = "0.0.0.0", sys.RouterID
 		}
-		fmt.Fprintf(c.out, "    %s from %s (%s)\n", r.NextHop, from, orDash(id))
+		nh := r.NextHop
+		if r.Inaccessible {
+			nh += " (inaccessible)"
+		} else if r.IGPMetric != 0 {
+			nh += fmt.Sprintf(" (metric %d)", r.IGPMetric)
+		}
+		fmt.Fprintf(c.out, "    %s from %s (%s)\n", nh, from, orDash(id))
 		attrs := []string{"Origin " + origins[r.Origin]}
 		if r.Validation != "" {
 			attrs = append(attrs, "RPKI "+r.Validation)
@@ -610,6 +620,9 @@ func (c *cliCtx) showBGPPrefix(fam, arg string) error {
 			attrs = append(attrs, "valid", "internal")
 		default:
 			attrs = append(attrs, "valid", "external")
+		}
+		if r.Inaccessible { // as on IOS: a path with an unreachable next hop is not valid
+			attrs = slices.DeleteFunc(attrs, func(s string) bool { return s == "valid" })
 		}
 		if r.Best {
 			attrs = append(attrs, "best")

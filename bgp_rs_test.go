@@ -169,7 +169,7 @@ func TestBGPRouteServerClientExport(t *testing.T) {
 
 func TestBGPRemoteASExternalLive(t *testing.T) {
 	pa, pb := freePort(t, "127.0.0.1"), freePort(t, "127.0.0.2")
-	ribA, ribB := newMainRIB(nil), newMainRIB(nil)
+	ribA, ribB := loopRIB(), loopRIB()
 	a, err := newBGP(&BGPConfig{ASN: 65001, Listen: "127.0.0.1:" + strconv.Itoa(pa), HoldTime: 9, ConnectRetry: 1,
 		Neighbors: []NeighborConfig{{Address: "127.0.0.2", RemoteASType: "external", Port: pb, LocalAddress: "127.0.0.1"}}}, ip("1.1.1.1"), ribA)
 	if err != nil {

@@ -347,7 +347,7 @@ which breaks TCP MD5 on kernels that have MPTCP.
 | [bgp_bfd_test.go](bgp_bfd_test.go) (strict startup), [bfd.go](bfd.go), [bfd_pkt.go](bfd_pkt.go), [bfd_sock.go](bfd_sock.go) | BFD engine and sockets. Clients (BGP, OSPF, IS-IS, static routes) call `BFD.Watch`; callbacks run with no BFD lock held. |
 | [static.go](static.go) | Static route validation, and the interface routes that follow their link (`ip route P IFNAME`, `nexthop-vrf`). |
 | [lab/parity](lab/parity/verify.sh) | An FRR router's deployment over WireGuard, with bgprouter in its place. |
-| [rib.go](rib.go) recursion | BGP and static routes with a non-connected next hop are resolved through the IGP routes; unresolved ones stay in the RIB and out of the FIB. |
+| [rib.go](rib.go) recursion, [bgp_nexthop.go](bgp_nexthop.go) | BGP and static routes with a non-connected next hop are resolved through the connected, static and IGP routes. A candidate that does not resolve is not selected (`usable`), so the next one by distance is used, and `resyncDeps` selects again when the route to a next hop changes. BGP asks the RIB the same question per path (`pathUsable`), follows RIB changes (`nextHopLoop`) and uses the IGP metric as a tie-break. |
 | [sys_linux.go](sys_linux.go), [netlink_msg.go](netlink_msg.go) | Netlink socket, route messages (tables, onlink, MPLS encap), sysctls. |
 | [cli.go](cli.go), [cli_show.go](cli_show.go), [cli_config.go](cli_config.go), [lineedit.go](lineedit.go) | Exec-mode command tree, show output, `configure terminal`, line editor. |
 | [web.go](web.go), [webui/](webui/) | HTTP API helpers and the embedded single-page UI. |
@@ -413,6 +413,10 @@ which breaks TCP MD5 on kernels that have MPTCP.
 - **BGP RIB tests** build instances directly: `policyBGP` / `softBGP` create a speaker with
   fake eBGP and iBGP sessions. Call `addPath`/`withdrawPath`, then inspect `b.dests` or
   `RIBStatus()`.
+- **Next hops must be reachable in tests too.** A static or BGP route is selected only if
+  the test RIB has a route to its next hop: add the subnet with `testConnected(m, ...)`, or
+  use `loopRIB()` for speakers on 127.0.0.0/8. Speakers built directly (`policyBGP`) do not
+  track next hops unless the test sets `b.nhTrack`; `newBGP` always does.
 - **VRF tests** use `newVRFRig` in [vrf_test.go](vrf_test.go): a default instance, one
   VRF instance and a leaker with no dataplane. Call `m.drain()` to process the leak
   queue synchronously.

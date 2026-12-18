@@ -53,6 +53,11 @@ type BGP struct {
 	// pol is the compiled routing policy (route-maps, prefix-lists, community lists).
 	pol   *routePolicy
 	netRM map[netip.Prefix]string
+	// Next hop tracking (bgp_nexthop.go): nhTrack turns it on, nh is what the main
+	// RIB last said about each next hop a path resolves through.
+	nhTrack bool
+	nh      map[netip.Addr]nhState
+	nhKept  int // size of nh after unused next hops were last dropped
 
 	// VRF instances: vrf names the VRF device sessions are bound to; they do
 	// not listen themselves (the default instance hands connections over).
@@ -87,6 +92,7 @@ func newBGP(cfg *BGPConfig, routerID netip.Addr, mrib *MainRIB) (*BGP, error) {
 		redist:     map[netip.Prefix]Route{},
 		redistKick: make(chan struct{}, 1),
 		netRM:      map[netip.Prefix]string{},
+		nhTrack:    mrib != nil,
 	}
 	for _, n := range cfg.Neighbors {
 		p, err := b.buildPeer(cfg.effective(n))
@@ -204,6 +210,7 @@ func (b *BGP) Run(ctx context.Context) error {
 			b.startPeer(ctx, p)
 		}
 		go b.redistLoop(ctx)
+		go b.nextHopLoop(ctx)
 		<-ctx.Done()
 		return nil
 	}
@@ -235,6 +242,7 @@ func (b *BGP) Run(ctx context.Context) error {
 	b.ln = ln
 	b.pmu.Unlock()
 	go b.redistLoop(ctx)
+	go b.nextHopLoop(ctx)
 	for {
 		conn, err := ln.Accept()
 		if err != nil {

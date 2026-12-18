@@ -371,14 +371,14 @@ needs the header `X-Requested-With: bgprouter`.
 | `/api/l2` | VLANs, bridge ports, MAC table, port-channels, spanning tree |
 | `/api/lldp` | LLDP neighbors |
 | `/api/routes` | Routing table (all protocols) |
-| `/api/rib` | The RIB with candidates per protocol |
+| `/api/rib` | The RIB with candidates per protocol. `unresolved` marks a candidate that cannot be selected because its next hop is unreachable. |
 | `/api/wireguard` | WireGuard interfaces and the kernel's state of their peers |
 | `/api/wireguard/keys` | Stored keys without their secrets. `POST ?name=N&kind=wireguard\|preshared` generates (empty body) or imports (base64 body) and `DELETE ?name=N` removes; both only from the router itself |
 | `/api/firewall/acceleration` | Firewall acceleration state, as `show firewall acceleration`; `?disasm=1` adds the XDP disassembly |
 | `/api/firewall/acceleration/flows` | Connections in the flowtable, read from conntrack |
 | `/api/vrfs` | VRFs and their routes |
 | `/api/bgp/neighbors` | BGP neighbors and session state. `malformed_updates` and `discarded_attributes` count what RFC 7606 error handling did since the daemon started (left out while 0); `show bgp neighbors` prints them as `Malformed updates`. |
-| `/api/bgp/rib` | BGP RIB (Loc-RIB) |
+| `/api/bgp/rib` | BGP RIB (Loc-RIB). `inaccessible` marks a path left out of best path selection because its next hop is unreachable; `igp_metric` is the metric of the route to the next hop. |
 | `/api/bgp/received` | Routes received from a neighbor (Adj-RIB-In) |
 | `/api/bgp/advertised` | Routes advertised to a neighbor (Adj-RIB-Out) |
 | `/api/bgp/dampened` | Dampened and flapping paths (404 when dampening is off) |

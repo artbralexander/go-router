@@ -28,10 +28,16 @@ type bgpPath struct {
 	// route (src is nil); vpn says how to forward it.
 	importKey string
 	vpn       *vpnImport
-	stale     bool   // kept from a restarting peer (graceful restart helper)
-	damped    bool   // suppressed by route flap dampening
-	rid       uint32 // ADD-PATH identifier received with the route
-	sid       uint32 // ADD-PATH identifier we advertise it under
+	stale     bool // kept from a restarting peer (graceful restart helper)
+	// Next hop tracking, set by pathUsable: the next hop the path resolves through
+	// (invalid when it needs no resolving), whether it is unreachable, and the IGP
+	// metric to it.
+	nh      netip.Addr
+	unreach bool
+	igp     uint32
+	damped  bool   // suppressed by route flap dampening
+	rid     uint32 // ADD-PATH identifier received with the route
+	sid     uint32 // ADD-PATH identifier we advertise it under
 }
 
 // vpnImport is the data plane information of an imported VPN route.
@@ -594,6 +600,10 @@ func (b *BGP) better(x, y *bgpPath) bool {
 	if xi, yi := x.internal(), y.internal(); xi != yi {
 		return !xi
 	}
+	// the nearest exit: lowest IGP metric to the next hop (RFC 4271 9.1.2.2 e)
+	if x.igp != y.igp {
+		return x.igp < y.igp
+	}
 	// a direct mesh session beats the same route learned through an anchor
 	if xd, yd := x.src != nil && x.src.peer.cfg.WGDirect, y.src != nil && y.src.peer.cfg.WGDirect; xd != yd {
 		return xd
@@ -678,7 +688,7 @@ func (b *BGP) multipaths(paths []*bgpPath, best *bgpPath) []*bgpPath {
 	}
 	var out []*bgpPath
 	for _, x := range paths {
-		if x == best || x.src == nil || x.vpn != nil || x.internal() != best.internal() || x.weight != best.weight {
+		if x == best || x.src == nil || x.vpn != nil || x.internal() != best.internal() || x.weight != best.weight || x.igp != best.igp {
 			continue
 		}
 		xa, ba := x.Attrs, best.Attrs
@@ -765,10 +775,11 @@ func (b *BGP) recompute(n nlri) {
 		return
 	}
 	usable := d.paths
-	if b.damp != nil {
+	if b.damp != nil || b.nhTrack {
 		usable = make([]*bgpPath, 0, len(d.paths))
 		for _, x := range d.paths {
-			if !x.damped {
+			// pathUsable runs for a damped path too: it keeps the path's next hop state
+			if ok := b.pathUsable(n, x); ok && !x.damped {
 				usable = append(usable, x)
 			}
 		}
@@ -1244,8 +1255,12 @@ type BGPRouteStatus struct {
 	Weight     uint32 `json:"weight"`
 	Comm       string `json:"communities,omitempty"`
 	LargeComm  string `json:"large_communities,omitempty"`
-	Imported   string `json:"imported_from,omitempty"` // VRF: the VPN route this was imported from
-	RD         string `json:"rd,omitempty"`            // VPN families: the route distinguisher (Prefix is the plain prefix)
+	// Inaccessible: the next hop is unreachable, so the path takes no part in best
+	// path selection. IGPMetric is the metric of the route to the next hop.
+	Inaccessible bool   `json:"inaccessible,omitempty"`
+	IGPMetric    uint32 `json:"igp_metric,omitempty"`
+	Imported     string `json:"imported_from,omitempty"` // VRF: the VPN route this was imported from
+	RD           string `json:"rd,omitempty"`            // VPN families: the route distinguisher (Prefix is the plain prefix)
 }
 
 func (b *BGP) NeighborStatus() []BGPNeighborStatus {
@@ -1357,6 +1372,7 @@ func routeStatus(n nlri, x *bgpPath, best bool) BGPRouteStatus {
 	r := BGPRouteStatus{Validation: x.validation, Family: n.Fam.String(), Prefix: n.String(), Best: best, ASPath: x.Attrs.asPathString(),
 		Origin: []string{"i", "e", "?"}[x.Attrs.Origin], From: "local", ExtComm: extCommsText(x.Attrs.ExtCommunities),
 		Weight: x.weight, Comm: communitiesString(x.Attrs.Communities), LargeComm: largeCommsString(x.Attrs.LargeCommunities)}
+	r.Inaccessible, r.IGPMetric = x.unreach, x.igp
 	if isVPN(n.Fam) {
 		r.RD, r.Prefix = n.RD.String(), n.Prefix.String()
 	}
