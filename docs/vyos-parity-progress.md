@@ -1,0 +1,150 @@
+# VyOS parity programme: progress log and integration contract
+
+This file lets the work continue across context resets. The coordinator owns it; development
+agents read it but do not edit it. The feature matrix is [vyos-parity.md](vyos-parity.md).
+
+## Branches
+
+- Integration branch: `parity`, worktree `../bgprouter-parity`. Only the coordinator commits
+  or merges here. **Nothing is merged into `main` until the user asks.**
+- Base of `parity`: `main` at 38c9c7d plus these finished, unmerged branches, which overlap
+  this scope: `minor-fixes`, `bgp-harden`, `web-harden` (hashed passwords, login limit,
+  HTTPS), `dns-dhcp` (DHCPv4/DNS lab with real clients, DHCP hardening).
+- Not merged: `vrrp` (IPv4/IPv6 VRRPv3, 3 commits, cut before startup moved into the
+  reconciler; its `main.go` changes must be ported into a unit, so the HA agent does
+  that), `test-infra` (another agent is working on it right now), `upgrade-signing`
+  (out of scope).
+- Feature branches: `vp-<area>` in worktree `../bgprouter-vp-<area>`, branched from
+  `parity`. Private Docker daemon: `bgprouter-vp-<area>-dind`.
+
+## Waves and agents
+
+| Wave | Area | Branch | State |
+|---|---|---|---|
+| 1 | Firewall and security policy (agent 1) | `vp-firewall` | started |
+| 1 | NAT and connection tracking (agent 2) | `vp-nat` | started |
+| 1 | DNS (agent 3) | `vp-dns` | started |
+| 1 | DHCP, DHCPv6, RA (agent 4) | `vp-dhcp` | started |
+| 1 | Static routing, VRF, policy routing (agent 6) | `vp-routing` | started |
+| 1 | Configuration management and recovery (agent 11) | `vp-config` | started |
+| 2 | Interfaces and layer 2 (agent 5) | `vp-interfaces` | pending |
+| 2 | Multi-WAN and HA, VRRP port (agent 7) | `vp-wan-ha` | pending |
+| 2 | Tunnels (agent 8) | `vp-tunnels` | pending |
+| 2 | System management (agent 10) | `vp-system` | pending |
+| 2 | Diagnostics (agent 12) | `vp-diag` | pending |
+| 3 | QoS (agent 9) | `vp-qos` | pending |
+| 3 | Monitoring and telemetry (agent 13) | `vp-monitoring` | pending |
+| 3 | Routing protocol quality of life (agent 14) | `vp-protocols` | pending |
+| 3 | CLI and web UI consistency (agent 15) | `vp-cli` | pending |
+| 2-4 | Independent QA (agent 16) | `vp-qa` | pending |
+
+## Integration contract
+
+Every agent follows [AGENTS.md](../AGENTS.md). In addition:
+
+### Branching and merging
+
+1. Work only in your own worktree and branch. Never commit to `parity` or `main`, never
+   touch another agent's worktree, branch or Docker daemon, and do not push.
+2. **Foundations go through `parity`.** When another area needs something you build (object
+   groups, a conntrack API, a policy-routing hook), commit it as a self-contained increment
+   and say so in your report or a message to the coordinator. The coordinator merges it
+   into `parity`; the other agents then run `git merge parity` in their own worktree.
+   Never merge another agent's feature branch directly.
+3. Merge `parity` into your branch when the coordinator tells you to, and before your final
+   report, and resolve conflicts there so your branch merges cleanly.
+
+### Shared files: additive, small hunks only
+
+Put new code in new files named after your area (`fw_*.go`, `nat_*.go`, `dns_*.go`,
+`dhcp_*.go`, `pbr.go`, `cfgmgmt_*.go`, `ios_<area>.go`, `cli_<area>.go`). In the shared files
+below, add small hunks that only add lines, and do not reformat, reorder or rename existing
+code:
+
+| Shared file | Rule |
+|---|---|
+| `config.go` (`Config`) | Add top-level fields only at the end of the struct, one line each, with a comment naming the area. Put the types themselves in your own files. Fields inside an area's own struct belong to that area's owner. |
+| `ios.go` | Add your grammar in `ios_<area>.go` and register it with the smallest possible hook. Do not restructure the tree. |
+| `units.go` | Add your unit, or a field to an existing unit's spec, in one block. Keep the dependency order correct. |
+| `cli.go`, `cli_show.go` | Add command entries; put formatting functions in `cli_<area>.go`. |
+| `web.go`, `main.go` | Register endpoints in one block per area. |
+| `firewall_allow.go` | Add an entry for each new listener or protocol. |
+| `README.md` | One row or line per area. |
+| `AGENTS.md` | Add code-map rows for your new files; nothing else. |
+| `docs/configuration.md`, `docs/cli-reference.md`, `docs/operations.md` | Add your own subsections and table rows. The full guide for an area goes in its own document (`docs/firewall.md`, `docs/nat.md`, `docs/dns.md`, `docs/dhcp.md`, `docs/policy-routing.md`, `docs/config-management.md`, ...), linked from README. |
+| `docs/vyos-parity.md` | Edit only your own section. |
+
+### File ownership
+
+| Owner | Files and areas |
+|---|---|
+| Firewall (1) | `firewall.go`, `acl.go`, `ios_acl.go`, `fwaccel.go`, `xdp_*`, `firewall_allow.go` structure, `FirewallConfig` fields other than NAT's, **object groups** (`objgroup.go`, top-level `object_groups`), rate limits, logging, rule counters, `show firewall ...`, reverse-path filtering |
+| NAT (2) | `nat.go`, `ios_nat.go`, `nat64*` integration, `ct_msg.go`, the NAT fields of `FirewallConfig`, **connection tracking** (`show conntrack`, `clear conntrack`, timeouts, zones), `show ip nat translations`, `clear ip nat translation` |
+| DNS (3) | `dns*.go`, `DNSConfig`, dynamic DNS client, DNS64 |
+| DHCP (4) | `dhcp*.go`, `ra.go`, `DHCPConfig`, `DHCP6Config`, `RAConfig`, DHCP relay, the WAN DHCP client's options and route metric (in `wan.go`, coordinate with agent 7 in wave 2) |
+| Routing (6) | `static.go`, `rib.go` static parts, `vrf.go` local leaking, new `pbr*.go` (`ip rule`, fwmark tables, `route-map` based PBR as on IOS: `ip policy route-map`) |
+| Config management (11) | `cli_commit.go`, configuration persistence, archive/rollback, `configure replace`, commit confirm, locking, startup recovery |
+| Coordinator | `parity` branch, `docs/vyos-parity-progress.md`, the layout of `docs/vyos-parity.md` |
+
+nftables: a subsystem that needs its own rules uses its own table (for example
+`table inet bgprouter_pbr`) and replaces it atomically with one `nft -f` script that
+flushes and refills that table. It never edits another table. The firewall and NAT stay in
+the existing table, which the firewall agent owns.
+
+### Configuration and CLI
+
+- One model: JSON fields in `snake_case` with `omitempty`; IOS text goes through
+  `parseIOS` -> JSON -> `parseConfig`. Every new setting needs grammar, rendering, a `no`
+  form, validation with a clear error, and a `parseIOS(renderIOS(c))` round-trip test.
+- **Copy Cisco IOS / IOS XE (or FRR) command syntax where an equivalent exists.** Where none
+  does, invent a command that fits the IOS style, and say so in the docs. Nothing is enabled
+  implicitly by another setting; a feature does nothing until it is configured.
+- Defaults must keep existing configurations behaving exactly as before.
+- Do not silently ignore configuration. If a setting cannot be honoured (missing kernel
+  feature, VPP), validation rejects it or the router logs a warning and `show` reports it.
+- No placeholder commands: a command that parses must work.
+
+### Runtime
+
+- Changes are applied by the reconciler (`units.go`). An update touches only what changed;
+  `stop` takes back everything (rules, routes, devices, goroutines, files). Changing one
+  setting must not restart unrelated protocols or flush unrelated connections.
+- VRF-aware wherever the architecture allows; IPv6 alongside IPv4.
+- Both dataplanes: kernel and VPP (`dataplane vpp`). Where VPP cannot do it, use the kernel
+  fallback and name the reason in `vppPortModes`, or reject with a clear error, and
+  document it in `docs/vpp.md`.
+
+### Operations
+
+- Show commands: a JSON endpoint `GET /api/<area>/...` (VRF via `?vrf=`), formatted by the
+  CLI. Clear and other actions: `POST`, with the `X-Requested-With: bgprouter` header.
+- Add every command and endpoint to `docs/cli-reference.md`; operational impact and
+  troubleshooting rows to `docs/operations.md`.
+- Tab completion and `?` help come from the grammar trees; check them.
+
+### Tests
+
+- Unit tests for every feature, including negative and malformed input.
+- A dataplane check with real endpoints (network namespaces or containers) in a lab script
+  under `lab/<area>/` or in an existing lab, run in your private daemon.
+- Before reporting: `gofmt -l .` (empty), `go vet . && GOOS=linux go vet .`,
+  `go test -count=1 .`, your labs, and `lab/verify.sh` when you touched protocol or
+  dataplane code. Report the actual results, including failures.
+
+### Report to the coordinator
+
+End with: the commits on your branch; the features implemented, with their status in your
+section of the matrix; tests run and their results; bugs found in existing code; changes
+to shared files (so the coordinator can watch for conflicts); remaining limitations and
+P0/P1 gaps; kernel dependencies.
+
+## Decisions log
+
+- 2026-12-18: integration branch `parity` created from `main` + `minor-fixes`, `bgp-harden`,
+  `web-harden`, `dns-dhcp`. The `vrrp` merge was abandoned: keeping both sides of its
+  `main.go` and `cli.go` conflicts does not compile, because `run()` now starts components
+  through units. Agent 7 ports VRRP.
+- Object groups are a firewall-agent foundation shared by NAT and policy routing.
+- Connection tracking inspection, clearing and timeouts belong to the NAT agent; the
+  firewall's "explain" commands use them.
+- Ping, traceroute and DNS lookup per VRF belong to diagnostics (agent 12), not routing.
