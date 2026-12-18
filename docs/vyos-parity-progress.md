@@ -27,7 +27,7 @@ agents read it but do not edit it. The feature matrix is [vyos-parity.md](vyos-p
 | 1 | DHCP, DHCPv6, RA (agent 4) | `vp-dhcp` | started |
 | 1 | Static routing, VRF, policy routing (agent 6) | `vp-routing` | started |
 | 1 | Configuration management and recovery (agent 11) | `vp-config` | started |
-| 2 | Interfaces and layer 2 (agent 5) | `vp-interfaces` | pending |
+| 2 | Interfaces and layer 2 (agent 5) | `vp-interfaces` | started |
 | 2 | Multi-WAN and HA, VRRP port (agent 7) | `vp-wan-ha` | pending |
 | 2 | Tunnels (agent 8) | `vp-tunnels` | pending |
 | 2 | System management (agent 10) | `vp-system` | pending |
@@ -36,7 +36,7 @@ agents read it but do not edit it. The feature matrix is [vyos-parity.md](vyos-p
 | 3 | Monitoring and telemetry (agent 13) | `vp-monitoring` | pending |
 | 3 | Routing protocol quality of life (agent 14) | `vp-protocols` | pending |
 | 3 | CLI and web UI consistency (agent 15) | `vp-cli` | pending |
-| 2-4 | Independent QA (agent 16) | `vp-qa` | pending |
+| 1-4 | Independent QA (agent 16) | `vp-qa` | phase 1 done and merged (scenario harness); phase 2 after wave 1 |
 
 ## Integration contract
 
@@ -148,3 +148,19 @@ P0/P1 gaps; kernel dependencies.
 - Connection tracking inspection, clearing and timeouts belong to the NAT agent; the
   firewall's "explain" commands use them.
 - Ping, traceroute and DNS lookup per VRF belong to diagnostics (agent 12), not routing.
+- 2026-12-18: foundations merged into `parity`: conntrack API (vp-nat c0f8b27), object groups
+  (vp-firewall 29d9481), `ip sla`/`track` with `r.tracker().Subscribe(id, who, cb)` and
+  `Up(id)` (vp-routing 5dbe962). Conflicts were additive (Config fields, validation calls,
+  iosB fields, grammar registration); both sides kept.
+- 2026-12-18: the host C: drive ran out of space (700 MB free). Cleared the Go build cache
+  and pruned unused Docker build cache (about 7 GB free afterwards). Agents prune inside
+  their own daemons after each lab run. `TestImageLayout` fails on a full disk; that is
+  environmental.
+- 2026-12-18: QA phase 1 merged (lab/scenarios: `bash lab/scenarios/run.sh home|recovery|lifecycle|all`).
+  Base results: verify.sh 141/0, reconfig.sh 142/0, scenario A 54 pass 2 fail 1 skip, D 28/0/6,
+  E 85/1/0; race detector clean after a test-only fix. Defects routed to owners: WAN DHCP client
+  sends from a LAN source (dhcp, high); RA announces an RDNSS address the forwarder does not
+  listen on (dns, high); stale lease outside a changed range loops OFFER/NAK (dhcp);
+  unparsable startup config exits, saves not fsynced (config); dhcp and dns units restart on
+  small changes (dhcp, dns); no hairpin NAT (nat); `ip nat inside` doubles as trusted zone
+  (firewall, design).

@@ -14,6 +14,7 @@ and FRR-style `show` output. A Docker lab checks it against FRR.
 | [docs/layer2.md](docs/layer2.md) | VLANs, trunks, bridging, spanning tree, port-channels, LLDP |
 | [docs/routing.md](docs/routing.md) | RIB and distances; BGP best path, advertisement, communities and policy; OSPF; IS-IS |
 | [docs/vrf-vpn.md](docs/vrf-vpn.md) | VRFs, MPLS VPNv4/VPNv6, EVPN type-5 and symmetric IRB |
+| [docs/policy-routing.md](docs/policy-routing.md) | IP SLA probes, track objects and policy-based routing |
 | [docs/wireguard.md](docs/wireguard.md) | WireGuard interfaces (`interface wgN`): keys, peers, routes and checks |
 | [docs/wg-mesh.md](docs/wg-mesh.md) | WireGuard mesh operator guide: site certificates, BGP discovery, per-VRF tunnels and the three-site lab |
 | [docs/wg-mesh-internals.md](docs/wg-mesh-internals.md) | WireGuard mesh technical reference: wire format, trust and admission rules, worker, path selection, security |
@@ -28,6 +29,7 @@ and FRR-style `show` output. A Docker lab checks it against FRR.
 | [docs/evpn.md](docs/evpn.md) | Layer-2 EVPN/VXLAN |
 | [docs/home-router.md](docs/home-router.md) | WAN, PPPoE, DHCP, router advertisements, DNS, firewall and NAT |
 | [docs/dns.md](docs/dns.md) | DNS forwarder: listeners and client ACL, upstreams with DoT/DoH, local records, split DNS views, cache, DNS64, rebinding protection, DNSSEC stance, dynamic DNS |
+| [docs/firewall.md](docs/firewall.md) | Firewall operator guide: object groups, access lists, policies, and how to see what the firewall decides |
 | [docs/firewall-acceleration.md](docs/firewall-acceleration.md) | Extended access lists (`ip access-group`), and the optional nftables flowtable and XDP backends: eligibility, security properties, `show firewall acceleration`, measured results |
 | [docs/nat64.md](docs/nat64.md) | Stateful NAT64 for IPv6-only networks, in VRFs too: configuration, the eBPF kernel fast path, troubleshooting |
 | [docs/vm.md](docs/vm.md#install-on-hardware) | Installing on hardware from the bootable ISO (USB stick or DVD, BIOS or UEFI) |
@@ -51,6 +53,7 @@ and FRR-style `show` output. A Docker lab checks it against FRR.
 | L2VPN | Ethernet pseudowires (`xconnect`, RFC 4447/4448) on ports and VLAN subinterfaces, and VPLS: manual LDP members (RFC 4762), BGP auto-discovery with LDP FEC 129 (RFC 6074) or BGP signalling (RFC 4761). Bridge domains with MAC withdrawal and split horizon; an eBPF dataplane over the kernel bridge. See [docs/l2vpn.md](docs/l2vpn.md). |
 | EVPN / VXLAN | Type 2/3 routes (VLAN-based service, ingress replication). Type 5 IP prefix routes with symmetric IRB (L3VNI per VRF). |
 | VRFs | Linux VRF devices, a separate RIB and BGP instance per VRF, and import/export by route target into VPNv4/VPNv6 (MPLS) and/or EVPN type 5. Import and export route-maps. |
+| Tracking | [IP SLA probes](docs/policy-routing.md) (ICMP echo, TCP connect, HTTP GET; IPv4 and IPv6, per VRF) and `track` objects over probes, interfaces, routes and boolean lists, with hold-down delays. |
 | RIB / FIB | One RIB per VRF, selecting by administrative distance. Routes go into the kernel over netlink with `proto bgp/ospf/isis/static`. |
 | WireGuard mesh | VRFs carried between sites in per-VRF WireGuard tunnels, with signed BGP discovery through anchor route servers, root-signed (or, less securely, shared-secret) certificates, a site cache, automatic direct eBGP sessions between sites, coordinated key rotation, and a `/metrics` endpoint. |
 | WireGuard | [`interface wgN`](docs/wireguard.md) with hand-configured peers, preshared keys and a key store, and `show wireguard`. |

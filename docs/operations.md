@@ -338,6 +338,38 @@ with PPP and VRF support.
 docker run --rm --network none --privileged -v "$PWD/lab:/checks:ro" --entrypoint sh vrf-access-test /checks/vrf-access.sh
 ```
 
+## QA scenarios
+
+`lab/scenarios/` checks whole-router behaviour with real packets, as an operator would
+see it, independently of the feature labs. Each scenario runs in privileged containers
+of the `bgplab-qa` image (the lab image plus kea, dnsmasq, socat, dig, rdisc6, tcpdump and
+jq); the endpoints are network namespaces inside the container, so a run needs no Docker
+networks. Build the lab image, then run one scenario or all, in your
+[private Docker daemon](../AGENTS.md#give-each-worktree-its-own-test-environment):
+
+```sh
+docker compose build gorouter
+bash lab/scenarios/run.sh home        # or recovery, lifecycle, all
+```
+
+| Scenario | Script | What it checks | Time |
+|---|---|---|---|
+| A, home router | `home.sh` | DHCPv4 and DHCPv6-PD on the WAN (kea), SLAAC from the ISP's RAs, PD subnets and RAs on two LANs and a guest LAN, DHCP pools, DNS forwarder (also on the RA's RDNSS address, and closed on the WAN), masquerade, a port forward, firewall with `input-policy drop`, guest isolation. Positive and negative checks, IPv4 and IPv6. | ~2 min |
+| D, configuration recovery | `recovery.sh` | A disruptive CLI change applies at once, is lost on a reboot (the container recreated with its configuration volume) until `write memory`, then persists; `POST /api/config`; invalid changes leave the running configuration alone; commit-confirm and startup recovery. | ~2 min |
+| E, mixed lifecycle | `lifecycle.sh` | Ten steps that add, change and remove DHCP, DNS, firewall rules, static routes, a VLAN and VRFs. After each: no BGP session reset to an unrelated peer, no daemon restart, no ERROR logged. At the end the kernel state (links, addresses, all route tables, rules, nftables, sysctls, listening sockets) and the goroutine count are diffed against a fresh boot of the final configuration. | ~3 min |
+
+Every check prints `PASS`, `FAIL` or `SKIP`, then a summary listing the failed checks; the
+exit status is non-zero on any `FAIL`. `SKIP` names a feature the router does not have
+yet (for example `commit confirmed` or hairpin NAT): the check is written against the
+expected behaviour, so it becomes a `PASS` or a `FAIL` once the feature exists. A failing
+scenario prints the router log, `show wan`, the ruleset and the servers' logs.
+
+| Symptom | Cause |
+|---|---|
+| `cannot build bgplab-qa` | The lab image `bgplab-gorouter` is missing: `docker compose build gorouter`. |
+| WAN checks fail, router log `no lease ... i/o timeout` | The ISP's DHCP server did not answer, or reverse-path filtering dropped its OFFER (the scenario sets `rp_filter=0`, as the VM image does). |
+| Scenario E's diff names a route table by number (`table 1001`) | No VRF device owns that table any more: a stale table. |
+
 ## GRE tunnels
 
 Linux needs GRE support, iproute2 and network administration privileges.
@@ -513,6 +545,8 @@ label, 4 for the control word and 14 for the inner Ethernet header.
 
 | Symptom | Where to look |
 |---|---|
+| A track object stays down; `show track N` names an `ip sla` operation whose return code is `Unknown` | The operation is not scheduled: add `ip sla schedule N life forever start-time now` (the IOS default is `start-time pending`). See [policy-routing.md](policy-routing.md#troubleshooting). |
+| `show ip sla statistics` reports `Error` | The probe's socket could not be opened: its `vrf`, `source-interface` or `source-ip` does not exist on the router. The log line `ip sla return code changed` gives the reason. |
 | A route is in our BGP table but a neighbor never receives it; the log says `route not advertised: its path attributes do not fit in a BGP message` | Its attributes are longer than a 4096-byte UPDATE allows: usually a very long AS path (prepending gone wrong) or thousands of communities added by policy. `show bgp neighbors` counts such routes. Strip communities in the outbound route-map or fix the prepend. |
 | An iBGP session fails with `Bad BGP Identifier` | Both routers have the same router ID, which RFC 6286 allows only between different ASes. Give each its own `router-id`. |
 | The web UI answers `the web UI needs a password` | The configuration has `ip http server` but no `username NAME secret PASSWORD` (allowed on loopback in older versions). Add the user. |

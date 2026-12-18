@@ -62,14 +62,17 @@ func aceGrammar(v6 bool, set func(*iosB, []string) error) []*cliNode {
 			}
 			return n
 		}
+		og := kw("object-group", what+" network object group", end(param("WORD", "Object group name")))
 		if v6 {
 			return []*cliNode{
+				og,
 				end(kw("any", "Any "+what+" host")),
 				kw("host", "A single "+what+" host", end(param("X:X::X", what+" address"))),
 				end(param("X:X::X/M", what+" prefix")),
 			}
 		}
 		return []*cliNode{
+			og,
 			end(kw("any", "Any "+what+" host")),
 			kw("host", "A single "+what+" host", end(param("A.B.C.D", what+" address"))),
 			param("A.B.C.D", what+" address", end(param("A.B.C.D", what+" wildcard bits"))),
@@ -110,6 +113,7 @@ func aceGrammar(v6 bool, set func(*iosB, []string) error) []*cliNode {
 		}
 		out = append(out, kw(p, strings.ToUpper(p)+" protocol", plain([]*cliNode{logN})...))
 	}
+	out = append(out, kw("object-group", "Service object group", param("WORD", "Object group name", plain([]*cliNode{logN})...)))
 	return append(out, param("<0-255>", "An IP protocol number", plain([]*cliNode{logN})...))
 }
 
@@ -117,12 +121,18 @@ func aceGrammar(v6 bool, set func(*iosB, []string) error) []*cliNode {
 func parseACE(t []string, at int, v6 bool) (ACE, error) {
 	e := ACE{Action: t[at]}
 	i := at + 1
-	if p := t[i]; p != "ip" && p != "ipv6" {
+	if t[i] == "object-group" {
+		e.ServiceGroup = t[i+1]
+		i++
+	} else if p := t[i]; p != "ip" && p != "ipv6" {
 		e.Protocol = p
 	}
 	i++
 	addr := func() (string, error) {
 		switch {
+		case t[i] == "object-group":
+			i += 2
+			return "og:" + t[i-1], nil
 		case t[i] == "any":
 			i++
 			return "any", nil
@@ -153,12 +163,18 @@ func parseACE(t []string, at int, v6 bool) (ACE, error) {
 	if e.Source, err = addr(); err != nil {
 		return e, err
 	}
+	if g, ok := strings.CutPrefix(e.Source, "og:"); ok {
+		e.Source, e.SourceGroup = "", g
+	}
 	l4 := e.Protocol == "tcp" || e.Protocol == "udp"
 	if l4 {
 		e.SourcePort = port()
 	}
 	if e.Destination, err = addr(); err != nil {
 		return e, err
+	}
+	if g, ok := strings.CutPrefix(e.Destination, "og:"); ok {
+		e.Destination, e.DestGroup = "", g
 	}
 	if l4 {
 		e.DestPort = port()
