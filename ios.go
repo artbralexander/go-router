@@ -2871,7 +2871,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 			}
 		}
 		renderIGPOptions(w, &o.IGPOptions) // protocols area (ios_protocols.go)
-		renderOSPFMaxMetric(w, o.MaxMetric)
+		renderOSPFv2(w, o)
 		for _, r := range o.Redistribute {
 			w(1, "%s", igpRedistLine(r, o.RedistOptions[r]))
 		}

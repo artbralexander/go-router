@@ -36,6 +36,12 @@ func ospfCircuit(c OSPFIfaceConf) string {
 func (o *OSPF) reconfigure(cfg *OSPFConfig) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
+	o.qol.user = cfg
+	o.reconfigureLocked(expandNetworks(cfg, o.qol.scan()))
+}
+
+// reconfigureLocked applies cfg with its network statements expanded. Caller holds o.mu.
+func (o *OSPF) reconfigureLocked(cfg *OSPFConfig) {
 	o.cfg = cfg
 	want := map[string]OSPFIfaceConf{}
 	for _, ic := range cfg.Interfaces {

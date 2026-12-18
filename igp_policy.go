@@ -130,6 +130,9 @@ func validateIGPOptions(c *Config) error {
 		if err := c.OSPF.IGPOptions.validate("ospf", c); err != nil {
 			return err
 		}
+		if err := validateOSPFNetworks(c.OSPF); err != nil {
+			return err
+		}
 		if m := c.OSPF.MaxMetric; m != nil && (m.OnStartup != 0 && (m.OnStartup < 5 || m.OnStartup > 86400) || !m.Administrative && m.OnStartup == 0) {
 			return fmt.Errorf("ospf: max-metric router-lsa on-startup must be 5-86400 seconds")
 		}
@@ -248,6 +251,8 @@ var routeSourceProtocols = []string{"bgp", "connected", "static", "ospf", "ospf6
 // ospfQoL is the OSPFv2 state of this file. It is guarded by OSPF.mu.
 type ospfQoL struct {
 	pol       *routePolicy
+	user      *OSPFConfig     // the configuration before network statements are expanded
+	scan      func() []ifAddr // the interface addresses network statements match
 	started   time.Time
 	defOrig   bool // the default route of default-information originate is in redist
 	maxMetric bool // max-metric router-lsa is in effect

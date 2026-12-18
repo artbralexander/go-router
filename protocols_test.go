@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"net/netip"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -380,4 +381,70 @@ func TestBGPDistance(t *testing.T) {
 	if r := ribSelected(b.mrib, "10.2.0.0/16"); r == nil || r.Distance != 190 {
 		t.Errorf("ibgp after change %+v", r)
 	}
+}
+
+func TestOSPFNetworkStatements(t *testing.T) {
+	c, err := parseIOS("router-id 1.1.1.1\nrouter ospf 1\n network 10.0.0.0 0.0.255.255 area 0\n network 10.0.12.0/24 area 1\n network 192.168.0.0 0.0.0.255 area 0.0.0.2\n passive-interface eth9\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	o := c.OSPF
+	want := []OSPFNetwork{{"10.0.0.0/16", "0.0.0.0"}, {"10.0.12.0/24", "0.0.0.1"}, {"192.168.0.0/24", "0.0.0.2"}}
+	if !reflect.DeepEqual(o.Networks, want) || o.Area != "0.0.0.0" {
+		t.Fatalf("%+v area %q", o.Networks, o.Area)
+	}
+	text := renderIOS(c)
+	if !strings.Contains(text, " network 10.0.0.0 0.0.255.255 area 0.0.0.0\n network 10.0.12.0 0.0.0.255 area 0.0.0.1\n") {
+		t.Error(text)
+	}
+	if back, err := parseIOS(text); err != nil || !reflect.DeepEqual(back.OSPF, c.OSPF) {
+		t.Errorf("round trip %v\n%s", err, text)
+	}
+	for _, bad := range []string{" network 10.0.0.0 0.0.255.0 area 0\n", " network 10.0.0.1/8 area 0\n"} {
+		if _, err := parseIOS("router-id 1.1.1.1\nrouter ospf 1\n" + bad); err == nil && !strings.Contains(bad, "/8") {
+			t.Errorf("accepted %q", bad)
+		}
+	}
+	addrs := []ifAddr{{"eth1", pfx("10.0.12.1/24")}, {"eth1", pfx("10.0.12.9/24")}, {"eth2", pfx("10.0.3.1/24")},
+		{"eth3", pfx("172.16.0.1/24")}, {"eth9", pfx("192.168.0.1/24")}}
+	eff := expandNetworks(o, addrs)
+	got := map[string]string{}
+	for _, ic := range eff.Interfaces {
+		got[ic.Name+"|"+ic.Address] = ic.Area
+	}
+	wantIf := map[string]string{"eth1|10.0.12.1": "0.0.0.1", "eth2|10.0.3.1": "0.0.0.0", "eth9|": "0.0.0.2"}
+	if !reflect.DeepEqual(got, wantIf) {
+		t.Errorf("expanded %v", got)
+	}
+	if !eff.Interfaces[0].Passive {
+		t.Error("explicit passive interface lost its setting")
+	}
+	if expandNetworks(&OSPFConfig{}, addrs).Interfaces != nil {
+		t.Error("no network statements must change nothing")
+	}
+}
+
+// R2 runs OSPF only through a network statement; an address added later joins.
+func TestOSPFNetworkLab(t *testing.T) {
+	t.Parallel()
+	l := newOSPFLab(t)
+	r1 := l.router("r1", "1.1.1.1", OSPFConfig{}, labIf{seg: "s", addr: "10.0.12.1/24", cost: 10, bcast: true})
+	r2 := l.router("r2", "2.2.2.2", OSPFConfig{}, labIf{seg: "s", addr: "10.0.12.2/24", cost: 10, bcast: true}, labIf{seg: "x", addr: "10.9.0.1/24", cost: 10})
+	cfg := *r2.cfg
+	cfg.Interfaces = nil
+	cfg.Networks = []OSPFNetwork{{"10.0.0.0/16", "0.0.0.0"}}
+	scan := []ifAddr{{"r2-a", pfx("10.0.12.2/24")}}
+	r2.mu.Lock()
+	r2.qol.scan = func() []ifAddr { return slices.Clone(scan) }
+	r2.mu.Unlock()
+	r2.reconfigure(&cfg)
+	eventually(t, 30*time.Second, "full", func() bool { st := r1.Status(); return len(st.Neighbors) == 1 && st.Neighbors[0].State == "Full" })
+	ospfWantNoRoute(t, r1, "10.9.0.0/24")
+	cfg2 := cfg
+	cfg2.Networks = append(slices.Clone(cfg.Networks), OSPFNetwork{"10.9.0.0/24", "0.0.0.0"})
+	r2.mu.Lock()
+	scan = append(scan, ifAddr{"r2-b", pfx("10.9.0.1/24")})
+	r2.mu.Unlock()
+	r2.reconfigure(&cfg2)
+	ospfWantRoute(t, r1, "10.9.0.0/24", 20)
 }

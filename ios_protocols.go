@@ -16,6 +16,7 @@ package main
 import (
 	"fmt"
 	"io"
+	"net/netip"
 	"slices"
 	"strconv"
 	"strings"
@@ -119,8 +120,13 @@ func renderIGPOptions(w func(depth int, f string, a ...any), o *IGPOptions) {
 	}
 }
 
-func renderOSPFMaxMetric(w func(depth int, f string, a ...any), m *OSPFMaxMetric) {
-	switch {
+// renderOSPFv2 renders the OSPFv2-only lines of this area.
+func renderOSPFv2(w func(depth int, f string, a ...any), o *OSPFConfig) {
+	for _, n := range o.Networks {
+		p := netip.MustParsePrefix(n.Prefix)
+		w(1, "network %s %s area %s", p.Addr(), wildcardOf(p), n.Area)
+	}
+	switch m := o.MaxMetric; {
 	case m == nil:
 	case m.OnStartup > 0:
 		w(1, "max-metric router-lsa on-startup %d", m.OnStartup)
@@ -196,6 +202,42 @@ func addProtocolGrammar(g map[string]*cliNode) {
 		func(b *iosB, p string) { b.ospf().Redistribute = appendUnique(b.ospf().Redistribute, p) })
 	igp(modeOSPF6, func(b *iosB) *IGPOptions { return &b.ospf6().IGPOptions },
 		func(b *iosB, p string) { b.ospf6().Redistribute = appendUnique(b.ospf6().Redistribute, p) })
+
+	netw := func(b *iosB, t []string) error {
+		wild := ""
+		if !strings.Contains(t[1], "/") {
+			wild = t[2]
+		}
+		p, err := parseOSPFNetwork(t[1], wild)
+		if err != nil {
+			return err
+		}
+		area := t[len(t)-1]
+		if v, err := strconv.ParseUint(area, 10, 32); err == nil {
+			area = u32ToAddr(uint32(v)).String()
+		}
+		o := b.ospf()
+		if o.Area == "" {
+			o.Area = area
+		}
+		for i := range o.Networks {
+			if o.Networks[i].Prefix == p.String() {
+				o.Networks[i].Area = area
+				return nil
+			}
+		}
+		o.Networks = append(o.Networks, OSPFNetwork{Prefix: p.String(), Area: area})
+		return nil
+	}
+	areaNodes := func() *cliNode {
+		return kw("area", "Set the OSPF area ID",
+			param("A.B.C.D", "OSPF area ID in IP address format").set(netw).many(),
+			param("<0-4294967295>", "OSPF area ID as a decimal value").set(netw).many())
+	}
+	g[modeOSPF].children = append(g[modeOSPF].children,
+		kw("network", "Enable routing on an IP network",
+			param("A.B.C.D", "Network number", param("A.B.C.D", "OSPF wild card bits", areaNodes())),
+			param("A.B.C.D/M", "OSPF network prefix", areaNodes())))
 
 	g[modeBGP].children = append(g[modeBGP].children, bgpDistanceGrammar())
 	g[modeBGPAF].children = append(g[modeBGPAF].children, bgpDistanceGrammar())

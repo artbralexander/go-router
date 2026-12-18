@@ -159,6 +159,8 @@ func newOSPF(cfg *OSPFConfig, rid netip.Addr, mrib *MainRIB) (*OSPF, error) {
 		openSock: openOSPFSocket,
 		resolve:  resolveIface,
 	}
+	o.qol.user, o.qol.scan = cfg, scanIPv4 // protocols area: network statements (ospf_network.go)
+	o.cfg = expandNetworks(cfg, o.qol.scan())
 	if err := o.initAreas(); err != nil {
 		return nil, err
 	}
@@ -231,6 +233,7 @@ func (o *OSPF) watchIfaces() {
 		return
 	}
 	o.lastWatch = time.Now()
+	o.syncNetworks() // protocols area (ospf_network.go)
 	for _, i := range slices.Clone(o.ifaces) {
 		if i.virt != nil {
 			continue
