@@ -147,7 +147,7 @@ firewall
  rule forward accept in guest out wan0 comment guest internet
 EOF
 # the router's first DHCPDISCOVER, to check its source address
-timeout 60 tcpdump -ni wan0 -c1 -w /tmp/discover.pcap 'udp dst port 67' >/dev/null 2>&1 &
+timeout 60 tcpdump --immediate-mode -ni wan0 -c1 -w /tmp/discover.pcap 'udp dst port 67' >/dev/null 2>&1 &
 sleep 1
 bgprouter -config /tmp/router.conf >/tmp/router.log 2>&1 &
 wait_router || { echo "router did not start"; cat /tmp/router.log; exit 1; }
@@ -163,7 +163,7 @@ trap '[ "$fail" = 0 ] || dump' EXIT
 
 section "WAN: DHCPv4, SLAAC and prefix delegation"
 wait_for 40 "WAN DHCPv4 lease bound" sh -c 'bgprouter cli -c "show wan" | grep -q 203.0.113.1[0-5][0-9]'
-check "DHCPDISCOVER leaves from 0.0.0.0 (RFC 2131 4.1), not from a LAN address" sh -c "tcpdump -nr /tmp/discover.pcap 2>/dev/null | grep -q ' 0.0.0.0.68 >'"
+wait_for 5 "DHCPDISCOVER leaves from 0.0.0.0 (RFC 2131 4.1), not from a LAN address" sh -c "tcpdump -nr /tmp/discover.pcap 2>/dev/null | grep -q ' 0.0.0.0.68 >'"
 wan4=$(ip -4 -o addr show dev wan0 | awk '{print $4}' | cut -d/ -f1)
 check "WAN address in the ISP's range ($wan4)" sh -c "echo $wan4 | grep -q '^203\.0\.113\.1[0-5][0-9]$'"
 wait_for 20 "IPv4 default route via the ISP" sh -c 'ip route show default | grep -q "via 203.0.113.1 dev wan0"'
