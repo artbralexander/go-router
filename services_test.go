@@ -388,8 +388,8 @@ func TestFirewallCompile(t *testing.T) {
 		`iifname { "eth0" } counter drop comment "wan"`,
 		"tcp flags syn tcp option maxseg size set rt mtu",
 		`iifname { "eth0" } meta nfproto ipv4 ct status dnat counter accept`,
-		`iifname "eth0" fib daddr . iif type local tcp dport 8080 dnat to 10.50.0.10:80`,
-		`ip saddr 10.50.0.0/24 masquerade`,
+		`iifname "eth0" fib daddr . iif type local tcp dport 8080 counter dnat to 10.50.0.10:80 comment "static 1 in"`,
+		`ip saddr 10.50.0.0/24 counter masquerade comment "list 1 out"`,
 		`iifname { "lan1" } oifname "eth0" jump list_1`,
 	}
 	for _, w := range want {

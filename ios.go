@@ -3284,6 +3284,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 	}
 
 	// NAT and firewall
+	renderConntrack(c.Conntrack, w, sep)
 	if f := c.Firewall; f != nil {
 		renderExtACLs(f, w, sep)
 		renderNAT(f, w, sep)

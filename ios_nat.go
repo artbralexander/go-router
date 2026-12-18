@@ -108,18 +108,27 @@ func natGrammar() *cliNode {
 	portFwd := func(b *iosB, t []string) error {
 		// ip nat inside source static PROTO LOCAL LPORT (interface IF | GLOBAL) GPORT [extendable]
 		s := StaticNAT{Proto: t[5], To: netip.AddrPortFrom(netip.MustParseAddr(t[6]), uint16(atoi(t[7]))).String()}
+		rest := t[10:]
 		if t[8] == "interface" {
 			s.In, s.DPort = t[9], atoi(t[10])
+			rest = t[11:]
 		} else {
 			s.Glob, s.DPort = t[8], atoi(t[9])
+		}
+		if i := slices.Index(rest, "range"); i >= 0 {
+			s.PortEnd = atoi(rest[i+1])
 		}
 		b.fw().PortForwards = append(b.fw().PortForwards, s)
 		return nil
 	}
 	static := func(proto string) *cliNode {
 		gport := func() *cliNode {
+			rng := func() *cliNode {
+				return kw("range", "Forward a range of ports, keeping them (the inside port must equal the outside one)",
+					param("<1-65535>", "Last port of the range").set(portFwd).many())
+			}
 			return param("<1-65535>", "Global (outside) port",
-				kw("extendable", "Accepted for IOS compatibility").set(portFwd).many()).set(portFwd).many()
+				kw("extendable", "Accepted for IOS compatibility", rng()).set(portFwd).many(), rng()).set(portFwd).many()
 		}
 		return kw(proto, strings.ToUpper(proto)+" port translation",
 			param("A.B.C.D", "Inside local address",
@@ -132,6 +141,11 @@ func natGrammar() *cliNode {
 		return kw("overload", "Share the address between many inside hosts by port").set(list).many().key(6)
 	}
 	return kw("nat", "NAT configuration commands",
+		kw("hairpin", "Let inside hosts reach static translations by their outside address").set(func(b *iosB, _ []string) error {
+			b.fw().NATHairpin = true
+			return nil
+		}),
+		natTranslationGrammar(),
 		kw("pool", "Define a pool of addresses",
 			param("WORD", "Pool name",
 				param("A.B.C.D", "Start IP address",
@@ -239,7 +253,14 @@ func renderNAT(f *FirewallConfig, w func(int, string, ...any), sep func()) {
 		if s.In != "" {
 			outside = "interface " + s.In
 		}
-		w(0, "ip nat inside source static %s %s %d %s %d", s.Proto, to.Addr(), to.Port(), outside, s.DPort)
+		rng := ""
+		if s.PortEnd != 0 {
+			rng = fmt.Sprintf(" range %d", s.PortEnd)
+		}
+		w(0, "ip nat inside source static %s %s %d %s %d%s", s.Proto, to.Addr(), to.Port(), outside, s.DPort, rng)
+	}
+	if f.NATHairpin {
+		w(0, "ip nat hairpin")
 	}
 	for _, p := range f.NAT66 {
 		w(0, "nat66 prefix inside %s outside %s", p.Inside, p.Outside)

@@ -71,18 +71,18 @@ func TestNATIsOffByDefault(t *testing.T) {
 func TestNATStatements(t *testing.T) {
 	c, s := natRuleset(t, natInterfaces+natStatements)
 	for _, want := range []string{
-		"chain list_1 {\n      ip saddr 10.0.0.9/32 return\n      ip saddr 10.0.0.0/24 masquerade\n    }",
-		"chain list_2 {\n      snat to 203.0.113.10-203.0.113.12\n    }",
+		"chain list_1 {\n      ip saddr 10.0.0.9 counter return comment \"list 1 exempt\"\n      ip saddr 10.0.0.0/24 counter masquerade comment \"list 1 out\"\n    }",
+		"chain list_2 {\n      counter snat to 203.0.113.10-203.0.113.12 comment \"list 2 out\"\n    }",
 		`iifname { "lan0" } oifname "eth0" jump list_1`,
 		`iifname { "lan0" } oifname { "eth0" } jump list_2`,
-		`iifname { "eth0" } ip daddr 203.0.113.20 dnat to 10.0.0.20`,
-		`iifname { "lan0" } oifname { "eth0" } ip saddr 10.0.0.20 snat to 203.0.113.20`,
-		`iifname { "eth0" } ip daddr 203.0.113.21 tcp dport 8080 dnat to 10.0.0.5:80`,
-		`ip saddr 10.0.0.5 tcp sport 80 snat to 203.0.113.21:8080`,
-		`iifname "eth0" fib daddr . iif type local udp dport 5353 dnat to 10.0.0.6:53`,
-		`ip saddr 10.0.0.6 udp sport 53 masquerade to :5353`,
-		`iifname { "eth0" } ip6 daddr 2001:db8:66::/64 dnat ip6 prefix to fd00:10::/64`,
-		`iifname { "lan0" } oifname { "eth0" } ip6 saddr fd00:10::/64 snat ip6 prefix to 2001:db8:66::/64`,
+		`iifname { "eth0" } ip daddr 203.0.113.20 counter dnat to 10.0.0.20 comment "static 1 in"`,
+		`iifname { "lan0" } oifname { "eth0" } ip saddr 10.0.0.20 counter snat to 203.0.113.20 comment "static 1 out"`,
+		`iifname { "eth0" } ip daddr 203.0.113.21 tcp dport 8080 counter dnat to 10.0.0.5:80 comment "static 2 in"`,
+		`ip saddr 10.0.0.5 tcp sport 80 counter snat to 203.0.113.21:8080 comment "static 2 out"`,
+		`iifname "eth0" fib daddr . iif type local udp dport 5353 counter dnat to 10.0.0.6:53 comment "static 3 in"`,
+		`ip saddr 10.0.0.6 udp sport 53 counter masquerade to :5353 comment "static 3 out"`,
+		`iifname { "eth0" } ip6 daddr 2001:db8:66::/64 counter dnat ip6 prefix to fd00:10::/64 comment "nat66 1 in"`,
+		`iifname { "lan0" } oifname { "eth0" } ip6 saddr fd00:10::/64 counter snat ip6 prefix to 2001:db8:66::/64 comment "nat66 1 out"`,
 		// inbound NAT66 is not a way past the zone: only IPv4 translations are
 		`meta nfproto ipv4 ct status dnat counter accept`,
 	} {
