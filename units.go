@@ -976,11 +976,8 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 		},
 		start: func(c *Config) error {
 			w := r.newRouterWAN(c)
-			w.onDNS = func(servers []netip.Addr) {
-				if d := r.dnsServer(); d != nil {
-					d.SetUpstreams(servers)
-				}
-			}
+			w.onDNS = func([]netip.Addr) { r.refreshUpstreams() } // with the other WAN clients' (ha.go)
+			w.noDefault.Store(mwanDHCP(c, c.WAN.Interface))       // multi-WAN installs the default route (ha.go)
 			w.onPD = r.delegated
 			w.release = func() bool { return r.ctx.Err() == nil } // DHCP area: release when removed, not at shutdown
 			r.wan = w
@@ -995,6 +992,8 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 			r.launch("wan", "wan", w.Run)
 			return nil
 		}})
+
+	r.haUnits(old, target, add) // multi-WAN and HA: further WAN clients, multi-wan, vrrp (ha.go)
 
 	web := &unit{name: "web", class: classResource,
 		spec:  func(c *Config) any { return c.Web },

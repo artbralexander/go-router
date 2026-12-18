@@ -430,7 +430,8 @@ func cliTree() *cliNode {
 			nat64ShowNode(),
 			nat66ShowNode(),
 			conntrackShowNode(),
-			kw("wan", "Internet uplink status").do(func(c *cliCtx, _ []string) error { return c.showKV("/api/wan") }),
+			kw("wan", "Internet uplink status", wanShowNodes()...).do(func(c *cliCtx, _ []string) error { return c.showKV("/api/wan") }),
+			vrrpShowNode(), // HA (cli_ha.go)
 			dnsShowNode(),
 			hostsShowNode(),
 			dhcpShowNode(),

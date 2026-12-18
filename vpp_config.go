@@ -318,6 +318,13 @@ func vppBaseModes(c *Config) map[string]string {
 	if w := c.WAN; w != nil {
 		set(w.Interface, "WAN")
 	}
+	// multi-WAN and HA: further DHCP uplinks; VRRP sends and receives on the kernel port (vrrp_linux.go)
+	for _, w := range c.WANExtra {
+		set(w.Interface, "WAN")
+	}
+	for _, g := range c.VRRP {
+		set(g.Interface, "VRRP")
+	}
 	// VPP's pppoe plugin is an access concentrator for a control plane in
 	// VPP: it cannot send a client's broadcast discovery, nor pass the
 	// server's own IP packets to subscribers (docs/vpp.md#pppoe)

@@ -347,6 +347,8 @@ type CTFilter struct {
 	// VRF selects the static translations of a VRF ("default": of none) in
 	// "show ip nat translations"; its connections are selected by Zone.
 	VRF string
+	// Mark selects the connections whose mark has these bits under MarkMask (multi-WAN; not a query parameter).
+	Mark, MarkMask uint32
 }
 
 // anyFilter selects everything.
@@ -392,6 +394,9 @@ func (e *CTEntry) zoneID() uint16 {
 func (f *CTFilter) Match(e *CTEntry) bool {
 	if f.Family != "" && f.Family != e.Family || f.Proto != 0 && f.Proto != e.ProtoNum ||
 		f.Zone >= 0 && uint16(f.Zone) != e.zoneID() {
+		return false
+	}
+	if f.MarkMask != 0 && e.Mark&f.MarkMask != f.Mark {
 		return false
 	}
 	o, r := e.Original, e.Reply
