@@ -82,8 +82,8 @@ type mibIface struct {
 // snmpCounters are the agent's own counters (SNMPv2-MIB snmp group, USM stats).
 type snmpCounters struct {
 	InPkts, OutPkts, BadVersions, BadCommunityNames, BadCommunityUses, ParseErrs, SilentDrops uint64
-	OutTraps                                                                                 uint64
-	USM                                                                                      [7]uint64 // by usm* constant
+	OutTraps                                                                                  uint64
+	USM                                                                                       [7]uint64 // by usm* constant
 }
 
 // snmpIfType guesses IANAifType from the device.
