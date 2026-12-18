@@ -1113,9 +1113,13 @@ func parsePBRRules(s string, v6 bool) ([]pbrRule, error) {
 		prio, _ := num(m["priority"])
 		table, _ := num(m["table"])
 		r := pbrRule{V6: v6, Prio: int(prio), Mark: uint32(mark) >> pbrMarkShift, Table: uint32(table)}
-		if sp, ok := m["suppress_prefixlength"]; ok {
-			if n, ok := num(sp); ok && n == 0 {
-				r.Suppress = true
+		// "ip -j rule" prints the key as suppress_prefixlen (the command takes
+		// suppress_prefixlength); accept both
+		for _, k := range []string{"suppress_prefixlen", "suppress_prefixlength"} {
+			if sp, ok := m[k]; ok {
+				if n, ok := num(sp); ok && n == 0 {
+					r.Suppress = true
+				}
 			}
 		}
 		out = append(out, r)

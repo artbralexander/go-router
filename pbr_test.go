@@ -387,7 +387,7 @@ func TestPBRManager(t *testing.T) {
 func TestPBRKernelParsers(t *testing.T) {
 	rules, err := parsePBRRules(`[{"priority":0,"src":"all","table":"local"},`+
 		`{"priority":500,"src":"all","fwmark":"0x10000","fwmask":"0xff0000","table":"1000001"},`+
-		`{"priority":504,"src":"all","fwmark":"0x30000","fwmask":"0xff0000","table":"main","suppress_prefixlength":0},`+
+		`{"priority":504,"src":"all","fwmark":"0x30000","fwmask":"0xff0000","table":"main","suppress_prefixlen":0},`+
 		`{"priority":600,"src":"all","fwmark":"0x1","table":"7"}]`, true)
 	if err != nil {
 		t.Fatal(err)
