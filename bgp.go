@@ -245,15 +245,27 @@ func (b *BGP) Run(ctx context.Context) error {
 	b.pmu.Unlock()
 	go b.redistLoop(ctx)
 	go b.nextHopLoop(ctx)
+	var backoff time.Duration
 	for {
 		conn, err := ln.Accept()
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil
 			}
-			b.log.Warn("accept", "err", err)
+			// out of descriptors or memory: retry, but slower each time, as net/http does,
+			// instead of spinning on the error and filling the log
+			backoff = min(max(2*backoff, 5*time.Millisecond), time.Second)
+			if backoff == time.Second || backoff == 5*time.Millisecond {
+				b.log.Warn("accept", "err", err, "retry_in", backoff)
+			}
+			select {
+			case <-ctx.Done():
+				return nil
+			case <-time.After(backoff):
+			}
 			continue
 		}
+		backoff = 0
 		ra := conn.RemoteAddr().(*net.TCPAddr).AddrPort().Addr().Unmap()
 		p := b.peerAt(ra)
 		if p == nil {
@@ -423,6 +435,7 @@ type Peer struct {
 	msgOut     atomic.Uint64
 	malformed  atomic.Uint64      // UPDATEs whose routes were treated as withdrawn (RFC 7606)
 	discarded  atomic.Uint64      // malformed attributes dropped from UPDATEs that were kept
+	oversize   atomic.Uint64      // routes not sent: their attributes do not fit in a message
 	cancel     context.CancelFunc // automatic mesh peers: stops run
 	learnedAS  atomic.Uint32      // the AS of a "remote-as external" neighbor, from its OPEN
 }
@@ -799,8 +812,12 @@ func (p *Peer) resolveCollision(s *session) error {
 		case "Established":
 			return errCollision
 		case "OpenConfirm":
-			// keep the connection opened by the side with the higher BGP identifier
+			// keep the connection opened by the side with the higher BGP identifier, or
+			// with equal identifiers the higher AS number (RFC 6286 section 2.3)
 			keepOutbound := p.bgp.routerID.Compare(s.remoteID) > 0
+			if p.bgp.routerID == s.remoteID {
+				keepOutbound = p.bgp.openAS(p.confed, p.ibgp) > p.remoteAS()
+			}
 			if s.outbound != keepOutbound {
 				return errCollision
 			}
@@ -813,6 +830,10 @@ func (p *Peer) resolveCollision(s *session) error {
 }
 
 // ---------------------------------------------------------------- session
+
+// bgpMaxQueue bounds the updates waiting for one neighbor. A full Internet table is
+// some tens of megabytes on the wire, so only a neighbor that stopped reading reaches it.
+var bgpMaxQueue = 256 << 20
 
 type session struct {
 	bmp       *bmpPeer
@@ -844,6 +865,8 @@ type session struct {
 	writeMu   sync.Mutex
 	qmu       sync.Mutex
 	queue     [][]byte
+	qbytes    int  // bytes in queue; guarded by qmu
+	qfull     bool // the queue overflowed and the session is being reset; guarded by qmu
 	qsig      chan struct{}
 	done      chan struct{}
 	closeOnce sync.Once
@@ -853,6 +876,7 @@ type session struct {
 	// malformedLog is when a malformed UPDATE of this session was last logged: a peer
 	// that keeps sending one must not fill the log. Guarded by BGP.mu.
 	malformedLog time.Time
+	oversizeLog  time.Time         // the same for routes too big to send; guarded by BGP.mu
 	adjOut       map[nlri]struct{} // guarded by BGP.mu
 	// ADD-PATH (RFC 7911): families where we receive / send path identifiers, and
 	// the identifiers advertised per prefix. Guarded by BGP.mu.
@@ -903,7 +927,23 @@ func (s *session) abort(n *notifyError) {
 
 func (s *session) enqueue(b []byte) {
 	s.qmu.Lock()
+	if s.qfull {
+		s.qmu.Unlock()
+		return
+	}
+	if s.qbytes+len(b) > bgpMaxQueue {
+		// The neighbor reads slower than we produce updates, for longer than any table
+		// takes to send: drop the session rather than the router's memory. The reset is
+		// asynchronous because callers hold the BGP lock and a write can block.
+		s.qfull, s.queue, s.qbytes = true, nil, 0
+		s.qmu.Unlock()
+		s.peer.bgp.log.Warn("output queue full: the neighbor does not read its updates, session reset",
+			"peer", s.peer.addr, "limit_bytes", bgpMaxQueue)
+		go s.abort(notif(6, 8)) // Cease, Out of Resources
+		return
+	}
 	s.queue = append(s.queue, b)
+	s.qbytes += len(b)
 	s.qmu.Unlock()
 	select {
 	case s.qsig <- struct{}{}:
@@ -1007,7 +1047,9 @@ func (s *session) run() error {
 	if o.HoldTime == 1 || o.HoldTime == 2 {
 		return s.fail(notif(2, 6))
 	}
-	if !o.RouterID.IsValid() || o.RouterID.IsUnspecified() || (o.RouterID == b.routerID && !s.peer.ibgp) {
+	// RFC 6286 section 2.2: an identifier equal to ours is an error only inside the AS
+	// (and the confederation); an external neighbor may have the same one.
+	if !o.RouterID.IsValid() || o.RouterID.IsUnspecified() || (o.RouterID == b.routerID && (s.peer.ibgp || s.peer.confed)) {
 		return s.fail(notif(2, 3))
 	}
 	s.remoteID = o.RouterID
@@ -1135,7 +1177,7 @@ func (s *session) writer() {
 		case <-s.qsig:
 			s.qmu.Lock()
 			q := s.queue
-			s.queue = nil
+			s.queue, s.qbytes = nil, 0
 			s.qmu.Unlock()
 			for _, m := range q {
 				if err := s.write(m); err != nil {

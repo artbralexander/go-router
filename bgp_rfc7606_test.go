@@ -346,6 +346,7 @@ func TestCLIShowNeighborMalformedUpdates(t *testing.T) {
 	_, c, out := newFakeRouter(t)
 	cliRun(t, c, out, "show bgp neighbors 10.91.4.3")
 	wantLines(t, out.String(), "Malformed updates: 3 treated as withdrawn, 1 attributes discarded")
+	wantLines(t, out.String(), "Routes not advertised (attributes too large for a message): 2")
 	out.Reset()
 	cliRun(t, c, out, "show bgp neighbors 10.91.1.3")
 	if strings.Contains(out.String(), "Malformed updates") {

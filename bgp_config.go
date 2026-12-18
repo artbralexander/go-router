@@ -93,6 +93,14 @@ func (c *Config) validateBGP() error {
 	if bg == nil {
 		return nil
 	}
+	// the OPEN message carries the hold time in 16 bits; 1 and 2 are not allowed (RFC 4271)
+	// (0 is the default, filled in by parseConfig)
+	if bg.HoldTime != 0 && (bg.HoldTime < 3 || bg.HoldTime > 65535) {
+		return fmt.Errorf("bgp hold_time must be 3 to 65535 seconds")
+	}
+	if bg.ConnectRetry < 0 || bg.ConnectRetry > 65535 {
+		return fmt.Errorf("bgp connect_retry must be 1 to 65535 seconds")
+	}
 	if bg.BMPCollector != "" {
 		ap, e := netip.ParseAddrPort(bg.BMPCollector)
 		if e != nil || ap.Port() == 0 || ap.Addr().IsUnspecified() || ap.Addr().IsMulticast() {
@@ -275,8 +283,11 @@ func checkNeighbor(w string, n NeighborConfig) error {
 	default:
 		return fmt.Errorf("%s: remove_private_as must be all or replace", w)
 	}
-	if n.HoldTime != 0 && n.HoldTime < 3 {
-		return fmt.Errorf("%s: hold time must be 0 or at least 3 seconds", w)
+	if n.HoldTime != 0 && (n.HoldTime < 3 || n.HoldTime > 65535) {
+		return fmt.Errorf("%s: hold time must be 0 or 3 to 65535 seconds", w)
+	}
+	if n.Keepalive < 0 || n.Keepalive > 65535 {
+		return fmt.Errorf("%s: keepalive must be 0 to 65535 seconds", w)
 	}
 	if n.HoldTime > 0 && n.Keepalive > n.HoldTime {
 		return fmt.Errorf("%s: keepalive must not exceed the hold time", w)
