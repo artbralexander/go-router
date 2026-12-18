@@ -46,6 +46,17 @@ type dnsListener struct {
 	ln     net.Listener
 }
 
+// device is what the sockets are bound to: the VRF of an interface in one, else
+// the interface itself, so that a listener on one LAN's address does not answer
+// queries arriving on another LAN (a guest network reaching the trusted LAN's
+// address). Loopback listeners are not bound.
+func (l *dnsListener) device() string {
+	if l.vrf != "" {
+		return l.vrf
+	}
+	return l.iface
+}
+
 func (l *dnsListener) key() string { return l.addr.String() + "%" + l.vrf }
 
 func (l *dnsListener) close() {
@@ -203,7 +214,7 @@ func (d *DNSServer) refresh(ctx context.Context) {
 		l := d.lstate[w.key()]
 		if l != nil && l.pc != nil && l.iface == w.iface {
 			// a VRF device that was created again leaves the socket on the old one
-			if w.vrf == "" || vrfIndex(w.vrf) == l.vrfIdx {
+			if w.device() == "" || vrfIndex(w.device()) == l.vrfIdx {
 				continue
 			}
 		}
@@ -242,9 +253,9 @@ func vrfIndex(name string) int {
 
 func (d *DNSServer) bind(ctx context.Context, l *dnsListener) error {
 	lc := net.ListenConfig{}
-	if l.vrf != "" {
-		lc.Control = bindToDevice(l.vrf)
-		l.vrfIdx = vrfIndex(l.vrf)
+	if dev := l.device(); dev != "" {
+		lc.Control = bindToDevice(dev)
+		l.vrfIdx = vrfIndex(dev)
 	}
 	pc, err := lc.ListenPacket(ctx, "udp", l.addr.String())
 	if err != nil {

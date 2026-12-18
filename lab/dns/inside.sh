@@ -24,6 +24,7 @@ nsx red ip addr add 192.168.20.10/24 dev eth0
 nsx red ip route add default via 192.168.20.1
 nsx lan1 ip addr add 192.168.10.10/24 dev eth0
 nsx lan1 ip route add default via 192.168.10.1
+nsx lan1 ip -6 addr add fd00:10::10/64 dev eth0 nodad
 nsx guest ip addr add 192.168.30.10/24 dev eth0
 nsx guest ip route add default via 192.168.30.1
 sysctl -qw net.ipv6.conf.lan1.accept_dad=0
@@ -32,19 +33,20 @@ big=$(printf 'x%.0s' $(seq 1 200))
 txt=()
 for i in $(seq 1 20); do txt+=(--txt-record=big.example.net,"$i-$big"); done
 nsx isp dnsmasq --conf-file=/dev/null --keep-in-foreground --log-facility=/tmp/public.log \
-  --listen-address=203.0.113.1 --listen-address=2001:db8:f::1 --bind-interfaces --no-resolv --no-hosts --log-queries \
+  --listen-address=203.0.113.1 --listen-address=2001:db8:f::1 --bind-interfaces --no-resolv --no-hosts --log-queries --local-ttl=300 \
   --host-record=www.example.net,198.51.100.10,2001:db8:ffff::10 --host-record=v4only.example.net,198.51.100.20 \
-  --host-record=wiki.corp.example,198.51.100.99 --host-record=evil.example.net,10.0.0.1 --host-record=evil.example.net,198.51.100.66 \
+  --local=/example.net/ --host-record=wiki.corp.example,198.51.100.99 --host-record=evil.example.net,10.0.0.1 --host-record=evil.example.net,198.51.100.66 \
   "${txt[@]}" &
 nsx isp dnsmasq --conf-file=/dev/null --keep-in-foreground --log-facility=/tmp/corp.log --pid-file=/tmp/corp.pid \
-  --listen-address=203.0.113.53 --bind-interfaces --no-resolv --no-hosts --log-queries \
+  --listen-address=203.0.113.53 --bind-interfaces --no-resolv --no-hosts --log-queries --local-ttl=300 \
   --host-record=wiki.corp.example,10.1.1.80 &
 nsx red dnsmasq --conf-file=/dev/null --keep-in-foreground --log-facility=/tmp/red.log --pid-file=/tmp/red.pid \
-  --listen-address=192.168.20.53 --bind-interfaces --no-resolv --no-hosts --log-queries \
-  --host-record=www.example.net,192.168.20.80 &
+  --listen-address=192.168.20.53 --bind-interfaces --no-resolv --no-hosts --log-queries --local-ttl=300 \
+  --host-record=www.example.net,198.51.100.80 &
 # dyndns2: log the request line, answer "good"
-nsx isp socat TCP-LISTEN:8080,bind=203.0.113.1,fork,reuseaddr \
-  SYSTEM:'read l; echo "$l" >>/tmp/ddns.log; printf "HTTP/1.0 200 OK\r\nContent-Type: text/plain\r\n\r\ngood 203.0.113.2\r\n"' &
+printf '#!/bin/sh\nread -r l\necho "$l" >>/tmp/ddns.log\nprintf "HTTP/1.0 200 OK\\r\\nContent-Type: text/plain\\r\\n\\r\\ngood 203.0.113.2\\r\\n"\n' >/tmp/ddns.sh
+chmod +x /tmp/ddns.sh
+nsx isp socat TCP-LISTEN:8080,bind=203.0.113.1,fork,reuseaddr EXEC:/tmp/ddns.sh &
 echo "10.9.9.9 filehost" >/tmp/hosts.lan
 
 cat >/tmp/router.conf <<'EOF'
@@ -89,6 +91,7 @@ ip dns listen interface lan1
 ip dns listen interface guest
 ip dns listen interface red0
 ip dns rebinding-protection
+ip dns rebinding-protection allow corp.example
 ip dns dns64 prefix 64:ff9b::/96
 ip dns hosts-file /tmp/hosts.lan
 ip domain name home
@@ -96,7 +99,7 @@ ip name-server 203.0.113.1
 ip name-server vrf red 192.168.20.53
 ip host nas 192.168.10.5 fd00:10::5
 ip host home. mx 10 mail.home
-ip host _sip._udp srv 10 60 5060 pbx
+ip host _sip._udp.home srv 10 60 5060 pbx
 ip host www cname nas
 ip host home. txt v=spf1 mx -all
 ip host *.dev 192.168.10.50
@@ -126,6 +129,7 @@ dump() {
   echo "---- router log"; tail -40 /tmp/router.log
   echo "---- show dns"; cli -c "show dns"
   echo "---- nft"; nft list ruleset | grep -n 'dport 53'
+  echo "---- dns64 debug"; ip netns exec lan1 dig @192.168.10.1 v4only.example.net AAAA; ip netns exec isp dig @203.0.113.1 v4only.example.net AAAA | grep -E 'status|IN'
   echo "---- upstream logs"; tail -15 /tmp/public.log /tmp/corp.log /tmp/red.log
 }
 trap '[ "$fail" = 0 ] || dump' EXIT
@@ -139,8 +143,8 @@ check "over TCP" sh -c "$(declare -f d ds); ds lan1 192.168.10.1 www.example.net
 check "a large answer is truncated over UDP without EDNS" sh -c "$(declare -f d); d lan1 192.168.10.1 big.example.net TXT +noedns +ignore | grep -q 'flags:.* tc'"
 check "and complete over TCP (fetched upstream over TCP)" sh -c "$(declare -f d ds); [ \$(ds lan1 192.168.10.1 big.example.net TXT +tcp | wc -l) = 20 ]"
 check "EDNS answer carries our 1232-byte buffer" sh -c "$(declare -f d); d lan1 192.168.10.1 www.example.net | grep -q 'udp: 1232'"
-check "IPv6 query to the RA's RDNSS address" sh -c "$(declare -f d ds); ds lan1 fd00:10::1 www.example.net | grep -qx 198.51.100.10"
-check "RA announces fd00:10::1 as RDNSS" sh -c "ip netns exec lan1 rdisc6 -1 -w 3000 eth0 | grep 'Recursive DNS' | grep -q fd00:10::1"
+wait_for 20 "IPv6 query to the RA's RDNSS address" sh -c "$(declare -f d ds); ds lan1 fd00:10::1 www.example.net | grep -qx 198.51.100.10"
+wait_for 30 "RA announces fd00:10::1 as RDNSS" sh -c "ip netns exec lan1 rdisc6 -1 -w 3000 eth0 | grep 'Recursive DNS' | grep -q fd00:10::1"
 n=$(grep -c 'query\[A\] www.example.net' /tmp/public.log)
 ds lan1 192.168.10.1 www.example.net >/dev/null
 check "cached: no new upstream query" sh -c "[ \$(grep -c 'query\[A\] www.example.net' /tmp/public.log) = $n ]"
@@ -165,7 +169,7 @@ wait_for 10 "DHCP client name laptop.home ($lease)" sh -c "$(declare -f d ds); d
 section "Views, VRF, DNS64, rebinding"
 check "split DNS: staff get the corp server's answer" sh -c "$(declare -f d ds); ds lan1 192.168.10.1 wiki.corp.example | grep -qx 10.1.1.80"
 check "guest (not staff) gets the public answer" sh -c "$(declare -f d ds); ds guest 192.168.30.1 wiki.corp.example | grep -qx 198.51.100.99"
-check "VRF red: its own upstream, through the VRF" sh -c "$(declare -f d ds); ds red 192.168.20.1 www.example.net | grep -qx 192.168.20.80"
+check "VRF red: its own upstream, through the VRF" sh -c "$(declare -f d ds); ds red 192.168.20.1 www.example.net | grep -qx 198.51.100.80"
 check "VRF red: ip host vrf red" sh -c "$(declare -f d ds); ds red 192.168.20.1 files.home | grep -qx 192.168.20.7"
 check "the VRF host is not visible in the default VRF" sh -c "$(declare -f d); d lan1 192.168.10.1 files.home | grep -q NXDOMAIN"
 check "DNS64 synthesizes AAAA for an IPv4-only name" sh -c "$(declare -f d ds); ds lan1 192.168.10.1 v4only.example.net AAAA | grep -qx 64:ff9b::c633:6414"

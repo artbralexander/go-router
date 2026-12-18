@@ -1579,7 +1579,7 @@ ip name-server 9.9.9.9 2620:fe::fe
 ip name-server vrf red 10.9.0.53
 ip host nas 192.168.1.5 fd00::5
 ip host home. mx 10 mail.home              ! trailing dot: fully qualified (domain apex)
-ip host _sip._udp srv 10 60 5060 pbx
+ip host _sip._udp.home srv 10 60 5060 pbx
 ip host www cname nas
 ip host home. txt v=spf1 mx -all
 ip host home. ns ns1.home

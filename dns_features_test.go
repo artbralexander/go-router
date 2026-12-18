@@ -667,6 +667,12 @@ ip dns server
 			t.Errorf("no listener %q in %q", want, got)
 		}
 	}
+	for _, l := range d.desiredListeners(d.plan.Load()) {
+		want := map[string]string{"eth1": "eth1", "eth2": "red", "": ""}[l.iface]
+		if l.device() != want {
+			t.Errorf("listener %v bound to %q, want %q", l.addr, l.device(), want)
+		}
+	}
 	for _, g := range got {
 		if strings.Contains(g, "eth0") || strings.Contains(g, "fe80") {
 			t.Errorf("listener %q", g)
@@ -684,8 +690,7 @@ ip dns server
 		t.Fatal(err)
 	}
 	rules := strings.Join(controlPlaneRules(c), "\n")
-	if !strings.Contains(rules, `iifname { "eth1" } fib daddr . iif type local meta l4proto { tcp, udp } th dport 53 counter accept comment "dns server"`) ||
-		!strings.Contains(rules, `iifname { "eth2", "red" } meta l4proto { tcp, udp } th dport 53 counter accept comment "dns server"`) {
+	if !strings.Contains(rules, `iifname { "eth2", "red", "eth1" } meta l4proto { tcp, udp } th dport 53 counter accept comment "dns server"`) {
 		t.Fatalf("firewall rules:\n%s", rules)
 	}
 }

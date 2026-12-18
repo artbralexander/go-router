@@ -58,9 +58,9 @@ the forwarder rescans every 5 s and binds or closes sockets. An interface in a V
 served with sockets bound to that VRF, so clients of a VRF are answered in it.
 
 **Firewall.** With `input-policy drop` (or a WAN zone), port 53 (UDP and TCP) is opened
-on the listening interfaces, and only for that interface's own addresses
-(`fib daddr . iif type local`), so a guest LAN cannot reach the forwarder through
-another LAN's address; interfaces in a VRF are separated by the VRF. Explicit listen
+on the listening interfaces. Each listener's sockets are bound to its interface
+(or to its VRF), so a guest LAN cannot reach the forwarder through another LAN's
+address: the query finds no socket. Explicit listen
 addresses are opened on non-WAN interfaces. A WAN interface is opened only if you name
 it in `ip dns listen interface`.
 
@@ -214,7 +214,9 @@ interface eth3
 - **Rebinding protection**: `ip dns rebinding-protection` removes private, loopback,
   link-local and ULA addresses from answers for public names (`rebinding_blocked`, a
   warning in the log). Names under the local domain, and domains allowed with
-  `ip dns rebinding-protection allow DOMAIN`, keep them.
+  `ip dns rebinding-protection allow DOMAIN`, keep them. This applies to every
+  upstream, including a view's corporate forwarder and a VRF's own servers: allow the
+  internal domains they serve, or their private answers are removed too.
 - **Query logging**: `ip dns logging` logs every query (client, view, name, type,
   rcode, where the answer came from, time). It is verbose; use it to debug.
 - **Malformed input**: messages that do not parse get FORMERR when the header can be
