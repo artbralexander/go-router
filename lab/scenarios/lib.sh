@@ -57,7 +57,12 @@ kstate() {
   # the kernel adds the l3mdev rule with the first VRF device and never removes it
   { $R ip rule; $R ip -6 rule; } | grep -v 'l3mdev-table' | sed -E "${map:-s/x/x/}" | sort
   echo "## nftables"
-  $R nft list ruleset | sed -E 's/packets [0-9]+ bytes [0-9]+/packets N bytes N/g; s/ expires [0-9a-z.]+//g'
+  # table by table in name order: the ruleset lists them in creation order
+  # (and the chains, sets and maps of a table in name order too, for the same reason)
+  $R nft list tables | sort | while read -r _ fam name; do $R nft list table "$fam" "$name"; done |
+    sed -E 's/packets [0-9]+ bytes [0-9]+/packets N bytes N/g; s/ expires [0-9a-z.]+//g' |
+    awk '/^table / {t++; key=""} /^\t[a-z]/ {key=$0} /^}/ {key="~"} {printf "%04d|%s|%06d|%s\n", t, key, NR, $0}' |
+    LC_ALL=C sort -t'|' -k1,1 -k2,2 -k3,3n | cut -d'|' -f4- | grep -v '^$'
   echo "## sysctls"
   $R sysctl -a 2>/dev/null | grep -E '^net\.ipv4\.ip_forward|^net\.ipv[46]\.conf\.[^.]+\.(forwarding|proxy_arp|accept_ra|disable_ipv6|rp_filter) ' | sort
   echo "## listening"

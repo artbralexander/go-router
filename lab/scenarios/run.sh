@@ -4,7 +4,7 @@
 # Docker daemon (AGENTS.md), after the lab image is built:
 #
 #   docker compose build gorouter
-#   bash lab/scenarios/run.sh [home|recovery|lifecycle|all]
+#   bash lab/scenarios/run.sh [home|home-zones|vrf|branch|recovery|lifecycle|equiv-home|equiv-vrf|equiv-branch|all]
 #
 # Each scenario prints PASS, FAIL or SKIP per check (SKIP names a feature the router
 # does not have yet) and a summary; the exit status is non-zero on any FAIL.
@@ -34,9 +34,11 @@ for s in "${@:-all}"; do
     vrf|b) inside qa-vrf vrf.sh || rc=1 ;;
     equiv-home) inside qa-eq1 equiv.sh home-zones.conf || rc=1 ;;
     equiv-vrf) inside qa-eq2 equiv.sh vrf.conf || rc=1 ;;
+    branch|c) inside qa-branch branch.sh || rc=1 ;;
+    equiv-branch) inside qa-eq3 equiv.sh branch.conf || rc=1 ;;
     recovery|d) QA_IMAGE=$image bash "$dir/recovery.sh" || rc=1 ;;
     lifecycle|e) inside qa-life lifecycle.sh || rc=1 ;;
-    all) "$0" home home-zones vrf recovery lifecycle equiv-home equiv-vrf || rc=1 ;;
+    all) "$0" home home-zones vrf branch recovery lifecycle equiv-home equiv-vrf equiv-branch || rc=1 ;;
     *) echo "unknown scenario $s"; exit 2 ;;
   esac
 done

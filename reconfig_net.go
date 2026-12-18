@@ -79,7 +79,17 @@ func (r *Router) applyIfaces(c *Config) error {
 			}
 		}
 		for _, a := range w.Addrs {
-			if err := addrReplace(name, netip.MustParsePrefix(a), 0, 0); err != nil {
+			p := netip.MustParsePrefix(a)
+			if p.Addr().Is6() && runtime.GOOS == "linux" {
+				// Linux flushes IPv6 addresses when the link goes down and does not
+				// give them back when it comes up (IPv4 addresses stay): without this
+				// a cable pulled and plugged back leaves the interface without them
+				// until the next reload
+				if err := writeSysctl("net/ipv6/conf/"+name+"/keep_addr_on_down", "1"); err != nil {
+					slog.Debug("keep IPv6 addresses on link down", "if", name, "err", err)
+				}
+			}
+			if err := addrReplace(name, p, 0, 0); err != nil {
 				slog.Warn("interface address", "if", name, "addr", a, "err", err)
 			}
 		}

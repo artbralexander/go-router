@@ -423,11 +423,15 @@ func (r *Router) units(old, target *Config) []*unit {
 		start: r.applyIfaces})
 
 	same(&unit{name: "mtu", class: classResource, resync: true, deps: append(slices.Clone(tunnels), "vpp"),
+		// with VPP, also the ports' modes: a change elsewhere (NAT, zones, DHCP, QoS...)
+		// that moves a port between VPP and the kernel must reach VPP live
+		// (syncVPPIfaces), as it does at startup
 		spec: func(c *Config) any {
 			return struct {
 				M map[string]int
 				S map[string]bool
-			}{c.kernelMTUs(), c.selfManaged()}
+				P map[string]string
+			}{c.kernelMTUs(), c.selfManaged(), vppPortModes(c)}
 		},
 		start: func(c *Config) error {
 			if runtime.GOOS != "linux" {

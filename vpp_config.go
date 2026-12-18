@@ -13,6 +13,7 @@ package main
 import (
 	"fmt"
 	"maps"
+	"net/netip"
 	"regexp"
 	"slices"
 	"strings"
@@ -305,8 +306,26 @@ func vppBaseModes(c *Config) map[string]string {
 	}
 	if d := c.DHCP; d != nil {
 		for _, i := range d.Interfaces {
-			if i.Network == "" { // network pools serve relayed requests, sent to the router's address
+			if i.Network == "" {
 				set(i.Name, "DHCP server")
+				continue
+			}
+			// a network pool serves relayed requests, sent to the router's address,
+			// and also the broadcasts on every interface of its VRF with an address
+			// in its subnet (dhcp.go), which VPP does not hand to the kernel
+			pfx, err := netip.ParsePrefix(i.Network)
+			if err != nil {
+				continue
+			}
+			for _, ic := range c.Interfaces {
+				if ic.VRF != i.VRF {
+					continue
+				}
+				for _, a := range ic.Addresses {
+					if ap, err := netip.ParsePrefix(a); err == nil && pfx.Masked().Contains(ap.Addr()) {
+						set(ic.Name, "DHCP server")
+					}
+				}
 			}
 		}
 	}

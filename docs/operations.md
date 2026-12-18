@@ -446,7 +446,7 @@ networks. Build the lab image, then run one scenario or all, in your
 
 ```sh
 docker compose build gorouter
-bash lab/scenarios/run.sh home        # or home-zones, vrf, recovery, lifecycle, equiv-home, equiv-vrf, all
+bash lab/scenarios/run.sh home        # or home-zones, vrf, branch, recovery, lifecycle, equiv-home, equiv-vrf, equiv-branch, all
 ```
 
 | Scenario | Script | What it checks | Time |
@@ -456,7 +456,8 @@ bash lab/scenarios/run.sh home        # or home-zones, vrf, recovery, lifecycle,
 | E, mixed lifecycle | `lifecycle.sh` | Ten steps that add, change and remove DHCP, DNS, firewall rules, static routes, a VLAN and VRFs. After each: no BGP session reset to an unrelated peer, no daemon restart, no ERROR logged. At the end the kernel state (links, addresses, all route tables, rules, nftables, sysctls, listening sockets) and the goroutine count are diffed against a fresh boot of the final configuration. | ~3 min |
 | A2, home router with zones | `home.sh` with `QA_HOME_CONF=home-zones.conf` (`run.sh home-zones`) | Scenario A with the guest LAN isolated by an IOS zone-based firewall (`self` zone, zone-pairs) instead of input rules, a port forward with hairpin NAT, a DNS view for the guest LAN, and DHCP options 42, 119 and 121 as a client receives them; `show policy-map type inspect zone-pair` counters and `show firewall explain`. | ~2 min |
 | B, VRF homelab | `vrf.sh` (`vrf.conf`) | Two VRFs with the same subnet NATed out of one WAN (including the same 5-tuple from both at once) with a port forward each, PBR sending the global LAN out of a second uplink (IPv4 and IPv6) while the router's own traffic and the VRFs keep the main uplink, a shared-services VRF leaked by route target to one VRF only, and zones per VRF. | ~1 min |
-| Incremental equivalence | `equiv.sh CONF` (`run.sh equiv-home`, `equiv-vrf`) | Builds the configuration up one top-level block per CLI session, then takes it down in reverse. After the build-up the running configuration and kernel state must equal a fresh boot of the configuration; after the take-down the kernel state must equal a fresh boot of the base (`hostname`, `router-id`, the web user and listener). No block refused, no daemon restart, no ERROR. | ~2 min each |
+| C, branch office | `branch.sh` (`branch.conf`) | Two bgprouters as a VRRP pair (IPv4 and IPv6 groups); r1 with two uplinks in failover (multi-WAN, IP SLA tracks), NAT per uplink, zones (LAN, WAN, HQ), a GRE tunnel to HQ, a QoS shaper with a priority child on the WAN, NetFlow v9 export, SNMP with a community ACL, NTP and syslog to a management host. Checks traffic through the VIP, the tunnel unNATed, zone drops, the uplink failover when ISP1's upstream fails and its recovery, the VRRP failover to r2 and preemption back, and that syslog received the transitions. | ~3 min |
+| Incremental equivalence | `equiv.sh CONF` (`run.sh equiv-home`, `equiv-vrf`, `equiv-branch`) | Builds the configuration up one top-level block per CLI session, then takes it down in reverse. After the build-up the running configuration and kernel state must equal a fresh boot of the configuration; after the take-down the kernel state must equal a fresh boot of the base (`hostname`, `router-id`, the web user and listener). No block refused, no daemon restart, no ERROR. | ~2 min each |
 
 Every check prints `PASS`, `FAIL` or `SKIP`, then a summary listing the failed checks; the
 exit status is non-zero on any `FAIL`. `SKIP` names a feature the router does not have
@@ -640,6 +641,8 @@ VPP's FIB itself.
   `vppctl -s /run/bgprouter/vpp/cli.sock`.
 - Lab: `bash lab/vpp/verify.sh` (in the worktree's private Docker daemon) builds an
   Ubuntu image with VPP 26.10 and FRR and runs the checks in [vpp.md](vpp.md#tests).
+  `bash lab/vpp/verify.sh home` runs the home-router services (DHCP, DNS, access classes,
+  NAT, zones, the kernel-mode fallbacks) on VPP instead.
 
 ## L2VPN: pseudowires and VPLS
 
