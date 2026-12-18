@@ -328,6 +328,24 @@ nftables` with `area` (flowtable, xdp, verifier, kernel), `interface` and `err`.
 firewall is still in force when this happens; `show firewall acceleration errors` keeps
 the last 64.
 
+## Firewall lab
+
+[lab/firewall/verify.sh](../lab/firewall/verify.sh) checks the firewall against FRR
+(`input-policy drop` with BGP, OSPF and BFD), then runs
+[lab/firewall/nat-inside.sh](../lab/firewall/nat-inside.sh) and
+[lab/firewall/zones.sh](../lab/firewall/zones.sh) in a router container with network
+namespaces as hosts, once with plain interfaces and once with every interface in a VRF.
+`zones.sh` covers the zone firewall in IPv4 and IPv6 (zone to zone, to `self`, a guest
+zone with NAT that is not trusted), neighbor discovery under a drop policy, access-list
+matches (TCP flags, TTL, time ranges, object groups) and their counters across a reload,
+`clear` commands, `show firewall explain`, reverse-path and bogon filtering, and a running
+TCP connection that stops when the policy no longer allows it.
+[lab/firewall/verify6.sh](../lab/firewall/verify6.sh) checks the IPv6 allowances.
+
+```sh
+docker build -t bgplab-gorouter . && bash lab/firewall/verify.sh   # in your private daemon
+```
+
 ## VRF access lab
 
 Build with `docker build -t vrf-access-test .` and run the isolated
@@ -545,6 +563,13 @@ label, 4 for the control word and 14 for the inner Ethernet header.
 
 | Symptom | Where to look |
 |---|---|
+| Traffic between two zones is dropped though nothing denies it | Between zones, only a zone-pair's policy allows traffic, and an interface in a zone cannot talk to an interface in no zone. `show firewall explain in IF out IF ...` names the step; `show zone security` lists the members. |
+| A guest network with `ip nat inside` reaches the web UI | Without zones, `ip nat inside` makes the interface trusted. Put it in a zone with a zone-pair to `self` ([firewall.md](firewall.md#nat-inside-trust-and-zones)). |
+| A running connection stopped after a firewall change | Intended: packets of established connections in the original direction are checked against the new policy. Add a permit for it. |
+| `show access-lists` shows no counts | Counters exist only where the list is applied with `ip access-group` or `ipv6 traffic-filter`; a list used by a zone-pair class counts in `show policy-map type inspect zone-pair`. With XDP acceleration, drops XDP made are in `show firewall acceleration statistics`. |
+| Spoofed packets get through `ip verify unicast` | With a default route, every source has a route back, so `any` passes everything and `rx` passes everything arriving on the default route's interface. `nft list chain inet bgprouter rpf` shows the counters. |
+| The router refuses `ip verify unicast source reachable-via rx` | `allow-default` is required on this router: add it. |
+| `firewall: nft: ... No such file or directory` at a reload | A rule names an object-group set the ruleset did not declare. This is a bug; the old ruleset stays in force. Report it with the configuration. |
 | A track object stays down; `show track N` names an `ip sla` operation whose return code is `Unknown` | The operation is not scheduled: add `ip sla schedule N life forever start-time now` (the IOS default is `start-time pending`). See [policy-routing.md](policy-routing.md#troubleshooting). |
 | `show ip sla statistics` reports `Error` | The probe's socket could not be opened: its `vrf`, `source-interface` or `source-ip` does not exist on the router. The log line `ip sla return code changed` gives the reason. |
 | A route is in our BGP table but a neighbor never receives it; the log says `route not advertised: its path attributes do not fit in a BGP message` | Its attributes are longer than a 4096-byte UPDATE allows: usually a very long AS path (prepending gone wrong) or thousands of communities added by policy. `show bgp neighbors` counts such routes. Strip communities in the outbound route-map or fix the prepend. |

@@ -57,34 +57,64 @@ func (f *FirewallConfig) checkRPF() error {
 }
 
 // nftRPFChain writes the reverse-path and bogon chain.
-func nftRPFChain(f *FirewallConfig, w func(string, ...any)) error {
+func nftRPFChain(f *FirewallConfig, w func(string, ...any)) (rpf4, rpf6 []string, err error) {
 	if len(f.VerifyUnicast)+len(f.DropBogons) == 0 {
-		return nil
+		return nil, nil, nil
 	}
 	if err := f.checkRPF(); err != nil {
-		return err
+		return nil, nil, err
 	}
-	w("  chain rpf {")
-	w("    type filter hook prerouting priority raw - 10; policy accept;")
-	for _, i := range f.DropBogons {
-		w("    iifname %s ip saddr { %s } counter drop comment %s", nftQuote(i), strings.Join(bogons4, ", "), nftQuote("bogon "+i))
-		w("    iifname %s ip6 saddr { %s } counter drop comment %s", nftQuote(i), strings.Join(bogons6, ", "), nftQuote("bogon "+i))
+	if len(f.DropBogons) > 0 {
+		w("  chain rpf {")
+		w("    type filter hook prerouting priority raw - 10; policy accept;")
+		for _, i := range f.DropBogons {
+			w("    iifname %s ip saddr { %s } counter drop comment %s", nftQuote(i), strings.Join(bogons4, ", "), nftQuote("bogon "+i))
+			w("    iifname %s ip6 saddr { %s } counter drop comment %s", nftQuote(i), strings.Join(bogons6, ", "), nftQuote("bogon "+i))
+		}
+		w("  }")
 	}
+	// The fib lookups go in tables of their own family (written by nftRPFTables):
+	// kernels that have nft_fib_ipv4 and nft_fib_ipv6 but not nft_fib_inet are common.
 	for _, v := range f.VerifyUnicast {
-		fam, unspec := "ip", "0.0.0.0"
+		unspec := "0.0.0.0"
 		if v.IPv6 {
-			fam, unspec = "ip6", "::"
+			unspec = "::"
 		}
 		lookup := "fib saddr oif missing"
 		if v.Mode == "rx" {
 			lookup = "fib saddr . iif oif missing"
 		}
+		fam := map[bool]string{false: "ip", true: "ip6"}[v.IPv6]
 		// DHCP and duplicate address detection send from the unspecified address
-		w("    iifname %s %s saddr != %s %s counter drop comment %s", nftQuote(v.Interface), fam, unspec, lookup,
+		r := fmt.Sprintf("iifname %s %s saddr != %s %s counter drop comment %s", nftQuote(v.Interface), fam, unspec, lookup,
 			nftQuote(fmt.Sprintf("verify unicast %s %s", map[bool]string{false: "ip", true: "ipv6"}[v.IPv6], v.Interface)))
+		if v.IPv6 {
+			rpf6 = append(rpf6, r)
+		} else {
+			rpf4 = append(rpf4, r)
+		}
 	}
-	w("  }")
-	return nil
+	return rpf4, rpf6, nil
+}
+
+// nftRPFTables writes the reverse-path tables, ip and ip6 bgprouter_rpf, when used.
+func nftRPFTables(rpf4, rpf6 []string, w func(string, ...any)) {
+	for _, t := range []struct {
+		family string
+		rules  []string
+	}{{"ip", rpf4}, {"ip6", rpf6}} {
+		if len(t.rules) == 0 {
+			continue
+		}
+		w("table %s bgprouter_rpf {", t.family)
+		w("  chain rpf {")
+		w("    type filter hook prerouting priority raw - 10; policy accept;")
+		for _, r := range t.rules {
+			w("    %s", r)
+		}
+		w("  }")
+		w("}")
+	}
 }
 
 // rpfRoute is the RIB lookup "show firewall explain" uses for reverse-path checks:
@@ -123,4 +153,17 @@ func rpfExplain(c *Config, k FWPacket) (verdict, rule string) {
 		return "continue", fmt.Sprintf("verify unicast %s: route back to %s through %s", v.Mode, k.Src, iface)
 	}
 	return "", ""
+}
+
+// fibHint explains the kernel's answer when it lacks the nftables fib expression
+// that "verify unicast" needs.
+func fibHint(err error) error {
+	if err == nil || !strings.Contains(err.Error(), "fib saddr") {
+		return err
+	}
+	fam := "IPv4 (nft_fib_ipv4)"
+	if strings.Contains(err.Error(), "ip6 saddr != ::") {
+		fam = "IPv6 (nft_fib_ipv6)"
+	}
+	return fmt.Errorf("verify unicast: the kernel has no nftables fib lookup for %s; remove the command or load the module: %w", fam, err)
 }

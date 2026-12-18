@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"net/netip"
 	"reflect"
 	"strings"
@@ -144,6 +145,7 @@ func TestZoneNftables(t *testing.T) {
 		"jump zbf_in", "jump zbf_fwd",
 		// reverse path and bogons
 		"  chain rpf {", "    type filter hook prerouting priority raw - 10; policy accept;",
+		"table ip bgprouter_rpf {", "table ip6 bgprouter_rpf {",
 		`    iifname "eth0" ip saddr != 0.0.0.0 fib saddr oif missing counter drop comment "verify unicast ip eth0"`,
 		`    iifname "eth0" ip6 saddr != :: fib saddr . iif oif missing counter drop comment "verify unicast ipv6 eth0"`,
 		`    iifname "eth0" ip saddr { 0.0.0.0/8, 10.0.0.0/8,`,
@@ -370,5 +372,61 @@ func TestGuestZoneDocExample(t *testing.T) {
 		if got := pk(tc.in, tc.out, tc.proto, tc.src, tc.dst, tc.port); got != tc.want {
 			t.Errorf("%+v: %s", tc, got)
 		}
+	}
+}
+
+// nftables resolves a named set when it reads the rule that uses it, so every
+// "@set" must be declared earlier in the script.
+func TestFirewallSetsDeclaredBeforeUse(t *testing.T) {
+	c := aclConfig(t, zbfIOS+`object-group network WEB
+ host 10.3.0.10
+ host 2001:db8:3::10
+ip access-list extended OG
+ permit tcp any object-group WEB eq 80
+ipv6 access-list OG6
+ permit tcp any object-group WEB eq 80
+class-map type inspect match-any OGC
+ match access-group name OG
+ match access-group name OG6
+policy-map type inspect TO-DMZ
+ class type inspect OGC
+  inspect
+interface eth4
+ ip access-group OG in
+`)
+	s, err := compileRouterFirewall(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	declared := map[string]bool{}
+	used := 0
+	for _, l := range strings.Split(s, "\n") {
+		f := strings.Fields(l)
+		if len(f) >= 2 && f[0] == "set" {
+			declared[f[1]] = true
+			continue
+		}
+		for _, w := range f {
+			if strings.HasPrefix(w, "@") && w != "@ft" {
+				used++
+				if !declared[strings.TrimPrefix(w, "@")] {
+					t.Errorf("%s used before its declaration: %s", w, l)
+				}
+			}
+		}
+	}
+	if used == 0 {
+		t.Fatalf("no set used:\n%s", s)
+	}
+}
+
+func TestFibHint(t *testing.T) {
+	e := fibHint(errors.New(`nft: exit status 1: Error: Could not process rule: No such file or directory
+    iifname "eth0" ip6 saddr != :: fib saddr . iif oif missing counter drop`))
+	if !strings.Contains(e.Error(), "nft_fib_ipv6") {
+		t.Error(e)
+	}
+	if fibHint(nil) != nil || fibHint(errors.New("x")).Error() != "x" {
+		t.Error("unrelated errors must pass unchanged")
 	}
 }

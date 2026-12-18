@@ -278,6 +278,8 @@ Rules:
     the class above the rate is dropped before the action; combine it with an action.
 - `zone-pair security NAME source Z|self destination Z|self` and its `service-policy
   type inspect POLICY`. A zone-pair with no policy drops everything between its zones.
+- A class has one action. To change it in `configure terminal`, remove the old one first
+  (`no inspect`, then `drop`); two actions are refused.
 - Order in each chain: inbound access lists, connection tracking, `firewall rule`
   entries, the control-plane accept rules (routing protocols, DHCP and so on; see below),
   the zone firewall, then the LAN/WAN zones and `input-policy`/`forward-policy`.
@@ -300,8 +302,12 @@ interface eth0
   drops packets whose source address the router could not route back to: `rx` (strict)
   needs the route back to leave through the interface the packet came in on, `any`
   (loose) needs a route back at all. For an interface in a VRF, the VRF's table decides.
-  The check is nftables' `fib` expression in a `prerouting` chain that runs before the
-  access lists.
+  The check is nftables' `fib` expression, in `prerouting` chains of the tables
+  `ip bgprouter_rpf` and `ip6 bgprouter_rpf` (priority `raw - 10`, before the access
+  lists). It needs the kernel modules `nft_fib_ipv4` and `nft_fib_ipv6`; without one, the
+  change is refused with a message naming the module (Docker Desktop's WSL2 kernel has no
+  `nft_fib_ipv6`, so IPv6 reverse-path checks need the VM image or another kernel).
+  `nft list table ip bgprouter_rpf` shows how many packets each check dropped.
 - `allow-default` is required: the kernel's lookup always uses the default route if there
   is one, so the router cannot offer IOS's behaviour without it. A router with a default
   route therefore passes almost everything in `any` mode; `rx` remains useful.

@@ -1138,12 +1138,7 @@ func aclNftChains(p *fwPolicy, w func(string, ...any)) {
 	if len(chains) == 0 {
 		return
 	}
-	var groups []string
-	for _, c := range chains {
-		groups = append(groups, c.prog.groupNames()...)
-	}
-	p.Groups.NftDecls(w, groups, "inet")
-	for _, c := range chains {
+	for _, c := range chains { // the sets they use are declared by fwGroupDecls
 		w("  chain %s {", c.name)
 		for i := range c.prog.Rules {
 			for _, l := range nftACLRule(c.prog, i) {
@@ -1170,4 +1165,30 @@ func aclNftChains(p *fwPolicy, w func(string, ...any)) {
 		}
 		w("  }")
 	}
+}
+
+// fwGroupDecls declares, at the top of the table, the object-group sets that the
+// bound access lists and the zone firewall's classes use: nftables resolves a set
+// when it reads the rule that names it.
+func fwGroupDecls(p *fwPolicy, z *zbfPlan, w func(string, ...any)) {
+	var groups []string
+	for _, b := range p.Bindings {
+		if b.Prog != nil {
+			groups = append(groups, b.Prog.groupNames()...)
+		}
+	}
+	if z != nil {
+		for _, pol := range z.Pairs {
+			for _, cl := range pol.Classes {
+				for _, a := range cl.Alts {
+					for _, prog := range []*aclProg{a.ACL4, a.ACL6} {
+						if prog != nil {
+							groups = append(groups, prog.groupNames()...)
+						}
+					}
+				}
+			}
+		}
+	}
+	p.Groups.NftDecls(w, groups, "inet")
 }

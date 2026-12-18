@@ -1575,6 +1575,59 @@ JSON: a top-level `object_groups` list of `{"name", "type", "description", "entr
 entry one of `{"address"}`, `{"range": "A-B"}`, `{"group"}`,
 `{"protocol", "source_port", "port", "icmp_type"}`, `{"mac"}` or `{"interface"}`.
 
+### Zone-based firewall
+
+IOS zone-based policy firewall: zones, zone members, inspect class and policy maps, and
+zone-pairs (including `self`, the router). [firewall.md](firewall.md#zone-based-firewall)
+describes the rules and the actions.
+
+```
+zone security INSIDE
+zone security OUTSIDE
+interface eth1
+ zone-member security INSIDE
+interface eth0
+ zone-member security OUTSIDE
+class-map type inspect match-any WEB      ! match-all is the default
+ match protocol https
+ match access-group name WEB-SERVERS
+parameter-map type inspect LIMITS
+ sessions maximum 1000
+policy-map type inspect IN-OUT
+ class type inspect WEB
+  inspect LIMITS                          ! or pass, drop [log], reject [tcp-reset|...]
+  police rate 8000000 burst 100000        ! or police rate 100 pps burst 10
+ class class-default
+  drop log
+zone-pair security IN-OUT source INSIDE destination OUTSIDE
+ service-policy type inspect IN-OUT
+```
+
+JSON: `firewall.zone_firewall` with `zones` (`name`, `description`, `members`),
+`class_maps`, `policy_maps`, `parameter_maps` and `zone_pairs`. An interface in a zone is
+no longer trusted by `ip nat inside` ([firewall.md](firewall.md#nat-inside-trust-and-zones)).
+
+### Reverse-path and bogon filtering
+
+```
+interface eth0
+ ip verify unicast source reachable-via rx allow-default    ! strict; any = loose
+ ipv6 verify unicast source reachable-via any allow-default
+ firewall drop-bogons                                        ! extension
+```
+
+`allow-default` is required (the kernel always considers the default route). JSON:
+`firewall.verify_unicast` (`interface`, `ipv6`, `mode`, `allow_default`) and
+`firewall.drop_bogons` (interface names). Off by default; see
+[firewall.md](firewall.md#reverse-path-and-bogon-filtering).
+
+### Firewall logging and counters
+
+`log-level LEVEL` under `firewall` sets the syslog level of the firewall's log lines
+(default `warn`). Every rule counts; `show access-lists` and `show policy-map type inspect
+zone-pair` print the counts, `clear access-list counters` and `clear zone-pair counter`
+reset them ([firewall.md](firewall.md#counters-and-show-commands)).
+
 ## VPP dataplane
 
 `dataplane vpp` hands ports to [FD.io VPP](https://fd.io), which forwards for them

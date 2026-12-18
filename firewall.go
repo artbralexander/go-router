@@ -440,10 +440,15 @@ func compileRulesetPol(c *FirewallConfig, d *DHCP6Config, control []string, vrfO
 	w("delete table ip bgprouter_nat")
 	w("table ip6 bgprouter_nat {}")
 	w("delete table ip6 bgprouter_nat")
+	w("table ip bgprouter_rpf {}")
+	w("delete table ip bgprouter_rpf")
+	w("table ip6 bgprouter_rpf {}")
+	w("delete table ip6 bgprouter_rpf")
 	w("table inet bgprouter {")
 	if err := nftFlowtable(ftDevs, &pol.Accel, opts, w); err != nil {
 		return "", nil, err
 	}
+	fwGroupDecls(pol, zbf, w)
 	// the zone firewall's chains, and the jumps into them
 	zbfIn, zbfFwd, zbfOut := zbf.chains(w, vrfOf)
 	w("  chain input {")
@@ -526,7 +531,8 @@ func compileRulesetPol(c *FirewallConfig, d *DHCP6Config, control []string, vrfO
 		w("    %s", l)
 	}
 	w("  }")
-	if err := nftRPFChain(c, w); err != nil {
+	rpf4, rpf6, err := nftRPFChain(c, w)
+	if err != nil {
 		return "", nil, err
 	}
 	if err := nftOffloadChain(ftDevs, pol, w); err != nil {
@@ -559,12 +565,14 @@ func compileRulesetPol(c *FirewallConfig, d *DHCP6Config, control []string, vrfO
 	}
 	nat("ip", tr.lists, tr.dnat4, tr.snat4)
 	nat("ip6", nil, tr.dnat6, tr.snat6)
+	nftRPFTables(rpf4, rpf6, w)
 	return b.String(), pol, nil
 }
 
 // clearFirewallScript removes our tables; declaring them first makes it succeed
 // when they are not there.
-const clearFirewallScript = "table inet bgprouter {}\ndelete table inet bgprouter\ntable ip bgprouter_nat {}\ndelete table ip bgprouter_nat\ntable ip6 bgprouter_nat {}\ndelete table ip6 bgprouter_nat\n"
+const clearFirewallScript = "table inet bgprouter {}\ndelete table inet bgprouter\ntable ip bgprouter_nat {}\ndelete table ip bgprouter_nat\ntable ip6 bgprouter_nat {}\ndelete table ip6 bgprouter_nat\n" +
+	"table ip bgprouter_rpf {}\ndelete table ip bgprouter_rpf\ntable ip6 bgprouter_rpf {}\ndelete table ip6 bgprouter_rpf\n"
 
 // runNft is replaced by tests.
 var runNft = applyFirewall
@@ -624,7 +632,7 @@ func loadFirewall(c *Config) error {
 		if data, e := nftListTable(); e == nil {
 			script = keepCounters(script, parseNftCounters(data))
 		}
-		err = runNft(script)
+		err = fibHint(runNft(script))
 		if err != nil {
 			if len(devs) == 0 {
 				return err // the ruleset without a flowtable was refused: a real error
@@ -707,10 +715,12 @@ func firewallStatus() (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("nft: %s", strings.TrimSpace(string(out)))
 	}
-	for _, family := range []string{"ip", "ip6"} {
-		// the NAT tables only exist when something is translated
-		if nat, err := exec.Command("nft", "list", "table", family, "bgprouter_nat").Output(); err == nil {
-			out = append(out, nat...)
+	for _, t := range []string{"bgprouter_nat", "bgprouter_rpf"} {
+		for _, family := range []string{"ip", "ip6"} {
+			// the NAT and reverse-path tables only exist when used
+			if more, err := exec.Command("nft", "list", "table", family, t).Output(); err == nil {
+				out = append(out, more...)
+			}
 		}
 	}
 	return string(out), nil
