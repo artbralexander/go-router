@@ -283,6 +283,33 @@ docker build -t mtu-lab . && bash lab/mtu.sh
 The MPLS VM lab (`lab/mpls/run.sh`) checks that 1500-byte packets cross a two-label
 core with `mtu 1508`.
 
+## NAT lab
+
+[lab/nat/verify.sh](../lab/nat/verify.sh) runs NAT in one privileged router container
+with an inside bridge, two uplinks and hosts in network namespaces: overload, multi-WAN,
+an extended list with an object group and an exemption, port forwards and a port range,
+hairpin, NAT66, a TCP connection that survives firewall, NAT and interface changes (same
+conntrack entry), the show and clear commands, conntrack timeouts and their restoration.
+
+```sh
+docker compose build gorouter && bash lab/nat/verify.sh   # in your private daemon
+```
+
+The conntrack netlink code has a test against a real kernel, `TestConntrackKernel`
+(root and nft; the command is in [ct_linux_test.go](../ct_linux_test.go)).
+
+Operational notes for NAT and connection tracking ([nat.md](nat.md)):
+
+- Firewall and NAT changes reload the ruleset but leave the connection table alone:
+  established connections keep their translation. `clear ip nat translation *` or
+  `clear conntrack ...` delete entries on purpose.
+- `ip nat translation ...` writes kernel sysctls. The router logs
+  `conntrack: kernel refused setting` (with the sysctl) when it cannot, and
+  `show conntrack statistics` marks it *not applied*. The original values are kept in
+  `/run/bgprouter/conntrack-sysctl.json`.
+- NAT rule counters (`show ip nat statistics`) start at zero whenever the ruleset is
+  reloaded.
+
 ## NAT64 lab
 
 [lab/nat64/verify.sh](../lab/nat64/verify.sh) runs NAT64 against a real kernel, once in
@@ -559,6 +586,10 @@ label, 4 for the control word and 14 for the inner Ethernet header.
 | Replies to LAN connections dropped after `ip access-group ... in` on the WAN | Extended access lists are stateless, as on IOS: permit the replies (`permit tcp any any established`, `permit udp any eq 53 any`). |
 | `waiting for the interface` from `svc=ra` | The LAN port has no IPv6 link-local address yet: no cable, or the address is still being checked. Advertisements start by themselves; `show interfaces` shows the link state. |
 | A LAN host cannot reach the internet over IPv6 | Check which source address it uses. A `fd00::/8` address needs `nat66`; a global one needs a route back from the provider (IPv6 is not translated by default). |
+| LAN hosts are not translated, or a port forward does not answer | `show ip nat statistics` (both interface lists, the statement's counters, *Exempt*) and `show ip nat translations`; the full table is in [nat.md](nat.md#troubleshooting). |
+| A port forward works from the internet but not from the LAN | Configure `ip nat hairpin`. |
+| New connections fail; the kernel logs `nf_conntrack: table full` | `show conntrack statistics`; raise `ip nat translation max-entries` or shorten the timeouts. |
+| The router logs `conntrack: kernel refused setting` | `/proc/sys` is read-only (container) or the setting exists only in the host's namespace (`nf_conntrack_max`); `show conntrack statistics` shows which. |
 | NAT logs `cannot answer ARP` or `cannot remove host route` | Check the outside interface, `ip neigh show proxy` and `ip route show table all dev bgprouter-nat`. The next firewall update retries failed route deletions. |
 | IPv6-only hosts cannot reach IPv4 through NAT64 | `show nat64 statistics`: *not translating* means a piece of the configuration is missing; growing *access list* drops mean the list does not permit the host. [nat64.md](nat64.md#troubleshooting) has the full table. |
 | NAT64 logs `no eBPF fast path, translating every packet in user space` | NAT64 works, but slower. The reason follows: no BPF permission (the container needs `--privileged` or `CAP_BPF`), a prefix that is not /96, or an old kernel. |
