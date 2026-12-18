@@ -30,6 +30,7 @@ const (
 	hdrBase    = "X-Config-Base"       // hash of the running configuration the change is based on
 	hdrHash    = "X-Config-Hash"       // hash of the running configuration, on every read
 	hdrSource  = "X-Config-Source"     // how the change is recorded (cli, commit, merge)
+	hdrTrial   = "X-Config-Trial"      // revision of a confirmed commit waiting for confirmation
 )
 
 // requestIdentity says who made a request: the web login on the web listener, what the
@@ -145,6 +146,9 @@ func (r *Router) registerConfigAPI(mux *http.ServeMux) {
 	})
 	mux.HandleFunc("GET /api/config/ios", func(w http.ResponseWriter, req *http.Request) {
 		w.Header().Set(hdrHash, configHash(runningText(r.config())))
+		if t := cfgMgr(r.cfgPath).trialInfo(); t != nil {
+			w.Header().Set(hdrTrial, strconv.Itoa(t.Revision))
+		}
 		s := r.runningIOS()
 		if !secrets(req) {
 			s = redactIOS(s)

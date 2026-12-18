@@ -259,6 +259,15 @@ func TestCLICommitConfirmed(t *testing.T) {
 	if cfgMgr(e.path).trialInfo() != nil || e.r.config().Hostname != "trial" {
 		t.Fatal("confirm")
 	}
+	// a plain commit with nothing to commit, from a session that did not start the
+	// trial, confirms it too (IOS XR, Junos)
+	_ = e.session(t, "hostname trial2", "commit confirmed 30", "end")
+	c3, out3 := e.secondCLI()
+	got = runLines(t, c3, out3, "commit confirmed ?", "commit", "end")
+	wantLines(t, got, "minutes", "Seconds", "revision 3 confirmed") // "?" answers in piped input too
+	if cfgMgr(e.path).trialInfo() != nil || e.r.config().Hostname != "trial2" {
+		t.Fatal("plain commit did not confirm")
+	}
 	// immediate mode with a revert timer, then revert now
 	e.mustApply(t, "no service commit-mode", "commit", "end")
 	e.c.mgmt.revert = time.Minute
@@ -267,7 +276,7 @@ func TestCLICommitConfirmed(t *testing.T) {
 	wantLines(t, got, "rolled back at")
 	got = cliRun(t, e.c, e.out, "configure revert now")
 	wantLines(t, got, "Rollback done")
-	if e.r.config().Hostname != "trial" {
+	if e.r.config().Hostname != "trial2" {
 		t.Fatalf("revert now: %s", e.r.config().Hostname)
 	}
 }
@@ -277,5 +286,19 @@ func TestMergeLines(t *testing.T) {
 	want := "hostname a|interface eth1|description x|ip address 10.0.0.1/24|exit|router bgp 1|address-family ipv4 unicast|network 10.0.0.0/8|exit|neighbor 1.1.1.1 remote-as 2|exit|ip route 0.0.0.0 0.0.0.0 10.0.0.2"
 	if got := strings.Join(mergeLines(in), "|"); got != want {
 		t.Fatalf("got  %s\nwant %s", got, want)
+	}
+}
+
+// Turning on commit mode takes effect in the same session: the scenario's probe
+// ("service commit-mode", "commit confirmed ?", "abort") must not meet an error.
+func TestCLICommitModeStartsInTheSession(t *testing.T) {
+	e := newE2ERig(t, "router-id 1.1.1.1\nhostname r0\n")
+	got := e.session(t, "service commit-mode", "commit confirmed ?", "hostname later", "abort")
+	wantLines(t, got, `Commit mode: changes take effect on "commit".`, "minutes")
+	if strings.Contains(got, "% Invalid") || strings.Contains(got, "Unrecognized") {
+		t.Fatalf("an error:\n%s", got)
+	}
+	if c := e.r.config(); c.Hostname != "r0" || !c.CommitMode {
+		t.Fatalf("hostname %q, commit mode %v", c.Hostname, c.CommitMode)
 	}
 }

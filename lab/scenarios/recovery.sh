@@ -84,12 +84,12 @@ if echo "$probe" | grep -qiE 'invalid|unknown|incomplete|not a command|%'; then
   skip "commit confirmed: confirmed change stays" "commit confirmed (vp-config)"
   skip "commit confirmed: lock-out change (input-policy drop) rolls back" "commit confirmed (vp-config)"
 else
-  # minutes are the IOS unit; the shortest timer is used
+  # IOS XR: "commit confirmed N" is in seconds (30-65535), "minutes N" in minutes
   cli -c "configure terminal" -c "service commit-mode" -c "commit" -c "end" >/dev/null
-  cli -c "configure terminal" -c "interface lan0" -c "ip address 10.77.2.1 255.255.255.0 secondary" -c "exit" -c "commit confirmed 1" -c "end" >/dev/null
+  cli -c "configure terminal" -c "interface lan0" -c "ip address 10.77.2.1 255.255.255.0 secondary" -c "exit" -c "commit confirmed minutes 1" -c "end" >/dev/null
   check "commit confirmed applies the change" reach 10.77.2.1
   wait_for 150 "commit confirmed: unconfirmed change rolls back" sh -c "! docker exec $c ip netns exec host ping -c1 -W1 10.77.2.1"
-  cli -c "configure terminal" -c "interface lan0" -c "ip address 10.77.2.1 255.255.255.0 secondary" -c "exit" -c "commit confirmed 1" -c "end" >/dev/null
+  cli -c "configure terminal" -c "interface lan0" -c "ip address 10.77.2.1 255.255.255.0 secondary" -c "exit" -c "commit confirmed minutes 1" -c "end" >/dev/null
   cli -c "configure terminal" -c "commit" -c "end" >/dev/null
   sleep 75
   check "commit confirmed: confirmed change stays" reach 10.77.2.1

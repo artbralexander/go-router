@@ -162,7 +162,9 @@ func parseSnapshot(text string, at cfgSnap) cfgSnap {
 func (s *cfgSession) commit(o commitOpts) {
 	confirmTrial := s.c.mgmt.trial && o.confirm == 0
 	if s.cur == s.base {
-		if confirmTrial {
+		// a plain commit with nothing to commit confirms the waiting confirmed
+		// commit, whoever started it (IOS XR, Junos)
+		if confirmTrial || (o.confirm == 0 && s.c.mgmt.waiting) {
 			_ = s.c.configureConfirm()
 			return
 		}

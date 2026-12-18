@@ -155,6 +155,12 @@ func (c *cliCtx) configureAs(source string) error {
 		if err != nil { // EOF: like "end"
 			line = "end"
 		}
+		if strings.HasSuffix(line, "?") { // piped input; the line editor answers "?" itself
+			for _, l := range help(c.cur, strings.TrimSuffix(line, "?")) {
+				fmt.Fprintln(c.out, l)
+			}
+			continue
+		}
 		if s.deferred {
 			if handled, done := s.commitCommand(line); handled {
 				if done {
@@ -304,6 +310,9 @@ func (s *cfgSession) flush() {
 	err := s.apply(s.cur)
 	if err == nil {
 		s.dirty, s.batch, s.good = false, nil, s.snapshot()
+		if s.source == "" && s.commitModeOn() {
+			s.startCommitMode() // "service commit-mode" was just applied: the next lines wait for "commit"
+		}
 		return
 	}
 	lines := s.batch

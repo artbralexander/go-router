@@ -36,6 +36,7 @@ type cliMgmt struct {
 	// start a confirmed commit of this length
 	revert  time.Duration
 	trial   bool         // this CLI started a confirmed commit that is waiting
+	waiting bool         // a confirmed commit (anyone's) was waiting at the last read
 	lock    bool         // "configure terminal lock"
 	cleared atomic.Value // who cleared this session's lock
 }
@@ -96,6 +97,7 @@ func (c *cliCtx) readRunning() (string, error) {
 		return "", errors.New(strings.TrimSpace(string(b)))
 	}
 	c.mgmt.base = resp.Header.Get(hdrHash)
+	c.mgmt.waiting = resp.Header.Get(hdrTrial) != ""
 	return string(b), nil
 }
 
@@ -682,7 +684,7 @@ func (c *cliCtx) configureConfirm() error {
 	if err := c.cfgPost("/api/config/confirm", nil, &res); err != nil {
 		return err
 	}
-	c.mgmt.trial = false
+	c.mgmt.trial, c.mgmt.waiting = false, false
 	fmt.Fprintf(c.out, "Configuration revision %d confirmed: it is no longer rolled back. Use \"write memory\" to keep it across restarts.\n", res.Revision)
 	return nil
 }
