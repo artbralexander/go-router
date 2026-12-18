@@ -231,6 +231,12 @@ func (a *allowList) protocols() {
 			a.add("dhcpv6 client", "%sudp dport 546", a.ifaces([]string{w.Interface}))
 		}
 	}
+	// multi-WAN: the DHCP clients of further uplinks (mwan.go)
+	for _, w := range c.WANExtra {
+		if w.Mode == "dhcp" && validIfname(w.Interface) == nil {
+			a.add("dhcp client", "%sudp dport 68", a.ifaces([]string{w.Interface}))
+		}
+	}
 	// the DNS forwarder: on the interfaces and addresses it listens on (dns_listen.go)
 	if c.DNS != nil {
 		addrs, ifaces := dnsListenScope(c)
@@ -295,5 +301,6 @@ func controlPlaneRules(c *Config) []string {
 	a.bfd()
 	a.protocols()
 	a.wireguard()
+	a.system() // system area: NTP server (system_unit.go)
 	return a.lines
 }

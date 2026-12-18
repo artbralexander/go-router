@@ -40,7 +40,7 @@ type diagResolved struct {
 	V6     bool
 }
 
-var hostnameRE = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9_-]{0,62})(\.[A-Za-z0-9_]([A-Za-z0-9_-]{0,62}))*\.?$`)
+var diagHostRE = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9_-]{0,62})(\.[A-Za-z0-9_]([A-Za-z0-9_-]{0,62}))*\.?$`)
 
 // diagEnv is what resolution needs from the system; tests replace it.
 type diagEnv struct {
@@ -126,7 +126,7 @@ func (e diagEnv) resolve(ctx context.Context, t diagTarget) (diagResolved, error
 		}
 		r.Dst = a.Unmap()
 	} else {
-		if !hostnameRE.MatchString(dest) {
+		if !diagHostRE.MatchString(dest) {
 			return r, fmt.Errorf("Unrecognized host or address: %s", dest)
 		}
 		as, err := e.lookup(ctx, t.VRF, dest)

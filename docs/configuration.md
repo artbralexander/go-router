@@ -84,6 +84,55 @@ ip http secure-server             ! serve it over HTTPS (self-signed certificate
 username NAME secret PASSWORD     ! web UI login, required; stored as a $6$ hash
 ```
 
+Forwarding is on by default when the configuration has a WAN, a DHCP server or a firewall,
+and otherwise off. Off means the router leaves the kernel's forwarding settings as they are:
+it does not turn forwarding off at boot, and when forwarding is turned off while running (with
+`no ip routing`, or by removing the last of those features), it restores the values the
+system had before the router turned forwarding on.
+
+`hostname` is also set in the kernel and in `/etc/hostname` (see [system.md](system.md#host-name)).
+
+## System: clock, NTP, logging, users and management access
+
+All of these are explained in [system.md](system.md); nothing here is on until configured.
+
+```
+clock timezone Europe/Berlin           ! or: clock timezone CET 1 0 (fixed offset)
+ip domain lookup                       ! manage /etc/resolv.conf and /etc/hosts for the router itself
+banner motd ^CAuthorised access only^C ! also: banner login (SSH pre-login), banner exec (CLI start)
+ntp server 192.0.2.10 prefer iburst    ! [vrf NAME] HOST [key N] [prefer] [iburst] [version 3|4]
+ntp server vrf mgmt 10.99.0.5 minpoll 5 maxpoll 8 source eth2
+ntp source Loopback0
+ntp authentication-key 1 sha256 KEY    ! md5 | sha1 | sha256
+ntp trusted-key 1
+ntp authenticate                       ! only authenticated servers
+ntp access-group serve-only 10         ! serve time to the clients ACL 10 permits
+ntp master 8                           ! serve time even when not synchronised
+no ntp update-clock                    ! measure only, never change the clock
+logging console warnings               ! emergencies alerts critical errors warnings notifications informational debugging
+logging buffered 65536 informational
+logging trap notifications
+logging facility local5
+logging source-interface eth1
+logging host 192.0.2.20
+logging host ipv6 2001:db8::20 transport tcp port 6514
+logging host vrf mgmt 10.99.0.6 transport udp port 1514
+logging level bgp debugging            ! per subsystem
+logging persistent url /var/log/bgprouter size 10485760 filesize 1048576
+username viewer privilege 1 secret PASSWORD   ! web UI user, read only below 15
+username ops ssh privilege 1           ! CLI privilege of an SSH user
+ip http access-class 10                ! web UI: standard ACL; ip http access-class ipv6 NAME
+ip http vrf mgmt                       ! web UI in a management VRF
+line vty 0 4
+ access-class 10 in                    ! SSH logins; ipv6 access-class NAME in
+ exec-timeout 10 0                     ! minutes seconds; 0 = never
+line console 0
+ exec-timeout 5
+```
+
+Exec commands: `clock set 14:30:00 18 Dec 2026`, `reload in 30`, `reload at 02:00 24 Dec`,
+`reload cancel`, `show reload`, `clear logging`.
+
 ## Interfaces
 
 ```
@@ -519,6 +568,74 @@ rule-priority`, and inside the route-map `no match ip address ...`, `no set ...`
 `match.ipv6_address`, `match.length_min`, `match.length_max`, `match.interface`, `set.next_hop`,
 `set.next_hop_v6`, `set.next_hop_verify` (`seq`, `addr`, `track`), `set.default_next_hop`,
 `set.default_next_hop_v6`, `set.interface`, `set.vrf`, `set.table`.
+
+## Multi-WAN uplinks
+
+Several Internet uplinks, each with its own default route, health check and NAT, shared
+by weight and failing over to each other; every connection stays on the uplink it started
+on. The full guide is [multi-wan.md](multi-wan.md). IOS has no such command; `wan uplink`
+is an extension. Nothing is balanced until an uplink exists.
+
+```
+interface eth1
+ ip address dhcp                                ! with uplinks: on several interfaces
+interface eth2
+ ip address dhcp
+!
+wan uplink ISP1
+ description Fibre
+ interface eth1
+ ip next-hop dhcp                               ! or A.B.C.D, or: interface (PPPoE)
+ ipv6 next-hop autoconfig                       ! or X:X::X, or: interface
+ track 1                                        ! healthy while track 1 is up
+ weight 3                                       ! share of new connections (default 1)
+ metric 1                                       ! lowest healthy metric carries traffic (default 1)
+ flush-connections                              ! delete its connections when it goes down
+wan uplink ISP2
+ interface eth2
+ ip next-hop dhcp
+ track 2
+ shutdown                                       ! out of service
+wan load-balance hash source-address            ! a client keeps one uplink (default: per connection)
+wan load-balance distance 5                     ! distance of the default route (default 1)
+```
+
+At most 7 uplinks, all in one VRF; not with `dataplane vpp`. Remove with `no wan uplink
+NAME`, `no wan load-balance hash source-address`, `no wan load-balance distance`, and in
+the uplink mode `no` before any line. JSON: `multi_wan` (`uplinks[]` with `name`,
+`description`, `interface`, `next_hop`, `next_hop6`, `track`, `weight`, `metric`,
+`flush_connections`, `shutdown`; `hash`, `distance`); further DHCP clients in
+`wan_extra[]`.
+
+## VRRP
+
+A virtual gateway address shared by two or more routers on a LAN (VRRPv3, RFC 9568, IPv4
+and IPv6). The full guide is [vrrp.md](vrrp.md).
+
+```
+interface eth0
+ vrrp 1 address-family ipv4
+  address 192.0.2.254 primary                   ! more: address A.B.C.D secondary
+  priority 150                                  ! 1-254, default 100
+  preempt delay minimum 30                      ! or: no preempt (default: preempt at once)
+  timers advertise 1000                         ! milliseconds, 10-40950 (default 1000)
+  track 1 decrement 60                          ! while track 1 is down
+  description LAN gateway
+  virtual-mac                                   ! extension: macvlan with 00:00:5e:00:01:01
+  sync-group LAN                                ! extension: fail over with the other members
+  shutdown
+ vrrp 1 address-family ipv6
+  address 2001:db8:1::fe/64
+  address fe80::fe primary                      ! the virtual link-local (needs virtual-mac)
+ vrrp 2 ip 192.0.2.253                          ! IOS VRRPv2 one-line forms, IPv4
+ vrrp 2 priority 110
+```
+
+Remove a group with `no vrrp N address-family ipv4|ipv6` (or `no vrrp N` in the one-line
+form), and its settings with `no` in the group's mode. JSON: `vrrp[]` with `interface`,
+`id`, `family` (`ipv4`, `ipv6`), `addresses`, `priority`, `no_preempt`, `preempt_delay`,
+`advertise_ms`, `tracks` (`track`, `decrement`), `description`, `shutdown`, `virtual_mac`,
+`sync_group`.
 
 ## Administrative distances
 

@@ -127,7 +127,10 @@ new object that starts down; its clients see it go down if it was up.
 |---|---|---|
 | Static route | `ip route ... track N` | The line is used only while track N is up; a floating route takes over meanwhile. See [static routes](configuration.md#static-routes) |
 
-Other features (multi-WAN, VRRP) use the same objects through the Go API below.
+| Multi-WAN uplink | `wan uplink NAME` / `track N` | The uplink carries traffic only while track N is up. See [multi-wan.md](multi-wan.md) |
+| VRRP group | `vrrp N address-family ...` / `track N decrement D` | While track N is down, the group's priority drops by D. See [vrrp.md](vrrp.md) |
+
+Other features use the same objects through the Go API below.
 
 ### Go API
 

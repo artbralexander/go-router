@@ -141,18 +141,33 @@ func (r *Router) units(old, target *Config) []*unit {
 
 	// ---- kernel links
 
+	// Forwarding off means "leave it as the system has it", at boot and live:
+	// turning it off restores the values from before the router first turned
+	// it on, so removing it ends in the state a fresh boot would have.
+	// The saved values live on the Router: units are rebuilt for every change.
+	fwdKeys := []string{"net/ipv4/ip_forward", "net/ipv6/conf/all/forwarding"}
 	same(&unit{name: "forwarding", class: classResource,
 		spec: func(c *Config) any { return c.IPForwarding },
 		start: func(c *Config) error {
-			v := "0"
-			if *c.IPForwarding {
-				v = "1"
+			if !*c.IPForwarding {
+				for k, v := range r.fwdSaved {
+					if err := writeSysctl(k, v); err != nil {
+						slog.Warn("restore forwarding", "sysctl", k, "err", err)
+					}
+				}
+				r.fwdSaved = nil
+				return nil
 			}
-			if v == "0" && !r.live {
-				return nil // at boot, leave forwarding as the system has it
+			if r.fwdSaved == nil {
+				r.fwdSaved = map[string]string{}
+				for _, k := range fwdKeys {
+					if v, err := readSysctl(k); err == nil {
+						r.fwdSaved[k] = v
+					}
+				}
 			}
-			for _, k := range []string{"net/ipv4/ip_forward", "net/ipv6/conf/all/forwarding"} {
-				if err := writeSysctl(k, v); err != nil {
+			for _, k := range fwdKeys {
+				if err := writeSysctl(k, "1"); err != nil {
 					slog.Warn("set forwarding", "sysctl", k, "err", err)
 				}
 			}
@@ -883,9 +898,18 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 		}})
 
 	ssh := &unit{name: "ssh", class: classResource,
-		spec: func(c *Config) any { return struct{ S *SSHConfig }{c.SSH} },
+		spec: func(c *Config) any {
+			if s := sshWithBanner(c); s != nil {
+				return struct {
+					S      *SSHConfig
+					Banner bool
+				}{s, s.LoginBanner}
+			}
+			return struct{ S *SSHConfig }{nil}
+		},
 		start: func(c *Config) error {
-			if err := applySSH(c.SSH); err != nil {
+			setSSHPrivileges(c.SSH) // system area: read-only CLI users (mgmt.go)
+			if err := applySSH(sshWithBanner(c)); err != nil {
 				slog.Warn("ssh server not configured", "proto", "ssh", "err", err)
 			}
 			return nil
@@ -976,11 +1000,8 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 		},
 		start: func(c *Config) error {
 			w := r.newRouterWAN(c)
-			w.onDNS = func(servers []netip.Addr) {
-				if d := r.dnsServer(); d != nil {
-					d.SetUpstreams(servers)
-				}
-			}
+			w.onDNS = func([]netip.Addr) { r.refreshUpstreams() } // with the other WAN clients' (ha.go)
+			w.noDefault.Store(mwanDHCP(c, c.WAN.Interface))       // multi-WAN installs the default route (ha.go)
 			w.onPD = r.delegated
 			w.release = func() bool { return r.ctx.Err() == nil } // DHCP area: release when removed, not at shutdown
 			r.wan = w
@@ -996,15 +1017,22 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 			return nil
 		}})
 
+	r.systemUnits(old, target, add) // system area: clock, NTP, logging, banners, resolver (system_unit.go)
+	r.haUnits(old, target, add)     // multi-WAN and HA: further WAN clients, multi-wan, vrrp (ha.go)
+
 	web := &unit{name: "web", class: classResource,
 		spec:  func(c *Config) any { return c.Web },
-		start: r.startWeb}
+		start: r.startWeb,
+		// users, privileges and access classes change in place (system area, mgmt.go)
+		restart: webRestartReason,
+		update:  func(_, c *Config) error { return r.updateWeb(c) }}
 	add(web)
 }
 
 // startWeb serves the web UI. The listener is retried: its address may appear later.
 func (r *Router) startWeb(c *Config) error {
 	web := &http.Server{Addr: c.Web.Listen, Handler: r.webHandler(c.Web), ReadHeaderTimeout: 10 * time.Second}
+	_ = r.updateWeb(c) // system area: access classes (mgmt.go)
 	first, err := webListen(c)
 	if err != nil && (r.live || r.super.strict) {
 		return fmt.Errorf("http %s: %w", web.Addr, err)

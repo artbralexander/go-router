@@ -23,6 +23,9 @@ import (
 var version = "0.3.0"
 
 type Router struct {
+	// fwdSaved: the kernel forwarding values from before the router turned
+	// forwarding on, restored when it is turned off (the "forwarding" unit).
+	fwdSaved  map[string]string
 	inventory func() ([]ifaceView, error) // optional inventory provider
 
 	started time.Time
@@ -52,6 +55,7 @@ type Router struct {
 	dhcp       *DHCPServer
 	ra         *RADaemon
 	wan        *WAN
+	ha         *haRuntime // multi-WAN and HA (ha.go)
 	dns        *DNSServer
 	ddns       *DDNSClient // dynamic DNS client (dns_ddns.go)
 	dhcpRelay  *dhcpRelay  // DHCP area: helper addresses and DHCPv6 relay destinations
@@ -74,6 +78,7 @@ type Router struct {
 	cfgMu   sync.Mutex // guards cfg once the API is serving (live policy changes swap it)
 
 	rtg routingRuntime // routing area: tracking, VRF RIBs (routing.go)
+	sys systemRuntime  // system area: NTP, web logins (system_unit.go)
 }
 
 func (r *Router) config() *Config {
@@ -112,8 +117,8 @@ func main() {
 	if *debug {
 		level = slog.LevelDebug
 	}
-	slog.SetDefault(slog.New(newTeeHandler(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level}),
-		slog.NewTextHandler(logBuffer, &slog.HandlerOptions{Level: level}))))
+	// console, buffer, syslog servers and the persistent file (syslog.go)
+	slog.SetDefault(slog.New(logs.handler(level)))
 
 	rolledBack := false
 	cfgMgr(*cfgPath).checkUnconfirmed() // a confirmed commit on trial when the router stopped
@@ -240,7 +245,7 @@ func run(cfg *Config, cfgPath string, strict bool) (bool, error) {
 	// cancel first: components must see the end before they are waited for
 	defer func() { cancel(); r.stop() }()
 
-	api := &http.Server{Handler: withSystemAPI(r.webHandler(nil)), ConnContext: markAPISocket, ReadHeaderTimeout: 10 * time.Second}
+	api := &http.Server{Handler: withSystemAPI(r.webHandler(nil)), ConnContext: markAPISocketPeer, ReadHeaderTimeout: 10 * time.Second}
 	// The local API is what the CLI and health checks use, so it must listen.
 	ln, err := listenAPI(cfg.API)
 	if err != nil {
@@ -646,6 +651,7 @@ func (r *Router) apiHandler() http.Handler {
 		js(w, r.ospf.Status())
 	})
 	r.registerWireGuard(mux)
+	r.registerSystemAPI(mux) // system area: clock, NTP, logging, resources, reload schedule (system_unit.go)
 	mux.HandleFunc("/api/wgmesh/paths", func(w http.ResponseWriter, _ *http.Request) {
 		var result wgPaths
 		if r.bgp != nil && r.bgp.mesh != nil {
@@ -795,6 +801,7 @@ func (r *Router) apiHandler() http.Handler {
 		js(w, l.Status(q.URL.Query().Get("macs") != ""))
 	})
 	r.routingAPI(mux, js) // routing area: ip sla, track (routing.go)
+	r.haAPI(mux, js)      // multi-WAN and HA: /api/multi-wan, /api/vrrp (ha.go)
 	r.ifaceAPI(mux, js)   // interfaces area: counters, ARP/ND tables (iface_api.go)
 	r.diagAPI(mux, js)    // diagnostics: ping, traceroute, capture, debug, tech-support (diag_api.go)
 	mux.HandleFunc("/api/isis", func(w http.ResponseWriter, _ *http.Request) {

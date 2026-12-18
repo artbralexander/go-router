@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -93,7 +94,11 @@ func certFingerprint(c tls.Certificate) string {
 
 // webListen opens the web UI's listener: HTTPS with secure-server, else plain HTTP.
 func webListen(c *Config) (net.Listener, error) {
-	l, err := net.Listen("tcp", c.Web.Listen)
+	var lc net.ListenConfig
+	if c.Web.VRF != "" { // system area: "ip http vrf NAME" serves in the management VRF
+		lc.Control = bindToDevice(c.Web.VRF)
+	}
+	l, err := lc.Listen(context.Background(), "tcp", c.Web.Listen)
 	if err != nil || !c.Web.TLS {
 		return l, err
 	}

@@ -16,6 +16,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"text/tabwriter"
 	"time"
 	"unicode"
@@ -60,7 +61,10 @@ type cliCtx struct {
 	clock    func() time.Time
 	readLine func(prompt string) (string, error) // input for configure terminal
 	pending  func() bool                         // more input is already waiting (a paste or a script)
+	idle     time.Duration                       // exec-timeout of this line (interactive only)
+	restore  func()                              // puts the terminal back before an idle exit
 	cisco    bool                                // "interface-naming cisco": show and accept IOS interface names
+	priv     int                                 // session privilege from /api/system/session (0: not asked, full)
 	cur      *cliNode                            // grammar of the current mode (nil = exec)
 	vrf      string                              // VRF of the running show command ("" = default)
 	// capture runs a command and returns its output (tests replace it; nil = exec).
@@ -271,9 +275,9 @@ func cliTree() *cliNode {
 					interfaceParam("Interface name").do(func(c *cliCtx, a []string) error { return c.showRunningInterface(a[0]) })),
 			).do(running),
 			kw("tech-support", "Show system information for Tech-Support").do(func(c *cliCtx, _ []string) error { return c.showTechSupport() }),
-			kw("logging", "Show the contents of logging buffers").do(func(c *cliCtx, _ []string) error { return c.showLogging(200) }),
+			kw("logging", "Show the contents of logging buffers", loggingShowNodes()...).do(func(c *cliCtx, _ []string) error { return c.showLoggingFull(200) }),
 			kw("startup-config", "Contents of startup configuration").do(func(c *cliCtx, _ []string) error { return c.showStartup() }),
-		).with(cfgMgmtShowNodes()...).with( // archive, commit history, locks: cli_cfgmgmt.go
+		).with(cfgMgmtShowNodes()...).with(systemShowNodes()...).with( // archive, commit history, locks: cli_cfgmgmt.go
 			kw("interfaces", "Interface status and configuration",
 				kw("brief", "Brief summary").do(func(c *cliCtx, _ []string) error { return c.showInterfaces() }),
 				kw("status", "Line status").do(func(c *cliCtx, _ []string) error { return c.showInterfacesStatus() }),
@@ -312,7 +316,7 @@ func cliTree() *cliNode {
 			kw("wireguard", "WireGuard information", wireGuardShowNode(),
 				kw("mesh", "Check local site advertisement", kw("paths", "Show WireGuard path health and AllowedIPs").do(func(c *cliCtx, _ []string) error { return c.showWGPaths() }), kw("sites", "Show every known site with certificate expiry").do(func(c *cliCtx, _ []string) error { return c.showWGSites() })).do(func(c *cliCtx, _ []string) error { return c.showWGMesh() })).do(func(c *cliCtx, _ []string) error { return c.showWireGuard("") }),
 			kw("pppoe", "PPPoE workers and kernel sessions").do(showPPPoE),
-			kw("processes", "Router components and their health").do(func(c *cliCtx, _ []string) error { return c.showProcesses() }),
+			kw("processes", "Router components and their health", processNodes()...).do(func(c *cliCtx, _ []string) error { return c.showProcesses() }),
 			kw("lldp", "LLDP information",
 				kw("neighbors", "LLDP neighbor information",
 					kw("detail", "Show detailed information").do(func(c *cliCtx, _ []string) error { return c.showLLDPNeighbors(true, "") }),
@@ -320,10 +324,9 @@ func cliTree() *cliNode {
 				).do(func(c *cliCtx, _ []string) error { return c.showLLDPNeighbors(false, "") }),
 			).do(func(c *cliCtx, _ []string) error { return c.showLLDP() }),
 			kw("bridge", "Bridge Forwarding/Filtering Database").do(func(c *cliCtx, _ []string) error { return c.showBridge() }),
-			kw("clock", "Display the system clock").do(func(c *cliCtx, _ []string) error {
-				fmt.Fprintln(c.out, c.now().Format("15:04:05.000 MST Mon Jan 2 2006"))
-				return nil
-			}),
+			kw("clock", "Display the system clock",
+				kw("detail", "Display detailed information").do(func(c *cliCtx, _ []string) error { return c.showClock(true) }),
+			).do(func(c *cliCtx, _ []string) error { return c.showClock(false) }), // system area (cli_system.go)
 			kw("arp", "ARP table").do(func(c *cliCtx, _ []string) error { return c.runLocal("ip", "-4", "neighbor", "show") }),
 			kw("ip", "IP information",
 				ddnsShowNode(),
@@ -431,7 +434,8 @@ func cliTree() *cliNode {
 			nat64ShowNode(),
 			nat66ShowNode(),
 			conntrackShowNode(),
-			kw("wan", "Internet uplink status").do(func(c *cliCtx, _ []string) error { return c.showKV("/api/wan") }),
+			kw("wan", "Internet uplink status", wanShowNodes()...).do(func(c *cliCtx, _ []string) error { return c.showKV("/api/wan") }),
+			vrrpShowNode(), // HA (cli_ha.go)
 			dnsShowNode(),
 			hostsShowNode(),
 			dhcpShowNode(),
@@ -444,7 +448,7 @@ func cliTree() *cliNode {
 				kw("mac", "MAC addresses", kw("vni", "VNI", kw("all", "All VNIs").do(func(c *cliCtx, _ []string) error { return c.showEVPNMAC() }))).do(func(c *cliCtx, _ []string) error { return c.showEVPNMAC() }),
 			),
 			kw("isis", "IS-IS information", isisShowNodes()...),
-		),
+		).with(diagShowNodes()...), // diagnostics (cli_diag.go)
 		kw("configure", "Enter configuration mode",
 			kw("terminal", "Configure from the terminal", configureTerminalNodes()...).do(func(c *cliCtx, _ []string) error { return c.configure() }),
 		).with(configureNodes()...).do(func(c *cliCtx, _ []string) error { return c.configure() }),
@@ -477,7 +481,9 @@ func cliTree() *cliNode {
 			dnsClearNode(),
 			nat66ClearNode(),
 			conntrackClearNode(),
+			loggingClearNode(), // system area (cli_system.go)
 		),
+		clockExecNode(),
 		ciscoTop()[0], ciscoTop()[1],
 		kw("terminal", "Set terminal line parameters", kw("length", "Set number of lines on a screen", param("<0-512>", "Number of lines").do(func(*cliCtx, []string) error { return nil }))),
 		kw("exit", "Exit from the EXEC").do(func(*cliCtx, []string) error { return errExit }),
@@ -677,6 +683,8 @@ func runCLI(args []string) int {
 	if restore, err := makeRaw(fd); err == nil {
 		restore()
 		fmt.Fprintf(c.out, "\n%s - bgprouter CLI. Type '?' for help, Tab to complete.\n\n", c.host)
+		c.idle = c.startSession() // system area (cli_system.go)
+		c.restore = restore
 		return c.interactive(root, fd)
 	}
 	// piped input: one command per line, no prompts
@@ -715,7 +723,10 @@ func (c *cliCtx) script(root *cliNode) int {
 
 // interactive runs the CLI on a terminal with full line editing.
 func (c *cliCtx) interactive(root *cliNode, fd int) int {
-	ed := newLineEditor(os.Stdin, c.out)
+	var last atomic.Int64
+	last.Store(time.Now().UnixNano())
+	idleWatch(&last, c.idle, c.out, c.restore)
+	ed := newLineEditor(activityReader{os.Stdin, &last}, c.out)
 	ed.raw = func() (func(), error) { return makeRaw(fd) }
 	ed.width = func() int { return termWidth(int(os.Stdout.Fd())) }
 	c.attachEditor(ed, root)
@@ -723,7 +734,7 @@ func (c *cliCtx) interactive(root *cliNode, fd int) int {
 		ed.loadHistory(filepath.Join(home, ".bgprouter_history"))
 	}
 	for {
-		line, err := ed.ReadLine(c.host + "# ")
+		line, err := ed.ReadLine(c.host + c.promptChar() + " ")
 		if err != nil {
 			return 0
 		}
@@ -919,6 +930,7 @@ func (c *cliCtx) showVersion() error {
 	}
 	fmt.Fprintf(c.out, "Router ID %s\n", sys.RouterID)
 	fmt.Fprintf(c.out, "Routing protocols enabled: %s\n", strings.Join(sys.Protocols, ", "))
+	c.showVersionSystem() // system area (cli_system.go)
 	return nil
 }
 

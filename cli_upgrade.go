@@ -157,6 +157,6 @@ func systemCommands() []*cliNode {
 			param("WORD", "flash:NAME").do(func(c *cliCtx, a []string) error {
 				return c.systemPost("/api/system/delete", url.Values{"name": {a[0]}})
 			})),
-		kw("reload", "Restart the router").do(func(c *cliCtx, _ []string) error { return c.reload() }),
+		kw("reload", "Restart the router", reloadNodes()...).do(func(c *cliCtx, _ []string) error { return c.reload() }),
 	}
 }

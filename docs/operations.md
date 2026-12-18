@@ -653,10 +653,37 @@ next hop has no ARP entry. If small frames pass but large ones do not, check GRO
 the AC (log) and the MTU of the core path, which must fit the frame plus 4 bytes per
 label, 4 for the control word and 14 for the inner Ethernet header.
 
+## Multi-WAN and VRRP
+
+Both labs need the lab image (`docker compose build gorouter`) and run in your private
+Docker daemon: one privileged container with network namespaces, no compose project.
+
+| Lab | Checks |
+|---|---|
+| `bash lab/mwan/verify.sh` | Two DHCP uplinks (ISPs are bgprouter DHCP servers), probes bound to each uplink, failover order, a long-lived connection and its mark, 3:1 weighted balancing, per-source hashing, an upstream failure with the link up, flushing, recovery, a link failure, IPv6, a DHCP gateway change, clean removal. About 4 minutes |
+| `bash lab/vrrp/verify.sh` | Two routers and a host, in the global table and again in VRF `blue`: election, master loss with gratuitous ARP, preempt delay, tracked uplink failure, live priority change, sync group fault, virtual MAC, removal |
+
+Log lines:
+
+| Line | Meaning |
+|---|---|
+| `multi-wan uplink down` (`uplink`, `reason`) | The uplink stopped carrying new connections: shut down, interface missing or down, no gateway or DHCP lease, or its track down |
+| `multi-wan uplink up` | It is healthy again |
+| `multi-wan: connections of a failed uplink flushed` | `flush-connections` deleted this many connections |
+| `multi-wan: kernel update` at WARN | A kernel step failed (nftables, ip rule, route); it is retried every second |
+| `VRRP state` (`interface`, `group`, `family`, `vrf`, `state`, `was`, `master`, `priority`, `reason`) | A group changed state |
+
 ## Troubleshooting
 
 | Symptom | Where to look |
 |---|---|
+| `show clock` starts with `*` though `ntp server` is configured | No server is usable. `show ntp associations detail` gives each server's last error: no reply (routing, VRF, firewall on the server's side), `authentication failed` (key or `ntp trusted-key`), `kiss code DENY` (the server refuses us; asked again after an hour), `server is not synchronised`. `show ntp status` shows `clock error` when the kernel refused the change (a container without `CAP_SYS_TIME`). |
+| The log says `offset ... is over the 1000 s limit: not followed` | The clock is far off after it was synchronised once; NTP will not jump that far on its own. Set it with `clock set`, or restart the router to let NTP step it at the first synchronisation. |
+| A syslog server receives nothing | `show logging` lists each host with sent, dropped and error counters and the last error. UDP errors are rare (no route, or no `vrf`); for TCP, `not connected` with a refusal means nothing listens there. Check `logging trap` is not stricter than the messages you expect. |
+| SSH or the web UI refuses a client after `access-class` | Denied sources are dropped in nftables before the service sees them: `nft list table inet bgprouter_mgmt` shows the rules and counters. The web UI also answers `403 access from this address is not permitted`. Loopback is always allowed. |
+| A web or SSH user cannot change anything | Its privilege is below 15 (`username NAME privilege 1`, `username NAME ssh privilege 1`): changes fail with `403 privilege level 15 is required to change the router`, and the CLI prompt ends in `>`. |
+| `reload in` answers `reload needs the VM or installed image` | Scheduled reloads reboot the machine; in a container there is nothing to reboot. |
+| `hostname not set in the system` in the log | The kernel refused `sethostname` (a container without `CAP_SYS_ADMIN`). The router's own name is still used in its output and logs. |
 | Traffic between two zones is dropped though nothing denies it | Between zones, only a zone-pair's policy allows traffic, and an interface in a zone cannot talk to an interface in no zone. `show firewall explain in IF out IF ...` names the step; `show zone security` lists the members. |
 | A guest network with `ip nat inside` reaches the web UI | Without zones, `ip nat inside` makes the interface trusted. Put it in a zone with a zone-pair to `self` ([firewall.md](firewall.md#nat-inside-trust-and-zones)). |
 | A running connection stopped after a firewall change | Intended: packets of established connections in the original direction are checked against the new policy. Add a permit for it. |
@@ -669,6 +696,9 @@ label, 4 for the control word and 14 for the inner Ethernet header.
 | `show ip policy` shows `routed normally` for an entry, or packets ignore the policy | The state names why (track down, next hop not directly connected, interface down). Otherwise compare `ip rule` and `ip route show table 10000NN` with the marks in `nft list table inet bgprouter_pbr`; the log line `policy routing not fully installed` and the `%` line of `show ip policy` give kernel errors. See [policy-routing.md](policy-routing.md#troubleshooting-pbr). |
 | A route is in our BGP table but a neighbor never receives it; the log says `route not advertised: its path attributes do not fit in a BGP message` | Its attributes are longer than a 4096-byte UPDATE allows: usually a very long AS path (prepending gone wrong) or thousands of communities added by policy. `show bgp neighbors` counts such routes. Strip communities in the outbound route-map or fix the prepend. |
 | An iBGP session fails with `Bad BGP Identifier` | Both routers have the same router ID, which RFC 6286 allows only between different ASes. Give each its own `router-id`. |
+| A multi-WAN uplink stays `down` | `show wan uplinks` names the reason: `no DHCP lease` (`show dhcp client`), `track N down` (the probe must use `source-interface` of the uplink; `show ip sla statistics`), `link down`. See [multi-wan.md](multi-wan.md#troubleshooting) |
+| Connections through a failed uplink hang for minutes | Add `flush-connections` to the uplink, so that they are deleted when it goes down and start again elsewhere |
+| Both VRRP routers are master | They do not hear each other's advertisements: `show vrrp` counts them; check firewalls, the group number and family, and that 224.0.0.18 / ff02::12 pass the switch. See [vrrp.md](vrrp.md#troubleshooting) |
 | The web UI answers `the web UI needs a password` | The configuration has `ip http server` but no `username NAME secret PASSWORD` (allowed on loopback in older versions). Add the user. |
 | The web UI answers `429 too many failed logins` | Five wrong passwords from that address within a minute. Wait a minute; if it was not you, the log names the address. |
 | The browser warns about the web UI's certificate | It is self-signed. Compare its SHA-256 fingerprint with the one in the log line `web UI serves HTTPS`, or install a certificate from your CA in `/var/lib/bgprouter/web.crt` and `web.key`. |
