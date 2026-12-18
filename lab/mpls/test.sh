@@ -44,7 +44,7 @@ B=$(cat $here/backend 2>/dev/null || echo linux)
 case $B in ebpf-xdp) mode=xdp-generic ;; ebpf-xdp-native) mode=xdp-native ;; *) mode=tc ;; esac
 # the backend's name in the configuration
 CB=$B; [ "$B" = ebpf-xdp-native ] && CB=ebpf-xdp
-ctr() { wget -qO- http://127.0.0.1:8179/api/mpls/forwarding | sed -n "s/.*\"$1\": *\([0-9]*\).*/\1/p" | head -1; }
+ctr() { bgprouter api /api/mpls/forwarding | sed -n "s/.*\"$1\": *\([0-9]*\).*/\1/p" | head -1; }
 # sessions: how many LDP and BGP sessions came up so far
 sessions() { grep -cE 'session up|session established' /var/log/pe1.log; }
 
@@ -176,7 +176,7 @@ wait_for 10 "transit: we answer for an expired label (swap)" "[ \"\$(hop 1 pe3 -
 wait_for 10 "penultimate hop: we answer before popping" "hop 2 pe2 -s 10.255.0.2 10.255.0.3 | grep -qE '^10\.1\.[12]\.1\$'"
 wait_for 20 "VPN transit: the reply follows the label stack" "[ \"\$(hop 2 h3 192.168.2.10)\" = 10.1.3.1 ]"
 wait_for 20 "VPN egress: the reply is routed in the VRF" "[ \"\$(hop 2 h3 192.168.1.10)\" = 10.1.3.1 ]"
-wait_for 5 "the replies are counted" "wget -qO- http://127.0.0.1:8179/api/mpls | grep -qE '\"ttl_expired_replies\": *[1-9]'"
+wait_for 5 "the replies are counted" "bgprouter api /api/mpls | grep -qE '\"ttl_expired_replies\": *[1-9]'"
 
 if [ "$B" != linux ]; then
   wait_for 5 "expiring labels are handed to the kernel and its responder" "[ \$(ctr punt_ttl_expiring) -gt 0 ]"

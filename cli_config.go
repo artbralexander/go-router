@@ -675,10 +675,10 @@ func isTimeout(err error) bool {
 }
 
 func (c *cliCtx) getText(path string) (string, error) {
-	cl := http.Client{Timeout: cliGetTimeout}
-	resp, err := cl.Get("http://" + c.api + path)
+	cl, base := apiClient(c.api, cliGetTimeout)
+	resp, err := cl.Get(base + path)
 	if err != nil {
-		return "", fmt.Errorf("cannot reach router daemon at %s", c.api)
+		return "", apiUnreachable(c.api, err)
 	}
 	defer resp.Body.Close()
 	b, _ := io.ReadAll(resp.Body)
@@ -689,8 +689,8 @@ func (c *cliCtx) getText(path string) (string, error) {
 }
 
 func (c *cliCtx) postText(path, body string) error {
-	cl := http.Client{Timeout: cliPostTimeout}
-	req, err := http.NewRequest(http.MethodPost, "http://"+c.api+path, strings.NewReader(body))
+	cl, base := apiClient(c.api, cliPostTimeout)
+	req, err := http.NewRequest(http.MethodPost, base+path, strings.NewReader(body))
 	if err != nil {
 		return err
 	}
@@ -701,7 +701,7 @@ func (c *cliCtx) postText(path, body string) error {
 		if isTimeout(err) {
 			return errNoAnswer{cliPostTimeout}
 		}
-		return fmt.Errorf("cannot reach router daemon at %s", c.api)
+		return apiUnreachable(c.api, err)
 	}
 	defer resp.Body.Close()
 	b, _ := io.ReadAll(resp.Body)
@@ -723,15 +723,16 @@ func (c *cliCtx) postText(path, body string) error {
 
 // postJSON posts a configuration and decodes the answer.
 func (c *cliCtx) postJSON(path, body string, out any) error {
-	req, err := http.NewRequest(http.MethodPost, "http://"+c.api+path, strings.NewReader(body))
+	cl, base := apiClient(c.api, 30*time.Second)
+	req, err := http.NewRequest(http.MethodPost, base+path, strings.NewReader(body))
 	if err != nil {
 		return err
 	}
 	req.Header.Set("Content-Type", "text/plain")
 	req.Header.Set("X-Requested-With", "bgprouter")
-	resp, err := (&http.Client{Timeout: 30 * time.Second}).Do(req)
+	resp, err := cl.Do(req)
 	if err != nil {
-		return fmt.Errorf("cannot reach router daemon at %s", c.api)
+		return apiUnreachable(c.api, err)
 	}
 	defer resp.Body.Close()
 	b, _ := io.ReadAll(resp.Body)

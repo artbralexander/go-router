@@ -53,7 +53,8 @@ hostname NAME
 router-id A.B.C.D                 ! required; used by every protocol
 ip routing | no ip routing        ! IPv4 forwarding (plus "ipv6 unicast-routing")
 no fib-install                    ! compute routes, do not program the kernel
-api listen ADDR:PORT              ! HTTP API (default 127.0.0.1:8179)
+api socket PATH                   ! Unix socket of the local API (default /run/bgprouter/api.sock)
+api listen ADDR:PORT              ! obsolete: accepted and ignored, the API has no TCP listener
 ip http server ADDR:PORT          ! web UI
 username NAME secret PASSWORD     ! web UI basic auth (required unless it listens on loopback)
 ```
@@ -1381,7 +1382,8 @@ username admin ssh secret PASSWORD  ! plaintext is stored as a SHA-512 ($6$) has
 username admin ssh public-key ssh-ed25519 AAAA... comment
 ```
 
-`show ip ssh` shows the state. At least one user is required. Root cannot log in over SSH;
+`show ip ssh` shows the state. At least one user is required. The accounts are members of
+the group `bgprouter`, which is what lets their CLI use the daemon's API socket. Root cannot log in over SSH;
 `no ip ssh server` stops the service and removes the accounts bgprouter created. The
 existing `username NAME secret PASSWORD` (no `ssh`) is the web UI login and is unchanged.
 

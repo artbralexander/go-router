@@ -602,8 +602,10 @@ func buildIOSGrammar() map[string]*cliNode {
 			return nil
 		}),
 		kw("api", "Local management API",
-			kw("listen", "Listen address",
-				param("WORD", "address:port").set(func(b *iosB, t []string) error { b.c.API = t[2]; return nil }))),
+			kw("socket", "Unix socket the CLI connects to",
+				param("WORD", "Absolute path, default "+defaultAPISocket).set(func(b *iosB, t []string) error { b.c.API = t[2]; return nil })),
+			kw("listen", "Obsolete: the API has no TCP listener, the address is ignored",
+				param("WORD", "address:port").set(func(b *iosB, t []string) error { return nil }))),
 		kw("username", "Establish user name authentication (web UI; SSH with the ssh keyword)",
 			param("WORD", "User name",
 				kw("ssh", "SSH login for this user (the shell is the router CLI)",
@@ -2399,8 +2401,8 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 	if c.InstallRoutes != nil && !*c.InstallRoutes {
 		w(0, "no fib-install")
 	}
-	if c.API != "" && c.API != "127.0.0.1:8179" {
-		w(0, "api listen %s", c.API)
+	if c.API != "" && c.API != defaultAPISocket {
+		w(0, "api socket %s", c.API)
 	}
 	if c.Web != nil {
 		w(0, "ip http server %s", c.Web.Listen)

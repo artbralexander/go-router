@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"os/user"
+	"slices"
 	"strings"
 )
 
@@ -26,6 +27,20 @@ func sshCmd(stdin string, name string, args ...string) error {
 		return fmt.Errorf("%s: %w: %s", name, err, strings.TrimSpace(out.String()))
 	}
 	return nil
+}
+
+// inGroup reports whether a user is a member of a group.
+func inGroup(name, group string) bool {
+	u, err := user.Lookup(name)
+	if err != nil {
+		return false
+	}
+	g, err := user.LookupGroup(group)
+	if err != nil {
+		return false
+	}
+	ids, _ := u.GroupIds()
+	return slices.Contains(ids, g.Gid)
 }
 
 func sshManaged() map[string]bool {
@@ -99,6 +114,15 @@ func applySSH(c *SSHConfig) error {
 		}
 	}
 	now := map[string]bool{}
+	if len(c.Users) > 0 {
+		// the CLI these users log in to reaches the daemon through its socket
+		if _, ok := lookupGID(apiGroup); !ok {
+			if err := sshCmd("", "addgroup", "-S", apiGroup); err != nil {
+				return err
+			}
+		}
+		regroupAPISocket()
+	}
 	for _, u := range c.Users {
 		now[u.Name] = true
 		if _, err := user.Lookup(u.Name); err != nil {
@@ -106,6 +130,11 @@ func applySSH(c *SSHConfig) error {
 				return err
 			}
 			managed[u.Name] = true
+		}
+		if !inGroup(u.Name, apiGroup) {
+			if err := sshCmd("", "addgroup", u.Name, apiGroup); err != nil {
+				return err
+			}
 		}
 		hash := u.Secret
 		if hash == "" {

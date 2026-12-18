@@ -36,15 +36,15 @@ for p in t1 t2; do [ "$(cat /sys/class/net/$p/brport/state)" = 4 ] && blk=$((blk
 for p in t1b t2b; do [ "$(ip netns exec sw2 cat /sys/class/net/$p/brport/state)" = 4 ] && blk=$((blk+1)); done
 chk "exactly one of the four trunk ports blocks (got $blk)" "[ $blk = 1 ]"
 echo "--- dut"; bgprouter cli -c "show spanning-tree"
-echo "--- sw2"; ip netns exec sw2 bgprouter cli -c "show spanning-tree"
+echo "--- sw2"; ip netns exec sw2 bgprouter cli -a /run/bgprouter-sw2/api.sock -c "show spanning-tree"
 chk "dut is the root" "bgprouter cli -c 'show spanning-tree' | grep -q 'This bridge is the root'"
-chk "sw2 sees the root through a root port" "ip netns exec sw2 bgprouter cli -c 'show spanning-tree' | grep -q 'Root.*FWD'"
+chk "sw2 sees the root through a root port" "ip netns exec sw2 bgprouter cli -a /run/bgprouter-sw2/api.sock -c 'show spanning-tree' | grep -q 'Root.*FWD'"
 chk "ports to the 802.1D bridge show Peer(STP)" "bgprouter cli -c 'show spanning-tree' | grep t1 | grep -q 'Peer(STP)'"
 chk "ports report P2p" "bgprouter cli -c 'show spanning-tree' | grep -q 'P2p'"
 chk "host port is an edge port" "bgprouter cli -c 'show spanning-tree' | grep p1 | grep -q Edge"
 
 # fail the link that carries traffic: whichever sw2 root port forwards
-RP=$(ip netns exec sw2 bgprouter cli -c 'show spanning-tree' | awk '/Root +FWD/ {print $1; exit}')
+RP=$(ip netns exec sw2 bgprouter cli -a /run/bgprouter-sw2/api.sock -c 'show spanning-tree' | awk '/Root +FWD/ {print $1; exit}')
 echo "sw2 root port is $RP"
 case $RP in t1b) DUTP=t1;; *) DUTP=t2;; esac
 ip netns exec h1 ping -c1 -W1 10.10.0.14 >/dev/null
@@ -54,7 +54,7 @@ i=0; while [ $i -lt 100 ]; do
 done
 T3=$(up); R=$(echo "$T3 $T2" | awk '{printf "%.1f", $1-$2}'); echo "failover took $R s"
 chk "traffic recovers after the active link fails (under 15 s)" "[ \$(echo $R | awk '{print (\$1<15)}') = 1 ]"
-echo "--- sw2 after failover"; ip netns exec sw2 bgprouter cli -c "show spanning-tree"
+echo "--- sw2 after failover"; ip netns exec sw2 bgprouter cli -a /run/bgprouter-sw2/api.sock -c "show spanning-tree"
 ip link set $DUTP up; sleep 14
 chk "ping works after the link returns" "ip netns exec h1 ping -c2 -W1 10.10.0.14 >/dev/null"
 blk=0

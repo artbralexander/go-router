@@ -85,14 +85,15 @@ func (c *cliCtx) keyRequest(method, name, kind, body string, v any) error {
 	if kind != "" {
 		q.Set("kind", kind)
 	}
-	req, err := http.NewRequest(method, "http://"+c.api+"/api/wireguard/keys?"+q.Encode(), strings.NewReader(body))
+	cl, base := apiClient(c.api, 5*time.Second)
+	req, err := http.NewRequest(method, base+"/api/wireguard/keys?"+q.Encode(), strings.NewReader(body))
 	if err != nil {
 		return err
 	}
 	req.Header.Set("X-Requested-With", "bgprouter")
-	resp, err := (&http.Client{Timeout: 5 * time.Second}).Do(req)
+	resp, err := cl.Do(req)
 	if err != nil {
-		return fmt.Errorf("cannot reach router daemon at %s", c.api)
+		return apiUnreachable(c.api, err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {

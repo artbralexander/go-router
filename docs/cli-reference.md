@@ -1,7 +1,7 @@
 # CLI and API reference
 
 Every `show` command the router has, and every HTTP endpoint behind them. The CLI is a client of the
-daemon's HTTP API on `127.0.0.1:8179`, so each command below is one or more of the endpoints at the end.
+daemon's HTTP API on the Unix socket `/run/bgprouter/api.sock`, so each command below is one or more of the endpoints at the end.
 This file is checked by a test (`TestOperatorReferenceCoversCommands`): a new `show` command or endpoint
 that is not listed here fails the build.
 
@@ -360,7 +360,7 @@ configuration mode:
 
 ## HTTP API
 
-All endpoints are on `127.0.0.1:8179`. `GET` returns JSON. Use `?vrf=NAME` for routing and BGP queries. DHCP, WAN and PPPoE status span the router. A `POST`
+All endpoints are on the Unix socket `/run/bgprouter/api.sock` (`bgprouter api PATH`, see [operations](operations.md#http-api)). `GET` returns JSON. Use `?vrf=NAME` for routing and BGP queries. DHCP, WAN and PPPoE status span the router. A `POST`
 needs the header `X-Requested-With: bgprouter`.
 
 | Endpoint | Returns |
@@ -399,7 +399,7 @@ needs the header `X-Requested-With: bgprouter`.
 | `/api/ra` | Router advertisement status, or 404 when unconfigured |
 | `/api/firewall` | Firewall, NAT and port-forward state |
 | `/api/nat64` | NAT64 per VRF: device, prefix, fast path, bindings and counters (an empty list when nothing translates) |
-| `/api/system/boot`, `/api/system/dir` | System slots and files, for `show boot` and `dir`. These and the `/api/system/...` actions below exist only on the local API listener and answer only the router itself |
+| `/api/system/boot`, `/api/system/dir` | System slots and files, for `show boot` and `dir`. These and the `/api/system/...` actions below exist only on the local API socket |
 | `/api/system/copy`, `/api/system/verify`, `/api/system/install`, `/api/system/boot-previous`, `/api/system/delete`, `/api/system/reload` | POST: the `copy`, `verify`, `install`, `install previous`, `delete` and `reload` commands; progress as text, a failure as a last line starting `%ERROR` |
 | `/api/ssh` | SSH server status |
 | `/api/wgmesh/status` | WireGuard mesh: the local advertisement and why it is idle |
@@ -408,7 +408,7 @@ needs the header `X-Requested-With: bgprouter`.
 | `/api/config` | `GET` the running configuration as JSON; `POST` a new one (validated, applied part by part, rolled back on failure; the answer lists the `changes`). `?plan=1` lists them without applying anything; `?save=0` applies without saving |
 | `/api/config/ios` | The running configuration as IOS text |
 | `/api/logs` | `?n=N`: the last N log lines |
-| `/metrics` | Prometheus text for the WireGuard mesh, only on the `metrics listen` address (not on 8179) |
+| `/metrics` | Prometheus text for the WireGuard mesh, only on the `metrics listen` address (not on the API socket) |
 
 When a BGP RPKI cache is configured, prefix detail includes the validation result on received unicast paths. The corresponding `/api/bgp/rib` field is `rpki` (valid, invalid or not-found). Rejected routes are absent from the accepted table.
 

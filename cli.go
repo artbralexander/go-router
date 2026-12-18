@@ -609,10 +609,7 @@ func help(root *cliNode, line string) []string {
 // ---------------------------------------------------------------- driver
 
 func runCLI(args []string) int {
-	api := os.Getenv("BGPROUTER_API")
-	if api == "" {
-		api = "127.0.0.1:8179"
-	}
+	api := apiAddress()
 	var cmds []string
 	for i := 0; i < len(args); i++ {
 		switch args[i] {
@@ -836,10 +833,10 @@ func (c *cliCtx) exec(root *cliNode, line string) error {
 }
 
 func (c *cliCtx) get(path string, v any) error {
-	cl := http.Client{Timeout: 5 * time.Second}
-	resp, err := cl.Get("http://" + c.api + c.apiPath(path))
+	cl, base := apiClient(c.api, 5*time.Second)
+	resp, err := cl.Get(base + c.apiPath(path))
 	if err != nil {
-		return fmt.Errorf("cannot reach router daemon at %s", c.api)
+		return apiUnreachable(c.api, err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
@@ -857,15 +854,15 @@ func (c *cliCtx) get(path string, v any) error {
 }
 
 func (c *cliCtx) post(path string) error {
-	cl := http.Client{Timeout: 5 * time.Second}
-	req, err := http.NewRequest(http.MethodPost, "http://"+c.api+c.apiPath(path), nil)
+	cl, base := apiClient(c.api, 5*time.Second)
+	req, err := http.NewRequest(http.MethodPost, base+c.apiPath(path), nil)
 	if err != nil {
 		return err
 	}
 	req.Header.Set("X-Requested-With", "bgprouter")
 	resp, err := cl.Do(req)
 	if err != nil {
-		return fmt.Errorf("cannot reach router daemon at %s", c.api)
+		return apiUnreachable(c.api, err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
