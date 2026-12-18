@@ -463,9 +463,24 @@ Owner: branch `vp-monitoring`.
 
 | Feature | VyOS equivalent | Before | Now | Pri | Cfg | Show | Tests | DP | Missing / limitations |
 |---|---|---|---|---|---|---|---|---|---|
-| _audit pending_ | | | | | | | | | |
+| SNMP agent v1/v2c, communities with ACLs | `service snmp community X authorization ro`, `network` | MISSING | COMPLETE: in-process agent (own BER codec), `snmp-server community NAME ro [ipv6 ACL] [ACL]`, get/getnext/getbulk, IPv4 and IPv6 listeners, `snmp-server vrf` | P0 | `snmp-server` | `show snmp` | unit + lab (net-snmp client) | kernel and VPP (VPP port counters read from `vppctl show interface`) | read-only: SET answers noAccess; no views |
+| SNMPv3 USM | `service snmp v3 user/group` | MISSING | COMPLETE: `snmp-server group NAME v3 noauth\|auth\|priv [access ACL]`, `snmp-server user NAME GROUP v3 auth md5\|sha PW [priv aes 128 PW]` (RFC 3414 keys, RFC 3826 AES-128), discovery, time window, usmStats reports, persisted engine boots, `snmp-server engineID local` | P0 | yes | `show snmp`, `show snmp engineID` | unit (RFC 3414 vectors) + lab | both | no DES, AES-192/256 or SHA-2 auth; no views or contexts |
+| MIBs | IF-MIB, IP-MIB, BGP4-MIB, HOST-RESOURCES, UCD (net-snmp) | MISSING | COMPLETE for SNMPv2-MIB system, IF-MIB ifTable/ifXTable (HC counters, alias, last change), IP-MIB ipAddrTable and forwarding counters, inetCidrRouteNumber, BGP4-MIB bgpPeerTable, OSPF-MIB neighbours, HOST-RESOURCES and UCD memory/load, SNMP and USM counters | P0 | - | walk | unit + lab | both | BGP4-MIB IPv4 global peers only; no OSPFv3/IS-IS MIBs; no ipCidrRouteTable rows |
+| Notifications | `service snmp trap-target` | MISSING | COMPLETE: `snmp-server host A traps version 2c COMM\|3 LEVEL USER [udp-port]` (VRF), `enable traps snmp linkdown linkup coldstart authentication`, `enable traps bgp` (bgpEstablished/BackwardTransition), `trap-source` | P1 | yes | `show snmp` | unit + lab (snmptrapd, v2c and v3) | both | traps only (no informs, no v1 traps); BGP traps for IPv4 global peers, polled every second |
+| Location, contact | `service snmp location/contact` | MISSING | COMPLETE: `snmp-server location`, `snmp-server contact` | P1 | yes | walk | unit | - | |
+| Flow export (NetFlow v9, IPFIX) | `system flow-accounting` (pmacct, NetFlow v5/v9/IPFIX, sFlow) | MISSING | COMPLETE: Flexible NetFlow `flow record` (match/collect fields, predefined `netflow ipv4\|ipv6 original-input`), `flow exporter` (destination, VRF, source, transport udp, export-protocol netflow-v9\|ipfix, template timeout, dscp), `flow monitor` (record, exporters, active timeout), `ip\|ipv6 flow monitor NAME input\|output`; fed by conntrack events with interface marks in ct labels | P0 | yes | `show flow monitor [NAME] [cache]`, `show flow exporter [statistics]`, `show flow interface` | unit + lab (own collector, v9 and IPFIX) | kernel; VPP ports forced to kernel mode (`vppPortModes`) | flows are connections, not packet samples: no sampling, no inactive timeout, last = conntrack removal; no NetFlow v5 or sFlow; at most 64 monitored interfaces; connections older than the monitor are not labelled |
+| Prometheus metrics | `service monitoring prometheus` (node/frr exporters) | PARTIAL (`/metrics` for the WireGuard mesh only) | COMPLETE: `ip http metrics` serves `/metrics` (and `/api/metrics`) on the web listener with its logins, privilege and access class: interfaces, BGP, OSPF, IS-IS, RIB, conntrack, DHCP leases, resources, file systems, SNMP and flow counters | P1 | yes | HTTP | unit + lab | both (VPP port counters) | no histograms; no push (telegraf/influx) |
+| Interface statistics | `show interfaces counters` | COMPLETE (interfaces area) | reused by SNMP and metrics | - | | | | | |
+| LLDP | `service lldp` | COMPLETE | unchanged | - | | | | | LLDP-MIB not exported |
+| Event handlers | `service event-handler` | MISSING | MISSING | P2 | | | | | no script execution on log or trap events (security cost; out of scope) |
+| sFlow | `system sflow` | MISSING | MISSING | P2 | | | | | needs per-packet sampling (psample/eBPF); conntrack export covers the accounting use |
+| Telegraf / InfluxDB / Zabbix agent | `service monitoring telegraf/zabbix-agent` | MISSING | MISSING | P3 | | | | | Prometheus scrape covers it; no third-party daemons |
 
-Notes for monitoring and telemetry: none yet.
+Notes for monitoring and telemetry: SNMP, flow export and metrics are off unless configured,
+and the SNMP port is opened in the firewall on non-WAN interfaces (`firewall_allow.go`); the community and group ACLs filter sources.
+Communities, v3 passwords and trap communities are redacted in archives and diffs. Flow export
+needs `nf_conntrack` with labels and ctnetlink events; it turns on `nf_conntrack_acct` while
+running and restores it. Guide: [monitoring.md](monitoring.md).
 
 
 ## 14. Routing protocol quality of life
