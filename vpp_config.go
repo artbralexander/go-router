@@ -300,7 +300,18 @@ func vppBaseModes(c *Config) map[string]string {
 	}
 	if d := c.DHCP; d != nil {
 		for _, i := range d.Interfaces {
-			set(i.Name, "DHCP server")
+			if i.Network == "" { // network pools serve relayed requests, sent to the router's address
+				set(i.Name, "DHCP server")
+			}
+		}
+	}
+	// VPP does not hand broadcast DHCP requests to the kernel's relay agent
+	if r := c.DHCPRelay; r != nil {
+		for _, i := range r.Interfaces {
+			set(i.Name, "DHCP relay")
+		}
+		for _, i := range r.Interfaces6 {
+			set(i.Name, "DHCPv6 relay")
 		}
 	}
 	if w := c.WAN; w != nil {

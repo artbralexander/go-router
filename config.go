@@ -60,7 +60,8 @@ type Config struct {
 	// NAT and connection tracking: ip nat translation ... (ct_config.go)
 	Conntrack *ConntrackConfig `json:"conntrack,omitempty"`
 
-	PBR *PBRConfig `json:"policy_routing,omitempty"` // routing: "ip policy route-map" (pbr.go)
+	PBR       *PBRConfig       `json:"policy_routing,omitempty"` // routing: "ip policy route-map" (pbr.go)
+	DHCPRelay *DHCPRelayConfig `json:"dhcp_relay,omitempty"`     // DHCP area: ip helper-address, ipv6 dhcp relay
 
 	routerID netip.Addr
 	policy   *routePolicy
@@ -659,16 +660,17 @@ func (c *Config) validateServices() error {
 		}
 	}
 	if c.DHCP != nil {
-		for i, d := range c.DHCP.Interfaces {
-			if d.Name == "" && d.Address == "" {
-				return fmt.Errorf("dhcp.interfaces[%d]: name or address required", i)
-			}
-			for _, a := range append([]string{d.RangeStart, d.RangeEnd}, d.DNS...) {
-				if x, err := netip.ParseAddr(a); err != nil || !x.Is4() {
-					return fmt.Errorf("dhcp.interfaces[%d]: bad address %q", i, a)
-				}
-			}
+		if err := c.DHCP.validate(c); err != nil {
+			return fmt.Errorf("dhcp: %w", err)
 		}
+	}
+	if c.DHCPRelay != nil {
+		if err := c.DHCPRelay.validate(c); err != nil {
+			return fmt.Errorf("dhcp relay: %w", err)
+		}
+	}
+	if err := c.RA.validate(); err != nil {
+		return fmt.Errorf("ra: %w", err)
 	}
 	if w := c.WAN; w != nil {
 		for _, p := range c.PPPoE {

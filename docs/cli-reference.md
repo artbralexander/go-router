@@ -88,7 +88,13 @@ from the `linux` shell:
 | `show ip route ospf` | Ospf routes |
 | `show ip route isis` | Isis routes |
 | `show ip route dhcp` | Dhcp routes |
-| `show ip dhcp binding` | DHCP address bindings |
+| `show ip dhcp binding` | DHCP leases: address (and VRF), client identifier or MAC, time left (or `infinite`), `automatic` or `manual` (reserved), state (`active`, `offered`, `expired`), pool, host name ([dhcp.md](dhcp.md#leases-persistence-and-clearing)) |
+| `show ip dhcp binding A.B.C.D` | One lease |
+| `show ip dhcp pool` | Each pool: network and where it serves (interface, network, relay agents), VRF, use in percent, lease time, total, leased, offered, reserved, declined and excluded addresses, and per range leased/total; says when a pool is exhausted |
+| `show ip dhcp pool WORD` | One pool |
+| `show ip dhcp conflict` | Addresses a client declined (found in use): quarantined for 10 minutes, with the client that reported them |
+| `show ip dhcp server statistics` | Messages received and sent by type, relayed requests, dropped and malformed packets, DISCOVERs refused because the pool was exhausted |
+| `show ip dhcp relay` | DHCPv4 and DHCPv6 relay agents: interface, its address (giaddr or link address), VRF, servers; whether option 82 is inserted and its policy; counters (`to-server`, `to-client`, `dropped`, and the same for DHCPv6) |
 | `show ip prefix-list` | Build a prefix list |
 | `show ip prefix-list WORD` | Name of a prefix list |
 | `show ipv6 dhcp binding` | DHCPv6 address leases |
@@ -106,7 +112,7 @@ from the `linux` shell:
 | `show ipv6 route ospf` | Ospf routes |
 | `show ipv6 route isis` | Isis routes |
 | `show ipv6 route dhcp` | Dhcp routes |
-| `show ipv6 ra` | Router advertisement status: interval, lifetime, prefixes, DNS servers and the PREF64 NAT64 prefix |
+| `show ipv6 ra` | Router advertisement status: interval (and minimum), lifetime, prefixes with lifetimes and flags, DNS servers and search list, routes, router preference, suppression and the PREF64 NAT64 prefix |
 
 ## Tracking and policy routing
 
@@ -422,7 +428,8 @@ any L2VPN configuration they print `% L2VPN is not configured`.
 | `show hosts` | Local names: `ip host` records, hosts files, DHCP clients, automatic PTRs, with their VRF or view |
 | `show ip ddns update` | Dynamic DNS per interface: current addresses, what each method published, last result, next attempt |
 | `clear dns cache [NAME]` | Empty the DNS cache, or drop one name |
-| `show dhcp binding` | DHCP address bindings |
+| `show dhcp binding` | DHCP address bindings (as `show ip dhcp binding`) |
+| `show dhcp binding A.B.C.D`, `show dhcp pool`, `show dhcp pool WORD`, `show dhcp conflict`, `show dhcp server statistics`, `show dhcp relay` | The same as the `show ip dhcp` forms |
 
 For [PPPoE](configuration.md#pppoe), `show pppoe` identifies the source
 port. Use `show running-config` to find its dial interface. On Linux,
@@ -506,7 +513,13 @@ needs the header `X-Requested-With: bgprouter`.
 | `/api/evpn` | EVPN routes, VNIs and the MAC table |
 | `/api/l2vpn` | Pseudowires (labels, transport, negotiation, counters, down reason), VFIs with label blocks, bridge domains, VPLS routes and dataplane errors; `?macs=1` adds the learned MACs per bridge domain (404 when L2VPN is not configured) |
 | `/api/pim` | PIM neighbors, RPs and multicast routes (404 when PIM is off) |
-| `/api/dhcp/leases` | DHCPv4 leases |
+| `/api/dhcp/leases` | DHCPv4 leases (404 without a DHCP server). The DNS service reads the active ones with a host name |
+| `/api/dhcp/pools` | DHCPv4 pools and their utilisation |
+| `/api/dhcp/conflicts` | Declined (quarantined) addresses |
+| `/api/dhcp/stats` | DHCPv4 server counters; `POST` resets them (`clear ip dhcp server statistics`) |
+| `/api/dhcp/clear` | `POST` `?address=*|A.B.C.D` with optional `&pool=NAME`, `&vrf=NAME`, `&conflicts=1`: removes leases (or quarantined addresses); returns `{"cleared": N}` |
+| `/api/dhcp6/clear` | `POST` `?address=*|X:X::X`: removes DHCPv6 leases (`clear ipv6 dhcp binding`); returns `{"cleared": N}` |
+| `/api/dhcp/relay` | DHCPv4 and DHCPv6 relay agents and their counters (404 when no relay is configured) |
 | `/api/dhcp6/leases` | DHCPv6 address leases |
 | `/api/pppoe` | PPPoE workers and kernel sessions by source port |
 | `/api/wan` | WAN status including DHCPv6-PD, or 404 when unconfigured |

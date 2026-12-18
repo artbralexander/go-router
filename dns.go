@@ -340,6 +340,9 @@ func compileDNS(c *Config) (*dnsPlan, error) {
 	}
 	if c.DHCP != nil {
 		for _, i := range c.DHCP.Interfaces {
+			if i.Network != "" {
+				continue // a network pool: its name is no interface (DHCP area)
+			}
 			if i.Name != "" {
 				p.defaultIfs = appendUnique(p.defaultIfs, i.Name)
 			} else if a, err := netip.ParseAddr(i.Address); err == nil {

@@ -88,11 +88,12 @@ func (p *dh6Pool) usable(a netip.Addr) bool {
 }
 
 func (p *dh6Pool) choose(hint netip.Addr) netip.Addr {
-	if _, used := p.leases[hint]; !used && p.usable(hint) {
+	reserved := p.reservedSet()
+	if _, used := p.leases[hint]; !used && p.usable(hint) && !reserved[hint] {
 		return hint
 	}
 	for a := p.start; a.IsValid() && a.Compare(p.end) <= 0; a = a.Next() {
-		if _, used := p.leases[a]; !used && !p.local[a] {
+		if _, used := p.leases[a]; !used && !p.local[a] && !reserved[a] {
 			return a
 		}
 	}
@@ -177,6 +178,11 @@ func (p *dh6Pool) assign(typ uint8, duid string, na dh6NA, now time.Time) []byte
 		}
 	}
 	a := current.Address
+	if r := p.reservedFor(duid); r.IsValid() && typ != dh6Renew && typ != dh6Rebind {
+		if l, used := p.leases[r]; !used || l.DUID == duid {
+			a = r // the reservation wins over a dynamic address
+		}
+	}
 	if !a.IsValid() {
 		a = p.choose(na.hint)
 	}

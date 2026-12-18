@@ -486,12 +486,16 @@ func TestDHCPDeclineOnlyOwnAddress(t *testing.T) {
 	}
 }
 
-// Relayed messages are not answered, and replies go to a ciaddr only on the subnet.
+// A relayed message for a network without a pool is not answered, and replies go to a
+// ciaddr only on the subnet.
 func TestDHCPNoRelayNoOffSubnetUnicast(t *testing.T) {
 	p := testPool(t, newClock(), nil)
+	d := &DHCPServer{cfg: &DHCPConfig{}, log: discardLogger(), dirty: make(chan struct{}, 1), pools: []*dhcpPool{p},
+		byIf: map[string][]dhcpLink{"lan1": {{p, p.serverIP}}}, local: map[netip.Addr]bool{p.serverIP: true}}
+	d.stats = DHCPStats{Received: map[string]uint64{}, Sent: map[string]uint64{}}
 	relayed := clientMsg(dhcpDiscover, "02:00:00:00:00:01", 1, nil)
 	relayed.GIAddr = netip.MustParseAddr("198.51.100.7")
-	if r := p.handle(relayed); r != nil {
+	if r, _, _ := d.process(relayed, dhcpIn{ifname: "lan1", dst: netip.MustParseAddr("10.50.0.1")}); r != nil {
 		t.Fatalf("relayed DISCOVER answered: %+v", r)
 	}
 	if len(p.leases) != 0 {

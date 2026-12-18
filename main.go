@@ -54,6 +54,7 @@ type Router struct {
 	wan        *WAN
 	dns        *DNSServer
 	ddns       *DDNSClient // dynamic DNS client (dns_ddns.go)
+	dhcpRelay  *dhcpRelay  // DHCP area: helper addresses and DHCPv6 relay destinations
 
 	super  *supervisor
 	rec    *reconciler
@@ -755,13 +756,7 @@ func (r *Router) apiHandler() http.Handler {
 		}
 		js(w, r.dhcp6.bindings())
 	})
-	mux.HandleFunc("/api/dhcp/leases", func(w http.ResponseWriter, _ *http.Request) {
-		if r.dhcp == nil {
-			http.Error(w, "dhcp not configured", 404)
-			return
-		}
-		js(w, r.dhcp.Leases())
-	})
+	r.dhcpAPI(mux)   // DHCP area: leases, pools, conflicts, statistics, relay, clear
 	r.fwAPI(mux, js) // firewall (fw_api.go)
 	mux.HandleFunc("/api/firewall", func(w http.ResponseWriter, _ *http.Request) {
 		if r.config().Firewall == nil {
