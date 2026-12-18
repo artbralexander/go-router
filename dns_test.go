@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"net"
 	"net/netip"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -240,5 +241,132 @@ func TestDNSNameCompression(t *testing.T) {
 	cfg := &DNSConfig{Upstreams: []string{"not-an-ip"}}
 	if cfg.validate() == nil {
 		t.Fatal("bad upstream accepted")
+	}
+}
+
+// trickyUpstream answers every query twice: first a forgery that carries the client's
+// transaction ID (which an attacker could predict) and another address, then the real
+// answer. It records the IDs it was sent.
+func trickyUpstream(t *testing.T, clientID uint16) (netip.AddrPort, func() []uint16) {
+	t.Helper()
+	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { pc.Close() })
+	var mu sync.Mutex
+	var ids []uint16
+	go func() {
+		buf := make([]byte, 1500)
+		for {
+			l, from, err := pc.ReadFrom(buf)
+			if err != nil {
+				return
+			}
+			q, err := parseQuestion(buf[:l])
+			if err != nil {
+				continue
+			}
+			mu.Lock()
+			ids = append(ids, binary.BigEndian.Uint16(buf))
+			mu.Unlock()
+			answer := func(id uint16, addr byte, name string) []byte {
+				r := []byte{byte(id >> 8), byte(id), 0x81, 0x80, 0, 1, 0, 1, 0, 0, 0, 0}
+				r = appendName(r, name)
+				r = binary.BigEndian.AppendUint16(binary.BigEndian.AppendUint16(r, q.Type), 1)
+				return append(r, 0xc0, 12, 0, 1, 0, 1, 0, 0, 1, 44, 0, 4, 192, 0, 2, addr)
+			}
+			pc.WriteTo(answer(clientID, 66, q.Name), from)                             // the client's ID
+			pc.WriteTo(answer(binary.BigEndian.Uint16(buf), 77, "evil."+q.Name), from) // right ID, other question
+			pc.WriteTo(answer(binary.BigEndian.Uint16(buf), 1, q.Name), from)
+		}
+	}()
+	return netip.MustParseAddrPort(pc.LocalAddr().String()), func() []uint16 {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]uint16(nil), ids...)
+	}
+}
+
+func TestDNSUpstreamQueryHasItsOwnID(t *testing.T) {
+	const clientID = 0x1234
+	up, ids := trickyUpstream(t, clientID)
+	d, _ := testDNS(t, up)
+	for i, name := range []string{"a.example", "b.example", "c.example"} {
+		resp := d.Resolve(context.Background(), dnsQuery(clientID, name, 1), false)
+		a := decodeAnswer(t, resp)
+		if binary.BigEndian.Uint16(resp) != clientID {
+			t.Fatalf("%s: the client's ID was not restored", name)
+		}
+		if len(a.answers) != 1 || a.answers[0] != "192.0.2.1" {
+			t.Fatalf("%s: answer %v: a forged reply was taken", name, a.answers)
+		}
+		if got := ids(); len(got) != i+1 {
+			t.Fatalf("%d queries upstream", len(got))
+		}
+	}
+	same := 0
+	for _, id := range ids() {
+		if id == clientID {
+			same++
+		}
+	}
+	if same == 3 {
+		t.Fatal("the client's transaction ID is sent upstream")
+	}
+}
+
+// With every upstream slot waiting on a dead server, local names and the cache still
+// answer, and other queries get SERVFAIL at once instead of waiting.
+func TestDNSBusyStillAnswersLocally(t *testing.T) {
+	old := dnsMaxInFlight
+	dnsMaxInFlight = 2
+	defer func() { dnsMaxInFlight = old }()
+	dead, err := net.ListenPacket("udp", "127.0.0.1:0") // reads, never answers
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dead.Close()
+	d, _ := testDNS(t, netip.MustParseAddrPort(dead.LocalAddr().String()))
+	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pc.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go d.serveUDP(ctx, pc)
+	c, err := net.Dial("udp", pc.LocalAddr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	for i := 0; i < 2; i++ {
+		c.Write(dnsQuery(uint16(i), "slow.example", 1))
+	}
+	time.Sleep(100 * time.Millisecond)
+	ask := func(name string) dnsAnswer {
+		t.Helper()
+		c.Write(dnsQuery(99, name, 1))
+		_ = c.SetReadDeadline(time.Now().Add(time.Second))
+		buf := make([]byte, 1500)
+		for {
+			n, err := c.Read(buf)
+			if err != nil {
+				t.Fatalf("%s: no answer while busy: %v", name, err)
+			}
+			if binary.BigEndian.Uint16(buf) == 99 {
+				return decodeAnswer(t, buf[:n])
+			}
+		}
+	}
+	if a := ask("nas.lan"); len(a.answers) != 1 || a.answers[0] != "10.50.0.5" {
+		t.Fatalf("local name while busy: %+v", a)
+	}
+	if a := ask("other.example"); a.rcode != rcodeServFail {
+		t.Fatalf("upstream query while busy: %+v", a)
+	}
+	if d.busy.Load() != 2 {
+		t.Fatalf("busy count %d", d.busy.Load())
 	}
 }

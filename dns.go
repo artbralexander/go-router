@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -230,6 +232,9 @@ type DNSServer struct {
 	leases    func() map[string]netip.Addr // DHCP client hostname -> address
 
 	hits, misses, forwarded uint64
+	// busy counts queries that arrived with every upstream slot taken: answered from
+	// the cache or local names, or with SERVFAIL (TCP: connection closed)
+	busy atomic.Uint64
 }
 
 func newDNSServer(cfg *DNSConfig) *DNSServer {
@@ -262,13 +267,14 @@ type DNSStatus struct {
 	Cached    int               `json:"cached"`
 	Hits      uint64            `json:"cache_hits"`
 	Misses    uint64            `json:"cache_misses"`
+	Busy      uint64            `json:"busy,omitempty"` // queries met with every upstream slot taken
 	Local     map[string]string `json:"local_names"`
 }
 
 func (d *DNSServer) Status(listen []string) DNSStatus {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	s := DNSStatus{Listen: listen, Domain: d.cfg.Domain, Cached: len(d.cache), Hits: d.hits, Misses: d.misses, Local: map[string]string{}}
+	s := DNSStatus{Listen: listen, Domain: d.cfg.Domain, Cached: len(d.cache), Hits: d.hits, Misses: d.misses, Busy: d.busy.Load(), Local: map[string]string{}}
 	for _, u := range d.upstreams {
 		s.Upstreams = append(s.Upstreams, u.String())
 	}
@@ -440,10 +446,6 @@ func (d *DNSServer) Resolve(ctx context.Context, req []byte, tcp bool) []byte {
 			d.log.Debug("upstream failed", "server", u, "err", err)
 			continue
 		}
-		rq, err := parseQuestion(resp)
-		if err != nil || rq.Name != q.Name || rq.Type != q.Type || resp[2]&0x80 == 0 {
-			continue
-		}
 		rcode := resp[3] & 0x0f
 		if (rcode == 0 || rcode == rcodeNXDomain) && resp[2]&0x02 == 0 { // not truncated
 			if ttl := cacheTTL(resp); ttl > 0 {
@@ -471,7 +473,36 @@ func (d *DNSServer) store(key string, resp []byte, now time.Time, ttl time.Durat
 	d.cache[key] = &dnsCacheEntry{msg: append([]byte(nil), resp...), stored: now, expires: now.Add(ttl)}
 }
 
+// forwardDNS asks one upstream server. The query goes out with a transaction ID of its
+// own, from a fresh random port: the client's ID is whatever the client chose, often
+// predictable, and an off-path attacker who guesses both could put a forged answer in
+// the cache for every client. Only an answer with our ID, from the server, to the same
+// question is taken; it gets the client's ID back.
 func forwardDNS(ctx context.Context, server netip.AddrPort, req []byte, tcp bool) ([]byte, error) {
+	q, err := parseQuestion(req)
+	if err != nil {
+		return nil, err
+	}
+	out := append([]byte(nil), req...)
+	if _, err := rand.Read(out[:2]); err != nil {
+		return nil, err
+	}
+	resp, err := exchangeDNS(ctx, server, out, tcp, func(r []byte) bool {
+		if len(r) < 12 || r[0] != out[0] || r[1] != out[1] || r[2]&0x80 == 0 {
+			return false
+		}
+		rq, err := parseQuestion(r)
+		return err == nil && strings.EqualFold(rq.Name, q.Name) && rq.Type == q.Type && rq.Class == q.Class
+	})
+	if err != nil {
+		return nil, err
+	}
+	copy(resp[:2], req[:2])
+	return resp, nil
+}
+
+// exchangeDNS sends one query and returns the first reply that ok accepts.
+func exchangeDNS(ctx context.Context, server netip.AddrPort, req []byte, tcp bool, ok func([]byte) bool) ([]byte, error) {
 	network := "udp"
 	if tcp {
 		network = "tcp"
@@ -493,18 +524,24 @@ func forwardDNS(ctx context.Context, server netip.AddrPort, req []byte, tcp bool
 		if _, err := c.Write(req); err != nil {
 			return nil, err
 		}
-		return readTCPMsg(c)
+		resp, err := readTCPMsg(c)
+		if err == nil && !ok(resp) {
+			err = errors.New("the answer does not match the question")
+		}
+		return resp, err
 	}
 	if _, err := c.Write(req); err != nil {
 		return nil, err
 	}
 	buf := make([]byte, 65535)
 	for {
+		// the socket is connected, so only the server's address gets here; anything
+		// that does not match is a forgery attempt or a late answer, and is skipped
 		n, err := c.Read(buf)
 		if err != nil {
 			return nil, err
 		}
-		if n >= 12 && buf[0] == req[0] && buf[1] == req[1] {
+		if ok(buf[:n]) {
 			return append([]byte(nil), buf[:n]...), nil
 		}
 	}
@@ -543,15 +580,37 @@ func (d *DNSServer) Serve(ctx context.Context, addrs []netip.AddrPort) error {
 	return nil
 }
 
+// dnsMaxInFlight bounds the queries waiting for an upstream answer, per listener.
+var dnsMaxInFlight = 256
+
+// answeredLocally is an ended context: Resolve given it answers from local names and
+// the cache, and with SERVFAIL anything that would need an upstream server.
+var answeredLocally = func() context.Context {
+	c, cancel := context.WithCancel(context.Background())
+	cancel()
+	return c
+}()
+
 func (d *DNSServer) serveUDP(ctx context.Context, pc net.PacketConn) {
-	sem := make(chan struct{}, 256)
+	sem := make(chan struct{}, dnsMaxInFlight)
 	for {
 		buf := make([]byte, 4096)
 		n, from, err := pc.ReadFrom(buf)
 		if err != nil {
 			return
 		}
-		sem <- struct{}{}
+		select {
+		case sem <- struct{}{}:
+		default:
+			// Every slot waits on a slow or dead upstream. Blocking here would stop
+			// the cache and local names from answering too; answer what needs no
+			// upstream, and SERVFAIL the rest so the client tries its other server.
+			d.busy.Add(1)
+			if resp := d.Resolve(answeredLocally, buf[:n], false); resp != nil {
+				_, _ = pc.WriteTo(resp, from)
+			}
+			continue
+		}
 		go func() {
 			defer func() { <-sem }()
 			if resp := d.Resolve(ctx, buf[:n], false); resp != nil {
@@ -562,12 +621,21 @@ func (d *DNSServer) serveUDP(ctx context.Context, pc net.PacketConn) {
 }
 
 func (d *DNSServer) serveTCP(ctx context.Context, ln net.Listener) {
+	sem := make(chan struct{}, dnsMaxInFlight/4) // TCP clients are few: stub resolvers retrying
 	for {
 		c, err := ln.Accept()
 		if err != nil {
 			return
 		}
+		select {
+		case sem <- struct{}{}:
+		default:
+			d.busy.Add(1)
+			c.Close()
+			continue
+		}
 		go func() {
+			defer func() { <-sem }()
 			defer c.Close()
 			for {
 				_ = c.SetDeadline(time.Now().Add(10 * time.Second))

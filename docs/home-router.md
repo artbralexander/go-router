@@ -149,6 +149,14 @@ Ethernet and VLAN clients without PPPoE.
   DNS servers, domain and lease time (default 1 hour).
 - Static bindings: `address IP hardware-address MAC`.
 - Handles DISCOVER/OFFER/REQUEST/ACK/NAK, RELEASE, DECLINE and INFORM.
+- **DECLINE** (the client found its address in use) quarantines the address for ten
+  minutes, but only from the client the address was offered or leased to, and only when
+  it names this server or none. A host cannot take another client's lease away or fill
+  the pool with quarantined addresses. Static bindings are never quarantined.
+- **No relay support:** a message that came through a relay agent (`giaddr` set) is not
+  answered; pools serve the subnets of the router's own interfaces. Replies go to a
+  client's own address (`ciaddr`) only when it is on the interface's subnet, and are
+  broadcast otherwise, so a forged packet cannot aim them elsewhere.
 - `ip dhcp database FILE` keeps leases across restarts. `show ip dhcp binding` lists them.
 
 ## IPv6 router advertisements ([ra.go](../ra.go))
@@ -174,6 +182,16 @@ Ethernet and VLAN clients without PPPoE.
 - **Everything else** is forwarded to `ip name-server` upstreams, or to the servers
   learned on the WAN, over UDP and TCP.
 - Answers are cached for their TTL (`ip dns cache-size`, default 2000 entries).
+- **Spoofing:** each upstream query has a random transaction ID of its own and leaves
+  from a random port; the client's ID is put back in the answer. An answer is taken
+  only from the server asked, with that ID and the same question. The client's ID is
+  not used upstream because clients often pick predictable ones, and a forged answer
+  would reach every client through the cache.
+- **Load:** at most 256 UDP queries per listening address wait for upstreams at once,
+  and 64 TCP connections. When all are taken (upstreams slow or down, or a flood), the
+  forwarder keeps reading: local names and cached answers are still served, and
+  anything that needs an upstream gets SERVFAIL at once, so clients try their other
+  server. `show dns` counts these under `busy`.
 
 ## Firewall and NAT ([firewall.go](../firewall.go), [nat.go](../nat.go))
 

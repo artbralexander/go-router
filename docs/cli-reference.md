@@ -395,7 +395,7 @@ needs the header `X-Requested-With: bgprouter`.
 | `/api/dhcp6/leases` | DHCPv6 address leases |
 | `/api/pppoe` | PPPoE workers and kernel sessions by source port |
 | `/api/wan` | WAN status including DHCPv6-PD, or 404 when unconfigured |
-| `/api/dns` | DNS forwarder status, or 404 when unconfigured |
+| `/api/dns` | DNS forwarder status, or 404 when unconfigured. `busy` counts queries that arrived with every upstream slot taken |
 | `/api/ra` | Router advertisement status, or 404 when unconfigured |
 | `/api/firewall` | Firewall, NAT and port-forward state |
 | `/api/nat64` | NAT64 per VRF: device, prefix, fast path, bindings and counters (an empty list when nothing translates) |

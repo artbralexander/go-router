@@ -295,8 +295,14 @@ func (p *dhcpPool) pick(mac string, requested netip.Addr) (netip.Addr, bool) {
 }
 
 // handle processes one client message and returns the reply (nil = no reply).
+// relayed reports a message that came through a DHCP relay agent.
+func (r *dhcpPacket) relayed() bool { return r.GIAddr.IsValid() && !r.GIAddr.IsUnspecified() }
+
 func (p *dhcpPool) handle(req *dhcpPacket) *dhcpPacket {
-	if req.Op != 1 {
+	// A relayed message is not answered: this server has no relay support, its pools
+	// are the subnets of its own interfaces. Answering would hand out an address of the
+	// wrong subnet and send the reply to whatever address the packet names.
+	if req.Op != 1 || req.relayed() {
 		return nil
 	}
 	p.mu.Lock()
@@ -356,9 +362,19 @@ func (p *dhcpPool) handle(req *dhcpPacket) *dhcpPacket {
 			}
 		}
 	case dhcpDecline:
-		// address in use by someone else: quarantine it
-		if a := req.optAddr(optRequested); a.IsValid() {
+		// The client found its address in use by someone else: quarantine it. Only the
+		// client the address was offered or leased to may decline it, and only to this
+		// server (RFC 2131 section 4.3.3); otherwise any host could take other clients'
+		// leases away, or fill the pool with quarantined addresses.
+		a := req.optAddr(optRequested)
+		if sid := req.optAddr(optServerID); sid.IsValid() && sid != p.serverIP {
+			return nil
+		}
+		if l := p.leases[a]; a.IsValid() && l != nil && l.MAC == mac && !l.Static {
 			p.leases[a] = &dhcpLease{IP: a, MAC: "declined", Expiry: p.now().Add(10 * time.Minute)}
+			if p.changed != nil {
+				p.changed()
+			}
 		}
 	case dhcpInform:
 		r := p.reply(req, dhcpAck, netip.Addr{})
@@ -599,17 +615,15 @@ func (d *DHCPServer) serve(conn net.PacketConn, p *dhcpPool) {
 		if err != nil {
 			continue
 		}
+		if req.relayed() {
+			d.log.Debug("relayed request ignored: no relay support", "if", p.ifname, "giaddr", req.GIAddr, "mac", req.CHAddr)
+		}
 		rep := p.handle(req)
 		d.log.Info("request", "if", p.ifname, "type", names[req.msgType()], "mac", req.CHAddr)
 		if rep == nil {
 			continue
 		}
-		dst := &net.UDPAddr{IP: net.IPv4bcast, Port: 68}
-		if req.GIAddr.IsValid() && !req.GIAddr.IsUnspecified() {
-			dst = &net.UDPAddr{IP: req.GIAddr.AsSlice(), Port: 67} // via relay
-		} else if req.CIAddr.IsValid() && !req.CIAddr.IsUnspecified() && rep.msgType() != dhcpNak {
-			dst = &net.UDPAddr{IP: req.CIAddr.AsSlice(), Port: 68}
-		}
+		dst := replyDest(req, rep, p.prefix)
 		_ = from
 		if _, err := conn.WriteTo(rep.encode(), dst); err != nil {
 			d.log.Warn("send", "if", p.ifname, "err", err)
@@ -617,6 +631,16 @@ func (d *DHCPServer) serve(conn net.PacketConn, p *dhcpPool) {
 		}
 		d.log.Info("reply", "if", p.ifname, "type", names[rep.msgType()], "mac", req.CHAddr, "ip", rep.YIAddr)
 	}
+}
+
+// replyDest is where a reply goes: unicast to a client that has an address on the
+// interface's subnet (renewing, INFORM), broadcast otherwise. A ciaddr from elsewhere is
+// not trusted: the router would send the reply to any address a packet names.
+func replyDest(req, rep *dhcpPacket, subnet netip.Prefix) *net.UDPAddr {
+	if c := req.CIAddr; c.IsValid() && !c.IsUnspecified() && subnet.Contains(c) && rep.msgType() != dhcpNak {
+		return &net.UDPAddr{IP: c.AsSlice(), Port: 68}
+	}
+	return &net.UDPAddr{IP: net.IPv4bcast, Port: 68}
 }
 
 func (d *DHCPServer) Leases() []DHCPLeaseStatus {
