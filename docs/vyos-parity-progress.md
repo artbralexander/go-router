@@ -30,8 +30,8 @@ agents read it but do not edit it. The feature matrix is [vyos-parity.md](vyos-p
 | 2 | Interfaces and layer 2 (agent 5) | `vp-interfaces` | done, merged |
 | 2 | Multi-WAN and HA, VRRP port (agent 7) | `vp-wan-ha` | started |
 | 2 | Tunnels (agent 8) | `vp-tunnels` | pending |
-| 2 | System management (agent 10) | `vp-system` | started |
-| 2 | Diagnostics (agent 12) | `vp-diag` | started |
+| 2 | System management (agent 10) | `vp-system` | paused: 0 commits, 23 uncommitted files in the worktree |
+| 2 | Diagnostics (agent 12) | `vp-diag` | paused: 0 commits, 14 uncommitted files in the worktree |
 | 3 | QoS (agent 9) | `vp-qos` | pending |
 | 3 | Monitoring and telemetry (agent 13) | `vp-monitoring` | pending |
 | 3 | Routing protocol quality of life (agent 14) | `vp-protocols` | pending |
@@ -240,3 +240,7 @@ P0/P1 gaps; kernel dependencies.
   After the interfaces merge: interfaces 78/0, lifecycle 86/0, verify 141/0, reconfig 142/0.
   Started vp-diag (running: wan-ha, system, diag).
 - 2026-12-18: TestTrackerStates is flaky under extreme load only (failed in an image build beside labs; passes 200x alone, 20x with the routing tests, 3 full Linux runs). Dispatcher reviewed: no lost wakeup, no unscheduled probes. The failure message now prints the events; investigate when it recurs.
+- 2026-12-18: the user asked for at most ONE agent at a time (token use). Stopped vp-system and
+  vp-diag mid-work; their uncommitted edits stay in ../bgprouter-vp-system and ../bgprouter-vp-diag
+  for a later resume (they were writing round-trip and unit tests). Only vp-wan-ha keeps running.
+  Start the next agent only after the current one finishes, one at a time.
