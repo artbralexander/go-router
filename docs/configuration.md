@@ -1477,6 +1477,39 @@ acceleration backends.
 
 [home-router.md](home-router.md) explains what each service does.
 
+### Object groups
+
+Named groups of addresses, services, MAC addresses or interfaces, used by access lists
+(`permit object-group SVC object-group SRC object-group DST`) and by NAT and policy
+routing. [firewall.md](firewall.md#object-groups) describes them.
+
+```
+object-group network SERVERS          ! IOS XE; IPv6 members allowed
+ description web servers
+ host 192.0.2.10
+ 192.0.2.64 255.255.255.192           ! or 192.0.2.64/26
+ range 192.0.2.200 192.0.2.203
+ 2001:db8:1::/64
+ group-object MORE-SERVERS            ! nest a group of the same type
+object-group service WEB
+ tcp eq 443
+ tcp-udp range 8000 8010
+ udp source range 1000 2000 eq 53
+ icmp echo
+ icmpv6 echo-request
+ esp
+object-group mac PRINTERS             ! extension
+ 0011.2233.4455
+object-group interface INSIDE         ! extension
+ interface eth1
+ip access-list extended WAN-IN
+ permit object-group WEB any object-group SERVERS
+```
+
+JSON: a top-level `object_groups` list of `{"name", "type", "description", "entries"}`, each
+entry one of `{"address"}`, `{"range": "A-B"}`, `{"group"}`,
+`{"protocol", "source_port", "port", "icmp_type"}`, `{"mac"}` or `{"interface"}`.
+
 ## VPP dataplane
 
 `dataplane vpp` hands ports to [FD.io VPP](https://fd.io), which forwards for them
