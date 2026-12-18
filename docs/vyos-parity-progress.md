@@ -22,7 +22,7 @@ agents read it but do not edit it. The feature matrix is [vyos-parity.md](vyos-p
 | Wave | Area | Branch | State |
 |---|---|---|---|
 | 1 | Firewall and security policy (agent 1) | `vp-firewall` | started |
-| 1 | NAT and connection tracking (agent 2) | `vp-nat` | started |
+| 1 | NAT and connection tracking (agent 2) | `vp-nat` | merged; follow-up for VRF-aware NAT and conntrack zones in progress |
 | 1 | DNS (agent 3) | `vp-dns` | started |
 | 1 | DHCP, DHCPv6, RA (agent 4) | `vp-dhcp` | started |
 | 1 | Static routing, VRF, policy routing (agent 6) | `vp-routing` | started |
@@ -164,3 +164,8 @@ P0/P1 gaps; kernel dependencies.
   unparsable startup config exits, saves not fsynced (config); dhcp and dns units restart on
   small changes (dhcp, dns); no hairpin NAT (nat); `ip nat inside` doubles as trusted zone
   (firewall, design).
+- 2026-12-18: vp-nat merged (hairpin NAT, port-range forwards, extended and object-group NAT
+  lists, per-rule counters, conntrack timeouts/max, show/clear for NAT, NAT66 and conntrack;
+  lab/nat 45/0, lab/firewall 40/0, verify.sh 141/0). Pending: VRF NAT (follow-up running),
+  route-map NAT (needs the routing agent's route-map `match ip address` foundation), pools
+  without overload, `ip nat outside source`, conntrack helpers, NPTv6.
