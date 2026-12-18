@@ -1476,6 +1476,8 @@ ip access-list extended NAT-OUT                                      ! extended 
  permit ip 192.168.1.0 0.0.0.255 any
 ip nat inside source list NAT-OUT interface eth1 overload            ! a second uplink: one statement per list
 ip nat hairpin                                                       ! inside hosts reach forwards by the public address
+ip nat inside source list 1 interface eth0 vrf red overload          ! hosts of VRF red; VRFs may overlap (nat.md)
+ip nat inside source static tcp 192.168.1.5 443 interface eth0 9443 vrf red ! also on one-to-one and global-address forms
 ip nat translation tcp-timeout 86400                                 ! conntrack timeouts in seconds, for all connections:
 ip nat translation udp-timeout 300                                   !  also icmp-timeout, finrst-timeout, syn-timeout,
 ip nat translation max-entries 262144                                !  timeout (other protocols); max-entries: table size
