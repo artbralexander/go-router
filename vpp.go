@@ -427,12 +427,12 @@ func (r *Router) startVPPUnit(c *Config) error {
 	r.vpp.Store(rt)
 	r.mfwd.setVPP(mk)
 	r.onStop("vpp", func() { r.mfwd.setVPP(nil); r.vpp.CompareAndSwap(rt, nil) })
-	if r.live {
-		// VPP started by a change: the kernel dropped the routes through the old
-		// mirrors (or VPP is new, and has none yet); "interfaces" puts them back
-		// after the addresses, and the tee gives them to VPP
-		r.st.reinstall = true
-	}
+	// VPP started by a change: the kernel dropped the routes through the old
+	// mirrors (or VPP is new, and has none yet); "interfaces" puts them back
+	// after the addresses, and the tee gives them to VPP. At boot too: the RIB
+	// may have found subnets (a loopback's) while VPP was starting, which the
+	// tee dropped.
+	r.st.reinstall = true
 	return nil
 }
 

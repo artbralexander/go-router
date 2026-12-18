@@ -760,7 +760,13 @@ func (m *MainRIB) Reinstall(match func(*Route) bool) {
 	if m.fib == nil {
 		return
 	}
+	cf, _ := m.fib.(connectedFIB)
 	for p, e := range m.table {
+		// subnets the kernel holds itself: a FIB that started later (VPP) has
+		// not seen them
+		if cf != nil && e.sel != nil && e.sel.Proto == "connected" && match(e.sel) {
+			cf.connected(e.sel, true)
+		}
 		if e.inst != nil && match(e.inst) {
 			if err := m.fib.Replace(e.inst); err != nil && !errors.Is(err, errFIBSkipped) {
 				slog.Warn("fib reinstall failed", "prefix", p, "err", err)

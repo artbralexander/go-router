@@ -809,3 +809,27 @@ func TestVPPFIBConnected(t *testing.T) {
 		t.Error("a non-connected route was removed")
 	}
 }
+
+// A subnet the RIB learned before VPP's ports were configured (a loopback's,
+// found while VPP was still starting) reaches VPP when the RIB reinstalls.
+func TestVPPFIBConnectedBeforeStart(t *testing.T) {
+	d, f, _ := vppRig(t)
+	d.configure(nil)
+	m := newMainRIB(&vppTeeFIB{inner: orderFIB{&[]string{}}, dp: d})
+	m.Replace("connected", map[netip.Prefix]*Route{
+		netip.MustParsePrefix("172.16.0.0/24"): {Prefix: netip.MustParsePrefix("172.16.0.0/24"), Proto: "connected", Ifindex: 9, Distance: distConnected},
+	})
+	d.configure([]string{"eth1", "eth2"})
+	if err := d.connect(f); err != nil {
+		t.Fatal(err)
+	}
+	d.sync()
+	if f.route(0, "172.16.0.0/24") != nil {
+		t.Fatal("VPP had the subnet before the replay")
+	}
+	m.Reinstall(func(*Route) bool { return true })
+	d.sync()
+	if r := f.route(0, "172.16.0.0/24"); r == nil || r.Paths[0].SwIfIndex != 11 {
+		t.Errorf("loopback subnet after reinstall: %+v", r)
+	}
+}
