@@ -344,6 +344,24 @@ with PPP and VRF support.
 docker run --rm --network none --privileged -v "$PWD/lab:/checks:ro" --entrypoint sh vrf-access-test /checks/vrf-access.sh
 ```
 
+## Configuration management lab
+
+[lab/cfgmgmt/verify.sh](../lab/cfgmgmt/verify.sh) runs one router (the `bgplab-qa` image,
+container `qa-cfgmgmt`, configuration in a volume so that recreating the container is a
+reboot) with a management host in a network namespace that uses the web UI. It checks
+that a confirmed change that locks the operator out (`input-policy drop` posted with
+`?confirm=30`) is rolled back by the router, a confirmed one stays, a restart during a
+trial starts the saved configuration, the lock refuses the CLI and the web UI until
+`clear configuration lock`, the web listener never gets secrets, `configure replace`,
+`rollback` and a reboot leave the same addresses, routes and nftables rules, a broken or
+empty startup file boots the last good configuration, and `erase startup-config` works.
+About 4 minutes; see [config-management.md](config-management.md).
+
+```sh
+docker compose build gorouter
+bash lab/cfgmgmt/verify.sh            # in your private daemon
+```
+
 ## QA scenarios
 
 `lab/scenarios/` checks whole-router behaviour with real packets, as an operator would
