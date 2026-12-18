@@ -123,7 +123,8 @@ subscribers and hosts on their LANs before and after a server reload.
 [Configure a LAN pool](configuration.md#dhcpv6-lan-server) to assign addresses
 to directly connected IPv6 hosts using IA_NA. A static range works on its
 own. A delegated range takes its network bits from the WAN PD client. Both
-serve ordinary Ethernet or VLAN hosts. DHCPv6 relay forwarding is unsupported.
+serve ordinary Ethernet or VLAN hosts. The server does not answer relayed DHCPv6
+messages; the router can relay them to another server ([dhcp.md](dhcp.md#dhcp-relay)).
 
 Enable `ipv6 nd ra` on the LAN to advertise a default gateway. When a pool
 is present the router sets the managed-address flag in those advertisements.
@@ -145,18 +146,18 @@ Ethernet and VLAN clients without PPPoE.
 
 ## DHCPv4 server ([dhcp.go](../dhcp.go))
 
-- One pool per LAN interface (`ip dhcp pool IF`) with an address range, default router,
-  DNS servers, domain and lease time (default 1 hour).
+- Pools per LAN interface (`ip dhcp pool IF`) or per network (`network`), with ranges,
+  exclusions, reservations, options and lease times; the full guide is [dhcp.md](dhcp.md).
 - Static bindings: `address IP hardware-address MAC`.
 - Handles DISCOVER/OFFER/REQUEST/ACK/NAK, RELEASE, DECLINE and INFORM.
 - **DECLINE** (the client found its address in use) quarantines the address for ten
   minutes, but only from the client the address was offered or leased to, and only when
   it names this server or none. A host cannot take another client's lease away or fill
   the pool with quarantined addresses. Static bindings are never quarantined.
-- **No relay support:** a message that came through a relay agent (`giaddr` set) is not
-  answered; pools serve the subnets of the router's own interfaces. Replies go to a
-  client's own address (`ciaddr`) only when it is on the interface's subnet, and are
-  broadcast otherwise, so a forged packet cannot aim them elsewhere.
+- **Relayed requests** are answered by network pools (`network A.B.C.D/M`); see
+  [dhcp.md](dhcp.md). Replies to a directly connected client go to its own address
+  (`ciaddr`) only when it is on the interface's subnet, and are broadcast otherwise, so a
+  forged packet cannot aim them elsewhere.
 - `ip dhcp database FILE` keeps leases across restarts. `show ip dhcp binding` lists them.
 
 ## IPv6 router advertisements ([ra.go](../ra.go))

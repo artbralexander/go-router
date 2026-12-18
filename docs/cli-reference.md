@@ -112,7 +112,7 @@ from the `linux` shell:
 | `show ipv6 route ospf` | Ospf routes |
 | `show ipv6 route isis` | Isis routes |
 | `show ipv6 route dhcp` | Dhcp routes |
-| `show ipv6 ra` | Router advertisement status: interval, lifetime, prefixes, DNS servers and the PREF64 NAT64 prefix |
+| `show ipv6 ra` | Router advertisement status: interval (and minimum), lifetime, prefixes with lifetimes and flags, DNS servers and search list, routes, router preference, suppression and the PREF64 NAT64 prefix |
 
 ## Tracking and policy routing
 
