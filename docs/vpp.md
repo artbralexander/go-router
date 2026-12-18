@@ -231,7 +231,14 @@ without VPP, and forwards it.
 | BGP FlowSpec filtering (`flowspec interface`) | all | the filter is a tc classifier |
 | `mpls ip` with a backend other than `vpp` | that port | the label table it uses is not VPP's |
 | L2VPN: an `xconnect` or a `bridge-domain` member, when an xconnect or VFI is configured | the attachment circuit's port (the parent of `PORT.N`) | pseudowires are eBPF programs on the kernel's devices ([l2vpn.md](l2vpn.md)) |
+| `ip proxy-arp`, `ipv6 nd proxy`, `ip unnumbered`, a static `arp` or `ipv6 neighbor` entry | that port | the kernel answers the proxied requests, owns the /32 unnumbered addresses and the permanent neighbor entries ([interfaces.md](interfaces.md)) |
 | L2VPN with an xconnect or VFI | every `mpls ip` port | the pseudowire decapsulation runs on the kernel's core interfaces; VPP would drop the pseudowire labels it does not know |
+
+`shutdown` on a VPP port sets both VPP's interface and its Linux mirror administratively
+down. `mac-address`, `speed`, `duplex` and `no negotiation auto` are refused on a VPP
+port: VPP owns the NIC through DPDK, and the kernel's ethtool settings would not reach it.
+QinQ subinterfaces (`second-dot1q`, `dot1ad`) put their parent port in kernel mode like
+any `PORT.N`.
 
 The DNS forwarder and the dynamic DNS client need no kernel-mode port: queries to the
 router's addresses (UDP and TCP 53) and the answers to its own upstream queries reach

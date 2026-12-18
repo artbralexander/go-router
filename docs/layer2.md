@@ -11,9 +11,10 @@ bonding code with `ip` and `bridge` (iproute2), so the dataplane is the kernel's
 | Switch ports | `switchport mode access\|trunk` | ports of the VLAN-aware bridge `sw0` |
 | SVI | `interface vlan10` + `ip address` | VLAN device `vlan10` on `sw0` |
 | Bridge group | `bridge 1 protocol ieee`, `bridge-group 1` | VLAN-unaware bridge `bg1` |
-| Port-channel | `channel-group 1 mode active\|passive\|on` | bond `po1` (802.3ad or balance-xor) |
+| Port-channel | `channel-group 1 mode active\|passive\|on`, `port-channel 1 mode\|min-links\|link-monitor\|primary`, `lacp system-priority` | bond `po1` (802.3ad, or balance-xor, active-backup, broadcast, balance-rr, balance-tlb, balance-alb) |
 | Spanning tree | `spanning-tree mode stp\|rstp` | kernel 802.1D on `sw0` / `bgN`; 802.1w RSTP run by bgprouter itself on `sw0` |
-| MAC table | `mac address-table aging-time`, `static` | bridge FDB |
+| MAC table | `mac address-table aging-time`, `static`; `clear mac address-table dynamic` | bridge FDB |
+| IGMP/MLD snooping | on by default; `no ip igmp snooping`, `ip igmp snooping querier` | bridge `mcast_snooping`, `mcast_querier`, MDB |
 | LLDP | `lldp run` | built-in agent (AF_PACKET, ethertype 0x88cc) |
 
 ## Switch ports and VLANs
@@ -38,6 +39,11 @@ interface vlan10                                ! SVI: the router's address in V
  ip address 10.10.0.1 255.255.255.0
 ```
 
+- `switchport trunk allowed vlan add|remove LIST` edits the current list,
+  `switchport trunk allowed vlan except LIST` allows every VLAN but those, and
+  `switchport trunk allowed vlan none` allows none (the port stays a trunk and carries
+  nothing). As on IOS, the running configuration shows the resulting list as one
+  `switchport trunk allowed vlan LIST` line.
 - A bare `switchport` is an access port in VLAN 1. `switchport access vlan N` implies
   access mode and `switchport trunk ...` implies trunk mode.
 - The bridge has no implicit VLAN 1: a port carries exactly the VLANs configured. If a
@@ -75,6 +81,42 @@ interface po1
 
 Members of one channel must all use LACP or all be static. `show etherchannel summary`
 shows `po1(SU)` and each member as `(P)` bundled, `(I)` stand-alone or `(D)` down.
+
+### Bonding modes, link monitoring and min-links
+
+A channel whose members use LACP (`active`/`passive`) is an 802.3ad bond. A static
+channel (`mode on`) is `balance-xor` unless `port-channel N mode` picks another Linux
+bonding mode:
+
+```
+port-channel 2 mode active-backup           ! or balance-xor, broadcast, balance-rr, balance-tlb, balance-alb
+port-channel 2 primary eth5                 ! preferred member (active-backup, balance-tlb, balance-alb)
+port-channel 2 link-monitor arp 200         ! ARP probes every 200 ms instead of MII polling
+port-channel 2 arp-target 10.0.0.1          ! one line per target, up to 16
+port-channel 1 link-monitor mii 50          ! MII polling interval, 10-10000 ms (default 100)
+port-channel 1 min-links 2                  ! or: interface po1 / port-channel min-links 2
+lacp system-priority 100                    ! LACP actor system priority (default 32768)
+interface eth5
+ channel-group 2 mode on
+interface eth6
+ channel-group 2 mode on
+```
+
+- `mode` needs static members; LACP channels are always 802.3ad. `primary` must be a
+  member and needs `active-backup`, `balance-tlb` or `balance-alb`.
+- ARP monitoring is for static channels only (LACP has its own keepalive) and needs at
+  least one `arp-target`; it replaces MII polling. The targets must answer ARP on the
+  channel's subnet, or every member is declared down.
+- `min-links N` keeps the port-channel down (carrier off) until N members are up.
+- Changing the link monitor or min-links updates the running bond in place. Changing
+  the mode, the LACP rate or system priority, the load-balance hash, or removing
+  `primary` recreates the bond: the members leave and rejoin, and traffic over the
+  channel stops for a moment.
+
+`show etherchannel detail` prints, per channel, the mode, the link monitor, the LACP
+rate and system priority, min-links, the primary and active member, and per member
+its link state, whether it is bundled, speed, duplex, link failure count and LACP
+partner (all read from `/proc/net/bonding`).
 
 ## Spanning tree
 
@@ -144,6 +186,30 @@ mac address-table static 0011.2233.4455 vlan 10 interface eth1
 `show mac address-table [vlan N] [interface X] [dynamic|static]`. Static entries that
 are removed from the configuration are removed from the bridge.
 
+`clear mac address-table dynamic [vlan N | interface X]` flushes the learned entries of
+the switch and the bridge groups (all, one VLAN, or one port); static entries stay. It
+uses the kernel's bulk FDB flush (`bridge fdb flush`, Linux 5.19 or later); on an older
+kernel the command fails with the kernel's error and nothing is flushed.
+
+## IGMP and MLD snooping
+
+The switch (`sw0`) and the bridge groups snoop IGMP and MLD membership reports, as the
+Linux bridge does by default: multicast goes only to ports with listeners (and to
+ports where a multicast router was seen).
+
+```
+no ip igmp snooping            ! flood multicast to every port in the VLAN instead
+ip igmp snooping querier       ! the bridges send IGMP and MLD queries
+```
+
+- The kernel has one switch for both protocols: `no ip igmp snooping` also turns MLD
+  snooping off.
+- Without a querier on the segment (a multicast router or `ip igmp snooping querier`),
+  learned groups age out after about 260 s and receivers stop getting traffic. Enable
+  the querier on a switch with no multicast router.
+- `show ip igmp snooping` shows the state per bridge, `show ip igmp snooping groups` the
+  groups learned per VLAN and port.
+
 ## LLDP
 
 ```
@@ -165,7 +231,7 @@ timers and counters. LLDP runs on Ethernet interfaces except loopback, `sw0`, `b
 ## Show commands
 
 `show vlan [brief|id N]`, `show interfaces switchport [IFACE]`, `show spanning-tree`,
-`show mac address-table`, `show etherchannel summary`, `show bridge`, `show lldp`,
+`show mac address-table`, `show etherchannel summary`, `show etherchannel detail`, `show bridge`, `show lldp`,
 `show lldp neighbors`. The API is `/api/l2` and `/api/lldp`.
 
 ## What the daemon owns

@@ -428,6 +428,31 @@ func (r *Router) units(old, target *Config) []*unit {
 			return nil
 		}})
 
+	// interfaces area: administrative state, MAC addresses, link speed and duplex after
+	// everything that creates or brings up devices; proxy ARP/ND and static neighbors
+	// once the addresses are set (iface_links.go, iface_neigh.go)
+	same(&unit{name: "links", class: classResource, resync: true,
+		deps: append(slices.Clone(tunnels), "layer2", "loopbacks", "pw-ether", "interfaces", "vpp"),
+		// always running, so that removing the last setting is an update that restores
+		// the devices, not a stop reported as disruptive
+		spec:  func(c *Config) any { return struct{ L map[string]linkWant }{wantLinks(c)} },
+		start: r.startLinks})
+	same(&unit{name: "neighbors", class: classResource, resync: true, deps: []string{"interfaces", "links", "vpp"},
+		spec:  func(c *Config) any { return wantNeighbors(c) },
+		start: r.startNeighbors})
+
+	same(&unit{name: "link-monitor", class: classResource, // always on: counters, rates, link history (iface_stats.go)
+		spec: func(*Config) any { return struct{}{} },
+		start: func(*Config) error {
+			if r.st.stops["link-monitor"] == nil {
+				r.launch("link-monitor", "link-monitor", func(ctx context.Context) error {
+					runIfStats(ctx, r.allInterfaceViews)
+					return nil
+				})
+			}
+			return nil
+		}})
+
 	// ---- routing
 
 	add(r.trackUnit()) // before what follows a track object (routing.go)

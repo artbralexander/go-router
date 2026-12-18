@@ -150,6 +150,11 @@ func conntrackList(CTFilter) ([]CTEntry, error) { return nil, errNotLinux }
 func conntrackDelete(CTFilter) (int, error)     { return 0, errNotLinux }
 func conntrackLimits() (count, max int)         { return -1, -1 }
 
+// interfaces area (ethtool_linux.go)
+func ethtoolGet(string) (ethSettings, error)                 { return ethSettings{}, errNotLinux }
+func ethtoolSet(string, ethSettings) error                   { return errNotLinux }
+func readLinkEvents(context.Context, chan<- linkEvent) error { return errNotLinux }
+
 // policy routing (pbr_linux.go)
 type pbrNoKernel struct{}
 

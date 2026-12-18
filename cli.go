@@ -261,7 +261,7 @@ func cliTree() *cliNode {
 			param("WORD", "List name").do(func(c *cliCtx, a []string) error { return c.showCommList(kind, a[0]) }),
 		).do(func(c *cliCtx, _ []string) error { return c.showCommList(kind, "") })
 	}
-	return kw("", "",
+	return ifaceCLI(kw("", "",
 		kw("show", "Show running system information",
 			kw("version", "System hardware and software status").do(func(c *cliCtx, _ []string) error { return c.showVersion() }),
 			kw("boot", "System image slots").do(func(c *cliCtx, _ []string) error { return c.showBoot() }),
@@ -303,6 +303,7 @@ func cliTree() *cliNode {
 			),
 			kw("etherchannel", "EtherChannel information",
 				kw("summary", "One-line summary per channel-group").do(func(c *cliCtx, _ []string) error { return c.showEtherchannel() }),
+				kw("detail", "Bonding mode, link monitoring and member state").do(func(c *cliCtx, _ []string) error { return c.showEtherchannelDetail() }), // interfaces area
 			).do(func(c *cliCtx, _ []string) error { return c.showEtherchannel() }),
 			kw("crypto", "Encryption information",
 				kw("key", "Keys in the key store",
@@ -484,7 +485,7 @@ func cliTree() *cliNode {
 		kw("terminal", "Set terminal line parameters", kw("length", "Set number of lines on a screen", param("<0-512>", "Number of lines").do(func(*cliCtx, []string) error { return nil }))),
 		kw("exit", "Exit from the EXEC").do(func(*cliCtx, []string) error { return errExit }),
 		kw("quit", "Exit from the EXEC").do(func(*cliCtx, []string) error { return errExit }),
-	).with(systemCommands()...)
+	).with(systemCommands()...)) // interfaces area (cli_iface.go)
 }
 
 var errExit = errors.New("exit")
@@ -942,6 +943,25 @@ type ifaceView struct {
 	TxBytes   uint64 `json:"tx_bytes,omitempty"`
 	TxErrors  uint64 `json:"tx_errors,omitempty"`
 	TxDropped uint64 `json:"tx_dropped,omitempty"`
+	// interfaces area (iface_stats.go): error counters, link settings, rates, history
+	RxCRCErrors    uint64 `json:"rx_crc_errors,omitempty"`
+	RxFrameErrors  uint64 `json:"rx_frame_errors,omitempty"`
+	RxOverErrors   uint64 `json:"rx_over_errors,omitempty"`
+	RxMulticast    uint64 `json:"rx_multicast,omitempty"`
+	Collisions     uint64 `json:"collisions,omitempty"`
+	Speed          int    `json:"speed,omitempty"` // Mb/s, when the driver reports it
+	Duplex         string `json:"duplex,omitempty"`
+	Autoneg        bool   `json:"autoneg,omitempty"`
+	LinkNote       string `json:"link_note,omitempty"` // a link setting that is not in effect, and why
+	InBitsPerSec   uint64 `json:"in_bps,omitempty"`    // five-minute averages
+	OutBitsPerSec  uint64 `json:"out_bps,omitempty"`
+	InPktsPerSec   uint64 `json:"in_pps,omitempty"`
+	OutPktsPerSec  uint64 `json:"out_pps,omitempty"`
+	Cleared        bool   `json:"cleared,omitempty"`          // "clear counters" was used
+	ClearedSecs    int64  `json:"cleared_secs,omitempty"`     // since then
+	Flaps          int    `json:"flaps,omitempty"`            // link down events seen
+	LinkChanged    bool   `json:"link_changed,omitempty"`     // a link change was seen since the router started
+	LastChangeSecs int64  `json:"last_change_secs,omitempty"` // since then
 }
 
 func (c *cliCtx) showInterfaces() error {

@@ -489,6 +489,24 @@ MSYS_NO_PATHCONV=1 docker run --rm --privileged -v "$(pwd -W)/lab:/lab:ro" \
   --entrypoint sh bgplab-gorouter /lab/loopback.sh
 ```
 
+## Interfaces lab
+
+`lab/interfaces/verify.sh` checks the interface settings of [interfaces.md](interfaces.md)
+and the port-channel, trunk, MAC table and snooping commands of [layer2.md](layer2.md)
+against a real kernel, with hosts in network namespaces, in one privileged container
+(about 2 minutes):
+
+```sh
+MSYS_NO_PATHCONV=1 docker run --rm --privileged --network none -v "$(pwd -W)/lab:/lab:ro" \
+  --entrypoint sh bgplab-gorouter /lab/interfaces/verify.sh
+```
+
+Log lines of the interfaces area: `link state changed interface=IF state=up|down flaps=N`
+(carrier changes of an administratively up interface), `interface state changed:
+administratively up|down`, and a WARN naming the interface when the kernel or the driver
+refuses `speed`, `duplex`, `negotiation`, `mac-address` or `shutdown` (also shown by
+`show interfaces IF` as `Not in effect:`).
+
 Static routes, tracking, local VRF leaking and policy routing have the same kind of lab,
 `/lab/routing.sh` ([policy-routing.md](policy-routing.md#lab)).
 
@@ -663,6 +681,11 @@ label, 4 for the control word and 14 for the inner Ethernet header.
 | A BGP route is in `show bgp ipv4 unicast` without `*`, or `(inaccessible)` in its detail, and is not in `show ip route` | Its next hop is unreachable: `show ip route A.B.C.D` for the next hop must find a connected, static or IGP route (a BGP route does not count). For iBGP, set `next-hop-self` on the border router or put the border subnet in the IGP. The log has `next hop changed ... reachable=false` when a next hop is lost. |
 | A static route is configured but another protocol's route for the prefix is used | The static route's gateway is unreachable, so the route is passed over ([routing](routing.md#rib-and-fib)). `/api/rib` shows it with `"unresolved": true`. It takes over when the gateway's subnet is up. |
 | The log says `a route was removed from the kernel by something else; installed again` | Something other than the router deleted a route the router installed: a manual `ip route del` or `flush`, or another routing daemon or DHCP client writing the same table. The router puts the route back each time, so find and stop the other writer; two daemons that both insist will fight. |
+| `show interfaces IF` says `Not in effect: link settings ...` | The driver refused `speed`/`duplex`/`no negotiation auto` (virtual NICs often have no settable speed, and some drivers need autonegotiation for 1G and above). The rest of the configuration is applied; remove the setting or pick one the NIC supports. |
+| A port-channel with `link-monitor arp` keeps all members down | No `arp-target` answers ARP through the channel: the targets must be on the channel's subnet and reachable. `show etherchannel detail` shows the link failure count per member; switch to `link-monitor mii` to confirm the links themselves are up. |
+| Multicast receivers behind the switch stop receiving after about 4 minutes | IGMP/MLD snooping is on and no querier refreshes the groups. Configure `ip igmp snooping querier` (or a multicast router on the segment), or `no ip igmp snooping` to flood. `show ip igmp snooping groups` lists what the bridge has learned. |
+| `clear mac address-table dynamic` fails with `Operation not supported` or `invalid argument` | The kernel predates the bulk FDB flush (Linux 5.19). Nothing was flushed; the entries age out after `mac address-table aging-time`. |
+| An interface keeps flapping; `show interfaces IF` counts link flaps | Carrier changes come from the far end or the cable. The log has one `link state changed` line per change with the running count. `clear counters` does not reset the flap count: it covers the link's history since the daemon started. |
 | A route is selected (`>`) but not installed (no `*`) in `show ip route` | The kernel refused it, usually because the outgoing interface is down or has no address yet: `fib install failed` in the log gives the kernel's reason. It is tried again when an interface or address changes and every 30 seconds; `routes the kernel had refused are installed` reports success. |
 | The log says `kernel events were lost; every installed route was written again` | The monitor's socket overflowed, so it could not know what the kernel dropped and rewrote the whole table to be safe. Harmless once; if it repeats, something is churning routes or interfaces very fast. |
 | The CLI says `cannot reach router daemon at /run/bgprouter/api.sock` | The daemon is not running, or it serves another socket: look for `api socket` in its configuration and pass that path with `-a` or `BGPROUTER_API`. In a container or namespace setup, the CLI must see the same `/run` as the daemon. |

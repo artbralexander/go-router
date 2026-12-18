@@ -12,6 +12,7 @@ and FRR-style `show` output. A Docker lab checks it against FRR.
 | [docs/configuration.md](docs/configuration.md) | Every configuration command, how changes are applied, the JSON format |
 | [docs/reconfiguration.md](docs/reconfiguration.md) | What each configuration change interrupts, commit mode, rollback |
 | [docs/config-management.md](docs/config-management.md) | Configuration archive and revisions, comparing, rollback and `configure replace`, confirmed changes, locking, backups, secrets, startup recovery, factory reset |
+| [docs/interfaces.md](docs/interfaces.md) | Interface settings: shutdown, MAC address, speed/duplex, unnumbered, QinQ, proxy ARP/ND, static ARP/ND, counters and link monitoring |
 | [docs/layer2.md](docs/layer2.md) | VLANs, trunks, bridging, spanning tree, port-channels, LLDP |
 | [docs/routing.md](docs/routing.md) | RIB and distances; BGP best path, advertisement, communities and policy; OSPF; IS-IS |
 | [docs/vrf-vpn.md](docs/vrf-vpn.md) | VRFs, MPLS VPNv4/VPNv6, EVPN type-5 and symmetric IRB |

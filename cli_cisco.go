@@ -117,9 +117,13 @@ func (c *cliCtx) showInterfaceDetail(name string) error {
 		if d := desc[i.Name]; d != "" {
 			fmt.Fprintf(c.out, "  Description: %s\n", d)
 		}
+		v4 := 0
 		for _, a := range i.Addrs {
 			if p, err := netip.ParsePrefix(a); err == nil {
-				if p.Addr().Is4() {
+				if p.Addr().Is4() && v4 > 0 {
+					fmt.Fprintf(c.out, "  Secondary address %s\n", a)
+				} else if p.Addr().Is4() {
+					v4++
 					fmt.Fprintf(c.out, "  Internet address is %s\n", a)
 				} else if !p.Addr().IsLinkLocalUnicast() {
 					fmt.Fprintf(c.out, "  IPv6 address is %s\n", a)
@@ -132,6 +136,9 @@ func (c *cliCtx) showInterfaceDetail(name string) error {
 			enc = "LOOPBACK"
 		}
 		fmt.Fprintf(c.out, "  Encapsulation %s\n", enc)
+		for _, l := range ifaceDetailLines(i) { // interfaces area (cli_iface.go)
+			fmt.Fprintln(c.out, l)
+		}
 		fmt.Fprintf(c.out, "     %d packets input, %d bytes\n", i.RxPackets, i.RxBytes)
 		fmt.Fprintf(c.out, "     %d input errors, %d dropped\n", i.RxErrors, i.RxDropped)
 		fmt.Fprintf(c.out, "     %d packets output, %d bytes\n", i.TxPackets, i.TxBytes)

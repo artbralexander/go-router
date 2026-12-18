@@ -44,7 +44,9 @@ from the `linux` shell:
 | `show interfaces description` | Interface description |
 | `show interfaces switchport` | Show interface switchport information |
 | `show interfaces switchport WORD` | Interface name |
-| `show interfaces WORD` | Interface name |
+| `show interfaces WORD` | Interface name; also speed, duplex, autonegotiation, link flaps and the last link change, five-minute input and output rates, when the counters were cleared, and a link setting that is not in effect ([interfaces.md](interfaces.md#statistics-and-link-monitoring)) |
+| `show interfaces counters` | Octets and packets in and out, multicast in, and the five-minute rates, per interface |
+| `show interfaces counters errors` | Receive errors and drops, FCS, frame and overrun errors, transmit errors and drops, collisions |
 | `show vlan` | VTP VLAN status |
 | `show vlan brief` | VTP all VLAN status in brief |
 | `show vlan id <1-4094>` | VLAN id |
@@ -56,11 +58,15 @@ from the `linux` shell:
 | `show mac address-table static` | Static entries |
 | `show etherchannel` | EtherChannel information |
 | `show etherchannel summary` | One-line summary per channel-group |
+| `show ip igmp snooping` | IGMP/MLD snooping and querier state of the switch (`sw0`) and the bridge groups |
+| `show ip igmp snooping groups` | Multicast groups the bridges have learned (IPv4 and IPv6), per VLAN and port, from the kernel's MDB |
+| `show etherchannel detail` | Per channel: bonding mode, link monitor, LACP rate and system priority, min-links, primary and active member; per member: link, bundled, speed, duplex, link failures, LACP partner |
 | `show lldp` | LLDP information |
 | `show lldp neighbors` | LLDP neighbor information |
 | `show lldp neighbors detail` | Show detailed information |
 | `show lldp neighbors WORD` | Interface name |
-| `show arp` | ARP table |
+| `show arp` | ARP table (as `show ip arp`) |
+| `show arp WORD` | Only this interface |
 
 ## Routes, addresses and neighbors
 
@@ -77,7 +83,8 @@ from the `linux` shell:
 | `show ip mroute` | IP multicast routing table |
 | `show ip igmp groups` | IGMP group membership |
 | `show ip igmp interface` | IGMP interface information |
-| `show ip arp` | IP ARP table |
+| `show ip arp` | IP ARP table of the default VRF: address, MAC, kernel state (`PERMANENT` for `arp` entries, `REACHABLE`, `STALE`, `FAILED`, ...) and interface. `show ip arp vrf NAME` for a VRF |
+| `show ip arp WORD` | Only this interface |
 | `show ip route` | IP routing table |
 | `show ip route A.B.C.D` | Network in the routing table (longest match) |
 | `show ip route A.B.C.D/M` | Exact prefix |
@@ -99,7 +106,8 @@ from the `linux` shell:
 | `show ip prefix-list WORD` | Name of a prefix list |
 | `show ipv6 dhcp binding` | DHCPv6 address leases |
 | `show ipv6 interface brief` | Brief summary of IPv6 status and configuration |
-| `show ipv6 neighbors` | IPv6 neighbor table |
+| `show ipv6 neighbors` | IPv6 neighbor table of the default VRF, with `(router)` for routers; `show ipv6 neighbors vrf NAME` for a VRF |
+| `show ipv6 neighbors WORD` | Only this interface |
 | `show ipv6 prefix-list` | Build a prefix list |
 | `show ipv6 prefix-list WORD` | Name of a prefix list |
 | `show ipv6 route` | IPv6 routing table |
@@ -458,6 +466,15 @@ NAT and connection tracking clear commands ([nat.md](nat.md#clearing)):
 | `show route-map` | route-map information; entries used by policy routing add `Policy routing matches: N packets, M bytes` |
 | `show route-map WORD` | route-map name |
 
+## Clear commands of the interfaces area
+
+| Command | Does |
+|---|---|
+| `clear counters [IF]` | Sets the counters `show interfaces` prints to zero, for one or all interfaces. The kernel cannot reset its counters, so the router keeps an offset; the kernel's own counters (`ip -s link`) do not change. |
+| `clear arp-cache [interface IF] [vrf NAME]` | Flushes the dynamic ARP entries; `arp` entries stay |
+| `clear ipv6 neighbors [interface IF] [vrf NAME]` | Flushes the dynamic IPv6 neighbor entries; `ipv6 neighbor` entries stay |
+| `clear mac address-table dynamic [vlan N \| interface IF]` | Flushes the learned MAC entries of the switch (`sw0`) and the bridge groups, of one VLAN or one port; `mac address-table static` entries stay. Runs `bridge fdb flush ... dynamic` (Linux 5.19 or later). |
+
 ## Commit mode
 
 With `service commit-mode`, `configure terminal` builds a candidate
@@ -520,6 +537,11 @@ needs the header `X-Requested-With: bgprouter`.
 | `/api/processes` | Components with `state`, `restarts` and `last_error`, `recovered_panics` and `goroutines` |
 | `/api/system` | Hostname, router ID, ASN and the protocols that are running; `reloading`, and `config_error` when the last applied change failed to start; `degraded` lists components that are not working |
 | `/api/interfaces` | Interfaces, addresses, counters, and whether each is physical |
+| `/api/interfaces/clear-counters` | `POST [?interface=IF]`: `clear counters` |
+| `/api/neighbors` | `?family=ipv4\|ipv6[&interface=IF][&vrf=NAME]`: the ARP or ND table of one routing table |
+| `/api/l2/snooping` | Snooping state per bridge and the learned groups (`show ip igmp snooping`) |
+| `/api/l2/clear-mac` | POST, `?vlan=N` or `?interface=IF`: flush learned MAC entries (`clear mac address-table dynamic`) |
+| `/api/neighbors/clear` | `POST ?family=ipv4\|ipv6[&interface=IF][&vrf=NAME]`: flush the dynamic entries |
 | `/api/l2` | VLANs, bridge ports, MAC table, port-channels, spanning tree |
 | `/api/lldp` | LLDP neighbors |
 | `/api/routes` | Routing table (all protocols) |
