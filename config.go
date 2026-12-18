@@ -54,6 +54,8 @@ type Config struct {
 	VRFs         []VRFConfig     `json:"vrfs,omitempty"`
 	WGMesh       *WGMeshConfig   `json:"wireguard_mesh,omitempty"`
 	ObjectGroups []ObjectGroup   `json:"object_groups,omitempty"` // firewall: object groups (objgroup.go)
+	IPSLA        []IPSLAConfig   `json:"ip_sla,omitempty"`        // routing: "ip sla" probes (track.go)
+	Tracks       []TrackConfig   `json:"tracks,omitempty"`        // routing: "track" objects (track.go)
 
 	routerID netip.Addr
 	policy   *routePolicy
@@ -617,6 +619,9 @@ func (c *Config) validateServices() error {
 		}
 	}
 	if err := bindObjectGroups(c); err != nil { // firewall: object groups
+		return err
+	}
+	if err := validateRouting(c); err != nil { // routing area (routing.go)
 		return err
 	}
 	if c.Firewall != nil {

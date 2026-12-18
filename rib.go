@@ -39,6 +39,14 @@ type Route struct {
 	VNI    uint32   `json:"vni,omitempty"`
 	// Alt are extra equal-cost paths (ECMP); NextHop/Ifindex is the first path.
 	Alt []PathNH `json:"alt,omitempty"`
+	// Type is "" for a route that forwards, or "blackhole", "unreachable" or
+	// "prohibit" for a static route that discards (static.go).
+	Type string `json:"type,omitempty"`
+	// Weight is the first path's share of an ECMP route (1-255, 0 means 1).
+	Weight uint8 `json:"weight,omitempty"`
+	// Tag and Name come from the static route's "tag" and "name".
+	Tag  uint32 `json:"tag,omitempty"`
+	Name string `json:"name,omitempty"`
 
 	wgPeer netip.Addr // signed site owning this prefix on the WireGuard device
 	since  time.Time  // when this candidate last changed (not part of same())
@@ -50,11 +58,12 @@ type PathNH struct {
 	Ifindex int        `json:"ifindex,omitempty"`
 	Iface   string     `json:"interface,omitempty"` // filled in by the API
 	Labels  []uint32   `json:"labels,omitempty"`    // MPLS labels pushed on this path
+	Weight  uint8      `json:"weight,omitempty"`    // share of the traffic (1-255, 0 means 1)
 }
 
 // paths lists every path of the route, the primary first.
 func (r *Route) paths() []PathNH {
-	return append([]PathNH{{Addr: r.NextHop, Ifindex: r.Ifindex, Labels: r.Labels}}, r.Alt...)
+	return append([]PathNH{{Addr: r.NextHop, Ifindex: r.Ifindex, Labels: r.Labels, Weight: r.Weight}}, r.Alt...)
 }
 
 // RIBEntry is one candidate route as shown by "show ip route": every
@@ -74,8 +83,9 @@ func (r *Route) same(o *Route) bool {
 	return o != nil && r.Prefix == o.Prefix && r.NextHop == o.NextHop && r.Ifindex == o.Ifindex &&
 		r.Proto == o.Proto && r.Distance == o.Distance && r.Metric == o.Metric &&
 		r.wgPeer == o.wgPeer && r.Encap == o.Encap && r.Onlink == o.Onlink && r.VNI == o.VNI && slices.Equal(r.Labels, o.Labels) &&
+		r.Type == o.Type && r.Weight == o.Weight && r.Tag == o.Tag && r.Name == o.Name &&
 		slices.EqualFunc(r.Alt, o.Alt, func(a, b PathNH) bool {
-			return a.Addr == b.Addr && a.Ifindex == b.Ifindex && slices.Equal(a.Labels, b.Labels)
+			return a.Addr == b.Addr && a.Ifindex == b.Ifindex && slices.Equal(a.Labels, b.Labels) && a.Weight == b.Weight
 		})
 }
 
@@ -372,7 +382,7 @@ func (m *MainRIB) syncFIB(e *ribEntry, p netip.Prefix, best *Route) {
 		if want.Ifindex == 0 || m.wgIndex != want.Ifindex || !want.wgPeer.IsValid() || m.wgAllowed[p] != want.wgPeer {
 			want = nil
 		}
-	} else if want != nil && (want.Proto == "connected" || !want.NextHop.IsValid() && !(want.Proto == "static" && want.Ifindex != 0)) {
+	} else if want != nil && (want.Proto == "connected" || !want.NextHop.IsValid() && !(want.Proto == "static" && (want.Ifindex != 0 || want.Type != ""))) {
 		want = nil
 	}
 	if want != nil && want.needsResolve() {
@@ -677,6 +687,7 @@ func (m *MainRIB) resolveRoute(p netip.Prefix, r *Route) *Route {
 			direct = false
 			for _, x := range rs.paths {
 				via := m.push(rs.fec, x)
+				via.Weight = h.Weight
 				// A BGP-LU service label sits below the transport label.
 				if len(h.Labels) > 0 {
 					via.Labels = append(slices.Clone(via.Labels), h.Labels...)
@@ -705,7 +716,7 @@ func (m *MainRIB) resolveRoute(p netip.Prefix, r *Route) *Route {
 			}
 		}
 	}
-	cp.NextHop, cp.Ifindex, cp.Labels, cp.Alt = out[0].Addr, out[0].Ifindex, out[0].Labels, nil
+	cp.NextHop, cp.Ifindex, cp.Labels, cp.Weight, cp.Alt = out[0].Addr, out[0].Ifindex, out[0].Labels, out[0].Weight, nil
 	if len(out) > 1 {
 		cp.Alt = out[1:]
 	}

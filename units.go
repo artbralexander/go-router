@@ -430,6 +430,8 @@ func (r *Router) units(old, target *Config) []*unit {
 
 	// ---- routing
 
+	add(r.trackUnit()) // before what follows a track object (routing.go)
+
 	add(&unit{name: "static", class: classResource,
 		spec: func(c *Config) any { return struct{ R []StaticRoute }{c.StaticRoutes} },
 		start: func(c *Config) error {

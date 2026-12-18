@@ -328,6 +328,7 @@ func cliTree() *cliNode {
 				).do(func(c *cliCtx, _ []string) error { return c.showIPInterface("") }),
 				kw("ssh", "Information on SSH").do(func(c *cliCtx, _ []string) error { return c.showIPSSH() }),
 				kw("protocols", "IP routing protocol process parameters and statistics").do(func(c *cliCtx, _ []string) error { return c.showIPProtocols() }),
+				ipSLAShowNode(), // routing area (cli_track.go)
 				pimShowNodes()[0], pimShowNodes()[1], pimShowNodes()[2],
 				kw("arp", "IP ARP table").do(func(c *cliCtx, _ []string) error { return c.runLocal("ip", "-4", "neighbor", "show") }),
 				kw("route", "IP routing table", append(routeCmds("ipv4"), vrfNode(func() *cliNode {
@@ -410,6 +411,7 @@ func cliTree() *cliNode {
 					param("WORD", "AS path access list name").do(func(c *cliCtx, a []string) error { return c.showCommList("as-path", a[0]) }),
 				).do(func(c *cliCtx, _ []string) error { return c.showCommList("as-path", "") }),
 			).do(func(c *cliCtx, _ []string) error { return c.showBGP("ipv4-unicast", "") }),
+			trackShowNode(), // routing area (cli_track.go)
 			kw("vrf", "VRF information",
 				kw("detail", "Detailed VRF information").do(func(c *cliCtx, _ []string) error { return c.showVRF(true) }),
 			).do(func(c *cliCtx, _ []string) error { return c.showVRF(false) }),
