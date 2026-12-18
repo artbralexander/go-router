@@ -415,3 +415,45 @@ func TestDHCPMalformedInput(t *testing.T) {
 	}
 	_ = binary.BigEndian
 }
+
+// QA E1: after the range moves, a client whose lease is outside it gets a new address
+// at once, not an OFFER of the old one followed by a NAK of its REQUEST, for ever.
+// The running server takes the new range in place and keeps the other leases.
+func TestDHCPRangeChangeInPlace(t *testing.T) {
+	cfg := func(lo, hi string) *DHCPConfig {
+		return &DHCPConfig{Interfaces: []DHCPIfaceConf{{Name: "lan1", Ranges: []DHCPRangeConf{{lo, hi}}},
+			{Name: "lan2", Ranges: []DHCPRangeConf{{"10.2.0.100", "10.2.0.110"}}}}}
+	}
+	ifs := map[string]string{"lan1": "10.1.0.1/24", "lan2": "10.2.0.1/24"}
+	d := dhcpTestServer(t, cfg("10.1.0.100", "10.1.0.110"), ifs, nil, nil)
+	in := dhcpIn{ifname: "lan1"}
+	if a := doraVia(t, d, in, "02:00:00:00:00:01", nil, "").YIAddr.String(); a != "10.1.0.100" {
+		t.Fatal(a)
+	}
+	other := doraVia(t, d, dhcpIn{ifname: "lan2"}, "02:00:00:00:00:02", nil, "").YIAddr
+
+	if r := dhcpRestartReason(&Config{DHCP: cfg("10.1.0.100", "10.1.0.110")}, &Config{DHCP: cfg("10.1.0.150", "10.1.0.160")}); r != "" {
+		t.Fatalf("a range change restarts the server: %s", r)
+	}
+	moved := cfg("10.1.0.150", "10.1.0.160")
+	moved.Interfaces[1].Name = "lan3"
+	if dhcpRestartReason(&Config{DHCP: cfg("10.1.0.100", "10.1.0.110")}, &Config{DHCP: moved}) == "" {
+		t.Fatal("a pool on another interface needs new sockets")
+	}
+
+	d.reconfigure(dhcpTestServer(t, cfg("10.1.0.150", "10.1.0.160"), ifs, nil, nil))
+	// renewing the old address: NAK
+	renew := clientMsg(dhcpRequest, "02:00:00:00:00:01", 3, nil)
+	renew.CIAddr = netip.MustParseAddr("10.1.0.100")
+	if rep, _, _ := d.process(renew, in); rep == nil || rep.msgType() != dhcpNak {
+		t.Fatalf("renewal of an address outside the range: %+v", rep)
+	}
+	// a DISCOVER is offered an address in the new range, and the REQUEST is acknowledged
+	if a := doraVia(t, d, in, "02:00:00:00:00:01", nil, "").YIAddr.String(); a != "10.1.0.150" {
+		t.Fatalf("offered %s", a)
+	}
+	// the other pool kept its lease
+	if a := doraVia(t, d, dhcpIn{ifname: "lan2"}, "02:00:00:00:00:02", nil, "").YIAddr; a != other {
+		t.Fatalf("lease on lan2 moved from %s to %s", other, a)
+	}
+}

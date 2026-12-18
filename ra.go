@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"math/rand"
 	"net/netip"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -150,28 +151,12 @@ func (r *raIface) buildRAAt(now time.Time) []byte {
 		b = append(b, 5, 1, 0, 0)
 		b = binary.BigEndian.AppendUint32(b, r.mtu)
 	}
-	rdnss := append([]netip.Addr{}, r.rdnss...)
+	rdnss := append(slices.Clone(r.rdnss), r.selfDNS(now)...)
 	for _, p := range r.prefixes {
 		b = appendPrefixInfo(b, p, 2592000, 604800)
-		if r.cfg.RDNSSSelf {
-			for _, a := range r.ifc.Addr6 {
-				if p.Contains(a.Addr()) {
-					rdnss = append(rdnss, a.Addr())
-					break
-				}
-			}
-		}
 	}
 	for _, x := range r.static {
 		b = appendPrefixOpt(b, x)
-		if r.cfg.RDNSSSelf && x.onLink {
-			for _, a := range r.ifc.Addr6 {
-				if x.p.Contains(a.Addr()) {
-					rdnss = append(rdnss, a.Addr())
-					break
-				}
-			}
-		}
 	}
 	r.mu.Lock()
 	dyn := make([]netip.Prefix, 0, len(r.dynamic))
@@ -190,9 +175,6 @@ func (r *raIface) buildRAAt(now time.Time) []byte {
 		}
 		secs := func(t time.Time) uint32 { return uint32(max(t.Sub(now), 0) / time.Second) }
 		b = appendPrefixInfo(b, p, secs(d.valid), secs(d.pref))
-		if r.cfg.RDNSSSelf {
-			rdnss = append(rdnss, p.Addr().Next()) // <prefix>::1 is assigned by the PD client
-		}
 	}
 	r.mu.Unlock()
 	if r.pref64.IsValid() {
@@ -223,6 +205,8 @@ type RADaemon struct {
 	openSock func(*ifaceInfo) (icmp6Conn, error)
 	resolve  func(name string) (*ifaceInfo, error)
 	retry    time.Duration
+
+	OnDNSChange func() // DNSAddrs changed (a delegated prefix came or went)
 }
 
 func newRADaemon(cfg *RAConfig) (*RADaemon, error) {
@@ -380,11 +364,67 @@ func (d *RADaemon) listen(conn icmp6Conn, r *raIface) {
 	}
 }
 
+// selfDNS is the router's own addresses the RA names as DNS servers (RDNSSSelf): on
+// each advertised on-link prefix the interface's address in it, and <prefix>::1 on
+// each delegated prefix, which the PD client assigns.
+func (r *raIface) selfDNS(now time.Time) []netip.Addr {
+	if !r.cfg.RDNSSSelf {
+		return nil
+	}
+	var out []netip.Addr
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	own := func(p netip.Prefix) {
+		for _, a := range r.ifc.Addr6 {
+			if p.Contains(a.Addr()) {
+				out = append(out, a.Addr())
+				return
+			}
+		}
+	}
+	for _, p := range r.prefixes {
+		own(p)
+	}
+	for _, x := range r.static {
+		if x.onLink {
+			own(x.p)
+		}
+	}
+	dyn := make([]netip.Prefix, 0, len(r.dynamic))
+	for p, d := range r.dynamic {
+		if !d.valid.IsZero() && now.Before(d.valid) {
+			dyn = append(dyn, p)
+		}
+	}
+	slices.SortFunc(dyn, func(a, b netip.Prefix) int { return a.Addr().Compare(b.Addr()) })
+	for _, p := range dyn {
+		out = append(out, p.Addr().Next())
+	}
+	return out
+}
+
+// DNSAddrs is, per interface, the router's own addresses its RAs give hosts as DNS
+// servers: where the DNS forwarder must listen. It changes with delegated prefixes;
+// OnDNSChange (set before Run) is called after each such change.
+func (d *RADaemon) DNSAddrs() map[string][]netip.Addr {
+	out := map[string][]netip.Addr{}
+	now := d.now()
+	for _, r := range d.ifaces {
+		if a := r.selfDNS(now); len(a) > 0 {
+			out[r.name] = a
+		}
+	}
+	return out
+}
+
 // SetPrefix is the DHCPv6-PD hook: advertise p on ifname (valid == 0 withdraws it).
 func (d *RADaemon) SetPrefix(ifname string, p netip.Prefix, valid, pref time.Duration) {
 	for _, r := range d.ifaces {
 		if r.name == ifname {
 			r.setDynamic(p, valid, pref, d.now())
+			if d.OnDNSChange != nil && r.cfg.RDNSSSelf {
+				d.OnDNSChange()
+			}
 			return
 		}
 	}

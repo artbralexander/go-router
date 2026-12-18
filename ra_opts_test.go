@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"net/netip"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -161,4 +162,31 @@ func TestCLIShowRAOptions(t *testing.T) {
 		"  route 2001:db8:100::/48 preference low lifetime 900")
 }
 
-var _ = netip.Prefix{}
+// The DNS servers the RA names for the router itself are exactly what DNSAddrs gives
+// the DNS forwarder, delegated prefixes included, and a change is announced.
+func TestRADNSAddrsMatchRDNSS(t *testing.T) {
+	r := testRA()
+	r.rdnss, r.name = nil, "lan1"
+	r.cfg.RDNSSSelf = true
+	d := &RADaemon{ifaces: []*raIface{r}, now: time.Now, log: discardLogger()}
+	changed := 0
+	d.OnDNSChange = func() { changed++ }
+	d.SetPrefix("lan1", netip.MustParsePrefix("2001:db8:77::/64"), time.Hour, time.Hour)
+	got := d.DNSAddrs()["lan1"]
+	var sent []netip.Addr
+	for _, o := range parseRAOpts(t, r.buildRA()) {
+		if o.typ == 25 {
+			for i := 6; i+16 <= len(o.data); i += 16 {
+				sent = append(sent, netip.AddrFrom16([16]byte(o.data[i:i+16])))
+			}
+		}
+	}
+	want := []netip.Addr{netip.MustParseAddr("2001:db8:50::1"), netip.MustParseAddr("2001:db8:77::1")}
+	if !slices.Equal(got, want) || !slices.Equal(sent, want) || changed != 1 {
+		t.Fatalf("DNSAddrs %v, RDNSS %v, changes %d", got, sent, changed)
+	}
+	d.SetPrefix("lan1", netip.MustParsePrefix("2001:db8:77::/64"), 0, 0)
+	if got := d.DNSAddrs()["lan1"]; len(got) != 1 || changed != 2 {
+		t.Fatalf("after withdrawal %v %d", got, changed)
+	}
+}

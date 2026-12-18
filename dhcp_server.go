@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"sort"
 	"sync"
@@ -54,6 +55,10 @@ type DHCPServer struct {
 
 	connMu  sync.Mutex
 	vrfConn map[string]dhcpConn // sockets for relayed requests, by VRF
+
+	// setMu guards cfg and the pool fields above against reconfigure, which swaps
+	// them while the sockets stay open. Received packets are handled under it.
+	setMu sync.RWMutex
 }
 
 // DHCPStats counts the server's messages, for "show ip dhcp server statistics".
@@ -218,6 +223,54 @@ func (d *DHCPServer) serve(ifname, vrf string, l dhcpLink) {
 
 // all lists every pool.
 func (d *DHCPServer) all() []*dhcpPool { return append(slices.Clone(d.pools), d.remote...) }
+
+// poolList is all() for callers outside packet handling.
+func (d *DHCPServer) poolList() []*dhcpPool {
+	d.setMu.RLock()
+	defer d.setMu.RUnlock()
+	return d.all()
+}
+
+// dhcpSocketKeys is what decides the server's sockets: the interface pools'
+// interfaces and the network pools' networks and VRFs. Another range, option or
+// reservation leaves them alone, and the running server takes it in place.
+func dhcpSocketKeys(c *DHCPConfig) []string {
+	var out []string
+	for _, p := range c.Interfaces {
+		if p.Network == "" {
+			out = append(out, "if|"+p.Name+"|"+p.Address)
+		} else {
+			out = append(out, "net|"+p.Network+"|"+p.VRF)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// dhcpRestartReason says why the dhcp unit must restart rather than reconfigure.
+func dhcpRestartReason(old, c *Config) string {
+	if old.DHCP == nil || c.DHCP == nil || old.DHCP.LeasesFile != c.DHCP.LeasesFile || (old.DNS != nil) != (c.DNS != nil) ||
+		!reflect.DeepEqual(dhcpServedAddrs(old), dhcpServedAddrs(c)) || !reflect.DeepEqual(dhcpVRFs(old), dhcpVRFs(c)) ||
+		!slices.Equal(dhcpSocketKeys(old.DHCP), dhcpSocketKeys(c.DHCP)) {
+		return "pools on other interfaces or networks, the lease file or DNS changed"
+	}
+	return ""
+}
+
+// reconfigure takes n's pools, with the leases this server holds, and keeps the
+// sockets. Only for configurations with the same dhcpSocketKeys and lease file.
+func (d *DHCPServer) reconfigure(n *DHCPServer) {
+	n.adopt(d)
+	d.setMu.Lock()
+	d.cfg, d.pools, d.remote, d.byIf, d.ifVRF, d.local = n.cfg, n.pools, n.remote, n.byIf, n.ifVRF, n.local
+	d.attach()
+	d.setMu.Unlock()
+	d.log.Info("pools updated in place")
+	select {
+	case d.dirty <- struct{}{}:
+	default:
+	}
+}
 
 func (d *DHCPServer) attach() {
 	for _, p := range d.all() {
@@ -433,13 +486,16 @@ func (d *DHCPServer) replyTo(req, rep *dhcpPacket, subnet netip.Prefix) netip.Ad
 // ---------------------------------------------------------------- sockets
 
 func (d *DHCPServer) Run(ctx context.Context) error {
+	d.setMu.RLock()
+	vrfs, names, file := d.vrfs, sortedKeys(d.byIf), d.cfg.LeasesFile
+	d.setMu.RUnlock()
 	var releases []func()
 	defer func() {
 		for _, r := range releases {
 			r()
 		}
 	}()
-	for _, v := range d.vrfs {
+	for _, v := range vrfs {
 		v := v
 		conn, release, err := shareDHCPSock(false, v, 67, func(p dhcpPkt) { d.receive(p, dhcpIn{vrf: v, dst: p.dst}) })
 		if err != nil {
@@ -453,34 +509,38 @@ func (d *DHCPServer) Run(ctx context.Context) error {
 		d.connMu.Unlock()
 		releases = append(releases, release)
 	}
-	for _, name := range sortedKeys(d.byIf) {
+	for _, name := range names {
 		name := name
 		_, release, err := shareDHCPSock(false, name, 67, func(p dhcpPkt) {
-			d.receive(p, dhcpIn{ifname: name, vrf: d.ifVRF[name], dst: p.dst})
+			d.receive(p, dhcpIn{ifname: name, dst: p.dst}) // receive fills in the VRF
 		})
 		if err != nil {
 			return fmt.Errorf("dhcp %s: %w", name, err)
 		}
 		releases = append(releases, release)
+		d.setMu.RLock()
 		var ranges []string
 		for _, l := range d.byIf[name] {
 			ranges = append(ranges, l.pool.name+" "+l.pool.prefix.String())
 		}
+		d.setMu.RUnlock()
 		d.log.Info("serving", "if", name, "pools", ranges)
 	}
-	for _, p := range d.remote {
-		d.log.Info("serving relayed clients", "pool", p.name, "network", p.prefix, "vrf", p.vrf)
+	for _, p := range d.poolList() {
+		if !p.serverIP.IsValid() {
+			d.log.Info("serving relayed clients", "pool", p.name, "network", p.prefix, "vrf", p.vrf)
+		}
 	}
 	for {
 		select {
 		case <-ctx.Done():
-			if d.cfg.LeasesFile != "" {
-				_ = d.save(d.cfg.LeasesFile)
+			if file != "" {
+				_ = d.save(file)
 			}
 			return nil
 		case <-d.dirty:
-			if d.cfg.LeasesFile != "" {
-				if err := d.save(d.cfg.LeasesFile); err != nil {
+			if file != "" {
+				if err := d.save(file); err != nil {
 					d.log.Warn("saving leases", "err", err)
 				}
 			}
@@ -489,6 +549,11 @@ func (d *DHCPServer) Run(ctx context.Context) error {
 }
 
 func (d *DHCPServer) receive(p dhcpPkt, in dhcpIn) {
+	d.setMu.RLock()
+	defer d.setMu.RUnlock()
+	if in.ifname != "" {
+		in.vrf = d.ifVRF[in.ifname]
+	}
 	req, err := parseDHCP(p.b)
 	if err != nil {
 		d.count(func(s *DHCPStats) { s.Malformed++ })
@@ -539,7 +604,7 @@ type savedLease struct {
 
 func (d *DHCPServer) snapshot() []savedLease {
 	out := []savedLease{}
-	for _, p := range d.all() {
+	for _, p := range d.poolList() {
 		p.mu.Lock()
 		for _, l := range p.leases {
 			if !l.Offered && l.MAC != dhcpDeclined && p.now().Before(l.Expiry) {
@@ -559,7 +624,7 @@ func (d *DHCPServer) save(path string) error {
 	if err != nil {
 		return err
 	}
-	return dhcpWriteFile(path, b, 0o644)
+	return dhcpWriteFile(path, b, 0o600) // MACs and host names
 }
 
 func dhcpWriteFile(path string, b []byte, mode os.FileMode) error {
@@ -641,7 +706,7 @@ func (d *DHCPServer) Hosts() map[string]netip.Addr {
 // active ones with a hostname to answer for DHCP clients.
 func (d *DHCPServer) Leases() []DHCPLeaseStatus {
 	out := []DHCPLeaseStatus{}
-	for _, p := range d.all() {
+	for _, p := range d.poolList() {
 		p.mu.Lock()
 		now := p.now()
 		for _, l := range p.leases {
@@ -692,7 +757,7 @@ type DHCPConflict struct {
 
 func (d *DHCPServer) Conflicts() []DHCPConflict {
 	out := []DHCPConflict{}
-	for _, p := range d.all() {
+	for _, p := range d.poolList() {
 		p.mu.Lock()
 		for _, l := range p.leases {
 			if l.MAC == dhcpDeclined && p.now().Before(l.Expiry) {
@@ -707,7 +772,7 @@ func (d *DHCPServer) Conflicts() []DHCPConflict {
 
 func (d *DHCPServer) Pools() []DHCPPoolStatus {
 	out := []DHCPPoolStatus{}
-	for _, p := range d.all() {
+	for _, p := range d.poolList() {
 		out = append(out, p.status())
 	}
 	sortPools(out)
@@ -740,7 +805,7 @@ func (d *DHCPServer) Clear(addr, pool, vrf string, conflicts bool) (int, error) 
 		}
 	}
 	n := 0
-	for _, p := range d.all() {
+	for _, p := range d.poolList() {
 		if pool != "" && p.name != pool || vrf != "" && p.vrf != vrf {
 			continue
 		}

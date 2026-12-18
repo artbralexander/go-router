@@ -96,3 +96,48 @@ func TestWANDHCPClientConfig(t *testing.T) {
 		t.Fatalf("default client-id %x", id)
 	}
 }
+
+func TestDHCPClientSanitizesT1T2(t *testing.T) {
+	h := time.Hour
+	for _, c := range []struct{ t1, t2, w1, w2 time.Duration }{
+		{0, 0, h / 2, h * 7 / 8},           // T1 0 would renew without pause
+		{h / 4, h / 2, h / 4, h / 2},       // sane values are kept
+		{2 * h, 3 * h, h / 2, h * 7 / 8},   // beyond the lease
+		{h / 2, h / 4, h / 2, h * 7 / 8},   // T2 before T1
+		{h * 15 / 16, 0, h / 2, h * 7 / 8}, // T1 after the default T2
+	} {
+		if g1, g2 := sanitizeT1T2(h, c.t1, c.t2); g1 != c.w1 || g2 != c.w2 {
+			t.Errorf("%v %v: got %v %v, want %v %v", c.t1, c.t2, g1, g2, c.w1, c.w2)
+		}
+	}
+}
+
+// QA: an Ethernet WAN whose PD client is removed while the router runs takes the LAN
+// addresses numbered from the prefix back, and withdraws the prefix from the RAs; at
+// router shutdown they stay.
+func TestWANPDStopRemovesLANAddresses(t *testing.T) {
+	for _, running := range []bool{true, false} {
+		w, _, ops, mu := testWAN(t, &WANConfig{Interface: "eth9", DHCPv6PD: true, PDLAN: []PDLANConf{{Interface: "lan0", SubnetID: 1}}})
+		w.release = func() bool { return running }
+		var withdrawn []netip.Prefix
+		w.onPD = func(_ string, p netip.Prefix, valid, _ time.Duration) {
+			if valid == 0 {
+				withdrawn = append(withdrawn, p)
+			}
+		}
+		ia := &iaPD{T1: time.Hour, T2: 2 * time.Hour, Prefix: netip.MustParsePrefix("2001:db8:100::/56"), Preferred: 3 * time.Hour, Valid: 4 * time.Hour}
+		w.bindPD(ia, nil)
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		w.maintainPD(ctx, nil, ia, nil)
+		mu.Lock()
+		last := (*ops)[len(*ops)-1]
+		mu.Unlock()
+		if running && (!last.del || last.p.String() != "2001:db8:100:1::1/64" || len(withdrawn) != 1) {
+			t.Errorf("stop while running: ops %+v withdrawn %v", *ops, withdrawn)
+		}
+		if !running && (last.del || len(withdrawn) != 0) {
+			t.Errorf("shutdown removed the LAN address: %+v", *ops)
+		}
+	}
+}

@@ -747,6 +747,20 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 			r.onStop("dhcp", func() { r.st.prevDHCP = d; r.setService(func() { r.dhcp = nil }) })
 			r.launch("dhcp", "dhcp", d.Run)
 			return nil
+		},
+		// DHCP area: ranges, options and reservations change in place (dhcp_server.go)
+		restart: dhcpRestartReason,
+		update: func(_, c *Config) error {
+			d := r.dhcpServer()
+			if d == nil {
+				return nil
+			}
+			n, err := newDHCPServer(c.DHCP, dhcpEnvFrom(c))
+			if err != nil {
+				return err
+			}
+			d.reconfigure(n)
+			return nil
 		}})
 
 	// DHCP area: relay agents (ip helper-address, ipv6 dhcp relay destination)

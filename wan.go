@@ -176,9 +176,9 @@ func (r *Router) newRouterWAN(c *Config) *WAN {
 
 func newWAN(cfg *WANConfig, mrib *MainRIB) *WAN {
 	return &WAN{cfg: cfg, mrib: mrib, log: slog.With("svc", "wan"),
-		open4:   func(n string) (net.PacketConn, error) { return listenUDPDevice(n, 68) },
+		open4:   listenDHCPClient4,
 		open6:   func(n string) (net.PacketConn, error) { return listenUDP6Device(n, 546) },
-		setAddr: addrReplace, delAddr: addrDelete, now: time.Now, retryMax: 64 * time.Second,
+		setAddr: addrReplace, delAddr: addrDelete, now: time.Now, retryMax: 30 * time.Second,
 		mac: func(n string) (net.HardwareAddr, error) {
 			ifc, err := net.InterfaceByName(n)
 			if err != nil {
@@ -395,6 +395,7 @@ func (c *dhcpClient) leaseFrom(ack *dhcpPacket) (*dhcpcLease, error) {
 	if v := ack.Options[optT2]; len(v) == 4 {
 		l.T2 = time.Duration(binary.BigEndian.Uint32(v)) * time.Second
 	}
+	l.T1, l.T2 = sanitizeT1T2(l.Lease, l.T1, l.T2)
 	return l, nil
 }
 
@@ -447,9 +448,6 @@ func (w *WAN) runDHCP4(ctx context.Context) error {
 	}
 	go func() { <-ctx.Done(); conn.Close() }()
 	defer conn.Close()
-	if rpFilterDropsOffers(w.cfg.Interface) {
-		w.log.Warn("rp_filter is on: the kernel drops DHCP offers before the uplink has an address; set net.ipv4.conf.all.rp_filter and net.ipv4.conf."+w.cfg.Interface+".rp_filter to 0", "if", w.cfg.Interface)
-	}
 	mac, err := w.mac(w.cfg.Interface)
 	if err != nil {
 		return fmt.Errorf("wan dhcp: %w", err)
@@ -1035,13 +1033,13 @@ func (c *dhcp6Client) obtain(ctx context.Context) (*iaPD, []byte, []netip.Addr, 
 }
 
 func (w *WAN) maintainPD(ctx context.Context, c *dhcp6Client, ia *iaPD, server []byte) {
-	if w.cfg.Mode == "pppoe" {
-		defer func() {
-			if ctx.Err() != nil {
-				w.applyPD(ia, true)
-			}
-		}()
-	}
+	// PPPoE: the prefix goes with the session. Ethernet: when the client is removed
+	// while the router runs (w.release), the LANs must not keep numbering from it.
+	defer func() {
+		if ctx.Err() != nil && (w.cfg.Mode == "pppoe" || w.release != nil && w.release()) {
+			w.applyPD(ia, true)
+		}
+	}()
 	got := w.now()
 	for {
 		now := w.now()

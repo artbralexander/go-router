@@ -186,18 +186,28 @@ ok "server and relay show the relayed binding"
 out=$(dhcp far eth0 -r 192.168.20.100) || fail "relayed renewal: $out"
 echo "$out" | grep -qx "ip=192.168.20.100" || fail "relayed renewal kept the address: $out"
 ok "relayed client gets the same address again"
+# a new range applies in place, and a client outside it moves at once
+out=$(printf "%s\n" "configure terminal" "ip dhcp pool far" "no address range 192.168.20.100 192.168.20.110" \
+  "address range 192.168.20.120 192.168.20.130" "end" | R 2>&1)
+echo "$out" | grep -qi "rejected\|invalid" && fail "range change: $out"
+for _ in $(seq 1 20); do grep -q "pools updated in place" /tmp/r.log && break; sleep 0.5; done
+grep -q "pools updated in place" /tmp/r.log || fail "range change was not applied in place: $(tail -5 /tmp/r.log)"
+grep -q "unit=dhcp action=restart" /tmp/r.log && fail "range change restarted the DHCP server"
+out=$(dhcp far eth0 -r 192.168.20.100) || fail "after the range change: $out"
+echo "$out" | grep -qx "ip=192.168.20.120" || fail "client outside the new range: $out"
+R -c "show ip dhcp binding" | grep -q "192.168.7.100" || fail "other pools lost their leases"
+ok "a new range is applied in place; a client outside it gets a new address"
 
 echo "== WAN DHCP client"
-# The WAN client reads offers from a UDP socket: with rp_filter on, the kernel drops them
-# (no route back to the server yet) and the router says so. The VM image turns it off.
-ip netns exec cpe sysctl -qw net.ipv4.conf.all.rp_filter=1
-ip netns exec cpe bgprouter -config /tmp/cpe.conf >/tmp/cpe.log 2>&1 &
-cpid=$!
-for _ in $(seq 1 20); do grep -q "rp_filter is on" /tmp/cpe.log && break; sleep 0.5; done
-grep -q "rp_filter is on" /tmp/cpe.log || fail "no rp_filter warning"
-ok "the WAN client warns that rp_filter drops its offers"
-kill -TERM $cpid; wait $cpid || true
-ip netns exec cpe sysctl -qw net.ipv4.conf.all.rp_filter=0 net.ipv4.conf.wan.rp_filter=0
+# The client sends from 0.0.0.0 even when another interface has an address (RFC 2131
+# 4.1), and reads the offer through a packet socket, so strict rp_filter does not drop it.
+ip netns exec cpe ip link add lan type dummy
+ip netns exec cpe ip link set lan up
+ip netns exec cpe ip addr add 192.168.99.1/24 dev lan
+ip netns exec cpe sysctl -qw net.ipv4.conf.all.rp_filter=1 net.ipv4.conf.default.rp_filter=1
+ip netns exec cpe tcpdump -l -i wan -nn udp port 67 >/tmp/discover.txt 2>/dev/null &
+tdp=$!
+sleep 1
 ip netns exec cpe bgprouter -config /tmp/cpe.conf >/tmp/cpe.log 2>&1 &
 cpid=$!
 wait_api CPE || fail "cpe did not start"
@@ -205,6 +215,10 @@ for _ in $(seq 1 30); do ip netns exec cpe ip -4 addr show wan | grep -q "198.51
 addr=$(ip netns exec cpe ip -4 -o addr show wan | awk '{print $4}')
 [ -n "$addr" ] || fail "WAN got no address: $(tail /tmp/cpe.log)"
 ok "WAN address $addr"
+kill $tdp 2>/dev/null || true
+grep -q "0.0.0.0.68 > 255.255.255.255.67" /tmp/discover.txt || fail "DISCOVER not from 0.0.0.0: $(head -5 /tmp/discover.txt)"
+grep -q "192.168.99.1.68 >" /tmp/discover.txt && fail "a request left from the LAN address"
+ok "requests leave from 0.0.0.0 with a LAN address present and rp_filter strict"
 routes=$(ip netns exec cpe ip -4 route show)
 echo "$routes" | grep -q "^default via 198.51.100.1" || fail "default route: $routes"
 CPE -c "show ip route" | grep "0.0.0.0/0" | grep -q "\[10/" || fail "distance 10: $(CPE -c 'show ip route')"

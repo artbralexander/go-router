@@ -5,8 +5,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
-	"os"
-	"strings"
+	"time"
 )
 
 // ============================================================================
@@ -212,16 +211,18 @@ func (w *WAN) releaseLease(c *dhcpClient, l *dhcpcLease) {
 	w.log.Info("lease released", "if", w.cfg.Interface, "ip", l.IP)
 }
 
-// rpFilterDropsOffers reports whether reverse-path filtering would drop the server's
-// replies before the WAN has an address: the client reads them from a UDP socket, and
-// the kernel checks their source against routes the router does not have yet. It is the
-// larger of the "all" and the interface value that counts.
-func rpFilterDropsOffers(ifname string) bool {
-	for _, d := range []string{"all", ifname} {
-		b, err := os.ReadFile("/proc/sys/net/ipv4/conf/" + d + "/rp_filter")
-		if err == nil && strings.TrimSpace(string(b)) != "0" {
-			return true
-		}
+// sanitizeT1T2 keeps the renewal times a server sent within reason (RFC 2131 4.4.5):
+// 0 < T1 < T2 < lease. Otherwise the defaults, half and seven eighths of the lease,
+// apply; a T1 of 0 would make the client renew without pause.
+func sanitizeT1T2(lease, t1, t2 time.Duration) (time.Duration, time.Duration) {
+	if t1 <= 0 || t1 >= lease {
+		t1 = lease / 2
 	}
-	return false
+	if t2 <= t1 || t2 >= lease {
+		t2 = lease * 7 / 8
+	}
+	if t2 <= t1 {
+		t1 = lease / 2
+	}
+	return t1, t2
 }
