@@ -23,7 +23,7 @@ agents read it but do not edit it. The feature matrix is [vyos-parity.md](vyos-p
 |---|---|---|---|
 | 1 | Firewall and security policy (agent 1) | `vp-firewall` | started |
 | 1 | NAT and connection tracking (agent 2) | `vp-nat` | merged; follow-up for VRF-aware NAT and conntrack zones in progress |
-| 1 | DNS (agent 3) | `vp-dns` | started |
+| 1 | DNS (agent 3) | `vp-dns` | merged |
 | 1 | DHCP, DHCPv6, RA (agent 4) | `vp-dhcp` | started |
 | 1 | Static routing, VRF, policy routing (agent 6) | `vp-routing` | started |
 | 1 | Configuration management and recovery (agent 11) | `vp-config` | started |
@@ -171,3 +171,9 @@ P0/P1 gaps; kernel dependencies.
   without overload, `ip nat outside source`, conntrack helpers, NPTv6.
 - 2026-12-18: the user asked for a feature-status summary when all agents finish.
 - 2026-12-18: the user asked not to start wave 2 or 3 agents automatically (usage budget). Running agents finish; start any new agent only when the user asks.
+- 2026-12-18: vp-dns merged (forwarder rewrite: per-interface/VRF listeners, client ACL, failover,
+  DoT/DoH, views, local records, cache with negative caching and serve-stale, DNS64, DDNS
+  dyndns2 + RFC 2136/TSIG; no DNSSEC validation). lab/dns 41/0, verify.sh 141/0, scenario A
+  55/1/1 (the failure is the WAN DHCP source address). QA defects A2 and the DNS low items fixed.
+  The ra unit now announces RDNSS only on interfaces where the forwarder listens. Disk ran down
+  to 1.3 GB again (Go build cache 13 GB); cleared to 15 GB free.
