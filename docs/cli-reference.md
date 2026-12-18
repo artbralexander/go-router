@@ -452,6 +452,7 @@ needs the header `X-Requested-With: bgprouter`.
 | `/api/ip-sla` | `ip sla` operations: type, target, VRF, state (`pending`, `active`, `finished`), latest RTT, return code and error, successes, failures, `life_left` (-1 forever) |
 | `/api/static` | Static route lines of a table (`?vrf=NAME`): each `line` as configured, `active`, and `down`, the reason it is not used |
 | `/api/pbr` | Policy routing: `bindings` (interface, VRF, family, route-map) and `clauses` per route-map entry, family and VRF (`set`, `state`, `next_hop`, `interface`, `table`, `mark`, `packets`, `bytes`), `rule_priority`, `error` |
+| `/api/vrf-leak` | Local route leaking between VRFs: per direction `from`, `to`, `route_targets`, `export_map`, `import_map`, and `routes`, the number of leaked routes in the importing VRF ([vrf-vpn.md](vrf-vpn.md#local-route-leaking)) |
 | `/api/track` | Track objects: configuration, `up`, `changes`, `last_change`, `pending` and `pending_at` for a change a delay holds back, the operation's latest result, `tracked_by` |
 | `/api/mpls` | LDP discovery, neighbors, bindings, the label forwarding table and `ttl_expired_replies` (404 without MPLS) |
 | `/api/mpls/forwarding` | The MPLS forwarding backend and fast path: interfaces, counters, map use, egress devices, exclusions, events; `?labels=1` adds per-label statistics (404 without MPLS) |

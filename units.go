@@ -622,6 +622,7 @@ func (r *Router) units(old, target *Config) []*unit {
 		vrfUnits = append(vrfUnits, u.name)
 		add(u)
 	}
+	add(r.vrfLeakUnit(vrfUnits)) // routing: local leaking between VRFs (vrfleak.go)
 
 	add(r.meshUnit())
 	add(r.ospfUnit())

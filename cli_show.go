@@ -22,10 +22,11 @@ import (
 
 var routeCodes = map[string]string{
 	"connected": "C", "static": "S", "bgp": "B", "ospf": "O", "ospf6": "O", "isis": "i", "dhcp": "D", "kernel": "K",
+	"leak": "V", // routing: leaked from another VRF on this router (vrfleak.go)
 }
 
 const routeLegend = `Codes: K - kernel route, C - connected, S - static, D - DHCP,
-       B - BGP, O - OSPF, i - IS-IS,
+       B - BGP, O - OSPF, i - IS-IS, V - leaked from a VRF,
        > - selected route, * - FIB route, r - rejected route
 `
 

@@ -18,6 +18,7 @@ type routingRuntime struct {
 	// must not wait for a reconciliation (which holds stateMu while it runs).
 	ribs atomic.Pointer[map[string]*MainRIB]
 	pbr  *pbrManager // policy routing, while it runs (pbr.go)
+	leak *vrfLeaker  // local leaking between VRFs (vrfleak.go)
 }
 
 // tracker returns the router's track engine, starting it the first time.
@@ -95,6 +96,9 @@ func (r *Router) routingAPI(mux *http.ServeMux, js func(http.ResponseWriter, any
 	})
 	mux.HandleFunc("/api/pbr", func(w http.ResponseWriter, _ *http.Request) {
 		js(w, r.pbrStatus())
+	})
+	mux.HandleFunc("/api/vrf-leak", func(w http.ResponseWriter, _ *http.Request) {
+		js(w, r.leakStatus())
 	})
 	mux.HandleFunc("/api/track", func(w http.ResponseWriter, _ *http.Request) {
 		js(w, r.trackerIfRunning().TrackStatus())
