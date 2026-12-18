@@ -60,8 +60,9 @@ type Config struct {
 	// NAT and connection tracking: ip nat translation ... (ct_config.go)
 	Conntrack *ConntrackConfig `json:"conntrack,omitempty"`
 
-	PBR       *PBRConfig       `json:"policy_routing,omitempty"` // routing: "ip policy route-map" (pbr.go)
-	DHCPRelay *DHCPRelayConfig `json:"dhcp_relay,omitempty"`     // DHCP area: ip helper-address, ipv6 dhcp relay
+	PBR        *PBRConfig       `json:"policy_routing,omitempty"`    // routing: "ip policy route-map" (pbr.go)
+	DHCPRelay  *DHCPRelayConfig `json:"dhcp_relay,omitempty"`        // DHCP area: ip helper-address, ipv6 dhcp relay
+	ConfigMgmt *CfgMgmtConfig   `json:"config_management,omitempty"` // configuration management (cfgmgmt.go)
 
 	routerID netip.Addr
 	policy   *routePolicy
@@ -441,6 +442,9 @@ func parseConfig(data []byte) (*Config, error) {
 		return nil, err
 	}
 	if err := c.validateVPP(); err != nil {
+		return nil, err
+	}
+	if err := c.ConfigMgmt.validate(); err != nil { // configuration management (cfgmgmt.go)
 		return nil, err
 	}
 	if m := c.MPLS; m != nil {
