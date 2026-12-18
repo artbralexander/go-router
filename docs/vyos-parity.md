@@ -296,7 +296,7 @@ Owner: branch `vp-system`.
 | SSH server | `service ssh` | COMPLETE: OS sshd | COMPLETE (unchanged; login banner and user privilege added) | P0 | yes | yes | yes | - | |
 | Remote syslog | `system syslog host` | MISSING | COMPLETE: UDP and TCP (RFC 5424, RFC 6587 framing), VRF, source interface, facility, trap level, queue with drop counter | P0 | yes | yes | yes | - | no TLS syslog |
 | Per-subsystem log levels | (`system syslog global facility`) | PARTIAL: one global `-debug` | COMPLETE: `logging level SUBSYSTEM LEVEL`, console and buffer levels | P1 | yes | yes | yes | - | |
-| Persistent logging with rotation | journald, logrotate | PARTIAL: OpenRC log file, never rotated | COMPLETE: `logging persistent` with size and file size | P1 | yes | yes | yes | - | the OpenRC output file still exists and is still unrotated (VM image) |
+| Persistent logging with rotation | journald, logrotate | PARTIAL: OpenRC log file, never rotated | COMPLETE: `logging persistent` with size and file size | P1 | yes | yes | yes | - | the OpenRC output file of the VM is rotated only when the service starts (over 1 MiB) |
 | show / clear logging | `show log`, `delete log` | PARTIAL: buffer only | COMPLETE: destinations and counters, buffer, persistent files, `clear logging` | P1 | - | yes | yes | - | |
 | Uptime, CPU, memory, disk | `show system uptime/cpu/memory/storage` | PARTIAL: daemon uptime in `show version` | COMPLETE: system uptime, `show processes cpu [sorted]`, `show processes memory`, `show file systems` | P1 | - | yes | yes | - | |
 | Hardware, temperatures | `show hardware`, `show system sensors` | MISSING | COMPLETE: `show platform`, `show inventory`, `show environment [temperature]` from DMI, sysfs and hwmon | P2 | - | yes | yes | - | virtual machines expose no sensors |
@@ -309,7 +309,7 @@ Notes for system management and services:
 - Behaviour that changed for existing configurations: `hostname` now sets the system
   host name (the IOS meaning). Everything else is off until configured.
 - Not done: binding sshd to a VRF, `clock summer-time`, TLS syslog, AAA (RADIUS/TACACS+),
-  per-command authorisation, rotation of the OpenRC output file in the VM.
+  per-command authorisation.
 
 
 ## 11. Configuration management and recovery
