@@ -370,7 +370,12 @@ any L2VPN configuration they print `% L2VPN is not configured`.
 | `show nat64 translations` | NAT64 bindings: each IPv6 host and the IPv4 address it is translated to, static or dynamic, age and idle time ([nat64.md](nat64.md#watching-it-work)) |
 | `show nat64 statistics` | Per VRF: NAT64 device, prefix, overload target, whether the eBPF kernel fast path is attached, and packet and drop counters for both paths |
 | `show wan` | WAN address, gateway, DNS and delegated prefix state when configured |
-| `show dns` | DNS forwarder status |
+| `show dns` | DNS forwarder status: domain, listeners, upstream servers with health, views, ACL, statistics, hosts files ([dns.md](dns.md#status-and-troubleshooting)) |
+| `show dns cache` | Cached answers: name, type, view, remaining TTL, rcode, records |
+| `show dns cache WORD` | The cached answers for one name |
+| `show hosts` | Local names: `ip host` records, hosts files, DHCP clients, automatic PTRs, with their VRF or view |
+| `show ip ddns update` | Dynamic DNS per interface: current addresses, what each method published, last result, next attempt |
+| `clear dns cache [NAME]` | Empty the DNS cache, or drop one name |
 | `show dhcp binding` | DHCP address bindings |
 
 For [PPPoE](configuration.md#pppoe), `show pppoe` identifies the source
@@ -442,6 +447,10 @@ needs the header `X-Requested-With: bgprouter`.
 | `/api/pppoe` | PPPoE workers and kernel sessions by source port |
 | `/api/wan` | WAN status including DHCPv6-PD, or 404 when unconfigured |
 | `/api/dns` | DNS forwarder status, or 404 when unconfigured. `busy` counts queries that arrived with every upstream slot taken |
+| `/api/dns/cache` | DNS cache entries (`?name=` filters, `?limit=` caps, default 1000) and the total, or 404 when unconfigured |
+| `/api/dns/cache/clear` | POST: empty the DNS cache, or one name with `?name=`; returns the number of entries dropped |
+| `/api/dns/hosts` | Local DNS names with type, data, source and scope, or 404 when unconfigured |
+| `/api/ddns` | Dynamic DNS status per interface, or 404 when unconfigured |
 | `/api/ra` | Router advertisement status, or 404 when unconfigured |
 | `/api/firewall` | Firewall, NAT and port-forward state |
 | `/api/nat64` | NAT64 per VRF: device, prefix, fast path, bindings and counters (an empty list when nothing translates) |

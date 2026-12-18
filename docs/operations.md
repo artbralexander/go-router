@@ -147,7 +147,7 @@ Every word can be abbreviated as long as it stays unique (`sh ip ro`). Output fi
 | VRFs | `show vrf [detail]` |
 | IGPs | `show ip ospf [neighbor \| interface \| database \| route]`, `show isis neighbors \| database \| route` |
 | EVPN | `show evpn vni`, `show evpn mac [vni all]` |
-| Services | `show ip dhcp binding`, `show ipv6 ra`, `show wan`, `show dns`, `show firewall` |
+| Services | `show ip dhcp binding`, `show ipv6 ra`, `show wan`, `show dns`, `show dns cache`, `show hosts`, `show ip ddns update`, `show firewall` |
 | Layer 2 | `show vlan [brief]`, `show spanning-tree`, `show mac address-table`, `show etherchannel [summary]`, `show lldp neighbors [detail]` |
 | BFD | `show bfd peers [brief \| counters]` |
 | MPLS | `show mpls ldp neighbor \| discovery \| bindings`, `show mpls forwarding-table`, `show mpls interfaces`, `show mpls label range`, `show mpls forwarding backend \| statistics`, `show mpls acceleration [errors]` |
@@ -519,6 +519,12 @@ label, 4 for the control word and 14 for the inner Ethernet header.
 | The web UI answers `429 too many failed logins` | Five wrong passwords from that address within a minute. Wait a minute; if it was not you, the log names the address. |
 | The browser warns about the web UI's certificate | It is self-signed. Compare its SHA-256 fingerprint with the one in the log line `web UI serves HTTPS`, or install a certificate from your CA in `/var/lib/bgprouter/web.crt` and `web.key`. |
 | LAN clients get SERVFAIL for some names; `show dns` shows `busy` rising | Every upstream slot is waiting on a slow or unreachable upstream, or a client floods queries. Check the upstreams (`ip name-server`, or the WAN's) with `ping` and a direct query; local names and cached answers keep working meanwhile. |
+| A client gets REFUSED from the router's DNS; `show dns` counts `refused` | Its address is not on a LAN subnet (a WAN, a routed network behind another router, a VPN), or `ip dns server access-group` does not permit it. Permit it in an access list and set `ip dns server access-group NAME`. See [dns.md](dns.md#where-it-listens-and-who-may-ask). |
+| IPv6 clients get no DNS answers | The forwarder listens on the RA/DHCPv6 interfaces' addresses by default; with `ip dns listen` you must list the IPv6 address or use `ip dns listen interface`. `show dns` lists the listeners; the log says `dns listener` with the error when a bind fails (address not yet configured: retried every 5 s). |
+| `show dns` shows an upstream `down` with a certificate error | A DoT/DoH forwarder's certificate does not match the `tls NAME` or the URL's host, or is not signed by a CA in the system roots. Fix the name; there is no fallback to plain DNS. |
+| A name resolves to fewer addresses than elsewhere; the log says `possible DNS rebinding` | `ip dns rebinding-protection` removed private addresses from a public answer. Allow the domain with `ip dns rebinding-protection allow DOMAIN` if it is yours. |
+| `show ip ddns update` says `blocked` | The provider refused permanently (bad password, unknown host, abuse) or the DNS server answered REFUSED/NOTAUTH/NOTZONE. The log line `dynamic DNS update refused` has the answer. Fix the method; changing it retries. |
+| `show ip ddns update` says `waiting for an address` | The interface has no IPv4 address (for `<a>`) or no global IPv6 address (for `<a6>`). |
 | A DHCP client behind a relay gets no address | Relayed requests (`giaddr` set) are not answered: the server has no relay support. Serve that subnet from a router with an interface on it. `debug` logging shows `relayed request ignored`. |
 | A BGP route is in `show bgp ipv4 unicast` without `*`, or `(inaccessible)` in its detail, and is not in `show ip route` | Its next hop is unreachable: `show ip route A.B.C.D` for the next hop must find a connected, static or IGP route (a BGP route does not count). For iBGP, set `next-hop-self` on the border router or put the border subnet in the IGP. The log has `next hop changed ... reachable=false` when a next hop is lost. |
 | A static route is configured but another protocol's route for the prefix is used | The static route's gateway is unreachable, so the route is passed over ([routing](routing.md#rib-and-fib)). `/api/rib` shows it with `"unresolved": true`. It takes over when the gateway's subnet is up. |

@@ -382,7 +382,7 @@ func TestDNSServeReleasesItsPorts(t *testing.T) {
 	for i := 0; i < 50; i++ {
 		ctx, cancel := context.WithCancel(context.Background())
 		done := make(chan error, 1)
-		go func() { done <- newDNSServer(&DNSConfig{}).Serve(ctx, []netip.AddrPort{addr}) }()
+		go func() { done <- newDNSServer(&DNSConfig{Listen: []string{addr.String()}}).Serve(ctx) }()
 		time.Sleep(time.Millisecond)
 		cancel()
 		if err := <-done; err != nil {

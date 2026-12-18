@@ -53,6 +53,7 @@ type Config struct {
 	Policy       *PolicyConfig   `json:"policy,omitempty"`
 	VRFs         []VRFConfig     `json:"vrfs,omitempty"`
 	WGMesh       *WGMeshConfig   `json:"wireguard_mesh,omitempty"`
+	DDNS         *DDNSConfig     `json:"ddns,omitempty"` // DNS area: dynamic DNS client (dns_ddns.go)
 
 	routerID netip.Addr
 	policy   *routePolicy
@@ -662,6 +663,9 @@ func (c *Config) validateServices() error {
 		if err := d.validate(); err != nil {
 			return fmt.Errorf("dns: %w", err)
 		}
+	}
+	if err := validateDNS(c); err != nil {
+		return err
 	}
 	if w := c.Web; w != nil {
 		if w.Listen == "" {

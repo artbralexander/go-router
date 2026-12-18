@@ -63,7 +63,7 @@ func (r *Router) webHandler(auth *WebConfig) http.Handler {
 		if r.dns == nil {
 			return nil
 		}
-		return r.dns.Status(r.dnsAddr)
+		return r.dns.Status()
 	})
 	status("/api/ra", func() any {
 		if r.ra == nil {
