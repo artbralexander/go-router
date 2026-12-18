@@ -772,9 +772,13 @@ func (c *cliCtx) runFiltered(f func() error, op, arg string) error {
 // ---------------------------------------------------------------- routing policy
 
 func (c *cliCtx) policyConfig() (*PolicyConfig, error) {
+	// the running configuration; /api/config/raw is the startup file, which is IOS
+	// text unless it was written as JSON
 	var cfg Config
-	if err := c.get("/api/config/raw", &cfg); err != nil {
-		return nil, err
+	if err := c.get("/api/config", &cfg); err != nil {
+		if err := c.get("/api/config/raw", &cfg); err != nil {
+			return nil, err
+		}
 	}
 	if cfg.Policy == nil {
 		return &PolicyConfig{}, nil

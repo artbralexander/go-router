@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"net/netip"
 	"reflect"
 	"slices"
@@ -511,4 +513,34 @@ func TestPBRWithoutFib(t *testing.T) {
 	if err := m.configure(nil, prog); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestShowPolicyRouting(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/pbr", func(w http.ResponseWriter, _ *http.Request) {
+		json.NewEncoder(w).Encode(PBRStatus{
+			Bindings: []PBRBindingStatus{{Interface: "eth1", Family: "ipv4", RouteMap: "PBR"}, {Family: "ipv4", RouteMap: "LOC"}},
+			Clauses: []PBRClauseStatus{
+				{RouteMap: "PBR", Seq: 10, Action: "permit", Family: "ipv4", Set: "ip next-hop 192.0.2.1", State: "active", NextHop: "192.0.2.1", Iface: "eth2", Table: 1000001, Mark: 1, Packets: 5, Bytes: 420},
+				{RouteMap: "PBR", Seq: 10, Action: "permit", Family: "ipv4", VRF: "red", State: "192.0.2.1 not directly connected: routed normally", Packets: 2, Bytes: 100},
+			},
+			Note: "the kernel has no nft fib expression",
+		})
+	})
+	mux.HandleFunc("/api/config/raw", func(w http.ResponseWriter, _ *http.Request) {
+		c, _ := parseIOS("router-id 1.1.1.1\nroute-map PBR permit 10\n set ip next-hop 192.0.2.1\n")
+		json.NewEncoder(w).Encode(c)
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	out := &strings.Builder{}
+	c := &cliCtx{api: strings.TrimPrefix(srv.URL, "http://"), out: out, host: "r1"}
+	got := cliRun(t, c, out, "show ip policy")
+	wantLines(t, got, "eth1                     PBR", "local                    LOC", "route-map PBR, permit, sequence 10",
+		"State: active (via 192.0.2.1, eth2, table 1000001)", "Policy routing matches: 5 packets, 420 bytes",
+		"route-map PBR, permit, sequence 10, traffic in vrf red", "Note: the kernel has no nft fib")
+	if strings.Contains(cliRun(t, c, out, "show ipv6 policy"), "route-map PBR") {
+		t.Error("IPv4 entries in show ipv6 policy")
+	}
+	wantLines(t, cliRun(t, c, out, "show route-map PBR"), "Policy routing matches: 7 packets, 520 bytes")
 }
