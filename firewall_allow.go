@@ -207,7 +207,21 @@ func (a *allowList) protocols() {
 	// the DNS forwarder: on the interfaces and addresses it listens on (dns_listen.go)
 	if c.DNS != nil {
 		addrs, ifaces := dnsListenScope(c)
-		if m := a.ifaces(ifaces); m != "" {
+		// only to the addresses of the interface the query came in on: a guest LAN
+		// must not reach the forwarder through another LAN's address. In a VRF the
+		// input hook sees the VRF device, so the VRF's separation does that there.
+		var plain, inVRF []string
+		for _, n := range ifaces {
+			if c.vrfOf(n) != "" {
+				inVRF = append(inVRF, n)
+			} else {
+				plain = append(plain, n)
+			}
+		}
+		if m := a.ifaces(plain); m != "" {
+			a.add("dns server", "%sfib daddr . iif type local meta l4proto { tcp, udp } th dport 53", m)
+		}
+		if m := a.ifaces(inVRF); m != "" {
 			a.add("dns server", "%smeta l4proto { tcp, udp } th dport 53", m)
 		}
 		for _, ad := range addrs {

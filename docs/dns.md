@@ -58,8 +58,11 @@ the forwarder rescans every 5 s and binds or closes sockets. An interface in a V
 served with sockets bound to that VRF, so clients of a VRF are answered in it.
 
 **Firewall.** With `input-policy drop` (or a WAN zone), port 53 (UDP and TCP) is opened
-on the listening interfaces, or for the listening addresses on non-WAN interfaces. A
-WAN interface is opened only if you name it in `ip dns listen interface`.
+on the listening interfaces, and only for that interface's own addresses
+(`fib daddr . iif type local`), so a guest LAN cannot reach the forwarder through
+another LAN's address; interfaces in a VRF are separated by the VRF. Explicit listen
+addresses are opened on non-WAN interfaces. A WAN interface is opened only if you name
+it in `ip dns listen interface`.
 
 **Client ACL: never an open resolver.** A query is answered only if it comes from
 

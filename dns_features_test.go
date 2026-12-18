@@ -684,7 +684,8 @@ ip dns server
 		t.Fatal(err)
 	}
 	rules := strings.Join(controlPlaneRules(c), "\n")
-	if !strings.Contains(rules, `iifname { "eth2", "red", "eth1" } meta l4proto { tcp, udp } th dport 53 counter accept comment "dns server"`) {
+	if !strings.Contains(rules, `iifname { "eth1" } fib daddr . iif type local meta l4proto { tcp, udp } th dport 53 counter accept comment "dns server"`) ||
+		!strings.Contains(rules, `iifname { "eth2", "red" } meta l4proto { tcp, udp } th dport 53 counter accept comment "dns server"`) {
 		t.Fatalf("firewall rules:\n%s", rules)
 	}
 }
