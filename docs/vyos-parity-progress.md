@@ -30,8 +30,8 @@ agents read it but do not edit it. The feature matrix is [vyos-parity.md](vyos-p
 | 2 | Interfaces and layer 2 (agent 5) | `vp-interfaces` | done, merged |
 | 2 | Multi-WAN and HA, VRRP port (agent 7) | `vp-wan-ha` | done, merged |
 | 2 | Tunnels (agent 8) | `vp-tunnels` | pending |
-| 2 | System management (agent 10) | `vp-system` | resumed (the only agent running) |
-| 2 | Diagnostics (agent 12) | `vp-diag` | paused: 0 commits, 14 uncommitted files in the worktree |
+| 2 | System management (agent 10) | `vp-system` | done, merged |
+| 2 | Diagnostics (agent 12) | `vp-diag` | resumed (the only agent running) |
 | 3 | QoS (agent 9) | `vp-qos` | pending |
 | 3 | Monitoring and telemetry (agent 13) | `vp-monitoring` | pending |
 | 3 | Routing protocol quality of life (agent 14) | `vp-protocols` | pending |
@@ -254,3 +254,10 @@ P0/P1 gaps; kernel dependencies.
   preempt delay, tracking, sync groups, virtual MAC, VRF; lab/mwan 40/0, lab/vrrp 77/0, verify
   141/0, reconfig 142/0). Conntrack sync DEFERRED. Coordinator fixed PBR reading
   `suppress_prefixlength` where `ip -j rule` prints `suppress_prefixlen`. Resumed vp-system.
+- 2026-12-18: coordinator: turning forwarding off restores the system's values (kept on the
+  Router; units are rebuilt per change), fixing the equiv take-down diff; home RDNSS check waits
+  for the DNS rescan. vp-system merged (NTP client/server, syslog RFC 5424 UDP/TCP, persistent
+  log, time zone, hostname to kernel, resolv.conf and /etc/hosts, banners, privilege levels,
+  access classes in `inet bgprouter_mgmt`, scheduled reload, resource shows; lab/system.sh 19/0,
+  verify 141/0, reconfig 142/0). Gaps: sshd not in a VRF, no AAA, no TLS syslog, SNTP-grade NTP.
+  Resumed vp-diag.
