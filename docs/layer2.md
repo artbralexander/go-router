@@ -38,6 +38,11 @@ interface vlan10                                ! SVI: the router's address in V
  ip address 10.10.0.1 255.255.255.0
 ```
 
+- `switchport trunk allowed vlan add|remove LIST` edits the current list,
+  `switchport trunk allowed vlan except LIST` allows every VLAN but those, and
+  `switchport trunk allowed vlan none` allows none (the port stays a trunk and carries
+  nothing). As on IOS, the running configuration shows the resulting list as one
+  `switchport trunk allowed vlan LIST` line.
 - A bare `switchport` is an access port in VLAN 1. `switchport access vlan N` implies
   access mode and `switchport trunk ...` implies trunk mode.
 - The bridge has no implicit VLAN 1: a port carries exactly the VLANs configured. If a
@@ -179,6 +184,11 @@ mac address-table static 0011.2233.4455 vlan 10 interface eth1
 
 `show mac address-table [vlan N] [interface X] [dynamic|static]`. Static entries that
 are removed from the configuration are removed from the bridge.
+
+`clear mac address-table dynamic [vlan N | interface X]` flushes the learned entries of
+the switch and the bridge groups (all, one VLAN, or one port); static entries stay. It
+uses the kernel's bulk FDB flush (`bridge fdb flush`, Linux 5.19 or later); on an older
+kernel the command fails with the kernel's error and nothing is flushed.
 
 ## LLDP
 

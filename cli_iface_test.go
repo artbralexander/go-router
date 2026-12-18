@@ -146,3 +146,87 @@ func TestFilterNeighbors(t *testing.T) {
 		t.Errorf("red eth5: %+v", got)
 	}
 }
+
+func TestCLITrunkAllowedEdit(t *testing.T) {
+	e := newE2ERig(t, "router-id 1.1.1.1\nvlan 10\nvlan 20\nvlan 30\ninterface eth2\n switchport mode trunk\n switchport trunk allowed vlan 10,20\nend\n")
+	allowed := func() string { return e.r.config().L2.port("eth2").Allowed }
+	e.mustApply(t, "interface eth2", "switchport trunk allowed vlan add 30-32", "end")
+	if a := allowed(); a != "10,20,30-32" {
+		t.Fatalf("after add: %q", a)
+	}
+	e.mustApply(t, "interface eth2", "switchport trunk allowed vlan remove 20,31", "end")
+	if a := allowed(); a != "10,30,32" {
+		t.Fatalf("after remove: %q", a)
+	}
+	run := e.r.runningIOS()
+	if strings.Count(run, "allowed vlan") != 1 || !strings.Contains(run, "switchport trunk allowed vlan 10,30,32") {
+		t.Errorf("running configuration:\n%s", run)
+	}
+	e.mustApply(t, "interface eth2", "switchport trunk allowed vlan none", "end")
+	if a := allowed(); a != "none" {
+		t.Fatalf("after none: %q", a)
+	}
+	e.mustApply(t, "interface eth2", "switchport trunk allowed vlan except 2-4094", "end")
+	if a := allowed(); a != "1" {
+		t.Fatalf("after except: %q", a)
+	}
+	e.mustApply(t, "interface eth2", "switchport trunk allowed vlan remove 1", "switchport trunk allowed vlan add 1-4094", "end")
+	if a := allowed(); a != "" {
+		t.Fatalf("all VLANs: %q", a)
+	}
+	got := e.session(t, "interface eth2", "switchport trunk allowed vlan add 5000", "end")
+	wantLines(t, got, "outside 1-4094")
+}
+
+func TestTrunkAllowedNone(t *testing.T) {
+	ios := "router-id 1.1.1.1\nvlan 10\ninterface eth2\n switchport mode trunk\n switchport trunk allowed vlan 10\n switchport trunk allowed vlan add 20\n switchport trunk allowed vlan remove 10\nend\n"
+	c, err := parseIOS(ios)
+	if err != nil || c.L2.port("eth2").Allowed != "20" {
+		t.Fatalf("%v %+v", err, c.L2)
+	}
+	c, err = parseIOS("router-id 1.1.1.1\ninterface eth2\n switchport mode trunk\n switchport trunk allowed vlan none\nend\n")
+	if err != nil || c.L2.port("eth2").Allowed != "none" {
+		t.Fatalf("%v %+v", err, c.L2)
+	}
+	if !strings.Contains(renderIOS(c), "switchport trunk allowed vlan none") {
+		t.Error(renderIOS(c))
+	}
+	p := c.L2.port("eth2")
+	if v, err := desiredVLANs(p); err != nil || len(v) != 0 {
+		t.Errorf("none carries %v %v", v, err)
+	}
+}
+
+func TestPlanClearMAC(t *testing.T) {
+	master := func(d string) string { return map[string]string{"eth1": "sw0", "eth3": "bg2", "eth9": "vrfx"}[d] }
+	br := []string{"sw0", "bg2"}
+	got, err := planClearMAC(br, master, 0, "")
+	if err != nil || len(got) != 2 || strings.Join(got[0], " ") != "bridge fdb flush dev sw0 dynamic" {
+		t.Fatalf("%q %v", got, err)
+	}
+	got, _ = planClearMAC(br, master, 10, "")
+	if strings.Join(got[1], " ") != "bridge fdb flush dev bg2 vlan 10 dynamic" {
+		t.Errorf("%q", got)
+	}
+	got, _ = planClearMAC(br, master, 0, "eth3")
+	if len(got) != 1 || strings.Join(got[0], " ") != "bridge fdb flush dev bg2 brport eth3 dynamic" {
+		t.Errorf("%q", got)
+	}
+	for _, dev := range []string{"eth9", "eth5"} {
+		if _, err := planClearMAC(br, master, 0, dev); err == nil {
+			t.Errorf("%s: a port outside the managed bridges is accepted", dev)
+		}
+	}
+	if _, err := planClearMAC(nil, master, 0, ""); err == nil {
+		t.Error("no bridges: no error")
+	}
+}
+
+func TestCLIClearMACRequest(t *testing.T) {
+	e := newE2ERig(t, "router-id 1.1.1.1\n")
+	// no bridge exists here: the request reaches the endpoint, which says so
+	out := cliRun(t, e.c, e.out, "clear mac address-table dynamic vlan 10")
+	wantLines(t, out, "no switch or bridge group")
+	out = cliRun(t, e.c, e.out, "clear mac address-table dynamic interface eth1")
+	wantLines(t, out, "not a port")
+}

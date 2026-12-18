@@ -486,6 +486,15 @@ func (s *cfgSession) set(line string) {
 	if n.mode == modeIf && !s.checkInterface(canon, false) {
 		return
 	}
+	if nc, ok, err := s.trunkAllowedEdit(canon); err != nil { // interfaces area (cli_iface.go)
+		s.report(line, err)
+		return
+	} else if ok {
+		if n, canon, err = s.resolve(strings.Join(nc, " "), false); err != nil {
+			s.report(line, err)
+			return
+		}
+	}
 	text := strings.Join(canon, " ")
 	list := s.container()
 	root := iosGrammar()[s.mode()]

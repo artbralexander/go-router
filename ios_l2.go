@@ -241,6 +241,23 @@ func l2Interface() []*cliNode {
 		p.Allowed = list
 		return nil
 	}
+	// interfaces area: add, remove, except and none edit the current list
+	allowedEdit := func(b *iosB, t []string) error {
+		arg := ""
+		if t[len(t)-1] != "none" {
+			arg = t[len(t)-1]
+		}
+		p := b.l2Port(b.iface)
+		list, err := vlanListEdit(p.Allowed, t[4], arg)
+		if err != nil {
+			return err
+		}
+		if p.Mode == "" {
+			p.Mode, p.Switchport = "trunk", false
+		}
+		p.Allowed = list
+		return nil
+	}
 	return []*cliNode{
 		kw("switchport", "Set switching mode characteristics",
 			kw("mode", "Set trunking mode of the interface",
@@ -257,7 +274,14 @@ func l2Interface() []*cliNode {
 			kw("trunk", "Set trunking characteristics of the interface",
 				kw("allowed", "Set allowed VLAN characteristics when interface is in trunking mode",
 					kw("vlan", "Set allowed VLANs when interface is in trunking mode",
-						param("WORD", "VLAN IDs, e.g. 10,20,30-40, or all").set(allowed))),
+						param("WORD", "VLAN IDs, e.g. 10,20,30-40, or all").set(allowed),
+						kw("add", "Add VLANs to the current list",
+							param("WORD", "VLAN IDs, e.g. 10,20,30-40").set(allowedEdit)),
+						kw("remove", "Remove VLANs from the current list",
+							param("WORD", "VLAN IDs, e.g. 10,20,30-40").set(allowedEdit)),
+						kw("except", "All VLANs except the following",
+							param("WORD", "VLAN IDs, e.g. 10,20,30-40").set(allowedEdit)),
+						kw("none", "No VLANs").set(allowedEdit))),
 				kw("native", "Set trunking native characteristics when interface is in trunking mode",
 					kw("vlan", "Set native VLAN when interface is in trunking mode",
 						param("<1-4094>", "Native VLAN ID").set(port(func(p *L2Port, t []string) {

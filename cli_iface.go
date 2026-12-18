@@ -3,6 +3,8 @@ package main
 import (
 	"fmt"
 	"net/url"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -80,8 +82,29 @@ func ifaceCLI(root *cliNode) *cliNode {
 	).do(clearNeigh("ipv6"))
 	vrfND := param("WORD", "VRF name", inVRF(ndCache.children...)...).do(ndCache.run)
 	ndCache.children = append(ndCache.children, kw("vrf", "Clear the IPv6 neighbor table of a VRF", inVRF(vrfND)...))
+	clearMAC := func(c *cliCtx, a []string) error {
+		q := url.Values{}
+		if len(a) > 0 {
+			if v, err := strconv.Atoi(a[0]); err == nil {
+				q.Set("vlan", strconv.Itoa(v))
+			} else {
+				q.Set("interface", linuxName(a[0]))
+			}
+		}
+		path := "/api/l2/clear-mac"
+		if len(q) > 0 {
+			path += "?" + q.Encode()
+		}
+		return c.post(path)
+	}
+	macClear := kw("mac", "MAC forwarding table",
+		kw("address-table", "MAC forwarding table",
+			kw("dynamic", "Clear the learned entries; static entries stay",
+				kw("vlan", "Entries of one VLAN", param("<1-4094>", "VLAN id").do(clearMAC)),
+				kw("interface", "Entries learned on one port", interfaceParam("Interface name").do(clearMAC)),
+			).do(clearMAC)))
 	if clr := child(root, "clear"); clr != nil {
-		clr.children = append(clr.children,
+		clr.children = append(clr.children, macClear,
 			kw("counters", "Clear counters on one or all interfaces",
 				interfaceParam("Interface name").do(func(c *cliCtx, a []string) error { return c.clearCounters(a[len(a)-1]) }),
 			).do(func(c *cliCtx, _ []string) error { return c.clearCounters("") }),
@@ -216,4 +239,34 @@ func ifaceDetailLines(i ifaceView) []string {
 		fmt.Sprintf("  5 minute input rate %d bits/sec, %d packets/sec", i.InBitsPerSec, i.InPktsPerSec),
 		fmt.Sprintf("  5 minute output rate %d bits/sec, %d packets/sec", i.OutBitsPerSec, i.OutPktsPerSec))
 	return out
+}
+
+// trunkAllowedEdit turns "switchport trunk allowed vlan add|remove|except|none" into the
+// plain "switchport trunk allowed vlan LIST" it results in, as IOS shows it, so that the
+// session holds one line per interface.
+func (s *cfgSession) trunkAllowedEdit(canon []string) ([]string, bool, error) {
+	pre := []string{"switchport", "trunk", "allowed", "vlan"}
+	if s.mode() != modeIf || len(canon) < 5 || !slices.Equal(canon[:4], pre) {
+		return nil, false, nil
+	}
+	op := canon[4]
+	if op != "add" && op != "remove" && op != "except" && op != "none" {
+		return nil, false, nil
+	}
+	cur := ""
+	for _, l := range *s.container() {
+		f := strings.Fields(l.text)
+		if len(f) == 5 && slices.Equal(f[:4], pre) {
+			cur = f[4]
+		}
+	}
+	arg := ""
+	if op != "none" {
+		arg = canon[len(canon)-1]
+	}
+	list, err := vlanListEdit(cur, op, arg)
+	if err != nil {
+		return nil, false, err
+	}
+	return append(slices.Clone(pre), orStr(list, "all")), true, nil
 }

@@ -167,6 +167,9 @@ func (p *L2Port) isSwitchport() bool { return p.Mode != "" || p.Switchport }
 // parseVLANList reads "10,20,30-40" (or "all") into sorted unique IDs.
 func parseVLANList(s string) ([]int, error) {
 	s = strings.TrimSpace(s)
+	if s == "none" {
+		return []int{}, nil
+	}
 	if s == "" || s == "all" {
 		out := make([]int, 0, 4094)
 		for i := 1; i <= 4094; i++ {
@@ -232,7 +235,61 @@ func canonVLANList(s string) (string, error) {
 	if len(ids) == 4094 {
 		return "", nil
 	}
+	if len(ids) == 0 {
+		return "none", nil
+	}
 	return formatVLANList(ids), nil
+}
+
+// vlanListEdit applies "switchport trunk allowed vlan add|remove|except|none" to the
+// current list (empty: all) and returns the new list in canonical form.
+func vlanListEdit(cur, op, arg string) (string, error) {
+	have, err := parseVLANList(cur)
+	if err != nil {
+		return "", err
+	}
+	var by []int
+	if op != "none" {
+		if by, err = parseVLANList(arg); err != nil {
+			return "", err
+		}
+	}
+	set := map[int]bool{}
+	switch op {
+	case "add":
+		for _, v := range have {
+			set[v] = true
+		}
+		for _, v := range by {
+			set[v] = true
+		}
+	case "remove", "except":
+		if op == "except" {
+			have, _ = parseVLANList("all")
+		}
+		for _, v := range have {
+			set[v] = true
+		}
+		for _, v := range by {
+			delete(set, v)
+		}
+	case "none":
+	default:
+		return "", fmt.Errorf("unknown VLAN list operation %q", op)
+	}
+	ids := make([]int, 0, len(set))
+	for v := range set {
+		ids = append(ids, v)
+	}
+	sort.Ints(ids)
+	return canonVLANList(formatVLANListOrNone(ids))
+}
+
+func formatVLANListOrNone(ids []int) string {
+	if len(ids) == 0 {
+		return "none"
+	}
+	return formatVLANList(ids)
 }
 
 // ---------------------------------------------------------------- validation

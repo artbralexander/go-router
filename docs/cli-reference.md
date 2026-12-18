@@ -415,6 +415,7 @@ installed outside the router RIB. Check a DHCPv4 gateway with
 | `clear counters [IF]` | Sets the counters `show interfaces` prints to zero, for one or all interfaces. The kernel cannot reset its counters, so the router keeps an offset; the kernel's own counters (`ip -s link`) do not change. |
 | `clear arp-cache [interface IF] [vrf NAME]` | Flushes the dynamic ARP entries; `arp` entries stay |
 | `clear ipv6 neighbors [interface IF] [vrf NAME]` | Flushes the dynamic IPv6 neighbor entries; `ipv6 neighbor` entries stay |
+| `clear mac address-table dynamic [vlan N \| interface IF]` | Flushes the learned MAC entries of the switch (`sw0`) and the bridge groups, of one VLAN or one port; `mac address-table static` entries stay. Runs `bridge fdb flush ... dynamic` (Linux 5.19 or later). |
 
 ## Commit mode
 
@@ -442,6 +443,7 @@ needs the header `X-Requested-With: bgprouter`.
 | `/api/interfaces` | Interfaces, addresses, counters, and whether each is physical |
 | `/api/interfaces/clear-counters` | `POST [?interface=IF]`: `clear counters` |
 | `/api/neighbors` | `?family=ipv4\|ipv6[&interface=IF][&vrf=NAME]`: the ARP or ND table of one routing table |
+| `/api/l2/clear-mac` | POST, `?vlan=N` or `?interface=IF`: flush learned MAC entries (`clear mac address-table dynamic`) |
 | `/api/neighbors/clear` | `POST ?family=ipv4\|ipv6[&interface=IF][&vrf=NAME]`: flush the dynamic entries |
 | `/api/l2` | VLANs, bridge ports, MAC table, port-channels, spanning tree |
 | `/api/lldp` | LLDP neighbors |
