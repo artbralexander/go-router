@@ -84,6 +84,49 @@ ip http secure-server             ! serve it over HTTPS (self-signed certificate
 username NAME secret PASSWORD     ! web UI login, required; stored as a $6$ hash
 ```
 
+`hostname` is also set in the kernel and in `/etc/hostname` (see [system.md](system.md#host-name)).
+
+## System: clock, NTP, logging, users and management access
+
+All of these are explained in [system.md](system.md); nothing here is on until configured.
+
+```
+clock timezone Europe/Berlin           ! or: clock timezone CET 1 0 (fixed offset)
+ip domain lookup                       ! manage /etc/resolv.conf and /etc/hosts for the router itself
+banner motd ^CAuthorised access only^C ! also: banner login (SSH pre-login), banner exec (CLI start)
+ntp server 192.0.2.10 prefer iburst    ! [vrf NAME] HOST [key N] [prefer] [iburst] [version 3|4]
+ntp server vrf mgmt 10.99.0.5 minpoll 5 maxpoll 8 source eth2
+ntp source Loopback0
+ntp authentication-key 1 sha256 KEY    ! md5 | sha1 | sha256
+ntp trusted-key 1
+ntp authenticate                       ! only authenticated servers
+ntp access-group serve-only 10         ! serve time to the clients ACL 10 permits
+ntp master 8                           ! serve time even when not synchronised
+no ntp update-clock                    ! measure only, never change the clock
+logging console warnings               ! emergencies alerts critical errors warnings notifications informational debugging
+logging buffered 65536 informational
+logging trap notifications
+logging facility local5
+logging source-interface eth1
+logging host 192.0.2.20
+logging host ipv6 2001:db8::20 transport tcp port 6514
+logging host vrf mgmt 10.99.0.6 transport udp port 1514
+logging level bgp debugging            ! per subsystem
+logging persistent url /var/log/bgprouter size 10485760 filesize 1048576
+username viewer privilege 1 secret PASSWORD   ! web UI user, read only below 15
+username ops ssh privilege 1           ! CLI privilege of an SSH user
+ip http access-class 10                ! web UI: standard ACL; ip http access-class ipv6 NAME
+ip http vrf mgmt                       ! web UI in a management VRF
+line vty 0 4
+ access-class 10 in                    ! SSH logins; ipv6 access-class NAME in
+ exec-timeout 10 0                     ! minutes seconds; 0 = never
+line console 0
+ exec-timeout 5
+```
+
+Exec commands: `clock set 14:30:00 18 Dec 2026`, `reload in 30`, `reload at 02:00 24 Dec`,
+`reload cancel`, `show reload`, `clear logging`.
+
 ## Interfaces
 
 ```
