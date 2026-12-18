@@ -712,25 +712,6 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 			return nil
 		}})
 
-	// the addresses of the interfaces a service listens on are part of what it is
-	ifAddrs := func(c *Config, names []string) map[string][]string {
-		out := map[string][]string{}
-		for _, ic := range c.Interfaces {
-			if slices.Contains(names, ic.Name) {
-				out[ic.Name] = ic.Addresses
-			}
-		}
-		return out
-	}
-	dhcpNames := func(c *Config) (out []string) {
-		if c.DHCP != nil {
-			for _, i := range c.DHCP.Interfaces {
-				out = append(out, i.Name)
-			}
-		}
-		return
-	}
-
 	add(&unit{name: "dhcp", class: classResource,
 		spec: func(c *Config) any {
 			if c.DHCP == nil {
@@ -905,50 +886,15 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 			return nil
 		}})
 
-	add(&unit{name: "dns", class: classResource,
-		spec: func(c *Config) any {
-			if c.DNS == nil {
-				return nil
-			}
-			return struct {
-				D     *DNSConfig
-				DHCP  []string
-				Addrs map[string][]string
-			}{c.DNS, dhcpNames(c), ifAddrs(c, dhcpNames(c))}
-		},
-		start: func(c *Config) error {
-			d := newDNSServer(c.DNS)
-			d.leases = func() map[string]netip.Addr {
-				if s := r.dhcpServer(); s != nil {
-					return s.Hosts()
-				}
-				return nil
-			}
-			var addrs []netip.AddrPort
-			for _, l := range c.DNS.Listen {
-				ap, _ := dnsListenAddr(l)
-				addrs = append(addrs, ap)
-			}
-			if len(addrs) == 0 {
-				addrs = append(addrs, netip.MustParseAddrPort("127.0.0.1:53"))
-				if r.dhcp != nil {
-					for _, p := range r.dhcp.pools {
-						addrs = append(addrs, netip.AddrPortFrom(p.serverIP, 53))
-					}
-				}
-			}
-			var listen []string
-			for _, a := range addrs {
-				listen = append(listen, a.String())
-			}
-			if r.wan != nil {
-				d.SetUpstreams(r.wan.upstreamDNS())
-			}
-			r.setService(func() { r.dns, r.dnsAddr = d, listen })
-			r.onStop("dns", func() { r.setService(func() { r.dns, r.dnsAddr = nil, nil }) })
-			r.launch("dns", "dns", func(ctx context.Context) error { return d.Serve(ctx, addrs) })
-			return nil
-		}})
+	// DNS forwarder and dynamic DNS client (dns_unit.go)
+	add(&unit{name: "dns", class: classResource, deps: append(dnsVRFDeps(old), dnsVRFDeps(target)...), resync: true,
+		spec:   dnsSpec,
+		start:  r.startDNS,
+		update: r.updateDNS})
+	add(&unit{name: "ddns", class: classResource,
+		spec:   ddnsSpec,
+		start:  r.startDDNS,
+		update: r.updateDDNS})
 
 	add(&unit{name: "ra", class: classResource, deps: []string{"dhcp6"},
 		spec: func(c *Config) any {
@@ -957,8 +903,8 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 			}
 			return struct {
 				R   *RAConfig
-				DNS bool
-			}{c.RA, c.DNS != nil}
+				DNS []string
+			}{c.RA, dnsRDNSSInterfaces(c)}
 		},
 		start: func(c *Config) error {
 			ra := *c.RA // copy: the running config must not show derived settings
@@ -967,7 +913,7 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 				if r.dhcp6 != nil && r.dhcp6.pools[iface.Name] != nil {
 					ra.Interfaces[i].Managed = true
 				}
-				if c.DNS != nil && len(iface.RDNSS) == 0 {
+				if len(iface.RDNSS) == 0 && slices.Contains(dnsRDNSSInterfaces(c), iface.Name) {
 					ra.Interfaces[i].RDNSSSelf = true
 				}
 			}

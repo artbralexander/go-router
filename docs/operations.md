@@ -147,7 +147,7 @@ Every word can be abbreviated as long as it stays unique (`sh ip ro`). Output fi
 | VRFs | `show vrf [detail]` |
 | IGPs | `show ip ospf [neighbor \| interface \| database \| route]`, `show isis neighbors \| database \| route` |
 | EVPN | `show evpn vni`, `show evpn mac [vni all]` |
-| Services | `show ip dhcp binding`, `show ip dhcp pool`, `show ip dhcp server statistics`, `show ip dhcp relay`, `show ipv6 ra`, `show wan`, `show dns`, `show firewall` |
+| Services | `show ip dhcp binding`, `show ip dhcp pool`, `show ip dhcp server statistics`, `show ip dhcp relay`, `show ipv6 ra`, `show wan`, `show dns`, `show dns cache`, `show hosts`, `show ip ddns update`, `show firewall` |
 | Layer 2 | `show vlan [brief]`, `show spanning-tree`, `show mac address-table`, `show etherchannel [summary]`, `show lldp neighbors [detail]` |
 | BFD | `show bfd peers [brief \| counters]` |
 | MPLS | `show mpls ldp neighbor \| discovery \| bindings`, `show mpls forwarding-table`, `show mpls interfaces`, `show mpls label range`, `show mpls forwarding backend \| statistics`, `show mpls acceleration [errors]` |
@@ -397,6 +397,17 @@ scenario prints the router log, `show wan`, the ruleset and the servers' logs.
 | WAN checks fail, router log `no lease ... i/o timeout` | The ISP's DHCP server did not answer. The client reads replies through a packet socket, so reverse-path filtering no longer drops them. |
 | Scenario E's diff names a route table by number (`table 1001`) | No VRF device owns that table any more: a stale table. |
 
+## DNS lab
+
+`bash lab/dns/verify.sh` (in your private daemon, after `docker compose build gorouter`;
+about a minute) runs the router in one privileged container with dnsmasq upstreams and
+dig clients in namespaces. It checks forwarding over UDP and TCP, truncation and the TCP
+retry upstream, EDNS, the RDNSS address over IPv6, caching, every local record type,
+DHCP client names, hosts files, split DNS views, a VRF with its own upstream, DNS64,
+rebinding protection, that the WAN and a guest LAN reaching another LAN's address get
+nothing, live changes keeping the cache, and a dyndns2 update. It reuses the QA scenario
+image (`lab/scenarios/Dockerfile`).
+
 ## GRE tunnels
 
 Linux needs GRE support, iproute2 and network administration privileges.
@@ -580,6 +591,12 @@ label, 4 for the control word and 14 for the inner Ethernet header.
 | The web UI answers `429 too many failed logins` | Five wrong passwords from that address within a minute. Wait a minute; if it was not you, the log names the address. |
 | The browser warns about the web UI's certificate | It is self-signed. Compare its SHA-256 fingerprint with the one in the log line `web UI serves HTTPS`, or install a certificate from your CA in `/var/lib/bgprouter/web.crt` and `web.key`. |
 | LAN clients get SERVFAIL for some names; `show dns` shows `busy` rising | Every upstream slot is waiting on a slow or unreachable upstream, or a client floods queries. Check the upstreams (`ip name-server`, or the WAN's) with `ping` and a direct query; local names and cached answers keep working meanwhile. |
+| A client gets REFUSED from the router's DNS; `show dns` counts `refused` | Its address is not on a LAN subnet (a WAN, a routed network behind another router, a VPN), or `ip dns server access-group` does not permit it. Permit it in an access list and set `ip dns server access-group NAME`. See [dns.md](dns.md#where-it-listens-and-who-may-ask). |
+| IPv6 clients get no DNS answers | The forwarder listens on the RA/DHCPv6 interfaces' addresses by default; with `ip dns listen` you must list the IPv6 address or use `ip dns listen interface`. `show dns` lists the listeners; the log says `dns listener` with the error when a bind fails (address not yet configured: retried every 5 s). |
+| `show dns` shows an upstream `down` with a certificate error | A DoT/DoH forwarder's certificate does not match the `tls NAME` or the URL's host, or is not signed by a CA in the system roots. Fix the name; there is no fallback to plain DNS. |
+| A name resolves to fewer addresses than elsewhere; the log says `possible DNS rebinding` | `ip dns rebinding-protection` removed private addresses from a public answer. Allow the domain with `ip dns rebinding-protection allow DOMAIN` if it is yours. |
+| `show ip ddns update` says `blocked` | The provider refused permanently (bad password, unknown host, abuse) or the DNS server answered REFUSED/NOTAUTH/NOTZONE. The log line `dynamic DNS update refused` has the answer. Fix the method; changing it retries. |
+| `show ip ddns update` says `waiting for an address` | The interface has no IPv4 address (for `<a>`) or no global IPv6 address (for `<a6>`). |
 | A DHCP client behind a relay gets no address | The server answers relayed requests only from a network pool (`network A.B.C.D/M`) whose network holds the relay's `giaddr`, in the VRF the request arrives in, and needs a route back to the relay. On the relay router, `show ip dhcp relay` counts what was forwarded and dropped. See [dhcp.md](dhcp.md#troubleshooting). |
 | `pool exhausted: no address to offer` in the log | The pool has no free address (`show ip dhcp pool` says `exhausted`). Widen `address range`, shorten `lease`, or `clear ip dhcp binding` stale entries. Logged at most once a minute per pool. |
 | A DHCP range change does not move a client | Applied in place (`pools updated in place`); the client gets a NAK at its next renewal (T1, half the lease) and then a new address. |

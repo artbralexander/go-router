@@ -231,6 +231,22 @@ func (a *allowList) protocols() {
 			a.add("dhcpv6 client", "%sudp dport 546", a.ifaces([]string{w.Interface}))
 		}
 	}
+	// the DNS forwarder: on the interfaces and addresses it listens on (dns_listen.go)
+	if c.DNS != nil {
+		addrs, ifaces := dnsListenScope(c)
+		// the listeners are bound to their interface (dns_listen.go), so a query
+		// arriving on another interface finds no socket
+		if m := a.ifaces(ifaces); m != "" {
+			a.add("dns server", "%smeta l4proto { tcp, udp } th dport 53", m)
+		}
+		for _, ad := range addrs {
+			fam := "ip"
+			if ad.Is6() {
+				fam = "ip6"
+			}
+			a.add("dns server", "%s%s daddr %s meta l4proto { tcp, udp } th dport 53", a.notWAN(), fam, ad)
+		}
+	}
 	if c.EVPN != nil || slices.ContainsFunc(c.VRFs, func(v VRFConfig) bool { return v.VNI != 0 }) {
 		a.add("vxlan", "%sudp dport 4789", a.notWAN())
 	}

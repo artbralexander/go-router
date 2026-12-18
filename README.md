@@ -29,6 +29,7 @@ and FRR-style `show` output. A Docker lab checks it against FRR.
 | [docs/evpn.md](docs/evpn.md) | Layer-2 EVPN/VXLAN |
 | [docs/home-router.md](docs/home-router.md) | WAN, PPPoE, DHCP, router advertisements, DNS, firewall and NAT |
 | [docs/dhcp.md](docs/dhcp.md) | DHCPv4 server pools, DHCP relays (IPv4, IPv6, option 82), the WAN DHCP and PD clients, router advertisement options |
+| [docs/dns.md](docs/dns.md) | DNS forwarder: listeners and client ACL, upstreams with DoT/DoH, local records, split DNS views, cache, DNS64, rebinding protection, DNSSEC stance, dynamic DNS |
 | [docs/firewall.md](docs/firewall.md) | Firewall operator guide: object groups, access lists, policies, and how to see what the firewall decides |
 | [docs/firewall-acceleration.md](docs/firewall-acceleration.md) | Extended access lists (`ip access-group`), and the optional nftables flowtable and XDP backends: eligibility, security properties, `show firewall acceleration`, measured results |
 | [docs/nat.md](docs/nat.md) | NAT operator guide: overload, multi-WAN, exemptions, port forwards and ranges, hairpin, NAT66, connection tracking timeouts, show and clear commands, troubleshooting |

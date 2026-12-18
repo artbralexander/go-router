@@ -233,6 +233,10 @@ without VPP, and forwards it.
 | L2VPN: an `xconnect` or a `bridge-domain` member, when an xconnect or VFI is configured | the attachment circuit's port (the parent of `PORT.N`) | pseudowires are eBPF programs on the kernel's devices ([l2vpn.md](l2vpn.md)) |
 | L2VPN with an xconnect or VFI | every `mpls ip` port | the pseudowire decapsulation runs on the kernel's core interfaces; VPP would drop the pseudowire labels it does not know |
 
+The DNS forwarder and the dynamic DNS client need no kernel-mode port: queries to the
+router's addresses (UDP and TCP 53) and the answers to its own upstream queries reach
+Linux through the mirrors like other traffic for the router ([dns.md](dns.md#vpp-dataplane)).
+
 `show dataplane` names each port's forwarding mode and reason. Everything else runs on
 VPP-forwarded ports. For the router's own traffic, bgprouter asks VPP at every start to
 hand Linux all UDP that VPP itself does not claim (BFD, DHCP, RIP, VXLAN, LDP discovery,

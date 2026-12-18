@@ -146,10 +146,10 @@ func TestCLIShowFirewall(t *testing.T) {
 func TestCLIShowKV(t *testing.T) {
 	c, out := newStatusCLI(t, map[string]any{
 		"/api/wan": map[string]any{"mode": "dhcp", "address": "192.0.2.10/24"},
-		"/api/dns": map[string]any{"queries": 12},
+		"/api/dns": map[string]any{"domain": "home", "statistics": map[string]any{"queries": 12}},
 	})
 	wantLines(t, cliRun(t, c, out, "show wan"), "mode", "dhcp", "address", "192.0.2.10/24")
-	wantLines(t, cliRun(t, c, out, "show dns"), "queries", "12")
+	wantLines(t, cliRun(t, c, out, "show dns"), "Domain home", "queries", "12")
 }
 
 func TestCLIShowVPNSummaries(t *testing.T) {
