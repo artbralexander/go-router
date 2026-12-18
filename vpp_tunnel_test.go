@@ -248,7 +248,10 @@ func TestVPPTunnelLifecycle(t *testing.T) {
 	}
 
 	// a tunnel VPP refuses is reported, not waited for
+	// the writer goroutine reads the failures under the fake's lock
+	f2.mu.Lock()
 	f2.fail["tunnel add Tunnel9"] = vppErrno(-2)
+	f2.mu.Unlock()
 	err := d.setTunnel("Tunnel9", gre)
 	if err == nil || !strings.Contains(err.Error(), "create") || !strings.HasPrefix(d.Status().Tunnels["Tunnel9"], "failed") {
 		t.Errorf("failure: %v %v", err, d.Status().Tunnels)
