@@ -33,6 +33,7 @@ type NATTranslation struct {
 	Packets       uint64   `json:"packets,omitempty"`
 	Bytes         uint64   `json:"bytes,omitempty"`
 	Zone          uint16   `json:"zone,omitempty"`
+	VRF           string   `json:"vrf,omitempty"` // of the inside addresses
 	ID            uint32   `json:"id,omitempty"`
 }
 
@@ -51,18 +52,21 @@ func natTranslation(e *CTEntry) (NATTranslation, bool) {
 	}
 	return NATTranslation{Proto: e.Proto, InsideGlobal: ep(ig), InsideLocal: ep(il), OutsideLocal: ep(out), OutsideGlobal: ep(out),
 		Timeout: e.Timeout, State: e.State, Flags: e.Flags, Packets: e.OrigPackets + e.ReplyPackets, Bytes: e.OrigBytes + e.ReplyBytes,
-		Zone: e.Zone, ID: e.ID}, true
+		Zone: e.zoneID(), VRF: e.VRF, ID: e.ID}, true
 }
 
 // staticTranslations are the configured static translations, as IOS lists them
 // before the dynamic ones. addrOf finds an outside interface's IPv4 address.
-func staticTranslations(f *FirewallConfig, addrOf func(string) string) []NATTranslation {
+func staticTranslations(f *FirewallConfig, vrf string, addrOf func(string) string) []NATTranslation {
 	var out []NATTranslation
 	if f == nil {
 		return out
 	}
 	for _, s := range f.PortForwards {
-		t := NATTranslation{Proto: "---", OutsideLocal: "---", OutsideGlobal: "---", Static: true}
+		if vrf != "" && s.VRF != vrf && !(vrf == "default" && s.VRF == "") {
+			continue
+		}
+		t := NATTranslation{Proto: "---", OutsideLocal: "---", OutsideGlobal: "---", Static: true, VRF: s.VRF}
 		if s.Proto == "" {
 			t.InsideGlobal, t.InsideLocal = s.Glob, s.To
 			out = append(out, t)
@@ -106,7 +110,7 @@ func ifaceIPv4(name string) string {
 func natTranslations(f *FirewallConfig, es []CTEntry, flt CTFilter, addrOf func(string) string) []NATTranslation {
 	out := []NATTranslation{}
 	if flt.Family == "ipv4" && flt.Proto == 0 && !flt.InsideLocal.IsValid() && !flt.InsideGlobal.IsValid() && !flt.Outside.IsValid() {
-		out = append(out, staticTranslations(f, addrOf)...)
+		out = append(out, staticTranslations(f, flt.VRF, addrOf)...)
 	}
 	flt.NAT = "nat"
 	if flt.Family == "ipv4" {
@@ -398,7 +402,7 @@ func apiJSON(w http.ResponseWriter, v any) {
 
 // GET /api/conntrack?filters
 func (r *Router) apiConntrack(w http.ResponseWriter, req *http.Request) {
-	f, err := parseCTFilter(req.URL.Query())
+	f, err := r.ctFilter(req.URL.Query())
 	if err != nil {
 		http.Error(w, err.Error(), 400)
 		return
@@ -408,6 +412,7 @@ func (r *Router) apiConntrack(w http.ResponseWriter, req *http.Request) {
 		http.Error(w, err.Error(), 500)
 		return
 	}
+	natVRFNames(r.config(), es)
 	es = ctFilterEntries(es, f)
 	if es == nil {
 		es = []CTEntry{}
@@ -453,7 +458,7 @@ func (r *Router) apiConntrackClear(w http.ResponseWriter, req *http.Request) {
 		http.Error(w, "give a filter, or all=1 to clear the whole table", 400)
 		return
 	}
-	f, err := parseCTFilter(q)
+	f, err := r.ctFilter(q)
 	if err != nil {
 		http.Error(w, err.Error(), 400)
 		return
@@ -476,7 +481,7 @@ func natFamily(q map[string][]string) string {
 
 // GET /api/nat/translations?filters
 func (r *Router) apiNATTranslations(w http.ResponseWriter, req *http.Request) {
-	f, err := parseCTFilter(req.URL.Query())
+	f, err := r.ctFilter(req.URL.Query())
 	if err != nil {
 		http.Error(w, err.Error(), 400)
 		return
@@ -487,6 +492,7 @@ func (r *Router) apiNATTranslations(w http.ResponseWriter, req *http.Request) {
 		http.Error(w, err.Error(), 500)
 		return
 	}
+	natVRFNames(r.config(), es)
 	apiJSON(w, natTranslations(r.config().Firewall, es, f, natAddrFn))
 }
 
@@ -520,7 +526,7 @@ func (r *Router) apiNATClear(w http.ResponseWriter, req *http.Request) {
 		http.Error(w, "give the translation to clear, or all=1", 400)
 		return
 	}
-	f, err := parseCTFilter(q)
+	f, err := r.ctFilter(q)
 	if err != nil {
 		http.Error(w, err.Error(), 400)
 		return

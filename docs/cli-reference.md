@@ -385,12 +385,13 @@ any L2VPN configuration they print `% L2VPN is not configured`.
 | `show ip nat translations` | Static translations, then each translated IPv4 connection: inside global, inside local, outside local, outside global ([nat.md](nat.md#watching-it-work)); `GET /api/nat/translations` |
 | `show ip nat translations tcp`, `show ip nat translations udp`, `show ip nat translations icmp` | One protocol's translations |
 | `show ip nat translations inside A.B.C.D`, `show ip nat translations outside A.B.C.D` | The translations of one inside host (inside local address), or to one outside host |
+| `show ip nat translations vrf WORD`, `show ip nat translations vrf WORD verbose` | The static translations and connections of one VRF's statements (`vrf default`: of the global table's); verbose names the zone and VRF ([nat.md](nat.md#inside-hosts-in-vrfs)) |
 | `show ip nat translations verbose`, `show ip nat translations tcp verbose`, `show ip nat translations udp verbose`, `show ip nat translations icmp verbose`, `show ip nat translations inside A.B.C.D verbose`, `show ip nat translations outside A.B.C.D verbose` | The same with time left, TCP state, flags, packets, bytes and the conntrack id |
 | `show ip nat statistics` | Active translations, inside and outside interfaces, hairpin, per statement the translations made (inbound, outbound, hairpin) and exempted, pool use, connection table size; `GET /api/nat/statistics` |
 | `show nat66 translations`, `show nat66 translations verbose` | Translated IPv6 connections (NAT66) |
 | `show conntrack`, `show conntrack detail` | The connection table: protocol, both tuples, TCP state, seconds left, flags (`detail`: ids, marks, zones, per-direction counters); `GET /api/conntrack` |
-| `show conntrack ipv4`, `show conntrack ipv6`, `show conntrack nat`, `show conntrack protocol WORD`, `show conntrack address WORD`, `show conntrack source WORD`, `show conntrack destination WORD`, `show conntrack port <1-65535>`, `show conntrack zone <0-65535>` | Filtered: by family, translated only, protocol name or number, an address or prefix at either end, the originator, the original destination, a port, a zone |
-| `show conntrack ipv4 LINE`, `show conntrack ipv6 LINE`, `show conntrack nat LINE`, `show conntrack protocol WORD LINE`, `show conntrack address WORD LINE`, `show conntrack source WORD LINE`, `show conntrack destination WORD LINE`, `show conntrack port <1-65535> LINE`, `show conntrack zone <0-65535> LINE` | More filters after the first, in any order, and `detail`: `show conntrack protocol tcp port 443 detail` |
+| `show conntrack ipv4`, `show conntrack ipv6`, `show conntrack nat`, `show conntrack protocol WORD`, `show conntrack address WORD`, `show conntrack source WORD`, `show conntrack destination WORD`, `show conntrack port <1-65535>`, `show conntrack zone <0-65535>`, `show conntrack vrf WORD` | Filtered: by family, translated only, protocol name or number, an address or prefix at either end, the originator, the original destination, a port, a zone, the zone of a VRF's NAT statements |
+| `show conntrack ipv4 LINE`, `show conntrack ipv6 LINE`, `show conntrack nat LINE`, `show conntrack protocol WORD LINE`, `show conntrack address WORD LINE`, `show conntrack source WORD LINE`, `show conntrack destination WORD LINE`, `show conntrack port <1-65535> LINE`, `show conntrack zone <0-65535> LINE`, `show conntrack vrf WORD LINE` | More filters after the first, in any order, and `detail`: `show conntrack protocol tcp port 443 detail` |
 | `show conntrack statistics` | Entries against `nf_conntrack_max`, by protocol and TCP state, translated count, and each connection tracking setting as the kernel has it, configured value and refusal; `GET /api/conntrack/statistics` |
 | `show nat64 translations` | NAT64 bindings: each IPv6 host and the IPv4 address it is translated to, static or dynamic, age and idle time ([nat64.md](nat64.md#watching-it-work)) |
 | `show nat64 statistics` | Per VRF: NAT64 device, prefix, overload target, whether the eBPF kernel fast path is attached, and packet and drop counters for both paths |
@@ -416,6 +417,7 @@ NAT and connection tracking clear commands ([nat.md](nat.md#clearing)):
 | `clear ip nat translation *` | Delete every translated IPv4 connection (NAT64's are left alone) |
 | `clear ip nat translation inside GLOBAL LOCAL [outside LOCAL GLOBAL]` | Delete one inside host's translations to one global address |
 | `clear ip nat translation outside LOCAL GLOBAL` | Delete the translations to one outside host |
+| `clear ip nat translation vrf WORD` | Delete every translated connection of one VRF's statements |
 | `clear ip nat statistics` | Reset the per-statement counters of `show ip nat statistics` |
 | `clear nat66 translation *` | Delete every translated IPv6 connection |
 | `clear conntrack FILTERS` | Delete the connections the `show conntrack` filters select, translated or not |
@@ -496,7 +498,7 @@ needs the header `X-Requested-With: bgprouter`.
 | `/api/nat/statistics` | NAT statistics: interfaces, per-statement counters, pools, table size |
 | `/api/nat/clear` | POST: delete translated connections, `?all=1` or filters (`inside-global`, `inside-local`, `outside`, `proto`, ...; `family=ipv6` for NAT66); answers `{"deleted": N}` |
 | `/api/nat/statistics/clear` | POST: reset the per-statement counters |
-| `/api/conntrack` | Connection table entries. Filters: `family`, `proto`, `address`, `source`, `destination`, `port`, `sport`, `dport`, `zone`, `nat` (`nat`, `snat`, `dnat`), `inside-local`, `inside-global`, `outside`; an unknown filter is an error |
+| `/api/conntrack` | Connection table entries. Filters: `family`, `proto`, `address`, `source`, `destination`, `port`, `sport`, `dport`, `zone`, `nat` (`nat`, `snat`, `dnat`), `inside-local`, `inside-global`, `outside`, `vrf` (the zone of a VRF's NAT statements; `default`: zone 0); an unknown filter is an error. Entries carry `zone` and `reply_zone` (directional zones) and `vrf` |
 | `/api/conntrack/statistics` | Table size and limit, counts by protocol and TCP state, connection tracking settings |
 | `/api/conntrack/clear` | POST: delete the entries the filters select; without a filter it needs `all=1`. Answers `{"deleted": N}` |
 | `/api/nat64` | NAT64 per VRF: device, prefix, fast path, bindings and counters (an empty list when nothing translates) |

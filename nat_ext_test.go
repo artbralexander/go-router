@@ -333,12 +333,17 @@ func TestNATStatisticsAndTranslations(t *testing.T) {
 // natRig serves the real API handlers over a fake connection table.
 func natRig(t *testing.T, cfg string) (*cliCtx, *strings.Builder, *[]CTFilter) {
 	t.Helper()
+	return natRigTable(t, cfg, ctSamples())
+}
+
+// natRigTable is natRig with the given connection table.
+func natRigTable(t *testing.T, cfg string, table []CTEntry) (*cliCtx, *strings.Builder, *[]CTFilter) {
+	t.Helper()
 	c, err := parseIOS(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var mu sync.Mutex
-	table := ctSamples()
 	var deletes []CTFilter
 	oldDump, oldDel, oldLim, oldCnt, oldAddr := ctDumpFn, ctDeleteFn, ctLimitsFn, natCountersFn, natAddrFn
 	t.Cleanup(func() {

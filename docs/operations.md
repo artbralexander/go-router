@@ -288,8 +288,10 @@ core with `mtu 1508`.
 [lab/nat/verify.sh](../lab/nat/verify.sh) runs NAT in one privileged router container
 with an inside bridge, two uplinks and hosts in network namespaces: overload, multi-WAN,
 an extended list with an object group and an exemption, port forwards and a port range,
-hairpin, NAT66, a TCP connection that survives firewall, NAT and interface changes (same
-conntrack entry), the show and clear commands, conntrack timeouts and their restoration.
+hairpin, NAT66, two VRFs with the same inside host behind one uplink (identical tuples from
+both, answers and static translations reaching the right VRF, `show`/`clear ... vrf`), a
+TCP connection that survives firewall, NAT and interface changes (same conntrack entry),
+the show and clear commands, conntrack timeouts and their restoration.
 
 ```sh
 docker compose build gorouter && bash lab/nat/verify.sh   # in your private daemon
@@ -303,6 +305,10 @@ Operational notes for NAT and connection tracking ([nat.md](nat.md)):
 - Firewall and NAT changes reload the ruleset but leave the connection table alone:
   established connections keep their translation. `clear ip nat translation *` or
   `clear conntrack ...` delete entries on purpose.
+- `vrf NAME` statements add ip rules at preference 990 (one per VRF, `fwmark
+  0x0800XXXX/0x0800ffff lookup TABLE`) and use packet mark bit 27 and bits 0-15. The router
+  replaces whatever is at that preference when it starts; it logs `nat: vrf translation
+  rule not installed` when the kernel refuses a rule, and retries with the next change.
 - `ip nat translation ...` writes kernel sysctls. The router logs
   `conntrack: kernel refused setting` (with the sysctl) when it cannot, and
   `show conntrack statistics` marks it *not applied*. The original values are kept in
@@ -642,6 +648,7 @@ label, 4 for the control word and 14 for the inner Ethernet header.
 | NAT logs `cannot answer ARP` or `cannot remove host route` | Check the outside interface, `ip neigh show proxy` and `ip route show table all dev bgprouter-nat`. The next firewall update retries failed route deletions. |
 | IPv6-only hosts cannot reach IPv4 through NAT64 | `show nat64 statistics`: *not translating* means a piece of the configuration is missing; growing *access list* drops mean the list does not permit the host. [nat64.md](nat64.md#troubleshooting) has the full table. |
 | NAT64 logs `no eBPF fast path, translating every packet in user space` | NAT64 works, but slower. The reason follows: no BPF permission (the container needs `--privileged` or `CAP_BPF`), a prefix that is not /96, or an old kernel. |
+| Hosts in a VRF with `vrf NAME` NAT statements send, but get no answers | `ip rule show pref 990` must list the VRF's table; `show conntrack vrf NAME detail` shows the zones of its connections; the VRF needs a route to the outside interface (`nexthop-vrf default`). See [nat.md](nat.md#inside-hosts-in-vrfs). |
 | A LAN host cannot reach the internet over IPv4 | NAT is off until configured: you need `ip nat inside` and `ip nat outside` on the interfaces, an access list that permits the host, and `ip nat inside source list ... overload`. `show firewall` should list `table ip bgprouter_nat`. |
 | A new drop rule does not stop an existing connection | Established connections are accepted before the rules. They end when the connection closes or its conntrack entry expires. |
 | No IPv4 routes from or to a neighbor on an IPv6 session | Without `capability extended-nexthop` on both ends, IPv4 routes need IPv4 next hops: each side needs an IPv4 address on the session's interface. |
