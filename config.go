@@ -54,6 +54,8 @@ type Config struct {
 	VRFs         []VRFConfig     `json:"vrfs,omitempty"`
 	WGMesh       *WGMeshConfig   `json:"wireguard_mesh,omitempty"`
 
+	DHCPRelay *DHCPRelayConfig `json:"dhcp_relay,omitempty"` // DHCP area: ip helper-address, ipv6 dhcp relay
+
 	routerID netip.Addr
 	policy   *routePolicy
 }
@@ -629,15 +631,13 @@ func (c *Config) validateServices() error {
 		}
 	}
 	if c.DHCP != nil {
-		for i, d := range c.DHCP.Interfaces {
-			if d.Name == "" && d.Address == "" {
-				return fmt.Errorf("dhcp.interfaces[%d]: name or address required", i)
-			}
-			for _, a := range append([]string{d.RangeStart, d.RangeEnd}, d.DNS...) {
-				if x, err := netip.ParseAddr(a); err != nil || !x.Is4() {
-					return fmt.Errorf("dhcp.interfaces[%d]: bad address %q", i, a)
-				}
-			}
+		if err := c.DHCP.validate(c); err != nil {
+			return fmt.Errorf("dhcp: %w", err)
+		}
+	}
+	if c.DHCPRelay != nil {
+		if err := c.DHCPRelay.validate(c); err != nil {
+			return fmt.Errorf("dhcp relay: %w", err)
 		}
 	}
 	if w := c.WAN; w != nil {

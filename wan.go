@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -35,6 +36,12 @@ type WANConfig struct {
 	PDLength  int         `json:"pd_length"` // prefix length hint, e.g. 56
 	PDLAN     []PDLANConf `json:"pd_lan"`
 	AcceptRA  *bool       `json:"accept_ra"` // learn the IPv6 default route from the ISP (default true)
+
+	// DHCPv4 client options (DHCP area, wan_dhcp.go)
+	ClientID    *DHCPClientID `json:"client_id,omitempty"`        // option 61 (default: 01 and the MAC)
+	VendorClass string        `json:"vendor_class,omitempty"`     // option 60
+	Distance    int           `json:"dhcp_distance,omitempty"`    // of the default route (default 254)
+	Classless   bool          `json:"classless_routes,omitempty"` // install option 121 routes
 }
 
 type PDLANConf struct {
@@ -93,7 +100,7 @@ func (w *WANConfig) validate() error {
 	if len(w.PDLAN) > 0 && !w.DHCPv6PD {
 		return fmt.Errorf("pd_lan requires dhcpv6_pd")
 	}
-	return nil
+	return w.validateDHCPClient()
 }
 
 // WANStatus is what the API and web UI show about the uplink.
@@ -106,10 +113,17 @@ type WANStatus struct {
 	DNS          []string `json:"dns,omitempty"`
 	Server       string   `json:"server,omitempty"`
 	LeaseExpires string   `json:"lease_expires,omitempty"`
-	PDState      string   `json:"pd_state,omitempty"`
-	Delegated    string   `json:"delegated_prefix,omitempty"`
-	PDExpires    string   `json:"pd_expires,omitempty"`
-	LANPrefixes  []string `json:"lan_prefixes,omitempty"`
+	// DHCPv4 client details (DHCP area)
+	LeaseObtained string   `json:"lease_obtained,omitempty"`
+	RenewAt       string   `json:"renew_at,omitempty"`
+	RebindAt      string   `json:"rebind_at,omitempty"`
+	Distance      int      `json:"dhcp_distance,omitempty"`
+	Routes        []string `json:"dhcp_routes,omitempty"` // classless static routes installed
+	Domain        string   `json:"domain,omitempty"`
+	PDState       string   `json:"pd_state,omitempty"`
+	Delegated     string   `json:"delegated_prefix,omitempty"`
+	PDExpires     string   `json:"pd_expires,omitempty"`
+	LANPrefixes   []string `json:"lan_prefixes,omitempty"`
 }
 
 type WAN struct {
@@ -135,6 +149,12 @@ type WAN struct {
 	dns4  []netip.Addr
 	dns6  []netip.Addr
 	lease *dhcpcLease
+
+	// DHCP client (DHCP area): routes it installed, and whether a stop of the client
+	// releases the lease (not when the whole router stops: the address stays usable)
+	dhcpRoutes []netip.Prefix
+	release    func() bool
+	ifindex    func(string) int
 }
 
 func (r *Router) newRouterWAN(c *Config) *WAN {
@@ -260,15 +280,20 @@ type dhcpcLease struct {
 	Obtained time.Time
 	T1, T2   time.Duration
 	Lease    time.Duration
+	Routes   []classlessRoute // option 121, when the client accepts it
+	Domain   string
 }
 
 func (l *dhcpcLease) expiry() time.Time { return l.Obtained.Add(l.Lease) }
 
 type dhcpClient struct {
-	conn     net.PacketConn
-	mac      net.HardwareAddr
-	hostname string
-	now      func() time.Time
+	conn      net.PacketConn
+	mac       net.HardwareAddr
+	hostname  string
+	now       func() time.Time
+	clientID  []byte // option 61
+	vendor    string // option 60
+	classless bool   // ask for and accept option 121
 }
 
 func randXID() uint32 {
@@ -280,11 +305,22 @@ func randXID() uint32 {
 func (c *dhcpClient) request(typ uint8, xid uint32) *dhcpPacket {
 	p := &dhcpPacket{Op: 1, XID: xid, CHAddr: c.mac, Flags: 0x8000}
 	p.setOpt(optMsgType, []byte{typ})
-	p.setOpt(optClientID, append([]byte{1}, c.mac...))
+	id := c.clientID
+	if len(id) == 0 {
+		id = append([]byte{1}, c.mac...)
+	}
+	p.setOpt(optClientID, id)
 	if c.hostname != "" {
 		p.setOpt(optHostname, []byte(c.hostname))
 	}
-	p.setOpt(optParamList, []byte{optSubnetMask, optRouter, optDNS, optDomain, optLeaseTime, optT1, optT2})
+	if c.vendor != "" {
+		p.setOpt(60, []byte(c.vendor))
+	}
+	params := []byte{optSubnetMask, optRouter, optDNS, optDomain, optLeaseTime, optT1, optT2}
+	if c.classless {
+		params = append([]byte{optClassless}, params...)
+	}
+	p.setOpt(optParamList, params)
 	return p
 }
 
@@ -339,6 +375,14 @@ func (c *dhcpClient) leaseFrom(ack *dhcpPacket) (*dhcpcLease, error) {
 	}
 	if v := ack.Options[optLeaseTime]; len(v) == 4 {
 		l.Lease = time.Duration(binary.BigEndian.Uint32(v)) * time.Second
+	}
+	if v := ack.Options[optDomain]; len(v) > 0 && checkDomainName(string(v)) == nil {
+		l.Domain = string(v)
+	}
+	if v, ok := ack.Options[optClassless]; ok && c.classless {
+		if rs, err := decodeClassless(v); err == nil {
+			l.Routes = rs
+		}
 	}
 	l.T1, l.T2 = l.Lease/2, l.Lease*7/8
 	if v := ack.Options[optT1]; len(v) == 4 {
@@ -407,9 +451,18 @@ func (w *WAN) runDHCP4(ctx context.Context) error {
 	if host == "" {
 		host, _ = os.Hostname()
 	}
-	c := &dhcpClient{conn: conn, mac: mac, hostname: host, now: w.now}
+	c := &dhcpClient{conn: conn, mac: mac, hostname: host, now: w.now, vendor: w.cfg.VendorClass, classless: w.cfg.Classless,
+		clientID: w.cfg.clientIDBytes(mac, w.mac)}
 	backoff := 4 * time.Second
-	var prev netip.Addr
+	prev := w.previousAddr() // INIT-REBOOT after a restart: ask for the address we had
+	defer func() {
+		w.mu.Lock()
+		l := w.lease
+		w.mu.Unlock()
+		if l != nil && w.release != nil && w.release() {
+			w.releaseLease(c, l)
+		}
+	}()
 	for ctx.Err() == nil {
 		w.setState("selecting")
 		l, err := c.acquire(ctx, prev)
@@ -502,20 +555,39 @@ func (w *WAN) bind(l *dhcpcLease) {
 	if err := w.setAddr(w.cfg.Interface, l.IP, secs, secs); err != nil {
 		w.log.Warn("set address", "err", err)
 	}
-	if l.Router.IsValid() {
-		w.mrib.Set(&Route{Prefix: netip.MustParsePrefix("0.0.0.0/0"), NextHop: l.Router, Proto: "dhcp", Distance: distDHCP})
-	} else {
-		w.mrib.Delete("dhcp", netip.MustParsePrefix("0.0.0.0/0"))
+	routes := w.dhcpRouteSet(l)
+	w.mu.Lock()
+	old := w.dhcpRoutes
+	w.mu.Unlock()
+	var installed []netip.Prefix
+	for _, r := range routes {
+		w.mrib.Set(r)
+		installed = append(installed, r.Prefix)
+	}
+	for _, p := range old {
+		if !slices.Contains(installed, p) {
+			w.mrib.Delete("dhcp", p)
+		}
 	}
 	w.mu.Lock()
 	w.lease = l
 	w.dns4 = l.DNS
+	w.dhcpRoutes = installed
 	w.st.State, w.st.Address, w.st.Server = "bound", l.IP.String(), l.Server.String()
 	w.st.Gateway = ""
-	if l.Router.IsValid() {
+	if l.Router.IsValid() && len(l.Routes) == 0 {
 		w.st.Gateway = l.Router.String()
 	}
 	w.st.LeaseExpires = l.expiry().Format(time.RFC3339)
+	w.st.LeaseObtained = l.Obtained.Format(time.RFC3339)
+	w.st.RenewAt = l.Obtained.Add(l.T1).Format(time.RFC3339)
+	w.st.RebindAt = l.Obtained.Add(l.T2).Format(time.RFC3339)
+	w.st.Distance = int(w.cfg.distance())
+	w.st.Domain = l.Domain
+	w.st.Routes = nil
+	for _, r := range l.Routes {
+		w.st.Routes = append(w.st.Routes, r.Prefix.String()+" via "+r.Gateway.String())
+	}
 	w.mu.Unlock()
 	w.publishDNS()
 	w.log.Info("lease bound", "if", w.cfg.Interface, "ip", l.IP, "router", l.Router, "dns", l.DNS, "lease", l.Lease)
@@ -523,11 +595,16 @@ func (w *WAN) bind(l *dhcpcLease) {
 
 func (w *WAN) unbind(l *dhcpcLease) {
 	_ = w.delAddr(w.cfg.Interface, l.IP)
-	w.mrib.Delete("dhcp", netip.MustParsePrefix("0.0.0.0/0"))
 	w.mu.Lock()
-	w.lease, w.dns4 = nil, nil
+	old := w.dhcpRoutes
+	w.lease, w.dns4, w.dhcpRoutes = nil, nil, nil
 	w.st.State, w.st.Address, w.st.Gateway, w.st.LeaseExpires = "init", "", "", ""
+	w.st.LeaseObtained, w.st.RenewAt, w.st.RebindAt, w.st.Routes, w.st.Domain = "", "", "", nil, ""
 	w.mu.Unlock()
+	w.mrib.Delete("dhcp", netip.MustParsePrefix("0.0.0.0/0"))
+	for _, p := range old {
+		w.mrib.Delete("dhcp", p)
+	}
 	w.publishDNS()
 }
 

@@ -1320,6 +1320,97 @@ this example the subscriber gets `2001:db8:100::/56`, assigns
 `2001:db8:100:7::1/64` to lan0 and advertises `2001:db8:100:7::/64`.
 See [operation and checks](home-router.md#dhcpv6-pd-over-pppoe).
 
+## DHCPv4 server
+
+The full guide is [dhcp.md](dhcp.md). A pool is either named after a LAN interface (it
+serves that interface's primary subnet) or has any name and a `network` statement (it
+serves every interface with an address in that network, in the pool's VRF, and clients
+behind relay agents whose `giaddr` is in it). Nothing is served until a pool exists.
+
+```text
+ip dhcp database /var/lib/bgprouter/leases.json      ! keep leases across restarts
+ip dhcp excluded-address 192.168.1.1 192.168.1.9     ! never handed out dynamically
+ip dhcp excluded-address vrf guest 10.20.0.1         ! the same for one VRF's pools
+!
+ip dhcp pool lan0                                    ! the interface's primary subnet
+ address range 192.168.1.100 192.168.1.199           ! repeat for more ranges
+ address range 192.168.1.220 192.168.1.239
+ default-router 192.168.1.1                          ! up to 8; default: the router
+ dns-server 192.168.1.1 9.9.9.9                      ! up to 8
+ domain-name home.example
+ domain-search home.example example.com              ! option 119
+ lease 0 12 0                                        ! days hours minutes, or: lease infinite
+ classless-static-route 10.0.0.0/8 192.168.1.254     ! option 121, repeatable
+ next-server 192.168.1.5                             ! PXE: TFTP server (siaddr)
+ bootfile pxelinux.0
+ bootfile-arch 7 efi/grubx64.efi                     ! by client architecture (option 93)
+ option 42 ip 192.168.1.1                            ! NTP servers
+ option 66 ascii tftp.home.example                   ! any option: ip, hex or ascii
+ option 43 hex 0104.c0a8.0105
+ address 192.168.1.10 hardware-address 0011.2233.4455   ! reservation by MAC
+ address 192.168.1.11 client-id 0100.1122.3344.66       ! reservation by client identifier
+!
+ip dhcp pool office                                  ! a named pool
+ network 10.2.0.0 255.255.255.0                      ! or: network 10.2.0.0/24
+ vrf red                                             ! VRF of its clients (default: global)
+ default-router 10.2.0.1
+```
+
+- Without `address range` a pool hands out its whole subnet. The router's own addresses,
+  the pool's default routers, and excluded addresses are never handed out.
+- Several pools may serve one interface: an interface pool for its primary subnet and
+  network pools for secondary subnets. A new client gets an address from the first pool
+  (in configuration order) that has one free.
+- `option N` (1-254) sends any option; `ip` takes up to many addresses, `hex` bytes (dots
+  and colons are ignored), `ascii` text. It replaces a built-in option with the same
+  number. Options the server manages (1, 50-59, 61, 82) are refused.
+- `lease` defaults to one hour; `lease infinite` never expires.
+- JSON: `dhcp.interfaces[]` with `name`, `network`, `vrf`, `range_start`/`range_end`,
+  `ranges`, `router`, `routers`, `dns`, `domain`, `domain_search`, `lease_time` (-1:
+  infinite), `routes` (`prefix`, `gateway`), `next_server`, `bootfile`,
+  `arch_bootfiles` (`arch`, `bootfile`), `options` (`code` with `ip`, `hex` or `ascii`),
+  `static` (`ip` with `mac` or `client_id`); `dhcp.excluded[]` (`start`, `end`, `vrf`).
+
+### DHCP relay
+
+```text
+ip dhcp relay information option                 ! insert option 82 (circuit ID, remote ID)
+ip dhcp relay information policy replace         ! or keep, drop: requests that carry one
+no ip dhcp relay information check               ! accept replies without our option
+!
+interface lan5
+ ip address 10.5.0.1 255.255.255.0
+ ip helper-address 10.0.0.53                     ! server in the interface's VRF
+ ip helper-address vrf red 172.16.0.53           ! in a VRF
+ ip helper-address global 192.0.2.53             ! in the default VRF
+ ipv6 dhcp relay destination 2001:db8::547       ! DHCPv6 relay
+ ipv6 dhcp relay destination ff02::1:2 eth1      ! link-local or multicast: name the interface
+ ipv6 dhcp relay destination vrf red 2001:db8:1::547
+```
+
+An interface relays or serves, not both. The relay agent uses the interface's primary
+IPv4 address as `giaddr`, and its first global IPv6 address as link address. The circuit
+ID is the interface name, the remote ID the host name (or the router ID). JSON:
+`dhcp_relay` with `interfaces[]` (`name`, `servers[]`: `address`, `vrf`, `global`),
+`interfaces6[]` (the same, plus `interface`), `information`, `information_policy`,
+`no_check`.
+
+### WAN DHCP client options
+
+```text
+interface eth0
+ ip address dhcp hostname gw
+ ip dhcp client client-id ascii gw-wan           ! or: hex 0102.0304.0506.07, or an interface name
+ ip dhcp client vendor-class ascii bgprouter     ! option 60
+ ip dhcp client default-router distance 10       ! default 254
+ ip dhcp client classless-static-route           ! request and install option 121 routes
+```
+
+With `classless-static-route`, routes the server sends in option 121 are installed with
+the client's distance and replace the default route from option 3 (RFC 3442). JSON (in
+`wan`): `client_id` (`hex`, `ascii` or `interface`), `vendor_class`, `dhcp_distance`,
+`classless_routes`.
+
 ## DHCPv6 LAN server
 
 This standalone example serves directly attached clients on an Ethernet LAN.

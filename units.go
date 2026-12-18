@@ -732,10 +732,11 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 				D     *DHCPConfig
 				DNS   bool
 				Addrs map[string][]string
-			}{c.DHCP, c.DNS != nil, ifAddrs(c, dhcpNames(c))}
+				VRFs  map[string]string
+			}{c.DHCP, c.DNS != nil, dhcpServedAddrs(c), dhcpVRFs(c)}
 		},
 		start: func(c *Config) error {
-			d, err := newDHCPServer(c.DHCP, c.DNS != nil)
+			d, err := newDHCPServer(c.DHCP, dhcpEnvFrom(c))
 			if err != nil {
 				return r.optional("dhcp", err)
 			}
@@ -743,6 +744,17 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 			r.setService(func() { r.dhcp = d })
 			r.onStop("dhcp", func() { r.st.prevDHCP = d; r.setService(func() { r.dhcp = nil }) })
 			r.launch("dhcp", "dhcp", d.Run)
+			return nil
+		}})
+
+	// DHCP area: relay agents (ip helper-address, ipv6 dhcp relay destination)
+	add(&unit{name: "dhcp-relay", class: classResource, deps: vrfUnits,
+		spec: dhcpRelaySpec,
+		start: func(c *Config) error {
+			rl := newDHCPRelay(c.DHCPRelay, dhcpRemoteID(c), c.interfaceVRF)
+			r.setService(func() { r.dhcpRelay = rl })
+			r.onStop("dhcp-relay", func() { r.setService(func() { r.dhcpRelay = nil }) })
+			r.launch("dhcp-relay", "dhcp-relay", rl.Run)
 			return nil
 		}})
 
@@ -975,6 +987,7 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 				}
 			}
 			w.onPD = r.delegated
+			w.release = func() bool { return r.ctx.Err() == nil } // DHCP area: release when removed, not at shutdown
 			r.wan = w
 			r.onStop("wan", func() {
 				if w.cfg.Mode == "static" {

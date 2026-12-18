@@ -39,6 +39,8 @@ func newWGKernelAs(string) (wgDataplane, error) { return nil, errNotLinux }
 
 func listenUDPDevice(ifname string, port int) (net.PacketConn, error) { return nil, errNotLinux }
 
+func listenDHCPConn(bool, string, int) (dhcpConn, error) { return nil, errNotLinux }
+
 func openICMPv6Socket(ifc *ifaceInfo) (icmp6Conn, error) { return nil, errNotLinux }
 
 var _ = net.HardwareAddr(nil)

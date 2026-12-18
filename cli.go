@@ -343,9 +343,7 @@ func cliTree() *cliNode {
 					kw("database", "Database summary").do(func(c *cliCtx, _ []string) error { return c.showOSPFDatabase() }),
 					kw("route", "OSPF routing table").do(func(c *cliCtx, _ []string) error { return c.showRoutes("ipv4", "ospf") }),
 				).do(func(c *cliCtx, _ []string) error { return c.showOSPF() }),
-				kw("dhcp", "DHCP server information",
-					kw("binding", "DHCP address bindings").do(func(c *cliCtx, _ []string) error { return c.showDHCP() }),
-				),
+				dhcpShowNode(),
 				prefixList(false),
 			),
 			kw("bfd", "Bidirectional Forwarding Detection",
@@ -420,9 +418,7 @@ func cliTree() *cliNode {
 			nat64ShowNode(),
 			kw("wan", "Internet uplink status").do(func(c *cliCtx, _ []string) error { return c.showKV("/api/wan") }),
 			kw("dns", "DNS forwarder status").do(func(c *cliCtx, _ []string) error { return c.showKV("/api/dns") }),
-			kw("dhcp", "DHCP server information",
-				kw("binding", "DHCP address bindings").do(func(c *cliCtx, _ []string) error { return c.showDHCP() }),
-			),
+			dhcpShowNode(),
 			kw("mpls", "MPLS information", append(append(mplsShowNodes(), mplsFwdShowNodes()...), l2transportShowNode())...),
 			vppShowNode(),
 			l2vpnShowNode(),
@@ -450,6 +446,7 @@ func cliTree() *cliNode {
 		kw("clear", "Reset functions",
 			kw("ip", "IP",
 				kw("bgp", "Clear BGP connections", clearTargets()...),
+				dhcpClearNode(),
 			),
 		),
 		ciscoPing(),
@@ -1151,19 +1148,6 @@ func (c *cliCtx) showEVPNMAC() error {
 		w.Flush()
 	}
 	return nil
-}
-
-func (c *cliCtx) showDHCP() error {
-	var ls []DHCPLeaseStatus
-	if err := c.get("/api/dhcp/leases", &ls); err != nil {
-		return err
-	}
-	w := c.tab()
-	fmt.Fprintln(w, "IP address\tHardware address\tLease expiration\tType\tInterface\tHostname")
-	for _, l := range ls {
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", l.IP, l.MAC, l.Expires, l.State, l.Interface, l.Hostname)
-	}
-	return w.Flush()
 }
 
 func (c *cliCtx) showFirewall() error {

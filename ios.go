@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"net"
 	"net/netip"
 	"sort"
 	"strconv"
@@ -399,8 +398,7 @@ func (b *iosB) vrfDef(name string) int {
 
 func (b *iosB) curVRF() *VRFConfig { return &b.c.VRFs[b.vrf] }
 
-func (b *iosB) dhcpPool() *DHCPIfaceConf { return &b.c.DHCP.Interfaces[b.pool] }
-func (b *iosB) evpnVNI() *EVPNVNIConf    { return &b.c.EVPN.VNIs[b.vni] }
+func (b *iosB) evpnVNI() *EVPNVNIConf { return &b.c.EVPN.VNIs[b.vni] }
 
 func appendUnique(list []string, v string) []string {
 	if contains(list, v) {
@@ -681,32 +679,7 @@ func buildIOSGrammar() map[string]*cliNode {
 					b.hosts[t[2]] = t[3]
 					return nil
 				})...)),
-			kw("dhcp", "Configure DHCP server",
-				kw("database", "Lease database file",
-					param("WORD", "File path").set(func(b *iosB, t []string) error {
-						if b.c.DHCP == nil {
-							b.c.DHCP = &DHCPConfig{}
-						}
-						b.c.DHCP.LeasesFile = t[3]
-						return nil
-					})),
-				kw("pool", "Configure DHCP address pools",
-					interfaceParam("Pool name: the LAN interface it serves").enter(modeDHCPPool).set(func(b *iosB, t []string) error {
-						if b.c.DHCP == nil {
-							b.c.DHCP = &DHCPConfig{}
-						}
-						name, addr := ifRef(t[3])
-						for i, p := range b.c.DHCP.Interfaces {
-							if p.Name == name && p.Address == addr {
-								b.pool = i
-								return nil
-							}
-						}
-						b.c.DHCP.Interfaces = append(b.c.DHCP.Interfaces, DHCPIfaceConf{Name: name, Address: addr})
-						b.pool = len(b.c.DHCP.Interfaces) - 1
-						return nil
-					})),
-			),
+			dhcpGlobal(),
 			natGrammar(),
 			namedACL,
 			kw("ssh", "Configure SSH server",
@@ -1847,35 +1820,7 @@ func buildIOSGrammar() map[string]*cliNode {
 
 	g[modeDHCP6Pool] = dhcp6PoolMode()
 	// ---- ip dhcp pool
-	g[modeDHCPPool] = kw("", "",
-		kw("address", "Pool addresses",
-			kw("range", "Dynamic address range",
-				param("A.B.C.D", "First address",
-					param("A.B.C.D", "Last address").set(func(b *iosB, t []string) error {
-						b.dhcpPool().RangeStart, b.dhcpPool().RangeEnd = t[2], t[3]
-						return nil
-					}))),
-			param("A.B.C.D", "Reserved address",
-				kw("hardware-address", "Client MAC address",
-					param("H.H.H", "MAC address").set(func(b *iosB, t []string) error {
-						mac, _ := net.ParseMAC(t[3])
-						b.dhcpPool().Static = append(b.dhcpPool().Static, DHCPStaticConf{MAC: mac.String(), IP: t[1]})
-						return nil
-					}).many())),
-		),
-		kw("default-router", "Default routers",
-			param("A.B.C.D", "Router's IP address").set(func(b *iosB, t []string) error { b.dhcpPool().Router = t[1]; return nil })),
-		kw("dns-server", "DNS servers",
-			param("A.B.C.D", "Server's IP address").set(func(b *iosB, t []string) error { b.dhcpPool().DNS = t[1:]; return nil }).repeat()),
-		kw("domain-name", "Domain name",
-			param("WORD", "Domain name").set(func(b *iosB, t []string) error { b.dhcpPool().Domain = t[1]; return nil })),
-		kw("lease", "Address lease time",
-			param("<0-365>", "Days",
-				param("<0-23>", "Hours",
-					param("<0-59>", "Minutes").set(leaseTime),
-				).set(leaseTime),
-			).set(leaseTime)),
-	)
+	g[modeDHCPPool] = dhcpPoolMode()
 
 	// ---- bfd
 	bfdSettings := func(get func(b *iosB) *BFDProfile) []*cliNode {
@@ -2038,19 +1983,8 @@ func buildIOSGrammar() map[string]*cliNode {
 	addWGMeshGrammar(g)
 	addVPPGrammar(g)
 	addL2VPNGrammar(g)
+	addDHCPGrammar(g)
 	return g
-}
-
-func leaseTime(b *iosB, t []string) error {
-	secs := atoi(t[1]) * 86400
-	if len(t) > 2 {
-		secs += atoi(t[2]) * 3600
-	}
-	if len(t) > 3 {
-		secs += atoi(t[3]) * 60
-	}
-	b.dhcpPool().LeaseTime = secs
-	return nil
 }
 
 // ipWord is the command word for an address's family.
@@ -2490,35 +2424,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 	}
 
 	renderDHCP6(w, sep, c.DHCP6)
-	// DHCP
-	if d := c.DHCP; d != nil {
-		if d.LeasesFile != "" {
-			w(0, "ip dhcp database %s", d.LeasesFile)
-		}
-		for _, p := range d.Interfaces {
-			w(0, "ip dhcp pool %s", ifLabel(p.Name, p.Address))
-			if p.RangeStart != "" {
-				w(1, "address range %s %s", p.RangeStart, p.RangeEnd)
-			}
-			if p.Router != "" {
-				w(1, "default-router %s", p.Router)
-			}
-			if len(p.DNS) > 0 {
-				w(1, "dns-server %s", strings.Join(p.DNS, " "))
-			}
-			if p.Domain != "" {
-				w(1, "domain-name %s", p.Domain)
-			}
-			if p.LeaseTime != 0 {
-				s := p.LeaseTime
-				w(1, "lease %d %d %d", s/86400, s/3600%24, s/60%60)
-			}
-			for _, st := range p.Static {
-				w(1, "address %s hardware-address %s", st.IP, st.MAC)
-			}
-			sep()
-		}
-	}
+	renderDHCP(w, sep, c.DHCP, c.DHCPRelay)
 
 	// interfaces: everything configured per interface, grouped
 	ifLines := map[string][]string{}
@@ -2616,6 +2522,9 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 			add(wn.Interface, fmt.Sprintf("ip address %s %s", p.Addr(), maskString(p.Bits())))
 		default:
 			touch(wn.Interface)
+		}
+		for _, l := range wanDHCPClientLines(wn) {
+			add(wn.Interface, l)
 		}
 		if wn.AcceptRA == nil || *wn.AcceptRA {
 			add(wn.Interface, "ipv6 address autoconfig")
@@ -2791,6 +2700,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 	for i := range xcIfs {
 		add(xcIfs[i], xcLines[i])
 	}
+	dhcpInterfaceLines(c.DHCPRelay, add)
 	renderMPLS(w, sep, c.MPLS)
 	renderL2VPN(w, sep, c.L2VPN)
 	renderVRFDefs(w, sep, c.VRFs)
