@@ -379,6 +379,7 @@ func (b *BGP) redistLoop(ctx context.Context) {
 		protos := b.cfg.Redistribute
 		b.mu.Unlock()
 		set := b.mrib.RedistSet("bgp", protos)
+		addLeakedBGP(b.mrib, set) // protocols area (vrfleak_bgp.go)
 		b.mu.Lock()
 		for p := range b.redist {
 			if _, ok := set[p]; !ok {

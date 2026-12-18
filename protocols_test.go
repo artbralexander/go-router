@@ -448,3 +448,40 @@ func TestOSPFNetworkLab(t *testing.T) {
 	r2.reconfigure(&cfg2)
 	ospfWantRoute(t, r1, "10.9.0.0/24", 20)
 }
+
+func TestVRFLeakIntoBGP(t *testing.T) {
+	a, b := newMainRIB(&fakeFIB{routes: map[netip.Prefix]Route{}}), newMainRIB(&fakeFIB{routes: map[netip.Prefix]Route{}})
+	a.Set(&Route{Prefix: pfx("10.1.0.0/24"), Proto: "connected", Ifindex: 11})
+	a.Set(&Route{Prefix: pfx("10.11.0.0/16"), Proto: "static", NextHop: ip("10.1.0.7"), Distance: 1})
+	a.Set(&Route{Prefix: pfx("10.21.0.0/16"), Proto: "bgp", NextHop: ip("10.1.0.8"), Distance: 20})
+	a.Set(&Route{Prefix: pfx("10.31.0.0/16"), Proto: "ospf", NextHop: ip("10.1.0.9"), Distance: 110})
+	ribs := map[string]*MainRIB{"a": a, "b": b}
+	l := newVRFLeaker(func(n string) *MainRIB { return ribs[n] })
+	c, err := parseIOS("router-id 1.1.1.1\nvrf definition a\n route-target both 65000:1\nvrf definition b\n route-target both 65000:1\n" +
+		"router bgp 65000\n address-family ipv4 vrf a\n  redistribute static\n  network 10.1.0.0/24\n address-family ipv4 vrf b\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.configure(nil, c)
+	want := map[string]bool{"10.1.0.0/24": true, "10.11.0.0/16": true, "10.21.0.0/16": true, "10.31.0.0/16": false}
+	for p, flag := range want {
+		if r := ribSelected(b, p); r == nil || r.Proto != "leak" || r.LeakBGP != flag {
+			t.Errorf("%s leaked as %+v", p, r)
+		}
+	}
+	set := map[netip.Prefix]Route{}
+	addLeakedBGP(b, set)
+	if len(set) != 3 || set[pfx("10.31.0.0/16")].Prefix.IsValid() {
+		t.Errorf("BGP originates %v", set)
+	}
+	// without BGP in the source VRF only... nothing is in its BGP table but BGP routes
+	c2, _ := parseIOS("router-id 1.1.1.1\nvrf definition a\n route-target both 65000:1\nvrf definition b\n route-target both 65000:1\n")
+	l.configure(nil, c2)
+	if r := ribSelected(b, "10.11.0.0/16"); r == nil || r.LeakBGP {
+		t.Errorf("static from a VRF without BGP %+v", r)
+	}
+	if r := ribSelected(b, "10.21.0.0/16"); r == nil || !r.LeakBGP {
+		t.Errorf("bgp route %+v", r)
+	}
+	l.stop()
+}
