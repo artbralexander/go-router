@@ -7,6 +7,7 @@ package main
 
 import (
 	"fmt"
+	"net"
 	"net/netip"
 	"slices"
 	"strconv"
@@ -31,17 +32,74 @@ func icmpNames(v6 bool) map[string]int {
 
 var portOps = []string{"eq", "neq", "lt", "gt", "range"}
 
+// aceOptions are the options that may follow an entry's addresses, in any order;
+// each leads back to the list. tcp adds the TCP flag matches.
+func aceOptions(tcp bool, set func(*iosB, []string) error) []*cliNode {
+	var leaves []*cliNode // terminals: they continue with the options
+	leaf := func(n *cliNode) *cliNode { n.set(set).many(); leaves = append(leaves, n); return n }
+	ops := func(lo, hi string, help string) []*cliNode {
+		val := func(h string) *cliNode { return leaf(param("<"+lo+"-"+hi+">", h)) }
+		return []*cliNode{
+			kw("eq", "Match only packets with a given "+help, val("Value")),
+			kw("neq", "Match only packets not with a given "+help, val("Value")),
+			kw("lt", "Match only packets with a lower "+help, val("Value")),
+			kw("gt", "Match only packets with a greater "+help, val("Value")),
+			kw("range", "Match only packets in a range of "+help,
+				param("<"+lo+"-"+hi+">", "Low value", val("High value"))),
+		}
+	}
+	logN := leaf(kw("log", "Log matches against this entry",
+		leaf(param("WORD", "Cookie: the prefix of the log message"))))
+	dscp := []*cliNode{leaf(param("<0-63>", "Differentiated services codepoint value"))}
+	for _, n := range sortedKeys(dscpNames) {
+		dscp = append(dscp, leaf(kw(n, fmt.Sprintf("DSCP %d", dscpNames[n]))))
+	}
+	opts := []*cliNode{logN,
+		leaf(kw("log-input", "Log matches against this entry, with the input interface")),
+		leaf(kw("inactive", "Keep the entry but do not use it")),
+		kw("dscp", "Match packets with a given DSCP value", dscp...),
+		kw("ttl", "Match packets with a given TTL (hop limit in IPv6)", ops("0", "255", "TTL")...),
+		kw("packet-length", "Match packets with a given IP packet length", ops("0", "65535", "length")...),
+		kw("time-range", "Match only while a time range is active", leaf(param("WORD", "Time range name"))),
+		kw("mac-source", "Match the source MAC address (inbound lists)",
+			leaf(param("H.H.H", "MAC address")),
+			kw("object-group", "MAC object group", leaf(param("WORD", "Object group name")))),
+	}
+	if tcp {
+		flags := func(word, help string) *cliNode {
+			f := leaf(param("+|-FLAG", "+ack +fin +psh +rst +syn +urg, or - for cleared (match-any: + only)"))
+			f.children = append(f.children, f)
+			return kw(word, help, f)
+		}
+		opts = append(opts, leaf(kw("established", "Match established connections (ACK or RST set)")),
+			flags("match-all", "Match when all the given flags are as given"),
+			flags("match-any", "Match when any of the given flags is set"))
+		for _, f := range []string{"ack", "fin", "psh", "rst", "syn", "urg"} {
+			opts = append(opts, leaf(kw(f, "Match on the "+strings.ToUpper(f)+" bit")))
+		}
+	}
+	for _, l := range leaves {
+		l.children = append(l.children, opts...)
+	}
+	return opts
+}
+
 // aceGrammar returns the nodes that follow "permit" or "deny".
 func aceGrammar(v6 bool, set func(*iosB, []string) error) []*cliNode {
-	leaf := func(n *cliNode) *cliNode { return n.set(set).many() }
-	logN := leaf(kw("log", "Log matches against this entry"))
-	estab := leaf(kw("established", "Match established connections (ACK or RST set)", logN))
-	// ops returns eq/neq/lt/gt/range whose last value continues with next
-	ops := func(next []*cliNode, terminal bool) []*cliNode {
+	plainOpts := aceOptions(false, set)
+	tcpOpts := aceOptions(true, set)
+	leaf := func(n *cliNode, opts []*cliNode) *cliNode {
+		n.set(set).many()
+		n.children = append(n.children, opts...)
+		return n
+	}
+	// ops returns eq/neq/lt/gt/range whose last value continues with next and,
+	// when terminal is set, ends the entry
+	ops := func(next []*cliNode, terminal []*cliNode) []*cliNode {
 		val := func(help string) *cliNode {
 			n := param("<0-65535>", help, next...)
-			if terminal {
-				leaf(n)
+			if terminal != nil {
+				leaf(n, terminal)
 			}
 			return n
 		}
@@ -54,11 +112,13 @@ func aceGrammar(v6 bool, set func(*iosB, []string) error) []*cliNode {
 				param("<0-65535>", "Low port number", val("High port number"))),
 		}
 	}
-	addrs := func(next []*cliNode, terminal bool, what string) []*cliNode {
+	// addrs returns the address forms; with terminal set, each ends the entry and
+	// continues with those options
+	addrs := func(next []*cliNode, terminal []*cliNode, what string) []*cliNode {
 		end := func(n *cliNode) *cliNode {
-			n.children = next
-			if terminal {
-				leaf(n)
+			n.children = append(n.children, next...)
+			if terminal != nil {
+				leaf(n, terminal)
 			}
 			return n
 		}
@@ -78,48 +138,49 @@ func aceGrammar(v6 bool, set func(*iosB, []string) error) []*cliNode {
 			param("A.B.C.D", what+" address", end(param("A.B.C.D", what+" wildcard bits"))),
 		}
 	}
-	tcpTail := append(ops([]*cliNode{estab, logN}, true), estab, logN)
-	udpTail := append(ops([]*cliNode{logN}, true), logN)
-	code := leaf(param("<0-255>", "ICMP message code", logN))
-	icmpTail := []*cliNode{leaf(param("<0-255>", "ICMP message type", code, logN)), logN}
+	code := leaf(param("<0-255>", "ICMP message code"), plainOpts)
+	icmpTail := []*cliNode{leaf(param("<0-255>", "ICMP message type", code), plainOpts)}
 	names := icmpNames(v6)
-	for _, n := range slices.Sorted(func(y func(string) bool) {
-		for k := range names {
-			if !y(k) {
-				return
-			}
-		}
-	}) {
-		icmpTail = append(icmpTail, leaf(kw(n, fmt.Sprintf("ICMP type %d", names[n]), logN)))
+	for _, n := range sortedKeys(names) {
+		icmpTail = append(icmpTail, leaf(kw(n, fmt.Sprintf("ICMP type %d", names[n])), plainOpts))
 	}
-	ported := func(tail []*cliNode) []*cliNode {
-		dst := addrs(tail, true, "Destination")
-		return addrs(append(ops(dst, false), dst...), false, "Source")
+	ported := func(opts []*cliNode) []*cliNode {
+		dst := addrs(ops(nil, opts), opts, "Destination")
+		return addrs(append(ops(dst, nil), dst...), nil, "Source")
 	}
-	plain := func(tail []*cliNode) []*cliNode { return addrs(addrs(tail, true, "Destination"), false, "Source") }
+	plain := func(tail []*cliNode, opts []*cliNode) []*cliNode {
+		return addrs(addrs(tail, opts, "Destination"), nil, "Source")
+	}
 	any := "ip"
 	if v6 {
 		any = "ipv6"
 	}
 	out := []*cliNode{
-		kw(any, "Any Internet Protocol", plain([]*cliNode{logN})...),
-		kw("tcp", "Transmission Control Protocol", ported(tcpTail)...),
-		kw("udp", "User Datagram Protocol", ported(udpTail)...),
-		kw("icmp", "Internet Control Message Protocol", plain(icmpTail)...),
+		kw(any, "Any Internet Protocol", plain(nil, plainOpts)...),
+		kw("tcp", "Transmission Control Protocol", ported(tcpOpts)...),
+		kw("udp", "User Datagram Protocol", ported(plainOpts)...),
+		kw("icmp", "Internet Control Message Protocol", plain(icmpTail, plainOpts)...),
 	}
 	for _, p := range []string{"gre", "esp", "ahp", "ospf", "pim", "igmp"} {
 		if v6 && p == "igmp" {
 			continue
 		}
-		out = append(out, kw(p, strings.ToUpper(p)+" protocol", plain([]*cliNode{logN})...))
+		out = append(out, kw(p, strings.ToUpper(p)+" protocol", plain(nil, plainOpts)...))
 	}
-	out = append(out, kw("object-group", "Service object group", param("WORD", "Object group name", plain([]*cliNode{logN})...)))
-	return append(out, param("<0-255>", "An IP protocol number", plain([]*cliNode{logN})...))
+	out = append(out, kw("object-group", "Service object group", param("WORD", "Object group name", plain(nil, plainOpts)...)))
+	return append(out, param("<0-255>", "An IP protocol number", plain(nil, plainOpts)...))
 }
 
 // parseACE reads an entry from its tokens, t[at] being the action.
 func parseACE(t []string, at int, v6 bool) (ACE, error) {
 	e := ACE{Action: t[at]}
+	if e.Action == "remark" {
+		e.Remark = t[at+1]
+		if len(e.Remark) > 100 {
+			return e, fmt.Errorf("a remark has at most 100 characters")
+		}
+		return e, nil
+	}
 	i := at + 1
 	if t[i] == "object-group" {
 		e.ServiceGroup = t[i+1]
@@ -179,12 +240,66 @@ func parseACE(t []string, at int, v6 bool) (ACE, error) {
 	if l4 {
 		e.DestPort = port()
 	}
+	var flagWords []string
+	flagMode := ""
+	cmp := func() string { // eq N | range A B ..., leaving i on its last token
+		s := port()
+		i--
+		return s
+	}
 	for ; i < len(t); i++ {
 		switch tok := t[i]; {
-		case tok == "log":
+		case tok == "log" || tok == "log-input":
 			e.Log = true
+			if tok == "log" && i+1 < len(t) && !aceOptionWord(t[i+1]) {
+				i++
+				e.LogCookie = t[i]
+			}
 		case tok == "established":
 			e.Established = true
+		case tok == "inactive":
+			e.Inactive = true
+		case tok == "dscp":
+			i++
+			v, ok := dscpNames[t[i]]
+			if !ok {
+				v, _ = strconv.Atoi(t[i])
+			}
+			e.DSCP = &v
+		case tok == "ttl":
+			i++
+			e.TTL = cmp()
+		case tok == "packet-length":
+			i++
+			e.Length = cmp()
+		case tok == "time-range":
+			i++
+			e.TimeRange = t[i]
+		case tok == "mac-source":
+			i++
+			if t[i] == "object-group" {
+				i++
+				e.MACSource = "object-group " + t[i]
+			} else {
+				m, err := net.ParseMAC(t[i])
+				if err != nil {
+					return e, fmt.Errorf("bad MAC address %q", t[i])
+				}
+				e.MACSource = m.String()
+			}
+		case tok == "match-all" || tok == "match-any":
+			if flagMode != "" && flagMode != tok {
+				return e, fmt.Errorf("give match-all or match-any, not both")
+			}
+			flagMode = tok
+		case tcpFlagBits[tok] != 0:
+			if flagMode == "match-any" {
+				return e, fmt.Errorf("give match-any or single flags, not both")
+			}
+			flagMode = "match-all"
+			flagWords = append(flagWords, "+"+tok)
+		case len(tok) > 1 && (tok[0] == '+' || tok[0] == '-') && flagMode != "":
+			flagWords = append(flagWords, tok)
 		case e.Protocol == "icmp" && e.ICMPType == nil:
 			v, ok := icmpNames(v6)[tok]
 			if !ok {
@@ -194,10 +309,27 @@ func parseACE(t []string, at int, v6 bool) (ACE, error) {
 		case e.Protocol == "icmp" && e.ICMPCode == nil:
 			v, _ := strconv.Atoi(tok)
 			e.ICMPCode = &v
+		default:
+			return e, fmt.Errorf("unexpected %q", tok)
 		}
+	}
+	if flagMode != "" {
+		if len(flagWords) == 0 {
+			return e, fmt.Errorf("%s needs at least one +FLAG or -FLAG", flagMode)
+		}
+		e.TCPFlags = flagMode + " " + strings.Join(flagWords, " ")
 	}
 	_, err = aceRule(e, v6)
 	return e, err
+}
+
+// aceOptionWord tells whether a token starts another option (so it is not a log cookie).
+func aceOptionWord(s string) bool {
+	switch s {
+	case "log", "log-input", "inactive", "dscp", "ttl", "packet-length", "time-range", "mac-source", "established", "match-all", "match-any":
+		return true
+	}
+	return tcpFlagBits[s] != 0
 }
 
 func (b *iosB) extACL(name string) *ExtAccessList {
@@ -211,6 +343,17 @@ func (b *iosB) extACL(name string) *ExtAccessList {
 	return &f.ExtAccessLists[len(f.ExtAccessLists)-1]
 }
 
+// seqActions are "permit|deny ..." and "remark TEXT"; set reads the entry from
+// position at.
+func seqActions(v6 bool, set func(b *iosB, t []string, at int) error, at int) []*cliNode {
+	f := func(b *iosB, t []string) error { return set(b, t, at) }
+	var out []*cliNode
+	for _, a := range []string{"permit", "deny"} {
+		out = append(out, kw(a, "Specify packets to "+a, aceGrammar(v6, f)...))
+	}
+	return append(out, kw("remark", "Access list entry comment", param("LINE", "Comment, up to 100 characters").set(f).many()))
+}
+
 // extACLGrammar is "ip access-list extended NAME" and its sub-mode.
 func extACLGrammar() (global, sub *cliNode) {
 	global = kw("extended", "Extended access list",
@@ -219,26 +362,26 @@ func extACLGrammar() (global, sub *cliNode) {
 			b.extACL(b.ext)
 			return nil
 		}))
-	set := func(b *iosB, t []string) error {
-		e, err := parseACE(t, 0, false)
+	set := func(b *iosB, t []string, at int) error {
+		e, err := parseACE(t, at, false)
 		if err != nil {
 			return err
+		}
+		if at == 1 {
+			e.Sequence = atoi(t[0])
 		}
 		l := b.extACL(b.ext)
 		l.Entries = append(l.Entries, e)
 		return nil
 	}
-	var actions []*cliNode
-	for _, a := range []string{"permit", "deny"} {
-		actions = append(actions, kw(a, "Specify packets to "+a, aceGrammar(false, set)...))
-	}
-	return global, kw("", "", actions...)
+	nodes := append(seqActions(false, set, 0), param("<1-2147483647>", "Sequence number", seqActions(false, set, 1)...))
+	return global, kw("", "", nodes...)
 }
 
-// numberedExtGrammar is "access-list <100-199> permit|deny ...".
+// numberedExtGrammar is "access-list <100-199> permit|deny|remark ...".
 func numberedExtGrammar() []*cliNode {
-	set := func(b *iosB, t []string) error {
-		e, err := parseACE(t, 2, false)
+	set := func(b *iosB, t []string, at int) error {
+		e, err := parseACE(t, at, false)
 		if err != nil {
 			return err
 		}
@@ -248,31 +391,48 @@ func numberedExtGrammar() []*cliNode {
 	}
 	var out []*cliNode
 	for _, r := range []string{"<100-199>", "<2000-2699>"} {
-		var actions []*cliNode
-		for _, a := range []string{"permit", "deny"} {
-			actions = append(actions, kw(a, "Specify packets to "+a, aceGrammar(false, set)...))
-		}
-		out = append(out, param(r, "Extended access list number", actions...))
+		out = append(out, param(r, "Extended access list number", seqActions(false, set, 2)...))
 	}
 	return out
 }
 
-// ipv6ACEGrammar is what follows permit|deny in "ipv6 access-list".
+// ipv6ACEGrammar is what "ipv6 access-list" mode takes: [sequence N] permit|deny|remark.
 func ipv6ACEGrammar() []*cliNode {
-	set := func(b *iosB, t []string) error {
-		e, err := parseACE(t, 0, true)
+	set := func(b *iosB, t []string, at int) error {
+		e, err := parseACE(t, at, true)
 		if err != nil {
 			return err
+		}
+		if at == 2 {
+			e.Sequence = atoi(t[1])
 		}
 		l := b.ipv6ACL(b.acl6)
 		l.Entries = append(l.Entries, e)
 		return nil
 	}
-	var actions []*cliNode
-	for _, a := range []string{"permit", "deny"} {
-		actions = append(actions, kw(a, "Specify packets to "+a, aceGrammar(true, set)...))
+	return append(seqActions(true, set, 0), kw("sequence", "Sequence number of the entry",
+		param("<1-4294967295>", "Sequence number", seqActions(true, set, 2)...)))
+}
+
+// renderACEs writes the entries of a named extended list, numbered as IOS XE shows them.
+func renderACEs(es []ACE, w func(int, string, ...any)) {
+	for _, e := range es {
+		w(1, "%d %s", e.Sequence, aceText(e, false))
 	}
-	return actions
+}
+
+// renderIPv6ACEs writes the entries of an IPv6 list: "sequence N" only where the
+// number is not the one the entry would get anyway.
+func renderIPv6ACEs(es []ACE, w func(int, string, ...any)) {
+	top := 0
+	for _, e := range es {
+		if e.Sequence != 0 && e.Sequence != top+10 {
+			w(1, "sequence %d %s", e.Sequence, aceText(e, true))
+		} else {
+			w(1, "%s", aceText(e, true))
+		}
+		top = max(top, e.Sequence)
+	}
 }
 
 // accessGroupGrammar is "ip access-group" / "ipv6 traffic-filter" under an interface.
@@ -354,9 +514,7 @@ func renderExtACLs(f *FirewallConfig, w func(int, string, ...any), sep func()) {
 			continue
 		}
 		w(0, "ip access-list extended %s", l.Name)
-		for _, e := range l.Entries {
-			w(1, "%s", aceText(e, false))
-		}
+		renderACEs(l.Entries, w)
 	}
 	if len(f.ExtAccessLists) > 0 {
 		sep()

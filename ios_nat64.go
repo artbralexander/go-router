@@ -148,9 +148,7 @@ func ace6Text(s string) string {
 func renderNAT64(f *FirewallConfig, w func(int, string, ...any), sep func()) {
 	for _, l := range f.IPv6AccessLists {
 		w(0, "ipv6 access-list %s", l.Name)
-		for _, e := range l.Entries {
-			w(1, "%s", aceText(e, true))
-		}
+		renderIPv6ACEs(l.Entries, w) // firewall (ios_acl.go)
 	}
 	if len(f.IPv6AccessLists) > 0 {
 		sep()

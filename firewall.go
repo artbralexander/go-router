@@ -6,6 +6,7 @@ import (
 	"net/netip"
 	"os/exec"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -43,6 +44,11 @@ type FirewallConfig struct {
 	WAN      []string `json:"wan"`
 	MSSClamp bool     `json:"mss_clamp"` // clamp TCP MSS to the path MTU (PPPoE, tunnels)
 
+	// TimeRanges are "time-range NAME" (fw_timerange.go)
+	TimeRanges []TimeRange `json:"time_ranges,omitempty"`
+	// LogLevel is the syslog level of every firewall log line ("" warn)
+	LogLevel string `json:"log_level,omitempty"`
+
 	// groups are the configuration's object groups (Config.ObjectGroups), bound by
 	// bindObjectGroups before the firewall is compiled
 	groups *ogSet
@@ -59,14 +65,72 @@ func (f *FirewallConfig) objGroups() *ogSet {
 }
 
 // bindObjectGroups resolves the configuration's object groups and hands them to
-// the firewall.
+// the firewall, and puts the firewall's lists in their canonical form.
 func bindObjectGroups(c *Config) error {
 	s, err := c.objGroups()
 	if err != nil {
 		return err
 	}
-	if c.Firewall != nil {
-		c.Firewall.groups = s
+	if f := c.Firewall; f != nil {
+		f.groups = s
+		if err := f.normalize(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// normalize numbers the entries of the access lists and checks the settings
+// they refer to.
+func (f *FirewallConfig) normalize() error {
+	if f.LogLevel != "" && !slices.Contains(fwLogLevels, f.LogLevel) {
+		return fmt.Errorf("firewall: bad log level %q", f.LogLevel)
+	}
+	seen := map[string]bool{}
+	for i := range f.TimeRanges {
+		t := &f.TimeRanges[i]
+		if err := t.check(); err != nil {
+			return err
+		}
+		if seen[t.Name] {
+			return fmt.Errorf("time-range %s is configured twice", t.Name)
+		}
+		seen[t.Name] = true
+	}
+	for i := range f.ExtAccessLists {
+		l := &f.ExtAccessLists[i]
+		if numberedExtACL(l.Name) { // numbered lists have no sequence numbers in their text
+			for j := range l.Entries {
+				l.Entries[j].Sequence = (j + 1) * 10
+			}
+		}
+		if err := numberEntries("access list "+l.Name, l.Entries); err != nil {
+			return err
+		}
+	}
+	for i := range f.IPv6AccessLists {
+		if err := numberEntries("ipv6 access-list "+f.IPv6AccessLists[i].Name, f.IPv6AccessLists[i].Entries); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// numberEntries gives each entry without a sequence number the highest so far plus
+// 10, as IOS does, and orders the entries by number.
+func numberEntries(what string, es []ACE) error {
+	top := 0
+	for i := range es {
+		if es[i].Sequence == 0 {
+			es[i].Sequence = top + 10
+		}
+		top = max(top, es[i].Sequence)
+	}
+	slices.SortStableFunc(es, func(a, b ACE) int { return a.Sequence - b.Sequence })
+	for i := 1; i < len(es); i++ {
+		if es[i].Sequence == es[i-1].Sequence {
+			return fmt.Errorf("%s: sequence number %d is used twice", what, es[i].Sequence)
+		}
 	}
 	return nil
 }

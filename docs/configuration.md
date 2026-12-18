@@ -1477,6 +1477,32 @@ acceleration backends.
 
 [home-router.md](home-router.md) explains what each service does.
 
+### Access list sequence numbers, remarks and further matches
+
+```
+time-range WORK
+ periodic weekdays 08:00 to 18:00
+ absolute start 08:00 01 january 2027 end 18:00 31 december 2027
+ip access-list extended EDGE
+ 5 remark ssh from the office
+ 10 permit tcp 192.0.2.0 0.0.0.255 any eq 22 time-range WORK
+ 20 permit tcp any any match-all +syn -ack log NEWCONN
+ 30 deny tcp any any syn fin                     ! also ack psh rst urg, match-any +rst +fin
+ 40 permit udp any any dscp ef ttl lt 5          ! dscp 0-63 or a name, ttl eq|neq|lt|gt|range
+ 50 permit ip any any packet-length range 64 1500 log-input
+ 60 deny ip any any mac-source 0011.2233.4455 inactive
+ipv6 access-list EDGE6
+ remark web
+ sequence 15 permit tcp any any eq 443
+firewall
+ log-level info                                  ! syslog level of firewall log lines
+```
+
+[firewall.md](firewall.md#access-lists) explains each option, `remark`, `inactive` and
+`time-range`. JSON: entries take `sequence`, `remark` (with action `remark`), `inactive`,
+`dscp`, `ttl`, `packet_length`, `tcp_flags`, `time_range`, `log_cookie`, `mac_source`;
+`firewall.time_ranges` and `firewall.log_level`.
+
 ### Object groups
 
 Named groups of addresses, services, MAC addresses or interfaces, used by access lists

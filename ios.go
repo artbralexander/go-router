@@ -2041,6 +2041,7 @@ func buildIOSGrammar() map[string]*cliNode {
 	addVPPGrammar(g)
 	addL2VPNGrammar(g)
 	addObjGroupGrammar(g) // firewall: object groups
+	addFWGrammar(g)       // firewall: time ranges, policies
 	return g
 }
 
@@ -3289,13 +3290,15 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 	renderObjectGroups(c, w, sep) // firewall: object groups
 	// NAT and firewall
 	if f := c.Firewall; f != nil {
+		renderTimeRanges(f, w, sep)
 		renderExtACLs(f, w, sep)
 		renderNAT(f, w, sep)
 		renderNAT64(f, w, sep)
 		// a firewall with nothing configured (a bare "firewall" line) is still on: its
 		// ruleset is loaded. Nothing else would bring it back when the text is read.
-		if f.InputPolicy != "" || f.ForwardPolicy != "" || f.MSSClamp || len(f.Rules) > 0 || f.Acceleration != nil || fwEmpty(f) {
+		if f.InputPolicy != "" || f.ForwardPolicy != "" || f.MSSClamp || len(f.Rules) > 0 || f.Acceleration != nil || fwEmpty(f) || fwModeUsed(f) {
 			w(0, "firewall")
+			renderFWMode(f, w)
 			if f.InputPolicy != "" {
 				w(1, "input-policy %s", f.InputPolicy)
 			}
@@ -3326,7 +3329,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 				w(1, "%s", line)
 			}
 		}
-		if len(f.SourceNAT)+len(f.NATPools)+len(f.PortForwards)+len(f.NAT66) > 0 || f.InputPolicy != "" || f.ForwardPolicy != "" || f.MSSClamp || len(f.Rules) > 0 || f.Acceleration != nil || fwEmpty(f) {
+		if len(f.SourceNAT)+len(f.NATPools)+len(f.PortForwards)+len(f.NAT66) > 0 || f.InputPolicy != "" || f.ForwardPolicy != "" || f.MSSClamp || len(f.Rules) > 0 || f.Acceleration != nil || fwEmpty(f) || fwModeUsed(f) {
 			sep()
 		}
 	}

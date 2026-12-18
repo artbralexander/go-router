@@ -159,6 +159,8 @@ func ftIneligible(iface string, p *fwPolicy, vrfOf func(string) string, enabled 
 		}
 		for _, r := range b.Prog.Rules {
 			switch {
+			case r.perPacket() != "":
+				return fmt.Sprintf("access list %s %s (%s); offloaded packets would not be checked", b.List, r.perPacket(), r.Text)
 			case r.Log:
 				return fmt.Sprintf("access list %s logs packets (%s); offloaded packets would not be logged", b.List, r.Text)
 			case r.Established:
