@@ -232,7 +232,8 @@ func cliTree() *cliNode {
 		if fam != "l2vpn-evpn" {
 			out = append(out,
 				param(addr, "Network in the BGP routing table (longest match)").do(func(c *cliCtx, a []string) error { return c.showBGPPrefix(fam, a[0]) }),
-				param(pfx, "Exact prefix").do(func(c *cliCtx, a []string) error { return c.showBGPPrefix(fam, a[0]) }))
+				param(pfx, "Exact prefix", bgpLongerPrefixes(fam)).do(func(c *cliCtx, a []string) error { return c.showBGPPrefix(fam, a[0]) }))
+			out = append(out, bgpShowFilters(fam)...) // protocols area (cli_protocols.go)
 		}
 		return out
 	}
@@ -1026,6 +1027,7 @@ func (c *cliCtx) showOSPF() error {
 	if role != "" {
 		fmt.Fprintf(c.out, "%s\n", role)
 	}
+	ospfQoLLines(c.out, st.DefaultOriginate, st.MaxMetric) // protocols area (ios_protocols.go)
 	if len(st.Areas) == 0 {
 		fmt.Fprintf(c.out, " Area %s: %d interfaces, %d neighbors, %d LSAs, %d routes\n",
 			st.Area, len(st.Interfaces), len(st.Neighbors), len(st.LSDB), len(st.Routes))

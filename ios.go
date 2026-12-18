@@ -2639,6 +2639,9 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 		if bg.MaximumPathsEBGP > 0 {
 			w(1, "maximum-paths %d", bg.MaximumPathsEBGP)
 		}
+		if d := bg.Distance; d != nil { // protocols area (bgp_qol.go)
+			w(1, "distance bgp %d %d %d", d.External, d.Internal, d.Local)
+		}
 		if bg.MaximumPathsIBGP > 0 {
 			w(1, "maximum-paths ibgp %d", bg.MaximumPathsIBGP)
 		}

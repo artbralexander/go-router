@@ -139,6 +139,11 @@ func validateIGPOptions(c *Config) error {
 			return err
 		}
 	}
+	if c.BGP != nil {
+		if err := c.BGP.Distance.validate(); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 

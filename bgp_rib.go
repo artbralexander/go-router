@@ -874,9 +874,9 @@ func (b *BGP) pathRoute(p netip.Prefix, best *bgpPath) *Route {
 	if best == nil || best.src == nil {
 		return nil
 	}
-	dist := uint8(distEBGP)
+	dist := b.distance(false) // protocols area (bgp_qol.go)
 	if best.src.peer.ibgp {
-		dist = distIBGP
+		dist = b.distance(true)
 	}
 	r := &Route{Prefix: p, NextHop: best.Attrs.NextHop, Proto: "bgp", Distance: dist, Metric: best.Attrs.MED}
 	if len(best.extra) == 3 {

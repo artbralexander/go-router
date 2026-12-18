@@ -129,6 +129,8 @@ type BGPConfig struct {
 	DefaultLocalPref     uint32 `json:"default_local_preference,omitempty"`
 	// Aggregates are summary routes originated while a more specific exists.
 	Aggregates []AggregateConfig `json:"aggregates,omitempty"`
+
+	Distance *BGPDistance `json:"distance,omitempty"` // protocols area: distance bgp (bgp_qol.go)
 	// MDNSAll carries mDNS on every session, including VRF, dynamic and mesh
 	// sessions ("neighbor all activate" in address-family mdns).
 	MDNSAll bool `json:"mdns_all,omitempty"`

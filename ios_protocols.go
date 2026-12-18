@@ -15,6 +15,7 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"slices"
 	"strconv"
 	"strings"
@@ -196,6 +197,9 @@ func addProtocolGrammar(g map[string]*cliNode) {
 	igp(modeOSPF6, func(b *iosB) *IGPOptions { return &b.ospf6().IGPOptions },
 		func(b *iosB, p string) { b.ospf6().Redistribute = appendUnique(b.ospf6().Redistribute, p) })
 
+	g[modeBGP].children = append(g[modeBGP].children, bgpDistanceGrammar())
+	g[modeBGPAF].children = append(g[modeBGPAF].children, bgpDistanceGrammar())
+
 	g[modeOSPF].children = append(g[modeOSPF].children,
 		kw("max-metric", "Set maximum metric",
 			kw("router-lsa", "Maximum metric in self-originated router-LSAs",
@@ -271,4 +275,14 @@ func protoRouteMapLines(e RouteMapEntry) []string {
 		out = append(out, "set metric-type "+e.Set.MetricType)
 	}
 	return out
+}
+
+// ospfQoLLines adds the state of this area to "show ip ospf" / "show ipv6 ospf".
+func ospfQoLLines(w io.Writer, defOrig, maxMetric bool) {
+	if defOrig {
+		fmt.Fprintln(w, " Originating a default route (default-information originate)")
+	}
+	if maxMetric {
+		fmt.Fprintln(w, " Originating router-LSAs with maximum metric (max-metric router-lsa)")
+	}
 }

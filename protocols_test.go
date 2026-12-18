@@ -308,3 +308,76 @@ func TestOSPF6DefaultInformation(t *testing.T) {
 	l.router("r2", "2.2.2.2", cfg, labIf6{seg: "s", addr: "2001:db8:12::2/64", ll: "fe80::2", cost: 10})
 	ospf6WantRoute(t, r1, "::/0", 19)
 }
+
+func TestCLIBGPShowFilters(t *testing.T) {
+	_, c, out := newFakeRouter(t)
+	got := cliRun(t, c, out, "show ip bgp regexp _65010$")
+	if !strings.Contains(got, "192.168.2.1/32") || strings.Contains(got, "192.168.1.0/24") {
+		t.Errorf("regexp:\n%s", got)
+	}
+	got = cliRun(t, c, out, "show ip bgp regexp ^65002$")
+	if !strings.Contains(got, "192.168.1.0/24") || strings.Contains(got, "65009") || strings.Contains(got, "192.168.2.1/32") {
+		t.Errorf("regexp ^65002$:\n%s", got)
+	}
+	got = cliRun(t, c, out, "show ip bgp community 65002:1 no-export")
+	if !strings.Contains(got, "192.168.1.0/24") || strings.Contains(got, "172.16.0.0") {
+		t.Errorf("community:\n%s", got)
+	}
+	if got = cliRun(t, c, out, "show ip bgp community 65002:2"); strings.Contains(got, "192.168") {
+		t.Errorf("community 65002:2:\n%s", got)
+	}
+	if got = cliRun(t, c, out, "show ip bgp community 65002:0:1"); !strings.Contains(got, "192.168.1.0/24") {
+		t.Errorf("large community:\n%s", got)
+	}
+	if got = cliRun(t, c, out, "show ip bgp community bogus"); !strings.Contains(got, "% bad community") {
+		t.Errorf("bad community:\n%s", got)
+	}
+	got = cliRun(t, c, out, "show ip bgp 192.168.0.0/16 longer-prefixes")
+	if !strings.Contains(got, "192.168.1.0/24") || !strings.Contains(got, "192.168.2.1/32") || strings.Contains(got, "172.16.0.0") {
+		t.Errorf("longer-prefixes:\n%s", got)
+	}
+	if got = cliRun(t, c, out, "show bgp ipv6 unicast regexp 65002"); !strings.Contains(got, "2001:db8:1::/64") || strings.Contains(got, "192.168") {
+		t.Errorf("ipv6 regexp:\n%s", got)
+	}
+}
+
+func TestBGPDistance(t *testing.T) {
+	c, err := parseIOS("router-id 1.1.1.1\nrouter bgp 65000\n distance bgp 30 190 200\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := c.BGP.Distance; d == nil || *d != (BGPDistance{30, 190, 200}) {
+		t.Fatalf("%+v", c.BGP.Distance)
+	}
+	text := renderIOS(c)
+	if !strings.Contains(text, " distance bgp 30 190 200\n") {
+		t.Error(text)
+	}
+	if back, err := parseIOS(text); err != nil || !reflect.DeepEqual(back.BGP.Distance, c.BGP.Distance) {
+		t.Errorf("round trip %v %+v", err, back)
+	}
+	if _, err := parseConfig([]byte(`{"router_id":"1.1.1.1","bgp":{"asn":1,"distance":{"external":0,"internal":1,"local":1}}}`)); err == nil {
+		t.Error("distance 0 accepted")
+	}
+	if bgpRestartReason(&BGPConfig{ASN: 1}, &BGPConfig{ASN: 1, Distance: c.BGP.Distance}) != "" {
+		t.Error("a distance change restarts BGP")
+	}
+	// the RIB follows a change in place
+	b, se, si := policyBGP(t, &PolicyConfig{}, NeighborConfig{})
+	testConnected(b.mrib, "10.0.0.0/24")
+	testConnected(b.mrib, "10.0.1.0/24")
+	b.addPath(se, prefixNLRI(pfx("10.1.0.0/16")), &pathAttrs{NextHop: ip("10.0.0.2"), ASPath: []asSegment{{asSequence, []uint32{65002}}}}, nil)
+	b.addPath(si, prefixNLRI(pfx("10.2.0.0/16")), &pathAttrs{NextHop: ip("10.0.1.2"), HasLocalPref: true, LocalPref: 100}, nil)
+	if r := ribSelected(b.mrib, "10.1.0.0/16"); r == nil || r.Distance != distEBGP {
+		t.Fatalf("ebgp %+v", r)
+	}
+	old := *b.cfg
+	b.cfg.Distance = &BGPDistance{30, 190, 200}
+	b.distanceChanged(&old, b.cfg)
+	if r := ribSelected(b.mrib, "10.1.0.0/16"); r == nil || r.Distance != 30 {
+		t.Errorf("ebgp after change %+v", r)
+	}
+	if r := ribSelected(b.mrib, "10.2.0.0/16"); r == nil || r.Distance != 190 {
+		t.Errorf("ibgp after change %+v", r)
+	}
+}
