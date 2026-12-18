@@ -212,7 +212,8 @@ Interface counters are the raw kernel (or VPP) counters, never reset by `clear c
 See [operations.md](operations.md#troubleshooting) for the troubleshooting rows. The lab
 `lab/monitoring.sh` walks the agent with net-snmp's tools (v2c and v3 authPriv), receives
 traps with `snmptrapd`, collects NetFlow v9 and IPFIX with a small collector
-(`lab/monitoring/collector.go`) and scrapes `/metrics`.
+(`lab/monitoring/collector.go`) and scrapes `/metrics`. Its header has the two commands that
+build the collector and run the lab in a privileged router container (18 checks, about a minute).
 
 ## Design notes
 
