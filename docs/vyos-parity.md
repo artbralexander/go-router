@@ -64,7 +64,7 @@ Owner: branch `vp-dhcp`. Guide: [dhcp.md](dhcp.md).
 | Several subnets per interface, network pools | `subnet` per shared network | MISSING | COMPLETE | P1 | yes | yes | yes | yes | |
 | Reservations by MAC and client ID | `static-mapping ... mac` / `duid` | PARTIAL (MAC) | COMPLETE | P0 | yes | yes (`manual`) | yes | yes | |
 | Lease times incl. infinite | `lease` | PARTIAL | COMPLETE | P0 | yes | yes | yes | yes | |
-| Lease persistence | (built in) | PARTIAL (no fsync, 0644) | COMPLETE | P0 | yes | - | yes | yes | written atomically, mode 0600 |
+| Lease persistence | (built in) | PARTIAL (file mode 0644) | COMPLETE | P0 | yes | - | yes | yes | written atomically, mode 0600 |
 | Clear bindings, conflicts, statistics | `clear dhcp-server lease` | MISSING | COMPLETE | P1 | - | `show ip dhcp conflict`, `server statistics` | yes | yes | |
 | Pool exhaustion visible | `show dhcp server statistics` | MISSING | COMPLETE | P1 | - | `exhausted`, log | yes | yes | |
 | Options: routers, DNS, domain, search (119), classless routes (121), NTP, PXE, custom | `option ...`, `static-route`, `bootfile-*`, `tftp-server-name` | PARTIAL (3, 6, 15) | COMPLETE | P0 | yes | - | yes | yes | NTP, TFTP name etc. via `option N` |
