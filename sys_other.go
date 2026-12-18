@@ -208,3 +208,16 @@ func (mwanNoKernel) FlushConns(uint32, netip.Addr) (int, error)      { return 0,
 func mwanCounters() map[int]uint64                                   { return nil }
 func cleanVRRP() error                                               { return nil }
 func vrrpServe(context.Context, *vrrpRun) error                      { return errNotLinux }
+
+// monitoring: flow export (flow_linux.go)
+type flowKernel struct{}
+
+func startFlowKernel([]string) (*flowKernel, error)    { return nil, errNotLinux }
+func (*flowKernel) update([]string) error              { return errNotLinux }
+func (*flowKernel) stop()                              {}
+func flowAccounting() bool                             { return false }
+func runFlowEvents(context.Context, *flowEngine) error { return errNotLinux }
+func flowDumpKernel() ([]ctLabeled, error)             { return nil, errNotLinux }
+func flowSockControl(string, int, bool) func(network, address string, c syscall.RawConn) error {
+	return nil
+}

@@ -29,6 +29,8 @@ func renderMonitoring(w func(depth int, f string, a ...any), sep func(), c *Conf
 	if c.Metrics != nil {
 		w(0, "ip http metrics")
 	}
-	sep()
+	if c.SNMP != nil || c.Metrics != nil {
+		sep()
+	}
 	renderFlow(w, sep, c)
 }

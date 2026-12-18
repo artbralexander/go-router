@@ -174,6 +174,9 @@ func (s *ifStatsStore) observeLocked(name string, index int, admin, up, event bo
 		state = "up"
 	}
 	slog.Info("link state changed", "interface", name, "state", state, "flaps", h.flaps)
+	if f := snmpLinkHook.Load(); f != nil { // monitoring: linkUp/linkDown traps (snmp_agent.go)
+		(*f)(name, index, admin, up)
+	}
 	_ = event
 }
 

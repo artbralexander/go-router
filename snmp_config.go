@@ -29,9 +29,9 @@ type SNMPConfig struct {
 // SNMPCommunity is "snmp-server community NAME ro [ipv6 ACL6] [ACL]". Only read
 // access exists: the agent sets nothing.
 type SNMPCommunity struct {
-	Name string `json:"name"`
-	ACL  string `json:"acl,omitempty"`  // standard access list of permitted managers
-	ACL6 string `json:"acl6,omitempty"` // IPv6 access list
+	Community string `json:"community"`      // a secret: redacted in shows
+	ACL       string `json:"acl,omitempty"`  // standard access list of permitted managers
+	ACL6      string `json:"acl6,omitempty"` // IPv6 access list
 }
 
 // SNMPGroup is "snmp-server group NAME v3 noauth|auth|priv [access [ipv6 ACL6] [ACL]]":
@@ -154,13 +154,13 @@ func (c *Config) validateSNMP() error {
 	}
 	seen := map[string]bool{}
 	for _, m := range s.Communities {
-		if err := validSNMPWord("community", m.Name); err != nil {
+		if err := validSNMPWord("community", m.Community); err != nil {
 			return err
 		}
-		if seen[m.Name] {
+		if seen[m.Community] {
 			return fmt.Errorf("snmp-server: community configured twice")
 		}
-		seen[m.Name] = true
+		seen[m.Community] = true
 		if err := acl(m.ACL, false); err != nil {
 			return err
 		}

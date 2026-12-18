@@ -44,8 +44,8 @@ func snmpCommunityApply(b *iosB, t []string) error {
 	// snmp-server community NAME ro [ipv6 ACL6] [ACL]
 	acl, acl6 := snmpACLs(t[4:])
 	s := b.snmp()
-	c := SNMPCommunity{Name: t[2], ACL: acl, ACL6: acl6}
-	s.Communities = append(slices.DeleteFunc(s.Communities, func(x SNMPCommunity) bool { return x.Name == c.Name }), c)
+	c := SNMPCommunity{Community: t[2], ACL: acl, ACL6: acl6}
+	s.Communities = append(slices.DeleteFunc(s.Communities, func(x SNMPCommunity) bool { return x.Community == c.Community }), c)
 	return nil
 }
 
@@ -239,7 +239,7 @@ func renderSNMP(w func(depth int, f string, a ...any), c *Config) {
 		return out
 	}
 	for _, m := range s.Communities {
-		w(0, "snmp-server community %s ro%s", m.Name, acls(m.ACL, m.ACL6))
+		w(0, "snmp-server community %s ro%s", m.Community, acls(m.ACL, m.ACL6))
 	}
 	for _, g := range s.Groups {
 		line := fmt.Sprintf("snmp-server group %s v3 %s", g.Name, g.Level)
