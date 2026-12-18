@@ -284,7 +284,13 @@ Rules:
   entries, the control-plane accept rules (routing protocols, DHCP and so on; see below),
   the zone firewall, then the LAN/WAN zones and `input-policy`/`forward-policy`.
   A zone-pair to `self` therefore does not cut BGP, OSPF or the other protocols the
-  configuration itself runs.
+  configuration itself runs. Those allowances ([firewall_allow.go](../firewall_allow.go))
+  are: ICMP and ICMPv6 to the router from anywhere; BGP and BFD from configured
+  neighbors; OSPF, OSPFv3, PIM, IGMP and LDP on the interfaces that run them; the DHCP
+  and DHCPv6 server on pool interfaces; the DHCP clients on the WAN interface; WireGuard
+  and GRE endpoints; and, when configured, VXLAN and multi-hop BFD from any interface
+  that is not `ip nat outside`. A zone-pair to `self` cannot drop these (ping to the router
+  in particular); everything else (SSH, the web UI, DNS, SNMP) it can.
 
 `show zone security`, `show zone-pair security` and `show policy-map type inspect
 zone-pair` show the zones, the zone-pairs and the packets each class matched.
@@ -378,7 +384,7 @@ Result: ACCEPT
 
 - `in self` is a packet the router sends; leaving out `out` (or `out self` for a packet to
   the router) makes the router look the destination up in its routing table, in the VRF
-  given by `vrf NAME`.
+  given by `vrf NAME` (by default the input interface's VRF).
 - The source port defaults to 49152; a TCP packet is a SYN unless `state` says the
   connection exists or `flags` lists the flags.
 - The trace covers the reverse-path check, bogons, inbound access lists, connection state,

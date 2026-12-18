@@ -100,6 +100,9 @@ func (r *Router) fwAPI(mux *http.ServeMux, js func(http.ResponseWriter, any)) {
 		}
 		c := r.config()
 		m := r.mrib
+		if vrf == "" && k.In != "" {
+			vrf = c.vrfOf(k.In) // the input interface's VRF routes the packet
+		}
 		if vrf != "" && vrf != "default" {
 			v, err := r.vrfs.get(vrf)
 			if err != nil {
