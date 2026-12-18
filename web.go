@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"crypto/subtle"
 	"embed"
 	"encoding/json"
 	"io"
@@ -20,9 +19,10 @@ import (
 // validates it, keeps the previous file as <config>.bak and reloads the router;
 // if the new configuration fails to start, the previous one is restored.
 //
-// Security: HTTP basic auth on the web listener (required unless loopback),
-// state-changing requests must carry "X-Requested-With: bgprouter" (blocks
-// cross-site form posts), strict CSP, no framing.
+// Security: HTTP basic auth on the web listener, always, with a hashed password and
+// failed logins limited per address (web_auth.go); HTTPS with "ip http secure-server"
+// (web_tls.go); state-changing requests must carry "X-Requested-With: bgprouter"
+// (blocks cross-site form posts), strict CSP, no framing.
 // ============================================================================
 
 //go:embed webui
@@ -250,6 +250,10 @@ func redactConfig(b []byte) []byte {
 }
 
 func secureHandler(next http.Handler, auth *WebConfig) http.Handler {
+	var login *webAuth
+	if auth != nil {
+		login = newWebAuth(auth)
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		h := w.Header()
 		h.Set("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'")
@@ -257,14 +261,10 @@ func secureHandler(next http.Handler, auth *WebConfig) http.Handler {
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Referrer-Policy", "no-referrer")
 		h.Set("Cache-Control", "no-store")
-		if auth != nil && auth.Password != "" {
-			u, p, ok := req.BasicAuth()
-			if !ok || subtle.ConstantTimeCompare([]byte(u), []byte(auth.Username)) != 1 ||
-				subtle.ConstantTimeCompare([]byte(p), []byte(auth.Password)) != 1 {
-				h.Set("WWW-Authenticate", `Basic realm="bgprouter", charset="UTF-8"`)
-				http.Error(w, "authentication required", http.StatusUnauthorized)
-				return
-			}
+		// the web listener always asks for the password; the local API socket (auth nil)
+		// is guarded by its file permissions
+		if login != nil && !login.check(w, req) {
+			return
 		}
 		if req.Method != http.MethodGet && req.Method != http.MethodHead && req.Header.Get("X-Requested-With") != "bgprouter" {
 			http.Error(w, "missing X-Requested-With header", http.StatusForbidden)

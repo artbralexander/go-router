@@ -725,6 +725,13 @@ func buildIOSGrammar() map[string]*cliNode {
 				}),
 			),
 			kw("http", "HTTP server configuration",
+				kw("secure-server", "Serve the web UI over HTTPS").negatable().set(func(b *iosB, t []string) error {
+					if b.c.Web == nil {
+						b.c.Web = &WebConfig{}
+					}
+					b.c.Web.TLS = t[0] != "no"
+					return nil
+				}),
 				kw("server", "Enable the web UI",
 					param("WORD", "Listen address:port").set(func(b *iosB, t []string) error {
 						if b.c.Web == nil {
@@ -2406,6 +2413,9 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 	}
 	if c.Web != nil {
 		w(0, "ip http server %s", c.Web.Listen)
+		if c.Web.TLS {
+			w(0, "ip http secure-server")
+		}
 		if c.Web.Password != "" {
 			w(0, "username %s secret %s", c.Web.Username, c.Web.Password)
 		}

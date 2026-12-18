@@ -199,9 +199,13 @@ change "firewall rule added" "firewall" "rule input drop proto tcp dport 25"
 change "firewall removed" "no firewall"
 check "rules are gone" sh -c '! docker exec go-router nft list table inet bgprouter'
 
-change "web UI added" "ip http server 127.0.0.1:8090"
-check "web UI listens" docker exec go-router wget -qO /dev/null http://127.0.0.1:8090/
-change "web UI removed" "no ip http server"
+change "web UI added" "ip http server 127.0.0.1:8090" "username admin secret lab-web-1"
+check "web UI listens" docker exec go-router wget -qO /dev/null http://admin:lab-web-1@127.0.0.1:8090/
+check "web UI refuses a wrong password" sh -c '! docker exec go-router wget -qO /dev/null http://admin:wrong@127.0.0.1:8090/'
+change "web UI over HTTPS" "ip http secure-server"
+check "web UI serves HTTPS" docker exec go-router wget -qO /dev/null --no-check-certificate https://admin:lab-web-1@127.0.0.1:8090/
+change "web UI back to HTTP" "no ip http secure-server"
+change "web UI removed" "no ip http server" "no username admin"
 
 change "SSH server added" "username lab ssh secret labpassword1" "ip ssh server" "ip ssh port 2222"
 change "SSH server removed" "no ip ssh server" "no username lab ssh"
