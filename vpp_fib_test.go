@@ -36,6 +36,18 @@ type fakeVPP struct {
 	mirrors map[uint32]string         // tunnel sw_if_index -> mirror name
 	peers   map[uint32]vppWGPeerState // peer index -> peer
 	nextSw  uint32
+	// EVPN: bridge domains (bd -> "l2"/"l3"), members (bd -> sw -> "shg N"
+	// or "bvi"), BVIs (sw -> MAC), VXLAN tunnels (sw -> "SRC>DST vni N"),
+	// static MACs ("bd mac" -> sw), ports that learn nothing, IPv4 enabled
+	// without an address, and what L2FIB returns besides the statics
+	bds     map[uint32]string
+	members map[uint32]map[uint32]string
+	bvis    map[uint32]net.HardwareAddr
+	vxlans  map[uint32]string
+	l2fib   map[string]uint32
+	noLearn map[uint32]bool
+	ip4On   map[uint32]bool
+	learned []vppL2FIBEntry
 	reply   []byte           // what the last operation returned after its retval
 	ops     []string         // descriptions, in order
 	fail    map[string]error // Desc prefix -> error
@@ -47,7 +59,9 @@ func newFakeVPP(pairs ...vppLCPPair) *fakeVPP {
 	f := &fakeVPP{ids: map[string]uint16{}, routes: map[vppKey]*vppRoute{}, mpls: map[string]*vppMPLSRoute{},
 		addrs: map[uint32][]netip.Prefix{}, tables: map[uint32]uint32{}, mtu: map[uint32]uint32{}, up: map[uint32]bool{},
 		mplsOn: map[uint32]bool{}, mfib: map[string]bool{}, ip6In: map[uint32]uint32{}, neigh: map[string]bool{}, xc: map[uint32]uint32{}, raOff: map[uint32]bool{}, pairs: pairs, fail: map[string]error{},
-		tunnels: map[uint32]string{}, mirrors: map[uint32]string{}, peers: map[uint32]vppWGPeerState{}, nextSw: 100}
+		tunnels: map[uint32]string{}, mirrors: map[uint32]string{}, peers: map[uint32]vppWGPeerState{}, nextSw: 100,
+		bds: map[uint32]string{}, members: map[uint32]map[uint32]string{}, bvis: map[uint32]net.HardwareAddr{},
+		vxlans: map[uint32]string{}, l2fib: map[string]uint32{}, noLearn: map[uint32]bool{}, ip4On: map[uint32]bool{}}
 	for i, m := range append(append([]string{vppMsgSockclntCreate}, vppMessages...), vppOptionalMessages...) {
 		f.ids[m] = uint16(100 + i)
 	}
@@ -265,18 +279,147 @@ func (f *fakeVPP) apply(msg string, b []byte) error {
 		add := d.u8() == 1
 		sw := d.u32()
 		name := d.str(16)
-		if d.u8() != vppHostTun {
+		typ := d.u8()
+		switch {
+		case f.bvis[sw] != nil && typ != vppHostTap:
+			return fmt.Errorf("bvi mirror not a TAP")
+		case f.bvis[sw] == nil && typ != vppHostTun:
 			return fmt.Errorf("tunnel mirror not a TUN")
 		}
 		if !add {
 			delete(f.mirrors, sw)
 			return d.err
 		}
-		if f.tunnels[sw] == "" {
+		if f.tunnels[sw] == "" && f.bvis[sw] == nil {
 			return vppErrno(-68)
 		}
 		f.mirrors[sw] = name
 		f.reply = binary.BigEndian.AppendUint32(nil, sw+1000) // the VPP side of the TUN
+	case vppMsgBDAddDel:
+		bd := d.u32()
+		flood, uu, fwd, learn := d.u8(), d.u8(), d.u8(), d.u8()
+		d.take(2)
+		age := d.u8()
+		d.str(64)
+		add := d.u8() == 1
+		if !add {
+			if f.bds[bd] == "" {
+				return vppErrno(-60)
+			}
+			if len(f.members[bd]) > 0 {
+				return vppErrno(-121) // in use
+			}
+			delete(f.bds, bd)
+			for k := range f.l2fib {
+				if strings.HasPrefix(k, fmt.Sprintf("%d ", bd)) {
+					delete(f.l2fib, k)
+				}
+			}
+			return d.err
+		}
+		switch {
+		case flood == 1 && uu == 1 && fwd == 1 && learn == 1 && age == vppMACAge:
+			f.bds[bd] = "l2"
+		case flood == 0 && uu == 0 && fwd == 1 && learn == 0 && age == 0:
+			f.bds[bd] = "l3"
+		default:
+			return fmt.Errorf("bridge domain %d flags %d %d %d %d age %d", bd, flood, uu, fwd, learn, age)
+		}
+		f.members[bd] = map[uint32]string{}
+	case vppMsgBVICreate:
+		mac := net.HardwareAddr(slices.Clone(d.take(6)))
+		d.u32()
+		f.nextSw++
+		f.bvis[f.nextSw] = mac
+		f.reply = binary.BigEndian.AppendUint32(nil, f.nextSw)
+	case vppMsgBVIDelete:
+		sw := d.u32()
+		if f.bvis[sw] == nil {
+			return vppErrno(-60)
+		}
+		delete(f.bvis, sw)
+		f.dropMember(sw)
+		for k := range f.neigh {
+			if strings.HasPrefix(k, fmt.Sprintf("%d ", sw)) {
+				delete(f.neigh, k)
+			}
+		}
+	case vppMsgVXLANAddDel:
+		add := d.u8() == 1
+		d.u32()
+		src, dst := d.addr(), d.addr()
+		sp, dp := d.u16(), d.u16()
+		d.u32()
+		vrf := d.u32()
+		next := d.u32()
+		vni := d.u32()
+		l3 := d.u8()
+		if sp != 4789 || dp != 4789 || vrf != 0 || next != 0xffffffff || l3 != 0 {
+			return fmt.Errorf("vxlan ports %d %d vrf %d next %d l3 %d", sp, dp, vrf, next, l3)
+		}
+		key := fmt.Sprintf("%s>%s vni %d", src, dst, vni)
+		for sw, t := range f.vxlans {
+			if t == key {
+				if add {
+					return vppErrno(-6) // exists
+				}
+				delete(f.vxlans, sw)
+				f.dropMember(sw)
+				return d.err
+			}
+		}
+		if !add {
+			return vppErrno(-60)
+		}
+		f.nextSw++
+		f.vxlans[f.nextSw] = key
+		f.reply = binary.BigEndian.AppendUint32(nil, f.nextSw)
+	case vppMsgL2Bridge:
+		sw, bd, typ := d.u32(), d.u32(), d.u32()
+		shg := d.u8()
+		on := d.u8() == 1
+		if !on {
+			delete(f.members[bd], sw)
+			return d.err
+		}
+		if f.bds[bd] == "" {
+			return vppErrno(-69) // no such bridge domain
+		}
+		m := fmt.Sprintf("shg %d", shg)
+		if typ == vppL2PortBVI {
+			if f.bvis[sw] == nil {
+				return fmt.Errorf("bvi port %d is not a BVI", sw)
+			}
+			m = "bvi"
+		}
+		f.members[bd][sw] = m
+	case vppMsgL2FeatFlags:
+		sw := d.u32()
+		set := d.u8() == 1
+		flags := d.u32()
+		if f.bdOf(sw) == 0 {
+			return vppErrno(-2) // not a bridge port
+		}
+		if flags == vppL2FeatLearn {
+			f.noLearn[sw] = !set
+		}
+	case vppMsgL2FIBAddDel:
+		var mac [6]byte
+		copy(mac[:], d.take(6))
+		bd, sw := d.u32(), d.u32()
+		add, static := d.u8() == 1, d.u8() == 1
+		key := fmt.Sprintf("%d %s", bd, net.HardwareAddr(mac[:]))
+		if !add {
+			delete(f.l2fib, key)
+			return d.err
+		}
+		if !static || f.members[bd][sw] == "" {
+			return fmt.Errorf("l2fib %s: static %v, sw %d not a member", key, static, sw)
+		}
+		f.l2fib[key] = sw
+	case vppMsgIP4Enable:
+		sw := d.u32()
+		f.ip4On[sw] = d.u8() == 1
 	case vppMsgIPMrouteAddDel:
 		add, multi := d.u8() == 1, d.u8() == 1
 		table := d.u32()
@@ -347,6 +490,49 @@ func (f *fakeVPP) WGPeers() ([]vppWGPeerState, error) {
 	return slices.Collect(maps.Values(f.peers)), nil
 }
 func (f *fakeVPP) Close() error { f.closed = true; return nil }
+
+func (f *fakeVPP) L2FIB(bd uint32) ([]vppL2FIBEntry, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []vppL2FIBEntry
+	for _, e := range f.learned {
+		if e.BD == bd {
+			out = append(out, e)
+		}
+	}
+	for k, sw := range f.l2fib {
+		var b uint32
+		var m string
+		fmt.Sscanf(k, "%d %s", &b, &m)
+		if b == bd {
+			hw, _ := net.ParseMAC(m)
+			out = append(out, vppL2FIBEntry{BD: bd, MAC: [6]byte(hw), SwIf: sw, Static: true})
+		}
+	}
+	return out, nil
+}
+
+// bdOf: the bridge domain an interface is a member of, 0 if none.
+func (f *fakeVPP) bdOf(sw uint32) uint32 {
+	for bd, m := range f.members {
+		if m[sw] != "" {
+			return bd
+		}
+	}
+	return 0
+}
+
+// dropMember: a deleted interface leaves its domain, and its MACs go.
+func (f *fakeVPP) dropMember(sw uint32) {
+	for _, m := range f.members {
+		delete(m, sw)
+	}
+	for k, s := range f.l2fib {
+		if s == sw {
+			delete(f.l2fib, k)
+		}
+	}
+}
 
 func (f *fakeVPP) take() []string {
 	f.mu.Lock()

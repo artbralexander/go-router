@@ -47,6 +47,7 @@ type vppPathWant struct {
 	Kernel  bool
 	NextHop netip.Addr
 	Labels  []uint32
+	VNI     uint32 // EVPN type-5: via the L3VNI's BVI to the VTEP NextHop
 }
 
 type vppRouteWant struct {
@@ -59,12 +60,15 @@ type vppRouteWant struct {
 
 // vppIfWant is what a port has in VPP. Kernel, when set, says why the kernel
 // handles the port's traffic (vppPortModes): it is then cross-connected to its
-// mirror and has nothing else in VPP.
+// mirror and has nothing else in VPP. Bridge, when set, makes it an access
+// port of that EVPN VNI's bridge domain (vpp_evpn.go), with nothing else in
+// VPP either.
 type vppIfWant struct {
 	Table  uint32
 	Addrs  []netip.Prefix
 	MTU    int
 	Kernel string
+	Bridge uint32
 }
 
 // The next hops of the routes VPP hands to the kernel: never on the wire, they
@@ -95,6 +99,7 @@ type VPPFIBStatus struct {
 	Modes         map[string]string `json:"modes,omitempty"`   // port -> why the kernel handles it
 	Doors         map[uint32]string `json:"doors,omitempty"`   // table -> port whose mirror takes the kernel's routes
 	Tunnels       map[string]string `json:"tunnels,omitempty"` // tunnel -> its VPP interface, or why not yet
+	EVPN          []VPPEVPNStatus   `json:"evpn,omitempty"`    // VNIs' bridge domains
 }
 
 type vppDP struct {
@@ -127,8 +132,15 @@ type vppDP struct {
 	tunSt    map[string]*vppTunState
 	tunErr   map[string]string
 	mirrorUp func(name string, mtu int) // brings a new tunnel mirror up in Linux
-	gen      uint64                     // bumped by every change
-	done     uint64                     // the generation VPP has
+	// EVPN (vpp_evpn.go): on, the wanted bridge domains per VNI (kept across
+	// VPP restarts), what VPP has, why one failed, and the BVIs' mirrors
+	evpn     bool
+	bds      map[uint32]*vppBDWant
+	bdSt     map[uint32]*vppBDState
+	bdErr    map[uint32]string
+	bviPorts map[string]bool
+	gen      uint64 // bumped by every change
+	done     uint64 // the generation VPP has
 	kick     chan struct{}
 	stop     chan struct{}
 	wg       sync.WaitGroup
@@ -145,6 +157,7 @@ type vppDP struct {
 func newVPPDP() *vppDP {
 	d := &vppDP{ifName: kernelIfName, macOf: kernelMAC, prep: func(string) {}, mirrorUp: func(string, int) {},
 		tuns: map[string]*vppTunnel{}, tunSt: map[string]*vppTunState{}, tunErr: map[string]string{},
+		bds: map[uint32]*vppBDWant{}, bdSt: map[uint32]*vppBDState{}, bdErr: map[uint32]string{}, bviPorts: map[string]bool{},
 		doors: map[uint32]string{}, ports: map[string]bool{}, routes: map[vppKey]*vppRouteWant{},
 		have: map[vppKey]*vppRouteWant{}, failed: map[vppKey]string{}, ifs: map[string]vppIfWant{},
 		ifsHave: map[string]vppIfWant{}, tables: map[uint32]bool{}, dirty: map[vppKey]bool{}, names: map[int]string{}}
@@ -187,6 +200,18 @@ func (d *vppDP) name(ifindex int) string {
 // want turns a kernel route into its VPP form, or nil when it has no path.
 // VXLAN and WireGuard routes go to the kernel whole. Caller holds mu.
 func (d *vppDP) want(r *Route) *vppRouteWant {
+	if r.Encap == "vxlan" && d.bdWanted(r.VNI) != nil && d.bdWanted(r.VNI).cfg.L3 {
+		// EVPN type-5 in VPP: via the BVI to each VTEP (vpp_evpn.go)
+		w := &vppRouteWant{}
+		for _, p := range r.paths() {
+			if p.Addr.IsValid() {
+				w.Paths = append(w.Paths, vppPathWant{VNI: r.VNI, NextHop: p.Addr.Unmap()})
+			}
+		}
+		if len(w.Paths) > 0 {
+			return w
+		}
+	}
 	if r.Encap == "vxlan" || r.Encap == "wireguard" {
 		return &vppRouteWant{Paths: []vppPathWant{{Kernel: true}}}
 	}
@@ -218,7 +243,7 @@ func (a *vppRouteWant) same(b *vppRouteWant) bool {
 		return a == b
 	}
 	return a.Connected == b.Connected && slices.EqualFunc(a.Paths, b.Paths, func(x, y vppPathWant) bool {
-		return x.Port == y.Port && x.Kernel == y.Kernel && x.NextHop == y.NextHop && slices.Equal(x.Labels, y.Labels)
+		return x.Port == y.Port && x.Kernel == y.Kernel && x.NextHop == y.NextHop && slices.Equal(x.Labels, y.Labels) && x.VNI == y.VNI
 	})
 }
 
@@ -230,7 +255,7 @@ func (d *vppDP) current(k vppKey, w *vppRouteWant) bool {
 
 // vppPort: a port VPP forwards for (not in kernel mode). Caller holds mu.
 func (d *vppDP) vppPort(name string) bool {
-	return d.ports[name] && d.ifs[name].Kernel == ""
+	return d.ports[name] && d.ifs[name].Kernel == "" && d.ifs[name].Bridge == 0
 }
 
 // replace records an installed route; VPP gets it asynchronously.
@@ -353,7 +378,7 @@ func (d *vppDP) setIfaces(ifs map[string]vppIfWant) {
 }
 
 func ifEqual(a, b vppIfWant) bool {
-	return a.Table == b.Table && a.MTU == b.MTU && a.Kernel == b.Kernel && slices.Equal(a.Addrs, b.Addrs)
+	return a.Table == b.Table && a.MTU == b.MTU && a.Kernel == b.Kernel && a.Bridge == b.Bridge && slices.Equal(a.Addrs, b.Addrs)
 }
 
 // ---------------------------------------------------------------- connection
@@ -408,6 +433,12 @@ func (d *vppDP) disconnect() {
 	// what VPP had is unknown until the next reconcile; its tunnels go with it
 	d.have, d.ifsHave, d.doors, d.global = map[vppKey]*vppRouteWant{}, map[string]vppIfWant{}, map[uint32]string{}, false
 	d.tunSt, d.tunErr = map[string]*vppTunState{}, map[string]string{}
+	// bridge domains are created again from d.bds; the BVIs' mirrors went with VPP
+	d.bdSt, d.bdErr = map[uint32]*vppBDState{}, map[uint32]string{}
+	for m := range d.bviPorts {
+		delete(d.ports, m)
+	}
+	d.bviPorts = map[string]bool{}
 	for k := range d.routes {
 		d.dirty[k] = true
 	}
@@ -438,6 +469,8 @@ func (d *vppDP) flush() bool {
 	var ops []vppOp
 	var after []func(err error)
 	ops, after, tunMore := d.tunnelOps(ops, after)
+	ops, after, bdMore := d.evpnOps(ops, after)
+	tunMore = tunMore || bdMore
 	if d.ifDirty {
 		d.ifDirty = false
 		ops, after = d.ifOps(ops, after)
@@ -577,6 +610,17 @@ func (d *vppDP) build(k vppKey, w *vppRouteWant) (*vppRoute, string) {
 	}
 	for _, p := range w.Paths {
 		vp := vppPath{SwIfIndex: vppNoIf, TableID: k.Table, Type: vppPathNormal, NextHop: p.NextHop, Labels: p.Labels}
+		if p.VNI != 0 {
+			bvi, ok := d.bdBVI(p.VNI)
+			if !ok {
+				return nil, fmt.Sprintf("L3VNI %d is not in VPP yet", p.VNI)
+			}
+			vp.SwIfIndex = bvi
+			if k.Prefix.Addr().Is6() {
+				// the VTEP's IPv4-mapped form, as the kernel does
+				vp.NextHop = netip.AddrFrom16(p.NextHop.As16())
+			}
+		}
 		if p.Port != "" {
 			sw, ok := d.swIf[p.Port]
 			if !ok {
@@ -713,6 +757,11 @@ func (d *vppDP) ifOps(ops []vppOp, after []func(error)) ([]vppOp, []func(error))
 	if !d.global {
 		ops, after = d.globalOps(ops, after, note)
 	}
+	bridge := func(name string, sw, bd uint32, on bool, f func(error)) {
+		add(fmt.Sprintf("bridge %s %d %v", name, bd, on), vppMsgL2Bridge, vppMsgL2BridgeReply, func(id uint16, c, ctx uint32) []byte {
+			return vppL2BridgeMsg(id, c, ctx, sw, bd, vppL2PortNormal, 0, on)
+		}, f)
+	}
 	relayout := false
 	for _, name := range slices.Sorted(maps.Keys(d.ports)) {
 		sw, ok := d.swIf[name]
@@ -722,6 +771,50 @@ func (d *vppDP) ifOps(ops []vppOp, after []func(error)) ([]vppOp, []func(error))
 		tap := d.tapIf[name]
 		w := d.ifs[name]
 		h, known := d.ifsHave[name]
+		if w.Bridge != 0 && !d.bdCreated(w.Bridge) {
+			// an EVPN access port whose domain is not (yet) in VPP: out of
+			// any domain, it waits for it
+			if known && h.Bridge != 0 {
+				bridge(name, sw, h.Bridge, false, ignore)
+			}
+			delete(d.ifsHave, name)
+			if d.bdWanted(w.Bridge) != nil && d.bdErr[w.Bridge] == "" {
+				d.ifDirty = true // being created: another round
+			}
+			continue
+		}
+		if known && h.Bridge != 0 && h.Bridge != w.Bridge {
+			bridge(name, sw, h.Bridge, false, ignore)
+			if w.Bridge == 0 {
+				known, h = false, vppIfWant{} // set up from scratch below
+			} else {
+				h.Bridge = 0
+			}
+		}
+		if w.Bridge != 0 {
+			if !known || h.Bridge == 0 {
+				if known && h.Kernel != "" {
+					xconnect(name, sw, tap, false, ignore)
+				} else if known {
+					ops, after = vppPuntOps(ops, after, sw, name, h.Table, false, ignore)
+				}
+				add("addresses clear "+name, vppMsgAddDelAddress, vppMsgAddDelAddressReply, func(id uint16, c, ctx uint32) []byte {
+					return vppAddressMsg(id, c, ctx, sw, false, true, netip.MustParsePrefix("0.0.0.0/0"))
+				}, ignore)
+				add("ip6 disable "+name, vppMsgIP6Enable, vppMsgIP6EnableReply, func(id uint16, c, ctx uint32) []byte { return vppIfEnableMsg(id, c, ctx, sw, false) }, ignore)
+				add("up "+name, vppMsgSetFlags, vppMsgSetFlagsReply, func(id uint16, c, ctx uint32) []byte { return vppIfFlagsMsg(id, c, ctx, sw, true) }, note("up "+name))
+				bridge(name, sw, w.Bridge, true, note(fmt.Sprintf("bridge %s vni %d", name, w.Bridge)))
+				relayout = true
+			}
+			if w.MTU > 0 && (!known || h.MTU != w.MTU) {
+				mtu := uint32(w.MTU)
+				add(fmt.Sprintf("mtu %s %d", name, mtu), vppMsgSetMTU, vppMsgSetMTUReply, func(id uint16, c, ctx uint32) []byte {
+					return vppSetMTUMsg(id, c, ctx, sw, mtu)
+				}, note(fmt.Sprintf("mtu %s", name)))
+			}
+			d.ifsHave[name] = vppIfWant{Bridge: w.Bridge, MTU: w.MTU}
+			continue
+		}
 		if w.Kernel != "" {
 			if !known || h.Kernel == "" {
 				if known {
@@ -801,7 +894,7 @@ func (d *vppDP) ifOps(ops []vppOp, after []func(error)) ([]vppOp, []func(error))
 		w := d.ifs[name]
 		_, hasPhy := d.swIf[name]
 		_, hasTap := d.tapIf[name]
-		if w.Kernel != "" || !hasPhy || !hasTap {
+		if w.Kernel != "" || w.Bridge != 0 || d.bviPorts[name] || !hasPhy || !hasTap {
 			continue
 		}
 		if _, taken := doors[w.Table]; !taken && len(d.macOf(name)) == 6 {
@@ -987,7 +1080,7 @@ func (d *vppDP) Status() VPPFIBStatus {
 	st := VPPFIBStatus{Connected: d.api != nil, RIBRoutes: len(d.routes), InVPP: len(d.have), Pending: len(d.dirty),
 		Failed: len(d.failed), Writes: d.writes, WriteErrors: d.writeErrs, LastError: d.lastErr,
 		ReconcileMs: d.rec.took.Milliseconds(), Added: d.rec.added, Removed: d.rec.removed, Unchanged: d.rec.unchgd,
-		Ports: maps.Clone(d.swIf), Modes: map[string]string{}, Doors: maps.Clone(d.doors), Tunnels: d.tunnelStatus()}
+		Ports: maps.Clone(d.swIf), Modes: map[string]string{}, Doors: maps.Clone(d.doors), Tunnels: d.tunnelStatus(), EVPN: d.evpnStatus()}
 	for n, w := range d.ifs {
 		if w.Kernel != "" {
 			st.Modes[n] = w.Kernel

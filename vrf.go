@@ -34,7 +34,9 @@ type vrfDataplane interface {
 	EnsureVRF(name string, table uint32) (int, error)
 	DeleteVRF(name string) error
 	Enslave(ifname string, vrfIdx int) error
-	EnsureL3VNI(vrfIdx int, vni uint32, vtep netip.Addr, rmac net.HardwareAddr) (brIdx, vxIdx int, err error)
+	// table is the VRF's routing table (VPP's BVI goes there; the kernel
+	// finds it through the VRF device)
+	EnsureL3VNI(vrfIdx int, table, vni uint32, vtep netip.Addr, rmac net.HardwareAddr) (brIdx, vxIdx int, err error)
 	DeleteL3VNI(vni uint32) error
 	AddRMAC(brIdx, vxIdx int, vtep netip.Addr, rmac net.HardwareAddr) error
 	DelRMAC(brIdx, vxIdx int, vtep netip.Addr, rmac net.HardwareAddr) error

@@ -34,6 +34,8 @@ type vppClient interface {
 	DumpMPLS() ([]*vppMPLSRoute, error)
 	LCPPairs() ([]vppLCPPair, error)
 	WGPeers() ([]vppWGPeerState, error)
+	// L2FIB lists a bridge domain's MACs (EVPN: those VPP learned).
+	L2FIB(bd uint32) ([]vppL2FIBEntry, error)
 	Close() error
 }
 
@@ -261,6 +263,24 @@ func (a *vppAPI) WGPeers() ([]vppWGPeerState, error) {
 		p, err := vppParseWGPeer(rest)
 		if err == nil {
 			out = append(out, p)
+		}
+		return err
+	})
+	return out, err
+}
+
+func (a *vppAPI) L2FIB(bd uint32) ([]vppL2FIBEntry, error) {
+	if a.ids[vppMsgL2FIBDump] == 0 {
+		return nil, fmt.Errorf("VPP lacks message %s", vppMsgL2FIBDump)
+	}
+	var out []vppL2FIBEntry
+	a.mu.Lock()
+	msg := vppL2FIBDumpMsg(a.ids[vppMsgL2FIBDump], a.client, a.next(), bd)
+	a.mu.Unlock()
+	err := a.dump(msg, vppMsgL2FIBDetails, func(rest []byte) error {
+		e, err := vppParseL2FIBDetails(rest)
+		if err == nil {
+			out = append(out, e)
 		}
 		return err
 	})

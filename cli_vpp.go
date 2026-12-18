@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 )
 
 // show dataplane [vpp WORD]: the VPP dataplane (vpp.go).
@@ -55,25 +56,63 @@ func (c *cliCtx) showDataplane() error {
 			note = "kernel driver " + p.Kernel
 		}
 		fwd := "VPP"
-		if p.Mode != "" {
+		switch {
+		case p.Mode != "":
 			fwd = "kernel (" + p.Mode + ")"
-		} else if p.Door {
+		case p.Bridge != 0:
+			fwd = fmt.Sprintf("VPP, VNI %d bridge domain", p.Bridge)
+		case p.Door:
 			fwd = "VPP, door"
 		}
 		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", p.Name, p.Driver, p.Device, p.VPPName, mirror, table, fwd, note)
 	}
-	if err := w.Flush(); err != nil || len(st.Tunnels) == 0 {
+	if err := w.Flush(); err != nil {
 		return err
 	}
-	fmt.Fprintln(c.out)
-	w = c.tab()
-	fmt.Fprintln(w, "Tunnel\tKind\tForwarding\tVPP interface")
-	for _, t := range st.Tunnels {
-		fwd, sw := "VPP", t.VPP
-		if t.Kernel != "" {
-			fwd, sw = "kernel ("+t.Kernel+")", "-"
+	if len(st.Tunnels) > 0 {
+		fmt.Fprintln(c.out)
+		w = c.tab()
+		fmt.Fprintln(w, "Tunnel\tKind\tForwarding\tVPP interface")
+		for _, t := range st.Tunnels {
+			fwd, sw := "VPP", t.VPP
+			if t.Kernel != "" {
+				fwd, sw = "kernel ("+t.Kernel+")", "-"
+			}
+			fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", t.Name, t.Kind, fwd, sw)
 		}
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", t.Name, t.Kind, fwd, sw)
+		if err := w.Flush(); err != nil {
+			return err
+		}
+	}
+	return c.showDataplaneEVPN(st)
+}
+
+// showDataplaneEVPN: whether VPP forwards EVPN, and each VNI's bridge domain.
+func (c *cliCtx) showDataplaneEVPN(st VPPStatus) error {
+	switch {
+	case st.EVPNKernel != "":
+		fmt.Fprintf(c.out, "\nEVPN: kernel (%s)\n", st.EVPNKernel)
+		return nil
+	case !st.EVPNInVPP:
+		return nil
+	}
+	fmt.Fprintln(c.out, "\nEVPN: VPP")
+	w := c.tab()
+	fmt.Fprintln(w, "VNI\tKind\tTable\tBVI\tState\tRemote VTEPs\tFlood\tMACs")
+	for _, e := range st.EVPN {
+		kind, table, bvi := "L2", "-", "-"
+		if e.L3 {
+			kind, table = "L3", "main"
+			if e.Table != 0 {
+				table = fmt.Sprint(e.Table)
+			}
+		} else if e.Mirror != "" {
+			bvi = e.Mirror
+		}
+		if e.BVI != 0 {
+			bvi = strings.TrimPrefix(bvi+" ", "- ") + fmt.Sprintf("sw_if_index %d", e.BVI)
+		}
+		fmt.Fprintf(w, "%d\t%s\t%s\t%s\t%s\t%d\t%d\t%d\n", e.VNI, kind, table, bvi, e.State, len(e.Tunnels), e.Floods, e.MACs)
 	}
 	return w.Flush()
 }

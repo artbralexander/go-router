@@ -22,6 +22,10 @@ func (r *Router) vrfDP() (vrfDataplane, error) {
 			return nil, err
 		}
 		r.vrfdp = dp
+		if r.vppdp != nil {
+			// L3VNIs reach VPP too, which uses them while EVPN runs there
+			r.vrfdp = &vppVRFDataplane{vrfDataplane: dp, d: r.vppdp, vnis: map[int]uint32{}}
+		}
 	}
 	return r.vrfdp, nil
 }
@@ -180,7 +184,7 @@ func (r *Router) startVRF(uname, name string, c *Config) (err error) {
 		if c.EVPN != nil {
 			vtep, _ = netip.ParseAddr(c.EVPN.VTEP)
 		}
-		if v.brIdx, v.vxIdx, err = m.dp.EnsureL3VNI(idx, vc.VNI, vtep, v.rmac); err != nil {
+		if v.brIdx, v.vxIdx, err = m.dp.EnsureL3VNI(idx, p.table, vc.VNI, vtep, v.rmac); err != nil {
 			return fmt.Errorf("vrf %s l3vni %d: %w", name, vc.VNI, err)
 		}
 		vni := vc.VNI

@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -152,7 +153,7 @@ func fakeVPPServer(t *testing.T, missing string) string {
 	t.Cleanup(func() { ln.Close() })
 	ids := map[string]uint16{}
 	names := map[uint16]string{}
-	for i, m := range vppMessages {
+	for i, m := range append(slices.Clone(vppMessages), vppOptionalMessages...) {
 		if m != missing {
 			ids[m], names[uint16(200+i)] = uint16(200+i), m
 		}
@@ -207,6 +208,13 @@ func fakeVPPServer(t *testing.T, missing string) string {
 				reply(vppMsgIPRouteDetails, ctx, r[12:]...)
 			case vppMsgControlPing:
 				reply(vppMsgControlPingReply, ctx, 0, 0, 0, 0, 0, 0, 0, 5, 0, 0, 0, 1)
+			case vppMsgVXLANAddDel:
+				reply(vppMsgVXLANAddDelRply, ctx, 0, 0, 0, 0, 0, 0, 0, 42) // retval, sw_if_index 42
+			case vppMsgL2FIBDump:
+				// bd_id, MAC, sw_if_index, static, filter, bvi: one learned, one BVI
+				bd := m[10:14]
+				reply(vppMsgL2FIBDetails, ctx, append(slices.Clone(bd), 2, 0, 0, 0, 0, 7, 0, 0, 0, 3, 0, 0, 0)...)
+				reply(vppMsgL2FIBDetails, ctx, append(slices.Clone(bd), 2, 0, 0, 0, 0, 8, 0, 0, 0, 9, 1, 0, 1)...)
 			}
 		}
 	}()
@@ -243,5 +251,81 @@ func TestVPPAPIClient(t *testing.T) {
 	// a VPP without a message the router needs is refused, by name
 	if _, err := dialVPPAPI(fakeVPPServer(t, vppMsgLCPPairGet)); err == nil || !strings.Contains(err.Error(), "lcp_itf_pair_get") {
 		t.Errorf("missing message: %v", err)
+	}
+}
+
+// The EVPN messages, laid out as VPP 26.10's l2.api.json, ip.api.json and
+// vxlan.api.json describe them.
+func TestVPPAPIEVPNMessages(t *testing.T) {
+	const hdr = 10 // message ID, client index, context
+	// bridge_domain_add_del_v2: bd_id 4, flood uu_flood forward learn arp_term
+	// arp_ufwd 6, mac_age 1, bd_tag 64, is_add 1
+	l2 := vppBDMsg(1, 2, 3, true, 10100, true)
+	if len(l2) != hdr+4+6+1+64+1 || binary.BigEndian.Uint32(l2[hdr:]) != 10100 ||
+		!bytes.Equal(l2[hdr+4:hdr+10], []byte{1, 1, 1, 1, 0, 0}) || l2[hdr+10] != vppMACAge || l2[len(l2)-1] != 1 ||
+		!strings.HasPrefix(string(l2[hdr+11:]), "bgprouter-vni-10100\x00") {
+		t.Errorf("l2 bridge domain % x", l2)
+	}
+	l3 := vppBDMsg(1, 2, 3, false, 5000, false)
+	if !bytes.Equal(l3[hdr+4:hdr+11], []byte{0, 0, 1, 0, 0, 0, 0}) || l3[len(l3)-1] != 0 {
+		t.Errorf("l3 bridge domain % x", l3)
+	}
+	// sw_interface_set_l2_bridge: rx_sw_if_index, bd_id, port_type 4, shg 1, enable 1
+	if b := vppL2BridgeMsg(1, 2, 3, 7, 5000, vppL2PortBVI, 1, true); len(b) != hdr+4+4+4+1+1 ||
+		binary.BigEndian.Uint32(b[hdr+8:]) != vppL2PortBVI || b[hdr+12] != 1 || b[hdr+13] != 1 {
+		t.Errorf("l2 bridge % x", b)
+	}
+	// l2fib_add_del: mac 6, bd_id, sw_if_index, is_add, static, filter, bvi
+	mac := [6]byte{2, 0, 0, 0, 0, 9}
+	if f := vppL2FIBMsg(1, 2, 3, true, mac, 10100, 7); len(f) != hdr+6+4+4+4 || !bytes.Equal(f[hdr:hdr+6], mac[:]) ||
+		!bytes.Equal(f[hdr+14:], []byte{1, 1, 0, 0}) {
+		t.Errorf("l2fib % x", f)
+	}
+	// l2_interface_feat_flags_set: sw_if_index, is_set, flags u32
+	if f := vppL2FeatMsg(1, 2, 3, 7, false, vppL2FeatLearn); len(f) != hdr+4+1+4 || f[hdr+4] != 0 || binary.BigEndian.Uint32(f[hdr+5:]) != 1 {
+		t.Errorf("feature flags % x", f)
+	}
+	// bvi_create: mac 6, user_instance
+	if b := vppBVICreateMsg(1, 2, 3, mac); len(b) != hdr+6+4 || binary.BigEndian.Uint32(b[hdr+6:]) != 0xffffffff {
+		t.Errorf("bvi % x", b)
+	}
+	// vxlan_add_del_tunnel_v3: is_add, instance, src 17, dst 17, src_port,
+	// dst_port, mcast_sw_if_index, encap_vrf_id, decap_next_index, vni, is_l3
+	v := vppVXLANMsg(1, 2, 3, true, netip.MustParseAddr("10.0.0.1"), netip.MustParseAddr("10.0.0.2"), 10100)
+	if len(v) != hdr+1+4+17+17+2+2+4+4+4+4+1 {
+		t.Fatalf("vxlan length %d", len(v))
+	}
+	o := hdr + 1 + 4 + 34
+	if binary.BigEndian.Uint16(v[o:]) != 4789 || binary.BigEndian.Uint16(v[o+2:]) != 4789 ||
+		binary.BigEndian.Uint32(v[o+4:]) != vppNoIf || binary.BigEndian.Uint32(v[o+8:]) != 0 ||
+		binary.BigEndian.Uint32(v[o+12:]) != 0xffffffff || binary.BigEndian.Uint32(v[o+16:]) != 10100 || v[o+20] != 0 {
+		t.Errorf("vxlan % x", v[o:])
+	}
+	// the details of a dump, over the socket transport
+	cli, err := dialVPPAPI(fakeVPPServer(t, ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cli.Close()
+	es, err := cli.L2FIB(10100)
+	if err != nil || len(es) != 2 {
+		t.Fatalf("l2fib %v %v", es, err)
+	}
+	if es[0].BD != 10100 || es[0].MAC != [6]byte{2, 0, 0, 0, 0, 7} || es[0].SwIf != 3 || es[0].Static || es[0].BVI ||
+		es[1].SwIf != 9 || !es[1].Static || !es[1].BVI {
+		t.Errorf("l2fib entries %+v", es)
+	}
+	if _, err := vppParseL2FIBDetails(make([]byte, 10)); err == nil {
+		t.Error("short l2fib details accepted")
+	}
+	// a created tunnel's sw_if_index reaches Done
+	var sw uint32
+	errs := cli.Batch([]vppOp{{Desc: "vxlan", Msg: vppMsgVXLANAddDel, Reply: vppMsgVXLANAddDelRply,
+		Build: func(id uint16, c, ctx uint32) []byte {
+			return vppVXLANMsg(id, c, ctx, true, netip.MustParseAddr("10.0.0.1"), netip.MustParseAddr("10.0.0.2"), 1)
+		},
+		Done: func(b []byte) { sw = (&vppDec{b: b}).u32() }}})
+	if errs[0] != nil || sw != 42 {
+		t.Errorf("vxlan add: %v, sw_if_index %d", errs[0], sw)
 	}
 }

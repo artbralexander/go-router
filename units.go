@@ -437,19 +437,31 @@ func (r *Router) units(old, target *Config) []*unit {
 
 	add(r.bgpUnit())
 
-	add(&unit{name: "evpn", class: classProtocol, deps: []string{"bgp"},
+	add(&unit{name: "evpn", class: classProtocol, deps: []string{"bgp", "vpp"},
 		spec: func(c *Config) any {
 			if c.EVPN == nil || c.BGP == nil {
 				return nil
 			}
+			inVPP, _ := vppEVPN(c)
 			return struct {
 				E   *EVPNConfig
 				ASN uint32
 				ID  netip.Addr
-			}{c.EVPN, c.BGP.ASN, c.routerID}
+				VPP bool
+			}{c.EVPN, c.BGP.ASN, c.routerID, inVPP}
 		},
 		start: func(c *Config) error {
-			dp, err := newEVPNDataplane()
+			var dp evpnDataplane
+			var err error
+			if on, why := vppEVPN(c); on {
+				// VPP forwards the VNIs (vpp_evpn.go)
+				dp = &vppEVPNDataplane{d: r.vppdp, mac: vppL2BVIMAC(c.routerID)}
+			} else {
+				if c.VPP != nil {
+					slog.Info("evpn stays in the kernel", "proto", "evpn", "reason", why)
+				}
+				dp, err = newEVPNDataplane()
+			}
 			var e *EVPN
 			if err == nil {
 				e, err = newEVPN(c.EVPN, r.bgp, c.routerID, dp)

@@ -410,7 +410,11 @@ func vppTunnelModes(c *Config) map[string]string {
 
 // vppPortAddrs lists the addresses of the VPP-forwarded ports in a VRF.
 func vppPortAddrs(c *Config, vrf string) []netip.Prefix {
-	modes := vppPortModes(c)
+	return vppPortAddrsIn(c, vrf, vppPortModes(c))
+}
+
+// vppPortAddrsIn is vppPortAddrs with the port modes given.
+func vppPortAddrsIn(c *Config, vrf string, modes map[string]string) []netip.Prefix {
 	var out []netip.Prefix
 	for _, ic := range c.Interfaces {
 		if _, ok := c.VPP.port(ic.Name); !ok || modes[ic.Name] != "" || ic.VRF != vrf {

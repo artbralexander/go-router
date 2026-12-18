@@ -56,7 +56,12 @@ type VPPStatus struct {
 	CLISocket string            `json:"cli_socket"`
 	Ports     []VPPPortStatus   `json:"ports"`
 	Tunnels   []VPPTunnelStatus `json:"tunnels,omitempty"`
-	FIB       *VPPFIBStatus     `json:"fib,omitempty"`
+	// EVPN: whether VPP forwards it (EVPNKernel says why not) and each VNI's
+	// bridge domain
+	EVPNInVPP  bool            `json:"evpn_in_vpp,omitempty"`
+	EVPNKernel string          `json:"evpn_kernel,omitempty"`
+	EVPN       []VPPEVPNStatus `json:"evpn,omitempty"`
+	FIB        *VPPFIBStatus   `json:"fib,omitempty"`
 }
 
 // VPPTunnelStatus is a GRE or WireGuard interface under "dataplane vpp".
@@ -80,6 +85,7 @@ type VPPPortStatus struct {
 	Ifindex int    `json:"ifindex,omitempty"`     // the mirror's
 	Mode    string `json:"kernel_mode,omitempty"` // why the kernel handles its traffic
 	Door    bool   `json:"door,omitempty"`        // VPP hands its table's kernel routes to its mirror
+	Bridge  uint32 `json:"bridge,omitempty"`      // EVPN access port: the VNI whose bridge domain it is in
 }
 
 type vppRuntime struct {
@@ -391,6 +397,8 @@ func (r *Router) startVPPUnit(c *Config) error {
 	r.onStop("vpp", rt.restoreNICs)
 	r.vppdp.configure(names)
 	r.vppdp.setOSI(slices.Contains(vc.plugins, "osi"))
+	r.vppdp.setEVPN(slices.Contains(vc.plugins, "vxlan"))
+	r.onStop("vpp", func() { r.vppdp.setEVPN(false) })
 	r.syncVPPIfaces(c)
 	firstUp := make(chan struct{}, 1)
 	mk := func(p *mplsAccelPlan) (mplsAccel, error) { return newVPPMPLS(p, r.vppdp) }
@@ -480,6 +488,19 @@ func vppIfWants(c *Config, table func(vrf string) uint32) map[string]vppIfWant {
 			ifs[name] = vppIfWant{MTU: vppTunnelMTU(c.Interfaces[i])}
 		}
 	}
+	// with EVPN in VPP, access ports are bridge-domain members, and each L2
+	// VNI's BVI mirror is a port once created (vpp_evpn.go)
+	if on, _ := vppEVPN(c); on {
+		for name, vni := range vppEVPNAccess(c) {
+			if w, ok := ifs[name]; ok {
+				w.Bridge = vni
+				ifs[name] = w
+			}
+		}
+		for _, name := range vppEVPNBridges(c) {
+			ifs[name] = vppIfWant{MTU: mtus[name]}
+		}
+	}
 	for _, ic := range c.Interfaces {
 		w, ok := ifs[ic.Name]
 		if !ok {
@@ -560,10 +581,18 @@ func (r *Router) handleVPP(w http.ResponseWriter, req *http.Request) {
 			st.Tunnels = append(st.Tunnels, VPPTunnelStatus{Name: name, Kind: kind, Kernel: why, VPP: fib.Tunnels[name]})
 		}
 		slices.SortFunc(st.Tunnels, func(a, b VPPTunnelStatus) int { return strings.Compare(a.Name, b.Name) })
+		access := map[string]uint32{}
+		if c.EVPN != nil {
+			st.EVPNInVPP, st.EVPNKernel = vppEVPN(c)
+			if st.EVPNInVPP {
+				st.EVPN, access = fib.EVPN, vppEVPNAccess(c)
+			}
+		}
 		for i := range st.Ports {
 			p := &st.Ports[i]
 			p.Table = r.vppdp.table(p.Name)
 			p.Mode = fib.Modes[p.Name]
+			p.Bridge = access[p.Name]
 			for _, d := range fib.Doors {
 				p.Door = p.Door || d == p.Name
 			}

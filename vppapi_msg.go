@@ -85,17 +85,44 @@ const (
 	vppMsgWGPeerRemoveReply = "wireguard_peer_remove_reply_e8d4e804"
 	vppMsgWGPeersDump       = "wireguard_peers_v2_dump_3b74607a"
 	vppMsgWGPeersDetails    = "wireguard_peers_v2_details_f5b86f42"
+
+	// EVPN (vpp_evpn.go): bridge domains (l2.api), VXLAN tunnels (the vxlan
+	// plugin), IPv4 on an interface without an address (ip.api)
+	vppMsgBDAddDel        = "bridge_domain_add_del_v2_600b7170"
+	vppMsgBDAddDelReply   = "bridge_domain_add_del_v2_reply_fcb1e980"
+	vppMsgL2Bridge        = "sw_interface_set_l2_bridge_d0678b13"
+	vppMsgL2BridgeReply   = "sw_interface_set_l2_bridge_reply_e8d4e804"
+	vppMsgL2FIBAddDel     = "l2fib_add_del_eddda487"
+	vppMsgL2FIBAddDelRply = "l2fib_add_del_reply_e8d4e804"
+	vppMsgL2FIBDump       = "l2_fib_table_dump_c25fdce6"
+	vppMsgL2FIBDetails    = "l2_fib_table_details_a44ef6b8"
+	vppMsgL2FeatFlags     = "l2_interface_feat_flags_set_c4e2865c"
+	vppMsgL2FeatFlagsRply = "l2_interface_feat_flags_set_reply_e8d4e804"
+	vppMsgBVICreate       = "bvi_create_f5398559"
+	vppMsgBVICreateReply  = "bvi_create_reply_5383d31f"
+	vppMsgBVIDelete       = "bvi_delete_f9e6675e"
+	vppMsgBVIDeleteReply  = "bvi_delete_reply_e8d4e804"
+	vppMsgIP4Enable       = "sw_interface_ip4_enable_disable_ae6cfcfb"
+	vppMsgIP4EnableReply  = "sw_interface_ip4_enable_disable_reply_e8d4e804"
+	vppMsgVXLANAddDel     = "vxlan_add_del_tunnel_v3_0072b037"
+	vppMsgVXLANAddDelRply = "vxlan_add_del_tunnel_v3_reply_5383d31f"
 )
 
-// vppOptionalMessages belong to the gre and wireguard plugins, which VPP
-// loads only when the configuration has a tunnel for them: a
-// VPP without them is not refused, and an operation that needs one fails.
+// vppOptionalMessages belong to plugins VPP loads only when the configuration
+// needs them (gre, wireguard, osi, vxlan), or serve one feature (EVPN's bridge
+// domains): a VPP without them is not refused, and an operation that needs one
+// fails.
 var vppOptionalMessages = []string{
 	vppMsgLCPOSIProto, vppMsgLCPOSIProtoReply,
 	vppMsgLCPPairAddDel, vppMsgLCPPairAddDelRply, vppMsgGREAddDel, vppMsgGREAddDelReply,
 	vppMsgWGCreate, vppMsgWGCreateReply, vppMsgWGDelete, vppMsgWGDeleteReply,
 	vppMsgWGPeerAdd, vppMsgWGPeerAddReply, vppMsgWGPeerRemove, vppMsgWGPeerRemoveReply,
 	vppMsgWGPeersDump, vppMsgWGPeersDetails,
+	vppMsgBDAddDel, vppMsgBDAddDelReply, vppMsgL2Bridge, vppMsgL2BridgeReply,
+	vppMsgL2FIBAddDel, vppMsgL2FIBAddDelRply, vppMsgL2FIBDump, vppMsgL2FIBDetails,
+	vppMsgL2FeatFlags, vppMsgL2FeatFlagsRply, vppMsgBVICreate, vppMsgBVICreateReply,
+	vppMsgBVIDelete, vppMsgBVIDeleteReply, vppMsgIP4Enable, vppMsgIP4EnableReply,
+	vppMsgVXLANAddDel, vppMsgVXLANAddDelRply,
 }
 
 // vppSockclntCreateID is the one message ID a client must know before it has
@@ -824,5 +851,132 @@ func vppWGPeersDumpMsg(id uint16, client, ctx uint32) []byte {
 func vppOSIProtoMsg(id uint16, client, ctx uint32, proto uint8) []byte {
 	e := vppRequest(id, client, ctx)
 	e.u8(proto)
+	return e.b
+}
+
+// ---------------------------------------------------------------- EVPN
+
+// vppBDMsg creates or deletes a bridge domain. An L2 VNI learns MACs and
+// floods; an L3 VNI's domain only carries routed frames between its BVI and
+// the tunnels, so it neither learns nor floods.
+func vppBDMsg(id uint16, client, ctx uint32, add bool, bd uint32, l2 bool) []byte {
+	e := vppRequest(id, client, ctx)
+	e.u32(bd)
+	e.bool(l2)   // flood
+	e.bool(l2)   // uu_flood
+	e.bool(true) // forward
+	e.bool(l2)   // learn
+	e.bool(false)
+	e.bool(false) // arp_term, arp_ufwd
+	var age uint8
+	if l2 {
+		age = vppMACAge
+	}
+	e.u8(age)
+	e.str(fmt.Sprintf("bgprouter-vni-%d", bd), 64)
+	e.bool(add)
+	return e.b
+}
+
+// vppMACAge is how long, in minutes, VPP keeps a MAC it learned and no longer
+// sees (the Linux bridge's default is 5).
+const vppMACAge = 5
+
+// l2_port_type (l2.api)
+const (
+	vppL2PortNormal = 0
+	vppL2PortBVI    = 1
+)
+
+// vppL2BridgeMsg puts an interface into a bridge domain (enable) or takes it
+// out. shg is its split-horizon group: frames from a tunnel never go back
+// into another tunnel.
+func vppL2BridgeMsg(id uint16, client, ctx, sw, bd, portType uint32, shg uint8, enable bool) []byte {
+	e := vppRequest(id, client, ctx)
+	e.u32(sw)
+	e.u32(bd)
+	e.u32(portType)
+	e.u8(shg)
+	e.bool(enable)
+	return e.b
+}
+
+// vppL2FIBMsg adds or removes a static MAC entry.
+func vppL2FIBMsg(id uint16, client, ctx uint32, add bool, mac [6]byte, bd, sw uint32) []byte {
+	e := vppRequest(id, client, ctx)
+	e.b = append(e.b, mac[:]...)
+	e.u32(bd)
+	e.u32(sw)
+	e.bool(add)
+	e.bool(true)  // static_mac
+	e.bool(false) // filter_mac
+	e.bool(false) // bvi_mac
+	return e.b
+}
+
+func vppL2FIBDumpMsg(id uint16, client, ctx, bd uint32) []byte {
+	return vppU32Msg(id, client, ctx, bd)
+}
+
+// vppL2FIBEntry is a MAC in a bridge domain's table.
+type vppL2FIBEntry struct {
+	BD     uint32
+	MAC    [6]byte
+	SwIf   uint32
+	Static bool
+	BVI    bool
+}
+
+func vppParseL2FIBDetails(rest []byte) (vppL2FIBEntry, error) {
+	var e vppL2FIBEntry
+	d := &vppDec{b: rest}
+	e.BD = d.u32()
+	copy(e.MAC[:], d.take(6))
+	e.SwIf = d.u32()
+	e.Static = d.u8() != 0
+	d.u8() // filter_mac
+	e.BVI = d.u8() != 0
+	return e, d.err
+}
+
+// l2_intf_feat_flags (l2.api)
+const vppL2FeatLearn = 1
+
+// vppL2FeatMsg turns layer 2 features of a bridge port on or off.
+func vppL2FeatMsg(id uint16, client, ctx, sw uint32, set bool, flags uint32) []byte {
+	e := vppRequest(id, client, ctx)
+	e.u32(sw)
+	e.bool(set)
+	e.u32(flags)
+	return e.b
+}
+
+// vppBVICreateMsg creates a bridge virtual interface with a MAC address.
+func vppBVICreateMsg(id uint16, client, ctx uint32, mac [6]byte) []byte {
+	e := vppRequest(id, client, ctx)
+	e.b = append(e.b, mac[:]...)
+	e.u32(0xffffffff) // user_instance: VPP picks
+	return e.b
+}
+
+// The UDP port of VXLAN (RFC 7348), at both ends.
+const vppVXLANPort = 4789
+
+// vppVXLANMsg creates or deletes a layer 2 VXLAN tunnel from the local VTEP to
+// a remote one; the outer packets are routed in the global table.
+// decap_next_index ~0 hands the inner frames to l2-input.
+func vppVXLANMsg(id uint16, client, ctx uint32, add bool, src, dst netip.Addr, vni uint32) []byte {
+	e := vppRequest(id, client, ctx)
+	e.bool(add)
+	e.u32(0xffffffff) // instance: VPP picks
+	e.addr(src)
+	e.addr(dst)
+	e.u16(vppVXLANPort)
+	e.u16(vppVXLANPort)
+	e.u32(vppNoIf) // mcast_sw_if_index
+	e.u32(0)       // encap_vrf_id
+	e.u32(0xffffffff)
+	e.u32(vni)
+	e.bool(false) // is_l3: VPP's L3 mode sends no inner Ethernet header
 	return e.b
 }

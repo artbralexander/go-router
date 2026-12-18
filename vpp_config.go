@@ -56,6 +56,9 @@ func vppPlugins(c *Config) []string {
 			set["wireguard"] = true
 		}
 	}
+	if on, _ := vppEVPN(c); on {
+		set["vxlan"] = true // EVPN (vpp_evpn.go)
+	}
 	if c.ISIS != nil {
 		// IS-IS frames reach the mirrors through osi (lcp_osi_proto_enable).
 		// Its init registers with ppp and fails, and VPP exits, without it.
@@ -229,6 +232,26 @@ func (c *Config) validateVPP() error {
 // kernel's speed. The firewall features act on all forwarded traffic, so they
 // put every port there.
 func vppPortModes(c *Config) map[string]string {
+	out := vppBaseModes(c)
+	if out == nil {
+		return nil
+	}
+	// EVPN's access ports are bridge-domain members when EVPN runs in VPP
+	// (vpp_evpn.go), and the kernel bridges them otherwise
+	if on, why := vppEVPN(c); !on && c.EVPN != nil {
+		for _, vn := range c.EVPN.VNIs {
+			for _, p := range vn.Ports {
+				if _, ok := c.VPP.port(p.Name); ok && out[p.Name] == "" {
+					out[p.Name] = fmt.Sprintf("EVPN VNI %d access port (EVPN in the kernel: %s)", vn.VNI, why)
+				}
+			}
+		}
+	}
+	return out
+}
+
+// vppBaseModes is vppPortModes without EVPN, which depends on it.
+func vppBaseModes(c *Config) map[string]string {
 	v := c.VPP
 	if v == nil {
 		return nil
@@ -261,13 +284,6 @@ func vppPortModes(c *Config) map[string]string {
 				set(p.Name, "bridge-group")
 			case p.ChannelGroup != 0:
 				set(p.Name, "port-channel member")
-			}
-		}
-	}
-	if e := c.EVPN; e != nil {
-		for _, vn := range e.VNIs {
-			for _, p := range vn.Ports {
-				set(p.Name, fmt.Sprintf("EVPN VNI %d access port", vn.VNI))
 			}
 		}
 	}
