@@ -670,6 +670,12 @@ func (r *Router) units(old, target *Config) []*unit {
 			return nil
 		}})
 
+	// connection tracking settings (ct_config.go): always present, so that removing
+	// them puts back what the kernel had
+	same(&unit{name: "conntrack", class: classResource,
+		spec:  func(c *Config) any { return struct{ C *ConntrackConfig }{c.Conntrack} },
+		start: func(c *Config) error { ctApply(c.Conntrack); return nil }})
+
 	r.serviceUnits(add, old, target, vrfUnits)
 	return list
 }

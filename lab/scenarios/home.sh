@@ -133,6 +133,7 @@ interface guest
 access-list 1 permit 192.168.0.0 0.0.255.255
 ip nat inside source list 1 interface wan0 overload
 ip nat inside source static tcp 192.168.10.50 80 interface wan0 8080
+ip nat hairpin
 !
 firewall
  input-policy drop

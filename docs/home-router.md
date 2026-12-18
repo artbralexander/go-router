@@ -250,8 +250,11 @@ ip nat inside source list 1 interface eth0 overload
   routes unchanged. If adding a proxy fails, the router removes the new route
   unless another outside interface in that VRF needs it. Addresses outside the subnet must be routed to the router.
 - A static translation also lets the matching inbound connections through the firewall.
-- Not supported: route-maps in NAT statements, pools without
-  `overload`, `ip nat outside source`, and `show ip nat translations`.
+- Extended access lists and object groups, port ranges, hairpin NAT, several uplinks,
+  connection tracking timeouts, `show ip nat translations`, `show ip nat statistics`,
+  `show conntrack` and the clear commands are in the NAT guide, [nat.md](nat.md).
+- Not supported: route-maps in NAT statements, pools without `overload`, and
+  `ip nat outside source`.
 
 ### Extended access lists and acceleration
 
