@@ -99,6 +99,8 @@ type iosB struct {
 	pwClass string // current "pseudowire-class"
 	l2vfi   string // current "l2vpn vfi context"
 	bdomain int    // current "bridge-domain"
+
+	fwst fwParseState // firewall: object groups, zones, policies (ios_objgroup.go)
 }
 
 func (n *cliNode) set(f func(b *iosB, t []string) error) *cliNode { n.apply = f; return n }
@@ -2038,6 +2040,7 @@ func buildIOSGrammar() map[string]*cliNode {
 	addWGMeshGrammar(g)
 	addVPPGrammar(g)
 	addL2VPNGrammar(g)
+	addObjGroupGrammar(g) // firewall: object groups
 	return g
 }
 
@@ -3283,6 +3286,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 		sep()
 	}
 
+	renderObjectGroups(c, w, sep) // firewall: object groups
 	// NAT and firewall
 	if f := c.Firewall; f != nil {
 		renderExtACLs(f, w, sep)

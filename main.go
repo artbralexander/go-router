@@ -747,6 +747,7 @@ func (r *Router) apiHandler() http.Handler {
 		}
 		js(w, r.dhcp.Leases())
 	})
+	r.fwAPI(mux, js) // firewall (fw_api.go)
 	mux.HandleFunc("/api/firewall", func(w http.ResponseWriter, _ *http.Request) {
 		if r.config().Firewall == nil {
 			http.Error(w, "firewall not configured", 404)
