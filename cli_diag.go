@@ -547,7 +547,7 @@ func (c *cliCtx) testTCP(w []string) error {
 
 // diagExecNodes are the exec commands of the diagnostics area.
 func diagExecNodes() []*cliNode {
-	return append(debugExecNodes(),
+	return append(debugExecNodes(), captureExecNode(),
 		diagCommand("ping", "Send echo messages", pingOpts, (*cliCtx).ping, (*cliCtx).extendedPing, false),
 		diagCommand("traceroute", "Trace route to destination", traceOpts, (*cliCtx).traceroute, nil, false),
 		diagCommand("mtr", "Trace the route repeatedly and report loss and latency per hop", mtrOpts, (*cliCtx).mtr, nil, false),
@@ -560,6 +560,7 @@ func diagExecNodes() []*cliNode {
 func diagShowNodes() []*cliNode {
 	return []*cliNode{
 		openPortsNode(),
+		captureShowNode(),
 		kw("debugging", "State of each debugging option").do(func(c *cliCtx, _ []string) error { return c.showDebugging() }),
 	}
 }

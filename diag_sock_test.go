@@ -60,4 +60,3 @@ func TestCLIOpenPorts(t *testing.T) {
 	}
 	wantLines(t, cliRun(t, c, out, "show control-plane host open-ports vrf blue"), "% VRF blue does not exist")
 }
-
