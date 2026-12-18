@@ -3,6 +3,11 @@
   "bgp": {
     "asn": 65001,
     "hold_time": 30,
+    "distance": {
+      "external": 21,
+      "internal": 200,
+      "local": 200
+    },
     "peer_groups": {
       "UPSTREAM": {
         "default_originate": true,
@@ -62,6 +67,18 @@
   },
   "ospf": {
     "area": "0.0.0.0",
+    "default_information": {
+      "always": true,
+      "metric": 33,
+      "metric_type": 1
+    },
+    "redistribute_options": {
+      "isis": {
+        "metric": 25,
+        "metric_type": 1,
+        "route_map": "OSPF-ISIS"
+      }
+    },
     "redistribute": [
       "bgp",
       "isis"
@@ -174,6 +191,18 @@
       }
     },
     "route_maps": {
+      "OSPF-ISIS": [
+        {
+          "seq": 10,
+          "action": "permit",
+          "match": {
+            "source_protocol": "isis"
+          },
+          "set": {
+            "tag": 77
+          }
+        }
+      ],
       "FROM-FRR": [
         {
           "seq": 10,
@@ -270,6 +299,9 @@
   ],
   "ospf6": {
     "area": "0.0.0.0",
+    "default_information": {
+      "always": true
+    },
     "redistribute": [
       "bgp"
     ],

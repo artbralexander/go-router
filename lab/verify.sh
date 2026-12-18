@@ -156,6 +156,13 @@ check "go-router: is an area border router" sh -c 'docker exec go-router bgprout
 wait_for 30 "go-router learned FRR area-1 prefix 192.168.22.1" sh -c 'docker exec go-router ip route | grep -q "192.168.22.1 via 10.91.6.3.*proto ospf"'
 check "go-router: area 1 interface listed in area 0.0.0.1" sh -c 'docker exec go-router bgprouter cli -c "show ip ospf interface" | grep -q "Area 0.0.0.1"'
 
+echo "== routing protocol options (vs FRR) =="
+wait_for 60 "FRR-OSPF: default-information originate always metric-type 1 (E1 default)" sh -c 'docker exec frr-ospf vtysh -c "show ip ospf route" | grep -qE "E1 0\.0\.0\.0/0 "'
+wait_for 60 "FRR-OSPF: IS-IS redistributed as E1 with route-map tag 77" sh -c 'docker exec frr-ospf vtysh -c "show ip ospf route" | grep -E "E1 192\.168\.3\.0/24 " | grep -q "tag: 77"'
+check "go-router: show ip ospf reports the default origination" sh -c 'docker exec go-router bgprouter cli -c "show ip ospf" | grep -q "Originating a default route"'
+check "go-router: distance bgp 21 on eBGP routes" sh -c 'docker exec go-router bgprouter cli -c "show ip route 192.168.1.0/24" | grep -q "distance 21"'
+check "go-router: show ip bgp regexp ^65002" sh -c 'docker exec go-router bgprouter cli -c "show ip bgp regexp ^65002" | grep -q "192.168.1.0/24"'
+
 echo "== OSPFv3 (vs FRR ospf6d) =="
 wait_for 90 "FRR: OSPFv3 neighbor Full" sh -c 'docker exec frr-ospf vtysh -c "show ipv6 ospf6 neighbor" | grep -q "10.255.0.1.*Full"'
 wait_for 60 "go-router: OSPFv3 neighbor Full" sh -c 'docker exec go-router bgprouter cli -c "show ipv6 ospf neighbor" | grep -q "10.91.2.3.*FULL"'
@@ -163,6 +170,7 @@ wait_for 60 "go-router learned FRR loopback 2001:db8:2::/64 via OSPFv3" sh -c 'd
 wait_for 60 "go-router OSPFv3 route in the RIB" sh -c 'docker exec go-router bgprouter cli -c "show ipv6 route ospf" | grep -q "2001:db8:2::/64"'
 wait_for 60 "FRR learned an OSPFv3 external route from go-router (redistributed BGP)" sh -c 'docker exec frr-ospf vtysh -c "show ipv6 ospf6 route" | grep -q "E2"'
 check "FRR: OSPFv3 database holds go-router's router LSA" sh -c 'docker exec frr-ospf vtysh -c "show ipv6 ospf6 database" | grep -q "10.255.0.1"'
+wait_for 60 "FRR: OSPFv3 default route from go-router (default-information originate always)" sh -c 'docker exec frr-ospf vtysh -c "show ipv6 ospf6 route" | grep -q "::/0"'
 
 echo "== stability =="
 s1=$(docker exec frr-isis vtysh -c "show isis database" | awk '/go-router/{print $3}' | tr '\n' ' ')

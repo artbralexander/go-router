@@ -752,6 +752,7 @@ router bgp 65001
  bgp always-compare-med | deterministic-med | default local-preference N
  bgp bestpath as-path ignore | as-path multipath-relax | compare-routerid | med missing-as-worst
  maximum-paths N                               ! eBGP; "maximum-paths ibgp N" for iBGP
+ distance bgp 20 200 200                       ! external internal local (also in address-family ipv4|ipv6)
  aggregate-address PREFIX [as-set] [summary-only]
  no neighbor 10.91.1.3 send-community [standard|extended|large|both|all]
  !
@@ -775,6 +776,14 @@ router bgp 65001
 
 A neighbor with no `activate` line in any address family gets IPv4 and IPv6 unicast.
 [routing.md](routing.md) explains best-path selection, next hops and communities.
+
+`distance bgp EXTERNAL INTERNAL LOCAL` (1-255 each, default 20 200 200) sets the
+administrative distance of eBGP and iBGP routes in the global table, IPv4 and IPv6; a
+change is applied to every installed route without resetting a session. BGP never
+installs its own local routes (network, redistribute, aggregate), so LOCAL is kept for
+IOS compatibility and has no effect. VRF instances and VPN routes imported into a VRF
+keep 20 and 200. A `redistribute` route-map sees the RIB route's protocol and tag
+(`match source-protocol`, `match tag`).
 
 ### BGP labeled unicast
 
@@ -823,9 +832,17 @@ route-map NAME permit|deny SEQ
  set large-community GA:LD1:LD2... [additive] | set large-community none
  set extcommunity rt ASN:NN... | set extcommunity soo ASN:NN | set extcommunity bandwidth MBPS | set extcommunity none
  set ip next-hop A.B.C.D|peer-address|unchanged | set ipv6 next-hop global X:X::X
- on-match next | on-match goto SEQ
+ on-match next | on-match goto SEQ        ! "continue [SEQ]" is accepted and shown as on-match
  call NAME
+ match source-protocol bgp|connected|static|ospf|ospf6|isis|dhcp|kernel|leak
+ match tag N | set tag N | set metric-type type-1|type-2
 ```
+
+`match source-protocol` and `match tag` look at the RIB route that a `redistribute`
+statement (BGP, OSPF, OSPFv3) takes: its protocol and its tag (static routes carry a
+`tag`). On paths learned from BGP peers the protocol is `bgp` and the tag 0. `set tag`
+and `set metric-type` act on redistribution into OSPF and OSPFv3 (and `default-information
+originate`); BGP ignores them.
 
 Route-maps are referenced by:
 - neighbors (`in`/`out`);
@@ -1105,6 +1122,63 @@ interface eth2
 A router with interfaces in the backbone and another area is an ABR. The first area
 named becomes the process default; JSON has `area` for the default plus an `area` per
 interface and an `areas` list for stub, NSSA and range settings.
+
+### OSPF network statements, redistribution and defaults
+
+```
+router ospf 1
+ network 10.0.0.0 0.0.255.255 area 0          ! or: network 10.0.0.0/16 area 0
+ passive-interface default
+ no passive-interface eth1
+ redistribute static metric 50 metric-type 1 route-map STATIC-TO-OSPF
+ redistribute connected subnets               ! "subnets" is accepted and ignored: always classless
+ default-information originate [always] [metric N] [metric-type 1|2] [route-map NAME]
+ distance 115
+ max-metric router-lsa [on-startup 300]
+!
+ipv6 router ospf 1
+ passive-interface default
+ redistribute static metric-type 1 route-map MAP
+ default-information originate always metric 10
+ distance 115
+```
+
+- **`network PREFIX WILDCARD area AREA`** runs OSPF on every interface with an IPv4
+  address inside the prefix, as on IOS (VyOS: `protocols ospf area N network`). The
+  most specific statement decides the area. The router rescans the interfaces every 2
+  seconds, so an address added later joins and a removed one leaves. One address per
+  interface is used (the lowest that matches); interfaces that belong to a VRF are not
+  matched. An interface configured with `ip ospf 1 area` or `passive-interface` keeps
+  its own settings; if it names no area, the matching network statement supplies it.
+- **`passive-interface default`** makes every OSPF interface passive: its network is
+  advertised but no hellos are sent. `no passive-interface NAME` (an interface name)
+  keeps one active. Changing either resets the adjacencies of the interfaces whose
+  passive state changes.
+- **`redistribute PROTO [metric N] [metric-type 1|2] [route-map NAME]`**: the default
+  metric is 20 for OSPFv2 and the route's own metric for OSPFv3, the default type 2.
+  A route-map denies routes or sets `set metric [+|-]N`, `set metric-type type-1|type-2`
+  and `set tag N` (the tag goes into the type 5/7 LSA; OSPFv3 LSAs carry no tag here).
+  `match source-protocol` and `match tag` select by origin.
+- **`default-information originate`** advertises a type 5 default (0.0.0.0/0 or ::/0)
+  while the RIB has a default route from another protocol, or always with `always`.
+  Metric 1 and type 2 by default. A route-map is applied to that default route (or to
+  an empty 0.0.0.0/0 with `always` and no default): a deny withdraws the default, set
+  clauses change metric, type and tag. It is not flooded into NSSAs; use `area N nssa
+  default-information-originate` there. Without it, a default route that a
+  `redistribute` line selects is still advertised as before.
+- **`distance N`** (1-255) is the administrative distance of the protocol's routes
+  (default 110). It is applied without restarting the process.
+- **`max-metric router-lsa`** (RFC 6987, OSPFv2 only) advertises the router's transit,
+  point-to-point and virtual links with metric 65535, so traffic avoids the router while
+  its stub networks stay reachable: use it before maintenance. `on-startup SECONDS`
+  (5-86400) does it only for that long after the OSPF process starts, until the
+  router's BGP has converged, for example. `show ip ospf` says when it is in effect.
+
+JSON: `networks` (`prefix`, `area`), `passive_interface_default`,
+`no_passive_interfaces`, `redistribute_options` (per protocol: `metric`,
+`metric_type`, `route_map`), `default_information` (`always`, `metric`,
+`metric_type`, `route_map`), `distance` and, for OSPFv2, `max_metric`
+(`administrative` or `on_startup`). Every referenced route-map must exist.
 
 ## OSPFv3
 
