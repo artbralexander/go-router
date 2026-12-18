@@ -479,6 +479,20 @@ MSYS_NO_PATHCONV=1 docker run -i --rm --network none --cap-add NET_ADMIN --cap-a
   --entrypoint sh bgplab-gorouter -s < lab/gre.sh
 ```
 
+The other tunnel modes (`gre ipv6`, `ipip`, `ipv6ip`, `ipv6`) use the same alias and the
+same cleanup; each is a unit (`gre TunnelN` in the log), so changing a tunnel recreates
+that tunnel only, and the log says `configuration change disrupts unit="gre TunnelN"
+action=restart`. `show tunnel` lists every tunnel with the kernel's state of its device,
+and the `ip`/`ipv6 tcp adjust-mss` rules with the number of SYNs each has clamped (the
+table `inet bgprouter_mss`, removed with the last rule and at shutdown).
+`lab/tunnels.sh` checks every mode with dual-stack traffic, a VRF underlay, the TOS on
+the wire, MSS clamping in both families and a live mode change (25 checks):
+
+```sh
+MSYS_NO_PATHCONV=1 docker run -i --rm --network none --cap-add NET_ADMIN --cap-add SYS_ADMIN \
+  --sysctl net.ipv6.conf.all.forwarding=1 --entrypoint sh bgplab-gorouter -s < lab/tunnels.sh
+```
+
 ## Loopback interfaces
 
 `interface LoopbackN` is a dummy device with the alias `bgprouter:loopback`
@@ -677,6 +691,9 @@ Log lines:
 
 | Symptom | Where to look |
 |---|---|
+| A tunnel is `missing` in `show tunnel`, or the router logs `GRE: ip link add ...` | The kernel refused the device. `File exists`: another tunnel of the same kind has the same endpoints (and key), or a device of that name exists without the alias `bgprouter:gre`. `Unknown device type`: the kernel lacks the module (`ip6_gre`, `ipip`, `sit`, `ip6_tunnel`). |
+| A tunnel is up but nothing comes back | Tunnels have no keepalive: `up` only says the device exists. Check that the peer has the endpoints reversed and the same mode and key; with `input-policy drop`, the router opens the mode's protocol (47, 4 or 41) from the destination only. A 6in4 tunnel broker needs the router's public address as `tunnel source`; behind NAT it does not work. |
+| Large TCP transfers stall through a tunnel | Path MTU: add `ip tcp adjust-mss` / `ipv6 tcp adjust-mss` on the tunnel (tunnel MTU minus 40 or 60). `show tunnel` shows whether SYNs are being clamped. `no tunnel path-mtu-discovery` lets IPv4 outer packets fragment instead. |
 | `show clock` starts with `*` though `ntp server` is configured | No server is usable. `show ntp associations detail` gives each server's last error: no reply (routing, VRF, firewall on the server's side), `authentication failed` (key or `ntp trusted-key`), `kiss code DENY` (the server refuses us; asked again after an hour), `server is not synchronised`. `show ntp status` shows `clock error` when the kernel refused the change (a container without `CAP_SYS_TIME`). |
 | The log says `offset ... is over the 1000 s limit: not followed` | The clock is far off after it was synchronised once; NTP will not jump that far on its own. Set it with `clock set`, or restart the router to let NTP step it at the first synchronisation. |
 | A syslog server receives nothing | `show logging` lists each host with sent, dropped and error counters and the last error. UDP errors are rare (no route, or no `vrf`); for TCP, `not connected` with a refusal means nothing listens there. Check `logging trap` is not stricter than the messages you expect. |
