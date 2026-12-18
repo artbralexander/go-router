@@ -52,10 +52,10 @@ async function refreshStatus() {
     ["/api/system", "/api/wan", "/api/dns", "/api/dhcp/leases", "/api/interfaces", "/api/bgp/neighbors", "/api/firewall/acceleration",
       "/api/ntp", "/api/multi-wan", "/api/vrrp", "/api/firewall/zones", "/api/firewall/access-lists", "/api/qos"].map(tryApi));
   if (sys) {
-    $("#hostname").textContent = sys.Hostname; $("#ver").textContent = "v" + sys.Version;
-    document.title = sys.Hostname + " · bgprouter";
-    dl($("#sys"), [["Uptime", sys.Uptime], ["Router ID", sys.RouterID], ["Version", sys.Version + " (" + sys.GoVersion + ")"],
-      ["Protocols", (sys.Protocols || []).join(", ") || "—"], ["AS", sys.ASN || ""]]);
+    $("#hostname").textContent = sys.hostname; $("#ver").textContent = "v" + sys.version;
+    document.title = sys.hostname + " · bgprouter";
+    dl($("#sys"), [["Uptime", sys.uptime], ["Router ID", sys.router_id], ["Version", sys.version + " (" + sys.go_version + ")"],
+      ["Protocols", (sys.protocols || []).join(", ") || "—"], ["AS", sys.asn || ""]]);
   }
   if (wan) dl($("#wan"), [["State", statePill(wan.state), true], ["Interface", wan.interface], ["Address", wan.address],
     ["Gateway", wan.gateway], ["DNS", (wan.dns || []).join(", ")], ["Lease until", wan.lease_expires && new Date(wan.lease_expires).toLocaleString()],
