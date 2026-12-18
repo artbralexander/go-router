@@ -38,6 +38,7 @@ type fwParseState struct {
 	pclass   string // current "class type inspect" in a policy-map
 	pmapPar  string // current "parameter-map type inspect"
 	zone     string // current "zone security"
+	zoneDecl []string // "zone security" blocks in the order they appear (orderZones)
 	zonePair string // current "zone-pair security"
 	timeR    string // current "time-range"
 }

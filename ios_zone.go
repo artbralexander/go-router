@@ -8,6 +8,7 @@ package main
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 )
 
@@ -35,6 +36,24 @@ func (b *iosB) zbf() *ZoneFirewall {
 		f.Zones = &ZoneFirewall{}
 	}
 	return f.Zones
+}
+
+// orderZones puts the zones in the order of their "zone security" blocks. A
+// "zone-member security" line can name a zone before its block (renderIOS writes
+// interfaces first), and must not decide the order, or parseIOS(renderIOS(c))
+// would not give c back. Zones that have no block keep their order, after the rest.
+func (b *iosB) orderZones() {
+	f := b.c.Firewall
+	if f == nil || f.Zones == nil || len(b.fwst.zoneDecl) == 0 {
+		return
+	}
+	rank := func(n string) int {
+		if i := slices.Index(b.fwst.zoneDecl, n); i >= 0 {
+			return i
+		}
+		return len(b.fwst.zoneDecl)
+	}
+	slices.SortStableFunc(f.Zones.Zones, func(x, y SecurityZone) int { return rank(x.Name) - rank(y.Name) })
 }
 
 func (b *iosB) secZone(name string) *SecurityZone {
@@ -85,6 +104,9 @@ func addZoneGrammar(g map[string]*cliNode) {
 					return err
 				}
 				b.fwst.zone = t[2]
+				if !slices.Contains(b.fwst.zoneDecl, t[2]) {
+					b.fwst.zoneDecl = append(b.fwst.zoneDecl, t[2])
+				}
 				b.secZone(t[2])
 				return nil
 			})))

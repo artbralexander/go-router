@@ -2109,6 +2109,7 @@ func (b *iosB) inVRFBGP(f func() error) error {
 
 func (b *iosB) finish() error {
 	c := b.c
+	b.orderZones() // firewall: zone order follows the "zone security" blocks (ios_zone.go)
 	for dev, i := range b.dialers {
 		p := c.PPPoE[i]
 		if p.Interface == "" || p.Username == "" {
