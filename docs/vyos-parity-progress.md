@@ -34,7 +34,7 @@ agents read it but do not edit it. The feature matrix is [vyos-parity.md](vyos-p
 | 2 | Diagnostics (agent 12) | `vp-diag` | done, merged |
 | 3 | QoS (agent 9) | `vp-qos` | done, merged |
 | 3 | Monitoring and telemetry (agent 13) | `vp-monitoring` | done, merged |
-| 3 | Routing protocol quality of life (agent 14) | `vp-protocols` | started (running: monitoring, protocols) |
+| 3 | Routing protocol quality of life (agent 14) | `vp-protocols` | done, merged |
 | 3 | CLI and web UI consistency (agent 15) | `vp-cli` | done, merged |
 | 1-4 | Independent QA (agent 16) | `vp-qa` | phases 1 and 2 merged; phase 3 started (VPP proof, branch-office scenario) |
 
@@ -310,3 +310,9 @@ P0/P1 gaps; kernel dependencies.
   VRF's BGP (PARTIAL: attributes not carried); fixed an OSPF ctx data race and external LSAs not
   re-originated on metric change; verify 152/0, reconfig 142/0, -race ok). `go test` ok after the
   merge. The agent was resumed for the three CLI-consistency exceptions in its area.
+- 2026-12-18: vp-protocols follow-up merged. BEHAVIOUR CHANGE (IOS text only): per-interface
+  `ip ospf`/`ipv6 ospf` settings no longer enable OSPF without an area line, a covering
+  `network` or `passive-interface` (as IOS); JSON configs unchanged. Interface completion for
+  flowspec interface and route-map match interface. OPEN DECISION for the user: BGP neighbors
+  without `activate` are active in both unicast families, so an IPv6 neighbor cannot be
+  deactivated; fixing it needs `no bgp default ipv4-unicast` semantics or a migration.
