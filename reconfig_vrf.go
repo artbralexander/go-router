@@ -213,6 +213,8 @@ func (r *Router) startVRF(uname, name string, c *Config) (err error) {
 	done := make(chan struct{})
 	go func() { defer close(done); v.mrib.runConnected(vctx.Done()) }()
 	r.onStop(uname, func() { cancel(); <-done; v.mrib.Close() })
+	r.publishVRFRIB(name, v.mrib)
+	r.onStop(uname, func() { r.publishVRFRIB(name, nil) })
 	statics := newStaticLinks(v.mrib, kernelLink)
 	statics.set(vc.StaticRoutes)
 	stop := statics.follow(vctx)
