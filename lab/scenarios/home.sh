@@ -149,7 +149,8 @@ firewall
 EOF
 # the router's first DHCPDISCOVER, to check its source address
 timeout 60 tcpdump --immediate-mode -ni wan0 -c1 -w /tmp/discover.pcap 'udp dst port 67' >/dev/null 2>&1 &
-sleep 1
+# tcpdump writes the file header once it captures: start the router only then
+for i in $(seq 1 50); do [ -s /tmp/discover.pcap ] && break; sleep 0.2; done
 bgprouter -config /tmp/router.conf >/tmp/router.log 2>&1 &
 wait_router || { echo "router did not start"; cat /tmp/router.log; exit 1; }
 
