@@ -888,8 +888,8 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 			}
 			return struct {
 				R   *RAConfig
-				DNS bool
-			}{c.RA, c.DNS != nil}
+				DNS []string
+			}{c.RA, dnsRDNSSInterfaces(c)}
 		},
 		start: func(c *Config) error {
 			ra := *c.RA // copy: the running config must not show derived settings
@@ -898,7 +898,7 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 				if r.dhcp6 != nil && r.dhcp6.pools[iface.Name] != nil {
 					ra.Interfaces[i].Managed = true
 				}
-				if c.DNS != nil && len(iface.RDNSS) == 0 {
+				if len(iface.RDNSS) == 0 && slices.Contains(dnsRDNSSInterfaces(c), iface.Name) {
 					ra.Interfaces[i].RDNSSSelf = true
 				}
 			}

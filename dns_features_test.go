@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/binary"
+	"fmt"
 	"io"
 	"math/rand"
 	"net/http"
@@ -685,5 +686,118 @@ ip dns server
 	rules := strings.Join(controlPlaneRules(c), "\n")
 	if !strings.Contains(rules, `iifname { "eth2", "red", "eth1" } meta l4proto { tcp, udp } th dport 53 counter accept comment "dns server"`) {
 		t.Fatalf("firewall rules:\n%s", rules)
+	}
+}
+
+// QA A2: the address the RA announces as RDNSS, including <delegated prefix>::1
+// that appears later, gets a listener without a restart, and the cache is kept.
+func TestDNSListensOnRDNSSAddresses(t *testing.T) {
+	text := `interface eth1
+ ip address 10.50.0.1 255.255.255.0
+ ipv6 nd ra
+!
+ip dns server
+`
+	d, _ := testDNSPlan(t, text)
+	addrs := map[string][]netip.Prefix{"eth1": {netip.MustParsePrefix("10.50.0.1/24"), netip.MustParsePrefix("fe80::1/64")}}
+	d.ifAddrs = func(n string) ([]netip.Prefix, error) { return addrs[n], nil }
+	has := func(a string) bool {
+		for _, l := range d.desiredListeners(d.plan.Load()) {
+			if l.addr.Addr().String() == a {
+				return true
+			}
+		}
+		return false
+	}
+	if has("::") || has("0.0.0.0") || has("fe80::1") {
+		t.Fatal("wildcard or link-local listener")
+	}
+	addrs["eth1"] = append(addrs["eth1"], netip.MustParsePrefix("2001:db8:100:101::1/64")) // the PD client numbered the LAN
+	if !has("2001:db8:100:101::1") {
+		t.Fatal("no listener on the delegated address the RA announces")
+	}
+
+	// RA announces the router itself only where the forwarder listens
+	c, err := parseIOS("router-id 192.0.2.1\n" + text)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := dnsRDNSSInterfaces(c); !slices.Equal(got, []string{"eth1"}) {
+		t.Fatalf("rdnss interfaces %v", got)
+	}
+	c2, _ := parseIOS("router-id 192.0.2.1\n" + text + "ip dns listen 10.50.0.1\n")
+	if got := dnsRDNSSInterfaces(c2); len(got) != 0 {
+		t.Fatalf("RDNSS announced on an interface the forwarder does not listen on: %v", got)
+	}
+	c3, _ := parseIOS("router-id 192.0.2.1\n" + text + "ip dns listen interface eth1\n")
+	if got := dnsRDNSSInterfaces(c3); !slices.Equal(got, []string{"eth1"}) {
+		t.Fatalf("rdnss interfaces %v", got)
+	}
+}
+
+// QA: a SERVFAIL or REFUSED from the first upstream moves on to the next.
+func TestDNSNextUpstreamOnServfail(t *testing.T) {
+	for _, rc := range []int{rcodeServFail, rcodeRefused} {
+		bad, nb := fakeDNS(t, func(q *dnsMsg, _ bool) *dnsMsg {
+			r := &dnsMsg{}
+			r.setRcode(rc)
+			return r
+		})
+		good, ng := fixedUpstream(t, "192.0.2.8")
+		d, _ := testDNS(t, bad, good)
+		if a := ask(t, d, lanClient, "next.example", dnsTypeA); a.rcode != 0 || len(a.answers) != 1 || nb.Load() != 1 || ng.Load() != 1 {
+			t.Fatalf("rcode %d: %+v, %d/%d queries", rc, a, nb.Load(), ng.Load())
+		}
+	}
+}
+
+// QA: servers learned on a WAN in a VRF are asked through that VRF.
+func TestDNSLearnedUpstreamsInWANVRF(t *testing.T) {
+	d, _ := testDNSPlan(t, `vrf definition inet
+!
+interface eth0
+ vrf forwarding inet
+ ip address dhcp
+!
+ip dns server
+`)
+	d.SetUpstreams([]netip.Addr{netip.MustParseAddr("198.51.100.53")})
+	p := d.plan.Load()
+	specs, _, learned := d.upstreamSpecs(p, p.selectView(lanClient, "x.example"))
+	if !learned || len(specs) != 1 || specs[0].VRF != "inet" {
+		t.Fatalf("specs %+v learned %v", specs, learned)
+	}
+}
+
+// QA: adding "ip host" updates the running forwarder in place: the cache stays.
+func TestDNSHostChangeKeepsCache(t *testing.T) {
+	up, n := fakeUpstream(t)
+	base := "ip dns server\nip name-server " + up.Addr().String() + "\n"
+	d, _ := testDNSPlan(t, base)
+	d.plan.Load().cfg.Upstreams = []string{up.String()}
+	ask(t, d, lanClient, "kept.example", dnsTypeA)
+	p := planDNS(t, base+"ip host newbox 10.50.0.77\n")
+	p.cfg.Upstreams = []string{up.String()}
+	d.Reconfigure(p)
+	if a := ask(t, d, lanClient, "newbox.lan", dnsTypeA); len(a.answers) != 1 {
+		t.Fatalf("new host: %+v", a)
+	}
+	ask(t, d, lanClient, "kept.example", dnsTypeA)
+	if n.Load() != 1 {
+		t.Fatal("cache dropped by ip host")
+	}
+	// and the unit updates rather than restarts
+	c1, _ := parseIOS("router-id 192.0.2.1\n" + base)
+	c2, _ := parseIOS("router-id 192.0.2.1\n" + base + "ip host newbox 10.50.0.77\n")
+	r := &Router{}
+	for _, u := range r.units(c1, c2) {
+		if u.name == "dns" {
+			if u.update == nil {
+				t.Fatal("dns unit has no update")
+			}
+			if fmt.Sprint(u.spec(c1)) == fmt.Sprint(u.spec(c2)) {
+				t.Fatal("spec does not see the host")
+			}
+		}
 	}
 }

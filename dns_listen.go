@@ -21,6 +21,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -521,4 +522,24 @@ func dnsListenScope(c *Config) (addrs []netip.Addr, ifaces []string) {
 		ifaces[i] = strings.TrimSpace(n)
 	}
 	return addrs, ifaces
+}
+
+// dnsRDNSSInterfaces are the RA interfaces on which the router may announce its
+// own address as DNS server (RDNSS, RFC 8106): those whose addresses the
+// forwarder listens on. That is every RA interface with the default listeners,
+// and with explicit ones only the interfaces named in "ip dns listen interface".
+// The RA daemon announces an address of the interface inside an advertised
+// prefix, or <delegated prefix>::1; both are interface addresses the listeners
+// pick up at their next rescan, without a restart.
+func dnsRDNSSInterfaces(c *Config) []string {
+	if c.DNS == nil || c.RA == nil {
+		return nil
+	}
+	var out []string
+	for _, i := range c.RA.Interfaces {
+		if len(c.DNS.Listen) == 0 && len(c.DNS.ListenInterfaces) == 0 || slices.Contains(c.DNS.ListenInterfaces, i.Name) {
+			out = append(out, i.Name)
+		}
+	}
+	return out
 }

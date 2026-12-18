@@ -46,7 +46,14 @@ LAN clients now resolve `nas.home` locally, get the names of DHCP clients under
 - the address of each DHCP pool that is given by address.
 
 `ip dns listen A.B.C.D|X:X::X [port N]` and `ip dns listen interface IFNAME` replace
-those defaults (both may be repeated). Interface listeners follow address changes:
+those defaults (both may be repeated). The router announces itself as DNS server in its
+router advertisements (RDNSS) only on interfaces the forwarder listens on: every RA
+interface with the default listeners, and with explicit ones only those named in
+`ip dns listen interface`. With `ip dns listen ADDRESS` only, set
+`ipv6 nd ra dns server X:X::X` yourself. The announced address (an interface address
+in an advertised prefix, or `<delegated prefix>::1`) is an interface address, so a
+listener is opened on it at the next rescan when the prefix changes; the cache is kept.
+The forwarder never binds the wildcard `::` or `0.0.0.0`. Interface listeners follow address changes:
 the forwarder rescans every 5 s and binds or closes sockets. An interface in a VRF is
 served with sockets bound to that VRF, so clients of a VRF are answered in it.
 
