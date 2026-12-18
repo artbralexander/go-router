@@ -122,7 +122,7 @@ func TestPBRValidation(t *testing.T) {
 		"route-map M permit 10\n set table 1000001\ninterface eth1\n ip policy route-map M\n":                                                                   "reserved",
 		"vrf definition red\ninterface eth2\n vrf forwarding red\n ip policy route-map M\nroute-map M permit 10\n set table 7\nip policy rule-priority 999\n":   "below 1000",
 		// a route-map with policy routing clauses cannot filter BGP routes
-		"route-map M permit 10\n match ip address A\nrouter bgp 65000\n neighbor 192.0.2.9 remote-as 65001\n address-family ipv4 unicast\n  neighbor 192.0.2.9 route-map M in\n": "only supported for policy routing",
+		"route-map M permit 10\n match ip address A\nrouter bgp 65000\n neighbor 192.0.2.9 remote-as 65001\n address-family ipv4 unicast\n  neighbor 192.0.2.9 route-map M in\n": "only supported for packets",
 	} {
 		_, err := parseIOS(base + in)
 		if err == nil || !strings.Contains(err.Error(), want) {
@@ -427,5 +427,32 @@ func TestPBRConfigureTerminal(t *testing.T) {
 	}
 	if m := c.Policy.RouteMaps["P"][0].Match.IPAddress; !slices.Equal(m, []string{"A", "B"}) {
 		t.Errorf("match line must replace: %v", m)
+	}
+}
+
+func TestRouteMapMatchInterface(t *testing.T) {
+	in := "router-id 1.1.1.1\nroute-map NAT permit 10\n match interface eth1 eth2\n match ip address A\n" +
+		"ip access-list extended A\n permit ip any any\n"
+	c, err := parseIOS(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m := c.Policy.RouteMaps["NAT"][0].Match; !slices.Equal(m.Interface, []string{"eth1", "eth2"}) {
+		t.Fatalf("match %+v", m)
+	}
+	out := renderIOS(c)
+	if !strings.Contains(out, " match interface eth1 eth2\n") {
+		t.Errorf("render:\n%s", out)
+	}
+	if c2, err := parseIOS(out); err != nil || renderIOS(c2) != out {
+		t.Errorf("round trip: %v", err)
+	}
+	// policy routing does not use the output interface, BGP has none
+	if _, err := parseIOS(in + "interface eth1\n ip policy route-map NAT\n"); err == nil || !strings.Contains(err.Error(), "not supported in policy routing") {
+		t.Errorf("pbr: %v", err)
+	}
+	bgp := in + "router bgp 65000\n neighbor 192.0.2.9 remote-as 65001\n address-family ipv4 unicast\n  neighbor 192.0.2.9 route-map NAT out\n"
+	if _, err := parseIOS(bgp); err == nil || !strings.Contains(err.Error(), "not routes") {
+		t.Errorf("bgp: %v", err)
 	}
 }

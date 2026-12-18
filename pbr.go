@@ -94,6 +94,9 @@ func pbrRouteMapLines(e RouteMapEntry) []string {
 	if m.LengthMax > 0 {
 		out = append(out, fmt.Sprintf("match length %d %d", m.LengthMin, m.LengthMax))
 	}
+	if len(m.Interface) > 0 {
+		out = append(out, "match interface "+strings.Join(m.Interface, " "))
+	}
 	hops := slices.Clone(s.NextHopVerify)
 	slices.SortFunc(hops, func(a, b PBRVerifyHop) int { return a.Seq - b.Seq })
 	for _, h := range hops {
@@ -125,7 +128,7 @@ func pbrOnlyClause(p *PolicyConfig, name string) string {
 	}
 	for _, e := range bySeq(p.RouteMaps[name], func(e RouteMapEntry) int { return e.Seq }) {
 		if l := pbrRouteMapLines(e); len(l) > 0 {
-			return fmt.Sprintf("sequence %d: %q is only supported for policy routing (ip policy route-map)", e.Seq, l[0])
+			return fmt.Sprintf("sequence %d: %q is only supported for packets (ip policy route-map, NAT), not routes", e.Seq, l[0])
 		}
 	}
 	return ""

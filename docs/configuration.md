@@ -485,13 +485,14 @@ ip local policy route-map OTHER                ! the router's own traffic; ipv6 
 ip policy rule-priority 500                    ! first ip rule priority (default 500)
 ```
 
-Each entry may have one forwarding action per family. A route-map applied with `ip policy`
+`match interface NAME [NAME...]` (the packet's output interface) is for NAT route-maps;
+policy routing and BGP reject it. Each entry may have one forwarding action per family. A route-map applied with `ip policy`
 may only use these clauses, and a route-map with them cannot be used by BGP. Remove with
 `no ip policy route-map NAME`, `no ip local policy route-map NAME`, `no ip policy
 rule-priority`, and inside the route-map `no match ip address ...`, `no set ...`. JSON:
 `policy_routing` (`interfaces` with `name`, `route_map`, `route_map_v6`; `local`,
 `local_v6`, `rule_priority`) and in route-map entries `match.ip_address`,
-`match.ipv6_address`, `match.length_min`, `match.length_max`, `set.next_hop`,
+`match.ipv6_address`, `match.length_min`, `match.length_max`, `match.interface`, `set.next_hop`,
 `set.next_hop_v6`, `set.next_hop_verify` (`seq`, `addr`, `track`), `set.default_next_hop`,
 `set.default_next_hop_v6`, `set.interface`, `set.vrf`, `set.table`.
 
