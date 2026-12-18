@@ -207,7 +207,7 @@ func (o *OSPF6) initIface(ctx context.Context, ic OSPF6IfaceConf) (*ospf6Iface, 
 		aid = addrToU32(a)
 	}
 	i := &ospf6Iface{cfg: ic, ifc: info, id: uint32(info.Index), cost: 10, prio: 1, nbrs: map[uint32]*ospf6Nbr{}, authSeq: map[uint32]uint64{},
-		p2p: ic.Network == "point-to-point", passive: ic.Passive || info.Loop || o.cfg.passiveByDefault(ic.Name), area: aid}
+		p2p: ic.Network == "point-to-point", passive: ic.Passive || info.Loop || o.cfg.passiveByDefault(info.Name, ic.Name), area: aid}
 	if ic.Cost > 0 {
 		i.cost = uint16(ic.Cost)
 	}

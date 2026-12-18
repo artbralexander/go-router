@@ -67,6 +67,17 @@
   },
   "ospf": {
     "area": "0.0.0.0",
+    "networks": [
+      {
+        "prefix": "10.95.0.0/24",
+        "area": "0.0.0.0"
+      }
+    ],
+    "passive_interface_default": true,
+    "no_passive_interfaces": [
+      "10.91.2.2",
+      "10.91.6.2"
+    ],
     "default_information": {
       "always": true,
       "metric": 33,
@@ -103,10 +114,6 @@
       },
       {
         "address": "172.16.0.1",
-        "passive": true
-      },
-      {
-        "address": "10.95.0.1",
         "passive": true
       }
     ]

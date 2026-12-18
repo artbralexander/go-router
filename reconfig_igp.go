@@ -58,7 +58,7 @@ func (o *OSPF) reconfigureLocked(cfg *OSPFConfig) {
 			o.detach(i)
 			continue
 		}
-		if ospfCircuit(i.cfg) != ospfCircuit(ic) || i.passive != (ic.Passive || i.ifc.Loop || cfg.passiveByDefault(ic.Name)) {
+		if ospfCircuit(i.cfg) != ospfCircuit(ic) || i.passive != (ic.Passive || i.ifc.Loop || cfg.passiveByDefault(i.ifc.Name, ic.Address)) {
 			o.log.Warn("configuration change resets adjacencies", "if", i.ifc.Name)
 			o.detach(i)
 			continue // opened again below
@@ -137,7 +137,7 @@ func (o *OSPF6) reconfigure(cfg *OSPF6Config) {
 			o.detach(i)
 			continue
 		}
-		if ospf6Circuit(i.cfg) != ospf6Circuit(ic) || i.passive != (ic.Passive || i.ifc.Loop || cfg.passiveByDefault(ic.Name)) {
+		if ospf6Circuit(i.cfg) != ospf6Circuit(ic) || i.passive != (ic.Passive || i.ifc.Loop || cfg.passiveByDefault(i.ifc.Name, ic.Name)) {
 			o.log.Warn("configuration change resets adjacencies", "if", i.ifc.Name)
 			o.detach(i)
 			continue

@@ -44,9 +44,9 @@ type IGPOptions struct {
 }
 
 // passiveByDefault reports whether "passive-interface default" makes the
-// interface passive.
-func (o *IGPOptions) passiveByDefault(name string) bool {
-	return o.PassiveDefault && !slices.Contains(o.NonPassive, name)
+// interface passive. "no passive-interface" names it or its address.
+func (o *IGPOptions) passiveByDefault(name, addr string) bool {
+	return o.PassiveDefault && !slices.Contains(o.NonPassive, name) && (addr == "" || !slices.Contains(o.NonPassive, addr))
 }
 
 func (o *IGPOptions) distance() uint8 {
