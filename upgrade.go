@@ -36,6 +36,10 @@ type upgradeManifest struct {
 	Version  string                 `json:"version"`
 	Features []string               `json:"features,omitempty"`
 	Files    map[string]packageFile `json:"files"`
+	// Key and Signature sign the manifest (upgrade_sign.go): the key ID, and the
+	// Ed25519 signature of signedMessage in base64.
+	Key       string `json:"key,omitempty"`
+	Signature string `json:"signature,omitempty"`
 }
 
 // featureUUIDRoot marks a system that runs from a disk whose kernel command line
@@ -626,6 +630,11 @@ func (u *upgrader) install(ctx context.Context, src string, out io.Writer) error
 	if err != nil {
 		return err
 	}
+	key, err := authenticate(m)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "Signed with trusted key %s\n", key)
 	file, err := u.flashPath(name)
 	if err != nil {
 		return err
@@ -661,8 +670,13 @@ func (u *upgrader) install(ctx context.Context, src string, out io.Writer) error
 			return err
 		}
 		defer f.Close()
-		if _, err = readPackage(f, u.unpack(mnt, bootDir)); err != nil {
+		again, err := readPackage(f, u.unpack(mnt, bootDir))
+		if err != nil {
 			return err
+		}
+		// what was written is what was checked: the file in flash: did not change since
+		if string(again.signedMessage()) != string(m.signedMessage()) {
+			return errors.New("the package in flash: changed while it was installed")
 		}
 		return writeFstab(mnt, root, u.bootSpec(run))
 	})

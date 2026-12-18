@@ -259,7 +259,7 @@ func installPackage(t *testing.T, version string, features []string) []byte {
 		sum := sha256.Sum256(b)
 		m.Files[n] = packageFile{Size: int64(len(b)), SHA256: hex.EncodeToString(sum[:])}
 	}
-	mj, _ := json.Marshal(m)
+	mj, _ := json.Marshal(signTestManifest(m))
 	add("manifest.json", mj)
 	for _, n := range packageMembers {
 		add(n, files[n])

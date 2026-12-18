@@ -9,6 +9,8 @@
 .vscode/
 vm/out/
 vm/stage/
+# the private key that signs upgrade packages: keep it, never commit it
+vm/keys/
 lab/fwaccel/probe.bin
 /lab/pki/pkitool
 # test results and failure diagnostics (lab/test.sh, lab/lib.sh)

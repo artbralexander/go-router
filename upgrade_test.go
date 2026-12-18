@@ -38,7 +38,7 @@ func testPackage(t *testing.T, version string, damage bool) []byte {
 		}
 		_, _ = w.Write(b)
 	}
-	mj, _ := json.Marshal(m)
+	mj, _ := json.Marshal(signTestManifest(m))
 	add("manifest.json", mj)
 	for _, n := range packageMembers {
 		add(n, files[n])

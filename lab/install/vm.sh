@@ -13,10 +13,13 @@ here=$(cd "$(dirname "$0")" && pwd)
 iso=${1:-$here/../../vm/out/bgprouter.iso}
 iso=$(cd "$(dirname "$iso")" && pwd)/$(basename "$iso")
 upg=${iso%.iso}.upg
+# the key that signed the package: the lab signs its own variants of it
+key=${UPGRADE_KEY:-$here/../../vm/keys/upgrade.pem}
+key=$(cd "$(dirname "$key")" && pwd)/$(basename "$key")
 [ $# -gt 0 ] && shift
 kvm=
 [ -e /dev/kvm ] && kvm="--device /dev/kvm"
-docker run --rm $kvm -e "EXPECT=${EXPECT:-}" -v "$here/vm.py:/vm.py:ro" -v "$iso:/in/bgprouter.iso:ro" -v "$upg:/in/new.upg:ro" \
+docker run --rm $kvm -e "EXPECT=${EXPECT:-}" -v "$here/vm.py:/vm.py:ro" -v "$iso:/in/bgprouter.iso:ro" -v "$upg:/in/new.upg:ro" -v "$key:/in/upgrade.pem:ro" \
   alpine:3.21 sh -c '
-  apk add -q qemu-system-x86_64 qemu-img ovmf python3 py3-pexpect >/dev/null
+  apk add -q qemu-system-x86_64 qemu-img ovmf python3 py3-pexpect openssl >/dev/null
   mkdir -p /work && exec python3 -u /vm.py "$@"' sh "$@"

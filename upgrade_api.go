@@ -75,6 +75,11 @@ func withSystemAPI(next http.Handler) http.Handler {
 			m, sum, err := system.verify(q.Get("name"), q.Get("sha256"))
 			if err == nil {
 				fmt.Fprintf(out, "Version %s\nSHA-256 %s\nVerified: the image is intact\n", m.Version, sum)
+				if key, err := authenticate(m); err != nil {
+					fmt.Fprintf(out, "Not installable: %v\n", err)
+				} else {
+					fmt.Fprintf(out, "Signed with trusted key %s\n", key)
+				}
 			}
 			return err
 		})

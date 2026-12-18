@@ -4,6 +4,9 @@
 # upgrades a running router ("install" in the CLI), and vm/out/bgprouter.iso, which
 # installs one onto hardware from a USB stick or DVD. Needs Docker; run in Git Bash.
 # VERSION names the build; it defaults to the source version, commit and date.
+# UPGRADE_KEY is the Ed25519 private key (PEM) that signs the upgrade package; the image
+# trusts its public key, so a router built with it installs only packages signed with
+# it. Default vm/keys/upgrade.pem, created on first use: keep that file.
 set -eu
 cd "$(dirname "$0")/.."
 export MSYS_NO_PATHCONV=1
@@ -20,5 +23,14 @@ if [ -z "${VERSION:-}" ]; then
   [ -z "$rev" ] || VERSION="$VERSION-$rev"
   VERSION="$VERSION-$(date +%Y%m%d%H%M)"
 fi
-docker run --rm --privileged -e "VERSION=$VERSION" -v "$PWD/vm/stage:/in:ro" -v "$OUT:/out" -v "$PWD/vm/mkimage.sh:/mkimage.sh:ro" \
-  alpine:3.21 sh /mkimage.sh
+KEY=${UPGRADE_KEY:-vm/keys/upgrade.pem}
+if [ ! -f "$KEY" ]; then
+  mkdir -p "$(dirname "$KEY")"
+  kdir=$(cd "$(dirname "$KEY")" && pwd)
+  docker run --rm -v "$kdir:/k" alpine:3.21 sh -c "apk add -q openssl >/dev/null && umask 077 && openssl genpkey -algorithm ed25519 -out /k/$(basename "$KEY")"
+  echo "NOTE: created the upgrade signing key $KEY. Keep it: images built now install only" >&2
+  echo "      packages signed with it. It is not in git (vm/keys/ is ignored)." >&2
+fi
+kdir=$(cd "$(dirname "$KEY")" && pwd)
+docker run --rm --privileged -e "VERSION=$VERSION" -e "KEY=/keys/$(basename "$KEY")" -v "$PWD/vm/stage:/in:ro" -v "$OUT:/out" \
+  -v "$kdir:/keys:ro" -v "$PWD/vm/mkimage.sh:/mkimage.sh:ro" alpine:3.21 sh /mkimage.sh
