@@ -434,7 +434,8 @@ func cliTree() *cliNode {
 			).do(func(c *cliCtx, _ []string) error { return c.showRouteMap("") }),
 			kw("firewall", "Firewall and NAT ruleset", fwAccelShowNode(), fwExplainNode()).do(func(c *cliCtx, _ []string) error { return c.showFirewall() }),
 			objectGroupShowNode(), // firewall (cli_fw.go)
-			aclShowNode("access-lists", ""), zoneShowNodes()[0], zoneShowNodes()[1], zoneShowNodes()[2],
+			aclShowNode("access-lists", ""), zoneShowNodes()[0], zoneShowNodes()[1],
+			qosPolicyMapShow(zoneShowNodes()[2]), qosClassMapShow(), // QoS area (cli_qos.go)
 			nat64ShowNode(),
 			nat66ShowNode(),
 			conntrackShowNode(),

@@ -493,6 +493,25 @@ MSYS_NO_PATHCONV=1 docker run -i --rm --network none --cap-add NET_ADMIN --cap-a
   --sysctl net.ipv6.conf.all.forwarding=1 --entrypoint sh bgplab-gorouter -s < lab/tunnels.sh
 ```
 
+## QoS
+
+QoS ([qos.md](qos.md)) needs `tc` (iproute2), nftables, and the kernel's `sch_htb`,
+`sch_fq_codel`, `sch_red`, `sch_pfifo` and, for `fair-queue cake`, `sch_cake`. The `qos`
+unit loads the table `inet bgprouter_qos` and builds each output policy's HTB tree (root
+handle `4242:`); it logs `qos: queues applied interface=IF policy=P classes=N` when it
+builds a tree and `qos: queues not applied interface=IF err=...` (once per new error) when
+it cannot. A keeper rebuilds missing trees every 10 seconds, so a PPP or WireGuard device
+that comes back gets its queues again without a configuration change. Shutdown removes the
+table and every `4242:` root; other root qdiscs are never removed.
+
+`lab/qos.sh` checks shaping, priority under congestion, fq_codel, policing, marking,
+removal and the keeper with real traffic (29 checks, about 1.5 minutes):
+
+```sh
+MSYS_NO_PATHCONV=1 docker run -i --rm --network none --cap-add NET_ADMIN --cap-add SYS_ADMIN \
+  --entrypoint sh bgplab-gorouter -s < lab/qos.sh
+```
+
 ## Loopback interfaces
 
 `interface LoopbackN` is a dummy device with the alias `bgprouter:loopback`
@@ -722,6 +741,10 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 
 | Symptom | Where to look |
 |---|---|
+| `show policy-map interface` says `% queues not in place` | The reason follows. `Specified qdisc kind is unknown`: the kernel lacks the module (`sch_cake` for `fair-queue cake`, `sch_htb`, `sch_red`). `Cannot find device`: the interface does not exist yet; the keeper retries every 10 s. `the speed of IF is unknown`: percentages at the top of the policy on a virtual device; use `shape average` in bit/s. |
+| Shaping is applied but latency under load stays high | The shaper must be below the real bottleneck (shape to about 90-95% of the line rate), and the class needs `fair-queue` (or a short `queue-limit`); a plain class-default is a long FIFO. Download bufferbloat needs shaping on the LAN interface's output. |
+| A QoS class counts no packets | `show policy-map interface IF`: the classified counters come from `nft list table inet bgprouter_qos`. Classes are tried in order, so an earlier class (or `match any`) can take the packets; DSCP set by an input policy is seen by the output policy's classification. |
+| A policed class bursts above its CIR after being idle | nftables' byte limiter allows one second at the CIR plus `bc` at once; the long-term rate is the CIR ([qos.md](qos.md#limits-and-differences-from-ios)). |
 | A tunnel is `missing` in `show tunnel`, or the router logs `GRE: ip link add ...` | The kernel refused the device. `File exists`: another tunnel of the same kind has the same endpoints (and key), or a device of that name exists without the alias `bgprouter:gre`. `Unknown device type`: the kernel lacks the module (`ip6_gre`, `ipip`, `sit`, `ip6_tunnel`). |
 | A tunnel is up but nothing comes back | Tunnels have no keepalive: `up` only says the device exists. Check that the peer has the endpoints reversed and the same mode and key; with `input-policy drop`, the router opens the mode's protocol (47, 4 or 41) from the destination only. A 6in4 tunnel broker needs the router's public address as `tunnel source`; behind NAT it does not work. |
 | Large TCP transfers stall through a tunnel | Path MTU: add `ip tcp adjust-mss` / `ipv6 tcp adjust-mss` on the tunnel (tunnel MTU minus 40 or 60). `show tunnel` shows whether SYNs are being clamped. `no tunnel path-mtu-discovery` lets IPv4 outer packets fragment instead. |

@@ -2185,6 +2185,66 @@ In JSON, the forwarder is `"dns"` (fields `listen`, `listen_interfaces`, `access
 `rebinding_protection`, `rebinding_allow`, `dns64`, `private_reverse_zones`) and dynamic
 DNS is `"ddns"` (`methods`, `interfaces`).
 
+## Quality of service
+
+QoS uses IOS's Modular QoS CLI; the full guide is [qos.md](qos.md). Nothing happens until
+a policy-map is attached with `service-policy`.
+
+| Command | Mode | Meaning |
+|---|---|---|
+| `class-map [match-any\|match-all] NAME` | global | a class; `match-all` (the default) needs every `match` line |
+| `match [not] any\|dscp V...\|precedence V...\|protocol ip\|ipv6\|packet length [min N] [max N]` | class-map | DSCP and precedence take up to 8 values, numbers or names |
+| `match access-group name NAME`, `match access-group N` | class-map | packets the IPv4 and/or IPv6 access list of that name permits |
+| `policy-map NAME`, `class NAME`, `class class-default` | global, policy-map | a policy and its classes, in order |
+| `bandwidth KBPS`, `bandwidth percent N`, `bandwidth remaining percent N` | policy-map class | guaranteed share |
+| `priority KBPS [BURST]`, `priority percent N [BURST]` | policy-map class | low-latency queue capped at its rate |
+| `shape average BPS`, `shape average percent N` | policy-map class | ceiling in bit/s; a lone shaped `class-default` shapes the interface |
+| `police [cir] BPS [bc BYTES] [conform-action A] [exceed-action A]` | policy-map class | policer; `A`: `transmit`, `drop`, `set-dscp-transmit DSCP` |
+| `set dscp V`, `set precedence V` | policy-map class | marking |
+| `fair-queue`, `fair-queue cake` | policy-map class | fq_codel, or cake (extension) |
+| `queue-limit N [packets]`, `random-detect` | policy-map class | FIFO length; RED |
+| `service-policy NAME` | policy-map class | child policy (two levels at most) |
+| `service-policy input NAME`, `service-policy output NAME` | interface | attach a policy; input polices and marks only |
+
+```
+class-map match-any VOICE
+ match dscp ef
+policy-map CHILD
+ class VOICE
+  priority 1000
+ class class-default
+  fair-queue
+policy-map WAN
+ class class-default
+  shape average 20000000
+  service-policy CHILD
+!
+interface eth0
+ service-policy output WAN
+```
+
+In JSON the section is `qos`:
+
+```json
+"qos": {
+  "class_maps": [{"name": "VOICE", "match_any": true, "matches": [{"dscp": [46]}]}],
+  "policy_maps": [
+    {"name": "CHILD", "classes": [{"class": "VOICE", "priority_kbps": 1000}],
+     "class_default": {"fair_queue": "fq-codel"}},
+    {"name": "WAN", "class_default": {"shape_bps": 20000000, "service_policy": "CHILD"}}
+  ],
+  "interfaces": [{"name": "eth0", "output": "WAN"}]
+}
+```
+
+Other keys: `match`: `not`, `any`, `precedence`, `access_group`, `protocol`,
+`length_min`, `length_max`; class: `bandwidth_kbps`, `bandwidth_percent`,
+`bandwidth_remaining`, `priority_percent`, `priority_burst`, `shape_percent`, `police`
+(`cir`, `bc`, `conform`, `conform_dscp`, `exceed`, `exceed_dscp`), `set_dscp`,
+`set_precedence`, `queue_limit`, `random_detect`; interface: `input`. Changing the QoS
+section replaces the nftables table at once and rebuilds the queues of the interfaces
+whose plan changed, nothing else.
+
 ## VPP dataplane
 
 `dataplane vpp` hands ports to [FD.io VPP](https://fd.io), which forwards for them

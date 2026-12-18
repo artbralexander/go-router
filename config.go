@@ -69,6 +69,7 @@ type Config struct {
 	VRRP      []VRRPGroup      `json:"vrrp,omitempty"`             // HA: vrrp groups (vrrp.go)
 	MultiWAN  *MultiWANConfig  `json:"multi_wan,omitempty"`        // multi-WAN: wan uplink, wan load-balance (mwan.go)
 	WANExtra  []*WANConfig     `json:"wan_extra,omitempty"`        // multi-WAN: DHCP clients of further uplinks (mwan.go)
+	QoS       *QoSConfig       `json:"qos,omitempty"`              // QoS area: class-maps, policy-maps, service-policy (qos_config.go)
 	SNMP      *SNMPConfig      `json:"snmp,omitempty"`             // monitoring: snmp-server (snmp_config.go)
 	Flow      *FlowConfig      `json:"flow,omitempty"`             // monitoring: flow record/exporter/monitor (flow_config.go)
 	Metrics   *MetricsConfig   `json:"metrics,omitempty"`          // monitoring: ip http metrics (metrics.go)
@@ -631,6 +632,9 @@ func (c *Config) validateServices() error {
 		return err
 	}
 	if err := validateTCPMSS(c); err != nil { // tunnels area (tcp_mss.go)
+		return err
+	}
+	if err := validateQoS(c); err != nil { // QoS area (qos_config.go)
 		return err
 	}
 	if err := validateWireGuard(c); err != nil {

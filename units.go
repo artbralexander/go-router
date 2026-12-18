@@ -718,6 +718,23 @@ func (r *Router) units(old, target *Config) []*unit {
 		spec:  func(c *Config) any { return struct{ Script string }{tcpMSSScript(c)} },
 		start: r.startTCPMSS})
 
+	// QoS area (qos_unit.go): always present, so that queues and the table an
+	// earlier process left are removed
+	same(&unit{name: "qos", class: classResource,
+		spec: func(c *Config) any {
+			s, err := qosNftScript(c)
+			e := ""
+			if err != nil {
+				e = err.Error()
+			}
+			return struct {
+				Q      *QoSConfig
+				Script string
+				Err    string
+			}{c.QoS, s, e}
+		},
+		start: r.startQoS})
+
 	// connection tracking settings (ct_config.go): always present, so that removing
 	// them puts back what the kernel had
 	same(&unit{name: "conntrack", class: classResource,
