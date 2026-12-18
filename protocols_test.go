@@ -485,3 +485,21 @@ func TestVRFLeakIntoBGP(t *testing.T) {
 	}
 	l.stop()
 }
+
+func TestCLIConfigureProtocolOptions(t *testing.T) {
+	e := newE2ERig(t, "router-id 1.1.1.1\nroute-map RM permit 10\nend\n")
+	e.mustApply(t, "router ospf 1", "network 10.0.0.0 0.0.0.255 area 0", "passive-interface default", "no passive-interface eth1",
+		"redistribute static metric 5", "redistribute static metric-type 1 route-map RM", "default-information originate always", "end")
+	o := e.r.config().OSPF
+	if o == nil || !o.PassiveDefault || !reflect.DeepEqual(o.NonPassive, []string{"eth1"}) || len(o.Networks) != 1 || o.DefaultInfo == nil || !o.DefaultInfo.Always {
+		t.Fatalf("%+v", o)
+	}
+	if r := o.RedistOptions["static"]; r.Metric != nil || r.MetricType != 1 || r.RouteMap != "RM" || !reflect.DeepEqual(o.Redistribute, []string{"static"}) {
+		t.Errorf("a new redistribute line must replace the old one: %+v %v", r, o.Redistribute)
+	}
+	e.mustApply(t, "router ospf 1", "no passive-interface default", "passive-interface eth1", "no redistribute static", "no default-information originate", "end")
+	o = e.r.config().OSPF
+	if o.PassiveDefault || len(o.NonPassive) != 0 || len(o.Redistribute) != 0 || o.RedistOptions != nil || o.DefaultInfo != nil {
+		t.Errorf("after removal %+v", o)
+	}
+}
