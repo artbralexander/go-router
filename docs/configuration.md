@@ -37,7 +37,19 @@ service commit-mode
 In `configure terminal`:
 - Commands may be abbreviated (`int`, `nei`).
 - `?` shows help and Tab completes.
-- `no <command>` removes a setting.
+- `no <command>` removes a setting. Free text may be repeated in full or left out:
+  `no description` and `no description uplink to core` both remove a description.
+  Removing some settings takes with it the lines that would otherwise bring it back:
+  - `no router ospf N` (the last OSPF process) removes every interface `ip ospf ...`
+    line, as IOS does; `no ipv6 router ospf N` likewise removes `ipv6 ospf ...` lines.
+  - `no zone security Z` removes `zone-member security Z` from the interfaces.
+  - `no lldp run` removes `lldp timer` and `lldp holdtime`; `no spanning-tree mode`
+    removes the other global `spanning-tree` lines. Both would turn the feature back on.
+  Some lines are implied by others and stay: `switchport mode access` while
+  `switchport access vlan N` is set, `ip ospf N area 0` while another `ip ospf` setting
+  or `passive-interface` names the interface, and a BGP neighbor's last `activate`
+  (a neighbor with none is active in both unicast families).
+- `show privilege` prints the session's privilege level, as on IOS.
 - A command from an enclosing mode leaves the sub-mode, as on IOS.
 - Interactive edits normally apply immediately. For a new [PPPoE client](#pppoe),
   the CLI holds the partial settings until it has both the source interface and

@@ -28,6 +28,8 @@ After `interface`, Tab and `?` also offer the types the router can create (`Loop
 | `show startup-config` | Contents of startup configuration |
 | `show clock` | The system clock in the configured time zone; a leading `*` means not synchronised |
 | `show clock detail` | Also the time source: NTP, another NTP client, or none |
+| `show privilege` | `Current privilege level is N`: the level of this session, as the daemon sees it (local socket: the SSH user's level; 15 without one) |
+| `show ip vrf`, `show ip vrf detail` | The older IOS spelling of `show vrf` and `show vrf detail` |
 | `show ntp associations` | NTP servers: state (`*` system peer, `+` candidate, `x` falseticker), ref ID, stratum, when, poll, reach, delay, offset, jitter |
 | `show ntp associations detail` | Per server: address, VRF, source, version, counters, root delay and dispersion, authentication, last error |
 | `show ntp status` | Synchronised or not, stratum, reference, offset, clock steps and slews, kernel state, serving counters |
@@ -638,6 +640,30 @@ The archive, rollback, confirmed changes, locks, copying and erasing; see
 All endpoints are on the Unix socket `/run/bgprouter/api.sock` (`bgprouter api PATH`, see [operations](operations.md#http-api)). `GET` returns JSON. Use `?vrf=NAME` for routing and BGP queries. DHCP, WAN and PPPoE status span the router. A `POST`
 needs the header `X-Requested-With: bgprouter`.
 
+Conventions, which every endpoint follows and new ones must too:
+
+- **Names:** JSON keys are `snake_case`. `/api/system` also carries its older capitalised
+  keys (`Hostname`, `RouterID`, `Version`, ...) next to the `snake_case` ones for existing
+  clients; the WireGuard mesh endpoints (`/api/wgmesh/...`) still use capitalised keys.
+- **Methods:** `GET` only reads. Everything that changes the router (clear, save,
+  rollback, apply) is `POST` with `X-Requested-With: bgprouter`, and answers a `GET`
+  with `405` (tested by `TestAPIActionsRefuseGET`), so a read-only login (privilege below
+  15) can send any `GET` and nothing else.
+- **Errors:** a status of 400 or above with a one-line plain-text message, which the CLI
+  prints as it is: `404 ... not configured` when the feature is not configured, `400`
+  for a bad argument, `403` for a missing privilege or header, `500` when the kernel
+  refuses or the platform lacks the feature (`only supported on Linux`). The
+  configuration endpoints (`/api/config...`) answer JSON instead:
+  `{"ok": false, "error": "..."}`.
+- **VRFs:** `?vrf=NAME` selects a VRF where the data is per VRF (`/api/routes`, `/api/rib`,
+  `/api/bgp/...`, `/api/neighbors`, `/api/static`, `/api/vrrp`, `/api/diag/...`,
+  `/api/firewall/explain`); `vrf=default` or none is the global table. The routing and
+  BGP endpoints answer `404` for an unknown VRF; `/api/vrrp` filters, so it answers an
+  empty list. Endpoints whose data spans the router (DHCP, WAN, PPPoE, NAT, the
+  firewall) list the VRF in each entry instead.
+- **Local only:** endpoints marked "local socket" answer only on the Unix socket, never
+  on the web listener (diagnostics, captures, tech-support, secrets).
+
 | Endpoint | Returns |
 |---|---|
 | `/api/diag/ping`, `/api/diag/traceroute`, `/api/diag/mtr` | `POST` JSON options (`dest`, `vrf`, `family`, `source`, ...): a stream of JSON lines (`start`, one per probe or round, `done`); local socket only |
@@ -649,7 +675,7 @@ needs the header `X-Requested-With: bgprouter`.
 | `/api/diag/capture/buffer`, `/api/diag/capture/pcap` | `?name=N[&hex=1]`: the captured packets decoded, or as a pcap file; local socket, privilege 15 |
 | `/api/diag/tech-support` | `POST {"file": PATH}` or `{}`: write the support archive, returns its path and size; local socket |
 | `/api/processes` | Components with `state`, `restarts` and `last_error`, `recovered_panics` and `goroutines` |
-| `/api/system` | Hostname, router ID, ASN and the protocols that are running; `reloading`, and `config_error` when the last applied change failed to start; `degraded` lists components that are not working |
+| `/api/system` | `hostname`, `router_id`, `version`, `go_version`, `uptime`, `asn` and the `protocols` that are running, `interface_naming`; `reloading`, and `config_error` when the last applied change failed to start; `degraded` lists components that are not working |
 | `/api/interfaces` | Interfaces, addresses, counters, and whether each is physical |
 | `/api/interfaces/clear-counters` | `POST [?interface=IF]`: `clear counters` |
 | `/api/neighbors` | `?family=ipv4\|ipv6[&interface=IF][&vrf=NAME]`: the ARP or ND table of one routing table |
@@ -730,7 +756,7 @@ needs the header `X-Requested-With: bgprouter`.
 | `/api/config/save` | `POST`: `write memory`. Answers the `revision` it saved |
 | `/api/config/validate` | `POST` a configuration: validated only |
 | `/api/config/archive` | The archive: `path`, `maximum`, `next`, `revisions` (`id`, `time`, `user`, `session`, `source`, `comment`, `saved`, `hash`, `size`), `running` (hash), `trial` and `boot` (`startup_error`, `recovered_from`, `unconfirmed`) |
-| `/api/config/archive/ID` | One revision as IOS text, secrets hidden (`?secrets=1` on the local socket) |
+| `/api/config/archive/{id}` | One revision as IOS text, secrets hidden (`?secrets=1` on the local socket) |
 | `/api/config/diff` | `?from=A&to=B` (`running`, `startup`, `factory`, a revision ID or, on the local socket, a file): contextual differences as text |
 | `/api/config/rollback` | `POST ?to=ID` or `?last=N`, with `confirm=SECONDS` and `comment=`: replace the running configuration with a revision |
 | `/api/config/replace` | `POST ?source=startup\|ID\|PATH`, or the configuration in the body (import): replace the running configuration; `confirm=SECONDS` keeps it on trial |

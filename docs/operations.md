@@ -168,9 +168,31 @@ complete. [configuration.md](configuration.md) covers configuration mode.
 ## Web UI
 
 Enable the web UI with `ip http server ADDR:PORT` and `username NAME secret PASSWORD`.
-It is a single page embedded in the binary, with no external assets. It shows system
-status, interfaces, the routing table, BGP neighbors, DHCP clients, WAN status, static
-routes and DNS. It can also edit the configuration as JSON: validate it, then save it.
+It is a single page embedded in the binary, with no external assets. Four tabs:
+
+- **Status** (refreshed every 5 s): system, WAN and DNS; interfaces; DHCP clients with
+  their pool; and, each only when configured, NTP, multi-WAN uplinks (state, gateway,
+  weight, share of new connections), VRRP groups (state, effective priority, master),
+  firewall zone pairs with per-class counters, access lists that are applied with
+  per-entry counters, QoS service policies with per-class counters, BGP neighbors and
+  firewall acceleration. These panels are read-only views of the endpoints the CLI's
+  `show` commands use (`/api/ntp`, `/api/multi-wan`, `/api/vrrp`, `/api/firewall/zones`,
+  `/api/firewall/access-lists`, `/api/qos`); configure the features in the CLI.
+- **Setup**: WAN, LAN, DHCP, router advertisements, DNS forwarder, NAT, port forwards,
+  reservations and the web login. Saving keeps everything the form does not show (other
+  pools, CLI-written NAT, TLS, more web users, privilege levels, access classes).
+- **Routing**: static routes and the routing table.
+- **Advanced**: the whole configuration as IOS text (as `show running-config` prints it)
+  and as JSON. Both validate (`POST /api/config/validate`) and save (`POST /api/config`)
+  through the same parser and validation as the CLI, so every section the CLI accepts
+  (zones, QoS, VRRP, multi-WAN, ...) can be edited here. Secrets show as `********` and
+  keep their running value when saved unchanged.
+
+**Privilege levels:** a login below privilege 15 (`username NAME privilege N secret ...`,
+see [system.md](system.md)) sees every tab, but the router refuses its changes with
+`403 privilege level 15 is required to change the router`; the page marks itself
+`Read-only (privilege N)` and disables its save buttons. `ip http access-class` limits
+which addresses reach the UI at all.
 
 Security:
 - **A password is required**, on every address. The configuration keeps it as a

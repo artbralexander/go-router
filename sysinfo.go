@@ -417,10 +417,16 @@ type ProcessCPU struct {
 }
 
 type MemoryStatus struct {
-	Total, Free, Available, Buffers, Cached, SwapTotal, SwapFree uint64
-	RouterHeap                                                   uint64 `json:"router_heap"`
-	RouterSys                                                    uint64 `json:"router_sys"`
-	Goroutines                                                   int    `json:"goroutines"`
+	Total      uint64 `json:"total"`
+	Free       uint64 `json:"free"`
+	Available  uint64 `json:"available"`
+	Buffers    uint64 `json:"buffers"`
+	Cached     uint64 `json:"cached"`
+	SwapTotal  uint64 `json:"swap_total"`
+	SwapFree   uint64 `json:"swap_free"`
+	RouterHeap uint64 `json:"router_heap"`
+	RouterSys  uint64 `json:"router_sys"`
+	Goroutines int    `json:"goroutines"`
 }
 
 type FileSystemInfo struct {
