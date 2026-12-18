@@ -406,6 +406,8 @@ type Peer struct {
 	removed    atomic.Bool // de-configured: keep nothing of it
 	msgIn      atomic.Uint64
 	msgOut     atomic.Uint64
+	malformed  atomic.Uint64      // UPDATEs whose routes were treated as withdrawn (RFC 7606)
+	discarded  atomic.Uint64      // malformed attributes dropped from UPDATEs that were kept
 	cancel     context.CancelFunc // automatic mesh peers: stops run
 	learnedAS  atomic.Uint32      // the AS of a "remote-as external" neighbor, from its OPEN
 }
@@ -775,9 +777,12 @@ type session struct {
 	done      chan struct{}
 	closeOnce sync.Once
 
-	nrecv  int               // paths received from the peer, for maximum-prefix; guarded by BGP.mu
-	maxHit bool              // maximum-prefix already tripped
-	adjOut map[nlri]struct{} // guarded by BGP.mu
+	nrecv  int  // paths received from the peer, for maximum-prefix; guarded by BGP.mu
+	maxHit bool // maximum-prefix already tripped
+	// malformedLog is when a malformed UPDATE of this session was last logged: a peer
+	// that keeps sending one must not fill the log. Guarded by BGP.mu.
+	malformedLog time.Time
+	adjOut       map[nlri]struct{} // guarded by BGP.mu
 	// ADD-PATH (RFC 7911): families where we receive / send path identifiers, and
 	// the identifiers advertised per prefix. Guarded by BGP.mu.
 	addRX, addTX map[afiSafi]bool
@@ -1014,7 +1019,8 @@ func (s *session) run() error {
 		switch typ {
 		case bgpKeepalive:
 		case bgpUpdate:
-			u, err := decodeUpdateAP(body, s.as4, func(f afiSafi) bool { return s.addRX[f] })
+			u, err := decodeUpdateOpts(body, updateOpts{as4: s.as4, addPath: func(f afiSafi) bool { return s.addRX[f] },
+				external: !s.peer.ibgp && !s.peer.confed})
 			if err != nil {
 				return s.fail(err)
 			}

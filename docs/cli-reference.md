@@ -377,7 +377,7 @@ needs the header `X-Requested-With: bgprouter`.
 | `/api/firewall/acceleration` | Firewall acceleration state, as `show firewall acceleration`; `?disasm=1` adds the XDP disassembly |
 | `/api/firewall/acceleration/flows` | Connections in the flowtable, read from conntrack |
 | `/api/vrfs` | VRFs and their routes |
-| `/api/bgp/neighbors` | BGP neighbors and session state |
+| `/api/bgp/neighbors` | BGP neighbors and session state. `malformed_updates` and `discarded_attributes` count what RFC 7606 error handling did since the daemon started (left out while 0); `show bgp neighbors` prints them as `Malformed updates`. |
 | `/api/bgp/rib` | BGP RIB (Loc-RIB) |
 | `/api/bgp/received` | Routes received from a neighbor (Adj-RIB-In) |
 | `/api/bgp/advertised` | Routes advertised to a neighbor (Adj-RIB-Out) |

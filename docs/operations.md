@@ -68,6 +68,7 @@ One failing part must not take the router down. There are three layers:
 | What goes wrong | What happens |
 |---|---|
 | A parser hits an internal error (a panic) on a packet from the network | The packet is dropped as malformed, which for BGP or LDP resets that one session. The log has `recovered from a panic` with a stack trace; `show processes` counts it. |
+| A BGP neighbor sends an UPDATE with a malformed attribute | The session stays up (RFC 7606, see [routing](routing.md)). The routes of that message are withdrawn, or only the attribute is dropped. The log has `malformed UPDATE: routes treated as withdrawn, session kept` with the reason, or `malformed attribute discarded, routes kept`, at most once a minute per session. `show bgp neighbors` counts both under `Malformed updates`. A prefix that is missing from one neighbor while that counter grows is being sent malformed: capture it with BMP or on the wire and report it to the neighbor. |
 | A component cannot start or stops with an error (a port in use, an address or interface not there yet) | Only that component is retried, after 1 s and then twice as long each time, up to 1 minute. The log says `component failed, restarting it`. |
 | A service cannot be created at boot (DHCP, DHCPv6, RA, PIM, EVPN, PPPoE) | It stays off (`failed` in `show processes`) until the configuration is applied again. The rest runs. |
 | Anything else crashes the daemon | The VM image runs it under OpenRC `supervise-daemon`, which starts it again after 2 s. Under Docker, set a restart policy. |
