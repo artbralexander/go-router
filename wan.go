@@ -113,6 +113,11 @@ type WANStatus struct {
 	DNS          []string `json:"dns,omitempty"`
 	Server       string   `json:"server,omitempty"`
 	LeaseExpires string   `json:"lease_expires,omitempty"`
+	PDState      string   `json:"pd_state,omitempty"`
+	Delegated    string   `json:"delegated_prefix,omitempty"`
+	PDExpires    string   `json:"pd_expires,omitempty"`
+	LANPrefixes  []string `json:"lan_prefixes,omitempty"`
+
 	// DHCPv4 client details (DHCP area)
 	LeaseObtained string   `json:"lease_obtained,omitempty"`
 	RenewAt       string   `json:"renew_at,omitempty"`
@@ -120,10 +125,6 @@ type WANStatus struct {
 	Distance      int      `json:"dhcp_distance,omitempty"`
 	Routes        []string `json:"dhcp_routes,omitempty"` // classless static routes installed
 	Domain        string   `json:"domain,omitempty"`
-	PDState       string   `json:"pd_state,omitempty"`
-	Delegated     string   `json:"delegated_prefix,omitempty"`
-	PDExpires     string   `json:"pd_expires,omitempty"`
-	LANPrefixes   []string `json:"lan_prefixes,omitempty"`
 }
 
 type WAN struct {
