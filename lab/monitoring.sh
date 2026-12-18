@@ -22,6 +22,7 @@ ip -n far addr add 198.51.100.2/24 dev f0
 ip -n far link set f0 up
 ip -n far route add default via 198.51.100.1
 ip link set sparepeer up
+for i in lan wan spare; do ip link set $i up; done
 
 ENGINE=80001f8804626770726f75746572
 cat >/tmp/base.conf <<EOC
@@ -75,6 +76,8 @@ flow monitor M
 interface lan
  ip flow monitor M input
  ip flow monitor M output
+interface wan
+ ip flow monitor M output
 EOC
 cat /tmp/base.conf /tmp/monpart.conf >/tmp/mon.conf
 
@@ -109,9 +112,9 @@ for i in $(seq 30); do mgr snmpget -v2c -c labcomm -t1 -r0 192.0.2.1 1.3.6.1.2.1
 
 # --- SNMP v2c
 out=$(mgr snmpget -v2c -c labcomm -On 192.0.2.1 1.3.6.1.2.1.1.5.0 1.3.6.1.2.1.1.6.0 2>&1 || true)
-echo "$out" | grep -q '"labmon"' && echo "$out" | grep -q 'lab rack' && ok "v2c get sysName and sysLocation" || fail "v2c get: $out"
+echo "$out" | grep -Eq 'STRING: "?labmon' && echo "$out" | grep -q 'lab rack' && ok "v2c get sysName and sysLocation" || fail "v2c get: $out"
 out=$(mgr snmpwalk -v2c -c labcomm -On 192.0.2.1 1.3.6.1.2.1.2.2.1.2 2>&1 || true)
-echo "$out" | grep -q '"lan"' && echo "$out" | grep -q '"wan"' && ok "walk ifDescr" || fail "ifDescr: $out"
+echo "$out" | grep -Eq 'STRING: "?lan"?$' && echo "$out" | grep -Eq 'STRING: "?wan"?$' && ok "walk ifDescr" || fail "ifDescr: $out"
 lanidx=$(cat /sys/class/net/lan/ifindex)
 out=$(mgr snmpbulkwalk -v2c -c labcomm -On 192.0.2.1 1.3.6.1.2.1.31.1.1.1.6 2>&1 || true)
 echo "$out" | grep -q "\.6\.$lanidx = Counter64" && ok "bulkwalk ifHCInOctets" || fail "ifHCInOctets: $out"
@@ -126,11 +129,11 @@ ok "access list drops other sources"
 
 # --- SNMP v3
 out=$(mgr snmpget -v3 -l authPriv -u alice -a SHA -A alicepass1 -x AES -X aliceprivpw -On 192.0.2.1 1.3.6.1.2.1.1.5.0 2>&1 || true)
-echo "$out" | grep -q '"labmon"' && ok "v3 authPriv get" || fail "v3: $out"
+echo "$out" | grep -Eq 'STRING: "?labmon' && ok "v3 authPriv get" || fail "v3: $out"
 out=$(mgr snmpget -v3 -l authPriv -u alice -a SHA -A wrongpass1 -x AES -X aliceprivpw -t1 -r0 192.0.2.1 1.3.6.1.2.1.1.5.0 2>&1 || true)
 echo "$out" | grep -qi 'authentication failure' && ok "v3 wrong password rejected" || fail "v3 wrong password: $out"
 out=$(mgr snmpget -v3 -l authNoPriv -u alice -a SHA -A alicepass1 -t1 -r0 192.0.2.1 1.3.6.1.2.1.1.5.0 2>&1 || true)
-echo "$out" | grep -q '"labmon"' && fail "group priv answered authNoPriv: $out"
+echo "$out" | grep -Eq 'STRING: "?labmon' && fail "group priv answered authNoPriv: $out"
 ok "v3 below the group's level refused"
 
 # --- traps: coldStart at start, linkDown/linkUp in both versions

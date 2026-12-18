@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -389,7 +390,10 @@ func TestFlowExport(t *testing.T) {
 	}
 	for _, proto := range []string{"ipfix", ""} {
 		c.Flow.Exporters[0].Protocol = proto
-		var sent [][]byte
+		var (
+			mu   sync.Mutex
+			sent [][]byte
+		)
 		g := newFlowEngine(time.Unix(1000, 0))
 		g.ifindex = func(n string) uint32 { return map[string]uint32{"eth0": 2, "eth1": 3}[n] }
 		g.dial = func(FlowExporter) (net.Conn, error) {
@@ -401,7 +405,9 @@ func TestFlowExport(t *testing.T) {
 					if err != nil {
 						return
 					}
+					mu.Lock()
 					sent = append(sent, slices.Clone(b[:n]))
+					mu.Unlock()
 				}
 			}()
 			return c1, nil
@@ -422,7 +428,10 @@ func TestFlowExport(t *testing.T) {
 		time.Sleep(50 * time.Millisecond)
 		var col flowCollector
 		var recs []string
-		for _, b := range sent {
+		mu.Lock()
+		got := slices.Clone(sent)
+		mu.Unlock()
+		for _, b := range got {
 			d, err := col.decode(b)
 			if err != nil {
 				t.Fatal(err)
