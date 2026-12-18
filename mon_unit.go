@@ -1,0 +1,345 @@
+package main
+
+// The monitoring area's units and HTTP API (docs/monitoring.md): the SNMP agent,
+// flow export and the metrics endpoint. Each unit takes back what it started:
+// sockets and goroutines end, the link hook is cleared, the nftables table is
+// deleted and conntrack accounting is restored.
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/netip"
+	"os"
+	"slices"
+	"strconv"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+// monRuntime is what the monitoring units keep (Router.mon).
+type monRuntime struct {
+	mu      sync.Mutex
+	snmp    *snmpAgent
+	flow    *flowEngine
+	fk      *flowKernel
+	flowErr string
+	lastIn  mibInput
+}
+
+// snmpLinkHook is called by the link monitor on every link state change
+// (iface_stats.go); nil while no agent runs.
+var snmpLinkHook atomic.Pointer[func(name string, index int, admin, up bool)]
+
+func (r *Router) monitoringUnits(old, target *Config, add func(*unit) *unit) {
+	vrfDeps := func(c *Config) []string {
+		var out []string
+		if c == nil {
+			return nil
+		}
+		if s := c.SNMP; s != nil {
+			if s.VRF != "" {
+				out = appendUnique(out, "vrf "+s.VRF)
+			}
+			for _, h := range s.Hosts {
+				if h.VRF != "" {
+					out = appendUnique(out, "vrf "+h.VRF)
+				}
+			}
+		}
+		if f := c.Flow; f != nil {
+			for _, e := range f.Exporters {
+				if e.VRF != "" {
+					out = appendUnique(out, "vrf "+e.VRF)
+				}
+			}
+		}
+		return out
+	}
+	deps := append(vrfDeps(old), vrfDeps(target)...)
+	add(&unit{name: "snmp", class: classResource, deps: deps,
+		spec: func(c *Config) any {
+			if !c.SNMP.enabled() {
+				return nil
+			}
+			return c.SNMP
+		},
+		start: r.startSNMP,
+		// communities, users, receivers and traps change in place; the listener's VRF
+		// and the engine ID need a new agent
+		restart: func(o, n *Config) string {
+			if o.SNMP.VRF != n.SNMP.VRF || o.SNMP.EngineID != n.SNMP.EngineID {
+				return "snmp-server vrf or engineID changed"
+			}
+			return ""
+		},
+		update: func(_, c *Config) error {
+			r.mon.mu.Lock()
+			a := r.mon.snmp
+			r.mon.mu.Unlock()
+			if a != nil {
+				a.setConfig(c.SNMP, c)
+			}
+			return nil
+		}})
+	add(&unit{name: "flow", class: classResource, deps: deps,
+		spec: func(c *Config) any {
+			if c.Flow == nil || len(c.Flow.Interfaces) == 0 {
+				return nil
+			}
+			return c.Flow
+		},
+		start: r.startFlow,
+		update: func(_, c *Config) error {
+			r.mon.mu.Lock()
+			g, k := r.mon.flow, r.mon.fk
+			r.mon.mu.Unlock()
+			if g == nil {
+				return nil
+			}
+			g.configure(c.Flow)
+			if k != nil {
+				if err := k.update(flowSlots(c.Flow)); err != nil {
+					return r.optional("flow", err)
+				}
+			}
+			return nil
+		}})
+}
+
+func (r *Router) startSNMP(c *Config) error {
+	a := newSNMPAgent(c.SNMP, c, r.mibInput)
+	r.mon.mu.Lock()
+	r.mon.snmp = a
+	r.mon.mu.Unlock()
+	r.onStop("snmp", func() {
+		snmpLinkHook.Store(nil)
+		r.mon.mu.Lock()
+		r.mon.snmp = nil
+		r.mon.mu.Unlock()
+	})
+	if r.super == nil || r.ctx == nil {
+		return nil
+	}
+	conns, err := snmpListen(c.SNMP.VRF, snmpAgentPort)
+	if err != nil {
+		return r.optional("snmp", err)
+	}
+	r.onStop("snmp", func() {
+		for _, cn := range conns {
+			cn.Close()
+		}
+	})
+	for _, cn := range conns {
+		r.launch("snmp", "snmp", func(ctx context.Context) error { a.serve(ctx, cn); return nil })
+	}
+	r.launch("snmp", "snmp-traps", func(ctx context.Context) error { a.sendTraps(ctx); return nil })
+	r.launch("snmp", "snmp-bgp-watch", func(ctx context.Context) error {
+		a.watchBGP(ctx, func() *BGP { return r.bgpRef.Load() })
+		return nil
+	})
+	hook := a.linkChanged
+	snmpLinkHook.Store(&hook)
+	a.notify("coldstart", oidColdStart)
+	return nil
+}
+
+func (r *Router) startFlow(c *Config) error {
+	g := newFlowEngine(time.Now())
+	g.configure(c.Flow)
+	r.mon.mu.Lock()
+	r.mon.flow, r.mon.flowErr = g, ""
+	r.mon.mu.Unlock()
+	r.onStop("flow", func() {
+		g.close()
+		r.mon.mu.Lock()
+		r.mon.flow, r.mon.fk = nil, nil
+		r.mon.mu.Unlock()
+	})
+	if r.super == nil || r.ctx == nil {
+		return nil
+	}
+	k, err := startFlowKernel(flowSlots(c.Flow))
+	if k != nil {
+		r.onStop("flow", k.stop)
+	}
+	if err != nil {
+		r.mon.mu.Lock()
+		r.mon.flowErr = err.Error()
+		r.mon.mu.Unlock()
+		return r.optional("flow", err)
+	}
+	r.mon.mu.Lock()
+	r.mon.fk = k
+	r.mon.mu.Unlock()
+	logFlowStart(c.Flow)
+	r.launch("flow", "flow-events", func(ctx context.Context) error { return runFlowEvents(ctx, g) })
+	r.launch("flow", "flow-dump", func(ctx context.Context) error {
+		t := time.NewTicker(30 * time.Second)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return nil
+			case <-t.C:
+			}
+			now := time.Now()
+			if es, err := flowDumpKernel(); err == nil {
+				g.onDump(es, now)
+			}
+			g.refreshTemplates(now)
+		}
+	})
+	return nil
+}
+
+// mibInput gathers the router's state for the SNMP agent. It never waits for a
+// reconfiguration: while one runs, the previous state is served.
+func (r *Router) mibInput() mibInput {
+	if !r.stateMu.TryRLock() {
+		r.mon.mu.Lock()
+		defer r.mon.mu.Unlock()
+		return r.mon.lastIn
+	}
+	defer r.stateMu.RUnlock()
+	c := r.config()
+	in := mibInput{Descr: snmpDescr(), Name: c.Hostname, RouterID: c.routerID}
+	if in.Name == "" {
+		in.Name, _ = os.Hostname()
+	}
+	in.Interfaces = r.monInterfaces(c)
+	if v, err := readSysctl("net/ipv4/ip_forward"); err == nil {
+		in.Forwarding = v == "1"
+	} else if c.IPForwarding != nil {
+		in.Forwarding = *c.IPForwarding
+	}
+	if r.mrib != nil {
+		in.Routes = r.mrib.selectedCount()
+	}
+	if b := r.bgpRef.Load(); b != nil && c.BGP != nil {
+		in.BGPAS = c.BGP.ASN
+		in.BGPPeers = b.NeighborStatus()
+	}
+	if r.ospf != nil {
+		st := r.ospf.Status()
+		in.OSPFRouterID, _ = netip.ParseAddr(st.RouterID)
+		in.OSPFNeighbors = st.Neighbors
+	}
+	res := systemResources(0)
+	in.Res = &res
+	r.mon.mu.Lock()
+	r.mon.lastIn = in
+	r.mon.mu.Unlock()
+	return in
+}
+
+// monInterfaces are the interfaces with raw (never cleared) counters, VPP's own
+// counters for VPP ports, descriptions and the time of the last link change.
+func (r *Router) monInterfaces(c *Config) []mibIface {
+	views, err := r.allInterfaceViews()
+	if err != nil {
+		return nil
+	}
+	hidden := c.internalDevices()
+	views = slices.DeleteFunc(views, func(v ifaceView) bool { return hidden[v.Name] || isL2VPNDevice(v.Name) })
+	applyVPPCounters(views, r.vppPortCounters())
+	desc := map[string]string{}
+	for _, ic := range c.Interfaces {
+		desc[ic.Name] = ic.Description
+	}
+	r.mon.mu.Lock()
+	a := r.mon.snmp
+	r.mon.mu.Unlock()
+	out := make([]mibIface, 0, len(views))
+	for _, v := range views {
+		m := mibIface{ifaceView: v, Alias: desc[v.Name]}
+		if t, ok := ifStats.lastChange(v.Name, v.Index); ok && a != nil && t.After(a.started) {
+			m.LastChange = uint64(t.Sub(a.started) / (10 * time.Millisecond))
+		}
+		out = append(out, m)
+	}
+	return out
+}
+
+// lastChange is when a device's link state last changed.
+func (s *ifStatsStore) lastChange(name string, index int) (time.Time, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	h := s.links[name]
+	if h == nil || h.index != index || h.lastChange.IsZero() {
+		return time.Time{}, false
+	}
+	return h.lastChange, true
+}
+
+// selectedCount is the number of selected routes.
+func (m *MainRIB) selectedCount() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.nsel
+}
+
+// registerMonitoringAPI adds GET /api/snmp, /api/flow and /api/metrics.
+func (r *Router) registerMonitoringAPI(mux *http.ServeMux) {
+	js := func(w http.ResponseWriter, v any) {
+		w.Header().Set("Content-Type", "application/json")
+		enc := json.NewEncoder(w)
+		enc.SetIndent("", "  ")
+		_ = enc.Encode(v)
+	}
+	mux.HandleFunc("GET /api/snmp", func(w http.ResponseWriter, _ *http.Request) {
+		r.mon.mu.Lock()
+		a := r.mon.snmp
+		r.mon.mu.Unlock()
+		if a == nil {
+			http.Error(w, "snmp not configured", http.StatusNotFound)
+			return
+		}
+		js(w, a.status())
+	})
+	mux.HandleFunc("GET /api/flow", func(w http.ResponseWriter, req *http.Request) {
+		r.mon.mu.Lock()
+		g, ferr := r.mon.flow, r.mon.flowErr
+		r.mon.mu.Unlock()
+		if g == nil {
+			http.Error(w, "flow export not configured (ip flow monitor on an interface)", http.StatusNotFound)
+			return
+		}
+		n, _ := strconv.Atoi(req.URL.Query().Get("cache"))
+		st := g.status(time.Now(), min(max(n, 0), 1000))
+		st.Error, st.Accounting = ferr, flowAccounting()
+		js(w, st)
+	})
+	mux.HandleFunc("GET /api/metrics", r.handleMetrics)
+}
+
+// ---------------------------------------------------------------- firewall
+
+// monitoring opens the SNMP agent's port when it runs (firewall_allow.go). The
+// communities' and groups' access lists still decide who gets an answer.
+func (a *allowList) monitoring() {
+	if !a.c.SNMP.enabled() {
+		return
+	}
+	in := ""
+	if v := a.c.SNMP.VRF; v != "" {
+		in = "iifname " + nftQuote(v) + " "
+	}
+	a.add("snmp agent", "%s%sudp dport 161", in, a.notWAN())
+}
+
+// monitoringVPPModes keeps the ports with flow monitors in the kernel: flow
+// export reads the kernel's connection tracking, which VPP's forwarding bypasses.
+func monitoringVPPModes(c *Config, set func(name, why string)) {
+	if c.Flow == nil {
+		return
+	}
+	for _, a := range c.Flow.Interfaces {
+		name := a.Interface
+		if m := subIfaceRE.FindStringSubmatch(name); m != nil {
+			name = m[1]
+		}
+		set(name, "flow monitor (flow export reads the kernel's connection tracking)")
+	}
+}

@@ -508,6 +508,22 @@ NAT and connection tracking clear commands ([nat.md](nat.md#clearing)):
 | `show route-map` | route-map information; entries used by policy routing add `Policy routing matches: N packets, M bytes` |
 | `show route-map WORD` | route-map name |
 
+## Monitoring
+
+SNMP agent, flow export and metrics: [monitoring.md](monitoring.md).
+
+| Command | Shows |
+|---|---|
+| `show snmp` | Agent state, packet and USM counters, notification receivers, traps sent and failed, last error |
+| `show snmp engineID` | Engine ID, boots and engine time (configure SNMPv3 trap receivers with it) |
+| `show flow monitor` | Every flow monitor: record, template ID, exporters, interfaces, records exported; connections followed and whether conntrack accounting is on |
+| `show flow monitor cache` | The same with up to 200 followed connections (tuples, interfaces, bytes, packets, age) |
+| `show flow monitor WORD` | One monitor |
+| `show flow monitor WORD cache` | One monitor and the followed connections |
+| `show flow exporter` | Destination, VRF, port, protocol, packets and records sent, send errors, last error |
+| `show flow exporter statistics` | The same |
+| `show flow interface` | Interfaces with a flow monitor and its direction |
+
 ## Diagnostics
 
 See [diagnostics.md](diagnostics.md). The exec commands `ping`, `traceroute`, `mtr`,
@@ -705,11 +721,14 @@ needs the header `X-Requested-With: bgprouter`.
 | `/api/logging` | Logging levels, destinations and counters (`show logging`) |
 | `/api/system/clock` | GET: time, zone, UTC offset, `source` (`ntp`, `kernel`, `none`), `synchronized`. POST `?time=RFC3339` (local socket only): `clock set` |
 | `/api/ntp` | NTP status and associations; 404 when NTP is not configured |
+| `/api/snmp` | SNMP agent status and counters (`show snmp`); 404 when no community or user is configured |
+| `/api/flow` | `?cache=N`: flow monitors, exporters and up to N followed connections (`show flow`); 404 without `ip flow monitor` |
+| `/api/metrics` | Prometheus text exposition; 404 without `ip http metrics`. Also served as `/metrics` on the web listener |
 | `/api/system/resources` | `?top=N`: uptime, load, CPU, the N busiest processes, memory, file systems, sensors, platform |
 | `/api/system/session` | The caller's user and privilege, the exec banner, exec-timeouts, a scheduled reload, whether a confirmed commit is on trial |
 | `/api/system/reload/schedule` | GET: the scheduled reload. POST `?in=MMM\|HHH:MM` or `?at=HH:MM[&date=DAY MONTH][&reason=TEXT]` (local socket only): schedule one |
 | `/api/system/reload/cancel` | POST (local socket only): `reload cancel` |
-| `/metrics` | Prometheus text for the WireGuard mesh, only on the `metrics listen` address (not on the API socket) |
+| `/metrics` | Prometheus text for the WireGuard mesh, only on the `metrics listen` address (not on the API socket). On the web listener, with `ip http metrics`: the router's metrics (monitoring.md) |
 
 When a BGP RPKI cache is configured, prefix detail includes the validation result on received unicast paths. The corresponding `/api/bgp/rib` field is `rpki` (valid, invalid or not-found). Rejected routes are absent from the accepted table.
 

@@ -302,5 +302,7 @@ func controlPlaneRules(c *Config) []string {
 	a.protocols()
 	a.wireguard()
 	a.system() // system area: NTP server (system_unit.go)
+	// monitoring: SNMP agent (mon_unit.go)
+	a.monitoring()
 	return a.lines
 }

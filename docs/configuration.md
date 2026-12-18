@@ -133,6 +133,67 @@ line console 0
 Exec commands: `clock set 14:30:00 18 Dec 2026`, `reload in 30`, `reload at 02:00 24 Dec`,
 `reload cancel`, `show reload`, `clear logging`.
 
+## Monitoring: SNMP, flow export, metrics
+
+Explained in [monitoring.md](monitoring.md); nothing runs until configured.
+
+```
+access-list 10 permit 192.0.2.0 0.0.0.255
+snmp-server community s3cret ro 10              ! SNMPv1/v2c, read only, from list 10
+snmp-server group OPS v3 priv access 10         ! SNMPv3 group: noauth, auth or priv
+snmp-server user alice OPS v3 auth sha alicepass1 priv aes 128 aliceprivpw
+snmp-server engineID local 80001f8804626770726f75746572   ! optional
+snmp-server location Rack 4
+snmp-server contact noc@example.net
+snmp-server vrf mgmt                            ! answer in a VRF (optional)
+snmp-server enable traps snmp linkdown linkup coldstart authentication
+snmp-server enable traps bgp
+snmp-server trap-source eth0
+snmp-server host 192.0.2.50 traps version 2c trapcomm udp-port 162
+snmp-server host 192.0.2.51 vrf mgmt traps version 3 priv alice
+ip http metrics                                 ! Prometheus /metrics on the web listener
+flow record R4
+ match ipv4 source address
+ match ipv4 destination address
+ match ipv4 protocol
+ match transport source-port
+ match transport destination-port
+ match interface input
+ match flow direction
+ collect interface output
+ collect counter bytes long
+ collect counter packets long
+ collect timestamp sys-uptime first
+ collect timestamp sys-uptime last
+ collect timestamp absolute first
+ collect timestamp absolute last
+flow exporter COLL
+ description collector
+ destination 192.0.2.60 vrf mgmt
+ source eth0
+ transport udp 2055                             ! default 9995
+ export-protocol ipfix                          ! or netflow-v9 (default)
+ template data timeout 300                      ! default 600
+ dscp 10
+flow monitor M4
+ description WAN flows
+ record R4                                      ! or: record netflow ipv4 original-input
+ exporter COLL
+ cache timeout active 60                        ! default 1800
+flow monitor M6
+ record netflow ipv6 original-input
+ exporter COLL
+interface eth0
+ ip flow monitor M4 input
+ ip flow monitor M4 output
+ ipv6 flow monitor M6 input
+```
+
+Communities and SNMPv3 passwords are secrets: `show running-config` prints them as
+`********`. In JSON: `snmp` (`communities`, `groups`, `users`, `hosts`, `location`,
+`contact`, `engine_id`, `vrf`, `traps`, `trap_source`), `flow` (`records`, `exporters`,
+`monitors`, `interfaces`) and `metrics: {}`.
+
 ## Interfaces
 
 ```

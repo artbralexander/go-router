@@ -1042,6 +1042,8 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 
 	r.systemUnits(old, target, add) // system area: clock, NTP, logging, banners, resolver (system_unit.go)
 	r.haUnits(old, target, add)     // multi-WAN and HA: further WAN clients, multi-wan, vrrp (ha.go)
+	// monitoring: SNMP agent, flow export (mon_unit.go)
+	r.monitoringUnits(old, target, add)
 
 	web := &unit{name: "web", class: classResource,
 		spec:  func(c *Config) any { return c.Web },

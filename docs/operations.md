@@ -722,6 +722,23 @@ debug output goes to the logging buffer (`show logging`), not the console.
 | `ping vrf X` fails while the host answers from the VRF's neighbors | `show ip cef vrf X DEST detail`, then `show firewall explain`; with `source`, the address must be in that VRF. |
 | A capture stays at 0 packets | Direction or filter family wrong, or the flow is offloaded (flowtable, XDP), which bypasses packet sockets. |
 
+Monitoring ([monitoring.md](monitoring.md)): the SNMP agent (UDP 161, unit `snmp`), flow
+export (unit `flow`: table `inet bgprouter_flow`, conntrack labels, `nf_conntrack_acct`
+turned on while it runs) and `/metrics` (`ip http metrics`). The log says `flow export
+started` and warns when accounting cannot be enabled or the engine's boot counter cannot be
+saved (`/var/lib/bgprouter/snmp-engine`).
+
+| Symptom | Check |
+|---|---|
+| `snmpwalk` times out | `show snmp`: no packets input means routing, `snmp-server vrf` or the firewall (port 161 is not opened on `ip nat outside` interfaces); `Unknown community name` rising means a wrong community or a source the community's access list refuses (the agent stays silent then). |
+| SNMPv3 gets `usmStatsWrongDigests` or `usmStatsUnknownUserNames` | Wrong password or user; the counters in `show snmp` rise with each attempt. `unsupported security levels`: the request asked for privacy from a user without a priv password. `authorizationError`: the user's group needs a higher level. |
+| SNMPv3 traps are dropped by the receiver | The router is the authoritative engine: the receiver needs `createUser -e ENGINEID` with `show snmp engineID`. A changed `snmp-server engineID` changes the keys. |
+| No traps | `show snmp`: no receivers, or `traps failed` with the last error (routing, `trap-source` without an address of the receiver's family). Is the notification enabled (`snmp-server enable traps ...`)? BGP traps are for IPv4 sessions of the default instance only. |
+| `show flow exporter` counts no packets | `show flow monitor`: `connections followed` 0 means no connection crossed a monitored interface since it was attached (older ones are not labelled), or traffic is not conntracked (VPP-forwarded, `notrack`). `send errors` with the last error: the collector's route or VRF. |
+| Flow records carry 0 bytes and packets | `show flow monitor` says `conntrack accounting OFF`: the router could not write `net.netfilter.nf_conntrack_acct` (a container with a read-only `/proc/sys`; set it with `--sysctl`). |
+| Flow records arrive late | A record goes out when conntrack forgets the connection (TCP TIME_WAIT 120 s, UDP 30-180 s) or at the active timeout (`cache timeout active`). |
+| `/metrics` answers 404 or 401 | 404: `ip http metrics` is not configured. 401: the scrape needs `basic_auth` with a web user (privilege 1 is enough). 403: `ip http access-class`. |
+
 | Symptom | Where to look |
 |---|---|
 | `show policy-map interface` says `% queues not in place` | The reason follows. `Specified qdisc kind is unknown`: the kernel lacks the module (`sch_cake` for `fair-queue cake`, `sch_htb`, `sch_red`). `Cannot find device`: the interface does not exist yet; the keeper retries every 10 s. `the speed of IF is unknown`: percentages at the top of the policy on a virtual device; use `shape average` in bit/s. |

@@ -41,6 +41,10 @@ var secretLineRE = []*regexp.Regexp{
 	// ip ddns update method: the password in an HTTP update URL (only in IOS text; the
 	// JSON model keeps the URL as one string)
 	regexp.MustCompile(`^add [a-zA-Z][a-zA-Z0-9+.-]*://[^/@:\s]*:([^/@\s]+)@\S*$`),
+	// monitoring: SNMP communities and SNMPv3 passwords (snmp_config.go)
+	regexp.MustCompile(`^snmp-server community (\S+) ro(?: .*)?$`),
+	regexp.MustCompile(`^snmp-server user \S+ \S+ v3 auth (?:md5|sha) (\S+)(?: priv aes 128 (\S+))?$`),
+	regexp.MustCompile(`^snmp-server host \S+ (?:vrf \S+ )?traps version 2c (\S+)(?: udp-port \d+)?$`),
 }
 
 // secretFields are the same secrets in the model, by struct type and field.
@@ -53,8 +57,11 @@ var secretFields = map[reflect.Type][]string{
 	reflect.TypeOf(OSPF6Auth{}):      {"Key"},
 	reflect.TypeOf(ISISAuth{}):       {"Key"},
 	reflect.TypeOf(DDNSUpdate{}):     {"Secret"},
-	reflect.TypeOf(NTPKey{}):         {"Secret"},   // system area
-	reflect.TypeOf(WebUser{}):        {"Password"}, // system area
+	reflect.TypeOf(NTPKey{}):         {"Secret"},               // system area
+	reflect.TypeOf(WebUser{}):        {"Password"},             // system area
+	reflect.TypeOf(SNMPCommunity{}):  {"Community"},            // monitoring
+	reflect.TypeOf(SNMPUser{}):       {"AuthPass", "PrivPass"}, // monitoring
+	reflect.TypeOf(SNMPHost{}):       {"Community"},            // monitoring
 }
 
 // redactLine returns a line with its secret replaced, and whether it had one.
@@ -63,7 +70,15 @@ func redactLine(line string) (string, bool) {
 	for _, re := range secretLineRE {
 		if m := re.FindStringSubmatchIndex(trimmed); m != nil {
 			indent := line[:len(line)-len(trimmed)]
-			return indent + trimmed[:m[2]] + redacted + trimmed[m[3]:], true
+			// every group that matched is a secret (SNMPv3 users carry two)
+			out, last := "", 0
+			for g := 2; g+1 < len(m); g += 2 {
+				if m[g] >= 0 {
+					out += trimmed[last:m[g]] + redacted
+					last = m[g+1]
+				}
+			}
+			return indent + out + trimmed[last:], true
 		}
 	}
 	return line, false
@@ -99,12 +114,12 @@ func restoreIOSSecrets(posted, running string) (string, error) {
 	if !strings.Contains(posted, redacted) {
 		return posted, nil
 	}
-	known := map[string]string{}
+	known := map[string][]string{} // lines that read the same once redacted, in order
 	var walk func(ls []*cfgLine, path string)
 	walk = func(ls []*cfgLine, path string) {
 		for _, l := range ls {
 			if r, ok := redactLine(l.text); ok {
-				known[path+"\x00"+r] = l.text
+				known[path+"\x00"+r] = append(known[path+"\x00"+r], l.text)
 			}
 			walk(l.children, path+"\x00"+l.text)
 		}
@@ -127,7 +142,13 @@ func restoreIOSSecrets(posted, running string) (string, error) {
 		}
 		parent := stack[len(stack)-1].path
 		if r, ok := redactLine(trimmed); ok && r == trimmed && strings.Contains(trimmed, redacted) {
-			orig, found := known[parent+"\x00"+trimmed]
+			queue := known[parent+"\x00"+trimmed]
+			found := len(queue) > 0
+			orig := ""
+			if found {
+				orig = queue[0]
+				known[parent+"\x00"+trimmed] = queue[1:]
+			}
 			if !found {
 				return "", fmt.Errorf("line %d: %q: the secret is hidden (%s) and the running configuration has no such line to take it from; type the secret", i+1, trimmed, redacted)
 			}
