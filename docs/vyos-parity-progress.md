@@ -36,7 +36,7 @@ agents read it but do not edit it. The feature matrix is [vyos-parity.md](vyos-p
 | 3 | Monitoring and telemetry (agent 13) | `vp-monitoring` | pending |
 | 3 | Routing protocol quality of life (agent 14) | `vp-protocols` | pending |
 | 3 | CLI and web UI consistency (agent 15) | `vp-cli` | pending |
-| 2-4 | Independent QA (agent 16) | `vp-qa` | pending |
+| 1-4 | Independent QA (agent 16) | `vp-qa` | phase 1 started: scenario harness A, D, E on the base |
 
 ## Integration contract
 
