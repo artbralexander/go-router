@@ -742,8 +742,74 @@ func (s *cfgSession) negate(line string) {
 		}
 	}
 	if removed == 0 {
+		if l := s.sameSetting(list, text); l != nil {
+			*list = slices.DeleteFunc(*list, func(c *cfgLine) bool { return c == l })
+			removed = 1
+		}
+	}
+	if removed == 0 {
 		fmt.Fprintf(s.c.out, "%% Nothing to remove: \"%s\" is not configured here\n", text)
 	}
+}
+
+// sameSetting finds the line that configures what text would, when the router shows it
+// in another form than it can be typed: "ip route 10.0.0.0/24 ..." is shown with a
+// mask, an access-list entry with its sequence number, an address with its host bits
+// cleared. "no" followed by the line as it was typed must still remove it. The test is
+// the configuration itself: with the candidate replaced by text it reads the same.
+func (s *cfgSession) sameSetting(list *[]*cfgLine, text string) *cfgLine {
+	read := func() (string, bool) {
+		cfg, err := parseIOS(renderCfgTree(s.tree))
+		if err != nil {
+			return "", false
+		}
+		return renderIOS(cfg), true
+	}
+	want, ok := read()
+	if !ok {
+		return nil
+	}
+	// the first word that is not a sequence number names the command
+	word := func(line string) (seq, first string) {
+		f := strings.Fields(line)
+		if len(f) > 1 {
+			if _, err := strconv.Atoi(f[0]); err == nil {
+				return f[0], f[1]
+			}
+		}
+		if len(f) == 0 {
+			return "", ""
+		}
+		return "", f[0]
+	}
+	tseq, tfirst := word(text)
+	for _, l := range *list {
+		lseq, lfirst := word(l.text)
+		if len(l.children) > 0 || lfirst != tfirst {
+			continue
+		}
+		old := l.text
+		// a line the configuration reads the same without says nothing about text:
+		// a duplicate of another line, or a default written out
+		l.text = "!"
+		if got, ok := read(); !ok || got == want {
+			l.text = old
+			continue
+		}
+		tries := []string{text}
+		if tseq == "" && lseq != "" {
+			tries = append(tries, lseq+" "+text)
+		}
+		for _, try := range tries {
+			l.text = try
+			got, ok := read()
+			l.text = old
+			if ok && got == want {
+				return l
+			}
+		}
+	}
+	return nil
 }
 
 // startError is a configuration that passed validation but did not start; the daemon has

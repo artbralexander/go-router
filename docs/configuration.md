@@ -39,6 +39,8 @@ In `configure terminal`:
 - `?` shows help and Tab completes.
 - `no <command>` removes a setting. Free text may be repeated in full or left out:
   `no description` and `no description uplink to core` both remove a description.
+  The line may also be given as it was typed where the router shows it differently:
+  `no ip route 10.0.0.0/24 10.1.1.1` removes `ip route 10.0.0.0 255.255.255.0 10.1.1.1`.
   Removing some settings takes with it the lines that would otherwise bring it back:
   - `no router ospf N` (the last OSPF process) removes every interface `ip ospf ...`
     line, as IOS does; `no ipv6 router ospf N` likewise removes `ipv6 ospf ...` lines, and

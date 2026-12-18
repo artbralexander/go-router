@@ -2245,7 +2245,7 @@ func (b *iosB) finish() error {
 		sort.SliceStable(c.L2.Ports, func(i, j int) bool { return ifaceLess(c.L2.Ports[i].Name, c.L2.Ports[j].Name) })
 	}
 	if !b.sshOn {
-		c.SSH = nil // the other ssh lines stay in the text but do nothing
+		c.SSH = nil // the other ssh lines are accepted and do nothing: docs/configuration.md
 	}
 	if err := b.finishDNS(); err != nil {
 		return err

@@ -125,3 +125,51 @@ func TestCLINoRemoteASRemovesNeighbor(t *testing.T) {
 		t.Errorf("neighbor 10.0.0.2 must be gone and 10.0.0.3 kept:\n%s", run)
 	}
 }
+
+// "no" followed by a line exactly as it was typed used to answer "Nothing to remove"
+// whenever the router shows the line in another form: a prefix as a mask, an entry with
+// its sequence number, an address with its host bits cleared.
+func TestCLINoRemovesLineAsTyped(t *testing.T) {
+	base := "router-id 1.1.1.1\nip routing\nipv6 unicast-routing\ninterface eth1\n ip address 10.9.8.1 255.255.255.0\n"
+	for _, c := range []struct{ enter, line string }{
+		{"", "access-list 33 permit 10.9.8.7 0.0.0.255"},
+		{"ip access-list extended X1", "deny 85 any 10.9.8.7 0.0.0.255"},
+		{"", "ip route 10.9.7.0/24 10.9.8.7"},
+		{"", "ip nat pool X1 10.9.8.7 10.9.8.9 netmask 255.255.255.0"},
+		{"router ospf 1", "area 10.9.8.7 range 10.9.8.0/24 not-advertise"},
+	} {
+		g := newModelRig(t, base)
+		var in []string
+		if c.enter != "" {
+			in = []string{c.enter}
+			g.session(t, c.enter, "end") // the block itself is not what is being removed
+		}
+		before := g.state()
+		if bad := refusals(g.session(t, append(append([]string{}, in...), c.line, "end")...)); len(bad) > 0 {
+			t.Fatalf("%s: refused: %v", c.line, bad)
+		}
+		if before.diff(g.state()) == "" {
+			t.Fatalf("%s: changed nothing", c.line)
+		}
+		if bad := refusals(g.session(t, append(append([]string{}, in...), "no "+c.line, "end")...)); len(bad) > 0 {
+			t.Errorf("no %s: %v", c.line, bad)
+		}
+		if d := before.unordered().diff(g.state().unordered()); d != "" {
+			t.Errorf("no %s left:\n%s", c.line, d)
+		}
+	}
+}
+
+// The match by meaning must not take a line that only looks removable: with a NAT pool
+// typed in another form, "ip routing" (a default written out) used to be taken instead
+// of the pool, and came straight back.
+func TestCLINoDoesNotTakeAnotherLine(t *testing.T) {
+	g := newModelRig(t, "router-id 1.1.1.1\nip routing\nipv6 unicast-routing\nip nat pool A 10.0.0.1 10.0.0.9 prefix-length 24\n")
+	out := g.session(t, "no ip nat pool B 10.0.1.1 10.0.1.9 netmask 255.255.255.0", "end")
+	if !strings.Contains(out, "Nothing to remove") {
+		t.Errorf("removing a pool that does not exist said:\n%s", out)
+	}
+	if run := g.state().running; !strings.Contains(run, "ip nat pool A") || !strings.Contains(run, "ip routing") {
+		t.Errorf("another line was removed:\n%s", run)
+	}
+}
