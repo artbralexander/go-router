@@ -32,6 +32,11 @@ func (s *cfgSession) negateCascade(canon []string) {
 		inInterfaces(func(t string) bool { return strings.HasPrefix(t, "ip ospf ") })
 	case len(canon) >= 3 && canon[0] == "ipv6" && canon[1] == "router" && canon[2] == "ospf" && !remains("ipv6 router ospf "):
 		inInterfaces(func(t string) bool { return strings.HasPrefix(t, "ipv6 ospf ") })
+	case canon[0] == "router" && canon[1] == "isis":
+		inInterfaces(func(t string) bool {
+			return strings.HasPrefix(t, "isis ") || t == "ip router isis" || strings.HasPrefix(t, "ip router isis ") ||
+				t == "ipv6 router isis" || strings.HasPrefix(t, "ipv6 router isis ")
+		})
 	case len(canon) == 3 && canon[0] == "zone" && canon[1] == "security":
 		inInterfaces(func(t string) bool { return t == "zone-member security "+canon[2] })
 	case canon[0] == "lldp" && canon[1] == "run":

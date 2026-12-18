@@ -1,0 +1,127 @@
+package main
+
+import (
+	"strings"
+	"testing"
+)
+
+// One test per discrepancy the differential tests (cfgdiff_test.go) found between what
+// the CLI accepts and what the router then runs. Each failed before its fix.
+
+// "no" with a parameter that takes the rest of the line.
+func TestCLINegateRestOfLineParameter(t *testing.T) {
+	g := newModelRig(t, "router-id 1.1.1.1\ninterface eth0\n description uplink to core\n!\n"+
+		"route-map RM permit 10\n set community 65001:1 65001:2 additive\n")
+	out := g.session(t, "interface eth0", "no description uplink to core", "exit",
+		"route-map RM permit 10", "no set community 65001:1 65001:2 additive", "end")
+	if bad := refusals(out); len(bad) > 0 {
+		t.Fatalf("refused: %v", bad)
+	}
+	if run := g.state().running; strings.Contains(run, "description") || strings.Contains(run, "set community") {
+		t.Errorf("still configured:\n%s", run)
+	}
+}
+
+// "no router ospf 1" used to do nothing, without a word, while an interface was in the process.
+func TestCLINoRouterRemovesInterfaceMembership(t *testing.T) {
+	for _, c := range []struct{ proc, line, unit string }{
+		{"router ospf 1", "ip ospf 1 area 0.0.0.0", "ospf"},
+		{"ipv6 router ospf 1", "ipv6 ospf 1 area 0.0.0.0", "ospf6"},
+		{"router isis", "ip router isis", "isis"},
+	} {
+		extra := ""
+		if c.unit == "isis" {
+			extra = " net 49.0001.0000.0000.0001.00\n"
+		}
+		g := newModelRig(t, "router-id 1.1.1.1\ninterface eth0\n ip address 10.0.0.1 255.255.255.0\n "+c.line+"\n!\n"+c.proc+"\n"+extra)
+		if _, on := g.state().units[c.unit]; !on {
+			t.Fatalf("%s: unit %s is not running to begin with", c.proc, c.unit)
+		}
+		g.mustApply(t, "no "+c.proc, "end")
+		st := g.state()
+		if _, on := st.units[c.unit]; on || strings.Contains(st.running, c.proc) || strings.Contains(st.running, c.line) {
+			t.Errorf("no %s: the process is still there:\n%s", c.proc, st.running)
+		}
+		wantLines(t, st.running, " ip address 10.0.0.1 255.255.255.0")
+	}
+}
+
+// One line per confederation peer and per flowspec-accept prefix in the file; the CLI
+// used to keep only the last one typed.
+func TestCLIListLinesAccumulate(t *testing.T) {
+	g := newModelRig(t, "router-id 1.1.1.1\n")
+	g.mustApply(t, "router bgp 65001", "bgp confederation identifier 100", "bgp confederation peers 65002", "bgp confederation peers 65003",
+		"neighbor 10.0.0.2 remote-as 65002", "neighbor 10.0.0.2 flowspec-accept 192.0.2.0/24", "neighbor 10.0.0.2 flowspec-accept 198.51.100.0/24", "end")
+	wantLines(t, g.state().running, " bgp confederation peers 65002\n bgp confederation peers 65003\n",
+		" neighbor 10.0.0.2 flowspec-accept 192.0.2.0/24\n neighbor 10.0.0.2 flowspec-accept 198.51.100.0/24\n")
+	g.mustApply(t, "router bgp 65001", "no bgp confederation peers 65002", "end")
+	if run := g.state().running; strings.Contains(run, "peers 65002") || !strings.Contains(run, "peers 65003") {
+		t.Errorf("removing one peer:\n%s", run)
+	}
+}
+
+// The running configuration must be enterable in the order it is printed.
+func TestCLIListenRangeFollowsItsPeerGroup(t *testing.T) {
+	text := "router-id 1.1.1.1\nrouter bgp 65001\n neighbor SITES peer-group\n neighbor SITES remote-as 65001\n bgp listen range 10.255.0.0/16 peer-group SITES\n"
+	cfg, err := parseIOS(text)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := renderIOS(cfg)
+	if strings.Index(out, "bgp listen range") < strings.Index(out, "neighbor SITES peer-group") {
+		t.Errorf("the listen range is printed before the peer group it names:\n%s", out)
+	}
+}
+
+// "no ip multicast-routing" with PIM lines in place used to do nothing and say nothing.
+func TestCLINoMulticastRoutingSaysWhy(t *testing.T) {
+	g := newModelRig(t, "router-id 1.1.1.1\nip multicast-routing\ninterface eth0\n ip pim sparse-mode\n")
+	before := g.state()
+	out := g.session(t, "no ip multicast-routing", "end")
+	wantLines(t, out, "Multicast routing stays on while")
+	if d := before.diff(g.state()); d != "" {
+		t.Errorf("a refused command changed the router:\n%s", d)
+	}
+	g.mustApply(t, "interface eth0", "no ip pim sparse-mode", "exit", "no ip multicast-routing", "end")
+	if st := g.state(); st.units["pim"] != "" || strings.Contains(st.running, "multicast-routing") {
+		t.Errorf("multicast routing is still on:\n%s", st.running)
+	}
+}
+
+// A mesh key rotation is two lines that are only valid together; typed one at a time
+// each was refused, so it could not be entered at all.
+func TestCLIMeshRotationLinesAreHeldTogether(t *testing.T) {
+	text := docExamples(t)["docs/wg-mesh.md#11"]
+	if !strings.Contains(text, "next-identity key") {
+		t.Fatal("the rotation example moved: point this test at it")
+	}
+	var base, pair []string
+	for _, b := range parseCfgTree(text) {
+		if b.text != "wireguard mesh" {
+			base = append(base, renderCfgTree([]*cfgLine{b}))
+			continue
+		}
+		rest := &cfgLine{text: b.text}
+		for _, l := range b.children {
+			if strings.HasPrefix(l.text, "next-") {
+				pair = append(pair, l.text)
+			} else {
+				rest.children = append(rest.children, l)
+			}
+		}
+		base = append(base, renderCfgTree([]*cfgLine{rest}))
+	}
+	g := newModelRig(t, strings.Join(base, ""))
+	g.mustApply(t, append(append([]string{"wireguard mesh"}, pair...), "end")...)
+	wantLines(t, g.state().running, pair...)
+}
+
+// "no neighbor A remote-as N" removes the neighbor with everything said about it.
+func TestCLINoRemoteASRemovesNeighbor(t *testing.T) {
+	g := newModelRig(t, "router-id 1.1.1.1\nrouter bgp 65001\n neighbor 10.0.0.2 remote-as 65002\n neighbor 10.0.0.2 description peer\n"+
+		" neighbor 10.0.0.3 remote-as 65003\n address-family ipv6 unicast\n  neighbor 10.0.0.2 activate\n")
+	g.mustApply(t, "router bgp 65001", "no neighbor 10.0.0.2 remote-as 65002", "end")
+	if run := g.state().running; strings.Contains(run, "10.0.0.2") || !strings.Contains(run, "neighbor 10.0.0.3 remote-as 65003") {
+		t.Errorf("neighbor 10.0.0.2 must be gone and 10.0.0.3 kept:\n%s", run)
+	}
+}

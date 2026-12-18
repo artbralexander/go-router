@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/netip"
 	"slices"
 	"strconv"
 	"strings"
@@ -200,6 +201,15 @@ func (c *cliCtx) configureAs(source string) error {
 // Hold incomplete virtual links until the operator supplies both endpoints
 // (GRE) or the source and identity (PPPoE), or leaves the block.
 func (s *cfgSession) incompleteInterface() bool {
+	if s.mode() == modeWGMesh {
+		// a key rotation is two lines that are only valid together
+		var key, cert bool
+		for _, l := range *s.container() {
+			key = key || strings.HasPrefix(l.text, "next-identity key ")
+			cert = cert || strings.HasPrefix(l.text, "next-certificate ")
+		}
+		return key != cert
+	}
 	depth := len(s.stack) - 1
 	if s.mode() == modeWGPeer {
 		depth-- // the interface block that holds the peer
@@ -683,6 +693,25 @@ func (s *cfgSession) negate(line string) {
 		*list = append(keep, &cfgLine{text: "no " + text})
 		return
 	}
+	if s.mode() == modeGlobal && text == "ip multicast-routing" {
+		// PIM and IGMP lines turn multicast routing on by themselves: with them in place
+		// this would do nothing, and say nothing
+		uses := func(l *cfgLine) bool {
+			return tokensHavePrefix(l.text, []string{"ip", "pim"}) || tokensHavePrefix(l.text, []string{"ip", "igmp"})
+		}
+		for _, l := range *list {
+			if uses(l) || strings.HasPrefix(l.text, "interface ") && slices.ContainsFunc(l.children, uses) {
+				fmt.Fprintf(s.c.out, "%% Multicast routing stays on while \"ip pim\" or \"ip igmp\" is configured (%s): remove those lines first\n", l.text)
+				return
+			}
+		}
+	}
+	// As on IOS, a neighbor without its remote-as is no neighbor: all of it goes.
+	if s.mode() == modeBGP && len(canon) >= 3 && canon[0] == "neighbor" && canon[2] == "remote-as" {
+		if _, err := netip.ParseAddr(canon[1]); err == nil {
+			canon = canon[:2]
+		}
+	}
 	var keep []*cfgLine
 	removed, leftVRF := 0, ""
 	for _, l := range *list {
@@ -714,32 +743,6 @@ func (s *cfgSession) negate(line string) {
 	}
 	if removed == 0 {
 		fmt.Fprintf(s.c.out, "%% Nothing to remove: \"%s\" is not configured here\n", text)
-	}
-	// As on IOS, removing a routing process takes the interfaces out of it. Left behind,
-	// their lines would configure the process again and "no router ospf 1" would do
-	// nothing without saying so.
-	if s.mode() == modeGlobal && removed > 0 {
-		var drop [][]string
-		switch {
-		case len(canon) >= 2 && canon[0] == "router" && canon[1] == "ospf":
-			drop = [][]string{{"ip", "ospf"}}
-		case len(canon) >= 3 && canon[0] == "ipv6" && canon[1] == "router" && canon[2] == "ospf":
-			drop = [][]string{{"ipv6", "ospf"}}
-		case len(canon) >= 2 && canon[0] == "router" && canon[1] == "isis":
-			drop = [][]string{{"ip", "router", "isis"}, {"ipv6", "router", "isis"}, {"isis"}}
-		}
-		for _, l := range *list {
-			if len(drop) == 0 || !strings.HasPrefix(l.text, "interface ") {
-				continue
-			}
-			before := len(l.children)
-			l.children = slices.DeleteFunc(l.children, func(c *cfgLine) bool {
-				return slices.ContainsFunc(drop, func(p []string) bool { return tokensHavePrefix(c.text, p) })
-			})
-			if len(l.children) != before {
-				fmt.Fprintf(s.c.out, "%% Interface %s removed from the routing process\n", strings.TrimPrefix(l.text, "interface "))
-			}
-		}
 	}
 }
 

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/netip"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -1171,7 +1172,7 @@ func buildIOSGrammar() map[string]*cliNode {
 						n.TCPAO = &TCPAOConfig{Algorithm: t[3], SendID: uint8(send), ReceiveID: uint8(recv), Key: t[6]}
 						return nil
 					})))))),
-			kw("flowspec-accept", "Trust discard rules within destination", param("WORD", "Destination prefix").set(nb(func(n *NeighborConfig, t []string) error { n.FlowAccept = appendUnique(n.FlowAccept, t[3]); return nil }))),
+			kw("flowspec-accept", "Trust discard rules within destination", param("WORD", "Destination prefix").set(nb(func(n *NeighborConfig, t []string) error { n.FlowAccept = appendUnique(n.FlowAccept, t[3]); return nil })).many()),
 			bfdNeighbor(),
 			kw("fall-over", "Session failover on peer failure", bfdNeighbor()),
 			kw("graceful-restart-disable", "Disable the graceful restart capability toward this neighbor").set(nb(func(n *NeighborConfig, _ []string) error { n.GracefulRestartDisable = true; return nil })),
@@ -1331,9 +1332,11 @@ func buildIOSGrammar() map[string]*cliNode {
 					param("<1-4294967295>", "Confederation AS").set(func(b *iosB, t []string) error { b.c.BGP.ConfedID = uint32(atoi(t[3])); return nil })),
 				kw("peers", "Peer ASs in the BGP confederation",
 					param("<1-4294967295>", "Member AS").set(func(b *iosB, t []string) error {
-						b.c.BGP.ConfedPeers = append(b.c.BGP.ConfedPeers, uint32(atoi(t[3])))
+						if as := uint32(atoi(t[3])); !slices.Contains(b.c.BGP.ConfedPeers, as) {
+							b.c.BGP.ConfedPeers = append(b.c.BGP.ConfedPeers, as)
+						}
 						return nil
-					}))),
+					}).many())),
 			kw("deterministic-med", "Pick the best-MED path among paths advertised by the neighboring AS").set(func(b *iosB, _ []string) error { b.c.BGP.DeterministicMED = true; return nil }),
 			kw("bestpath", "Change the default bestpath selection",
 				kw("as-path", "AS-path attribute",
@@ -2823,9 +2826,6 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 		if lim := bg.listenLimit(); lim > 0 {
 			w(1, "bgp listen limit %d", lim)
 		}
-		for _, lr := range bg.ListenRanges {
-			w(1, "bgp listen range %s peer-group %s", lr.Prefix, lr.PeerGroup)
-		}
 		renderBGPTemplates(w, bg) // bgp_template.go
 		groups := make([]string, 0, len(bg.PeerGroups))
 		for name := range bg.PeerGroups {
@@ -2840,6 +2840,10 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 				w(1, "neighbor %s remote-as %s", name, remoteASText(g))
 			}
 			renderNeighbor(w, g)
+		}
+		// after the peer groups they name: the text is typed back in this order
+		for _, lr := range bg.ListenRanges {
+			w(1, "bgp listen range %s peer-group %s", lr.Prefix, lr.PeerGroup)
 		}
 		for _, n := range bg.Neighbors {
 			if n.hasRemoteAS() {

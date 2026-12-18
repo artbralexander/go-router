@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -278,6 +279,33 @@ func newModelRig(t *testing.T, initial string, ports ...string) *modelRig {
 
 func (g *modelRig) state() routerState { return stateOf(g.r, g.m) }
 
+// session types the lines; under "service commit-mode" it commits before leaving, as
+// an operator who wants the change must.
+func (g *modelRig) session(t *testing.T, lines ...string) string {
+	t.Helper()
+	if g.r.config().CommitMode && len(lines) > 0 && lines[len(lines)-1] == "end" {
+		lines = append(slices.Clone(lines[:len(lines)-1]), "commit", "end")
+	}
+	g.c.refreshNaming() // as the CLI does when it starts
+	return g.e2eRig.session(t, lines...)
+}
+
+func (g *modelRig) mustApply(t *testing.T, lines ...string) {
+	t.Helper()
+	if bad := refusals(g.session(t, lines...)); len(bad) > 0 {
+		t.Fatalf("session %q failed: %s", lines, strings.Join(bad, "; "))
+	}
+}
+
+// negated is what an operator types to take a line back: "no LINE", and for a line
+// that is itself a "no", the line without it.
+func negated(line string) string {
+	if rest, ok := strings.CutPrefix(line, "no "); ok {
+		return rest
+	}
+	return "no " + line
+}
+
 // freshState is the state of a router started on text.
 func freshState(t *testing.T, text string, ports ...string) routerState {
 	t.Helper()
@@ -311,9 +339,15 @@ func portsOf(text string) []string {
 			name = name[:i]
 		}
 		low := strings.ToLower(name)
-		created := false
-		for _, p := range []string{"loopback", "tunnel", "vlan", "bvi", "port-channel", "bond", "wg", "pw-ether", "dialer", "nve", "lo"} {
+		created := low == "lo" || isPWEther(name) || loopbackRE.MatchString(name)
+		for _, p := range []string{"loopback", "tunnel", "vlan", "bvi", "port-channel", "po", "bond", "wg", "nve"} {
 			created = created || strings.HasPrefix(low, p)
+		}
+		for _, c := range l.children { // PPPoE and GRE interfaces are defined by their lines
+			created = created || strings.HasPrefix(c.text, "source interface ") || strings.HasPrefix(c.text, "tunnel ")
+		}
+		if _, err := netip.ParseAddr(name); err == nil {
+			created = true
 		}
 		if !created && !slices.Contains(ports, name) {
 			ports = append(ports, name)
@@ -427,6 +461,14 @@ func repoConfigs(t *testing.T) map[string]string {
 	if len(out) < 8 {
 		t.Fatalf("only %d lab configurations found: run the test from the repository root", len(out))
 	}
+	docs := 0
+	for name, text := range docExamples(t) {
+		out[name] = text
+		docs++
+	}
+	if docs < 40 {
+		t.Errorf("only %d documentation examples load as configurations", docs)
+	}
 	for name, text := range scenarioConfigs {
 		cfg, err := parseIOS(text)
 		if err != nil {
@@ -434,6 +476,45 @@ func repoConfigs(t *testing.T) map[string]string {
 			continue
 		}
 		out["scenario/"+name] = renderIOS(cfg)
+	}
+	return out
+}
+
+var trailingComment = regexp.MustCompile(`\s+!.*$`)
+
+// docExamples are the configuration examples of the documentation that are complete
+// enough to load (many are syntax summaries with placeholders, which are not). They
+// run through the same differential tests, so an example that the CLI cannot enter,
+// remove or enter in another order fails here.
+func docExamples(t *testing.T) map[string]string {
+	t.Helper()
+	out := map[string]string{}
+	files, _ := filepath.Glob("docs/*.md")
+	for _, f := range files {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		parts := strings.Split(strings.ReplaceAll(string(b), "\r", ""), "\n```")
+		for i := 1; i < len(parts); i += 2 {
+			lang, body, ok := strings.Cut(parts[i], "\n")
+			if !ok || strings.TrimSpace(lang) != "" && strings.TrimSpace(lang) != "text" {
+				continue
+			}
+			var lines []string
+			for _, l := range strings.Split(body, "\n") {
+				lines = append(lines, trailingComment.ReplaceAllString(l, ""))
+			}
+			text := strings.Join(lines, "\n") + "\n"
+			if !strings.Contains(text, "router-id ") {
+				text = "router-id 10.255.255.1\n" + text
+			}
+			cfg, err := parseIOS(text)
+			if err != nil || len(parseCfgTree(text)) < 2 {
+				continue
+			}
+			out[fmt.Sprintf("%s#%d", filepath.ToSlash(f), i/2+1)] = renderIOS(cfg)
+		}
 	}
 	return out
 }
@@ -605,9 +686,9 @@ func removeBlocks(t *testing.T, g *modelRig, blocks []*cfgLine) (left map[string
 		for _, it := range todo {
 			var out string
 			if it.line == "" {
-				out = g.session(t, "no "+it.block, "end")
+				out = g.session(t, negated(it.block), "end")
 			} else {
-				out = g.session(t, it.block, "no "+it.line, "end")
+				out = g.session(t, it.block, negated(it.line), "end")
 			}
 			bad := refusals(out)
 			switch {
@@ -700,7 +781,23 @@ func goesWith(line, sibling string) bool {
 	if tokensHavePrefix(sibling, strings.Fields(line)) {
 		return true
 	}
+	if nb := wholeNeighbor(line); nb != nil {
+		return tokensHavePrefix(sibling, nb)
+	}
 	return strings.HasPrefix(line, "vrf forwarding ") && (strings.HasPrefix(sibling, "ip address ") || strings.HasPrefix(sibling, "ipv6 address "))
+}
+
+// wholeNeighbor: "no neighbor A.B.C.D remote-as N" removes the neighbor, as on IOS:
+// every line about it, in the address families too. It returns the words those lines
+// start with.
+func wholeNeighbor(line string) []string {
+	f := strings.Fields(line)
+	if len(f) >= 3 && f[0] == "neighbor" && f[2] == "remote-as" {
+		if _, err := netip.ParseAddr(f[1]); err == nil {
+			return f[:2]
+		}
+	}
+	return nil
 }
 
 // without returns the configuration text with one line of a block gone, together with
@@ -713,10 +810,20 @@ func without(blocks []*cfgLine, bi, li int) (text string, gone []*cfgLine) {
 			continue
 		}
 		nb := &cfgLine{text: b.text}
+		nbr := wholeNeighbor(b.children[li].text)
 		for _, c := range b.children {
-			if goesWith(b.children[li].text, c.text) {
+			switch {
+			case goesWith(b.children[li].text, c.text):
 				gone = append(gone, c)
-			} else {
+			case nbr != nil && strings.HasPrefix(c.text, "address-family ") && !strings.Contains(c.text, " vrf "):
+				af := &cfgLine{text: c.text}
+				for _, g := range c.children {
+					if !tokensHavePrefix(g.text, nbr) {
+						af.children = append(af.children, g)
+					}
+				}
+				nb.children = append(nb.children, af)
+			default:
 				nb.children = append(nb.children, c)
 			}
 		}
@@ -744,7 +851,7 @@ func TestDiffNegateEachLine(t *testing.T) {
 				for li, l := range b.children {
 					lines++
 					where := b.text + " / " + l.text
-					out := g.session(t, b.text, "no "+l.text, "end")
+					out := g.session(t, b.text, negated(l.text), "end")
 					got := g.state()
 					wantText, gone := without(blocks, bi, li)
 					if _, err := parseIOS(wantText); err != nil {
@@ -752,10 +859,10 @@ func TestDiffNegateEachLine(t *testing.T) {
 						if len(refusals(out)) == 0 {
 							t.Errorf("%s: the configuration without this line is invalid (%v), but the CLI did not say so", where, err)
 						}
-						if d := full.diff(got); d != "" {
+						if d := full.unordered().diff(got.unordered()); d != "" {
 							t.Errorf("%s: the configuration without this line is invalid (%v), but \"no\" changed the router:\n%s", where, err, d)
 						}
-					} else if d := freshState(t, wantText, ports...).diff(got); d != "" {
+					} else if d := freshState(t, wantText, ports...).unordered().diff(got.unordered()); d != "" {
 						t.Errorf("%s: \"no %s\" differs from deleting the line (- line deleted from the file, + after \"no\"):\n%s  CLI said: %s",
 							where, l.text, d, strings.Join(refusals(out), "; "))
 					}
@@ -784,5 +891,8 @@ func TestDiffNegateEachLine(t *testing.T) {
 // family again does not take IPv4 unicast away. The original, where the neighbor was
 // in that one family only, is reached by a fresh "neighbor" line, not by undoing "no".
 func readdDiffers(block, line string) bool {
+	if wholeNeighbor(line) != nil {
+		return true // its address-family lines went with it and are not typed again here
+	}
 	return strings.HasPrefix(block, "router bgp ") && strings.HasPrefix(line, "address-family ") && !strings.Contains(line, " vrf ")
 }

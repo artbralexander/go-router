@@ -41,16 +41,25 @@ In `configure terminal`:
   `no description` and `no description uplink to core` both remove a description.
   Removing some settings takes with it the lines that would otherwise bring it back:
   - `no router ospf N` (the last OSPF process) removes every interface `ip ospf ...`
-    line, as IOS does; `no ipv6 router ospf N` likewise removes `ipv6 ospf ...` lines.
+    line, as IOS does; `no ipv6 router ospf N` likewise removes `ipv6 ospf ...` lines, and
+    `no router isis` the `ip router isis`, `ipv6 router isis` and `isis ...` lines.
   - `no zone security Z` removes `zone-member security Z` from the interfaces.
   - `no lldp run` removes `lldp timer` and `lldp holdtime`; `no spanning-tree mode`
     removes the other global `spanning-tree` lines. Both would turn the feature back on.
+  - `no neighbor A.B.C.D remote-as N` removes the neighbor: every line about it, in the
+    address families too. A peer group keeps its other lines.
+
   Some lines are implied by others and stay: `switchport mode access` while
   `switchport access vlan N` is set, `ip ospf N area 0` while another `ip ospf` setting
   or `passive-interface` names the interface, and `address-family ipv4 unicast` under
   `router bgp` while `bgp default ipv4-unicast` activates neighbors there. `no neighbor X
   activate` is itself a setting (an explicit deactivation, see
   [address-family activation](#bgp-address-family-activation)).
+- `no ip multicast-routing` is refused while an `ip pim` or `ip igmp` line is
+  configured, because those lines turn multicast routing on by themselves; remove them
+  first.
+- A WireGuard mesh key rotation (`next-identity key` and `next-certificate`) is held
+  until both lines are there, like the PPPoE client below.
 - `show privilege` prints the session's privilege level, as on IOS.
 - A command from an enclosing mode leaves the sub-mode, as on IOS.
 - Interactive edits normally apply immediately. For a new [PPPoE client](#pppoe),
