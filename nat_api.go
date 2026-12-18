@@ -386,6 +386,7 @@ var (
 	ctDumpFn   = conntrackDump
 	ctDeleteFn = conntrackDelete
 	ctLimitsFn = conntrackLimits
+	natAddrFn  = ifaceIPv4
 )
 
 func apiJSON(w http.ResponseWriter, v any) {
@@ -486,7 +487,7 @@ func (r *Router) apiNATTranslations(w http.ResponseWriter, req *http.Request) {
 		http.Error(w, err.Error(), 500)
 		return
 	}
-	apiJSON(w, natTranslations(r.config().Firewall, es, f, ifaceIPv4))
+	apiJSON(w, natTranslations(r.config().Firewall, es, f, natAddrFn))
 }
 
 // GET /api/nat/statistics

@@ -115,8 +115,11 @@ func natRule(match, verdict, id string) string {
 	return fmt.Sprintf("%scounter %s comment %q", match, verdict, id)
 }
 
-// natACLMatch is an access list entry as an nftables match, without a verdict.
-func natACLMatch(r aclRule) string {
+// natACLMatches is an access list entry as nftables matches, without a verdict:
+// one per alternative of its service object group (one when it has none; none
+// when the group has no IPv4 member). groups collects the network object groups
+// it uses, whose sets the NAT table must declare.
+func natACLMatches(r aclRule, groups *[]string) []string {
 	var parts []string
 	pfx := func(p netip.Prefix) string {
 		if p.IsSingleIP() {
@@ -129,6 +132,14 @@ func natACLMatch(r aclRule) string {
 	}
 	if r.Dst.Bits() > 0 {
 		parts = append(parts, "ip daddr "+pfx(r.Dst))
+	}
+	if r.SrcName != "" {
+		parts = append(parts, "ip saddr @"+ogSetName("4", r.SrcName))
+		*groups = append(*groups, r.SrcName)
+	}
+	if r.DstName != "" {
+		parts = append(parts, "ip daddr @"+ogSetName("4", r.DstName))
+		*groups = append(*groups, r.DstName)
 	}
 	switch {
 	case r.Proto == 6 || r.Proto == 17:
@@ -154,7 +165,17 @@ func natACLMatch(r aclRule) string {
 	case r.Proto >= 0:
 		parts = append(parts, fmt.Sprintf("meta l4proto %d", r.Proto))
 	}
-	return strings.Join(parts, " ")
+	base := strings.Join(parts, " ")
+	if r.Svc == nil {
+		return []string{base}
+	}
+	var out []string
+	for _, m := range r.Svc.Members {
+		if m.V4 {
+			out = append(out, strings.TrimSpace(base+" "+m.nft(false)))
+		}
+	}
+	return slices.Compact(out)
 }
 
 // staticPorts checks a static translation and returns its inside local address
@@ -358,6 +379,7 @@ func compileNAT(c *FirewallConfig, inVRF func(string) bool) (natRules, error) {
 		}
 	}
 
+	var groups []string // network object groups the access lists use
 	for i, r := range c.SourceNAT {
 		if (r.Interface == "") == (r.Pool == "") {
 			return out, fmt.Errorf("source nat list %s: give an interface or a pool", r.List)
@@ -391,16 +413,25 @@ func compileNAT(c *FirewallConfig, inVRF func(string) bool) (natRules, error) {
 		name := fmt.Sprintf("list_%d", i+1)
 		chain := []string{"chain " + name + " {"}
 		for _, e := range prog.Rules {
-			if e.Permit {
-				chain = append(chain, "  "+natRule(natACLMatch(e), action, id+" out"))
-			} else {
-				chain = append(chain, "  "+natRule(natACLMatch(e), "return", id+" exempt"))
+			verdict, kind := action, " out"
+			if !e.Permit {
+				verdict, kind = "return", " exempt"
+			}
+			for _, m := range natACLMatches(e, &groups) {
+				chain = append(chain, "  "+natRule(m, verdict, id+kind))
 			}
 		}
 		out.lists = append(out.lists, strings.Join(append(chain, "}"), "\n    "))
 		if err := fromInside(&out.snat4, c.LAN, insideMark, match+" jump "+name); err != nil {
 			return out, err
 		}
+	}
+
+	if len(groups) > 0 {
+		// the sets go first in the table, with the list chains
+		var decls []string
+		c.objGroups().NftDecls(func(f string, a ...any) { decls = append(decls, fmt.Sprintf(f, a...)) }, groups, "ip")
+		out.lists = append([]string{strings.Join(decls, "\n")}, out.lists...)
 	}
 
 	out6, _, err := set(c.NAT66Outside)

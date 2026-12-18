@@ -340,8 +340,11 @@ func natRig(t *testing.T, cfg string) (*cliCtx, *strings.Builder, *[]CTFilter) {
 	var mu sync.Mutex
 	table := ctSamples()
 	var deletes []CTFilter
-	oldDump, oldDel, oldLim, oldCnt := ctDumpFn, ctDeleteFn, ctLimitsFn, natCountersFn
-	t.Cleanup(func() { ctDumpFn, ctDeleteFn, ctLimitsFn, natCountersFn = oldDump, oldDel, oldLim, oldCnt })
+	oldDump, oldDel, oldLim, oldCnt, oldAddr := ctDumpFn, ctDeleteFn, ctLimitsFn, natCountersFn, natAddrFn
+	t.Cleanup(func() {
+		ctDumpFn, ctDeleteFn, ctLimitsFn, natCountersFn, natAddrFn = oldDump, oldDel, oldLim, oldCnt, oldAddr
+	})
+	natAddrFn = func(n string) string { return "interface " + n }
 	ctDumpFn = func(fam string) ([]CTEntry, error) {
 		mu.Lock()
 		defer mu.Unlock()
@@ -440,4 +443,38 @@ func TestCLINATClear(t *testing.T) {
 		t.Error("GET clear accepted")
 	}
 	_ = json.Marshal
+}
+
+// Object groups in a NAT access list: the network groups become sets in the NAT
+// table, a service group one rule per member.
+func TestNATObjectGroups(t *testing.T) {
+	_, s := natRuleset(t, natInterfaces+`object-group network VPN
+ 10.99.0.0/16
+ host 2001:db8::1
+!
+object-group network USERS
+ range 10.0.0.10 10.0.0.20
+!
+object-group service WEB
+ tcp eq 80
+ tcp-udp eq 443
+ icmpv6
+!
+ip access-list extended NAT
+ deny ip any object-group VPN
+ permit object-group WEB object-group USERS any
+!
+ip nat inside source list NAT interface eth0 overload
+`)
+	mustContain(t, s,
+		"set og4_VPN {", "set og4_USERS {", "type ipv4_addr;",
+		`ip daddr @og4_VPN counter return comment "list 1 exempt"`,
+		`ip saddr @og4_USERS tcp dport 80 counter masquerade comment "list 1 out"`,
+		`ip saddr @og4_USERS tcp dport 443 counter masquerade comment "list 1 out"`,
+		`ip saddr @og4_USERS udp dport 443 counter masquerade comment "list 1 out"`)
+	mustNotContain(t, s, "og6_VPN", "icmpv6")
+	// an unknown group is an error, not a silent "translate nothing"
+	if _, err := parseIOS(natInterfaces + "ip access-list extended NAT\n permit ip object-group NONE any\n!\nip nat inside source list NAT interface eth0 overload\n"); err == nil {
+		t.Error("unknown object group accepted")
+	}
 }
