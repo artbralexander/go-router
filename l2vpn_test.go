@@ -77,9 +77,11 @@ func TestL2VPNXconnect(t *testing.T) {
 		p.Tx.OutIf != 7 || !p.Tx.CW || !p.Rx.CW || p.Tx.PushTCI != 0 {
 		t.Errorf("plan %+v", p)
 	}
+	a.dp.mu.Lock() // the manager's goroutine writes them
 	if a.dp.xc["eth1.100"] != sa.Device || !slices.Equal(a.dp.core, []string{"eth0"}) {
 		t.Errorf("xc %v core %v", a.dp.xc, a.dp.core)
 	}
+	a.dp.mu.Unlock()
 
 	// idle: the manager and LDP do not wake each other up in a loop
 	n := a.m.syncs.Load()

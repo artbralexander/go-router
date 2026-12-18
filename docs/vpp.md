@@ -234,6 +234,8 @@ without VPP, and forwards it.
 | VRRP group (`vrrp N address-family ...`) | its interface | advertisements and virtual addresses use the kernel's interface ([vrrp.md](vrrp.md)) |
 | A further WAN DHCP client (multi-WAN) | its interface | the DHCP client runs on the kernel's interface |
 | `ip proxy-arp`, `ipv6 nd proxy`, `ip unnumbered`, a static `arp` or `ipv6 neighbor` entry | that port | the kernel answers the proxied requests, owns the /32 unnumbered addresses and the permanent neighbor entries ([interfaces.md](interfaces.md)) |
+| `ip tcp adjust-mss`, `ipv6 tcp adjust-mss` | that port | the clamping is an nftables rule ([tunnels.md](tunnels.md)) |
+| A tunnel the kernel carries because of its mode (`gre ipv6`, `ipip`, `ipv6ip`, `ipv6`) or `tcp adjust-mss` | the port whose address is its `tunnel source` | VPP would take the tunnel's packets for itself, or drop them in its `gre` plugin |
 | L2VPN with an xconnect or VFI | every `mpls ip` port | the pseudowire decapsulation runs on the kernel's core interfaces; VPP would drop the pseudowire labels it does not know |
 
 `shutdown` on a VPP port sets both VPP's interface and its Linux mirror administratively
@@ -303,6 +305,13 @@ GRE and WireGuard interfaces are forwarded by VPP when their source is VPP's:
   is established: VPP keeps no handshake times or byte counts per peer.
 - A tunnel VPP does not carry stays a kernel device, and VPP hands the routes through it
   to the kernel. `show dataplane` lists the tunnels and which dataplane carries each.
+- VPP carries only `tunnel mode gre ip`. The other modes (`gre ipv6`, `ipip`, `ipv6ip`,
+  `ipv6`, [tunnels.md](tunnels.md)) and any tunnel with `ip`/`ipv6 tcp adjust-mss` stay
+  in the kernel, and the port that owns their `tunnel source` address runs in kernel mode
+  (reason `source of TunnelN: ...`), so that the outer packets reach Linux. VPP's GRE API
+  takes IPv6 endpoints, so `gre ipv6` could move to VPP later; it has not been tested
+  there. `tunnel tos` is refused on a GRE tunnel VPP carries, and `tcp adjust-mss` on a
+  WireGuard interface VPP carries.
 - VPP loads the `gre` and `wireguard` plugins only when a tunnel needs them, because each
   claims traffic (IP protocol 47, its UDP ports). A change to that set restarts VPP.
   WireGuard needs VPP's crypto engines (package `vpp-crypto-engines`): without them VPP

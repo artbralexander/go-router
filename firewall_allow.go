@@ -262,7 +262,7 @@ func (a *allowList) protocols() {
 		}
 		if ic.GRE != nil {
 			if m, ok := fromPeer(ic.GRE.Destination); ok {
-				a.add("gre tunnel", "%smeta l4proto 47", m)
+				a.add("gre tunnel", "%smeta l4proto "+ic.GRE.mode().proto, m) // tunnels: per mode (gre.go)
 			}
 		}
 	}

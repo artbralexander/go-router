@@ -1840,6 +1840,7 @@ func buildIOSGrammar() map[string]*cliNode {
 	addDNSGrammar(g)
 	addObjGroupGrammar(g) // firewall: object groups
 	addIfaceGrammar(g)    // interfaces area (ios_iface.go)
+	addTCPMSSGrammar(g)   // tunnels area (tcp_mss.go)
 	addFWGrammar(g)       // firewall: time ranges, policies
 	routingGrammar(g)
 	haGrammar(g)         // multi-WAN and HA: vrrp, wan uplink (ios_vrrp.go, ios_mwan.go)
@@ -2332,6 +2333,9 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 			}
 		}
 		for _, l := range ifaceSettingLines(ic) { // interfaces area (ios_iface.go)
+			add(ic.Name, l)
+		}
+		for _, l := range tcpMSSLines(ic) { // tunnels area (tcp_mss.go)
 			add(ic.Name, l)
 		}
 	}

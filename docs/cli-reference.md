@@ -420,6 +420,7 @@ any L2VPN configuration they print `% L2VPN is not configured`.
 | `show wireguard mesh paths` | Show WireGuard path health and AllowedIPs |
 | `show wireguard mesh sites` | Show every known site with certificate expiry |
 | `show pppoe` | Helper state, session IDs and peer MACs grouped by source Ethernet or VLAN port |
+| `show tunnel` | [Tunnel interfaces](tunnels.md) (`interface TunnelN`, every `tunnel mode`): mode, resolved source, destination, transport VRF, key, TTL (`inherit`), TOS, path MTU discovery, the device's MTU and state, and the dataplane that carries it (`kernel` or `vpp`, with the reason under VPP); `missing` when the kernel has no such device. Then the `ip`/`ipv6 tcp adjust-mss` rules: interface, family, direction, MSS and the SYNs clamped so far |
 
 ## Home-router services
 
@@ -611,6 +612,7 @@ needs the header `X-Requested-With: bgprouter`.
 | `/api/routes` | Routing table (all protocols) |
 | `/api/rib` | The RIB with candidates per protocol. `unresolved` marks a candidate that cannot be selected because its next hop is unreachable. |
 | `/api/wireguard` | WireGuard interfaces and the kernel's state of their peers |
+| `/api/tunnels` | Tunnel interfaces as configured and their device state, and the TCP MSS clamping counters (`show tunnel`) |
 | `/api/wireguard/keys` | Stored keys without their secrets. `POST ?name=N&kind=wireguard\|preshared` generates (empty body) or imports (base64 body) and `DELETE ?name=N` removes; both only from the router itself |
 | `/api/firewall/acceleration` | Firewall acceleration state, as `show firewall acceleration`; `?disasm=1` adds the XDP disassembly |
 | `/api/firewall/acceleration/flows` | Connections in the flowtable, read from conntrack |

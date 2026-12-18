@@ -291,9 +291,39 @@ Owner: branch `vp-tunnels`.
 
 | Feature | VyOS equivalent | Before | Now | Pri | Cfg | Show | Tests | DP | Missing / limitations |
 |---|---|---|---|---|---|---|---|---|---|
-| _audit pending_ | | | | | | | | | |
+| GRE over IPv4: key, TTL, MTU, interface source | `tunnel X encapsulation gre`, `parameters ip key/ttl`, `source-interface` | COMPLETE | COMPLETE | P0 | yes | yes | yes | yes | Before: no show command beyond `show interfaces`; now `show tunnel`. VPP carries it (`lab/vpp`). `lab/gre.sh` rerun |
+| GRE over IPv6 | `encapsulation ip6gre` | MISSING | COMPLETE | P1 | yes | yes | yes | yes | `tunnel mode gre ipv6`. VPP: kernel, its source port in kernel mode (VPP's API could carry it; not done) |
+| IPv4 in IPv4 | `encapsulation ipip` | MISSING | COMPLETE | P1 | yes | yes | yes | yes | `tunnel mode ipip`; Linux `ipip` pinned to mode ipip. VPP: kernel |
+| 6in4 (SIT), tunnel brokers | `encapsulation sit` | MISSING | COMPLETE | P1 | yes | yes | yes | yes | `tunnel mode ipv6ip`; `sit` pinned to mode ip6ip. No 6rd/6to4/ISATAP. VPP: kernel |
+| IPv4/IPv6 over IPv6 | `encapsulation ip6ip6`, `ipip6` | MISSING | COMPLETE | P2 | yes | yes | yes | yes | `tunnel mode ipv6` (one `ip6tnl mode any` carries both). VPP: kernel |
+| Ethernet over GRE | `encapsulation gretap`, `ip6gretap` | MISSING | DEFERRED | P2 | - | - | - | - | Needs bridge membership of the tunnel (layer 2 area) |
+| ERSPAN | `encapsulation erspan`, `ip6erspan` | MISSING | DEFERRED | P3 | - | - | - | - |  |
+| Multipoint GRE with NHRP (DMVPN) | `protocols nhrp` | MISSING | DEFERRED | P2 | - | - | - | - | Needs an NHRP implementation |
+| 6rd, 6to4, ISATAP | `6rd-prefix` | MISSING | DEFERRED | P3 | - | - | - | - |  |
+| Tunnel key | `parameters ip key` | COMPLETE | COMPLETE | P1 | yes | yes | yes | yes | GRE over IPv4 and IPv6; refused for other modes |
+| Outer TTL / hop limit | `parameters ip ttl`, `ipv6 hoplimit` | PARTIAL | COMPLETE | P1 | yes | yes | yes | yes | Before: GRE over IPv4 only. Refused on a tunnel VPP carries (VPP copies the inner TTL) |
+| Outer TOS / traffic class | `parameters ip tos`, `ipv6 tclass` | MISSING | COMPLETE | P2 | yes | yes | yes | yes | `tunnel tos <0-254>`, even values (Linux reads bit 0 as inherit); on the wire checked with tcpdump. Refused on a tunnel VPP carries. No "inherit" |
+| Path MTU discovery / DF | `parameters ip no-pmtu-discovery`, `ignore-df` | MISSING | COMPLETE | P2 | yes | yes | yes | yes | `no tunnel path-mtu-discovery` (IPv4 transport, without `tunnel ttl`). Default stays Linux's (DF set), unlike IOS. No `ignore-df` |
+| IPv6 encapsulation limit, flow label | `parameters ipv6 encaplimit`, `flowlabel` | MISSING | MISSING | P3 | - | - | - | - | Linux defaults (limit 4, flow label 0) |
+| Underlay (transport) VRF | `vrf` of the source interface | PARTIAL | COMPLETE | P1 | yes | yes | yes | yes | `tunnel vrf`; before: GRE only (`lab/vrf-access.sh`); now every mode, `ipip` over a VRF verified in `lab/tunnels.sh` |
+| Overlay VRF | `interfaces tunnel X vrf` | COMPLETE | COMPLETE | P1 | yes | yes | yes | partial | `vrf forwarding` on the tunnel, same code path for every mode; traffic verified for GRE (`lab/vrf-access.sh`), not for the new modes |
+| Tunnel source as interface, IPv6 | `source-interface` | PARTIAL | COMPLETE | P1 | yes | yes | yes | yes | Before: IPv4 only. Uses the address in the configuration (not DHCP/SLAAC) |
+| TCP MSS clamping per interface | `interfaces X ip adjust-mss`, `ipv6 adjust-mss` | PARTIAL | COMPLETE | P1 | yes | yes | yes | yes | `ip/ipv6 tcp adjust-mss N` on any interface, both directions, counters in `show tunnel`. Before: only the global `firewall mss-clamp` (to path MTU). No per-interface `clamp-mss-to-pmtu`. VPP: port in kernel mode |
+| Tunnel status | `show interfaces tunnel` | PARTIAL | COMPLETE | P1 | - | yes | yes | yes | `show tunnel`, `GET /api/tunnels`: mode, endpoints, options, device state, dataplane |
+| WireGuard interfaces: keys, peers, preshared keys, allowed IPs, endpoint, keepalive, listen port, MTU | `interfaces wireguard` | COMPLETE | COMPLETE | P0 | yes | yes | yes | yes | Unchanged; verified by `lab/wireguard.sh` (not rerun in this work) |
+| WireGuard peer endpoint by host name | `peer X address` (host name) | MISSING | DEFERRED | P2 | - | - | - | - | IP:port only; needs periodic re-resolution |
+| WireGuard fwmark | `fwmark` | MISSING | DEFERRED | P3 | - | - | - | - | Mark bits are allocated by the coordinator |
+| WireGuard mesh with BGP discovery | none (beyond VyOS) | COMPLETE | COMPLETE | P2 | yes | yes | yes | yes | Unchanged |
+| VXLAN with static peers or multicast, outside EVPN | `interfaces vxlan` | MISSING | DEFERRED | P2 | - | - | - | - | VXLAN exists with EVPN only |
+| GENEVE | `interfaces geneve` | MISSING | DEFERRED | P3 | - | - | - | - |  |
+| L2TPv3 (static) | `interfaces l2tpv3` | MISSING | DEFERRED | P3 | - | - | - | - | Ethernet pseudowires over MPLS exist ([l2vpn.md](l2vpn.md)) |
+| IPsec, OpenVPN | `vpn ipsec`, `interfaces openvpn` | MISSING | NOT APPLICABLE | P0 | - | - | - | - | Separate projects, out of this scope |
 
-Notes for vpn and tunnels: none yet.
+Notes for vpn and tunnels: every new mode is a kernel device with the alias `bgprouter:gre`
+in the existing per-tunnel unit (`gre TunnelN`), so the JSON key stays `gre` (with `mode`).
+Under `dataplane vpp` only GRE over IPv4 is forwarded by VPP; the other modes and MSS
+clamping put the source port in kernel mode. Fixed on the way: cp1252 en dashes in
+`docs/configuration.md` (invalid UTF-8).
 
 
 ## 9. Quality of service

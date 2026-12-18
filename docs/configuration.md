@@ -196,7 +196,7 @@ interface Tunnel1
 | Command | Address used | If there is none |
 |---|---|---|
 | `update-source NAME` | The interface's first address of the neighbor's family, looked up on each connection attempt | The session stays down, and the neighbor's last error says `update-source: NAME has no IPv4 address`. No other source is used |
-| `tunnel source NAME` | The first IPv4 `ip address` in that interface's configuration | The configuration is rejected. An address from DHCP or set outside the router does not count |
+| `tunnel source NAME` | The first IPv4 `ip address` in that interface's configuration; for a tunnel over IPv6 (`tunnel mode gre ipv6` or `ipv6`), its first global `ipv6 address` | The configuration is rejected. An address from DHCP or SLAAC, or set outside the router, does not count |
 
 A mesh neighbor (`transport overlay`) with `update-source Loopback0` uses the site ID, as
 before.
@@ -381,8 +381,66 @@ hyphens, starting with a letter, up to 15 characters.
   47 and has no ports. Apply forwarding policy separately to inner traffic.
 - With `dataplane vpp`, VPP carries the tunnel when `tunnel source` is an address of a
   VPP port, and Linux has a TUN device of the tunnel's name for the router's own
-  traffic. `tunnel ttl` is then refused: VPP copies the inner TTL
-  ([vpp.md](vpp.md#tunnels-in-vpp)).
+  traffic. `tunnel ttl` and `tunnel tos` are then refused: VPP copies the inner TTL
+  and sets no TOS ([vpp.md](vpp.md#tunnels-in-vpp)).
+
+### Other tunnel modes, tunnel options and MSS clamping
+
+`tunnel mode` selects the encapsulation, with the IOS keywords. Every mode is a kernel
+tunnel device of the interface's name; the full guide is [tunnels.md](tunnels.md).
+
+| Command | Carries | Transport | Linux device |
+|---|---|---|---|
+| `tunnel mode gre ip` (default) | IPv4 and IPv6 | IPv4, protocol 47 | `gre` |
+| `tunnel mode gre ipv6` | IPv4 and IPv6 | IPv6, next header 47 | `ip6gre` |
+| `tunnel mode ipip` | IPv4 | IPv4, protocol 4 | `ipip` (mode ipip) |
+| `tunnel mode ipv6ip` | IPv6 (6in4, as a tunnel broker uses) | IPv4, protocol 41 | `sit` (mode ip6ip) |
+| `tunnel mode ipv6` | IPv4 and IPv6 | IPv6, next header 4 or 41 | `ip6tnl` (mode any) |
+
+```
+interface Tunnel4
+ description tunnel broker
+ tunnel mode ipv6ip
+ tunnel source eth0
+ tunnel destination 203.0.113.9
+ ipv6 address 2001:db8:1f0a::2/64
+ ipv6 tcp adjust-mss 1420
+!
+interface Tunnel2
+ tunnel mode gre ipv6
+ tunnel source 2001:db8:f::1
+ tunnel destination 2001:db8:f::2
+ tunnel tos 184
+ ip address 10.0.2.1 255.255.255.252
+ ip tcp adjust-mss 1360
+!
+interface Tunnel3
+ tunnel mode ipip
+ tunnel source 192.0.2.1
+ tunnel destination 192.0.2.2
+ no tunnel path-mtu-discovery
+ ip address 10.0.3.1 255.255.255.252
+!
+ipv6 route ::/0 Tunnel4
+```
+
+| Command | Default | Notes |
+|---|---|---|
+| `tunnel source`, `tunnel destination` | required | Addresses of the mode's transport family; `tunnel source` may name an interface |
+| `tunnel vrf NAME` | global table | Outer lookup in VRF NAME, for every mode |
+| `tunnel key N` | none | GRE modes only |
+| `tunnel ttl <1-255>` | inherit the inner TTL (IPv4 transport); hop limit 64 (IPv6 transport) | |
+| `tunnel tos <0-254>` | 0 | Outer TOS byte (IPv4) or traffic class (IPv6): DSCP times 4, so even. 184 is EF |
+| `no tunnel path-mtu-discovery` | DF set (Linux's default, unlike IOS) | IPv4 transport only, and only without `tunnel ttl` (Linux refuses both). `tunnel path-mtu-discovery` restores the default |
+| `tunnel mtu N` | Linux's | 1280 or more with an IPv6 address; at most 65535 minus the outer headers |
+| `ip tcp adjust-mss <500-1460>` | off | Any routed interface: lowers the MSS of forwarded IPv4 TCP SYNs, in and out, to N |
+| `ipv6 tcp adjust-mss <1220-1440>` | off | The same for IPv6 |
+
+A mode that carries one family refuses the other's addresses (`ipip` has no `ipv6
+address`, `ipv6ip` no `ip address`). Two tunnels of the same mode may not share both
+endpoints (and key). In JSON the mode, TOS and path MTU discovery are `gre.mode`
+(`""`, `gre-ipv6`, `ipip`, `ipv6ip`, `ipv6`), `gre.tos` and `gre.no_path_mtu_discovery`;
+MSS clamping is the interface's `tcp_adjust_mss` and `tcp_adjust_mss6`.
 
 ### WireGuard
 
