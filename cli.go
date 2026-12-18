@@ -65,6 +65,7 @@ type cliCtx struct {
 	vrf      string                              // VRF of the running show command ("" = default)
 	// capture runs a command and returns its output (tests replace it; nil = exec).
 	capture func(name string, args ...string) ([]byte, error)
+	line    string // the command line being run (diagnostics read their options from it)
 }
 
 // apiPath adds the current VRF to an API path.
@@ -477,15 +478,11 @@ func cliTree() *cliNode {
 			nat66ClearNode(),
 			conntrackClearNode(),
 		),
-		ciscoPing(),
 		ciscoTop()[0], ciscoTop()[1],
-		kw("traceroute", "Trace route to destination", param("WORD", "Trace route to destination address or hostname").do(func(c *cliCtx, a []string) error {
-			return c.runLocal("traceroute", a[0])
-		})),
 		kw("terminal", "Set terminal line parameters", kw("length", "Set number of lines on a screen", param("<0-512>", "Number of lines").do(func(*cliCtx, []string) error { return nil }))),
 		kw("exit", "Exit from the EXEC").do(func(*cliCtx, []string) error { return errExit }),
 		kw("quit", "Exit from the EXEC").do(func(*cliCtx, []string) error { return errExit }),
-	).with(systemCommands()...)) // interfaces area (cli_iface.go)
+	).with(systemCommands()...).with(diagExecNodes()...)) // interfaces area (cli_iface.go); diagnostics (cli_diag.go)
 }
 
 var errExit = errors.New("exit")
@@ -843,6 +840,7 @@ func (c *cliCtx) exec(root *cliNode, line string) error {
 		return c.runFiltered(func() error { return c.exec(root, cmd) }, op, arg)
 	}
 	line = c.nameLine(cmd) // gi0/0/1 and eth1 both mean what the router calls the port
+	c.line = line
 	n, args, err := parse(root, line)
 	if err != nil {
 		var ce *cliError
