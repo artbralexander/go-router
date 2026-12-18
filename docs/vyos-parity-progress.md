@@ -169,3 +169,5 @@ P0/P1 gaps; kernel dependencies.
   lab/nat 45/0, lab/firewall 40/0, verify.sh 141/0). Pending: VRF NAT (follow-up running),
   route-map NAT (needs the routing agent's route-map `match ip address` foundation), pools
   without overload, `ip nat outside source`, conntrack helpers, NPTv6.
+- 2026-12-18: the user asked for a feature-status summary when all agents finish.
+- 2026-12-18: the user asked not to start wave 2 or 3 agents automatically (usage budget). Running agents finish; start any new agent only when the user asks.
