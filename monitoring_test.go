@@ -560,7 +560,11 @@ func TestMonitoringSecretsRedacted(t *testing.T) {
 	}
 	text := renderIOS(c)
 	red := redactIOS(text)
-	for _, s := range []string{"public", "alicepass1", "aliceprivpw", "bobpass123", "trapcomm"} {
+	// community lines stay readable, as on IOS: the string names the entry
+	if !strings.Contains(red, "snmp-server community public ro") {
+		t.Error("community line hidden")
+	}
+	for _, s := range []string{"alicepass1", "aliceprivpw", "bobpass123", "trapcomm"} {
 		if strings.Contains(red, " "+s) {
 			t.Errorf("%s visible", s)
 		}
@@ -570,8 +574,22 @@ func TestMonitoringSecretsRedacted(t *testing.T) {
 		t.Errorf("restore: %v\n%s", err, back)
 	}
 	rc := redactedConfig(c)
-	if rc.SNMP.Users[0].PrivPass != redacted || rc.SNMP.Communities[0].Community != redacted {
+	if rc.SNMP.Users[0].PrivPass != redacted || rc.SNMP.Communities[0].Community != "public" {
 		t.Error("JSON not redacted")
 	}
 
+}
+
+// A community can be removed in "configure terminal": its line is shown as written, so
+// "no snmp-server community NAME" finds it, and the access list it used can go too
+// (QA phase 3, defect 4).
+func TestSNMPCommunityRemovable(t *testing.T) {
+	e := newE2ERig(t, "router-id 1.1.1.1\naccess-list 20 permit 10.10.0.50\nsnmp-server community qa-ro ro 20\nsnmp-server community other ro\n")
+	if got := e.session(t, "no snmp-server community qa-ro", "no access-list 20", "end"); strings.Contains(got, "% Nothing") || strings.Contains(got, "% Configuration rejected") {
+		t.Fatalf("session output:\n%s", got)
+	}
+	s := e.r.config().SNMP
+	if s == nil || len(s.Communities) != 1 || s.Communities[0].Community != "other" {
+		t.Fatalf("communities after removal: %+v", s)
+	}
 }

@@ -41,8 +41,9 @@ var secretLineRE = []*regexp.Regexp{
 	// ip ddns update method: the password in an HTTP update URL (only in IOS text; the
 	// JSON model keeps the URL as one string)
 	regexp.MustCompile(`^add [a-zA-Z][a-zA-Z0-9+.-]*://[^/@:\s]*:([^/@\s]+)@\S*$`),
-	// monitoring: SNMP communities and SNMPv3 passwords (snmp_config.go)
-	regexp.MustCompile(`^snmp-server community (\S+) ro(?: .*)?$`),
+	// monitoring: SNMPv3 passwords and trap host communities (snmp_config.go). A
+	// community line stays readable, as on IOS: its string is also its name, so a
+	// hidden one could not be told apart from another or removed with "no".
 	regexp.MustCompile(`^snmp-server user \S+ \S+ v3 auth (?:md5|sha) (\S+)(?: priv aes 128 (\S+))?$`),
 	regexp.MustCompile(`^snmp-server host \S+ (?:vrf \S+ )?traps version 2c (\S+)(?: udp-port \d+)?$`),
 }
@@ -59,7 +60,6 @@ var secretFields = map[reflect.Type][]string{
 	reflect.TypeOf(DDNSUpdate{}):     {"Secret"},
 	reflect.TypeOf(NTPKey{}):         {"Secret"},               // system area
 	reflect.TypeOf(WebUser{}):        {"Password"},             // system area
-	reflect.TypeOf(SNMPCommunity{}):  {"Community"},            // monitoring
 	reflect.TypeOf(SNMPUser{}):       {"AuthPass", "PrivPass"}, // monitoring
 	reflect.TypeOf(SNMPHost{}):       {"Community"},            // monitoring
 }

@@ -201,8 +201,11 @@ interface eth0
  ipv6 flow monitor M6 input
 ```
 
-Communities and SNMPv3 passwords are secrets: `show running-config` prints them as
-`********`. In JSON: `snmp` (`communities`, `groups`, `users`, `hosts`, `location`,
+SNMPv3 passwords and the community of a trap host are secrets: `show running-config` prints
+them as `********`. A `snmp-server community` line is shown as written, as on IOS, because its
+string is also the entry's name: `no snmp-server community NAME` must be able to name it. Restrict
+who can read the configuration (privilege levels, access classes) and prefer SNMPv3 where the
+community must stay private. In JSON: `snmp` (`communities`, `groups`, `users`, `hosts`, `location`,
 `contact`, `engine_id`, `vrf`, `traps`, `trap_source`), `flow` (`records`, `exporters`,
 `monitors`, `interfaces`) and `metrics: {}`.
 

@@ -29,7 +29,7 @@ type SNMPConfig struct {
 // SNMPCommunity is "snmp-server community NAME ro [ipv6 ACL6] [ACL]". Only read
 // access exists: the agent sets nothing.
 type SNMPCommunity struct {
-	Community string `json:"community"`      // a secret: redacted in shows
+	Community string `json:"community"`      // shown, as on IOS: it names the entry
 	ACL       string `json:"acl,omitempty"`  // standard access list of permitted managers
 	ACL6      string `json:"acl6,omitempty"` // IPv6 access list
 }
