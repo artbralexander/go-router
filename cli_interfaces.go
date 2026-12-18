@@ -29,7 +29,9 @@ func (r *Router) interfaceViews() ([]ifaceView, error) {
 			}
 		}
 	}
-	return slices.DeleteFunc(all, func(v ifaceView) bool { return hidden[v.Name] || isL2VPNDevice(v.Name) }), nil
+	out := slices.DeleteFunc(all, func(v ifaceView) bool { return hidden[v.Name] || isL2VPNDevice(v.Name) })
+	ifStats.decorate(out) // cleared counters, rates, link history (iface_stats.go)
+	return out, nil
 }
 
 func (r *Router) allInterfaceViews() ([]ifaceView, error) {
@@ -54,6 +56,7 @@ func (r *Router) allInterfaceViews() ([]ifaceView, error) {
 		_, deviceErr := os.Stat("/sys/class/net/" + i.Name + "/device")
 		v.Physical = i.Flags&net.FlagLoopback == 0 && (deviceErr == nil || virtualPort)
 		fillIfaceCounters(&v)
+		fillLinkDetails(&v)
 		if loopbackRE.MatchString(i.Name) {
 			v.MAC = "" // the dummy device has one, a loopback does not
 		}

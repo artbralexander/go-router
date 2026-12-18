@@ -174,3 +174,51 @@ address replaces the earlier one. With `dataplane vpp` the port is put in kernel
 
 `show ip arp` and `show ipv6 neighbors` list them with the dynamic entries
 (see [Neighbor tables](#neighbor-tables)).
+
+## Neighbor tables
+
+```
+show ip arp                      ! default VRF
+show ip arp vrf red
+show ip arp eth1
+show ipv6 neighbors [vrf NAME] [IF]
+clear arp-cache [interface IF] [vrf NAME]
+clear ipv6 neighbors [interface IF] [vrf NAME]
+```
+
+The tables come from the kernel (`/api/neighbors`). An entry belongs to the VRF of its
+interface; a bridge port counts as the bridge's. The state column is the kernel's:
+`PERMANENT` for static entries, `REACHABLE`, `STALE`, `DELAY`, `PROBE`, `FAILED` or
+`INCOMPLETE` for learned ones. `clear arp-cache` and `clear ipv6 neighbors` flush the
+learned entries and leave the static ones.
+
+## Statistics and link monitoring
+
+```
+show interfaces eth1
+show interfaces counters
+show interfaces counters errors
+clear counters [IF]
+```
+
+`show interfaces IF` prints the state, addresses, MTU and, for ports whose driver reports
+them, the speed, duplex and autonegotiation the link runs with. It also prints:
+
+- **Rates.** Five-minute averages of bits and packets per second in each direction. The
+  router samples every interface's counters every 10 seconds and averages over the last
+  five minutes (less right after it starts).
+- **Counters**, errors and drops, and `show interfaces counters errors` for FCS (CRC),
+  frame and overrun errors and collisions, all from the kernel's statistics.
+- **`clear counters`** sets the counters `show interfaces` prints to zero. The kernel
+  cannot reset its counters, so the router keeps the values at the time of the clear and
+  subtracts them; `ip -s link` still shows the kernel's totals. The offsets last until the
+  router restarts, and are dropped for a device that was recreated.
+- **Link history.** The router follows the kernel's link notifications. Every change of
+  the link state is logged (`link state changed interface=eth1 state=down flaps=3`, and
+  `interface state changed: administratively down`), and `show interfaces` prints when
+  the link last changed and how often it went down since the router started.
+- **Settings not in effect**: `Not in effect: link settings: ...` when the driver
+  refused a speed or duplex, or `mac-address: ...` when the address could not be set.
+
+With `dataplane vpp` the counters of a VPP port are those of its Linux mirror: they count
+the router's own traffic, not what VPP forwards (`show dataplane` has VPP's view).

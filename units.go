@@ -449,6 +449,18 @@ func (r *Router) units(old, target *Config) []*unit {
 		},
 		start: r.startNeighbors})
 
+	same(&unit{name: "link-monitor", class: classResource, // always on: counters, rates, link history (iface_stats.go)
+		spec: func(*Config) any { return struct{}{} },
+		start: func(*Config) error {
+			if r.st.stops["link-monitor"] == nil {
+				r.launch("link-monitor", "link-monitor", func(ctx context.Context) error {
+					runIfStats(ctx, r.allInterfaceViews)
+					return nil
+				})
+			}
+			return nil
+		}})
+
 	// ---- routing
 
 	add(r.trackUnit()) // before what follows a track object (routing.go)

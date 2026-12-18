@@ -132,6 +132,9 @@ func (c *cliCtx) showInterfaceDetail(name string) error {
 			enc = "LOOPBACK"
 		}
 		fmt.Fprintf(c.out, "  Encapsulation %s\n", enc)
+		for _, l := range ifaceDetailLines(i) { // interfaces area (cli_iface.go)
+			fmt.Fprintln(c.out, l)
+		}
 		fmt.Fprintf(c.out, "     %d packets input, %d bytes\n", i.RxPackets, i.RxBytes)
 		fmt.Fprintf(c.out, "     %d input errors, %d dropped\n", i.RxErrors, i.RxDropped)
 		fmt.Fprintf(c.out, "     %d packets output, %d bytes\n", i.TxPackets, i.TxBytes)

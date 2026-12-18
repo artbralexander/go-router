@@ -148,5 +148,6 @@ func conntrackDelete(CTFilter) (int, error)     { return 0, errNotLinux }
 func conntrackLimits() (count, max int)         { return -1, -1 }
 
 // interfaces area (ethtool_linux.go)
-func ethtoolGet(string) (ethSettings, error) { return ethSettings{}, errNotLinux }
-func ethtoolSet(string, ethSettings) error   { return errNotLinux }
+func ethtoolGet(string) (ethSettings, error)                 { return ethSettings{}, errNotLinux }
+func ethtoolSet(string, ethSettings) error                   { return errNotLinux }
+func readLinkEvents(context.Context, chan<- linkEvent) error { return errNotLinux }
