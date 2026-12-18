@@ -131,6 +131,7 @@ func TestDHCPConfigRejects(t *testing.T) {
 		"interface lan0\n ip helper-address vrf blue 10.9.9.9\n":                                                                    "not defined",
 		"interface lan0\n ipv6 dhcp relay destination fe80::1\n":                                                                    "outgoing interface",
 		"interface eth0\n ip dhcp client default-router distance 5\n ipv6 dhcp client pd\n":                                         "ip address dhcp",
+		"interface eth0\n ip dhcp client classless-static-route\n":                                                                  "ip address dhcp",
 		"ip dhcp relay information policy keep\n!\ninterface lan0\n ip helper-address 0.0.0.0\n":                                    "server address",
 	}
 	for text, want := range bad {

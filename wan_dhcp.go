@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"os"
+	"strings"
 )
 
 // ============================================================================
@@ -208,4 +210,18 @@ func (w *WAN) releaseLease(c *dhcpClient, l *dhcpcLease) {
 	}
 	w.unbind(l)
 	w.log.Info("lease released", "if", w.cfg.Interface, "ip", l.IP)
+}
+
+// rpFilterDropsOffers reports whether reverse-path filtering would drop the server's
+// replies before the WAN has an address: the client reads them from a UDP socket, and
+// the kernel checks their source against routes the router does not have yet. It is the
+// larger of the "all" and the interface value that counts.
+func rpFilterDropsOffers(ifname string) bool {
+	for _, d := range []string{"all", ifname} {
+		b, err := os.ReadFile("/proc/sys/net/ipv4/conf/" + d + "/rp_filter")
+		if err == nil && strings.TrimSpace(string(b)) != "0" {
+			return true
+		}
+	}
+	return false
 }

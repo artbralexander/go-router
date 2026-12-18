@@ -498,7 +498,7 @@ func (d *DHCPServer) receive(p dhcpPkt, in dhcpIn) {
 		return // a reply: for a relay agent
 	}
 	rep, to, relay := d.process(req, in)
-	d.log.Debug("request", "if", in.ifname, "vrf", in.vrf, "type", dhcpTypeNames[req.msgType()], "mac", req.CHAddr, "giaddr", req.GIAddr)
+	d.log.Debug("request", "if", in.ifname, "vrf", in.vrf, "type", dhcpTypeNames[req.msgType()], "mac", req.CHAddr.String(), "giaddr", req.GIAddr)
 	if rep == nil {
 		return
 	}
@@ -514,7 +514,7 @@ func (d *DHCPServer) receive(p dhcpPkt, in dhcpIn) {
 		d.log.Warn("send", "if", in.ifname, "to", to, "err", err)
 		return
 	}
-	d.log.Info("reply", "if", in.ifname, "type", dhcpTypeNames[rep.msgType()], "mac", req.CHAddr, "ip", rep.YIAddr, "to", to)
+	d.log.Info("reply", "if", in.ifname, "type", dhcpTypeNames[rep.msgType()], "mac", req.CHAddr.String(), "ip", rep.YIAddr, "to", to)
 }
 
 // replyDest is where a reply goes: unicast to a client that has an address on the

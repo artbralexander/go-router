@@ -254,7 +254,7 @@ func (r *dhcpRelay) fromClient4(ifname string, p dhcpPkt) {
 	}
 	out, err := r.forward4(ifname, req)
 	if err != nil {
-		r.log.Debug("not relayed", "if", ifname, "mac", req.CHAddr, "err", err)
+		r.log.Debug("not relayed", "if", ifname, "mac", req.CHAddr.String(), "err", err)
 		r.count("dropped")
 		return
 	}

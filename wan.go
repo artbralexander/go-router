@@ -57,6 +57,9 @@ func (w *WANConfig) validate() error {
 	case "", "dhcp":
 		w.Mode = "dhcp"
 	case "none": // no IPv4 from the WAN service; what IOS text without "ip address dhcp" means
+		if err := w.validateDHCPClient(); err != nil {
+			return err
+		}
 		if !w.DHCPv6PD || w.Address != "" || w.Gateway != "" || w.Hostname != "" {
 			return fmt.Errorf("mode none requires dhcpv6_pd and takes no address, gateway or hostname")
 		}
@@ -444,6 +447,9 @@ func (w *WAN) runDHCP4(ctx context.Context) error {
 	}
 	go func() { <-ctx.Done(); conn.Close() }()
 	defer conn.Close()
+	if rpFilterDropsOffers(w.cfg.Interface) {
+		w.log.Warn("rp_filter is on: the kernel drops DHCP offers before the uplink has an address; set net.ipv4.conf.all.rp_filter and net.ipv4.conf."+w.cfg.Interface+".rp_filter to 0", "if", w.cfg.Interface)
+	}
 	mac, err := w.mac(w.cfg.Interface)
 	if err != nil {
 		return fmt.Errorf("wan dhcp: %w", err)
