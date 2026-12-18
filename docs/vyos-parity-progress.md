@@ -25,7 +25,7 @@ agents read it but do not edit it. The feature matrix is [vyos-parity.md](vyos-p
 | 1 | NAT and connection tracking (agent 2) | `vp-nat` | merged, including VRF-aware NAT; route-map NAT pending |
 | 1 | DNS (agent 3) | `vp-dns` | merged |
 | 1 | DHCP, DHCPv6, RA (agent 4) | `vp-dhcp` | started |
-| 1 | Static routing, VRF, policy routing (agent 6) | `vp-routing` | merged up to c68204f; still working |
+| 1 | Static routing, VRF, policy routing (agent 6) | `vp-routing` | done, fully merged |
 | 1 | Configuration management and recovery (agent 11) | `vp-config` | started |
 | 2 | Interfaces and layer 2 (agent 5) | `vp-interfaces` | started |
 | 2 | Multi-WAN and HA, VRRP port (agent 7) | `vp-wan-ha` | pending |
@@ -192,3 +192,8 @@ P0/P1 gaps; kernel dependencies.
   route-map packet matches; verify.sh 141/0, lab/routing 39/0). Conflict in ios.go: routing
   moved `ip route` to ios_static.go while DNS moved name servers to ios_dns.go; kept both moves.
   Mark/rule allocation added to the contract.
+- 2026-12-18: vp-routing finished (nothing beyond c68204f to merge). Behaviour change to flag to
+  the user: VRFs that share a route target without `rd`/`vni` now leak routes locally (as on
+  IOS); before, the route target did nothing. Open: PBR cannot match DSCP (ACLs lack `dscp`,
+  firewall area), VRF delete/interface move stale-route check not verified by routing (QA
+  lifecycle scenario covers part), leaked routes not advertised to the importing VRF's BGP.
