@@ -395,6 +395,7 @@ func TestMWANManager(t *testing.T) {
 	// ISP2's link fails: flush-connections deletes its connections; nothing is left active
 	be.mu.Lock()
 	be.links["eth2"] = false
+	delete(be.routes, mwanRouteKey{false, 1000302}) // the kernel drops routes through a link that goes down
 	be.mu.Unlock()
 	m.evaluate()
 	if !reflect.DeepEqual(be.flushed, []uint32{0x2000000}) {
@@ -416,6 +417,19 @@ func TestMWANManager(t *testing.T) {
 	m.evaluate()
 	if st := m.status(); st.Uplinks[0].State != "active" || st.Uplinks[1].Share4 != 0 {
 		t.Fatalf("%+v", st.Uplinks)
+	}
+	if be.routes[mwanRouteKey{false, 1000302}] != (mwanRouteVal{ip("198.51.100.1"), "eth2"}) {
+		t.Fatalf("ISP2's table not written again after its link returned: %+v", be.routes)
+	}
+	// the periodic rewrite restores a route the kernel dropped without a link change
+	be.mu.Lock()
+	delete(be.routes, mwanRouteKey{false, 1000301})
+	be.mu.Unlock()
+	for i := 0; i < mwanRewrite; i++ {
+		m.evaluate()
+	}
+	if !be.routes[mwanRouteKey{false, 1000301}].gw.IsValid() {
+		t.Fatal("ISP1's table not rewritten")
 	}
 	// an update: equal metrics balance by weight
 	c.MultiWAN.Uplinks[1].Metric = 0

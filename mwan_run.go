@@ -90,6 +90,7 @@ type mwanManager struct {
 	hist    map[string]*mwanHist
 	script  string
 	routes  map[mwanRouteKey]mwanRouteVal
+	passes  int // evaluations, for the periodic rewrite of the tables
 	def     [2]*Route
 	cancels []func()
 	err     string
@@ -219,7 +220,7 @@ func (m *mwanManager) observe(cfg *MultiWANConfig) []mwanUp {
 	for i, u := range cfg.numbered() {
 		s := mwanUp{WANUplink: u, N: i + 1}
 		idx, up, addr := m.be.Link(u.Interface)
-		s.Ifindex, s.Addr4 = idx, addr
+		s.Ifindex, s.Addr4, s.LinkUp = idx, addr, up
 		switch u.NextHop {
 		case "interface":
 			s.Dev4 = idx != 0
@@ -305,10 +306,15 @@ func (m *mwanManager) evaluate() {
 	}
 	m.ups = ups
 
-	// the tables: a default route per uplink and family while a gateway is known
+	// the tables: a default route per uplink and family while a gateway is
+	// known and the link is up. The kernel deletes routes through a link that
+	// goes down or loses its address without telling, so they are written again
+	// when the link returns, and now and then in any case.
+	m.passes++
+	force := m.passes%mwanRewrite == 0
 	want := map[mwanRouteKey]mwanRouteVal{}
 	for _, u := range ups {
-		if u.Ifindex == 0 {
+		if u.Ifindex == 0 || !u.LinkUp {
 			continue
 		}
 		if u.has4() {
@@ -319,7 +325,7 @@ func (m *mwanManager) evaluate() {
 		}
 	}
 	for k, v := range want {
-		if old, ok := m.routes[k]; ok && old == v {
+		if old, ok := m.routes[k]; ok && old == v && !force {
 			continue
 		}
 		if err := m.be.SetRoute(k.v6, k.table, v.gw, v.dev); err != nil {

@@ -81,6 +81,7 @@ const (
 	mwanMarkMask  = 0x07000000
 	mwanMarkShift = 24
 	mwanMaxUp     = 7
+	mwanRewrite   = 30 // evaluations (seconds) between rewrites of the uplinks' tables
 	mwanTableBase = 1000300
 	mwanNftTable  = "bgprouter_mwan"
 	mwanPrioFrom  = 600 // + v: from ADDR lookup main suppress_prefixlength 0
@@ -301,6 +302,7 @@ type mwanUp struct {
 	Dev6    bool
 	Addr4   netip.Addr // the uplink's IPv4 address
 	Ifindex int
+	LinkUp  bool // the kernel drops the uplink's routes while its link is down
 }
 
 func (u *mwanUp) mark() uint32  { return uint32(u.N) << mwanMarkShift }
