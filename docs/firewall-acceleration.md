@@ -166,7 +166,10 @@ Why the remaining access-list entries are safe to offload:
   that reaches `flow add` has passed the inbound list of its interface, under the policy
   in force at that moment.
 - A connection is offloaded only after packets in both directions have passed the lists
-  on their way.
+  on their way, and only by a packet of the original direction that has just passed the
+  current policy (see [Policy changes](#policy-changes)). Where the reply's input
+  interface has an inbound list, the reply tuple is checked against that list too before
+  `flow add`.
 - Without `log` and `established`, the later packets of that connection would get the
   same verdict. The flowtable skips checks whose answer is already known.
 
@@ -222,9 +225,12 @@ generated from that form:
 - **nftables:** one chain per list (`acl0`, `acl1`, ...), jumped to per interface and
   family from the `raw` prerouting chain and the postrouting chain. `log` entries become
   `log prefix "acl NAME deny: "`. This target alone decides.
-- **nftables with flowtable:** the same ruleset plus a `flowtable ft` and a
-  `flow add @ft` rule. The rule sits in the forward chain, before
-  `ct state established,related accept`, and matches only member-to-member TCP and UDP.
+- **nftables with flowtable:** the same ruleset plus a `flowtable ft` and a base chain
+  `ft_offload` on the forward hook at priority `filter + 10`, after the filter chain. It
+  sees only packets the forward chain accepted, matches only member-to-member TCP and UDP
+  in the original direction, and runs `flow add @ft` (through a per-interface `ftchk_IF`
+  chain that checks the reply tuple, `ct reply ip saddr` and so on, against the inbound
+  list of the reply's interface).
 - **XDP:** `buildXDPTables` and `xdpACLProgram` ([xdp_acl.go](../xdp_acl.go)) compile the
   inbound lists of each interface into maps and an eBPF program.
 
@@ -336,8 +342,35 @@ router keep running, and the configuration is accepted.
   - The labs check that a running connection stops when its permit is removed, with each
     backend.
 
-  The firewall's own `rule` lines are stateful, as before. A connection they accepted
-  stays accepted after a change.
+  The firewall's `rule` lines and the zone firewall are stateful, but only replies skip
+  them (see below), so a change applies to the next packet of a running connection too.
+
+### Policy changes
+
+The input and forward chains begin with
+
+```
+ct state established ct direction reply accept
+ct state related accept
+ct status expected accept
+```
+
+and not with `ct state established,related accept`. A packet in the original direction
+of an established connection goes through the rules, the zone firewall and the default
+policy again. Together with the offload chain after the filter chain, that gives:
+
+- A policy change that drops a running connection drops its next packet, offloaded or
+  not: the reload empties the flowtable, the next packet takes the normal path, the new
+  policy drops it, and a dropped packet never reaches `ft_offload`.
+- A connection is offloaded again only by a packet that the new policy accepts.
+- A reply never offloads a connection, so a policy that now denies the original
+  direction cannot be bypassed by traffic in the other one.
+
+Before this design, the forward chain started with `flow add` and `ct state
+established,related accept`; an established connection kept running after its permit was
+removed, until it ended. `TestFlowtableCannotBypassNewPolicy`
+([fw_offload_test.go](../fw_offload_test.go)) checks the structure of the ruleset, and
+the firewall lab checks that a running TCP connection stops when its permit is removed.
 - **Bypass attempts.** Fragments, IPv6 extension headers, tagged frames, truncated
   headers and spoofed sources are either decided as nftables would decide them, or left
   to nftables. The lab sends each kind and checks that nftables still decides.
