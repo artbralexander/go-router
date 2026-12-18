@@ -558,7 +558,9 @@ func TestBFDStaticRouteFollowsSession(t *testing.T) {
 	w.node(t, "10.0.0.2", BFDConfig{Peers: []BFDPeerConf{fastBFD("10.0.0.1")}})
 	rib := newMainRIB(nil)
 	rib.Set(&Route{Prefix: netip.MustParsePrefix("10.0.0.0/24"), Proto: "connected", Distance: 0})
-	watchStaticBFD(a, rib, StaticRoute{Prefix: "10.9.0.0/16", NextHop: "10.0.0.2", BFD: true})
+	s := newStaticLinks(rib, func(string) (int, bool, string) { return 0, false, "" })
+	s.bfd = func() *BFD { return a }
+	s.set([]StaticRoute{{Prefix: "10.9.0.0/16", NextHop: "10.0.0.2", BFD: true}})
 	has := func() bool {
 		for _, x := range rib.Selected() {
 			if x.Prefix == netip.MustParsePrefix("10.9.0.0/16") {

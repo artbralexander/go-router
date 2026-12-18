@@ -193,7 +193,10 @@ torn or empty one.
 `show running-config`, `show startup-config`, `show archive revision`, the differences, the
 configuration API and exports show these as `********`: BGP neighbor passwords and TCP-AO
 keys, LDP neighbor passwords, OSPF authentication and message-digest keys, OSPFv3
-authentication keys, IS-IS area, domain and interface passwords, and the web login hash. SSH
+authentication keys, IS-IS area, domain and interface passwords, dynamic DNS TSIG keys
+(`key NAME hmac-... SECRET`) and the web login hash. The password in a dynamic DNS update
+URL (`add https://user:PASSWORD@...`) is hidden in IOS text; the JSON model keeps the URL as
+one string and shows it whole, so read the configuration as IOS text where that matters. SSH
 user secrets are crypt(3) hashes and stay visible, as IOS shows `secret 9`. WireGuard keys
 are names in the key store, not secrets.
 

@@ -133,9 +133,14 @@ router bgp 65000
  neighbor 10.1.0.3 tcp-ao hmac-sha-1-96 1 2 aokeysecret
 mpls ldp router-id 10.0.0.1
 mpls ldp neighbor 10.1.0.9 password ldpsecret
+ip ddns update method nsu
+ DDNS
+  server 198.51.100.53
+  zone example.net
+  key upd.example.net hmac-sha256 dHNpZ3NlY3JldHRzaWdzZWNyZXQ=
 `
 
-var secretValues = []string{"webpass1", "ospfmd5key", "isisifkey", "ospfsimp", "ospf6secret", "areasecret", "domainsecret", "bgppass1", "aokeysecret", "ldpsecret"}
+var secretValues = []string{"webpass1", "ospfmd5key", "isisifkey", "ospfsimp", "ospf6secret", "areasecret", "domainsecret", "bgppass1", "aokeysecret", "ldpsecret", "dHNpZ3NlY3JldHRzaWdzZWNyZXQ="}
 
 func TestRedactionHidesEverySecret(t *testing.T) {
 	cfg, err := parseIOS(secretConfig)
@@ -508,5 +513,23 @@ func TestWriteMemoryMarksTheRevisionSaved(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(r.cfgPath + ".bak"); !strings.Contains(string(b), "router-id 1.1.1.1") || strings.Contains(string(b), "hostname x") {
 		t.Fatalf(".bak: %s", b)
+	}
+}
+
+// A dynamic DNS update URL keeps its user name and loses its password in IOS text, and
+// posting the hidden text back restores it.
+func TestRedactionHidesDDNSURLPasswords(t *testing.T) {
+	line := "  add https://user:pa55word@dyn.example/nic/update?hostname=<h>&myip=<a>"
+	got, ok := redactLine(line)
+	if !ok || strings.Contains(got, "pa55word") || !strings.Contains(got, "https://user:********@dyn.example/") {
+		t.Fatalf("got %q", got)
+	}
+	if got, ok := redactLine("  add https://dyn.example/nic/update?hostname=<h>"); ok {
+		t.Fatalf("a URL without a password changed: %q", got)
+	}
+	running := "ip ddns update method dyn\n HTTP\n" + line + "\n"
+	back, err := restoreIOSSecrets(redactIOS(running), running)
+	if err != nil || back != running {
+		t.Fatalf("restore: %v\n%s", err, back)
 	}
 }

@@ -72,7 +72,7 @@ func TestEveryConfigFieldIsRendered(t *testing.T) {
 }
 
 // rendererSelectors returns every field or method name selected (x.Name) in the
-// functions renderIOS reaches, following calls by name through the package.
+// functions renderIOS reaches, following calls and package variables by name.
 func rendererSelectors(t *testing.T) map[string]bool {
 	t.Helper()
 	fset := gotoken.NewFileSet()
@@ -80,7 +80,8 @@ func rendererSelectors(t *testing.T) map[string]bool {
 	if err != nil {
 		t.Fatal(err)
 	}
-	funcs := map[string][]*ast.FuncDecl{}
+	// functions, and package variables (tables of accessors and render funcs), by name
+	funcs := map[string][]ast.Node{}
 	for _, e := range entries {
 		n := e.Name()
 		if !strings.HasSuffix(n, ".go") || strings.HasSuffix(n, "_test.go") {
@@ -91,8 +92,21 @@ func rendererSelectors(t *testing.T) map[string]bool {
 			t.Fatal(err)
 		}
 		for _, d := range f.Decls {
-			if fd, ok := d.(*ast.FuncDecl); ok && fd.Body != nil {
-				funcs[fd.Name.Name] = append(funcs[fd.Name.Name], fd)
+			switch x := d.(type) {
+			case *ast.FuncDecl:
+				if x.Body != nil {
+					funcs[x.Name.Name] = append(funcs[x.Name.Name], x.Body)
+				}
+			case *ast.GenDecl:
+				for _, sp := range x.Specs {
+					if vs, ok := sp.(*ast.ValueSpec); ok {
+						for _, n := range vs.Names {
+							for _, v := range vs.Values {
+								funcs[n.Name] = append(funcs[n.Name], v)
+							}
+						}
+					}
+				}
 			}
 		}
 	}
@@ -109,8 +123,8 @@ func rendererSelectors(t *testing.T) map[string]bool {
 			continue
 		}
 		done[name] = true
-		for _, fd := range funcs[name] {
-			ast.Inspect(fd.Body, func(n ast.Node) bool {
+		for _, body := range funcs[name] {
+			ast.Inspect(body, func(n ast.Node) bool {
 				switch x := n.(type) {
 				case *ast.SelectorExpr:
 					read[x.Sel.Name] = true

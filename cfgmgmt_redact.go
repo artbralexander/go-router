@@ -35,6 +35,10 @@ var secretLineRE = []*regexp.Regexp{
 	regexp.MustCompile(`^ip ospf message-digest-key \d+ md5 (.+)$`),
 	regexp.MustCompile(`^ipv6 ospf authentication key-id \d+ hash-algo \S+ key (\S+)$`),
 	regexp.MustCompile(`^(?:area-password|domain-password|isis password) \S+ (\S+)(?: key-id \d+)?$`),
+	regexp.MustCompile(`^key \S+ hmac-\S+ (\S+)$`), // ip ddns update method: TSIG
+	// ip ddns update method: the password in an HTTP update URL (only in IOS text; the
+	// JSON model keeps the URL as one string)
+	regexp.MustCompile(`^add [a-zA-Z][a-zA-Z0-9+.-]*://[^/@:\s]*:([^/@\s]+)@\S*$`),
 }
 
 // secretFields are the same secrets in the model, by struct type and field.
@@ -46,6 +50,7 @@ var secretFields = map[reflect.Type][]string{
 	reflect.TypeOf(OSPFAuth{}):       {"Key"},
 	reflect.TypeOf(OSPF6Auth{}):      {"Key"},
 	reflect.TypeOf(ISISAuth{}):       {"Key"},
+	reflect.TypeOf(DDNSUpdate{}):     {"Secret"},
 }
 
 // redactLine returns a line with its secret replaced, and whether it had one.

@@ -378,7 +378,7 @@ func TestFirewallCompile(t *testing.T) {
 		"table inet bgprouter {}\ndelete table inet bgprouter\n", // idempotent atomic replace
 		"type filter hook input priority filter; policy drop;",
 		"type filter hook forward priority filter; policy drop;",
-		"ct state established,related accept",
+		"ct state established ct direction reply accept",
 		`iifname "lo" accept`,
 		`iifname "eth0" tcp dport 22 counter accept comment "ssh"`,
 		`iifname "lan1" ip daddr 192.168.2.0/24 counter drop`,
@@ -388,8 +388,8 @@ func TestFirewallCompile(t *testing.T) {
 		`iifname { "eth0" } counter drop comment "wan"`,
 		"tcp flags syn tcp option maxseg size set rt mtu",
 		`iifname { "eth0" } meta nfproto ipv4 ct status dnat counter accept`,
-		`iifname "eth0" fib daddr . iif type local tcp dport 8080 dnat to 10.50.0.10:80`,
-		`ip saddr 10.50.0.0/24 masquerade`,
+		`iifname "eth0" fib daddr . iif type local tcp dport 8080 counter dnat to 10.50.0.10:80 comment "static 1 in"`,
+		`ip saddr 10.50.0.0/24 counter masquerade comment "list 1 out"`,
 		`iifname { "lan1" } oifname "eth0" jump list_1`,
 	}
 	for _, w := range want {
@@ -486,12 +486,16 @@ func TestDHCPDeclineOnlyOwnAddress(t *testing.T) {
 	}
 }
 
-// Relayed messages are not answered, and replies go to a ciaddr only on the subnet.
+// A relayed message for a network without a pool is not answered, and replies go to a
+// ciaddr only on the subnet.
 func TestDHCPNoRelayNoOffSubnetUnicast(t *testing.T) {
 	p := testPool(t, newClock(), nil)
+	d := &DHCPServer{cfg: &DHCPConfig{}, log: discardLogger(), dirty: make(chan struct{}, 1), pools: []*dhcpPool{p},
+		byIf: map[string][]dhcpLink{"lan1": {{p, p.serverIP}}}, local: map[netip.Addr]bool{p.serverIP: true}}
+	d.stats = DHCPStats{Received: map[string]uint64{}, Sent: map[string]uint64{}}
 	relayed := clientMsg(dhcpDiscover, "02:00:00:00:00:01", 1, nil)
 	relayed.GIAddr = netip.MustParseAddr("198.51.100.7")
-	if r := p.handle(relayed); r != nil {
+	if r, _, _ := d.process(relayed, dhcpIn{ifname: "lan1", dst: netip.MustParseAddr("10.50.0.1")}); r != nil {
 		t.Fatalf("relayed DISCOVER answered: %+v", r)
 	}
 	if len(p.leases) != 0 {

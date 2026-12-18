@@ -104,6 +104,44 @@ a VNI. The leaker then:
 
 A live route-map change re-runs both directions for every route (`VRFs.ApplyPolicy`).
 
+### Local route leaking
+
+VRFs on the same router leak routes to each other by route target, without BGP, an `rd`
+or MPLS, as on IOS and FRR: VRF B imports the routes of VRF A when one of A's export route
+targets (`route-target export` or `both`) is among B's import route targets.
+
+```
+vrf definition shared
+ route-target export 65000:100
+ route-target import 65000:200
+vrf definition cust1
+ route-target export 65000:200          ! cust1's routes go to shared
+ route-target import 65000:100          ! and shared's to cust1
+ import map FROM-SHARED                 ! optional: filter (prefix lists, set metric)
+```
+
+- What is leaked: every route selected in A's table (connected, static, OSPF, IS-IS, BGP
+  from A's CEs, discard routes). Routes A itself imported (VPN, EVPN, WireGuard, or
+  leaked from another VRF) are not passed on.
+- How: the route goes into B's RIB as protocol `leak` (`V` in `show ip route vrf B`),
+  distance 200, with A's gateway and interface (on-link), so the kernel or VPP forwards it
+  straight out of A's interface. A route of B's own for the same prefix wins. When several
+  VRFs export a prefix to B, the first by name is used.
+- Filters: A's `export map` and B's `import map` run on each route. A route-map deny drops
+  it; of the set clauses only `set metric` changes a leaked route, the rest set BGP
+  attributes a leaked route does not have.
+- Return traffic needs the reverse leak (B's routes in A), as in the example.
+- Changes follow A's table at once (within about 200 ms) and every 2 seconds. Removing the
+  route targets, or a VRF, takes the leaked routes away.
+- Before this, route targets on a VRF without `rd` or `vni` had no effect. Two VRFs that
+  share a route target now leak, also when they export to BGP VPN as well: that is what
+  IOS does. Leaked routes are not advertised to B's BGP neighbors.
+- The global table does not take part: use a static route with `nexthop-vrf`
+  ([configuration.md](configuration.md#static-routes)) for that.
+
+`GET /api/vrf-leak` lists each direction with its route targets, maps and the number of
+leaked routes in the importing VRF.
+
 ## Forwarding
 
 ### EVPN type-5 (symmetric IRB)

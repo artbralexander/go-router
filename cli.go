@@ -324,13 +324,14 @@ func cliTree() *cliNode {
 			}),
 			kw("arp", "ARP table").do(func(c *cliCtx, _ []string) error { return c.runLocal("ip", "-4", "neighbor", "show") }),
 			kw("ip", "IP information",
+				ddnsShowNode(),
 				kw("interface", "IP interface status and configuration",
 					kw("brief", "Brief summary of IP status and configuration").do(func(c *cliCtx, _ []string) error { return c.showInterfaces() }),
 					interfaceParam("Interface name").do(func(c *cliCtx, a []string) error { return c.showIPInterface(a[0]) }),
 				).do(func(c *cliCtx, _ []string) error { return c.showIPInterface("") }),
 				kw("ssh", "Information on SSH").do(func(c *cliCtx, _ []string) error { return c.showIPSSH() }),
 				kw("protocols", "IP routing protocol process parameters and statistics").do(func(c *cliCtx, _ []string) error { return c.showIPProtocols() }),
-				ipSLAShowNode(), // routing area (cli_track.go)
+				ipSLAShowNode(), staticShowNode("ipv4"), pbrShowNode(false), // routing area (cli_track.go, cli_static.go)
 				pimShowNodes()[0], pimShowNodes()[1], pimShowNodes()[2],
 				kw("arp", "IP ARP table").do(func(c *cliCtx, _ []string) error { return c.runLocal("ip", "-4", "neighbor", "show") }),
 				kw("route", "IP routing table", append(routeCmds("ipv4"), vrfNode(func() *cliNode {
@@ -346,10 +347,10 @@ func cliTree() *cliNode {
 					kw("database", "Database summary").do(func(c *cliCtx, _ []string) error { return c.showOSPFDatabase() }),
 					kw("route", "OSPF routing table").do(func(c *cliCtx, _ []string) error { return c.showRoutes("ipv4", "ospf") }),
 				).do(func(c *cliCtx, _ []string) error { return c.showOSPF() }),
-				kw("dhcp", "DHCP server information",
-					kw("binding", "DHCP address bindings").do(func(c *cliCtx, _ []string) error { return c.showDHCP() }),
-				),
+				dhcpShowNode(),
 				prefixList(false),
+				aclShowNode("access-lists", "ip"), // firewall (cli_fw.go)
+				natShowNode(),
 			),
 			kw("bfd", "Bidirectional Forwarding Detection",
 				kw("peers", "BFD peers",
@@ -366,6 +367,7 @@ func cliTree() *cliNode {
 				),
 				kw("neighbors", "IPv6 neighbor table").do(func(c *cliCtx, _ []string) error { return c.runLocal("ip", "-6", "neighbor", "show") }),
 				prefixList(true),
+				aclShowNode("access-list", "ipv6"), // firewall (cli_fw.go)
 				kw("route", "IPv6 routing table", append(routeCmds("ipv6"), vrfNode(func() *cliNode {
 					return kw("", "", routeCmds("ipv6")...).do(func(c *cliCtx, _ []string) error { return c.showRoutes("ipv6", "") })
 				}))...).do(func(c *cliCtx, _ []string) error { return c.showRoutes("ipv6", "") }),
@@ -376,6 +378,7 @@ func cliTree() *cliNode {
 					kw("route", "OSPFv3 routing table").do(func(c *cliCtx, _ []string) error { return c.showRoutes("ipv6", "ospf6") }),
 				).do(func(c *cliCtx, _ []string) error { return c.showOSPF6() }),
 				kw("ra", "Router advertisement status").do(func(c *cliCtx, _ []string) error { return c.showRA() }),
+				staticShowNode("ipv6"), pbrShowNode(true), // routing area (cli_static.go, cli_pbr.go)
 			),
 			kw("bgp", "BGP information",
 				kw("summary", "Summary of BGP neighbor status (all address families)").do(func(c *cliCtx, _ []string) error { return c.showBGPSummary() }),
@@ -420,14 +423,16 @@ func cliTree() *cliNode {
 			kw("route-map", "route-map information",
 				param("WORD", "route-map name").do(func(c *cliCtx, a []string) error { return c.showRouteMap(a[0]) }),
 			).do(func(c *cliCtx, _ []string) error { return c.showRouteMap("") }),
-			kw("firewall", "Firewall and NAT ruleset", fwAccelShowNode()).do(func(c *cliCtx, _ []string) error { return c.showFirewall() }),
+			kw("firewall", "Firewall and NAT ruleset", fwAccelShowNode(), fwExplainNode()).do(func(c *cliCtx, _ []string) error { return c.showFirewall() }),
 			objectGroupShowNode(), // firewall (cli_fw.go)
+			aclShowNode("access-lists", ""), zoneShowNodes()[0], zoneShowNodes()[1], zoneShowNodes()[2],
 			nat64ShowNode(),
+			nat66ShowNode(),
+			conntrackShowNode(),
 			kw("wan", "Internet uplink status").do(func(c *cliCtx, _ []string) error { return c.showKV("/api/wan") }),
-			kw("dns", "DNS forwarder status").do(func(c *cliCtx, _ []string) error { return c.showKV("/api/dns") }),
-			kw("dhcp", "DHCP server information",
-				kw("binding", "DHCP address bindings").do(func(c *cliCtx, _ []string) error { return c.showDHCP() }),
-			),
+			dnsShowNode(),
+			hostsShowNode(),
+			dhcpShowNode(),
 			kw("mpls", "MPLS information", append(append(mplsShowNodes(), mplsFwdShowNodes()...), l2transportShowNode())...),
 			vppShowNode(),
 			l2vpnShowNode(),
@@ -462,7 +467,14 @@ func cliTree() *cliNode {
 			clearConfigLockNode(),
 			kw("ip", "IP",
 				kw("bgp", "Clear BGP connections", clearTargets()...),
+				dhcpClearNode(),
+				natClearNode(),
 			),
+			kw("ipv6", "IPv6", clearIPv6ACLNode(), dhcp6ClearNode()), // firewall (cli_fw.go), DHCP area
+			clearACLNodes()[0], clearACLNodes()[1],
+			dnsClearNode(),
+			nat66ClearNode(),
+			conntrackClearNode(),
 		),
 		ciscoPing(),
 		ciscoTop()[0], ciscoTop()[1],
@@ -1163,19 +1175,6 @@ func (c *cliCtx) showEVPNMAC() error {
 		w.Flush()
 	}
 	return nil
-}
-
-func (c *cliCtx) showDHCP() error {
-	var ls []DHCPLeaseStatus
-	if err := c.get("/api/dhcp/leases", &ls); err != nil {
-		return err
-	}
-	w := c.tab()
-	fmt.Fprintln(w, "IP address\tHardware address\tLease expiration\tType\tInterface\tHostname")
-	for _, l := range ls {
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", l.IP, l.MAC, l.Expires, l.State, l.Interface, l.Hostname)
-	}
-	return w.Flush()
 }
 
 func (c *cliCtx) showFirewall() error {

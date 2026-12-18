@@ -17,6 +17,8 @@ type ctMsgSpec struct {
 	timeout      uint32
 	mark, id     uint32
 	zone         uint16
+	origZone     uint16 // a zone of one direction, in its tuple
+	replyZone    uint16
 	tcpState     int // -1: none
 	packets, byt uint64
 }
@@ -51,8 +53,15 @@ func ctTupleBytes(t CTTuple, proto byte) []byte {
 
 func ctMsg(s ctMsgSpec) []byte {
 	m := []byte{s.family, 0, 0, 0}
-	m = rtattr(m, ctaTupleOrig|0x8000, ctTupleBytes(s.orig, s.proto))
-	m = rtattr(m, ctaTupleReply|0x8000, ctTupleBytes(s.reply, s.proto))
+	tuple := func(t CTTuple, zone uint16) []byte {
+		b := ctTupleBytes(t, s.proto)
+		if zone != 0 {
+			b = rtattr(b, ctaTupleZone, binary.BigEndian.AppendUint16(nil, zone))
+		}
+		return b
+	}
+	m = rtattr(m, ctaTupleOrig|0x8000, tuple(s.orig, s.origZone))
+	m = rtattr(m, ctaTupleReply|0x8000, tuple(s.reply, s.replyZone))
 	m = rtattr(m, ctaStatus, binary.BigEndian.AppendUint32(nil, s.status))
 	m = rtattr(m, ctaTimeout, binary.BigEndian.AppendUint32(nil, s.timeout))
 	m = rtattr(m, ctaMark, binary.BigEndian.AppendUint32(nil, s.mark))

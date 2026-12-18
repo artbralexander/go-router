@@ -71,10 +71,8 @@ func TestInterfaceStaticRouteFollowsLink(t *testing.T) {
 		{Prefix: p.String(), NextHop: "10.0.0.9", Distance: 20}, // floating backup
 		{Prefix: "2001:db8:2::/64", Interface: "wg1", NextHopVRF: "overlay"},
 	}
-	stop := startStaticRoutes(t.Context(), m, routes, lookup)
-	stop() // drive sync by hand
-	s := &staticLinks{mrib: m, lookup: lookup, wrongVRF: map[string]bool{}, prefixes: []netip.Prefix{p, netip.MustParsePrefix("2001:db8:2::/64")},
-		routes: map[netip.Prefix][]StaticRoute{p: routes[:2], netip.MustParsePrefix("2001:db8:2::/64"): routes[2:]}}
+	s := newStaticLinks(m, lookup) // driven by hand: no follower
+	s.set(routes)
 	get := func(pfx netip.Prefix) (Route, bool) {
 		for _, r := range m.Selected() {
 			if r.Prefix == pfx {

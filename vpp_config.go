@@ -292,9 +292,26 @@ func vppBaseModes(c *Config) map[string]string {
 			set(i.Name, "PIM (multicast forwarding)")
 		}
 	}
+	// routing: the kernel's ip rules and nft marks do policy routing (pbr.go)
+	if p := c.PBR; p != nil {
+		for _, i := range p.Interfaces {
+			set(i.Name, "policy routing (ip policy route-map)")
+		}
+	}
 	if d := c.DHCP; d != nil {
 		for _, i := range d.Interfaces {
-			set(i.Name, "DHCP server")
+			if i.Network == "" { // network pools serve relayed requests, sent to the router's address
+				set(i.Name, "DHCP server")
+			}
+		}
+	}
+	// VPP does not hand broadcast DHCP requests to the kernel's relay agent
+	if r := c.DHCPRelay; r != nil {
+		for _, i := range r.Interfaces {
+			set(i.Name, "DHCP relay")
+		}
+		for _, i := range r.Interfaces6 {
+			set(i.Name, "DHCPv6 relay")
 		}
 	}
 	if w := c.WAN; w != nil {
@@ -356,7 +373,7 @@ func vppFirewallConflict(f *FirewallConfig) string {
 	switch {
 	case f.ForwardPolicy == "drop":
 		return "forward-policy drop"
-	case slices.ContainsFunc(f.Rules, func(r FWRule) bool { return r.Chain == "forward" }):
+	case slices.ContainsFunc(f.Rules, func(r FWRule) bool { return r.Chain == "forward" || r.Chain == "" }):
 		return "a forward rule"
 	case len(f.WAN) > 0:
 		return "a WAN zone"
@@ -372,6 +389,12 @@ func vppFirewallConflict(f *FirewallConfig) string {
 		return "firewall acceleration"
 	case f.MSSClamp:
 		return "TCP MSS clamping"
+	case f.Zones != nil && len(f.Zones.Zones) > 0:
+		return "the zone-based firewall"
+	case len(f.VerifyUnicast) > 0:
+		return "ip verify unicast"
+	case len(f.DropBogons) > 0:
+		return "firewall drop-bogons"
 	}
 	return ""
 }

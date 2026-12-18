@@ -366,21 +366,76 @@ ip route 192.168.8.0 255.255.255.0 wg6
 ip route 10.30.0.0/16 wg6 10.99.0.2 [DISTANCE]
 ! through an interface that is in another VRF (route leaking)
 ipv6 route 2001:db8:2::/64 wg1 nexthop-vrf overlay
+! through a next hop looked up in another VRF, or in the global table
+ip route vrf red 10.60.0.0 255.255.0.0 10.0.0.1 nexthop-vrf blue
+ip route vrf red 0.0.0.0 0.0.0.0 192.0.2.1 nexthop-vrf default
+! two next hops sharing the traffic 3:1, and a floating backup
+ip route 0.0.0.0 0.0.0.0 192.0.2.1 weight 3 name isp-a track 1
+ip route 0.0.0.0 0.0.0.0 192.0.2.2 weight 1 name isp-b track 2
+ip route 0.0.0.0 0.0.0.0 198.51.100.1 250 name lte
+! discard routes
+ip route 10.0.0.0 255.0.0.0 Null0 250
+ip route 172.16.0.0/12 unreachable
+ipv6 route 2001:db8:dead::/48 prohibit
 ```
+
+After the prefix comes where the traffic goes, then options in any order:
+
+| Part | Meaning |
+|---|---|
+| `NEXTHOP` | A gateway. It may be several hops away: it is resolved through connected, static and IGP routes (never BGP, never the route itself). |
+| `IFNAME [NEXTHOP]` | Out of an interface (also `NEXTHOP IFNAME`). The gateway, if given, is taken to be on that link (on-link). |
+| `Null0` | Discard silently (kernel `blackhole`). |
+| `unreachable`, `prohibit` | Discard and answer ICMP destination unreachable (host unreachable), or administratively prohibited. These two are an extension: IOS has only `Null0` (FRR calls the first `reject`). |
+| `DISTANCE` | 1-255, default 1. A higher distance makes a floating route. |
+| `track N` | The line is used only while [track object](policy-routing.md#track-objects) N is up. |
+| `permanent` | The line is used even while its interface is down or its next hop does not resolve (IOS `permanent`). Not with `track` or `bfd`. |
+| `weight N` | 1-255: the line's share of the traffic among the lines used together (below). An extension; the default is 1. |
+| `tag N` | 1-4294967295. Carried into the RIB and shown by `show ip route PREFIX`. |
+| `name WORD` | A label, shown by `show ip route PREFIX` and `show ip static route`. |
+| `nexthop-vrf NAME` | The interface or next hop is in another table: a VRF, or `default` for the global table (FRR's syntax). |
+| `bfd [multi-hop] [source A] [profile P]` | The line is used only while BFD to the next hop is up (global table only). |
+
+**How the lines of one prefix combine.** A line can forward when its track object and
+BFD session (if any) are up, its interface exists and is up, and its next hop resolves.
+Among those that can, the lowest distance wins, and *all* lines with that distance are
+installed together as one multipath (ECMP) route, each with its weight; the kernel hashes
+flows across them. The others are backups: when the better lines cannot forward, the next
+distance takes over, within two seconds for a link and at once for a track object, BFD or
+a change in the routing table. Between two lines of the same distance a discard line and a
+forwarding line do not mix: the first one configured is used. The static route then
+competes with the other protocols' routes for the prefix by distance
+([administrative distances](#administrative-distances)).
+
+Mix next hops and interfaces in one ECMP group only when every gateway is on a connected
+network: an interface makes the route on-link, and an on-link route is not resolved
+recursively.
 
 An **interface route** follows its link. It is installed while the device exists and is
 up, so the device may be created after the router starts (for example by `wg-quick`), and
-it is removed within about two seconds of the link going down. While it is out, a route
-to the same prefix with a higher distance takes over. `show ip route` prints it as
+it is removed within about two seconds of the link going down. `show ip route` prints it as
 `directly connected, IFNAME`.
 
-`nexthop-vrf NAME` installs the route only while the interface is in that VRF
-(`default` means no VRF), and logs a warning otherwise. It needs an interface: a next hop
-alone cannot be looked up in another VRF. Interface routes cannot use `bfd`.
-A `nexthop-vrf` route also turns on `net.ipv4.tcp_l3mdev_accept` and
+`nexthop-vrf NAME` with an interface installs the route only while the interface is in
+that VRF (`default` means no VRF), and logs a warning otherwise. With a next hop alone, the
+next hop is looked up in that VRF's table: the route is installed through the gateway and
+interface found there, and follows that table's changes. Return traffic needs a route the
+other way. A `nexthop-vrf` route also turns on `net.ipv4.tcp_l3mdev_accept` and
 `udp_l3mdev_accept`, so that BGP and BFD in the default table can reach a peer behind that
-interface.
-`IFNAME NEXTHOP` may also be written `NEXTHOP IFNAME`.
+interface. Link-local next hops in another VRF need the interface.
+
+Each line is identified by its prefix and where it goes: typing the same prefix and next
+hop again with other options replaces the line. `no ip route PREFIX MASK NEXTHOP` removes
+one line, `no ip route PREFIX MASK` every line of the prefix. In JSON a line is an entry of
+`static_routes` (or a VRF's `static_routes`) with `prefix`, `next_hop`, `interface`,
+`distance`, `nexthop_vrf`, `type` (`blackhole`, `unreachable`, `prohibit`), `track`,
+`permanent`, `weight`, `tag`, `name` and the `bfd_*` fields.
+
+`show ip static route [vrf NAME]` (and `show ipv6 static route`) lists every line and
+whether it is used (`>`), a backup (`B`), or cannot forward now (`D`, with the reason).
+
+With `dataplane vpp`, static routes, weights and the discard routes are written to VPP
+(`drop`, `ip4-icmp-unreachable`/`prohibit` paths); see [vpp.md](vpp.md).
 
 WireGuard needs one more thing: the destination must be in the peer's `allowed-ips`, or
 the tunnel drops the packet ([wireguard.md](wireguard.md#routes)).
@@ -423,6 +478,47 @@ Remove with `no ip sla N`, `no ip sla schedule N`, `no track N`, and inside a tr
 `frequency`, `timeout`, `threshold`, `schedule` with `life`, `start`, `start_after`) and
 `tracks` (`id`, `type` = `ip-sla`, `interface`, `ip-route` or `list`, `ip_sla`, `sla_mode`,
 `interface`, `route`, `vrf`, `list_op`, `objects`, `delay_up`, `delay_down`).
+
+## Policy-based routing
+
+A `route-map` applied to an interface's incoming packets (`ip policy route-map`) or to the
+router's own packets (`ip local policy route-map`) chooses their next hop, interface, VRF or
+table by access list and packet length. Nothing is policy routed until a route-map is
+applied. The full description, how it maps onto nftables marks and ip rules, and
+troubleshooting are in [policy-routing.md](policy-routing.md#policy-based-routing).
+
+```
+route-map PBR permit 10
+ match ip address WEB [MORE...]                ! extended/standard access lists, any of them
+ match ipv6 address WEB6                       ! IPv6 policy only
+ match length 0 1500
+ set ip next-hop 192.0.2.1                     ! must be directly connected
+route-map PBR permit 20
+ set ip next-hop verify-availability 192.0.2.1 10 track 1
+ set ip next-hop verify-availability 198.51.100.1 20 track 2
+route-map PBR permit 30
+ set ip default next-hop 198.51.100.1          ! only without a specific route; ipv6 too
+route-map OTHER permit 10
+ set interface tun0                            ! or: set vrf NAME, set table N
+ set ipv6 next-hop 2001:db8:2::1
+!
+interface eth1
+ ip policy route-map PBR
+ ipv6 policy route-map PBR
+ip local policy route-map OTHER                ! the router's own traffic; ipv6 local too
+ip policy rule-priority 500                    ! first ip rule priority (default 500)
+```
+
+`match interface NAME [NAME...]` (the packet's output interface) is for NAT route-maps;
+policy routing and BGP reject it. Each entry may have one forwarding action per family. A route-map applied with `ip policy`
+may only use these clauses, and a route-map with them cannot be used by BGP. Remove with
+`no ip policy route-map NAME`, `no ip local policy route-map NAME`, `no ip policy
+rule-priority`, and inside the route-map `no match ip address ...`, `no set ...`. JSON:
+`policy_routing` (`interfaces` with `name`, `route_map`, `route_map_v6`; `local`,
+`local_v6`, `rule_priority`) and in route-map entries `match.ip_address`,
+`match.ipv6_address`, `match.length_min`, `match.length_max`, `match.interface`, `set.next_hop`,
+`set.next_hop_v6`, `set.next_hop_verify` (`seq`, `addr`, `track`), `set.default_next_hop`,
+`set.default_next_hop_v6`, `set.interface`, `set.vrf`, `set.table`.
 
 ## Administrative distances
 
@@ -1383,6 +1479,97 @@ this example the subscriber gets `2001:db8:100::/56`, assigns
 `2001:db8:100:7::1/64` to lan0 and advertises `2001:db8:100:7::/64`.
 See [operation and checks](home-router.md#dhcpv6-pd-over-pppoe).
 
+## DHCPv4 server
+
+The full guide is [dhcp.md](dhcp.md). A pool is either named after a LAN interface (it
+serves that interface's primary subnet) or has any name and a `network` statement (it
+serves every interface with an address in that network, in the pool's VRF, and clients
+behind relay agents whose `giaddr` is in it). Nothing is served until a pool exists.
+
+```text
+ip dhcp database /var/lib/bgprouter/leases.json      ! keep leases across restarts
+ip dhcp excluded-address 192.168.1.1 192.168.1.9     ! never handed out dynamically
+ip dhcp excluded-address vrf guest 10.20.0.1         ! the same for one VRF's pools
+!
+ip dhcp pool lan0                                    ! the interface's primary subnet
+ address range 192.168.1.100 192.168.1.199           ! repeat for more ranges
+ address range 192.168.1.220 192.168.1.239
+ default-router 192.168.1.1                          ! up to 8; default: the router
+ dns-server 192.168.1.1 9.9.9.9                      ! up to 8
+ domain-name home.example
+ domain-search home.example example.com              ! option 119
+ lease 0 12 0                                        ! days hours minutes, or: lease infinite
+ classless-static-route 10.0.0.0/8 192.168.1.254     ! option 121, repeatable
+ next-server 192.168.1.5                             ! PXE: TFTP server (siaddr)
+ bootfile pxelinux.0
+ bootfile-arch 7 efi/grubx64.efi                     ! by client architecture (option 93)
+ option 42 ip 192.168.1.1                            ! NTP servers
+ option 66 ascii tftp.home.example                   ! any option: ip, hex or ascii
+ option 43 hex 0104.c0a8.0105
+ address 192.168.1.10 hardware-address 0011.2233.4455   ! reservation by MAC
+ address 192.168.1.11 client-id 0100.1122.3344.66       ! reservation by client identifier
+!
+ip dhcp pool office                                  ! a named pool
+ network 10.2.0.0 255.255.255.0                      ! or: network 10.2.0.0/24
+ vrf red                                             ! VRF of its clients (default: global)
+ default-router 10.2.0.1
+```
+
+- Without `address range` a pool hands out its whole subnet. The router's own addresses,
+  the pool's default routers, and excluded addresses are never handed out.
+- Several pools may serve one interface: an interface pool for its primary subnet and
+  network pools for secondary subnets. A new client gets an address from the first pool
+  (in configuration order) that has one free.
+- `option N` (1-254) sends any option; `ip` takes up to many addresses, `hex` bytes (dots
+  and colons are ignored), `ascii` text. It replaces a built-in option with the same
+  number. Options the server manages (1, 50-59, 61, 82) are refused.
+- `lease` defaults to one hour; `lease infinite` never expires.
+- JSON: `dhcp.interfaces[]` with `name`, `network`, `vrf`, `range_start`/`range_end`,
+  `ranges`, `router`, `routers`, `dns`, `domain`, `domain_search`, `lease_time` (-1:
+  infinite), `routes` (`prefix`, `gateway`), `next_server`, `bootfile`,
+  `arch_bootfiles` (`arch`, `bootfile`), `options` (`code` with `ip`, `hex` or `ascii`),
+  `static` (`ip` with `mac` or `client_id`); `dhcp.excluded[]` (`start`, `end`, `vrf`).
+
+### DHCP relay
+
+```text
+ip dhcp relay information option                 ! insert option 82 (circuit ID, remote ID)
+ip dhcp relay information policy replace         ! or keep, drop: requests that carry one
+no ip dhcp relay information check               ! accept replies without our option
+!
+interface lan5
+ ip address 10.5.0.1 255.255.255.0
+ ip helper-address 10.0.0.53                     ! server in the interface's VRF
+ ip helper-address vrf red 172.16.0.53           ! in a VRF
+ ip helper-address global 192.0.2.53             ! in the default VRF
+ ipv6 dhcp relay destination 2001:db8::547       ! DHCPv6 relay
+ ipv6 dhcp relay destination ff02::1:2 eth1      ! link-local or multicast: name the interface
+ ipv6 dhcp relay destination vrf red 2001:db8:1::547
+```
+
+An interface relays or serves, not both. The relay agent uses the interface's primary
+IPv4 address as `giaddr`, and its first global IPv6 address as link address. The circuit
+ID is the interface name, the remote ID the host name (or the router ID). JSON:
+`dhcp_relay` with `interfaces[]` (`name`, `servers[]`: `address`, `vrf`, `global`),
+`interfaces6[]` (the same, plus `interface`), `information`, `information_policy`,
+`no_check`.
+
+### WAN DHCP client options
+
+```text
+interface eth0
+ ip address dhcp hostname gw
+ ip dhcp client client-id ascii gw-wan           ! or: hex 0102.0304.0506.07, or an interface name
+ ip dhcp client vendor-class ascii bgprouter     ! option 60
+ ip dhcp client default-router distance 10       ! default 254
+ ip dhcp client classless-static-route           ! request and install option 121 routes
+```
+
+With `classless-static-route`, routes the server sends in option 121 are installed with
+the client's distance and replace the default route from option 3 (RFC 3442). JSON (in
+`wan`): `client_id` (`hex`, `ascii` or `interface`), `vendor_class`, `dhcp_distance`,
+`classless_routes`.
+
 ## DHCPv6 LAN server
 
 This standalone example serves directly attached clients on an Ethernet LAN.
@@ -1400,9 +1587,16 @@ ipv6 dhcp pool lan0
  dns-server 2001:db8:1::53
  domain-name home.example
  lease 3600
+ address 2001:db8:1::50 client-id 0003.0001.0211.2233.4455   ! reservation by DUID
 !
 ipv6 dhcp database /var/lib/bgprouter/dhcp6.json
 ```
+
+A reservation gives the client with that DUID (as `show ipv6 dhcp binding` prints it)
+its address, inside or outside the range but in the pool's /64; no other client gets
+it. In a delegated pool the address is a host ID (`address ::50 client-id ...`) placed
+in the LAN's current /64. JSON: `static` (`address`, `duid`). `clear ipv6 dhcp binding
+*|X:X::X` forgets leases.
 
 Use one pool per LAN. Both endpoints are inclusive and must be in the same
 on-link /64. Use your own IPv6 prefix and DNS server. The DNS list (up to
@@ -1486,6 +1680,13 @@ interface lan0
  ipv6 nd ra nat64-prefix 64:ff9b::/96 ! PREF64 option (RFC 8781)
  ipv6 nd prefix 2001:db8:1::/64
  ipv6 nd managed-config-flag | ipv6 nd other-config-flag
+ ! more RA options, see dhcp.md#router-advertisements
+ ipv6 nd ra interval 60 20            ! maximum and minimum seconds between RAs
+ ipv6 nd prefix 2001:db8:1::/64 3600 1800 [off-link] [no-autoconfig]   ! lifetimes (or infinite) and flags
+ ipv6 nd router-preference high|medium|low
+ ipv6 nd ra dns search-list home.example
+ ipv6 nd ra route 2001:db8:100::/48 [preference high|medium|low] [lifetime S|infinite]
+ ipv6 nd ra suppress [all]            ! no periodic RAs (answer solicitations), or none at all
 !
 access-list 1 permit 192.168.1.0 0.0.0.255   ! or: ip access-list standard NAME
 ip nat inside source list 1 interface eth0 overload
@@ -1494,7 +1695,19 @@ ip nat inside source list 2 pool PUBLIC overload
 ip nat inside source static 192.168.1.20 203.0.113.20                ! one-to-one
 ip nat inside source static tcp 192.168.1.5 443 interface eth0 8443  ! port forward
 ip nat inside source static tcp 192.168.1.6 80 203.0.113.21 80 extendable
+ip nat inside source static udp 192.168.1.7 27015 interface eth0 27015 range 27030 ! a port range, same ports inside
+ip access-list extended NAT-OUT                                      ! extended lists and object groups work too
+ deny   ip any 10.20.0.0 0.0.255.255                                 ! exemption: to the VPN untranslated
+ permit ip 192.168.1.0 0.0.0.255 any
+ip nat inside source list NAT-OUT interface eth1 overload            ! a second uplink: one statement per list
+ip nat hairpin                                                       ! inside hosts reach forwards by the public address
+ip nat inside source list 1 interface eth0 vrf red overload          ! hosts of VRF red; VRFs may overlap (nat.md)
+ip nat inside source static tcp 192.168.1.5 443 interface eth0 9443 vrf red ! also on one-to-one and global-address forms
+ip nat translation tcp-timeout 86400                                 ! conntrack timeouts in seconds, for all connections:
+ip nat translation udp-timeout 300                                   !  also icmp-timeout, finrst-timeout, syn-timeout,
+ip nat translation max-entries 262144                                !  timeout (other protocols); max-entries: table size
 nat66 prefix inside fd00:10::/64 outside 2001:db8:66::/64            ! with nat66 inside|outside on interfaces
+! the NAT guide, with what each statement does and how to watch it: nat.md
 ! stateful NAT64, see nat64.md; "nat64 enable" on the IPv6 and IPv4 interfaces
 ipv6 access-list LAN6
  permit ipv6 2001:db8:1::/64 any
@@ -1540,6 +1753,32 @@ acceleration backends.
 
 [home-router.md](home-router.md) explains what each service does.
 
+### Access list sequence numbers, remarks and further matches
+
+```
+time-range WORK
+ periodic weekdays 08:00 to 18:00
+ absolute start 08:00 01 january 2027 end 18:00 31 december 2027
+ip access-list extended EDGE
+ 5 remark ssh from the office
+ 10 permit tcp 192.0.2.0 0.0.0.255 any eq 22 time-range WORK
+ 20 permit tcp any any match-all +syn -ack log NEWCONN
+ 30 deny tcp any any syn fin                     ! also ack psh rst urg, match-any +rst +fin
+ 40 permit udp any any dscp ef ttl lt 5          ! dscp 0-63 or a name, ttl eq|neq|lt|gt|range
+ 50 permit ip any any packet-length range 64 1500 log-input
+ 60 deny ip any any mac-source 0011.2233.4455 inactive
+ipv6 access-list EDGE6
+ remark web
+ sequence 15 permit tcp any any eq 443
+firewall
+ log-level info                                  ! syslog level of firewall log lines
+```
+
+[firewall.md](firewall.md#access-lists) explains each option, `remark`, `inactive` and
+`time-range`. JSON: entries take `sequence`, `remark` (with action `remark`), `inactive`,
+`dscp`, `ttl`, `packet_length`, `tcp_flags`, `time_range`, `log_cookie`, `mac_source`;
+`firewall.time_ranges` and `firewall.log_level`.
+
 ### Object groups
 
 Named groups of addresses, services, MAC addresses or interfaces, used by access lists
@@ -1572,6 +1811,143 @@ ip access-list extended WAN-IN
 JSON: a top-level `object_groups` list of `{"name", "type", "description", "entries"}`, each
 entry one of `{"address"}`, `{"range": "A-B"}`, `{"group"}`,
 `{"protocol", "source_port", "port", "icmp_type"}`, `{"mac"}` or `{"interface"}`.
+
+### Zone-based firewall
+
+IOS zone-based policy firewall: zones, zone members, inspect class and policy maps, and
+zone-pairs (including `self`, the router). [firewall.md](firewall.md#zone-based-firewall)
+describes the rules and the actions.
+
+```
+zone security INSIDE
+zone security OUTSIDE
+interface eth1
+ zone-member security INSIDE
+interface eth0
+ zone-member security OUTSIDE
+class-map type inspect match-any WEB      ! match-all is the default
+ match protocol https
+ match access-group name WEB-SERVERS
+parameter-map type inspect LIMITS
+ sessions maximum 1000
+policy-map type inspect IN-OUT
+ class type inspect WEB
+  inspect LIMITS                          ! or pass, drop [log], reject [tcp-reset|...]
+  police rate 8000000 burst 100000        ! or police rate 100 pps burst 10
+ class class-default
+  drop log
+zone-pair security IN-OUT source INSIDE destination OUTSIDE
+ service-policy type inspect IN-OUT
+```
+
+JSON: `firewall.zone_firewall` with `zones` (`name`, `description`, `members`),
+`class_maps`, `policy_maps`, `parameter_maps` and `zone_pairs`. An interface in a zone is
+no longer trusted by `ip nat inside` ([firewall.md](firewall.md#nat-inside-trust-and-zones)).
+
+### Reverse-path and bogon filtering
+
+```
+interface eth0
+ ip verify unicast source reachable-via rx allow-default    ! strict; any = loose
+ ipv6 verify unicast source reachable-via any allow-default
+ firewall drop-bogons                                        ! extension
+```
+
+`allow-default` is required (the kernel always considers the default route). JSON:
+`firewall.verify_unicast` (`interface`, `ipv6`, `mode`, `allow_default`) and
+`firewall.drop_bogons` (interface names). Off by default; see
+[firewall.md](firewall.md#reverse-path-and-bogon-filtering).
+
+### Firewall logging and counters
+
+`log-level LEVEL` under `firewall` sets the syslog level of the firewall's log lines
+(default `warn`). Every rule counts; `show access-lists` and `show policy-map type inspect
+zone-pair` print the counts, `clear access-list counters` and `clear zone-pair counter`
+reset them ([firewall.md](firewall.md#counters-and-show-commands)).
+
+## DNS forwarder and dynamic DNS
+
+[dns.md](dns.md) explains each setting. Every line needs `ip dns server`; all have a
+`no` form. Defaults are shown in comments.
+
+```
+ip dns server
+ip dns server access-group NAME            ! clients allowed (standard ACL / IPv6 ACL); default: LAN subnets
+ip dns server view-group LIST              ! split DNS for all clients
+ip dns listen 192.168.1.1 [port 53]        ! replaces the default listeners
+ip dns listen interface eth2               ! all addresses of an interface, in its VRF
+ip dns cache-size 2000
+ip dns cache min-ttl 0                     ! max-ttl 86400, negative-ttl 3600
+ip dns cache serve-stale                   ! RFC 8767, off by default
+ip dns logging                             ! log every query
+ip dns rate-limit 100                      ! queries per second per client (IPv6: per /64)
+ip dns rebinding-protection
+ip dns rebinding-protection allow corp.example
+ip dns dns64 [vrf NAME] [prefix 64:ff9b::/96]   ! default: the VRF's NAT64 prefix
+ip dns private-reverse-zones               ! RFC 6303 reverse zones answered locally
+ip dns hosts-file /etc/hosts.lan
+ip domain name home                        ! local domain, default lan
+ip domain list corp.example                ! search list for single-label names
+ip domain timeout 2                        ! seconds per attempt
+ip domain retry 0
+ip domain lookup source-interface eth0
+ip name-server 9.9.9.9 2620:fe::fe
+ip name-server vrf red 10.9.0.53
+ip host nas 192.168.1.5 fd00::5
+ip host home. mx 10 mail.home              ! trailing dot: fully qualified (domain apex)
+ip host _sip._udp.home srv 10 60 5060 pbx
+ip host www cname nas
+ip host home. txt v=spf1 mx -all
+ip host home. ns ns1.home
+ip host 9.1.168.192.in-addr.arpa ptr printer.home
+ip host *.dev 192.168.1.50
+ip host vrf red files 10.9.0.7
+ip host view corp intranet 10.1.1.1
+ip dns name-list 1 permit \.corp\.example$
+!
+ip dns view corp                           ! or: ip dns view vrf NAME VIEW
+ dns forwarder 10.1.1.53
+ dns forwarder 1.1.1.1 tls one.one.one.one
+ dns forwarder 9.9.9.9 port 443 https https://dns.quad9.net/dns-query
+ dns forwarder vrf red 10.9.0.53 port 5353
+ dns forwarding source-interface eth0
+!
+ip dns view-list split
+ view corp 10
+  restrict name-group 1
+  restrict source access-group staff
+ view default 20
+!
+interface eth3
+ ip dns view-group split                   ! overrides the global view group
+!
+ip ddns update method dyn
+ HTTP
+  add https://user:pass@dyn.example/nic/update?hostname=<h>&myip=<a>&myipv6=<a6>
+ interval maximum 1 0 0 0                  ! days hours minutes seconds
+!
+ip ddns update method nsu
+ DDNS
+  server 198.51.100.53 [port 53]
+  zone example.net
+  ttl 300
+  key upd.example.net hmac-sha256 BASE64SECRET   ! or hmac-sha512
+ interval minimum 0 0 5 0                  ! default 60 s
+!
+interface eth0
+ ip ddns update hostname home.example.net
+ ip ddns update dyn
+```
+
+In the CLI, type Ctrl-V before `?` to enter it literally in a URL.
+
+In JSON, the forwarder is `"dns"` (fields `listen`, `listen_interfaces`, `access_group`,
+`view_group`, `interface_view_groups`, `upstreams`, `vrf_upstreams`, `domain`, `search`,
+`timeout`, `retry`, `source_interface`, `hosts` (name to space-separated addresses),
+`records`, `hosts_files`, `name_lists`, `views`, `view_lists`, `cache_size`, `min_ttl`,
+`max_ttl`, `negative_ttl`, `serve_stale`, `logging`, `rate_limit`,
+`rebinding_protection`, `rebinding_allow`, `dns64`, `private_reverse_zones`) and dynamic
+DNS is `"ddns"` (`methods`, `interfaces`).
 
 ## VPP dataplane
 
@@ -1606,7 +1982,7 @@ mpls forwarding backend vpp                ! labels on VPP ports are forwarded b
 - Every other feature keeps working ([vpp.md](vpp.md#parity-with-the-kernel-dataplane)).
   Features that need the kernel to see a port's frames put that port in **kernel
   mode**, where the kernel forwards its traffic: VLAN subinterfaces, bridges and
-  port-channels, EVPN access ports, PIM, the DHCP server, PPPoE, a WAN zone, and `mpls ip`
+  port-channels, EVPN access ports, PIM, the DHCP server, DHCP relays, PPPoE, a WAN zone, and `mpls ip`
   with a backend other than `vpp`. The firewall features that act on forwarded traffic
   (`forward-policy drop`, forward rules, NAT, NAT66, NAT64, access groups, firewall
   acceleration, MSS clamping) and FlowSpec filtering put every port in kernel mode.

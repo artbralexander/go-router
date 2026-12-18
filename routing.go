@@ -17,6 +17,8 @@ type routingRuntime struct {
 	// ribs maps a VRF name to its RIB, for lookups across tables from goroutines that
 	// must not wait for a reconciliation (which holds stateMu while it runs).
 	ribs atomic.Pointer[map[string]*MainRIB]
+	pbr  *pbrManager // policy routing, while it runs (pbr.go)
+	leak *vrfLeaker  // local leaking between VRFs (vrfleak.go)
 }
 
 // tracker returns the router's track engine, starting it the first time.
@@ -92,12 +94,44 @@ func (r *Router) routingAPI(mux *http.ServeMux, js func(http.ResponseWriter, any
 	mux.HandleFunc("/api/ip-sla", func(w http.ResponseWriter, _ *http.Request) {
 		js(w, r.trackerIfRunning().SLAStatus())
 	})
+	mux.HandleFunc("/api/pbr", func(w http.ResponseWriter, _ *http.Request) {
+		js(w, r.pbrStatus())
+	})
+	mux.HandleFunc("/api/vrf-leak", func(w http.ResponseWriter, _ *http.Request) {
+		js(w, r.leakStatus())
+	})
 	mux.HandleFunc("/api/track", func(w http.ResponseWriter, _ *http.Request) {
 		js(w, r.trackerIfRunning().TrackStatus())
+	})
+	// the static route lines of a table and what became of each (the API handler
+	// runs with stateMu held for reading, so the managers do not change under it)
+	mux.HandleFunc("/api/static", func(w http.ResponseWriter, req *http.Request) {
+		out := []lineView{}
+		var s *staticLinks
+		if vrf := req.URL.Query().Get("vrf"); vrf == "" || vrf == "default" {
+			if r.st != nil && r.st.static != nil {
+				s = r.st.static.links
+			}
+		} else if r.st != nil {
+			if s = r.st.vrfStatic[vrf]; s == nil && r.vrfs.lookup(vrf) == nil {
+				http.Error(w, "vrf "+vrf+" not found", 404)
+				return
+			}
+		}
+		if s != nil {
+			out = append(out, s.status()...)
+		}
+		js(w, out)
 	})
 }
 
 // validateRouting checks what spans the routing area's sections.
 func validateRouting(c *Config) error {
-	return validateTracking(c)
+	if err := validateTracking(c); err != nil {
+		return err
+	}
+	if err := validateStatic(c); err != nil {
+		return err
+	}
+	return validatePBR(c)
 }
