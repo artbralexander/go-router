@@ -160,8 +160,8 @@ func TestTunnelModesCreate(t *testing.T) {
 	}
 	want := []string{
 		"ip link add name Tunnel2 type ip6gre local 2001:db8:f::1 remote 2001:db8:f::2 key 7 tclass 0xb8",
-		"ip link add name Tunnel3 type ipip local 192.0.2.1 remote 192.0.2.2 nopmtudisc",
-		"ip link add name Tunnel4 type sit local 192.0.2.1 remote 192.0.2.2 ttl 64",
+		"ip link add name Tunnel3 type ipip mode ipip local 192.0.2.1 remote 192.0.2.2 nopmtudisc",
+		"ip link add name Tunnel4 type sit mode ip6ip local 192.0.2.1 remote 192.0.2.2 ttl 64",
 		"ip link add name Tunnel5 type ip6tnl mode any local 2001:db8:f::1 remote 2001:db8:f::2",
 		"ip link add name Tunnel6 type ip6tnl mode any local 2001:db8:e::1 remote 2001:db8:e::2 dev transit ttl 32 tclass 0x20",
 	}

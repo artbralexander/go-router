@@ -298,8 +298,15 @@ func startGRE(interfaces []InterfaceConf, run l2Runner) (func(), error) {
 func (g *GREConfig) create(name string, run l2Runner) error {
 	m := g.mode()
 	args := []string{"add", "name", name, "type", m.kind}
-	if m.kind == "ip6tnl" {
+	// one mode each, as IOS: Linux's default "any" would make sit take IPv4 in IPv4
+	// and ipip take MPLS in IPv4
+	switch m.kind {
+	case "ip6tnl":
 		args = append(args, "mode", "any")
+	case "sit":
+		args = append(args, "mode", "ip6ip")
+	case "ipip":
+		args = append(args, "mode", "ipip")
 	}
 	args = append(args, "local", g.Source, "remote", g.Destination)
 	if g.VRF != "" {
