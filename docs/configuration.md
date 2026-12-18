@@ -84,6 +84,12 @@ ip http secure-server             ! serve it over HTTPS (self-signed certificate
 username NAME secret PASSWORD     ! web UI login, required; stored as a $6$ hash
 ```
 
+Forwarding is on by default when the configuration has a WAN, a DHCP server or a firewall,
+and otherwise off. Off means the router leaves the kernel's forwarding settings as they are:
+it does not turn forwarding off at boot, and when forwarding is turned off while running (with
+`no ip routing`, or by removing the last of those features), it restores the values the
+system had before the router turned forwarding on.
+
 ## Interfaces
 
 ```

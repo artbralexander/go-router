@@ -233,7 +233,8 @@ check "AAAA through the router" sh -c "ip netns exec lan1 dig +short +time=2 +tr
 check "ip host name (nas.home)" sh -c "ip netns exec lan1 dig +short +time=2 +tries=1 @192.168.10.1 nas.home | grep -qx 192.168.10.5"
 check "DHCP client name (lan2-pc.home)" sh -c "ip netns exec lan1 dig +short +time=2 +tries=1 @192.168.10.1 lan2-pc.home | grep -qx $h2"
 check "guest resolves through its router address" sh -c "ip netns exec guest dig +short +time=2 +tries=1 @192.168.30.1 www.example.net | grep -qx 198.51.100.10"
-check "the RDNSS address the RA advertises answers DNS ($rdnss)" sh -c "[ -n '$rdnss' ] && ip netns exec lan1 dig +short +time=2 +tries=1 @$rdnss www.example.net | grep -qx 198.51.100.10"
+# the DNS service binds a delegated address at its next scan, up to 5 s after the prefix
+wait_for 15 "the RDNSS address the RA advertises answers DNS ($rdnss)" sh -c "[ -n '$rdnss' ] && ip netns exec lan1 dig +short +time=2 +tries=1 @$rdnss www.example.net | grep -qx 198.51.100.10"
 refuse "no open resolver: DNS on the WAN address is closed" sh -c "ip netns exec isp dig +short +time=2 +tries=1 @$wan4 www.example.net | grep -q 198"
 refuse "guest cannot query DNS on lan1's router address" sh -c "ip netns exec guest dig +short +time=2 +tries=1 @192.168.10.1 www.example.net | grep -q 198"
 
