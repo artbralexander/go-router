@@ -313,3 +313,73 @@ interface eth0
   `fc00::/7`, `fec0::/10` and multicast. Link-local IPv6 is allowed (neighbor discovery
   needs it). Use it on internet-facing interfaces only: it drops the private addresses
   of a LAN.
+
+## Counters and show commands
+
+Every rule the firewall writes counts packets and bytes. The counters of an access list
+entry exist where the list is applied (`ip access-group`, `ipv6 traffic-filter`); a list
+used only by a zone-pair class is counted per class instead.
+
+```
+router# show access-lists EDGE
+Extended IP access list EDGE
+    10 remark web
+    20 permit tcp any any eq 443 (7 matches, 700 bytes)
+    30 deny ip any any log (1 match, 60 bytes)
+    applied to: eth0 in
+router# show policy-map type inspect zone-pair IN-OUT
+policy exists on zp IN-OUT
+  Zone-pair: IN-OUT
+
+  Service-policy inspect : IN-OUT
+
+    Class-map: ALL (match-any)
+      inspect
+      5 packets, 500 bytes
+      Maximum sessions 5: 2 new sessions dropped
+
+    Class-map: class-default
+      drop
+      9 packets, 900 bytes
+```
+
+- An entry whose time range is not active now shows `time-range inactive`.
+- A list applied to several interfaces sums them.
+- Counters survive changes to the configuration: when the router replaces the ruleset, it
+  writes each rule's current counts into the new one (matched by the rule's comment, which
+  names the list and sequence number). An entry whose sequence number changed starts
+  from zero.
+- `clear access-list counters [NAME]`, `clear ipv6 access-list [NAME]` and `clear
+  zone-pair [NAME] counter` reset the counters shown. They do not touch the kernel's
+  counters: the router remembers the values at the time of the clear and subtracts them.
+  A restart of the router resets everything.
+- With the XDP fast path, packets the XDP program drops never reach nftables and are not
+  in these counters; `show firewall acceleration statistics` counts them.
+- The values are also at `GET /api/firewall/access-lists` and `GET /api/firewall/zones`.
+
+## Explaining a packet
+
+`show firewall explain` runs a packet through the same decision the ruleset makes, in Go,
+without sending anything, and names the rule that decided at each stage:
+
+```
+router# show firewall explain in eth1 out eth0 tcp 10.1.0.5 10.9.9.9 443
+Packet: tcp 10.1.0.5:49152 -> 10.9.9.9:443, from eth1 to eth0, new
+Stage          Verdict  Rule
+zone firewall  accept   zone-pair IN-OUT (INSIDE -> OUTSIDE), policy-map IN-OUT, class ALL (protocol tcp): inspect (at most 5 sessions)
+Result: ACCEPT
+```
+
+- `in self` is a packet the router sends; leaving out `out` (or `out self` for a packet to
+  the router) makes the router look the destination up in its routing table, in the VRF
+  given by `vrf NAME`.
+- The source port defaults to 49152; a TCP packet is a SYN unless `state` says the
+  connection exists or `flags` lists the flags.
+- The trace covers the reverse-path check, bogons, inbound access lists, connection state,
+  `firewall rule` entries, the zone firewall, the LAN/WAN zones, the default policy and
+  outbound access lists. It does not cover NAT (it notes where NAT would rewrite the
+  packet), connection limits and rate limits (it says when a rule has one), or the kernel's
+  own checks such as `rp_filter`.
+- It shows what the configuration says, not what the kernel did with a real packet. When
+  the two disagree, compare with the counters (`show access-lists`) and
+  `nft list table inet bgprouter`.

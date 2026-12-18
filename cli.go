@@ -347,6 +347,7 @@ func cliTree() *cliNode {
 					kw("binding", "DHCP address bindings").do(func(c *cliCtx, _ []string) error { return c.showDHCP() }),
 				),
 				prefixList(false),
+				aclShowNode("access-lists", "ip"), // firewall (cli_fw.go)
 			),
 			kw("bfd", "Bidirectional Forwarding Detection",
 				kw("peers", "BFD peers",
@@ -363,6 +364,7 @@ func cliTree() *cliNode {
 				),
 				kw("neighbors", "IPv6 neighbor table").do(func(c *cliCtx, _ []string) error { return c.runLocal("ip", "-6", "neighbor", "show") }),
 				prefixList(true),
+				aclShowNode("access-list", "ipv6"), // firewall (cli_fw.go)
 				kw("route", "IPv6 routing table", append(routeCmds("ipv6"), vrfNode(func() *cliNode {
 					return kw("", "", routeCmds("ipv6")...).do(func(c *cliCtx, _ []string) error { return c.showRoutes("ipv6", "") })
 				}))...).do(func(c *cliCtx, _ []string) error { return c.showRoutes("ipv6", "") }),
@@ -416,8 +418,9 @@ func cliTree() *cliNode {
 			kw("route-map", "route-map information",
 				param("WORD", "route-map name").do(func(c *cliCtx, a []string) error { return c.showRouteMap(a[0]) }),
 			).do(func(c *cliCtx, _ []string) error { return c.showRouteMap("") }),
-			kw("firewall", "Firewall and NAT ruleset", fwAccelShowNode()).do(func(c *cliCtx, _ []string) error { return c.showFirewall() }),
+			kw("firewall", "Firewall and NAT ruleset", fwAccelShowNode(), fwExplainNode()).do(func(c *cliCtx, _ []string) error { return c.showFirewall() }),
 			objectGroupShowNode(), // firewall (cli_fw.go)
+			aclShowNode("access-lists", ""), zoneShowNodes()[0], zoneShowNodes()[1], zoneShowNodes()[2],
 			nat64ShowNode(),
 			kw("wan", "Internet uplink status").do(func(c *cliCtx, _ []string) error { return c.showKV("/api/wan") }),
 			kw("dns", "DNS forwarder status").do(func(c *cliCtx, _ []string) error { return c.showKV("/api/dns") }),
@@ -452,6 +455,8 @@ func cliTree() *cliNode {
 			kw("ip", "IP",
 				kw("bgp", "Clear BGP connections", clearTargets()...),
 			),
+			kw("ipv6", "IPv6", clearIPv6ACLNode()), // firewall (cli_fw.go)
+			clearACLNodes()[0], clearACLNodes()[1],
 		),
 		ciscoPing(),
 		ciscoTop()[0], ciscoTop()[1],

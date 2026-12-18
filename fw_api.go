@@ -109,7 +109,7 @@ func (r *Router) fwAPI(mux *http.ServeMux, js func(http.ResponseWriter, any)) {
 			m = v.mrib
 		}
 		var note string
-		if k.Out == "" && k.In != "" && q(req, "out") == "" && m != nil {
+		if k.Out == "" && q(req, "out") == "" && m != nil {
 			// no output interface given: the route to the destination says, unless it is the router
 			if rt, ok := m.Lookup(k.Dst); ok && !isLocalAddr(c, k.Dst) {
 				k.Out = ifaceNamer()(rt)
