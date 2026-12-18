@@ -283,8 +283,8 @@ func (o *OSPF6) watchIfaces() {
 }
 
 func (o *OSPF6) Run(ctx context.Context) error {
-	o.ctx = ctx
 	o.mu.Lock()
+	o.ctx = ctx // under the lock: reconfigure reads it
 	for _, ic := range o.cfg.Interfaces {
 		i, err := o.initIface(ctx, ic)
 		if err != nil {
