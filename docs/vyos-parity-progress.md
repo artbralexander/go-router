@@ -239,3 +239,4 @@ P0/P1 gaps; kernel dependencies.
   DHCPv6 reservations, DNS rate limit) to be corrected in the summary.
   After the interfaces merge: interfaces 78/0, lifecycle 86/0, verify 141/0, reconfig 142/0.
   Started vp-diag (running: wan-ha, system, diag).
+- 2026-12-18: TestTrackerStates is flaky under extreme load only (failed in an image build beside labs; passes 200x alone, 20x with the routing tests, 3 full Linux runs). Dispatcher reviewed: no lost wakeup, no unscheduled probes. The failure message now prints the events; investigate when it recurs.
