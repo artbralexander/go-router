@@ -33,7 +33,7 @@ agents read it but do not edit it. The feature matrix is [vyos-parity.md](vyos-p
 | 2 | System management (agent 10) | `vp-system` | done, merged |
 | 2 | Diagnostics (agent 12) | `vp-diag` | done, merged |
 | 3 | QoS (agent 9) | `vp-qos` | started (running: isolation, qos) |
-| 3 | Monitoring and telemetry (agent 13) | `vp-monitoring` | pending |
+| 3 | Monitoring and telemetry (agent 13) | `vp-monitoring` | started (running: qos, monitoring) |
 | 3 | Routing protocol quality of life (agent 14) | `vp-protocols` | pending |
 | 3 | CLI and web UI consistency (agent 15) | `vp-cli` | pending |
 | 1-4 | Independent QA (agent 16) | `vp-qa` | phases 1 and 2 merged; phase 3 after wave 2 |
@@ -275,3 +275,12 @@ P0/P1 gaps; kernel dependencies.
   `inet bgprouter_mss`, show tunnel; VPP carries GRE over IPv4 only, other modes are kernel ports
   with a named reason; lab/tunnels 25/0, verify 141/0, reconfig 142/0). Coordinator fixed the
   l2vpn test race; full -race run on parity passes (141.8 s). Running: isolation only.
+- 2026-12-18: vp-isolation merged. VRF tables get IPv4/IPv6 `unreachable default` metric
+  4278198272 (proto boot; EnsureVRF/DeleteVRF), so VRF lookups no longer fall through to main
+  (BEHAVIOUR CHANGE: a VRF needs its own default to reach the internet). Zone firewall drops IPv4
+  from `ip nat outside` to `ip nat inside` members unless DNAT translated it (BEHAVIOUR CHANGE:
+  routed non-NAT IPv4 to inside servers is dropped even when a zone pair permits it). verify
+  144/0, home-zones 67/0, firewall 114/0, nat 61/0 (one flaky run of the two-VRF identical
+  tuple check). After the merge one `go test` run failed without saving output; three reruns
+  passed (likely the known TestTrackerStates flake under load). Gaps: stale unreachable route
+  after a crash with a VRF removed; NAT66 not guarded.
