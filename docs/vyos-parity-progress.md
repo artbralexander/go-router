@@ -29,7 +29,7 @@ agents read it but do not edit it. The feature matrix is [vyos-parity.md](vyos-p
 | 1 | Configuration management and recovery (agent 11) | `vp-config` | done, merged |
 | 2 | Interfaces and layer 2 (agent 5) | `vp-interfaces` | done, merged |
 | 2 | Multi-WAN and HA, VRRP port (agent 7) | `vp-wan-ha` | done, merged |
-| 2 | Tunnels (agent 8) | `vp-tunnels` | pending |
+| 2 | Tunnels (agent 8) | `vp-tunnels` | started |
 | 2 | System management (agent 10) | `vp-system` | done, merged |
 | 2 | Diagnostics (agent 12) | `vp-diag` | resumed (the only agent running) |
 | 3 | QoS (agent 9) | `vp-qos` | pending |
@@ -261,3 +261,6 @@ P0/P1 gaps; kernel dependencies.
   access classes in `inet bgprouter_mgmt`, scheduled reload, resource shows; lab/system.sh 19/0,
   verify 141/0, reconfig 142/0). Gaps: sshd not in a VRF, no AAA, no TLS syslog, SNTP-grade NTP.
   Resumed vp-diag.
+- 2026-12-18: the user allowed two agents at a time. Started vp-tunnels (running: diag, tunnels).
+  Lab rerun on parity: scenarios all pass except home-zones' known WAN-to-private-address case
+  (66/1); equiv 10/0 twice; reconfig 142/0; mwan 40/0; vrrp 77/0.
