@@ -53,6 +53,7 @@ and FRR-style `show` output. A Docker lab checks it against FRR.
 | EVPN / VXLAN | Type 2/3 routes (VLAN-based service, ingress replication). Type 5 IP prefix routes with symmetric IRB (L3VNI per VRF). |
 | VRFs | Linux VRF devices, a separate RIB and BGP instance per VRF, and import/export by route target into VPNv4/VPNv6 (MPLS) and/or EVPN type 5. Import and export route-maps. |
 | Tracking | [IP SLA probes](docs/policy-routing.md) (ICMP echo, TCP connect, HTTP GET; IPv4 and IPv6, per VRF) and `track` objects over probes, interfaces, routes and boolean lists, with hold-down delays. |
+| Policy routing | [`ip policy route-map`](docs/policy-routing.md#policy-based-routing) on interfaces and `ip local policy route-map`: match access lists (object groups too) and packet length, `set ip next-hop` (with `verify-availability` and track), `set ip default next-hop`, `set interface`, `set vrf`, `set table`; IPv4 and IPv6, VRF-aware, counters in `show ip policy`. |
 | RIB / FIB | One RIB per VRF, selecting by administrative distance. Routes go into the kernel over netlink with `proto bgp/ospf/isis/static`. |
 | WireGuard mesh | VRFs carried between sites in per-VRF WireGuard tunnels, with signed BGP discovery through anchor route servers, root-signed (or, less securely, shared-secret) certificates, a site cache, automatic direct eBGP sessions between sites, coordinated key rotation, and a `/metrics` endpoint. |
 | WireGuard | [`interface wgN`](docs/wireguard.md) with hand-configured peers, preshared keys and a key store, and `show wireguard`. |

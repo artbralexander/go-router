@@ -455,6 +455,46 @@ Remove with `no ip sla N`, `no ip sla schedule N`, `no track N`, and inside a tr
 `tracks` (`id`, `type` = `ip-sla`, `interface`, `ip-route` or `list`, `ip_sla`, `sla_mode`,
 `interface`, `route`, `vrf`, `list_op`, `objects`, `delay_up`, `delay_down`).
 
+## Policy-based routing
+
+A `route-map` applied to an interface's incoming packets (`ip policy route-map`) or to the
+router's own packets (`ip local policy route-map`) chooses their next hop, interface, VRF or
+table by access list and packet length. Nothing is policy routed until a route-map is
+applied. The full description, how it maps onto nftables marks and ip rules, and
+troubleshooting are in [policy-routing.md](policy-routing.md#policy-based-routing).
+
+```
+route-map PBR permit 10
+ match ip address WEB [MORE...]                ! extended/standard access lists, any of them
+ match ipv6 address WEB6                       ! IPv6 policy only
+ match length 0 1500
+ set ip next-hop 192.0.2.1                     ! must be directly connected
+route-map PBR permit 20
+ set ip next-hop verify-availability 192.0.2.1 10 track 1
+ set ip next-hop verify-availability 198.51.100.1 20 track 2
+route-map PBR permit 30
+ set ip default next-hop 198.51.100.1          ! only without a specific route; ipv6 too
+route-map OTHER permit 10
+ set interface tun0                            ! or: set vrf NAME, set table N
+ set ipv6 next-hop 2001:db8:2::1
+!
+interface eth1
+ ip policy route-map PBR
+ ipv6 policy route-map PBR
+ip local policy route-map OTHER                ! the router's own traffic; ipv6 local too
+ip policy rule-priority 500                    ! first ip rule priority (default 500)
+```
+
+Each entry may have one forwarding action per family. A route-map applied with `ip policy`
+may only use these clauses, and a route-map with them cannot be used by BGP. Remove with
+`no ip policy route-map NAME`, `no ip local policy route-map NAME`, `no ip policy
+rule-priority`, and inside the route-map `no match ip address ...`, `no set ...`. JSON:
+`policy_routing` (`interfaces` with `name`, `route_map`, `route_map_v6`; `local`,
+`local_v6`, `rule_priority`) and in route-map entries `match.ip_address`,
+`match.ipv6_address`, `match.length_min`, `match.length_max`, `set.next_hop`,
+`set.next_hop_v6`, `set.next_hop_verify` (`seq`, `addr`, `track`), `set.default_next_hop`,
+`set.default_next_hop_v6`, `set.interface`, `set.vrf`, `set.table`.
+
 ## Administrative distances
 
 The RIB of each VRF selects one route per prefix by distance. The lowest distance wins.

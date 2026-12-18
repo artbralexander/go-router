@@ -17,6 +17,7 @@ type routingRuntime struct {
 	// ribs maps a VRF name to its RIB, for lookups across tables from goroutines that
 	// must not wait for a reconciliation (which holds stateMu while it runs).
 	ribs atomic.Pointer[map[string]*MainRIB]
+	pbr  *pbrManager // policy routing, while it runs (pbr.go)
 }
 
 // tracker returns the router's track engine, starting it the first time.
@@ -92,6 +93,9 @@ func (r *Router) routingAPI(mux *http.ServeMux, js func(http.ResponseWriter, any
 	mux.HandleFunc("/api/ip-sla", func(w http.ResponseWriter, _ *http.Request) {
 		js(w, r.trackerIfRunning().SLAStatus())
 	})
+	mux.HandleFunc("/api/pbr", func(w http.ResponseWriter, _ *http.Request) {
+		js(w, r.pbrStatus())
+	})
 	mux.HandleFunc("/api/track", func(w http.ResponseWriter, _ *http.Request) {
 		js(w, r.trackerIfRunning().TrackStatus())
 	})
@@ -122,5 +126,8 @@ func validateRouting(c *Config) error {
 	if err := validateTracking(c); err != nil {
 		return err
 	}
-	return validateStatic(c)
+	if err := validateStatic(c); err != nil {
+		return err
+	}
+	return validatePBR(c)
 }

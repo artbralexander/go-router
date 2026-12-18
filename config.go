@@ -57,6 +57,8 @@ type Config struct {
 	IPSLA        []IPSLAConfig   `json:"ip_sla,omitempty"`        // routing: "ip sla" probes (track.go)
 	Tracks       []TrackConfig   `json:"tracks,omitempty"`        // routing: "track" objects (track.go)
 
+	PBR *PBRConfig `json:"policy_routing,omitempty"` // routing: "ip policy route-map" (pbr.go)
+
 	routerID netip.Addr
 	policy   *routePolicy
 }
@@ -732,6 +734,9 @@ func (c *Config) validatePolicy() error {
 	rm := func(where, name string) error {
 		if _, ok := p.rm[name]; name != "" && !ok {
 			return fmt.Errorf("%s: route-map %q is not defined", where, name)
+		}
+		if why := pbrOnlyClause(c.Policy, name); why != "" { // routing: pbr.go
+			return fmt.Errorf("%s: route-map %q: %s", where, name, why)
 		}
 		return nil
 	}

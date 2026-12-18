@@ -787,6 +787,10 @@ func (c *cliCtx) showRouteMap(name string) error {
 		return err
 	}
 	found := false
+	var pbr *PBRStatus // routing: policy routing counters (cli_pbr.go)
+	if st := new(PBRStatus); c.get("/api/pbr", st) == nil {
+		pbr = st
+	}
 	for _, n := range sortedKeys(p.RouteMaps) {
 		if name != "" && n != name {
 			continue
@@ -823,6 +827,9 @@ func (c *cliCtx) showRouteMap(name string) error {
 				fmt.Fprintf(c.out, "    Goto %s\n", strings.TrimPrefix(e.OnMatch, "goto "))
 			default:
 				fmt.Fprintln(c.out, "    Exit routemap")
+			}
+			if pk, by, ok := pbrMatches(pbr, n, e.Seq); ok {
+				fmt.Fprintf(c.out, "  Policy routing matches: %d packets, %d bytes\n", pk, by)
 			}
 		}
 	}

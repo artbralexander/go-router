@@ -339,10 +339,12 @@ func routingGrammar(g map[string]*cliNode) {
 		g[k] = v
 	}
 	g[modeTrack] = trackMode()
+	pbrGrammar(g)
 }
 
 // renderTracking writes the "ip sla" operations, their schedules and the track objects.
 func renderTracking(c *Config, w func(depth int, f string, a ...any), sep func()) {
+	renderPBRGlobal(c, w, sep)
 	slas := slices.Clone(c.IPSLA)
 	slices.SortFunc(slas, func(a, b IPSLAConfig) int { return a.ID - b.ID })
 	for _, s := range slas {

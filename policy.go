@@ -263,6 +263,11 @@ type RouteMapMatch struct {
 	Peer           string  `json:"peer,omitempty"`
 	EVPNRouteType  string  `json:"evpn_route_type,omitempty"` // macip | multicast | prefix
 	EVPNVNI        uint32  `json:"evpn_vni,omitempty"`
+	// policy routing only (pbr.go): access lists and the packet length
+	IPAddress   []string `json:"ip_address,omitempty"`   // match ip address ACL...
+	IPv6Address string   `json:"ipv6_address,omitempty"` // match ipv6 address ACL
+	LengthMin   int      `json:"length_min,omitempty"`   // match length MIN MAX
+	LengthMax   int      `json:"length_max,omitempty"`
 }
 
 type RouteMapSet struct {
@@ -287,6 +292,13 @@ type RouteMapSet struct {
 	ExtCommunityNone    bool     `json:"extcommunity_none,omitempty"`
 	NextHop             string   `json:"next_hop,omitempty"` // A.B.C.D | peer-address | unchanged
 	NextHop6            string   `json:"next_hop_v6,omitempty"`
+	// policy routing only (pbr.go)
+	NextHopVerify   []PBRVerifyHop `json:"next_hop_verify,omitempty"` // set ip next-hop verify-availability
+	DefaultNextHop  string         `json:"default_next_hop,omitempty"`
+	DefaultNextHop6 string         `json:"default_next_hop_v6,omitempty"`
+	Interface       string         `json:"interface,omitempty"`
+	VRF             string         `json:"vrf,omitempty"`
+	Table           uint32         `json:"table,omitempty"`
 }
 
 // ---------------------------------------------------------------- compiled policy

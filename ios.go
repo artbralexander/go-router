@@ -2539,6 +2539,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 			}
 		}
 	}
+	renderPBRInterface(c, add) // routing: ip policy route-map (ios_pbr.go)
 	if pc := c.PIM; pc != nil {
 		for _, i := range pc.Interfaces {
 			ref := ifLabel(i.Name, i.Address)
