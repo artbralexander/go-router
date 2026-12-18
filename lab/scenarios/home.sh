@@ -15,6 +15,11 @@
 # and a DHCP pool on each LAN, DNS forwarder, stateful firewall with input-policy
 # drop, masquerade, a port forward (WAN:8080 -> 192.168.10.50:80), guest isolation
 # by firewall rules, and the web UI on every address as the management service.
+#
+# QA_HOME_CONF=home-zones.conf (run.sh home-zones) runs the same checks against the
+# same network with an IOS zone-based firewall instead of the rule lines, DNS views
+# (the guest LAN gets its own view, without the LAN's local names) and more DHCP
+# options; the checks only that variant has are marked [zones].
 cd "$(dirname "$0")" || exit 1
 . ./lib.sh
 
@@ -147,6 +152,8 @@ firewall
  rule forward drop in guest out lan2 comment guest isolation
  rule forward accept in guest out wan0 comment guest internet
 EOF
+variant=rules
+if [ -n "$QA_HOME_CONF" ]; then cp "$QA_HOME_CONF" /tmp/router.conf; variant=zones; fi
 # the router's first DHCPDISCOVER, to check its source address
 timeout 60 tcpdump --immediate-mode -ni wan0 -c1 -w /tmp/discover.pcap 'udp dst port 67' >/dev/null 2>&1 &
 # tcpdump writes the file header once it captures: start the router only then
@@ -185,18 +192,25 @@ cat >/tmp/udhcpc.sh <<'EOF'
 case "$1" in bound|renew)
   ip addr add "$ip/${mask:-24}" dev "$interface" 2>/dev/null
   ip route replace default via "$router"
-  echo "$dns" > "/tmp/dns.$interface.$(ip netns identify)" ;;
+  echo "$dns" > "/tmp/dns.$interface.$(ip netns identify)"
+  env > "/tmp/env.$interface.$(ip netns identify)" ;;
 esac
 EOF
 chmod +x /tmp/udhcpc.sh
 for ns in lan1 lan2 guest; do
-  nsx $ns timeout 20 udhcpc -i eth0 -n -q -t 5 -T 2 -x hostname:$ns-pc -s /tmp/udhcpc.sh >/tmp/udhcpc.$ns 2>&1
+  nsx $ns timeout 20 udhcpc -i eth0 -n -q -t 5 -T 2 -O search -O staticroutes -O ntpsrv -x hostname:$ns-pc -s /tmp/udhcpc.sh >/tmp/udhcpc.$ns 2>&1
 done
 check "lan1 host leased 192.168.10.1xx" sh -c 'ip netns exec lan1 ip -4 addr show eth0 | grep -q "192.168.10.1[0-5][0-9]"'
 check "lan2 host leased 192.168.20.1xx" sh -c 'ip netns exec lan2 ip -4 addr show eth0 | grep -q "192.168.20.1[0-5][0-9]"'
 check "guest host leased 192.168.30.1xx" sh -c 'ip netns exec guest ip -4 addr show eth0 | grep -q "192.168.30.1[0-5][0-9]"'
 check "DHCP offered the router as DNS server" grep -qx 192.168.10.1 /tmp/dns.eth0.lan1
 check "show ip dhcp binding lists all three hosts" sh -c '[ "$(bgprouter cli -c "show ip dhcp binding" | grep -cE "192.168.(10|20|30).1[0-5][0-9]")" = 3 ]'
+if [ $variant = zones ]; then
+  check "[zones] DHCP option 119 domain search" grep -q '^search=.*example.net' /tmp/env.eth0.lan1
+  check "[zones] DHCP option 121 classless route" grep -q '^staticroutes=10.99.0.0/16 192.168.10.254' /tmp/env.eth0.lan1
+  check "[zones] DHCP option 42 (custom option)" grep -q '^ntpsrv=192.168.10.1' /tmp/env.eth0.lan1
+  refuse "[zones] lan2's pool does not hand out lan1's options" grep -q '^staticroutes=' /tmp/env.eth0.lan2
+fi
 for ns in lan1 lan2 guest; do nsx $ns rdisc6 -1 -w 1500 eth0 >/tmp/rdisc.$ns 2>&1; done
 wait_for 30 "lan1 host SLAAC address from ${p48}01::/64" sh -c "ip netns exec lan1 ip -6 addr show eth0 scope global | grep -q '${p48}01:'"
 wait_for 30 "lan2 host SLAAC address" sh -c "ip netns exec lan2 ip -6 addr show eth0 scope global | grep -q '${p48}02:'"
@@ -214,6 +228,8 @@ section "DNS"
 dig1() { ip netns exec "$1" dig +short +time=2 +tries=1 "@$2" "$3" "${4:-A}"; }
 wait_for 20 "lan1 resolves an internet name through the router" sh -c "ip netns exec lan1 dig +short +time=2 +tries=1 @192.168.10.1 www.example.net | grep -qx 198.51.100.10"
 check "AAAA through the router" sh -c "ip netns exec lan1 dig +short +time=2 +tries=1 @192.168.10.1 www.example.net AAAA | grep -qx 2001:db8:ffff::10"
+[ $variant = zones ] && check "[zones] guest view: the LAN's ip host name is not visible to the guest" sh -c "ip netns exec guest dig +time=2 +tries=1 @192.168.30.1 nas.home | grep -q NXDOMAIN"
+[ $variant = zones ] && check "[zones] guest view answers from its own forwarder (www.example.net)" sh -c "ip netns exec guest dig +short +time=2 +tries=1 @192.168.30.1 www.example.net | grep -qx 198.51.100.10"
 check "ip host name (nas.home)" sh -c "ip netns exec lan1 dig +short +time=2 +tries=1 @192.168.10.1 nas.home | grep -qx 192.168.10.5"
 check "DHCP client name (lan2-pc.home)" sh -c "ip netns exec lan1 dig +short +time=2 +tries=1 @192.168.10.1 lan2-pc.home | grep -qx $h2"
 check "guest resolves through its router address" sh -c "ip netns exec guest dig +short +time=2 +tries=1 @192.168.30.1 www.example.net | grep -qx 198.51.100.10"
@@ -259,6 +275,13 @@ refuse "guest -> router web UI over IPv6" ip netns exec guest nc -z -w 3 "${p48}
 refuse "guest -> router web UI on the WAN address" ip netns exec guest nc -z -w 3 "$wan4" 80
 check "lan1 -> router web UI (management from the trusted LAN)" ip netns exec lan1 nc -z -w 3 192.168.10.1 80
 check "lan1 -> lan2 is not blocked by the guest rules (TCP)" sh -c "ip netns exec lan2 sh -c 'socat TCP-LISTEN:81,reuseaddr SYSTEM:true & sleep 0.5'; ip netns exec lan1 nc -z -w 3 $h2 81"
+if [ $variant = zones ]; then
+  section "[zones] zone policy"
+  refuse "[zones] LAN -> guest: no zone-pair, dropped" ip netns exec lan1 ping -c1 -W2 192.168.30.100
+  refuse "[zones] WAN -> router ping is not the policy's business, but WAN -> router TCP is denied" ip netns exec isp nc -z -w 3 "$wan4" 22
+  check "[zones] show zone-pair counters exist" sh -c 'bgprouter cli -c "show policy-map type inspect zone-pair GUEST-SELF" | grep -qE "[0-9]+ packets"'
+  check "[zones] show firewall explain: guest -> lan1 web is dropped" sh -c 'bgprouter cli -c "show firewall explain in guest out lan1 tcp 192.168.30.100 192.168.10.50 80" 2>&1 | grep -qiE "drop"'
+fi
 
 section "router health"
 check "no ERROR in the router log" sh -c '! grep "level=ERROR" /tmp/router.log'

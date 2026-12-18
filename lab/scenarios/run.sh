@@ -15,19 +15,28 @@ docker build -q -t "$image" "$dir" >/dev/null || { echo "cannot build $image (is
 
 # one privileged container per scenario, without Docker networking: the endpoints
 # are network namespaces inside it
+# inside NAME SCRIPT [ARGS...]; docker run options in $opts
 inside() {
   local name=$1 script=$2; shift 2
   docker rm -f "$name" >/dev/null 2>&1
-  docker run --rm --name "$name" --privileged --network none -v "$dir:/sc:ro" "$@" "$image" bash "/sc/$script"
+  docker run --rm --name "$name" --privileged --network none -v "$dir:/sc:ro" $opts "$image" bash "/sc/$script" "$@"
+  local rc=$?
+  docker image prune -f >/dev/null 2>&1
+  return $rc
 }
+opts=
 
 rc=0
 for s in "${@:-all}"; do
   case $s in
     home|a) inside qa-home home.sh || rc=1 ;;
+    home-zones|a2) opts="-e QA_HOME_CONF=home-zones.conf" inside qa-home2 home.sh || rc=1 ;;
+    vrf|b) inside qa-vrf vrf.sh || rc=1 ;;
+    equiv-home) inside qa-eq1 equiv.sh home-zones.conf || rc=1 ;;
+    equiv-vrf) inside qa-eq2 equiv.sh vrf.conf || rc=1 ;;
     recovery|d) QA_IMAGE=$image bash "$dir/recovery.sh" || rc=1 ;;
     lifecycle|e) inside qa-life lifecycle.sh || rc=1 ;;
-    all) "$0" home recovery lifecycle || rc=1 ;;
+    all) "$0" home home-zones vrf recovery lifecycle equiv-home equiv-vrf || rc=1 ;;
     *) echo "unknown scenario $s"; exit 2 ;;
   esac
 done
