@@ -1,0 +1,310 @@
+package main
+
+import (
+	"encoding/binary"
+	"net/netip"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+)
+
+const protoIOS = `router-id 1.1.1.1
+ip prefix-list NOT17 seq 5 deny 172.17.0.0/16
+ip prefix-list NOT17 seq 10 permit 0.0.0.0/0 le 32
+route-map RED permit 10
+ match ip address prefix-list NOT17
+ match source-protocol static
+ match tag 5
+ set tag 7
+ set metric-type type-1
+ set metric +3
+ continue 30
+route-map RED permit 30
+ match ip address prefix-list NOT17
+!
+router ospf 1
+ passive-interface default
+ no passive-interface eth1
+ default-information originate always metric 5 metric-type 1 route-map RED
+ distance 115
+ max-metric router-lsa on-startup 60
+ redistribute static metric 50 metric-type 1 route-map RED
+ redistribute connected
+ redistribute bgp subnets
+!
+ipv6 router ospf 1
+ passive-interface default
+ default-information originate
+ redistribute static metric-type 1
+!
+`
+
+func TestProtocolsIOSRoundTrip(t *testing.T) {
+	c, err := parseIOS(protoIOS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o := c.OSPF
+	if o == nil || !o.PassiveDefault || !reflect.DeepEqual(o.NonPassive, []string{"eth1"}) || o.Distance != 115 {
+		t.Fatalf("ospf %+v", o)
+	}
+	if d := o.DefaultInfo; d == nil || !d.Always || d.Metric == nil || *d.Metric != 5 || d.MetricType != 1 || d.RouteMap != "RED" {
+		t.Errorf("default-information %+v", o.DefaultInfo)
+	}
+	if r := o.RedistOptions["static"]; r.Metric == nil || *r.Metric != 50 || r.MetricType != 1 || r.RouteMap != "RED" {
+		t.Errorf("redistribute static %+v", r)
+	}
+	if _, ok := o.RedistOptions["bgp"]; ok || !reflect.DeepEqual(o.Redistribute, []string{"static", "connected", "bgp"}) {
+		t.Errorf("redistribute %v %+v", o.Redistribute, o.RedistOptions)
+	}
+	if o.MaxMetric == nil || o.MaxMetric.OnStartup != 60 {
+		t.Errorf("max-metric %+v", o.MaxMetric)
+	}
+	if o6 := c.OSPF6; o6 == nil || !o6.PassiveDefault || o6.DefaultInfo == nil || o6.DefaultInfo.Always || o6.RedistOptions["static"].MetricType != 1 {
+		t.Errorf("ospf6 %+v", c.OSPF6)
+	}
+	e := c.Policy.RouteMaps["RED"][0]
+	if e.Match.SourceProtocol != "static" || *e.Match.Tag != 5 || *e.Set.Tag != 7 || e.Set.MetricType != "type-1" || e.OnMatch != "goto 30" {
+		t.Errorf("route-map %+v", e)
+	}
+	text := renderIOS(c)
+	for _, want := range []string{" passive-interface default\n no passive-interface eth1\n default-information originate always metric 5 metric-type 1 route-map RED\n distance 115\n max-metric router-lsa on-startup 60\n redistribute static metric 50 metric-type 1 route-map RED\n redistribute connected\n redistribute bgp\n",
+		" default-information originate\n redistribute static metric-type 1\n", " match source-protocol static\n match tag 5\n set tag 7\n set metric-type type-1\n", " on-match goto 30\n"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("rendering lacks %q\n%s", want, text)
+		}
+	}
+	back, err := parseIOS(text)
+	if err != nil {
+		t.Fatalf("%v\n%s", err, text)
+	}
+	if again := renderIOS(back); again != text {
+		t.Errorf("round trip differs\n%s\n---\n%s", text, again)
+	}
+	if !reflect.DeepEqual(back.OSPF, c.OSPF) || !reflect.DeepEqual(back.OSPF6, c.OSPF6) {
+		t.Errorf("round trip changed the OSPF configuration\n%+v\n%+v", c.OSPF, back.OSPF)
+	}
+	// administrative max-metric and continue without a sequence
+	c2, err := parseIOS("router-id 1.1.1.1\nroute-map A permit 10\n continue\n!\nrouter ospf 1\n max-metric router-lsa\n!\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !c2.OSPF.MaxMetric.Administrative || c2.Policy.RouteMaps["A"][0].OnMatch != "next" {
+		t.Errorf("%+v %+v", c2.OSPF.MaxMetric, c2.Policy.RouteMaps["A"][0])
+	}
+	if !strings.Contains(renderIOS(c2), " max-metric router-lsa\n") {
+		t.Error(renderIOS(c2))
+	}
+}
+
+func TestProtocolsIOSErrors(t *testing.T) {
+	for name, text := range map[string]string{
+		"missing route-map":     "router ospf 1\n redistribute static route-map NOPE\n",
+		"missing default map":   "router ospf 1\n default-information originate route-map NOPE\n",
+		"metric-type 3":         "router ospf 1\n redistribute static metric-type 3\n",
+		"metric too big":        "router ospf 1\n redistribute static metric 16777215\n",
+		"distance 0":            "router ospf 1\n distance 0\n",
+		"on-startup 2":          "router ospf 1\n max-metric router-lsa on-startup 2\n",
+		"bad source-protocol":   "route-map A permit 10\n match source-protocol rip\n",
+		"bad set metric-type":   "route-map A permit 10\n set metric-type type-3\n",
+		"ospf redistributes v3": "ipv6 router ospf 1\n redistribute ospf6 metric 3\n",
+	} {
+		if _, err := parseIOS("router-id 1.1.1.1\n" + text); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	// JSON: options for a protocol that is not redistributed are kept, but a bad key is not
+	if _, err := parseConfig([]byte(`{"router_id":"1.1.1.1","ospf":{"area":"0.0.0.0","redistribute_options":{"rip":{}}}}`)); err == nil {
+		t.Error("unknown protocol accepted")
+	}
+}
+
+func TestRouteMapSourceProtocolAndTag(t *testing.T) {
+	c, err := parseIOS(protoIOS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pol := c.policy
+	try := func(pfx, proto string, tag uint32) (*polRoute, bool) {
+		r := &polRoute{n: prefixNLRI(netip.MustParsePrefix(pfx)), a: &pathAttrs{MED: 10, HasMED: true}, proto: proto, tag: tag}
+		return r, pol.Apply("RED", r)
+	}
+	if r, ok := try("10.0.0.0/8", "static", 5); !ok || r.tag != 7 || r.metricType != "type-1" || r.a.MED != 13 {
+		t.Errorf("static tag 5: ok=%v %+v med %d", ok, r, r.a.MED)
+	}
+	// seq 10 does not match: seq 30 permits without sets
+	if r, ok := try("10.0.0.0/8", "connected", 5); !ok || r.tag != 5 || r.metricType != "" || r.a.MED != 10 {
+		t.Errorf("connected: ok=%v %+v", ok, r)
+	}
+	if r, ok := try("10.0.0.0/8", "", 5); !ok || r.tag != 5 {
+		t.Errorf("bgp path: ok=%v %+v", ok, r) // "" is bgp, not static
+	}
+	m, _ := parseIOS("router-id 1.1.1.1\nroute-map B permit 10\n match source-protocol bgp\n")
+	if !m.policy.Apply("B", &polRoute{n: prefixNLRI(netip.MustParsePrefix("10.0.0.0/8")), a: &pathAttrs{}}) ||
+		m.policy.Apply("B", &polRoute{n: prefixNLRI(netip.MustParsePrefix("10.0.0.0/8")), a: &pathAttrs{}, proto: "ospf"}) {
+		t.Error("match source-protocol bgp")
+	}
+}
+
+func TestIGPExternals(t *testing.T) {
+	c, err := parseIOS(protoIOS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	set := map[netip.Prefix]Route{
+		netip.MustParsePrefix("10.1.0.0/16"):   {Prefix: netip.MustParsePrefix("10.1.0.0/16"), Proto: "static", Tag: 5},
+		netip.MustParsePrefix("172.17.0.0/16"): {Prefix: netip.MustParsePrefix("172.17.0.0/16"), Proto: "static"},
+		netip.MustParsePrefix("10.2.0.0/16"):   {Prefix: netip.MustParsePrefix("10.2.0.0/16"), Proto: "connected", Metric: 9},
+	}
+	ext := igpExternals(set, &c.OSPF.IGPOptions, c.policy, func(Route) uint32 { return 20 })
+	if len(ext) != 2 {
+		t.Fatalf("%+v", ext)
+	}
+	if x := ext[netip.MustParsePrefix("10.1.0.0/16")]; x.Metric != 53 || !x.e1 || x.Tag != 7 {
+		t.Errorf("static %+v", x)
+	}
+	if x := ext[netip.MustParsePrefix("10.2.0.0/16")]; x.Metric != 20 || x.e1 || x.Tag != 0 {
+		t.Errorf("connected %+v", x)
+	}
+	// default-information: needs a default unless "always"
+	d := &IGPDefaultInfo{}
+	dflt := netip.MustParsePrefix("0.0.0.0/0")
+	if _, ok := igpDefault(d, nil, dflt, nil); ok {
+		t.Error("default without a RIB default")
+	}
+	if x, ok := igpDefault(d, &Route{Prefix: dflt, Proto: "static"}, dflt, nil); !ok || x.Metric != 1 || x.e1 {
+		t.Errorf("default %+v %v", x, ok)
+	}
+	d.Always = true
+	if x, ok := igpDefault(d, nil, dflt, nil); !ok || x.Prefix != dflt {
+		t.Errorf("always %+v %v", x, ok)
+	}
+	b := encodeExternalLSATag(0xffff0000, 53, false, 0, 7)
+	if len(b) != 16 || b[4] != 0 || binary.BigEndian.Uint32(b[4:])&0xffffff != 53 || binary.BigEndian.Uint32(b[12:]) != 7 {
+		t.Errorf("lsa %x", b)
+	}
+	if !reflect.DeepEqual(encodeExternalLSATag(0xffff0000, 20, true, 0, 0), encodeExternalLSA(0xffff0000, 20)) {
+		t.Error("tagless encoding differs from encodeExternalLSA")
+	}
+}
+
+func ospfLSABody(o *OSPF, typ uint8, id string) []byte {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	for k, l := range o.lsdb {
+		if k.Type == typ && k.ID == addrToU32(netip.MustParseAddr(id)) && l.Age() < maxAge {
+			return l.body()
+		}
+	}
+	return nil
+}
+
+// R1 -- R2 (ASBR): redistribution options, route-map and default-information.
+func TestOSPFRedistributeOptionsAndDefault(t *testing.T) {
+	t.Parallel()
+	c, err := parseIOS(protoIOS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := newOSPFLab(t)
+	r1 := l.router("r1", "1.1.1.1", OSPFConfig{}, labIf{seg: "s", addr: "10.0.12.1/24", cost: 10})
+	cfg := OSPFConfig{Redistribute: []string{"static"}}
+	cfg.RedistOptions = map[string]IGPRedist{"static": c.OSPF.RedistOptions["static"]}
+	cfg.DefaultInfo = &IGPDefaultInfo{Metric: u32p("5")}
+	r2 := l.router("r2", "2.2.2.2", cfg, labIf{seg: "s", addr: "10.0.12.2/24", cost: 10})
+	r2.setPolicy(c.policy)
+	addStatic(r2, "172.16.0.0/16")
+	addStatic(r2, "172.17.0.0/16")
+	r2.mrib.Set(&Route{Prefix: netip.MustParsePrefix("172.18.0.0/16"), NextHop: ip("192.0.2.1"), Proto: "static", Distance: 1, Tag: 5})
+	// route-map seq 30 (no sets): metric 50, type 1 -> 50 + 10
+	ospfWantRoute(t, r1, "172.16.0.0/16", 60)
+	// seq 10: tag 5 matches, set metric +3, tag 7
+	ospfWantRoute(t, r1, "172.18.0.0/16", 63)
+	if b := ospfLSABody(r1, lsaExternal, "172.18.0.0"); len(b) < 16 || binary.BigEndian.Uint32(b[12:16]) != 7 || b[4]&0x80 != 0 {
+		t.Errorf("external LSA body %x", b)
+	}
+	ospfWantNoRoute(t, r1, "172.17.0.0/16") // denied by the prefix-list
+	ospfWantNoRoute(t, r1, "0.0.0.0/0")     // no default in r2's RIB, no "always"
+	addStatic(r2, "0.0.0.0/0")
+	ospfWantRoute(t, r1, "0.0.0.0/0", 5) // E2
+	if st := r2.Status(); !st.DefaultOriginate || !st.ASBR {
+		t.Errorf("status %+v", st)
+	}
+	// "always" keeps it without the RIB default; distance changes the route
+	cfg2 := *r2.cfg
+	cfg2.DefaultInfo = &IGPDefaultInfo{Always: true, Metric: u32p("7"), MetricType: 1}
+	r2.reconfigure(&cfg2)
+	r2.mrib.Delete("static", netip.MustParsePrefix("0.0.0.0/0"))
+	ospfWantRoute(t, r1, "0.0.0.0/0", 17)
+	cfg1 := *r1.cfg
+	cfg1.Distance = 130
+	r1.reconfigure(&cfg1)
+	eventually(t, 10*time.Second, "distance 130", func() bool {
+		r, ok := r1.route("172.16.0.0/16")
+		return ok && r.Distance == 130
+	})
+}
+
+func TestOSPFPassiveDefaultAndMaxMetric(t *testing.T) {
+	t.Parallel()
+	l := newOSPFLab(t)
+	cfg := OSPFConfig{}
+	cfg.PassiveDefault = true
+	cfg.NonPassive = []string{"r1-a"}
+	cfg.MaxMetric = &OSPFMaxMetric{OnStartup: 6}
+	r1 := l.router("r1", "1.1.1.1", cfg, labIf{seg: "s", addr: "10.0.12.1/24", cost: 10}, labIf{seg: "x", addr: "10.0.99.1/24", cost: 10})
+	r2 := l.router("r2", "2.2.2.2", OSPFConfig{}, labIf{seg: "s", addr: "10.0.12.2/24", cost: 10})
+	eventually(t, 30*time.Second, "full", func() bool { return len(r2.Status().Neighbors) == 1 && r2.Status().Neighbors[0].State == "Full" })
+	st := r1.Status()
+	states := map[string]string{}
+	for _, i := range st.Interfaces {
+		states[i.Name] = i.State
+	}
+	if states["r1-b"] != "Passive" || states["r1-a"] == "Passive" {
+		t.Errorf("interface states %v", states)
+	}
+	// max-metric on startup: r2 sees r1's link to it at 65535, then the real cost
+	p2pMetric := func() int {
+		b := ospfLSABody(r2, lsaRouter, "1.1.1.1")
+		if len(b) < 4 {
+			return -1
+		}
+		for off := 4; off+12 <= len(b); off += 12 {
+			if b[off+8] == linkP2P {
+				return int(binary.BigEndian.Uint16(b[off+10:]))
+			}
+		}
+		return -1
+	}
+	if !r1.Status().MaxMetric {
+		t.Log("max-metric already over (slow start)")
+	} else if m := p2pMetric(); m != -1 && m != ospfMaxLinkMetric {
+		t.Errorf("p2p metric during max-metric %d", m)
+	}
+	eventually(t, 20*time.Second, "max-metric ends", func() bool { return p2pMetric() == 10 && !r1.Status().MaxMetric })
+	// the stub network behind the passive interface keeps its cost
+	ospfWantRoute(t, r2, "10.0.99.0/24", 20)
+	// turning passive-interface default off opens the interface
+	cfg2 := *r1.cfg
+	cfg2.PassiveDefault = false
+	r1.reconfigure(&cfg2)
+	eventually(t, 10*time.Second, "r1-b active", func() bool {
+		for _, i := range r1.Status().Interfaces {
+			if i.Name == "r1-b" {
+				return i.State != "Passive"
+			}
+		}
+		return false
+	})
+}
+
+func TestOSPF6DefaultInformation(t *testing.T) {
+	t.Parallel()
+	l := newOSPF6Lab(t)
+	r1 := l.router("r1", "1.1.1.1", OSPF6Config{}, labIf6{seg: "s", addr: "2001:db8:12::1/64", ll: "fe80::1", cost: 10})
+	cfg := OSPF6Config{}
+	cfg.DefaultInfo = &IGPDefaultInfo{Always: true, Metric: u32p("9"), MetricType: 1}
+	l.router("r2", "2.2.2.2", cfg, labIf6{seg: "s", addr: "2001:db8:12::2/64", ll: "fe80::2", cost: 10})
+	ospf6WantRoute(t, r1, "::/0", 19)
+}

@@ -316,12 +316,12 @@ func (o *OSPF6) originateAll() {
 	}
 	for _, p := range ps {
 		if normal {
-			put(lsa6Key{lsa6External, o.idFor(lsa6External, p), o.rid, 0}, encodeExternal6LSA(p, o.redist[p].Metric, true, netip.Addr{}))
+			put(lsa6Key{lsa6External, o.idFor(lsa6External, p), o.rid, 0}, encodeExternal6LSA(p, o.redist[p].Metric, !o.redist[p].e1, netip.Addr{}))
 		}
 		for _, a := range o.areaList() {
-			if a.nssa && len(a.ifaces) > 0 {
+			if a.nssa && len(a.ifaces) > 0 && !(o.qol.defOrig && p.Bits() == 0) {
 				// an ABR that is also an ASBR clears the P-bit: it floods the type 5 itself
-				put(lsa6Key{lsa6NSSA, o.idFor(lsa6NSSA, p), o.rid, a.id}, encodeNSSA6LSA(p, o.redist[p].Metric, true, netip.Addr{}, !abr))
+				put(lsa6Key{lsa6NSSA, o.idFor(lsa6NSSA, p), o.rid, a.id}, encodeNSSA6LSA(p, o.redist[p].Metric, !o.redist[p].e1, netip.Addr{}, !abr))
 			}
 		}
 	}
@@ -635,7 +635,7 @@ func (o *OSPF6) spf() {
 		if r.kind == r6Ext2 {
 			metric = r.e2
 		}
-		routes[p] = &Route{Prefix: p, NextHop: ps[0].Addr, Ifindex: ps[0].Ifindex, Alt: ps[1:], Proto: "ospf6", Distance: distOSPF, Metric: metric}
+		routes[p] = &Route{Prefix: p, NextHop: ps[0].Addr, Ifindex: ps[0].Ifindex, Alt: ps[1:], Proto: "ospf6", Distance: o.cfg.distance(), Metric: metric}
 	}
 	o.routes = routes
 	o.mrib.Replace("ospf6", routes)
@@ -824,6 +824,8 @@ type OSPF6Status struct {
 	LSDB       []OSPF6LSAStatus     `json:"lsdb"`
 	Areas      []OSPFAreaStatus     `json:"areas,omitempty"`
 	Routes     []Route              `json:"routes"`
+	// protocols area: default-information originate is in effect
+	DefaultOriginate bool `json:"default_originate,omitempty"`
 }
 
 func lsa6TypeName(t uint16) string {
@@ -852,7 +854,7 @@ func (o *OSPF6) Status() OSPF6Status {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	st := OSPF6Status{RouterID: u32ToAddr(o.rid).String(), Area: u32ToAddr(o.area).String(), Instance: int(o.inst),
-		ABR: o.isABR(), ASBR: len(o.redist) > 0}
+		ABR: o.isABR(), ASBR: len(o.redist) > 0, DefaultOriginate: o.qol.defOrig}
 	for _, i := range o.ifaces {
 		t := "broadcast"
 		if i.p2p {

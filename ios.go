@@ -1848,6 +1848,8 @@ func buildIOSGrammar() map[string]*cliNode {
 	addCfgMgmtGrammar(g) // configuration management (ios_cfgmgmt.go)
 	addSystemGrammar(g)  // system area: clock, NTP, logging, lines, banners (ios_system.go)
 	addQoSGrammar(g)     // QoS area: class-map, policy-map, service-policy (ios_qos.go)
+
+	addProtocolGrammar(g) // protocols area: OSPF and route-map options (ios_protocols.go)
 	return g
 }
 
@@ -2819,8 +2821,9 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 				w(1, "passive-interface %s", i.Name)
 			}
 		}
+		renderIGPOptions(w, &o.IGPOptions) // protocols area (ios_protocols.go)
 		for _, r := range o.Redistribute {
-			w(1, "redistribute %s", r)
+			w(1, "%s", igpRedistLine(r, o.RedistOptions[r]))
 		}
 		for _, a := range o.Areas {
 			if a.Type == "stub" || a.Type == "nssa" {
@@ -2864,8 +2867,10 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 				w(1, "passive-interface %s", ifLabel(i.Name, i.Address))
 			}
 		}
+		renderIGPOptions(w, &o.IGPOptions) // protocols area (ios_protocols.go)
+		renderOSPFMaxMetric(w, o.MaxMetric)
 		for _, r := range o.Redistribute {
-			w(1, "redistribute %s", r)
+			w(1, "%s", igpRedistLine(r, o.RedistOptions[r]))
 		}
 		for _, a := range o.Areas {
 			switch a.Type {

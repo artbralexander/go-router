@@ -52,7 +52,7 @@ func (o *OSPF) reconfigure(cfg *OSPFConfig) {
 			o.detach(i)
 			continue
 		}
-		if ospfCircuit(i.cfg) != ospfCircuit(ic) {
+		if ospfCircuit(i.cfg) != ospfCircuit(ic) || i.passive != (ic.Passive || i.ifc.Loop || cfg.passiveByDefault(ic.Name)) {
 			o.log.Warn("configuration change resets adjacencies", "if", i.ifc.Name)
 			o.detach(i)
 			continue // opened again below
@@ -131,7 +131,7 @@ func (o *OSPF6) reconfigure(cfg *OSPF6Config) {
 			o.detach(i)
 			continue
 		}
-		if ospf6Circuit(i.cfg) != ospf6Circuit(ic) {
+		if ospf6Circuit(i.cfg) != ospf6Circuit(ic) || i.passive != (ic.Passive || i.ifc.Loop || cfg.passiveByDefault(ic.Name)) {
 			o.log.Warn("configuration change resets adjacencies", "if", i.ifc.Name)
 			o.detach(i)
 			continue
@@ -160,7 +160,7 @@ func (o *OSPF6) reconfigure(cfg *OSPF6Config) {
 		}
 	}
 	o.lastWatch = time.Time{}
-	o.dirty = true
+	o.dirty, o.spfDirty = true, true // spf: the distance may have changed
 	o.updateRedist()
 	o.timers()
 }
@@ -272,8 +272,9 @@ func (s *ISIS) shutdown() {
 // ---- units
 
 type igpSpec[C any] struct {
-	C  *C
-	ID netip.Addr
+	C   *C
+	ID  netip.Addr
+	Pol string // the policy, when the protocol uses route-maps (igpPolicySpec)
 }
 
 // igpUnit builds the unit of a link-state protocol.
@@ -282,14 +283,15 @@ func igpUnit[C any, P interface {
 	Run(context.Context) error
 	reconfigure(*C)
 	shutdown()
+	setPolicy(*routePolicy)
 }](r *Router, name string, field *P, conf func(*Config) *C, reason func(old, new *C) string,
-	create func(*Config) (P, error), attachBFD func(P, *BFD)) *unit {
+	create func(*Config) (P, error), attachBFD func(P, *BFD), maps func(*C) []string) *unit {
 	u := &unit{name: name, class: classProtocol,
 		spec: func(c *Config) any {
 			if conf(c) == nil {
 				return nil
 			}
-			return igpSpec[C]{conf(c), c.routerID}
+			return igpSpec[C]{conf(c), c.routerID, igpPolicySpec(c, maps(conf(c)))}
 		},
 		restart: func(old, new *Config) string {
 			if old.routerID != new.routerID {
@@ -306,6 +308,7 @@ func igpUnit[C any, P interface {
 				r.ensureBFD(c)
 			}
 			attachBFD(p, r.bfd)
+			p.setPolicy(c.policy)
 			*field = p
 			r.onStop(name, func() {
 				p.shutdown()
@@ -320,6 +323,7 @@ func igpUnit[C any, P interface {
 				r.ensureBFD(c)
 				attachBFD(*field, r.bfd)
 			}
+			(*field).setPolicy(c.policy)
 			(*field).reconfigure(conf(c))
 			return nil
 		}}
@@ -330,13 +334,15 @@ func igpUnit[C any, P interface {
 func (r *Router) ospfUnit() *unit {
 	return igpUnit(r, "ospf", &r.ospf, func(c *Config) *OSPFConfig { return c.OSPF }, ospfRestartReason,
 		func(c *Config) (*OSPF, error) { return newOSPF(c.OSPF, c.routerID, r.mrib) },
-		func(o *OSPF, b *BFD) { o.mu.Lock(); o.bfd = b; o.mu.Unlock() })
+		func(o *OSPF, b *BFD) { o.mu.Lock(); o.bfd = b; o.mu.Unlock() },
+		func(c *OSPFConfig) []string { return c.routeMaps() })
 }
 
 func (r *Router) ospf6Unit() *unit {
 	return igpUnit(r, "ospf6", &r.ospf6, func(c *Config) *OSPF6Config { return c.OSPF6 }, ospf6RestartReason,
 		func(c *Config) (*OSPF6, error) { return newOSPF6(c.OSPF6, c.routerID, r.mrib) },
-		func(o *OSPF6, b *BFD) { o.mu.Lock(); o.bfd = b; o.mu.Unlock() })
+		func(o *OSPF6, b *BFD) { o.mu.Lock(); o.bfd = b; o.mu.Unlock() },
+		func(c *OSPF6Config) []string { return c.routeMaps() })
 }
 
 func (r *Router) isisUnit() *unit {
@@ -347,5 +353,6 @@ func (r *Router) isisUnit() *unit {
 		return c.ISIS
 	}, isisRestartReason,
 		func(c *Config) (*ISIS, error) { return newISIS(c.ISIS, c.routerID, r.mrib) },
-		func(s *ISIS, b *BFD) { s.mu.Lock(); s.bfd = b; s.mu.Unlock() })
+		func(s *ISIS, b *BFD) { s.mu.Lock(); s.bfd = b; s.mu.Unlock() },
+		func(*ISISConfig) []string { return nil })
 }

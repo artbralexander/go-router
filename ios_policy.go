@@ -785,6 +785,8 @@ func routeMapLines(e RouteMapEntry) []string {
 		add("set ipv6 next-hop global %s", s.NextHop6)
 	}
 	out = append(out, pbrRouteMapLines(e)...) // routing: policy routing (pbr.go)
+
+	out = append(out, protoRouteMapLines(e)...) // protocols area (ios_protocols.go)
 	if e.Call != "" {
 		add("call %s", e.Call)
 	}

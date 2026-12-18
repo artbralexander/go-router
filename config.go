@@ -270,6 +270,9 @@ type OSPFConfig struct {
 	Areas []OSPFAreaConf `json:"areas,omitempty"`
 	// GRHelperDisable turns off graceful restart helper mode (RFC 3623), on by default.
 	GRHelperDisable bool `json:"graceful_restart_helper_disable,omitempty"`
+
+	IGPOptions                // protocols area: redistribute options, default-information, passive default, distance (igp_policy.go)
+	MaxMetric  *OSPFMaxMetric `json:"max_metric,omitempty"` // protocols area (igp_policy.go)
 }
 
 type OSPFIfaceConf struct {
@@ -626,6 +629,9 @@ func (c *Config) validateServices() error {
 		return err
 	}
 	if err := validateTCPMSS(c); err != nil { // tunnels area (tcp_mss.go)
+		return err
+	}
+	if err := validateIGPOptions(c); err != nil { // protocols area (igp_policy.go)
 		return err
 	}
 	if err := validateQoS(c); err != nil { // QoS area (qos_config.go)
