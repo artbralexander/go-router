@@ -357,8 +357,8 @@ func interfaceBlock(text string, names ...string) string {
 
 // ---------------------------------------------------------------- tech-support
 
-var techSupport = []string{"show version", "show clock", "show running-config", "show ip interface brief", "show ip route",
-	"show ip protocols", "show bgp summary", "show ip ospf neighbor", "show isis neighbor", "show ipv6 route", "show logging"}
+// techSupport is the archive's list (diag_tech.go) with the running configuration.
+var techSupport = append([]string{"show running-config"}, techShows...)
 
 func (c *cliCtx) showTechSupport() error {
 	root := cliTree()

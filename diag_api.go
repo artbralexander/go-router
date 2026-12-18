@@ -22,6 +22,7 @@ func (r *Router) diagEnv() diagEnv {
 
 func (r *Router) diagAPI(mux *http.ServeMux, js func(http.ResponseWriter, any)) {
 	diagHandlers(mux, r.diagEnv, js)
+	r.techAPI(mux, js)
 }
 
 // diagHandlers registers the endpoints; env gives the current VRFs and resolver.
