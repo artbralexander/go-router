@@ -189,17 +189,17 @@ func TestTimeRangeActive(t *testing.T) {
 
 func TestACLExtErrors(t *testing.T) {
 	for text, want := range map[string]string{
-		"ip access-list extended X\n permit udp any any match-all +syn\n":                     "Invalid input",
-		"ip access-list extended X\n permit tcp any any match-any +syn -ack\n":                "+FLAG only",
-		"ip access-list extended X\n permit tcp any any match-all +syn +syn\n":                "twice",
-		"ip access-list extended X\n permit tcp any any match-all +bogus\n":                   "bad TCP flag",
-		"ip access-list extended X\n permit ip any any time-range NOPE\n":                     "not configured",
-		"ip access-list extended X\n 10 permit ip any any\n 10 deny ip any any\n":             "used twice",
-		"ip access-list extended X\n permit ip any any mac-source object-group NOPE\n":        "not configured",
-		"time-range T\n periodic monday 08:00 to 08:00\n":                                     "empty",
-		"time-range T\n periodic monday 25:00 to 08:00\n":                                     "bad periodic",
-		"time-range T\n absolute start 08:00 01 january 2027 end 08:00 01 january 2026\n":     "ends before",
-		"time-range T\n absolute start 08:00 31 february 2027\n":                              "bad date",
+		"ip access-list extended X\n permit udp any any match-all +syn\n":                                                   "Invalid input",
+		"ip access-list extended X\n permit tcp any any match-any +syn -ack\n":                                              "+FLAG only",
+		"ip access-list extended X\n permit tcp any any match-all +syn +syn\n":                                              "twice",
+		"ip access-list extended X\n permit tcp any any match-all +bogus\n":                                                 "bad TCP flag",
+		"ip access-list extended X\n permit ip any any time-range NOPE\n":                                                   "not configured",
+		"ip access-list extended X\n 10 permit ip any any\n 10 deny ip any any\n":                                           "used twice",
+		"ip access-list extended X\n permit ip any any mac-source object-group NOPE\n":                                      "not configured",
+		"time-range T\n periodic monday 08:00 to 08:00\n":                                                                   "empty",
+		"time-range T\n periodic monday 25:00 to 08:00\n":                                                                   "bad periodic",
+		"time-range T\n absolute start 08:00 01 january 2027 end 08:00 01 january 2026\n":                                   "ends before",
+		"time-range T\n absolute start 08:00 31 february 2027\n":                                                            "bad date",
 		"ip access-list extended X\n permit ip any any mac-source 0011.2233.4455\ninterface eth0\n ip access-group X out\n": "inbound packets only",
 	} {
 		_, err := parseIOS("router-id 1.1.1.1\n" + text)
