@@ -41,6 +41,11 @@ type ACE struct {
 	ICMPCode    *int   `json:"icmp_code,omitempty"`
 	Established bool   `json:"established,omitempty"` // TCP with ACK or RST set
 	Log         bool   `json:"log,omitempty"`
+	// object groups (objgroup.go): "object-group NAME" in place of the protocol,
+	// the source or the destination
+	ServiceGroup string `json:"service_group,omitempty"`
+	SourceGroup  string `json:"source_group,omitempty"`
+	DestGroup    string `json:"destination_group,omitempty"`
 }
 
 // IPv6ACE was an address-only entry; it is now the general one (NAT64 still
@@ -87,6 +92,11 @@ type aclRule struct {
 	Log         bool
 	Implicit    bool   // added by the compiler (IPv6 neighbor discovery)
 	Text        string // the entry as configured
+	// object groups, nil when not used
+	SrcGroup, DstGroup *ogNetwork
+	SrcName, DstName   string
+	Svc                *ogService
+	SvcName            string
 	// XDPDefer says why XDP cannot decide a packet this rule matches; such a
 	// packet is passed on, and nftables decides. Empty: XDP can enforce it.
 	XDPDefer string
@@ -134,6 +144,12 @@ func inRanges(v int, rs []portRange) bool {
 // match is the reference semantics of a rule, which nftables implements.
 func (r *aclRule) match(k aclPkt) bool {
 	if !r.Src.Contains(k.Src) || !r.Dst.Contains(k.Dst) {
+		return false
+	}
+	if r.SrcGroup != nil && !r.SrcGroup.Contains(k.Src) || r.DstGroup != nil && !r.DstGroup.Contains(k.Dst) {
+		return false
+	}
+	if r.Svc != nil && !r.Svc.Match(k.V6, k.Proto, k.SPort, k.DPort, k.ICMPType) {
 		return false
 	}
 	if r.Proto >= 0 && r.Proto != k.Proto {
@@ -269,13 +285,20 @@ func aclAddr(s string, v6 bool) (netip.Prefix, error) {
 	return p.Masked(), nil
 }
 
-// aceRule normalises an entry.
-func aceRule(e ACE, v6 bool) (aclRule, error) {
+// aceRule normalises an entry without resolving its object groups (a syntax check).
+func aceRule(e ACE, v6 bool) (aclRule, error) { return aceRuleG(e, v6, nil) }
+
+// aceRuleG normalises an entry and resolves its object groups in ogs; with a nil
+// ogs the group names are only checked for syntax.
+func aceRuleG(e ACE, v6 bool, ogs *ogSet) (aclRule, error) {
 	r := aclRule{Permit: e.Action == "permit", ICMPType: -1, ICMPCode: -1, Established: e.Established, Log: e.Log, Text: aceText(e, v6)}
 	if e.Action != "permit" && e.Action != "deny" {
 		return r, fmt.Errorf("bad action %q", e.Action)
 	}
 	var err error
+	if err := aceGroups(&r, e, v6, ogs); err != nil {
+		return r, err
+	}
 	if r.Proto, err = aclProtoNum(e.Protocol, v6); err != nil {
 		return r, err
 	}
@@ -315,6 +338,8 @@ func aceRule(e ACE, v6 bool) (aclRule, error) {
 		return r, fmt.Errorf("established needs protocol tcp")
 	}
 	switch {
+	case r.SrcName != "" || r.DstName != "" || r.SvcName != "":
+		r.XDPDefer = "uses an object group"
 	case r.Established:
 		r.XDPDefer = "matches TCP flags (established)"
 	case r.Log && !r.Permit:
@@ -323,13 +348,67 @@ func aceRule(e ACE, v6 bool) (aclRule, error) {
 	return r, nil
 }
 
+// aceGroups checks and resolves the object groups of an entry.
+func aceGroups(r *aclRule, e ACE, v6 bool, ogs *ogSet) error {
+	for _, n := range []string{e.ServiceGroup, e.SourceGroup, e.DestGroup} {
+		if n != "" {
+			if err := validObjName(n); err != nil {
+				return err
+			}
+		}
+	}
+	if e.SourceGroup != "" && e.Source != "" && e.Source != "any" {
+		return fmt.Errorf("give a source address or an object group, not both")
+	}
+	if e.DestGroup != "" && e.Destination != "" && e.Destination != "any" {
+		return fmt.Errorf("give a destination address or an object group, not both")
+	}
+	if e.ServiceGroup != "" && (e.Protocol != "" || e.SourcePort != "" || e.DestPort != "" || e.ICMPType != nil || e.Established) {
+		return fmt.Errorf("a service object group replaces the protocol, ports and ICMP type")
+	}
+	r.SrcName, r.DstName, r.SvcName = e.SourceGroup, e.DestGroup, e.ServiceGroup
+	if ogs == nil {
+		return nil
+	}
+	var err error
+	if e.SourceGroup != "" {
+		if r.SrcGroup, err = ogs.Network(e.SourceGroup); err != nil {
+			return err
+		}
+	}
+	if e.DestGroup != "" {
+		if r.DstGroup, err = ogs.Network(e.DestGroup); err != nil {
+			return err
+		}
+	}
+	if e.ServiceGroup != "" {
+		if r.Svc, err = ogs.Service(e.ServiceGroup); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // aceText is the IOS spelling of an entry, without the action.
 func aceText(e ACE, v6 bool) string {
 	proto := e.Protocol
 	if proto == "" {
 		proto = map[bool]string{false: "ip", true: "ipv6"}[v6]
 	}
+	if e.ServiceGroup != "" {
+		proto = "object-group " + e.ServiceGroup
+	}
+	src, dst := e.Source, e.Destination
+	if e.SourceGroup != "" {
+		src = "og:" + e.SourceGroup
+	}
+	if e.DestGroup != "" {
+		dst = "og:" + e.DestGroup
+	}
 	addr := func(s string) string {
+		if g, ok := strings.CutPrefix(s, "og:"); ok {
+			return "object-group " + g
+		}
 		if s == "any" || s == "" {
 			return "any"
 		}
@@ -341,11 +420,11 @@ func aceText(e ACE, v6 bool) string {
 		}
 		return aclSourceText(s)
 	}
-	parts := []string{e.Action, proto, addr(e.Source)}
+	parts := []string{e.Action, proto, addr(src)}
 	if e.SourcePort != "" {
 		parts = append(parts, e.SourcePort)
 	}
-	parts = append(parts, addr(e.Destination))
+	parts = append(parts, addr(dst))
 	if e.DestPort != "" {
 		parts = append(parts, e.DestPort)
 	}
@@ -389,7 +468,7 @@ func lookupACL(f *FirewallConfig, name string, v6 bool) (*aclProg, error) {
 	p := &aclProg{Name: name, V6: v6}
 	found := false
 	add := func(e ACE) error {
-		r, err := aceRule(e, v6)
+		r, err := aceRuleG(e, v6, f.objGroups())
 		if err != nil {
 			return fmt.Errorf("access list %s: %s: %w", name, aceText(e, v6), err)
 		}
@@ -454,6 +533,7 @@ type aclBinding struct {
 type fwPolicy struct {
 	Bindings []aclBinding
 	Accel    accelPlan
+	Groups   *ogSet // the configuration's object groups
 }
 
 // binding returns the list bound to an interface in a direction, or nil.
@@ -469,7 +549,7 @@ func (p *fwPolicy) binding(iface string, out, v6 bool) *aclBinding {
 
 // buildFWPolicy compiles access lists, their bindings and the acceleration plan.
 func buildFWPolicy(f *FirewallConfig, vrfOf func(string) string) (*fwPolicy, error) {
-	p := &fwPolicy{}
+	p := &fwPolicy{Groups: f.objGroups()}
 	if err := checkACLNames(f); err != nil {
 		return nil, err
 	}
@@ -515,14 +595,14 @@ func checkACLNames(f *FirewallConfig) error {
 			return fmt.Errorf("access list %s: 1-99 are standard lists", l.Name)
 		}
 		for _, e := range l.Entries {
-			if _, err := aceRule(e, false); err != nil {
+			if _, err := aceRuleG(e, false, f.objGroups()); err != nil {
 				return fmt.Errorf("access list %s: %s: %w", l.Name, aceText(e, false), err)
 			}
 		}
 	}
 	for _, l := range f.IPv6AccessLists {
 		for _, e := range l.Entries {
-			if _, err := aceRule(e, true); err != nil {
+			if _, err := aceRuleG(e, true, f.objGroups()); err != nil {
 				return fmt.Errorf("ipv6 access-list %s: %s: %w", l.Name, aceText(e, true), err)
 			}
 		}
@@ -548,8 +628,9 @@ func nftPorts(spec string) string {
 	return f[1] + "-" + f[2]
 }
 
-// nftACLRule renders one rule.
-func nftACLRule(p *aclProg, i int) string {
+// nftACLRule renders one rule: one nftables rule, or one per alternative of its
+// service object group (none when the group has no member of the family).
+func nftACLRule(p *aclProg, i int) []string {
 	r := p.Rules[i]
 	ip := "ip"
 	if p.V6 {
@@ -567,6 +648,12 @@ func nftACLRule(p *aclProg, i int) string {
 	}
 	if r.Dst.Bits() > 0 {
 		parts = append(parts, ip+" daddr "+pfx(r.Dst))
+	}
+	if r.SrcName != "" {
+		parts = append(parts, ip+" saddr @"+ogSetName(map[bool]string{false: "4", true: "6"}[p.V6], r.SrcName))
+	}
+	if r.DstName != "" {
+		parts = append(parts, ip+" daddr @"+ogSetName(map[bool]string{false: "4", true: "6"}[p.V6], r.DstName))
 	}
 	icmp := "icmp"
 	if p.V6 {
@@ -598,12 +685,44 @@ func nftACLRule(p *aclProg, i int) string {
 	case r.Proto >= 0:
 		parts = append(parts, "meta l4proto "+strconv.Itoa(r.Proto))
 	}
+	var tail []string
 	if r.Log {
-		parts = append(parts, "log prefix "+nftQuote("acl "+p.Name+" "+map[bool]string{true: "permit", false: "deny"}[r.Permit]+": "))
+		tail = append(tail, "log prefix "+nftQuote("acl "+p.Name+" "+map[bool]string{true: "permit", false: "deny"}[r.Permit]+": "))
 	}
-	parts = append(parts, "counter", map[bool]string{true: "accept", false: "drop"}[r.Permit])
-	parts = append(parts, "comment "+nftQuote(fmt.Sprintf("%s %s #%d", p.family(), p.Name, i+1)))
-	return strings.Join(parts, " ")
+	tail = append(tail, "counter", map[bool]string{true: "accept", false: "drop"}[r.Permit])
+	tail = append(tail, "comment "+nftQuote(fmt.Sprintf("%s %s #%d", p.family(), p.Name, i+1)))
+	alts := []string{""}
+	if r.Svc != nil {
+		alts = nil
+		for _, m := range r.Svc.Members {
+			if (p.V6 && m.V6) || (!p.V6 && m.V4) {
+				alts = append(alts, m.nft(p.V6))
+			}
+		}
+		alts = slices.Compact(alts)
+	}
+	var out []string
+	for _, a := range alts {
+		line := slices.Clone(parts)
+		if a != "" {
+			line = append(line, a)
+		}
+		out = append(out, strings.Join(append(line, tail...), " "))
+	}
+	return out
+}
+
+// groupNames lists the object groups a program uses.
+func (p *aclProg) groupNames() []string {
+	var out []string
+	for _, r := range p.Rules {
+		for _, n := range []string{r.SrcName, r.DstName} {
+			if n != "" {
+				out = append(out, n)
+			}
+		}
+	}
+	return out
 }
 
 // aclNftChains writes the access-list chains into table inet bgprouter.
@@ -652,10 +771,17 @@ func aclNftChains(p *fwPolicy, w func(string, ...any)) {
 	if len(chains) == 0 {
 		return
 	}
+	var groups []string
+	for _, c := range chains {
+		groups = append(groups, c.prog.groupNames()...)
+	}
+	p.Groups.NftDecls(w, groups, "inet")
 	for _, c := range chains {
 		w("  chain %s {", c.name)
 		for i := range c.prog.Rules {
-			w("    %s", nftACLRule(c.prog, i))
+			for _, l := range nftACLRule(c.prog, i) {
+				w("    %s", l)
+			}
 		}
 		w("    counter drop comment %s", nftQuote(fmt.Sprintf("%s %s implicit deny", c.prog.family(), c.prog.Name)))
 		w("  }")

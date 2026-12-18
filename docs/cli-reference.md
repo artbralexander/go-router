@@ -375,6 +375,8 @@ any L2VPN configuration they print `% L2VPN is not configured`.
 | Command | Shows |
 |---|---|
 | `show firewall` | Firewall and NAT ruleset |
+| `show object-group` | Object groups as configured, with the member count after nested groups are expanded ([firewall.md](firewall.md#object-groups)); `GET /api/object-groups` |
+| `show object-group WORD` | One object group |
 | `show firewall acceleration` | Acceleration backends in use, kernel capabilities, per-interface flowtable and XDP state with the reason for each exclusion, access-list entries left to nftables ([firewall-acceleration.md](firewall-acceleration.md#watching-it-work)) |
 | `show firewall acceleration interfaces` | Only the per-interface table: flowtable member or excluded, XDP mode, inbound lists, reasons |
 | `show firewall acceleration statistics` | Per XDP interface: drops, passes, fallbacks to nftables by reason, packets and bytes per access-list entry; flowtable totals |

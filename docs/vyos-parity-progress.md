@@ -36,7 +36,7 @@ agents read it but do not edit it. The feature matrix is [vyos-parity.md](vyos-p
 | 3 | Monitoring and telemetry (agent 13) | `vp-monitoring` | pending |
 | 3 | Routing protocol quality of life (agent 14) | `vp-protocols` | pending |
 | 3 | CLI and web UI consistency (agent 15) | `vp-cli` | pending |
-| 2-4 | Independent QA (agent 16) | `vp-qa` | pending |
+| 1-4 | Independent QA (agent 16) | `vp-qa` | phase 1 started: scenario harness A, D, E on the base |
 
 ## Integration contract
 
@@ -148,3 +148,11 @@ P0/P1 gaps; kernel dependencies.
 - Connection tracking inspection, clearing and timeouts belong to the NAT agent; the
   firewall's "explain" commands use them.
 - Ping, traceroute and DNS lookup per VRF belong to diagnostics (agent 12), not routing.
+- 2026-12-18: foundations merged into `parity`: conntrack API (vp-nat c0f8b27), object groups
+  (vp-firewall 29d9481), `ip sla`/`track` with `r.tracker().Subscribe(id, who, cb)` and
+  `Up(id)` (vp-routing 5dbe962). Conflicts were additive (Config fields, validation calls,
+  iosB fields, grammar registration); both sides kept.
+- 2026-12-18: the host C: drive ran out of space (700 MB free). Cleared the Go build cache
+  and pruned unused Docker build cache (about 7 GB free afterwards). Agents prune inside
+  their own daemons after each lab run. `TestImageLayout` fails on a full disk; that is
+  environmental.
