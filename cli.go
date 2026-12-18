@@ -346,6 +346,7 @@ func cliTree() *cliNode {
 				).do(func(c *cliCtx, _ []string) error { return c.showOSPF() }),
 				dhcpShowNode(),
 				prefixList(false),
+				natShowNode(),
 			),
 			kw("bfd", "Bidirectional Forwarding Detection",
 				kw("peers", "BFD peers",
@@ -419,6 +420,8 @@ func cliTree() *cliNode {
 			kw("firewall", "Firewall and NAT ruleset", fwAccelShowNode()).do(func(c *cliCtx, _ []string) error { return c.showFirewall() }),
 			objectGroupShowNode(), // firewall (cli_fw.go)
 			nat64ShowNode(),
+			nat66ShowNode(),
+			conntrackShowNode(),
 			kw("wan", "Internet uplink status").do(func(c *cliCtx, _ []string) error { return c.showKV("/api/wan") }),
 			kw("dns", "DNS forwarder status").do(func(c *cliCtx, _ []string) error { return c.showKV("/api/dns") }),
 			dhcpShowNode(),
@@ -450,8 +453,11 @@ func cliTree() *cliNode {
 			kw("ip", "IP",
 				kw("bgp", "Clear BGP connections", clearTargets()...),
 				dhcpClearNode(),
+				natClearNode(),
 			),
 			kw("ipv6", "IPv6", dhcp6ClearNode()), // DHCP area
+			nat66ClearNode(),
+			conntrackClearNode(),
 		),
 		ciscoPing(),
 		ciscoTop()[0], ciscoTop()[1],

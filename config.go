@@ -56,6 +56,8 @@ type Config struct {
 	ObjectGroups []ObjectGroup   `json:"object_groups,omitempty"` // firewall: object groups (objgroup.go)
 	IPSLA        []IPSLAConfig   `json:"ip_sla,omitempty"`        // routing: "ip sla" probes (track.go)
 	Tracks       []TrackConfig   `json:"tracks,omitempty"`        // routing: "track" objects (track.go)
+	// NAT and connection tracking: ip nat translation ... (ct_config.go)
+	Conntrack *ConntrackConfig `json:"conntrack,omitempty"`
 
 	DHCPRelay *DHCPRelayConfig `json:"dhcp_relay,omitempty"` // DHCP area: ip helper-address, ipv6 dhcp relay
 
@@ -633,6 +635,9 @@ func (c *Config) validateServices() error {
 		if _, err := planNAT64(c); err != nil {
 			return err
 		}
+	}
+	if err := c.Conntrack.validate(); err != nil {
+		return err
 	}
 	if c.DHCP6 != nil {
 		if err := c.DHCP6.validate(c); err != nil {

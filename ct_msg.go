@@ -330,6 +330,9 @@ type CTFilter struct {
 	InsideLocal  netip.Addr
 	InsideGlobal netip.Addr
 	Outside      netip.Addr
+	// NotSrc leaves out connections whose originator it holds (not a query
+	// parameter: NAT uses it to leave NAT64's internal range alone).
+	NotSrc netip.Prefix
 }
 
 // anyFilter selects everything.
@@ -369,7 +372,7 @@ func (f *CTFilter) Match(e *CTEntry) bool {
 	}
 	o, r := e.Original, e.Reply
 	if f.Addr.IsValid() && !f.Addr.Contains(o.Src) && !f.Addr.Contains(o.Dst) && !f.Addr.Contains(r.Src) && !f.Addr.Contains(r.Dst) ||
-		f.Src.IsValid() && !f.Src.Contains(o.Src) || f.Dst.IsValid() && !f.Dst.Contains(o.Dst) {
+		f.Src.IsValid() && !f.Src.Contains(o.Src) || f.Dst.IsValid() && !f.Dst.Contains(o.Dst) || f.NotSrc.IsValid() && f.NotSrc.Contains(o.Src) {
 		return false
 	}
 	if f.Port != 0 && f.Port != o.SPort && f.Port != o.DPort && f.Port != r.SPort && f.Port != r.DPort ||
