@@ -47,6 +47,8 @@ type FirewallConfig struct {
 	// groups are the configuration's object groups (Config.ObjectGroups), bound by
 	// bindObjectGroups before the firewall is compiled
 	groups *ogSet
+	// natVRFs are the VRFs NAT statements can name, bound by bindNATVRFs (nat_vrf.go)
+	natVRFs map[string]natVRF
 }
 
 // objGroups returns the bound object groups; none (every reference fails) when
@@ -269,6 +271,7 @@ func compileRouterFirewallOpts(c *Config, opts fwCompileOpts) (string, *fwPolicy
 	if err := bindObjectGroups(c); err != nil {
 		return "", nil, err
 	}
+	bindNATVRFs(c)
 	n64, err := planNAT64(c)
 	if err != nil {
 		return "", nil, err
@@ -456,6 +459,9 @@ func compileRulesetPol(c *FirewallConfig, d *DHCP6Config, control []string, vrfO
 		for _, l := range lists {
 			w("    %s", l)
 		}
+		if family == "ip" {
+			natVRFChains(tr, w)
+		}
 		w("  chain prerouting {")
 		w("    type nat hook prerouting priority dstnat; policy accept;")
 		for _, l := range dnat {
@@ -498,6 +504,7 @@ func syncFirewall(c *Config) error {
 		return err
 	}
 	syncProxyARP(c)
+	syncNATVRFRules(c)
 	plans, _ := planNAT64(c) // compileRouterFirewall has checked it
 	return nat64Sync(plans)
 }

@@ -89,24 +89,32 @@ func natGrammar() *cliNode {
 		return nil
 	}
 	list := func(b *iosB, t []string) error {
-		// ip nat inside source list NAME interface|pool X overload
+		// ip nat inside source list NAME interface|pool X [vrf NAME] overload
 		r := SourceNAT{List: t[5]}
 		if t[6] == "interface" {
 			r.Interface = t[7]
 		} else {
 			r.Pool = t[7]
 		}
+		if t[8] == "vrf" {
+			r.VRF = t[9]
+		}
 		f := b.fw()
-		f.SourceNAT = append(slices.DeleteFunc(f.SourceNAT, func(x SourceNAT) bool { return x.List == r.List }), r)
+		f.SourceNAT = append(slices.DeleteFunc(f.SourceNAT, func(x SourceNAT) bool { return x.List == r.List && x.VRF == r.VRF }), r)
 		return nil
 	}
 	oneToOne := func(b *iosB, t []string) error {
-		// ip nat inside source static LOCAL GLOBAL
-		b.fw().PortForwards = append(b.fw().PortForwards, StaticNAT{To: t[5], Glob: t[6]})
+		// ip nat inside source static LOCAL GLOBAL [vrf NAME]
+		s := StaticNAT{To: t[5], Glob: t[6]}
+		if len(t) > 8 {
+			s.VRF = t[8]
+		}
+		b.fw().PortForwards = append(b.fw().PortForwards, s)
 		return nil
 	}
 	portFwd := func(b *iosB, t []string) error {
-		// ip nat inside source static PROTO LOCAL LPORT (interface IF | GLOBAL) GPORT [extendable]
+		// ip nat inside source static PROTO LOCAL LPORT (interface IF | GLOBAL) GPORT
+		// [vrf NAME] [extendable] [range LAST]
 		s := StaticNAT{Proto: t[5], To: netip.AddrPortFrom(netip.MustParseAddr(t[6]), uint16(atoi(t[7]))).String()}
 		rest := t[10:]
 		if t[8] == "interface" {
@@ -118,6 +126,9 @@ func natGrammar() *cliNode {
 		if i := slices.Index(rest, "range"); i >= 0 {
 			s.PortEnd = atoi(rest[i+1])
 		}
+		if i := slices.Index(rest, "vrf"); i >= 0 {
+			s.VRF = rest[i+1]
+		}
 		b.fw().PortForwards = append(b.fw().PortForwards, s)
 		return nil
 	}
@@ -127,8 +138,11 @@ func natGrammar() *cliNode {
 				return kw("range", "Forward a range of ports, keeping them (the inside port must equal the outside one)",
 					param("<1-65535>", "Last port of the range").set(portFwd).many())
 			}
+			ext := func() *cliNode {
+				return kw("extendable", "Accepted for IOS compatibility", rng()).set(portFwd).many()
+			}
 			return param("<1-65535>", "Global (outside) port",
-				kw("extendable", "Accepted for IOS compatibility", rng()).set(portFwd).many(), rng()).set(portFwd).many()
+				natVRFNode(portFwd, ext(), rng()), ext(), rng()).set(portFwd).many()
 		}
 		return kw(proto, strings.ToUpper(proto)+" port translation",
 			param("A.B.C.D", "Inside local address",
@@ -139,6 +153,10 @@ func natGrammar() *cliNode {
 	}
 	overload := func() *cliNode {
 		return kw("overload", "Share the address between many inside hosts by port").set(list).many().key(6)
+	}
+	vrfOverload := func() *cliNode {
+		// no key: the same list may be used by several VRFs
+		return natVRFNode(nil, kw("overload", "Share the address between many inside hosts by port").set(list).many())
 	}
 	return kw("nat", "NAT configuration commands",
 		kw("hairpin", "Let inside hosts reach static translations by their outside address").set(func(b *iosB, _ []string) error {
@@ -157,13 +175,13 @@ func natGrammar() *cliNode {
 			kw("source", "Source address translation",
 				kw("list", "Translate sources an access list permits",
 					param("WORD", "Access list number or name",
-						kw("interface", "Use an interface's address", interfaceParam("Interface name", overload())),
-						kw("pool", "Use an address pool", param("WORD", "Pool name", overload())),
+						kw("interface", "Use an interface's address", interfaceParam("Interface name", overload(), vrfOverload())),
+						kw("pool", "Use an address pool", param("WORD", "Pool name", overload(), vrfOverload())),
 					)),
 				kw("static", "Fixed translation",
 					static("tcp"), static("udp"),
 					param("A.B.C.D", "Inside local address",
-						param("A.B.C.D", "Inside global address").set(oneToOne).many())))),
+						param("A.B.C.D", "Inside global address", natVRFNode(oneToOne)).set(oneToOne).many())))),
 	)
 }
 
@@ -241,11 +259,11 @@ func renderNAT(f *FirewallConfig, w func(int, string, ...any), sep func()) {
 		if r.Pool != "" {
 			kind, name = "pool", r.Pool
 		}
-		w(0, "ip nat inside source list %s %s %s overload", r.List, kind, name)
+		w(0, "ip nat inside source list %s %s %s%s overload", r.List, kind, name, natVRFText(r.VRF))
 	}
 	for _, s := range f.PortForwards {
 		if s.Proto == "" {
-			w(0, "ip nat inside source static %s %s", s.To, s.Glob)
+			w(0, "ip nat inside source static %s %s%s", s.To, s.Glob, natVRFText(s.VRF))
 			continue
 		}
 		to := netip.MustParseAddrPort(s.To)
@@ -257,7 +275,7 @@ func renderNAT(f *FirewallConfig, w func(int, string, ...any), sep func()) {
 		if s.PortEnd != 0 {
 			rng = fmt.Sprintf(" range %d", s.PortEnd)
 		}
-		w(0, "ip nat inside source static %s %s %d %s %d%s", s.Proto, to.Addr(), to.Port(), outside, s.DPort, rng)
+		w(0, "ip nat inside source static %s %s %d %s %d%s%s", s.Proto, to.Addr(), to.Port(), outside, s.DPort, natVRFText(s.VRF), rng)
 	}
 	if f.NATHairpin {
 		w(0, "ip nat hairpin")
@@ -265,4 +283,21 @@ func renderNAT(f *FirewallConfig, w func(int, string, ...any), sep func()) {
 	for _, p := range f.NAT66 {
 		w(0, "nat66 prefix inside %s outside %s", p.Inside, p.Outside)
 	}
+}
+
+// natVRFNode is "vrf NAME" on a NAT statement, followed by children; set (nil
+// when the line must go on) applies a line that ends with the name.
+func natVRFNode(set func(b *iosB, t []string) error, children ...*cliNode) *cliNode {
+	name := param("WORD", "VRF of the inside local addresses", children...)
+	if set != nil {
+		name = name.set(set).many()
+	}
+	return kw("vrf", "Translate hosts of a VRF", name)
+}
+
+func natVRFText(vrf string) string {
+	if vrf == "" {
+		return ""
+	}
+	return " vrf " + vrf
 }

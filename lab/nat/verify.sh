@@ -1,7 +1,8 @@
 #!/bin/bash
 # NAT and connection tracking with real endpoints: overload, multi-WAN, extended
-# lists with object groups, port forwards and ranges, hairpin, NAT66, a TCP
-# connection that survives unrelated reconfiguration, show and clear commands,
+# lists with object groups, port forwards and ranges, hairpin, NAT66, two VRFs
+# with the same inside subnet behind one WAN, a TCP connection that survives
+# unrelated reconfiguration, show and clear commands,
 # and conntrack timeouts. Needs the lab image: docker compose build gorouter.
 # Run it in your private Docker daemon (AGENTS.md).
 export MSYS_NO_PATHCONV=1

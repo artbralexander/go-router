@@ -157,8 +157,56 @@ check "no ip nat translation udp-timeout" cfg -c "no ip nat translation udp-time
 check "the original value is back" [ "$(cat /proc/sys/net/netfilter/nf_conntrack_udp_timeout_stream)" = "$orig" ]
 check "running-config round trip" sh -c 'bgprouter cli -c "show running-config" | grep -q "ip nat translation icmp-timeout 15"'
 
+echo "== VRFs with the same inside subnet =="
+# hred and hblue are both 10.9.0.2, in VRFs red and blue, behind the one wan0
+for v in red blue; do
+  ip netns add h$v
+  ip link add ${v}0 type veth peer name eth0 netns h$v
+  ip link set ${v}0 up
+  ns h$v ip link set lo up
+  ns h$v ip link set eth0 up
+  ns h$v ip addr add 10.9.0.2/24 dev eth0
+  ns h$v ip route add default via 10.9.0.1
+done
+check "two VRFs, one inside subnet, vrf on the statements" cfg -c "vrf definition red" -c "exit" -c "vrf definition blue" -c "exit" \
+  -c "interface red0" -c "vrf forwarding red" -c "ip address 10.9.0.1 255.255.255.0" -c "ip nat inside" -c "exit" \
+  -c "interface blue0" -c "vrf forwarding blue" -c "ip address 10.9.0.1 255.255.255.0" -c "ip nat inside" -c "exit" \
+  -c "ip route vrf red 0.0.0.0 0.0.0.0 wan0 10.2.0.2 nexthop-vrf default" \
+  -c "ip route vrf blue 0.0.0.0 0.0.0.0 wan0 10.2.0.2 nexthop-vrf default" \
+  -c "access-list 3 permit 10.9.0.0 0.0.0.255" \
+  -c "ip nat inside source list 3 interface wan0 vrf red overload" -c "ip nat inside source list 3 interface wan0 vrf blue overload" \
+  -c "ip nat inside source static tcp 10.9.0.2 80 interface wan0 8080 vrf red" \
+  -c "ip nat inside source static tcp 10.9.0.2 80 interface wan0 8081 vrf blue"
+sleep 3
+check "one ip rule per VRF sends translated packets to its table" sh -c 'ip rule show pref 990; [ "$(ip rule show pref 990 | grep -c lookup)" = 2 ]'
+check "red reaches the outside, translated" seen wan 10.2.0.1 ns hred ping -c2 -W2 10.2.0.2
+check "blue too" seen wan 10.2.0.1 ns hblue ping -c2 -W2 10.2.0.2
+# the same tuple from both hosts at once; wan0's host must not answer with port unreachable
+ns wan sh -c "nft add table ip quiet; nft add chain ip quiet out '{ type filter hook output priority 0; }'; nft add rule ip quiet out icmp type destination-unreachable drop"
+for v in red blue; do ns h$v sh -c "(echo $v; sleep 8) | nc -u -p 5000 10.2.0.2 9000 >/tmp/$v.udp" & done
+sleep 2
+check "identical tuples in two VRFs are two connections" sh -c 'bgprouter cli -c "show conntrack vrf red port 9000" | grep -q "^1 connections" && bgprouter cli -c "show conntrack vrf blue port 9000" | grep -q "^1 connections"'
+gport() { bgprouter cli -c "show ip nat translations vrf $1" | awk '$1=="udp" && $3=="10.9.0.2:5000" {n=split($2,a,":"); print a[n]}'; }
+pr=$(gport red); pb=$(gport blue)
+check "with different outside ports ($pr, $pb)" sh -c "[ -n '$pr' ] && [ -n '$pb' ] && [ '$pr' != '$pb' ]"
+echo back-red | ns wan nc -u -p 9000 -w1 10.2.0.1 "$pr"
+echo back-blue | ns wan nc -u -p 9000 -w1 10.2.0.1 "$pb"
+sleep 1
+check "a reply reaches the red host" grep -q back-red /tmp/red.udp
+check "the other one the blue host" grep -q back-blue /tmp/blue.udp
+for v in red blue; do ns h$v sh -c "while true; do echo $v | nc -l -p 80; done" >/dev/null 2>&1 & done
+sleep 1
+check "a static translation into red" sh -c 'ip netns exec wan nc -w 3 10.2.0.1 8080 </dev/null | grep -qx red'
+check "one into blue, to the same inside address" sh -c 'ip netns exec wan nc -w 3 10.2.0.1 8081 </dev/null | grep -qx blue'
+check "show ip nat translations vrf red" sh -c 'bgprouter cli -c "show ip nat translations vrf red verbose" | tee /dev/stderr | grep -q "vrf red"'
+check "lists only red's translations" sh -c '! bgprouter cli -c "show ip nat translations vrf red" | grep -q ":8081"'
+check "clear ip nat translation vrf blue" sh -c 'bgprouter cli -c "clear ip nat translation vrf blue" | grep -q "[1-9][0-9]* translations cleared"'
+check "red's connections are left" sh -c 'bgprouter cli -c "show conntrack vrf red" | grep -q "^[1-9][0-9]* connections"'
+check "the global inside still translates" seen wan 10.2.0.1 ns srv ping -c1 -W2 10.2.0.2
+
 echo "== removal =="
 check "remove all NAT" cfg -c "no ip nat hairpin" -c "no ip nat inside source" -c "no nat66 prefix" -c "no ip nat translation"
 check "no translation is left" no seen wan 10.2.0.1 ns srv ping -c1 -W1 10.2.0.2
+check "the VRF rules are gone" sh -c '[ -z "$(ip rule show pref 990)" ]'
 check "the timeouts are restored" [ "$(cat /proc/sys/net/netfilter/nf_conntrack_icmp_timeout)" != 15 ]
 check "router log: no errors" sh -c '! grep -E "level=ERROR" /tmp/router.log'

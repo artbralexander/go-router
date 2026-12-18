@@ -623,6 +623,7 @@ func (c *Config) validateServices() error {
 	if err := bindObjectGroups(c); err != nil { // firewall: object groups
 		return err
 	}
+	bindNATVRFs(c) // nat: the VRFs NAT statements name (nat_vrf.go)
 	if err := validateRouting(c); err != nil { // routing area (routing.go)
 		return err
 	}

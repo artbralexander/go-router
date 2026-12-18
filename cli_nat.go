@@ -22,6 +22,7 @@ var ctFilterWords = []struct{ word, key, arg, help string }{
 	{"destination", "destination", "WORD", "The address or prefix the originator sent to"},
 	{"port", "port", "<1-65535>", "A port in either direction"},
 	{"zone", "zone", "<0-65535>", "A conntrack zone"},
+	{"vrf", "vrf", "WORD", "Connections of a VRF's NAT statements (its conntrack zone)"},
 	{"nat", "nat", "", "Translated connections only"},
 }
 
@@ -133,10 +134,17 @@ func natShowNode() *cliNode {
 		return kw(word, help, param("A.B.C.D", "Address",
 			kw("verbose", "With timeouts, state and counters").do(run(true))).do(run(false)))
 	}
+	vrf := func(verb bool) func(c *cliCtx, a []string) error {
+		return func(c *cliCtx, a []string) error {
+			return c.showNATTranslations(url.Values{"vrf": {a[len(a)-1]}}, verb)
+		}
+	}
 	return kw("nat", "IP NAT information",
 		kw("translations", "Translation entries", append(protos,
 			addr("inside", "inside-local", "Translations of an inside local address"),
 			addr("outside", "outside", "Translations to an outside address"),
+			kw("vrf", "Translations of a VRF's statements (default: of the global ones)", param("WORD", "VRF name",
+				kw("verbose", "With timeouts, state and counters").do(vrf(true))).do(vrf(false))),
 			verbose(nil))...).do(tr(nil)),
 		kw("statistics", "Translations, interfaces and per-statement counters").do(func(c *cliCtx, _ []string) error { return c.showNATStatistics() }))
 }
@@ -185,7 +193,10 @@ func natClearNode() *cliNode {
 			param("*", "Delete all translations").do(func(c *cliCtx, _ []string) error { return c.clearNAT(url.Values{"all": {"1"}}) }),
 			kw("inside", "Inside addresses", param("A.B.C.D", "Inside global address",
 				param("A.B.C.D", "Inside local address", outsideNode(inside)).do(inside))),
-			outsideNode(outside)),
+			outsideNode(outside),
+			kw("vrf", "Every translation of a VRF's statements", param("WORD", "VRF name").do(func(c *cliCtx, a []string) error {
+				return c.clearNAT(url.Values{"vrf": {a[len(a)-1]}})
+			}))),
 		kw("statistics", "Reset the per-statement counters").do(func(c *cliCtx, _ []string) error {
 			if err := c.post("/api/nat/statistics/clear"); err != nil {
 				return err
@@ -264,6 +275,12 @@ func (c *cliCtx) showConntrack(words []string) error {
 			if e.Zone != 0 {
 				fmt.Fprintf(w, ", zone %d", e.Zone)
 			}
+			if e.ReplyZone != e.Zone {
+				fmt.Fprintf(w, ", reply zone %d", e.ReplyZone)
+			}
+			if e.VRF != "" {
+				fmt.Fprintf(w, ", vrf %s", e.VRF)
+			}
 			if e.Mark != 0 {
 				fmt.Fprintf(w, ", mark %#x", e.Mark)
 			}
@@ -281,8 +298,11 @@ func (c *cliCtx) showConntrack(words []string) error {
 				state = "-"
 			}
 			flags := strings.Join(e.Flags, ",")
-			if e.Zone != 0 {
-				flags += fmt.Sprintf(" zone=%d", e.Zone)
+			if z := e.zoneID(); z != 0 {
+				flags += fmt.Sprintf(" zone=%d", z)
+			}
+			if e.VRF != "" {
+				flags += " vrf=" + e.VRF
 			}
 			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%d\t%s\n", e.Proto, e.Original, e.Reply, state, e.Timeout, strings.TrimSpace(flags))
 		}
@@ -361,6 +381,9 @@ func (c *cliCtx) showNATTranslations(q url.Values, verbose bool) error {
 			zone := ""
 			if t.Zone != 0 {
 				zone = fmt.Sprintf(", zone %d", t.Zone)
+			}
+			if t.VRF != "" {
+				zone += ", vrf " + t.VRF
 			}
 			fmt.Fprintf(w, "    timeout %ds%s, flags %s, %d packets, %d bytes%s, id %d\n",
 				t.Timeout, state, strings.Join(t.Flags, " "), t.Packets, t.Bytes, zone, t.ID)
