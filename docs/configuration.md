@@ -12,6 +12,14 @@ Both formats describe the same model and go through the same validation.
 | `configure terminal` in the CLI | Changes apply to the running router. Use `write memory` to save them to disk. |
 | Save in the web UI, `POST /api/config` | The whole configuration is validated and written; the old file is kept as `<config>.bak`. |
 | `SIGHUP` | Reloads the file from disk. |
+| `configure replace`, `rollback configuration`, `copy FILE running-config` | Another configuration, an archived revision, or lines from a file; see [config-management.md](config-management.md). |
+
+Every change is kept as a revision in the archive, with who made it and when, so it can be
+compared and rolled back. Files are written atomically: a crash or power cut leaves the old
+file or the new one. If the startup configuration does not load at boot, the router starts
+the last configuration known to work and says so. See
+[config-management.md](config-management.md) for the archive, confirmed changes, locks,
+backups and secrets.
 
 A change touches only the part it concerns: sessions, adjacencies and routes elsewhere are
 left alone. A change that fails is refused and the previous configuration stays. See
@@ -45,6 +53,22 @@ In `configure terminal`:
 - A process can be turned on without configuring anything under it: `router bgp 65000`,
   `router ospf 1`, `ipv6 router ospf 1`, `router isis` (idle until a `net` is set), `bfd`,
   `vrf definition NAME` are kept when the mode is left empty.
+
+### Configuration archive and locking
+
+```
+archive
+ path /var/lib/bgprouter/revisions   ! default: "archive" next to the configuration file
+ maximum 50                          ! revisions kept, 1-1000 (default 100)
+configuration mode exclusive         ! every configure terminal session takes the lock
+```
+
+The archive is always on: the settings only move it or change how many revisions it keeps.
+A smaller `maximum` removes the oldest revisions at the next change; the newest saved revision
+and the one a change on trial goes back to are never removed. A new `path` starts using that
+directory (revisions already there are read); the old one is left as it is. `no archive`
+and `no configuration mode exclusive` go back to the defaults. See
+[config-management.md](config-management.md).
 
 ## Global settings
 
@@ -2099,8 +2123,24 @@ VLANs, switch ports, bridge groups, port-channels, spanning tree, the MAC table 
 are configured as in IOS and described in [layer2.md](layer2.md): `vlan N`,
 `switchport mode access|trunk`, `switchport access vlan`, `switchport trunk allowed|native vlan`,
 `switchport protected`, `bridge N protocol ieee`, `bridge-group N`, `channel-group N mode`,
-`port-channel N lacp rate`, `port-channel load-balance`, `spanning-tree ...`,
+`port-channel N lacp rate`, `port-channel load-balance`, `port-channel N mode`,
+`port-channel N min-links`, `port-channel N link-monitor mii|arp`, `port-channel N arp-target`,
+`port-channel N primary`, `lacp system-priority`, `no ip igmp snooping`,
+`ip igmp snooping querier`, `spanning-tree ...`,
 `mac address-table ...`, `lldp run|timer|holdtime`, `no lldp transmit|receive`.
+
+A static active-backup channel with ARP monitoring:
+
+```
+port-channel 2 mode active-backup
+port-channel 2 primary eth5
+port-channel 2 link-monitor arp 200
+port-channel 2 arp-target 10.0.0.1
+interface eth5
+ channel-group 2 mode on
+interface eth6
+ channel-group 2 mode on
+```
 
 ## IPv4 and IPv6 multicast DNS reflection
 

@@ -1841,9 +1841,11 @@ func buildIOSGrammar() map[string]*cliNode {
 	addRAGrammar(g)
 	addDNSGrammar(g)
 	addObjGroupGrammar(g) // firewall: object groups
+	addIfaceGrammar(g)    // interfaces area (ios_iface.go)
 	addFWGrammar(g)       // firewall: time ranges, policies
 	routingGrammar(g)
-	haGrammar(g) // multi-WAN and HA: vrrp, wan uplink (ios_vrrp.go, ios_mwan.go)
+	haGrammar(g)         // multi-WAN and HA: vrrp, wan uplink (ios_vrrp.go, ios_mwan.go)
+	addCfgMgmtGrammar(g) // configuration management (ios_cfgmgmt.go)
 	return g
 }
 
@@ -2109,6 +2111,7 @@ func (b *iosB) inVRFBGP(f func() error) error {
 
 func (b *iosB) finish() error {
 	c := b.c
+	b.orderZones() // firewall: zone order follows the "zone security" blocks (ios_zone.go)
 	for dev, i := range b.dialers {
 		p := c.PPPoE[i]
 		if p.Interface == "" || p.Username == "" {
@@ -2188,13 +2191,16 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 	if c.CommitMode {
 		w(0, "service commit-mode")
 	}
+	renderCfgMgmt(w, c.ConfigMgmt) // configuration management (ios_cfgmgmt.go)
 	w(0, "router-id %s", c.RouterID)
 	if c.IPForwarding != nil {
+		// Only what differs from the default parseConfig gives: writing the default
+		// out would keep forwarding on after the features that implied it are gone.
 		homeDefault := c.WAN != nil || c.DHCP != nil || c.DHCP6 != nil || c.Firewall != nil
-		if *c.IPForwarding {
+		if *c.IPForwarding && !homeDefault {
 			w(0, "ip routing")
 			w(0, "ipv6 unicast-routing")
-		} else if homeDefault {
+		} else if !*c.IPForwarding && homeDefault {
 			w(0, "no ip routing")
 		}
 	}
@@ -2242,6 +2248,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 	sep()
 
 	renderL2Global(w, sep, c.L2)
+	renderNeighbors(w, sep, c) // interfaces area (ios_iface.go)
 	for _, p := range c.PPPoE {
 		if p.Role == "server" {
 			w(0, "%s", p.serverLine())
@@ -2299,8 +2306,8 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 		for _, n := range ic.MDNSOut {
 			add(ic.Name, "mdns service-list "+n+" out")
 		}
-		if ic.VLANID != 0 {
-			add(ic.Name, fmt.Sprintf("encapsulation dot1q %d", ic.VLANID))
+		if l := ic.encapLine(); l != "" { // interfaces area: QinQ (ios_iface.go)
+			add(ic.Name, l)
 		}
 		if ic.Description != "" {
 			add(ic.Name, "description "+ic.Description)
@@ -2321,6 +2328,9 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 			} else {
 				add(ic.Name, "ipv6 address "+p.String())
 			}
+		}
+		for _, l := range ifaceSettingLines(ic) { // interfaces area (ios_iface.go)
+			add(ic.Name, l)
 		}
 	}
 	for _, p := range c.PPPoE {
@@ -3122,21 +3132,6 @@ func configFromBytes(data []byte) (*Config, error) {
 		return parseConfig(data)
 	}
 	return parseIOS(string(data))
-}
-
-// redactIOS hides the web UI password in rendered configuration text. SSH users
-// ("username NAME ssh secret HASH") are left alone: they hold crypt(3) hashes, as on IOS,
-// and a client that edits and posts the text back must be able to return them unchanged.
-func redactIOS(text string) string {
-	var out []string
-	for _, l := range strings.Split(text, "\n") {
-		if f := strings.Fields(l); len(f) >= 4 && f[0] == "username" && f[2] == "secret" {
-			i := strings.Index(l, " secret ")
-			l = l[:i] + " secret " + redacted
-		}
-		out = append(out, l)
-	}
-	return strings.Join(out, "\n")
 }
 
 func renderVRFDefs(w func(depth int, f string, a ...any), sep func(), vrfs []VRFConfig) {

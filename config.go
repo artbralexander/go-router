@@ -60,11 +60,14 @@ type Config struct {
 	// NAT and connection tracking: ip nat translation ... (ct_config.go)
 	Conntrack *ConntrackConfig `json:"conntrack,omitempty"`
 
-	PBR       *PBRConfig       `json:"policy_routing,omitempty"` // routing: "ip policy route-map" (pbr.go)
-	DHCPRelay *DHCPRelayConfig `json:"dhcp_relay,omitempty"`     // DHCP area: ip helper-address, ipv6 dhcp relay
-	VRRP      []VRRPGroup      `json:"vrrp,omitempty"`           // HA: vrrp groups (vrrp.go)
-	MultiWAN  *MultiWANConfig  `json:"multi_wan,omitempty"`      // multi-WAN: wan uplink, wan load-balance (mwan.go)
-	WANExtra  []*WANConfig     `json:"wan_extra,omitempty"`      // multi-WAN: DHCP clients of further uplinks (mwan.go)
+	PBR        *PBRConfig       `json:"policy_routing,omitempty"`    // routing: "ip policy route-map" (pbr.go)
+	DHCPRelay  *DHCPRelayConfig `json:"dhcp_relay,omitempty"`        // DHCP area: ip helper-address, ipv6 dhcp relay
+	ConfigMgmt *CfgMgmtConfig   `json:"config_management,omitempty"` // configuration management (cfgmgmt.go)
+
+	Neighbors []StaticNeighbor `json:"static_neighbors,omitempty"` // interfaces: "arp", "ipv6 neighbor" (iface_config.go)
+	VRRP      []VRRPGroup      `json:"vrrp,omitempty"`             // HA: vrrp groups (vrrp.go)
+	MultiWAN  *MultiWANConfig  `json:"multi_wan,omitempty"`        // multi-WAN: wan uplink, wan load-balance (mwan.go)
+	WANExtra  []*WANConfig     `json:"wan_extra,omitempty"`        // multi-WAN: DHCP clients of further uplinks (mwan.go)
 
 	routerID netip.Addr
 	policy   *routePolicy
@@ -396,6 +399,17 @@ type InterfaceConf struct {
 	MDNSOut []string `json:"mdns_out,omitempty"`
 	// WireGuard makes this a WireGuard tunnel interface (wg_if.go).
 	WireGuard *WireGuardConfig `json:"wireguard,omitempty"`
+	// interfaces area (iface_config.go): link settings, QinQ, unnumbered, proxy ARP/ND
+	Shutdown      bool     `json:"shutdown,omitempty"`       // "shutdown": administratively down
+	MACAddress    string   `json:"mac_address,omitempty"`    // "mac-address H.H.H"
+	Speed         int      `json:"speed,omitempty"`          // "speed N" in Mb/s; 0 is auto
+	Duplex        string   `json:"duplex,omitempty"`         // "duplex full|half"; "" is auto
+	NoNegotiation bool     `json:"no_negotiation,omitempty"` // "no negotiation auto"
+	InnerVLAN     int      `json:"inner_vlan,omitempty"`     // "second-dot1q N" (QinQ)
+	VLANProtocol  string   `json:"vlan_protocol,omitempty"`  // "802.1ad" for "encapsulation dot1ad"
+	Unnumbered    string   `json:"unnumbered,omitempty"`     // "ip unnumbered IF"
+	ProxyARP      bool     `json:"proxy_arp,omitempty"`      // "ip proxy-arp"
+	ProxyND       []string `json:"proxy_nd,omitempty"`       // "ipv6 nd proxy X:X::X"
 }
 
 // vlan is the 802.1Q id a subinterface carries.
@@ -444,6 +458,9 @@ func parseConfig(data []byte) (*Config, error) {
 		return nil, err
 	}
 	if err := c.validateVPP(); err != nil {
+		return nil, err
+	}
+	if err := c.ConfigMgmt.validate(); err != nil { // configuration management (cfgmgmt.go)
 		return nil, err
 	}
 	if m := c.MPLS; m != nil {
@@ -601,6 +618,9 @@ func (c *Config) validateServices() error {
 		return err
 	}
 	if err := c.validateLoopbacks(); err != nil {
+		return err
+	}
+	if err := c.validateIfaceSettings(); err != nil { // interfaces area (iface_config.go)
 		return err
 	}
 	for i, ic := range c.Interfaces {

@@ -176,9 +176,40 @@ Owner: branch `vp-interfaces`.
 
 | Feature | VyOS equivalent | Before | Now | Pri | Cfg | Show | Tests | DP | Missing / limitations |
 |---|---|---|---|---|---|---|---|---|---|
-| _audit pending_ | | | | | | | | | |
+| Description | `interfaces ethernet X description` | COMPLETE | COMPLETE | P0 | yes | yes | yes | - |  |
+| Administrative shutdown | `... disable` | MISSING | COMPLETE | P0 | yes | yes | yes | yes | Not on `lo` or PPPoE dialers. VPP: port admin-down in VPP and its mirror |
+| MTU | `mtu` | COMPLETE | COMPLETE | P0 | yes | yes | yes | yes | Verified, unchanged (`lab/mtu.sh`) |
+| MAC address override | `mac` | MISSING | COMPLETE | P1 | yes | yes | yes | yes | Refused on VPP ports |
+| Multiple / secondary addresses | `address` (repeated) | PARTIAL | COMPLETE | P0 | yes | yes | yes | yes | Before: `show interfaces` printed secondaries as the primary address |
+| Unnumbered | `ip source-validation`/n.a. (VyOS has no unnumbered) | MISSING | COMPLETE | P2 | yes | yes | yes | yes | IPv4 only (as IOS). VPP: port in kernel mode |
+| Loopback / dummy | `interfaces dummy`, `loopback` | COMPLETE | COMPLETE | P0 | yes | yes | yes | yes | Verified, unchanged (`lab/loopback.sh`) |
+| 802.1Q subinterfaces | `vif` | COMPLETE | COMPLETE | P0 | yes | yes | yes | yes |  |
+| QinQ / 802.1ad | `vif-s ... vif-c`, `protocol 802.1ad` | MISSING | COMPLETE | P1 | yes | yes | yes | yes | Outer device `PARENT.qN`/`PARENT.adN` is shared by its inner VLANs; names must fit 15 characters |
+| VLAN-aware bridge, access/trunk, native VLAN | `interfaces bridge ... enable-vlan`, `native-vlan` | COMPLETE | COMPLETE | P0 | yes | yes | yes | yes | Kernel only (VPP: ports in kernel mode) |
+| Trunk allowed VLAN add/remove/except/none | `allowed-vlan` (repeated) | MISSING | COMPLETE | P1 | yes | yes | yes | yes | Running config shows the resulting list, as IOS |
+| Protected ports | `isolated` (bridge member) | COMPLETE | COMPLETE | P2 | yes | yes | yes | - | Verified unchanged in `lab/l2` |
+| Bridge MAC ageing, static MAC | `aging`, static FDB | COMPLETE | COMPLETE | P1 | yes | yes | yes | yes |  |
+| MAC table show / clear | `show bridge X macs`, `clear ...` | PARTIAL | COMPLETE | P1 | - | yes | yes | yes | Clear needs Linux 5.19 (bulk FDB flush) |
+| Port security | n.a. in VyOS | MISSING | MISSING | P2 | - | - | - | - | Not implemented (would need nft bridge rules) |
+| LACP: rate, system priority, min-links | `bonding ... lacp-rate`, `system-mac`, `min-links` | PARTIAL | COMPLETE | P1 | yes | yes | yes | partial | Before: rate only. LACP port priority is not implemented (recent kernels only) |
+| Bonding modes active-backup, balance-xor, broadcast, rr, tlb, alb; primary | `bonding mode`, `primary` | PARTIAL | COMPLETE | P1 | yes | yes | yes | yes | Before: 802.3ad and balance-xor only. Mode/hash/system-priority changes and removing `primary` recreate the bond |
+| MII / ARP link monitoring | `arp-monitor`, MII | PARTIAL | COMPLETE | P1 | yes | yes | yes | yes | Before: MII 100 ms fixed. ARP only for static channels |
+| Bond member state | `show interfaces bonding X slaves` | PARTIAL | COMPLETE | P1 | - | yes | yes | yes | `show etherchannel detail`: mode, monitor, active member, link failures, speed, partner |
+| Speed / duplex / autonegotiation | `speed`, `duplex` | MISSING | COMPLETE | P1 | yes | yes | yes | partial | Legacy ETHTOOL_GSET/SSET ioctl; lab has only veths (refusal path and read-back verified, real NIC not). Refused on VPP ports |
+| Counters, error counters, rates, clear counters | `show interfaces counters`, `clear interfaces counters` | PARTIAL | COMPLETE | P0 | - | yes | yes | yes | Clear keeps an offset; kernel counters unchanged. VPP ports: mirror counters |
+| Link state monitoring, flaps, last change, logging | `show log`, interface events | MISSING | COMPLETE | P1 | - | yes | yes | yes | rtnetlink link events; history since daemon start |
+| Proxy ARP per interface | `ip enable-proxy-arp` | MISSING | COMPLETE | P1 | yes | yes | yes | yes | VPP: port in kernel mode |
+| Proxy NDP | `ipv6 ... ndp-proxy` (rolling) | MISSING | COMPLETE | P2 | yes | yes | yes | yes | Per address (`ipv6 nd proxy X`). VPP: kernel mode |
+| Static ARP / ND | `protocols static arp`, neighbor | MISSING | COMPLETE | P1 | yes | yes | yes | yes | Per VRF. VPP: port in kernel mode |
+| ARP / ND tables show and clear (VRF) | `show arp`, `reset arp` | PARTIAL | COMPLETE | P0 | - | yes | yes | yes | Before: raw `ip neigh` output, local CLI only, no VRF filter, no clear |
+| IGMP/MLD snooping, querier | `igmp snooping`, `querier` | PARTIAL | COMPLETE | P1 | yes | yes | yes | partial | Before: kernel default on, not configurable or visible. One switch for IGMP and MLD; groups verified with a static MDB entry, not a real report |
+| LLDP | `service lldp` | COMPLETE | COMPLETE | P1 | yes | yes | yes | yes | Verified unchanged |
 
-Notes for interfaces and layer 2: none yet.
+Notes for interfaces and layer 2: everything is applied by reconciler units (`links`,
+`neighbors`, `link-monitor`, and the existing `layer2` planner) that remember the kernel's
+original value and restore it when the setting is removed; settings are not undone when the
+daemon stops. Operator guide: [interfaces.md](interfaces.md); switching:
+[layer2.md](layer2.md). Lab: `lab/interfaces/verify.sh`.
 
 
 ## 6. Static routing, VRFs and policy routing
@@ -286,9 +317,30 @@ Owner: branch `vp-config`.
 
 | Feature | VyOS equivalent | Before | Now | Pri | Cfg | Show | Tests | DP | Missing / limitations |
 |---|---|---|---|---|---|---|---|---|---|
-| _audit pending_ | | | | | | | | | |
+| Candidate configuration and commit | `configure`, `commit`, `discard`, `exit discard` | PARTIAL: `service commit-mode` with commit, commit check, show configuration, discard, abort; a commit posted the whole candidate and silently undid another session's change | COMPLETE: plus commit comment, commit confirmed, conflict detection by base hash with the lines entered again on top, `service commit-mode` takes effect in the session it is typed in, `?` help in piped sessions | P0 | yes | yes | yes | lab/cfgmgmt, scenario D | Commit mode is CLI only; the web UI posts whole configurations |
+| Compare configurations | `compare`, `compare N M`, `show \| compare` | PARTIAL: `show configuration` in commit mode only | COMPLETE: `show archive config differences [A [B]]` over running, startup, revisions and files; `show configuration commit changes ID`; `show configuration rollback changes`; `GET /api/config/diff`; contextual IOS diff, secrets hidden | P1 | - | yes | yes | - |  |
+| Validate without applying | `commit` dry run, `compare` | PARTIAL: `commit check`, `POST /api/config?plan=1` | COMPLETE: plus `POST /api/config/validate`, `configure replace ... list` shows the change first | P1 | - | yes | yes | - |  |
+| Commit comments | `commit comment` | MISSING | COMPLETE: `commit comment TEXT`, `commit confirmed ... comment TEXT`, `?comment=` on the API; shown in `show archive` and the commit list | P1 | yes | yes | yes | lab/cfgmgmt |  |
+| Commit history | `show system commit` | MISSING | COMPLETE: every change is a revision with ID, time, user, session, source, comment, saved flag and content hash; `show archive`, `show configuration commit list [detail]`, `GET /api/config/archive[/{id}]` | P0 | - | yes | yes | lab/cfgmgmt | The user name is what the CLI reports; socket permissions are the access control |
+| Revision archive on disk, configurable maximum | `system config-management commit-revisions N` | MISSING (only `<config>.bak` on save) | COMPLETE: `archive` / `path` / `maximum <1-1000>` (default 100, next to the configuration); atomic files with a verified hash, survive restarts and upgrades; saved, running and trial revisions are never pruned | P0 | yes | yes | yes | lab/cfgmgmt (survives reboot) | No remote archive (VyOS `commit-archive location` scp/ftp) |
+| Rollback | `rollback N`, `rollback-soft` | MISSING | COMPLETE: `rollback configuration last N` / `to ID`, applied incrementally through the reconciler (only what differs is touched), recorded as a revision | P0 | - | yes | yes | lab/cfgmgmt (kernel state equals a fresh start) |  |
+| Commit confirm | `commit-confirm [minutes]`, `confirm` | MISSING | COMPLETE: `commit confirmed [SECONDS \| minutes N]`, `configure terminal revert timer N`, `configure replace ... time N`, `configure confirm`, `configure revert now\|timer N`, `?confirm=` on the API; the timer runs in the daemon (survives the session); a restart during the trial boots the saved configuration and says so (marker file); trials cannot be saved | P0 | yes | yes | yes | lab/cfgmgmt: web UI lock-out by `input-policy drop` rolled back; scenario D | VyOS reboots to roll back; here the rollback is a live change |
+| Locking and concurrent sessions | configuration sessions | MISSING: last writer wins, silently | COMPLETE: session registry (`show configuration sessions`), `configure terminal lock`, `configuration mode exclusive`, `show configuration lock`, `clear configuration lock` (holder is told), lock released when the session's connection drops; base-hash conflict detection for every CLI change | P1 | yes | yes | yes | lab/cfgmgmt | The web UI and API do not take the lock or send a base unless they choose to |
+| Save | `save` | PARTIAL: `write memory`, `.bak`; no fsync | COMPLETE: atomic write with fsync of file and directory, mode 0600, `.bak`; marks the revision saved; refused during a trial | P0 | - | yes | yes | scenario D, lab/cfgmgmt |  |
+| Load, merge, replace, import, export | `load`, `merge`, `save FILE` | PARTIAL: web UI raw editor and `POST /api/config` (whole configuration) | COMPLETE: `configure replace SOURCE [list] [force] [time N]`, `copy FILE running-config` (merge), `copy running-config FILE`, `copy startup-config FILE`, `copy FILE startup-config`, `copy startup-config running-config`, `GET /api/config/export`, `POST /api/config/replace`; IOS text or JSON | P0 | - | yes | yes | lab/cfgmgmt, scenario D | Files are local paths on the router; no scp/http/tftp URLs; merge is CLI only |
+| Automatic backup on every commit | commit-revisions | MISSING | COMPLETE: every change is archived before and after (checkpoint) | P1 | - | yes | yes | lab/cfgmgmt |  |
+| Crash-safe persistence | - | PARTIAL: rename without fsync | COMPLETE: every write (startup, `.bak`, revisions, marker, copies) is temp file, fsync, rename, directory fsync | P0 | - | - | yes | scenario D, lab/cfgmgmt |  |
+| Startup recovery | boot config fallback | MISSING: a saved configuration that did not load stopped the daemon | COMPLETE: falls back to the newest saved revision, then `.bak`, then any revision; logs `STARTUP CONFIGURATION FAILED TO LOAD`, keeps `<config>.failed`, warns in `show archive` and `/api/system`; an empty file is handled the same way | P0 | - | yes | yes | lab/cfgmgmt, scenario D |  |
+| Factory reset | `load /opt/vyatta/etc/config.boot.default` | MISSING | COMPLETE: `erase startup-config`, `write erase` (asks; refused during a trial; the erased configuration is archived) | P2 | - | - | yes | lab/cfgmgmt | Takes effect at the next restart, as on IOS |
+| Secret redaction | `show configuration` hides secrets, `commands \| strip-private` | PARTIAL: only the web password | COMPLETE: BGP/LDP passwords, TCP-AO, OSPF/OSPFv3/IS-IS keys and the web hash shown as `********` in show, API, diffs and exports; posting the hidden text back keeps the secrets; `more system:running-config` and `?secrets=1` only on the local socket | P0 | - | yes | yes | lab/cfgmgmt | SSH user hashes stay visible, as IOS `secret 9` |
+| Configuration migration | config migration scripts | PARTIAL: no policy, no test | COMPLETE: policy in config-management.md; `TestOlderConfigurationsStillLoad` over `testdata/config-compat/` | P1 | - | - | yes | - | One release's configurations so far |
+| Render coverage and equivalence tests | - | MISSING | COMPLETE: `TestEveryConfigFieldIsRendered` (from the source), `TestIncrementalChangesEqualAFreshStart` (all units), kernel state compared in lab/cfgmgmt | P1 | - | - | yes | lab/cfgmgmt | The render test is a necessary condition (field names), not a proof |
 
-Notes for configuration management and recovery: none yet.
+Notes for configuration management and recovery: the commands follow IOS (`archive`,
+`configure replace`, `configure confirm`, `configure terminal lock|revert timer`) and IOS XR
+(`commit confirmed`, `commit comment`, `rollback configuration`, `show configuration commit
+list`). A confirmed change is rolled back live by the daemon rather than by a reboot as on
+VyOS. See [config-management.md](config-management.md).
 
 
 ## 12. Operational commands and diagnostics

@@ -44,7 +44,9 @@ from the `linux` shell:
 | `show interfaces description` | Interface description |
 | `show interfaces switchport` | Show interface switchport information |
 | `show interfaces switchport WORD` | Interface name |
-| `show interfaces WORD` | Interface name |
+| `show interfaces WORD` | Interface name; also speed, duplex, autonegotiation, link flaps and the last link change, five-minute input and output rates, when the counters were cleared, and a link setting that is not in effect ([interfaces.md](interfaces.md#statistics-and-link-monitoring)) |
+| `show interfaces counters` | Octets and packets in and out, multicast in, and the five-minute rates, per interface |
+| `show interfaces counters errors` | Receive errors and drops, FCS, frame and overrun errors, transmit errors and drops, collisions |
 | `show vlan` | VTP VLAN status |
 | `show vlan brief` | VTP all VLAN status in brief |
 | `show vlan id <1-4094>` | VLAN id |
@@ -56,11 +58,15 @@ from the `linux` shell:
 | `show mac address-table static` | Static entries |
 | `show etherchannel` | EtherChannel information |
 | `show etherchannel summary` | One-line summary per channel-group |
+| `show ip igmp snooping` | IGMP/MLD snooping and querier state of the switch (`sw0`) and the bridge groups |
+| `show ip igmp snooping groups` | Multicast groups the bridges have learned (IPv4 and IPv6), per VLAN and port, from the kernel's MDB |
+| `show etherchannel detail` | Per channel: bonding mode, link monitor, LACP rate and system priority, min-links, primary and active member; per member: link, bundled, speed, duplex, link failures, LACP partner |
 | `show lldp` | LLDP information |
 | `show lldp neighbors` | LLDP neighbor information |
 | `show lldp neighbors detail` | Show detailed information |
 | `show lldp neighbors WORD` | Interface name |
-| `show arp` | ARP table |
+| `show arp` | ARP table (as `show ip arp`) |
+| `show arp WORD` | Only this interface |
 
 ## Routes, addresses and neighbors
 
@@ -77,7 +83,8 @@ from the `linux` shell:
 | `show ip mroute` | IP multicast routing table |
 | `show ip igmp groups` | IGMP group membership |
 | `show ip igmp interface` | IGMP interface information |
-| `show ip arp` | IP ARP table |
+| `show ip arp` | IP ARP table of the default VRF: address, MAC, kernel state (`PERMANENT` for `arp` entries, `REACHABLE`, `STALE`, `FAILED`, ...) and interface. `show ip arp vrf NAME` for a VRF |
+| `show ip arp WORD` | Only this interface |
 | `show ip route` | IP routing table |
 | `show ip route A.B.C.D` | Network in the routing table (longest match) |
 | `show ip route A.B.C.D/M` | Exact prefix |
@@ -99,7 +106,8 @@ from the `linux` shell:
 | `show ip prefix-list WORD` | Name of a prefix list |
 | `show ipv6 dhcp binding` | DHCPv6 address leases |
 | `show ipv6 interface brief` | Brief summary of IPv6 status and configuration |
-| `show ipv6 neighbors` | IPv6 neighbor table |
+| `show ipv6 neighbors` | IPv6 neighbor table of the default VRF, with `(router)` for routers; `show ipv6 neighbors vrf NAME` for a VRF |
+| `show ipv6 neighbors WORD` | Only this interface |
 | `show ipv6 prefix-list` | Build a prefix list |
 | `show ipv6 prefix-list WORD` | Name of a prefix list |
 | `show ipv6 route` | IPv6 routing table |
@@ -473,6 +481,15 @@ NAT and connection tracking clear commands ([nat.md](nat.md#clearing)):
 | `show route-map` | route-map information; entries used by policy routing add `Policy routing matches: N packets, M bytes` |
 | `show route-map WORD` | route-map name |
 
+## Clear commands of the interfaces area
+
+| Command | Does |
+|---|---|
+| `clear counters [IF]` | Sets the counters `show interfaces` prints to zero, for one or all interfaces. The kernel cannot reset its counters, so the router keeps an offset; the kernel's own counters (`ip -s link`) do not change. |
+| `clear arp-cache [interface IF] [vrf NAME]` | Flushes the dynamic ARP entries; `arp` entries stay |
+| `clear ipv6 neighbors [interface IF] [vrf NAME]` | Flushes the dynamic IPv6 neighbor entries; `ipv6 neighbor` entries stay |
+| `clear mac address-table dynamic [vlan N \| interface IF]` | Flushes the learned MAC entries of the switch (`sw0`) and the bridge groups, of one VLAN or one port; `mac address-table static` entries stay. Runs `bridge fdb flush ... dynamic` (Linux 5.19 or later). |
+
 ## Commit mode
 
 With `service commit-mode`, `configure terminal` builds a candidate
@@ -481,11 +498,49 @@ configuration mode:
 
 | Command | Does |
 |---|---|
-| `commit` | Apply the candidate |
+| `commit` | Apply the candidate. While this session's confirmed commit is on trial, also confirms it. |
+| `commit comment TEXT` | Apply it and describe it in the history |
+| `commit confirmed [SECONDS \| minutes N] [comment TEXT]` | Apply it on trial: it is rolled back after SECONDS (30-65535, default 600) or N minutes unless `commit` or `configure confirm` follows |
 | `commit check` | Validate it and list what would change |
-| `show configuration` | Lines the commit would remove and add |
+| `show configuration` | Lines the commit would remove (`-`) and add (`+`), under their blocks |
 | `discard` | Drop the changes and stay |
 | `abort` | Drop the changes and leave |
+
+## Configuration management
+
+The archive, rollback, confirmed changes, locks, copying and erasing; see
+[config-management.md](config-management.md).
+
+| Command | Shows |
+|---|---|
+| `show archive` | The revision list: maximum, directory, each revision with time, user, source, whether it was saved, comment; a change on trial; a startup configuration that did not load |
+| `show archive config differences` | Contextual differences from the startup to the running configuration |
+| `show archive config differences WORD` | From that configuration (`running-config`, `startup-config`, a revision number or a file path) to the running configuration |
+| `show archive config differences WORD WORD` | Between any two of them |
+| `show archive revision <1-2147483647>` | One archived configuration, secrets hidden |
+| `show configuration commit list` | The revisions, newest first |
+| `show configuration commit list detail` | With session, size and hash |
+| `show configuration commit changes <1-2147483647>` | What that revision changed from the one before |
+| `show configuration rollback changes last <1-1000>` | What `rollback configuration last N` would change |
+| `show configuration rollback changes to <1-2147483647>` | What `rollback configuration to ID` would change |
+| `show configuration lock` | Who holds the configuration lock, and a change on trial |
+| `show configuration sessions` | The `configure terminal` sessions; `*` marks the one holding the lock |
+
+| Command | Does |
+|---|---|
+| `write memory`, `copy running-config startup-config` | Save the running configuration (refused while a change is on trial) |
+| `copy running-config FILE`, `copy startup-config FILE` | Write it to a file on the router (absolute path), with its secrets |
+| `copy FILE running-config`, `copy startup-config running-config` | Merge: enter the file's lines as one paste |
+| `copy FILE startup-config` | Validate the file and make it the startup configuration, without running it |
+| `configure replace SOURCE [list] [force] [time MINUTES]` | Replace the running configuration with `startup-config`, a file or a revision number, through the reconciler; `time` keeps it on trial |
+| `configure terminal lock` | Configure with the exclusive lock |
+| `configure terminal revert timer MINUTES` | Configure on trial: the session's changes are rolled back unless confirmed |
+| `configure confirm` | Keep a change on trial |
+| `configure revert now`, `configure revert timer MINUTES` | Roll a change on trial back now, or restart its timer |
+| `rollback configuration last N`, `rollback configuration to ID` | Go back N revisions, or to a revision |
+| `clear configuration lock` | Take the lock from the session that holds it |
+| `erase startup-config`, `write erase` | Make the startup configuration the factory default (asks; the old one stays in the archive) |
+| `more system:running-config` | The running configuration with its secrets |
 
 ## HTTP API
 
@@ -497,6 +552,11 @@ needs the header `X-Requested-With: bgprouter`.
 | `/api/processes` | Components with `state`, `restarts` and `last_error`, `recovered_panics` and `goroutines` |
 | `/api/system` | Hostname, router ID, ASN and the protocols that are running; `reloading`, and `config_error` when the last applied change failed to start; `degraded` lists components that are not working |
 | `/api/interfaces` | Interfaces, addresses, counters, and whether each is physical |
+| `/api/interfaces/clear-counters` | `POST [?interface=IF]`: `clear counters` |
+| `/api/neighbors` | `?family=ipv4\|ipv6[&interface=IF][&vrf=NAME]`: the ARP or ND table of one routing table |
+| `/api/l2/snooping` | Snooping state per bridge and the learned groups (`show ip igmp snooping`) |
+| `/api/l2/clear-mac` | POST, `?vlan=N` or `?interface=IF`: flush learned MAC entries (`clear mac address-table dynamic`) |
+| `/api/neighbors/clear` | `POST ?family=ipv4\|ipv6[&interface=IF][&vrf=NAME]`: flush the dynamic entries |
 | `/api/l2` | VLANs, bridge ports, MAC table, port-channels, spanning tree |
 | `/api/lldp` | LLDP neighbors |
 | `/api/routes` | Routing table (all protocols) |
@@ -562,8 +622,25 @@ needs the header `X-Requested-With: bgprouter`.
 | `/api/wgmesh/status` | WireGuard mesh: the local advertisement and why it is idle |
 | `/api/wgmesh/paths` | WireGuard tunnel paths, handshakes, probes |
 | `/api/wgmesh/sites` | Every known mesh site, certificate expiry, stale, direct neighbor |
-| `/api/config` | `GET` the running configuration as JSON; `POST` a new one (validated, applied part by part, rolled back on failure; the answer lists the `changes`). `?plan=1` lists them without applying anything; `?save=0` applies without saving |
-| `/api/config/ios` | The running configuration as IOS text |
+| `/api/config` | `GET` the running configuration as JSON, secrets hidden; `POST` a new one (validated, applied part by part, rolled back on failure; the answer lists the `changes`, the new `hash` and the `revision`). `?plan=1` lists them without applying anything; `?save=0` applies without saving; `?comment=TEXT` describes it in the history; `?confirm=SECONDS` puts it on trial (not saved). A hidden secret (`********`) posted back is replaced with the running one. 423 while another session holds the lock, 409 while someone else's change is on trial |
+| `/api/config/ios` | The running configuration as IOS text, secrets hidden (`?secrets=1` on the local socket shows them). The `X-Config-Hash` header identifies it; send it back as `X-Config-Base` with a `POST /api/config` and a change made against an older configuration is refused with 409 and `"conflict": true` |
+| `/api/config/raw` | The running configuration as JSON, secrets hidden; what the web UI edits |
+| `/api/config/startup` | The startup configuration as IOS text, secrets hidden; a file that does not load comes back as it is, with the reason in `X-Config-Error` |
+| `/api/config/save` | `POST`: `write memory`. Answers the `revision` it saved |
+| `/api/config/validate` | `POST` a configuration: validated only |
+| `/api/config/archive` | The archive: `path`, `maximum`, `next`, `revisions` (`id`, `time`, `user`, `session`, `source`, `comment`, `saved`, `hash`, `size`), `running` (hash), `trial` and `boot` (`startup_error`, `recovered_from`, `unconfirmed`) |
+| `/api/config/archive/ID` | One revision as IOS text, secrets hidden (`?secrets=1` on the local socket) |
+| `/api/config/diff` | `?from=A&to=B` (`running`, `startup`, `factory`, a revision ID or, on the local socket, a file): contextual differences as text |
+| `/api/config/rollback` | `POST ?to=ID` or `?last=N`, with `confirm=SECONDS` and `comment=`: replace the running configuration with a revision |
+| `/api/config/replace` | `POST ?source=startup\|ID\|PATH`, or the configuration in the body (import): replace the running configuration; `confirm=SECONDS` keeps it on trial |
+| `/api/config/confirm` | `POST`: keep a change on trial |
+| `/api/config/revert` | `POST`: roll a change on trial back now; `?timer=SECONDS` restarts its timer instead |
+| `/api/config/lock` | The sessions, the lock holder and a trial |
+| `/api/config/lock/clear` | `POST`: `clear configuration lock` |
+| `/api/config/session` | `POST`, local socket only, `?lock=1`: a configuration session that lasts as long as the request is open |
+| `/api/config/export` | The running configuration to download, secrets hidden; `?format=json`; `?secrets=1` on the local socket for a backup |
+| `/api/config/file` | Local socket only: `GET ?path=P` reads a file, `POST ?path=P&from=running\|startup` writes the configuration to one |
+| `/api/config/erase` | `POST ?confirm=yes`, local socket only: `erase startup-config` |
 | `/api/logs` | `?n=N`: the last N log lines |
 | `/metrics` | Prometheus text for the WireGuard mesh, only on the `metrics listen` address (not on the API socket) |
 

@@ -21,22 +21,22 @@ agents read it but do not edit it. The feature matrix is [vyos-parity.md](vyos-p
 
 | Wave | Area | Branch | State |
 |---|---|---|---|
-| 1 | Firewall and security policy (agent 1) | `vp-firewall` | started |
+| 1 | Firewall and security policy (agent 1) | `vp-firewall` | done, merged |
 | 1 | NAT and connection tracking (agent 2) | `vp-nat` | merged, including VRF-aware NAT; route-map NAT pending |
 | 1 | DNS (agent 3) | `vp-dns` | merged |
-| 1 | DHCP, DHCPv6, RA (agent 4) | `vp-dhcp` | started |
+| 1 | DHCP, DHCPv6, RA (agent 4) | `vp-dhcp` | done, merged |
 | 1 | Static routing, VRF, policy routing (agent 6) | `vp-routing` | done, fully merged |
-| 1 | Configuration management and recovery (agent 11) | `vp-config` | started |
-| 2 | Interfaces and layer 2 (agent 5) | `vp-interfaces` | started |
-| 2 | Multi-WAN and HA, VRRP port (agent 7) | `vp-wan-ha` | pending |
+| 1 | Configuration management and recovery (agent 11) | `vp-config` | done, merged |
+| 2 | Interfaces and layer 2 (agent 5) | `vp-interfaces` | done, merged |
+| 2 | Multi-WAN and HA, VRRP port (agent 7) | `vp-wan-ha` | started |
 | 2 | Tunnels (agent 8) | `vp-tunnels` | pending |
-| 2 | System management (agent 10) | `vp-system` | pending |
+| 2 | System management (agent 10) | `vp-system` | started |
 | 2 | Diagnostics (agent 12) | `vp-diag` | pending |
 | 3 | QoS (agent 9) | `vp-qos` | pending |
 | 3 | Monitoring and telemetry (agent 13) | `vp-monitoring` | pending |
 | 3 | Routing protocol quality of life (agent 14) | `vp-protocols` | pending |
 | 3 | CLI and web UI consistency (agent 15) | `vp-cli` | pending |
-| 1-4 | Independent QA (agent 16) | `vp-qa` | phase 1 done and merged (scenario harness); phase 2 after wave 1 |
+| 1-4 | Independent QA (agent 16) | `vp-qa` | phase 1 merged; phase 2 (adversarial review of wave 1, scenario B-lite) started |
 
 ## Integration contract
 
@@ -197,3 +197,34 @@ P0/P1 gaps; kernel dependencies.
   IOS); before, the route target did nothing. Open: PBR cannot match DSCP (ACLs lack `dscp`,
   firewall area), VRF delete/interface move stale-route check not verified by routing (QA
   lifecycle scenario covers part), leaked routes not advertised to the importing VRF's BGP.
+- 2026-12-18: vp-firewall merged (ACL seq/remarks/inactive/time-range/more matches, IOS zone-based
+  firewall incl. self zone, stateful re-evaluation: only replies/related bypass the policy, offload
+  after policy, uRPF, drop-bogons, counters, show firewall explain; lab/firewall 114/0, verify6 31/0).
+  Behaviour change: removing a permit now stops established connections. vp-dhcp merged (pools,
+  relay + option 82, options, WAN client over AF_PACKET, DHCPv6 reservations, PD renumbering, RA
+  options; lab/dhcp 19/0, pd-renumber 13/0, scenario home 57/0 on its branch). Conflicts: one
+  `clear ipv6` keyword with both children; PBR and DHCPRelay Config fields. TestTrackerStates
+  waited only 2 s for event delivery and failed under load: raised to 10 s on parity.
+  Combined labs on parity before these two merges: verify.sh 141/0, nat 61/0, dns 41/0.
+  Open: lifecycle scenario check "DNS listening on lan0" fails on parity (DNS default listeners).
+- 2026-12-18: the user asked to continue with later waves but with at most 2-3 agents at a time.
+  Started vp-wan-ha (multi-WAN, VRRP port). Running: config, interfaces, wan-ha.
+- 2026-12-18: combined labs on parity with every wave-1 area except config merged (bgprouter-parity-dind):
+  verify.sh 141/0, reconfig.sh 142/0, firewall 114/0, firewall6 31/0, nat 61/0, dns 41/0,
+  routing 39/0, dhcp 19/0, pd-renumber 13/0, scenarios: home 57/0/0, recovery 28/0/6 (skips
+  are vp-config features), lifecycle 86/0 after fixing the check for device-bound DNS listeners.
+  How to run each lab correctly: scratchpad coord-labs2.sh (routing.sh and dhcp/verify.sh run
+  inside `docker run --privileged ... bgplab-gorouter`, pd-renumber in bgplab-qa).
+- 2026-12-18: vp-config merged cleanly (archive, diffs, rollback, configure replace, commit confirmed
+  with the timer in the daemon and rollback on restart, locks with base-hash conflict checks,
+  crash-safe writes, startup recovery, redaction, TestEveryConfigFieldIsRendered,
+  TestIncrementalChangesEqualAFreshStart; lab/cfgmgmt 60/0 incl. a real web-UI lock-out rolled
+  back). It found scenario D's commit-confirm and configure-replace checks were vacuous and
+  fixed them. Wave 1 complete. QA phase 2 started (3 agents: interfaces, wan-ha, qa).
+- 2026-12-18: with all of wave 1 merged: lab/cfgmgmt 60/0, scenarios home 57/0, recovery 34/0/1 (the skip is covered by lab/cfgmgmt's web-UI lock-out), lifecycle 86/0, verify.sh 141/0.
+- 2026-12-18: vp-interfaces merged (shutdown, MAC override, speed/duplex, QinQ, unnumbered, proxy
+  ARP/NDP, static neighbours, counters + clear, link monitoring, bonding modes and monitoring,
+  allowed-VLAN edits, MAC table clear, IGMP snooping; lab/interfaces 78/0, l2 53/0 on its branch).
+  Missing: port security, LACP port priority; speed/duplex never tested on a real NIC. FRR lab
+  note: the EVPN type-5 L3VNI sometimes starts with RD 0.0.0.0:3 and fails verify.sh's VRF red
+  section on a first start; a recreate clears it. Started vp-system (running: wan-ha, qa, system).

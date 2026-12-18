@@ -235,7 +235,17 @@ func (w *WAN) Run(ctx context.Context) error {
 	}
 	if w.cfg.AcceptRA == nil || *w.cfg.AcceptRA {
 		// with forwarding on, the kernel only honours RAs when accept_ra=2
-		_ = writeSysctl("net/ipv6/conf/"+w.cfg.Interface+"/accept_ra", "2")
+		key := "net/ipv6/conf/" + w.cfg.Interface + "/accept_ra"
+		if old, err := os.ReadFile("/proc/sys/" + key); err == nil {
+			defer func() {
+				// put the interface back when the WAN is removed, not at shutdown,
+				// like the lease (release); otherwise accept_ra=2 outlives the WAN
+				if w.release != nil && w.release() {
+					_ = writeSysctl(key, strings.TrimSpace(string(old)))
+				}
+			}()
+		}
+		_ = writeSysctl(key, "2")
 	}
 	w.publishDNS()
 	if w.cfg.DHCPv6PD {

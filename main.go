@@ -117,6 +117,7 @@ func main() {
 		slog.NewTextHandler(logBuffer, &slog.HandlerOptions{Level: level}))))
 
 	rolledBack := false
+	cfgMgr(*cfgPath).checkUnconfirmed() // a confirmed commit on trial when the router stopped
 	// strict: the configuration being started was just applied, so a component that
 	// fails to start rolls it back. At boot it is retried instead.
 	strict := false
@@ -127,7 +128,7 @@ func main() {
 		fromPending := cfg != nil
 		if cfg == nil {
 			var err error
-			if cfg, err = loadConfig(*cfgPath); err != nil {
+			if cfg, err = loadStartup(*cfgPath); err != nil {
 				slog.Error("config", "err", err)
 				os.Exit(1)
 			}
@@ -261,6 +262,7 @@ func run(cfg *Config, cfgPath string, strict bool) (bool, error) {
 		_ = api.Shutdown(sctx)
 	}()
 	restarting.Store(false)
+	cfgMgr(cfgPath).started(r, "boot") // configuration archive (cfgmgmt.go)
 	slog.Info("router started", "router_id", cfg.routerID, "api", cfg.API)
 
 	reload := false
@@ -281,7 +283,7 @@ loop:
 				reload = true
 				break loop
 			}
-			if _, err := r.applyConfig(next); err != nil {
+			if _, err := r.changeConfig(next, nil, changeMeta{Source: "sighup", User: "sighup"}); err != nil {
 				slog.Error("reload: configuration not applied", "err", err)
 				continue
 			}
@@ -548,18 +550,11 @@ func (r *Router) apiHandler() http.Handler {
 		js(w, map[string]any{"Hostname": host, "RouterID": r.config().routerID.String(), "Version": version,
 			"GoVersion": runtime.Version(), "Uptime": time.Since(r.started).Round(time.Second).String(),
 			"Protocols": protos, "ASN": asn, "hostname": host, "interface_naming": r.config().InterfaceNaming,
-			"reloading": restarting.Load(), "config_error": lastApplyError(), "degraded": r.degraded()})
+			"reloading": restarting.Load(), "config_error": lastApplyError(), "degraded": r.degraded(),
+			"config_boot": cfgMgr(r.cfgPath).bootInfo()})
 	})
 	mux.HandleFunc("/api/config", func(w http.ResponseWriter, _ *http.Request) {
-		c := *r.config()
-		if c.Web != nil {
-			web := *c.Web
-			if web.Password != "" {
-				web.Password = redacted
-			}
-			c.Web = &web
-		}
-		js(w, &c)
+		js(w, redactedConfig(r.config())) // every secret hidden (cfgmgmt_redact.go)
 	})
 	mux.HandleFunc("/api/logs", func(w http.ResponseWriter, req *http.Request) {
 		n, _ := strconv.Atoi(req.URL.Query().Get("n"))
@@ -802,6 +797,7 @@ func (r *Router) apiHandler() http.Handler {
 	})
 	r.routingAPI(mux, js) // routing area: ip sla, track (routing.go)
 	r.haAPI(mux, js)      // multi-WAN and HA: /api/multi-wan, /api/vrrp (ha.go)
+	r.ifaceAPI(mux, js)   // interfaces area: counters, ARP/ND tables (iface_api.go)
 	mux.HandleFunc("/api/isis", func(w http.ResponseWriter, _ *http.Request) {
 		if r.isis == nil {
 			http.Error(w, "isis not configured", 404)

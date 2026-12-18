@@ -51,6 +51,7 @@ type cliNode struct {
 
 type cliCtx struct {
 	candidate *cfgSession
+	mgmt      cliMgmt // configuration sessions, locks and confirmed commits (cli_cfgmgmt.go)
 
 	applied  string // what the last config POST applied without a restart ("policy")
 	api      string
@@ -260,7 +261,7 @@ func cliTree() *cliNode {
 			param("WORD", "List name").do(func(c *cliCtx, a []string) error { return c.showCommList(kind, a[0]) }),
 		).do(func(c *cliCtx, _ []string) error { return c.showCommList(kind, "") })
 	}
-	return kw("", "",
+	return ifaceCLI(kw("", "",
 		kw("show", "Show running system information",
 			kw("version", "System hardware and software status").do(func(c *cliCtx, _ []string) error { return c.showVersion() }),
 			kw("boot", "System image slots").do(func(c *cliCtx, _ []string) error { return c.showBoot() }),
@@ -271,6 +272,7 @@ func cliTree() *cliNode {
 			kw("tech-support", "Show system information for Tech-Support").do(func(c *cliCtx, _ []string) error { return c.showTechSupport() }),
 			kw("logging", "Show the contents of logging buffers").do(func(c *cliCtx, _ []string) error { return c.showLogging(200) }),
 			kw("startup-config", "Contents of startup configuration").do(func(c *cliCtx, _ []string) error { return c.showStartup() }),
+		).with(cfgMgmtShowNodes()...).with( // archive, commit history, locks: cli_cfgmgmt.go
 			kw("interfaces", "Interface status and configuration",
 				kw("brief", "Brief summary").do(func(c *cliCtx, _ []string) error { return c.showInterfaces() }),
 				kw("status", "Line status").do(func(c *cliCtx, _ []string) error { return c.showInterfacesStatus() }),
@@ -301,6 +303,7 @@ func cliTree() *cliNode {
 			),
 			kw("etherchannel", "EtherChannel information",
 				kw("summary", "One-line summary per channel-group").do(func(c *cliCtx, _ []string) error { return c.showEtherchannel() }),
+				kw("detail", "Bonding mode, link monitoring and member state").do(func(c *cliCtx, _ []string) error { return c.showEtherchannelDetail() }), // interfaces area
 			).do(func(c *cliCtx, _ []string) error { return c.showEtherchannel() }),
 			kw("crypto", "Encryption information",
 				kw("key", "Keys in the key store",
@@ -443,20 +446,27 @@ func cliTree() *cliNode {
 			kw("isis", "IS-IS information", isisShowNodes()...),
 		),
 		kw("configure", "Enter configuration mode",
-			kw("terminal", "Configure from the terminal").do(func(c *cliCtx, _ []string) error { return c.configure() }),
-		).do(func(c *cliCtx, _ []string) error { return c.configure() }),
+			kw("terminal", "Configure from the terminal", configureTerminalNodes()...).do(func(c *cliCtx, _ []string) error { return c.configure() }),
+		).with(configureNodes()...).do(func(c *cliCtx, _ []string) error { return c.configure() }),
+		rollbackNode(), eraseNode(), moreNode(), // cli_cfgmgmt.go
 		cryptoNode(),
 		kw("write", "Write running configuration to memory",
 			kw("memory", "Write to NV memory").do(func(c *cliCtx, _ []string) error { return c.writeMemory() }),
+			kw("erase", "Erase the startup configuration").do(func(c *cliCtx, _ []string) error { return c.eraseStartup() }),
 		).do(func(c *cliCtx, _ []string) error { return c.writeMemory() }),
 		kw("copy", "Copy from one file to another",
 			kw("running-config", "Copy from current system configuration",
 				kw("startup-config", "Copy to startup configuration").do(func(c *cliCtx, _ []string) error { return c.writeMemory() }),
+				copyRunningFile(),
 			),
-			param("WORD", "Image to copy: http(s)://..., usb:NAME, cdrom:NAME or a path",
+			copyStartupNode(),
+			param("WORD", "Image to copy: http(s)://..., usb:NAME, cdrom:NAME or a path; or a configuration file",
+				kw("running-config", "Merge the file into the running configuration").do(func(c *cliCtx, a []string) error { return c.copyConfig(a[0], "running-config") }),
+				kw("startup-config", "Make the file the startup configuration").do(func(c *cliCtx, a []string) error { return c.copyConfig(a[0], "startup-config") }),
 				param("WORD", "flash: or flash:NAME").do(func(c *cliCtx, a []string) error { return c.copyFile(a) })),
 		),
 		kw("clear", "Reset functions",
+			clearConfigLockNode(),
 			kw("ip", "IP",
 				kw("bgp", "Clear BGP connections", clearTargets()...),
 				dhcpClearNode(),
@@ -476,7 +486,7 @@ func cliTree() *cliNode {
 		kw("terminal", "Set terminal line parameters", kw("length", "Set number of lines on a screen", param("<0-512>", "Number of lines").do(func(*cliCtx, []string) error { return nil }))),
 		kw("exit", "Exit from the EXEC").do(func(*cliCtx, []string) error { return errExit }),
 		kw("quit", "Exit from the EXEC").do(func(*cliCtx, []string) error { return errExit }),
-	).with(systemCommands()...)
+	).with(systemCommands()...)) // interfaces area (cli_iface.go)
 }
 
 var errExit = errors.New("exit")
@@ -934,6 +944,25 @@ type ifaceView struct {
 	TxBytes   uint64 `json:"tx_bytes,omitempty"`
 	TxErrors  uint64 `json:"tx_errors,omitempty"`
 	TxDropped uint64 `json:"tx_dropped,omitempty"`
+	// interfaces area (iface_stats.go): error counters, link settings, rates, history
+	RxCRCErrors    uint64 `json:"rx_crc_errors,omitempty"`
+	RxFrameErrors  uint64 `json:"rx_frame_errors,omitempty"`
+	RxOverErrors   uint64 `json:"rx_over_errors,omitempty"`
+	RxMulticast    uint64 `json:"rx_multicast,omitempty"`
+	Collisions     uint64 `json:"collisions,omitempty"`
+	Speed          int    `json:"speed,omitempty"` // Mb/s, when the driver reports it
+	Duplex         string `json:"duplex,omitempty"`
+	Autoneg        bool   `json:"autoneg,omitempty"`
+	LinkNote       string `json:"link_note,omitempty"` // a link setting that is not in effect, and why
+	InBitsPerSec   uint64 `json:"in_bps,omitempty"`    // five-minute averages
+	OutBitsPerSec  uint64 `json:"out_bps,omitempty"`
+	InPktsPerSec   uint64 `json:"in_pps,omitempty"`
+	OutPktsPerSec  uint64 `json:"out_pps,omitempty"`
+	Cleared        bool   `json:"cleared,omitempty"`          // "clear counters" was used
+	ClearedSecs    int64  `json:"cleared_secs,omitempty"`     // since then
+	Flaps          int    `json:"flaps,omitempty"`            // link down events seen
+	LinkChanged    bool   `json:"link_changed,omitempty"`     // a link change was seen since the router started
+	LastChangeSecs int64  `json:"last_change_secs,omitempty"` // since then
 }
 
 func (c *cliCtx) showInterfaces() error {

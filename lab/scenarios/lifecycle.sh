@@ -88,8 +88,9 @@ after() {
   check "$1: the daemon did not restart" [ "$(pgrep -f 'bgprouter -config /tmp/base.conf')" = "$pid0" ]
   check "$1: no ERROR logged" sh -c '! grep -q "level=ERROR" /tmp/router.log'
 }
-listening() { $R ss -H -lnu | awk '{print $4}' | grep -q "$1\$"; }
-tcp_listening() { $R ss -H -lnt | awk '{print $4}' | grep -q "$1\$"; }
+# a socket bound to a device shows as ADDR%DEV:PORT
+listening() { $R ss -H -lnu | awk '{print $4}' | sed 's/%[^:]*:/:/' | grep -q "$1\$"; }
+tcp_listening() { $R ss -H -lnt | awk '{print $4}' | sed 's/%[^:]*:/:/' | grep -q "$1\$"; }
 
 # state: the kernel state of rtr, normalised (no counters, indexes, MACs, link-local
 # addresses or lifetimes; route tables named by their VRF)
@@ -131,7 +132,7 @@ section "step 1: add a DHCP pool and the DNS forwarder"
 cfg "ip dhcp pool lan0" "address range 10.10.0.100 10.10.0.120" "default-router 10.10.0.1" "dns-server 10.10.0.1" "exit" "ip dns server" >/dev/null
 check "h1 gets a lease" sh -c 'ip netns exec h1 timeout 15 udhcpc -i eth0 -n -q -t 4 -T 2 -s /bin/true 2>&1 | grep -q "10.10.0.1[0-2][0-9]"'
 check "DHCP server listening" listening ':67'
-check "DNS listening on lan0" listening '10.10.0.1:53'
+wait_for 15 "DNS listening on lan0" listening '10.10.0.1:53' # listeners follow addresses every 5 s
 after "step 1"
 
 section "step 2: change the pool range and add a local name"

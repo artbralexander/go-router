@@ -1,0 +1,6 @@
+hostname bgprouter
+service interface-naming cisco
+router-id 10.255.255.1
+!
+!
+end

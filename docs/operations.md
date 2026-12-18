@@ -59,7 +59,13 @@ bgprouter -config /etc/bgprouter/config.json [-debug]
 - **Saved configuration:** changes saved through the API, CLI or web UI are written back
   to the `-config` file, with the previous version kept as `.bak`, so that file must be
   writable. The Docker lab copies a read-only file to `/var/lib/bgprouter/config.json`
-  for this reason.
+  for this reason. Every write is atomic (temporary file, flush, rename, flush of the
+  directory).
+- **Configuration archive:** every change is kept as a revision in `archive/` next to the
+  configuration file (or `archive path`), at most 100 by default; see
+  [config-management.md](config-management.md). It needs a little disk: one file the size
+  of the configuration per revision. A confirmed change on trial leaves
+  `<config>.confirm-pending` until it is confirmed or rolled back.
 
 ### Failure handling
 
@@ -389,6 +395,24 @@ with PPP and VRF support.
 docker run --rm --network none --privileged -v "$PWD/lab:/checks:ro" --entrypoint sh vrf-access-test /checks/vrf-access.sh
 ```
 
+## Configuration management lab
+
+[lab/cfgmgmt/verify.sh](../lab/cfgmgmt/verify.sh) runs one router (the `bgplab-qa` image,
+container `qa-cfgmgmt`, configuration in a volume so that recreating the container is a
+reboot) with a management host in a network namespace that uses the web UI. It checks
+that a confirmed change that locks the operator out (`input-policy drop` posted with
+`?confirm=30`) is rolled back by the router, a confirmed one stays, a restart during a
+trial starts the saved configuration, the lock refuses the CLI and the web UI until
+`clear configuration lock`, the web listener never gets secrets, `configure replace`,
+`rollback` and a reboot leave the same addresses, routes and nftables rules, a broken or
+empty startup file boots the last good configuration, and `erase startup-config` works.
+About 4 minutes; see [config-management.md](config-management.md).
+
+```sh
+docker compose build gorouter
+bash lab/cfgmgmt/verify.sh            # in your private daemon
+```
+
 ## QA scenarios
 
 `lab/scenarios/` checks whole-router behaviour with real packets, as an operator would
@@ -400,7 +424,7 @@ networks. Build the lab image, then run one scenario or all, in your
 
 ```sh
 docker compose build gorouter
-bash lab/scenarios/run.sh home        # or recovery, lifecycle, all
+bash lab/scenarios/run.sh home        # or home-zones, vrf, recovery, lifecycle, equiv-home, equiv-vrf, all
 ```
 
 | Scenario | Script | What it checks | Time |
@@ -408,6 +432,9 @@ bash lab/scenarios/run.sh home        # or recovery, lifecycle, all
 | A, home router | `home.sh` | DHCPv4 and DHCPv6-PD on the WAN (kea), SLAAC from the ISP's RAs, PD subnets and RAs on two LANs and a guest LAN, DHCP pools, DNS forwarder (also on the RA's RDNSS address, and closed on the WAN), masquerade, a port forward, firewall with `input-policy drop`, guest isolation. Positive and negative checks, IPv4 and IPv6. | ~2 min |
 | D, configuration recovery | `recovery.sh` | A disruptive CLI change applies at once, is lost on a reboot (the container recreated with its configuration volume) until `write memory`, then persists; `POST /api/config`; invalid changes leave the running configuration alone; commit-confirm and startup recovery. | ~2 min |
 | E, mixed lifecycle | `lifecycle.sh` | Ten steps that add, change and remove DHCP, DNS, firewall rules, static routes, a VLAN and VRFs. After each: no BGP session reset to an unrelated peer, no daemon restart, no ERROR logged. At the end the kernel state (links, addresses, all route tables, rules, nftables, sysctls, listening sockets) and the goroutine count are diffed against a fresh boot of the final configuration. | ~3 min |
+| A2, home router with zones | `home.sh` with `QA_HOME_CONF=home-zones.conf` (`run.sh home-zones`) | Scenario A with the guest LAN isolated by an IOS zone-based firewall (`self` zone, zone-pairs) instead of input rules, a port forward with hairpin NAT, a DNS view for the guest LAN, and DHCP options 42, 119 and 121 as a client receives them; `show policy-map type inspect zone-pair` counters and `show firewall explain`. | ~2 min |
+| B, VRF homelab | `vrf.sh` (`vrf.conf`) | Two VRFs with the same subnet NATed out of one WAN (including the same 5-tuple from both at once) with a port forward each, PBR sending the global LAN out of a second uplink (IPv4 and IPv6) while the router's own traffic and the VRFs keep the main uplink, a shared-services VRF leaked by route target to one VRF only, and zones per VRF. | ~1 min |
+| Incremental equivalence | `equiv.sh CONF` (`run.sh equiv-home`, `equiv-vrf`) | Builds the configuration up one top-level block per CLI session, then takes it down in reverse. After the build-up the running configuration and kernel state must equal a fresh boot of the configuration; after the take-down the kernel state must equal a fresh boot of the base (`hostname`, `router-id`, the web user and listener). No block refused, no daemon restart, no ERROR. | ~2 min each |
 
 Every check prints `PASS`, `FAIL` or `SKIP`, then a summary listing the failed checks; the
 exit status is non-zero on any `FAIL`. `SKIP` names a feature the router does not have
@@ -420,6 +447,8 @@ scenario prints the router log, `show wan`, the ruleset and the servers' logs.
 | `cannot build bgplab-qa` | The lab image `bgplab-gorouter` is missing: `docker compose build gorouter`. |
 | WAN checks fail, router log `no lease ... i/o timeout` | The ISP's DHCP server did not answer. The client reads replies through a packet socket, so reverse-path filtering no longer drops them. |
 | Scenario E's diff names a route table by number (`table 1001`) | No VRF device owns that table any more: a stale table. |
+| An equivalence run's `running configuration equals the final one` fails with lines only reordered | The rendering of that section depends on the order in which its parts were configured: `parseIOS(renderIOS(c))` is not stable for it. |
+| An equivalence take-down leaves sysctls (`forwarding`, `accept_ra`) changed | The removed feature set them and nothing restores them, or an implicit default was rendered as an explicit command (`ip routing`) and survives the removal. |
 
 ## DNS lab
 
@@ -464,6 +493,24 @@ To check loopbacks and VRFs against a real kernel after building the lab image:
 MSYS_NO_PATHCONV=1 docker run --rm --privileged -v "$(pwd -W)/lab:/lab:ro" \
   --entrypoint sh bgplab-gorouter /lab/loopback.sh
 ```
+
+## Interfaces lab
+
+`lab/interfaces/verify.sh` checks the interface settings of [interfaces.md](interfaces.md)
+and the port-channel, trunk, MAC table and snooping commands of [layer2.md](layer2.md)
+against a real kernel, with hosts in network namespaces, in one privileged container
+(about 2 minutes):
+
+```sh
+MSYS_NO_PATHCONV=1 docker run --rm --privileged --network none -v "$(pwd -W)/lab:/lab:ro" \
+  --entrypoint sh bgplab-gorouter /lab/interfaces/verify.sh
+```
+
+Log lines of the interfaces area: `link state changed interface=IF state=up|down flaps=N`
+(carrier changes of an administratively up interface), `interface state changed:
+administratively up|down`, and a WARN naming the interface when the kernel or the driver
+refuses `speed`, `duplex`, `negotiation`, `mac-address` or `shutdown` (also shown by
+`show interfaces IF` as `Not in effect:`).
 
 Static routes, tracking, local VRF leaking and policy routing have the same kind of lab,
 `/lab/routing.sh` ([policy-routing.md](policy-routing.md#lab)).
@@ -662,6 +709,11 @@ Log lines:
 | A BGP route is in `show bgp ipv4 unicast` without `*`, or `(inaccessible)` in its detail, and is not in `show ip route` | Its next hop is unreachable: `show ip route A.B.C.D` for the next hop must find a connected, static or IGP route (a BGP route does not count). For iBGP, set `next-hop-self` on the border router or put the border subnet in the IGP. The log has `next hop changed ... reachable=false` when a next hop is lost. |
 | A static route is configured but another protocol's route for the prefix is used | The static route's gateway is unreachable, so the route is passed over ([routing](routing.md#rib-and-fib)). `/api/rib` shows it with `"unresolved": true`. It takes over when the gateway's subnet is up. |
 | The log says `a route was removed from the kernel by something else; installed again` | Something other than the router deleted a route the router installed: a manual `ip route del` or `flush`, or another routing daemon or DHCP client writing the same table. The router puts the route back each time, so find and stop the other writer; two daemons that both insist will fight. |
+| `show interfaces IF` says `Not in effect: link settings ...` | The driver refused `speed`/`duplex`/`no negotiation auto` (virtual NICs often have no settable speed, and some drivers need autonegotiation for 1G and above). The rest of the configuration is applied; remove the setting or pick one the NIC supports. |
+| A port-channel with `link-monitor arp` keeps all members down | No `arp-target` answers ARP through the channel: the targets must be on the channel's subnet and reachable. `show etherchannel detail` shows the link failure count per member; switch to `link-monitor mii` to confirm the links themselves are up. |
+| Multicast receivers behind the switch stop receiving after about 4 minutes | IGMP/MLD snooping is on and no querier refreshes the groups. Configure `ip igmp snooping querier` (or a multicast router on the segment), or `no ip igmp snooping` to flood. `show ip igmp snooping groups` lists what the bridge has learned. |
+| `clear mac address-table dynamic` fails with `Operation not supported` or `invalid argument` | The kernel predates the bulk FDB flush (Linux 5.19). Nothing was flushed; the entries age out after `mac address-table aging-time`. |
+| An interface keeps flapping; `show interfaces IF` counts link flaps | Carrier changes come from the far end or the cable. The log has one `link state changed` line per change with the running count. `clear counters` does not reset the flap count: it covers the link's history since the daemon started. |
 | A route is selected (`>`) but not installed (no `*`) in `show ip route` | The kernel refused it, usually because the outgoing interface is down or has no address yet: `fib install failed` in the log gives the kernel's reason. It is tried again when an interface or address changes and every 30 seconds; `routes the kernel had refused are installed` reports success. |
 | The log says `kernel events were lost; every installed route was written again` | The monitor's socket overflowed, so it could not know what the kernel dropped and rewrote the whole table to be safe. Harmless once; if it repeats, something is churning routes or interfaces very fast. |
 | The CLI says `cannot reach router daemon at /run/bgprouter/api.sock` | The daemon is not running, or it serves another socket: look for `api socket` in its configuration and pass that path with `-a` or `BGPROUTER_API`. In a container or namespace setup, the CLI must see the same `/run` as the daemon. |
@@ -755,6 +807,14 @@ Log lines:
 | A PPPoE session does not come up | `show pppoe` (worker state, kernel session), the log for the PPP negotiation, and that `/dev/ppp` exists (kernel PPP support). |
 | No DHCPv6 leases | `show ipv6 dhcp binding`; the LAN needs an `ipv6 dhcp pool` whose address range lies in the interface's on-link /64, and clients must ask for IA_NA (SLAAC-only hosts never appear). |
 | A saved configuration was rolled back | The log line after `configuration saved` gives the start error. The previous file is `<config>.bak`. |
+| `STARTUP CONFIGURATION FAILED TO LOAD: running the last known good configuration instead` (ERROR) | The startup file does not load; the log names the error and what runs instead. The broken file is kept as `<config>.failed`. Compare with `show archive config differences startup-config running-config` if it loads at all, then `write memory` to save what runs, or fix the file and `copy FILE startup-config`. |
+| `UNCONFIRMED CONFIGURATION ROLLED BACK BY RESTART` (ERROR) | The router restarted while a confirmed change was on trial: it runs the saved configuration. `show archive` has the details; apply the change again if it was wanted. |
+| `confirmed commit not confirmed in time: rolling back` (WARN) | Nobody ran `configure confirm` in time; the configuration from before the trial runs again (revision source `revert`). |
+| `% ... is on trial until ...` | Someone's confirmed change is waiting. `show configuration lock` names them; `configure confirm` keeps it, `configure revert now` rolls it back. `write memory` is refused until then. |
+| `% the configuration is locked by USER` | Another session holds the exclusive lock (`show configuration lock`). It ends with that session; `clear configuration lock` takes it away. |
+| `% Commit refused: the running configuration was changed by another session` | Someone else committed first. The CLI enters your lines again on top: check `show configuration` and `commit` again. |
+| `% ... the secret is hidden (********)` | A configuration with a hidden secret was posted for a line the running configuration does not have (a new or renamed neighbor). Type the secret. |
+| `configuration archive: revisions are not being written; changes still apply` (WARN, logged once until writes work again) | The archive directory is not writable (for example a read-only configuration directory) or the disk is full. Changes are made; only their records are missing, so `rollback` cannot reach them. Free space or point `archive path` at a writable directory; `configuration archive: revisions are written again` confirms it. |
 | `% Configuration rejected:` after a pause | The change was valid but could not start (for example a missing device or helper). The router went back to the configuration it ran before; the log line `unsaved configuration failed` has the reason. |
 | A new VM has no address and SSH cannot reach it | Expected. Configure one from the console: `ip address ...` or `ip address dhcp` on the uplink ([vm.md](vm.md)). |
 | `% Invalid interface` in configuration mode | The name is mistyped, or the link does not exist: check `show interfaces`. See [valid names](configuration.md#valid-interface-names-in-configuration-mode). |

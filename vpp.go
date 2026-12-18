@@ -483,7 +483,7 @@ func vppIfWants(c *Config, table func(vrf string) uint32) map[string]vppIfWant {
 		if mtu == 0 {
 			mtu = vppDefaultMTU
 		}
-		ifs[p.Name] = vppIfWant{MTU: mtu, Kernel: modes[p.Name]}
+		ifs[p.Name] = vppIfWant{MTU: mtu, Kernel: modes[p.Name], Down: c.ifaceShutdown(p.Name)}
 	}
 	// the tunnels VPP carries are ports too, once created (vpp_tunnel.go)
 	for name, why := range vppTunnelModes(c) {

@@ -41,3 +41,25 @@ veth() {
 }
 # wait_router: the daemon's API answers
 wait_router() { local i; for i in $(seq 1 60); do bgprouter cli -c "show version" >/dev/null 2>&1 && return 0; sleep 0.5; done; return 1; }
+# kstate NS: the kernel state of namespace NS, normalised for comparison (no counters,
+# indexes, MACs, link-local addresses or lifetimes; route tables named by their VRF)
+kstate() {
+  local R="ip netns exec $1" map
+  map=$($R ip -d -j link show | jq -r '.[] | select(.linkinfo.info_kind == "vrf") | "s/table \(.linkinfo.info_data.table)\\b/table vrf:\(.ifname)/"' | tr '\n' ';')
+  echo "## links"
+  $R ip -d -j link show | jq -S -c '.[] | {ifname, mtu, flags: (.flags | sort), master, kind: .linkinfo.info_kind, slave: .linkinfo.info_slave_kind, vlan: .linkinfo.info_data.id}' | sort
+  echo "## addresses"
+  $R ip -j addr show | jq -r '.[] | .ifname as $i | .addr_info[] | select(.scope != "link") | "\($i) \(.local)/\(.prefixlen)"' | sort
+  echo "## routes"
+  { $R ip route show table all; $R ip -6 route show table all; } | grep -vE 'fe80|^multicast|ff00::/8' |
+    sed -E 's/ expires [0-9]+sec//; s/ linkdown//; s/ +$//' | sed -E "${map:-s/x/x/}" | sort
+  echo "## rules"
+  # the kernel adds the l3mdev rule with the first VRF device and never removes it
+  { $R ip rule; $R ip -6 rule; } | grep -v 'l3mdev-table' | sed -E "${map:-s/x/x/}" | sort
+  echo "## nftables"
+  $R nft list ruleset | sed -E 's/packets [0-9]+ bytes [0-9]+/packets N bytes N/g; s/ expires [0-9a-z.]+//g'
+  echo "## sysctls"
+  $R sysctl -a 2>/dev/null | grep -E '^net\.ipv4\.ip_forward|^net\.ipv[46]\.conf\.[^.]+\.(forwarding|proxy_arp|accept_ra|disable_ipv6|rp_filter) ' | sort
+  echo "## listening"
+  { $R ss -H -lnu; $R ss -H -lnt; } | awk '{print $1, $4}' | sort
+}

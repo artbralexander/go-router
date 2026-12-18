@@ -44,6 +44,10 @@ type cfgSession struct {
 
 	deferred bool   // commit mode: nothing applies until "commit"
 	base     string // the configuration the candidate started from
+
+	source    string   // how its changes are recorded ("" = cli or commit; merge)
+	typed     []string // commit mode: lines entered since the last commit, to replay on a conflict
+	typedFrom cfgSnap  // where they were entered
 }
 
 // cfgSnap is a restorable editing state: the tree as text plus where in it we are.
@@ -121,23 +125,42 @@ func (s *cfgSession) root() *cliNode {
 	return &cliNode{children: ch}
 }
 
-func (c *cliCtx) configure() error {
-	text, err := c.getText("/api/config/ios")
+func (c *cliCtx) configure() error { return c.configureAs("") }
+
+// configureAs runs a configuration session; source "merge" is "copy FILE running-config".
+func (c *cliCtx) configureAs(source string) error {
+	text, err := c.readRunning()
 	if err != nil {
 		return err
 	}
-	s := &cfgSession{c: c, exec: cliTree(), tree: parseCfgTree(text), modes: []string{modeGlobal}}
+	closeSession, err := c.openConfigSession(c.mgmt.lock) // cli_cfgmgmt.go
+	if err != nil {
+		return err
+	}
+	defer closeSession()
+	s := &cfgSession{c: c, exec: cliTree(), tree: parseCfgTree(text), modes: []string{modeGlobal}, source: source}
 	s.cur = renderCfgTree(s.tree)
 	s.good = s.snapshot()
-	fmt.Fprintln(c.out, "Enter configuration commands, one per line.  End with CNTL/Z.")
-	s.startCommitMode()
+	s.typedFrom = s.good
+	if source != "merge" { // a merge applies as one paste, whatever the commit mode
+		fmt.Fprintln(c.out, "Enter configuration commands, one per line.  End with CNTL/Z.")
+		s.startCommitMode()
+	}
 	c.candidate = s
-	defer func() { c.cur = nil; c.candidate = nil }()
+	defer func() { c.cur = nil; c.candidate = nil; s.trialNote() }()
 	for {
 		c.cur = s.root()
+		c.noteCleared()
 		line, err := c.readLine(s.prompt())
 		if err != nil { // EOF: like "end"
 			line = "end"
+		}
+		c.noteCleared()                   // also when it happened while the operator was typing this line
+		if strings.HasSuffix(line, "?") { // piped input; the line editor answers "?" itself
+			for _, l := range help(c.cur, strings.TrimSuffix(line, "?")) {
+				fmt.Fprintln(c.out, l)
+			}
+			continue
 		}
 		if s.deferred {
 			if handled, done := s.commitCommand(line); handled {
@@ -147,11 +170,15 @@ func (c *cliCtx) configure() error {
 				continue
 			}
 		}
+		enabling := !s.deferred && !s.commitModeOn()
 		done, err := s.handle(line)
 		if done {
 			return err
 		}
-		if s.dirty && !s.pendingInput() && !s.incompleteInterface() {
+		// "service commit-mode" applies at once, also amid pasted or piped lines, so that
+		// the lines after it wait for "commit"
+		enabling = enabling && s.source == "" && s.commitModeOn()
+		if s.dirty && (!s.pendingInput() || enabling) && !s.incompleteInterface() {
 			s.flush()
 		}
 	}
@@ -211,7 +238,7 @@ func (s *cfgSession) handle(line string) (bool, error) {
 		if len(s.stack) == 0 {
 			return s.leave(), nil
 		}
-		s.batch = append(s.batch, line)
+		s.record(line)
 		s.stack = s.stack[:len(s.stack)-1]
 		s.modes = s.modes[:len(s.modes)-1]
 		s.settle()
@@ -224,10 +251,10 @@ func (s *cfgSession) handle(line string) (bool, error) {
 		err := s.c.exec(s.exec, rest)
 		return errors.Is(err, errExit), nil
 	case "no":
-		s.batch = append(s.batch, line)
+		s.record(line)
 		s.negate(s.c.nameLine(rest))
 	default:
-		s.batch = append(s.batch, line)
+		s.record(line)
 		s.set(s.c.nameLine(line))
 	}
 	s.after()
@@ -288,6 +315,9 @@ func (s *cfgSession) flush() {
 	err := s.apply(s.cur)
 	if err == nil {
 		s.dirty, s.batch, s.good = false, nil, s.snapshot()
+		if s.source == "" && s.commitModeOn() {
+			s.startCommitMode() // "service commit-mode" was just applied: the next lines wait for "commit"
+		}
 		return
 	}
 	lines := s.batch
@@ -296,7 +326,7 @@ func (s *cfgSession) flush() {
 		// the router may have applied it: continue from what it runs, not from the
 		// text before the change, which a later command would post back
 		fmt.Fprintf(s.c.out, "%% %v\n", err)
-		if text, e := s.c.getText("/api/config/ios"); e == nil {
+		if text, e := s.c.readRunning(); e == nil {
 			sn := s.snapshot()
 			sn.text = text
 			s.restore(sn)
@@ -332,13 +362,20 @@ func (s *cfgSession) apply(text string) error {
 		}
 	}
 	s.c.applied = ""
-	if err := s.c.postText("/api/config?save=0", text); err != nil {
+	path := s.c.configPath(s.postSource())
+	err := s.c.postText(path, text)
+	if errors.As(err, new(errConflict)) && !s.deferred && s.rebase(s.batch, s.good) == nil {
+		// someone else changed the running configuration: these lines now go on top of it
+		err = s.c.postText(path, s.cur)
+	}
+	if err != nil {
 		return err
 	}
 	if s.c.applied == "" { // applied live: nothing restarts
 		if msg := s.c.waitBack(); msg != "" {
 			return startError(msg)
 		}
+		_, _ = s.c.readRunning() // the new base after the restart
 	}
 	was := s.c.cisco
 	s.c.refreshNaming()
@@ -351,7 +388,7 @@ func (s *cfgSession) apply(text string) error {
 // respell rereads the configuration after the naming scheme changed and goes back to the
 // mode the session was in.
 func (s *cfgSession) respell() {
-	text, err := s.c.getText("/api/config/ios")
+	text, err := s.c.readRunning()
 	if err != nil {
 		return
 	}
@@ -485,6 +522,15 @@ func (s *cfgSession) set(line string) {
 	}
 	if n.mode == modeIf && !s.checkInterface(canon, false) {
 		return
+	}
+	if nc, ok, err := s.trunkAllowedEdit(canon); err != nil { // interfaces area (cli_iface.go)
+		s.report(line, err)
+		return
+	} else if ok {
+		if n, canon, err = s.resolve(strings.Join(nc, " "), false); err != nil {
+			s.report(line, err)
+			return
+		}
 	}
 	text := strings.Join(canon, " ")
 	list := s.container()
@@ -701,6 +747,10 @@ func (c *cliCtx) postText(path, body string) error {
 	}
 	req.Header.Set("Content-Type", "text/plain")
 	req.Header.Set("X-Requested-With", "bgprouter")
+	c.identify(req) // session, user and base: cli_cfgmgmt.go
+	if c.mgmt.base != "" && strings.HasPrefix(path, "/api/config?") {
+		req.Header.Set(hdrBase, c.mgmt.base)
+	}
 	resp, err := cl.Do(req)
 	if err != nil {
 		if isTimeout(err) {
@@ -711,8 +761,14 @@ func (c *cliCtx) postText(path, body string) error {
 	defer resp.Body.Close()
 	b, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode != 200 {
-		var e struct{ Error string }
+		var e struct {
+			Error    string
+			Conflict bool
+		}
 		if jsonUnmarshal(b, &e) == nil && e.Error != "" {
+			if e.Conflict {
+				return errConflict{e.Error}
+			}
 			return errors.New(e.Error)
 		}
 		return errors.New(strings.TrimSpace(string(b)))
@@ -723,6 +779,7 @@ func (c *cliCtx) postText(path, body string) error {
 	if jsonUnmarshal(b, &ok) == nil {
 		c.applied = ok.Applied
 	}
+	c.sent(b)
 	return nil
 }
 
@@ -735,6 +792,7 @@ func (c *cliCtx) postJSON(path, body string, out any) error {
 	}
 	req.Header.Set("Content-Type", "text/plain")
 	req.Header.Set("X-Requested-With", "bgprouter")
+	c.identify(req)
 	resp, err := cl.Do(req)
 	if err != nil {
 		return apiUnreachable(c.api, err)
