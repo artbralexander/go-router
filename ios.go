@@ -99,6 +99,7 @@ type iosB struct {
 	rtg   iosRouting   // routing area: current "ip sla" and "track" (ios_track.go)
 	sysst iosSystem    // system area: current "line" (ios_system.go)
 	ha    iosHA        // multi-WAN and HA: current VRRP group and uplink (ios_vrrp.go)
+	mon   iosMon       // monitoring: current flow record, exporter, monitor (ios_flow.go)
 }
 
 func (n *cliNode) set(f func(b *iosB, t []string) error) *cliNode { n.apply = f; return n }
@@ -1846,6 +1847,9 @@ func buildIOSGrammar() map[string]*cliNode {
 	haGrammar(g)         // multi-WAN and HA: vrrp, wan uplink (ios_vrrp.go, ios_mwan.go)
 	addCfgMgmtGrammar(g) // configuration management (ios_cfgmgmt.go)
 	addSystemGrammar(g)  // system area: clock, NTP, logging, lines, banners (ios_system.go)
+
+	// monitoring: snmp-server, flow, ip http metrics (ios_snmp.go, ios_flow.go)
+	addMonitoringGrammar(g)
 	return g
 }
 
@@ -2249,6 +2253,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 	}
 	renderSystem(w, c) // system area (ios_system.go)
 	sep()
+	renderMonitoring(w, sep, c) // monitoring: snmp-server, ip http metrics, flow (ios_snmp.go, ios_flow.go)
 
 	renderL2Global(w, sep, c.L2)
 	renderNeighbors(w, sep, c) // interfaces area (ios_iface.go)
@@ -2408,6 +2413,8 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 	renderPBRInterface(c, add) // routing: ip policy route-map (ios_pbr.go)
 	// HA: vrrp and the further DHCP uplinks of multi-WAN (ios_vrrp.go, ios_mwan.go)
 	renderVRRPInterface(c, add)
+	// monitoring: ip flow monitor (ios_flow.go)
+	renderFlowInterface(c, add)
 	renderWANExtra(c, add)
 	if pc := c.PIM; pc != nil {
 		for _, i := range pc.Interfaces {
