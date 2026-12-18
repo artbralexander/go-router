@@ -50,8 +50,12 @@ type l2Dataplane interface {
 
 // l2PWPlan is one pseudowire's forwarding state.
 type l2PWPlan struct {
-	Name   string // l2pw<N>
-	Bridge int    // bridge-domain ID, 0 for a cross-connect
+	Name string // l2pw<N>, or the pw-ether interface when Local
+	// Local: the pseudowire ends in the router. Name is a pw-ether interface, the
+	// inner end of a pair made by the pw-ether unit; Name+"o" is the outer end.
+	// Only the outer end's state is set (down: no carrier on the interface).
+	Local  bool
+	Bridge int // bridge-domain ID, 0 for a cross-connect
 	MTU    int
 	// Rx: our label and how to decapsulate; RxLabel 0 means none.
 	RxLabel uint32
@@ -84,9 +88,10 @@ type L2VPNMAC struct {
 
 func l2BridgeName(id int) string { return fmt.Sprintf("l2bd%d", id) }
 
-// l2vpnDeviceRE matches the devices the L2VPN dataplane creates: the two ends of a
-// pseudowire's veth pair and a bridge domain's bridge.
-var l2vpnDeviceRE = regexp.MustCompile(`^(l2pw[0-9]+[io]|l2bd[0-9]+)$`)
+// l2vpnDeviceRE matches the internal devices of L2VPN: the two ends of a
+// pseudowire's veth pair, a bridge domain's bridge, and the hidden outer end of a
+// pw-ether interface.
+var l2vpnDeviceRE = regexp.MustCompile(`^(l2pw[0-9]+[io]|l2bd[0-9]+|pw-ether[0-9]+o)$`)
 
 // isL2VPNDevice reports whether name is one of the L2VPN dataplane's own devices.
 // They are internal, like a VRF's devices: never listed as interfaces, so never

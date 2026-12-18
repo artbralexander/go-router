@@ -299,6 +299,9 @@ func (c *Config) validateL2VPN() error {
 		if x.Class != "" && !classes[x.Class] {
 			return fmt.Errorf("%s: pseudowire-class %s is not defined", user, x.Class)
 		}
+		if isPWEther(x.Interface) && l.class(x.Class).VCType == "vlan" {
+			return fmt.Errorf("%s: vc type vlan needs a VLAN subinterface; a pw-ether interface sends untagged frames", user)
+		}
 		if err := validPWMTU(x.MTU); err != nil {
 			return fmt.Errorf("%s: %w", user, err)
 		}
@@ -396,6 +399,9 @@ func (c *Config) validateL2VPN() error {
 		}
 		bds[b.ID] = true
 		for _, n := range b.Interfaces {
+			if isPWEther(n) {
+				return fmt.Errorf("%s: %s ends a pseudowire in the router and cannot be a bridge-domain member", user, n)
+			}
 			if err := useAC(n, user); err != nil {
 				return err
 			}

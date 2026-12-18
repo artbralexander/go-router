@@ -4,6 +4,8 @@ bgprouter carries Ethernet between sites over its MPLS core in two ways:
 
 - **Point-to-point pseudowires** (`xconnect`, EoMPLS, RFC 4447 and RFC 4448). One port,
   or one VLAN subinterface, is joined to a pseudowire to one remote PE.
+- **A pseudowire that ends in the router** (`interface pw-etherN`). The circuit is an
+  interface of the router itself, with its own addresses, instead of a port to a CE.
 - **VPLS** (RFC 4761, RFC 4762, RFC 6074). A VFI is a full mesh of pseudowires to the
   other PEs of a VPN. With local ports it forms a bridge domain, a learning bridge that
   spans the sites.
@@ -76,6 +78,44 @@ with a mismatch reason. Two PEs with the same VE ID are a collision: the pseudow
 both stay down (`VE ID collision`).
 
 Defaults: RD, route targets and VPLS ID are `ASN:VPN-ID`, from the `router bgp` AS number.
+
+## Ending a pseudowire in the router: pw-ether
+
+`interface pw-etherN` (N is 1 to 9999) is an Ethernet interface whose other side is a
+pseudowire. Put an `xconnect` on it, as on a port, and give it addresses: the router
+itself is then the CE at this end, with no port, cable, namespace or extra device to
+manage.
+
+```
+interface pw-ether1
+ ip address 192.168.100.2 255.255.255.0
+ xconnect 10.255.0.7 100 encapsulation mpls
+```
+
+It works like any other interface: addresses (IPv4 and IPv6), `vrf forwarding`, `mtu`,
+routing protocols, firewall zones and static routes all apply. The remote end sees a
+port-mode (type 5) pseudowire and needs nothing special; a Cisco xconnect on a
+subinterface, or a BDI in a bridge domain, works as the peer.
+
+- **What it is**: a veth pair with the alias `bgprouter:pw-ether`. `pw-etherN` is the
+  interface you configure; its peer `pw-etherNo` is the pseudowire end, hidden from
+  `show interfaces` and the running configuration. The encapsulation program sits on
+  the hidden end exactly as on `l2pwNo`, and decapsulated frames are redirected into it,
+  so they arrive on `pw-etherN`. There is no cross-connect program.
+- **Lifetime**: the pair is made when the interface is configured and deleted when it is
+  removed, by the `pw-ether` unit. Removing only the `xconnect`, or a pseudowire going
+  down, keeps the interface and its addresses; the hidden end is set down, so
+  `pw-etherN` loses its carrier (LOWERLAYERDOWN) with the pseudowire. As for a port
+  whose cable is pulled, its connected routes stay in the RIB, which follows only the
+  admin state; a routing protocol or BFD on the interface notices the loss of carrier
+  or of its neighbors.
+- **MTU**: the interface MTU (default 1500) is the MTU signalled to the peer, unless the
+  `xconnect` gives its own `mtu`. The core must carry it plus the headers, as for any
+  pseudowire.
+- **Not allowed**: `vc type vlan` (there is no tag to carry), `pw-etherN` as a
+  bridge-domain member, tunnel and layer 2 commands, and subinterfaces of it.
+- A device named `pw-etherN` that the router did not make (no alias) is never touched:
+  the unit fails with an error that names it.
 
 ## Pseudowire options
 
@@ -160,6 +200,8 @@ learning, flooding, ageing and VLANs.
   circuit and of the pseudowire's inner end redirects every frame to the other side.
   The pseudowire therefore carries all frames, including the link-local ones (LACP,
   LLDP, STP) that a bridge would keep.
+- **pw-ether interfaces** use the same encapsulation and decapsulation on their hidden
+  end `pw-etherNo`; see [above](#ending-a-pseudowire-in-the-router-pw-ether).
 - **Bridge domains** are Linux bridges named `l2bdID`.
 - **GRO and LRO are turned off** on attachment circuits, because an aggregated frame
   larger than the MTU cannot be encapsulated and would be dropped.

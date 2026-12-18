@@ -241,8 +241,9 @@ same words exist in global mode.
 | PPPoE client | `tunnel`, `encapsulation`, `ip address` and the layer 2 commands |
 | `lo` | as for a virtual link, plus `mpls`, `vrf`, `ip nat`, `nat66`, `ip igmp`, `ipv6 dhcp`, `ipv6 nd` |
 
-`xconnect` is offered only on physical ports, port-channels, subinterfaces and other
-virtual links: not on loopbacks, tunnels, WireGuard, PPPoE, VLAN or bridge interfaces.
+`xconnect` is offered only on physical ports, port-channels, subinterfaces, `pw-etherN`
+and other virtual links: not on loopbacks, tunnels, WireGuard, PPPoE, VLAN or bridge
+interfaces.
 
 The layer 2 commands are `switchport`, `bridge-group`, `channel-group`, `lacp`,
 `spanning-tree` and `lldp`. In BGP, `address-family ipv4` takes only IPv4 `network`
@@ -621,6 +622,9 @@ interface eth3                          ! point-to-point: the whole port...
  xconnect A.B.C.D VCID encapsulation mpls [pw-class NAME] [mtu N]
 interface eth4.100                      ! ...or one VLAN of it
  xconnect 10.255.0.2 200 encapsulation mpls
+interface pw-ether1                     ! ...or end it in the router: pw-ether1 to pw-ether9999
+ ip address 192.168.100.2 255.255.255.0 ! the router is the CE at this end
+ xconnect 10.255.0.2 300 encapsulation mpls
 !
 l2vpn vfi context NAME                  ! a VPLS instance
  vpn id N                               ! required; the same on every PE of the VPN

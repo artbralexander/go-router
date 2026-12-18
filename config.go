@@ -567,6 +567,9 @@ func (c *Config) validateServices() error {
 	if err := validateWireGuard(c); err != nil {
 		return err
 	}
+	if err := c.validatePWEthers(); err != nil {
+		return err
+	}
 	if err := c.validateLoopbacks(); err != nil {
 		return err
 	}

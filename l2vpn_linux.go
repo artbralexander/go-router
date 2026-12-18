@@ -48,6 +48,7 @@ const (
 type l2pwState struct {
 	outer, inner int
 	rxLabel      uint32
+	local        bool   // a pw-ether pair: not ours to delete
 	txSaved      []byte // the tx counters while the pseudowire is down
 	rxSaved      []byte // the rx counters while it has no label
 }
@@ -268,6 +269,9 @@ func (d *linuxL2DP) SetPW(p l2PWPlan) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	outerName, innerName := p.Name+"o", p.Name+"i"
+	if p.Local {
+		return d.setLocalPW(p)
+	}
 	mtu := p.MTU
 	if mtu <= 0 {
 		mtu = 1500
@@ -336,8 +340,25 @@ func (d *linuxL2DP) SetPW(p l2PWPlan) error {
 	if err := tcAttachIngress(d.nl, outer, d.enc, pwEncName); err != nil {
 		return fmt.Errorf("l2vpn: %s: %w", outerName, err)
 	}
+	if err := d.setRx(st, p, outer); err != nil {
+		return err
+	}
+	// encapsulation, and the link state: a pseudowire that is down is down for the
+	// bridge too, which forgets the MACs behind it and stops flooding to it
+	if err := d.setTx(st, p, outer); err != nil {
+		return err
+	}
+	if err := l2nlSetUp(d.nl, outer, true); err != nil {
+		return fmt.Errorf("l2vpn: %s up: %w", outerName, err)
+	}
+	if err := l2nlSetUp(d.nl, inner, p.Up); err != nil {
+		return fmt.Errorf("l2vpn: %s: %w", innerName, err)
+	}
+	return nil
+}
 
-	// decapsulation
+// setRx points the pseudowire's label at its outer end (decapsulation).
+func (d *linuxL2DP) setRx(st *l2pwState, p l2PWPlan, outer int) error {
 	if st.rxLabel != 0 && st.rxLabel != p.RxLabel {
 		st.rxSaved = d.lookup(d.rx, st.rxLabel, pwRxValueLen)
 		_ = bpfMapOp(bpfMapDelete, d.rx, l2key(st.rxLabel), nil)
@@ -359,9 +380,12 @@ func (d *linuxL2DP) SetPW(p l2PWPlan) error {
 		}
 		st.rxLabel, st.rxSaved = p.RxLabel, nil
 	}
+	return nil
+}
 
-	// encapsulation, and the link state: a pseudowire that is down is down for the
-	// bridge too, which forgets the MACs behind it and stops flooding to it
+// setTx installs the encapsulation, or removes it while the pseudowire is down
+// (keeping its counters).
+func (d *linuxL2DP) setTx(st *l2pwState, p l2PWPlan, outer int) error {
 	if p.Up {
 		v := p.Tx.bytes()
 		old := d.lookup(d.tx, uint32(outer), pwTxValueLen)
@@ -379,11 +403,50 @@ func (d *linuxL2DP) SetPW(p l2PWPlan) error {
 		d.saveTx(st)
 		_ = bpfMapOp(bpfMapDelete, d.tx, l2key(uint32(outer)), nil)
 	}
-	if err := l2nlSetUp(d.nl, outer, true); err != nil {
-		return fmt.Errorf("l2vpn: %s up: %w", outerName, err)
+	return nil
+}
+
+// setLocalPW programs a pseudowire that ends in the router, on the pair the
+// pw-ether unit made: pw-etherN (the interface, left as it is) and pw-etherNo.
+// The outer end is up exactly when the pseudowire is, so the interface has a
+// carrier only then.
+func (d *linuxL2DP) setLocalPW(p l2PWPlan) error {
+	outerName := pwEtherOuter(p.Name)
+	for _, n := range []string{p.Name, outerName} {
+		if _, err := ifIndex(n); err != nil {
+			return fmt.Errorf("l2vpn: interface %s does not exist", n)
+		}
+		if !ownedDevice(n, pwEtherAlias) {
+			return fmt.Errorf("l2vpn: interface %s is not managed by the router", n)
+		}
 	}
-	if err := l2nlSetUp(d.nl, inner, p.Up); err != nil {
-		return fmt.Errorf("l2vpn: %s: %w", innerName, err)
+	outer, _ := ifIndex(outerName)
+	inner, _ := ifIndex(p.Name)
+	st := d.pws[p.Name]
+	if st == nil {
+		st = &l2pwState{local: true}
+		d.pws[p.Name] = st
+	}
+	if st.outer != 0 && st.outer != outer { // the pair was recreated
+		d.saveTx(st)
+		_ = bpfMapOp(bpfMapDelete, d.tx, l2key(uint32(st.outer)), nil)
+	}
+	st.outer, st.inner = outer, inner
+	// locally sent TCP would leave with partial checksums and as GSO frames
+	l2TxOffloadsOff(p.Name)
+	l2TxOffloadsOff(outerName)
+	l2NoIPv6(d.nl, outer)
+	if err := tcAttachIngress(d.nl, outer, d.enc, pwEncName); err != nil {
+		return fmt.Errorf("l2vpn: %s: %w", outerName, err)
+	}
+	if err := d.setRx(st, p, outer); err != nil {
+		return err
+	}
+	if err := d.setTx(st, p, outer); err != nil {
+		return err
+	}
+	if err := l2nlSetUp(d.nl, outer, p.Up); err != nil {
+		return fmt.Errorf("l2vpn: %s: %w", outerName, err)
 	}
 	return nil
 }
@@ -419,6 +482,14 @@ func (d *linuxL2DP) DelPW(name string) error {
 		_ = bpfMapOp(bpfMapDelete, d.tx, l2key(uint32(st.outer)), nil)
 		_ = bpfMapOp(bpfMapDelete, d.xc, l2key(uint32(st.inner)), nil)
 		delete(d.pws, name)
+	}
+	if isPWEther(name) {
+		// the pair belongs to the pw-ether unit: unprogram it, take the carrier away
+		if outer, err := ifIndex(pwEtherOuter(name)); err == nil && ownedDevice(pwEtherOuter(name), pwEtherAlias) {
+			_ = l2tcDetach(d.nl, outer, pwEncName)
+			_ = l2nlSetUp(d.nl, outer, false)
+		}
+		return nil
 	}
 	return l2DeleteOwned(d.nl, name+"o")
 }
@@ -767,6 +838,11 @@ func l2fdb(nl *nlSock, br int) ([]l2fdbEntry, error) {
 }
 
 func (d *linuxL2DP) ACUp(ifname string) bool {
+	if isPWEther(ifname) {
+		// its carrier is the pseudowire's: only the administrative state counts
+		ifc, err := net.InterfaceByName(ifname)
+		return err == nil && ifc.Flags&net.FlagUp != 0
+	}
 	if b, err := os.ReadFile("/sys/class/net/" + ifname + "/operstate"); err == nil {
 		switch strings.TrimSpace(string(b)) {
 		case "up":
@@ -799,8 +875,15 @@ func (d *linuxL2DP) Close() {
 		_ = l2tcDetach(d.nl, idx, pwDecTCName)
 		delete(d.coreTC, name)
 	}
-	for name := range d.pws {
-		_ = l2DeleteOwned(d.nl, name+"o")
+	for name, st := range d.pws {
+		if st.local {
+			if ownedDevice(pwEtherOuter(name), pwEtherAlias) {
+				_ = l2tcDetach(d.nl, st.outer, pwEncName)
+				_ = l2nlSetUp(d.nl, st.outer, false)
+			}
+		} else {
+			_ = l2DeleteOwned(d.nl, name+"o")
+		}
 		delete(d.pws, name)
 	}
 	for id := range d.bridges {

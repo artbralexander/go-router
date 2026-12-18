@@ -764,7 +764,7 @@ func buildIOSGrammar() map[string]*cliNode {
 		kw("interface", "Select an interface to configure",
 			newIfaceParam("Interface name (or an address to select the interface owning it)").enter(modeIf).set(func(b *iosB, t []string) error {
 				b.iface = t[1]
-				if loopbackRE.MatchString(b.iface) {
+				if loopbackRE.MatchString(b.iface) || strings.HasPrefix(b.iface, "pw-ether") {
 					b.ifConf(b.iface) // the block alone creates the interface
 				}
 				return nil

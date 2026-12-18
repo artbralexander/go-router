@@ -200,6 +200,24 @@ func (r *Router) units(old, target *Config) []*unit {
 		}}
 	add(loopbacks)
 
+	// interface pw-etherN: the veth pairs exist before their addresses are set
+	add(&unit{name: "pw-ether", class: classResource,
+		spec: func(c *Config) any { return struct{ N []string }{pwEtherNames(c.Interfaces)} },
+		start: func(c *Config) error {
+			stop, err := startPWEthers(c.Interfaces, execRunner)
+			if err != nil {
+				return fmt.Errorf("pw-ether: %w", err)
+			}
+			r.onStop("pw-ether", stop)
+			return nil
+		},
+		update: func(_, c *Config) error {
+			if err := syncPWEthers(c.Interfaces, execRunner); err != nil {
+				return fmt.Errorf("pw-ether: %w", err)
+			}
+			return nil
+		}})
+
 	var vrfDevices []string
 	for _, name := range vrfNames {
 		uname := "vrf-device " + name
@@ -231,7 +249,7 @@ func (r *Router) units(old, target *Config) []*unit {
 			}})
 	}
 
-	tunnels := []string{"loopbacks"} // and the other links made here
+	tunnels := []string{"loopbacks", "pw-ether"} // and the other links made here
 	for _, name := range greNames {
 		uname := "gre " + name
 		tunnels = append(tunnels, uname)
@@ -421,7 +439,7 @@ func (r *Router) units(old, target *Config) []*unit {
 
 	// L2VPN: pseudowires and VPLS over the MPLS core. Restarted with LDP or BGP,
 	// updated in place otherwise.
-	add(&unit{name: "l2vpn", class: classProtocol, deps: []string{"mpls", "bgp"},
+	add(&unit{name: "l2vpn", class: classProtocol, deps: []string{"mpls", "bgp", "pw-ether"},
 		spec: func(c *Config) any {
 			if c.L2VPN == nil || c.MPLS == nil {
 				return nil

@@ -907,3 +907,155 @@ func TestL2VPNLinuxVLANCore(t *testing.T) {
 		t.Error("the tc decapsulation is still on pwr1 after Close")
 	}
 }
+
+// TestL2VPNLinuxPWEther: two pw-ether interfaces joined by a pseudowire each way
+// over a core link. Frames sent on one come out of the other, the router's own
+// stack answers a ping through them, and neither Close nor DelPW removes the
+// interfaces: they belong to the configuration.
+func TestL2VPNLinuxPWEther(t *testing.T) {
+	pwKernelRoot(t)
+	l2vpnCleanupStale()
+	nl := pwTestNL(t)
+	ifs := []InterfaceConf{{Name: "pw-ether901"}, {Name: "pw-ether902"}}
+	if err := syncPWEthers(ifs, execRunner); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = syncPWEthers(nil, execRunner) })
+	core := pwTestVethPair(t, nl, "pwc0", "pwc1")
+	relay := pwTestVethPair(t, nl, "pwr0", "pwr1")
+	if err := addrReplace("pwc0", netip.MustParsePrefix("10.78.0.1/30"), 0, 0); err != nil {
+		t.Fatal(err)
+	}
+	pwTestNeigh(t, nl, core[0], netip.MustParseAddr("10.78.0.2"), net.HardwareAddr{2, 0, 0, 0x78, 0, 2})
+	pwTestRelay(t, core[1], relay[0])
+
+	dp, err := newL2Dataplane()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(dp.Close)
+	if err := dp.SetCore([]string{"pwc0", "pwr1"}); err != nil {
+		t.Fatal(err)
+	}
+	plan := func(name string, rx, tx uint32) l2PWPlan {
+		return l2PWPlan{Name: name, Local: true, MTU: 1500, RxLabel: rx, Rx: pwRxValue{CW: true}, Up: true,
+			Tx: pwTxValue{OutIf: uint32(core[0]), NextHop: netip.MustParseAddr("10.78.0.2"), Labels: []uint32{tx}, CW: true}}
+	}
+	for _, p := range []l2PWPlan{plan("pw-ether901", 2102, 2101), plan("pw-ether902", 2101, 2102)} {
+		if err := dp.SetPW(p); err != nil {
+			t.Fatalf("%s: %v", p.Name, err)
+		}
+		if err := dp.SetPW(p); err != nil {
+			t.Fatalf("%s again: %v", p.Name, err)
+		}
+	}
+	// someone else's device of that name is refused
+	pwTestVethPair(t, nl, "pw-ether903", "pw-ether903o")
+	if err := dp.SetPW(plan("pw-ether903", 2103, 2103)); err == nil {
+		t.Error("programmed a pw-ether the router did not make")
+	}
+	if !dp.ACUp("pw-ether901") {
+		t.Error("pw-ether901 is not up")
+	}
+	a, err := ifIndex("pw-ether901")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := ifIndex("pw-ether902")
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(200 * time.Millisecond) // the veths' carrier
+
+	rxA, rxB := pwTestPacketSock(t, a), pwTestPacketSock(t, b)
+	hostB := net.HardwareAddr{2, 0, 0, 0, 0xb, 2}
+	f := pwTestFrame(hostB, net.HardwareAddr{2, 0, 0, 0, 0xa, 2}, 0x71, 0)
+	if err := syscall.Sendto(rxB, f, 0, &syscall.SockaddrLinklayer{Ifindex: b}); err != nil {
+		t.Fatal(err)
+	}
+	if got := pwTestExpect(rxA, 0x71, 2*time.Second); !bytes.Equal(got, f) {
+		t.Fatalf("pw-ether902 to pw-ether901: got\n%x\nwant\n%x", got, f)
+	}
+
+	// a ping from "10.79.0.2" behind pw-ether902 to the address of pw-ether901
+	if err := addrReplace("pw-ether901", netip.MustParsePrefix("10.79.0.1/24"), 0, 0); err != nil {
+		t.Fatal(err)
+	}
+	pwTestNeigh(t, nl, a, netip.MustParseAddr("10.79.0.2"), hostB)
+	ia, _ := net.InterfaceByIndex(a)
+	echo := pwTestEcho(hostB, ia.HardwareAddr, netip.MustParseAddr("10.79.0.2"), netip.MustParseAddr("10.79.0.1"), 0x72)
+	if err := syscall.Sendto(rxB, echo, 0, &syscall.SockaddrLinklayer{Ifindex: b}); err != nil {
+		t.Fatal(err)
+	}
+	reply := pwTestExpect(rxB, 0x72, 2*time.Second)
+	if len(reply) < 35 || reply[12] != 8 || reply[13] != 0 || reply[23] != 1 || reply[34] != 0 {
+		t.Fatalf("no echo reply through the pseudowires: %x", reply)
+	}
+	if c, ok := dp.Counters("pw-ether901"); !ok || c.TxPackets < 1 || c.RxPackets < 2 {
+		t.Errorf("pw-ether901 counters %+v %v", c, ok)
+	}
+
+	// down: no traffic, the interface stays
+	p := plan("pw-ether901", 2102, 2101)
+	p.Up = false
+	if err := dp.SetPW(p); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Sendto(rxB, echo, 0, &syscall.SockaddrLinklayer{Ifindex: b}); err != nil {
+		t.Fatal(err)
+	}
+	if got := pwTestExpect(rxB, 0x72, 500*time.Millisecond); got != nil {
+		t.Errorf("an echo reply while pw-ether901 is down: %x", got)
+	}
+	if err := dp.DelPW("pw-ether901"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ifIndex("pw-ether901o"); err != nil {
+		t.Error("DelPW removed pw-ether901o")
+	}
+	if fs, _ := l2tcIngressFilters(ifIndexOr(t, "pw-ether901o")); len(fs) != 0 {
+		t.Errorf("filters left on pw-ether901o: %+v", fs)
+	}
+	dp.Close()
+	for _, n := range []string{"pw-ether901", "pw-ether902o"} {
+		if _, err := ifIndex(n); err != nil {
+			t.Errorf("Close removed %s", n)
+		}
+	}
+	if fs, _ := l2tcIngressFilters(ifIndexOr(t, "pw-ether902o")); len(fs) != 0 {
+		t.Errorf("filters left on pw-ether902o after Close: %+v", fs)
+	}
+	if err := syncPWEthers(nil, execRunner); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ifIndex("pw-ether902"); err == nil {
+		t.Error("pw-ether902 is still there when no longer configured")
+	}
+	if _, err := ifIndex("pw-ether903"); err != nil {
+		t.Error("removed someone else's pw-ether903")
+	}
+}
+
+func ifIndexOr(t *testing.T, name string) int {
+	t.Helper()
+	i, err := ifIndex(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return i
+}
+
+// pwTestEcho is an ICMP echo request whose payload ends in the marker.
+func pwTestEcho(src, dst net.HardwareAddr, from, to netip.Addr, marker byte) []byte {
+	icmp := []byte{8, 0, 0, 0, 0x12, 0x34, 0, 1}
+	for i := 0; i < 64; i++ {
+		icmp = append(icmp, marker)
+	}
+	binary.BigEndian.PutUint16(icmp[2:], ipChecksum(icmp))
+	ip := []byte{0x45, 0, 0, 0, 0, 1, 0x40, 0, 64, 1, 0, 0}
+	binary.BigEndian.PutUint16(ip[2:], uint16(20+len(icmp)))
+	ip = append(append(ip, from.AsSlice()...), to.AsSlice()...)
+	binary.BigEndian.PutUint16(ip[10:], ipChecksum(ip))
+	f := append(append(append([]byte(nil), dst...), src...), 8, 0)
+	return append(append(f, ip...), icmp...)
+}

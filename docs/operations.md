@@ -459,6 +459,8 @@ Log lines (all start with `l2vpn:`):
 | `no local label block` | No label block for this VFI: see `out of labels` in the log. |
 | `not signalled (no labels left?)` | LDP has not allocated a label for the pseudowire: check `mpls label range`. |
 | Pseudowire up, ping works, but TCP between the CEs stalls or large pings are lost | Core MTU: the core must carry the customer frame plus 22 bytes, plus 4 per transport label or core VLAN tag. Raise the core MTU, or lower the CEs' MTU (1478 over a 1500-byte core). |
+| `pw-etherN` is down, or has no carrier | Its pseudowire is down: `show l2vpn atom vc detail` gives the reason. The interface keeps its addresses; the carrier follows the pseudowire. |
+| `interface pw-etherN: a device of that name exists and is not managed by the router` | A device of that name, without the alias `bgprouter:pw-ether`, was there first. Delete it or use another number. |
 | VFI shows `Not active: ...` and has no pseudowires | The VFI is not complete yet: `no vpn id`, `not a member of any bridge-domain` (add `member vfi NAME` to a `bridge-domain`), `autodiscovery bgp needs router bgp`, or `no ve id (signaling bgp)`. Add the missing line. |
 
 If pseudowires are up but no traffic passes: compare the counters in

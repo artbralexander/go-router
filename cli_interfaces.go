@@ -50,6 +50,7 @@ func (r *Router) allInterfaceViews() ([]ifaceView, error) {
 	for _, i := range ifs {
 		v := ifaceView{Name: i.Name, Index: i.Index, Up: i.Flags&net.FlagUp != 0, MTU: i.MTU, MAC: i.HardwareAddr.String()}
 		_, virtualPort := veth[i.Name]
+		virtualPort = virtualPort && !isPWEther(i.Name) // ours: configured, and removable
 		_, deviceErr := os.Stat("/sys/class/net/" + i.Name + "/device")
 		v.Physical = i.Flags&net.FlagLoopback == 0 && (deviceErr == nil || virtualPort)
 		fillIfaceCounters(&v)
@@ -75,7 +76,7 @@ func configuredText(text string) string {
 	lines := parseCfgTree(text)
 	keep := lines[:0]
 	for _, l := range lines {
-		if name, ok := strings.CutPrefix(l.text, "interface "); ok && len(l.children) == 0 && !loopbackRE.MatchString(linuxName(name)) {
+		if name, ok := strings.CutPrefix(l.text, "interface "); ok && len(l.children) == 0 && !loopbackRE.MatchString(linuxName(name)) && !isPWEther(name) {
 			continue
 		}
 		keep = append(keep, l)
@@ -99,6 +100,7 @@ var newInterfaceTypes = []ifaceType{
 	{"Vlan", "Switch VLAN interface"},
 	{"Port-channel", "Ethernet channel of interfaces"},
 	{"bg", "Bridge interface"},
+	{"pw-ether", "Pseudowire Ethernet interface (ends an xconnect in the router)"},
 }
 
 func interfaceParam(help string, children ...*cliNode) *cliNode {
@@ -201,7 +203,7 @@ func validNewInterface(name string, known map[string]bool) bool {
 		tag := name[len(parent)+1:]
 		return known[parent] && !sviRE.MatchString(parent) && tag[0] != '0' && id <= 4094
 	}
-	if newBundleRE.MatchString(name) || loopbackRE.MatchString(name) {
+	if newBundleRE.MatchString(name) || loopbackRE.MatchString(name) || isPWEther(name) {
 		return true
 	}
 	return newVirtualPort.MatchString(name) && !strings.EqualFold(name, "gre0")

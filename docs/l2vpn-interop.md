@@ -33,6 +33,20 @@ bgprouter port AC, Cisco dot1Q subinterface AC, LDP FEC 128, PW type 5.
 | Restart of the router process on the bgprouter PE | Cisco | 1 ping of 300 lost (0.2 s); LDP was down 9 to 12 s, the kernel state the process leaves kept forwarding |
 | PW type 4 (`vc type vlan`), control word off, status TLV off | unit | not run against the Cisco |
 
+### Ending the pseudowire in the router (`interface pw-ether1`)
+
+The same VC to the Cisco, moved from a port to `interface pw-ether1` with an IPv4 and an
+IPv6 address on the bgprouter PE; the CE behind the Cisco is unchanged.
+
+| Test | Level | Result |
+|---|---|---|
+| Signalling with interface MTU 1500, then `mtu 1478` with `xconnect ... mtu 1500` | Cisco | up |
+| Ping from the router itself, IPv4 and IPv6 | Cisco | 20/20 and 10/10 |
+| Largest IPv4 packet with DF set | Cisco | 1478 bytes pass, 1479 do not (core MTU 1500) |
+| TCP, single stream, from the router itself | Cisco | 820 Mbit/s |
+| `no xconnect`, then the `xconnect` again | Cisco | interface and addresses kept, LOWERLAYERDOWN; 5/5 pings once back |
+| Frames and a ping answered by the router's own stack, two pw-ether interfaces over a core link | bgprouter (kernel test) | pass |
+
 ## VPLS, manual LDP (RFC 4762)
 
 Three PEs, full mesh of FEC 128 pseudowires: two bgprouter, one Cisco (BDI as its CE).

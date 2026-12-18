@@ -48,6 +48,7 @@ type L2VPN struct {
 	mu          sync.Mutex
 	cfg         *L2VPNConfig
 	asn         uint32
+	ifMTU       map[string]int // configured interface MTUs: a pw-ether's is its pseudowire's
 	rid         netip.Addr
 	core        []string
 	pws         map[string]*l2pw // by l2pw.ID
@@ -93,7 +94,8 @@ type vplsBlock struct {
 // l2pw is one pseudowire.
 type l2pw struct {
 	ID     string // "xc:<ac>", "vfi:<name>:<peer>" or "vfi:<name>:ve<id>"
-	Name   string // devices <Name>o and <Name>i
+	Name   string // devices <Name>o and <Name>i; for a pw-ether interface, the interface
+	local  bool   // ends in the router: an xconnect on a pw-ether interface
 	Kind   string // xconnect or vfi
 	Owner  string // the attachment circuit or VFI
 	Bridge int
@@ -156,6 +158,12 @@ func (l *L2VPN) configure(cfg *Config) {
 		l.asn = cfg.BGP.ASN
 	}
 	l.rid = l.cfg.routerIDOf(cfg)
+	l.ifMTU = map[string]int{}
+	for _, ic := range cfg.Interfaces {
+		if ic.MTU != 0 {
+			l.ifMTU[ic.Name] = ic.MTU
+		}
+	}
 	l.core, l.coreSet = nil, false
 	if cfg.MPLS != nil {
 		l.core = slices.Clone(cfg.MPLS.Interfaces)
@@ -291,9 +299,12 @@ func (l *L2VPN) want(remote map[nlri]*vplsRemote) (map[string]*l2pw, map[nlri]lo
 	out := map[string]*l2pw{}
 	routes := map[nlri]localRoute{}
 	add := func(p *l2pw) {
-		if old := l.pws[p.ID]; old != nil {
+		switch old := l.pws[p.ID]; {
+		case p.local:
+			p.Name = p.Owner
+		case old != nil && !old.local:
 			p.Name = old.Name
-		} else {
+		default:
 			p.Name = l.devName(p.ID)
 		}
 		out[p.ID] = p
@@ -317,6 +328,13 @@ func (l *L2VPN) want(remote map[nlri]*vplsRemote) (map[string]*l2pw, map[nlri]lo
 		ldpSpec(p, class, pwFEC{ID: x.VCID, HasID: true}, p.MTU)
 		if p.spec.FEC.Type == pwTypeEthVLAN {
 			p.pushVLAN = vlanOf(x.Interface)
+		}
+		if isPWEther(x.Interface) {
+			p.local = true
+			if x.MTU == 0 && l.ifMTU[x.Interface] != 0 {
+				p.MTU = l.ifMTU[x.Interface]
+				ldpSpec(p, class, pwFEC{ID: x.VCID, HasID: true}, p.MTU)
+			}
 		}
 		add(p)
 	}
@@ -626,7 +644,7 @@ func (l *L2VPN) sync() {
 	// cross-connects that go or change are undone before their pseudowire is
 	xcs := map[string]string{}
 	for _, x := range l.cfg.Xconnects {
-		if p := want["xc:"+x.Interface]; p != nil {
+		if p := want["xc:"+x.Interface]; p != nil && !p.local { // a pw-ether needs none
 			xcs[x.Interface] = p.Name
 		}
 	}
@@ -822,7 +840,7 @@ func ifnameOf(idx int) string {
 
 // planPW is the dataplane state of a pseudowire. Caller holds mu.
 func (l *L2VPN) planPW(p *l2pw) l2PWPlan {
-	plan := l2PWPlan{Name: p.Name, Bridge: p.Bridge, MTU: p.MTU, RxLabel: p.LocalLabel}
+	plan := l2PWPlan{Name: p.Name, Local: p.local, Bridge: p.Bridge, MTU: p.MTU, RxLabel: p.LocalLabel}
 	vlanPW := p.spec.FEC.Type == pwTypeEthVLAN && p.pushVLAN != 0
 	plan.Rx = pwRxValue{CW: p.CW, PopVLAN: vlanPW}
 	if p.Up && p.RemoteLabel != 0 && len(p.Transport) < pwMaxLabels {
@@ -837,7 +855,7 @@ func (l *L2VPN) planPW(p *l2pw) l2PWPlan {
 }
 
 func planEqual(a, b l2PWPlan) bool {
-	return a.Name == b.Name && a.Bridge == b.Bridge && a.MTU == b.MTU && a.RxLabel == b.RxLabel && a.Rx == b.Rx &&
+	return a.Name == b.Name && a.Local == b.Local && a.Bridge == b.Bridge && a.MTU == b.MTU && a.RxLabel == b.RxLabel && a.Rx == b.Rx &&
 		a.Up == b.Up && a.Tx.OutIf == b.Tx.OutIf && a.Tx.NextHop == b.Tx.NextHop && slices.Equal(a.Tx.Labels, b.Tx.Labels) &&
 		a.Tx.CW == b.Tx.CW && a.Tx.PushTCI == b.Tx.PushTCI && a.Tx.TTL == b.Tx.TTL
 }
