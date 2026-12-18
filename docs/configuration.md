@@ -1514,6 +1514,13 @@ interface lan0
  ipv6 nd ra nat64-prefix 64:ff9b::/96 ! PREF64 option (RFC 8781)
  ipv6 nd prefix 2001:db8:1::/64
  ipv6 nd managed-config-flag | ipv6 nd other-config-flag
+ ! more RA options, see dhcp.md#router-advertisements
+ ipv6 nd ra interval 60 20            ! maximum and minimum seconds between RAs
+ ipv6 nd prefix 2001:db8:1::/64 3600 1800 [off-link] [no-autoconfig]   ! lifetimes (or infinite) and flags
+ ipv6 nd router-preference high|medium|low
+ ipv6 nd ra dns search-list home.example
+ ipv6 nd ra route 2001:db8:100::/48 [preference high|medium|low] [lifetime S|infinite]
+ ipv6 nd ra suppress [all]            ! no periodic RAs (answer solicitations), or none at all
 !
 access-list 1 permit 192.168.1.0 0.0.0.255   ! or: ip access-list standard NAME
 ip nat inside source list 1 interface eth0 overload

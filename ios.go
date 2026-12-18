@@ -1984,6 +1984,7 @@ func buildIOSGrammar() map[string]*cliNode {
 	addVPPGrammar(g)
 	addL2VPNGrammar(g)
 	addDHCPGrammar(g)
+	addRAGrammar(g)
 	return g
 }
 
@@ -2658,7 +2659,9 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 		for _, r := range ra.Interfaces {
 			ref := ifLabel(r.Name, r.Address)
 			add(ref, "ipv6 nd ra")
-			if r.Interval != 0 {
+			if r.Interval != 0 && r.MinInterval != 0 {
+				add(ref, fmt.Sprintf("ipv6 nd ra interval %d %d", r.Interval, r.MinInterval))
+			} else if r.Interval != 0 {
 				add(ref, fmt.Sprintf("ipv6 nd ra interval %d", r.Interval))
 			}
 			if r.Lifetime != 0 {
@@ -2684,6 +2687,9 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 			}
 			if r.Other {
 				add(ref, "ipv6 nd other-config-flag")
+			}
+			for _, l := range raExtraLines(r) {
+				add(ref, l)
 			}
 		}
 	}

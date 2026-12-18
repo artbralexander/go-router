@@ -640,6 +640,9 @@ func (c *Config) validateServices() error {
 			return fmt.Errorf("dhcp relay: %w", err)
 		}
 	}
+	if err := c.RA.validate(); err != nil {
+		return fmt.Errorf("ra: %w", err)
+	}
 	if w := c.WAN; w != nil {
 		for _, p := range c.PPPoE {
 			if p.Role == "client" && w.Interface == p.Device {
