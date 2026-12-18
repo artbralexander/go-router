@@ -301,6 +301,7 @@ func cliTree() *cliNode {
 			),
 			kw("etherchannel", "EtherChannel information",
 				kw("summary", "One-line summary per channel-group").do(func(c *cliCtx, _ []string) error { return c.showEtherchannel() }),
+				kw("detail", "Bonding mode, link monitoring and member state").do(func(c *cliCtx, _ []string) error { return c.showEtherchannelDetail() }), // interfaces area
 			).do(func(c *cliCtx, _ []string) error { return c.showEtherchannel() }),
 			kw("crypto", "Encryption information",
 				kw("key", "Keys in the key store",

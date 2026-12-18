@@ -33,6 +33,13 @@ type l2Link struct {
 	VLAN     int    // for VLAN devices: the 802.1Q id
 	Parent   string // for VLAN devices: the underlying device
 	Proto    string // for VLAN devices: 802.1Q or 802.1ad
+	// bonds: failure detection, min-links, primary, LACP system priority
+	MIIMon      int
+	ARPInterval int
+	ARPTargets  []string
+	MinLinks    int
+	Primary     string
+	SysPrio     int
 }
 
 type vlanFlags struct{ PVID, Untagged bool }
@@ -237,21 +244,47 @@ func planL2(cfg *Config, st l2State) ([]l2Cmd, error) {
 	}
 	for _, ch := range l.Channels {
 		dev := channelDev(ch.ID)
-		mode, rate := "802.3ad", orStr(ch.LACPRate, "slow")
-		if chMode[ch.ID] == "on" {
-			mode, rate = "balance-xor", ""
+		mode, rate := ch.bondMode(chMode[ch.ID]), ""
+		if mode == "802.3ad" {
+			rate = orStr(ch.LACPRate, "slow")
+		}
+		sysPrio := 0
+		if mode == "802.3ad" {
+			sysPrio = l.LACPSystemPriority
 		}
 		hash := hashPolicy(l.LoadBalance)
-		if lk, ok := st.Links[dev]; ok && lk.Kind == "bond" && (lk.BondMode != mode || (rate != "" && lk.LACPRate != rate) || lk.Hash != hash) {
+		lk, ok := st.Links[dev]
+		// the mode, LACP settings and a removed primary need a new bond
+		if ok && lk.Kind == "bond" && (lk.BondMode != mode || (rate != "" && lk.LACPRate != rate) || lk.Hash != hash ||
+			sysPrio != 0 && lk.SysPrio != sysPrio || sysPrio == 0 && lk.SysPrio != 0 && lk.SysPrio != 65535 ||
+			lk.Primary != "" && ch.Primary == "") {
 			run("ip", "link", "del", dev)
 			delete(st.Links, dev)
 		}
-		if _, ok := st.Links[dev]; !ok {
-			a := []string{"ip", "link", "add", dev, "type", "bond", "mode", mode, "miimon", "100", "xmit_hash_policy", hash}
+		mon := []string{"miimon", strconv.Itoa(ch.miimon())}
+		if ch.ARPInterval != 0 {
+			mon = []string{"miimon", "0", "arp_interval", strconv.Itoa(ch.ARPInterval), "arp_ip_target", strings.Join(ch.ARPTargets, ",")}
+		}
+		if lk, ok := st.Links[dev]; !ok {
+			a := append([]string{"ip", "link", "add", dev, "type", "bond", "mode", mode}, mon...)
+			a = append(a, "xmit_hash_policy", hash)
 			if rate != "" {
 				a = append(a, "lacp_rate", rate)
 			}
+			if sysPrio != 0 {
+				a = append(a, "ad_actor_sys_prio", strconv.Itoa(sysPrio))
+			}
+			if ch.MinLinks != 0 {
+				a = append(a, "min_links", strconv.Itoa(ch.MinLinks))
+			}
 			run(a...)
+		} else if mii := ch.miimon(); lk.MIIMon != mii && (lk.MIIMon != 0 || lk.ARPInterval != 0 || mii != 100) ||
+			lk.ARPInterval != ch.ARPInterval || !slices.Equal(lk.ARPTargets, ch.ARPTargets) || lk.MinLinks != ch.MinLinks {
+			// failure detection and min-links change in place
+			if ch.ARPInterval == 0 && lk.ARPInterval != 0 {
+				mon = []string{"arp_interval", "0", "miimon", strconv.Itoa(ch.miimon())}
+			}
+			run(append(append([]string{"ip", "link", "set", dev, "type", "bond"}, mon...), "min_links", strconv.Itoa(ch.MinLinks))...)
 		}
 		run("ip", "link", "set", dev, "alias", l2Alias)
 	}
@@ -381,6 +414,9 @@ func planL2(cfg *Config, st l2State) ([]l2Cmd, error) {
 		}
 		if pass == 0 {
 			for _, ch := range l.Channels {
+				if ch.Primary != "" {
+					run("ip", "link", "set", channelDev(ch.ID), "type", "bond", "primary", ch.Primary)
+				}
 				up(channelDev(ch.ID))
 			}
 		}

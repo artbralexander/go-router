@@ -118,11 +118,17 @@ func parseIPLinks(b []byte) (map[string]l2Link, error) {
 		LinkInfo struct {
 			Kind string `json:"info_kind"`
 			Data struct {
-				Mode     string `json:"mode"`
-				LACPRate string `json:"lacp_rate"`
-				Hash     string `json:"xmit_hash_policy"`
-				VLANID   int    `json:"id"`
-				Protocol string `json:"protocol"`
+				Mode     string   `json:"mode"`
+				LACPRate string   `json:"lacp_rate"`
+				Hash     string   `json:"xmit_hash_policy"`
+				VLANID   int      `json:"id"`
+				Protocol string   `json:"protocol"`
+				MIIMon   int      `json:"miimon"`
+				ARPInt   int      `json:"arp_interval"`
+				ARPTgt   []string `json:"arp_ip_target"`
+				MinLinks int      `json:"min_links"`
+				Primary  string   `json:"primary"`
+				SysPrio  int      `json:"ad_actor_sys_prio"`
 			} `json:"info_data"`
 		} `json:"linkinfo"`
 		Link string `json:"link"`
@@ -134,7 +140,9 @@ func parseIPLinks(b []byte) (map[string]l2Link, error) {
 	for _, r := range raw {
 		out[r.Name] = l2Link{Kind: r.LinkInfo.Kind, Master: r.Master, Alias: r.Alias,
 			BondMode: r.LinkInfo.Data.Mode, LACPRate: r.LinkInfo.Data.LACPRate, Hash: r.LinkInfo.Data.Hash,
-			VLAN: r.LinkInfo.Data.VLANID, Parent: r.Link, Proto: r.LinkInfo.Data.Protocol}
+			VLAN: r.LinkInfo.Data.VLANID, Parent: r.Link, Proto: r.LinkInfo.Data.Protocol,
+			MIIMon: r.LinkInfo.Data.MIIMon, ARPInterval: r.LinkInfo.Data.ARPInt, ARPTargets: r.LinkInfo.Data.ARPTgt,
+			MinLinks: r.LinkInfo.Data.MinLinks, Primary: r.LinkInfo.Data.Primary, SysPrio: r.LinkInfo.Data.SysPrio}
 	}
 	return out, nil
 }

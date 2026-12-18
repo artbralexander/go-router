@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"net"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -148,7 +149,29 @@ func l2Global() []*cliNode {
 					kw("rate", "LACP packet rate",
 						kw("fast", "Every second").set(lacpRate("fast")),
 						kw("slow", "Every 30 seconds").set(lacpRate("slow")))),
+				kw("mode", "Bonding mode of a static port-channel (members use channel-group mode on)", bondModeNodes()...),
+				kw("min-links", "Fewest members that must be up for the port-channel to be up",
+					param("<1-16>", "Members").set(chSet(func(ch *ChannelConf, t []string) { ch.MinLinks = atoi(t[3]) }))),
+				kw("link-monitor", "How member link failures are detected",
+					kw("mii", "Poll the member's link state (the default, every 100 ms)",
+						param("<10-10000>", "Milliseconds").set(chSet(func(ch *ChannelConf, t []string) { ch.MIIMon = atoi(t[4]) })).key(3)),
+					kw("arp", "Send ARP probes to the arp-target addresses (static port-channels)",
+						param("<100-10000>", "Milliseconds").set(chSet(func(ch *ChannelConf, t []string) { ch.ARPInterval = atoi(t[4]) })).key(3))),
+				kw("arp-target", "Address the ARP link monitor probes",
+					param("A.B.C.D", "IPv4 address").set(chSet(func(ch *ChannelConf, t []string) {
+						if !slices.Contains(ch.ARPTargets, t[3]) {
+							ch.ARPTargets = append(ch.ARPTargets, t[3])
+						}
+					})).many()),
+				kw("primary", "Member that carries the traffic while it is up (active-backup, balance-tlb, balance-alb)",
+					interfaceParam("Member interface").set(chSet(func(ch *ChannelConf, t []string) { ch.Primary = t[3] }))),
 			).set(func(b *iosB, t []string) error { b.channelDef(atoi(t[1])); return nil })),
+		kw("lacp", "Global LACP configuration",
+			kw("system-priority", "LACP system priority",
+				param("<1-65535>", "Priority (default 32768)").set(func(b *iosB, t []string) error {
+					b.l2().LACPSystemPriority = atoi(t[2])
+					return nil
+				}))),
 		kw("lldp", "Global LLDP configuration",
 			kw("run", "Enable LLDP globally").set(func(b *iosB, _ []string) error {
 				if b.l2().LLDP == nil {
@@ -166,6 +189,27 @@ func l2Global() []*cliNode {
 
 func lb(m string) func(b *iosB, t []string) error {
 	return func(b *iosB, _ []string) error { b.l2().LoadBalance = m; return nil }
+}
+
+// chSet applies a "port-channel N ..." setting.
+func chSet(f func(ch *ChannelConf, t []string)) func(b *iosB, t []string) error {
+	return func(b *iosB, t []string) error { f(b.channelDef(atoi(t[1])), t); return nil }
+}
+
+func bondModeNodes() []*cliNode {
+	help := map[string]string{
+		"active-backup": "One member carries the traffic, the others stand by",
+		"balance-xor":   "Members chosen by the load-balance hash (the default for mode on)",
+		"broadcast":     "Every frame on every member",
+		"balance-rr":    "Round robin over the members",
+		"balance-tlb":   "Adaptive transmit load balancing",
+		"balance-alb":   "Adaptive transmit and receive load balancing",
+	}
+	var out []*cliNode
+	for _, m := range bondModes {
+		out = append(out, kw(m, help[m]).set(chSet(func(ch *ChannelConf, _ []string) { ch.Mode = m })).key(3))
+	}
+	return out
 }
 
 func lacpRate(r string) func(b *iosB, t []string) error {
@@ -236,6 +280,17 @@ func l2Interface() []*cliNode {
 					kw("active", "Enable LACP unconditionally").set(chMode("active")),
 					kw("passive", "Enable LACP only if a LACP device is present").set(chMode("passive")),
 					kw("on", "Enable Etherchannel only (static)").set(chMode("on"))))),
+		kw("port-channel", "Port-channel interface subcommands",
+			kw("min-links", "Fewest members that must be up for the port-channel to be up",
+				param("<1-16>", "Members").set(func(b *iosB, t []string) error {
+					m := poIfRE.FindStringSubmatch(b.iface)
+					if m == nil {
+						return fmt.Errorf("port-channel min-links belongs on a port-channel interface (po1, po2, ...)")
+					}
+					id, _ := strconv.Atoi(m[1])
+					b.channelDef(id).MinLinks = atoi(t[2])
+					return nil
+				}))),
 		kw("lacp", "LACP interface subcommands",
 			kw("rate", "Set LACP packet rate",
 				kw("fast", "LACP packets every second").set(ifLacpRate("fast")),
@@ -359,6 +414,28 @@ func renderL2Global(w func(int, string, ...any), sep func(), l *L2Config) {
 		if ch.LACPRate != "" {
 			w(0, "port-channel %d lacp rate %s", ch.ID, ch.LACPRate)
 		}
+		if ch.Mode != "" {
+			w(0, "port-channel %d mode %s", ch.ID, ch.Mode)
+		}
+		if ch.MinLinks != 0 {
+			w(0, "port-channel %d min-links %d", ch.ID, ch.MinLinks)
+		}
+		if ch.MIIMon != 0 {
+			w(0, "port-channel %d link-monitor mii %d", ch.ID, ch.MIIMon)
+		}
+		if ch.ARPInterval != 0 {
+			w(0, "port-channel %d link-monitor arp %d", ch.ID, ch.ARPInterval)
+		}
+		for _, a := range ch.ARPTargets {
+			w(0, "port-channel %d arp-target %s", ch.ID, a)
+		}
+		if ch.Primary != "" {
+			w(0, "port-channel %d primary %s", ch.ID, ch.Primary)
+		}
+	}
+	if l.LACPSystemPriority != 0 {
+		w(0, "lacp system-priority %d", l.LACPSystemPriority)
+		wrote = true
 	}
 	if lc := l.LLDP; lc != nil {
 		w(0, "lldp run")

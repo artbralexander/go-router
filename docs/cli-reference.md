@@ -58,6 +58,7 @@ from the `linux` shell:
 | `show mac address-table static` | Static entries |
 | `show etherchannel` | EtherChannel information |
 | `show etherchannel summary` | One-line summary per channel-group |
+| `show etherchannel detail` | Per channel: bonding mode, link monitor, LACP rate and system priority, min-links, primary and active member; per member: link, bundled, speed, duplex, link failures, LACP partner |
 | `show lldp` | LLDP information |
 | `show lldp neighbors` | LLDP neighbor information |
 | `show lldp neighbors detail` | Show detailed information |

@@ -1655,8 +1655,23 @@ VLANs, switch ports, bridge groups, port-channels, spanning tree, the MAC table 
 are configured as in IOS and described in [layer2.md](layer2.md): `vlan N`,
 `switchport mode access|trunk`, `switchport access vlan`, `switchport trunk allowed|native vlan`,
 `switchport protected`, `bridge N protocol ieee`, `bridge-group N`, `channel-group N mode`,
-`port-channel N lacp rate`, `port-channel load-balance`, `spanning-tree ...`,
+`port-channel N lacp rate`, `port-channel load-balance`, `port-channel N mode`,
+`port-channel N min-links`, `port-channel N link-monitor mii|arp`, `port-channel N arp-target`,
+`port-channel N primary`, `lacp system-priority`, `spanning-tree ...`,
 `mac address-table ...`, `lldp run|timer|holdtime`, `no lldp transmit|receive`.
+
+A static active-backup channel with ARP monitoring:
+
+```
+port-channel 2 mode active-backup
+port-channel 2 primary eth5
+port-channel 2 link-monitor arp 200
+port-channel 2 arp-target 10.0.0.1
+interface eth5
+ channel-group 2 mode on
+interface eth6
+ channel-group 2 mode on
+```
 
 ## IPv4 and IPv6 multicast DNS reflection
 

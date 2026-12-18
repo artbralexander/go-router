@@ -223,6 +223,57 @@ func (c *cliCtx) showEtherchannel() error {
 	return w.Flush()
 }
 
+// showEtherchannelDetail is "show etherchannel detail": mode, link monitoring and per
+// member state, from /proc/net/bonding.
+func (c *cliCtx) showEtherchannelDetail() error {
+	st, err := c.l2Status()
+	if err != nil {
+		return err
+	}
+	for i, ch := range st.Channels {
+		if i > 0 {
+			fmt.Fprintln(c.out)
+		}
+		state := "down"
+		if ch.Up {
+			state = "up"
+		}
+		fmt.Fprintf(c.out, "Group: %d  Port-channel: %s (%s)  Protocol: %s\n", ch.ID, ch.Dev, state, ch.Protocol)
+		fmt.Fprintf(c.out, "  Mode: %s\n", orStr(ch.Mode, "unknown"))
+		switch {
+		case ch.ARPInterval != 0:
+			fmt.Fprintf(c.out, "  Link monitoring: ARP every %d ms to %s\n", ch.ARPInterval, ch.ARPTargets)
+		case ch.MIIMon != 0:
+			fmt.Fprintf(c.out, "  Link monitoring: MII every %d ms\n", ch.MIIMon)
+		}
+		if ch.LACPRate != "" {
+			fmt.Fprintf(c.out, "  LACP rate: %s  System priority: %d\n", ch.LACPRate, ch.SysPrio)
+		}
+		if ch.MinLinks != 0 {
+			fmt.Fprintf(c.out, "  Min links: %d\n", ch.MinLinks)
+		}
+		if ch.Primary != "" {
+			fmt.Fprintf(c.out, "  Primary: %s\n", ch.Primary)
+		}
+		if ch.Active != "" {
+			fmt.Fprintf(c.out, "  Active member: %s\n", ch.Active)
+		}
+		w := c.tab()
+		fmt.Fprintln(w, "  Port\tLink\tBundled\tSpeed\tDuplex\tFailures\tPartner")
+		for _, m := range ch.Members {
+			b := "no"
+			if m.Bundled {
+				b = "yes"
+			}
+			fmt.Fprintf(w, "  %s\t%s\t%s\t%s\t%s\t%d\t%s\n", m.Name, m.Link, b, orStr(m.Speed, "-"), orStr(m.Duplex, "-"), m.Failures, orStr(m.Partner, "-"))
+		}
+		if err := w.Flush(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (c *cliCtx) showBridge() error {
 	st, err := c.l2Status()
 	if err != nil {

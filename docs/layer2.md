@@ -76,6 +76,42 @@ interface po1
 Members of one channel must all use LACP or all be static. `show etherchannel summary`
 shows `po1(SU)` and each member as `(P)` bundled, `(I)` stand-alone or `(D)` down.
 
+### Bonding modes, link monitoring and min-links
+
+A channel whose members use LACP (`active`/`passive`) is an 802.3ad bond. A static
+channel (`mode on`) is `balance-xor` unless `port-channel N mode` picks another Linux
+bonding mode:
+
+```
+port-channel 2 mode active-backup           ! or balance-xor, broadcast, balance-rr, balance-tlb, balance-alb
+port-channel 2 primary eth5                 ! preferred member (active-backup, balance-tlb, balance-alb)
+port-channel 2 link-monitor arp 200         ! ARP probes every 200 ms instead of MII polling
+port-channel 2 arp-target 10.0.0.1          ! one line per target, up to 16
+port-channel 1 link-monitor mii 50          ! MII polling interval, 10-10000 ms (default 100)
+port-channel 1 min-links 2                  ! or: interface po1 / port-channel min-links 2
+lacp system-priority 100                    ! LACP actor system priority (default 32768)
+interface eth5
+ channel-group 2 mode on
+interface eth6
+ channel-group 2 mode on
+```
+
+- `mode` needs static members; LACP channels are always 802.3ad. `primary` must be a
+  member and needs `active-backup`, `balance-tlb` or `balance-alb`.
+- ARP monitoring is for static channels only (LACP has its own keepalive) and needs at
+  least one `arp-target`; it replaces MII polling. The targets must answer ARP on the
+  channel's subnet, or every member is declared down.
+- `min-links N` keeps the port-channel down (carrier off) until N members are up.
+- Changing the link monitor or min-links updates the running bond in place. Changing
+  the mode, the LACP rate or system priority, the load-balance hash, or removing
+  `primary` recreates the bond: the members leave and rejoin, and traffic over the
+  channel stops for a moment.
+
+`show etherchannel detail` prints, per channel, the mode, the link monitor, the LACP
+rate and system priority, min-links, the primary and active member, and per member
+its link state, whether it is bundled, speed, duplex, link failure count and LACP
+partner (all read from `/proc/net/bonding`).
+
 ## Spanning tree
 
 ```
@@ -165,7 +201,7 @@ timers and counters. LLDP runs on Ethernet interfaces except loopback, `sw0`, `b
 ## Show commands
 
 `show vlan [brief|id N]`, `show interfaces switchport [IFACE]`, `show spanning-tree`,
-`show mac address-table`, `show etherchannel summary`, `show bridge`, `show lldp`,
+`show mac address-table`, `show etherchannel summary`, `show etherchannel detail`, `show bridge`, `show lldp`,
 `show lldp neighbors`. The API is `/api/l2` and `/api/lldp`.
 
 ## What the daemon owns
