@@ -50,11 +50,36 @@ The code is in [bgp.go](../bgp.go) (sessions), [bgp_rib.go](../bgp_rib.go) (RIB)
 ### Sessions
 
 - BGP-4 with 4-byte AS numbers.
-- Capabilities: multiprotocol, route refresh and 4-byte AS.
+  - A neighbor without the 4-byte AS capability (RFC 6793 calls it an OLD speaker)
+    sees AS_TRANS (23456) for every AS number above 65535, and the real numbers in the
+    AS4_PATH and AS4_AGGREGATOR attributes, which the router adds for it. What such a
+    neighbor sends is put back together the same way, so best path selection, loop
+    detection and policy see the real path. A malformed AS4_PATH is dropped and the
+    routes kept; behind an AGGREGATOR that is not AS_TRANS, AS4_PATH is ignored, as the
+    RFC says. From a 4-byte neighbor the two attributes are ignored and not passed on.
+- Capabilities: multiprotocol, route refresh and 4-byte AS. When the capabilities do
+  not fit in the OPEN's 255-byte parameter field (many address families), the
+  extended format of RFC 9072 is used; FRR and current IOS XR and Junos accept it.
 - Families: IPv4 and IPv6 unicast, VPNv4 and VPNv6, and L2VPN EVPN. Each neighbor
   activates its own set.
 - The router listens on `:179` and also dials out every `connect-retry` seconds, unless
-  the neighbor is `passive`. A connection collision is resolved by router ID.
+  the neighbor is `passive`. A connection collision is resolved by router ID; with
+  equal router IDs, the connection opened by the side with the higher AS is kept
+  (RFC 6286).
+- **Router ID:** an OPEN with the router's own ID is refused from an iBGP or
+  confederation neighbor (`Bad BGP Identifier`). An eBGP neighbor may have the same ID
+  (RFC 6286).
+- **A neighbor that does not read:** each session queues at most 256 MiB of updates.
+  A neighbor that takes them slower than they are produced, for that long, is reset with
+  `Cease/Out of Resources` rather than let the queue take the router's memory; the
+  session then starts again from the beginning. A full Internet table is some tens of
+  megabytes. A write that makes no progress for 30 seconds also ends the session.
+- **Message size:** a route whose path attributes do not fit in a 4096-byte UPDATE (an
+  AS path of hundreds of ASes, or thousands of communities) is not advertised, and is
+  withdrawn if an earlier version was. A longer message would make the neighbor reset
+  the session. `show bgp neighbors` counts these routes.
+- **Timers:** `timers bgp` and `neighbor ... timers` take a hold time of 0 (neighbor
+  only: no keepalives) or 3 to 65535 seconds; `connect_retry` is 1 to 65535 seconds.
 - An iBGP neighbor is one whose `remote-as` equals the local AS, or `remote-as internal`.
   `remote-as external` accepts any AS other than our own or a confederation member's, and
   learns it from the neighbor's OPEN; `show bgp summary` shows the learned AS.

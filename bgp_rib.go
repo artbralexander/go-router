@@ -1206,7 +1206,32 @@ func (b *BGP) exportAttrs(s *session, best *bgpPath) *pathAttrs {
 			a.NextHop = best.Attrs.NextHop
 		}
 	}
+	if a != nil && !b.attrsFit(s, best.NLRI, a) {
+		return nil // withdrawn instead, so the neighbor does not keep an older version
+	}
 	return a
+}
+
+// updateRoom is what an UPDATE needs besides the path attributes for one route: the
+// header, the two length fields, MP_REACH_NLRI's own fields with the longest next hop,
+// and a generous NLRI (an EVPN MAC/IP route is 54 bytes).
+const updateRoom = bgpHeaderLen + 4 + 4 + 5 + 32 + 64
+
+// attrsFit reports whether a route with these attributes fits in one UPDATE (4096
+// bytes). One that does not, say from a long AS path or thousands of communities, is
+// not advertised: a longer message makes the neighbor reset the session.
+func (b *BGP) attrsFit(s *session, n nlri, a *pathAttrs) bool {
+	if len(encodeAttrs(a, s.as4, a.NextHop.Is4()))+updateRoom <= bgpMaxLen {
+		return true
+	}
+	s.peer.oversize.Add(1)
+	if now := time.Now(); now.Sub(s.oversizeLog) >= time.Minute {
+		s.oversizeLog = now
+		b.log.Warn("route not advertised: its path attributes do not fit in a BGP message",
+			"peer", s.peer.addr, "prefix", n.Prefix, "as_path_length", a.asPathLen(),
+			"communities", len(a.Communities)+len(a.ExtCommunities)+len(a.LargeCommunities), "total", s.peer.oversize.Load())
+	}
+	return false
 }
 
 // ---------------------------------------------------------------- status
@@ -1225,8 +1250,10 @@ type BGPNeighborStatus struct {
 	MsgOut   uint64         `json:"msg_out"`
 	// RFC 7606: UPDATEs whose routes were treated as withdrawn, and malformed
 	// attributes that were dropped, since the daemon started.
-	Malformed    uint64            `json:"malformed_updates,omitempty"`
-	Discarded    uint64            `json:"discarded_attributes,omitempty"`
+	Malformed uint64 `json:"malformed_updates,omitempty"`
+	Discarded uint64 `json:"discarded_attributes,omitempty"`
+	// routes not advertised because their attributes do not fit in a message
+	Oversize     uint64            `json:"oversize_routes,omitempty"`
 	LastError    string            `json:"last_error,omitempty"`
 	Description  string            `json:"description,omitempty"`
 	Configured   []string          `json:"configured_families,omitempty"`
@@ -1307,7 +1334,7 @@ func (b *BGP) NeighborStatus() []BGPNeighborStatus {
 		p.mu.Lock()
 		st := BGPNeighborStatus{
 			Address: p.addr.String(), RemoteAS: p.remoteAS(), State: p.state, Type: "ebgp",
-			MsgIn: p.msgIn.Load(), MsgOut: p.msgOut.Load(), Malformed: p.malformed.Load(), Discarded: p.discarded.Load(), LastError: p.lastError, Description: p.cfg.Description,
+			MsgIn: p.msgIn.Load(), MsgOut: p.msgOut.Load(), Malformed: p.malformed.Load(), Discarded: p.discarded.Load(), Oversize: p.oversize.Load(), LastError: p.lastError, Description: p.cfg.Description,
 			SoftIn: p.cfg.SoftReconfigIn,
 		}
 		if p.confed {

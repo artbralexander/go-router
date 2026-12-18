@@ -383,6 +383,9 @@ func (c *cliCtx) showBGPNeighbors(addr string) error {
 		if n.Malformed > 0 || n.Discarded > 0 {
 			fmt.Fprintf(c.out, "    Malformed updates: %d treated as withdrawn, %d attributes discarded\n", n.Malformed, n.Discarded)
 		}
+		if n.Oversize > 0 {
+			fmt.Fprintf(c.out, "    Routes not advertised (attributes too large for a message): %d\n", n.Oversize)
+		}
 		fams := n.Families
 		if len(fams) == 0 {
 			fams = n.Configured

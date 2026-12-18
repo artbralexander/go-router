@@ -380,9 +380,45 @@ func encodeOpen(o *bgpOpenMsg) []byte {
 	b = binary.BigEndian.AppendUint16(b, o.HoldTime)
 	id := o.RouterID.As4()
 	b = append(b, id[:]...)
-	b = append(b, byte(2+len(caps)), 2, byte(len(caps)))
-	b = append(b, caps...)
-	return bgpMessage(bgpOpen, b)
+	return bgpMessage(bgpOpen, append(b, openParams(caps)...))
+}
+
+// openParams packs the capabilities into the OPEN's optional parameters. A parameter
+// holds at most 255 bytes, so a long list goes into several, split between
+// capabilities; and when all of them pass 255 bytes, the length of the whole field does
+// not fit in its byte either, so the extended format of RFC 9072 is used.
+func openParams(caps []byte) []byte {
+	var params [][]byte
+	for len(caps) > 0 {
+		n := 0 // capabilities that fit in this parameter
+		for n+2 <= len(caps) && n+2+int(caps[n+1]) <= 255 {
+			n += 2 + int(caps[n+1])
+		}
+		if n == 0 {
+			break // a malformed capability: should not happen, encode what fits
+		}
+		params, caps = append(params, caps[:n]), caps[n:]
+	}
+	total := 0
+	for _, p := range params {
+		total += 2 + len(p)
+	}
+	if total <= 255 {
+		out := []byte{byte(total)}
+		for _, p := range params {
+			out = append(append(out, 2, byte(len(p))), p...)
+		}
+		return out
+	}
+	var ext []byte
+	for _, p := range params {
+		ext = append(ext, 2)
+		ext = binary.BigEndian.AppendUint16(ext, uint16(len(p)))
+		ext = append(ext, p...)
+	}
+	out := []byte{255, 255}
+	out = binary.BigEndian.AppendUint16(out, uint16(len(ext)))
+	return append(out, ext...)
 }
 
 func decodeOpen(b []byte) (_ *bgpOpenMsg, err error) {
@@ -713,6 +749,7 @@ var attrNames = map[uint8]string{
 	attrLocalPref: "LOCAL_PREF", attrAtomicAggregate: "ATOMIC_AGGREGATE", attrAggregator: "AGGREGATOR",
 	attrCommunities: "COMMUNITIES", attrOriginatorID: "ORIGINATOR_ID", attrClusterList: "CLUSTER_LIST",
 	attrExtCommunities: "EXTENDED_COMMUNITIES", attrLargeCommunity: "LARGE_COMMUNITY",
+	attrAS4Path: "AS4_PATH", attrAS4Aggregator: "AS4_AGGREGATOR",
 }
 
 func attrName(t uint8) string {
@@ -871,6 +908,11 @@ func decodeUpdateOpts(b []byte, o updateOpts) (_ *bgpUpdateMsg, err error) {
 	}
 	a := &pathAttrs{}
 	seen := map[uint8]bool{}
+	var (
+		as4Path  []asSegment // AS4_PATH and AS4_AGGREGATOR from an OLD neighbor
+		havePath bool
+		as4Agg   []byte
+	)
 	for len(attrBytes) > 0 {
 		// An attribute that does not fit in the attributes field: what follows it
 		// cannot be found, the NLRI field after the attributes still can (section 4).
@@ -1030,6 +1072,24 @@ func decodeUpdateOpts(b []byte, o updateOpts) (_ *bgpUpdateMsg, err error) {
 			for i := 0; i < l; i += 4 {
 				a.ClusterList = append(a.ClusterList, addr4(v[i:]))
 			}
+		case attrAS4Path:
+			// from a NEW neighbor it must not be there and is dropped (RFC 6793 4.1)
+			// an error in it means discarding it, not the routes (RFC 6793 section 6)
+			if !as4 {
+				if flags&(flagOptional|flagTransitive) != flagOptional|flagTransitive {
+					discard()
+				} else if as4Path, havePath = decodeAS4Path(v); !havePath {
+					discard()
+				}
+			}
+		case attrAS4Aggregator:
+			if !as4 {
+				if l == 8 && flags&(flagOptional|flagTransitive) == flagOptional|flagTransitive {
+					as4Agg = v
+				} else {
+					discard()
+				}
+			}
 		case attrPMSITunnel:
 			a.PMSI = append([]byte(nil), v...)
 		case attrTunnelEncap:
@@ -1113,6 +1173,9 @@ func decodeUpdateOpts(b []byte, o updateOpts) (_ *bgpUpdateMsg, err error) {
 			}
 		}
 	}
+	if !as4 && seen[attrASPath] {
+		as4Received(a, as4Path, havePath, as4Agg, seen[attrAggregator])
+	}
 	// a missing well-known mandatory attribute: treat-as-withdraw (section 3.d)
 	if len(u.NLRI) > 0 || (u.MPReach != nil && len(u.MPReach.NLRI) > 0) {
 		for _, t := range []uint8{attrOrigin, attrASPath} {
@@ -1194,6 +1257,9 @@ func encodeAttrs(a *pathAttrs, as4, withNextHop bool) []byte {
 		}
 		ag := a.AggregatorAddr.As4()
 		b = appendAttr(b, flagOptional|flagTransitive, attrAggregator, append(v, ag[:]...))
+	}
+	if !as4 {
+		b = appendAS4(b, a)
 	}
 	if len(a.Communities) > 0 {
 		var v []byte
