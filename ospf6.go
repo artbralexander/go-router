@@ -129,6 +129,7 @@ type ospf6Nbr struct {
 }
 
 func newOSPF6(cfg *OSPF6Config, rid netip.Addr, mrib *MainRIB) (*OSPF6, error) {
+	cfg = activeOSPF6(cfg)
 	area, err := netip.ParseAddr(cfg.Area)
 	if err != nil || !area.Is4() {
 		return nil, fmt.Errorf("ospf6 area must be dotted quad, got %q", cfg.Area)

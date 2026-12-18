@@ -297,6 +297,9 @@ type OSPFIfaceConf struct {
 	Area string `json:"area,omitempty"`
 	// Auth enables simple-password or MD5 authentication on the interface.
 	Auth *OSPFAuth `json:"auth,omitempty"`
+	// Inactive: settings only ("ip ospf cost" without "ip ospf 1 area"); OSPF does
+	// not run on the interface unless a network statement covers it (ospf_network.go).
+	Inactive bool `json:"inactive,omitempty"`
 }
 
 // ISISAuth is an IS-IS authentication key: cleartext (RFC 1195), HMAC-MD5

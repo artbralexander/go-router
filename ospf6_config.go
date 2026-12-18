@@ -31,6 +31,9 @@ type OSPF6IfaceConf struct {
 	DeadInterval  int    `json:"dead_interval,omitempty"`
 	// Auth enables the RFC 7166 authentication trailer on the interface.
 	Auth *OSPF6Auth `json:"auth,omitempty"`
+	// Inactive: settings only ("ipv6 ospf cost" without "ipv6 ospf 1 area"); OSPFv3
+	// does not run on the interface (protocols area).
+	Inactive bool `json:"inactive,omitempty"`
 }
 
 // OSPF6AreaConf holds the area range summarization of an area.

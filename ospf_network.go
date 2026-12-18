@@ -74,7 +74,12 @@ func networkFor(nets []netip.Prefix, areas []string, a netip.Addr) (string, bool
 // when there are no network statements.
 func expandNetworks(cfg *OSPFConfig, addrs []ifAddr) *OSPFConfig {
 	if len(cfg.Networks) == 0 {
-		return cfg
+		if !slices.ContainsFunc(cfg.Interfaces, func(ic OSPFIfaceConf) bool { return ic.Inactive }) {
+			return cfg
+		}
+		out := *cfg
+		out.Interfaces = slices.DeleteFunc(slices.Clone(cfg.Interfaces), func(ic OSPFIfaceConf) bool { return ic.Inactive })
+		return &out
 	}
 	var nets []netip.Prefix
 	var areas []string
@@ -104,12 +109,14 @@ func expandNetworks(cfg *OSPFConfig, addrs []ifAddr) *OSPFConfig {
 				continue
 			}
 			if area, ok := networkFor(nets, areas, a.Prefix.Addr()); ok && ic.Area == "" {
-				out.Interfaces[i].Area = area
+				out.Interfaces[i].Area, out.Interfaces[i].Inactive = area, false
 				break
 			}
 		}
 		explicit[name] = true
 	}
+	// settings-only interfaces that no network statement covers do not run OSPF
+	out.Interfaces = slices.DeleteFunc(out.Interfaces, func(ic OSPFIfaceConf) bool { return ic.Inactive })
 	for _, a := range addrs {
 		if explicit[a.Name] {
 			continue
@@ -171,4 +178,33 @@ func validateOSPFNetworks(c *OSPFConfig) error {
 		}
 	}
 	return nil
+}
+
+// markInactiveOSPF marks the OSPF and OSPFv3 interfaces that IOS text gave
+// settings ("ip ospf cost", "ip ospf bfd", ...) but no area: as on IOS, such
+// settings do not run OSPF on the interface. "passive-interface X" alone still does
+// (it advertises the interface's network), as it always has.
+func markInactiveOSPF(c *Config) {
+	if o := c.OSPF; o != nil {
+		for i := range o.Interfaces {
+			ic := &o.Interfaces[i]
+			ic.Inactive = ic.Area == "" && !ic.Passive
+		}
+	}
+	if o := c.OSPF6; o != nil {
+		for i := range o.Interfaces {
+			ic := &o.Interfaces[i]
+			ic.Inactive = ic.Area == "" && !ic.Passive
+		}
+	}
+}
+
+// activeOSPF6 is cfg without its inactive interfaces.
+func activeOSPF6(cfg *OSPF6Config) *OSPF6Config {
+	if !slices.ContainsFunc(cfg.Interfaces, func(ic OSPF6IfaceConf) bool { return ic.Inactive }) {
+		return cfg
+	}
+	out := *cfg
+	out.Interfaces = slices.DeleteFunc(slices.Clone(cfg.Interfaces), func(ic OSPF6IfaceConf) bool { return ic.Inactive })
+	return &out
 }

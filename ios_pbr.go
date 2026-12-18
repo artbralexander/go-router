@@ -89,8 +89,10 @@ func pbrGrammar(g map[string]*cliNode) {
 		e.Match.IPv6Address = t[3]
 		return nil
 	})))
+	ifNames := param("LINE", "Interface names")
+	ifNames.interfaceArg = true // Tab completes interface names
 	match.children = append(match.children, kw("interface", "Output interface of the packet (NAT route-maps)",
-		param("LINE", "Interface names").set(rm(func(e *RouteMapEntry, t []string) error {
+		ifNames.set(rm(func(e *RouteMapEntry, t []string) error {
 			names := strings.Fields(t[2])
 			for _, n := range names {
 				if len(n) > 15 || strings.ContainsAny(n, "\"\\") {

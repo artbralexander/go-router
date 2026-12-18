@@ -1273,7 +1273,7 @@ func buildIOSGrammar() map[string]*cliNode {
 			kw("router-id", "Override configured router identifier",
 				param("A.B.C.D", "Router ID").set(func(b *iosB, t []string) error { b.c.RouterID = t[2]; return nil })),
 			kw("flowspec", "Distributed traffic filtering",
-				kw("interface", "Enforce on ingress", param("WORD", "Linux interface").set(func(b *iosB, t []string) error { b.c.BGP.FlowInterface = linuxName(t[3]); return nil })),
+				kw("interface", "Enforce on ingress", interfaceParam("Linux interface").set(func(b *iosB, t []string) error { b.c.BGP.FlowInterface = linuxName(t[3]); return nil })),
 				kw("discard", "Originate discard rule", param("WORD", "Prefix[,protocol,dport]").set(func(b *iosB, t []string) error { b.c.BGP.FlowRules = appendUnique(b.c.BGP.FlowRules, t[3]); return nil }))),
 			kw("bmp", "BGP Monitoring Protocol", kw("collector", "BMP v3 collector", param("WORD", "IP:port").set(func(b *iosB, t []string) error { b.c.BGP.BMPCollector = t[3]; return nil }))),
 			kw("ebgp-requires-policy", "Require explicit import and export policies").set(func(b *iosB, _ []string) error { b.c.BGP.RequirePolicy = true; return nil }),
@@ -2085,6 +2085,7 @@ func parseIOS(text string) (*Config, error) {
 	if err := b.finish(); err != nil {
 		return nil, err
 	}
+	markInactiveOSPF(b.c) // protocols area (ospf_network.go)
 	// reuse the JSON validation and defaults
 	data, err := json.Marshal(b.c)
 	if err != nil {
@@ -2441,7 +2442,9 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 	if o := c.OSPF; o != nil {
 		for _, i := range o.Interfaces {
 			ref := ifLabel(i.Name, i.Address)
-			if !i.Passive || i.Cost != 0 || i.Network != "" || i.Priority != nil {
+			if i.Inactive { // settings only (ospf_network.go)
+				touch(ref)
+			} else if !i.Passive || i.Cost != 0 || i.Network != "" || i.Priority != nil {
 				add(ref, "ip ospf 1 area "+orStr(i.Area, o.Area))
 			} else {
 				touch(ref)
@@ -2477,7 +2480,9 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 	}
 	if o := c.OSPF6; o != nil {
 		for _, i := range o.Interfaces {
-			add(i.Name, "ipv6 ospf 1 area "+orStr(i.Area, o.Area))
+			if !i.Inactive { // settings only (ospf_network.go)
+				add(i.Name, "ipv6 ospf 1 area "+orStr(i.Area, o.Area))
+			}
 			if i.Network != "" && i.Network != "broadcast" {
 				add(i.Name, "ipv6 ospf network "+i.Network)
 			}

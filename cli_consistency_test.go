@@ -138,17 +138,14 @@ func slicesContains(s []string, v string) bool {
 // configuration, on purpose or as a known gap of another area:
 //   - "switchport mode": the access and trunk settings imply their mode, as there is no
 //     dynamic mode (layer 2 design, docs/layer2.md).
-//   - OSPF: any "ip ospf" interface setting or "passive-interface" puts the interface in
-//     area 0, so "no ip ospf N area A" and "no interface X" (with "passive-interface X")
-//     come back. Owned by the routing protocols area.
+//   - OSPF: "passive-interface X" names an interface to advertise, so "no interface X"
+//     comes back with it (docs/configuration.md, OSPF).
 //   - BGP: a neighbor without "activate" lines is active in IPv4 and IPv6 unicast, so the
 //     last "no neighbor X activate" comes back. Owned by the routing protocols area.
 func impliedByOthers(text string, path []string, line string) bool {
 	in := func(prefix string) bool { return len(path) > 0 && strings.HasPrefix(path[0], prefix) }
 	switch {
 	case in("interface ") && strings.HasPrefix(line, "switchport mode "):
-		return true
-	case in("interface ") && (strings.HasPrefix(line, "ip ospf ") || strings.HasPrefix(line, "ipv6 ospf ")):
 		return true
 	case len(path) == 0 && strings.HasPrefix(line, "interface ") && strings.Contains(text, " passive-interface "+strings.TrimPrefix(line, "interface ")+"\n"):
 		return true
