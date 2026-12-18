@@ -33,8 +33,9 @@ By default every configuration line applies as it is typed, as on IOS. With
 service commit-mode
 ```
 
-`configure terminal` only builds a candidate. Turn it off again with
-`no service commit-mode` followed by `commit`.
+`configure terminal` only builds a candidate. Typed in a session without commit mode, it
+applies at once and the rest of that session already collects a candidate. Turn it off
+again with `no service commit-mode` followed by `commit`.
 
 | Command | Does |
 |---|---|
@@ -45,9 +46,21 @@ service commit-mode
 | `abort` | Drops the changes and leaves |
 | `end`, `exit` | Ask `commit them? [yes/no/cancel]` if anything is uncommitted |
 
-`commit` is refused if another session changed the running configuration meanwhile.
+`commit confirmed [SECONDS | minutes N]` applies the candidate on trial: it is rolled back
+by the router unless `commit` or `configure confirm` follows in time. `commit comment TEXT`
+describes the change in the archive. See [config-management.md](config-management.md).
+
+`commit` is refused if another session changed the running configuration meanwhile: the
+CLI sends the hash of the configuration the candidate was built on, the router compares it,
+and the CLI then enters your lines again on top of the new configuration for you to check
+and commit. Without commit mode the same happens line by line, and the lines are applied on
+top at once.
 Commit mode applies to the CLI only; the web UI and API always apply what they post.
 `write memory` is still needed to keep a committed change across a restart.
+
+Rollbacks (`rollback configuration`, `configure replace`, a confirmed change that runs out)
+are changes like any other: they go through the same comparison, unit by unit, so they
+interrupt only what differs.
 
 ## What each change does
 

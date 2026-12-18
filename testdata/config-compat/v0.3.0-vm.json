@@ -1,0 +1,5 @@
+{
+  "hostname": "bgprouter",
+  "router_id": "10.255.255.1",
+  "interface_naming": "cisco"
+}

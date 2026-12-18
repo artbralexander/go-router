@@ -9,6 +9,8 @@ ip netns exec host ip link set lo up
 ip netns exec host ip link set eth0 up
 ip netns exec host ip addr add 10.77.0.10/24 dev eth0
 ip netns exec host ip addr add 10.77.1.10/24 dev eth0
+# the commit-confirm checks add 10.77.2.1/24 as a secondary address on lan0
+ip netns exec host ip route add 10.77.2.0/24 dev eth0
 ip link add dummy9 type dummy
 ip link set dummy9 up
 mkdir -p /var/lib/bgprouter

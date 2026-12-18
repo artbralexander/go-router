@@ -1,0 +1,328 @@
+{
+  "router_id": "10.255.0.1",
+  "bgp": {
+    "asn": 65001,
+    "hold_time": 30,
+    "peer_groups": {
+      "UPSTREAM": {
+        "default_originate": true,
+        "maximum_prefix": 5000,
+        "keepalive": 10
+      }
+    },
+    "aggregates": [
+      {
+        "prefix": "192.168.0.0/16"
+      }
+    ],
+    "networks": [
+      "172.16.0.0/24",
+      "2001:db8:172::/64"
+    ],
+    "redistribute": [
+      "ospf",
+      "isis"
+    ],
+    "neighbors": [
+      {
+        "address": "10.91.1.3",
+        "remote_as": 65002,
+        "description": "frr-bgp",
+        "peer_group": "UPSTREAM",
+        "families": [
+          "ipv4",
+          "ipv6",
+          "ipv4-multicast",
+          "ipv6-multicast",
+          "ipv4-vpn",
+          "ipv6-vpn"
+        ],
+        "route_map_in": "FROM-FRR",
+        "route_map_out": "TO-FRR",
+        "soft_reconfiguration_inbound": true,
+        "bfd": true,
+        "bfd_profile": "lab",
+        "password": "labmd5",
+        "ttl_security_hops": 1
+      },
+      {
+        "address": "10.91.4.3",
+        "remote_as": 65004,
+        "description": "frr-evpn",
+        "families": [
+          "evpn"
+        ]
+      }
+    ],
+    "graceful_restart": true,
+    "multicast_networks": [
+      "172.16.50.0/24",
+      "2001:db8:172:50::/64"
+    ]
+  },
+  "ospf": {
+    "area": "0.0.0.0",
+    "redistribute": [
+      "bgp",
+      "isis"
+    ],
+    "interfaces": [
+      {
+        "address": "10.91.2.2",
+        "network": "broadcast",
+        "cost": 10,
+        "auth": {
+          "type": "md5",
+          "key": "labospf",
+          "key_id": 1
+        },
+        "bfd": true
+      },
+      {
+        "address": "10.91.6.2",
+        "area": "0.0.0.1",
+        "network": "broadcast",
+        "cost": 10
+      },
+      {
+        "address": "172.16.0.1",
+        "passive": true
+      },
+      {
+        "address": "10.95.0.1",
+        "passive": true
+      }
+    ]
+  },
+  "isis": {
+    "net": "49.0001.0000.0000.0001.00",
+    "hostname": "go-router",
+    "is_type": "level-1-2",
+    "area_auth": {
+      "type": "md5",
+      "key": "labarea"
+    },
+    "domain_auth": {
+      "type": "md5",
+      "key": "labdomain"
+    },
+    "redistribute": [
+      "bgp",
+      "ospf"
+    ],
+    "interfaces": [
+      {
+        "address": "10.91.3.2",
+        "metric": 10,
+        "circuit_type": "level-2-only",
+        "auth": {
+          "type": "md5",
+          "key": "labkey"
+        }
+      },
+      {
+        "address": "10.91.5.2",
+        "metric": 10,
+        "network": "broadcast",
+        "priority": 100,
+        "auth": {
+          "type": "md5",
+          "key": "labkey"
+        }
+      },
+      {
+        "address": "172.16.0.1",
+        "passive": true
+      }
+    ]
+  },
+  "evpn": {
+    "vtep_ip": "10.91.4.2",
+    "vnis": [
+      {
+        "vni": 10100,
+        "route_target": "65000:10100",
+        "ports": [
+          {
+            "name": "h1"
+          }
+        ]
+      }
+    ]
+  },
+  "policy": {
+    "prefix_lists": {
+      "LOCAL-NETS": [
+        {
+          "seq": 5,
+          "action": "permit",
+          "prefix": "172.16.0.0/24"
+        }
+      ]
+    },
+    "community_lists": {
+      "FRR-TAG": {
+        "entries": [
+          {
+            "seq": 5,
+            "action": "permit",
+            "values": [
+              "65002:100"
+            ]
+          }
+        ]
+      }
+    },
+    "route_maps": {
+      "FROM-FRR": [
+        {
+          "seq": 10,
+          "action": "permit",
+          "match": {
+            "community": "FRR-TAG"
+          },
+          "set": {
+            "local_preference": 150,
+            "community": [
+              "65001:2"
+            ],
+            "community_additive": true
+          }
+        },
+        {
+          "seq": 20,
+          "action": "permit"
+        }
+      ],
+      "TO-FRR": [
+        {
+          "seq": 10,
+          "action": "permit",
+          "match": {
+            "prefix_list": "LOCAL-NETS"
+          },
+          "set": {
+            "as_path_prepend": [
+              65001
+            ],
+            "community": [
+              "65001:100",
+              "65001:200"
+            ],
+            "large_community": [
+              "65001:0:1"
+            ],
+            "extcommunity_soo": [
+              "65001:7"
+            ]
+          }
+        },
+        {
+          "seq": 20,
+          "action": "permit"
+        }
+      ]
+    }
+  },
+  "interfaces": [
+    {
+      "name": "blue0",
+      "addresses": [
+        "10.210.1.1/24",
+        "2001:db8:210:1::1/64"
+      ],
+      "vrf": "blue"
+    },
+    {
+      "name": "h5",
+      "addresses": [
+        "10.200.1.1/24",
+        "2001:db8:200:1::1/64"
+      ],
+      "vrf": "red"
+    }
+  ],
+  "vrfs": [
+    {
+      "name": "red",
+      "route_targets": [
+        "65000:5000"
+      ],
+      "vni": 5000,
+      "bgp": {
+        "redistribute": [
+          "connected"
+        ]
+      }
+    },
+    {
+      "name": "blue",
+      "rd": "65001:1",
+      "route_targets": [
+        "65000:300"
+      ],
+      "bgp": {
+        "redistribute": [
+          "connected"
+        ]
+      }
+    }
+  ],
+  "ospf6": {
+    "area": "0.0.0.0",
+    "redistribute": [
+      "bgp"
+    ],
+    "interfaces": [
+      {
+        "name": "fd00:91:2::2",
+        "network": "broadcast",
+        "cost": 10,
+        "bfd": true
+      }
+    ]
+  },
+  "bfd": {
+    "profiles": [
+      {
+        "name": "lab",
+        "detect_multiplier": 3,
+        "receive_interval": 200,
+        "transmit_interval": 200
+      }
+    ]
+  },
+  "static_routes": [
+    {
+      "prefix": "10.99.0.0/24",
+      "next_hop": "10.91.1.3",
+      "distance": 0,
+      "bfd": true,
+      "bfd_profile": "lab",
+      "bfd_multihop": true,
+      "bfd_source": "10.91.1.2"
+    }
+  ],
+  "pim": {
+    "interfaces": [
+      {
+        "address": "10.91.2.2",
+        "hello_interval": 10
+      },
+      {
+        "address": "10.95.0.1"
+      }
+    ],
+    "rp_addresses": [
+      {
+        "address": "10.91.2.2",
+        "group": "239.9.0.0/16"
+      },
+      {
+        "address": "192.168.2.1",
+        "group": "239.8.0.0/16"
+      }
+    ],
+    "join_prune_interval": 30
+  }
+}

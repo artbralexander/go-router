@@ -51,6 +51,7 @@ type cliNode struct {
 
 type cliCtx struct {
 	candidate *cfgSession
+	mgmt      cliMgmt // configuration sessions, locks and confirmed commits (cli_cfgmgmt.go)
 
 	applied  string // what the last config POST applied without a restart ("policy")
 	api      string
@@ -271,6 +272,7 @@ func cliTree() *cliNode {
 			kw("tech-support", "Show system information for Tech-Support").do(func(c *cliCtx, _ []string) error { return c.showTechSupport() }),
 			kw("logging", "Show the contents of logging buffers").do(func(c *cliCtx, _ []string) error { return c.showLogging(200) }),
 			kw("startup-config", "Contents of startup configuration").do(func(c *cliCtx, _ []string) error { return c.showStartup() }),
+		).with(cfgMgmtShowNodes()...).with( // archive, commit history, locks: cli_cfgmgmt.go
 			kw("interfaces", "Interface status and configuration",
 				kw("brief", "Brief summary").do(func(c *cliCtx, _ []string) error { return c.showInterfaces() }),
 				kw("status", "Line status").do(func(c *cliCtx, _ []string) error { return c.showInterfacesStatus() }),
@@ -443,20 +445,27 @@ func cliTree() *cliNode {
 			kw("isis", "IS-IS information", isisShowNodes()...),
 		),
 		kw("configure", "Enter configuration mode",
-			kw("terminal", "Configure from the terminal").do(func(c *cliCtx, _ []string) error { return c.configure() }),
-		).do(func(c *cliCtx, _ []string) error { return c.configure() }),
+			kw("terminal", "Configure from the terminal", configureTerminalNodes()...).do(func(c *cliCtx, _ []string) error { return c.configure() }),
+		).with(configureNodes()...).do(func(c *cliCtx, _ []string) error { return c.configure() }),
+		rollbackNode(), eraseNode(), moreNode(), // cli_cfgmgmt.go
 		cryptoNode(),
 		kw("write", "Write running configuration to memory",
 			kw("memory", "Write to NV memory").do(func(c *cliCtx, _ []string) error { return c.writeMemory() }),
+			kw("erase", "Erase the startup configuration").do(func(c *cliCtx, _ []string) error { return c.eraseStartup() }),
 		).do(func(c *cliCtx, _ []string) error { return c.writeMemory() }),
 		kw("copy", "Copy from one file to another",
 			kw("running-config", "Copy from current system configuration",
 				kw("startup-config", "Copy to startup configuration").do(func(c *cliCtx, _ []string) error { return c.writeMemory() }),
+				copyRunningFile(),
 			),
-			param("WORD", "Image to copy: http(s)://..., usb:NAME, cdrom:NAME or a path",
+			copyStartupNode(),
+			param("WORD", "Image to copy: http(s)://..., usb:NAME, cdrom:NAME or a path; or a configuration file",
+				kw("running-config", "Merge the file into the running configuration").do(func(c *cliCtx, a []string) error { return c.copyConfig(a[0], "running-config") }),
+				kw("startup-config", "Make the file the startup configuration").do(func(c *cliCtx, a []string) error { return c.copyConfig(a[0], "startup-config") }),
 				param("WORD", "flash: or flash:NAME").do(func(c *cliCtx, a []string) error { return c.copyFile(a) })),
 		),
 		kw("clear", "Reset functions",
+			clearConfigLockNode(),
 			kw("ip", "IP",
 				kw("bgp", "Clear BGP connections", clearTargets()...),
 				dhcpClearNode(),
