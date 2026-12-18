@@ -209,3 +209,9 @@ P0/P1 gaps; kernel dependencies.
   Open: lifecycle scenario check "DNS listening on lan0" fails on parity (DNS default listeners).
 - 2026-12-18: the user asked to continue with later waves but with at most 2-3 agents at a time.
   Started vp-wan-ha (multi-WAN, VRRP port). Running: config, interfaces, wan-ha.
+- 2026-12-18: combined labs on parity with every wave-1 area except config merged (bgprouter-parity-dind):
+  verify.sh 141/0, reconfig.sh 142/0, firewall 114/0, firewall6 31/0, nat 61/0, dns 41/0,
+  routing 39/0, dhcp 19/0, pd-renumber 13/0, scenarios: home 57/0/0, recovery 28/0/6 (skips
+  are vp-config features), lifecycle 86/0 after fixing the check for device-bound DNS listeners.
+  How to run each lab correctly: scratchpad coord-labs2.sh (routing.sh and dhcp/verify.sh run
+  inside `docker run --privileged ... bgplab-gorouter`, pd-renumber in bgplab-qa).
