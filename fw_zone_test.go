@@ -243,3 +243,132 @@ func TestFirewallExplain(t *testing.T) {
 		t.Errorf("mixed families accepted")
 	}
 }
+
+// QA: "ip nat inside" makes an interface trusted only when it is in no zone, and
+// neighbor discovery is accepted before user rules that drop everything.
+func TestNATInsideTrustAndND(t *testing.T) {
+	c := aclConfig(t, `router-id 1.1.1.1
+interface eth0
+ ip address 203.0.113.1/24
+ ip nat outside
+interface eth1
+ ip address 10.1.0.1/24
+ ip nat inside
+interface eth2
+ ip address 10.2.0.1/24
+ ip nat inside
+ zone-member security GUEST
+zone security GUEST
+firewall
+ rule input drop in eth2
+`)
+	s, err := compileRouterFirewall(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(s, `iifname { "eth1" } counter accept comment "lan"`) || strings.Contains(s, `"eth2" } counter accept comment "lan"`) {
+		t.Errorf("trusted LAN:\n%s", s)
+	}
+	nd := strings.Index(s, `comment "ipv6 nd"`)
+	drop := strings.Index(s, `iifname "eth2" counter drop`)
+	if nd < 0 || drop < 0 || nd > drop {
+		t.Errorf("nd accept must come before user input rules (nd %d, rule %d):\n%s", nd, drop, s)
+	}
+	// NAT itself still covers the zone member
+	if !strings.Contains(s, `"eth2"`) {
+		t.Error("eth2 lost its NAT")
+	}
+	k := FWPacket{In: "eth2", Proto: 6, Src: netip.MustParseAddr("10.2.0.5"), Dst: netip.MustParseAddr("10.2.0.1"), DPort: 443, ICMPType: -1, ICMPCode: -1, TCPFlags: 2}
+	c.Firewall.Rules = nil
+	x, err := explainFirewall(c, k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, st := range x.Steps {
+		if strings.Contains(st.Stage, "LAN") {
+			t.Errorf("zone member treated as trusted LAN: %+v", x.Steps)
+		}
+	}
+	k = FWPacket{In: "eth2", Proto: 58, Src: netip.MustParseAddr("fe80::1"), Dst: netip.MustParseAddr("ff02::2"), ICMPType: 133, ICMPCode: 0}
+	if x, _ := explainFirewall(c, k); x.Verdict != "accept" {
+		t.Errorf("router solicitation: %+v", x)
+	}
+}
+
+// the guest example of docs/firewall.md
+const guestDocIOS = `router-id 1.1.1.1
+interface eth0
+ ip address 203.0.113.1/24
+interface eth1
+ ip address 10.1.0.1/24
+interface eth2
+ ip address 10.2.0.1/24
+zone security LAN
+zone security GUEST
+zone security WAN
+interface eth0
+ ip nat outside
+ zone-member security WAN
+interface eth1
+ ip nat inside
+ zone-member security LAN
+interface eth2
+ ip nat inside
+ zone-member security GUEST
+ip access-list extended GUEST-TO-ROUTER
+ permit udp any host 10.2.0.1 eq 53
+ permit udp any any eq 67
+class-map type inspect match-any ANY
+ match protocol tcp
+ match protocol udp
+ match protocol icmp
+class-map type inspect match-all GUEST-SERVICES
+ match access-group name GUEST-TO-ROUTER
+policy-map type inspect ALLOW
+ class type inspect ANY
+  inspect
+policy-map type inspect GUEST-SELF
+ class type inspect GUEST-SERVICES
+  pass
+zone-pair security LAN-WAN source LAN destination WAN
+ service-policy type inspect ALLOW
+zone-pair security LAN-SELF source LAN destination self
+ service-policy type inspect ALLOW
+zone-pair security GUEST-WAN source GUEST destination WAN
+ service-policy type inspect ALLOW
+zone-pair security GUEST-SELF source GUEST destination self
+ service-policy type inspect GUEST-SELF
+`
+
+func TestGuestZoneDocExample(t *testing.T) {
+	c := aclConfig(t, guestDocIOS)
+	if _, err := compileRouterFirewall(c); err != nil {
+		t.Fatal(err)
+	}
+	pk := func(in, out string, proto int, src, dst string, dport int) string {
+		x, err := explainFirewall(c, FWPacket{In: in, Out: out, Proto: proto, Src: netip.MustParseAddr(src), Dst: netip.MustParseAddr(dst), SPort: 40000, DPort: dport, ICMPType: -1, ICMPCode: -1, TCPFlags: 2})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return x.Verdict
+	}
+	for _, tc := range []struct {
+		in, out  string
+		proto    int
+		src, dst string
+		port     int
+		want     string
+	}{
+		{"eth2", "", 17, "10.2.0.5", "10.2.0.1", 53, "accept"},
+		{"eth2", "", 6, "10.2.0.5", "10.2.0.1", 443, "drop"},
+		{"eth2", "", 17, "10.2.0.5", "10.1.0.1", 53, "drop"},
+		{"eth2", "eth1", 6, "10.2.0.5", "10.1.0.9", 22, "drop"},
+		{"eth2", "eth0", 6, "10.2.0.5", "8.8.8.8", 443, "accept"},
+		{"eth1", "", 6, "10.1.0.5", "10.1.0.1", 443, "accept"},
+		{"eth0", "", 6, "8.8.8.8", "203.0.113.1", 443, "drop"},
+	} {
+		if got := pk(tc.in, tc.out, tc.proto, tc.src, tc.dst, tc.port); got != tc.want {
+			t.Errorf("%+v: %s", tc, got)
+		}
+	}
+}

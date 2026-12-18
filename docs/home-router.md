@@ -200,7 +200,11 @@ The configuration is compiled into an nftables ruleset (table `inet bgprouter`, 
 atomically with `nft -f`. Filtering and translation are done by the kernel.
 
 - **Zones:** `ip nat inside` marks an interface as LAN and `ip nat outside` as WAN.
-  - LAN traffic is trusted.
+  - LAN traffic is trusted: it may reach the router (the web UI and SSH included) and be
+    forwarded anywhere. An interface that is also a `zone-member security` is not: there
+    `ip nat inside` means NAT only, and the zone firewall decides. Use that for a guest
+    network that needs NAT but must not reach the router; see
+    [firewall.md](firewall.md#nat-inside-trust-and-zones).
   - Traffic arriving on the WAN is dropped, unless it is a reply, a port forward, a DHCP
     client reply or ICMP. This is where the router differs from IOS, which filters nothing
     because of these two commands.
@@ -209,6 +213,11 @@ atomically with `nft -f`. Filtering and translation are done by the kernel.
 - **Rules:** `rule input|forward|output accept|drop|reject [in IF] [out IF] [src P] [dst P] [proto ...] [dport N[-M]] [log] [comment ...]`.
   Rules are evaluated in the order written, before the automatic allowances and the zone
   defaults. `log` writes each match to the kernel log with the prefix `fw ACTION: `.
+  Neighbor and router discovery and MLD are accepted before the `input` rules, so `rule
+  input drop in IF` does not cut IPv6 on the link. An `input` rule without `dst` matches
+  every address of the router: `rule input accept in guest proto udp dport 53` opens DNS
+  on all the router's addresses, the other LANs' gateways included. Add `dst` with the
+  guest gateway's address.
 - **`mss-clamp`:** clamps the TCP MSS to the path MTU, for PPPoE and tunnels.
 
 `show firewall` prints the ruleset as the kernel currently holds it (`nft list table ...`).

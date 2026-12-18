@@ -402,7 +402,7 @@ func compileRulesetPol(c *FirewallConfig, d *DHCP6Config, control []string, vrfO
 	for _, z := range []struct {
 		names []string
 		set   *string
-	}{{c.LAN, &lanVRF}, {c.WAN, &wanVRF}} {
+	}{{c.trustedLAN(), &lanVRF}, {c.WAN, &wanVRF}} {
 		var members []string
 		for _, n := range z.names {
 			if inVRF(n) {
@@ -415,8 +415,8 @@ func compileRulesetPol(c *FirewallConfig, d *DHCP6Config, control []string, vrfO
 			}
 		}
 	}
-	if len(c.LAN) > 0 {
-		if lan, err = nftIfset(c.LAN); err != nil {
+	if trusted := c.trustedLAN(); len(trusted) > 0 {
+		if lan, err = nftIfset(trusted); err != nil {
 			return "", nil, fmt.Errorf("lan: %w", err)
 		}
 	}
@@ -459,6 +459,7 @@ func compileRulesetPol(c *FirewallConfig, d *DHCP6Config, control []string, vrfO
 			w("    iifname %q ip6 saddr fe80::/10 udp sport 546 udp dport 547 counter accept comment \"dhcpv6 server\"", pool.Name)
 		}
 	}
+	ndRulesInput(w)
 	for _, l := range chains["input"] {
 		w("    %s", l)
 	}
@@ -713,4 +714,27 @@ func firewallStatus() (string, error) {
 		}
 	}
 	return string(out), nil
+}
+
+// trustedLAN is the LAN zone: the "ip nat inside" interfaces whose traffic the
+// firewall accepts. An interface that is a member of a security zone is not in it:
+// for a zone member, "ip nat inside" is NAT only, and the zone firewall (or, for
+// traffic to the router with no zone-pair to self, the input policy) decides.
+func (c *FirewallConfig) trustedLAN() []string {
+	var out []string
+	for _, l := range c.LAN {
+		if c.Zones.zoneOf(l) == "" {
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
+// ndRulesInput accepts the ICMPv6 a link needs before any user rule can drop it:
+// neighbor and router discovery (hop limit 255, so only from the link itself) and
+// MLD (link-local source). Only an inbound access list ("ipv6 traffic-filter",
+// which runs earlier) can still drop them, with an explicit deny.
+func ndRulesInput(w func(string, ...any)) {
+	w("    icmpv6 type { nd-router-solicit, nd-router-advert, nd-neighbor-solicit, nd-neighbor-advert } ip6 hoplimit 255 counter accept comment \"ipv6 nd\"")
+	w("    ip6 saddr { fe80::/10, :: } icmpv6 type { mld-listener-query, mld-listener-report, mld-listener-done, mld2-listener-report } counter accept comment \"ipv6 mld\"")
 }

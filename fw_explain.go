@@ -173,6 +173,14 @@ func explainFirewall(c *Config, k FWPacket) (*FWExplain, error) {
 		step("input", "loopback", "accept")
 		return done("accept")
 	}
+	if hook == "input" && k.Proto == 58 && k.ICMPType >= 133 && k.ICMPType <= 136 {
+		step("input", "neighbor and router discovery are accepted before the rules (hop limit 255)", "accept")
+		return done("accept")
+	}
+	if hook == "input" && k.Proto == 58 && (k.ICMPType >= 130 && k.ICMPType <= 132 || k.ICMPType == 143) && k.Src.Is6() && (k.Src.IsLinkLocalUnicast() || k.Src.IsUnspecified()) {
+		step("input", "MLD from a link-local source is accepted before the rules", "accept")
+		return done("accept")
+	}
 	// legacy rules come first in each chain, then the zone firewall (input: after
 	// the router's own services), then the LAN and WAN zones
 	rules := func() (string, bool) {
@@ -215,7 +223,7 @@ func explainFirewall(c *Config, k FWPacket) (*FWExplain, error) {
 		x.Notes = append(x.Notes, "NAT is not evaluated: give the addresses as the filter sees them (after destination NAT)")
 	}
 	in := func(list []string) bool { return k.In != "" && slices.Contains(list, k.In) }
-	if in(f.LAN) {
+	if in(f.trustedLAN()) {
 		step(hook+": LAN zone", "packets from a LAN interface are accepted", "accept")
 		return x.afterOK("accept", pol, k, a, done)
 	}

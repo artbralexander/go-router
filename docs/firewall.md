@@ -383,3 +383,78 @@ Result: ACCEPT
 - It shows what the configuration says, not what the kernel did with a real packet. When
   the two disagree, compare with the counters (`show access-lists`) and
   `nft list table inet bgprouter`.
+
+## NAT inside, trust and zones
+
+Without zones, `ip nat inside` does two things: the interface is the inside of NAT, and it
+is a trusted LAN (everything from it is accepted, to the router and forwarded). A guest
+network that needs NAT would therefore be trusted too. As soon as an interface is a
+`zone-member security`, `ip nat inside` means NAT only: the zone firewall decides what the
+interface may reach, and traffic to the router with no zone-pair to `self` goes to the
+input policy (`input-policy`, default `accept`). `ip nat outside` keeps dropping
+unsolicited traffic to the router, unless a zone-pair to `self` allows it first.
+
+Configurations without zones behave as before. To take a guest network out of the
+trusted LAN, put every interface in a zone (traffic from a zone member to an interface in
+no zone is dropped) and give the guest zone its own pairs:
+
+```
+zone security LAN
+zone security GUEST
+zone security WAN
+interface eth0
+ ip nat outside
+ zone-member security WAN
+interface eth1
+ ip nat inside
+ zone-member security LAN
+interface eth2
+ ip nat inside
+ zone-member security GUEST
+!
+ip access-list extended GUEST-TO-ROUTER
+ permit udp any host 10.2.0.1 eq 53
+ permit udp any any eq 67
+class-map type inspect match-any ANY
+ match protocol tcp
+ match protocol udp
+ match protocol icmp
+class-map type inspect match-all GUEST-SERVICES
+ match access-group name GUEST-TO-ROUTER
+policy-map type inspect ALLOW
+ class type inspect ANY
+  inspect
+policy-map type inspect GUEST-SELF
+ class type inspect GUEST-SERVICES
+  pass
+zone-pair security LAN-WAN source LAN destination WAN
+ service-policy type inspect ALLOW
+zone-pair security LAN-SELF source LAN destination self
+ service-policy type inspect ALLOW
+zone-pair security GUEST-WAN source GUEST destination WAN
+ service-policy type inspect ALLOW
+zone-pair security GUEST-SELF source GUEST destination self
+ service-policy type inspect GUEST-SELF
+```
+
+The guest gets DNS on its own gateway address and DHCP, and nothing else of the router;
+it cannot reach the LAN because there is no GUEST-LAN pair.
+
+## IPv6 neighbor discovery is protected
+
+The input chain accepts neighbor and router discovery (ICMPv6 types 133-136 with hop limit
+255, which only a packet from the link itself can have) and MLD from link-local sources
+before any `firewall rule`, zone-pair or input policy. A blanket `rule input drop in IF` or
+a zone-pair to `self` with `class-default drop` does not break IPv6 on the link. To drop
+them anyway, deny them explicitly in an inbound IPv6 access list (`ipv6 traffic-filter
+NAME in`), which runs before the input chain; IPv6 access lists already permit neighbor
+discovery implicitly, as on IOS, unless an entry denies it.
+
+## Anti-spoofing defaults
+
+The VM image and the lab set `rp_filter` to 0 on every interface: asymmetric routing,
+BFD echo and MPLS need it, and the router cannot know which interfaces carry asymmetric
+traffic. So there is no reverse-path check by default. Configure it per interface with
+`ip verify unicast source reachable-via rx|any allow-default` (see
+[Reverse-path and bogon filtering](#reverse-path-and-bogon-filtering)), and add
+`firewall drop-bogons` on internet-facing interfaces.
