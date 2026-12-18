@@ -131,6 +131,21 @@ See [policy-routing.md](policy-routing.md).
 | `show ip policy` | Interfaces with `ip policy route-map` (and `local`), then per route-map entry and VRF: the action, its state (active, or why the packets are routed normally) and the packets and bytes it matched |
 | `show ipv6 policy` | The same for `ipv6 policy route-map` |
 
+## Multi-WAN and VRRP
+
+See [multi-wan.md](multi-wan.md) and [vrrp.md](vrrp.md).
+
+| Command | Shows |
+|---|---|
+| `show wan uplinks` | One line per uplink: state (active, standby, down, shutdown), gateways, track and its state, weight, metric, share of new IPv4 and IPv6 connections, since when, and why it is down |
+| `show wan uplinks detail` | Per uplink also: interface, DHCP client state, address, gateways per family, mark, table, changes, flushed connections and new connections the balancer gave it |
+| `show vrrp` | Every VRRP group in detail (same as `show vrrp detail`) |
+| `show vrrp detail` | Per group: state and reason, since when, virtual addresses and MAC, interval, preemption and delay, priority (effective and configured), tracked objects and their state, sync group, master router and its interval, counters |
+| `show vrrp brief` | One line per group: interface, group, family, priority, interval, owner, preemption, state, master address, group address |
+| `show vrrp interface WORD` | The groups of one interface, in detail |
+| `show vrrp interface WORD brief` | The same, one line per group |
+| `show vrrp vrf NAME [brief\|detail]` | The groups in a VRF |
+
 ## BGP
 
 | Command | Shows |
@@ -523,6 +538,9 @@ needs the header `X-Requested-With: bgprouter`.
 | `/api/dhcp6/leases` | DHCPv6 address leases |
 | `/api/pppoe` | PPPoE workers and kernel sessions by source port |
 | `/api/wan` | WAN status including DHCPv6-PD, or 404 when unconfigured |
+| `/api/wan/uplinks` | Status of the further DHCP clients of multi-WAN (one entry per interface, as `/api/wan`) |
+| `/api/multi-wan` | Multi-WAN: `configured`, `vrf`, `hash`, `error`, and `uplinks[]` with `name`, `interface`, `state`, `reason`, `gateway`, `gateway6`, `address`, `track`, `track_up`, `weight`, `metric`, `share_ipv4`, `share_ipv6`, `mark`, `table`, `flush_connections`, `last_change`, `changes`, `connections_flushed`, `new_connections` |
+| `/api/vrrp` | VRRP groups (`?vrf=NAME`): `interface`, `id`, `family`, `vrf`, `state` (Init, Backup, Master, Fault, Shutdown), `reason`, `addresses`, `priority`, `effective_priority`, `preempt`, `preempt_delay`, `advertise_ms`, `master_address`, `master_advertise_ms`, `local_address`, `virtual_mac`, `mac`, `sync_group`, `tracks` (`track`, `decrement`, `up`), `last_change`, `master_transitions`, `adverts_sent`, `adverts_received` |
 | `/api/dns` | DNS forwarder status, or 404 when unconfigured. `busy` counts queries that arrived with every upstream slot taken |
 | `/api/dns/cache` | DNS cache entries (`?name=` filters, `?limit=` caps, default 1000) and the total, or 404 when unconfigured |
 | `/api/dns/cache/clear` | POST: empty the DNS cache, or one name with `?name=`; returns the number of entries dropped |

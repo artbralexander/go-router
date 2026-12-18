@@ -231,6 +231,8 @@ without VPP, and forwards it.
 | BGP FlowSpec filtering (`flowspec interface`) | all | the filter is a tc classifier |
 | `mpls ip` with a backend other than `vpp` | that port | the label table it uses is not VPP's |
 | L2VPN: an `xconnect` or a `bridge-domain` member, when an xconnect or VFI is configured | the attachment circuit's port (the parent of `PORT.N`) | pseudowires are eBPF programs on the kernel's devices ([l2vpn.md](l2vpn.md)) |
+| VRRP group (`vrrp N address-family ...`) | its interface | advertisements and virtual addresses use the kernel's interface ([vrrp.md](vrrp.md)) |
+| A further WAN DHCP client (multi-WAN) | its interface | the DHCP client runs on the kernel's interface |
 | L2VPN with an xconnect or VFI | every `mpls ip` port | the pseudowire decapsulation runs on the kernel's core interfaces; VPP would drop the pseudowire labels it does not know |
 
 The DNS forwarder and the dynamic DNS client need no kernel-mode port: queries to the
@@ -253,6 +255,9 @@ is dropped.
 VRF (`nexthop-vrf`) becomes a VPP path out of that interface, whose own table is then
 used, in both directions. VPN routes imported between VRFs are labelled or tunnelled,
 and go to VPP like any other.
+
+**Multi-WAN** (`wan uplink`) is rejected with `dataplane vpp`: it steers connections with
+conntrack marks and ip rules that VPP does not see ([multi-wan.md](multi-wan.md)).
 
 **Policy routing** (`ip policy route-map`) uses the kernel's packet marks and ip rules,
 which VPP has no equivalent for: a port with a policy is put into kernel mode, and `show
