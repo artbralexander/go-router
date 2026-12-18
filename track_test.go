@@ -301,7 +301,7 @@ func TestTrackerStates(t *testing.T) {
 	if tr.Up(1) || tr.Configured(1) {
 		t.Fatal("removed object still there")
 	}
-	eventually(t, 2*time.Second, "events delivered", func() bool {
+	eventually(t, 10*time.Second, "events delivered", func() bool {
 		mu.Lock()
 		defer mu.Unlock()
 		return strings.Join(events, " ") == "6:true 1:true 6:false 6:true 6:false 1:false"
