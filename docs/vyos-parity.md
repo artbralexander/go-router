@@ -332,9 +332,35 @@ Owner: branch `vp-qos`.
 
 | Feature | VyOS equivalent | Before | Now | Pri | Cfg | Show | Tests | DP | Missing / limitations |
 |---|---|---|---|---|---|---|---|---|---|
-| _audit pending_ | | | | | | | | | |
+| Egress shaper with classes: guaranteed rate and ceiling | `qos policy shaper`, `class N bandwidth/ceiling` | MISSING | COMPLETE | P0 | yes | yes | yes | yes | IOS MQC: `policy-map`, `bandwidth [percent\|remaining percent]`, `shape average`; HTB tree, root `4242:`. `lab/qos.sh`: TCP through a 4 Mbit/s shaper measures 3.83 Mbit/s of payload |
+| Simple interface shaper (home WAN) | `rate-control`, shaper `default` class | MISSING | COMPLETE | P0 | yes | yes | yes | yes | `class class-default` + `shape average` + `fair-queue`, two lines of policy |
+| Hierarchical shaping | shaper classes inside a parent rate, `shaper-hfsc` | MISSING | COMPLETE | P1 | yes | yes | yes | yes | `service-policy CHILD` under a shaped class, two levels. HTB, not HFSC |
+| Priority / low-latency class | `priority-queue`, shaper class `priority` | MISSING | COMPLETE | P0 | yes | yes | yes | yes | `priority KBPS\|percent N [burst]`, capped at its rate. Lab: EF pings 0 ms average while best effort queues ~480 ms behind a bulk flow |
+| fq_codel | `fq-codel`, `queue-type fq-codel` | MISSING | COMPLETE | P0 | yes | yes | yes | yes | `fair-queue`. Lab: a sparse flow stays at 2-3 ms under load |
+| CAKE | `qos policy cake` | MISSING | IMPLEMENTED BUT UNTESTED | P1 | yes | yes | yes | no | `fair-queue cake` (extension); a lone shaped class-default becomes one cake root. The lab kernel (WSL2) has no `sch_cake`: only the reported failure is verified there; the VM image's kernel has the module (not booted for this) |
+| Fair queue (SFQ) | `fair-queue` | MISSING | PARTIAL | P2 | yes | yes | yes | yes | IOS's `fair-queue` is fq_codel here; no SFQ |
+| Drop-tail / queue length | `drop-tail`, `queue-limit` | MISSING | COMPLETE | P2 | yes | yes | yes | yes | `queue-limit N packets` (pfifo); the lab's priority test runs over a 1000-packet FIFO |
+| Random early detection | `random-detect` | MISSING | IMPLEMENTED BUT UNTESTED | P2 | yes | yes | yes | no | `random-detect`: adaptive RED with hard drop; no per-DSCP WRED profiles. tc commands unit-tested, not run against traffic |
+| Weighted round robin | `round-robin` (DRR) | MISSING | PARTIAL | P3 | yes | yes | yes | yes | Weighted sharing through `bandwidth remaining percent` (HTB); no DRR quantum per class |
+| Policing on input | `limiter`, `qos interface X ingress` | MISSING | COMPLETE | P1 | yes | yes | yes | yes | `police cir BPS [bc] conform-action/exceed-action` in an input policy (nftables `limit rate over`). Lab: 1 Mbit/s policer holds TCP at 1.07 Mbit/s over 8 s, drops counted. nftables' bucket adds one second at the CIR to `bc` |
+| Policing on output | shaper class `ceiling` with drop | MISSING | IMPLEMENTED BUT UNTESTED | P1 | yes | yes | yes | no | Same chains as input, in postrouting; unit-tested only |
+| DSCP marking | `set-dscp` | MISSING | COMPLETE | P1 | yes | yes | yes | yes | `set dscp`, `set precedence`, `set-dscp-transmit` actions; IPv4 marking checked at the far end in the lab, IPv6 unit-tested |
+| Match DSCP / precedence | `match ip dscp` | MISSING | COMPLETE | P1 | yes | yes | yes | yes | Up to 8 values, names or numbers, `match not`; IPv4 and IPv6 |
+| Match addresses, ports, protocol, TCP flags | `match ip source/destination address/port`, `protocol`, `tcp` | MISSING | COMPLETE | P1 | yes | yes | yes | yes | `match access-group` with IPv4 and IPv6 extended lists (lab: ports 5002/5003); no address object groups, MAC or time ranges in QoS lists |
+| Match packet length, IP version | `max-length`, `ip`/`ipv6` | MISSING | IMPLEMENTED BUT UNTESTED | P3 | yes | yes | yes | no | `match packet length min/max`, `match protocol ip\|ipv6` |
+| Match input interface, firewall mark, VLAN, 802.1p | `match interface`, `mark`, `vif`, `ether` | MISSING | MISSING | P3 | - | - | - | - | Marks would need bits 28-31 from the coordinator |
+| Ingress shaping (IFB) | `qos interface X ingress` with a shaper via IFB | MISSING | DEFERRED | P2 | - | - | - | - | Shape downloads on the LAN interface's output instead |
+| HFSC, network emulator | `shaper-hfsc`, `network-emulator` | MISSING | DEFERRED | P3 | - | - | - | - |  |
+| Two-rate policer | none (IOS `pir`, `violate-action`) | MISSING | MISSING | P3 | - | - | - | - |  |
+| Per-class counters | `show qos`, `show queueing` | MISSING | COMPLETE | P1 | - | yes | yes | yes | `show policy-map interface [IF]`: classified packets, policer verdicts, HTB rate/ceiling/drops/overlimits/sent; `GET /api/qos`. Lab checks VOICE and policer counters |
+| Removal, ownership, recreated devices | (VyOS re-applies on commit) | MISSING | COMPLETE | P1 | - | yes | yes | yes | Only `4242:` roots are removed (foreign qdisc kept, lab); a keeper rebuilds queues on a recreated or late device within 10 s (lab) |
+| VPP dataplane | - | - | PARTIAL | P2 | yes | yes | yes | no | A port with a `service-policy` is a kernel port (`service-policy (QoS)` in `show dataplane`); VPP's policer is not programmed |
 
-Notes for quality of service: none yet.
+Notes for quality of service: there was no QoS before (only TCP MSS clamping and the zone
+firewall's `police rate`, which are other areas). Classification, policing and marking are
+one nftables table (`inet bgprouter_qos`); the output queues are an HTB tree built with
+`tc` whose leaves are selected through `meta priority`, so no tc filters and no packet
+marks are used (bits 28-31 stay free). Design and limits in [qos.md](qos.md).
 
 
 ## 10. System management and services
