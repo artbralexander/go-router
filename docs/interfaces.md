@@ -30,6 +30,9 @@ interface eth2
 through the interface, the routing protocols see the interface go down (OSPF and IS-IS
 adjacencies drop, BGP sessions over it time out or go down with BFD), and the port stops
 forwarding. The interface keeps its addresses and the rest of its configuration.
+The same holds when the link goes down by itself (a cable pulled, the peer gone): Linux
+would flush the interface's IPv6 addresses and not restore them, so the router sets
+`net.ipv6.conf.IF.keep_addr_on_down` to 1 on every interface it gives an IPv6 address.
 `no shutdown` brings it back up. An interface that is not configured `shutdown` is brought
 up by the router only when it changes it: removing `shutdown` sets the link up again, and
 devices the router creates (subinterfaces, bridges, port-channels, loopbacks, tunnels) are
