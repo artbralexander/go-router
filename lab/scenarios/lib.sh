@@ -62,7 +62,7 @@ kstate() {
   $R nft list tables | sort | while read -r _ fam name; do $R nft list table "$fam" "$name"; done |
     sed -E 's/packets [0-9]+ bytes [0-9]+/packets N bytes N/g; s/ expires [0-9a-z.]+//g' |
     awk '/^table / {t++; key=""} /^\t[a-z]/ {key=$0} /^}/ {key="~"} {printf "%04d|%s|%06d|%s\n", t, key, NR, $0}' |
-    LC_ALL=C sort -t'|' -k1,1 -k2,2 -k3,3n | cut -d'|' -f4-
+    LC_ALL=C sort -t'|' -k1,1 -k2,2 -k3,3n | cut -d'|' -f4- | grep -v '^$'
   echo "## sysctls"
   $R sysctl -a 2>/dev/null | grep -E '^net\.ipv4\.ip_forward|^net\.ipv[46]\.conf\.[^.]+\.(forwarding|proxy_arp|accept_ra|disable_ipv6|rp_filter) ' | sort
   echo "## listening"

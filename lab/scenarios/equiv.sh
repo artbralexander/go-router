@@ -89,7 +89,7 @@ if diff -u /tmp/state.fresh /tmp/state.steps >/tmp/state.diff; then
   check "kernel state after the build-up equals a fresh boot" true
 else
   check "kernel state after the build-up equals a fresh boot (- fresh, + steps)" false
-  grep -E '^[-+][^-+]' /tmp/state.diff | head -60 | sed 's/^/        /'
+  grep -E '^[-+]' /tmp/state.diff | grep -vE '^(---|[+][+][+]) ' | head -60 | sed 's/^/        /'
 fi
 
 section "take down: the blocks removed in reverse order"
@@ -118,7 +118,7 @@ if diff -u /tmp/state.base /tmp/state.down >/tmp/state.diff2; then
   check "kernel state after the take-down equals a fresh boot of the base" true
 else
   check "kernel state after the take-down equals a fresh boot of the base (- base, + after removal)" false
-  grep -E '^[-+][^-+]' /tmp/state.diff2 | head -60 | sed 's/^/        /'
+  grep -E '^[-+]' /tmp/state.diff2 | grep -vE '^(---|[+][+][+]) ' | head -60 | sed 's/^/        /'
 fi
 check "no ERROR logged during the steps" sh -c '! grep -q "level=ERROR" /tmp/router.steps.log'
 teardown
