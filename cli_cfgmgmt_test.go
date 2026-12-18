@@ -1,6 +1,7 @@
 package main
 
 import (
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -300,5 +301,30 @@ func TestCLICommitModeStartsInTheSession(t *testing.T) {
 	}
 	if c := e.r.config(); c.Hostname != "r0" || !c.CommitMode {
 		t.Fatalf("hostname %q, commit mode %v", c.Hostname, c.CommitMode)
+	}
+	// the same as piped input (bgprouter cli -c ...), where lines are applied together
+	e.mustApply(t, "no service commit-mode", "commit", "end")
+	lines := []string{"service commit-mode", "commit confirmed ?", "hostname later", "abort"}
+	e.out.Reset()
+	e.c.pending = func() bool { return len(lines) > 0 }
+	e.c.readLine = func(string) (string, error) {
+		if len(lines) == 0 {
+			return "", io.EOF
+		}
+		l := lines[0]
+		lines = lines[1:]
+		return l, nil
+	}
+	if err := e.c.configure(); err != nil {
+		t.Fatal(err)
+	}
+	e.c.pending = nil
+	got = e.out.String()
+	wantLines(t, got, `Commit mode: changes take effect on "commit".`, "minutes")
+	if strings.Contains(got, "% Invalid") || strings.Contains(got, "Unrecognized") {
+		t.Fatalf("piped, an error:\n%s", got)
+	}
+	if c := e.r.config(); c.Hostname != "r0" || !c.CommitMode {
+		t.Fatalf("piped: hostname %q, commit mode %v", c.Hostname, c.CommitMode)
 	}
 }

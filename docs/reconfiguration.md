@@ -33,8 +33,9 @@ By default every configuration line applies as it is typed, as on IOS. With
 service commit-mode
 ```
 
-`configure terminal` only builds a candidate. Turn it off again with
-`no service commit-mode` followed by `commit`.
+`configure terminal` only builds a candidate. Typed in a session without commit mode, it
+applies at once and the rest of that session already collects a candidate. Turn it off
+again with `no service commit-mode` followed by `commit`.
 
 | Command | Does |
 |---|---|

@@ -130,7 +130,8 @@ router# configure revert timer 10                              ! more time
   `configure confirm` or `configure revert now`.
 - More changes from the same session join the trial: the rollback still goes back to where
   it began. A further `commit confirmed` moves the deadline. In commit mode a plain `commit`
-  confirms, as on IOS XR.
+  confirms, as on IOS XR; with nothing to commit it confirms the waiting change whoever
+  started it, so `configure terminal`, `commit`, `end` from a new session confirms too.
 - If the daemon or the machine restarts during the trial, the router starts the saved
   configuration, which is the one from before the trial because a trial cannot be saved. A
   marker file (`<config>.confirm-pending`) makes it say so: in the log (`UNCONFIRMED
@@ -270,4 +271,20 @@ version had: its slot kept its own copy.
   session, not when the session starts.
 - `copy FILE running-config` (merge) is available in the CLI; over HTTP only whole
   configurations can be posted.
+
+## Testing it
+
+`bash lab/cfgmgmt/verify.sh` (about 4 minutes, in your private Docker daemon after
+`docker compose build gorouter`) runs one router with a management host in a network
+namespace and checks, with real packets and restarts: a confirmed change through the web
+UI that drops its own access (`input-policy drop`) is rolled back by the router; a
+confirmed one stays until `rollback configuration`; a restart during a trial starts the
+saved configuration and says so; the lock refuses other sessions and the web UI until
+`clear configuration lock`; the web listener never gets the secrets; `configure replace`,
+`rollback` and a reboot leave the same addresses, routes and nftables rules as a fresh
+start of the same configuration; a broken or empty startup file boots the last good
+configuration; `erase startup-config` boots the factory default, and the archive brings
+the old configuration back. `TestIncrementalChangesEqualAFreshStart` checks the same
+equivalence for every unit of the router, and `TestEveryConfigFieldIsRendered` that no
+configuration field is lost when it is saved as IOS text.
 - File paths must be absolute; `flash:` names are for system images.

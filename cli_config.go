@@ -155,6 +155,7 @@ func (c *cliCtx) configureAs(source string) error {
 		if err != nil { // EOF: like "end"
 			line = "end"
 		}
+		c.noteCleared()                   // also when it happened while the operator was typing this line
 		if strings.HasSuffix(line, "?") { // piped input; the line editor answers "?" itself
 			for _, l := range help(c.cur, strings.TrimSuffix(line, "?")) {
 				fmt.Fprintln(c.out, l)
@@ -169,11 +170,15 @@ func (c *cliCtx) configureAs(source string) error {
 				continue
 			}
 		}
+		enabling := !s.deferred && !s.commitModeOn()
 		done, err := s.handle(line)
 		if done {
 			return err
 		}
-		if s.dirty && !s.pendingInput() && !s.incompleteInterface() {
+		// "service commit-mode" applies at once, also amid pasted or piped lines, so that
+		// the lines after it wait for "commit"
+		enabling = enabling && s.source == "" && s.commitModeOn()
+		if s.dirty && (!s.pendingInput() || enabling) && !s.incompleteInterface() {
 			s.flush()
 		}
 	}
