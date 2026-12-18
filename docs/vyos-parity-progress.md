@@ -29,7 +29,7 @@ agents read it but do not edit it. The feature matrix is [vyos-parity.md](vyos-p
 | 1 | Configuration management and recovery (agent 11) | `vp-config` | done, merged |
 | 2 | Interfaces and layer 2 (agent 5) | `vp-interfaces` | done, merged |
 | 2 | Multi-WAN and HA, VRRP port (agent 7) | `vp-wan-ha` | done, merged |
-| 2 | Tunnels (agent 8) | `vp-tunnels` | started |
+| 2 | Tunnels (agent 8) | `vp-tunnels` | done, merged |
 | 2 | System management (agent 10) | `vp-system` | done, merged |
 | 2 | Diagnostics (agent 12) | `vp-diag` | done, merged |
 | 3 | QoS (agent 9) | `vp-qos` | pending |
@@ -270,3 +270,8 @@ P0/P1 gaps; kernel dependencies.
   a VRF table without a default falls through to the main table. Started vp-isolation for that
   and for the zone firewall letting WAN hosts reach a port-forward target's private address
   (running: tunnels, isolation).
+- 2026-12-18: vp-tunnels merged (ip6gre, ipip, sit 6in4, ip6tnl, ttl/key/tos/pmtud on every mode,
+  tunnel vrf, IPv6 tunnel source by interface, per-interface `ip/ipv6 tcp adjust-mss` in table
+  `inet bgprouter_mss`, show tunnel; VPP carries GRE over IPv4 only, other modes are kernel ports
+  with a named reason; lab/tunnels 25/0, verify 141/0, reconfig 142/0). Coordinator fixed the
+  l2vpn test race; full -race run on parity passes (141.8 s). Running: isolation only.
