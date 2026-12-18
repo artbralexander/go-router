@@ -618,6 +618,8 @@ VPP's FIB itself.
   `vppctl -s /run/bgprouter/vpp/cli.sock`.
 - Lab: `bash lab/vpp/verify.sh` (in the worktree's private Docker daemon) builds an
   Ubuntu image with VPP 26.10 and FRR and runs the checks in [vpp.md](vpp.md#tests).
+  `bash lab/vpp/verify.sh home` runs the home-router services (DHCP, DNS, access classes,
+  NAT, zones, the kernel-mode fallbacks) on VPP instead.
 
 ## L2VPN: pseudowires and VPLS
 
