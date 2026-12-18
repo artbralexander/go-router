@@ -52,6 +52,7 @@ type Router struct {
 	dhcp       *DHCPServer
 	ra         *RADaemon
 	wan        *WAN
+	ha         *haRuntime // multi-WAN and HA (ha.go)
 	dns        *DNSServer
 	ddns       *DDNSClient // dynamic DNS client (dns_ddns.go)
 	dhcpRelay  *dhcpRelay  // DHCP area: helper addresses and DHCPv6 relay destinations
@@ -800,6 +801,7 @@ func (r *Router) apiHandler() http.Handler {
 		js(w, l.Status(q.URL.Query().Get("macs") != ""))
 	})
 	r.routingAPI(mux, js) // routing area: ip sla, track (routing.go)
+	r.haAPI(mux, js)      // multi-WAN and HA: /api/multi-wan, /api/vrrp (ha.go)
 	mux.HandleFunc("/api/isis", func(w http.ResponseWriter, _ *http.Request) {
 		if r.isis == nil {
 			http.Error(w, "isis not configured", 404)

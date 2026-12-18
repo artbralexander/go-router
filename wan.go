@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -159,6 +160,11 @@ type WAN struct {
 	dhcpRoutes []netip.Prefix
 	release    func() bool
 	ifindex    func(string) int
+
+	// multi-WAN (mwan.go): the uplink installs the default route instead of the
+	// client, and learns of lease changes at once
+	noDefault atomic.Bool
+	onLease   func()
 }
 
 func (r *Router) newRouterWAN(c *Config) *WAN {
@@ -595,6 +601,9 @@ func (w *WAN) bind(l *dhcpcLease) {
 	}
 	w.mu.Unlock()
 	w.publishDNS()
+	if w.onLease != nil {
+		w.onLease()
+	}
 	w.log.Info("lease bound", "if", w.cfg.Interface, "ip", l.IP, "router", l.Router, "dns", l.DNS, "lease", l.Lease)
 }
 
@@ -606,11 +615,16 @@ func (w *WAN) unbind(l *dhcpcLease) {
 	w.st.State, w.st.Address, w.st.Gateway, w.st.LeaseExpires = "init", "", "", ""
 	w.st.LeaseObtained, w.st.RenewAt, w.st.RebindAt, w.st.Routes, w.st.Domain = "", "", "", nil, ""
 	w.mu.Unlock()
-	w.mrib.Delete("dhcp", netip.MustParsePrefix("0.0.0.0/0"))
+	if !w.noDefault.Load() {
+		w.mrib.Delete("dhcp", netip.MustParsePrefix("0.0.0.0/0"))
+	}
 	for _, p := range old {
 		w.mrib.Delete("dhcp", p)
 	}
 	w.publishDNS()
+	if w.onLease != nil {
+		w.onLease()
+	}
 }
 
 // ---------------------------------------------------------------- DHCPv6 prefix delegation

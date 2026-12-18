@@ -161,3 +161,21 @@ func (pbrNoKernel) DelRule(pbrRule) error                   { return errNotLinux
 func (pbrNoKernel) SetRoute(pbrRoute) error                 { return errNotLinux }
 func (pbrNoKernel) ClearTable(bool, uint32) error           { return errNotLinux }
 func (pbrNoKernel) Counters() (map[string][2]uint64, error) { return nil, errNotLinux }
+
+// multi-WAN and VRRP (mwan_linux.go, vrrp_linux.go)
+type mwanNoKernel struct{}
+
+func newMWANBackend() mwanBackend                                    { return mwanNoKernel{} }
+func (mwanNoKernel) Load(string) error                               { return errNotLinux }
+func (mwanNoKernel) DeleteTable() error                              { return nil }
+func (mwanNoKernel) Rules() ([]mwanRule, error)                      { return nil, nil }
+func (mwanNoKernel) AddRule(mwanRule) error                          { return errNotLinux }
+func (mwanNoKernel) DelRule(mwanRule) error                          { return errNotLinux }
+func (mwanNoKernel) SetRoute(bool, uint32, netip.Addr, string) error { return errNotLinux }
+func (mwanNoKernel) FlushTable(bool, uint32) error                   { return nil }
+func (mwanNoKernel) Link(string) (int, bool, netip.Addr)             { return 0, false, netip.Addr{} }
+func (mwanNoKernel) RAGateway(string) netip.Addr                     { return netip.Addr{} }
+func (mwanNoKernel) FlushConns(uint32, netip.Addr) (int, error)      { return 0, errNotLinux }
+func mwanCounters() map[int]uint64                                   { return nil }
+func cleanVRRP() error                                               { return nil }
+func vrrpServe(context.Context, *vrrpRun) error                      { return errNotLinux }
