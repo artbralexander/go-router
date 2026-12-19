@@ -312,8 +312,14 @@ flood with forged sources never reaches the server and fills no connection-track
 - The proxy rules count in the `input` and `forward` chains under the comment
   `synproxy ip LIST seq N` (`show firewall`); `show access-lists` counts the entry itself as
   usual.
-- Needs the kernel's `nft_synproxy` (with `nf_synproxy_core`); a kernel without it refuses
-  the ruleset and the router logs the error.
+- Needs the kernel's `nft_synproxy` (with `nf_synproxy_core`). A kernel without it refuses
+  the rule; the router then loads the ruleset without the proxy (the entries permit
+  as plain entries, no `notrack`, `nf_conntrack_tcp_loose` unchanged), logs a warning
+  ("the kernel refused the SYN proxy") and `show access-lists` marks the entries "SYN proxy
+  not active". The VM image's kernel has it; the WSL2 kernel of the Docker labs does not.
+- Lab: `bash lab/firewall/vm.sh` boots the VM image under QEMU and runs
+  `lab/firewall/synproxy.sh` (and the port access list checks) there; the Docker firewall
+  lab runs the same script and checks the fallback.
 
 ### Time ranges
 
