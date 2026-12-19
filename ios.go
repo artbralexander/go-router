@@ -104,6 +104,7 @@ type iosB struct {
 	kc    iosKC        // protocols area: current key chain and key (keychain.go)
 	mon   iosMon       // monitoring: current flow record, exporter, monitor (ios_flow.go)
 	aaast iosAAA       // AAA area: current server and server group (ios_aaa.go)
+	pki   iosPKI       // PKI: current trustpoint and certificate (ios_pki.go)
 }
 
 func (n *cliNode) set(f func(b *iosB, t []string) error) *cliNode { n.apply = f; return n }
@@ -1893,6 +1894,8 @@ func buildIOSGrammar() map[string]*cliNode {
 	addQoSGrammar(g)                                                       // QoS area: class-map, policy-map, service-policy (ios_qos.go)
 	addKeyChainGrammar(g)                                                  // protocols area: key chain (keychain.go)
 	addOSPFKeyChainGrammar(g)                                              // ip ospf authentication key-chain (ospf_keychain.go)
+	addPKIGrammar(g)                                                       // PKI: crypto pki, ip http secure-trustpoint (ios_pki.go)
+	addPPPServerGrammar(g)                                                 // PPPoE server: username password, ip local pool (pppoe_server.go)
 
 	addProtocolGrammar(g) // protocols area: OSPF and route-map options (ios_protocols.go)
 	// services: sysctl (sysctl.go)
@@ -2291,6 +2294,9 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 		if c.Web.TLS {
 			w(0, "ip http secure-server")
 		}
+		if c.Web.TrustPoint != "" { // PKI (ios_pki.go)
+			w(0, "ip http secure-trustpoint %s", c.Web.TrustPoint)
+		}
 		if c.Web.Password != "" && c.Web.Privilege != 0 { // system area: privilege levels
 			w(0, "username %s privilege %d secret %s", c.Web.Username, c.Web.Privilege, c.Web.Password)
 		} else if c.Web.Password != "" {
@@ -2334,6 +2340,9 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 	for _, p := range c.PPPoE {
 		if p.Role == "server" {
 			w(0, "%s", p.serverLine())
+			for _, l := range p.serverOptionLines() { // pppoe_server.go
+				w(0, "%s", l)
+			}
 		}
 	}
 	sep()
@@ -3230,6 +3239,8 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 	}
 	renderQoS(c.QoS, w, sep)             // QoS area (ios_qos.go)
 	renderKeyChains(c.KeyChains, w, sep) // protocols area (keychain.go)
+	renderPKI(c, w, sep)                 // PKI (ios_pki.go)
+	renderPPPServer(c, w, sep)           // PPPoE server: users and pools (pppoe_server.go)
 	w(0, "end")
 	return b.String()
 }

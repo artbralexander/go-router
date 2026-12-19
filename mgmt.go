@@ -394,6 +394,9 @@ func webRestartReason(old, new *Config) string {
 	if a.Listen != b.Listen || a.TLS != b.TLS || a.VRF != b.VRF || old.Hostname != new.Hostname && b.TLS {
 		return "listen address, TLS or VRF changed"
 	}
+	if a.TrustPoint != b.TrustPoint { // PKI (pki.go); a renewed certificate is served without a restart
+		return "HTTPS trustpoint changed"
+	}
 	return ""
 }
 

@@ -67,9 +67,10 @@ func (r *Router) webHandler(auth *WebConfig) http.Handler {
 	})
 	// monitoring: ip http metrics (metrics.go)
 	mux.HandleFunc("GET /metrics", r.handleMetrics)
-	r.registerConfigAPI(mux) // configuration management: cfgmgmt_api.go
-	r.registerAAAAPI(mux)    // AAA area: sessions, servers, lockouts (aaa_session.go)
-	if auth != nil {         // system area: logins and access classes change in place (mgmt.go)
+	r.registerConfigAPI(mux)    // configuration management: cfgmgmt_api.go
+	r.registerPKIChangeAPI(mux) // PKI: enroll and import change the configuration (pki_api.go)
+	r.registerAAAAPI(mux)       // AAA area: sessions, servers, lockouts (aaa_session.go)
+	if auth != nil {            // system area: logins and access classes change in place (mgmt.go)
 		login := newWebAuth(auth)
 		r.sys.webAuth.Store(login)
 		return secureHandlerWith(mux, login)

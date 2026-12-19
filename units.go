@@ -945,6 +945,22 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 			return nil
 		}})
 
+	// PPPoE server: "username X password" in the secrets files pppd reads (pppoe_server.go)
+	pppUsers := add(&unit{name: "ppp-users", class: classUpdate,
+		spec: func(c *Config) any { return c.PPPUsers },
+		start: func(c *Config) error {
+			if err := writePPPSecrets(c.PPPUsers); err != nil {
+				return r.optional("ppp-users", err)
+			}
+			r.onStop("ppp-users", func() {
+				if err := writePPPSecrets(nil); err != nil {
+					slog.Warn("PPP users not removed from the secrets files", "err", err)
+				}
+			})
+			return nil
+		}})
+	pppUsers.update = func(_, c *Config) error { return writePPPSecrets(c.PPPUsers) }
+
 	seen := map[string]bool{}
 	for _, c := range []*Config{old, target} {
 		if c == nil {
@@ -976,9 +992,10 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 					}
 					// the session MTU is derived from "mtu" lines and not part of the JSON
 					return struct {
-						P   *PPPoEConfig
-						MTU int
-					}{p, p.MTU}
+						P     *PPPoEConfig
+						MTU   int
+						Addrs []netip.Addr // the pool's addresses (pppoe_server.go)
+					}{p, p.MTU, p.poolAddrs}
 				},
 				start: func(c *Config) error {
 					workers, stop, err := startPPPoE(r.ctx, []PPPoEConfig{*find(c)})
@@ -1177,6 +1194,11 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 			return nil
 		}})
 
+	// PKI: the trustpoints the web UI and syslog look up, expiry warnings (pki_api.go)
+	pki := add(&unit{name: "pki", class: classUpdate,
+		spec:  func(c *Config) any { return c.PKI },
+		start: r.startPKI})
+	pki.update = func(_, c *Config) error { return r.startPKI(c) }
 	r.systemUnits(old, target, add) // system area: clock, NTP, logging, banners, resolver (system_unit.go)
 	r.haUnits(old, target, add)     // multi-WAN and HA: further WAN clients, multi-wan, vrrp (ha.go)
 	// monitoring: SNMP agent, flow export (mon_unit.go)

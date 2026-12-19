@@ -83,6 +83,10 @@ type Config struct {
 	// services: ip forward-protocol udp PORT (udp_forward.go)
 	UDPForwardPorts []int `json:"ip_forward_protocol_udp,omitempty"`
 
+	PKI          *PKIConfig `json:"pki,omitempty"`            // PKI: crypto pki trustpoint, certificate chain (pki.go)
+	PPPUsers     []PPPUser  `json:"ppp_users,omitempty"`      // PPPoE server: username NAME password (pppoe_server.go)
+	IPLocalPools []IPPool   `json:"ip_local_pools,omitempty"` // PPPoE server: ip local pool (pppoe_server.go)
+
 	routerID netip.Addr
 	policy   *routePolicy
 }
@@ -496,6 +500,7 @@ type WebConfig struct {
 	AccessClass  string    `json:"access_class,omitempty"`      // ip http access-class ACL
 	AccessClass6 string    `json:"ipv6_access_class,omitempty"` // ip http access-class ipv6 ACL
 	VRF          string    `json:"vrf,omitempty"`               // ip http vrf NAME: listen in that VRF
+	TrustPoint   string    `json:"trustpoint,omitempty"`        // ip http secure-trustpoint NAME (pki.go)
 }
 
 func loadConfig(path string) (*Config, error) {
@@ -799,6 +804,12 @@ func (c *Config) validateServices() error {
 		return err
 	}
 	if err := validateSysctls(c.Sysctls); err != nil { // sysctl.go
+		return err
+	}
+	if err := validatePKI(c); err != nil { // pki.go
+		return err
+	}
+	if err := validatePPPServer(c); err != nil { // pppoe_server.go
 		return err
 	}
 	if err := validateUDPForward(c); err != nil { // udp_forward.go

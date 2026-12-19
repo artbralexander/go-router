@@ -51,6 +51,8 @@ var secretLineRE = []*regexp.Regexp{
 	regexp.MustCompile(`^path [a-z]+://[^/@:\s]*:([^/@\s]+)@\S*(?: vrf \S+)?(?: include-secrets)?$`), // archive remote backup (cfgmgmt_backup.go)
 	regexp.MustCompile(`^key-string (.+)$`),                                                          // protocols area: key chain (keychain.go)
 	regexp.MustCompile(`^key (\S+)$`),                                                                // AAA area: radius server / tacacs server key (ios_aaa.go)
+	regexp.MustCompile(`^username \S+ password (?:0 )?(\S+)$`),                                       // PPPoE server users (pppoe_server.go)
+	regexp.MustCompile(`^ppp chap password (?:0 )?(\S+)$`),                                           // PPPoE client secret (pppoe_server.go)
 }
 
 // secretFields are the same secrets in the model, by struct type and field.
@@ -73,6 +75,8 @@ var secretFields = map[reflect.Type][]string{
 	reflect.TypeOf(TacacsServer{}):   {"Key"},                  // AAA area
 	reflect.TypeOf(CfgMgmtConfig{}):  {"BackupPassword"},       // archive remote backup
 	reflect.TypeOf(KeyChainKey{}):    {"KeyString"},            // key chain (keychain.go)
+	reflect.TypeOf(PPPUser{}):        {"Password"},             // PPPoE server users (pppoe_server.go)
+	reflect.TypeOf(PPPoEConfig{}):    {"Password"},             // PPPoE client secret (pppoe_server.go)
 }
 
 // redactLine returns a line with its secret replaced, and whether it had one.

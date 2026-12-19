@@ -506,6 +506,13 @@ any L2VPN configuration they print `% L2VPN is not configured`.
 | `show wireguard` | [WireGuard interfaces](wireguard.md): keys, ports, peers, handshakes and traffic; for a tunnel VPP carries, "forwarded by VPP" and per peer whether the session is established |
 | `show wireguard interface WORD` | One WireGuard interface |
 | `show crypto key wireguard` | Stored WireGuard keys and their public keys |
+| `show crypto key mypubkey` | [PKI](pki.md) RSA and EC key pairs: type and size, SHA-256 fingerprint of the public key, the trustpoint that uses it, the public key in PEM; never the private key |
+| `show crypto key mypubkey rsa` | The RSA key pairs only |
+| `show crypto key mypubkey ec` | The EC key pairs only |
+| `show crypto pki certificates` | Every trustpoint certificate, IOS layout: status (`valid`, `expiring` within 30 days, `expired`, `not yet valid`), serial, issuer, subject, alternative names, start and end date, days left, key, SHA-256 fingerprint, trustpoint; a problem with the trustpoint (key pair does not match) after them |
+| `show crypto pki certificates WORD` | The certificates of one trustpoint |
+| `show crypto pki trustpoints` | Per trustpoint: enrollment, key pair and whether the key store has it, number of router and CA certificates, users (`ip http secure-trustpoint`, `logging host H`) |
+| `crypto pki enroll WORD`, `crypto pki import WORD pem\|ca terminal\|url PATH`, `crypto pki authenticate WORD`, `crypto pki export WORD pem terminal` | Exec: enroll (sign or print a CSR), import certificates and a key, print certificates; see [PKI](pki.md). `crypto key generate rsa label L [modulus N]`, `crypto key generate ec keysize 256\|384 label L`, `crypto key import pem L terminal\|url PATH`, `crypto key zeroize rsa\|ec L` manage the key pairs |
 | `show wireguard mesh` | Check local site advertisement |
 | `show wireguard mesh paths` | Show WireGuard path health and AllowedIPs |
 | `show wireguard mesh sites` | Show every known site with certificate expiry |
@@ -516,6 +523,8 @@ any L2VPN configuration they print `% L2VPN is not configured`.
 | `show class-map` | QoS class-maps and their match lines |
 | `show class-map WORD` | One QoS class-map |
 | `show pppoe` | Helper state, session IDs and peer MACs grouped by source Ethernet or VLAN port |
+| `show pppoe server sessions` | [PPPoE server](configuration.md#pppoe-server-users-pools-and-limits) subscriber sessions: PPP device, server port, user, address, peer MAC (when pppd's plugin exports it, else `-`) and uptime, from records the sessions' ip-up scripts write |
+| `clear pppoe session all\|device pppN\|username NAME` | Hangs up PPPoE server sessions (SIGTERM to their pppd, which sends LCP terminate and PADT); `POST /api/pppoe/sessions/clear?all=1\|device=pppN\|user=NAME` |
 | `show tunnel` | [Tunnel interfaces](tunnels.md) (`interface TunnelN`, every `tunnel mode`): mode, resolved source, destination, transport VRF, key, TTL (`inherit`), TOS, path MTU discovery, the device's MTU and state, and the dataplane that carries it (`kernel` or `vpp`, with the reason under VPP); `missing` when the kernel has no such device. Then the `ip`/`ipv6 tcp adjust-mss` rules: interface, family, direction, MSS and the SYNs clamped so far |
 | `show dmvpn` | [DMVPN](dmvpn.md): per multipoint or NHRP tunnel, its role (hub or spoke) and one line per peer: NBMA address, tunnel address, state, up time, attributes (`S` static, `D` dynamic, `T1` a shortcut route uses it) |
 | `show ip nhrp` | Every NHRP mapping and shortcut, IOS layout: tunnel address, interface, age, expiry, type (`static`, `nhs`, `dynamic` = registered with us, `resolved`, `shortcut`) and NBMA address |
@@ -812,6 +821,13 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/dhcp/relay` | DHCPv4 and DHCPv6 relay agents and their counters, and (`pd`) the prefixes delegated through the DHCPv6 relay agent (404 when no relay is configured) |
 | `/api/dhcp6/leases` | DHCPv6 address leases and delegated prefixes (`prefix`, `pool`, `via`, `vrf` set for a delegation) |
 | `/api/pppoe` | PPPoE workers and kernel sessions by source port |
+| `/api/pppoe/sessions` | PPPoE server sessions: `interface`, `device`, `user`, `address`, `mac`, `pid`, `since`, `uptime_seconds` |
+| `/api/pppoe/sessions/clear` | `POST ?all=1`, `?device=pppN` or `?user=NAME`: hangs the sessions up, answers `{"cleared": N}` |
+| `/api/pki/trustpoints` | Trustpoints with enrollment, key pair state, users and each certificate's subject, issuer, serial, dates, `days_left`, `status`, alternative names, key and fingerprint |
+| `/api/pki/keys` | RSA and EC key pairs: name, kind, fingerprint, type, public key in PEM, trustpoint. `POST ?name=N&kind=rsa\|ec&bits=B` generates (empty body) or imports a PEM key (body); `DELETE ?name=N` removes one no trustpoint uses; both local socket |
+| `/api/pki/export` | `?trustpoint=NAME`: the trustpoint's certificates in PEM (text) |
+| `/api/pki/enroll` | `POST ?trustpoint=NAME` (local socket): signs the certificate into the running configuration (`selfsigned`, `trustpoint ISSUER`) or answers the CSR (`terminal`); `{"csr", "key_generated", "certificate"}` |
+| `/api/pki/import` | `POST ?trustpoint=NAME&kind=pem\|ca` (local socket), PEM body: imports certificates (and a key with `pem`) into the running configuration; answers the trustpoints' status |
 | `/api/wan` | WAN status including DHCPv6-PD, or 404 when unconfigured |
 | `/api/wan/uplinks` | Status of the further DHCP clients of multi-WAN (one entry per interface, as `/api/wan`) |
 | `/api/multi-wan` | Multi-WAN: `configured`, `vrf`, `hash`, `error`, and `uplinks[]` with `name`, `interface`, `state`, `reason`, `gateway`, `gateway6`, `address`, `track`, `track_up`, `weight`, `metric`, `share_ipv4`, `share_ipv6`, `mark`, `table`, `flush_connections`, `last_change`, `changes`, `connections_flushed`, `new_connections` |

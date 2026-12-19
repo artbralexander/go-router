@@ -317,10 +317,14 @@ func cliTree() *cliNode {
 			).do(func(c *cliCtx, _ []string) error { return c.showEtherchannel() }),
 			kw("crypto", "Encryption information",
 				kw("key", "Keys in the key store",
-					kw("wireguard", "WireGuard keys").do(func(c *cliCtx, _ []string) error { return c.showWireGuardKeys() }))),
+					kw("wireguard", "WireGuard keys").do(func(c *cliCtx, _ []string) error { return c.showWireGuardKeys() }),
+					pkiMyPubKeyNode()), // PKI (cli_pki.go)
+				pkiShowNodes()),
 			kw("wireguard", "WireGuard information", wireGuardShowNode(),
 				kw("mesh", "Check local site advertisement", kw("paths", "Show WireGuard path health and AllowedIPs").do(func(c *cliCtx, _ []string) error { return c.showWGPaths() }), kw("sites", "Show every known site with certificate expiry").do(func(c *cliCtx, _ []string) error { return c.showWGSites() })).do(func(c *cliCtx, _ []string) error { return c.showWGMesh() })).do(func(c *cliCtx, _ []string) error { return c.showWireGuard("") }),
-			kw("pppoe", "PPPoE workers and kernel sessions").do(showPPPoE),
+			kw("pppoe", "PPPoE workers and kernel sessions",
+				kw("server", "PPPoE server", kw("sessions", "Subscriber sessions: user, address, MAC, uptime").do(func(c *cliCtx, _ []string) error { return c.showPPPSessions() }))).do(showPPPoE), // pppoe_server.go
+
 			kw("tunnel", "Tunnel interfaces and TCP MSS clamping").do(func(c *cliCtx, _ []string) error { return c.showTunnels() }), // tunnels area (cli_tunnel.go)
 			dmvpnShowNode(), // tunnels area (cli_nhrp.go)
 			kw("processes", "Router components and their health", processNodes()...).do(func(c *cliCtx, _ []string) error { return c.showProcesses() }),
@@ -494,6 +498,7 @@ func cliTree() *cliNode {
 		),
 		kw("clear", "Reset functions",
 			clearConfigLockNode(),
+			pppoeClearNode(), // PPPoE server (cli_pki.go)
 			kw("ip", "IP",
 				kw("bgp", "Clear BGP connections", clearTargets()...),
 				dhcpClearNode(),

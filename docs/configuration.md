@@ -117,6 +117,8 @@ api socket PATH                   ! Unix socket of the local API (default /run/b
 api listen ADDR:PORT              ! obsolete: accepted and ignored, the API has no TCP listener
 ip http server ADDR:PORT          ! web UI
 ip http secure-server             ! serve it over HTTPS (self-signed certificate, kept)
+ip http secure-trustpoint NAME    ! or: the certificate of a PKI trustpoint (see "PKI" below)
+ip http secure-trustpoint NAME    ! or: the certificate of a PKI trustpoint (see "PKI" below)
 username NAME secret PASSWORD     ! web UI login, required; stored as a $6$ hash
 ```
 
@@ -165,6 +167,7 @@ line vty 0 4
 line console 0
  exec-timeout 5
 logging host 192.0.2.21 transport tls ca-file /etc/ssl/syslog-ca.pem   ! RFC 5425, port 6514
+logging host 192.0.2.22 transport tls trustpoint LOGS   ! CA and client certificate from a PKI trustpoint
 service timestamps log datetime msec localtime show-timezone       ! or: uptime [msec]; also "debug"
 security passwords min-length 12       ! new web and SSH secrets
 login block-for 300 attempts 3 within 60   ! web UI: refuse a source after 3 failures in 60 s
@@ -489,9 +492,9 @@ reserves `gre0`. In `configure terminal` a new tunnel is `TunnelN` or `greN`;
 a configuration file may also use any name of letters, digits, underscores or
 hyphens, starting with a letter, up to 15 characters.
 
-- Omit the key for plain GRE. A key (0â€“4294967295) identifies traffic in
+- Omit the key for plain GRE. A key (0–4294967295) identifies traffic in
   both directions. GRE provides no encryption or peer authentication.
-- Omit TTL to inherit the inner TTL or set 1â€“255.
+- Omit TTL to inherit the inner TTL or set 1–255.
 - Linux selects the MTU by default. Allow 24 bytes for outer IPv4 and GRE,
   plus four with a key. A 1500-byte path fits 1476 or 1472 bytes respectively.
   Explicit MTUs start at 68 bytes (1280 with IPv6) and stop at 65511 or
@@ -2370,6 +2373,51 @@ available.
 The server allocates consecutive addresses starting at FIRST_IPV4, with one
 address per session (1 to 4096). Keep pools and local addresses disjoint.
 
+### PPPoE server: users, pools and limits
+
+```text
+username alice password 0 Replace-Me-1        ! PPP subscriber (CHAP and PAP), not a login
+ip local pool SUBS 10.20.0.10 10.20.0.73      ! FIRST [LAST]; repeat the line for more ranges
+ip local pool SUBS 10.20.1.10
+pppoe server eth1 10.20.0.1 pool SUBS ipv6 2001:db8:42::/56   ! instead of FIRST COUNT
+pppoe server eth1 ppp authentication chap pap ! chap (default), pap, chap pap, pap chap
+pppoe server eth1 ppp timeout idle 900         ! seconds without traffic
+pppoe server eth1 ppp timeout absolute 1440    ! minutes per session
+pppoe server eth1 sessions per-mac limit 2
+pppoe server eth1 ac name BRAS-1               ! AC-Name tag (default: the host name)
+pppoe server eth1 service name internet        ! Service-Name to offer (default: any)
+!
+interface pppoe0
+ source interface eth0
+ ppp chap hostname alice
+ ppp chap password 0 Replace-Me-1              ! the client's own secret
+```
+
+- `username NAME password [0] SECRET` adds a PPP user. The router writes its users into a
+  marked block of `/etc/ppp/chap-secrets` and `/etc/ppp/pap-secrets` (mode 0600; lines
+  outside the block are the operator's and stay), and removes the block when the last
+  user goes. A change applies to the next authentication, without dropping sessions.
+  These users are not logins: the web UI and SSH use `username NAME secret`, and a name
+  cannot be both. The secret is 1-128 printable characters without blanks, quotes or
+  backslashes; `show running-config` prints it as `********`.
+- `ip local pool NAME FIRST [LAST]` (IOS) defines IPv4 addresses; several lines with
+  the same name add ranges, up to 4096 addresses. `pppoe server IF LOCAL pool NAME`
+  gives out these addresses, one per session; the session count is the pool size. The
+  IPv6 /64 and the delegated prefix of a session follow its address's place in the pool.
+- The option lines `pppoe server IF ...` change that concentrator only and restart it,
+  which drops its sessions. They may come before or after the main line; an option line
+  without a main line is refused. `ppp timeout absolute` is pppd's `maxconnect`,
+  `ppp timeout idle` pppd's `idle`, `sessions per-mac limit` pppoe-server's `-x`.
+- `ppp chap password [0] SECRET` on a dialer gives pppd the client's secret (CHAP and
+  PAP) in its 0600 options file, so the client needs no `chap-secrets` line.
+- JSON: `"ppp_users": [{"name","password"}]`, `"ip_local_pools": [{"name","ranges":
+  [{"first","last"}]}]`, and in a `pppoe` server entry `"pool"`, `"authentication"`,
+  `"idle_timeout"`, `"session_timeout_minutes"`, `"max_sessions_per_mac"`, `"ac_name"`,
+  `"service_name"`; `"password"` in a client entry.
+
+RADIUS authentication and accounting for PPP are not available: pppd's RADIUS plugin
+(Alpine's `ppp-radius`) is not in the images. Use local users.
+
 Omit the IPv6 settings for IPv4-only service. On a dual-stack client,
 `ppp default-route` requests both IPv4 and IPv6 default routes. The server's IPv6
 pool must be a canonical unicast network with at least one /64 per session.
@@ -2425,6 +2473,33 @@ The hint is optional. The server chooses the length. For the first slot in
 this example the subscriber gets `2001:db8:100::/56`, assigns
 `2001:db8:100:7::1/64` to lan0 and advertises `2001:db8:100:7::/64`.
 See [operation and checks](home-router.md#dhcpv6-pd-over-pppoe).
+
+## PKI
+
+Trustpoints hold the certificates of the web UI's HTTPS and of TLS syslog; their keys
+stay in the key store, never in the configuration. [docs/pki.md](pki.md) is the full
+guide: enrollment, import, expiry, keys and limits.
+
+```text
+crypto pki trustpoint ROOT
+ enrollment selfsigned                 ! or: terminal (default, CSR + import), trustpoint ISSUER (local CA)
+ subject-name CN=Example CA,O=Example
+ validity 3650                         ! days, certificates the router signs (default 365)
+ rsakeypair ROOT 3072                  ! or: eckeypair LABEL [256|384]; default RSA 2048, label = name
+!
+crypto pki trustpoint WEB
+ enrollment trustpoint ROOT
+ subject-alt-name gw.example.net       ! one line per DNS name or IP address
+ subject-alt-name 192.0.2.1
+!
+ip http secure-trustpoint WEB
+logging host 198.51.100.2 transport tls trustpoint WEB
+```
+
+Exec mode: `crypto pki enroll ROOT`, `crypto pki enroll WEB`, then `write memory`. The
+certificates appear as `crypto pki certificate chain NAME` blocks (DER in hex, IOS
+layout, each certificate ending in `quit`) and are written only by `crypto pki enroll`
+and `crypto pki import`.
 
 ## DHCPv4 server
 

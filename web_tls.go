@@ -102,6 +102,15 @@ func webListen(c *Config) (net.Listener, error) {
 	if err != nil || !c.Web.TLS {
 		return l, err
 	}
+	if c.Web.TrustPoint != "" { // PKI: ip http secure-trustpoint (pki.go)
+		cfg, err := pkiWebTLS(c.Web.TrustPoint)
+		if err != nil {
+			l.Close()
+			return nil, err
+		}
+		slog.Info("web UI serves HTTPS", "listen", c.Web.Listen, "trustpoint", c.Web.TrustPoint)
+		return tls.NewListener(l, cfg), nil
+	}
 	cert, err := webCertificate(c.Web.Listen, c.Hostname)
 	if err != nil {
 		l.Close()

@@ -364,6 +364,11 @@ control plane is pppd in Linux:
 - Neither handles the IPv6 control traffic (ND, RA, DHCPv6 prefix delegation) that the
   router's PPPoE IPv6 support needs.
 
+The PPPoE server's users, `ip local pool`, authentication, timeouts and session limits
+work the same under VPP: they are pppd and pppoe-server settings on that kernel-mode
+port. [PKI](pki.md) trustpoints are control plane only (the web UI's HTTPS and TLS
+syslog are the router's own connections) and need nothing from the dataplane.
+
 ### Restarts
 
 - **VPP exits:** bgprouter's supervisor starts it again (growing delays). VPP runs its

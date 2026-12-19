@@ -20,21 +20,12 @@ func kernelPPPoE() string {
 	return string(data)
 }
 
-// Only the kernel plugin handles session traffic. pppd reads credentials
-// directly from /etc/ppp/chap-secrets on both ends.
-const pppoeServerOptions = `name bgprouter
-require-chap
-nodefaultroute6
-nodefaultroute
-lcp-echo-interval 10
-lcp-echo-failure 3
-`
-
 func (p PPPoEConfig) command(pppd, options string) []string {
 	if p.Role == "server" {
-		return []string{"pppoe-server", "-F", "-k", "-g", "pppoe.so",
+		args := []string{"pppoe-server", "-F", "-k", "-g", "pppoe.so",
 			"-q", pppd, "-I", p.Interface, "-O", options,
-			"-L", p.Local, "-R", p.First, "-N", strconv.Itoa(p.Sessions)}
+			"-L", p.Local, "-N", strconv.Itoa(p.Sessions)}
+		return append(args, p.serverArgs(options)...) // -R or the pool, limits, names (pppoe_server.go)
 	}
 	mtu := strconv.Itoa(p.sessionMTU())
 	args := []string{pppd, "nodetach", "plugin", "pppoe.so", "nic-" + p.Interface,
@@ -69,7 +60,11 @@ func (p PPPoEConfig) command(pppd, options string) []string {
 func (p PPPoEConfig) writeOptions(base string) (string, error) {
 	opts := ""
 	if p.Role == "server" {
-		opts = pppoeServerOptions + fmt.Sprintf("mtu %d\nmru %d\n", p.sessionMTU(), p.sessionMTU())
+		opts = p.serverOptions() + fmt.Sprintf("mtu %d\nmru %d\n", p.sessionMTU(), p.sessionMTU()) // pppoe_server.go
+		if err := p.writeServerFiles(base); err != nil {
+			return "", err
+		}
+		opts += fmt.Sprintf("ip-up-script %s-ip-up\nip-down-script %s-ip-down\n", base, base)
 		if p.IPv6Pool != "" {
 			opts += "+ipv6\n"
 		} else {
@@ -98,6 +93,9 @@ func (p PPPoEConfig) writeOptions(base string) (string, error) {
 			}
 		}
 	}
+	if p.Role == "client" && p.Password != "" { // ppp chap password (pppoe_server.go); the file is 0600
+		opts += "password \"" + p.Password + "\"\n"
+	}
 	if opts == "" {
 		return "", nil
 	}
@@ -105,10 +103,11 @@ func (p PPPoEConfig) writeOptions(base string) (string, error) {
 }
 
 func startPPPoE(parent context.Context, entries []PPPoEConfig) ([]*pppoeWorker, func(), error) {
-	for _, path := range []string{"/dev/ppp", "/etc/ppp/chap-secrets"} {
-		if _, err := os.Stat(path); err != nil {
-			return nil, nil, fmt.Errorf("pppoe: %w", err)
-		}
+	if _, err := os.Stat("/dev/ppp"); err != nil {
+		return nil, nil, fmt.Errorf("pppoe: %w", err)
+	}
+	if err := ensurePPPSecretsFiles(); err != nil { // pppoe_server.go: pppd needs them, even empty
+		return nil, nil, fmt.Errorf("pppoe: %w", err)
 	}
 	// Some builds of pppoe-server use execv without a PATH search.
 	pppd, err := exec.LookPath("pppd")
@@ -121,6 +120,7 @@ func startPPPoE(parent context.Context, entries []PPPoEConfig) ([]*pppoeWorker, 
 	}
 	cleanup := func() { _ = os.RemoveAll(dir) }
 	options := map[string]string{}
+	sessDirs := map[string]string{}
 	for i, p := range entries {
 		if p.Role == "server" {
 			if _, err := exec.LookPath("pppoe-server"); err != nil {
@@ -134,12 +134,13 @@ func startPPPoE(parent context.Context, entries []PPPoEConfig) ([]*pppoeWorker, 
 			return nil, nil, err
 		}
 		options[p.Interface] = file
+		sessDirs[p.Interface] = dir + "/" + strconv.Itoa(i) + "-sessions"
 	}
 	ctx, cancel := context.WithCancel(parent)
 	var wg sync.WaitGroup
 	var workers []*pppoeWorker
 	for _, p := range entries {
-		w := &pppoeWorker{config: p}
+		w := &pppoeWorker{config: p, sessDir: sessDirs[p.Interface]}
 		workers = append(workers, w)
 		dual := p.IPv6Pool != ""
 		wg.Add(1)
@@ -291,7 +292,10 @@ func (p PPPoEConfig) ipv6Links() (map[int]uint32, error) {
 		return nil, err
 	}
 	local := netip.MustParseAddr(p.Local)
-	first := netip.MustParseAddr(p.First).As4()
+	slots := map[netip.Addr]uint32{} // first and sessions, or the pool (pppoe_server.go)
+	for i, a := range p.subscriberAddrs() {
+		slots[a] = uint32(i)
+	}
 	links := map[int]uint32{}
 	for _, msg := range msgs {
 		if msg.Header.Type != syscall.RTM_NEWADDR || len(msg.Data) < syscall.SizeofIfAddrmsg || msg.Data[0] != syscall.AF_INET {
@@ -313,9 +317,8 @@ func (p PPPoEConfig) ipv6Links() (map[int]uint32, error) {
 		if addr != local || !peer.Is4() {
 			continue
 		}
-		ip := peer.As4()
-		slot := binary.BigEndian.Uint32(ip[:]) - binary.BigEndian.Uint32(first[:])
-		if slot >= uint32(p.Sessions) {
+		slot, ok := slots[peer]
+		if !ok {
 			continue
 		}
 		idx := int(binary.NativeEndian.Uint32(msg.Data[4:8]))
@@ -428,3 +431,6 @@ func pppPDDiscard(prefix netip.Prefix, add bool, vrf string) error {
 	}
 	return nil
 }
+
+// killPPPD ends one session (clear pppoe session, pppoe_server.go).
+func killPPPD(pid int) error { return syscall.Kill(pid, syscall.SIGTERM) }
