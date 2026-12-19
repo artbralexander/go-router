@@ -344,7 +344,7 @@ Do not merge into `main`.
 | Routing protocol completeness (fresh FRR/VyOS comparison) | specialist 3 | `vp-protocols2` | merged |
 | Firewall completeness (FQDN groups, conn limits, ext headers, shadowed rules) | specialist 1 | `vp-firewall2` | merged |
 | Firewall gaps (NPTv6, pool options, dynamic groups, notrack/timeouts) and a fresh VyOS docs sweep | specialist 1 | `vp-firewall3` | merged |
-| VyOS sweep items: SYN proxy, bridge firewall, PPPoE server (if allowed), broadcast relay, sysctl, PKI | specialist 1 | `vp-services3` | running |
+| VyOS sweep items: SYN proxy, bridge firewall, PPPoE server (if allowed), broadcast relay, sysctl, PKI | specialist 1 | `vp-services3` | merged (PKI not started) |
 | System/management and SNMP extensions | specialist 2 | `vp-system2` | merged |
 | Routing protocol P2/P3 gaps (SPF throttling, OSPF HMAC-SHA, filter-list, RPKI caches, IS-IS levels, MPLS extras) | specialist 2 | `vp-protocols3` | merged |
 | VPP verification (VRRP, DHCP relay, SSH access classes, live changes) | specialist 3 | `vp-qa2` | merged |
@@ -484,3 +484,14 @@ Do not merge into `main`.
 - FRR L3VNI race fixed in the lab. lab/frr-evpn/setup.sh creates the L3VNI devices after bgpd has vrf red, and verify.sh checks for a single instance as a lab precondition. 8 full recreates: one instance each, red forwarding in at most 2 s. Then verify 193/0, reconfig 142/0, routing 42/0.
 - Lab isolation fix. lab/ospfauth shared the firewall lab's link subnet 10.96.1.0/24, and the firewall and l2 labs left their containers running, so ospfauth failed 30 of 39 when run after them. ospfauth now uses 10.86.1.0/24, and all three labs tear down unless KEEP=1. Run back to back: firewall 157/0, l2 53/0, ospfauth 39/0, no containers left behind.
 - Unit tests after the protocols3 merge: ok (138 s).
+- Merged vp-services3:
+  - SYN proxy as a TCP permit-entry option, with a raw notrack rule and `tcp_loose=0` while in use. On kernels without `nft_synproxy` (WSL2) it is left out, with a warning.
+  - Bridge firewall: port ACLs on access and bridge-group ports, and `mac access-list extended` with `mac access-group`, in table `bridge bgprouter`.
+  - `sysctl NAME VALUE`, which refuses keys the router manages and saves and restores the original values.
+  - `ip forward-protocol udp` with `ip helper-address`.
+  - The PPPoE server row is corrected to PARTIAL: rp-pppoe was already shipped, so no new daemon. PKI was not started.
+  - Branch evidence: verify 193/0, reconfig 142/0, firewall 163/0, system 46/0, udp-forward 9/0, and a new QEMU firewall VM lab 31/0 for the SYN proxy and bridge firewall with real traffic.
+  - Behaviour change, kept: `ip access-group` on a layer 2 port now filters, as on IOS. Before, it was accepted and did nothing.
+  - Decisions, kept:
+    - The SYN proxy is an ACL option, VyOS style, not IOS `ip tcp intercept`.
+    - `ip forward-protocol udp` forwards no default ports, because nothing is implicit.
