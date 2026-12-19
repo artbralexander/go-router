@@ -364,7 +364,11 @@ func TestOSPFHelperStrictLSAChecking(t *testing.T) {
 				})
 				return
 			}
-			ospfWantNoRoute(t, r2, "10.3.3.3/32")
+			// r2 notices r3 is gone after the dead interval (4 s here), not at once.
+			eventually(t, 15*time.Second, "r3's route withdrawn", func() bool {
+				_, have := r2.route("10.3.3.3/32")
+				return !have
+			})
 			time.Sleep(3 * time.Second)
 			if _, have := r2.route("10.1.1.1/32"); !have || r2.Status().GR.Helping != 1 {
 				t.Fatal("lax helper dropped the restarting neighbour")

@@ -527,3 +527,15 @@ Do not merge into `main`.
     - (1) Add Alpine's ppp-radius to the image, for PPPoE RADIUS.
     - (2) The invented commands `validity DAYS` and `enrollment trustpoint X`.
     - (3) `username X password Y` means a PPP user only.
+
+- **Full regression after wave B (parity at 6f541b6 plus the matrix summary).** `go test -race` ok (240 s).
+  41 lab runs, 0 failures, no containers left behind: verify 193, reconfig 142, firewall 163,
+  firewall6 31, nat 117, dns 41, cfgmgmt 60, l2 53, mwan 89+89, vrrp 77, routing 42, dhcp 19,
+  interfaces 78, diag 49, system 46, tunnels 25, qos 29, monitoring 24, scenarios 156 (9 runs),
+  pdrenumber 13, ospfauth 39, protocols4 43, dnssec 37, pd 35, ha 92, aaa 41, tunnels2 l2 38,
+  dmvpn 22, frr-interop 7, gr 52, gr/igp 42, udp-forward 9, fwaccel 53, nat64 63, gre and
+  vrf-access pass, pki 27, pppoe-server 26, soak 17, VPP services 79, VPP home 41, VPP inside 123.
+  The plain `go test` run failed once, in `TestOSPFHelperStrictLSAChecking/lax`: the test
+  waited a fixed 2 s for a route that goes only after the 4 s dead interval. It now waits up
+  to 15 s for the route to go (5 of 5 passes, then the full suite passed, 134 s). The disk
+  filled during that run (107 MB free on C:); clearing the Go build cache freed 3.8 GB.
