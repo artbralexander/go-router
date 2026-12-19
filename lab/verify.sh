@@ -180,6 +180,7 @@ check "go-router: ms0 is OSPF-passive through passive-interface default" sh -c '
 check "go-router: show ip ospf reports the default origination" sh -c 'docker exec go-router bgprouter cli -c "show ip ospf" | grep -q "Originating a default route"'
 check "go-router: distance bgp 21 on eBGP routes" sh -c 'docker exec go-router bgprouter cli -c "show ip route 192.168.1.0/24" | grep -q "distance 21"'
 check "go-router: show ip bgp regexp ^65002" sh -c 'docker exec go-router bgprouter cli -c "show ip bgp regexp ^65002" | grep -q "192.168.1.0/24"'
+check "go-router: show ip bgp PREFIX names why the best path won" sh -c 'docker exec go-router bgprouter cli -c "show ip bgp 192.168.1.0/24" | grep -Eq "best \((First path received|AS Path|Local Pref|Peer Type|Older Path|Router ID|MED|Origin)\)"'
 docker exec go-router bgprouter cli -c "configure terminal" -c "router ospf 1" -c "auto-cost reference-bandwidth 1000" -c "end" >/dev/null 2>&1
 wait_for 30 "FRR-OSPF: auto-cost reference-bandwidth 1000: 10.95.0.0/24 costs 100 + 10 (ms0 reports no speed)" sh -c 'docker exec frr-ospf vtysh -c "show ip ospf route" | grep -qE "^N +10\.95\.0\.0/24 +\[110\]"'
 check "go-router: the configured cost of eth5 is kept" sh -c 'docker exec go-router bgprouter cli -c "show ip ospf interface" | grep -A2 "^eth5" | grep -q "Cost: 10$"'

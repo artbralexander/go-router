@@ -189,7 +189,7 @@ See [multi-wan.md](multi-wan.md) and [vrrp.md](vrrp.md).
 | `show ip bgp dampened-paths` | Display paths suppressed due to dampening |
 | `show ip bgp flap-statistics` | Display flap statistics of routes |
 | `show ip bgp A.B.C.D` | Network in the BGP routing table (longest match) |
-| `show ip bgp A.B.C.D/M` | Exact prefix |
+| `show ip bgp A.B.C.D/M` | Exact prefix; the best path says why it won, as FRR does: `best (AS Path)`, `best (Local Pref)`, ... ([routing.md](routing.md#best-path)) |
 | `show ip bgp A.B.C.D/M longer-prefixes` | The prefix and the more specific routes it covers |
 | `show ip bgp regexp LINE` | Paths whose AS path matches the regular expression (`_` matches a delimiter, as in as-path lists) |
 | `show ip bgp community LINE` | Paths carrying every community given (AA:NN, a well-known name, or GA:LD1:LD2 for large communities) |

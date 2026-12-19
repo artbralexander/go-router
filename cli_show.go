@@ -664,7 +664,9 @@ func (c *cliCtx) showBGPPrefix(fam, arg string) error {
 		if r.Inaccessible { // as on IOS: a path with an unreachable next hop is not valid
 			attrs = slices.DeleteFunc(attrs, func(s string) bool { return s == "valid" })
 		}
-		if r.Best {
+		if r.Best && r.BestReason != "" {
+			attrs = append(attrs, "best ("+r.BestReason+")") // as FRR shows it
+		} else if r.Best {
 			attrs = append(attrs, "best")
 		}
 		fmt.Fprintf(c.out, "      %s\n", strings.Join(attrs, ", "))

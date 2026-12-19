@@ -121,6 +121,14 @@ The comparison stops at the first step that differs:
 
 The winner goes into the RIB with distance 20 (eBGP) or 200 (iBGP).
 
+`show ip bgp PREFIX` names the step that made the best path win over the next best usable
+path, with FRR's words: `best (Weight)`, `(Local Route)`, `(Local Pref)`, `(AS Path)`,
+`(Origin)`, `(MED)`, `(Peer Type)`, `(IGP Metric)`, `(Older Path)`, `(Router ID)`,
+`(Cluster length)`, `(Neighbor IP)`, `(Nothing left to compare)`, or `(First path
+received)` when it is the only usable path. The API has it as `best_reason`. With
+`bgp deterministic-med` the paths are first compared within each neighboring AS, so the
+step named is the one between the winner and the runner-up overall.
+
 **Next hop tracking.** An IPv4 or IPv6 unicast path learned from a neighbor takes part
 in this comparison only while its next hop is reachable, by the rule the RIB uses
 (above): through a connected, static or IGP route, the default route included, but
