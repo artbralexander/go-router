@@ -23,6 +23,8 @@ import (
 var routeCodes = map[string]string{
 	"connected": "C", "static": "S", "bgp": "B", "ospf": "O", "ospf6": "O", "isis": "i", "dhcp": "D", "kernel": "K",
 	"leak": "V", // routing: leaked from another VRF on this router (vrfleak.go)
+
+	"dhcp6-pd": "D", // DHCP area: a delegated prefix (dhcp6_route.go)
 }
 
 const routeLegend = `Codes: K - kernel route, C - connected, S - static, D - DHCP,
