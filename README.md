@@ -57,7 +57,7 @@ and FRR-style `show` output. A Docker lab checks it against FRR.
 
 | Area | What is implemented |
 |---|---|
-| BGP | BGP-4 with 4-byte AS numbers. MP-BGP for IPv4/IPv6 unicast, VPNv4/VPNv6 (RFC 4364/4659) and L2VPN EVPN. Route refresh, soft reconfiguration inbound, graceful restart (helper), route reflection, peer groups, network and redistribute statements. A full internet table (1M+ routes) is tested. |
+| BGP | BGP-4 with 4-byte AS numbers. MP-BGP for IPv4/IPv6 unicast, VPNv4/VPNv6 (RFC 4364/4659) and L2VPN EVPN. Route refresh, soft reconfiguration inbound, graceful restart (helper and restarting speaker: a planned restart keeps forwarding, RFC 4724 and 8538), route reflection, peer groups, network and redistribute statements. A full internet table (1M+ routes) is tested. |
 | Policy | Prefix-lists. Standard, expanded, large and extended community lists. AS-path lists. Route-maps with on-match/goto/call. Every FRR community type. Policy changes are applied live, with no session reset. |
 | IGPs | OSPFv2 (multi-area, ABR, NSSA, virtual links, graceful-restart helper, summarisation, authentication) and OSPFv3 (RFC 5340, multi-area, stub and NSSA areas, ECMP). IS-IS Level 1/2 with broadcast and point-to-point circuits, authentication, attached bit, ECMP, IPv4 and IPv6. Interfaces that vanish and return are picked up again. |
 | Layer 2 | VLANs with access/trunk ports and SVIs, classic bridge groups, 802.1D spanning tree and rapid spanning tree (RSTP, implemented natively), LACP and static port-channels, MAC table, LLDP (tested against lldpd). IOS commands; see [docs/layer2.md](docs/layer2.md). |
