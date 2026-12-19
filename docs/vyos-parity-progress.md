@@ -339,7 +339,7 @@ Do not merge into `main`.
 | DNSSEC validation, trust anchors, DNS64 interplay | specialist 3 | `vp-dnssec` | done, merged |
 | Management VRF for SSH, RADIUS, TACACS+, method lists | specialist 1 | `vp-aaa` | running |
 | PBR DSCP (done by coordinator: works through ACLs); VRF leak attribute preservation | specialist 3 | `vp-protocols2` | running |
-| HA: conntrack sync (conntrackd-free, ctnetlink), NAT state, VRRP extras | specialist 2 | `vp-ha` | running |
+| HA: conntrack sync (conntrackd-free, ctnetlink), NAT state, VRRP extras | specialist 2 | `vp-ha` | done, merged |
 | Tunnels: GRETAP, standalone VXLAN, GENEVE, keepalives, DMVPN (mGRE + NHRP) | specialist 2 | `vp-tunnels2` | queued |
 | Routing protocol completeness (fresh FRR/VyOS comparison) | specialist 3 | `vp-protocols2` | running |
 | Firewall completeness (FQDN groups, conn limits, ext headers, shadowed rules) | rotating | `vp-firewall2` | queued |
@@ -404,3 +404,12 @@ Do not merge into `main`.
   insecure; `test ip dns dnssec`; lab/dnssec 37/0 with BIND-signed zones, lab/dns 41/0, verify
   168/0, reconfig 142/0, -race ok). Limits: no RFC 5011, no RSA/SHA-1 or Ed448, no recursion,
   no RFC 8198. Started vp-protocols2 (VRF leak attributes + protocol completeness).
+- 2026-12-19: vp-ha merged (in-process FT-FW conntrack sync over UDP with HMAC-SHA256, sequence
+  numbers and bulk resync; standby cache committed to the kernel before claiming the VIP, NAT
+  bindings, marks, zones; `vrrp delay minimum/reload`; split-brain detection; `show redundancy`;
+  `redundancy` / `conntrack sync ...`; lab/ha 92/0: TCP and UDP through NAT survive planned
+  (~0.1-0.3 s gap) and unexpected (kill -9 + links down, ~1-1.6 s) failover with the same NAT
+  port, default VRF and VRF red; vrrp 77/0, verify 168/0, reconfig 142/0). NAT: natGlobals
+  excludes VRRP virtual addresses (proxy ARP on the backup answered for a VIP). Coordinator fixed
+  two test races found by the race run (VPP order log, VRRP delay vs suite runtime); full -race
+  on parity: ok 163.5 s.
