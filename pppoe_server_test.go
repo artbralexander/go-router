@@ -258,3 +258,16 @@ func TestPPPSessionScripts(t *testing.T) {
 		t.Fatal("record left behind")
 	}
 }
+
+// TestPPPServerVPPMode: a pool-based concentrator's port stays in kernel mode under
+// VPP, where pppd and pppoe-server run.
+func TestPPPServerVPPMode(t *testing.T) {
+	c, err := parseIOS("router-id 192.0.2.1\ndataplane vpp\n port vpp1 af-packet veth1\n port vpp2 af-packet veth2\n" +
+		"ip local pool SUBS 10.8.0.10 10.8.0.20\nusername alice password 0 pw\npppoe server vpp2 10.8.0.1 pool SUBS\npppoe server vpp2 ppp timeout idle 60\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m := vppPortModes(c); m["vpp2"] != "PPPoE" || m["vpp1"] != "" {
+		t.Fatalf("%+v", m)
+	}
+}
