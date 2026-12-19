@@ -84,9 +84,14 @@ VRFs (`mpls label N`, default 1000 + position) are never given out by LDP.
   reused until the allocator has gone round the whole range.
 - **TCP MD5.** `mpls ldp neighbor LSR password X` signs the session (RFC 2385). Both ends
   need the same password.
+- **Session protection.** `mpls ldp session protection [for ACL] [duration N|infinite]`
+  ([ldp_protect.go](../ldp_protect.go)) adds a targeted adjacency to every neighbor with a
+  link adjacency, so the session and its labels survive a link failure while the IGP
+  reroutes; the targeted adjacency is dropped `duration` seconds after the last link
+  adjacency went. See [configuration.md](configuration.md#ldp-session-protection).
 
 Not implemented: LDP over IPv6 (RFC 7552), downstream on demand, ordered control, loop
-detection by path vector, LDP graceful restart, LDP session protection, LDP-IGP
+detection by path vector, LDP graceful restart, LDP-IGP
 synchronisation for IS-IS and OSPFv3, RSVP-TE and segment routing. FRR's LDP capability TLVs are ignored.
 
 - **LDP-IGP synchronization (RFC 5443).** With `mpls ldp sync` under `router ospf`, an

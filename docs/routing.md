@@ -248,6 +248,12 @@ sourced multicast route in the lab, so that direction is covered by unit tests o
 - **Peer groups:** a neighbor inherits every setting it leaves unset from its group.
   `bgp listen range PREFIX peer-group NAME` accepts sessions from any address in the
   prefix and creates a passive dynamic neighbor from the group (`bgp listen limit N`).
+- **Peer templates** ([bgp_template.go](../bgp_template.go)): `template peer-session` and
+  `template peer-policy`, inherited with `neighbor X inherit peer-session|peer-policy NAME`,
+  are resolved into each neighbor in the same merge as peer groups: the neighbor's own
+  lines win, then the template it names, then what that inherits (for policy templates, a
+  higher sequence first). Up to 7 levels; a neighbor uses either a peer group or templates.
+  See [configuration.md](configuration.md#bgp-peer-templates).
 - A session that fails before it is established (refused, or closed during OPEN) is
   retried at the `bgp connect-retry` interval; only the loss of an established session is
   retried at once. Unless it flaps: an established session that ends in an error (not a
@@ -397,6 +403,20 @@ restarting side (RFC 4724, with the N bit of RFC 8538); configuration and operat
   inner error code, subcode and data. FRR 10.2.1's bgpd aborts on a Hard Reset whose data
   is shorter than code and subcode, so the encoding matters.
 
+### Long-lived graceful restart
+
+[bgp_llgr.go](../bgp_llgr.go) implements RFC 9494 on top of the helper:
+`bgp long-lived-graceful-restart stale-time N` adds the LLGR capability (71: per family
+AFI, SAFI, flags with the F bit, 24-bit stale time) to every OPEN that carries graceful
+restart, for the same families. When a neighbor that sent it goes away, its routes are
+graceful restart stale for its restart time, then long-lived stale for min(its stale time,
+ours): the paths are copied with `LLGR_STALE` (65535:6) added, lose best path to any path
+without it (the first step of the decision, `LLGR stale` in the reason), and are not
+exported to neighbors without the capability. Paths with `NO_LLGR` (65535:7) are dropped
+then. A family the returning neighbor no longer lists with the LLGR F bit is flushed, as for
+graceful restart; End-of-RIB ends the phase. See
+[configuration.md](configuration.md#bgp-long-lived-graceful-restart).
+
 ### Route flap dampening
 
 `bgp dampening [HALF-LIFE [REUSE SUPPRESS MAX-SUPPRESS]]` (defaults 15 min, 750, 2000,
@@ -458,8 +478,14 @@ list or map permits (a route-map's sets applied to the copy shown).
 [ospf.go](../ospf.go), [ospf_area.go](../ospf_area.go), [ospf_auth.go](../ospf_auth.go)
 and [ospf_pkt.go](../ospf_pkt.go) implement RFC 2328 and the NSSA of RFC 3101:
 
-- Interfaces can be broadcast (with DR/BDR election) or point-to-point, each with its own
-  area, hello and dead intervals, cost, priority and authentication.
+- Interfaces can be broadcast (with DR/BDR election), point-to-point, point-to-multipoint,
+  point-to-multipoint non-broadcast or non-broadcast (NBMA), each with its own area, hello
+  and dead intervals, cost, priority and authentication. [ospf_p2mp.go](../ospf_p2mp.go)
+  has the last three: on point-to-multipoint the router LSA has a point-to-point link per
+  Full neighbor and a /32 stub for the interface address (RFC 2328 12.4.1.4); on the
+  non-broadcast types every packet goes by unicast to the neighbors of `router ospf`
+  `neighbor` lines, which are polled at `poll-interval` while silent, and on NBMA a router
+  that cannot become DR sends hellos only to the DR candidates (RFC 2328 9.5.1).
 - The full adjacency state machine runs: Hello, database description, LS request,
   update and acknowledgement, with reliable flooding.
 - **Areas.** Each area has its own link state database. A router with interfaces in the

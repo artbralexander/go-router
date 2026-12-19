@@ -95,6 +95,17 @@ func (x *bgpPath) llgrStale() bool {
 	return x.Attrs != nil && slices.Contains(x.Attrs.Communities, commLLGRStale)
 }
 
+// keepLLGRStale puts LLGR_STALE back on an exported long-lived stale route when outbound
+// policy (set community without additive, no send-community) took it off: the receiver
+// must know the route is stale (RFC 9494 4.3).
+func keepLLGRStale(best *bgpPath, a *pathAttrs) *pathAttrs {
+	if a == nil || !best.llgrStale() || slices.Contains(a.Communities, commLLGRStale) {
+		return a
+	}
+	a.Communities = append(slices.Clone(a.Communities), commLLGRStale)
+	return a
+}
+
 // keepOnDown reports whether x, from a session that ended, is kept as stale.
 func (b *BGP) keepOnDown(s *session, fam afiSafi, x *bgpPath) bool {
 	if !s.grRetain() {

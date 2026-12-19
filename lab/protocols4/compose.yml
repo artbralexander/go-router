@@ -1,0 +1,24 @@
+name: p4lab
+x-frr: &frr
+  image: quay.io/frrouting/frr:10.2.1
+  privileged: true
+services:
+  go:
+    image: bgplab-gorouter
+    container_name: p4-go
+    cap_add: [NET_ADMIN, NET_RAW, SYS_ADMIN]
+    entrypoint: ["bgprouter","-config","/etc/bgprouter/config.cfg"]
+    volumes: ["./go.cfg:/etc/bgprouter/config.cfg:ro"]
+    networks: {n1: {ipv4_address: "10.89.1.2"}}
+  fa:
+    <<: *frr
+    container_name: p4-fa
+    volumes: ["./daemons:/etc/frr/daemons","./fa.conf:/etc/frr/frr.conf","../vtysh.conf:/etc/frr/vtysh.conf"]
+    networks: {n1: {ipv4_address: "10.89.1.3"}}
+  fb:
+    <<: *frr
+    container_name: p4-fb
+    volumes: ["./daemons:/etc/frr/daemons","./fb.conf:/etc/frr/frr.conf","../vtysh.conf:/etc/frr/vtysh.conf"]
+    networks: {n1: {ipv4_address: "10.89.1.4"}}
+networks:
+  n1: {ipam: {config: [{subnet: "10.89.1.0/24"}]}}

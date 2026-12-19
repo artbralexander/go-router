@@ -1216,6 +1216,7 @@ func (b *BGP) exportAttrs(s *session, best *bgpPath) *pathAttrs {
 		}
 	}
 	a = b.exportPolicy(s, best, a)
+	a = keepLLGRStale(best, a) // bgp_llgr.go
 	if fam.flow() && a != nil && !discardAction(a) {
 		return nil
 	}

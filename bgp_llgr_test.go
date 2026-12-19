@@ -182,3 +182,19 @@ func TestLLGRIOS(t *testing.T) {
 		}
 	}
 }
+
+// An outbound "set community" without additive must not hide that a route is stale.
+func TestLLGRStaleSurvivesExportPolicy(t *testing.T) {
+	best := &bgpPath{Attrs: &pathAttrs{Communities: []uint32{commLLGRStale}}}
+	a := keepLLGRStale(best, &pathAttrs{Communities: []uint32{65001<<16 | 77}})
+	if !slices.Contains(a.Communities, commLLGRStale) || !slices.Contains(a.Communities, 65001<<16|77) {
+		t.Fatalf("communities %v", a.Communities)
+	}
+	if keepLLGRStale(best, nil) != nil {
+		t.Fatal("a filtered route must stay filtered")
+	}
+	fresh := &bgpPath{Attrs: &pathAttrs{}}
+	if a := keepLLGRStale(fresh, &pathAttrs{}); len(a.Communities) != 0 {
+		t.Fatalf("fresh route got %v", a.Communities)
+	}
+}
