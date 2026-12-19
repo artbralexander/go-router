@@ -251,7 +251,7 @@ port, an unsolicited connection from outside is still dropped; a second flow sta
 the new master reaches the other's cache; (b) an unexpected failover (`kill -9` and the
 router's links down): both flows continue on the old master, which updates its stale
 entries and creates the new ones; the dead router comes back, receives the whole table,
-and the peer counts its restart; a one-way VRRP failure is reported as a split brain by
+and the peer counts its restart (its LAN group waits out `vrrp delay reload` first); a one-way VRRP failure is reported as a split brain by
 VRRP and by the sync link, and its end too. `VRFS=default` or `VRFS=red` runs one pass,
 `HOLD=start|planned|unexpected|end` keeps the lab running at that point.
 
