@@ -93,7 +93,7 @@ Owner: branch `vp-nat`.
 | `ip nat outside source` | - | MISSING | MISSING | P3 | - | - | - | - | not started |
 | VPP dataplane | - | NAT puts all ports in kernel mode (named in `show dataplane`) | unchanged: new NAT features ride on the same fallback; conntrack settings apply to the kernel table | - | - | - | yes (existing) | yes | no NAT in VPP itself QA phase 3: translated to the outside address through the VPP fallback, shown in `show ip nat translations` (DP yes). |
 
-Notes for nat and connection tracking: operator guide [nat.md](nat.md); lab `lab/nat/verify.sh` (61 checks). Bug found: an `ip nat inside source list` naming an extended access list compiled to nothing without an error (now translated). Route-map NAT and conntrack helpers added in vp-firewall2 (`nat_routemap.go`, `ct_helper.go`). Not done: checksum-neutral NPTv6, pool allocation options (persistent, fully-random), `ip nat outside source`, conntrack zones/notrack by rule.
+Notes for nat and connection tracking: operator guide [nat.md](nat.md); lab `lab/nat/verify.sh` (75 checks). Bug found: an `ip nat inside source list` naming an extended access list compiled to nothing without an error (now translated). Route-map NAT and conntrack helpers added in vp-firewall2 (`nat_routemap.go`, `ct_helper.go`). Not done: checksum-neutral NPTv6, pool allocation options (persistent, fully-random), `ip nat outside source`, conntrack zones/notrack by rule.
 
 
 ## 3. DNS
