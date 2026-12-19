@@ -369,7 +369,7 @@ fields (`32768 60999`); it is compared field by field with what the kernel print
 `sysctl` line for the same parameter replaces the first; `no sysctl NAME VALUE` removes it.
 
 - Nothing is changed until a parameter is configured. The value the kernel had before the
-  first change is kept in `/run/bgprouter/sysctl-saved.json`; removing the line writes it
+  first change is kept in `/run/bgprouter/api.sock.sysctl-saved.json` (next to the `api socket`: each instance has its own file); removing the line writes it
   back, also after a daemon restart (a reboot clears both the file and the parameter).
 - Parameters the router manages itself are refused, with the command that owns them:
   forwarding (`ip routing`, `ipv6 unicast-routing`), `rp_filter`, `accept_local`,

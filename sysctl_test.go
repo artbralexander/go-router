@@ -96,3 +96,35 @@ func TestSysctlApplyRestores(t *testing.T) {
 		t.Errorf("saved file left behind: %v", err)
 	}
 }
+
+// Two daemons on one filesystem keep their own saved values: a peer that applies an
+// empty list must not restore (and delete) what the router saved.
+func TestSysctlSavedPerAPISocket(t *testing.T) {
+	dir := t.TempDir()
+	oldRoot, oldSaved := sysctlRoot, sysctlSaved
+	defer func() { sysctlRoot, sysctlSaved = oldRoot, oldSaved }()
+	sysctlRoot = dir
+	p := sysctlPath("net.ipv4.tcp_syncookies")
+	if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, p)), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, p), []byte("1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	router, peer := filepath.Join(dir, "a.sock"), filepath.Join(dir, "b.sock")
+	sysctlUseAPI(router)
+	sysctlApply([]SysctlSetting{{Name: "net.ipv4.tcp_syncookies", Value: "0"}})
+	sysctlUseAPI(peer)
+	sysctlApply(nil) // the peer has nothing configured
+	if _, err := os.Stat(router + ".sysctl-saved.json"); err != nil {
+		t.Fatalf("the peer removed the router's saved values: %v", err)
+	}
+	if v, _ := sysctlRead(p); v != "0" {
+		t.Fatalf("the peer restored the router's setting: %q", v)
+	}
+	sysctlUseAPI(router)
+	sysctlApply(nil)
+	if v, _ := sysctlRead(p); v != "1" {
+		t.Fatalf("removal did not restore the original: %q", v)
+	}
+}

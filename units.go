@@ -835,7 +835,7 @@ func (r *Router) units(old, target *Config) []*unit {
 	// back the value it replaced; after the interfaces, whose parameters it may set
 	same(&unit{name: "sysctl", class: classResource,
 		spec:  func(c *Config) any { return struct{ S []SysctlSetting }{c.Sysctls} },
-		start: func(c *Config) error { sysctlApply(c.Sysctls); return nil }})
+		start: func(c *Config) error { sysctlUseAPI(c.API); sysctlApply(c.Sysctls); return nil }})
 
 	r.serviceUnits(add, old, target, vrfUnits)
 	return list

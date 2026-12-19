@@ -10,7 +10,7 @@ package main
 //	sysctl net/ipv4/conf/eth0.100/arp_filter 1     ! slashes when a name has a dot
 //
 // Each setting is written to /proc/sys when it is configured. The value found
-// before the first change is kept in /run/bgprouter/sysctl-saved.json, so that
+// before the first change is kept next to the API socket (api.sock.sysctl-saved.json), so that
 // removing the setting puts it back, also after a daemon restart (a reboot
 // clears both). Parameters the router itself manages (forwarding, rp_filter,
 // conntrack, MPLS, proxy ARP, ...) are refused, naming the command that owns
@@ -150,11 +150,29 @@ var (
 	sysctlMu sync.Mutex
 	// sysctlRoot is /proc/sys; tests point it elsewhere
 	sysctlRoot = "/proc/sys"
-	// sysctlSaved keeps the values found before the first change
-	sysctlSaved = "/run/bgprouter/sysctl-saved.json"
+	// sysctlSaved keeps the values found before the first change. It sits next to the
+	// instance's API socket (sysctlUseAPI), so two daemons on one filesystem (a lab
+	// with a peer in a network namespace) do not restore and delete each other's.
+	sysctlSaved = defaultAPISocket + ".sysctl-saved.json"
 	// sysctlErrs are the settings the kernel refused at the last apply
 	sysctlErrs = map[string]string{}
 )
+
+// sysctlOldSaved is where releases before the per-socket file kept the saved values.
+const sysctlOldSaved = "/run/bgprouter/sysctl-saved.json"
+
+// sysctlUseAPI keeps the saved values next to the API socket api. A daemon on the
+// default socket takes over a file left at the old place (an upgrade without reboot).
+func sysctlUseAPI(api string) {
+	sysctlMu.Lock()
+	defer sysctlMu.Unlock()
+	sysctlSaved = api + ".sysctl-saved.json"
+	if api == defaultAPISocket {
+		if _, err := os.Stat(sysctlSaved); os.IsNotExist(err) {
+			_ = os.Rename(sysctlOldSaved, sysctlSaved)
+		}
+	}
+}
 
 func sysctlRead(path string) (string, error) {
 	b, err := os.ReadFile(filepath.Join(sysctlRoot, path))
