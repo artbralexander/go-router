@@ -88,4 +88,5 @@ wait_for 90 "go back: session with fa" est 10.89.1.3
 check "go-router log: no errors" sh -c '! docker logs p4-go 2>&1 | grep -E "level=ERROR"'
 check "FRR log: no crash" sh -c '! docker logs p4-fa 2>&1 | grep -iE "crashed|assert|SIGSEGV" && ! docker logs p4-fb 2>&1 | grep -iE "crashed|assert|SIGSEGV"'
 echo; echo "passed: $pass  failed: $fail"
+[ -n "$KEEP" ] || docker compose down -v >/dev/null 2>&1  # KEEP=1 leaves the lab up for debugging
 [ "$fail" = 0 ]
