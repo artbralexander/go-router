@@ -47,8 +47,10 @@ In `configure terminal`:
     removes the other global `spanning-tree` lines. Both would turn the feature back on.
   Some lines are implied by others and stay: `switchport mode access` while
   `switchport access vlan N` is set, `ip ospf N area 0` while another `ip ospf` setting
-  or `passive-interface` names the interface, and a BGP neighbor's last `activate`
-  (a neighbor with none is active in both unicast families).
+  or `passive-interface` names the interface, and `address-family ipv4 unicast` under
+  `router bgp` while `bgp default ipv4-unicast` activates neighbors there. `no neighbor X
+  activate` is itself a setting (an explicit deactivation, see
+  [address-family activation](#bgp-address-family-activation)).
 - `show privilege` prints the session's privilege level, as on IOS.
 - A command from an enclosing mode leaves the sub-mode, as on IOS.
 - Interactive edits normally apply immediately. For a new [PPPoE client](#pppoe),
@@ -789,6 +791,7 @@ The RIB of each VRF selects one route per prefix by distance. The lowest distanc
 
 ```
 router bgp 65001
+ bgp default ipv4-unicast          ! default; "no bgp default ipv4-unicast": activate each family explicitly
  bgp router-id A.B.C.D
  bgp listen [ADDR]:PORT            ! default :179
  bgp connect-retry SECONDS         ! default 5
@@ -833,7 +836,7 @@ router bgp 65001
  no neighbor 10.91.1.3 send-community [standard|extended|large|both|all]
  !
  address-family ipv4 unicast | ipv6 unicast | ipv4 multicast | ipv6 multicast | vpnv4 unicast | vpnv6 unicast | l2vpn evpn | l2vpn vpls
-  neighbor 10.91.1.3 activate
+  neighbor 10.91.1.3 activate                ! "no neighbor X activate": deactivate (see below)
   network 172.16.0.0 mask 255.255.255.0 [route-map NAME]
   network 2001:db8:172::/64 [route-map NAME]
   redistribute connected|static|ospf|isis|dhcp [route-map NAME]
@@ -850,8 +853,99 @@ router bgp 65001
  exit-address-family
 ```
 
-A neighbor with no `activate` line in any address family gets IPv4 and IPv6 unicast.
+A neighbor is active in IPv4 unicast unless deactivated there, and in every other family
+only where it is activated; see [address-family activation](#bgp-address-family-activation).
 [routing.md](routing.md) explains best-path selection, next hops and communities.
+
+### BGP address-family activation
+
+The families a session carries follow IOS:
+
+- With `bgp default ipv4-unicast` (the default) every neighbor and peer group is active
+  in IPv4 unicast unless `no neighbor X activate` is set under `address-family ipv4
+  unicast`. The running configuration shows the activation under `address-family ipv4
+  unicast`, as IOS does.
+- Every other family (IPv6 unicast, multicast, VPNv4/VPNv6, RTC, FlowSpec, EVPN, VPLS)
+  needs `neighbor X activate` in its address family. This includes IPv6 neighbors: an
+  IPv6 session is active in IPv4 unicast too unless deactivated, as on IOS.
+- `no bgp default ipv4-unicast` turns the IPv4 default off: a neighbor carries only the
+  families it is activated in. Neighbors that already show `neighbor X activate` under
+  `address-family ipv4 unicast` keep it, as on IOS; a neighbor added afterwards does not
+  get IPv4 unicast.
+- Labeled unicast is IPv4 or IPv6 unicast with `neighbor X send-label`, which also
+  activates the family.
+- A neighbor active in no family stays `Idle` (`show ip bgp neighbors` says "not active
+  in any address family") and refuses connections: an OPEN without multiprotocol
+  capabilities would mean IPv4 unicast to the peer.
+
+Each family has three states per neighbor or peer group: activated (`neighbor X
+activate`), deactivated (`no neighbor X activate`) or not configured. A member of a peer
+group takes each family it leaves unconfigured from the group, and the group from
+`bgp default ipv4-unicast`; a member can deactivate a family the group activates, or
+activate one the group does not. Dynamic neighbors (`bgp listen range`) take the group's
+families. `no neighbor X activate` is kept in the configuration only where it changes
+something: in IPv4 unicast with the default on, or for a member whose group is active
+in that family.
+
+```
+router bgp 65001
+ bgp default ipv4-unicast
+ neighbor 2001:db8::2 remote-as 65002
+ neighbor 10.0.0.9 remote-as 65001
+ neighbor CORE peer-group
+ neighbor CORE remote-as 65001
+ neighbor 10.0.1.2 peer-group CORE
+ !
+ address-family ipv4 unicast
+  no neighbor 2001:db8::2 activate       ! an IPv6-only session
+  no neighbor 10.0.0.9 activate          ! a VPN-only session
+  neighbor CORE activate
+  no neighbor 10.0.1.2 activate          ! this member leaves the group's IPv4 unicast
+ exit-address-family
+ !
+ address-family ipv6 unicast
+  neighbor 2001:db8::2 activate
+  neighbor CORE activate
+ exit-address-family
+ !
+ address-family vpnv4 unicast
+  neighbor 10.0.0.9 activate
+ exit-address-family
+```
+
+In a VRF (`address-family ipv4|ipv6 vrf NAME`) a neighbor is active in each address
+family it is configured in, unless `no neighbor X activate` follows there.
+
+**Changing the families of an established session resets it.** The families are
+capabilities in the OPEN message, so, as on IOS, only a new session can change them:
+the router resets only that session, logs `address families changed: resetting the
+session to renegotiate capabilities` with the families added (`+`) and removed (`-`),
+and the routes of a removed family are withdrawn in both directions. Toggling `bgp
+default ipv4-unicast` resets only the sessions whose families it changes.
+
+JSON: `families` lists the activated families, `deactivated_families` the deactivated
+ones, and `bgp.default_ipv4_unicast` is the default (`true` or `false`).
+
+**Configurations from earlier versions.** Before these states existed, a neighbor
+without any `activate` line was active in IPv4 and IPv6 unicast, a neighbor with
+`activate` lines exactly in those families, and a member's lines replaced its group's.
+A configuration without a `bgp default ipv4-unicast` or `no bgp default ipv4-unicast`
+line under `router bgp` (in JSON: without `default_ipv4_unicast`) is read with those old
+rules and converted when it is loaded into explicit states that negotiate exactly the
+same families:
+
+- a neighbor or group without `activate` lines gets `activate` in IPv4 and IPv6 unicast;
+- a neighbor whose families leave out IPv4 unicast (or some of its group's families)
+  gets `no neighbor X activate` there;
+- `bgp default ipv4-unicast` is set.
+
+The router always writes the `bgp default` line, so a configuration it saved is never
+read with the old rules again. Conversion was chosen over a permanent compatibility flag
+so that one rule, IOS's, applies to every running configuration, and the saved text says
+exactly what each session carries. The cost: a configuration written by hand without the
+`bgp default` line is read the old way. Add `bgp default ipv4-unicast` to hand-written
+configurations that expect IOS behaviour. A `router bgp` block created in `configure
+terminal` gets the line automatically.
 
 `distance bgp EXTERNAL INTERNAL LOCAL` (1-255 each, default 20 200 200) sets the
 administrative distance of eBGP and iBGP routes in the global table, IPv4 and IPv6; a
