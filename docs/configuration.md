@@ -2365,7 +2365,7 @@ ip dhcp pool lan0
 interface eth0
  ip address dhcp [hostname NAME]      ! WAN: DHCPv4 client
  ipv6 address autoconfig              ! learn the IPv6 default route from RAs
- ipv6 dhcp client pd [hint ::/56]     ! DHCPv6 prefix delegation
+ ipv6 dhcp client pd [hint ::/56]     ! DHCPv6 prefix delegation (on each multi-WAN DHCP uplink, see multi-wan.md)
  ip nat outside
 !
 interface lan0

@@ -309,6 +309,12 @@ addresses they formed from it. When the PD client is removed while the router ru
 withdrawn from the RAs. Removing the client while the router runs also sends a Release, so the
 delegating server frees the prefix and its route at once (not at router shutdown).
 
+With [multi-WAN](multi-wan.md#ipv6-prefix-delegation-on-several-uplinks), every DHCP
+uplink may carry `ipv6 dhcp client pd`: each LAN with `dhcp-pd subnet-id N` then gets
+subnet N of each delegated prefix, the RAs advertise all of them, and a prefix whose
+uplink is down is advertised deprecated (preferred lifetime 0). The DHCPv6 server's
+`address delegated` pools follow the first WAN interface's prefix only.
+
 ## Router advertisements
 
 ```text

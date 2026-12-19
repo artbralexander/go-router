@@ -183,7 +183,7 @@ See [multi-wan.md](multi-wan.md) and [vrrp.md](vrrp.md).
 | Command | Shows |
 |---|---|
 | `show wan uplinks` | One line per uplink: state (active, standby, down, shutdown), gateways, track and its state, weight, metric, share of new IPv4 and IPv6 connections, since when, and why it is down |
-| `show wan uplinks detail` | Per uplink also: interface, DHCP client state, address, gateways per family, mark, table, changes, flushed connections and new connections the balancer gave it |
+| `show wan uplinks detail` | Per uplink also: interface, DHCP client state, address, gateways per family, the delegated IPv6 prefix and whether its LAN prefixes are `preferred` or `deprecated on the LANs` (JSON `delegated_prefix`, `prefix_deprecated`), mark, table, changes, flushed connections and new connections the balancer gave it |
 | `show vrrp` | Every VRRP group in detail (same as `show vrrp detail`) |
 | `show vrrp detail` | Per group: state and reason, since when, virtual addresses and MAC, interval, preemption and delay, priority (effective and configured), tracked objects and their state, sync group, master router and its interval, counters |
 | `show vrrp brief` | One line per group: interface, group, family, priority, interval, owner, preemption, state, master address, group address |

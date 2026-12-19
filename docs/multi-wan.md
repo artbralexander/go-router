@@ -165,16 +165,79 @@ Kernel objects, for troubleshooting:
 |---|---|
 | Packet and connection marks | uplink number N (1-7, by name) in bits 24-26: `N << 24`, mask `0x07000000` |
 | Routing tables | `1000300 + N`: the uplink's default route(s), kept while it is down |
-| ip rules | `600+N` from the uplink's address → main without its default, `610+N` from the address → its table, `620+N` the mark → main without default, `630+N` the mark → its table, `640+N` output interface → its table |
+| ip rules | `600+N` from the uplink's address (IPv4) or delegated prefix (IPv6) → main without its default, `610+N` from the address or prefix → its table, `620+N` the mark → main without default, `630+N` the mark → its table, `640+N` output interface → its table |
 | nftables | `table inet bgprouter_mwan` |
 | Default route | protocol `wan` in the main table (or the VRF's) |
+
+## IPv6 prefix delegation on several uplinks
+
+Each uplink with a DHCP client can ask its ISP for a prefix of its own. Put
+`ipv6 dhcp client pd [hint ::/N]` on every uplink interface that should get one; LAN
+interfaces with `ipv6 address dhcp-pd subnet-id N` then take subnet N of **every**
+delegated prefix, so LAN hosts autoconfigure one address per uplink:
+
+```
+interface eth1
+ ip address dhcp
+ ipv6 dhcp client pd hint ::/56
+!
+interface eth2
+ ip address dhcp
+ ipv6 dhcp client pd hint ::/56
+!
+interface eth4
+ ipv6 address dhcp-pd subnet-id 1
+ ipv6 nd ra
+!
+wan uplink ISP1
+ interface eth1
+ ip next-hop dhcp
+ ipv6 next-hop autoconfig
+!
+wan uplink ISP2
+ interface eth2
+ ip next-hop dhcp
+ ipv6 next-hop autoconfig
+```
+
+What the router does with the prefixes:
+
+- **Source routing.** A packet from an uplink's delegated prefix leaves through that
+  uplink (rules `600+N` and `610+N` in `ip -6 rule`, the IPv6 twins of the rules for the
+  uplink's IPv4 address). Without this the other ISP would drop it (BCP 38). The
+  balancer's choice applies only to IPv6 sources outside the delegated prefixes.
+- **Deprecation on failure.** While an uplink is down (link, probe or shutdown), router
+  advertisements carry its LAN prefixes with preferred lifetime 0 and a valid lifetime of
+  at most two hours (hosts ignore a shorter one, RFC 4862). Hosts keep the address but
+  open new connections from another uplink's prefix. `show wan uplinks detail` says
+  `deprecated on the LANs`, and the log says `multi-wan: LAN prefixes of a failed uplink
+  deprecated`.
+- **Recovery.** When the uplink is healthy again, the next advertisement carries the
+  delegated lifetimes and hosts prefer the address again (`multi-wan: LAN prefixes of an
+  uplink preferred again`).
+
+Rules and limits:
+
+- The first WAN interface must request a prefix when any other one does: it is the
+  lowest interface with `ipv6 dhcp client pd` unless one interface has a static or PPPoE
+  address, classless routes or a default-router distance. A further interface takes
+  `ip address dhcp` and `ipv6 dhcp client pd` only.
+- Every prefix numbers the same LAN interfaces with the same subnet IDs.
+- The DHCPv6 server's address pools (`ipv6 dhcp pool` with `address prefix` from the
+  delegated prefix) follow the first interface's prefix only: a pool takes one delegated
+  prefix. SLAAC hosts get an address from every uplink.
+- Connections already open from a failed uplink's address cannot move: they end when the
+  application gives up. Only new connections use the other prefix.
+- A prefix delegated through an uplink that is down still routes to its table, which has
+  no default route then, so such packets fall through to the main table's default route
+  and the other ISP drops them. That is what the deprecation avoids for new connections.
 
 ## Show commands
 
 | Command | Shows |
 |---|---|
 | `show wan uplinks` | One line per uplink: state (active, standby, down, shutdown), gateways, track, weight, metric, share of new IPv4 and IPv6 connections, since when, and why it is down |
-| `show wan uplinks detail` | Also the interface and DHCP client state, the address, gateways per family, the mark and table, changes, flushed connections, and the new connections the balancer gave it |
+| `show wan uplinks detail` | Also the interface and DHCP client state, the address, gateways per family, the prefix delegated through the uplink and whether its LAN prefixes are preferred or deprecated, the mark and table, changes, flushed connections, and the new connections the balancer gave it |
 
 `GET /api/multi-wan` returns the same as JSON, and `GET /api/wan/uplinks` the status of
 the further DHCP clients.
@@ -187,13 +250,10 @@ the further DHCP clients.
 - **VRF**: the uplinks may be in a VRF (all in the same one); the default route and the
   rules then use the VRF's table.
 - At most 7 uplinks (three mark bits).
-- **DHCPv6 prefix delegation on one uplink only.** The further DHCP clients take no PD
-  options (`prefix delegation ... belong to one WAN interface`). PD per uplink is not a
-  small change: the LAN would carry a prefix per uplink (or follow the active one), RAs
-  would have to deprecate the prefix of an uplink that fails, and every packet sourced from
-  an uplink's prefix must leave through that uplink (source-specific routing, or NPTv6),
-  or the other ISP drops it (BCP 38). Until then, IPv6 LAN addressing follows the first
-  uplink, and IPv6 failover to another uplink needs NAT66 or NPTv6 there.
+- **DHCPv6 prefix delegation** works on every DHCP uplink (see
+  [above](#ipv6-prefix-delegation-on-several-uplinks)), but the DHCPv6 server's address
+  pools follow the first uplink's prefix only. An IPv6-only uplink (prefix delegation
+  without `ip address dhcp`) can only be the first WAN interface.
 - The static WAN mode (`wan` with a static address in JSON) cannot be combined; give the
   interface an address and the uplink `ip next-hop`.
 - Connections are not moved back when a better uplink recovers: only new connections use
@@ -209,7 +269,10 @@ the further DHCP clients.
 with DHCP servers and an Internet server in network namespaces and checks: both leases
 and per-uplink tables, failover order, a long-lived connection and its mark, weighted
 balancing (3:1), per-source hashing, an upstream failure with the link up (probe), flushing,
-recovery, a link failure, IPv6 balancing, a DHCP gateway change, and that removing the
+recovery, a link failure, IPv6 balancing, DHCPv6 prefix delegation from both ISPs (a
+SLAAC address per prefix on the LAN host, source routing through each ISP with BCP 38
+filters upstream, deprecation of the failed uplink's prefix on the host and its return to
+preferred), a DHCP gateway change, and that removing the
 uplinks removes every rule, table and the nftables table.
 
 ## Troubleshooting
@@ -221,4 +284,6 @@ uplinks removes every rule, table and the nftables table.
 | All traffic leaves through one uplink | Weights and metrics: only the lowest metric carries traffic; `show wan uplinks` shows the share |
 | Connections break when an uplink recovers | They should not: check that each uplink has its own NAT statement (otherwise NAT may pick the wrong address) |
 | Traffic to an uplink's own subnet leaves through the other uplink | Not possible: connected routes are more specific than the default and win |
+| A LAN host's IPv6 connections fail from one prefix | `ip -6 rule` must show `from PREFIX lookup 100030N` for that uplink's delegated prefix; `show wan uplinks detail` shows the prefix. An ISP drops packets from the other ISP's prefix, so a missing rule breaks them |
+| Hosts keep using a failed uplink's prefix | `show wan uplinks detail` must say `deprecated on the LANs`; the LAN needs `ipv6 nd ra`. Hosts only stop choosing the address for new connections; open ones end on their own |
 | Something else marks packets in bits 24-26 | Marks in those bits belong to multi-WAN; other features must use other bits |
