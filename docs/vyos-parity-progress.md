@@ -448,3 +448,4 @@ Do not merge into `main`.
   - Branch evidence: firewall 143/0, firewall6 31/0, nat 75/0 (1 skip: the WSL2 kernel cannot load nf_nat_ftp), fwaccel 53/0.
   - Left for vp-firewall3: NPTv6, pool options, dynamic groups, notrack and timeouts.
   - The coordinator fixed two flaky tests. TestCLIE2EManySessionsKeepSecrets used three-letter secrets that a random hash sometimes contained. TestConfirmedCommitRollsBackUnlessConfirmed checked the marker file before revert had removed it.
+- Post-merge check on parity (system2 and firewall2): go test ok (130 s); race ok (233 s, no data races); verify 192/0, reconfig 142/0, firewall 143/0, firewall6 31/0, nat 75/0, fwaccel 53/0, system 40/0. The system lab needs lab/system/recv.go built first; without it the TLS syslog and HTTP archive checks fail.
