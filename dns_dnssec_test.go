@@ -5,6 +5,9 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/hex"
+	mrand "math/rand"
+	"net/http"
+	"net/http/httptest"
 	"net/netip"
 	"strings"
 	"sync"
@@ -619,4 +622,138 @@ func TestDNSSECNSEC3WildcardProofNeeded(t *testing.T) {
 		return
 	}
 	t.Skip("no suitable name found")
+}
+
+const dnssecIOS = `ip dns server
+ip dns dnssec validate
+ip dns dnssec trust-anchor . ds 20326 8 2 e06d44b80b8f1d39a95c0b0d7c65d08458e880409bbc683457104237c7f8ec8d
+ip dns dnssec trust-anchor Corp.Example. dnskey 257 3 13 GojIhhXUN/u4v54ZQqGSnyhWJwaubCvTmeexv7bR6edbkrSqQpF64cYbcB7wNcP+e+MAnLr+Wi9xMWyQLc8NAA==
+ip dns dnssec negative-trust-anchor broken.example.
+ip dns dnssec negative-trust-anchor lan
+ip name-server 9.9.9.9
+ip dns view corp
+ dns forwarder 10.1.1.53
+ dns dnssec insecure
+`
+
+func TestDNSSECIOSRoundTrip(t *testing.T) {
+	c, err := parseIOS("router-id 192.0.2.1\n" + dnssecIOS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := c.DNS.DNSSEC
+	if s == nil || !s.Validate || len(s.TrustAnchors) != 2 || s.TrustAnchors[1].Zone != "corp.example" || s.TrustAnchors[0].Digest != strings.ToUpper(s.TrustAnchors[0].Digest) ||
+		len(s.NegativeAnchors) != 2 || s.NegativeAnchors[0] != "broken.example" || !c.DNS.Views[0].DNSSECInsecure {
+		t.Fatalf("parsed %+v views %+v", s, c.DNS.Views)
+	}
+	text := renderIOS(c)
+	for _, want := range []string{"ip dns dnssec validate\n", "ip dns dnssec trust-anchor . ds 20326 8 2 E06D44B8", "ip dns dnssec trust-anchor corp.example dnskey 257 3 13 GojI",
+		"ip dns dnssec negative-trust-anchor broken.example\n", " dns dnssec insecure\n"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("rendering lacks %q:\n%s", want, text)
+		}
+	}
+	back, err := parseIOS(text)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again := renderIOS(back); again != text {
+		t.Errorf("round trip differs\n%s\n---\n%s", text, again)
+	}
+	p, err := compileDNS(back)
+	if err != nil || p.sec == nil || p.sec.builtin || p.sec.anchors["corp.example"] == nil {
+		t.Errorf("compiled %+v %v", p.sec, err)
+	}
+	// anchors alone, validation off: kept in the configuration, nothing validated
+	c2, err := parseIOS("router-id 192.0.2.1\nip dns server\nip dns dnssec negative-trust-anchor x.example\n")
+	if err != nil || c2.DNS.DNSSEC == nil || c2.DNS.DNSSEC.Validate {
+		t.Fatal(err)
+	}
+	if p, _ := compileDNS(c2); p.sec != nil {
+		t.Error("validating without ip dns dnssec validate")
+	}
+	if _, err := parseIOS("router-id 192.0.2.1\nip dns server\nip dns dnssec trust-anchor x.example ds 1 13 2 abcd\n"); err == nil {
+		t.Error("a short digest accepted")
+	}
+	if _, err := parseIOS("router-id 192.0.2.1\nip dns dnssec validate\n"); err == nil {
+		t.Error("ip dns dnssec without ip dns server accepted")
+	}
+}
+
+func TestCLIDNSSEC(t *testing.T) {
+	h := sharedHierarchy(t)
+	d, _, _ := dnssecRig(t, func(c *DNSConfig) { c.DNSSEC.NegativeAnchors = []string{"broken.example"} }, h)
+	r := &Router{dns: d}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/dns/dnssec", r.handleDNSSEC)
+	mux.HandleFunc("/api/dns/dnssec/test", r.handleDNSSECTest)
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	out := &strings.Builder{}
+	c := &cliCtx{api: strings.TrimPrefix(srv.URL, "http://"), out: out, host: "r1", clock: func() time.Time { return testNow }}
+	secQuery(t, d, "www.sec.test", dnsTypeA, true, false, false)
+	secQuery(t, d, "tampered.sec.test", dnsTypeA, true, false, false)
+	got := cliRun(t, c, out, "show ip dns dnssec")
+	wantLines(t, got, "DNSSEC validation: on", "Trust anchors: 1", "Negative trust anchors: broken.example", "1 secure", "1 bogus")
+	got = cliRun(t, c, out, "show ip dns dnssec trust-anchors")
+	wantLines(t, got, "Zone", ".", "DS", "ECDSAP256SHA256", "configured", "broken.example")
+	got = cliRun(t, c, out, "show ip dns dnssec statistics")
+	wantLines(t, got, "secure", "bogus", "lookups")
+	got = cliRun(t, c, out, "test ip dns dnssec tampered.sec.test")
+	wantLines(t, got, "tampered.sec.test. A", "bogus", "Reason:", "does not verify", "SERVFAIL", "Chain of trust:", "zone sec.test. secure")
+	got = cliRun(t, c, out, "test ip dns dnssec www.insec.test aaaa")
+	wantLines(t, got, "www.insec.test. AAAA", "insecure", "unsigned delegation")
+	if _, ok := parseDNSType("TYPE65"); !ok {
+		t.Error("TYPE65")
+	}
+	if _, ok := parseDNSType("NOPE"); ok {
+		t.Error("NOPE accepted")
+	}
+}
+
+// Mangled upstream answers must never crash the validator, and never come out
+// secure when a signed record was changed.
+func TestDNSSECMangledAnswers(t *testing.T) {
+	h := sharedHierarchy(t)
+	d, _, _ := dnssecRig(t, nil, h)
+	p := d.plan.Load()
+	rng := mrand.New(mrand.NewSource(7))
+	names := []struct {
+		n  string
+		qt uint16
+	}{{"www.sec.test", dnsTypeA}, {"nx.sec.test", dnsTypeA}, {"nx.rsa.test", dnsTypeA}, {"x.w.n3.test", dnsTypeA},
+		{"www.dname.sec.test", dnsTypeA}, {"cname.sec.test", dnsTypeA}, {"b.c.sec.test", dnsTypeA}}
+	for i := 0; i < 3000; i++ {
+		c := names[rng.Intn(len(names))]
+		m := h.answer(&dnsMsg{QName: mustNameWire(c.n), QType: c.qt, HasQ: true})
+		secs := []*[]dnsRR{&m.Answer, &m.Auth}
+		s := secs[rng.Intn(2)]
+		if len(*s) == 0 {
+			continue
+		}
+		j := rng.Intn(len(*s))
+		rr := (*s)[j]
+		orig := rr
+		rr.Data = append([]byte(nil), rr.Data...)
+		switch rng.Intn(4) {
+		case 0:
+			if len(rr.Data) > 0 {
+				rr.Data[rng.Intn(len(rr.Data))] ^= byte(1 + rng.Intn(255))
+			}
+		case 1:
+			rr.Data = rr.Data[:rng.Intn(len(rr.Data)+1)]
+		case 2:
+			rr.Name = mustNameWire("x" + itoa(rng.Intn(9)) + "." + c.n)
+		default:
+			rr.Type = uint16(rng.Intn(60))
+		}
+		(*s)[j] = rr
+		v := p.selectView(dnsClient{}, c.n)
+		r := &secRun{d: d, p: p, v: v, ctx: context.Background(), ups: d.upstreamsFor(p, v), now: d.now()}
+		res := r.validate(m, mustNameWire(c.n), c.qt)
+		changed := !bytes.Equal(orig.Data, rr.Data) || orig.Type != rr.Type
+		if changed && res.state == secSecure && s == &m.Answer && rr.Type != dnsTypeRRSIG && j < len(m.Answer) && rr.Type == c.qt && nameEqual(rr.Name, mustNameWire(c.n)) {
+			t.Errorf("%s: secure after changing %s", c.n, dnsTypeString(rr.Type))
+		}
+	}
 }

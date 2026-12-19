@@ -92,15 +92,18 @@ func (c *DNSSECConfig) validate() error {
 	if c == nil {
 		return nil
 	}
-	for _, a := range c.TrustAnchors {
+	for i := range c.TrustAnchors {
+		a := &c.TrustAnchors[i]
+		a.Zone, a.Digest = dnssecZoneName(a.Zone), strings.ToUpper(a.Digest)
 		if err := a.validate(); err != nil {
 			return err
 		}
 	}
-	for _, n := range c.NegativeAnchors {
+	for i, n := range c.NegativeAnchors {
 		if _, err := nameWire(n); err != nil {
 			return fmt.Errorf("negative trust anchor %q: %v", n, err)
 		}
+		c.NegativeAnchors[i] = dnssecZoneName(n)
 	}
 	return nil
 }

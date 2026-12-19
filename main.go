@@ -685,6 +685,8 @@ func (r *Router) apiHandler() http.Handler {
 	mux.HandleFunc("/api/dns/cache/clear", r.handleDNSCacheClear)
 	mux.HandleFunc("/api/dns/hosts", r.handleDNSHosts)
 	mux.HandleFunc("/api/ddns", r.handleDDNS)
+	mux.HandleFunc("/api/dns/dnssec", r.handleDNSSEC)                                   // dns_dnssec_api.go
+	mux.Handle("/api/dns/dnssec/test", localOnly(http.HandlerFunc(r.handleDNSSECTest))) // local socket only: it sends queries
 	// NAT and connection tracking (nat_api.go)
 	mux.HandleFunc("/api/nat/translations", r.apiNATTranslations)
 	mux.HandleFunc("/api/nat/statistics", r.apiNATStatistics)
