@@ -63,6 +63,7 @@ func (r *Router) fwAPI(mux *http.ServeMux, js func(http.ResponseWriter, any)) {
 	mux.HandleFunc("/api/conntrack/helpers", func(w http.ResponseWriter, _ *http.Request) {
 		js(w, ctHelpersView(r.config(), fwCounters.read()))
 	})
+	r.ctExcludeAPI(mux, js)
 	mux.HandleFunc("/api/object-groups/fqdn", func(w http.ResponseWriter, _ *http.Request) {
 		js(w, fqdnStatus(r.config()))
 	})

@@ -856,6 +856,8 @@ type fwPolicy struct {
 	Bindings []aclBinding
 	Accel    accelPlan
 	Groups   *ogSet // the configuration's object groups
+	// ExtraGroups are groups other chains of the table use (ct_notrack.go)
+	ExtraGroups []string
 }
 
 // binding returns the list bound to an interface in a direction, or nil.
@@ -960,6 +962,12 @@ func nftPorts(spec string) string {
 // nftACLRule renders one rule: one nftables rule, or one per alternative of its
 // service object group (none when the group has no member of the family).
 func nftACLRule(p *aclProg, i int) []string {
+	return nftACLRuleAs(p, i, "accept", "drop", "")
+}
+
+// nftACLRuleAs is nftACLRule with other verdicts for permit and deny, and a
+// prefix for the counter key (ct_notrack.go).
+func nftACLRuleAs(p *aclProg, i int, permit, deny, keyPfx string) []string {
 	r := p.Rules[i]
 	ip := "ip"
 	if p.V6 {
@@ -1036,8 +1044,8 @@ func nftACLRule(p *aclProg, i int) []string {
 		parts = append(parts, "ether saddr @"+ogSetName("mac", r.MACGroup))
 	}
 	parts = append(parts, nftExtHdr(&r)...)
-	key := p.ruleKey(i)
-	verdict := map[bool]string{true: "accept", false: "drop"}[r.Permit]
+	key := keyPfx + p.ruleKey(i)
+	verdict := map[bool]string{true: permit, false: deny}[r.Permit]
 	logPfx := "acl " + p.Name + " " + map[bool]string{true: "permit", false: "deny"}[r.Permit] + ": "
 	if r.Cookie != "" {
 		logPfx = r.Cookie + ": "
@@ -1223,7 +1231,7 @@ func aclNftChains(p *fwPolicy, w func(string, ...any)) {
 // bound access lists and the zone firewall's classes use: nftables resolves a set
 // when it reads the rule that names it.
 func fwGroupDecls(p *fwPolicy, z *zbfPlan, w func(string, ...any)) {
-	var groups []string
+	groups := slices.Clone(p.ExtraGroups)
 	for _, b := range p.Bindings {
 		if b.Prog != nil {
 			groups = append(groups, b.Prog.groupNames()...)

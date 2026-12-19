@@ -30,6 +30,8 @@ type FirewallConfig struct {
 	NAT66Inside   []string      `json:"nat66_inside,omitempty"`
 	NAT66Outside  []string      `json:"nat66_outside,omitempty"`
 	NATHairpin    bool          `json:"nat_hairpin,omitempty"` // ip nat hairpin (nat.go)
+	// ip|ipv6 conntrack exclude access-list NAME (ct_notrack.go)
+	ConntrackExclude []CTExclude `json:"conntrack_exclude,omitempty"`
 	// NAT64 and the IPv6 access lists its overload statements name (nat64.go)
 	NAT64           *NAT64Config     `json:"nat64,omitempty"`
 	IPv6AccessLists []IPv6AccessList `json:"ipv6_access_lists,omitempty"`
@@ -466,6 +468,7 @@ func compileRulesetPol(c *FirewallConfig, d *DHCP6Config, control []string, vrfO
 	if err := nftFlowtable(ftDevs, &pol.Accel, opts, w); err != nil {
 		return "", nil, err
 	}
+	pol.ExtraGroups = ctExcludeGroups(c)
 	fwGroupDecls(pol, zbf, w)
 	// the zone firewall's chains, and the jumps into them
 	zbfIn, zbfFwd, zbfOut := zbf.chains(w, vrfOf)
@@ -557,6 +560,9 @@ func compileRulesetPol(c *FirewallConfig, d *DHCP6Config, control []string, vrfO
 		return "", nil, err
 	}
 	aclNftChains(pol, w)
+	if err := nftCTExclude(c, w); err != nil {
+		return "", nil, err
+	}
 	if err := nftCTHelpers(c.NATServices, w); err != nil {
 		return "", nil, err
 	}

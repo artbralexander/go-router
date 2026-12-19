@@ -538,6 +538,7 @@ func buildIOSGrammar() map[string]*cliNode {
 					param("WORD", "VPN Routing/Forwarding instance name", v4routes(2)...)))...),
 			dhcpGlobal(),
 			natGrammar(),
+			ctExcludeGrammar(false),
 			namedACL,
 			kw("ssh", "Configure SSH server",
 				kw("server", "Enable the SSH server").set(func(b *iosB, _ []string) error { b.sshOn = true; b.ssh(); return nil }),
@@ -575,7 +576,7 @@ func buildIOSGrammar() map[string]*cliNode {
 						return nil
 					}))),
 		),
-		kw("ipv6", "Global IPv6 configuration commands", dhcp6Global(), ipv6ACL,
+		kw("ipv6", "Global IPv6 configuration commands", dhcp6Global(), ipv6ACL, ctExcludeGrammar(true),
 			kw("unicast-routing", "Enable unicast routing").negatable().set(func(b *iosB, t []string) error {
 				v := t[0] != "no"
 				b.c.IPForwarding = &v

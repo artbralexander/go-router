@@ -297,6 +297,7 @@ func renderNAT(f *FirewallConfig, w func(int, string, ...any), sep func()) {
 		w(0, "ip nat hairpin")
 	}
 	renderCTHelpers(f, w)
+	renderCTExclude(f, w)
 	for _, p := range f.NAT66 {
 		w(0, "nat66 prefix inside %s outside %s", p.Inside, p.Outside)
 	}
