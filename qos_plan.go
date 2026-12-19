@@ -168,6 +168,9 @@ func qosACLRules(c *Config, name string) ([]qosACLRule, error) {
 	var out []qosACLRule
 	for _, v6 := range []bool{false, true} {
 		p, err := lookupACL(c.Firewall, name, v6)
+		if err == nil {
+			err = checkFirewallOnly(p, "QoS")
+		}
 		if err != nil {
 			return nil, err
 		}

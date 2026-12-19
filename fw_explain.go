@@ -29,6 +29,11 @@ type FWPacket struct {
 	TCPFlags uint8      `json:"tcp_flags,omitempty"`
 	State    string     `json:"state,omitempty"` // new (default), established, reply, related, invalid
 	Time     time.Time  `json:"time,omitempty"`
+	// IPv6 extension headers (hbh, routing, dest-option), the routing header type,
+	// and whether the packet is over the limits of limited entries (fw_aclx.go)
+	ExtHeaders  []string `json:"ext_headers,omitempty"`
+	RoutingType *int     `json:"routing_type,omitempty"`
+	OverLimit   bool     `json:"over_limit,omitempty"`
 }
 
 // FWStep is one stage the packet goes through.
@@ -56,6 +61,13 @@ func (k FWPacket) acl() aclPkt {
 	}
 	if k.Proto == 1 || k.Proto == 58 {
 		p.ICMPType, p.ICMPCode = k.ICMPType, k.ICMPCode
+	}
+	p.OverLimit, p.RTType = k.OverLimit, -1
+	if k.RoutingType != nil {
+		p.RTType = *k.RoutingType
+	}
+	for _, h := range k.ExtHeaders {
+		p.ExtHdr |= extHdrBits[h]
 	}
 	return p
 }
@@ -377,6 +389,9 @@ func aclStepText(p *aclProg, i int) string {
 	r := p.Rules[i]
 	if r.Implicit {
 		return r.Text
+	}
+	if r.Rate != nil || r.Conn != nil {
+		return fmt.Sprintf("%d %s (within its limit; over-limit: the packet falls through)", r.Seq, r.Text)
 	}
 	return fmt.Sprintf("%d %s", r.Seq, r.Text)
 }

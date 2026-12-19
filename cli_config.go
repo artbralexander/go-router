@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -507,6 +508,19 @@ func nodeAt(root *cliNode, canon []string, k int) *cliNode {
 	return n
 }
 
+// aclEntryIs reports whether an access-list line "[sequence] N ENTRY" is ENTRY:
+// as on IOS, "no ENTRY" removes the entry whatever its sequence number.
+func aclEntryIs(mode, line, text string) bool {
+	if mode != modeACL && mode != modeExtACL && mode != modeIPv6ACL {
+		return false
+	}
+	seq, rest, _ := strings.Cut(strings.TrimPrefix(line, "sequence "), " ")
+	if _, err := strconv.Atoi(seq); err != nil {
+		return false
+	}
+	return rest == text
+}
+
 func tokensHavePrefix(line string, prefix []string) bool {
 	t := strings.Fields(line)
 	if slices.ContainsFunc(prefix, func(w string) bool { return strings.Contains(w, " ") }) {
@@ -631,7 +645,7 @@ func (s *cfgSession) negate(line string) {
 	var keep []*cfgLine
 	removed, leftVRF := 0, ""
 	for _, l := range *list {
-		if tokensHavePrefix(l.text, canon) {
+		if tokensHavePrefix(l.text, canon) || aclEntryIs(s.mode(), l.text, text) {
 			removed++
 			if name, ok := strings.CutPrefix(l.text, "vrf forwarding "); ok && s.mode() == modeIf {
 				leftVRF = name

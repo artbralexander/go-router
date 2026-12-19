@@ -443,7 +443,7 @@ func cliTree() *cliNode {
 			kw("route-map", "route-map information",
 				param("WORD", "route-map name").do(func(c *cliCtx, a []string) error { return c.showRouteMap(a[0]) }),
 			).do(func(c *cliCtx, _ []string) error { return c.showRouteMap("") }),
-			kw("firewall", "Firewall and NAT ruleset", fwAccelShowNode(), fwExplainNode()).do(func(c *cliCtx, _ []string) error { return c.showFirewall() }),
+			kw("firewall", "Firewall and NAT ruleset", fwAccelShowNode(), fwExplainNode(), fwShadowedNode()).do(func(c *cliCtx, _ []string) error { return c.showFirewall() }),
 			objectGroupShowNode(), // firewall (cli_fw.go)
 			aclShowNode("access-lists", ""), zoneShowNodes()[0], zoneShowNodes()[1],
 			qosPolicyMapShow(zoneShowNodes()[2]), qosClassMapShow(), // QoS area (cli_qos.go)

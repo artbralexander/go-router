@@ -91,6 +91,9 @@ func natGrammar() *cliNode {
 	list := func(b *iosB, t []string) error {
 		// ip nat inside source list NAME interface|pool X [vrf NAME] overload
 		r := SourceNAT{List: t[5]}
+		if t[4] == "route-map" {
+			r = SourceNAT{RouteMap: t[5]}
+		}
 		if t[6] == "interface" {
 			r.Interface = t[7]
 		} else {
@@ -100,7 +103,7 @@ func natGrammar() *cliNode {
 			r.VRF = t[9]
 		}
 		f := b.fw()
-		f.SourceNAT = append(slices.DeleteFunc(f.SourceNAT, func(x SourceNAT) bool { return x.List == r.List && x.VRF == r.VRF }), r)
+		f.SourceNAT = append(slices.DeleteFunc(f.SourceNAT, func(x SourceNAT) bool { return x.List == r.List && x.RouteMap == r.RouteMap && x.VRF == r.VRF }), r)
 		return nil
 	}
 	oneToOne := func(b *iosB, t []string) error {
@@ -164,6 +167,7 @@ func natGrammar() *cliNode {
 			return nil
 		}),
 		natTranslationGrammar(),
+		ctHelperGrammar(),
 		kw("pool", "Define a pool of addresses",
 			param("WORD", "Pool name",
 				param("A.B.C.D", "Start IP address",
@@ -175,6 +179,11 @@ func natGrammar() *cliNode {
 			kw("source", "Source address translation",
 				kw("list", "Translate sources an access list permits",
 					param("WORD", "Access list number or name",
+						kw("interface", "Use an interface's address", interfaceParam("Interface name", overload(), vrfOverload())),
+						kw("pool", "Use an address pool", param("WORD", "Pool name", overload(), vrfOverload())),
+					)),
+				kw("route-map", "Translate sources a route-map's permit entries match",
+					param("WORD", "Route-map name",
 						kw("interface", "Use an interface's address", interfaceParam("Interface name", overload(), vrfOverload())),
 						kw("pool", "Use an address pool", param("WORD", "Pool name", overload(), vrfOverload())),
 					)),
@@ -259,7 +268,11 @@ func renderNAT(f *FirewallConfig, w func(int, string, ...any), sep func()) {
 		if r.Pool != "" {
 			kind, name = "pool", r.Pool
 		}
-		w(0, "ip nat inside source list %s %s %s%s overload", r.List, kind, name, natVRFText(r.VRF))
+		what, sel := "list", r.List
+		if r.RouteMap != "" {
+			what, sel = "route-map", r.RouteMap
+		}
+		w(0, "ip nat inside source %s %s %s %s%s overload", what, sel, kind, name, natVRFText(r.VRF))
 	}
 	for _, s := range f.PortForwards {
 		if s.Proto == "" {
@@ -280,6 +293,7 @@ func renderNAT(f *FirewallConfig, w func(int, string, ...any), sep func()) {
 	if f.NATHairpin {
 		w(0, "ip nat hairpin")
 	}
+	renderCTHelpers(f, w)
 	for _, p := range f.NAT66 {
 		w(0, "nat66 prefix inside %s outside %s", p.Inside, p.Outside)
 	}

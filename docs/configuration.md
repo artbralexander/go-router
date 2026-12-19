@@ -2335,7 +2335,13 @@ ip access-list extended NAT-OUT                                      ! extended 
  deny   ip any 10.20.0.0 0.0.255.255                                 ! exemption: to the VPN untranslated
  permit ip 192.168.1.0 0.0.0.255 any
 ip nat inside source list NAT-OUT interface eth1 overload            ! a second uplink: one statement per list
+route-map NAT permit 10                                              ! policy NAT: the first matching entry decides,
+ match ip address NAT-OUT                                            !  permit translates, deny exempts; only match ip address
+ match interface eth1                                                !  and match interface are allowed (nat.md)
+ip nat inside source route-map NAT interface eth1 overload
 ip nat hairpin                                                       ! inside hosts reach forwards by the public address
+ip nat service ftp                                                   ! conntrack helper (ALG), off by default; also tftp sip h323 pptp irc
+ip nat service ftp tcp port 2121                                     ! a helper on another port
 ip nat inside source list 1 interface eth0 vrf red overload          ! hosts of VRF red; VRFs may overlap (nat.md)
 ip nat inside source static tcp 192.168.1.5 443 interface eth0 9443 vrf red ! also on one-to-one and global-address forms
 ip nat translation tcp-timeout 86400                                 ! conntrack timeouts in seconds, for all connections:
@@ -2407,12 +2413,22 @@ ipv6 access-list EDGE6
  sequence 15 permit tcp any any eq 443
 firewall
  log-level info                                  ! syslog level of firewall log lines
+ip access-list logging interval 500              ! at most one log line per entry per 500 ms
+ip access-list extended FROM-WAN
+ 10 permit tcp any host 192.0.2.10 eq 22 connection-limit 3 per-source
+ 20 permit tcp any any eq 443 rate-limit 50 second burst 100 per-source
+ipv6 access-list EDGE6-HDRS
+ deny ipv6 any any routing-type 0                ! also hbh, routing, dest-option
+ permit ipv6 any any
 ```
 
 [firewall.md](firewall.md#access-lists) explains each option, `remark`, `inactive` and
 `time-range`. JSON: entries take `sequence`, `remark` (with action `remark`), `inactive`,
-`dscp`, `ttl`, `packet_length`, `tcp_flags`, `time_range`, `log_cookie`, `mac_source`;
-`firewall.time_ranges` and `firewall.log_level`.
+`dscp`, `ttl`, `packet_length`, `tcp_flags`, `time_range`, `log_cookie`, `mac_source`,
+`hop_by_hop`, `routing`, `routing_type`, `dest_option`, `rate_limit` (`rate`, `unit`,
+`burst`, `per_source`), `connection_limit` (`max`, `per_source`);
+`firewall.time_ranges`, `firewall.log_level` and `firewall.acl_log_interval_ms`. Limits
+and extension headers are described in [firewall.md](firewall.md#limits-on-entries).
 
 ### Object groups
 
@@ -2435,6 +2451,9 @@ object-group service WEB
  icmp echo
  icmpv6 echo-request
  esp
+object-group network PARTNERS         ! extension (ASA): DNS names, resolved by the router
+ fqdn api.partner.example
+ fqdn v4 vpn.partner.example          ! v4 or v6: one family only
 object-group mac PRINTERS             ! extension
  0011.2233.4455
 object-group interface INSIDE         ! extension
@@ -2445,7 +2464,8 @@ ip access-list extended WAN-IN
 
 JSON: a top-level `object_groups` list of `{"name", "type", "description", "entries"}`, each
 entry one of `{"address"}`, `{"range": "A-B"}`, `{"group"}`,
-`{"protocol", "source_port", "port", "icmp_type"}`, `{"mac"}` or `{"interface"}`.
+`{"protocol", "source_port", "port", "icmp_type"}`, `{"mac"}`, `{"interface"}` or
+`{"fqdn", "fqdn_family"}` ([firewall.md](firewall.md#dns-names-in-network-groups)).
 
 ### Zone-based firewall
 

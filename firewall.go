@@ -55,12 +55,19 @@ type FirewallConfig struct {
 	VerifyUnicast []VerifyUnicast `json:"verify_unicast,omitempty"`
 	// DropBogons are the interfaces that drop packets from special-use sources
 	DropBogons []string `json:"drop_bogons,omitempty"`
+	// ACLLogInterval is "ip access-list logging interval MS" (fw_aclx.go)
+	ACLLogInterval int `json:"acl_log_interval_ms,omitempty"`
+	// NATServices are "ip nat service": conntrack helpers (ct_helper.go)
+	NATServices []CTHelper `json:"nat_services,omitempty"`
 
 	// groups are the configuration's object groups (Config.ObjectGroups), bound by
 	// bindObjectGroups before the firewall is compiled
 	groups *ogSet
 	// natVRFs are the VRFs NAT statements can name, bound by bindNATVRFs (nat_vrf.go)
 	natVRFs map[string]natVRF
+	// natRouteMaps are the route-maps "ip nat inside source route-map" can name
+	// (nat_routemap.go), bound by bindObjectGroups
+	natRouteMaps map[string][]RouteMapEntry
 }
 
 // objGroups returns the bound object groups; none (every reference fails) when
@@ -82,6 +89,7 @@ func bindObjectGroups(c *Config) error {
 	}
 	if f := c.Firewall; f != nil {
 		f.groups = s
+		f.natRouteMaps = natRouteMapsOf(c)
 		if err := f.normalize(); err != nil {
 			return err
 		}
@@ -94,6 +102,12 @@ func bindObjectGroups(c *Config) error {
 func (f *FirewallConfig) normalize() error {
 	if f.LogLevel != "" && !slices.Contains(fwLogLevels, f.LogLevel) {
 		return fmt.Errorf("firewall: bad log level %q", f.LogLevel)
+	}
+	if f.ACLLogInterval < 0 || f.ACLLogInterval > 3600000 {
+		return fmt.Errorf("ip access-list logging interval %d: 1-3600000 milliseconds", f.ACLLogInterval)
+	}
+	if _, err := planCTHelpers(f.NATServices); err != nil {
+		return err
 	}
 	seen := map[string]bool{}
 	if err := f.checkRPF(); err != nil {
@@ -543,6 +557,9 @@ func compileRulesetPol(c *FirewallConfig, d *DHCP6Config, control []string, vrfO
 		return "", nil, err
 	}
 	aclNftChains(pol, w)
+	if err := nftCTHelpers(c.NATServices, w); err != nil {
+		return "", nil, err
+	}
 	w("}")
 	// NAT: IPv4 and IPv6 need their own tables, loaded only when used
 	nat := func(family string, lists, dnat, snat []string) {
@@ -631,6 +648,7 @@ var fwMu sync.Mutex
 func loadFirewall(c *Config) error {
 	var failures []string
 	var opts fwCompileOpts
+	loadCTHelperModules(c)
 	for {
 		script, pol, err := compileRouterFirewallOpts(c, opts)
 		if err != nil {
@@ -658,6 +676,7 @@ func loadFirewall(c *Config) error {
 			continue
 		}
 		fwAccel.loaded(c, pol, devs, opts, failures)
+		warnShadows(c)
 		if len(devs) > 0 {
 			ftSetup()
 		}

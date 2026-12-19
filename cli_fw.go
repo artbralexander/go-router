@@ -224,7 +224,7 @@ func clearIPv6ACLNode() *cliNode {
 // PROTO SRC [SPORT] DST [DPORT] [state S] [flags F,F] [icmp-type N [icmp-code N]]".
 func fwExplainNode() *cliNode {
 	return kw("explain", "Trace a packet through the firewall",
-		param("LINE", "in IF|self [out IF|self] tcp|udp|icmp|PROTO SRC [SPORT] DST [DPORT] [state new|established|related|invalid] [flags syn,ack] [icmp-type N] [icmp-code N] [vrf NAME]").
+		param("LINE", "in IF|self [out IF|self] tcp|udp|icmp|PROTO SRC [SPORT] DST [DPORT] [state new|established|related|invalid] [flags syn,ack] [icmp-type N] [icmp-code N] [ext-header hbh,routing,dest-option] [routing-type N] [over-limit] [vrf NAME]").
 			do(func(c *cliCtx, a []string) error { return c.showExplain(a[0]) }))
 }
 
@@ -235,7 +235,9 @@ func explainQuery(line string) (url.Values, error) {
 	var pos []string
 	for i := 0; i < len(f); i++ {
 		switch f[i] {
-		case "in", "out", "vrf", "state", "flags", "icmp-type", "icmp-code":
+		case "over-limit":
+			q.Set("over-limit", "1")
+		case "in", "out", "vrf", "state", "flags", "icmp-type", "icmp-code", "ext-header", "routing-type":
 			if i+1 >= len(f) {
 				return nil, fmt.Errorf("%s needs a value", f[i])
 			}
@@ -294,4 +296,22 @@ func (c *cliCtx) showExplain(line string) error {
 	t.Flush()
 	fmt.Fprintf(c.out, "Result: %s\n", strings.ToUpper(x.Verdict))
 	return nil
+}
+
+// fwShadowedNode is "show firewall shadowed".
+func fwShadowedNode() *cliNode {
+	return kw("shadowed", "Access-list entries and zone classes an earlier one covers").do(func(c *cliCtx, _ []string) error {
+		var s []FWShadow
+		if err := c.get("/api/firewall/shadowed", &s); err != nil {
+			return err
+		}
+		if len(s) == 0 {
+			fmt.Fprintln(c.out, "No shadowed or redundant rules")
+			return nil
+		}
+		for _, x := range s {
+			fmt.Fprintf(c.out, "%s: %s\n  %s\n  covered by: %s\n  %s\n", x.Where, strings.ToUpper(x.Kind[:1])+x.Kind[1:], x.Rule, x.By, x.Detail)
+		}
+		return nil
+	})
 }

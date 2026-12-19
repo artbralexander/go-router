@@ -448,7 +448,7 @@ func buildIOSGrammar() map[string]*cliNode {
 	namedACL, aclSub := namedACLGrammar()
 	g[modeACL] = aclSub
 	extACL, extACLSub := extACLGrammar()
-	namedACL.children = append(namedACL.children, extACL)
+	namedACL.children = append(namedACL.children, extACL, aclLoggingGrammar())
 	g[modeExtACL] = extACLSub
 	ipv6ACL, ipv6ACLSub := ipv6ACLGrammar()
 	g[modeIPv6ACL] = ipv6ACLSub

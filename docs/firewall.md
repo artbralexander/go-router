@@ -45,7 +45,7 @@ object-group interface INSIDE
 
 | Group | Members |
 |---|---|
-| `network` | `host A`, `A.B.C.D MASK` (a subnet mask, not a wildcard), `A.B.C.D/M`, `X:X::X/M`, `range FIRST LAST`. IPv4 and IPv6 may be mixed in one group (IOS XE keeps IPv6 in `v6-network` groups); a list of one family uses only that family's members. |
+| `network` | `host A`, `A.B.C.D MASK` (a subnet mask, not a wildcard), `A.B.C.D/M`, `X:X::X/M`, `range FIRST LAST`, `fqdn [v4\|v6] NAME` (see [DNS names](#dns-names-in-network-groups)). IPv4 and IPv6 may be mixed in one group (IOS XE keeps IPv6 in `v6-network` groups); a list of one family uses only that family's members. |
 | `service` | `tcp`, `udp` or `tcp-udp` with an optional `source OP PORT` and a destination `OP PORT` (`eq`, `neq`, `lt`, `gt`, `range A B`); `icmp [TYPE]` (IPv4), `icmpv6 [TYPE]` (IPv6); a protocol name (`gre`, `esp`, `ahp`, `ospf`, `pim`, `igmp`) or number. |
 | `mac` | MAC addresses, `H.H.H` or `aa:bb:cc:dd:ee:ff`. |
 | `interface` | `interface NAME`. |
@@ -72,6 +72,46 @@ nftables (`show firewall acceleration` names the reason).
 
 `show object-group [NAME]` lists the groups as configured and how many members each has
 once nested groups are expanded (`GET /api/object-groups`).
+
+### DNS names in network groups
+
+`fqdn NAME` (as the ASA's `fqdn` network objects; IOS XE has none) makes the addresses a
+name resolves to members of the group; `fqdn v4 NAME` and `fqdn v6 NAME` keep one family.
+
+```
+object-group network PARTNERS
+ fqdn api.partner.example
+ fqdn v4 vpn.partner.example
+ host 192.0.2.10
+ip access-list extended TO-PARTNERS
+ permit tcp any object-group PARTNERS eq 443
+```
+
+- The router resolves each name itself, through its DNS forwarder when `ip dns server` runs
+  (its local records, views and cache apply), otherwise through the servers in
+  `/etc/resolv.conf`. It asks for A and AAAA records and follows CNAMEs.
+- It asks again when the shortest TTL of the answer runs out: at least every 5 seconds, at
+  most every hour. A negative answer (NXDOMAIN, no records) empties the name's addresses
+  until the next lookup, after the SOA's TTL. A failed lookup (timeout, SERVFAIL) keeps
+  the previous addresses and is retried every 30 seconds, so a DNS outage does not cut
+  traffic that was allowed.
+- Each answer replaces the name's addresses. A name whose servers hand out a rotating
+  subset of a large pool matches only the subset of the last answer.
+- After each round of lookups the resolver rewrites the group's sets (`og4_NAME`,
+  `og6_NAME`) in place, in every `bgprouter*` table that declares them (the firewall,
+  NAT, policy routing), with `flush set` and `add element` in one nftables transaction: the
+  ruleset is not reloaded, counters and connections are untouched.
+- Until the first answer the name contributes no address. Connections already open to an
+  address that leaves the set are not cut by that: the firewall checks new connections
+  and, with re-evaluation, each original-direction packet of an open connection, so they
+  stop when the next packet is dropped.
+- The resolver runs only while some group has a name (unit `fqdn-groups`) and forgets the
+  addresses when the last name is removed.
+
+`show object-group` prints each name with its current addresses and TTL, or why the last
+lookup failed; `GET /api/object-groups/fqdn` gives every name with its groups, addresses,
+TTL, time of the last answer, seconds to the next lookup, and lookup and failure counts.
+The shadowed-rule analysis never treats a group with names as covering another rule.
 
 ### Object groups for other subsystems
 
@@ -138,11 +178,56 @@ After the addresses (and ports), an entry takes these options in any order:
 | `mac-source H.H.H`, `mac-source object-group NAME` | The source MAC address (extension). Inbound lists only. |
 | `log [COOKIE]`, `log-input` | Log each match to the kernel log; the cookie becomes the message prefix (at most 20 characters, and not an option keyword or the start of one). |
 
+| `hbh`, `routing`, `routing-type N`, `dest-option` | IPv6 lists only (IOS): packets that carry a hop-by-hop options header, a routing header (of type N, 0-255), or a destination options header, wherever it sits in the header chain. `deny ipv6 any any routing-type 0` drops RFC 5095's deprecated RH0. |
+| `rate-limit N second\|minute [burst B] [per-source]` | Permit entries only (extension, VyOS `limit rate`): the entry matches while the rate is not exceeded. See [Limits](#limits-on-entries). |
+| `connection-limit N [per-source]` | Permit entries only (extension, VyOS `connection-limit`): the entry matches the packets of at most N connections. See [Limits](#limits-on-entries). |
+
 `fragments` is not supported: the kernel reassembles fragments before nftables sees them.
+For the same reason an IPv6 list cannot match the fragment header; non-initial fragments
+never reach the lists.
 
 The flags, TTL, length, DSCP, time range and MAC address can change between the packets of
 one connection, so an interface whose inbound list uses one of them stays out of the
 flowtable, and XDP leaves such entries to nftables ([firewall-acceleration.md](firewall-acceleration.md)).
+
+### Limits on entries
+
+A permit entry can carry a rate limit, a connection limit, or both. While under its limits
+the entry matches and permits; a packet over a limit **does not match the entry** and goes
+on to the next entries, usually to the implicit deny. A deny entry cannot carry a limit.
+
+```
+ip access-list extended FROM-WAN
+ 10 permit tcp any host 192.0.2.10 eq 22 connection-limit 3 per-source   ! 3 SSH sessions per client
+ 20 permit tcp any host 192.0.2.10 eq 443 rate-limit 50 second burst 100 per-source
+ 30 permit udp any any eq 53 rate-limit 600 minute                         ! one budget for everyone
+ 40 deny ip any any log
+```
+
+- `rate-limit N second|minute`: packets per second or minute (1-1000000), as a token
+  bucket. `burst B` lets B packets through at once above the rate (default: the kernel's,
+  5 packets).
+- `connection-limit N`: the packets of the first N connections match; a further
+  connection's packets do not, while N are open. Closed connections stop counting once
+  connection tracking forgets them (TCP after its FIN/RST timeouts).
+- `per-source` gives every source address its own budget, kept in a dynamic nftables set
+  (`rls4_LIST_SEQ`, `cls4_LIST_SEQ`; 6 for IPv6; up to 65535 sources, rate entries
+  expire after a minute idle). Without it, one budget is shared by all the packets the
+  entry matches (a named `limit` object `rl4_LIST_SEQ`, or `ct count` in the rule).
+  IPv6 sources count per address, not per /64.
+- The budget belongs to the entry: a list bound to two interfaces, or also used by a zone
+  class map, shares it.
+- The kernel counts connections by their original tuple before NAT, in the default
+  connection tracking zone.
+- `connection-limit` without `per-source` cannot be combined with a service object group
+  or a time range of several periods (the entry would become several rules with separate
+  counts); with `per-source` it can.
+- Only the firewall honours limits: a list with a limited entry is rejected when NAT,
+  policy routing, QoS or a management access class uses it.
+
+Limited entries change verdict within a connection, so an interface with one in its
+inbound list stays out of the flowtable, and XDP leaves the entry to nftables.
+`show firewall explain ... over-limit` shows where a packet over the limits ends up.
 
 ### Time ranges
 
@@ -176,6 +261,13 @@ firewall.
 firewall
  log-level info
 ```
+
+`ip access-list logging interval MS` (IOS) writes at most one log line per entry and
+interval (1-3600000 milliseconds; off by default, so every matching packet logs). The
+interval becomes an nftables rate (`limit rate 2/second` for 500 ms); the log line is then
+a rule of its own in front of the entry, so the limit cannot stop the entry's verdict. For
+an entry with a rate or connection limit, that log rule sees the packets before the limit,
+so it also logs packets over the limit.
 
 ## Stateful filtering
 
@@ -402,11 +494,43 @@ Result: ACCEPT
 - The trace covers the reverse-path check, bogons, inbound access lists, connection state,
   `firewall rule` entries, the zone firewall, the LAN/WAN zones, the default policy and
   outbound access lists. It does not cover NAT (it notes where NAT would rewrite the
-  packet), connection limits and rate limits (it says when a rule has one), or the kernel's
-  own checks such as `rp_filter`.
+  packet) or the kernel's own checks such as `rp_filter`. Rate and connection limits keep
+  their state in the kernel: an entry with one is taken as within its limit (the rule says
+  so), and `over-limit` explains a packet over every limit instead.
+- `ext-header hbh,routing,dest-option` and `routing-type N` describe the IPv6 extension
+  headers of the packet, for lists that match them.
 - It shows what the configuration says, not what the kernel did with a real packet. When
   the two disagree, compare with the counters (`show access-lists`) and
   `nft list table inet bgprouter`.
+
+## Shadowed and redundant rules
+
+`show firewall shadowed` lists access-list entries and zone classes that can never decide a
+packet because one earlier entry (or class, in the same policy-map) matches every packet
+they match:
+
+```
+router# show firewall shadowed
+access-list FROM-WAN: Shadowed
+  20 deny tcp host 198.51.100.7 any eq 22
+  covered by: 10 permit tcp any any eq 22
+  the earlier entry matches every packet this one does, with the other action: this one never takes effect
+policy-map TO-DMZ: Redundant
+  class WEB
+  covered by: class ALL
+  ...
+```
+
+*Shadowed* means the earlier rule has the other action: the later one was probably meant to
+come first. *Redundant* means the same action: the later one only costs a rule. When the
+firewall loads, it logs each new finding once (`firewall rule never decides`, level WARN).
+Nothing is refused: IOS accepts such lists, and so does the router.
+
+The analysis is conservative: it reports a rule only when **one** earlier rule covers it
+(not when several together do), and an earlier rule with a time range, a rate or connection
+limit, or an object group with `fqdn` members never counts as covering (its matches change
+at run time). Zone classes are compared by their protocols and by the names of their access
+lists.
 
 ## NAT inside, trust and zones
 
