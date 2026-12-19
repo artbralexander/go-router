@@ -79,6 +79,17 @@ func nptDetach(ifindex int) {
 	}
 }
 
+// nptPresent tells whether our classifier is still on the device's ingress
+// (someone may have removed the clsact qdisc).
+func nptPresent(ifindex int) bool {
+	nl, err := newNLSock()
+	if err != nil {
+		return true
+	}
+	defer nl.Close()
+	return l2tcHas(nl, ifindex, nptProgName)
+}
+
 // nptL3 is the offset of the IPv6 header on a device: 14 on Ethernet, 0 on
 // layer-3 devices (PPP, WireGuard, tunnels).
 func nptL3(dev string) int16 {
@@ -119,7 +130,7 @@ func (n *nptRuntime) attachDev(dev string) (bool, error) {
 		return false, nil
 	}
 	l3 := nptL3(dev)
-	if a, ok := n.attached[dev]; ok && a[0] == ifc.Index && int16(a[1]) == l3 {
+	if a, ok := n.attached[dev]; ok && a[0] == ifc.Index && int16(a[1]) == l3 && nptPresent(ifc.Index) {
 		return true, nil
 	}
 	for _, egress := range []bool{true, false} {
