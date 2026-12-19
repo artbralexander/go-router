@@ -192,24 +192,6 @@ func (r *Router) units(old, target *Config) []*unit {
 		},
 		start: r.startVPPUnit})
 
-	same(&unit{name: "layer2", class: classResource, deps: []string{"vpp"},
-		spec: func(c *Config) any {
-			ics := slices.Clone(c.Interfaces)
-			for i := range ics {
-				ics[i].Description = ""
-			}
-			return struct {
-				L2    *L2Config
-				Ifacs []InterfaceConf
-			}{c.L2, ics}
-		},
-		start: func(c *Config) error {
-			if err := applyL2(c); err != nil {
-				slog.Warn("layer 2 configuration incomplete", "proto", "l2", "err", err)
-			}
-			return nil
-		}})
-
 	loopbacks := &unit{name: "loopbacks", class: classResource,
 		spec: func(c *Config) any {
 			names := []string{}
@@ -296,7 +278,22 @@ func (r *Router) units(old, target *Config) []*unit {
 			}
 			return &c.Interfaces[i]
 		}
-		add(&unit{name: uname, class: classResource, deps: append(slices.Clone(vrfDevices), "vpp"),
+		// only the VRFs this tunnel uses, in either configuration: removing or
+		// renumbering another VRF must not restart it
+		deps := []string{"vpp"}
+		for _, c := range []*Config{old, target} {
+			if c == nil {
+				continue
+			}
+			if ic := find(c); ic != nil {
+				for _, v := range []string{ic.VRF, ic.GRE.VRF} {
+					if d := "vrf-device " + v; v != "" && slices.Contains(vrfDevices, d) && !slices.Contains(deps, d) {
+						deps = append(deps, d)
+					}
+				}
+			}
+		}
+		add(&unit{name: uname, class: classResource, deps: deps,
 			spec: func(c *Config) any {
 				ic := find(c)
 				if ic == nil {
@@ -314,7 +311,10 @@ func (r *Router) units(old, target *Config) []*unit {
 				if source, err := g.resolveSource(c.Interfaces); err == nil {
 					g.Source = source
 				}
-				return g
+				return struct {
+					G   GREConfig
+					Dev string // a VXLAN group's underlay device (tunnel_l2.go)
+				}{g, vxlanMcastDev(c, &g)}
 			},
 			start: func(c *Config) error {
 				ic := find(c)
@@ -331,11 +331,9 @@ func (r *Router) units(old, target *Config) []*unit {
 				if g.MTU == 0 {
 					g.MTU = ic.MTU
 				}
-				source, err := g.resolveSource(c.Interfaces)
-				if err != nil {
+				if err := g.prepare(c); err != nil { // tunnels area, wave B (tunnel_monitor.go)
 					return fmt.Errorf("GRE: %w", err)
 				}
-				g.Source = source
 				if err := g.create(name, execRunner); err != nil {
 					_ = greLink(execRunner, "delete", "dev", name)
 					return fmt.Errorf("GRE: %w", err)
@@ -345,6 +343,7 @@ func (r *Router) units(old, target *Config) []*unit {
 						slog.Warn("GRE cleanup", "if", name, "err", err)
 					}
 				})
+				r.startTunnelExtras(uname, name, *ic.GRE, g) // keepalive, host name, NHRP
 				return nil
 			}})
 	}
@@ -418,6 +417,24 @@ func (r *Router) units(old, target *Config) []*unit {
 	}
 	same(wireguardUnit)
 	tunnels = append(tunnels, "wireguard")
+
+	same(&unit{name: "layer2", class: classResource, deps: append([]string{"vpp"}, l2TunnelUnits(old, target)...), // after the tunnels that are bridge ports (tunnel_l2.go)
+		spec: func(c *Config) any {
+			ics := slices.Clone(c.Interfaces)
+			for i := range ics {
+				ics[i].Description = ""
+			}
+			return struct {
+				L2    *L2Config
+				Ifacs []InterfaceConf
+			}{c.L2, ics}
+		},
+		start: func(c *Config) error {
+			if err := applyL2(c); err != nil {
+				slog.Warn("layer 2 configuration incomplete", "proto", "l2", "err", err)
+			}
+			return nil
+		}})
 
 	same(&unit{name: "interfaces", class: classResource, resync: true, deps: append(append(slices.Clone(vrfDevices), tunnels...), "vpp"),
 		spec:  func(c *Config) any { return struct{ I map[string]appliedIface }{r.wantIfaces(c)} },

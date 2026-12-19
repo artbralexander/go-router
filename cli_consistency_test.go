@@ -32,6 +32,7 @@ func consistencyCorpus(t *testing.T) map[string]*Config {
 		"mwan": mwanBase + mwanUplinks, "systemTestConfig": systemTestConfig, "dhcpIOSText": dhcpIOSText,
 		"dnsFullIOS": dnsFullIOS, "natForwards": "router-id 1.1.1.1\n" + natForwards, "pbrIOS": pbrIOS, "trackIOS": trackIOS,
 		"tunnelModesIOS": tunnelModesIOS, "ifaceIOS": ifaceIOS, "ogIOS": ogIOS,
+		"waveBIOS": waveBIOS, // tunnels area, wave B
 	} {
 		if cfg, err := parseIOS(text); err == nil {
 			out[name] = cfg
@@ -147,6 +148,8 @@ func impliedByOthers(text string, path []string, line string) bool {
 	in := func(prefix string) bool { return len(path) > 0 && strings.HasPrefix(path[0], prefix) }
 	switch {
 	case in("interface ") && strings.HasPrefix(line, "switchport mode "):
+		return true
+	case in("interface ") && line == "tunnel mode gre ip": // the default mode, rendered for every GRE tunnel
 		return true
 	case len(path) == 0 && strings.HasPrefix(line, "interface ") && strings.Contains(text, " passive-interface "+strings.TrimPrefix(line, "interface ")+"\n"):
 		return true

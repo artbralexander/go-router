@@ -260,7 +260,7 @@ One forwarding action per entry and family:
 
 | Clause | Effect | When it cannot be used |
 |---|---|---|
-| `set ip next-hop A.B.C.D` / `set ipv6 next-hop X:X::X` | Forward to this next hop, whatever the destination | The next hop must be directly connected (a connected route of the interface's table, as on IOS); if it is not, the packet is routed normally |
+| `set ip next-hop A.B.C.D` / `set ipv6 next-hop X:X::X` | Forward to this next hop, whatever the destination | The next hop must be directly connected (a connected route of the interface's table, as on IOS) on a link that is up with carrier (Linux keeps the connected route of a link without carrier; IOS removes it); if it is not, the packet is routed normally, within about 2 s of the change |
 | `set ip next-hop verify-availability A.B.C.D SEQ track N` | Several lines: the next hop with the lowest SEQ whose track object is up and that is directly connected | All down: routed normally |
 | `set ip default next-hop A.B.C.D` / `set ipv6 default next-hop X:X::X` | Forward to this next hop only when the routing table has no route for the destination except the default route | Not directly connected: routed normally |
 | `set interface NAME` | Send out of this interface (point-to-point links, tunnels; on Ethernet the destination must be on the link) | Interface down or missing: routed normally |

@@ -240,7 +240,7 @@ ports' modes and re-applies them to VPP, as a restart would.
 | `ip proxy-arp`, `ipv6 nd proxy`, `ip unnumbered`, a static `arp` or `ipv6 neighbor` entry | that port | the kernel answers the proxied requests, owns the /32 unnumbered addresses and the permanent neighbor entries ([interfaces.md](interfaces.md)) |
 | `ip tcp adjust-mss`, `ipv6 tcp adjust-mss` | that port | the clamping is an nftables rule ([tunnels.md](tunnels.md)) |
 | `service-policy input` or `output` | that port (reason `service-policy (QoS)`) | classification, policing and marking are nftables rules and the queues are the kernel's tc ([qos.md](qos.md)); VPP's policer is not programmed |
-| A tunnel the kernel carries because of its mode (`gre ipv6`, `ipip`, `ipv6ip`, `ipv6`) or `tcp adjust-mss` | the port whose address is its `tunnel source` | VPP would take the tunnel's packets for itself, or drop them in its `gre` plugin |
+| A tunnel the kernel carries because of its mode (`gre ipv6`, `ipip`, `ipv6ip`, `ipv6`, `ethernet gre`, `gre multipoint`), `keepalive`, `ip nhrp`, a host name as `tunnel destination`, or `tcp adjust-mss`; a VXLAN or GENEVE interface (`interface vxlanN`, `geneveN`: the kernel bridges them, see [tunnels.md](tunnels.md#layer-2-tunnels)) | the port whose address is its `tunnel source` | VPP would take the tunnel's packets for itself, or drop them in its `gre` plugin |
 | L2VPN with an xconnect or VFI | every `mpls ip` port | the pseudowire decapsulation runs on the kernel's core interfaces; VPP would drop the pseudowire labels it does not know |
 
 `shutdown` on a VPP port sets both VPP's interface and its Linux mirror administratively
@@ -256,8 +256,23 @@ Linux through the mirrors like other traffic for the router ([dns.md](dns.md#vpp
 AAA and the management VRF need no kernel-mode port either ([aaa.md](aaa.md)): RADIUS and
 TACACS+ are the router's own connections, whose answers reach Linux through the mirrors
 (RADIUS is UDP, which VPP hands to Linux), and SSH to a VRF's address arrives on the
-mirror of a port in that VRF, where sshd's socket bound to the VRF device takes it. Not
-lab-tested on VPP yet.
+mirror of a port in that VRF, where sshd's socket bound to the VRF device takes it. The
+`line vty` access class is an nftables input rule (`inet bgprouter_mgmt`), so it applies
+to SSH arriving on VPP ports too. `lab/vpp/services.sh` checks both: a permitted and a
+refused source on a VPP-forwarded port, then `ip ssh server vrf mgmt` added live and the
+same through a VPP port in VRF `mgmt`.
+
+On Debian and Ubuntu (where FD.io ships VPP) the router manages the SSH accounts with
+shadow-utils (`useradd`, `groupadd`, `usermod`, `userdel`) and creates sshd's privilege
+separation directory `/run/sshd`; on Alpine it uses BusyBox's `adduser`, `addgroup` and
+`deluser`. sshd is started with `rc-service`, with `systemctl` only where systemd is the
+running init system, and directly otherwise (a container).
+
+A port that returns from kernel mode to VPP loses its cross-connect; VPP then resets the
+mirror's tap to an L3 interface's flags, which drop the frames Linux sends through it
+(they carry the neighbour's MAC). bgprouter sets the tap promiscuous again
+(`sw_interface_set_promisc`), as linux-cp creates it, so the router stays reachable on the
+port after NAT or an access list comes and goes.
 
 `show dataplane` names each port's forwarding mode and reason. Everything else runs on
 VPP-forwarded ports. For the router's own traffic, bgprouter asks VPP at every start to
@@ -616,6 +631,7 @@ there yet).
 | `TestVPPAPILive` | The client against a real VPP (run by the lab): 100000 labelled routes written, dumped and read back, deleted; an MPLS entry; the rate against `vppctl`. |
 | `bash lab/vpp/verify.sh` | Real VPP 26.10, AF_PACKET ports, linux-nl not loaded, dual stack: mirrors and pairs, port addresses (IPv4 and IPv6) and a VRF port's table set over the API, OSPF and OSPFv3 with FRR through the punt path, the OSPF and OSPFv3 routes (link-local next hop) and IPv4 and IPv6 VRF static routes written to VPP, IPv4 and IPv6 pings forwarded by VPP (VPP's counters, not the kernel's) in the default table and in the VRF, VRF isolation for both families, two rounds of 2000 IPv4 routes and one of 1000 IPv6 routes of churn, recovery after `kill -9` of VPP (OSPF, OSPFv3, IPv4 and IPv6 forwarding in both tables, the route count matching the RIB), no router errors other than the forced restart, `TestVPPAPILive`. Parity: static `nexthop-vrf` route leaking between the main table and a VRF (IPv4 and IPv6, through VPP), a host behind a kernel interface reached through the door (both families), a kernel-mode port carrying a VLAN subinterface, BFD with FRR (UDP punt), a GRE tunnel (key, OSPF across it) and a WireGuard tunnel to kernel peers, both encapsulating in VPP, and all of it again after VPP is killed. EVPN in VPP against FRR with kernel VXLAN (a second VTEP behind `vpp6`): the bridge domains, BVIs and tunnels (split horizon), L2 pings across VNI 10100 with VPP's tunnel counters moving both ways, MAC learning both ways (VPP learns the access host and the router advertises it; FRR's MAC is a static L2 FIB entry), no learning through the tunnel, IRB on the BVI's mirror (IPv4 and IPv6, local and across the VNI), type-5 in both directions between VRF `red` and FRR's VRF (IPv4 and IPv6, the remote router MAC as a neighbour on the BVI, VPP's counters moving and the kernel's L3VNI not), and all of it after VPP is killed. `HOLD=1` keeps the lab up for debugging. 123 checks, about 15 minutes. |
 | `bash lab/vpp/verify.sh home` | Home-router services on real VPP (`lab/vpp/home.sh`): `show dataplane` naming each kernel-mode port's reason (an interface DHCP pool, a network pool with `vrf`, `service-policy`, a flow monitor, the source of an ipip tunnel), DHCPv4 leases on a kernel-mode port and in a VRF, a DHCPv6 reservation by DUID, DNS answers through the mirror of a port VPP forwards (IPv4 and IPv6) and none to the uplink, the DNS rate limit, the web UI's access class enforced on a VPP port, forwarding through each fallback (QoS shaper on the mirror, flow cache), then NAT and the zone firewall added live: the remaining VPP port moves to the kernel, the LAN is translated, the uplink cannot reach the LAN. About 6 minutes. |
+| `bash lab/vpp/verify.sh services` | Router services on real VPP with real traffic (`lab/vpp/services.sh`), a second bgprouter (kernel dataplane) as VRRP peer: `show dataplane` naming VRRP and DHCP relay ports; VRRP master on a VPP port, the virtual address answering with the master's MAC, failover to the peer (MAC moves) and preemption back; a DHCPv4 lease through `ip helper-address` on a VPP port from a server behind another; the `line vty` access class on a VPP-forwarded port (one source permitted, one refused), then `ip ssh server vrf mgmt` live (SSH through a VPP port in VRF `mgmt`, the access class there too, none through the default VRF); VRF isolation in VPP both ways and in VPP's table, a port moved out of its VRF and back live; `firewall` input rules (TCP and ICMP to the router) on a VPP port that stays in VPP; an interface ACL added live (every port to the kernel, reason named), enforced, removed (ports back in VPP, the router reachable through the mirror again); NAT overload and a port forward added live and removed; multi-WAN refused with its message; one daemon PID throughout. About 5 minutes. |
 | `bash lab/vpp/parity.sh` | The main lab (`lab/verify.sh`, FRR for BGP, OSPF, OSPFv3, IS-IS, BFD, EVPN, VRFs, PIM) against go-router running `dataplane vpp`, every lab network an AF_PACKET port. |
 
 MPLS forwarding in VPP is checked against real VPP only at the API level (an entry

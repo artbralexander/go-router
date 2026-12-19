@@ -1220,7 +1220,7 @@ func (r *Router) pbrEnv() pbrEnv {
 				return "", false
 			}
 			ifi, err := net.InterfaceByIndex(rt.Ifindex)
-			if err != nil {
+			if err != nil || !pbrLinkUsable(ifi.Flags) {
 				return "", false
 			}
 			return ifi.Name, true
@@ -1236,6 +1236,15 @@ func (r *Router) pbrEnv() pbrEnv {
 			return exists && up
 		},
 	}
+}
+
+// pbrLinkUsable says whether a next hop's interface counts as connected. Linux keeps
+// a connected route while its link has no carrier (flagged linkdown), where IOS
+// removes it: without this check, a policy next hop on a link that lost carrier
+// kept its traffic and dropped it instead of routing it normally
+// (lab/scenarios/mwan-pbr.sh). The 2 s re-evaluation picks the change up.
+func pbrLinkUsable(f net.Flags) bool {
+	return f&net.FlagUp != 0 && f&net.FlagRunning != 0
 }
 
 func (r *Router) pbrStatus() PBRStatus {

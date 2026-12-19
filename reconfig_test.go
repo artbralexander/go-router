@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"net/netip"
 	"slices"
@@ -504,5 +505,46 @@ func TestReinstallProgramsMatchingRoutesAgain(t *testing.T) {
 	m.Reinstall(func(r *Route) bool { return tunnel.Contains(r.NextHop) })
 	if f.replaced[a] != 2 || f.replaced[b] != 1 {
 		t.Errorf("replaced %v", f.replaced)
+	}
+}
+
+// A GRE tunnel depends only on the VRFs it uses: removing another VRF must not
+// restart it (the soak lab saw every tunnel restart on every VRF change).
+func TestGREDependsOnlyOnItsVRFs(t *testing.T) {
+	parse := func(extra string) *Config {
+		c, err := parseIOS("router-id 192.0.2.1\nvrf definition red\n!\n" + extra +
+			"interface Tunnel1\n vrf forwarding red\n ip address 10.9.1.1 255.255.255.252\n tunnel source 192.0.2.1\n tunnel destination 192.0.2.2\n!\n" +
+			"interface Tunnel2\n ip address 10.9.2.1 255.255.255.252\n tunnel source 192.0.2.1\n tunnel destination 192.0.2.3\n tunnel vrf green\n!\n" +
+			"interface Tunnel3\n ip address 10.9.3.1 255.255.255.252\n tunnel source 192.0.2.1\n tunnel destination 192.0.2.4\n!\n")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	vrfs := "vrf definition green\n!\nvrf definition blue\n!\n"
+	with, without := parse(vrfs), parse("vrf definition green\n!\n")
+	r := &Router{st: newUnitState()}
+	got := map[string]string{}
+	for _, u := range r.units(with, without) {
+		if strings.HasPrefix(u.name, "gre ") {
+			var vrf []string
+			for _, d := range u.deps {
+				if strings.HasPrefix(d, "vrf-device ") {
+					vrf = append(vrf, strings.TrimPrefix(d, "vrf-device "))
+				}
+			}
+			got[strings.TrimPrefix(u.name, "gre ")] = strings.Join(vrf, ",")
+		}
+	}
+	if len(got) != 3 {
+		t.Fatalf("gre units: %v", got)
+	}
+	want := []string{"red", "green", ""}
+	i := 0
+	for _, name := range slices.Sorted(maps.Keys(got)) {
+		if got[name] != want[i] {
+			t.Errorf("%s depends on VRFs %q, want %q", name, got[name], want[i])
+		}
+		i++
 	}
 }

@@ -1,0 +1,169 @@
+# DMVPN: multipoint GRE with NHRP
+
+A DMVPN joins many sites over one GRE interface per router. The hub has a fixed
+outer (NBMA) address; spokes register theirs with the hub through NHRP (RFC 2332, as
+Cisco uses it), and then reach each other directly, without the hub in the data path.
+bgprouter implements the three DMVPN phases with IOS commands:
+
+| Phase | What happens | Configuration |
+|---|---|---|
+| 1 | Spokes register with the hub; all traffic goes through the hub | hub: `tunnel mode gre multipoint`; spokes: `ip nhrp nhs` (multipoint or point-to-point tunnel) |
+| 2 | A spoke whose route points at another spoke's tunnel address asks the hub for that spoke's NBMA address and sends to it directly | spokes: `tunnel mode gre multipoint` |
+| 3 | The hub, forwarding a packet back into the tunnel, tells the sending spoke (traffic indication); the spoke resolves the destination and installs a shortcut route to the other spoke | hub: `ip nhrp redirect`; spokes: `ip nhrp shortcut` |
+
+**DMVPN here runs unencrypted.** IPsec (`tunnel protection`) is out of scope. To protect
+it, run the NBMA network over an encrypted underlay, for example WireGuard
+([wireguard.md](wireguard.md)): give each site a WireGuard interface with addresses in
+one subnet and use those addresses as `tunnel source` and NBMA addresses. NHRP
+authentication is a cleartext key that guards against configuration mistakes, not
+against an attacker on the path.
+
+## Configuration
+
+Hub:
+
+```
+interface eth0
+ ip address 192.0.2.1 255.255.255.0
+!
+interface Tunnel0
+ tunnel mode gre multipoint
+ tunnel source eth0
+ tunnel key 42
+ ip address 10.255.0.1 255.255.255.0
+ ip nhrp network-id 1
+ ip nhrp authentication dmvpn
+ ip nhrp holdtime 300
+ ip nhrp redirect
+!
+ip route 10.0.0.0 255.0.0.0 Null0
+router bgp 65000
+ neighbor 10.255.0.2 remote-as 65000
+ neighbor 10.255.0.3 remote-as 65000
+ address-family ipv4 unicast
+  network 10.0.0.0/8
+```
+
+Spoke:
+
+```
+interface Tunnel0
+ tunnel mode gre multipoint
+ tunnel source eth0
+ tunnel key 42
+ ip address 10.255.0.2 255.255.255.0
+ ip nhrp network-id 1
+ ip nhrp authentication dmvpn
+ ip nhrp holdtime 300
+ ip nhrp nhs 10.255.0.1 nbma 192.0.2.1
+ ip nhrp shortcut
+!
+router bgp 65000
+ neighbor 10.255.0.1 remote-as 65000
+ address-family ipv4 unicast
+  network 10.1.0.0/24
+```
+
+| Command | Default | Notes |
+|---|---|---|
+| `tunnel mode gre multipoint` | - | A GRE device without a destination. Needs `ip nhrp network-id` and an IPv4 address; refuses `tunnel destination` |
+| `ip nhrp network-id <1-4294967295>` | - | Turns NHRP on for the tunnel. Local only, as on IOS: it is not sent |
+| `ip nhrp authentication WORD` | none | At most 8 characters, carried in cleartext in every NHRP packet; a packet without the same key is dropped (counted as an authentication failure). It is a secret of the configuration (redacted in `show running-config`) |
+| `ip nhrp holdtime <1-65535>` | 7200 | How long the hub keeps our registration and other spokes our answers |
+| `ip nhrp registration timeout <1-65535>` | holdtime / 3 | Interval between registrations |
+| `ip nhrp nhs A.B.C.D [nbma A.B.C.D]` | - | A hub (next hop server), by tunnel address; its NBMA address with `nbma` or `ip nhrp map`. On a point-to-point `tunnel mode gre ip` spoke the NBMA is the tunnel destination. Several hubs may be given; resolutions go to the first one that is up |
+| `ip nhrp map A.B.C.D A.B.C.D` | - | A static mapping, tunnel address to NBMA address (multipoint only) |
+| `ip nhrp redirect` | off | Hub: send traffic indications (phase 3) |
+| `ip nhrp shortcut` | off | Spoke: install shortcut routes from traffic indications (phase 3) |
+
+NHRP runs on `tunnel mode gre ip` (a phase 1 spoke) or `tunnel mode gre multipoint`.
+Protocol addresses are IPv4 and the NBMA network is IPv4; IPv6 over DMVPN (`ipv6 nhrp`)
+is not implemented.
+
+## How it works
+
+- Each tunnel with `ip nhrp` runs an engine ([nhrp.go](../nhrp.go)) started by the
+  tunnel's unit after the device exists. NHRP packets are GRE protocol type 0x2001;
+  they are read and sent on a packet socket bound to the tunnel, so the kernel writes
+  the outer header to the NBMA address given and reports where a packet came from.
+- A registration request carries one CIE (prefix length 255, our tunnel and NBMA
+  addresses, the holding time). The hub maps the tunnel address to the **address the
+  packet came from** (right behind NAT too), installs it as a permanent kernel
+  neighbour entry on the multipoint device, answers, and removes the entry when the
+  holding time ends without a new registration. A spoke re-registers every
+  registration interval; an unanswered request is repeated after 1, 2, 4... seconds up
+  to the interval, and the hub is reported down after three unanswered requests.
+- On a multipoint tunnel bgprouter turns ARP on and sets the neighbour table's
+  multicast and unicast probes to 0 and application probes to 1, as FRR's nhrpd does:
+  a packet to an unmapped tunnel address leaves an unresolved neighbour entry instead
+  of being sent to our own address. A spoke reads those entries every second and
+  sends a resolution request for them to the hub (phase 2).
+- A hub receiving a resolution request for an address behind another spoke forwards it
+  (hop count decremented) to that spoke's NBMA address, found from its routing table
+  and its mappings. The router that owns the address (its own tunnel address, or a
+  route that does not leave through the tunnel) answers the requester directly with
+  the prefix of that route, its tunnel address and NBMA address, and maps the
+  requester in turn.
+- With `ip nhrp redirect`, the hub reads the first 96 bytes of every IPv4 packet that
+  arrives through the tunnel (a packet socket with a one-instruction BPF filter). One
+  whose route leaves through the same tunnel, towards another spoke, earns the sender
+  a traffic indication (Cisco type 8) carrying the packet's header, at most once per
+  sender and destination in 10 seconds. The spoke (`ip nhrp shortcut`) resolves the
+  destination; the reply installs a route to the answering spoke's prefix through its
+  tunnel address, protocol `nhrp` ("H" in `show ip route`), distance 250, for the
+  holding time.
+- The hub sets `send_redirects` off on the tunnel, so that spokes do not also get ICMP
+  redirects.
+
+The shortcut has distance 250, like IOS's NHRP routes, so it is used where it is more
+specific than what the routing protocol gives the spoke. Design the routing for it:
+the hub advertises a summary (here 10.0.0.0/8) to the spokes, not the other spokes'
+prefixes. IOS's next-hop override of an equal routing-protocol prefix is not
+implemented.
+
+## Routing protocols over DMVPN
+
+- **BGP** works as in the example: iBGP or eBGP between the hub and each spoke over
+  the tunnel addresses. The hub learns the registrations before its sessions to the
+  spokes come up (it cannot reach an unregistered spoke).
+- **OSPF** needs multicast hellos replicated to every spoke (`ip nhrp map multicast` on
+  IOS). bgprouter does not replicate multicast over a multipoint tunnel, so OSPF over
+  DMVPN is not supported; IOS designs use `ip ospf network point-to-multipoint` on the
+  hub and spokes for that reason. Use BGP, or OSPF on point-to-point GRE tunnels.
+
+## Interoperability
+
+- **Cisco IOS / IOS XE**: the packet formats (fixed header, CIEs, cleartext
+  authentication extension, traffic indication) follow IOS. Not implemented: purge on
+  route withdrawal, NAT extension processing (the hub maps the outer source address
+  anyway), `ip nhrp map multicast`, `ip nhrp registration no-unique` (registrations
+  replace each other), the IPv6 address family, `tunnel protection`.
+- **FRR nhrpd**: `lab/tunnels2/frr-interop.sh` runs an FRR 10.2.1 spoke against a
+  bgprouter hub and spoke: FRR registers with our hub, and both spokes resolve each
+  other through it (7 checks, all pass). nhrpd needs IPsec only if `tunnel protection`
+  is configured. On an FRR spoke, route the tunnel subnet **through the hub's tunnel
+  address** (`ip route 10.255.0.0/24 10.255.0.1`), not out of the interface
+  (`ip route 10.255.0.0/24 gre1`): nhrpd answers a resolution request only when its
+  route back to the requester ends at an NHRP cache entry, and an interface route
+  without a gateway never does, so FRR silently drops the requests the hub forwards.
+
+## Operation
+
+- `show dmvpn`: per tunnel, the role and one line per peer (NBMA address, tunnel
+  address, state, up time, `S` static or `D` dynamic, `T1` when a shortcut route
+  uses it).
+- `show ip nhrp [brief]`: every mapping and shortcut with its type (`static`, `nhs`,
+  `dynamic` = registered with us, `resolved`, `shortcut`), NBMA address and expiry.
+- `clear ip nhrp [INTERFACE]`: drops learned mappings and shortcuts and registers with
+  the hubs again at once. Configured mappings stay.
+- JSON: `GET /api/nhrp` (with packet counters per type, authentication failures and
+  unresolvable requests), `POST /api/nhrp/clear?interface=NAME`.
+- A change to a tunnel's NHRP settings rebuilds that tunnel (its unit restarts): the
+  spoke registers again within a second and other routers keep their entries.
+
+## Testing
+
+Unit tests: `go test -run 'NHRP|DMVPN' .` (codec round trip and malformed input, an
+engine network of a hub and three spokes through phases 1-3, authentication, expiry).
+`lab/tunnels2/dmvpn.sh` runs a hub and two spokes in network namespaces with BGP over
+the tunnel ([operations.md](operations.md#gre-tunnels) has the command).

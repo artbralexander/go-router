@@ -31,6 +31,7 @@ type fakeVPP struct {
 	xc      map[uint32]uint32 // rx -> tx of layer 2 cross-connects
 	punts   []string          // set_punt and ethertype requests, decoded
 	raOff   map[uint32]bool
+	promisc map[uint32]bool // sw_if_index -> promiscuous
 	pairs   []vppLCPPair
 	tunnels map[uint32]string         // sw_if_index -> "gre SRC>DST key K table T" or "wireguard SRC port P"
 	mirrors map[uint32]string         // tunnel sw_if_index -> mirror name
@@ -58,7 +59,7 @@ type fakeVPP struct {
 func newFakeVPP(pairs ...vppLCPPair) *fakeVPP {
 	f := &fakeVPP{ids: map[string]uint16{}, routes: map[vppKey]*vppRoute{}, mpls: map[string]*vppMPLSRoute{},
 		addrs: map[uint32][]netip.Prefix{}, tables: map[uint32]uint32{}, mtu: map[uint32]uint32{}, up: map[uint32]bool{},
-		mplsOn: map[uint32]bool{}, mfib: map[string]bool{}, ip6In: map[uint32]uint32{}, neigh: map[string]bool{}, xc: map[uint32]uint32{}, raOff: map[uint32]bool{}, pairs: pairs, fail: map[string]error{},
+		mplsOn: map[uint32]bool{}, mfib: map[string]bool{}, ip6In: map[uint32]uint32{}, neigh: map[string]bool{}, xc: map[uint32]uint32{}, raOff: map[uint32]bool{}, promisc: map[uint32]bool{}, pairs: pairs, fail: map[string]error{},
 		tunnels: map[uint32]string{}, mirrors: map[uint32]string{}, peers: map[uint32]vppWGPeerState{}, nextSw: 100,
 		bds: map[uint32]string{}, members: map[uint32]map[uint32]string{}, bvis: map[uint32]net.HardwareAddr{},
 		vxlans: map[uint32]string{}, l2fib: map[string]uint32{}, noLearn: map[uint32]bool{}, ip4On: map[uint32]bool{}}
@@ -209,6 +210,9 @@ func (f *fakeVPP) apply(msg string, b []byte) error {
 	case vppMsgSetFlags:
 		sw := d.u32()
 		f.up[sw] = d.u32() == 1
+	case vppMsgSetPromisc:
+		sw := d.u32()
+		f.promisc[sw] = d.u8() == 1
 	case vppMsgMPLSEnable:
 		sw := d.u32()
 		f.mplsOn[sw] = d.u8() == 1
@@ -958,6 +962,11 @@ func TestVPPFIBKernelMode(t *testing.T) {
 	d.sync()
 	if len(f.xc) != 0 || len(f.addrs[2]) != 1 {
 		t.Errorf("back to VPP: xc %v addrs %v", f.xc, f.addrs)
+	}
+	// leaving L2 mode cleared the tap's accept-all flag in VPP, which dropped every
+	// frame Linux sent through the mirror (lab/vpp/services.sh): it is set again
+	if !f.promisc[12] {
+		t.Errorf("back to VPP: eth2's tap not promiscuous again: %v", f.promisc)
 	}
 	if r := f.route(0, "10.20.0.0/16"); r == nil || r.Paths[0].SwIfIndex != 2 {
 		t.Errorf("route rewritten after the mode change: %+v", r)

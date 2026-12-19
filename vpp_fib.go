@@ -773,6 +773,13 @@ func (d *vppDP) ifOps(ops []vppOp, after []func(error)) ([]vppOp, []func(error))
 	xconnect := func(name string, phy, tap uint32, on bool, f func(error)) {
 		add(fmt.Sprintf("xconnect %s %v", name, on), vppMsgL2Xconnect, vppMsgL2XconnectReply, func(id uint16, c, ctx uint32) []byte { return vppXconnectMsg(id, c, ctx, phy, tap, on) }, f)
 		add(fmt.Sprintf("xconnect %s tap %v", name, on), vppMsgL2Xconnect, vppMsgL2XconnectReply, func(id uint16, c, ctx uint32) []byte { return vppXconnectMsg(id, c, ctx, tap, phy, on) }, f)
+		if !on {
+			// leaving L2 mode resets the tap's ethernet flags to an L3
+			// interface's, which drops what Linux sends through it (its frames
+			// carry the neighbour's MAC, not the tap's): linux-cp creates the tap
+			// accepting every MAC, so set that again
+			add("promisc tap "+name, vppMsgSetPromisc, vppMsgSetPromiscReply, func(id uint16, c, ctx uint32) []byte { return vppPromiscMsg(id, c, ctx, tap, true) }, note("promisc tap "+name))
+		}
 	}
 	if !d.global {
 		ops, after = d.globalOps(ops, after, note)

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -335,6 +336,10 @@ func TestVPPPortModes(t *testing.T) {
 		{"", map[string]string{}},
 		{"firewall\n forward-policy drop\n", map[string]string{"eth1": "forward-policy drop", "eth2": "forward-policy drop", "eth3": "forward-policy drop"}},
 		{"ip nat pool p 192.0.2.1 192.0.2.9 prefix-length 24\n", map[string]string{"eth1": "NAT", "eth2": "NAT", "eth3": "NAT"}},
+		// ip nat outside also makes eth1 a WAN zone member: the reason names NAT (lab/vpp/services.sh)
+		{"access-list 1 permit 10.0.0.0 0.255.255.255\ninterface eth1\n ip address 192.0.2.1/24\n ip nat outside\ninterface eth2\n ip address 10.0.0.1/24\n ip nat inside\nip nat inside source list 1 interface eth1 overload\n",
+			map[string]string{"eth1": "NAT", "eth2": "NAT", "eth3": "NAT"}},
+		{"interface eth1\n ip nat outside\n", map[string]string{"eth1": "a WAN zone (ip nat outside)", "eth2": "a WAN zone (ip nat outside)", "eth3": "a WAN zone (ip nat outside)"}},
 		{"zone security A\ninterface eth1\n zone-member security A\n", map[string]string{"eth1": "the zone-based firewall", "eth2": "the zone-based firewall", "eth3": "the zone-based firewall"}},
 		{"interface eth1\n ip verify unicast source reachable-via rx allow-default\n", map[string]string{"eth1": "ip verify unicast", "eth2": "ip verify unicast", "eth3": "ip verify unicast"}},
 		{"firewall\n rule forward accept proto tcp\n", map[string]string{"eth1": "a forward rule", "eth2": "a forward rule", "eth3": "a forward rule"}},
@@ -356,5 +361,27 @@ func TestVPPPortModes(t *testing.T) {
 	c := vppCfg(t, base+"interface eth2.10\n ip address 10.10.0.1/24\n")
 	if w := vppIfWants(c, func(string) uint32 { return 0 }); w["eth2"].Kernel == "" || w["eth1"].Kernel != "" {
 		t.Errorf("wants %+v", w)
+	}
+}
+
+// VPP's run directory is made before the API socket's: its parent must stay
+// traversable, or SSH users (group bgprouter) cannot reach the socket
+// (lab/vpp/services.sh found "no permission to use /run/bgprouter/api.sock").
+func TestVPPMkdirKeepsParentOpen(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("no Unix permissions")
+	}
+	base := t.TempDir() + "/run/bgprouter"
+	if err := vppMkdir(base + "/vpp"); err != nil {
+		t.Fatal(err)
+	}
+	for dir, want := range map[string]os.FileMode{base: 0o755, base + "/vpp": 0o750} {
+		fi, err := os.Stat(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := fi.Mode().Perm() &^ 0o022; got != want&^0o022 || fi.Mode().Perm()&0o001 != want&0o001 {
+			t.Errorf("%s: mode %v, want %v", dir, fi.Mode().Perm(), want)
+		}
 	}
 }
