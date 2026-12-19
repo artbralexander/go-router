@@ -957,7 +957,7 @@ router bgp 65001
  neighbor 10.91.1.3 advertise-map ADV (exist-map|non-exist-map) COND   ! conditional advertisement
  neighbor 10.91.1.3 next-hop-unchanged
  neighbor 10.91.1.3 timers KEEPALIVE HOLD
- neighbor 10.91.1.3 shutdown
+ neighbor 10.91.1.3 shutdown [message TEXT]    ! TEXT goes to the neighbor with the Cease (RFC 8203)
  neighbor 10.91.1.3 ebgp-multihop [N] | ttl-security hops N | password TEXT | disable-connected-check
  neighbor GROUP peer-group                     ! declare a group; configure it like a neighbor
  bgp listen range PREFIX peer-group GROUP      ! dynamic neighbors
@@ -992,6 +992,14 @@ router bgp 65001
 A neighbor is active in IPv4 unicast unless deactivated there, and in every other family
 only where it is activated; see [address-family activation](#bgp-address-family-activation).
 [routing.md](routing.md) explains best-path selection, next hops and communities.
+
+`neighbor X shutdown` closes the session with a Cease, Administrative Shutdown (subcode 2).
+`neighbor X shutdown message TEXT` also shuts the neighbor down and sends TEXT, up to 255
+bytes of UTF-8, as the shutdown communication (RFC 8203 and RFC 9003), so the operator at the
+other end learns why. JSON: `shutdown_message` next to `shutdown`, which it requires.
+Changing only the text of a neighbor that is already shut down sends nothing. A
+communication received from a neighbor (with Cease subcode 2 or 4) is logged and shown as
+`Last reset: Cease (subcode 2): "TEXT"` in `show ip bgp neighbors`.
 
 ### BGP address-family activation
 

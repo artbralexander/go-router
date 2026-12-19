@@ -212,7 +212,7 @@ See [multi-wan.md](multi-wan.md) and [vrrp.md](vrrp.md).
 | `show ip bgp prefix-list WORD` | Paths whose prefix the prefix list permits |
 | `show ip bgp route-map WORD` | Paths the route-map permits, shown with its `set` actions applied (as FRR); the stored paths are not changed |
 | `show ip bgp community LINE` | Paths carrying every community given (AA:NN, a well-known name, or GA:LD1:LD2 for large communities) |
-| `show ip bgp neighbors` | Detailed information on BGP neighbor connections, including the address families configured (`Address families configured:`) and, on an established session, negotiated with the peer |
+| `show ip bgp neighbors` | Detailed information on BGP neighbor connections, including the address families configured (`Address families configured:`) and, on an established session, negotiated with the peer; `Last reset:` the last error, with the peer's shutdown communication in quotes when it sent one (RFC 8203) |
 | `show ip bgp neighbors A.B.C.D` | Neighbor address |
 | `show ip bgp neighbors A.B.C.D routes` | Routes learned from the neighbor (after inbound policy) |
 | `show ip bgp neighbors A.B.C.D received-routes` | Routes received before inbound policy (soft-reconfiguration inbound) |

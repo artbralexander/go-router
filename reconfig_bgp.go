@@ -53,6 +53,7 @@ func neighborPolicy(n NeighborConfig) NeighborConfig {
 	n.NoSendCommunity, n.Weight, n.SoftReconfigIn = nil, 0, false
 	n.AdvertiseMap, n.ConditionMap, n.ConditionType = "", "", ""
 	n.Description = ""
+	n.ShutdownMessage = "" // bgp_shutdown_msg.go: only sent when the neighbor goes down
 	return n
 }
 
@@ -131,6 +132,12 @@ func (b *BGP) reconfigure(cfg *BGPConfig, pol *routePolicy, policyChanged bool) 
 				b.log.Warn("address families changed: resetting the session to renegotiate capabilities", "peer", a, "families", f)
 			} else {
 				b.log.Warn("configuration change resets the session", "peer", a, "reason", changedPaths(marshal(neighborPolicy(n)), marshal(neighborPolicy(m))))
+			}
+			if m.Shutdown && !n.Shutdown { // RFC 8203 (bgp_shutdown_msg.go)
+				b.pmu.Lock()
+				p := b.peers[a]
+				b.pmu.Unlock()
+				b.adminShutdown(a, p, m.ShutdownMessage)
 			}
 			b.removePeer(a)
 			add = append(add, m)

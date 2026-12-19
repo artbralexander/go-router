@@ -1176,7 +1176,11 @@ func buildIOSGrammar() map[string]*cliNode {
 						n.Keepalive, n.HoldTime = atoi(t[3]), atoi(t[4])
 						return nil
 					})))),
-			kw("shutdown", "Administratively shut down this neighbor").set(nb(func(n *NeighborConfig, _ []string) error { n.Shutdown = true; return nil })),
+			kw("shutdown", "Administratively shut down this neighbor",
+				kw("message", "Tell the neighbor why (RFC 8203)", param("LINE", "Shutdown communication, up to 255 bytes").set(nb(func(n *NeighborConfig, t []string) error {
+					n.Shutdown, n.ShutdownMessage = true, t[4]
+					return nil
+				})))).set(nb(func(n *NeighborConfig, _ []string) error { n.Shutdown, n.ShutdownMessage = true, ""; return nil })),
 			kw("addpath-tx-all-paths", "Advertise all paths to the neighbor (ADD-PATH, RFC 7911)").set(nb(func(n *NeighborConfig, _ []string) error {
 				if n.AddPath == "rx" || n.AddPath == "both" {
 					n.AddPath = "both"
@@ -3392,7 +3396,9 @@ func renderNeighborOptions(w func(int, string, ...any), n NeighborConfig) {
 	if n.HoldTime > 0 || n.Keepalive > 0 {
 		w(1, "neighbor %s timers %d %d", n.Address, n.Keepalive, n.HoldTime)
 	}
-	if n.Shutdown {
+	if n.Shutdown && n.ShutdownMessage != "" { // bgp_shutdown_msg.go
+		w(1, "neighbor %s shutdown message %s", n.Address, n.ShutdownMessage)
+	} else if n.Shutdown {
 		w(1, "neighbor %s shutdown", n.Address)
 	}
 	if n.NextHopUnchanged {

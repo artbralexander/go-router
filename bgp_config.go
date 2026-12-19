@@ -160,6 +160,9 @@ func (c *Config) validateBGP() error {
 	}
 	for _, n := range bg.Neighbors {
 		w := "neighbor " + n.Address
+		if err := validateShutdownMessage(bg.effective(n)); err != nil { // bgp_shutdown_msg.go
+			return err
+		}
 		if n.PeerGroup != "" {
 			if _, ok := bg.PeerGroups[n.PeerGroup]; !ok {
 				return fmt.Errorf("%s: peer-group %q is not defined", w, n.PeerGroup)

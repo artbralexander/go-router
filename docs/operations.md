@@ -1131,6 +1131,7 @@ directions when the session goes down. See
 | All origins are not-found | Look for RPKI cache synchronized, unavailable or data expired in the log | Check the validator, address, RTR version and TCP connectivity. Last good data survives a disconnect until the advertised expiration. |
 | Validation follows a backup RPKI cache | `show ip bgp rpki servers`: the preferred cache is `connecting`, `stale` or `expired` and shows the last error | Fix the preferred cache; the router returns to it as soon as it synchronizes. The log says `RPKI caches in use` on every switch. |
 | Two caches of the same preference disagree | `show ip bgp rpki servers` lists both in use | Equal preference means the union of their records: a record either one has authorizes the route. Give them different preferences to make one the backup. |
+| A neighbor went down with `Cease (subcode 2)` | `show ip bgp neighbors X`: `Last reset` quotes the peer's shutdown communication if it sent one | The peer shut the session down on purpose (`neighbor shutdown`); its text says why. Subcode 4 is an administrative reset, 3 a removed neighbor. |
 | External BGP session up with no prefixes | Check ebgp-requires-policy and inbound and outbound neighbor filters | Define and attach explicit filters before enabling the requirement. Review default route export separately. |
 
 ### FlowSpec troubleshooting

@@ -271,6 +271,8 @@ type NeighborConfig struct {
 	Keepalive int `json:"keepalive,omitempty"`
 	// Shutdown administratively disables the neighbor.
 	Shutdown bool `json:"shutdown,omitempty"`
+	// ShutdownMessage is sent with the Cease (RFC 8203, bgp_shutdown_msg.go).
+	ShutdownMessage string `json:"shutdown_message,omitempty"`
 	// NextHopUnchanged keeps the received next hop on eBGP advertisements.
 	NextHopUnchanged bool `json:"next_hop_unchanged,omitempty"`
 	// AddPath sends multiple paths per prefix (RFC 7911): "" , "rx", "tx-all", "tx-best-per-as", "both".
