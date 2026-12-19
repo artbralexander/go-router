@@ -233,6 +233,7 @@ func (r *Router) haUnits(old, target *Config, add func(*unit) *unit) {
 			m := newMWANManager(newMWANBackend())
 			m.trackUp = func(id int) bool { return r.tracker().Up(id) }
 			m.sub = func(id int, cb func(bool)) func() { return r.tracker().Subscribe(id, "multi-wan", cb) }
+			m.watch = watchLinks
 			m.rib = r.ribOf
 			m.counter = mwanCounters
 			m.dhcpGW = func(iface string) netip.Addr {
