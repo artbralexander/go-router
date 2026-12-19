@@ -259,6 +259,7 @@ func addProtocolGrammar(g map[string]*cliNode) {
 	g[modeBGPAF].children = append(g[modeBGPAF].children, bgpDistanceGrammar())
 	g[modeBGPVRF].children = append(g[modeBGPVRF].children, bgpDistanceGrammar()) // the VRF's own (inVRFBGP)
 
+	g[modeOSPF6].children = append(g[modeOSPF6].children, ospf6MaxMetricGrammar()) // ospf6_maxmetric.go
 	g[modeOSPF].children = append(g[modeOSPF].children,
 		kw("max-metric", "Set maximum metric",
 			kw("router-lsa", "Maximum metric in self-originated router-LSAs",

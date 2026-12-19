@@ -1559,6 +1559,7 @@ ipv6 router ospf 1
  redistribute static metric-type 1 route-map MAP
  default-information originate always metric 10
  distance 115
+ max-metric router-lsa on-startup 300
 ```
 
 - **`network PREFIX WILDCARD area AREA`** runs OSPF on every interface with an IPv4
@@ -1590,8 +1591,9 @@ ipv6 router ospf 1
   least one, in this order) overrides it per route type; a type left out keeps `distance
   N` or 110. External covers E1, E2 and NSSA routes. Use it, for example, to let a static
   or BGP route win over OSPF external routes but not over intra-area ones. Applied in place.
-- **`max-metric router-lsa`** (RFC 6987, OSPFv2 only) advertises the router's transit,
-  point-to-point and virtual links with metric 65535, so traffic avoids the router while
+- **`max-metric router-lsa`** (RFC 6987, OSPFv2 and OSPFv3) advertises the router's transit,
+  point-to-point and virtual links with metric 65535 (in OSPFv3 every link of its router
+  LSAs; prefixes are in intra-area-prefix LSAs and keep their cost), so traffic avoids the router while
   its stub networks stay reachable: use it before maintenance. `on-startup SECONDS`
   (5-86400) does it only for that long after the OSPF process starts, until the
   router's BGP has converged, for example. `show ip ospf` says when it is in effect.
@@ -1631,7 +1633,7 @@ JSON: `networks` (`prefix`, `area`), `passive_interface_default`,
 `metric_type`, `route_map`), `distance`, `distance_ospf` (`intra_area`, `inter_area`,
 `external`), `auto_cost_reference_bandwidth`,
 `timers_throttle_spf` and `timers_throttle_lsa` (`start`, `hold`, `max`),
-`timers_lsa_arrival` and, for OSPFv2, `max_metric`
+`timers_lsa_arrival` and `max_metric`
 (`administrative` or `on_startup`). Every referenced route-map must exist.
 
 ## OSPFv3

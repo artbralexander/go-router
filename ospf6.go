@@ -47,8 +47,9 @@ type OSPF6 struct {
 	nextID   uint32
 	rx       chan ospf6Rx
 
-	qol ospf6QoL      // protocols area (igp_policy.go)
-	thr ospfThrottler // timers throttle spf/lsa (ospf_throttle.go)
+	qol ospf6QoL       // protocols area (igp_policy.go)
+	thr ospfThrottler  // timers throttle spf/lsa (ospf_throttle.go)
+	mm  ospf6MaxMetric // max-metric router-lsa (ospf6_maxmetric.go)
 
 	bfd       *BFD
 	ctx       context.Context
@@ -397,6 +398,7 @@ func (i *ospf6Iface) floodsInto(k lsa6Key) bool {
 
 func (o *OSPF6) timers() {
 	o.watchIfaces()
+	o.maxMetricTick() // ospf6_maxmetric.go
 	now := time.Now()
 	for _, i := range o.ifaces {
 		if i.passive {

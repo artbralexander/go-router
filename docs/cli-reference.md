@@ -385,10 +385,9 @@ See [multi-wan.md](multi-wan.md) and [vrrp.md](vrrp.md).
 | `show ipv6 ospf route` | OSPFv3 routing table |
 
 `show ip ospf` and `show ipv6 ospf` add `Originating a default route` while
-`default-information originate` advertises one, and `show ip ospf` adds `Originating
+`default-information originate` advertises one, and both add `Originating
 router-LSAs with maximum metric` while `max-metric router-lsa` is in effect. The JSON of
-`GET /api/ospf` has `default_originate` and `max_metric`, that of `GET /api/ospf6`
-`default_originate`.
+`GET /api/ospf` and `GET /api/ospf6` has `default_originate` and `max_metric`.
 
 Both also print the SPF schedule: with `timers throttle spf` the initial delay, hold and
 maximum wait (`Initial SPF schedule delay 50 msecs`, ...) and `Current SPF hold time` while

@@ -163,6 +163,9 @@ func validateIGPOptions(c *Config) error {
 		if err := c.OSPF6.IGPOptions.validate("ospf6", c); err != nil {
 			return err
 		}
+		if m := c.OSPF6.MaxMetric; m != nil && (m.OnStartup != 0 && (m.OnStartup < 5 || m.OnStartup > 86400) || !m.Administrative && m.OnStartup == 0) {
+			return fmt.Errorf("ospf6: max-metric router-lsa on-startup must be 5-86400 seconds")
+		}
 	}
 	if c.BGP != nil {
 		if err := c.BGP.Distance.validate(); err != nil {

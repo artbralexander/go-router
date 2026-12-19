@@ -459,8 +459,9 @@ and [ospf_pkt.go](../ospf_pkt.go) implement RFC 2328 and the NSSA of RFC 3101:
   configuration change.
 - `max-metric router-lsa` (RFC 6987) sets the metric of transit, point-to-point and
   virtual links in our router LSAs to 65535 (stub links keep theirs), permanently or for
-  `on-startup` seconds after the process starts. `distance` changes the administrative
-  distance of OSPF routes.
+  `on-startup` seconds after the process starts; OSPFv3 does the same to all its router
+  LSA links. `distance` changes the administrative distance of OSPF routes, and `distance
+  ospf intra-area|inter-area|external` per route type.
 - `auto-cost reference-bandwidth` derives the cost of interfaces without a configured
   cost from the kernel's link speed ([ospf_autocost.go](../ospf_autocost.go)); unknown
   speeds count as 10 Mbit/s. Without it the cost stays 10.
