@@ -343,7 +343,8 @@ Do not merge into `main`.
 | Tunnels: GRETAP, standalone VXLAN, GENEVE, keepalives, DMVPN (mGRE + NHRP) | specialist 2 | `vp-tunnels2` | merged |
 | Routing protocol completeness (fresh FRR/VyOS comparison) | specialist 3 | `vp-protocols2` | merged |
 | Firewall completeness (FQDN groups, conn limits, ext headers, shadowed rules) | specialist 1 | `vp-firewall2` | running |
-| System/management and SNMP extensions | specialist 2 | `vp-system2` | running |
+| System/management and SNMP extensions | specialist 2 | `vp-system2` | merged |
+| Routing protocol P2/P3 gaps (SPF throttling, OSPF HMAC-SHA, filter-list, RPKI caches, IS-IS levels, MPLS extras) | specialist 2 | `vp-protocols3` | running |
 | VPP verification (VRRP, DHCP relay, SSH access classes, live changes) | specialist 3 | `vp-qa2` | merged |
 | Combined scenarios (multi-WAN+PD, VRRP+NAT conns, PD across routers, mgmt VRF+AAA, ...) | specialist 3 | `vp-qa2`, then `vp-restart` | 5 of 10 merged; rest running |
 | BGP graceful restart as the restarting speaker (planned restart kept 11% loss) | specialist 3 | `vp-restart` | running |
@@ -430,3 +431,11 @@ Do not merge into `main`.
   - The coordinator fixed the reported tunnel issue: each GRE unit depended on every VRF device, so any VRF change restarted every tunnel. TestGREDependsOnlyOnItsVRFs fails before the fix.
   - Unit tests after the merge: ok (110 s).
 - Labs after the GRE dependency fix: reconfig 142/0, gre.sh passed, vrf-access passed, soak 50 iterations 17/0 (the 52 'depends on vrf-device' GRE restarts are gone; 104 DHCP restarts remain, which is expected because the two replace configurations differ in pool range and DNS), all scenarios 0 failed (restart has 4 skips, pending vp-restart; lifecycle has 1 skip, a commit-confirmed lock-out case that needs a management path outside the API socket).
+- Merged vp-system2:
+  - DHCPv6 relay source address: the defect is fixed (the relay pins the upstream address and waits out DAD).
+  - `archive path` to scp/sftp/http(s), with `write-memory`, `time-period`, `include-secrets` and `vrf`.
+  - `watchdog`: unit-tested only, because a host `/dev/watchdog` would reset WSL. Try it in the VM with QEMU's i6300esb device during the final VM boot test.
+  - SNMP HMAC-SHA-2 (RFC 7860), informs and VRRP traps.
+  - TLS syslog (RFC 5425), kron, `security passwords min-length`, `login block-for`, `line vty session-limit`, `service timestamps`.
+  - Branch evidence: verify 192/0, reconfig 142/0, system 40/0, monitoring 24/0 (net-snmp), cfgmgmt 60/0, race ok.
+  - Started vp-protocols3 (P2/P3 protocol gaps from section 14).
