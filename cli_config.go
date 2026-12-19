@@ -511,7 +511,7 @@ func nodeAt(root *cliNode, canon []string, k int) *cliNode {
 // aclEntryIs reports whether an access-list line "[sequence] N ENTRY" is ENTRY:
 // as on IOS, "no ENTRY" removes the entry whatever its sequence number.
 func aclEntryIs(mode, line, text string) bool {
-	if mode != modeACL && mode != modeExtACL && mode != modeIPv6ACL {
+	if mode != modeACL && mode != modeExtACL && mode != modeIPv6ACL && mode != modeMACACL {
 		return false
 	}
 	seq, rest, _ := strings.Cut(strings.TrimPrefix(line, "sequence "), " ")

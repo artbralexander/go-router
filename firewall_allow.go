@@ -207,6 +207,9 @@ func (a *allowList) protocols() {
 		for _, i := range r.Interfaces6 {
 			v6 = append(v6, i.Name)
 		}
+		if len(v4) > 0 && len(c.UDPForwardPorts) > 0 { // ip forward-protocol udp (udp_forward.go)
+			a.add("udp broadcast forwarding", "%sudp dport %s", a.ifaces(v4), nftPortSet(c.UDPForwardPorts))
+		}
 		if len(v4) > 0 {
 			a.add("dhcp relay, clients", "%sudp dport 67", a.ifaces(v4))
 			a.add("dhcp relay, server replies", "udp sport 67 udp dport 67")

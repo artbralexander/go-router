@@ -190,6 +190,7 @@ type ACLEntryView struct {
 	Remark   bool   `json:"remark,omitempty"`
 	Inactive bool   `json:"inactive,omitempty"`
 	TimeOff  bool   `json:"time_inactive,omitempty"` // its time range is not active now
+	Note     string `json:"note,omitempty"`          // e.g. the SYN proxy is not active (fw_synproxy.go)
 	Packets  uint64 `json:"packets"`
 	Bytes    uint64 `json:"bytes"`
 }
@@ -219,8 +220,12 @@ func aclViews(c *Config, cnt map[string]fwCount) []ACLView {
 					v.TimeOff = true
 				}
 			}
+			if e.SynProxy != nil {
+				v.Note = synproxyNote()
+			}
 			n := sumKey(cnt, fmt.Sprintf("%s %s seq %d", fam, name, e.Sequence))
-			v.Packets, v.Bytes = n.Packets, n.Bytes
+			nb := sumKey(cnt, fmt.Sprintf("bridge %s %s seq %d", fam, name, e.Sequence)) // port access lists (fw_bridge.go)
+			v.Packets, v.Bytes = n.Packets+nb.Packets, n.Bytes+nb.Bytes
 			out = append(out, v)
 		}
 		return out
@@ -239,6 +244,7 @@ func aclViews(c *Config, cnt map[string]fwCount) []ACLView {
 	for _, l := range f.IPv6AccessLists {
 		out = append(out, ACLView{Name: l.Name, Type: "ipv6", Bindings: binds(l.Name, true), Entries: entries("ipv6", l.Name, l.Entries, true)})
 	}
+	out = append(out, macACLViews(f, cnt)...) // bridge firewall (fw_bridge.go)
 	return out
 }
 

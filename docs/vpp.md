@@ -221,7 +221,7 @@ ports' modes and re-applies them to VPP, as a restart would.
 
 | Feature | Ports in kernel mode | Why |
 |---|---|---|
-| Firewall: `forward-policy drop`, forward rules (in JSON, a rule without a chain is one), interface access groups, the zone-based firewall (`zone security`), `ip verify unicast`, `firewall drop-bogons`, NAT, NAT66 (also checksum-neutral NPTv6, whose eBPF translator sits on the kernel interface), NAT64, conntrack helpers (`ip nat service`), firewall acceleration, TCP MSS clamping | all | they act on forwarded traffic, which only the kernel's netfilter sees |
+| Firewall: `forward-policy drop`, forward rules (in JSON, a rule without a chain is one), interface access groups (also with a `synproxy` entry: the SYN proxy is nftables'), the zone-based firewall (`zone security`), `ip verify unicast`, `firewall drop-bogons`, NAT, NAT66 (also checksum-neutral NPTv6, whose eBPF translator sits on the kernel interface), NAT64, conntrack helpers (`ip nat service`), firewall acceleration, TCP MSS clamping | all | they act on forwarded traffic, which only the kernel's netfilter sees |
 | A WAN zone | the WAN interface | the same, and DHCP client on it |
 | `ip conntrack exclude` alone, `tftp-server` | none | conntrack exclusions only matter where the kernel tracks: traffic VPP forwards is not tracked anyway, and traffic to the router (the TFTP server too) reaches the kernel through the mirror. Dynamic object groups (`add-to-group`) are used by access lists, which already put the ports in kernel mode |
 | VLAN subinterface `PORT.N` or `vlan` | the parent port | VPP would not tag or untag for Linux's VLAN devices |
@@ -229,7 +229,7 @@ ports' modes and re-applies them to VPP, as a restart would.
 | EVPN access port, when EVPN runs in the kernel | that port | the kernel's VXLAN bridge (see [EVPN](#evpn)) |
 | PIM | its interfaces | multicast forwarding is the kernel's |
 | DHCP server | an interface pool's interface, and each interface in a network pool's VRF with an address in its subnet (a network pool with no such interface only serves relayed requests, unicast to the router) | broadcast requests to the router |
-| DHCP relay, DHCPv6 relay | interfaces with `ip helper-address` or `ipv6 dhcp relay destination` | client broadcasts and multicasts for the relay agent |
+| DHCP relay, DHCPv6 relay, UDP broadcast forwarding | interfaces with `ip helper-address` or `ipv6 dhcp relay destination` | client broadcasts and multicasts for the relay agent and `ip forward-protocol udp` |
 | DHCPv6 prefix delegation | an `ipv6 dhcp pool` named after the interface with `prefix-delegation` | the requests are multicast, and the delegated prefixes are routed through link-local next hops on that port ([dhcp.md](dhcp.md#vrfs-firewall-and-vpp)); a pool with `link-address` needs no kernel port |
 | PPPoE (client or server) | its interface | see [PPPoE](#pppoe) |
 | BGP FlowSpec filtering (`flowspec interface`) | all | the filter is a tc classifier |

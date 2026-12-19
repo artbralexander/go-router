@@ -73,6 +73,12 @@ out=$(docker run -i --rm --privileged --sysctl net.ipv4.ip_forward=1 --sysctl ne
 echo "$out"
 pass=$((pass + $(echo "$out" | grep -c '  PASS'))); fail=$((fail + $(echo "$out" | grep -c '  FAIL')))
 check "the limits checks ran" sh -c "echo \"\$0\" | grep -q 'LIMITS DONE'" "$out"
+echo "== SYN proxy (synproxy.sh) =="
+out=$(docker run -i --rm --privileged --sysctl net.ipv4.ip_forward=1 --sysctl net.ipv6.conf.all.forwarding=1 \
+  -v "$root/lab:/lab:ro" -e PROBE=/lab/fwaccel/probe.bin --entrypoint sh bgplab-gorouter -s 2>/dev/null < synproxy.sh)
+echo "$out"
+pass=$((pass + $(echo "$out" | grep -c '  PASS'))); fail=$((fail + $(echo "$out" | grep -c '  FAIL')))
+check "the SYN proxy checks ran" sh -c "echo \"\$0\" | grep -q 'SYNPROXY DONE'" "$out"
 echo; echo "passed: $pass  failed: $fail"
 [ -n "$KEEP" ] || docker compose down -v >/dev/null 2>&1  # KEEP=1 leaves the lab up for debugging
 [ "$fail" = 0 ]

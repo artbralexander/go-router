@@ -364,6 +364,7 @@ func cliTree() *cliNode {
 					kw("route", "OSPF routing table").do(func(c *cliCtx, _ []string) error { return c.showRoutes("ipv4", "ospf") }),
 				).do(func(c *cliCtx, _ []string) error { return c.showOSPF() }),
 				dhcpShowNode(),
+				udpForwardShowNode(), // services (udp_forward.go)
 				prefixList(false),
 				aclShowNode("access-lists", "ip"), // firewall (cli_fw.go)
 				natShowNode(),
@@ -446,6 +447,8 @@ func cliTree() *cliNode {
 			kw("firewall", "Firewall and NAT ruleset", fwAccelShowNode(), fwExplainNode(), fwShadowedNode()).do(func(c *cliCtx, _ []string) error { return c.showFirewall() }),
 			objectGroupShowNode(), // firewall (cli_fw.go)
 			kw("tftp-server", "TFTP server files and statistics").do(func(c *cliCtx, _ []string) error { return c.showTFTP() }), // tftp.go
+			// sysctl.go
+			kw("sysctl", "Configured kernel parameters and their values").do(func(c *cliCtx, _ []string) error { return c.showSysctl() }),
 			aclShowNode("access-lists", ""), zoneShowNodes()[0], zoneShowNodes()[1],
 			qosPolicyMapShow(zoneShowNodes()[2]), qosClassMapShow(), // QoS area (cli_qos.go)
 			nat64ShowNode(),

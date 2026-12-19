@@ -152,6 +152,9 @@ func aceExtText(e ACE) []string {
 		}
 		out = append(out, s)
 	}
+	if e.SynProxy != nil {
+		out = append(out, e.SynProxy.text())
+	}
 	return out
 }
 
@@ -275,6 +278,8 @@ func (r *aclRule) firewallOnly() string {
 		return "a connection-limit"
 	case r.AddGroup != "":
 		return "an add-to-group action"
+	case r.SynProxy != nil:
+		return "a synproxy option"
 	case r.SrcGroup != nil && r.SrcGroup.Learned || r.DstGroup != nil && r.DstGroup.Learned:
 		return "a dynamic object group"
 	}
@@ -301,7 +306,7 @@ func checkFirewallOnly(p *aclProg, user string) error {
 // aceLimitWord tells whether a token starts one of these options.
 func aceExtWord(s string) bool {
 	switch s {
-	case "hbh", "routing", "routing-type", "dest-option", "rate-limit", "connection-limit", "add-to-group":
+	case "hbh", "routing", "routing-type", "dest-option", "rate-limit", "connection-limit", "add-to-group", "synproxy":
 		return true
 	}
 	return false
@@ -369,6 +374,10 @@ func parseACEExt(e *ACE, t []string, i *int) (ok bool, err error) {
 			if e.AddTimeout, err = num(); err != nil {
 				return true, err
 			}
+		}
+	case "synproxy":
+		if err := parseACESynProxy(e, t, i); err != nil {
+			return true, err
 		}
 	case "connection-limit":
 		l := &ACLConnLimit{}

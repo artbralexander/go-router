@@ -352,6 +352,42 @@ show reload
 
 JSON: `GET /api/system/resources[?top=N]`.
 
+## Kernel parameters (sysctl)
+
+```
+sysctl net.ipv4.tcp_syncookies 1
+sysctl net.core.rmem_max 8388608
+sysctl net.ipv4.ip_local_port_range 32768 60999
+sysctl net/ipv4/conf/eth0.100/arp_filter 1      ! slashes when an element has a dot
+```
+
+`sysctl NAME VALUE` (an extension; VyOS `system sysctl parameter`) writes a kernel
+parameter under `/proc/sys`. Names are dotted (`net.ipv4.tcp_syncookies`) or slashed
+(`net/ipv4/conf/eth0.100/arp_filter`, needed when an interface name has a dot) and must
+start with `net`, `kernel`, `vm`, `fs`, `dev`, `user` or `abi`. A value may have several
+fields (`32768 60999`); it is compared field by field with what the kernel prints. A second
+`sysctl` line for the same parameter replaces the first; `no sysctl NAME VALUE` removes it.
+
+- Nothing is changed until a parameter is configured. The value the kernel had before the
+  first change is kept in `/run/bgprouter/sysctl-saved.json`; removing the line writes it
+  back, also after a daemon restart (a reboot clears both the file and the parameter).
+- Parameters the router manages itself are refused, with the command that owns them:
+  forwarding (`ip routing`, `ipv6 unicast-routing`), `rp_filter`, `accept_local`,
+  `proxy_arp`, `arp_ignore`/`arp_announce`, `send_redirects`, `accept_ra`, `proxy_ndp`,
+  `keep_addr_on_down`, `disable_ipv6`, the `l3mdev_accept` switches, everything under
+  `net.mpls` and `net.netfilter` (use `ip nat translation`), `net.core.bpf_jit_enable`,
+  `vm.nr_hugepages` (VPP), `kernel.hostname` and `kernel.domainname`.
+- The unit applies after the interfaces, so per-interface parameters of configured
+  devices can be set. A device created later (a dialer, a tunnel recreated by a change)
+  starts from `net.ipv4.conf.default.*`; set the `default` parameter as well when that
+  matters. A parameter the kernel refuses (absent, read-only in a container) is logged
+  and shown; the others still apply.
+- These are kernel settings: on the VPP dataplane they affect the kernel's own traffic
+  and kernel-mode ports, not what VPP forwards.
+
+`show sysctl` lists each configured parameter with its configured value, the kernel's
+current value, the original that removal restores, and any error; `GET /api/system/sysctl`.
+
 ## Lab check
 
 `lab/system.sh` runs two routers in one privileged container (see the comment at its top

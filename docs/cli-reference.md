@@ -135,6 +135,7 @@ from the `linux` shell:
 | `show ip dhcp pool WORD` | One pool |
 | `show ip dhcp conflict` | Addresses a client declined (found in use): quarantined for 10 minutes, with the client that reported them |
 | `show ip dhcp server statistics` | Messages received and sent by type, relayed requests, dropped and malformed packets, DISCOVERs refused because the pool was exhausted |
+| `show ip forward-protocol` | UDP broadcast forwarding: the ports, each interface's helper addresses (with their VRF), and counters: received, forwarded, dropped (TTL, the router's own re-broadcast), send errors ([dhcp.md](dhcp.md#udp-broadcast-forwarding)); `GET /api/ip/forward-protocol` |
 | `show ip dhcp relay` | DHCPv4 and DHCPv6 relay agents: interface, its address (giaddr or link address), VRF, servers; whether option 82 is inserted and its policy; counters (`to-server`, `to-client`, `dropped`, and the same for DHCPv6, plus `hop-limit6`, `source-wait6` (Relay-forwards that waited for the upstream address to finish DAD) and the relayed delegations `pd-routes6`, `pd-released6`, `pd-expired6`, `pd-withdrawn6`), then the delegated prefixes it routes |
 | `show ip prefix-list` | Build a prefix list |
 | `show ip prefix-list WORD` | Name of a prefix list |
@@ -522,7 +523,7 @@ any L2VPN configuration they print `% L2VPN is not configured`.
 | `show object-group WORD` | One object group |
 | `show object-group WORD` (dynamic group) | The addresses `add-to-group` entries put in a dynamic group, with the seconds left of their timeout ([firewall.md](firewall.md#dynamic-groups-filled-by-rules)); `GET /api/object-groups/dynamic?name=WORD` |
 | `show access-lists` | Every access list with its entries, sequence numbers and per-entry packet and byte counters, and where it is applied ([firewall.md](firewall.md#counters-and-show-commands)); `GET /api/firewall/access-lists` |
-| `show access-lists WORD` | One access list |
+| `show access-lists WORD` | One access list; MAC lists (`mac access-list extended`) appear as "Extended MAC access list", and an IP list bound to a layer 2 port counts the bridged frames too |
 | `show ip access-lists` | The IPv4 access lists (standard and extended) |
 | `show ip access-lists WORD` | One IPv4 access list |
 | `show ipv6 access-list` | The IPv6 access lists |
@@ -611,6 +612,7 @@ SNMP agent, flow export and metrics: [monitoring.md](monitoring.md).
 
 | Command | Shows |
 |---|---|
+| `show sysctl` | Configured kernel parameters: configured value, the kernel's current value, the original value removal restores, errors ([system.md](system.md#kernel-parameters-sysctl)); `GET /api/system/sysctl` |
 | `show tftp-server` | TFTP server: listening address, files with alias and access list, requests, transfers served, denied, not found, failed, bytes sent |
 | `show snmp` | Agent state, packet and USM counters, notification receivers (traps or informs), traps sent and failed, informs sent, acknowledged, failed, retried, dropped and pending, last error |
 | `show snmp engineID` | Engine ID, boots and engine time (configure SNMPv3 trap receivers with it) |
@@ -862,6 +864,8 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/logging` | Logging levels, destinations and counters (`show logging`) |
 | `/api/system/clock` | GET: time, zone, UTC offset, `source` (`ntp`, `kernel`, `none`), `synchronized`. POST `?time=RFC3339` (local socket only): `clock set` |
 | `/api/ntp` | NTP status and associations; 404 when NTP is not configured |
+| `/api/ip/forward-protocol` | UDP broadcast forwarding: ports, interfaces with helpers, counters (`show ip forward-protocol`) |
+| `/api/system/sysctl` | Configured kernel parameters with current and original values (`show sysctl`) |
 | `/api/tftp-server` | TFTP server files, listening address or start error, and counters (`show tftp-server`) |
 | `/api/snmp` | SNMP agent status and counters (`show snmp`), with `informs` (`sent`, `acknowledged`, `failed`, `retries`, `dropped`, `pending`) once one was sent; 404 when no community or user is configured |
 | `/api/flow` | `?cache=N`: flow monitors, exporters and up to N followed connections (`show flow`); 404 without `ip flow monitor` |

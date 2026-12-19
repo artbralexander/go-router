@@ -9,7 +9,6 @@ package main
 
 import (
 	"encoding/json"
-	"os/exec"
 	"regexp"
 	"strings"
 	"sync"
@@ -21,9 +20,7 @@ type fwCount struct {
 }
 
 // nftListTable is replaced by tests.
-var nftListTable = func() ([]byte, error) {
-	return exec.Command("nft", "-j", "list", "table", "inet", "bgprouter").Output()
-}
+var nftListTable = nftListTables // fw_bridge.go: with table bridge bgprouter
 
 // fwParseCounters reads the counters of the rules with a comment from nft -j.
 // Keys are the exact comments.

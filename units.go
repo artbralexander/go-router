@@ -791,8 +791,34 @@ func (r *Router) units(old, target *Config) []*unit {
 	// connection tracking settings (ct_config.go): always present, so that removing
 	// them puts back what the kernel had
 	same(&unit{name: "conntrack", class: classResource,
-		spec:  func(c *Config) any { return struct{ C *ConntrackConfig }{c.Conntrack} },
-		start: func(c *Config) error { ctApply(c.Conntrack); return nil }})
+		spec: func(c *Config) any {
+			return struct {
+				C *ConntrackConfig
+				S map[string]string // SYN proxy (fw_synproxy.go)
+			}{c.Conntrack, synproxySysctls(c)}
+		},
+		start: func(c *Config) error { ctApplyExtra(c.Conntrack, synproxySysctls(c)); return nil }})
+
+	// services: ip forward-protocol udp with the helper addresses (udp_forward.go)
+	add(&unit{name: "udp-forward", class: classResource, deps: vrfUnits,
+		spec: func(c *Config) any { return planUDPForward(c) },
+		start: func(c *Config) error {
+			p := planUDPForward(c)
+			if p == nil {
+				return nil
+			}
+			f := newUDPForwarder(p)
+			r.udpFwd.Store(f)
+			r.onStop("udp-forward", func() { r.udpFwd.Store(nil) })
+			r.launch("udp-forward", "udp-forward", f.Run)
+			return nil
+		}})
+
+	// kernel parameters (sysctl.go): always present, so that removing one puts
+	// back the value it replaced; after the interfaces, whose parameters it may set
+	same(&unit{name: "sysctl", class: classResource,
+		spec:  func(c *Config) any { return struct{ S []SysctlSetting }{c.Sysctls} },
+		start: func(c *Config) error { sysctlApply(c.Sysctls); return nil }})
 
 	r.serviceUnits(add, old, target, vrfUnits)
 	return list

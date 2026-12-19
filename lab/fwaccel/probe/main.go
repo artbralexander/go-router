@@ -18,9 +18,13 @@
 //	                                      (destination options, default), hbh, rt0 or rt2
 //	                                      (a routing header of type 0 or 2, segments left 0)
 //	probe rawtcp4 ADDR:PORT -size N       an IPv4 TCP header cut to N bytes (raw socket)
+//	probe tcp-echo :PORT                  accept connections and echo what they send
+//	probe echo ADDR [-w 2s]               send "probe-echo" over TCP, exit 0 if it comes back
+//	probe bcast ADDR [-w 2s]              send a UDP broadcast; exit 0 if anyone answers (prints who)
 package main
 
 import (
+	"context"
 	"encoding/binary"
 	"flag"
 	"fmt"
@@ -77,6 +81,48 @@ func main() {
 		}
 		c.Close()
 		fmt.Println("open")
+	case "tcp-echo":
+		l, err := net.Listen("tcp", addr)
+		check(err)
+		for {
+			c, err := l.Accept()
+			check(err)
+			go func() { io.Copy(c, c); c.Close() }()
+		}
+	case "echo":
+		c, err := net.DialTimeout("tcp", addr, *wait)
+		check(err)
+		c.SetDeadline(time.Now().Add(*wait))
+		_, err = c.Write([]byte("probe-echo"))
+		check(err)
+		buf := make([]byte, 10)
+		_, err = io.ReadFull(c, buf)
+		check(err)
+		if string(buf) != "probe-echo" {
+			fmt.Println("got", string(buf))
+			os.Exit(1)
+		}
+		fmt.Println("echoed")
+	case "bcast":
+		lc := net.ListenConfig{Control: func(_, _ string, rc syscall.RawConn) error {
+			var serr error
+			rc.Control(func(fd uintptr) { serr = syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_BROADCAST, 1) })
+			return serr
+		}}
+		pc, err := lc.ListenPacket(context.Background(), "udp4", ":0")
+		check(err)
+		to, err := net.ResolveUDPAddr("udp4", addr)
+		check(err)
+		_, err = pc.WriteTo([]byte("probe-bcast"), to)
+		check(err)
+		pc.SetReadDeadline(time.Now().Add(*wait))
+		buf := make([]byte, 1500)
+		_, from, err := pc.ReadFrom(buf)
+		if err != nil {
+			fmt.Println("no reply:", err)
+			os.Exit(1)
+		}
+		fmt.Println("reply from", from)
 	case "udp-send":
 		c, err := net.Dial("udp", addr)
 		check(err)

@@ -2297,7 +2297,14 @@ interface lan5
  ipv6 dhcp relay destination 2001:db8::547       ! DHCPv6 relay
  ipv6 dhcp relay destination ff02::1:2 eth1      ! link-local or multicast: name the interface
  ipv6 dhcp relay destination vrf red 2001:db8:1::547
+!
+ip forward-protocol udp 9                        ! also forward UDP broadcasts to port 9 to the helpers
 ```
+
+`ip forward-protocol udp PORT|NAME` (JSON `ip_forward_protocol_udp`, a list of ports)
+forwards other UDP broadcasts to the same helper addresses, keeping the client's source
+address ([dhcp.md](dhcp.md#udp-broadcast-forwarding)). Nothing but DHCP is forwarded
+without it.
 
 An interface relays or serves, not both. The relay agent uses the interface's primary
 IPv4 address as `giaddr`, and its first global IPv6 address as link address. The circuit
@@ -2584,6 +2591,14 @@ ip access-list logging interval 500              ! at most one log line per entr
 ip access-list extended FROM-WAN
  10 permit tcp any host 192.0.2.10 eq 22 connection-limit 3 per-source
  20 permit tcp any any eq 443 rate-limit 50 second burst 100 per-source
+ 30 permit tcp any host 192.0.2.11 eq 80 synproxy mss 1460 wscale 7   ! the router answers SYNs (inbound groups only)
+mac access-list extended GUEST-L2               ! non-IP frames on layer 2 ports (firewall.md#port-access-lists-bridge-firewall)
+ 10 deny any host 0180.c200.000e 0x88cc 0x0      ! SRC DST [ETHERTYPE WILDCARD]
+ 20 permit any any 0x806 0x0
+interface eth3
+ switchport mode access
+ ip access-group GUEST-IN in                     ! on a layer 2 port: a port ACL (bridged IPv4 frames)
+ mac access-group GUEST-L2 in
 ipv6 access-list EDGE6-HDRS
  deny ipv6 any any routing-type 0                ! also hbh, routing, dest-option
  permit ipv6 any any
@@ -2593,7 +2608,10 @@ ipv6 access-list EDGE6-HDRS
 `time-range`. JSON: entries take `sequence`, `remark` (with action `remark`), `inactive`,
 `dscp`, `ttl`, `packet_length`, `tcp_flags`, `time_range`, `log_cookie`, `mac_source`,
 `hop_by_hop`, `routing`, `routing_type`, `dest_option`, `rate_limit` (`rate`, `unit`,
-`burst`, `per_source`), `connection_limit` (`max`, `per_source`);
+`burst`, `per_source`), `connection_limit` (`max`, `per_source`), `synproxy` (`mss`, `wscale`,
+[firewall.md](firewall.md#syn-proxy)); `mac_access_lists` (`name`, `entries` of `sequence`,
+`action`, `source`, `destination`, `ethertype`, `ethertype_mask`) and `mac_access_groups`
+(`interface`, `list`);
 `firewall.time_ranges`, `firewall.log_level` and `firewall.acl_log_interval_ms`. Limits
 and extension headers are described in [firewall.md](firewall.md#limits-on-entries).
 
@@ -2703,6 +2721,17 @@ it. Example:
 access-list 20 permit 192.168.1.0 0.0.0.255
 tftp-server /var/lib/bgprouter/tftp/pxelinux.0
 tftp-server /var/lib/bgprouter/tftp/spa525.cfg alias spa525g2.cfg 20
+```
+
+### Kernel parameters
+
+`sysctl NAME VALUE` sets a kernel parameter; removing it restores the value it replaced
+([system.md](system.md#kernel-parameters-sysctl)). Parameters the router manages
+itself are refused. JSON: `sysctls`, a list of `{"name", "value"}`.
+
+```
+sysctl net.ipv4.tcp_syncookies 1
+sysctl net.ipv4.ip_local_port_range 32768 60999
 ```
 
 ## DNS forwarder and dynamic DNS

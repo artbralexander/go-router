@@ -464,6 +464,9 @@ func classAlts(f *FirewallConfig, cm *InspectClassMap, path []string) ([]zbfAlt,
 			if err != nil {
 				return nil, err
 			}
+			if a4.hasSynProxy() || a6.hasSynProxy() {
+				return nil, fmt.Errorf("class-map %s: access list %s has a synproxy entry, which only an inbound interface access group honours", cm.Name, m.AccessGroup)
+			}
 			if a4 == nil && a6 == nil && !aclExists(f, m.AccessGroup) {
 				return nil, fmt.Errorf("class-map %s: access list %s is not configured", cm.Name, m.AccessGroup)
 			}
