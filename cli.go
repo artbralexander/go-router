@@ -162,6 +162,8 @@ func paramValid(word, tok string) bool {
 	case "X:X::X/M":
 		p, err := netip.ParsePrefix(tok)
 		return err == nil && p.Addr().Is6()
+	case "HOSTNAME": // a DNS name, never an address (tunnels area, tunnel_l2.go)
+		return validDNSName(tok)
 	case "PEER-GROUP":
 		_, err := netip.ParseAddr(tok)
 		return err != nil
@@ -319,6 +321,7 @@ func cliTree() *cliNode {
 				kw("mesh", "Check local site advertisement", kw("paths", "Show WireGuard path health and AllowedIPs").do(func(c *cliCtx, _ []string) error { return c.showWGPaths() }), kw("sites", "Show every known site with certificate expiry").do(func(c *cliCtx, _ []string) error { return c.showWGSites() })).do(func(c *cliCtx, _ []string) error { return c.showWGMesh() })).do(func(c *cliCtx, _ []string) error { return c.showWireGuard("") }),
 			kw("pppoe", "PPPoE workers and kernel sessions").do(showPPPoE),
 			kw("tunnel", "Tunnel interfaces and TCP MSS clamping").do(func(c *cliCtx, _ []string) error { return c.showTunnels() }), // tunnels area (cli_tunnel.go)
+			dmvpnShowNode(), // tunnels area (cli_nhrp.go)
 			kw("processes", "Router components and their health", processNodes()...).do(func(c *cliCtx, _ []string) error { return c.showProcesses() }),
 			kw("lldp", "LLDP information",
 				kw("neighbors", "LLDP neighbor information",
@@ -333,6 +336,7 @@ func cliTree() *cliNode {
 			kw("arp", "ARP table").do(func(c *cliCtx, _ []string) error { return c.runLocal("ip", "-4", "neighbor", "show") }),
 			kw("ip", "IP information",
 				ddnsShowNode(),
+				nhrpShowNode(),   // tunnels area (cli_nhrp.go)
 				dnssecShowNode(), // dns_dnssec_api.go
 				kw("interface", "IP interface status and configuration",
 					kw("brief", "Brief summary of IP status and configuration").do(func(c *cliCtx, _ []string) error { return c.showInterfaces() }),
@@ -487,6 +491,7 @@ func cliTree() *cliNode {
 				kw("bgp", "Clear BGP connections", clearTargets()...),
 				dhcpClearNode(),
 				natClearNode(),
+				nhrpClearNode(), // tunnels area (cli_nhrp.go)
 			),
 			kw("ipv6", "IPv6", clearIPv6ACLNode(), dhcp6ClearNode()), // firewall (cli_fw.go), DHCP area
 			clearACLNodes()[0], clearACLNodes()[1],

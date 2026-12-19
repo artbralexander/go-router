@@ -192,7 +192,7 @@ func (r *Router) units(old, target *Config) []*unit {
 		},
 		start: r.startVPPUnit})
 
-	same(&unit{name: "layer2", class: classResource, deps: []string{"vpp"},
+	same(&unit{name: "layer2", class: classResource, deps: append([]string{"vpp"}, l2TunnelUnits(old, target)...), // tunnels area: bridge ports
 		spec: func(c *Config) any {
 			ics := slices.Clone(c.Interfaces)
 			for i := range ics {
@@ -314,7 +314,10 @@ func (r *Router) units(old, target *Config) []*unit {
 				if source, err := g.resolveSource(c.Interfaces); err == nil {
 					g.Source = source
 				}
-				return g
+				return struct {
+					G   GREConfig
+					Dev string // a VXLAN group's underlay device (tunnel_l2.go)
+				}{g, vxlanMcastDev(c, &g)}
 			},
 			start: func(c *Config) error {
 				ic := find(c)
@@ -331,11 +334,9 @@ func (r *Router) units(old, target *Config) []*unit {
 				if g.MTU == 0 {
 					g.MTU = ic.MTU
 				}
-				source, err := g.resolveSource(c.Interfaces)
-				if err != nil {
+				if err := g.prepare(c); err != nil { // tunnels area, wave B (tunnel_monitor.go)
 					return fmt.Errorf("GRE: %w", err)
 				}
-				g.Source = source
 				if err := g.create(name, execRunner); err != nil {
 					_ = greLink(execRunner, "delete", "dev", name)
 					return fmt.Errorf("GRE: %w", err)
@@ -345,6 +346,7 @@ func (r *Router) units(old, target *Config) []*unit {
 						slog.Warn("GRE cleanup", "if", name, "err", err)
 					}
 				})
+				r.startTunnelExtras(uname, name, *ic.GRE, g) // keepalive, host name, NHRP
 				return nil
 			}})
 	}

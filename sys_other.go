@@ -226,3 +226,12 @@ func flowSockControl(string, int, bool) func(network, address string, c syscall.
 func newCTSKernel() (ctsBackendCloser, error)        { return nil, errNotLinux }
 func runCTSyncEvents(context.Context, *ctSync) error { return errNotLinux }
 func ctsListen(*CTSyncConfig) (ctsConn, error)       { return nil, errNotLinux }
+
+// tunnels area, wave B: keepalives, host name destinations (gre_keepalive.go) and NHRP
+type kernelTunnelOps struct{}
+
+func (kernelTunnelOps) setUp(string, bool) error                 { return errNotLinux }
+func (kernelTunnelOps) setRemote(string, string, string) error   { return errNotLinux }
+func (kernelTunnelOps) resolve(string, bool) (netip.Addr, error) { return netip.Addr{}, errNotLinux }
+func (kernelTunnelOps) openKeepalive(string) (kaConn, error)     { return nil, errNotLinux }
+func openNHRPIO(string, int, bool) (nhrpIO, error)               { return nil, errNotLinux }

@@ -26,6 +26,18 @@ type GREConfig struct {
 	TOS int `json:"tos,omitempty"`
 	// NoPMTUDisc clears DF on the outer IPv4 header ("no tunnel path-mtu-discovery").
 	NoPMTUDisc bool `json:"no_path_mtu_discovery,omitempty"`
+	// VXLAN and GENEVE interfaces (tunnel_l2.go): the VNI, the static flood list
+	// (head-end replication), the multicast group and the UDP port (0: 4789 or 6081).
+	VNI   uint32   `json:"vni,omitempty"`
+	Peers []string `json:"peers,omitempty"`
+	Group string   `json:"group,omitempty"`
+	Port  int      `json:"port,omitempty"`
+	// Keepalive sends IOS GRE keepalives (gre_keepalive.go).
+	Keepalive *GREKeepalive `json:"keepalive,omitempty"`
+	// NHRP runs NHRP on the tunnel (nhrp.go): DMVPN.
+	NHRP *NHRPConfig `json:"nhrp,omitempty"`
+
+	mcastDev string // run time: the underlay device of a VXLAN group
 }
 
 // tunnelMode is one "tunnel mode" and the Linux link that carries it.
@@ -37,6 +49,9 @@ type tunnelMode struct {
 	proto          string // outer IP protocol(s), as nft writes them
 	overhead       int    // outer header bytes (IPv6: with the encapsulation limit option)
 	key            bool   // "tunnel key" applies
+	l2             bool   // carries Ethernet frames: a bridge port (tunnel_l2.go)
+	multipoint     bool   // no destination: NBMA, NHRP maps the far ends (nhrp.go)
+	udp            int    // VXLAN and GENEVE: the default UDP port; their own interface names
 }
 
 var tunnelModes = map[string]tunnelMode{
@@ -45,6 +60,12 @@ var tunnelModes = map[string]tunnelMode{
 	"ipip":     {words: "ipip", kind: "ipip", inner4: true, proto: "4", overhead: 20},
 	"ipv6ip":   {words: "ipv6ip", kind: "sit", inner6: true, proto: "41", overhead: 20},
 	"ipv6":     {words: "ipv6", kind: "ip6tnl", outer6: true, inner4: true, inner6: true, proto: "{ 4, 41 }", overhead: 48},
+	// tunnels area, wave B (tunnel_l2.go, nhrp.go)
+	"gretap":         {words: "ethernet gre ipv4", kind: "gretap", inner4: true, inner6: true, proto: "47", overhead: 38, key: true, l2: true},
+	"gretap-ipv6":    {words: "ethernet gre ipv6", kind: "ip6gretap", outer6: true, inner4: true, inner6: true, proto: "47", overhead: 66, key: true, l2: true},
+	"gre-multipoint": {words: "gre multipoint", kind: "gre", inner4: true, inner6: true, proto: "47", overhead: 24, key: true, multipoint: true},
+	"vxlan":          {words: "vxlan", kind: "vxlan", inner4: true, inner6: true, overhead: 50, l2: true, udp: 4789},
+	"geneve":         {words: "geneve", kind: "geneve", inner4: true, inner6: true, overhead: 50, l2: true, udp: 6081},
 }
 
 func (g *GREConfig) mode() tunnelMode { return tunnelModes[g.Mode] }
@@ -75,12 +96,12 @@ func validateGRE(c *Config) error {
 		if g == nil {
 			continue
 		}
-		if !greName.MatchString(ic.Name) || managedRE.MatchString(ic.Name) || tunnelFallback[ic.Name] || c.L2.port(ic.Name) != nil {
-			return fmt.Errorf("interface %s: GRE needs a dedicated routed interface name", ic.Name)
-		}
 		m, ok := tunnelModes[g.Mode]
 		if !ok {
 			return fmt.Errorf("interface %s: unknown tunnel mode %q", ic.Name, g.Mode)
+		}
+		if !greName.MatchString(ic.Name) || managedRE.MatchString(ic.Name) || tunnelFallback[ic.Name] || (c.L2.port(ic.Name) != nil && !m.l2) {
+			return fmt.Errorf("interface %s: GRE needs a dedicated routed interface name", ic.Name)
 		}
 		family := "IPv4"
 		if m.outer6 {
@@ -90,13 +111,25 @@ func validateGRE(c *Config) error {
 		if err != nil {
 			return fmt.Errorf("interface %s: %w", ic.Name, err)
 		}
-		for _, s := range []string{source, g.Destination} {
+		if err := g.validateWaveB(c, ic, m, source); err != nil { // tunnels area, wave B (tunnel_l2.go)
+			return fmt.Errorf("interface %s: %w", ic.Name, err)
+		}
+		ends := []string{source, g.Destination}
+		switch {
+		case m.udp != 0:
+			ends = nil // tunnel_l2.go
+		case m.multipoint:
+			ends = ends[:1]
+		case g.hostDestination():
+			ends = ends[:1] // resolved at run time (tunnel_resolve.go)
+		}
+		for _, s := range ends {
 			a, err := netip.ParseAddr(s)
 			if err != nil || a.Is4() == m.outer6 || a.Is4In6() || !a.IsGlobalUnicast() && !a.IsLinkLocalUnicast() {
 				return fmt.Errorf("interface %s: tunnel mode %s: expected a unicast %s endpoint, got %q", ic.Name, m.words, family, s)
 			}
 		}
-		if source == g.Destination {
+		if source == g.Destination && m.udp == 0 {
 			return fmt.Errorf("interface %s: tunnel endpoints must differ", ic.Name)
 		}
 		if g.TTL < 0 || g.TTL > 255 {
@@ -132,6 +165,9 @@ func validateGRE(c *Config) error {
 		if g.Key != nil {
 			id.key = *g.Key
 			maxMTU -= 4
+		}
+		if m.udp != 0 { // a VNI per UDP port and source
+			id.remote, id.key = strconv.Itoa(g.port()), g.VNI
 		}
 		if other := seen[id]; other != "" {
 			return fmt.Errorf("interfaces %s and %s share tunnel mode, endpoints and key", other, ic.Name)
@@ -175,7 +211,12 @@ func greGrammar() *cliNode {
 		kw("mode", "Encapsulation",
 			kw("gre", "Generic Routing Encapsulation",
 				kw("ip", "Over IPv4").set(mode("")).key(2),
-				kw("ipv6", "Over IPv6").set(mode("gre-ipv6")).key(2)),
+				kw("ipv6", "Over IPv6").set(mode("gre-ipv6")).key(2),
+				kw("multipoint", "Multipoint GRE over IPv4 (DMVPN, with NHRP)").set(mode("gre-multipoint")).key(2)),
+			kw("ethernet", "Ethernet frames (a bridge port)",
+				kw("gre", "Ethernet over GRE",
+					kw("ipv4", "Over IPv4 (gretap)").set(mode("gretap")).key(2),
+					kw("ipv6", "Over IPv6 (ip6gretap)").set(mode("gretap-ipv6")).key(2))),
 			kw("ipip", "IPv4 over IPv4").set(mode("ipip")).key(2),
 			kw("ipv6ip", "IPv6 over IPv4 (6in4, protocol 41)").set(mode("ipv6ip")).key(2),
 			kw("ipv6", "IPv4 and IPv6 over IPv6").set(mode("ipv6")).key(2)),
@@ -184,7 +225,8 @@ func greGrammar() *cliNode {
 			param("X:X::X", "Local IPv6 address").set(apply(func(g *GREConfig, s string) { g.Source = netip.MustParseAddr(s).String() })),
 			interfaceNameParam("Interface whose address is used").set(apply(func(g *GREConfig, s string) { g.Source = s }))),
 		kw("destination", "Outer destination", param("A.B.C.D", "Remote address").set(apply(func(g *GREConfig, s string) { g.Destination = s })),
-			param("X:X::X", "Remote IPv6 address").set(apply(func(g *GREConfig, s string) { g.Destination = netip.MustParseAddr(s).String() }))),
+			param("X:X::X", "Remote IPv6 address").set(apply(func(g *GREConfig, s string) { g.Destination = netip.MustParseAddr(s).String() })),
+			param("HOSTNAME", "Remote host name, resolved again every minute").set(apply(func(g *GREConfig, s string) { g.Destination = strings.ToLower(s) }))),
 		kw("ttl", "Outer TTL", param("<1-255>", "Hop limit").set(apply(func(g *GREConfig, s string) { g.TTL = atoi(s) }))),
 		kw("tos", "Outer TOS (IPv4) or traffic class (IPv6)", param("<0-254>", "Even byte value, DSCP x 4").set(apply(func(g *GREConfig, s string) { g.TOS = atoi(s) }))),
 		kw("path-mtu-discovery", "Set DF on the outer IPv4 header (the default)").negatable().set(func(b *iosB, t []string) error {
@@ -200,7 +242,13 @@ func greGrammar() *cliNode {
 }
 
 func (g *GREConfig) lines() []string {
-	lines := []string{"tunnel mode " + g.mode().words, "tunnel source " + g.Source, "tunnel destination " + g.Destination}
+	if g.mode().udp != 0 {
+		return g.overlayLines() // tunnel_l2.go
+	}
+	lines := []string{"tunnel mode " + g.mode().words, "tunnel source " + g.Source}
+	if g.Destination != "" {
+		lines = append(lines, "tunnel destination "+g.Destination)
+	}
 	if g.VRF != "" {
 		lines = append(lines, "tunnel vrf "+g.VRF)
 	}
@@ -219,7 +267,10 @@ func (g *GREConfig) lines() []string {
 	if g.MTU != 0 {
 		lines = append(lines, "tunnel mtu "+strconv.Itoa(g.MTU))
 	}
-	return lines
+	if k := g.Keepalive; k != nil {
+		lines = append(lines, fmt.Sprintf("keepalive %d %d", k.Period, k.Retries))
+	}
+	return append(lines, g.NHRP.lines()...) // nhrp.go
 }
 
 const greAlias = "bgprouter:gre"
@@ -280,7 +331,7 @@ func startGRE(interfaces []InterfaceConf, run l2Runner) (func(), error) {
 	}
 	for _, ic := range tunnels {
 		g := *ic.GRE
-		if g.Source, err = g.resolveSource(interfaces); err != nil {
+		if err = g.prepare(&Config{Interfaces: interfaces}); err != nil {
 			stop()
 			return nil, err
 		}
@@ -297,6 +348,9 @@ func startGRE(interfaces []InterfaceConf, run l2Runner) (func(), error) {
 
 func (g *GREConfig) create(name string, run l2Runner) error {
 	m := g.mode()
+	if m.udp != 0 {
+		return g.createOverlay(name, run) // tunnel_l2.go
+	}
 	args := []string{"add", "name", name, "type", m.kind}
 	// one mode each, as IOS: Linux's default "any" would make sit take IPv4 in IPv4
 	// and ipip take MPLS in IPv4
@@ -308,7 +362,10 @@ func (g *GREConfig) create(name string, run l2Runner) error {
 	case "ipip":
 		args = append(args, "mode", "ipip")
 	}
-	args = append(args, "local", g.Source, "remote", g.Destination)
+	args = append(args, "local", g.Source)
+	if !m.multipoint {
+		args = append(args, "remote", g.Destination)
+	}
 	if g.VRF != "" {
 		args = append(args, "dev", g.VRF)
 	}
@@ -332,7 +389,12 @@ func (g *GREConfig) create(name string, run l2Runner) error {
 	if err := greLink(run, args...); err != nil {
 		return err
 	}
-	args = []string{"set", "dev", name, "alias", greAlias, "up"}
+	return g.finishLink(name, run)
+}
+
+// finishLink marks a new device as the daemon's and brings it up; on failure it is deleted.
+func (g *GREConfig) finishLink(name string, run l2Runner) error {
+	args := []string{"set", "dev", name, "alias", greAlias, "up"}
 	if g.MTU != 0 {
 		args = append(args, "mtu", strconv.Itoa(g.MTU))
 	}

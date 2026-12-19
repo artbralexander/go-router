@@ -25,6 +25,7 @@ var routeCodes = map[string]string{
 	"leak": "V", // routing: leaked from another VRF on this router (vrfleak.go)
 
 	"dhcp6-pd": "D", // DHCP area: a delegated prefix (dhcp6_route.go)
+	"nhrp":     "H", // tunnels area: an NHRP shortcut (nhrp.go)
 }
 
 const routeLegend = `Codes: K - kernel route, C - connected, S - static, D - DHCP,

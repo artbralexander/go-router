@@ -189,6 +189,8 @@ func tunnelKernelReason(ic InterfaceConf) string {
 	switch {
 	case ic.GRE != nil && ic.GRE.Mode != "":
 		return "tunnel mode " + ic.GRE.mode().words + " (VPP carries GRE over IPv4 only)"
+	case ic.GRE != nil && ic.GRE.kernelOnly() != "": // tunnels area, wave B (tunnel_fw.go)
+		return ic.GRE.kernelOnly()
 	case ic.TCPAdjustMSS != 0 || ic.TCPAdjustMSS6 != 0:
 		return "tcp adjust-mss"
 	}
@@ -209,6 +211,10 @@ func tunnelVPPModes(c *Config, set func(name, why string)) {
 		}
 		src, err := ic.GRE.resolveSource(c.Interfaces)
 		if err != nil {
+			continue
+		}
+		if src == "" { // GENEVE: the port towards the destination (tunnel_fw.go)
+			geneveVPPPorts(c, ic, why, set)
 			continue
 		}
 		sa, err := netip.ParseAddr(src)
