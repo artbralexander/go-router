@@ -142,6 +142,9 @@ func (c *Config) validateBGP() error {
 	if e := bg.validateTemplates(); e != nil { // bgp_template.go
 		return e
 	}
+	if e := bg.validateLLGR(); e != nil { // bgp_llgr.go
+		return e
+	}
 	if bg.RejectInvalid && !rpkiConfigured(bg) {
 		return fmt.Errorf("rpki reject-invalid requires cache")
 	}

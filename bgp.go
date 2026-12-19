@@ -1040,6 +1040,7 @@ func (s *session) run() error {
 	}
 	if b.cfg.GracefulRestart && !s.peer.cfg.GracefulRestartDisable {
 		b.grOpen(open, s.peer.families)
+		b.llgrOpen(open, s.peer.families) // bgp_llgr.go
 	}
 	sentOpen := encodeOpen(open)
 	if err := s.write(sentOpen); err != nil {

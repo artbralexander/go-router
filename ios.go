@@ -1899,6 +1899,7 @@ func buildIOSGrammar() map[string]*cliNode {
 	// monitoring: snmp-server, flow, ip http metrics (ios_snmp.go, ios_flow.go)
 	addMonitoringGrammar(g)
 	addBGPTemplateGrammar(g) // peer templates, after every neighbor command (bgp_template.go)
+	addLLGRGrammar(g)        // bgp long-lived-graceful-restart (bgp_llgr.go)
 	return g
 }
 
@@ -2698,6 +2699,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 			if bg.SelectDeferTime != 0 {
 				w(1, "bgp graceful-restart select-defer-time %d", bg.SelectDeferTime)
 			}
+			renderLLGR(w, bg) // bgp_llgr.go
 		}
 		for _, o := range []struct {
 			on   bool

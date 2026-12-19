@@ -503,7 +503,7 @@ func (b *BGP) grReopened(s *session) {
 		fwd = s.grRecv.GRFams
 	}
 	for f := range st.fams {
-		if !fwd[s.wireFamily(f)] {
+		if !fwd[s.wireFamily(f)] && !b.llgrKeepsOnReopen(s, st, f) { // bgp_llgr.go
 			drop[f] = true
 		}
 	}
@@ -529,6 +529,14 @@ type BGPNeighborGR struct {
 	StaleRoutes     int       `json:"stale_routes,omitempty"`        // helper: its routes kept as stale
 	StaleFamilies   []string  `json:"stale_families,omitempty"`
 	Router          *grStatus `json:"router,omitempty"` // this router's own restart
+	// long-lived graceful restart (bgp_llgr.go)
+	LLGRAdvertised    bool     `json:"llgr_advertised,omitempty"`
+	LLGRStaleTime     int      `json:"llgr_stale_time,omitempty"`
+	LLGRReceived      bool     `json:"llgr_received,omitempty"`
+	PeerLLGRStaleTime int      `json:"peer_llgr_stale_time,omitempty"`
+	LLGRFamilies      []string `json:"llgr_families,omitempty"` // in the long-lived phase
+	LLGRRoutes        int      `json:"llgr_routes,omitempty"`
+	LLGRExpiresIn     string   `json:"llgr_expires_in,omitempty"`
 }
 
 func famNames(m map[afiSafi]bool) []string {
@@ -559,6 +567,7 @@ func (b *BGP) grNeighbors() map[*Peer]*BGPNeighborGR {
 		}
 		g.Notification = s.nBit
 		g.EORReceived, g.EORDeferred = famNames(s.eorIn), s.eorOwed
+		b.llgrNeighborStatus(s, g) // bgp_llgr.go
 		if !g.Advertised && !g.Received && rs == nil {
 			continue
 		}
@@ -581,5 +590,6 @@ func (b *BGP) grNeighbors() map[*Peer]*BGPNeighborGR {
 			}
 		}
 	}
+	b.llgrStaleStatus(out) // bgp_llgr.go
 	return out
 }

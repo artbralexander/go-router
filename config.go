@@ -151,6 +151,8 @@ type BGPConfig struct {
 	// peer templates (bgp_template.go)
 	SessionTemplates map[string]BGPTemplate `json:"session_templates,omitempty"`
 	PolicyTemplates  map[string]BGPTemplate `json:"policy_templates,omitempty"`
+	// LLGRStaleTime is "bgp long-lived-graceful-restart stale-time" (bgp_llgr.go)
+	LLGRStaleTime int `json:"llgr_stale_time,omitempty"`
 	// DefaultIPv4Unicast is "bgp default ipv4-unicast": neighbors are active in IPv4
 	// unicast unless deactivated. nil marks a configuration from before activation
 	// states, which parseConfig converts (bgp_af.go).

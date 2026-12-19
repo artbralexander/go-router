@@ -289,6 +289,8 @@ type bgpOpenMsg struct {
 	GRNotify bool
 	// GRListed: every family the decoded capability lists, forwarding bit or not
 	GRListed map[afiSafi]bool
+	// LLGR is the long-lived graceful restart capability (RFC 9494, bgp_llgr.go); nil = absent
+	LLGR map[afiSafi]llgrFam
 	// AddPath is the ADD-PATH capability (RFC 7911): per family 1 = receive, 2 = send, 3 = both.
 	AddPath map[afiSafi]uint8
 	// MeshCode and MeshFams are the mesh-membership capability: when MeshCode is not 0,
@@ -387,6 +389,9 @@ func encodeOpen(o *bgpOpenMsg) []byte {
 			caps = binary.BigEndian.AppendUint16(caps, f.afi())
 			caps = append(caps, f.safi(), fwd)
 		}
+	}
+	if o.LLGR != nil {
+		caps = append(caps, encodeLLGRCap(o.Families, o.LLGR)...) // bgp_llgr.go
 	}
 
 	if o.ExtNextHop {
@@ -527,6 +532,8 @@ func decodeOpen(b []byte) (_ *bgpOpenMsg, err error) {
 						}
 					}
 				}
+			case capLLGR:
+				o.LLGR = decodeLLGRCap(cv) // bgp_llgr.go
 			case 69:
 				for t := cv; len(t) >= 4; t = t[4:] {
 					if o.AddPath == nil {
