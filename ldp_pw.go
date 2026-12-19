@@ -108,7 +108,7 @@ func (l *LDP) SetPseudowires(specs map[string]PWSpec) {
 			continue
 		}
 		l.pwWithdraw(p, 0)
-		delete(l.used, p.label)
+		l.release(p.label)
 		delete(l.pws, k)
 	}
 	for k, s := range want {
@@ -567,38 +567,9 @@ func (l *LDP) SendMACWithdraw(key string, macs [][6]byte) {
 	}
 }
 
-// AllocLabels reserves n consecutive labels (a VPLS label block) from LDP's
-// range, so that they never collide with the labels LDP gives out itself.
-func (l *LDP) AllocLabels(n int) (uint32, bool) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	lo, hi := l.cfg.labelRange()
-	if n <= 0 || uint32(n) > hi-lo+1 {
-		return 0, false
-	}
-	for base := lo; base+uint32(n)-1 <= hi; base++ {
-		free := true
-		for i := uint32(0); i < uint32(n); i++ {
-			if l.used[base+i] {
-				free, base = false, base+i
-				break
-			}
-		}
-		if free {
-			for i := uint32(0); i < uint32(n); i++ {
-				l.used[base+i] = true
-			}
-			return base, true
-		}
-	}
-	return 0, false
-}
+// AllocLabels takes n consecutive labels (a VPLS label block) from the shared
+// label space for L2VPN, so that they never collide with any other label.
+func (l *LDP) AllocLabels(n int) (uint32, bool) { return l.labelsp.For(labelOwnerL2VPN).AllocLabels(n) }
 
 // FreeLabels returns a block from AllocLabels.
-func (l *LDP) FreeLabels(base uint32, n int) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	for i := uint32(0); i < uint32(n); i++ {
-		delete(l.used, base+i)
-	}
-}
+func (l *LDP) FreeLabels(base uint32, n int) { l.labelsp.For(labelOwnerL2VPN).FreeLabels(base, n) }

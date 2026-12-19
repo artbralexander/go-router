@@ -66,7 +66,6 @@ func (r *Router) startMPLS(cfg *Config) (func(), error) {
 	} else {
 		slog.Warn("kernel MPLS routing not available (CONFIG_MPLS_ROUTING): labels are distributed but nothing is forwarded", "proto", "ldp")
 	}
-	var reserved []uint32
 	vpnLabels := map[uint32]string{}
 	for i := range cfg.VRFs {
 		var asn uint32
@@ -77,12 +76,12 @@ func (r *Router) startMPLS(cfg *Config) (func(), error) {
 		if err != nil {
 			return nil, fmt.Errorf("vrf %s: %w", cfg.VRFs[i].Name, err)
 		}
-		reserved = append(reserved, p.label)
+		r.labels.Reserve(labelOwnerVRF(cfg.VRFs[i].Name), p.label) // until the VRFs reserve their own
 		if p.vpn {
 			vpnLabels[p.label] = cfg.VRFs[i].Name
 		}
 	}
-	r.ldp = newLDP(mc, cfg.routerID, r.mrib, nw, dp, reserved)
+	r.ldp = newLDP(mc, cfg.routerID, r.mrib, nw, dp, r.labels)
 	l := r.ldp
 	stop := r.super.start(r.ctx, "ldp", l.Run)
 	stopTTL := func() {}

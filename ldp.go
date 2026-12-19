@@ -118,8 +118,7 @@ type LDP struct {
 	sessions  map[ldpID]*ldpSession
 	dials     map[ldpID]*ldpDial
 	local     map[netip.Prefix]*ldpLocal
-	used      map[uint32]bool
-	cursor    uint32
+	labelsp   *labelSpace // the router's shared label space (label_alloc.go)
 	lfib      map[uint32]lfibEntry // what is installed
 	lfibWant  map[uint32]lfibEntry
 	lfibFail  map[uint32]int // labels whose install failed, with the number of tries
@@ -149,18 +148,20 @@ type LDP struct {
 // label each neighbor address wants to receive.
 type ldpLabels map[netip.Prefix]map[netip.Addr]uint32
 
-func newLDP(cfg *MPLSConfig, routerID netip.Addr, mrib *MainRIB, nw ldpNet, dp mplsDataplane, reserved []uint32) *LDP {
+// newLDP creates LDP. Its labels come from space, the router's shared label
+// space (label_alloc.go), as owner "ldp"; nil gives it a private one (tests).
+func newLDP(cfg *MPLSConfig, routerID netip.Addr, mrib *MainRIB, nw ldpNet, dp mplsDataplane, space *labelSpace) *LDP {
+	if space == nil {
+		space = newLabelSpace()
+	}
+	space.SetRange(cfg.labelRange())
 	l := &LDP{
 		cfg: cfg, id: ldpID{LSR: cfg.lsrID(routerID)}, transport: cfg.transport(routerID),
 		mrib: mrib, net: nw, dp: dp, log: slog.Default().With("proto", "ldp"),
 		ifaces: map[string]*ldpIface{}, adjs: map[ldpAdjKey]*ldpAdj{}, sessions: map[ldpID]*ldpSession{},
-		dials: map[ldpID]*ldpDial{}, local: map[netip.Prefix]*ldpLocal{}, used: map[uint32]bool{},
+		dials: map[ldpID]*ldpDial{}, local: map[netip.Prefix]*ldpLocal{}, labelsp: space,
 		lfib: map[uint32]lfibEntry{}, dirty: make(chan struct{}, 1), pwNotify: make(chan struct{}, 1),
 	}
-	for _, r := range reserved { // VRF labels
-		l.used[r] = true
-	}
-	l.cursor, _ = cfg.labelRange()
 	l.labels.Store(&ldpLabels{})
 	if dp != nil {
 		mrib.SetLabeler(l.label)
@@ -221,6 +222,7 @@ func (l *LDP) setWaiting(why string) bool {
 
 // Run serves LDP until ctx ends.
 func (l *LDP) Run(ctx context.Context) error {
+	defer l.labelsp.FreeOwner(labelOwnerLDP) // after shutdown: nothing is bound any more
 	ln, tc, ok := l.open(ctx)
 	if !ok {
 		return nil
@@ -935,21 +937,13 @@ func (l *LDP) operational(s *ldpSession) {
 	l.pwSessionChanged()
 }
 
-// allocate returns a free label, or false when the range is used up.
-func (l *LDP) allocate() (uint32, bool) {
-	lo, hi := l.cfg.labelRange()
-	for n := uint32(0); n <= hi-lo; n++ {
-		v := l.cursor
-		if l.cursor++; l.cursor > hi {
-			l.cursor = lo
-		}
-		if !l.used[v] {
-			l.used[v] = true
-			return v, true
-		}
-	}
-	return 0, false
-}
+// allocate returns a free label from the shared label space, or false when
+// the range is used up. Every label LDP binds (FECs and pseudowires) comes
+// from here and goes back through release.
+func (l *LDP) allocate() (uint32, bool) { return l.labelsp.Alloc(labelOwnerLDP) }
+
+// release gives a label from allocate back.
+func (l *LDP) release(label uint32) { l.labelsp.Free(labelOwnerLDP, label) }
 
 // ldpFECRoute reports whether LDP binds a label to the route.
 func (l *LDP) ldpFECRoute(r *Route) bool {
@@ -989,7 +983,7 @@ func (l *LDP) recompute() {
 		}
 		each(ldpLabelMsg(ldpMsgLabelWithdraw, 0, []ldpFEC{{Prefix: p}}, int64(loc.label)))
 		if !loc.egress {
-			delete(l.used, loc.label)
+			l.release(loc.label)
 		}
 		delete(l.local, p)
 	}
@@ -1134,6 +1128,7 @@ func (l *LDP) shutdown() {
 	l.targeted.Close()
 	l.listener.Close()
 	l.syncLFIB(nil)
+	clear(l.local) // their labels go back to the label space when Run returns
 	l.labels.Store(&ldpLabels{})
 	ldpSyncState.Store(nil) // ldp_igp_sync.go
 	l.mu.Unlock()
@@ -1141,9 +1136,9 @@ func (l *LDP) shutdown() {
 	l.wg.Wait()
 }
 
-// reserve keeps LDP from allocating a label a VRF uses (one added while LDP runs).
+// reserve keeps LDP from allocating a label a VRF uses (one added while LDP
+// runs). The VRFs are to reserve their labels in the shared space themselves;
+// until then the label is held for them here.
 func (l *LDP) reserve(label uint32) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.used[label] = true
+	l.labelsp.Reserve(labelOwnerVRF(""), label)
 }
