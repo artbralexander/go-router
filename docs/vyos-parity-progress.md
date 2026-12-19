@@ -338,14 +338,14 @@ Do not merge into `main`.
 | DHCPv6 PD server, pools, reservations, bindings, relay | specialist 1 | `vp-dhcp6pd` | done, merged |
 | DNSSEC validation, trust anchors, DNS64 interplay | specialist 3 | `vp-dnssec` | done, merged |
 | Management VRF for SSH, RADIUS, TACACS+, method lists | specialist 1 | `vp-aaa` | done, merged |
-| PBR DSCP (done by coordinator: works through ACLs); VRF leak attribute preservation | specialist 3 | `vp-protocols2` | running |
+| PBR DSCP (done by coordinator: works through ACLs); VRF leak attribute preservation | specialist 3 | `vp-protocols2` | merged |
 | HA: conntrack sync (conntrackd-free, ctnetlink), NAT state, VRRP extras | specialist 2 | `vp-ha` | done, merged |
 | Tunnels: GRETAP, standalone VXLAN, GENEVE, keepalives, DMVPN (mGRE + NHRP) | specialist 2 | `vp-tunnels2` | running |
-| Routing protocol completeness (fresh FRR/VyOS comparison) | specialist 3 | `vp-protocols2` | running |
+| Routing protocol completeness (fresh FRR/VyOS comparison) | specialist 3 | `vp-protocols2` | merged |
 | Firewall completeness (FQDN groups, conn limits, ext headers, shadowed rules) | specialist 1 | `vp-firewall2` | running |
 | System/management and SNMP extensions | rotating | `vp-system2` | queued |
-| VPP verification (VRRP, DHCP relay, SSH access classes, live changes) | rotating QA | `vp-qa` | queued |
-| Combined scenarios (multi-WAN+PD, VRRP+NAT conns, PD across routers, mgmt VRF+AAA, ...) | rotating QA | `vp-qa` | queued |
+| VPP verification (VRRP, DHCP relay, SSH access classes, live changes) | specialist 3 | `vp-qa2` | running |
+| Combined scenarios (multi-WAN+PD, VRRP+NAT conns, PD across routers, mgmt VRF+AAA, ...) | specialist 3 | `vp-qa2` | running |
 
 ### Wave B review of behaviour changes (coordinator, 2026-12-19)
 
@@ -420,3 +420,4 @@ Do not merge into `main`.
   lab/aaa 41/0 incl. FreeRADIUS; verify 168/0, reconfig 142/0, system 19/0). SSH login itself
   stays local (no PAM in the image); root on the API socket is the recovery path. Flake seen by
   the agent under load: TestConfirmedCommitRollsBackUnlessConfirmed (150 ms confirm timer).
+- Merged vp-protocols2. VRF leaking keeps BGP attributes (AS path, communities, MED, local-pref, origin), with an origin marker against re-leaking and `show vrf leaks`. Also: `bgp graceful-shutdown`, OSPF/OSPFv3 auto-cost, OSPF area filter-list, IS-IS redistribute metric/route-map, best-path reason. Branch evidence: verify 192/0, reconfig 142/0, routing 42/0, race ok. Remaining protocol gaps are prioritised in section 14. Started vp-qa2 (VPP verification, combined scenarios, soak). Fixed the commit-confirmed test's 150 ms timer race.
