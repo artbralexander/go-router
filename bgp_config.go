@@ -134,7 +134,11 @@ func (c *Config) validateBGP() error {
 		if e != nil || ap.Port() == 0 || ap.Addr().IsUnspecified() || ap.Addr().IsMulticast() {
 			return fmt.Errorf("rpki cache needs a unicast IP:port")
 		}
-	} else if bg.RejectInvalid {
+	}
+	if e := bg.validateRPKIServers(); e != nil { // bgp_rpki_multi.go
+		return e
+	}
+	if bg.RejectInvalid && !rpkiConfigured(bg) {
 		return fmt.Errorf("rpki reject-invalid requires cache")
 	}
 	names := make([]string, 0, len(bg.PeerGroups))
@@ -156,6 +160,9 @@ func (c *Config) validateBGP() error {
 	}
 	for _, n := range bg.Neighbors {
 		w := "neighbor " + n.Address
+		if err := validateShutdownMessage(bg.effective(n)); err != nil { // bgp_shutdown_msg.go
+			return err
+		}
 		if n.PeerGroup != "" {
 			if _, ok := bg.PeerGroups[n.PeerGroup]; !ok {
 				return fmt.Errorf("%s: peer-group %q is not defined", w, n.PeerGroup)

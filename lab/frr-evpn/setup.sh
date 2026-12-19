@@ -18,12 +18,24 @@ ip link set br10100 up
 # "host4" (10.200.2.10, 2001:db8:200:2::10) routed by the VRF.
 ip link add red type vrf table 1001
 ip link set red up
-ip link add br5000 type bridge
-ip link set br5000 master red addrgenmode none
-ip link add vxlan5000 type vxlan id 5000 local 10.91.4.3 dstport 4789 nolearning
-ip link set vxlan5000 master br5000 addrgenmode none
-ip link set vxlan5000 up
-ip link set br5000 up
+# The L3VNI devices come only after bgpd has read "router bgp 65004 vrf red": when zebra
+# reports L3VNI 5000 first, FRR 10.2.1 sometimes creates a second, automatic BGP instance
+# "red" (show bgp vrfs lists it twice) and binds the VNI to it. That instance has no route
+# targets and no redistribution, so type-5 for 10.200.2.0/24 is never originated.
+l3vni() {
+  i=0
+  until vtysh -c "show bgp vrfs" 2>/dev/null | grep -q " red "; do
+    i=$((i+1)); [ $i -gt 120 ] && { echo "setup: bgpd never configured vrf red" >&2; break; }
+    sleep 0.5
+  done
+  ip link add br5000 type bridge
+  ip link set br5000 master red addrgenmode none
+  ip link add vxlan5000 type vxlan id 5000 local 10.91.4.3 dstport 4789 nolearning
+  ip link set vxlan5000 master br5000 addrgenmode none
+  ip link set vxlan5000 up
+  ip link set br5000 up
+}
+l3vni &
 ip netns add host4
 ip link add h4 type veth peer name eth0 netns host4
 ip link set h4 master red

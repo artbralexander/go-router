@@ -673,6 +673,21 @@ func (r *Router) apiHandler() http.Handler {
 			js(w, b.RIBStatus())
 		}
 	})
+	mux.HandleFunc("/api/bgp/rib/filtered", func(w http.ResponseWriter, req *http.Request) { // bgp_filterlist.go
+		if b := bgpFor(w, req); b != nil {
+			st, err := b.ribFiltered(req.URL.Query())
+			if err != nil {
+				http.Error(w, err.Error(), 400)
+				return
+			}
+			js(w, st)
+		}
+	})
+	mux.HandleFunc("/api/bgp/rpki", func(w http.ResponseWriter, req *http.Request) { // bgp_rpki_multi.go
+		if b := bgpFor(w, req); b != nil {
+			js(w, b.RPKIStatus())
+		}
+	})
 	mux.HandleFunc("/api/vrfs", func(w http.ResponseWriter, _ *http.Request) {
 		if r.vrfs == nil {
 			js(w, []VRFStatus{})
@@ -694,6 +709,8 @@ func (r *Router) apiHandler() http.Handler {
 	r.registerQoSAPI(mux)    // QoS area: policy-maps and their counters (cli_qos.go)
 	// monitoring: snmp, flow, metrics (mon_unit.go)
 	r.registerMonitoringAPI(mux)
+	// protocols area: key chains (keychain.go)
+	registerKeyChainAPI(mux, js)
 	mux.HandleFunc("/api/wgmesh/paths", func(w http.ResponseWriter, _ *http.Request) {
 		var result wgPaths
 		if r.bgp != nil && r.bgp.mesh != nil {

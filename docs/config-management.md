@@ -216,7 +216,8 @@ torn or empty one.
 
 `show running-config`, `show startup-config`, `show archive revision`, the differences, the
 configuration API and exports show these as `********`: BGP neighbor passwords and TCP-AO
-keys, LDP neighbor passwords, OSPF authentication and message-digest keys, OSPFv3
+keys, LDP neighbor passwords, OSPF authentication and message-digest keys, key chain
+`key-string`s, OSPFv3
 authentication keys, IS-IS area, domain and interface passwords, dynamic DNS TSIG keys
 (`key NAME hmac-... SECRET`) and the web login hash. The password in a dynamic DNS update
 URL (`add https://user:PASSWORD@...`) is hidden in IOS text; the JSON model keeps the URL as

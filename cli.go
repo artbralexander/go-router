@@ -455,7 +455,8 @@ func cliTree() *cliNode {
 			nat66ShowNode(),
 			conntrackShowNode(),
 			kw("wan", "Internet uplink status", wanShowNodes()...).do(func(c *cliCtx, _ []string) error { return c.showKV("/api/wan") }),
-			vrrpShowNode(), // HA (cli_ha.go)
+			vrrpShowNode(),     // HA (cli_ha.go)
+			keyChainShowNode(), // protocols area (keychain.go)
 			// HA (cli_redundancy.go)
 			redundancyShowNode(),
 			dnsShowNode(),
@@ -1061,6 +1062,7 @@ func (c *cliCtx) showOSPF() error {
 		fmt.Fprintf(c.out, "%s\n", role)
 	}
 	ospfQoLLines(c.out, st.DefaultOriginate, st.MaxMetric) // protocols area (ios_protocols.go)
+	ospfSPFLines(c, st.SPF)                                // ospf_throttle.go
 	if len(st.Areas) == 0 {
 		fmt.Fprintf(c.out, " Area %s: %d interfaces, %d neighbors, %d LSAs, %d routes\n",
 			st.Area, len(st.Interfaces), len(st.Neighbors), len(st.LSDB), len(st.Routes))
@@ -1107,6 +1109,12 @@ func (c *cliCtx) showOSPFInterfaces() error {
 			fmt.Fprintf(c.out, ", Backup Designated router %s", i.BDR)
 		}
 		fmt.Fprintf(c.out, "\n  Neighbor Count is %d\n", i.Nbrs)
+		if i.Auth != "" { // ospf_keychain.go
+			fmt.Fprintf(c.out, "  %s\n", i.Auth)
+		}
+		if i.LDPSync != "" { // ldp_igp_sync.go
+			fmt.Fprintf(c.out, "  %s\n", i.LDPSync)
+		}
 	}
 	return nil
 }

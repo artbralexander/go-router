@@ -41,8 +41,14 @@ type IGPOptions struct {
 	NonPassive []string `json:"no_passive_interfaces,omitempty"`
 	// Distance is the administrative distance of the protocol's routes (0 = 110).
 	Distance int `json:"distance,omitempty"`
+	// DistanceOSPF is "distance ospf intra-area|inter-area|external N" (ospf_distance.go).
+	DistanceOSPF *OSPFDistance `json:"distance_ospf,omitempty"`
 	// RefBandwidth is "auto-cost reference-bandwidth" in Mbit/s (0: cost 10; ospf_autocost.go).
 	RefBandwidth uint32 `json:"auto_cost_reference_bandwidth,omitempty"`
+	// timers throttle spf|lsa, timers lsa arrival (milliseconds; ospf_throttle.go)
+	SPFThrottle *OSPFThrottleTimers `json:"timers_throttle_spf,omitempty"`
+	LSAThrottle *OSPFThrottleTimers `json:"timers_throttle_lsa,omitempty"`
+	LSAArrival  *int                `json:"timers_lsa_arrival,omitempty"`
 }
 
 // passiveByDefault reports whether "passive-interface default" makes the
@@ -84,6 +90,9 @@ type OSPFMaxMetric struct {
 const ospfMaxLinkMetric = 0xffff
 
 func (o *IGPOptions) validate(proto string, c *Config) error {
+	if err := o.validateThrottle(); err != nil { // ospf_throttle.go
+		return fmt.Errorf("%s: %v", proto, err)
+	}
 	for p, r := range o.RedistOptions {
 		if !slices.Contains(redistProtos, p) || p == proto {
 			return fmt.Errorf("%s: redistribute %s: unknown protocol", proto, p)
@@ -110,6 +119,9 @@ func (o *IGPOptions) validate(proto string, c *Config) error {
 	}
 	if o.Distance < 0 || o.Distance > 255 {
 		return fmt.Errorf("%s: distance must be 1-255", proto)
+	}
+	if err := o.DistanceOSPF.validate(); err != nil { // ospf_distance.go
+		return fmt.Errorf("%s: %w", proto, err)
 	}
 	if o.RefBandwidth > 4294967 {
 		return fmt.Errorf("%s: %w", proto, errBadRefBandwidth)
@@ -150,6 +162,9 @@ func validateIGPOptions(c *Config) error {
 	if c.OSPF6 != nil {
 		if err := c.OSPF6.IGPOptions.validate("ospf6", c); err != nil {
 			return err
+		}
+		if m := c.OSPF6.MaxMetric; m != nil && (m.OnStartup != 0 && (m.OnStartup < 5 || m.OnStartup > 86400) || !m.Administrative && m.OnStartup == 0) {
+			return fmt.Errorf("ospf6: max-metric router-lsa on-startup must be 5-86400 seconds")
 		}
 	}
 	if c.BGP != nil {

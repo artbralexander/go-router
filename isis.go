@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net"
 	"net/netip"
 	"slices"
@@ -157,6 +158,7 @@ type ISIS struct {
 	circuits []*isisCircuit
 	lv       [3]*isisLevel
 	redist   map[netip.Prefix]Route // with the IS-IS metric (isis_redist.go)
+	redistLv map[netip.Prefix]uint8 // levels of redistributed prefixes, when configured (isis_levels.go)
 	pol      *routePolicy           // redistribute route-maps (isis_redist.go)
 	names    map[sysID]string
 	areas    map[sysID][][]byte // area addresses learned from LSPs
@@ -684,6 +686,9 @@ func (s *ISIS) updateRedist() {
 		if o, ok := s.redist[p]; !ok || o.Metric != r.Metric {
 			same = false
 		}
+	}
+	if lv := s.computeRedistLevels(); !maps.Equal(lv, s.redistLv) { // isis_levels.go
+		s.redistLv, same = lv, false
 	}
 	if !same {
 		s.redist = set

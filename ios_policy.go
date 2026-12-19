@@ -518,6 +518,7 @@ func addBGPPolicyGrammar(g map[string]*cliNode) {
 						n.PrefixListOut = name
 					}
 				})...)),
+			filterListNode(dir), // bgp_filterlist.go
 			kw("soft-reconfiguration", "Per neighbor soft reconfiguration",
 				kw("inbound", "Allow inbound soft reconfiguration for this neighbor").set(nb(func(n *NeighborConfig, _ []string) error {
 					n.SoftReconfigIn = true
@@ -813,6 +814,7 @@ func renderNeighborPolicy(w func(depth int, f string, a ...any), n NeighborConfi
 	if n.PrefixListOut != "" {
 		w(1, "neighbor %s prefix-list %s out", n.Address, n.PrefixListOut)
 	}
+	renderFilterLists(w, n) // bgp_filterlist.go
 	if n.RouteMapIn != "" {
 		w(1, "neighbor %s route-map %s in", n.Address, n.RouteMapIn)
 	}

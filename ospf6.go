@@ -47,7 +47,9 @@ type OSPF6 struct {
 	nextID   uint32
 	rx       chan ospf6Rx
 
-	qol ospf6QoL // protocols area (igp_policy.go)
+	qol ospf6QoL       // protocols area (igp_policy.go)
+	thr ospfThrottler  // timers throttle spf/lsa (ospf_throttle.go)
+	mm  ospf6MaxMetric // max-metric router-lsa (ospf6_maxmetric.go)
 
 	bfd       *BFD
 	ctx       context.Context
@@ -318,10 +320,12 @@ func (o *OSPF6) Run(ctx context.Context) error {
 		case p := <-o.rx:
 			o.mu.Lock()
 			o.receive(p)
+			o.throttleKick() // ospf_throttle.go
 			o.mu.Unlock()
 		case <-redistCh:
 			o.mu.Lock()
 			o.updateRedist()
+			o.throttleKick()
 			o.mu.Unlock()
 		case <-tick.C:
 			o.mu.Lock()
@@ -394,6 +398,7 @@ func (i *ospf6Iface) floodsInto(k lsa6Key) bool {
 
 func (o *OSPF6) timers() {
 	o.watchIfaces()
+	o.maxMetricTick() // ospf6_maxmetric.go
 	now := time.Now()
 	for _, i := range o.ifaces {
 		if i.passive {
@@ -456,13 +461,7 @@ func (o *OSPF6) timers() {
 		}
 		o.spfDirty = true
 	}
-	if o.dirty {
-		o.originateAll()
-	}
-	if o.spfDirty {
-		o.spfDirty = false
-		o.spf()
-	}
+	o.runPending() // originate and run SPF, now or when throttling allows (ospf_throttle.go)
 }
 
 func (o *OSPF6) inAnyRxmt(k lsa6Key) bool {
@@ -1125,7 +1124,7 @@ func (o *OSPF6) recvLSU(n *ospf6Nbr, b []byte) {
 		}
 		switch {
 		case cmp > 0:
-			if ours != nil && time.Since(ours.at) < minLSArrival && ours.baseAge != ospf6MaxLSAAge {
+			if ours != nil && time.Since(ours.at) < lsaArrival(&o.cfg.IGPOptions) && ours.baseAge != ospf6MaxLSAAge {
 				continue
 			}
 			o.removeFromRxmt(l.lsa6Key)

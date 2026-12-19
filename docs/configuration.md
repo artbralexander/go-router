@@ -941,6 +941,7 @@ router bgp 65001
  neighbor 10.91.1.3 soft-reconfiguration inbound
  neighbor 10.91.1.3 route-map NAME in|out
  neighbor 10.91.1.3 prefix-list NAME in|out
+ neighbor 10.91.1.3 filter-list NAME in|out   ! a bgp as-path access-list per neighbor
  neighbor 10.91.1.3 weight N
  neighbor 10.91.1.3 route-reflector-client
  neighbor 10.91.1.3 route-server               ! the neighbor is a transparent route server: no first-AS check
@@ -956,7 +957,7 @@ router bgp 65001
  neighbor 10.91.1.3 advertise-map ADV (exist-map|non-exist-map) COND   ! conditional advertisement
  neighbor 10.91.1.3 next-hop-unchanged
  neighbor 10.91.1.3 timers KEEPALIVE HOLD
- neighbor 10.91.1.3 shutdown
+ neighbor 10.91.1.3 shutdown [message TEXT]    ! TEXT goes to the neighbor with the Cease (RFC 8203)
  neighbor 10.91.1.3 ebgp-multihop [N] | ttl-security hops N | password TEXT | disable-connected-check
  neighbor GROUP peer-group                     ! declare a group; configure it like a neighbor
  bgp listen range PREFIX peer-group GROUP      ! dynamic neighbors
@@ -991,6 +992,14 @@ router bgp 65001
 A neighbor is active in IPv4 unicast unless deactivated there, and in every other family
 only where it is activated; see [address-family activation](#bgp-address-family-activation).
 [routing.md](routing.md) explains best-path selection, next hops and communities.
+
+`neighbor X shutdown` closes the session with a Cease, Administrative Shutdown (subcode 2).
+`neighbor X shutdown message TEXT` also shuts the neighbor down and sends TEXT, up to 255
+bytes of UTF-8, as the shutdown communication (RFC 8203 and RFC 9003), so the operator at the
+other end learns why. JSON: `shutdown_message` next to `shutdown`, which it requires.
+Changing only the text of a neighbor that is already shut down sends nothing. A
+communication received from a neighbor (with Cease subcode 2 or 4) is logged and shown as
+`Last reset: Cease (subcode 2): "TEXT"` in `show ip bgp neighbors`.
 
 ### BGP address-family activation
 
@@ -1086,8 +1095,10 @@ terminal` gets the line automatically.
 administrative distance of eBGP and iBGP routes in the global table, IPv4 and IPv6; a
 change is applied to every installed route without resetting a session. BGP never
 installs its own local routes (network, redistribute, aggregate), so LOCAL is kept for
-IOS compatibility and has no effect. VRF instances and VPN routes imported into a VRF
-keep 20 and 200. A `redistribute` route-map sees the RIB route's protocol and tag
+IOS compatibility and has no effect. A VRF's BGP instance takes its own `distance bgp`
+in `address-family ipv4 vrf NAME` (or `ipv6 vrf NAME`; one setting per VRF, rendered in
+the IPv4 block; JSON `distance` in the VRF's `bgp`), also applied in place; without it the
+VRF's neighbors get 20 and 200. VPN routes imported into a VRF keep 20 and 200. A `redistribute` route-map sees the RIB route's protocol and tag
 (`match source-protocol`, `match tag`).
 
 ### BGP labeled unicast
@@ -1239,6 +1250,31 @@ In JSON this is the `mpls` object: `interfaces`, `router_id`, `transport_address
 `holdtime`, `explicit_null`, `host_routes_only`, `no_propagate_ttl`, `accept_targeted`, and
 `neighbors` (each `address`, `targeted`, `password`). Changing any of these restarts MPLS
 and LDP only; other protocols keep running. [mpls.md](mpls.md) explains the behaviour.
+
+### LDP-IGP synchronization (OSPFv2)
+
+```
+router ospf 1
+ mpls ldp sync                    ! off by default
+!
+mpls ldp igp sync holddown 10000  ! milliseconds; default: wait for ever
+!
+interface eth2
+ mpls ip
+ no mpls ldp igp sync             ! this link does not wait for LDP
+```
+
+With `mpls ldp sync` under `router ospf`, every OSPF interface that also has `mpls ip`
+advertises its point-to-point and transit links with the maximum metric (65535) until LDP
+is synchronized on it (RFC 5443): LDP has heard a hello there, and the session to every
+peer it hears there is operational. Then the configured cost returns. Traffic so avoids a
+link while labels across it are missing, instead of being dropped or sent unlabelled
+(which breaks MPLS VPNs). Stub links keep their cost. `mpls ldp igp sync holddown MS` caps
+the wait: after that the normal metric is used even without LDP. `no mpls ldp igp sync` on
+an interface excludes it. Interfaces without `mpls ip`, and every interface while LDP does
+not run, are not affected. JSON: `mpls_ldp_sync` in `ospf`; `igp_sync_holddown` and
+`igp_sync_disabled` (interface names) in `mpls`. All three change in place, without
+restarting LDP or OSPF. Only OSPFv2 waits; IS-IS and OSPFv3 do not.
 
 ### MPLS forwarding backend (experimental)
 
@@ -1423,7 +1459,59 @@ interface eth2
  ip ospf authentication [message-digest]
  ip ospf authentication-key PASSWORD            ! simple, up to 8 characters
  ip ospf message-digest-key ID md5 KEY          ! MD5, up to 16 characters
+ ip ospf authentication key-chain NAME          ! HMAC-SHA (RFC 5709) or MD5 keys from a key chain
 ```
+
+### Key chains and OSPF HMAC-SHA authentication
+
+```
+key chain OSPF-KEYS
+ key 1
+  key-string SECRET1
+  cryptographic-algorithm hmac-sha-256          ! md5 | hmac-sha-1 | hmac-sha-256 | hmac-sha-384 | hmac-sha-512
+  send-lifetime 00:00:00 Jan 1 2025 00:00:00 Jul 1 2026
+  accept-lifetime 00:00:00 Jan 1 2025 00:00:00 Jul 8 2026
+ key 2
+  key-string SECRET2
+  cryptographic-algorithm hmac-sha-256
+  send-lifetime 00:00:00 Jul 1 2026 infinite     ! or: duration SECONDS
+!
+interface eth2
+ ip ospf authentication key-chain OSPF-KEYS
+```
+
+`ip ospf authentication key-chain NAME` (OSPFv2, IOS XE and FRR syntax) signs every packet
+on the interface with a key of the chain and checks received packets against it. The
+algorithm comes from each key's `cryptographic-algorithm`: `hmac-sha-1` to `hmac-sha-512`
+are RFC 5709 (the digest is 20 to 64 bytes), `md5` is the keyed MD5 of RFC 2328 (key up to
+16 characters). Every key of a chain used by OSPF needs an algorithm and an id of 0-255
+(the packet carries one byte); validation rejects the configuration otherwise.
+
+- **Sending** uses the lowest-numbered key whose `send-lifetime` holds now. A key without
+  a lifetime is always valid. When no key may send, the interface sends nothing, so its
+  adjacencies go down: `show ip ospf interface` says so.
+- **Receiving** checks the key the packet's key id names, if that key's
+  `accept-lifetime` holds; a key id the chain does not have, or one outside its accept
+  lifetime, drops the packet. Replayed (older) sequence numbers are dropped, as with MD5.
+- **Key rollover:** give the new key a higher id, overlap the accept lifetimes, and let
+  the send lifetimes hand over at the same time on both routers. Changing a chain takes
+  effect at once, without restarting OSPF or resetting adjacencies.
+- Lifetimes are `hh:mm:ss MONTH DAY YEAR` or `hh:mm:ss DAY MONTH YEAR` in UTC (IOS uses
+  local time; this router's configuration is always UTC), followed by `infinite`, an end
+  time or `duration SECONDS`. A duration is stored and shown as its end time.
+- Keys longer than the digest (for example over 32 characters with HMAC-SHA-256) are used
+  as RFC 2104 HMAC uses them, as FRR does; RFC 5709 would hash them first. The router
+  accepts both forms and sends FRR's. Up to 80 characters, no spaces.
+- Interoperability is tested with FRR 10.2.1 (`bash lab/ospfauth/verify.sh`: adjacency,
+  key rollover without a flap, wrong keys) and against hellos captured from it. That FRR
+  build signs only HMAC-SHA-256 (it marks hmac-sha-512 keys "incomplete"); the other
+  algorithms use the same code with another hash and are tested router to router.
+- `show key chain [NAME]` lists the keys, their lifetimes, which are valid now and which
+  one is sending; the key strings are never shown there and are `********` in the
+  running configuration (secrets). JSON: `key_chains` (`name`, `keys`: `id`,
+  `key_string`, `cryptographic_algorithm`, `send_lifetime`/`accept_lifetime` with
+  RFC 3339 `start` and optional `end`); an interface's `auth` is
+  `{"type": "key-chain", "key_chain": NAME}`.
 
 OSPF runs on an interface only when `ip ospf 1 area` (`ipv6 ospf 1 area` for OSPFv3),
 a covering `network` statement or `passive-interface` names it, as on IOS. Settings such
@@ -1457,15 +1545,21 @@ router ospf 1
  redistribute connected subnets               ! "subnets" is accepted and ignored: always classless
  default-information originate [always] [metric N] [metric-type 1|2] [route-map NAME]
  distance 115
+ distance ospf intra-area 90 inter-area 100 external 150   ! per route type, each optional
  max-metric router-lsa [on-startup 300]
  auto-cost reference-bandwidth 100000         ! Mbit/s; cost = reference / link speed
+ timers throttle spf 50 200 5000              ! ms: initial delay, hold, maximum wait
+ timers throttle lsa 0 100 5000               ! ms: per LSA
+ timers lsa arrival 100                       ! ms between accepted copies of one LSA
 !
 ipv6 router ospf 1
  auto-cost reference-bandwidth 100000
+ timers throttle spf 50 200 5000
  passive-interface default
  redistribute static metric-type 1 route-map MAP
  default-information originate always metric 10
  distance 115
+ max-metric router-lsa on-startup 300
 ```
 
 - **`network PREFIX WILDCARD area AREA`** runs OSPF on every interface with an IPv4
@@ -1493,8 +1587,13 @@ ipv6 router ospf 1
   `redistribute` line selects is still advertised as before.
 - **`distance N`** (1-255) is the administrative distance of the protocol's routes
   (default 110). It is applied without restarting the process.
-- **`max-metric router-lsa`** (RFC 6987, OSPFv2 only) advertises the router's transit,
-  point-to-point and virtual links with metric 65535, so traffic avoids the router while
+- **`distance ospf [intra-area N] [inter-area N] [external N]`** (OSPFv2 and OSPFv3, at
+  least one, in this order) overrides it per route type; a type left out keeps `distance
+  N` or 110. External covers E1, E2 and NSSA routes. Use it, for example, to let a static
+  or BGP route win over OSPF external routes but not over intra-area ones. Applied in place.
+- **`max-metric router-lsa`** (RFC 6987, OSPFv2 and OSPFv3) advertises the router's transit,
+  point-to-point and virtual links with metric 65535 (in OSPFv3 every link of its router
+  LSAs; prefixes are in intra-area-prefix LSAs and keep their cost), so traffic avoids the router while
   its stub networks stay reachable: use it before maintenance. `on-startup SECONDS`
   (5-86400) does it only for that long after the OSPF process starts, until the
   router's BGP has converged, for example. `show ip ospf` says when it is in effect.
@@ -1507,11 +1606,34 @@ ipv6 router ospf 1
   router of the domain. A change is applied in place (new router LSAs, no adjacency
   reset); the speed is read when the interface opens and at each configuration change,
   not when the link renegotiates. `show ip ospf interface` shows the cost.
+- **`timers throttle spf START HOLD MAX`** (milliseconds, 0-600000, OSPFv2 and OSPFv3,
+  IOS XE and FRR syntax) makes SPF event driven with exponential back-off: the first
+  change after a quiet period runs SPF START ms later; the next run comes at least HOLD
+  ms after the previous one, and each further run while changes keep arriving doubles
+  that wait up to MAX. After twice MAX without a run the back-off starts over. HOLD must
+  not exceed MAX. Without the command SPF runs on the engine's one-second timer, as
+  before. Small values converge faster; larger ones protect the CPU during churn (a
+  flapping link far away). `show ip ospf` shows the timers, the hold now in force and
+  how often SPF ran.
+- **`timers throttle lsa START HOLD MAX`** (milliseconds) does the same for each LSA the
+  router originates: changes are collected for START ms, then one LSA is originated
+  again no sooner than HOLD ms after its previous instance, doubling to MAX while it
+  keeps changing. Without it, origination runs on the one-second timer and one LSA is
+  originated at most every 5 seconds (RFC 2328 MinLSInterval). A newer copy of our own
+  LSA from a neighbour is still answered at once.
+- **`timers lsa arrival MS`** (0-600000) is the minimum interval between two accepted
+  instances of the same LSA from a neighbour (RFC 2328 MinLSArrival, default 1000 ms);
+  a copy that comes sooner is dropped and the neighbour retransmits it. Set it below the
+  neighbours' LSA hold time, or their throttled LSAs are refused.
+- All three are applied without restarting the process or resetting adjacencies.
 
 JSON: `networks` (`prefix`, `area`), `passive_interface_default`,
 `no_passive_interfaces`, `redistribute_options` (per protocol: `metric`,
 `metric_type`, `route_map`), `default_information` (`always`, `metric`,
-`metric_type`, `route_map`), `distance`, `auto_cost_reference_bandwidth` and, for OSPFv2, `max_metric`
+`metric_type`, `route_map`), `distance`, `distance_ospf` (`intra_area`, `inter_area`,
+`external`), `auto_cost_reference_bandwidth`,
+`timers_throttle_spf` and `timers_throttle_lsa` (`start`, `hold`, `max`),
+`timers_lsa_arrival` and `max_metric`
 (`administrative` or `on_startup`). Every referenced route-map must exist.
 
 ## OSPFv3
@@ -1553,9 +1675,9 @@ router isis
  maximum-paths N                               ! default 8
  advertise passive-only
  set-attached-bit | ignore-attached-bit | ignore-lsp-errors
- redistribute isis level-2 into level-1        ! leak L2 routes into L1
+ redistribute isis [ip] level-2 into level-1 [route-map NAME]   ! leak L2 routes into L1
  passive-interface IF|ADDRESS
- redistribute connected|static|bgp|ospf|dhcp [metric 0-16777215] [route-map NAME]
+ redistribute connected|static|bgp|ospf|dhcp [level-1|level-2|level-1-2] [metric 0-16777215] [route-map NAME]
 !
 interface eth3
  ip router isis
@@ -1574,6 +1696,20 @@ interface eth3
 the metric (`set metric [+|-]N`), and can select by `match source-protocol`, `match tag`
 or prefix lists. Changes apply in place: our LSP is regenerated, adjacencies stay up. JSON:
 `redistribute_options` under `isis`, per protocol `metric` and `route_map`.
+
+`level-1`, `level-2` or `level-1-2` after the protocol (IOS) puts its prefixes into
+exactly those levels. Without a level they go into Level 2 when the router runs Level 2,
+otherwise into Level 1, as before (IOS defaults to Level 2). A level the router does not
+run (`is-type`) is rejected. JSON: `redistribute_levels` (protocol to level).
+
+`redistribute isis level-2 into level-1` leaks every Level-2 route into Level 1 with the
+up/down bit set. Add `route-map NAME` to leak only the routes the map permits: it sees
+the prefix (`match ip address prefix-list`, `match ipv6 address prefix-list`), the
+metric (`match metric`) and the source protocol `isis`, and `set metric` changes the
+metric the Level-1 LSP carries. A route the map denies, or one that matches no entry, is
+not leaked. IOS's `distribute-list ACL` form is not supported: use a route-map with a
+prefix list. JSON: `leak_level2_into_level1_route_map`. Both apply in place (our LSPs are
+regenerated, adjacencies stay up).
 
 ## BFD
 
@@ -3139,7 +3275,19 @@ router bgp 65001
  neighbor 192.0.2.2 route-map TO-UPSTREAM out
 ```
 
-Define both route-maps before using this example. The three BGP switches default off. Their JSON fields are `ebgp_requires_policy`, `rpki_cache` (one IP:port, bracket an IPv6 address), and `rpki_reject_invalid`. A cache alone monitors origins. Rejection requires a cache. These global changes require a BGP restart.
+Define both route-maps before using this example. The three BGP switches default off. Their JSON fields are `ebgp_requires_policy`, `rpki_cache` (one IP:port, bracket an IPv6 address), and `rpki_reject_invalid`. A cache alone monitors origins. Rejection requires a cache. `ebgp-requires-policy` and `reject-invalid` require a BGP restart; caches are added and removed in place (below).
+
+### More than one RPKI cache
+
+```
+router bgp 65001
+ bgp rpki server tcp 192.0.2.10 port 3323 preference 1
+ bgp rpki server tcp 192.0.2.11 port 3323 preference 1
+ bgp rpki server tcp 2001:db8::10 port 8282 preference 2
+ bgp rpki reject-invalid
+```
+
+`bgp rpki server tcp ADDR port PORT [preference <1-255>]` adds a cache; repeat it for more. Lower preference wins; without `preference` it is 1, and `bgp rpki cache IP:port` is the same as a server of preference 1. The router keeps an RTR session to every cache. It validates against the union of the records of all synchronized caches that share the best preference (RFC 8210 section 10). When every cache of that preference is down, the next preference takes over at once; when none is connected, it keeps using the best preference whose data has not passed its Expire Interval. JSON: `rpki_servers`, a list of `{"address", "port", "preference"}`. Adding, removing or re-preferencing a cache changes only that cache's session; no BGP session resets, and routes whose validation state changes are evaluated again. `show ip bgp rpki servers` shows which caches are in use.
 
 The policy requirement applies separately to each direction on external neighbors, including route servers. A route-map satisfies its direction. A prefix-list counts only for address families on which prefix filters run. Synthetic defaults also require export policy. Confederation members and iBGP are exempt. Existing sessions can be Established with no exchanged routes when a policy is missing.
 

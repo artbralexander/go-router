@@ -233,7 +233,7 @@ func isisRouterLines(is *ISISConfig) []string {
 		line string
 	}{{is.AdvertisePassiveOnly, "advertise passive-only"}, {is.SetAttached, "set-attached-bit"},
 		{is.IgnoreAttached, "ignore-attached-bit"}, {is.IgnoreLSPError, "ignore-lsp-errors"},
-		{is.LeakL2L1, "redistribute isis level-2 into level-1"}} {
+		{is.LeakL2L1, isisLeakLine(is)}} { // isis_levels.go
 		if f.on {
 			l = append(l, f.line)
 		}

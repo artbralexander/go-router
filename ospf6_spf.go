@@ -138,7 +138,7 @@ func (o *OSPF6) originate(k lsa6Key, body []byte) bool {
 	if own != nil && cur == own && bytes.Equal(own.body(), body) && own.Age() < lsRefreshTime {
 		return true
 	}
-	if t, ok := o.lastOrig[k]; ok && time.Since(t) < minLSInterval {
+	if t, ok := o.lastOrig[k]; ok && !o.thr.lsaAllowed(o.cfg.LSAThrottle, k, t, time.Now()) { // ospf_throttle.go
 		return false
 	}
 	seq := initialSeq
@@ -151,6 +151,7 @@ func (o *OSPF6) originate(k lsa6Key, body []byte) bool {
 	l := buildLSA6(k, seq, body)
 	o.own[k] = l
 	o.lastOrig[k] = time.Now()
+	o.thr.lsaOriginated(o.cfg.LSAThrottle, k, o.lastOrig[k])
 	o.removeFromRxmt(k)
 	o.install(l)
 	o.flood(l, nil)
@@ -297,7 +298,7 @@ func (o *OSPF6) originateAll() {
 		if o.isTranslator(a) {
 			flags |= 0x10 // Nt: this router translates the area's type 7 LSAs
 		}
-		put(lsa6Key{lsa6Router, 0, o.rid, a.id}, encodeRouter6LSA(flags, o.areaOpts(a), links))
+		put(lsa6Key{lsa6Router, 0, o.rid, a.id}, encodeRouter6LSA(flags, o.areaOpts(a), o.maxMetricLinks(links)))
 		if len(pfxs) > 0 {
 			sort.Slice(pfxs, func(x, y int) bool { return pfxs[x].Prefix.String() < pfxs[y].Prefix.String() })
 			put(lsa6Key{lsa6IntraPfx, 0, o.rid, a.id}, encodeIntraPfx6LSA(lsa6Router, 0, o.rid, pfxs))
@@ -635,7 +636,7 @@ func (o *OSPF6) spf() {
 		if r.kind == r6Ext2 {
 			metric = r.e2
 		}
-		routes[p] = &Route{Prefix: p, NextHop: ps[0].Addr, Ifindex: ps[0].Ifindex, Alt: ps[1:], Proto: "ospf6", Distance: o.cfg.distance(), Metric: metric}
+		routes[p] = &Route{Prefix: p, NextHop: ps[0].Addr, Ifindex: ps[0].Ifindex, Alt: ps[1:], Proto: "ospf6", Distance: o.cfg.routeDistance(r.kind == r6Intra, r.kind == r6Inter), Metric: metric}
 	}
 	o.routes = routes
 	o.mrib.Replace("ospf6", routes)
@@ -825,7 +826,9 @@ type OSPF6Status struct {
 	Areas      []OSPFAreaStatus     `json:"areas,omitempty"`
 	Routes     []Route              `json:"routes"`
 	// protocols area: default-information originate is in effect
-	DefaultOriginate bool `json:"default_originate,omitempty"`
+	DefaultOriginate bool           `json:"default_originate,omitempty"`
+	SPF              *OSPFSPFStatus `json:"spf,omitempty"`        // ospf_throttle.go
+	MaxMetric        bool           `json:"max_metric,omitempty"` // ospf6_maxmetric.go
 }
 
 func lsa6TypeName(t uint16) string {
@@ -853,7 +856,7 @@ func lsa6TypeName(t uint16) string {
 func (o *OSPF6) Status() OSPF6Status {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	st := OSPF6Status{RouterID: u32ToAddr(o.rid).String(), Area: u32ToAddr(o.area).String(), Instance: int(o.inst),
+	st := OSPF6Status{RouterID: u32ToAddr(o.rid).String(), Area: u32ToAddr(o.area).String(), Instance: int(o.inst), SPF: o.thr.status(&o.cfg.IGPOptions), MaxMetric: o.mm.on,
 		ABR: o.isABR(), ASBR: len(o.redist) > 0, DefaultOriginate: o.qol.defOrig}
 	for _, i := range o.ifaces {
 		t := "broadcast"

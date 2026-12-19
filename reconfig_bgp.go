@@ -31,6 +31,8 @@ func bgpFixed(c *BGPConfig) string {
 	x.Distance = nil           // updated in place (bgp_qol.go)
 	x.GracefulShutdown = false // updated in place (bgp_gshut.go)
 	x.SelectDeferTime = 0      // read at startup only (bgp_grrestart.go)
+	// caches come and go in place (bgp_rpki_multi.go)
+	x.RPKICache, x.RPKIServers = "", nil
 	// resolved into each neighbor's families (bgp_af.go)
 	x.DefaultIPv4Unicast = nil
 	b, _ := json.Marshal(&x)
@@ -48,9 +50,11 @@ func bgpRestartReason(old, new *BGPConfig) string {
 // neighborPolicy clears the settings that only need routes to be evaluated again.
 func neighborPolicy(n NeighborConfig) NeighborConfig {
 	n.RouteMapIn, n.RouteMapOut, n.PrefixListIn, n.PrefixListOut = "", "", "", ""
+	n.FilterListIn, n.FilterListOut = "", "" // bgp_filterlist.go
 	n.NoSendCommunity, n.Weight, n.SoftReconfigIn = nil, 0, false
 	n.AdvertiseMap, n.ConditionMap, n.ConditionType = "", "", ""
 	n.Description = ""
+	n.ShutdownMessage = "" // bgp_shutdown_msg.go: only sent when the neighbor goes down
 	return n
 }
 
@@ -105,9 +109,14 @@ func (b *BGP) reconfigure(cfg *BGPConfig, pol *routePolicy, policyChanged bool) 
 		c.GracefulShutdown, policyChanged = cfg.GracefulShutdown, true
 		b.log.Info("graceful shutdown", "on", cfg.GracefulShutdown)
 	}
+	c.RPKICache, c.RPKIServers = cfg.RPKICache, cfg.RPKIServers
+	runCtx := b.runCtx
 	b.pmu.Unlock()
 	b.pol = pol
 	b.mu.Unlock()
+	if b.rpki != nil && runCtx != nil {
+		b.syncRPKI(runCtx, cfg) // bgp_rpki_multi.go
+	}
 
 	// ---- neighbors
 	var add []NeighborConfig
@@ -124,6 +133,12 @@ func (b *BGP) reconfigure(cfg *BGPConfig, pol *routePolicy, policyChanged bool) 
 				b.log.Warn("address families changed: resetting the session to renegotiate capabilities", "peer", a, "families", f)
 			} else {
 				b.log.Warn("configuration change resets the session", "peer", a, "reason", changedPaths(marshal(neighborPolicy(n)), marshal(neighborPolicy(m))))
+			}
+			if m.Shutdown && !n.Shutdown { // RFC 8203 (bgp_shutdown_msg.go)
+				b.pmu.Lock()
+				p := b.peers[a]
+				b.pmu.Unlock()
+				b.adminShutdown(a, p, m.ShutdownMessage)
 			}
 			b.removePeer(a)
 			add = append(add, m)
@@ -345,6 +360,7 @@ func (b *BGP) updatePeer(a netip.Addr, n NeighborConfig, softReset bool) {
 	policyOnly := p.cfg
 	p.cfg.Description = n.Description
 	p.cfg.RouteMapIn, p.cfg.RouteMapOut, p.cfg.PrefixListIn, p.cfg.PrefixListOut = n.RouteMapIn, n.RouteMapOut, n.PrefixListIn, n.PrefixListOut
+	p.cfg.FilterListIn, p.cfg.FilterListOut = n.FilterListIn, n.FilterListOut
 	p.cfg.NoSendCommunity, p.cfg.Weight = n.NoSendCommunity, n.Weight
 	p.cfg.SoftReconfigIn = n.SoftReconfigIn
 	p.cfg.AdvertiseMap, p.cfg.ConditionMap, p.cfg.ConditionType = n.AdvertiseMap, n.ConditionMap, n.ConditionType

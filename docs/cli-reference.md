@@ -208,8 +208,12 @@ See [multi-wan.md](multi-wan.md) and [vrrp.md](vrrp.md).
 | `show ip bgp A.B.C.D/M` | Exact prefix; the best path says why it won, as FRR does: `best (AS Path)`, `best (Local Pref)`, ... ([routing.md](routing.md#best-path)) |
 | `show ip bgp A.B.C.D/M longer-prefixes` | The prefix and the more specific routes it covers |
 | `show ip bgp regexp LINE` | Paths whose AS path matches the regular expression (`_` matches a delimiter, as in as-path lists) |
+| `show ip bgp rpki servers` | Each RPKI cache: preference, state (synchronized, connecting, stale: down with unexpired data, expired), whether its records are in use, serial, record count, last sync and last error; then the number of records BGP validates against |
+| `show ip bgp filter-list WORD` | Paths whose AS path the as-path access list permits (as `neighbor X filter-list` would) |
+| `show ip bgp prefix-list WORD` | Paths whose prefix the prefix list permits |
+| `show ip bgp route-map WORD` | Paths the route-map permits, shown with its `set` actions applied (as FRR); the stored paths are not changed |
 | `show ip bgp community LINE` | Paths carrying every community given (AA:NN, a well-known name, or GA:LD1:LD2 for large communities) |
-| `show ip bgp neighbors` | Detailed information on BGP neighbor connections, including the address families configured (`Address families configured:`) and, on an established session, negotiated with the peer. `Graceful restart:` shows what each side advertised (restart time, restart bit, the families it keeps forwarding for, the RFC 8538 N bit), the families whose End-of-RIB arrived, whether ours is deferred by a restart, the stale routes kept for the neighbor (helper), and after this router restarted, whether it has converged (`This router restarted: converged after 2.1s (End-of-RIB from every neighbor), 3 stale kernel routes deleted`) or still waits. JSON: `graceful_restart` per neighbor (`advertised`, `restart_time`, `restart_bit_sent`, `forwarding_sent`, `received`, `peer_restart_time`, `peer_restart_bit`, `peer_forwarding`, `notification`, `end_of_rib_received`, `end_of_rib_deferred`, `stale_routes`, `stale_families`, `router`) |
+| `show ip bgp neighbors` | Detailed information on BGP neighbor connections, including the address families configured (`Address families configured:`) and, on an established session, negotiated with the peer. `Graceful restart:` shows what each side advertised (restart time, restart bit, the families it keeps forwarding for, the RFC 8538 N bit), the families whose End-of-RIB arrived, whether ours is deferred by a restart, the stale routes kept for the neighbor (helper), and after this router restarted, whether it has converged (`This router restarted: converged after 2.1s (End-of-RIB from every neighbor), 3 stale kernel routes deleted`) or still waits. JSON: `graceful_restart` per neighbor (`advertised`, `restart_time`, `restart_bit_sent`, `forwarding_sent`, `received`, `peer_restart_time`, `peer_restart_bit`, `peer_forwarding`, `notification`, `end_of_rib_received`, `end_of_rib_deferred`, `stale_routes`, `stale_families`, `router`); `Last reset:` the last error, with the peer's shutdown communication in quotes when it sent one (RFC 8203) |
 | `show ip bgp neighbors A.B.C.D` | Neighbor address |
 | `show ip bgp neighbors A.B.C.D routes` | Routes learned from the neighbor (after inbound policy) |
 | `show ip bgp neighbors A.B.C.D received-routes` | Routes received before inbound policy (soft-reconfiguration inbound) |
@@ -235,10 +239,14 @@ See [multi-wan.md](multi-wan.md) and [vrrp.md](vrrp.md).
 | `show bgp ipv4 unicast summary` | Summary of BGP neighbor status |
 | `show bgp ipv4 unicast dampened-paths` | Display paths suppressed due to dampening |
 | `show bgp ipv4 unicast flap-statistics` | Display flap statistics of routes |
+| `show bgp ipv4 unicast rpki servers` | Same as `show ip bgp rpki servers` |
 | `show bgp ipv4 unicast A.B.C.D` | Network in the BGP routing table (longest match) |
 | `show bgp ipv4 unicast A.B.C.D/M` | Exact prefix |
 | `show bgp ipv4 unicast A.B.C.D/M longer-prefixes` | The prefix and the more specific routes it covers |
 | `show bgp ipv4 unicast regexp LINE` | Paths whose AS path matches the regular expression (`_` matches a delimiter, as in as-path lists) |
+| `show bgp ipv4 unicast filter-list WORD` | Paths whose AS path the as-path access list permits |
+| `show bgp ipv4 unicast prefix-list WORD` | Paths whose prefix the prefix list permits |
+| `show bgp ipv4 unicast route-map WORD` | Paths the route-map permits, with its `set` actions applied to the copy shown |
 | `show bgp ipv4 unicast community LINE` | Paths carrying every community given (AA:NN, a well-known name, or GA:LD1:LD2 for large communities) |
 | `show bgp ipv4 unicast neighbors` | Detailed information on BGP neighbor connections |
 | `show bgp ipv4 unicast neighbors A.B.C.D` | Neighbor address |
@@ -255,6 +263,9 @@ See [multi-wan.md](multi-wan.md) and [vrrp.md](vrrp.md).
 | `show bgp ipv4 multicast A.B.C.D/M` | Exact prefix |
 | `show bgp ipv4 multicast A.B.C.D/M longer-prefixes` | The prefix and the more specific routes it covers |
 | `show bgp ipv4 multicast regexp LINE` | Paths whose AS path matches the regular expression (`_` matches a delimiter, as in as-path lists) |
+| `show bgp ipv4 multicast filter-list WORD` | Paths whose AS path the as-path access list permits |
+| `show bgp ipv4 multicast prefix-list WORD` | Paths whose prefix the prefix list permits |
+| `show bgp ipv4 multicast route-map WORD` | Paths the route-map permits, with its `set` actions applied to the copy shown |
 | `show bgp ipv4 multicast community LINE` | Paths carrying every community given (AA:NN, a well-known name, or GA:LD1:LD2 for large communities) |
 | `show bgp ipv4 multicast neighbors` | Detailed information on BGP neighbor connections |
 | `show bgp ipv4 multicast neighbors A.B.C.D` | Neighbor address |
@@ -271,6 +282,9 @@ See [multi-wan.md](multi-wan.md) and [vrrp.md](vrrp.md).
 | `show bgp ipv4 vpn A.B.C.D/M` | Exact prefix |
 | `show bgp ipv4 vpn A.B.C.D/M longer-prefixes` | The prefix and the more specific routes it covers |
 | `show bgp ipv4 vpn regexp LINE` | Paths whose AS path matches the regular expression (`_` matches a delimiter, as in as-path lists) |
+| `show bgp ipv4 vpn filter-list WORD` | Paths whose AS path the as-path access list permits |
+| `show bgp ipv4 vpn prefix-list WORD` | Paths whose prefix the prefix list permits |
+| `show bgp ipv4 vpn route-map WORD` | Paths the route-map permits, with its `set` actions applied to the copy shown |
 | `show bgp ipv4 vpn community LINE` | Paths carrying every community given (AA:NN, a well-known name, or GA:LD1:LD2 for large communities) |
 | `show bgp ipv4 vpn neighbors` | Detailed information on BGP neighbor connections |
 | `show bgp ipv4 vpn neighbors A.B.C.D` | Neighbor address |
@@ -290,6 +304,9 @@ See [multi-wan.md](multi-wan.md) and [vrrp.md](vrrp.md).
 | `show bgp ipv6 unicast X:X::X/M` | Exact prefix |
 | `show bgp ipv6 unicast X:X::X/M longer-prefixes` | The prefix and the more specific routes it covers |
 | `show bgp ipv6 unicast regexp LINE` | Paths whose AS path matches the regular expression (`_` matches a delimiter, as in as-path lists) |
+| `show bgp ipv6 unicast filter-list WORD` | Paths whose AS path the as-path access list permits |
+| `show bgp ipv6 unicast prefix-list WORD` | Paths whose prefix the prefix list permits |
+| `show bgp ipv6 unicast route-map WORD` | Paths the route-map permits, with its `set` actions applied to the copy shown |
 | `show bgp ipv6 unicast community LINE` | Paths carrying every community given (AA:NN, a well-known name, or GA:LD1:LD2 for large communities) |
 | `show bgp ipv6 unicast neighbors` | Detailed information on BGP neighbor connections |
 | `show bgp ipv6 unicast neighbors A.B.C.D` | Neighbor address |
@@ -306,6 +323,9 @@ See [multi-wan.md](multi-wan.md) and [vrrp.md](vrrp.md).
 | `show bgp ipv6 multicast X:X::X/M` | Exact prefix |
 | `show bgp ipv6 multicast X:X::X/M longer-prefixes` | The prefix and the more specific routes it covers |
 | `show bgp ipv6 multicast regexp LINE` | Paths whose AS path matches the regular expression (`_` matches a delimiter, as in as-path lists) |
+| `show bgp ipv6 multicast filter-list WORD` | Paths whose AS path the as-path access list permits |
+| `show bgp ipv6 multicast prefix-list WORD` | Paths whose prefix the prefix list permits |
+| `show bgp ipv6 multicast route-map WORD` | Paths the route-map permits, with its `set` actions applied to the copy shown |
 | `show bgp ipv6 multicast community LINE` | Paths carrying every community given (AA:NN, a well-known name, or GA:LD1:LD2 for large communities) |
 | `show bgp ipv6 multicast neighbors` | Detailed information on BGP neighbor connections |
 | `show bgp ipv6 multicast neighbors A.B.C.D` | Neighbor address |
@@ -322,6 +342,9 @@ See [multi-wan.md](multi-wan.md) and [vrrp.md](vrrp.md).
 | `show bgp ipv6 vpn X:X::X/M` | Exact prefix |
 | `show bgp ipv6 vpn X:X::X/M longer-prefixes` | The prefix and the more specific routes it covers |
 | `show bgp ipv6 vpn regexp LINE` | Paths whose AS path matches the regular expression (`_` matches a delimiter, as in as-path lists) |
+| `show bgp ipv6 vpn filter-list WORD` | Paths whose AS path the as-path access list permits |
+| `show bgp ipv6 vpn prefix-list WORD` | Paths whose prefix the prefix list permits |
+| `show bgp ipv6 vpn route-map WORD` | Paths the route-map permits, with its `set` actions applied to the copy shown |
 | `show bgp ipv6 vpn community LINE` | Paths carrying every community given (AA:NN, a well-known name, or GA:LD1:LD2 for large communities) |
 | `show bgp ipv6 vpn neighbors` | Detailed information on BGP neighbor connections |
 | `show bgp ipv6 vpn neighbors A.B.C.D` | Neighbor address |
@@ -350,8 +373,10 @@ See [multi-wan.md](multi-wan.md) and [vrrp.md](vrrp.md).
 | Command | Shows |
 |---|---|
 | `show ip ospf` | OSPF information |
+| `show key chain` | Key chains: each key's algorithm, whether it has a key string, its send and accept lifetimes, whether they hold now, and the key a protocol sends with (`(sending)`); never the key strings |
+| `show key chain WORD` | One key chain |
 | `show ip ospf neighbor` | Neighbor list |
-| `show ip ospf interface` | Interface information |
+| `show ip ospf interface` | Interface information; with authentication, a line naming it (`Cryptographic authentication enabled, key chain K, sending with key id 1 (hmac-sha-256)`); with `mpls ldp sync` on an LDP interface, `LDP-IGP sync achieved`, `LDP-IGP sync not achieved: maximum metric`, `... holddown expired: normal metric` or `LDP-IGP sync disabled on this interface` (`/api/ospf` field `ldp_sync`) |
 | `show ip ospf database` | Database summary |
 | `show ip ospf route` | OSPF routing table |
 | `show ipv6 ospf` | OSPFv3 information |
@@ -361,10 +386,17 @@ See [multi-wan.md](multi-wan.md) and [vrrp.md](vrrp.md).
 | `show ipv6 ospf route` | OSPFv3 routing table |
 
 `show ip ospf` and `show ipv6 ospf` add `Originating a default route` while
-`default-information originate` advertises one, and `show ip ospf` adds `Originating
+`default-information originate` advertises one, and both add `Originating
 router-LSAs with maximum metric` while `max-metric router-lsa` is in effect. The JSON of
-`GET /api/ospf` has `default_originate` and `max_metric`, that of `GET /api/ospf6`
-`default_originate`.
+`GET /api/ospf` and `GET /api/ospf6` has `default_originate` and `max_metric`.
+
+Both also print the SPF schedule: with `timers throttle spf` the initial delay, hold and
+maximum wait (`Initial SPF schedule delay 50 msecs`, ...) and `Current SPF hold time` while
+the back-off is raised; otherwise `SPF runs on the one-second timer`. Then the LSA throttle
+timers when configured, `Minimum LSA arrival N msecs`, when SPF last ran and how long it
+took, a pending run (`SPF scheduled to run in N msecs`) and `SPF algorithm executed N
+times`. JSON: `spf` (`throttle_spf`, `throttle_lsa`, `lsa_arrival_ms`, `spf_runs`,
+`spf_last_ago_ms`, `spf_last_duration_us`, `spf_current_hold_ms`, `spf_pending_in_ms`).
 
 ## IS-IS
 
@@ -736,6 +768,9 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/firewall/acceleration/flows` | Connections in the flowtable, read from conntrack |
 | `/api/vrfs` | VRFs and their routes |
 | `/api/bgp/neighbors` | BGP neighbors and session state. `malformed_updates` and `discarded_attributes` count what RFC 7606 error handling did since the daemon started (left out while 0); `show bgp neighbors` prints them as `Malformed updates`. `oversize_routes` counts routes not advertised to the neighbor because their attributes do not fit in a message. |
+| `/api/keychains` | Key chains with their keys' state (`send_valid`, `accept_valid`, `send_active`); no key strings. |
+| `/api/bgp/rpki` | `show ip bgp rpki servers`: `servers` (`address`, `preference`, `state`, `in_use`, `session_id`, `serial`, `records`, `last_sync`, `expires`, `error`) and `vrps` |
+| `/api/bgp/rib/filtered?filter_list=N\|prefix_list=N\|route_map=N` | The Loc-RIB reduced to the paths one policy object permits (a route-map's sets applied); 400 when the object is not defined. |
 | `/api/bgp/rib` | BGP RIB (Loc-RIB). `inaccessible` marks a path left out of best path selection because its next hop is unreachable; `igp_metric` is the metric of the route to the next hop. |
 | `/api/bgp/received` | Routes received from a neighbor (Adj-RIB-In) |
 | `/api/bgp/advertised` | Routes advertised to a neighbor (Adj-RIB-Out) |
