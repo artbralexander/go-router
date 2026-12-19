@@ -214,8 +214,10 @@ router# show policy-map interface eth0
 - `show policy-map interface [IF]`: per interface and direction, each class with the
   packets the classification sent to it, the policer's verdicts, and the queue's rate,
   ceiling, depth, drops (the class's and its queue discipline's), overlimits and the
-  packets sent. `% queues not in place: ...` says why the queues are missing (the tc
-  error, an unknown link speed).
+  packets sent. A `random-detect` class adds `(random drops/tail drops) N/M`: the packets
+  RED dropped early (before the queue was full) and at its hard limit (`random_drops`,
+  `tail_drops` in JSON). `% queues not in place: ...` says why the queues are missing (the
+  tc error, an unknown link speed).
 - `show policy-map [NAME]`, `show class-map [NAME]`: the configuration.
 - `GET /api/qos`: all of it as JSON.
 - On the router: `nft list table inet bgprouter_qos`, `tc -s class show dev IF`,
@@ -241,7 +243,8 @@ programmed; the kernel's queues and nftables do the work for that port.
   download on the LAN side's output instead.
 - `fair-queue cake` needs `sch_cake`, which the VM image's kernel has and the Docker
   lab's WSL2 kernel does not; there the queues are not installed and `show policy-map
-  interface` reports the tc error.
+  interface` reports the tc error. `lab/qos-vm.sh` runs the QoS lab in the VM image, where
+  the cake checks run.
 - Locally generated packets are classified too (output), unlike IOS, which sends its own
   control traffic outside the policy. Put routing protocol traffic in a class of its own
   (`match dscp cs6`) if the link is shaped hard.
@@ -260,9 +263,22 @@ namespaces and real TCP flows: the shaped rate (4 Mbit/s), EF pings staying fast
 priority class while a bulk flow fills the default queue (and the best-effort pings
 queuing behind it), fq_codel keeping a sparse flow fast, a 1 Mbit/s input policer holding
 TCP near its CIR with drops counted, DSCP marking checked at the far end, removal, a
-recreated device rebuilt by the keeper, and a foreign qdisc left alone:
+recreated device rebuilt by the keeper, and a foreign qdisc left alone. Live changes
+then check a 1 Mbit/s **output** policer (TCP held near its CIR, drops counted, other
+traffic on the interface unpoliced), `match packet length max 200` and `match protocol
+ipv6` (small IPv4 pings marked AF41, large ones not, IPv6 pings AF21, IPv4 not, counted
+at the far end), and **random early detection** under the shaper (TCP keeps the shaped
+rate, tc counts early drops, `show policy-map interface` shows them as random drops).
+Rates are the IP bytes the far end counts (nft counters), so nothing is stored.
 
 ```sh
 MSYS_NO_PATHCONV=1 docker run -i --rm --network none --cap-add NET_ADMIN --cap-add SYS_ADMIN \
+  --sysctl net.ipv6.conf.all.disable_ipv6=0 --sysctl net.ipv6.conf.all.forwarding=1 \
   --entrypoint sh bgplab-gorouter -s < lab/qos.sh
 ```
+
+The WSL2 kernel has no `sch_cake`, so there the cake section only checks that the failure
+is reported. `bash lab/qos-vm.sh` (in a private Docker daemon; `/dev/kvm` makes it fast)
+builds the VM image, boots it under QEMU and runs the same script inside, where cake is
+checked with traffic: a 3 Mbit/s cake root holds TCP at the rate, two TCP flows share it
+evenly (each 35-65 %), and a sparse flow stays fast (< 60 ms) beside a bulk flow.

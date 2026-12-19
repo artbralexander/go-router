@@ -36,6 +36,10 @@ type qosQueueView struct {
 	Backlog    uint64 `json:"backlog_bytes"`
 	QLen       uint64 `json:"queue_packets"`
 	Leaf       string `json:"leaf,omitempty"` // the class's qdisc
+	// RandomDrops: packets a random-detect leaf dropped early (before its queue
+	// was full); TailDrops: those it dropped at its hard limit
+	RandomDrops uint64 `json:"random_drops,omitempty"`
+	TailDrops   uint64 `json:"tail_drops,omitempty"`
 }
 
 type qosClassView struct {
@@ -98,6 +102,8 @@ type qosTCStat struct {
 	Over   uint64 `json:"overlimits"`
 	Back   uint64 `json:"backlog"`
 	QLen   uint64 `json:"qlen"`
+	Early  uint64 `json:"early"` // red: early (random) drops
+	PDrop  uint64 `json:"pdrop"` // red: drops at the hard limit
 	Stats  *struct {
 		Bytes uint64 `json:"bytes"`
 		Pkts  uint64 `json:"packets"`
@@ -212,6 +218,7 @@ func (rt *qosRuntime) report(c *Config) qosReport {
 							if s.Parent == id {
 								qv.Leaf = s.Kind
 								qv.Drops += s.Drops
+								qv.RandomDrops, qv.TailDrops = s.Early, s.PDrop
 							}
 						}
 						cv.Queue = qv
@@ -369,6 +376,9 @@ func (c *cliCtx) showPolicyMapIf(iface string) error {
 				}
 				fmt.Fprintf(c.out, "%s  Queueing (class %s%s): rate %s, ceiling %s\n", ind, q.ClassID, leaf, qosBits(q.Rate), qosBits(q.Ceil))
 				fmt.Fprintf(c.out, "%s  (queue depth/total drops/overlimits) %d/%d/%d\n", ind, q.QLen, q.Drops, q.Overlimits)
+				if q.Leaf == "red" {
+					fmt.Fprintf(c.out, "%s  (random drops/tail drops) %d/%d\n", ind, q.RandomDrops, q.TailDrops)
+				}
 				fmt.Fprintf(c.out, "%s  (pkts output/bytes output) %d/%d\n", ind, q.SentPkts, q.SentBytes)
 			}
 		}

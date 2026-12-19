@@ -2,7 +2,10 @@
 # QoS (docs/qos.md) against a real kernel: shaping rate, priority under congestion,
 # fq_codel, policing drops, DSCP marking, removal. Run in an isolated router container:
 #   docker run -i --rm --network none --cap-add NET_ADMIN --cap-add SYS_ADMIN \
+#     --sysctl net.ipv6.conf.all.disable_ipv6=0 --sysctl net.ipv6.conf.all.forwarding=1 \
 #     --entrypoint sh bgplab-gorouter -s < lab/qos.sh
+# The WSL2 kernel has no sch_cake; lab/qos-vm.sh runs this script in the VM image,
+# whose kernel has it, so that the cake checks run too.
 # The router runs in the container's namespace; "lan" is a host behind it, "isp" the
 # far end of its uplink "wan". Traffic is TCP from busybox nc, latency from ping -Q.
 set -u
@@ -23,23 +26,54 @@ wait_for() { # seconds name cmd...
 I="ip netns exec isp"
 L="ip netns exec lan"
 
+# rxb PORT: the IP bytes isp has received for TCP port PORT (a counter rate adds, so
+# that nothing is stored: the VM's /tmp is small)
+rxb() {
+	$I nft list chain inet count in | sed -n "s/.*counter packets [0-9]* bytes \([0-9]*\) comment \"rx$1\".*/\1/p"
+}
 # rate PORT SECONDS: send TCP from lan to isp:PORT for SECONDS (at least 6), print the
 # bit/s received in the steady state (from second 2 to 2 seconds before the end)
 rate() {
-	rm -f /tmp/rx$1
-	$I sh -c "nc -l -p $1 >/tmp/rx$1 2>/dev/null" &
+	$I nft add rule inet count in tcp dport $1 counter comment "\"rx$1\""
+	$I sh -c "nc -l -p $1 >/dev/null 2>&1" &
 	l=$!
 	sleep 0.5
 	$L timeout $2 nc 192.0.2.2 $1 </dev/zero 2>/dev/null &
 	s=$!
 	sleep 2
-	b1=$(wc -c </tmp/rx$1)
+	b1=$(rxb $1)
 	sleep $(($2 - 4))
-	b2=$(wc -c </tmp/rx$1)
+	b2=$(rxb $1)
 	wait $s 2>/dev/null
 	sleep 1
 	kill $l 2>/dev/null; wait $l 2>/dev/null
 	echo $(( (b2 - b1) * 8 / ($2 - 4) ))
+}
+# rate2 PORT1 PORT2 SECONDS: two TCP flows at once, prints both rates as "r1 r2"
+rate2() {
+	$I nft add rule inet count in tcp dport $1 counter comment "\"rx$1\""
+	$I nft add rule inet count in tcp dport $2 counter comment "\"rx$2\""
+	$I sh -c "nc -l -p $1 >/dev/null 2>&1" &
+	l1=$!
+	$I sh -c "nc -l -p $2 >/dev/null 2>&1" &
+	l2=$!
+	sleep 0.5
+	$L timeout $3 nc 192.0.2.2 $1 </dev/zero 2>/dev/null &
+	s1=$!
+	$L timeout $3 nc 192.0.2.2 $2 </dev/zero 2>/dev/null &
+	s2=$!
+	sleep 2
+	a1=$(rxb $1) b1=$(rxb $2)
+	sleep $(($3 - 4))
+	a2=$(rxb $1) b2=$(rxb $2)
+	wait $s1 $s2 2>/dev/null
+	sleep 1
+	kill $l1 $l2 2>/dev/null; wait $l1 $l2 2>/dev/null
+	echo $(( (a2 - a1) * 8 / ($3 - 4) )) $(( (b2 - b1) * 8 / ($3 - 4) ))
+}
+# nftcount NAME: the packets of the far end's counter with that comment
+nftcount() {
+	$I nft list table inet count | sed -n "s/.*counter packets \([0-9]*\) bytes.*comment \"$1\".*/\1/p"
 }
 # avg ARGS...: the average RTT in ms (integer) of a ping from lan to isp
 avg() {
@@ -62,6 +96,10 @@ ip -n lan link set lo up
 ip -n lan link set host up
 ip -n lan addr add 10.10.0.2/24 dev host
 ip -n lan route add default via 10.10.0.1
+ip -n isp addr add 2001:db8:2::2/64 dev up0 nodad
+ip -n isp route add 2001:db8:1::/64 via 2001:db8:2::1
+ip -n lan addr add 2001:db8:1::2/64 dev host nodad
+ip -n lan route add default via 2001:db8:1::1
 # the far end counts what arrives marked AF41
 $I nft -f - <<'EOF'
 table inet count {
@@ -69,6 +107,10 @@ table inet count {
 		type filter hook input priority 0; policy accept;
 		tcp dport 5003 ip dscp af41 counter comment "marked"
 		tcp dport 5001 ip dscp af41 counter comment "unmarked"
+		ip protocol icmp ip length < 200 ip dscp af41 counter comment "small"
+		ip protocol icmp ip length > 500 ip dscp af41 counter comment "large"
+		ip protocol icmp ip dscp af21 counter comment "v4af21"
+		meta l4proto ipv6-icmp icmpv6 type echo-request ip6 dscp af21 counter comment "v6"
 	}
 }
 EOF
@@ -79,6 +121,7 @@ cat >/tmp/qos.conf <<'EOF'
 hostname qos
 router-id 192.0.2.1
 ip routing
+ipv6 unicast-routing
 !
 ip access-list extended TO-5002
  permit tcp any any eq 5002
@@ -107,10 +150,12 @@ policy-map LAN-IN
 !
 interface wan
  ip address 192.0.2.1 255.255.255.252
+ ipv6 address 2001:db8:2::1/64
  service-policy output WAN
 !
 interface lan0
  ip address 10.10.0.1 255.255.255.0
+ ipv6 address 2001:db8:1::1/64
  service-policy input LAN-IN
 EOF
 bgprouter -config /tmp/qos.conf >/tmp/router.log 2>&1 &
@@ -128,7 +173,7 @@ wait_for 20 "lan reaches isp" $L ping -c1 -W1 192.0.2.2
 echo "== shaping"
 r=$(rate 5001 8)
 echo "     bulk TCP through the shaper: $r bit/s"
-check "TCP gets the shaped rate (3.4-4.1 Mbit/s of payload)" between "$r" 3400000 4100000
+check "TCP gets the shaped rate (3.4-4.1 Mbit/s of IP bytes)" between "$r" 3400000 4100000
 
 echo "== priority under congestion"
 $I sh -c 'nc -l -p 5001 >/dev/null 2>&1' &
@@ -171,15 +216,69 @@ wait $bulk
 echo "     best-effort RTT under load with fq_codel: ${be:-?} ms"
 check "fq_codel keeps a sparse flow fast (< 60 ms)" between "${be:-9999}" 0 59
 
+echo "== output policing, packet length and IP version (live)"
+{ echo "configure terminal"; echo "ip access-list extended TO-5004"; echo "permit tcp any any eq 5004";
+  echo "class-map match-all OUT-POLICED"; echo "match access-group name TO-5004";
+  echo "class-map match-all V6"; echo "match protocol ipv6";
+  echo "class-map match-all SMALL"; echo "match packet length max 200";
+  echo "policy-map WAN-POLICE"; echo "class OUT-POLICED"; echo "police cir 1000000 bc 15000 conform-action transmit exceed-action drop";
+  echo "class V6"; echo "set dscp af21"; echo "class SMALL"; echo "set dscp af41";
+  echo "interface wan"; echo "service-policy output WAN-POLICE"; echo end; } | bgprouter cli >/dev/null
+wait_for 20 "the output policy runs in postrouting" sh -c 'nft list chain inet bgprouter_qos output | grep -q "hook postrouting"'
+wait_for 20 "lan reaches isp over IPv6" $L ping -c1 -W1 2001:db8:2::2
+r=$(rate 5004 12)
+echo "     TCP through the 1 Mbit/s output policer: $r bit/s"
+check "the output policer holds TCP near its CIR (0.3-1.2 Mbit/s over 8 s)" between "$r" 300000 1200000
+check "the output policer dropped packets" sh -c 'bgprouter cli -c "show policy-map interface wan" | sed -n "/Class-map: OUT-POLICED/,/Class-map: V6/p" | grep -Eq "exceeded [1-9][0-9]* packets"'
+# each measurement from here on uses a port of its own: busybox nc listeners can outlive their test
+r=$(rate 5007 6)
+echo "     TCP to another port on the same interface: $r bit/s"
+check "other traffic is not policed (> 5 Mbit/s)" between "$r" 5000000 100000000000
+$L ping -c 5 -i 0.2 -s 56 192.0.2.2 >/dev/null
+$L ping -c 5 -i 0.2 -s 1000 192.0.2.2 >/dev/null
+$L ping -c 5 -i 0.2 -s 56 2001:db8:2::2 >/dev/null
+echo "     far end: small af41 $(nftcount small), large af41 $(nftcount large), IPv4 af21 $(nftcount v4af21), IPv6 af21 $(nftcount v6)"
+check "packets up to 200 bytes are marked AF41 (packet length max 200)" between "$(nftcount small)" 5 1000
+check "larger packets are not (packet length)" between "$(nftcount large)" 0 0
+check "IPv6 packets are marked AF21 (match protocol ipv6)" between "$(nftcount v6)" 5 1000
+check "IPv4 packets are not (match protocol ipv6)" between "$(nftcount v4af21)" 0 0
+check "show lists the length and protocol matches" sh -c 'out=$(bgprouter cli -c "show policy-map interface wan");
+	echo "$out" | grep -q "Match: packet length max 200" && echo "$out" | grep -q "Match: protocol ipv6"'
+
+echo "== random early detection (live)"
+{ echo "configure terminal"; echo "policy-map CHILD"; echo "class class-default"; echo "no fair-queue"; echo "random-detect";
+  echo "interface wan"; echo "service-policy output WAN"; echo end; } | bgprouter cli >/dev/null
+wait_for 20 "class-default now has red under the shaper" sh -c 'tc qdisc show dev wan | grep -q "red 12: parent 4242:12" && tc qdisc show dev wan | grep -q "qdisc htb 4242: root"'
+r=$(rate 5008 12)
+echo "     TCP through the shaper with RED: $r bit/s"
+tc -s qdisc show dev wan | grep -A4 "red 12:" | sed 's/^/     /'
+check "TCP still gets the shaped rate with RED (3.0-4.1 Mbit/s)" between "$r" 3000000 4100000
+check "RED dropped packets early (tc early > 0)" sh -c 'tc -s qdisc show dev wan | grep -A4 "red 12:" | grep -Eq "early [1-9]"'
+check "show policy-map counts the random drops" sh -c 'bgprouter cli -c "show policy-map interface wan" | grep -Eq "\(random drops/tail drops\) [1-9][0-9]*/"'
+
 echo "== cake"
 if tc qdisc add dev lo root handle 9: cake bandwidth 1mbit 2>/dev/null; then
 	tc qdisc del dev lo root
 	{ echo "configure terminal"; echo "policy-map HOME"; echo "class class-default"; echo "shape average 3000000"; echo "fair-queue cake";
 	  echo "interface wan"; echo "service-policy output HOME"; echo end; } | bgprouter cli >/dev/null
 	wait_for 20 "wan is one cake qdisc at 3 Mbit/s" sh -c 'tc qdisc show dev wan | grep -q "cake 4242: root .*bandwidth 3Mbit"'
-	r=$(rate 5001 6)
+	r=$(rate 5009 6)
 	echo "     TCP through cake: $r bit/s"
 	check "cake shapes TCP (2.2-3.2 Mbit/s)" between "$r" 2200000 3200000
+	set -- $(rate2 5010 5011 12)
+	echo "     two TCP flows through cake: $1 and $2 bit/s"
+	check "cake holds the rate with two flows (2.2-3.2 Mbit/s in total)" between "$(($1 + $2))" 2200000 3200000
+	check "cake shares it between the flows (each 35-65 %)" sh -c "[ $(($1 * 100 / ($1 + $2 + 1))) -ge 35 ] && [ $(($1 * 100 / ($1 + $2 + 1))) -le 65 ]"
+	$I sh -c 'nc -l -p 5012 >/dev/null 2>&1' &
+	sleep 0.5
+	$L timeout 12 nc 192.0.2.2 5012 </dev/zero 2>/dev/null &
+	bulk=$!
+	sleep 3
+	be=$(avg)
+	wait $bulk
+	echo "     sparse flow RTT under load with cake: ${be:-?} ms"
+	check "cake isolates a sparse flow from the bulk flow (< 60 ms)" between "${be:-9999}" 0 59
+	check "show policy-map reports the cake queue" sh -c 'bgprouter cli -c "show policy-map interface wan" | grep -q "Queueing (class 4242:, cake)"'
 	{ echo "configure terminal"; echo "interface wan"; echo "service-policy output WAN"; echo end; } | bgprouter cli >/dev/null
 else
 	echo "     (this kernel has no sch_cake: checking that the failure is reported)"
