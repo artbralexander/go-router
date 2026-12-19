@@ -342,7 +342,7 @@ Do not merge into `main`.
 | HA: conntrack sync (conntrackd-free, ctnetlink), NAT state, VRRP extras | specialist 2 | `vp-ha` | done, merged |
 | Tunnels: GRETAP, standalone VXLAN, GENEVE, keepalives, DMVPN (mGRE + NHRP) | specialist 2 | `vp-tunnels2` | running |
 | Routing protocol completeness (fresh FRR/VyOS comparison) | specialist 3 | `vp-protocols2` | running |
-| Firewall completeness (FQDN groups, conn limits, ext headers, shadowed rules) | rotating | `vp-firewall2` | queued |
+| Firewall completeness (FQDN groups, conn limits, ext headers, shadowed rules) | specialist 1 | `vp-firewall2` | running |
 | System/management and SNMP extensions | rotating | `vp-system2` | queued |
 | VPP verification (VRRP, DHCP relay, SSH access classes, live changes) | rotating QA | `vp-qa` | queued |
 | Combined scenarios (multi-WAN+PD, VRRP+NAT conns, PD across routers, mgmt VRF+AAA, ...) | rotating QA | `vp-qa` | queued |
