@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"encoding/hex"
+	"net/netip"
+	"strings"
 	"testing"
 )
 
@@ -76,8 +78,14 @@ func TestSNMPCommunityRoundTrip(t *testing.T) {
 
 func TestSNMPv3AuthPrivRoundTrip(t *testing.T) {
 	engine, _ := hex.DecodeString("80001f8880aabbccddeeff0011")
-	for _, auth := range []usmAuthProto{usmMD5, usmSHA} {
+	for _, auth := range []usmAuthProto{usmMD5, usmSHA, usmSHA224, usmSHA256, usmSHA384, usmSHA512} {
 		keys := newUSMKeys(auth, "authpass1", true, "privpass1", engine)
+		if want := map[usmAuthProto]int{usmMD5: 12, usmSHA: 12, usmSHA224: 16, usmSHA256: 24, usmSHA384: 32, usmSHA512: 48}[auth]; auth.macLen() != want || len(keys.mac([]byte("x"))) != want {
+			t.Fatalf("%s: MAC length %d, want %d (RFC 7860)", auth, auth.macLen(), want)
+		}
+		if n, _ := usmAuthByName(auth.String()); n != auth {
+			t.Fatalf("%s does not parse back", auth)
+		}
 		m := &snmpMessage{Version: 3, MsgID: 9, MaxSize: 1500, Flags: flagAuth | flagPriv | flagReportable,
 			Sec:       usmParams{EngineID: engine, Boots: 3, Time: 1000, User: []byte("ops")},
 			ContextID: engine, PDU: snmpPDU{Type: pduGet, RequestID: 5, VarBinds: []varBind{{oidSysUpTime, snmpValue{Type: berNull}}}}}
@@ -130,6 +138,52 @@ func TestSNMPRejectsMalformed(t *testing.T) {
 	} {
 		if _, err := decodeSNMP(b); err == nil {
 			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
+// RFC 7860 users: the agent answers a SHA-256 user with privacy, and the grammar,
+// rendering and redaction take every SHA-2 keyword.
+func TestSNMPv3SHA2Users(t *testing.T) {
+	text := "router-id 1.1.1.1\nhostname edge\nsnmp-server engineID local 80001f8804626770726f75746572\nsnmp-server group OPS v3 priv\n" +
+		"snmp-server user carol OPS v3 auth sha-256 carolpass1 priv aes 128 carolpriv1\n" +
+		"snmp-server user dave OPS v3 auth sha-512 davepass12 priv aes 128 davepriv12\n"
+	c, err := parseIOS(text)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := renderIOS(c)
+	if !strings.Contains(out, "auth sha-256 carolpass1 priv aes 128 carolpriv1") {
+		t.Fatal(out)
+	}
+	if back, err := parseIOS(out); err != nil || renderIOS(back) != out {
+		t.Fatalf("round trip: %v", err)
+	}
+	if h := redactIOS(out); strings.Contains(h, "carolpass1") || strings.Contains(h, "davepriv12") {
+		t.Fatalf("not redacted:\n%s", h)
+	}
+	if _, err := parseIOS("router-id 1.1.1.1\nsnmp-server group G v3 auth\nsnmp-server user u G v3 auth sha-1 longenough\n"); err == nil {
+		t.Fatal("sha-1 accepted")
+	}
+	a := monAgent(t, text)
+	from := netip.MustParseAddr("192.0.2.7")
+	disc, _ := encodeV3(&snmpMessage{Version: 3, MsgID: 1, MaxSize: 1500, Flags: flagReportable, PDU: snmpPDU{Type: pduGet, RequestID: 1}}, nil, nil)
+	rep, _ := decodeSNMP(a.process(disc, from))
+	for _, u := range []struct{ name, auth, pw, priv string }{{"carol", "sha-256", "carolpass1", "carolpriv1"}, {"dave", "sha-512", "davepass12", "davepriv12"}} {
+		ap, _ := usmAuthByName(u.auth)
+		keys := newUSMKeys(ap, u.pw, true, u.priv, rep.Sec.EngineID)
+		m := &snmpMessage{Version: 3, MsgID: 2, MaxSize: 1500, Flags: flagAuth | flagPriv | flagReportable,
+			Sec:       usmParams{EngineID: rep.Sec.EngineID, Boots: rep.Sec.Boots, Time: rep.Sec.Time, User: []byte(u.name)},
+			ContextID: rep.Sec.EngineID, PDU: snmpPDU{Type: pduGet, RequestID: 7, VarBinds: []varBind{{mustOID("1.3.6.1.2.1.1.5.0"), snmpValue{Type: berNull}}}}}
+		raw, _ := encodeV3(m, keys, []byte{1, 2, 3, 4, 5, 6, 7, 8})
+		out := a.process(raw, from)
+		r, err := decodeSNMP(out)
+		if err != nil || r.Flags&flagPriv == 0 || !keys.authenticate(out, r.authOff) {
+			t.Fatalf("%s: %v %+v", u.name, err, r)
+		}
+		plain, err := aesCFB(keys.privKey, r.Sec.Boots, r.Sec.Time, r.Sec.PrivParams, r.Encrypted, true)
+		if err != nil || r.decodeScopedPDU(plain) != nil || r.PDU.VarBinds[0].Value.String() != `"edge"` {
+			t.Fatalf("%s: %+v", u.name, r.PDU)
 		}
 	}
 }

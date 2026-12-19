@@ -24,6 +24,9 @@ type SNMPConfig struct {
 	VRF         string          `json:"vrf,omitempty"`         // the agent listens in this VRF
 	Traps       []string        `json:"traps,omitempty"`       // enabled notifications (snmpTrapKinds)
 	TrapSource  string          `json:"trap_source,omitempty"` // interface whose address traps come from
+	// snmp-server inform retries N timeout SECONDS (snmp_inform.go); 0: 3 and 15
+	InformRetries int `json:"inform_retries,omitempty"`
+	InformTimeout int `json:"inform_timeout,omitempty"`
 }
 
 // SNMPCommunity is "snmp-server community NAME ro [ipv6 ACL6] [ACL]". Only read
@@ -63,10 +66,11 @@ type SNMPHost struct {
 	User      string `json:"user,omitempty"`      // version 3
 	Level     string `json:"level,omitempty"`     // version 3: noauth, auth or priv
 	Port      int    `json:"port,omitempty"`      // 0 means 162
+	Informs   bool   `json:"informs,omitempty"`   // acknowledged notifications (snmp_inform.go)
 }
 
 // snmpTrapKinds are the notifications "snmp-server enable traps" can turn on.
-var snmpTrapKinds = []string{"authentication", "coldstart", "linkdown", "linkup", "bgp"}
+var snmpTrapKinds = []string{"authentication", "coldstart", "linkdown", "linkup", "bgp", "vrrp"}
 
 func snmpLevelRank(s string) int {
 	return map[string]int{"noauth": 0, "auth": 1, "priv": 2}[s]
@@ -206,13 +210,13 @@ func (c *Config) validateSNMP() error {
 			if u.Priv != "" {
 				return fmt.Errorf("snmp-server user %s: privacy needs authentication", u.Name)
 			}
-		case "md5", "sha":
+		case "md5", "sha", "sha-224", "sha-256", "sha-384", "sha-512":
 			level = "auth"
 			if len(u.AuthPass) < 8 || len(u.AuthPass) > 64 || strings.ContainsAny(u.AuthPass, " \t\"") {
 				return fmt.Errorf("snmp-server user %s: the authentication password needs 8 to 64 characters without spaces", u.Name)
 			}
 		default:
-			return fmt.Errorf("snmp-server user %s: authentication must be md5 or sha", u.Name)
+			return fmt.Errorf("snmp-server user %s: authentication must be md5, sha, sha-224, sha-256, sha-384 or sha-512", u.Name)
 		}
 		switch u.Priv {
 		case "":
@@ -273,6 +277,12 @@ func (c *Config) validateSNMP() error {
 				return fmt.Errorf("snmp-server host %s: configured twice", h.Address)
 			}
 		}
+	}
+	if s.InformRetries < 0 || s.InformRetries > 100 {
+		return fmt.Errorf("snmp-server inform retries %d: must be 0 to 100", s.InformRetries)
+	}
+	if s.InformTimeout < 0 || s.InformTimeout > 42949671 {
+		return fmt.Errorf("snmp-server inform timeout %d: out of range", s.InformTimeout)
 	}
 	for _, t := range s.Traps {
 		if !slices.Contains(snmpTrapKinds, t) {

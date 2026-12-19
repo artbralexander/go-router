@@ -60,6 +60,16 @@ func snmpGroupApply(b *iosB, t []string) error {
 	return nil
 }
 
+// authAlg is "ALG PASS [priv aes 128 PASS]" of snmp-server user.
+func authAlg(name, help string) *cliNode {
+	return kw(name, help,
+		param("WORD", "Authentication password (8-64 characters)",
+			kw("priv", "Privacy (encryption)",
+				kw("aes", "AES in CFB mode (RFC 3826)",
+					kw("128", "128-bit key",
+						param("WORD", "Privacy password (8-64 characters)").set(snmpUserApply))))).set(snmpUserApply))
+}
+
 func snmpUserApply(b *iosB, t []string) error {
 	// snmp-server user NAME GROUP v3 [auth md5|sha PASS [priv aes 128 PASS]]
 	u := SNMPUser{Name: t[2], Group: t[3]}
@@ -74,6 +84,20 @@ func snmpUserApply(b *iosB, t []string) error {
 	return nil
 }
 
+// snmpInformApply reads "snmp-server inform [retries N] [timeout N]".
+func snmpInformApply(b *iosB, t []string) error {
+	s := b.snmp()
+	for i := 2; i+1 < len(t); i += 2 {
+		switch t[i] {
+		case "retries":
+			s.InformRetries = atoi(t[i+1])
+		case "timeout":
+			s.InformTimeout = atoi(t[i+1])
+		}
+	}
+	return nil
+}
+
 func snmpHostApply(b *iosB, t []string) error {
 	// snmp-server host ADDR [vrf NAME] [traps] version 2c COMMUNITY [udp-port N]
 	// snmp-server host ADDR [vrf NAME] [traps] version 3 LEVEL USER [udp-port N]
@@ -84,6 +108,9 @@ func snmpHostApply(b *iosB, t []string) error {
 		i += 2
 	}
 	if i < len(t) && t[i] == "traps" {
+		i++
+	} else if i < len(t) && t[i] == "informs" {
+		h.Informs = true
 		i++
 	}
 	if i+2 >= len(t) || t[i] != "version" {
@@ -123,7 +150,8 @@ func snmpHostTail() []*cliNode {
 			kw("auth", "Authentication", param("WORD", "User name", port()).set(snmpHostApply)),
 			kw("priv", "Authentication and privacy", param("WORD", "User name", port()).set(snmpHostApply))))
 	traps := kw("traps", "Send traps (the default)", version)
-	return []*cliNode{traps, version}
+	informs := kw("informs", "Send informs: notifications the receiver acknowledges", version)
+	return []*cliNode{traps, informs, version}
 }
 
 func addSNMPGrammar(g map[string]*cliNode) {
@@ -142,18 +170,10 @@ func addSNMPGrammar(g map[string]*cliNode) {
 		param("WORD", "Group name",
 			kw("v3", "SNMPv3 user",
 				kw("auth", "Authentication",
-					kw("md5", "HMAC-MD5-96", param("WORD", "Authentication password (8-64 characters)").set(snmpUserApply)),
-					kw("sha", "HMAC-SHA-96",
-						param("WORD", "Authentication password (8-64 characters)",
-							kw("priv", "Privacy (encryption)",
-								kw("aes", "AES in CFB mode (RFC 3826)",
-									kw("128", "128-bit key",
-										param("WORD", "Privacy password (8-64 characters)").set(snmpUserApply))))).set(snmpUserApply)))).set(snmpUserApply)))
-	// "auth md5 PASS priv aes 128 PASS" too
-	md5 := childNamed(childNamed(childNamed(user.children[0].children[0], "auth"), "md5"), "WORD")
-	md5.children = append(md5.children, kw("priv", "Privacy (encryption)",
-		kw("aes", "AES in CFB mode (RFC 3826)",
-			kw("128", "128-bit key", param("WORD", "Privacy password (8-64 characters)").set(snmpUserApply)))))
+					authAlg("md5", "HMAC-MD5-96"), authAlg("sha", "HMAC-SHA-96"),
+					authAlg("sha-224", "HMAC-SHA-224-128 (RFC 7860)"), authAlg("sha-256", "HMAC-SHA-256-192 (RFC 7860)"),
+					authAlg("sha-384", "HMAC-SHA-384-256 (RFC 7860)"), authAlg("sha-512", "HMAC-SHA-512-384 (RFC 7860)"),
+				)).set(snmpUserApply)))
 
 	root := kw("snmp-server", "Modify SNMP engine parameters",
 		kw("community", "Enable SNMP; set community string and access privileges",
@@ -181,10 +201,18 @@ func addSNMPGrammar(g map[string]*cliNode) {
 				kw("bgp", "Enable BGP traps (BGP4-MIB established and backward transition)").set(func(b *iosB, _ []string) error {
 					b.snmp().Traps = append(b.snmp().Traps, "bgp")
 					return nil
+				}),
+				kw("vrrp", "Enable VRRP traps (VRRPv3-MIB new master)").set(func(b *iosB, _ []string) error {
+					b.snmp().Traps = append(b.snmp().Traps, "vrrp")
+					return nil
 				})).set(func(b *iosB, _ []string) error {
 				b.snmp().Traps = append(b.snmp().Traps, snmpTrapKinds...)
 				return nil
 			})),
+		kw("inform", "Configure SNMP informs options",
+			kw("retries", "Retry count for informs", param("<0-100>", "Number of retries",
+				kw("timeout", "Timeout for informs", param("<1-42949671>", "Seconds").set(snmpInformApply))).set(snmpInformApply)),
+			kw("timeout", "Timeout for informs", param("<1-42949671>", "Seconds").set(snmpInformApply))),
 		kw("trap-source", "Assign an interface for the source address of all traps",
 			interfaceParam("Interface name").set(func(b *iosB, t []string) error { b.snmp().TrapSource = t[2]; return nil })),
 		kw("location", "Text for mib object sysLocation",
@@ -266,7 +294,7 @@ func renderSNMP(w func(depth int, f string, a ...any), c *Config) {
 	}
 	var snmpTraps []string
 	for _, t := range s.Traps {
-		if t != "bgp" {
+		if t != "bgp" && t != "vrrp" {
 			snmpTraps = append(snmpTraps, t)
 		}
 	}
@@ -276,6 +304,19 @@ func renderSNMP(w func(depth int, f string, a ...any), c *Config) {
 	if s.trapOn("bgp") {
 		w(0, "snmp-server enable traps bgp")
 	}
+	if s.trapOn("vrrp") {
+		w(0, "snmp-server enable traps vrrp")
+	}
+	if s.InformRetries != 0 || s.InformTimeout != 0 {
+		line := "snmp-server inform"
+		if s.InformRetries != 0 {
+			line += fmt.Sprintf(" retries %d", s.InformRetries)
+		}
+		if s.InformTimeout != 0 {
+			line += fmt.Sprintf(" timeout %d", s.InformTimeout)
+		}
+		w(0, "%s", line)
+	}
 	if s.TrapSource != "" {
 		w(0, "snmp-server trap-source %s", s.TrapSource)
 	}
@@ -284,10 +325,14 @@ func renderSNMP(w func(depth int, f string, a ...any), c *Config) {
 		if h.VRF != "" {
 			line += " vrf " + h.VRF
 		}
+		kind := " traps"
+		if h.Informs {
+			kind = " informs"
+		}
 		if h.Version == "3" {
-			line += fmt.Sprintf(" traps version 3 %s %s", h.Level, h.User)
+			line += fmt.Sprintf("%s version 3 %s %s", kind, h.Level, h.User)
 		} else {
-			line += " traps version 2c " + h.Community
+			line += kind + " version 2c " + h.Community
 		}
 		if h.Port != 0 {
 			line += fmt.Sprintf(" udp-port %d", h.Port)
