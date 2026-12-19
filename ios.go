@@ -1891,6 +1891,7 @@ func buildIOSGrammar() map[string]*cliNode {
 	addCfgMgmtGrammar(g)                                                   // configuration management (ios_cfgmgmt.go)
 	addSystemGrammar(g)                                                    // system area: clock, NTP, logging, lines, banners (ios_system.go)
 	addSystem2Grammar(g)                                                   // system area, wave B: watchdog, kron, password policy (ios_system2.go)
+	addPortSecGrammar(g)                                                   // layer 2: switchport port-security (ios_portsec.go)
 	addEEMGrammar(g)                                                       // monitoring: event manager applets (ios_eem.go)
 	addAAAGrammar(g)                                                       // AAA area: aaa, radius/tacacs servers, ip ssh server vrf (ios_aaa.go)
 	g[modeGlobal].children = append(g[modeGlobal].children, tftpGrammar()) // services: tftp-server (tftp.go)
@@ -2659,6 +2660,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 		add(xcIfs[i], xcLines[i])
 	}
 	dhcpInterfaceLines(c.DHCPRelay, add)
+	portSecInterfaceLines(c, add) // layer 2: port security (ios_portsec.go)
 	for _, l := range dnsInterfaceLines(c) {
 		add(l[0], l[1])
 	}

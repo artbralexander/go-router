@@ -1204,6 +1204,8 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 	// monitoring: SNMP agent, flow export (mon_unit.go)
 	r.monitoringUnits(old, target, add)
 	add(r.eemUnit()) // monitoring: event manager applets (eem_unit.go)
+	// layer 2: port security (portsec.go)
+	add(r.portSecUnit())
 
 	// AAA area: the engine the web UI and the CLI sessions ask (aaa_session.go)
 	aaaUnit := &unit{name: "aaa", class: classUpdate, spec: aaaSpec,

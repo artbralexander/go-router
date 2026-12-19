@@ -4,6 +4,8 @@
 # reported. Builds bgprouter and the image, boots it under QEMU in a container and runs
 # qos.sh inside. Run it in a private Docker daemon (/dev/kvm makes it fast):
 #   bash lab/qos-vm.sh [--keep]     --keep reuses the image of the previous run
+# SCRIPT=portsec.sh runs another single-router lab of lab/ the same way (port security
+# needs the nftables bridge family, which the WSL2 kernel lacks too).
 set -eu
 export MSYS_NO_PATHCONV=1
 here=$(cd "$(dirname "$0")" && pwd)
@@ -23,7 +25,8 @@ if [ -z "$keep" ] || [ ! -f "$work/out/bgprouter.raw" ]; then
     -v "$root/vm/mkimage.sh:/mkimage.sh:ro" alpine:3.21 sh /mkimage.sh >/dev/null
 fi
 rm -rf "$work/files"; mkdir -p "$work/files"
-cp "$here"/qos.sh "$work/files/"
+script=${SCRIPT:-qos.sh}
+cp "$here/$script" "$work/files/lab.sh"
 cat > "$work/files/run.sh" <<'Y'
 rc-service bgprouter stop >/dev/null 2>&1
 sysctl -qw net.ipv4.ip_forward=1 net.ipv6.conf.all.forwarding=1
@@ -31,7 +34,7 @@ echo "=== QOS VM START ==="
 # output goes to a file, not a pipe: a process the script leaves behind would hold a
 # pipe open and the run would never end
 : > /tmp/vm.log; tail -f /tmp/vm.log & tl=$!
-sh /mnt/qos.sh </dev/null >>/tmp/vm.log 2>&1
+sh /mnt/lab.sh </dev/null >>/tmp/vm.log 2>&1
 sleep 1; kill $tl
 echo "=== QOS VM DONE passed=$(grep -c '  PASS' /tmp/vm.log) failed=$(grep -c '  FAIL' /tmp/vm.log) ==="
 Y

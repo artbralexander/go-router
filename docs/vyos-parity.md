@@ -207,7 +207,7 @@ Owner: branch `vp-interfaces`.
 | Protected ports | `isolated` (bridge member) | COMPLETE | COMPLETE | P2 | yes | yes | yes | - | Verified unchanged in `lab/l2` |
 | Bridge MAC ageing, static MAC | `aging`, static FDB | COMPLETE | COMPLETE | P1 | yes | yes | yes | yes |  |
 | MAC table show / clear | `show bridge X macs`, `clear ...` | PARTIAL | COMPLETE | P1 | - | yes | yes | yes | Clear needs Linux 5.19 (bulk FDB flush) |
-| Port security | n.a. in VyOS | MISSING | MISSING | P2 | - | - | - | - | Not implemented (would need nft bridge rules) |
+| Port security | n.a. in VyOS | MISSING | COMPLETE | P2 | yes | yes | yes | yes | IOS `switchport port-security [maximum\|violation shutdown\|restrict\|protect\|mac-address]`, `show port-security [interface\|address]`, `clear port-security`; table `bridge bgprouter_portsec`. `lab/portsec.sh` (26 checks) runs in the VM image (`SCRIPT=portsec.sh lab/qos-vm.sh`): the WSL2 kernel has no nftables bridge family, where the router reports it and keeps running. No sticky or aging addresses, no `errdisable recovery`. VPP: switch ports stay in the kernel |
 | LACP: rate, system priority, min-links | `bonding ... lacp-rate`, `system-mac`, `min-links` | PARTIAL | COMPLETE | P1 | yes | yes | yes | partial | Before: rate only. LACP port priority is not implemented (recent kernels only) |
 | Bonding modes active-backup, balance-xor, broadcast, rr, tlb, alb; primary | `bonding mode`, `primary` | PARTIAL | COMPLETE | P1 | yes | yes | yes | yes | Before: 802.3ad and balance-xor only. Mode/hash/system-priority changes and removing `primary` recreate the bond |
 | MII / ARP link monitoring | `arp-monitor`, MII | PARTIAL | COMPLETE | P1 | yes | yes | yes | yes | Before: MII 100 ms fixed. ARP only for static channels |

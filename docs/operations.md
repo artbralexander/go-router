@@ -156,7 +156,7 @@ Every word can be abbreviated as long as it stays unique (`sh ip ro`). Output fi
 | IGPs | `show ip ospf [neighbor \| interface \| database \| route]`, `show isis neighbors \| database \| route` |
 | EVPN | `show evpn vni`, `show evpn mac [vni all]` |
 | Services | `show ip dhcp binding`, `show ip dhcp pool`, `show ip dhcp server statistics`, `show ip dhcp relay`, `show ipv6 ra`, `show wan`, `show dns`, `show dns cache`, `show hosts`, `show ip ddns update`, `show firewall` |
-| Layer 2 | `show vlan [brief]`, `show spanning-tree`, `show mac address-table`, `show etherchannel [summary]`, `show lldp neighbors [detail]` |
+| Layer 2 | `show vlan [brief]`, `show spanning-tree`, `show mac address-table`, `show etherchannel [summary]`, `show lldp neighbors [detail]`, `show port-security` |
 | BFD | `show bfd peers [brief \| counters]` |
 | MPLS | `show mpls ldp neighbor \| discovery \| bindings`, `show mpls forwarding-table`, `show mpls interfaces`, `show mpls label range`, `show mpls forwarding backend \| statistics`, `show mpls acceleration [errors]` |
 | Multicast | `show ip pim neighbor \| interface \| rp mapping`, `show ip mroute`, `show ip igmp groups \| interface` |
@@ -634,8 +634,11 @@ it cannot. A keeper rebuilds missing trees every 10 seconds, so a PPP or WireGua
 that comes back gets its queues again without a configuration change. Shutdown removes the
 table and every `4242:` root; other root qdiscs are never removed.
 
-`lab/qos.sh` checks shaping, priority under congestion, fq_codel, policing, marking,
-removal and the keeper with real traffic (29 checks, about 1.5 minutes):
+`lab/qos.sh` checks shaping, priority under congestion, fq_codel, input and output
+policing, marking, packet length and IP version matches (IPv4 and IPv6), RED, removal
+and the keeper with real traffic (43 checks in Docker, about 3 minutes); the cake checks
+only see the reported failure there. `bash lab/qos-vm.sh` (private daemon) runs the same
+script in the VM image under QEMU, whose kernel has `sch_cake` (46 checks):
 
 ```sh
 MSYS_NO_PATHCONV=1 docker run -i --rm --network none --cap-add NET_ADMIN --cap-add SYS_ADMIN \
@@ -1084,6 +1087,10 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | `eem: applet failed` (WARN, with the last line of output) | An event manager action failed: a `cli` command printed `% ...`, a `script` exited non-zero, or the run passed `maxrun` (`cancelled after maxrun`). `show event manager history events detail` has the trigger and output. Run the commands or the script by hand to see them. |
 | `eem: applet still running, event skipped` | An applet's event came again while it ran: the event is not queued. `show event manager policy registered` counts them (*Skipped*). Shorten the actions or make the pattern more specific. |
 | An applet never runs | `show event manager policy registered`: *Runs* 0. A `syslog` pattern is matched against the line without time and level (`msg="..." key=value ...`): test it against `show logging`; lines below info, or of a subsystem whose `logging` level hides them, are not seen. A `track` event needs the track object to change state (`show track`). |
+| `port-security violation, port err-disabled interface=IF address=MAC` (WARN) | A port with `violation shutdown` saw one source address too many and was taken down. `show port-security interface IF` names the address; remove the extra device, then `clear port-security all interface IF`. |
+| `port-security violation interface=IF address=MAC frames=N` (WARN) | `violation restrict`: frames from addresses beyond the maximum are dropped and counted. Raise `switchport port-security maximum` if the addresses are legitimate (a phone with a PC behind it needs 2). |
+| `port security not enforced` (WARN), `show port-security` starts with `% Port security is not enforced` | The table `bridge bgprouter_portsec` could not be loaded; usually the kernel has no nftables bridge family (`CONFIG_NF_TABLES_BRIDGE`, missing in Docker Desktop's WSL2 kernel). Frames are not limited. |
+| A device behind a secure port stops working after another was plugged in | The learned addresses do not age: the first ones stay until the link drops or `clear port-security dynamic interface IF`. |
 | `kron: occurrence failed` (WARN, with the last line of output) | A scheduled command reported an error or ran over 5 minutes. `show kron schedule detail` has the output; run the commands by hand with `bgprouter cli -c "..."` to see them. |
 | `CLI session refused: session-limit reached` (WARN) | `line vty` / `session-limit` is reached: `show users`, `clear line vty N`. root (console, API socket) is never refused. |
 | `web UI: too many failed logins, source blocked` (WARN) | A source passed `login block-for`'s attempts (or 5 a minute). `show login` lists blocked addresses and how long they wait. |

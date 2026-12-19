@@ -228,6 +228,54 @@ timers and counters. LLDP runs on Ethernet interfaces except loopback, `sw0`, `b
 `vlanN` and `poN` (a bond's member ports speak LLDP). Interoperability is tested with
 `lldpd` in [lab/l2](../lab/l2).
 
+## Port security
+
+`switchport port-security` limits the source MAC addresses a switch port (access or
+trunk) or bridge-group port accepts, as on IOS. Nothing is limited until the bare
+`switchport port-security` line is present; the other lines only set its options:
+
+```
+interface eth1
+ switchport mode access
+ switchport access vlan 10
+ switchport port-security maximum 2
+ switchport port-security violation restrict
+ switchport port-security mac-address 0200.0000.0109
+ switchport port-security
+```
+
+| Line | Effect |
+|---|---|
+| `switchport port-security` | Enforce the limit on the port. |
+| `switchport port-security maximum N` | Secure addresses, 1-4096 (default 1), configured ones included. |
+| `switchport port-security violation shutdown\|restrict\|protect` | What a frame from one address too many does. All three drop it before the bridge learns its address. `shutdown` (default) also takes the port down (err-disabled) until `clear port-security`; `restrict` counts and logs it; `protect` only drops. |
+| `switchport port-security mac-address H.H.H` | A configured secure address, kept when the port loses its link. Several lines allowed. |
+
+Addresses are learned from the first frames, up to the maximum, and never age; a port
+that loses its link forgets its learned addresses (the configured ones stay), and so does
+`clear port-security all|dynamic [interface IF]`, which also brings an err-disabled port
+back up. IOS recovers err-disabled ports with `shutdown`/`no shutdown` or `errdisable
+recovery`; here only `clear port-security` does. A change to the port security lines
+reloads the table, so every port learns its addresses again.
+
+How it works: the table `bridge bgprouter_portsec` (hook bridge prerouting, priority -300,
+so before the port access lists) has per port a set of secure addresses whose size is the
+maximum, a counter of violations and a set of the recent violating addresses (10 minutes).
+A frame from a known address passes, a new address is added while the set has room, any
+other frame is dropped. The daemon reads the counters every second and acts on
+`shutdown` and `restrict`. It needs the kernel's nftables bridge family
+(`CONFIG_NF_TABLES_BRIDGE`): without it (Docker Desktop's WSL2 kernel) the router runs,
+logs `port security not enforced` and `show port-security` says why. Under
+`dataplane vpp` switch ports stay in the kernel (`show dataplane`: *switchport*), so the
+same table applies.
+
+`show port-security` lists the enforced ports (maximum, current addresses, violations,
+action), `show port-security interface IF` one port (status `Secure-up`, `Secure-down`,
+`Secure-shutdown`, the last violating source and the recent ones), `show port-security
+address` the secure addresses (`SecureConfigured` or `SecureDynamic`). The API is
+`/api/port-security`. Lab: `SCRIPT=portsec.sh bash lab/qos-vm.sh` runs
+[lab/portsec.sh](../lab/portsec.sh) in the VM image.
+
 ## Show commands
 
 `show vlan [brief|id N]`, `show interfaces switchport [IFACE]`, `show spanning-tree`,
@@ -249,5 +297,6 @@ bridge-group port filter the frames entering the port, bridged or not, in table
 
 ## Not implemented
 
-Per-VLAN spanning tree (PVST+/MST instances; RSTP runs one common tree), VTP, 802.1X, port security (MAC limits),
+Per-VLAN spanning tree (PVST+/MST instances; RSTP runs one common tree), VTP, 802.1X,
+sticky and aging secure addresses, per-VLAN port security limits, `errdisable recovery`,
 storm control, QinQ and private VLANs other than `switchport protected`.

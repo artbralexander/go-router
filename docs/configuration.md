@@ -3325,7 +3325,9 @@ TACACS+ groups only. Root on the console is never subject to AAA.
 VLANs, switch ports, bridge groups, port-channels, spanning tree, the MAC table and LLDP
 are configured as in IOS and described in [layer2.md](layer2.md): `vlan N`,
 `switchport mode access|trunk`, `switchport access vlan`, `switchport trunk allowed|native vlan`,
-`switchport protected`, `bridge N protocol ieee`, `bridge-group N`, `channel-group N mode`,
+`switchport protected`, `switchport port-security [maximum N|violation
+shutdown|restrict|protect|mac-address H.H.H]` (see
+[layer2.md](layer2.md#port-security)), `bridge N protocol ieee`, `bridge-group N`, `channel-group N mode`,
 `port-channel N lacp rate`, `port-channel load-balance`, `port-channel N mode`,
 `port-channel N min-links`, `port-channel N link-monitor mii|arp`, `port-channel N arp-target`,
 `port-channel N primary`, `lacp system-priority`, `no ip igmp snooping`,

@@ -98,6 +98,10 @@ from the `linux` shell:
 | `show ip igmp snooping` | IGMP/MLD snooping and querier state of the switch (`sw0`) and the bridge groups |
 | `show ip igmp snooping groups` | Multicast groups the bridges have learned (IPv4 and IPv6), per VLAN and port, from the kernel's MDB |
 | `show etherchannel detail` | Per channel: bonding mode, link monitor, LACP rate and system priority, min-links, primary and active member; per member: link, bundled, speed, duplex, link failures, LACP partner |
+| `show port-security` | Ports with port security: maximum, current addresses, violations, action ([layer2.md](layer2.md#port-security)) |
+| `show port-security interface WORD` | One port: status (secure-up, secure-down, secure-shutdown), mode, maximum, addresses, last violating source, violation count |
+| `show port-security address` | The secure MAC addresses, configured or learned, per port |
+| `clear port-security all\|dynamic [interface WORD]` | Forget learned secure addresses and bring err-disabled ports back up |
 | `show lldp` | LLDP information |
 | `show lldp neighbors` | LLDP neighbor information |
 | `show lldp neighbors detail` | Show detailed information |
@@ -776,6 +780,7 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/neighbors/clear` | `POST ?family=ipv4\|ipv6[&interface=IF][&vrf=NAME]`: flush the dynamic entries |
 | `/api/l2` | VLANs, bridge ports, MAC table, port-channels, spanning tree |
 | `/api/lldp` | LLDP neighbors |
+| `/api/port-security` | `show port-security`: per port `interface`, `enabled`, `maximum`, `violation`, `status`, `static`, `addresses`, `violations`, `last_source`, `violators`, `err_disabled`, `error`; POST `/api/port-security/clear?interface=IF` (local socket only) is `clear port-security` |
 | `/api/routes` | Routing table (all protocols) |
 | `/api/rib` | The RIB with candidates per protocol. `unresolved` marks a candidate that cannot be selected because its next hop is unreachable. |
 | `/api/wireguard` | WireGuard interfaces and the kernel's state of their peers |
