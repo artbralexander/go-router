@@ -352,7 +352,7 @@ Do not merge into `main`.
 | VPP verification (VRRP, DHCP relay, SSH access classes, live changes) | specialist 3 | `vp-qa2` | merged |
 | Combined scenarios (multi-WAN+PD, VRRP+NAT conns, PD across routers, mgmt VRF+AAA, ...) | specialist 3 | `vp-qa2`, then `vp-restart` | merged (multi-WAN+PD recorded as a gap) |
 | BGP graceful restart as the restarting speaker (planned restart kept 11% loss) | specialist 3 | `vp-restart` | merged |
-| OSPF/IS-IS graceful restart; DHCPv6-PD on more than one uplink | specialist 3 | `vp-igpgr` | running |
+| OSPF/IS-IS graceful restart; DHCPv6-PD on more than one uplink | specialist 3 | `vp-igpgr` | merged (IS-IS GR a recorded gap) |
 
 ### Wave B review of behaviour changes (coordinator, 2026-12-19)
 
@@ -506,3 +506,10 @@ Do not merge into `main`.
   - Behaviour change, kept: OSPF network types are now validated, so an unknown `ip ospf network` value is refused instead of accepted and ignored.
   - Branch evidence: lab/protocols4 43/0 against FRR, verify 193/0, reconfig 142/0, routing 42/0, gr 52/0, race ok.
   - Merge conflict in ios.go: additions on both sides, both kept.
+- Merged vp-igpgr:
+  - OSPFv2/OSPFv3 graceful restart (RFC 3623/5187). Restarting side: `nsf ietf`, `graceful-restart`. Helper side: `helper strict-lsa-checking`. It reuses BGP's marker and stale-route sweep, and BGP's sweep waits for the IGPs.
+  - DHCPv6-PD on every multi-WAN DHCP uplink: `dhcp-pd subnet-id` takes a subnet from each prefix. Source routing uses ip -6 rules 600+N/610+N on the existing tables, with no new marks. A down uplink's LAN prefixes are deprecated in RAs (preferred lifetime 0, valid at most 2 h).
+  - IS-IS GR is a recorded gap: FRR isisd has no GR to test interop against.
+  - Branch evidence: lab/gr/igp.sh 42/0 against FRR, with 0% loss over IPv4 and IPv6 in both directions. mwan 89/0, gr 52/0, restart 68/0, mwan-pbr 19/0, pd-chain 17/0, pd 35/0, pd-renumber 13/0, verify 192/0, reconfig 142/0, race ok.
+  - Merge conflicts with vp-protocols4 resolved. The OSPF hello handler now gates DR election and the GR DR adoption on `noDR()` (p2p or p2mp); config.go, ios.go and the docs keep both sides; the BGP GR matrix row combines both limit lists.
+  - Reported lab issue: twice on the branch, frr-bgp's session to go-router stayed Idle and its bfdd had no session, until the containers were rebuilt and recreated. vp-protocols3 saw the same once. Under investigation.
