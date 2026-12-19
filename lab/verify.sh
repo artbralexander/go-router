@@ -30,6 +30,15 @@ fi
 
 echo "== control plane (waiting up to 90s for convergence) =="
 wait_for 90 "BGP session Established (FRR view)"   sh -c 'docker exec frr-bgp vtysh -c "show bgp neighbor 10.91.1.2 json" | grep -q "\"bgpState\":\"Established\""'
+# frr-bgp has been seen Idle with no BFD session after a rebuild, not reproduced in
+# 10 recreates: when it happens, say what FRR and the Go router think, so the cause is caught
+if ! docker exec frr-bgp vtysh -c "show bgp neighbor 10.91.1.2 json" 2>/dev/null | grep -q '"bgpState":"Established"'; then
+  echo "  diagnostics: frr-bgp's session to go-router is not Established"
+  docker exec frr-bgp vtysh -c "show bgp neighbor 10.91.1.2" 2>&1 | grep -iE "state|reset|error|nexthop|connect|bfd|hops|password" | head -15 | sed 's/^/    frr: /'
+  docker exec frr-bgp vtysh -c "show bfd peers brief" -c "show zebra client summary" 2>&1 | head -20 | sed 's/^/    frr: /'
+  docker exec go-router bgprouter cli -c "show bgp summary" 2>&1 | head -12 | sed 's/^/    go: /'
+  docker logs frr-bgp 2>&1 | grep -iE "bgp|bfd|zebra" | tail -10 | sed 's/^/    frr log: /'
+fi
 wait_for 90 "OSPF adjacency Full (FRR view)"        sh -c 'docker exec frr-ospf vtysh -c "show ip ospf neighbor" | grep -q "10.255.0.1.*Full"'
 wait_for 90 "IS-IS adjacency Up (FRR view)"         sh -c 'docker exec frr-isis vtysh -c "show isis neighbor" | grep -q "go-router.*Up"'
 wait_for 60 "FRR-BGP learned 172.16.0.0/24 (AS 65001)" sh -c 'docker exec frr-bgp vtysh -c "show ip bgp 172.16.0.0/24" | grep -q 65001'
