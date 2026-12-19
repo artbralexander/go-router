@@ -107,3 +107,15 @@ func TestISISRedistMetricLab(t *testing.T) {
 	r1.s.reconfigure(&cfg)
 	eventually(t, 10*time.Second, "metric 1000 + link", func() bool { return metric() == before+900 })
 }
+
+func TestCLIConfigureISISRedist(t *testing.T) {
+	e := newE2ERig(t, "router-id 1.1.1.1\nrouter isis\n net 49.0001.0000.0000.0001.00\n redistribute static\nend\n")
+	e.mustApply(t, "router isis", "redistribute static metric 500", "end")
+	if c := e.r.config(); c.ISIS.RedistOptions["static"].Metric == nil || *c.ISIS.RedistOptions["static"].Metric != 500 {
+		t.Fatalf("%+v", c.ISIS.RedistOptions)
+	}
+	e.mustApply(t, "router isis", "redistribute static", "end")
+	if c := e.r.config(); len(c.ISIS.RedistOptions) != 0 || len(c.ISIS.Redistribute) != 1 {
+		t.Fatalf("options stay: %+v", c.ISIS)
+	}
+}
