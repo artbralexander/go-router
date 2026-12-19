@@ -345,7 +345,7 @@ Do not merge into `main`.
 | Firewall completeness (FQDN groups, conn limits, ext headers, shadowed rules) | specialist 1 | `vp-firewall2` | merged |
 | Firewall gaps (NPTv6, pool options, dynamic groups, notrack/timeouts) and a fresh VyOS docs sweep | specialist 1 | `vp-firewall3` | merged |
 | VyOS sweep items: SYN proxy, bridge firewall, PPPoE server (if allowed), broadcast relay, sysctl, PKI | specialist 1 | `vp-services3` | merged (PKI not started) |
-| PKI (trustpoints, self-signed/CSR, HTTPS and TLS syslog) and PPPoE server completeness | specialist 1 | `vp-pki` | running |
+| PKI (trustpoints, self-signed/CSR, HTTPS and TLS syslog) and PPPoE server completeness | specialist 1 | `vp-pki` | merged (PPPoE RADIUS needs ppp-radius in the image: decision) |
 | System/management and SNMP extensions | specialist 2 | `vp-system2` | merged |
 | Routing protocol P2/P3 gaps (SPF throttling, OSPF HMAC-SHA, filter-list, RPKI caches, IS-IS levels, MPLS extras) | specialist 2 | `vp-protocols3` | merged |
 | OSPF p2mp/NBMA, BGP peer templates, LLGR, LDP session protection | specialist 2 | `vp-protocols4` | merged |
@@ -516,3 +516,14 @@ Do not merge into `main`.
 - Post-merge check on parity (protocols4 and igpgr): go test ok (139 s), race ok (239 s); verify 193/0, reconfig 142/0, protocols4 43/0, gr/igp 42/0, gr 52/0, mwan 89/0. One of these labs left 3 containers behind.
 - frr-bgp Idle (reported by vp-protocols3 once and vp-igpgr twice): not reproduced. In 10 full recreates on parity, frr-bgp's session came up in 4-6 s each time, with go-router's link to it on eth0, eth1, eth4 or eth5, so the interface order is ruled out. Both sightings were while agents rebuilt their own images, and a rebuild cleared it once. A stale or partly built image is the likely cause, not proven. The diagnostic loop (scratchpad bgpidle.sh) collects FRR's neighbour, BFD, zebra-client and interface state if it recurs.
 - lab/protocols4 left p4-fa, p4-fb and p4-go running; it now tears down unless KEEP=1. All labs under lab/ now clean up, or run with --rm.
+- Merged vp-pki:
+  - PKI: trustpoints with self-signed, terminal or local-CA enrollment; `crypto pki enroll|authenticate|import|export`; `crypto key generate|import|zeroize`.
+  - `ip http secure-trustpoint`; mutual TLS for syslog (`transport tls trustpoint`); expiry warnings; expired certificates refused. Private keys stay in the key store (0600), never in the configuration.
+  - PPPoE server: `username X password` in managed chap/pap-secrets blocks, `ip local pool`, CHAP/PAP, idle and absolute timeouts, per-MAC session limits, AC and service names, `show pppoe server sessions`, `clear pppoe session`.
+  - Branch evidence: pki 27/0, pppoe-server 26/0, verify 193/0 (after a fourth frr-bgp Idle sighting, fixed by recreating), reconfig 142/0, cfgmgmt 60/0, race ok.
+  - The coordinator fixed the bug found in lab/system.sh. sysctl kept its saved originals in one fixed file, so a second daemon on the same filesystem restored and deleted them (3 checks failed). The file now sits next to each API socket; TestSysctlSavedPerAPISocket covers it.
+  - The coordinator added diagnostics to verify.sh: when frr-bgp's session does not come up, the output shows FRR's neighbor state, BFD peers, zebra clients and log.
+  - Decisions for the user:
+    - (1) Add Alpine's ppp-radius to the image, for PPPoE RADIUS.
+    - (2) The invented commands `validity DAYS` and `enrollment trustpoint X`.
+    - (3) `username X password Y` means a PPP user only.
