@@ -302,6 +302,18 @@ What the checks cover:
 
 ## MTU lab
 
+## PKI and PPPoE server labs
+
+`lab/pki.sh` runs in the lab image (`docker run --rm --privileged -v "$PWD/lab:/lab:ro"
+--entrypoint sh bgplab-gorouter /lab/pki.sh`, after building `lab/pki/pkitool` as its
+header says): a local CA and the web UI checked with `curl --cacert` (or the helper when
+the image has no curl), a CSR signed by an outside CA and imported, live renewal, an
+expired certificate refused, TLS syslog with mutual authentication to a receiver that
+requires the router's client certificate, key files at 0600 and no key in the
+configuration. `lab/pppoe-server.sh` runs two bgprouter containers (the PPPoE client is
+the subscriber): users from the configuration, a pool, PAP and CHAP, the per-MAC limit,
+`show pppoe server sessions` and `clear pppoe session`.
+
 `lab/mtu.sh` checks interface MTUs against a real kernel and pppd: a 1500-byte PPPoE
 session over a 1508-byte port, subinterfaces, tunnels, SVIs, and removal of `mtu`. Run it
 in a private Docker daemon on a host with PPP support:
@@ -1047,6 +1059,12 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | Mesh certificates are refused | Check the clock and `trust root-key` (or that every site holds the same `shared-secret key`); `show wireguard mesh sites` shows the serial and time left. |
 | A new PPPoE client is missing from running configuration | Enter both `source interface eth0` and `ppp chap hostname USER` under the dial interface. Use `show pppoe` to verify the source. |
 | A PPPoE session does not come up | `show pppoe` (worker state, kernel session), the log for the PPP negotiation, and that `/dev/ppp` exists (kernel PPP support). |
+| A subscriber fails CHAP or PAP against the PPPoE server | `username NAME password` must match the client's secret; the router's users are in the `# BEGIN bgprouter` block of `/etc/ppp/chap-secrets` and `pap-secrets` (a hand-written line for the same name outside the block may win: pppd uses the first match). `ppp authentication pap` needs the client to accept PAP. The unit `ppp-users` logs `PPP users not removed` when it cannot write the files. |
+| `show pppoe server sessions` is empty while `show pppoe` lists kernel sessions | The records come from the ip-up script in the concentrator's temporary directory; sessions that were up before the concentrator restarted are not listed (a restart drops them anyway). A missing MAC (`-`) means pppd's plugin exported none. |
+| Subscribers are refused: `PADI ignored - No free session slots` in the log | The pool or the session count is exhausted, or `sessions per-mac limit` is reached for that MAC (`attempted to create more than N session(s)`). |
+| `ip http secure-trustpoint` is refused or the web UI is down | The trustpoint has no certificate (`crypto pki enroll` or `import`), the certificate expired or is not yet valid (check the clock), or the key pair is missing or does not match: `show crypto pki trustpoints` names the problem. A live change is rolled back with the reason. |
+| TLS syslog with a trustpoint sends nothing | `show logging` shows the connection error: the server's certificate does not chain to the trustpoint's CA certificates or is not valid for the configured host name or address, or the server refused the router's client certificate (expired, or from a CA it does not trust). |
+| Log says `certificate expires soon` or `certificate expired` | Renew: `crypto pki enroll NAME` (selfsigned, local CA) or a new CSR and `crypto pki import NAME pem ...`; then `write memory`. The web UI serves the new certificate at once; syslog uses it from the next connection. |
 | No DHCPv6 leases | `show ipv6 dhcp binding`; the LAN needs an `ipv6 dhcp pool` whose address range lies in the interface's on-link /64, and clients must ask for IA_NA (SLAAC-only hosts never appear). |
 | A downstream router gets no delegated prefix | `show ipv6 dhcp statistics`: `pd-no-prefix` means the local pool is exhausted (`show ipv6 local pool`); `no-pool` means a relayed request whose relay link address no `link-address` holds, or the pool's `vrf` is not the one the request arrives in. The pool needs `prefix-delegation pool` or a reservation for the router's DUID. |
 | A delegated prefix is bound but unreachable | `show ipv6 dhcp binding`: `Via -` is a relayed request whose agent is not on a connected network, so the agent (`show ipv6 dhcp relay binding` on it) or a static route must route it; `show ipv6 route` shows the `D` route otherwise. The downstream router needs a route back (on bgprouter, `ipv6 address autoconfig` on its WAN). Log lines `delegated prefix routed` and `delegated prefix route removed` name prefix, next hop and VRF. |

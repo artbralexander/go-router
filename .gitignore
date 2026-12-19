@@ -10,3 +10,4 @@
 vm/out/
 vm/stage/
 lab/fwaccel/probe.bin
+/lab/pki/pkitool
