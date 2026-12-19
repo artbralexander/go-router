@@ -385,6 +385,9 @@ func compileRulesetPol(c *FirewallConfig, d *DHCP6Config, control []string, vrfO
 	if pol, err = buildFWPolicy(c, vrfOf); err != nil {
 		return "", nil, err
 	}
+	if opts.NoSynProxy {
+		pol.dropSynProxy()
+	}
 	ftDevs := ftDevices(&pol.Accel, opts)
 	zbf, err := planZones(c)
 	if err != nil {
@@ -475,6 +478,9 @@ func compileRulesetPol(c *FirewallConfig, d *DHCP6Config, control []string, vrfO
 	w("  chain input {")
 	w("    type filter hook input priority filter; policy %s;", inPol)
 	fwStateRules(w)
+	for _, l := range synproxyRules(pol, opts) {
+		w("    %s", l)
+	}
 	w("    ct state invalid drop")
 	w("    iifname \"lo\" accept")
 	if d != nil && inPol == "drop" {
@@ -524,6 +530,9 @@ func compileRulesetPol(c *FirewallConfig, d *DHCP6Config, control []string, vrfO
 		w("    %s", l)
 	}
 	fwStateRules(w)
+	for _, l := range synproxyRules(pol, opts) {
+		w("    %s", l)
+	}
 	for _, l := range chains["forward"] {
 		w("    %s", l)
 	}
@@ -666,6 +675,12 @@ func loadFirewall(c *Config) error {
 			script = dynKeepMembers(script, c, dynParseSets(data))
 		}
 		err = fibHint(runNft(script))
+		if err != nil && pol.hasSynProxy() && !opts.NoSynProxy && strings.Contains(err.Error(), "synproxy") {
+			opts.NoSynProxy = true
+			slog.Warn("firewall: the kernel refused the SYN proxy (no nft_synproxy); synproxy entries permit without it", "err", err)
+			continue
+		}
+		synproxySetNote(pol, opts, err)
 		if err != nil {
 			if len(devs) == 0 {
 				return err // the ruleset without a flowtable was refused: a real error

@@ -149,7 +149,11 @@ func ctWrite(name, val string) error {
 // setting the kernel refuses (no conntrack module, or a container that cannot
 // write /proc/sys) is logged and shown by "show conntrack statistics"; the
 // rest still applies.
-func ctApply(c *ConntrackConfig) {
+func ctApply(c *ConntrackConfig) { ctApplyExtra(c, nil) }
+
+// ctApplyExtra is ctApply with further settings other features need (the SYN
+// proxy's nf_conntrack_tcp_loose), saved and restored the same way.
+func ctApplyExtra(c *ConntrackConfig, extra map[string]string) {
 	ctMu.Lock()
 	defer ctMu.Unlock()
 	saved := map[string]string{}
@@ -160,6 +164,7 @@ func ctApply(c *ConntrackConfig) {
 		}
 	}
 	want := c.sysctls()
+	maps.Copy(want, extra)
 	errs := map[string]string{}
 	for _, k := range slices.Sorted(maps.Keys(want)) {
 		if _, ok := saved[k]; !ok {

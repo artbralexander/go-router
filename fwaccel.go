@@ -180,6 +180,9 @@ type fwCompileOpts struct {
 	NoFlowtable bool
 	NoHWOffload bool
 	NoCounter   bool
+	// NoSynProxy: the kernel has no nft synproxy; synproxy entries permit
+	// without it (fw_synproxy.go)
+	NoSynProxy bool
 }
 
 // fwLinkPresent tells whether a device exists; a flowtable cannot name a

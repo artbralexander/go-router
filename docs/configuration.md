@@ -2448,6 +2448,7 @@ ip access-list logging interval 500              ! at most one log line per entr
 ip access-list extended FROM-WAN
  10 permit tcp any host 192.0.2.10 eq 22 connection-limit 3 per-source
  20 permit tcp any any eq 443 rate-limit 50 second burst 100 per-source
+ 30 permit tcp any host 192.0.2.11 eq 80 synproxy mss 1460 wscale 7   ! the router answers SYNs (inbound groups only)
 ipv6 access-list EDGE6-HDRS
  deny ipv6 any any routing-type 0                ! also hbh, routing, dest-option
  permit ipv6 any any
@@ -2457,7 +2458,8 @@ ipv6 access-list EDGE6-HDRS
 `time-range`. JSON: entries take `sequence`, `remark` (with action `remark`), `inactive`,
 `dscp`, `ttl`, `packet_length`, `tcp_flags`, `time_range`, `log_cookie`, `mac_source`,
 `hop_by_hop`, `routing`, `routing_type`, `dest_option`, `rate_limit` (`rate`, `unit`,
-`burst`, `per_source`), `connection_limit` (`max`, `per_source`);
+`burst`, `per_source`), `connection_limit` (`max`, `per_source`), `synproxy` (`mss`, `wscale`,
+[firewall.md](firewall.md#syn-proxy));
 `firewall.time_ranges`, `firewall.log_level` and `firewall.acl_log_interval_ms`. Limits
 and extension headers are described in [firewall.md](firewall.md#limits-on-entries).
 

@@ -76,6 +76,8 @@ type ACE struct {
 	// dynamic object group; 0 seconds: it stays until cleared
 	AddToGroup string `json:"add_to_group,omitempty"`
 	AddTimeout int    `json:"add_to_group_timeout,omitempty"`
+	// synproxy [mss N] [wscale N] (fw_synproxy.go)
+	SynProxy *ACLSynProxy `json:"synproxy,omitempty"`
 }
 
 // IPv6ACE was an address-only entry; it is now the general one (NAT64 still
@@ -149,6 +151,8 @@ type aclRule struct {
 	// AddGroup is the dynamic group the source joins, for AddTimeout seconds
 	AddGroup   string
 	AddTimeout int
+	// SynProxy: the router answers the SYN (fw_synproxy.go)
+	SynProxy *ACLSynProxy
 	// XDPDefer says why XDP cannot decide a packet this rule matches; such a
 	// packet is passed on, and nftables decides. Empty: XDP can enforce it.
 	XDPDefer string
@@ -434,6 +438,9 @@ func aceRuleG(e ACE, v6 bool, env *aclEnv) (aclRule, error) {
 	if err := aceExt(&r, e, v6); err != nil {
 		return r, err
 	}
+	if err := aceSynProxy(&r, e); err != nil {
+		return r, err
+	}
 	if r.Proto, err = aclProtoNum(e.Protocol, v6); err != nil {
 		return r, err
 	}
@@ -626,6 +633,8 @@ func (r *aclRule) perPacket() string {
 		return "matches IPv6 extension headers"
 	case r.AddGroup != "":
 		return "adds its source to a dynamic object group"
+	case r.SynProxy != nil:
+		return "uses the SYN proxy"
 	case r.SrcGroup != nil && r.SrcGroup.Learned || r.DstGroup != nil && r.DstGroup.Learned:
 		return "uses a dynamic object group"
 	}
@@ -905,6 +914,9 @@ func buildFWPolicy(f *FirewallConfig, vrfOf func(string) string) (*fwPolicy, err
 		if err != nil {
 			return nil, err
 		}
+		if err := synproxyCheckBinding(prog, g, vrfOf); err != nil {
+			return nil, err
+		}
 		if prog != nil && g.Direction == "out" {
 			for _, r := range prog.Rules {
 				if r.MAC != nil || r.MACGroup != "" {
@@ -980,6 +992,25 @@ func nftACLRule(p *aclProg, i int) []string {
 // prefix for the counter key (ct_notrack.go).
 func nftACLRuleAs(p *aclProg, i int, permit, deny, keyPfx string) []string {
 	r := p.Rules[i]
+	parts := nftACLParts(p, i)
+	key := keyPfx + p.ruleKey(i)
+	verdict := map[bool]string{true: permit, false: deny}[r.Permit]
+	logPfx := "acl " + p.Name + " " + map[bool]string{true: "permit", false: "deny"}[r.Permit] + ": "
+	if r.Cookie != "" {
+		logPfx = r.Cookie + ": "
+	}
+	logStmt := fwLogStmt(logPfx, p.LogLevel)
+	if r.Log && p.LogLimit != "" {
+		logStmt = "limit rate " + p.LogLimit + " " + logStmt
+	}
+	out := synproxyNotrack(p, i, keyPfx)
+	return append(out, nftAlternatives(parts, ruleAlts(&r, p.V6), p.nftLimits(i), r.Log, logStmt, verdict, key)...)
+}
+
+// nftACLParts are the nftables matches of entry i, without its alternatives
+// (service group members, time periods), limits, log or verdict.
+func nftACLParts(p *aclProg, i int) []string {
+	r := p.Rules[i]
 	ip := "ip"
 	if p.V6 {
 		ip = "ip6"
@@ -1054,18 +1085,7 @@ func nftACLRuleAs(p *aclProg, i int, permit, deny, keyPfx string) []string {
 	if r.MACGroup != "" {
 		parts = append(parts, "ether saddr @"+ogSetName("mac", r.MACGroup))
 	}
-	parts = append(parts, nftExtHdr(&r)...)
-	key := keyPfx + p.ruleKey(i)
-	verdict := map[bool]string{true: permit, false: deny}[r.Permit]
-	logPfx := "acl " + p.Name + " " + map[bool]string{true: "permit", false: "deny"}[r.Permit] + ": "
-	if r.Cookie != "" {
-		logPfx = r.Cookie + ": "
-	}
-	logStmt := fwLogStmt(logPfx, p.LogLevel)
-	if r.Log && p.LogLimit != "" {
-		logStmt = "limit rate " + p.LogLimit + " " + logStmt
-	}
-	return nftAlternatives(parts, ruleAlts(&r, p.V6), p.nftLimits(i), r.Log, logStmt, verdict, key)
+	return append(parts, nftExtHdr(&r)...)
 }
 
 // ruleAlts are the alternatives of a rule: its service group members times the

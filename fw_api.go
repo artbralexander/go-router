@@ -190,6 +190,7 @@ type ACLEntryView struct {
 	Remark   bool   `json:"remark,omitempty"`
 	Inactive bool   `json:"inactive,omitempty"`
 	TimeOff  bool   `json:"time_inactive,omitempty"` // its time range is not active now
+	Note     string `json:"note,omitempty"`          // e.g. the SYN proxy is not active (fw_synproxy.go)
 	Packets  uint64 `json:"packets"`
 	Bytes    uint64 `json:"bytes"`
 }
@@ -218,6 +219,9 @@ func aclViews(c *Config, cnt map[string]fwCount) []ACLView {
 				if tr := f.timeRange(e.TimeRange); tr != nil && !tr.active(fwNow()) {
 					v.TimeOff = true
 				}
+			}
+			if e.SynProxy != nil {
+				v.Note = synproxyNote()
 			}
 			n := sumKey(cnt, fmt.Sprintf("%s %s seq %d", fam, name, e.Sequence))
 			v.Packets, v.Bytes = n.Packets, n.Bytes

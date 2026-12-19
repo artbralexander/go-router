@@ -271,6 +271,50 @@ Limited entries change verdict within a connection, so an interface with one in 
 inbound list stays out of the flowtable, and XDP leaves the entry to nftables.
 `show firewall explain ... over-limit` shows where a packet over the limits ends up.
 
+### SYN proxy
+
+```
+ip access-list extended FROM-WAN
+ 10 permit tcp any host 192.0.2.10 eq 443 synproxy
+ 20 permit tcp any host 192.0.2.11 eq 80 synproxy mss 1400 wscale 5
+interface eth0
+ ip access-group FROM-WAN in
+```
+
+`synproxy [mss N] [wscale N]` on a TCP permit entry (an extension; VyOS `synproxy`, and in
+spirit IOS `ip tcp intercept`, which this router does not have) makes the router answer the
+client's SYN itself, with a SYN cookie. Only when the client's ACK proves the handshake is
+real does the router open the connection to the server and splice the two together. A SYN
+flood with forged sources never reaches the server and fills no connection-tracking table.
+
+- `mss` (536-65495, default 1460, IPv6 1440) and `wscale` (0-14, default 7) are what the
+  router offers the client in its SYN-ACK; they should match the servers behind it, since
+  the client keeps them for the whole connection. Timestamps and SACK are always offered.
+- The router generates three parts: in the inbound list's chain (before connection
+  tracking) the entry's SYNs get `notrack`; in the `input` and `forward` chains, before
+  `ct state invalid drop`, the entry's untracked SYNs and invalid ACKs go to nftables
+  `synproxy`; and while any bound list has such an entry, `net.netfilter.nf_conntrack_tcp_loose`
+  is set to 0, so that the client's ACK counts as invalid instead of opening a tracked
+  connection mid-stream. The previous value is restored when the last entry goes (it is
+  kept in `/run/bgprouter/conntrack-sysctl.json`, like the `ip nat translation` timeouts).
+- With `nf_conntrack_tcp_loose` 0, TCP connections that were open before connection
+  tracking saw them (for example after a reboot with the firewall loaded late, or flows
+  moved from another router without conntrack synchronisation) are invalid and not picked
+  up again: their clients must reconnect. This is global, not only for proxied traffic.
+- Only an **inbound** interface access group can use such a list, on an interface that is
+  not in a VRF (the proxy's own packets are routed in the main table). Outbound groups,
+  zone class maps, NAT, policy routing, QoS and conntrack exclusions refuse it. It cannot be
+  combined with `established`, `match-all`/`match-any`, `connection-limit` (the SYN is not
+  tracked) or `add-to-group`; `rate-limit` is allowed and counts every packet of the entry.
+- A proxied connection needs sequence-number translation on every packet, so the
+  interface stays out of the flowtable and XDP leaves the entry to nftables
+  (`show firewall acceleration` says "uses the SYN proxy").
+- The proxy rules count in the `input` and `forward` chains under the comment
+  `synproxy ip LIST seq N` (`show firewall`); `show access-lists` counts the entry itself as
+  usual.
+- Needs the kernel's `nft_synproxy` (with `nf_synproxy_core`); a kernel without it refuses
+  the ruleset and the router logs the error.
+
 ### Time ranges
 
 ```

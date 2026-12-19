@@ -78,6 +78,9 @@ func (c *cliCtx) showACLs(family, name string) error {
 			if e.TimeOff {
 				tail = append(tail, "time-range inactive")
 			}
+			if e.Note != "" {
+				tail = append(tail, e.Note)
+			}
 			t := ""
 			if len(tail) > 0 {
 				t = " (" + strings.Join(tail, ", ") + ")"
