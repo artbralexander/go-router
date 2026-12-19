@@ -340,7 +340,7 @@ Do not merge into `main`.
 | Management VRF for SSH, RADIUS, TACACS+, method lists | specialist 1 | `vp-aaa` | running |
 | PBR DSCP (done by coordinator: works through ACLs); VRF leak attribute preservation | specialist 3 | `vp-protocols2` | running |
 | HA: conntrack sync (conntrackd-free, ctnetlink), NAT state, VRRP extras | specialist 2 | `vp-ha` | done, merged |
-| Tunnels: GRETAP, standalone VXLAN, GENEVE, keepalives, DMVPN (mGRE + NHRP) | specialist 2 | `vp-tunnels2` | queued |
+| Tunnels: GRETAP, standalone VXLAN, GENEVE, keepalives, DMVPN (mGRE + NHRP) | specialist 2 | `vp-tunnels2` | running |
 | Routing protocol completeness (fresh FRR/VyOS comparison) | specialist 3 | `vp-protocols2` | running |
 | Firewall completeness (FQDN groups, conn limits, ext headers, shadowed rules) | rotating | `vp-firewall2` | queued |
 | System/management and SNMP extensions | rotating | `vp-system2` | queued |
