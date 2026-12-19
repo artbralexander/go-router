@@ -345,6 +345,7 @@ Do not merge into `main`.
 | Firewall completeness (FQDN groups, conn limits, ext headers, shadowed rules) | specialist 1 | `vp-firewall2` | merged |
 | Firewall gaps (NPTv6, pool options, dynamic groups, notrack/timeouts) and a fresh VyOS docs sweep | specialist 1 | `vp-firewall3` | merged |
 | VyOS sweep items: SYN proxy, bridge firewall, PPPoE server (if allowed), broadcast relay, sysctl, PKI | specialist 1 | `vp-services3` | merged (PKI not started) |
+| PKI (trustpoints, self-signed/CSR, HTTPS and TLS syslog) and PPPoE server completeness | specialist 1 | `vp-pki` | running |
 | System/management and SNMP extensions | specialist 2 | `vp-system2` | merged |
 | Routing protocol P2/P3 gaps (SPF throttling, OSPF HMAC-SHA, filter-list, RPKI caches, IS-IS levels, MPLS extras) | specialist 2 | `vp-protocols3` | merged |
 | VPP verification (VRRP, DHCP relay, SSH access classes, live changes) | specialist 3 | `vp-qa2` | merged |
