@@ -233,7 +233,7 @@ Owner: branch `vp-routing`.
 | VRF static routes, default routes | `vrf name X protocols static` | COMPLETE | COMPLETE | P0 | | | yes | yes | |
 | Inter-VRF static (`nexthop-vrf`) | `next-hop-vrf` | PARTIAL (interface required) | COMPLETE | P1 | yes | yes | yes | yes | |
 | BFD on static routes in VRFs | `bfd` | PARTIAL (silently ignored in VRFs) | PARTIAL | P2 | | | yes | - | rejected in a VRF with a clear error |
-| Local VRF route leaking by RT | `vrf ... route-target`, leak via BGP | MISSING (RTs without rd ignored) | COMPLETE | P1 | route-target, import/export map | `show ip route vrf` (`V`), `/api/vrf-leak` | yes | yes | not advertised to the importer's BGP peers; global table only via `nexthop-vrf` |
+| Local VRF route leaking by RT | `vrf ... route-target`, leak via BGP | MISSING (RTs without rd ignored) | COMPLETE | P1 | route-target, import/export map | `show ip route vrf` (`V`), `/api/vrf-leak` | yes | yes | wave B (`vp-protocols2`): leaked routes keep the source VRF's next hop and are advertised by the importing VRF's BGP with AS path, communities (standard, extended, large), MED, local-pref and origin; export/import maps see all attributes and tags; origin-VRF marker stops A→B→C re-leaks; `(vrf X)` marker in `show ip route vrf`, `show vrf leaks [VRF]`, `/api/vrf-leak/routes` (`vrfleak_bgp_test.go`, FRR checks in `lab/verify.sh` VRF blue, `lab/routing.sh`). Global table only via `nexthop-vrf` |
 | Overlapping VRFs, isolation | | COMPLETE | COMPLETE | P0 | | | | yes | |
 | PBR (interface) | `policy route`, `set table` | MISSING | COMPLETE | P1 | `ip policy route-map`, `ipv6 policy route-map` | `show ip[v6] policy`, `show route-map` counters | yes | yes | |
 | PBR matches | `source/destination/protocol/port`, `packet-length`, `dscp` | MISSING | COMPLETE | P1 | ACLs (std/ext/IPv6, object groups, `dscp`), `match length` | | yes | yes | DSCP through the ACL `dscp` keyword (TestPBRMatchesDSCP; unit-tested only); no packet-mark match (not IOS) |
@@ -511,10 +511,15 @@ Owner: branch `vp-protocols`.
 | Neighbor routes, received/advertised routes, soft clear | `show ip bgp neighbors X ...`, `clear ip bgp X soft in/out` | COMPLETE | COMPLETE | P0 | - | yes | yes | yes | |
 | Graceful shutdown | `bgp graceful-shutdown`, GSHUT community | PARTIAL (received GSHUT lowers local-pref) | COMPLETE | P2 | `bgp graceful-shutdown` | `show ip bgp PREFIX`, `advertised-routes` | unit + live | yes (FRR sees `graceful-shutdown`) | all instances at once (as FRR); no per-neighbor form |
 | Neighbor shutdown with message | `shutdown message` | PARTIAL (`neighbor X shutdown`) | PARTIAL | P3 | | | | - | no RFC 8203 message |
-| OSPF stub, NSSA, totally stubby, area range, authentication, per-interface cost/priority/network | `area`, `interface` | COMPLETE | COMPLETE | P0 | yes | yes | yes | yes (FRR) | no `auto-cost reference-bandwidth` (cost 10 unless set, P2), no HMAC-SHA for OSPFv2 (MD5 only, P2) |
-| IS-IS levels, metric style, overload, default-information, authentication | `protocols isis` | COMPLETE | COMPLETE | P1 | yes | yes | yes | yes (FRR) | no redistribute route-map/metric (P2) |
+| OSPF stub, NSSA, totally stubby, area range, authentication, per-interface cost/priority/network | `area`, `interface` | COMPLETE | COMPLETE | P0 | yes | yes | yes | yes (FRR) | `auto-cost reference-bandwidth` added in wave B; no HMAC-SHA for OSPFv2 (MD5 only, P2) |
+| IS-IS levels, metric style, overload, default-information, authentication | `protocols isis` | COMPLETE | COMPLETE | P1 | yes | yes | yes | yes (FRR) | redistribute metric/route-map added in wave B |
 | BFD per protocol with profiles | `bfd profile`, `neighbor X bfd profile` | COMPLETE | COMPLETE | P1 | yes | `show bfd peers` | yes | yes | |
-| Local VRF leaks in the importing VRF's BGP | `import vrf` / RT import | MISSING (not advertised) | PARTIAL | P1 | (automatic, as on IOS) | `show ip route vrf` (`V`) | yes | - | only routes in the source VRF's BGP table; AS path and communities not carried over; no Docker lab check |
+| Local VRF leaks in the importing VRF's BGP | `import vrf` / RT import | MISSING (not advertised) | COMPLETE | P1 | (automatic, as on IOS) | `show ip route vrf` (`(vrf X)`), `show vrf leaks`, `show bgp vrf X` (`NH@VRF`) | unit + lab (FRR sees AS path, community, large community, origin) | yes (kernel; VPP through the same RIB) | every leaked route is offered to the importing VRF's BGP, with the source's BGP attributes when it has them (MED = metric, origin incomplete otherwise); a leaked path competes by normal best-path rules, so a shorter leaked AS path can win over a local one |
+| VRF leak attributes and maps | `route-map` on `import vrf` | PARTIAL (maps saw prefix and metric only) | COMPLETE | P1 | `export map`, `import map` in `vrf definition` | `show vrf leaks` | `TestVRFLeakMaps` | n/a | `set` actions apply to the BGP copy; the RIB copy takes metric (MED) and tag |
+| OSPF/OSPFv3 auto-cost | `auto-cost reference-bandwidth` | MISSING | COMPLETE | P2 | `auto-cost reference-bandwidth MBPS` | `show ip ospf interface` (cost) | unit + in-memory lab | yes (FRR sees cost 20/110) | speed read from sysfs when the interface starts or the process is reconfigured; a renegotiated link speed is not followed; unknown speed counts as 10 Mbit/s |
+| IS-IS redistribution metric and route-map | `redistribute X metric N route-map M` | MISSING (fixed metric) | COMPLETE | P2 | `redistribute P [metric N] [route-map M]` | `show isis database` | unit + lab (FRR sees metric 510) | yes | no per-level redistribution, no `level-1`/`level-2` keyword |
+| OSPF area filter-list | `area X filter-list prefix NAME in/out` | MISSING | COMPLETE | P2 | `area ID filter-list prefix NAME in\|out` | `show running-config` | unit + in-memory ABR lab + FRR lab (summary removed and restored) | yes | OSPFv2 only; type 3 only; the no-form needs the dotted area ID as shown in running-config |
+| BGP best-path reason | `show ip bgp PREFIX` (FRR "bestpath reason") | MISSING | COMPLETE | P3 | - | `show ip bgp PREFIX` (`best (AS Path)`) | unit + lab | n/a | reason against the next best usable path |
 
 Notes for routing protocol quality of life: code in `igp_policy.go`, `ospf_network.go`,
 `bgp_qol.go`, `vrfleak_bgp.go`, `ios_protocols.go`, `cli_protocols.go`; tests in
@@ -525,6 +530,28 @@ protocol options" (the lab configuration now uses a network statement, `passive-
 default`, `default-information originate always`, a redistribute route-map with
 `match source-protocol`/`set tag` and `distance bgp 21 200 200`). All of it is control
 plane: both dataplanes receive routes through the same RIB, nothing VPP-specific changed.
+
+Wave B (`vp-protocols2`) code: `vrfleak.go`, `vrfleak_bgp.go`, `cli_vrfleak.go`,
+`bgp_gshut.go`, `ospf_autocost.go`, `isis_redist.go`, `ospf_filter.go`, best-path reasons
+in `bgp_rib.go`. All control plane; both dataplanes take the result through the RIB.
+
+Still MISSING against FRR/VyOS (priority):
+
+| Gap | Pri | Note |
+|---|---|---|
+| SPF and LSA throttling (`timers throttle spf`, `timers throttle lsa`) | P2 | the OSPF engine runs SPF on a 1 s tick; needs an event-driven SPF first |
+| HMAC-SHA authentication for OSPFv2 (RFC 5709) | P2 | OSPFv2 has MD5 only (OSPFv3 already has RFC 7166 HMAC-SHA) |
+| OSPF point-to-multipoint and non-broadcast networks | P3 | broadcast and point-to-point only |
+| OSPFv3 `stub-router` / max-metric | P3 | OSPFv2 only |
+| BGP peer templates (`template peer-policy/peer-session`) | P3 | peer groups cover most uses |
+| `neighbor X filter-list` (AS-path ACL per neighbor) and `show ip bgp filter-list/prefix-list/route-map` | P2 | as-path lists only inside route-maps |
+| RFC 8203 shutdown communication | P3 | `neighbor X shutdown` sends a plain Cease |
+| Several RPKI caches with preference | P2 | one cache per instance |
+| IS-IS per-level redistribution, L2→L1 route leaking with distribute-list | P2 | redistribution goes into every level the router runs |
+| MPLS label range, explicit-null, LDP-IGP synchronisation, LDP session protection | P2 | MPLS area |
+| VPLS MAC limit, pseudowire MTU mismatch reporting | P3 | L2VPN area |
+| Per-route-type OSPF distances, VRF BGP distances | P3 | |
+
 
 
 ## 15. CLI and web UI consistency
