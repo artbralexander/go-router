@@ -225,3 +225,30 @@ func TestCLIBGPTemplate(t *testing.T) {
 		t.Errorf("running configuration:\n%s", run)
 	}
 }
+
+func TestBGPTemplateShow(t *testing.T) {
+	c, err := parseIOS(bgpTemplateIOS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out strings.Builder
+	printBGPTemplates(&cliCtx{out: &out}, redactedConfig(c).BGP, "session", []string{"IBGP"})
+	s := out.String()
+	for _, want := range []string{"Template: IBGP\n Inherits: BASE\n", " Locally configured session commands:\n  update-source 10.0.0.1\n  timers 5 15\n",
+		" Inherited session commands:\n  remote-as 65000\n", "Used by: 10.0.0.2, 10.0.0.3"} {
+		if !strings.Contains(s, want) {
+			t.Errorf("missing %q in\n%s", want, s)
+		}
+	}
+	if strings.Contains(s, "basepw") || strings.Contains(s, "timers 10 30") {
+		t.Errorf("secret or overridden line shown:\n%s", s)
+	}
+	out.Reset()
+	printBGPTemplates(&cliCtx{out: &out}, c.BGP, "policy", []string{"RR"})
+	if s := out.String(); !strings.Contains(s, "Inherits: COMMON (seq 10), LOW (seq 5), HIGH (seq 20)") || !strings.Contains(s, "  weight 200\n") || strings.Contains(s, "weight 100") {
+		t.Errorf("%s", s)
+	}
+	if red := redactIOS(renderIOS(c)); strings.Contains(red, "basepw") {
+		t.Error("template password not redacted")
+	}
+}

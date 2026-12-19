@@ -503,3 +503,112 @@ func renderNeighborInherit(w func(int, string, ...any), n NeighborConfig) {
 		w(1, "neighbor %s inherit peer-policy %s", n.Address, n.InheritPolicy)
 	}
 }
+
+// ---- show ip bgp template peer-session|peer-policy [NAME]
+
+func bgpTemplateShowNode() *cliNode {
+	show := func(kind string) func(c *cliCtx, a []string) error {
+		return func(c *cliCtx, a []string) error {
+			var cfg Config
+			if err := c.get("/api/config", &cfg); err != nil {
+				return err
+			}
+			if cfg.BGP == nil {
+				fmt.Fprintln(c.out, "% BGP not active")
+				return nil
+			}
+			printBGPTemplates(c, cfg.BGP, kind, a)
+			return nil
+		}
+	}
+	node := func(kind, help string) *cliNode {
+		return kw("peer-"+kind, help, param("WORD", "Template name").do(show(kind))).do(show(kind))
+	}
+	return kw("template", "Display peer templates",
+		node("session", "Display peer-session templates"), node("policy", "Display peer-policy templates"))
+}
+
+// templateLines renders one template's own settings as its block lines.
+func templateLines(kind string, t BGPTemplate) []string {
+	var lines []string
+	w := func(depth int, f string, a ...any) {
+		if depth == 2 {
+			lines = append(lines, fmt.Sprintf(f, a...))
+		}
+	}
+	m := map[string]BGPTemplate{"x": t}
+	if kind == "session" {
+		renderBGPTemplates(w, &BGPConfig{SessionTemplates: m})
+	} else {
+		renderBGPTemplates(w, &BGPConfig{PolicyTemplates: m})
+	}
+	return slices.DeleteFunc(lines, func(l string) bool { return strings.HasPrefix(l, "inherit ") })
+}
+
+func printBGPTemplates(c *cliCtx, bg *BGPConfig, kind string, only []string) {
+	m := bg.SessionTemplates
+	if kind == "policy" {
+		m = bg.PolicyTemplates
+	}
+	names := make([]string, 0, len(m))
+	for name := range m {
+		if len(only) == 0 || only[0] == name {
+			names = append(names, name)
+		}
+	}
+	sort.Strings(names)
+	if len(names) == 0 && len(only) > 0 {
+		fmt.Fprintf(c.out, "%% No peer-%s template %s\n", kind, only[0])
+		return
+	}
+	for _, name := range names {
+		t := m[name]
+		var chain NeighborConfig
+		var via []string
+		if kind == "session" {
+			chain = bg.sessionChain(name, 1)
+			if t.Inherit != "" {
+				via = append(via, t.Inherit)
+			}
+		} else {
+			chain = bg.policyChain(name, 1)
+			for _, r := range t.Policies {
+				via = append(via, fmt.Sprintf("%s (seq %d)", r.Name, r.Seq))
+			}
+		}
+		own := templateLines(kind, t)
+		var inherited []string
+		for _, l := range templateLines(kind, BGPTemplate{NeighborConfig: chain}) {
+			if !slices.Contains(own, l) {
+				inherited = append(inherited, l)
+			}
+		}
+		fmt.Fprintf(c.out, "Template: %s\n", name)
+		if len(via) > 0 {
+			fmt.Fprintf(c.out, " Inherits: %s\n", strings.Join(via, ", "))
+		}
+		fmt.Fprintf(c.out, " Locally configured %s commands:\n", kind)
+		for _, l := range own {
+			fmt.Fprintf(c.out, "  %s\n", l)
+		}
+		fmt.Fprintf(c.out, " Inherited %s commands:\n", kind)
+		for _, l := range inherited {
+			fmt.Fprintf(c.out, "  %s\n", l)
+		}
+		users := bg.templateUsers(kind, name)
+		if len(users) == 0 {
+			users = []string{"none"}
+		}
+		fmt.Fprintf(c.out, " Used by: %s\n\n", strings.Join(users, ", "))
+	}
+}
+
+// showNeighborTemplates prints the templates a neighbor inherits, as IOS does.
+func (c *cliCtx) showNeighborTemplates(n BGPNeighborStatus) {
+	if n.InheritSession != "" {
+		fmt.Fprintf(c.out, "  Inherits from template %s for session parameters\n", n.InheritSession)
+	}
+	if n.InheritPolicy != "" {
+		fmt.Fprintf(c.out, "  Inherits from template %s for policy parameters\n", n.InheritPolicy)
+	}
+}

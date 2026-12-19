@@ -176,7 +176,8 @@ func bgpPolicyShowFilters(fam string) []*cliNode {
 		f("route-map", "Display routes matching the route-map (with its set actions applied)", "route_map"),
 	}
 	if fam == "ipv4-unicast" {
-		out = append(out, rpkiShowNode()) // bgp_rpki_multi.go
+		out = append(out, rpkiShowNode())        // bgp_rpki_multi.go
+		out = append(out, bgpTemplateShowNode()) // bgp_template.go
 	}
 	return out
 }
