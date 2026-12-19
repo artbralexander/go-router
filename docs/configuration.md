@@ -2199,6 +2199,10 @@ ip access-list extended NAT-OUT                                      ! extended 
  deny   ip any 10.20.0.0 0.0.255.255                                 ! exemption: to the VPN untranslated
  permit ip 192.168.1.0 0.0.0.255 any
 ip nat inside source list NAT-OUT interface eth1 overload            ! a second uplink: one statement per list
+route-map NAT permit 10                                              ! policy NAT: the first matching entry decides,
+ match ip address NAT-OUT                                            !  permit translates, deny exempts; only match ip address
+ match interface eth1                                                !  and match interface are allowed (nat.md)
+ip nat inside source route-map NAT interface eth1 overload
 ip nat hairpin                                                       ! inside hosts reach forwards by the public address
 ip nat service ftp                                                   ! conntrack helper (ALG), off by default; also tftp sip h323 pptp irc
 ip nat service ftp tcp port 2121                                     ! a helper on another port

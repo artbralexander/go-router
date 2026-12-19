@@ -97,6 +97,40 @@ With [`wan uplink`](multi-wan.md), each connection stays on the uplink it starte
 keeps its translation), new connections are shared by weight, and `flush-connections` clears
 a failed uplink's connections.
 
+### Policy NAT with a route-map
+
+`ip nat inside source route-map NAME interface IF|pool P [vrf V] overload` decides by a
+route-map instead of one access list, as on IOS. Its entries are tried in sequence order;
+the first whose matches all hold decides:
+
+- a `permit` entry translates the connection (to the interface's address or the pool);
+- a `deny` entry leaves it untranslated by this statement (later statements may still
+  translate it).
+
+NAT reads two matches: `match ip address ACL [ACL...]` (any of the lists permits the
+source traffic; a list's `deny` line moves on to the next list or entry) and
+`match interface IF [IF...]` (the outgoing interface). An entry without matches matches
+everything; traffic no entry matches is not translated. Any other `match` or a `set`
+clause is rejected when the configuration is applied, rather than ignored. The lists are
+the same ones `ip nat inside source list` takes, object groups included.
+
+```
+ip access-list extended TO-VPN
+ permit ip 192.168.1.0 0.0.0.255 10.20.0.0 0.0.255.255
+access-list 1 permit 192.168.1.0 0.0.0.255
+route-map NAT deny 10
+ match ip address TO-VPN                ! to the VPN untranslated
+route-map NAT permit 20
+ match ip address 1
+ match interface eth0 eth1              ! only towards these uplinks
+ip nat inside source route-map NAT interface eth0 overload
+```
+
+A change to the route-map or its lists recompiles the NAT chains in place, like any other
+NAT change. In nftables the statement is `chain list_N` and one chain per entry and list
+(`list_N_K_J`), linked by `goto`; the counters of `show ip nat statistics` are those of the
+statement (`list N`).
+
 ## Publishing servers (static translations)
 
 ```
@@ -362,7 +396,8 @@ connections must take the new translation.
 
 ## Not supported
 
-`ip nat outside source`, pools without `overload`, `ip nat inside source route-map`,
+`ip nat outside source`, pools without `overload`, route-map `set` clauses and matches
+other than `match ip address` and `match interface` in route-map NAT,
 `vrf NAME` with an outside interface in another VRF than the global table for static
 translations, NAT66 per VRF, and checksum-neutral NPTv6.
 

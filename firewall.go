@@ -65,6 +65,9 @@ type FirewallConfig struct {
 	groups *ogSet
 	// natVRFs are the VRFs NAT statements can name, bound by bindNATVRFs (nat_vrf.go)
 	natVRFs map[string]natVRF
+	// natRouteMaps are the route-maps "ip nat inside source route-map" can name
+	// (nat_routemap.go), bound by bindObjectGroups
+	natRouteMaps map[string][]RouteMapEntry
 }
 
 // objGroups returns the bound object groups; none (every reference fails) when
@@ -86,6 +89,7 @@ func bindObjectGroups(c *Config) error {
 	}
 	if f := c.Firewall; f != nil {
 		f.groups = s
+		f.natRouteMaps = natRouteMapsOf(c)
 		if err := f.normalize(); err != nil {
 			return err
 		}

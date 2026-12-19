@@ -37,7 +37,8 @@ type NATPool struct {
 
 // SourceNAT is "ip nat inside source list ACL interface IF|pool NAME overload".
 type SourceNAT struct {
-	List      string `json:"list"`
+	List      string `json:"list,omitempty"`
+	RouteMap  string `json:"route_map,omitempty"` // instead of List: nat_routemap.go
 	Interface string `json:"interface,omitempty"`
 	Pool      string `json:"pool,omitempty"`
 	VRF       string `json:"vrf,omitempty"` // inside VRF (nat_vrf.go)
@@ -426,17 +427,26 @@ func compileNAT(c *FirewallConfig, inVRF func(string) bool) (natRules, error) {
 		if (r.Interface == "") == (r.Pool == "") {
 			return out, fmt.Errorf("source nat list %s: give an interface or a pool", r.List)
 		}
+		if (r.List == "") == (r.RouteMap == "") {
+			return out, fmt.Errorf("ip nat inside source: give an access list or a route-map")
+		}
 		if r.Interface != "" {
 			if err := validIfname(r.Interface); err != nil {
 				return out, err
 			}
 		}
-		prog, err := lookupACL(c, r.List, false)
-		if err == nil {
-			err = checkFirewallOnly(prog, "NAT")
-		}
-		if err != nil {
-			return out, fmt.Errorf("ip nat inside source list %s: %w", r.List, err)
+		var prog *aclProg
+		var err error
+		if r.List != "" {
+			prog, err = lookupACL(c, r.List, false)
+			if err == nil {
+				err = checkFirewallOnly(prog, "NAT")
+			}
+			if err != nil {
+				return out, fmt.Errorf("ip nat inside source list %s: %w", r.List, err)
+			}
+		} else if _, ok := c.natRouteMaps[r.RouteMap]; !ok {
+			return out, fmt.Errorf("ip nat inside source route-map %s: route-map %s is not configured", r.RouteMap, r.RouteMap)
 		}
 		var vrf natVRF
 		if r.VRF != "" {
@@ -444,7 +454,7 @@ func compileNAT(c *FirewallConfig, inVRF func(string) bool) (natRules, error) {
 				return out, fmt.Errorf("ip nat inside source list %s: %w", r.List, err)
 			}
 		}
-		if prog == nil || wan == "" || r.VRF != "" && len(vrf.inside) == 0 {
+		if prog == nil && r.List != "" || wan == "" || r.VRF != "" && len(vrf.inside) == 0 {
 			continue
 		}
 		var match, action string
@@ -462,7 +472,17 @@ func compileNAT(c *FirewallConfig, inVRF func(string) bool) (natRules, error) {
 		}
 		id := fmt.Sprintf("list %d", i+1)
 		name := fmt.Sprintf("list_%d", i+1)
+		if r.RouteMap != "" {
+			chains, err := c.natRouteMapChains(i, r.RouteMap, action, &groups)
+			if err != nil {
+				return out, err
+			}
+			out.lists = append(out.lists, chains...)
+		}
 		chain := []string{"chain " + name + " {"}
+		if r.RouteMap != "" {
+			prog = &aclProg{} // the chains are written
+		}
 		for _, e := range prog.Rules {
 			verdict, kind := action, " out"
 			if !e.Permit {
@@ -472,7 +492,9 @@ func compileNAT(c *FirewallConfig, inVRF func(string) bool) (natRules, error) {
 				chain = append(chain, "  "+natRule(m, verdict, id+kind))
 			}
 		}
-		out.lists = append(out.lists, strings.Join(append(chain, "}"), "\n    "))
+		if r.RouteMap == "" {
+			out.lists = append(out.lists, strings.Join(append(chain, "}"), "\n    "))
+		}
 		if r.VRF != "" {
 			if err := vz.use(vrf, wan); err != nil {
 				return out, err
