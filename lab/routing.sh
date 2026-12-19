@@ -201,6 +201,33 @@ check "and the rules" sh -c '! ip rule | grep -q 0xff0000 && ! ip -6 rule | grep
 check "and the policy tables" sh -c '[ -z "$(ip route show table 1000001 2>/dev/null)" ]'
 check "10.1.0.10 via gw1 without a policy" reached gw1 4 ip netns exec h1 ping -c3 -i0.2 -W1 203.0.113.1
 
+echo "== BFD on a static route in a VRF =="
+# h2 (vrf red) runs a second bgprouter as the BFD peer, with 10.70.0.1 behind it
+ip -n h2 addr add 10.70.0.1/32 dev lo
+cat >/tmp/h2.conf <<'EOF'
+router-id 10.3.0.10
+api socket /run/h2.sock
+bfd
+ peer 10.3.0.1
+EOF
+h2bfd() { ip netns exec h2 bgprouter -config /tmp/h2.conf >/tmp/h2.log 2>&1 & h2pid=$!; }
+h2bfd
+conf "ip route vrf red 10.70.0.0 255.255.0.0 10.3.0.10 bfd"
+wait_for 20 "the BFD session in vrf red comes up" sh -c 'bgprouter cli -c "show bfd peers brief" | grep -F 10.3.0.10 | grep -q up'
+check "the session's socket is bound to the VRF device" sh -c 'bgprouter cli -c "show bfd peers" | grep -A3 "peer 10.3.0.10" | grep -q "interface red"'
+wait_for 10 "the route is in vrf red's table while BFD is up" sh -c 'ip route show vrf red 10.70.0.0/16 | grep -q "via 10.3.0.10"'
+check "traffic in vrf red follows it" ping -c2 -W1 -I red 10.70.0.1
+check "the default table has no such route" sh -c '! ip route show 10.70.0.0/16 | grep -q via'
+kill -TERM "$h2pid"; wait "$h2pid" 2>/dev/null
+wait_for 10 "BFD down: the route is withdrawn" sh -c '! ip route show vrf red 10.70.0.0/16 | grep -q via'
+check "show ip static route vrf red says why" sh -c 'bgprouter cli -c "show ip static route vrf red" | grep "10.70.0.0" | grep -qi bfd'
+h2bfd
+wait_for 20 "BFD up again: the route returns" sh -c 'ip route show vrf red 10.70.0.0/16 | grep -q "via 10.3.0.10"'
+conf "no ip route vrf red 10.70.0.0 255.255.0.0 10.3.0.10 bfd"
+wait_for 10 "removing the line removes the route" sh -c '! ip route show vrf red 10.70.0.0/16 | grep -q via'
+wait_for 10 "and the router's BFD session" sh -c '! bgprouter cli -c "show bfd peers brief" | grep -qF 10.3.0.10'
+kill -TERM "$h2pid"; wait "$h2pid" 2>/dev/null
+
 echo "== shutdown =="
 kill -TERM "$pid"
 wait "$pid"

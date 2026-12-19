@@ -161,7 +161,7 @@ func (r *Router) applyStatic(c *Config) {
 		s = &staticState{links: links, stop: links.follow(r.ctx)}
 		r.st.static = s
 	}
-	s.links.bfd = func() *BFD { r.ensureBFD(c); return r.bfd } // BFD runs in the default table only
+	s.links.bfd = func() *BFD { r.ensureBFD(c); return r.bfd }
 	if leaksToVRF(c.StaticRoutes) {
 		// sessions to a peer behind an interface in another VRF arrive there
 		for _, k := range []string{"net/ipv4/tcp_l3mdev_accept", "net/ipv4/udp_l3mdev_accept"} {

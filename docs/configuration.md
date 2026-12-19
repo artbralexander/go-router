@@ -180,7 +180,7 @@ kron policy-list NIGHTLY
 kron occurrence BACKUP at 02:30 recurring   ! or: in [[DD:]HH:]MM; at HH:MM [mon..sun]; oneshot
  policy-list NIGHTLY
 event manager applet VRRP-MASTER       ! IOS EEM applet: one event, actions in label order
- event syslog pattern "VRRP state interface=eth1 group=10 .* state=Master" occurs 1 period 60 maxrun 60
+ event syslog pattern "VRRP state.* interface=eth1 group=10 .* state=Master" occurs 1 period 60 maxrun 60
  action 1.0 syslog msg "now master: $_syslog_msg"
  action 2.0 cli command "clear ip nat translation *"
  action 3.0 wait 2
@@ -703,7 +703,7 @@ After the prefix comes where the traffic goes, then options in any order:
 | `tag N` | 1-4294967295. Carried into the RIB and shown by `show ip route PREFIX`. |
 | `name WORD` | A label, shown by `show ip route PREFIX` and `show ip static route`. |
 | `nexthop-vrf NAME` | The interface or next hop is in another table: a VRF, or `default` for the global table (FRR's syntax). |
-| `bfd [multi-hop] [source A] [profile P]` | The line is used only while BFD to the next hop is up (global table only). |
+| `bfd [multi-hop] [source A] [profile P]` | The line is used only while BFD to the next hop is up. In a VRF (`ip route vrf NAME ...`) the session's socket is bound to the VRF device, so its packets use the VRF's table; `show bfd peers` shows the VRF as the interface. |
 
 **How the lines of one prefix combine.** A line can forward when its track object and
 BFD session (if any) are up, its interface exists and is up, and its next hop resolves.

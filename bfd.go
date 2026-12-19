@@ -736,6 +736,9 @@ func needBFD(c *Config) bool {
 			return true
 		}
 	}
+	if vrfStaticBFD(c) {
+		return true
+	}
 	if c.BGP != nil {
 		for _, n := range c.BGP.Neighbors {
 			if n.BFD {

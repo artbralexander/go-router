@@ -146,6 +146,7 @@ func (r *Router) vrfUnit(name string) *unit {
 		r.vrfs.mu.Lock()
 		v.cfg = &vc
 		r.vrfs.mu.Unlock()
+		r.vrfStaticBFD(r.st.vrfStatic[name], c)
 		r.st.vrfStatic[name].set(vc.StaticRoutes)
 		policyChanged := !jsonEqual(old.Policy, c.Policy)
 		if v.bgp != nil && c.BGP != nil {
@@ -220,6 +221,7 @@ func (r *Router) startVRF(uname, name string, c *Config) (err error) {
 	r.publishVRFRIB(name, v.mrib)
 	r.onStop(uname, func() { r.publishVRFRIB(name, nil) })
 	statics := r.newStatics(v.mrib, name)
+	r.vrfStaticBFD(statics, c)
 	statics.set(vc.StaticRoutes)
 	stop := statics.follow(vctx)
 	r.st.vrfStatic[name] = statics

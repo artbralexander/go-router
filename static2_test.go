@@ -72,7 +72,6 @@ ipv6 route vrf blue ::/0 2001:db8::1 track 1 5
 		"ip route vrf red 10.0.0.0/8 10.0.0.1 nexthop-vrf red",      // its own table
 		"ip route 10.0.0.0/8 10.0.0.1 permanent track 1",            // both
 		"ip route 10.0.0.0/8 10.0.0.1 weight 0",                     // range
-		"ip route vrf red 10.0.0.0/8 10.0.0.1 bfd",                  // BFD outside the default table
 		"ip route 10.0.0.0/8 10.0.0.1 multi-hop",                    // BFD option without bfd
 		"ip route 10.0.0.0/8 Null0 nexthop-vrf blue",                // discard with next hop VRF
 		"ip route 10.0.0.0/8 Null0 weight 2",                        // discard with weight
