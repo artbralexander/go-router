@@ -96,15 +96,21 @@ pkill -x radiusd; sleep 1
 check "the RADIUS server is down" sh -c '! pgrep -x radiusd'
 wait_for 20 "the local admin logs in while RADIUS does not answer" is 200 mgr admin adminpw /api/system
 check "the local admin has level 15" is 200 mgr admin adminpw /api/logs/clear post
-check "alice cannot (she is not a local user)" is 401 mgr alice wonderland /api/system
+# a web session stays valid until it is idle for 10 minutes or cleared (docs/aaa.md):
+# end alice's so that her next request has to log in again
+bgprouter cli -c "clear users alice" >/dev/null
+check "alice cannot log in (she is not a local user)" is 401 mgr alice wonderland /api/system
 rad_start
 wait_for 30 "server back: alice logs in again" is 200 mgr alice wonderland /api/system
-check "and the local admin is rejected again" is 401 mgr admin adminpw /api/system
+bgprouter cli -c "clear users admin" >/dev/null
+check "and the local admin is rejected again (a new login)" is 401 mgr admin adminpw /api/system
 
 section "live change: the server group leaves the VRF"
 cfg "aaa group server radius RADS" "no ip vrf forwarding mgmt" >/dev/null
+bgprouter cli -c "clear users alice" >/dev/null
 wait_for 30 "RADIUS is unreachable from the default table: local fallback" is 200 mgr admin adminpw /api/system
 check "alice fails" is 401 mgr alice wonderland /api/system
+bgprouter cli -c "clear users admin" >/dev/null
 cfg "aaa group server radius RADS" "ip vrf forwarding mgmt" >/dev/null
 wait_for 30 "back in VRF mgmt: alice logs in" is 200 mgr alice wonderland /api/system
 check "no ERROR logged" sh -c '! grep -q "level=ERROR" /tmp/router.log'

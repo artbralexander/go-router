@@ -101,10 +101,13 @@ refuse "b1 cannot reach t1.10" p b1 10.10.0.12
 check "r1 learned a2's MAC on vxlan10 behind r2" sh -c "m=\$(ip netns exec a2 cat /sys/class/net/eth0/address); ip netns exec r1 bridge fdb show dev vxlan10 | grep -q \"\$m dst 192.0.2.2\""
 check "r1 learned a2's MAC in VLAN 10 of the switch" sh -c "m=\$(ip netns exec a2 cat /sys/class/net/eth0/address); ip netns exec r1 bridge fdb show br sw0 | grep \"\$m\" | grep -q 'vlan 10'"
 check "r1 did not learn a2's MAC in VLAN 20" sh -c "m=\$(ip netns exec a2 cat /sys/class/net/eth0/address); ! ip netns exec r1 bridge fdb show br sw0 | grep \"\$m\" | grep -q 'vlan 20'"
-nsx r1 tcpdump -nn -i wan -c 4 udp port 4789 >/tmp/vni.out 2>&1 &
+# the VNI of each VXLAN packet carrying b1's pings (tcpdump prints the inner packet
+# on the line after the outer one)
+nsx r1 timeout 4 tcpdump -nn -l -i wan udp port 4789 >/tmp/vni.out 2>&1 &
 td=$!; sleep 0.5; nsx b1 ping -c3 -W1 10.10.0.23 >/dev/null; wait $td
-check "VLAN 20 traffic is carried in VNI 10020" grep -q "vni 10020" /tmp/vni.out
-refuse "and not in VNI 10010" grep -q "vni 10010" /tmp/vni.out
+awk '/vni/ {v=$NF} /10\.10\.0\.2[13] > 10\.10\.0\.2[13]: ICMP/ {print v}' /tmp/vni.out >/tmp/vni.list
+check "b1's pings to b2 crossed the overlay ($(wc -l </tmp/vni.list) packets seen)" [ "$(wc -l </tmp/vni.list)" -ge 6 ]
+check "all of them in VNI 10020 (VLAN 20), none in 10010" sh -c '[ "$(sort -u /tmp/vni.list)" = 10020 ]'
 
 section "live change: a port moves to another VLAN"
 c2 -c "configure terminal" -c "interface p20" -c "switchport access vlan 10" -c "end" >/dev/null
