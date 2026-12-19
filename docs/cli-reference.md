@@ -35,6 +35,9 @@ After `interface`, Tab and `?` also offer the types the router can create (`Loop
 | `show ntp associations detail` | Per server: address, VRF, source, version, counters, root delay and dispersion, authentication, last error |
 | `show ntp status` | Synchronised or not, stratum, reference, offset, clock steps and slews, kernel state, serving counters |
 | `show reload` | The scheduled reload, its reason and who scheduled it |
+| `show watchdog` | The watchdog device, its identity, timeout, keep-alives, health checks and any failing check (system.md#watchdog) |
+| `show login` | The web UI's failed-login limit (`login block-for` or the default), the password minimum length, and the source addresses blocked now |
+| `show kron schedule`, `show kron schedule detail` | Each kron occurrence: its schedule, the next run, runs, failures and the last result; `detail` adds the output of the last run |
 | `show processes cpu` | CPU use (5 s, 1 min, 5 min), load average, and Linux processes by PID |
 | `show processes cpu sorted` | The same, busiest first |
 | `show processes memory` | System memory and swap; the router's heap and goroutines |
@@ -571,7 +574,7 @@ SNMP agent, flow export and metrics: [monitoring.md](monitoring.md).
 
 | Command | Shows |
 |---|---|
-| `show snmp` | Agent state, packet and USM counters, notification receivers, traps sent and failed, last error |
+| `show snmp` | Agent state, packet and USM counters, notification receivers (traps or informs), traps sent and failed, informs sent, acknowledged, failed, retried, dropped and pending, last error |
 | `show snmp engineID` | Engine ID, boots and engine time (configure SNMPv3 trap receivers with it) |
 | `show flow monitor` | Every flow monitor: record, template ID, exporters, interfaces, records exported; connections followed and whether conntrack accounting is on |
 | `show flow monitor cache` | The same with up to 200 followed connections (tuples, interfaces, bytes, packets, age) |
@@ -815,7 +818,7 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/logging` | Logging levels, destinations and counters (`show logging`) |
 | `/api/system/clock` | GET: time, zone, UTC offset, `source` (`ntp`, `kernel`, `none`), `synchronized`. POST `?time=RFC3339` (local socket only): `clock set` |
 | `/api/ntp` | NTP status and associations; 404 when NTP is not configured |
-| `/api/snmp` | SNMP agent status and counters (`show snmp`); 404 when no community or user is configured |
+| `/api/snmp` | SNMP agent status and counters (`show snmp`), with `informs` (`sent`, `acknowledged`, `failed`, `retries`, `dropped`, `pending`) once one was sent; 404 when no community or user is configured |
 | `/api/flow` | `?cache=N`: flow monitors, exporters and up to N followed connections (`show flow`); 404 without `ip flow monitor` |
 | `/api/metrics` | Prometheus text exposition; 404 without `ip http metrics`. Also served as `/metrics` on the web listener |
 | `/api/system/resources` | `?top=N`: uptime, load, CPU, the N busiest processes, memory, file systems, sensors, platform |
@@ -828,6 +831,9 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/system/session` | The caller's user and privilege, the exec banner, exec-timeouts, a scheduled reload, whether a confirmed commit is on trial |
 | `/api/system/reload/schedule` | GET: the scheduled reload. POST `?in=MMM\|HHH:MM` or `?at=HH:MM[&date=DAY MONTH][&reason=TEXT]` (local socket only): schedule one |
 | `/api/system/reload/cancel` | POST (local socket only): `reload cancel` |
+| `/api/system/watchdog` | `show watchdog`: `configured`, `device`, `identity`, `timeout`, `armed`, `healthy`, `failing`, `keepalives`, `last_keepalive`, `error`, `checks` |
+| `/api/system/login` | `show login`: `configured`, `block` (`block_for`, `attempts`, `within`), `password_min_length`, `blocked` |
+| `/api/system/kron` | `show kron schedule`: per occurrence `name`, `schedule`, `next`, `done`, `runs`, `failures`, `last_run`, `last_result`, `last_output` |
 | `/metrics` | Prometheus text for the WireGuard mesh, only on the `metrics listen` address (not on the API socket). On the web listener, with `ip http metrics`: the router's metrics (monitoring.md) |
 
 When a BGP RPKI cache is configured, prefix detail includes the validation result on received unicast paths. The corresponding `/api/bgp/rib` field is `rpki` (valid, invalid or not-found). Rejected routes are absent from the accepted table.

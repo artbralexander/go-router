@@ -109,6 +109,7 @@ func (n *cliNode) enter(mode string) *cliNode                     { n.mode = mod
 func (n *cliNode) many() *cliNode                                 { n.multi = true; return n }
 func (n *cliNode) key(k int) *cliNode                             { n.keyLen = k; return n }
 func (n *cliNode) negatable() *cliNode                            { n.neg = true; return n }
+func (n *cliNode) preferred() *cliNode                            { n.pref = true; return n }
 func (n *cliNode) repeat() *cliNode                               { n.children = append(n.children, n); return n }
 func (n *cliNode) with(c ...*cliNode) *cliNode                    { n.children = append(n.children, c...); return n }
 

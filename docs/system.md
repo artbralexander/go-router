@@ -219,16 +219,101 @@ own messages are `errors`, `warnings`, `informational` and `debugging`.
 |---|---|
 | `logging console LEVEL` | Messages written to standard error (the daemon's log file in the VM, `docker logs` in a container). Default: the daemon's `-debug` setting. |
 | `logging buffered [SIZE] [LEVEL]` | The in-memory buffer `show logging` reads: its size in bytes (default 262144) and level (default debugging). |
-| `logging host [vrf NAME] [ipv6] HOST [transport udp\|tcp [port N]]` | A syslog server. Messages are RFC 5424; over TCP they are framed with octet counting (RFC 6587). Each server has its own queue of 1000 messages: a slow or absent server never slows the router, and the oldest messages are dropped and counted. TCP reconnects with back-off. |
+| `logging host [vrf NAME] [ipv6] HOST [transport udp\|tcp\|tls [port N] [ca-file PATH]]` | A syslog server. Messages are RFC 5424; over TCP they are framed with octet counting (RFC 6587). `tls` is RFC 5425 (default port 6514, TLS 1.2 or later, octet counting): the server's certificate must be valid for HOST (a name, or an address in its IP SANs) and chain to the system's CA roots, or to the PEM certificates in `ca-file` (an absolute path on the router; only with `tls`). There is no client certificate, so a server that requires one refuses the connection; an untrusted server is never sent anything and `show logging` shows the certificate error. Each server has its own queue of 1000 messages: a slow or absent server never slows the router, and the oldest messages are dropped and counted. TCP reconnects with back-off. |
 | `logging trap LEVEL` | Severity sent to syslog servers and the persistent log (default informational). |
 | `logging facility local0-7` | Facility of the messages (default local7). |
 | `logging source-interface IF` | Source address of syslog packets. |
 | `logging level SUBSYSTEM LEVEL` | What a subsystem generates (`bgp`, `ospf`, `isis`, `bfd`, `dhcp`, `dns`, `ssh`, `ntp`, ... the `proto` or `svc` attribute of its messages). Use it to debug one protocol without flooding the log. |
 | `logging persistent [url DIR] [size BYTES] [filesize BYTES]` | Keep the log in files that survive a reboot, rotated at `filesize` (default 1 MiB) and kept to `size` in total (default 10 MiB). Default directory `/var/log/bgprouter`. |
 
+`service timestamps log|debug datetime [msec] [localtime] [show-timezone] [year]` and
+`service timestamps log|debug uptime [msec]` choose how log lines write their time (`log`
+for lines above debug level, `debug` for debug lines): `datetime` is `Dec 19 10:02:03` in UTC
+unless `localtime` (the `clock timezone`); `uptime` is the time since the daemon started
+(`1d 02:01:01`). Without the command lines carry RFC 3339 times with milliseconds in the
+router's time zone. It applies to the buffer, the console, persistent files and the text of
+syslog messages; the RFC 5424 header keeps its standard timestamp.
+
 `show logging` prints the destinations with their counters, then the buffer;
 `show logging persistent` the last 500 lines of the files; `clear logging` empties the
 buffer (privilege 15). JSON: `GET /api/logging`.
+
+## Login policy
+
+```
+security passwords min-length 12
+login block-for 300 attempts 3 within 60
+line vty 0 4
+ session-limit 4
+```
+
+| Command | Meaning |
+|---|---|
+| `security passwords min-length 1-64` | New plaintext secrets (`username NAME [privilege N] secret`, `username NAME ssh secret`) shorter than this are refused with an error naming the user. Secrets already stored as `$6$` hashes are not checked again (their length is unknown), as on IOS. |
+| `login block-for SECONDS attempts N within SECONDS` | After N failed web UI logins from one source address within the window, that address gets `429 Too Many Requests` for SECONDS, even with the right password. Without the command the web UI already does this with 5 failures a minute and a minute's block. IOS blocks every source ("quiet mode"); here only the offending address, so an attacker cannot lock the operators out. SSH password logins are sshd's (`ip ssh authentication-retries`). `show login` lists the blocked addresses; `aaa local authentication attempts max-fail` locks a user rather than an address (aaa.md). |
+| `line vty` / `session-limit 1-64` | At most that many CLI sessions of SSH users at once; another is refused with "N CLI sessions are open". root on the console or the API socket is never counted or refused, so recovery always works. `show users` lists the sessions. |
+
+`exec-timeout` applies to CLI sessions. Web UI logins are HTTP basic authentication: the
+browser sends the password with every request, so there is no web session to time out; a
+login that has been idle for 10 minutes is checked again (and AAA asked again).
+
+## Watchdog
+
+```
+watchdog                        ! /dev/watchdog with the driver's timeout
+watchdog device /dev/watchdog1 timeout 30
+```
+
+`watchdog` is our own command (IOS has none; VyOS leaves it to systemd). The daemon opens
+the device, which arms it, sets the timeout (5-3600 seconds; without `timeout` the driver's,
+60 s if the driver cannot tell) and writes a keep-alive every third of the timeout, but only
+while its health checks pass:
+
+- the main RIB's lock and the default BGP instance's lock can each be taken within half
+  the timeout (a deadlock holds one forever);
+- the Go runtime schedules the watchdog goroutine at all (a stuck process sends nothing).
+
+When a check fails, the daemon logs `WATCHDOG: health check failed, keep-alives stopped`
+(ERROR) and stops feeding; the hardware (or `softdog`) resets the system when the timeout
+runs out, unless the check passes again first. A daemon that crashes or is killed stops
+feeding too. `no watchdog` and a clean stop of the daemon close the device with the magic
+character `V`, which disarms it, unless the driver was loaded with `nowayout=1` (then the
+system resets after the timeout even on a clean stop: load the driver without it, or keep the
+daemon running). A changed timeout is applied in place; a changed device reopens.
+
+`show watchdog` (`GET /api/system/watchdog`) shows the device, its identity, the timeout,
+the keep-alives and the failing checks. In QEMU add `-device i6300esb` (driver `i6300esb`);
+without hardware load `softdog`. In a container there is no watchdog device: the unit
+reports the error and the router runs on.
+
+## Scheduled commands (kron)
+
+```
+kron policy-list NIGHTLY
+ cli write memory
+ cli archive config
+ cli show tech-support archive
+kron occurrence BACKUP at 02:30 recurring
+ policy-list NIGHTLY
+kron occurrence HOURLY in 1:00 recurring
+ policy-list NIGHTLY
+kron occurrence ONCE at 23:00 sat oneshot
+ policy-list NIGHTLY
+```
+
+As IOS kron: a policy list is a list of exec commands (`cli LINE`; `configure` is refused,
+as on IOS), an occurrence says when its policy lists run: `in [[DD:]HH:]MM` (an interval
+counted from when the occurrence was configured, at most 31 days) or `at HH:MM [DAY]` (a
+time of day in the `clock timezone`, every day or one weekday: `sun` ... `sat`), `oneshot`
+or `recurring`. IOS's `user NAME` is accepted and ignored. The commands run as one
+non-interactive CLI session on the router's own API socket (as root, privilege 15, user
+`kron`), at most 5 minutes; a command that asks a question gets no answer and is cancelled.
+A run is logged (`kron: running occurrence`, `kron: occurrence done`, or `kron: occurrence
+failed` WARN with the last line of output) and its result kept: `show kron schedule
+[detail]` shows each occurrence, its next run, runs, failures, the last result and, with
+`detail`, its output. Changing a policy list's commands keeps the occurrence's timer;
+changing the occurrence restarts it; removing it stops it. A oneshot runs once per
+configuration (a restart of the daemon schedules it again).
 
 ## Scheduled reload
 

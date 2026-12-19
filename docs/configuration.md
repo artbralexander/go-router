@@ -164,7 +164,23 @@ line vty 0 4
  exec-timeout 10 0                     ! minutes seconds; 0 = never
 line console 0
  exec-timeout 5
+logging host 192.0.2.21 transport tls ca-file /etc/ssl/syslog-ca.pem   ! RFC 5425, port 6514
+service timestamps log datetime msec localtime show-timezone       ! or: uptime [msec]; also "debug"
+security passwords min-length 12       ! new web and SSH secrets
+login block-for 300 attempts 3 within 60   ! web UI: refuse a source after 3 failures in 60 s
+line vty 0 4
+ session-limit 4                       ! concurrent SSH users' CLI sessions (root never refused)
+watchdog timeout 60                    ! [device /dev/watchdogN] keep the watchdog fed while healthy
+kron policy-list NIGHTLY
+ cli write memory                      ! exec commands only
+ cli archive config
+kron occurrence BACKUP at 02:30 recurring   ! or: in [[DD:]HH:]MM; at HH:MM [mon..sun]; oneshot
+ policy-list NIGHTLY
 ```
+
+`watchdog` (our own command), `kron`, `security passwords min-length`, `login block-for`,
+`session-limit` and `service timestamps` are explained in [system.md](system.md); each has
+a `no` form and does nothing until configured.
 
 Exec commands: `clock set 14:30:00 18 Dec 2026`, `reload in 30`, `reload at 02:00 24 Dec`,
 `reload cancel`, `show reload`, `clear logging`.
@@ -178,15 +194,19 @@ access-list 10 permit 192.0.2.0 0.0.0.255
 snmp-server community s3cret ro 10              ! SNMPv1/v2c, read only, from list 10
 snmp-server group OPS v3 priv access 10         ! SNMPv3 group: noauth, auth or priv
 snmp-server user alice OPS v3 auth sha alicepass1 priv aes 128 aliceprivpw
+snmp-server user carol OPS v3 auth sha-256 carolpass1 priv aes 128 carolpriv1   ! sha-224|sha-256|sha-384|sha-512 (RFC 7860)
 snmp-server engineID local 80001f8804626770726f75746572   ! optional
 snmp-server location Rack 4
 snmp-server contact noc@example.net
 snmp-server vrf mgmt                            ! answer in a VRF (optional)
 snmp-server enable traps snmp linkdown linkup coldstart authentication
 snmp-server enable traps bgp
+snmp-server enable traps vrrp                   ! VRRPv3-MIB vrrpv3NewMaster
 snmp-server trap-source eth0
 snmp-server host 192.0.2.50 traps version 2c trapcomm udp-port 162
 snmp-server host 192.0.2.51 vrf mgmt traps version 3 priv alice
+snmp-server host 192.0.2.52 informs version 2c infcomm   ! acknowledged, sent again
+snmp-server inform retries 3 timeout 15         ! the defaults
 ip http metrics                                 ! Prometheus /metrics on the web listener
 flow record R4
  match ipv4 source address
