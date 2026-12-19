@@ -334,8 +334,8 @@ Do not merge into `main`.
 | Multi-WAN IPv6 link-flap regression (after keep_addr_on_down) | specialist | `vp-v6flap` | running |
 | Flaky tests: TestTrackerStates, TestOSPF6ECMP, TestISISBroadcastDIS | coordinator | `parity` | pending |
 | Review of behaviour changes and secret exposure (CLI, API, web, logs, tech-support) | coordinator | `parity` | pending |
-| BGP address-family activation (`bgp default ipv4-unicast`, explicit activate/deactivate) | coordinator | `vp-bgpaf` | pending |
-| DHCPv6 PD server, pools, reservations, bindings, relay | specialist 1 | `vp-dhcp6pd` | starting |
+| BGP address-family activation (`bgp default ipv4-unicast`, explicit activate/deactivate) | specialist 3 (user allowed a fourth agent) | `vp-bgpaf` | running |
+| DHCPv6 PD server, pools, reservations, bindings, relay | specialist 1 | `vp-dhcp6pd` | running |
 | DNSSEC validation, trust anchors, DNS64 interplay | specialist 1 (next) | `vp-dnssec` | queued |
 | Management VRF for SSH, RADIUS, TACACS+, method lists | specialist 1 (next) | `vp-aaa` | queued |
 | PBR DSCP/marks, VRF leak attribute preservation | specialist 2 (after v6flap) | `vp-pbr2` | queued |
