@@ -429,3 +429,4 @@ Do not merge into `main`.
   - The restart scenario showed that the router is not a graceful-restart restarting speaker: a planned restart lost 11% of pings. That work goes to vp-restart.
   - The coordinator fixed the reported tunnel issue: each GRE unit depended on every VRF device, so any VRF change restarted every tunnel. TestGREDependsOnlyOnItsVRFs fails before the fix.
   - Unit tests after the merge: ok (110 s).
+- Labs after the GRE dependency fix: reconfig 142/0, gre.sh passed, vrf-access passed, soak 50 iterations 17/0 (the 52 'depends on vrf-device' GRE restarts are gone; 104 DHCP restarts remain, which is expected because the two replace configurations differ in pool range and DNS), all scenarios 0 failed (restart has 4 skips, pending vp-restart; lifecycle has 1 skip, a commit-confirmed lock-out case that needs a management path outside the API socket).
