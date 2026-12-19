@@ -1107,6 +1107,9 @@ func (c *cliCtx) showOSPFInterfaces() error {
 		if i.Auth != "" { // ospf_keychain.go
 			fmt.Fprintf(c.out, "  %s\n", i.Auth)
 		}
+		if i.LDPSync != "" { // ldp_igp_sync.go
+			fmt.Fprintf(c.out, "  %s\n", i.LDPSync)
+		}
 	}
 	return nil
 }

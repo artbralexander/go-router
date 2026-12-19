@@ -375,7 +375,7 @@ See [multi-wan.md](multi-wan.md) and [vrrp.md](vrrp.md).
 | `show key chain` | Key chains: each key's algorithm, whether it has a key string, its send and accept lifetimes, whether they hold now, and the key a protocol sends with (`(sending)`); never the key strings |
 | `show key chain WORD` | One key chain |
 | `show ip ospf neighbor` | Neighbor list |
-| `show ip ospf interface` | Interface information; with authentication, a line naming it (`Cryptographic authentication enabled, key chain K, sending with key id 1 (hmac-sha-256)`) |
+| `show ip ospf interface` | Interface information; with authentication, a line naming it (`Cryptographic authentication enabled, key chain K, sending with key id 1 (hmac-sha-256)`); with `mpls ldp sync` on an LDP interface, `LDP-IGP sync achieved`, `LDP-IGP sync not achieved: maximum metric`, `... holddown expired: normal metric` or `LDP-IGP sync disabled on this interface` (`/api/ospf` field `ldp_sync`) |
 | `show ip ospf database` | Database summary |
 | `show ip ospf route` | OSPF routing table |
 | `show ipv6 ospf` | OSPFv3 information |

@@ -2606,6 +2606,9 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 		for _, b := range m.IfBackends {
 			add(b.Name, "mpls forwarding backend "+b.Backend)
 		}
+		for _, n := range m.IGPSyncOff { // ldp_igp_sync.go
+			add(n, "no mpls ldp igp sync")
+		}
 	}
 	renderVPP(w, sep, c.VPP)
 	xcIfs, xcLines := l2vpnInterfaceLines(c.L2VPN)
@@ -2921,6 +2924,9 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 		w(0, "router ospf 1")
 		if o.GRHelperDisable {
 			w(1, "graceful-restart helper disable")
+		}
+		if o.LDPSync { // ldp_igp_sync.go
+			w(1, "mpls ldp sync")
 		}
 		if o.HelloInterval != 0 && o.HelloInterval != 10 {
 			w(1, "hello-interval %d", o.HelloInterval)

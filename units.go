@@ -500,6 +500,12 @@ func (r *Router) units(old, target *Config) []*unit {
 		stop:  func() { setKeyChains(nil) }}
 	keyChains.update = func(_, c *Config) error { return keyChains.start(c) }
 	add(keyChains)
+	// LDP-IGP synchronization settings OSPF reads (ldp_igp_sync.go)
+	ldpSync := &unit{name: "ldp-igp-sync", class: classUpdate, spec: ldpSyncSpec,
+		start: func(c *Config) error { setLDPSyncConf(c.MPLS); return nil },
+		stop:  func() { setLDPSyncConf(nil) }}
+	ldpSync.update = func(_, c *Config) error { return ldpSync.start(c) }
+	add(ldpSync)
 
 	add(&unit{name: "static", class: classResource,
 		spec: func(c *Config) any { return struct{ R []StaticRoute }{c.StaticRoutes} },

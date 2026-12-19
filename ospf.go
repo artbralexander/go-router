@@ -71,6 +71,7 @@ type OSPF struct {
 	rx       chan ospfRx
 	qol      ospfQoL       // protocols area: policy, default origination, max-metric (igp_policy.go)
 	thr      ospfThrottler // timers throttle spf/lsa (ospf_throttle.go)
+	ldps     ospfLDPSync   // mpls ldp sync (ldp_igp_sync.go)
 
 	bfd       *BFD
 	ctx       context.Context
@@ -385,6 +386,7 @@ func (o *OSPF) timers() {
 	o.watchIfaces()
 	o.maxMetricTick()
 	now := time.Now()
+	o.ldpSyncTick(now) // ldp_igp_sync.go
 	for _, i := range o.ifaces {
 		if i.passive {
 			continue
@@ -1311,7 +1313,7 @@ func (o *OSPF) originateAll() {
 		if len(a.ifaces) == 0 {
 			continue
 		}
-		links := o.maxMetricLinks(o.areaLinks(a, want))
+		links := o.ldpSyncLinks(a, o.maxMetricLinks(o.areaLinks(a, want)))
 		var flags uint8
 		if abr {
 			flags |= 0x01 // B: area border router
@@ -1479,7 +1481,8 @@ type OSPFIfaceStatus struct {
 	BDR     string `json:"bdr"`
 	Nbrs    int    `json:"neighbors"`
 	Area    string `json:"area,omitempty"`
-	Auth    string `json:"auth,omitempty"` // ospf_keychain.go
+	Auth    string `json:"auth,omitempty"`     // ospf_keychain.go
+	LDPSync string `json:"ldp_sync,omitempty"` // ldp_igp_sync.go
 }
 
 type OSPFLSAStatus struct {
@@ -1531,6 +1534,7 @@ func (o *OSPF) Status() OSPFStatus {
 		}
 		is := OSPFIfaceStatus{Name: i.ifc.Name, Address: i.ifc.Prefix.String(), State: i.state, Type: t, Cost: i.cost, Nbrs: len(i.nbrs), Area: u32ToAddr(i.area).String(),
 			Auth: ospfAuthText(i.cfg.Auth, time.Now().UTC())}
+		_, is.LDPSync = o.ldpSyncWanted(i, time.Now()) // ldp_igp_sync.go
 		if i.dr.IsValid() {
 			is.DR = i.dr.String()
 		}

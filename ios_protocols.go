@@ -184,6 +184,9 @@ func addProtocolGrammar(g map[string]*cliNode) {
 				})))
 		root.children = append(root.children, autoCostGrammar(opts)) // ospf_autocost.go
 		root.children = append(root.children, throttleGrammar(opts)) // ospf_throttle.go
+		if mode == modeOSPF {
+			root.children = append(root.children, ospfLDPSyncNode()) // ldp_igp_sync.go
+		}
 		pi := childNamed(root, "passive-interface")
 		for _, p := range pi.children {
 			apply := p.apply

@@ -1241,6 +1241,31 @@ In JSON this is the `mpls` object: `interfaces`, `router_id`, `transport_address
 `neighbors` (each `address`, `targeted`, `password`). Changing any of these restarts MPLS
 and LDP only; other protocols keep running. [mpls.md](mpls.md) explains the behaviour.
 
+### LDP-IGP synchronization (OSPFv2)
+
+```
+router ospf 1
+ mpls ldp sync                    ! off by default
+!
+mpls ldp igp sync holddown 10000  ! milliseconds; default: wait for ever
+!
+interface eth2
+ mpls ip
+ no mpls ldp igp sync             ! this link does not wait for LDP
+```
+
+With `mpls ldp sync` under `router ospf`, every OSPF interface that also has `mpls ip`
+advertises its point-to-point and transit links with the maximum metric (65535) until LDP
+is synchronized on it (RFC 5443): LDP has heard a hello there, and the session to every
+peer it hears there is operational. Then the configured cost returns. Traffic so avoids a
+link while labels across it are missing, instead of being dropped or sent unlabelled
+(which breaks MPLS VPNs). Stub links keep their cost. `mpls ldp igp sync holddown MS` caps
+the wait: after that the normal metric is used even without LDP. `no mpls ldp igp sync` on
+an interface excludes it. Interfaces without `mpls ip`, and every interface while LDP does
+not run, are not affected. JSON: `mpls_ldp_sync` in `ospf`; `igp_sync_holddown` and
+`igp_sync_disabled` (interface names) in `mpls`. All three change in place, without
+restarting LDP or OSPF. Only OSPFv2 waits; IS-IS and OSPFv3 do not.
+
 ### MPLS forwarding backend (experimental)
 
 By default the kernel forwards labelled packets. An eBPF fast path can forward the
