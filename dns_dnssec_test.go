@@ -359,21 +359,21 @@ func TestDNSSECUpstreamFailover(t *testing.T) {
 func TestDNSSECTestCommand(t *testing.T) {
 	h := sharedHierarchy(t)
 	d, _, _ := dnssecRig(t, nil, h)
-	r, err := d.TestDNSSEC(context.Background(), "tampered.sec.test", dnsTypeA, "")
+	r, err := d.ExplainDNSSEC(context.Background(), "tampered.sec.test", dnsTypeA, "")
 	if err != nil || r.State != "bogus" || r.Rcode != "SERVFAIL" || !strings.Contains(r.Reason, "does not verify") || len(r.Trace) < 5 {
 		t.Fatalf("%+v %v", r, err)
 	}
-	r, _ = d.TestDNSSEC(context.Background(), "www.insec.test", dnsTypeA, "")
+	r, _ = d.ExplainDNSSEC(context.Background(), "www.insec.test", dnsTypeA, "")
 	if r.State != "insecure" || !strings.Contains(r.Reason, "unsigned delegation") {
 		t.Errorf("%+v", r)
 	}
-	r, _ = d.TestDNSSEC(context.Background(), "www.expired.test", dnsTypeA, "")
+	r, _ = d.ExplainDNSSEC(context.Background(), "www.expired.test", dnsTypeA, "")
 	if r.State != "bogus" || !strings.Contains(r.Reason, "expired") {
 		t.Errorf("%+v", r)
 	}
 	t.Log(strings.Join(r.Trace, "\n"))
 	d.Reconfigure(planWith(t, &DNSConfig{}))
-	if _, err := d.TestDNSSEC(context.Background(), "www.sec.test", dnsTypeA, ""); err == nil {
+	if _, err := d.ExplainDNSSEC(context.Background(), "www.sec.test", dnsTypeA, ""); err == nil {
 		t.Error("test with validation off: no error")
 	}
 }

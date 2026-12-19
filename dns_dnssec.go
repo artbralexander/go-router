@@ -1318,9 +1318,9 @@ type DNSSECTest struct {
 	Trace  []string `json:"trace"`
 }
 
-// TestDNSSEC validates a name from scratch (no caches) as the default view of a
+// ExplainDNSSEC validates a name from scratch (no caches) as the default view of a
 // VRF sees it, and explains each step.
-func (d *DNSServer) TestDNSSEC(ctx context.Context, name string, qtype uint16, vrf string) (DNSSECTest, error) {
+func (d *DNSServer) ExplainDNSSEC(ctx context.Context, name string, qtype uint16, vrf string) (DNSSECTest, error) {
 	w, err := nameWire(name)
 	if err != nil {
 		return DNSSECTest{}, err

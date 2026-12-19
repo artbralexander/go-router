@@ -41,7 +41,7 @@ func (r *Router) handleDNSSECTest(w http.ResponseWriter, req *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(req.Context(), 25*time.Second)
 	defer cancel()
-	res, err := d.TestDNSSEC(ctx, q.Get("name"), qt, q.Get("vrf"))
+	res, err := d.ExplainDNSSEC(ctx, q.Get("name"), qt, q.Get("vrf"))
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
