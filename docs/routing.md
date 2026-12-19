@@ -330,6 +330,26 @@ segment, or the identifier from outside, is a loop. `no-export` stops at the con
 border, `local-AS` (no-export-subconfed) at the member border. Verified against FRR with
 `bash lab/confed/verify.sh`.
 
+### Graceful shutdown
+
+`bgp graceful-shutdown` (FRR's command; RFC 8326) drains the router before maintenance
+without dropping a session. While it is configured:
+
+- every route sent to any neighbor carries the GRACEFUL_SHUTDOWN community (65535:0),
+  added after the outbound route-map so that a map cannot remove it (`no neighbor X
+  send-community` still does);
+- routes sent to iBGP and confederation neighbors have local preference 0;
+- routes received from eBGP neighbors get local preference 0 and the community here too,
+  so this router prefers any other exit as well.
+
+Neighbors that honour the community (FRR, this router, IOS with a route-map matching it)
+move traffic to other paths; the router keeps forwarding meanwhile. It applies to every
+BGP instance, VRFs included. Turning it on or off evaluates the stored routes again and
+re-advertises them (route refresh where no Adj-RIB-In is kept), logged as `graceful
+shutdown on=true|false`; sessions are not reset. Default: off. Check the effect with
+`show ip bgp neighbors X advertised-routes` and `show ip bgp PREFIX` (`localpref 0`,
+`Community: graceful-shutdown`). Neighbors that ignore the community are not drained.
+
 ### Route flap dampening
 
 `bgp dampening [HALF-LIFE [REUSE SUPPRESS MAX-SUPPRESS]]` (defaults 15 min, 750, 2000,

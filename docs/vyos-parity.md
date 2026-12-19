@@ -509,7 +509,7 @@ Owner: branch `vp-protocols`.
 | `set metric +/-`, `set as-path prepend last-as` | same | COMPLETE | COMPLETE | P2 | yes | | yes | - | |
 | `show ip bgp regexp / community / longer-prefixes` | `show ip bgp regexp`, `community` | MISSING | COMPLETE | P1 | - | yes | yes | yes (regexp in lab) | no `prefix-list`/`route-map`/`filter-list` filters (P2) |
 | Neighbor routes, received/advertised routes, soft clear | `show ip bgp neighbors X ...`, `clear ip bgp X soft in/out` | COMPLETE | COMPLETE | P0 | - | yes | yes | yes | |
-| Graceful shutdown | `bgp graceful-shutdown`, GSHUT community | PARTIAL (received GSHUT lowers local-pref) | PARTIAL | P2 | | | yes | - | no global `bgp graceful-shutdown` to send it (DEFERRED) |
+| Graceful shutdown | `bgp graceful-shutdown`, GSHUT community | PARTIAL (received GSHUT lowers local-pref) | COMPLETE | P2 | `bgp graceful-shutdown` | `show ip bgp PREFIX`, `advertised-routes` | unit + live | yes (FRR sees `graceful-shutdown`) | all instances at once (as FRR); no per-neighbor form |
 | Neighbor shutdown with message | `shutdown message` | PARTIAL (`neighbor X shutdown`) | PARTIAL | P3 | | | | - | no RFC 8203 message |
 | OSPF stub, NSSA, totally stubby, area range, authentication, per-interface cost/priority/network | `area`, `interface` | COMPLETE | COMPLETE | P0 | yes | yes | yes | yes (FRR) | no `auto-cost reference-bandwidth` (cost 10 unless set, P2), no HMAC-SHA for OSPFv2 (MD5 only, P2) |
 | IS-IS levels, metric style, overload, default-information, authentication | `protocols isis` | COMPLETE | COMPLETE | P1 | yes | yes | yes | yes (FRR) | no redistribute route-map/metric (P2) |

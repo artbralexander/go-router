@@ -28,7 +28,8 @@ func bgpFixed(c *BGPConfig) string {
 	x.HoldTime, x.ConnectRetry, x.MaximumPathsEBGP, x.MaximumPathsIBGP = 0, 0, 0, 0
 	x.AlwaysCompareMED, x.DeterministicMED, x.ASPathIgnore = false, false, false
 	x.ASPathMultipathRelax, x.CompareRouterID, x.MEDMissingAsWorst = false, false, false
-	x.Distance = nil // updated in place (bgp_qol.go)
+	x.Distance = nil           // updated in place (bgp_qol.go)
+	x.GracefulShutdown = false // updated in place (bgp_gshut.go)
 	// resolved into each neighbor's families (bgp_af.go)
 	x.DefaultIPv4Unicast = nil
 	b, _ := json.Marshal(&x)
@@ -99,6 +100,10 @@ func (b *BGP) reconfigure(cfg *BGPConfig, pol *routePolicy, policyChanged bool) 
 	c.ASPathMultipathRelax, c.CompareRouterID, c.MEDMissingAsWorst = cfg.ASPathMultipathRelax, cfg.CompareRouterID, cfg.MEDMissingAsWorst
 	c.Distance = cfg.Distance
 	c.DefaultIPv4Unicast = cfg.DefaultIPv4Unicast
+	if c.GracefulShutdown != cfg.GracefulShutdown { // bgp_gshut.go: stored routes again, both ways
+		c.GracefulShutdown, policyChanged = cfg.GracefulShutdown, true
+		b.log.Warn("graceful shutdown", "on", cfg.GracefulShutdown)
+	}
 	b.pmu.Unlock()
 	b.pol = pol
 	b.mu.Unlock()

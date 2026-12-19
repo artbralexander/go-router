@@ -830,6 +830,7 @@ router bgp 65001
  bgp cluster-id A.B.C.D
  bgp always-compare-med | deterministic-med | default local-preference N
  bgp bestpath as-path ignore | as-path multipath-relax | compare-routerid | med missing-as-worst
+ bgp graceful-shutdown                         ! drain before maintenance (RFC 8326); see routing.md
  maximum-paths N                               ! eBGP; "maximum-paths ibgp N" for iBGP
  distance bgp 20 200 200                       ! external internal local (also in address-family ipv4|ipv6)
  aggregate-address PREFIX [as-set] [summary-only]

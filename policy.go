@@ -1110,7 +1110,7 @@ func (b *BGP) importPolicy(s *session, n nlri, a *pathAttrs) (*pathAttrs, uint32
 		return nil, 0, false
 	}
 	if cfg.RouteMapIn == "" {
-		return a, weight, true
+		return b.gshutIn(s, a), weight, true // "bgp graceful-shutdown" (bgp_gshut.go)
 	}
 	r := &polRoute{n: n, a: a.clone(), peer: s.peer.addr, weight: weight}
 	if !b.pol.Apply(cfg.RouteMapIn, r) {
@@ -1119,7 +1119,7 @@ func (b *BGP) importPolicy(s *session, n nlri, a *pathAttrs) (*pathAttrs, uint32
 	if r.nhPeer && s.peer.addr.Is4() == !n.Fam.is6p() {
 		r.a.NextHop = s.peer.addr
 	}
-	return r.a, r.weight, true
+	return b.gshutIn(s, r.a), r.weight, true
 }
 
 // exportPolicy applies the neighbor's outbound prefix-list, route-map and
@@ -1152,6 +1152,7 @@ func (b *BGP) exportPolicy(s *session, best *bgpPath, a *pathAttrs) *pathAttrs {
 			}
 		}
 	}
+	b.gshutOut(s, a) // "bgp graceful-shutdown" (bgp_gshut.go)
 	for _, t := range cfg.NoSendCommunity {
 		switch t {
 		case "standard":

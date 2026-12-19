@@ -2683,6 +2683,9 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 		if bg.DefaultLocalPref != 0 {
 			w(1, "bgp default local-preference %d", bg.DefaultLocalPref)
 		}
+		if bg.GracefulShutdown { // protocols area (bgp_gshut.go)
+			w(1, "bgp graceful-shutdown")
+		}
 		if bg.MaximumPathsEBGP > 0 {
 			w(1, "maximum-paths %d", bg.MaximumPathsEBGP)
 		}
