@@ -7,18 +7,19 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
 
 // aaaSocketRig is the daemon's API as the socket serves it, with every connection's
 // peer set to uid/pid (SO_PEERCRED in the real daemon).
-func aaaSocketRig(t *testing.T, c *Config, uid, pid *int) *httptest.Server {
+func aaaSocketRig(t *testing.T, c *Config, uid, pid *atomic.Int64) *httptest.Server {
 	r := &Router{cfg: c, reload: make(chan struct{}, 1), mrib: newMainRIB(nil), started: time.Now()}
 	srv := httptest.NewUnstartedServer(r.webHandler(nil))
 	srv.Config.ConnContext = func(ctx context.Context, conn net.Conn) context.Context {
-		ctx = context.WithValue(markAPISocket(ctx, conn), peerUIDKey{}, *uid)
-		return context.WithValue(ctx, peerPIDKey{}, *pid)
+		ctx = context.WithValue(markAPISocket(ctx, conn), peerUIDKey{}, int(uid.Load()))
+		return context.WithValue(ctx, peerPIDKey{}, int(pid.Load()))
 	}
 	srv.Start()
 	t.Cleanup(srv.Close)
@@ -64,7 +65,9 @@ func TestAAACLISession(t *testing.T) {
 	f.denyCmd = "reload"
 	aaaRT.configure(c)
 	defer aaaRT.configure(nil)
-	uid, pid := 1000, 4242
+	var uid, pid atomic.Int64
+	uid.Store(1000)
+	pid.Store(4242)
 	srv := aaaSocketRig(t, c, &uid, &pid)
 
 	// no session: refused
@@ -85,11 +88,11 @@ func TestAAACLISession(t *testing.T) {
 		t.Fatalf("session privilege: %d %s", code, body)
 	}
 	// another process of the same user cannot use the session
-	pid = 5555
+	pid.Store(5555)
 	if code, _ := aaaDo(t, srv, "GET", "/api/system/session", s.ID, 0, ""); code != http.StatusForbidden {
 		t.Fatalf("session used from another process: %d", code)
 	}
-	pid = 4242
+	pid.Store(4242)
 	// command authorization: reload denied, show permitted
 	var r AAACommandResult
 	_, body = aaaDo(t, srv, "POST", "/api/aaa/command", s.ID, 0, `{"line":"reload","mode":"exec","seq":1}`)
@@ -124,11 +127,11 @@ func TestAAACLISession(t *testing.T) {
 	if len(us) < 2 {
 		t.Fatalf("show users: %s", body)
 	}
-	uid = 0 // root: the recovery path, no session needed
+	uid.Store(0) // root: the recovery path, no session needed
 	if code, body := aaaDo(t, srv, "POST", "/api/aaa/clear?line="+strings.ReplaceAll(s.Line, " ", "+"), "", 0, ""); code != 200 || !strings.Contains(body, `"cleared":1`) {
 		t.Fatalf("clear line: %d %s", code, body)
 	}
-	uid = 1000
+	uid.Store(1000)
 	if code, _ := aaaDo(t, srv, "GET", "/api/system/session", s.ID, 0, ""); code != http.StatusForbidden {
 		t.Fatal("cleared session still works")
 	}
