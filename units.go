@@ -704,6 +704,10 @@ func (r *Router) units(old, target *Config) []*unit {
 
 	// ---- services
 
+	// firewall area: DNS names in network object groups (fw_fqdn.go)
+	add(&unit{name: "fqdn-groups", class: classResource, spec: fqdnSpec, start: r.startFQDN,
+		update: func(_, c *Config) error { return updateFQDN(c) }})
+
 	same(&unit{name: "firewall", class: classResource,
 		spec: firewallSpec,
 		start: func(c *Config) error {

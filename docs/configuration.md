@@ -2309,6 +2309,9 @@ object-group service WEB
  icmp echo
  icmpv6 echo-request
  esp
+object-group network PARTNERS         ! extension (ASA): DNS names, resolved by the router
+ fqdn api.partner.example
+ fqdn v4 vpn.partner.example          ! v4 or v6: one family only
 object-group mac PRINTERS             ! extension
  0011.2233.4455
 object-group interface INSIDE         ! extension
@@ -2319,7 +2322,8 @@ ip access-list extended WAN-IN
 
 JSON: a top-level `object_groups` list of `{"name", "type", "description", "entries"}`, each
 entry one of `{"address"}`, `{"range": "A-B"}`, `{"group"}`,
-`{"protocol", "source_port", "port", "icmp_type"}`, `{"mac"}` or `{"interface"}`.
+`{"protocol", "source_port", "port", "icmp_type"}`, `{"mac"}`, `{"interface"}` or
+`{"fqdn", "fqdn_family"}` ([firewall.md](firewall.md#dns-names-in-network-groups)).
 
 ### Zone-based firewall
 

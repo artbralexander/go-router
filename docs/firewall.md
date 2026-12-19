@@ -45,7 +45,7 @@ object-group interface INSIDE
 
 | Group | Members |
 |---|---|
-| `network` | `host A`, `A.B.C.D MASK` (a subnet mask, not a wildcard), `A.B.C.D/M`, `X:X::X/M`, `range FIRST LAST`. IPv4 and IPv6 may be mixed in one group (IOS XE keeps IPv6 in `v6-network` groups); a list of one family uses only that family's members. |
+| `network` | `host A`, `A.B.C.D MASK` (a subnet mask, not a wildcard), `A.B.C.D/M`, `X:X::X/M`, `range FIRST LAST`, `fqdn [v4\|v6] NAME` (see [DNS names](#dns-names-in-network-groups)). IPv4 and IPv6 may be mixed in one group (IOS XE keeps IPv6 in `v6-network` groups); a list of one family uses only that family's members. |
 | `service` | `tcp`, `udp` or `tcp-udp` with an optional `source OP PORT` and a destination `OP PORT` (`eq`, `neq`, `lt`, `gt`, `range A B`); `icmp [TYPE]` (IPv4), `icmpv6 [TYPE]` (IPv6); a protocol name (`gre`, `esp`, `ahp`, `ospf`, `pim`, `igmp`) or number. |
 | `mac` | MAC addresses, `H.H.H` or `aa:bb:cc:dd:ee:ff`. |
 | `interface` | `interface NAME`. |
@@ -72,6 +72,46 @@ nftables (`show firewall acceleration` names the reason).
 
 `show object-group [NAME]` lists the groups as configured and how many members each has
 once nested groups are expanded (`GET /api/object-groups`).
+
+### DNS names in network groups
+
+`fqdn NAME` (as the ASA's `fqdn` network objects; IOS XE has none) makes the addresses a
+name resolves to members of the group; `fqdn v4 NAME` and `fqdn v6 NAME` keep one family.
+
+```
+object-group network PARTNERS
+ fqdn api.partner.example
+ fqdn v4 vpn.partner.example
+ host 192.0.2.10
+ip access-list extended TO-PARTNERS
+ permit tcp any object-group PARTNERS eq 443
+```
+
+- The router resolves each name itself, through its DNS forwarder when `ip dns server` runs
+  (its local records, views and cache apply), otherwise through the servers in
+  `/etc/resolv.conf`. It asks for A and AAAA records and follows CNAMEs.
+- It asks again when the shortest TTL of the answer runs out: at least every 5 seconds, at
+  most every hour. A negative answer (NXDOMAIN, no records) empties the name's addresses
+  until the next lookup, after the SOA's TTL. A failed lookup (timeout, SERVFAIL) keeps
+  the previous addresses and is retried every 30 seconds, so a DNS outage does not cut
+  traffic that was allowed.
+- Each answer replaces the name's addresses. A name whose servers hand out a rotating
+  subset of a large pool matches only the subset of the last answer.
+- After each round of lookups the resolver rewrites the group's sets (`og4_NAME`,
+  `og6_NAME`) in place, in every `bgprouter*` table that declares them (the firewall,
+  NAT, policy routing), with `flush set` and `add element` in one nftables transaction: the
+  ruleset is not reloaded, counters and connections are untouched.
+- Until the first answer the name contributes no address. Connections already open to an
+  address that leaves the set are not cut by that: the firewall checks new connections
+  and, with re-evaluation, each original-direction packet of an open connection, so they
+  stop when the next packet is dropped.
+- The resolver runs only while some group has a name (unit `fqdn-groups`) and forgets the
+  addresses when the last name is removed.
+
+`show object-group` prints each name with its current addresses and TTL, or why the last
+lookup failed; `GET /api/object-groups/fqdn` gives every name with its groups, addresses,
+TTL, time of the last answer, seconds to the next lookup, and lookup and failure counts.
+The shadowed-rule analysis never treats a group with names as covering another rule.
 
 ### Object groups for other subsystems
 

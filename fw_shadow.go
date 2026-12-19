@@ -350,8 +350,6 @@ func altCovers(a, b zbfAlt) bool {
 	return true
 }
 
-func (g *ogNetwork) dynamic() bool { return false }
-
 // shadowWarned is what the last load warned about, so that a reload of the same
 // configuration does not repeat it.
 var shadowWarned struct {

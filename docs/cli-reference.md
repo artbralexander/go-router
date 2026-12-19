@@ -478,7 +478,7 @@ any L2VPN configuration they print `% L2VPN is not configured`.
 | Command | Shows |
 |---|---|
 | `show firewall` | Firewall and NAT ruleset |
-| `show object-group` | Object groups as configured, with the member count after nested groups are expanded ([firewall.md](firewall.md#object-groups)); `GET /api/object-groups` |
+| `show object-group` | Object groups as configured, with the member count after nested groups are expanded, and the current addresses of each `fqdn` member ([firewall.md](firewall.md#object-groups)); `GET /api/object-groups`. `GET /api/object-groups/fqdn`: each DNS name with its groups, addresses, TTL, last answer, seconds to the next lookup, lookups and failures |
 | `show object-group WORD` | One object group |
 | `show access-lists` | Every access list with its entries, sequence numbers and per-entry packet and byte counters, and where it is applied ([firewall.md](firewall.md#counters-and-show-commands)); `GET /api/firewall/access-lists` |
 | `show access-lists WORD` | One access list |

@@ -1,0 +1,624 @@
+package main
+
+// ============================================================================
+// DNS names in network object groups (as the ASA's "fqdn" network objects):
+//
+//	object-group network PARTNERS
+//	 fqdn api.example.com
+//	 fqdn v4 vpn.example.net
+//
+// Each name is resolved through the router's own DNS forwarder when it runs
+// (its local records, views and cache included), otherwise through the servers
+// in /etc/resolv.conf. A name is resolved again when the shortest TTL of its
+// answer runs out (at least every fqdnMinRefresh, at most every
+// fqdnMaxRefresh). The answer replaces the name's addresses; a failed lookup
+// keeps the previous ones and is retried after fqdnRetry.
+//
+// The addresses become members of every nftables set the group is declared as
+// (og4_NAME and og6_NAME, in the firewall's table and in any other bgprouter
+// table that uses the group: NAT, policy routing). After each refresh the
+// resolver rewrites those sets in place, "flush set" and "add element" in one
+// nft transaction, without reloading any ruleset. A ruleset loaded later takes
+// the current addresses from the same cache (ogNetwork.nftElements).
+//
+// The resolver is the "fqdn-groups" unit: it runs while some network group has a
+// DNS name, and its stop forgets every address.
+// ============================================================================
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"math/rand/v2"
+	"net"
+	"net/netip"
+	"os"
+	"os/exec"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+)
+
+const (
+	fqdnMinRefresh = 5 * time.Second
+	fqdnMaxRefresh = time.Hour
+	fqdnRetry      = 30 * time.Second
+)
+
+// fqdnRef is one DNS name of a group and the families it contributes.
+type fqdnRef struct {
+	Name   string
+	V4, V6 bool
+}
+
+func dedupFQDNs(fs []fqdnRef) []fqdnRef {
+	slices.SortFunc(fs, func(a, b fqdnRef) int { return strings.Compare(fmt.Sprint(a), fmt.Sprint(b)) })
+	return slices.Compact(fs)
+}
+
+// checkFQDN validates a DNS name and its family word.
+func checkFQDN(name, family string) error {
+	if family != "" && family != "v4" && family != "v6" {
+		return fmt.Errorf("bad address family %q: v4 or v6", family)
+	}
+	n := strings.TrimSuffix(name, ".")
+	if n == "" || len(n) > 253 {
+		return fmt.Errorf("bad DNS name %q", name)
+	}
+	if _, err := netip.ParseAddr(n); err == nil {
+		return fmt.Errorf("fqdn %s is an address: use host", name)
+	}
+	for _, l := range strings.Split(n, ".") {
+		if l == "" || len(l) > 63 || l[0] == '-' || l[len(l)-1] == '-' {
+			return fmt.Errorf("bad DNS name %q", name)
+		}
+		for _, c := range []byte(l) {
+			if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_') {
+				return fmt.Errorf("bad DNS name %q", name)
+			}
+		}
+	}
+	return nil
+}
+
+// ---------------------------------------------------------------------------
+// the cache
+
+// fqdnEntry is what is known about one name.
+type fqdnEntry struct {
+	Addrs    []netip.Addr // sorted
+	Resolved time.Time    // last successful answer
+	TTL      uint32       // shortest TTL of that answer
+	Next     time.Time    // next lookup
+	Err      string       // last failure, "" after a success
+	Lookups  uint64
+	Failures uint64
+}
+
+type fqdnStore struct {
+	mu sync.Mutex
+	m  map[string]*fqdnEntry
+}
+
+var fqdnCache = &fqdnStore{m: map[string]*fqdnEntry{}}
+
+// addrs returns a name's current addresses of a family.
+func (s *fqdnStore) addrs(name string, v6 bool) []netip.Addr {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	e := s.m[name]
+	if e == nil {
+		return nil
+	}
+	var out []netip.Addr
+	for _, a := range e.Addrs {
+		if a.Is6() == v6 {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+func (s *fqdnStore) reset() {
+	s.mu.Lock()
+	s.m = map[string]*fqdnEntry{}
+	s.mu.Unlock()
+}
+
+// set records an answer; it reports whether the addresses changed.
+func (s *fqdnStore) set(name string, addrs []netip.Addr, ttl uint32, now time.Time) bool {
+	slices.SortFunc(addrs, func(a, b netip.Addr) int { return a.Compare(b) })
+	addrs = slices.Compact(addrs)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	e := s.entry(name)
+	changed := !slices.Equal(e.Addrs, addrs)
+	e.Addrs, e.Resolved, e.TTL, e.Err = addrs, now, ttl, ""
+	e.Next = now.Add(min(max(time.Duration(ttl)*time.Second, fqdnMinRefresh), fqdnMaxRefresh))
+	e.Lookups++
+	return changed
+}
+
+func (s *fqdnStore) fail(name string, err error, now time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	e := s.entry(name)
+	e.Err, e.Next = err.Error(), now.Add(fqdnRetry)
+	e.Lookups++
+	e.Failures++
+}
+
+func (s *fqdnStore) entry(name string) *fqdnEntry {
+	e := s.m[name]
+	if e == nil {
+		e = &fqdnEntry{}
+		s.m[name] = e
+	}
+	return e
+}
+
+// due lists the names whose lookup is due, and when the next one is.
+func (s *fqdnStore) due(names []string, now time.Time) (due []string, next time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	next = now.Add(fqdnMaxRefresh)
+	for _, n := range names {
+		e := s.m[n]
+		if e == nil || !e.Next.After(now) {
+			due = append(due, n)
+			continue
+		}
+		if e.Next.Before(next) {
+			next = e.Next
+		}
+	}
+	return due, next
+}
+
+// forget drops the names no group uses any more.
+func (s *fqdnStore) forget(keep []string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for n := range s.m {
+		if !slices.Contains(keep, n) {
+			delete(s.m, n)
+		}
+	}
+}
+
+func (g *ogNetwork) dynamic() bool { return g != nil && len(g.FQDNs) > 0 }
+
+// fqdnAddrs are the group's resolved addresses of a family.
+func (g *ogNetwork) fqdnAddrs(v6 bool) []netip.Addr {
+	var out []netip.Addr
+	for _, f := range g.FQDNs {
+		if v6 && f.V6 || !v6 && f.V4 {
+			out = append(out, fqdnCache.addrs(f.Name, v6)...)
+		}
+	}
+	slices.SortFunc(out, func(a, b netip.Addr) int { return a.Compare(b) })
+	return slices.Compact(out)
+}
+
+// fqdnElements are the resolved addresses the static members do not already
+// hold, as set elements (an interval set refuses overlapping elements).
+func (g *ogNetwork) fqdnElements(v6 bool) []string {
+	static := &ogNetwork{Prefixes4: g.Prefixes4, Prefixes6: g.Prefixes6, Ranges4: g.Ranges4, Ranges6: g.Ranges6}
+	var out []string
+	for _, a := range g.fqdnAddrs(v6) {
+		if !static.Contains(a) {
+			out = append(out, a.String())
+		}
+	}
+	return out
+}
+
+// ---------------------------------------------------------------------------
+// lookups
+
+// fqdnNames lists the names the configuration's groups resolve.
+func fqdnNames(c *Config) []string {
+	var out []string
+	for _, g := range c.ObjectGroups {
+		for _, e := range g.Entries {
+			if e.FQDN != "" {
+				out = append(out, strings.ToLower(e.FQDN))
+			}
+		}
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+// fqdnLookup asks for a name's A and AAAA records. exchange sends one query and
+// returns the answer.
+func fqdnLookup(ctx context.Context, name string, exchange func(context.Context, []byte) ([]byte, error)) ([]netip.Addr, uint32, error) {
+	wire, err := nameWire(strings.TrimSuffix(name, ".") + ".")
+	if err != nil {
+		return nil, 0, err
+	}
+	var addrs []netip.Addr
+	ttl := uint32(0)
+	answered := false
+	var lastErr error
+	for _, qt := range []uint16{dnsTypeA, dnsTypeAAAA} {
+		q := &dnsMsg{ID: uint16(rand.IntN(65536)), Flags: dnsFlagRD, QName: wire, QType: qt, QClass: dnsClassIN, HasQ: true}
+		b, err := exchange(ctx, q.pack(512))
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		m, err := parseDNSMsg(b)
+		if err != nil || m.ID != q.ID {
+			lastErr = fmt.Errorf("bad answer")
+			continue
+		}
+		switch m.rcode() {
+		case rcodeOK, rcodeNXDomain:
+		default:
+			lastErr = fmt.Errorf("server answered %s", dnsRcodeString(m.rcode()))
+			continue
+		}
+		answered = true
+		for _, rr := range m.Answer {
+			var a netip.Addr
+			switch {
+			case rr.Type == dnsTypeA && len(rr.Data) == 4:
+				a = netip.AddrFrom4([4]byte(rr.Data))
+			case rr.Type == dnsTypeAAAA && len(rr.Data) == 16:
+				a = netip.AddrFrom16([16]byte(rr.Data))
+			default:
+				continue
+			}
+			addrs = append(addrs, a)
+			if ttl == 0 || rr.TTL < ttl {
+				ttl = rr.TTL
+			}
+		}
+		if len(m.Answer) == 0 {
+			// a negative answer: ask again after the SOA's TTL, if any
+			for _, rr := range m.Auth {
+				if rr.Type == dnsTypeSOA && (ttl == 0 || rr.TTL < ttl) {
+					ttl = rr.TTL
+				}
+			}
+		}
+	}
+	if !answered {
+		return nil, 0, lastErr
+	}
+	return addrs, ttl, nil
+}
+
+// systemExchange sends a query to the servers in /etc/resolv.conf over UDP.
+func systemExchange(ctx context.Context, q []byte) ([]byte, error) {
+	data, err := os.ReadFile("/etc/resolv.conf")
+	if err != nil {
+		return nil, fmt.Errorf("no DNS server: %w", err)
+	}
+	var servers []string
+	for _, l := range strings.Split(string(data), "\n") {
+		if f := strings.Fields(l); len(f) >= 2 && f[0] == "nameserver" {
+			servers = append(servers, f[1])
+		}
+	}
+	if len(servers) == 0 {
+		return nil, fmt.Errorf("no nameserver in /etc/resolv.conf")
+	}
+	var last error
+	for _, s := range servers {
+		cctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		b, err := udpExchange(cctx, net.JoinHostPort(s, "53"), q)
+		cancel()
+		if err == nil {
+			return b, nil
+		}
+		last = err
+	}
+	return nil, last
+}
+
+func udpExchange(ctx context.Context, addr string, q []byte) ([]byte, error) {
+	var d net.Dialer
+	c, err := d.DialContext(ctx, "udp", addr)
+	if err != nil {
+		return nil, err
+	}
+	defer c.Close()
+	if dl, ok := ctx.Deadline(); ok {
+		c.SetDeadline(dl)
+	}
+	if _, err := c.Write(q); err != nil {
+		return nil, err
+	}
+	buf := make([]byte, 4096)
+	for {
+		n, err := c.Read(buf)
+		if err != nil {
+			return nil, err
+		}
+		if n >= 2 && buf[0] == q[0] && buf[1] == q[1] {
+			return buf[:n], nil
+		}
+	}
+}
+
+// ---------------------------------------------------------------------------
+// the resolver and the sets
+
+type fqdnResolver struct {
+	mu     sync.Mutex
+	names  []string
+	groups *ogSet
+	wake   chan struct{}
+	// exchange resolves through the router's forwarder, or the system's servers
+	exchange func(context.Context, []byte) ([]byte, error)
+}
+
+var fqdnRes struct {
+	sync.Mutex
+	r *fqdnResolver
+}
+
+func (f *fqdnResolver) configure(c *Config) {
+	ogs, _ := c.objGroups() // validated already
+	f.mu.Lock()
+	f.names, f.groups = fqdnNames(c), ogs
+	f.mu.Unlock()
+	fqdnCache.forget(fqdnNames(c))
+	select {
+	case f.wake <- struct{}{}:
+	default:
+	}
+}
+
+func (f *fqdnResolver) run(ctx context.Context) error {
+	for {
+		f.mu.Lock()
+		names := f.names
+		f.mu.Unlock()
+		due, next := fqdnCache.due(names, time.Now())
+		if len(due) > 0 {
+			for _, n := range due {
+				lctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+				addrs, ttl, err := fqdnLookup(lctx, n, f.exchange)
+				cancel()
+				if ctx.Err() != nil {
+					return nil
+				}
+				if err != nil {
+					fqdnCache.fail(n, err, time.Now())
+					slog.Warn("fqdn lookup failed; keeping the previous addresses", "name", n, "err", err)
+					continue
+				}
+				if fqdnCache.set(n, addrs, ttl, time.Now()) {
+					slog.Info("fqdn addresses changed", "name", n, "addresses", fmt.Sprint(addrs), "ttl", ttl)
+				}
+			}
+			// rewrite the sets after every round: a table loaded meanwhile may hold
+			// older addresses
+			f.mu.Lock()
+			groups := f.groups
+			f.mu.Unlock()
+			if err := fqdnPushSets(groups); err != nil {
+				slog.Warn("fqdn: updating the object-group sets failed", "err", err)
+			}
+			continue
+		}
+		t := time.NewTimer(time.Until(next))
+		select {
+		case <-ctx.Done():
+			t.Stop()
+			return nil
+		case <-f.wake:
+			t.Stop()
+		case <-t.C:
+		}
+	}
+}
+
+// nftListSets is replaced by tests: the kernel's sets as "family table name".
+var nftListSets = func() ([]string, error) {
+	out, err := exec.Command("nft", "-j", "list", "sets").Output()
+	if err != nil {
+		return nil, fmt.Errorf("nft list sets: %w", err)
+	}
+	var doc struct {
+		Nftables []struct {
+			Set *struct {
+				Family, Table, Name string
+			} `json:"set"`
+		} `json:"nftables"`
+	}
+	if err := json.Unmarshal(out, &doc); err != nil {
+		return nil, err
+	}
+	var sets []string
+	for _, x := range doc.Nftables {
+		if x.Set != nil {
+			sets = append(sets, x.Set.Family+" "+x.Set.Table+" "+x.Set.Name)
+		}
+	}
+	return sets, nil
+}
+
+// fqdnSetScript rewrites, in the given sets, the ones that belong to groups
+// with DNS names: one transaction, so a packet sees the old or the new members.
+func fqdnSetScript(groups *ogSet, sets []string) string {
+	var b strings.Builder
+	for _, s := range sets {
+		f := strings.Fields(s)
+		if len(f) != 3 || !strings.HasPrefix(f[1], "bgprouter") {
+			continue
+		}
+		for _, name := range groups.Names() {
+			g, err := groups.Network(name)
+			if err != nil || !g.dynamic() {
+				continue
+			}
+			v6 := false
+			switch f[2] {
+			case ogSetName("4", name):
+			case ogSetName("6", name):
+				v6 = true
+			default:
+				continue
+			}
+			fmt.Fprintf(&b, "flush set %s %s %s\n", f[0], f[1], f[2])
+			if e := g.nftElements(v6); len(e) > 0 {
+				fmt.Fprintf(&b, "add element %s %s %s { %s }\n", f[0], f[1], f[2], strings.Join(e, ", "))
+			}
+		}
+	}
+	return b.String()
+}
+
+func fqdnPushSets(groups *ogSet) error {
+	if groups == nil {
+		return nil
+	}
+	fwMu.Lock() // not while the firewall loads its ruleset
+	defer fwMu.Unlock()
+	sets, err := nftListSets()
+	if err != nil {
+		return err
+	}
+	if s := fqdnSetScript(groups, sets); s != "" {
+		return runNft(s)
+	}
+	return nil
+}
+
+// startFQDN starts the resolver (the fqdn-groups unit).
+func (r *Router) startFQDN(c *Config) error {
+	f := &fqdnResolver{wake: make(chan struct{}, 1)}
+	f.exchange = func(ctx context.Context, q []byte) ([]byte, error) {
+		if d := r.dnsServer(); d != nil {
+			if b := d.Resolve(ctx, q, dnsClient{Addr: netip.MustParseAddr("127.0.0.1")}); b != nil {
+				return b, nil
+			}
+		}
+		return systemExchange(ctx, q)
+	}
+	f.configure(c)
+	fqdnRes.Lock()
+	fqdnRes.r = f
+	fqdnRes.Unlock()
+	r.launch("fqdn-groups", "fqdn-groups", f.run)
+	r.onStop("fqdn-groups", func() {
+		fqdnRes.Lock()
+		fqdnRes.r = nil
+		fqdnRes.Unlock()
+		fqdnCache.reset()
+	})
+	return nil
+}
+
+func updateFQDN(c *Config) error {
+	fqdnRes.Lock()
+	f := fqdnRes.r
+	fqdnRes.Unlock()
+	if f != nil {
+		f.configure(c)
+	}
+	return nil
+}
+
+// fqdnSpec is the unit's slice of the configuration: nil without DNS names.
+func fqdnSpec(c *Config) any {
+	if len(fqdnNames(c)) == 0 {
+		return nil
+	}
+	return c.ObjectGroups
+}
+
+// FQDNStatus is one name in "show object-group fqdn".
+type FQDNStatus struct {
+	Name      string   `json:"name"`
+	Groups    []string `json:"groups"`
+	Addresses []string `json:"addresses"`
+	TTL       uint32   `json:"ttl"`
+	Resolved  string   `json:"resolved,omitempty"`
+	NextIn    int      `json:"next_in_seconds"`
+	Error     string   `json:"error,omitempty"`
+	Lookups   uint64   `json:"lookups"`
+	Failures  uint64   `json:"failures"`
+}
+
+func fqdnStatus(c *Config) []FQDNStatus {
+	out := []FQDNStatus{}
+	now := time.Now()
+	for _, n := range fqdnNames(c) {
+		s := FQDNStatus{Name: n, Addresses: []string{}}
+		for _, g := range c.ObjectGroups {
+			if slices.ContainsFunc(g.Entries, func(e ObjEntry) bool { return strings.EqualFold(e.FQDN, n) }) {
+				s.Groups = append(s.Groups, g.Name)
+			}
+		}
+		fqdnCache.mu.Lock()
+		if e := fqdnCache.m[n]; e != nil {
+			for _, a := range e.Addrs {
+				s.Addresses = append(s.Addresses, a.String())
+			}
+			s.TTL, s.Error, s.Lookups, s.Failures = e.TTL, e.Err, e.Lookups, e.Failures
+			if !e.Resolved.IsZero() {
+				s.Resolved = e.Resolved.Format(time.RFC3339)
+			}
+			s.NextIn = max(0, int(e.Next.Sub(now).Seconds()))
+		}
+		fqdnCache.mu.Unlock()
+		out = append(out, s)
+	}
+	return out
+}
+
+// fqdnShowSuffix adds a DNS name's current addresses to its line in "show object-group".
+func fqdnShowSuffix(e ObjEntry) string {
+	if e.FQDN == "" {
+		return ""
+	}
+	n := strings.ToLower(e.FQDN)
+	fqdnCache.mu.Lock()
+	defer fqdnCache.mu.Unlock()
+	x := fqdnCache.m[n]
+	switch {
+	case x == nil:
+		return " (not resolved yet)"
+	case x.Resolved.IsZero():
+		return " (lookup failed: " + x.Err + ")"
+	}
+	var as []string
+	for _, a := range x.Addrs {
+		if a.Is4() && e.FQDNFamily != "v6" || a.Is6() && e.FQDNFamily != "v4" {
+			as = append(as, a.String())
+		}
+	}
+	if len(as) == 0 {
+		as = []string{"no address"}
+	}
+	s := fmt.Sprintf(" (%s; ttl %d", strings.Join(as, ", "), x.TTL)
+	if x.Err != "" {
+		s += "; last lookup failed: " + x.Err
+	}
+	return s + ")"
+}
+
+// fqdnGrammar is "fqdn [v4|v6] NAME" in "object-group network".
+func fqdnGrammar() *cliNode {
+	set := func(b *iosB, t []string) error {
+		e := ObjEntry{FQDN: t[len(t)-1]}
+		if len(t) == 3 {
+			e.FQDNFamily = t[1]
+		}
+		if err := e.check("network"); err != nil {
+			return err
+		}
+		b.addObjEntry(e)
+		return nil
+	}
+	name := func() *cliNode { return param("WORD", "DNS name, resolved by the router").set(set).many() }
+	return kw("fqdn", "A DNS name: its addresses, as the router resolves them",
+		kw("v4", "IPv4 addresses only", name()), kw("v6", "IPv6 addresses only", name()), name())
+}
