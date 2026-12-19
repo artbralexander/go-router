@@ -360,7 +360,9 @@ func startRouter(ctx context.Context, cfg *Config, cfgPath string, strict bool) 
 		super: newSupervisor(strict), st: newUnitState(), mfwd: newMPLSFwd()}
 	vppdp.mirrorAdded = r.vppMirrorAdded
 	var cancel context.CancelFunc
-	r.ctx, cancel = context.WithCancel(ctx)
+	// not cancelled by the signal itself: a graceful stop still sends its grace LSAs
+	// (igp_gr.go) before r.stop ends the components
+	r.ctx, cancel = context.WithCancel(context.WithoutCancel(ctx))
 	r.cancel = cancel
 	r.mrib.connected = vrfConnectedFilter(cfg)
 	r.wg.Add(1)

@@ -1171,6 +1171,57 @@ tables, and that a full stop makes FRR flush at once. `HOLD=1` keeps the contain
 debugging. Measured: 0% loss of 300 pings per family for planned and crash restarts,
 about 15% for a full stop.
 
+### OSPF graceful restart
+
+With `nsf ietf` under `router ospf` (or `graceful-restart` under `ipv6 router ospf`; see
+[configuration.md](configuration.md#ospf-graceful-restart)), a planned restart keeps the
+OSPF routes in the kernel and the neighbors keep this router in their topology: they must
+be helpers (bgprouter is by default; FRR needs `graceful-restart helper enable`). The log:
+
+- old process: `graceful restart: grace LSAs sent proto=ospf interfaces=N grace_period=...`,
+  then `graceful stop: IGP routes stay in the kernel`;
+- new process: `graceful restart: restarting proto=ospf kernel_routes_kept=N grace_left=...`,
+  then `graceful restart: done proto=ospf reason="adjacencies re-formed" after=...
+  stale_routes_deleted=N`. Other reasons: `grace period expired` (a neighbor did not come
+  back in time) and `router LSA of X lacks this router` / `network LSA of X lacks this
+  router` (the helper gave up).
+
+`show ip ospf` and `show ipv6 ospf` show `Graceful restart: enabled, grace period N s;
+helper enabled`, during a restart `Graceful restart in progress: ... left`, afterwards
+`Last graceful restart: <reason> after <time>, N kernel routes kept, N stale routes
+deleted`, and `Helping N restarting neighbors` while this router helps. The JSON
+(`/api/ospf`, `/api/ospf6`) has the same under `graceful_restart`.
+
+Things to know:
+
+- The new process must start within the grace period (`restart-interval`, default 120 s);
+  later it starts normally, and the neighbors have dropped it by then.
+- While restarting, OSPF routes are not in the RIB (the kernel keeps them): `show ip route
+  ospf` is empty for a second or two, and redistribution of OSPF into BGP waits too. BGP's
+  own restart sweep waits for the OSPF restart.
+- A crash (`kill -9`) or a full stop is not graceful: no grace LSA, no marker. The neighbors
+  drop the adjacency after the dead interval, as before.
+- Graceful stop waits up to one second for the neighbors to acknowledge the grace LSAs.
+- On VPP the dataplane restarts with the daemon, so forwarding stops anyway.
+- IS-IS has no graceful restart.
+
+| Symptom | Check | Action |
+|---|---|---|
+| Neighbors dropped the router during a planned restart | Did the old process log `grace LSAs sent`? On FRR: `show ip ospf graceful-restart helper detail`, and `debug ospf graceful-restart` | Configure helper mode on the neighbor (FRR: `graceful-restart helper enable`). A FRR helper with `strict-lsa-checking` (its default) gives up when the topology changes during the restart. |
+| `graceful restart: done reason="grace period expired"` | Which neighbor did not reach Full in `show ip ospf neighbor` | The neighbor was slow or down; raise `nsf ietf restart-interval`, or check its log. |
+| The restart was not graceful although `nsf ietf` is configured | `ls /run/bgprouter/` for `api.sock.full-stop`; the start time against the grace period | `rc-service bgprouter stop` is a full stop; a start after the grace period is a normal start. |
+| An old OSPF route stays in the kernel after a restart | `ip route show proto ospf`; `stale_routes_not_deleted` in `/api/ospf` | The sweep deletes only routes with protocol `ospf` in the main table; run with `-debug` to see why the kernel refused one. |
+
+**Lab.** `bash lab/gr/igp.sh` (after `docker compose build gorouter`, in your private
+daemon; about 2.5 minutes) runs FRR 10.2.1's ospfd and ospf6d and bgprouter on a broadcast
+link (hello 1 s, dead 4 s) with a host pinging FRR's loopback every 50 ms over IPv4 and
+IPv6. It restarts bgprouter gracefully (down for 5 s, past the dead interval), checks that
+the kernel and FRR keep the routes, FRR helps, the restart ends with "adjacencies
+re-formed", the DR does not change and a planted stale `proto ospf` route is swept; then a
+full stop (routes removed, no grace LSA); then restarts FRR's ospfd and ospf6d gracefully
+(`graceful-restart prepare ip ospf`) with bgprouter as the helper. Measured: 0% loss of 300
+pings per family in both directions.
+
 ### BGP waiting for BFD
 
 | Symptom | Check | Action |

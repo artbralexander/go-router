@@ -348,12 +348,12 @@ See [multi-wan.md](multi-wan.md) and [vrrp.md](vrrp.md).
 
 | Command | Shows |
 |---|---|
-| `show ip ospf` | OSPF information |
+| `show ip ospf` | OSPF information, including graceful restart (configured, in progress, last restart, neighbors helped) |
 | `show ip ospf neighbor` | Neighbor list |
 | `show ip ospf interface` | Interface information |
 | `show ip ospf database` | Database summary |
 | `show ip ospf route` | OSPF routing table |
-| `show ipv6 ospf` | OSPFv3 information |
+| `show ipv6 ospf` | OSPFv3 information, including graceful restart |
 | `show ipv6 ospf neighbor` | Neighbor list |
 | `show ipv6 ospf interface` | Interface information |
 | `show ipv6 ospf database` | Database summary |
