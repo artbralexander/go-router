@@ -264,6 +264,13 @@ func (o *OSPF6) watchIfaces() {
 	for _, i := range slices.Clone(o.ifaces) {
 		info, err := o.resolve(i.cfg.Name)
 		if err == nil && info.Index == i.ifc.Index && info.LL == i.ifc.LL {
+			// the MTU can change under a running adjacency ("mtu" applied after OSPF
+			// started): database description packets carry it and check the
+			// neighbor's against it, so a stale value keeps the neighbor in ExStart
+			if info.MTU != i.ifc.MTU {
+				o.log.Info("interface MTU changed", "if", i.ifc.Name, "from", i.ifc.MTU, "to", info.MTU)
+				i.ifc.MTU = info.MTU
+			}
 			continue
 		}
 		o.log.Warn("interface changed or gone", "if", i.ifc.Name, "err", err)

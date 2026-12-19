@@ -274,6 +274,20 @@ func TestCLICapture(t *testing.T) {
 	c, out, _ := diagRig(t)
 	wantLines(t, cliRun(t, c, out, "show monitor capture"), "No capture points")
 	wantLines(t, cliRun(t, c, out, "monitor capture cap1 interface nosuch0 both"), "% no interface nosuch0")
+	// interface-naming cisco (the VM image default): IOS names and kernel names both work
+	oldExists := capIfaceExists
+	defer func() { capIfaceExists = oldExists }()
+	capIfaceExists = func(n string) bool { return n == "eth1" || n == "eth1.201" }
+	c.cisco = true
+	for _, name := range []string{"Gi0/0/1.201", "GigabitEthernet0/0/1.201", "eth1.201", "Gi0/0/1"} {
+		wantLines(t, cliRun(t, c, out, "monitor capture names interface "+name+" both"), "")
+	}
+	got := captures.points["names"].Interfaces
+	if len(got) != 2 || got[0].Name != "eth1.201" || got[1].Name != "eth1" {
+		t.Fatalf("capture interfaces %+v, want eth1.201 and eth1", got)
+	}
+	cliRun(t, c, out, "monitor capture names delete")
+	c.cisco = false
 	wantLines(t, cliRun(t, c, out, "monitor capture cap1 match host 10.0.0.1 and port 22"), "")
 	wantLines(t, cliRun(t, c, out, "monitor capture cap1 limit packets 50"), "")
 	wantLines(t, cliRun(t, c, out, "show monitor capture cap1"), "Status Information for Capture cap1", "Filter: host 10.0.0.1 and port 22", "packets 50", "Status : Inactive")

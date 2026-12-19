@@ -208,6 +208,8 @@ r1# monitor capture c1 export /var/lib/bgprouter/c1.pcap
 Exported 2 packets to /var/lib/bgprouter/c1.pcap
 ```
 
+- The interface is named in either form, IOS or kernel (`Gi0/0/1.201` or `eth1.201`),
+  whatever `service interface-naming` is set to.
 - The filter is `any` (the default) or words that must all hold (`and` is optional):
   `ip`, `ip6`, `arp`; `host ADDR`, `net PREFIX`, `port N`, each optionally after `src` or
   `dst`; `proto tcp|udp|icmp|icmp6|gre|esp|ospf|pim|vrrp|igmp|N` (also just `tcp`, `udp`,

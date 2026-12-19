@@ -18,6 +18,7 @@ type ospf6Lab struct {
 	ctx  context.Context
 	segs map[string]*ospfSeg
 	down map[string]bool
+	mtus map[string]int // interface MTUs changed after start (setMTU)
 	wg   sync.WaitGroup // running routers; cleanup waits for them before restoring the timer globals
 	prep func(*OSPF6)   // runs before a router starts (igp_gr_test.go)
 }
@@ -29,6 +30,26 @@ func (l *ospf6Lab) setDown(iface string, v bool) {
 		l.down = map[string]bool{}
 	}
 	l.down[iface] = v
+}
+
+// setMTU changes an interface's MTU as the kernel would (see ospfLab.setMTU).
+func (l *ospf6Lab) setMTU(iface string, mtu int) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.mtus == nil {
+		l.mtus = map[string]int{}
+	}
+	l.mtus[iface] = mtu
+}
+
+func (l *ospf6Lab) current(i *ifaceInfo) *ifaceInfo {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	c := *i
+	if m, ok := l.mtus[i.Name]; ok {
+		c.MTU = m
+	}
+	return &c
 }
 
 func (l *ospf6Lab) isDown(iface string) bool {
@@ -90,7 +111,7 @@ func (l *ospf6Lab) router(name, rid string, cfg OSPF6Config, ifs ...labIf6) *OSP
 	o.log = discardLogger()
 	o.resolve = func(n string) (*ifaceInfo, error) {
 		if i := infos[n]; i != nil && !l.isDown(n) {
-			return i, nil
+			return l.current(i), nil
 		}
 		return nil, errors.New("no such interface")
 	}
