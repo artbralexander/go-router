@@ -5,6 +5,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -197,4 +198,23 @@ func TestLLGRStaleSurvivesExportPolicy(t *testing.T) {
 	if a := keepLLGRStale(fresh, &pathAttrs{}); len(a.Communities) != 0 {
 		t.Fatalf("fresh route got %v", a.Communities)
 	}
+}
+
+// The only path of a prefix entering the long-lived phase is exported again (with
+// LLGR_STALE): an edit in place left the best path unchanged, so nothing was sent.
+func TestLLGRStaleReexported(t *testing.T) {
+	t.Parallel()
+	b, se, _ := llgrBGP(t, 2)
+	keep := prefixNLRI(pfx("10.1.0.0/16"))
+	b.addPath(se, keep, grAttrs(), nil)
+	var announced atomic.Bool
+	b.mu.Lock()
+	b.onBest = func(n nlri, best *bgpPath) {
+		if n == keep && best != nil && best.llgrStale() {
+			announced.Store(true)
+		}
+	}
+	b.mu.Unlock()
+	b.sessionDown(se)
+	waitFor(t, 5*time.Second, "long-lived stale best path announced", announced.Load)
 }

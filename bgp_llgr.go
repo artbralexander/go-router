@@ -202,9 +202,18 @@ func (b *BGP) enterLLGR(p *Peer, st *staleState, fams map[afiSafi]bool) {
 			continue
 		}
 		if !r.x.llgrStale() {
-			a := r.x.Attrs.clone()
-			a.Communities = append(a.Communities, commLLGRStale)
-			r.x.Attrs = a
+			// a new path, not an edit in place: recompute exports only a best path that
+			// changed, and the neighbors must learn the community
+			np := *r.x
+			np.Attrs = r.x.Attrs.clone()
+			np.Attrs.Communities = append(np.Attrs.Communities, commLLGRStale)
+			if d := b.dests[r.n]; d != nil {
+				for i, x := range d.paths {
+					if x == r.x {
+						d.paths[i] = &np
+					}
+				}
+			}
 		}
 		b.recompute(r.n)
 	}
