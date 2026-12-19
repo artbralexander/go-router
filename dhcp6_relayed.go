@@ -26,7 +26,7 @@ func (d *dh6Server) fromRelay(p dhcpPkt, vrf string) {
 	if len(p.b) < 34 || p.b[0] != dh6RelayForw || p.dst.IsMulticast() {
 		return
 	}
-	out := d.handleRelayed(p.b, p.src.Addr().Unmap(), p.ifindex, vrf, time.Now())
+	out := d.handleRelayed(p.b, p.src.Addr().Unmap().WithZone(""), p.ifindex, vrf, time.Now())
 	if out == nil {
 		return
 	}

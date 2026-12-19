@@ -86,6 +86,7 @@ func (r *dhcpRelay) releasedPD(msg []byte, from netip.Addr) {
 	if err != nil {
 		return
 	}
+	from = from.WithZone("") // as the Relay-reply names it
 	for _, o := range m.Opts {
 		if o.Code != o6IAPD {
 			continue

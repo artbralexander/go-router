@@ -284,5 +284,9 @@ func (c *cliCtx) showDHCPRelay() error {
 	for _, k := range keys {
 		fmt.Fprintf(c.out, "%s: %d\n", k, s.Counters[k])
 	}
+	if len(s.PD) > 0 { // DHCP area: prefixes delegated through the DHCPv6 relay agent
+		fmt.Fprintln(c.out, "Delegated prefixes routed by the relay agent:")
+		return c.showDHCP6RelayPD()
+	}
 	return nil
 }

@@ -501,7 +501,7 @@ func TestDHCP6RelayPD(t *testing.T) {
 	r.learnPD("acc", via, reply(3600), now)
 	rel := pdMsg(dh6Release, pdClient(1), []byte{0, 1}, 1, netip.MustParsePrefix("2001:db8:300::/56")).encode()
 	r.releasedPD(rel, netip.MustParseAddr("fe80::99"))
-	r.releasedPD(rel, via)
+	r.releasedPD(rel, via.WithZone("acc")) // the socket reports the zone
 	if len(ops) != 4 || ops[3].add {
 		t.Fatalf("released %+v", ops)
 	}

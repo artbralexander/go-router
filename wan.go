@@ -994,7 +994,9 @@ func (w *WAN) runPDOn(ctx context.Context, zone string) {
 		w.setPD("error: "+err.Error(), nil, nil)
 		return
 	}
-	go func() { <-ctx.Done(); conn.Close() }()
+	// wake a pending read when stopped, but keep the socket for the Release (DHCP area)
+	stopRead := context.AfterFunc(ctx, func() { _ = conn.SetReadDeadline(time.Now()) })
+	defer stopRead()
 	defer conn.Close()
 	device := w.cfg.Interface
 	if w.cfg.pppParent != "" {
@@ -1071,6 +1073,11 @@ func (w *WAN) maintainPD(ctx context.Context, c *dhcp6Client, ia *iaPD, server [
 	// while the router runs (w.release), the LANs must not keep numbering from it.
 	defer func() {
 		if ctx.Err() != nil && (w.cfg.Mode == "pppoe" || w.release != nil && w.release()) {
+			if w.cfg.Mode != "pppoe" && c != nil && c.conn != nil { // DHCP area: give the prefix back (RFC 8415 18.2.7)
+				if _, err := c.exchange(context.Background(), c.msg(dh6Release, server, ia), time.Second, dh6Reply); err != nil {
+					w.log.Info("prefix release not confirmed", "prefix", ia.Prefix, "err", err)
+				}
+			}
 			w.applyPD(ia, true)
 		}
 	}()
