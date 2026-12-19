@@ -29,6 +29,8 @@ func bgpFixed(c *BGPConfig) string {
 	x.AlwaysCompareMED, x.DeterministicMED, x.ASPathIgnore = false, false, false
 	x.ASPathMultipathRelax, x.CompareRouterID, x.MEDMissingAsWorst = false, false, false
 	x.Distance = nil // updated in place (bgp_qol.go)
+	// resolved into each neighbor's families (bgp_af.go)
+	x.DefaultIPv4Unicast = nil
 	b, _ := json.Marshal(&x)
 	return string(b)
 }
@@ -96,6 +98,7 @@ func (b *BGP) reconfigure(cfg *BGPConfig, pol *routePolicy, policyChanged bool) 
 	c.AlwaysCompareMED, c.DeterministicMED, c.ASPathIgnore = cfg.AlwaysCompareMED, cfg.DeterministicMED, cfg.ASPathIgnore
 	c.ASPathMultipathRelax, c.CompareRouterID, c.MEDMissingAsWorst = cfg.ASPathMultipathRelax, cfg.CompareRouterID, cfg.MEDMissingAsWorst
 	c.Distance = cfg.Distance
+	c.DefaultIPv4Unicast = cfg.DefaultIPv4Unicast
 	b.pmu.Unlock()
 	b.pol = pol
 	b.mu.Unlock()
@@ -109,7 +112,13 @@ func (b *BGP) reconfigure(cfg *BGPConfig, pol *routePolicy, policyChanged bool) 
 			b.log.Info("neighbor removed", "peer", a)
 			b.removePeer(a)
 		case !jsonEqual(neighborPolicy(n), neighborPolicy(m)):
-			b.log.Warn("configuration change resets the session", "peer", a, "reason", changedPaths(marshal(neighborPolicy(n)), marshal(neighborPolicy(m))))
+			if f := familyChange(n, m); f != "" {
+				// as on IOS: the families are capabilities in the OPEN, so only a new
+				// session can change them; the routes of a family go with it
+				b.log.Warn("address families changed: resetting the session to renegotiate capabilities", "peer", a, "families", f)
+			} else {
+				b.log.Warn("configuration change resets the session", "peer", a, "reason", changedPaths(marshal(neighborPolicy(n)), marshal(neighborPolicy(m))))
+			}
 			b.removePeer(a)
 			add = append(add, m)
 		case !jsonEqual(n, m):
@@ -123,7 +132,8 @@ func (b *BGP) reconfigure(cfg *BGPConfig, pol *routePolicy, policyChanged bool) 
 	}
 	// neighbors created from a listen range follow their peer group
 	for a, p := range b.peerMap() {
-		if p.dynamic != "" && !reflect.DeepEqual(old.PeerGroups[p.cfg.PeerGroup], cfg.PeerGroups[p.cfg.PeerGroup]) {
+		if p.dynamic != "" && (!reflect.DeepEqual(old.PeerGroups[p.cfg.PeerGroup], cfg.PeerGroups[p.cfg.PeerGroup]) ||
+			!slices.Equal(old.effective(NeighborConfig{PeerGroup: p.cfg.PeerGroup}).Families, cfg.effective(NeighborConfig{PeerGroup: p.cfg.PeerGroup}).Families)) {
 			b.removePeer(a)
 		}
 	}

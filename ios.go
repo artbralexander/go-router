@@ -381,8 +381,9 @@ func (b *iosB) neighbor(addr string) *NeighborConfig {
 		bg.Neighbors = append(bg.Neighbors, NeighborConfig{Address: addr})
 		n = &bg.Neighbors[len(bg.Neighbors)-1]
 	}
-	if b.bgpVRF != "" {
-		// in "address-family ipv4|ipv6 vrf NAME" a neighbor is active where it is configured
+	if b.bgpVRF != "" && !hasFamily(n.Deactivated, b.bgpAF) {
+		// in "address-family ipv4|ipv6 vrf NAME" a neighbor is active where it is
+		// configured, unless "no neighbor X activate" says otherwise (bgp_af.go)
 		n.Families = appendUnique(n.Families, b.bgpAF)
 	}
 	return n
@@ -1239,11 +1240,23 @@ func buildIOSGrammar() map[string]*cliNode {
 		}
 	}
 	activate := func(b *iosB, t []string) error {
-		n := b.neighbor(t[1])
+		no := t[0] == "no"
+		if no {
+			t = t[1:]
+		}
 		fam := b.bgpAF
 		if fam == "" {
 			fam = "ipv4"
 		}
+		if no {
+			// an explicit deactivation: it overrides the peer group and the IPv4 default
+			n := b.neighbor(t[1])
+			n.Families = withoutFamily(n.Families, fam)
+			n.Deactivated = appendUnique(n.Deactivated, fam)
+			return nil
+		}
+		n := b.neighbor(t[1])
+		n.Deactivated = withoutFamily(n.Deactivated, fam)
 		n.Families = appendUnique(n.Families, fam)
 		return nil
 	}
@@ -1308,6 +1321,11 @@ func buildIOSGrammar() map[string]*cliNode {
 				kw("med", "MED attribute",
 					kw("missing-as-worst", "Treat missing MED as the least preferred one").set(func(b *iosB, _ []string) error { b.c.BGP.MEDMissingAsWorst = true; return nil }))),
 			kw("default", "Configure BGP defaults",
+				kw("ipv4-unicast", "Activate neighbors in IPv4 unicast by default (\"no\": only where activated)").negatable().set(func(b *iosB, t []string) error {
+					on := t[0] != "no"
+					b.c.BGP.DefaultIPv4Unicast = &on
+					return nil
+				}),
 				kw("local-preference", "local preference (higher=more preferred)",
 					param("<0-4294967295>", "Configure default local preference value").set(func(b *iosB, t []string) error {
 						b.c.BGP.DefaultLocalPref = uint32(atoi(t[3]))
@@ -1356,7 +1374,7 @@ func buildIOSGrammar() map[string]*cliNode {
 	g[modeBGP].children = append(g[modeBGP].children, networkNodes()...)
 	g[modeBGP].children = append(g[modeBGP].children, redist()...)
 	afNeighbor := []*cliNode{
-		kw("activate", "Enable the Address Family for this Neighbor").set(activate).many(),
+		kw("activate", "Enable the Address Family for this Neighbor (\"no\": deactivate it)").negatable().set(activate).many(),
 	}
 	meshAF := append([]*cliNode{
 		kw("tunnel-encapsulation", "Tunnel attribute", kw("wireguard", "Mesh discovery", kw("send", "Send sites", kw("receive", "Receive sites").set(func(b *iosB, t []string) error {
@@ -2033,6 +2051,20 @@ func isJSONConfig(data []byte) bool {
 
 // parseIOS interprets IOS-style configuration text into a validated Config.
 func parseIOS(text string) (*Config, error) {
+	c, err := iosToConfig(text)
+	if err != nil {
+		return nil, err
+	}
+	// reuse the JSON validation and defaults
+	data, err := json.Marshal(c)
+	if err != nil {
+		return nil, err
+	}
+	return parseConfig(data)
+}
+
+// iosToConfig is parseIOS before validation and defaults.
+func iosToConfig(text string) (*Config, error) {
 	text = ifaceTextToLinux(text)
 	b := &iosB{c: &Config{}, autocfg: map[string]bool{}}
 	g := iosGrammar()
@@ -2087,12 +2119,7 @@ func parseIOS(text string) (*Config, error) {
 		return nil, err
 	}
 	markInactiveOSPF(b.c) // protocols area (ospf_network.go)
-	// reuse the JSON validation and defaults
-	data, err := json.Marshal(b.c)
-	if err != nil {
-		return nil, err
-	}
-	return parseConfig(data)
+	return b.c, nil
 }
 
 // curVRFNamed returns a VRF definition by name (creating it: validation
@@ -2597,7 +2624,15 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 
 	// BGP
 	if bg := c.BGP; bg != nil {
+		if bg.legacyActivation() {
+			bg = bg.settledCopy() // written out with explicit activation states (bgp_af.go)
+		}
 		w(0, "router bgp %d", bg.ASN)
+		if bg.defaultIPv4() { // always written: text without it is read with the old rule (bgp_af.go)
+			w(1, "bgp default ipv4-unicast")
+		} else {
+			w(1, "no bgp default ipv4-unicast")
+		}
 		if bg.Listen != "" && bg.Listen != ":179" {
 			w(1, "bgp listen %s", bg.Listen)
 		}
@@ -2716,24 +2751,20 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 					lines = append(lines, "neighbor "+name+" next-hop wireguard-overlay")
 				}
 			}
+			activation := func(name string, n NeighborConfig) {
+				if hasFamily(n.Families, fam) {
+					lines = append(lines, fmt.Sprintf("neighbor %s activate", name))
+				} else if hasFamily(n.Deactivated, fam) {
+					lines = append(lines, fmt.Sprintf("no neighbor %s activate", name))
+				}
+			}
 			for _, name := range groups {
 				meshLines(name, bg.PeerGroups[name])
-				if contains(bg.PeerGroups[name].Families, fam) {
-					lines = append(lines, fmt.Sprintf("neighbor %s activate", name))
-				}
+				activation(name, bg.PeerGroups[name])
 			}
 			for _, n := range bg.Neighbors {
 				meshLines(n.Address, n)
-				fams := n.Families
-				if len(fams) == 0 {
-					if n.PeerGroup != "" {
-						continue // inherits the group's families
-					}
-					fams = []string{"ipv4", "ipv6"} // the default when none are configured
-				}
-				if contains(fams, fam) {
-					lines = append(lines, fmt.Sprintf("neighbor %s activate", n.Address))
-				}
+				activation(n.Address, n)
 			}
 			withRM := func(line, rm string) string {
 				if rm != "" {
@@ -3215,16 +3246,17 @@ func renderVRFBGP(w func(depth int, f string, a ...any), vrfs []VRFConfig) {
 		for _, fam := range []string{"ipv4", "ipv6"} {
 			var lines []string
 			for _, n := range vb.Neighbors {
-				fams := n.Families
-				if len(fams) == 0 {
-					fams = []string{"ipv4", "ipv6"}
-				}
-				if !contains(fams, fam) {
+				active := hasFamily(vrfFamilies(n), fam)
+				if !active && !hasFamily(n.Deactivated, fam) {
 					continue
 				}
 				lines = append(lines, fmt.Sprintf("neighbor %s remote-as %s", n.Address, remoteASText(n)))
 				renderNeighbor(func(_ int, f string, a ...any) { lines = append(lines, fmt.Sprintf(f, a...)) }, n)
-				lines = append(lines, fmt.Sprintf("neighbor %s activate", n.Address))
+				if active {
+					lines = append(lines, fmt.Sprintf("neighbor %s activate", n.Address))
+				} else {
+					lines = append(lines, fmt.Sprintf("no neighbor %s activate", n.Address)) // bgp_af.go
+				}
 			}
 			for _, nw := range vb.Networks {
 				p := netip.MustParsePrefix(nw)

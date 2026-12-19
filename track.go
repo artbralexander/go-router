@@ -411,7 +411,11 @@ type trackEvent struct {
 
 // Tracker runs the "ip sla" operations and the "track" objects.
 type Tracker struct {
-	mu     sync.Mutex
+	mu sync.Mutex
+	// evalMu orders Evaluate calls: each reads links and routes before taking mu, so
+	// two at once (the poller and a probe result) could otherwise apply an older
+	// reading after a newer one and report a spurious down and up.
+	evalMu sync.Mutex
 	ctx    context.Context
 	slas   map[int]*slaOp
 	tracks map[int]*trackObj
@@ -711,6 +715,8 @@ func (t *Tracker) record(op *slaOp, start time.Time, res slaResult) {
 
 // Evaluate looks at every object again and reports the changes that are due.
 func (t *Tracker) Evaluate() {
+	t.evalMu.Lock()
+	defer t.evalMu.Unlock()
 	// read the links and RIBs before taking t.mu: they take their own locks
 	t.mu.Lock()
 	var ifs []string

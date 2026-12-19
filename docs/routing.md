@@ -61,8 +61,13 @@ The code is in [bgp.go](../bgp.go) (sessions), [bgp_rib.go](../bgp_rib.go) (RIB)
 - Capabilities: multiprotocol, route refresh and 4-byte AS. When the capabilities do
   not fit in the OPEN's 255-byte parameter field (many address families), the
   extended format of RFC 9072 is used; FRR and current IOS XR and Junos accept it.
-- Families: IPv4 and IPv6 unicast, VPNv4 and VPNv6, and L2VPN EVPN. Each neighbor
-  activates its own set.
+- Families: IPv4 and IPv6 unicast and multicast, labeled unicast, VPNv4 and VPNv6, RTC,
+  FlowSpec, L2VPN EVPN and VPLS. Each neighbor activates its own set, as on IOS: IPv4
+  unicast by default (`bgp default ipv4-unicast`), everything else with `neighbor X
+  activate`, per family inherited from the peer group
+  ([configuration.md](configuration.md#bgp-address-family-activation)). The OPEN offers
+  exactly those families, and the session carries the ones both sides offer; a change
+  resets the session. A neighbor in no family does not connect.
 - The router listens on `:179` and also dials out every `connect-retry` seconds, unless
   the neighbor is `passive`. A connection collision is resolved by router ID; with
   equal router IDs, the connection opened by the side with the higher AS is kept

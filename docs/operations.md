@@ -795,6 +795,7 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | A route is in our BGP table but a neighbor never receives it; the log says `route not advertised: its path attributes do not fit in a BGP message` | Its attributes are longer than a 4096-byte UPDATE allows: usually a very long AS path (prepending gone wrong) or thousands of communities added by policy. `show bgp neighbors` counts such routes. Strip communities in the outbound route-map or fix the prepend. |
 | An iBGP session fails with `Bad BGP Identifier` | Both routers have the same router ID, which RFC 6286 allows only between different ASes. Give each its own `router-id`. |
 | A multi-WAN uplink stays `down` | `show wan uplinks` names the reason: `no DHCP lease` (`show dhcp client`), `track N down` (the probe must use `source-interface` of the uplink; `show ip sla statistics`), `link down`. See [multi-wan.md](multi-wan.md#troubleshooting) |
+| A multi-WAN uplink goes `down (track N down)` a second or two after its link came back, then `up` again | Its probe was sent between the link coming back and the uplink's routes being written again, so it left on-link and timed out. The routes are rewritten as soon as the link monitor reports the link (`link state changed` in the log); if that line is missing the monitor is not running and they wait for the next one-second check. A track `delay down` longer than one probe interval rides it out |
 | Connections through a failed uplink hang for minutes | Add `flush-connections` to the uplink, so that they are deleted when it goes down and start again elsewhere |
 | Both VRRP routers are master | They do not hear each other's advertisements: `show vrrp` counts them; check firewalls, the group number and family, and that 224.0.0.18 / ff02::12 pass the switch. See [vrrp.md](vrrp.md#troubleshooting) |
 | The web UI answers `the web UI needs a password` | The configuration has `ip http server` but no `username NAME secret PASSWORD` (allowed on loopback in older versions). Add the user. |
@@ -986,6 +987,24 @@ docker run --rm --cap-add NET_ADMIN -e BGPROUTER_MDNS_LAB=1 \
 | Symptom | Check | Action |
 |---|---|---|
 | VPN session up but advertised routes missing | Check Route Target Filter in `show bgp summary` and the peer's import RTs against the exported extended communities | Correct the importing VRF targets or request default membership on a collector. Check outbound policies on each hop. |
+
+### BGP address families
+
+Activating or deactivating a family on an established session (`neighbor X activate`,
+`no neighbor X activate`, a peer group's activation, `bgp default ipv4-unicast`) resets
+that session only, as on IOS: the families are OPEN capabilities. The log says
+`address families changed: resetting the session to renegotiate capabilities` with the
+families added (`+`) and removed (`-`). Routes of a removed family are withdrawn in both
+directions when the session goes down. See
+[configuration.md](configuration.md#bgp-address-family-activation).
+
+| Symptom | Check | Action |
+|---|---|---|
+| A session flapped after a configuration change | The log line above, with the changed families | Expected: family changes renegotiate the session. Make all family changes of a neighbor in one commit to reset it once. |
+| Neighbor stays `Idle`, `show ip bgp neighbors` says "not active in any address family" | `Address families configured: none` | Activate a family (`neighbor X activate` in its address family), or `bgp default ipv4-unicast` for IPv4 unicast. |
+| A family shows `NoNeg` in `show bgp all summary` | `Address families configured` and `negotiated` in `show ip bgp neighbors X` | The peer did not activate the family: activate it there too. |
+| An IPv6 neighbor also negotiates IPv4 unicast | `show running-config` under `address-family ipv4 unicast` | As on IOS, every neighbor is active in IPv4 unicast by default: add `no neighbor X activate` there, or `no bgp default ipv4-unicast`. |
+| A hand-written configuration gives a neighbor IPv6 unicast it does not activate | The configuration lacks the `bgp default ipv4-unicast` line, so it is read as written for earlier versions | Add `bgp default ipv4-unicast` (or `no ...`) under `router bgp`. |
 
 ### BGP waiting for BFD
 

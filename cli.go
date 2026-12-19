@@ -394,6 +394,7 @@ func cliTree() *cliNode {
 			),
 			kw("bgp", "BGP information",
 				kw("summary", "Summary of BGP neighbor status (all address families)").do(func(c *cliCtx, _ []string) error { return c.showBGPSummary() }),
+				kw("all", "All address families", kw("summary", "Summary of BGP neighbor status per address family").do(func(c *cliCtx, _ []string) error { return c.showBGPSummary() })),
 				neighbors("ipv4-unicast"),
 				kw("ipv4", "Address family",
 					kw("unicast", "Address Family modifier", append(bgpFamily("ipv4-unicast"), neighbors("ipv4-unicast"))...).do(func(c *cliCtx, _ []string) error { return c.showBGP("ipv4-unicast", "") }),

@@ -500,3 +500,75 @@ func TestCLIShowWANUplinks(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+// A link that comes back gets its uplink's table routes as soon as the link monitor
+// reports it, not at the next poll: the kernel dropped them with the link, and the
+// uplink's probe, bound to the link, would leave on-link in between, fail, and take
+// the uplink down again (lab/mwan: the IPv6 default lost ISP2 after a flap).
+func TestMWANLinkChangeEvaluatesAtOnce(t *testing.T) {
+	c, err := parseIOS(mwanBase + mwanUplinks)
+	if err != nil {
+		t.Fatal(err)
+	}
+	be := &fakeMWAN{routes: map[mwanRouteKey]mwanRouteVal{}, links: map[string]bool{"eth1": true, "eth2": false, "eth3": true}}
+	m := newMWANManager(be)
+	m.tick = time.Hour // only a link change can cause an evaluation
+	var linkCB func(string, bool)
+	m.watch = func(f func(string, bool)) func() {
+		linkCB = f
+		return func() { linkCB = nil }
+	}
+	rib := newMainRIB(nil)
+	m.rib = func(string) *MainRIB { return rib }
+	if err := m.configure(context.Background(), c); err != nil {
+		t.Fatal(err)
+	}
+	key := mwanRouteKey{false, 1000302}
+	if _, ok := be.routes[key]; ok || linkCB == nil {
+		t.Fatalf("routes %+v, watching %v", be.routes, linkCB != nil)
+	}
+	be.mu.Lock()
+	be.links["eth2"] = true
+	be.mu.Unlock()
+	linkCB("eth2", true)
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		be.mu.Lock()
+		v := be.routes[key]
+		be.mu.Unlock()
+		if v == (mwanRouteVal{ip("198.51.100.1"), "eth2"}) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("ISP2's table not written after its link came back: %+v", v)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	m.stop()
+	if linkCB != nil {
+		t.Fatal("stop left the link watch in place")
+	}
+}
+
+func TestLinkWatchers(t *testing.T) {
+	s := newIfStats(time.Now)
+	type ev struct {
+		name string
+		up   bool
+	}
+	var got []ev
+	cancel := watchLinks(func(n string, up bool) {
+		if n == "watchtest0" {
+			got = append(got, ev{n, up})
+		}
+	})
+	s.observe("watchtest0", 7, true, true)   // first sight: nothing changed
+	s.observe("watchtest0", 7, true, false)  // carrier lost
+	s.observe("watchtest0", 7, false, false) // shut down as well: still down
+	s.observe("watchtest0", 7, true, true)   // back
+	cancel()
+	s.observe("watchtest0", 7, true, false)
+	if want := []ev{{"watchtest0", false}, {"watchtest0", true}}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+}

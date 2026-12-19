@@ -192,7 +192,7 @@ See [multi-wan.md](multi-wan.md) and [vrrp.md](vrrp.md).
 | `show ip bgp A.B.C.D/M longer-prefixes` | The prefix and the more specific routes it covers |
 | `show ip bgp regexp LINE` | Paths whose AS path matches the regular expression (`_` matches a delimiter, as in as-path lists) |
 | `show ip bgp community LINE` | Paths carrying every community given (AA:NN, a well-known name, or GA:LD1:LD2 for large communities) |
-| `show ip bgp neighbors` | Detailed information on BGP neighbor connections |
+| `show ip bgp neighbors` | Detailed information on BGP neighbor connections, including the address families configured (`Address families configured:`) and, on an established session, negotiated with the peer |
 | `show ip bgp neighbors A.B.C.D` | Neighbor address |
 | `show ip bgp neighbors A.B.C.D routes` | Routes learned from the neighbor (after inbound policy) |
 | `show ip bgp neighbors A.B.C.D received-routes` | Routes received before inbound policy (soft-reconfiguration inbound) |
@@ -202,6 +202,7 @@ See [multi-wan.md](multi-wan.md) and [vrrp.md](vrrp.md).
 | `show ip bgp neighbors X:X::X received-routes` | Routes received before inbound policy (soft-reconfiguration inbound) |
 | `show ip bgp neighbors X:X::X advertised-routes` | Routes advertised to the neighbor (after outbound policy) |
 | `show bgp` | BGP information |
+| `show bgp all summary` | The same per-family summary as `show bgp summary`: one block per address family with the neighbors configured or negotiated in it (`NoNeg` for a family configured but not negotiated) |
 | `show bgp summary` | Summary of BGP neighbor status including IPv4 and IPv6 Labeled Unicast. The unicast prefix detail includes Label for received BGP-LU bindings. |
 | `show bgp neighbors` | Detailed information on BGP neighbor connections |
 | `show bgp neighbors A.B.C.D` | Neighbor address |

@@ -409,6 +409,10 @@ func (c *cliCtx) showBGPNeighbors(addr string) error {
 		if n.Oversize > 0 {
 			fmt.Fprintf(c.out, "    Routes not advertised (attributes too large for a message): %d\n", n.Oversize)
 		}
+		fmt.Fprintf(c.out, "  Address families configured: %s\n", orNone(n.Configured))
+		if n.State == "Established" {
+			fmt.Fprintf(c.out, "  Address families negotiated: %s\n", orNone(n.Families))
+		}
 		fams := n.Families
 		if len(fams) == 0 {
 			fams = n.Configured

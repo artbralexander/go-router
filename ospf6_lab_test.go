@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/netip"
 	"sync"
 	"testing"
@@ -335,8 +336,15 @@ func TestOSPF6ECMP(t *testing.T) {
 		labIf6{seg: "d", addr: "2001:db8:d::3/64", ll: "fe80::d3", cost: 10})
 	l.router("r4", "4.4.4.4", OSPF6Config{}, labIf6{seg: "c", addr: "2001:db8:c::4/64", ll: "fe80::c4", cost: 10},
 		labIf6{seg: "d", addr: "2001:db8:d::4/64", ll: "fe80::d4", cost: 10}, labIf6{addr: "2001:db8:4::4/128", loop: true})
+	var last string
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("last route seen: %s", last)
+		}
+	})
 	eventually(t, 40*time.Second, "ecmp", func() bool {
 		r, ok := r1.route("2001:db8:4::4/128")
+		last = fmt.Sprintf("%v %+v", ok, r)
 		return ok && r.Metric == 20 && len(r.Alt) == 1
 	})
 }
