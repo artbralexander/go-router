@@ -26,7 +26,8 @@ type unitState struct {
 	ifaces    map[string]appliedIface
 	static    *staticState
 	vrfStatic map[string]*staticLinks
-	prevDHCP  *DHCPServer // leases survive a restart of the DHCP server
+	prevDHCP  *DHCPServer  // leases survive a restart of the DHCP server
+	prevDH6   []dh6Binding // DHCP area: DHCPv6 bindings survive a restart of the server
 	pppoe     map[string][]*pppoeWorker
 	pd        map[string]func() // the last delegated prefix per interface, to replay
 	// reinstall: VPP's mirrors were recreated, and the kernel dropped every route
@@ -768,16 +769,38 @@ func firewallSpec(c *Config) any {
 }
 
 func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUnits []string) {
-	add(&unit{name: "dhcp6", class: classResource,
-		spec: func(c *Config) any { return c.DHCP6 },
+	// DHCP area: prefix delegation routes go into the pools' VRFs, and pools change in
+	// place (dhcp6_server.go, dhcp6_pd.go)
+	add(&unit{name: "dhcp6", class: classResource, deps: vrfUnits,
+		spec: func(c *Config) any {
+			if c.DHCP6 == nil {
+				return nil
+			}
+			return struct {
+				D    *DHCP6Config
+				Keys []string
+			}{c.DHCP6, dhcp6SocketKeys(c)}
+		},
 		start: func(c *Config) error {
-			s, err := startDH6(c.DHCP6)
+			s, err := startDH6(c.DHCP6, dh6Env{vrfOf: c.interfaceVRF, route: r.dhcp6PDRoute, prev: r.st.prevDH6})
 			if err != nil {
 				return r.optional("dhcp6", fmt.Errorf("dhcp6: %w", err))
 			}
+			r.st.prevDH6 = nil
 			r.setService(func() { r.dhcp6 = s })
-			r.onStop("dhcp6", func() { r.setService(func() { r.dhcp6 = nil }); s.close() })
+			r.onStop("dhcp6", func() { r.setService(func() { r.dhcp6 = nil }); r.st.prevDH6 = s.close() })
 			r.replayPD()
+			return nil
+		},
+		restart: dhcp6RestartReason,
+		update: func(_, c *Config) error {
+			r.svcMu.Lock()
+			s := r.dhcp6
+			r.svcMu.Unlock()
+			if s != nil {
+				s.reconfigure(c.DHCP6, c.interfaceVRF)
+				r.replayPD()
+			}
 			return nil
 		}})
 
@@ -824,6 +847,7 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 		spec: dhcpRelaySpec,
 		start: func(c *Config) error {
 			rl := newDHCPRelay(c.DHCPRelay, dhcpRemoteID(c), c.interfaceVRF)
+			rl.route = r.pdRoute // routes to prefixes delegated through the agent (dhcp6_relay_pd.go)
 			r.setService(func() { r.dhcpRelay = rl })
 			r.onStop("dhcp-relay", func() { r.setService(func() { r.dhcpRelay = nil }) })
 			r.launch("dhcp-relay", "dhcp-relay", rl.Run)
@@ -988,7 +1012,7 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 			ra := *c.RA // copy: the running config must not show derived settings
 			ra.Interfaces = slices.Clone(c.RA.Interfaces)
 			for i, iface := range ra.Interfaces {
-				if r.dhcp6 != nil && r.dhcp6.pools[iface.Name] != nil {
+				if r.dhcp6 != nil && r.dhcp6.servesAddresses(iface.Name) {
 					ra.Interfaces[i].Managed = true
 				}
 				if len(iface.RDNSS) == 0 && slices.Contains(dnsRDNSSInterfaces(c), iface.Name) {

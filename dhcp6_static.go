@@ -101,28 +101,41 @@ func dhcp6StaticGrammar() *cliNode {
 			}).many().key(2)))
 }
 
-// clear removes bindings: all, or the one for addr. Reserved clients get their address
-// again when they ask.
+// clear removes bindings: all, the one for an address, or a delegated prefix (whose
+// route goes too). Reserved clients get their address or prefix again when they ask.
 func (d *dh6Server) clear(addr string) (int, error) {
 	var want netip.Addr
+	var wantPfx netip.Prefix
 	if addr != "" && addr != "*" {
-		a, err := netip.ParseAddr(addr)
-		if err != nil {
-			return 0, fmt.Errorf("bad address %q", addr)
+		if p, err := netip.ParsePrefix(addr); err == nil {
+			wantPfx = p.Masked()
+		} else if a, err := netip.ParseAddr(addr); err == nil {
+			want = a
+		} else {
+			return 0, fmt.Errorf("bad address or prefix %q", addr)
 		}
-		want = a
 	}
+	all := !want.IsValid() && !wantPfx.IsValid()
 	d.mu.Lock()
+	defer d.mu.Unlock()
 	n := 0
 	for _, p := range d.pools {
 		for a := range p.leases {
-			if !want.IsValid() || a == want {
+			if all || a == want {
 				delete(p.leases, a)
 				n++
 			}
 		}
 	}
-	d.mu.Unlock()
+	if d.pd != nil {
+		for pfx := range d.pd.binds {
+			if all || pfx == wantPfx {
+				d.pd.remove(pfx, "pd-cleared")
+				n++
+			}
+		}
+		d.applyRoutes()
+	}
 	if n > 0 {
 		d.save()
 	}
@@ -162,7 +175,8 @@ func dhcp6ClearNode() *cliNode {
 		return nil
 	}
 	return kw("dhcp", "DHCPv6 server",
-		kw("binding", "Remove leases (reserved clients keep their address)",
+		kw("binding", "Remove leases and delegated prefixes (reserved clients keep theirs)",
 			kw("*", "All").do(clear),
-			param("X:X::X", "One address").do(clear)))
+			param("X:X::X", "One address").do(clear),
+			param("X:X::X/M", "One delegated prefix (its route is removed)").do(clear)))
 }

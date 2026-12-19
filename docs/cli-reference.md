@@ -123,10 +123,13 @@ from the `linux` shell:
 | `show ip dhcp pool WORD` | One pool |
 | `show ip dhcp conflict` | Addresses a client declined (found in use): quarantined for 10 minutes, with the client that reported them |
 | `show ip dhcp server statistics` | Messages received and sent by type, relayed requests, dropped and malformed packets, DISCOVERs refused because the pool was exhausted |
-| `show ip dhcp relay` | DHCPv4 and DHCPv6 relay agents: interface, its address (giaddr or link address), VRF, servers; whether option 82 is inserted and its policy; counters (`to-server`, `to-client`, `dropped`, and the same for DHCPv6) |
+| `show ip dhcp relay` | DHCPv4 and DHCPv6 relay agents: interface, its address (giaddr or link address), VRF, servers; whether option 82 is inserted and its policy; counters (`to-server`, `to-client`, `dropped`, and the same for DHCPv6, plus `hop-limit6` and the relayed delegations `pd-routes6`, `pd-released6`, `pd-expired6`, `pd-withdrawn6`), then the delegated prefixes it routes |
 | `show ip prefix-list` | Build a prefix list |
 | `show ip prefix-list WORD` | Name of a prefix list |
-| `show ipv6 dhcp binding` | DHCPv6 address leases |
+| `show ipv6 dhcp binding` | DHCPv6 address leases (IA_NA), then the delegated prefixes (IA_PD): prefix, DUID, IAID, state, expiry, pool, the next hop of its route (`Via`, `-` when the server does not route it), interface and VRF ([dhcp.md](dhcp.md#dhcpv6-prefix-delegation-server)) |
+| `show ipv6 dhcp statistics` | DHCPv6 server counters: messages received directly and from relay agents, relayed replies, malformed messages, relayed requests no pool serves (`no-pool`), prefixes delegated, released, declined, expired, withdrawn by a configuration change, cleared, and requests refused because the local pool was exhausted (`pd-no-prefix`) |
+| `show ipv6 dhcp relay binding` | Prefixes delegated through this router's DHCPv6 relay agent and routed by it: prefix, next hop (the requesting router), interface, VRF, expiry |
+| `show ipv6 local pool` | IPv6 local pools: prefix, assigned length, free and delegated prefixes |
 | `show ipv6 interface brief` | Brief summary of IPv6 status and configuration |
 | `show ipv6 neighbors` | IPv6 neighbor table of the default VRF, with `(router)` for routers; `show ipv6 neighbors vrf NAME` for a VRF |
 | `show ipv6 neighbors WORD` | Only this interface |
@@ -480,6 +483,7 @@ any L2VPN configuration they print `% L2VPN is not configured`.
 | `show firewall explain LINE` | Trace a packet through the firewall: `in IF\|self [out IF\|self] tcp\|udp\|icmp\|PROTO SRC [SPORT] DST [DPORT] [state new\|established\|related\|invalid] [flags syn,ack] [icmp-type N] [icmp-code N] [vrf NAME]`. Without `out`, the route to the destination picks the output interface. Prints each stage (reverse-path check, inbound access list, connection state, rules, zone-pair class, LAN/WAN zones, default policy, outbound access list), the rule that decided and the result ([firewall.md](firewall.md#explaining-a-packet)); `GET /api/firewall/explain?in=&out=&proto=&src=&dst=&sport=&dport=&state=&flags=&icmp-type=&icmp-code=&vrf=` |
 | `clear access-list counters [WORD]` | Reset the counters of all access lists, or one; `POST /api/firewall/counters/clear?what=access-list&name=` |
 | `clear ipv6 access-list [WORD]` | Reset the counters of the IPv6 access lists; `what=ipv6-access-list` |
+| `clear ipv6 dhcp binding *\|X:X::X\|X:X::X/M` | Forgets DHCPv6 leases: all, one address, or one delegated prefix, whose route is removed at once (the router that held it gets NoBinding at its next renewal and asks again); `POST /api/dhcp6/clear` |
 | `clear zone-pair [WORD] counter` | Reset the zone-pair class counters; `what=zone-pair` |
 | `show firewall acceleration` | Acceleration backends in use, kernel capabilities, per-interface flowtable and XDP state with the reason for each exclusion, access-list entries left to nftables ([firewall-acceleration.md](firewall-acceleration.md#watching-it-work)) |
 | `show firewall acceleration interfaces` | Only the per-interface table: flowtable member or excluded, XDP mode, inbound lists, reasons |
@@ -725,9 +729,11 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/dhcp/conflicts` | Declined (quarantined) addresses |
 | `/api/dhcp/stats` | DHCPv4 server counters; `POST` resets them (`clear ip dhcp server statistics`) |
 | `/api/dhcp/clear` | `POST` `?address=*|A.B.C.D` with optional `&pool=NAME`, `&vrf=NAME`, `&conflicts=1`: removes leases (or quarantined addresses); returns `{"cleared": N}` |
-| `/api/dhcp6/clear` | `POST` `?address=*|X:X::X`: removes DHCPv6 leases (`clear ipv6 dhcp binding`); returns `{"cleared": N}` |
-| `/api/dhcp/relay` | DHCPv4 and DHCPv6 relay agents and their counters (404 when no relay is configured) |
-| `/api/dhcp6/leases` | DHCPv6 address leases |
+| `/api/dhcp6/clear` | `POST` `?address=*|X:X::X|X:X::X/M`: removes DHCPv6 leases or a delegated prefix and its route (`clear ipv6 dhcp binding`); returns `{"cleared": N}` |
+| `/api/dhcp6/statistics` | DHCPv6 server counters (`show ipv6 dhcp statistics`) |
+| `/api/dhcp6/local-pools` | IPv6 local pools and their use (`show ipv6 local pool`) |
+| `/api/dhcp/relay` | DHCPv4 and DHCPv6 relay agents and their counters, and (`pd`) the prefixes delegated through the DHCPv6 relay agent (404 when no relay is configured) |
+| `/api/dhcp6/leases` | DHCPv6 address leases and delegated prefixes (`prefix`, `pool`, `via`, `vrf` set for a delegation) |
 | `/api/pppoe` | PPPoE workers and kernel sessions by source port |
 | `/api/wan` | WAN status including DHCPv6-PD, or 404 when unconfigured |
 | `/api/wan/uplinks` | Status of the further DHCP clients of multi-WAN (one entry per interface, as `/api/wan`) |

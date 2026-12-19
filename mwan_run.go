@@ -75,6 +75,12 @@ type mwanManager struct {
 	be      mwanBackend
 	trackUp func(int) bool
 	sub     func(id int, cb func(bool)) func()
+	// watch follows link state changes (watchLinks): a link that comes back gets its
+	// table routes at once, not at the next tick, or the uplink's own probe, sent
+	// in between, leaves on-link, fails, and takes the uplink down again
+	watch   func(func(name string, up bool)) func()
+	unwatch func()
+	tick    time.Duration                 // between evaluations; 0 is a second
 	dhcpGW  func(iface string) netip.Addr // the gateway of the interface's DHCP lease
 	rib     func(vrf string) *MainRIB
 	counter func() map[int]uint64 // new connections per uplink (nft counters)
@@ -136,6 +142,9 @@ func (m *mwanManager) configure(ctx context.Context, c *Config) error {
 	if first {
 		m.ctx, m.stopFn = context.WithCancel(ctx)
 		m.done = make(chan struct{})
+		if m.watch != nil {
+			m.unwatch = m.watch(func(string, bool) { m.poke() })
+		}
 	}
 	m.mu.Unlock()
 	m.evaluate()
@@ -159,7 +168,11 @@ func (m *mwanManager) poke() {
 
 func (m *mwanManager) loop() {
 	defer close(m.done)
-	t := time.NewTicker(time.Second)
+	every := m.tick
+	if every == 0 {
+		every = time.Second
+	}
+	t := time.NewTicker(every)
 	defer t.Stop()
 	for {
 		select {
@@ -179,6 +192,10 @@ func (m *mwanManager) stop() {
 		cancel()
 	}
 	m.cancels = nil
+	if m.unwatch != nil {
+		m.unwatch()
+		m.unwatch = nil
+	}
 	stop, done := m.stopFn, m.done
 	m.mu.Unlock()
 	if stop != nil {

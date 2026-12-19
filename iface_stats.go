@@ -89,6 +89,44 @@ func newIfStats(now func() time.Time) *ifStatsStore {
 
 var ifStats = newIfStats(time.Now)
 
+// linkWatchers are told of every change of a link's state that the link monitor
+// sees, as it sees it: parts that put routes through a link (multi-WAN) act at once
+// instead of at their next poll. The kernel drops IPv4 routes through a link that
+// goes down, so until they are written again a socket bound to the returned link
+// (a probe) sends on-link and fails.
+var linkWatchers struct {
+	mu   sync.Mutex
+	next int
+	fns  map[int]func(name string, up bool)
+}
+
+// watchLinks calls f on every link state change (up: operationally up). f runs
+// with the link monitor's state locked: it must not block. The returned function
+// stops the calls.
+func watchLinks(f func(name string, up bool)) (cancel func()) {
+	linkWatchers.mu.Lock()
+	defer linkWatchers.mu.Unlock()
+	if linkWatchers.fns == nil {
+		linkWatchers.fns = map[int]func(string, bool){}
+	}
+	id := linkWatchers.next
+	linkWatchers.next++
+	linkWatchers.fns[id] = f
+	return func() {
+		linkWatchers.mu.Lock()
+		defer linkWatchers.mu.Unlock()
+		delete(linkWatchers.fns, id)
+	}
+}
+
+func notifyLinkWatchers(name string, up bool) {
+	linkWatchers.mu.Lock()
+	defer linkWatchers.mu.Unlock()
+	for _, f := range linkWatchers.fns {
+		f(name, up)
+	}
+}
+
 // clear remembers the current counters of the named interfaces (all if names is nil)
 // as the new zero.
 func (s *ifStatsStore) clear(views []ifaceView, name string) int {
@@ -174,6 +212,7 @@ func (s *ifStatsStore) observeLocked(name string, index int, admin, up, event bo
 		state = "up"
 	}
 	slog.Info("link state changed", "interface", name, "state", state, "flaps", h.flaps)
+	notifyLinkWatchers(name, up)
 	if f := snmpLinkHook.Load(); f != nil { // monitoring: linkUp/linkDown traps (snmp_agent.go)
 		(*f)(name, index, admin, up)
 	}

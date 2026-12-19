@@ -208,7 +208,7 @@ check "the DHCP clients install no default route of their own" sh -c '! ip route
 check "main table default route through ISP1" sh -c 'ip route show default | grep -q "via 192.0.2.1 dev wan1"'
 check "ip rules 621/631/641" sh -c 'ip rule | grep -q "^621:.*fwmark 0x1000000/0x7000000 lookup main suppress_prefixlength 0" && ip rule | grep -q "^631:.*lookup 1000301" && ip rule | grep -q "^641:.*oif wan1 lookup 1000301"'
 check "nftables table" nft list table inet bgprouter_mwan
-check "probes bound to each uplink: both tracks up" sh -c 'bgprouter cli -c "show track 1" | grep -q "is Up" && bgprouter cli -c "show track 2" | grep -q "is Up"'
+wait_for 20 "probes bound to each uplink: both tracks up" sh -c 'bgprouter cli -c "show track 1" | grep -q "is Up" && bgprouter cli -c "show track 2" | grep -q "is Up"'
 check "show wan uplinks detail" sh -c 'bgprouter cli -c "show wan uplinks detail" | grep -q "DHCP client bound"'
 
 hold start
@@ -292,6 +292,24 @@ a=$(count isp1 3); b=$(count isp2 3)
 echo "    ISP1 $a, ISP2 $b IPv6 flows"
 check "IPv6 flows balanced over both uplinks" sh -c "[ $a -gt 0 ] && [ $b -gt 0 ]"
 check "IPv6 default route multipath" sh -c 'ip -6 route show default | grep -q "2001:db8:1::1" && ip -6 route show default | grep -q "2001:db8:2::1"'
+
+echo "== repeated link flaps, IPv4 and IPv6 =="
+mp4='ip route show default | grep -q "nexthop via 192.0.2.1 dev wan1" && ip route show default | grep -q "nexthop via 198.51.100.1 dev wan2"'
+mp6='ip -6 route show default | grep -q "2001:db8:1::1" && ip -6 route show default | grep -q "2001:db8:2::1"'
+for n in 1 2 3; do
+  for dev in wan2 wan1; do
+    isp=ISP${dev#wan}
+    ip link set $dev down
+    wait_for 10 "flap $n: $isp down" sh -c "bgprouter cli -c 'show wan uplinks' | grep '^$isp ' | grep -q 'link down'"
+    check "flap $n: $isp gone from the IPv4 and IPv6 defaults" sh -c "! ip route show default | grep -q 'dev $dev' && ! ip -6 route show default | grep -q 'dev $dev'"
+    ip link set $dev up
+    ip addr add 2001:db8:${dev#wan}::2/64 dev $dev nodad 2>/dev/null # the lab's address, not the router's
+    wait_for 20 "flap $n: $isp back" sh -c "bgprouter cli -c 'show wan uplinks' | grep '^$isp ' | grep -q ' active '"
+    wait_for 10 "flap $n: IPv4 and IPv6 multipath after $dev came back" sh -c "$mp4 && $mp6"
+    sleep 5 # a track that fails after the link returns would take the uplink out again here
+    check "flap $n: still multipath 5 s later ($dev)" sh -c "$mp4 && $mp6"
+  done
+done
 
 hold ipv6
 echo "== DHCP gateway change =="
