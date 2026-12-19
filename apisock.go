@@ -161,7 +161,7 @@ func regroupAPISocket() {
 // path; HOST:PORT also works, which is how the tests reach their fake daemons.
 func apiClient(api string, timeout time.Duration) (*http.Client, string) {
 	if !isSocketPath(api) {
-		return &http.Client{Timeout: timeout}, "http://" + api
+		return &http.Client{Timeout: timeout, Transport: aaaTransport{}}, "http://" + api // AAA area: the CLI session (cli_aaa.go)
 	}
 	tr := &http.Transport{
 		DisableKeepAlives: true,
@@ -170,7 +170,7 @@ func apiClient(api string, timeout time.Duration) (*http.Client, string) {
 			return d.DialContext(ctx, "unix", api)
 		},
 	}
-	return &http.Client{Timeout: timeout, Transport: tr}, "http://bgprouter"
+	return &http.Client{Timeout: timeout, Transport: aaaTransport{tr}}, "http://bgprouter"
 }
 
 // apiUnreachable words a failed request for the operator.

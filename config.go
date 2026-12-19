@@ -73,6 +73,7 @@ type Config struct {
 	SNMP      *SNMPConfig      `json:"snmp,omitempty"`             // monitoring: snmp-server (snmp_config.go)
 	Flow      *FlowConfig      `json:"flow,omitempty"`             // monitoring: flow record/exporter/monitor (flow_config.go)
 	Metrics   *MetricsConfig   `json:"metrics,omitempty"`          // monitoring: ip http metrics (metrics.go)
+	AAA       *AAAConfig       `json:"aaa,omitempty"`              // AAA area: RADIUS, TACACS+, method lists (aaa_config.go)
 
 	Redundancy *HAConfig `json:"redundancy,omitempty"` // HA: conntrack sync, vrrp delay (ctsync.go)
 
@@ -134,6 +135,8 @@ type BGPConfig struct {
 	DefaultLocalPref     uint32 `json:"default_local_preference,omitempty"`
 	// Aggregates are summary routes originated while a more specific exists.
 	Aggregates []AggregateConfig `json:"aggregates,omitempty"`
+	// GracefulShutdown is "bgp graceful-shutdown" (protocols area, bgp_gshut.go).
+	GracefulShutdown bool `json:"graceful_shutdown,omitempty"`
 
 	Distance *BGPDistance `json:"distance,omitempty"` // protocols area: distance bgp (bgp_qol.go)
 	// MDNSAll carries mDNS on every session, including VRF, dynamic and mesh
@@ -353,6 +356,8 @@ type ISISConfig struct {
 	LeakL2L1       bool            `json:"leak_level2_into_level1,omitempty"`
 	IgnoreLSPError bool            `json:"ignore_lsp_errors,omitempty"`
 	Interfaces     []ISISIfaceConf `json:"interfaces"`
+	// RedistOptions: per protocol "metric N" and "route-map NAME" (protocols area, isis_redist.go).
+	RedistOptions map[string]IGPRedist `json:"redistribute_options,omitempty"`
 }
 
 type ISISIfaceConf struct {
@@ -604,6 +609,9 @@ func parseConfig(data []byte) (*Config, error) {
 	if err := c.validateOSPF6(); err != nil {
 		return nil, err
 	}
+	if err := c.validateISISRedist(); err != nil { // protocols area (isis_redist.go)
+		return nil, err
+	}
 	if err := c.validateISIS(); err != nil {
 		return nil, err
 	}
@@ -629,6 +637,9 @@ func parseConfig(data []byte) (*Config, error) {
 		return nil, err
 	}
 	if err := c.validateMonitoring(); err != nil { // monitoring (snmp_config.go, flow_config.go, metrics.go)
+		return nil, err
+	}
+	if err := validateAAA(&c); err != nil { // AAA area: aaa, ip ssh server vrf (aaa_config.go)
 		return nil, err
 	}
 	return &c, nil

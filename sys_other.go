@@ -191,6 +191,11 @@ func (noClock) Synced(time.Duration, time.Duration) error { return errNotLinux }
 func diskUsage(string) (uint64, uint64, uint64, bool)     { return 0, 0, 0, false }
 func peerUID(net.Conn) int                                { return -1 }
 
+// AAA area (aaa_linux.go)
+func peerPID(net.Conn) int  { return -1 }
+func processAlive(int) bool { return true }
+func killSession(int)       {}
+
 // multi-WAN and VRRP (mwan_linux.go, vrrp_linux.go)
 type mwanNoKernel struct{}
 

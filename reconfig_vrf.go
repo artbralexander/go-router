@@ -246,6 +246,8 @@ func (r *Router) startVRF(uname, name string, c *Config) (err error) {
 	if b := v.bgp; b != nil {
 		r.launch(uname, "bgp vrf "+name, b.Run)
 		r.onStop(uname, b.Shutdown)
+		r.publishVRFBGP(name, b) // protocols area: local leaking (vrfleak_bgp.go)
+		r.onStop(uname, func() { r.publishVRFBGP(name, nil) })
 	}
 	m.releak() // VPN routes already known may belong to this VRF
 	return nil

@@ -121,6 +121,14 @@ The comparison stops at the first step that differs:
 
 The winner goes into the RIB with distance 20 (eBGP) or 200 (iBGP).
 
+`show ip bgp PREFIX` names the step that made the best path win over the next best usable
+path, with FRR's words: `best (Weight)`, `(Local Route)`, `(Local Pref)`, `(AS Path)`,
+`(Origin)`, `(MED)`, `(Peer Type)`, `(IGP Metric)`, `(Older Path)`, `(Router ID)`,
+`(Cluster length)`, `(Neighbor IP)`, `(Nothing left to compare)`, or `(First path
+received)` when it is the only usable path. The API has it as `best_reason`. With
+`bgp deterministic-med` the paths are first compared within each neighboring AS, so the
+step named is the one between the winner and the runner-up overall.
+
 **Next hop tracking.** An IPv4 or IPv6 unicast path learned from a neighbor takes part
 in this comparison only while its next hop is reachable, by the rule the RIB uses
 (above): through a connected, static or IGP route, the default route included, but
@@ -330,6 +338,26 @@ segment, or the identifier from outside, is a loop. `no-export` stops at the con
 border, `local-AS` (no-export-subconfed) at the member border. Verified against FRR with
 `bash lab/confed/verify.sh`.
 
+### Graceful shutdown
+
+`bgp graceful-shutdown` (FRR's command; RFC 8326) drains the router before maintenance
+without dropping a session. While it is configured:
+
+- every route sent to any neighbor carries the GRACEFUL_SHUTDOWN community (65535:0),
+  added after the outbound route-map so that a map cannot remove it (`no neighbor X
+  send-community` still does);
+- routes sent to iBGP and confederation neighbors have local preference 0;
+- routes received from eBGP neighbors get local preference 0 and the community here too,
+  so this router prefers any other exit as well.
+
+Neighbors that honour the community (FRR, this router, IOS with a route-map matching it)
+move traffic to other paths; the router keeps forwarding meanwhile. It applies to every
+BGP instance, VRFs included. Turning it on or off evaluates the stored routes again and
+re-advertises them (route refresh where no Adj-RIB-In is kept), logged as `graceful
+shutdown on=true|false`; sessions are not reset. Default: off. Check the effect with
+`show ip bgp neighbors X advertised-routes` and `show ip bgp PREFIX` (`localpref 0`,
+`Community: graceful-shutdown`). Neighbors that ignore the community are not drained.
+
 ### Route flap dampening
 
 `bgp dampening [HALF-LIFE [REUSE SUPPRESS MAX-SUPPRESS]]` (defaults 15 min, 750, 2000,
@@ -397,6 +425,9 @@ and [ospf_pkt.go](../ospf_pkt.go) implement RFC 2328 and the NSSA of RFC 3101:
 - **Area ranges** summarize an area's intra-area routes toward the others, with the
   highest component cost or a fixed one; `not-advertise` hides the range and its
   components.
+- **Area filter lists:** `area ID filter-list prefix NAME in|out` drops type 3 summaries
+  an ABR would originate into (`in`) or out of (`out`) an area, through a prefix list.
+  Type 4 (ASBR) summaries and external routes are not filtered.
 - **Stub areas** get no AS-external LSAs or ASBR summaries and a default route from the
   ABR (`default-cost`). With `no-summary` (totally stubby) the default is all there is.
   The E bit in hellos must match, or no adjacency forms.
@@ -424,6 +455,9 @@ and [ospf_pkt.go](../ospf_pkt.go) implement RFC 2328 and the NSSA of RFC 3101:
   virtual links in our router LSAs to 65535 (stub links keep theirs), permanently or for
   `on-startup` seconds after the process starts. `distance` changes the administrative
   distance of OSPF routes.
+- `auto-cost reference-bandwidth` derives the cost of interfaces without a configured
+  cost from the kernel's link speed ([ospf_autocost.go](../ospf_autocost.go)); unknown
+  speeds count as 10 Mbit/s. Without it the cost stays 10.
 - Not implemented: virtual links, demand circuits, opaque LSAs (graceful restart, TE),
   point-to-multipoint and NBMA networks.
 
@@ -503,6 +537,9 @@ flooding and origination, [isis_spf.go](../isis_spf.go), [isis_auth.go](../isis_
   domain authentication. Multipath, narrow metrics, SHA authentication and leaking are
   covered by in-process tests (`isis_test.go`, two or more speakers over an in-memory
   network) only.
+- Redistributed prefixes are carried at the redistribution level with metric 10, or the
+  `metric N` of their `redistribute` line; a `route-map` there filters them and can set the
+  metric ([isis_redist.go](../isis_redist.go)).
 - Not implemented: multi-topology IPv6, segment routing, graceful restart, LFA.
 
 Show commands: `show isis summary|interface [detail]|neighbors [detail]|database

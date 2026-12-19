@@ -950,7 +950,7 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 			return nil
 		}})
 
-	ssh := &unit{name: "ssh", class: classResource,
+	ssh := &unit{name: "ssh", class: classResource, deps: append(sshVRFDeps(old), sshVRFDeps(target)...), // AAA area: ip ssh server vrf
 		spec: func(c *Config) any {
 			if s := sshWithBanner(c); s != nil {
 				return struct {
@@ -1074,6 +1074,13 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 	r.haUnits(old, target, add)     // multi-WAN and HA: further WAN clients, multi-wan, vrrp (ha.go)
 	// monitoring: SNMP agent, flow export (mon_unit.go)
 	r.monitoringUnits(old, target, add)
+
+	// AAA area: the engine the web UI and the CLI sessions ask (aaa_session.go)
+	aaaUnit := &unit{name: "aaa", class: classUpdate, spec: aaaSpec,
+		start: func(c *Config) error { aaaRT.configure(c); return nil },
+		stop:  func() { aaaRT.configure(nil) }}
+	aaaUnit.update = func(_, c *Config) error { return aaaUnit.start(c) }
+	add(aaaUnit)
 
 	web := &unit{name: "web", class: classResource,
 		spec:  func(c *Config) any { return c.Web },

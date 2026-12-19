@@ -344,7 +344,10 @@ func mustParse(t *testing.T, text string) *Config {
 
 func TestConfirmedCommitRollsBackUnlessConfirmed(t *testing.T) {
 	r, cm := testMgmtRouter(t, "router-id 1.1.1.1\nhostname before\n")
-	trial := changeMeta{Source: "commit", User: "alex", Session: "s1", Confirm: 150 * time.Millisecond}
+	// The trial's timer is long while the test checks what the trial forbids: a short one
+	// could run out on a loaded machine before those checks, and they would then pass or
+	// fail by chance. The timer itself is tested below, with nothing else in between.
+	trial := changeMeta{Source: "commit", User: "alex", Session: "s1", Confirm: time.Hour}
 	out, err := r.changeConfig(mustParse(t, "router-id 1.1.1.1\nhostname trial\n"), nil, trial)
 	if err != nil || out.Trial == nil {
 		t.Fatalf("%+v %v", out, err)
@@ -363,6 +366,13 @@ func TestConfirmedCommitRollsBackUnlessConfirmed(t *testing.T) {
 	if _, err := r.changeConfig(mustParse(t, "router-id 1.1.1.1\nhostname trial2\n"), nil, changeMeta{Session: "s1"}); err != nil {
 		t.Fatal(err)
 	}
+	if err := cm.revertNow(0); err != nil || r.config().Hostname != "before" {
+		t.Fatalf("revert now: %v %s", err, r.config().Hostname)
+	}
+	// the timer: a trial nobody confirms goes back by itself
+	if _, err := r.changeConfig(mustParse(t, "router-id 1.1.1.1\nhostname trial3\n"), nil, changeMeta{Source: "commit", User: "alex", Session: "s1", Confirm: 150 * time.Millisecond}); err != nil {
+		t.Fatal(err)
+	}
 	waitFor(t, 3*time.Second, "rollback", func() bool { return r.config().Hostname == "before" && cm.trialInfo() == nil })
 	if fileExists(cm.trialMarker()) {
 		t.Fatal("marker left after the rollback")
@@ -372,14 +382,14 @@ func TestConfirmedCommitRollsBackUnlessConfirmed(t *testing.T) {
 		t.Fatalf("rollback not recorded: %+v", l)
 	}
 	// confirmed in time: kept
-	if _, err := r.changeConfig(mustParse(t, "router-id 1.1.1.1\nhostname kept\n"), nil, changeMeta{Session: "s1", Confirm: 200 * time.Millisecond}); err != nil {
+	if _, err := r.changeConfig(mustParse(t, "router-id 1.1.1.1\nhostname kept\n"), nil, changeMeta{Session: "s1", Confirm: time.Hour}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := cm.confirm("bob"); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(400 * time.Millisecond)
-	if r.config().Hostname != "kept" || fileExists(cm.trialMarker()) {
+	// confirmed: no trial is pending any more, so no timer can take it back
+	if r.config().Hostname != "kept" || fileExists(cm.trialMarker()) || cm.trialInfo() != nil {
 		t.Fatalf("confirmed commit rolled back: %s", r.config().Hostname)
 	}
 	if _, err := cm.confirm("bob"); err == nil {

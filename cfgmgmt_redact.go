@@ -9,8 +9,7 @@ import (
 	"strings"
 )
 
-// ============================================================================
-// Secrets in configuration output.
+// =====================================================================// Secrets in configuration output.
 //
 // "show running-config", "show startup-config", the configuration API, diffs and
 // exports print every reversible secret (BGP and LDP passwords, TCP-AO, OSPF, OSPFv3
@@ -22,8 +21,7 @@ import (
 // running-config FILE" write them out for backups.
 //
 // SSH user secrets are crypt(3) hashes and stay visible, as IOS shows "secret 9".
-// ============================================================================
-
+// =====================================================================
 // secretLineRE matches configuration lines that carry a secret, with the secret as the
 // first group. The text is the line without its indentation.
 var secretLineRE = []*regexp.Regexp{
@@ -48,6 +46,7 @@ var secretLineRE = []*regexp.Regexp{
 	regexp.MustCompile(`^snmp-server host \S+ (?:vrf \S+ )?traps version 2c (\S+)(?: udp-port \d+)?$`),
 	regexp.MustCompile(`^conntrack sync key (\S+)$`),     // HA (ctsync.go)
 	regexp.MustCompile(`^ip nhrp authentication (\S+)$`), // tunnels (nhrp.go)
+	regexp.MustCompile(`^key (\S+)$`),                    // AAA area: radius server / tacacs server key (ios_aaa.go)
 }
 
 // secretFields are the same secrets in the model, by struct type and field.
@@ -66,6 +65,8 @@ var secretFields = map[reflect.Type][]string{
 	reflect.TypeOf(SNMPHost{}):       {"Community"},            // monitoring
 	reflect.TypeOf(CTSyncConfig{}):   {"Key"},                  // HA (ctsync.go)
 	reflect.TypeOf(NHRPConfig{}):     {"Auth"},                 // tunnels (nhrp.go)
+	reflect.TypeOf(RadiusServer{}):   {"Key"},                  // AAA area
+	reflect.TypeOf(TacacsServer{}):   {"Key"},                  // AAA area
 }
 
 // redactLine returns a line with its secret replaced, and whether it had one.

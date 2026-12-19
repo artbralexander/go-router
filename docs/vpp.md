@@ -253,6 +253,12 @@ The DNS forwarder and the dynamic DNS client need no kernel-mode port: queries t
 router's addresses (UDP and TCP 53) and the answers to its own upstream queries reach
 Linux through the mirrors like other traffic for the router ([dns.md](dns.md#vpp-dataplane)).
 
+AAA and the management VRF need no kernel-mode port either ([aaa.md](aaa.md)): RADIUS and
+TACACS+ are the router's own connections, whose answers reach Linux through the mirrors
+(RADIUS is UDP, which VPP hands to Linux), and SSH to a VRF's address arrives on the
+mirror of a port in that VRF, where sshd's socket bound to the VRF device takes it. Not
+lab-tested on VPP yet.
+
 `show dataplane` names each port's forwarding mode and reason. Everything else runs on
 VPP-forwarded ports. For the router's own traffic, bgprouter asks VPP at every start to
 hand Linux all UDP that VPP itself does not claim (BFD, DHCP, RIP, VXLAN, LDP discovery,

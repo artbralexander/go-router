@@ -184,9 +184,7 @@ func (o *OSPF) initIface(ctx context.Context, ic OSPFIfaceConf) (*ospfIface, err
 	}
 	i := &ospfIface{area: aid, ar: o.areaFor(aid), cfg: ic, ifc: info, cost: 10, prio: 1, nbrs: map[netip.Addr]*ospfNbr{}, authSeq: map[uint32]uint32{},
 		p2p: ic.Network == "point-to-point", passive: ic.Passive || info.Loop || o.cfg.passiveByDefault(info.Name, ic.Address)}
-	if ic.Cost > 0 {
-		i.cost = uint16(ic.Cost)
-	}
+	i.cost = ospfIfCost(ic.Cost, info.Name, o.cfg.RefBandwidth) // ospf_autocost.go
 	if ic.Priority != nil {
 		i.prio = uint8(*ic.Priority)
 	}

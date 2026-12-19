@@ -19,7 +19,7 @@ func ospfRestartReason(old, new *OSPFConfig) string {
 	switch {
 	case old.Area != new.Area:
 		return "the default area changed"
-	case !jsonEqual(old.Areas, new.Areas):
+	case !jsonEqual(ospfAreasFixed(old.Areas), ospfAreasFixed(new.Areas)): // filters change in place (ospf_filter.go)
 		return "area settings changed"
 	}
 	return ""
@@ -43,6 +43,7 @@ func (o *OSPF) reconfigure(cfg *OSPFConfig) {
 // reconfigureLocked applies cfg with its network statements expanded. Caller holds o.mu.
 func (o *OSPF) reconfigureLocked(cfg *OSPFConfig) {
 	o.cfg = cfg
+	o.ospfApplyFilters(cfg) // ospf_filter.go
 	want := map[string]OSPFIfaceConf{}
 	for _, ic := range cfg.Interfaces {
 		want[ospfKey(ic)] = ic
@@ -65,10 +66,7 @@ func (o *OSPF) reconfigureLocked(cfg *OSPFConfig) {
 		}
 		have[ospfKey(ic)] = true
 		i.cfg = ic
-		i.cost, i.prio = 10, 1
-		if ic.Cost > 0 {
-			i.cost = uint16(ic.Cost)
-		}
+		i.cost, i.prio = ospfIfCost(ic.Cost, i.ifc.Name, cfg.RefBandwidth), 1 // ospf_autocost.go
 		if ic.Priority != nil {
 			i.prio = uint8(*ic.Priority)
 		}
@@ -145,10 +143,7 @@ func (o *OSPF6) reconfigure(cfg *OSPF6Config) {
 		}
 		have[ic.Name] = true
 		i.cfg = ic
-		i.cost, i.prio = 10, 1
-		if ic.Cost > 0 {
-			i.cost = uint16(ic.Cost)
-		}
+		i.cost, i.prio = ospfIfCost(ic.Cost, i.ifc.Name, cfg.RefBandwidth), 1 // ospf_autocost.go
 		if ic.Priority != nil {
 			i.prio = uint8(*ic.Priority)
 		}
@@ -342,7 +337,7 @@ func (r *Router) ospfUnit() *unit {
 	return igpUnit(r, "ospf", &r.ospf, func(c *Config) *OSPFConfig { return c.OSPF }, ospfRestartReason,
 		func(c *Config) (*OSPF, error) { return newOSPF(c.OSPF, c.routerID, r.mrib) },
 		func(o *OSPF, b *BFD) { o.mu.Lock(); o.bfd = b; o.mu.Unlock() },
-		func(c *OSPFConfig) []string { return c.routeMaps() })
+		func(c *OSPFConfig) []string { return append(c.routeMaps(), ospfFilterLists(c)...) })
 }
 
 func (r *Router) ospf6Unit() *unit {
@@ -361,5 +356,5 @@ func (r *Router) isisUnit() *unit {
 	}, isisRestartReason,
 		func(c *Config) (*ISIS, error) { return newISIS(c.ISIS, c.routerID, r.mrib) },
 		func(s *ISIS, b *BFD) { s.mu.Lock(); s.bfd = b; s.mu.Unlock() },
-		func(*ISISConfig) []string { return nil })
+		isisRouteMaps) // isis_redist.go
 }

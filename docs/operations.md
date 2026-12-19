@@ -417,6 +417,19 @@ with PPP and VRF support.
 docker run --rm --network none --privileged -v "$PWD/lab:/checks:ro" --entrypoint sh vrf-access-test /checks/vrf-access.sh
 ```
 
+## AAA lab
+
+`bash lab/aaa/verify.sh` (in the worktree's private Docker daemon, about 4 minutes with the
+image builds) runs the router in one privileged container with two network namespaces: a
+management station reached through VRF `mgmt`, running FreeRADIUS 3.0 and the TACACS+
+test server (the package's test binary, `TestAAALabServer`), and a host in the default
+VRF. It checks that sshd answers only through the VRF; web logins through RADIUS
+(Cisco-AVPair level 15, NAS-Prompt read only, a reject that does not fall back, accounting
+start and stop in FreeRADIUS's detail files, `clear users`); SSH CLI sessions with TACACS+
+exec authorization, a denied command, configuration lines authorized one by one and
+accounted; web logins through TACACS+; with the servers stopped, the local fallback and the
+`max-fail` lockout; and that removing AAA restores local logins. See [aaa.md](aaa.md).
+
 ## Configuration management lab
 
 [lab/cfgmgmt/verify.sh](../lab/cfgmgmt/verify.sh) runs one router (the `bgplab-qa` image,
@@ -786,6 +799,9 @@ debug output goes to the logging buffer (`show logging`), not the console.
 
 | Symptom | Check |
 |---|---|
+| Web logins or SSH CLI sessions refused after `aaa new-model`; `show aaa servers` shows timeouts or `last error` | Servers unreachable (VRF, source interface, the server does not know the router), a wrong key, or a RADIUS server that sends no Message-Authenticator (BlastRADIUS: upgrade it). Lists ending in `local` fall back only when no server answers. See [aaa.md](aaa.md#troubleshooting). |
+| Every CLI line prints `% Command authorization failed.`, or everyone is locked out | Log in as root on the console: root is never subject to AAA. Then end the list with `none` or `local`, or `clear aaa local user lockout all`. Log lines: `aaa: command authorization failed`, `aaa: local user locked out`, `aaa: accounting record lost`. |
+| SSH stops answering after `ip ssh server vrf V` | sshd listens only on VRF V's interfaces now. |
 | `ping` prints `% accepted on the router's local API socket only` | Diagnostics run only from the router's CLI, not over the web listener. |
 | `ping vrf X` fails while the host answers from the VRF's neighbors | `show ip cef vrf X DEST detail`, then `show firewall explain`; with `source`, the address must be in that VRF. |
 | A capture stays at 0 packets | Direction or filter family wrong, or the flow is offloaded (flowtable, XDP), which bypasses packet sockets. |
@@ -837,6 +853,8 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | `show ip policy` shows `routed normally` for an entry, or packets ignore the policy | The state names why (track down, next hop not directly connected, interface down). Otherwise compare `ip rule` and `ip route show table 10000NN` with the marks in `nft list table inet bgprouter_pbr`; the log line `policy routing not fully installed` and the `%` line of `show ip policy` give kernel errors. See [policy-routing.md](policy-routing.md#troubleshooting-pbr). |
 | A route is in our BGP table but a neighbor never receives it; the log says `route not advertised: its path attributes do not fit in a BGP message` | Its attributes are longer than a 4096-byte UPDATE allows: usually a very long AS path (prepending gone wrong) or thousands of communities added by policy. `show bgp neighbors` counts such routes. Strip communities in the outbound route-map or fix the prepend. |
 | An iBGP session fails with `Bad BGP Identifier` | Both routers have the same router ID, which RFC 6286 allows only between different ASes. Give each its own `router-id`. |
+| Neighbors send traffic elsewhere after maintenance; FRR shows `Community: graceful-shutdown` and local preference 0 for our routes | `bgp graceful-shutdown` is still configured (`show running-config \| include graceful-shutdown`); remove it. The log says `graceful shutdown on=false` and the routes are re-advertised without the community. See [routing.md](routing.md#graceful-shutdown). |
+| A route leaked from VRF A is in `show ip route vrf B` (`V`, `(vrf A)`) but B's BGP neighbors do not get it | Only routes in A's BGP table go into B's BGP: `show vrf leaks B` says `BGP no` for the others; add `redistribute PROTO` or a `network` statement in `address-family ipv4 vrf A`. A better path of B's own also wins in B's BGP. See [vrf-vpn.md](vrf-vpn.md#local-route-leaking). |
 | A multi-WAN uplink stays `down` | `show wan uplinks` names the reason: `no DHCP lease` (`show dhcp client`), `track N down` (the probe must use `source-interface` of the uplink; `show ip sla statistics`), `link down`. See [multi-wan.md](multi-wan.md#troubleshooting) |
 | A multi-WAN uplink goes `down (track N down)` a second or two after its link came back, then `up` again | Its probe was sent between the link coming back and the uplink's routes being written again, so it left on-link and timed out. The routes are rewritten as soon as the link monitor reports the link (`link state changed` in the log); if that line is missing the monitor is not running and they wait for the next one-second check. A track `delay down` longer than one probe interval rides it out |
 | Connections through a failed uplink hang for minutes | Add `flush-connections` to the uplink, so that they are deleted when it goes down and start again elsewhere |

@@ -158,6 +158,9 @@ check "orange (same addresses as blue) imports nothing" sh -c '! ip route show v
 check "h5 (orange) cannot reach h4" sh -c '! ip netns exec h5 ping -c1 -W1 10.5.0.10'
 check "show ip route vrf blue marks the leak" sh -c 'bgprouter cli -c "show ip route vrf blue" | grep -q "^V>\* 10.5.0.0/24"'
 check "/api/vrf-leak" sh -c 'bgprouter api /api/vrf-leak | grep -Eq "\"from\": *\"blue\""'
+check "show ip route vrf blue names the source VRF" sh -c 'bgprouter cli -c "show ip route vrf blue" | grep "10.5.0.0/24" | grep -q "(vrf green)"'
+check "show vrf leaks lists green's route in blue" sh -c 'bgprouter cli -c "show vrf leaks blue" | grep -Eq "^blue +10.5.0.0/24 +green +connected"'
+check "/api/vrf-leak/routes" sh -c 'bgprouter api "/api/vrf-leak/routes?vrf=green" | grep -q "10.4.0.0/24"'
 conf "vrf definition green" "no route-target both 65000:7"
 wait_for 10 "removing the route target takes the leaked routes away" sh -c '! ip route show vrf blue | grep -q 10.5.0.0'
 

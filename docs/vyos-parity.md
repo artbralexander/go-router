@@ -233,7 +233,7 @@ Owner: branch `vp-routing`.
 | VRF static routes, default routes | `vrf name X protocols static` | COMPLETE | COMPLETE | P0 | | | yes | yes | |
 | Inter-VRF static (`nexthop-vrf`) | `next-hop-vrf` | PARTIAL (interface required) | COMPLETE | P1 | yes | yes | yes | yes | |
 | BFD on static routes in VRFs | `bfd` | PARTIAL (silently ignored in VRFs) | PARTIAL | P2 | | | yes | - | rejected in a VRF with a clear error |
-| Local VRF route leaking by RT | `vrf ... route-target`, leak via BGP | MISSING (RTs without rd ignored) | COMPLETE | P1 | route-target, import/export map | `show ip route vrf` (`V`), `/api/vrf-leak` | yes | yes | not advertised to the importer's BGP peers; global table only via `nexthop-vrf` |
+| Local VRF route leaking by RT | `vrf ... route-target`, leak via BGP | MISSING (RTs without rd ignored) | COMPLETE | P1 | route-target, import/export map | `show ip route vrf` (`V`), `/api/vrf-leak` | yes | yes | wave B (`vp-protocols2`): leaked routes keep the source VRF's next hop and are advertised by the importing VRF's BGP with AS path, communities (standard, extended, large), MED, local-pref and origin; export/import maps see all attributes and tags; origin-VRF marker stops A→B→C re-leaks; `(vrf X)` marker in `show ip route vrf`, `show vrf leaks [VRF]`, `/api/vrf-leak/routes` (`vrfleak_bgp_test.go`, FRR checks in `lab/verify.sh` VRF blue, `lab/routing.sh`). Global table only via `nexthop-vrf` |
 | Overlapping VRFs, isolation | | COMPLETE | COMPLETE | P0 | | | | yes | |
 | PBR (interface) | `policy route`, `set table` | MISSING | COMPLETE | P1 | `ip policy route-map`, `ipv6 policy route-map` | `show ip[v6] policy`, `show route-map` counters | yes | yes | |
 | PBR matches | `source/destination/protocol/port`, `packet-length`, `dscp` | MISSING | COMPLETE | P1 | ACLs (std/ext/IPv6, object groups, `dscp`), `match length` | | yes | yes | DSCP through the ACL `dscp` keyword (TestPBRMatchesDSCP; unit-tested only); no packet-mark match (not IOS) |
@@ -386,10 +386,12 @@ Owner: branch `vp-system`.
 | NTP in a VRF, source, authentication | `vrf`, `source-address`, (no auth in 1.4) | MISSING | COMPLETE: `ntp server vrf`, `ntp source`/`source`, MD5/SHA-1/SHA-256 keys, `ntp authenticate`, `trusted-key` | P1 | yes | yes | yes | - | |
 | NTP server for clients | `service ntp allow-client` | MISSING | COMPLETE: `ntp access-group serve-only`, `ntp master`, rate limit per client, firewall entry | P2 | yes | yes | yes | - | |
 | Router's own DNS resolution | `system name-server` | MISSING: `/etc/resolv.conf` unmanaged (the VM shipped the build container's) | COMPLETE: `ip domain lookup` manages resolv.conf (local forwarder, configured or WAN-learned servers, search list) and `ip host` in `/etc/hosts` | P0 | yes | - | yes | - | |
-| Management VRF | `vrf bind-to-all`, `service ssh vrf` | MISSING | PARTIAL: web UI (`ip http vrf`), NTP and syslog per VRF | P1 | yes | yes | yes | - | sshd cannot be bound to a VRF yet |
+| Management VRF | `vrf bind-to-all`, `service ssh vrf` | MISSING | COMPLETE: `ip ssh server vrf` (sshd `ListenAddress ... rdomain`), web UI (`ip http vrf`), NTP, syslog, SNMP traps and RADIUS/TACACS+ groups (`ip vrf forwarding`, `ip radius\|tacacs source-interface`) per VRF | P1 | yes | yes | yes | - | no `vrf bind-to-all` equivalent (each service names its VRF) |
 | Access classes for SSH and web | `service ssh access-control`, firewall | MISSING | COMPLETE: `line vty` `access-class`/`ipv6 access-class`, `ip http access-class [ipv6]`, nftables table `inet bgprouter_mgmt` plus a check in the web server | P0 | yes | yes (nft counters) | yes | - | not lab-tested on VPP: there SSH and web traffic reach the kernel through the punt path, where the nft input hook sees it QA phase 3: web `ip http access-class` proven on a VPP port; SSH access-class not lab-tested. |
 | Local users, hashed passwords | `system login user` | PARTIAL: one web user; a second `username secret` replaced the first | COMPLETE: several web users, `$6$` hashes, redacted in exports | P0 | yes | - | yes | - | |
-| Privilege levels (admin / operator) | `level admin/operator` (removed in 1.4) | MISSING | COMPLETE: privilege 1-15 for web and SSH users; below 15 the API is read only, CLI prompt `>` and `configure` refused; local root stays 15 | P1 | yes | yes (`/api/system/session`) | yes | - | two effective levels (read only, full); no per-command authorisation; no RADIUS/TACACS+ |
+| Privilege levels (admin / operator) | `level admin/operator` (removed in 1.4) | MISSING | COMPLETE: privilege 1-15 for web and SSH users; below 15 the API is read only, CLI prompt `>` and `configure` refused; local root stays 15; per-command authorisation through TACACS+ | P1 | yes | yes (`/api/system/session`) | yes | - | two effective levels (read only, full) besides TACACS+ command authorisation |
+| RADIUS and TACACS+ (AAA) | `system login radius`, `system login tacacs` | MISSING | COMPLETE: `aaa new-model`, `radius server`, `tacacs server`, `aaa group server`, method lists for login authentication, exec and command authorisation, exec and command accounting, ordered fallback only when no server answers, `max-fail` lockout; web UI logins and SSH users' CLI sessions; Message-Authenticator required (BlastRADIUS) | P1 | yes | yes (`show aaa servers`) | yes | - | SSH password logins stay local (no PAM in the image): AAA applies to the web UI login and to everything after an SSH login; no RADIUS challenge, no TACACS+ single-connection; lab/aaa |
+| Sessions | `show login`, `reset ...` | MISSING | COMPLETE: `show users`, `clear line vty\|con\|http N`, `clear users NAME` for CLI and web sessions | P2 | - | yes | yes | - | |
 | Session timeout | `service ssh client-keepalive-interval`, login timeout | MISSING | COMPLETE: `line vty`/`line console` `exec-timeout` in the CLI | P1 | yes | - | - | - | applies to the CLI, not to an SSH shell outside it |
 | Banners | `system login banner pre-login/post-login` | MISSING | COMPLETE: `banner motd/login/exec` (`/etc/motd`, sshd `Banner`, CLI start) | P2 | yes | - | yes | - | |
 | SSH server | `service ssh` | COMPLETE: OS sshd | COMPLETE (unchanged; login banner and user privilege added) | P0 | yes | yes | yes | - | |
@@ -407,8 +409,8 @@ Notes for system management and services:
   (zone data is embedded, sshd was already there).
 - Behaviour that changed for existing configurations: `hostname` now sets the system
   host name (the IOS meaning). Everything else is off until configured.
-- Not done: binding sshd to a VRF, `clock summer-time`, TLS syslog, AAA (RADIUS/TACACS+),
-  per-command authorisation.
+- Not done: `clock summer-time`, TLS syslog. Done in wave B (`vp-aaa`): sshd in a VRF,
+  AAA (RADIUS/TACACS+) with per-command authorisation, see [aaa.md](aaa.md).
 
 
 ## 11. Configuration management and recovery
@@ -519,12 +521,17 @@ Owner: branch `vp-protocols`.
 | `set metric +/-`, `set as-path prepend last-as` | same | COMPLETE | COMPLETE | P2 | yes | | yes | - | |
 | `show ip bgp regexp / community / longer-prefixes` | `show ip bgp regexp`, `community` | MISSING | COMPLETE | P1 | - | yes | yes | yes (regexp in lab) | no `prefix-list`/`route-map`/`filter-list` filters (P2) |
 | Neighbor routes, received/advertised routes, soft clear | `show ip bgp neighbors X ...`, `clear ip bgp X soft in/out` | COMPLETE | COMPLETE | P0 | - | yes | yes | yes | |
-| Graceful shutdown | `bgp graceful-shutdown`, GSHUT community | PARTIAL (received GSHUT lowers local-pref) | PARTIAL | P2 | | | yes | - | no global `bgp graceful-shutdown` to send it (DEFERRED) |
+| Graceful shutdown | `bgp graceful-shutdown`, GSHUT community | PARTIAL (received GSHUT lowers local-pref) | COMPLETE | P2 | `bgp graceful-shutdown` | `show ip bgp PREFIX`, `advertised-routes` | unit + live | yes (FRR sees `graceful-shutdown`) | all instances at once (as FRR); no per-neighbor form |
 | Neighbor shutdown with message | `shutdown message` | PARTIAL (`neighbor X shutdown`) | PARTIAL | P3 | | | | - | no RFC 8203 message |
-| OSPF stub, NSSA, totally stubby, area range, authentication, per-interface cost/priority/network | `area`, `interface` | COMPLETE | COMPLETE | P0 | yes | yes | yes | yes (FRR) | no `auto-cost reference-bandwidth` (cost 10 unless set, P2), no HMAC-SHA for OSPFv2 (MD5 only, P2) |
-| IS-IS levels, metric style, overload, default-information, authentication | `protocols isis` | COMPLETE | COMPLETE | P1 | yes | yes | yes | yes (FRR) | no redistribute route-map/metric (P2) |
+| OSPF stub, NSSA, totally stubby, area range, authentication, per-interface cost/priority/network | `area`, `interface` | COMPLETE | COMPLETE | P0 | yes | yes | yes | yes (FRR) | `auto-cost reference-bandwidth` added in wave B; no HMAC-SHA for OSPFv2 (MD5 only, P2) |
+| IS-IS levels, metric style, overload, default-information, authentication | `protocols isis` | COMPLETE | COMPLETE | P1 | yes | yes | yes | yes (FRR) | redistribute metric/route-map added in wave B |
 | BFD per protocol with profiles | `bfd profile`, `neighbor X bfd profile` | COMPLETE | COMPLETE | P1 | yes | `show bfd peers` | yes | yes | |
-| Local VRF leaks in the importing VRF's BGP | `import vrf` / RT import | MISSING (not advertised) | PARTIAL | P1 | (automatic, as on IOS) | `show ip route vrf` (`V`) | yes | - | only routes in the source VRF's BGP table; AS path and communities not carried over; no Docker lab check |
+| Local VRF leaks in the importing VRF's BGP | `import vrf` / RT import | MISSING (not advertised) | COMPLETE | P1 | (automatic, as on IOS) | `show ip route vrf` (`(vrf X)`), `show vrf leaks`, `show bgp vrf X` (`NH@VRF`) | unit + lab (FRR sees AS path, community, large community, origin) | yes (kernel; VPP through the same RIB) | every leaked route is offered to the importing VRF's BGP, with the source's BGP attributes when it has them (MED = metric, origin incomplete otherwise); a leaked path competes by normal best-path rules, so a shorter leaked AS path can win over a local one |
+| VRF leak attributes and maps | `route-map` on `import vrf` | PARTIAL (maps saw prefix and metric only) | COMPLETE | P1 | `export map`, `import map` in `vrf definition` | `show vrf leaks` | `TestVRFLeakMaps` | n/a | `set` actions apply to the BGP copy; the RIB copy takes metric (MED) and tag |
+| OSPF/OSPFv3 auto-cost | `auto-cost reference-bandwidth` | MISSING | COMPLETE | P2 | `auto-cost reference-bandwidth MBPS` | `show ip ospf interface` (cost) | unit + in-memory lab | yes (FRR sees cost 20/110) | speed read from sysfs when the interface starts or the process is reconfigured; a renegotiated link speed is not followed; unknown speed counts as 10 Mbit/s |
+| IS-IS redistribution metric and route-map | `redistribute X metric N route-map M` | MISSING (fixed metric) | COMPLETE | P2 | `redistribute P [metric N] [route-map M]` | `show isis database` | unit + lab (FRR sees metric 510) | yes | no per-level redistribution, no `level-1`/`level-2` keyword |
+| OSPF area filter-list | `area X filter-list prefix NAME in/out` | MISSING | COMPLETE | P2 | `area ID filter-list prefix NAME in\|out` | `show running-config` | unit + in-memory ABR lab + FRR lab (summary removed and restored) | yes | OSPFv2 only; type 3 only; the no-form needs the dotted area ID as shown in running-config |
+| BGP best-path reason | `show ip bgp PREFIX` (FRR "bestpath reason") | MISSING | COMPLETE | P3 | - | `show ip bgp PREFIX` (`best (AS Path)`) | unit + lab | n/a | reason against the next best usable path |
 
 Notes for routing protocol quality of life: code in `igp_policy.go`, `ospf_network.go`,
 `bgp_qol.go`, `vrfleak_bgp.go`, `ios_protocols.go`, `cli_protocols.go`; tests in
@@ -535,6 +542,28 @@ protocol options" (the lab configuration now uses a network statement, `passive-
 default`, `default-information originate always`, a redistribute route-map with
 `match source-protocol`/`set tag` and `distance bgp 21 200 200`). All of it is control
 plane: both dataplanes receive routes through the same RIB, nothing VPP-specific changed.
+
+Wave B (`vp-protocols2`) code: `vrfleak.go`, `vrfleak_bgp.go`, `cli_vrfleak.go`,
+`bgp_gshut.go`, `ospf_autocost.go`, `isis_redist.go`, `ospf_filter.go`, best-path reasons
+in `bgp_rib.go`. All control plane; both dataplanes take the result through the RIB.
+
+Still MISSING against FRR/VyOS (priority):
+
+| Gap | Pri | Note |
+|---|---|---|
+| SPF and LSA throttling (`timers throttle spf`, `timers throttle lsa`) | P2 | the OSPF engine runs SPF on a 1 s tick; needs an event-driven SPF first |
+| HMAC-SHA authentication for OSPFv2 (RFC 5709) | P2 | OSPFv2 has MD5 only (OSPFv3 already has RFC 7166 HMAC-SHA) |
+| OSPF point-to-multipoint and non-broadcast networks | P3 | broadcast and point-to-point only |
+| OSPFv3 `stub-router` / max-metric | P3 | OSPFv2 only |
+| BGP peer templates (`template peer-policy/peer-session`) | P3 | peer groups cover most uses |
+| `neighbor X filter-list` (AS-path ACL per neighbor) and `show ip bgp filter-list/prefix-list/route-map` | P2 | as-path lists only inside route-maps |
+| RFC 8203 shutdown communication | P3 | `neighbor X shutdown` sends a plain Cease |
+| Several RPKI caches with preference | P2 | one cache per instance |
+| IS-IS per-level redistribution, L2→L1 route leaking with distribute-list | P2 | redistribution goes into every level the router runs |
+| MPLS label range, explicit-null, LDP-IGP synchronisation, LDP session protection | P2 | MPLS area |
+| VPLS MAC limit, pseudowire MTU mismatch reporting | P3 | L2VPN area |
+| Per-route-type OSPF distances, VRF BGP distances | P3 | |
+
 
 
 ## 15. CLI and web UI consistency

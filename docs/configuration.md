@@ -922,6 +922,7 @@ router bgp 65001
  bgp cluster-id A.B.C.D
  bgp always-compare-med | deterministic-med | default local-preference N
  bgp bestpath as-path ignore | as-path multipath-relax | compare-routerid | med missing-as-worst
+ bgp graceful-shutdown                         ! drain before maintenance (RFC 8326); see routing.md
  maximum-paths N                               ! eBGP; "maximum-paths ibgp N" for iBGP
  distance bgp 20 200 200                       ! external internal local (also in address-family ipv4|ipv6)
  aggregate-address PREFIX [as-set] [summary-only]
@@ -1368,6 +1369,7 @@ router ospf 1
  area 2 nssa [no-summary] [default-information-originate]
  area 0.0.0.1 default-cost N
  area 0.0.0.1 range 10.9.0.0/16 [not-advertise | cost N]
+ area 0.0.0.1 filter-list prefix NAME in|out
 !
 interface eth2
  ip ospf 1 area 0.0.0.0              ! each interface names its area
@@ -1392,6 +1394,16 @@ A router with interfaces in the backbone and another area is an ABR. The first a
 named becomes the process default; JSON has `area` for the default plus an `area` per
 interface and an `areas` list for stub, NSSA and range settings.
 
+`area ID filter-list prefix NAME in|out` (ABR only, as on IOS and FRR) filters the
+type 3 summary LSAs this router originates through a prefix list: `in` checks the
+prefixes advertised into area ID, `out` those advertised from area ID into the other
+areas. Ranges are filtered as their summary prefix. A prefix the list denies, or a list
+with no match, is not advertised. The prefix list must exist; a changed list or
+statement takes effect at once, without a restart. JSON: `filter_list_in` and
+`filter_list_out` in the area's `areas` entry. The running configuration shows the area
+in dotted form, and `no area ... filter-list` must name it that way
+(`no area 0.0.0.1 filter-list prefix NAME in`).
+
 ### OSPF network statements, redistribution and defaults
 
 ```
@@ -1404,8 +1416,10 @@ router ospf 1
  default-information originate [always] [metric N] [metric-type 1|2] [route-map NAME]
  distance 115
  max-metric router-lsa [on-startup 300]
+ auto-cost reference-bandwidth 100000         ! Mbit/s; cost = reference / link speed
 !
 ipv6 router ospf 1
+ auto-cost reference-bandwidth 100000
  passive-interface default
  redistribute static metric-type 1 route-map MAP
  default-information originate always metric 10
@@ -1442,11 +1456,20 @@ ipv6 router ospf 1
   its stub networks stay reachable: use it before maintenance. `on-startup SECONDS`
   (5-86400) does it only for that long after the OSPF process starts, until the
   router's BGP has converged, for example. `show ip ospf` says when it is in effect.
+- **`auto-cost reference-bandwidth MBPS`** (1-4294967, OSPFv2 and OSPFv3, as IOS and
+  FRR) gives every interface without `ip ospf cost` / `ipv6 ospf cost` the cost
+  MBPS / link speed in Mbit/s, between 1 and 65535. The speed is what the kernel reports
+  in `/sys/class/net/IF/speed`; virtual links that report none (veth, tun, many virtual
+  NICs) count as 10 Mbit/s, as on FRR. Without the command every such interface has cost
+  10, as before (IOS would derive it from 100 Mbit/s). Use the same reference on every
+  router of the domain. A change is applied in place (new router LSAs, no adjacency
+  reset); the speed is read when the interface opens and at each configuration change,
+  not when the link renegotiates. `show ip ospf interface` shows the cost.
 
 JSON: `networks` (`prefix`, `area`), `passive_interface_default`,
 `no_passive_interfaces`, `redistribute_options` (per protocol: `metric`,
 `metric_type`, `route_map`), `default_information` (`always`, `metric`,
-`metric_type`, `route_map`), `distance` and, for OSPFv2, `max_metric`
+`metric_type`, `route_map`), `distance`, `auto_cost_reference_bandwidth` and, for OSPFv2, `max_metric`
 (`administrative` or `on_startup`). Every referenced route-map must exist.
 
 ## OSPFv3
@@ -1490,7 +1513,7 @@ router isis
  set-attached-bit | ignore-attached-bit | ignore-lsp-errors
  redistribute isis level-2 into level-1        ! leak L2 routes into L1
  passive-interface IF|ADDRESS
- redistribute connected|static|bgp|ospf|dhcp
+ redistribute connected|static|bgp|ospf|dhcp [metric 0-16777215] [route-map NAME]
 !
 interface eth3
  ip router isis
@@ -1503,6 +1526,12 @@ interface eth3
  isis hello-padding disable
  isis prefix-suppression
 ```
+
+`redistribute PROTO metric N` sets the IS-IS metric of the redistributed prefixes
+(default 10; narrow metrics are capped at 63). `route-map NAME` denies routes or changes
+the metric (`set metric [+|-]N`), and can select by `match source-protocol`, `match tag`
+or prefix lists. Changes apply in place: our LSP is regenerated, adjacencies stay up. JSON:
+`redistribute_options` under `isis`, per protocol `metric` and `route_map`.
 
 ## BFD
 
@@ -2676,6 +2705,54 @@ username admin ssh public-key ssh-ed25519 AAAA... comment
 the group `bgprouter`, which is what lets their CLI use the daemon's API socket. Root cannot log in over SSH;
 `no ip ssh server` stops the service and removes the accounts bgprouter created. The
 existing `username NAME secret PASSWORD` (no `ssh`) is the web UI login and is unchanged.
+
+`ip ssh server vrf NAME` runs sshd only in a VRF (the management VRF): it listens on that
+VRF's interfaces and no others ([aaa.md](aaa.md#management-vrf-for-ssh)).
+
+## AAA: RADIUS and TACACS+
+
+Remote authentication, authorization and accounting for the web UI and for the CLI
+sessions of SSH users, with the IOS commands; the guide is [aaa.md](aaa.md). Nothing
+happens until `aaa new-model`. SSH logins themselves stay local (keys or local passwords).
+
+```
+aaa new-model
+radius server RAD1
+ address ipv4 192.0.2.10 auth-port 1812 acct-port 1813   ! defaults 1812, 1813
+ key s3cret-shared                                        ! hidden in every export
+ timeout 5                                                ! seconds per try, default 5
+ retransmit 3                                             ! default 3
+tacacs server TAC1
+ address ipv4 192.0.2.20
+ port 49
+ key t4cacs-key
+ timeout 5
+ login-type ascii                                         ! or pap (not an IOS command)
+aaa group server tacacs+ TACS
+ server name TAC1
+ ip vrf forwarding mgmt
+ ip tacacs source-interface eth3
+aaa group server radius RADS
+ server name RAD1
+ ip radius source-interface eth3
+ip radius source-interface eth0          ! built-in group "radius"
+ip tacacs source-interface eth0          ! built-in group "tacacs+"
+aaa authentication login default group TACS group RADS local
+aaa authorization exec default group TACS if-authenticated
+aaa authorization commands 15 default group TACS none
+aaa accounting exec default start-stop group RADS
+aaa accounting commands 15 default stop-only group TACS
+aaa local authentication attempts max-fail 5
+ip http authentication aaa [login-authentication LIST | exec-authorization LIST]
+line vty 0 4
+ authorization exec|commands 15 LIST
+ accounting exec|commands 15 LIST
+```
+
+Methods: `group NAME` (`radius` and `tacacs+` are every server of the type), `local`,
+`if-authenticated` and `none` (authorization only). The next method is used only when the
+servers of the one before did not answer, never after a reject. Command lists take
+TACACS+ groups only. Root on the console is never subject to AAA.
 
 ## Layer 2
 

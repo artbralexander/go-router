@@ -274,7 +274,7 @@ func (c *Config) dialDevice(name string) bool {
 
 // vrfBGPConfig builds the BGP instance configuration of a VRF.
 func (c *Config) vrfBGPConfig(v *VRFConfig) *BGPConfig {
-	bc := &BGPConfig{ASN: c.BGP.ASN, HoldTime: c.BGP.HoldTime, ConnectRetry: c.BGP.ConnectRetry}
+	bc := &BGPConfig{ASN: c.BGP.ASN, HoldTime: c.BGP.HoldTime, ConnectRetry: c.BGP.ConnectRetry, GracefulShutdown: c.BGP.GracefulShutdown}
 	if b := v.BGP; b != nil {
 		bc.Networks, bc.Redistribute = b.Networks, b.Redistribute
 		bc.NetworkRouteMap, bc.RedistRouteMap = b.NetworkRouteMap, b.RedistRouteMap
