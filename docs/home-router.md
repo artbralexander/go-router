@@ -29,6 +29,12 @@ directly. Set `ppp chap hostname` to the client name in the CHAP file.
 Use `ppp ipv6` for IPv6CP, `ppp default-route` for defaults and
 `ppp reject-dns` to ignore ISP DNS. Each option is independent.
 
+The simplest way to give credentials is in the configuration: `username NAME password
+SECRET` on the server, `ppp chap password SECRET` on the client's dial interface (see
+[PPPoE server: users, pools and limits](configuration.md#pppoe-server-users-pools-and-limits)).
+The router writes its users into a marked block of `/etc/ppp/chap-secrets` and
+`pap-secrets` and keeps the rest of those files. Entries may also be written by hand:
+
 Create `/etc/ppp/chap-secrets` on each endpoint, owned by root with mode 0600.
 For a client called `alice@example.net` connecting to a bgprouter server,
 put the same entry on both machines, replacing the example secret.
@@ -123,7 +129,8 @@ subscribers and hosts on their LANs before and after a server reload.
 [Configure a LAN pool](configuration.md#dhcpv6-lan-server) to assign addresses
 to directly connected IPv6 hosts using IA_NA. A static range works on its
 own. A delegated range takes its network bits from the WAN PD client. Both
-serve ordinary Ethernet or VLAN hosts. DHCPv6 relay forwarding is unsupported.
+serve ordinary Ethernet or VLAN hosts. The server does not answer relayed DHCPv6
+messages; the router can relay them to another server ([dhcp.md](dhcp.md#dhcp-relay)).
 
 Enable `ipv6 nd ra` on the LAN to advertise a default gateway. When a pool
 is present the router sets the managed-address flag in those advertisements.
@@ -145,10 +152,18 @@ Ethernet and VLAN clients without PPPoE.
 
 ## DHCPv4 server ([dhcp.go](../dhcp.go))
 
-- One pool per LAN interface (`ip dhcp pool IF`) with an address range, default router,
-  DNS servers, domain and lease time (default 1 hour).
+- Pools per LAN interface (`ip dhcp pool IF`) or per network (`network`), with ranges,
+  exclusions, reservations, options and lease times; the full guide is [dhcp.md](dhcp.md).
 - Static bindings: `address IP hardware-address MAC`.
 - Handles DISCOVER/OFFER/REQUEST/ACK/NAK, RELEASE, DECLINE and INFORM.
+- **DECLINE** (the client found its address in use) quarantines the address for ten
+  minutes, but only from the client the address was offered or leased to, and only when
+  it names this server or none. A host cannot take another client's lease away or fill
+  the pool with quarantined addresses. Static bindings are never quarantined.
+- **Relayed requests** are answered by network pools (`network A.B.C.D/M`); see
+  [dhcp.md](dhcp.md). Replies to a directly connected client go to its own address
+  (`ciaddr`) only when it is on the interface's subnet, and are broadcast otherwise, so a
+  forged packet cannot aim them elsewhere.
 - `ip dhcp database FILE` keeps leases across restarts. `show ip dhcp binding` lists them.
 
 ## IPv6 router advertisements ([ra.go](../ra.go))
@@ -167,13 +182,65 @@ Ethernet and VLAN clients without PPPoE.
 
 ## DNS forwarder ([dns.go](../dns.go))
 
-- `ip dns server` answers on the DHCP interfaces and on 127.0.0.1, unless
-  `ip dns listen` says otherwise.
-- **Local names:** names of DHCP clients and `ip host` entries are answered under the
-  local domain (`ip domain name`, default `lan`), with their reverse PTR records.
-- **Everything else** is forwarded to `ip name-server` upstreams, or to the servers
-  learned on the WAN, over UDP and TCP.
-- Answers are cached for their TTL (`ip dns cache-size`, default 2000 entries).
+[dns.md](dns.md) describes the forwarder in full. In short:
+
+- `ip dns server` answers on 127.0.0.1, ::1 and the addresses of the interfaces that run
+  DHCP, DHCPv6 or router advertisements, unless `ip dns listen` says otherwise. Only
+  clients on LAN subnets (or those an `ip dns server access-group` permits) get answers;
+  the WAN is refused.
+- **Local names:** names of DHCP clients and `ip host` entries (A, AAAA, CNAME, MX, SRV,
+  TXT, NS, PTR, wildcards) are answered under the local domain (`ip domain name`,
+  default `lan`), with their reverse PTR records, plus hosts files.
+- **Everything else** is forwarded to `ip name-server` upstreams (per VRF too, or over
+  DoT/DoH from a view), or to the servers learned on the WAN, over UDP and TCP, with
+  failover and health tracking.
+- Answers are cached for their TTL (`ip dns cache-size`, default 2000 entries), negative
+  answers per RFC 2308.
+- **Spoofing:** each upstream query has a random transaction ID of its own and leaves
+  from a random port; the client's ID is put back in the answer. An answer is taken
+  only from the server asked, with that ID and the same question.
+- **Load:** at most 256 UDP queries per listening address wait for upstreams at once,
+  and 64 TCP connections. When all are taken (upstreams slow or down, or a flood), the
+  forwarder keeps reading: local names and cached answers are still served, and
+  anything that needs an upstream gets SERVFAIL at once, so clients try their other
+  server. `show dns` counts these under `busy`.
+- Dynamic DNS (`ip ddns update method`) publishes the WAN address: see
+  [dns.md](dns.md#dynamic-dns).
+
+## TFTP server ([tftp.go](../tftp.go))
+
+A read-only TFTP server for phones, access points and PXE clients, as on IOS. Each
+`tftp-server` line publishes one file; nothing listens until one is configured:
+
+```
+access-list 20 permit 192.168.1.0 0.0.0.255
+tftp-server /var/lib/bgprouter/tftp/pxelinux.0
+tftp-server /var/lib/bgprouter/tftp/spa525.cfg alias spa525g2.cfg 20
+```
+
+- **Names:** a client asks for the alias, or without one for the full path, the path
+  without its leading `/`, or the base name. Two lines may not publish the same name.
+  A request for anything else, `..` included, gets "file not found": the server never
+  maps a requested name onto the file system.
+- **Access list:** the optional last word names a standard (or extended) IPv4 or IPv6
+  access list; a client it does not permit gets "access violation". Without one, every
+  client that reaches port 69 may read the file.
+- **Protocol:** read requests in `octet` and `netascii` mode (RFC 1350), with the
+  `blksize` (RFC 2348, capped at 1428 bytes so that a block fits an Ethernet frame),
+  `timeout` and `tsize` (RFC 2349) options, and block number roll-over for large files.
+  Each transfer gets its own port; a block is sent up to 5 times before the transfer is
+  given up. At most 64 transfers run at once. Write requests are refused.
+- **Where:** UDP port 69 on every address of the default VRF, IPv4 and IPv6. The firewall
+  opens it on every interface but the WAN ([What the router opens for
+  itself](#what-the-router-opens-for-itself)). On `dataplane vpp` the listener is a
+  router-local socket, reached through the kernel mirror like SSH or DNS.
+- The file is read when it is requested, so replacing it needs no reload. Changing the
+  lines or the access lists restarts the server; transfers in progress end.
+- `show tftp-server` lists the files and counts requests, transfers served, denied
+  clients, missing files, failed transfers and bytes sent.
+
+VyOS: `service tftp-server` (there a directory is published; here each file is named,
+as on IOS).
 
 ## Firewall and NAT ([firewall.go](../firewall.go), [nat.go](../nat.go))
 
@@ -182,7 +249,11 @@ The configuration is compiled into an nftables ruleset (table `inet bgprouter`, 
 atomically with `nft -f`. Filtering and translation are done by the kernel.
 
 - **Zones:** `ip nat inside` marks an interface as LAN and `ip nat outside` as WAN.
-  - LAN traffic is trusted.
+  - LAN traffic is trusted: it may reach the router (the web UI and SSH included) and be
+    forwarded anywhere. An interface that is also a `zone-member security` is not: there
+    `ip nat inside` means NAT only, and the zone firewall decides. Use that for a guest
+    network that needs NAT but must not reach the router; see
+    [firewall.md](firewall.md#nat-inside-trust-and-zones).
   - Traffic arriving on the WAN is dropped, unless it is a reply, a port forward, a DHCP
     client reply or ICMP. This is where the router differs from IOS, which filters nothing
     because of these two commands.
@@ -191,6 +262,11 @@ atomically with `nft -f`. Filtering and translation are done by the kernel.
 - **Rules:** `rule input|forward|output accept|drop|reject [in IF] [out IF] [src P] [dst P] [proto ...] [dport N[-M]] [log] [comment ...]`.
   Rules are evaluated in the order written, before the automatic allowances and the zone
   defaults. `log` writes each match to the kernel log with the prefix `fw ACTION: `.
+  Neighbor and router discovery and MLD are accepted before the `input` rules, so `rule
+  input drop in IF` does not cut IPv6 on the link. An `input` rule without `dst` matches
+  every address of the router: `rule input accept in guest proto udp dport 53` opens DNS
+  on all the router's addresses, the other LANs' gateways included. Add `dst` with the
+  guest gateway's address.
 - **`mss-clamp`:** clamps the TCP MSS to the path MTU, for PPPoE and tunnels.
 
 `show firewall` prints the ruleset as the kernel currently holds it (`nft list table ...`).
@@ -232,8 +308,11 @@ ip nat inside source list 1 interface eth0 overload
   routes unchanged. If adding a proxy fails, the router removes the new route
   unless another outside interface in that VRF needs it. Addresses outside the subnet must be routed to the router.
 - A static translation also lets the matching inbound connections through the firewall.
-- Not supported: route-maps in NAT statements, pools without
-  `overload`, `ip nat outside source`, and `show ip nat translations`.
+- Extended access lists and object groups, port ranges, hairpin NAT, several uplinks,
+  connection tracking timeouts, `show ip nat translations`, `show ip nat statistics`,
+  `show conntrack` and the clear commands are in the NAT guide, [nat.md](nat.md).
+- Not supported: route-maps in NAT statements, pools without `overload`, and
+  `ip nat outside source`.
 
 ### Extended access lists and acceleration
 
@@ -304,12 +383,17 @@ ICMP, ICMPv6, loopback and replies are always accepted.
 | LDP (`mpls ip`) | TCP and UDP 646 on those interfaces |
 | BFD | UDP 3784, 3785 and 4784 from configured peers; for BFD under an IGP, from any interface except the WAN |
 | DHCP server, DHCPv6 server | UDP 67, or link-local DHCPv6, on the served interfaces |
+| DHCP network pools (relayed requests) | UDP 67 from source port 67, any interface |
+| DHCP relay, DHCPv6 relay | UDP 67, or link-local DHCPv6, on the relay interfaces; server replies to UDP 67 or 547 from the same port |
 | DHCP client, prefix delegation | UDP 68, 546 on the WAN |
 | EVPN or an L3VNI | VXLAN (UDP 4789) from any interface except the WAN |
+| `tftp-server` | UDP 69 from any interface except the WAN |
 | GRE tunnel | IP protocol 47 from the tunnel destination |
 | WireGuard mesh | its UDP listen ports, and BGP from inside the tunnels |
 
-SSH, the web UI, the API and DNS are not opened automatically. LAN interfaces are trusted;
+The DNS forwarder's port 53 is opened on the interfaces it listens on (never the WAN unless
+named in `ip dns listen interface`). SSH, the web UI and the API are not opened
+automatically. LAN interfaces are trusted;
 to reach them from anywhere else, add a rule, for example
 `rule input accept src 192.0.2.0/24 proto tcp dport 22`. For VXLAN across the WAN, add
 `rule input accept in eth0 proto udp dport 4789`.

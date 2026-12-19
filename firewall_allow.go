@@ -184,17 +184,58 @@ func (a *allowList) protocols() {
 	}
 	if d := c.DHCP; d != nil && len(d.Interfaces) > 0 {
 		var names []string
+		relayed := false
 		for _, i := range d.Interfaces {
+			if i.Network != "" {
+				relayed = true // a pool for relay agents: requests come from anywhere
+				continue
+			}
 			names = append(names, i.Name)
 		}
-		a.add("dhcp server", "%sudp dport 67", a.ifaces(names))
+		if len(names) > 0 {
+			a.add("dhcp server", "%sudp dport 67", a.ifaces(names))
+		}
+		if relayed {
+			a.add("dhcp server, relayed requests", "udp sport 67 udp dport 67")
+		}
+	}
+	if r := c.DHCPRelay; r != nil && (len(r.Interfaces) > 0 || len(r.Interfaces6) > 0) {
+		var v4, v6 []string
+		for _, i := range r.Interfaces {
+			v4 = append(v4, i.Name)
+		}
+		for _, i := range r.Interfaces6 {
+			v6 = append(v6, i.Name)
+		}
+		if len(v4) > 0 && len(c.UDPForwardPorts) > 0 { // ip forward-protocol udp (udp_forward.go)
+			a.add("udp broadcast forwarding", "%sudp dport %s", a.ifaces(v4), nftPortSet(c.UDPForwardPorts))
+		}
+		if len(v4) > 0 {
+			a.add("dhcp relay, clients", "%sudp dport 67", a.ifaces(v4))
+			a.add("dhcp relay, server replies", "udp sport 67 udp dport 67")
+		}
+		if len(v6) > 0 {
+			a.add("dhcpv6 relay, clients", "%sip6 saddr fe80::/10 udp sport 546 udp dport 547", a.ifaces(v6))
+			a.add("dhcpv6 relay, server replies", "meta nfproto ipv6 udp sport 547 udp dport 547")
+		}
 	}
 	if d := c.DHCP6; d != nil && len(d.Interfaces) > 0 {
 		var names []string
+		relayed := false
 		for _, i := range d.Interfaces {
+			if i.relayed() { // DHCP area: a pool for relayed requests has no interface
+				relayed = true
+				continue
+			}
 			names = append(names, i.Name)
 		}
-		a.add("dhcpv6 server", "%sip6 saddr fe80::/10 udp sport 546 udp dport 547", a.ifaces(names))
+		if len(names) > 0 {
+			a.add("dhcpv6 server", "%sip6 saddr fe80::/10 udp sport 546 udp dport 547", a.ifaces(names))
+			a.add("dhcpv6 server, relay agents on the link", "%sudp sport 547 udp dport 547", a.ifaces(names))
+		}
+		if relayed {
+			a.add("dhcpv6 server, relayed requests", "meta nfproto ipv6 udp sport 547 udp dport 547")
+		}
 	}
 	if w := c.WAN; w != nil && validIfname(w.Interface) == nil {
 		if w.Mode == "dhcp" {
@@ -204,6 +245,31 @@ func (a *allowList) protocols() {
 			a.add("dhcpv6 client", "%sudp dport 546", a.ifaces([]string{w.Interface}))
 		}
 	}
+	// multi-WAN: the DHCP clients of further uplinks (mwan.go)
+	for _, w := range c.WANExtra {
+		if w.Mode == "dhcp" && validIfname(w.Interface) == nil {
+			a.add("dhcp client", "%sudp dport 68", a.ifaces([]string{w.Interface}))
+		}
+	}
+	// the DNS forwarder: on the interfaces and addresses it listens on (dns_listen.go)
+	if c.DNS != nil {
+		addrs, ifaces := dnsListenScope(c)
+		// the listeners are bound to their interface (dns_listen.go), so a query
+		// arriving on another interface finds no socket
+		if m := a.ifaces(ifaces); m != "" {
+			a.add("dns server", "%smeta l4proto { tcp, udp } th dport 53", m)
+		}
+		for _, ad := range addrs {
+			fam := "ip"
+			if ad.Is6() {
+				fam = "ip6"
+			}
+			a.add("dns server", "%s%s daddr %s meta l4proto { tcp, udp } th dport 53", a.notWAN(), fam, ad)
+		}
+	}
+	if c.TFTPServer != nil && len(c.TFTPServer.Files) > 0 {
+		a.add("tftp server", "%sudp dport 69", a.notWAN())
+	}
 	if c.EVPN != nil || slices.ContainsFunc(c.VRFs, func(v VRFConfig) bool { return v.VNI != 0 }) {
 		a.add("vxlan", "%sudp dport 4789", a.notWAN())
 	}
@@ -211,10 +277,13 @@ func (a *allowList) protocols() {
 		if w := ic.WireGuard; w != nil && w.ListenPort != 0 {
 			a.add("wireguard interface", "udp dport %d", w.ListenPort)
 		}
-		if ic.GRE != nil {
+		if ic.GRE != nil && ic.GRE.mode().proto != "" {
 			if m, ok := fromPeer(ic.GRE.Destination); ok {
-				a.add("gre tunnel", "%smeta l4proto 47", m)
+				a.add("gre tunnel", "%smeta l4proto "+ic.GRE.mode().proto, m) // tunnels: per mode (gre.go)
 			}
+		}
+		if ic.GRE != nil {
+			a.tunnelsWaveB(ic) // tunnels area: multipoint, host names, VXLAN, GENEVE (tunnel_fw.go)
 		}
 	}
 }
@@ -241,7 +310,7 @@ func (a *allowList) wireguard() {
 // controlPlaneRules lists the accept rules the configuration needs.
 func controlPlaneRules(c *Config) []string {
 	a := &allowList{c: c, seen: map[string]bool{}}
-	a.add("icmp", "meta l4proto { icmp, ipv6-icmp }")
+	a.add("icmp", "meta l4proto { icmp, icmpv6 }")
 	a.bgp()
 	for _, ic := range a.c.Interfaces {
 		if ic.MDNSGroup != 0 {
@@ -252,5 +321,9 @@ func controlPlaneRules(c *Config) []string {
 	a.bfd()
 	a.protocols()
 	a.wireguard()
+	a.system() // system area: NTP server (system_unit.go)
+	// monitoring: SNMP agent (mon_unit.go)
+	a.monitoring()
+	a.conntrackSync() // HA: conntrack sync (ctsync_unit.go)
 	return a.lines
 }

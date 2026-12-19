@@ -10,6 +10,10 @@ import "time"
 type staleState struct {
 	timer *time.Timer
 	fams  map[afiSafi]bool
+	// long-lived graceful restart (bgp_llgr.go): the long-lived stale time per family,
+	// and when a family in the long-lived phase runs out
+	long  map[afiSafi]time.Duration
+	until map[afiSafi]time.Time
 }
 
 func (x *bgpPath) staleOf(s *session) bool {
@@ -31,19 +35,21 @@ func (b *BGP) startStale(s *session, fams map[afiSafi]bool) {
 	if b.stale == nil {
 		b.stale = map[*Peer]*staleState{}
 	}
+	st := &staleState{fams: fams}
 	if old := b.stale[p]; old != nil {
-		old.timer.Stop()
+		if old.timer != nil {
+			old.timer.Stop()
+		}
 		for f := range old.fams {
 			fams[f] = true
 		}
+		st.long, st.until = old.long, old.until // bgp_llgr.go
 	}
-	st := &staleState{fams: fams}
 	st.timer = time.AfterFunc(b.staleTime(s), func() {
 		b.mu.Lock()
 		defer b.mu.Unlock()
 		if b.stale[p] == st {
-			b.log.Info("graceful restart timer expired, flushing stale routes", "peer", p.addr)
-			b.purgeStale(p, nil)
+			b.grStaleExpired(p, st) // flush, or the long-lived phase (bgp_llgr.go)
 		}
 	})
 	b.stale[p] = st
@@ -80,8 +86,15 @@ func (b *BGP) purgeStale(p *Peer, fams map[afiSafi]bool) {
 	for f := range fams {
 		delete(st.fams, f)
 	}
+	for f := range st.until {
+		if !st.fams[f] {
+			delete(st.until, f) // bgp_llgr.go
+		}
+	}
 	if len(st.fams) == 0 {
-		st.timer.Stop()
+		if st.timer != nil {
+			st.timer.Stop()
+		}
 		delete(b.stale, p)
 	}
 }

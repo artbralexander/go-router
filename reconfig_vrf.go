@@ -146,6 +146,7 @@ func (r *Router) vrfUnit(name string) *unit {
 		r.vrfs.mu.Lock()
 		v.cfg = &vc
 		r.vrfs.mu.Unlock()
+		r.vrfStaticBFD(r.st.vrfStatic[name], c)
 		r.st.vrfStatic[name].set(vc.StaticRoutes)
 		policyChanged := !jsonEqual(old.Policy, c.Policy)
 		if v.bgp != nil && c.BGP != nil {
@@ -188,7 +189,11 @@ func (r *Router) startVRF(uname, name string, c *Config) (err error) {
 			return fmt.Errorf("vrf %s l3vni %d: %w", name, vc.VNI, err)
 		}
 		vni := vc.VNI
-		r.onStop(uname, func() { _ = m.dp.DeleteL3VNI(vni) })
+		r.onStop(uname, func() {
+			if !grExiting.Load() { // kept by a graceful BGP restart (bgp_grrestart.go)
+				_ = m.dp.DeleteL3VNI(vni)
+			}
+		})
 	}
 	mpls := mplsAvailable()
 	if mpls {
@@ -213,7 +218,10 @@ func (r *Router) startVRF(uname, name string, c *Config) (err error) {
 	done := make(chan struct{})
 	go func() { defer close(done); v.mrib.runConnected(vctx.Done()) }()
 	r.onStop(uname, func() { cancel(); <-done; v.mrib.Close() })
-	statics := newStaticLinks(v.mrib, kernelLink)
+	r.publishVRFRIB(name, v.mrib)
+	r.onStop(uname, func() { r.publishVRFRIB(name, nil) })
+	statics := r.newStatics(v.mrib, name)
+	r.vrfStaticBFD(statics, c)
 	statics.set(vc.StaticRoutes)
 	stop := statics.follow(vctx)
 	r.st.vrfStatic[name] = statics
@@ -223,6 +231,9 @@ func (r *Router) startVRF(uname, name string, c *Config) (err error) {
 			return fmt.Errorf("vrf %s: %w", name, err)
 		}
 		v.bgp.vrf = name
+		if !r.live {
+			r.gr.join(v.bgp) // graceful restart (bgp_grrestart.go)
+		}
 		v.bgp.pol = c.policy
 		v.bgp.bfd = r.bfd
 		if md := r.bgp.mdns.Load(); md != nil {
@@ -244,6 +255,8 @@ func (r *Router) startVRF(uname, name string, c *Config) (err error) {
 	if b := v.bgp; b != nil {
 		r.launch(uname, "bgp vrf "+name, b.Run)
 		r.onStop(uname, b.Shutdown)
+		r.publishVRFBGP(name, b) // protocols area: local leaking (vrfleak_bgp.go)
+		r.onStop(uname, func() { r.publishVRFBGP(name, nil) })
 	}
 	m.releak() // VPN routes already known may belong to this VRF
 	return nil

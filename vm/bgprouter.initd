@@ -18,6 +18,11 @@ depend() {
 
 start_pre() {
 	mkdir -p /etc/bgprouter
+	# the output file grows forever otherwise: keep one old copy once it passes 1 MiB
+	# ("logging persistent" is the rotated log; this file catches the rest)
+	if [ "$(stat -c %s /var/log/bgprouter.log 2>/dev/null || echo 0)" -gt 1048576 ]; then
+		mv -f /var/log/bgprouter.log /var/log/bgprouter.log.0
+	fi
 	# first boot after an upgrade: bring the configuration over from the other slot
 	/usr/local/bin/bgprouter system migrate || eerror "cannot copy the configuration from the other slot"
 	# physical ports start up and without addresses; the configuration supplies those
@@ -28,6 +33,14 @@ start_pre() {
 		echo 0 > "/proc/sys/net/ipv4/conf/${d##*/}/rp_filter"
 		ip link set "${d##*/}" up
 	done
+}
+
+stop_pre() {
+	# with "bgp graceful-restart", "restart" keeps the BGP routes in the kernel and
+	# the neighbors keep ours; a plain "stop" (or a shutdown) removes them
+	if [ "$RC_CMD" != restart ]; then
+		mkdir -p /run/bgprouter && : > /run/bgprouter/api.sock.full-stop
+	fi
 }
 
 start_post() {

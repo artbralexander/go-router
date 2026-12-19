@@ -22,10 +22,14 @@ type appliedIface struct {
 func (r *Router) wantIfaces(c *Config) map[string]appliedIface {
 	out := map[string]appliedIface{}
 	for _, ic := range c.Interfaces {
-		if c.dialDevice(ic.Name) || ic.VRF == "" && len(ic.Addresses) == 0 {
+		addrs := ic.Addresses
+		if u := c.unnumberedAddrs(ic); len(u) > 0 { // interfaces area: "ip unnumbered" (iface_config.go)
+			addrs = append(slices.Clone(addrs), u...)
+		}
+		if c.dialDevice(ic.Name) || ic.VRF == "" && len(addrs) == 0 {
 			continue
 		}
-		out[ic.Name] = appliedIface{VRF: ic.VRF, Addrs: ic.Addresses}
+		out[ic.Name] = appliedIface{VRF: ic.VRF, Addrs: addrs}
 	}
 	return out
 }
@@ -75,7 +79,17 @@ func (r *Router) applyIfaces(c *Config) error {
 			}
 		}
 		for _, a := range w.Addrs {
-			if err := addrReplace(name, netip.MustParsePrefix(a), 0, 0); err != nil {
+			p := netip.MustParsePrefix(a)
+			if p.Addr().Is6() && runtime.GOOS == "linux" {
+				// Linux flushes IPv6 addresses when the link goes down and does not
+				// give them back when it comes up (IPv4 addresses stay): without this
+				// a cable pulled and plugged back leaves the interface without them
+				// until the next reload
+				if err := writeSysctl("net/ipv6/conf/"+name+"/keep_addr_on_down", "1"); err != nil {
+					slog.Debug("keep IPv6 addresses on link down", "if", name, "err", err)
+				}
+			}
+			if err := addrReplace(name, p, 0, 0); err != nil {
 				slog.Warn("interface address", "if", name, "addr", a, "err", err)
 			}
 		}
@@ -129,33 +143,25 @@ func (r *Router) vrfDPIfNeeded(want map[string]appliedIface) (vrfDataplane, erro
 
 type staticState struct {
 	links *staticLinks
-	stop  func()                 // stops following the interfaces
-	bfd   map[StaticRoute]func() // the routes BFD watches, by line
+	stop  func() // stops following and removes the routes
+}
+
+// newStatics makes the static route manager of a table.
+func (r *Router) newStatics(m *MainRIB, vrf string) *staticLinks {
+	s := newStaticLinks(m, kernelLink)
+	s.vrf, s.tracker, s.ribOf = vrf, r.tracker, r.ribOf
+	return s
 }
 
 // applyStatic changes only the static routes that differ.
 func (r *Router) applyStatic(c *Config) {
 	s := r.st.static
 	if s == nil {
-		links := newStaticLinks(r.mrib, kernelLink)
-		s = &staticState{links: links, stop: links.follow(r.ctx), bfd: map[StaticRoute]func(){}}
+		links := r.newStatics(r.mrib, "")
+		s = &staticState{links: links, stop: links.follow(r.ctx)}
 		r.st.static = s
 	}
-	watched := map[StaticRoute]bool{}
-	for _, sr := range c.StaticRoutes {
-		if sr.BFD {
-			watched[sr] = true
-		}
-	}
-	for sr, cancel := range s.bfd {
-		if !watched[sr] {
-			cancel()
-			p := netip.MustParsePrefix(sr.Prefix).Masked()
-			r.mrib.Delete("static", p)
-			s.links.forget(p) // a plain line for the prefix takes over
-			delete(s.bfd, sr)
-		}
-	}
+	s.links.bfd = func() *BFD { r.ensureBFD(c); return r.bfd }
 	if leaksToVRF(c.StaticRoutes) {
 		// sessions to a peer behind an interface in another VRF arrive there
 		for _, k := range []string{"net/ipv4/tcp_l3mdev_accept", "net/ipv4/udp_l3mdev_accept"} {
@@ -165,12 +171,6 @@ func (r *Router) applyStatic(c *Config) {
 		}
 	}
 	s.links.set(c.StaticRoutes)
-	for _, sr := range c.StaticRoutes {
-		if sr.BFD && s.bfd[sr] == nil {
-			r.ensureBFD(c)
-			s.bfd[sr] = watchStaticBFD(r.bfd, r.mrib, sr)
-		}
-	}
 }
 
 func (r *Router) dropStatic() {
@@ -179,11 +179,6 @@ func (r *Router) dropStatic() {
 		return
 	}
 	s.stop()
-	s.links.set(nil)
-	for sr, cancel := range s.bfd {
-		cancel()
-		r.mrib.Delete("static", netip.MustParsePrefix(sr.Prefix).Masked())
-	}
 	r.st.static = nil
 }
 

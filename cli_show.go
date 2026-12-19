@@ -22,10 +22,14 @@ import (
 
 var routeCodes = map[string]string{
 	"connected": "C", "static": "S", "bgp": "B", "ospf": "O", "ospf6": "O", "isis": "i", "dhcp": "D", "kernel": "K",
+	"leak": "V", // routing: leaked from another VRF on this router (vrfleak.go)
+
+	"dhcp6-pd": "D", // DHCP area: a delegated prefix (dhcp6_route.go)
+	"nhrp":     "H", // tunnels area: an NHRP shortcut (nhrp.go)
 }
 
 const routeLegend = `Codes: K - kernel route, C - connected, S - static, D - DHCP,
-       B - BGP, O - OSPF, i - IS-IS,
+       B - BGP, O - OSPF, i - IS-IS, V - leaked from a VRF,
        > - selected route, * - FIB route, r - rejected route
 `
 
@@ -92,15 +96,31 @@ func routeFlags(e RIBEntry) string {
 
 func (c *cliCtx) routeLine(e RIBEntry) string {
 	age := fmtAge(e.Since, c.now())
-	if e.Proto == "connected" || e.Proto == "static" && !e.NextHop.IsValid() {
+	if e.Type != "" { // a static discard route (static.go)
+		leak := ""
+		if e.LeakFrom != "" { // leaked from another VRF (vrfleak.go)
+			leak = " (vrf " + e.LeakFrom + ")"
+		}
+		return fmt.Sprintf("%s %s [%d/%d] is directly connected, %s%s, %s", routeFlags(e), e.Prefix, e.Distance, e.Metric, staticDiscard[e.Type], leak, age)
+	}
+	if e.Proto == "connected" || e.Proto == "static" && !e.NextHop.IsValid() && len(e.Alt) == 0 {
 		return fmt.Sprintf("%s %s is directly connected, %s, %s", routeFlags(e), e.Prefix, orDash(e.Iface), age)
 	}
 	via := "unknown"
 	if e.NextHop.IsValid() {
 		via = e.NextHop.String()
 	}
+	if !e.NextHop.IsValid() && e.Iface != "" {
+		via = "directly connected"
+	}
 	if e.Iface != "" {
 		via += ", " + e.Iface
+	}
+	if e.LeakFrom != "" { // leaked from another VRF (vrfleak.go), as FRR shows it
+		via += " (vrf " + e.LeakFrom + ")"
+	}
+	if e.Weight > 1 || len(e.Alt) > 0 && slices.ContainsFunc(e.Alt, func(p PathNH) bool { return p.Weight > 1 }) {
+		via += fmt.Sprintf(", weight %d", max(e.Weight, 1))
 	}
 	switch e.Encap {
 	case "mpls":
@@ -118,8 +138,14 @@ func (c *cliCtx) routeLine(e RIBEntry) string {
 	line := fmt.Sprintf("%s %s [%d/%d] via %s", routeFlags(e), e.Prefix, e.Distance, e.Metric, via)
 	for _, p := range e.Alt {
 		alt := p.Addr.String()
+		if !p.Addr.IsValid() {
+			alt = "directly connected"
+		}
 		if p.Iface != "" {
 			alt += ", " + p.Iface
+		}
+		if p.Weight > 1 || e.Weight > 1 {
+			alt += fmt.Sprintf(", weight %d", max(p.Weight, 1))
 		}
 		if len(p.Labels) > 0 {
 			alt += ", label " + labelsText(p.Labels)
@@ -204,7 +230,12 @@ func (c *cliCtx) showRouteDetail(fam, arg string) error {
 		if e.FIB {
 			fib = "*"
 		}
-		if e.Proto == "connected" || e.Proto == "static" && !e.NextHop.IsValid() {
+		if e.Tag != 0 || e.Name != "" { // static route labels (static.go)
+			fmt.Fprintf(c.out, "  Tag %d, name %s\n", e.Tag, orDash(e.Name))
+		}
+		if e.Type != "" {
+			fmt.Fprintf(c.out, "  %s directly connected, %s\n\n", fib, staticDiscard[e.Type])
+		} else if e.Proto == "connected" || e.Proto == "static" && !e.NextHop.IsValid() {
 			fmt.Fprintf(c.out, "  %s directly connected, %s\n\n", fib, orDash(e.Iface))
 		} else {
 			fmt.Fprintf(c.out, "  %s %s, via %s\n\n", fib, e.NextHop, orDash(e.Iface))
@@ -378,10 +409,19 @@ func (c *cliCtx) showBGPNeighbors(addr string) error {
 				fmt.Fprintf(c.out, "      %s: %s negotiated\n", famTitle[k], n.AddPath[k])
 			}
 		}
+		c.showNeighborTemplates(n) // bgp_template.go
+		c.showNeighborGR(n.GR)     // cli_bgpgr.go
 		fmt.Fprintln(c.out, "  Message statistics:")
 		fmt.Fprintf(c.out, "    Total messages: %d received, %d sent\n", n.MsgIn, n.MsgOut)
 		if n.Malformed > 0 || n.Discarded > 0 {
 			fmt.Fprintf(c.out, "    Malformed updates: %d treated as withdrawn, %d attributes discarded\n", n.Malformed, n.Discarded)
+		}
+		if n.Oversize > 0 {
+			fmt.Fprintf(c.out, "    Routes not advertised (attributes too large for a message): %d\n", n.Oversize)
+		}
+		fmt.Fprintf(c.out, "  Address families configured: %s\n", orNone(n.Configured))
+		if n.State == "Established" {
+			fmt.Fprintf(c.out, "  Address families negotiated: %s\n", orNone(n.Families))
 		}
 		fams := n.Families
 		if len(fams) == 0 {
@@ -530,6 +570,9 @@ func (c *cliCtx) showBGPTable(fam, from string, rib []BGPRouteStatus) error {
 		}
 		last = r.Prefix
 		path := strings.TrimSpace(r.ASPath + " " + r.Origin)
+		if r.LeakedFrom != "" { // leaked from another local VRF (vrfleak_bgp.go), as FRR marks it
+			r.NextHop += "@" + r.LeakedFrom
+		}
 		rejected := r.Best && selected[r.Prefix] != "" && selected[r.Prefix] != "bgp"
 		if fam == "l2vpn-evpn" {
 			fmt.Fprintf(w, " %s\t%s\t%s\t%s\t%s\t%s\n", bgpStatus(r, false), pfx, r.NextHop, r.Labels, path, r.ExtComm)
@@ -624,7 +667,12 @@ func (c *cliCtx) showBGPPrefix(fam, arg string) error {
 		if r.Inaccessible { // as on IOS: a path with an unreachable next hop is not valid
 			attrs = slices.DeleteFunc(attrs, func(s string) bool { return s == "valid" })
 		}
-		if r.Best {
+		if r.Stale {
+			attrs = append(attrs, "stale") // kept for a restarting neighbor, as FRR shows it
+		}
+		if r.Best && r.BestReason != "" {
+			attrs = append(attrs, "best ("+r.BestReason+")") // as FRR shows it
+		} else if r.Best {
 			attrs = append(attrs, "best")
 		}
 		fmt.Fprintf(c.out, "      %s\n", strings.Join(attrs, ", "))
@@ -748,9 +796,13 @@ func (c *cliCtx) runFiltered(f func() error, op, arg string) error {
 // ---------------------------------------------------------------- routing policy
 
 func (c *cliCtx) policyConfig() (*PolicyConfig, error) {
+	// the running configuration; /api/config/raw is the startup file, which is IOS
+	// text unless it was written as JSON
 	var cfg Config
-	if err := c.get("/api/config/raw", &cfg); err != nil {
-		return nil, err
+	if err := c.get("/api/config", &cfg); err != nil {
+		if err := c.get("/api/config/raw", &cfg); err != nil {
+			return nil, err
+		}
 	}
 	if cfg.Policy == nil {
 		return &PolicyConfig{}, nil
@@ -764,6 +816,10 @@ func (c *cliCtx) showRouteMap(name string) error {
 		return err
 	}
 	found := false
+	var pbr *PBRStatus // routing: policy routing counters (cli_pbr.go)
+	if st := new(PBRStatus); c.get("/api/pbr", st) == nil {
+		pbr = st
+	}
 	for _, n := range sortedKeys(p.RouteMaps) {
 		if name != "" && n != name {
 			continue
@@ -800,6 +856,9 @@ func (c *cliCtx) showRouteMap(name string) error {
 				fmt.Fprintf(c.out, "    Goto %s\n", strings.TrimPrefix(e.OnMatch, "goto "))
 			default:
 				fmt.Fprintln(c.out, "    Exit routemap")
+			}
+			if pk, by, ok := pbrMatches(pbr, n, e.Seq); ok {
+				fmt.Fprintf(c.out, "  Policy routing matches: %d packets, %d bytes\n", pk, by)
 			}
 		}
 	}

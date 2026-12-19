@@ -168,8 +168,15 @@ func fastIf(name string) ISISIfaceConf {
 
 func wantRoute(t *testing.T, r *isisRouter, prefix, via string) {
 	t.Helper()
+	var last string
+	defer func() {
+		if t.Failed() {
+			t.Logf("route %s: last seen %s; adjacencies %+v", prefix, last, r.s.Status().Adjacency)
+		}
+	}()
 	eventually(t, 20*time.Second, "route "+prefix, func() bool {
 		x, ok := r.route(prefix)
+		last = fmt.Sprintf("%v %+v", ok, x)
 		return ok && (via == "" || x.NextHop.String() == via)
 	})
 }

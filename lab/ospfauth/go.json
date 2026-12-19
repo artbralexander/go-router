@@ -1,0 +1,11 @@
+{"router_id":"10.96.0.9",
+ "key_chains":[{"name":"K","keys":[{"id":1,"key_string":"labospfv2","cryptographic_algorithm":"hmac-sha-256"}]}],
+ "ospf":{"area":"0.0.0.0","hello_interval":2,"dead_interval":8,
+  "timers_throttle_spf":{"start":50,"hold":200,"max":2000},
+  "timers_throttle_lsa":{"start":0,"hold":200,"max":2000},
+  "timers_lsa_arrival":100,
+  "redistribute":["static"],
+  "interfaces":[{"address":"10.86.1.2","network":"broadcast","auth":{"type":"key-chain","key_chain":"K"}}]},
+ "bgp":{"asn":65001,"hold_time":9,"neighbors":[{"address":"10.86.1.3","remote_as":65002}]},
+ "mpls":{"router_id":"10.86.1.2","interfaces":["eth0"]},
+ "static_routes":[{"prefix":"10.96.50.0/24","next_hop":"10.86.1.1"}]}

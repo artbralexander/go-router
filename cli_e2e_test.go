@@ -2,6 +2,7 @@ package main
 
 import (
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -88,16 +89,16 @@ func (e *e2eRig) mustApply(t *testing.T, lines ...string) {
 }
 
 func TestCLIE2EManySessionsKeepSecrets(t *testing.T) {
-	e := newE2ERig(t, "router-id 1.1.1.1\nhostname r1\nusername admin secret websecret\nip http server 127.0.0.1:8080\ninterface eth0\n ip address 10.0.0.1 255.255.255.0\nend\n")
+	e := newE2ERig(t, "router-id 1.1.1.1\nhostname r1\nusername admin secret web-secret-plain\nip http server 127.0.0.1:8080\ninterface eth0\n ip address 10.0.0.1 255.255.255.0\nend\n")
 
-	e.mustApply(t, "ip ssh server", "username alex ssh secret pw1", "username alex ssh public-key "+testEd25519, "end")
+	e.mustApply(t, "ip ssh server", "username alex ssh secret pw-1-plain", "username alex ssh public-key "+testEd25519, "end")
 	alex := e.r.config().SSH.Users[0].Secret
 	if !strings.HasPrefix(alex, "$6$") {
 		t.Fatalf("secret was not hashed: %q", alex)
 	}
 	// the failure the user hit: every later session was refused with "Incomplete command"
 	e.mustApply(t, "hostname r2", "end")
-	e.mustApply(t, "username bob ssh secret pw2", "end")
+	e.mustApply(t, "username bob ssh secret pw-2-plain", "end")
 	e.mustApply(t, "interface eth0", "description uplink", "end")
 	cfg := e.r.config()
 	if cfg.Hostname != "r2" || len(cfg.SSH.Users) != 2 {
@@ -106,7 +107,7 @@ func TestCLIE2EManySessionsKeepSecrets(t *testing.T) {
 	if cfg.SSH.Users[0].Secret != alex {
 		t.Errorf("alex's hash changed (hashed again?):\n%s\n%s", alex, cfg.SSH.Users[0].Secret)
 	}
-	if cfg.Web == nil || cfg.Web.Password != "websecret" || cfg.Web.Username != "admin" {
+	if cfg.Web == nil || !webPasswordMatches(cfg.Web.Password, "web-secret-plain") || cfg.Web.Username != "admin" {
 		t.Errorf("web login damaged: %+v", cfg.Web)
 	}
 	if len(cfg.SSH.Users[0].Keys) != 1 {
@@ -126,14 +127,15 @@ func TestCLIE2EManySessionsKeepSecrets(t *testing.T) {
 		t.Fatal(err)
 	}
 	shown := e.out.String()
-	for _, secret := range []string{"pw1", "pw2", "websecret"} {
+	// long secrets: a three-letter one ("pw2") turned up inside a random hash now and then
+	for _, secret := range []string{"pw-1-plain", "pw-2-plain", "web-secret-plain"} {
 		if strings.Contains(shown, secret) {
 			t.Errorf("show running-config leaks %q", secret)
 		}
 	}
 	e.mustApply(t, "do write memory", "end")
 	saved, _ := os.ReadFile(e.path)
-	if !strings.Contains(string(saved), "alex") || !strings.Contains(string(saved), "bob") || strings.Contains(string(saved), "pw1") || strings.Contains(string(saved), "pw2") {
+	if !strings.Contains(string(saved), "alex") || !strings.Contains(string(saved), "bob") || strings.Contains(string(saved), "pw-1-plain") || strings.Contains(string(saved), "pw-2-plain") {
 		t.Errorf("saved file:\n%s", saved)
 	}
 	if got := e.session(t, "end"); strings.Contains(got, "differs from the saved") {
@@ -283,13 +285,21 @@ func TestKernelQuery(t *testing.T) {
 func TestCLIE2ESlowApplyIsNotUndone(t *testing.T) {
 	e := newE2ERig(t, "router-id 1.1.1.1\nhostname r1\ninterface eth0\n ip address 10.0.0.1 255.255.255.0\nend\n")
 	saved := cliPostTimeout
-	cliPostTimeout = 100 * time.Millisecond
+	// long enough for the other posts on a loaded machine, which write the archive too
+	cliPostTimeout = 500 * time.Millisecond
 	defer func() { cliPostTimeout = saved }()
 	// in front of the rig: the first change is applied, but answered late
 	target := "http://" + e.c.api
 	var slow atomic.Int32
 	slow.Store(1)
 	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		// this proxy buffers answers, so it cannot hold a configuration session open: the
+		// CLI goes on without one, as it does with a router that has none
+		if req.URL.Path == "/api/config/session" {
+			http.NotFound(w, req)
+			return
+		}
+		// not the request's context: the router must finish the change the CLI gave up on
 		out, err := http.NewRequest(req.Method, target+req.URL.String(), req.Body)
 		if err != nil {
 			t.Error(err)
@@ -304,8 +314,9 @@ func TestCLIE2ESlowApplyIsNotUndone(t *testing.T) {
 		defer resp.Body.Close()
 		b, _ := io.ReadAll(resp.Body)
 		if req.Method == http.MethodPost && slow.Add(-1) == 0 {
-			time.Sleep(400 * time.Millisecond)
+			time.Sleep(1200 * time.Millisecond)
 		}
+		maps.Copy(w.Header(), resp.Header) // X-Config-Hash: the base of the next change
 		w.WriteHeader(resp.StatusCode)
 		w.Write(b)
 	}))
@@ -315,8 +326,15 @@ func TestCLIE2ESlowApplyIsNotUndone(t *testing.T) {
 	if !strings.Contains(out, "did not answer") || strings.Contains(out, "Configuration rejected") {
 		t.Errorf("output:\n%s", out)
 	}
+	// a post the CLI gave up on may still be on its way: wait for the router to settle
 	c := e.r.config()
+	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); c = e.r.config() {
+		if c.Hostname == "r2" && strings.Contains(renderIOS(c), " description uplink") {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
 	if c.Hostname != "r2" || !strings.Contains(renderIOS(c), " description uplink") {
-		t.Errorf("the slow change was undone:\n%s", renderIOS(c))
+		t.Errorf("the slow change was undone:\n%s\nCLI output:\n%s", renderIOS(c), out)
 	}
 }

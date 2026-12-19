@@ -58,7 +58,7 @@ func TestCLIHelp(t *testing.T) {
 	if !strings.Contains(h, "<cr>") {
 		t.Errorf("'show ip bgp' is runnable, help must offer <cr>:\n%s", h)
 	}
-	if got := help(root, "show i"); len(got) != 4 {
+	if got := help(root, "show i"); len(got) != 5 { // inventory, interfaces, ip, ipv6, isis
 		t.Errorf("partial-word help: %v", got)
 	}
 }

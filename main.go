@@ -23,6 +23,10 @@ import (
 var version = "0.3.0"
 
 type Router struct {
+	gr *grRestart // BGP graceful restart, restarting side (bgp_grrestart.go)
+	// fwdSaved: the kernel forwarding values from before the router turned
+	// forwarding on, restored when it is turned off (the "forwarding" unit).
+	fwdSaved  map[string]string
 	inventory func() ([]ifaceView, error) // optional inventory provider
 
 	started time.Time
@@ -36,6 +40,7 @@ type Router struct {
 	pim     *PIM
 	pppoe   []*pppoeWorker
 	lldp    *LLDP
+	tftp    atomic.Pointer[tftpServer] // services: read-only TFTP server (tftp.go)
 	rstp    *RSTP
 	evpn    *EVPN
 	ldp     *LDP
@@ -52,8 +57,12 @@ type Router struct {
 	dhcp       *DHCPServer
 	ra         *RADaemon
 	wan        *WAN
+	ha         *haRuntime // multi-WAN and HA (ha.go)
 	dns        *DNSServer
-	dnsAddr    []string
+	ddns       *DDNSClient // dynamic DNS client (dns_ddns.go)
+	dhcpRelay  *dhcpRelay  // DHCP area: helper addresses and DHCPv6 relay destinations
+	// services: ip forward-protocol udp (udp_forward.go)
+	udpFwd atomic.Pointer[udpForwarder]
 
 	super  *supervisor
 	rec    *reconciler
@@ -71,6 +80,12 @@ type Router struct {
 	cfgPath string
 	reload  chan struct{}
 	cfgMu   sync.Mutex // guards cfg once the API is serving (live policy changes swap it)
+
+	rtg routingRuntime // routing area: tracking, VRF RIBs (routing.go)
+	sys systemRuntime  // system area: NTP, web logins (system_unit.go)
+	qos qosRuntime     // QoS area: applied queues (qos_unit.go)
+	// monitoring: SNMP agent, flow export (mon_unit.go)
+	mon monRuntime
 }
 
 func (r *Router) config() *Config {
@@ -109,10 +124,11 @@ func main() {
 	if *debug {
 		level = slog.LevelDebug
 	}
-	slog.SetDefault(slog.New(newTeeHandler(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level}),
-		slog.NewTextHandler(logBuffer, &slog.HandlerOptions{Level: level}))))
+	// console, buffer, syslog servers and the persistent file (syslog.go)
+	slog.SetDefault(slog.New(logs.handler(level)))
 
 	rolledBack := false
+	cfgMgr(*cfgPath).checkUnconfirmed() // a confirmed commit on trial when the router stopped
 	// strict: the configuration being started was just applied, so a component that
 	// fails to start rolls it back. At boot it is retried instead.
 	strict := false
@@ -123,7 +139,7 @@ func main() {
 		fromPending := cfg != nil
 		if cfg == nil {
 			var err error
-			if cfg, err = loadConfig(*cfgPath); err != nil {
+			if cfg, err = loadStartup(*cfgPath); err != nil {
 				slog.Error("config", "err", err)
 				os.Exit(1)
 			}
@@ -236,7 +252,7 @@ func run(cfg *Config, cfgPath string, strict bool) (bool, error) {
 	// cancel first: components must see the end before they are waited for
 	defer func() { cancel(); r.stop() }()
 
-	api := &http.Server{Handler: withSystemAPI(r.webHandler(nil)), ConnContext: markAPISocket, ReadHeaderTimeout: 10 * time.Second}
+	api := &http.Server{Handler: withSystemAPI(r.webHandler(nil)), ConnContext: markAPISocketPeer, ReadHeaderTimeout: 10 * time.Second}
 	// The local API is what the CLI and health checks use, so it must listen.
 	ln, err := listenAPI(cfg.API)
 	if err != nil {
@@ -257,6 +273,7 @@ func run(cfg *Config, cfgPath string, strict bool) (bool, error) {
 		_ = api.Shutdown(sctx)
 	}()
 	restarting.Store(false)
+	cfgMgr(cfgPath).started(r, "boot") // configuration archive (cfgmgmt.go)
 	slog.Info("router started", "router_id", cfg.routerID, "api", cfg.API)
 
 	reload := false
@@ -277,7 +294,7 @@ loop:
 				reload = true
 				break loop
 			}
-			if _, err := r.applyConfig(next); err != nil {
+			if _, err := r.changeConfig(next, nil, changeMeta{Source: "sighup", User: "sighup"}); err != nil {
 				slog.Error("reload: configuration not applied", "err", err)
 				continue
 			}
@@ -291,12 +308,44 @@ loop:
 		}
 	}
 	restarting.Store(reload)
+	// BGP graceful restart: keep the routes and the helpers' copies (bgp_grrestart.go)
+	if c := r.config(); err == nil && (grConfigured(c) || igpGRConfigured(c)) && !grFullStop(cfg.API) {
+		if grConfigured(c) {
+			if werr := grWriteMarker(cfg.API); werr != nil {
+				slog.Warn("graceful restart: cannot write the marker", "err", werr)
+			}
+		}
+		r.igpGracefulStop(c, cfg.API, reload) // grace LSAs (igp_gr.go)
+		grKeep(c)
+		grExiting.Store(true)
+		if grConfigured(c) {
+			slog.Info("graceful stop: BGP routes stay in the kernel, sessions close without a NOTIFICATION")
+		}
+	}
 	slog.Info("shutting down")
 	return reload, err
 }
 
 // startRouter brings up every unit of the configuration.
 func startRouter(ctx context.Context, cfg *Config, cfgPath string, strict bool) (*Router, error) {
+	// a graceful restart: what the previous process left (bgp_grrestart.go)
+	grExiting.Store(false)
+	var gr *grRestart
+	if runtime.GOOS == "linux" && *cfg.InstallRoutes && cfg.BGP != nil {
+		marker := grTakeMarker(cfg.API)
+		_ = os.Remove(grFullStopPath(cfg.API)) // a stop request older than this start
+		kept, err := grKernelRoutes(grTables(cfg))
+		if err != nil {
+			slog.Warn("graceful restart: cannot read the kernel routes", "err", err)
+		}
+		del, closeDel := grKernelDeleter()
+		gr = newGRRestart(cfg, marker, kept, func(k grKey) error { return del(k) })
+		gr.onDone = closeDel
+		grNote.Store(gr)
+	}
+	if runtime.GOOS == "linux" && *cfg.InstallRoutes {
+		igpGRPrepare(cfg.API, igpKernelRoutes, igpKernelDeleter) // IGP graceful restart (igp_gr.go)
+	}
 	vppdp := newVPPDP()
 	vppdp.prep = vppPrepDoor
 	vppdp.mirrorUp = vppMirrorUp
@@ -310,11 +359,13 @@ func startRouter(ctx context.Context, cfg *Config, cfgPath string, strict bool) 
 			fib = &vppTeeFIB{inner: f, dp: vppdp}
 		}
 	}
-	r := &Router{vppdp: vppdp, cfg: cfg, mrib: newMainRIB(fib), started: time.Now(), cfgPath: cfgPath, reload: make(chan struct{}, 1),
+	r := &Router{gr: gr, vppdp: vppdp, cfg: cfg, mrib: newMainRIB(fib), started: time.Now(), cfgPath: cfgPath, reload: make(chan struct{}, 1),
 		super: newSupervisor(strict), st: newUnitState(), mfwd: newMPLSFwd()}
 	vppdp.mirrorAdded = r.vppMirrorAdded
 	var cancel context.CancelFunc
-	r.ctx, cancel = context.WithCancel(ctx)
+	// not cancelled by the signal itself: a graceful stop still sends its grace LSAs
+	// (igp_gr.go) before r.stop ends the components
+	r.ctx, cancel = context.WithCancel(context.WithoutCancel(ctx))
 	r.cancel = cancel
 	r.mrib.connected = vrfConnectedFilter(cfg)
 	r.wg.Add(1)
@@ -347,8 +398,10 @@ func startRouter(ctx context.Context, cfg *Config, cfgPath string, strict bool) 
 		cancel()
 		r.wg.Wait()
 		r.mrib.Close()
+		r.gr.stop()
 		return nil, err
 	}
+	r.gr.seal() // every BGP instance of the startup has joined
 	r.live = true
 	r.super.setStrict(false)
 	if fib != nil && runtime.GOOS == "linux" {
@@ -370,6 +423,7 @@ func (r *Router) stop() {
 	r.cancel()
 	r.wg.Wait()
 	r.mrib.Close()
+	r.gr.stop()
 }
 
 // checkStarted gives components started by a change a moment to fail (a port in use,
@@ -507,6 +561,7 @@ func (r *Router) apiHandler() http.Handler {
 	})
 	mux.HandleFunc("/api/processes", func(w http.ResponseWriter, _ *http.Request) {
 		out := processStatus{Components: []componentStatus{}, RecoveredPanics: recoveredPanics.Load(), Goroutines: runtime.NumGoroutine()}
+		out.OpenFDs, out.RSSBytes = selfResources()
 		if r.super != nil {
 			out.Components = r.super.Status()
 		}
@@ -544,18 +599,14 @@ func (r *Router) apiHandler() http.Handler {
 		js(w, map[string]any{"Hostname": host, "RouterID": r.config().routerID.String(), "Version": version,
 			"GoVersion": runtime.Version(), "Uptime": time.Since(r.started).Round(time.Second).String(),
 			"Protocols": protos, "ASN": asn, "hostname": host, "interface_naming": r.config().InterfaceNaming,
-			"reloading": restarting.Load(), "config_error": lastApplyError(), "degraded": r.degraded()})
+			"reloading": restarting.Load(), "config_error": lastApplyError(), "degraded": r.degraded(),
+			"config_boot": cfgMgr(r.cfgPath).bootInfo(),
+			// the same in snake_case, as every other endpoint spells its keys (the capitalised ones stay for old clients)
+			"router_id": r.config().routerID.String(), "version": version, "go_version": runtime.Version(),
+			"uptime": time.Since(r.started).Round(time.Second).String(), "protocols": protos, "asn": asn})
 	})
 	mux.HandleFunc("/api/config", func(w http.ResponseWriter, _ *http.Request) {
-		c := *r.config()
-		if c.Web != nil {
-			web := *c.Web
-			if web.Password != "" {
-				web.Password = redacted
-			}
-			c.Web = &web
-		}
-		js(w, &c)
+		js(w, redactedConfig(r.config())) // every secret hidden (cfgmgmt_redact.go)
 	})
 	mux.HandleFunc("/api/logs", func(w http.ResponseWriter, req *http.Request) {
 		n, _ := strconv.Atoi(req.URL.Query().Get("n"))
@@ -633,6 +684,21 @@ func (r *Router) apiHandler() http.Handler {
 			js(w, b.RIBStatus())
 		}
 	})
+	mux.HandleFunc("/api/bgp/rib/filtered", func(w http.ResponseWriter, req *http.Request) { // bgp_filterlist.go
+		if b := bgpFor(w, req); b != nil {
+			st, err := b.ribFiltered(req.URL.Query())
+			if err != nil {
+				http.Error(w, err.Error(), 400)
+				return
+			}
+			js(w, st)
+		}
+	})
+	mux.HandleFunc("/api/bgp/rpki", func(w http.ResponseWriter, req *http.Request) { // bgp_rpki_multi.go
+		if b := bgpFor(w, req); b != nil {
+			js(w, b.RPKIStatus())
+		}
+	})
 	mux.HandleFunc("/api/vrfs", func(w http.ResponseWriter, _ *http.Request) {
 		if r.vrfs == nil {
 			js(w, []VRFStatus{})
@@ -648,6 +714,19 @@ func (r *Router) apiHandler() http.Handler {
 		js(w, r.ospf.Status())
 	})
 	r.registerWireGuard(mux)
+	r.registerTunnels(mux)   // tunnels area: tunnel interfaces, TCP MSS clamping (cli_tunnel.go)
+	r.registerNHRP(mux)      // tunnels area: NHRP / DMVPN (nhrp_run.go)
+	r.registerSystemAPI(mux) // system area: clock, NTP, logging, resources, reload schedule (system_unit.go)
+	registerPortSecAPI(mux)  // layer 2: port security (portsec.go)
+	registerSFlowAPI(mux)    // monitoring: sFlow agent (sflow_unit.go)
+	registerEEMAPI(mux)      // monitoring: event manager applets (eem_unit.go)
+	r.registerQoSAPI(mux)    // QoS area: policy-maps and their counters (cli_qos.go)
+	// monitoring: snmp, flow, metrics (mon_unit.go)
+	r.registerMonitoringAPI(mux)
+	// protocols area: key chains (keychain.go)
+	registerKeyChainAPI(mux, js)
+	r.registerPKIAPI(mux)       // PKI (pki_api.go)
+	r.registerPPPServerAPI(mux) // PPPoE server sessions (pppoe_server.go)
 	mux.HandleFunc("/api/wgmesh/paths", func(w http.ResponseWriter, _ *http.Request) {
 		var result wgPaths
 		if r.bgp != nil && r.bgp.mesh != nil {
@@ -666,6 +745,21 @@ func (r *Router) apiHandler() http.Handler {
 		js(w, localMeshStatus(r.config(), keyStoreFor(r.cfgPath), time.Now(), meshInterfaceAddresses))
 	})
 	mux.HandleFunc("/api/nat64", func(w http.ResponseWriter, _ *http.Request) { js(w, nat64Status()) })
+	// DNS area (dns_unit.go)
+	mux.HandleFunc("/api/dns/cache", r.handleDNSCache)
+	mux.HandleFunc("/api/dns/cache/clear", r.handleDNSCacheClear)
+	mux.HandleFunc("/api/dns/hosts", r.handleDNSHosts)
+	mux.HandleFunc("/api/ddns", r.handleDDNS)
+	mux.HandleFunc("/api/dns/dnssec", r.handleDNSSEC)                                   // dns_dnssec_api.go
+	mux.Handle("/api/dns/dnssec/test", localOnly(http.HandlerFunc(r.handleDNSSECTest))) // local socket only: it sends queries
+	// NAT and connection tracking (nat_api.go)
+	mux.HandleFunc("/api/nat/translations", r.apiNATTranslations)
+	mux.HandleFunc("/api/nat/statistics", r.apiNATStatistics)
+	mux.HandleFunc("/api/nat/statistics/clear", r.apiNATStatsClear)
+	mux.HandleFunc("/api/nat/clear", r.apiNATClear)
+	mux.HandleFunc("/api/conntrack", r.apiConntrack)
+	mux.HandleFunc("/api/conntrack/statistics", r.apiConntrackStats)
+	mux.HandleFunc("/api/conntrack/clear", r.apiConntrackClear)
 	mux.HandleFunc("/api/pppoe", func(w http.ResponseWriter, _ *http.Request) { js(w, pppoeStatus(r.pppoe)) })
 	mux.HandleFunc("/api/lldp", func(w http.ResponseWriter, _ *http.Request) {
 		if r.lldp == nil {
@@ -740,13 +834,12 @@ func (r *Router) apiHandler() http.Handler {
 		}
 		js(w, r.dhcp6.bindings())
 	})
-	mux.HandleFunc("/api/dhcp/leases", func(w http.ResponseWriter, _ *http.Request) {
-		if r.dhcp == nil {
-			http.Error(w, "dhcp not configured", 404)
-			return
-		}
-		js(w, r.dhcp.Leases())
-	})
+	r.dhcpAPI(mux)     // DHCP area: leases, pools, conflicts, statistics, relay, clear
+	r.fwAPI(mux, js)   // firewall (fw_api.go)
+	r.tftpAPI(mux, js) // services: tftp-server (tftp.go)
+	// services: sysctl (sysctl.go), ip forward-protocol (udp_forward.go)
+	r.sysctlAPI(mux, js)
+	r.udpForwardAPI(mux, js)
 	mux.HandleFunc("/api/firewall", func(w http.ResponseWriter, _ *http.Request) {
 		if r.config().Firewall == nil {
 			http.Error(w, "firewall not configured", 404)
@@ -788,6 +881,10 @@ func (r *Router) apiHandler() http.Handler {
 		}
 		js(w, l.Status(q.URL.Query().Get("macs") != ""))
 	})
+	r.routingAPI(mux, js) // routing area: ip sla, track (routing.go)
+	r.haAPI(mux, js)      // multi-WAN and HA: /api/multi-wan, /api/vrrp (ha.go)
+	r.ifaceAPI(mux, js)   // interfaces area: counters, ARP/ND tables (iface_api.go)
+	r.diagAPI(mux, js)    // diagnostics: ping, traceroute, capture, debug, tech-support (diag_api.go)
 	mux.HandleFunc("/api/isis", func(w http.ResponseWriter, _ *http.Request) {
 		if r.isis == nil {
 			http.Error(w, "isis not configured", 404)
@@ -806,6 +903,8 @@ type processStatus struct {
 	Components      []componentStatus `json:"components"`
 	RecoveredPanics uint64            `json:"recovered_panics"`
 	Goroutines      int               `json:"goroutines"`
+	OpenFDs         int               `json:"open_fds,omitempty"`  // QA: the daemon's open descriptors (Linux)
+	RSSBytes        uint64            `json:"rss_bytes,omitempty"` // QA: resident set size (Linux)
 }
 
 func (r *Router) degraded() []string {

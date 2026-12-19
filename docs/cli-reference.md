@@ -21,11 +21,48 @@ After `interface`, Tab and `?` also offer the types the router can create (`Loop
 | `show boot` | System image slots, the running and default one, and the last failed upgrade (VM image; see [upgrades.md](upgrades.md)) |
 | `show running-config` | Current operating configuration |
 | `show running-config interface WORD` | Interface name |
-| `show processes` | Router components (one per protocol or service), their state, restarts and last error, and how many bad inputs were recovered from and how many goroutines run ([operations.md](operations.md#failure-handling)) |
+| `show processes` | Router components (one per protocol or service), their state, restarts and last error, and how many bad inputs were recovered from, how many goroutines run, the daemon's open file descriptors and resident memory (Linux; what a leak shows first, see [lifecycle soak](operations.md#lifecycle-soak)) ([operations.md](operations.md#failure-handling)) |
 | `show tech-support` | Show system information for Tech-Support |
-| `show logging` | Show the contents of logging buffers |
+| `show logging` | Logging destinations (console, buffer, syslog hosts with sent/dropped/error counters, persistent files, subsystem levels), then the buffer ([system.md](system.md#logging)) |
+| `show logging persistent` | The last 500 lines of the persistent log files |
 | `show startup-config` | Contents of startup configuration |
-| `show clock` | Display the system clock |
+| `show clock` | The system clock in the configured time zone; a leading `*` means not synchronised |
+| `show clock detail` | Also the time source: NTP, another NTP client, or none |
+| `show privilege` | `Current privilege level is N`: the level of this session, as the daemon sees it (local socket: the SSH user's level; 15 without one) |
+| `show ip vrf`, `show ip vrf detail` | The older IOS spelling of `show vrf` and `show vrf detail` |
+| `show vrf leaks`, `show vrf leaks WORD`, `show ip vrf leaks`, `show ip vrf leaks WORD` | Local route leaking between VRFs ([vrf-vpn.md](vrf-vpn.md#local-route-leaking)): each direction (source, importing VRF, shared route targets, export and import map), then every leaked route of all importing VRFs or of VRF WORD: prefix, source VRF and protocol, next hop and interface in the source VRF, metric, tag, whether the importing VRF's BGP got it (`BGP yes`) and its AS path. `show ip route vrf X` marks leaked routes `V` with `(vrf SOURCE)` after the interface; `show bgp vrf X` writes their next hop as `NEXTHOP@SOURCE` and `show bgp vrf X PREFIX` says `Imported from vrf SOURCE` |
+| `show ntp associations` | NTP servers: state (`*` system peer, `+` candidate, `x` falseticker), ref ID, stratum, when, poll, reach, delay, offset, jitter |
+| `show ntp associations detail` | Per server: address, VRF, source, version, counters, root delay and dispersion, authentication, last error |
+| `show ntp status` | Synchronised or not, stratum, reference, offset, clock steps and slews, kernel state, serving counters |
+| `show reload` | The scheduled reload, its reason and who scheduled it |
+| `show watchdog` | The watchdog device, its identity, timeout, keep-alives, health checks and any failing check (system.md#watchdog) |
+| `show login` | The web UI's failed-login limit (`login block-for` or the default), the password minimum length, and the source addresses blocked now |
+| `show event manager policy registered` | Each event manager applet: its event, runs, failures, events skipped while it ran, and the last run and result (system.md#event-manager) |
+| `show event manager history events`, `show event manager history events detail` | The last 32 applet runs: time, applet, trigger, duration, result; `detail` adds the full trigger and each run's output |
+| `event manager run NAME` | Run an applet with `event none` now |
+| `show kron schedule`, `show kron schedule detail` | Each kron occurrence: its schedule, the next run, runs, failures and the last result; `detail` adds the output of the last run |
+| `show processes cpu` | CPU use (5 s, 1 min, 5 min), load average, and Linux processes by PID |
+| `show processes cpu sorted` | The same, busiest first |
+| `show processes memory` | System memory and swap; the router's heap and goroutines |
+| `show platform` | Vendor, product, board, BIOS, CPU, memory and kernel |
+| `show inventory` | Chassis and serial number, network ports (driver, PCI ID, MAC), disks |
+| `show environment` | Hardware sensors with thresholds and state |
+| `show environment all` | The same as `show environment` |
+| `show environment temperature` | Temperature sensors only |
+| `show file systems` | Mounted file systems with size, free space and use |
+| `show users` | Management sessions: CLI on the console (`con N`) and over SSH (`vty N`), web UI logins (`http N`); user, client, idle time, privilege, how authenticated; `*` is this session ([aaa.md](aaa.md#sessions)) |
+| `show aaa servers` | RADIUS and TACACS+ servers: requests, accepts, rejects, timeouts, errors, accounting requests and responses, last answer, round trip, last error |
+| `show aaa local user lockout` | Local users with failed logins and whether `max-fail` locked them |
+
+Exec commands of the AAA area ([aaa.md](aaa.md)), privilege 15: `clear line vty|con|http N`
+(ends a session: the CLI process is hung up, a web login must log in again),
+`clear users NAME` (every session of a user), `clear aaa local user lockout username NAME|all`.
+With command authorization, a refused line prints `% Command authorization failed.`
+
+Exec commands of the system area ([system.md](system.md)): `clock set hh:mm:ss DAY MONTH YEAR`,
+`reload in MMM|HHH:MM [REASON]`, `reload at HH:MM [DAY MONTH] [REASON]`, `reload cancel`,
+`clear logging`. They need privilege 15; at a lower privilege the prompt ends in `>`
+and `configure` is refused.
 
 The installer is not a router command. On the [installer ISO](vm.md#install-on-hardware),
 from the `linux` shell:
@@ -44,7 +81,9 @@ from the `linux` shell:
 | `show interfaces description` | Interface description |
 | `show interfaces switchport` | Show interface switchport information |
 | `show interfaces switchport WORD` | Interface name |
-| `show interfaces WORD` | Interface name |
+| `show interfaces WORD` | Interface name; also speed, duplex, autonegotiation, link flaps and the last link change, five-minute input and output rates, when the counters were cleared, and a link setting that is not in effect ([interfaces.md](interfaces.md#statistics-and-link-monitoring)) |
+| `show interfaces counters` | Octets and packets in and out, multicast in, and the five-minute rates, per interface |
+| `show interfaces counters errors` | Receive errors and drops, FCS, frame and overrun errors, transmit errors and drops, collisions |
 | `show vlan` | VTP VLAN status |
 | `show vlan brief` | VTP all VLAN status in brief |
 | `show vlan id <1-4094>` | VLAN id |
@@ -56,11 +95,19 @@ from the `linux` shell:
 | `show mac address-table static` | Static entries |
 | `show etherchannel` | EtherChannel information |
 | `show etherchannel summary` | One-line summary per channel-group |
+| `show ip igmp snooping` | IGMP/MLD snooping and querier state of the switch (`sw0`) and the bridge groups |
+| `show ip igmp snooping groups` | Multicast groups the bridges have learned (IPv4 and IPv6), per VLAN and port, from the kernel's MDB |
+| `show etherchannel detail` | Per channel: bonding mode, link monitor, LACP rate and system priority, min-links, primary and active member; per member: link, bundled, speed, duplex, link failures, LACP partner |
+| `show port-security` | Ports with port security: maximum, current addresses, violations, action ([layer2.md](layer2.md#port-security)) |
+| `show port-security interface WORD` | One port: status (secure-up, secure-down, secure-shutdown), mode, maximum, addresses, last violating source, violation count |
+| `show port-security address` | The secure MAC addresses, configured or learned, per port |
+| `clear port-security all\|dynamic [interface WORD]` | Forget learned secure addresses and bring err-disabled ports back up |
 | `show lldp` | LLDP information |
 | `show lldp neighbors` | LLDP neighbor information |
 | `show lldp neighbors detail` | Show detailed information |
 | `show lldp neighbors WORD` | Interface name |
-| `show arp` | ARP table |
+| `show arp` | ARP table (as `show ip arp`) |
+| `show arp WORD` | Only this interface |
 
 ## Routes, addresses and neighbors
 
@@ -77,7 +124,8 @@ from the `linux` shell:
 | `show ip mroute` | IP multicast routing table |
 | `show ip igmp groups` | IGMP group membership |
 | `show ip igmp interface` | IGMP interface information |
-| `show ip arp` | IP ARP table |
+| `show ip arp` | IP ARP table of the default VRF: address, MAC, kernel state (`PERMANENT` for `arp` entries, `REACHABLE`, `STALE`, `FAILED`, ...) and interface. `show ip arp vrf NAME` for a VRF |
+| `show ip arp WORD` | Only this interface |
 | `show ip route` | IP routing table |
 | `show ip route A.B.C.D` | Network in the routing table (longest match) |
 | `show ip route A.B.C.D/M` | Exact prefix |
@@ -88,12 +136,23 @@ from the `linux` shell:
 | `show ip route ospf` | Ospf routes |
 | `show ip route isis` | Isis routes |
 | `show ip route dhcp` | Dhcp routes |
-| `show ip dhcp binding` | DHCP address bindings |
+| `show ip dhcp binding` | DHCP leases: address (and VRF), client identifier or MAC, time left (or `infinite`), `automatic` or `manual` (reserved), state (`active`, `offered`, `expired`), pool, host name ([dhcp.md](dhcp.md#leases-persistence-and-clearing)) |
+| `show ip dhcp binding A.B.C.D` | One lease |
+| `show ip dhcp pool` | Each pool: network and where it serves (interface, network, relay agents), VRF, use in percent, lease time, total, leased, offered, reserved, declined and excluded addresses, and per range leased/total; says when a pool is exhausted |
+| `show ip dhcp pool WORD` | One pool |
+| `show ip dhcp conflict` | Addresses a client declined (found in use): quarantined for 10 minutes, with the client that reported them |
+| `show ip dhcp server statistics` | Messages received and sent by type, relayed requests, dropped and malformed packets, DISCOVERs refused because the pool was exhausted |
+| `show ip forward-protocol` | UDP broadcast forwarding: the ports, each interface's helper addresses (with their VRF), and counters: received, forwarded, dropped (TTL, the router's own re-broadcast), send errors ([dhcp.md](dhcp.md#udp-broadcast-forwarding)); `GET /api/ip/forward-protocol` |
+| `show ip dhcp relay` | DHCPv4 and DHCPv6 relay agents: interface, its address (giaddr or link address), VRF, servers; whether option 82 is inserted and its policy; counters (`to-server`, `to-client`, `dropped`, and the same for DHCPv6, plus `hop-limit6`, `source-wait6` (Relay-forwards that waited for the upstream address to finish DAD) and the relayed delegations `pd-routes6`, `pd-released6`, `pd-expired6`, `pd-withdrawn6`), then the delegated prefixes it routes |
 | `show ip prefix-list` | Build a prefix list |
 | `show ip prefix-list WORD` | Name of a prefix list |
-| `show ipv6 dhcp binding` | DHCPv6 address leases |
+| `show ipv6 dhcp binding` | DHCPv6 address leases (IA_NA), then the delegated prefixes (IA_PD): prefix, DUID, IAID, state, expiry, pool, the next hop of its route (`Via`, `-` when the server does not route it), interface and VRF ([dhcp.md](dhcp.md#dhcpv6-prefix-delegation-server)) |
+| `show ipv6 dhcp statistics` | DHCPv6 server counters: messages received directly and from relay agents, relayed replies, malformed messages, relayed requests no pool serves (`no-pool`), prefixes delegated, released, declined, expired, withdrawn by a configuration change, cleared, and requests refused because the local pool was exhausted (`pd-no-prefix`) |
+| `show ipv6 dhcp relay binding` | Prefixes delegated through this router's DHCPv6 relay agent and routed by it: prefix, next hop (the requesting router), interface, VRF, expiry |
+| `show ipv6 local pool` | IPv6 local pools: prefix, assigned length, free and delegated prefixes |
 | `show ipv6 interface brief` | Brief summary of IPv6 status and configuration |
-| `show ipv6 neighbors` | IPv6 neighbor table |
+| `show ipv6 neighbors` | IPv6 neighbor table of the default VRF, with `(router)` for routers; `show ipv6 neighbors vrf NAME` for a VRF |
+| `show ipv6 neighbors WORD` | Only this interface |
 | `show ipv6 prefix-list` | Build a prefix list |
 | `show ipv6 prefix-list WORD` | Name of a prefix list |
 | `show ipv6 route` | IPv6 routing table |
@@ -106,7 +165,43 @@ from the `linux` shell:
 | `show ipv6 route ospf` | Ospf routes |
 | `show ipv6 route isis` | Isis routes |
 | `show ipv6 route dhcp` | Dhcp routes |
-| `show ipv6 ra` | Router advertisement status: interval, lifetime, prefixes, DNS servers and the PREF64 NAT64 prefix |
+| `show ipv6 ra` | Router advertisement status: interval (and minimum), lifetime, prefixes with lifetimes and flags, DNS servers and search list, routes, router preference, suppression and the PREF64 NAT64 prefix |
+
+## Tracking and policy routing
+
+See [policy-routing.md](policy-routing.md).
+
+| Command | Shows |
+|---|---|
+| `show ip sla statistics` | Every `ip sla` operation: latest round trip and return code, successes, failures, state, time to live |
+| `show ip sla statistics <1-2147483647>` | One operation |
+| `show ip sla summary` | One line per operation: type, target, VRF, RTT, return code, state |
+| `show track` | Every track object: what it watches, its state, changes and last change, delays and a pending delayed change, the operation's latest result, and the clients ("Tracked by") |
+| `show track <1-1000>` | One track object |
+| `show track brief` | One line per track object |
+| `show ip static route` | Every static route line of the global table: `>` used, `B` a backup (with its distance), `D` cannot forward now, with the reason (track down, interface down or missing, next hop unreachable) |
+| `show ipv6 static route` | The same for IPv6 lines |
+| `show ip policy` | Interfaces with `ip policy route-map` (and `local`), then per route-map entry and VRF: the action, its state (active, or why the packets are routed normally) and the packets and bytes it matched |
+| `show ipv6 policy` | The same for `ipv6 policy route-map` |
+
+## Multi-WAN and VRRP
+
+See [multi-wan.md](multi-wan.md) and [vrrp.md](vrrp.md).
+
+| Command | Shows |
+|---|---|
+| `show wan uplinks` | One line per uplink: state (active, standby, down, shutdown), gateways, track and its state, weight, metric, share of new IPv4 and IPv6 connections, since when, and why it is down |
+| `show wan uplinks detail` | Per uplink also: interface, DHCP client state, address, gateways per family, the delegated IPv6 prefix and whether its LAN prefixes are `preferred` or `deprecated on the LANs` (JSON `delegated_prefix`, `prefix_deprecated`), mark, table, changes, flushed connections and new connections the balancer gave it |
+| `show vrrp` | Every VRRP group in detail (same as `show vrrp detail`) |
+| `show vrrp detail` | Per group: state and reason, since when, virtual addresses and MAC, interval, preemption and delay, priority (effective and configured), tracked objects and their state, sync group, master router and its interval, counters |
+| `show vrrp brief` | One line per group: interface, group, family, priority, interval, owner, preemption, state, master address, group address |
+| `show vrrp interface WORD` | The groups of one interface, in detail |
+| `show vrrp interface WORD brief` | The same, one line per group |
+| `show vrrp vrf NAME [brief\|detail]` | The groups in a VRF |
+| `show redundancy` | HA summary ([ha.md](ha.md)): per VRRP group state, since when, sync group and flags (split brain); sync groups as a whole; VRRP delays; conntrack sync role, peer, cache and last commit; the last 32 state changes; `GET /api/redundancy` |
+| `show conntrack sync` | Conntrack synchronisation: link, transport, port, this node's role, the peer (node, address, role, last heard), whether a whole table arrived, cache size, last bulk transfers, split brain, last commit, counters; `GET /api/conntrack/sync` |
+| `show conntrack sync statistics` | The counters: messages and entries both ways, send errors, authentication failures, malformed, stale, duplicates or replays, lost messages, bulk requests and transfers, kernel event overflows, peer restarts, split brains, commits, local events not synchronised |
+| `show conntrack sync cache` | The peer's connections this router would commit at a takeover, with zone, VRF and mark; `GET /api/conntrack/sync/cache` |
 
 ## BGP
 
@@ -117,8 +212,19 @@ from the `linux` shell:
 | `show ip bgp dampened-paths` | Display paths suppressed due to dampening |
 | `show ip bgp flap-statistics` | Display flap statistics of routes |
 | `show ip bgp A.B.C.D` | Network in the BGP routing table (longest match) |
-| `show ip bgp A.B.C.D/M` | Exact prefix |
-| `show ip bgp neighbors` | Detailed information on BGP neighbor connections |
+| `show ip bgp A.B.C.D/M` | Exact prefix; the best path says why it won, as FRR does: `best (AS Path)`, `best (Local Pref)`, ... ([routing.md](routing.md#best-path)) |
+| `show ip bgp A.B.C.D/M longer-prefixes` | The prefix and the more specific routes it covers |
+| `show ip bgp regexp LINE` | Paths whose AS path matches the regular expression (`_` matches a delimiter, as in as-path lists) |
+| `show ip bgp rpki servers` | Each RPKI cache: preference, state (synchronized, connecting, stale: down with unexpired data, expired), whether its records are in use, serial, record count, last sync and last error; then the number of records BGP validates against |
+| `show ip bgp template peer-session` | Every BGP session template (`Template:NAME`): what it inherits, its own commands (`Locally configured session commands:`), those it inherits (`Inherited session commands:`) and the neighbors and templates that use it (`Used by:`). From the configuration (`/api/config`) |
+| `show ip bgp template peer-session WORD` | One session template |
+| `show ip bgp template peer-policy` | Every BGP policy template, as for session templates, with the inherited policy templates and their sequence numbers |
+| `show ip bgp template peer-policy WORD` | One policy template |
+| `show ip bgp filter-list WORD` | Paths whose AS path the as-path access list permits (as `neighbor X filter-list` would) |
+| `show ip bgp prefix-list WORD` | Paths whose prefix the prefix list permits |
+| `show ip bgp route-map WORD` | Paths the route-map permits, shown with its `set` actions applied (as FRR); the stored paths are not changed |
+| `show ip bgp community LINE` | Paths carrying every community given (AA:NN, a well-known name, or GA:LD1:LD2 for large communities) |
+| `show ip bgp neighbors` | Detailed information on BGP neighbor connections, including the address families configured (`Address families configured:`) and, on an established session, negotiated with the peer. `Graceful restart:` shows what each side advertised (restart time, restart bit, the families it keeps forwarding for, the RFC 8538 N bit), the families whose End-of-RIB arrived, whether ours is deferred by a restart, the stale routes kept for the neighbor (helper), and after this router restarted, whether it has converged (`This router restarted: converged after 2.1s (End-of-RIB from every neighbor), 3 stale kernel routes deleted`) or still waits. JSON: `graceful_restart` per neighbor (`advertised`, `restart_time`, `restart_bit_sent`, `forwarding_sent`, `received`, `peer_restart_time`, `peer_restart_bit`, `peer_forwarding`, `notification`, `end_of_rib_received`, `end_of_rib_deferred`, `stale_routes`, `stale_families`, `router`, and for RFC 9494 `llgr_advertised`, `llgr_stale_time`, `llgr_received`, `peer_llgr_stale_time`, `llgr_families`, `llgr_routes`, `llgr_expires_in`); `Long-lived graceful restart: local stale time N s, neighbor stale time M s` and, while a neighbor is down, `Long-lived stale routes kept: N, families F, expire in T`; `Inherits from template NAME for session parameters` / `... policy parameters` with peer templates (JSON `inherit_peer_session`, `inherit_peer_policy`); `Last reset:` the last error, with the peer's shutdown communication in quotes when it sent one (RFC 8203) |
 | `show ip bgp neighbors A.B.C.D` | Neighbor address |
 | `show ip bgp neighbors A.B.C.D routes` | Routes learned from the neighbor (after inbound policy) |
 | `show ip bgp neighbors A.B.C.D received-routes` | Routes received before inbound policy (soft-reconfiguration inbound) |
@@ -128,6 +234,7 @@ from the `linux` shell:
 | `show ip bgp neighbors X:X::X received-routes` | Routes received before inbound policy (soft-reconfiguration inbound) |
 | `show ip bgp neighbors X:X::X advertised-routes` | Routes advertised to the neighbor (after outbound policy) |
 | `show bgp` | BGP information |
+| `show bgp all summary` | The same per-family summary as `show bgp summary`: one block per address family with the neighbors configured or negotiated in it (`NoNeg` for a family configured but not negotiated) |
 | `show bgp summary` | Summary of BGP neighbor status including IPv4 and IPv6 Labeled Unicast. The unicast prefix detail includes Label for received BGP-LU bindings. |
 | `show bgp neighbors` | Detailed information on BGP neighbor connections |
 | `show bgp neighbors A.B.C.D` | Neighbor address |
@@ -143,8 +250,19 @@ from the `linux` shell:
 | `show bgp ipv4 unicast summary` | Summary of BGP neighbor status |
 | `show bgp ipv4 unicast dampened-paths` | Display paths suppressed due to dampening |
 | `show bgp ipv4 unicast flap-statistics` | Display flap statistics of routes |
+| `show bgp ipv4 unicast rpki servers` | Same as `show ip bgp rpki servers` |
+| `show bgp ipv4 unicast template peer-session` | Same as `show ip bgp template peer-session` |
+| `show bgp ipv4 unicast template peer-session WORD` | Same as `show ip bgp template peer-session WORD` |
+| `show bgp ipv4 unicast template peer-policy` | Same as `show ip bgp template peer-policy` |
+| `show bgp ipv4 unicast template peer-policy WORD` | Same as `show ip bgp template peer-policy WORD` |
 | `show bgp ipv4 unicast A.B.C.D` | Network in the BGP routing table (longest match) |
 | `show bgp ipv4 unicast A.B.C.D/M` | Exact prefix |
+| `show bgp ipv4 unicast A.B.C.D/M longer-prefixes` | The prefix and the more specific routes it covers |
+| `show bgp ipv4 unicast regexp LINE` | Paths whose AS path matches the regular expression (`_` matches a delimiter, as in as-path lists) |
+| `show bgp ipv4 unicast filter-list WORD` | Paths whose AS path the as-path access list permits |
+| `show bgp ipv4 unicast prefix-list WORD` | Paths whose prefix the prefix list permits |
+| `show bgp ipv4 unicast route-map WORD` | Paths the route-map permits, with its `set` actions applied to the copy shown |
+| `show bgp ipv4 unicast community LINE` | Paths carrying every community given (AA:NN, a well-known name, or GA:LD1:LD2 for large communities) |
 | `show bgp ipv4 unicast neighbors` | Detailed information on BGP neighbor connections |
 | `show bgp ipv4 unicast neighbors A.B.C.D` | Neighbor address |
 | `show bgp ipv4 unicast neighbors A.B.C.D routes` | Routes learned from the neighbor (after inbound policy) |
@@ -158,6 +276,12 @@ from the `linux` shell:
 | `show bgp ipv4 multicast summary` | Summary of BGP neighbor status |
 | `show bgp ipv4 multicast A.B.C.D` | Network in the BGP routing table (longest match) |
 | `show bgp ipv4 multicast A.B.C.D/M` | Exact prefix |
+| `show bgp ipv4 multicast A.B.C.D/M longer-prefixes` | The prefix and the more specific routes it covers |
+| `show bgp ipv4 multicast regexp LINE` | Paths whose AS path matches the regular expression (`_` matches a delimiter, as in as-path lists) |
+| `show bgp ipv4 multicast filter-list WORD` | Paths whose AS path the as-path access list permits |
+| `show bgp ipv4 multicast prefix-list WORD` | Paths whose prefix the prefix list permits |
+| `show bgp ipv4 multicast route-map WORD` | Paths the route-map permits, with its `set` actions applied to the copy shown |
+| `show bgp ipv4 multicast community LINE` | Paths carrying every community given (AA:NN, a well-known name, or GA:LD1:LD2 for large communities) |
 | `show bgp ipv4 multicast neighbors` | Detailed information on BGP neighbor connections |
 | `show bgp ipv4 multicast neighbors A.B.C.D` | Neighbor address |
 | `show bgp ipv4 multicast neighbors A.B.C.D routes` | Routes learned from the neighbor (after inbound policy) |
@@ -171,6 +295,12 @@ from the `linux` shell:
 | `show bgp ipv4 vpn summary` | Summary of BGP neighbor status |
 | `show bgp ipv4 vpn A.B.C.D` | Network in the BGP routing table (longest match) |
 | `show bgp ipv4 vpn A.B.C.D/M` | Exact prefix |
+| `show bgp ipv4 vpn A.B.C.D/M longer-prefixes` | The prefix and the more specific routes it covers |
+| `show bgp ipv4 vpn regexp LINE` | Paths whose AS path matches the regular expression (`_` matches a delimiter, as in as-path lists) |
+| `show bgp ipv4 vpn filter-list WORD` | Paths whose AS path the as-path access list permits |
+| `show bgp ipv4 vpn prefix-list WORD` | Paths whose prefix the prefix list permits |
+| `show bgp ipv4 vpn route-map WORD` | Paths the route-map permits, with its `set` actions applied to the copy shown |
+| `show bgp ipv4 vpn community LINE` | Paths carrying every community given (AA:NN, a well-known name, or GA:LD1:LD2 for large communities) |
 | `show bgp ipv4 vpn neighbors` | Detailed information on BGP neighbor connections |
 | `show bgp ipv4 vpn neighbors A.B.C.D` | Neighbor address |
 | `show bgp ipv4 vpn neighbors A.B.C.D routes` | Routes learned from the neighbor (after inbound policy) |
@@ -187,6 +317,12 @@ from the `linux` shell:
 | `show bgp ipv6 unicast flap-statistics` | Display flap statistics of routes |
 | `show bgp ipv6 unicast X:X::X` | Network in the BGP routing table (longest match) |
 | `show bgp ipv6 unicast X:X::X/M` | Exact prefix |
+| `show bgp ipv6 unicast X:X::X/M longer-prefixes` | The prefix and the more specific routes it covers |
+| `show bgp ipv6 unicast regexp LINE` | Paths whose AS path matches the regular expression (`_` matches a delimiter, as in as-path lists) |
+| `show bgp ipv6 unicast filter-list WORD` | Paths whose AS path the as-path access list permits |
+| `show bgp ipv6 unicast prefix-list WORD` | Paths whose prefix the prefix list permits |
+| `show bgp ipv6 unicast route-map WORD` | Paths the route-map permits, with its `set` actions applied to the copy shown |
+| `show bgp ipv6 unicast community LINE` | Paths carrying every community given (AA:NN, a well-known name, or GA:LD1:LD2 for large communities) |
 | `show bgp ipv6 unicast neighbors` | Detailed information on BGP neighbor connections |
 | `show bgp ipv6 unicast neighbors A.B.C.D` | Neighbor address |
 | `show bgp ipv6 unicast neighbors A.B.C.D routes` | Routes learned from the neighbor (after inbound policy) |
@@ -200,6 +336,12 @@ from the `linux` shell:
 | `show bgp ipv6 multicast summary` | Summary of BGP neighbor status |
 | `show bgp ipv6 multicast X:X::X` | Network in the BGP routing table (longest match) |
 | `show bgp ipv6 multicast X:X::X/M` | Exact prefix |
+| `show bgp ipv6 multicast X:X::X/M longer-prefixes` | The prefix and the more specific routes it covers |
+| `show bgp ipv6 multicast regexp LINE` | Paths whose AS path matches the regular expression (`_` matches a delimiter, as in as-path lists) |
+| `show bgp ipv6 multicast filter-list WORD` | Paths whose AS path the as-path access list permits |
+| `show bgp ipv6 multicast prefix-list WORD` | Paths whose prefix the prefix list permits |
+| `show bgp ipv6 multicast route-map WORD` | Paths the route-map permits, with its `set` actions applied to the copy shown |
+| `show bgp ipv6 multicast community LINE` | Paths carrying every community given (AA:NN, a well-known name, or GA:LD1:LD2 for large communities) |
 | `show bgp ipv6 multicast neighbors` | Detailed information on BGP neighbor connections |
 | `show bgp ipv6 multicast neighbors A.B.C.D` | Neighbor address |
 | `show bgp ipv6 multicast neighbors A.B.C.D routes` | Routes learned from the neighbor (after inbound policy) |
@@ -213,6 +355,12 @@ from the `linux` shell:
 | `show bgp ipv6 vpn summary` | Summary of BGP neighbor status |
 | `show bgp ipv6 vpn X:X::X` | Network in the BGP routing table (longest match) |
 | `show bgp ipv6 vpn X:X::X/M` | Exact prefix |
+| `show bgp ipv6 vpn X:X::X/M longer-prefixes` | The prefix and the more specific routes it covers |
+| `show bgp ipv6 vpn regexp LINE` | Paths whose AS path matches the regular expression (`_` matches a delimiter, as in as-path lists) |
+| `show bgp ipv6 vpn filter-list WORD` | Paths whose AS path the as-path access list permits |
+| `show bgp ipv6 vpn prefix-list WORD` | Paths whose prefix the prefix list permits |
+| `show bgp ipv6 vpn route-map WORD` | Paths the route-map permits, with its `set` actions applied to the copy shown |
+| `show bgp ipv6 vpn community LINE` | Paths carrying every community given (AA:NN, a well-known name, or GA:LD1:LD2 for large communities) |
 | `show bgp ipv6 vpn neighbors` | Detailed information on BGP neighbor connections |
 | `show bgp ipv6 vpn neighbors A.B.C.D` | Neighbor address |
 | `show bgp ipv6 vpn neighbors A.B.C.D routes` | Routes learned from the neighbor (after inbound policy) |
@@ -239,16 +387,31 @@ from the `linux` shell:
 
 | Command | Shows |
 |---|---|
-| `show ip ospf` | OSPF information |
-| `show ip ospf neighbor` | Neighbor list |
-| `show ip ospf interface` | Interface information |
+| `show ip ospf` | OSPF information, including graceful restart (configured, in progress, last restart, neighbors helped) |
+| `show key chain` | Key chains: each key's algorithm, whether it has a key string, its send and accept lifetimes, whether they hold now, and the key a protocol sends with (`(sending)`); never the key strings |
+| `show key chain WORD` | One key chain |
+| `show ip ospf neighbor` | Neighbor list; on `non-broadcast` and `point-to-multipoint non-broadcast` interfaces a configured neighbor not heard from is listed as `Down` with router ID 0.0.0.0 |
+| `show ip ospf interface` | Interface information (`Network Type BROADCAST`, `POINT-TO-POINT`, `POINT-TO-MULTIPOINT`, `POINT-TO-MULTIPOINT NON-BROADCAST` or `NON-BROADCAST`; no DR on the point-to-point types); with authentication, a line naming it (`Cryptographic authentication enabled, key chain K, sending with key id 1 (hmac-sha-256)`); with `mpls ldp sync` on an LDP interface, `LDP-IGP sync achieved`, `LDP-IGP sync not achieved: maximum metric`, `... holddown expired: normal metric` or `LDP-IGP sync disabled on this interface` (`/api/ospf` field `ldp_sync`) |
 | `show ip ospf database` | Database summary |
 | `show ip ospf route` | OSPF routing table |
-| `show ipv6 ospf` | OSPFv3 information |
+| `show ipv6 ospf` | OSPFv3 information, including graceful restart |
 | `show ipv6 ospf neighbor` | Neighbor list |
 | `show ipv6 ospf interface` | Interface information |
 | `show ipv6 ospf database` | Database summary |
 | `show ipv6 ospf route` | OSPFv3 routing table |
+
+`show ip ospf` and `show ipv6 ospf` add `Originating a default route` while
+`default-information originate` advertises one, and both add `Originating
+router-LSAs with maximum metric` while `max-metric router-lsa` is in effect. The JSON of
+`GET /api/ospf` and `GET /api/ospf6` has `default_originate` and `max_metric`.
+
+Both also print the SPF schedule: with `timers throttle spf` the initial delay, hold and
+maximum wait (`Initial SPF schedule delay 50 msecs`, ...) and `Current SPF hold time` while
+the back-off is raised; otherwise `SPF runs on the one-second timer`. Then the LSA throttle
+timers when configured, `Minimum LSA arrival N msecs`, when SPF last ran and how long it
+took, a pending run (`SPF scheduled to run in N msecs`) and `SPF algorithm executed N
+times`. JSON: `spf` (`throttle_spf`, `throttle_lsa`, `lsa_arrival_ms`, `spf_runs`,
+`spf_last_ago_ms`, `spf_last_duration_us`, `spf_current_hold_ms`, `spf_pending_in_ms`).
 
 ## IS-IS
 
@@ -312,7 +475,7 @@ any L2VPN configuration they print `% L2VPN is not configured`.
 | `show mpls interfaces` | Interfaces with `mpls ip`, and whether LDP runs on them |
 | `show mpls forwarding-table` | Label table: local label, outgoing label (or Pop Label), prefix or VRF, next hop |
 | `show mpls label range` | Range LDP allocates from |
-| `show mpls ldp neighbor` | LDP sessions: state, role, MD5, uptime, discovery sources, neighbor addresses |
+| `show mpls ldp neighbor` | LDP sessions: state, role, MD5, uptime, discovery sources, neighbor addresses; with `mpls ldp session protection`, `LDP Session Protection:` (`ready (targeted adjacency up), duration D`, `incomplete (no targeted adjacency yet: ...)`, or `protecting: no link adjacency for T, R left`) (JSON field `session_protection`) |
 | `show mpls ldp discovery` | Hello adjacencies (link and targeted) |
 | `show mpls ldp bindings` | Label information base: local and received labels, which are in use |
 | `show mpls ldp bindings A.B.C.D/M` | The bindings of one prefix |
@@ -350,16 +513,57 @@ any L2VPN configuration they print `% L2VPN is not configured`.
 | `show wireguard` | [WireGuard interfaces](wireguard.md): keys, ports, peers, handshakes and traffic; for a tunnel VPP carries, "forwarded by VPP" and per peer whether the session is established |
 | `show wireguard interface WORD` | One WireGuard interface |
 | `show crypto key wireguard` | Stored WireGuard keys and their public keys |
+| `show crypto key mypubkey` | [PKI](pki.md) RSA and EC key pairs: type and size, SHA-256 fingerprint of the public key, the trustpoint that uses it, the public key in PEM; never the private key |
+| `show crypto key mypubkey rsa` | The RSA key pairs only |
+| `show crypto key mypubkey ec` | The EC key pairs only |
+| `show crypto pki certificates` | Every trustpoint certificate, IOS layout: status (`valid`, `expiring` within 30 days, `expired`, `not yet valid`), serial, issuer, subject, alternative names, start and end date, days left, key, SHA-256 fingerprint, trustpoint; a problem with the trustpoint (key pair does not match) after them |
+| `show crypto pki certificates WORD` | The certificates of one trustpoint |
+| `show crypto pki trustpoints` | Per trustpoint: enrollment, key pair and whether the key store has it, number of router and CA certificates, users (`ip http secure-trustpoint`, `logging host H`) |
+| `crypto pki enroll WORD`, `crypto pki import WORD pem\|ca terminal\|url PATH`, `crypto pki authenticate WORD`, `crypto pki export WORD pem terminal` | Exec: enroll (sign or print a CSR), import certificates and a key, print certificates; see [PKI](pki.md). `crypto key generate rsa label L [modulus N]`, `crypto key generate ec keysize 256\|384 label L`, `crypto key import pem L terminal\|url PATH`, `crypto key zeroize rsa\|ec L` manage the key pairs |
 | `show wireguard mesh` | Check local site advertisement |
 | `show wireguard mesh paths` | Show WireGuard path health and AllowedIPs |
 | `show wireguard mesh sites` | Show every known site with certificate expiry |
+| `show policy-map` | [QoS](qos.md) policy-maps and their classes' actions (and `show policy-map type inspect ...` for the zone firewall) |
+| `show policy-map WORD` | One QoS policy-map |
+| `show policy-map interface` | Every attached QoS policy, per interface and direction: each class's classified packets and bytes, the policer's conformed and exceeded counters and actions, and the queue (HTB classid, rate, ceiling, depth, drops, overlimits, packets and bytes sent, its queue discipline; for a `random-detect` class the random and tail drops); `% queues not in place: REASON` when the queues could not be built |
+| `show policy-map interface WORD` | The same for one interface |
+| `show class-map` | QoS class-maps and their match lines |
+| `show class-map WORD` | One QoS class-map |
 | `show pppoe` | Helper state, session IDs and peer MACs grouped by source Ethernet or VLAN port |
+| `show pppoe server sessions` | [PPPoE server](configuration.md#pppoe-server-users-pools-and-limits) subscriber sessions: PPP device, server port, user, address, peer MAC (when pppd's plugin exports it, else `-`) and uptime, from records the sessions' ip-up scripts write |
+| `clear pppoe session all\|device pppN\|username NAME` | Hangs up PPPoE server sessions (SIGTERM to their pppd, which sends LCP terminate and PADT); `POST /api/pppoe/sessions/clear?all=1\|device=pppN\|user=NAME` |
+| `show tunnel` | [Tunnel interfaces](tunnels.md) (`interface TunnelN`, every `tunnel mode`): mode, resolved source, destination, transport VRF, key, TTL (`inherit`), TOS, path MTU discovery, the device's MTU and state, and the dataplane that carries it (`kernel` or `vpp`, with the reason under VPP); `missing` when the kernel has no such device. Then the `ip`/`ipv6 tcp adjust-mss` rules: interface, family, direction, MSS and the SYNs clamped so far |
+| `show dmvpn` | [DMVPN](dmvpn.md): per multipoint or NHRP tunnel, its role (hub or spoke) and one line per peer: NBMA address, tunnel address, state, up time, attributes (`S` static, `D` dynamic, `T1` a shortcut route uses it) |
+| `show ip nhrp` | Every NHRP mapping and shortcut, IOS layout: tunnel address, interface, age, expiry, type (`static`, `nhs`, `dynamic` = registered with us, `resolved`, `shortcut`) and NBMA address |
+| `show ip nhrp brief` | The same, one line per entry |
+| `clear ip nhrp [IF]` | Drops learned NHRP mappings and shortcut routes (on one tunnel or all) and registers with the hubs again at once; configured mappings stay; `POST /api/nhrp/clear` |
 
 ## Home-router services
 
 | Command | Shows |
 |---|---|
 | `show firewall` | Firewall and NAT ruleset |
+| `show object-group` | Object groups as configured, with the member count after nested groups are expanded, and the current addresses of each `fqdn` member ([firewall.md](firewall.md#object-groups)); `GET /api/object-groups`. `GET /api/object-groups/fqdn`: each DNS name with its groups, addresses, TTL, last answer, seconds to the next lookup, lookups and failures |
+| `show object-group WORD` | One object group |
+| `show object-group WORD` (dynamic group) | The addresses `add-to-group` entries put in a dynamic group, with the seconds left of their timeout ([firewall.md](firewall.md#dynamic-groups-filled-by-rules)); `GET /api/object-groups/dynamic?name=WORD` |
+| `show access-lists` | Every access list with its entries, sequence numbers and per-entry packet and byte counters, and where it is applied ([firewall.md](firewall.md#counters-and-show-commands)); `GET /api/firewall/access-lists` |
+| `show access-lists WORD` | One access list; MAC lists (`mac access-list extended`) appear as "Extended MAC access list", and an IP list bound to a layer 2 port counts the bridged frames too |
+| `show ip access-lists` | The IPv4 access lists (standard and extended) |
+| `show ip access-lists WORD` | One IPv4 access list |
+| `show ipv6 access-list` | The IPv6 access lists |
+| `show ipv6 access-list WORD` | One IPv6 access list |
+| `show zone security` | Security zones and their member interfaces, and the system zone `self`; `GET /api/firewall/zones` |
+| `show zone security WORD` | One zone |
+| `show zone-pair security` | Zone-pairs: source and destination zone, service policy |
+| `show zone-pair security WORD` | One zone-pair |
+| `show policy-map type inspect zone-pair` | Per zone-pair and class: action, packets and bytes, packets dropped by `police` and new sessions dropped by `sessions maximum` |
+| `show policy-map type inspect zone-pair WORD` | One zone-pair |
+| `show firewall shadowed` | Access-list entries and zone-policy classes that an earlier entry or class fully covers: `shadowed` (other action) or `redundant` (same action), with the covering rule ([firewall.md](firewall.md#shadowed-and-redundant-rules)); `GET /api/firewall/shadowed` |
+| `show firewall explain LINE` | Trace a packet through the firewall: `in IF\|self [out IF\|self] tcp\|udp\|icmp\|PROTO SRC [SPORT] DST [DPORT] [state new\|established\|related\|invalid] [flags syn,ack] [icmp-type N] [icmp-code N] [ext-header hbh,routing,dest-option] [routing-type N] [over-limit] [vrf NAME]`. Without `out`, the route to the destination picks the output interface. Prints each stage (reverse-path check, inbound access list, connection state, rules, zone-pair class, LAN/WAN zones, default policy, outbound access list), the rule that decided and the result ([firewall.md](firewall.md#explaining-a-packet)); `GET /api/firewall/explain?in=&out=&proto=&src=&dst=&sport=&dport=&state=&flags=&icmp-type=&icmp-code=&ext-header=&routing-type=&over-limit=&vrf=` |
+| `clear access-list counters [WORD]` | Reset the counters of all access lists, or one; `POST /api/firewall/counters/clear?what=access-list&name=` |
+| `clear ipv6 access-list [WORD]` | Reset the counters of the IPv6 access lists; `what=ipv6-access-list` |
+| `clear ipv6 dhcp binding *\|X:X::X\|X:X::X/M` | Forgets DHCPv6 leases: all, one address, or one delegated prefix, whose route is removed at once (the router that held it gets NoBinding at its next renewal and asks again); `POST /api/dhcp6/clear` |
+| `clear zone-pair [WORD] counter` | Reset the zone-pair class counters; `what=zone-pair` |
 | `show firewall acceleration` | Acceleration backends in use, kernel capabilities, per-interface flowtable and XDP state with the reason for each exclusion, access-list entries left to nftables ([firewall-acceleration.md](firewall-acceleration.md#watching-it-work)) |
 | `show firewall acceleration interfaces` | Only the per-interface table: flowtable member or excluded, XDP mode, inbound lists, reasons |
 | `show firewall acceleration statistics` | Per XDP interface: drops, passes, fallbacks to nftables by reason, packets and bytes per access-list entry; flowtable totals |
@@ -367,11 +571,34 @@ any L2VPN configuration they print `% L2VPN is not configured`.
 | `show firewall acceleration programs` | Loaded XDP programs: id, mode, instructions, maps, load time |
 | `show firewall acceleration programs detail` | The same with the disassembly of each program |
 | `show firewall acceleration errors` | The last 64 acceleration errors: kernel refusals, verifier logs, attachment failures |
+| `show ip nat translations` | Static translations, then each translated IPv4 connection: inside global, inside local, outside local, outside global ([nat.md](nat.md#watching-it-work)); `GET /api/nat/translations` |
+| `show ip nat translations tcp`, `show ip nat translations udp`, `show ip nat translations icmp` | One protocol's translations |
+| `show ip nat translations inside A.B.C.D`, `show ip nat translations outside A.B.C.D` | The translations of one inside host (inside local address), or to one outside host |
+| `show ip nat translations vrf WORD`, `show ip nat translations vrf WORD verbose` | The static translations and connections of one VRF's statements (`vrf default`: of the global table's); verbose names the zone and VRF ([nat.md](nat.md#inside-hosts-in-vrfs)) |
+| `show ip nat translations verbose`, `show ip nat translations tcp verbose`, `show ip nat translations udp verbose`, `show ip nat translations icmp verbose`, `show ip nat translations inside A.B.C.D verbose`, `show ip nat translations outside A.B.C.D verbose` | The same with time left, TCP state, flags, packets, bytes and the conntrack id |
+| `show ip nat statistics` | Active translations, inside and outside interfaces, hairpin, per statement the translations made (inbound, outbound, hairpin) and exempted, pool use (for a pool without `overload`: allocated addresses, misses and each host's binding), connection table size; `GET /api/nat/statistics` |
+| `show nat66 translations`, `show nat66 translations verbose` | Translated IPv6 connections (NAT66) |
+| `show conntrack`, `show conntrack detail` | The connection table: protocol, both tuples, TCP state, seconds left, flags (`detail`: ids, marks, zones, per-direction counters); `GET /api/conntrack` |
+| `show conntrack ipv4`, `show conntrack ipv6`, `show conntrack nat`, `show conntrack protocol WORD`, `show conntrack address WORD`, `show conntrack source WORD`, `show conntrack destination WORD`, `show conntrack port <1-65535>`, `show conntrack zone <0-65535>`, `show conntrack vrf WORD` | Filtered: by family, translated only, protocol name or number, an address or prefix at either end, the originator, the original destination, a port, a zone, the zone of a VRF's NAT statements |
+| `show conntrack ipv4 LINE`, `show conntrack ipv6 LINE`, `show conntrack nat LINE`, `show conntrack protocol WORD LINE`, `show conntrack address WORD LINE`, `show conntrack source WORD LINE`, `show conntrack destination WORD LINE`, `show conntrack port <1-65535> LINE`, `show conntrack zone <0-65535> LINE`, `show conntrack vrf WORD LINE` | More filters after the first, in any order, and `detail`: `show conntrack protocol tcp port 443 detail` |
+| `show conntrack helpers` | The connection tracking helpers `ip nat service` configured (service, kernel helper, protocol, port, connections attached) and the connections they expect now ([nat.md](nat.md#connection-tracking-helpers-algs)); `GET /api/conntrack/helpers` |
+| `show conntrack exclude` | The `ip/ipv6 conntrack exclude` access lists, with the matches per entry and whether the entry stops tracking ([nat.md](nat.md#excluding-traffic-from-connection-tracking)); `GET /api/conntrack/exclude` |
+| `show conntrack statistics` | Entries against `nf_conntrack_max`, by protocol and TCP state, translated count, and each connection tracking setting as the kernel has it, configured value and refusal; `GET /api/conntrack/statistics` |
 | `show nat64 translations` | NAT64 bindings: each IPv6 host and the IPv4 address it is translated to, static or dynamic, age and idle time ([nat64.md](nat64.md#watching-it-work)) |
 | `show nat64 statistics` | Per VRF: NAT64 device, prefix, overload target, whether the eBPF kernel fast path is attached, and packet and drop counters for both paths |
 | `show wan` | WAN address, gateway, DNS and delegated prefix state when configured |
-| `show dns` | DNS forwarder status |
-| `show dhcp binding` | DHCP address bindings |
+| `show dns` | DNS forwarder status: domain, listeners, upstream servers with health, views, ACL, statistics, hosts files ([dns.md](dns.md#status-and-troubleshooting)) |
+| `show dns cache` | Cached answers: name, type, view, remaining TTL, rcode, records |
+| `show dns cache WORD` | The cached answers for one name |
+| `show hosts` | Local names: `ip host` records, hosts files, DHCP clients, automatic PTRs, with their VRF or view |
+| `show ip ddns update` | Dynamic DNS per interface: current addresses, what each method published, last result, next attempt |
+| `clear dns cache [NAME]` | Empty the DNS cache, or drop one name (also forgets the DNSSEC zone cache) |
+| `show ip dns dnssec` | DNSSEC validation: on or off, trust anchors, negative trust anchors, views not validated, zone cache size, answers by state (secure, insecure, indeterminate, bogus) and lookups ([dns.md](dns.md#dnssec)) |
+| `show ip dns dnssec trust-anchors` | Each trust anchor (zone, DS or DNSKEY, key tag, algorithm, digest, built-in or configured) and the negative trust anchors |
+| `show ip dns dnssec statistics` | The validator's counters: `secure`, `insecure`, `indeterminate`, `bogus`, `bogus from cache`, `lookups` (DS and DNSKEY), `lookup failures`, `retries` (another upstream asked after a bogus answer) |
+| `test ip dns dnssec NAME [TYPE]` | Validate a name from scratch (no caches) through the upstreams of the default view and print the state, the reason, the extended DNS error, the answer and every step of the chain of trust. `TYPE` is a mnemonic (`AAAA`, `MX`) or `TYPEnnn`; default `A`. Exec mode, local socket only |
+| `show dhcp binding` | DHCP address bindings (as `show ip dhcp binding`) |
+| `show dhcp binding A.B.C.D`, `show dhcp pool`, `show dhcp pool WORD`, `show dhcp conflict`, `show dhcp server statistics`, `show dhcp relay` | The same as the `show ip dhcp` forms |
 
 For [PPPoE](configuration.md#pppoe), `show pppoe` identifies the source
 port. Use `show running-config` to find its dial interface. On Linux,
@@ -379,13 +606,78 @@ port. Use `show running-config` to find its dial interface. On Linux,
 installed outside the router RIB. Check a DHCPv4 gateway with
 `show ip route vrf blue`.
 
+NAT and connection tracking clear commands ([nat.md](nat.md#clearing)):
+
+| Command | Does |
+|---|---|
+| `clear ip nat translation *` | Delete every translated IPv4 connection (NAT64's are left alone) |
+| `clear ip nat translation inside GLOBAL LOCAL [outside LOCAL GLOBAL]` | Delete one inside host's translations to one global address |
+| `clear ip nat translation outside LOCAL GLOBAL` | Delete the translations to one outside host |
+| `clear ip nat translation vrf WORD` | Delete every translated connection of one VRF's statements |
+| `clear ip nat statistics` | Reset the per-statement counters of `show ip nat statistics` |
+| `clear nat66 translation *` | Delete every translated IPv6 connection |
+| `clear object-group WORD [ADDRESS]` | Remove every learned address, or one, from a dynamic object group; `POST /api/object-groups/clear?name=WORD[&address=A]` |
+| `clear conntrack FILTERS` | Delete the connections the `show conntrack` filters select, translated or not |
+| `clear conntrack all` | Empty the connection table |
+| `clear conntrack sync` | Drop the conntrack synchronisation cache and request the peer's whole table ([ha.md](ha.md)); `POST /api/conntrack/sync/clear` |
+| `clear conntrack sync statistics` | Reset the synchronisation counters (`?what=statistics`) |
+
 ## Other
 
 | Command | Shows |
 |---|---|
 | `show bridge` | Bridge Forwarding/Filtering Database |
-| `show route-map` | route-map information |
+| `show route-map` | route-map information; entries used by policy routing add `Policy routing matches: N packets, M bytes` |
 | `show route-map WORD` | route-map name |
+
+## Monitoring
+
+SNMP agent, flow export and metrics: [monitoring.md](monitoring.md).
+
+| Command | Shows |
+|---|---|
+| `show sysctl` | Configured kernel parameters: configured value, the kernel's current value, the original value removal restores, errors ([system.md](system.md#kernel-parameters-sysctl)); `GET /api/system/sysctl` |
+| `show tftp-server` | TFTP server: listening address, files with alias and access list, requests, transfers served, denied, not found, failed, bytes sent |
+| `show snmp` | Agent state, packet and USM counters, notification receivers (traps or informs), traps sent and failed, informs sent, acknowledged, failed, retried, dropped and pending, last error |
+| `show snmp engineID` | Engine ID, boots and engine time (configure SNMPv3 trap receivers with it) |
+| `show flow monitor` | Every flow monitor: record, template ID, exporters, interfaces, records exported; connections followed and whether conntrack accounting is on |
+| `show flow monitor cache` | The same with up to 200 followed connections (tuples, interfaces, bytes, packets, age) |
+| `show flow monitor WORD` | One monitor |
+| `show flow monitor WORD cache` | One monitor and the followed connections |
+| `show flow exporter` | Destination, VRF, port, protocol, packets and records sent, send errors, last error |
+| `show flow exporter statistics` | The same |
+| `show sflow` | sFlow agent: collector and VRF, agent address, sampling rate, poll interval, datagrams, flow and counter samples, send errors, and per data source its ifIndex and samples ([monitoring.md](monitoring.md#sflow)) |
+| `show flow interface` | Interfaces with a flow monitor and its direction |
+
+## Diagnostics
+
+See [diagnostics.md](diagnostics.md). The exec commands `ping`, `traceroute`, `mtr`,
+`test tcp`, `monitor capture`, `debug` and `undebug` are described there.
+
+| Command | Shows |
+|---|---|
+| `show ip cef A.B.C.D`, `show ip cef A.B.C.D detail` | The kernel's forwarding decision for a destination (matched prefix, table, next hop or drop type); `detail` adds the kernel route's protocol and the RIB's longest match. `vrf NAME` after `cef` looks in a VRF |
+| `show ip cef A.B.C.D input-interface WORD`, `show ip cef A.B.C.D input-interface WORD detail` | The same, as if the packet had arrived on an interface (needs `exact-route` for the source) |
+| `show ip cef exact-route A.B.C.D A.B.C.D`, `show ip cef exact-route A.B.C.D A.B.C.D detail` | The decision for one source and destination |
+| `show ip cef exact-route A.B.C.D A.B.C.D input-interface WORD`, `show ip cef exact-route A.B.C.D A.B.C.D input-interface WORD detail` | The same, arriving on an interface |
+| `show ipv6 cef X:X::X`, `show ipv6 cef X:X::X detail`, `show ipv6 cef X:X::X input-interface WORD`, `show ipv6 cef X:X::X input-interface WORD detail` | IPv6 forwarding decision |
+| `show ipv6 cef exact-route X:X::X X:X::X`, `show ipv6 cef exact-route X:X::X X:X::X detail`, `show ipv6 cef exact-route X:X::X X:X::X input-interface WORD`, `show ipv6 cef exact-route X:X::X X:X::X input-interface WORD detail` | IPv6 decision for one source and destination |
+| `show control-plane host open-ports` | The router's TCP and UDP sockets with state, VRF or device, and process; `vrf NAME` limits to one VRF |
+| `show mac address-table address H.H.H` | The VLAN and port where a MAC address was learned |
+| `show monitor capture`, `show monitor capture WORD` | Capture points: interfaces, filter, limits, state, packets captured and seen, why it stopped |
+| `show monitor capture WORD buffer`, `show monitor capture WORD buffer brief` | One line per captured packet: time, interface, direction, addresses, ports, protocol, length |
+| `show monitor capture WORD buffer dump` | The same with the bytes in hexadecimal |
+| `show debugging` | The debug topics that are on |
+| `show tech-support archive`, `show tech-support archive WORD` | Write the support archive (tar.gz) to the default directory or a new file |
+
+## Clear commands of the interfaces area
+
+| Command | Does |
+|---|---|
+| `clear counters [IF]` | Sets the counters `show interfaces` prints to zero, for one or all interfaces. The kernel cannot reset its counters, so the router keeps an offset; the kernel's own counters (`ip -s link`) do not change. |
+| `clear arp-cache [interface IF] [vrf NAME]` | Flushes the dynamic ARP entries; `arp` entries stay |
+| `clear ipv6 neighbors [interface IF] [vrf NAME]` | Flushes the dynamic IPv6 neighbor entries; `ipv6 neighbor` entries stay |
+| `clear mac address-table dynamic [vlan N \| interface IF]` | Flushes the learned MAC entries of the switch (`sw0`) and the bridge groups, of one VLAN or one port; `mac address-table static` entries stay. Runs `bridge fdb flush ... dynamic` (Linux 5.19 or later). |
 
 ## Commit mode
 
@@ -395,32 +687,116 @@ configuration mode:
 
 | Command | Does |
 |---|---|
-| `commit` | Apply the candidate |
+| `commit` | Apply the candidate. While this session's confirmed commit is on trial, also confirms it. |
+| `commit comment TEXT` | Apply it and describe it in the history |
+| `commit confirmed [SECONDS \| minutes N] [comment TEXT]` | Apply it on trial: it is rolled back after SECONDS (30-65535, default 600) or N minutes unless `commit` or `configure confirm` follows |
 | `commit check` | Validate it and list what would change |
-| `show configuration` | Lines the commit would remove and add |
+| `show configuration` | Lines the commit would remove (`-`) and add (`+`), under their blocks |
 | `discard` | Drop the changes and stay |
 | `abort` | Drop the changes and leave |
+
+## Configuration management
+
+The archive, rollback, confirmed changes, locks, copying and erasing; see
+[config-management.md](config-management.md).
+
+| Command | Shows |
+|---|---|
+| `show archive` | The revision list: maximum, directory, each revision with time, user, source, whether it was saved, comment; the remote backup (destination, triggers, uploads, failures, last attempt and error); a change on trial; a startup configuration that did not load |
+| `show archive config differences` | Contextual differences from the startup to the running configuration |
+| `show archive config differences WORD` | From that configuration (`running-config`, `startup-config`, a revision number or a file path) to the running configuration |
+| `show archive config differences WORD WORD` | Between any two of them |
+| `show archive revision <1-2147483647>` | One archived configuration, secrets hidden |
+| `show configuration commit list` | The revisions, newest first |
+| `show configuration commit list detail` | With session, size and hash |
+| `show configuration commit changes <1-2147483647>` | What that revision changed from the one before |
+| `show configuration rollback changes last <1-1000>` | What `rollback configuration last N` would change |
+| `show configuration rollback changes to <1-2147483647>` | What `rollback configuration to ID` would change |
+| `show configuration lock` | Who holds the configuration lock, and a change on trial |
+| `show configuration sessions` | The `configure terminal` sessions; `*` marks the one holding the lock |
+
+| Command | Does |
+|---|---|
+| `write memory`, `copy running-config startup-config` | Save the running configuration (refused while a change is on trial) |
+| `copy running-config FILE`, `copy startup-config FILE` | Write it to a file on the router (absolute path), with its secrets |
+| `copy FILE running-config`, `copy startup-config running-config` | Merge: enter the file's lines as one paste |
+| `copy FILE startup-config` | Validate the file and make it the startup configuration, without running it |
+| `configure replace SOURCE [list] [force] [time MINUTES]` | Replace the running configuration with `startup-config`, a file or a revision number, through the reconciler; `time` keeps it on trial |
+| `configure terminal lock` | Configure with the exclusive lock |
+| `configure terminal revert timer MINUTES` | Configure on trial: the session's changes are rolled back unless confirmed |
+| `configure confirm` | Keep a change on trial |
+| `configure revert now`, `configure revert timer MINUTES` | Roll a change on trial back now, or restart its timer |
+| `rollback configuration last N`, `rollback configuration to ID` | Go back N revisions, or to a revision |
+| `clear configuration lock` | Take the lock from the session that holds it |
+| `archive config` | Copy the running configuration to the remote archive `path` now (redacted unless `include-secrets`); prints the file name |
+| `erase startup-config`, `write erase` | Make the startup configuration the factory default (asks; the old one stays in the archive) |
+| `more system:running-config` | The running configuration with its secrets |
 
 ## HTTP API
 
 All endpoints are on the Unix socket `/run/bgprouter/api.sock` (`bgprouter api PATH`, see [operations](operations.md#http-api)). `GET` returns JSON. Use `?vrf=NAME` for routing and BGP queries. DHCP, WAN and PPPoE status span the router. A `POST`
 needs the header `X-Requested-With: bgprouter`.
 
+Conventions, which every endpoint follows and new ones must too:
+
+- **Names:** JSON keys are `snake_case`. `/api/system` also carries its older capitalised
+  keys (`Hostname`, `RouterID`, `Version`, ...) next to the `snake_case` ones for existing
+  clients; the WireGuard mesh endpoints (`/api/wgmesh/...`) still use capitalised keys.
+- **Methods:** `GET` only reads. Everything that changes the router (clear, save,
+  rollback, apply) is `POST` with `X-Requested-With: bgprouter`, and answers a `GET`
+  with `405` (tested by `TestAPIActionsRefuseGET`), so a read-only login (privilege below
+  15) can send any `GET` and nothing else.
+- **Errors:** a status of 400 or above with a one-line plain-text message, which the CLI
+  prints as it is: `404 ... not configured` when the feature is not configured, `400`
+  for a bad argument, `403` for a missing privilege or header, `500` when the kernel
+  refuses or the platform lacks the feature (`only supported on Linux`). The
+  configuration endpoints (`/api/config...`) answer JSON instead:
+  `{"ok": false, "error": "..."}`.
+- **VRFs:** `?vrf=NAME` selects a VRF where the data is per VRF (`/api/routes`, `/api/rib`,
+  `/api/bgp/...`, `/api/neighbors`, `/api/static`, `/api/vrrp`, `/api/diag/...`,
+  `/api/firewall/explain`); `vrf=default` or none is the global table. The routing and
+  BGP endpoints answer `404` for an unknown VRF; `/api/vrrp` filters, so it answers an
+  empty list. Endpoints whose data spans the router (DHCP, WAN, PPPoE, NAT, the
+  firewall) list the VRF in each entry instead.
+- **Local only:** endpoints marked "local socket" answer only on the Unix socket, never
+  on the web listener (diagnostics, captures, tech-support, secrets).
+
 | Endpoint | Returns |
 |---|---|
-| `/api/processes` | Components with `state`, `restarts` and `last_error`, `recovered_panics` and `goroutines` |
-| `/api/system` | Hostname, router ID, ASN and the protocols that are running; `reloading`, and `config_error` when the last applied change failed to start; `degraded` lists components that are not working |
+| `/api/diag/ping`, `/api/diag/traceroute`, `/api/diag/mtr` | `POST` JSON options (`dest`, `vrf`, `family`, `source`, ...): a stream of JSON lines (`start`, one per probe or round, `done`); local socket only |
+| `/api/diag/tcp` | `POST {"dest","port",...}`: `test tcp` result; local socket only |
+| `/api/diag/route` | `?dest=A[&src=S][&iif=IF][&vrf=V]`: the kernel's forwarding decision (`show ip cef`) |
+| `/api/diag/sockets` | `[?vrf=V]`: the router's TCP and UDP sockets |
+| `/api/diag/debug` | Debug topics and which are on; `POST ?topic=WORDS&on=true\|false` (local socket) |
+| `/api/diag/capture` | Capture points; `POST` a request (`name`, `action`: interface, match, limit, start, stop, clear, delete, export) on the local socket |
+| `/api/diag/capture/buffer`, `/api/diag/capture/pcap` | `?name=N[&hex=1]`: the captured packets decoded, or as a pcap file; local socket, privilege 15 |
+| `/api/diag/tech-support` | `POST {"file": PATH}` or `{}`: write the support archive, returns its path and size; local socket |
+| `/api/processes` | Components with `state`, `restarts` and `last_error`, `recovered_panics`, `goroutines`, and on Linux `open_fds` and `rss_bytes` (the daemon's descriptors and resident set size) |
+| `/api/system` | `hostname`, `router_id`, `version`, `go_version`, `uptime`, `asn` and the `protocols` that are running, `interface_naming`; `reloading`, and `config_error` when the last applied change failed to start; `degraded` lists components that are not working |
 | `/api/interfaces` | Interfaces, addresses, counters, and whether each is physical |
+| `/api/interfaces/clear-counters` | `POST [?interface=IF]`: `clear counters` |
+| `/api/neighbors` | `?family=ipv4\|ipv6[&interface=IF][&vrf=NAME]`: the ARP or ND table of one routing table |
+| `/api/l2/snooping` | Snooping state per bridge and the learned groups (`show ip igmp snooping`) |
+| `/api/l2/clear-mac` | POST, `?vlan=N` or `?interface=IF`: flush learned MAC entries (`clear mac address-table dynamic`) |
+| `/api/neighbors/clear` | `POST ?family=ipv4\|ipv6[&interface=IF][&vrf=NAME]`: flush the dynamic entries |
 | `/api/l2` | VLANs, bridge ports, MAC table, port-channels, spanning tree |
 | `/api/lldp` | LLDP neighbors |
+| `/api/port-security` | `show port-security`: per port `interface`, `enabled`, `maximum`, `violation`, `status`, `static`, `addresses`, `violations`, `last_source`, `violators`, `err_disabled`, `error`; POST `/api/port-security/clear?interface=IF` (local socket only) is `clear port-security` |
 | `/api/routes` | Routing table (all protocols) |
 | `/api/rib` | The RIB with candidates per protocol. `unresolved` marks a candidate that cannot be selected because its next hop is unreachable. |
 | `/api/wireguard` | WireGuard interfaces and the kernel's state of their peers |
+| `/api/qos` | QoS class-maps, policy-maps and, per attached policy, the class counters and queue statistics (`show policy-map`, `show class-map`, `show policy-map interface`) |
+| `/api/tunnels` | Tunnel interfaces as configured and their device state, and the TCP MSS clamping counters (`show tunnel`) |
+| `/api/nhrp` | NHRP per tunnel: role, mappings and shortcuts, the hubs' registration state, packet counters per type, authentication failures (`show ip nhrp`, `show dmvpn`) |
+| `/api/nhrp/clear` | POST, `?interface=NAME` optional: `clear ip nhrp` |
 | `/api/wireguard/keys` | Stored keys without their secrets. `POST ?name=N&kind=wireguard\|preshared` generates (empty body) or imports (base64 body) and `DELETE ?name=N` removes; both only from the router itself |
 | `/api/firewall/acceleration` | Firewall acceleration state, as `show firewall acceleration`; `?disasm=1` adds the XDP disassembly |
 | `/api/firewall/acceleration/flows` | Connections in the flowtable, read from conntrack |
 | `/api/vrfs` | VRFs and their routes |
-| `/api/bgp/neighbors` | BGP neighbors and session state. `malformed_updates` and `discarded_attributes` count what RFC 7606 error handling did since the daemon started (left out while 0); `show bgp neighbors` prints them as `Malformed updates`. |
+| `/api/bgp/neighbors` | BGP neighbors and session state. `malformed_updates` and `discarded_attributes` count what RFC 7606 error handling did since the daemon started (left out while 0); `show bgp neighbors` prints them as `Malformed updates`. `oversize_routes` counts routes not advertised to the neighbor because their attributes do not fit in a message. |
+| `/api/keychains` | Key chains with their keys' state (`send_valid`, `accept_valid`, `send_active`); no key strings. |
+| `/api/bgp/rpki` | `show ip bgp rpki servers`: `servers` (`address`, `preference`, `state`, `in_use`, `session_id`, `serial`, `records`, `last_sync`, `expires`, `error`) and `vrps` |
+| `/api/bgp/rib/filtered?filter_list=N\|prefix_list=N\|route_map=N` | The Loc-RIB reduced to the paths one policy object permits (a route-map's sets applied); 400 when the object is not defined. |
 | `/api/bgp/rib` | BGP RIB (Loc-RIB). `inaccessible` marks a path left out of best path selection because its next hop is unreachable; `igp_metric` is the metric of the route to the next hop. |
 | `/api/bgp/received` | Routes received from a neighbor (Adj-RIB-In) |
 | `/api/bgp/advertised` | Routes advertised to a neighbor (Adj-RIB-Out) |
@@ -430,6 +806,12 @@ needs the header `X-Requested-With: bgprouter`.
 | `/api/ospf6` | OSPFv3 state |
 | `/api/isis` | IS-IS adjacencies, database, topology |
 | `/api/bfd` | BFD sessions and counters |
+| `/api/ip-sla` | `ip sla` operations: type, target, VRF, state (`pending`, `active`, `finished`), latest RTT, return code and error, successes, failures, `life_left` (-1 forever) |
+| `/api/static` | Static route lines of a table (`?vrf=NAME`): each `line` as configured, `active`, and `down`, the reason it is not used |
+| `/api/pbr` | Policy routing: `bindings` (interface, VRF, family, route-map) and `clauses` per route-map entry, family and VRF (`set`, `state`, `next_hop`, `interface`, `table`, `mark`, `packets`, `bytes`), `rule_priority`, `error` |
+| `/api/vrf-leak` | Local route leaking between VRFs: per direction `from`, `to`, `route_targets`, `export_map`, `import_map`, and `routes`, the number of leaked routes in the importing VRF ([vrf-vpn.md](vrf-vpn.md#local-route-leaking)) |
+| `/api/vrf-leak/routes` | `[?vrf=NAME]`: the leaked routes (of one importing VRF): `prefix`, `from`, `to`, `proto` (in the source), `next_hop`, `interface`, `metric`, `tag`, `bgp` (imported into the importing VRF's BGP) and, then, `as_path`, `communities`, `ext_communities`, `large_communities` as the importing VRF's BGP got them |
+| `/api/track` | Track objects: configuration, `up`, `changes`, `last_change`, `pending` and `pending_at` for a change a delay holds back, the operation's latest result, `tracked_by` |
 | `/api/mpls` | LDP discovery, neighbors, bindings, the label forwarding table and `ttl_expired_replies` (404 without MPLS) |
 | `/api/mpls/forwarding` | The MPLS forwarding backend and fast path: interfaces, counters, map use, egress devices, exclusions, events; `?labels=1` adds per-label statistics (404 without MPLS) |
 | `/api/dataplane` | The VPP dataplane: process, ports and `fib` (the VPP FIB status); `?show=fib` the FIB status alone (after the queued writes are done); `?show=WORD` one of VPP's show commands as `{"command", "output"}` (404 without `dataplane vpp`, 503 while VPP is not running) |
@@ -437,13 +819,51 @@ needs the header `X-Requested-With: bgprouter`.
 | `/api/evpn` | EVPN routes, VNIs and the MAC table |
 | `/api/l2vpn` | Pseudowires (labels, transport, negotiation, counters, down reason), VFIs with label blocks, bridge domains, VPLS routes and dataplane errors; `?macs=1` adds the learned MACs per bridge domain (404 when L2VPN is not configured) |
 | `/api/pim` | PIM neighbors, RPs and multicast routes (404 when PIM is off) |
-| `/api/dhcp/leases` | DHCPv4 leases |
-| `/api/dhcp6/leases` | DHCPv6 address leases |
+| `/api/dhcp/leases` | DHCPv4 leases (404 without a DHCP server). The DNS service reads the active ones with a host name |
+| `/api/dhcp/pools` | DHCPv4 pools and their utilisation |
+| `/api/dhcp/conflicts` | Declined (quarantined) addresses |
+| `/api/dhcp/stats` | DHCPv4 server counters; `POST` resets them (`clear ip dhcp server statistics`) |
+| `/api/dhcp/clear` | `POST` `?address=*|A.B.C.D` with optional `&pool=NAME`, `&vrf=NAME`, `&conflicts=1`: removes leases (or quarantined addresses); returns `{"cleared": N}` |
+| `/api/dhcp6/clear` | `POST` `?address=*|X:X::X|X:X::X/M`: removes DHCPv6 leases or a delegated prefix and its route (`clear ipv6 dhcp binding`); returns `{"cleared": N}` |
+| `/api/dhcp6/statistics` | DHCPv6 server counters (`show ipv6 dhcp statistics`) |
+| `/api/dhcp6/local-pools` | IPv6 local pools and their use (`show ipv6 local pool`) |
+| `/api/dhcp/relay` | DHCPv4 and DHCPv6 relay agents and their counters, and (`pd`) the prefixes delegated through the DHCPv6 relay agent (404 when no relay is configured) |
+| `/api/dhcp6/leases` | DHCPv6 address leases and delegated prefixes (`prefix`, `pool`, `via`, `vrf` set for a delegation) |
 | `/api/pppoe` | PPPoE workers and kernel sessions by source port |
+| `/api/pppoe/sessions` | PPPoE server sessions: `interface`, `device`, `user`, `address`, `mac`, `pid`, `since`, `uptime_seconds` |
+| `/api/pppoe/sessions/clear` | `POST ?all=1`, `?device=pppN` or `?user=NAME`: hangs the sessions up, answers `{"cleared": N}` |
+| `/api/pki/trustpoints` | Trustpoints with enrollment, key pair state, users and each certificate's subject, issuer, serial, dates, `days_left`, `status`, alternative names, key and fingerprint |
+| `/api/pki/keys` | RSA and EC key pairs: name, kind, fingerprint, type, public key in PEM, trustpoint. `POST ?name=N&kind=rsa\|ec&bits=B` generates (empty body) or imports a PEM key (body); `DELETE ?name=N` removes one no trustpoint uses; both local socket |
+| `/api/pki/export` | `?trustpoint=NAME`: the trustpoint's certificates in PEM (text) |
+| `/api/pki/enroll` | `POST ?trustpoint=NAME` (local socket): signs the certificate into the running configuration (`selfsigned`, `trustpoint ISSUER`) or answers the CSR (`terminal`); `{"csr", "key_generated", "certificate"}` |
+| `/api/pki/import` | `POST ?trustpoint=NAME&kind=pem\|ca` (local socket), PEM body: imports certificates (and a key with `pem`) into the running configuration; answers the trustpoints' status |
 | `/api/wan` | WAN status including DHCPv6-PD, or 404 when unconfigured |
-| `/api/dns` | DNS forwarder status, or 404 when unconfigured |
+| `/api/wan/uplinks` | Status of the further DHCP clients of multi-WAN (one entry per interface, as `/api/wan`) |
+| `/api/multi-wan` | Multi-WAN: `configured`, `vrf`, `hash`, `error`, and `uplinks[]` with `name`, `interface`, `state`, `reason`, `gateway`, `gateway6`, `address`, `track`, `track_up`, `weight`, `metric`, `share_ipv4`, `share_ipv6`, `mark`, `table`, `flush_connections`, `last_change`, `changes`, `connections_flushed`, `new_connections` |
+| `/api/vrrp` | VRRP groups (`?vrf=NAME`): `interface`, `id`, `family`, `vrf`, `state` (Init, Backup, Master, Fault, Shutdown), `reason`, `addresses`, `priority`, `effective_priority`, `preempt`, `preempt_delay`, `advertise_ms`, `master_address`, `master_advertise_ms`, `local_address`, `virtual_mac`, `mac`, `sync_group`, `tracks` (`track`, `decrement`, `up`), `last_change`, `master_transitions`, `adverts_sent`, `adverts_received`, `split_brain` (another master keeps advertising), `split_brains`, `sync_split_brain` (the conntrack sync peer is master too) |
+| `/api/dns` | DNS forwarder status, or 404 when unconfigured. `busy` counts queries that arrived with every upstream slot taken |
+| `/api/dns/cache` | DNS cache entries (`?name=` filters, `?limit=` caps, default 1000) and the total, or 404 when unconfigured |
+| `/api/dns/cache/clear` | POST: empty the DNS cache, or one name with `?name=`; returns the number of entries dropped |
+| `/api/dns/hosts` | Local DNS names with type, data, source and scope, or 404 when unconfigured |
+| `/api/ddns` | Dynamic DNS status per interface, or 404 when unconfigured |
+| `/api/dns/dnssec` | DNSSEC validation status: `validate`, `trust_anchors`, `negative_trust_anchors`, `insecure_views`, `zone_cache`, `stats`; 404 when the forwarder is unconfigured |
+| `/api/dns/dnssec/test` | `GET ?name=N&type=T&vrf=V`: validate a name from scratch and return `state`, `reason`, `ede`, `rcode`, `answer` and `trace`. Local socket only (it sends queries upstream); 400 when validation is off |
 | `/api/ra` | Router advertisement status, or 404 when unconfigured |
 | `/api/firewall` | Firewall, NAT and port-forward state |
+| `/api/redundancy` | HA summary: `vrrp` (as `/api/vrrp`), `sync_groups` (`name`, `state`, `members`), `conntrack_sync` (as below), `vrrp_delays`, `boot_time`, `transitions` (`time`, `interface`, `id`, `family`, `vrf`, `from`, `to`, `reason`) |
+| `/api/conntrack/sync` | Conntrack synchronisation: `interface`, `vrf`, `transport`, `port`, `group`, `error`, `node`, `master`, `peer_state`, `peer_node`, `peer_address`, `peer_master`, `peer_last_heard`, `synced`, `cache_entries`, `split_brain`, `resync_interval`, `last_bulk_received`, `last_bulk_sent`, `statistics`, `last_commit` (`at`, `entries`, `created`, `updated`, `failed`, `duration_ms`, `error`); 404 when not configured |
+| `/api/conntrack/sync/cache` | The synchronisation cache, as `/api/conntrack` entries |
+| `/api/conntrack/sync/clear` | POST: drop the cache and request a bulk transfer; `?what=statistics` resets the counters |
+| `/api/nat/translations` | NAT translations; `?family=ipv6` for NAT66, filters as for `/api/conntrack` |
+| `/api/nat/statistics` | NAT statistics: interfaces, per-statement counters, pools, table size |
+| `/api/nat/clear` | POST: delete translated connections, `?all=1` or filters (`inside-global`, `inside-local`, `outside`, `proto`, ...; `family=ipv6` for NAT66); answers `{"deleted": N}` |
+| `/api/nat/statistics/clear` | POST: reset the per-statement counters |
+| `/api/conntrack` | Connection table entries. Filters: `family`, `proto`, `address`, `source`, `destination`, `port`, `sport`, `dport`, `zone`, `nat` (`nat`, `snat`, `dnat`), `inside-local`, `inside-global`, `outside`, `vrf` (the zone of a VRF's NAT statements; `default`: zone 0); an unknown filter is an error. Entries carry `zone` and `reply_zone` (directional zones) and `vrf` |
+| `/api/conntrack/statistics` | Table size and limit, counts by protocol and TCP state, connection tracking settings |
+| `/api/conntrack/exclude` | The conntrack exclusion lists: `list`, `ipv6`, `entries` (`entry`, `notrack`, `packets`) |
+| `/api/object-groups/dynamic` | Dynamic object groups and their learned `members` (`address`, `timeout`, `expires`); `?name=` selects one |
+| `/api/object-groups/clear` | POST: `name` (a dynamic group), `address` optional; answers `{"cleared": N}` |
+| `/api/conntrack/clear` | POST: delete the entries the filters select; without a filter it needs `all=1`. Answers `{"deleted": N}` |
 | `/api/nat64` | NAT64 per VRF: device, prefix, fast path, bindings and counters (an empty list when nothing translates) |
 | `/api/system/boot`, `/api/system/dir` | System slots and files, for `show boot` and `dir`. These and the `/api/system/...` actions below exist only on the local API socket |
 | `/api/system/copy`, `/api/system/verify`, `/api/system/install`, `/api/system/boot-previous`, `/api/system/delete`, `/api/system/reload` | POST: the `copy`, `verify`, `install`, `install previous`, `delete` and `reload` commands; progress as text, a failure as a last line starting `%ERROR` |
@@ -451,10 +871,56 @@ needs the header `X-Requested-With: bgprouter`.
 | `/api/wgmesh/status` | WireGuard mesh: the local advertisement and why it is idle |
 | `/api/wgmesh/paths` | WireGuard tunnel paths, handshakes, probes |
 | `/api/wgmesh/sites` | Every known mesh site, certificate expiry, stale, direct neighbor |
-| `/api/config` | `GET` the running configuration as JSON; `POST` a new one (validated, applied part by part, rolled back on failure; the answer lists the `changes`). `?plan=1` lists them without applying anything; `?save=0` applies without saving |
-| `/api/config/ios` | The running configuration as IOS text |
+| `/api/config` | `GET` the running configuration as JSON, secrets hidden; `POST` a new one (validated, applied part by part, rolled back on failure; the answer lists the `changes`, the new `hash` and the `revision`). `?plan=1` lists them without applying anything; `?save=0` applies without saving; `?comment=TEXT` describes it in the history; `?confirm=SECONDS` puts it on trial (not saved). A hidden secret (`********`) posted back is replaced with the running one. 423 while another session holds the lock, 409 while someone else's change is on trial |
+| `/api/config/ios` | The running configuration as IOS text, secrets hidden (`?secrets=1` on the local socket shows them). The `X-Config-Hash` header identifies it; send it back as `X-Config-Base` with a `POST /api/config` and a change made against an older configuration is refused with 409 and `"conflict": true` |
+| `/api/config/raw` | The running configuration as JSON, secrets hidden; what the web UI edits |
+| `/api/config/startup` | The startup configuration as IOS text, secrets hidden; a file that does not load comes back as it is, with the reason in `X-Config-Error` |
+| `/api/config/save` | `POST`: `write memory`. Answers the `revision` it saved |
+| `/api/config/validate` | `POST` a configuration: validated only |
+| `/api/config/archive/backup` | `POST`: `archive config`, upload a copy to the remote path now; answers `file`, or 502 with the error |
+| `/api/config/archive` | The archive: `backup` (remote backups: `url`, `vrf`, `include_secrets`, `write_memory`, `time_period_minutes`, `uploads`, `failures`, `last_attempt`, `last_success`, `last_file`, `last_error`, `last_trigger`, `next_periodic`; null without a URL path), `path`, `maximum`, `next`, `revisions` (`id`, `time`, `user`, `session`, `source`, `comment`, `saved`, `hash`, `size`), `running` (hash), `trial` and `boot` (`startup_error`, `recovered_from`, `unconfirmed`) |
+| `/api/config/archive/{id}` | One revision as IOS text, secrets hidden (`?secrets=1` on the local socket) |
+| `/api/config/diff` | `?from=A&to=B` (`running`, `startup`, `factory`, a revision ID or, on the local socket, a file): contextual differences as text |
+| `/api/config/rollback` | `POST ?to=ID` or `?last=N`, with `confirm=SECONDS` and `comment=`: replace the running configuration with a revision |
+| `/api/config/replace` | `POST ?source=startup\|ID\|PATH`, or the configuration in the body (import): replace the running configuration; `confirm=SECONDS` keeps it on trial |
+| `/api/config/confirm` | `POST`: keep a change on trial |
+| `/api/config/revert` | `POST`: roll a change on trial back now; `?timer=SECONDS` restarts its timer instead |
+| `/api/config/lock` | The sessions, the lock holder and a trial |
+| `/api/config/lock/clear` | `POST`: `clear configuration lock` |
+| `/api/config/session` | `POST`, local socket only, `?lock=1`: a configuration session that lasts as long as the request is open |
+| `/api/config/export` | The running configuration to download, secrets hidden; `?format=json`; `?secrets=1` on the local socket for a backup |
+| `/api/config/file` | Local socket only: `GET ?path=P` reads a file, `POST ?path=P&from=running\|startup` writes the configuration to one |
+| `/api/config/erase` | `POST ?confirm=yes`, local socket only: `erase startup-config` |
 | `/api/logs` | `?n=N`: the last N log lines |
-| `/metrics` | Prometheus text for the WireGuard mesh, only on the `metrics listen` address (not on the API socket) |
+| `/api/logs/clear` | POST: `clear logging` |
+| `/api/logs/persistent` | `?n=N`: the last N lines of the persistent log files; 404 when persistent logging is off |
+| `/api/logging` | Logging levels, destinations and counters (`show logging`) |
+| `/api/system/clock` | GET: time, zone, UTC offset, `source` (`ntp`, `kernel`, `none`), `synchronized`. POST `?time=RFC3339` (local socket only): `clock set` |
+| `/api/ntp` | NTP status and associations; 404 when NTP is not configured |
+| `/api/ip/forward-protocol` | UDP broadcast forwarding: ports, interfaces with helpers, counters (`show ip forward-protocol`) |
+| `/api/system/sysctl` | Configured kernel parameters with current and original values (`show sysctl`) |
+| `/api/tftp-server` | TFTP server files, listening address or start error, and counters (`show tftp-server`) |
+| `/api/snmp` | SNMP agent status and counters (`show snmp`), with `informs` (`sent`, `acknowledged`, `failed`, `retries`, `dropped`, `pending`) once one was sent; 404 when no community or user is configured |
+| `/api/sflow` | `show sflow`: `running`, `collector`, `vrf`, `port`, `agent_ip`, `sampling_rate`, `poll_interval`, `max_header`, `datagrams`, `flow_samples`, `counter_samples`, `send_errors`, `error`, `data_sources` (`interface`, `ifindex`, `samples`, `error`) |
+| `/api/flow` | `?cache=N`: flow monitors, exporters and up to N followed connections (`show flow`); 404 without `ip flow monitor` |
+| `/api/metrics` | Prometheus text exposition; 404 without `ip http metrics`. Also served as `/metrics` on the web listener |
+| `/api/system/resources` | `?top=N`: uptime, load, CPU, the N busiest processes, memory, file systems, sensors, platform |
+| `/api/aaa/session` | POST, local socket only: the CLI registers its session (exec authorization and accounting); answers its ID, line, privilege. `/api/aaa/session/stop` ends it |
+| `/api/aaa/command` | POST `{"line","mode","seq"}`, local socket only: command authorization and accounting of one CLI line; `{"permitted":bool}` |
+| `/api/aaa/sessions` | Management sessions (`show users`) |
+| `/api/aaa/clear` | POST `?line=vty+N` or `?user=NAME`: end sessions (`clear line`, `clear users`) |
+| `/api/aaa/servers` | RADIUS and TACACS+ server counters (`show aaa servers`) |
+| `/api/aaa/lockout` | Local users' failed logins and lockouts; POST `/api/aaa/lockout/clear?user=NAME` (empty: all) unlocks |
+| `/api/system/session` | The caller's user and privilege, the exec banner, exec-timeouts, a scheduled reload, whether a confirmed commit is on trial |
+| `/api/system/reload/schedule` | GET: the scheduled reload. POST `?in=MMM\|HHH:MM` or `?at=HH:MM[&date=DAY MONTH][&reason=TEXT]` (local socket only): schedule one |
+| `/api/system/reload/cancel` | POST (local socket only): `reload cancel` |
+| `/api/system/watchdog` | `show watchdog`: `configured`, `device`, `identity`, `timeout`, `armed`, `healthy`, `failing`, `keepalives`, `last_keepalive`, `error`, `checks` |
+| `/api/system/login` | `show login`: `configured`, `block` (`block_for`, `attempts`, `within`), `password_min_length`, `blocked` |
+| `/api/event-manager` | `show event manager policy registered`: per applet `name`, `event`, `runs`, `failures`, `skipped`, `running`, `last_run`, `last_result` |
+| `/api/event-manager/history` | `show event manager history events`: per run `time`, `applet`, `trigger`, `duration_seconds`, `result`, `output` |
+| `/api/event-manager/run` | POST `?name=APPLET` (local socket only): `event manager run NAME` |
+| `/api/system/kron` | `show kron schedule`: per occurrence `name`, `schedule`, `next`, `done`, `runs`, `failures`, `last_run`, `last_result`, `last_output` |
+| `/metrics` | Prometheus text for the WireGuard mesh, only on the `metrics listen` address (not on the API socket). On the web listener, with `ip http metrics`: the router's metrics (monitoring.md) |
 
 When a BGP RPKI cache is configured, prefix detail includes the validation result on received unicast paths. The corresponding `/api/bgp/rib` field is `rpki` (valid, invalid or not-found). Rejected routes are absent from the accepted table.
 

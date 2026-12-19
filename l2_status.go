@@ -100,6 +100,16 @@ type ChannelStatus struct {
 	Protocol string          `json:"protocol"` // LACP, static
 	Up       bool            `json:"up"`
 	Members  []ChannelMember `json:"members"`
+	// interfaces area: bonding details for "show etherchannel detail"
+	Mode        string `json:"mode,omitempty"`   // kernel bonding mode (802.3ad, active-backup, ...)
+	Active      string `json:"active,omitempty"` // currently active member (active-backup, tlb, alb)
+	Primary     string `json:"primary,omitempty"`
+	MIIMon      int    `json:"miimon,omitempty"`       // ms
+	ARPInterval int    `json:"arp_interval,omitempty"` // ms
+	ARPTargets  string `json:"arp_targets,omitempty"`
+	MinLinks    int    `json:"min_links,omitempty"`
+	LACPRate    string `json:"lacp_rate,omitempty"`
+	SysPrio     int    `json:"system_priority,omitempty"`
 }
 
 type ChannelMember struct {
@@ -107,6 +117,21 @@ type ChannelMember struct {
 	Bundled bool   `json:"bundled"`           // actively in the aggregate
 	Partner string `json:"partner,omitempty"` // partner system MAC (LACP)
 	Link    string `json:"link"`              // MII status
+	// interfaces area
+	Failures int    `json:"link_failures"`
+	Speed    string `json:"speed,omitempty"`
+	Duplex   string `json:"duplex,omitempty"`
+}
+
+// bondModeNames maps /proc/net/bonding's mode text to the kernel's mode name.
+var bondModeNames = map[string]string{
+	"IEEE 802.3ad Dynamic link aggregation": "802.3ad",
+	"fault-tolerance (active-backup)":       "active-backup",
+	"load balancing (xor)":                  "balance-xor",
+	"load balancing (round-robin)":          "balance-rr",
+	"fault-tolerance (broadcast)":           "broadcast",
+	"transmit load balancing":               "balance-tlb",
+	"adaptive load balancing":               "balance-alb",
 }
 
 var stpStates = map[string]string{"0": "disabled", "1": "listening", "2": "learning", "3": "forwarding", "4": "blocking"}
@@ -309,6 +334,41 @@ func parseBonding(id int, dev, txt string) ChannelStatus {
 		case "Bonding Mode":
 			if strings.Contains(v, "802.3ad") {
 				cs.Protocol = "LACP"
+			}
+			cs.Mode = orStr(bondModeNames[v], v)
+		case "Currently Active Slave":
+			if v != "None" {
+				cs.Active = v
+			}
+		case "Primary Slave":
+			if f := strings.Fields(v); len(f) > 0 && f[0] != "None" {
+				cs.Primary = f[0]
+			}
+		case "MII Polling Interval (ms)":
+			cs.MIIMon = atoiDef(v)
+		case "ARP Polling Interval (ms)":
+			cs.ARPInterval = atoiDef(v)
+		case "ARP IP target/s (n.n.n.n form)":
+			cs.ARPTargets = v
+		case "Min links":
+			cs.MinLinks = atoiDef(v)
+		case "LACP rate":
+			cs.LACPRate = v
+		case "System priority":
+			if cur == nil {
+				cs.SysPrio = atoiDef(v)
+			}
+		case "Link Failure Count":
+			if cur != nil {
+				cur.Failures = atoiDef(v)
+			}
+		case "Speed":
+			if cur != nil {
+				cur.Speed = v
+			}
+		case "Duplex":
+			if cur != nil {
+				cur.Duplex = v
 			}
 		case "Active Aggregator Info":
 			inActive = true

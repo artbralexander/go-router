@@ -40,7 +40,7 @@ func TestMDNSConfig(t *testing.T) {
 	for _, n := range c.BGP.Neighbors {
 		e := c.BGP.effective(n)
 		on[n.Address] = e.MDNS
-		if len(e.Families) != 0 {
+		if !reflect.DeepEqual(e.Families, []string{"ipv4", "ipv6"}) { // text without "bgp default ipv4-unicast": the old default
 			t.Fatal("mdns activation changed the unicast families", e.Families)
 		}
 	}

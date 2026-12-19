@@ -7,14 +7,57 @@ import (
 	"sync"
 )
 
-// logBuffer keeps the most recent log lines for "show logging".
-var logBuffer = &logRing{max: 2000}
+// logBuffer keeps the most recent log lines for "show logging", up to
+// "logging buffered SIZE" bytes (syslog.go).
+var logBuffer = &logRing{maxBytes: defaultLogBuffer}
 
 type logRing struct {
-	mu    sync.Mutex
-	max   int
-	lines []string
-	part  string
+	mu       sync.Mutex
+	max      int // lines, 0: no limit
+	maxBytes int // bytes, 0: no limit
+	bytes    int
+	lines    []string
+	part     string
+}
+
+// resize sets the byte limit and drops what no longer fits.
+func (r *logRing) resize(n int) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.maxBytes = n
+	r.trim()
+}
+
+// size returns the limit and the bytes held.
+func (r *logRing) size() (limit, used int) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.maxBytes, r.bytes
+}
+
+func (r *logRing) clear() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.lines, r.bytes = nil, 0
+}
+
+func (r *logRing) trim() {
+	drop := 0
+	if r.max > 0 && len(r.lines) > r.max {
+		drop = len(r.lines) - r.max
+	}
+	used := r.bytes
+	for _, l := range r.lines[:drop] {
+		used -= len(l) + 1
+	}
+	for r.maxBytes > 0 && used > r.maxBytes && drop < len(r.lines) {
+		used -= len(r.lines[drop]) + 1
+		drop++
+	}
+	if drop > 0 {
+		r.lines = append([]string(nil), r.lines[drop:]...)
+	}
+	r.bytes = used
 }
 
 // Write splits the text handler's output into lines.
@@ -27,11 +70,10 @@ func (r *logRing) Write(p []byte) (int, error) {
 	for _, l := range parts[:len(parts)-1] {
 		if l != "" {
 			r.lines = append(r.lines, l)
+			r.bytes += len(l) + 1
 		}
 	}
-	if extra := len(r.lines) - r.max; extra > 0 {
-		r.lines = append([]string(nil), r.lines[extra:]...)
-	}
+	r.trim()
 	return len(p), nil
 }
 

@@ -51,6 +51,9 @@ type vpnImport struct {
 	Ifindex   int        // L3VNI bridge in the VRF (EVPN type-5)
 	PeerID    netip.Addr
 	PeerAddr  netip.Addr
+	// SrcVRF: leaked from this local VRF (vrfleak_bgp.go); the RIB's "leak" route
+	// forwards it, so the path adds no BGP route to the RIB
+	SrcVRF string
 }
 
 func (p *bgpPath) isLocal() bool { return p.src == nil && p.importKey == "" }
@@ -251,6 +254,8 @@ func (b *BGP) checkMaxPrefix(s *session) {
 
 // handleUpdate applies a received UPDATE from session s.
 func (b *BGP) handleUpdate(s *session, u *bgpUpdateMsg) {
+	b.log.Debug("UPDATE received", "peer", s.peer.addr, "nlri", len(u.NLRI), "withdrawn", len(u.Withdrawn),
+		"mp_reach", u.MPReach != nil, "mp_unreach", u.MPUnreach != nil, "malformed", u.Malformed) // "debug ip bgp"
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if s.families[famRTC] {
@@ -261,8 +266,10 @@ func (b *BGP) handleUpdate(s *session, u *bgpUpdateMsg) {
 		switch {
 		case u.MPUnreach != nil && len(u.MPUnreach.NLRI) == 0:
 			b.endOfRIB(s.peer, u.MPUnreach.Fam.ribFamily()) // End-of-RIB (RFC 4724)
+			b.grEOR(s, u.MPUnreach.Fam)
 		case u.MPUnreach == nil && u.Attrs == nil:
 			b.endOfRIB(s.peer, famIPv4)
+			b.grEOR(s, famIPv4)
 		}
 	}
 	bad := u.Malformed != ""
@@ -396,7 +403,9 @@ func (b *BGP) sessionUp(s *session) {
 		}
 	}
 	b.evalCond(s)
+	b.grReopened(s)
 	b.sendFullTable(s)
+	b.grCheckLocked()
 }
 
 func (b *BGP) sendFullTable(s *session) {
@@ -413,19 +422,12 @@ func (b *BGP) sendFullTable(s *session) {
 	b.exportMany(s, ns)
 	b.defaultOriginate(s)
 	b.rtcDefault(s)
-	// End-of-RIB markers (RFC 4724)
-	fams := make([]afiSafi, 0, len(s.families))
-	for f := range s.families {
-		fams = append(fams, f)
+	// End-of-RIB markers (RFC 4724), kept back while a restart defers (bgp_grrestart.go)
+	if b.grDefer {
+		s.eorOwed = true
+		return
 	}
-	sort.Slice(fams, func(i, j int) bool { return fams[i] < fams[j] })
-	for _, f := range fams {
-		if f == famIPv4 {
-			s.enqueue(encodeUpdate(&bgpUpdateMsg{}, s.as4))
-		} else {
-			s.enqueue(encodeMPUpdate(f, nil, nil, nil, s.as4, nil))
-		}
-	}
+	b.sendEOR(s)
 }
 
 func (b *BGP) sessionDown(s *session) {
@@ -453,7 +455,7 @@ func (b *BGP) sessionDown(s *session) {
 	for n, d := range b.dests {
 		for _, x := range d.paths {
 			if x.src == s {
-				if !n.Fam.flow() && !s.bfdFailed.Load() && x.importKey == "" && s.grFams[s.wireFamily(n.Fam)] && !s.peer.cfg.overlay() && !s.peer.removed.Load() {
+				if !n.Fam.flow() && !s.bfdFailed.Load() && x.importKey == "" && !s.peer.cfg.overlay() && !s.peer.removed.Load() && b.keepOnDown(s, n.Fam, x) { // GR and LLGR (bgp_llgr.go)
 					x.stale = true
 					kept[n.Fam] = true
 				} else {
@@ -464,7 +466,7 @@ func (b *BGP) sessionDown(s *session) {
 		}
 	}
 	if len(kept) > 0 {
-		b.startStale(s, kept)
+		b.startRetention(s, kept) // bgp_llgr.go
 	}
 }
 
@@ -562,11 +564,21 @@ func adjInFor(c NeighborConfig) map[nlri]adjInRoute {
 
 // better reports whether path x is preferred over y (RFC 4271 9.1.2.2 plus common tie-breaks).
 func (b *BGP) better(x, y *bgpPath) bool {
+	ok, _ := b.betterWhy(x, y)
+	return ok
+}
+
+// betterWhy is better with the step that decided, named as FRR names it
+// ("show ip bgp PREFIX": best (REASON)).
+func (b *BGP) betterWhy(x, y *bgpPath) (bool, string) {
+	if lx, ly := x.llgrStale(), y.llgrStale(); lx != ly { // least preferred (RFC 9494 4.3, bgp_llgr.go)
+		return ly, "LLGR stale"
+	}
 	if x.weight != y.weight {
-		return x.weight > y.weight
+		return x.weight > y.weight, "Weight"
 	}
 	if x.isLocal() != y.isLocal() {
-		return x.isLocal()
+		return x.isLocal(), "Local Route"
 	}
 	lp := func(p *bgpPath) uint32 {
 		if p.Attrs.HasLocalPref {
@@ -578,39 +590,39 @@ func (b *BGP) better(x, y *bgpPath) bool {
 		return 100
 	}
 	if lx, ly := lp(x), lp(y); lx != ly {
-		return lx > ly
+		return lx > ly, "Local Pref"
 	}
 	if !b.cfg.ASPathIgnore {
 		if lx, ly := x.Attrs.asPathLen(), y.Attrs.asPathLen(); lx != ly {
-			return lx < ly
+			return lx < ly, "AS Path"
 		}
 	}
 	if x.Attrs.Origin != y.Attrs.Origin {
-		return x.Attrs.Origin < y.Attrs.Origin
+		return x.Attrs.Origin < y.Attrs.Origin, "Origin"
 	}
 	if b.cfg.AlwaysCompareMED || x.Attrs.neighborAS() == y.Attrs.neighborAS() {
 		if mx, my := b.med(x.Attrs), b.med(y.Attrs); mx != my {
-			return mx < my
+			return mx < my, "MED"
 		}
 	}
 	if x.isLocal() {
-		return false
+		return false, "Nothing left to compare"
 	}
 	// imported VPN paths count as internal
 	if xi, yi := x.internal(), y.internal(); xi != yi {
-		return !xi
+		return !xi, "Peer Type"
 	}
 	// the nearest exit: lowest IGP metric to the next hop (RFC 4271 9.1.2.2 e)
 	if x.igp != y.igp {
-		return x.igp < y.igp
+		return x.igp < y.igp, "IGP Metric"
 	}
 	// a direct mesh session beats the same route learned through an anchor
 	if xd, yd := x.src != nil && x.src.peer.cfg.WGDirect, y.src != nil && y.src.peer.cfg.WGDirect; xd != yd {
-		return xd
+		return xd, "Direct mesh session"
 	}
 	// two eBGP paths: keep the older one (as FRR does) unless compare-routerid is set
 	if !x.internal() && !b.cfg.CompareRouterID && x.src != nil && y.src != nil && !x.learned.Equal(y.learned) {
-		return x.learned.Before(y.learned)
+		return x.learned.Before(y.learned), "Older Path"
 	}
 	xid, xa := x.origin()
 	yid, ya := y.origin()
@@ -621,15 +633,15 @@ func (b *BGP) better(x, y *bgpPath) bool {
 		yid = o
 	}
 	if c := xid.Compare(yid); c != 0 {
-		return c < 0
+		return c < 0, "Router ID"
 	}
 	if lx, ly := len(x.Attrs.ClusterList), len(y.Attrs.ClusterList); lx != ly {
-		return lx < ly
+		return lx < ly, "Cluster length"
 	}
 	if c := xa.Compare(ya); c != 0 {
-		return c < 0
+		return c < 0, "Neighbor IP"
 	}
-	return x.importKey < y.importKey
+	return x.importKey < y.importKey, "Nothing left to compare"
 }
 
 // med is the MED used in comparisons; a missing MED is 0, or the worst value
@@ -854,6 +866,9 @@ func (b *BGP) syncMainRIB(p netip.Prefix, best *bgpPath, multi []*bgpPath) {
 
 // pathRoute is the main RIB route a path stands for, or nil if it has none.
 func (b *BGP) pathRoute(p netip.Prefix, best *bgpPath) *Route {
+	if best != nil && best.vpn != nil && best.vpn.SrcVRF != "" {
+		return nil
+	}
 	if best != nil && best.vpn != nil {
 		// imported into a VRF: through the MPLS VPN label or the L3VNI
 		v := best.vpn
@@ -872,9 +887,9 @@ func (b *BGP) pathRoute(p netip.Prefix, best *bgpPath) *Route {
 	if best == nil || best.src == nil {
 		return nil
 	}
-	dist := uint8(distEBGP)
+	dist := b.distance(false) // protocols area (bgp_qol.go)
 	if best.src.peer.ibgp {
-		dist = distIBGP
+		dist = b.distance(true)
 	}
 	r := &Route{Prefix: p, NextHop: best.Attrs.NextHop, Proto: "bgp", Distance: dist, Metric: best.Attrs.MED}
 	if len(best.extra) == 3 {
@@ -1077,6 +1092,9 @@ func (b *BGP) exportAttrs(s *session, best *bgpPath) *pathAttrs {
 			return nil
 		}
 	}
+	if best.llgrStale() && !s.llgrPeer() {
+		return nil // long-lived stale routes only to neighbors that understand them (RFC 9494 4.5)
+	}
 	a := best.Attrs.clone()
 	fam := best.NLRI.Fam
 	nhSelf := !peerIBGP && !s.peer.confed && !s.peer.cfg.NextHopUnchanged && !s.peer.cfg.RouteServerClient || best.src == nil || s.peer.cfg.NextHopSelf
@@ -1198,6 +1216,7 @@ func (b *BGP) exportAttrs(s *session, best *bgpPath) *pathAttrs {
 		}
 	}
 	a = b.exportPolicy(s, best, a)
+	a = keepLLGRStale(best, a) // bgp_llgr.go
 	if fam.flow() && a != nil && !discardAction(a) {
 		return nil
 	}
@@ -1210,7 +1229,32 @@ func (b *BGP) exportAttrs(s *session, best *bgpPath) *pathAttrs {
 			a.NextHop = best.Attrs.NextHop
 		}
 	}
+	if a != nil && !b.attrsFit(s, best.NLRI, a) {
+		return nil // withdrawn instead, so the neighbor does not keep an older version
+	}
 	return a
+}
+
+// updateRoom is what an UPDATE needs besides the path attributes for one route: the
+// header, the two length fields, MP_REACH_NLRI's own fields with the longest next hop,
+// and a generous NLRI (an EVPN MAC/IP route is 54 bytes).
+const updateRoom = bgpHeaderLen + 4 + 4 + 5 + 32 + 64
+
+// attrsFit reports whether a route with these attributes fits in one UPDATE (4096
+// bytes). One that does not, say from a long AS path or thousands of communities, is
+// not advertised: a longer message makes the neighbor reset the session.
+func (b *BGP) attrsFit(s *session, n nlri, a *pathAttrs) bool {
+	if len(encodeAttrs(a, s.as4, a.NextHop.Is4()))+updateRoom <= bgpMaxLen {
+		return true
+	}
+	s.peer.oversize.Add(1)
+	if now := time.Now(); now.Sub(s.oversizeLog) >= time.Minute {
+		s.oversizeLog = now
+		b.log.Warn("route not advertised: its path attributes do not fit in a BGP message",
+			"peer", s.peer.addr, "prefix", n.Prefix, "as_path_length", a.asPathLen(),
+			"communities", len(a.Communities)+len(a.ExtCommunities)+len(a.LargeCommunities), "total", s.peer.oversize.Load())
+	}
+	return false
 }
 
 // ---------------------------------------------------------------- status
@@ -1229,8 +1273,10 @@ type BGPNeighborStatus struct {
 	MsgOut   uint64         `json:"msg_out"`
 	// RFC 7606: UPDATEs whose routes were treated as withdrawn, and malformed
 	// attributes that were dropped, since the daemon started.
-	Malformed    uint64            `json:"malformed_updates,omitempty"`
-	Discarded    uint64            `json:"discarded_attributes,omitempty"`
+	Malformed uint64 `json:"malformed_updates,omitempty"`
+	Discarded uint64 `json:"discarded_attributes,omitempty"`
+	// routes not advertised because their attributes do not fit in a message
+	Oversize     uint64            `json:"oversize_routes,omitempty"`
 	LastError    string            `json:"last_error,omitempty"`
 	Description  string            `json:"description,omitempty"`
 	Configured   []string          `json:"configured_families,omitempty"`
@@ -1238,6 +1284,11 @@ type BGPNeighborStatus struct {
 	AdjIn        map[string]int    `json:"prefixes_stored,omitempty"` // pre-policy, with soft-reconfiguration
 	RouteRefresh bool              `json:"route_refresh,omitempty"`
 	AddPath      map[string]string `json:"addpath,omitempty"` // family -> "RX", "TX" or "RX and TX" (negotiated)
+	// GR is the graceful restart state with this neighbor (bgp_grrestart.go)
+	GR *BGPNeighborGR `json:"graceful_restart,omitempty"`
+	// peer templates the neighbor inherits (bgp_template.go)
+	InheritSession string `json:"inherit_peer_session,omitempty"`
+	InheritPolicy  string `json:"inherit_peer_policy,omitempty"`
 }
 
 type BGPRouteStatus struct {
@@ -1265,6 +1316,9 @@ type BGPRouteStatus struct {
 	IGPMetric    uint32 `json:"igp_metric,omitempty"`
 	Imported     string `json:"imported_from,omitempty"` // VRF: the VPN route this was imported from
 	RD           string `json:"rd,omitempty"`            // VPN families: the route distinguisher (Prefix is the plain prefix)
+	LeakedFrom   string `json:"leaked_from,omitempty"`   // VRF: leaked from this local VRF (vrfleak_bgp.go)
+	BestReason   string `json:"best_reason,omitempty"`   // the best path: the selection step that decided
+	Stale        bool   `json:"stale,omitempty"`         // kept for a restarting neighbor (graceful restart)
 }
 
 func (b *BGP) NeighborStatus() []BGPNeighborStatus {
@@ -1305,13 +1359,14 @@ func (b *BGP) NeighborStatus() []BGPNeighborStatus {
 			stored[s] = st
 		}
 	}
+	grs := b.grNeighbors()
 	b.mu.Unlock()
 	var out []BGPNeighborStatus
 	for _, p := range b.peerMap() {
 		p.mu.Lock()
 		st := BGPNeighborStatus{
 			Address: p.addr.String(), RemoteAS: p.remoteAS(), State: p.state, Type: "ebgp",
-			MsgIn: p.msgIn.Load(), MsgOut: p.msgOut.Load(), Malformed: p.malformed.Load(), Discarded: p.discarded.Load(), LastError: p.lastError, Description: p.cfg.Description,
+			MsgIn: p.msgIn.Load(), MsgOut: p.msgOut.Load(), Malformed: p.malformed.Load(), Discarded: p.discarded.Load(), Oversize: p.oversize.Load(), LastError: p.lastError, Description: p.cfg.Description,
 			SoftIn: p.cfg.SoftReconfigIn,
 		}
 		if p.confed {
@@ -1324,6 +1379,9 @@ func (b *BGP) NeighborStatus() []BGPNeighborStatus {
 			st.Configured = append(st.Configured, f.String())
 		}
 		sort.Strings(st.Configured)
+		if p.noFamily {
+			st.State, st.LastError = "Idle", "not active in any address family" // bgp_af.go
+		}
 		if s := p.est; s != nil {
 			st.RouterID = s.remoteID.String()
 			st.Uptime = time.Since(p.upSince).Round(time.Second).String()
@@ -1346,6 +1404,11 @@ func (b *BGP) NeighborStatus() []BGPNeighborStatus {
 				st.PfxRcvd = map[string]int{}
 			}
 		}
+		st.GR = grs[p]
+		st.InheritSession, st.InheritPolicy = p.cfg.InheritSession, p.cfg.InheritPolicy // bgp_template.go
+		if st.GR == nil && b.cfg.GracefulRestart && !p.cfg.GracefulRestartDisable {
+			st.GR = &BGPNeighborGR{Advertised: true, RestartTime: orInt(b.cfg.RestartTime, 120)}
+		}
 		p.mu.Unlock()
 		out = append(out, st)
 	}
@@ -1364,11 +1427,39 @@ func (b *BGP) RIBStatus() []BGPRouteStatus {
 	var out []BGPRouteStatus
 	for _, n := range ns {
 		d := b.dests[n]
+		why := b.bestReason(d)
 		for _, x := range d.paths {
-			out = append(out, routeStatus(n, x, x == d.best))
+			st := routeStatus(n, x, x == d.best)
+			if x == d.best {
+				st.BestReason = why
+			}
+			out = append(out, st)
 		}
 	}
 	return out
+}
+
+// bestReason names the step of best-path selection that made d's best path win
+// over the next best usable path ("show ip bgp PREFIX", as FRR shows it). Caller
+// holds mu.
+func (b *BGP) bestReason(d *bgpDest) string {
+	if d.best == nil {
+		return ""
+	}
+	var second *bgpPath
+	for _, x := range d.paths {
+		if x == d.best || x.damped || x.unreach {
+			continue
+		}
+		if second == nil || b.better(x, second) {
+			second = x
+		}
+	}
+	if second == nil {
+		return "First path received"
+	}
+	_, why := b.betterWhy(d.best, second)
+	return why
 }
 
 // routeStatus describes one path for the API and CLI.
@@ -1376,7 +1467,7 @@ func routeStatus(n nlri, x *bgpPath, best bool) BGPRouteStatus {
 	r := BGPRouteStatus{Validation: x.validation, Family: n.Fam.String(), Prefix: n.String(), Best: best, ASPath: x.Attrs.asPathString(),
 		Origin: []string{"i", "e", "?"}[x.Attrs.Origin], From: "local", ExtComm: extCommsText(x.Attrs.ExtCommunities),
 		Weight: x.weight, Comm: communitiesString(x.Attrs.Communities), LargeComm: largeCommsString(x.Attrs.LargeCommunities)}
-	r.Inaccessible, r.IGPMetric = x.unreach, x.igp
+	r.Inaccessible, r.IGPMetric, r.Stale = x.unreach, x.igp, x.stale
 	if isVPN(n.Fam) {
 		r.RD, r.Prefix = n.RD.String(), n.Prefix.String()
 	}
@@ -1396,7 +1487,9 @@ func routeStatus(n nlri, x *bgpPath, best bool) BGPRouteStatus {
 			r.PeerID = x.src.remoteID.String()
 		}
 	}
-	if v := x.vpn; v != nil {
+	if v := x.vpn; v != nil && v.SrcVRF != "" {
+		r.Imported, r.LeakedFrom = v.From, v.SrcVRF
+	} else if v != nil {
 		r.From, r.Internal, r.Imported = v.PeerAddr.String(), true, v.From
 		if v.PeerID.IsValid() {
 			r.PeerID = v.PeerID.String()

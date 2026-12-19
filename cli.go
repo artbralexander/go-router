@@ -16,6 +16,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"text/tabwriter"
 	"time"
 	"unicode"
@@ -47,10 +48,12 @@ type cliNode struct {
 	multi  bool                               // several lines may coexist (ip route, neighbor activate, ...)
 	keyLen int                                // tokens identifying the setting a new line replaces (0 = up to the last keyword)
 	neg    bool                               // "no <line>" is itself stored as a config line (no ip routing)
+	pref   bool                               // wins an ambiguous abbreviation, as IOS's "sh log" is show logging
 }
 
 type cliCtx struct {
 	candidate *cfgSession
+	mgmt      cliMgmt // configuration sessions, locks and confirmed commits (cli_cfgmgmt.go)
 
 	applied  string // what the last config POST applied without a restart ("policy")
 	api      string
@@ -59,11 +62,15 @@ type cliCtx struct {
 	clock    func() time.Time
 	readLine func(prompt string) (string, error) // input for configure terminal
 	pending  func() bool                         // more input is already waiting (a paste or a script)
+	idle     time.Duration                       // exec-timeout of this line (interactive only)
+	restore  func()                              // puts the terminal back before an idle exit
 	cisco    bool                                // "interface-naming cisco": show and accept IOS interface names
+	priv     int                                 // session privilege from /api/system/session (0: not asked, full)
 	cur      *cliNode                            // grammar of the current mode (nil = exec)
 	vrf      string                              // VRF of the running show command ("" = default)
 	// capture runs a command and returns its output (tests replace it; nil = exec).
 	capture func(name string, args ...string) ([]byte, error)
+	line    string // the command line being run (diagnostics read their options from it)
 }
 
 // apiPath adds the current VRF to an API path.
@@ -156,6 +163,8 @@ func paramValid(word, tok string) bool {
 	case "X:X::X/M":
 		p, err := netip.ParsePrefix(tok)
 		return err == nil && p.Addr().Is6()
+	case "HOSTNAME": // a DNS name, never an address (tunnels area, tunnel_l2.go)
+		return validDNSName(tok)
 	case "PEER-GROUP":
 		_, err := netip.ParseAddr(tok)
 		return err != nil
@@ -226,7 +235,8 @@ func cliTree() *cliNode {
 		if fam != "l2vpn-evpn" {
 			out = append(out,
 				param(addr, "Network in the BGP routing table (longest match)").do(func(c *cliCtx, a []string) error { return c.showBGPPrefix(fam, a[0]) }),
-				param(pfx, "Exact prefix").do(func(c *cliCtx, a []string) error { return c.showBGPPrefix(fam, a[0]) }))
+				param(pfx, "Exact prefix", bgpLongerPrefixes(fam)).do(func(c *cliCtx, a []string) error { return c.showBGPPrefix(fam, a[0]) }))
+			out = append(out, bgpShowFilters(fam)...) // protocols area (cli_protocols.go)
 		}
 		return out
 	}
@@ -260,7 +270,7 @@ func cliTree() *cliNode {
 			param("WORD", "List name").do(func(c *cliCtx, a []string) error { return c.showCommList(kind, a[0]) }),
 		).do(func(c *cliCtx, _ []string) error { return c.showCommList(kind, "") })
 	}
-	return kw("", "",
+	return aaaCLI(ifaceCLI(kw("", "", // AAA area: show users, clear line (cli_aaa.go)
 		kw("show", "Show running system information",
 			kw("version", "System hardware and software status").do(func(c *cliCtx, _ []string) error { return c.showVersion() }),
 			kw("boot", "System image slots").do(func(c *cliCtx, _ []string) error { return c.showBoot() }),
@@ -268,9 +278,10 @@ func cliTree() *cliNode {
 				kw("interface", "Show interface configuration",
 					interfaceParam("Interface name").do(func(c *cliCtx, a []string) error { return c.showRunningInterface(a[0]) })),
 			).do(running),
-			kw("tech-support", "Show system information for Tech-Support").do(func(c *cliCtx, _ []string) error { return c.showTechSupport() }),
-			kw("logging", "Show the contents of logging buffers").do(func(c *cliCtx, _ []string) error { return c.showLogging(200) }),
+			kw("tech-support", "Show system information for Tech-Support", techArchiveNode()).do(func(c *cliCtx, _ []string) error { return c.showTechSupport() }),
+			kw("logging", "Show the contents of logging buffers", loggingShowNodes()...).do(func(c *cliCtx, _ []string) error { return c.showLoggingFull(200) }).preferred(),
 			kw("startup-config", "Contents of startup configuration").do(func(c *cliCtx, _ []string) error { return c.showStartup() }),
+		).with(cfgMgmtShowNodes()...).with(systemShowNodes()...).with(monitoringShowNodes()...).with(eemShowNodes()...).with(portSecShowNodes()...).with(sflowShowNodes()...).with(consistencyShowNodes()...).with( // archive, commit history, locks: cli_cfgmgmt.go
 			kw("interfaces", "Interface status and configuration",
 				kw("brief", "Brief summary").do(func(c *cliCtx, _ []string) error { return c.showInterfaces() }),
 				kw("status", "Line status").do(func(c *cliCtx, _ []string) error { return c.showInterfacesStatus() }),
@@ -297,18 +308,26 @@ func cliTree() *cliNode {
 					kw("interface", "Interface keyword", interfaceParam("Interface name").do(func(c *cliCtx, a []string) error { return c.showMACTable(0, a[0], "") })),
 					kw("dynamic", "Dynamic entries").do(func(c *cliCtx, _ []string) error { return c.showMACTable(0, "", "dynamic") }),
 					kw("static", "Static entries").do(func(c *cliCtx, _ []string) error { return c.showMACTable(0, "", "static") }),
+					macAddressNode(), // diagnostics (cli_diag.go)
 				).do(func(c *cliCtx, _ []string) error { return c.showMACTable(0, "", "") }),
 			),
 			kw("etherchannel", "EtherChannel information",
 				kw("summary", "One-line summary per channel-group").do(func(c *cliCtx, _ []string) error { return c.showEtherchannel() }),
+				kw("detail", "Bonding mode, link monitoring and member state").do(func(c *cliCtx, _ []string) error { return c.showEtherchannelDetail() }), // interfaces area
 			).do(func(c *cliCtx, _ []string) error { return c.showEtherchannel() }),
 			kw("crypto", "Encryption information",
 				kw("key", "Keys in the key store",
-					kw("wireguard", "WireGuard keys").do(func(c *cliCtx, _ []string) error { return c.showWireGuardKeys() }))),
+					kw("wireguard", "WireGuard keys").do(func(c *cliCtx, _ []string) error { return c.showWireGuardKeys() }),
+					pkiMyPubKeyNode()), // PKI (cli_pki.go)
+				pkiShowNodes()),
 			kw("wireguard", "WireGuard information", wireGuardShowNode(),
 				kw("mesh", "Check local site advertisement", kw("paths", "Show WireGuard path health and AllowedIPs").do(func(c *cliCtx, _ []string) error { return c.showWGPaths() }), kw("sites", "Show every known site with certificate expiry").do(func(c *cliCtx, _ []string) error { return c.showWGSites() })).do(func(c *cliCtx, _ []string) error { return c.showWGMesh() })).do(func(c *cliCtx, _ []string) error { return c.showWireGuard("") }),
-			kw("pppoe", "PPPoE workers and kernel sessions").do(showPPPoE),
-			kw("processes", "Router components and their health").do(func(c *cliCtx, _ []string) error { return c.showProcesses() }),
+			kw("pppoe", "PPPoE workers and kernel sessions",
+				kw("server", "PPPoE server", kw("sessions", "Subscriber sessions: user, address, MAC, uptime").do(func(c *cliCtx, _ []string) error { return c.showPPPSessions() }))).do(showPPPoE), // pppoe_server.go
+
+			kw("tunnel", "Tunnel interfaces and TCP MSS clamping").do(func(c *cliCtx, _ []string) error { return c.showTunnels() }), // tunnels area (cli_tunnel.go)
+			dmvpnShowNode(), // tunnels area (cli_nhrp.go)
+			kw("processes", "Router components and their health", processNodes()...).do(func(c *cliCtx, _ []string) error { return c.showProcesses() }),
 			kw("lldp", "LLDP information",
 				kw("neighbors", "LLDP neighbor information",
 					kw("detail", "Show detailed information").do(func(c *cliCtx, _ []string) error { return c.showLLDPNeighbors(true, "") }),
@@ -316,18 +335,23 @@ func cliTree() *cliNode {
 				).do(func(c *cliCtx, _ []string) error { return c.showLLDPNeighbors(false, "") }),
 			).do(func(c *cliCtx, _ []string) error { return c.showLLDP() }),
 			kw("bridge", "Bridge Forwarding/Filtering Database").do(func(c *cliCtx, _ []string) error { return c.showBridge() }),
-			kw("clock", "Display the system clock").do(func(c *cliCtx, _ []string) error {
-				fmt.Fprintln(c.out, c.now().Format("15:04:05.000 MST Mon Jan 2 2006"))
-				return nil
-			}),
+			kw("clock", "Display the system clock",
+				kw("detail", "Display detailed information").do(func(c *cliCtx, _ []string) error { return c.showClock(true) }),
+			).do(func(c *cliCtx, _ []string) error { return c.showClock(false) }), // system area (cli_system.go)
 			kw("arp", "ARP table").do(func(c *cliCtx, _ []string) error { return c.runLocal("ip", "-4", "neighbor", "show") }),
 			kw("ip", "IP information",
+				ddnsShowNode(),
+				nhrpShowNode(),   // tunnels area (cli_nhrp.go)
+				dnssecShowNode(), // dns_dnssec_api.go
 				kw("interface", "IP interface status and configuration",
 					kw("brief", "Brief summary of IP status and configuration").do(func(c *cliCtx, _ []string) error { return c.showInterfaces() }),
 					interfaceParam("Interface name").do(func(c *cliCtx, a []string) error { return c.showIPInterface(a[0]) }),
 				).do(func(c *cliCtx, _ []string) error { return c.showIPInterface("") }),
+				ipVRFShowNode(), // cli_consistency.go
 				kw("ssh", "Information on SSH").do(func(c *cliCtx, _ []string) error { return c.showIPSSH() }),
 				kw("protocols", "IP routing protocol process parameters and statistics").do(func(c *cliCtx, _ []string) error { return c.showIPProtocols() }),
+				ipSLAShowNode(), staticShowNode("ipv4"), pbrShowNode(false), // routing area (cli_track.go, cli_static.go)
+				cefNodes("ipv4"), // diagnostics (diag_route.go)
 				pimShowNodes()[0], pimShowNodes()[1], pimShowNodes()[2],
 				kw("arp", "IP ARP table").do(func(c *cliCtx, _ []string) error { return c.runLocal("ip", "-4", "neighbor", "show") }),
 				kw("route", "IP routing table", append(routeCmds("ipv4"), vrfNode(func() *cliNode {
@@ -343,10 +367,11 @@ func cliTree() *cliNode {
 					kw("database", "Database summary").do(func(c *cliCtx, _ []string) error { return c.showOSPFDatabase() }),
 					kw("route", "OSPF routing table").do(func(c *cliCtx, _ []string) error { return c.showRoutes("ipv4", "ospf") }),
 				).do(func(c *cliCtx, _ []string) error { return c.showOSPF() }),
-				kw("dhcp", "DHCP server information",
-					kw("binding", "DHCP address bindings").do(func(c *cliCtx, _ []string) error { return c.showDHCP() }),
-				),
+				dhcpShowNode(),
+				udpForwardShowNode(), // services (udp_forward.go)
 				prefixList(false),
+				aclShowNode("access-lists", "ip"), // firewall (cli_fw.go)
+				natShowNode(),
 			),
 			kw("bfd", "Bidirectional Forwarding Detection",
 				kw("peers", "BFD peers",
@@ -357,12 +382,14 @@ func cliTree() *cliNode {
 					param("WORD", "Peer address").do(func(c *cliCtx, t []string) error { return c.showBFDPeers(t[len(t)-1]) })),
 			),
 			kw("ipv6", "IPv6 information",
-				kw("dhcp", "DHCPv6 server", kw("binding", "DHCPv6 address leases").do(func(c *cliCtx, _ []string) error { return c.showDHCP6() })),
+				dhcp6ShowNode(),     // DHCP area: bindings, statistics, relay (cli_dhcp6pd.go)
+				localPoolShowNode(), // DHCP area: ipv6 local pool
 				kw("interface", "IPv6 interface status and configuration",
 					kw("brief", "Brief summary of IPv6 status and configuration").do(func(c *cliCtx, _ []string) error { return c.showInterfaces() }),
 				),
 				kw("neighbors", "IPv6 neighbor table").do(func(c *cliCtx, _ []string) error { return c.runLocal("ip", "-6", "neighbor", "show") }),
 				prefixList(true),
+				aclShowNode("access-list", "ipv6"), // firewall (cli_fw.go)
 				kw("route", "IPv6 routing table", append(routeCmds("ipv6"), vrfNode(func() *cliNode {
 					return kw("", "", routeCmds("ipv6")...).do(func(c *cliCtx, _ []string) error { return c.showRoutes("ipv6", "") })
 				}))...).do(func(c *cliCtx, _ []string) error { return c.showRoutes("ipv6", "") }),
@@ -373,9 +400,12 @@ func cliTree() *cliNode {
 					kw("route", "OSPFv3 routing table").do(func(c *cliCtx, _ []string) error { return c.showRoutes("ipv6", "ospf6") }),
 				).do(func(c *cliCtx, _ []string) error { return c.showOSPF6() }),
 				kw("ra", "Router advertisement status").do(func(c *cliCtx, _ []string) error { return c.showRA() }),
+				staticShowNode("ipv6"), pbrShowNode(true), // routing area (cli_static.go, cli_pbr.go)
+				cefNodes("ipv6"), // diagnostics (diag_route.go)
 			),
 			kw("bgp", "BGP information",
 				kw("summary", "Summary of BGP neighbor status (all address families)").do(func(c *cliCtx, _ []string) error { return c.showBGPSummary() }),
+				kw("all", "All address families", kw("summary", "Summary of BGP neighbor status per address family").do(func(c *cliCtx, _ []string) error { return c.showBGPSummary() })),
 				neighbors("ipv4-unicast"),
 				kw("ipv4", "Address family",
 					kw("unicast", "Address Family modifier", append(bgpFamily("ipv4-unicast"), neighbors("ipv4-unicast"))...).do(func(c *cliCtx, _ []string) error { return c.showBGP("ipv4-unicast", "") }),
@@ -410,19 +440,32 @@ func cliTree() *cliNode {
 					param("WORD", "AS path access list name").do(func(c *cliCtx, a []string) error { return c.showCommList("as-path", a[0]) }),
 				).do(func(c *cliCtx, _ []string) error { return c.showCommList("as-path", "") }),
 			).do(func(c *cliCtx, _ []string) error { return c.showBGP("ipv4-unicast", "") }),
+			trackShowNode(), // routing area (cli_track.go)
 			kw("vrf", "VRF information",
 				kw("detail", "Detailed VRF information").do(func(c *cliCtx, _ []string) error { return c.showVRF(true) }),
+				vrfLeaksShowNode(), // protocols area (cli_vrfleak.go)
 			).do(func(c *cliCtx, _ []string) error { return c.showVRF(false) }),
 			kw("route-map", "route-map information",
 				param("WORD", "route-map name").do(func(c *cliCtx, a []string) error { return c.showRouteMap(a[0]) }),
 			).do(func(c *cliCtx, _ []string) error { return c.showRouteMap("") }),
-			kw("firewall", "Firewall and NAT ruleset", fwAccelShowNode()).do(func(c *cliCtx, _ []string) error { return c.showFirewall() }),
+			kw("firewall", "Firewall and NAT ruleset", fwAccelShowNode(), fwExplainNode(), fwShadowedNode()).do(func(c *cliCtx, _ []string) error { return c.showFirewall() }),
+			objectGroupShowNode(), // firewall (cli_fw.go)
+			kw("tftp-server", "TFTP server files and statistics").do(func(c *cliCtx, _ []string) error { return c.showTFTP() }), // tftp.go
+			// sysctl.go
+			kw("sysctl", "Configured kernel parameters and their values").do(func(c *cliCtx, _ []string) error { return c.showSysctl() }),
+			aclShowNode("access-lists", ""), zoneShowNodes()[0], zoneShowNodes()[1],
+			qosPolicyMapShow(zoneShowNodes()[2]), qosClassMapShow(), // QoS area (cli_qos.go)
 			nat64ShowNode(),
-			kw("wan", "Internet uplink status").do(func(c *cliCtx, _ []string) error { return c.showKV("/api/wan") }),
-			kw("dns", "DNS forwarder status").do(func(c *cliCtx, _ []string) error { return c.showKV("/api/dns") }),
-			kw("dhcp", "DHCP server information",
-				kw("binding", "DHCP address bindings").do(func(c *cliCtx, _ []string) error { return c.showDHCP() }),
-			),
+			nat66ShowNode(),
+			conntrackShowNode(),
+			kw("wan", "Internet uplink status", wanShowNodes()...).do(func(c *cliCtx, _ []string) error { return c.showKV("/api/wan") }),
+			vrrpShowNode(),     // HA (cli_ha.go)
+			keyChainShowNode(), // protocols area (keychain.go)
+			// HA (cli_redundancy.go)
+			redundancyShowNode(),
+			dnsShowNode(),
+			hostsShowNode(),
+			dhcpShowNode(),
 			kw("mpls", "MPLS information", append(append(mplsShowNodes(), mplsFwdShowNodes()...), l2transportShowNode())...),
 			vppShowNode(),
 			l2vpnShowNode(),
@@ -432,35 +475,52 @@ func cliTree() *cliNode {
 				kw("mac", "MAC addresses", kw("vni", "VNI", kw("all", "All VNIs").do(func(c *cliCtx, _ []string) error { return c.showEVPNMAC() }))).do(func(c *cliCtx, _ []string) error { return c.showEVPNMAC() }),
 			),
 			kw("isis", "IS-IS information", isisShowNodes()...),
-		),
+		).with(diagShowNodes()...), // diagnostics (cli_diag.go)
 		kw("configure", "Enter configuration mode",
-			kw("terminal", "Configure from the terminal").do(func(c *cliCtx, _ []string) error { return c.configure() }),
-		).do(func(c *cliCtx, _ []string) error { return c.configure() }),
+			kw("terminal", "Configure from the terminal", configureTerminalNodes()...).do(func(c *cliCtx, _ []string) error { return c.configure() }),
+		).with(configureNodes()...).do(func(c *cliCtx, _ []string) error { return c.configure() }),
+		rollbackNode(), eraseNode(), moreNode(), archiveExecNode(), // cli_cfgmgmt.go
 		cryptoNode(),
 		kw("write", "Write running configuration to memory",
 			kw("memory", "Write to NV memory").do(func(c *cliCtx, _ []string) error { return c.writeMemory() }),
+			kw("erase", "Erase the startup configuration").do(func(c *cliCtx, _ []string) error { return c.eraseStartup() }),
 		).do(func(c *cliCtx, _ []string) error { return c.writeMemory() }),
 		kw("copy", "Copy from one file to another",
 			kw("running-config", "Copy from current system configuration",
 				kw("startup-config", "Copy to startup configuration").do(func(c *cliCtx, _ []string) error { return c.writeMemory() }),
+				copyRunningFile(),
 			),
-			param("WORD", "Image to copy: http(s)://..., usb:NAME, cdrom:NAME or a path",
+			copyStartupNode(),
+			param("WORD", "Image to copy: http(s)://..., usb:NAME, cdrom:NAME or a path; or a configuration file",
+				kw("running-config", "Merge the file into the running configuration").do(func(c *cliCtx, a []string) error { return c.copyConfig(a[0], "running-config") }),
+				kw("startup-config", "Make the file the startup configuration").do(func(c *cliCtx, a []string) error { return c.copyConfig(a[0], "startup-config") }),
 				param("WORD", "flash: or flash:NAME").do(func(c *cliCtx, a []string) error { return c.copyFile(a) })),
 		),
 		kw("clear", "Reset functions",
+			clearConfigLockNode(),
+			pppoeClearNode(), // PPPoE server (cli_pki.go)
+			// port security (cli_portsec.go)
+			portSecClearNode(),
 			kw("ip", "IP",
 				kw("bgp", "Clear BGP connections", clearTargets()...),
+				dhcpClearNode(),
+				natClearNode(),
+				nhrpClearNode(), // tunnels area (cli_nhrp.go)
 			),
+			kw("ipv6", "IPv6", clearIPv6ACLNode(), dhcp6ClearNode()), // firewall (cli_fw.go), DHCP area
+			clearACLNodes()[0], clearACLNodes()[1],
+			dnsClearNode(),
+			nat66ClearNode(),
+			objectGroupClearNode(),
+			conntrackClearNode(),
+			loggingClearNode(), // system area (cli_system.go)
 		),
-		ciscoPing(),
+		clockExecNode(),
 		ciscoTop()[0], ciscoTop()[1],
-		kw("traceroute", "Trace route to destination", param("WORD", "Trace route to destination address or hostname").do(func(c *cliCtx, a []string) error {
-			return c.runLocal("traceroute", a[0])
-		})),
 		kw("terminal", "Set terminal line parameters", kw("length", "Set number of lines on a screen", param("<0-512>", "Number of lines").do(func(*cliCtx, []string) error { return nil }))),
 		kw("exit", "Exit from the EXEC").do(func(*cliCtx, []string) error { return errExit }),
 		kw("quit", "Exit from the EXEC").do(func(*cliCtx, []string) error { return errExit }),
-	).with(systemCommands()...)
+	).with(systemCommands()...).with(diagExecNodes()...).with(eemExecNodes()...))) // event manager: cli_eem.go // interfaces area (cli_iface.go); diagnostics (cli_diag.go)
 }
 
 var errExit = errors.New("exit")
@@ -496,6 +556,13 @@ func matchChildren(n *cliNode, tok string) []*cliNode {
 	}
 	if len(exact) > 0 {
 		return exact
+	}
+	if len(prefix) > 1 {
+		for _, p := range prefix {
+			if p.pref {
+				return []*cliNode{p}
+			}
+		}
 	}
 	if len(prefix) > 0 {
 		return prefix
@@ -630,6 +697,10 @@ func runCLI(args []string) int {
 		}
 	}
 	c := &cliCtx{api: api, out: os.Stdout, host: "router"}
+	if !c.aaaStart() { // AAA area: exec authorization and accounting (cli_aaa.go)
+		return 1
+	}
+	defer c.aaaStop()
 	c.refreshNaming()
 	var sys map[string]any
 	if err := c.get("/api/system", &sys); err == nil {
@@ -655,6 +726,8 @@ func runCLI(args []string) int {
 	if restore, err := makeRaw(fd); err == nil {
 		restore()
 		fmt.Fprintf(c.out, "\n%s - bgprouter CLI. Type '?' for help, Tab to complete.\n\n", c.host)
+		c.idle = c.startSession() // system area (cli_system.go)
+		c.restore = restore
 		return c.interactive(root, fd)
 	}
 	// piped input: one command per line, no prompts
@@ -693,7 +766,10 @@ func (c *cliCtx) script(root *cliNode) int {
 
 // interactive runs the CLI on a terminal with full line editing.
 func (c *cliCtx) interactive(root *cliNode, fd int) int {
-	ed := newLineEditor(os.Stdin, c.out)
+	var last atomic.Int64
+	last.Store(time.Now().UnixNano())
+	idleWatch(&last, c.idle, c.out, c.restore)
+	ed := newLineEditor(activityReader{os.Stdin, &last}, c.out)
 	ed.raw = func() (func(), error) { return makeRaw(fd) }
 	ed.width = func() int { return termWidth(int(os.Stdout.Fd())) }
 	c.attachEditor(ed, root)
@@ -701,7 +777,7 @@ func (c *cliCtx) interactive(root *cliNode, fd int) int {
 		ed.loadHistory(filepath.Join(home, ".bgprouter_history"))
 	}
 	for {
-		line, err := ed.ReadLine(c.host + "# ")
+		line, err := ed.ReadLine(c.host + c.promptChar() + " ")
 		if err != nil {
 			return 0
 		}
@@ -818,6 +894,7 @@ func (c *cliCtx) exec(root *cliNode, line string) error {
 		return c.runFiltered(func() error { return c.exec(root, cmd) }, op, arg)
 	}
 	line = c.nameLine(cmd) // gi0/0/1 and eth1 both mean what the router calls the port
+	c.line = line
 	n, args, err := parse(root, line)
 	if err != nil {
 		var ce *cliError
@@ -825,6 +902,10 @@ func (c *cliCtx) exec(root *cliNode, line string) error {
 			fmt.Fprintf(c.out, "%s\n%s^\n", line, strings.Repeat(" ", ce.pos))
 		}
 		fmt.Fprintln(c.out, err)
+		return err
+	}
+	if err := c.aaaAuthorize(line, "exec"); err != nil { // AAA area: command authorization (cli_aaa.go)
+		fmt.Fprintf(c.out, "%% %v\n", err)
 		return err
 	}
 	if err := n.run(c, args); err != nil {
@@ -896,6 +977,7 @@ func (c *cliCtx) showVersion() error {
 	}
 	fmt.Fprintf(c.out, "Router ID %s\n", sys.RouterID)
 	fmt.Fprintf(c.out, "Routing protocols enabled: %s\n", strings.Join(sys.Protocols, ", "))
+	c.showVersionSystem() // system area (cli_system.go)
 	return nil
 }
 
@@ -918,6 +1000,25 @@ type ifaceView struct {
 	TxBytes   uint64 `json:"tx_bytes,omitempty"`
 	TxErrors  uint64 `json:"tx_errors,omitempty"`
 	TxDropped uint64 `json:"tx_dropped,omitempty"`
+	// interfaces area (iface_stats.go): error counters, link settings, rates, history
+	RxCRCErrors    uint64 `json:"rx_crc_errors,omitempty"`
+	RxFrameErrors  uint64 `json:"rx_frame_errors,omitempty"`
+	RxOverErrors   uint64 `json:"rx_over_errors,omitempty"`
+	RxMulticast    uint64 `json:"rx_multicast,omitempty"`
+	Collisions     uint64 `json:"collisions,omitempty"`
+	Speed          int    `json:"speed,omitempty"` // Mb/s, when the driver reports it
+	Duplex         string `json:"duplex,omitempty"`
+	Autoneg        bool   `json:"autoneg,omitempty"`
+	LinkNote       string `json:"link_note,omitempty"` // a link setting that is not in effect, and why
+	InBitsPerSec   uint64 `json:"in_bps,omitempty"`    // five-minute averages
+	OutBitsPerSec  uint64 `json:"out_bps,omitempty"`
+	InPktsPerSec   uint64 `json:"in_pps,omitempty"`
+	OutPktsPerSec  uint64 `json:"out_pps,omitempty"`
+	Cleared        bool   `json:"cleared,omitempty"`          // "clear counters" was used
+	ClearedSecs    int64  `json:"cleared_secs,omitempty"`     // since then
+	Flaps          int    `json:"flaps,omitempty"`            // link down events seen
+	LinkChanged    bool   `json:"link_changed,omitempty"`     // a link change was seen since the router started
+	LastChangeSecs int64  `json:"last_change_secs,omitempty"` // since then
 }
 
 func (c *cliCtx) showInterfaces() error {
@@ -967,6 +1068,9 @@ func (c *cliCtx) showOSPF() error {
 	if role != "" {
 		fmt.Fprintf(c.out, "%s\n", role)
 	}
+	ospfQoLLines(c.out, st.DefaultOriginate, st.MaxMetric) // protocols area (ios_protocols.go)
+	igpGRLines(c.out, st.GR)                               // ios_igpgr.go
+	ospfSPFLines(c, st.SPF)                                // ospf_throttle.go
 	if len(st.Areas) == 0 {
 		fmt.Fprintf(c.out, " Area %s: %d interfaces, %d neighbors, %d LSAs, %d routes\n",
 			st.Area, len(st.Interfaces), len(st.Neighbors), len(st.LSDB), len(st.Routes))
@@ -1013,6 +1117,12 @@ func (c *cliCtx) showOSPFInterfaces() error {
 			fmt.Fprintf(c.out, ", Backup Designated router %s", i.BDR)
 		}
 		fmt.Fprintf(c.out, "\n  Neighbor Count is %d\n", i.Nbrs)
+		if i.Auth != "" { // ospf_keychain.go
+			fmt.Fprintf(c.out, "  %s\n", i.Auth)
+		}
+		if i.LDPSync != "" { // ldp_igp_sync.go
+			fmt.Fprintf(c.out, "  %s\n", i.LDPSync)
+		}
 	}
 	return nil
 }
@@ -1151,19 +1261,6 @@ func (c *cliCtx) showEVPNMAC() error {
 		w.Flush()
 	}
 	return nil
-}
-
-func (c *cliCtx) showDHCP() error {
-	var ls []DHCPLeaseStatus
-	if err := c.get("/api/dhcp/leases", &ls); err != nil {
-		return err
-	}
-	w := c.tab()
-	fmt.Fprintln(w, "IP address\tHardware address\tLease expiration\tType\tInterface\tHostname")
-	for _, l := range ls {
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", l.IP, l.MAC, l.Expires, l.State, l.Interface, l.Hostname)
-	}
-	return w.Flush()
 }
 
 func (c *cliCtx) showFirewall() error {

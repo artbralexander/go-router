@@ -41,6 +41,9 @@ func (r *Router) bgpUnit() *unit {
 				r.ensureBFD(c)
 			}
 			b.pol, b.bfd = c.policy, r.bfd
+			if !r.live {
+				r.gr.join(b) // graceful restart (bgp_grrestart.go)
+			}
 			r.bgp = b
 			r.bgpRef.Store(b)
 			r.onStop("bgp", func() {
@@ -115,9 +118,9 @@ func (d *DHCPServer) adopt(old *DHCPServer) {
 	if old == nil {
 		return
 	}
-	for _, p := range d.pools {
-		for _, o := range old.pools {
-			if o.ifname != p.ifname {
+	for _, p := range d.all() {
+		for _, o := range old.all() {
+			if o.name != p.name {
 				continue
 			}
 			o.mu.Lock()

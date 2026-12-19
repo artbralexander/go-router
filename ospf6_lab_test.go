@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/netip"
 	"sync"
 	"testing"
@@ -18,6 +19,7 @@ type ospf6Lab struct {
 	segs map[string]*ospfSeg
 	down map[string]bool
 	wg   sync.WaitGroup // running routers; cleanup waits for them before restoring the timer globals
+	prep func(*OSPF6)   // runs before a router starts (igp_gr_test.go)
 }
 
 func (l *ospf6Lab) setDown(iface string, v bool) {
@@ -105,6 +107,9 @@ func (l *ospf6Lab) router(name, rid string, cfg OSPF6Config, ifs ...labIf6) *OSP
 		s.conns = append(s.conns, c)
 		s.mu.Unlock()
 		return c, nil
+	}
+	if l.prep != nil {
+		l.prep(o)
 	}
 	l.wg.Add(1)
 	go func() { defer l.wg.Done(); _ = o.Run(l.ctx) }()
@@ -288,7 +293,7 @@ func TestOSPF6External(t *testing.T) {
 		labIf6{seg: "s", addr: "2001:db8:12::2/64", ll: "fe80::2", cost: 10})
 	eventually(t, 30*time.Second, "full", func() bool { return ospf6Full(r1) == 1 })
 	r2.mu.Lock()
-	r2.redist = map[netip.Prefix]Route{netip.MustParsePrefix("2001:db8:ee::/48"): {Metric: 77}}
+	r2.redist = map[netip.Prefix]igpExternal{netip.MustParsePrefix("2001:db8:ee::/48"): {Route: Route{Metric: 77}}}
 	r2.dirty = true
 	r2.mu.Unlock()
 	r := ospf6WantRoute(t, r1, "2001:db8:ee::/48", 77)
@@ -300,7 +305,7 @@ func TestOSPF6External(t *testing.T) {
 	}
 	// withdrawn: flushed everywhere
 	r2.mu.Lock()
-	r2.redist = map[netip.Prefix]Route{}
+	r2.redist = map[netip.Prefix]igpExternal{}
 	r2.dirty = true
 	r2.mu.Unlock()
 	eventually(t, 30*time.Second, "withdrawn", func() bool { _, ok := r1.route("2001:db8:ee::/48"); return !ok })
@@ -335,8 +340,15 @@ func TestOSPF6ECMP(t *testing.T) {
 		labIf6{seg: "d", addr: "2001:db8:d::3/64", ll: "fe80::d3", cost: 10})
 	l.router("r4", "4.4.4.4", OSPF6Config{}, labIf6{seg: "c", addr: "2001:db8:c::4/64", ll: "fe80::c4", cost: 10},
 		labIf6{seg: "d", addr: "2001:db8:d::4/64", ll: "fe80::d4", cost: 10}, labIf6{addr: "2001:db8:4::4/128", loop: true})
+	var last string
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("last route seen: %s", last)
+		}
+	})
 	eventually(t, 40*time.Second, "ecmp", func() bool {
 		r, ok := r1.route("2001:db8:4::4/128")
+		last = fmt.Sprintf("%v %+v", ok, r)
 		return ok && r.Metric == 20 && len(r.Alt) == 1
 	})
 }

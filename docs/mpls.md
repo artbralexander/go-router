@@ -84,10 +84,22 @@ VRFs (`mpls label N`, default 1000 + position) are never given out by LDP.
   reused until the allocator has gone round the whole range.
 - **TCP MD5.** `mpls ldp neighbor LSR password X` signs the session (RFC 2385). Both ends
   need the same password.
+- **Session protection.** `mpls ldp session protection [for ACL] [duration N|infinite]`
+  ([ldp_protect.go](../ldp_protect.go)) adds a targeted adjacency to every neighbor with a
+  link adjacency, so the session and its labels survive a link failure while the IGP
+  reroutes; the targeted adjacency is dropped `duration` seconds after the last link
+  adjacency went. See [configuration.md](configuration.md#ldp-session-protection).
 
 Not implemented: LDP over IPv6 (RFC 7552), downstream on demand, ordered control, loop
-detection by path vector, LDP graceful restart, LDP-IGP synchronisation, BGP labelled
-unicast (and so 6PE), RSVP-TE and segment routing. FRR's LDP capability TLVs are ignored.
+detection by path vector, LDP graceful restart, LDP-IGP
+synchronisation for IS-IS and OSPFv3, RSVP-TE and segment routing. FRR's LDP capability TLVs are ignored.
+
+- **LDP-IGP synchronization (RFC 5443).** With `mpls ldp sync` under `router ospf`, an
+  `mpls ip` link carries the maximum OSPF metric until LDP is up across it (a link
+  adjacency, and an operational session with every peer on the link). LDP publishes that
+  state every 500 ms and OSPF reads it on its one-second tick, so the metric follows
+  within about 1.5 s. The two never call each other. See
+  [configuration.md](configuration.md#ldp-igp-synchronization-ospfv2).
 
 ## Forwarding
 

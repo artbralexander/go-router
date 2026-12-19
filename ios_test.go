@@ -58,7 +58,7 @@ func TestIOSParseHomeRouter(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Hostname != "home-gw" || c.RouterID != "192.168.1.1" || c.Web.Listen != "192.168.1.1:80" || c.Web.Password != "correct horse" {
+	if c.Hostname != "home-gw" || c.RouterID != "192.168.1.1" || c.Web.Listen != "192.168.1.1:80" || !webPasswordMatches(c.Web.Password, "correct horse") {
 		t.Errorf("globals: %q %q %+v", c.Hostname, c.RouterID, c.Web)
 	}
 	if c.DNS == nil || c.DNS.Domain != "home" || !reflect.DeepEqual(c.DNS.Upstreams, []string{"1.1.1.1", "2606:4700:4700::1111"}) ||
@@ -146,7 +146,7 @@ func TestIOSRoundTrip(t *testing.T) {
 	if n := back.BGP.Neighbors[1]; n.Address != "10.91.4.3" || !reflect.DeepEqual(n.Families, []string{"evpn"}) {
 		t.Errorf("evpn neighbor %+v", n)
 	}
-	if o := back.OSPF.Interfaces; len(o) != 4 || o[0].Address != "10.91.2.2" || o[0].Cost != 10 || o[1].Area != "0.0.0.1" || !o[2].Passive || o[0].Auth == nil || o[0].Auth.Type != "md5" {
+	if o := back.OSPF.Interfaces; len(o) != 3 || o[0].Address != "10.91.2.2" || o[0].Cost != 10 || o[1].Area != "0.0.0.1" || !o[2].Passive || o[0].Auth == nil || o[0].Auth.Type != "md5" {
 		t.Errorf("ospf interfaces %+v", o)
 	}
 }

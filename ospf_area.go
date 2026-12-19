@@ -31,6 +31,9 @@ type OSPFAreaConf struct {
 	// VirtualLinks are the router ids of the area border routers this router joins to
 	// the backbone through this (transit) area (RFC 2328 section 15).
 	VirtualLinks []string `json:"virtual_links,omitempty"`
+	// FilterIn / FilterOut: "filter-list prefix NAME in|out" (protocols area, ospf_filter.go).
+	FilterIn  string `json:"filter_list_in,omitempty"`
+	FilterOut string `json:"filter_list_out,omitempty"`
 }
 
 // OSPFRange is an area range (area ABR route summarization).
@@ -96,6 +99,7 @@ type ospfArea struct {
 	noSummary bool
 	defCost   uint32
 	ranges    []areaRange
+	filter    ospfAreaFilters // filter-list prefix in/out (ospf_filter.go)
 	defOrig   bool
 	ifaces    []*ospfIface
 	tree      *areaTree // last SPF result
@@ -189,6 +193,7 @@ func (o *OSPF) initAreas() error {
 			o.vlConf = append(o.vlConf, vlKey{transit: addrToU32(id), peer: addrToU32(p)})
 		}
 	}
+	o.ospfApplyFilters(o.cfg) // ospf_filter.go
 	return nil
 }
 
@@ -308,6 +313,7 @@ func (o *OSPF) summariesInto(t *ospfArea, tbl map[netip.Prefix]*areaRoute, asbrs
 	type agg struct {
 		r    *areaRange
 		cost uint32
+		src  *ospfArea
 	}
 	aggs := map[netip.Prefix]*agg{}
 	for _, r := range tbl {
@@ -321,7 +327,7 @@ func (o *OSPF) summariesInto(t *ospfArea, tbl map[netip.Prefix]*areaRoute, asbrs
 				covered[r.pfx] = rg
 				a := aggs[rg.pfx]
 				if a == nil {
-					a = &agg{r: rg}
+					a = &agg{r: rg, src: src}
 					aggs[rg.pfx] = a
 				}
 				a.cost = max(a.cost, r.cost)
@@ -330,7 +336,7 @@ func (o *OSPF) summariesInto(t *ospfArea, tbl map[netip.Prefix]*areaRoute, asbrs
 		}
 	}
 	for p, a := range aggs {
-		if a.r.noAdv {
+		if a.r.noAdv || !o.ospfSummaryAllowed(p, a.src, t) { // ospf_filter.go
 			continue
 		}
 		c := a.cost
@@ -351,7 +357,7 @@ func (o *OSPF) summariesInto(t *ospfArea, tbl map[netip.Prefix]*areaRoute, asbrs
 			continue
 		}
 		// split horizon: a route whose next hops all lie in the target area is not sent back
-		if allIn(r.nhs, t) {
+		if allIn(r.nhs, t) || !o.ospfSummaryAllowed(p, o.areas[r.area], t) { // ospf_filter.go
 			continue
 		}
 		want[lsaKey{lsaSummary, addrToU32(p.Addr()), o.rid, t.id}] = encodeSummaryLSA(addrToU32(maskOf(p.Bits())), r.cost)
@@ -629,7 +635,7 @@ func (o *OSPF) spf() {
 					}
 					p := netip.PrefixFrom(u32ToAddr(lk.ID&lk.Data), maskBits(u32ToAddr(lk.Data)))
 					for _, i := range a.ifaces {
-						if i.ifc.Prefix == p || i.ifc.Loop && i.ifc.Addr == p.Addr() {
+						if i.ifc.Prefix == p || (i.ifc.Loop || i.p2mp) && i.ifc.Addr == p.Addr() {
 							offer(&areaRoute{pfx: p, cost: uint32(lk.Metric), kind: routeIntra, area: id, nhs: []ospfNH{{ifc: i}}})
 							break
 						}
@@ -757,7 +763,7 @@ func (o *OSPF) spf() {
 		if r.kind == routeExt2 {
 			metric = r.e2
 		}
-		routes[p] = &Route{Prefix: p, NextHop: ps[0].Addr, Ifindex: ps[0].Ifindex, Alt: ps[1:], Proto: "ospf", Distance: distOSPF, Metric: metric}
+		routes[p] = &Route{Prefix: p, NextHop: ps[0].Addr, Ifindex: ps[0].Ifindex, Alt: ps[1:], Proto: "ospf", Distance: o.cfg.routeDistance(r.kind == routeIntra, r.kind == routeInter), Metric: metric}
 	}
 	o.routes = routes
 	o.table, o.asbrs = tbl, asbrs

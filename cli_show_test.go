@@ -71,7 +71,7 @@ func fakeNeighbors() []BGPNeighborStatus {
 			PfxRcvd: map[string]int{"ipv4-unicast": 2, "ipv6-unicast": 1}, PfxSent: map[string]int{"ipv4-unicast": 4, "ipv6-unicast": 2},
 			MsgIn: 120, MsgOut: 99, Description: "frr-bgp"},
 		{Address: "10.91.4.3", RemoteAS: 65004, Type: "ebgp", State: "Active", Configured: []string{"l2vpn-evpn"}, LastError: "connection refused",
-			Malformed: 3, Discarded: 1},
+			Malformed: 3, Discarded: 1, Oversize: 2},
 	}
 }
 
@@ -84,6 +84,7 @@ func newFakeRouter(t *testing.T) (*fakeRouter, *cliCtx, *strings.Builder) {
 		mux.HandleFunc(path, func(w http.ResponseWriter, _ *http.Request) { json.NewEncoder(w).Encode(v) })
 	}
 	j("/api/rib", fakeRIB())
+	j("/api/processes", processStatus{Components: []componentStatus{}, Goroutines: 42, OpenFDs: 17, RSSBytes: 20 << 20})
 	j("/api/pim", PIMStatus{
 		Interfaces: []PIMIfaceStatus{{Name: "eth0", Address: "10.0.0.1", DR: "10.0.0.2", DRPriority: 1, Neighbors: 1, IGMPVersion: 3, Querier: "10.0.0.1", HelloTx: 5, HelloRx: 4}},
 		Neighbors:  []PIMNeighborStatus{{Interface: "eth0", Address: "10.0.0.2", Uptime: "5m0s", Expires: "1m30s", DRPrio: 1, GenID: 7}},

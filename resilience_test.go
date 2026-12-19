@@ -135,10 +135,11 @@ func TestParsersRejectRandomInput(t *testing.T) {
 		"kernel link event":  func(b []byte) { parseKernelEvent(rtmNewLink, b) },
 		"bgp update addpath": func(b []byte) { decodeUpdateAP(b, false, func(afiSafi) bool { return true }) },
 		"dhcp":               func(b []byte) { parseDHCP(b) }, "dns question": func(b []byte) { parseQuestion(b) },
-		"dns records": func(b []byte) { walkRRs(b, func(int) {}) }, "igmp": func(b []byte) { parseIGMP(b) },
+		"dns message": func(b []byte) { parseDNSMsg(b) }, "dns records": func(b []byte) { lastRecord(b) }, "igmp": func(b []byte) { parseIGMP(b) },
 		"isis hello": func(b []byte) { parseHelloTLVs(b) }, "isis lsp": func(b []byte) { parseLSPOpt(b, false) },
 		"ldp": func(b []byte) { ldpParsePDU(b) }, "lldp": func(b []byte) { ParseLLDPDU(b) },
 		"mdns": func(b []byte) { parseMDNS(b) }, "ospf": func(b []byte) { parseOSPF(b) },
+		"ospf grace lsa": func(b []byte) { parseGrace(b) }, "igp kernel route": func(b []byte) { parseIGPRoute(b, 188, afINET) }, // igp_gr.go
 		"ospf hello": func(b []byte) { decodeHello(b) }, "ospf lsa": func(b []byte) { parseLSA(b) },
 		"ospf router lsa": func(b []byte) { decodeRouterLSA(b) }, "ospf network lsa": func(b []byte) { decodeNetworkLSA(b) },
 		"ospf external lsa": func(b []byte) { decodeExternalLSA(b) }, "ospf summary": func(b []byte) { decodeSummaryLSA(b) },
@@ -151,8 +152,28 @@ func TestParsersRejectRandomInput(t *testing.T) {
 		"pim join": func(b []byte) { parsePIMJoinPrune(b) }, "pim register": func(b []byte) { parsePIMRegister(b) },
 		"pim stop": func(b []byte) { parsePIMRegisterStop(b) }, "dhcp6": func(b []byte) { parseDH6(b) },
 		"dhcp6 pd": func(b []byte) { parseIAPD(b) }, "bpdu": func(b []byte) { DecodeBPDU(b) },
-		"tunnel encap": func(b []byte) { decodeTunnelEncap(b) }, "wg cert": func(b []byte) { parseCert(b) },
-		"wg endpoint": func(b []byte) { parseWGEndpoint(b) },
+		"dhcp6 pd request": func(b []byte) { parseDH6PDReq(b) }, "dhcp6 pd grants": func(b []byte) { dh6PDGrants(b) }, // DHCP area
+		"dhcp6 relay forward": func(b []byte) { parseDH6RelayChain(b, dh6RelayForw) },
+		"dhcp6 relay reply":   func(b []byte) { parseDH6RelayChain(append([]byte{dh6RelayRepl}, b...), dh6RelayRepl) },
+		"tunnel encap":        func(b []byte) { decodeTunnelEncap(b) }, "wg cert": func(b []byte) { parseCert(b) },
+		"wg endpoint":          func(b []byte) { parseWGEndpoint(b) },
+		"conntrack":            func(b []byte) { parseCTEntry(b) },
+		"snmp":                 func(b []byte) { decodeSNMP(b) },  // monitoring
+		"radius":               func(b []byte) { parseRadius(b) }, // AAA area
+		"tacacs+ authen reply": func(b []byte) { parseTacAuthenReply(b) }, "tacacs+ author": func(b []byte) { parseTacAuthorResponse(b) },
+		"tacacs+ acct reply": func(b []byte) { parseTacAcctReply(b) }, "tacacs+ request": func(b []byte) { parseTacRequest(b, true) },
+		"tacacs+ start": func(b []byte) { parseTacAuthenStart(b) }, "tacacs+ continue": func(b []byte) { parseTacAuthenContinue(b) },
+		"snmp scoped": func(b []byte) { (&snmpMessage{}).decodeScopedPDU(b) },
+		"flow export": func(b []byte) { (&flowCollector{}).decode(b) },
+		"dnskey":      func(b []byte) { parseDNSKEY(b) }, "ds": func(b []byte) { parseDS(b) }, // DNSSEC
+		"rrsig": func(b []byte) { parseRRSIG(b) }, "nsec": func(b []byte) { parseNSEC(b) }, "nsec3": func(b []byte) { parseNSEC3(b) },
+		"conntrack sync": func(b []byte) { // HA: the body behind a valid MAC
+			k := []byte("sync-key")
+			decodeCTS(sealCTS(append(appendCTSHeader(nil, ctsHeader{Type: ctsUpdate}), b...), k), k)
+		},
+		"conntrack protoinfo": func(b []byte) { ctTCPInfo(b) },
+		"tftp request":        func(b []byte) { parseTFTPRequest(b) },        // services
+		"nhrp":                func(b []byte) { decodeNHRP(nhrpFuzzFix(b)) }, // tunnels area: size and checksum made valid
 	}
 	for name, parse := range parsers {
 		rng := rand.New(rand.NewSource(1))

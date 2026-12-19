@@ -101,6 +101,8 @@ func (c *MPLSConfig) entries() int {
 func (c *MPLSConfig) ldpOnly() *MPLSConfig {
 	cp := *c
 	cp.Backend, cp.XDPMode, cp.AccelEntries, cp.IfBackends = "", "", 0, nil
+	cp.IGPSyncOff, cp.IGPSyncHolddown = nil, 0 // the IGP's side (ldp_igp_sync.go)
+	cp.SessionProtection = nil                 // changed in place (ldp_protect.go)
 	return &cp
 }
 

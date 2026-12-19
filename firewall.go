@@ -6,6 +6,7 @@ import (
 	"net/netip"
 	"os/exec"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -28,6 +29,9 @@ type FirewallConfig struct {
 	NAT66         []NAT66Prefix `json:"nat66,omitempty"`
 	NAT66Inside   []string      `json:"nat66_inside,omitempty"`
 	NAT66Outside  []string      `json:"nat66_outside,omitempty"`
+	NATHairpin    bool          `json:"nat_hairpin,omitempty"` // ip nat hairpin (nat.go)
+	// ip|ipv6 conntrack exclude access-list NAME (ct_notrack.go)
+	ConntrackExclude []CTExclude `json:"conntrack_exclude,omitempty"`
 	// NAT64 and the IPv6 access lists its overload statements name (nat64.go)
 	NAT64           *NAT64Config     `json:"nat64,omitempty"`
 	IPv6AccessLists []IPv6AccessList `json:"ipv6_access_lists,omitempty"`
@@ -42,6 +46,130 @@ type FirewallConfig struct {
 	LAN      []string `json:"lan"`
 	WAN      []string `json:"wan"`
 	MSSClamp bool     `json:"mss_clamp"` // clamp TCP MSS to the path MTU (PPPoE, tunnels)
+
+	// TimeRanges are "time-range NAME" (fw_timerange.go)
+	TimeRanges []TimeRange `json:"time_ranges,omitempty"`
+	// LogLevel is the syslog level of every firewall log line ("" warn)
+	LogLevel string `json:"log_level,omitempty"`
+	// Zones is the zone-based policy firewall (fw_zone.go)
+	Zones *ZoneFirewall `json:"zone_firewall,omitempty"`
+	// VerifyUnicast is "ip|ipv6 verify unicast source reachable-via" (fw_rpf.go)
+	VerifyUnicast []VerifyUnicast `json:"verify_unicast,omitempty"`
+	// DropBogons are the interfaces that drop packets from special-use sources
+	DropBogons []string `json:"drop_bogons,omitempty"`
+	// ACLLogInterval is "ip access-list logging interval MS" (fw_aclx.go)
+	ACLLogInterval int `json:"acl_log_interval_ms,omitempty"`
+	// NATServices are "ip nat service": conntrack helpers (ct_helper.go)
+	NATServices []CTHelper `json:"nat_services,omitempty"`
+	// MAC access lists and port access groups (fw_bridge.go)
+	MACAccessLists  []MACAccessList  `json:"mac_access_lists,omitempty"`
+	MACAccessGroups []MACAccessGroup `json:"mac_access_groups,omitempty"`
+	// l2Ports are the layer 2 ports, by kind, bound before compiling (fw_bridge.go)
+	l2Ports map[string]string
+
+	// groups are the configuration's object groups (Config.ObjectGroups), bound by
+	// bindObjectGroups before the firewall is compiled
+	groups *ogSet
+	// natVRFs are the VRFs NAT statements can name, bound by bindNATVRFs (nat_vrf.go)
+	natVRFs map[string]natVRF
+	// natRouteMaps are the route-maps "ip nat inside source route-map" can name
+	// (nat_routemap.go), bound by bindObjectGroups
+	natRouteMaps map[string][]RouteMapEntry
+}
+
+// objGroups returns the bound object groups; none (every reference fails) when
+// nothing was bound.
+func (f *FirewallConfig) objGroups() *ogSet {
+	if f.groups == nil {
+		s, _ := buildObjectGroups(nil)
+		return s
+	}
+	return f.groups
+}
+
+// bindObjectGroups resolves the configuration's object groups and hands them to
+// the firewall, and puts the firewall's lists in their canonical form.
+func bindObjectGroups(c *Config) error {
+	s, err := c.objGroups()
+	if err != nil {
+		return err
+	}
+	if f := c.Firewall; f != nil {
+		f.groups = s
+		f.natRouteMaps = natRouteMapsOf(c)
+		if err := f.normalize(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// normalize numbers the entries of the access lists and checks the settings
+// they refer to.
+func (f *FirewallConfig) normalize() error {
+	if f.LogLevel != "" && !slices.Contains(fwLogLevels, f.LogLevel) {
+		return fmt.Errorf("firewall: bad log level %q", f.LogLevel)
+	}
+	if f.ACLLogInterval < 0 || f.ACLLogInterval > 3600000 {
+		return fmt.Errorf("ip access-list logging interval %d: 1-3600000 milliseconds", f.ACLLogInterval)
+	}
+	if _, err := planCTHelpers(f.NATServices); err != nil {
+		return err
+	}
+	normalizeMACACLs(f)
+	if err := validateMACACLs(f); err != nil {
+		return err
+	}
+	seen := map[string]bool{}
+	if err := f.checkRPF(); err != nil {
+		return err
+	}
+	for i := range f.TimeRanges {
+		t := &f.TimeRanges[i]
+		if err := t.check(); err != nil {
+			return err
+		}
+		if seen[t.Name] {
+			return fmt.Errorf("time-range %s is configured twice", t.Name)
+		}
+		seen[t.Name] = true
+	}
+	for i := range f.ExtAccessLists {
+		l := &f.ExtAccessLists[i]
+		if numberedExtACL(l.Name) { // numbered lists have no sequence numbers in their text
+			for j := range l.Entries {
+				l.Entries[j].Sequence = (j + 1) * 10
+			}
+		}
+		if err := numberEntries("access list "+l.Name, l.Entries); err != nil {
+			return err
+		}
+	}
+	for i := range f.IPv6AccessLists {
+		if err := numberEntries("ipv6 access-list "+f.IPv6AccessLists[i].Name, f.IPv6AccessLists[i].Entries); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// numberEntries gives each entry without a sequence number the highest so far plus
+// 10, as IOS does, and orders the entries by number.
+func numberEntries(what string, es []ACE) error {
+	top := 0
+	for i := range es {
+		if es[i].Sequence == 0 {
+			es[i].Sequence = top + 10
+		}
+		top = max(top, es[i].Sequence)
+	}
+	slices.SortStableFunc(es, func(a, b ACE) int { return a.Sequence - b.Sequence })
+	for i := 1; i < len(es); i++ {
+		if es[i].Sequence == es[i-1].Sequence {
+			return fmt.Errorf("%s: sequence number %d is used twice", what, es[i].Sequence)
+		}
+	}
+	return nil
 }
 
 func nftIfset(names []string) (string, error) {
@@ -70,9 +198,20 @@ type FWRule struct {
 
 func nftQuote(s string) string { return strconv.Quote(s) }
 
+// validIfname accepts the names Linux accepts that are safe to put in an nftables
+// script, an iproute2 argument or a sysfs path: 1 to 15 letters, digits, '.', '-' and
+// '_', not "." or "..". It lists what is allowed rather than what is not, so a
+// character nobody thought of (a newline, '#', '/') cannot slip through.
 func validIfname(s string) error {
-	if len(s) == 0 || len(s) > 15 || strings.ContainsAny(s, " \"'\\;{}") {
+	if len(s) == 0 || len(s) > 15 || s == "." || s == ".." {
 		return fmt.Errorf("bad interface name %q", s)
+	}
+	for _, c := range []byte(s) {
+		switch {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9', c == '.', c == '-', c == '_':
+		default:
+			return fmt.Errorf("bad interface name %q", s)
+		}
 	}
 	return nil
 }
@@ -183,7 +322,7 @@ func compileRule(r FWRule) (string, error) {
 	case "icmp":
 		parts = append(parts, "meta l4proto icmp")
 	case "icmpv6":
-		parts = append(parts, "meta l4proto ipv6-icmp")
+		parts = append(parts, "meta l4proto icmpv6")
 	default:
 		return "", fmt.Errorf("bad proto %q", r.Proto)
 	}
@@ -227,6 +366,11 @@ func compileRouterFirewall(c *Config) (string, error) {
 }
 
 func compileRouterFirewallOpts(c *Config, opts fwCompileOpts) (string, *fwPolicy, error) {
+	if err := bindObjectGroups(c); err != nil {
+		return "", nil, err
+	}
+	bindNATVRFs(c)
+	c.Firewall.l2Ports = l2FilterPorts(c)
 	n64, err := planNAT64(c)
 	if err != nil {
 		return "", nil, err
@@ -251,8 +395,14 @@ func compileRulesetPol(c *FirewallConfig, d *DHCP6Config, control []string, vrfO
 	if pol, err = buildFWPolicy(c, vrfOf); err != nil {
 		return "", nil, err
 	}
+	if opts.NoSynProxy {
+		pol.dropSynProxy()
+	}
+	if pol.Bridge, err = planBridge(c, pol); err != nil {
+		return "", nil, err
+	}
 	ftDevs := ftDevices(&pol.Accel, opts)
-	flowAdd, err := nftFlowOffload(ftDevs)
+	zbf, err := planZones(c)
 	if err != nil {
 		return "", nil, err
 	}
@@ -288,7 +438,7 @@ func compileRulesetPol(c *FirewallConfig, d *DHCP6Config, control []string, vrfO
 	for _, z := range []struct {
 		names []string
 		set   *string
-	}{{c.LAN, &lanVRF}, {c.WAN, &wanVRF}} {
+	}{{c.trustedLAN(), &lanVRF}, {c.WAN, &wanVRF}} {
 		var members []string
 		for _, n := range z.names {
 			if inVRF(n) {
@@ -301,8 +451,8 @@ func compileRulesetPol(c *FirewallConfig, d *DHCP6Config, control []string, vrfO
 			}
 		}
 	}
-	if len(c.LAN) > 0 {
-		if lan, err = nftIfset(c.LAN); err != nil {
+	if trusted := c.trustedLAN(); len(trusted) > 0 {
+		if lan, err = nftIfset(trusted); err != nil {
 			return "", nil, fmt.Errorf("lan: %w", err)
 		}
 	}
@@ -326,13 +476,24 @@ func compileRulesetPol(c *FirewallConfig, d *DHCP6Config, control []string, vrfO
 	w("delete table ip bgprouter_nat")
 	w("table ip6 bgprouter_nat {}")
 	w("delete table ip6 bgprouter_nat")
+	w("table ip bgprouter_rpf {}")
+	w("delete table ip bgprouter_rpf")
+	w("table ip6 bgprouter_rpf {}")
+	w("delete table ip6 bgprouter_rpf")
 	w("table inet bgprouter {")
 	if err := nftFlowtable(ftDevs, &pol.Accel, opts, w); err != nil {
 		return "", nil, err
 	}
+	pol.ExtraGroups = ctExcludeGroups(c)
+	fwGroupDecls(pol, zbf, w)
+	// the zone firewall's chains, and the jumps into them
+	zbfIn, zbfFwd, zbfOut := zbf.chains(w, vrfOf)
 	w("  chain input {")
 	w("    type filter hook input priority filter; policy %s;", inPol)
-	w("    ct state established,related accept")
+	fwStateRules(w)
+	for _, l := range synproxyRules(pol, opts) {
+		w("    %s", l)
+	}
 	w("    ct state invalid drop")
 	w("    iifname \"lo\" accept")
 	if d != nil && inPol == "drop" {
@@ -343,20 +504,24 @@ func compileRulesetPol(c *FirewallConfig, d *DHCP6Config, control []string, vrfO
 			w("    iifname %q ip6 saddr fe80::/10 udp sport 546 udp dport 547 counter accept comment \"dhcpv6 server\"", pool.Name)
 		}
 	}
+	ndRulesInput(w)
 	for _, l := range chains["input"] {
 		w("    %s", l)
 	}
-	if inPol == "drop" || wan != "" {
+	if inPol == "drop" || wan != "" || len(zbfIn) > 0 {
 		for _, l := range control {
 			w("    %s", l)
 		}
+	}
+	for _, l := range zbfIn {
+		w("    %s", l)
 	}
 	if lan != "" {
 		from(lan, lanVRF, "counter accept comment \"lan\"")
 	}
 	if wan != "" {
 		from(wan, wanVRF, "udp dport { 68, 546 } counter accept comment \"dhcp client\"")
-		from(wan, wanVRF, "meta l4proto { icmp, ipv6-icmp } counter accept")
+		from(wan, wanVRF, "meta l4proto { icmp, icmpv6 } counter accept")
 		from(wan, wanVRF, "counter drop comment \"wan\"")
 	}
 	w("  }")
@@ -377,14 +542,17 @@ func compileRulesetPol(c *FirewallConfig, d *DHCP6Config, control []string, vrfO
 	for _, l := range tr.marks {
 		w("    %s", l)
 	}
-	if flowAdd != "" {
-		w("    %s", flowAdd)
+	fwStateRules(w)
+	for _, l := range synproxyRules(pol, opts) {
+		w("    %s", l)
 	}
-	w("    ct state established,related accept")
 	for _, l := range chains["forward"] {
 		w("    %s", l)
 	}
 	for _, l := range fwd64 {
+		w("    %s", l)
+	}
+	for _, l := range zbfFwd {
 		w("    %s", l)
 	}
 	if lan != "" {
@@ -393,7 +561,7 @@ func compileRulesetPol(c *FirewallConfig, d *DHCP6Config, control []string, vrfO
 	if wan != "" {
 		// IPv6 is only translated by nat66, which must not open the inside to the outside
 		from(wan, wanVRF, "meta nfproto ipv4 ct status dnat counter accept comment \"port forwards\"")
-		from(wan, wanVRF, "meta l4proto ipv6-icmp counter accept")
+		from(wan, wanVRF, "meta l4proto icmpv6 counter accept")
 		from(wan, wanVRF, "counter drop comment \"wan\"")
 	}
 	w("  }")
@@ -402,8 +570,24 @@ func compileRulesetPol(c *FirewallConfig, d *DHCP6Config, control []string, vrfO
 	for _, l := range chains["output"] {
 		w("    %s", l)
 	}
+	for _, l := range zbfOut {
+		w("    %s", l)
+	}
 	w("  }")
+	rpf4, rpf6, err := nftRPFChain(c, w)
+	if err != nil {
+		return "", nil, err
+	}
+	if err := nftOffloadChain(ftDevs, pol, w); err != nil {
+		return "", nil, err
+	}
 	aclNftChains(pol, w)
+	if err := nftCTExclude(c, w); err != nil {
+		return "", nil, err
+	}
+	if err := nftCTHelpers(c.NATServices, w); err != nil {
+		return "", nil, err
+	}
 	w("}")
 	// NAT: IPv4 and IPv6 need their own tables, loaded only when used
 	nat := func(family string, lists, dnat, snat []string) {
@@ -413,6 +597,9 @@ func compileRulesetPol(c *FirewallConfig, d *DHCP6Config, control []string, vrfO
 		w("table %s bgprouter_nat {", family)
 		for _, l := range lists {
 			w("    %s", l)
+		}
+		if family == "ip" {
+			natVRFChains(tr, w)
 		}
 		w("  chain prerouting {")
 		w("    type nat hook prerouting priority dstnat; policy accept;")
@@ -430,12 +617,15 @@ func compileRulesetPol(c *FirewallConfig, d *DHCP6Config, control []string, vrfO
 	}
 	nat("ip", tr.lists, tr.dnat4, tr.snat4)
 	nat("ip6", nil, tr.dnat6, tr.snat6)
+	nftRPFTables(rpf4, rpf6, w)
+	nftBridgeTable(pol.Bridge, pol.Groups, w)
 	return b.String(), pol, nil
 }
 
 // clearFirewallScript removes our tables; declaring them first makes it succeed
 // when they are not there.
-const clearFirewallScript = "table inet bgprouter {}\ndelete table inet bgprouter\ntable ip bgprouter_nat {}\ndelete table ip bgprouter_nat\ntable ip6 bgprouter_nat {}\ndelete table ip6 bgprouter_nat\n"
+const clearFirewallScript = "table inet bgprouter {}\ndelete table inet bgprouter\ntable ip bgprouter_nat {}\ndelete table ip bgprouter_nat\ntable ip6 bgprouter_nat {}\ndelete table ip6 bgprouter_nat\n" +
+	"table ip bgprouter_rpf {}\ndelete table ip bgprouter_rpf\ntable ip6 bgprouter_rpf {}\ndelete table ip6 bgprouter_rpf\n"
 
 // runNft is replaced by tests.
 var runNft = applyFirewall
@@ -445,17 +635,20 @@ var runNft = applyFirewall
 func syncFirewall(c *Config) error {
 	fwMu.Lock()
 	defer fwMu.Unlock()
+	natBind.sync(c) // one-to-one NAT pools (nat_pool11.go)
 	if c.Firewall == nil {
 		if _, err := exec.LookPath("nft"); err == nil {
 			if err := runNft(clearFirewallScript); err != nil {
 				slog.Debug("no firewall ruleset to remove", "err", err)
 			}
+			bridgeTableRemove()
 		}
 		fwAccel.reset()
 	} else if err := loadFirewall(c); err != nil {
 		return err
 	}
 	syncProxyARP(c)
+	syncNATVRFRules(c)
 	plans, _ := planNAT64(c) // compileRouterFirewall has checked it
 	return nat64Sync(plans)
 }
@@ -486,13 +679,28 @@ var fwMu sync.Mutex
 func loadFirewall(c *Config) error {
 	var failures []string
 	var opts fwCompileOpts
+	loadCTHelperModules(c)
 	for {
 		script, pol, err := compileRouterFirewallOpts(c, opts)
 		if err != nil {
 			return err
 		}
 		devs := ftDevices(&pol.Accel, opts)
-		err = runNft(script)
+		if data, e := nftListTable(); e == nil {
+			script = keepCounters(script, fwParseCounters(data))
+			script = dynKeepMembers(script, c, dynParseSets(data))
+		}
+		script = natBind.keep(script) // one-to-one NAT pools (nat_pool11.go)
+		err = fibHint(runNft(script))
+		if err != nil && pol.hasSynProxy() && !opts.NoSynProxy && strings.Contains(err.Error(), "synproxy") {
+			opts.NoSynProxy = true
+			slog.Warn("firewall: the kernel refused the SYN proxy (no nft_synproxy); synproxy entries permit without it", "err", err)
+			continue
+		}
+		synproxySetNote(pol, opts, err)
+		if err == nil && pol.Bridge.empty() {
+			bridgeTableRemove()
+		}
 		if err != nil {
 			if len(devs) == 0 {
 				return err // the ruleset without a flowtable was refused: a real error
@@ -510,6 +718,7 @@ func loadFirewall(c *Config) error {
 			continue
 		}
 		fwAccel.loaded(c, pol, devs, opts, failures)
+		warnShadows(c)
 		if len(devs) > 0 {
 			ftSetup()
 		}
@@ -542,6 +751,9 @@ func viaVRF(rule string) string {
 func fwEmpty(f *FirewallConfig) bool {
 	v := reflect.ValueOf(*f)
 	for i := range v.NumField() {
+		if !v.Type().Field(i).IsExported() {
+			continue
+		}
 		switch x := v.Field(i); x.Kind() {
 		case reflect.Slice, reflect.Map:
 			if x.Len() > 0 {
@@ -572,11 +784,36 @@ func firewallStatus() (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("nft: %s", strings.TrimSpace(string(out)))
 	}
-	for _, family := range []string{"ip", "ip6"} {
-		// the NAT tables only exist when something is translated
-		if nat, err := exec.Command("nft", "list", "table", family, "bgprouter_nat").Output(); err == nil {
-			out = append(out, nat...)
+	for _, t := range []string{"bgprouter_nat", "bgprouter_rpf"} {
+		for _, family := range []string{"ip", "ip6"} {
+			// the NAT and reverse-path tables only exist when used
+			if more, err := exec.Command("nft", "list", "table", family, t).Output(); err == nil {
+				out = append(out, more...)
+			}
 		}
 	}
 	return string(out), nil
+}
+
+// trustedLAN is the LAN zone: the "ip nat inside" interfaces whose traffic the
+// firewall accepts. An interface that is a member of a security zone is not in it:
+// for a zone member, "ip nat inside" is NAT only, and the zone firewall (or, for
+// traffic to the router with no zone-pair to self, the input policy) decides.
+func (c *FirewallConfig) trustedLAN() []string {
+	var out []string
+	for _, l := range c.LAN {
+		if c.Zones.zoneOf(l) == "" {
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
+// ndRulesInput accepts the ICMPv6 a link needs before any user rule can drop it:
+// neighbor and router discovery (hop limit 255, so only from the link itself) and
+// MLD (link-local source). Only an inbound access list ("ipv6 traffic-filter",
+// which runs earlier) can still drop them, with an explicit deny.
+func ndRulesInput(w func(string, ...any)) {
+	w("    icmpv6 type { nd-router-solicit, nd-router-advert, nd-neighbor-solicit, nd-neighbor-advert } ip6 hoplimit 255 counter accept comment \"ipv6 nd\"")
+	w("    ip6 saddr { fe80::/10, :: } icmpv6 type { mld-listener-query, mld-listener-report, mld-listener-done, mld2-listener-report } counter accept comment \"ipv6 mld\"")
 }

@@ -275,6 +275,11 @@ func (r *reconciler) run(target *Config, log bool) ([]unitChange, error) {
 		switch c.Action {
 		case "start", "restart":
 			if err := u.start(target); err != nil {
+				// take back what the start did before it failed (listeners, goroutines,
+				// kernel objects): the rollback starts the unit again from nothing
+				if u.stop != nil {
+					u.stop()
+				}
 				return changes, fmt.Errorf("%s: %w", u.name, err)
 			}
 			started = append(started, u.name)

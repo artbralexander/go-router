@@ -48,6 +48,9 @@ type vppPathWant struct {
 	NextHop netip.Addr
 	Labels  []uint32
 	VNI     uint32 // EVPN type-5: via the L3VNI's BVI to the VTEP NextHop
+	Weight  uint8  // share of an ECMP route (0 means 1)
+	// Discard is a static discard route's type: blackhole, unreachable or prohibit.
+	Discard string
 }
 
 type vppRouteWant struct {
@@ -69,6 +72,7 @@ type vppIfWant struct {
 	MTU    int
 	Kernel string
 	Bridge uint32
+	Down   bool // "shutdown": the port is administratively down (iface_links.go)
 }
 
 // The next hops of the routes VPP hands to the kernel: never on the wire, they
@@ -218,9 +222,13 @@ func (d *vppDP) want(r *Route) *vppRouteWant {
 	if r.Encap == "vxlan" || r.Encap == "wireguard" {
 		return &vppRouteWant{Paths: []vppPathWant{{Kernel: true}}}
 	}
+	if r.Type != "" {
+		// a static discard route: VPP drops (and answers) itself
+		return &vppRouteWant{Paths: []vppPathWant{{Discard: r.Type}}}
+	}
 	w := &vppRouteWant{}
 	for _, p := range r.paths() {
-		pw := vppPathWant{NextHop: p.Addr.Unmap()}
+		pw := vppPathWant{NextHop: p.Addr.Unmap(), Weight: p.Weight}
 		for _, l := range p.Labels {
 			if l != ldpImplicitNull {
 				pw.Labels = append(pw.Labels, l)
@@ -246,7 +254,8 @@ func (a *vppRouteWant) same(b *vppRouteWant) bool {
 		return a == b
 	}
 	return a.Connected == b.Connected && slices.EqualFunc(a.Paths, b.Paths, func(x, y vppPathWant) bool {
-		return x.Port == y.Port && x.Kernel == y.Kernel && x.NextHop == y.NextHop && slices.Equal(x.Labels, y.Labels) && x.VNI == y.VNI
+		return x.Port == y.Port && x.Kernel == y.Kernel && x.NextHop == y.NextHop && slices.Equal(x.Labels, y.Labels) && x.VNI == y.VNI &&
+			x.Weight == y.Weight && x.Discard == y.Discard
 	})
 }
 
@@ -381,7 +390,7 @@ func (d *vppDP) setIfaces(ifs map[string]vppIfWant) {
 }
 
 func ifEqual(a, b vppIfWant) bool {
-	return a.Table == b.Table && a.MTU == b.MTU && a.Kernel == b.Kernel && a.Bridge == b.Bridge && slices.Equal(a.Addrs, b.Addrs)
+	return a.Table == b.Table && a.MTU == b.MTU && a.Kernel == b.Kernel && a.Bridge == b.Bridge && a.Down == b.Down && slices.Equal(a.Addrs, b.Addrs)
 }
 
 // ---------------------------------------------------------------- connection
@@ -612,7 +621,15 @@ func (d *vppDP) build(k vppKey, w *vppRouteWant) (*vppRoute, string) {
 		return r, ""
 	}
 	for _, p := range w.Paths {
-		vp := vppPath{SwIfIndex: vppNoIf, TableID: k.Table, Type: vppPathNormal, NextHop: p.NextHop, Labels: p.Labels}
+		vp := vppPath{SwIfIndex: vppNoIf, TableID: k.Table, Type: vppPathNormal, NextHop: p.NextHop, Labels: p.Labels, Weight: p.Weight}
+		switch p.Discard {
+		case "blackhole":
+			vp.Type = vppPathDrop
+		case "unreachable":
+			vp.Type = vppPathUnreach
+		case "prohibit":
+			vp.Type = vppPathProhibit
+		}
 		if p.VNI != 0 {
 			bvi, ok := d.bdBVI(p.VNI)
 			if !ok {
@@ -756,6 +773,13 @@ func (d *vppDP) ifOps(ops []vppOp, after []func(error)) ([]vppOp, []func(error))
 	xconnect := func(name string, phy, tap uint32, on bool, f func(error)) {
 		add(fmt.Sprintf("xconnect %s %v", name, on), vppMsgL2Xconnect, vppMsgL2XconnectReply, func(id uint16, c, ctx uint32) []byte { return vppXconnectMsg(id, c, ctx, phy, tap, on) }, f)
 		add(fmt.Sprintf("xconnect %s tap %v", name, on), vppMsgL2Xconnect, vppMsgL2XconnectReply, func(id uint16, c, ctx uint32) []byte { return vppXconnectMsg(id, c, ctx, tap, phy, on) }, f)
+		if !on {
+			// leaving L2 mode resets the tap's ethernet flags to an L3
+			// interface's, which drops what Linux sends through it (its frames
+			// carry the neighbour's MAC, not the tap's): linux-cp creates the tap
+			// accepting every MAC, so set that again
+			add("promisc tap "+name, vppMsgSetPromisc, vppMsgSetPromiscReply, func(id uint16, c, ctx uint32) []byte { return vppPromiscMsg(id, c, ctx, tap, true) }, note("promisc tap "+name))
+		}
 	}
 	if !d.global {
 		ops, after = d.globalOps(ops, after, note)
@@ -764,6 +788,15 @@ func (d *vppDP) ifOps(ops []vppOp, after []func(error)) ([]vppOp, []func(error))
 		add(fmt.Sprintf("bridge %s %d %v", name, bd, on), vppMsgL2Bridge, vppMsgL2BridgeReply, func(id uint16, c, ctx uint32) []byte {
 			return vppL2BridgeMsg(id, c, ctx, sw, bd, vppL2PortNormal, 0, on)
 		}, f)
+	}
+	// admin sets a port's administrative state after the ops that bring it up; fresh
+	// says those ops have just set it up
+	admin := func(name string, sw uint32, w, h vppIfWant, fresh bool) {
+		if w.Down == (!fresh && h.Down) {
+			return
+		}
+		up := !w.Down
+		add(fmt.Sprintf("admin %s up=%v", name, up), vppMsgSetFlags, vppMsgSetFlagsReply, func(id uint16, c, ctx uint32) []byte { return vppIfFlagsMsg(id, c, ctx, sw, up) }, note("admin "+name))
 	}
 	relayout := false
 	for _, name := range slices.Sorted(maps.Keys(d.ports)) {
@@ -795,7 +828,8 @@ func (d *vppDP) ifOps(ops []vppOp, after []func(error)) ([]vppOp, []func(error))
 			}
 		}
 		if w.Bridge != 0 {
-			if !known || h.Bridge == 0 {
+			fresh := !known || h.Bridge == 0
+			if fresh {
 				if known && h.Kernel != "" {
 					xconnect(name, sw, tap, false, ignore)
 				} else if known {
@@ -815,11 +849,13 @@ func (d *vppDP) ifOps(ops []vppOp, after []func(error)) ([]vppOp, []func(error))
 					return vppSetMTUMsg(id, c, ctx, sw, mtu)
 				}, note(fmt.Sprintf("mtu %s", name)))
 			}
-			d.ifsHave[name] = vppIfWant{Bridge: w.Bridge, MTU: w.MTU}
+			admin(name, sw, w, h, fresh)
+			d.ifsHave[name] = vppIfWant{Bridge: w.Bridge, MTU: w.MTU, Down: w.Down}
 			continue
 		}
 		if w.Kernel != "" {
-			if !known || h.Kernel == "" {
+			fresh := !known || h.Kernel == ""
+			if fresh {
 				if known {
 					ops, after = vppPuntOps(ops, after, sw, name, h.Table, false, ignore)
 				}
@@ -831,7 +867,8 @@ func (d *vppDP) ifOps(ops []vppOp, after []func(error)) ([]vppOp, []func(error))
 				xconnect(name, sw, tap, true, note("kernel mode "+name))
 				relayout = true
 			}
-			d.ifsHave[name] = vppIfWant{Kernel: w.Kernel}
+			admin(name, sw, w, h, fresh)
+			d.ifsHave[name] = vppIfWant{Kernel: w.Kernel, Down: w.Down}
 			continue
 		}
 		if known && h.Kernel != "" {
@@ -888,6 +925,7 @@ func (d *vppDP) ifOps(ops []vppOp, after []func(error)) ([]vppOp, []func(error))
 				return vppSetMTUMsg(id, c, ctx, sw, mtu)
 			}, note(fmt.Sprintf("mtu %s", name)))
 		}
+		admin(name, sw, w, h, !known)
 		d.ifsHave[name] = w
 	}
 
@@ -897,7 +935,7 @@ func (d *vppDP) ifOps(ops []vppOp, after []func(error)) ([]vppOp, []func(error))
 		w := d.ifs[name]
 		_, hasPhy := d.swIf[name]
 		_, hasTap := d.tapIf[name]
-		if w.Kernel != "" || w.Bridge != 0 || d.bviPorts[name] || !hasPhy || !hasTap {
+		if w.Kernel != "" || w.Bridge != 0 || w.Down || d.bviPorts[name] || !hasPhy || !hasTap {
 			continue
 		}
 		if _, taken := doors[w.Table]; !taken && len(d.macOf(name)) == 6 {

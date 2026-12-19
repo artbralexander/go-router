@@ -117,7 +117,8 @@ func TestBGPUpdate2ByteAS(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []uint32{65001, asTrans}; !reflect.DeepEqual(got.Attrs.ASPath[0].ASNs, want) {
+	// AS_TRANS on the wire, the real number in AS4_PATH: the round trip restores it
+	if want := []uint32{65001, 4200000000}; !reflect.DeepEqual(got.Attrs.ASPath[0].ASNs, want) {
 		t.Fatalf("got %v want %v", got.Attrs.ASPath[0].ASNs, want)
 	}
 }

@@ -14,6 +14,7 @@ import (
 type ospfSeg struct {
 	mu    sync.Mutex
 	conns []*memPkt
+	nbma  bool // drops multicast, like a non-broadcast network (ospf_p2mp_test.go)
 }
 
 type memMsg struct {
@@ -34,7 +35,7 @@ func (c *memPkt) Send(dst netip.Addr, pkt []byte) error {
 	peers := append([]*memPkt(nil), c.seg.conns...)
 	c.seg.mu.Unlock()
 	for _, o := range peers {
-		if o == c || !(dst.IsMulticast() || dst == o.addr) {
+		if o == c || !(dst.IsMulticast() && !c.seg.nbma || dst == o.addr) {
 			continue
 		}
 		select {
@@ -66,6 +67,7 @@ type ospfLab struct {
 	segs map[string]*ospfSeg
 	down map[string]bool // interfaces that "disappeared"
 	wg   sync.WaitGroup  // running routers; cleanup waits for them before restoring the timer globals
+	prep func(*OSPF)     // runs before a router starts (igp_gr_test.go)
 }
 
 func (l *ospfLab) setDown(iface string, v bool) {
@@ -90,7 +92,9 @@ type labIf struct {
 	area  string // "" = the router's default area
 	cost  int
 	loop  bool
-	bcast bool // broadcast network type instead of point-to-point
+	bcast bool   // broadcast network type instead of point-to-point
+	net   string // another network type (ospf_p2mp_test.go)
+	prio  *int
 }
 
 // The OSPF labs run on short timers. They are set once for the whole test binary: labs
@@ -127,6 +131,9 @@ func (l *ospfLab) router(name, rid string, cfg OSPFConfig, ifs ...labIf) *OSPF {
 		if f.bcast {
 			ic.Network = ""
 		}
+		if f.net != "" {
+			ic.Network, ic.Priority = f.net, f.prio
+		}
 		cfg.Interfaces = append(cfg.Interfaces, ic)
 	}
 	o, err := newOSPF(&cfg, netip.MustParseAddr(rid), newMainRIB(nil))
@@ -159,6 +166,9 @@ func (l *ospfLab) router(name, rid string, cfg OSPFConfig, ifs ...labIf) *OSPF {
 		s.conns = append(s.conns, c)
 		s.mu.Unlock()
 		return c, nil
+	}
+	if l.prep != nil {
+		l.prep(o)
 	}
 	l.wg.Add(1)
 	go func() { defer l.wg.Done(); _ = o.Run(l.ctx) }()

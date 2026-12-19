@@ -378,7 +378,7 @@ func TestFirewallCompile(t *testing.T) {
 		"table inet bgprouter {}\ndelete table inet bgprouter\n", // idempotent atomic replace
 		"type filter hook input priority filter; policy drop;",
 		"type filter hook forward priority filter; policy drop;",
-		"ct state established,related accept",
+		"ct state established ct direction reply accept",
 		`iifname "lo" accept`,
 		`iifname "eth0" tcp dport 22 counter accept comment "ssh"`,
 		`iifname "lan1" ip daddr 192.168.2.0/24 counter drop`,
@@ -388,8 +388,8 @@ func TestFirewallCompile(t *testing.T) {
 		`iifname { "eth0" } counter drop comment "wan"`,
 		"tcp flags syn tcp option maxseg size set rt mtu",
 		`iifname { "eth0" } meta nfproto ipv4 ct status dnat counter accept`,
-		`iifname "eth0" fib daddr . iif type local tcp dport 8080 dnat to 10.50.0.10:80`,
-		`ip saddr 10.50.0.0/24 masquerade`,
+		`iifname "eth0" fib daddr . iif type local tcp dport 8080 counter dnat to 10.50.0.10:80 comment "static 1 in"`,
+		`ip saddr 10.50.0.0/24 counter masquerade comment "list 1 out"`,
 		`iifname { "lan1" } oifname "eth0" jump list_1`,
 	}
 	for _, w := range want {
@@ -432,6 +432,81 @@ func TestFirewallRejectsBadInput(t *testing.T) {
 	for i, c := range bad {
 		if _, err := compileFirewall(&c); err == nil {
 			t.Errorf("case %d accepted: %+v", i, c)
+		}
+	}
+}
+
+func TestValidIfnameAllowList(t *testing.T) {
+	for _, ok := range []string{"eth0", "eth0.100", "wg-mesh", "br_lan", "nat64-red", "Loopback0", "123456789012345"} {
+		if err := validIfname(ok); err != nil {
+			t.Errorf("%q refused: %v", ok, err)
+		}
+	}
+	for _, bad := range []string{"", ".", "..", "1234567890123456", "eth0\n", "a#b", "a/b", "eth0:1", "a b", "a\"b",
+		"a;b", "a{b", "a\\b", "a$b", "a*", "eth\x00", "é"} {
+		if validIfname(bad) == nil {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+}
+
+// Only the client an address was offered or leased to may decline it, and only to us.
+func TestDHCPDeclineOnlyOwnAddress(t *testing.T) {
+	p := testPool(t, newClock(), func(c *DHCPIfaceConf) {
+		c.Static = []DHCPStaticConf{{MAC: "02:00:00:00:00:aa", IP: "10.50.0.10"}}
+	})
+	a := dora(t, p, "02:00:00:00:00:01", "")
+	dora(t, p, "02:00:00:00:00:aa", "")
+	decline := func(mac string, addr string, sid string) {
+		opts := map[uint8][]byte{optRequested: ip4(addr)}
+		if sid != "" {
+			opts[optServerID] = ip4(sid)
+		}
+		if r := p.handle(clientMsg(dhcpDecline, mac, 7, opts)); r != nil {
+			t.Fatalf("a reply to DECLINE: %+v", r)
+		}
+	}
+	decline("02:00:00:00:00:09", a.String(), "")            // someone else's lease
+	decline("02:00:00:00:00:09", "10.50.0.10", "")          // someone's static binding
+	decline("02:00:00:00:00:aa", "10.50.0.10", "")          // a static binding, by its owner
+	decline("02:00:00:00:00:09", "10.50.0.101", "")         // a free address
+	decline("02:00:00:00:00:01", a.String(), "10.50.0.254") // to another server
+	if l := p.leases[a]; l == nil || l.MAC != "02:00:00:00:00:01" {
+		t.Fatalf("lease taken by a DECLINE that was not the client's: %+v", l)
+	}
+	if l := p.leases[netip.MustParseAddr("10.50.0.10")]; l == nil || !l.Static {
+		t.Fatalf("static lease: %+v", l)
+	}
+	if _, ok := p.leases[netip.MustParseAddr("10.50.0.101")]; ok {
+		t.Fatal("a free address was quarantined")
+	}
+	decline("02:00:00:00:00:01", a.String(), "10.50.0.1") // the client's own, to us
+	if l := p.leases[a]; l == nil || l.MAC != "declined" {
+		t.Fatalf("the client's own DECLINE was not applied: %+v", l)
+	}
+}
+
+// A relayed message for a network without a pool is not answered, and replies go to a
+// ciaddr only on the subnet.
+func TestDHCPNoRelayNoOffSubnetUnicast(t *testing.T) {
+	p := testPool(t, newClock(), nil)
+	d := &DHCPServer{cfg: &DHCPConfig{}, log: discardLogger(), dirty: make(chan struct{}, 1), pools: []*dhcpPool{p},
+		byIf: map[string][]dhcpLink{"lan1": {{p, p.serverIP}}}, local: map[netip.Addr]bool{p.serverIP: true}}
+	d.stats = DHCPStats{Received: map[string]uint64{}, Sent: map[string]uint64{}}
+	relayed := clientMsg(dhcpDiscover, "02:00:00:00:00:01", 1, nil)
+	relayed.GIAddr = netip.MustParseAddr("198.51.100.7")
+	if r, _, _ := d.process(relayed, dhcpIn{ifname: "lan1", dst: netip.MustParseAddr("10.50.0.1")}); r != nil {
+		t.Fatalf("relayed DISCOVER answered: %+v", r)
+	}
+	if len(p.leases) != 0 {
+		t.Fatal("a relayed DISCOVER took an address")
+	}
+	inf := clientMsg(dhcpInform, "02:00:00:00:00:01", 2, nil)
+	for ci, want := range map[string]string{"10.50.0.77": "10.50.0.77", "203.0.113.9": "255.255.255.255"} {
+		inf.CIAddr = netip.MustParseAddr(ci)
+		r := p.handle(inf)
+		if got := replyDest(inf, r, p.prefix).IP.String(); got != want {
+			t.Errorf("ciaddr %s: reply to %s, want %s", ci, got, want)
 		}
 	}
 }

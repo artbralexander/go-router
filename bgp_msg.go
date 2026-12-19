@@ -222,6 +222,9 @@ func (e *notifyError) Error() string {
 	if name == "" {
 		name = "code " + strconv.Itoa(int(e.Code))
 	}
+	if t := shutdownText(e); t != "" { // RFC 8203 (bgp_shutdown_msg.go)
+		return fmt.Sprintf("%s (subcode %d): %q", name, e.Subcode, t)
+	}
 	return fmt.Sprintf("%s (subcode %d)", name, e.Subcode)
 }
 
@@ -276,10 +279,18 @@ type bgpOpenMsg struct {
 	sawMP        bool
 	// graceful restart (RFC 4724): advertised restart time (0 = capability absent
 	// when encoding), the peer's restart flag and its per-family forwarding bits
+	// (encoding: GRRestarted sets the Restart State bit, GRFams the forwarding bits)
 	GRTime      uint16
 	GRRestarted bool
 	GRFams      map[afiSafi]bool
 	GRSeen      bool
+	// GRNotify is the N bit of RFC 8538: graceful restart also after a NOTIFICATION
+	// other than a Hard Reset.
+	GRNotify bool
+	// GRListed: every family the decoded capability lists, forwarding bit or not
+	GRListed map[afiSafi]bool
+	// LLGR is the long-lived graceful restart capability (RFC 9494, bgp_llgr.go); nil = absent
+	LLGR map[afiSafi]llgrFam
 	// AddPath is the ADD-PATH capability (RFC 7911): per family 1 = receive, 2 = send, 3 = both.
 	AddPath map[afiSafi]uint8
 	// MeshCode and MeshFams are the mesh-membership capability: when MeshCode is not 0,
@@ -362,11 +373,25 @@ func encodeOpen(o *bgpOpenMsg) []byte {
 	}
 	if o.GRTime > 0 {
 		caps = append(caps, 64, byte(2+4*len(o.Families)))
-		caps = binary.BigEndian.AppendUint16(caps, o.GRTime&0xfff)
-		for _, f := range o.Families {
-			caps = binary.BigEndian.AppendUint16(caps, f.afi())
-			caps = append(caps, f.safi(), 0)
+		flags := o.GRTime & 0xfff
+		if o.GRRestarted {
+			flags |= 0x8000
 		}
+		if o.GRNotify {
+			flags |= 0x4000
+		}
+		caps = binary.BigEndian.AppendUint16(caps, flags)
+		for _, f := range o.Families {
+			var fwd byte
+			if o.GRFams[f] {
+				fwd = 0x80
+			}
+			caps = binary.BigEndian.AppendUint16(caps, f.afi())
+			caps = append(caps, f.safi(), fwd)
+		}
+	}
+	if o.LLGR != nil {
+		caps = append(caps, encodeLLGRCap(o.Families, o.LLGR)...) // bgp_llgr.go
 	}
 
 	if o.ExtNextHop {
@@ -387,9 +412,45 @@ func encodeOpen(o *bgpOpenMsg) []byte {
 	b = binary.BigEndian.AppendUint16(b, o.HoldTime)
 	id := o.RouterID.As4()
 	b = append(b, id[:]...)
-	b = append(b, byte(2+len(caps)), 2, byte(len(caps)))
-	b = append(b, caps...)
-	return bgpMessage(bgpOpen, b)
+	return bgpMessage(bgpOpen, append(b, openParams(caps)...))
+}
+
+// openParams packs the capabilities into the OPEN's optional parameters. A parameter
+// holds at most 255 bytes, so a long list goes into several, split between
+// capabilities; and when all of them pass 255 bytes, the length of the whole field does
+// not fit in its byte either, so the extended format of RFC 9072 is used.
+func openParams(caps []byte) []byte {
+	var params [][]byte
+	for len(caps) > 0 {
+		n := 0 // capabilities that fit in this parameter
+		for n+2 <= len(caps) && n+2+int(caps[n+1]) <= 255 {
+			n += 2 + int(caps[n+1])
+		}
+		if n == 0 {
+			break // a malformed capability: should not happen, encode what fits
+		}
+		params, caps = append(params, caps[:n]), caps[n:]
+	}
+	total := 0
+	for _, p := range params {
+		total += 2 + len(p)
+	}
+	if total <= 255 {
+		out := []byte{byte(total)}
+		for _, p := range params {
+			out = append(append(out, 2, byte(len(p))), p...)
+		}
+		return out
+	}
+	var ext []byte
+	for _, p := range params {
+		ext = append(ext, 2)
+		ext = binary.BigEndian.AppendUint16(ext, uint16(len(p)))
+		ext = append(ext, p...)
+	}
+	out := []byte{255, 255}
+	out = binary.BigEndian.AppendUint16(out, uint16(len(ext)))
+	return append(out, ext...)
 }
 
 func decodeOpen(b []byte) (_ *bgpOpenMsg, err error) {
@@ -462,13 +523,17 @@ func decodeOpen(b []byte) (_ *bgpOpenMsg, err error) {
 				if clen >= 2 {
 					v := binary.BigEndian.Uint16(cv)
 					o.GRSeen, o.GRRestarted, o.GRTime = true, v&0x8000 != 0, v&0xfff
-					o.GRFams = map[afiSafi]bool{}
+					o.GRNotify = v&0x4000 != 0
+					o.GRFams, o.GRListed = map[afiSafi]bool{}, map[afiSafi]bool{}
 					for t := cv[2:]; len(t) >= 4; t = t[4:] {
+						o.GRListed[mkFam(binary.BigEndian.Uint16(t), t[2])] = true
 						if t[3]&0x80 != 0 {
 							o.GRFams[mkFam(binary.BigEndian.Uint16(t), t[2])] = true
 						}
 					}
 				}
+			case capLLGR:
+				o.LLGR = decodeLLGRCap(cv) // bgp_llgr.go
 			case 69:
 				for t := cv; len(t) >= 4; t = t[4:] {
 					if o.AddPath == nil {
@@ -720,6 +785,7 @@ var attrNames = map[uint8]string{
 	attrLocalPref: "LOCAL_PREF", attrAtomicAggregate: "ATOMIC_AGGREGATE", attrAggregator: "AGGREGATOR",
 	attrCommunities: "COMMUNITIES", attrOriginatorID: "ORIGINATOR_ID", attrClusterList: "CLUSTER_LIST",
 	attrExtCommunities: "EXTENDED_COMMUNITIES", attrLargeCommunity: "LARGE_COMMUNITY",
+	attrAS4Path: "AS4_PATH", attrAS4Aggregator: "AS4_AGGREGATOR",
 }
 
 func attrName(t uint8) string {
@@ -880,6 +946,11 @@ func decodeUpdateOpts(b []byte, o updateOpts) (_ *bgpUpdateMsg, err error) {
 	}
 	a := &pathAttrs{}
 	seen := map[uint8]bool{}
+	var (
+		as4Path  []asSegment // AS4_PATH and AS4_AGGREGATOR from an OLD neighbor
+		havePath bool
+		as4Agg   []byte
+	)
 	for len(attrBytes) > 0 {
 		// An attribute that does not fit in the attributes field: what follows it
 		// cannot be found, the NLRI field after the attributes still can (section 4).
@@ -1039,6 +1110,24 @@ func decodeUpdateOpts(b []byte, o updateOpts) (_ *bgpUpdateMsg, err error) {
 			for i := 0; i < l; i += 4 {
 				a.ClusterList = append(a.ClusterList, addr4(v[i:]))
 			}
+		case attrAS4Path:
+			// from a NEW neighbor it must not be there and is dropped (RFC 6793 4.1)
+			// an error in it means discarding it, not the routes (RFC 6793 section 6)
+			if !as4 {
+				if flags&(flagOptional|flagTransitive) != flagOptional|flagTransitive {
+					discard()
+				} else if as4Path, havePath = decodeAS4Path(v); !havePath {
+					discard()
+				}
+			}
+		case attrAS4Aggregator:
+			if !as4 {
+				if l == 8 && flags&(flagOptional|flagTransitive) == flagOptional|flagTransitive {
+					as4Agg = v
+				} else {
+					discard()
+				}
+			}
 		case attrPMSITunnel:
 			a.PMSI = append([]byte(nil), v...)
 		case attrTunnelEncap:
@@ -1122,6 +1211,9 @@ func decodeUpdateOpts(b []byte, o updateOpts) (_ *bgpUpdateMsg, err error) {
 			}
 		}
 	}
+	if !as4 && seen[attrASPath] {
+		as4Received(a, as4Path, havePath, as4Agg, seen[attrAggregator])
+	}
 	// a missing well-known mandatory attribute: treat-as-withdraw (section 3.d)
 	if len(u.NLRI) > 0 || (u.MPReach != nil && len(u.MPReach.NLRI) > 0) {
 		for _, t := range []uint8{attrOrigin, attrASPath} {
@@ -1203,6 +1295,9 @@ func encodeAttrs(a *pathAttrs, as4, withNextHop bool) []byte {
 		}
 		ag := a.AggregatorAddr.As4()
 		b = appendAttr(b, flagOptional|flagTransitive, attrAggregator, append(v, ag[:]...))
+	}
+	if !as4 {
+		b = appendAS4(b, a)
 	}
 	if len(a.Communities) > 0 {
 		var v []byte

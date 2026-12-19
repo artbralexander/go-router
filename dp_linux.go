@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"sync"
 	"syscall"
 )
 
@@ -31,7 +32,12 @@ const (
 	nudPermanent  = 0x80
 )
 
-type linuxEVPNDataplane struct{ nl *nlSock }
+type linuxEVPNDataplane struct {
+	nl *nlSock
+
+	mu     sync.Mutex
+	tables map[string]uint32 // VRF device -> the table its unreachable defaults are in
+}
 
 func newEVPNDataplane() (evpnDataplane, error) {
 	nl, err := newNLSock()
@@ -247,10 +253,51 @@ func (d *linuxEVPNDataplane) EnsureVRF(name string, table uint32) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	if err := d.vrfUnreachable(name, table, true); err != nil {
+		return 0, err
+	}
 	return idx, d.setMasterUp(idx, 0)
 }
 
-func (d *linuxEVPNDataplane) DeleteVRF(name string) error { return d.deleteLink(name) }
+// vrfUnreachable adds (or removes) the unreachable IPv4 and IPv6 defaults of a
+// VRF table, which keep its lookups from falling through to the main table
+// (see vrfUnreachableMsg). Unreachable routes have no device, so they outlive
+// the VRF device and are removed explicitly. A kernel without IPv6 has no IPv6
+// table to protect.
+func (d *linuxEVPNDataplane) vrfUnreachable(name string, table uint32, add bool) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if !add {
+		t, ok := d.tables[name]
+		if !ok {
+			return nil
+		}
+		delete(d.tables, name)
+		var errs []error
+		for _, v6 := range []bool{false, true} {
+			err := d.nl.request(syscall.RTM_DELROUTE, 0, vrfUnreachableMsg(rtmDelRoute, t, v6))
+			if err != nil && !errors.Is(err, syscall.ESRCH) && !errors.Is(err, syscall.EAFNOSUPPORT) {
+				errs = append(errs, fmt.Errorf("vrf %s: remove unreachable default: %w", name, err))
+			}
+		}
+		return errors.Join(errs...)
+	}
+	for _, v6 := range []bool{false, true} {
+		err := d.nl.request(syscall.RTM_NEWROUTE, syscall.NLM_F_CREATE|syscall.NLM_F_REPLACE, vrfUnreachableMsg(rtmNewRoute, table, v6))
+		if err != nil && !(v6 && errors.Is(err, syscall.EAFNOSUPPORT)) {
+			return fmt.Errorf("vrf %s: unreachable default in table %d: %w", name, table, err)
+		}
+	}
+	if d.tables == nil {
+		d.tables = map[string]uint32{}
+	}
+	d.tables[name] = table
+	return nil
+}
+
+func (d *linuxEVPNDataplane) DeleteVRF(name string) error {
+	return errors.Join(d.vrfUnreachable(name, 0, false), d.deleteLink(name))
+}
 
 func (d *linuxEVPNDataplane) Enslave(ifname string, vrfIdx int) error {
 	idx, err := ifIndex(ifname)

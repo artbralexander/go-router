@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"os"
 	"slices"
+	"strings"
 )
 
 // Config is the top-level router configuration (JSON).
@@ -52,6 +53,45 @@ type Config struct {
 	Policy       *PolicyConfig   `json:"policy,omitempty"`
 	VRFs         []VRFConfig     `json:"vrfs,omitempty"`
 	WGMesh       *WGMeshConfig   `json:"wireguard_mesh,omitempty"`
+	DDNS         *DDNSConfig     `json:"ddns,omitempty"`          // DNS area: dynamic DNS client (dns_ddns.go)
+	ObjectGroups []ObjectGroup   `json:"object_groups,omitempty"` // firewall: object groups (objgroup.go)
+	IPSLA        []IPSLAConfig   `json:"ip_sla,omitempty"`        // routing: "ip sla" probes (track.go)
+	Tracks       []TrackConfig   `json:"tracks,omitempty"`        // routing: "track" objects (track.go)
+	// NAT and connection tracking: ip nat translation ... (ct_config.go)
+	Conntrack *ConntrackConfig `json:"conntrack,omitempty"`
+
+	PBR        *PBRConfig       `json:"policy_routing,omitempty"`    // routing: "ip policy route-map" (pbr.go)
+	DHCPRelay  *DHCPRelayConfig `json:"dhcp_relay,omitempty"`        // DHCP area: ip helper-address, ipv6 dhcp relay
+	ConfigMgmt *CfgMgmtConfig   `json:"config_management,omitempty"` // configuration management (cfgmgmt.go)
+
+	Neighbors []StaticNeighbor `json:"static_neighbors,omitempty"` // interfaces: "arp", "ipv6 neighbor" (iface_config.go)
+	System    *SystemConfig    `json:"system,omitempty"`           // system area: clock, NTP, logging, lines, banners (system.go)
+	VRRP      []VRRPGroup      `json:"vrrp,omitempty"`             // HA: vrrp groups (vrrp.go)
+	MultiWAN  *MultiWANConfig  `json:"multi_wan,omitempty"`        // multi-WAN: wan uplink, wan load-balance (mwan.go)
+	WANExtra  []*WANConfig     `json:"wan_extra,omitempty"`        // multi-WAN: DHCP clients of further uplinks (mwan.go)
+	QoS       *QoSConfig       `json:"qos,omitempty"`              // QoS area: class-maps, policy-maps, service-policy (qos_config.go)
+	SNMP      *SNMPConfig      `json:"snmp,omitempty"`             // monitoring: snmp-server (snmp_config.go)
+	Flow      *FlowConfig      `json:"flow,omitempty"`             // monitoring: flow record/exporter/monitor (flow_config.go)
+	Metrics   *MetricsConfig   `json:"metrics,omitempty"`          // monitoring: ip http metrics (metrics.go)
+	AAA       *AAAConfig       `json:"aaa,omitempty"`              // AAA area: RADIUS, TACACS+, method lists (aaa_config.go)
+
+	Redundancy *HAConfig  `json:"redundancy,omitempty"` // HA: conntrack sync, vrrp delay (ctsync.go)
+	KeyChains  []KeyChain `json:"key_chains,omitempty"` // protocols area: key chain (keychain.go)
+
+	TFTPServer *TFTPServerConfig `json:"tftp_server,omitempty"` // services: read-only TFTP server (tftp.go)
+	Sysctls    []SysctlSetting   `json:"sysctls,omitempty"`     // services: sysctl NAME VALUE (sysctl.go)
+	// services: ip forward-protocol udp PORT (udp_forward.go)
+	UDPForwardPorts []int `json:"ip_forward_protocol_udp,omitempty"`
+
+	PKI          *PKIConfig `json:"pki,omitempty"`            // PKI: crypto pki trustpoint, certificate chain (pki.go)
+	PPPUsers     []PPPUser  `json:"ppp_users,omitempty"`      // PPPoE server: username NAME password (pppoe_server.go)
+	IPLocalPools []IPPool   `json:"ip_local_pools,omitempty"` // PPPoE server: ip local pool (pppoe_server.go)
+	EventManager *EEMConfig `json:"event_manager,omitempty"`  // monitoring: event manager applets (eem.go)
+
+	// layer 2: switchport port-security (portsec.go)
+	PortSecurity []PortSecurityConf `json:"port_security,omitempty"`
+	// monitoring: sFlow agent (sflow.go)
+	SFlow *SFlowConfig `json:"sflow,omitempty"`
 
 	routerID netip.Addr
 	policy   *routePolicy
@@ -83,6 +123,9 @@ type BGPConfig struct {
 	NetworkRouteMap map[string]string `json:"network_route_maps,omitempty"`
 	RedistRouteMap  map[string]string `json:"redistribute_route_maps,omitempty"`
 
+	// more than one RPKI cache (bgp_rpki_multi.go)
+	RPKIServers []RPKIServer `json:"rpki_servers,omitempty"`
+
 	// PeerGroups are neighbor templates; a neighbor inherits every setting it
 	// leaves unset from its group.
 	PeerGroups map[string]NeighborConfig `json:"peer_groups,omitempty"`
@@ -111,9 +154,25 @@ type BGPConfig struct {
 	DefaultLocalPref     uint32 `json:"default_local_preference,omitempty"`
 	// Aggregates are summary routes originated while a more specific exists.
 	Aggregates []AggregateConfig `json:"aggregates,omitempty"`
+	// GracefulShutdown is "bgp graceful-shutdown" (protocols area, bgp_gshut.go).
+	GracefulShutdown bool `json:"graceful_shutdown,omitempty"`
+
+	Distance *BGPDistance `json:"distance,omitempty"` // protocols area: distance bgp (bgp_qol.go)
 	// MDNSAll carries mDNS on every session, including VRF, dynamic and mesh
 	// sessions ("neighbor all activate" in address-family mdns).
 	MDNSAll bool `json:"mdns_all,omitempty"`
+	// peer templates (bgp_template.go)
+	SessionTemplates map[string]BGPTemplate `json:"session_templates,omitempty"`
+	PolicyTemplates  map[string]BGPTemplate `json:"policy_templates,omitempty"`
+	// LLGRStaleTime is "bgp long-lived-graceful-restart stale-time" (bgp_llgr.go)
+	LLGRStaleTime int `json:"llgr_stale_time,omitempty"`
+	// DefaultIPv4Unicast is "bgp default ipv4-unicast": neighbors are active in IPv4
+	// unicast unless deactivated. nil marks a configuration from before activation
+	// states, which parseConfig converts (bgp_af.go).
+	DefaultIPv4Unicast *bool `json:"default_ipv4_unicast,omitempty"`
+	// SelectDeferTime bounds how long a restarted router waits for its neighbors'
+	// End-of-RIB (bgp_grrestart.go; default: the restart time).
+	SelectDeferTime int `json:"select_defer_time,omitempty"`
 }
 
 type ListenRange struct {
@@ -167,6 +226,9 @@ type NeighborConfig struct {
 	RouteMapOut       string            `json:"route_map_out,omitempty"`
 	PrefixListIn      string            `json:"prefix_list_in,omitempty"`
 	PrefixListOut     string            `json:"prefix_list_out,omitempty"`
+	// FilterListIn/Out name as-path access lists: "neighbor X filter-list NAME in|out" (bgp_filterlist.go)
+	FilterListIn  string `json:"filter_list_in,omitempty"`
+	FilterListOut string `json:"filter_list_out,omitempty"`
 	// NoSendCommunity lists community types not sent: standard, extended, large
 	NoSendCommunity []string `json:"no_send_community,omitempty"`
 	Weight          uint32   `json:"weight,omitempty"`
@@ -175,6 +237,10 @@ type NeighborConfig struct {
 	SoftReconfigIn bool `json:"soft_reconfiguration_inbound,omitempty"`
 
 	PeerGroup string `json:"peer_group,omitempty"`
+	// Deactivated lists the families "no neighbor X activate" turned off: an explicit
+	// deactivation that overrides the peer group and "bgp default ipv4-unicast"
+	// (bgp_af.go). A family in neither Families nor Deactivated is inherited.
+	Deactivated []string `json:"deactivated_families,omitempty"`
 	// MDNS carries mDNS on this session. It is not in Families, so it does not
 	// change which unicast families are on by default.
 	MDNS bool `json:"mdns,omitempty"`
@@ -228,6 +294,8 @@ type NeighborConfig struct {
 	Keepalive int `json:"keepalive,omitempty"`
 	// Shutdown administratively disables the neighbor.
 	Shutdown bool `json:"shutdown,omitempty"`
+	// ShutdownMessage is sent with the Cease (RFC 8203, bgp_shutdown_msg.go).
+	ShutdownMessage string `json:"shutdown_message,omitempty"`
 	// NextHopUnchanged keeps the received next hop on eBGP advertisements.
 	NextHopUnchanged bool `json:"next_hop_unchanged,omitempty"`
 	// AddPath sends multiple paths per prefix (RFC 7911): "" , "rx", "tx-all", "tx-best-per-as", "both".
@@ -239,6 +307,9 @@ type NeighborConfig struct {
 	ExtendedNextHop bool `json:"capability_extended_nexthop,omitempty"`
 	// GracefulRestartDisable turns off graceful restart toward this neighbor.
 	GracefulRestartDisable bool `json:"graceful_restart_disable,omitempty"`
+	// peer templates the neighbor inherits (bgp_template.go)
+	InheritSession string `json:"inherit_peer_session,omitempty"`
+	InheritPolicy  string `json:"inherit_peer_policy,omitempty"`
 }
 
 type OSPFConfig struct {
@@ -252,13 +323,21 @@ type OSPFConfig struct {
 	Areas []OSPFAreaConf `json:"areas,omitempty"`
 	// GRHelperDisable turns off graceful restart helper mode (RFC 3623), on by default.
 	GRHelperDisable bool `json:"graceful_restart_helper_disable,omitempty"`
+	// LDPSync advertises the maximum metric on LDP links until LDP is up there (ldp_igp_sync.go).
+	LDPSync bool `json:"mpls_ldp_sync,omitempty"`
+
+	IGPOptions                    // protocols area: redistribute options, default-information, passive default, distance (igp_policy.go)
+	MaxMetric  *OSPFMaxMetric     `json:"max_metric,omitempty"`       // protocols area (igp_policy.go)
+	Networks   []OSPFNetwork      `json:"networks,omitempty"`         // protocols area (ospf_network.go)
+	Neighbors  []OSPFNeighborConf `json:"neighbors,omitempty"`        // non-broadcast networks (ospf_p2mp.go)
+	GR         *OSPFGRConfig      `json:"graceful_restart,omitempty"` // restarting side (igp_gr.go)
 }
 
 type OSPFIfaceConf struct {
 	BFD      bool   `json:"bfd,omitempty"` // watch full neighbors with BFD
 	Name     string `json:"name"`
 	Address  string `json:"address"`
-	Network  string `json:"network"` // "broadcast" (default) or "point-to-point"
+	Network  string `json:"network"` // "broadcast" (default), "point-to-point", "point-to-multipoint [non-broadcast]", "non-broadcast"
 	Cost     int    `json:"cost"`
 	Priority *int   `json:"priority"`
 	Passive  bool   `json:"passive"`
@@ -270,6 +349,9 @@ type OSPFIfaceConf struct {
 	Area string `json:"area,omitempty"`
 	// Auth enables simple-password or MD5 authentication on the interface.
 	Auth *OSPFAuth `json:"auth,omitempty"`
+	// Inactive: settings only ("ip ospf cost" without "ip ospf 1 area"); OSPF does
+	// not run on the interface unless a network statement covers it (ospf_network.go).
+	Inactive bool `json:"inactive,omitempty"`
 }
 
 // ISISAuth is an IS-IS authentication key: cleartext (RFC 1195), HMAC-MD5
@@ -313,6 +395,10 @@ type ISISConfig struct {
 	LeakL2L1       bool            `json:"leak_level2_into_level1,omitempty"`
 	IgnoreLSPError bool            `json:"ignore_lsp_errors,omitempty"`
 	Interfaces     []ISISIfaceConf `json:"interfaces"`
+	// RedistOptions: per protocol "metric N" and "route-map NAME" (protocols area, isis_redist.go).
+	RedistOptions map[string]IGPRedist `json:"redistribute_options,omitempty"`
+	RedistLevels  map[string]string    `json:"redistribute_levels,omitempty"`               // protocol -> level-1|level-2|level-1-2 (isis_levels.go)
+	LeakRouteMap  string               `json:"leak_level2_into_level1_route_map,omitempty"` // filters the L2-into-L1 leak (isis_levels.go)
 }
 
 type ISISIfaceConf struct {
@@ -350,6 +436,17 @@ type StaticRoute struct {
 	BFDMultihop bool   `json:"bfd_multihop,omitempty"`
 	BFDSource   string `json:"bfd_source,omitempty"`
 	BFDProfile  string `json:"bfd_profile,omitempty"`
+	// Type makes a discard route: "blackhole" (Null0), "unreachable" or "prohibit".
+	Type string `json:"type,omitempty"`
+	// Track installs the route only while that track object is up.
+	Track int `json:"track,omitempty"`
+	// Name and Tag label the route ("name", "tag"); Tag is carried into the RIB.
+	Name string `json:"name,omitempty"`
+	Tag  uint32 `json:"tag,omitempty"`
+	// Permanent keeps the route while its interface is down or its next hop unresolved.
+	Permanent bool `json:"permanent,omitempty"`
+	// Weight is this next hop's share among the lines of the same prefix and distance.
+	Weight int `json:"weight,omitempty"`
 }
 
 // InterfaceConf holds addresses the router assigns to an interface itself.
@@ -372,6 +469,20 @@ type InterfaceConf struct {
 	MDNSOut []string `json:"mdns_out,omitempty"`
 	// WireGuard makes this a WireGuard tunnel interface (wg_if.go).
 	WireGuard *WireGuardConfig `json:"wireguard,omitempty"`
+	// interfaces area (iface_config.go): link settings, QinQ, unnumbered, proxy ARP/ND
+	Shutdown      bool     `json:"shutdown,omitempty"`       // "shutdown": administratively down
+	MACAddress    string   `json:"mac_address,omitempty"`    // "mac-address H.H.H"
+	Speed         int      `json:"speed,omitempty"`          // "speed N" in Mb/s; 0 is auto
+	Duplex        string   `json:"duplex,omitempty"`         // "duplex full|half"; "" is auto
+	NoNegotiation bool     `json:"no_negotiation,omitempty"` // "no negotiation auto"
+	InnerVLAN     int      `json:"inner_vlan,omitempty"`     // "second-dot1q N" (QinQ)
+	VLANProtocol  string   `json:"vlan_protocol,omitempty"`  // "802.1ad" for "encapsulation dot1ad"
+	Unnumbered    string   `json:"unnumbered,omitempty"`     // "ip unnumbered IF"
+	ProxyARP      bool     `json:"proxy_arp,omitempty"`      // "ip proxy-arp"
+	ProxyND       []string `json:"proxy_nd,omitempty"`       // "ipv6 nd proxy X:X::X"
+	// tunnels area (tcp_mss.go): TCP MSS clamping of forwarded SYNs, 0 is off
+	TCPAdjustMSS  int `json:"tcp_adjust_mss,omitempty"`  // "ip tcp adjust-mss N"
+	TCPAdjustMSS6 int `json:"tcp_adjust_mss6,omitempty"` // "ipv6 tcp adjust-mss N"
 }
 
 // vlan is the 802.1Q id a subinterface carries.
@@ -387,7 +498,15 @@ func (ic InterfaceConf) vlan() int {
 type WebConfig struct {
 	Listen   string `json:"listen"`
 	Username string `json:"username"`
-	Password string `json:"password"`
+	Password string `json:"password"`      // a $6$ hash once parsed
+	TLS      bool   `json:"tls,omitempty"` // HTTPS ("ip http secure-server")
+	// system area (mgmt.go): more users, privilege levels, access classes, VRF
+	Privilege    int       `json:"privilege,omitempty"` // of Username: 1-15, 0 means 15
+	Users        []WebUser `json:"users,omitempty"`
+	AccessClass  string    `json:"access_class,omitempty"`      // ip http access-class ACL
+	AccessClass6 string    `json:"ipv6_access_class,omitempty"` // ip http access-class ipv6 ACL
+	VRF          string    `json:"vrf,omitempty"`               // ip http vrf NAME: listen in that VRF
+	TrustPoint   string    `json:"trustpoint,omitempty"`        // ip http secure-trustpoint NAME (pki.go)
 }
 
 func loadConfig(path string) (*Config, error) {
@@ -421,8 +540,14 @@ func parseConfig(data []byte) (*Config, error) {
 	if err := c.validateVPP(); err != nil {
 		return nil, err
 	}
+	if err := c.ConfigMgmt.validate(); err != nil { // configuration management (cfgmgmt.go)
+		return nil, err
+	}
 	if m := c.MPLS; m != nil {
 		if err := m.validate(); err != nil {
+			return nil, err
+		}
+		if err := m.SessionProtection.validate(&c); err != nil { // ldp_protect.go
 			return nil, err
 		}
 		for _, ic := range c.Interfaces {
@@ -459,6 +584,9 @@ func parseConfig(data []byte) (*Config, error) {
 		if b.ConnectRetry == 0 {
 			b.ConnectRetry = 5
 		}
+		if err := b.settleActivation(); err != nil { // address-family activation (bgp_af.go)
+			return nil, err
+		}
 	}
 	if o := c.OSPF; o != nil {
 		if o.Area == "" {
@@ -471,6 +599,9 @@ func parseConfig(data []byte) (*Config, error) {
 			o.DeadInterval = 4 * o.HelloInterval
 		}
 		if err := o.validateAreas(); err != nil {
+			return nil, err
+		}
+		if err := o.validateNeighbors(); err != nil { // ospf_p2mp.go
 			return nil, err
 		}
 		for i := range o.Interfaces {
@@ -514,6 +645,9 @@ func parseConfig(data []byte) (*Config, error) {
 		}
 	}
 	if c.SSH != nil {
+		if err := c.sshPasswordPolicy(); err != nil { // system area (login.go): before the secrets are hashed
+			return nil, err
+		}
 		if err := c.SSH.validate(); err != nil {
 			return nil, fmt.Errorf("ssh: %w", err)
 		}
@@ -524,6 +658,12 @@ func parseConfig(data []byte) (*Config, error) {
 		}
 	}
 	if err := c.validateOSPF6(); err != nil {
+		return nil, err
+	}
+	if err := c.validateISISRedist(); err != nil { // protocols area (isis_redist.go)
+		return nil, err
+	}
+	if err := c.validateISISLevels(); err != nil { // isis_levels.go
 		return nil, err
 	}
 	if err := c.validateISIS(); err != nil {
@@ -545,6 +685,15 @@ func parseConfig(data []byte) (*Config, error) {
 		return nil, err
 	}
 	if err := c.validatePolicy(); err != nil {
+		return nil, err
+	}
+	if err := c.validateSystem(); err != nil { // system area (system.go)
+		return nil, err
+	}
+	if err := c.validateMonitoring(); err != nil { // monitoring (snmp_config.go, flow_config.go, metrics.go)
+		return nil, err
+	}
+	if err := validateAAA(&c); err != nil { // AAA area: aaa, ip ssh server vrf (aaa_config.go)
 		return nil, err
 	}
 	return &c, nil
@@ -569,6 +718,24 @@ func (c *Config) validateServices() error {
 	if err := validateGRE(c); err != nil {
 		return err
 	}
+	if err := validateTCPMSS(c); err != nil { // tunnels area (tcp_mss.go)
+		return err
+	}
+	if err := validateIGPOptions(c); err != nil { // protocols area (igp_policy.go)
+		return err
+	}
+	if err := validateIGPGR(c); err != nil { // IGP graceful restart (igp_gr.go)
+		return err
+	}
+	if err := validateKeyChains(c.KeyChains); err != nil { // protocols area (keychain.go)
+		return err
+	}
+	if err := validateOSPFKeyChains(c); err != nil { // ospf_keychain.go
+		return err
+	}
+	if err := validateQoS(c); err != nil { // QoS area (qos_config.go)
+		return err
+	}
 	if err := validateWireGuard(c); err != nil {
 		return err
 	}
@@ -576,6 +743,9 @@ func (c *Config) validateServices() error {
 		return err
 	}
 	if err := c.validateLoopbacks(); err != nil {
+		return err
+	}
+	if err := c.validateIfaceSettings(); err != nil { // interfaces area (iface_config.go)
 		return err
 	}
 	for i, ic := range c.Interfaces {
@@ -613,7 +783,19 @@ func (c *Config) validateServices() error {
 			return fmt.Errorf("static_routes[%d]: %w", i, err)
 		}
 	}
+	if err := bindObjectGroups(c); err != nil { // firewall: object groups
+		return err
+	}
+	// nat: the VRFs NAT statements name (nat_vrf.go)
+	bindNATVRFs(c)
+	if err := validateRouting(c); err != nil { // routing area (routing.go)
+		return err
+	}
+	if err := validateHA(c); err != nil { // multi-WAN and HA (vrrp.go, mwan.go)
+		return err
+	}
 	if c.Firewall != nil {
+		c.Firewall.l2Ports = l2FilterPorts(c) // port access lists (fw_bridge.go)
 		if _, err := compileFirewallWithDHCP6(c.Firewall, c.DHCP6); err != nil {
 			return fmt.Errorf("firewall: %w", err)
 		}
@@ -621,22 +803,50 @@ func (c *Config) validateServices() error {
 			return err
 		}
 	}
+	if err := c.Conntrack.validate(); err != nil {
+		return err
+	}
+	if err := c.EventManager.validate(); err != nil { // monitoring: event manager (eem.go)
+		return err
+	}
+	if err := validatePortSecurity(c); err != nil { // layer 2: port security (portsec.go)
+		return err
+	}
+	if err := c.SFlow.validate(c); err != nil { // monitoring: sFlow (sflow.go)
+		return err
+	}
+	if err := c.TFTPServer.validate(c); err != nil {
+		return err
+	}
+	if err := validateSysctls(c.Sysctls); err != nil { // sysctl.go
+		return err
+	}
+	if err := validatePKI(c); err != nil { // pki.go
+		return err
+	}
+	if err := validatePPPServer(c); err != nil { // pppoe_server.go
+		return err
+	}
+	if err := validateUDPForward(c); err != nil { // udp_forward.go
+		return err
+	}
 	if c.DHCP6 != nil {
 		if err := c.DHCP6.validate(c); err != nil {
 			return fmt.Errorf("dhcp6: %w", err)
 		}
 	}
 	if c.DHCP != nil {
-		for i, d := range c.DHCP.Interfaces {
-			if d.Name == "" && d.Address == "" {
-				return fmt.Errorf("dhcp.interfaces[%d]: name or address required", i)
-			}
-			for _, a := range append([]string{d.RangeStart, d.RangeEnd}, d.DNS...) {
-				if x, err := netip.ParseAddr(a); err != nil || !x.Is4() {
-					return fmt.Errorf("dhcp.interfaces[%d]: bad address %q", i, a)
-				}
-			}
+		if err := c.DHCP.validate(c); err != nil {
+			return fmt.Errorf("dhcp: %w", err)
 		}
+	}
+	if c.DHCPRelay != nil {
+		if err := c.DHCPRelay.validate(c); err != nil {
+			return fmt.Errorf("dhcp relay: %w", err)
+		}
+	}
+	if err := c.RA.validate(); err != nil {
+		return fmt.Errorf("ra: %w", err)
 	}
 	if w := c.WAN; w != nil {
 		for _, p := range c.PPPoE {
@@ -661,16 +871,41 @@ func (c *Config) validateServices() error {
 			return fmt.Errorf("dns: %w", err)
 		}
 	}
+	if err := validateDNS(c); err != nil {
+		return err
+	}
 	if w := c.Web; w != nil {
+		if w.Listen == "" {
+			return fmt.Errorf("web: no listen address (ip http server ADDR:PORT)")
+		}
 		host, _, err := net.SplitHostPort(w.Listen)
 		if err != nil {
 			return fmt.Errorf("web.listen: %w", err)
 		}
+		// Off loopback a password is required. On loopback one is too, but a
+		// configuration without it from older versions still loads: the web UI then
+		// refuses every request (webAuth) instead of the router refusing to start.
 		if a, err := netip.ParseAddr(host); (err != nil || !a.IsLoopback()) && w.Password == "" {
 			return fmt.Errorf("web: a password is required when listening on %s", w.Listen)
 		}
+		if strings.ContainsAny(w.Password, "\r\n") {
+			return fmt.Errorf("web: the password must be one line")
+		}
+		if w.Password != "" && w.Password != redacted && !strings.HasPrefix(w.Password, "$6$") {
+			if err := c.passwordPolicy("username "+w.Username, w.Password); err != nil { // system area (login.go)
+				return err
+			}
+			h, err := hashSecret(w.Password)
+			if err != nil {
+				return err
+			}
+			w.Password = h // stored and shown as a hash, as IOS does with "secret"
+		}
 		if w.Username == "" {
 			w.Username = "admin"
+		}
+		if err := w.validateUsers(c); err != nil { // system area (mgmt.go)
+			return err
 		}
 	}
 	if c.IPForwarding == nil {
@@ -691,9 +926,15 @@ func (c *Config) validatePolicy() error {
 		return err
 	}
 	c.policy = p
+	if err := c.validateFilterLists(p); err != nil { // bgp_filterlist.go
+		return err
+	}
 	rm := func(where, name string) error {
 		if _, ok := p.rm[name]; name != "" && !ok {
 			return fmt.Errorf("%s: route-map %q is not defined", where, name)
+		}
+		if why := pbrOnlyClause(c.Policy, name); why != "" { // routing: pbr.go
+			return fmt.Errorf("%s: route-map %q: %s", where, name, why)
 		}
 		return nil
 	}
@@ -785,6 +1026,17 @@ func (c *Config) validatePolicy() error {
 			return fmt.Errorf("network %s route-map: no such network statement", pfx)
 		}
 		if err := rm("network "+pfx, name); err != nil {
+			return err
+		}
+	}
+	// routing: route-maps that were not checked at all (existence, packet-only clauses)
+	for _, ag := range c.BGP.Aggregates {
+		if err := rm("aggregate-address "+ag.Prefix, ag.RouteMap); err != nil {
+			return err
+		}
+	}
+	for _, n := range c.BGP.Neighbors {
+		if err := rm("neighbor "+n.Address+" default-originate", c.BGP.effective(n).DefaultOriginateMap); err != nil {
 			return err
 		}
 	}

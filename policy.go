@@ -1,10 +1,12 @@
 package main
 
 import (
+	"cmp"
 	"fmt"
 	"math"
 	"net/netip"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -263,6 +265,18 @@ type RouteMapMatch struct {
 	Peer           string  `json:"peer,omitempty"`
 	EVPNRouteType  string  `json:"evpn_route_type,omitempty"` // macip | multicast | prefix
 	EVPNVNI        uint32  `json:"evpn_vni,omitempty"`
+	// policy routing only (pbr.go): access lists and the packet length
+	IPAddress   []string `json:"ip_address,omitempty"`   // match ip address ACL...
+	IPv6Address string   `json:"ipv6_address,omitempty"` // match ipv6 address ACL
+	LengthMin   int      `json:"length_min,omitempty"`   // match length MIN MAX
+	LengthMax   int      `json:"length_max,omitempty"`
+	// match interface NAME...: the packet's output interface (NAT route-maps);
+	// policy routing and BGP reject it
+	Interface []string `json:"interface,omitempty"`
+	// protocols area (igp_policy.go): the protocol a redistributed route comes
+	// from ("bgp" for paths learned from peers) and its tag
+	SourceProtocol string  `json:"source_protocol,omitempty"`
+	Tag            *uint32 `json:"tag,omitempty"`
 }
 
 type RouteMapSet struct {
@@ -287,6 +301,16 @@ type RouteMapSet struct {
 	ExtCommunityNone    bool     `json:"extcommunity_none,omitempty"`
 	NextHop             string   `json:"next_hop,omitempty"` // A.B.C.D | peer-address | unchanged
 	NextHop6            string   `json:"next_hop_v6,omitempty"`
+	// protocols area: the tag and external metric type of routes redistributed into OSPF
+	Tag        *uint32 `json:"tag,omitempty"`
+	MetricType string  `json:"metric_type,omitempty"` // type-1 | type-2
+	// policy routing only (pbr.go)
+	NextHopVerify   []PBRVerifyHop `json:"next_hop_verify,omitempty"` // set ip next-hop verify-availability
+	DefaultNextHop  string         `json:"default_next_hop,omitempty"`
+	DefaultNextHop6 string         `json:"default_next_hop_v6,omitempty"`
+	Interface       string         `json:"interface,omitempty"`
+	VRF             string         `json:"vrf,omitempty"`
+	Table           uint32         `json:"table,omitempty"`
 }
 
 // ---------------------------------------------------------------- compiled policy
@@ -492,6 +516,12 @@ func (p *routePolicy) compileEntry(name string, e RouteMapEntry) (*rmEntry, erro
 		if r.peer, err = netip.ParseAddr(m.Peer); err != nil {
 			return fail("bad peer %q", m.Peer)
 		}
+	}
+	if m.SourceProtocol != "" && !slices.Contains(routeSourceProtocols, m.SourceProtocol) {
+		return fail("match source-protocol must be one of %s", strings.Join(routeSourceProtocols, ", "))
+	}
+	if s.MetricType != "" && s.MetricType != "type-1" && s.MetricType != "type-2" {
+		return fail("set metric-type must be type-1 or type-2")
 	}
 	switch m.EVPNRouteType {
 	case "", "macip", "multicast", "prefix":
@@ -760,6 +790,10 @@ type polRoute struct {
 	nhPeer      bool // set ip next-hop peer-address
 	nhUnchanged bool // set ip next-hop unchanged
 	ebgpOut     bool // outbound to an eBGP peer: our AS is already first in the path
+
+	proto      string // source protocol of a redistributed route ("" = bgp)
+	tag        uint32 // route tag (match tag, set tag)
+	metricType string // set metric-type
 }
 
 func (p *routePolicy) matches(e *rmEntry, r *polRoute) bool {
@@ -799,6 +833,12 @@ func (p *routePolicy) matches(e *rmEntry, r *polRoute) bool {
 		return false
 	}
 	if m.Peer != "" && r.peer != e.peer {
+		return false
+	}
+	if m.SourceProtocol != "" && m.SourceProtocol != cmp.Or(r.proto, "bgp") {
+		return false
+	}
+	if m.Tag != nil && r.tag != *m.Tag {
 		return false
 	}
 	if m.EVPNRouteType != "" || m.EVPNVNI != 0 {
@@ -847,6 +887,12 @@ func (p *routePolicy) applySets(e *rmEntry, r *polRoute) {
 	}
 	if s.Weight != nil {
 		r.weight = *s.Weight
+	}
+	if s.Tag != nil {
+		r.tag = *s.Tag
+	}
+	if s.MetricType != "" {
+		r.metricType = s.MetricType
 	}
 	if s.Origin != "" {
 		a.Origin = uint8(originCode(s.Origin))
@@ -1063,8 +1109,11 @@ func (b *BGP) importPolicy(s *session, n nlri, a *pathAttrs) (*pathAttrs, uint32
 	if cfg.PrefixListIn != "" && n.Fam.isPrefix() && !b.pol.PrefixListPermits(cfg.PrefixListIn, n.Prefix) {
 		return nil, 0, false
 	}
+	if !b.pol.filterListPermits(cfg.FilterListIn, a) { // bgp_filterlist.go
+		return nil, 0, false
+	}
 	if cfg.RouteMapIn == "" {
-		return a, weight, true
+		return b.gshutIn(s, a), weight, true // "bgp graceful-shutdown" (bgp_gshut.go)
 	}
 	r := &polRoute{n: n, a: a.clone(), peer: s.peer.addr, weight: weight}
 	if !b.pol.Apply(cfg.RouteMapIn, r) {
@@ -1073,7 +1122,7 @@ func (b *BGP) importPolicy(s *session, n nlri, a *pathAttrs) (*pathAttrs, uint32
 	if r.nhPeer && s.peer.addr.Is4() == !n.Fam.is6p() {
 		r.a.NextHop = s.peer.addr
 	}
-	return r.a, r.weight, true
+	return b.gshutIn(s, r.a), r.weight, true
 }
 
 // exportPolicy applies the neighbor's outbound prefix-list, route-map and
@@ -1085,6 +1134,9 @@ func (b *BGP) exportPolicy(s *session, best *bgpPath, a *pathAttrs) *pathAttrs {
 		return nil
 	}
 	if cfg.PrefixListOut != "" && n.Fam.isPrefix() && !b.pol.PrefixListPermits(cfg.PrefixListOut, n.Prefix) {
+		return nil
+	}
+	if !b.pol.filterListPermits(cfg.FilterListOut, a) { // bgp_filterlist.go
 		return nil
 	}
 	if cfg.RouteMapOut != "" {
@@ -1106,6 +1158,7 @@ func (b *BGP) exportPolicy(s *session, best *bgpPath, a *pathAttrs) *pathAttrs {
 			}
 		}
 	}
+	b.gshutOut(s, a) // "bgp graceful-shutdown" (bgp_gshut.go)
 	for _, t := range cfg.NoSendCommunity {
 		switch t {
 		case "standard":

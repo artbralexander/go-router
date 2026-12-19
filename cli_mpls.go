@@ -123,6 +123,9 @@ func (c *cliCtx) showLDPNeighbors() error {
 				fmt.Fprintf(c.out, "\tUp time: %s\n", time.Duration(n.UptimeSec)*time.Second)
 			}
 			fmt.Fprintf(c.out, "\tLDP discovery sources: %s\n", strings.Join(n.Sources, ", "))
+			if n.Protection != "" { // ldp_protect.go
+				fmt.Fprintf(c.out, "\tLDP Session Protection: %s\n", n.Protection)
+			}
 			if len(n.Addresses) > 0 {
 				fmt.Fprintf(c.out, "\tAddresses bound to peer LDP Ident:\n\t  %s\n", strings.Join(n.Addresses, "  "))
 			}

@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"sync/atomic"
 	"syscall"
+	"time"
 )
 
 func openMDNS(mdnsLink) (*net.UDPConn, error) { return nil, errNotLinux }
@@ -20,6 +21,7 @@ func startPPPoE(context.Context, []PPPoEConfig) ([]*pppoeWorker, func(), error) 
 func pppPDDiscard(netip.Prefix, bool, string) error        { return errNotLinux }
 func listenDHCP6Server(*ifaceInfo) (net.PacketConn, error) { return nil, errNotLinux }
 func kernelPPPoE() string                                  { return "" }
+func killPPPD(int) error                                   { return errNotLinux } // pppoe_server.go
 
 var errNotLinux = errors.New("only supported on Linux")
 
@@ -38,6 +40,9 @@ func newWGKernel() (wgDataplane, error)         { return nil, errNotLinux }
 func newWGKernelAs(string) (wgDataplane, error) { return nil, errNotLinux }
 
 func listenUDPDevice(ifname string, port int) (net.PacketConn, error) { return nil, errNotLinux }
+func listenDHCPClient4(string) (net.PacketConn, error)                { return nil, errNotLinux }
+
+func listenDHCPConn(bool, string, int) (dhcpConn, error) { return nil, errNotLinux }
 
 func openICMPv6Socket(ifc *ifaceInfo) (icmp6Conn, error) { return nil, errNotLinux }
 
@@ -140,3 +145,122 @@ func vppProcAttr() *syscall.SysProcAttr { return nil }
 func vppKillStale(string) error { return nil }
 
 func newL2Dataplane() (l2Dataplane, error) { return nil, errNotLinux }
+
+// connection tracking (ct_linux.go)
+func conntrackDump(string) ([]CTEntry, error)   { return nil, errNotLinux }
+func conntrackList(CTFilter) ([]CTEntry, error) { return nil, errNotLinux }
+func conntrackDelete(CTFilter) (int, error)     { return 0, errNotLinux }
+func conntrackLimits() (count, max int)         { return -1, -1 }
+
+// interfaces area (ethtool_linux.go)
+func ethtoolGet(string) (ethSettings, error)                 { return ethSettings{}, errNotLinux }
+func ethtoolSet(string, ethSettings) error                   { return errNotLinux }
+func readLinkEvents(context.Context, chan<- linkEvent) error { return errNotLinux }
+
+// policy routing (pbr_linux.go)
+type pbrNoKernel struct{}
+
+func newPBRBackend() pbrBackend                             { return pbrNoKernel{} }
+func (pbrNoKernel) Load(string) error                       { return errNotLinux }
+func (pbrNoKernel) Rules() ([]pbrRule, error)               { return nil, errNotLinux }
+func (pbrNoKernel) AddRule(pbrRule) error                   { return errNotLinux }
+func (pbrNoKernel) DelRule(pbrRule) error                   { return errNotLinux }
+func (pbrNoKernel) SetRoute(pbrRoute) error                 { return errNotLinux }
+func (pbrNoKernel) ClearTable(bool, uint32) error           { return errNotLinux }
+func (pbrNoKernel) Counters() (map[string][2]uint64, error) { return nil, errNotLinux }
+
+// diagnostics (diag_linux.go)
+func diagControl(diagSockOpts) func(network, address string, c syscall.RawConn) error {
+	return func(string, string, syscall.RawConn) error { return errNotLinux }
+}
+func diagSetTTL(syscall.RawConn, bool, int) error  { return errNotLinux }
+func kernelRouteGet(routeGetReq, *FwdLookup) error { return errNotLinux }
+func kernelSockets() ([]SocketEntry, error)        { return nil, errNotLinux }
+func openCapSource(string, int) (capSource, error) { return nil, errNotLinux }
+
+// system area (system_linux.go): host name and clock need Linux
+func setKernelHostname(string) error                { return errNotLinux }
+func newKernelClock() clockControl                  { return noClock{} }
+func kernelClockState() (bool, time.Duration, bool) { return false, 0, false }
+func setSystemClock(time.Time) error                { return errNotLinux }
+
+type noClock struct{}
+
+func (noClock) Step(time.Duration) error                  { return errNotLinux }
+func (noClock) Slew(time.Duration) error                  { return errNotLinux }
+func (noClock) Synced(time.Duration, time.Duration) error { return errNotLinux }
+func diskUsage(string) (uint64, uint64, uint64, bool)     { return 0, 0, 0, false }
+func peerUID(net.Conn) int                                { return -1 }
+
+// AAA area (aaa_linux.go)
+func peerPID(net.Conn) int  { return -1 }
+func processAlive(int) bool { return true }
+func killSession(int)       {}
+
+// multi-WAN and VRRP (mwan_linux.go, vrrp_linux.go)
+type mwanNoKernel struct{}
+
+func newMWANBackend() mwanBackend                                    { return mwanNoKernel{} }
+func (mwanNoKernel) Load(string) error                               { return errNotLinux }
+func (mwanNoKernel) DeleteTable() error                              { return nil }
+func (mwanNoKernel) Rules() ([]mwanRule, error)                      { return nil, nil }
+func (mwanNoKernel) AddRule(mwanRule) error                          { return errNotLinux }
+func (mwanNoKernel) DelRule(mwanRule) error                          { return errNotLinux }
+func (mwanNoKernel) SetRoute(bool, uint32, netip.Addr, string) error { return errNotLinux }
+func (mwanNoKernel) FlushTable(bool, uint32) error                   { return nil }
+func (mwanNoKernel) Link(string) (int, bool, netip.Addr)             { return 0, false, netip.Addr{} }
+func (mwanNoKernel) RAGateway(string) netip.Addr                     { return netip.Addr{} }
+func (mwanNoKernel) FlushConns(uint32, netip.Addr) (int, error)      { return 0, errNotLinux }
+func mwanCounters() map[int]uint64                                   { return nil }
+func cleanVRRP() error                                               { return nil }
+func vrrpServe(context.Context, *vrrpRun) error                      { return errNotLinux }
+
+// monitoring: flow export (flow_linux.go)
+type flowKernel struct{}
+
+func startFlowKernel([]string) (*flowKernel, error)    { return nil, errNotLinux }
+func (*flowKernel) update([]string) error              { return errNotLinux }
+func (*flowKernel) stop()                              {}
+func flowAccounting() bool                             { return false }
+func runFlowEvents(context.Context, *flowEngine) error { return errNotLinux }
+func flowDumpKernel() ([]ctLabeled, error)             { return nil, errNotLinux }
+func flowSockControl(string, int, bool) func(network, address string, c syscall.RawConn) error {
+	return nil
+}
+
+// conntrack synchronisation (ctsync_linux.go)
+func newCTSKernel() (ctsBackendCloser, error)        { return nil, errNotLinux }
+func runCTSyncEvents(context.Context, *ctSync) error { return errNotLinux }
+func ctsListen(*CTSyncConfig) (ctsConn, error)       { return nil, errNotLinux }
+
+// tunnels area, wave B: keepalives, host name destinations (gre_keepalive.go) and NHRP
+type kernelTunnelOps struct{}
+
+func (kernelTunnelOps) setUp(string, bool) error                 { return errNotLinux }
+func (kernelTunnelOps) setRemote(string, string, string) error   { return errNotLinux }
+func (kernelTunnelOps) resolve(string, bool) (netip.Addr, error) { return netip.Addr{}, errNotLinux }
+func (kernelTunnelOps) openKeepalive(string) (kaConn, error)     { return nil, errNotLinux }
+func openNHRPIO(string, int, bool) (nhrpIO, error)               { return nil, errNotLinux }
+
+// graceful restart, restarting side (bgp_gr_linux.go)
+func grKernelRoutes([]uint32) ([]grKey, error)  { return nil, errNotLinux }
+func igpKernelRoutes(string) ([]grKey, error)   { return nil, errNotLinux }
+func igpKernelDeleter(string) func(grKey) error { return func(grKey) error { return errNotLinux } }
+func grKernelDeleter() (func(grKey) error, func()) {
+	return func(grKey) error { return errNotLinux }, func() {}
+}
+
+// watchdog devices (watchdog_linux.go)
+func openWatchdogDevice(string) (wdDevice, error) { return nil, errNoWatchdog }
+
+func nptSync(spec nptSpec) error {
+	if len(spec.Rules) > 0 {
+		return errNotLinux
+	}
+	return nil
+}
+func nptCounters(map[string]uint64) {}
+func nptAttached() []string         { return nil }
+
+func (f *udpForwarder) Run(ctx context.Context) error { return errNotLinux } // udp_forward.go
+func sflowOpen(string, int, int) (sflowSource, error) { return nil, errNotLinux }

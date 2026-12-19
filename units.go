@@ -26,9 +26,11 @@ type unitState struct {
 	ifaces    map[string]appliedIface
 	static    *staticState
 	vrfStatic map[string]*staticLinks
-	prevDHCP  *DHCPServer // leases survive a restart of the DHCP server
+	prevDHCP  *DHCPServer  // leases survive a restart of the DHCP server
+	prevDH6   []dh6Binding // DHCP area: DHCPv6 bindings survive a restart of the server
 	pppoe     map[string][]*pppoeWorker
-	pd        map[string]func() // the last delegated prefix per interface, to replay
+	pd        map[string]func() // the delegated prefixes per WAN and LAN interface, to replay (mwan_pd.go)
+	pdDown    map[string]bool   // WAN interfaces whose LAN prefixes are deprecated (mwan_pd.go)
 	// reinstall: VPP's mirrors were recreated, and the kernel dropped every route
 	// through them; the next applyIfaces programs all routes again
 	reinstall bool
@@ -141,18 +143,33 @@ func (r *Router) units(old, target *Config) []*unit {
 
 	// ---- kernel links
 
+	// Forwarding off means "leave it as the system has it", at boot and live:
+	// turning it off restores the values from before the router first turned
+	// it on, so removing it ends in the state a fresh boot would have.
+	// The saved values live on the Router: units are rebuilt for every change.
+	fwdKeys := []string{"net/ipv4/ip_forward", "net/ipv6/conf/all/forwarding"}
 	same(&unit{name: "forwarding", class: classResource,
 		spec: func(c *Config) any { return c.IPForwarding },
 		start: func(c *Config) error {
-			v := "0"
-			if *c.IPForwarding {
-				v = "1"
+			if !*c.IPForwarding {
+				for k, v := range r.fwdSaved {
+					if err := writeSysctl(k, v); err != nil {
+						slog.Warn("restore forwarding", "sysctl", k, "err", err)
+					}
+				}
+				r.fwdSaved = nil
+				return nil
 			}
-			if v == "0" && !r.live {
-				return nil // at boot, leave forwarding as the system has it
+			if r.fwdSaved == nil {
+				r.fwdSaved = map[string]string{}
+				for _, k := range fwdKeys {
+					if v, err := readSysctl(k); err == nil {
+						r.fwdSaved[k] = v
+					}
+				}
 			}
-			for _, k := range []string{"net/ipv4/ip_forward", "net/ipv6/conf/all/forwarding"} {
-				if err := writeSysctl(k, v); err != nil {
+			for _, k := range fwdKeys {
+				if err := writeSysctl(k, "1"); err != nil {
 					slog.Warn("set forwarding", "sysctl", k, "err", err)
 				}
 			}
@@ -175,24 +192,6 @@ func (r *Router) units(old, target *Config) []*unit {
 			}{c.VPP, vppPlugins(c)}
 		},
 		start: r.startVPPUnit})
-
-	same(&unit{name: "layer2", class: classResource, deps: []string{"vpp"},
-		spec: func(c *Config) any {
-			ics := slices.Clone(c.Interfaces)
-			for i := range ics {
-				ics[i].Description = ""
-			}
-			return struct {
-				L2    *L2Config
-				Ifacs []InterfaceConf
-			}{c.L2, ics}
-		},
-		start: func(c *Config) error {
-			if err := applyL2(c); err != nil {
-				slog.Warn("layer 2 configuration incomplete", "proto", "l2", "err", err)
-			}
-			return nil
-		}})
 
 	loopbacks := &unit{name: "loopbacks", class: classResource,
 		spec: func(c *Config) any {
@@ -262,7 +261,11 @@ func (r *Router) units(old, target *Config) []*unit {
 				}
 				r.st.vrfIdx[name] = idx
 				r.onStop(uname, func() {
-					_ = dp.DeleteVRF(name)
+					// a graceful BGP restart keeps the VRF's table (bgp_grrestart.go): deleting the
+					// device detaches its ports, and the kernel flushes their routes
+					if !grExiting.Load() {
+						_ = dp.DeleteVRF(name)
+					}
 					delete(r.st.vrfIdx, name)
 				})
 				return nil
@@ -280,7 +283,22 @@ func (r *Router) units(old, target *Config) []*unit {
 			}
 			return &c.Interfaces[i]
 		}
-		add(&unit{name: uname, class: classResource, deps: append(slices.Clone(vrfDevices), "vpp"),
+		// only the VRFs this tunnel uses, in either configuration: removing or
+		// renumbering another VRF must not restart it
+		deps := []string{"vpp"}
+		for _, c := range []*Config{old, target} {
+			if c == nil {
+				continue
+			}
+			if ic := find(c); ic != nil {
+				for _, v := range []string{ic.VRF, ic.GRE.VRF} {
+					if d := "vrf-device " + v; v != "" && slices.Contains(vrfDevices, d) && !slices.Contains(deps, d) {
+						deps = append(deps, d)
+					}
+				}
+			}
+		}
+		add(&unit{name: uname, class: classResource, deps: deps,
 			spec: func(c *Config) any {
 				ic := find(c)
 				if ic == nil {
@@ -295,10 +313,13 @@ func (r *Router) units(old, target *Config) []*unit {
 					g.MTU = ic.MTU
 				}
 				// "tunnel source <interface>": the tunnel follows that interface's address
-				if source, err := tunnelSource(c.Interfaces, g.Source); err == nil {
+				if source, err := g.resolveSource(c.Interfaces); err == nil {
 					g.Source = source
 				}
-				return g
+				return struct {
+					G   GREConfig
+					Dev string // a VXLAN group's underlay device (tunnel_l2.go)
+				}{g, vxlanMcastDev(c, &g)}
 			},
 			start: func(c *Config) error {
 				ic := find(c)
@@ -315,11 +336,9 @@ func (r *Router) units(old, target *Config) []*unit {
 				if g.MTU == 0 {
 					g.MTU = ic.MTU
 				}
-				source, err := tunnelSource(c.Interfaces, g.Source)
-				if err != nil {
+				if err := g.prepare(c); err != nil { // tunnels area, wave B (tunnel_monitor.go)
 					return fmt.Errorf("GRE: %w", err)
 				}
-				g.Source = source
 				if err := g.create(name, execRunner); err != nil {
 					_ = greLink(execRunner, "delete", "dev", name)
 					return fmt.Errorf("GRE: %w", err)
@@ -329,6 +348,7 @@ func (r *Router) units(old, target *Config) []*unit {
 						slog.Warn("GRE cleanup", "if", name, "err", err)
 					}
 				})
+				r.startTunnelExtras(uname, name, *ic.GRE, g) // keepalive, host name, NHRP
 				return nil
 			}})
 	}
@@ -403,16 +423,38 @@ func (r *Router) units(old, target *Config) []*unit {
 	same(wireguardUnit)
 	tunnels = append(tunnels, "wireguard")
 
+	same(&unit{name: "layer2", class: classResource, deps: append([]string{"vpp"}, l2TunnelUnits(old, target)...), // after the tunnels that are bridge ports (tunnel_l2.go)
+		spec: func(c *Config) any {
+			ics := slices.Clone(c.Interfaces)
+			for i := range ics {
+				ics[i].Description = ""
+			}
+			return struct {
+				L2    *L2Config
+				Ifacs []InterfaceConf
+			}{c.L2, ics}
+		},
+		start: func(c *Config) error {
+			if err := applyL2(c); err != nil {
+				slog.Warn("layer 2 configuration incomplete", "proto", "l2", "err", err)
+			}
+			return nil
+		}})
+
 	same(&unit{name: "interfaces", class: classResource, resync: true, deps: append(append(slices.Clone(vrfDevices), tunnels...), "vpp"),
 		spec:  func(c *Config) any { return struct{ I map[string]appliedIface }{r.wantIfaces(c)} },
 		start: r.applyIfaces})
 
 	same(&unit{name: "mtu", class: classResource, resync: true, deps: append(slices.Clone(tunnels), "vpp"),
+		// with VPP, also the ports' modes: a change elsewhere (NAT, zones, DHCP, QoS...)
+		// that moves a port between VPP and the kernel must reach VPP live
+		// (syncVPPIfaces), as it does at startup
 		spec: func(c *Config) any {
 			return struct {
 				M map[string]int
 				S map[string]bool
-			}{c.kernelMTUs(), c.selfManaged()}
+				P map[string]string
+			}{c.kernelMTUs(), c.selfManaged(), vppPortModes(c)}
 		},
 		start: func(c *Config) error {
 			if runtime.GOOS != "linux" {
@@ -428,7 +470,47 @@ func (r *Router) units(old, target *Config) []*unit {
 			return nil
 		}})
 
+	// interfaces area: administrative state, MAC addresses, link speed and duplex after
+	// everything that creates or brings up devices; proxy ARP/ND and static neighbors
+	// once the addresses are set (iface_links.go, iface_neigh.go)
+	same(&unit{name: "links", class: classResource, resync: true,
+		deps: append(slices.Clone(tunnels), "layer2", "loopbacks", "pw-ether", "interfaces", "vpp"),
+		// always running, so that removing the last setting is an update that restores
+		// the devices, not a stop reported as disruptive
+		spec:  func(c *Config) any { return struct{ L map[string]linkWant }{wantLinks(c)} },
+		start: r.startLinks})
+	same(&unit{name: "neighbors", class: classResource, resync: true, deps: []string{"interfaces", "links", "vpp"},
+		spec:  func(c *Config) any { return wantNeighbors(c) },
+		start: r.startNeighbors})
+
+	same(&unit{name: "link-monitor", class: classResource, // always on: counters, rates, link history (iface_stats.go)
+		spec: func(*Config) any { return struct{}{} },
+		start: func(*Config) error {
+			if r.st.stops["link-monitor"] == nil {
+				r.launch("link-monitor", "link-monitor", func(ctx context.Context) error {
+					runIfStats(ctx, r.allInterfaceViews)
+					return nil
+				})
+			}
+			return nil
+		}})
+
 	// ---- routing
+
+	add(r.trackUnit()) // before what follows a track object (routing.go)
+
+	// protocols area: the key chains OSPF reads per packet (keychain.go)
+	keyChains := &unit{name: "key-chains", class: classUpdate, spec: func(c *Config) any { return c.KeyChains },
+		start: func(c *Config) error { setKeyChains(c.KeyChains); return nil },
+		stop:  func() { setKeyChains(nil) }}
+	keyChains.update = func(_, c *Config) error { return keyChains.start(c) }
+	add(keyChains)
+	// LDP-IGP synchronization settings OSPF reads (ldp_igp_sync.go)
+	ldpSync := &unit{name: "ldp-igp-sync", class: classUpdate, spec: ldpSyncSpec,
+		start: func(c *Config) error { setLDPSyncConf(c.MPLS); return nil },
+		stop:  func() { setLDPSyncConf(nil) }}
+	ldpSync.update = func(_, c *Config) error { return ldpSync.start(c) }
+	add(ldpSync)
 
 	add(&unit{name: "static", class: classResource,
 		spec: func(c *Config) any { return struct{ R []StaticRoute }{c.StaticRoutes} },
@@ -438,6 +520,7 @@ func (r *Router) units(old, target *Config) []*unit {
 			return nil
 		},
 		update: func(_, c *Config) error { r.applyStatic(c); return nil }})
+	add(r.pbrUnit()) // policy routing (pbr.go)
 
 	add(&unit{name: "bfd", class: classProtocol,
 		// once it runs it stays: its clients hold on to it
@@ -523,6 +606,22 @@ func (r *Router) units(old, target *Config) []*unit {
 			r.onStop("mpls", func() { stop(); r.ldp = nil; r.mrib.SetLabeler(nil); r.mrib.Relabel() })
 			return nil
 		}})
+
+	// LDP session protection, changed in place on the running LDP (ldp_protect.go)
+	ldpProt := &unit{name: "ldp-session-protection", class: classUpdate, deps: []string{"mpls"}, spec: ldpProtSpec,
+		start: func(c *Config) error {
+			if r.ldp != nil {
+				r.ldp.setProtection(compileLDPProt(c))
+			}
+			return nil
+		},
+		stop: func() {
+			if r.ldp != nil {
+				r.ldp.setProtection(nil)
+			}
+		}}
+	ldpProt.update = func(_, c *Config) error { return ldpProt.start(c) }
+	add(ldpProt)
 
 	// L2VPN: pseudowires and VPLS over the MPLS core. Restarted with LDP or BGP,
 	// updated in place otherwise.
@@ -619,6 +718,7 @@ func (r *Router) units(old, target *Config) []*unit {
 		vrfUnits = append(vrfUnits, u.name)
 		add(u)
 	}
+	add(r.vrfLeakUnit(vrfUnits)) // routing: local leaking between VRFs (vrfleak.go)
 
 	add(r.meshUnit())
 	add(r.ospfUnit())
@@ -655,6 +755,10 @@ func (r *Router) units(old, target *Config) []*unit {
 
 	// ---- services
 
+	// firewall area: DNS names in network object groups (fw_fqdn.go)
+	add(&unit{name: "fqdn-groups", class: classResource, spec: fqdnSpec, start: r.startFQDN,
+		update: func(_, c *Config) error { return updateFQDN(c) }})
+
 	same(&unit{name: "firewall", class: classResource,
 		spec: firewallSpec,
 		start: func(c *Config) error {
@@ -667,6 +771,71 @@ func (r *Router) units(old, target *Config) []*unit {
 			}
 			return nil
 		}})
+
+	// NAT area: checksum-neutral NPTv6 (npt.go), eBPF on the nat66 outside interfaces
+	add(&unit{name: "nptv6", class: classResource, spec: nptUnitSpec,
+		start:  func(c *Config) error { return nptSync(nptUnitSpec(c).(nptSpec)) },
+		update: func(_, c *Config) error { return nptSync(nptUnitSpec(c).(nptSpec)) },
+		stop: func() {
+			if err := nptSync(nptSpec{}); err != nil {
+				slog.Warn("nptv6 stop", "err", err)
+			}
+		}})
+
+	// tunnels area: TCP MSS clamping (tcp_mss.go); always present, so that a table an
+	// earlier process left is removed
+	same(&unit{name: "tcp-mss", class: classResource,
+		spec:  func(c *Config) any { return struct{ Script string }{tcpMSSScript(c)} },
+		start: r.startTCPMSS})
+
+	// QoS area (qos_unit.go): always present, so that queues and the table an
+	// earlier process left are removed
+	same(&unit{name: "qos", class: classResource,
+		spec: func(c *Config) any {
+			s, err := qosNftScript(c)
+			e := ""
+			if err != nil {
+				e = err.Error()
+			}
+			return struct {
+				Q      *QoSConfig
+				Script string
+				Err    string
+			}{c.QoS, s, e}
+		},
+		start: r.startQoS})
+
+	// connection tracking settings (ct_config.go): always present, so that removing
+	// them puts back what the kernel had
+	same(&unit{name: "conntrack", class: classResource,
+		spec: func(c *Config) any {
+			return struct {
+				C *ConntrackConfig
+				S map[string]string // SYN proxy (fw_synproxy.go)
+			}{c.Conntrack, synproxySysctls(c)}
+		},
+		start: func(c *Config) error { ctApplyExtra(c.Conntrack, synproxySysctls(c)); return nil }})
+
+	// services: ip forward-protocol udp with the helper addresses (udp_forward.go)
+	add(&unit{name: "udp-forward", class: classResource, deps: vrfUnits,
+		spec: func(c *Config) any { return planUDPForward(c) },
+		start: func(c *Config) error {
+			p := planUDPForward(c)
+			if p == nil {
+				return nil
+			}
+			f := newUDPForwarder(p)
+			r.udpFwd.Store(f)
+			r.onStop("udp-forward", func() { r.udpFwd.Store(nil) })
+			r.launch("udp-forward", "udp-forward", f.Run)
+			return nil
+		}})
+
+	// kernel parameters (sysctl.go): always present, so that removing one puts
+	// back the value it replaced; after the interfaces, whose parameters it may set
+	same(&unit{name: "sysctl", class: classResource,
+		spec:  func(c *Config) any { return struct{ S []SysctlSetting }{c.Sysctls} },
+		start: func(c *Config) error { sysctlUseAPI(c.API); sysctlApply(c.Sysctls); return nil }})
 
 	r.serviceUnits(add, old, target, vrfUnits)
 	return list
@@ -691,37 +860,40 @@ func firewallSpec(c *Config) any {
 }
 
 func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUnits []string) {
-	add(&unit{name: "dhcp6", class: classResource,
-		spec: func(c *Config) any { return c.DHCP6 },
+	// DHCP area: prefix delegation routes go into the pools' VRFs, and pools change in
+	// place (dhcp6_server.go, dhcp6_pd.go)
+	add(&unit{name: "dhcp6", class: classResource, deps: vrfUnits,
+		spec: func(c *Config) any {
+			if c.DHCP6 == nil {
+				return nil
+			}
+			return struct {
+				D    *DHCP6Config
+				Keys []string
+			}{c.DHCP6, dhcp6SocketKeys(c)}
+		},
 		start: func(c *Config) error {
-			s, err := startDH6(c.DHCP6)
+			s, err := startDH6(c.DHCP6, dh6Env{vrfOf: c.interfaceVRF, route: r.dhcp6PDRoute, prev: r.st.prevDH6})
 			if err != nil {
 				return r.optional("dhcp6", fmt.Errorf("dhcp6: %w", err))
 			}
+			r.st.prevDH6 = nil
 			r.setService(func() { r.dhcp6 = s })
-			r.onStop("dhcp6", func() { r.setService(func() { r.dhcp6 = nil }); s.close() })
+			r.onStop("dhcp6", func() { r.setService(func() { r.dhcp6 = nil }); r.st.prevDH6 = s.close() })
 			r.replayPD()
 			return nil
+		},
+		restart: dhcp6RestartReason,
+		update: func(_, c *Config) error {
+			r.svcMu.Lock()
+			s := r.dhcp6
+			r.svcMu.Unlock()
+			if s != nil {
+				s.reconfigure(c.DHCP6, c.interfaceVRF)
+				r.replayPD()
+			}
+			return nil
 		}})
-
-	// the addresses of the interfaces a service listens on are part of what it is
-	ifAddrs := func(c *Config, names []string) map[string][]string {
-		out := map[string][]string{}
-		for _, ic := range c.Interfaces {
-			if slices.Contains(names, ic.Name) {
-				out[ic.Name] = ic.Addresses
-			}
-		}
-		return out
-	}
-	dhcpNames := func(c *Config) (out []string) {
-		if c.DHCP != nil {
-			for _, i := range c.DHCP.Interfaces {
-				out = append(out, i.Name)
-			}
-		}
-		return
-	}
 
 	add(&unit{name: "dhcp", class: classResource,
 		spec: func(c *Config) any {
@@ -732,10 +904,11 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 				D     *DHCPConfig
 				DNS   bool
 				Addrs map[string][]string
-			}{c.DHCP, c.DNS != nil, ifAddrs(c, dhcpNames(c))}
+				VRFs  map[string]string
+			}{c.DHCP, c.DNS != nil, dhcpServedAddrs(c), dhcpVRFs(c)}
 		},
 		start: func(c *Config) error {
-			d, err := newDHCPServer(c.DHCP, c.DNS != nil)
+			d, err := newDHCPServer(c.DHCP, dhcpEnvFrom(c))
 			if err != nil {
 				return r.optional("dhcp", err)
 			}
@@ -744,7 +917,49 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 			r.onStop("dhcp", func() { r.st.prevDHCP = d; r.setService(func() { r.dhcp = nil }) })
 			r.launch("dhcp", "dhcp", d.Run)
 			return nil
+		},
+		// DHCP area: ranges, options and reservations change in place (dhcp_server.go)
+		restart: dhcpRestartReason,
+		update: func(_, c *Config) error {
+			d := r.dhcpServer()
+			if d == nil {
+				return nil
+			}
+			n, err := newDHCPServer(c.DHCP, dhcpEnvFrom(c))
+			if err != nil {
+				return err
+			}
+			d.reconfigure(n)
+			return nil
 		}})
+
+	// DHCP area: relay agents (ip helper-address, ipv6 dhcp relay destination)
+	add(&unit{name: "dhcp-relay", class: classResource, deps: vrfUnits,
+		spec: dhcpRelaySpec,
+		start: func(c *Config) error {
+			rl := newDHCPRelay(c.DHCPRelay, dhcpRemoteID(c), c.interfaceVRF)
+			rl.route = r.pdRoute // routes to prefixes delegated through the agent (dhcp6_relay_pd.go)
+			r.setService(func() { r.dhcpRelay = rl })
+			r.onStop("dhcp-relay", func() { r.setService(func() { r.dhcpRelay = nil }) })
+			r.launch("dhcp-relay", "dhcp-relay", rl.Run)
+			return nil
+		}})
+
+	// PPPoE server: "username X password" in the secrets files pppd reads (pppoe_server.go)
+	pppUsers := add(&unit{name: "ppp-users", class: classUpdate,
+		spec: func(c *Config) any { return c.PPPUsers },
+		start: func(c *Config) error {
+			if err := writePPPSecrets(c.PPPUsers); err != nil {
+				return r.optional("ppp-users", err)
+			}
+			r.onStop("ppp-users", func() {
+				if err := writePPPSecrets(nil); err != nil {
+					slog.Warn("PPP users not removed from the secrets files", "err", err)
+				}
+			})
+			return nil
+		}})
+	pppUsers.update = func(_, c *Config) error { return writePPPSecrets(c.PPPUsers) }
 
 	seen := map[string]bool{}
 	for _, c := range []*Config{old, target} {
@@ -777,9 +992,10 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 					}
 					// the session MTU is derived from "mtu" lines and not part of the JSON
 					return struct {
-						P   *PPPoEConfig
-						MTU int
-					}{p, p.MTU}
+						P     *PPPoEConfig
+						MTU   int
+						Addrs []netip.Addr // the pool's addresses (pppoe_server.go)
+					}{p, p.MTU, p.poolAddrs}
 				},
 				start: func(c *Config) error {
 					workers, stop, err := startPPPoE(r.ctx, []PPPoEConfig{*find(c)})
@@ -817,6 +1033,24 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 		// names and descriptions are advertised: take them up without saying goodbye
 		update: nil})
 
+	add(&unit{name: "tftp-server", class: classResource,
+		spec: func(c *Config) any {
+			if c.TFTPServer == nil || len(c.TFTPServer.Files) == 0 {
+				return nil
+			}
+			return struct {
+				T    *TFTPServerConfig
+				ACLs any
+			}{c.TFTPServer, tftpACLs(c)}
+		},
+		start: func(c *Config) error {
+			s := newTFTPServer(c, tftpListen)
+			r.tftp.Store(s)
+			r.onStop("tftp-server", func() { r.tftp.Store(nil) })
+			r.launch("tftp-server", "tftp-server", s.Run)
+			return nil
+		}})
+
 	add(&unit{name: "spanning-tree", class: classProtocol,
 		spec: func(c *Config) any {
 			l := c.L2
@@ -840,10 +1074,19 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 			return nil
 		}})
 
-	ssh := &unit{name: "ssh", class: classResource,
-		spec: func(c *Config) any { return struct{ S *SSHConfig }{c.SSH} },
+	ssh := &unit{name: "ssh", class: classResource, deps: append(sshVRFDeps(old), sshVRFDeps(target)...), // AAA area: ip ssh server vrf
+		spec: func(c *Config) any {
+			if s := sshWithBanner(c); s != nil {
+				return struct {
+					S      *SSHConfig
+					Banner bool
+				}{s, s.LoginBanner}
+			}
+			return struct{ S *SSHConfig }{nil}
+		},
 		start: func(c *Config) error {
-			if err := applySSH(c.SSH); err != nil {
+			setSSHPrivileges(c.SSH) // system area: read-only CLI users (mgmt.go)
+			if err := applySSH(sshWithBanner(c)); err != nil {
 				slog.Warn("ssh server not configured", "proto", "ssh", "err", err)
 			}
 			return nil
@@ -871,50 +1114,15 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 			return nil
 		}})
 
-	add(&unit{name: "dns", class: classResource,
-		spec: func(c *Config) any {
-			if c.DNS == nil {
-				return nil
-			}
-			return struct {
-				D     *DNSConfig
-				DHCP  []string
-				Addrs map[string][]string
-			}{c.DNS, dhcpNames(c), ifAddrs(c, dhcpNames(c))}
-		},
-		start: func(c *Config) error {
-			d := newDNSServer(c.DNS)
-			d.leases = func() map[string]netip.Addr {
-				if s := r.dhcpServer(); s != nil {
-					return s.Hosts()
-				}
-				return nil
-			}
-			var addrs []netip.AddrPort
-			for _, l := range c.DNS.Listen {
-				ap, _ := dnsListenAddr(l)
-				addrs = append(addrs, ap)
-			}
-			if len(addrs) == 0 {
-				addrs = append(addrs, netip.MustParseAddrPort("127.0.0.1:53"))
-				if r.dhcp != nil {
-					for _, p := range r.dhcp.pools {
-						addrs = append(addrs, netip.AddrPortFrom(p.serverIP, 53))
-					}
-				}
-			}
-			var listen []string
-			for _, a := range addrs {
-				listen = append(listen, a.String())
-			}
-			if r.wan != nil {
-				d.SetUpstreams(r.wan.upstreamDNS())
-			}
-			r.setService(func() { r.dns, r.dnsAddr = d, listen })
-			r.onStop("dns", func() { r.setService(func() { r.dns, r.dnsAddr = nil, nil }) })
-			r.launch("dns", "dns", func(ctx context.Context) error { return d.Serve(ctx, addrs) })
-			return nil
-		}})
+	// DNS forwarder and dynamic DNS client (dns_unit.go)
+	add(&unit{name: "dns", class: classResource, deps: append(dnsVRFDeps(old), dnsVRFDeps(target)...), resync: true,
+		spec:   dnsSpec,
+		start:  r.startDNS,
+		update: r.updateDNS})
+	add(&unit{name: "ddns", class: classResource,
+		spec:   ddnsSpec,
+		start:  r.startDDNS,
+		update: r.updateDDNS})
 
 	add(&unit{name: "ra", class: classResource, deps: []string{"dhcp6"},
 		spec: func(c *Config) any {
@@ -923,17 +1131,17 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 			}
 			return struct {
 				R   *RAConfig
-				DNS bool
-			}{c.RA, c.DNS != nil}
+				DNS []string
+			}{c.RA, dnsRDNSSInterfaces(c)}
 		},
 		start: func(c *Config) error {
 			ra := *c.RA // copy: the running config must not show derived settings
 			ra.Interfaces = slices.Clone(c.RA.Interfaces)
 			for i, iface := range ra.Interfaces {
-				if r.dhcp6 != nil && r.dhcp6.pools[iface.Name] != nil {
+				if r.dhcp6 != nil && r.dhcp6.servesAddresses(iface.Name) {
 					ra.Interfaces[i].Managed = true
 				}
-				if c.DNS != nil && len(iface.RDNSS) == 0 {
+				if len(iface.RDNSS) == 0 && slices.Contains(dnsRDNSSInterfaces(c), iface.Name) {
 					ra.Interfaces[i].RDNSSSelf = true
 				}
 			}
@@ -969,12 +1177,10 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 		},
 		start: func(c *Config) error {
 			w := r.newRouterWAN(c)
-			w.onDNS = func(servers []netip.Addr) {
-				if d := r.dnsServer(); d != nil {
-					d.SetUpstreams(servers)
-				}
-			}
-			w.onPD = r.delegated
+			w.onDNS = func([]netip.Addr) { r.refreshUpstreams() } // with the other WAN clients' (ha.go)
+			w.noDefault.Store(mwanDHCP(c, c.WAN.Interface))       // multi-WAN installs the default route (ha.go)
+			w.onPD = r.delegatedFrom(c.WAN.Interface, true)
+			w.release = func() bool { return r.ctx.Err() == nil } // DHCP area: release when removed, not at shutdown
 			r.wan = w
 			r.onStop("wan", func() {
 				if w.cfg.Mode == "static" {
@@ -982,24 +1188,54 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 				}
 				w.mrib.Flush("dhcp")
 				r.wan = nil
-				clear(r.st.pd)
+				r.forgetPD(w.cfg.Interface)
 			})
 			r.launch("wan", "wan", w.Run)
 			return nil
 		}})
 
+	// PKI: the trustpoints the web UI and syslog look up, expiry warnings (pki_api.go)
+	pki := add(&unit{name: "pki", class: classUpdate,
+		spec:  func(c *Config) any { return c.PKI },
+		start: r.startPKI})
+	pki.update = func(_, c *Config) error { return r.startPKI(c) }
+	r.systemUnits(old, target, add) // system area: clock, NTP, logging, banners, resolver (system_unit.go)
+	r.haUnits(old, target, add)     // multi-WAN and HA: further WAN clients, multi-wan, vrrp (ha.go)
+	// monitoring: SNMP agent, flow export (mon_unit.go)
+	r.monitoringUnits(old, target, add)
+	add(r.eemUnit()) // monitoring: event manager applets (eem_unit.go)
+	// layer 2: port security (portsec.go)
+	add(r.portSecUnit())
+	// monitoring: sFlow agent (sflow_unit.go)
+	add(r.sflowUnit(old, target))
+
+	// AAA area: the engine the web UI and the CLI sessions ask (aaa_session.go)
+	aaaUnit := &unit{name: "aaa", class: classUpdate, spec: aaaSpec,
+		start: func(c *Config) error { aaaRT.configure(c); return nil },
+		stop:  func() { aaaRT.configure(nil) }}
+	aaaUnit.update = func(_, c *Config) error { return aaaUnit.start(c) }
+	add(aaaUnit)
+
 	web := &unit{name: "web", class: classResource,
 		spec:  func(c *Config) any { return c.Web },
-		start: r.startWeb}
+		start: r.startWeb,
+		// users, privileges and access classes change in place (system area, mgmt.go)
+		restart: webRestartReason,
+		update:  func(_, c *Config) error { return r.updateWeb(c) }}
 	add(web)
 }
 
 // startWeb serves the web UI. The listener is retried: its address may appear later.
 func (r *Router) startWeb(c *Config) error {
 	web := &http.Server{Addr: c.Web.Listen, Handler: r.webHandler(c.Web), ReadHeaderTimeout: 10 * time.Second}
-	first, err := net.Listen("tcp", web.Addr)
+	_ = r.updateWeb(c) // system area: access classes (mgmt.go)
+	first, err := webListen(c)
 	if err != nil && (r.live || r.super.strict) {
 		return fmt.Errorf("http %s: %w", web.Addr, err)
+	}
+	if host, _, _ := net.SplitHostPort(web.Addr); !c.Web.TLS && !isLoopbackHost(host) {
+		slog.Warn("web UI over plain HTTP: its password crosses the network unencrypted; use \"ip http secure-server\"",
+			"listen", web.Addr)
 	}
 	r.onStop("web", func() {
 		// the request that changes the web UI may have come through it: let it finish
@@ -1020,7 +1256,7 @@ func (r *Router) startWeb(c *Config) error {
 		ln = nil
 		if l == nil {
 			var err error
-			if l, err = net.Listen("tcp", web.Addr); err != nil {
+			if l, err = webListen(c); err != nil {
 				return fmt.Errorf("http %s: %w", web.Addr, err)
 			}
 			current = l
@@ -1065,31 +1301,6 @@ func (r *Router) dnsServer() *DNSServer {
 	r.svcMu.Lock()
 	defer r.svcMu.Unlock()
 	return r.dns
-}
-
-// delegated takes a prefix from the WAN client to the LAN services, and remembers it for
-// a service that starts again.
-func (r *Router) delegated(name string, prefix netip.Prefix, valid, pref time.Duration) {
-	at := time.Now()
-	deliver := func() {
-		r.svcMu.Lock()
-		dh, ra := r.dhcp6, r.ra
-		r.svcMu.Unlock()
-		left := func(d time.Duration) time.Duration {
-			if d >= 1<<32*time.Second-time.Hour {
-				return d
-			}
-			return max(d-time.Since(at), 0)
-		}
-		if dh != nil {
-			dh.setPrefix(name, prefix, left(valid), left(pref))
-		}
-		if ra != nil {
-			ra.SetPrefix(name, prefix, left(valid), left(pref))
-		}
-	}
-	r.setService(func() { r.st.pd[name] = deliver })
-	deliver()
 }
 
 func (r *Router) replayPD() {

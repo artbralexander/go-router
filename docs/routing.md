@@ -19,7 +19,8 @@ Each routing table (the default one and one per VRF) has a `MainRIB` ([rib.go](.
 - In the output, `>` marks the selected route and `*` marks a route programmed in the
   kernel.
 - Selected routes are written to the kernel over netlink with a protocol tag, so
-  `ip route` shows `proto bgp`, `ospf`, `isis` or `static`.
+  `ip route` shows `proto bgp`, `ospf`, `isis` or `static`. When a prefix moves to
+  another protocol, the route is replaced in place: there is no moment without one.
 - **The kernel is followed, not trusted to keep routes.** Linux drops every route
   through an interface that goes administratively down, loses its address or is deleted
   (a PPPoE redial, a DHCP address change, `ip link set down`), and for IPv4 it does not
@@ -50,11 +51,41 @@ The code is in [bgp.go](../bgp.go) (sessions), [bgp_rib.go](../bgp_rib.go) (RIB)
 ### Sessions
 
 - BGP-4 with 4-byte AS numbers.
-- Capabilities: multiprotocol, route refresh and 4-byte AS.
-- Families: IPv4 and IPv6 unicast, VPNv4 and VPNv6, and L2VPN EVPN. Each neighbor
-  activates its own set.
+  - A neighbor without the 4-byte AS capability (RFC 6793 calls it an OLD speaker)
+    sees AS_TRANS (23456) for every AS number above 65535, and the real numbers in the
+    AS4_PATH and AS4_AGGREGATOR attributes, which the router adds for it. What such a
+    neighbor sends is put back together the same way, so best path selection, loop
+    detection and policy see the real path. A malformed AS4_PATH is dropped and the
+    routes kept; behind an AGGREGATOR that is not AS_TRANS, AS4_PATH is ignored, as the
+    RFC says. From a 4-byte neighbor the two attributes are ignored and not passed on.
+- Capabilities: multiprotocol, route refresh and 4-byte AS. When the capabilities do
+  not fit in the OPEN's 255-byte parameter field (many address families), the
+  extended format of RFC 9072 is used; FRR and current IOS XR and Junos accept it.
+- Families: IPv4 and IPv6 unicast and multicast, labeled unicast, VPNv4 and VPNv6, RTC,
+  FlowSpec, L2VPN EVPN and VPLS. Each neighbor activates its own set, as on IOS: IPv4
+  unicast by default (`bgp default ipv4-unicast`), everything else with `neighbor X
+  activate`, per family inherited from the peer group
+  ([configuration.md](configuration.md#bgp-address-family-activation)). The OPEN offers
+  exactly those families, and the session carries the ones both sides offer; a change
+  resets the session. A neighbor in no family does not connect.
 - The router listens on `:179` and also dials out every `connect-retry` seconds, unless
-  the neighbor is `passive`. A connection collision is resolved by router ID.
+  the neighbor is `passive`. A connection collision is resolved by router ID; with
+  equal router IDs, the connection opened by the side with the higher AS is kept
+  (RFC 6286).
+- **Router ID:** an OPEN with the router's own ID is refused from an iBGP or
+  confederation neighbor (`Bad BGP Identifier`). An eBGP neighbor may have the same ID
+  (RFC 6286).
+- **A neighbor that does not read:** each session queues at most 256 MiB of updates.
+  A neighbor that takes them slower than they are produced, for that long, is reset with
+  `Cease/Out of Resources` rather than let the queue take the router's memory; the
+  session then starts again from the beginning. A full Internet table is some tens of
+  megabytes. A write that makes no progress for 30 seconds also ends the session.
+- **Message size:** a route whose path attributes do not fit in a 4096-byte UPDATE (an
+  AS path of hundreds of ASes, or thousands of communities) is not advertised, and is
+  withdrawn if an earlier version was. A longer message would make the neighbor reset
+  the session. `show bgp neighbors` counts these routes.
+- **Timers:** `timers bgp` and `neighbor ... timers` take a hold time of 0 (neighbor
+  only: no keepalives) or 3 to 65535 seconds; `connect_retry` is 1 to 65535 seconds.
 - An iBGP neighbor is one whose `remote-as` equals the local AS, or `remote-as internal`.
   `remote-as external` accepts any AS other than our own or a confederation member's, and
   learns it from the neighbor's OPEN; `show bgp summary` shows the learned AS.
@@ -89,6 +120,14 @@ The comparison stops at the first step that differs:
 9. Lowest router ID, then lowest peer address.
 
 The winner goes into the RIB with distance 20 (eBGP) or 200 (iBGP).
+
+`show ip bgp PREFIX` names the step that made the best path win over the next best usable
+path, with FRR's words: `best (Weight)`, `(Local Route)`, `(Local Pref)`, `(AS Path)`,
+`(Origin)`, `(MED)`, `(Peer Type)`, `(IGP Metric)`, `(Older Path)`, `(Router ID)`,
+`(Cluster length)`, `(Neighbor IP)`, `(Nothing left to compare)`, or `(First path
+received)` when it is the only usable path. The API has it as `best_reason`. With
+`bgp deterministic-med` the paths are first compared within each neighboring AS, so the
+step named is the one between the winner and the runner-up overall.
 
 **Next hop tracking.** An IPv4 or IPv6 unicast path learned from a neighbor takes part
 in this comparison only while its next hop is reachable, by the rule the RIB uses
@@ -209,6 +248,12 @@ sourced multicast route in the lab, so that direction is covered by unit tests o
 - **Peer groups:** a neighbor inherits every setting it leaves unset from its group.
   `bgp listen range PREFIX peer-group NAME` accepts sessions from any address in the
   prefix and creates a passive dynamic neighbor from the group (`bgp listen limit N`).
+- **Peer templates** ([bgp_template.go](../bgp_template.go)): `template peer-session` and
+  `template peer-policy`, inherited with `neighbor X inherit peer-session|peer-policy NAME`,
+  are resolved into each neighbor in the same merge as peer groups: the neighbor's own
+  lines win, then the template it names, then what that inherits (for policy templates, a
+  higher sequence first). Up to 7 levels; a neighbor uses either a peer group or templates.
+  See [configuration.md](configuration.md#bgp-peer-templates).
 - A session that fails before it is established (refused, or closed during OPEN) is
   retried at the `bgp connect-retry` interval; only the loss of an established session is
   retried at once. Unless it flaps: an established session that ends in an error (not a
@@ -299,6 +344,79 @@ segment, or the identifier from outside, is a loop. `no-export` stops at the con
 border, `local-AS` (no-export-subconfed) at the member border. Verified against FRR with
 `bash lab/confed/verify.sh`.
 
+### Graceful shutdown
+
+`bgp graceful-shutdown` (FRR's command; RFC 8326) drains the router before maintenance
+without dropping a session. While it is configured:
+
+- every route sent to any neighbor carries the GRACEFUL_SHUTDOWN community (65535:0),
+  added after the outbound route-map so that a map cannot remove it (`no neighbor X
+  send-community` still does);
+- routes sent to iBGP and confederation neighbors have local preference 0;
+- routes received from eBGP neighbors get local preference 0 and the community here too,
+  so this router prefers any other exit as well.
+
+Neighbors that honour the community (FRR, this router, IOS with a route-map matching it)
+move traffic to other paths; the router keeps forwarding meanwhile. It applies to every
+BGP instance, VRFs included. Turning it on or off evaluates the stored routes again and
+re-advertises them (route refresh where no Adj-RIB-In is kept), logged as `graceful
+shutdown on=true|false`; sessions are not reset. Default: off. Check the effect with
+`show ip bgp neighbors X advertised-routes` and `show ip bgp PREFIX` (`localpref 0`,
+`Community: graceful-shutdown`). Neighbors that ignore the community are not drained.
+
+### Graceful restart
+
+[bgp_gr.go](../bgp_gr.go) is the helper side, [bgp_grrestart.go](../bgp_grrestart.go) the
+restarting side (RFC 4724, with the N bit of RFC 8538); configuration and operation are in
+[configuration.md](configuration.md#bgp-graceful-restart) and
+[operations.md](operations.md#bgp-graceful-restart).
+
+- **Capability (64).** Flags: R (0x8000) while this process defers after a restart, N
+  (0x4000) always, restart time in 12 bits. Each family the session carries is listed;
+  the F bit (0x80) is set for IPv4/IPv6 unicast and VPNv4/VPNv6 when the kernel kept the
+  routes over the restart (not on VPP), and after the process has converged. On a fresh
+  start the F bit is clear until then, so neighbors that still hold routes from before a
+  reboot flush them at once.
+- **What survives a graceful stop.** The kernel FIBs ignore deletions of protocol `bgp`
+  routes and every write once the stop begins (`grExiting`), so a fallback route never
+  replaces a BGP route on the way down. VRF and L3VNI devices are left in place: deleting
+  them detaches their ports, and the kernel would flush the VRF tables. The sessions are
+  closed without a NOTIFICATION. The marker file `<api socket>.gr` tells the next process
+  that the stop was planned.
+- **Restart.** At startup the router lists the `proto bgp` routes in the main table and
+  the VRF tables (a netlink dump). Every BGP instance created during the startup (the
+  default one and the VRF instances) waits until each of its neighbors that advertised
+  graceful restart has sent End-of-RIB for every family; shut-down, dynamic and mesh
+  neighbors are not waited for, and neither are neighbors without graceful restart once
+  they are up. Until then its End-of-RIB markers are held back (its UPDATEs are not: they
+  only refresh what the helpers hold). When the last instance is done, or
+  `select-defer-time` expires, the router deletes the listed kernel routes that the new
+  process did not write or delete itself (a delete names table, prefix and protocol, so a
+  route someone else replaced is left alone). Best-path selection is not deferred: a route
+  learned again replaces the old one in place, so forwarding never has a gap.
+- **Helper.** Routes are kept for every family the peer listed (RFC 4724 4.2), unless a
+  NOTIFICATION ended the session (without the N bit, or a Hard Reset with it). The
+  peer's next OPEN decides: families without the F bit are flushed at once, the others on
+  End-of-RIB or after `stalepath-time`.
+- **Hard Reset.** With the N bit, administrative Ceases (maximum prefixes, shutdown,
+  neighbor removed, reset) are sent as Cease/Hard Reset (subcode 9) whose data is the
+  inner error code, subcode and data. FRR 10.2.1's bgpd aborts on a Hard Reset whose data
+  is shorter than code and subcode, so the encoding matters.
+
+### Long-lived graceful restart
+
+[bgp_llgr.go](../bgp_llgr.go) implements RFC 9494 on top of the helper:
+`bgp long-lived-graceful-restart stale-time N` adds the LLGR capability (71: per family
+AFI, SAFI, flags with the F bit, 24-bit stale time) to every OPEN that carries graceful
+restart, for the same families. When a neighbor that sent it goes away, its routes are
+graceful restart stale for its restart time, then long-lived stale for min(its stale time,
+ours): the paths are copied with `LLGR_STALE` (65535:6) added, lose best path to any path
+without it (the first step of the decision, `LLGR stale` in the reason), and are not
+exported to neighbors without the capability. Paths with `NO_LLGR` (65535:7) are dropped
+then. A family the returning neighbor no longer lists with the LLGR F bit is flushed, as for
+graceful restart; End-of-RIB ends the phase. See
+[configuration.md](configuration.md#bgp-long-lived-graceful-restart).
+
 ### Route flap dampening
 
 `bgp dampening [HALF-LIFE [REUSE SUPPRESS MAX-SUPPRESS]]` (defaults 15 min, 750, 2000,
@@ -331,10 +449,16 @@ Policy is applied at these points:
 
 | Where | What applies |
 |---|---|
-| Inbound | The neighbor's prefix-list, then its route-map. A denied route counts as withdrawn. |
-| Outbound | The neighbor's prefix-list and route-map, then `send-community` filtering. |
+| Inbound | The neighbor's prefix-list, its filter-list (an as-path access list: `neighbor X filter-list NAME in`), then its route-map. A denied route counts as withdrawn. |
+| Outbound | The neighbor's prefix-list, filter-list and route-map, then `send-community` filtering. |
 | Origination | The route-map of a `network` or `redistribute` statement. |
 | VRF leaking | `import map` and `export map`. |
+
+A filter-list is an as-path access list (`bgp as-path access-list`); a path that matches
+no entry is denied, as on IOS. Changing a neighbor's prefix-list, filter-list or route-map,
+or a list it names, applies by soft reset without resetting the session.
+`show ip bgp filter-list|prefix-list|route-map NAME` shows which paths of the table a
+list or map permits (a route-map's sets applied to the copy shown).
 
 ### Soft reconfiguration and route refresh
 
@@ -349,13 +473,57 @@ Policy is applied at these points:
 - Changing only policy in the configuration triggers a soft reset of every session; no
   session goes down.
 
+### IGP graceful restart
+
+[igp_gr.go](../igp_gr.go) holds what OSPFv2 ([ospf_gr.go](../ospf_gr.go), RFC 3623) and
+OSPFv3 ([ospf6_gr.go](../ospf6_gr.go), RFC 5187) share; the helper side is in
+[ospf_grace.go](../ospf_grace.go). Configuration: [configuration.md](configuration.md#ospf-graceful-restart).
+
+- **Graceful stop.** Before the routers' units are taken down, each instance with `nsf ietf`
+  (or `graceful-restart`) originates a grace LSA per non-passive interface: OSPFv2 type 9
+  (link-local opaque), Link State ID 3.0.0.0 (opaque type 3, instance 0); OSPFv3 type 0x000B,
+  Link State ID the interface ID. TLVs: grace period (type 1, 4 bytes), restart reason (type 2,
+  1 byte: 1 = software restart) and, OSPFv2 on broadcast networks, the interface address (type
+  3). It waits up to a second for acknowledgements (retransmitting every 250 ms), then freezes:
+  no LSA is originated and no SPF runs while the instance is torn down. The kernel FIBs ignore
+  deletions of the kept protocols' routes during the stop (`grKeptProtos`, as for BGP), and the
+  marker `<api socket>.gr-ospf` / `.gr-ospf6` holds the stop time and the grace period.
+- **Restart.** At startup the router lists the main table's routes with kernel protocol 188
+  (`ospf`; OSPFv3 routes use the same number, IPv6 family, as FRR's) and hands them, with the
+  end of the grace period, to the starting instance. The instance runs hellos and database
+  exchange as usual, but keeps `originateAll` and SPF frozen: received copies of its own LSAs
+  are installed without being flushed or re-originated. On broadcast networks it takes the DR
+  and BDR from its neighbors' hellos while its interface is still waiting. Exit: every
+  point-to-point neighbor and the DR (or, as DR, every neighbor) of each link in its
+  pre-restart router LSA is full again, and no neighbor is still exchanging or loading; or a
+  full neighbor's router LSA (point-to-point) or the DR's network LSA no longer lists this
+  router; or the grace period ends. Exit originates every LSA (sequence number above the copy
+  the neighbors gave back), flushes the grace LSAs, runs SPF (the RIB writes the routes) and
+  deletes the listed kernel routes that were not written again. Without a copy of its router
+  LSA it exits once every neighbor it forms an adjacency with is full, or after a dead
+  interval with none.
+- **Helper.** A helped neighbor's hellos are taken only as a sign of life: neither a missing
+  1-way listing nor a changed DR/BDR changes its state or triggers an election (RFC 3623 3.2,
+  as FRR does), so the segment's DR stays the restarting router. Its database description
+  packets restart the exchange (sequence mismatch from Full), and it stays in our router and
+  network LSAs until helper mode ends.
+- **BGP.** BGP's sweep (`grRestart.finish`) waits until no IGP is restarting, plus two
+  seconds, so that BGP paths whose next hops resolve through IGP routes are usable again
+  before stale BGP routes are deleted.
+
 ## OSPFv2
 
 [ospf.go](../ospf.go), [ospf_area.go](../ospf_area.go), [ospf_auth.go](../ospf_auth.go)
 and [ospf_pkt.go](../ospf_pkt.go) implement RFC 2328 and the NSSA of RFC 3101:
 
-- Interfaces can be broadcast (with DR/BDR election) or point-to-point, each with its own
-  area, hello and dead intervals, cost, priority and authentication.
+- Interfaces can be broadcast (with DR/BDR election), point-to-point, point-to-multipoint,
+  point-to-multipoint non-broadcast or non-broadcast (NBMA), each with its own area, hello
+  and dead intervals, cost, priority and authentication. [ospf_p2mp.go](../ospf_p2mp.go)
+  has the last three: on point-to-multipoint the router LSA has a point-to-point link per
+  Full neighbor and a /32 stub for the interface address (RFC 2328 12.4.1.4); on the
+  non-broadcast types every packet goes by unicast to the neighbors of `router ospf`
+  `neighbor` lines, which are polled at `poll-interval` while silent, and on NBMA a router
+  that cannot become DR sends hellos only to the DR candidates (RFC 2328 9.5.1).
 - The full adjacency state machine runs: Hello, database description, LS request,
   update and acknowledgement, with reliable flooding.
 - **Areas.** Each area has its own link state database. A router with interfaces in the
@@ -366,6 +534,9 @@ and [ospf_pkt.go](../ospf_pkt.go) implement RFC 2328 and the NSSA of RFC 3101:
 - **Area ranges** summarize an area's intra-area routes toward the others, with the
   highest component cost or a fixed one; `not-advertise` hides the range and its
   components.
+- **Area filter lists:** `area ID filter-list prefix NAME in|out` drops type 3 summaries
+  an ABR would originate into (`in`) or out of (`out`) an area, through a prefix list.
+  Type 4 (ASBR) summaries and external routes are not filtered.
 - **Stub areas** get no AS-external LSAs or ASBR summaries and a default route from the
   ABR (`default-cost`). With `no-summary` (totally stubby) the default is all there is.
   The E bit in hellos must match, or no adjacency forms.
@@ -378,9 +549,36 @@ and [ospf_pkt.go](../ospf_pkt.go) implement RFC 2328 and the NSSA of RFC 3101:
 - **Authentication:** simple password and MD5 (RFC 2328 appendix D), with a monotonic
   cryptographic sequence number against replays.
 - Redistributed routes are originated as type-5 external LSAs (type 7 in an NSSA).
-  Received E1 and E2 externals are both handled.
-- Passive interfaces are advertised but form no adjacencies.
-- Not implemented: virtual links, demand circuits, opaque LSAs (graceful restart, TE),
+  Received E1 and E2 externals are both handled. Each `redistribute` line can set the
+  metric (default 20), the type (default E2) and a route-map that filters routes and
+  sets metric, type and the LSA's route tag ([igp_policy.go](../igp_policy.go)).
+- `default-information originate` adds a type 5 default, conditional on a default in the
+  RIB unless `always`; it takes the same metric, type and route-map options.
+- Passive interfaces are advertised but form no adjacencies; `passive-interface default`
+  makes that the rule and `no passive-interface NAME` the exception.
+- `network PREFIX WILDCARD area A` statements ([ospf_network.go](../ospf_network.go))
+  are expanded into interfaces from a scan of the kernel's IPv4 addresses every 2
+  seconds; the expanded set is applied with the same in-place reconfiguration as a
+  configuration change.
+- `max-metric router-lsa` (RFC 6987) sets the metric of transit, point-to-point and
+  virtual links in our router LSAs to 65535 (stub links keep theirs), permanently or for
+  `on-startup` seconds after the process starts; OSPFv3 does the same to all its router
+  LSA links. `distance` changes the administrative distance of OSPF routes, and `distance
+  ospf intra-area|inter-area|external` per route type.
+- `auto-cost reference-bandwidth` derives the cost of interfaces without a configured
+  cost from the kernel's link speed ([ospf_autocost.go](../ospf_autocost.go)); unknown
+  speeds count as 10 Mbit/s. Without it the cost stays 10.
+- **Graceful restart** (RFC 3623), both sides; see [IGP graceful restart](#igp-graceful-restart).
+- `timers throttle spf|lsa` and `timers lsa arrival` ([ospf_throttle.go](../ospf_throttle.go),
+  OSPFv2 and OSPFv3) replace the one-second timer by an event-driven schedule with
+  the IOS exponential back-off (START, then HOLD, doubling to MAX; reset after twice MAX
+  without a run). A wake-up timer runs the pending SPF or origination pass under the
+  instance lock; without the commands the engine behaves exactly as before.
+- Authentication: none, simple password, keyed MD5 (`ip ospf message-digest-key`) or a key
+  chain with HMAC-SHA-1/256/384/512 (RFC 5709) or MD5 keys, selected by lifetime
+  ([ospf_keychain.go](../ospf_keychain.go), [keychain.go](../keychain.go)). FRR lab:
+  `bash lab/ospfauth/verify.sh` (also checks SPF/LSA throttling).
+- Not implemented: demand circuits, opaque LSAs other than the grace LSA (TE),
   point-to-multipoint and NBMA networks.
 
 ## OSPFv3
@@ -433,7 +631,10 @@ flooding and origination, [isis_spf.go](../isis_spf.go), [isis_auth.go](../isis_
   area; Level-1-only routers then install `0.0.0.0/0` and `::/0` towards the closest
   attached router (`ignore-attached-bit` turns that off). Level-1 prefixes are leaked into
   Level 2 with the up/down bit clear; `redistribute isis level-2 into level-1` leaks
-  Level-2 routes down with the bit set. A Level-1 route beats a Level-2 route to the same
+  Level-2 routes down with the bit set, filtered by its optional route-map
+  ([isis_levels.go](../isis_levels.go)). `redistribute PROTO level-1|level-2|level-1-2`
+  chooses the levels a redistributed protocol enters; without it, Level 2 if the router
+  runs it, else Level 1. A Level-1 route beats a Level-2 route to the same
   prefix unless it was leaked down.
 - **Circuits:** point-to-point (RFC 5303 three-way handshake, the default) and
   `isis network broadcast` with DIS election by priority then MAC, pseudonode LSPs,
@@ -459,7 +660,11 @@ flooding and origination, [isis_spf.go](../isis_spf.go), [isis_auth.go](../isis_
   domain authentication. Multipath, narrow metrics, SHA authentication and leaking are
   covered by in-process tests (`isis_test.go`, two or more speakers over an in-memory
   network) only.
-- Not implemented: multi-topology IPv6, segment routing, graceful restart, LFA.
+- Redistributed prefixes are carried at the redistribution level with metric 10, or the
+  `metric N` of their `redistribute` line; a `route-map` there filters them and can set the
+  metric ([isis_redist.go](../isis_redist.go)).
+- Not implemented: multi-topology IPv6, segment routing, graceful restart (RFC 8706; FRR's
+  isisd, the interop reference, has neither side), LFA.
 
 Show commands: `show isis summary|interface [detail]|neighbors [detail]|database
 [level-1|level-2] [detail]|topology|hostname|route`.
@@ -488,11 +693,18 @@ it as clients.
   session on demand; a configured `peer` entry with the same address only sets timers.
 - **Static routes:** `ip route PREFIX NEXTHOP [DISTANCE] bfd [multi-hop] [source ADDR]
   [profile NAME]` (and `ipv6 route`) installs the route only while the BFD session to the
-  next hop is up and withdraws it when the session goes down.
+  next hop is up and withdraws it when the session goes down. In a VRF (`ip route vrf
+  NAME ...`) the session sends from a socket bound to the VRF device, and the router
+  turns on `net.ipv4.udp_l3mdev_accept` so that the one listener in the default table
+  receives the answers; `show bfd peers` names the VRF as the session's interface. The
+  first packets of a session are matched to it by the peer's address, so a peer address
+  used in two tables at once (two VRFs with overlapping addresses) can confuse the
+  sessions until the discriminators are learned: avoid it.
 - **TTL check (GTSM):** the listener reads the received TTL or hop limit. Single-hop
   packets must arrive with 255; multihop packets need at least `minimum-ttl` (default 254).
   Others are dropped and counted.
-- **Not implemented:** authentication, echo mode, demand mode and per-VRF sessions.
+- **Not implemented:** authentication, echo mode, demand mode, and per-VRF sessions for
+  configured `peer` entries (only static routes in VRFs open sessions there).
 
 Show commands: `show bfd peers [brief|counters]` and `show bfd peer ADDRESS`, in FRR's
 layout.
@@ -540,6 +752,8 @@ Explicit single-hop and multi-hop override GTSM and AS-based selection. Strict m
 Use a trusted validating cache on loopback or an isolated management path. The router consumes validated prefix/ASN records over plain TCP (RTR v1, RFC 8210). The validator is responsible for signatures, repositories and trust anchors. BGP origin validation does not authenticate the whole path.
 
 For received IPv4 and IPv6 unicast routes, including labeled unicast, the router checks the origin AS before inbound policy. A covering record authorizing both origin and prefix length yields valid. A covered route with no authorization is invalid. AS zero never authorizes an origin. Routes without covering data are not-found. Only invalid routes are dropped by reject-invalid. This means routes can be accepted before initial sync and after cache expiry.
+
+With several caches (`bgp rpki server`), each has its own session and its own records. BGP validates against the union of the synchronized caches of the best (lowest) preference, so two caches of equal preference back each other up without either one's withdrawals hiding the other's records; when all of them are down the next preference is used, and when no cache is connected the best preference with unexpired data. The switch is immediate and only routes whose state changes are imported again. The log line `RPKI caches in use` names the caches after each change.
 
 A completed End-of-Data replaces the active records. Serial queries and notifications update them. Incomplete batches never replace the current snapshot. The router retains the received paths (including ADD-PATH IDs) for revalidation, so allow memory for a second route index, even for rejected paths. VPN and EVPN routes are outside the validation scope.
 

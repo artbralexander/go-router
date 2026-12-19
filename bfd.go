@@ -719,25 +719,6 @@ func (b *BFD) Status() BFDStatus {
 	return st
 }
 
-// watchStaticBFD installs a static route while its BFD session is up and
-// withdraws it when the session goes down (FRR: "ip route ... bfd").
-func watchStaticBFD(b *BFD, m *MainRIB, sr StaticRoute) (cancel func()) {
-	p := netip.MustParsePrefix(sr.Prefix).Masked()
-	nh := netip.MustParseAddr(sr.NextHop)
-	src, _ := netip.ParseAddr(sr.BFDSource)
-	d := sr.Distance
-	if d == 0 {
-		d = distStatic
-	}
-	return b.Watch(nh, src, "", sr.BFDMultihop, sr.BFDProfile, func(up bool) {
-		if up {
-			m.Set(&Route{Prefix: p, NextHop: nh, Proto: "static", Distance: uint8(d)})
-		} else {
-			m.Delete("static", p)
-		}
-	})
-}
-
 // needBFD reports whether the BFD engine must run: configured peers or any client.
 func needBFD(c *Config) bool {
 	if c.WGMesh != nil {
@@ -754,6 +735,9 @@ func needBFD(c *Config) bool {
 		if sr.BFD {
 			return true
 		}
+	}
+	if vrfStaticBFD(c) {
+		return true
 	}
 	if c.BGP != nil {
 		for _, n := range c.BGP.Neighbors {

@@ -13,6 +13,7 @@ package main
 import (
 	"fmt"
 	"maps"
+	"net/netip"
 	"regexp"
 	"slices"
 	"strings"
@@ -287,19 +288,76 @@ func vppBaseModes(c *Config) map[string]string {
 			}
 		}
 	}
+	ifaceVPPModes(c, set)  // interfaces area: proxy ARP/ND, static neighbors, unnumbered (iface_config.go)
+	tunnelVPPModes(c, set) // tunnels area: TCP MSS clamping, sources of kernel tunnels (tcp_mss.go)
+	qosVPPModes(c, set)    // QoS area: service-policy (qos_config.go)
+	// monitoring: flow monitors read kernel conntrack (mon_unit.go)
+	monitoringVPPModes(c, set)
 	if pm := c.PIM; pm != nil {
 		for _, i := range pm.Interfaces {
 			set(i.Name, "PIM (multicast forwarding)")
 		}
 	}
+	// routing: the kernel's ip rules and nft marks do policy routing (pbr.go)
+	if p := c.PBR; p != nil {
+		for _, i := range p.Interfaces {
+			set(i.Name, "policy routing (ip policy route-map)")
+		}
+	}
 	if d := c.DHCP; d != nil {
 		for _, i := range d.Interfaces {
-			set(i.Name, "DHCP server")
+			if i.Network == "" {
+				set(i.Name, "DHCP server")
+				continue
+			}
+			// a network pool serves relayed requests, sent to the router's address,
+			// and also the broadcasts on every interface of its VRF with an address
+			// in its subnet (dhcp.go), which VPP does not hand to the kernel
+			pfx, err := netip.ParsePrefix(i.Network)
+			if err != nil {
+				continue
+			}
+			for _, ic := range c.Interfaces {
+				if ic.VRF != i.VRF {
+					continue
+				}
+				for _, a := range ic.Addresses {
+					if ap, err := netip.ParsePrefix(a); err == nil && pfx.Masked().Contains(ap.Addr()) {
+						set(ic.Name, "DHCP server")
+					}
+				}
+			}
+		}
+	}
+	// DHCP area: a prefix delegation pool routes the prefixes through link-local next
+	// hops learned from multicast requests; the kernel forwards them (dhcp6_pd.go)
+	if d := c.DHCP6; d != nil {
+		for _, i := range d.Interfaces {
+			if i.delegates() && !i.relayed() {
+				set(i.Name, "DHCPv6 prefix delegation")
+			}
+		}
+	}
+	// VPP does not hand broadcast DHCP requests to the kernel's relay agent
+	if r := c.DHCPRelay; r != nil {
+		for _, i := range r.Interfaces {
+			set(i.Name, "DHCP relay")
+		}
+		for _, i := range r.Interfaces6 {
+			set(i.Name, "DHCPv6 relay")
 		}
 	}
 	if w := c.WAN; w != nil {
 		set(w.Interface, "WAN")
 	}
+	// multi-WAN and HA: further DHCP uplinks; VRRP sends and receives on the kernel port (vrrp_linux.go)
+	for _, w := range c.WANExtra {
+		set(w.Interface, "WAN")
+	}
+	for _, g := range c.VRRP {
+		set(g.Interface, "VRRP")
+	}
+	haVPPModes(c, set) // HA: the conntrack sync link (ctsync_unit.go)
 	// VPP's pppoe plugin is an access concentrator for a control plane in
 	// VPP: it cannot send a client's broadcast discovery, nor pass the
 	// server's own IP packets to subscribers (docs/vpp.md#pppoe)
@@ -356,14 +414,18 @@ func vppFirewallConflict(f *FirewallConfig) string {
 	switch {
 	case f.ForwardPolicy == "drop":
 		return "forward-policy drop"
-	case slices.ContainsFunc(f.Rules, func(r FWRule) bool { return r.Chain == "forward" }):
+	case slices.ContainsFunc(f.Rules, func(r FWRule) bool { return r.Chain == "forward" || r.Chain == "" }):
 		return "a forward rule"
-	case len(f.WAN) > 0:
-		return "a WAN zone"
+	// NAT before the WAN zone: "ip nat outside" also makes its interface a WAN
+	// zone member, and NAT is what the operator configured
 	case len(f.NATPools)+len(f.SourceNAT)+len(f.PortForwards) > 0:
 		return "NAT"
+	case len(f.WAN) > 0:
+		return "a WAN zone (ip nat outside)"
 	case len(f.NAT66) > 0:
 		return "NAT66"
+	case len(f.NATServices) > 0:
+		return "conntrack helpers (ip nat service)"
 	case f.NAT64 != nil:
 		return "NAT64"
 	case len(f.AccessGroups) > 0:
@@ -372,6 +434,12 @@ func vppFirewallConflict(f *FirewallConfig) string {
 		return "firewall acceleration"
 	case f.MSSClamp:
 		return "TCP MSS clamping"
+	case f.Zones != nil && len(f.Zones.Zones) > 0:
+		return "the zone-based firewall"
+	case len(f.VerifyUnicast) > 0:
+		return "ip verify unicast"
+	case len(f.DropBogons) > 0:
+		return "firewall drop-bogons"
 	}
 	return ""
 }

@@ -1,17 +1,10 @@
 package main
 
 import (
-	"bytes"
-	"crypto/subtle"
 	"embed"
 	"encoding/json"
-	"io"
 	"io/fs"
-	"log/slog"
 	"net/http"
-	"os"
-	"strings"
-	"time"
 )
 
 // ============================================================================
@@ -20,9 +13,10 @@ import (
 // validates it, keeps the previous file as <config>.bak and reloads the router;
 // if the new configuration fails to start, the previous one is restored.
 //
-// Security: HTTP basic auth on the web listener (required unless loopback),
-// state-changing requests must carry "X-Requested-With: bgprouter" (blocks
-// cross-site form posts), strict CSP, no framing.
+// Security: HTTP basic auth on the web listener, always, with a hashed password and
+// failed logins limited per address (web_auth.go); HTTPS with "ip http secure-server"
+// (web_tls.go); state-changing requests must carry "X-Requested-With: bgprouter"
+// (blocks cross-site form posts), strict CSP, no framing.
 // ============================================================================
 
 //go:embed webui
@@ -63,7 +57,7 @@ func (r *Router) webHandler(auth *WebConfig) http.Handler {
 		if r.dns == nil {
 			return nil
 		}
-		return r.dns.Status(r.dnsAddr)
+		return r.dns.Status()
 	})
 	status("/api/ra", func() any {
 		if r.ra == nil {
@@ -71,185 +65,29 @@ func (r *Router) webHandler(auth *WebConfig) http.Handler {
 		}
 		return r.ra.Status()
 	})
-	mux.HandleFunc("GET /api/config/raw", func(w http.ResponseWriter, _ *http.Request) {
-		b, err := os.ReadFile(r.cfgPath)
-		if err != nil {
-			http.Error(w, err.Error(), 500)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		w.Write(redactConfig(b))
-	})
-	mux.HandleFunc("POST /api/config/save", func(w http.ResponseWriter, req *http.Request) {
-		if err := r.saveConfig([]byte(r.runningIOS())); err != nil {
-			js(w, 500, map[string]any{"ok": false, "error": err.Error()})
-			return
-		}
-		setPending(nil)
-		slog.Info("running configuration saved to startup", "remote", req.RemoteAddr, "file", r.cfgPath)
-		js(w, 200, map[string]any{"ok": true})
-	})
-	mux.HandleFunc("GET /api/config/startup", func(w http.ResponseWriter, _ *http.Request) {
-		cfg, err := loadConfig(r.cfgPath)
-		if err != nil {
-			http.Error(w, err.Error(), 500)
-			return
-		}
-		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		io.WriteString(w, redactIOS(renderIOS(cfg)))
-	})
-	mux.HandleFunc("GET /api/config/ios", func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		io.WriteString(w, redactIOS(r.runningIOS()))
-	})
-	mux.HandleFunc("POST /api/config/validate", func(w http.ResponseWriter, req *http.Request) {
-		body, err := r.readConfigBody(req)
-		if err == nil {
-			var c *Config
-			if c, err = configFromBytes(body); err == nil {
-				err = checkWireGuardKeys(c, keyStoreFor(r.cfgPath))
-			}
-		}
-		if err != nil {
-			js(w, 400, map[string]any{"ok": false, "error": err.Error()})
-			return
-		}
-		js(w, 200, map[string]any{"ok": true})
-	})
-	mux.HandleFunc("POST /api/config", func(w http.ResponseWriter, req *http.Request) {
-		body, err := r.readConfigBody(req)
-		var cfg *Config
-		if err == nil {
-			cfg, err = configFromBytes(body)
-		}
-		if err == nil {
-			err = checkWireGuardKeys(cfg, keyStoreFor(r.cfgPath))
-		}
-		if err == nil && !isJSONConfig(body) {
-			body = []byte(renderIOS(cfg)) // store IOS text in canonical form
-		}
-		// ?plan=1 only reports what the change would disrupt.
-		if err == nil && req.URL.Query().Get("plan") == "1" {
-			js(w, 200, map[string]any{"ok": true, "changes": r.planConfig(cfg)})
-			return
-		}
-		// ?save=0 (the CLI) applies the configuration without writing it to the file:
-		// like IOS, it is saved only by "write memory", so a bad change is undone by a restart.
-		save := req.URL.Query().Get("save") != "0"
-		if err != nil {
-			js(w, 400, map[string]any{"ok": false, "error": err.Error()})
-			return
-		}
-		if why := needsFullRestart(r.config(), cfg); why != "" {
-			if save {
-				if err = r.saveConfig(body); err != nil {
-					js(w, 400, map[string]any{"ok": false, "error": err.Error()})
-					return
-				}
-				setPending(nil)
-			} else {
-				applyPending(cfg)
-			}
-			slog.Warn("configuration change needs a full restart", "reason", why, "remote", req.RemoteAddr)
-			js(w, 200, map[string]any{"ok": true, "reloading": true, "reason": why})
-			go func() {
-				time.Sleep(200 * time.Millisecond)
-				select {
-				case r.reload <- struct{}{}:
-				default:
-				}
-			}()
-			return
-		}
-		old := r.config()
-		res, err := r.applyConfig(cfg)
-		if err == nil && save {
-			if err = r.saveConfig(body); err != nil {
-				_, _ = r.applyConfig(old)
-			}
-		}
-		if err != nil {
-			js(w, 400, map[string]any{"ok": false, "error": err.Error()})
-			return
-		}
-		if save {
-			setPending(nil)
-			slog.Info("configuration saved from web UI", "remote", req.RemoteAddr)
-		} else {
-			setPending(cfg)
-			slog.Info("configuration applied, not saved", "remote", req.RemoteAddr)
-		}
-		js(w, 200, map[string]any{"ok": true, "reloading": false, "applied": "incremental", "changes": res.Changes})
-	})
+	// monitoring: ip http metrics (metrics.go)
+	mux.HandleFunc("GET /metrics", r.handleMetrics)
+	r.registerConfigAPI(mux)    // configuration management: cfgmgmt_api.go
+	r.registerPKIChangeAPI(mux) // PKI: enroll and import change the configuration (pki_api.go)
+	r.registerAAAAPI(mux)       // AAA area: sessions, servers, lockouts (aaa_session.go)
+	if auth != nil {            // system area: logins and access classes change in place (mgmt.go)
+		login := newWebAuth(auth)
+		r.sys.webAuth.Store(login)
+		return secureHandlerWith(mux, login)
+	}
 	return secureHandler(mux, auth)
 }
 
-// readConfigBody reads a posted configuration, restoring a redacted password.
-func (r *Router) readConfigBody(req *http.Request) ([]byte, error) {
-	body, err := io.ReadAll(http.MaxBytesReader(nil, req.Body, 1<<20))
-	if err != nil {
-		return nil, err
-	}
-	old := ""
-	if r.config().Web != nil {
-		old = r.config().Web.Password
-	}
-	if !isJSONConfig(body) { // IOS text: restore a redacted secret
-		lines := strings.Split(string(body), "\n")
-		for i, l := range lines {
-			if f := strings.Fields(l); len(f) == 4 && f[0] == "username" && f[2] == "secret" && f[3] == redacted {
-				lines[i] = strings.TrimSuffix(l, redacted) + old
-			}
-		}
-		return []byte(strings.Join(lines, "\n")), nil
-	}
-	var m map[string]any
-	if err := json.Unmarshal(body, &m); err != nil {
-		return nil, err
-	}
-	if web, ok := m["web"].(map[string]any); ok && web["password"] == redacted {
-		web["password"] = old
-		return json.MarshalIndent(m, "", "  ")
-	}
-	var out bytes.Buffer
-	if json.Indent(&out, body, "", "  ") != nil {
-		return body, nil
-	}
-	return out.Bytes(), nil
-}
-
-// saveConfig writes the file atomically and keeps the old one as .bak.
-func (r *Router) saveConfig(body []byte) error {
-	if old, err := os.ReadFile(r.cfgPath); err == nil {
-		if err := os.WriteFile(r.cfgPath+".bak", old, 0o600); err != nil {
-			return err
-		}
-	}
-	tmp := r.cfgPath + ".tmp"
-	if err := os.WriteFile(tmp, append(body, '\n'), 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, r.cfgPath)
-}
-
-func redactConfig(b []byte) []byte {
-	var m map[string]any
-	if json.Unmarshal(b, &m) != nil {
-		return b
-	}
-	web, ok := m["web"].(map[string]any)
-	if !ok || web["password"] == nil || web["password"] == "" {
-		return b
-	}
-	web["password"] = redacted
-	out, err := json.MarshalIndent(m, "", "  ")
-	if err != nil {
-		return b
-	}
-	return out
-}
-
 func secureHandler(next http.Handler, auth *WebConfig) http.Handler {
+	var login *webAuth
+	if auth != nil {
+		login = newWebAuth(auth)
+	}
+	return secureHandlerWith(next, login)
+}
+
+// secureHandlerWith is secureHandler with the login state given (nil: the socket).
+func secureHandlerWith(next http.Handler, login *webAuth) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		h := w.Header()
 		h.Set("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'")
@@ -257,14 +95,27 @@ func secureHandler(next http.Handler, auth *WebConfig) http.Handler {
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Referrer-Policy", "no-referrer")
 		h.Set("Cache-Control", "no-store")
-		if auth != nil && auth.Password != "" {
-			u, p, ok := req.BasicAuth()
-			if !ok || subtle.ConstantTimeCompare([]byte(u), []byte(auth.Username)) != 1 ||
-				subtle.ConstantTimeCompare([]byte(p), []byte(auth.Password)) != 1 {
-				h.Set("WWW-Authenticate", `Basic realm="bgprouter", charset="UTF-8"`)
-				http.Error(w, "authentication required", http.StatusUnauthorized)
+		// the web listener always asks for the password; the local API socket (auth nil)
+		// is guarded by its file permissions
+		if login != nil {
+			who, ok := login.checkUser(w, req)
+			if !ok {
 				return
 			}
+			req = req.WithContext(withPrivilege(req.Context(), who.level, who.user))
+			req = withAAASession(req, who.sess) // AAA area (aaa_session.go)
+		} else if fromAPISocket(req) {
+			lvl, user := socketLevel(req)
+			req = req.WithContext(withPrivilege(req.Context(), lvl, user))
+		}
+		var ok bool // AAA area: sessions, their privilege and command authorization (aaa_session.go)
+		if req, ok = aaaGuard(w, req); !ok {
+			return
+		}
+		// privilege 0-14: read only (system area, mgmt.go)
+		if lvl, _ := requestPrivilege(req); lvl < privAdmin && !readOnlyAllowed(req) {
+			http.Error(w, "privilege level 15 is required to change the router", http.StatusForbidden)
+			return
 		}
 		if req.Method != http.MethodGet && req.Method != http.MethodHead && req.Header.Get("X-Requested-With") != "bgprouter" {
 			http.Error(w, "missing X-Requested-With header", http.StatusForbidden)

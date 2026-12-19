@@ -12,6 +12,7 @@ import (
 	"net/netip"
 	"os/exec"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 )
@@ -32,13 +33,20 @@ type NATPool struct {
 	Start  string `json:"start"`
 	End    string `json:"end"`
 	Length int    `json:"prefix_length"`
+	// Allocation options (nat_pool.go): nftables persistent, random, fully-random
+	Persistent bool   `json:"persistent,omitempty"`
+	Random     string `json:"random,omitempty"` // "", "random" or "fully-random"
 }
 
 // SourceNAT is "ip nat inside source list ACL interface IF|pool NAME overload".
 type SourceNAT struct {
-	List      string `json:"list"`
+	List      string `json:"list,omitempty"`
+	RouteMap  string `json:"route_map,omitempty"` // instead of List: nat_routemap.go
 	Interface string `json:"interface,omitempty"`
 	Pool      string `json:"pool,omitempty"`
+	VRF       string `json:"vrf,omitempty"` // inside VRF (nat_vrf.go)
+	// NoOverload: a pool without "overload", one address per inside host (nat_pool11.go)
+	NoOverload bool `json:"no_overload,omitempty"`
 }
 
 // StaticNAT is "ip nat inside source static". With a protocol it forwards one
@@ -49,12 +57,19 @@ type StaticNAT struct {
 	Proto string `json:"proto,omitempty"`  // tcp | udp; empty for one-to-one
 	DPort int    `json:"dport,omitempty"`  // outside port
 	To    string `json:"to"`               // inside local ip:port, or ip for one-to-one
+	// PortEnd makes DPort..PortEnd a range; the inside ports are the same.
+	PortEnd int `json:"port_end,omitempty"`
+	// VRF is the inside local address's VRF (nat_vrf.go).
+	VRF string `json:"vrf,omitempty"`
 }
 
 // NAT66Prefix is "nat66 prefix inside P outside P".
 type NAT66Prefix struct {
 	Inside  string `json:"inside"`
 	Outside string `json:"outside"`
+	// ChecksumNeutral: stateless RFC 6296 NPTv6 in eBPF (npt.go) instead of
+	// stateful prefix NAT in nftables
+	ChecksumNeutral bool `json:"checksum_neutral,omitempty"`
 }
 
 const maxPoolSize = 256
@@ -99,6 +114,141 @@ type natRules struct {
 	lists        []string // one regular chain per dynamic statement
 	marks        []string // forward chain rules for inside interfaces in a VRF
 	dnat6, snat6 []string
+	// zones (prerouting, priority raw) and routing (prerouting, priority
+	// mangle) serve the statements with a VRF (nat_vrf.go)
+	zones, routing []string
+}
+
+// natRule is one translation rule: what it matches, a counter, the verdict, and a
+// comment naming the statement ("static 2 in") that "show ip nat statistics"
+// adds up. Rules in NAT chains see only the first packet of a connection, so a
+// counter counts translations, not packets.
+func natRule(match, verdict, id string) string {
+	if match != "" {
+		match += " "
+	}
+	return fmt.Sprintf("%scounter %s comment %q", match, verdict, id)
+}
+
+// natACLMatches is an access list entry as nftables matches, without a verdict:
+// one per alternative of its service object group (one when it has none; none
+// when the group has no IPv4 member). groups collects the network object groups
+// it uses, whose sets the NAT table must declare.
+func natACLMatches(r aclRule, groups *[]string) []string {
+	var parts []string
+	pfx := func(p netip.Prefix) string {
+		if p.IsSingleIP() {
+			return p.Addr().String()
+		}
+		return p.Masked().String()
+	}
+	if r.Src.Bits() > 0 {
+		parts = append(parts, "ip saddr "+pfx(r.Src))
+	}
+	if r.Dst.Bits() > 0 {
+		parts = append(parts, "ip daddr "+pfx(r.Dst))
+	}
+	if r.SrcName != "" {
+		parts = append(parts, "ip saddr @"+ogSetName("4", r.SrcName))
+		*groups = append(*groups, r.SrcName)
+	}
+	if r.DstName != "" {
+		parts = append(parts, "ip daddr @"+ogSetName("4", r.DstName))
+		*groups = append(*groups, r.DstName)
+	}
+	switch {
+	case r.Proto == 6 || r.Proto == 17:
+		name := map[int]string{6: "tcp", 17: "udp"}[r.Proto]
+		ported := false
+		if r.SPortSpec != "" {
+			parts, ported = append(parts, name+" sport "+nftPorts(r.SPortSpec)), true
+		}
+		if r.DPortSpec != "" {
+			parts, ported = append(parts, name+" dport "+nftPorts(r.DPortSpec)), true
+		}
+		if !ported {
+			parts = append(parts, "meta l4proto "+name)
+		}
+		if r.Established {
+			parts = append(parts, "tcp flags & (ack | rst) != 0")
+		}
+	case r.ICMPType >= 0:
+		parts = append(parts, fmt.Sprintf("icmp type %d", r.ICMPType))
+		if r.ICMPCode >= 0 {
+			parts = append(parts, fmt.Sprintf("icmp code %d", r.ICMPCode))
+		}
+	case r.Proto >= 0:
+		parts = append(parts, fmt.Sprintf("meta l4proto %d", r.Proto))
+	}
+	base := strings.Join(parts, " ")
+	if r.Svc == nil {
+		return []string{base}
+	}
+	var out []string
+	for _, m := range r.Svc.Members {
+		if m.V4 {
+			out = append(out, strings.TrimSpace(base+" "+m.nft(false)))
+		}
+	}
+	return slices.Compact(out)
+}
+
+// staticPorts checks a static translation and returns its inside local address
+// and port (0 for one-to-one).
+func staticPorts(s StaticNAT) (netip.Addr, int, error) {
+	if (s.In == "") == (s.Glob == "") && s.Proto != "" {
+		return netip.Addr{}, 0, fmt.Errorf("static nat %s: give an outside interface or an inside global address", s.To)
+	}
+	if s.In != "" {
+		if err := validIfname(s.In); err != nil {
+			return netip.Addr{}, 0, err
+		}
+	}
+	if _, ok := ipv4Addr(s.Glob); s.Glob != "" && !ok {
+		return netip.Addr{}, 0, fmt.Errorf("static nat: bad global address %q", s.Glob)
+	}
+	switch s.Proto {
+	case "":
+		local, ok := ipv4Addr(s.To)
+		if s.Glob == "" || s.In != "" || s.DPort != 0 || s.PortEnd != 0 {
+			return netip.Addr{}, 0, fmt.Errorf("static nat %s: a one-to-one translation needs a global address only", s.To)
+		}
+		if !ok {
+			return netip.Addr{}, 0, fmt.Errorf("static nat: bad inside address %q", s.To)
+		}
+		return local, 0, nil
+	case "tcp", "udp":
+		ap, err := netip.ParseAddrPort(s.To)
+		if err != nil || !ap.Addr().Is4() || ap.Port() == 0 || s.DPort < 1 || s.DPort > 65535 {
+			return netip.Addr{}, 0, fmt.Errorf("static nat: bad translation %s port %d", s.To, s.DPort)
+		}
+		if s.PortEnd != 0 {
+			if s.PortEnd <= s.DPort || s.PortEnd > 65535 {
+				return netip.Addr{}, 0, fmt.Errorf("static nat %s: the range must end above port %d, at most 65535", s.To, s.DPort)
+			}
+			if int(ap.Port()) != s.DPort {
+				return netip.Addr{}, 0, fmt.Errorf("static nat %s: a port range keeps the ports; the inside port must be %d too", s.To, s.DPort)
+			}
+		}
+		return ap.Addr(), int(ap.Port()), nil
+	}
+	return netip.Addr{}, 0, fmt.Errorf("static nat %s: protocol must be tcp or udp", s.To)
+}
+
+// ports is "80", or "60000-61000" for a range.
+func (s StaticNAT) ports(first int) string {
+	if s.PortEnd == 0 {
+		return strconv.Itoa(first)
+	}
+	return fmt.Sprintf("%d-%d", first, s.PortEnd)
+}
+
+// lastPort is the last outside port a static translation uses.
+func (s StaticNAT) lastPort() int {
+	if s.PortEnd != 0 {
+		return s.PortEnd
+	}
+	return s.DPort
 }
 
 // compileNAT translates the NAT statements. As on IOS, a statement does nothing
@@ -147,8 +297,11 @@ func compileNAT(c *FirewallConfig, inVRF func(string) bool) (natRules, error) {
 	if err != nil {
 		return out, fmt.Errorf("outside: %w", err)
 	}
+	lan, _, err := set(c.LAN)
+	if err != nil {
+		return out, fmt.Errorf("inside: %w", err)
+	}
 
-	lists := map[string][]ACLEntry{}
 	for _, l := range c.AccessLists {
 		for _, e := range l.Entries {
 			if e.Action != "permit" && e.Action != "deny" {
@@ -158,7 +311,6 @@ func compileNAT(c *FirewallConfig, inVRF func(string) bool) (natRules, error) {
 				return out, fmt.Errorf("access-list %s: bad source %q", l.Name, e.Source)
 			}
 		}
-		lists[l.Name] = append(lists[l.Name], l.Entries...)
 	}
 	pools := map[string][]netip.Addr{}
 	for _, p := range c.NATPools {
@@ -166,79 +318,158 @@ func compileNAT(c *FirewallConfig, inVRF func(string) bool) (natRules, error) {
 		if err != nil {
 			return out, err
 		}
+		if err := validPoolFlags(p); err != nil {
+			return out, err
+		}
 		pools[p.Name] = a
 	}
 
 	// static translations come first: they win over the dynamic ones
-	seen := map[string]bool{}
-	for _, s := range c.PortForwards {
-		if (s.In == "") == (s.Glob == "") && s.Proto != "" {
-			return out, fmt.Errorf("static nat %s: give an outside interface or an inside global address", s.To)
+	type taken struct {
+		out, proto string
+		lo, hi     int
+	}
+	var seen []taken
+	hairpin := false
+	var vz natVRFRules // the statements with a VRF (nat_vrf.go)
+	for i, s := range c.PortForwards {
+		local, lport, err := staticPorts(s)
+		if err != nil {
+			return out, err
 		}
-		if s.In != "" {
-			if err := validIfname(s.In); err != nil {
-				return out, err
+		var vrf natVRF
+		if s.VRF != "" {
+			if vrf, err = c.natVRFOf(s.VRF); err != nil {
+				return out, fmt.Errorf("static nat %s: %w", s.To, err)
+			}
+			// the zone rules find the way out in the global table (nat_vrf.go)
+			outs := c.WAN
+			if s.In != "" {
+				outs = []string{s.In}
+			}
+			for _, o := range outs {
+				if inVRF(o) {
+					return out, fmt.Errorf("static nat %s vrf %s: the outside interface %s must be in the global table", s.To, s.VRF, o)
+				}
 			}
 		}
-		global, ok := ipv4Addr(s.Glob)
-		if s.Glob != "" && !ok {
-			return out, fmt.Errorf("static nat: bad global address %q", s.Glob)
-		}
-		var local netip.Addr
-		var lport int
-		switch s.Proto {
-		case "":
-			if s.Glob == "" || s.In != "" || s.DPort != 0 {
-				return out, fmt.Errorf("static nat %s: a one-to-one translation needs a global address only", s.To)
+		t := taken{s.In + "/" + s.Glob, s.Proto, s.DPort, s.lastPort()}
+		for _, o := range seen {
+			if o.out == t.out && o.proto == t.proto && t.lo <= o.hi && o.lo <= t.hi {
+				return out, fmt.Errorf("static nat %s: the same outside address and port are already translated", s.To)
 			}
-			if local, ok = ipv4Addr(s.To); !ok {
-				return out, fmt.Errorf("static nat: bad inside address %q", s.To)
-			}
-		case "tcp", "udp":
-			ap, err := netip.ParseAddrPort(s.To)
-			if err != nil || !ap.Addr().Is4() || ap.Port() == 0 || s.DPort < 1 || s.DPort > 65535 {
-				return out, fmt.Errorf("static nat: bad translation %s port %d", s.To, s.DPort)
-			}
-			local, lport = ap.Addr(), int(ap.Port())
-		default:
-			return out, fmt.Errorf("static nat %s: protocol must be tcp or udp", s.To)
 		}
-		key := fmt.Sprintf("%s/%s/%s/%d", s.In, s.Glob, s.Proto, s.DPort)
-		if seen[key] {
-			return out, fmt.Errorf("static nat %s: the same outside address and port are already translated", s.To)
-		}
-		seen[key] = true
-		if wan == "" || s.In != "" && !slices.Contains(c.WAN, s.In) {
+		seen = append(seen, t)
+		if wan == "" || s.In != "" && !slices.Contains(c.WAN, s.In) || s.VRF != "" && len(vrf.inside) == 0 {
 			continue
 		}
-		var back string
+		id := fmt.Sprintf("static %d", i+1)
+		global, _ := ipv4Addr(s.Glob)
+		var in, back, hp string
+		// what the zone rules of a static translation in a VRF match: packets to
+		// its global side arriving on zoneIf, and packets from its local side
+		zoneIf, zoneOut, zoneLocal := wan, "ip daddr "+global.String(), "ip saddr "+local.String()
+		if s.Proto != "" {
+			zoneOut = fmt.Sprintf("%s %s dport %s", zoneOut, s.Proto, s.ports(s.DPort))
+			zoneLocal = fmt.Sprintf("%s %s sport %s", zoneLocal, s.Proto, s.ports(lport))
+		}
 		switch {
 		case s.Proto == "":
-			out.dnat4 = append(out.dnat4, fmt.Sprintf("iifname %s ip daddr %s dnat to %s", wan, global, local))
-			back = fmt.Sprintf("oifname %s ip saddr %s snat to %s", wan, local, global)
+			in = fmt.Sprintf("ip daddr %s|dnat to %s", global, local)
+			back = natRule(fmt.Sprintf("oifname %s ip saddr %s", wan, local), "snat to "+global.String(), id+" out")
 		case s.Glob != "":
-			out.dnat4 = append(out.dnat4, fmt.Sprintf("iifname %s ip daddr %s %s dport %d dnat to %s:%d", wan, global, s.Proto, s.DPort, local, lport))
-			back = fmt.Sprintf("oifname %s ip saddr %s %s sport %d snat to %s:%d", wan, local, s.Proto, lport, global, s.DPort)
+			to := fmt.Sprintf("%s:%d", local, lport)
+			if s.PortEnd != 0 {
+				to = local.String() // a range keeps the ports
+			}
+			in = fmt.Sprintf("ip daddr %s %s dport %s|dnat to %s", global, s.Proto, s.ports(s.DPort), to)
+			snatTo := fmt.Sprintf("%s:%d", global, s.DPort)
+			if s.PortEnd != 0 {
+				snatTo = global.String()
+			}
+			back = natRule(fmt.Sprintf("oifname %s ip saddr %s %s sport %s", wan, local, s.Proto, s.ports(lport)), "snat to "+snatTo, id+" out")
 		default:
-			out.dnat4 = append(out.dnat4, fmt.Sprintf("iifname %q fib daddr . iif type local %s dport %d dnat to %s:%d", s.In, s.Proto, s.DPort, local, lport))
-			back = fmt.Sprintf("oifname %q ip saddr %s %s sport %d masquerade to :%d", s.In, local, s.Proto, lport, s.DPort)
+			to := fmt.Sprintf("%s:%d", local, lport)
+			masq := fmt.Sprintf("masquerade to :%d", s.DPort)
+			if s.PortEnd != 0 {
+				to, masq = local.String(), "masquerade"
+			}
+			match := fmt.Sprintf("%s dport %s", s.Proto, s.ports(s.DPort))
+			zoneIf, zoneOut = strconv.Quote(s.In), match
+			out.dnat4 = append(out.dnat4, natRule(fmt.Sprintf("iifname %q fib daddr . iif type local %s", s.In, match), "dnat to "+to, id+" in"))
+			// from the inside: any of the router's addresses but the inside interface's own
+			hp = natRule("fib daddr type local fib daddr . iif type != local "+match, "dnat to "+to, id+" hairpin")
+			back = natRule(fmt.Sprintf("oifname %q ip saddr %s %s sport %s", s.In, local, s.Proto, s.ports(lport)), masq, id+" out")
+		}
+		if in != "" {
+			match, verdict, _ := strings.Cut(in, "|")
+			out.dnat4 = append(out.dnat4, natRule("iifname "+wan+" "+match, verdict, id+" in"))
+			hp = natRule(match, verdict, id+" hairpin")
+		}
+		if s.VRF != "" {
+			// no hairpin: the inside hosts of the VRF are not in the global table
+			if err := vz.use(vrf, wan); err != nil {
+				return out, err
+			}
+			if err := vz.staticZone(vrf, zoneIf, zoneOut, zoneLocal); err != nil {
+				return out, err
+			}
+			vz.snat = append(vz.snat, "ct original zone "+vrf.zone()+" "+back)
+			continue
+		}
+		if c.NATHairpin && lan != "" {
+			out.dnat4 = append(out.dnat4, "iifname "+lan+" "+hp)
+			hairpin = true
 		}
 		if err := fromInside(&out.snat4, c.LAN, insideMark, back); err != nil {
 			return out, err
 		}
 	}
+	if hairpin {
+		// the server must answer through the router, so the client's address is
+		// replaced with the router's on the inside
+		if err := fromInside(&out.snat4, c.LAN, insideMark, natRule("oifname "+lan+" ct status dnat", "masquerade", "hairpin")); err != nil {
+			return out, err
+		}
+	}
 
+	var groups []string  // network object groups the access lists use
+	var poolChains []int // one-to-one pools whose chain is written
+	if err := checkNATOneToOne(c); err != nil {
+		return out, err
+	}
 	for i, r := range c.SourceNAT {
 		if (r.Interface == "") == (r.Pool == "") {
 			return out, fmt.Errorf("source nat list %s: give an interface or a pool", r.List)
+		}
+		if (r.List == "") == (r.RouteMap == "") {
+			return out, fmt.Errorf("ip nat inside source: give an access list or a route-map")
 		}
 		if r.Interface != "" {
 			if err := validIfname(r.Interface); err != nil {
 				return out, err
 			}
 		}
-		entries, ok := lists[r.List]
-		if !ok || wan == "" {
+		var prog *aclProg
+		var err error
+		if r.List != "" {
+			prog, err = lookupACL(c, r.List, false)
+			if err == nil {
+				err = checkFirewallOnly(prog, "NAT")
+			}
+			if err != nil {
+				return out, fmt.Errorf("ip nat inside source list %s: %w", r.List, err)
+			}
+		} else if _, ok := c.natRouteMaps[r.RouteMap]; !ok {
+			return out, fmt.Errorf("ip nat inside source route-map %s: route-map %s is not configured", r.RouteMap, r.RouteMap)
+		}
+		var vrf natVRF
+		if r.VRF != "" {
+			if vrf, err = c.natVRFOf(r.VRF); err != nil {
+				return out, fmt.Errorf("ip nat inside source list %s: %w", r.List, err)
+			}
+		}
+		if prog == nil && r.List != "" || wan == "" || r.VRF != "" && len(vrf.inside) == 0 {
 			continue
 		}
 		var match, action string
@@ -252,43 +483,83 @@ func compileNAT(c *FirewallConfig, inVRF func(string) bool) (natRules, error) {
 			if !ok {
 				continue
 			}
-			match, action = "oifname "+wan, fmt.Sprintf("snat to %s-%s", addrs[0], addrs[len(addrs)-1])
+			match, action = "oifname "+wan, fmt.Sprintf("snat to %s-%s", addrs[0], addrs[len(addrs)-1])+poolFlags(c.NATPools, r.Pool)
+			if r.NoOverload { // nat_pool11.go
+				idx := slices.IndexFunc(c.NATPools, func(p NATPool) bool { return p.Name == r.Pool })
+				action = "jump " + natPoolMap(idx)
+				if !slices.Contains(poolChains, idx) {
+					poolChains = append(poolChains, idx)
+					out.lists = append(out.lists, natPoolChain(idx, r.Pool))
+				}
+			}
 		}
+		id := fmt.Sprintf("list %d", i+1)
 		name := fmt.Sprintf("list_%d", i+1)
-		chain := []string{"chain " + name + " {"}
-		for _, e := range entries {
-			verdict := action
-			if e.Action == "deny" {
-				verdict = "return"
+		if r.RouteMap != "" {
+			chains, err := c.natRouteMapChains(i, r.RouteMap, action, &groups)
+			if err != nil {
+				return out, err
 			}
-			if e.Source != "any" {
-				verdict = "ip saddr " + netip.MustParsePrefix(e.Source).Masked().String() + " " + verdict
-			}
-			chain = append(chain, "  "+verdict)
+			out.lists = append(out.lists, chains...)
 		}
-		out.lists = append(out.lists, strings.Join(append(chain, "}"), "\n    "))
+		chain := []string{"chain " + name + " {"}
+		if r.RouteMap != "" {
+			prog = &aclProg{} // the chains are written
+		}
+		for _, e := range prog.Rules {
+			verdict, kind := action, " out"
+			if !e.Permit {
+				verdict, kind = "return", " exempt"
+			}
+			for _, m := range natACLMatches(e, &groups) {
+				chain = append(chain, "  "+natRule(m, verdict, id+kind))
+			}
+		}
+		if r.RouteMap == "" {
+			out.lists = append(out.lists, strings.Join(append(chain, "}"), "\n    "))
+		}
+		if r.VRF != "" {
+			if err := vz.use(vrf, wan); err != nil {
+				return out, err
+			}
+			vz.snat = append(vz.snat, fmt.Sprintf("ct original zone %s %s jump %s", vrf.zone(), match, name))
+			continue
+		}
 		if err := fromInside(&out.snat4, c.LAN, insideMark, match+" jump "+name); err != nil {
 			return out, err
 		}
+	}
+
+	vz.finish(&out)
+
+	if len(groups) > 0 {
+		// the sets go first in the table, with the list chains
+		var decls []string
+		c.objGroups().NftDecls(func(f string, a ...any) { decls = append(decls, fmt.Sprintf(f, a...)) }, groups, "ip")
+		out.lists = append([]string{strings.Join(decls, "\n")}, out.lists...)
 	}
 
 	out6, _, err := set(c.NAT66Outside)
 	if err != nil {
 		return out, fmt.Errorf("nat66 outside: %w", err)
 	}
-	for _, p := range c.NAT66 {
+	for i, p := range c.NAT66 {
 		in, err1 := netip.ParsePrefix(p.Inside)
 		glob, err2 := netip.ParsePrefix(p.Outside)
 		if err1 != nil || err2 != nil || !in.Addr().Is6() || !glob.Addr().Is6() || in.Bits() != glob.Bits() {
 			return out, fmt.Errorf("nat66 prefix %s %s: need two IPv6 prefixes of one length", p.Inside, p.Outside)
 		}
-		if out6 == "" || len(c.NAT66Inside) == 0 {
+		if out6 == "" || len(c.NAT66Inside) == 0 || p.ChecksumNeutral {
 			continue
 		}
-		out.dnat6 = append(out.dnat6, fmt.Sprintf("iifname %s ip6 daddr %s dnat ip6 prefix to %s", out6, glob.Masked(), in.Masked()))
-		if err := fromInside(&out.snat6, c.NAT66Inside, inside6Mark, fmt.Sprintf("oifname %s ip6 saddr %s snat ip6 prefix to %s", out6, in.Masked(), glob.Masked())); err != nil {
+		id := fmt.Sprintf("nat66 %d", i+1)
+		out.dnat6 = append(out.dnat6, natRule(fmt.Sprintf("iifname %s ip6 daddr %s", out6, glob.Masked()), "dnat ip6 prefix to "+in.Masked().String(), id+" in"))
+		if err := fromInside(&out.snat6, c.NAT66Inside, inside6Mark, natRule(fmt.Sprintf("oifname %s ip6 saddr %s", out6, in.Masked()), "snat ip6 prefix to "+glob.Masked().String(), id+" out")); err != nil {
 			return out, err
 		}
+	}
+	if _, err := nptRules(c); err != nil {
+		return out, err
 	}
 	return out, nil
 }
@@ -322,6 +593,8 @@ func natGlobals(c *Config) map[string]string {
 			}
 		}
 	}
+	// HA: a VRRP virtual address answers ARP on the master only (vrrp_ha.go)
+	addrs = slices.DeleteFunc(addrs, func(a netip.Addr) bool { return vrrpVirtual(c, a) })
 	for _, i := range f.WAN {
 		for _, a := range addrs {
 			out[a.String()+" "+i] = c.vrfOf(i)

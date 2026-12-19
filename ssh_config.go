@@ -24,6 +24,23 @@ type SSHConfig struct {
 	Retries    int       `json:"retries,omitempty"` // authentication attempts per connection (default 3)
 	Timeout    int       `json:"timeout,omitempty"` // seconds allowed for login (default 120)
 	Users      []SSHUser `json:"users,omitempty"`
+	// VRF is "ip ssh server vrf NAME" (AAA area, management VRF): sshd listens only in
+	// this VRF (OpenSSH's "ListenAddress ... rdomain", SO_BINDTODEVICE on the VRF device)
+	VRF string `json:"vrf,omitempty"`
+
+	// LoginBanner is derived from "banner login" (system area), not configured here:
+	// sshd shows /etc/issue before the password prompt.
+	LoginBanner bool `json:"-"`
+}
+
+// sshWithBanner is the SSH configuration with the login banner from the system area.
+func sshWithBanner(c *Config) *SSHConfig {
+	if c.SSH == nil {
+		return nil
+	}
+	s := *c.SSH
+	s.LoginBanner = c.System != nil && c.System.Banners != nil && c.System.Banners.Login != ""
+	return &s
 }
 
 // SSHUser is one account. Secret is a SHA-512 crypt hash ("$6$..."): plaintext given in
@@ -32,6 +49,8 @@ type SSHUser struct {
 	Name   string   `json:"name"`
 	Secret string   `json:"secret,omitempty"`
 	Keys   []string `json:"keys,omitempty"`
+	// Privilege 1-14 makes the user's CLI read-only (mgmt.go); 0 means 15.
+	Privilege int `json:"privilege,omitempty"`
 }
 
 var sshNameRE = regexp.MustCompile(`^[a-z_][a-z0-9_-]{0,31}$`)
@@ -42,6 +61,15 @@ var sshKeyTypes = map[string]bool{
 }
 
 func (c *SSHConfig) port() int { return orInt(c.Port, 22) }
+
+// sshVRFDeps: sshd's sockets are bound to the VRF device, so a new device needs a new
+// sshd (AAA area: management VRF).
+func sshVRFDeps(c *Config) []string {
+	if c == nil || c.SSH == nil || c.SSH.VRF == "" {
+		return nil
+	}
+	return []string{"vrf-device " + c.SSH.VRF}
+}
 
 // checkSSHKey validates one authorized_keys public key line (type, base64, optional comment).
 func checkSSHKey(k string) error {
@@ -68,6 +96,9 @@ func (c *SSHConfig) validate() error {
 	}
 	if c.Timeout < 0 || c.Timeout > 600 {
 		return fmt.Errorf("time-out must be 1-600 seconds")
+	}
+	if c.VRF != "" && validIfname(c.VRF) != nil {
+		return fmt.Errorf("vrf %q is not a valid name", c.VRF)
 	}
 	for _, l := range c.Listen {
 		if _, err := netip.ParseAddr(l); err != nil {
@@ -104,6 +135,12 @@ func (c *SSHConfig) validate() error {
 				return fmt.Errorf("user %s: %w", u.Name, err)
 			}
 		}
+		if u.Privilege < 0 || u.Privilege > privAdmin {
+			return fmt.Errorf("user %s: privilege must be 1-15", u.Name)
+		}
+		if u.Privilege == privAdmin {
+			u.Privilege = 0
+		}
 		if u.Secret == "" && len(u.Keys) == 0 {
 			return fmt.Errorf("user %s needs a secret or a public key", u.Name)
 		}
@@ -119,8 +156,16 @@ func sshdConfig(c *SSHConfig) string {
 	w := func(f string, a ...any) { fmt.Fprintf(&sb, f+"\n", a...) }
 	w("# managed by bgprouter - changes are overwritten")
 	w("Port %d", c.port())
+	rdomain := ""
+	if c.VRF != "" {
+		rdomain = " rdomain " + c.VRF
+		if len(c.Listen) == 0 {
+			w("ListenAddress 0.0.0.0%s", rdomain)
+			w("ListenAddress ::%s", rdomain)
+		}
+	}
 	for _, l := range c.Listen {
-		w("ListenAddress %s", l)
+		w("ListenAddress %s%s", l, rdomain)
 	}
 	var names []string
 	for _, u := range c.Users {
@@ -144,6 +189,9 @@ func sshdConfig(c *SSHConfig) string {
 	w("AllowTcpForwarding no")
 	w("AllowAgentForwarding no")
 	w("PrintMotd yes")
+	if c.LoginBanner {
+		w("Banner /etc/issue")
+	}
 	return sb.String()
 }
 
@@ -297,4 +345,31 @@ func sshStatus(c *SSHConfig, running bool) SSHStatus {
 		st.Users = append(st.Users, u.Name)
 	}
 	return st
+}
+
+// sshAccountArgv is the command that manages a local account: BusyBox's adduser,
+// addgroup and deluser (Alpine, the VM image) unless shadow-utils' useradd is
+// installed (Debian and Ubuntu, where FD.io ships VPP, and where adduser is a
+// different program that refuses BusyBox's flags). op is "group" (create the
+// system group arg[0]), "user" (create user arg[0] with login shell arg[1]),
+// "member" (add user arg[0] to group arg[1]) or "del" (delete user arg[0]).
+func sshAccountArgv(shadow bool, op string, arg ...string) []string {
+	switch {
+	case op == "group" && shadow:
+		return []string{"groupadd", "-r", arg[0]}
+	case op == "group":
+		return []string{"addgroup", "-S", arg[0]}
+	case op == "user" && shadow:
+		return []string{"useradd", "-m", "-s", arg[1], arg[0]}
+	case op == "user":
+		return []string{"adduser", "-D", "-s", arg[1], arg[0]}
+	case op == "member" && shadow:
+		return []string{"usermod", "-a", "-G", arg[1], arg[0]}
+	case op == "member":
+		return []string{"addgroup", arg[0], arg[1]}
+	case op == "del" && shadow:
+		return []string{"userdel", arg[0]}
+	default:
+		return []string{"deluser", arg[0]}
+	}
 }

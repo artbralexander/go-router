@@ -67,6 +67,8 @@ func mplsGlobal() *cliNode {
 			kw("router-id", "LDP identifier",
 				param("A.B.C.D", "LSR ID").set(func(b *iosB, t []string) error { b.mpls().RouterID = t[3]; return nil })),
 			kw("holdtime", "Session keepalive hold time", num("Seconds", func(m *MPLSConfig, v int) { m.Holdtime = v })),
+			ldpIGPSyncGlobal(), // ldp_igp_sync.go
+			ldpProtGrammar(),   // session protection (ldp_protect.go)
 			flag("explicit-null", "Advertise label 0 instead of implicit null for our networks", func(m *MPLSConfig) { m.ExplicitNull = true }),
 			kw("discovery", "Neighbor discovery",
 				kw("transport-address", "Address of LDP sessions",
@@ -128,7 +130,8 @@ func mplsInterface() *cliNode {
 				m := b.mpls()
 				m.IfBackends = slices.DeleteFunc(m.IfBackends, func(x MPLSIfBackend) bool { return x.Name == name })
 				m.IfBackends = append(m.IfBackends, MPLSIfBackend{Name: name, Backend: v})
-			})))
+			})),
+		ldpIGPSyncInterface()) // ldp_igp_sync.go
 }
 
 func renderMPLS(w func(depth int, f string, a ...any), sep func(), m *MPLSConfig) {
@@ -174,9 +177,13 @@ func renderMPLS(w func(depth int, f string, a ...any), sep func(), m *MPLSConfig
 	if m.ExplicitNull {
 		line("mpls ldp explicit-null")
 	}
+	if m.IGPSyncHolddown != 0 { // ldp_igp_sync.go
+		line("mpls ldp igp sync holddown %d", m.IGPSyncHolddown)
+	}
 	if m.HostRoutesOnly {
 		line("mpls ldp label allocate global host-routes")
 	}
+	renderLDPProt(line, m) // ldp_protect.go
 	for _, nb := range m.Neighbors {
 		if nb.Targeted {
 			line("mpls ldp neighbor %s targeted", nb.Address)

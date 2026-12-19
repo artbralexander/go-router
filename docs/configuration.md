@@ -12,6 +12,14 @@ Both formats describe the same model and go through the same validation.
 | `configure terminal` in the CLI | Changes apply to the running router. Use `write memory` to save them to disk. |
 | Save in the web UI, `POST /api/config` | The whole configuration is validated and written; the old file is kept as `<config>.bak`. |
 | `SIGHUP` | Reloads the file from disk. |
+| `configure replace`, `rollback configuration`, `copy FILE running-config` | Another configuration, an archived revision, or lines from a file; see [config-management.md](config-management.md). |
+
+Every change is kept as a revision in the archive, with who made it and when, so it can be
+compared and rolled back. Files are written atomically: a crash or power cut leaves the old
+file or the new one. If the startup configuration does not load at boot, the router starts
+the last configuration known to work and says so. See
+[config-management.md](config-management.md) for the archive, confirmed changes, locks,
+backups and secrets.
 
 A change touches only the part it concerns: sessions, adjacencies and routes elsewhere are
 left alone. A change that fails is refused and the previous configuration stays. See
@@ -29,7 +37,21 @@ service commit-mode
 In `configure terminal`:
 - Commands may be abbreviated (`int`, `nei`).
 - `?` shows help and Tab completes.
-- `no <command>` removes a setting.
+- `no <command>` removes a setting. Free text may be repeated in full or left out:
+  `no description` and `no description uplink to core` both remove a description.
+  Removing some settings takes with it the lines that would otherwise bring it back:
+  - `no router ospf N` (the last OSPF process) removes every interface `ip ospf ...`
+    line, as IOS does; `no ipv6 router ospf N` likewise removes `ipv6 ospf ...` lines.
+  - `no zone security Z` removes `zone-member security Z` from the interfaces.
+  - `no lldp run` removes `lldp timer` and `lldp holdtime`; `no spanning-tree mode`
+    removes the other global `spanning-tree` lines. Both would turn the feature back on.
+  Some lines are implied by others and stay: `switchport mode access` while
+  `switchport access vlan N` is set, `ip ospf N area 0` while another `ip ospf` setting
+  or `passive-interface` names the interface, and `address-family ipv4 unicast` under
+  `router bgp` while `bgp default ipv4-unicast` activates neighbors there. `no neighbor X
+  activate` is itself a setting (an explicit deactivation, see
+  [address-family activation](#bgp-address-family-activation)).
+- `show privilege` prints the session's privilege level, as on IOS.
 - A command from an enclosing mode leaves the sub-mode, as on IOS.
 - Interactive edits normally apply immediately. For a new [PPPoE client](#pppoe),
   the CLI holds the partial settings until it has both the source interface and
@@ -46,6 +68,44 @@ In `configure terminal`:
   `router ospf 1`, `ipv6 router ospf 1`, `router isis` (idle until a `net` is set), `bfd`,
   `vrf definition NAME` are kept when the mode is left empty.
 
+### Configuration archive and locking
+
+```
+archive
+ path /var/lib/bgprouter/revisions   ! default: "archive" next to the configuration file
+ maximum 50                          ! revisions kept, 1-1000 (default 100)
+configuration mode exclusive         ! every configure terminal session takes the lock
+```
+
+The archive is always on: the settings only move it or change how many revisions it keeps.
+A smaller `maximum` removes the oldest revisions at the next change; the newest saved revision
+and the one a change on trial goes back to are never removed. A new `path` starts using that
+directory (revisions already there are read); the old one is left as it is. `no archive`
+and `no configuration mode exclusive` go back to the defaults. See
+[config-management.md](config-management.md).
+
+Remote backups: a `path` that is a URL is where copies of the running configuration go; a
+`path` that is a directory stays the local revision store, and both may be given.
+
+```
+archive
+ path scp://backup@192.0.2.10/srv/cfg/$h-$t                  ! or sftp://
+ path https://bk:PASSWORD@backup.example.net/cfg/$h-$t.cfg vrf mgmt include-secrets
+ write-memory          ! upload a copy at every "write memory"
+ time-period 1440      ! and every 1440 minutes (1-525600) when the configuration changed
+```
+
+The URL names a file: `$h` is replaced by the host name and `$t` by the UTC time
+(`20261219-100203`); a name without either gets `-$t` appended. `http`/`https` upload with
+PUT (basic authentication from the URL, certificates checked against the system roots, no
+redirects); `scp`/`sftp` run the system's OpenSSH client in batch mode with root's SSH keys
+(a password is refused), learning the server's host key at the first upload
+(`StrictHostKeyChecking=accept-new`). `vrf NAME` uploads through a VRF. Copies are redacted
+(`********`) unless `include-secrets` is given; the HTTP password is itself a secret and
+hidden in `show running-config`. Only one URL `path` is kept (the last). `write-memory` and
+`time-period` need a URL `path`; nothing is uploaded without one. `archive config` (exec)
+uploads a copy at once. Each `path`, `write-memory` and `time-period` line has a `no` form.
+
 ## Global settings
 
 ```
@@ -56,8 +116,174 @@ no fib-install                    ! compute routes, do not program the kernel
 api socket PATH                   ! Unix socket of the local API (default /run/bgprouter/api.sock)
 api listen ADDR:PORT              ! obsolete: accepted and ignored, the API has no TCP listener
 ip http server ADDR:PORT          ! web UI
-username NAME secret PASSWORD     ! web UI basic auth (required unless it listens on loopback)
+ip http secure-server             ! serve it over HTTPS (self-signed certificate, kept)
+ip http secure-trustpoint NAME    ! or: the certificate of a PKI trustpoint (see "PKI" below)
+ip http secure-trustpoint NAME    ! or: the certificate of a PKI trustpoint (see "PKI" below)
+username NAME secret PASSWORD     ! web UI login, required; stored as a $6$ hash
 ```
+
+Forwarding is on by default when the configuration has a WAN, a DHCP server or a firewall,
+and otherwise off. Off means the router leaves the kernel's forwarding settings as they are:
+it does not turn forwarding off at boot, and when forwarding is turned off while running (with
+`no ip routing`, or by removing the last of those features), it restores the values the
+system had before the router turned forwarding on.
+
+`hostname` is also set in the kernel and in `/etc/hostname` (see [system.md](system.md#host-name)).
+
+## System: clock, NTP, logging, users and management access
+
+All of these are explained in [system.md](system.md); nothing here is on until configured.
+
+```
+clock timezone Europe/Berlin           ! or: clock timezone CET 1 0 (fixed offset)
+ip domain lookup                       ! manage /etc/resolv.conf and /etc/hosts for the router itself
+banner motd ^CAuthorised access only^C ! also: banner login (SSH pre-login), banner exec (CLI start)
+ntp server 192.0.2.10 prefer iburst    ! [vrf NAME] HOST [key N] [prefer] [iburst] [version 3|4]
+ntp server vrf mgmt 10.99.0.5 minpoll 5 maxpoll 8 source eth2
+ntp source Loopback0
+ntp authentication-key 1 sha256 KEY    ! md5 | sha1 | sha256
+ntp trusted-key 1
+ntp authenticate                       ! only authenticated servers
+ntp access-group serve-only 10         ! serve time to the clients ACL 10 permits
+ntp master 8                           ! serve time even when not synchronised
+no ntp update-clock                    ! measure only, never change the clock
+logging console warnings               ! emergencies alerts critical errors warnings notifications informational debugging
+logging buffered 65536 informational
+logging trap notifications
+logging facility local5
+logging source-interface eth1
+logging host 192.0.2.20
+logging host ipv6 2001:db8::20 transport tcp port 6514
+logging host vrf mgmt 10.99.0.6 transport udp port 1514
+logging level bgp debugging            ! per subsystem
+logging persistent url /var/log/bgprouter size 10485760 filesize 1048576
+username viewer privilege 1 secret PASSWORD   ! web UI user, read only below 15
+username ops ssh privilege 1           ! CLI privilege of an SSH user
+ip http access-class 10                ! web UI: standard ACL; ip http access-class ipv6 NAME
+ip http vrf mgmt                       ! web UI in a management VRF
+line vty 0 4
+ access-class 10 in                    ! SSH logins; ipv6 access-class NAME in
+ exec-timeout 10 0                     ! minutes seconds; 0 = never
+line console 0
+ exec-timeout 5
+logging host 192.0.2.21 transport tls ca-file /etc/ssl/syslog-ca.pem   ! RFC 5425, port 6514
+logging host 192.0.2.22 transport tls trustpoint LOGS   ! CA and client certificate from a PKI trustpoint
+service timestamps log datetime msec localtime show-timezone       ! or: uptime [msec]; also "debug"
+security passwords min-length 12       ! new web and SSH secrets
+login block-for 300 attempts 3 within 60   ! web UI: refuse a source after 3 failures in 60 s
+line vty 0 4
+ session-limit 4                       ! concurrent SSH users' CLI sessions (root never refused)
+watchdog timeout 60                    ! [device /dev/watchdogN] keep the watchdog fed while healthy
+kron policy-list NIGHTLY
+ cli write memory                      ! exec commands only
+ cli archive config
+kron occurrence BACKUP at 02:30 recurring   ! or: in [[DD:]HH:]MM; at HH:MM [mon..sun]; oneshot
+ policy-list NIGHTLY
+event manager applet VRRP-MASTER       ! IOS EEM applet: one event, actions in label order
+ event syslog pattern "VRRP state.* interface=eth1 group=10 .* state=Master" occurs 1 period 60 maxrun 60
+ action 1.0 syslog msg "now master: $_syslog_msg"
+ action 2.0 cli command "clear ip nat translation *"
+ action 3.0 wait 2
+ action 4.0 script /config/scripts/master.sh eth1   ! extension: a program, run as root
+event manager applet UPLINK
+ event track 1 state down              ! or: event none [maxrun S] (event manager run NAME)
+ action 1 cli command "show wan uplinks"
+```
+
+`event manager applet` runs actions on a log line (`event syslog pattern`), a track
+object's change (`event track`) or by hand (`event none`, `event manager run NAME`); see
+[system.md](system.md#event-manager) for the events, the actions, `maxrun` and the
+variables.
+
+`watchdog` (our own command), `kron`, `security passwords min-length`, `login block-for`,
+`session-limit` and `service timestamps` are explained in [system.md](system.md); each has
+a `no` form and does nothing until configured.
+
+Exec commands: `clock set 14:30:00 18 Dec 2026`, `reload in 30`, `reload at 02:00 24 Dec`,
+`reload cancel`, `show reload`, `clear logging`.
+
+## Monitoring: SNMP, flow export, metrics
+
+Explained in [monitoring.md](monitoring.md); nothing runs until configured.
+
+```
+access-list 10 permit 192.0.2.0 0.0.0.255
+snmp-server community s3cret ro 10              ! SNMPv1/v2c, read only, from list 10
+snmp-server group OPS v3 priv access 10         ! SNMPv3 group: noauth, auth or priv
+snmp-server user alice OPS v3 auth sha alicepass1 priv aes 128 aliceprivpw
+snmp-server user carol OPS v3 auth sha-256 carolpass1 priv aes 128 carolpriv1   ! sha-224|sha-256|sha-384|sha-512 (RFC 7860)
+snmp-server engineID local 80001f8804626770726f75746572   ! optional
+snmp-server location Rack 4
+snmp-server contact noc@example.net
+snmp-server vrf mgmt                            ! answer in a VRF (optional)
+snmp-server enable traps snmp linkdown linkup coldstart authentication
+snmp-server enable traps bgp
+snmp-server enable traps vrrp                   ! VRRPv3-MIB vrrpv3NewMaster
+snmp-server trap-source eth0
+snmp-server host 192.0.2.50 traps version 2c trapcomm udp-port 162
+snmp-server host 192.0.2.51 vrf mgmt traps version 3 priv alice
+snmp-server host 192.0.2.52 informs version 2c infcomm   ! acknowledged, sent again
+snmp-server inform retries 3 timeout 15         ! the defaults
+ip http metrics                                 ! Prometheus /metrics on the web listener
+flow record R4
+ match ipv4 source address
+ match ipv4 destination address
+ match ipv4 protocol
+ match transport source-port
+ match transport destination-port
+ match interface input
+ match flow direction
+ collect interface output
+ collect counter bytes long
+ collect counter packets long
+ collect timestamp sys-uptime first
+ collect timestamp sys-uptime last
+ collect timestamp absolute first
+ collect timestamp absolute last
+flow exporter COLL
+ description collector
+ destination 192.0.2.60 vrf mgmt
+ source eth0
+ transport udp 2055                             ! default 9995
+ export-protocol ipfix                          ! or netflow-v9 (default)
+ template data timeout 300                      ! default 600
+ dscp 10
+flow monitor M4
+ description WAN flows
+ record R4                                      ! or: record netflow ipv4 original-input
+ exporter COLL
+ cache timeout active 60                        ! default 1800
+flow monitor M6
+ record netflow ipv6 original-input
+ exporter COLL
+interface eth0
+ ip flow monitor M4 input
+ ip flow monitor M4 output
+ ipv6 flow monitor M6 input
+sflow collector-ip 192.0.2.60 vrf mgmt
+sflow collector-port 6343
+sflow sampling-rate 1000
+sflow counter-poll-interval 20
+sflow max-sampled-size 128
+sflow max-datagram-size 1400
+sflow agent-ip 192.0.2.1
+sflow data-source interface eth1
+```
+
+The `sflow` lines configure the sFlow v5 agent ([monitoring.md](monitoring.md#sflow)): it
+samples one in `sampling-rate` packets received on each `data-source` interface and sends
+them with interface counters every `counter-poll-interval` seconds to the collector. It runs
+only with a `collector-ip` and at least one `data-source`. JSON: `sflow` (`collector`, `vrf`,
+`port`, `sampling_rate`, `poll_interval`, `no_counter_poll`, `max_header`, `max_datagram`,
+`agent_ip`, `data_sources`).
+
+SNMPv3 passwords and the community of a trap host are secrets: `show running-config` prints
+them as `********`. A `snmp-server community` line is shown as written, as on IOS, because its
+string is also the entry's name: `no snmp-server community NAME` must be able to name it. Restrict
+who can read the configuration (privilege levels, access classes) and prefer SNMPv3 where the
+community must stay private. In JSON: `snmp` (`communities`, `groups`, `users`, `hosts`, `location`,
+`contact`, `engine_id`, `vrf`, `traps`, `trap_source`), `flow` (`records`, `exporters`,
+`monitors`, `interfaces`) and `metrics: {}`.
 
 ## Interfaces
 
@@ -122,7 +348,7 @@ interface Tunnel1
 | Command | Address used | If there is none |
 |---|---|---|
 | `update-source NAME` | The interface's first address of the neighbor's family, looked up on each connection attempt | The session stays down, and the neighbor's last error says `update-source: NAME has no IPv4 address`. No other source is used |
-| `tunnel source NAME` | The first IPv4 `ip address` in that interface's configuration | The configuration is rejected. An address from DHCP or set outside the router does not count |
+| `tunnel source NAME` | The first IPv4 `ip address` in that interface's configuration; for a tunnel over IPv6 (`tunnel mode gre ipv6` or `ipv6`), its first global `ipv6 address` | The configuration is rejected. An address from DHCP or SLAAC, or set outside the router, does not count |
 
 A mesh neighbor (`transport overlay`) with `update-source Loopback0` uses the site ID, as
 before.
@@ -203,7 +429,10 @@ interfaces on the router and those already in the configuration. `interface NAME
 | `dialN`, `dialerN`, `pppoeN`, `pppN` | New PPPoE client; needs `source interface` and `ppp chap hostname` |
 
 Anything else is refused with `% Invalid interface`, so a mistyped port name creates
-nothing. A link that something else creates, such as a veth pair,
+nothing. Every interface name in the configuration is 1 to 15 characters of letters,
+digits, `.`, `-` and `_` (after Cisco names are mapped to Linux ones); other characters
+are refused even where Linux would allow them, because the names go into nftables
+scripts and `ip` commands. A link that something else creates, such as a veth pair,
 must exist before it can be configured. The devices behind a VRF are not interfaces: see
 [VRFs](#vrfs). These checks apply to `configure terminal`; a
 configuration file or an API upload may name an interface that does not exist yet.
@@ -304,8 +533,131 @@ hyphens, starting with a letter, up to 15 characters.
   47 and has no ports. Apply forwarding policy separately to inner traffic.
 - With `dataplane vpp`, VPP carries the tunnel when `tunnel source` is an address of a
   VPP port, and Linux has a TUN device of the tunnel's name for the router's own
-  traffic. `tunnel ttl` is then refused: VPP copies the inner TTL
-  ([vpp.md](vpp.md#tunnels-in-vpp)).
+  traffic. `tunnel ttl` and `tunnel tos` are then refused: VPP copies the inner TTL
+  and sets no TOS ([vpp.md](vpp.md#tunnels-in-vpp)).
+
+### Other tunnel modes, tunnel options and MSS clamping
+
+`tunnel mode` selects the encapsulation, with the IOS keywords. Every mode is a kernel
+tunnel device of the interface's name; the full guide is [tunnels.md](tunnels.md).
+
+| Command | Carries | Transport | Linux device |
+|---|---|---|---|
+| `tunnel mode gre ip` (default) | IPv4 and IPv6 | IPv4, protocol 47 | `gre` |
+| `tunnel mode gre ipv6` | IPv4 and IPv6 | IPv6, next header 47 | `ip6gre` |
+| `tunnel mode ipip` | IPv4 | IPv4, protocol 4 | `ipip` (mode ipip) |
+| `tunnel mode ipv6ip` | IPv6 (6in4, as a tunnel broker uses) | IPv4, protocol 41 | `sit` (mode ip6ip) |
+| `tunnel mode ipv6` | IPv4 and IPv6 | IPv6, next header 4 or 41 | `ip6tnl` (mode any) |
+
+```
+interface Tunnel4
+ description tunnel broker
+ tunnel mode ipv6ip
+ tunnel source eth0
+ tunnel destination 203.0.113.9
+ ipv6 address 2001:db8:1f0a::2/64
+ ipv6 tcp adjust-mss 1420
+!
+interface Tunnel2
+ tunnel mode gre ipv6
+ tunnel source 2001:db8:f::1
+ tunnel destination 2001:db8:f::2
+ tunnel tos 184
+ ip address 10.0.2.1 255.255.255.252
+ ip tcp adjust-mss 1360
+!
+interface Tunnel3
+ tunnel mode ipip
+ tunnel source 192.0.2.1
+ tunnel destination 192.0.2.2
+ no tunnel path-mtu-discovery
+ ip address 10.0.3.1 255.255.255.252
+!
+ipv6 route ::/0 Tunnel4
+```
+
+| Command | Default | Notes |
+|---|---|---|
+| `tunnel source`, `tunnel destination` | required | Addresses of the mode's transport family; `tunnel source` may name an interface |
+| `tunnel vrf NAME` | global table | Outer lookup in VRF NAME, for every mode |
+| `tunnel key N` | none | GRE modes only |
+| `tunnel ttl <1-255>` | inherit the inner TTL (IPv4 transport); hop limit 64 (IPv6 transport) | |
+| `tunnel tos <0-254>` | 0 | Outer TOS byte (IPv4) or traffic class (IPv6): DSCP times 4, so even. 184 is EF |
+| `no tunnel path-mtu-discovery` | DF set (Linux's default, unlike IOS) | IPv4 transport only, and only without `tunnel ttl` (Linux refuses both). `tunnel path-mtu-discovery` restores the default |
+| `tunnel mtu N` | Linux's | 1280 or more with an IPv6 address; at most 65535 minus the outer headers |
+| `ip tcp adjust-mss <500-1460>` | off | Any routed interface: lowers the MSS of forwarded IPv4 TCP SYNs, in and out, to N |
+| `ipv6 tcp adjust-mss <1220-1440>` | off | The same for IPv6 |
+
+A mode that carries one family refuses the other's addresses (`ipip` has no `ipv6
+address`, `ipv6ip` no `ip address`). Two tunnels of the same mode may not share both
+endpoints (and key). In JSON the mode, TOS and path MTU discovery are `gre.mode`
+(`""`, `gre-ipv6`, `ipip`, `ipv6ip`, `ipv6`), `gre.tos` and `gre.no_path_mtu_discovery`;
+MSS clamping is the interface's `tcp_adjust_mss` and `tcp_adjust_mss6`.
+
+#### Layer 2 tunnels, VXLAN, GENEVE, keepalives and DMVPN
+
+[tunnels.md](tunnels.md) and [dmvpn.md](dmvpn.md) describe these in full.
+
+```
+interface Tunnel10
+ tunnel mode ethernet gre ipv4
+ tunnel source eth0
+ tunnel destination 192.0.2.2
+!
+interface vxlan100
+ vxlan vni 100
+ vxlan source 192.0.2.1
+ vxlan ingress-replication 192.0.2.2
+ vxlan ingress-replication 192.0.2.3
+!
+interface geneve7
+ geneve vni 7
+ geneve destination 192.0.2.2
+!
+interface bridge 1
+ bridge-group member Tunnel10
+ bridge-group member vxlan100
+!
+interface Tunnel1
+ tunnel source eth0
+ tunnel destination vpn.example.net
+ keepalive 5 3
+ ip address 10.0.1.1 255.255.255.252
+!
+interface Tunnel0
+ tunnel mode gre multipoint
+ tunnel source eth0
+ tunnel key 42
+ ip address 10.255.0.2 255.255.255.0
+ ip nhrp network-id 1
+ ip nhrp authentication DMVPNKEY
+ ip nhrp holdtime 300
+ ip nhrp nhs 10.255.0.1 nbma 198.51.100.1
+ ip nhrp shortcut
+```
+
+| Command | Default | Notes |
+|---|---|---|
+| `tunnel mode ethernet gre ipv4\|ipv6` | | Ethernet over GRE (`gretap`, `ip6gretap`): a bridge port, not routed; `tunnel key` allowed |
+| `tunnel mode gre multipoint` | | mGRE: no `tunnel destination`; needs `ip nhrp` |
+| `tunnel destination HOSTNAME` | | Resolved at start and every minute; the tunnel follows the address |
+| `keepalive [<1-32767> [<1-255>]]` | off; `keepalive` alone is 10 s, 3 retries | `tunnel mode gre ip` only. Line protocol goes down after the retries, and routes through the tunnel are withdrawn |
+| `shutdown` | | Every tunnel type: the device stays down |
+| `vxlan vni N` | required | `interface vxlanN`. Must not equal an EVPN VNI |
+| `vxlan source A` | | Outer source address |
+| `vxlan ingress-replication A` (many) | | Static flood list (head-end replication) |
+| `vxlan mcast-group G` | | Flood to a multicast group instead; excludes peers and `vxlan vrf` |
+| `vxlan udp-port N` | 4789 | |
+| `vxlan vrf NAME`, `vxlan ttl N`, `vxlan tos N` | global table, kernel, 0 | Underlay |
+| `geneve vni N`, `geneve destination A` | required | `interface geneveN`; also `geneve udp-port` (6081), `ttl`, `tos` |
+| `ip nhrp network-id N` | off | Turns NHRP on for a GRE tunnel |
+| `ip nhrp authentication WORD` | none | Cleartext, at most 8 characters, redacted in output |
+| `ip nhrp holdtime N` | 7200 | Seconds our registrations and replies stay valid |
+| `ip nhrp registration timeout N` | holdtime / 3 | |
+| `ip nhrp nhs A [nbma B]` (many) | | Hub (next hop server) |
+| `ip nhrp map A B` (many) | | Static tunnel address to NBMA mapping |
+| `ip nhrp redirect` | off | Hub: tell spokes about better paths (phase 3) |
+| `ip nhrp shortcut` | off | Spoke: install shortcut routes from redirects (phase 3) |
 
 ### WireGuard
 
@@ -338,24 +690,254 @@ ip route 192.168.8.0 255.255.255.0 wg6
 ip route 10.30.0.0/16 wg6 10.99.0.2 [DISTANCE]
 ! through an interface that is in another VRF (route leaking)
 ipv6 route 2001:db8:2::/64 wg1 nexthop-vrf overlay
+! through a next hop looked up in another VRF, or in the global table
+ip route vrf red 10.60.0.0 255.255.0.0 10.0.0.1 nexthop-vrf blue
+ip route vrf red 0.0.0.0 0.0.0.0 192.0.2.1 nexthop-vrf default
+! two next hops sharing the traffic 3:1, and a floating backup
+ip route 0.0.0.0 0.0.0.0 192.0.2.1 weight 3 name isp-a track 1
+ip route 0.0.0.0 0.0.0.0 192.0.2.2 weight 1 name isp-b track 2
+ip route 0.0.0.0 0.0.0.0 198.51.100.1 250 name lte
+! discard routes
+ip route 10.0.0.0 255.0.0.0 Null0 250
+ip route 172.16.0.0/12 unreachable
+ipv6 route 2001:db8:dead::/48 prohibit
 ```
+
+After the prefix comes where the traffic goes, then options in any order:
+
+| Part | Meaning |
+|---|---|
+| `NEXTHOP` | A gateway. It may be several hops away: it is resolved through connected, static and IGP routes (never BGP, never the route itself). |
+| `IFNAME [NEXTHOP]` | Out of an interface (also `NEXTHOP IFNAME`). The gateway, if given, is taken to be on that link (on-link). |
+| `Null0` | Discard silently (kernel `blackhole`). |
+| `unreachable`, `prohibit` | Discard and answer ICMP destination unreachable (host unreachable), or administratively prohibited. These two are an extension: IOS has only `Null0` (FRR calls the first `reject`). |
+| `DISTANCE` | 1-255, default 1. A higher distance makes a floating route. |
+| `track N` | The line is used only while [track object](policy-routing.md#track-objects) N is up. |
+| `permanent` | The line is used even while its interface is down or its next hop does not resolve (IOS `permanent`). Not with `track` or `bfd`. |
+| `weight N` | 1-255: the line's share of the traffic among the lines used together (below). An extension; the default is 1. |
+| `tag N` | 1-4294967295. Carried into the RIB and shown by `show ip route PREFIX`. |
+| `name WORD` | A label, shown by `show ip route PREFIX` and `show ip static route`. |
+| `nexthop-vrf NAME` | The interface or next hop is in another table: a VRF, or `default` for the global table (FRR's syntax). |
+| `bfd [multi-hop] [source A] [profile P]` | The line is used only while BFD to the next hop is up. In a VRF (`ip route vrf NAME ...`) the session's socket is bound to the VRF device, so its packets use the VRF's table; `show bfd peers` shows the VRF as the interface. |
+
+**How the lines of one prefix combine.** A line can forward when its track object and
+BFD session (if any) are up, its interface exists and is up, and its next hop resolves.
+Among those that can, the lowest distance wins, and *all* lines with that distance are
+installed together as one multipath (ECMP) route, each with its weight; the kernel hashes
+flows across them. The others are backups: when the better lines cannot forward, the next
+distance takes over, within two seconds for a link and at once for a track object, BFD or
+a change in the routing table. Between two lines of the same distance a discard line and a
+forwarding line do not mix: the first one configured is used. The static route then
+competes with the other protocols' routes for the prefix by distance
+([administrative distances](#administrative-distances)).
+
+Mix next hops and interfaces in one ECMP group only when every gateway is on a connected
+network: an interface makes the route on-link, and an on-link route is not resolved
+recursively.
 
 An **interface route** follows its link. It is installed while the device exists and is
 up, so the device may be created after the router starts (for example by `wg-quick`), and
-it is removed within about two seconds of the link going down. While it is out, a route
-to the same prefix with a higher distance takes over. `show ip route` prints it as
+it is removed within about two seconds of the link going down. `show ip route` prints it as
 `directly connected, IFNAME`.
 
-`nexthop-vrf NAME` installs the route only while the interface is in that VRF
-(`default` means no VRF), and logs a warning otherwise. It needs an interface: a next hop
-alone cannot be looked up in another VRF. Interface routes cannot use `bfd`.
-A `nexthop-vrf` route also turns on `net.ipv4.tcp_l3mdev_accept` and
+`nexthop-vrf NAME` with an interface installs the route only while the interface is in
+that VRF (`default` means no VRF), and logs a warning otherwise. With a next hop alone, the
+next hop is looked up in that VRF's table: the route is installed through the gateway and
+interface found there, and follows that table's changes. Return traffic needs a route the
+other way. A `nexthop-vrf` route also turns on `net.ipv4.tcp_l3mdev_accept` and
 `udp_l3mdev_accept`, so that BGP and BFD in the default table can reach a peer behind that
-interface.
-`IFNAME NEXTHOP` may also be written `NEXTHOP IFNAME`.
+interface. Link-local next hops in another VRF need the interface.
+
+Each line is identified by its prefix and where it goes: typing the same prefix and next
+hop again with other options replaces the line. `no ip route PREFIX MASK NEXTHOP` removes
+one line, `no ip route PREFIX MASK` every line of the prefix. In JSON a line is an entry of
+`static_routes` (or a VRF's `static_routes`) with `prefix`, `next_hop`, `interface`,
+`distance`, `nexthop_vrf`, `type` (`blackhole`, `unreachable`, `prohibit`), `track`,
+`permanent`, `weight`, `tag`, `name` and the `bfd_*` fields.
+
+`show ip static route [vrf NAME]` (and `show ipv6 static route`) lists every line and
+whether it is used (`>`), a backup (`B`), or cannot forward now (`D`, with the reason).
+
+With `dataplane vpp`, static routes, weights and the discard routes are written to VPP
+(`drop`, `ip4-icmp-unreachable`/`prohibit` paths); see [vpp.md](vpp.md).
 
 WireGuard needs one more thing: the destination must be in the peer's `allowed-ips`, or
 the tunnel drops the packet ([wireguard.md](wireguard.md#routes)).
+
+## Reachability tracking (IP SLA and track)
+
+`ip sla` operations probe a target; `track` objects turn a probe, an interface's line
+protocol, a route or a list of other objects into an up/down state that other features
+follow. Nothing runs until an operation is scheduled. The full description, defaults and
+troubleshooting are in [policy-routing.md](policy-routing.md).
+
+```
+ip sla 1
+ icmp-echo 192.0.2.1 source-interface eth0      ! or source-ip A.B.C.D, IPv6 too
+  frequency 10                                  ! seconds, default 60
+  timeout 1000                                  ! ms, default 5000
+  threshold 500                                 ! ms, default 5000
+  vrf red                                       ! probe from a VRF's table
+ip sla 2
+ tcp-connect 192.0.2.10 443
+ip sla 3
+ http get http://192.0.2.80/health
+ip sla schedule 1 life forever start-time now   ! life default 3600; start-time default pending
+ip sla schedule 2 life forever start-time after 00:00:30
+!
+track 1 ip sla 1 reachability                   ! or "state": only OK counts
+ delay down 10 up 5
+track 2 interface eth1 line-protocol
+track 3 ip route 10.0.0.0 255.0.0.0 reachability
+ ip vrf red
+track 4 ipv6 route 2001:db8::/32 reachability
+track 5 list boolean and                        ! or "or"
+ object 1
+ object 2 not
+```
+
+Remove with `no ip sla N`, `no ip sla schedule N`, `no track N`, and inside a track
+`no delay`, `no object N`, `no ip vrf`. JSON: `ip_sla` (`id`, `type` = `icmp-echo`,
+`tcp-connect` or `http-get`, `target`, `port`, `source_ip`, `source_interface`, `vrf`,
+`frequency`, `timeout`, `threshold`, `schedule` with `life`, `start`, `start_after`) and
+`tracks` (`id`, `type` = `ip-sla`, `interface`, `ip-route` or `list`, `ip_sla`, `sla_mode`,
+`interface`, `route`, `vrf`, `list_op`, `objects`, `delay_up`, `delay_down`).
+
+## Policy-based routing
+
+A `route-map` applied to an interface's incoming packets (`ip policy route-map`) or to the
+router's own packets (`ip local policy route-map`) chooses their next hop, interface, VRF or
+table by access list and packet length. Nothing is policy routed until a route-map is
+applied. The full description, how it maps onto nftables marks and ip rules, and
+troubleshooting are in [policy-routing.md](policy-routing.md#policy-based-routing).
+
+```
+route-map PBR permit 10
+ match ip address WEB [MORE...]                ! extended/standard access lists, any of them
+ match ipv6 address WEB6                       ! IPv6 policy only
+ match length 0 1500
+ set ip next-hop 192.0.2.1                     ! must be directly connected
+route-map PBR permit 20
+ set ip next-hop verify-availability 192.0.2.1 10 track 1
+ set ip next-hop verify-availability 198.51.100.1 20 track 2
+route-map PBR permit 30
+ set ip default next-hop 198.51.100.1          ! only without a specific route; ipv6 too
+route-map OTHER permit 10
+ set interface tun0                            ! or: set vrf NAME, set table N
+ set ipv6 next-hop 2001:db8:2::1
+!
+interface eth1
+ ip policy route-map PBR
+ ipv6 policy route-map PBR
+ip local policy route-map OTHER                ! the router's own traffic; ipv6 local too
+ip policy rule-priority 500                    ! first ip rule priority (default 500)
+```
+
+`match interface NAME [NAME...]` (the packet's output interface) is for NAT route-maps;
+policy routing and BGP reject it. Each entry may have one forwarding action per family. A route-map applied with `ip policy`
+may only use these clauses, and a route-map with them cannot be used by BGP. Remove with
+`no ip policy route-map NAME`, `no ip local policy route-map NAME`, `no ip policy
+rule-priority`, and inside the route-map `no match ip address ...`, `no set ...`. JSON:
+`policy_routing` (`interfaces` with `name`, `route_map`, `route_map_v6`; `local`,
+`local_v6`, `rule_priority`) and in route-map entries `match.ip_address`,
+`match.ipv6_address`, `match.length_min`, `match.length_max`, `match.interface`, `set.next_hop`,
+`set.next_hop_v6`, `set.next_hop_verify` (`seq`, `addr`, `track`), `set.default_next_hop`,
+`set.default_next_hop_v6`, `set.interface`, `set.vrf`, `set.table`.
+
+## Multi-WAN uplinks
+
+Several Internet uplinks, each with its own default route, health check and NAT, shared
+by weight and failing over to each other; every connection stays on the uplink it started
+on. The full guide is [multi-wan.md](multi-wan.md). IOS has no such command; `wan uplink`
+is an extension. Nothing is balanced until an uplink exists.
+
+```
+interface eth1
+ ip address dhcp                                ! with uplinks: on several interfaces
+interface eth2
+ ip address dhcp
+!
+wan uplink ISP1
+ description Fibre
+ interface eth1
+ ip next-hop dhcp                               ! or A.B.C.D, or: interface (PPPoE)
+ ipv6 next-hop autoconfig                       ! or X:X::X, or: interface
+ track 1                                        ! healthy while track 1 is up
+ weight 3                                       ! share of new connections (default 1)
+ metric 1                                       ! lowest healthy metric carries traffic (default 1)
+ flush-connections                              ! delete its connections when it goes down
+wan uplink ISP2
+ interface eth2
+ ip next-hop dhcp
+ track 2
+ shutdown                                       ! out of service
+wan load-balance hash source-address            ! a client keeps one uplink (default: per connection)
+wan load-balance distance 5                     ! distance of the default route (default 1)
+```
+
+At most 7 uplinks, all in one VRF; not with `dataplane vpp`. Remove with `no wan uplink
+NAME`, `no wan load-balance hash source-address`, `no wan load-balance distance`, and in
+the uplink mode `no` before any line. JSON: `multi_wan` (`uplinks[]` with `name`,
+`description`, `interface`, `next_hop`, `next_hop6`, `track`, `weight`, `metric`,
+`flush_connections`, `shutdown`; `hash`, `distance`); further DHCP clients in
+`wan_extra[]`.
+
+## VRRP
+
+A virtual gateway address shared by two or more routers on a LAN (VRRPv3, RFC 9568, IPv4
+and IPv6). The full guide is [vrrp.md](vrrp.md).
+
+```
+interface eth0
+ vrrp 1 address-family ipv4
+  address 192.0.2.254 primary                   ! more: address A.B.C.D secondary
+  priority 150                                  ! 1-254, default 100
+  preempt delay minimum 30                      ! or: no preempt (default: preempt at once)
+  timers advertise 1000                         ! milliseconds, 10-40950 (default 1000)
+  track 1 decrement 60                          ! while track 1 is down
+  description LAN gateway
+  virtual-mac                                   ! extension: macvlan with 00:00:5e:00:01:01
+  sync-group LAN                                ! extension: fail over with the other members
+  shutdown
+ vrrp 1 address-family ipv6
+  address 2001:db8:1::fe/64
+  address fe80::fe primary                      ! the virtual link-local (needs virtual-mac)
+ vrrp 2 ip 192.0.2.253                          ! IOS VRRPv2 one-line forms, IPv4
+ vrrp 2 priority 110
+```
+
+Remove a group with `no vrrp N address-family ipv4|ipv6` (or `no vrrp N` in the one-line
+form), and its settings with `no` in the group's mode. JSON: `vrrp[]` with `interface`,
+`id`, `family` (`ipv4`, `ipv6`), `addresses`, `priority`, `no_preempt`, `preempt_delay`,
+`advertise_ms`, `tracks` (`track`, `decrement`), `description`, `shutdown`, `virtual_mac`,
+`sync_group`.
+
+## Conntrack synchronisation (HA pairs)
+
+Two NAT/firewall routers in a VRRP pair copy their connection tracking tables over a
+dedicated link, so that connections survive a failover with the same NAT binding. The full
+guide is [ha.md](ha.md).
+
+```
+interface eth0
+ vrrp delay minimum 5 reload 30           ! hold the interface's groups back after a fault / the start
+!
+redundancy
+ conntrack sync interface sync peer 10.255.0.2   ! unicast; without peer: multicast 225.0.0.50
+ conntrack sync key 7c1b0f5e9a2d48c3             ! required, HMAC-SHA256, same on both routers
+ conntrack sync group LAN                        ! the VRRP sync-group that commits (default: any group)
+ conntrack sync port 3780                        ! default
+ conntrack sync resync-interval 300              ! seconds between bulk transfers (default)
+ conntrack sync purge-timeout 60                 ! own connections' timeout after losing mastership
+ conntrack sync mark-mask 0x0800ffff             ! mark bits copied (default all)
+ conntrack sync ignore 192.0.2.0/24              ! connections not synchronised
+```
+
+The configuration needs VRRP groups, and a `group` that some VRRP group names as its
+`sync-group`. Translate to a shared VRRP address (`ip nat pool` of it), not to an
+interface's own address. JSON: `redundancy` with `conntrack_sync` (`interface`, `peer`,
+`group`, `key`, `port`, `resync_interval`, `purge_timeout`, `mark_mask`, `ignore`) and
+`vrrp_delays[]` (`interface`, `minimum`, `reload`).
 
 ## Administrative distances
 
@@ -375,6 +957,7 @@ The RIB of each VRF selects one route per prefix by distance. The lowest distanc
 
 ```
 router bgp 65001
+ bgp default ipv4-unicast          ! default; "no bgp default ipv4-unicast": activate each family explicitly
  bgp router-id A.B.C.D
  bgp listen [ADDR]:PORT            ! default :179
  bgp connect-retry SECONDS         ! default 5
@@ -390,6 +973,7 @@ router bgp 65001
  neighbor 10.91.1.3 soft-reconfiguration inbound
  neighbor 10.91.1.3 route-map NAME in|out
  neighbor 10.91.1.3 prefix-list NAME in|out
+ neighbor 10.91.1.3 filter-list NAME in|out   ! a bgp as-path access-list per neighbor
  neighbor 10.91.1.3 weight N
  neighbor 10.91.1.3 route-reflector-client
  neighbor 10.91.1.3 route-server               ! the neighbor is a transparent route server: no first-AS check
@@ -405,7 +989,7 @@ router bgp 65001
  neighbor 10.91.1.3 advertise-map ADV (exist-map|non-exist-map) COND   ! conditional advertisement
  neighbor 10.91.1.3 next-hop-unchanged
  neighbor 10.91.1.3 timers KEEPALIVE HOLD
- neighbor 10.91.1.3 shutdown
+ neighbor 10.91.1.3 shutdown [message TEXT]    ! TEXT goes to the neighbor with the Cease (RFC 8203)
  neighbor 10.91.1.3 ebgp-multihop [N] | ttl-security hops N | password TEXT | disable-connected-check
  neighbor GROUP peer-group                     ! declare a group; configure it like a neighbor
  bgp listen range PREFIX peer-group GROUP      ! dynamic neighbors
@@ -413,12 +997,14 @@ router bgp 65001
  bgp cluster-id A.B.C.D
  bgp always-compare-med | deterministic-med | default local-preference N
  bgp bestpath as-path ignore | as-path multipath-relax | compare-routerid | med missing-as-worst
+ bgp graceful-shutdown                         ! drain before maintenance (RFC 8326); see routing.md
  maximum-paths N                               ! eBGP; "maximum-paths ibgp N" for iBGP
+ distance bgp 20 200 200                       ! external internal local (also in address-family ipv4|ipv6)
  aggregate-address PREFIX [as-set] [summary-only]
  no neighbor 10.91.1.3 send-community [standard|extended|large|both|all]
  !
  address-family ipv4 unicast | ipv6 unicast | ipv4 multicast | ipv6 multicast | vpnv4 unicast | vpnv6 unicast | l2vpn evpn | l2vpn vpls
-  neighbor 10.91.1.3 activate
+  neighbor 10.91.1.3 activate                ! "no neighbor X activate": deactivate (see below)
   network 172.16.0.0 mask 255.255.255.0 [route-map NAME]
   network 2001:db8:172::/64 [route-map NAME]
   redistribute connected|static|ospf|isis|dhcp [route-map NAME]
@@ -435,8 +1021,117 @@ router bgp 65001
  exit-address-family
 ```
 
-A neighbor with no `activate` line in any address family gets IPv4 and IPv6 unicast.
+A neighbor is active in IPv4 unicast unless deactivated there, and in every other family
+only where it is activated; see [address-family activation](#bgp-address-family-activation).
 [routing.md](routing.md) explains best-path selection, next hops and communities.
+
+`neighbor X shutdown` closes the session with a Cease, Administrative Shutdown (subcode 2).
+`neighbor X shutdown message TEXT` also shuts the neighbor down and sends TEXT, up to 255
+bytes of UTF-8, as the shutdown communication (RFC 8203 and RFC 9003), so the operator at the
+other end learns why. JSON: `shutdown_message` next to `shutdown`, which it requires.
+Changing only the text of a neighbor that is already shut down sends nothing. A
+communication received from a neighbor (with Cease subcode 2 or 4) is logged and shown as
+`Last reset: Cease (subcode 2): "TEXT"` in `show ip bgp neighbors`.
+
+### BGP address-family activation
+
+The families a session carries follow IOS:
+
+- With `bgp default ipv4-unicast` (the default) every neighbor and peer group is active
+  in IPv4 unicast unless `no neighbor X activate` is set under `address-family ipv4
+  unicast`. The running configuration shows the activation under `address-family ipv4
+  unicast`, as IOS does.
+- Every other family (IPv6 unicast, multicast, VPNv4/VPNv6, RTC, FlowSpec, EVPN, VPLS)
+  needs `neighbor X activate` in its address family. This includes IPv6 neighbors: an
+  IPv6 session is active in IPv4 unicast too unless deactivated, as on IOS.
+- `no bgp default ipv4-unicast` turns the IPv4 default off: a neighbor carries only the
+  families it is activated in. Neighbors that already show `neighbor X activate` under
+  `address-family ipv4 unicast` keep it, as on IOS; a neighbor added afterwards does not
+  get IPv4 unicast.
+- Labeled unicast is IPv4 or IPv6 unicast with `neighbor X send-label`, which also
+  activates the family.
+- A neighbor active in no family stays `Idle` (`show ip bgp neighbors` says "not active
+  in any address family") and refuses connections: an OPEN without multiprotocol
+  capabilities would mean IPv4 unicast to the peer.
+
+Each family has three states per neighbor or peer group: activated (`neighbor X
+activate`), deactivated (`no neighbor X activate`) or not configured. A member of a peer
+group takes each family it leaves unconfigured from the group, and the group from
+`bgp default ipv4-unicast`; a member can deactivate a family the group activates, or
+activate one the group does not. Dynamic neighbors (`bgp listen range`) take the group's
+families. `no neighbor X activate` is kept in the configuration only where it changes
+something: in IPv4 unicast with the default on, or for a member whose group is active
+in that family.
+
+```
+router bgp 65001
+ bgp default ipv4-unicast
+ neighbor 2001:db8::2 remote-as 65002
+ neighbor 10.0.0.9 remote-as 65001
+ neighbor CORE peer-group
+ neighbor CORE remote-as 65001
+ neighbor 10.0.1.2 peer-group CORE
+ !
+ address-family ipv4 unicast
+  no neighbor 2001:db8::2 activate       ! an IPv6-only session
+  no neighbor 10.0.0.9 activate          ! a VPN-only session
+  neighbor CORE activate
+  no neighbor 10.0.1.2 activate          ! this member leaves the group's IPv4 unicast
+ exit-address-family
+ !
+ address-family ipv6 unicast
+  neighbor 2001:db8::2 activate
+  neighbor CORE activate
+ exit-address-family
+ !
+ address-family vpnv4 unicast
+  neighbor 10.0.0.9 activate
+ exit-address-family
+```
+
+In a VRF (`address-family ipv4|ipv6 vrf NAME`) a neighbor is active in each address
+family it is configured in, unless `no neighbor X activate` follows there.
+
+**Changing the families of an established session resets it.** The families are
+capabilities in the OPEN message, so, as on IOS, only a new session can change them:
+the router resets only that session, logs `address families changed: resetting the
+session to renegotiate capabilities` with the families added (`+`) and removed (`-`),
+and the routes of a removed family are withdrawn in both directions. Toggling `bgp
+default ipv4-unicast` resets only the sessions whose families it changes.
+
+JSON: `families` lists the activated families, `deactivated_families` the deactivated
+ones, and `bgp.default_ipv4_unicast` is the default (`true` or `false`).
+
+**Configurations from earlier versions.** Before these states existed, a neighbor
+without any `activate` line was active in IPv4 and IPv6 unicast, a neighbor with
+`activate` lines exactly in those families, and a member's lines replaced its group's.
+A configuration without a `bgp default ipv4-unicast` or `no bgp default ipv4-unicast`
+line under `router bgp` (in JSON: without `default_ipv4_unicast`) is read with those old
+rules and converted when it is loaded into explicit states that negotiate exactly the
+same families:
+
+- a neighbor or group without `activate` lines gets `activate` in IPv4 and IPv6 unicast;
+- a neighbor whose families leave out IPv4 unicast (or some of its group's families)
+  gets `no neighbor X activate` there;
+- `bgp default ipv4-unicast` is set.
+
+The router always writes the `bgp default` line, so a configuration it saved is never
+read with the old rules again. Conversion was chosen over a permanent compatibility flag
+so that one rule, IOS's, applies to every running configuration, and the saved text says
+exactly what each session carries. The cost: a configuration written by hand without the
+`bgp default` line is read the old way. Add `bgp default ipv4-unicast` to hand-written
+configurations that expect IOS behaviour. A `router bgp` block created in `configure
+terminal` gets the line automatically.
+
+`distance bgp EXTERNAL INTERNAL LOCAL` (1-255 each, default 20 200 200) sets the
+administrative distance of eBGP and iBGP routes in the global table, IPv4 and IPv6; a
+change is applied to every installed route without resetting a session. BGP never
+installs its own local routes (network, redistribute, aggregate), so LOCAL is kept for
+IOS compatibility and has no effect. A VRF's BGP instance takes its own `distance bgp`
+in `address-family ipv4 vrf NAME` (or `ipv6 vrf NAME`; one setting per VRF, rendered in
+the IPv4 block; JSON `distance` in the VRF's `bgp`), also applied in place; without it the
+VRF's neighbors get 20 and 200. VPN routes imported into a VRF keep 20 and 200. A `redistribute` route-map sees the RIB route's protocol and tag
+(`match source-protocol`, `match tag`).
 
 ### BGP labeled unicast
 
@@ -485,9 +1180,17 @@ route-map NAME permit|deny SEQ
  set large-community GA:LD1:LD2... [additive] | set large-community none
  set extcommunity rt ASN:NN... | set extcommunity soo ASN:NN | set extcommunity bandwidth MBPS | set extcommunity none
  set ip next-hop A.B.C.D|peer-address|unchanged | set ipv6 next-hop global X:X::X
- on-match next | on-match goto SEQ
+ on-match next | on-match goto SEQ        ! "continue [SEQ]" is accepted and shown as on-match
  call NAME
+ match source-protocol bgp|connected|static|ospf|ospf6|isis|dhcp|kernel|leak
+ match tag N | set tag N | set metric-type type-1|type-2
 ```
+
+`match source-protocol` and `match tag` look at the RIB route that a `redistribute`
+statement (BGP, OSPF, OSPFv3) takes: its protocol and its tag (static routes carry a
+`tag`). On paths learned from BGP peers the protocol is `bgp` and the tag 0. `set tag`
+and `set metric-type` act on redistribution into OSPF and OSPFv3 (and `default-information
+originate`); BGP ignores them.
 
 Route-maps are referenced by:
 - neighbors (`in`/`out`);
@@ -579,6 +1282,54 @@ In JSON this is the `mpls` object: `interfaces`, `router_id`, `transport_address
 `holdtime`, `explicit_null`, `host_routes_only`, `no_propagate_ttl`, `accept_targeted`, and
 `neighbors` (each `address`, `targeted`, `password`). Changing any of these restarts MPLS
 and LDP only; other protocols keep running. [mpls.md](mpls.md) explains the behaviour.
+
+### LDP session protection
+
+```
+ip access-list standard CORE-LSR
+ permit 10.255.0.0 0.0.255.255
+!
+mpls ldp session protection                          ! every neighbor, kept as long as the session
+mpls ldp session protection for CORE-LSR duration 600
+```
+
+With session protection, LDP also sends targeted hellos to the transport address of each
+neighbor it has a link adjacency with (all neighbors, or those whose LDP router ID the
+standard access list permits) and accepts the neighbor's targeted hellos. The session then
+has a second adjacency that does not depend on the link: when the link fails, the session and
+its labels stay up while the IGP reroutes to the neighbor's transport address, and the labels
+are ready at once when the link returns. After the last link adjacency is gone, the targeted
+adjacency is kept for `duration` seconds (30-2147483; default and `infinite`: as long as the
+session lasts), then dropped, and with it the session. The neighbor must answer targeted
+hellos: session protection there too, or `mpls ldp discovery targeted-hello accept`
+(`discovery targeted-hello accept` on FRR). The setting is live and does not restart LDP.
+`show mpls ldp neighbor` shows the state per neighbor (`LDP Session Protection:`).
+JSON: `mpls.session_protection` (`acl`, `duration`; 0 is infinite).
+
+### LDP-IGP synchronization (OSPFv2)
+
+```
+router ospf 1
+ mpls ldp sync                    ! off by default
+!
+mpls ldp igp sync holddown 10000  ! milliseconds; default: wait for ever
+!
+interface eth2
+ mpls ip
+ no mpls ldp igp sync             ! this link does not wait for LDP
+```
+
+With `mpls ldp sync` under `router ospf`, every OSPF interface that also has `mpls ip`
+advertises its point-to-point and transit links with the maximum metric (65535) until LDP
+is synchronized on it (RFC 5443): LDP has heard a hello there, and the session to every
+peer it hears there is operational. Then the configured cost returns. Traffic so avoids a
+link while labels across it are missing, instead of being dropped or sent unlabelled
+(which breaks MPLS VPNs). Stub links keep their cost. `mpls ldp igp sync holddown MS` caps
+the wait: after that the normal metric is used even without LDP. `no mpls ldp igp sync` on
+an interface excludes it. Interfaces without `mpls ip`, and every interface while LDP does
+not run, are not affected. JSON: `mpls_ldp_sync` in `ospf`; `igp_sync_holddown` and
+`igp_sync_disabled` (interface names) in `mpls`. All three change in place, without
+restarting LDP or OSPF. Only OSPFv2 waits; IS-IS and OSPFv3 do not.
 
 ### MPLS forwarding backend (experimental)
 
@@ -751,22 +1502,235 @@ router ospf 1
  area 2 nssa [no-summary] [default-information-originate]
  area 0.0.0.1 default-cost N
  area 0.0.0.1 range 10.9.0.0/16 [not-advertise | cost N]
+ area 0.0.0.1 filter-list prefix NAME in|out
 !
 interface eth2
  ip ospf 1 area 0.0.0.0              ! each interface names its area
  ip ospf cost 10
  ip ospf priority 1
- ip ospf network point-to-point     ! default: broadcast
+ ip ospf network point-to-point     ! default: broadcast; also point-to-multipoint [non-broadcast], non-broadcast
  ip ospf hello-interval 5            ! per interface; the dead interval defaults to 4 hellos
  ip ospf dead-interval 20
  ip ospf authentication [message-digest]
  ip ospf authentication-key PASSWORD            ! simple, up to 8 characters
  ip ospf message-digest-key ID md5 KEY          ! MD5, up to 16 characters
+ ip ospf authentication key-chain NAME          ! HMAC-SHA (RFC 5709) or MD5 keys from a key chain
 ```
+
+### OSPF point-to-multipoint and non-broadcast networks
+
+```
+router ospf 1
+ neighbor 10.0.0.2 priority 1                    ! NBMA: a neighbor that may become DR
+ neighbor 10.0.0.3 poll-interval 60              ! priority 0 (default): never DR
+!
+interface eth1
+ ip ospf 1 area 0
+ ip ospf network non-broadcast                   ! or: point-to-multipoint [non-broadcast]
+```
+
+The three network types of RFC 2328 for links that are not a plain broadcast LAN:
+
+- `point-to-multipoint`: no DR or BDR; hellos are multicast as on broadcast networks, and
+  every neighbor that answers becomes adjacent. The router LSA lists a point-to-point link
+  per Full neighbor and a /32 stub (metric 0) for the interface address instead of the
+  subnet, so each router reaches the others through its neighbors' host routes. Use it on
+  hub-and-spoke links (DMVPN, partial-mesh layer 2) where not every router hears every other.
+- `point-to-multipoint non-broadcast`: the same, but nothing is multicast: hellos, updates
+  and acknowledgements go by unicast to the neighbors listed under `router ospf`. Only
+  those neighbors are discovered.
+- `non-broadcast` (NBMA): a DR and BDR are elected as on broadcast networks, every packet is
+  unicast (RFC 2328 9.5.1). A router that cannot become DR (priority 0) sends hellos only to
+  the DR and BDR candidates; the DR and BDR send them to every listed neighbor.
+
+`neighbor A.B.C.D [priority N] [poll-interval S]` (router ospf) lists a neighbor for the
+non-broadcast types. The priority (0-255, default 0) stands for the neighbor's own until its
+first hello arrives; it decides whether a router that is not DR sends it hellos at all. While
+a listed neighbor is silent it is polled every `poll-interval` seconds (default 120, as on
+IOS) instead of every hello interval. A listed neighbor never heard is shown as `Down` in
+`show ip ospf neighbor`. The neighbor lines and the network type are changed live; changing
+the type restarts the interface's adjacencies, as on IOS.
+
+Every router on the link must use the same type: a broadcast or point-to-point router does
+not form an adjacency with a point-to-multipoint one (different hello rules, and FRR rejects
+the mismatch). The non-broadcast types need the neighbors listed on each side, or at least
+on the side that can become DR. OSPFv3 has broadcast and point-to-point only. JSON:
+`ospf.interfaces[].network` (`point-to-multipoint`, `point-to-multipoint non-broadcast`,
+`non-broadcast`) and `ospf.neighbors` (`address`, `priority`, `poll_interval`).
+
+### Key chains and OSPF HMAC-SHA authentication
+
+```
+key chain OSPF-KEYS
+ key 1
+  key-string SECRET1
+  cryptographic-algorithm hmac-sha-256          ! md5 | hmac-sha-1 | hmac-sha-256 | hmac-sha-384 | hmac-sha-512
+  send-lifetime 00:00:00 Jan 1 2025 00:00:00 Jul 1 2026
+  accept-lifetime 00:00:00 Jan 1 2025 00:00:00 Jul 8 2026
+ key 2
+  key-string SECRET2
+  cryptographic-algorithm hmac-sha-256
+  send-lifetime 00:00:00 Jul 1 2026 infinite     ! or: duration SECONDS
+!
+interface eth2
+ ip ospf authentication key-chain OSPF-KEYS
+```
+
+`ip ospf authentication key-chain NAME` (OSPFv2, IOS XE and FRR syntax) signs every packet
+on the interface with a key of the chain and checks received packets against it. The
+algorithm comes from each key's `cryptographic-algorithm`: `hmac-sha-1` to `hmac-sha-512`
+are RFC 5709 (the digest is 20 to 64 bytes), `md5` is the keyed MD5 of RFC 2328 (key up to
+16 characters). Every key of a chain used by OSPF needs an algorithm and an id of 0-255
+(the packet carries one byte); validation rejects the configuration otherwise.
+
+- **Sending** uses the lowest-numbered key whose `send-lifetime` holds now. A key without
+  a lifetime is always valid. When no key may send, the interface sends nothing, so its
+  adjacencies go down: `show ip ospf interface` says so.
+- **Receiving** checks the key the packet's key id names, if that key's
+  `accept-lifetime` holds; a key id the chain does not have, or one outside its accept
+  lifetime, drops the packet. Replayed (older) sequence numbers are dropped, as with MD5.
+- **Key rollover:** give the new key a higher id, overlap the accept lifetimes, and let
+  the send lifetimes hand over at the same time on both routers. Changing a chain takes
+  effect at once, without restarting OSPF or resetting adjacencies.
+- Lifetimes are `hh:mm:ss MONTH DAY YEAR` or `hh:mm:ss DAY MONTH YEAR` in UTC (IOS uses
+  local time; this router's configuration is always UTC), followed by `infinite`, an end
+  time or `duration SECONDS`. A duration is stored and shown as its end time.
+- Keys longer than the digest (for example over 32 characters with HMAC-SHA-256) are used
+  as RFC 2104 HMAC uses them, as FRR does; RFC 5709 would hash them first. The router
+  accepts both forms and sends FRR's. Up to 80 characters, no spaces.
+- Interoperability is tested with FRR 10.2.1 (`bash lab/ospfauth/verify.sh`: adjacency,
+  key rollover without a flap, wrong keys) and against hellos captured from it. That FRR
+  build signs only HMAC-SHA-256 (it marks hmac-sha-512 keys "incomplete"); the other
+  algorithms use the same code with another hash and are tested router to router.
+- `show key chain [NAME]` lists the keys, their lifetimes, which are valid now and which
+  one is sending; the key strings are never shown there and are `********` in the
+  running configuration (secrets). JSON: `key_chains` (`name`, `keys`: `id`,
+  `key_string`, `cryptographic_algorithm`, `send_lifetime`/`accept_lifetime` with
+  RFC 3339 `start` and optional `end`); an interface's `auth` is
+  `{"type": "key-chain", "key_chain": NAME}`.
+
+OSPF runs on an interface only when `ip ospf 1 area` (`ipv6 ospf 1 area` for OSPFv3),
+a covering `network` statement or `passive-interface` names it, as on IOS. Settings such
+as `ip ospf cost` or `ip ospf bfd` on their own do not enable it: they wait until one
+of those does, so `no ip ospf 1 area 0` stops OSPF on the interface and keeps its
+settings (JSON marks such an entry `"inactive": true`). `passive-interface NAME` by
+itself still runs OSPF on the interface, passively, as before.
 
 A router with interfaces in the backbone and another area is an ABR. The first area
 named becomes the process default; JSON has `area` for the default plus an `area` per
 interface and an `areas` list for stub, NSSA and range settings.
+
+`area ID filter-list prefix NAME in|out` (ABR only, as on IOS and FRR) filters the
+type 3 summary LSAs this router originates through a prefix list: `in` checks the
+prefixes advertised into area ID, `out` those advertised from area ID into the other
+areas. Ranges are filtered as their summary prefix. A prefix the list denies, or a list
+with no match, is not advertised. The prefix list must exist; a changed list or
+statement takes effect at once, without a restart. JSON: `filter_list_in` and
+`filter_list_out` in the area's `areas` entry. The running configuration shows the area
+in dotted form, and `no area ... filter-list` must name it that way
+(`no area 0.0.0.1 filter-list prefix NAME in`).
+
+### OSPF network statements, redistribution and defaults
+
+```
+router ospf 1
+ network 10.0.0.0 0.0.255.255 area 0          ! or: network 10.0.0.0/16 area 0
+ passive-interface default
+ no passive-interface eth1
+ redistribute static metric 50 metric-type 1 route-map STATIC-TO-OSPF
+ redistribute connected subnets               ! "subnets" is accepted and ignored: always classless
+ default-information originate [always] [metric N] [metric-type 1|2] [route-map NAME]
+ distance 115
+ distance ospf intra-area 90 inter-area 100 external 150   ! per route type, each optional
+ max-metric router-lsa [on-startup 300]
+ auto-cost reference-bandwidth 100000         ! Mbit/s; cost = reference / link speed
+ timers throttle spf 50 200 5000              ! ms: initial delay, hold, maximum wait
+ timers throttle lsa 0 100 5000               ! ms: per LSA
+ timers lsa arrival 100                       ! ms between accepted copies of one LSA
+!
+ipv6 router ospf 1
+ auto-cost reference-bandwidth 100000
+ timers throttle spf 50 200 5000
+ passive-interface default
+ redistribute static metric-type 1 route-map MAP
+ default-information originate always metric 10
+ distance 115
+ max-metric router-lsa on-startup 300
+```
+
+- **`network PREFIX WILDCARD area AREA`** runs OSPF on every interface with an IPv4
+  address inside the prefix, as on IOS (VyOS: `protocols ospf area N network`). The
+  most specific statement decides the area. The router rescans the interfaces every 2
+  seconds, so an address added later joins and a removed one leaves. One address per
+  interface is used (the lowest that matches); interfaces that belong to a VRF are not
+  matched. An interface configured with `ip ospf 1 area` or `passive-interface` keeps
+  its own settings; if it names no area, the matching network statement supplies it.
+- **`passive-interface default`** makes every OSPF interface passive: its network is
+  advertised but no hellos are sent. `no passive-interface NAME` (an interface name)
+  keeps one active. Changing either resets the adjacencies of the interfaces whose
+  passive state changes.
+- **`redistribute PROTO [metric N] [metric-type 1|2] [route-map NAME]`**: the default
+  metric is 20 for OSPFv2 and the route's own metric for OSPFv3, the default type 2.
+  A route-map denies routes or sets `set metric [+|-]N`, `set metric-type type-1|type-2`
+  and `set tag N` (the tag goes into the type 5/7 LSA; OSPFv3 LSAs carry no tag here).
+  `match source-protocol` and `match tag` select by origin.
+- **`default-information originate`** advertises a type 5 default (0.0.0.0/0 or ::/0)
+  while the RIB has a default route from another protocol, or always with `always`.
+  Metric 1 and type 2 by default. A route-map is applied to that default route (or to
+  an empty 0.0.0.0/0 with `always` and no default): a deny withdraws the default, set
+  clauses change metric, type and tag. It is not flooded into NSSAs; use `area N nssa
+  default-information-originate` there. Without it, a default route that a
+  `redistribute` line selects is still advertised as before.
+- **`distance N`** (1-255) is the administrative distance of the protocol's routes
+  (default 110). It is applied without restarting the process.
+- **`distance ospf [intra-area N] [inter-area N] [external N]`** (OSPFv2 and OSPFv3, at
+  least one, in this order) overrides it per route type; a type left out keeps `distance
+  N` or 110. External covers E1, E2 and NSSA routes. Use it, for example, to let a static
+  or BGP route win over OSPF external routes but not over intra-area ones. Applied in place.
+- **`max-metric router-lsa`** (RFC 6987, OSPFv2 and OSPFv3) advertises the router's transit,
+  point-to-point and virtual links with metric 65535 (in OSPFv3 every link of its router
+  LSAs; prefixes are in intra-area-prefix LSAs and keep their cost), so traffic avoids the router while
+  its stub networks stay reachable: use it before maintenance. `on-startup SECONDS`
+  (5-86400) does it only for that long after the OSPF process starts, until the
+  router's BGP has converged, for example. `show ip ospf` says when it is in effect.
+- **`auto-cost reference-bandwidth MBPS`** (1-4294967, OSPFv2 and OSPFv3, as IOS and
+  FRR) gives every interface without `ip ospf cost` / `ipv6 ospf cost` the cost
+  MBPS / link speed in Mbit/s, between 1 and 65535. The speed is what the kernel reports
+  in `/sys/class/net/IF/speed`; virtual links that report none (veth, tun, many virtual
+  NICs) count as 10 Mbit/s, as on FRR. Without the command every such interface has cost
+  10, as before (IOS would derive it from 100 Mbit/s). Use the same reference on every
+  router of the domain. A change is applied in place (new router LSAs, no adjacency
+  reset); the speed is read when the interface opens and at each configuration change,
+  not when the link renegotiates. `show ip ospf interface` shows the cost.
+- **`timers throttle spf START HOLD MAX`** (milliseconds, 0-600000, OSPFv2 and OSPFv3,
+  IOS XE and FRR syntax) makes SPF event driven with exponential back-off: the first
+  change after a quiet period runs SPF START ms later; the next run comes at least HOLD
+  ms after the previous one, and each further run while changes keep arriving doubles
+  that wait up to MAX. After twice MAX without a run the back-off starts over. HOLD must
+  not exceed MAX. Without the command SPF runs on the engine's one-second timer, as
+  before. Small values converge faster; larger ones protect the CPU during churn (a
+  flapping link far away). `show ip ospf` shows the timers, the hold now in force and
+  how often SPF ran.
+- **`timers throttle lsa START HOLD MAX`** (milliseconds) does the same for each LSA the
+  router originates: changes are collected for START ms, then one LSA is originated
+  again no sooner than HOLD ms after its previous instance, doubling to MAX while it
+  keeps changing. Without it, origination runs on the one-second timer and one LSA is
+  originated at most every 5 seconds (RFC 2328 MinLSInterval). A newer copy of our own
+  LSA from a neighbour is still answered at once.
+- **`timers lsa arrival MS`** (0-600000) is the minimum interval between two accepted
+  instances of the same LSA from a neighbour (RFC 2328 MinLSArrival, default 1000 ms);
+  a copy that comes sooner is dropped and the neighbour retransmits it. Set it below the
+  neighbours' LSA hold time, or their throttled LSAs are refused.
+- All three are applied without restarting the process or resetting adjacencies.
+
+JSON: `networks` (`prefix`, `area`), `passive_interface_default`,
+`no_passive_interfaces`, `redistribute_options` (per protocol: `metric`,
+`metric_type`, `route_map`), `default_information` (`always`, `metric`,
+`metric_type`, `route_map`), `distance`, `distance_ospf` (`intra_area`, `inter_area`,
+`external`), `auto_cost_reference_bandwidth`,
+`timers_throttle_spf` and `timers_throttle_lsa` (`start`, `hold`, `max`),
+`timers_lsa_arrival` and `max_metric`
+(`administrative` or `on_startup`). Every referenced route-map must exist.
 
 ## OSPFv3
 
@@ -807,9 +1771,9 @@ router isis
  maximum-paths N                               ! default 8
  advertise passive-only
  set-attached-bit | ignore-attached-bit | ignore-lsp-errors
- redistribute isis level-2 into level-1        ! leak L2 routes into L1
+ redistribute isis [ip] level-2 into level-1 [route-map NAME]   ! leak L2 routes into L1
  passive-interface IF|ADDRESS
- redistribute connected|static|bgp|ospf|dhcp
+ redistribute connected|static|bgp|ospf|dhcp [level-1|level-2|level-1-2] [metric 0-16777215] [route-map NAME]
 !
 interface eth3
  ip router isis
@@ -822,6 +1786,26 @@ interface eth3
  isis hello-padding disable
  isis prefix-suppression
 ```
+
+`redistribute PROTO metric N` sets the IS-IS metric of the redistributed prefixes
+(default 10; narrow metrics are capped at 63). `route-map NAME` denies routes or changes
+the metric (`set metric [+|-]N`), and can select by `match source-protocol`, `match tag`
+or prefix lists. Changes apply in place: our LSP is regenerated, adjacencies stay up. JSON:
+`redistribute_options` under `isis`, per protocol `metric` and `route_map`.
+
+`level-1`, `level-2` or `level-1-2` after the protocol (IOS) puts its prefixes into
+exactly those levels. Without a level they go into Level 2 when the router runs Level 2,
+otherwise into Level 1, as before (IOS defaults to Level 2). A level the router does not
+run (`is-type`) is rejected. JSON: `redistribute_levels` (protocol to level).
+
+`redistribute isis level-2 into level-1` leaks every Level-2 route into Level 1 with the
+up/down bit set. Add `route-map NAME` to leak only the routes the map permits: it sees
+the prefix (`match ip address prefix-list`, `match ipv6 address prefix-list`), the
+metric (`match metric`) and the source protocol `isis`, and `set metric` changes the
+metric the Level-1 LSP carries. A route the map denies, or one that matches no entry, is
+not leaked. IOS's `distribute-list ACL` form is not supported: use a route-map with a
+prefix list. JSON: `leak_level2_into_level1_route_map`. Both apply in place (our LSPs are
+regenerated, adjacencies stay up).
 
 ## BFD
 
@@ -907,31 +1891,67 @@ unreachable there. The transit area must be a normal area (not the backbone, stu
 There is no per-link authentication or timers: it uses the backbone's. JSON:
 `virtual_links` on an entry of `ospf.areas`. Verified against FRR in `lab/ospfvl`.
 
-## OSPF graceful restart (helper)
+## OSPF graceful restart
 
 ```
 router ospf 1
- graceful-restart helper disable     ! helper mode is on by default
+ nsf ietf                            ! restart gracefully (RFC 3623); grace period 120 s
+ nsf ietf restart-interval 60        ! ... announcing a 60 s grace period (1-1800)
+ nsf ietf helper strict-lsa-checking ! as a helper, give up on a topology change
+ graceful-restart helper disable     ! do not help restarting neighbors (helping is on by default)
+!
+ipv6 router ospf 1
+ graceful-restart restart-interval 60 ! OSPFv3 (RFC 5187), IOS XE spelling
+ graceful-restart helper strict-lsa-checking
 ```
 
-RFC 3623 helper mode. Hellos and database exchange advertise the O-bit (opaque LSAs). When a
-full neighbor floods a Grace-LSA, this router keeps the adjacency in its router LSA and keeps
-the routes for the grace period although the neighbor goes silent. Helper mode ends when the
-Grace-LSA is flushed or its period runs out. The restarting side is not implemented: when
-this router reloads, its adjacencies re-form from scratch. `show ip ospf neighbor` JSON
-carries `graceful_restart_helper`. Verified against FRR in `lab/ospfgr` (FRR
-`capability opaque` and `graceful-restart prepare ip ospf`).
+Both modes accept every spelling: IOS XE's `nsf ietf [restart-interval N]` (OSPFv2) and
+`graceful-restart [restart-interval N]` (OSPFv3), and FRR's `graceful-restart [grace-period
+N]`. They render as shown above. JSON: `ospf.graceful_restart` and `ospf6.graceful_restart`,
+with `restart`, `grace_period` (seconds, 0 = 120) and `helper_strict_lsa_checking`;
+`graceful_restart_helper_disable` stays where it was. Nothing changes until `nsf ietf` or
+`graceful-restart` is configured, and changing these lines does not reset adjacencies.
+
+**Restarting side.** With `nsf ietf`, a planned stop of the daemon (`rc-service bgprouter
+restart`, `SIGTERM` to a daemon started by hand, a change that needs a full restart) is
+graceful, as with [BGP graceful restart](#bgp-graceful-restart):
+
+- before it stops, the router floods a grace LSA on every OSPF interface (OSPFv2: opaque
+  link-local LSA type 9, opaque type 3, with the grace period, reason "software restart" and,
+  on broadcast networks, the interface address; OSPFv3: LSA 0x000B), waits up to one second
+  for the acknowledgements, and then changes nothing the neighbors can see;
+- the kernel keeps the OSPF routes, and a marker file `api.sock.gr-ospf` (or `.gr-ospf6`) next
+  to the API socket records the stop and the grace period;
+- the new process re-forms its adjacencies but neither originates LSAs nor computes routes; on
+  a broadcast network it takes the DR and BDR its neighbors report instead of electing anew;
+- it ends the restart when every adjacency of its pre-restart router LSA (the copy its
+  neighbors give back) is full again, when a neighbor's LSA no longer lists it (the helper
+  gave up), or when the grace period runs out; then it originates its LSAs with higher sequence
+  numbers, flushes the grace LSAs, computes the routes, writes them to the kernel and deletes
+  the kernel OSPF routes the previous process left that it did not write again;
+- BGP's own restart waits for the IGPs: its sweep runs only after every IGP restart ended (plus
+  two seconds), so BGP routes whose next hops resolve through OSPF are written first.
+
+A process that starts after the grace period has run out, or after a crash (no marker), starts
+normally. `rc-service bgprouter stop` is a full stop: routes removed, no grace LSA. The
+neighbors must be helpers: bgprouter is one by default, FRR needs `graceful-restart helper
+enable` under `router ospf` (and `ipv6 router ospf`).
+
+**Helper side.** RFC 3623 helper mode. Hellos and database exchange advertise the O-bit
+(opaque LSAs). When a full neighbor floods a Grace-LSA, this router keeps the adjacency in its
+router LSA and keeps the routes for the grace period although the neighbor goes silent; while
+it helps, the neighbor's hellos change neither its state nor the segment's DR (RFC 3623 3.2).
+Helper mode ends when the Grace-LSA is flushed or its period runs out, and, with
+`strict-lsa-checking` (off by default, as on IOS; FRR has it on), as soon as an LSA that would
+be flooded to the restarting neighbor changes. `show ip ospf neighbor` JSON carries
+`graceful_restart_helper`. Verified against FRR in `lab/ospfgr` (FRR `capability opaque` and
+`graceful-restart prepare ip ospf`) and `lab/gr/igp.sh` (both directions, with ping loss).
 
 OSPFv3 has the same helper mode (RFC 5187): a link-scope Grace-LSA (type 0x000b) from a full
 neighbor keeps the adjacency and routes for the grace period.
 
-```
-ipv6 router ospf 1
- graceful-restart helper disable
-```
-
-JSON field: `ospf6.graceful_restart_helper_disable`. Covered by unit tests
-(`TestOSPF6GracefulRestartHelper`).
+IS-IS graceful restart (RFC 8706, the restart TLV of RFC 5306) is not implemented: FRR's
+isisd, the reference this router is tested against, supports neither side.
 
 ## OSPFv3 stub area
 
@@ -973,6 +1993,68 @@ router bgp 65001
 JSON per neighbor: `addpath` (`rx`, `tx-all`, `tx-best-per-as`, `both`), `addpath_rx` and
 `addpath_limit`. See [routing.md](routing.md#add-path).
 
+## BGP peer templates
+
+```
+router bgp 65001
+ template peer-session IBGP
+  remote-as 65001
+  update-source Loopback0
+  timers 10 30
+ exit-peer-session
+ template peer-session CORE
+  inherit peer-session IBGP              ! a session template inherits one other
+  password SECRET
+ exit-peer-session
+ template peer-policy COMMON
+  next-hop-self
+ exit-peer-policy
+ template peer-policy RR
+  route-reflector-client
+  route-map RR-OUT out
+  inherit peer-policy COMMON 10          ! policy templates inherit several, by sequence
+ exit-peer-policy
+ neighbor 10.0.0.2 inherit peer-session CORE
+ neighbor 10.0.0.2 inherit peer-policy RR
+ neighbor 10.0.0.3 inherit peer-session CORE
+ neighbor 10.0.0.3 timers 5 15           ! the neighbor's own line wins
+ !
+ address-family ipv6 unicast
+  neighbor 2001:db8::2 inherit peer-policy RR
+ exit-address-family
+```
+
+Templates, as on IOS, share configuration between neighbors in two separate parts: a
+session template (`template peer-session NAME`) holds the session settings (`remote-as`,
+`update-source`, `timers`, `password`, `tcp-ao`, `ebgp-multihop`, `ttl-security`,
+`description`, `shutdown`, `local-as`, `fall-over bfd`, `transport connection-mode passive`,
+`disable-connected-check`, `capability extended-nexthop`, `graceful-restart-disable`), a
+policy template (`template peer-policy NAME`) the routing policy (`route-map`, `prefix-list`,
+`filter-list`, `route-reflector-client`, `route-server-client`, `next-hop-self`,
+`next-hop-unchanged`, `send-community`, `soft-reconfiguration inbound`, `maximum-prefix`,
+`default-originate`, `allowas-in`, `remove-private-as`, `as-override`, `weight`,
+`advertise-map`, `addpath-*`). In a template the commands are written
+without `neighbor X`; a command of the wrong kind is refused. `exit-peer-session` and
+`exit-peer-policy` leave the template.
+
+A neighbor takes the settings it does not set itself from the template it names, then from
+what that template inherits. A session template inherits one other (`inherit peer-session
+NAME`); a policy template inherits several (`inherit peer-policy NAME SEQ`), and a higher
+sequence number wins over a lower one. At most 7 levels, and no loops. `neighbor X inherit
+peer-policy` can also be given inside `address-family ipv4|ipv6 unicast`. A neighbor uses
+either a peer group or templates, not both, and a peer group cannot inherit templates (both
+as on IOS). A template must exist before a neighbor inherits it, and cannot be removed while
+a neighbor or another template uses it.
+
+Changes are live and re-evaluated per neighbor: a policy template change re-applies the
+neighbor's policy (route refresh or soft reconfiguration, as when the neighbor's own
+route-map changes) without a reset; a session template change resets only the sessions
+whose effective settings changed. `show ip bgp template peer-session|peer-policy [NAME]`
+shows each template, its own and inherited commands, and who uses it; `show ip bgp neighbors`
+names the templates a neighbor inherits from. JSON: `bgp.session_templates` and
+`bgp.policy_templates` (name to settings; `inherit`, and `policies` with `name` and `seq`
+in a policy template), per neighbor `inherit_peer_session` and `inherit_peer_policy`.
+
 ## BGP graceful restart
 
 ```
@@ -980,18 +2062,78 @@ router bgp 65001
  bgp graceful-restart                       ! advertise the capability (RFC 4724)
  bgp graceful-restart restart-time 120      ! advertised restart time, 1-4095 s (default 120)
  bgp graceful-restart stalepath-time 360    ! most we keep a restarting peer's stale routes, 1-4095 s (default 360)
+ bgp graceful-restart select-defer-time 120 ! after our own restart, most we wait for End-of-RIB, 1-3600 s (default: restart-time)
  neighbor 10.0.0.2 graceful-restart-disable ! do not advertise it to this neighbor
 ```
 
-Helper mode is always on: when a peer that advertised graceful restart with the forwarding bit for
-a family goes away, its routes for that family stay in the RIB, marked stale, until it returns and
-sends End-of-RIB or `stalepath-time` passes. The `bgp graceful-restart` lines only control what this
-router advertises to others. `restart-time` and `stalepath-time` each turn the capability on.
-The WireGuard mesh's overlay sessions are the exception: their routes are withdrawn the moment the
-session drops, whatever the capability says.
+**Helper mode** is always on: when a peer that advertised graceful restart goes away without a
+NOTIFICATION (or with one other than a Hard Reset, when both sides set the RFC 8538 N bit), its routes
+stay in the RIB, marked stale, for the families it listed, until it returns and sends End-of-RIB or
+`stalepath-time` passes. A family the returning peer no longer lists with the forwarding bit is
+flushed at once. The WireGuard mesh's overlay sessions are the exception: their routes are withdrawn
+the moment the session drops, whatever the capability says.
 
-JSON: `bgp.graceful_restart`, `bgp.restart_time`, `bgp.stalepath_time`, and per neighbor
-`graceful_restart_disable`.
+**Restarting speaker.** With `bgp graceful-restart` this router also restarts gracefully (RFC 4724
+section 4.1). A planned stop (`SIGTERM`, `rc-service bgprouter restart`, or a change that needs a full
+restart) leaves the BGP routes in the kernel (main table and VRF tables), closes the sessions without a
+NOTIFICATION and writes a marker next to the API socket (`/run/bgprouter/api.sock.gr`). The next process
+advertises the Restart State bit and the forwarding bit for IPv4/IPv6 unicast and VPNv4/VPNv6, keeps its
+End-of-RIB back until every neighbor has sent its own (or `select-defer-time` passes), and then deletes
+the kernel BGP routes it did not write again. Routes it learns again replace the old ones in place, so
+forwarding does not stop. The neighbors keep our routes as stale for up to `restart-time`, so the router
+must be back within that time. The VRF instances (`address-family ipv4|ipv6 vrf`) follow the default
+instance's graceful restart settings.
+
+- `rc-service bgprouter stop` (and a shutdown) is a full stop: the init script asks for one through
+  `/run/bgprouter/api.sock.full-stop`, so the routes are removed and the neighbors are sent a Cease
+  (a Hard Reset when the N bit was negotiated), and they flush our routes at once. To stop a daemon
+  started by hand fully, create that file (named after its `api socket`) before `SIGTERM`.
+- A crash (`kill -9`) also leaves the routes in the kernel; the next process treats it as a restart.
+- Without `bgp graceful-restart`, a stop removes the routes and sends a Cease, as before; a new process
+  still deletes BGP routes that an earlier one left and that nobody announces again.
+- On the VPP dataplane the restart restarts VPP, whose FIB does not survive: the new process advertises
+  the capability without the forwarding bit until it has converged, so the neighbors flush our routes
+  at once. Helper mode works the same on both dataplanes.
+- `clear ip bgp` and other administrative Ceases (shutdown, neighbor removed, maximum-prefix) are sent
+  as Hard Resets when the N bit was negotiated, so the neighbor does not keep our routes.
+
+JSON: `bgp.graceful_restart`, `bgp.restart_time`, `bgp.stalepath_time`, `bgp.select_defer_time`, and
+per neighbor `graceful_restart_disable`. The state is in `show bgp neighbors` (see
+[cli-reference.md](cli-reference.md)); [operations.md](operations.md#bgp-graceful-restart) explains how
+to restart gracefully and what to check.
+
+## BGP long-lived graceful restart
+
+```
+router bgp 65001
+ bgp graceful-restart
+ bgp graceful-restart restart-time 120
+ bgp long-lived-graceful-restart stale-time 86400    ! 1-16777215 s; FRR's syntax
+```
+
+Long-lived graceful restart (RFC 9494) keeps a neighbor's routes for much longer than the
+graceful restart time, but as a last resort. With `stale-time` set (it needs
+`bgp graceful-restart`), the OPEN carries the LLGR capability (code 71) for the same
+families and forwarding bits as the graceful restart capability, with this stale time. When
+a neighbor that sent the capability goes away:
+
+1. its routes are kept as graceful restart stale routes for its restart time, as before;
+2. then they move to the long-lived phase for the neighbor's stale time, bounded by ours:
+   they get the `LLGR_STALE` community (`llgr-stale`), lose best path to any route without
+   it, are advertised only to neighbors that sent the LLGR capability (others get a
+   withdrawal), and stay in the kernel if they remain best. Routes carrying `NO_LLGR`
+   (`no-llgr`) are deleted when this phase starts.
+3. The neighbor's End-of-RIB after it returns, or the end of the stale time, removes what it
+   did not send again.
+
+A neighbor whose graceful restart time is 0, or that sent LLGR without graceful restart,
+goes straight to the long-lived phase. `neighbor X graceful-restart-disable` turns LLGR off
+for that neighbor too. Use it for routes that are better kept stale than lost, such as VPN
+routes from route reflectors over a long maintenance. Changing the stale time restarts BGP,
+as for the other graceful restart settings (it is sent in the OPEN). The same stale time
+applies to every family. JSON: `bgp.llgr_stale_time`. The state is in `show ip bgp neighbors`
+(`Long-lived graceful restart:` and `Long-lived stale routes kept:`); a route in the
+long-lived phase shows `Community: llgr-stale` in `show ip bgp PREFIX`.
 
 ## BGP confederation
 
@@ -1260,6 +2402,51 @@ available.
 The server allocates consecutive addresses starting at FIRST_IPV4, with one
 address per session (1 to 4096). Keep pools and local addresses disjoint.
 
+### PPPoE server: users, pools and limits
+
+```text
+username alice password 0 Replace-Me-1        ! PPP subscriber (CHAP and PAP), not a login
+ip local pool SUBS 10.20.0.10 10.20.0.73      ! FIRST [LAST]; repeat the line for more ranges
+ip local pool SUBS 10.20.1.10
+pppoe server eth1 10.20.0.1 pool SUBS ipv6 2001:db8:42::/56   ! instead of FIRST COUNT
+pppoe server eth1 ppp authentication chap pap ! chap (default), pap, chap pap, pap chap
+pppoe server eth1 ppp timeout idle 900         ! seconds without traffic
+pppoe server eth1 ppp timeout absolute 1440    ! minutes per session
+pppoe server eth1 sessions per-mac limit 2
+pppoe server eth1 ac name BRAS-1               ! AC-Name tag (default: the host name)
+pppoe server eth1 service name internet        ! Service-Name to offer (default: any)
+!
+interface pppoe0
+ source interface eth0
+ ppp chap hostname alice
+ ppp chap password 0 Replace-Me-1              ! the client's own secret
+```
+
+- `username NAME password [0] SECRET` adds a PPP user. The router writes its users into a
+  marked block of `/etc/ppp/chap-secrets` and `/etc/ppp/pap-secrets` (mode 0600; lines
+  outside the block are the operator's and stay), and removes the block when the last
+  user goes. A change applies to the next authentication, without dropping sessions.
+  These users are not logins: the web UI and SSH use `username NAME secret`, and a name
+  cannot be both. The secret is 1-128 printable characters without blanks, quotes or
+  backslashes; `show running-config` prints it as `********`.
+- `ip local pool NAME FIRST [LAST]` (IOS) defines IPv4 addresses; several lines with
+  the same name add ranges, up to 4096 addresses. `pppoe server IF LOCAL pool NAME`
+  gives out these addresses, one per session; the session count is the pool size. The
+  IPv6 /64 and the delegated prefix of a session follow its address's place in the pool.
+- The option lines `pppoe server IF ...` change that concentrator only and restart it,
+  which drops its sessions. They may come before or after the main line; an option line
+  without a main line is refused. `ppp timeout absolute` is pppd's `maxconnect`,
+  `ppp timeout idle` pppd's `idle`, `sessions per-mac limit` pppoe-server's `-x`.
+- `ppp chap password [0] SECRET` on a dialer gives pppd the client's secret (CHAP and
+  PAP) in its 0600 options file, so the client needs no `chap-secrets` line.
+- JSON: `"ppp_users": [{"name","password"}]`, `"ip_local_pools": [{"name","ranges":
+  [{"first","last"}]}]`, and in a `pppoe` server entry `"pool"`, `"authentication"`,
+  `"idle_timeout"`, `"session_timeout_minutes"`, `"max_sessions_per_mac"`, `"ac_name"`,
+  `"service_name"`; `"password"` in a client entry.
+
+RADIUS authentication and accounting for PPP are not available: pppd's RADIUS plugin
+(Alpine's `ppp-radius`) is not in the images. Use local users.
+
 Omit the IPv6 settings for IPv4-only service. On a dual-stack client,
 `ppp default-route` requests both IPv4 and IPv6 default routes. The server's IPv6
 pool must be a canonical unicast network with at least one /64 per session.
@@ -1316,6 +2503,138 @@ this example the subscriber gets `2001:db8:100::/56`, assigns
 `2001:db8:100:7::1/64` to lan0 and advertises `2001:db8:100:7::/64`.
 See [operation and checks](home-router.md#dhcpv6-pd-over-pppoe).
 
+## PKI
+
+Trustpoints hold the certificates of the web UI's HTTPS and of TLS syslog; their keys
+stay in the key store, never in the configuration. [docs/pki.md](pki.md) is the full
+guide: enrollment, import, expiry, keys and limits.
+
+```text
+crypto pki trustpoint ROOT
+ enrollment selfsigned                 ! or: terminal (default, CSR + import), trustpoint ISSUER (local CA)
+ subject-name CN=Example CA,O=Example
+ validity 3650                         ! days, certificates the router signs (default 365)
+ rsakeypair ROOT 3072                  ! or: eckeypair LABEL [256|384]; default RSA 2048, label = name
+!
+crypto pki trustpoint WEB
+ enrollment trustpoint ROOT
+ subject-alt-name gw.example.net       ! one line per DNS name or IP address
+ subject-alt-name 192.0.2.1
+!
+ip http secure-trustpoint WEB
+logging host 198.51.100.2 transport tls trustpoint WEB
+```
+
+Exec mode: `crypto pki enroll ROOT`, `crypto pki enroll WEB`, then `write memory`. The
+certificates appear as `crypto pki certificate chain NAME` blocks (DER in hex, IOS
+layout, each certificate ending in `quit`) and are written only by `crypto pki enroll`
+and `crypto pki import`.
+
+## DHCPv4 server
+
+The full guide is [dhcp.md](dhcp.md). A pool is either named after a LAN interface (it
+serves that interface's primary subnet) or has any name and a `network` statement (it
+serves every interface with an address in that network, in the pool's VRF, and clients
+behind relay agents whose `giaddr` is in it). Nothing is served until a pool exists.
+
+```text
+ip dhcp database /var/lib/bgprouter/leases.json      ! keep leases across restarts
+ip dhcp excluded-address 192.168.1.1 192.168.1.9     ! never handed out dynamically
+ip dhcp excluded-address vrf guest 10.20.0.1         ! the same for one VRF's pools
+!
+ip dhcp pool lan0                                    ! the interface's primary subnet
+ address range 192.168.1.100 192.168.1.199           ! repeat for more ranges
+ address range 192.168.1.220 192.168.1.239
+ default-router 192.168.1.1                          ! up to 8; default: the router
+ dns-server 192.168.1.1 9.9.9.9                      ! up to 8
+ domain-name home.example
+ domain-search home.example example.com              ! option 119
+ lease 0 12 0                                        ! days hours minutes, or: lease infinite
+ classless-static-route 10.0.0.0/8 192.168.1.254     ! option 121, repeatable
+ next-server 192.168.1.5                             ! PXE: TFTP server (siaddr)
+ bootfile pxelinux.0
+ bootfile-arch 7 efi/grubx64.efi                     ! by client architecture (option 93)
+ option 42 ip 192.168.1.1                            ! NTP servers
+ option 66 ascii tftp.home.example                   ! any option: ip, hex or ascii
+ option 43 hex 0104.c0a8.0105
+ address 192.168.1.10 hardware-address 0011.2233.4455   ! reservation by MAC
+ address 192.168.1.11 client-id 0100.1122.3344.66       ! reservation by client identifier
+!
+ip dhcp pool office                                  ! a named pool
+ network 10.2.0.0 255.255.255.0                      ! or: network 10.2.0.0/24
+ vrf red                                             ! VRF of its clients (default: global)
+ default-router 10.2.0.1
+```
+
+- Without `address range` a pool hands out its whole subnet. The router's own addresses,
+  the pool's default routers, and excluded addresses are never handed out.
+- Several pools may serve one interface: an interface pool for its primary subnet and
+  network pools for secondary subnets. A new client gets an address from the first pool
+  (in configuration order) that has one free.
+- `option N` (1-254) sends any option; `ip` takes up to many addresses, `hex` bytes (dots
+  and colons are ignored), `ascii` text. It replaces a built-in option with the same
+  number. Options the server manages (1, 50-59, 61, 82) are refused.
+- `lease` defaults to one hour; `lease infinite` never expires.
+- JSON: `dhcp.interfaces[]` with `name`, `network`, `vrf`, `range_start`/`range_end`,
+  `ranges`, `router`, `routers`, `dns`, `domain`, `domain_search`, `lease_time` (-1:
+  infinite), `routes` (`prefix`, `gateway`), `next_server`, `bootfile`,
+  `arch_bootfiles` (`arch`, `bootfile`), `options` (`code` with `ip`, `hex` or `ascii`),
+  `static` (`ip` with `mac` or `client_id`); `dhcp.excluded[]` (`start`, `end`, `vrf`).
+
+### DHCP relay
+
+```text
+ip dhcp relay information option                 ! insert option 82 (circuit ID, remote ID)
+ip dhcp relay information policy replace         ! or keep, drop: requests that carry one
+no ip dhcp relay information check               ! accept replies without our option
+!
+interface lan5
+ ip address 10.5.0.1 255.255.255.0
+ ip helper-address 10.0.0.53                     ! server in the interface's VRF
+ ip helper-address vrf red 172.16.0.53           ! in a VRF
+ ip helper-address global 192.0.2.53             ! in the default VRF
+ ipv6 dhcp relay destination 2001:db8::547       ! DHCPv6 relay
+ ipv6 dhcp relay destination ff02::1:2 eth1      ! link-local or multicast: name the interface
+ ipv6 dhcp relay destination vrf red 2001:db8:1::547
+!
+ip forward-protocol udp 9                        ! also forward UDP broadcasts to port 9 to the helpers
+```
+
+`ip forward-protocol udp PORT|NAME` (JSON `ip_forward_protocol_udp`, a list of ports)
+forwards other UDP broadcasts to the same helper addresses, keeping the client's source
+address ([dhcp.md](dhcp.md#udp-broadcast-forwarding)). Nothing but DHCP is forwarded
+without it.
+
+An interface relays or serves, not both. The relay agent uses the interface's primary
+IPv4 address as `giaddr`, and its first global IPv6 address as link address. The circuit
+ID is the interface name, the remote ID the host name (or the router ID). JSON:
+`dhcp_relay` with `interfaces[]` (`name`, `servers[]`: `address`, `vrf`, `global`),
+`interfaces6[]` (the same, plus `interface`), `information`, `information_policy`,
+`no_check`.
+
+The DHCPv6 relay agent always inserts the Interface-Id option (the interface name) and
+drops a Relay-forward whose hop count has reached 8. `ipv6 dhcp-relay option remote-id`
+(a command of our own in the IOS style; JSON `remote_id6`) also inserts the Remote-Id
+option (RFC 4649): enterprise number 0 and the host name (or the router ID). When a
+server's Reply delegates a prefix to a router behind the agent, the agent routes that
+prefix through the requesting router, as IOS does ([dhcp.md](dhcp.md#dhcpv6-relay-agent)).
+
+### WAN DHCP client options
+
+```text
+interface eth0
+ ip address dhcp hostname gw
+ ip dhcp client client-id ascii gw-wan           ! or: hex 0102.0304.0506.07, or an interface name
+ ip dhcp client vendor-class ascii bgprouter     ! option 60
+ ip dhcp client default-router distance 10       ! default 254
+ ip dhcp client classless-static-route           ! request and install option 121 routes
+```
+
+With `classless-static-route`, routes the server sends in option 121 are installed with
+the client's distance and replace the default route from option 3 (RFC 3442). JSON (in
+`wan`): `client_id` (`hex`, `ascii` or `interface`), `vendor_class`, `dhcp_distance`,
+`classless_routes`.
+
 ## DHCPv6 LAN server
 
 This standalone example serves directly attached clients on an Ethernet LAN.
@@ -1333,9 +2652,16 @@ ipv6 dhcp pool lan0
  dns-server 2001:db8:1::53
  domain-name home.example
  lease 3600
+ address 2001:db8:1::50 client-id 0003.0001.0211.2233.4455   ! reservation by DUID
 !
 ipv6 dhcp database /var/lib/bgprouter/dhcp6.json
 ```
+
+A reservation gives the client with that DUID (as `show ipv6 dhcp binding` prints it)
+its address, inside or outside the range but in the pool's /64; no other client gets
+it. In a delegated pool the address is a host ID (`address ::50 client-id ...`) placed
+in the LAN's current /64. JSON: `static` (`address`, `duid`). `clear ipv6 dhcp binding
+*|X:X::X` forgets leases.
 
 Use one pool per LAN. Both endpoints are inclusive and must be in the same
 on-link /64. Use your own IPv6 prefix and DNS server. The DNS list (up to
@@ -1384,6 +2710,45 @@ In JSON set `"delegated": true`, `"range_start": "::100"` and
 The pool waits for a delegated /64 and caps leases at the upstream lifetimes.
 Use `show ipv6 dhcp binding` to check assignments.
 
+## DHCPv6 prefix delegation server
+
+Delegates prefixes to downstream routers (RFC 8415 IA_PD), as `ipv6 dhcp pool` with
+`prefix-delegation` does on IOS. Nothing is delegated until a pool says so.
+
+```text
+ipv6 local pool CUSTOMERS 2001:db8:100::/40 56   ! NAME PREFIX/LEN ASSIGNED-LENGTH
+!
+ipv6 dhcp pool eth2                              ! routers on eth2
+ prefix-delegation pool CUSTOMERS lifetime 86400 43200   ! valid, preferred (default 30 days, 7 days)
+ prefix-delegation 2001:db8:200::/48 0003.0001.0211.2233.4455   ! reserved for one DUID
+!
+ipv6 dhcp pool far                               ! requests relayed from another link
+ link-address 2001:db8:5::/64                    ! the relay agent's link address is in it
+ vrf red                                         ! they arrive in VRF red (default: global)
+ address range 2001:db8:5::100 2001:db8:5::1ff   ! optional: IA_NA for relayed hosts
+ prefix-delegation pool CUSTOMERS
+!
+ipv6 dhcp database /var/lib/bgprouter/dhcp6.json ! keeps delegations across restarts
+```
+
+- `ipv6 local pool` hands out prefixes of the assigned length (up to /64) from the pool's
+  prefix (/8 to /64). Pools must not overlap; several DHCPv6 pools can share one.
+- A pool named after an interface serves the routers on that link (an address range is
+  then optional). A pool with `link-address` serves only relayed requests whose relay
+  agent nearest the client has a link address in that prefix; its name is free, and
+  `vrf` names the VRF its requests arrive in. An interface pool uses its interface's VRF.
+- `prefix-delegation PREFIX DUID` reserves a prefix (any length /8 to /64, inside a local
+  pool or not) for the client with that DUID, as `show ipv6 dhcp binding` prints it.
+- Each bound prefix is routed (protocol `dhcp6-pd`, distance 1) through the requesting
+  router's link-local address, or, for a relayed request, through the relay agent when it
+  is on a connected network, in the pool's VRF. The route goes on Release, Decline,
+  expiry, `clear ipv6 dhcp binding`, and when a configuration change takes the prefix out
+  of the pool; changing lifetimes keeps bindings and routes.
+
+JSON: `dhcp6.local_pools[]` (`name`, `prefix`, `assigned_length`), and per pool `pd_pool`,
+`pd_valid_lifetime`, `pd_preferred_lifetime`, `pd_static[]` (`prefix`, `duid`),
+`link_address`, `vrf`. See [dhcp.md](dhcp.md#dhcpv6-prefix-delegation-server).
+
 ## Home-router services
 
 These cover DHCP, DNS, WAN, router advertisements, NAT and the firewall. Example:
@@ -1406,7 +2771,7 @@ ip dhcp pool lan0
 interface eth0
  ip address dhcp [hostname NAME]      ! WAN: DHCPv4 client
  ipv6 address autoconfig              ! learn the IPv6 default route from RAs
- ipv6 dhcp client pd [hint ::/56]     ! DHCPv6 prefix delegation
+ ipv6 dhcp client pd [hint ::/56]     ! DHCPv6 prefix delegation (on each multi-WAN DHCP uplink, see multi-wan.md)
  ip nat outside
 !
 interface lan0
@@ -1419,15 +2784,46 @@ interface lan0
  ipv6 nd ra nat64-prefix 64:ff9b::/96 ! PREF64 option (RFC 8781)
  ipv6 nd prefix 2001:db8:1::/64
  ipv6 nd managed-config-flag | ipv6 nd other-config-flag
+ ! more RA options, see dhcp.md#router-advertisements
+ ipv6 nd ra interval 60 20            ! maximum and minimum seconds between RAs
+ ipv6 nd prefix 2001:db8:1::/64 3600 1800 [off-link] [no-autoconfig]   ! lifetimes (or infinite) and flags
+ ipv6 nd router-preference high|medium|low
+ ipv6 nd ra dns search-list home.example
+ ipv6 nd ra route 2001:db8:100::/48 [preference high|medium|low] [lifetime S|infinite]
+ ipv6 nd ra suppress [all]            ! no periodic RAs (answer solicitations), or none at all
 !
 access-list 1 permit 192.168.1.0 0.0.0.255   ! or: ip access-list standard NAME
 ip nat inside source list 1 interface eth0 overload
 ip nat pool PUBLIC 203.0.113.10 203.0.113.12 netmask 255.255.255.0   ! or prefix-length 24
+ip nat pool STICKY 203.0.113.30 203.0.113.39 prefix-length 24 persistent fully-random ! extension: allocation options (nat.md)
 ip nat inside source list 2 pool PUBLIC overload
+ip nat pool ONE 203.0.113.40 203.0.113.43 prefix-length 24
+ip nat inside source list 3 pool ONE                                 ! no overload: one pool address per inside host (nat.md)
 ip nat inside source static 192.168.1.20 203.0.113.20                ! one-to-one
 ip nat inside source static tcp 192.168.1.5 443 interface eth0 8443  ! port forward
 ip nat inside source static tcp 192.168.1.6 80 203.0.113.21 80 extendable
+ip nat inside source static udp 192.168.1.7 27015 interface eth0 27015 range 27030 ! a port range, same ports inside
+ip access-list extended NAT-OUT                                      ! extended lists and object groups work too
+ deny   ip any 10.20.0.0 0.0.255.255                                 ! exemption: to the VPN untranslated
+ permit ip 192.168.1.0 0.0.0.255 any
+ip nat inside source list NAT-OUT interface eth1 overload            ! a second uplink: one statement per list
+route-map NAT permit 10                                              ! policy NAT: the first matching entry decides,
+ match ip address NAT-OUT                                            !  permit translates, deny exempts; only match ip address
+ match interface eth1                                                !  and match interface are allowed (nat.md)
+ip nat inside source route-map NAT interface eth1 overload
+ip nat hairpin                                                       ! inside hosts reach forwards by the public address
+ip nat service ftp                                                   ! conntrack helper (ALG), off by default; also tftp sip h323 pptp irc
+ip nat service ftp tcp port 2121                                     ! a helper on another port
+ip nat inside source list 1 interface eth0 vrf red overload          ! hosts of VRF red; VRFs may overlap (nat.md)
+ip nat inside source static tcp 192.168.1.5 443 interface eth0 9443 vrf red ! also on one-to-one and global-address forms
+ip nat translation tcp-timeout 86400                                 ! conntrack timeouts in seconds, for all connections:
+ip nat translation udp-timeout 300                                   !  also icmp-timeout, finrst-timeout, syn-timeout,
+ip nat translation max-entries 262144                                !  timeout (other protocols); max-entries: table size
+ip conntrack exclude access-list NOTRACK                             ! extension: what the list permits is not tracked (notrack)
+ipv6 conntrack exclude access-list NOTRACK6                          !  no NAT and no state for it (nat.md)
 nat66 prefix inside fd00:10::/64 outside 2001:db8:66::/64            ! with nat66 inside|outside on interfaces
+nat66 prefix inside fd00:20::/48 outside 2001:db8:77::/48 checksum-neutral ! stateless RFC 6296 NPTv6 (nat.md)
+! the NAT guide, with what each statement does and how to watch it: nat.md
 ! stateful NAT64, see nat64.md; "nat64 enable" on the IPv6 and IPv4 interfaces
 ipv6 access-list LAN6
  permit ipv6 2001:db8:1::/64 any
@@ -1473,6 +2869,324 @@ acceleration backends.
 
 [home-router.md](home-router.md) explains what each service does.
 
+### Access list sequence numbers, remarks and further matches
+
+```
+time-range WORK
+ periodic weekdays 08:00 to 18:00
+ absolute start 08:00 01 january 2027 end 18:00 31 december 2027
+ip access-list extended EDGE
+ 5 remark ssh from the office
+ 10 permit tcp 192.0.2.0 0.0.0.255 any eq 22 time-range WORK
+ 20 permit tcp any any match-all +syn -ack log NEWCONN
+ 30 deny tcp any any syn fin                     ! also ack psh rst urg, match-any +rst +fin
+ 40 permit udp any any dscp ef ttl lt 5          ! dscp 0-63 or a name, ttl eq|neq|lt|gt|range
+ 50 permit ip any any packet-length range 64 1500 log-input
+ 60 deny ip any any mac-source 0011.2233.4455 inactive
+ipv6 access-list EDGE6
+ remark web
+ sequence 15 permit tcp any any eq 443
+firewall
+ log-level info                                  ! syslog level of firewall log lines
+ip access-list logging interval 500              ! at most one log line per entry per 500 ms
+ip access-list extended FROM-WAN
+ 10 permit tcp any host 192.0.2.10 eq 22 connection-limit 3 per-source
+ 20 permit tcp any any eq 443 rate-limit 50 second burst 100 per-source
+ 30 permit tcp any host 192.0.2.11 eq 80 synproxy mss 1460 wscale 7   ! the router answers SYNs (inbound groups only)
+mac access-list extended GUEST-L2               ! non-IP frames on layer 2 ports (firewall.md#port-access-lists-bridge-firewall)
+ 10 deny any host 0180.c200.000e 0x88cc 0x0      ! SRC DST [ETHERTYPE WILDCARD]
+ 20 permit any any 0x806 0x0
+interface eth3
+ switchport mode access
+ ip access-group GUEST-IN in                     ! on a layer 2 port: a port ACL (bridged IPv4 frames)
+ mac access-group GUEST-L2 in
+ipv6 access-list EDGE6-HDRS
+ deny ipv6 any any routing-type 0                ! also hbh, routing, dest-option
+ permit ipv6 any any
+```
+
+`ip access-list resequence FROM-WAN 100 10` (or `ipv6 access-list resequence NAME START
+STEP`) renumbers a list's entries in their current order; it is an action and is not kept
+in the configuration.
+
+[firewall.md](firewall.md#access-lists) explains each option, `remark`, `inactive`,
+`resequence` and `time-range`. JSON: entries take `sequence`, `remark` (with action `remark`), `inactive`,
+`dscp`, `ttl`, `packet_length`, `tcp_flags`, `time_range`, `log_cookie`, `mac_source`,
+`hop_by_hop`, `routing`, `routing_type`, `dest_option`, `rate_limit` (`rate`, `unit`,
+`burst`, `per_source`), `connection_limit` (`max`, `per_source`), `synproxy` (`mss`, `wscale`,
+[firewall.md](firewall.md#syn-proxy)); `mac_access_lists` (`name`, `entries` of `sequence`,
+`action`, `source`, `destination`, `ethertype`, `ethertype_mask`) and `mac_access_groups`
+(`interface`, `list`);
+`firewall.time_ranges`, `firewall.log_level` and `firewall.acl_log_interval_ms`. Limits
+and extension headers are described in [firewall.md](firewall.md#limits-on-entries).
+
+### Object groups
+
+Named groups of addresses, services, MAC addresses or interfaces, used by access lists
+(`permit object-group SVC object-group SRC object-group DST`) and by NAT and policy
+routing. [firewall.md](firewall.md#object-groups) describes them.
+
+```
+object-group network SERVERS          ! IOS XE; IPv6 members allowed
+ description web servers
+ host 192.0.2.10
+ 192.0.2.64 255.255.255.192           ! or 192.0.2.64/26
+ range 192.0.2.200 192.0.2.203
+ 2001:db8:1::/64
+ group-object MORE-SERVERS            ! nest a group of the same type
+object-group service WEB
+ tcp eq 443
+ tcp-udp range 8000 8010
+ udp source range 1000 2000 eq 53
+ icmp echo
+ icmpv6 echo-request
+ esp
+object-group network PARTNERS         ! extension (ASA): DNS names, resolved by the router
+ fqdn api.partner.example
+ fqdn v4 vpn.partner.example          ! v4 or v6: one family only
+object-group mac PRINTERS             ! extension
+ 0011.2233.4455
+object-group interface INSIDE         ! extension
+ interface eth1
+object-group dynamic SCANNERS         ! extension: filled by add-to-group entries
+ description probed telnet
+ip access-list extended WAN-IN
+ deny ip object-group SCANNERS any
+ deny tcp any any eq 23 add-to-group SCANNERS timeout 86400   ! source joins the group; no timeout: until cleared
+ permit object-group WEB any object-group SERVERS
+```
+
+JSON: a top-level `object_groups` list of `{"name", "type", "description", "entries"}`, each
+entry one of `{"address"}`, `{"range": "A-B"}`, `{"group"}`,
+`{"protocol", "source_port", "port", "icmp_type"}`, `{"mac"}`, `{"interface"}` or
+`{"fqdn", "fqdn_family"}` ([firewall.md](firewall.md#dns-names-in-network-groups)). A
+`dynamic` group has no entries; an access-list entry fills it with `add_to_group` and
+`add_to_group_timeout` ([firewall.md](firewall.md#dynamic-groups-filled-by-rules)).
+
+### Zone-based firewall
+
+IOS zone-based policy firewall: zones, zone members, inspect class and policy maps, and
+zone-pairs (including `self`, the router). [firewall.md](firewall.md#zone-based-firewall)
+describes the rules and the actions.
+
+```
+zone security INSIDE
+zone security OUTSIDE
+interface eth1
+ zone-member security INSIDE
+interface eth0
+ zone-member security OUTSIDE
+class-map type inspect match-any WEB      ! match-all is the default
+ match protocol https
+ match access-group name WEB-SERVERS
+parameter-map type inspect LIMITS
+ sessions maximum 1000
+policy-map type inspect IN-OUT
+ class type inspect WEB
+  inspect LIMITS                          ! or pass, drop [log], reject [tcp-reset|...]
+  police rate 8000000 burst 100000        ! or police rate 100 pps burst 10
+ class class-default
+  drop log
+zone-pair security IN-OUT source INSIDE destination OUTSIDE
+ service-policy type inspect IN-OUT
+```
+
+JSON: `firewall.zone_firewall` with `zones` (`name`, `description`, `members`),
+`class_maps`, `policy_maps`, `parameter_maps` and `zone_pairs`. An interface in a zone is
+no longer trusted by `ip nat inside` ([firewall.md](firewall.md#nat-inside-trust-and-zones)).
+
+### Reverse-path and bogon filtering
+
+```
+interface eth0
+ ip verify unicast source reachable-via rx allow-default    ! strict; any = loose
+ ipv6 verify unicast source reachable-via any allow-default
+ firewall drop-bogons                                        ! extension
+```
+
+`allow-default` is required (the kernel always considers the default route). JSON:
+`firewall.verify_unicast` (`interface`, `ipv6`, `mode`, `allow_default`) and
+`firewall.drop_bogons` (interface names). Off by default; see
+[firewall.md](firewall.md#reverse-path-and-bogon-filtering).
+
+### Firewall logging and counters
+
+`log-level LEVEL` under `firewall` sets the syslog level of the firewall's log lines
+(default `warn`). Every rule counts; `show access-lists` and `show policy-map type inspect
+zone-pair` print the counts, `clear access-list counters` and `clear zone-pair counter`
+reset them ([firewall.md](firewall.md#counters-and-show-commands)).
+
+### TFTP server
+
+`tftp-server PATH [alias NAME] [ACCESS-LIST]` publishes one file, read-only, on UDP port
+69 ([home-router.md](home-router.md#tftp-server-tftpgo)). `no tftp-server PATH` withdraws
+it. Example:
+
+```
+access-list 20 permit 192.168.1.0 0.0.0.255
+tftp-server /var/lib/bgprouter/tftp/pxelinux.0
+tftp-server /var/lib/bgprouter/tftp/spa525.cfg alias spa525g2.cfg 20
+```
+
+### Kernel parameters
+
+`sysctl NAME VALUE` sets a kernel parameter; removing it restores the value it replaced
+([system.md](system.md#kernel-parameters-sysctl)). Parameters the router manages
+itself are refused. JSON: `sysctls`, a list of `{"name", "value"}`.
+
+```
+sysctl net.ipv4.tcp_syncookies 1
+sysctl net.ipv4.ip_local_port_range 32768 60999
+```
+
+## DNS forwarder and dynamic DNS
+
+[dns.md](dns.md) explains each setting. Every line needs `ip dns server`; all have a
+`no` form. Defaults are shown in comments.
+
+```
+ip dns server
+ip dns server access-group NAME            ! clients allowed (standard ACL / IPv6 ACL); default: LAN subnets
+ip dns server view-group LIST              ! split DNS for all clients
+ip dns listen 192.168.1.1 [port 53]        ! replaces the default listeners
+ip dns listen interface eth2               ! all addresses of an interface, in its VRF
+ip dns cache-size 2000
+ip dns cache min-ttl 0                     ! max-ttl 86400, negative-ttl 3600
+ip dns cache serve-stale                   ! RFC 8767, off by default
+ip dns logging                             ! log every query
+ip dns rate-limit 100                      ! queries per second per client (IPv6: per /64)
+ip dns rebinding-protection
+ip dns rebinding-protection allow corp.example
+ip dns dns64 [vrf NAME] [prefix 64:ff9b::/96]   ! default: the VRF's NAT64 prefix
+ip dns private-reverse-zones               ! RFC 6303 reverse zones answered locally
+ip dns hosts-file /etc/hosts.lan
+ip dns dnssec validate                     ! DNSSEC validation, off by default (dns.md#dnssec)
+ip dns dnssec trust-anchor corp.example ds 12345 13 2 9A3F...   ! or: dnskey 257 3 13 BASE64KEY
+ip dns dnssec negative-trust-anchor broken.example   ! not validated (RFC 7646)
+ip domain name home                        ! local domain, default lan
+ip domain list corp.example                ! search list for single-label names
+ip domain timeout 2                        ! seconds per attempt
+ip domain retry 0
+ip domain lookup source-interface eth0
+ip name-server 9.9.9.9 2620:fe::fe
+ip name-server vrf red 10.9.0.53
+ip host nas 192.168.1.5 fd00::5
+ip host home. mx 10 mail.home              ! trailing dot: fully qualified (domain apex)
+ip host _sip._udp.home srv 10 60 5060 pbx
+ip host www cname nas
+ip host home. txt v=spf1 mx -all
+ip host home. ns ns1.home
+ip host 9.1.168.192.in-addr.arpa ptr printer.home
+ip host *.dev 192.168.1.50
+ip host vrf red files 10.9.0.7
+ip host view corp intranet 10.1.1.1
+ip dns name-list 1 permit \.corp\.example$
+!
+ip dns view corp                           ! or: ip dns view vrf NAME VIEW
+ dns forwarder 10.1.1.53
+ dns forwarder 1.1.1.1 tls one.one.one.one
+ dns forwarder 9.9.9.9 port 443 https https://dns.quad9.net/dns-query
+ dns forwarder vrf red 10.9.0.53 port 5353
+ dns forwarding source-interface eth0
+ dns dnssec insecure                       ! this view's answers are not validated
+!
+ip dns view-list split
+ view corp 10
+  restrict name-group 1
+  restrict source access-group staff
+ view default 20
+!
+interface eth3
+ ip dns view-group split                   ! overrides the global view group
+!
+ip ddns update method dyn
+ HTTP
+  add https://user:pass@dyn.example/nic/update?hostname=<h>&myip=<a>&myipv6=<a6>
+ interval maximum 1 0 0 0                  ! days hours minutes seconds
+!
+ip ddns update method nsu
+ DDNS
+  server 198.51.100.53 [port 53]
+  zone example.net
+  ttl 300
+  key upd.example.net hmac-sha256 BASE64SECRET   ! or hmac-sha512
+ interval minimum 0 0 5 0                  ! default 60 s
+!
+interface eth0
+ ip ddns update hostname home.example.net
+ ip ddns update dyn
+```
+
+In the CLI, type Ctrl-V before `?` to enter it literally in a URL.
+
+In JSON, the forwarder is `"dns"` (fields `listen`, `listen_interfaces`, `access_group`,
+`view_group`, `interface_view_groups`, `upstreams`, `vrf_upstreams`, `domain`, `search`,
+`timeout`, `retry`, `source_interface`, `hosts` (name to space-separated addresses),
+`records`, `hosts_files`, `name_lists`, `views`, `view_lists`, `cache_size`, `min_ttl`,
+`max_ttl`, `negative_ttl`, `serve_stale`, `logging`, `rate_limit`,
+`rebinding_protection`, `rebinding_allow`, `dns64`, `private_reverse_zones`) and dynamic
+DNS is `"ddns"` (`methods`, `interfaces`).
+
+## Quality of service
+
+QoS uses IOS's Modular QoS CLI; the full guide is [qos.md](qos.md). Nothing happens until
+a policy-map is attached with `service-policy`.
+
+| Command | Mode | Meaning |
+|---|---|---|
+| `class-map [match-any\|match-all] NAME` | global | a class; `match-all` (the default) needs every `match` line |
+| `match [not] any\|dscp V...\|precedence V...\|protocol ip\|ipv6\|packet length [min N] [max N]` | class-map | DSCP and precedence take up to 8 values, numbers or names |
+| `match access-group name NAME`, `match access-group N` | class-map | packets the IPv4 and/or IPv6 access list of that name permits |
+| `policy-map NAME`, `class NAME`, `class class-default` | global, policy-map | a policy and its classes, in order |
+| `bandwidth KBPS`, `bandwidth percent N`, `bandwidth remaining percent N` | policy-map class | guaranteed share |
+| `priority KBPS [BURST]`, `priority percent N [BURST]` | policy-map class | low-latency queue capped at its rate |
+| `shape average BPS`, `shape average percent N` | policy-map class | ceiling in bit/s; a lone shaped `class-default` shapes the interface |
+| `police [cir] BPS [bc BYTES] [conform-action A] [exceed-action A]` | policy-map class | policer; `A`: `transmit`, `drop`, `set-dscp-transmit DSCP` |
+| `set dscp V`, `set precedence V` | policy-map class | marking |
+| `fair-queue`, `fair-queue cake` | policy-map class | fq_codel, or cake (extension) |
+| `queue-limit N [packets]`, `random-detect` | policy-map class | FIFO length; RED |
+| `service-policy NAME` | policy-map class | child policy (two levels at most) |
+| `service-policy input NAME`, `service-policy output NAME` | interface | attach a policy; input polices and marks only |
+
+```
+class-map match-any VOICE
+ match dscp ef
+policy-map CHILD
+ class VOICE
+  priority 1000
+ class class-default
+  fair-queue
+policy-map WAN
+ class class-default
+  shape average 20000000
+  service-policy CHILD
+!
+interface eth0
+ service-policy output WAN
+```
+
+In JSON the section is `qos`:
+
+```json
+"qos": {
+  "class_maps": [{"name": "VOICE", "match_any": true, "matches": [{"dscp": [46]}]}],
+  "policy_maps": [
+    {"name": "CHILD", "classes": [{"class": "VOICE", "priority_kbps": 1000}],
+     "class_default": {"fair_queue": "fq-codel"}},
+    {"name": "WAN", "class_default": {"shape_bps": 20000000, "service_policy": "CHILD"}}
+  ],
+  "interfaces": [{"name": "eth0", "output": "WAN"}]
+}
+```
+
+Other keys: `match`: `not`, `any`, `precedence`, `access_group`, `protocol`,
+`length_min`, `length_max`; class: `bandwidth_kbps`, `bandwidth_percent`,
+`bandwidth_remaining`, `priority_percent`, `priority_burst`, `shape_percent`, `police`
+(`cir`, `bc`, `conform`, `conform_dscp`, `exceed`, `exceed_dscp`), `set_dscp`,
+`set_precedence`, `queue_limit`, `random_detect`; interface: `input`. Changing the QoS
+section replaces the nftables table at once and rebuilds the queues of the interfaces
+whose plan changed, nothing else.
+
 ## VPP dataplane
 
 `dataplane vpp` hands ports to [FD.io VPP](https://fd.io), which forwards for them
@@ -1506,7 +3220,7 @@ mpls forwarding backend vpp                ! labels on VPP ports are forwarded b
 - Every other feature keeps working ([vpp.md](vpp.md#parity-with-the-kernel-dataplane)).
   Features that need the kernel to see a port's frames put that port in **kernel
   mode**, where the kernel forwards its traffic: VLAN subinterfaces, bridges and
-  port-channels, EVPN access ports, PIM, the DHCP server, PPPoE, a WAN zone, and `mpls ip`
+  port-channels, EVPN access ports, PIM, the DHCP server, DHCP relays, PPPoE, a WAN zone, and `mpls ip`
   with a backend other than `vpp`. The firewall features that act on forwarded traffic
   (`forward-policy drop`, forward rules, NAT, NAT66, NAT64, access groups, firewall
   acceleration, MSS clamping) and FlowSpec filtering put every port in kernel mode.
@@ -1573,14 +3287,80 @@ the group `bgprouter`, which is what lets their CLI use the daemon's API socket.
 `no ip ssh server` stops the service and removes the accounts bgprouter created. The
 existing `username NAME secret PASSWORD` (no `ssh`) is the web UI login and is unchanged.
 
+`ip ssh server vrf NAME` runs sshd only in a VRF (the management VRF): it listens on that
+VRF's interfaces and no others ([aaa.md](aaa.md#management-vrf-for-ssh)).
+
+## AAA: RADIUS and TACACS+
+
+Remote authentication, authorization and accounting for the web UI and for the CLI
+sessions of SSH users, with the IOS commands; the guide is [aaa.md](aaa.md). Nothing
+happens until `aaa new-model`. SSH logins themselves stay local (keys or local passwords).
+
+```
+aaa new-model
+radius server RAD1
+ address ipv4 192.0.2.10 auth-port 1812 acct-port 1813   ! defaults 1812, 1813
+ key s3cret-shared                                        ! hidden in every export
+ timeout 5                                                ! seconds per try, default 5
+ retransmit 3                                             ! default 3
+tacacs server TAC1
+ address ipv4 192.0.2.20
+ port 49
+ key t4cacs-key
+ timeout 5
+ login-type ascii                                         ! or pap (not an IOS command)
+aaa group server tacacs+ TACS
+ server name TAC1
+ ip vrf forwarding mgmt
+ ip tacacs source-interface eth3
+aaa group server radius RADS
+ server name RAD1
+ ip radius source-interface eth3
+ip radius source-interface eth0          ! built-in group "radius"
+ip tacacs source-interface eth0          ! built-in group "tacacs+"
+aaa authentication login default group TACS group RADS local
+aaa authorization exec default group TACS if-authenticated
+aaa authorization commands 15 default group TACS none
+aaa accounting exec default start-stop group RADS
+aaa accounting commands 15 default stop-only group TACS
+aaa local authentication attempts max-fail 5
+ip http authentication aaa [login-authentication LIST | exec-authorization LIST]
+line vty 0 4
+ authorization exec|commands 15 LIST
+ accounting exec|commands 15 LIST
+```
+
+Methods: `group NAME` (`radius` and `tacacs+` are every server of the type), `local`,
+`if-authenticated` and `none` (authorization only). The next method is used only when the
+servers of the one before did not answer, never after a reject. Command lists take
+TACACS+ groups only. Root on the console is never subject to AAA.
+
 ## Layer 2
 
 VLANs, switch ports, bridge groups, port-channels, spanning tree, the MAC table and LLDP
 are configured as in IOS and described in [layer2.md](layer2.md): `vlan N`,
 `switchport mode access|trunk`, `switchport access vlan`, `switchport trunk allowed|native vlan`,
-`switchport protected`, `bridge N protocol ieee`, `bridge-group N`, `channel-group N mode`,
-`port-channel N lacp rate`, `port-channel load-balance`, `spanning-tree ...`,
+`switchport protected`, `switchport port-security [maximum N|violation
+shutdown|restrict|protect|mac-address H.H.H]` (see
+[layer2.md](layer2.md#port-security)), `bridge N protocol ieee`, `bridge-group N`, `channel-group N mode`,
+`port-channel N lacp rate`, `port-channel load-balance`, `port-channel N mode`,
+`port-channel N min-links`, `port-channel N link-monitor mii|arp`, `port-channel N arp-target`,
+`port-channel N primary`, `lacp system-priority`, `no ip igmp snooping`,
+`ip igmp snooping querier`, `spanning-tree ...`,
 `mac address-table ...`, `lldp run|timer|holdtime`, `no lldp transmit|receive`.
+
+A static active-backup channel with ARP monitoring:
+
+```
+port-channel 2 mode active-backup
+port-channel 2 primary eth5
+port-channel 2 link-monitor arp 200
+port-channel 2 arp-target 10.0.0.1
+interface eth5
+ channel-group 2 mode on
+interface eth6
+ channel-group 2 mode on
+```
 
 ## IPv4 and IPv6 multicast DNS reflection
 
@@ -1802,7 +3582,19 @@ router bgp 65001
  neighbor 192.0.2.2 route-map TO-UPSTREAM out
 ```
 
-Define both route-maps before using this example. The three BGP switches default off. Their JSON fields are `ebgp_requires_policy`, `rpki_cache` (one IP:port, bracket an IPv6 address), and `rpki_reject_invalid`. A cache alone monitors origins. Rejection requires a cache. These global changes require a BGP restart.
+Define both route-maps before using this example. The three BGP switches default off. Their JSON fields are `ebgp_requires_policy`, `rpki_cache` (one IP:port, bracket an IPv6 address), and `rpki_reject_invalid`. A cache alone monitors origins. Rejection requires a cache. `ebgp-requires-policy` and `reject-invalid` require a BGP restart; caches are added and removed in place (below).
+
+### More than one RPKI cache
+
+```
+router bgp 65001
+ bgp rpki server tcp 192.0.2.10 port 3323 preference 1
+ bgp rpki server tcp 192.0.2.11 port 3323 preference 1
+ bgp rpki server tcp 2001:db8::10 port 8282 preference 2
+ bgp rpki reject-invalid
+```
+
+`bgp rpki server tcp ADDR port PORT [preference <1-255>]` adds a cache; repeat it for more. Lower preference wins; without `preference` it is 1, and `bgp rpki cache IP:port` is the same as a server of preference 1. The router keeps an RTR session to every cache. It validates against the union of the records of all synchronized caches that share the best preference (RFC 8210 section 10). When every cache of that preference is down, the next preference takes over at once; when none is connected, it keeps using the best preference whose data has not passed its Expire Interval. JSON: `rpki_servers`, a list of `{"address", "port", "preference"}`. Adding, removing or re-preferencing a cache changes only that cache's session; no BGP session resets, and routes whose validation state changes are evaluated again. `show ip bgp rpki servers` shows which caches are in use.
 
 The policy requirement applies separately to each direction on external neighbors, including route servers. A route-map satisfies its direction. A prefix-list counts only for address families on which prefix filters run. Synthetic defaults also require export policy. Confederation members and iBGP are exempt. Existing sessions can be Established with no exchanged routes when a policy is missing.
 

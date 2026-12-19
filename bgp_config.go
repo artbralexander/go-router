@@ -10,7 +10,21 @@ import (
 
 // effective returns the neighbor with every unset setting inherited from its
 // peer group.
+// Families comes out resolved per family (bgp_af.go): the families the neighbor is
+// active in, Deactivated empty. Only a configuration that predates activation states
+// (never one parseConfig returned) keeps the old whole-list inheritance.
 func (bg *BGPConfig) effective(n NeighborConfig) NeighborConfig {
+	if bg.legacyActivation() {
+		return bg.merged(n, false)
+	}
+	fams := bg.activeFamilies(n)
+	n = bg.merged(n, true)
+	n.Families, n.Deactivated = fams, nil
+	return n
+}
+
+func (bg *BGPConfig) merged(n NeighborConfig, resolved bool) NeighborConfig {
+	n = bg.applyTemplates(n) // peer templates (bgp_template.go)
 	g, ok := bg.PeerGroups[n.PeerGroup]
 	if n.PeerGroup == "" || !ok {
 		return bg.resolveAS(n)
@@ -25,6 +39,10 @@ func (bg *BGPConfig) effective(n NeighborConfig) NeighborConfig {
 		switch nv.Type().Field(i).Name {
 		case "Address", "PeerGroup":
 			continue
+		case "Families", "Deactivated":
+			if resolved {
+				continue
+			}
 		}
 		if nv.Field(i).IsZero() {
 			nv.Field(i).Set(gv.Field(i))
@@ -93,6 +111,14 @@ func (c *Config) validateBGP() error {
 	if bg == nil {
 		return nil
 	}
+	// the OPEN message carries the hold time in 16 bits; 1 and 2 are not allowed (RFC 4271)
+	// (0 is the default, filled in by parseConfig)
+	if bg.HoldTime != 0 && (bg.HoldTime < 3 || bg.HoldTime > 65535) {
+		return fmt.Errorf("bgp hold_time must be 3 to 65535 seconds")
+	}
+	if bg.ConnectRetry < 0 || bg.ConnectRetry > 65535 {
+		return fmt.Errorf("bgp connect_retry must be 1 to 65535 seconds")
+	}
 	if bg.BMPCollector != "" {
 		ap, e := netip.ParseAddrPort(bg.BMPCollector)
 		if e != nil || ap.Port() == 0 || ap.Addr().IsUnspecified() || ap.Addr().IsMulticast() {
@@ -109,7 +135,17 @@ func (c *Config) validateBGP() error {
 		if e != nil || ap.Port() == 0 || ap.Addr().IsUnspecified() || ap.Addr().IsMulticast() {
 			return fmt.Errorf("rpki cache needs a unicast IP:port")
 		}
-	} else if bg.RejectInvalid {
+	}
+	if e := bg.validateRPKIServers(); e != nil { // bgp_rpki_multi.go
+		return e
+	}
+	if e := bg.validateTemplates(); e != nil { // bgp_template.go
+		return e
+	}
+	if e := bg.validateLLGR(); e != nil { // bgp_llgr.go
+		return e
+	}
+	if bg.RejectInvalid && !rpkiConfigured(bg) {
 		return fmt.Errorf("rpki reject-invalid requires cache")
 	}
 	names := make([]string, 0, len(bg.PeerGroups))
@@ -131,6 +167,9 @@ func (c *Config) validateBGP() error {
 	}
 	for _, n := range bg.Neighbors {
 		w := "neighbor " + n.Address
+		if err := validateShutdownMessage(bg.effective(n)); err != nil { // bgp_shutdown_msg.go
+			return err
+		}
 		if n.PeerGroup != "" {
 			if _, ok := bg.PeerGroups[n.PeerGroup]; !ok {
 				return fmt.Errorf("%s: peer-group %q is not defined", w, n.PeerGroup)
@@ -173,7 +212,7 @@ func (c *Config) validateBGP() error {
 			return fmt.Errorf("cluster-id %q must be an IPv4 address", bg.ClusterID)
 		}
 	}
-	if bg.RestartTime < 0 || bg.RestartTime > 4095 || bg.StalePathTime < 0 || bg.StalePathTime > 4095 {
+	if bg.RestartTime < 0 || bg.RestartTime > 4095 || bg.StalePathTime < 0 || bg.StalePathTime > 4095 || bg.SelectDeferTime < 0 || bg.SelectDeferTime > 3600 {
 		return fmt.Errorf("graceful-restart times must be 0-4095 seconds")
 	}
 	for _, ag := range bg.Aggregates {
@@ -275,8 +314,11 @@ func checkNeighbor(w string, n NeighborConfig) error {
 	default:
 		return fmt.Errorf("%s: remove_private_as must be all or replace", w)
 	}
-	if n.HoldTime != 0 && n.HoldTime < 3 {
-		return fmt.Errorf("%s: hold time must be 0 or at least 3 seconds", w)
+	if n.HoldTime != 0 && (n.HoldTime < 3 || n.HoldTime > 65535) {
+		return fmt.Errorf("%s: hold time must be 0 or 3 to 65535 seconds", w)
+	}
+	if n.Keepalive < 0 || n.Keepalive > 65535 {
+		return fmt.Errorf("%s: keepalive must be 0 to 65535 seconds", w)
 	}
 	if n.HoldTime > 0 && n.Keepalive > n.HoldTime {
 		return fmt.Errorf("%s: keepalive must not exceed the hold time", w)

@@ -32,6 +32,7 @@ type VRFBGPConfig struct {
 	Neighbors       []NeighborConfig  `json:"neighbors,omitempty"`
 	NetworkRouteMap map[string]string `json:"network_route_maps,omitempty"`
 	RedistRouteMap  map[string]string `json:"redistribute_route_maps,omitempty"`
+	Distance        *BGPDistance      `json:"distance,omitempty"` // distance bgp in the VRF's address families
 }
 
 // vrfParams are the effective (defaulted, parsed) settings of a VRF.
@@ -178,6 +179,9 @@ func (c *Config) validateVRFs() error {
 			if c.BGP == nil {
 				return fmt.Errorf("vrf %s: bgp needs router bgp", v.Name)
 			}
+			if err := b.Distance.validate(); err != nil {
+				return fmt.Errorf("vrf %s: %w", v.Name, err)
+			}
 			for _, n := range b.Networks {
 				if _, err := netip.ParsePrefix(n); err != nil {
 					return fmt.Errorf("vrf %s: bad network %q", v.Name, n)
@@ -190,8 +194,16 @@ func (c *Config) validateVRFs() error {
 			}
 			for j := range b.Neighbors {
 				n := &b.Neighbors[j]
-				if len(n.Families) == 0 {
+				if len(n.Families) == 0 && len(n.Deactivated) == 0 {
 					n.Families = []string{"ipv4", "ipv6"}
+				}
+				for k, f := range n.Families {
+					n.Families[k] = canonFamily(f)
+				}
+				for _, f := range n.Deactivated {
+					if f = canonFamily(f); f != "ipv4" && f != "ipv6" || hasFamily(n.Families, f) {
+						return fmt.Errorf("vrf %s: neighbor %s: cannot deactivate %s", v.Name, n.Address, f)
+					}
 				}
 				if _, err := netip.ParseAddr(n.Address); err != nil || !n.hasRemoteAS() {
 					return fmt.Errorf("vrf %s: neighbor %q needs an address and remote-as", v.Name, n.Address)
@@ -266,16 +278,19 @@ func (c *Config) dialDevice(name string) bool {
 
 // vrfBGPConfig builds the BGP instance configuration of a VRF.
 func (c *Config) vrfBGPConfig(v *VRFConfig) *BGPConfig {
-	bc := &BGPConfig{ASN: c.BGP.ASN, HoldTime: c.BGP.HoldTime, ConnectRetry: c.BGP.ConnectRetry}
+	bc := &BGPConfig{ASN: c.BGP.ASN, HoldTime: c.BGP.HoldTime, ConnectRetry: c.BGP.ConnectRetry, GracefulShutdown: c.BGP.GracefulShutdown}
+	// graceful restart covers the VRF instances too (bgp_grrestart.go)
+	bc.GracefulRestart, bc.RestartTime, bc.StalePathTime = c.BGP.GracefulRestart, c.BGP.RestartTime, c.BGP.StalePathTime
 	if b := v.BGP; b != nil {
 		bc.Networks, bc.Redistribute = b.Networks, b.Redistribute
 		bc.NetworkRouteMap, bc.RedistRouteMap = b.NetworkRouteMap, b.RedistRouteMap
+		bc.Distance = b.Distance
 		for _, n := range b.Neighbors {
-			if len(n.Families) == 0 {
-				n.Families = []string{"ipv4", "ipv6"}
-			}
+			n.Families, n.Deactivated = vrfFamilies(n), nil
 			bc.Neighbors = append(bc.Neighbors, n)
 		}
 	}
+	off := false
+	bc.DefaultIPv4Unicast = &off // Families is resolved: empty means no family (bgp_af.go)
 	return bc
 }

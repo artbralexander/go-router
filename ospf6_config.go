@@ -16,6 +16,11 @@ type OSPF6Config struct {
 	Redistribute    []string         `json:"redistribute"`
 	Interfaces      []OSPF6IfaceConf `json:"interfaces"`
 	Areas           []OSPF6AreaConf  `json:"areas,omitempty"`
+	IGPOptions                       // protocols area (igp_policy.go)
+	GR              *OSPFGRConfig    `json:"graceful_restart,omitempty"` // restarting side (igp_gr.go)
+
+	// MaxMetric is "max-metric router-lsa [on-startup S]" (ospf6_maxmetric.go).
+	MaxMetric *OSPFMaxMetric `json:"max_metric,omitempty"`
 }
 
 type OSPF6IfaceConf struct {
@@ -30,6 +35,9 @@ type OSPF6IfaceConf struct {
 	DeadInterval  int    `json:"dead_interval,omitempty"`
 	// Auth enables the RFC 7166 authentication trailer on the interface.
 	Auth *OSPF6Auth `json:"auth,omitempty"`
+	// Inactive: settings only ("ipv6 ospf cost" without "ipv6 ospf 1 area"); OSPFv3
+	// does not run on the interface (protocols area).
+	Inactive bool `json:"inactive,omitempty"`
 }
 
 // OSPF6AreaConf holds the area range summarization of an area.

@@ -2,7 +2,9 @@ package main
 
 import (
 	"fmt"
+	"net/netip"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -29,6 +31,12 @@ type L2Config struct {
 	// LoadBalance picks the port-channel hash: src-mac, dst-mac, src-dst-mac, src-dst-ip, src-dst-port.
 	LoadBalance string      `json:"load_balance,omitempty"`
 	LLDP        *LLDPConfig `json:"lldp,omitempty"`
+	// LACPSystemPriority is "lacp system-priority N" (default 32768).
+	LACPSystemPriority int `json:"lacp_system_priority,omitempty"`
+	// IGMP/MLD snooping on the switch and the bridge groups: on unless "no ip igmp
+	// snooping"; "ip igmp snooping querier" makes the bridges send queries.
+	NoSnooping      bool `json:"no_igmp_snooping,omitempty"`
+	SnoopingQuerier bool `json:"igmp_snooping_querier,omitempty"`
 }
 
 type VLANConf struct {
@@ -74,6 +82,40 @@ type BridgeConf struct {
 type ChannelConf struct {
 	ID       int    `json:"id"`
 	LACPRate string `json:"lacp_rate,omitempty"` // slow (default) or fast
+	// Mode is a bonding mode other than LACP ("port-channel N mode"): active-backup,
+	// balance-xor, broadcast, balance-rr, balance-tlb or balance-alb, with static
+	// members ("channel-group N mode on"). Empty follows the members: 802.3ad for
+	// active/passive, balance-xor for on.
+	Mode     string `json:"mode,omitempty"`
+	MinLinks int    `json:"min_links,omitempty"` // "port-channel min-links N"
+	// Link failure detection: MII polling every MIIMon ms (default 100), or ARP probes
+	// to ARPTargets every ARPInterval ms instead.
+	MIIMon      int      `json:"miimon,omitempty"`
+	ARPInterval int      `json:"arp_interval,omitempty"`
+	ARPTargets  []string `json:"arp_targets,omitempty"`
+	Primary     string   `json:"primary,omitempty"` // preferred member (active-backup, balance-tlb/alb)
+}
+
+// bondModes are the modes "port-channel N mode" accepts.
+var bondModes = []string{"active-backup", "balance-xor", "broadcast", "balance-rr", "balance-tlb", "balance-alb"}
+
+// bondMode is the kernel bonding mode of a channel whose members use memberMode.
+func (ch ChannelConf) bondMode(memberMode string) string {
+	switch {
+	case ch.Mode != "":
+		return ch.Mode
+	case memberMode == "on":
+		return "balance-xor"
+	}
+	return "802.3ad"
+}
+
+// miimon is the MII polling interval the bond runs with: none with ARP monitoring.
+func (ch ChannelConf) miimon() int {
+	if ch.ARPInterval != 0 {
+		return 0
+	}
+	return orInt(ch.MIIMon, 100)
 }
 
 type STPConf struct {
@@ -101,7 +143,9 @@ var (
 	bgIfRE    = regexp.MustCompile(`^bg([0-9]{1,4})$`)
 	poIfRE    = regexp.MustCompile(`^po([0-9]{1,4})$`)
 	macRE     = regexp.MustCompile(`^[0-9a-fA-F]{2}(:[0-9a-fA-F]{2}){5}$`)
-	managedRE = regexp.MustCompile(`^(sw0|bg[0-9]+|po[0-9]+|vlan[0-9]+|[a-z][a-z0-9_-]*[0-9]\.[0-9]{1,4})$`)
+	managedRE = regexp.MustCompile(`^(sw0|bg[0-9]+|po[0-9]+|vlan[0-9]+|[a-z][a-z0-9_-]*[0-9]\.(q|ad)?[0-9]{1,4})$`)
+	// the outer-tag device of QinQ subinterfaces (iface_config.go)
+	qinqOuterRE = regexp.MustCompile(`^[a-z][a-z0-9_-]*[0-9]\.(q|ad)[0-9]{1,4}$`)
 )
 
 func (c *L2Config) port(name string) *L2Port {
@@ -127,6 +171,9 @@ func (p *L2Port) isSwitchport() bool { return p.Mode != "" || p.Switchport }
 // parseVLANList reads "10,20,30-40" (or "all") into sorted unique IDs.
 func parseVLANList(s string) ([]int, error) {
 	s = strings.TrimSpace(s)
+	if s == "none" {
+		return []int{}, nil
+	}
 	if s == "" || s == "all" {
 		out := make([]int, 0, 4094)
 		for i := 1; i <= 4094; i++ {
@@ -192,7 +239,61 @@ func canonVLANList(s string) (string, error) {
 	if len(ids) == 4094 {
 		return "", nil
 	}
+	if len(ids) == 0 {
+		return "none", nil
+	}
 	return formatVLANList(ids), nil
+}
+
+// vlanListEdit applies "switchport trunk allowed vlan add|remove|except|none" to the
+// current list (empty: all) and returns the new list in canonical form.
+func vlanListEdit(cur, op, arg string) (string, error) {
+	have, err := parseVLANList(cur)
+	if err != nil {
+		return "", err
+	}
+	var by []int
+	if op != "none" {
+		if by, err = parseVLANList(arg); err != nil {
+			return "", err
+		}
+	}
+	set := map[int]bool{}
+	switch op {
+	case "add":
+		for _, v := range have {
+			set[v] = true
+		}
+		for _, v := range by {
+			set[v] = true
+		}
+	case "remove", "except":
+		if op == "except" {
+			have, _ = parseVLANList("all")
+		}
+		for _, v := range have {
+			set[v] = true
+		}
+		for _, v := range by {
+			delete(set, v)
+		}
+	case "none":
+	default:
+		return "", fmt.Errorf("unknown VLAN list operation %q", op)
+	}
+	ids := make([]int, 0, len(set))
+	for v := range set {
+		ids = append(ids, v)
+	}
+	sort.Ints(ids)
+	return canonVLANList(formatVLANListOrNone(ids))
+}
+
+func formatVLANListOrNone(ids []int) string {
+	if len(ids) == 0 {
+		return "none"
+	}
+	return formatVLANList(ids)
 }
 
 // ---------------------------------------------------------------- validation
@@ -232,7 +333,13 @@ func (c *L2Config) validate(cfg *Config) error {
 		if ch.LACPRate != "" && ch.LACPRate != "fast" && ch.LACPRate != "slow" {
 			return fmt.Errorf("port-channel %d: lacp rate must be fast or slow", ch.ID)
 		}
+		if err := ch.validateBond(); err != nil {
+			return err
+		}
 		channels[ch.ID] = ""
+	}
+	if c.LACPSystemPriority < 0 || c.LACPSystemPriority > 65535 {
+		return fmt.Errorf("lacp system-priority must be 1-65535")
 	}
 	ipPorts := map[string]bool{}
 	for _, ic := range cfg.Interfaces {
@@ -319,6 +426,26 @@ func (c *L2Config) validate(cfg *Config) error {
 			return fmt.Errorf("port-channel %d has no member interface", id)
 		}
 	}
+	for _, ch := range c.Channels {
+		lacp := channels[ch.ID] != "on"
+		if ch.Mode != "" && lacp {
+			return fmt.Errorf("port-channel %d: mode %s needs static members (channel-group %d mode on)", ch.ID, ch.Mode, ch.ID)
+		}
+		if lacp && ch.ARPInterval != 0 {
+			return fmt.Errorf("port-channel %d: LACP needs MII link monitoring, not ARP", ch.ID)
+		}
+		if ch.Primary != "" {
+			p := c.port(ch.Primary)
+			if p == nil || p.ChannelGroup != ch.ID {
+				return fmt.Errorf("port-channel %d: primary %s is not a member", ch.ID, ch.Primary)
+			}
+			switch ch.Mode {
+			case "active-backup", "balance-tlb", "balance-alb":
+			default:
+				return fmt.Errorf("port-channel %d: primary needs mode active-backup, balance-tlb or balance-alb", ch.ID)
+			}
+		}
+	}
 	if s := c.STP; s != nil {
 		switch s.Mode {
 		case "stp", "rstp":
@@ -386,4 +513,35 @@ func (c *L2Config) needsSwitch(cfg *Config) bool {
 		}
 	}
 	return false
+}
+
+func (ch ChannelConf) validateBond() error {
+	if ch.Mode != "" && !slices.Contains(bondModes, ch.Mode) {
+		return fmt.Errorf("port-channel %d: mode must be one of %s", ch.ID, strings.Join(bondModes, ", "))
+	}
+	if ch.MinLinks < 0 || ch.MinLinks > 16 {
+		return fmt.Errorf("port-channel %d: min-links must be 1-16", ch.ID)
+	}
+	if ch.MIIMon != 0 && (ch.MIIMon < 10 || ch.MIIMon > 10000) {
+		return fmt.Errorf("port-channel %d: MII monitoring interval must be 10-10000 ms", ch.ID)
+	}
+	if (ch.ARPInterval != 0) != (len(ch.ARPTargets) > 0) {
+		return fmt.Errorf("port-channel %d: ARP monitoring needs an interval and at least one target", ch.ID)
+	}
+	if ch.ARPInterval != 0 && (ch.ARPInterval < 100 || ch.ARPInterval > 10000) {
+		return fmt.Errorf("port-channel %d: ARP monitoring interval must be 100-10000 ms", ch.ID)
+	}
+	if ch.ARPInterval != 0 && ch.MIIMon != 0 {
+		return fmt.Errorf("port-channel %d: use MII or ARP link monitoring, not both", ch.ID)
+	}
+	if len(ch.ARPTargets) > 16 {
+		return fmt.Errorf("port-channel %d: at most 16 ARP targets", ch.ID)
+	}
+	for _, a := range ch.ARPTargets {
+		ip, err := netip.ParseAddr(a)
+		if err != nil || !ip.Is4() || ip.IsMulticast() || ip.IsUnspecified() {
+			return fmt.Errorf("port-channel %d: ARP target %q is not a unicast IPv4 address", ch.ID, a)
+		}
+	}
+	return nil
 }

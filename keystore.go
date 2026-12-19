@@ -223,6 +223,10 @@ func parseKeyFile(name, text string) (string, []byte, error) {
 			return "", nil, fmt.Errorf("key %s: wrong length", name)
 		}
 	case keyKindCert:
+	case keyKindRSA, keyKindEC: // PKI key pairs, PKCS#8 (pki.go)
+		if _, err := pkiPublicInfo(data); err != nil {
+			return "", nil, fmt.Errorf("key %s: malformed %s key", name, kind)
+		}
 	default:
 		return "", nil, fmt.Errorf("key %s: unknown kind %q", name, kind)
 	}
@@ -300,6 +304,10 @@ func (s *keyStore) info(name string) storedKey {
 	case keyKindCert:
 		if c, _, _, err := parseCert(data); err == nil {
 			pub = c.WGKey[:]
+		}
+	case keyKindRSA, keyKindEC: // pki.go
+		if p, err := pkiPublicInfo(data); err == nil {
+			pub = p
 		}
 	}
 	if pub != nil {

@@ -11,7 +11,9 @@ RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /bgprouter . \
 FROM ubuntu:24.04
 ARG VPP_VERSION=26.10-release
 RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
-      ca-certificates curl gpg iproute2 iputils-ping ethtool frr procps wireguard-tools >/dev/null \
+      ca-certificates curl gpg iproute2 iputils-ping ethtool frr procps wireguard-tools \
+      busybox dnsutils nftables netbase conntrack isc-dhcp-client socat netcat-openbsd \
+      openssh-server openssh-client >/dev/null \
  && mkdir -p /etc/apt/keyrings \
  && curl -fsSL https://packagecloud.io/fdio/release/gpgkey | gpg --dearmor >/etc/apt/keyrings/fdio.gpg \
  && echo "deb [signed-by=/etc/apt/keyrings/fdio.gpg] https://packagecloud.io/fdio/release/ubuntu/ noble main" >/etc/apt/sources.list.d/fdio.list \
@@ -21,4 +23,6 @@ RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq 
 COPY --from=build /bgprouter /usr/local/bin/bgprouter
 COPY --from=build /vpptest /usr/local/bin/vpptest
 COPY lab/vpp/inside.sh /usr/local/bin/vpp-lab
+COPY lab/vpp/home.sh /usr/local/bin/vpp-home
+COPY lab/vpp/services.sh /usr/local/bin/vpp-services
 ENTRYPOINT ["sh", "/usr/local/bin/vpp-lab"]

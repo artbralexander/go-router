@@ -28,6 +28,14 @@ func bgpFixed(c *BGPConfig) string {
 	x.HoldTime, x.ConnectRetry, x.MaximumPathsEBGP, x.MaximumPathsIBGP = 0, 0, 0, 0
 	x.AlwaysCompareMED, x.DeterministicMED, x.ASPathIgnore = false, false, false
 	x.ASPathMultipathRelax, x.CompareRouterID, x.MEDMissingAsWorst = false, false, false
+	x.Distance = nil           // updated in place (bgp_qol.go)
+	x.GracefulShutdown = false // updated in place (bgp_gshut.go)
+	x.SelectDeferTime = 0      // read at startup only (bgp_grrestart.go)
+	// caches come and go in place (bgp_rpki_multi.go)
+	x.RPKICache, x.RPKIServers = "", nil
+	// resolved into each neighbor's families (bgp_af.go)
+	x.DefaultIPv4Unicast = nil
+	x.SessionTemplates, x.PolicyTemplates = nil, nil // resolved into each neighbor (bgp_template.go)
 	b, _ := json.Marshal(&x)
 	return string(b)
 }
@@ -43,9 +51,12 @@ func bgpRestartReason(old, new *BGPConfig) string {
 // neighborPolicy clears the settings that only need routes to be evaluated again.
 func neighborPolicy(n NeighborConfig) NeighborConfig {
 	n.RouteMapIn, n.RouteMapOut, n.PrefixListIn, n.PrefixListOut = "", "", "", ""
+	n.FilterListIn, n.FilterListOut = "", "" // bgp_filterlist.go
 	n.NoSendCommunity, n.Weight, n.SoftReconfigIn = nil, 0, false
 	n.AdvertiseMap, n.ConditionMap, n.ConditionType = "", "", ""
 	n.Description = ""
+	n.ShutdownMessage = ""                     // bgp_shutdown_msg.go: only sent when the neighbor goes down
+	n.InheritSession, n.InheritPolicy = "", "" // what they bring is compared (bgp_template.go)
 	return n
 }
 
@@ -87,6 +98,7 @@ func (b *BGP) reconfigure(cfg *BGPConfig, pol *routePolicy, policyChanged bool) 
 	b.pmu.Lock()
 	c := b.cfg
 	c.Neighbors, c.PeerGroups = cfg.Neighbors, cfg.PeerGroups
+	c.SessionTemplates, c.PolicyTemplates = cfg.SessionTemplates, cfg.PolicyTemplates // bgp_template.go
 	c.Networks, c.MulticastNetworks = cfg.Networks, cfg.MulticastNetworks
 	c.NetworkRouteMap, c.RedistRouteMap = cfg.NetworkRouteMap, cfg.RedistRouteMap
 	c.Redistribute, c.Aggregates = cfg.Redistribute, cfg.Aggregates
@@ -94,9 +106,20 @@ func (b *BGP) reconfigure(cfg *BGPConfig, pol *routePolicy, policyChanged bool) 
 	c.MaximumPathsEBGP, c.MaximumPathsIBGP = cfg.MaximumPathsEBGP, cfg.MaximumPathsIBGP
 	c.AlwaysCompareMED, c.DeterministicMED, c.ASPathIgnore = cfg.AlwaysCompareMED, cfg.DeterministicMED, cfg.ASPathIgnore
 	c.ASPathMultipathRelax, c.CompareRouterID, c.MEDMissingAsWorst = cfg.ASPathMultipathRelax, cfg.CompareRouterID, cfg.MEDMissingAsWorst
+	c.Distance = cfg.Distance
+	c.DefaultIPv4Unicast = cfg.DefaultIPv4Unicast
+	if c.GracefulShutdown != cfg.GracefulShutdown { // bgp_gshut.go: stored routes again, both ways
+		c.GracefulShutdown, policyChanged = cfg.GracefulShutdown, true
+		b.log.Info("graceful shutdown", "on", cfg.GracefulShutdown)
+	}
+	c.RPKICache, c.RPKIServers = cfg.RPKICache, cfg.RPKIServers
+	runCtx := b.runCtx
 	b.pmu.Unlock()
 	b.pol = pol
 	b.mu.Unlock()
+	if b.rpki != nil && runCtx != nil {
+		b.syncRPKI(runCtx, cfg) // bgp_rpki_multi.go
+	}
 
 	// ---- neighbors
 	var add []NeighborConfig
@@ -107,7 +130,19 @@ func (b *BGP) reconfigure(cfg *BGPConfig, pol *routePolicy, policyChanged bool) 
 			b.log.Info("neighbor removed", "peer", a)
 			b.removePeer(a)
 		case !jsonEqual(neighborPolicy(n), neighborPolicy(m)):
-			b.log.Warn("configuration change resets the session", "peer", a, "reason", changedPaths(marshal(neighborPolicy(n)), marshal(neighborPolicy(m))))
+			if f := familyChange(n, m); f != "" {
+				// as on IOS: the families are capabilities in the OPEN, so only a new
+				// session can change them; the routes of a family go with it
+				b.log.Warn("address families changed: resetting the session to renegotiate capabilities", "peer", a, "families", f)
+			} else {
+				b.log.Warn("configuration change resets the session", "peer", a, "reason", changedPaths(marshal(neighborPolicy(n)), marshal(neighborPolicy(m))))
+			}
+			if m.Shutdown && !n.Shutdown { // RFC 8203 (bgp_shutdown_msg.go)
+				b.pmu.Lock()
+				p := b.peers[a]
+				b.pmu.Unlock()
+				b.adminShutdown(a, p, m.ShutdownMessage)
+			}
 			b.removePeer(a)
 			add = append(add, m)
 		case !jsonEqual(n, m):
@@ -121,7 +156,8 @@ func (b *BGP) reconfigure(cfg *BGPConfig, pol *routePolicy, policyChanged bool) 
 	}
 	// neighbors created from a listen range follow their peer group
 	for a, p := range b.peerMap() {
-		if p.dynamic != "" && !reflect.DeepEqual(old.PeerGroups[p.cfg.PeerGroup], cfg.PeerGroups[p.cfg.PeerGroup]) {
+		if p.dynamic != "" && (!reflect.DeepEqual(old.PeerGroups[p.cfg.PeerGroup], cfg.PeerGroups[p.cfg.PeerGroup]) ||
+			!slices.Equal(old.effective(NeighborConfig{PeerGroup: p.cfg.PeerGroup}).Families, cfg.effective(NeighborConfig{PeerGroup: p.cfg.PeerGroup}).Families)) {
 			b.removePeer(a)
 		}
 	}
@@ -139,6 +175,7 @@ func (b *BGP) reconfigure(cfg *BGPConfig, pol *routePolicy, policyChanged bool) 
 	b.mu.Lock()
 	b.updateNetworks(&old, cfg, policyChanged)
 	b.updateAggregates(&old, cfg)
+	b.distanceChanged(&old, cfg) // protocols area (bgp_qol.go)
 	if old.MaximumPathsEBGP != cfg.MaximumPathsEBGP || old.MaximumPathsIBGP != cfg.MaximumPathsIBGP ||
 		old.AlwaysCompareMED != cfg.AlwaysCompareMED || old.DeterministicMED != cfg.DeterministicMED ||
 		old.ASPathIgnore != cfg.ASPathIgnore || old.ASPathMultipathRelax != cfg.ASPathMultipathRelax ||
@@ -326,6 +363,7 @@ func (b *BGP) updatePeer(a netip.Addr, n NeighborConfig, softReset bool) {
 	policyOnly := p.cfg
 	p.cfg.Description = n.Description
 	p.cfg.RouteMapIn, p.cfg.RouteMapOut, p.cfg.PrefixListIn, p.cfg.PrefixListOut = n.RouteMapIn, n.RouteMapOut, n.PrefixListIn, n.PrefixListOut
+	p.cfg.FilterListIn, p.cfg.FilterListOut = n.FilterListIn, n.FilterListOut
 	p.cfg.NoSendCommunity, p.cfg.Weight = n.NoSendCommunity, n.Weight
 	p.cfg.SoftReconfigIn = n.SoftReconfigIn
 	p.cfg.AdvertiseMap, p.cfg.ConditionMap, p.cfg.ConditionType = n.AdvertiseMap, n.ConditionMap, n.ConditionType

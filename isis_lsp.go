@@ -423,16 +423,18 @@ func (s *ISIS) reachability(lv *isisLevel) map[netip.Prefix]reachInfo {
 	if lv.n == 1 && s.cfg.LeakL2L1 && s.lv[2] != nil {
 		for p, rt := range s.lv[2].routes {
 			if _, own := r[p]; !own {
-				add(p, reachInfo{metric: rt.Metric, down: true})
+				if m, ok := s.isisLeakPermits(p, rt.Metric); ok { // leak route-map (isis_levels.go)
+					add(p, reachInfo{metric: m, down: true})
+				}
 			}
 		}
 	}
-	if lv.n == s.redistLevel() {
-		for p := range s.redist {
-			if _, ok := r[p]; !ok {
-				add(p, reachInfo{metric: 10})
-			}
+	for p, rt := range s.redist {
+		if _, ok := r[p]; !ok && s.redistMaskFor(p)&(1<<(lv.n-1)) != 0 { // levels (isis_levels.go)
+			add(p, reachInfo{metric: rt.Metric}) // isis_redist.go
 		}
+	}
+	if lv.n == s.redistLevel() {
 		if s.cfg.DefaultOriginate {
 			add(netip.MustParsePrefix("0.0.0.0/0"), reachInfo{})
 			add(netip.MustParsePrefix("::/0"), reachInfo{})

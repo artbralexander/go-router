@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"net"
 	"net/netip"
 	"sort"
 	"strconv"
@@ -65,6 +64,7 @@ type iosB struct {
 	acl6      string                     // current "ipv6 access-list"
 	ext       string                     // current "ip access-list extended"
 	groups    map[string]*NeighborConfig // BGP peer groups
+	tmpl      iosTmpl                    // BGP peer templates (bgp_template.go)
 	listenLim int                        // bgp listen limit
 	bgpAF     string                     // current address family (ipv4, ipv6, evpn)
 	pool      int                        // current "ip dhcp pool" index
@@ -75,12 +75,8 @@ type iosB struct {
 	pdLAN     []PDLANConf
 
 	nameServers []string
-	domain      string
-	hosts       map[string]string
-	dnsOn       bool
-	sshOn       bool // "ip ssh server" present: SSH settings without it are ignored
-	dnsListen   []string
-	dnsCache    int
+	sshOn       bool      // "ip ssh server" present: SSH settings without it are ignored
+	dnsb        *dnsBuild // DNS and dynamic DNS lines (ios_dns.go)
 
 	vlan    int // current "vlan N"
 	bfdPeer int // current BFD peer / profile index
@@ -99,6 +95,17 @@ type iosB struct {
 	pwClass string // current "pseudowire-class"
 	l2vfi   string // current "l2vpn vfi context"
 	bdomain int    // current "bridge-domain"
+
+	fwst  fwParseState // firewall: object groups, zones, policies (ios_objgroup.go)
+	rtg   iosRouting   // routing area: current "ip sla" and "track" (ios_track.go)
+	sysst iosSystem    // system area: current "line" (ios_system.go)
+	ha    iosHA        // multi-WAN and HA: current VRRP group and uplink (ios_vrrp.go)
+	qosst iosQoS       // QoS area: current class-map, policy-map, class (ios_qos.go)
+	kc    iosKC        // protocols area: current key chain and key (keychain.go)
+	mon   iosMon       // monitoring: current flow record, exporter, monitor (ios_flow.go)
+	aaast iosAAA       // AAA area: current server and server group (ios_aaa.go)
+	pki   iosPKI       // PKI: current trustpoint and certificate (ios_pki.go)
+	eem   string       // monitoring: current event manager applet (ios_eem.go)
 }
 
 func (n *cliNode) set(f func(b *iosB, t []string) error) *cliNode { n.apply = f; return n }
@@ -106,6 +113,7 @@ func (n *cliNode) enter(mode string) *cliNode                     { n.mode = mod
 func (n *cliNode) many() *cliNode                                 { n.multi = true; return n }
 func (n *cliNode) key(k int) *cliNode                             { n.keyLen = k; return n }
 func (n *cliNode) negatable() *cliNode                            { n.neg = true; return n }
+func (n *cliNode) preferred() *cliNode                            { n.pref = true; return n }
 func (n *cliNode) repeat() *cliNode                               { n.children = append(n.children, n); return n }
 func (n *cliNode) with(c ...*cliNode) *cliNode                    { n.children = append(n.children, c...); return n }
 
@@ -353,12 +361,15 @@ func (b *iosB) wan(iface string) (*WANConfig, error) {
 		b.c.WAN = &WANConfig{Interface: iface, Mode: "none"}
 	}
 	if b.c.WAN.Interface != iface {
-		return nil, fmt.Errorf("only one WAN interface is supported (already %s)", b.c.WAN.Interface)
+		return b.wanExtra(iface), nil // multi-WAN: a further uplink (ios_mwan.go)
 	}
 	return b.c.WAN, nil
 }
 
 func (b *iosB) neighbor(addr string) *NeighborConfig {
+	if t := b.tmplNeighbor(addr); t != nil { // template mode (bgp_template.go)
+		return t
+	}
 	if _, err := netip.ParseAddr(addr); err != nil {
 		if b.groups == nil {
 			b.groups = map[string]*NeighborConfig{}
@@ -379,8 +390,9 @@ func (b *iosB) neighbor(addr string) *NeighborConfig {
 		bg.Neighbors = append(bg.Neighbors, NeighborConfig{Address: addr})
 		n = &bg.Neighbors[len(bg.Neighbors)-1]
 	}
-	if b.bgpVRF != "" {
-		// in "address-family ipv4|ipv6 vrf NAME" a neighbor is active where it is configured
+	if b.bgpVRF != "" && !hasFamily(n.Deactivated, b.bgpAF) {
+		// in "address-family ipv4|ipv6 vrf NAME" a neighbor is active where it is
+		// configured, unless "no neighbor X activate" says otherwise (bgp_af.go)
 		n.Families = appendUnique(n.Families, b.bgpAF)
 	}
 	return n
@@ -399,8 +411,7 @@ func (b *iosB) vrfDef(name string) int {
 
 func (b *iosB) curVRF() *VRFConfig { return &b.c.VRFs[b.vrf] }
 
-func (b *iosB) dhcpPool() *DHCPIfaceConf { return &b.c.DHCP.Interfaces[b.pool] }
-func (b *iosB) evpnVNI() *EVPNVNIConf    { return &b.c.EVPN.VNIs[b.vni] }
+func (b *iosB) evpnVNI() *EVPNVNIConf { return &b.c.EVPN.VNIs[b.vni] }
 
 func appendUnique(list []string, v string) []string {
 	if contains(list, v) {
@@ -440,139 +451,14 @@ func buildIOSGrammar() map[string]*cliNode {
 	g := map[string]*cliNode{}
 
 	// ---- global
-	ipRoute := func(b *iosB, t []string) error {
-		// ip route [vrf NAME] P M NH [D] | ip route P/L NH [D] | ipv6 route P/L NH [D]
-		args := t[2:]
-		vrf := ""
-		if args[0] == "vrf" {
-			vrf, args = args[1], args[2:]
-		}
-		var p netip.Prefix
-		var err error
-		if strings.Contains(args[0], "/") {
-			p, err = netip.ParsePrefix(args[0])
-			args = args[1:]
-		} else {
-			var bits int
-			if bits, err = maskToBits(args[1]); err == nil {
-				p = netip.PrefixFrom(netip.MustParseAddr(args[0]), bits)
-			}
-			args = args[2:]
-		}
-		if err != nil {
-			return err
-		}
-		sr := StaticRoute{Prefix: p.Masked().String()}
-		for i := 0; i < len(args); i++ {
-			value := func() string {
-				if i+1 >= len(args) {
-					return ""
-				}
-				i++
-				return args[i]
-			}
-			switch a := args[i]; a {
-			case "bfd":
-				sr.BFD = true
-			case "multi-hop":
-				sr.BFDMultihop = true
-			case "source":
-				sr.BFDSource = value()
-			case "profile":
-				sr.BFDProfile = value()
-			case "nexthop-vrf":
-				sr.NextHopVRF = value()
-			default:
-				if _, err := netip.ParseAddr(a); err == nil {
-					sr.NextHop = a
-				} else if d, err := strconv.Atoi(a); err == nil {
-					sr.Distance = d
-				} else {
-					sr.Interface = a
-				}
-			}
-		}
-		if vrf != "" {
-			v := b.curVRFNamed(vrf)
-			v.StaticRoutes = append(v.StaticRoutes, sr)
-			return nil
-		}
-		b.c.StaticRoutes = append(b.c.StaticRoutes, sr)
-		return nil
-	}
-	// bfdNode builds "bfd [multi-hop] [source A] [profile P]" with the options in any order.
-	var bfdOptNodes func(used string) []*cliNode
-	bfdOptNodes = func(used string) []*cliNode {
-		var out []*cliNode
-		if !strings.Contains(used, "m") {
-			n := kw("multi-hop", "Multihop BFD session").set(ipRoute)
-			n.children = bfdOptNodes(used + "m")
-			out = append(out, n)
-		}
-		if !strings.Contains(used, "s") {
-			v := param("WORD", "BFD source address").set(ipRoute)
-			v.children = bfdOptNodes(used + "s")
-			out = append(out, kw("source", "BFD source address", v))
-		}
-		if !strings.Contains(used, "p") {
-			v := param("WORD", "BFD profile name").set(ipRoute)
-			v.children = bfdOptNodes(used + "p")
-			out = append(out, kw("profile", "BFD profile", v))
-		}
-		return out
-	}
-	bfdNode := func() *cliNode {
-		n := kw("bfd", "Install the route only while BFD to the next hop is up").set(ipRoute)
-		n.children = bfdOptNodes("")
-		return n
-	}
-	dist := func(k int) *cliNode {
-		return param("<1-255>", "Distance metric for this route", bfdNode()).set(ipRoute).many().key(k)
-	}
-	// ifOpts is what may follow an interface (and its next hop): distance and nexthop-vrf.
-	ifOpts := func(k int) []*cliNode {
-		nhvrf := func(next ...*cliNode) *cliNode {
-			return kw("nexthop-vrf", "VRF the interface is in",
-				param("WORD", "VRF name", next...).set(ipRoute).many().key(k))
-		}
-		d := func(next ...*cliNode) *cliNode {
-			return param("<1-255>", "Distance metric for this route", next...).set(ipRoute).many().key(k)
-		}
-		return []*cliNode{d(nhvrf()), nhvrf(d())}
-	}
-	// routeTail is what follows the prefix, whose last token is number k-1:
-	// NEXTHOP [IFNAME] or IFNAME [NEXTHOP].
-	routeTail := func(addr, help string, k int) []*cliNode {
-		ifAfter := interfaceNameParam("Outgoing interface", ifOpts(k+1)...).set(ipRoute).many().key(k + 1)
-		nhAfter := param(addr, help, ifOpts(k+1)...).set(ipRoute).many().key(k + 1)
-		return []*cliNode{
-			param(addr, help, dist(k), bfdNode(), ifAfter).set(ipRoute).many().key(k),
-			interfaceNameParam("Outgoing interface", append(ifOpts(k), nhAfter)...).set(ipRoute).many().key(k),
-		}
-	}
-	v4routes := func(o int) []*cliNode {
-		return []*cliNode{
-			param("A.B.C.D", "Destination prefix",
-				param("A.B.C.D", "Destination prefix mask", routeTail("A.B.C.D", "Forwarding router's address", 5+o)...)),
-			param("A.B.C.D/M", "Destination prefix", routeTail("A.B.C.D", "Forwarding router's address", 4+o)...),
-		}
-	}
-	v6route := func(o int) *cliNode {
-		return param("X:X::X/M", "IPv6 prefix", routeTail("X:X::X", "IPv6 address of next-hop", 4+o)...)
-	}
-	nameServer := param("A.B.C.D", "Domain server address").set(func(b *iosB, t []string) error {
-		b.nameServers = appendUnique(b.nameServers, t[len(t)-1])
-		return nil
-	}).many()
-	nameServer6 := param("X:X::X", "Domain server address").set(nameServer.apply).many()
-	nameServer.children = []*cliNode{nameServer, nameServer6}
-	nameServer6.children = nameServer.children
+	v4routes, v6route := staticRouteGrammar() // ios_static.go
 	namedACL, aclSub := namedACLGrammar()
 	g[modeACL] = aclSub
 	extACL, extACLSub := extACLGrammar()
-	namedACL.children = append(namedACL.children, extACL)
+	namedACL.children = append(namedACL.children, extACL, aclLoggingGrammar(), aclResequenceGrammar(false))
 	g[modeExtACL] = extACLSub
 	ipv6ACL, ipv6ACLSub := ipv6ACLGrammar()
+	ipv6ACL.children = append(ipv6ACL.children, aclResequenceGrammar(true)) // acl_reseq.go
 	g[modeIPv6ACL] = ipv6ACLSub
 	matchWords := []*cliNode{param("_SERVICE._tcp", "Service type, for example _http._tcp").set(mdnsMatch).many()}
 	for _, a := range mdnsAliases {
@@ -588,6 +474,7 @@ func buildIOSGrammar() map[string]*cliNode {
 					return nil
 				}))),
 		accessListGrammar(),
+		trackGrammar(),
 		nat66Grammar(),
 		nat64Grammar(),
 		kw("hostname", "Set system's network name",
@@ -626,12 +513,9 @@ func buildIOSGrammar() map[string]*cliNode {
 						}).many())),
 				kw("secret", "Specify the password",
 					param("LINE", "The password").set(func(b *iosB, t []string) error {
-						if b.c.Web == nil {
-							b.c.Web = &WebConfig{}
-						}
-						b.c.Web.Username, b.c.Web.Password = t[1], t[3]
+						b.webUser(t[1], t[3], privAdmin) // system area: several users (ios_system.go)
 						return nil
-					})))),
+					}).key(2)))),
 		kw("ip", "Global IP configuration subcommands",
 			kw("multicast-routing", "Enable IP multicast forwarding").set(func(b *iosB, _ []string) error { b.pim(); return nil }),
 			kw("pim", "PIM global configuration subcommands",
@@ -656,58 +540,13 @@ func buildIOSGrammar() map[string]*cliNode {
 				b.c.IPForwarding = &v
 				return nil
 			}),
+			slaGrammar(),
 			kw("route", "Establish static routes", append(v4routes(0),
 				kw("vrf", "Configure static route for a VPN Routing/Forwarding instance",
 					param("WORD", "VPN Routing/Forwarding instance name", v4routes(2)...)))...),
-			kw("name-server", "Specify address of name server to use", nameServer, nameServer6),
-			kw("domain", "IP DNS Resolver",
-				kw("name", "Define the default domain name",
-					param("WORD", "Default domain name").set(func(b *iosB, t []string) error { b.domain = t[3]; return nil }))),
-			kw("dns", "Configure DNS server for a zone",
-				kw("server", "Enable the DNS forwarder").set(func(b *iosB, _ []string) error { b.dnsOn = true; return nil }),
-				kw("listen", "Address to answer on",
-					param("WORD", "address[:port]").set(func(b *iosB, t []string) error {
-						b.dnsListen = appendUnique(b.dnsListen, t[3])
-						return nil
-					}).many()),
-				kw("cache-size", "Number of cached answers",
-					param("<1-1000000>", "Entries").set(func(b *iosB, t []string) error { b.dnsCache = atoi(t[3]); return nil })),
-			),
-			kw("host", "Add an entry to the ip hostname table",
-				param("WORD", "Name of host", addrParam("Host address", func(b *iosB, t []string) error {
-					if b.hosts == nil {
-						b.hosts = map[string]string{}
-					}
-					b.hosts[t[2]] = t[3]
-					return nil
-				})...)),
-			kw("dhcp", "Configure DHCP server",
-				kw("database", "Lease database file",
-					param("WORD", "File path").set(func(b *iosB, t []string) error {
-						if b.c.DHCP == nil {
-							b.c.DHCP = &DHCPConfig{}
-						}
-						b.c.DHCP.LeasesFile = t[3]
-						return nil
-					})),
-				kw("pool", "Configure DHCP address pools",
-					interfaceParam("Pool name: the LAN interface it serves").enter(modeDHCPPool).set(func(b *iosB, t []string) error {
-						if b.c.DHCP == nil {
-							b.c.DHCP = &DHCPConfig{}
-						}
-						name, addr := ifRef(t[3])
-						for i, p := range b.c.DHCP.Interfaces {
-							if p.Name == name && p.Address == addr {
-								b.pool = i
-								return nil
-							}
-						}
-						b.c.DHCP.Interfaces = append(b.c.DHCP.Interfaces, DHCPIfaceConf{Name: name, Address: addr})
-						b.pool = len(b.c.DHCP.Interfaces) - 1
-						return nil
-					})),
-			),
+			dhcpGlobal(),
 			natGrammar(),
+			ctExcludeGrammar(false),
 			namedACL,
 			kw("ssh", "Configure SSH server",
 				kw("server", "Enable the SSH server").set(func(b *iosB, _ []string) error { b.sshOn = true; b.ssh(); return nil }),
@@ -729,6 +568,13 @@ func buildIOSGrammar() map[string]*cliNode {
 				}),
 			),
 			kw("http", "HTTP server configuration",
+				kw("secure-server", "Serve the web UI over HTTPS").negatable().set(func(b *iosB, t []string) error {
+					if b.c.Web == nil {
+						b.c.Web = &WebConfig{}
+					}
+					b.c.Web.TLS = t[0] != "no"
+					return nil
+				}),
 				kw("server", "Enable the web UI",
 					param("WORD", "Listen address:port").set(func(b *iosB, t []string) error {
 						if b.c.Web == nil {
@@ -738,7 +584,7 @@ func buildIOSGrammar() map[string]*cliNode {
 						return nil
 					}))),
 		),
-		kw("ipv6", "Global IPv6 configuration commands", dhcp6Global(), ipv6ACL,
+		kw("ipv6", "Global IPv6 configuration commands", dhcp6Global(), ipv6ACL, ctExcludeGrammar(true),
 			kw("unicast-routing", "Enable unicast routing").negatable().set(func(b *iosB, t []string) error {
 				v := t[0] != "no"
 				b.c.IPForwarding = &v
@@ -871,6 +717,7 @@ func buildIOSGrammar() map[string]*cliNode {
 	}
 	g[modeIf] = kw("", "",
 		greGrammar(),
+		overlayGrammar()[0], overlayGrammar()[1], overlayGrammar()[2], // tunnels area: vxlan, geneve, keepalive (tunnel_l2.go)
 		kw("mdns", "Multicast DNS reflection",
 			kw("service-list", "Limit the services crossing this link",
 				param("WORD", "Service list name",
@@ -1337,7 +1184,11 @@ func buildIOSGrammar() map[string]*cliNode {
 						n.Keepalive, n.HoldTime = atoi(t[3]), atoi(t[4])
 						return nil
 					})))),
-			kw("shutdown", "Administratively shut down this neighbor").set(nb(func(n *NeighborConfig, _ []string) error { n.Shutdown = true; return nil })),
+			kw("shutdown", "Administratively shut down this neighbor",
+				kw("message", "Tell the neighbor why (RFC 8203)", param("LINE", "Shutdown communication, up to 255 bytes").set(nb(func(n *NeighborConfig, t []string) error {
+					n.Shutdown, n.ShutdownMessage = true, t[4]
+					return nil
+				})))).set(nb(func(n *NeighborConfig, _ []string) error { n.Shutdown, n.ShutdownMessage = true, ""; return nil })),
 			kw("addpath-tx-all-paths", "Advertise all paths to the neighbor (ADD-PATH, RFC 7911)").set(nb(func(n *NeighborConfig, _ []string) error {
 				if n.AddPath == "rx" || n.AddPath == "both" {
 					n.AddPath = "both"
@@ -1405,11 +1256,23 @@ func buildIOSGrammar() map[string]*cliNode {
 		}
 	}
 	activate := func(b *iosB, t []string) error {
-		n := b.neighbor(t[1])
+		no := t[0] == "no"
+		if no {
+			t = t[1:]
+		}
 		fam := b.bgpAF
 		if fam == "" {
 			fam = "ipv4"
 		}
+		if no {
+			// an explicit deactivation: it overrides the peer group and the IPv4 default
+			n := b.neighbor(t[1])
+			n.Families = withoutFamily(n.Families, fam)
+			n.Deactivated = appendUnique(n.Deactivated, fam)
+			return nil
+		}
+		n := b.neighbor(t[1])
+		n.Deactivated = withoutFamily(n.Deactivated, fam)
 		n.Families = appendUnique(n.Families, fam)
 		return nil
 	}
@@ -1439,11 +1302,12 @@ func buildIOSGrammar() map[string]*cliNode {
 			kw("router-id", "Override configured router identifier",
 				param("A.B.C.D", "Router ID").set(func(b *iosB, t []string) error { b.c.RouterID = t[2]; return nil })),
 			kw("flowspec", "Distributed traffic filtering",
-				kw("interface", "Enforce on ingress", param("WORD", "Linux interface").set(func(b *iosB, t []string) error { b.c.BGP.FlowInterface = linuxName(t[3]); return nil })),
+				kw("interface", "Enforce on ingress", interfaceParam("Linux interface").set(func(b *iosB, t []string) error { b.c.BGP.FlowInterface = linuxName(t[3]); return nil })),
 				kw("discard", "Originate discard rule", param("WORD", "Prefix[,protocol,dport]").set(func(b *iosB, t []string) error { b.c.BGP.FlowRules = appendUnique(b.c.BGP.FlowRules, t[3]); return nil }))),
 			kw("bmp", "BGP Monitoring Protocol", kw("collector", "BMP v3 collector", param("WORD", "IP:port").set(func(b *iosB, t []string) error { b.c.BGP.BMPCollector = t[3]; return nil }))),
 			kw("ebgp-requires-policy", "Require explicit import and export policies").set(func(b *iosB, _ []string) error { b.c.BGP.RequirePolicy = true; return nil }),
 			kw("rpki", "Origin validation", kw("cache", "RTR v1 validator", param("WORD", "IP:port").set(func(b *iosB, t []string) error { b.c.BGP.RPKICache = t[3]; return nil })),
+				rpkiServerGrammar(), // bgp_rpki_multi.go
 				kw("reject-invalid", "Reject invalid origins").set(func(b *iosB, _ []string) error { b.c.BGP.RejectInvalid = true; return nil })),
 			kw("always-compare-med", "Allow comparing MED from different neighbors").set(func(b *iosB, _ []string) error { b.c.BGP.AlwaysCompareMED = true; return nil }),
 			kw("dampening", "Enable route-flap dampening",
@@ -1474,6 +1338,11 @@ func buildIOSGrammar() map[string]*cliNode {
 				kw("med", "MED attribute",
 					kw("missing-as-worst", "Treat missing MED as the least preferred one").set(func(b *iosB, _ []string) error { b.c.BGP.MEDMissingAsWorst = true; return nil }))),
 			kw("default", "Configure BGP defaults",
+				kw("ipv4-unicast", "Activate neighbors in IPv4 unicast by default (\"no\": only where activated)").negatable().set(func(b *iosB, t []string) error {
+					on := t[0] != "no"
+					b.c.BGP.DefaultIPv4Unicast = &on
+					return nil
+				}),
 				kw("local-preference", "local preference (higher=more preferred)",
 					param("<0-4294967295>", "Configure default local preference value").set(func(b *iosB, t []string) error {
 						b.c.BGP.DefaultLocalPref = uint32(atoi(t[3]))
@@ -1488,6 +1357,11 @@ func buildIOSGrammar() map[string]*cliNode {
 				kw("stalepath-time", "Set the max time to hold onto restarting peer's stale paths",
 					param("<1-4095>", "Delay value (seconds)").set(func(b *iosB, t []string) error {
 						b.c.BGP.GracefulRestart, b.c.BGP.StalePathTime = true, atoi(t[3])
+						return nil
+					})),
+				kw("select-defer-time", "Set the time to wait for End-of-RIB from every neighbor after a restart",
+					param("<1-3600>", "Delay value (seconds)").set(func(b *iosB, t []string) error {
+						b.c.BGP.GracefulRestart, b.c.BGP.SelectDeferTime = true, atoi(t[3])
 						return nil
 					})),
 			).set(func(b *iosB, _ []string) error { b.c.BGP.GracefulRestart = true; return nil }),
@@ -1522,7 +1396,7 @@ func buildIOSGrammar() map[string]*cliNode {
 	g[modeBGP].children = append(g[modeBGP].children, networkNodes()...)
 	g[modeBGP].children = append(g[modeBGP].children, redist()...)
 	afNeighbor := []*cliNode{
-		kw("activate", "Enable the Address Family for this Neighbor").set(activate).many(),
+		kw("activate", "Enable the Address Family for this Neighbor (\"no\": deactivate it)").negatable().set(activate).many(),
 	}
 	meshAF := append([]*cliNode{
 		kw("tunnel-encapsulation", "Tunnel attribute", kw("wireguard", "Mesh discovery", kw("send", "Send sites", kw("receive", "Receive sites").set(func(b *iosB, t []string) error {
@@ -1840,35 +1714,7 @@ func buildIOSGrammar() map[string]*cliNode {
 
 	g[modeDHCP6Pool] = dhcp6PoolMode()
 	// ---- ip dhcp pool
-	g[modeDHCPPool] = kw("", "",
-		kw("address", "Pool addresses",
-			kw("range", "Dynamic address range",
-				param("A.B.C.D", "First address",
-					param("A.B.C.D", "Last address").set(func(b *iosB, t []string) error {
-						b.dhcpPool().RangeStart, b.dhcpPool().RangeEnd = t[2], t[3]
-						return nil
-					}))),
-			param("A.B.C.D", "Reserved address",
-				kw("hardware-address", "Client MAC address",
-					param("H.H.H", "MAC address").set(func(b *iosB, t []string) error {
-						mac, _ := net.ParseMAC(t[3])
-						b.dhcpPool().Static = append(b.dhcpPool().Static, DHCPStaticConf{MAC: mac.String(), IP: t[1]})
-						return nil
-					}).many())),
-		),
-		kw("default-router", "Default routers",
-			param("A.B.C.D", "Router's IP address").set(func(b *iosB, t []string) error { b.dhcpPool().Router = t[1]; return nil })),
-		kw("dns-server", "DNS servers",
-			param("A.B.C.D", "Server's IP address").set(func(b *iosB, t []string) error { b.dhcpPool().DNS = t[1:]; return nil }).repeat()),
-		kw("domain-name", "Domain name",
-			param("WORD", "Domain name").set(func(b *iosB, t []string) error { b.dhcpPool().Domain = t[1]; return nil })),
-		kw("lease", "Address lease time",
-			param("<0-365>", "Days",
-				param("<0-23>", "Hours",
-					param("<0-59>", "Minutes").set(leaseTime),
-				).set(leaseTime),
-			).set(leaseTime)),
-	)
+	g[modeDHCPPool] = dhcpPoolMode()
 
 	// ---- bfd
 	bfdSettings := func(get func(b *iosB) *BFDProfile) []*cliNode {
@@ -2031,19 +1877,48 @@ func buildIOSGrammar() map[string]*cliNode {
 	addWGMeshGrammar(g)
 	addVPPGrammar(g)
 	addL2VPNGrammar(g)
-	return g
-}
+	addDHCPGrammar(g)
+	addRAGrammar(g)
+	addDNSGrammar(g)
+	addObjGroupGrammar(g) // firewall: object groups
+	addIfaceGrammar(g)    // interfaces area (ios_iface.go)
+	addTCPMSSGrammar(g)   // tunnels area (tcp_mss.go)
+	addNHRPGrammar(g)     // tunnels area: ip nhrp (nhrp.go)
+	addFWGrammar(g)       // firewall: time ranges, policies
+	routingGrammar(g)
+	addDHCP6PDGrammar(g)                                                   // DHCP area: ipv6 local pool, ipv6 dhcp-relay (ios_dhcp6pd.go)
+	haGrammar(g)                                                           // multi-WAN and HA: vrrp, wan uplink (ios_vrrp.go, ios_mwan.go)
+	addCfgMgmtGrammar(g)                                                   // configuration management (ios_cfgmgmt.go)
+	addSystemGrammar(g)                                                    // system area: clock, NTP, logging, lines, banners (ios_system.go)
+	addSystem2Grammar(g)                                                   // system area, wave B: watchdog, kron, password policy (ios_system2.go)
+	addPortSecGrammar(g)                                                   // layer 2: switchport port-security (ios_portsec.go)
+	addSFlowGrammar(g)                                                     // monitoring: sFlow agent (ios_sflow.go)
+	addEEMGrammar(g)                                                       // monitoring: event manager applets (ios_eem.go)
+	addAAAGrammar(g)                                                       // AAA area: aaa, radius/tacacs servers, ip ssh server vrf (ios_aaa.go)
+	g[modeGlobal].children = append(g[modeGlobal].children, tftpGrammar()) // services: tftp-server (tftp.go)
+	addQoSGrammar(g)                                                       // QoS area: class-map, policy-map, service-policy (ios_qos.go)
+	addKeyChainGrammar(g)                                                  // protocols area: key chain (keychain.go)
+	addOSPFKeyChainGrammar(g)                                              // ip ospf authentication key-chain (ospf_keychain.go)
+	addPKIGrammar(g)                                                       // PKI: crypto pki, ip http secure-trustpoint (ios_pki.go)
+	addPPPServerGrammar(g)                                                 // PPPoE server: username password, ip local pool (pppoe_server.go)
 
-func leaseTime(b *iosB, t []string) error {
-	secs := atoi(t[1]) * 86400
-	if len(t) > 2 {
-		secs += atoi(t[2]) * 3600
+	addProtocolGrammar(g) // protocols area: OSPF and route-map options (ios_protocols.go)
+	// services: sysctl (sysctl.go)
+	g[modeGlobal].children = append(g[modeGlobal].children, sysctlGrammar())
+	// services: ip forward-protocol udp (udp_forward.go)
+	for _, n := range g[modeGlobal].children {
+		if n.word == "ip" && !n.param {
+			n.children = append(n.children, udpForwardGrammar())
+			break
+		}
 	}
-	if len(t) > 3 {
-		secs += atoi(t[3]) * 60
-	}
-	b.dhcpPool().LeaseTime = secs
-	return nil
+	addOSPFP2MPGrammar(g) // OSPF point-to-multipoint and NBMA (ospf_p2mp.go)
+	addIGPGRGrammar(g)    // IGP graceful restart (ios_igpgr.go)
+	// monitoring: snmp-server, flow, ip http metrics (ios_snmp.go, ios_flow.go)
+	addMonitoringGrammar(g)
+	addBGPTemplateGrammar(g) // peer templates, after every neighbor command (bgp_template.go)
+	addLLGRGrammar(g)        // bgp long-lived-graceful-restart (bgp_llgr.go)
+	return g
 }
 
 // ipWord is the command word for an address's family.
@@ -2166,7 +2041,7 @@ func parseCfgTree(text string) []*cfgLine {
 		if trimmed == "" || strings.HasPrefix(trimmed, "!") || strings.HasPrefix(trimmed, "#") {
 			continue
 		}
-		if trimmed == "end" || trimmed == "exit" || trimmed == "exit-address-family" || trimmed == "exit-vni" {
+		if trimmed == "end" || trimmed == "exit" || trimmed == "exit-address-family" || trimmed == "exit-vni" || trimmed == "exit-peer-session" || trimmed == "exit-peer-policy" {
 			continue
 		}
 		indent := len(raw) - len(strings.TrimLeft(raw, " \t"))
@@ -2222,6 +2097,20 @@ func isJSONConfig(data []byte) bool {
 
 // parseIOS interprets IOS-style configuration text into a validated Config.
 func parseIOS(text string) (*Config, error) {
+	c, err := iosToConfig(text)
+	if err != nil {
+		return nil, err
+	}
+	// reuse the JSON validation and defaults
+	data, err := json.Marshal(c)
+	if err != nil {
+		return nil, err
+	}
+	return parseConfig(data)
+}
+
+// iosToConfig is parseIOS before validation and defaults.
+func iosToConfig(text string) (*Config, error) {
 	text = ifaceTextToLinux(text)
 	b := &iosB{c: &Config{}, autocfg: map[string]bool{}}
 	g := iosGrammar()
@@ -2275,12 +2164,8 @@ func parseIOS(text string) (*Config, error) {
 	if err := b.finish(); err != nil {
 		return nil, err
 	}
-	// reuse the JSON validation and defaults
-	data, err := json.Marshal(b.c)
-	if err != nil {
-		return nil, err
-	}
-	return parseConfig(data)
+	markInactiveOSPF(b.c) // protocols area (ospf_network.go)
+	return b.c, nil
 }
 
 // curVRFNamed returns a VRF definition by name (creating it: validation
@@ -2297,17 +2182,19 @@ func (b *iosB) inVRFBGP(f func() error) error {
 	}
 	vb, save := v.BGP, b.c.BGP
 	b.c.BGP = &BGPConfig{ASN: save.ASN, Networks: vb.Networks, Redistribute: vb.Redistribute, Neighbors: vb.Neighbors,
-		NetworkRouteMap: vb.NetworkRouteMap, RedistRouteMap: vb.RedistRouteMap}
+		NetworkRouteMap: vb.NetworkRouteMap, RedistRouteMap: vb.RedistRouteMap, Distance: vb.Distance}
 	err := f()
 	t := b.c.BGP
 	vb.Networks, vb.Redistribute, vb.Neighbors = t.Networks, t.Redistribute, t.Neighbors
 	vb.NetworkRouteMap, vb.RedistRouteMap = t.NetworkRouteMap, t.RedistRouteMap
+	vb.Distance = t.Distance
 	b.c.BGP = save
 	return err
 }
 
 func (b *iosB) finish() error {
 	c := b.c
+	b.orderZones() // firewall: zone order follows the "zone security" blocks (ios_zone.go)
 	for dev, i := range b.dialers {
 		p := c.PPPoE[i]
 		if p.Interface == "" || p.Username == "" {
@@ -2324,6 +2211,7 @@ func (b *iosB) finish() error {
 		for i := range c.BGP.ListenRanges {
 			c.BGP.ListenRanges[i].Limit = b.listenLim
 		}
+		b.finishTemplates() // bgp_template.go
 	}
 	if c.L2 != nil {
 		sort.SliceStable(c.L2.Ports, func(i, j int) bool { return ifaceLess(c.L2.Ports[i].Name, c.L2.Ports[j].Name) })
@@ -2331,17 +2219,8 @@ func (b *iosB) finish() error {
 	if !b.sshOn {
 		c.SSH = nil // the other ssh lines stay in the text but do nothing
 	}
-	if c.DNS == nil && (b.dnsOn || len(b.dnsListen) > 0 || b.dnsCache > 0) {
-		c.DNS = &DNSConfig{}
-	}
-	if c.DNS != nil {
-		c.DNS.Domain, c.DNS.Hosts, c.DNS.Listen, c.DNS.CacheSize = b.domain, b.hosts, b.dnsListen, b.dnsCache
-		c.DNS.Upstreams = b.nameServers
-	} else if len(b.nameServers) > 0 {
-		if c.WAN == nil {
-			return fmt.Errorf("ip name-server needs \"ip dns server\" or a WAN interface")
-		}
-		c.WAN.DNS = b.nameServers
+	if err := b.finishDNS(); err != nil {
+		return err
 	}
 	if w := c.WAN; w != nil {
 		v := b.autocfg[w.Interface]
@@ -2350,6 +2229,7 @@ func (b *iosB) finish() error {
 	} else if len(b.pdLAN) > 0 {
 		return fmt.Errorf("ipv6 address dhcp-pd needs \"ipv6 dhcp client pd\" on the WAN interface")
 	}
+	b.finishWANExtra(b.autocfg) // multi-WAN (ios_mwan.go)
 	if c.BGP != nil && c.BGP.ASN == 0 {
 		return fmt.Errorf("router bgp is missing its AS number")
 	}
@@ -2395,13 +2275,16 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 	if c.CommitMode {
 		w(0, "service commit-mode")
 	}
+	renderCfgMgmt(w, c.ConfigMgmt) // configuration management (ios_cfgmgmt.go)
 	w(0, "router-id %s", c.RouterID)
 	if c.IPForwarding != nil {
+		// Only what differs from the default parseConfig gives: writing the default
+		// out would keep forwarding on after the features that implied it are gone.
 		homeDefault := c.WAN != nil || c.DHCP != nil || c.DHCP6 != nil || c.Firewall != nil
-		if *c.IPForwarding {
+		if *c.IPForwarding && !homeDefault {
 			w(0, "ip routing")
 			w(0, "ipv6 unicast-routing")
-		} else if homeDefault {
+		} else if !*c.IPForwarding && homeDefault {
 			w(0, "no ip routing")
 		}
 	}
@@ -2413,7 +2296,15 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 	}
 	if c.Web != nil {
 		w(0, "ip http server %s", c.Web.Listen)
-		if c.Web.Password != "" {
+		if c.Web.TLS {
+			w(0, "ip http secure-server")
+		}
+		if c.Web.TrustPoint != "" { // PKI (ios_pki.go)
+			w(0, "ip http secure-trustpoint %s", c.Web.TrustPoint)
+		}
+		if c.Web.Password != "" && c.Web.Privilege != 0 { // system area: privilege levels
+			w(0, "username %s privilege %d secret %s", c.Web.Username, c.Web.Privilege, c.Web.Password)
+		} else if c.Web.Password != "" {
 			w(0, "username %s secret %s", c.Web.Username, c.Web.Password)
 		}
 	}
@@ -2443,72 +2334,32 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 			}
 		}
 	}
+	renderSystem(w, c)  // system area (ios_system.go)
+	renderSystem2(w, c) // system area, wave B (ios_system2.go)
+	renderEEM(w, c)     // monitoring: event manager applets (ios_eem.go)
+	renderAAA(w, c)     // AAA area (ios_aaa.go)
 	sep()
+	renderMonitoring(w, sep, c) // monitoring: snmp-server, ip http metrics, flow (ios_snmp.go, ios_flow.go)
+	// monitoring: sFlow agent (ios_sflow.go)
+	renderSFlow(w, sep, c)
 
 	renderL2Global(w, sep, c.L2)
+	renderNeighbors(w, sep, c) // interfaces area (ios_iface.go)
 	for _, p := range c.PPPoE {
 		if p.Role == "server" {
 			w(0, "%s", p.serverLine())
+			for _, l := range p.serverOptionLines() { // pppoe_server.go
+				w(0, "%s", l)
+			}
 		}
 	}
 	sep()
 
 	// DNS
-	if d := c.DNS; d != nil {
-		w(0, "ip dns server")
-		for _, l := range d.Listen {
-			w(0, "ip dns listen %s", l)
-		}
-		if d.CacheSize != 0 && d.CacheSize != 2000 {
-			w(0, "ip dns cache-size %d", d.CacheSize)
-		}
-		if d.Domain != "" && d.Domain != "lan" {
-			w(0, "ip domain name %s", d.Domain)
-		}
-		for _, s := range d.Upstreams {
-			w(0, "ip name-server %s", s)
-		}
-		for _, h := range sortedKeys(d.Hosts) {
-			w(0, "ip host %s %s", h, d.Hosts[h])
-		}
-		sep()
-	} else if c.WAN != nil && len(c.WAN.DNS) > 0 {
-		for _, s := range c.WAN.DNS {
-			w(0, "ip name-server %s", s)
-		}
-		sep()
-	}
+	renderDNS(w, sep, c)
 
 	renderDHCP6(w, sep, c.DHCP6)
-	// DHCP
-	if d := c.DHCP; d != nil {
-		if d.LeasesFile != "" {
-			w(0, "ip dhcp database %s", d.LeasesFile)
-		}
-		for _, p := range d.Interfaces {
-			w(0, "ip dhcp pool %s", ifLabel(p.Name, p.Address))
-			if p.RangeStart != "" {
-				w(1, "address range %s %s", p.RangeStart, p.RangeEnd)
-			}
-			if p.Router != "" {
-				w(1, "default-router %s", p.Router)
-			}
-			if len(p.DNS) > 0 {
-				w(1, "dns-server %s", strings.Join(p.DNS, " "))
-			}
-			if p.Domain != "" {
-				w(1, "domain-name %s", p.Domain)
-			}
-			if p.LeaseTime != 0 {
-				s := p.LeaseTime
-				w(1, "lease %d %d %d", s/86400, s/3600%24, s/60%60)
-			}
-			for _, st := range p.Static {
-				w(1, "address %s hardware-address %s", st.IP, st.MAC)
-			}
-			sep()
-		}
-	}
+	renderDHCP(w, sep, c.DHCP, c.DHCPRelay)
 
 	// interfaces: everything configured per interface, grouped
 	ifLines := map[string][]string{}
@@ -2554,8 +2405,8 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 		for _, n := range ic.MDNSOut {
 			add(ic.Name, "mdns service-list "+n+" out")
 		}
-		if ic.VLANID != 0 {
-			add(ic.Name, fmt.Sprintf("encapsulation dot1q %d", ic.VLANID))
+		if l := ic.encapLine(); l != "" { // interfaces area: QinQ (ios_iface.go)
+			add(ic.Name, l)
 		}
 		if ic.Description != "" {
 			add(ic.Name, "description "+ic.Description)
@@ -2577,7 +2428,14 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 				add(ic.Name, "ipv6 address "+p.String())
 			}
 		}
+		for _, l := range ifaceSettingLines(ic) { // interfaces area (ios_iface.go)
+			add(ic.Name, l)
+		}
+		for _, l := range tcpMSSLines(ic) { // tunnels area (tcp_mss.go)
+			add(ic.Name, l)
+		}
 	}
+	renderQoSInterfaces(c.QoS, add) // QoS area (ios_qos.go)
 	for _, p := range c.PPPoE {
 		if p.Role == "client" {
 			for _, line := range p.clientLines() {
@@ -2606,6 +2464,9 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 			add(wn.Interface, fmt.Sprintf("ip address %s %s", p.Addr(), maskString(p.Bits())))
 		default:
 			touch(wn.Interface)
+		}
+		for _, l := range wanDHCPClientLines(wn) {
+			add(wn.Interface, l)
 		}
 		if wn.AcceptRA == nil || *wn.AcceptRA {
 			add(wn.Interface, "ipv6 address autoconfig")
@@ -2641,6 +2502,12 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 			}
 		}
 	}
+	renderPBRInterface(c, add) // routing: ip policy route-map (ios_pbr.go)
+	// HA: vrrp and the further DHCP uplinks of multi-WAN (ios_vrrp.go, ios_mwan.go)
+	renderVRRPInterface(c, add)
+	// monitoring: ip flow monitor (ios_flow.go)
+	renderFlowInterface(c, add)
+	renderWANExtra(c, add)
 	if pc := c.PIM; pc != nil {
 		for _, i := range pc.Interfaces {
 			ref := ifLabel(i.Name, i.Address)
@@ -2662,7 +2529,9 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 	if o := c.OSPF; o != nil {
 		for _, i := range o.Interfaces {
 			ref := ifLabel(i.Name, i.Address)
-			if !i.Passive || i.Cost != 0 || i.Network != "" || i.Priority != nil {
+			if i.Inactive { // settings only (ospf_network.go)
+				touch(ref)
+			} else if !i.Passive || i.Cost != 0 || i.Network != "" || i.Priority != nil {
 				add(ref, "ip ospf 1 area "+orStr(i.Area, o.Area))
 			} else {
 				touch(ref)
@@ -2687,6 +2556,8 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 			}
 			switch a := i.Auth; {
 			case a == nil:
+			case a.Type == "key-chain": // ospf_keychain.go
+				add(ref, "ip ospf authentication key-chain "+a.KeyChain)
 			case a.Type == "md5":
 				add(ref, "ip ospf authentication message-digest")
 				add(ref, fmt.Sprintf("ip ospf message-digest-key %d md5 %s", a.KeyID, a.Key))
@@ -2698,7 +2569,9 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 	}
 	if o := c.OSPF6; o != nil {
 		for _, i := range o.Interfaces {
-			add(i.Name, "ipv6 ospf 1 area "+orStr(i.Area, o.Area))
+			if !i.Inactive { // settings only (ospf_network.go)
+				add(i.Name, "ipv6 ospf 1 area "+orStr(i.Area, o.Area))
+			}
 			if i.Network != "" && i.Network != "broadcast" {
 				add(i.Name, "ipv6 ospf network "+i.Network)
 			}
@@ -2739,7 +2612,9 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 		for _, r := range ra.Interfaces {
 			ref := ifLabel(r.Name, r.Address)
 			add(ref, "ipv6 nd ra")
-			if r.Interval != 0 {
+			if r.Interval != 0 && r.MinInterval != 0 {
+				add(ref, fmt.Sprintf("ipv6 nd ra interval %d %d", r.Interval, r.MinInterval))
+			} else if r.Interval != 0 {
 				add(ref, fmt.Sprintf("ipv6 nd ra interval %d", r.Interval))
 			}
 			if r.Lifetime != 0 {
@@ -2766,6 +2641,9 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 			if r.Other {
 				add(ref, "ipv6 nd other-config-flag")
 			}
+			for _, l := range raExtraLines(r) {
+				add(ref, l)
+			}
 		}
 	}
 	if m := c.MPLS; m != nil {
@@ -2775,11 +2653,19 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 		for _, b := range m.IfBackends {
 			add(b.Name, "mpls forwarding backend "+b.Backend)
 		}
+		for _, n := range m.IGPSyncOff { // ldp_igp_sync.go
+			add(n, "no mpls ldp igp sync")
+		}
 	}
 	renderVPP(w, sep, c.VPP)
 	xcIfs, xcLines := l2vpnInterfaceLines(c.L2VPN)
 	for i := range xcIfs {
 		add(xcIfs[i], xcLines[i])
+	}
+	dhcpInterfaceLines(c.DHCPRelay, add)
+	portSecInterfaceLines(c, add) // layer 2: port security (ios_portsec.go)
+	for _, l := range dnsInterfaceLines(c) {
+		add(l[0], l[1])
 	}
 	renderMPLS(w, sep, c.MPLS)
 	renderL2VPN(w, sep, c.L2VPN)
@@ -2803,7 +2689,15 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 
 	// BGP
 	if bg := c.BGP; bg != nil {
+		if bg.legacyActivation() {
+			bg = bg.settledCopy() // written out with explicit activation states (bgp_af.go)
+		}
 		w(0, "router bgp %d", bg.ASN)
+		if bg.defaultIPv4() { // always written: text without it is read with the old rule (bgp_af.go)
+			w(1, "bgp default ipv4-unicast")
+		} else {
+			w(1, "no bgp default ipv4-unicast")
+		}
 		if bg.Listen != "" && bg.Listen != ":179" {
 			w(1, "bgp listen %s", bg.Listen)
 		}
@@ -2830,6 +2724,10 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 			if bg.StalePathTime != 0 {
 				w(1, "bgp graceful-restart stalepath-time %d", bg.StalePathTime)
 			}
+			if bg.SelectDeferTime != 0 {
+				w(1, "bgp graceful-restart select-defer-time %d", bg.SelectDeferTime)
+			}
+			renderLLGR(w, bg) // bgp_llgr.go
 		}
 		for _, o := range []struct {
 			on   bool
@@ -2840,6 +2738,9 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 			if o.on {
 				w(1, "%s", o.text)
 			}
+		}
+		for _, l := range renderRPKIServers(bg) { // bgp_rpki_multi.go
+			w(1, "%s", l)
 		}
 		if bg.ConfedID != 0 {
 			w(1, "bgp confederation identifier %d", bg.ConfedID)
@@ -2854,8 +2755,14 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 		if bg.DefaultLocalPref != 0 {
 			w(1, "bgp default local-preference %d", bg.DefaultLocalPref)
 		}
+		if bg.GracefulShutdown { // protocols area (bgp_gshut.go)
+			w(1, "bgp graceful-shutdown")
+		}
 		if bg.MaximumPathsEBGP > 0 {
 			w(1, "maximum-paths %d", bg.MaximumPathsEBGP)
+		}
+		if d := bg.Distance; d != nil { // protocols area (bgp_qol.go)
+			w(1, "distance bgp %d %d %d", d.External, d.Internal, d.Local)
 		}
 		if bg.MaximumPathsIBGP > 0 {
 			w(1, "maximum-paths ibgp %d", bg.MaximumPathsIBGP)
@@ -2879,6 +2786,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 		for _, lr := range bg.ListenRanges {
 			w(1, "bgp listen range %s peer-group %s", lr.Prefix, lr.PeerGroup)
 		}
+		renderBGPTemplates(w, bg) // bgp_template.go
 		groups := make([]string, 0, len(bg.PeerGroups))
 		for name := range bg.PeerGroups {
 			groups = append(groups, name)
@@ -2919,24 +2827,20 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 					lines = append(lines, "neighbor "+name+" next-hop wireguard-overlay")
 				}
 			}
+			activation := func(name string, n NeighborConfig) {
+				if hasFamily(n.Families, fam) {
+					lines = append(lines, fmt.Sprintf("neighbor %s activate", name))
+				} else if hasFamily(n.Deactivated, fam) {
+					lines = append(lines, fmt.Sprintf("no neighbor %s activate", name))
+				}
+			}
 			for _, name := range groups {
 				meshLines(name, bg.PeerGroups[name])
-				if contains(bg.PeerGroups[name].Families, fam) {
-					lines = append(lines, fmt.Sprintf("neighbor %s activate", name))
-				}
+				activation(name, bg.PeerGroups[name])
 			}
 			for _, n := range bg.Neighbors {
 				meshLines(n.Address, n)
-				fams := n.Families
-				if len(fams) == 0 {
-					if n.PeerGroup != "" {
-						continue // inherits the group's families
-					}
-					fams = []string{"ipv4", "ipv6"} // the default when none are configured
-				}
-				if contains(fams, fam) {
-					lines = append(lines, fmt.Sprintf("neighbor %s activate", n.Address))
-				}
+				activation(n.Address, n)
 			}
 			withRM := func(line, rm string) string {
 				if rm != "" {
@@ -3028,6 +2932,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 		if o.GRHelperDisable {
 			w(1, "graceful-restart helper disable")
 		}
+		renderIGPGR(w, "graceful-restart", o.GR) // ios_igpgr.go
 		if o.HelloInterval != 0 && o.HelloInterval != 10 {
 			w(1, "hello-interval %d", o.HelloInterval)
 		}
@@ -3039,8 +2944,10 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 				w(1, "passive-interface %s", i.Name)
 			}
 		}
+		renderIGPOptions(w, &o.IGPOptions) // protocols area (ios_protocols.go)
+		renderMaxMetric(w, o.MaxMetric)    // ospf6_maxmetric.go
 		for _, r := range o.Redistribute {
-			w(1, "redistribute %s", r)
+			w(1, "%s", igpRedistLine(r, o.RedistOptions[r]))
 		}
 		for _, a := range o.Areas {
 			if a.Type == "stub" || a.Type == "nssa" {
@@ -3073,6 +2980,10 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 		if o.GRHelperDisable {
 			w(1, "graceful-restart helper disable")
 		}
+		renderIGPGR(w, "nsf ietf", o.GR) // ios_igpgr.go
+		if o.LDPSync {                   // ldp_igp_sync.go
+			w(1, "mpls ldp sync")
+		}
 		if o.HelloInterval != 0 && o.HelloInterval != 10 {
 			w(1, "hello-interval %d", o.HelloInterval)
 		}
@@ -3084,8 +2995,10 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 				w(1, "passive-interface %s", ifLabel(i.Name, i.Address))
 			}
 		}
+		renderIGPOptions(w, &o.IGPOptions) // protocols area (ios_protocols.go)
+		renderOSPFv2(w, o)
 		for _, r := range o.Redistribute {
-			w(1, "redistribute %s", r)
+			w(1, "%s", igpRedistLine(r, o.RedistOptions[r]))
 		}
 		for _, a := range o.Areas {
 			switch a.Type {
@@ -3120,6 +3033,9 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 				}
 				w(1, "%s", l)
 			}
+			for _, l := range ospfFilterLines(a) { // protocols area (ospf_filter.go)
+				w(1, "%s", l)
+			}
 		}
 		sep()
 	}
@@ -3140,7 +3056,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 			}
 		}
 		for _, r := range is.Redistribute {
-			w(1, "redistribute %s", r)
+			w(1, "%s", isisRedistLine(is, r)) // protocols area (isis_redist.go, isis_levels.go)
 		}
 		sep()
 	}
@@ -3254,6 +3170,14 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 	}
 
 	renderPolicy(w, sep, c.Policy)
+	renderTracking(c, w, sep)
+	renderMWAN(c, w, sep) // multi-WAN (ios_mwan.go)
+	// HA: conntrack sync (ios_ha.go)
+	renderRedundancy(c, w, sep)
+	renderTFTP(c, w, sep) // services: tftp-server (tftp.go)
+	// services: sysctl, ip forward-protocol (sysctl.go, udp_forward.go)
+	renderSysctls(c, w, sep)
+	renderUDPForward(c, w, sep)
 
 	// static routes
 	for _, sr := range c.StaticRoutes {
@@ -3273,15 +3197,21 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 		sep()
 	}
 
+	renderObjectGroups(c, w, sep) // firewall: object groups
 	// NAT and firewall
+	renderConntrack(c.Conntrack, w, sep)
 	if f := c.Firewall; f != nil {
+		renderTimeRanges(f, w, sep)
 		renderExtACLs(f, w, sep)
+		renderMACACLs(f, w, sep) // bridge firewall (ios_fwbridge.go)
+		renderZones(f, w, sep)
 		renderNAT(f, w, sep)
 		renderNAT64(f, w, sep)
 		// a firewall with nothing configured (a bare "firewall" line) is still on: its
 		// ruleset is loaded. Nothing else would bring it back when the text is read.
-		if f.InputPolicy != "" || f.ForwardPolicy != "" || f.MSSClamp || len(f.Rules) > 0 || f.Acceleration != nil || fwEmpty(f) {
+		if f.InputPolicy != "" || f.ForwardPolicy != "" || f.MSSClamp || len(f.Rules) > 0 || f.Acceleration != nil || fwEmpty(f) || fwModeUsed(f) {
 			w(0, "firewall")
+			renderFWMode(f, w)
 			if f.InputPolicy != "" {
 				w(1, "input-policy %s", f.InputPolicy)
 			}
@@ -3312,10 +3242,14 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 				w(1, "%s", line)
 			}
 		}
-		if len(f.SourceNAT)+len(f.NATPools)+len(f.PortForwards)+len(f.NAT66) > 0 || f.InputPolicy != "" || f.ForwardPolicy != "" || f.MSSClamp || len(f.Rules) > 0 || f.Acceleration != nil || fwEmpty(f) {
+		if len(f.SourceNAT)+len(f.NATPools)+len(f.PortForwards)+len(f.NAT66) > 0 || f.InputPolicy != "" || f.ForwardPolicy != "" || f.MSSClamp || len(f.Rules) > 0 || f.Acceleration != nil || fwEmpty(f) || fwModeUsed(f) {
 			sep()
 		}
 	}
+	renderQoS(c.QoS, w, sep)             // QoS area (ios_qos.go)
+	renderKeyChains(c.KeyChains, w, sep) // protocols area (keychain.go)
+	renderPKI(c, w, sep)                 // PKI (ios_pki.go)
+	renderPPPServer(c, w, sep)           // PPPoE server: users and pools (pppoe_server.go)
 	w(0, "end")
 	return b.String()
 }
@@ -3354,55 +3288,6 @@ func configFromBytes(data []byte) (*Config, error) {
 		return parseConfig(data)
 	}
 	return parseIOS(string(data))
-}
-
-// redactIOS hides the web UI password in rendered configuration text. SSH users
-// ("username NAME ssh secret HASH") are left alone: they hold crypt(3) hashes, as on IOS,
-// and a client that edits and posts the text back must be able to return them unchanged.
-func redactIOS(text string) string {
-	var out []string
-	for _, l := range strings.Split(text, "\n") {
-		if f := strings.Fields(l); len(f) >= 4 && f[0] == "username" && f[2] == "secret" {
-			i := strings.Index(l, " secret ")
-			l = l[:i] + " secret " + redacted
-		}
-		out = append(out, l)
-	}
-	return strings.Join(out, "\n")
-}
-
-func staticRouteLine(sr StaticRoute, vrf string) string {
-	p := netip.MustParsePrefix(sr.Prefix)
-	v := ""
-	if vrf != "" {
-		v = "vrf " + vrf + " "
-	}
-	via := strings.TrimSpace(sr.Interface + " " + sr.NextHop)
-	line := ""
-	if p.Addr().Is4() {
-		line = fmt.Sprintf("ip route %s%s %s %s", v, p.Addr(), maskString(p.Bits()), via)
-	} else {
-		line = fmt.Sprintf("ipv6 route %s%s %s", v, p, via)
-	}
-	if sr.Distance != 0 {
-		line += fmt.Sprintf(" %d", sr.Distance)
-	}
-	if sr.NextHopVRF != "" {
-		line += " nexthop-vrf " + sr.NextHopVRF
-	}
-	if sr.BFD {
-		line += " bfd"
-		if sr.BFDMultihop {
-			line += " multi-hop"
-		}
-		if sr.BFDSource != "" {
-			line += " source " + sr.BFDSource
-		}
-		if sr.BFDProfile != "" {
-			line += " profile " + sr.BFDProfile
-		}
-	}
-	return line
 }
 
 func renderVRFDefs(w func(depth int, f string, a ...any), sep func(), vrfs []VRFConfig) {
@@ -3456,16 +3341,17 @@ func renderVRFBGP(w func(depth int, f string, a ...any), vrfs []VRFConfig) {
 		for _, fam := range []string{"ipv4", "ipv6"} {
 			var lines []string
 			for _, n := range vb.Neighbors {
-				fams := n.Families
-				if len(fams) == 0 {
-					fams = []string{"ipv4", "ipv6"}
-				}
-				if !contains(fams, fam) {
+				active := hasFamily(vrfFamilies(n), fam)
+				if !active && !hasFamily(n.Deactivated, fam) {
 					continue
 				}
 				lines = append(lines, fmt.Sprintf("neighbor %s remote-as %s", n.Address, remoteASText(n)))
 				renderNeighbor(func(_ int, f string, a ...any) { lines = append(lines, fmt.Sprintf(f, a...)) }, n)
-				lines = append(lines, fmt.Sprintf("neighbor %s activate", n.Address))
+				if active {
+					lines = append(lines, fmt.Sprintf("neighbor %s activate", n.Address))
+				} else {
+					lines = append(lines, fmt.Sprintf("no neighbor %s activate", n.Address)) // bgp_af.go
+				}
 			}
 			for _, nw := range vb.Networks {
 				p := netip.MustParsePrefix(nw)
@@ -3480,6 +3366,9 @@ func renderVRFBGP(w func(depth int, f string, a ...any), vrfs []VRFConfig) {
 				for _, r := range vb.Redistribute {
 					lines = append(lines, withRM("redistribute "+r, vb.RedistRouteMap[r]))
 				}
+			}
+			if d := vb.Distance; d != nil && fam == "ipv4" {
+				lines = append(lines, fmt.Sprintf("distance bgp %d %d %d", d.External, d.Internal, d.Local))
 			}
 			if len(lines) == 0 {
 				continue
@@ -3569,7 +3458,9 @@ func renderNeighborOptions(w func(int, string, ...any), n NeighborConfig) {
 	if n.HoldTime > 0 || n.Keepalive > 0 {
 		w(1, "neighbor %s timers %d %d", n.Address, n.Keepalive, n.HoldTime)
 	}
-	if n.Shutdown {
+	if n.Shutdown && n.ShutdownMessage != "" { // bgp_shutdown_msg.go
+		w(1, "neighbor %s shutdown message %s", n.Address, n.ShutdownMessage)
+	} else if n.Shutdown {
 		w(1, "neighbor %s shutdown", n.Address)
 	}
 	if n.NextHopUnchanged {
@@ -3634,6 +3525,7 @@ func renderNeighbor(w func(int, string, ...any), n NeighborConfig) {
 		w(1, "neighbor %s next-hop-ipv6 %s", n.Address, n.NextHopIPv6)
 	}
 	renderNeighborPolicy(w, n)
+	renderNeighborInherit(w, n) // bgp_template.go
 }
 
 // remoteASText is the remote-as argument: a number, "external" or "internal".

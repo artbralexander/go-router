@@ -1,0 +1,32 @@
+hostname home
+router-id 192.168.1.1
+ip routing
+ipv6 unicast-routing
+ip http server 192.168.1.1:8080
+username admin secret $6$abcdefgh$S6kh6E6bcTe9F2c2vMTwhNnYuo2NLPeXbH1cphJpcmDXOkEPa3cY3cmQ3sV8VnBYWr8nV0K7zOmnK9mZHcSmM0
+!
+!
+interface eth1
+ description lan
+ ip address 192.168.1.1 255.255.255.0
+ ipv6 address 2001:db8:1::1/64
+!
+interface eth2
+ description wan
+!
+router bgp 65010
+ bgp default ipv4-unicast
+ neighbor 192.168.1.2 remote-as 65011
+ neighbor 192.168.1.2 password homepass
+ !
+ address-family ipv4 unicast
+  neighbor 192.168.1.2 activate
+ exit-address-family
+ !
+ address-family ipv6 unicast
+  neighbor 192.168.1.2 activate
+ exit-address-family
+!
+ip route 0.0.0.0 0.0.0.0 203.0.113.1
+!
+end

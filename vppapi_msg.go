@@ -29,6 +29,8 @@ const (
 	vppMsgControlPingReply    = "control_ping_reply_f6b0b8ca"
 	vppMsgSetFlags            = "sw_interface_set_flags_f5aec1b8"
 	vppMsgSetFlagsReply       = "sw_interface_set_flags_reply_e8d4e804"
+	vppMsgSetPromisc          = "sw_interface_set_promisc_d40860d4"
+	vppMsgSetPromiscReply     = "sw_interface_set_promisc_reply_e8d4e804"
 	vppMsgAddDelAddress       = "sw_interface_add_del_address_5463d73b"
 	vppMsgAddDelAddressReply  = "sw_interface_add_del_address_reply_e8d4e804"
 	vppMsgSetTable            = "sw_interface_set_table_df42a577"
@@ -132,7 +134,7 @@ const vppSockclntCreateID = 15
 // vppMessages are the messages the client needs; a VPP without one is refused.
 var vppMessages = []string{
 	vppMsgSockclntDelete, vppMsgSockclntDeleteReply, vppMsgControlPing, vppMsgControlPingReply,
-	vppMsgSetFlags, vppMsgSetFlagsReply, vppMsgAddDelAddress, vppMsgAddDelAddressReply,
+	vppMsgSetFlags, vppMsgSetFlagsReply, vppMsgSetPromisc, vppMsgSetPromiscReply, vppMsgAddDelAddress, vppMsgAddDelAddressReply,
 	vppMsgSetTable, vppMsgSetTableReply, vppMsgSetMTU, vppMsgSetMTUReply, vppMsgIP6Enable, vppMsgIP6EnableReply,
 	vppMsgIPTableAddDel, vppMsgIPTableAddDelReply, vppMsgIPRouteAddDel, vppMsgIPRouteAddDelReply,
 	vppMsgIPRouteDump, vppMsgIPRouteDetails, vppMsgMPLSTableAddDel, vppMsgMPLSTableReply,
@@ -234,6 +236,9 @@ const (
 	vppPathNormal = 0
 	vppPathLocal  = 1
 	vppPathDrop   = 2
+	// FIB_API_PATH_TYPE_ICMP_UNREACH and _PROHIBIT: drop and answer with ICMP
+	vppPathUnreach  = 5
+	vppPathProhibit = 6
 
 	vppNHIP4  = 0
 	vppNHIP6  = 1
@@ -489,6 +494,15 @@ func vppIPTableMsg(id uint16, client, ctx uint32, add, v6 bool, table uint32) []
 
 // vppXconnectMsg sends what arrives on rx out of tx at layer 2 (enable), or
 // puts rx back into layer 3.
+// vppPromiscMsg sets an interface's promiscuous mode (accept frames for any
+// destination MAC).
+func vppPromiscMsg(id uint16, client, ctx, swIf uint32, on bool) []byte {
+	e := vppRequest(id, client, ctx)
+	e.u32(swIf)
+	e.bool(on)
+	return e.b
+}
+
 func vppXconnectMsg(id uint16, client, ctx, rx, tx uint32, enable bool) []byte {
 	e := vppRequest(id, client, ctx)
 	e.u32(rx)

@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"math/rand"
 	"net/netip"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -36,6 +37,13 @@ type RAIfaceConf struct {
 	// NAT64Prefix is sent in a PREF64 option (RFC 8781), so hosts can synthesize
 	// IPv6 addresses for IPv4 ones without DNS64.
 	NAT64Prefix string `json:"nat64_prefix,omitempty"`
+
+	PrefixOpts  []RAPrefixConf `json:"prefix_options,omitempty"` // prefixes with their own lifetimes or flags
+	MinInterval int            `json:"min_interval,omitempty"`   // seconds; default a third of Interval
+	Preference  string         `json:"router_preference,omitempty"`
+	Suppress    string         `json:"suppress,omitempty"` // "periodic" (answer solicitations only) or "all"
+	DNSSL       []string       `json:"dnssl,omitempty"`
+	Routes      []RARouteConf  `json:"routes,omitempty"`
 }
 
 // pref64Codes maps a NAT64 prefix length to its PREF64 prefix length code.
@@ -70,6 +78,11 @@ type raIface struct {
 	interval time.Duration
 	lifetime uint16
 	mtu      uint32
+
+	static      []raPrefix // prefixes with their own lifetimes or flags
+	routes      []raRoute
+	dnssl       []byte // encoded search list
+	minInterval time.Duration
 
 	mu      sync.Mutex
 	dynamic map[netip.Prefix]*raDynPrefix // learned from DHCPv6-PD
@@ -116,6 +129,7 @@ func appendPrefixInfo(b []byte, p netip.Prefix, valid, pref uint32) []byte {
 func (r *raIface) buildRA() []byte { return r.buildRAAt(time.Now()) }
 
 func (r *raIface) buildRAAt(now time.Time) []byte {
+	lifetime := r.lifetime
 	b := []byte{134, 0, 0, 0, 64, 0}
 	if r.cfg.Managed {
 		b[5] |= 0x80
@@ -123,7 +137,10 @@ func (r *raIface) buildRAAt(now time.Time) []byte {
 	if r.cfg.Other {
 		b[5] |= 0x40
 	}
-	b = binary.BigEndian.AppendUint16(b, r.lifetime)
+	if lifetime != 0 {
+		b[5] |= raPrf(r.cfg.Preference) << 3 // RFC 4191 2.2: 0 when not a default router
+	}
+	b = binary.BigEndian.AppendUint16(b, lifetime)
 	b = binary.BigEndian.AppendUint32(b, 0) // reachable time
 	b = binary.BigEndian.AppendUint32(b, 0) // retrans timer
 	if len(r.ifc.MAC) == 6 {
@@ -134,17 +151,12 @@ func (r *raIface) buildRAAt(now time.Time) []byte {
 		b = append(b, 5, 1, 0, 0)
 		b = binary.BigEndian.AppendUint32(b, r.mtu)
 	}
-	rdnss := append([]netip.Addr{}, r.rdnss...)
+	rdnss := append(slices.Clone(r.rdnss), r.selfDNS(now)...)
 	for _, p := range r.prefixes {
 		b = appendPrefixInfo(b, p, 2592000, 604800)
-		if r.cfg.RDNSSSelf {
-			for _, a := range r.ifc.Addr6 {
-				if p.Contains(a.Addr()) {
-					rdnss = append(rdnss, a.Addr())
-					break
-				}
-			}
-		}
+	}
+	for _, x := range r.static {
+		b = appendPrefixOpt(b, x)
 	}
 	r.mu.Lock()
 	dyn := make([]netip.Prefix, 0, len(r.dynamic))
@@ -163,9 +175,6 @@ func (r *raIface) buildRAAt(now time.Time) []byte {
 		}
 		secs := func(t time.Time) uint32 { return uint32(max(t.Sub(now), 0) / time.Second) }
 		b = appendPrefixInfo(b, p, secs(d.valid), secs(d.pref))
-		if r.cfg.RDNSSSelf {
-			rdnss = append(rdnss, p.Addr().Next()) // <prefix>::1 is assigned by the PD client
-		}
 	}
 	r.mu.Unlock()
 	if r.pref64.IsValid() {
@@ -180,6 +189,12 @@ func (r *raIface) buildRAAt(now time.Time) []byte {
 			b = append(b, a[:]...)
 		}
 	}
+	if len(r.dnssl) > 0 {
+		b = appendDNSSL(b, r.dnssl, uint32(r.interval/time.Second)*3)
+	}
+	for _, rt := range r.routes {
+		b = appendRouteInfo(b, rt)
+	}
 	return b
 }
 
@@ -190,6 +205,8 @@ type RADaemon struct {
 	openSock func(*ifaceInfo) (icmp6Conn, error)
 	resolve  func(name string) (*ifaceInfo, error)
 	retry    time.Duration
+
+	OnDNSChange func() // DNSAddrs changed (a delegated prefix came or went)
 }
 
 func newRADaemon(cfg *RAConfig) (*RADaemon, error) {
@@ -223,7 +240,10 @@ func newRADaemon(cfg *RAConfig) (*RADaemon, error) {
 			}
 			r.prefixes = append(r.prefixes, p.Masked())
 		}
-		if len(c.Prefixes) == 0 {
+		if err := r.loadOptions(c); err != nil {
+			return nil, fmt.Errorf("ra %s: %w", c.Name, err)
+		}
+		if len(c.Prefixes) == 0 && len(c.PrefixOpts) == 0 {
 			for _, p := range info.Addr6 {
 				if p.Bits() == 64 && !p.Addr().IsLinkLocalUnicast() {
 					r.prefixes = append(r.prefixes, p.Masked())
@@ -293,22 +313,23 @@ func (d *RADaemon) serve(ctx context.Context, r *raIface) {
 		}
 	}
 	d.log.Info("advertising", "if", r.name, "prefixes", r.prefixes, "interval", r.interval)
-	go func() {
-		<-ctx.Done()
-		conn.Close()
-	}()
 	go d.listen(conn, r)
 	d.periodic(ctx, conn, r)
+	// No final advertisement with lifetime 0: the unit restarts on any change of its
+	// settings, and hosts would drop their default route each time.
+	conn.Close()
 }
 
 func (d *RADaemon) periodic(ctx context.Context, conn icmp6Conn, r *raIface) {
 	// RFC 4861 6.2.4: the first few advertisements are sent faster
 	initial := 3
 	for {
-		if err := conn.Send(allNodes, r.buildRA()); err != nil {
-			d.log.Warn("send", "if", r.ifc.Name, "err", err)
+		if r.cfg.Suppress == "" {
+			if err := conn.Send(allNodes, r.buildRA()); err != nil {
+				d.log.Warn("send", "if", r.ifc.Name, "err", err)
+			}
 		}
-		wait := r.interval/3 + time.Duration(rand.Int63n(int64(r.interval*2/3)))
+		wait := r.nextWait(rand.Int63n)
 		if initial > 0 {
 			initial--
 			wait = min(wait, 16*time.Second)
@@ -329,7 +350,7 @@ func (d *RADaemon) listen(conn icmp6Conn, r *raIface) {
 		if err != nil {
 			return
 		}
-		if len(pkt) < 8 || pkt[0] != 133 { // Router Solicitation
+		if len(pkt) < 8 || pkt[0] != 133 || r.cfg.Suppress == "all" { // Router Solicitation
 			continue
 		}
 		dst := allNodes
@@ -343,11 +364,67 @@ func (d *RADaemon) listen(conn icmp6Conn, r *raIface) {
 	}
 }
 
+// selfDNS is the router's own addresses the RA names as DNS servers (RDNSSSelf): on
+// each advertised on-link prefix the interface's address in it, and <prefix>::1 on
+// each delegated prefix, which the PD client assigns.
+func (r *raIface) selfDNS(now time.Time) []netip.Addr {
+	if !r.cfg.RDNSSSelf {
+		return nil
+	}
+	var out []netip.Addr
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	own := func(p netip.Prefix) {
+		for _, a := range r.ifc.Addr6 {
+			if p.Contains(a.Addr()) {
+				out = append(out, a.Addr())
+				return
+			}
+		}
+	}
+	for _, p := range r.prefixes {
+		own(p)
+	}
+	for _, x := range r.static {
+		if x.onLink {
+			own(x.p)
+		}
+	}
+	dyn := make([]netip.Prefix, 0, len(r.dynamic))
+	for p, d := range r.dynamic {
+		if !d.valid.IsZero() && now.Before(d.valid) {
+			dyn = append(dyn, p)
+		}
+	}
+	slices.SortFunc(dyn, func(a, b netip.Prefix) int { return a.Addr().Compare(b.Addr()) })
+	for _, p := range dyn {
+		out = append(out, p.Addr().Next())
+	}
+	return out
+}
+
+// DNSAddrs is, per interface, the router's own addresses its RAs give hosts as DNS
+// servers: where the DNS forwarder must listen. It changes with delegated prefixes;
+// OnDNSChange (set before Run) is called after each such change.
+func (d *RADaemon) DNSAddrs() map[string][]netip.Addr {
+	out := map[string][]netip.Addr{}
+	now := d.now()
+	for _, r := range d.ifaces {
+		if a := r.selfDNS(now); len(a) > 0 {
+			out[r.name] = a
+		}
+	}
+	return out
+}
+
 // SetPrefix is the DHCPv6-PD hook: advertise p on ifname (valid == 0 withdraws it).
 func (d *RADaemon) SetPrefix(ifname string, p netip.Prefix, valid, pref time.Duration) {
 	for _, r := range d.ifaces {
 		if r.name == ifname {
 			r.setDynamic(p, valid, pref, d.now())
+			if d.OnDNSChange != nil && r.cfg.RDNSSSelf {
+				d.OnDNSChange()
+			}
 			return
 		}
 	}
@@ -361,6 +438,12 @@ type RAStatus struct {
 	NAT64     string   `json:"nat64_prefix,omitempty"`
 	Interval  string   `json:"interval"`
 	Lifetime  int      `json:"router_lifetime"`
+
+	MinInterval string   `json:"min_interval,omitempty"`
+	Preference  string   `json:"router_preference,omitempty"`
+	Suppress    string   `json:"suppress,omitempty"`
+	DNSSL       []string `json:"dnssl,omitempty"`
+	Routes      []string `json:"routes,omitempty"`
 }
 
 func (d *RADaemon) Status() []RAStatus {
@@ -372,6 +455,23 @@ func (d *RADaemon) Status() []RAStatus {
 		}
 		for _, p := range r.prefixes {
 			s.Prefixes = append(s.Prefixes, p.String())
+		}
+		for _, x := range r.static {
+			t := fmt.Sprintf("%s valid %s preferred %s", x.p, lifetimeText(x.valid), lifetimeText(x.pref))
+			if !x.onLink {
+				t += " off-link"
+			}
+			if !x.auto {
+				t += " no-autoconfig"
+			}
+			s.Prefixes = append(s.Prefixes, t)
+		}
+		if r.minInterval > 0 {
+			s.MinInterval = r.minInterval.String()
+		}
+		s.Preference, s.Suppress, s.DNSSL = r.cfg.Preference, r.cfg.Suppress, r.cfg.DNSSL
+		for _, rt := range r.routes {
+			s.Routes = append(s.Routes, fmt.Sprintf("%s preference %s lifetime %s", rt.p, map[byte]string{0: "medium", 1: "high", 3: "low"}[rt.prf], lifetimeText(rt.lifetime)))
 		}
 		r.mu.Lock()
 		for p, dp := range r.dynamic {

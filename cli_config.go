@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -44,6 +45,10 @@ type cfgSession struct {
 
 	deferred bool   // commit mode: nothing applies until "commit"
 	base     string // the configuration the candidate started from
+
+	source    string   // how its changes are recorded ("" = cli or commit; merge)
+	typed     []string // commit mode: lines entered since the last commit, to replay on a conflict
+	typedFrom cfgSnap  // where they were entered
 }
 
 // cfgSnap is a restorable editing state: the tree as text plus where in it we are.
@@ -118,26 +123,57 @@ func (s *cfgSession) root() *cliNode {
 	if isAFMode(s.mode()) {
 		ch = append(ch, kw("exit-address-family", "Return to BGP configuration"))
 	}
+	switch s.mode() { // bgp_template.go
+	case modeBGPSessTmpl:
+		ch = append(ch, kw("exit-peer-session", "Exit from template configuration mode"))
+	case modeBGPPolTmpl:
+		ch = append(ch, kw("exit-peer-policy", "Exit from template configuration mode"))
+	}
 	return &cliNode{children: ch}
 }
 
-func (c *cliCtx) configure() error {
-	text, err := c.getText("/api/config/ios")
+func (c *cliCtx) configure() error { return c.configureAs("") }
+
+// configureAs runs a configuration session; source "merge" is "copy FILE running-config".
+func (c *cliCtx) configureAs(source string) error {
+	if c.priv > 0 && c.priv < privAdmin {
+		return errNotPrivileged // the API refuses the change anyway (system area)
+	}
+	text, err := c.readRunning()
 	if err != nil {
 		return err
 	}
-	s := &cfgSession{c: c, exec: cliTree(), tree: parseCfgTree(text), modes: []string{modeGlobal}}
+	closeSession, err := c.openConfigSession(c.mgmt.lock) // cli_cfgmgmt.go
+	if err != nil {
+		return err
+	}
+	defer closeSession()
+	s := &cfgSession{c: c, exec: cliTree(), tree: parseCfgTree(text), modes: []string{modeGlobal}, source: source}
 	s.cur = renderCfgTree(s.tree)
 	s.good = s.snapshot()
-	fmt.Fprintln(c.out, "Enter configuration commands, one per line.  End with CNTL/Z.")
-	s.startCommitMode()
+	s.typedFrom = s.good
+	if source != "merge" { // a merge applies as one paste, whatever the commit mode
+		fmt.Fprintln(c.out, "Enter configuration commands, one per line.  End with CNTL/Z.")
+		s.startCommitMode()
+	}
 	c.candidate = s
-	defer func() { c.cur = nil; c.candidate = nil }()
+	defer func() { c.cur = nil; c.candidate = nil; s.trialNote() }()
 	for {
 		c.cur = s.root()
+		c.noteCleared()
 		line, err := c.readLine(s.prompt())
 		if err != nil { // EOF: like "end"
 			line = "end"
+		}
+		c.noteCleared()                   // also when it happened while the operator was typing this line
+		if strings.HasSuffix(line, "?") { // piped input; the line editor answers "?" itself
+			for _, l := range help(c.cur, strings.TrimSuffix(line, "?")) {
+				fmt.Fprintln(c.out, l)
+			}
+			continue
+		}
+		if !c.aaaConfigLine(line) { // AAA area: command authorization (cli_aaa.go)
+			continue
 		}
 		if s.deferred {
 			if handled, done := s.commitCommand(line); handled {
@@ -147,11 +183,15 @@ func (c *cliCtx) configure() error {
 				continue
 			}
 		}
+		enabling := !s.deferred && !s.commitModeOn()
 		done, err := s.handle(line)
 		if done {
 			return err
 		}
-		if s.dirty && !s.pendingInput() && !s.incompleteInterface() {
+		// "service commit-mode" applies at once, also amid pasted or piped lines, so that
+		// the lines after it wait for "commit"
+		enabling = enabling && s.source == "" && s.commitModeOn()
+		if s.dirty && (!s.pendingInput() || enabling) && !s.incompleteInterface() {
 			s.flush()
 		}
 	}
@@ -193,6 +233,9 @@ func (s *cfgSession) handle(line string) (bool, error) {
 	if isAFMode(s.mode()) && strings.EqualFold(first, "exit-address-family") {
 		first = "exit"
 	}
+	if m := s.mode(); (m == modeBGPSessTmpl && strings.EqualFold(first, "exit-peer-session")) || (m == modeBGPPolTmpl && strings.EqualFold(first, "exit-peer-policy")) {
+		first = "exit" // bgp_template.go
+	}
 	word := ""
 	for _, w := range []string{"exit", "end", "do", "no"} {
 		if strings.HasPrefix(w, strings.ToLower(first)) && (len(first) >= 2 || w == "no" || w == "do") {
@@ -211,7 +254,7 @@ func (s *cfgSession) handle(line string) (bool, error) {
 		if len(s.stack) == 0 {
 			return s.leave(), nil
 		}
-		s.batch = append(s.batch, line)
+		s.record(line)
 		s.stack = s.stack[:len(s.stack)-1]
 		s.modes = s.modes[:len(s.modes)-1]
 		s.settle()
@@ -224,10 +267,10 @@ func (s *cfgSession) handle(line string) (bool, error) {
 		err := s.c.exec(s.exec, rest)
 		return errors.Is(err, errExit), nil
 	case "no":
-		s.batch = append(s.batch, line)
+		s.record(line)
 		s.negate(s.c.nameLine(rest))
 	default:
-		s.batch = append(s.batch, line)
+		s.record(line)
 		s.set(s.c.nameLine(line))
 	}
 	s.after()
@@ -288,6 +331,9 @@ func (s *cfgSession) flush() {
 	err := s.apply(s.cur)
 	if err == nil {
 		s.dirty, s.batch, s.good = false, nil, s.snapshot()
+		if s.source == "" && s.commitModeOn() {
+			s.startCommitMode() // "service commit-mode" was just applied: the next lines wait for "commit"
+		}
 		return
 	}
 	lines := s.batch
@@ -296,7 +342,7 @@ func (s *cfgSession) flush() {
 		// the router may have applied it: continue from what it runs, not from the
 		// text before the change, which a later command would post back
 		fmt.Fprintf(s.c.out, "%% %v\n", err)
-		if text, e := s.c.getText("/api/config/ios"); e == nil {
+		if text, e := s.c.readRunning(); e == nil {
 			sn := s.snapshot()
 			sn.text = text
 			s.restore(sn)
@@ -332,13 +378,20 @@ func (s *cfgSession) apply(text string) error {
 		}
 	}
 	s.c.applied = ""
-	if err := s.c.postText("/api/config?save=0", text); err != nil {
+	path := s.c.configPath(s.postSource())
+	err := s.c.postText(path, text)
+	if errors.As(err, new(errConflict)) && !s.deferred && s.rebase(s.batch, s.good) == nil {
+		// someone else changed the running configuration: these lines now go on top of it
+		err = s.c.postText(path, s.cur)
+	}
+	if err != nil {
 		return err
 	}
 	if s.c.applied == "" { // applied live: nothing restarts
 		if msg := s.c.waitBack(); msg != "" {
 			return startError(msg)
 		}
+		_, _ = s.c.readRunning() // the new base after the restart
 	}
 	was := s.c.cisco
 	s.c.refreshNaming()
@@ -351,7 +404,7 @@ func (s *cfgSession) apply(text string) error {
 // respell rereads the configuration after the naming scheme changed and goes back to the
 // mode the session was in.
 func (s *cfgSession) respell() {
-	text, err := s.c.getText("/api/config/ios")
+	text, err := s.c.readRunning()
 	if err != nil {
 		return
 	}
@@ -464,8 +517,24 @@ func nodeAt(root *cliNode, canon []string, k int) *cliNode {
 	return n
 }
 
+// aclEntryIs reports whether an access-list line "[sequence] N ENTRY" is ENTRY:
+// as on IOS, "no ENTRY" removes the entry whatever its sequence number.
+func aclEntryIs(mode, line, text string) bool {
+	if mode != modeACL && mode != modeExtACL && mode != modeIPv6ACL && mode != modeMACACL {
+		return false
+	}
+	seq, rest, _ := strings.Cut(strings.TrimPrefix(line, "sequence "), " ")
+	if _, err := strconv.Atoi(seq); err != nil {
+		return false
+	}
+	return rest == text
+}
+
 func tokensHavePrefix(line string, prefix []string) bool {
 	t := strings.Fields(line)
+	if slices.ContainsFunc(prefix, func(w string) bool { return strings.Contains(w, " ") }) {
+		prefix = strings.Fields(strings.Join(prefix, " ")) // free text (LINE) is one argument of several words
+	}
 	if len(t) < len(prefix) {
 		return false
 	}
@@ -486,6 +555,21 @@ func (s *cfgSession) set(line string) {
 	if n.mode == modeIf && !s.checkInterface(canon, false) {
 		return
 	}
+	if nc, ok, err := s.trunkAllowedEdit(canon); err != nil { // interfaces area (cli_iface.go)
+		s.report(line, err)
+		return
+	} else if ok {
+		if n, canon, err = s.resolve(strings.Join(nc, " "), false); err != nil {
+			s.report(line, err)
+			return
+		}
+	}
+	if ok, err := s.aclResequenceEdit(canon); ok { // acl_reseq.go
+		if err != nil {
+			s.report(line, err)
+		}
+		return
+	}
 	text := strings.Join(canon, " ")
 	list := s.container()
 	root := iosGrammar()[s.mode()]
@@ -499,6 +583,11 @@ func (s *cfgSession) set(line string) {
 			}
 		}
 		l := &cfgLine{text: text}
+		if s.mode() == modeGlobal && len(canon) == 3 && canon[0] == "router" && canon[1] == "bgp" {
+			// a new BGP instance follows IOS activation rules; text without this line is
+			// read as written for earlier versions (bgp_af.go)
+			l.children = []*cfgLine{{text: "bgp default ipv4-unicast"}}
+		}
 		*list = append(*list, l)
 		s.stack = append(s.stack, l)
 		s.modes = append(s.modes, n.mode)
@@ -517,6 +606,9 @@ func (s *cfgSession) set(line string) {
 		lt := strings.TrimPrefix(l.text, "no ")
 		if lt == text && l.text == text {
 			return // already configured
+		}
+		if l.text == "no "+text && n.neg {
+			continue // "no X" was the setting: X replaces it
 		}
 		if ln, lc, _, err := parseCanon(root, lt, false); err == nil && (!n.multi || n.keyLen > 0) {
 			// the same setting configured differently: replace it
@@ -568,7 +660,7 @@ func (s *cfgSession) negate(line string) {
 	var keep []*cfgLine
 	removed, leftVRF := 0, ""
 	for _, l := range *list {
-		if tokensHavePrefix(l.text, canon) {
+		if tokensHavePrefix(l.text, canon) || aclEntryIs(s.mode(), l.text, text) {
 			removed++
 			if name, ok := strings.CutPrefix(l.text, "vrf forwarding "); ok && s.mode() == modeIf {
 				leftVRF = name
@@ -581,12 +673,15 @@ func (s *cfgSession) negate(line string) {
 		keep = s.dropAddresses(keep, "disabling", leftVRF)
 	}
 	*list = keep
+	s.negateCascade(canon) // cli_negate.go
 	// As on IOS, removing a neighbor also removes what was said about it in the address
 	// families; left behind, those lines would name a neighbor with no remote-as.
 	if s.mode() == modeBGP && len(canon) >= 2 && canon[0] == "neighbor" && (len(canon) == 2 || canon[2] == "remote-as") {
 		for _, l := range *list {
 			if strings.HasPrefix(l.text, "address-family ") && !strings.Contains(l.text, " vrf ") {
-				l.children = slices.DeleteFunc(l.children, func(c *cfgLine) bool { return tokensHavePrefix(c.text, canon[:2]) })
+				l.children = slices.DeleteFunc(l.children, func(c *cfgLine) bool {
+					return tokensHavePrefix(strings.TrimPrefix(c.text, "no "), canon[:2])
+				})
 			}
 		}
 	}
@@ -654,6 +749,7 @@ func (c *cliCtx) showRA() error {
 		if r.NAT64 != "" {
 			fmt.Fprintf(c.out, "  nat64 prefix %s\n", r.NAT64)
 		}
+		showRAExtra(c.out, r)
 	}
 	return nil
 }
@@ -700,6 +796,10 @@ func (c *cliCtx) postText(path, body string) error {
 	}
 	req.Header.Set("Content-Type", "text/plain")
 	req.Header.Set("X-Requested-With", "bgprouter")
+	c.identify(req) // session, user and base: cli_cfgmgmt.go
+	if c.mgmt.base != "" && strings.HasPrefix(path, "/api/config?") {
+		req.Header.Set(hdrBase, c.mgmt.base)
+	}
 	resp, err := cl.Do(req)
 	if err != nil {
 		if isTimeout(err) {
@@ -710,8 +810,14 @@ func (c *cliCtx) postText(path, body string) error {
 	defer resp.Body.Close()
 	b, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode != 200 {
-		var e struct{ Error string }
+		var e struct {
+			Error    string
+			Conflict bool
+		}
 		if jsonUnmarshal(b, &e) == nil && e.Error != "" {
+			if e.Conflict {
+				return errConflict{e.Error}
+			}
 			return errors.New(e.Error)
 		}
 		return errors.New(strings.TrimSpace(string(b)))
@@ -722,6 +828,7 @@ func (c *cliCtx) postText(path, body string) error {
 	if jsonUnmarshal(b, &ok) == nil {
 		c.applied = ok.Applied
 	}
+	c.sent(b)
 	return nil
 }
 
@@ -734,6 +841,7 @@ func (c *cliCtx) postJSON(path, body string, out any) error {
 	}
 	req.Header.Set("Content-Type", "text/plain")
 	req.Header.Set("X-Requested-With", "bgprouter")
+	c.identify(req)
 	resp, err := cl.Do(req)
 	if err != nil {
 		return apiUnreachable(c.api, err)
