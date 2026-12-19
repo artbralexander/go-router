@@ -409,6 +409,7 @@ func (c *cliCtx) showBGPNeighbors(addr string) error {
 				fmt.Fprintf(c.out, "      %s: %s negotiated\n", famTitle[k], n.AddPath[k])
 			}
 		}
+		c.showNeighborGR(n.GR) // cli_bgpgr.go
 		fmt.Fprintln(c.out, "  Message statistics:")
 		fmt.Fprintf(c.out, "    Total messages: %d received, %d sent\n", n.MsgIn, n.MsgOut)
 		if n.Malformed > 0 || n.Discarded > 0 {
@@ -664,6 +665,9 @@ func (c *cliCtx) showBGPPrefix(fam, arg string) error {
 		}
 		if r.Inaccessible { // as on IOS: a path with an unreachable next hop is not valid
 			attrs = slices.DeleteFunc(attrs, func(s string) bool { return s == "valid" })
+		}
+		if r.Stale {
+			attrs = append(attrs, "stale") // kept for a restarting neighbor, as FRR shows it
 		}
 		if r.Best && r.BestReason != "" {
 			attrs = append(attrs, "best ("+r.BestReason+")") // as FRR shows it

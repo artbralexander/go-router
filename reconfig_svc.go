@@ -41,6 +41,9 @@ func (r *Router) bgpUnit() *unit {
 				r.ensureBFD(c)
 			}
 			b.pol, b.bfd = c.policy, r.bfd
+			if !r.live {
+				r.gr.join(b) // graceful restart (bgp_grrestart.go)
+			}
 			r.bgp = b
 			r.bgpRef.Store(b)
 			r.onStop("bgp", func() {

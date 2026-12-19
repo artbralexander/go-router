@@ -188,7 +188,11 @@ func (r *Router) startVRF(uname, name string, c *Config) (err error) {
 			return fmt.Errorf("vrf %s l3vni %d: %w", name, vc.VNI, err)
 		}
 		vni := vc.VNI
-		r.onStop(uname, func() { _ = m.dp.DeleteL3VNI(vni) })
+		r.onStop(uname, func() {
+			if !grExiting.Load() { // kept by a graceful BGP restart (bgp_grrestart.go)
+				_ = m.dp.DeleteL3VNI(vni)
+			}
+		})
 	}
 	mpls := mplsAvailable()
 	if mpls {
@@ -225,6 +229,9 @@ func (r *Router) startVRF(uname, name string, c *Config) (err error) {
 			return fmt.Errorf("vrf %s: %w", name, err)
 		}
 		v.bgp.vrf = name
+		if !r.live {
+			r.gr.join(v.bgp) // graceful restart (bgp_grrestart.go)
+		}
 		v.bgp.pol = c.policy
 		v.bgp.bfd = r.bfd
 		if md := r.bgp.mdns.Load(); md != nil {

@@ -187,6 +187,13 @@ the further DHCP clients.
 - **VRF**: the uplinks may be in a VRF (all in the same one); the default route and the
   rules then use the VRF's table.
 - At most 7 uplinks (three mark bits).
+- **DHCPv6 prefix delegation on one uplink only.** The further DHCP clients take no PD
+  options (`prefix delegation ... belong to one WAN interface`). PD per uplink is not a
+  small change: the LAN would carry a prefix per uplink (or follow the active one), RAs
+  would have to deprecate the prefix of an uplink that fails, and every packet sourced from
+  an uplink's prefix must leave through that uplink (source-specific routing, or NPTv6),
+  or the other ISP drops it (BCP 38). Until then, IPv6 LAN addressing follows the first
+  uplink, and IPv6 failover to another uplink needs NAT66 or NPTv6 there.
 - The static WAN mode (`wan` with a static address in JSON) cannot be combined; give the
   interface an address and the uplink `ip next-hop`.
 - Connections are not moved back when a better uplink recovers: only new connections use

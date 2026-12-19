@@ -276,10 +276,16 @@ type bgpOpenMsg struct {
 	sawMP        bool
 	// graceful restart (RFC 4724): advertised restart time (0 = capability absent
 	// when encoding), the peer's restart flag and its per-family forwarding bits
+	// (encoding: GRRestarted sets the Restart State bit, GRFams the forwarding bits)
 	GRTime      uint16
 	GRRestarted bool
 	GRFams      map[afiSafi]bool
 	GRSeen      bool
+	// GRNotify is the N bit of RFC 8538: graceful restart also after a NOTIFICATION
+	// other than a Hard Reset.
+	GRNotify bool
+	// GRListed: every family the decoded capability lists, forwarding bit or not
+	GRListed map[afiSafi]bool
 	// AddPath is the ADD-PATH capability (RFC 7911): per family 1 = receive, 2 = send, 3 = both.
 	AddPath map[afiSafi]uint8
 	// MeshCode and MeshFams are the mesh-membership capability: when MeshCode is not 0,
@@ -362,10 +368,21 @@ func encodeOpen(o *bgpOpenMsg) []byte {
 	}
 	if o.GRTime > 0 {
 		caps = append(caps, 64, byte(2+4*len(o.Families)))
-		caps = binary.BigEndian.AppendUint16(caps, o.GRTime&0xfff)
+		flags := o.GRTime & 0xfff
+		if o.GRRestarted {
+			flags |= 0x8000
+		}
+		if o.GRNotify {
+			flags |= 0x4000
+		}
+		caps = binary.BigEndian.AppendUint16(caps, flags)
 		for _, f := range o.Families {
+			var fwd byte
+			if o.GRFams[f] {
+				fwd = 0x80
+			}
 			caps = binary.BigEndian.AppendUint16(caps, f.afi())
-			caps = append(caps, f.safi(), 0)
+			caps = append(caps, f.safi(), fwd)
 		}
 	}
 
@@ -498,8 +515,10 @@ func decodeOpen(b []byte) (_ *bgpOpenMsg, err error) {
 				if clen >= 2 {
 					v := binary.BigEndian.Uint16(cv)
 					o.GRSeen, o.GRRestarted, o.GRTime = true, v&0x8000 != 0, v&0xfff
-					o.GRFams = map[afiSafi]bool{}
+					o.GRNotify = v&0x4000 != 0
+					o.GRFams, o.GRListed = map[afiSafi]bool{}, map[afiSafi]bool{}
 					for t := cv[2:]; len(t) >= 4; t = t[4:] {
+						o.GRListed[mkFam(binary.BigEndian.Uint16(t), t[2])] = true
 						if t[3]&0x80 != 0 {
 							o.GRFams[mkFam(binary.BigEndian.Uint16(t), t[2])] = true
 						}
