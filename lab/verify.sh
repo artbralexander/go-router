@@ -97,6 +97,9 @@ check "host2 -> host1 across VXLAN" docker exec frr-evpn ip netns exec host2 pin
 check "no MAC flapping: host2 MAC not learned as local on go-router" sh -c '! docker exec go-router bgprouter cli -c "show evpn mac" | grep -q "$(docker exec frr-evpn ip netns exec host2 ip -br link show eth0 | awk "{print \$3}").*local"'
 
 echo "== VRF red: EVPN type-5 routes (L3VNI 5000, symmetric IRB) =="
+# lab precondition, not the Go router: FRR 10.2.1 can bind L3VNI 5000 to a second, automatic
+# "red" instance when zebra reports the VNI before bgpd reads its config (lab/frr-evpn/setup.sh)
+wait_for 30 "lab: FRR-EVPN has one BGP instance for VRF red (no L3VNI startup race)" sh -c 'test "$(docker exec frr-evpn vtysh -c "show bgp vrfs" | grep -c " red ")" = 1'
 wait_for 60 "FRR imported our type-5 10.200.1.0/24 into vrf red" sh -c 'docker exec frr-evpn vtysh -c "show ip route vrf red 10.200.1.0/24" | grep -q "10.91.4.2"'
 wait_for 30 "FRR imported our type-5 2001:db8:200:1::/64 into vrf red" sh -c 'docker exec frr-evpn vtysh -c "show ipv6 route vrf red 2001:db8:200:1::/64" | grep -Eq "10.91.4.2|::ffff:a5b:402"'
 wait_for 60 "go-router imported FRR type-5 10.200.2.0/24 (vxlan, vni 5000)" sh -c 'docker exec go-router bgprouter cli -c "show ip route vrf red" | grep -q "10.200.2.0/24.*via 10.91.4.3.* onlink, vni 5000"'
