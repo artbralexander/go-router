@@ -773,6 +773,33 @@ form), and its settings with `no` in the group's mode. JSON: `vrrp[]` with `inte
 `advertise_ms`, `tracks` (`track`, `decrement`), `description`, `shutdown`, `virtual_mac`,
 `sync_group`.
 
+## Conntrack synchronisation (HA pairs)
+
+Two NAT/firewall routers in a VRRP pair copy their connection tracking tables over a
+dedicated link, so that connections survive a failover with the same NAT binding. The full
+guide is [ha.md](ha.md).
+
+```
+interface eth0
+ vrrp delay minimum 5 reload 30           ! hold the interface's groups back after a fault / the start
+!
+redundancy
+ conntrack sync interface sync peer 10.255.0.2   ! unicast; without peer: multicast 225.0.0.50
+ conntrack sync key 7c1b0f5e9a2d48c3             ! required, HMAC-SHA256, same on both routers
+ conntrack sync group LAN                        ! the VRRP sync-group that commits (default: any group)
+ conntrack sync port 3780                        ! default
+ conntrack sync resync-interval 300              ! seconds between bulk transfers (default)
+ conntrack sync purge-timeout 60                 ! own connections' timeout after losing mastership
+ conntrack sync mark-mask 0x0800ffff             ! mark bits copied (default all)
+ conntrack sync ignore 192.0.2.0/24              ! connections not synchronised
+```
+
+The configuration needs VRRP groups, and a `group` that some VRRP group names as its
+`sync-group`. Translate to a shared VRRP address (`ip nat pool` of it), not to an
+interface's own address. JSON: `redundancy` with `conntrack_sync` (`interface`, `peer`,
+`group`, `key`, `port`, `resync_interval`, `purge_timeout`, `mark_mask`, `ignore`) and
+`vrrp_delays[]` (`interface`, `minimum`, `reload`).
+
 ## Administrative distances
 
 The RIB of each VRF selects one route per prefix by distance. The lowest distance wins.

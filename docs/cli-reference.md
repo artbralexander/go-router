@@ -179,6 +179,10 @@ See [multi-wan.md](multi-wan.md) and [vrrp.md](vrrp.md).
 | `show vrrp interface WORD` | The groups of one interface, in detail |
 | `show vrrp interface WORD brief` | The same, one line per group |
 | `show vrrp vrf NAME [brief\|detail]` | The groups in a VRF |
+| `show redundancy` | HA summary ([ha.md](ha.md)): per VRRP group state, since when, sync group and flags (split brain); sync groups as a whole; VRRP delays; conntrack sync role, peer, cache and last commit; the last 32 state changes; `GET /api/redundancy` |
+| `show conntrack sync` | Conntrack synchronisation: link, transport, port, this node's role, the peer (node, address, role, last heard), whether a whole table arrived, cache size, last bulk transfers, split brain, last commit, counters; `GET /api/conntrack/sync` |
+| `show conntrack sync statistics` | The counters: messages and entries both ways, send errors, authentication failures, malformed, stale, duplicates or replays, lost messages, bulk requests and transfers, kernel event overflows, peer restarts, split brains, commits, local events not synchronised |
+| `show conntrack sync cache` | The peer's connections this router would commit at a takeover, with zone, VRF and mark; `GET /api/conntrack/sync/cache` |
 
 ## BGP
 
@@ -538,6 +542,8 @@ NAT and connection tracking clear commands ([nat.md](nat.md#clearing)):
 | `clear nat66 translation *` | Delete every translated IPv6 connection |
 | `clear conntrack FILTERS` | Delete the connections the `show conntrack` filters select, translated or not |
 | `clear conntrack all` | Empty the connection table |
+| `clear conntrack sync` | Drop the conntrack synchronisation cache and request the peer's whole table ([ha.md](ha.md)); `POST /api/conntrack/sync/clear` |
+| `clear conntrack sync statistics` | Reset the synchronisation counters (`?what=statistics`) |
 
 ## Other
 
@@ -740,7 +746,7 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/wan` | WAN status including DHCPv6-PD, or 404 when unconfigured |
 | `/api/wan/uplinks` | Status of the further DHCP clients of multi-WAN (one entry per interface, as `/api/wan`) |
 | `/api/multi-wan` | Multi-WAN: `configured`, `vrf`, `hash`, `error`, and `uplinks[]` with `name`, `interface`, `state`, `reason`, `gateway`, `gateway6`, `address`, `track`, `track_up`, `weight`, `metric`, `share_ipv4`, `share_ipv6`, `mark`, `table`, `flush_connections`, `last_change`, `changes`, `connections_flushed`, `new_connections` |
-| `/api/vrrp` | VRRP groups (`?vrf=NAME`): `interface`, `id`, `family`, `vrf`, `state` (Init, Backup, Master, Fault, Shutdown), `reason`, `addresses`, `priority`, `effective_priority`, `preempt`, `preempt_delay`, `advertise_ms`, `master_address`, `master_advertise_ms`, `local_address`, `virtual_mac`, `mac`, `sync_group`, `tracks` (`track`, `decrement`, `up`), `last_change`, `master_transitions`, `adverts_sent`, `adverts_received` |
+| `/api/vrrp` | VRRP groups (`?vrf=NAME`): `interface`, `id`, `family`, `vrf`, `state` (Init, Backup, Master, Fault, Shutdown), `reason`, `addresses`, `priority`, `effective_priority`, `preempt`, `preempt_delay`, `advertise_ms`, `master_address`, `master_advertise_ms`, `local_address`, `virtual_mac`, `mac`, `sync_group`, `tracks` (`track`, `decrement`, `up`), `last_change`, `master_transitions`, `adverts_sent`, `adverts_received`, `split_brain` (another master keeps advertising), `split_brains`, `sync_split_brain` (the conntrack sync peer is master too) |
 | `/api/dns` | DNS forwarder status, or 404 when unconfigured. `busy` counts queries that arrived with every upstream slot taken |
 | `/api/dns/cache` | DNS cache entries (`?name=` filters, `?limit=` caps, default 1000) and the total, or 404 when unconfigured |
 | `/api/dns/cache/clear` | POST: empty the DNS cache, or one name with `?name=`; returns the number of entries dropped |
@@ -750,6 +756,10 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/dns/dnssec/test` | `GET ?name=N&type=T&vrf=V`: validate a name from scratch and return `state`, `reason`, `ede`, `rcode`, `answer` and `trace`. Local socket only (it sends queries upstream); 400 when validation is off |
 | `/api/ra` | Router advertisement status, or 404 when unconfigured |
 | `/api/firewall` | Firewall, NAT and port-forward state |
+| `/api/redundancy` | HA summary: `vrrp` (as `/api/vrrp`), `sync_groups` (`name`, `state`, `members`), `conntrack_sync` (as below), `vrrp_delays`, `boot_time`, `transitions` (`time`, `interface`, `id`, `family`, `vrf`, `from`, `to`, `reason`) |
+| `/api/conntrack/sync` | Conntrack synchronisation: `interface`, `vrf`, `transport`, `port`, `group`, `error`, `node`, `master`, `peer_state`, `peer_node`, `peer_address`, `peer_master`, `peer_last_heard`, `synced`, `cache_entries`, `split_brain`, `resync_interval`, `last_bulk_received`, `last_bulk_sent`, `statistics`, `last_commit` (`at`, `entries`, `created`, `updated`, `failed`, `duration_ms`, `error`); 404 when not configured |
+| `/api/conntrack/sync/cache` | The synchronisation cache, as `/api/conntrack` entries |
+| `/api/conntrack/sync/clear` | POST: drop the cache and request a bulk transfer; `?what=statistics` resets the counters |
 | `/api/nat/translations` | NAT translations; `?family=ipv6` for NAT66, filters as for `/api/conntrack` |
 | `/api/nat/statistics` | NAT statistics: interfaces, per-statement counters, pools, table size |
 | `/api/nat/clear` | POST: delete translated connections, `?all=1` or filters (`inside-global`, `inside-local`, `outside`, `proto`, ...; `family=ipv6` for NAT66); answers `{"deleted": N}` |

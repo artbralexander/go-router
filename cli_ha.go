@@ -129,6 +129,15 @@ func (c *cliCtx) showVRRP(brief bool, iface string) error {
 		if s.SyncGroup != "" {
 			fmt.Fprintf(c.out, "  Sync group %s\n", s.SyncGroup)
 		}
+		if s.SplitBrain {
+			fmt.Fprintln(c.out, "  SPLIT BRAIN: another master keeps advertising")
+		}
+		if s.SyncSplitBrain {
+			fmt.Fprintln(c.out, "  SPLIT BRAIN: the conntrack sync peer is master too")
+		}
+		if s.SplitBrains > 0 {
+			fmt.Fprintf(c.out, "  Split brain episodes %d\n", s.SplitBrains)
+		}
 		switch {
 		case s.State == "Master":
 			fmt.Fprintf(c.out, "  Master Router is %s (local), priority is %d\n", s.Local, s.EffectivePriority)

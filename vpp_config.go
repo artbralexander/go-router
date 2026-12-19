@@ -357,6 +357,7 @@ func vppBaseModes(c *Config) map[string]string {
 	for _, g := range c.VRRP {
 		set(g.Interface, "VRRP")
 	}
+	haVPPModes(c, set) // HA: the conntrack sync link (ctsync_unit.go)
 	// VPP's pppoe plugin is an access concentrator for a control plane in
 	// VPP: it cannot send a client's broadcast discovery, nor pass the
 	// server's own IP packets to subscribers (docs/vpp.md#pppoe)
