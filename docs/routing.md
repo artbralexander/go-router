@@ -522,7 +522,10 @@ flooding and origination, [isis_spf.go](../isis_spf.go), [isis_auth.go](../isis_
   area; Level-1-only routers then install `0.0.0.0/0` and `::/0` towards the closest
   attached router (`ignore-attached-bit` turns that off). Level-1 prefixes are leaked into
   Level 2 with the up/down bit clear; `redistribute isis level-2 into level-1` leaks
-  Level-2 routes down with the bit set. A Level-1 route beats a Level-2 route to the same
+  Level-2 routes down with the bit set, filtered by its optional route-map
+  ([isis_levels.go](../isis_levels.go)). `redistribute PROTO level-1|level-2|level-1-2`
+  chooses the levels a redistributed protocol enters; without it, Level 2 if the router
+  runs it, else Level 1. A Level-1 route beats a Level-2 route to the same
   prefix unless it was leaked down.
 - **Circuits:** point-to-point (RFC 5303 three-way handshake, the default) and
   `isis network broadcast` with DIS election by priority then MAC, pseudonode LSPs,

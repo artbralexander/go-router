@@ -1628,9 +1628,9 @@ router isis
  maximum-paths N                               ! default 8
  advertise passive-only
  set-attached-bit | ignore-attached-bit | ignore-lsp-errors
- redistribute isis level-2 into level-1        ! leak L2 routes into L1
+ redistribute isis [ip] level-2 into level-1 [route-map NAME]   ! leak L2 routes into L1
  passive-interface IF|ADDRESS
- redistribute connected|static|bgp|ospf|dhcp [metric 0-16777215] [route-map NAME]
+ redistribute connected|static|bgp|ospf|dhcp [level-1|level-2|level-1-2] [metric 0-16777215] [route-map NAME]
 !
 interface eth3
  ip router isis
@@ -1649,6 +1649,20 @@ interface eth3
 the metric (`set metric [+|-]N`), and can select by `match source-protocol`, `match tag`
 or prefix lists. Changes apply in place: our LSP is regenerated, adjacencies stay up. JSON:
 `redistribute_options` under `isis`, per protocol `metric` and `route_map`.
+
+`level-1`, `level-2` or `level-1-2` after the protocol (IOS) puts its prefixes into
+exactly those levels. Without a level they go into Level 2 when the router runs Level 2,
+otherwise into Level 1, as before (IOS defaults to Level 2). A level the router does not
+run (`is-type`) is rejected. JSON: `redistribute_levels` (protocol to level).
+
+`redistribute isis level-2 into level-1` leaks every Level-2 route into Level 1 with the
+up/down bit set. Add `route-map NAME` to leak only the routes the map permits: it sees
+the prefix (`match ip address prefix-list`, `match ipv6 address prefix-list`), the
+metric (`match metric`) and the source protocol `isis`, and `set metric` changes the
+metric the Level-1 LSP carries. A route the map denies, or one that matches no entry, is
+not leaked. IOS's `distribute-list ACL` form is not supported: use a route-map with a
+prefix list. JSON: `leak_level2_into_level1_route_map`. Both apply in place (our LSPs are
+regenerated, adjacencies stay up).
 
 ## BFD
 

@@ -248,6 +248,7 @@ func addProtocolGrammar(g map[string]*cliNode) {
 	g[modeBGP].children = append(g[modeBGP].children, bgpDistanceGrammar())
 	bgpGshutGrammar(g)   // bgp_gshut.go
 	isisRedistGrammar(g) // isis_redist.go
+	isisLevelGrammar(g)  // isis_levels.go
 	ospfFilterGrammar(g) // ospf_filter.go
 	g[modeBGPAF].children = append(g[modeBGPAF].children, bgpDistanceGrammar())
 
