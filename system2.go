@@ -30,6 +30,24 @@ func (r *Router) system2Units(add func(*unit) *unit) {
 		}}
 	wdu.update = func(_, c *Config) error { return wd.update(c.System.Watchdog, r.watchdogChecks()) }
 	add(wdu)
+
+	kr := &unit{name: "kron", class: classUpdate,
+		spec: func(c *Config) any {
+			if c.System == nil || c.System.Kron == nil || len(c.System.Kron.Occurrences) == 0 {
+				return nil
+			}
+			return struct {
+				K   KronConfig
+				API string
+			}{*c.System.Kron, c.API}
+		},
+		start: func(c *Config) error {
+			kron.configure(c.System.Kron, kronCLI(orStr(c.API, defaultAPISocket)))
+			r.onStop("kron", func() { kron.configure(nil, nil) })
+			return nil
+		}}
+	kr.update = func(_, c *Config) error { kron.configure(c.System.Kron, kronCLI(orStr(c.API, defaultAPISocket))); return nil }
+	add(kr)
 }
 
 func (r *Router) registerSystem2API(mux *http.ServeMux) {
@@ -38,4 +56,5 @@ func (r *Router) registerSystem2API(mux *http.ServeMux) {
 		_ = json.NewEncoder(w).Encode(v)
 	}
 	mux.HandleFunc("GET /api/system/watchdog", func(w http.ResponseWriter, _ *http.Request) { js(w, wd.status()) })
+	mux.HandleFunc("GET /api/system/kron", func(w http.ResponseWriter, _ *http.Request) { js(w, kron.status()) })
 }

@@ -33,7 +33,9 @@ func init() { modePrompt[modeLine] = "config-line" }
 
 // iosSystem is the parser state of the system area.
 type iosSystem struct {
-	line string // current "line": vty or console
+	line    string // current "line": vty or console
+	kronPL  string // current "kron policy-list" (ios_system2.go)
+	kronOcc string // current "kron occurrence"
 }
 
 func (b *iosB) sysCfg() *SystemConfig {

@@ -41,6 +41,7 @@ type SystemConfig struct {
 	Lines        *LinesConfig   `json:"lines,omitempty"`
 	// wave B (system2.go): watchdog
 	Watchdog *WatchdogConfig `json:"watchdog,omitempty"`
+	Kron     *KronConfig     `json:"kron,omitempty"` // command scheduler (kron.go)
 }
 
 // ClockTimezone is "clock timezone NAME [HOURS [MINUTES]]": an IANA zone, or a fixed
@@ -60,7 +61,7 @@ type BannerConfig struct {
 }
 
 func (s *SystemConfig) empty() bool {
-	return s == nil || (s.Timezone == nil && !s.DomainLookup && s.Banners == nil && s.NTP == nil && s.Logging == nil && s.Lines == nil && s.Watchdog == nil)
+	return s == nil || (s.Timezone == nil && !s.DomainLookup && s.Banners == nil && s.NTP == nil && s.Logging == nil && s.Lines == nil && s.Watchdog == nil && s.Kron == nil)
 }
 
 // hostnameRE is what IOS and RFC 1123 allow in a host name: one label.

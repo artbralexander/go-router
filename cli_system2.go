@@ -10,6 +10,10 @@ import (
 func system2ShowNodes() []*cliNode {
 	return []*cliNode{
 		kw("watchdog", "Watchdog device and the daemon's health checks").do(func(c *cliCtx, _ []string) error { return c.showWatchdog() }),
+		kw("kron", "Command scheduler",
+			kw("schedule", "Occurrences, their next run and last result",
+				kw("detail", "With the output of the last run").do(func(c *cliCtx, _ []string) error { return c.showKron(true) }),
+			).do(func(c *cliCtx, _ []string) error { return c.showKron(false) })),
 	}
 }
 
@@ -52,6 +56,39 @@ func (c *cliCtx) showWatchdog() error {
 	}
 	if s.Error != "" {
 		fmt.Fprintf(c.out, "  Error: %s\n", s.Error)
+	}
+	return nil
+}
+
+func (c *cliCtx) showKron(detail bool) error {
+	var st []KronStatus
+	if err := c.get("/api/system/kron", &st); err != nil {
+		return err
+	}
+	if len(st) == 0 {
+		fmt.Fprintln(c.out, "No kron occurrences are scheduled.")
+		return nil
+	}
+	fmt.Fprintln(c.out, "Kron Occurrence Schedule")
+	for _, s := range st {
+		switch {
+		case s.Done:
+			fmt.Fprintf(c.out, "%s inactive, ran once (%s)\n", s.Name, s.Schedule)
+		case !s.Next.IsZero():
+			d := time.Until(s.Next).Round(time.Second)
+			fmt.Fprintf(c.out, "%s inactive, will run again in %d days %02d:%02d:%02d at %s (%s)\n", s.Name,
+				int(d.Hours())/24, int(d.Hours())%24, int(d.Minutes())%60, int(d.Seconds())%60, s.Next.Local().Format("15:04 Mon Jan 2"), s.Schedule)
+		default:
+			fmt.Fprintf(c.out, "%s (%s)\n", s.Name, s.Schedule)
+		}
+		if s.Runs > 0 {
+			fmt.Fprintf(c.out, "  runs %d, failures %d, last %s: %s\n", s.Runs, s.Failures, s.LastRun.Local().Format("2006-01-02 15:04:05"), s.LastResult)
+		}
+		if detail && s.LastOutput != "" {
+			for _, l := range strings.Split(strings.TrimRight(s.LastOutput, "\n"), "\n") {
+				fmt.Fprintf(c.out, "    %s\n", l)
+			}
+		}
 	}
 	return nil
 }
