@@ -137,6 +137,10 @@ type BGPConfig struct {
 	// MDNSAll carries mDNS on every session, including VRF, dynamic and mesh
 	// sessions ("neighbor all activate" in address-family mdns).
 	MDNSAll bool `json:"mdns_all,omitempty"`
+	// DefaultIPv4Unicast is "bgp default ipv4-unicast": neighbors are active in IPv4
+	// unicast unless deactivated. nil marks a configuration from before activation
+	// states, which parseConfig converts (bgp_af.go).
+	DefaultIPv4Unicast *bool `json:"default_ipv4_unicast,omitempty"`
 }
 
 type ListenRange struct {
@@ -198,6 +202,10 @@ type NeighborConfig struct {
 	SoftReconfigIn bool `json:"soft_reconfiguration_inbound,omitempty"`
 
 	PeerGroup string `json:"peer_group,omitempty"`
+	// Deactivated lists the families "no neighbor X activate" turned off: an explicit
+	// deactivation that overrides the peer group and "bgp default ipv4-unicast"
+	// (bgp_af.go). A family in neither Families nor Deactivated is inherited.
+	Deactivated []string `json:"deactivated_families,omitempty"`
 	// MDNS carries mDNS on this session. It is not in Families, so it does not
 	// change which unicast families are on by default.
 	MDNS bool `json:"mdns,omitempty"`
@@ -523,6 +531,9 @@ func parseConfig(data []byte) (*Config, error) {
 		}
 		if b.ConnectRetry == 0 {
 			b.ConnectRetry = 5
+		}
+		if err := b.settleActivation(); err != nil { // address-family activation (bgp_af.go)
+			return nil, err
 		}
 	}
 	if o := c.OSPF; o != nil {

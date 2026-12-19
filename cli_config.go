@@ -551,6 +551,11 @@ func (s *cfgSession) set(line string) {
 			}
 		}
 		l := &cfgLine{text: text}
+		if s.mode() == modeGlobal && len(canon) == 3 && canon[0] == "router" && canon[1] == "bgp" {
+			// a new BGP instance follows IOS activation rules; text without this line is
+			// read as written for earlier versions (bgp_af.go)
+			l.children = []*cfgLine{{text: "bgp default ipv4-unicast"}}
+		}
 		*list = append(*list, l)
 		s.stack = append(s.stack, l)
 		s.modes = append(s.modes, n.mode)
@@ -569,6 +574,9 @@ func (s *cfgSession) set(line string) {
 		lt := strings.TrimPrefix(l.text, "no ")
 		if lt == text && l.text == text {
 			return // already configured
+		}
+		if l.text == "no "+text && n.neg {
+			continue // "no X" was the setting: X replaces it
 		}
 		if ln, lc, _, err := parseCanon(root, lt, false); err == nil && (!n.multi || n.keyLen > 0) {
 			// the same setting configured differently: replace it
@@ -639,7 +647,9 @@ func (s *cfgSession) negate(line string) {
 	if s.mode() == modeBGP && len(canon) >= 2 && canon[0] == "neighbor" && (len(canon) == 2 || canon[2] == "remote-as") {
 		for _, l := range *list {
 			if strings.HasPrefix(l.text, "address-family ") && !strings.Contains(l.text, " vrf ") {
-				l.children = slices.DeleteFunc(l.children, func(c *cfgLine) bool { return tokensHavePrefix(c.text, canon[:2]) })
+				l.children = slices.DeleteFunc(l.children, func(c *cfgLine) bool {
+					return tokensHavePrefix(strings.TrimPrefix(c.text, "no "), canon[:2])
+				})
 			}
 		}
 	}

@@ -140,8 +140,9 @@ func slicesContains(s []string, v string) bool {
 //     dynamic mode (layer 2 design, docs/layer2.md).
 //   - OSPF: "passive-interface X" names an interface to advertise, so "no interface X"
 //     comes back with it (docs/configuration.md, OSPF).
-//   - BGP: a neighbor without "activate" lines is active in IPv4 and IPv6 unicast, so the
-//     last "no neighbor X activate" comes back. Owned by the routing protocols area.
+//   - BGP: with "bgp default ipv4-unicast" (the default, as on IOS) every neighbor is
+//     active in IPv4 unicast unless deactivated, so "address-family ipv4 unicast" is
+//     written again for them (bgp_af.go).
 func impliedByOthers(text string, path []string, line string) bool {
 	in := func(prefix string) bool { return len(path) > 0 && strings.HasPrefix(path[0], prefix) }
 	switch {
@@ -149,7 +150,7 @@ func impliedByOthers(text string, path []string, line string) bool {
 		return true
 	case len(path) == 0 && strings.HasPrefix(line, "interface ") && strings.Contains(text, " passive-interface "+strings.TrimPrefix(line, "interface ")+"\n"):
 		return true
-	case in("router bgp ") && (strings.HasPrefix(line, "address-family ") || strings.HasSuffix(line, " activate")):
+	case in("router bgp ") && len(path) == 1 && line == "address-family ipv4 unicast" && !strings.Contains(text, "\n no bgp default ipv4-unicast\n"):
 		return true
 	}
 	return false

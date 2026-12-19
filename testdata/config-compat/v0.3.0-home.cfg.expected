@@ -15,6 +15,7 @@ interface eth2
  description wan
 !
 router bgp 65010
+ bgp default ipv4-unicast
  neighbor 192.168.1.2 remote-as 65011
  neighbor 192.168.1.2 password homepass
  !

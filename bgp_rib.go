@@ -1353,6 +1353,9 @@ func (b *BGP) NeighborStatus() []BGPNeighborStatus {
 			st.Configured = append(st.Configured, f.String())
 		}
 		sort.Strings(st.Configured)
+		if p.noFamily {
+			st.State, st.LastError = "Idle", "not active in any address family" // bgp_af.go
+		}
 		if s := p.est; s != nil {
 			st.RouterID = s.remoteID.String()
 			st.Uptime = time.Since(p.upSince).Round(time.Second).String()

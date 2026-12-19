@@ -10,7 +10,20 @@ import (
 
 // effective returns the neighbor with every unset setting inherited from its
 // peer group.
+// Families comes out resolved per family (bgp_af.go): the families the neighbor is
+// active in, Deactivated empty. Only a configuration that predates activation states
+// (never one parseConfig returned) keeps the old whole-list inheritance.
 func (bg *BGPConfig) effective(n NeighborConfig) NeighborConfig {
+	if bg.legacyActivation() {
+		return bg.merged(n, false)
+	}
+	fams := bg.activeFamilies(n)
+	n = bg.merged(n, true)
+	n.Families, n.Deactivated = fams, nil
+	return n
+}
+
+func (bg *BGPConfig) merged(n NeighborConfig, resolved bool) NeighborConfig {
 	g, ok := bg.PeerGroups[n.PeerGroup]
 	if n.PeerGroup == "" || !ok {
 		return bg.resolveAS(n)
@@ -25,6 +38,10 @@ func (bg *BGPConfig) effective(n NeighborConfig) NeighborConfig {
 		switch nv.Type().Field(i).Name {
 		case "Address", "PeerGroup":
 			continue
+		case "Families", "Deactivated":
+			if resolved {
+				continue
+			}
 		}
 		if nv.Field(i).IsZero() {
 			nv.Field(i).Set(gv.Field(i))

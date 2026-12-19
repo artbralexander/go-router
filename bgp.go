@@ -146,8 +146,8 @@ func (b *BGP) buildPeer(n NeighborConfig) (*Peer, error) {
 	}
 	p := &Peer{bgp: b, cfg: n, addr: a, ibgp: n.RemoteAS == b.cfg.ASN, confed: isConfedPeer(b.cfg, n.RemoteAS), state: "Idle", kick: make(chan struct{}, 1)}
 	fams := n.Families
-	if len(fams) == 0 {
-		fams = []string{"ipv4", "ipv6"}
+	if len(fams) == 0 && b.cfg.legacyActivation() {
+		fams = []string{"ipv4", "ipv6"} // a configuration from before activation states (bgp_af.go)
 	}
 	for _, f := range fams {
 		fam, err := parseFamily(f)
@@ -156,6 +156,7 @@ func (b *BGP) buildPeer(n NeighborConfig) (*Peer, error) {
 		}
 		p.families = append(p.families, n.wireFamily(fam))
 	}
+	p.noFamily = len(p.families) == 0
 	if n.NextHopIPv6 != "" {
 		if p.nh6, err = netip.ParseAddr(n.NextHopIPv6); err != nil || !p.nh6.Is6() {
 			return nil, fmt.Errorf("neighbor %s: bad next_hop_ipv6", a)
@@ -343,7 +344,7 @@ func (b *BGP) dynamicPeer(ctx context.Context, ra netip.Addr) *Peer {
 	lr, _ := b.cfg.listenRangeFor(ra)
 	p.dynamic = lr.Prefix
 	fams := cfg.Families
-	if len(fams) == 0 {
+	if len(fams) == 0 && b.cfg.legacyActivation() {
 		fams = []string{"ipv4", "ipv6"}
 	}
 	for _, f := range fams {
@@ -351,6 +352,7 @@ func (b *BGP) dynamicPeer(ctx context.Context, ra netip.Addr) *Peer {
 			p.families = append(p.families, cfg.wireFamily(fam))
 		}
 	}
+	p.noFamily = len(p.families) == 0
 	b.peers[ra] = p
 	b.log.Info("dynamic neighbor", "addr", ra, "range", p.dynamic, "group", cfg.PeerGroup)
 	return p
@@ -418,6 +420,7 @@ type Peer struct {
 	ibgp     bool
 	confed   bool // confederation eBGP (RFC 5065)
 	families []afiSafi
+	noFamily bool // active in no address family: never connects (bgp_af.go)
 	nh6      netip.Addr
 	kick     chan struct{}
 
@@ -693,11 +696,12 @@ func (p *Peer) holdOff(d time.Duration) {
 }
 
 // quiet reports whether connections must be refused or not attempted: the
-// neighbor is shut down, or maximum-prefix is holding it off.
+// neighbor is shut down, maximum-prefix is holding it off, or it is active in no
+// address family (an OPEN without multiprotocol capabilities would mean IPv4 unicast).
 func (p *Peer) quiet() bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return p.cfg.Shutdown || time.Now().Before(p.quietUntil)
+	return p.cfg.Shutdown || time.Now().Before(p.quietUntil) || p.noFamily
 }
 
 // holdTime is the hold time proposed to this neighbor, in seconds.
