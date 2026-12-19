@@ -8,7 +8,7 @@ package main
 //	ntp server [vrf V] HOST [key N] [prefer] [source IF] [version N] [iburst] [minpoll N] [maxpoll N]
 //	ntp authentication-key N md5|sha1|sha256 KEY / ntp authenticate / ntp trusted-key N
 //	ntp source IF / ntp access-group serve-only ACL / ntp master [STRATUM] / no ntp update-clock
-//	logging host ADDRESS|NAME [vrf V] [transport udp|tcp [port N]]
+//	logging host ADDRESS|NAME [vrf V] [transport udp|tcp|tls [port N] [ca-file PATH]]
 //	logging trap|console LEVEL / logging buffered [SIZE] [LEVEL] / logging facility localN
 //	logging source-interface IF / logging persistent [url DIR] [size N] [filesize N]
 //	logging level SUBSYSTEM LEVEL
@@ -212,9 +212,14 @@ func parseNTPServerTokens(t []string) (NTPServer, error) {
 	return s, nil
 }
 
-// loggingHostNodes is "ADDRESS|NAME [transport udp|tcp [port N]]".
+// loggingHostNodes is "ADDRESS|NAME [transport udp|tcp|tls [port N] [ca-file PATH]]".
 func loggingHostNodes(keyLen int) []*cliNode {
-	apply := func(b *iosB, t []string) error {
+	var apply func(b *iosB, t []string) error
+	tlsCA := func() *cliNode {
+		return kw("ca-file", "Verify the server with these CA certificates instead of the system's (PEM)",
+			param("PATH", "Absolute path of a PEM file").set(func(b *iosB, t []string) error { return apply(b, t) }).many().key(keyLen))
+	}
+	apply = func(b *iosB, t []string) error {
 		h := SyslogHost{}
 		i := 2
 		if t[i] == "ipv6" {
@@ -236,6 +241,9 @@ func loggingHostNodes(keyLen int) []*cliNode {
 			case "port":
 				h.Port = atoi(t[i+1])
 				i++
+			case "ca-file":
+				h.CAFile = t[i+1]
+				i++
 			}
 		}
 		l := b.logCfg()
@@ -251,7 +259,9 @@ func loggingHostNodes(keyLen int) []*cliNode {
 	leaf := func(n *cliNode) *cliNode { return n.set(apply).many().key(keyLen) }
 	transport := kw("transport", "Transport protocol",
 		leaf(kw("udp", "UDP (default port 514)", kw("port", "Port", leaf(param("<1-65535>", "Port number"))))),
-		leaf(kw("tcp", "TCP with octet counting (RFC 6587)", kw("port", "Port", leaf(param("<1-65535>", "Port number"))))))
+		leaf(kw("tcp", "TCP with octet counting (RFC 6587)", kw("port", "Port", leaf(param("<1-65535>", "Port number"))))),
+		leaf(kw("tls", "TLS (RFC 5425, default port 6514); the server certificate is verified",
+			kw("port", "Port", leaf(param("<1-65535>", "Port number", tlsCA()))), tlsCA())))
 	vrf := func() *cliNode {
 		return kw("vrf", "VRF the server is reached in", leaf(param("WORD", "VRF name", transport)))
 	}
@@ -664,6 +674,9 @@ func renderSystem(w func(depth int, f string, a ...any), c *Config) {
 				line += " transport " + orStr(h.Transport, "udp")
 				if h.Port != 0 {
 					line += " port " + strconv.Itoa(h.Port)
+				}
+				if h.CAFile != "" {
+					line += " ca-file " + h.CAFile
 				}
 			}
 			w(0, "%s", line)

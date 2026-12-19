@@ -10,6 +10,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
@@ -44,8 +45,18 @@ type LoggingConfig struct {
 type SyslogHost struct {
 	Host      string `json:"host"`
 	VRF       string `json:"vrf,omitempty"`
-	Transport string `json:"transport,omitempty"` // udp (default) or tcp
-	Port      int    `json:"port,omitempty"`      // default 514
+	Transport string `json:"transport,omitempty"` // udp (default), tcp or tls (RFC 5425)
+	Port      int    `json:"port,omitempty"`      // default 514, 6514 for tls
+	// CAFile verifies a TLS server instead of the system roots (PEM, on the router)
+	CAFile string `json:"ca_file,omitempty"`
+}
+
+// defaultPort is the server's port when none is configured.
+func (h SyslogHost) defaultPort() int {
+	if h.Transport == "tls" {
+		return 6514
+	}
+	return 514
 }
 
 // LogPersistent is "logging persistent [url PATH] [size BYTES] [filesize BYTES]".
@@ -158,10 +169,13 @@ func (l *LoggingConfig) validate(c *Config) error {
 		if h.Transport == "udp" {
 			h.Transport = ""
 		}
-		if h.Transport != "" && h.Transport != "tcp" {
-			return fmt.Errorf("host %s: transport must be udp or tcp", h.Host)
+		if h.Transport != "" && h.Transport != "tcp" && h.Transport != "tls" {
+			return fmt.Errorf("host %s: transport must be udp, tcp or tls", h.Host)
 		}
-		if h.Port == 514 {
+		if h.CAFile != "" && (h.Transport != "tls" || !strings.HasPrefix(h.CAFile, "/") || strings.ContainsAny(h.CAFile, " \t\"")) {
+			return fmt.Errorf("host %s: ca-file needs transport tls and an absolute path", h.Host)
+		}
+		if h.Port == h.defaultPort() {
 			h.Port = 0
 		}
 		if h.Port < 0 || h.Port > 65535 {
@@ -432,17 +446,24 @@ var syslogDial = func(ctx context.Context, h SyslogHost, source string) (net.Con
 		if err != nil {
 			return nil, err
 		}
-		if h.Transport == "tcp" {
+		if h.Transport == "tcp" || h.Transport == "tls" {
 			d.LocalAddr = &net.TCPAddr{IP: la.AsSlice()}
 		} else {
 			d.LocalAddr = &net.UDPAddr{IP: la.AsSlice()}
 		}
 	}
-	network := "udp"
-	if h.Transport == "tcp" {
-		network = "tcp"
+	to := netip.AddrPortFrom(addr, uint16(orInt(h.Port, h.defaultPort()))).String()
+	switch h.Transport {
+	case "tls":
+		cfg, err := syslogTLSConfig(h)
+		if err != nil {
+			return nil, err
+		}
+		return (&tls.Dialer{NetDialer: &d, Config: cfg}).DialContext(ctx, "tcp", to)
+	case "tcp":
+		return d.DialContext(ctx, "tcp", to)
 	}
-	return d.DialContext(ctx, network, netip.AddrPortFrom(addr, uint16(orInt(h.Port, 514))).String())
+	return d.DialContext(ctx, "udp", to)
 }
 
 func (s *syslogSender) run(ctx context.Context) {
@@ -487,8 +508,8 @@ func (s *syslogSender) run(ctx context.Context) {
 			backoff = min(2*backoff, 30*time.Second)
 		}
 		out := m
-		if s.cfg.Transport == "tcp" {
-			out = append(fmt.Appendf(nil, "%d ", len(m)), m...) // octet counting, RFC 6587
+		if s.cfg.Transport == "tcp" || s.cfg.Transport == "tls" {
+			out = append(fmt.Appendf(nil, "%d ", len(m)), m...) // octet counting, RFC 6587 and RFC 5425
 		} else if len(out) > 2048 {
 			out = out[:2048]
 		}
@@ -709,7 +730,7 @@ func (h *logHub) status() LoggingStatus {
 		if hs.Transport == "" {
 			hs.Transport = "udp"
 		}
-		hs.Port = orInt(hs.Port, 514)
+		hs.Port = orInt(hs.Port, r.cfg.defaultPort())
 		hs.LastError, _ = r.lastErr.Load().(string)
 		hs.Address, _ = r.addr.Load().(string)
 		st.Hosts = append(st.Hosts, hs)
