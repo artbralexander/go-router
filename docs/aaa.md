@@ -1,0 +1,258 @@
+# AAA: RADIUS, TACACS+, management VRF and sessions
+
+The router can ask RADIUS and TACACS+ servers who may log in, what they may do, and tell
+them what was done: authentication, authorization and accounting (AAA), configured with
+the IOS commands. It can also run its SSH server only inside a management VRF. Nothing in
+this document changes a router until it is configured: without `aaa new-model` the router
+behaves exactly as before.
+
+## What AAA covers, and what it does not
+
+| Access | Authentication | Authorization | Accounting |
+|---|---|---|---|
+| Web UI (with `ip http authentication aaa`) | login list: RADIUS (PAP), TACACS+ (ASCII or PAP), local web users | exec (privilege at login), commands: every change the web UI makes, as `api METHOD PATH` | exec start and stop, commands |
+| CLI of an SSH user | **local**: sshd checks the user's key or `$6$` password itself | exec at the start of the CLI (its privilege), commands: each line | exec start and stop, commands |
+| CLI of root (console, `bgprouter cli` as root) | the operating system | none: never subject to AAA | none |
+
+**SSH logins stay local.** The image's OpenSSH is built without PAM, and without PAM sshd
+has no way to hand a password to anything but its own `crypt()` check; users who exist
+only on a RADIUS or TACACS+ server also have no Linux account for sshd to start a session
+in. So SSH users are still the `username NAME ssh ...` accounts, with keys or local
+passwords, and IOS's `login authentication LIST` on `line vty` is not available (it does
+not parse, rather than parse and do nothing). What AAA adds for them is everything after
+the login: exec authorization (TACACS+ can refuse the CLI, or give it a privilege level),
+command authorization of every line, and exec and command accounting. Remote passwords
+are for the web UI.
+
+**Root is the recovery path.** Requests from root on the local API socket, which is what
+the serial or VGA console and `sudo bgprouter cli` use, are never sent to a server. When
+every server is down, a method list has no local fallback, or a server refuses everyone,
+log in on the console as root and fix the configuration there.
+
+## Servers
+
+```
+aaa new-model
+radius server RAD1
+ address ipv4 192.0.2.10 auth-port 1812 acct-port 1813
+ key s3cret-shared
+ timeout 5                 ! seconds per try (default 5)
+ retransmit 3              ! tries after the first (default 3; 0: one try)
+tacacs server TAC1
+ address ipv4 192.0.2.20
+ port 49                   ! default 49
+ key t4cacs-key
+ timeout 5                 ! seconds for the whole exchange (default 5)
+ login-type ascii          ! ascii (default) or pap
+```
+
+`address ipv6 X:X::X` works for both. The ports default to the RFC ones, 1812 and 1813;
+IOS's defaults are the older 1645 and 1646, so give them explicitly to talk to a server
+that still listens there. The key is one word (IOS's `key 0`/`key 7` forms are not
+accepted). `login-type` is not an IOS command: IOS always sends an ASCII login, which
+every TACACS+ server understands; `pap` puts the password in the first packet, for servers
+configured for PAP only.
+
+The keys are secrets: `show running-config`, the web UI, the API, exports, diffs and
+`show tech-support` show them as `********`, and posting that text back keeps them. No log
+line contains one.
+
+## Server groups, VRF and source interface
+
+```
+aaa group server radius RADS
+ server name RAD1
+ server name RAD2
+ ip vrf forwarding mgmt              ! reach the servers in VRF mgmt
+ ip radius source-interface eth3     ! send from eth3's address
+aaa group server tacacs+ TACS
+ server name TAC1
+ ip vrf forwarding mgmt
+ ip tacacs source-interface eth3
+ip radius source-interface eth0      ! for the built-in group "radius" (and groups without one)
+ip tacacs source-interface eth0      ! for the built-in group "tacacs+"
+```
+
+`group radius` and `group tacacs+` in a method list are the built-in groups of every
+server of that type, reached in the default VRF. The servers of a group are asked in
+order; the next is asked only when one does not answer.
+
+## Method lists
+
+```
+aaa authentication login default group TACS group RADS local
+aaa authorization exec default group TACS if-authenticated
+aaa authorization commands 15 default group TACS none
+aaa accounting exec default start-stop group RADS
+aaa accounting commands 15 default stop-only group TACS
+aaa local authentication attempts max-fail 5
+ip http authentication aaa                         ! the web UI logs in through "default"
+ip http authentication aaa login-authentication WEB  ! ... or through a named list
+line vty 0 4
+ authorization exec VTYEXEC          ! named lists for SSH CLI sessions
+ authorization commands 15 VTYCMD
+ accounting exec VTYACCT
+ accounting commands 15 VTYCMDACCT
+```
+
+Methods are tried left to right. **The next method is used only when the one before could
+not answer** (every server of the group unreachable, timing out, or answering with an
+error or a bad authenticator), never after a reject, as on IOS: a password the server
+refuses is refused, even if a local user has it. `local` is the web UI's local users
+(`username NAME [privilege N] secret ...`); for exec authorization of an SSH CLI session,
+the `username NAME ssh` accounts and their `ssh privilege`.
+
+| List | Methods allowed |
+|---|---|
+| `aaa authentication login` | `group G`, `local` |
+| `aaa authorization exec` | `group G`, `local`, `if-authenticated`, `none` |
+| `aaa authorization commands N` | `group G` (TACACS+ only), `local` (the session's level is at least N), `if-authenticated`, `none` |
+| `aaa accounting exec` | `start-stop` or `stop-only`, then `group G` |
+| `aaa accounting commands N` | `start-stop` or `stop-only`, then `group G` (TACACS+ only) |
+
+A list that ends in a server group and has no fallback denies when the servers are
+unreachable. That is the safe choice for command authorization, and the reason root is
+never subject to AAA.
+
+### Privilege levels
+
+The level decides what a session may do (docs/system.md: 15 changes the router, lower
+only looks):
+
+- RADIUS: the Access-Accept's `Cisco-AVPair = "shell:priv-lvl=N"`, else `Service-Type`
+  Administrative (15) or NAS-Prompt (1). RADIUS authorizes at login, so `group radius` in
+  an exec authorization list answers only for a session RADIUS authenticated (the web UI);
+  for an SSH CLI session it cannot answer and the next method is used.
+- TACACS+: the `priv-lvl=N` argument of the exec authorization reply.
+- A remote login with no level from either: 1 (read only), as on IOS.
+- `local`: the user's configured level.
+
+### Command authorization
+
+Lines are authorized at the level IOS gives them: configuration-mode lines and exec
+commands that change something at 15; `show` (except `show running-config`), `ping`,
+`traceroute`, `terminal`, `exit` at 1. TACACS+ gets `service=shell cmd=WORD cmd-arg=...
+cmd-arg=<cr>`. In configuration mode, `end`, `exit` and `do` are not commands (the command
+after `do` is authorized as an exec command). A denied line prints
+`% Command authorization failed.` and is not run.
+
+The CLI is a client of the daemon, so the daemon enforces it too: a change (any POST)
+from an SSH user's CLI session is refused unless it belongs to the line the daemon last
+authorized for that session, and the session is bound to the CLI's process (SO_PEERCRED
+user and process ID). Read-only requests are not re-checked, so level-1 command
+authorization relies on the CLI asking. The SSH users' login shell is the CLI; they have
+no other program to send requests with. A request from a group `bgprouter` member that is
+not part of a CLI session (`bgprouter api`) is refused while AAA is on.
+
+The web UI's changes are authorized one by one as `api POST /api/config` and so on.
+
+### Accounting
+
+Exec accounting sends a start record when a session begins and a stop record (with its
+duration) when it ends: CLI exit, the CLI process dying, `clear line`, or a web session
+left idle for 10 minutes. Command accounting sends a stop record per command, with the
+line. Records go to the first server of the list that answers; accounting never delays or
+refuses a session, and a record no server took is logged (`aaa: accounting record lost`).
+
+RADIUS accounting (RFC 2866) carries Acct-Session-Id, User-Name, NAS-Identifier (the host
+name), NAS-IP-Address, Calling-Station-Id (the client), Acct-Session-Time and
+Acct-Terminate-Cause. TACACS+ records carry `task_id`, `start_time`/`stop_time`,
+`elapsed_time`, `service=shell`, and for commands `priv-lvl` and `cmd`.
+
+### Lockout
+
+`aaa local authentication attempts max-fail N` locks a local user after N failed logins in
+a row, until `clear aaa local user lockout username NAME` (or `all`); `show aaa local user
+lockout` lists the counts. It applies to the `local` method of AAA logins. Root on the
+console is not a local AAA user and is never locked out. Independently, the web UI already
+refuses a source address for a minute after 5 failed logins.
+
+## Security of the protocols
+
+- RADIUS hides the password with the shared secret (RFC 2865) and signs answers with MD5.
+  Against BlastRADIUS (CVE-2024-3596) every Access-Request carries a Message-Authenticator
+  (HMAC-MD5, RFC 3579) as its first attribute, and **an answer without a valid
+  Message-Authenticator is discarded**: the server counts as unavailable (`show aaa
+  servers`: `last error: ... no Message-Authenticator`). FreeRADIUS 3.0.27 / 3.2.5 and
+  later send it. Use long random keys.
+- TACACS+ obfuscates the body with MD5 of the key (RFC 8907). That hides it from a casual
+  observer only: RFC 8907 asks for a protected network. Put the servers in a management
+  VRF or behind a tunnel.
+- A wrong key looks like a server that does not answer (RADIUS) or answers garbage
+  (TACACS+): the next server or method is used, and `show aaa servers` shows the error.
+
+The firewall needs no rule for AAA: the router opens the connections, and the answers are
+replies to them (`ct state established`).
+
+## Management VRF for SSH
+
+```
+vrf definition mgmt
+interface eth3
+ vrf forwarding mgmt
+ ip address 192.0.2.1 255.255.255.0
+ip ssh server
+ip ssh server vrf mgmt
+```
+
+sshd then listens only in VRF `mgmt` (`ListenAddress 0.0.0.0 rdomain mgmt` and
+`ListenAddress :: rdomain mgmt`: OpenSSH binds its sockets to the VRF device). The router
+runs with `net.ipv4.tcp_l3mdev_accept=1`, so without the VRF sshd answers on every
+interface of every VRF; with it, only on the VRF's interfaces. `ip ssh listen-address`
+still narrows the addresses. When the VRF device is created anew, sshd is restarted with
+it. `line vty` access classes keep working.
+
+The rest of the management plane already has VRF and source settings, and these are
+consistent with the AAA groups:
+
+| Service | VRF | Source |
+|---|---|---|
+| SSH | `ip ssh server vrf V` | `ip ssh listen-address A` |
+| Web UI | `ip http vrf V` | the listen address |
+| RADIUS, TACACS+ | `ip vrf forwarding V` in the server group | `ip radius\|tacacs source-interface IF` (group or global) |
+| Syslog | `logging host A vrf V` | `logging source-interface IF` |
+| NTP | `ntp server vrf V A` | `ntp source IF`, `source IF` per server |
+| SNMP traps | `snmp-server host A vrf V ...` | `snmp-server trap-source IF` |
+
+## Sessions
+
+`show users` lists every management session: CLI sessions on the console or over SSH
+(`con N`, `vty N`) and web UI logins (`http N`), with user, client address, idle time,
+privilege and how the user was authenticated; `*` marks your own.
+
+```
+router# show users
+   Line    User   From         Idle      Priv  Authenticated by
+*  con 0   root   -            00:00:00  15    root
+   http 0  alice  192.0.2.50   00:01:12  15    group RADS (RAD1)
+   vty 0   ops    192.0.2.77   00:00:03  1     ssh
+router# clear line vty 0
+[OK] 1 session(s) cleared
+router# clear users alice
+```
+
+`clear line vty|con|http N` ends one session, `clear users NAME` all of a user's.
+A CLI session is ended by hanging up its process (SIGHUP), as a dropped line would; a web
+session is forgotten and the browser is asked for the password again on its next
+request. Both send an accounting stop. Clearing needs privilege 15.
+
+## Show commands
+
+| Command | Shows |
+|---|---|
+| `show users` | Management sessions |
+| `show aaa servers` | Each RADIUS and TACACS+ server: requests, accepts, rejects, timeouts, errors, accounting requests and responses, last answer and round trip, last error |
+| `show aaa local user lockout` | Local users with failed logins, and whether they are locked |
+
+## Troubleshooting
+
+| Symptom | Cause and fix |
+|---|---|
+| Every web login fails, `show aaa servers` shows timeouts | The servers are unreachable: wrong address, VRF or source interface (`ip vrf forwarding`, `ip radius source-interface`), or the server does not know the router as a client. With `local` at the end of the list, local web users still log in. |
+| RADIUS logins fail, last error `no Message-Authenticator` | The server is too old to sign its answers (BlastRADIUS). Upgrade it (FreeRADIUS 3.0.27 or later); the router does not accept unsigned answers. |
+| Last error `failed its authenticator check` (RADIUS) or `garbled reply` (TACACS+) | The key differs between the router and the server. |
+| An SSH user's CLI exits at once with `% authorization failed` | Exec authorization refused the user (the TACACS+ server does not know them, or `local` and the user is not an SSH account). |
+| Every line prints `% Command authorization failed.` | The command list's servers refuse, or are down and the list has no fallback. Log in as root on the console (never subject to AAA) and add `none` or `local` at the end of the list, or fix the servers. |
+| Locked out completely | Root on the console: `bgprouter cli`, then `clear aaa local user lockout all`, or in `configure terminal` end the offending list with `none` or `local` (`aaa authorization commands 15 default group TACS none`). `no aaa new-model` alone is refused while method lists exist; remove them too. |
+| SSH no longer answers after `ip ssh server vrf` | It answers only on the VRF's interfaces now. Connect through one of them, or remove the line from the console. |
+| `bgprouter api` refused as a `bgprouter` group member | While AAA is on, only CLI sessions may use the socket (they carry the session); root may always. |

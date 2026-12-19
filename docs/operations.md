@@ -743,6 +743,9 @@ debug output goes to the logging buffer (`show logging`), not the console.
 
 | Symptom | Check |
 |---|---|
+| Web logins or SSH CLI sessions refused after `aaa new-model`; `show aaa servers` shows timeouts or `last error` | Servers unreachable (VRF, source interface, the server does not know the router), a wrong key, or a RADIUS server that sends no Message-Authenticator (BlastRADIUS: upgrade it). Lists ending in `local` fall back only when no server answers. See [aaa.md](aaa.md#troubleshooting). |
+| Every CLI line prints `% Command authorization failed.`, or everyone is locked out | Log in as root on the console: root is never subject to AAA. Then end the list with `none` or `local`, or `clear aaa local user lockout all`. Log lines: `aaa: command authorization failed`, `aaa: local user locked out`, `aaa: accounting record lost`. |
+| SSH stops answering after `ip ssh server vrf V` | sshd listens only on VRF V's interfaces now. |
 | `ping` prints `% accepted on the router's local API socket only` | Diagnostics run only from the router's CLI, not over the web listener. |
 | `ping vrf X` fails while the host answers from the VRF's neighbors | `show ip cef vrf X DEST detail`, then `show firewall explain`; with `source`, the address must be in that VRF. |
 | A capture stays at 0 packets | Direction or filter family wrong, or the flow is offloaded (flowtable, XDP), which bypasses packet sockets. |

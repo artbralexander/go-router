@@ -43,6 +43,14 @@ After `interface`, Tab and `?` also offer the types the router can create (`Loop
 | `show environment all` | The same as `show environment` |
 | `show environment temperature` | Temperature sensors only |
 | `show file systems` | Mounted file systems with size, free space and use |
+| `show users` | Management sessions: CLI on the console (`con N`) and over SSH (`vty N`), web UI logins (`http N`); user, client, idle time, privilege, how authenticated; `*` is this session ([aaa.md](aaa.md#sessions)) |
+| `show aaa servers` | RADIUS and TACACS+ servers: requests, accepts, rejects, timeouts, errors, accounting requests and responses, last answer, round trip, last error |
+| `show aaa local user lockout` | Local users with failed logins and whether `max-fail` locked them |
+
+Exec commands of the AAA area ([aaa.md](aaa.md)), privilege 15: `clear line vty|con|http N`
+(ends a session: the CLI process is hung up, a web login must log in again),
+`clear users NAME` (every session of a user), `clear aaa local user lockout username NAME|all`.
+With command authorization, a refused line prints `% Command authorization failed.`
 
 Exec commands of the system area ([system.md](system.md)): `clock set hh:mm:ss DAY MONTH YEAR`,
 `reload in MMM|HHH:MM [REASON]`, `reload at HH:MM [DAY MONTH] [REASON]`, `reload cancel`,
@@ -785,6 +793,12 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/flow` | `?cache=N`: flow monitors, exporters and up to N followed connections (`show flow`); 404 without `ip flow monitor` |
 | `/api/metrics` | Prometheus text exposition; 404 without `ip http metrics`. Also served as `/metrics` on the web listener |
 | `/api/system/resources` | `?top=N`: uptime, load, CPU, the N busiest processes, memory, file systems, sensors, platform |
+| `/api/aaa/session` | POST, local socket only: the CLI registers its session (exec authorization and accounting); answers its ID, line, privilege. `/api/aaa/session/stop` ends it |
+| `/api/aaa/command` | POST `{"line","mode","seq"}`, local socket only: command authorization and accounting of one CLI line; `{"permitted":bool}` |
+| `/api/aaa/sessions` | Management sessions (`show users`) |
+| `/api/aaa/clear` | POST `?line=vty+N` or `?user=NAME`: end sessions (`clear line`, `clear users`) |
+| `/api/aaa/servers` | RADIUS and TACACS+ server counters (`show aaa servers`) |
+| `/api/aaa/lockout` | Local users' failed logins and lockouts; POST `/api/aaa/lockout/clear?user=NAME` (empty: all) unlocks |
 | `/api/system/session` | The caller's user and privilege, the exec banner, exec-timeouts, a scheduled reload, whether a confirmed commit is on trial |
 | `/api/system/reload/schedule` | GET: the scheduled reload. POST `?in=MMM\|HHH:MM` or `?at=HH:MM[&date=DAY MONTH][&reason=TEXT]` (local socket only): schedule one |
 | `/api/system/reload/cancel` | POST (local socket only): `reload cancel` |

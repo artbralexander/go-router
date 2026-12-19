@@ -376,10 +376,12 @@ Owner: branch `vp-system`.
 | NTP in a VRF, source, authentication | `vrf`, `source-address`, (no auth in 1.4) | MISSING | COMPLETE: `ntp server vrf`, `ntp source`/`source`, MD5/SHA-1/SHA-256 keys, `ntp authenticate`, `trusted-key` | P1 | yes | yes | yes | - | |
 | NTP server for clients | `service ntp allow-client` | MISSING | COMPLETE: `ntp access-group serve-only`, `ntp master`, rate limit per client, firewall entry | P2 | yes | yes | yes | - | |
 | Router's own DNS resolution | `system name-server` | MISSING: `/etc/resolv.conf` unmanaged (the VM shipped the build container's) | COMPLETE: `ip domain lookup` manages resolv.conf (local forwarder, configured or WAN-learned servers, search list) and `ip host` in `/etc/hosts` | P0 | yes | - | yes | - | |
-| Management VRF | `vrf bind-to-all`, `service ssh vrf` | MISSING | PARTIAL: web UI (`ip http vrf`), NTP and syslog per VRF | P1 | yes | yes | yes | - | sshd cannot be bound to a VRF yet |
+| Management VRF | `vrf bind-to-all`, `service ssh vrf` | MISSING | COMPLETE: `ip ssh server vrf` (sshd `ListenAddress ... rdomain`), web UI (`ip http vrf`), NTP, syslog, SNMP traps and RADIUS/TACACS+ groups (`ip vrf forwarding`, `ip radius\|tacacs source-interface`) per VRF | P1 | yes | yes | yes | - | no `vrf bind-to-all` equivalent (each service names its VRF) |
 | Access classes for SSH and web | `service ssh access-control`, firewall | MISSING | COMPLETE: `line vty` `access-class`/`ipv6 access-class`, `ip http access-class [ipv6]`, nftables table `inet bgprouter_mgmt` plus a check in the web server | P0 | yes | yes (nft counters) | yes | - | not lab-tested on VPP: there SSH and web traffic reach the kernel through the punt path, where the nft input hook sees it QA phase 3: web `ip http access-class` proven on a VPP port; SSH access-class not lab-tested. |
 | Local users, hashed passwords | `system login user` | PARTIAL: one web user; a second `username secret` replaced the first | COMPLETE: several web users, `$6$` hashes, redacted in exports | P0 | yes | - | yes | - | |
-| Privilege levels (admin / operator) | `level admin/operator` (removed in 1.4) | MISSING | COMPLETE: privilege 1-15 for web and SSH users; below 15 the API is read only, CLI prompt `>` and `configure` refused; local root stays 15 | P1 | yes | yes (`/api/system/session`) | yes | - | two effective levels (read only, full); no per-command authorisation; no RADIUS/TACACS+ |
+| Privilege levels (admin / operator) | `level admin/operator` (removed in 1.4) | MISSING | COMPLETE: privilege 1-15 for web and SSH users; below 15 the API is read only, CLI prompt `>` and `configure` refused; local root stays 15; per-command authorisation through TACACS+ | P1 | yes | yes (`/api/system/session`) | yes | - | two effective levels (read only, full) besides TACACS+ command authorisation |
+| RADIUS and TACACS+ (AAA) | `system login radius`, `system login tacacs` | MISSING | COMPLETE: `aaa new-model`, `radius server`, `tacacs server`, `aaa group server`, method lists for login authentication, exec and command authorisation, exec and command accounting, ordered fallback only when no server answers, `max-fail` lockout; web UI logins and SSH users' CLI sessions; Message-Authenticator required (BlastRADIUS) | P1 | yes | yes (`show aaa servers`) | yes | - | SSH password logins stay local (no PAM in the image): AAA applies to the web UI login and to everything after an SSH login; no RADIUS challenge, no TACACS+ single-connection; lab/aaa |
+| Sessions | `show login`, `reset ...` | MISSING | COMPLETE: `show users`, `clear line vty\|con\|http N`, `clear users NAME` for CLI and web sessions | P2 | - | yes | yes | - | |
 | Session timeout | `service ssh client-keepalive-interval`, login timeout | MISSING | COMPLETE: `line vty`/`line console` `exec-timeout` in the CLI | P1 | yes | - | - | - | applies to the CLI, not to an SSH shell outside it |
 | Banners | `system login banner pre-login/post-login` | MISSING | COMPLETE: `banner motd/login/exec` (`/etc/motd`, sshd `Banner`, CLI start) | P2 | yes | - | yes | - | |
 | SSH server | `service ssh` | COMPLETE: OS sshd | COMPLETE (unchanged; login banner and user privilege added) | P0 | yes | yes | yes | - | |
@@ -397,8 +399,8 @@ Notes for system management and services:
   (zone data is embedded, sshd was already there).
 - Behaviour that changed for existing configurations: `hostname` now sets the system
   host name (the IOS meaning). Everything else is off until configured.
-- Not done: binding sshd to a VRF, `clock summer-time`, TLS syslog, AAA (RADIUS/TACACS+),
-  per-command authorisation.
+- Not done: `clock summer-time`, TLS syslog. Done in wave B (`vp-aaa`): sshd in a VRF,
+  AAA (RADIUS/TACACS+) with per-command authorisation, see [aaa.md](aaa.md).
 
 
 ## 11. Configuration management and recovery
