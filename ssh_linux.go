@@ -8,7 +8,10 @@ import (
 	"os/exec"
 	"os/user"
 	"slices"
+	"strconv"
 	"strings"
+	"syscall"
+	"time"
 )
 
 const (
@@ -72,7 +75,34 @@ func sshService(action string) error {
 		}
 		return nil
 	}
-	return fmt.Errorf("no service manager found to %s sshd", action)
+	return sshDirect(action)
+}
+
+// sshDirect runs sshd without a service manager (a container): stop kills the daemon
+// from its PID file, restart starts a new one, which writes the file.
+func sshDirect(action string) error {
+	for _, p := range []string{"/run/sshd.pid", "/var/run/sshd.pid"} {
+		if b, err := os.ReadFile(p); err == nil {
+			if pid, err := strconv.Atoi(strings.TrimSpace(string(b))); err == nil && pid > 1 {
+				_ = syscall.Kill(pid, syscall.SIGTERM)
+				for range 50 {
+					if _, err := os.Stat("/proc/" + strconv.Itoa(pid)); err != nil {
+						break
+					}
+					time.Sleep(20 * time.Millisecond)
+				}
+			}
+			os.Remove(p)
+		}
+	}
+	if action == "stop" {
+		return nil
+	}
+	p, err := exec.LookPath("sshd")
+	if err != nil {
+		return fmt.Errorf("no service manager found to %s sshd", action)
+	}
+	return sshCmd("", p)
 }
 
 // sshRunning reports whether sshd is up.

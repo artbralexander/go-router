@@ -73,6 +73,7 @@ type aaaRuntime struct {
 	fails    map[string]*localFail
 	reaper   sync.Once
 	now      func() time.Time
+	gen      atomic.Uint64 // configurations installed: a remembered web login of another is checked again
 }
 
 var aaaRT = &aaaRuntime{sessions: map[string]*aaaSession{}, revoked: map[[32]byte]time.Time{},
@@ -103,6 +104,7 @@ func aaaSpec(c *Config) any {
 // configure installs the engine of a configuration (the aaa unit). Server counters and
 // lockouts survive a change of configuration.
 func (rt *aaaRuntime) configure(c *Config) {
+	rt.gen.Add(1)
 	if c == nil || c.AAA == nil || !c.AAA.NewModel {
 		rt.eng.Store(nil)
 		return

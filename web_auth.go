@@ -61,6 +61,7 @@ type webAuth struct {
 type webOK struct {
 	until time.Time
 	priv  int
+	gen   uint64 // the AAA configuration it was verified with
 }
 
 func newWebAuth(cfg *WebConfig) *webAuth {
@@ -172,7 +173,7 @@ func (a *webAuth) verifyLevel(req *http.Request, user, pass string, now time.Tim
 	a.mu.Lock()
 	ok, cached := a.ok[key]
 	a.mu.Unlock()
-	if cached && now.Before(ok.until) {
+	if cached && now.Before(ok.until) && ok.gen == aaaRT.gen.Load() {
 		if s := aaaRT.touchWeb(key); s != nil || req == nil {
 			return ok.priv, s, true
 		}
@@ -195,7 +196,7 @@ func (a *webAuth) verifyLevel(req *http.Request, user, pass string, now time.Tim
 	if len(a.ok) >= 64 {
 		clear(a.ok)
 	}
-	a.ok[key] = webOK{until: now.Add(webOKCacheTTL), priv: priv}
+	a.ok[key] = webOK{until: now.Add(webOKCacheTTL), priv: priv, gen: aaaRT.gen.Load()}
 	a.mu.Unlock()
 	if req == nil {
 		return priv, nil, true

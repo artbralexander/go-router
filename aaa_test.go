@@ -201,13 +201,22 @@ type aaaFakeServers struct {
 }
 
 func newAAAFakeServers(t testing.TB, bind string) *aaaFakeServers {
+	return newAAAFakeServersAt(t, bind, "")
+}
+
+// newAAAFakeServersAt binds RADIUS to bind and TACACS+ to tacBind ("": bind's address,
+// any port).
+func newAAAFakeServersAt(t testing.TB, bind, tacBind string) *aaaFakeServers {
 	f := &aaaFakeServers{key: "testing123", users: map[string]string{"alice": "wonderland", "bob": "builder"},
 		priv: map[string]int{"alice": 15, "bob": 1}}
 	u, err := net.ListenUDP("udp", net.UDPAddrFromAddrPort(netip.MustParseAddrPort(bind)))
 	if err != nil {
 		t.Fatal(err)
 	}
-	l, err := net.Listen("tcp", u.LocalAddr().(*net.UDPAddr).IP.String()+":0")
+	if tacBind == "" {
+		tacBind = net.JoinHostPort(u.LocalAddr().(*net.UDPAddr).IP.String(), "0")
+	}
+	l, err := net.Listen("tcp", tacBind)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -511,7 +520,7 @@ func TestAAAMethodLists(t *testing.T) {
 		}
 	}
 	st := e.stats["radius dead"]
-	if st == nil || st.Timeouts == 0 {
+	if st == nil || st.Timeouts+st.Errors == 0 { // Linux reports the ICMP port unreachable: an error, not a timeout
 		t.Errorf("dead server's timeouts not counted: %+v", st)
 	}
 }
