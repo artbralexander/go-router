@@ -15,6 +15,9 @@ import (
 	"strings"
 )
 
+// capIfaceExists tells whether a kernel interface exists (a variable for tests).
+var capIfaceExists = func(n string) bool { _, err := net.InterfaceByName(n); return err == nil }
+
 func captureAPI(mux *http.ServeMux, js func(http.ResponseWriter, any)) {
 	local := func(pattern string, h http.HandlerFunc) { mux.Handle(pattern, localOnly(h)) }
 	mux.HandleFunc("GET /api/diag/capture", func(w http.ResponseWriter, _ *http.Request) { js(w, captures.list()) })
@@ -24,8 +27,9 @@ func captureAPI(mux *http.ServeMux, js func(http.ResponseWriter, any)) {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		exists := func(n string) bool { _, err := net.InterfaceByName(n); return err == nil }
-		msg, err := captures.do(r, exists, exportCapture)
+		// in IOS naming mode the CLI sends the name in IOS form (GigabitEthernet0/0/1.201)
+		r.Interface = linuxName(r.Interface)
+		msg, err := captures.do(r, capIfaceExists, exportCapture)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
