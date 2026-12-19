@@ -348,6 +348,7 @@ Do not merge into `main`.
 | PKI (trustpoints, self-signed/CSR, HTTPS and TLS syslog) and PPPoE server completeness | specialist 1 | `vp-pki` | running |
 | System/management and SNMP extensions | specialist 2 | `vp-system2` | merged |
 | Routing protocol P2/P3 gaps (SPF throttling, OSPF HMAC-SHA, filter-list, RPKI caches, IS-IS levels, MPLS extras) | specialist 2 | `vp-protocols3` | merged |
+| OSPF p2mp/NBMA, BGP peer templates, LLGR, LDP session protection | specialist 2 | `vp-protocols4` | merged |
 | VPP verification (VRRP, DHCP relay, SSH access classes, live changes) | specialist 3 | `vp-qa2` | merged |
 | Combined scenarios (multi-WAN+PD, VRRP+NAT conns, PD across routers, mgmt VRF+AAA, ...) | specialist 3 | `vp-qa2`, then `vp-restart` | merged (multi-WAN+PD recorded as a gap) |
 | BGP graceful restart as the restarting speaker (planned restart kept 11% loss) | specialist 3 | `vp-restart` | merged |
@@ -496,3 +497,12 @@ Do not merge into `main`.
   - Decisions, kept:
     - The SYN proxy is an ACL option, VyOS style, not IOS `ip tcp intercept`.
     - `ip forward-protocol udp` forwards no default ports, because nothing is implicit.
+- Merged vp-protocols4:
+  - OSPFv2 `ip ospf network point-to-multipoint [non-broadcast] | non-broadcast`, with `neighbor ... priority/poll-interval` (RFC 2328).
+  - IOS BGP peer templates (`template peer-session|peer-policy`, `inherit`, `show ip bgp template`).
+  - BGP LLGR (RFC 9494, `bgp long-lived-graceful-restart stale-time`).
+  - `mpls ldp session protection [for ACL] [duration N|infinite]`.
+  - Bug fixed: an OSPF neighbour could stay in Loading for ever, when another neighbour's flood answered its last LS request.
+  - Behaviour change, kept: OSPF network types are now validated, so an unknown `ip ospf network` value is refused instead of accepted and ignored.
+  - Branch evidence: lab/protocols4 43/0 against FRR, verify 193/0, reconfig 142/0, routing 42/0, gr 52/0, race ok.
+  - Merge conflict in ios.go: additions on both sides, both kept.
