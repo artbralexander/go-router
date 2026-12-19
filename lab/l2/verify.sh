@@ -91,4 +91,5 @@ check "sw2 log: no errors" sh -c "! docker exec $L cat /var/log/lab/sw2.log | gr
 check "sw3 log: no errors" sh -c "! docker exec $L cat /var/log/lab/sw3.log | grep -E 'level=(ERROR)'"
 check "no crash anywhere" sh -c "! docker logs $L 2>&1 | grep -iE 'panic|goroutine [0-9]+ \[|SIGSEGV'"
 echo; echo "passed: $pass  failed: $fail"
+[ -n "$KEEP" ] || docker compose down -v >/dev/null 2>&1  # KEEP=1 leaves the lab up for debugging
 [ "$fail" = 0 ]
