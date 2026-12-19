@@ -1690,18 +1690,45 @@ router bgp 65001
  bgp graceful-restart                       ! advertise the capability (RFC 4724)
  bgp graceful-restart restart-time 120      ! advertised restart time, 1-4095 s (default 120)
  bgp graceful-restart stalepath-time 360    ! most we keep a restarting peer's stale routes, 1-4095 s (default 360)
+ bgp graceful-restart select-defer-time 120 ! after our own restart, most we wait for End-of-RIB, 1-3600 s (default: restart-time)
  neighbor 10.0.0.2 graceful-restart-disable ! do not advertise it to this neighbor
 ```
 
-Helper mode is always on: when a peer that advertised graceful restart with the forwarding bit for
-a family goes away, its routes for that family stay in the RIB, marked stale, until it returns and
-sends End-of-RIB or `stalepath-time` passes. The `bgp graceful-restart` lines only control what this
-router advertises to others. `restart-time` and `stalepath-time` each turn the capability on.
-The WireGuard mesh's overlay sessions are the exception: their routes are withdrawn the moment the
-session drops, whatever the capability says.
+**Helper mode** is always on: when a peer that advertised graceful restart goes away without a
+NOTIFICATION (or with one other than a Hard Reset, when both sides set the RFC 8538 N bit), its routes
+stay in the RIB, marked stale, for the families it listed, until it returns and sends End-of-RIB or
+`stalepath-time` passes. A family the returning peer no longer lists with the forwarding bit is
+flushed at once. The WireGuard mesh's overlay sessions are the exception: their routes are withdrawn
+the moment the session drops, whatever the capability says.
 
-JSON: `bgp.graceful_restart`, `bgp.restart_time`, `bgp.stalepath_time`, and per neighbor
-`graceful_restart_disable`.
+**Restarting speaker.** With `bgp graceful-restart` this router also restarts gracefully (RFC 4724
+section 4.1). A planned stop (`SIGTERM`, `rc-service bgprouter restart`, or a change that needs a full
+restart) leaves the BGP routes in the kernel (main table and VRF tables), closes the sessions without a
+NOTIFICATION and writes a marker next to the API socket (`/run/bgprouter/api.sock.gr`). The next process
+advertises the Restart State bit and the forwarding bit for IPv4/IPv6 unicast and VPNv4/VPNv6, keeps its
+End-of-RIB back until every neighbor has sent its own (or `select-defer-time` passes), and then deletes
+the kernel BGP routes it did not write again. Routes it learns again replace the old ones in place, so
+forwarding does not stop. The neighbors keep our routes as stale for up to `restart-time`, so the router
+must be back within that time. The VRF instances (`address-family ipv4|ipv6 vrf`) follow the default
+instance's graceful restart settings.
+
+- `rc-service bgprouter stop` (and a shutdown) is a full stop: the init script asks for one through
+  `/run/bgprouter/api.sock.full-stop`, so the routes are removed and the neighbors are sent a Cease
+  (a Hard Reset when the N bit was negotiated), and they flush our routes at once. To stop a daemon
+  started by hand fully, create that file (named after its `api socket`) before `SIGTERM`.
+- A crash (`kill -9`) also leaves the routes in the kernel; the next process treats it as a restart.
+- Without `bgp graceful-restart`, a stop removes the routes and sends a Cease, as before; a new process
+  still deletes BGP routes that an earlier one left and that nobody announces again.
+- On the VPP dataplane the restart restarts VPP, whose FIB does not survive: the new process advertises
+  the capability without the forwarding bit until it has converged, so the neighbors flush our routes
+  at once. Helper mode works the same on both dataplanes.
+- `clear ip bgp` and other administrative Ceases (shutdown, neighbor removed, maximum-prefix) are sent
+  as Hard Resets when the N bit was negotiated, so the neighbor does not keep our routes.
+
+JSON: `bgp.graceful_restart`, `bgp.restart_time`, `bgp.stalepath_time`, `bgp.select_defer_time`, and
+per neighbor `graceful_restart_disable`. The state is in `show bgp neighbors` (see
+[cli-reference.md](cli-reference.md)); [operations.md](operations.md#bgp-graceful-restart) explains how
+to restart gracefully and what to check.
 
 ## BGP confederation
 

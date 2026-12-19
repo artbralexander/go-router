@@ -387,14 +387,15 @@ func (s *session) grRetain() bool {
 
 // hardReset wraps a Cease that must end graceful restart into a Hard Reset (RFC 8538
 // section 3) when the N bit was negotiated: maximum prefixes, administrative shutdown
-// or reset, neighbor deconfigured.
+// or reset, neighbor deconfigured. Its data is the whole inner NOTIFICATION: error
+// code, subcode and data (FRR 10.2's bgpd aborts on a Hard Reset shorter than that).
 func (s *session) hardReset(n *notifyError) *notifyError {
 	if !s.nBit || n.Code != 6 {
 		return n
 	}
 	switch n.Subcode {
 	case 1, 2, 3, 4:
-		return notif(6, 9, append([]byte{n.Subcode}, n.Data...)...)
+		return notif(6, 9, append([]byte{n.Code, n.Subcode}, n.Data...)...)
 	}
 	return n
 }

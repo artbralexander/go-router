@@ -324,6 +324,7 @@ func startRouter(ctx context.Context, cfg *Config, cfgPath string, strict bool) 
 	var gr *grRestart
 	if runtime.GOOS == "linux" && *cfg.InstallRoutes && cfg.BGP != nil {
 		marker := grTakeMarker(cfg.API)
+		_ = os.Remove(grFullStopPath(cfg.API)) // a stop request older than this start
 		kept, err := grKernelRoutes(grTables(cfg))
 		if err != nil {
 			slog.Warn("graceful restart: cannot read the kernel routes", "err", err)

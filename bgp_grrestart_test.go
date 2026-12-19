@@ -264,7 +264,7 @@ func TestGRRetainAfterNotification(t *testing.T) {
 	// administrative Ceases become Hard Resets with N, others stay as they are
 	for sub, hard := range map[uint8]bool{1: true, 2: true, 3: true, 4: true, 7: false, 8: false} {
 		n := s.hardReset(notif(6, sub, 0xaa))
-		if hard != (n.Subcode == 9) || (hard && (n.Data[0] != sub || n.Data[1] != 0xaa)) {
+		if hard != (n.Subcode == 9) || (hard && (n.Data[0] != 6 || n.Data[1] != sub || n.Data[2] != 0xaa)) {
 			t.Errorf("subcode %d -> %+v", sub, n)
 		}
 	}
@@ -332,7 +332,7 @@ func TestGRGracefulShutdownSendsNothing(t *testing.T) {
 	go func() { d, _ := io.ReadAll(z2); got <- d }()
 	b.Shutdown()
 	d := <-got
-	if len(d) < bgpHeaderLen+2 || d[18] != bgpNotification || d[19] != 6 || d[20] != 9 || d[21] != 2 {
+	if len(d) != bgpHeaderLen+4 || d[18] != bgpNotification || d[19] != 6 || d[20] != 9 || d[21] != 6 || d[22] != 2 {
 		t.Fatalf("full stop wrote %x", d)
 	}
 }

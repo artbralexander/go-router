@@ -2,9 +2,12 @@
 # Scenario: restart with active sessions. The daemon is stopped (SIGTERM) and started
 # again while a TCP connection runs through its NAT, pings cross it, a BGP peer with
 # graceful restart holds its routes, and probes from the outside try ports the
-# firewall closes, twice: a planned stop (SIGTERM) and a crash (kill -9). Checks:
-# the connection continues with the same NAT binding, the firewall never opens (input
-# or forward), the session and routes come back and the peer's copy is fresh.
+# firewall closes, three times: a planned stop (SIGTERM, graceful restart), a crash
+# (kill -9) and a full stop (SIGTERM with the full-stop request the init script's
+# "stop" makes). Checks: the connection continues with the same NAT binding, the
+# firewall never opens (input or forward), the session and routes come back and the
+# peer's copy is fresh; with graceful restart the kernel keeps the BGP routes, the
+# peer keeps ours, no ping is lost, and a BGP route nobody learns again is swept.
 #
 # Runs inside one privileged container of the bgplab-qa image
 # (lab/scenarios/run.sh restart). The router runs in network namespace rtr:
@@ -121,6 +124,11 @@ peer_fresh() { local o; o=$(bgprouter cli -a /run/qa-peer.sock -c "show ip bgp 1
 restart() {
   local sig=$1 kind=$2 n0 loss gaps ping i
   section "$kind restart (kill -$sig, start again)"
+  # a BGP route of an earlier process that no neighbor announces any more: the
+  # restarted router must delete it once it has converged, and leave others alone
+  $R ip route replace 10.123.0.0/24 via 10.66.0.2 proto bgp
+  $R ip route replace 10.124.0.0/24 via 10.66.0.2 proto static
+  [ "$kind" = full ] && : > /run/bgprouter/api.sock.full-stop
   bash /tmp/probe.sh /tmp/probe.stop.$kind >/tmp/probe.$kind 2>&1 &
   nsx h1 ping -i 0.2 -c 100 -W 1 172.16.0.1 >/tmp/ping.$kind 2>&1 &
   ping=$!
@@ -131,15 +139,16 @@ restart() {
   check "$kind: the daemon stopped" sh -c "! kill -0 $pid 2>/dev/null"
   check "$kind, while down: the nftables firewall is still there (input-policy drop)" sh -c "$R nft list ruleset | grep -q 'policy drop'"
   check "$kind, while down: the NAT binding is still in conntrack" [ "$(nat_port)" = "$port0" ]
-  if [ "$sig" = 9 ]; then
-    check "$kind, while down: the BGP route to 172.16.0.1 is still in the kernel" sh -c "$R ip route show 172.16.0.1 | grep -q 10.66.0.2"
+  if [ "$kind" = full ]; then
+    # a full stop removes the routes and sends a Cease (a Hard Reset: the N bit is
+    # negotiated), so the peer flushes the router's routes at once
+    refuse "$kind, while down: the BGP route to 172.16.0.1 was removed" sh -c "$R ip route show 172.16.0.1 | grep -q 10.66.0.2"
+    wait_for 5 "$kind, while down: the peer flushed 10.10.0.0/24 at once (Hard Reset)" sh -c '! ip netns exec peer ip route show 10.10.0.0/24 | grep -q 10.66.0.1'
   else
-    # a planned stop removes the routes and sends a Cease: the peers flush the
-    # router's routes at once (RFC 4724 ends graceful restart on a NOTIFICATION)
-    feature "$kind, while down: the BGP route to 172.16.0.1 is still in the kernel" \
-      "restarting-speaker graceful restart: a stopped daemon removes its routes and sends a Cease" \
-      sh -c "$R ip route show 172.16.0.1 | grep -q 10.66.0.2"
+    check "$kind, while down: the BGP route to 172.16.0.1 is still in the kernel" sh -c "$R ip route show 172.16.0.1 | grep -q 10.66.0.2"
+    check "$kind, while down: the peer keeps 10.10.0.0/24 as stale" sh -c 'bgprouter cli -a /run/qa-peer.sock -c "show ip bgp 10.10.0.0/24" | grep -qi stale'
   fi
+  [ "$sig" = TERM ] && [ "$kind" != full ] && check "$kind: the graceful stop left its marker" [ -e /run/bgprouter/api.sock.gr ]
   sleep 2
   check "$kind: the router starts again" start
   pid=$(pgrep -f 'bgprouter -config /tmp/rtr.conf')
@@ -155,20 +164,27 @@ restart() {
   check "$kind: the firewall never let the outside reach the router" sh -c "! grep -q input-open /tmp/probe.$kind"
   check "$kind: the firewall never let the outside reach h1" sh -c "! grep -q forward-open /tmp/probe.$kind"
   grep -m2 open /tmp/probe.$kind | sed 's/^/    probe: /'
-  # the router advertises graceful restart without the forwarding bit (it cannot
-  # tell that its routes survived), so a helper flushes them when the session goes
-  feature "$kind: the peer kept the route to 10.10.0.0/24 throughout" \
-    "restarting-speaker graceful restart: the forwarding bit is never set" sh -c "! grep -q peer-route-gone /tmp/probe.$kind"
-  if [ "$sig" = 9 ]; then
-    check "$kind: pings across the restart lost at most 5% ($loss%: the kernel kept the routes)" [ "${loss:-100}" -le 5 ]
+  echo "    $kind: ping loss across the restart: $loss%"
+  if [ "$kind" = full ]; then
+    check "$kind: the peer lost the route to 10.10.0.0/24 (no graceful restart)" grep -q peer-route-gone /tmp/probe.$kind
   else
-    feature "$kind: pings across the restart lost at most 5% ($loss%)" \
-      "restarting-speaker graceful restart (see above)" [ "${loss:-100}" -le 5 ]
+    # the new process sets the forwarding bit: the peer keeps our routes until our
+    # End-of-RIB, and the kernel keeps the BGP routes until they are written again
+    check "$kind: the peer kept the route to 10.10.0.0/24 throughout" sh -c "! grep -q peer-route-gone /tmp/probe.$kind"
+    check "$kind: no ping lost across the restart ($loss%)" [ "${loss:-100}" = 0 ]
+    check "$kind: the peer saw the restart bit and the forwarding bit" sh -c \
+      'bgprouter cli -a /run/qa-peer.sock -c "show ip bgp neighbors 10.66.0.1" | grep -q "Neighbor: advertised, restart time 120 s, restart bit on, forwarding kept for IPv4 Unicast"'
+    wait_for 30 "$kind: the router says it converged after the restart" sh -c \
+      'bgprouter cli -c "show ip bgp neighbors 10.66.0.2" | grep -q "This router restarted: converged"'
   fi
   wait_for 30 "$kind: the peer's route is fresh again (not stale)" peer_fresh
+  wait_for 30 "$kind: the BGP route no neighbor announces was swept" sh -c "! $R ip route show 10.123.0.0/24 | grep -q ."
+  check "$kind: a static route of the same kind of age was not touched" sh -c "$R ip route show 10.124.0.0/24 | grep -q 10.66.0.2"
+  $R ip route del 10.124.0.0/24 2>/dev/null
 }
 restart TERM planned
 restart 9 crash
+restart TERM full
 
 section "end"
 check "no ERROR logged" sh -c '! grep -q "level=ERROR" /tmp/router.log'
