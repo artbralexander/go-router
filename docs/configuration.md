@@ -377,7 +377,8 @@ What the hardware and the network must allow:
 - **Both ends of a link, and every switch between them, must take the size.** A port set
   to 9000 facing one at 1500 passes small packets and loses large ones. OSPF also
   refuses the adjacency when the neighbor's MTU is larger than ours (`dbd mtu mismatch`
-  in the log).
+  in the log). OSPF and OSPFv3 take a changed MTU within 2 seconds (`interface MTU
+  changed` in the log), without dropping their adjacencies.
 - **A virtual machine needs the host to allow jumbo frames** on the virtual switch and
   the physical adapter.
 - **A driver may support less than 9216.** The kernel then refuses the value, the router
