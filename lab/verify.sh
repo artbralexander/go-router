@@ -180,6 +180,12 @@ check "go-router: ms0 is OSPF-passive through passive-interface default" sh -c '
 check "go-router: show ip ospf reports the default origination" sh -c 'docker exec go-router bgprouter cli -c "show ip ospf" | grep -q "Originating a default route"'
 check "go-router: distance bgp 21 on eBGP routes" sh -c 'docker exec go-router bgprouter cli -c "show ip route 192.168.1.0/24" | grep -q "distance 21"'
 check "go-router: show ip bgp regexp ^65002" sh -c 'docker exec go-router bgprouter cli -c "show ip bgp regexp ^65002" | grep -q "192.168.1.0/24"'
+docker exec go-router bgprouter cli -c "configure terminal" -c "router bgp 65001" -c "bgp graceful-shutdown" -c "end" >/dev/null 2>&1
+wait_for 20 "FRR: bgp graceful-shutdown marks our routes (GRACEFUL_SHUTDOWN community)" sh -c 'docker exec frr-bgp vtysh -c "show ip bgp 172.16.0.0/24" | grep -q "graceful-shutdown"'
+check "go-router: graceful-shutdown sets local preference 0 on eBGP routes in" sh -c 'docker exec go-router bgprouter cli -c "show ip bgp 192.168.1.0/24" | grep -q "localpref 0"'
+docker exec go-router bgprouter cli -c "configure terminal" -c "router bgp 65001" -c "no bgp graceful-shutdown" -c "end" >/dev/null 2>&1
+wait_for 20 "FRR: community gone after no bgp graceful-shutdown" sh -c '! docker exec frr-bgp vtysh -c "show ip bgp 172.16.0.0/24" | grep -q "graceful-shutdown"'
+wait_for 20 "go-router: local preference back after no bgp graceful-shutdown" sh -c 'docker exec go-router bgprouter cli -c "show ip bgp 192.168.1.0/24" | grep -q "localpref 175"'
 
 echo "== OSPFv3 (vs FRR ospf6d) =="
 wait_for 90 "FRR: OSPFv3 neighbor Full" sh -c 'docker exec frr-ospf vtysh -c "show ipv6 ospf6 neighbor" | grep -q "10.255.0.1.*Full"'

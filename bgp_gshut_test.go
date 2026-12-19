@@ -35,7 +35,7 @@ func TestBGPGracefulShutdownConfig(t *testing.T) {
 
 func TestBGPGracefulShutdownAttributes(t *testing.T) {
 	b, se, si := policyBGP(t, &PolicyConfig{RouteMaps: map[string][]RouteMapEntry{
-		"LP": {{Seq: 10, Action: "permit", Set: RouteMapSet{LocalPref: u32(300)}}},
+		"LP":     {{Seq: 10, Action: "permit", Set: RouteMapSet{LocalPref: u32(300)}}},
 		"NOCOMM": {{Seq: 10, Action: "permit", Set: RouteMapSet{CommunityNone: true}}},
 	}}, NeighborConfig{RouteMapIn: "LP", RouteMapOut: "NOCOMM"})
 	b.cfg.GracefulShutdown = true
