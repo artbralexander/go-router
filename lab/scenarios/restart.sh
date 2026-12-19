@@ -174,7 +174,7 @@ restart() {
     check "$kind: the peer kept the route to 10.10.0.0/24 throughout" sh -c "! grep -q peer-route-gone /tmp/probe.$kind"
     check "$kind: no ping lost across the restart ($loss%)" [ "${loss:-100}" = 0 ]
     check "$kind: the peer saw the restart bit and the forwarding bit" sh -c \
-      'bgprouter cli -a /run/qa-peer.sock -c "show ip bgp neighbors 10.66.0.1" | grep -q "Neighbor: advertised, restart time 120 s, restart bit on, forwarding kept for IPv4 Unicast"'
+      'bgprouter cli -a /run/qa-peer.sock -c "show ip bgp neighbors 10.66.0.1" | grep -q "Neighbor: advertised, restart time 120 s, restart bit enabled, forwarding kept for IPv4 Unicast"'
     wait_for 30 "$kind: the router says it converged after the restart" sh -c \
       'bgprouter cli -c "show ip bgp neighbors 10.66.0.2" | grep -q "This router restarted: converged"'
   fi

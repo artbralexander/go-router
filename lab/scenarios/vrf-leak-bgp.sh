@@ -11,18 +11,19 @@
 #
 # Runs in the bgplab-gr image (FRR in the root namespace, bgprouter in rtr):
 #   FRR to-rtr 10.60.0.3 (lo 192.168.60.1) -- rtr:eth0 10.60.0.2 (VRF cust)
-#   rtr:svc0 10.50.0.1 (VRF svc) -- srv 10.50.0.10;  rtr:svc1 10.51.0.1 (VRF svc, dummy)
+#   rtr:svc0 10.50.0.1 (VRF svc) -- srv 10.50.0.10;  rtr:svc1 10.51.0.1 (VRF svc) -- srv2 10.51.0.10
 cd "$(dirname "$0")" || exit 1
 . ./lib.sh
 R="ip netns exec rtr"
 ip link set lo up
-for n in rtr srv; do ip netns add $n; nsx $n ip link set lo up; done
+for n in rtr srv srv2; do ip netns add $n; nsx $n ip link set lo up; done
 ip link add eth0 netns rtr type veth peer name to-rtr
 ip link add svc0 netns rtr type veth peer name eth0 netns srv
-$R ip link add svc1 type dummy
+ip link add svc1 netns rtr type veth peer name eth0 netns srv2
 ip link set to-rtr up; ip addr add 10.60.0.3/24 dev to-rtr
 $R ip link set eth0 up; $R ip link set svc0 up; $R ip link set svc1 up
 nsx srv ip link set eth0 up; nsx srv ip addr add 10.50.0.10/24 dev eth0; nsx srv ip route add default via 10.50.0.1
+nsx srv2 ip link set eth0 up; nsx srv2 ip addr add 10.51.0.10/24 dev eth0; nsx srv2 ip route add default via 10.51.0.1
 
 cat >/etc/frr/frr.conf <<'F'
 frr defaults traditional
@@ -107,14 +108,14 @@ refuse "the import map denies 10.51.0.0/24: FRR does not learn it" frr_has 10.51
 check "the router lists the leak" sh -c "bgprouter cli -c 'show vrf leaks cust' | grep -q 10.50.0.0/24"
 wait_for 30 "svc has FRR's 192.168.60.0/24 (reverse leak)" sh -c "$R ip route show vrf svc 192.168.60.0/24 | grep -q ."
 check "FRR reaches the server through the leak" ping -c2 -W2 -I 192.168.60.1 10.50.0.10
-refuse "FRR cannot reach the denied prefix" ping -c1 -W1 -I 192.168.60.1 10.51.0.1
+refuse "FRR cannot reach the denied prefix" ping -c1 -W1 -I 192.168.60.1 10.51.0.10
 e0=$(estab)
 
 section "live policy changes"
 cfg "route-map LEAK-IN permit 20" "set community 65000:888 additive" >/dev/null
 wait_for 20 "a new map entry: FRR learns 10.51.0.0/24" frr_has 10.51.0.0/24
 check "with 65000:888 and the origin's 65000:100" sh -c "has_comm() { vtysh -c 'show bgp ipv4 unicast 10.51.0.0/24 json' | jq -r '.paths[0].community.string' | tr ' ' '\n' | grep -qx \$1; }; has_comm 65000:888 && has_comm 65000:100"
-wait_for 10 "and traffic to it works" ping -c1 -W1 -I 192.168.60.1 10.51.0.1
+wait_for 10 "and traffic to it works" ping -c1 -W1 -I 192.168.60.1 10.51.0.10
 cfg "route-map LEAK-IN permit 10" "no set community 65000:777 additive" "set community 65000:999 additive" >/dev/null
 wait_for 20 "a changed set clause: FRR sees 65000:999" has_comm 10.50.0.0/24 65000:999
 refuse "and no longer 65000:777" has_comm 10.50.0.0/24 65000:777
