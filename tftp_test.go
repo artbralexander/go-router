@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/binary"
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -166,6 +167,9 @@ func TestTFTPTransfer(t *testing.T) {
 	}
 	if _, _, err = tftpGet(t, addr, "secret", "octet"); err == nil || !strings.Contains(err.Error(), "access violation") {
 		t.Errorf("access list: %v", err)
+	}
+	if _, found, denied := s.lookup("secret", netip.MustParseAddr("10.0.0.7")); !found || denied {
+		t.Errorf("a client the access list permits is denied")
 	}
 	if _, _, err = tftpGet(t, addr, "gone", "octet"); err == nil || !strings.Contains(err.Error(), "not found") {
 		t.Errorf("unreadable file: %v", err)

@@ -315,19 +315,21 @@ check "the global inside still translates" seen wan 10.2.0.1 ns srv ping -c1 -W2
 
 echo "== TFTP server =="
 mkdir -p /srv/tftp && head -c 300000 /dev/urandom >/srv/tftp/boot.img && echo "hostname phone" >/srv/tftp/phone.cfg
-check "tftp-server lines" cfg -c "tftp-server /srv/tftp/boot.img" -c "tftp-server /srv/tftp/phone.cfg alias spa.cfg 1"
-tget() { _h=$1 _a=$2 _f=$3; shift 3; rm -f /tmp/tftp.got; ns $_h sh -c "cd /tmp && busybox tftp $* -g -r $_f -l /tmp/tftp.got $_a"; }
+cp /srv/tftp/phone.cfg /srv/tftp/other.cfg
+check "tftp-server lines" cfg -c "access-list 3 permit 10.9.9.0 0.0.0.255" -c "tftp-server /srv/tftp/boot.img" \
+  -c "tftp-server /srv/tftp/phone.cfg alias spa.cfg 1" -c "tftp-server /srv/tftp/other.cfg 3"
+tget() { _h=$1 _a=$2 _f=$3; shift 3; rm -f /tmp/tftp.got; ns $_h sh -c "cd /tmp && busybox-extras tftp $* -g -r $_f -l /tmp/tftp.got $_a"; }
 for i in 1 2 3 4 5 6 7 8 9 10; do tget srv 10.1.0.1 boot.img >/dev/null 2>&1 && break; sleep 0.5; done
 check "an inside host reads a file by its base name" cmp /srv/tftp/boot.img /tmp/tftp.got
-check "with a large block size" sh -c "rm -f /tmp/tftp.got; ip netns exec srv busybox tftp -b 1400 -g -r /srv/tftp/boot.img -l /tmp/tftp.got 10.1.0.1 && cmp /srv/tftp/boot.img /tmp/tftp.got"
-check "over IPv6" sh -c "rm -f /tmp/tftp.got; ip netns exec srv busybox tftp -g -r boot.img -l /tmp/tftp.got fd00:10::1 && cmp /srv/tftp/boot.img /tmp/tftp.got"
-check "the alias, permitted by access list 1" sh -c "rm -f /tmp/tftp.got; ip netns exec srv busybox tftp -g -r spa.cfg -l /tmp/tftp.got 10.1.0.1 && grep -q phone /tmp/tftp.got"
-check "an outside host is denied by the access list" sh -c "ip netns exec wan busybox tftp -g -r spa.cfg -l /tmp/tftp.no 10.2.0.1 2>&1 | grep -qi 'access violation'"
-check "an unpublished name is not found" sh -c "ip netns exec srv busybox tftp -g -r /etc/passwd -l /tmp/tftp.no 10.1.0.1 2>&1 | grep -qi 'not found'"
-check "a write is refused" sh -c "ip netns exec srv busybox tftp -p -l /srv/tftp/phone.cfg -r x 10.1.0.1 2>&1 | grep -qi 'read-only'"
+check "with a large block size" sh -c "rm -f /tmp/tftp.got; ip netns exec srv busybox-extras tftp -b 1400 -g -r /srv/tftp/boot.img -l /tmp/tftp.got 10.1.0.1 && cmp /srv/tftp/boot.img /tmp/tftp.got"
+check "over IPv6" sh -c "rm -f /tmp/tftp.got; ip netns exec srv busybox-extras tftp -g -r boot.img -l /tmp/tftp.got fd00:10::1 && cmp /srv/tftp/boot.img /tmp/tftp.got"
+check "the alias, permitted by access list 1" sh -c "rm -f /tmp/tftp.got; ip netns exec srv busybox-extras tftp -g -r spa.cfg -l /tmp/tftp.got 10.1.0.1 && grep -q phone /tmp/tftp.got"
+check "a client the access list does not permit is refused" sh -c "ip netns exec srv busybox-extras tftp -g -r other.cfg -l /tmp/tftp.no 10.1.0.1 2>&1 | grep -qi 'access violation'"
+check "an unpublished name is not found" sh -c "ip netns exec srv busybox-extras tftp -g -r /etc/passwd -l /tmp/tftp.no 10.1.0.1 2>&1 | grep -qi 'not found'"
+check "a write is refused" sh -c "ip netns exec srv busybox-extras tftp -p -l /srv/tftp/phone.cfg -r x 10.1.0.1 2>&1 | grep -qi 'read-only'"
 check "show tftp-server counts" sh -c 'bgprouter cli -c "show tftp-server" | tee /dev/stderr | grep -E "served [4-9], denied [2-9], not found [1-9]"'
 check "the running configuration" sh -c 'bgprouter cli -c "show running-config" | grep -qx "tftp-server /srv/tftp/phone.cfg alias spa.cfg 1"'
-check "no tftp-server: nothing listens on port 69" sh -c 'bgprouter cli -c "configure terminal" -c "no tftp-server /srv/tftp/boot.img" -c "no tftp-server /srv/tftp/phone.cfg" -c end >/dev/null; sleep 1; ! netstat -lnu 2>/dev/null | grep -q ":69 "'
+check "no tftp-server: nothing listens on port 69" sh -c 'bgprouter cli -c "configure terminal" -c "no tftp-server /srv/tftp/boot.img" -c "no tftp-server /srv/tftp/phone.cfg" -c "no tftp-server /srv/tftp/other.cfg" -c "no access-list 3" -c end >/dev/null; sleep 1; ! netstat -lnu 2>/dev/null | grep -q ":69 "'
 
 echo "== removal =="
 check "remove all NAT" cfg -c "no ip nat hairpin" -c "no ip nat inside source" -c "no nat66 prefix" -c "no ip nat translation"

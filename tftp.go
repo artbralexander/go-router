@@ -302,7 +302,11 @@ func (s *tftpServer) lookup(name string, client netip.Addr) (f TFTPFile, found, 
 			if prog == nil {
 				return x, true, true
 			}
-			if _, ok := prog.eval(aclPkt{V6: client.Is6(), Src: client, Dst: netip.IPv6Unspecified(), Proto: 17, SPort: -1, DPort: tftpPort, ICMPType: -1, ICMPCode: -1}); !ok {
+			dst := netip.IPv4Unspecified()
+			if client.Is6() {
+				dst = netip.IPv6Unspecified()
+			}
+			if _, ok := prog.eval(aclPkt{V6: client.Is6(), Src: client, Dst: dst, Proto: 17, SPort: -1, DPort: tftpPort, ICMPType: -1, ICMPCode: -1}); !ok {
 				return x, true, true
 			}
 		}
