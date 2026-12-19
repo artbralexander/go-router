@@ -55,6 +55,7 @@ type DNSConfig struct {
 	RebindAllow         []string            `json:"rebinding_allow,omitempty"`
 	DNS64               []DNS64Config       `json:"dns64,omitempty"`
 	PrivateReverse      bool                `json:"private_reverse_zones,omitempty"`
+	DNSSEC              *DNSSECConfig       `json:"dnssec,omitempty"` // ip dns dnssec (dns_dnssec_config.go)
 }
 
 func dnsListenAddr(s string) (netip.AddrPort, error) {
@@ -209,6 +210,7 @@ type dnsPlan struct {
 	defaultAddrs []netip.Addr // DHCP pools given by address
 	rebindAllow  []string
 	timeout      time.Duration
+	sec          *dnssecPlan // nil: no DNSSEC validation
 }
 
 type dnsNameRule struct {
@@ -268,7 +270,8 @@ func compileDNS(c *Config) (*dnsPlan, error) {
 	}
 	p := &dnsPlan{cfg: d, views: map[string]*DNSView{}, lists: map[string][]DNSViewListEntry{}, nameLists: map[int][]dnsNameRule{},
 		acls: map[string]*dnsACL{}, ifVRF: map[string]string{}, addrIf: map[netip.Addr]string{}, wan: map[string]bool{},
-		dns64: map[string]netip.Prefix{}, rebindAllow: d.RebindAllow, timeout: time.Duration(max(d.Timeout, 1)) * time.Second}
+		dns64: map[string]netip.Prefix{}, rebindAllow: d.RebindAllow, timeout: time.Duration(max(d.Timeout, 1)) * time.Second,
+		sec: compileDNSSEC(d.DNSSEC)}
 	for i := range d.Views {
 		v := &d.Views[i]
 		p.views[viewKey(v.VRF, v.Name)] = v
@@ -444,6 +447,9 @@ type DNSServer struct {
 	// the cache or local names, or with SERVFAIL (TCP: connection closed)
 	busy atomic.Uint64
 
+	sec      dnssecStats
+	secZones secCache // the validator's zones and delegations
+
 	mu         sync.Mutex
 	learned    []netip.Addr // upstreams learned on the WAN
 	ups        map[string]*dnsUpstream
@@ -490,12 +496,15 @@ func (d *DNSServer) Reconfigure(p *dnsPlan) {
 	old := d.plan.Swap(p)
 	oc, nc := old.cfg, p.cfg
 	if oc.Rebind != nc.Rebind || !slices.Equal(oc.RebindAllow, nc.RebindAllow) || oc.MinTTL != nc.MinTTL || oc.MaxTTL != nc.MaxTTL ||
-		oc.NegativeTTL != nc.NegativeTTL || fmt.Sprint(old.dns64) != fmt.Sprint(p.dns64) {
+		oc.NegativeTTL != nc.NegativeTTL || fmt.Sprint(old.dns64) != fmt.Sprint(p.dns64) || dnssecSig(oc) != dnssecSig(nc) {
 		d.cache.clear("", nil)
+		d.secZones.clear()
 	} else if changed := d.changedViews(old, p); changed["*"] {
 		d.cache.clear("", nil) // the global servers: every view may fall back to them
+		d.secZones.clear()
 	} else if len(changed) > 0 {
 		d.cache.clear("", func(k string) bool { return changed[k] || changed["*"+viewKeyVRF(k)] })
+		d.secZones.clear()
 	}
 	d.cache.resize(nc.CacheSize)
 	d.mu.Lock()
@@ -774,12 +783,15 @@ func (d *DNSServer) reply(q, res *dnsMsg, cl dnsClient) []byte {
 	m.Flags = dnsFlagQR | dnsFlagRA | q.Flags&(dnsFlagRD|dnsFlagCD) | uint16(q.opcode())<<11
 	m.Flags |= res.Flags & dnsFlagAA
 	if res.flag(dnsFlagAD) && (q.flag(dnsFlagAD) || q.EDNS != nil && q.EDNS.DO) {
-		m.Flags |= dnsFlagAD // RFC 6840 5.8; the upstream's word, not validated here
+		m.Flags |= dnsFlagAD // RFC 6840 5.8; validated here, or without validation the upstream's word
 	}
 	limit := 512
 	if q.EDNS != nil {
 		m.EDNS = &dnsEDNS{Size: dnsEDNSSize, DO: q.EDNS.DO}
 		limit = int(min(max(q.EDNS.Size, 512), dnsMaxUDPSize))
+		if res.ede != 0 {
+			m.EDNS.Options = edeOption(res.ede, res.why) // RFC 8914
+		}
 	}
 	m.setRcode(res.rcode())
 	if cl.TCP {
@@ -895,7 +907,7 @@ func synthesizeDNS64(aaaa, a *dnsMsg, pfx netip.Prefix) *dnsMsg {
 			}
 		}
 	}
-	out := &dnsMsg{Flags: a.Flags &^ dnsFlagAA}
+	out := &dnsMsg{Flags: a.Flags &^ (dnsFlagAA | dnsFlagAD)} // never AD on synthesized records (RFC 6147 5.5)
 	n := 0
 	for _, rr := range a.Answer {
 		switch rr.Type {
@@ -922,6 +934,9 @@ func synthesizeDNS64(aaaa, a *dnsMsg, pfx netip.Prefix) *dnsMsg {
 
 // forwarded answers from the cache or the upstream servers.
 func (d *DNSServer) forwarded(ctx context.Context, p *dnsPlan, v viewSel, qname []byte, qtype, qclass uint16, do, cd bool) (*dnsMsg, string) {
+	if p.dnssecApplies(cd) {
+		return d.validatedForward(ctx, p, v, qname, qtype, qclass, do)
+	}
 	key := dnsCacheKey{View: v.key, Name: nameKey(qname), Type: qtype, Class: qclass, DO: do, CD: cd}
 	now := d.now()
 	if e := d.cache.get(key, now, false); e != nil {
@@ -974,6 +989,9 @@ func (d *DNSServer) forwarded(ctx context.Context, p *dnsPlan, v viewSel, qname 
 	clampTTLs(resp, uint32(p.cfg.MinTTL), uint32(p.cfg.MaxTTL), uint32(p.cfg.NegativeTTL))
 	if ttl, neg, ok := cacheTTLs(resp, uint32(p.cfg.MinTTL), uint32(p.cfg.MaxTTL), uint32(p.cfg.NegativeTTL)); ok && ttl > 0 {
 		d.cache.put(key, resp, now, time.Duration(ttl)*time.Second, neg)
+	}
+	if p.sec != nil {
+		resp.setFlag(dnsFlagAD, false) // CD: passed on unvalidated; the client checks
 	}
 	return resp.clone(), "upstream " + from
 }
@@ -1224,5 +1242,6 @@ func (d *DNSServer) CacheList(name string, limit int) ([]DNSCacheEntry, int) {
 }
 
 func (d *DNSServer) CacheClear(name string) int {
+	d.secZones.clear()
 	return d.cache.clear(strings.Trim(strings.ToLower(name), "."), nil)
 }
