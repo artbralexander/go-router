@@ -23,6 +23,7 @@ import (
 var version = "0.3.0"
 
 type Router struct {
+	gr *grRestart // BGP graceful restart, restarting side (bgp_grrestart.go)
 	// fwdSaved: the kernel forwarding values from before the router turned
 	// forwarding on, restored when it is turned off (the "forwarding" unit).
 	fwdSaved  map[string]string
@@ -304,12 +305,34 @@ loop:
 		}
 	}
 	restarting.Store(reload)
+	// BGP graceful restart: keep the routes and the helpers' copies (bgp_grrestart.go)
+	if err == nil && grConfigured(r.config()) && !grFullStop(cfg.API) {
+		if werr := grWriteMarker(cfg.API); werr != nil {
+			slog.Warn("graceful restart: cannot write the marker", "err", werr)
+		}
+		grExiting.Store(true)
+		slog.Info("graceful stop: BGP routes stay in the kernel, sessions close without a NOTIFICATION")
+	}
 	slog.Info("shutting down")
 	return reload, err
 }
 
 // startRouter brings up every unit of the configuration.
 func startRouter(ctx context.Context, cfg *Config, cfgPath string, strict bool) (*Router, error) {
+	// a graceful restart: what the previous process left (bgp_grrestart.go)
+	grExiting.Store(false)
+	var gr *grRestart
+	if runtime.GOOS == "linux" && *cfg.InstallRoutes && cfg.BGP != nil {
+		marker := grTakeMarker(cfg.API)
+		kept, err := grKernelRoutes(grTables(cfg))
+		if err != nil {
+			slog.Warn("graceful restart: cannot read the kernel routes", "err", err)
+		}
+		del, closeDel := grKernelDeleter()
+		gr = newGRRestart(cfg, marker, kept, func(k grKey) error { return del(k) })
+		gr.onDone = closeDel
+		grNote.Store(gr)
+	}
 	vppdp := newVPPDP()
 	vppdp.prep = vppPrepDoor
 	vppdp.mirrorUp = vppMirrorUp
@@ -323,7 +346,7 @@ func startRouter(ctx context.Context, cfg *Config, cfgPath string, strict bool) 
 			fib = &vppTeeFIB{inner: f, dp: vppdp}
 		}
 	}
-	r := &Router{vppdp: vppdp, cfg: cfg, mrib: newMainRIB(fib), started: time.Now(), cfgPath: cfgPath, reload: make(chan struct{}, 1),
+	r := &Router{gr: gr, vppdp: vppdp, cfg: cfg, mrib: newMainRIB(fib), started: time.Now(), cfgPath: cfgPath, reload: make(chan struct{}, 1),
 		super: newSupervisor(strict), st: newUnitState(), mfwd: newMPLSFwd()}
 	vppdp.mirrorAdded = r.vppMirrorAdded
 	var cancel context.CancelFunc
@@ -360,8 +383,10 @@ func startRouter(ctx context.Context, cfg *Config, cfgPath string, strict bool) 
 		cancel()
 		r.wg.Wait()
 		r.mrib.Close()
+		r.gr.stop()
 		return nil, err
 	}
+	r.gr.seal() // every BGP instance of the startup has joined
 	r.live = true
 	r.super.setStrict(false)
 	if fib != nil && runtime.GOOS == "linux" {
@@ -383,6 +408,7 @@ func (r *Router) stop() {
 	r.cancel()
 	r.wg.Wait()
 	r.mrib.Close()
+	r.gr.stop()
 }
 
 // checkStarted gives components started by a change a moment to fail (a port in use,

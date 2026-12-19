@@ -1344,6 +1344,11 @@ func buildIOSGrammar() map[string]*cliNode {
 						b.c.BGP.GracefulRestart, b.c.BGP.StalePathTime = true, atoi(t[3])
 						return nil
 					})),
+				kw("select-defer-time", "Set the time to wait for End-of-RIB from every neighbor after a restart",
+					param("<1-3600>", "Delay value (seconds)").set(func(b *iosB, t []string) error {
+						b.c.BGP.GracefulRestart, b.c.BGP.SelectDeferTime = true, atoi(t[3])
+						return nil
+					})),
 			).set(func(b *iosB, _ []string) error { b.c.BGP.GracefulRestart = true; return nil }),
 			kw("cluster-id", "Configure Route-Reflector Cluster-id",
 				param("A.B.C.D", "Route-Reflector Cluster-id").set(func(b *iosB, t []string) error { b.c.BGP.ClusterID = t[2]; return nil })),
@@ -2663,6 +2668,9 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 			}
 			if bg.StalePathTime != 0 {
 				w(1, "bgp graceful-restart stalepath-time %d", bg.StalePathTime)
+			}
+			if bg.SelectDeferTime != 0 {
+				w(1, "bgp graceful-restart select-defer-time %d", bg.SelectDeferTime)
 			}
 		}
 		for _, o := range []struct {

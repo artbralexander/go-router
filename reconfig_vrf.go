@@ -225,6 +225,9 @@ func (r *Router) startVRF(uname, name string, c *Config) (err error) {
 			return fmt.Errorf("vrf %s: %w", name, err)
 		}
 		v.bgp.vrf = name
+		if !r.live {
+			r.gr.join(v.bgp) // graceful restart (bgp_grrestart.go)
+		}
 		v.bgp.pol = c.policy
 		v.bgp.bfd = r.bfd
 		if md := r.bgp.mdns.Load(); md != nil {
