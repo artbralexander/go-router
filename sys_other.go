@@ -243,7 +243,9 @@ func (kernelTunnelOps) openKeepalive(string) (kaConn, error)     { return nil, e
 func openNHRPIO(string, int, bool) (nhrpIO, error)               { return nil, errNotLinux }
 
 // graceful restart, restarting side (bgp_gr_linux.go)
-func grKernelRoutes([]uint32) ([]grKey, error) { return nil, errNotLinux }
+func grKernelRoutes([]uint32) ([]grKey, error)  { return nil, errNotLinux }
+func igpKernelRoutes(string) ([]grKey, error)   { return nil, errNotLinux }
+func igpKernelDeleter(string) func(grKey) error { return func(grKey) error { return errNotLinux } }
 func grKernelDeleter() (func(grKey) error, func()) {
 	return func(grKey) error { return errNotLinux }, func() {}
 }

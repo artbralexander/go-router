@@ -139,6 +139,7 @@ func TestParsersRejectRandomInput(t *testing.T) {
 		"isis hello": func(b []byte) { parseHelloTLVs(b) }, "isis lsp": func(b []byte) { parseLSPOpt(b, false) },
 		"ldp": func(b []byte) { ldpParsePDU(b) }, "lldp": func(b []byte) { ParseLLDPDU(b) },
 		"mdns": func(b []byte) { parseMDNS(b) }, "ospf": func(b []byte) { parseOSPF(b) },
+		"ospf grace lsa": func(b []byte) { parseGrace(b) }, "igp kernel route": func(b []byte) { parseIGPRoute(b, 188, afINET) }, // igp_gr.go
 		"ospf hello": func(b []byte) { decodeHello(b) }, "ospf lsa": func(b []byte) { parseLSA(b) },
 		"ospf router lsa": func(b []byte) { decodeRouterLSA(b) }, "ospf network lsa": func(b []byte) { decodeNetworkLSA(b) },
 		"ospf external lsa": func(b []byte) { decodeExternalLSA(b) }, "ospf summary": func(b []byte) { decodeSummaryLSA(b) },

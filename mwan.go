@@ -84,8 +84,8 @@ const (
 	mwanRewrite   = 30 // evaluations (seconds) between rewrites of the uplinks' tables
 	mwanTableBase = 1000300
 	mwanNftTable  = "bgprouter_mwan"
-	mwanPrioFrom  = 600 // + v: from ADDR lookup main suppress_prefixlength 0
-	mwanPrioFromT = 610 // + v: from ADDR lookup T
+	mwanPrioFrom  = 600 // + v: from ADDR (IPv4) or PREFIX (delegated IPv6) lookup main suppress_prefixlength 0
+	mwanPrioFromT = 610 // + v: from ADDR or PREFIX lookup T
 	mwanPrioMark  = 620 // + v: fwmark lookup main suppress_prefixlength 0
 	mwanPrioMarkT = 630 // + v: fwmark lookup T
 	mwanPrioOif   = 640 // + v: oif DEV lookup T
@@ -187,8 +187,11 @@ func validateMWAN(c *Config) error {
 		if w.Mode == "" {
 			w.Mode = "dhcp"
 		}
-		if w.Mode != "dhcp" || w.DHCPv6PD || len(w.PDLAN) > 0 || w.Address != "" || w.Gateway != "" {
-			return fmt.Errorf("interface %s: a further WAN interface takes \"ip address dhcp\" only (prefix delegation and static addressing belong to the first)", w.Interface)
+		if w.Mode != "dhcp" || w.Address != "" || w.Gateway != "" {
+			return fmt.Errorf("interface %s: a further WAN interface takes \"ip address dhcp\" and \"ipv6 dhcp client pd\" only (static addressing belongs to the first)", w.Interface)
+		}
+		if !w.DHCPv6PD && len(w.PDLAN) > 0 {
+			return fmt.Errorf("interface %s: LAN subnets without prefix delegation", w.Interface)
 		}
 		if w.Classless || w.Distance != 0 {
 			return fmt.Errorf("interface %s: classless routes and the default-router distance apply to the first WAN interface only", w.Interface)
@@ -303,7 +306,8 @@ type mwanUp struct {
 	Dev4    bool       // IPv4 out of the interface (point-to-point)
 	GW6     netip.Addr
 	Dev6    bool
-	Addr4   netip.Addr // the uplink's IPv4 address
+	Addr4   netip.Addr   // the uplink's IPv4 address
+	PD6     netip.Prefix // the prefix delegated through the uplink (mwan_pd.go)
 	Ifindex int
 	LinkUp  bool // the kernel drops the uplink's routes while its link is down
 }
@@ -336,7 +340,7 @@ func mwanActive(ups []mwanUp, v6 bool) []mwanUp {
 type mwanRule struct {
 	V6       bool
 	Prio     int
-	From     netip.Addr
+	From     netip.Prefix
 	Oif      string
 	Mark     uint32 // under mwanMarkMask
 	Table    uint32
@@ -346,7 +350,11 @@ type mwanRule struct {
 func (r mwanRule) args() []string {
 	a := []string{"priority", strconv.Itoa(r.Prio)}
 	if r.From.IsValid() {
-		a = append(a, "from", r.From.String())
+		f := r.From.String()
+		if r.From.IsSingleIP() {
+			f = r.From.Addr().String()
+		}
+		a = append(a, "from", f)
 	}
 	if r.Oif != "" {
 		a = append(a, "oif", r.Oif)
@@ -375,10 +383,12 @@ func mwanRules(ups []mwanUp, main uint32) []mwanRule {
 				mwanRule{V6: v6, Prio: mwanPrioOif + u.N, Oif: u.Interface, Table: u.table()})
 		}
 		if u.Addr4.IsValid() {
+			a := netip.PrefixFrom(u.Addr4, 32)
 			out = append(out,
-				mwanRule{Prio: mwanPrioFrom + u.N, From: u.Addr4, Table: main, Suppress: true},
-				mwanRule{Prio: mwanPrioFromT + u.N, From: u.Addr4, Table: u.table()})
+				mwanRule{Prio: mwanPrioFrom + u.N, From: a, Table: main, Suppress: true},
+				mwanRule{Prio: mwanPrioFromT + u.N, From: a, Table: u.table()})
 		}
+		out = append(out, mwanPDRules(u, main)...) // mwan_pd.go
 	}
 	slices.SortFunc(out, func(a, b mwanRule) int {
 		if a.Prio != b.Prio {
@@ -552,7 +562,13 @@ func parseMWANRules(s string, v6 bool) ([]mwanRule, error) {
 			if err != nil {
 				continue
 			}
-			r.From = a
+			bits := a.BitLen()
+			if l, ok := num(m["srclen"]); ok {
+				bits = int(l)
+			}
+			if r.From, err = a.Prefix(bits); err != nil {
+				continue
+			}
 		}
 		// iproute2 prints "oif" and "suppress_prefixlen" ("oifname" and
 		// "suppress_prefixlength" are accepted too)

@@ -131,6 +131,7 @@ func renderOSPFv2(w func(depth int, f string, a ...any), o *OSPFConfig) {
 		p := netip.MustParsePrefix(n.Prefix)
 		w(1, "network %s %s area %s", p.Addr(), wildcardOf(p), n.Area)
 	}
+	renderOSPFNeighbors(w, o) // ospf_p2mp.go
 	switch m := o.MaxMetric; {
 	case m == nil:
 	case m.OnStartup > 0:

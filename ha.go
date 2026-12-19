@@ -190,6 +190,7 @@ func (r *Router) haUnits(old, target *Config, add func(*unit) *unit) {
 				w := newWAN(cfg, rib)
 				w.noDefault.Store(true)
 				w.onDNS = func([]netip.Addr) { r.refreshUpstreams() }
+				w.onPD = r.delegatedFrom(iface, false) // mwan_pd.go
 				w.onLease = func() {
 					if m := r.haState().mwan; m != nil {
 						m.poke()
@@ -204,6 +205,7 @@ func (r *Router) haUnits(old, target *Config, add func(*unit) *unit) {
 					h.mu.Lock()
 					delete(h.extra, iface)
 					h.mu.Unlock()
+					r.forgetPD(iface)
 					r.refreshUpstreams()
 				})
 				r.launch("wan-uplink "+iface, "wan "+iface, w.Run)
@@ -238,6 +240,8 @@ func (r *Router) haUnits(old, target *Config, add func(*unit) *unit) {
 			m.watch = watchLinks
 			m.rib = r.ribOf
 			m.counter = mwanCounters
+			m.pdPrefix = r.pdPrefixOf // mwan_pd.go
+			m.onPDDown = r.setPDDown
 			m.dhcpGW = func(iface string) netip.Addr {
 				if w := r.wanOf(iface); w != nil {
 					return w.gateway()
@@ -254,6 +258,7 @@ func (r *Router) haUnits(old, target *Config, add func(*unit) *unit) {
 				h.mu.Lock()
 				h.mwan = nil
 				h.mu.Unlock()
+				r.setPDDown(nil) // every LAN prefix preferred again
 				if r.wan != nil {
 					r.wan.setNoDefault(false)
 					r.wan.onLease = nil

@@ -39,6 +39,23 @@ func (c *cliCtx) showNeighborGR(g *BGPNeighborGR) {
 	} else if g.Advertised {
 		fmt.Fprintln(c.out, "    Neighbor: not advertised (its routes are flushed when the session ends)")
 	}
+	if g.LLGRAdvertised || g.LLGRReceived { // bgp_llgr.go
+		l := "    Long-lived graceful restart: local "
+		if g.LLGRAdvertised {
+			l += fmt.Sprintf("stale time %d s", g.LLGRStaleTime)
+		} else {
+			l += "not advertised"
+		}
+		if g.LLGRReceived {
+			l += fmt.Sprintf(", neighbor stale time %d s", g.PeerLLGRStaleTime)
+		} else {
+			l += ", neighbor not advertised"
+		}
+		fmt.Fprintln(c.out, l)
+	}
+	if len(g.LLGRFamilies) > 0 {
+		fmt.Fprintf(c.out, "    Long-lived stale routes kept: %d, families %s, expire in %s\n", g.LLGRRoutes, fams(g.LLGRFamilies), g.LLGRExpiresIn)
+	}
 	if len(g.EORReceived) > 0 {
 		fmt.Fprintf(c.out, "    End-of-RIB received: %s\n", fams(g.EORReceived))
 	}

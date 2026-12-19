@@ -409,7 +409,8 @@ func (c *cliCtx) showBGPNeighbors(addr string) error {
 				fmt.Fprintf(c.out, "      %s: %s negotiated\n", famTitle[k], n.AddPath[k])
 			}
 		}
-		c.showNeighborGR(n.GR) // cli_bgpgr.go
+		c.showNeighborTemplates(n) // bgp_template.go
+		c.showNeighborGR(n.GR)     // cli_bgpgr.go
 		fmt.Fprintln(c.out, "  Message statistics:")
 		fmt.Fprintf(c.out, "    Total messages: %d received, %d sent\n", n.MsgIn, n.MsgOut)
 		if n.Malformed > 0 || n.Discarded > 0 {

@@ -345,12 +345,14 @@ Do not merge into `main`.
 | Firewall completeness (FQDN groups, conn limits, ext headers, shadowed rules) | specialist 1 | `vp-firewall2` | merged |
 | Firewall gaps (NPTv6, pool options, dynamic groups, notrack/timeouts) and a fresh VyOS docs sweep | specialist 1 | `vp-firewall3` | merged |
 | VyOS sweep items: SYN proxy, bridge firewall, PPPoE server (if allowed), broadcast relay, sysctl, PKI | specialist 1 | `vp-services3` | merged (PKI not started) |
+| PKI (trustpoints, self-signed/CSR, HTTPS and TLS syslog) and PPPoE server completeness | specialist 1 | `vp-pki` | running |
 | System/management and SNMP extensions | specialist 2 | `vp-system2` | merged |
 | Routing protocol P2/P3 gaps (SPF throttling, OSPF HMAC-SHA, filter-list, RPKI caches, IS-IS levels, MPLS extras) | specialist 2 | `vp-protocols3` | merged |
+| OSPF p2mp/NBMA, BGP peer templates, LLGR, LDP session protection | specialist 2 | `vp-protocols4` | merged |
 | VPP verification (VRRP, DHCP relay, SSH access classes, live changes) | specialist 3 | `vp-qa2` | merged |
 | Combined scenarios (multi-WAN+PD, VRRP+NAT conns, PD across routers, mgmt VRF+AAA, ...) | specialist 3 | `vp-qa2`, then `vp-restart` | merged (multi-WAN+PD recorded as a gap) |
 | BGP graceful restart as the restarting speaker (planned restart kept 11% loss) | specialist 3 | `vp-restart` | merged |
-| OSPF/IS-IS graceful restart; DHCPv6-PD on more than one uplink | specialist 3 | `vp-igpgr` | running |
+| OSPF/IS-IS graceful restart; DHCPv6-PD on more than one uplink | specialist 3 | `vp-igpgr` | merged (IS-IS GR a recorded gap) |
 
 ### Wave B review of behaviour changes (coordinator, 2026-12-19)
 
@@ -495,3 +497,19 @@ Do not merge into `main`.
   - Decisions, kept:
     - The SYN proxy is an ACL option, VyOS style, not IOS `ip tcp intercept`.
     - `ip forward-protocol udp` forwards no default ports, because nothing is implicit.
+- Merged vp-protocols4:
+  - OSPFv2 `ip ospf network point-to-multipoint [non-broadcast] | non-broadcast`, with `neighbor ... priority/poll-interval` (RFC 2328).
+  - IOS BGP peer templates (`template peer-session|peer-policy`, `inherit`, `show ip bgp template`).
+  - BGP LLGR (RFC 9494, `bgp long-lived-graceful-restart stale-time`).
+  - `mpls ldp session protection [for ACL] [duration N|infinite]`.
+  - Bug fixed: an OSPF neighbour could stay in Loading for ever, when another neighbour's flood answered its last LS request.
+  - Behaviour change, kept: OSPF network types are now validated, so an unknown `ip ospf network` value is refused instead of accepted and ignored.
+  - Branch evidence: lab/protocols4 43/0 against FRR, verify 193/0, reconfig 142/0, routing 42/0, gr 52/0, race ok.
+  - Merge conflict in ios.go: additions on both sides, both kept.
+- Merged vp-igpgr:
+  - OSPFv2/OSPFv3 graceful restart (RFC 3623/5187). Restarting side: `nsf ietf`, `graceful-restart`. Helper side: `helper strict-lsa-checking`. It reuses BGP's marker and stale-route sweep, and BGP's sweep waits for the IGPs.
+  - DHCPv6-PD on every multi-WAN DHCP uplink: `dhcp-pd subnet-id` takes a subnet from each prefix. Source routing uses ip -6 rules 600+N/610+N on the existing tables, with no new marks. A down uplink's LAN prefixes are deprecated in RAs (preferred lifetime 0, valid at most 2 h).
+  - IS-IS GR is a recorded gap: FRR isisd has no GR to test interop against.
+  - Branch evidence: lab/gr/igp.sh 42/0 against FRR, with 0% loss over IPv4 and IPv6 in both directions. mwan 89/0, gr 52/0, restart 68/0, mwan-pbr 19/0, pd-chain 17/0, pd 35/0, pd-renumber 13/0, verify 192/0, reconfig 142/0, race ok.
+  - Merge conflicts with vp-protocols4 resolved. The OSPF hello handler now gates DR election and the GR DR adoption on `noDR()` (p2p or p2mp); config.go, ios.go and the docs keep both sides; the BGP GR matrix row combines both limit lists.
+  - Reported lab issue: twice on the branch, frr-bgp's session to go-router stayed Idle and its bfdd had no session, until the containers were rebuilt and recreated. vp-protocols3 saw the same once. Under investigation.

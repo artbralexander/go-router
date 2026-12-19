@@ -193,6 +193,9 @@ func (g *grRestart) stop() {
 // finish deletes the kernel routes of the previous process that this one did not
 // write again.
 func (g *grRestart) finish(reason string) {
+	if igpGRDefer(func() { g.finish(reason) }) {
+		return // an IGP is still restarting: its routes are not in the RIB yet (igp_gr.go)
+	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.done {
@@ -246,6 +249,7 @@ func noteKernelWrite(table uint32, p netip.Prefix) {
 	if g := grNote.Load(); g != nil {
 		g.written(grKey{table, p})
 	}
+	igpNoteWrite(table, p) // igp_gr.go
 }
 
 // forwarding reports whether OPENs carry the forwarding bits: the routes survived
@@ -503,7 +507,7 @@ func (b *BGP) grReopened(s *session) {
 		fwd = s.grRecv.GRFams
 	}
 	for f := range st.fams {
-		if !fwd[s.wireFamily(f)] {
+		if !fwd[s.wireFamily(f)] && !b.llgrKeepsOnReopen(s, st, f) { // bgp_llgr.go
 			drop[f] = true
 		}
 	}
@@ -529,6 +533,14 @@ type BGPNeighborGR struct {
 	StaleRoutes     int       `json:"stale_routes,omitempty"`        // helper: its routes kept as stale
 	StaleFamilies   []string  `json:"stale_families,omitempty"`
 	Router          *grStatus `json:"router,omitempty"` // this router's own restart
+	// long-lived graceful restart (bgp_llgr.go)
+	LLGRAdvertised    bool     `json:"llgr_advertised,omitempty"`
+	LLGRStaleTime     int      `json:"llgr_stale_time,omitempty"`
+	LLGRReceived      bool     `json:"llgr_received,omitempty"`
+	PeerLLGRStaleTime int      `json:"peer_llgr_stale_time,omitempty"`
+	LLGRFamilies      []string `json:"llgr_families,omitempty"` // in the long-lived phase
+	LLGRRoutes        int      `json:"llgr_routes,omitempty"`
+	LLGRExpiresIn     string   `json:"llgr_expires_in,omitempty"`
 }
 
 func famNames(m map[afiSafi]bool) []string {
@@ -559,6 +571,7 @@ func (b *BGP) grNeighbors() map[*Peer]*BGPNeighborGR {
 		}
 		g.Notification = s.nBit
 		g.EORReceived, g.EORDeferred = famNames(s.eorIn), s.eorOwed
+		b.llgrNeighborStatus(s, g) // bgp_llgr.go
 		if !g.Advertised && !g.Received && rs == nil {
 			continue
 		}
@@ -581,5 +594,6 @@ func (b *BGP) grNeighbors() map[*Peer]*BGPNeighborGR {
 			}
 		}
 	}
+	b.llgrStaleStatus(out) // bgp_llgr.go
 	return out
 }

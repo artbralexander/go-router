@@ -248,6 +248,12 @@ sourced multicast route in the lab, so that direction is covered by unit tests o
 - **Peer groups:** a neighbor inherits every setting it leaves unset from its group.
   `bgp listen range PREFIX peer-group NAME` accepts sessions from any address in the
   prefix and creates a passive dynamic neighbor from the group (`bgp listen limit N`).
+- **Peer templates** ([bgp_template.go](../bgp_template.go)): `template peer-session` and
+  `template peer-policy`, inherited with `neighbor X inherit peer-session|peer-policy NAME`,
+  are resolved into each neighbor in the same merge as peer groups: the neighbor's own
+  lines win, then the template it names, then what that inherits (for policy templates, a
+  higher sequence first). Up to 7 levels; a neighbor uses either a peer group or templates.
+  See [configuration.md](configuration.md#bgp-peer-templates).
 - A session that fails before it is established (refused, or closed during OPEN) is
   retried at the `bgp connect-retry` interval; only the loss of an established session is
   retried at once. Unless it flaps: an established session that ends in an error (not a
@@ -397,6 +403,20 @@ restarting side (RFC 4724, with the N bit of RFC 8538); configuration and operat
   inner error code, subcode and data. FRR 10.2.1's bgpd aborts on a Hard Reset whose data
   is shorter than code and subcode, so the encoding matters.
 
+### Long-lived graceful restart
+
+[bgp_llgr.go](../bgp_llgr.go) implements RFC 9494 on top of the helper:
+`bgp long-lived-graceful-restart stale-time N` adds the LLGR capability (71: per family
+AFI, SAFI, flags with the F bit, 24-bit stale time) to every OPEN that carries graceful
+restart, for the same families. When a neighbor that sent it goes away, its routes are
+graceful restart stale for its restart time, then long-lived stale for min(its stale time,
+ours): the paths are copied with `LLGR_STALE` (65535:6) added, lose best path to any path
+without it (the first step of the decision, `LLGR stale` in the reason), and are not
+exported to neighbors without the capability. Paths with `NO_LLGR` (65535:7) are dropped
+then. A family the returning neighbor no longer lists with the LLGR F bit is flushed, as for
+graceful restart; End-of-RIB ends the phase. See
+[configuration.md](configuration.md#bgp-long-lived-graceful-restart).
+
 ### Route flap dampening
 
 `bgp dampening [HALF-LIFE [REUSE SUPPRESS MAX-SUPPRESS]]` (defaults 15 min, 750, 2000,
@@ -453,13 +473,57 @@ list or map permits (a route-map's sets applied to the copy shown).
 - Changing only policy in the configuration triggers a soft reset of every session; no
   session goes down.
 
+### IGP graceful restart
+
+[igp_gr.go](../igp_gr.go) holds what OSPFv2 ([ospf_gr.go](../ospf_gr.go), RFC 3623) and
+OSPFv3 ([ospf6_gr.go](../ospf6_gr.go), RFC 5187) share; the helper side is in
+[ospf_grace.go](../ospf_grace.go). Configuration: [configuration.md](configuration.md#ospf-graceful-restart).
+
+- **Graceful stop.** Before the routers' units are taken down, each instance with `nsf ietf`
+  (or `graceful-restart`) originates a grace LSA per non-passive interface: OSPFv2 type 9
+  (link-local opaque), Link State ID 3.0.0.0 (opaque type 3, instance 0); OSPFv3 type 0x000B,
+  Link State ID the interface ID. TLVs: grace period (type 1, 4 bytes), restart reason (type 2,
+  1 byte: 1 = software restart) and, OSPFv2 on broadcast networks, the interface address (type
+  3). It waits up to a second for acknowledgements (retransmitting every 250 ms), then freezes:
+  no LSA is originated and no SPF runs while the instance is torn down. The kernel FIBs ignore
+  deletions of the kept protocols' routes during the stop (`grKeptProtos`, as for BGP), and the
+  marker `<api socket>.gr-ospf` / `.gr-ospf6` holds the stop time and the grace period.
+- **Restart.** At startup the router lists the main table's routes with kernel protocol 188
+  (`ospf`; OSPFv3 routes use the same number, IPv6 family, as FRR's) and hands them, with the
+  end of the grace period, to the starting instance. The instance runs hellos and database
+  exchange as usual, but keeps `originateAll` and SPF frozen: received copies of its own LSAs
+  are installed without being flushed or re-originated. On broadcast networks it takes the DR
+  and BDR from its neighbors' hellos while its interface is still waiting. Exit: every
+  point-to-point neighbor and the DR (or, as DR, every neighbor) of each link in its
+  pre-restart router LSA is full again, and no neighbor is still exchanging or loading; or a
+  full neighbor's router LSA (point-to-point) or the DR's network LSA no longer lists this
+  router; or the grace period ends. Exit originates every LSA (sequence number above the copy
+  the neighbors gave back), flushes the grace LSAs, runs SPF (the RIB writes the routes) and
+  deletes the listed kernel routes that were not written again. Without a copy of its router
+  LSA it exits once every neighbor it forms an adjacency with is full, or after a dead
+  interval with none.
+- **Helper.** A helped neighbor's hellos are taken only as a sign of life: neither a missing
+  1-way listing nor a changed DR/BDR changes its state or triggers an election (RFC 3623 3.2,
+  as FRR does), so the segment's DR stays the restarting router. Its database description
+  packets restart the exchange (sequence mismatch from Full), and it stays in our router and
+  network LSAs until helper mode ends.
+- **BGP.** BGP's sweep (`grRestart.finish`) waits until no IGP is restarting, plus two
+  seconds, so that BGP paths whose next hops resolve through IGP routes are usable again
+  before stale BGP routes are deleted.
+
 ## OSPFv2
 
 [ospf.go](../ospf.go), [ospf_area.go](../ospf_area.go), [ospf_auth.go](../ospf_auth.go)
 and [ospf_pkt.go](../ospf_pkt.go) implement RFC 2328 and the NSSA of RFC 3101:
 
-- Interfaces can be broadcast (with DR/BDR election) or point-to-point, each with its own
-  area, hello and dead intervals, cost, priority and authentication.
+- Interfaces can be broadcast (with DR/BDR election), point-to-point, point-to-multipoint,
+  point-to-multipoint non-broadcast or non-broadcast (NBMA), each with its own area, hello
+  and dead intervals, cost, priority and authentication. [ospf_p2mp.go](../ospf_p2mp.go)
+  has the last three: on point-to-multipoint the router LSA has a point-to-point link per
+  Full neighbor and a /32 stub for the interface address (RFC 2328 12.4.1.4); on the
+  non-broadcast types every packet goes by unicast to the neighbors of `router ospf`
+  `neighbor` lines, which are polled at `poll-interval` while silent, and on NBMA a router
+  that cannot become DR sends hellos only to the DR candidates (RFC 2328 9.5.1).
 - The full adjacency state machine runs: Hello, database description, LS request,
   update and acknowledgement, with reliable flooding.
 - **Areas.** Each area has its own link state database. A router with interfaces in the
@@ -504,6 +568,7 @@ and [ospf_pkt.go](../ospf_pkt.go) implement RFC 2328 and the NSSA of RFC 3101:
 - `auto-cost reference-bandwidth` derives the cost of interfaces without a configured
   cost from the kernel's link speed ([ospf_autocost.go](../ospf_autocost.go)); unknown
   speeds count as 10 Mbit/s. Without it the cost stays 10.
+- **Graceful restart** (RFC 3623), both sides; see [IGP graceful restart](#igp-graceful-restart).
 - `timers throttle spf|lsa` and `timers lsa arrival` ([ospf_throttle.go](../ospf_throttle.go),
   OSPFv2 and OSPFv3) replace the one-second timer by an event-driven schedule with
   the IOS exponential back-off (START, then HOLD, doubling to MAX; reset after twice MAX
@@ -513,7 +578,7 @@ and [ospf_pkt.go](../ospf_pkt.go) implement RFC 2328 and the NSSA of RFC 3101:
   chain with HMAC-SHA-1/256/384/512 (RFC 5709) or MD5 keys, selected by lifetime
   ([ospf_keychain.go](../ospf_keychain.go), [keychain.go](../keychain.go)). FRR lab:
   `bash lab/ospfauth/verify.sh` (also checks SPF/LSA throttling).
-- Not implemented: virtual links, demand circuits, opaque LSAs (graceful restart, TE),
+- Not implemented: demand circuits, opaque LSAs other than the grace LSA (TE),
   point-to-multipoint and NBMA networks.
 
 ## OSPFv3
@@ -598,7 +663,8 @@ flooding and origination, [isis_spf.go](../isis_spf.go), [isis_auth.go](../isis_
 - Redistributed prefixes are carried at the redistribution level with metric 10, or the
   `metric N` of their `redistribute` line; a `route-map` there filters them and can set the
   metric ([isis_redist.go](../isis_redist.go)).
-- Not implemented: multi-topology IPv6, segment routing, graceful restart, LFA.
+- Not implemented: multi-topology IPv6, segment routing, graceful restart (RFC 8706; FRR's
+  isisd, the interop reference, has neither side), LFA.
 
 Show commands: `show isis summary|interface [detail]|neighbors [detail]|database
 [level-1|level-2] [detail]|topology|hostname|route`.

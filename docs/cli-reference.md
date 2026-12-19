@@ -184,7 +184,7 @@ See [multi-wan.md](multi-wan.md) and [vrrp.md](vrrp.md).
 | Command | Shows |
 |---|---|
 | `show wan uplinks` | One line per uplink: state (active, standby, down, shutdown), gateways, track and its state, weight, metric, share of new IPv4 and IPv6 connections, since when, and why it is down |
-| `show wan uplinks detail` | Per uplink also: interface, DHCP client state, address, gateways per family, mark, table, changes, flushed connections and new connections the balancer gave it |
+| `show wan uplinks detail` | Per uplink also: interface, DHCP client state, address, gateways per family, the delegated IPv6 prefix and whether its LAN prefixes are `preferred` or `deprecated on the LANs` (JSON `delegated_prefix`, `prefix_deprecated`), mark, table, changes, flushed connections and new connections the balancer gave it |
 | `show vrrp` | Every VRRP group in detail (same as `show vrrp detail`) |
 | `show vrrp detail` | Per group: state and reason, since when, virtual addresses and MAC, interval, preemption and delay, priority (effective and configured), tracked objects and their state, sync group, master router and its interval, counters |
 | `show vrrp brief` | One line per group: interface, group, family, priority, interval, owner, preemption, state, master address, group address |
@@ -209,11 +209,15 @@ See [multi-wan.md](multi-wan.md) and [vrrp.md](vrrp.md).
 | `show ip bgp A.B.C.D/M longer-prefixes` | The prefix and the more specific routes it covers |
 | `show ip bgp regexp LINE` | Paths whose AS path matches the regular expression (`_` matches a delimiter, as in as-path lists) |
 | `show ip bgp rpki servers` | Each RPKI cache: preference, state (synchronized, connecting, stale: down with unexpired data, expired), whether its records are in use, serial, record count, last sync and last error; then the number of records BGP validates against |
+| `show ip bgp template peer-session` | Every BGP session template (`Template:NAME`): what it inherits, its own commands (`Locally configured session commands:`), those it inherits (`Inherited session commands:`) and the neighbors and templates that use it (`Used by:`). From the configuration (`/api/config`) |
+| `show ip bgp template peer-session WORD` | One session template |
+| `show ip bgp template peer-policy` | Every BGP policy template, as for session templates, with the inherited policy templates and their sequence numbers |
+| `show ip bgp template peer-policy WORD` | One policy template |
 | `show ip bgp filter-list WORD` | Paths whose AS path the as-path access list permits (as `neighbor X filter-list` would) |
 | `show ip bgp prefix-list WORD` | Paths whose prefix the prefix list permits |
 | `show ip bgp route-map WORD` | Paths the route-map permits, shown with its `set` actions applied (as FRR); the stored paths are not changed |
 | `show ip bgp community LINE` | Paths carrying every community given (AA:NN, a well-known name, or GA:LD1:LD2 for large communities) |
-| `show ip bgp neighbors` | Detailed information on BGP neighbor connections, including the address families configured (`Address families configured:`) and, on an established session, negotiated with the peer. `Graceful restart:` shows what each side advertised (restart time, restart bit, the families it keeps forwarding for, the RFC 8538 N bit), the families whose End-of-RIB arrived, whether ours is deferred by a restart, the stale routes kept for the neighbor (helper), and after this router restarted, whether it has converged (`This router restarted: converged after 2.1s (End-of-RIB from every neighbor), 3 stale kernel routes deleted`) or still waits. JSON: `graceful_restart` per neighbor (`advertised`, `restart_time`, `restart_bit_sent`, `forwarding_sent`, `received`, `peer_restart_time`, `peer_restart_bit`, `peer_forwarding`, `notification`, `end_of_rib_received`, `end_of_rib_deferred`, `stale_routes`, `stale_families`, `router`); `Last reset:` the last error, with the peer's shutdown communication in quotes when it sent one (RFC 8203) |
+| `show ip bgp neighbors` | Detailed information on BGP neighbor connections, including the address families configured (`Address families configured:`) and, on an established session, negotiated with the peer. `Graceful restart:` shows what each side advertised (restart time, restart bit, the families it keeps forwarding for, the RFC 8538 N bit), the families whose End-of-RIB arrived, whether ours is deferred by a restart, the stale routes kept for the neighbor (helper), and after this router restarted, whether it has converged (`This router restarted: converged after 2.1s (End-of-RIB from every neighbor), 3 stale kernel routes deleted`) or still waits. JSON: `graceful_restart` per neighbor (`advertised`, `restart_time`, `restart_bit_sent`, `forwarding_sent`, `received`, `peer_restart_time`, `peer_restart_bit`, `peer_forwarding`, `notification`, `end_of_rib_received`, `end_of_rib_deferred`, `stale_routes`, `stale_families`, `router`, and for RFC 9494 `llgr_advertised`, `llgr_stale_time`, `llgr_received`, `peer_llgr_stale_time`, `llgr_families`, `llgr_routes`, `llgr_expires_in`); `Long-lived graceful restart: local stale time N s, neighbor stale time M s` and, while a neighbor is down, `Long-lived stale routes kept: N, families F, expire in T`; `Inherits from template NAME for session parameters` / `... policy parameters` with peer templates (JSON `inherit_peer_session`, `inherit_peer_policy`); `Last reset:` the last error, with the peer's shutdown communication in quotes when it sent one (RFC 8203) |
 | `show ip bgp neighbors A.B.C.D` | Neighbor address |
 | `show ip bgp neighbors A.B.C.D routes` | Routes learned from the neighbor (after inbound policy) |
 | `show ip bgp neighbors A.B.C.D received-routes` | Routes received before inbound policy (soft-reconfiguration inbound) |
@@ -240,6 +244,10 @@ See [multi-wan.md](multi-wan.md) and [vrrp.md](vrrp.md).
 | `show bgp ipv4 unicast dampened-paths` | Display paths suppressed due to dampening |
 | `show bgp ipv4 unicast flap-statistics` | Display flap statistics of routes |
 | `show bgp ipv4 unicast rpki servers` | Same as `show ip bgp rpki servers` |
+| `show bgp ipv4 unicast template peer-session` | Same as `show ip bgp template peer-session` |
+| `show bgp ipv4 unicast template peer-session WORD` | Same as `show ip bgp template peer-session WORD` |
+| `show bgp ipv4 unicast template peer-policy` | Same as `show ip bgp template peer-policy` |
+| `show bgp ipv4 unicast template peer-policy WORD` | Same as `show ip bgp template peer-policy WORD` |
 | `show bgp ipv4 unicast A.B.C.D` | Network in the BGP routing table (longest match) |
 | `show bgp ipv4 unicast A.B.C.D/M` | Exact prefix |
 | `show bgp ipv4 unicast A.B.C.D/M longer-prefixes` | The prefix and the more specific routes it covers |
@@ -372,14 +380,14 @@ See [multi-wan.md](multi-wan.md) and [vrrp.md](vrrp.md).
 
 | Command | Shows |
 |---|---|
-| `show ip ospf` | OSPF information |
+| `show ip ospf` | OSPF information, including graceful restart (configured, in progress, last restart, neighbors helped) |
 | `show key chain` | Key chains: each key's algorithm, whether it has a key string, its send and accept lifetimes, whether they hold now, and the key a protocol sends with (`(sending)`); never the key strings |
 | `show key chain WORD` | One key chain |
-| `show ip ospf neighbor` | Neighbor list |
-| `show ip ospf interface` | Interface information; with authentication, a line naming it (`Cryptographic authentication enabled, key chain K, sending with key id 1 (hmac-sha-256)`); with `mpls ldp sync` on an LDP interface, `LDP-IGP sync achieved`, `LDP-IGP sync not achieved: maximum metric`, `... holddown expired: normal metric` or `LDP-IGP sync disabled on this interface` (`/api/ospf` field `ldp_sync`) |
+| `show ip ospf neighbor` | Neighbor list; on `non-broadcast` and `point-to-multipoint non-broadcast` interfaces a configured neighbor not heard from is listed as `Down` with router ID 0.0.0.0 |
+| `show ip ospf interface` | Interface information (`Network Type BROADCAST`, `POINT-TO-POINT`, `POINT-TO-MULTIPOINT`, `POINT-TO-MULTIPOINT NON-BROADCAST` or `NON-BROADCAST`; no DR on the point-to-point types); with authentication, a line naming it (`Cryptographic authentication enabled, key chain K, sending with key id 1 (hmac-sha-256)`); with `mpls ldp sync` on an LDP interface, `LDP-IGP sync achieved`, `LDP-IGP sync not achieved: maximum metric`, `... holddown expired: normal metric` or `LDP-IGP sync disabled on this interface` (`/api/ospf` field `ldp_sync`) |
 | `show ip ospf database` | Database summary |
 | `show ip ospf route` | OSPF routing table |
-| `show ipv6 ospf` | OSPFv3 information |
+| `show ipv6 ospf` | OSPFv3 information, including graceful restart |
 | `show ipv6 ospf neighbor` | Neighbor list |
 | `show ipv6 ospf interface` | Interface information |
 | `show ipv6 ospf database` | Database summary |
@@ -460,7 +468,7 @@ any L2VPN configuration they print `% L2VPN is not configured`.
 | `show mpls interfaces` | Interfaces with `mpls ip`, and whether LDP runs on them |
 | `show mpls forwarding-table` | Label table: local label, outgoing label (or Pop Label), prefix or VRF, next hop |
 | `show mpls label range` | Range LDP allocates from |
-| `show mpls ldp neighbor` | LDP sessions: state, role, MD5, uptime, discovery sources, neighbor addresses |
+| `show mpls ldp neighbor` | LDP sessions: state, role, MD5, uptime, discovery sources, neighbor addresses; with `mpls ldp session protection`, `LDP Session Protection:` (`ready (targeted adjacency up), duration D`, `incomplete (no targeted adjacency yet: ...)`, or `protecting: no link adjacency for T, R left`) (JSON field `session_protection`) |
 | `show mpls ldp discovery` | Hello adjacencies (link and targeted) |
 | `show mpls ldp bindings` | Label information base: local and received labels, which are in use |
 | `show mpls ldp bindings A.B.C.D/M` | The bindings of one prefix |

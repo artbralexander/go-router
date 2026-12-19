@@ -64,6 +64,7 @@ type iosB struct {
 	acl6      string                     // current "ipv6 access-list"
 	ext       string                     // current "ip access-list extended"
 	groups    map[string]*NeighborConfig // BGP peer groups
+	tmpl      iosTmpl                    // BGP peer templates (bgp_template.go)
 	listenLim int                        // bgp listen limit
 	bgpAF     string                     // current address family (ipv4, ipv6, evpn)
 	pool      int                        // current "ip dhcp pool" index
@@ -365,6 +366,9 @@ func (b *iosB) wan(iface string) (*WANConfig, error) {
 }
 
 func (b *iosB) neighbor(addr string) *NeighborConfig {
+	if t := b.tmplNeighbor(addr); t != nil { // template mode (bgp_template.go)
+		return t
+	}
 	if _, err := netip.ParseAddr(addr); err != nil {
 		if b.groups == nil {
 			b.groups = map[string]*NeighborConfig{}
@@ -1903,8 +1907,12 @@ func buildIOSGrammar() map[string]*cliNode {
 			break
 		}
 	}
+	addOSPFP2MPGrammar(g) // OSPF point-to-multipoint and NBMA (ospf_p2mp.go)
+	addIGPGRGrammar(g)    // IGP graceful restart (ios_igpgr.go)
 	// monitoring: snmp-server, flow, ip http metrics (ios_snmp.go, ios_flow.go)
 	addMonitoringGrammar(g)
+	addBGPTemplateGrammar(g) // peer templates, after every neighbor command (bgp_template.go)
+	addLLGRGrammar(g)        // bgp long-lived-graceful-restart (bgp_llgr.go)
 	return g
 }
 
@@ -2028,7 +2036,7 @@ func parseCfgTree(text string) []*cfgLine {
 		if trimmed == "" || strings.HasPrefix(trimmed, "!") || strings.HasPrefix(trimmed, "#") {
 			continue
 		}
-		if trimmed == "end" || trimmed == "exit" || trimmed == "exit-address-family" || trimmed == "exit-vni" {
+		if trimmed == "end" || trimmed == "exit" || trimmed == "exit-address-family" || trimmed == "exit-vni" || trimmed == "exit-peer-session" || trimmed == "exit-peer-policy" {
 			continue
 		}
 		indent := len(raw) - len(strings.TrimLeft(raw, " \t"))
@@ -2198,6 +2206,7 @@ func (b *iosB) finish() error {
 		for i := range c.BGP.ListenRanges {
 			c.BGP.ListenRanges[i].Limit = b.listenLim
 		}
+		b.finishTemplates() // bgp_template.go
 	}
 	if c.L2 != nil {
 		sort.SliceStable(c.L2.Ports, func(i, j int) bool { return ifaceLess(c.L2.Ports[i].Name, c.L2.Ports[j].Name) })
@@ -2709,6 +2718,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 			if bg.SelectDeferTime != 0 {
 				w(1, "bgp graceful-restart select-defer-time %d", bg.SelectDeferTime)
 			}
+			renderLLGR(w, bg) // bgp_llgr.go
 		}
 		for _, o := range []struct {
 			on   bool
@@ -2767,6 +2777,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 		for _, lr := range bg.ListenRanges {
 			w(1, "bgp listen range %s peer-group %s", lr.Prefix, lr.PeerGroup)
 		}
+		renderBGPTemplates(w, bg) // bgp_template.go
 		groups := make([]string, 0, len(bg.PeerGroups))
 		for name := range bg.PeerGroups {
 			groups = append(groups, name)
@@ -2912,6 +2923,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 		if o.GRHelperDisable {
 			w(1, "graceful-restart helper disable")
 		}
+		renderIGPGR(w, "graceful-restart", o.GR) // ios_igpgr.go
 		if o.HelloInterval != 0 && o.HelloInterval != 10 {
 			w(1, "hello-interval %d", o.HelloInterval)
 		}
@@ -2959,7 +2971,8 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 		if o.GRHelperDisable {
 			w(1, "graceful-restart helper disable")
 		}
-		if o.LDPSync { // ldp_igp_sync.go
+		renderIGPGR(w, "nsf ietf", o.GR) // ios_igpgr.go
+		if o.LDPSync {                   // ldp_igp_sync.go
 			w(1, "mpls ldp sync")
 		}
 		if o.HelloInterval != 0 && o.HelloInterval != 10 {
@@ -3503,6 +3516,7 @@ func renderNeighbor(w func(int, string, ...any), n NeighborConfig) {
 		w(1, "neighbor %s next-hop-ipv6 %s", n.Address, n.NextHopIPv6)
 	}
 	renderNeighborPolicy(w, n)
+	renderNeighborInherit(w, n) // bgp_template.go
 }
 
 // remoteASText is the remote-as argument: a number, "external" or "internal".

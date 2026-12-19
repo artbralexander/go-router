@@ -19,6 +19,7 @@ type ospf6Lab struct {
 	segs map[string]*ospfSeg
 	down map[string]bool
 	wg   sync.WaitGroup // running routers; cleanup waits for them before restoring the timer globals
+	prep func(*OSPF6)   // runs before a router starts (igp_gr_test.go)
 }
 
 func (l *ospf6Lab) setDown(iface string, v bool) {
@@ -106,6 +107,9 @@ func (l *ospf6Lab) router(name, rid string, cfg OSPF6Config, ifs ...labIf6) *OSP
 		s.conns = append(s.conns, c)
 		s.mu.Unlock()
 		return c, nil
+	}
+	if l.prep != nil {
+		l.prep(o)
 	}
 	l.wg.Add(1)
 	go func() { defer l.wg.Done(); _ = o.Run(l.ctx) }()

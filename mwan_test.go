@@ -128,11 +128,10 @@ func TestMWANValidation(t *testing.T) {
 	if _, err := parseIOS(b.String()); err == nil || !strings.Contains(err.Error(), "at most") {
 		t.Errorf("8 uplinks: %v", err)
 	}
-	// a further DHCP client cannot request a prefix: that is the first one's
+	// a further DHCP client may request a prefix too (mwan_pd.go)
 	pd := mwanBase + "interface eth3\n ipv6 dhcp client pd\n" + mwanUplinks
-	pd = strings.Replace(pd, "interface eth1\n ip address dhcp", "interface eth1\n ip address dhcp\n ipv6 dhcp client pd", 1)
-	if _, err := parseIOS(pd); err == nil {
-		t.Error("two WAN clients with prefix delegation accepted")
+	if _, err := parseIOS(pd); err != nil {
+		t.Errorf("further WAN client with prefix delegation: %v", err)
 	}
 	// the kernel dataplane only
 	c, err := parseIOS(mwanBase + mwanUplinks)
@@ -232,7 +231,7 @@ func TestMWANParsers(t *testing.T) {
 	if err != nil || len(rs) != 3 {
 		t.Fatalf("%v %+v", err, rs)
 	}
-	if rs[0] != (mwanRule{Prio: 601, From: ip("192.0.2.2"), Table: 254, Suppress: true}) ||
+	if rs[0] != (mwanRule{Prio: 601, From: netip.MustParsePrefix("192.0.2.2/32"), Table: 254, Suppress: true}) ||
 		rs[1] != (mwanRule{Prio: 621, Mark: 0x1000000, Table: 1000301}) || rs[2] != (mwanRule{Prio: 641, Oif: "eth1", Table: 1000301}) {
 		t.Fatalf("%+v", rs)
 	}
@@ -486,7 +485,8 @@ func TestCLIShowWANUplinks(t *testing.T) {
 		{Name: "ISP1", Interface: "eth1", State: "active", Gateway: "192.0.2.1", Track: 1, TrackUp: true, Weight: 3, Metric: 1, Share4: 75,
 			Mark: "0x1000000/0x7000000", Table: 1000301, LastChange: time.Now().Add(-time.Minute)},
 		{Name: "ISP2", Interface: "eth2", State: "down", Reason: "track 2 down", Gateway: "198.51.100.1", Gateway6: "fe80::1", Track: 2,
-			Weight: 1, Metric: 1, Flush: true, Flushed: 4, Mark: "0x2000000/0x7000000", Table: 1000302},
+			Weight: 1, Metric: 1, Flush: true, Flushed: 4, Mark: "0x2000000/0x7000000", Table: 1000302,
+			Prefix6: "2001:db8:2::/56", Deprecated: true},
 	}}
 	c, out := newStatusCLI(t, map[string]any{"/api/multi-wan": st, "/api/wan": WANStatus{Interface: "eth1", Mode: "dhcp", State: "bound"},
 		"/api/wan/uplinks": []WANStatus{}})
@@ -494,7 +494,7 @@ func TestCLIShowWANUplinks(t *testing.T) {
 		"ISP2", "down", "track 2 down", "fe80::1")
 	wantLines(t, cliRun(t, c, out, "show wan uplinks detail"), "Uplink ISP1, interface eth1, active", "DHCP client bound",
 		"Weight 3, metric 1, share of new connections IPv4 75%", "Mark 0x1000000/0x7000000, table 1000301", "flush connections on failure: yes",
-		"4 connections flushed")
+		"4 connections flushed", "Delegated prefix 2001:db8:2::/56, deprecated on the LANs")
 	c, out = newStatusCLI(t, map[string]any{"/api/multi-wan": MWANStatus{}})
 	if got := cliRun(t, c, out, "show wan uplinks"); !strings.Contains(got, "not configured") {
 		t.Fatal(got)

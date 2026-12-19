@@ -72,6 +72,7 @@ type OSPF struct {
 	qol      ospfQoL       // protocols area: policy, default origination, max-metric (igp_policy.go)
 	thr      ospfThrottler // timers throttle spf/lsa (ospf_throttle.go)
 	ldps     ospfLDPSync   // mpls ldp sync (ldp_igp_sync.go)
+	gr       igpGR         // graceful restart, restarting side (ospf_gr.go)
 
 	bfd       *BFD
 	ctx       context.Context
@@ -106,6 +107,9 @@ type ospfIface struct {
 	ar      *ospfArea
 	stopped atomic.Bool // set when the interface is detached; its receive loop exits quietly
 	virt    *ospfVLink  // set on a virtual link: a backbone interface that runs over the transit area
+	// point-to-multipoint and non-broadcast networks (ospf_p2mp.go)
+	p2mp, nbma     bool
+	polls, replied map[netip.Addr]time.Time
 }
 
 type ospfNbr struct {
@@ -187,13 +191,14 @@ func (o *OSPF) initIface(ctx context.Context, ic OSPFIfaceConf) (*ospfIface, err
 	i := &ospfIface{area: aid, ar: o.areaFor(aid), cfg: ic, ifc: info, cost: 10, prio: 1, nbrs: map[netip.Addr]*ospfNbr{}, authSeq: map[uint32]uint32{},
 		p2p: ic.Network == "point-to-point", passive: ic.Passive || info.Loop || o.cfg.passiveByDefault(info.Name, ic.Address)}
 	i.cost = ospfIfCost(ic.Cost, info.Name, o.cfg.RefBandwidth) // ospf_autocost.go
+	i.setNetKind()                                              // ospf_p2mp.go
 	if ic.Priority != nil {
 		i.prio = uint8(*ic.Priority)
 	}
 	switch {
 	case i.passive:
 		i.state = "Passive"
-	case i.p2p:
+	case i.noDR():
 		i.state = "Point-To-Point"
 	default:
 		i.state = "Waiting"
@@ -263,6 +268,7 @@ func (o *OSPF) watchIfaces() {
 func (o *OSPF) Run(ctx context.Context) error {
 	o.mu.Lock()
 	o.ctx = ctx // under the lock: reconfigure reads it (watchIfaces)
+	o.grBegin() // ospf_gr.go
 	for _, ic := range o.cfg.Interfaces {
 		i, err := o.initIface(ctx, ic)
 		if err != nil {
@@ -386,6 +392,7 @@ func (o *OSPF) timers() {
 	o.watchIfaces()
 	o.maxMetricTick()
 	now := time.Now()
+	o.grTick(now)      // ospf_gr.go
 	o.ldpSyncTick(now) // ldp_igp_sync.go
 	for _, i := range o.ifaces {
 		if i.passive {
@@ -409,7 +416,7 @@ func (o *OSPF) timers() {
 				o.log.Warn("neighbor dead", "if", i.ifc.Name, "nbr", u32ToAddr(n.rid), "addr", n.addr)
 				o.nbrDown(n)
 				delete(i.nbrs, a)
-				if !i.p2p {
+				if !i.noDR() {
 					o.elect(i)
 				}
 				continue
@@ -448,7 +455,7 @@ func (o *OSPF) timers() {
 		}
 		o.spfDirty = true
 	}
-	o.runPending() // originate and run SPF, now or when throttling allows (ospf_throttle.go)
+	o.runPending() // originate and run SPF, now or when throttling allows (ospf_throttle.go); not while restarting gracefully (ospf_gr.go)
 }
 
 func (o *OSPF) inAnyRxmt(k lsaKey) bool {
@@ -476,6 +483,14 @@ func (o *OSPF) anyExchanging() bool {
 // ---------------------------------------------------------------- hello
 
 func (o *OSPF) sendHello(i *ospfIface) {
+	if i.nbma { // unicast to the neighbors (ospf_p2mp.go)
+		o.sendHelloUnicast(i, encodeHello(o.helloPkt(i)))
+		return
+	}
+	o.send(i, allSPFRouters, ospfHello, encodeHello(o.helloPkt(i)))
+}
+
+func (o *OSPF) helloPkt(i *ospfIface) *ospfHelloPkt {
 	h := &ospfHelloPkt{
 		Mask: maskOf(i.ifc.Bits), HelloInt: uint16(o.helloFor(i) / time.Second), Options: i.ar.options() | optO, Priority: i.prio,
 		DeadInt: uint32(o.deadFor(i) / time.Second), DR: netip.IPv4Unspecified(), BDR: netip.IPv4Unspecified(),
@@ -494,7 +509,7 @@ func (o *OSPF) sendHello(i *ospfIface) {
 			h.Neighbors = append(h.Neighbors, n.rid)
 		}
 	}
-	o.send(i, allSPFRouters, ospfHello, encodeHello(h))
+	return h
 }
 
 func (o *OSPF) receive(p ospfRx) {
@@ -573,6 +588,12 @@ func (o *OSPF) recvHello(i *ospfIface, h ospfHeader, body []byte, src netip.Addr
 		i.nbrs[src] = n
 		o.log.Info("new neighbor", "if", i.ifc.Name, "nbr", u32ToAddr(h.RouterID), "addr", src)
 	}
+	if n.helper {
+		// helping it restart: it stays adjacent and the DR stays what it was until
+		// helper mode ends (RFC 3623 3.2), whatever its hellos say meanwhile
+		n.last = time.Now()
+		return
+	}
 	oldPrio, oldDR, oldBDR := n.prio, n.dr, n.bdr
 	n.rid, n.prio, n.dr, n.bdr, n.options, n.last = h.RouterID, hp.Priority, hp.DR, hp.BDR, hp.Options, time.Now()
 	if n.state == nbrDown {
@@ -590,12 +611,13 @@ func (o *OSPF) recvHello(i *ospfIface, h ospfHeader, body []byte, src netip.Addr
 			o.setNbrState(n, nbrTwoWay)
 			needElect = true
 		}
-	} else if n.state >= nbrTwoWay {
+	} else if n.state >= nbrTwoWay && !n.helper { // a restarting neighbour stays (RFC 3623 3.2)
 		o.setNbrState(n, nbrInit) // 1-WayReceived
 		o.clearLists(n)
 		needElect = true
 	}
-	if !i.p2p {
+	if !i.noDR() {
+		o.grHello(i, hp) // ospf_gr.go
 		if i.state == "Waiting" && (hp.BDR == src || (hp.DR == src && hp.BDR.IsUnspecified())) {
 			o.elect(i) // BackupSeen
 			needElect = false
@@ -608,11 +630,12 @@ func (o *OSPF) recvHello(i *ospfIface, h ospfHeader, body []byte, src netip.Addr
 		}
 	}
 	o.adjOK(i)
+	o.nbmaHelloIn(i, src) // ospf_p2mp.go
 }
 
 func (o *OSPF) shouldAdj(n *ospfNbr) bool {
 	i := n.ifc
-	if i.p2p {
+	if i.noDR() {
 		return true
 	}
 	me := i.ifc.Addr
@@ -877,7 +900,7 @@ func (o *OSPF) recvDBD(n *ospfNbr, b []byte) {
 
 	if n.state == nbrInit {
 		o.setNbrState(n, nbrTwoWay)
-		if !n.ifc.p2p {
+		if !n.ifc.noDR() {
 			o.elect(n.ifc)
 		}
 		o.adjOK(n.ifc)
@@ -1018,6 +1041,9 @@ func (o *OSPF) recvLSR(n *ospfNbr, b []byte) {
 	for ; len(b) >= 12; b = b[12:] {
 		typ := uint8(binary.BigEndian.Uint32(b[0:]))
 		k := lsaKey{Type: typ, ID: binary.BigEndian.Uint32(b[4:]), Adv: binary.BigEndian.Uint32(b[8:]), Area: scopeKey(typ, n.ifc.area)}
+		if typ == lsaOpaqueLink {
+			k.Area = uint32(n.ifc.ifc.Index) // link-local scope: keyed by the interface
+		}
 		if l := o.lsdb[k]; l != nil {
 			ls = append(ls, l)
 		}
@@ -1164,6 +1190,7 @@ func (o *OSPF) install(l *ospfLSA) {
 	o.lsdb[l.lsaKey] = l
 	if old == nil || !bytes.Equal(old.body(), l.body()) || (old.Age() == maxAge) != (l.Age() == maxAge) {
 		o.spfDirty = true
+		o.grLSAChanged(l) // ospf_gr.go
 	}
 }
 
@@ -1185,6 +1212,9 @@ func (o *OSPF) flood(l *ospfLSA, from *ospfNbr) {
 					continue
 				}
 				delete(n.lsReq, l.lsaKey)
+				if n.state == nbrLoading && len(n.lsReq) == 0 {
+					o.setNbrState(n, nbrFull) // another neighbor answered the last request
+				}
 				if c == 0 {
 					continue
 				}
@@ -1206,8 +1236,12 @@ func (o *OSPF) flood(l *ospfLSA, from *ospfNbr) {
 				continue
 			}
 		}
+		if i.nbma { // every packet unicast (ospf_p2mp.go)
+			o.floodUnicast(i, l)
+			continue
+		}
 		dst := allSPFRouters
-		if !i.p2p && i.state != "DR" && i.state != "Backup" {
+		if !i.noDR() && i.state != "DR" && i.state != "Backup" {
 			dst = allDRouters
 		}
 		o.sendLSU(i, dst, []*ospfLSA{l})
@@ -1250,6 +1284,8 @@ func (o *OSPF) areaLinks(a *ospfArea, want map[lsaKey][]byte) []routerLink {
 				}
 			}
 			links = append(links, stub)
+		case i.p2mp: // ospf_p2mp.go
+			links = append(links, o.p2mpLinks(i)...)
 		case i.virt != nil:
 			for _, n := range i.nbrs {
 				if n.full() {
@@ -1516,7 +1552,8 @@ type OSPFStatus struct {
 	// protocols area: links advertised with the maximum metric, default originated
 	MaxMetric        bool           `json:"max_metric,omitempty"`
 	DefaultOriginate bool           `json:"default_originate,omitempty"`
-	SPF              *OSPFSPFStatus `json:"spf,omitempty"` // ospf_throttle.go
+	SPF              *OSPFSPFStatus `json:"spf,omitempty"`              // ospf_throttle.go
+	GR               *IGPGRStatus   `json:"graceful_restart,omitempty"` // ospf_gr.go
 }
 
 func (o *OSPF) Status() OSPFStatus {
@@ -1525,13 +1562,7 @@ func (o *OSPF) Status() OSPFStatus {
 	st := OSPFStatus{RouterID: u32ToAddr(o.rid).String(), Area: u32ToAddr(o.area).String(), SPF: o.thr.status(&o.cfg.IGPOptions)}
 	for _, i := range o.ifaces {
 		dead := o.deadFor(i)
-		t := "broadcast"
-		if i.p2p {
-			t = "point-to-point"
-		}
-		if i.passive {
-			t = "passive"
-		}
+		t := i.netTypeName() // ospf_p2mp.go
 		is := OSPFIfaceStatus{Name: i.ifc.Name, Address: i.ifc.Prefix.String(), State: i.state, Type: t, Cost: i.cost, Nbrs: len(i.nbrs), Area: u32ToAddr(i.area).String(),
 			Auth: ospfAuthText(i.cfg.Auth, time.Now().UTC())}
 		_, is.LDPSync = o.ldpSyncWanted(i, time.Now()) // ldp_igp_sync.go
@@ -1549,7 +1580,7 @@ func (o *OSPF) Status() OSPFStatus {
 			} else if n.addr == i.bdr {
 				role = "Backup"
 			}
-			if i.p2p {
+			if i.noDR() {
 				role = "-"
 			}
 			st.Neighbors = append(st.Neighbors, OSPFNeighborStatus{
@@ -1558,6 +1589,7 @@ func (o *OSPF) Status() OSPFStatus {
 				Rxmt: len(n.rxmt), Req: len(n.lsReq), Helper: n.helper,
 			})
 		}
+		st.Neighbors = append(st.Neighbors, o.nbmaDownStatus(i)...) // ospf_p2mp.go
 	}
 	for _, l := range o.lsdb {
 		st.LSDB = append(st.LSDB, OSPFLSAStatus{Type: l.Type, ID: u32ToAddr(l.ID).String(), Adv: u32ToAddr(l.Adv).String(),
@@ -1566,6 +1598,7 @@ func (o *OSPF) Status() OSPFStatus {
 	}
 	st.ABR, st.ASBR = o.isABR(), len(o.redist) > 0
 	st.MaxMetric, st.DefaultOriginate = o.qol.maxMetric, o.qol.defOrig
+	st.GR = o.grStatus()
 	for id, a := range o.areas {
 		if len(a.ifaces) == 0 {
 			continue

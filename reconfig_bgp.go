@@ -35,6 +35,7 @@ func bgpFixed(c *BGPConfig) string {
 	x.RPKICache, x.RPKIServers = "", nil
 	// resolved into each neighbor's families (bgp_af.go)
 	x.DefaultIPv4Unicast = nil
+	x.SessionTemplates, x.PolicyTemplates = nil, nil // resolved into each neighbor (bgp_template.go)
 	b, _ := json.Marshal(&x)
 	return string(b)
 }
@@ -54,7 +55,8 @@ func neighborPolicy(n NeighborConfig) NeighborConfig {
 	n.NoSendCommunity, n.Weight, n.SoftReconfigIn = nil, 0, false
 	n.AdvertiseMap, n.ConditionMap, n.ConditionType = "", "", ""
 	n.Description = ""
-	n.ShutdownMessage = "" // bgp_shutdown_msg.go: only sent when the neighbor goes down
+	n.ShutdownMessage = ""                     // bgp_shutdown_msg.go: only sent when the neighbor goes down
+	n.InheritSession, n.InheritPolicy = "", "" // what they bring is compared (bgp_template.go)
 	return n
 }
 
@@ -96,6 +98,7 @@ func (b *BGP) reconfigure(cfg *BGPConfig, pol *routePolicy, policyChanged bool) 
 	b.pmu.Lock()
 	c := b.cfg
 	c.Neighbors, c.PeerGroups = cfg.Neighbors, cfg.PeerGroups
+	c.SessionTemplates, c.PolicyTemplates = cfg.SessionTemplates, cfg.PolicyTemplates // bgp_template.go
 	c.Networks, c.MulticastNetworks = cfg.Networks, cfg.MulticastNetworks
 	c.NetworkRouteMap, c.RedistRouteMap = cfg.NetworkRouteMap, cfg.RedistRouteMap
 	c.Redistribute, c.Aggregates = cfg.Redistribute, cfg.Aggregates

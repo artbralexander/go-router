@@ -187,6 +187,13 @@ func renderWANExtra(c *Config, add func(iface, line string)) {
 		if wn.AcceptRA == nil || *wn.AcceptRA {
 			add(wn.Interface, "ipv6 address autoconfig")
 		}
+		if wn.DHCPv6PD { // its LAN subnets are the first WAN client's (mwan_pd.go)
+			if wn.PDLength > 0 {
+				add(wn.Interface, fmt.Sprintf("ipv6 dhcp client pd hint ::/%d", wn.PDLength))
+			} else {
+				add(wn.Interface, "ipv6 dhcp client pd")
+			}
+		}
 	}
 }
 
@@ -198,9 +205,11 @@ func (b *iosB) finishWANExtra(autocfg map[string]bool) {
 	}
 }
 
-// normalizeWANClients makes the first WAN client the one with prefix
-// delegation or a non-DHCP mode, else the lowest interface, and sorts the others:
-// a configuration reads back the same whatever order its interfaces came in.
+// normalizeWANClients makes the first WAN client the one with a non-DHCP mode,
+// else the lowest interface with prefix delegation, else the lowest interface,
+// and sorts the others: a configuration reads back the same whatever order its
+// interfaces came in. Every client with prefix delegation numbers the same LAN
+// subnets (mwan_pd.go).
 func normalizeWANClients(c *Config) error {
 	if len(c.WANExtra) == 0 {
 		return nil
@@ -208,18 +217,37 @@ func normalizeWANClients(c *Config) error {
 	all := c.wanClients()
 	first := -1
 	for i, w := range all {
-		if w.Mode != "dhcp" || w.DHCPv6PD || len(w.PDLAN) > 0 || w.Classless || w.Distance != 0 {
+		if w.Mode != "dhcp" || w.Classless || w.Distance != 0 {
 			if first >= 0 {
-				return fmt.Errorf("interfaces %s and %s: prefix delegation, static or PPPoE mode, classless routes and the default-router distance belong to one WAN interface", all[first].Interface, w.Interface)
+				return fmt.Errorf("interfaces %s and %s: static or PPPoE mode, classless routes and the default-router distance belong to one WAN interface", all[first].Interface, w.Interface)
 			}
 			first = i
 		}
 	}
+	var lan []PDLANConf
+	pd := false
+	for _, w := range all {
+		if lan == nil && len(w.PDLAN) > 0 {
+			lan = w.PDLAN
+		}
+		pd = pd || w.DHCPv6PD
+	}
 	if first < 0 {
-		first = 0
 		for i, w := range all {
-			if ifaceLess(w.Interface, all[first].Interface) {
+			if first < 0 || w.DHCPv6PD && !all[first].DHCPv6PD ||
+				w.DHCPv6PD == all[first].DHCPv6PD && ifaceLess(w.Interface, all[first].Interface) {
 				first = i
+			}
+		}
+	}
+	if pd {
+		if !all[first].DHCPv6PD {
+			return fmt.Errorf("interface %s: prefix delegation on a further WAN interface needs it on the first, %s", firstPD(all).Interface, all[first].Interface)
+		}
+		for _, w := range all {
+			w.PDLAN = nil
+			if w.DHCPv6PD {
+				w.PDLAN = slices.Clone(lan)
 			}
 		}
 	}
@@ -227,5 +255,14 @@ func normalizeWANClients(c *Config) error {
 	rest := slices.Delete(slices.Clone(all), first, first+1)
 	slices.SortFunc(rest, func(a, b *WANConfig) int { return compareIfnames(a.Interface, b.Interface) })
 	c.WANExtra = rest
+	return nil
+}
+
+func firstPD(all []*WANConfig) *WANConfig {
+	for _, w := range all {
+		if w.DHCPv6PD {
+			return w
+		}
+	}
 	return nil
 }
