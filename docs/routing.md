@@ -469,6 +469,10 @@ and [ospf_pkt.go](../ospf_pkt.go) implement RFC 2328 and the NSSA of RFC 3101:
   the IOS exponential back-off (START, then HOLD, doubling to MAX; reset after twice MAX
   without a run). A wake-up timer runs the pending SPF or origination pass under the
   instance lock; without the commands the engine behaves exactly as before.
+- Authentication: none, simple password, keyed MD5 (`ip ospf message-digest-key`) or a key
+  chain with HMAC-SHA-1/256/384/512 (RFC 5709) or MD5 keys, selected by lifetime
+  ([ospf_keychain.go](../ospf_keychain.go), [keychain.go](../keychain.go)). FRR lab:
+  `bash lab/ospfauth/verify.sh` (also checks SPF/LSA throttling).
 - Not implemented: virtual links, demand circuits, opaque LSAs (graceful restart, TE),
   point-to-multipoint and NBMA networks.
 

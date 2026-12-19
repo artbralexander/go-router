@@ -1467,6 +1467,10 @@ are RFC 5709 (the digest is 20 to 64 bytes), `md5` is the keyed MD5 of RFC 2328 
 - Keys longer than the digest (for example over 32 characters with HMAC-SHA-256) are used
   as RFC 2104 HMAC uses them, as FRR does; RFC 5709 would hash them first. The router
   accepts both forms and sends FRR's. Up to 80 characters, no spaces.
+- Interoperability is tested with FRR 10.2.1 (`bash lab/ospfauth/verify.sh`: adjacency,
+  key rollover without a flap, wrong keys) and against hellos captured from it. That FRR
+  build signs only HMAC-SHA-256 (it marks hmac-sha-512 keys "incomplete"); the other
+  algorithms use the same code with another hash and are tested router to router.
 - `show key chain [NAME]` lists the keys, their lifetimes, which are valid now and which
   one is sending; the key strings are never shown there and are `********` in the
   running configuration (secrets). JSON: `key_chains` (`name`, `keys`: `id`,

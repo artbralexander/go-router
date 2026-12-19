@@ -1,5 +1,7 @@
 #!/bin/bash
 # OSPFv2 key-chain authentication (RFC 5709 HMAC-SHA) and SPF/LSA throttling against FRR ospfd.
+# The FRR image is built without OpenSSL: its key chains sign and check HMAC-SHA-256
+# only (an hmac-sha-512 key is "incomplete" there), so the rollover uses SHA-256 keys.
 # Run from the repo root in Git Bash, in your private Docker daemon:  bash lab/ospfauth/verify.sh
 export MSYS_NO_PATHCONV=1
 cd "$(dirname "$0")" || exit 1
@@ -8,7 +10,7 @@ check() { local n=$1; shift; if "$@" >/dev/null 2>&1; then echo "  PASS  $n"; pa
 wait_for() { local t=$1 n=$2; shift 2; local i; for ((i=0;i<t;i+=3)); do "$@" >/dev/null 2>&1 && { echo "  PASS  $n"; pass=$((pass+1)); return; }; sleep 3; done; echo "  FAIL  $n"; fail=$((fail+1)); }
 gocli() { docker exec o2a-go bgprouter cli -c "$1"; }
 goconf() { { echo "configure terminal"; for l in "$@"; do echo "$l"; done; echo end; } | docker exec -i o2a-go bgprouter cli >/dev/null; }
-frr() { docker exec o2a-fa vtysh "$@"; }
+frr() { docker exec o2a-fa vtysh "$@" 2>/dev/null; }
 docker compose up -d --force-recreate >/dev/null 2>&1
 echo "== OSPFv2 key chain HMAC-SHA-256 (vs FRR ospfd) =="
 wait_for 120 "go-router: neighbor Full with HMAC-SHA-256" sh -c 'docker exec o2a-go bgprouter cli -c "show ip ospf neighbor" | grep -qi full'
@@ -21,9 +23,9 @@ check "running-config hides the key string" sh -c 'out=$(docker exec o2a-go bgpr
 
 echo "== key rollover without losing the adjacency =="
 up_before=$(frr -c "show ip ospf neighbor json" | grep -o '"upTimeInMsec":[0-9]*' | head -1 | cut -d: -f2)
-frr -c "conf t" -c "key chain K" -c "key 2" -c "key-string rollkey2" -c "cryptographic-algorithm hmac-sha-512" >/dev/null
-goconf "key chain K" "key 2" "key-string rollkey2" "cryptographic-algorithm hmac-sha-512" "exit" "key 1" "send-lifetime 00:00:00 Jan 1 2020 00:00:00 Jan 2 2020"
-wait_for 30 "go-router now signs with key 2 (hmac-sha-512)" sh -c 'docker exec o2a-go bgprouter cli -c "show ip ospf interface" | grep -q "sending with key id 2 (hmac-sha-512)"'
+frr -c "conf t" -c "key chain K" -c "key 2" -c "key-string rollkey2" -c "cryptographic-algorithm hmac-sha-256" >/dev/null
+goconf "key chain K" "key 2" "key-string rollkey2" "cryptographic-algorithm hmac-sha-256" "exit" "key 1" "send-lifetime 00:00:00 Jan 1 2020 00:00:00 Jan 2 2020"
+wait_for 30 "go-router now signs with key 2" sh -c 'docker exec o2a-go bgprouter cli -c "show ip ospf interface" | grep -q "sending with key id 2 (hmac-sha-256)"'
 sleep 12
 check "FRR still Full after the rollover (more than a dead interval later)" sh -c 'docker exec o2a-fa vtysh -c "show ip ospf neighbor" | grep -qi full'
 up_after=$(frr -c "show ip ospf neighbor json" | grep -o '"upTimeInMsec":[0-9]*' | head -1 | cut -d: -f2)
