@@ -118,6 +118,9 @@ func renderIGPOptions(w func(depth int, f string, a ...any), o *IGPOptions) {
 	if o.Distance != 0 {
 		w(1, "distance %d", o.Distance)
 	}
+	if o.RefBandwidth != 0 {
+		w(1, "auto-cost reference-bandwidth %d", o.RefBandwidth)
+	}
 }
 
 // renderOSPFv2 renders the OSPFv2-only lines of this area.
@@ -178,6 +181,7 @@ func addProtocolGrammar(g map[string]*cliNode) {
 					opts(b).Distance = atoi(t[1])
 					return nil
 				})))
+		root.children = append(root.children, autoCostGrammar(opts)) // ospf_autocost.go
 		pi := childNamed(root, "passive-interface")
 		for _, p := range pi.children {
 			apply := p.apply
@@ -240,6 +244,9 @@ func addProtocolGrammar(g map[string]*cliNode) {
 			param("A.B.C.D/M", "OSPF network prefix", areaNodes())))
 
 	g[modeBGP].children = append(g[modeBGP].children, bgpDistanceGrammar())
+	bgpGshutGrammar(g)   // bgp_gshut.go
+	isisRedistGrammar(g) // isis_redist.go
+	ospfFilterGrammar(g) // ospf_filter.go
 	g[modeBGPAF].children = append(g[modeBGPAF].children, bgpDistanceGrammar())
 
 	g[modeOSPF].children = append(g[modeOSPF].children,

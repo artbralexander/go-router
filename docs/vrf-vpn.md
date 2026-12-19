@@ -131,37 +131,58 @@ vrf definition shared
 vrf definition cust1
  route-target export 65000:200          ! cust1's routes go to shared
  route-target import 65000:100          ! and shared's to cust1
- import map FROM-SHARED                 ! optional: filter (prefix lists, set metric)
+ import map FROM-SHARED                 ! optional: filter and set attributes
 ```
 
 - What is leaked: every route selected in A's table (connected, static, OSPF, IS-IS, BGP
   from A's CEs, discard routes). Routes A itself imported (VPN, EVPN, WireGuard, or
-  leaked from another VRF) are not passed on.
+  leaked from another VRF) are not passed on: each leaked route carries its source VRF
+  (the origin-VRF marker), so nothing goes A -> B -> A or A -> B -> C, and `redistribute`
+  in both VRFs cannot make a loop (leaked routes are protocol `leak`, which no
+  `redistribute` takes).
 - How: the route goes into B's RIB as protocol `leak` (`V` in `show ip route vrf B`),
   distance 200, with A's gateway and interface (on-link), so the kernel or VPP forwards it
   straight out of A's interface. A route of B's own for the same prefix wins. When several
   VRFs export a prefix to B, the first by name is used.
-- Filters: A's `export map` and B's `import map` run on each route. A route-map deny drops
-  it; of the set clauses only `set metric` changes a leaked route, the rest set BGP
-  attributes a leaked route does not have.
+- Filters: A's `export map` and B's `import map` run on each route, in that order. A
+  route-map deny drops it (from B's RIB and B's BGP alike). The maps see the route's BGP
+  attributes when it is in A's BGP table (else origin incomplete and the metric as MED),
+  A's export route targets as extended communities, the source protocol
+  (`match source-protocol`) and the tag (`match tag`). `set metric` and `set tag` change
+  the leaked RIB route; every BGP set clause (`set local-preference`, `set community`,
+  `set large-community`, `set extcommunity`, `set comm-list ... delete`, `set as-path
+  prepend`, `set origin`, ...) changes the path B's BGP gets.
 - Return traffic needs the reverse leak (B's routes in A), as in the example.
 - Changes follow A's table at once (within about 200 ms) and every 2 seconds. Removing the
   route targets, or a VRF, takes the leaked routes away.
 - Before this, route targets on a VRF without `rd` or `vni` had no effect. Two VRFs that
   share a route target now leak, also when they export to BGP VPN as well: that is what
   IOS does.
-- BGP: as on IOS, B's BGP advertises the leaked routes that are in A's BGP table, to B's
-  CE neighbors (and, if B has an `rd`, to VPN peers): routes A learned by BGP, and routes
-  A's BGP originates (`redistribute PROTO` or a `network` statement for the prefix in
-  `address-family ipv4|ipv6 vrf A`). B needs a BGP address family of its own. B
-  originates them itself, with origin incomplete and the metric as MED: A's AS path and
-  communities are not carried over. A leaked connected or static route that A's BGP does
-  not originate stays out of B's BGP; `show ip route vrf B` lists both kinds as `V`.
+- BGP: as on IOS and FRR, a leaked route that is in A's BGP table (learned from A's
+  neighbors, or originated by A's `redistribute PROTO` or `network` statements) is
+  imported into B's BGP as a path with A's attributes: AS path, origin, MED, local
+  preference, standard, extended and large communities, plus A's export route targets,
+  then changed by the maps. B advertises it to its neighbors like any other path (our AS
+  in front for eBGP, next hop self), and, if B has an `rd`, to VPN peers with B's route
+  targets. The path takes part in B's best-path selection as an internal path: a better
+  path of B's own (eBGP, shorter AS path, higher local preference) wins, and then the
+  RIB keeps B's own route. The path adds no BGP route to B's RIB: the `leak` route
+  forwards it, through A's next hop. A leaked connected or static route that A's BGP does
+  not have stays out of B's BGP; `show ip route vrf B` lists both kinds as `V`.
+- Changes follow: next hop changes and withdrawals through A's table, attribute-only
+  changes (a new community) through A's BGP best-path changes, both within about 200 ms.
+- Overlapping address spaces: a prefix B has itself is never replaced by the leaked one
+  in B's RIB (B's route has a lower distance) and competes with it in B's BGP by the
+  usual rules. Prefixes that only some VRFs have may overlap freely.
 - The global table does not take part: use a static route with `nexthop-vrf`
   ([configuration.md](configuration.md#static-routes)) for that.
 
-`GET /api/vrf-leak` lists each direction with its route targets, maps and the number of
-leaked routes in the importing VRF.
+`show vrf leaks [VRF]` lists each direction (route targets, maps) and every leaked
+route with its source VRF, next hop, metric, tag and, for routes B's BGP got, the AS
+path. `show ip route vrf B` writes `(vrf A)` after a leaked route's interface,
+`show bgp vrf B` writes the next hop of a leaked path as `NEXTHOP@A`, and
+`show bgp vrf B PREFIX` says `Imported from vrf A`. The API is `GET /api/vrf-leak` and
+`GET /api/vrf-leak/routes[?vrf=B]`.
 
 ## Forwarding
 

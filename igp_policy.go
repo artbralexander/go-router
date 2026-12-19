@@ -41,6 +41,8 @@ type IGPOptions struct {
 	NonPassive []string `json:"no_passive_interfaces,omitempty"`
 	// Distance is the administrative distance of the protocol's routes (0 = 110).
 	Distance int `json:"distance,omitempty"`
+	// RefBandwidth is "auto-cost reference-bandwidth" in Mbit/s (0: cost 10; ospf_autocost.go).
+	RefBandwidth uint32 `json:"auto_cost_reference_bandwidth,omitempty"`
 }
 
 // passiveByDefault reports whether "passive-interface default" makes the
@@ -109,6 +111,9 @@ func (o *IGPOptions) validate(proto string, c *Config) error {
 	if o.Distance < 0 || o.Distance > 255 {
 		return fmt.Errorf("%s: distance must be 1-255", proto)
 	}
+	if o.RefBandwidth > 4294967 {
+		return fmt.Errorf("%s: %w", proto, errBadRefBandwidth)
+	}
 	for _, n := range o.NonPassive {
 		if n == "" || strings.ContainsAny(n, " \t") {
 			return fmt.Errorf("%s: bad interface name %q in no passive-interface", proto, n)
@@ -116,6 +121,8 @@ func (o *IGPOptions) validate(proto string, c *Config) error {
 	}
 	return nil
 }
+
+var errBadRefBandwidth = fmt.Errorf("auto-cost reference-bandwidth must be 1-4294967 Mbit/s")
 
 func checkMetricType(t int) error {
 	if t != 0 && t != 1 && t != 2 {
@@ -131,6 +138,9 @@ func validateIGPOptions(c *Config) error {
 			return err
 		}
 		if err := validateOSPFNetworks(c.OSPF); err != nil {
+			return err
+		}
+		if err := validateOSPFFilters(c); err != nil { // ospf_filter.go
 			return err
 		}
 		if m := c.OSPF.MaxMetric; m != nil && (m.OnStartup != 0 && (m.OnStartup < 5 || m.OnStartup > 86400) || !m.Administrative && m.OnStartup == 0) {
@@ -344,4 +354,8 @@ func (o *OSPF6) externals(set map[netip.Prefix]Route) map[netip.Prefix]igpExtern
 }
 
 // setPolicy: IS-IS has no route-maps; it satisfies igpUnit.
-func (s *ISIS) setPolicy(*routePolicy) {}
+func (s *ISIS) setPolicy(p *routePolicy) {
+	s.mu.Lock()
+	s.pol = p
+	s.mu.Unlock()
+}

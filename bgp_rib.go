@@ -51,6 +51,9 @@ type vpnImport struct {
 	Ifindex   int        // L3VNI bridge in the VRF (EVPN type-5)
 	PeerID    netip.Addr
 	PeerAddr  netip.Addr
+	// SrcVRF: leaked from this local VRF (vrfleak_bgp.go); the RIB's "leak" route
+	// forwards it, so the path adds no BGP route to the RIB
+	SrcVRF string
 }
 
 func (p *bgpPath) isLocal() bool { return p.src == nil && p.importKey == "" }
@@ -564,11 +567,18 @@ func adjInFor(c NeighborConfig) map[nlri]adjInRoute {
 
 // better reports whether path x is preferred over y (RFC 4271 9.1.2.2 plus common tie-breaks).
 func (b *BGP) better(x, y *bgpPath) bool {
+	ok, _ := b.betterWhy(x, y)
+	return ok
+}
+
+// betterWhy is better with the step that decided, named as FRR names it
+// ("show ip bgp PREFIX": best (REASON)).
+func (b *BGP) betterWhy(x, y *bgpPath) (bool, string) {
 	if x.weight != y.weight {
-		return x.weight > y.weight
+		return x.weight > y.weight, "Weight"
 	}
 	if x.isLocal() != y.isLocal() {
-		return x.isLocal()
+		return x.isLocal(), "Local Route"
 	}
 	lp := func(p *bgpPath) uint32 {
 		if p.Attrs.HasLocalPref {
@@ -580,39 +590,39 @@ func (b *BGP) better(x, y *bgpPath) bool {
 		return 100
 	}
 	if lx, ly := lp(x), lp(y); lx != ly {
-		return lx > ly
+		return lx > ly, "Local Pref"
 	}
 	if !b.cfg.ASPathIgnore {
 		if lx, ly := x.Attrs.asPathLen(), y.Attrs.asPathLen(); lx != ly {
-			return lx < ly
+			return lx < ly, "AS Path"
 		}
 	}
 	if x.Attrs.Origin != y.Attrs.Origin {
-		return x.Attrs.Origin < y.Attrs.Origin
+		return x.Attrs.Origin < y.Attrs.Origin, "Origin"
 	}
 	if b.cfg.AlwaysCompareMED || x.Attrs.neighborAS() == y.Attrs.neighborAS() {
 		if mx, my := b.med(x.Attrs), b.med(y.Attrs); mx != my {
-			return mx < my
+			return mx < my, "MED"
 		}
 	}
 	if x.isLocal() {
-		return false
+		return false, "Nothing left to compare"
 	}
 	// imported VPN paths count as internal
 	if xi, yi := x.internal(), y.internal(); xi != yi {
-		return !xi
+		return !xi, "Peer Type"
 	}
 	// the nearest exit: lowest IGP metric to the next hop (RFC 4271 9.1.2.2 e)
 	if x.igp != y.igp {
-		return x.igp < y.igp
+		return x.igp < y.igp, "IGP Metric"
 	}
 	// a direct mesh session beats the same route learned through an anchor
 	if xd, yd := x.src != nil && x.src.peer.cfg.WGDirect, y.src != nil && y.src.peer.cfg.WGDirect; xd != yd {
-		return xd
+		return xd, "Direct mesh session"
 	}
 	// two eBGP paths: keep the older one (as FRR does) unless compare-routerid is set
 	if !x.internal() && !b.cfg.CompareRouterID && x.src != nil && y.src != nil && !x.learned.Equal(y.learned) {
-		return x.learned.Before(y.learned)
+		return x.learned.Before(y.learned), "Older Path"
 	}
 	xid, xa := x.origin()
 	yid, ya := y.origin()
@@ -623,15 +633,15 @@ func (b *BGP) better(x, y *bgpPath) bool {
 		yid = o
 	}
 	if c := xid.Compare(yid); c != 0 {
-		return c < 0
+		return c < 0, "Router ID"
 	}
 	if lx, ly := len(x.Attrs.ClusterList), len(y.Attrs.ClusterList); lx != ly {
-		return lx < ly
+		return lx < ly, "Cluster length"
 	}
 	if c := xa.Compare(ya); c != 0 {
-		return c < 0
+		return c < 0, "Neighbor IP"
 	}
-	return x.importKey < y.importKey
+	return x.importKey < y.importKey, "Nothing left to compare"
 }
 
 // med is the MED used in comparisons; a missing MED is 0, or the worst value
@@ -856,6 +866,9 @@ func (b *BGP) syncMainRIB(p netip.Prefix, best *bgpPath, multi []*bgpPath) {
 
 // pathRoute is the main RIB route a path stands for, or nil if it has none.
 func (b *BGP) pathRoute(p netip.Prefix, best *bgpPath) *Route {
+	if best != nil && best.vpn != nil && best.vpn.SrcVRF != "" {
+		return nil
+	}
 	if best != nil && best.vpn != nil {
 		// imported into a VRF: through the MPLS VPN label or the L3VNI
 		v := best.vpn
@@ -1294,6 +1307,8 @@ type BGPRouteStatus struct {
 	IGPMetric    uint32 `json:"igp_metric,omitempty"`
 	Imported     string `json:"imported_from,omitempty"` // VRF: the VPN route this was imported from
 	RD           string `json:"rd,omitempty"`            // VPN families: the route distinguisher (Prefix is the plain prefix)
+	LeakedFrom   string `json:"leaked_from,omitempty"`   // VRF: leaked from this local VRF (vrfleak_bgp.go)
+	BestReason   string `json:"best_reason,omitempty"`   // the best path: the selection step that decided
 }
 
 func (b *BGP) NeighborStatus() []BGPNeighborStatus {
@@ -1396,11 +1411,39 @@ func (b *BGP) RIBStatus() []BGPRouteStatus {
 	var out []BGPRouteStatus
 	for _, n := range ns {
 		d := b.dests[n]
+		why := b.bestReason(d)
 		for _, x := range d.paths {
-			out = append(out, routeStatus(n, x, x == d.best))
+			st := routeStatus(n, x, x == d.best)
+			if x == d.best {
+				st.BestReason = why
+			}
+			out = append(out, st)
 		}
 	}
 	return out
+}
+
+// bestReason names the step of best-path selection that made d's best path win
+// over the next best usable path ("show ip bgp PREFIX", as FRR shows it). Caller
+// holds mu.
+func (b *BGP) bestReason(d *bgpDest) string {
+	if d.best == nil {
+		return ""
+	}
+	var second *bgpPath
+	for _, x := range d.paths {
+		if x == d.best || x.damped || x.unreach {
+			continue
+		}
+		if second == nil || b.better(x, second) {
+			second = x
+		}
+	}
+	if second == nil {
+		return "First path received"
+	}
+	_, why := b.betterWhy(d.best, second)
+	return why
 }
 
 // routeStatus describes one path for the API and CLI.
@@ -1428,7 +1471,9 @@ func routeStatus(n nlri, x *bgpPath, best bool) BGPRouteStatus {
 			r.PeerID = x.src.remoteID.String()
 		}
 	}
-	if v := x.vpn; v != nil {
+	if v := x.vpn; v != nil && v.SrcVRF != "" {
+		r.Imported, r.LeakedFrom = v.From, v.SrcVRF
+	} else if v != nil {
 		r.From, r.Internal, r.Imported = v.PeerAddr.String(), true, v.From
 		if v.PeerID.IsValid() {
 			r.PeerID = v.PeerID.String()
