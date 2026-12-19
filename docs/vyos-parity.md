@@ -61,7 +61,12 @@ no zone. `pass` allows replies too (everything is connection-tracked). Operator 
 WAN host no longer reaches a port-forward target by its private address (lab/scenarios
 home-zones; `TestZoneNATGuard`). IPv6 (no NAT) is left to the zone-pair policy. vp-firewall2 added per-entry limits, IPv6
 extension headers, the log interval, FQDN groups and shadowed-rule detection; lab
-`lab/firewall/limits.sh`, run by `lab/firewall/verify.sh`.
+`lab/firewall/limits.sh`, run by `lab/firewall/verify.sh`. vp-firewall3 added dynamic
+object groups filled by `add-to-group` (`fw_dyngroup.go`); acceleration never fails open
+with them: XDP and the flowtable stay off for any list that adds to or reads a dynamic
+group, and XDP stays off on an interface where checksum-neutral NPTv6 translates (the
+IPv6 list would see the outside prefix). Newly listed, not started: remote groups, SYN
+proxy, bridge firewall.
 
 
 ## 2. NAT and connection tracking
