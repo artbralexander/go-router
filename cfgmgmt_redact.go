@@ -47,6 +47,7 @@ var secretLineRE = []*regexp.Regexp{
 	regexp.MustCompile(`^conntrack sync key (\S+)$`),                                                 // HA (ctsync.go)
 	regexp.MustCompile(`^ip nhrp authentication (\S+)$`),                                             // tunnels (nhrp.go)
 	regexp.MustCompile(`^path [a-z]+://[^/@:\s]*:([^/@\s]+)@\S*(?: vrf \S+)?(?: include-secrets)?$`), // archive remote backup (cfgmgmt_backup.go)
+	regexp.MustCompile(`^key-string (.+)$`),                                                          // protocols area: key chain (keychain.go)
 	regexp.MustCompile(`^key (\S+)$`),                                                                // AAA area: radius server / tacacs server key (ios_aaa.go)
 }
 
@@ -69,11 +70,19 @@ var secretFields = map[reflect.Type][]string{
 	reflect.TypeOf(RadiusServer{}):   {"Key"},                  // AAA area
 	reflect.TypeOf(TacacsServer{}):   {"Key"},                  // AAA area
 	reflect.TypeOf(CfgMgmtConfig{}):  {"BackupPassword"},       // archive remote backup
+	reflect.TypeOf(KeyChainKey{}):    {"KeyString"},            // key chain (keychain.go)
 }
 
 // redactLine returns a line with its secret replaced, and whether it had one.
-func redactLine(line string) (string, bool) {
+func redactLine(line string) (string, bool) { return redactLineIn(line, "") }
+
+// redactLineIn is redactLine for a line inside the top-level block top ("" when
+// unknown): "key N" in a "key chain" block is a key id, not an AAA server key.
+func redactLineIn(line, top string) (string, bool) {
 	trimmed := strings.TrimLeft(line, " \t")
+	if strings.HasPrefix(top, "key chain ") && keyChainKeyLine.MatchString(trimmed) { // keychain.go
+		return line, false
+	}
 	for _, re := range secretLineRE {
 		if m := re.FindStringSubmatchIndex(trimmed); m != nil {
 			indent := line[:len(line)-len(trimmed)]
@@ -94,8 +103,10 @@ func redactLine(line string) (string, bool) {
 // redactIOS hides the secrets in configuration text.
 func redactIOS(text string) string {
 	lines := strings.Split(text, "\n")
+	top := ""
 	for i, l := range lines {
-		lines[i], _ = redactLine(l)
+		top = topLine(top, l)
+		lines[i], _ = redactLineIn(l, top)
 	}
 	return strings.Join(lines, "\n")
 }
@@ -103,8 +114,13 @@ func redactIOS(text string) string {
 // redactedLines lists the lines whose secret is the placeholder.
 func redactedLines(text string) []string {
 	var out []string
+	top := ""
 	for _, l := range strings.Split(text, "\n") {
+		top = topLine(top, l)
 		trimmed := strings.TrimSpace(l)
+		if strings.HasPrefix(top, "key chain ") && keyChainKeyLine.MatchString(trimmed) { // keychain.go
+			continue
+		}
 		for _, re := range secretLineRE {
 			if m := re.FindStringSubmatch(trimmed); m != nil && m[1] == redacted {
 				out = append(out, trimmed)
@@ -122,16 +138,19 @@ func restoreIOSSecrets(posted, running string) (string, error) {
 		return posted, nil
 	}
 	known := map[string][]string{} // lines that read the same once redacted, in order
-	var walk func(ls []*cfgLine, path string)
-	walk = func(ls []*cfgLine, path string) {
+	var walk func(ls []*cfgLine, path, top string)
+	walk = func(ls []*cfgLine, path, top string) {
 		for _, l := range ls {
-			if r, ok := redactLine(l.text); ok {
+			if path == "" {
+				top = l.text
+			}
+			if r, ok := redactLineIn(l.text, top); ok {
 				known[path+"\x00"+r] = append(known[path+"\x00"+r], l.text)
 			}
-			walk(l.children, path+"\x00"+l.text)
+			walk(l.children, path+"\x00"+l.text, top)
 		}
 	}
-	walk(parseCfgTree(running), "")
+	walk(parseCfgTree(running), "", "")
 	type frame struct {
 		indent int
 		path   string
@@ -148,7 +167,11 @@ func restoreIOSSecrets(posted, running string) (string, error) {
 			stack = stack[:len(stack)-1]
 		}
 		parent := stack[len(stack)-1].path
-		if r, ok := redactLine(trimmed); ok && r == trimmed && strings.Contains(trimmed, redacted) {
+		top := trimmed
+		if len(stack) > 1 {
+			top, _, _ = strings.Cut(strings.TrimPrefix(stack[1].path, "\x00"), "\x00")
+		}
+		if r, ok := redactLineIn(trimmed, top); ok && r == trimmed && strings.Contains(trimmed, redacted) {
 			queue := known[parent+"\x00"+trimmed]
 			found := len(queue) > 0
 			orig := ""

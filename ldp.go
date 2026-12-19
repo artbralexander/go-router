@@ -256,6 +256,7 @@ func (l *LDP) Run(ctx context.Context) error {
 			if len(l.lfibFail) > 0 {
 				l.syncLFIB(l.lfibWant)
 			}
+			l.publishSync() // ldp_igp_sync.go
 			l.mu.Unlock()
 		}
 	}
@@ -1128,6 +1129,7 @@ func (l *LDP) shutdown() {
 	l.listener.Close()
 	l.syncLFIB(nil)
 	l.labels.Store(&ldpLabels{})
+	ldpSyncState.Store(nil) // ldp_igp_sync.go
 	l.mu.Unlock()
 	l.mrib.Relabel()
 	l.wg.Wait()

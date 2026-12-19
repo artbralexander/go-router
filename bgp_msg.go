@@ -222,6 +222,9 @@ func (e *notifyError) Error() string {
 	if name == "" {
 		name = "code " + strconv.Itoa(int(e.Code))
 	}
+	if t := shutdownText(e); t != "" { // RFC 8203 (bgp_shutdown_msg.go)
+		return fmt.Sprintf("%s (subcode %d): %q", name, e.Subcode, t)
+	}
 	return fmt.Sprintf("%s (subcode %d)", name, e.Subcode)
 }
 

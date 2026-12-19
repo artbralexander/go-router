@@ -100,6 +100,7 @@ type iosB struct {
 	sysst iosSystem    // system area: current "line" (ios_system.go)
 	ha    iosHA        // multi-WAN and HA: current VRRP group and uplink (ios_vrrp.go)
 	qosst iosQoS       // QoS area: current class-map, policy-map, class (ios_qos.go)
+	kc    iosKC        // protocols area: current key chain and key (keychain.go)
 	mon   iosMon       // monitoring: current flow record, exporter, monitor (ios_flow.go)
 	aaast iosAAA       // AAA area: current server and server group (ios_aaa.go)
 }
@@ -1176,7 +1177,11 @@ func buildIOSGrammar() map[string]*cliNode {
 						n.Keepalive, n.HoldTime = atoi(t[3]), atoi(t[4])
 						return nil
 					})))),
-			kw("shutdown", "Administratively shut down this neighbor").set(nb(func(n *NeighborConfig, _ []string) error { n.Shutdown = true; return nil })),
+			kw("shutdown", "Administratively shut down this neighbor",
+				kw("message", "Tell the neighbor why (RFC 8203)", param("LINE", "Shutdown communication, up to 255 bytes").set(nb(func(n *NeighborConfig, t []string) error {
+					n.Shutdown, n.ShutdownMessage = true, t[4]
+					return nil
+				})))).set(nb(func(n *NeighborConfig, _ []string) error { n.Shutdown, n.ShutdownMessage = true, ""; return nil })),
 			kw("addpath-tx-all-paths", "Advertise all paths to the neighbor (ADD-PATH, RFC 7911)").set(nb(func(n *NeighborConfig, _ []string) error {
 				if n.AddPath == "rx" || n.AddPath == "both" {
 					n.AddPath = "both"
@@ -1295,6 +1300,7 @@ func buildIOSGrammar() map[string]*cliNode {
 			kw("bmp", "BGP Monitoring Protocol", kw("collector", "BMP v3 collector", param("WORD", "IP:port").set(func(b *iosB, t []string) error { b.c.BGP.BMPCollector = t[3]; return nil }))),
 			kw("ebgp-requires-policy", "Require explicit import and export policies").set(func(b *iosB, _ []string) error { b.c.BGP.RequirePolicy = true; return nil }),
 			kw("rpki", "Origin validation", kw("cache", "RTR v1 validator", param("WORD", "IP:port").set(func(b *iosB, t []string) error { b.c.BGP.RPKICache = t[3]; return nil })),
+				rpkiServerGrammar(), // bgp_rpki_multi.go
 				kw("reject-invalid", "Reject invalid origins").set(func(b *iosB, _ []string) error { b.c.BGP.RejectInvalid = true; return nil })),
 			kw("always-compare-med", "Allow comparing MED from different neighbors").set(func(b *iosB, _ []string) error { b.c.BGP.AlwaysCompareMED = true; return nil }),
 			kw("dampening", "Enable route-flap dampening",
@@ -1881,6 +1887,8 @@ func buildIOSGrammar() map[string]*cliNode {
 	addAAAGrammar(g)                                                       // AAA area: aaa, radius/tacacs servers, ip ssh server vrf (ios_aaa.go)
 	g[modeGlobal].children = append(g[modeGlobal].children, tftpGrammar()) // services: tftp-server (tftp.go)
 	addQoSGrammar(g)                                                       // QoS area: class-map, policy-map, service-policy (ios_qos.go)
+	addKeyChainGrammar(g)                                                  // protocols area: key chain (keychain.go)
+	addOSPFKeyChainGrammar(g)                                              // ip ospf authentication key-chain (ospf_keychain.go)
 
 	addProtocolGrammar(g) // protocols area: OSPF and route-map options (ios_protocols.go)
 	// monitoring: snmp-server, flow, ip http metrics (ios_snmp.go, ios_flow.go)
@@ -2149,11 +2157,12 @@ func (b *iosB) inVRFBGP(f func() error) error {
 	}
 	vb, save := v.BGP, b.c.BGP
 	b.c.BGP = &BGPConfig{ASN: save.ASN, Networks: vb.Networks, Redistribute: vb.Redistribute, Neighbors: vb.Neighbors,
-		NetworkRouteMap: vb.NetworkRouteMap, RedistRouteMap: vb.RedistRouteMap}
+		NetworkRouteMap: vb.NetworkRouteMap, RedistRouteMap: vb.RedistRouteMap, Distance: vb.Distance}
 	err := f()
 	t := b.c.BGP
 	vb.Networks, vb.Redistribute, vb.Neighbors = t.Networks, t.Redistribute, t.Neighbors
 	vb.NetworkRouteMap, vb.RedistRouteMap = t.NetworkRouteMap, t.RedistRouteMap
+	vb.Distance = t.Distance
 	b.c.BGP = save
 	return err
 }
@@ -2512,6 +2521,8 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 			}
 			switch a := i.Auth; {
 			case a == nil:
+			case a.Type == "key-chain": // ospf_keychain.go
+				add(ref, "ip ospf authentication key-chain "+a.KeyChain)
 			case a.Type == "md5":
 				add(ref, "ip ospf authentication message-digest")
 				add(ref, fmt.Sprintf("ip ospf message-digest-key %d md5 %s", a.KeyID, a.Key))
@@ -2607,6 +2618,9 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 		for _, b := range m.IfBackends {
 			add(b.Name, "mpls forwarding backend "+b.Backend)
 		}
+		for _, n := range m.IGPSyncOff { // ldp_igp_sync.go
+			add(n, "no mpls ldp igp sync")
+		}
 	}
 	renderVPP(w, sep, c.VPP)
 	xcIfs, xcLines := l2vpnInterfaceLines(c.L2VPN)
@@ -2687,6 +2701,9 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 			if o.on {
 				w(1, "%s", o.text)
 			}
+		}
+		for _, l := range renderRPKIServers(bg) { // bgp_rpki_multi.go
+			w(1, "%s", l)
 		}
 		if bg.ConfedID != 0 {
 			w(1, "bgp confederation identifier %d", bg.ConfedID)
@@ -2889,6 +2906,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 			}
 		}
 		renderIGPOptions(w, &o.IGPOptions) // protocols area (ios_protocols.go)
+		renderMaxMetric(w, o.MaxMetric)    // ospf6_maxmetric.go
 		for _, r := range o.Redistribute {
 			w(1, "%s", igpRedistLine(r, o.RedistOptions[r]))
 		}
@@ -2922,6 +2940,9 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 		w(0, "router ospf 1")
 		if o.GRHelperDisable {
 			w(1, "graceful-restart helper disable")
+		}
+		if o.LDPSync { // ldp_igp_sync.go
+			w(1, "mpls ldp sync")
 		}
 		if o.HelloInterval != 0 && o.HelloInterval != 10 {
 			w(1, "hello-interval %d", o.HelloInterval)
@@ -2995,7 +3016,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 			}
 		}
 		for _, r := range is.Redistribute {
-			w(1, "%s", igpRedistLine(r, is.RedistOptions[r])) // protocols area (isis_redist.go)
+			w(1, "%s", isisRedistLine(is, r)) // protocols area (isis_redist.go, isis_levels.go)
 		}
 		sep()
 	}
@@ -3181,7 +3202,8 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 			sep()
 		}
 	}
-	renderQoS(c.QoS, w, sep) // QoS area (ios_qos.go)
+	renderQoS(c.QoS, w, sep)             // QoS area (ios_qos.go)
+	renderKeyChains(c.KeyChains, w, sep) // protocols area (keychain.go)
 	w(0, "end")
 	return b.String()
 }
@@ -3299,6 +3321,9 @@ func renderVRFBGP(w func(depth int, f string, a ...any), vrfs []VRFConfig) {
 					lines = append(lines, withRM("redistribute "+r, vb.RedistRouteMap[r]))
 				}
 			}
+			if d := vb.Distance; d != nil && fam == "ipv4" {
+				lines = append(lines, fmt.Sprintf("distance bgp %d %d %d", d.External, d.Internal, d.Local))
+			}
 			if len(lines) == 0 {
 				continue
 			}
@@ -3387,7 +3412,9 @@ func renderNeighborOptions(w func(int, string, ...any), n NeighborConfig) {
 	if n.HoldTime > 0 || n.Keepalive > 0 {
 		w(1, "neighbor %s timers %d %d", n.Address, n.Keepalive, n.HoldTime)
 	}
-	if n.Shutdown {
+	if n.Shutdown && n.ShutdownMessage != "" { // bgp_shutdown_msg.go
+		w(1, "neighbor %s shutdown message %s", n.Address, n.ShutdownMessage)
+	} else if n.Shutdown {
 		w(1, "neighbor %s shutdown", n.Address)
 	}
 	if n.NextHopUnchanged {

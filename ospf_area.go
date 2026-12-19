@@ -763,7 +763,7 @@ func (o *OSPF) spf() {
 		if r.kind == routeExt2 {
 			metric = r.e2
 		}
-		routes[p] = &Route{Prefix: p, NextHop: ps[0].Addr, Ifindex: ps[0].Ifindex, Alt: ps[1:], Proto: "ospf", Distance: o.cfg.distance(), Metric: metric}
+		routes[p] = &Route{Prefix: p, NextHop: ps[0].Addr, Ifindex: ps[0].Ifindex, Alt: ps[1:], Proto: "ospf", Distance: o.cfg.routeDistance(r.kind == routeIntra, r.kind == routeInter), Metric: metric}
 	}
 	o.routes = routes
 	o.table, o.asbrs = tbl, asbrs

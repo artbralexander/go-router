@@ -67,6 +67,9 @@ func isisRouteMaps(is *ISISConfig) []string {
 			out = append(out, o.RouteMap)
 		}
 	}
+	if is.LeakRouteMap != "" { // isis_levels.go
+		out = append(out, is.LeakRouteMap)
+	}
 	slices.Sort(out)
 	return out
 }

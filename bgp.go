@@ -24,6 +24,7 @@ type BGP struct {
 	bmp         *bmpStream
 	flowChanged chan struct{}
 	roas        roaTable
+	rpki        *rpkiMgr // caches (bgp_rpki_multi.go); set by Run
 	mdns        atomic.Pointer[mdnsRelay]
 	ln          net.Listener // the default instance's; guarded by pmu
 
@@ -192,10 +193,10 @@ func (b *BGP) Run(ctx context.Context) error {
 		stop := newSupervisor(false).start(ctx, "flowspec", func(c context.Context) error { return b.runFlows(c, iface) })
 		defer stop()
 	}
-	if addr := b.cfg.RPKICache; addr != "" {
-		stop := newSupervisor(false).start(ctx, "rpki", func(c context.Context) error { b.runRTR(c, addr); return nil })
-		defer stop()
-	}
+	b.pmu.Lock()
+	b.rpki = &rpkiMgr{caches: map[string]*rpkiCacheRun{}}
+	b.pmu.Unlock()
+	b.syncRPKI(ctx, b.cfg) // bgp_rpki_multi.go; the sessions end with ctx
 	if b.damp != nil {
 		go b.dampLoop(ctx, 5*time.Second)
 	}
@@ -629,7 +630,7 @@ func (p *Peer) run(ctx context.Context) {
 				go p.handleConn(conn, true)
 			} else {
 				p.mu.Lock()
-				p.lastError = err.Error()
+				p.lastError = keepShutdownText(p.lastError, err.Error()) // bgp_shutdown_msg.go
 				if len(p.sessions) == 0 {
 					p.state = "Active"
 				}
@@ -780,7 +781,7 @@ func (p *Peer) handleConn(conn net.Conn, outbound bool) {
 		p.est = nil
 	}
 	if err != nil {
-		p.lastError = err.Error()
+		p.lastError = keepShutdownText(p.lastError, err.Error()) // bgp_shutdown_msg.go
 	}
 	if p.est != nil {
 		p.state = "Established"
@@ -1326,6 +1327,7 @@ func (b *BGP) ApplyPolicy(cfg *BGPConfig, pol *routePolicy) {
 		}
 		p.mu.Lock()
 		p.cfg.RouteMapIn, p.cfg.RouteMapOut, p.cfg.PrefixListIn, p.cfg.PrefixListOut = n.RouteMapIn, n.RouteMapOut, n.PrefixListIn, n.PrefixListOut
+		p.cfg.FilterListIn, p.cfg.FilterListOut = n.FilterListIn, n.FilterListOut
 		p.cfg.NoSendCommunity, p.cfg.Weight = n.NoSendCommunity, n.Weight
 		p.cfg.SoftReconfigIn = n.SoftReconfigIn
 		p.cfg.AdvertiseMap, p.cfg.ConditionMap, p.cfg.ConditionType = n.AdvertiseMap, n.ConditionMap, n.ConditionType

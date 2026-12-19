@@ -429,10 +429,16 @@ Policy is applied at these points:
 
 | Where | What applies |
 |---|---|
-| Inbound | The neighbor's prefix-list, then its route-map. A denied route counts as withdrawn. |
-| Outbound | The neighbor's prefix-list and route-map, then `send-community` filtering. |
+| Inbound | The neighbor's prefix-list, its filter-list (an as-path access list: `neighbor X filter-list NAME in`), then its route-map. A denied route counts as withdrawn. |
+| Outbound | The neighbor's prefix-list, filter-list and route-map, then `send-community` filtering. |
 | Origination | The route-map of a `network` or `redistribute` statement. |
 | VRF leaking | `import map` and `export map`. |
+
+A filter-list is an as-path access list (`bgp as-path access-list`); a path that matches
+no entry is denied, as on IOS. Changing a neighbor's prefix-list, filter-list or route-map,
+or a list it names, applies by soft reset without resetting the session.
+`show ip bgp filter-list|prefix-list|route-map NAME` shows which paths of the table a
+list or map permits (a route-map's sets applied to the copy shown).
 
 ### Soft reconfiguration and route refresh
 
@@ -492,11 +498,21 @@ and [ospf_pkt.go](../ospf_pkt.go) implement RFC 2328 and the NSSA of RFC 3101:
   configuration change.
 - `max-metric router-lsa` (RFC 6987) sets the metric of transit, point-to-point and
   virtual links in our router LSAs to 65535 (stub links keep theirs), permanently or for
-  `on-startup` seconds after the process starts. `distance` changes the administrative
-  distance of OSPF routes.
+  `on-startup` seconds after the process starts; OSPFv3 does the same to all its router
+  LSA links. `distance` changes the administrative distance of OSPF routes, and `distance
+  ospf intra-area|inter-area|external` per route type.
 - `auto-cost reference-bandwidth` derives the cost of interfaces without a configured
   cost from the kernel's link speed ([ospf_autocost.go](../ospf_autocost.go)); unknown
   speeds count as 10 Mbit/s. Without it the cost stays 10.
+- `timers throttle spf|lsa` and `timers lsa arrival` ([ospf_throttle.go](../ospf_throttle.go),
+  OSPFv2 and OSPFv3) replace the one-second timer by an event-driven schedule with
+  the IOS exponential back-off (START, then HOLD, doubling to MAX; reset after twice MAX
+  without a run). A wake-up timer runs the pending SPF or origination pass under the
+  instance lock; without the commands the engine behaves exactly as before.
+- Authentication: none, simple password, keyed MD5 (`ip ospf message-digest-key`) or a key
+  chain with HMAC-SHA-1/256/384/512 (RFC 5709) or MD5 keys, selected by lifetime
+  ([ospf_keychain.go](../ospf_keychain.go), [keychain.go](../keychain.go)). FRR lab:
+  `bash lab/ospfauth/verify.sh` (also checks SPF/LSA throttling).
 - Not implemented: virtual links, demand circuits, opaque LSAs (graceful restart, TE),
   point-to-multipoint and NBMA networks.
 
@@ -550,7 +566,10 @@ flooding and origination, [isis_spf.go](../isis_spf.go), [isis_auth.go](../isis_
   area; Level-1-only routers then install `0.0.0.0/0` and `::/0` towards the closest
   attached router (`ignore-attached-bit` turns that off). Level-1 prefixes are leaked into
   Level 2 with the up/down bit clear; `redistribute isis level-2 into level-1` leaks
-  Level-2 routes down with the bit set. A Level-1 route beats a Level-2 route to the same
+  Level-2 routes down with the bit set, filtered by its optional route-map
+  ([isis_levels.go](../isis_levels.go)). `redistribute PROTO level-1|level-2|level-1-2`
+  chooses the levels a redistributed protocol enters; without it, Level 2 if the router
+  runs it, else Level 1. A Level-1 route beats a Level-2 route to the same
   prefix unless it was leaked down.
 - **Circuits:** point-to-point (RFC 5303 three-way handshake, the default) and
   `isis network broadcast` with DIS election by priority then MAC, pseudonode LSPs,
@@ -660,6 +679,8 @@ Explicit single-hop and multi-hop override GTSM and AS-based selection. Strict m
 Use a trusted validating cache on loopback or an isolated management path. The router consumes validated prefix/ASN records over plain TCP (RTR v1, RFC 8210). The validator is responsible for signatures, repositories and trust anchors. BGP origin validation does not authenticate the whole path.
 
 For received IPv4 and IPv6 unicast routes, including labeled unicast, the router checks the origin AS before inbound policy. A covering record authorizing both origin and prefix length yields valid. A covered route with no authorization is invalid. AS zero never authorizes an origin. Routes without covering data are not-found. Only invalid routes are dropped by reject-invalid. This means routes can be accepted before initial sync and after cache expiry.
+
+With several caches (`bgp rpki server`), each has its own session and its own records. BGP validates against the union of the synchronized caches of the best (lowest) preference, so two caches of equal preference back each other up without either one's withdrawals hiding the other's records; when all of them are down the next preference is used, and when no cache is connected the best preference with unexpired data. The switch is immediate and only routes whose state changes are imported again. The log line `RPKI caches in use` names the caches after each change.
 
 A completed End-of-Data replaces the active records. Serial queries and notifications update them. Incomplete batches never replace the current snapshot. The router retains the received paths (including ADD-PATH IDs) for revalidation, so allow memory for a second route index, even for rejected paths. VPN and EVPN routes are outside the validation scope.
 

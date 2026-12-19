@@ -550,24 +550,30 @@ Owner: branch `vp-protocols`.
 | Interface settings do not enable OSPF | `interface X cost` without `area` | MISSING (`ip ospf cost`, `ip ospf bfd` put the interface in the default area) | COMPLETE | P1 | `ip ospf 1 area`, `network` or `passive-interface` enables; settings alone wait (JSON `inactive`) | `show running-config` | yes | - | bare `passive-interface X` still enables, as before |
 | Interface completion for `bgp flowspec interface`, route-map `match interface` | Tab | MISSING | COMPLETE | P2 | - | - | yes | - | |
 | `passive-interface default` | `passive-interface default` | MISSING | COMPLETE | P1 | `passive-interface default`, `no passive-interface IF\|ADDR` | `show ip ospf interface` | yes | yes (lab) | `no passive-interface` takes a name (or, OSPFv2, the address) |
-| `max-metric router-lsa [on-startup]` | `max-metric router-lsa` | MISSING | COMPLETE | P2 | yes | `show ip ospf` line | yes (incl. on-startup expiry) | - | OSPFv2 only; no `wait-for-bgp`; OSPFv3 `stub-router` missing |
-| Administrative distance | `distance bgp`, `distance ospf` | MISSING | COMPLETE | P2 | `distance bgp E I L`, OSPF `distance N` | `show ip route` | yes | yes (eBGP at 21) | global BGP only (VRF and VPN routes keep 20/200); no per-route-type OSPF distances |
+| `max-metric router-lsa [on-startup]` | `max-metric router-lsa` | MISSING | COMPLETE | P2 | yes, OSPFv2 and OSPFv3 (wave B 2) | `show ip ospf`, `show ipv6 ospf` line | yes (incl. on-startup expiry, OSPFv3 three-router lab) | - | no `wait-for-bgp`; OSPFv3 uses the metric, not the R-bit |
+| Administrative distance | `distance bgp`, `distance ospf` | MISSING | COMPLETE | P2 | `distance bgp E I L` (global and, wave B 2, in `address-family ipv4\|ipv6 vrf`), OSPF `distance N`, `distance ospf intra-area\|inter-area\|external N` (v2 and v3) | `show ip route` | yes | yes (eBGP at 21; lab/ospfauth: intra-area 90, external 150) | VPN routes imported into a VRF keep 20/200; one VRF distance for both families |
 | Route-map `match source-protocol`, `match tag`, `set tag`, `set metric-type`, `continue` | same | MISSING (`on-match` only) | COMPLETE | P1 | yes | `show route-map` | yes | yes (tag 77 in FRR) | `set tag` acts on OSPF redistribution only; `continue` is shown as `on-match` |
 | `set metric +/-`, `set as-path prepend last-as` | same | COMPLETE | COMPLETE | P2 | yes | | yes | - | |
-| `show ip bgp regexp / community / longer-prefixes` | `show ip bgp regexp`, `community` | MISSING | COMPLETE | P1 | - | yes | yes | yes (regexp in lab) | no `prefix-list`/`route-map`/`filter-list` filters (P2) |
+| `show ip bgp regexp / community / longer-prefixes` | `show ip bgp regexp`, `community` | MISSING | COMPLETE | P1 | - | yes | yes | yes (regexp in lab) | `prefix-list`/`route-map`/`filter-list` filters added in wave B 2 |
 | Neighbor routes, received/advertised routes, soft clear | `show ip bgp neighbors X ...`, `clear ip bgp X soft in/out` | COMPLETE | COMPLETE | P0 | - | yes | yes | yes | |
 | Graceful shutdown | `bgp graceful-shutdown`, GSHUT community | PARTIAL (received GSHUT lowers local-pref) | COMPLETE | P2 | `bgp graceful-shutdown` | `show ip bgp PREFIX`, `advertised-routes` | unit + live | yes (FRR sees `graceful-shutdown`) | all instances at once (as FRR); no per-neighbor form |
 | BGP graceful restart, restarting speaker | `bgp graceful-restart`, `graceful-restart select-defer-time`, `restart-time`, `stalepath-time` | PARTIAL: helper only; a stop removed the routes and sent a Cease (planned restart lost 11% of pings) | COMPLETE: a planned stop (`SIGTERM`, `rc-service bgprouter restart`, full-restart changes) keeps the kernel BGP routes (main and VRF tables) and closes without a NOTIFICATION; R and F bits after the restart, End-of-RIB deferred until the neighbors' (or `select-defer-time`), then a sweep of the kernel routes not learned again; RFC 8538 N bit and Hard Reset; helper fixed to keep every listed family and honour the F bit; crash restarts treated the same | P1 | `bgp graceful-restart select-defer-time N` | `show ip bgp neighbors` (`Graceful restart:`), stale paths in `show ip bgp PREFIX` | yes | yes: lab/gr vs FRR 10.2.1 (0% loss of 300 pings each over IPv4, IPv6 and a VRF across planned and crash restarts), lab/scenarios restart.sh (0%) | no OSPF/IS-IS restarting-side GR (their routes are rewritten at start); VPP: forwarding state not preserved (VPP restarts with the daemon), so no F bit; no long-lived GR (RFC 9494) |
-| Neighbor shutdown with message | `shutdown message` | PARTIAL (`neighbor X shutdown`) | PARTIAL | P3 | | | | - | no RFC 8203 message |
-| OSPF stub, NSSA, totally stubby, area range, authentication, per-interface cost/priority/network | `area`, `interface` | COMPLETE | COMPLETE | P0 | yes | yes | yes | yes (FRR) | `auto-cost reference-bandwidth` added in wave B; no HMAC-SHA for OSPFv2 (MD5 only, P2) |
+| Neighbor shutdown with message | `shutdown message` | PARTIAL (`neighbor X shutdown`) | COMPLETE | P3 | `neighbor X shutdown message TEXT` (RFC 8203/9003, 255 bytes) | `show ip bgp neighbors` (`Last reset: Cease (subcode 2): "TEXT"`) | unit + live | yes (lab/ospfauth: FRR receives ours, we show FRR's) | |
+| OSPF stub, NSSA, totally stubby, area range, authentication, per-interface cost/priority/network | `area`, `interface` | COMPLETE | COMPLETE | P0 | yes | yes | yes | yes (FRR) | `auto-cost reference-bandwidth` added in wave B; HMAC-SHA key chains for OSPFv2 added in wave B 2 (MD5 only, P2) |
 | IS-IS levels, metric style, overload, default-information, authentication | `protocols isis` | COMPLETE | COMPLETE | P1 | yes | yes | yes | yes (FRR) | redistribute metric/route-map added in wave B |
 | BFD per protocol with profiles | `bfd profile`, `neighbor X bfd profile` | COMPLETE | COMPLETE | P1 | yes | `show bfd peers` | yes | yes | |
 | Local VRF leaks in the importing VRF's BGP | `import vrf` / RT import | MISSING (not advertised) | COMPLETE | P1 | (automatic, as on IOS) | `show ip route vrf` (`(vrf X)`), `show vrf leaks`, `show bgp vrf X` (`NH@VRF`) | unit + lab (FRR sees AS path, community, large community, origin) | yes (kernel; VPP through the same RIB) | every leaked route is offered to the importing VRF's BGP, with the source's BGP attributes when it has them (MED = metric, origin incomplete otherwise); a leaked path competes by normal best-path rules, so a shorter leaked AS path can win over a local one |
 | VRF leak attributes and maps | `route-map` on `import vrf` | PARTIAL (maps saw prefix and metric only) | COMPLETE | P1 | `export map`, `import map` in `vrf definition` | `show vrf leaks` | `TestVRFLeakMaps` | n/a | `set` actions apply to the BGP copy; the RIB copy takes metric (MED) and tag |
 | OSPF/OSPFv3 auto-cost | `auto-cost reference-bandwidth` | MISSING | COMPLETE | P2 | `auto-cost reference-bandwidth MBPS` | `show ip ospf interface` (cost) | unit + in-memory lab | yes (FRR sees cost 20/110) | speed read from sysfs when the interface starts or the process is reconfigured; a renegotiated link speed is not followed; unknown speed counts as 10 Mbit/s |
-| IS-IS redistribution metric and route-map | `redistribute X metric N route-map M` | MISSING (fixed metric) | COMPLETE | P2 | `redistribute P [metric N] [route-map M]` | `show isis database` | unit + lab (FRR sees metric 510) | yes | no per-level redistribution, no `level-1`/`level-2` keyword |
+| IS-IS redistribution metric and route-map | `redistribute X metric N route-map M` | MISSING (fixed metric) | COMPLETE | P2 | `redistribute P [metric N] [route-map M]` | `show isis database` | unit + lab (FRR sees metric 510) | yes | per-level redistribution added in wave B 2; was: no per-level redistribution, no `level-1`/`level-2` keyword |
 | OSPF area filter-list | `area X filter-list prefix NAME in/out` | MISSING | COMPLETE | P2 | `area ID filter-list prefix NAME in\|out` | `show running-config` | unit + in-memory ABR lab + FRR lab (summary removed and restored) | yes | OSPFv2 only; type 3 only; the no-form needs the dotted area ID as shown in running-config |
 | BGP best-path reason | `show ip bgp PREFIX` (FRR "bestpath reason") | MISSING | COMPLETE | P3 | - | `show ip bgp PREFIX` (`best (AS Path)`) | unit + lab | n/a | reason against the next best usable path |
+| `neighbor X filter-list N in\|out`, `show ip bgp filter-list\|prefix-list\|route-map WORD` | `filter-list`, FRR show filters | MISSING | COMPLETE | P2 | `neighbor X filter-list N in\|out` (peer groups too), applied by soft reset, no session reset | `show ip bgp filter-list\|prefix-list\|route-map WORD`, `show bgp ipv4\|ipv6 unicast ...`, `/api/bgp/rib/filtered` | unit | yes (lab/ospfauth: AS 65002 route dropped and restored without reset) | the show route-map applies sets to a copy |
+| SPF and LSA throttling | `timers throttle spf/lsa`, `timers lsa min-arrival` | MISSING (SPF on a 1 s tick) | COMPLETE | P2 | `timers throttle spf S H M`, `timers throttle lsa S H M`, `timers lsa arrival MS` (OSPFv2 and OSPFv3), live | `show ip ospf`, `show ipv6 ospf` (schedule, runs, last duration) | unit (back-off) + in-memory labs | yes (lab/ospfauth: 40 FRR changes, few SPF runs) | SPF is still started from the one-second tick when no throttle is set |
+| OSPFv2 HMAC-SHA (RFC 5709) with key chains | `authentication ... hmac-sha` | MISSING (MD5 only) | COMPLETE | P2 | `key chain NAME / key N / key-string / cryptographic-algorithm md5\|hmac-sha-1\|-256\|-384\|-512 / send-lifetime / accept-lifetime`, `ip ospf authentication key-chain NAME`; keys redacted | `show key chain [WORD]`, `show ip ospf interface` (key in use) | unit (FRR packets as vectors) | yes (lab/ospfauth: SHA-256 with FRR, rollover without adjacency loss) | the FRR image signs SHA-256 only (no OpenSSL), so SHA-1/384/512 are checked against vectors, not live; key chains used by OSPFv2 only |
+| IS-IS per-level redistribution and L2-to-L1 leak policy | `redistribute ... level-1\|level-2`, `redistribute isis level-2 into level-1` | MISSING | COMPLETE | P2 | `redistribute P level-1\|level-2\|level-1-2 ...`, `redistribute isis ip level-2 into level-1 route-map M` | `show isis database` | unit + in-memory two-level lab | - (FRR lab runs level-2 only) | leak filter is a route-map (no `distribute-list`) |
+| More than one RPKI cache | `rpki cache ... preference` | MISSING (one cache) | COMPLETE | P2 | `bgp rpki server tcp ADDR port P [preference N]` (and `bgp rpki cache`), added and removed live | `show ip bgp rpki servers`, `/api/bgp/rpki` | unit + live (two fake RTR caches: failover, union, removal) | - (no RTR cache in the lab images) | RTR over plain TCP only (no SSH/TLS transport) |
+| LDP-IGP synchronization (RFC 5443) | `mpls ldp-sync` | MISSING | COMPLETE | P2 | `mpls ldp sync` (router ospf), `mpls ldp igp sync holddown MS`, interface `no mpls ldp igp sync`; all live | `show ip ospf interface` (sync state) | unit + in-memory lab | yes (lab/ospfauth: FRR sees 65535 until FRR ldpd is up, then 10) | OSPFv2 only (not IS-IS, OSPFv3); `mpls label range` and `mpls ldp explicit-null` already existed; no LDP session protection |
 
 Notes for routing protocol quality of life: code in `igp_policy.go`, `ospf_network.go`,
 `bgp_qol.go`, `vrfleak_bgp.go`, `ios_protocols.go`, `cli_protocols.go`; tests in
@@ -583,22 +589,21 @@ Wave B (`vp-protocols2`) code: `vrfleak.go`, `vrfleak_bgp.go`, `cli_vrfleak.go`,
 `bgp_gshut.go`, `ospf_autocost.go`, `isis_redist.go`, `ospf_filter.go`, best-path reasons
 in `bgp_rib.go`. All control plane; both dataplanes take the result through the RIB.
 
+Wave B 2 (`vp-protocols3`) code: `bgp_filterlist.go`, `ospf_throttle.go`, `keychain.go`,
+`ospf_keychain.go`, `isis_levels.go`, `bgp_rpki_multi.go`, `ldp_igp_sync.go`,
+`bgp_shutdown_msg.go`, `ospf_distance.go`, `ospf6_maxmetric.go`; FRR lab `lab/ospfauth`.
+All control plane; both dataplanes take the result through the RIB.
+
 Still MISSING against FRR/VyOS (priority):
 
 | Gap | Pri | Note |
 |---|---|---|
-| SPF and LSA throttling (`timers throttle spf`, `timers throttle lsa`) | P2 | the OSPF engine runs SPF on a 1 s tick; needs an event-driven SPF first |
-| HMAC-SHA authentication for OSPFv2 (RFC 5709) | P2 | OSPFv2 has MD5 only (OSPFv3 already has RFC 7166 HMAC-SHA) |
 | OSPF point-to-multipoint and non-broadcast networks | P3 | broadcast and point-to-point only |
-| OSPFv3 `stub-router` / max-metric | P3 | OSPFv2 only |
 | BGP peer templates (`template peer-policy/peer-session`) | P3 | peer groups cover most uses |
-| `neighbor X filter-list` (AS-path ACL per neighbor) and `show ip bgp filter-list/prefix-list/route-map` | P2 | as-path lists only inside route-maps |
-| RFC 8203 shutdown communication | P3 | `neighbor X shutdown` sends a plain Cease |
-| Several RPKI caches with preference | P2 | one cache per instance |
-| IS-IS per-level redistribution, L2→L1 route leaking with distribute-list | P2 | redistribution goes into every level the router runs |
-| MPLS label range, explicit-null, LDP-IGP synchronisation, LDP session protection | P2 | MPLS area |
+| LDP session protection; LDP-IGP sync for IS-IS and OSPFv3 | P2 | MPLS area |
+| IS-IS L2-to-L1 leak `distribute-list` | P3 | the leak takes a route-map |
+| RPKI over SSH or TLS | P3 | plain TCP only |
 | VPLS MAC limit, pseudowire MTU mismatch reporting | P3 | L2VPN area |
-| Per-route-type OSPF distances, VRF BGP distances | P3 | |
 
 
 

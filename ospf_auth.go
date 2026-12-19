@@ -12,9 +12,11 @@ import (
 
 // OSPFAuth is the authentication of one OSPFv2 interface (RFC 2328 appendix D).
 type OSPFAuth struct {
-	Type  string `json:"type"`             // simple | md5
+	Type  string `json:"type"`             // simple | md5 | key-chain
 	Key   string `json:"key"`              // up to 8 bytes (simple) or 16 bytes (md5)
 	KeyID int    `json:"key_id,omitempty"` // md5 key identifier, 0-255
+	// KeyChain names the "key chain" of type key-chain (RFC 5709, ospf_keychain.go).
+	KeyChain string `json:"key_chain,omitempty"`
 }
 
 func (a *OSPFAuth) validate(where string) error {
@@ -33,8 +35,12 @@ func (a *OSPFAuth) validate(where string) error {
 		if a.KeyID < 0 || a.KeyID > 255 {
 			return fmt.Errorf("%s: md5 key id must be 0-255", where)
 		}
+	case "key-chain": // ospf_keychain.go
+		if a.KeyChain == "" || a.Key != "" {
+			return fmt.Errorf("%s: key-chain authentication names a key chain and no key", where)
+		}
 	default:
-		return fmt.Errorf("%s: authentication type must be simple or md5", where)
+		return fmt.Errorf("%s: authentication type must be simple, md5 or key-chain", where)
 	}
 	return nil
 }
@@ -45,7 +51,7 @@ func (a *OSPFAuth) auType() uint16 {
 		return 0
 	case a.Type == "simple":
 		return 1
-	case a.Type == "md5":
+	case a.Type == "md5", a.Type == "key-chain":
 		return 2
 	}
 	return 0
@@ -78,6 +84,9 @@ func sealOSPF(pkt []byte, a *OSPFAuth, seq uint32) []byte {
 		binary.BigEndian.PutUint16(pkt[12:], ipChecksum(pkt)) // the checksum covers AuType, not the password
 		copy(pkt[16:24], padKey(a.Key, 8))
 	case 2:
+		if a.Type == "key-chain" { // ospf_keychain.go; nil when no key may sign now
+			return sealKeyChain(pkt, a.KeyChain, seq, time.Now().UTC())
+		}
 		binary.BigEndian.PutUint16(pkt[12:], 0) // no checksum with cryptographic authentication
 		binary.BigEndian.PutUint16(pkt[14:], 2)
 		pkt[16], pkt[17], pkt[18], pkt[19] = 0, 0, byte(a.KeyID), 16
@@ -108,15 +117,24 @@ func openOSPF(pkt []byte, a *OSPFAuth, last map[uint32]uint32) (_ []byte, err er
 	case 2:
 		n := int(binary.BigEndian.Uint16(pkt[2:4]))
 		alen := int(pkt[19])
-		if alen != 16 || n < 24 || len(pkt) < n+alen {
-			return nil, errors.New("bad md5 authentication length")
-		}
-		if int(pkt[18]) != a.KeyID {
-			return nil, fmt.Errorf("unknown md5 key id %d", pkt[18])
-		}
-		sum := md5.Sum(append(append([]byte(nil), pkt[:n]...), padKey(a.Key, 16)...))
-		if subtle.ConstantTimeCompare(sum[:], pkt[n:n+16]) != 1 {
-			return nil, errors.New("bad md5 digest")
+		if a.Type == "key-chain" { // ospf_keychain.go
+			if n < 24 || n > len(pkt) {
+				return nil, errors.New("bad ospf length")
+			}
+			if err := openKeyChain(pkt, n, a.KeyChain, time.Now().UTC()); err != nil {
+				return nil, err
+			}
+		} else {
+			if alen != 16 || n < 24 || len(pkt) < n+alen {
+				return nil, errors.New("bad md5 authentication length")
+			}
+			if int(pkt[18]) != a.KeyID {
+				return nil, fmt.Errorf("unknown md5 key id %d", pkt[18])
+			}
+			sum := md5.Sum(append(append([]byte(nil), pkt[:n]...), padKey(a.Key, 16)...))
+			if subtle.ConstantTimeCompare(sum[:], pkt[n:n+16]) != 1 {
+				return nil, errors.New("bad md5 digest")
+			}
 		}
 		rid, seq := binary.BigEndian.Uint32(pkt[4:8]), binary.BigEndian.Uint32(pkt[20:24])
 		if prev, ok := last[rid]; ok && seq < prev {
