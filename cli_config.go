@@ -564,6 +564,12 @@ func (s *cfgSession) set(line string) {
 			return
 		}
 	}
+	if ok, err := s.aclResequenceEdit(canon); ok { // acl_reseq.go
+		if err != nil {
+			s.report(line, err)
+		}
+		return
+	}
 	text := strings.Join(canon, " ")
 	list := s.container()
 	root := iosGrammar()[s.mode()]

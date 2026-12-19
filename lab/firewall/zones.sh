@@ -159,6 +159,13 @@ cfg -c "ip access-list extended EDGE" -c "5 remark keeps the counters"
 check "counters survive a reload" sh -c 'bgprouter cli -c "show access-lists EDGE" | grep -E "10 deny .*\([1-9][0-9]* match"'
 bgprouter cli -c "clear access-list counters EDGE" >/dev/null 2>&1
 check "clear access-list counters" sh -c '! bgprouter cli -c "show access-lists EDGE" | grep -E "10 deny .*\([1-9][0-9]* match"'
+cfg -c "ip access-list resequence EDGE 100 100" -c "ipv6 access-list resequence EDGE6 1 1"
+check "resequence renumbers the list" sh -c 'bgprouter cli -c "show access-lists EDGE" | grep -q "200 deny tcp any any eq 22"'
+check "resequence renumbers the IPv6 list" sh -c 'bgprouter cli -c "show running-config" | grep -q "sequence 1 deny tcp any any eq 22"'
+check "resequence is not stored" sh -c '! bgprouter cli -c "show running-config" | grep -q resequence'
+check "resequenced list: SSH still denied" no tcp out 10.3.0.2 22
+check "resequenced list: web still permitted" tcp out 10.3.0.2 80
+check "resequenced IPv6 list: SSH still denied" no tcp out fd03::2 22
 cfg -c "interface out0" -c "no ip access-group EDGE in" -c "no ipv6 traffic-filter EDGE6 in"
 
 # reverse path and bogons

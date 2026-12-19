@@ -454,9 +454,10 @@ func buildIOSGrammar() map[string]*cliNode {
 	namedACL, aclSub := namedACLGrammar()
 	g[modeACL] = aclSub
 	extACL, extACLSub := extACLGrammar()
-	namedACL.children = append(namedACL.children, extACL, aclLoggingGrammar())
+	namedACL.children = append(namedACL.children, extACL, aclLoggingGrammar(), aclResequenceGrammar(false))
 	g[modeExtACL] = extACLSub
 	ipv6ACL, ipv6ACLSub := ipv6ACLGrammar()
+	ipv6ACL.children = append(ipv6ACL.children, aclResequenceGrammar(true)) // acl_reseq.go
 	g[modeIPv6ACL] = ipv6ACLSub
 	matchWords := []*cliNode{param("_SERVICE._tcp", "Service type, for example _http._tcp").set(mdnsMatch).many()}
 	for _, a := range mdnsAliases {

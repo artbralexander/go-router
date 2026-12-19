@@ -492,9 +492,9 @@ reserves `gre0`. In `configure terminal` a new tunnel is `TunnelN` or `greN`;
 a configuration file may also use any name of letters, digits, underscores or
 hyphens, starting with a letter, up to 15 characters.
 
-- Omit the key for plain GRE. A key (0–4294967295) identifies traffic in
+- Omit the key for plain GRE. A key (0â€“4294967295) identifies traffic in
   both directions. GRE provides no encryption or peer authentication.
-- Omit TTL to inherit the inner TTL or set 1–255.
+- Omit TTL to inherit the inner TTL or set 1â€“255.
 - Linux selects the MTU by default. Allow 24 bytes for outer IPv4 and GRE,
   plus four with a key. A 1500-byte path fits 1476 or 1472 bytes respectively.
   Explicit MTUs start at 68 bytes (1280 with IPv6) and stop at 65511 or
@@ -2874,8 +2874,12 @@ ipv6 access-list EDGE6-HDRS
  permit ipv6 any any
 ```
 
-[firewall.md](firewall.md#access-lists) explains each option, `remark`, `inactive` and
-`time-range`. JSON: entries take `sequence`, `remark` (with action `remark`), `inactive`,
+`ip access-list resequence FROM-WAN 100 10` (or `ipv6 access-list resequence NAME START
+STEP`) renumbers a list's entries in their current order; it is an action and is not kept
+in the configuration.
+
+[firewall.md](firewall.md#access-lists) explains each option, `remark`, `inactive`,
+`resequence` and `time-range`. JSON: entries take `sequence`, `remark` (with action `remark`), `inactive`,
 `dscp`, `ttl`, `packet_length`, `tcp_flags`, `time_range`, `log_cookie`, `mac_source`,
 `hop_by_hop`, `routing`, `routing_type`, `dest_option`, `rate_limit` (`rate`, `unit`,
 `burst`, `per_source`), `connection_limit` (`max`, `per_source`), `synproxy` (`mss`, `wscale`,
