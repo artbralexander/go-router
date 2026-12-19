@@ -606,6 +606,22 @@ func (r *Router) units(old, target *Config) []*unit {
 			return nil
 		}})
 
+	// LDP session protection, changed in place on the running LDP (ldp_protect.go)
+	ldpProt := &unit{name: "ldp-session-protection", class: classUpdate, deps: []string{"mpls"}, spec: ldpProtSpec,
+		start: func(c *Config) error {
+			if r.ldp != nil {
+				r.ldp.setProtection(compileLDPProt(c))
+			}
+			return nil
+		},
+		stop: func() {
+			if r.ldp != nil {
+				r.ldp.setProtection(nil)
+			}
+		}}
+	ldpProt.update = func(_, c *Config) error { return ldpProt.start(c) }
+	add(ldpProt)
+
 	// L2VPN: pseudowires and VPLS over the MPLS core. Restarted with LDP or BGP,
 	// updated in place otherwise.
 	add(&unit{name: "l2vpn", class: classProtocol, deps: []string{"mpls", "bgp", "pw-ether"},
