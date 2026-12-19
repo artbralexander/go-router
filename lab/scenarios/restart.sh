@@ -2,9 +2,9 @@
 # Scenario: restart with active sessions. The daemon is stopped (SIGTERM) and started
 # again while a TCP connection runs through its NAT, pings cross it, a BGP peer with
 # graceful restart holds its routes, and probes from the outside try ports the
-# firewall closes. Checks: the connection continues with the same NAT binding, the
-# firewall never opens (input or forward), the peer keeps the restarting router's
-# routes through the restart (helper mode) and gets them back fresh afterwards.
+# firewall closes, twice: a planned stop (SIGTERM) and a crash (kill -9). Checks:
+# the connection continues with the same NAT binding, the firewall never opens (input
+# or forward), the session and routes come back and the peer's copy is fresh.
 #
 # Runs inside one privileged container of the bgplab-qa image
 # (lab/scenarios/run.sh restart). The router runs in network namespace rtr:
@@ -155,12 +155,13 @@ restart() {
   check "$kind: the firewall never let the outside reach the router" sh -c "! grep -q input-open /tmp/probe.$kind"
   check "$kind: the firewall never let the outside reach h1" sh -c "! grep -q forward-open /tmp/probe.$kind"
   grep -m2 open /tmp/probe.$kind | sed 's/^/    probe: /'
+  # the router advertises graceful restart without the forwarding bit (it cannot
+  # tell that its routes survived), so a helper flushes them when the session goes
+  feature "$kind: the peer kept the route to 10.10.0.0/24 throughout" \
+    "restarting-speaker graceful restart: the forwarding bit is never set" sh -c "! grep -q peer-route-gone /tmp/probe.$kind"
   if [ "$sig" = 9 ]; then
-    check "$kind: the peer kept the route to 10.10.0.0/24 throughout (graceful restart helper)" sh -c "! grep -q peer-route-gone /tmp/probe.$kind"
-    check "$kind: pings across the restart lost at most 5% ($loss%)" [ "${loss:-100}" -le 5 ]
+    check "$kind: pings across the restart lost at most 5% ($loss%: the kernel kept the routes)" [ "${loss:-100}" -le 5 ]
   else
-    feature "$kind: the peer kept the route to 10.10.0.0/24 throughout" \
-      "restarting-speaker graceful restart (see above)" sh -c "! grep -q peer-route-gone /tmp/probe.$kind"
     feature "$kind: pings across the restart lost at most 5% ($loss%)" \
       "restarting-speaker graceful restart (see above)" [ "${loss:-100}" -le 5 ]
   fi

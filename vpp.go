@@ -159,7 +159,7 @@ func (v *vppRuntime) prepare() error {
 	if v.ctlBin, err = exec.LookPath("vppctl"); err != nil {
 		return fmt.Errorf("vppctl is not installed: %w", err)
 	}
-	if err := os.MkdirAll(v.paths.Dir, 0o750); err != nil {
+	if err := vppMkdir(v.paths.Dir); err != nil {
 		return err
 	}
 	if err := os.WriteFile(v.paths.Conf, []byte(vppStartupConf(v.cfg, v.paths)), 0o640); err != nil {
@@ -640,4 +640,15 @@ func (r *Router) vppTee(inner FIB, table uint32) FIB {
 		return inner
 	}
 	return &vppTeeFIB{inner: inner, dp: r.vppdp, table: table}
+}
+
+// vppMkdir creates VPP's run directory. Its parent, /run/bgprouter, also holds the
+// API socket, which members of the group bgprouter (SSH users' CLI) must reach: VPP
+// starts before the API listens, so creating the parent here with VPP's own 0750
+// locked them out. The parent gets the socket's 0755; VPP's files stay 0750.
+func vppMkdir(dir string) error {
+	if err := os.MkdirAll(filepath.Dir(dir), 0o755); err != nil {
+		return err
+	}
+	return os.MkdirAll(dir, 0o750)
 }

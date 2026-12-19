@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -360,5 +361,27 @@ func TestVPPPortModes(t *testing.T) {
 	c := vppCfg(t, base+"interface eth2.10\n ip address 10.10.0.1/24\n")
 	if w := vppIfWants(c, func(string) uint32 { return 0 }); w["eth2"].Kernel == "" || w["eth1"].Kernel != "" {
 		t.Errorf("wants %+v", w)
+	}
+}
+
+// VPP's run directory is made before the API socket's: its parent must stay
+// traversable, or SSH users (group bgprouter) cannot reach the socket
+// (lab/vpp/services.sh found "no permission to use /run/bgprouter/api.sock").
+func TestVPPMkdirKeepsParentOpen(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("no Unix permissions")
+	}
+	base := t.TempDir() + "/run/bgprouter"
+	if err := vppMkdir(base + "/vpp"); err != nil {
+		t.Fatal(err)
+	}
+	for dir, want := range map[string]os.FileMode{base: 0o755, base + "/vpp": 0o750} {
+		fi, err := os.Stat(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := fi.Mode().Perm() &^ 0o022; got != want&^0o022 || fi.Mode().Perm()&0o001 != want&0o001 {
+			t.Errorf("%s: mode %v, want %v", dir, fi.Mode().Perm(), want)
+		}
 	}
 }

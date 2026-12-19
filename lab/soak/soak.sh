@@ -116,8 +116,13 @@ pid=$(pgrep -f 'bgprouter -config /tmp/run.conf')
 
 peer_route() { $R ip route show 172.16.0.1 | grep -q 10.66.0.2; }
 errs=0; errlog=/tmp/cfg-errors
-# c LABEL CMD...: a configuration step; a % line other than the unsaved note is an error
-c() { local l=$1 o; shift; o=$("$@" 2>&1); if echo "$o" | grep '^%' | grep -vq 'differs from the saved'; then errs=$((errs+1)); { echo "[$it] $l"; echo "$o" | grep '^%'; } >>$errlog; fi; }
+# c LABEL CMD...: a configuration step; a % line is an error, except the unsaved note
+# and IOS's note that a VRF change removed the interface's addresses
+c() {
+  local l=$1 o e; shift; o=$("$@" 2>&1)
+  e=$(echo "$o" | grep '^%' | grep -v 'differs from the saved' | grep -v 'disabled and address(es) removed due to')
+  if [ -n "$e" ]; then errs=$((errs+1)); { echo "[$it] $l"; echo "$e"; } >>$errlog; fi
+}
 flap() { local i; for i in lan0 lan1; do $R ip link set $i down; done; sleep 0.5; for i in lan0 lan1; do $R ip link set $i up; done; }
 vrf_add() { cfg "vrf definition soak" "exit" "interface lan1" "vrf forwarding soak" "ip address 10.20.0.1 255.255.255.0" "exit" "ip route vrf soak 10.201.0.0 255.255.0.0 10.20.0.10"; }
 vrf_del() { cfg "no ip route vrf soak 10.201.0.0 255.255.0.0 10.20.0.10" "interface lan1" "no vrf forwarding soak" "ip address 10.20.0.1 255.255.255.0" "exit" "no vrf definition soak"; }

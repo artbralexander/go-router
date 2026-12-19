@@ -79,12 +79,16 @@ echo "  (h1: $(h1addr))"
 check "h1's address is in B's LAN prefix" h1_in_lan
 wait_for 30 "h1 reaches A's 2001:db8:ffff::1 through B (A routes the delegation)" nsx h1 ping -6 -c 1 -W 2 2001:db8:ffff::1
 
-section "B stops asking (no ipv6 dhcp client pd)"
-cfg "interface up0" "no ipv6 dhcp client pd hint ::/56" >/dev/null
+section "B stops asking (no ipv6 dhcp client pd, and the LAN no longer uses it)"
+# the LAN's dhcp-pd address needs the client: the router refuses removing the client alone
+o=$(cfg "interface up0" "no ipv6 dhcp client pd hint ::/56" 2>&1)
+check "removing only the client is refused (lan0 depends on it)" sh -c "echo '$o' | grep -q 'needs \"ipv6 dhcp client pd\"'"
+o=$(cfg "interface lan0" "no ipv6 address dhcp-pd subnet-id 7" "exit" "interface up0" "no ipv6 dhcp client pd hint ::/56" 2>&1)
+check "removing the LAN's dhcp-pd address and the client is accepted" sh -c "! echo '$o' | grep '^%' | grep -qv 'differs from the saved'"
 wait_for 30 "A releases the binding and withdraws its route" no_delegation
 wait_for 30 "B's LAN loses the delegated address" lan_empty
 check "B's WAN address stays" sh -c "$R ip -6 addr show dev up0 scope global | grep -q 2001:db8:f:"
-cfg "interface up0" "ipv6 dhcp client pd hint ::/56" >/dev/null
+cfg "interface up0" "ipv6 dhcp client pd hint ::/56" "exit" "interface lan0" "ipv6 address dhcp-pd subnet-id 7" >/dev/null
 wait_for 60 "asking again: a delegation comes back" has_delegation
 wait_for 30 "and lan0 is numbered from it again" lan_numbered
 check "no ERROR logged (B)" sh -c '! grep -q "level=ERROR" /tmp/router.log'

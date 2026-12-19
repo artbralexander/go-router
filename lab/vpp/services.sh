@@ -31,7 +31,7 @@ state() { if [ "$1" = r1 ]; then cli "show vrrp brief"; else r2cli "show vrrp br
 export -f cli mode vppmode nsx r2cli state
 SSHOPT="-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o BatchMode=yes -o ConnectTimeout=4 -o LogLevel=ERROR"
 # ssho NS SRC DST: the ops user's CLI over SSH from NS with source address SRC
-ssho() { ip netns exec "$1" ssh $SSHOPT -b "$2" -i /tmp/k/ops "ops@$3" 'show privilege' 2>&1 | grep -q 'level is 15'; }
+ssho() { local o; o=$(ip netns exec "$1" ssh $SSHOPT -b "$2" -i /tmp/k/ops "ops@$3" 'show privilege' 2>&1); echo "$o" | grep -q 'level is 15' || { echo "$o" | tail -3 >&2; return 1; }; }
 export -f ssho; export SSHOPT
 
 [ -e /dev/vhost-net ] || mknod /dev/vhost-net c 10 238

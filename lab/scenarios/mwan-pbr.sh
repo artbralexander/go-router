@@ -47,9 +47,11 @@ interface up2
  ip address 10.2.0.1 255.255.255.0
  ip nat outside
 !
+! one list per uplink: a second statement with the same list replaces the first (IOS)
 access-list 1 permit 10.10.0.0 0.0.0.255
+access-list 2 permit 10.10.0.0 0.0.0.255
 ip nat inside source list 1 interface up1 overload
-ip nat inside source list 1 interface up2 overload
+ip nat inside source list 2 interface up2 overload
 ip access-list extended H11
  permit ip host 10.10.0.11 any
 route-map PBR permit 10
@@ -95,14 +97,21 @@ check "policy-routing rules match only bits 16-23 (preferences: $pbr_prefs)" [ -
 check "multi-WAN rules match only bits 24-26 (preferences: $mwan_prefs)" [ -n "$mwan_prefs" ]
 check "policy-routing rules come first (500 + 2n < 601)" sh -c "for p in $pbr_prefs; do [ \$p -ge 500 ] && [ \$p -lt 601 ] || exit 1; done"
 check "multi-WAN rules are in 601-647" sh -c "for p in $mwan_prefs; do [ \$p -ge 601 ] && [ \$p -le 647 ] || exit 1; done"
-# a policy-routed connection's mark: multi-WAN's bits may be set too, but the
-# policy-routing bits must survive (they are what routes it)
-nsx h1 bash -c 'exec 3<>/dev/tcp/198.51.100.10/80; sleep 3' &
-hold=$!
-sleep 1
-check "conntrack: 10.10.0.11's connections carry a mark in bits 16-23" sh -c \
-  "$R conntrack -L -s 10.10.0.11 2>/dev/null | grep -o 'mark=[0-9]*' | cut -d= -f2 | awk '{ if (and(\$1, 0xff0000) != 0) ok=1 } END { exit !ok }'"
-wait $hold
+# each owner's mask keeps the other's bits: policy routing's values are in bits
+# 16-23 and its masks keep 24-26; multi-WAN's values are in 24-26 and keep 16-23
+masks_ok() {
+  local m v n=0
+  while read -r m v; do
+    n=$((n + 1))
+    if [ $((v & 0x00ff0000)) != 0 ]; then
+      [ $((v & ~0x00ff0000)) = 0 ] && [ $((m & 0x07000000)) = $((0x07000000)) ] || return 1
+    elif [ $((v & 0x07000000)) != 0 ]; then
+      [ $((v & ~0x07000000)) = 0 ] && [ $((m & 0x00ff0000)) = $((0x00ff0000)) ] || return 1
+    fi
+  done < <(grep -oE 'mark set (meta|ct) mark & 0x[0-9a-f]+ \| 0x[0-9a-f]+' /tmp/nft.txt | awk '{print $6, $8}')
+  [ "$n" -gt 0 ]
+}
+check "each owner's mark rules keep the other's bits" masks_ok
 
 section "failover: ISP1 fails"
 nsx isp1 ip link set eth0 down
