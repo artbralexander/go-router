@@ -260,6 +260,9 @@ func (r *Router) startCLISession(req *http.Request, body aaaStartReq) (*aaaSessi
 	if uid == 0 {
 		s.AuthMethod = "root"
 	}
+	if err := r.sessionLimit(s, uid); err != nil { // system area (login.go)
+		return nil, http.StatusServiceUnavailable, err
+	}
 	e := aaaRT.engine()
 	if e == nil || uid == 0 || !fromAPISocket(req) {
 		aaaRT.open(s) // no AAA for root: the recovery path

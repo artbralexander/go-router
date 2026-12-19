@@ -422,6 +422,8 @@ func addSystemGrammar(g map[string]*cliNode) {
 				b.lineCfg().ExecTimeout = atoi(t[1])*60 + atoi(t[2])
 				return nil
 			})).set(func(b *iosB, t []string) error { b.lineCfg().ExecTimeout = atoi(t[1]) * 60; return nil })),
+		kw("session-limit", "At most this many CLI sessions at once (vty; root on the console or API socket is never refused)",
+			param("<1-64>", "Sessions").set(func(b *iosB, t []string) error { b.lineCfg().SessionLimit = atoi(t[1]); return nil })),
 		kw("access-class", "Filter SSH logins by source address",
 			param("WORD", "Standard access list", kw("in", "Incoming connections").set(func(b *iosB, t []string) error {
 				b.lineCfg().AccessClass = t[1]
@@ -705,6 +707,9 @@ func renderSystem(w func(depth int, f string, a ...any), c *Config) {
 			}
 			if x.s.AccessClass6 != "" {
 				w(1, "ipv6 access-class %s in", x.s.AccessClass6)
+			}
+			if x.s.SessionLimit != 0 {
+				w(1, "session-limit %d", x.s.SessionLimit)
 			}
 		}
 	}

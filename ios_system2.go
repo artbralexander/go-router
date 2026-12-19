@@ -120,7 +120,21 @@ func addKronGrammar(g map[string]*cliNode) *cliNode {
 
 func addSystem2Grammar(g map[string]*cliNode) {
 	global := g[modeGlobal]
-	global.children = append(global.children, addKronGrammar(g))
+	global.children = append(global.children, addKronGrammar(g),
+		kw("security", "Infrastructure security",
+			kw("passwords", "Password security",
+				kw("min-length", "Minimum length of new secrets (web and SSH users)",
+					param("<1-64>", "Characters").set(func(b *iosB, t []string) error { b.sysCfg().PasswordMinLength = atoi(t[3]); return nil })))),
+		kw("login", "Login policy",
+			kw("block-for", "Refuse a source address after repeated failed web UI logins",
+				param("<1-65535>", "Seconds to refuse it",
+					kw("attempts", "Failed logins",
+						param("<1-65535>", "Number of failures",
+							kw("within", "Time window",
+								param("<1-65535>", "Seconds").set(func(b *iosB, t []string) error {
+									b.sysCfg().LoginBlock = &LoginBlock{BlockFor: atoi(t[2]), Attempts: atoi(t[4]), Within: atoi(t[6])}
+									return nil
+								}))))))))
 	setWD := func(b *iosB, t []string) error {
 		w := &WatchdogConfig{}
 		for i := 1; i+1 < len(t); i += 2 {
@@ -161,6 +175,12 @@ func renderSystem2(w func(depth int, f string, a ...any), c *Config) {
 		}
 		w(0, "%s", line)
 	}
+	if s.PasswordMinLength != 0 {
+		w(0, "security passwords min-length %d", s.PasswordMinLength)
+	}
+	if l := s.LoginBlock; l != nil {
+		w(0, "login block-for %d attempts %d within %d", l.BlockFor, l.Attempts, l.Within)
+	}
 	if k := s.Kron; k != nil {
 		for _, p := range k.PolicyLists {
 			w(0, "kron policy-list %s", p.Name)
@@ -183,6 +203,12 @@ func (s *SystemConfig) validateSystem2(c *Config) error {
 		return err
 	}
 	if err := s.Kron.validate(); err != nil {
+		return err
+	}
+	if s.PasswordMinLength < 0 || s.PasswordMinLength > 64 {
+		return fmt.Errorf("security passwords min-length %d: must be 1-64", s.PasswordMinLength)
+	}
+	if err := s.LoginBlock.validate(); err != nil {
 		return err
 	}
 	return nil

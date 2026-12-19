@@ -31,6 +31,22 @@ func (r *Router) system2Units(add func(*unit) *unit) {
 	wdu.update = func(_, c *Config) error { return wd.update(c.System.Watchdog, r.watchdogChecks()) }
 	add(wdu)
 
+	lb := &unit{name: "login-block", class: classUpdate,
+		spec: func(c *Config) any {
+			if c.System == nil || c.System.LoginBlock == nil {
+				return nil
+			}
+			return *c.System.LoginBlock
+		},
+		start: func(c *Config) error {
+			l := *c.System.LoginBlock
+			loginBlockCfg.Store(&l)
+			r.onStop("login-block", func() { loginBlockCfg.Store(nil) })
+			return nil
+		}}
+	lb.update = func(_, c *Config) error { l := *c.System.LoginBlock; loginBlockCfg.Store(&l); return nil }
+	add(lb)
+
 	kr := &unit{name: "kron", class: classUpdate,
 		spec: func(c *Config) any {
 			if c.System == nil || c.System.Kron == nil || len(c.System.Kron.Occurrences) == 0 {
@@ -59,5 +75,6 @@ func (r *Router) registerSystem2API(mux *http.ServeMux) {
 		_ = json.NewEncoder(w).Encode(v)
 	}
 	mux.HandleFunc("GET /api/system/watchdog", func(w http.ResponseWriter, _ *http.Request) { js(w, wd.status()) })
+	r.registerLoginAPI(mux)
 	mux.HandleFunc("GET /api/system/kron", func(w http.ResponseWriter, _ *http.Request) { js(w, kron.status()) })
 }

@@ -10,6 +10,7 @@ import (
 func system2ShowNodes() []*cliNode {
 	return []*cliNode{
 		kw("watchdog", "Watchdog device and the daemon's health checks").do(func(c *cliCtx, _ []string) error { return c.showWatchdog() }),
+		kw("login", "Login policy: block-for, failed-login blocks, password length").do(func(c *cliCtx, _ []string) error { return c.showLogin() }),
 		kw("kron", "Command scheduler",
 			kw("schedule", "Occurrences, their next run and last result",
 				kw("detail", "With the output of the last run").do(func(c *cliCtx, _ []string) error { return c.showKron(true) }),
@@ -89,6 +90,29 @@ func (c *cliCtx) showKron(detail bool) error {
 				fmt.Fprintf(c.out, "    %s\n", l)
 			}
 		}
+	}
+	return nil
+}
+
+func (c *cliCtx) showLogin() error {
+	var s LoginStatus
+	if err := c.get("/api/system/login", &s); err != nil {
+		return err
+	}
+	b := s.Block
+	if s.Configured {
+		fmt.Fprintf(c.out, "Web UI logins: a source is blocked for %d seconds after %d failures within %d seconds (login block-for).\n", b.BlockFor, b.Attempts, b.Within)
+	} else {
+		fmt.Fprintf(c.out, "No login block-for: the web UI blocks a source for %d seconds after %d failures within %d seconds.\n", b.BlockFor, b.Attempts, b.Within)
+	}
+	if s.MinLength > 0 {
+		fmt.Fprintf(c.out, "New secrets need at least %d characters (security passwords min-length).\n", s.MinLength)
+	}
+	if len(s.Blocked) == 0 {
+		fmt.Fprintln(c.out, "No source is blocked.")
+	}
+	for _, x := range s.Blocked {
+		fmt.Fprintf(c.out, "Blocked: %s\n", x)
 	}
 	return nil
 }
