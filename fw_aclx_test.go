@@ -293,3 +293,30 @@ func TestExplainExtHeaders(t *testing.T) {
 		t.Error("extension headers on an IPv4 packet")
 	}
 }
+
+// As on IOS, "no ENTRY" removes a numbered access-list entry; found by the fwaccel lab,
+// whose revocation checks removed nothing once entries were rendered with numbers.
+func TestNoACERemovesNumberedEntry(t *testing.T) {
+	oldNft, oldIP := runNft, runIP
+	runNft = func(string) error { return nil }
+	runIP = func(...string) error { return nil }
+	t.Cleanup(func() { runNft, runIP = oldNft, oldIP })
+	e := newE2ERig(t, "router-id 1.1.1.1\n")
+	e.mustApply(t, "ip access-list extended WAN-IN", "permit tcp any eq 9100 any", "deny tcp any any eq 2222 log",
+		"permit tcp any eq 9100 any log", "exit",
+		"ipv6 access-list W6", "permit tcp any any eq 80", "permit ipv6 any any", "exit", "end")
+	e.mustApply(t, "ip access-list extended WAN-IN", "no permit tcp any eq 9100 any", "no deny tcp any any eq 2222 log", "exit",
+		"ipv6 access-list W6", "no permit tcp any any eq 80", "exit", "end")
+	got := e.r.runningIOS()
+	for _, gone := range []string{"permit tcp any eq 9100 any\n", "eq 2222", "eq 80"} {
+		if strings.Contains(got, gone) {
+			t.Errorf("%q left:\n%s", gone, got)
+		}
+	}
+	// only the exact entry: the one with log stays
+	for _, kept := range []string{"permit tcp any eq 9100 any log", "permit ipv6 any any"} {
+		if !strings.Contains(got, kept) {
+			t.Errorf("%q removed:\n%s", kept, got)
+		}
+	}
+}
