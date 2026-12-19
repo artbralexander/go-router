@@ -334,9 +334,9 @@ Do not merge into `main`.
 | Multi-WAN IPv6 link-flap regression (after keep_addr_on_down) | specialist | `vp-v6flap` | running |
 | Flaky tests: TestTrackerStates, TestOSPF6ECMP, TestISISBroadcastDIS | coordinator | `parity` | TestTrackerStates root cause fixed; IGP ones not reproducible, instrumented |
 | Review of behaviour changes and secret exposure (CLI, API, web, logs, tech-support) | coordinator | `parity` | done (see review below) |
-| BGP address-family activation (`bgp default ipv4-unicast`, explicit activate/deactivate) | specialist 3 (user allowed a fourth agent) | `vp-bgpaf` | running |
+| BGP address-family activation (`bgp default ipv4-unicast`, explicit activate/deactivate) | specialist 3 (user allowed a fourth agent) | `vp-bgpaf` | done, merged |
 | DHCPv6 PD server, pools, reservations, bindings, relay | specialist 1 | `vp-dhcp6pd` | running |
-| DNSSEC validation, trust anchors, DNS64 interplay | specialist 1 (next) | `vp-dnssec` | queued |
+| DNSSEC validation, trust anchors, DNS64 interplay | specialist 3 | `vp-dnssec` | running |
 | Management VRF for SSH, RADIUS, TACACS+, method lists | specialist 1 (next) | `vp-aaa` | queued |
 | PBR DSCP/marks, VRF leak attribute preservation | specialist 2 (after v6flap) | `vp-pbr2` | queued |
 | HA: conntrack sync (conntrackd-free, ctnetlink), NAT state, VRRP extras | specialist 2 | `vp-ha` | queued |
@@ -377,3 +377,9 @@ Do not merge into `main`.
   PPPoE has no password in the configuration. The tech-support archive, web UI, API (unless
   `?secrets=1` on the local socket) and diffs use the redacted text. No log call prints a secret.
   Remote AAA (RADIUS/TACACS+ secrets) must be added to both lists when implemented.
+- 2026-12-19: vp-bgpaf merged. Per-family tri-state (`families`, `deactivated_families`,
+  inherited), `bgp default ipv4-unicast` (on, IOS); migration on load: a config without the
+  `bgp default` line is read with the old rules and converted to explicit state that negotiates
+  the same families (TestBGPAFOldConfigurationsNegotiateTheSame: 53 neighbors in 36 files);
+  family changes reset only that session and withdraw the removed family's routes both ways;
+  verify 168/0, reconfig 142/0. `go test` ok on parity after the merge. Started vp-dnssec.
