@@ -1277,6 +1277,7 @@ router ospf 1
  area 2 nssa [no-summary] [default-information-originate]
  area 0.0.0.1 default-cost N
  area 0.0.0.1 range 10.9.0.0/16 [not-advertise | cost N]
+ area 0.0.0.1 filter-list prefix NAME in|out
 !
 interface eth2
  ip ospf 1 area 0.0.0.0              ! each interface names its area
@@ -1300,6 +1301,16 @@ itself still runs OSPF on the interface, passively, as before.
 A router with interfaces in the backbone and another area is an ABR. The first area
 named becomes the process default; JSON has `area` for the default plus an `area` per
 interface and an `areas` list for stub, NSSA and range settings.
+
+`area ID filter-list prefix NAME in|out` (ABR only, as on IOS and FRR) filters the
+type 3 summary LSAs this router originates through a prefix list: `in` checks the
+prefixes advertised into area ID, `out` those advertised from area ID into the other
+areas. Ranges are filtered as their summary prefix. A prefix the list denies, or a list
+with no match, is not advertised. The prefix list must exist; a changed list or
+statement takes effect at once, without a restart. JSON: `filter_list_in` and
+`filter_list_out` in the area's `areas` entry. The running configuration shows the area
+in dotted form, and `no area ... filter-list` must name it that way
+(`no area 0.0.0.1 filter-list prefix NAME in`).
 
 ### OSPF network statements, redistribution and defaults
 

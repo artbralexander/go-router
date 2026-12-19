@@ -2954,6 +2954,9 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 				}
 				w(1, "%s", l)
 			}
+			for _, l := range ospfFilterLines(a) { // protocols area (ospf_filter.go)
+				w(1, "%s", l)
+			}
 		}
 		sep()
 	}

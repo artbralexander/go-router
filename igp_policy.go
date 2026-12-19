@@ -140,6 +140,9 @@ func validateIGPOptions(c *Config) error {
 		if err := validateOSPFNetworks(c.OSPF); err != nil {
 			return err
 		}
+		if err := validateOSPFFilters(c); err != nil { // ospf_filter.go
+			return err
+		}
 		if m := c.OSPF.MaxMetric; m != nil && (m.OnStartup != 0 && (m.OnStartup < 5 || m.OnStartup > 86400) || !m.Administrative && m.OnStartup == 0) {
 			return fmt.Errorf("ospf: max-metric router-lsa on-startup must be 5-86400 seconds")
 		}

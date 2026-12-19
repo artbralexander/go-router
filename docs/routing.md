@@ -425,6 +425,9 @@ and [ospf_pkt.go](../ospf_pkt.go) implement RFC 2328 and the NSSA of RFC 3101:
 - **Area ranges** summarize an area's intra-area routes toward the others, with the
   highest component cost or a fixed one; `not-advertise` hides the range and its
   components.
+- **Area filter lists:** `area ID filter-list prefix NAME in|out` drops type 3 summaries
+  an ABR would originate into (`in`) or out of (`out`) an area, through a prefix list.
+  Type 4 (ASBR) summaries and external routes are not filtered.
 - **Stub areas** get no AS-external LSAs or ASBR summaries and a default route from the
   ABR (`default-cost`). With `no-summary` (totally stubby) the default is all there is.
   The E bit in hellos must match, or no adjacency forms.

@@ -19,7 +19,7 @@ func ospfRestartReason(old, new *OSPFConfig) string {
 	switch {
 	case old.Area != new.Area:
 		return "the default area changed"
-	case !jsonEqual(old.Areas, new.Areas):
+	case !jsonEqual(ospfAreasFixed(old.Areas), ospfAreasFixed(new.Areas)): // filters change in place (ospf_filter.go)
 		return "area settings changed"
 	}
 	return ""
@@ -43,6 +43,7 @@ func (o *OSPF) reconfigure(cfg *OSPFConfig) {
 // reconfigureLocked applies cfg with its network statements expanded. Caller holds o.mu.
 func (o *OSPF) reconfigureLocked(cfg *OSPFConfig) {
 	o.cfg = cfg
+	o.ospfApplyFilters(cfg) // ospf_filter.go
 	want := map[string]OSPFIfaceConf{}
 	for _, ic := range cfg.Interfaces {
 		want[ospfKey(ic)] = ic
@@ -336,7 +337,7 @@ func (r *Router) ospfUnit() *unit {
 	return igpUnit(r, "ospf", &r.ospf, func(c *Config) *OSPFConfig { return c.OSPF }, ospfRestartReason,
 		func(c *Config) (*OSPF, error) { return newOSPF(c.OSPF, c.routerID, r.mrib) },
 		func(o *OSPF, b *BFD) { o.mu.Lock(); o.bfd = b; o.mu.Unlock() },
-		func(c *OSPFConfig) []string { return c.routeMaps() })
+		func(c *OSPFConfig) []string { return append(c.routeMaps(), ospfFilterLists(c)...) })
 }
 
 func (r *Router) ospf6Unit() *unit {
