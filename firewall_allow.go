@@ -218,10 +218,21 @@ func (a *allowList) protocols() {
 	}
 	if d := c.DHCP6; d != nil && len(d.Interfaces) > 0 {
 		var names []string
+		relayed := false
 		for _, i := range d.Interfaces {
+			if i.relayed() { // DHCP area: a pool for relayed requests has no interface
+				relayed = true
+				continue
+			}
 			names = append(names, i.Name)
 		}
-		a.add("dhcpv6 server", "%sip6 saddr fe80::/10 udp sport 546 udp dport 547", a.ifaces(names))
+		if len(names) > 0 {
+			a.add("dhcpv6 server", "%sip6 saddr fe80::/10 udp sport 546 udp dport 547", a.ifaces(names))
+			a.add("dhcpv6 server, relay agents on the link", "%sudp sport 547 udp dport 547", a.ifaces(names))
+		}
+		if relayed {
+			a.add("dhcpv6 server, relayed requests", "meta nfproto ipv6 udp sport 547 udp dport 547")
+		}
 	}
 	if w := c.WAN; w != nil && validIfname(w.Interface) == nil {
 		if w.Mode == "dhcp" {

@@ -149,7 +149,8 @@ Owner: branch `vp-dhcp`. Guide: [dhcp.md](dhcp.md).
 | In-place pool changes | commit without restart | MISSING (unit restart) | COMPLETE | P1 | - | log | yes | yes | adding/moving pools restarts the server (leases kept) |
 | DHCP relay with option 82 | `service dhcp-relay` | MISSING | COMPLETE | P0 | yes | `show ip dhcp relay` | yes | yes | |
 | Server answers relayed requests | (built in) | MISSING (dropped) | COMPLETE | P0 | yes | yes | yes | yes | |
-| DHCPv6 relay | `service dhcpv6-relay` | MISSING | IMPLEMENTED BUT UNTESTED | P1 | yes | `show ip dhcp relay` | yes | no | no lab with a real DHCPv6 server behind it |
+| DHCPv6 relay | `service dhcpv6-relay` | MISSING | COMPLETE: Interface-Id, Remote-Id (`ipv6 dhcp-relay option remote-id`), hop limit, several destinations, VRFs | P1 | yes | `show ip dhcp relay` | yes | yes (lab/dhcp/pd.sh: bgprouter server and Kea behind it) | relay ports in kernel mode on VPP (not run in the VPP lab) |
+| DHCPv6 PD through the relay agent | `service dhcpv6-relay` (routes as IOS) | MISSING | COMPLETE: the agent routes prefixes seen in relayed Replies, removes them on lifetime 0, Release/Decline, expiry, stop | P1 | - | `show ipv6 dhcp relay binding` | yes | yes (lab/dhcp/pd.sh, with our server and with Kea) | routes are relearned at the next renewal after the relay restarts |
 | WAN DHCPv4 client | `address dhcp` | PARTIAL (UDP socket: wrong source, rp_filter) | COMPLETE | P0 | yes | `show wan` | yes | yes | |
 | Client ID, vendor class, hostname | `dhcp-options client-id`, `vendor-class-id`, `host-name` | PARTIAL (hostname) | COMPLETE | P1 | yes | - | yes | yes | |
 | Default route distance | `dhcp-options default-route-distance` | MISSING (254 fixed) | COMPLETE | P1 | yes | `show wan` | yes | yes | |
@@ -157,8 +158,8 @@ Owner: branch `vp-dhcp`. Guide: [dhcp.md](dhcp.md).
 | Release on removal, T1/T2 sanity | `release` | MISSING | COMPLETE | P1 | - | - | yes | yes | lease kept at router shutdown (on purpose) |
 | DHCPv6 server IA_NA | `service dhcpv6-server` | COMPLETE | COMPLETE | P1 | yes | `show ipv6 dhcp binding` | yes | yes (existing lab) | |
 | DHCPv6 reservations by DUID, clear | `static-mapping ... duid` | MISSING | COMPLETE | P1 | yes | yes | yes | yes | QA phase 3: dhclient with a DUID-LL got its reserved address (DP yes). |
-| DHCPv6 IA_PD server | `prefix-delegation` | MISSING (PPPoE only) | MISSING | P1 | | | | | delegation to downstream routers on Ethernet not implemented |
-| DHCPv6 server for relayed messages | (built in) | MISSING | MISSING | P2 | | | | | |
+| DHCPv6 IA_PD server | `prefix-delegation` | MISSING (PPPoE only) | COMPLETE: `ipv6 local pool`, `prefix-delegation pool ... lifetime`, reservations by DUID, Renew/Rebind/Release/Decline, persistent bindings, routes (`dhcp6-pd`) installed and removed with the binding, in the pool's VRF, in-place changes | P1 | yes | `show ipv6 dhcp binding`, `show ipv6 local pool`, `show ipv6 dhcp statistics`, `clear ipv6 dhcp binding PREFIX` | yes | yes (lab/dhcp/pd.sh: two downstream bgprouters, traffic through the prefixes, restart) | no sub-delegation of a WAN prefix; one prefix per IA; delegating port in kernel mode on VPP (unit-tested with the fake VPP, not in the VPP lab); VRF unit-tested only |
+| DHCPv6 server for relayed messages | (built in) | MISSING | COMPLETE: pools with `link-address` (and `vrf`), IA_NA and IA_PD, nested relays | P2 | yes | `show ipv6 dhcp statistics` | yes | yes (lab/dhcp/pd.sh) | |
 | DHCPv6-PD client, several LANs | `dhcpv6-options pd N interface` | COMPLETE | COMPLETE | P0 | yes | `show wan` | yes | yes | |
 | PD renumbering | (built in) | PARTIAL (NoBinding looped; Ethernet stop left addresses) | COMPLETE | P0 | - | `show wan`, `show ipv6 ra` | yes | yes (Kea) | |
 | RA: interval, lifetime, M/O, RDNSS, MTU, PREF64 | `service router-advert` | COMPLETE | COMPLETE | P0 | yes | `show ipv6 ra` | yes | yes | |
@@ -169,7 +170,7 @@ Owner: branch `vp-dhcp`. Guide: [dhcp.md](dhcp.md).
 
 Notes for dhcp, dhcpv6 and router advertisements:
 - The lease API the DNS service uses: `GET /api/dhcp/leases` (`DHCPServer.Leases()`, `Hosts()`); the RA's own DNS addresses: `RADaemon.DNSAddrs()` and `OnDNSChange`.
-- Labs: `lab/dhcp/verify.sh` (udhcpc clients, relay router, CPE), `lab/dhcp/pd-renumber.sh` (Kea), QA scenarios `home` and `lifecycle`.
+- Labs: `lab/dhcp/verify.sh` (udhcpc clients, relay router, CPE), `lab/dhcp/pd-renumber.sh` (Kea), `lab/dhcp/pd.sh` (PD server and DHCPv6 relay: two downstream routers, relay hop, Kea), QA scenarios `home` and `lifecycle`.
 - No DHCP failover/HA and no DDNS updates from the server (P2/P3).
 
 

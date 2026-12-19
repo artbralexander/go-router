@@ -229,6 +229,7 @@ ports' modes and re-applies them to VPP, as a restart would.
 | PIM | its interfaces | multicast forwarding is the kernel's |
 | DHCP server | an interface pool's interface, and each interface in a network pool's VRF with an address in its subnet (a network pool with no such interface only serves relayed requests, unicast to the router) | broadcast requests to the router |
 | DHCP relay, DHCPv6 relay | interfaces with `ip helper-address` or `ipv6 dhcp relay destination` | client broadcasts and multicasts for the relay agent |
+| DHCPv6 prefix delegation | an `ipv6 dhcp pool` named after the interface with `prefix-delegation` | the requests are multicast, and the delegated prefixes are routed through link-local next hops on that port ([dhcp.md](dhcp.md#vrfs-firewall-and-vpp)); a pool with `link-address` needs no kernel port |
 | PPPoE (client or server) | its interface | see [PPPoE](#pppoe) |
 | BGP FlowSpec filtering (`flowspec interface`) | all | the filter is a tc classifier |
 | Flow export (`ip flow monitor`, `ipv6 flow monitor`) | the monitored port (the parent of a subinterface) | flow export reads the kernel's connection tracking (monitoring.md); VPP's flowprobe plugin is not used. SNMP and `/metrics` report VPP's own counters for VPP ports (`show interface` in VPP) |

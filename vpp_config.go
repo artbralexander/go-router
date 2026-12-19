@@ -329,6 +329,15 @@ func vppBaseModes(c *Config) map[string]string {
 			}
 		}
 	}
+	// DHCP area: a prefix delegation pool routes the prefixes through link-local next
+	// hops learned from multicast requests; the kernel forwards them (dhcp6_pd.go)
+	if d := c.DHCP6; d != nil {
+		for _, i := range d.Interfaces {
+			if i.delegates() && !i.relayed() {
+				set(i.Name, "DHCPv6 prefix delegation")
+			}
+		}
+	}
 	// VPP does not hand broadcast DHCP requests to the kernel's relay agent
 	if r := c.DHCPRelay; r != nil {
 		for _, i := range r.Interfaces {
