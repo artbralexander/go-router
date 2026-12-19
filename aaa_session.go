@@ -138,7 +138,7 @@ func (rt *aaaRuntime) open(s *aaaSession) {
 		s.task = s.eng.nextTask()
 		s.eng.Account(s.eng.cfg.AcctExec, s.acctExec, 0, s.request(), aaaRecord{Start: true, SessionID: s.acctID, Task: s.task, Begin: s.Since})
 	}
-	slog.Info("aaa: session started", "line", s.Kind+" "+strconv.Itoa(s.Line), "user", s.User, "from", s.Remote, "privilege", s.Priv, "by", s.AuthMethod)
+	slog.Log(context.Background(), sessionLogLevel(s), "aaa: session started", "line", s.Kind+" "+strconv.Itoa(s.Line), "user", s.User, "from", s.Remote, "privilege", s.Priv, "by", s.AuthMethod)
 }
 
 // close ends a session: accounting stop, and for a cleared CLI session its process.
@@ -155,7 +155,16 @@ func (rt *aaaRuntime) close(s *aaaSession, cause byte, why string) {
 		s.eng.Account(s.eng.cfg.AcctExec, s.acctExec, 0, s.request(),
 			aaaRecord{SessionID: s.acctID, Task: s.task, Begin: s.Since, Cause: cause})
 	}
-	slog.Info("aaa: session ended", "line", s.Kind+" "+strconv.Itoa(s.Line), "user", s.User, "reason", why)
+	slog.Log(context.Background(), sessionLogLevel(s), "aaa: session ended", "line", s.Kind+" "+strconv.Itoa(s.Line), "user", s.User, "reason", why)
+}
+
+// sessionLogLevel: SSH and web sessions are logged; the local CLI runs that scripts
+// start by the hundred only at debug level.
+func sessionLogLevel(s *aaaSession) slog.Level {
+	if s.Kind == "con" {
+		return slog.LevelDebug
+	}
+	return slog.LevelInfo
 }
 
 // reap ends CLI sessions whose process is gone and web sessions left idle.
@@ -364,6 +373,15 @@ const (
 	aaaSessionHeader = "X-Bgprouter-Session"
 	aaaSeqHeader     = "X-Bgprouter-Seq"
 )
+
+// aaaSessionPost: the POSTs of a CLI session about itself, which any level may make.
+func aaaSessionPost(req *http.Request) bool {
+	switch req.URL.Path {
+	case "/api/aaa/session", "/api/aaa/session/stop", "/api/aaa/command":
+		return req.Method == http.MethodPost
+	}
+	return false
+}
 
 // withAAASession attaches a web login's session to its request.
 func withAAASession(req *http.Request, s *aaaSession) *http.Request {

@@ -371,7 +371,8 @@ func withPrivilege(ctx context.Context, level int, user string) context.Context 
 
 // readOnlyAllowed lists the POSTs a read-only user may make: none change the router.
 func readOnlyAllowed(req *http.Request) bool {
-	return req.Method == http.MethodGet || req.Method == http.MethodHead
+	return req.Method == http.MethodGet || req.Method == http.MethodHead ||
+		aaaSessionPost(req) // AAA area: a session's own start, stop and command checks (aaa_session.go)
 }
 
 // ---------------------------------------------------------------- web UI unit

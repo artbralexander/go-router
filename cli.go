@@ -267,7 +267,7 @@ func cliTree() *cliNode {
 			param("WORD", "List name").do(func(c *cliCtx, a []string) error { return c.showCommList(kind, a[0]) }),
 		).do(func(c *cliCtx, _ []string) error { return c.showCommList(kind, "") })
 	}
-	return ifaceCLI(kw("", "",
+	return aaaCLI(ifaceCLI(kw("", "", // AAA area: show users, clear line (cli_aaa.go)
 		kw("show", "Show running system information",
 			kw("version", "System hardware and software status").do(func(c *cliCtx, _ []string) error { return c.showVersion() }),
 			kw("boot", "System image slots").do(func(c *cliCtx, _ []string) error { return c.showBoot() }),
@@ -497,7 +497,7 @@ func cliTree() *cliNode {
 		kw("terminal", "Set terminal line parameters", kw("length", "Set number of lines on a screen", param("<0-512>", "Number of lines").do(func(*cliCtx, []string) error { return nil }))),
 		kw("exit", "Exit from the EXEC").do(func(*cliCtx, []string) error { return errExit }),
 		kw("quit", "Exit from the EXEC").do(func(*cliCtx, []string) error { return errExit }),
-	).with(systemCommands()...).with(diagExecNodes()...)) // interfaces area (cli_iface.go); diagnostics (cli_diag.go)
+	).with(systemCommands()...).with(diagExecNodes()...))) // interfaces area (cli_iface.go); diagnostics (cli_diag.go)
 }
 
 var errExit = errors.New("exit")
@@ -667,6 +667,10 @@ func runCLI(args []string) int {
 		}
 	}
 	c := &cliCtx{api: api, out: os.Stdout, host: "router"}
+	if !c.aaaStart() { // AAA area: exec authorization and accounting (cli_aaa.go)
+		return 1
+	}
+	defer c.aaaStop()
 	c.refreshNaming()
 	var sys map[string]any
 	if err := c.get("/api/system", &sys); err == nil {
@@ -868,6 +872,10 @@ func (c *cliCtx) exec(root *cliNode, line string) error {
 			fmt.Fprintf(c.out, "%s\n%s^\n", line, strings.Repeat(" ", ce.pos))
 		}
 		fmt.Fprintln(c.out, err)
+		return err
+	}
+	if err := c.aaaAuthorize(line, "exec"); err != nil { // AAA area: command authorization (cli_aaa.go)
+		fmt.Fprintf(c.out, "%% %v\n", err)
 		return err
 	}
 	if err := n.run(c, args); err != nil {
