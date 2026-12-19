@@ -340,10 +340,10 @@ Do not merge into `main`.
 | Management VRF for SSH, RADIUS, TACACS+, method lists | specialist 1 | `vp-aaa` | done, merged |
 | PBR DSCP (done by coordinator: works through ACLs); VRF leak attribute preservation | specialist 3 | `vp-protocols2` | merged |
 | HA: conntrack sync (conntrackd-free, ctnetlink), NAT state, VRRP extras | specialist 2 | `vp-ha` | done, merged |
-| Tunnels: GRETAP, standalone VXLAN, GENEVE, keepalives, DMVPN (mGRE + NHRP) | specialist 2 | `vp-tunnels2` | running |
+| Tunnels: GRETAP, standalone VXLAN, GENEVE, keepalives, DMVPN (mGRE + NHRP) | specialist 2 | `vp-tunnels2` | merged |
 | Routing protocol completeness (fresh FRR/VyOS comparison) | specialist 3 | `vp-protocols2` | merged |
 | Firewall completeness (FQDN groups, conn limits, ext headers, shadowed rules) | specialist 1 | `vp-firewall2` | running |
-| System/management and SNMP extensions | rotating | `vp-system2` | queued |
+| System/management and SNMP extensions | specialist 2 | `vp-system2` | running |
 | VPP verification (VRRP, DHCP relay, SSH access classes, live changes) | specialist 3 | `vp-qa2` | running |
 | Combined scenarios (multi-WAN+PD, VRRP+NAT conns, PD across routers, mgmt VRF+AAA, ...) | specialist 3 | `vp-qa2` | running |
 
@@ -421,3 +421,4 @@ Do not merge into `main`.
   stays local (no PAM in the image); root on the API socket is the recovery path. Flake seen by
   the agent under load: TestConfirmedCommitRollsBackUnlessConfirmed (150 ms confirm timer).
 - Merged vp-protocols2. VRF leaking keeps BGP attributes (AS path, communities, MED, local-pref, origin), with an origin marker against re-leaking and `show vrf leaks`. Also: `bgp graceful-shutdown`, OSPF/OSPFv3 auto-cost, OSPF area filter-list, IS-IS redistribute metric/route-map, best-path reason. Branch evidence: verify 192/0, reconfig 142/0, routing 42/0, race ok. Remaining protocol gaps are prioritised in section 14. Started vp-qa2 (VPP verification, combined scenarios, soak). Fixed the commit-confirmed test's 150 ms timer race.
+- Merged vp-tunnels2: Ethernet over GRE (IPv4/IPv6), standalone VXLAN and GENEVE interfaces, GRE keepalives, tunnel `shutdown`, host-name destinations, per-tunnel counters, and DMVPN phases 1-3 (IPv4 only, no IPsec, no multicast over mGRE). An FRR nhrpd interop check found a header field-order bug; fixed and tested against a captured FRR packet. On VPP the new tunnel types go to the kernel, with reasons named. Branch evidence: reconfig 142/0, l2 53/0, tunnels 25/0, tunnels2 l2 38/0, dmvpn 22/0, frr-interop 7/0. The coordinator fixed the verify.sh OSPF auto-cost check, which had assumed eth0 is the OSPF link; Docker's network order varies. Started vp-system2 (system/management, SNMPv3 and traps, archive, watchdog, DHCPv6 relay source fix).
