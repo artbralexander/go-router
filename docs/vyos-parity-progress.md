@@ -331,7 +331,7 @@ Do not merge into `main`.
 
 | Item | Owner | Branch | State |
 |---|---|---|---|
-| Multi-WAN IPv6 link-flap regression (after keep_addr_on_down) | specialist | `vp-v6flap` | running |
+| Multi-WAN IPv6 link-flap regression (after keep_addr_on_down) | specialist | `vp-v6flap` | done, merged |
 | Flaky tests: TestTrackerStates, TestOSPF6ECMP, TestISISBroadcastDIS | coordinator | `parity` | TestTrackerStates root cause fixed; IGP ones not reproducible, instrumented |
 | Review of behaviour changes and secret exposure (CLI, API, web, logs, tech-support) | coordinator | `parity` | done (see review below) |
 | BGP address-family activation (`bgp default ipv4-unicast`, explicit activate/deactivate) | specialist 3 (user allowed a fourth agent) | `vp-bgpaf` | done, merged |
@@ -339,7 +339,7 @@ Do not merge into `main`.
 | DNSSEC validation, trust anchors, DNS64 interplay | specialist 3 | `vp-dnssec` | running |
 | Management VRF for SSH, RADIUS, TACACS+, method lists | specialist 1 (next) | `vp-aaa` | queued |
 | PBR DSCP/marks, VRF leak attribute preservation | specialist 2 (after v6flap) | `vp-pbr2` | queued |
-| HA: conntrack sync (conntrackd-free, ctnetlink), NAT state, VRRP extras | specialist 2 | `vp-ha` | queued |
+| HA: conntrack sync (conntrackd-free, ctnetlink), NAT state, VRRP extras | specialist 2 | `vp-ha` | running |
 | Tunnels: GRETAP, standalone VXLAN, GENEVE, keepalives, DMVPN (mGRE + NHRP) | specialist 2 | `vp-tunnels2` | queued |
 | Routing protocol completeness (fresh FRR/VyOS comparison) | rotating | `vp-protocols2` | queued |
 | Firewall completeness (FQDN groups, conn limits, ext headers, shadowed rules) | rotating | `vp-firewall2` | queued |
@@ -383,3 +383,9 @@ Do not merge into `main`.
   the same families (TestBGPAFOldConfigurationsNegotiateTheSame: 53 neighbors in 36 files);
   family changes reset only that session and withdraw the removed family's routes both ways;
   verify 168/0, reconfig 142/0. `go test` ok on parity after the merge. Started vp-dnssec.
+- 2026-12-19: vp-v6flap merged. Root cause was not keep_addr_on_down: after a link flap the kernel
+  drops the uplink table's route and multi-WAN restored it only on its 1 s poll; an IP SLA probe in
+  that gap failed, the track went down and took the uplink out of the IPv6 multipath for 2-3 s.
+  Multi-WAN now re-evaluates on link events (`watchLinks` in iface_stats.go). Coordinator added
+  three rounds of flaps per uplink (IPv4 and IPv6 multipath back and still there 5 s later) to
+  lab/mwan and made the startup track check a wait_for. Started vp-ha.
