@@ -132,10 +132,7 @@ interface lan5
   replies without it.
 - **Servers in other VRFs:** `ip helper-address vrf NAME` and `global` send the request
   in that VRF; replies come back on the same VRF socket.
-- **DHCPv6:** `ipv6 dhcp relay destination X:X::X [IFNAME]` wraps client messages in
-  Relay-forward (RFC 8415) with the interface ID option and the interface's first global
-  address as link address, and unwraps the Relay-reply. A link-local or multicast
-  destination needs the outgoing interface. The hop limit is 8.
+- **DHCPv6:** see [DHCPv6 relay agent](#dhcpv6-relay-agent) below.
 - An interface either relays or serves: a relay on an interface with a DHCP pool, on
   the DHCP WAN, or (for IPv6) on an interface with a DHCPv6 pool is refused.
 
@@ -144,6 +141,36 @@ the option 82 settings, and counters of forwarded, returned and dropped messages
 
 The DHCPv4 server answers relayed requests itself through network pools, so one router
 can relay for its access interfaces and another serve them.
+
+### DHCPv6 relay agent
+
+```text
+ipv6 dhcp-relay option remote-id                  ! optional: insert option 37
+interface acc
+ ipv6 address 2001:db8:5::1/64
+ ipv6 dhcp relay destination 2001:db8:9::1        ! one or more servers or relays
+ ipv6 dhcp relay destination vrf red 2001:db8:1::547
+ ipv6 dhcp relay destination ff05::1:3 upl        ! multicast: name the interface
+```
+
+- Client messages (and Relay-forward messages from agents further down) are wrapped in
+  a Relay-forward (RFC 8415 section 19) and sent to every destination, in the
+  interface's VRF unless `vrf NAME` or `global` says otherwise. The link address is the
+  interface's first global address (zero when relaying another agent's message), the
+  peer address the sender's, and the Interface-Id option the interface name. A message
+  whose hop count has reached 8 is dropped (counter `hop-limit6`).
+- `ipv6 dhcp-relay option remote-id` adds the Remote-Id option (RFC 4649) with enterprise
+  number 0 and the host name (or the router ID). The command is our own, in the IOS style.
+- Relay-reply messages are matched to the interface by the Interface-Id (or the link
+  address) and their contents sent to the peer, port 546 (547 for an agent).
+- **Prefix delegation through the agent (as IOS):** when a Reply carries an IA_PD, the
+  agent routes each prefix through the peer (the requesting router's link-local address,
+  or the next agent down) on that interface, protocol `dhcp6-pd` in the interface's VRF,
+  for the prefix's valid lifetime; Renew replies extend it. The route goes when the
+  server sends the prefix with lifetime 0, when the client's Release or Decline passes
+  through the agent, when the lifetime ends, and when the relay is removed or restarted
+  (a router behind it gets its route back at its next renewal). `show ipv6 dhcp relay
+  binding` lists these prefixes. Any server works: the lab runs it against Kea.
 
 ## WAN DHCPv4 client
 
@@ -185,8 +212,85 @@ The DHCPv6 address server (IA_NA) is described in
   pool`; in a delegated pool the address is a host ID (`::50`) that follows the prefix.
 - **Clearing:** `clear ipv6 dhcp binding *|X:X::X` (`POST /api/dhcp6/clear`).
 
-The server does not delegate prefixes (IA_PD) to downstream routers and does not answer
-relayed DHCPv6 messages; the router can relay them to a server that does.
+The server also delegates prefixes and answers relayed messages; see the next section.
+
+## DHCPv6 prefix delegation server
+
+The router delegates prefixes to downstream routers (RFC 8415 IA_PD), with the IOS
+commands: prefixes come from an `ipv6 local pool`, a DHCPv6 pool hands them out with
+`prefix-delegation pool`, and `prefix-delegation PREFIX DUID` reserves one for a client.
+
+```text
+ipv6 local pool CUST 2001:db8:100::/48 56
+ipv6 local pool FAR 2001:db8:300::/48 56
+ipv6 dhcp database /var/lib/bgprouter/dhcp6.json
+!
+ipv6 dhcp pool eth2                          ! downstream routers on eth2
+ prefix-delegation pool CUST lifetime 86400 43200
+ prefix-delegation 2001:db8:200::/48 0003000102aabbccddee
+!
+ipv6 dhcp pool far                           ! downstream routers behind a relay agent
+ link-address 2001:db8:5::/64
+ prefix-delegation pool FAR
+```
+
+**When to use it:** an upstream router or small ISP edge that numbers customer or branch
+routers: each asks with its WAN PD client (on bgprouter `ipv6 dhcp client pd`) and gets a
+prefix; the delegating router routes it to them.
+
+**How it works:**
+
+- **Pools.** A pool named after an interface serves the routers on that link, from
+  link-local addresses, over the interface's multicast socket. Its address range is
+  optional when it delegates. A pool with `link-address` serves only relayed requests
+  (Relay-forward, port 547 unicast to any of the router's addresses) whose relay agent
+  nearest the client has a link address in that prefix; the longest such prefix wins.
+  `vrf NAME` says the relayed requests arrive in that VRF (the server listens on port 547
+  in each VRF that has such a pool). Requests relayed by an agent on the pool's own link
+  (a Relay-forward from port 547) are handled the same way.
+- **Allocation.** A client's reservation first (if no one else holds it), then a free
+  prefix it asked for (an IA Prefix hint of the assigned length inside the local pool),
+  then the first free prefix of the local pool. Prefixes overlapping a binding or another
+  client's reservation are never handed out. Several DHCPv6 pools may share one local pool.
+- **Messages.** Solicit holds the prefix for 60 seconds without a route (or binds it at
+  once with Rapid Commit); Request binds it; Renew and Rebind extend it (Renew for an
+  unknown IA gets NoBinding, Rebind may bind a free prefix the client still names);
+  Release frees it; Decline frees its route and holds the prefix back for 10 minutes.
+  A prefix the configuration no longer allows is returned with lifetime 0, next to the
+  new one. Lifetimes default to IOS's 30 days valid and 7 days preferred; T1 and T2 are
+  half and four fifths of the preferred lifetime. IA_NA and IA_PD can be in one message;
+  a pool without delegation answers IA_PD with NoPrefixAvail.
+- **Routes.** A bound prefix is routed through the requesting router: its link-local
+  address on the pool's interface, or, for a relayed request, the relay agent's address
+  when that agent is on one of the router's connected networks (otherwise the agent
+  nearest the client routes it, as below). The route is protocol `dhcp6-pd`, distance 1,
+  in the RIB of the pool's VRF (an interface pool: the interface's VRF), so it shows in
+  `show ipv6 route` (code `D`) and goes to the kernel or VPP like any route; it is not
+  picked up by `redistribute static`. It is removed on Release, Decline, expiry,
+  `clear ipv6 dhcp binding`, when a configuration change takes the prefix out of its pool
+  or removes the pool, and when the server stops.
+- **Persistence.** With `ipv6 dhcp database FILE`, bindings are written atomically after
+  every change; at start the server takes back the unexpired ones the configuration
+  still allows and installs their routes at once, before any client renews. Without a
+  database they still survive a restart of the DHCPv6 service (a configuration change)
+  but not of the router. Lifetime and reservation changes are applied in place; adding
+  or removing interface pools, relayed-pool VRFs or address ranges restarts the service
+  (bindings kept).
+- **Server DUID.** An interface pool uses the interface's DUID-LL; a relayed pool a
+  DUID-UUID derived from its name, so clients renewing through the relay keep talking to
+  the same server identity across restarts.
+
+`show ipv6 dhcp binding` lists the delegated prefixes after the address leases, with the
+pool, the next hop (`-` when the server does not route it) and the VRF; `show ipv6 local
+pool` shows free and delegated prefixes per local pool; `show ipv6 dhcp statistics`
+counts messages and delegation events; `clear ipv6 dhcp binding X:X::X/M` removes one
+delegation and its route (the router holding it gets NoBinding at its next Renew and
+solicits again).
+
+**Limits:** prefixes are delegated from configured local pools only (no sub-delegation of
+a prefix the WAN received); one prefix per IA_PD; no `iaid` or per-reservation lifetimes
+on `prefix-delegation PREFIX DUID`; no DHCPv6 failover; the delegated route is not
+withdrawn when the requesting router's link goes down (it expires or is released).
 
 ## DHCPv6 prefix delegation client
 
@@ -196,7 +300,8 @@ RA daemon advertises. When the delegated prefix changes, the old LAN addresses a
 removed and the old prefix is advertised with lifetime 0, so hosts deprecate the
 addresses they formed from it. When the PD client is removed while the router runs
 (also on an Ethernet WAN, not only PPPoE), the LAN addresses are removed and the prefix
-withdrawn from the RAs.
+withdrawn from the RAs. Removing the client while the router runs also sends a Release, so the
+delegating server frees the prefix and its route at once (not at router shutdown).
 
 ## Router advertisements
 
@@ -250,7 +355,15 @@ DNS servers, search list, routes, preference and suppression.
 - **VPP dataplane:** interface pools and relay interfaces need the client broadcasts,
   which VPP does not hand to the kernel, so those ports run in kernel mode
   (`show dataplane` names "DHCP server", "DHCP relay" or "DHCPv6 relay"). Network pools
-  answer relayed requests sent to the router's address and need no kernel port.
+  answer relayed requests sent to the router's address and need no kernel port. A
+  DHCPv6 pool that delegates prefixes on an interface puts that port in kernel mode too
+  ("DHCPv6 prefix delegation"): the requests are multicast, and the delegated routes
+  through link-local next hops are then forwarded by the kernel. A relayed pool needs no
+  kernel port: its requests are unicast UDP, which VPP punts, and its routes through the
+  relay agent are programmed in VPP like any other.
+- **Firewall (DHCPv6):** with `input-policy drop`, an interface pool also accepts
+  Relay-forward from port 547 on its interface, and relayed pools accept UDP 547 from
+  port 547 from anywhere.
 
 ## Troubleshooting
 
@@ -261,6 +374,10 @@ DNS servers, search list, routes, preference and suppression.
 | A client keeps its old address after a range change | It is moved when it next renews (a NAK at T1, half the lease) or restarts its DHCP client. |
 | WAN gets no lease | `show wan` state and the log line `no lease`; the server must answer on the WAN's link. |
 | Hosts do not use the router for IPv6 | `show ipv6 ra`: suppressed? Router lifetime 0 (`no-default-route`)? |
+| A downstream router gets no prefix | `show ipv6 dhcp statistics`: `pd-no-prefix` (local pool exhausted, `show ipv6 local pool`), `no-pool` (relayed: no `link-address` holds the relay's link address, or wrong `vrf`); the pool needs `prefix-delegation pool` or a reservation for its DUID; under `input-policy drop` the rules above. |
+| A delegated prefix is bound but unreachable | `show ipv6 dhcp binding`: `Via` `-` means a relayed request whose agent is not on a connected network; that agent (or a static route) must route it. `show ipv6 route` for the `dhcp6-pd` route; the downstream router needs a default route back (`ipv6 address autoconfig` on its WAN). |
+| A relay agent does not route a delegated prefix | `show ipv6 dhcp relay binding`; the server's Reply must pass through the agent (Relay-reply), not go to the client directly. |
+
 
 ## Labs
 
@@ -276,5 +393,12 @@ DNS servers, search list, routes, preference and suppression.
   options (preference, search list, route information, off-link prefix) as `rdisc6` and
   the host's kernel see them, and `suppress all`. Runs in the QA image:
   `docker run --rm --privileged --network none -v "$PWD/lab:/lab:ro" bgplab-qa bash /lab/dhcp/pd-renumber.sh`.
+- `lab/dhcp/pd.sh`: the prefix delegation server and the DHCPv6 relay agent with real
+  clients: two downstream bgprouters (WAN PD clients), one directly and one behind a
+  bgprouter relay; routes on server and relay, hosts behind both reaching the server
+  through their delegated prefixes, restart persistence (routes back before any renewal),
+  Release through the relay, the relay in front of Kea (Interface-Id and Remote-Id seen by
+  Kea, the agent routing Kea's delegation), clear, an in-place lifetime change and pool
+  removal. QA image: `docker run --rm --privileged --network none -v "$PWD/lab:/lab:ro" bgplab-qa bash /lab/dhcp/pd.sh`.
 - `lab/dhcp-dns.sh` (DHCP names in DNS), `lab/verify-dhcp6.sh` (DHCPv6), and the QA
   scenarios `bash lab/scenarios/run.sh home` (WAN client against Kea and dnsmasq).

@@ -2007,6 +2007,13 @@ ID is the interface name, the remote ID the host name (or the router ID). JSON:
 `interfaces6[]` (the same, plus `interface`), `information`, `information_policy`,
 `no_check`.
 
+The DHCPv6 relay agent always inserts the Interface-Id option (the interface name) and
+drops a Relay-forward whose hop count has reached 8. `ipv6 dhcp-relay option remote-id`
+(a command of our own in the IOS style; JSON `remote_id6`) also inserts the Remote-Id
+option (RFC 4649): enterprise number 0 and the host name (or the router ID). When a
+server's Reply delegates a prefix to a router behind the agent, the agent routes that
+prefix through the requesting router, as IOS does ([dhcp.md](dhcp.md#dhcpv6-relay-agent)).
+
 ### WAN DHCP client options
 
 ```text
@@ -2097,6 +2104,45 @@ In JSON set `"delegated": true`, `"range_start": "::100"` and
 `"range_end": "::1ff"`. Host IDs must be above ::1, which the router uses.
 The pool waits for a delegated /64 and caps leases at the upstream lifetimes.
 Use `show ipv6 dhcp binding` to check assignments.
+
+## DHCPv6 prefix delegation server
+
+Delegates prefixes to downstream routers (RFC 8415 IA_PD), as `ipv6 dhcp pool` with
+`prefix-delegation` does on IOS. Nothing is delegated until a pool says so.
+
+```text
+ipv6 local pool CUSTOMERS 2001:db8:100::/40 56   ! NAME PREFIX/LEN ASSIGNED-LENGTH
+!
+ipv6 dhcp pool eth2                              ! routers on eth2
+ prefix-delegation pool CUSTOMERS lifetime 86400 43200   ! valid, preferred (default 30 days, 7 days)
+ prefix-delegation 2001:db8:200::/48 0003.0001.0211.2233.4455   ! reserved for one DUID
+!
+ipv6 dhcp pool far                               ! requests relayed from another link
+ link-address 2001:db8:5::/64                    ! the relay agent's link address is in it
+ vrf red                                         ! they arrive in VRF red (default: global)
+ address range 2001:db8:5::100 2001:db8:5::1ff   ! optional: IA_NA for relayed hosts
+ prefix-delegation pool CUSTOMERS
+!
+ipv6 dhcp database /var/lib/bgprouter/dhcp6.json ! keeps delegations across restarts
+```
+
+- `ipv6 local pool` hands out prefixes of the assigned length (up to /64) from the pool's
+  prefix (/8 to /64). Pools must not overlap; several DHCPv6 pools can share one.
+- A pool named after an interface serves the routers on that link (an address range is
+  then optional). A pool with `link-address` serves only relayed requests whose relay
+  agent nearest the client has a link address in that prefix; its name is free, and
+  `vrf` names the VRF its requests arrive in. An interface pool uses its interface's VRF.
+- `prefix-delegation PREFIX DUID` reserves a prefix (any length /8 to /64, inside a local
+  pool or not) for the client with that DUID, as `show ipv6 dhcp binding` prints it.
+- Each bound prefix is routed (protocol `dhcp6-pd`, distance 1) through the requesting
+  router's link-local address, or, for a relayed request, through the relay agent when it
+  is on a connected network, in the pool's VRF. The route goes on Release, Decline,
+  expiry, `clear ipv6 dhcp binding`, and when a configuration change takes the prefix out
+  of the pool; changing lifetimes keeps bindings and routes.
+
+JSON: `dhcp6.local_pools[]` (`name`, `prefix`, `assigned_length`), and per pool `pd_pool`,
+`pd_valid_lifetime`, `pd_preferred_lifetime`, `pd_static[]` (`prefix`, `duid`),
+`link_address`, `vrf`. See [dhcp.md](dhcp.md#dhcpv6-prefix-delegation-server).
 
 ## Home-router services
 

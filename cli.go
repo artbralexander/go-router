@@ -371,7 +371,8 @@ func cliTree() *cliNode {
 					param("WORD", "Peer address").do(func(c *cliCtx, t []string) error { return c.showBFDPeers(t[len(t)-1]) })),
 			),
 			kw("ipv6", "IPv6 information",
-				kw("dhcp", "DHCPv6 server", kw("binding", "DHCPv6 address leases").do(func(c *cliCtx, _ []string) error { return c.showDHCP6() })),
+				dhcp6ShowNode(),     // DHCP area: bindings, statistics, relay (cli_dhcp6pd.go)
+				localPoolShowNode(), // DHCP area: ipv6 local pool
 				kw("interface", "IPv6 interface status and configuration",
 					kw("brief", "Brief summary of IPv6 status and configuration").do(func(c *cliCtx, _ []string) error { return c.showInterfaces() }),
 				),
