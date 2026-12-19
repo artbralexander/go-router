@@ -101,6 +101,7 @@ func conntrackShowNode() *cliNode {
 	ch := append(ctFilterTree(show, true),
 		kw("detail", "Timeouts, marks, ids and counters").do(func(c *cliCtx, _ []string) error { return c.showConntrack([]string{"detail"}) }),
 		kw("statistics", "Table size, protocols and the connection tracking settings").do(func(c *cliCtx, _ []string) error { return c.showConntrackStats() }))
+	ch = append(ch, ctSyncShowNode()) // HA (cli_redundancy.go)
 	return kw("conntrack", "Connection tracking table", ch...).do(func(c *cliCtx, _ []string) error { return c.showConntrack(nil) })
 }
 
@@ -109,6 +110,7 @@ func conntrackClearNode() *cliNode {
 	ch := append(ctFilterTree(clr, false),
 		kw("all", "Every connection: established connections through the firewall must start again").
 			do(func(c *cliCtx, _ []string) error { return c.clearConntrack(nil, true) }))
+	ch = append(ch, ctSyncClearNode()) // HA (cli_redundancy.go)
 	return kw("conntrack", "Delete connection tracking entries", ch...)
 }
 

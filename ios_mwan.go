@@ -58,6 +58,7 @@ func (b *iosB) wanExtra(iface string) *WANConfig {
 // haGrammar registers VRRP and multi-WAN.
 func haGrammar(g map[string]*cliNode) {
 	vrrpGrammar(g)
+	redundancyGrammar(g) // redundancy, vrrp delay (ios_ha.go)
 	g[modeGlobal].children = append(g[modeGlobal].children,
 		kw("wan", "Multi-WAN uplinks (extension)",
 			kw("uplink", "Configure an uplink",

@@ -3086,6 +3086,8 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 	renderPolicy(w, sep, c.Policy)
 	renderTracking(c, w, sep)
 	renderMWAN(c, w, sep) // multi-WAN (ios_mwan.go)
+	// HA: conntrack sync (ios_ha.go)
+	renderRedundancy(c, w, sep)
 
 	// static routes
 	for _, sr := range c.StaticRoutes {

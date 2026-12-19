@@ -157,6 +157,11 @@ func TestParsersRejectRandomInput(t *testing.T) {
 		"snmp":        func(b []byte) { decodeSNMP(b) }, // monitoring
 		"snmp scoped": func(b []byte) { (&snmpMessage{}).decodeScopedPDU(b) },
 		"flow export": func(b []byte) { (&flowCollector{}).decode(b) },
+		"conntrack sync": func(b []byte) { // HA: the body behind a valid MAC
+			k := []byte("sync-key")
+			decodeCTS(sealCTS(append(appendCTSHeader(nil, ctsHeader{Type: ctsUpdate}), b...), k), k)
+		},
+		"conntrack protoinfo": func(b []byte) { ctTCPInfo(b) },
 	}
 	for name, parse := range parsers {
 		rng := rand.New(rand.NewSource(1))

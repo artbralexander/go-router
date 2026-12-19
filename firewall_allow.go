@@ -304,5 +304,6 @@ func controlPlaneRules(c *Config) []string {
 	a.system() // system area: NTP server (system_unit.go)
 	// monitoring: SNMP agent (mon_unit.go)
 	a.monitoring()
+	a.conntrackSync() // HA: conntrack sync (ctsync_unit.go)
 	return a.lines
 }

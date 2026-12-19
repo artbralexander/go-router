@@ -74,6 +74,8 @@ type Config struct {
 	Flow      *FlowConfig      `json:"flow,omitempty"`             // monitoring: flow record/exporter/monitor (flow_config.go)
 	Metrics   *MetricsConfig   `json:"metrics,omitempty"`          // monitoring: ip http metrics (metrics.go)
 
+	Redundancy *HAConfig `json:"redundancy,omitempty"` // HA: conntrack sync, vrrp delay (ctsync.go)
+
 	routerID netip.Addr
 	policy   *routePolicy
 }
