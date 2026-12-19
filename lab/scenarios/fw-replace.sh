@@ -115,7 +115,7 @@ sleep 2
 touch /tmp/probe.stop; sleep 1.5
 check "every replacement applied ($errs errors)" [ "$errs" = 0 ]
 check "the daemon did not restart" [ "$(pgrep -f 'bgprouter -config /tmp/run.conf')" = "$pid" ]
-check "the running configuration is A again" sh -c 'cli -c "show running-config" | grep -q "ip route 10.200.0.0 255.255.0.0 10.10.0.10"'
+check "the running configuration is A again" sh -c 'bgprouter cli -c "show running-config" | grep -q "ip route 10.200.0.0 255.255.0.0 10.10.0.10"'
 check "nothing closed was ever reachable from the outside" sh -c '! grep -q open /tmp/probe.out'
 grep -m3 open /tmp/probe.out | sed 's/^/    probe: /'
 n0=$(grep -c line /tmp/s-out.log); n1=$(grep -c line /tmp/s-in.log)

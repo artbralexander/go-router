@@ -197,6 +197,6 @@ check "kernel state equals the baseline (links, addresses, routes of every table
 diff /tmp/state.base /tmp/state.end | head -30 | sed 's/^/    /'
 check "no device of the soak VRF or tunnel is left" sh -c "! $R ip link show soak 2>/dev/null && ! $R ip link show Tunnel9 2>/dev/null"
 check "h1 reaches h2 through the router" nsx h1 ping -c1 -W2 10.20.0.10
-check "the DHCP pool of configuration A is back" sh -c 'cli -c "show running-config" | grep -q "address range 10.10.0.100 10.10.0.150"'
+check "the DHCP pool of configuration A is back" sh -c 'bgprouter cli -c "show running-config" | grep -q "address range 10.10.0.100 10.10.0.150"'
 grep -E 'level=(WARN|ERROR)' /tmp/router.log | sed -E 's/time=[^ ]+ //' | sort | uniq -c | sort -rn | head -10 | cut -c1-220 | sed 's/^/    log: /'
 summary

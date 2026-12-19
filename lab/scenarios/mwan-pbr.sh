@@ -75,7 +75,8 @@ get() { nsx h1 curl -s --http0.9 -m 3 --interface "$1" http://198.51.100.10/; }
 via() { get "$1" | grep -q "^$2 peer=$3\$"; }
 
 section "start"
-wait_for 30 "multi-WAN: ISP1 carries the traffic" via 10.10.0.10 isp1 10.1.0.1
+wait_for 30 "multi-WAN: ISP1 carries the traffic" via 10.10.0.10 isp1 10.1.0.1 ||
+  { echo "    got: $(get 10.10.0.10)"; cli -c "show wan uplinks" | sed 's/^/    /'; }
 check "policy routing: 10.10.0.11 goes to ISP2, translated to up2's address" via 10.10.0.11 isp2 10.2.0.1
 check "a second connection of 10.10.0.11 too" via 10.10.0.11 isp2 10.2.0.1
 
@@ -96,17 +97,18 @@ check "policy-routing rules come first (500 + 2n < 601)" sh -c "for p in $pbr_pr
 check "multi-WAN rules are in 601-647" sh -c "for p in $mwan_prefs; do [ \$p -ge 601 ] && [ \$p -le 647 ] || exit 1; done"
 # a policy-routed connection's mark: multi-WAN's bits may be set too, but the
 # policy-routing bits must survive (they are what routes it)
-nsx h1 sh -c 'exec 3<>/dev/tcp/198.51.100.10/80; sleep 3' &
+nsx h1 bash -c 'exec 3<>/dev/tcp/198.51.100.10/80; sleep 3' &
+hold=$!
 sleep 1
 check "conntrack: 10.10.0.11's connections carry a mark in bits 16-23" sh -c \
   "$R conntrack -L -s 10.10.0.11 2>/dev/null | grep -o 'mark=[0-9]*' | cut -d= -f2 | awk '{ if (and(\$1, 0xff0000) != 0) ok=1 } END { exit !ok }'"
-wait
+wait $hold
 
 section "failover: ISP1 fails"
 nsx isp1 ip link set eth0 down
 wait_for 20 "multi-WAN moves 10.10.0.10 to ISP2" via 10.10.0.10 isp2 10.2.0.1
 check "policy routing still sends 10.10.0.11 to ISP2" via 10.10.0.11 isp2 10.2.0.1
-check "show wan uplinks: ISP1 down" sh -c "cli -c 'show wan uplinks' | grep '^ISP1' | grep -qi down"
+check "show wan uplinks: ISP1 down" sh -c "bgprouter cli -c 'show wan uplinks' | grep '^ISP1' | grep -qi down"
 
 section "ISP1 returns, ISP2 fails"
 nsx isp1 ip link set eth0 up
