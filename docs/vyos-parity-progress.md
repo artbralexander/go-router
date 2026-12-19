@@ -344,8 +344,9 @@ Do not merge into `main`.
 | Routing protocol completeness (fresh FRR/VyOS comparison) | specialist 3 | `vp-protocols2` | merged |
 | Firewall completeness (FQDN groups, conn limits, ext headers, shadowed rules) | specialist 1 | `vp-firewall2` | running |
 | System/management and SNMP extensions | specialist 2 | `vp-system2` | running |
-| VPP verification (VRRP, DHCP relay, SSH access classes, live changes) | specialist 3 | `vp-qa2` | running |
-| Combined scenarios (multi-WAN+PD, VRRP+NAT conns, PD across routers, mgmt VRF+AAA, ...) | specialist 3 | `vp-qa2` | running |
+| VPP verification (VRRP, DHCP relay, SSH access classes, live changes) | specialist 3 | `vp-qa2` | merged |
+| Combined scenarios (multi-WAN+PD, VRRP+NAT conns, PD across routers, mgmt VRF+AAA, ...) | specialist 3 | `vp-qa2`, then `vp-restart` | 5 of 10 merged; rest running |
+| BGP graceful restart as the restarting speaker (planned restart kept 11% loss) | specialist 3 | `vp-restart` | running |
 
 ### Wave B review of behaviour changes (coordinator, 2026-12-19)
 
@@ -423,3 +424,8 @@ Do not merge into `main`.
 - Merged vp-protocols2. VRF leaking keeps BGP attributes (AS path, communities, MED, local-pref, origin), with an origin marker against re-leaking and `show vrf leaks`. Also: `bgp graceful-shutdown`, OSPF/OSPFv3 auto-cost, OSPF area filter-list, IS-IS redistribute metric/route-map, best-path reason. Branch evidence: verify 192/0, reconfig 142/0, routing 42/0, race ok. Remaining protocol gaps are prioritised in section 14. Started vp-qa2 (VPP verification, combined scenarios, soak). Fixed the commit-confirmed test's 150 ms timer race.
 - Merged vp-tunnels2: Ethernet over GRE (IPv4/IPv6), standalone VXLAN and GENEVE interfaces, GRE keepalives, tunnel `shutdown`, host-name destinations, per-tunnel counters, and DMVPN phases 1-3 (IPv4 only, no IPsec, no multicast over mGRE). An FRR nhrpd interop check found a header field-order bug; fixed and tested against a captured FRR packet. On VPP the new tunnel types go to the kernel, with reasons named. Branch evidence: reconfig 142/0, l2 53/0, tunnels 25/0, tunnels2 l2 38/0, dmvpn 22/0, frr-interop 7/0. The coordinator fixed the verify.sh OSPF auto-cost check, which had assumed eth0 is the OSPF link; Docker's network order varies. Started vp-system2 (system/management, SNMPv3 and traps, archive, watchdog, DHCPv6 relay source fix).
 - Post-merge check on parity (after protocols2 and tunnels2): go test ok (131 s); vet clean on both OSes; verify 192/0, reconfig 142/0, l2 53/0, tunnels 25/0, tunnels2 l2 38/0, dmvpn 22/0, frr-interop 7/0.
+- Merged vp-qa2. New labs: VPP services 79/0 (VRRP, DHCPv4 relay, SSH access classes and management VRF, firewall, NAT, VRF isolation, live changes); VPP home 41/0 and inside 123/0; scenarios restart 36/0/4 skipped, mwan-pbr 19/0, pd-chain 17/0, fw-replace 16/0; soak 50 iterations 17/0, with goroutines, descriptors and kernel objects flat and RSS +1.7 MiB.
+  - Fixed: the VPP mirror became unreachable after a port left kernel mode (promisc reset); `/run/bgprouter` was 0750 under VPP; SSH accounts on Debian/Ubuntu; the VPP NAT reason text; a PBR next hop on a link without carrier.
+  - The restart scenario showed that the router is not a graceful-restart restarting speaker: a planned restart lost 11% of pings. That work goes to vp-restart.
+  - The coordinator fixed the reported tunnel issue: each GRE unit depended on every VRF device, so any VRF change restarted every tunnel. TestGREDependsOnlyOnItsVRFs fails before the fix.
+  - Unit tests after the merge: ok (110 s).
