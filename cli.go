@@ -333,6 +333,7 @@ func cliTree() *cliNode {
 			kw("arp", "ARP table").do(func(c *cliCtx, _ []string) error { return c.runLocal("ip", "-4", "neighbor", "show") }),
 			kw("ip", "IP information",
 				ddnsShowNode(),
+				dnssecShowNode(), // dns_dnssec_api.go
 				kw("interface", "IP interface status and configuration",
 					kw("brief", "Brief summary of IP status and configuration").do(func(c *cliCtx, _ []string) error { return c.showInterfaces() }),
 					interfaceParam("Interface name").do(func(c *cliCtx, a []string) error { return c.showIPInterface(a[0]) }),

@@ -119,7 +119,7 @@ Owner: branch `vp-dns`.
 | DoT / DoH upstreams | (none in 1.4) | MISSING | COMPLETE: RFC 7858/8484, certificate and SNI checked | P2 | yes | yes | yes | - | lab has no trusted CA; unit-tested with a test CA |
 | DNS64 | `dns64-prefix` | MISSING | COMPLETE: per VRF, NAT64 prefix by default, PTR | P2 | yes | yes | yes | yes | |
 | Private reverse zones | (pdns default) | MISSING | COMPLETE: `ip dns private-reverse-zones` | P2 | yes | - | yes | - | |
-| DNSSEC | `dnssec` | MISSING | PARTIAL: DO/CD/AD pass-through, no validation (stated in dns.md) | P2 | - | - | yes | - | no validation |
+| DNSSEC | `dnssec` (`process-no-validate`, `validate`, `log-fail`) | MISSING | COMPLETE: `ip dns dnssec validate` (RFC 4033-4035, NSEC3, RFC 6840, RFC 8624 algorithms 8/10/13/14/15, RFC 9276 iteration limit), IANA root KSK-2017/2024 built in, `trust-anchor` DS/DNSKEY, `negative-trust-anchor`, per-view `dns dnssec insecure`, AD/DO/CD, EDE (RFC 8914), DNS64 per RFC 6147 5.5, `show ip dns dnssec`, `test ip dns dnssec` | P2 | yes | yes | yes | yes (BIND-signed hierarchy) | no RFC 5011 rollover; no RSA/SHA-1 or Ed448; validates through the upstreams (no recursion) |
 | Dynamic DNS client | `service dns dynamic` | MISSING | COMPLETE: dyndns2 HTTP and RFC 2136 + TSIG (HMAC-SHA256/512), `show ip ddns update` | P1 | yes | yes | yes | yes (HTTP) | RFC 2136 lab-tested against the unit-test server only |
 | VPP dataplane | | - | COMPLETE: host service through the mirrors, no kernel-mode port needed | P1 | - | - | - | yes | QA phase 3: IPv4 and IPv6 answers on VPP ports (DP yes); a port without DHCP or RA needs `ip dns listen interface`. |
 

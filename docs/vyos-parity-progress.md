@@ -336,12 +336,12 @@ Do not merge into `main`.
 | Review of behaviour changes and secret exposure (CLI, API, web, logs, tech-support) | coordinator | `parity` | done (see review below) |
 | BGP address-family activation (`bgp default ipv4-unicast`, explicit activate/deactivate) | specialist 3 (user allowed a fourth agent) | `vp-bgpaf` | done, merged |
 | DHCPv6 PD server, pools, reservations, bindings, relay | specialist 1 | `vp-dhcp6pd` | done, merged |
-| DNSSEC validation, trust anchors, DNS64 interplay | specialist 3 | `vp-dnssec` | running |
+| DNSSEC validation, trust anchors, DNS64 interplay | specialist 3 | `vp-dnssec` | done, merged |
 | Management VRF for SSH, RADIUS, TACACS+, method lists | specialist 1 | `vp-aaa` | running |
-| PBR DSCP/marks, VRF leak attribute preservation | specialist 2 (after v6flap) | `vp-pbr2` | queued |
+| PBR DSCP (done by coordinator: works through ACLs); VRF leak attribute preservation | specialist 3 | `vp-protocols2` | running |
 | HA: conntrack sync (conntrackd-free, ctnetlink), NAT state, VRRP extras | specialist 2 | `vp-ha` | running |
 | Tunnels: GRETAP, standalone VXLAN, GENEVE, keepalives, DMVPN (mGRE + NHRP) | specialist 2 | `vp-tunnels2` | queued |
-| Routing protocol completeness (fresh FRR/VyOS comparison) | rotating | `vp-protocols2` | queued |
+| Routing protocol completeness (fresh FRR/VyOS comparison) | specialist 3 | `vp-protocols2` | running |
 | Firewall completeness (FQDN groups, conn limits, ext headers, shadowed rules) | rotating | `vp-firewall2` | queued |
 | System/management and SNMP extensions | rotating | `vp-system2` | queued |
 | VPP verification (VRRP, DHCP relay, SSH access classes, live changes) | rotating QA | `vp-qa` | queued |
@@ -397,3 +397,10 @@ Do not merge into `main`.
   OPEN DEFECT (pre-existing, low): the relay's first Relay-forward may leave with another
   interface's source address (likely the upstream address still tentative after DAD); the
   client's retry works. Started vp-aaa.
+- 2026-12-19: vp-dnssec merged (validation through the upstreams with DO+CD, chain of trust from
+  built-in root anchors 20326/38696 or configured anchors, RSA/SHA-256/512, ECDSA P-256/384,
+  Ed25519; NSEC/NSEC3 denial incl. wildcards and opt-out; bogus -> SERVFAIL with EDE; AD only to
+  DO/AD clients; CD passes through; DNS64 per RFC 6147 5.5; negative trust anchors; per-view
+  insecure; `test ip dns dnssec`; lab/dnssec 37/0 with BIND-signed zones, lab/dns 41/0, verify
+  168/0, reconfig 142/0, -race ok). Limits: no RFC 5011, no RSA/SHA-1 or Ed448, no recursion,
+  no RFC 8198. Started vp-protocols2 (VRF leak attributes + protocol completeness).

@@ -164,6 +164,8 @@ func TestParsersRejectRandomInput(t *testing.T) {
 		"tacacs+ start": func(b []byte) { parseTacAuthenStart(b) }, "tacacs+ continue": func(b []byte) { parseTacAuthenContinue(b) },
 		"snmp scoped": func(b []byte) { (&snmpMessage{}).decodeScopedPDU(b) },
 		"flow export": func(b []byte) { (&flowCollector{}).decode(b) },
+		"dnskey":      func(b []byte) { parseDNSKEY(b) }, "ds": func(b []byte) { parseDS(b) }, // DNSSEC
+		"rrsig": func(b []byte) { parseRRSIG(b) }, "nsec": func(b []byte) { parseNSEC(b) }, "nsec3": func(b []byte) { parseNSEC3(b) },
 	}
 	for name, parse := range parsers {
 		rng := rand.New(rand.NewSource(1))

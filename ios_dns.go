@@ -369,6 +369,7 @@ func dnsNode() *cliNode {
 			param("WORD", "Absolute path").set(set("ip dns hosts-file", func(d *DNSConfig, t []string) { d.HostsFiles = appendUnique(d.HostsFiles, t[3]) })).many()),
 		kw("private-reverse-zones", "Answer reverse lookups of private addresses locally (RFC 6303)").
 			set(set("ip dns private-reverse-zones", func(d *DNSConfig, _ []string) { d.PrivateReverse = true })),
+		dnssecNode(set),
 		kw("name-list", "Name list for view restrictions", param("<1-500>", "Name list number", nameRule("permit"), nameRule("deny"))),
 		kw("view", "DNS view: the servers that answer a group of queries",
 			kw("vrf", "View of a VRF", param("WORD", "VRF name", param("WORD", "View name, or default").enter(modeDNSView).set(view))),
@@ -431,7 +432,10 @@ func dnsViewMode() *cliNode {
 				kw("vrf", "Reach the server through a VRF", param("WORD", "VRF name", addr("A.B.C.D"), addr("X:X::X")))),
 			kw("forwarding", "Forwarding settings",
 				kw("source-interface", "Send queries from this interface's address",
-					interfaceNameParam("Interface").set(func(b *iosB, t []string) error { b.dnsView().SourceInterface = t[3]; return nil })))))
+					interfaceNameParam("Interface").set(func(b *iosB, t []string) error { b.dnsView().SourceInterface = t[3]; return nil }))),
+			kw("dnssec", "DNSSEC validation of this view's answers",
+				kw("insecure", "Do not validate: pass the answers on as insecure (no AD, never SERVFAIL)").
+					set(func(b *iosB, _ []string) error { b.dnsView().DNSSECInsecure = true; return nil }))))
 }
 
 func dnsHostNode() *cliNode {
@@ -584,6 +588,7 @@ func renderDNS(w func(int, string, ...any), sep func(), c *Config) {
 	if d.PrivateReverse {
 		w(0, "ip dns private-reverse-zones")
 	}
+	renderDNSSEC(w, d.DNSSEC)
 	for _, f := range d.HostsFiles {
 		w(0, "ip dns hosts-file %s", f)
 	}
@@ -647,6 +652,9 @@ func renderDNS(w func(int, string, ...any), sep func(), c *Config) {
 		}
 		if v.SourceInterface != "" {
 			w(1, "dns forwarding source-interface %s", v.SourceInterface)
+		}
+		if v.DNSSECInsecure {
+			w(1, "dns dnssec insecure")
 		}
 		sep()
 	}

@@ -519,7 +519,11 @@ any L2VPN configuration they print `% L2VPN is not configured`.
 | `show dns cache WORD` | The cached answers for one name |
 | `show hosts` | Local names: `ip host` records, hosts files, DHCP clients, automatic PTRs, with their VRF or view |
 | `show ip ddns update` | Dynamic DNS per interface: current addresses, what each method published, last result, next attempt |
-| `clear dns cache [NAME]` | Empty the DNS cache, or drop one name |
+| `clear dns cache [NAME]` | Empty the DNS cache, or drop one name (also forgets the DNSSEC zone cache) |
+| `show ip dns dnssec` | DNSSEC validation: on or off, trust anchors, negative trust anchors, views not validated, zone cache size, answers by state (secure, insecure, indeterminate, bogus) and lookups ([dns.md](dns.md#dnssec)) |
+| `show ip dns dnssec trust-anchors` | Each trust anchor (zone, DS or DNSKEY, key tag, algorithm, digest, built-in or configured) and the negative trust anchors |
+| `show ip dns dnssec statistics` | The validator's counters: `secure`, `insecure`, `indeterminate`, `bogus`, `bogus from cache`, `lookups` (DS and DNSKEY), `lookup failures`, `retries` (another upstream asked after a bogus answer) |
+| `test ip dns dnssec NAME [TYPE]` | Validate a name from scratch (no caches) through the upstreams of the default view and print the state, the reason, the extended DNS error, the answer and every step of the chain of trust. `TYPE` is a mnemonic (`AAAA`, `MX`) or `TYPEnnn`; default `A`. Exec mode, local socket only |
 | `show dhcp binding` | DHCP address bindings (as `show ip dhcp binding`) |
 | `show dhcp binding A.B.C.D`, `show dhcp pool`, `show dhcp pool WORD`, `show dhcp conflict`, `show dhcp server statistics`, `show dhcp relay` | The same as the `show ip dhcp` forms |
 
@@ -748,6 +752,8 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/dns/cache/clear` | POST: empty the DNS cache, or one name with `?name=`; returns the number of entries dropped |
 | `/api/dns/hosts` | Local DNS names with type, data, source and scope, or 404 when unconfigured |
 | `/api/ddns` | Dynamic DNS status per interface, or 404 when unconfigured |
+| `/api/dns/dnssec` | DNSSEC validation status: `validate`, `trust_anchors`, `negative_trust_anchors`, `insecure_views`, `zone_cache`, `stats`; 404 when the forwarder is unconfigured |
+| `/api/dns/dnssec/test` | `GET ?name=N&type=T&vrf=V`: validate a name from scratch and return `state`, `reason`, `ede`, `rcode`, `answer` and `trace`. Local socket only (it sends queries upstream); 400 when validation is off |
 | `/api/ra` | Router advertisement status, or 404 when unconfigured |
 | `/api/firewall` | Firewall, NAT and port-forward state |
 | `/api/nat/translations` | NAT translations; `?family=ipv6` for NAT66, filters as for `/api/conntrack` |

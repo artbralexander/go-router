@@ -11,8 +11,11 @@ runs without `ip dns server` or `ip ddns update method`.
   [dns_config.go](../dns_config.go) (model and validation), [ios_dns.go](../ios_dns.go)
   (grammar), [dns_ddns.go](../dns_ddns.go) and [dns_tsig.go](../dns_tsig.go) (dynamic
   DNS), [dns_unit.go](../dns_unit.go) (reconciler units, HTTP API),
-  [cli_dns.go](../cli_dns.go) (show and clear).
-- Lab: [lab/dns/verify.sh](../lab/dns/verify.sh).
+  [cli_dns.go](../cli_dns.go) (show and clear), DNSSEC validation in
+  [dns_dnssec.go](../dns_dnssec.go) (validator), [dns_dnssec_msg.go](../dns_dnssec_msg.go)
+  (records and cryptography), [dns_dnssec_config.go](../dns_dnssec_config.go),
+  [ios_dns_dnssec.go](../ios_dns_dnssec.go), [dns_dnssec_api.go](../dns_dnssec_api.go).
+- Lab: [lab/dns/verify.sh](../lab/dns/verify.sh), DNSSEC: [lab/dnssec/verify.sh](../lab/dnssec/verify.sh).
 
 ## Quick start
 
@@ -237,16 +240,135 @@ no synthesis (it validates itself).
 
 ## DNSSEC
 
-The forwarder does **not validate** DNSSEC. What it does:
+Without `ip dns dnssec validate` the forwarder does **not validate**: it passes the
+client's DO and CD bits upstream, returns RRSIG, NSEC and DS records unchanged (DO is
+part of the cache key), and sets AD only when the client asked for it (AD or DO) and
+the upstream set it. AD then means "the upstream says it validated": trust it only if
+the path to the upstream is trusted (DoT or DoH to a validating resolver).
 
-- It passes the client's DO bit upstream and returns RRSIG, NSEC and DS records
-  unchanged; DO is part of the cache key.
-- It sets AD in an answer only when the client asked for it (AD or DO set) and the
-  upstream set it. AD then means "the upstream says it validated": trust it only if
-  the path to the upstream is trusted (DoT or DoH to a validating resolver).
-- CD is passed upstream so validating clients can do their own checks.
-- Local records are unsigned; DNS64 synthesis and rebinding filtering change answers,
-  so a validating client must set CD (DNS64 is skipped then) or not use those features.
+### Validation
+
+```
+ip dns server
+ip dns dnssec validate
+ip dns dnssec negative-trust-anchor broken.example     ! optional
+```
+
+With validation on, the forwarder checks every forwarded answer itself (RFC 4033,
+4034, 4035, NSEC3 RFC 5155, clarifications RFC 6840):
+
+- It asks the upstream servers with DO and CD set, so it gets the DNSSEC records even
+  for data the upstream considers bogus, and fetches the DS and DNSKEY records it needs
+  **through the same upstream servers** of the client's view (a forwarder, not a
+  recursive resolver: there is no recursive mode).
+- **Chain of trust.** From the closest trust anchor (the root unless configured) it
+  walks down the name's labels: a DS RRset signed by the parent's keys starts a signed
+  child zone, whose DNSKEY RRset must be signed by a key that matches one of the DS
+  records; a proven absence of DS (NSEC or NSEC3, with the NS bit, or an NSEC3 opt-out
+  span) is an unsigned delegation and everything below is **insecure**. It walks only as
+  far as the zone that signed the answer, and caches each zone and each delegation
+  (`show ip dns dnssec` shows the size; `clear dns cache` empties it).
+- **Signatures.** Each RRset of the answer (the CNAME and DNAME chain too) must carry an
+  RRSIG by its zone's key, valid now: a signature counts from its inception until its
+  expiration, with a clock skew allowance of a tenth of that period (at least one
+  minute, at most one hour). The answer's TTLs are capped by the original TTL and the
+  time left until the signature expires (RFC 4035 5.3.3).
+- **Algorithms** (RFC 8624): RSA/SHA-256 (8), RSA/SHA-512 (10), ECDSA P-256 (13) and
+  P-384 (14), Ed25519 (15), with the Go standard library only. DS digests SHA-256 and
+  SHA-384, and SHA-1 only when a DS set offers nothing better (RFC 4509). A zone whose
+  DS records name only other algorithms (RSA/SHA-1, Ed448, GOST) is treated as
+  **insecure** (RFC 4035 5.2), as are RSA keys shorter than 1024 bits, which the
+  standard library refuses.
+- **Denial of existence.** NXDOMAIN and NODATA answers need an NSEC proof (a covering
+  record for the name and for the wildcard at the closest encloser, or the matching
+  record whose type bitmap lacks the type) or an NSEC3 proof (closest encloser, next
+  closer name covered, wildcard covered). Answers expanded from a wildcard need the
+  proof that the name itself does not exist. NSEC records from the parent side of a
+  delegation, or from above a DNAME, prove nothing below them (RFC 6840 4.1). An
+  NXDOMAIN in an NSEC3 opt-out span is insecure. NSEC3 with more than 100 iterations is
+  insecure (RFC 9276 3.2; extended error 27).
+- **States.** *Secure*: AD is set for clients that set DO or AD (RFC 6840 5.7).
+  *Insecure*: the answer is returned without AD. *Indeterminate* (no trust anchor
+  covers the name, possible only with anchors below the root that replace nothing):
+  returned without AD. *Bogus*: SERVFAIL with an extended DNS error (RFC 8914) for
+  clients that sent EDNS: 6 (bogus), 7 (signature expired), 8 (not yet valid), 9
+  (DNSKEY missing, including a DS that matches no key), 10 (RRSIG missing), 12 (NSEC
+  missing), 22 (no reachable authority: the DS or DNSKEY lookup failed); insecure
+  answers carry 1, 2 or 27 when an unsupported algorithm, digest or iteration count
+  made them insecure. The log says `DNSSEC validation failed` with the reason.
+- **DO and CD from clients.** A client without DO gets the answer without the RRSIG,
+  NSEC and NSEC3 records (unless it asked for those types); a client with DO gets them.
+  A client with **CD** gets the upstream's answer unvalidated (bogus data included),
+  never with AD: it validates itself.
+- **Cache.** The validated answer is cached with its DNSSEC records and its state, so
+  DO and non-DO clients share one entry. Bogus results are cached for 30 s, so a broken
+  domain is not fetched again for each query. Changing anything under `ip dns dnssec`
+  or a view's `dns dnssec insecure` flushes the cache.
+- **A bogus answer is asked again** from each other upstream server of the view before
+  SERVFAIL is returned (a broken or lying upstream; counted as `retries`). Validation
+  lookups move on to the next server on a timeout, SERVFAIL or REFUSED like any query.
+- **DNS64** (RFC 6147 5.5): a client that sets both DO and CD gets no synthesis. Others
+  get synthesized AAAA records when the name's (validated) AAAA answer is empty; a
+  bogus A or AAAA answer stays SERVFAIL; synthesized answers never carry AD.
+- **Rebinding protection** changes answers; a secure answer it changed is returned as
+  insecure (no AD).
+- **Local names** (`ip host`, DHCP clients, hosts files, private reverse zones) are
+  answered without validation and without AD.
+
+### Trust anchors
+
+- Built in: the IANA root zone KSKs, KSK-2017 (key tag 20326) and KSK-2024 (key tag
+  38696), as DS records (SHA-256). `show ip dns dnssec trust-anchors` lists them.
+- `ip dns dnssec trust-anchor ZONE ds TAG ALGORITHM DIGEST-TYPE HEX` or
+  `ip dns dnssec trust-anchor ZONE dnskey FLAGS 3 ALGORITHM BASE64` adds an anchor
+  (repeat for several keys). An anchor for `.` **replaces** the built-in root keys (a lab
+  or a private root); anchors for other zones are used for names under them in place of
+  the chain from the root (an island of trust, or a private signed zone).
+- **No automatic rollover** (RFC 5011 is not implemented). The built-in keys cover the
+  root until the next KSK rollover; after one, update the software or add the new key
+  with `ip dns dnssec trust-anchor . ds ...`. Configured anchors are yours to update.
+- `ip dns dnssec negative-trust-anchor DOMAIN` (RFC 7646) turns validation off for a
+  domain and the names below it, for example a broken domain you must reach, or an
+  internal zone whose forwarder strips signatures. Use `.` to disable it everywhere.
+- **Views** (conditional forwarding): in `ip dns view NAME`, `dns dnssec insecure`
+  passes that view's answers on without validation (insecure, never SERVFAIL). Use it
+  for a corporate forwarder that serves unsigned internal zones under a signed public
+  name. Validation lookups of other views use their own upstream servers.
+
+### Status and debugging
+
+- `show ip dns dnssec` (and `trust-anchors`, `statistics`): state, anchors, counters.
+- `test ip dns dnssec NAME [TYPE]` validates a name from scratch, bypassing every cache,
+  and prints the state, the reason, and each lookup and signature of the chain:
+
+  ```
+  www.example.com. A (view default): secure
+  Answer to clients: NOERROR
+    www.example.com. 300 A 93.184.215.14
+  Chain of trust:
+    query www.example.com. A to 9.9.9.9:53: NOERROR, 2 answer and 0 authority records
+    trust anchor .: 2 DS, 0 DNSKEY
+      lookup . DNSKEY from 9.9.9.9:53: NOERROR, 4 answer and 0 authority records
+      . DNSKEY: RRSIG by . key 38696 (RSASHA256) verified
+    zone . secure, keys: ...
+  ```
+
+### Design and limits
+
+- Validation runs on the query path, synchronously, with at most 64 DS and DNSKEY
+  lookups for one answer; a cold cache costs one lookup per zone cut and label on the
+  way (each cached after). Clients wait for the lookups, bounded by `ip domain timeout`.
+- The forwarder validates; it does not iterate from the root servers. If no upstream
+  server returns DNSSEC records (RRSIGs), every signed name is bogus: use upstreams
+  that support DNSSEC.
+- Not supported: RSA/SHA-1 (5, 7: deprecated), Ed448 (16, not in the Go standard
+  library), GOST, RFC 5011 automatic trust anchor updates, aggressive use of the
+  DNSSEC-validated cache (RFC 8198), validation of local records (they are unsigned),
+  DNSSEC towards clients over DoT/DoH (the forwarder has no such listeners).
+- The clock must be right: see the troubleshooting rows in
+  [operations.md](operations.md#troubleshooting).
+- Both dataplanes: this is a service of the router itself, so nothing changes under
+  `dataplane vpp` (see [VPP dataplane](#vpp-dataplane)).
 
 ## Dynamic DNS
 
@@ -310,12 +432,13 @@ port 53 applies on the mirror interfaces as on kernel ports.
 - Log lines: `dns listening`, `dns listener` (bind failure), `dns listener closed`,
   `upstreams learned on the WAN`, `upstream failed` (debug), `possible DNS rebinding`,
   `hosts file`, `query` (with `ip dns logging`), `dynamic DNS updated`,
-  `dynamic DNS update failed`, `dynamic DNS update refused`.
+  `dynamic DNS update failed`, `dynamic DNS update refused`, `DNSSEC validation failed`
+  (warning, with the name, view and reason).
 - See the troubleshooting rows in [operations.md](operations.md#troubleshooting).
 
 ## Limits
 
-- No DNSSEC validation (see above), no authoritative zones beyond local records, no
+- DNSSEC: see [its limits](#design-and-limits); no authoritative zones beyond local records, no
   zone transfers, no DNS over TLS/HTTPS towards clients (only upstream).
 - `ip dns server` is required for any `ip dns`, `ip domain` or `ip host` line;
   `ip name-server` alone (without the server) still only sets the router's own
