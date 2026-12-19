@@ -78,6 +78,8 @@ type LDPNbrStatus struct {
 	Sources   []string `json:"discovery_sources,omitempty"`
 	MD5       bool     `json:"md5,omitempty"`
 	Received  int      `json:"labels_received"`
+	// Protection is the session protection state (ldp_protect.go)
+	Protection string `json:"session_protection,omitempty"`
 }
 
 type LDPRemoteBinding struct {
@@ -137,6 +139,7 @@ func (l *LDP) Status() MPLSStatus {
 			}
 		}
 		sort.Strings(n.Sources)
+		n.Protection = l.protStatus(p, time.Now()) // ldp_protect.go
 		if s := l.sessions[p]; s != nil {
 			n.State, n.Active, n.HoldSec = s.state, s.active, int(s.hold/time.Second)
 			n.Received = len(s.bindings)

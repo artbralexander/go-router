@@ -1189,6 +1189,74 @@ tables, and that a full stop makes FRR flush at once. `HOLD=1` keeps the contain
 debugging. Measured: 0% loss of 300 pings per family for planned and crash restarts,
 about 15% for a full stop.
 
+### BGP long-lived graceful restart
+
+With `bgp long-lived-graceful-restart stale-time N`
+([configuration.md](configuration.md#bgp-long-lived-graceful-restart)), a neighbor that sent
+the LLGR capability and went away keeps its routes past its restart time: the log says
+`graceful restart timer expired, flushing stale routes` only for the families without LLGR,
+then `long-lived graceful restart: keeping stale routes peer=X routes=N families=...`, and
+`long-lived graceful restart: stale time expired, flushing` if the neighbor stays away. The
+routes carry `llgr-stale`, are used only when nothing else is left, and are advertised only to
+neighbors with LLGR.
+
+| Symptom | Check | Action |
+|---|---|---|
+| Routes flushed after the restart time although LLGR is configured | `show ip bgp neighbors X`: `Long-lived graceful restart: ... neighbor stale time` missing | The neighbor did not send the capability: configure it there (FRR: `bgp long-lived-graceful-restart stale-time N`). `neighbor X graceful-restart-disable` also turns LLGR off. |
+| A downstream neighbor does not get the long-lived stale route | `show ip bgp neighbors Y`: does Y send LLGR? | By RFC 9494 the routes go only to LLGR neighbors; others get a withdrawal. Routes with `no-llgr` are deleted when the long-lived phase starts. |
+| Traffic follows a stale route for hours | `show ip bgp PREFIX` shows `Community: llgr-stale` as the only path | Expected: it is the last resort. Lower `stale-time`, or `clear ip bgp X` to drop the routes now. |
+
+### BGP peer templates
+
+Templates are resolved into each neighbor when the configuration is applied, so a neighbor
+behaves exactly as if it had the lines itself. `show ip bgp template peer-session|peer-policy`
+shows what each template brings, and `show ip bgp neighbors X` which templates it inherits.
+A change to a policy template re-applies routing policy without resetting the sessions; a
+change to a session template resets every session whose effective settings it changed (all
+its users, for `timers` or `password`), so change session templates in a maintenance window.
+
+| Symptom | Check | Action |
+|---|---|---|
+| The configuration is refused: `a peer-group member cannot inherit templates` | the neighbor's lines | Use one or the other, as on IOS. |
+| `inheritance loop through T`, or `more than 7 levels of inheritance` | `show ip bgp template ...` | Flatten the chain. |
+| `X is not a session setting` / `not a policy setting` | the template kind | Session commands go in `peer-session`, policy commands in `peer-policy`. |
+| A neighbor does not use the template's value | `show running-config` for a `neighbor X` line of its own | The neighbor's own line wins over every template. |
+
+### OSPF point-to-multipoint and non-broadcast networks
+
+On `non-broadcast` and `point-to-multipoint non-broadcast` interfaces no packet is
+multicast: the router knows its neighbors only from the `neighbor` lines under `router ospf`
+([configuration.md](configuration.md#ospf-point-to-multipoint-and-non-broadcast-networks)).
+
+| Symptom | Check | Action |
+|---|---|---|
+| A neighbor stays `Down` in `show ip ospf neighbor` (router ID 0.0.0.0) | it is listed, but no hello came back | Check the neighbor's network type and its own `neighbor` line for us (FRR: `neighbor A.B.C.D` under `router ospf`), and that unicast OSPF (IP protocol 89) passes. It is polled every `poll-interval` (default 120 s), so the first hello may take that long. |
+| Two routers on an NBMA link never become adjacent | both have priority 0 (`neighbor ... priority`, `ip ospf priority`) | Without a DR there is no adjacency on NBMA. Give at least one router a priority above 0. |
+| No adjacency with an FRR or IOS router after changing the type | `show ip ospf interface`: `Network Type` on both | Every router on the link needs the same type. |
+| Routes over a point-to-multipoint link are missing | `show ip route` for the neighbors' /32 host routes | On point-to-multipoint each router reaches the subnet through the /32 stubs: the subnet route itself is not advertised. |
+
+**Lab.** `bash lab/protocols4/verify.sh` (after `docker compose build gorouter`, in your
+private daemon; about 6 minutes) runs bgprouter and two FRR 10.2.1 routers on one segment:
+OSPF point-to-multipoint, then non-broadcast (DR election, FRR as DR or BDR), then
+point-to-multipoint non-broadcast, all changed live; BGP sessions from peer templates
+(timers from an inherited session template, then a policy template change seen by FRR
+without a reset, and a session template change); and LLGR in both directions: a paused FRR
+router's routes become `llgr-stale` here, stay in the kernel and reach the other FRR router
+with the community, and FRR keeps ours as `llgr-stale` when this router is paused.
+
+### LDP session protection
+
+With `mpls ldp session protection` the log says `session protection: targeted hellos to the
+neighbor` when it starts protecting a neighbor, `session protection: no link adjacency left,
+keeping the session over the targeted adjacency` (warning) when the link adjacency goes, and
+`session protection: link adjacency back` when it returns. After `duration` the targeted
+adjacency is dropped (`session protection duration expired`) and the session with it.
+
+| Symptom | Check | Action |
+|---|---|---|
+| `LDP Session Protection: incomplete` in `show mpls ldp neighbor` | the neighbor's configuration | The neighbor must answer targeted hellos: session protection there too, or `mpls ldp discovery targeted-hello accept` (FRR: `discovery targeted-hello accept`). The transport address must be reachable over the IGP. |
+| The session went down with the link although protected | the `for ACL` access list, and the IGP route to the neighbor's transport address | The ACL matches the neighbor's LDP router ID. Without another IGP path to the transport address the targeted hellos fail too. |
+
 ### BGP waiting for BFD
 
 | Symptom | Check | Action |

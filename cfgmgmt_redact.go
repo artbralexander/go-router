@@ -30,6 +30,8 @@ var secretLineRE = []*regexp.Regexp{
 	regexp.MustCompile(`^ntp authentication-key \d+ (?:md5|sha1|sha256) (\S+)$`), // system area
 	regexp.MustCompile(`^neighbor \S+ password (.+)$`),
 	regexp.MustCompile(`^neighbor \S+ tcp-ao \S+ \d+ \d+ (\S+)$`),
+	regexp.MustCompile(`^password (.+)$`),            // BGP peer-session template (bgp_template.go)
+	regexp.MustCompile(`^tcp-ao \S+ \d+ \d+ (\S+)$`), // BGP peer-session template
 	regexp.MustCompile(`^mpls ldp neighbor \S+ password (.+)$`),
 	regexp.MustCompile(`^ip ospf authentication-key (.+)$`),
 	regexp.MustCompile(`^ip ospf message-digest-key \d+ md5 (.+)$`),

@@ -14,6 +14,7 @@ import (
 type ospfSeg struct {
 	mu    sync.Mutex
 	conns []*memPkt
+	nbma  bool // drops multicast, like a non-broadcast network (ospf_p2mp_test.go)
 }
 
 type memMsg struct {
@@ -34,7 +35,7 @@ func (c *memPkt) Send(dst netip.Addr, pkt []byte) error {
 	peers := append([]*memPkt(nil), c.seg.conns...)
 	c.seg.mu.Unlock()
 	for _, o := range peers {
-		if o == c || !(dst.IsMulticast() || dst == o.addr) {
+		if o == c || !(dst.IsMulticast() && !c.seg.nbma || dst == o.addr) {
 			continue
 		}
 		select {
@@ -90,7 +91,9 @@ type labIf struct {
 	area  string // "" = the router's default area
 	cost  int
 	loop  bool
-	bcast bool // broadcast network type instead of point-to-point
+	bcast bool   // broadcast network type instead of point-to-point
+	net   string // another network type (ospf_p2mp_test.go)
+	prio  *int
 }
 
 // The OSPF labs run on short timers. They are set once for the whole test binary: labs
@@ -126,6 +129,9 @@ func (l *ospfLab) router(name, rid string, cfg OSPFConfig, ifs ...labIf) *OSPF {
 		ic := OSPFIfaceConf{Name: name, Address: p.Addr().String(), Network: "point-to-point", Area: f.area, Cost: f.cost, Passive: f.loop}
 		if f.bcast {
 			ic.Network = ""
+		}
+		if f.net != "" {
+			ic.Network, ic.Priority = f.net, f.prio
 		}
 		cfg.Interfaces = append(cfg.Interfaces, ic)
 	}

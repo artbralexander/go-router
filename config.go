@@ -151,6 +151,11 @@ type BGPConfig struct {
 	// MDNSAll carries mDNS on every session, including VRF, dynamic and mesh
 	// sessions ("neighbor all activate" in address-family mdns).
 	MDNSAll bool `json:"mdns_all,omitempty"`
+	// peer templates (bgp_template.go)
+	SessionTemplates map[string]BGPTemplate `json:"session_templates,omitempty"`
+	PolicyTemplates  map[string]BGPTemplate `json:"policy_templates,omitempty"`
+	// LLGRStaleTime is "bgp long-lived-graceful-restart stale-time" (bgp_llgr.go)
+	LLGRStaleTime int `json:"llgr_stale_time,omitempty"`
 	// DefaultIPv4Unicast is "bgp default ipv4-unicast": neighbors are active in IPv4
 	// unicast unless deactivated. nil marks a configuration from before activation
 	// states, which parseConfig converts (bgp_af.go).
@@ -292,6 +297,9 @@ type NeighborConfig struct {
 	ExtendedNextHop bool `json:"capability_extended_nexthop,omitempty"`
 	// GracefulRestartDisable turns off graceful restart toward this neighbor.
 	GracefulRestartDisable bool `json:"graceful_restart_disable,omitempty"`
+	// peer templates the neighbor inherits (bgp_template.go)
+	InheritSession string `json:"inherit_peer_session,omitempty"`
+	InheritPolicy  string `json:"inherit_peer_policy,omitempty"`
 }
 
 type OSPFConfig struct {
@@ -308,16 +316,17 @@ type OSPFConfig struct {
 	// LDPSync advertises the maximum metric on LDP links until LDP is up there (ldp_igp_sync.go).
 	LDPSync bool `json:"mpls_ldp_sync,omitempty"`
 
-	IGPOptions                // protocols area: redistribute options, default-information, passive default, distance (igp_policy.go)
-	MaxMetric  *OSPFMaxMetric `json:"max_metric,omitempty"` // protocols area (igp_policy.go)
-	Networks   []OSPFNetwork  `json:"networks,omitempty"`   // protocols area (ospf_network.go)
+	IGPOptions                    // protocols area: redistribute options, default-information, passive default, distance (igp_policy.go)
+	MaxMetric  *OSPFMaxMetric     `json:"max_metric,omitempty"` // protocols area (igp_policy.go)
+	Networks   []OSPFNetwork      `json:"networks,omitempty"`   // protocols area (ospf_network.go)
+	Neighbors  []OSPFNeighborConf `json:"neighbors,omitempty"`  // non-broadcast networks (ospf_p2mp.go)
 }
 
 type OSPFIfaceConf struct {
 	BFD      bool   `json:"bfd,omitempty"` // watch full neighbors with BFD
 	Name     string `json:"name"`
 	Address  string `json:"address"`
-	Network  string `json:"network"` // "broadcast" (default) or "point-to-point"
+	Network  string `json:"network"` // "broadcast" (default), "point-to-point", "point-to-multipoint [non-broadcast]", "non-broadcast"
 	Cost     int    `json:"cost"`
 	Priority *int   `json:"priority"`
 	Passive  bool   `json:"passive"`
@@ -526,6 +535,9 @@ func parseConfig(data []byte) (*Config, error) {
 		if err := m.validate(); err != nil {
 			return nil, err
 		}
+		if err := m.SessionProtection.validate(&c); err != nil { // ldp_protect.go
+			return nil, err
+		}
 		for _, ic := range c.Interfaces {
 			if ic.VRF != "" && slices.Contains(m.Interfaces, ic.Name) {
 				return nil, fmt.Errorf("mpls interface %s is in vrf %s: MPLS runs on default table interfaces only", ic.Name, ic.VRF)
@@ -575,6 +587,9 @@ func parseConfig(data []byte) (*Config, error) {
 			o.DeadInterval = 4 * o.HelloInterval
 		}
 		if err := o.validateAreas(); err != nil {
+			return nil, err
+		}
+		if err := o.validateNeighbors(); err != nil { // ospf_p2mp.go
 			return nil, err
 		}
 		for i := range o.Interfaces {

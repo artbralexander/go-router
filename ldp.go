@@ -139,6 +139,10 @@ type LDP struct {
 	pwNotify  chan struct{}
 	pwVersion uint64
 	macFlush  []MACFlush // MAC withdrawals received, for L2VPN to take
+
+	// session protection (ldp_protect.go)
+	prot   atomic.Pointer[ldpProtConf]
+	protSt map[ldpID]*ldpProtState
 }
 
 // ldpLabels is the snapshot the RIB reads without any lock: for each FEC the
@@ -328,6 +332,7 @@ func (l *LDP) timers(now time.Time) {
 			i.next = now.Add(min(interval, time.Duration(h.HoldTime)*time.Second/3+1))
 		}
 	}
+	l.protTick(now) // ldp_protect.go
 	if !now.Before(l.nextTgt) {
 		l.sendTargeted()
 		l.nextTgt = now.Add(interval)
@@ -386,6 +391,7 @@ func (l *LDP) sendTargeted() {
 	for a := range l.pwPeers {
 		to[a] = true
 	}
+	l.protTargets(to) // ldp_protect.go
 	for k, a := range l.adjs {
 		if k.iface == "" {
 			if _, ok := to[a.source]; !ok {
@@ -453,7 +459,7 @@ func (l *LDP) hello(iface string, id ldpID, src netip.Addr, h ldpHello, now time
 		if n == nil {
 			n = l.neighborConf(id.LSR)
 		}
-		if !(n != nil && n.Targeted) && !(l.cfg.AcceptTargeted && h.Request) && !l.pwPeers[src] && !l.pwPeers[id.LSR] {
+		if !(n != nil && n.Targeted) && !(l.cfg.AcceptTargeted && h.Request) && !l.pwPeers[src] && !l.pwPeers[id.LSR] && !l.protAccepts(id) {
 			return
 		}
 		ours, def = orDefault(l.cfg.TargetHoldtime, 45), 45

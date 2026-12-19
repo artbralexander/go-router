@@ -49,6 +49,8 @@ type MPLSConfig struct {
 	// igp sync", and how long the IGP waits for LDP (milliseconds, 0: for ever).
 	IGPSyncOff      []string `json:"igp_sync_disabled,omitempty"`
 	IGPSyncHolddown int      `json:"igp_sync_holddown,omitempty"`
+	// SessionProtection keeps sessions over targeted hellos (ldp_protect.go)
+	SessionProtection *LDPSessionProtection `json:"session_protection,omitempty"`
 }
 
 // LDPNeighbor holds per-neighbor settings, keyed by the neighbor's LSR ID.

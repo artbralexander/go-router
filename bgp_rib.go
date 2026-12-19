@@ -455,7 +455,7 @@ func (b *BGP) sessionDown(s *session) {
 	for n, d := range b.dests {
 		for _, x := range d.paths {
 			if x.src == s {
-				if !n.Fam.flow() && !s.bfdFailed.Load() && x.importKey == "" && s.grFams[s.wireFamily(n.Fam)] && !s.peer.cfg.overlay() && !s.peer.removed.Load() && s.grRetain() {
+				if !n.Fam.flow() && !s.bfdFailed.Load() && x.importKey == "" && !s.peer.cfg.overlay() && !s.peer.removed.Load() && b.keepOnDown(s, n.Fam, x) { // GR and LLGR (bgp_llgr.go)
 					x.stale = true
 					kept[n.Fam] = true
 				} else {
@@ -466,7 +466,7 @@ func (b *BGP) sessionDown(s *session) {
 		}
 	}
 	if len(kept) > 0 {
-		b.startStale(s, kept)
+		b.startRetention(s, kept) // bgp_llgr.go
 	}
 }
 
@@ -571,6 +571,9 @@ func (b *BGP) better(x, y *bgpPath) bool {
 // betterWhy is better with the step that decided, named as FRR names it
 // ("show ip bgp PREFIX": best (REASON)).
 func (b *BGP) betterWhy(x, y *bgpPath) (bool, string) {
+	if lx, ly := x.llgrStale(), y.llgrStale(); lx != ly { // least preferred (RFC 9494 4.3, bgp_llgr.go)
+		return ly, "LLGR stale"
+	}
 	if x.weight != y.weight {
 		return x.weight > y.weight, "Weight"
 	}
@@ -1089,6 +1092,9 @@ func (b *BGP) exportAttrs(s *session, best *bgpPath) *pathAttrs {
 			return nil
 		}
 	}
+	if best.llgrStale() && !s.llgrPeer() {
+		return nil // long-lived stale routes only to neighbors that understand them (RFC 9494 4.5)
+	}
 	a := best.Attrs.clone()
 	fam := best.NLRI.Fam
 	nhSelf := !peerIBGP && !s.peer.confed && !s.peer.cfg.NextHopUnchanged && !s.peer.cfg.RouteServerClient || best.src == nil || s.peer.cfg.NextHopSelf
@@ -1210,6 +1216,7 @@ func (b *BGP) exportAttrs(s *session, best *bgpPath) *pathAttrs {
 		}
 	}
 	a = b.exportPolicy(s, best, a)
+	a = keepLLGRStale(best, a) // bgp_llgr.go
 	if fam.flow() && a != nil && !discardAction(a) {
 		return nil
 	}
@@ -1279,6 +1286,9 @@ type BGPNeighborStatus struct {
 	AddPath      map[string]string `json:"addpath,omitempty"` // family -> "RX", "TX" or "RX and TX" (negotiated)
 	// GR is the graceful restart state with this neighbor (bgp_grrestart.go)
 	GR *BGPNeighborGR `json:"graceful_restart,omitempty"`
+	// peer templates the neighbor inherits (bgp_template.go)
+	InheritSession string `json:"inherit_peer_session,omitempty"`
+	InheritPolicy  string `json:"inherit_peer_policy,omitempty"`
 }
 
 type BGPRouteStatus struct {
@@ -1395,6 +1405,7 @@ func (b *BGP) NeighborStatus() []BGPNeighborStatus {
 			}
 		}
 		st.GR = grs[p]
+		st.InheritSession, st.InheritPolicy = p.cfg.InheritSession, p.cfg.InheritPolicy // bgp_template.go
 		if st.GR == nil && b.cfg.GracefulRestart && !p.cfg.GracefulRestartDisable {
 			st.GR = &BGPNeighborGR{Advertised: true, RestartTime: orInt(b.cfg.RestartTime, 120)}
 		}

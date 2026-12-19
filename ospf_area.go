@@ -635,7 +635,7 @@ func (o *OSPF) spf() {
 					}
 					p := netip.PrefixFrom(u32ToAddr(lk.ID&lk.Data), maskBits(u32ToAddr(lk.Data)))
 					for _, i := range a.ifaces {
-						if i.ifc.Prefix == p || i.ifc.Loop && i.ifc.Addr == p.Addr() {
+						if i.ifc.Prefix == p || (i.ifc.Loop || i.p2mp) && i.ifc.Addr == p.Addr() {
 							offer(&areaRoute{pfx: p, cost: uint32(lk.Metric), kind: routeIntra, area: id, nhs: []ospfNH{{ifc: i}}})
 							break
 						}

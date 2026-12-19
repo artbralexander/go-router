@@ -1251,6 +1251,29 @@ In JSON this is the `mpls` object: `interfaces`, `router_id`, `transport_address
 `neighbors` (each `address`, `targeted`, `password`). Changing any of these restarts MPLS
 and LDP only; other protocols keep running. [mpls.md](mpls.md) explains the behaviour.
 
+### LDP session protection
+
+```
+ip access-list standard CORE-LSR
+ permit 10.255.0.0 0.0.255.255
+!
+mpls ldp session protection                          ! every neighbor, kept as long as the session
+mpls ldp session protection for CORE-LSR duration 600
+```
+
+With session protection, LDP also sends targeted hellos to the transport address of each
+neighbor it has a link adjacency with (all neighbors, or those whose LDP router ID the
+standard access list permits) and accepts the neighbor's targeted hellos. The session then
+has a second adjacency that does not depend on the link: when the link fails, the session and
+its labels stay up while the IGP reroutes to the neighbor's transport address, and the labels
+are ready at once when the link returns. After the last link adjacency is gone, the targeted
+adjacency is kept for `duration` seconds (30-2147483; default and `infinite`: as long as the
+session lasts), then dropped, and with it the session. The neighbor must answer targeted
+hellos: session protection there too, or `mpls ldp discovery targeted-hello accept`
+(`discovery targeted-hello accept` on FRR). The setting is live and does not restart LDP.
+`show mpls ldp neighbor` shows the state per neighbor (`LDP Session Protection:`).
+JSON: `mpls.session_protection` (`acl`, `duration`; 0 is infinite).
+
 ### LDP-IGP synchronization (OSPFv2)
 
 ```
@@ -1453,7 +1476,7 @@ interface eth2
  ip ospf 1 area 0.0.0.0              ! each interface names its area
  ip ospf cost 10
  ip ospf priority 1
- ip ospf network point-to-point     ! default: broadcast
+ ip ospf network point-to-point     ! default: broadcast; also point-to-multipoint [non-broadcast], non-broadcast
  ip ospf hello-interval 5            ! per interface; the dead interval defaults to 4 hellos
  ip ospf dead-interval 20
  ip ospf authentication [message-digest]
@@ -1461,6 +1484,47 @@ interface eth2
  ip ospf message-digest-key ID md5 KEY          ! MD5, up to 16 characters
  ip ospf authentication key-chain NAME          ! HMAC-SHA (RFC 5709) or MD5 keys from a key chain
 ```
+
+### OSPF point-to-multipoint and non-broadcast networks
+
+```
+router ospf 1
+ neighbor 10.0.0.2 priority 1                    ! NBMA: a neighbor that may become DR
+ neighbor 10.0.0.3 poll-interval 60              ! priority 0 (default): never DR
+!
+interface eth1
+ ip ospf 1 area 0
+ ip ospf network non-broadcast                   ! or: point-to-multipoint [non-broadcast]
+```
+
+The three network types of RFC 2328 for links that are not a plain broadcast LAN:
+
+- `point-to-multipoint`: no DR or BDR; hellos are multicast as on broadcast networks, and
+  every neighbor that answers becomes adjacent. The router LSA lists a point-to-point link
+  per Full neighbor and a /32 stub (metric 0) for the interface address instead of the
+  subnet, so each router reaches the others through its neighbors' host routes. Use it on
+  hub-and-spoke links (DMVPN, partial-mesh layer 2) where not every router hears every other.
+- `point-to-multipoint non-broadcast`: the same, but nothing is multicast: hellos, updates
+  and acknowledgements go by unicast to the neighbors listed under `router ospf`. Only
+  those neighbors are discovered.
+- `non-broadcast` (NBMA): a DR and BDR are elected as on broadcast networks, every packet is
+  unicast (RFC 2328 9.5.1). A router that cannot become DR (priority 0) sends hellos only to
+  the DR and BDR candidates; the DR and BDR send them to every listed neighbor.
+
+`neighbor A.B.C.D [priority N] [poll-interval S]` (router ospf) lists a neighbor for the
+non-broadcast types. The priority (0-255, default 0) stands for the neighbor's own until its
+first hello arrives; it decides whether a router that is not DR sends it hellos at all. While
+a listed neighbor is silent it is polled every `poll-interval` seconds (default 120, as on
+IOS) instead of every hello interval. A listed neighbor never heard is shown as `Down` in
+`show ip ospf neighbor`. The neighbor lines and the network type are changed live; changing
+the type restarts the interface's adjacencies, as on IOS.
+
+Every router on the link must use the same type: a broadcast or point-to-point router does
+not form an adjacency with a point-to-multipoint one (different hello rules, and FRR rejects
+the mismatch). The non-broadcast types need the neighbors listed on each side, or at least
+on the side that can become DR. OSPFv3 has broadcast and point-to-point only. JSON:
+`ospf.interfaces[].network` (`point-to-multipoint`, `point-to-multipoint non-broadcast`,
+`non-broadcast`) and `ospf.neighbors` (`address`, `priority`, `poll_interval`).
 
 ### Key chains and OSPF HMAC-SHA authentication
 
@@ -1861,6 +1925,68 @@ router bgp 65001
 JSON per neighbor: `addpath` (`rx`, `tx-all`, `tx-best-per-as`, `both`), `addpath_rx` and
 `addpath_limit`. See [routing.md](routing.md#add-path).
 
+## BGP peer templates
+
+```
+router bgp 65001
+ template peer-session IBGP
+  remote-as 65001
+  update-source Loopback0
+  timers 10 30
+ exit-peer-session
+ template peer-session CORE
+  inherit peer-session IBGP              ! a session template inherits one other
+  password SECRET
+ exit-peer-session
+ template peer-policy COMMON
+  next-hop-self
+ exit-peer-policy
+ template peer-policy RR
+  route-reflector-client
+  route-map RR-OUT out
+  inherit peer-policy COMMON 10          ! policy templates inherit several, by sequence
+ exit-peer-policy
+ neighbor 10.0.0.2 inherit peer-session CORE
+ neighbor 10.0.0.2 inherit peer-policy RR
+ neighbor 10.0.0.3 inherit peer-session CORE
+ neighbor 10.0.0.3 timers 5 15           ! the neighbor's own line wins
+ !
+ address-family ipv6 unicast
+  neighbor 2001:db8::2 inherit peer-policy RR
+ exit-address-family
+```
+
+Templates, as on IOS, share configuration between neighbors in two separate parts: a
+session template (`template peer-session NAME`) holds the session settings (`remote-as`,
+`update-source`, `timers`, `password`, `tcp-ao`, `ebgp-multihop`, `ttl-security`,
+`description`, `shutdown`, `local-as`, `fall-over bfd`, `transport connection-mode passive`,
+`disable-connected-check`, `capability extended-nexthop`, `graceful-restart-disable`), a
+policy template (`template peer-policy NAME`) the routing policy (`route-map`, `prefix-list`,
+`filter-list`, `route-reflector-client`, `route-server-client`, `next-hop-self`,
+`next-hop-unchanged`, `send-community`, `soft-reconfiguration inbound`, `maximum-prefix`,
+`default-originate`, `allowas-in`, `remove-private-as`, `as-override`, `weight`,
+`advertise-map`, `addpath-*`). In a template the commands are written
+without `neighbor X`; a command of the wrong kind is refused. `exit-peer-session` and
+`exit-peer-policy` leave the template.
+
+A neighbor takes the settings it does not set itself from the template it names, then from
+what that template inherits. A session template inherits one other (`inherit peer-session
+NAME`); a policy template inherits several (`inherit peer-policy NAME SEQ`), and a higher
+sequence number wins over a lower one. At most 7 levels, and no loops. `neighbor X inherit
+peer-policy` can also be given inside `address-family ipv4|ipv6 unicast`. A neighbor uses
+either a peer group or templates, not both, and a peer group cannot inherit templates (both
+as on IOS). A template must exist before a neighbor inherits it, and cannot be removed while
+a neighbor or another template uses it.
+
+Changes are live and re-evaluated per neighbor: a policy template change re-applies the
+neighbor's policy (route refresh or soft reconfiguration, as when the neighbor's own
+route-map changes) without a reset; a session template change resets only the sessions
+whose effective settings changed. `show ip bgp template peer-session|peer-policy [NAME]`
+shows each template, its own and inherited commands, and who uses it; `show ip bgp neighbors`
+names the templates a neighbor inherits from. JSON: `bgp.session_templates` and
+`bgp.policy_templates` (name to settings; `inherit`, and `policies` with `name` and `seq`
+in a policy template), per neighbor `inherit_peer_session` and `inherit_peer_policy`.
+
 ## BGP graceful restart
 
 ```
@@ -1907,6 +2033,39 @@ JSON: `bgp.graceful_restart`, `bgp.restart_time`, `bgp.stalepath_time`, `bgp.sel
 per neighbor `graceful_restart_disable`. The state is in `show bgp neighbors` (see
 [cli-reference.md](cli-reference.md)); [operations.md](operations.md#bgp-graceful-restart) explains how
 to restart gracefully and what to check.
+
+## BGP long-lived graceful restart
+
+```
+router bgp 65001
+ bgp graceful-restart
+ bgp graceful-restart restart-time 120
+ bgp long-lived-graceful-restart stale-time 86400    ! 1-16777215 s; FRR's syntax
+```
+
+Long-lived graceful restart (RFC 9494) keeps a neighbor's routes for much longer than the
+graceful restart time, but as a last resort. With `stale-time` set (it needs
+`bgp graceful-restart`), the OPEN carries the LLGR capability (code 71) for the same
+families and forwarding bits as the graceful restart capability, with this stale time. When
+a neighbor that sent the capability goes away:
+
+1. its routes are kept as graceful restart stale routes for its restart time, as before;
+2. then they move to the long-lived phase for the neighbor's stale time, bounded by ours:
+   they get the `LLGR_STALE` community (`llgr-stale`), lose best path to any route without
+   it, are advertised only to neighbors that sent the LLGR capability (others get a
+   withdrawal), and stay in the kernel if they remain best. Routes carrying `NO_LLGR`
+   (`no-llgr`) are deleted when this phase starts.
+3. The neighbor's End-of-RIB after it returns, or the end of the stale time, removes what it
+   did not send again.
+
+A neighbor whose graceful restart time is 0, or that sent LLGR without graceful restart,
+goes straight to the long-lived phase. `neighbor X graceful-restart-disable` turns LLGR off
+for that neighbor too. Use it for routes that are better kept stale than lost, such as VPN
+routes from route reflectors over a long maintenance. Changing the stale time restarts BGP,
+as for the other graceful restart settings (it is sent in the OPEN). The same stale time
+applies to every family. JSON: `bgp.llgr_stale_time`. The state is in `show ip bgp neighbors`
+(`Long-lived graceful restart:` and `Long-lived stale routes kept:`); a route in the
+long-lived phase shows `Community: llgr-stale` in `show ip bgp PREFIX`.
 
 ## BGP confederation
 
