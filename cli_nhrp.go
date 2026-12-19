@@ -174,3 +174,72 @@ func renderDMVPN(w io.Writer, st []nhrpStatus, cisco bool) {
 		_ = tw.Flush()
 	}
 }
+
+// tunnelDestText is the far end column of "show tunnel".
+func tunnelDestText(t tunnelStatus) string {
+	switch {
+	case len(t.Peers) > 0:
+		return strings.Join(t.Peers, ",")
+	case t.Group != "":
+		return t.Group
+	case t.Runtime != nil && t.Runtime.Resolved != "":
+		return t.Destination + "=" + t.Runtime.Resolved
+	}
+	return t.Destination
+}
+
+// tunnelExtraLines are the notes under "show tunnel": VNI, keepalive and resolution.
+func tunnelExtraLines(t tunnelStatus) []string {
+	var out []string
+	if t.VNI != 0 {
+		out = append(out, fmt.Sprintf("vni %d, udp port %d", t.VNI, t.Port))
+	}
+	if t.Keepalive != nil {
+		l := fmt.Sprintf("keepalive %d seconds, %d retries", t.Keepalive.Period, t.Keepalive.Retries)
+		if rt := t.Runtime; rt != nil && rt.KeepaliveUp != nil {
+			state := "down"
+			if *rt.KeepaliveUp {
+				state = "up"
+			}
+			l += fmt.Sprintf(": %s, %d sent, %d answered, %d missed in a row", state, rt.KeepaliveSent, rt.KeepaliveRcvd, rt.KeepaliveMiss)
+		}
+		out = append(out, l)
+	}
+	if rt := t.Runtime; rt != nil {
+		if rt.ResolveError != "" {
+			out = append(out, "destination not resolved: "+rt.ResolveError)
+		}
+		if !rt.LineProtocolUp {
+			out = append(out, "line protocol down")
+		}
+	}
+	return out
+}
+
+// tunnelDetailLines are the tunnel lines of "show interfaces TunnelN", as IOS prints them.
+func (c *cliCtx) tunnelDetailLines(name string) []string {
+	var rep tunnelsReport
+	if err := c.get("/api/tunnels", &rep); err != nil {
+		return nil
+	}
+	for _, t := range rep.Tunnels {
+		if linuxName(t.Interface) != linuxName(name) {
+			continue
+		}
+		out := []string{fmt.Sprintf("  Tunnel source %s, destination %s", dashIf(t.Source), dashIf(tunnelDestText(t))),
+			fmt.Sprintf("  Tunnel protocol/transport %s (%s), dataplane %s", strings.ToUpper(t.Mode), t.Kind, t.Dataplane)}
+		if t.Key != nil {
+			out = append(out, fmt.Sprintf("  Tunnel key %d", *t.Key))
+		}
+		ttl := "inherited"
+		if t.TTL != 0 {
+			ttl = fmt.Sprint(t.TTL)
+		}
+		out = append(out, "  Tunnel TTL "+ttl)
+		for _, l := range tunnelExtraLines(t) {
+			out = append(out, "  "+strings.ToUpper(l[:1])+l[1:])
+		}
+		return out
+	}
+	return nil
+}

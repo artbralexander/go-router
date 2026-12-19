@@ -28,6 +28,13 @@ type tunnelStatus struct {
 	Dataplane   string  `json:"dataplane"`        // kernel or vpp
 	Reason      string  `json:"reason,omitempty"` // why the kernel carries it under VPP
 	Problem     string  `json:"problem,omitempty"`
+	// tunnels area, wave B (tunnel_l2.go, gre_keepalive.go)
+	VNI       uint32         `json:"vni,omitempty"`
+	Peers     []string       `json:"peers,omitempty"`
+	Group     string         `json:"group,omitempty"`
+	Port      int            `json:"port,omitempty"`
+	Keepalive *GREKeepalive  `json:"keepalive,omitempty"`
+	Runtime   *tunnelRuntime `json:"runtime,omitempty"`
 }
 
 type tunnelsReport struct {
@@ -64,6 +71,13 @@ func tunnelsStatus(c *Config, counters func() ([]tcpMSSCounter, error)) tunnelsR
 		st := tunnelStatus{Interface: ic.Name, Mode: m.words, Kind: m.kind, Destination: g.Destination, VRF: g.VRF,
 			Key: g.Key, TTL: g.TTL, TOS: g.TOS, PMTUD: !g.NoPMTUDisc, Dataplane: "kernel"}
 		st.Source, _ = g.resolveSource(c.Interfaces)
+		st.VNI, st.Peers, st.Group, st.Keepalive = g.VNI, g.Peers, g.Group, g.Keepalive
+		if m.udp != 0 {
+			st.Port = g.port()
+		}
+		if rt, ok := tunnelRuntimeOf(ic.Name); ok {
+			st.Runtime = &rt
+		}
 		if why, ok := modes[ic.Name]; ok {
 			if why == "" {
 				st.Dataplane, st.Kind = "vpp", "vpp gre"
@@ -130,7 +144,7 @@ func (c *cliCtx) showTunnels() error {
 			if t.TTL == 0 {
 				ttl = "inherit"
 			}
-			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", displayName(t.Interface, c.cisco), t.Mode, dash(t.Source), t.Destination,
+			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", displayName(t.Interface, c.cisco), t.Mode, dash(t.Source), dash(tunnelDestText(t)),
 				dash(t.VRF), key, ttl, num(t.TOS), pmtud, num(t.MTU), state, t.Dataplane)
 		}
 		_ = w.Flush()
@@ -140,6 +154,9 @@ func (c *cliCtx) showTunnels() error {
 			}
 			if t.Reason != "" {
 				fmt.Fprintf(c.out, "%s: carried by the kernel: %s\n", displayName(t.Interface, c.cisco), t.Reason)
+			}
+			for _, l := range tunnelExtraLines(t) { // tunnels area, wave B (cli_nhrp.go)
+				fmt.Fprintf(c.out, "%s: %s\n", displayName(t.Interface, c.cisco), l)
 			}
 		}
 	}

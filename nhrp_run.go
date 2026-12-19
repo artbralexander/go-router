@@ -37,6 +37,7 @@ type kernelNHRPEnv struct {
 	io      nhrpIO
 	dev     string
 	ifindex int
+	self    netip.Prefix // the tunnel's subnet
 	rib     func() *MainRIB
 }
 
@@ -93,7 +94,9 @@ func (k *kernelNHRPEnv) route(a netip.Addr) (netip.Prefix, netip.Addr, bool, boo
 	if !ok || r.Type != "" {
 		return netip.Prefix{}, netip.Addr{}, false, false
 	}
-	return r.Prefix, r.NextHop, r.Ifindex == k.ifindex, true
+	// a BGP route names only its next hop: on the tunnel's subnet, it leaves through it
+	via := r.Ifindex == k.ifindex || r.NextHop.IsValid() && k.self.Masked().Contains(r.NextHop)
+	return r.Prefix, r.NextHop, via, true
 }
 
 func (k *kernelNHRPEnv) routeSet(p netip.Prefix, via netip.Addr) {
@@ -142,7 +145,7 @@ func (r *Router) startNHRP(uname, name string, g GREConfig) {
 		if err != nil {
 			return fmt.Errorf("nhrp on %s: %w", name, err)
 		}
-		env := &kernelNHRPEnv{io: io, dev: name, ifindex: dev.Index, rib: func() *MainRIB { return r.ribOf(vrf) }}
+		env := &kernelNHRPEnv{io: io, dev: name, ifindex: dev.Index, self: self, rib: func() *MainRIB { return r.ribOf(vrf) }}
 		e := newNHRPEngine(name, *g.NHRP, self, nbma, m.multipoint, dest, env, time.Now())
 		nhrpEngines.Lock()
 		nhrpEngines.m[name] = e

@@ -192,23 +192,6 @@ func (r *Router) units(old, target *Config) []*unit {
 		},
 		start: r.startVPPUnit})
 
-	same(&unit{name: "layer2", class: classResource, deps: append([]string{"vpp"}, l2TunnelUnits(old, target)...), // tunnels area: bridge ports
-		spec: func(c *Config) any {
-			ics := slices.Clone(c.Interfaces)
-			for i := range ics {
-				ics[i].Description = ""
-			}
-			return struct {
-				L2    *L2Config
-				Ifacs []InterfaceConf
-			}{c.L2, ics}
-		},
-		start: func(c *Config) error {
-			if err := applyL2(c); err != nil {
-				slog.Warn("layer 2 configuration incomplete", "proto", "l2", "err", err)
-			}
-			return nil
-		}})
 
 	loopbacks := &unit{name: "loopbacks", class: classResource,
 		spec: func(c *Config) any {
@@ -420,6 +403,24 @@ func (r *Router) units(old, target *Config) []*unit {
 	}
 	same(wireguardUnit)
 	tunnels = append(tunnels, "wireguard")
+
+	same(&unit{name: "layer2", class: classResource, deps: append([]string{"vpp"}, l2TunnelUnits(old, target)...), // after the tunnels that are bridge ports (tunnel_l2.go)
+		spec: func(c *Config) any {
+			ics := slices.Clone(c.Interfaces)
+			for i := range ics {
+				ics[i].Description = ""
+			}
+			return struct {
+				L2    *L2Config
+				Ifacs []InterfaceConf
+			}{c.L2, ics}
+		},
+		start: func(c *Config) error {
+			if err := applyL2(c); err != nil {
+				slog.Warn("layer 2 configuration incomplete", "proto", "l2", "err", err)
+			}
+			return nil
+		}})
 
 	same(&unit{name: "interfaces", class: classResource, resync: true, deps: append(append(slices.Clone(vrfDevices), tunnels...), "vpp"),
 		spec:  func(c *Config) any { return struct{ I map[string]appliedIface }{r.wantIfaces(c)} },
