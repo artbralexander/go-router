@@ -19,6 +19,13 @@ const (
 	routerShell  = "/usr/local/bin/routershell"
 )
 
+// sshAccount runs the account command sshAccountArgv names for this system.
+func sshAccount(op string, arg ...string) error {
+	_, err := exec.LookPath("useradd")
+	a := sshAccountArgv(err == nil, op, arg...)
+	return sshCmd("", a[0], a[1:]...)
+}
+
 func sshCmd(stdin string, name string, args ...string) error {
 	c := exec.Command(name, args...)
 	if stdin != "" {
@@ -69,13 +76,21 @@ func sshService(action string) error {
 	if p, err := exec.LookPath("rc-service"); err == nil {
 		return sshCmd("", p, "sshd", action)
 	}
-	if p, err := exec.LookPath("systemctl"); err == nil {
+	// systemctl only where systemd is the init system (sd_booted): a container
+	// of a systemd distribution has the command but no manager to talk to
+	if p, err := exec.LookPath("systemctl"); err == nil && systemdBooted() {
 		if err := sshCmd("", p, action, "sshd"); err != nil {
 			return sshCmd("", p, action, "ssh")
 		}
 		return nil
 	}
 	return sshDirect(action)
+}
+
+// systemdBooted reports whether systemd manages this system, as sd_booted(3) does.
+func systemdBooted() bool {
+	_, err := os.Stat("/run/systemd/system")
+	return err == nil
 }
 
 // sshDirect runs sshd without a service manager (a container): stop kills the daemon
@@ -128,7 +143,7 @@ func applySSH(c *SSHConfig) error {
 		}
 		_ = sshService("stop")
 		for n := range managed {
-			_ = sshCmd("", "deluser", n)
+			_ = sshAccount("del", n)
 		}
 		sshSaveManaged(map[string]bool{})
 		return nil
@@ -147,7 +162,7 @@ func applySSH(c *SSHConfig) error {
 	if len(c.Users) > 0 {
 		// the CLI these users log in to reaches the daemon through its socket
 		if _, ok := lookupGID(apiGroup); !ok {
-			if err := sshCmd("", "addgroup", "-S", apiGroup); err != nil {
+			if err := sshAccount("group", apiGroup); err != nil {
 				return err
 			}
 		}
@@ -156,13 +171,13 @@ func applySSH(c *SSHConfig) error {
 	for _, u := range c.Users {
 		now[u.Name] = true
 		if _, err := user.Lookup(u.Name); err != nil {
-			if err := sshCmd("", "adduser", "-D", "-s", routerShell, u.Name); err != nil {
+			if err := sshAccount("user", u.Name, routerShell); err != nil {
 				return err
 			}
 			managed[u.Name] = true
 		}
 		if !inGroup(u.Name, apiGroup) {
-			if err := sshCmd("", "addgroup", u.Name, apiGroup); err != nil {
+			if err := sshAccount("member", u.Name, apiGroup); err != nil {
 				return err
 			}
 		}
@@ -176,7 +191,7 @@ func applySSH(c *SSHConfig) error {
 	}
 	for n := range managed {
 		if !now[n] {
-			_ = sshCmd("", "deluser", n)
+			_ = sshAccount("del", n)
 			delete(managed, n)
 		}
 	}
@@ -189,6 +204,10 @@ func applySSH(c *SSHConfig) error {
 		return err
 	}
 	_ = sshCmd("", "ssh-keygen", "-A")
+	// OpenSSH as Debian and Ubuntu build it refuses to start, and even to check
+	// its configuration, without its privilege separation directory, which only
+	// their service unit creates (a container has none)
+	_ = os.MkdirAll("/run/sshd", 0o755)
 	if err := sshCmd("", "sshd", "-t"); err != nil {
 		return fmt.Errorf("sshd rejected the configuration: %w", err)
 	}

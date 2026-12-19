@@ -346,3 +346,30 @@ func sshStatus(c *SSHConfig, running bool) SSHStatus {
 	}
 	return st
 }
+
+// sshAccountArgv is the command that manages a local account: BusyBox's adduser,
+// addgroup and deluser (Alpine, the VM image) unless shadow-utils' useradd is
+// installed (Debian and Ubuntu, where FD.io ships VPP, and where adduser is a
+// different program that refuses BusyBox's flags). op is "group" (create the
+// system group arg[0]), "user" (create user arg[0] with login shell arg[1]),
+// "member" (add user arg[0] to group arg[1]) or "del" (delete user arg[0]).
+func sshAccountArgv(shadow bool, op string, arg ...string) []string {
+	switch {
+	case op == "group" && shadow:
+		return []string{"groupadd", "-r", arg[0]}
+	case op == "group":
+		return []string{"addgroup", "-S", arg[0]}
+	case op == "user" && shadow:
+		return []string{"useradd", "-m", "-s", arg[1], arg[0]}
+	case op == "user":
+		return []string{"adduser", "-D", "-s", arg[1], arg[0]}
+	case op == "member" && shadow:
+		return []string{"usermod", "-a", "-G", arg[1], arg[0]}
+	case op == "member":
+		return []string{"addgroup", arg[0], arg[1]}
+	case op == "del" && shadow:
+		return []string{"userdel", arg[0]}
+	default:
+		return []string{"deluser", arg[0]}
+	}
+}

@@ -21,7 +21,7 @@ After `interface`, Tab and `?` also offer the types the router can create (`Loop
 | `show boot` | System image slots, the running and default one, and the last failed upgrade (VM image; see [upgrades.md](upgrades.md)) |
 | `show running-config` | Current operating configuration |
 | `show running-config interface WORD` | Interface name |
-| `show processes` | Router components (one per protocol or service), their state, restarts and last error, and how many bad inputs were recovered from and how many goroutines run ([operations.md](operations.md#failure-handling)) |
+| `show processes` | Router components (one per protocol or service), their state, restarts and last error, and how many bad inputs were recovered from, how many goroutines run, the daemon's open file descriptors and resident memory (Linux; what a leak shows first, see [lifecycle soak](operations.md#lifecycle-soak)) ([operations.md](operations.md#failure-handling)) |
 | `show tech-support` | Show system information for Tech-Support |
 | `show logging` | Logging destinations (console, buffer, syslog hosts with sent/dropped/error counters, persistent files, subsystem levels), then the buffer ([system.md](system.md#logging)) |
 | `show logging persistent` | The last 500 lines of the persistent log files |
@@ -702,7 +702,7 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/diag/capture` | Capture points; `POST` a request (`name`, `action`: interface, match, limit, start, stop, clear, delete, export) on the local socket |
 | `/api/diag/capture/buffer`, `/api/diag/capture/pcap` | `?name=N[&hex=1]`: the captured packets decoded, or as a pcap file; local socket, privilege 15 |
 | `/api/diag/tech-support` | `POST {"file": PATH}` or `{}`: write the support archive, returns its path and size; local socket |
-| `/api/processes` | Components with `state`, `restarts` and `last_error`, `recovered_panics` and `goroutines` |
+| `/api/processes` | Components with `state`, `restarts` and `last_error`, `recovered_panics`, `goroutines`, and on Linux `open_fds` and `rss_bytes` (the daemon's descriptors and resident set size) |
 | `/api/system` | `hostname`, `router_id`, `version`, `go_version`, `uptime`, `asn` and the `protocols` that are running, `interface_naming`; `reloading`, and `config_error` when the last applied change failed to start; `degraded` lists components that are not working |
 | `/api/interfaces` | Interfaces, addresses, counters, and whether each is physical |
 | `/api/interfaces/clear-counters` | `POST [?interface=IF]`: `clear counters` |

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -543,4 +544,22 @@ func TestShowPolicyRouting(t *testing.T) {
 		t.Error("IPv4 entries in show ipv6 policy")
 	}
 	wantLines(t, cliRun(t, c, out, "show route-map PBR"), "Policy routing matches: 7 packets, 520 bytes")
+}
+
+// A next hop counts as connected only while its link is up with carrier: Linux keeps
+// the connected route of a link without carrier, IOS does not.
+func TestPBRLinkUsable(t *testing.T) {
+	for _, c := range []struct {
+		f    net.Flags
+		want bool
+	}{
+		{net.FlagUp | net.FlagRunning | net.FlagBroadcast, true},
+		{net.FlagUp | net.FlagBroadcast, false}, // no carrier
+		{net.FlagRunning, false},                // administratively down
+		{0, false},
+	} {
+		if got := pbrLinkUsable(c.f); got != c.want {
+			t.Errorf("%v: %v, want %v", c.f, got, c.want)
+		}
+	}
 }

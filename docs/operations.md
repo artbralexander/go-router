@@ -459,7 +459,7 @@ networks. Build the lab image, then run one scenario or all, in your
 
 ```sh
 docker compose build gorouter
-bash lab/scenarios/run.sh home        # or home-zones, vrf, branch, recovery, lifecycle, equiv-home, equiv-vrf, equiv-branch, all
+bash lab/scenarios/run.sh home        # or home-zones, vrf, branch, recovery, lifecycle, restart, mwan-pbr, pd-chain, fw-replace, equiv-home, equiv-vrf, equiv-branch, all
 ```
 
 | Scenario | Script | What it checks | Time |
@@ -470,6 +470,10 @@ bash lab/scenarios/run.sh home        # or home-zones, vrf, branch, recovery, li
 | A2, home router with zones | `home.sh` with `QA_HOME_CONF=home-zones.conf` (`run.sh home-zones`) | Scenario A with the guest LAN isolated by an IOS zone-based firewall (`self` zone, zone-pairs) instead of input rules, a port forward with hairpin NAT, a DNS view for the guest LAN, and DHCP options 42, 119 and 121 as a client receives them; `show policy-map type inspect zone-pair` counters and `show firewall explain`. | ~2 min |
 | B, VRF homelab | `vrf.sh` (`vrf.conf`) | Two VRFs with the same subnet NATed out of one WAN (including the same 5-tuple from both at once) with a port forward each, PBR sending the global LAN out of a second uplink (IPv4 and IPv6) while the router's own traffic and the VRFs keep the main uplink, a shared-services VRF leaked by route target to one VRF only, and zones per VRF. | ~1 min |
 | C, branch office | `branch.sh` (`branch.conf`) | Two bgprouters as a VRRP pair (IPv4 and IPv6 groups); r1 with two uplinks in failover (multi-WAN, IP SLA tracks), NAT per uplink, zones (LAN, WAN, HQ), a GRE tunnel to HQ, a QoS shaper with a priority child on the WAN, NetFlow v9 export, SNMP with a community ACL, NTP and syslog to a management host. Checks traffic through the VIP, the tunnel unNATed, zone drops, the uplink failover when ISP1's upstream fails and its recovery, the VRRP failover to r2 and preemption back, and that syslog received the transitions. | ~3 min |
+| Restart with active sessions | `restart.sh` (`run.sh restart`) | The daemon is stopped and started again twice, with `SIGTERM` (planned) and `kill -9` (crash), while a TCP connection runs through its NAT, pings cross it, a bgprouter BGP peer with graceful restart holds its routes, and probes every 0.1 s try ports the firewall (`input-policy drop`, `forward-policy drop`) closes. Checks the nftables rules and the NAT binding stay while the daemon is down, the connection continues with the same port, nothing closed is ever reachable, the session and routes come back, the peer's route is fresh afterwards; after a crash the kernel keeps the routes and the peer keeps the router's routes (helper mode). A planned stop removes the routes and sends a Cease, so the forwarding checks of that phase are `SKIP` (no restarting-speaker graceful restart). | ~2 min |
+| Multi-WAN with policy routing | `mwan-pbr.sh` (`run.sh mwan-pbr`) | Two uplinks in failover with NAT each and a route-map on the LAN sending one host to the second uplink. Checks that every packet and connection mark is set with a mask (policy routing bits 16-23, multi-WAN 24-26), the ip rule preferences (policy routing from 500, multi-WAN 601-647), that the policy-routed host keeps its uplink while the other follows the failover and recovery, and falls back to normal routing while its next hop is down. | ~1 min |
+| Prefix delegation across routers | `pd-chain.sh` (`run.sh pd-chain`) | A bgprouter delegates /56s from `ipv6 local pool`; the router under test requests one with `ipv6 dhcp client pd`, numbers its LAN with `ipv6 address dhcp-pd subnet-id 7` and announces it; a host autoconfigures and reaches the delegating router through it. Removing the client releases the binding and the route at the server and the LAN address; adding it again brings them back. | ~1 min |
+| Firewall during configure replace | `fw-replace.sh` (`run.sh fw-replace`) | Ten `configure replace` between two configurations with the same firewall policy, while an outbound NAT connection and an inbound permitted connection run and probes try closed ports every 0.1 s: no stall, nothing closed reachable at any moment; then a replacement that removes the inbound permit stops that connection (re-evaluation of established connections). | ~1 min |
 | Incremental equivalence | `equiv.sh CONF` (`run.sh equiv-home`, `equiv-vrf`, `equiv-branch`) | Builds the configuration up one top-level block per CLI session, then takes it down in reverse. After the build-up the running configuration and kernel state must equal a fresh boot of the configuration; after the take-down the kernel state must equal a fresh boot of the base (`hostname`, `router-id`, the web user and listener). No block refused, no daemon restart, no ERROR. | ~2 min each |
 
 Every check prints `PASS`, `FAIL` or `SKIP`, then a summary listing the failed checks; the
@@ -485,6 +489,36 @@ scenario prints the router log, `show wan`, the ruleset and the servers' logs.
 | Scenario E's diff names a route table by number (`table 1001`) | No VRF device owns that table any more: a stale table. |
 | An equivalence run's `running configuration equals the final one` fails with lines only reordered | The rendering of that section depends on the order in which its parts were configured: `parseIOS(renderIOS(c))` is not stable for it. |
 | An equivalence take-down leaves sysctls (`forwarding`, `accept_ra`) changed | The removed feature set them and nothing restores them, or an implicit default was rendered as an explicit command (`ip routing`) and survives the removal. |
+
+## Lifecycle soak
+
+`lab/soak/` repeats reconfiguration on one running router and checks that nothing
+accumulates: goroutines, file descriptors, memory or kernel objects. Run it in your
+[private Docker daemon](../AGENTS.md#give-each-worktree-its-own-test-environment) after
+`docker compose build gorouter`:
+
+```sh
+bash lab/soak/run.sh        # 50 iterations, about 5 minutes; bash lab/soak/run.sh 200 for longer
+```
+
+Each iteration flaps both LAN links, adds and removes a VRF (with a port and a static
+route), adds and removes a GRE tunnel, and runs `configure replace` to a second
+configuration (no NAT; a VLAN subinterface, an interface ACL, the DNS forwarder, other
+routes and DHCP range) and back, while an unrelated BGP session to a second bgprouter must
+stay up. After two unmeasured warm-up iterations and again at the end it samples the
+daemon's goroutines (`/api/processes`), open descriptors and resident memory (from
+`/proc/PID`), and the router namespace's links, links with a `bgprouter` alias, ip rules,
+nftables lines and routes of every table; every tenth iteration prints a sample line, so a
+trend is visible. It fails if any configuration step reports an error, the daemon
+restarts, the BGP session resets, an ERROR is logged, a panic is recovered, goroutines
+grow by more than 10, descriptors by more than 10, memory by more than 40 MiB overall or
+16 MiB over the second half, or the normalised kernel state (the same dump as scenario E)
+differs from the baseline.
+
+`show processes` and `/api/processes` report the daemon's open descriptors and resident
+memory (`open_fds`, `rss_bytes`) next to the goroutine count, so the same numbers can be
+watched on a production router: steady growth across configuration changes that return
+to the same configuration is a leak worth reporting.
 
 ## DNS lab
 

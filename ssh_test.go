@@ -255,3 +255,27 @@ func TestSSHStatusAndCLI(t *testing.T) {
 		t.Error(sb.String())
 	}
 }
+
+// Account commands: BusyBox's on Alpine, shadow-utils' where useradd exists
+// (Debian and Ubuntu, whose adduser refuses -D).
+func TestSSHAccountArgv(t *testing.T) {
+	for _, c := range []struct {
+		shadow bool
+		op     string
+		arg    []string
+		want   string
+	}{
+		{false, "group", []string{"bgprouter"}, "addgroup -S bgprouter"},
+		{true, "group", []string{"bgprouter"}, "groupadd -r bgprouter"},
+		{false, "user", []string{"ops", "/bin/rs"}, "adduser -D -s /bin/rs ops"},
+		{true, "user", []string{"ops", "/bin/rs"}, "useradd -m -s /bin/rs ops"},
+		{false, "member", []string{"ops", "bgprouter"}, "addgroup ops bgprouter"},
+		{true, "member", []string{"ops", "bgprouter"}, "usermod -a -G bgprouter ops"},
+		{false, "del", []string{"ops"}, "deluser ops"},
+		{true, "del", []string{"ops"}, "userdel ops"},
+	} {
+		if got := strings.Join(sshAccountArgv(c.shadow, c.op, c.arg...), " "); got != c.want {
+			t.Errorf("shadow=%v %s %v: %q, want %q", c.shadow, c.op, c.arg, got, c.want)
+		}
+	}
+}
