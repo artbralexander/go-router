@@ -38,7 +38,7 @@ func TestBGPFilterListIOSRoundTrip(t *testing.T) {
 
 func TestBGPFilterListPolicy(t *testing.T) {
 	pc := &PolicyConfig{ASPathLists: map[string][]ASPathEntry{
-		"NOT9": {{Seq: 5, Action: "deny", Regex: "_65009_"}, {Seq: 10, Action: "permit", Regex: ".*"}},
+		"NOT9":  {{Seq: 5, Action: "deny", Regex: "_65009_"}, {Seq: 10, Action: "permit", Regex: ".*"}},
 		"ONLY2": {{Seq: 5, Action: "permit", Regex: "^65002$"}},
 	}}
 	b, se, si := policyBGP(t, pc, NeighborConfig{FilterListIn: "NOT9"})
