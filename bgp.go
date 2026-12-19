@@ -1089,7 +1089,9 @@ func (s *session) run() error {
 	s.as4 = o.FourByteAS
 	s.refresh = o.RouteRefresh
 	if o.GRSeen && !s.peer.cfg.GracefulRestartDisable {
-		s.grFams, s.grTime = o.GRFams, time.Duration(o.GRTime)*time.Second
+		// retained across its restart: every family it lists (RFC 4724 4.2); the
+		// forwarding bits of its next OPEN decide what stays (grReopened)
+		s.grFams, s.grTime = o.GRListed, time.Duration(o.GRTime)*time.Second
 		s.grPeer = true
 		s.nBit = open.GRNotify && o.GRNotify
 	}

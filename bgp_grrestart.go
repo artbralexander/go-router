@@ -492,8 +492,12 @@ func (b *BGP) grReopened(s *session) {
 		return
 	}
 	drop := map[afiSafi]bool{}
+	fwd := map[afiSafi]bool{}
+	if s.grRecv != nil {
+		fwd = s.grRecv.GRFams
+	}
 	for f := range st.fams {
-		if !s.grFams[s.wireFamily(f)] {
+		if !fwd[s.wireFamily(f)] {
 			drop[f] = true
 		}
 	}

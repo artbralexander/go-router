@@ -1308,6 +1308,7 @@ type BGPRouteStatus struct {
 	RD           string `json:"rd,omitempty"`            // VPN families: the route distinguisher (Prefix is the plain prefix)
 	LeakedFrom   string `json:"leaked_from,omitempty"`   // VRF: leaked from this local VRF (vrfleak_bgp.go)
 	BestReason   string `json:"best_reason,omitempty"`   // the best path: the selection step that decided
+	Stale        bool   `json:"stale,omitempty"`         // kept for a restarting neighbor (graceful restart)
 }
 
 func (b *BGP) NeighborStatus() []BGPNeighborStatus {
@@ -1455,7 +1456,7 @@ func routeStatus(n nlri, x *bgpPath, best bool) BGPRouteStatus {
 	r := BGPRouteStatus{Validation: x.validation, Family: n.Fam.String(), Prefix: n.String(), Best: best, ASPath: x.Attrs.asPathString(),
 		Origin: []string{"i", "e", "?"}[x.Attrs.Origin], From: "local", ExtComm: extCommsText(x.Attrs.ExtCommunities),
 		Weight: x.weight, Comm: communitiesString(x.Attrs.Communities), LargeComm: largeCommsString(x.Attrs.LargeCommunities)}
-	r.Inaccessible, r.IGPMetric = x.unreach, x.igp
+	r.Inaccessible, r.IGPMetric, r.Stale = x.unreach, x.igp, x.stale
 	if isVPN(n.Fam) {
 		r.RD, r.Prefix = n.RD.String(), n.Prefix.String()
 	}

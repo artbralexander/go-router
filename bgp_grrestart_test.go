@@ -23,6 +23,9 @@ func TestGRRestartCapabilityBits(t *testing.T) {
 	if !got.GRFams[famIPv4] || !got.GRFams[famIPv6] || got.GRFams[famEVPN] {
 		t.Fatalf("forwarding bits %v", got.GRFams)
 	}
+	if len(got.GRListed) != 3 || !got.GRListed[famEVPN] {
+		t.Fatalf("listed families %v", got.GRListed)
+	}
 	// the flags as RFC 4724 and RFC 8538 place them: R = 0x8000, N = 0x4000, time in 12 bits
 	b := encodeOpen(o)
 	for i := bgpHeaderLen + 10; i+4 < len(b); i++ {
@@ -291,7 +294,8 @@ func TestGRHelperRemovesStaleWithoutForwardingBit(t *testing.T) {
 	b.addPath(ns, prefixNLRI(pfx("10.1.0.0/16")), grAttrs(), nil)
 	ns.grFams = map[afiSafi]bool{famIPv4: true}
 	b.sessionDown(ns)
-	n2 := &session{peer: se.peer, families: se.families, adjOut: map[nlri]struct{}{}, qsig: make(chan struct{}, 1), grFams: map[afiSafi]bool{famIPv4: true}}
+	n2 := &session{peer: se.peer, families: se.families, adjOut: map[nlri]struct{}{}, qsig: make(chan struct{}, 1), grFams: map[afiSafi]bool{famIPv4: true},
+		grRecv: &bgpOpenMsg{GRFams: map[afiSafi]bool{famIPv4: true}}}
 	b.sessionUp(n2)
 	if len(b.dests) != 1 {
 		t.Fatal("stale route dropped although the forwarding bit was set")
@@ -421,4 +425,23 @@ func TestGRSelectDeferIOS(t *testing.T) {
 	if !vc.GracefulRestart || vc.RestartTime != 30 {
 		t.Fatalf("vrf instance %+v", vc)
 	}
+}
+
+// RFC 4724 4.2: a helper keeps the routes of every family the peer listed, even
+// without the forwarding bit in the OPEN before the restart (a peer that just
+// booted); the OPEN after the restart decides.
+func TestGRHelperKeepsListedFamilies(t *testing.T) {
+	b, se := grBGP(t)
+	b.cfg.StalePathTime = 60
+	o, _ := decodeOpen(encodeOpen(&bgpOpenMsg{ASN: 65002, HoldTime: 90, RouterID: ip("2.2.2.2"), Families: []afiSafi{famIPv4}, GRTime: 120})[bgpHeaderLen:])
+	se.grFams = o.GRListed
+	b.addPath(se, prefixNLRI(pfx("10.1.0.0/16")), grAttrs(), nil)
+	b.sessionDown(se)
+	if len(b.dests) != 1 {
+		t.Fatal("routes of a listed family without the forwarding bit dropped")
+	}
+	if st := b.RIBStatus(); len(st) != 1 || !st[0].Stale {
+		t.Fatalf("status %+v", st)
+	}
+	b.stale[se.peer].timer.Stop()
 }

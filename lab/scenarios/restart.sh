@@ -165,6 +165,7 @@ restart() {
   check "$kind: the firewall never let the outside reach h1" sh -c "! grep -q forward-open /tmp/probe.$kind"
   grep -m2 open /tmp/probe.$kind | sed 's/^/    probe: /'
   echo "    $kind: ping loss across the restart: $loss%"
+  bgprouter cli -a /run/qa-peer.sock -c "show ip bgp neighbors 10.66.0.1" | sed -n '/Graceful restart/,/Message stat/p' | sed 's/^/    peer: /'
   if [ "$kind" = full ]; then
     check "$kind: the peer lost the route to 10.10.0.0/24 (no graceful restart)" grep -q peer-route-gone /tmp/probe.$kind
   else

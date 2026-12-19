@@ -284,6 +284,8 @@ type bgpOpenMsg struct {
 	// GRNotify is the N bit of RFC 8538: graceful restart also after a NOTIFICATION
 	// other than a Hard Reset.
 	GRNotify bool
+	// GRListed: every family the decoded capability lists, forwarding bit or not
+	GRListed map[afiSafi]bool
 	// AddPath is the ADD-PATH capability (RFC 7911): per family 1 = receive, 2 = send, 3 = both.
 	AddPath map[afiSafi]uint8
 	// MeshCode and MeshFams are the mesh-membership capability: when MeshCode is not 0,
@@ -514,8 +516,9 @@ func decodeOpen(b []byte) (_ *bgpOpenMsg, err error) {
 					v := binary.BigEndian.Uint16(cv)
 					o.GRSeen, o.GRRestarted, o.GRTime = true, v&0x8000 != 0, v&0xfff
 					o.GRNotify = v&0x4000 != 0
-					o.GRFams = map[afiSafi]bool{}
+					o.GRFams, o.GRListed = map[afiSafi]bool{}, map[afiSafi]bool{}
 					for t := cv[2:]; len(t) >= 4; t = t[4:] {
+						o.GRListed[mkFam(binary.BigEndian.Uint16(t), t[2])] = true
 						if t[3]&0x80 != 0 {
 							o.GRFams[mkFam(binary.BigEndian.Uint16(t), t[2])] = true
 						}
