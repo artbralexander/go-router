@@ -11,6 +11,7 @@ import (
 	"slices"
 	"sort"
 	"sync"
+	"sync/atomic"
 )
 
 // ============================================================================
@@ -91,6 +92,10 @@ type VRFs struct {
 	qmu   sync.Mutex
 	queue []leakEvent
 	qsig  chan struct{}
+
+	// localBest is called after best path changes of VRF BGP instances were
+	// processed: local leaking follows attribute changes (vrfleak_bgp.go)
+	localBest atomic.Pointer[func()]
 }
 
 func newVRFs(global *BGP, pol *routePolicy, dp vrfDataplane, vtep netip.Addr) *VRFs {
@@ -156,7 +161,9 @@ func (m *VRFs) drain() {
 			return
 		}
 		m.mu.Lock()
+		local := false
 		for _, ev := range q {
+			local = local || ev.vrf != nil
 			if ev.vrf != nil {
 				if m.lookup(ev.vrf.name) != ev.vrf {
 					continue // removed since the event was queued
@@ -167,6 +174,9 @@ func (m *VRFs) drain() {
 			}
 		}
 		m.mu.Unlock()
+		if f := m.localBest.Load(); f != nil && local {
+			(*f)()
+		}
 	}
 }
 
@@ -230,8 +240,9 @@ func (m *VRFs) exportRoute(v *VRF, n nlri, best *bgpPath) {
 			m.global.RemoveLocal(t5)
 		}
 	}
-	// imported paths are not exported again (no transit between PEs)
-	if best == nil || best.importKey != "" {
+	// imported paths are not exported again (no transit between PEs); paths
+	// leaked from another local VRF are, as before they carried their attributes
+	if best == nil || best.importKey != "" && (best.vpn == nil || best.vpn.SrcVRF == "") {
 		withdraw()
 		return
 	}

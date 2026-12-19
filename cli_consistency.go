@@ -16,6 +16,7 @@ func consistencyShowNodes() []*cliNode {
 func ipVRFShowNode() *cliNode {
 	return kw("vrf", "VPN Routing/Forwarding instance information",
 		kw("detail", "Detailed VRF information").do(func(c *cliCtx, _ []string) error { return c.showVRF(true) }),
+		vrfLeaksShowNode(), // protocols area (cli_vrfleak.go)
 	).do(func(c *cliCtx, _ []string) error { return c.showVRF(false) })
 }
 

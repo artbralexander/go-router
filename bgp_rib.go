@@ -51,6 +51,9 @@ type vpnImport struct {
 	Ifindex   int        // L3VNI bridge in the VRF (EVPN type-5)
 	PeerID    netip.Addr
 	PeerAddr  netip.Addr
+	// SrcVRF: leaked from this local VRF (vrfleak_bgp.go); the RIB's "leak" route
+	// forwards it, so the path adds no BGP route to the RIB
+	SrcVRF string
 }
 
 func (p *bgpPath) isLocal() bool { return p.src == nil && p.importKey == "" }
@@ -856,6 +859,9 @@ func (b *BGP) syncMainRIB(p netip.Prefix, best *bgpPath, multi []*bgpPath) {
 
 // pathRoute is the main RIB route a path stands for, or nil if it has none.
 func (b *BGP) pathRoute(p netip.Prefix, best *bgpPath) *Route {
+	if best != nil && best.vpn != nil && best.vpn.SrcVRF != "" {
+		return nil
+	}
 	if best != nil && best.vpn != nil {
 		// imported into a VRF: through the MPLS VPN label or the L3VNI
 		v := best.vpn
@@ -1294,6 +1300,7 @@ type BGPRouteStatus struct {
 	IGPMetric    uint32 `json:"igp_metric,omitempty"`
 	Imported     string `json:"imported_from,omitempty"` // VRF: the VPN route this was imported from
 	RD           string `json:"rd,omitempty"`            // VPN families: the route distinguisher (Prefix is the plain prefix)
+	LeakedFrom   string `json:"leaked_from,omitempty"`   // VRF: leaked from this local VRF (vrfleak_bgp.go)
 }
 
 func (b *BGP) NeighborStatus() []BGPNeighborStatus {
@@ -1428,7 +1435,9 @@ func routeStatus(n nlri, x *bgpPath, best bool) BGPRouteStatus {
 			r.PeerID = x.src.remoteID.String()
 		}
 	}
-	if v := x.vpn; v != nil {
+	if v := x.vpn; v != nil && v.SrcVRF != "" {
+		r.Imported, r.LeakedFrom = v.From, v.SrcVRF
+	} else if v != nil {
 		r.From, r.Internal, r.Imported = v.PeerAddr.String(), true, v.From
 		if v.PeerID.IsValid() {
 			r.PeerID = v.PeerID.String()

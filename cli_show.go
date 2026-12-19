@@ -111,6 +111,9 @@ func (c *cliCtx) routeLine(e RIBEntry) string {
 	if e.Iface != "" {
 		via += ", " + e.Iface
 	}
+	if e.LeakFrom != "" { // leaked from another VRF (vrfleak.go), as FRR shows it
+		via += " (vrf " + e.LeakFrom + ")"
+	}
 	if e.Weight > 1 || len(e.Alt) > 0 && slices.ContainsFunc(e.Alt, func(p PathNH) bool { return p.Weight > 1 }) {
 		via += fmt.Sprintf(", weight %d", max(e.Weight, 1))
 	}
@@ -560,6 +563,9 @@ func (c *cliCtx) showBGPTable(fam, from string, rib []BGPRouteStatus) error {
 		}
 		last = r.Prefix
 		path := strings.TrimSpace(r.ASPath + " " + r.Origin)
+		if r.LeakedFrom != "" { // leaked from another local VRF (vrfleak_bgp.go), as FRR marks it
+			r.NextHop += "@" + r.LeakedFrom
+		}
 		rejected := r.Best && selected[r.Prefix] != "" && selected[r.Prefix] != "bgp"
 		if fam == "l2vpn-evpn" {
 			fmt.Fprintf(w, " %s\t%s\t%s\t%s\t%s\t%s\n", bgpStatus(r, false), pfx, r.NextHop, r.Labels, path, r.ExtComm)
