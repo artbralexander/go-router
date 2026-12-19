@@ -1148,9 +1148,9 @@ restart:`. Things to know:
   delays that until `select-defer-time` (default: `restart-time`). Neighbors that are shut
   down, dynamic or do not do graceful restart are not waited for.
 - The other kernel state already survives a restart: nftables rules and conntrack
-  (NAT bindings), VRF devices and addresses. OSPF and IS-IS routes and static routes are
-  removed and written again, as before (no OSPF/IS-IS graceful restart as the restarting
-  router).
+  (NAT bindings), VRF devices and addresses. OSPF routes survive too when OSPF restarts
+  gracefully as well (`nsf ietf`, see [OSPF graceful restart](#ospf-graceful-restart)); IS-IS
+  and static routes are removed and written again, as before.
 - On VPP the dataplane restarts with the daemon, so forwarding is interrupted anyway; the
   router then says so to the neighbors (no forwarding bit) and they flush at once.
 

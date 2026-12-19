@@ -825,7 +825,8 @@ type OSPF6Status struct {
 	Areas      []OSPFAreaStatus     `json:"areas,omitempty"`
 	Routes     []Route              `json:"routes"`
 	// protocols area: default-information originate is in effect
-	DefaultOriginate bool `json:"default_originate,omitempty"`
+	DefaultOriginate bool         `json:"default_originate,omitempty"`
+	GR               *IGPGRStatus `json:"graceful_restart,omitempty"` // ospf6_gr.go
 }
 
 func lsa6TypeName(t uint16) string {
@@ -854,7 +855,7 @@ func (o *OSPF6) Status() OSPF6Status {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	st := OSPF6Status{RouterID: u32ToAddr(o.rid).String(), Area: u32ToAddr(o.area).String(), Instance: int(o.inst),
-		ABR: o.isABR(), ASBR: len(o.redist) > 0, DefaultOriginate: o.qol.defOrig}
+		ABR: o.isABR(), ASBR: len(o.redist) > 0, DefaultOriginate: o.qol.defOrig, GR: o.grStatus()}
 	for _, i := range o.ifaces {
 		t := "broadcast"
 		if i.p2p {

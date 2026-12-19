@@ -96,6 +96,7 @@ func (o *OSPF) shutdown() {
 	for _, i := range slices.Clone(o.ifaces) {
 		o.detach(i)
 	}
+	o.grShutdown() // ospf_gr.go
 	o.mu.Unlock()
 	o.mrib.Flush("ospf")
 }
@@ -172,6 +173,7 @@ func (o *OSPF6) shutdown() {
 	for _, i := range slices.Clone(o.ifaces) {
 		o.detach(i)
 	}
+	o.grShutdown() // ospf6_gr.go
 	o.mu.Unlock()
 	o.mrib.Flush("ospf6")
 }

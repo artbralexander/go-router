@@ -222,8 +222,8 @@ func (f *netlinkFIB) Replace(r *Route) error {
 }
 
 func (f *netlinkFIB) Delete(r *Route) error {
-	if grExiting.Load() && routeProto(r.Proto) == rtprotBGPNum {
-		return nil // kept for the next process (bgp_grrestart.go)
+	if grExiting.Load() && grKeepsProto(r.Proto) {
+		return nil // kept for the next process (bgp_grrestart.go, igp_gr.go)
 	}
 	noteKernelWrite(f.table, r.Prefix)
 	f.trackMapped(r.Prefix, nil)

@@ -306,12 +306,18 @@ loop:
 	}
 	restarting.Store(reload)
 	// BGP graceful restart: keep the routes and the helpers' copies (bgp_grrestart.go)
-	if err == nil && grConfigured(r.config()) && !grFullStop(cfg.API) {
-		if werr := grWriteMarker(cfg.API); werr != nil {
-			slog.Warn("graceful restart: cannot write the marker", "err", werr)
+	if c := r.config(); err == nil && (grConfigured(c) || igpGRConfigured(c)) && !grFullStop(cfg.API) {
+		if grConfigured(c) {
+			if werr := grWriteMarker(cfg.API); werr != nil {
+				slog.Warn("graceful restart: cannot write the marker", "err", werr)
+			}
 		}
+		r.igpGracefulStop(c, cfg.API, reload) // grace LSAs (igp_gr.go)
+		grKeep(c)
 		grExiting.Store(true)
-		slog.Info("graceful stop: BGP routes stay in the kernel, sessions close without a NOTIFICATION")
+		if grConfigured(c) {
+			slog.Info("graceful stop: BGP routes stay in the kernel, sessions close without a NOTIFICATION")
+		}
 	}
 	slog.Info("shutting down")
 	return reload, err
@@ -333,6 +339,9 @@ func startRouter(ctx context.Context, cfg *Config, cfgPath string, strict bool) 
 		gr = newGRRestart(cfg, marker, kept, func(k grKey) error { return del(k) })
 		gr.onDone = closeDel
 		grNote.Store(gr)
+	}
+	if runtime.GOOS == "linux" && *cfg.InstallRoutes {
+		igpGRPrepare(cfg.API, igpKernelRoutes, igpKernelDeleter) // IGP graceful restart (igp_gr.go)
 	}
 	vppdp := newVPPDP()
 	vppdp.prep = vppPrepDoor

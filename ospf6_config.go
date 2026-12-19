@@ -17,6 +17,7 @@ type OSPF6Config struct {
 	Interfaces      []OSPF6IfaceConf `json:"interfaces"`
 	Areas           []OSPF6AreaConf  `json:"areas,omitempty"`
 	IGPOptions                       // protocols area (igp_policy.go)
+	GR              *OSPFGRConfig    `json:"graceful_restart,omitempty"` // restarting side (igp_gr.go)
 }
 
 type OSPF6IfaceConf struct {

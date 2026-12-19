@@ -193,6 +193,9 @@ func (g *grRestart) stop() {
 // finish deletes the kernel routes of the previous process that this one did not
 // write again.
 func (g *grRestart) finish(reason string) {
+	if igpGRDefer(func() { g.finish(reason) }) {
+		return // an IGP is still restarting: its routes are not in the RIB yet (igp_gr.go)
+	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.done {
@@ -246,6 +249,7 @@ func noteKernelWrite(table uint32, p netip.Prefix) {
 	if g := grNote.Load(); g != nil {
 		g.written(grKey{table, p})
 	}
+	igpNoteWrite(table, p) // igp_gr.go
 }
 
 // forwarding reports whether OPENs carry the forwarding bits: the routes survived

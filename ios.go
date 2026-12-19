@@ -1881,6 +1881,7 @@ func buildIOSGrammar() map[string]*cliNode {
 	addQoSGrammar(g)     // QoS area: class-map, policy-map, service-policy (ios_qos.go)
 
 	addProtocolGrammar(g) // protocols area: OSPF and route-map options (ios_protocols.go)
+	addIGPGRGrammar(g)    // IGP graceful restart (ios_igpgr.go)
 	// monitoring: snmp-server, flow, ip http metrics (ios_snmp.go, ios_flow.go)
 	addMonitoringGrammar(g)
 	return g
@@ -2875,6 +2876,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 		if o.GRHelperDisable {
 			w(1, "graceful-restart helper disable")
 		}
+		renderIGPGR(w, "graceful-restart", o.GR) // ios_igpgr.go
 		if o.HelloInterval != 0 && o.HelloInterval != 10 {
 			w(1, "hello-interval %d", o.HelloInterval)
 		}
@@ -2921,6 +2923,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 		if o.GRHelperDisable {
 			w(1, "graceful-restart helper disable")
 		}
+		renderIGPGR(w, "nsf ietf", o.GR) // ios_igpgr.go
 		if o.HelloInterval != 0 && o.HelloInterval != 10 {
 			w(1, "hello-interval %d", o.HelloInterval)
 		}
