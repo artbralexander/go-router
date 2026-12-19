@@ -332,8 +332,8 @@ Do not merge into `main`.
 | Item | Owner | Branch | State |
 |---|---|---|---|
 | Multi-WAN IPv6 link-flap regression (after keep_addr_on_down) | specialist | `vp-v6flap` | running |
-| Flaky tests: TestTrackerStates, TestOSPF6ECMP, TestISISBroadcastDIS | coordinator | `parity` | pending |
-| Review of behaviour changes and secret exposure (CLI, API, web, logs, tech-support) | coordinator | `parity` | pending |
+| Flaky tests: TestTrackerStates, TestOSPF6ECMP, TestISISBroadcastDIS | coordinator | `parity` | TestTrackerStates root cause fixed; IGP ones not reproducible, instrumented |
+| Review of behaviour changes and secret exposure (CLI, API, web, logs, tech-support) | coordinator | `parity` | done (see review below) |
 | BGP address-family activation (`bgp default ipv4-unicast`, explicit activate/deactivate) | specialist 3 (user allowed a fourth agent) | `vp-bgpaf` | running |
 | DHCPv6 PD server, pools, reservations, bindings, relay | specialist 1 | `vp-dhcp6pd` | running |
 | DNSSEC validation, trust anchors, DNS64 interplay | specialist 1 (next) | `vp-dnssec` | queued |
@@ -346,3 +346,34 @@ Do not merge into `main`.
 | System/management and SNMP extensions | rotating | `vp-system2` | queued |
 | VPP verification (VRRP, DHCP relay, SSH access classes, live changes) | rotating QA | `vp-qa` | queued |
 | Combined scenarios (multi-WAN+PD, VRRP+NAT conns, PD across routers, mgmt VRF+AAA, ...) | rotating QA | `vp-qa` | queued |
+
+### Wave B review of behaviour changes (coordinator, 2026-12-19)
+
+- TestTrackerStates: real bug. `Tracker.Evaluate` read links and routes before taking `t.mu`;
+  the poller and a probe result evaluating at once could apply the older reading last and send
+  subscribers a spurious down/up (static routes, VRRP, multi-WAN health). Evaluations are now
+  serialised (`evalMu`). With the poll at 50 us: 11/500 failures before, 0/500 after.
+- TestOSPF6ECMP, TestISISBroadcastDIS: each failed once while other agents' labs loaded the
+  machine. Not reproduced in 60 serial runs, 8 runs on one CPU, or 6 concurrent processes on two
+  CPUs each. The tests now log the route and adjacency state reached when they time out, so the
+  next occurrence is diagnosable. Timeouts unchanged.
+- VRF local leaking by shared route target: before, a route target without `rd`/`vni` had no
+  effect, so sharing one expresses intent to leak; kept. Documented in docs/vrf-vpn.md.
+- Firewall re-evaluation (removing a permit stops established connections; only reply/related
+  bypass): a deliberate security choice, kept; consequence for `configure replace` is covered by
+  the planned "firewall during configuration replacement" scenario.
+- VRF unreachable default: the kernel VRF documentation's recommendation; the old fall-through
+  was a leak. Kept.
+- Zone NAT guard: consistent with the legacy firewall (without zones `ip nat inside` already
+  implies the same). Kept and documented in docs/firewall.md.
+- OSPF interface activation: compatible for saved configurations: the old renderer always wrote
+  `ip ospf N area A` for every non-passive interface and `passive-interface` for passive ones,
+  so only hand-written IOS text that relied on a setting alone changes. Kept.
+- SNMP community visible: matches IOS; communities identify the entry. Kept; docs recommend
+  SNMPv3 and privilege levels.
+- Secrets audit: every config secret field (BGP/LDP passwords, TCP-AO, OSPF/OSPFv3/IS-IS keys,
+  DDNS TSIG, NTP keys, web users, SNMPv3 passwords, trap host communities) is in `secretFields`
+  and `secretLineRE`; WireGuard and wg-mesh keys live in the key store, not the configuration;
+  PPPoE has no password in the configuration. The tech-support archive, web UI, API (unless
+  `?secrets=1` on the local socket) and diffs use the redacted text. No log call prints a secret.
+  Remote AAA (RADIUS/TACACS+ secrets) must be added to both lists when implemented.
