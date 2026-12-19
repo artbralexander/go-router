@@ -51,6 +51,8 @@ type MWANUplinkStatus struct {
 	Changes     int       `json:"changes"`
 	Flushed     int       `json:"connections_flushed,omitempty"`
 	NewConns    uint64    `json:"new_connections,omitempty"`
+	Prefix6     string    `json:"delegated_prefix,omitempty"`  // DHCPv6-PD through this uplink
+	Deprecated  bool      `json:"prefix_deprecated,omitempty"` // its LAN prefixes are advertised deprecated
 }
 
 // MWANStatus is the whole of /api/multi-wan.
@@ -84,6 +86,11 @@ type mwanManager struct {
 	dhcpGW  func(iface string) netip.Addr // the gateway of the interface's DHCP lease
 	rib     func(vrf string) *MainRIB
 	counter func() map[int]uint64 // new connections per uplink (nft counters)
+	// prefix delegation per uplink (mwan_pd.go): the prefix delegated through an
+	// interface, and who deprecates the LAN prefixes of uplinks that are down
+	pdPrefix func(iface string) netip.Prefix
+	onPDDown func(down map[string]bool)
+	pdDown   map[string]bool
 
 	kick chan struct{}
 
@@ -238,6 +245,9 @@ func (m *mwanManager) observe(cfg *MultiWANConfig) []mwanUp {
 		s := mwanUp{WANUplink: u, N: i + 1}
 		idx, up, addr := m.be.Link(u.Interface)
 		s.Ifindex, s.Addr4, s.LinkUp = idx, addr, up
+		if m.pdPrefix != nil {
+			s.PD6 = m.pdPrefix(u.Interface)
+		}
 		switch u.NextHop {
 		case "interface":
 			s.Dev4 = idx != 0
@@ -382,6 +392,8 @@ func (m *mwanManager) evaluate() {
 		}
 	}
 
+	m.pdDeprecate(ups) // mwan_pd.go
+
 	// the marking table, replaced only when it changes (its counters keep counting)
 	if s := mwanScript(ups, m.cfg.Hash, m.exclude); s != m.script {
 		if err := m.be.Load(s); err != nil {
@@ -448,6 +460,9 @@ func (m *mwanManager) status() MWANStatus {
 			Track: u.Track, Weight: u.weight(), Metric: u.metric(), Share4: s4[u.N], Share6: s6[u.N],
 			Mark: fmt.Sprintf("%#x/%#x", u.mark(), mwanMarkMask), Table: u.table(), Flush: u.Flush,
 			LastChange: h.since, Changes: h.changes, Flushed: h.flushed, NewConns: counts[u.N]}
+		if u.PD6.IsValid() {
+			s.Prefix6, s.Deprecated = u.PD6.String(), m.pdDown[u.Interface]
+		}
 		if u.Track != 0 && m.trackUp != nil {
 			s.TrackUp = m.trackUp(u.Track)
 		}

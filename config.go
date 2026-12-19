@@ -317,9 +317,10 @@ type OSPFConfig struct {
 	LDPSync bool `json:"mpls_ldp_sync,omitempty"`
 
 	IGPOptions                    // protocols area: redistribute options, default-information, passive default, distance (igp_policy.go)
-	MaxMetric  *OSPFMaxMetric     `json:"max_metric,omitempty"` // protocols area (igp_policy.go)
-	Networks   []OSPFNetwork      `json:"networks,omitempty"`   // protocols area (ospf_network.go)
-	Neighbors  []OSPFNeighborConf `json:"neighbors,omitempty"`  // non-broadcast networks (ospf_p2mp.go)
+	MaxMetric  *OSPFMaxMetric     `json:"max_metric,omitempty"`       // protocols area (igp_policy.go)
+	Networks   []OSPFNetwork      `json:"networks,omitempty"`         // protocols area (ospf_network.go)
+	Neighbors  []OSPFNeighborConf `json:"neighbors,omitempty"`        // non-broadcast networks (ospf_p2mp.go)
+	GR         *OSPFGRConfig      `json:"graceful_restart,omitempty"` // restarting side (igp_gr.go)
 }
 
 type OSPFIfaceConf struct {
@@ -710,6 +711,9 @@ func (c *Config) validateServices() error {
 		return err
 	}
 	if err := validateIGPOptions(c); err != nil { // protocols area (igp_policy.go)
+		return err
+	}
+	if err := validateIGPGR(c); err != nil { // IGP graceful restart (igp_gr.go)
 		return err
 	}
 	if err := validateKeyChains(c.KeyChains); err != nil { // protocols area (keychain.go)

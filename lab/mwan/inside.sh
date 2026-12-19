@@ -2,12 +2,16 @@
 # Multi-WAN with real endpoints: two DHCP uplinks, health probes bound to each
 # uplink, weighted balancing, connection persistence, failover on an upstream
 # failure (the Ethernet link stays up) and on a link failure, recovery, flushing
-# a failed uplink's connections, per-uplink NAT, IPv6, and clean removal.
+# a failed uplink's connections, per-uplink NAT, IPv6, DHCPv6 prefix delegation on
+# both uplinks (source routing, deprecation of a failed uplink's LAN prefix,
+# recovery), and clean removal.
 # Runs in a privileged lab container (see verify.sh).
 #
 #   lan (10.1.0.10, 2001:db8:10::10) --lan-- router --wan1-- isp1 (192.0.2.1, DHCP) --up-- inet
 #                                                  \--wan2-- isp2 (198.51.100.1, DHCP) --up-- inet
 #   inet: 203.0.113.10, 2001:db8:99::10 (servers, probe target)
+#   ISP1 delegates from 2001:db8:100::/48, ISP2 from 2001:db8:200::/48; each drops
+#   packets from the other's prefix (BCP 38)
 set -u
 pass=0
 failed=0
@@ -82,6 +86,11 @@ ip -n inet -6 addr add 2001:db8:91:2::2/64 dev up2 nodad
 ip -n inet route add 192.0.2.0/24 via 10.91.1.1
 ip -n inet route add 198.51.100.0/24 via 10.91.2.1
 ip -n inet -6 route add 2001:db8:10::/64 via 2001:db8:91:1::1
+ip -n inet -6 route add 2001:db8:100::/48 via 2001:db8:91:1::1
+ip -n inet -6 route add 2001:db8:200::/48 via 2001:db8:91:2::1
+ns isp1 nft add table inet bcp38 \; add chain inet bcp38 f '{ type filter hook forward priority -10; }' \; add rule inet bcp38 f ip6 saddr 2001:db8:200::/48 counter drop
+ns isp2 nft add table inet bcp38 \; add chain inet bcp38 f '{ type filter hook forward priority -10; }' \; add rule inet bcp38 f ip6 saddr 2001:db8:100::/48 counter drop
+ns lan sysctl -qw net.ipv6.conf.eth0.accept_ra=2 # SLAAC from the router's RAs (forwarding is on here)
 # what reaches the internet through each ISP (the source shows the NAT too).
 # Inline counters survive "nft reset counters", so a reset loads the table again.
 reset_counts() {
@@ -95,16 +104,18 @@ table inet count {
     tcp dport 7000 counter
     ip6 daddr 2001:db8:99::11 icmpv6 type echo-request counter
     ip saddr 10.1.0.0/16 counter
+    ip6 saddr 2001:db8:100::/48 counter
+    ip6 saddr 2001:db8:200::/48 counter
   }
 }
 EOF
 	done
 }
 reset_counts
-count() { # count NS RULE-INDEX (1 ping, 2 tcp 7000, 3 ping6, 4 un-NATed)
+count() { # count NS RULE-INDEX (1 ping, 2 tcp 7000, 3 ping6, 4 un-NATed, 5/6 from ISP1's/ISP2's prefix)
 	ns "$1" nft list chain inet count c | grep counter | sed -n "${2}p" | sed 's/.*packets \([0-9]*\).*/\1/'
 }
-hold() { [ "${HOLD:-}" = "$1" ] && sleep 100000; } # HOLD=start|ipv6|end keeps the lab there
+hold() { [ "${HOLD:-}" = "$1" ] && sleep 100000; } # HOLD=start|ipv6|pd|end keeps the lab there
 # servers in "inet": a TCP sink on 7000 and UDP sinks
 ns inet sh -c 'while true; do nc -l -p 7000 >/dev/null; done' &
 sinks=$!
@@ -115,6 +126,10 @@ for i in 1 2; do
 	cat >/tmp/isp$i.conf <<EOF
 router-id $net.1
 api socket /run/isp$i.sock
+ipv6 local pool CUST 2001:db8:${i}00::/48 56
+ipv6 dhcp pool eth0
+ prefix-delegation pool CUST lifetime 600 300
+!
 interface eth0
  ip address $net.1 255.255.255.0
 !
@@ -312,6 +327,39 @@ for n in 1 2 3; do
 done
 
 hold ipv6
+echo "== DHCPv6 prefix delegation on both uplinks =="
+conf "interface wan1" " ipv6 dhcp client pd hint ::/56" "interface wan2" " ipv6 dhcp client pd hint ::/56" \
+	"interface lan" " ipv6 address dhcp-pd subnet-id 1" " ipv6 nd ra" " ipv6 nd ra interval 4"
+wait_for 60 "a prefix from each ISP (show wan uplinks detail)" sh -c 'o=$(bgprouter cli -c "show wan uplinks detail"); echo "$o" | grep -q "Delegated prefix 2001:db8:100::/56, preferred" && echo "$o" | grep -q "Delegated prefix 2001:db8:200::/56, preferred"'
+wait_for 20 "both uplinks active" sh -c '[ $(bgprouter cli -c "show wan uplinks" | grep -c " active ") = 2 ]'
+check "source rules for both prefixes (602/612 and 601/611)" sh -c 'r=$(ip -6 rule); echo "$r" | grep -q "^611:.*from 2001:db8:100::/56 lookup 1000301" && echo "$r" | grep -q "^612:.*from 2001:db8:200::/56 lookup 1000302" && echo "$r" | grep -q "^601:.*from 2001:db8:100::/56 lookup main suppress_prefixlength 0"'
+wait_for 30 "the LAN host has an address from each prefix (SLAAC, after DAD)" sh -c 'a=$(ip -n lan -6 addr show dev eth0 | grep -v tentative); echo "$a" | grep -q "inet6 2001:db8:100:1:" && echo "$a" | grep -q "inet6 2001:db8:200:1:"'
+a1=$(ip -n lan -6 addr show dev eth0 | sed -n 's/.*inet6 \(2001:db8:100:1:[^/]*\).*/\1/p' | head -1)
+a2=$(ip -n lan -6 addr show dev eth0 | sed -n 's/.*inet6 \(2001:db8:200:1:[^/]*\).*/\1/p' | head -1)
+echo "    host addresses $a1 $a2"
+reset_counts
+check "source routing: from ISP1's prefix out through ISP1" sh -c "ip netns exec lan ping -6 -c 5 -i 0.2 -W 1 -I $a1 2001:db8:99::11"
+check "source routing: from ISP2's prefix out through ISP2" sh -c "ip netns exec lan ping -6 -c 5 -i 0.2 -W 1 -I $a2 2001:db8:99::11"
+p1=$(count isp1 5); p2=$(count isp2 6); x1=$(count isp1 6); x2=$(count isp2 5)
+echo "    ISP1 saw $p1 from its prefix and $x1 from ISP2's; ISP2 $p2 and $x2"
+check "each prefix only through its own ISP" sh -c "[ $p1 -ge 5 ] && [ $p2 -ge 5 ] && [ $x1 = 0 ] && [ $x2 = 0 ]"
+check "address selection: ISP2's address towards 2001:db8:2ff::1" sh -c "ip -n lan -6 route get 2001:db8:2ff::1 | grep -q 'src $a2'"
+hold pd
+ip link set wan2 down
+wait_for 10 "ISP2 down (link down)" sh -c 'bgprouter cli -c "show wan uplinks" | grep "^ISP2 " | grep -q "link down"'
+wait_for 15 "ISP2's LAN prefix deprecated on the host" sh -c "ip -n lan -6 addr show dev eth0 | grep -A1 'inet6 $a2/' | grep -q deprecated"
+check "ISP1's LAN prefix still preferred" sh -c "! ip -n lan -6 addr show dev eth0 | grep -A1 'inet6 $a1/' | grep -q deprecated"
+check "show wan uplinks detail: deprecated" sh -c 'bgprouter cli -c "show wan uplinks detail" | grep -q "2001:db8:200::/56, deprecated on the LANs"'
+check "log: LAN prefixes deprecated" grep -q "LAN prefixes of a failed uplink deprecated.*ISP2" /tmp/router.log
+check "address selection avoids the deprecated address" sh -c "! ip -n lan -6 route get 2001:db8:2ff::1 | grep -q 'src $a2'"
+check "new connections from ISP1's prefix still work" ip netns exec lan ping -6 -c 2 -W 1 -I "$a1" 2001:db8:99::11
+ip link set wan2 up
+ip addr add 2001:db8:2::2/64 dev wan2 nodad 2>/dev/null
+wait_for 20 "ISP2 back" sh -c 'bgprouter cli -c "show wan uplinks" | grep "^ISP2 " | grep -q " active "'
+wait_for 15 "ISP2's LAN prefix preferred again" sh -c "ip -n lan -6 addr show dev eth0 | grep -A1 'inet6 $a2/' | grep -q 'preferred_lft [1-9]'"
+check "address selection uses ISP2's address again" sh -c "ip -n lan -6 route get 2001:db8:2ff::1 | grep -q 'src $a2'"
+wait_for 15 "from ISP2's prefix through ISP2 again" ip netns exec lan ping -6 -c 2 -W 1 -I "$a2" 2001:db8:99::11
+
 echo "== DHCP gateway change =="
 sed -i 's/default-router 192.0.2.1/default-router 192.0.2.254/' /tmp/isp1.conf
 ip -n isp1 addr add 192.0.2.254/24 dev eth0
@@ -320,10 +368,10 @@ wait_for 90 "ISP1's table follows the new DHCP gateway" sh -c 'ip route show tab
 
 echo "== removal =="
 kill $longpid $long2 2>/dev/null
-conf "interface wan2" " no ip address dhcp" "exit" "no wan uplink ISP1" "no wan uplink ISP2"
+conf "interface wan1" " no ipv6 dhcp client pd" "interface wan2" " no ip address dhcp" " no ipv6 dhcp client pd" "interface lan" " no ipv6 address dhcp-pd subnet-id 1" "exit" "no wan uplink ISP1" "no wan uplink ISP2"
 sleep 3
 check "nftables table removed" sh -c '! nft list table inet bgprouter_mwan'
-check "rules removed" sh -c '! ip rule | grep -qE "^6[0-4][0-9]:"'
+check "rules removed" sh -c '! ip rule | grep -qE "^6[0-4][0-9]:" && ! ip -6 rule | grep -qE "^6[0-4][0-9]:"'
 check "tables flushed" sh -c '[ -z "$(ip route show table 1000301)" ] && [ -z "$(ip route show table 1000302)" ]'
 hold end
 kill $rpid $sinks 2>/dev/null

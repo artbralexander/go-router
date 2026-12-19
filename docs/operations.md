@@ -813,7 +813,7 @@ Docker daemon: one privileged container with network namespaces, no compose proj
 
 | Lab | Checks |
 |---|---|
-| `bash lab/mwan/verify.sh` | Two DHCP uplinks (ISPs are bgprouter DHCP servers), probes bound to each uplink, failover order, a long-lived connection and its mark, 3:1 weighted balancing, per-source hashing, an upstream failure with the link up, flushing, recovery, a link failure, IPv6, a DHCP gateway change, clean removal. About 4 minutes |
+| `bash lab/mwan/verify.sh` | Two DHCP uplinks (ISPs are bgprouter DHCP servers), probes bound to each uplink, failover order, a long-lived connection and its mark, 3:1 weighted balancing, per-source hashing, an upstream failure with the link up, flushing, recovery, a link failure, IPv6, DHCPv6-PD from both ISPs (source routing past BCP 38 filters, deprecation of the failed uplink's LAN prefix on the host, recovery), a DHCP gateway change, clean removal. 89 checks, about 5 minutes |
 | `bash lab/vrrp/verify.sh` | Two routers and a host, in the global table and again in VRF `blue`: election, master loss with gratuitous ARP, preempt delay, tracked uplink failure, live priority change, sync group fault, virtual MAC, removal |
 | `bash lab/ha/verify.sh` | Conntrack synchronisation ([ha.md](ha.md#lab)): two NAT/zone-firewall routers in a VRRP pair, long-lived TCP and UDP flows (lab/ha/flow.go) through a planned and an unexpected failover (`kill -9` and links down), same NAT binding, zones still drop unsolicited traffic, a flow started on the new master, the dead router's return and bulk transfer, split brain; global table and LAN in VRF `red`. About 2 minutes |
 
@@ -824,6 +824,8 @@ Log lines:
 | `multi-wan uplink down` (`uplink`, `reason`) | The uplink stopped carrying new connections: shut down, interface missing or down, no gateway or DHCP lease, or its track down |
 | `multi-wan uplink up` | It is healthy again |
 | `multi-wan: connections of a failed uplink flushed` | `flush-connections` deleted this many connections |
+| `multi-wan: LAN prefixes of a failed uplink deprecated` at WARN (`uplink`, `prefix`) | The uplink delegated a prefix and went down: RAs now carry its LAN subnets with preferred lifetime 0 and a valid lifetime of at most 2 hours ([multi-wan.md](multi-wan.md#ipv6-prefix-delegation-on-several-uplinks)) |
+| `multi-wan: LAN prefixes of an uplink preferred again` | The uplink is healthy again and its LAN prefixes are advertised with the delegated lifetimes |
 | `multi-wan: kernel update` at WARN | A kernel step failed (nftables, ip rule, route); it is retried every second |
 | `VRRP state` (`interface`, `group`, `family`, `vrf`, `state`, `was`, `master`, `priority`, `reason`) | A group changed state |
 | `VRRP split brain: another master advertises while this router is master` at WARN (`other`) | One-way VRRP failure or a filter: both routers answer for the addresses; `VRRP split brain over` when it ends |
@@ -914,6 +916,7 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | An iBGP session fails with `Bad BGP Identifier` | Both routers have the same router ID, which RFC 6286 allows only between different ASes. Give each its own `router-id`. |
 | Neighbors send traffic elsewhere after maintenance; FRR shows `Community: graceful-shutdown` and local preference 0 for our routes | `bgp graceful-shutdown` is still configured (`show running-config \| include graceful-shutdown`); remove it. The log says `graceful shutdown on=false` and the routes are re-advertised without the community. See [routing.md](routing.md#graceful-shutdown). |
 | A route leaked from VRF A is in `show ip route vrf B` (`V`, `(vrf A)`) but B's BGP neighbors do not get it | Only routes in A's BGP table go into B's BGP: `show vrf leaks B` says `BGP no` for the others; add `redistribute PROTO` or a `network` statement in `address-family ipv4 vrf A`. A better path of B's own also wins in B's BGP. See [vrf-vpn.md](vrf-vpn.md#local-route-leaking). |
+| LAN hosts lose IPv6 from one prefix with two PD uplinks | `show wan uplinks detail` shows each uplink's delegated prefix; `ip -6 rule` must have `from PREFIX lookup 100030N` for it, or the other ISP drops the packets (BCP 38). A prefix still preferred while its uplink is down means the LAN lacks `ipv6 nd ra` |
 | A multi-WAN uplink stays `down` | `show wan uplinks` names the reason: `no DHCP lease` (`show dhcp client`), `track N down` (the probe must use `source-interface` of the uplink; `show ip sla statistics`), `link down`. See [multi-wan.md](multi-wan.md#troubleshooting) |
 | A multi-WAN uplink goes `down (track N down)` a second or two after its link came back, then `up` again | Its probe was sent between the link coming back and the uplink's routes being written again, so it left on-link and timed out. The routes are rewritten as soon as the link monitor reports the link (`link state changed` in the log); if that line is missing the monitor is not running and they wait for the next one-second check. A track `delay down` longer than one probe interval rides it out |
 | Connections through a failed uplink hang for minutes | Add `flush-connections` to the uplink, so that they are deleted when it goes down and start again elsewhere |
@@ -1166,9 +1169,9 @@ restart:`. Things to know:
   delays that until `select-defer-time` (default: `restart-time`). Neighbors that are shut
   down, dynamic or do not do graceful restart are not waited for.
 - The other kernel state already survives a restart: nftables rules and conntrack
-  (NAT bindings), VRF devices and addresses. OSPF and IS-IS routes and static routes are
-  removed and written again, as before (no OSPF/IS-IS graceful restart as the restarting
-  router).
+  (NAT bindings), VRF devices and addresses. OSPF routes survive too when OSPF restarts
+  gracefully as well (`nsf ietf`, see [OSPF graceful restart](#ospf-graceful-restart)); IS-IS
+  and static routes are removed and written again, as before.
 - On VPP the dataplane restarts with the daemon, so forwarding is interrupted anyway; the
   router then says so to the neighbors (no forwarding bit) and they flush at once.
 
@@ -1256,6 +1259,57 @@ adjacency is dropped (`session protection duration expired`) and the session wit
 |---|---|---|
 | `LDP Session Protection: incomplete` in `show mpls ldp neighbor` | the neighbor's configuration | The neighbor must answer targeted hellos: session protection there too, or `mpls ldp discovery targeted-hello accept` (FRR: `discovery targeted-hello accept`). The transport address must be reachable over the IGP. |
 | The session went down with the link although protected | the `for ACL` access list, and the IGP route to the neighbor's transport address | The ACL matches the neighbor's LDP router ID. Without another IGP path to the transport address the targeted hellos fail too. |
+
+### OSPF graceful restart
+
+With `nsf ietf` under `router ospf` (or `graceful-restart` under `ipv6 router ospf`; see
+[configuration.md](configuration.md#ospf-graceful-restart)), a planned restart keeps the
+OSPF routes in the kernel and the neighbors keep this router in their topology: they must
+be helpers (bgprouter is by default; FRR needs `graceful-restart helper enable`). The log:
+
+- old process: `graceful restart: grace LSAs sent proto=ospf interfaces=N grace_period=...`,
+  then `graceful stop: IGP routes stay in the kernel`;
+- new process: `graceful restart: restarting proto=ospf kernel_routes_kept=N grace_left=...`,
+  then `graceful restart: done proto=ospf reason="adjacencies re-formed" after=...
+  stale_routes_deleted=N`. Other reasons: `grace period expired` (a neighbor did not come
+  back in time) and `router LSA of X lacks this router` / `network LSA of X lacks this
+  router` (the helper gave up).
+
+`show ip ospf` and `show ipv6 ospf` show `Graceful restart: enabled, grace period N s;
+helper enabled`, during a restart `Graceful restart in progress: ... left`, afterwards
+`Last graceful restart: <reason> after <time>, N kernel routes kept, N stale routes
+deleted`, and `Helping N restarting neighbors` while this router helps. The JSON
+(`/api/ospf`, `/api/ospf6`) has the same under `graceful_restart`.
+
+Things to know:
+
+- The new process must start within the grace period (`restart-interval`, default 120 s);
+  later it starts normally, and the neighbors have dropped it by then.
+- While restarting, OSPF routes are not in the RIB (the kernel keeps them): `show ip route
+  ospf` is empty for a second or two, and redistribution of OSPF into BGP waits too. BGP's
+  own restart sweep waits for the OSPF restart.
+- A crash (`kill -9`) or a full stop is not graceful: no grace LSA, no marker. The neighbors
+  drop the adjacency after the dead interval, as before.
+- Graceful stop waits up to one second for the neighbors to acknowledge the grace LSAs.
+- On VPP the dataplane restarts with the daemon, so forwarding stops anyway.
+- IS-IS has no graceful restart.
+
+| Symptom | Check | Action |
+|---|---|---|
+| Neighbors dropped the router during a planned restart | Did the old process log `grace LSAs sent`? On FRR: `show ip ospf graceful-restart helper detail`, and `debug ospf graceful-restart` | Configure helper mode on the neighbor (FRR: `graceful-restart helper enable`). A FRR helper with `strict-lsa-checking` (its default) gives up when the topology changes during the restart. |
+| `graceful restart: done reason="grace period expired"` | Which neighbor did not reach Full in `show ip ospf neighbor` | The neighbor was slow or down; raise `nsf ietf restart-interval`, or check its log. |
+| The restart was not graceful although `nsf ietf` is configured | `ls /run/bgprouter/` for `api.sock.full-stop`; the start time against the grace period | `rc-service bgprouter stop` is a full stop; a start after the grace period is a normal start. |
+| An old OSPF route stays in the kernel after a restart | `ip route show proto ospf`; `stale_routes_not_deleted` in `/api/ospf` | The sweep deletes only routes with protocol `ospf` in the main table; run with `-debug` to see why the kernel refused one. |
+
+**Lab.** `bash lab/gr/igp.sh` (after `docker compose build gorouter`, in your private
+daemon; about 2.5 minutes) runs FRR 10.2.1's ospfd and ospf6d and bgprouter on a broadcast
+link (hello 1 s, dead 4 s) with a host pinging FRR's loopback every 50 ms over IPv4 and
+IPv6. It restarts bgprouter gracefully (down for 5 s, past the dead interval), checks that
+the kernel and FRR keep the routes, FRR helps, the restart ends with "adjacencies
+re-formed", the DR does not change and a planted stale `proto ospf` route is swept; then a
+full stop (routes removed, no grace LSA); then restarts FRR's ospfd and ospf6d gracefully
+(`graceful-restart prepare ip ospf`) with bgprouter as the helper. Measured: 0% loss of 300
+pings per family in both directions.
 
 ### BGP waiting for BFD
 

@@ -50,6 +50,7 @@ type OSPF6 struct {
 	qol ospf6QoL       // protocols area (igp_policy.go)
 	thr ospfThrottler  // timers throttle spf/lsa (ospf_throttle.go)
 	mm  ospf6MaxMetric // max-metric router-lsa (ospf6_maxmetric.go)
+	gr  igpGR          // graceful restart, restarting side (ospf6_gr.go)
 
 	bfd       *BFD
 	ctx       context.Context
@@ -286,6 +287,7 @@ func (o *OSPF6) watchIfaces() {
 func (o *OSPF6) Run(ctx context.Context) error {
 	o.mu.Lock()
 	o.ctx = ctx // under the lock: reconfigure reads it
+	o.grBegin() // ospf6_gr.go
 	for _, ic := range o.cfg.Interfaces {
 		i, err := o.initIface(ctx, ic)
 		if err != nil {
@@ -400,6 +402,7 @@ func (o *OSPF6) timers() {
 	o.watchIfaces()
 	o.maxMetricTick() // ospf6_maxmetric.go
 	now := time.Now()
+	o.grTick(now) // ospf6_gr.go
 	for _, i := range o.ifaces {
 		if i.passive {
 			continue
@@ -461,7 +464,7 @@ func (o *OSPF6) timers() {
 		}
 		o.spfDirty = true
 	}
-	o.runPending() // originate and run SPF, now or when throttling allows (ospf_throttle.go)
+	o.runPending() // originate and run SPF, now or when throttling allows (ospf_throttle.go); not while restarting gracefully (ospf6_gr.go)
 }
 
 func (o *OSPF6) inAnyRxmt(k lsa6Key) bool {
@@ -599,6 +602,10 @@ func (o *OSPF6) recvHello(i *ospf6Iface, h ospf6Header, body []byte, src netip.A
 		i.nbrs[h.RouterID] = n
 		o.log.Info("new neighbor", "if", i.ifc.Name, "nbr", u32ToAddr(h.RouterID), "addr", src)
 	}
+	if n.helper {
+		n.last = time.Now() // helping it restart: no state change until helper mode ends (RFC 5187)
+		return
+	}
 	oldPrio, oldDR, oldBDR := n.prio, n.dr, n.bdr
 	n.addr, n.ifID, n.prio, n.dr, n.bdr, n.last = src, hp.IfaceID, hp.Priority, hp.DR, hp.BDR, time.Now()
 	if n.state == nbrDown {
@@ -616,12 +623,13 @@ func (o *OSPF6) recvHello(i *ospf6Iface, h ospf6Header, body []byte, src netip.A
 			o.setNbrState(n, nbrTwoWay)
 			needElect = true
 		}
-	} else if n.state >= nbrTwoWay {
+	} else if n.state >= nbrTwoWay && !n.helper { // a restarting neighbour stays (RFC 5187)
 		o.setNbrState(n, nbrInit)
 		o.clearLists(n)
 		needElect = true
 	}
 	if !i.p2p {
+		o.grHello(i, hp) // ospf6_gr.go
 		if i.state == "Waiting" && (hp.BDR == n.rid || (hp.DR == n.rid && hp.BDR == 0)) {
 			needElect = true
 		}
@@ -1186,6 +1194,7 @@ func (o *OSPF6) install(l *lsa6) {
 	o.lsdb[l.lsa6Key] = l
 	if old == nil || !bytes.Equal(old.body(), l.body()) || (old.Age() == ospf6MaxLSAAge) != (l.Age() == ospf6MaxLSAAge) {
 		o.spfDirty = true
+		o.grLSAChanged(l) // ospf6_gr.go
 		if l.Type == lsa6Link {
 			o.dirty = true
 		}

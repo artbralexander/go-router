@@ -72,6 +72,7 @@ type OSPF struct {
 	qol      ospfQoL       // protocols area: policy, default origination, max-metric (igp_policy.go)
 	thr      ospfThrottler // timers throttle spf/lsa (ospf_throttle.go)
 	ldps     ospfLDPSync   // mpls ldp sync (ldp_igp_sync.go)
+	gr       igpGR         // graceful restart, restarting side (ospf_gr.go)
 
 	bfd       *BFD
 	ctx       context.Context
@@ -267,6 +268,7 @@ func (o *OSPF) watchIfaces() {
 func (o *OSPF) Run(ctx context.Context) error {
 	o.mu.Lock()
 	o.ctx = ctx // under the lock: reconfigure reads it (watchIfaces)
+	o.grBegin() // ospf_gr.go
 	for _, ic := range o.cfg.Interfaces {
 		i, err := o.initIface(ctx, ic)
 		if err != nil {
@@ -390,6 +392,7 @@ func (o *OSPF) timers() {
 	o.watchIfaces()
 	o.maxMetricTick()
 	now := time.Now()
+	o.grTick(now)      // ospf_gr.go
 	o.ldpSyncTick(now) // ldp_igp_sync.go
 	for _, i := range o.ifaces {
 		if i.passive {
@@ -452,7 +455,7 @@ func (o *OSPF) timers() {
 		}
 		o.spfDirty = true
 	}
-	o.runPending() // originate and run SPF, now or when throttling allows (ospf_throttle.go)
+	o.runPending() // originate and run SPF, now or when throttling allows (ospf_throttle.go); not while restarting gracefully (ospf_gr.go)
 }
 
 func (o *OSPF) inAnyRxmt(k lsaKey) bool {
@@ -585,6 +588,12 @@ func (o *OSPF) recvHello(i *ospfIface, h ospfHeader, body []byte, src netip.Addr
 		i.nbrs[src] = n
 		o.log.Info("new neighbor", "if", i.ifc.Name, "nbr", u32ToAddr(h.RouterID), "addr", src)
 	}
+	if n.helper {
+		// helping it restart: it stays adjacent and the DR stays what it was until
+		// helper mode ends (RFC 3623 3.2), whatever its hellos say meanwhile
+		n.last = time.Now()
+		return
+	}
 	oldPrio, oldDR, oldBDR := n.prio, n.dr, n.bdr
 	n.rid, n.prio, n.dr, n.bdr, n.options, n.last = h.RouterID, hp.Priority, hp.DR, hp.BDR, hp.Options, time.Now()
 	if n.state == nbrDown {
@@ -602,12 +611,13 @@ func (o *OSPF) recvHello(i *ospfIface, h ospfHeader, body []byte, src netip.Addr
 			o.setNbrState(n, nbrTwoWay)
 			needElect = true
 		}
-	} else if n.state >= nbrTwoWay {
+	} else if n.state >= nbrTwoWay && !n.helper { // a restarting neighbour stays (RFC 3623 3.2)
 		o.setNbrState(n, nbrInit) // 1-WayReceived
 		o.clearLists(n)
 		needElect = true
 	}
 	if !i.noDR() {
+		o.grHello(i, hp) // ospf_gr.go
 		if i.state == "Waiting" && (hp.BDR == src || (hp.DR == src && hp.BDR.IsUnspecified())) {
 			o.elect(i) // BackupSeen
 			needElect = false
@@ -1031,6 +1041,9 @@ func (o *OSPF) recvLSR(n *ospfNbr, b []byte) {
 	for ; len(b) >= 12; b = b[12:] {
 		typ := uint8(binary.BigEndian.Uint32(b[0:]))
 		k := lsaKey{Type: typ, ID: binary.BigEndian.Uint32(b[4:]), Adv: binary.BigEndian.Uint32(b[8:]), Area: scopeKey(typ, n.ifc.area)}
+		if typ == lsaOpaqueLink {
+			k.Area = uint32(n.ifc.ifc.Index) // link-local scope: keyed by the interface
+		}
 		if l := o.lsdb[k]; l != nil {
 			ls = append(ls, l)
 		}
@@ -1177,6 +1190,7 @@ func (o *OSPF) install(l *ospfLSA) {
 	o.lsdb[l.lsaKey] = l
 	if old == nil || !bytes.Equal(old.body(), l.body()) || (old.Age() == maxAge) != (l.Age() == maxAge) {
 		o.spfDirty = true
+		o.grLSAChanged(l) // ospf_gr.go
 	}
 }
 
@@ -1538,7 +1552,8 @@ type OSPFStatus struct {
 	// protocols area: links advertised with the maximum metric, default originated
 	MaxMetric        bool           `json:"max_metric,omitempty"`
 	DefaultOriginate bool           `json:"default_originate,omitempty"`
-	SPF              *OSPFSPFStatus `json:"spf,omitempty"` // ospf_throttle.go
+	SPF              *OSPFSPFStatus `json:"spf,omitempty"`              // ospf_throttle.go
+	GR               *IGPGRStatus   `json:"graceful_restart,omitempty"` // ospf_gr.go
 }
 
 func (o *OSPF) Status() OSPFStatus {
@@ -1583,6 +1598,7 @@ func (o *OSPF) Status() OSPFStatus {
 	}
 	st.ABR, st.ASBR = o.isABR(), len(o.redist) > 0
 	st.MaxMetric, st.DefaultOriginate = o.qol.maxMetric, o.qol.defOrig
+	st.GR = o.grStatus()
 	for id, a := range o.areas {
 		if len(a.ifaces) == 0 {
 			continue

@@ -184,7 +184,7 @@ See [multi-wan.md](multi-wan.md) and [vrrp.md](vrrp.md).
 | Command | Shows |
 |---|---|
 | `show wan uplinks` | One line per uplink: state (active, standby, down, shutdown), gateways, track and its state, weight, metric, share of new IPv4 and IPv6 connections, since when, and why it is down |
-| `show wan uplinks detail` | Per uplink also: interface, DHCP client state, address, gateways per family, mark, table, changes, flushed connections and new connections the balancer gave it |
+| `show wan uplinks detail` | Per uplink also: interface, DHCP client state, address, gateways per family, the delegated IPv6 prefix and whether its LAN prefixes are `preferred` or `deprecated on the LANs` (JSON `delegated_prefix`, `prefix_deprecated`), mark, table, changes, flushed connections and new connections the balancer gave it |
 | `show vrrp` | Every VRRP group in detail (same as `show vrrp detail`) |
 | `show vrrp detail` | Per group: state and reason, since when, virtual addresses and MAC, interval, preemption and delay, priority (effective and configured), tracked objects and their state, sync group, master router and its interval, counters |
 | `show vrrp brief` | One line per group: interface, group, family, priority, interval, owner, preemption, state, master address, group address |
@@ -380,14 +380,14 @@ See [multi-wan.md](multi-wan.md) and [vrrp.md](vrrp.md).
 
 | Command | Shows |
 |---|---|
-| `show ip ospf` | OSPF information |
+| `show ip ospf` | OSPF information, including graceful restart (configured, in progress, last restart, neighbors helped) |
 | `show key chain` | Key chains: each key's algorithm, whether it has a key string, its send and accept lifetimes, whether they hold now, and the key a protocol sends with (`(sending)`); never the key strings |
 | `show key chain WORD` | One key chain |
 | `show ip ospf neighbor` | Neighbor list; on `non-broadcast` and `point-to-multipoint non-broadcast` interfaces a configured neighbor not heard from is listed as `Down` with router ID 0.0.0.0 |
 | `show ip ospf interface` | Interface information (`Network Type BROADCAST`, `POINT-TO-POINT`, `POINT-TO-MULTIPOINT`, `POINT-TO-MULTIPOINT NON-BROADCAST` or `NON-BROADCAST`; no DR on the point-to-point types); with authentication, a line naming it (`Cryptographic authentication enabled, key chain K, sending with key id 1 (hmac-sha-256)`); with `mpls ldp sync` on an LDP interface, `LDP-IGP sync achieved`, `LDP-IGP sync not achieved: maximum metric`, `... holddown expired: normal metric` or `LDP-IGP sync disabled on this interface` (`/api/ospf` field `ldp_sync`) |
 | `show ip ospf database` | Database summary |
 | `show ip ospf route` | OSPF routing table |
-| `show ipv6 ospf` | OSPFv3 information |
+| `show ipv6 ospf` | OSPFv3 information, including graceful restart |
 | `show ipv6 ospf neighbor` | Neighbor list |
 | `show ipv6 ospf interface` | Interface information |
 | `show ipv6 ospf database` | Database summary |

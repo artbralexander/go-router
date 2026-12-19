@@ -339,6 +339,9 @@ func (o *IGPOptions) validateThrottle() error {
 // runPending originates our LSAs and runs SPF when they are wanted, at once or,
 // under throttling, when the back-off allows. Caller holds o.mu.
 func (o *OSPF) runPending() {
+	if o.gr.frozen() { // restarting gracefully: wait for the adjacencies (ospf_gr.go)
+		return
+	}
 	now := time.Now()
 	if o.dirty && o.thr.origReady(o.cfg.LSAThrottle, now) {
 		o.originateAll()
@@ -374,6 +377,9 @@ func (o *OSPF) throttleWake() {
 
 // runPending is the OSPFv3 twin of (*OSPF).runPending.
 func (o *OSPF6) runPending() {
+	if o.gr.frozen() { // restarting gracefully: wait for the adjacencies (ospf_gr.go)
+		return
+	}
 	now := time.Now()
 	if o.dirty && o.thr.origReady(o.cfg.LSAThrottle, now) {
 		o.originateAll()

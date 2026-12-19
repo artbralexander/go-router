@@ -1859,31 +1859,67 @@ unreachable there. The transit area must be a normal area (not the backbone, stu
 There is no per-link authentication or timers: it uses the backbone's. JSON:
 `virtual_links` on an entry of `ospf.areas`. Verified against FRR in `lab/ospfvl`.
 
-## OSPF graceful restart (helper)
+## OSPF graceful restart
 
 ```
 router ospf 1
- graceful-restart helper disable     ! helper mode is on by default
+ nsf ietf                            ! restart gracefully (RFC 3623); grace period 120 s
+ nsf ietf restart-interval 60        ! ... announcing a 60 s grace period (1-1800)
+ nsf ietf helper strict-lsa-checking ! as a helper, give up on a topology change
+ graceful-restart helper disable     ! do not help restarting neighbors (helping is on by default)
+!
+ipv6 router ospf 1
+ graceful-restart restart-interval 60 ! OSPFv3 (RFC 5187), IOS XE spelling
+ graceful-restart helper strict-lsa-checking
 ```
 
-RFC 3623 helper mode. Hellos and database exchange advertise the O-bit (opaque LSAs). When a
-full neighbor floods a Grace-LSA, this router keeps the adjacency in its router LSA and keeps
-the routes for the grace period although the neighbor goes silent. Helper mode ends when the
-Grace-LSA is flushed or its period runs out. The restarting side is not implemented: when
-this router reloads, its adjacencies re-form from scratch. `show ip ospf neighbor` JSON
-carries `graceful_restart_helper`. Verified against FRR in `lab/ospfgr` (FRR
-`capability opaque` and `graceful-restart prepare ip ospf`).
+Both modes accept every spelling: IOS XE's `nsf ietf [restart-interval N]` (OSPFv2) and
+`graceful-restart [restart-interval N]` (OSPFv3), and FRR's `graceful-restart [grace-period
+N]`. They render as shown above. JSON: `ospf.graceful_restart` and `ospf6.graceful_restart`,
+with `restart`, `grace_period` (seconds, 0 = 120) and `helper_strict_lsa_checking`;
+`graceful_restart_helper_disable` stays where it was. Nothing changes until `nsf ietf` or
+`graceful-restart` is configured, and changing these lines does not reset adjacencies.
+
+**Restarting side.** With `nsf ietf`, a planned stop of the daemon (`rc-service bgprouter
+restart`, `SIGTERM` to a daemon started by hand, a change that needs a full restart) is
+graceful, as with [BGP graceful restart](#bgp-graceful-restart):
+
+- before it stops, the router floods a grace LSA on every OSPF interface (OSPFv2: opaque
+  link-local LSA type 9, opaque type 3, with the grace period, reason "software restart" and,
+  on broadcast networks, the interface address; OSPFv3: LSA 0x000B), waits up to one second
+  for the acknowledgements, and then changes nothing the neighbors can see;
+- the kernel keeps the OSPF routes, and a marker file `api.sock.gr-ospf` (or `.gr-ospf6`) next
+  to the API socket records the stop and the grace period;
+- the new process re-forms its adjacencies but neither originates LSAs nor computes routes; on
+  a broadcast network it takes the DR and BDR its neighbors report instead of electing anew;
+- it ends the restart when every adjacency of its pre-restart router LSA (the copy its
+  neighbors give back) is full again, when a neighbor's LSA no longer lists it (the helper
+  gave up), or when the grace period runs out; then it originates its LSAs with higher sequence
+  numbers, flushes the grace LSAs, computes the routes, writes them to the kernel and deletes
+  the kernel OSPF routes the previous process left that it did not write again;
+- BGP's own restart waits for the IGPs: its sweep runs only after every IGP restart ended (plus
+  two seconds), so BGP routes whose next hops resolve through OSPF are written first.
+
+A process that starts after the grace period has run out, or after a crash (no marker), starts
+normally. `rc-service bgprouter stop` is a full stop: routes removed, no grace LSA. The
+neighbors must be helpers: bgprouter is one by default, FRR needs `graceful-restart helper
+enable` under `router ospf` (and `ipv6 router ospf`).
+
+**Helper side.** RFC 3623 helper mode. Hellos and database exchange advertise the O-bit
+(opaque LSAs). When a full neighbor floods a Grace-LSA, this router keeps the adjacency in its
+router LSA and keeps the routes for the grace period although the neighbor goes silent; while
+it helps, the neighbor's hellos change neither its state nor the segment's DR (RFC 3623 3.2).
+Helper mode ends when the Grace-LSA is flushed or its period runs out, and, with
+`strict-lsa-checking` (off by default, as on IOS; FRR has it on), as soon as an LSA that would
+be flooded to the restarting neighbor changes. `show ip ospf neighbor` JSON carries
+`graceful_restart_helper`. Verified against FRR in `lab/ospfgr` (FRR `capability opaque` and
+`graceful-restart prepare ip ospf`) and `lab/gr/igp.sh` (both directions, with ping loss).
 
 OSPFv3 has the same helper mode (RFC 5187): a link-scope Grace-LSA (type 0x000b) from a full
 neighbor keeps the adjacency and routes for the grace period.
 
-```
-ipv6 router ospf 1
- graceful-restart helper disable
-```
-
-JSON field: `ospf6.graceful_restart_helper_disable`. Covered by unit tests
-(`TestOSPF6GracefulRestartHelper`).
+IS-IS graceful restart (RFC 8706, the restart TLV of RFC 5306) is not implemented: FRR's
+isisd, the reference this router is tested against, supports neither side.
 
 ## OSPFv3 stub area
 
@@ -2631,7 +2667,7 @@ ip dhcp pool lan0
 interface eth0
  ip address dhcp [hostname NAME]      ! WAN: DHCPv4 client
  ipv6 address autoconfig              ! learn the IPv6 default route from RAs
- ipv6 dhcp client pd [hint ::/56]     ! DHCPv6 prefix delegation
+ ipv6 dhcp client pd [hint ::/56]     ! DHCPv6 prefix delegation (on each multi-WAN DHCP uplink, see multi-wan.md)
  ip nat outside
 !
 interface lan0

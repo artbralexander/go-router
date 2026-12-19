@@ -249,6 +249,13 @@ func (c *cliCtx) showUplinks(detail bool) error {
 			fmt.Fprintln(c.out)
 		}
 		fmt.Fprintf(c.out, "  IPv4 gateway %s, IPv6 gateway %s\n", orDash(u.Gateway), orDash(u.Gateway6))
+		if u.Prefix6 != "" {
+			state := "preferred"
+			if u.Deprecated {
+				state = "deprecated on the LANs"
+			}
+			fmt.Fprintf(c.out, "  Delegated prefix %s, %s\n", u.Prefix6, state)
+		}
 		if u.Track != 0 {
 			fmt.Fprintf(c.out, "  Track %d is %s\n", u.Track, upDown(u.TrackUp))
 		}

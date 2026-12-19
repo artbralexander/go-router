@@ -1905,6 +1905,7 @@ func buildIOSGrammar() map[string]*cliNode {
 		}
 	}
 	addOSPFP2MPGrammar(g) // OSPF point-to-multipoint and NBMA (ospf_p2mp.go)
+	addIGPGRGrammar(g)    // IGP graceful restart (ios_igpgr.go)
 	// monitoring: snmp-server, flow, ip http metrics (ios_snmp.go, ios_flow.go)
 	addMonitoringGrammar(g)
 	addBGPTemplateGrammar(g) // peer templates, after every neighbor command (bgp_template.go)
@@ -2913,6 +2914,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 		if o.GRHelperDisable {
 			w(1, "graceful-restart helper disable")
 		}
+		renderIGPGR(w, "graceful-restart", o.GR) // ios_igpgr.go
 		if o.HelloInterval != 0 && o.HelloInterval != 10 {
 			w(1, "hello-interval %d", o.HelloInterval)
 		}
@@ -2960,7 +2962,8 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 		if o.GRHelperDisable {
 			w(1, "graceful-restart helper disable")
 		}
-		if o.LDPSync { // ldp_igp_sync.go
+		renderIGPGR(w, "nsf ietf", o.GR) // ios_igpgr.go
+		if o.LDPSync {                   // ldp_igp_sync.go
 			w(1, "mpls ldp sync")
 		}
 		if o.HelloInterval != 0 && o.HelloInterval != 10 {
