@@ -82,6 +82,9 @@ func (r *Router) configSource(name string, req *http.Request) (string, error) {
 	case "factory", "factory-default":
 		return factoryConfig, nil
 	}
+	if n, ok := strings.CutPrefix(name, "archive:"); ok {
+		name = n
+	}
 	if id, err := strconv.Atoi(name); err == nil {
 		_, text, err := cm.arch.get(id)
 		return text, err
@@ -243,8 +246,18 @@ func (r *Router) registerConfigAPI(mux *http.ServeMux) {
 		if revs == nil {
 			revs = []revision{}
 		}
-		js(w, 200, map[string]any{"path": dir, "maximum": max, "next": cm.arch.nextID(), "revisions": revs,
+		js(w, 200, map[string]any{"backup": cm.backup.status(), "path": dir, "maximum": max, "next": cm.arch.nextID(), "revisions": revs,
 			"running": configHash(runningText(r.config())), "trial": cm.trialInfo(), "boot": cm.bootInfo()})
+	})
+	mux.HandleFunc("POST /api/config/archive/backup", func(w http.ResponseWriter, req *http.Request) {
+		cm := cfgMgr(r.cfgPath)
+		cm.router.Store(r)
+		file, err := cm.backup.run("manual", true)
+		if err != nil {
+			fail(w, &cfgError{code: http.StatusBadGateway, msg: err.Error()})
+			return
+		}
+		js(w, 200, map[string]any{"ok": true, "file": file})
 	})
 	mux.HandleFunc("GET /api/config/archive/{id}", func(w http.ResponseWriter, req *http.Request) {
 		id, err := strconv.Atoi(req.PathValue("id"))

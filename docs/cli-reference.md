@@ -634,7 +634,7 @@ The archive, rollback, confirmed changes, locks, copying and erasing; see
 
 | Command | Shows |
 |---|---|
-| `show archive` | The revision list: maximum, directory, each revision with time, user, source, whether it was saved, comment; a change on trial; a startup configuration that did not load |
+| `show archive` | The revision list: maximum, directory, each revision with time, user, source, whether it was saved, comment; the remote backup (destination, triggers, uploads, failures, last attempt and error); a change on trial; a startup configuration that did not load |
 | `show archive config differences` | Contextual differences from the startup to the running configuration |
 | `show archive config differences WORD` | From that configuration (`running-config`, `startup-config`, a revision number or a file path) to the running configuration |
 | `show archive config differences WORD WORD` | Between any two of them |
@@ -660,6 +660,7 @@ The archive, rollback, confirmed changes, locks, copying and erasing; see
 | `configure revert now`, `configure revert timer MINUTES` | Roll a change on trial back now, or restart its timer |
 | `rollback configuration last N`, `rollback configuration to ID` | Go back N revisions, or to a revision |
 | `clear configuration lock` | Take the lock from the session that holds it |
+| `archive config` | Copy the running configuration to the remote archive `path` now (redacted unless `include-secrets`); prints the file name |
 | `erase startup-config`, `write erase` | Make the startup configuration the factory default (asks; the old one stays in the archive) |
 | `more system:running-config` | The running configuration with its secrets |
 
@@ -794,7 +795,8 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/config/startup` | The startup configuration as IOS text, secrets hidden; a file that does not load comes back as it is, with the reason in `X-Config-Error` |
 | `/api/config/save` | `POST`: `write memory`. Answers the `revision` it saved |
 | `/api/config/validate` | `POST` a configuration: validated only |
-| `/api/config/archive` | The archive: `path`, `maximum`, `next`, `revisions` (`id`, `time`, `user`, `session`, `source`, `comment`, `saved`, `hash`, `size`), `running` (hash), `trial` and `boot` (`startup_error`, `recovered_from`, `unconfirmed`) |
+| `/api/config/archive/backup` | `POST`: `archive config`, upload a copy to the remote path now; answers `file`, or 502 with the error |
+| `/api/config/archive` | The archive: `backup` (remote backups: `url`, `vrf`, `include_secrets`, `write_memory`, `time_period_minutes`, `uploads`, `failures`, `last_attempt`, `last_success`, `last_file`, `last_error`, `last_trigger`, `next_periodic`; null without a URL path), `path`, `maximum`, `next`, `revisions` (`id`, `time`, `user`, `session`, `source`, `comment`, `saved`, `hash`, `size`), `running` (hash), `trial` and `boot` (`startup_error`, `recovered_from`, `unconfirmed`) |
 | `/api/config/archive/{id}` | One revision as IOS text, secrets hidden (`?secrets=1` on the local socket) |
 | `/api/config/diff` | `?from=A&to=B` (`running`, `startup`, `factory`, a revision ID or, on the local socket, a file): contextual differences as text |
 | `/api/config/rollback` | `POST ?to=ID` or `?last=N`, with `confirm=SECONDS` and `comment=`: replace the running configuration with a revision |

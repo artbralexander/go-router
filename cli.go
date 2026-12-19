@@ -469,7 +469,7 @@ func cliTree() *cliNode {
 		kw("configure", "Enter configuration mode",
 			kw("terminal", "Configure from the terminal", configureTerminalNodes()...).do(func(c *cliCtx, _ []string) error { return c.configure() }),
 		).with(configureNodes()...).do(func(c *cliCtx, _ []string) error { return c.configure() }),
-		rollbackNode(), eraseNode(), moreNode(), // cli_cfgmgmt.go
+		rollbackNode(), eraseNode(), moreNode(), archiveExecNode(), // cli_cfgmgmt.go
 		cryptoNode(),
 		kw("write", "Write running configuration to memory",
 			kw("memory", "Write to NV memory").do(func(c *cliCtx, _ []string) error { return c.writeMemory() }),

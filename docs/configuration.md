@@ -84,6 +84,28 @@ directory (revisions already there are read); the old one is left as it is. `no 
 and `no configuration mode exclusive` go back to the defaults. See
 [config-management.md](config-management.md).
 
+Remote backups: a `path` that is a URL is where copies of the running configuration go; a
+`path` that is a directory stays the local revision store, and both may be given.
+
+```
+archive
+ path scp://backup@192.0.2.10/srv/cfg/$h-$t                  ! or sftp://
+ path https://bk:PASSWORD@backup.example.net/cfg/$h-$t.cfg vrf mgmt include-secrets
+ write-memory          ! upload a copy at every "write memory"
+ time-period 1440      ! and every 1440 minutes (1-525600) when the configuration changed
+```
+
+The URL names a file: `$h` is replaced by the host name and `$t` by the UTC time
+(`20261219-100203`); a name without either gets `-$t` appended. `http`/`https` upload with
+PUT (basic authentication from the URL, certificates checked against the system roots, no
+redirects); `scp`/`sftp` run the system's OpenSSH client in batch mode with root's SSH keys
+(a password is refused), learning the server's host key at the first upload
+(`StrictHostKeyChecking=accept-new`). `vrf NAME` uploads through a VRF. Copies are redacted
+(`********`) unless `include-secrets` is given; the HTTP password is itself a secret and
+hidden in `show running-config`. Only one URL `path` is kept (the last). `write-memory` and
+`time-period` need a URL `path`; nothing is uploaded without one. `archive config` (exec)
+uploads a copy at once. Each `path`, `write-memory` and `time-period` line has a `no` form.
+
 ## Global settings
 
 ```
