@@ -27,13 +27,19 @@ func (c *cliCtx) showObjectGroups(name string) error {
 			continue
 		}
 		found = true
-		title := map[string]string{"network": "Network", "service": "Service", "mac": "MAC", "interface": "Interface"}[g.Type]
+		title := map[string]string{"network": "Network", "service": "Service", "mac": "MAC", "interface": "Interface", "dynamic": "Dynamic"}[g.Type]
 		fmt.Fprintf(c.out, "%s object group %s\n", title, g.Name)
 		if g.Description != "" {
 			fmt.Fprintf(c.out, " Description %s\n", g.Description)
 		}
 		for _, e := range g.Entries {
 			fmt.Fprintf(c.out, " %s\n", e)
+		}
+		if g.Type == "dynamic" {
+			if err := c.showDynMembers(g.Name); err != nil {
+				return err
+			}
+			continue
 		}
 		fmt.Fprintf(c.out, " %d member%s after expansion\n\n", g.Members, map[bool]string{true: "", false: "s"}[g.Members == 1])
 	}

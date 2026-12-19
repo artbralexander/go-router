@@ -127,6 +127,8 @@ func planAccel(f *FirewallConfig, p *fwPolicy, vrfOf func(string) string) (accel
 				exclude(ai.Name, "xdp", "\"acceleration xdp\" is not enabled under firewall")
 			case x.In4 == nil && x.In6 == nil:
 				exclude(ai.Name, "xdp", "no inbound access list with entries: nothing for XDP to drop")
+			case x.In6 != nil && nptOutside(f, ai.Name):
+				exclude(ai.Name, "xdp", "checksum-neutral NPTv6 translates after XDP: the IPv6 list would see the outside prefix")
 			case n > xdpMaxWords*64:
 				exclude(ai.Name, "xdp", fmt.Sprintf("%d entries: XDP takes at most %d per family", n, xdpMaxWords*64))
 			default:

@@ -2353,6 +2353,7 @@ interface lan0
 access-list 1 permit 192.168.1.0 0.0.0.255   ! or: ip access-list standard NAME
 ip nat inside source list 1 interface eth0 overload
 ip nat pool PUBLIC 203.0.113.10 203.0.113.12 netmask 255.255.255.0   ! or prefix-length 24
+ip nat pool STICKY 203.0.113.30 203.0.113.39 prefix-length 24 persistent fully-random ! extension: allocation options (nat.md)
 ip nat inside source list 2 pool PUBLIC overload
 ip nat inside source static 192.168.1.20 203.0.113.20                ! one-to-one
 ip nat inside source static tcp 192.168.1.5 443 interface eth0 8443  ! port forward
@@ -2374,7 +2375,10 @@ ip nat inside source static tcp 192.168.1.5 443 interface eth0 9443 vrf red ! al
 ip nat translation tcp-timeout 86400                                 ! conntrack timeouts in seconds, for all connections:
 ip nat translation udp-timeout 300                                   !  also icmp-timeout, finrst-timeout, syn-timeout,
 ip nat translation max-entries 262144                                !  timeout (other protocols); max-entries: table size
+ip conntrack exclude access-list NOTRACK                             ! extension: what the list permits is not tracked (notrack)
+ipv6 conntrack exclude access-list NOTRACK6                          !  no NAT and no state for it (nat.md)
 nat66 prefix inside fd00:10::/64 outside 2001:db8:66::/64            ! with nat66 inside|outside on interfaces
+nat66 prefix inside fd00:20::/48 outside 2001:db8:77::/48 checksum-neutral ! stateless RFC 6296 NPTv6 (nat.md)
 ! the NAT guide, with what each statement does and how to watch it: nat.md
 ! stateful NAT64, see nat64.md; "nat64 enable" on the IPv6 and IPv4 interfaces
 ipv6 access-list LAN6
@@ -2485,14 +2489,20 @@ object-group mac PRINTERS             ! extension
  0011.2233.4455
 object-group interface INSIDE         ! extension
  interface eth1
+object-group dynamic SCANNERS         ! extension: filled by add-to-group entries
+ description probed telnet
 ip access-list extended WAN-IN
+ deny ip object-group SCANNERS any
+ deny tcp any any eq 23 add-to-group SCANNERS timeout 86400   ! source joins the group; no timeout: until cleared
  permit object-group WEB any object-group SERVERS
 ```
 
 JSON: a top-level `object_groups` list of `{"name", "type", "description", "entries"}`, each
 entry one of `{"address"}`, `{"range": "A-B"}`, `{"group"}`,
 `{"protocol", "source_port", "port", "icmp_type"}`, `{"mac"}`, `{"interface"}` or
-`{"fqdn", "fqdn_family"}` ([firewall.md](firewall.md#dns-names-in-network-groups)).
+`{"fqdn", "fqdn_family"}` ([firewall.md](firewall.md#dns-names-in-network-groups)). A
+`dynamic` group has no entries; an access-list entry fills it with `add_to_group` and
+`add_to_group_timeout` ([firewall.md](firewall.md#dynamic-groups-filled-by-rules)).
 
 ### Zone-based firewall
 
@@ -2546,6 +2556,18 @@ interface eth0
 (default `warn`). Every rule counts; `show access-lists` and `show policy-map type inspect
 zone-pair` print the counts, `clear access-list counters` and `clear zone-pair counter`
 reset them ([firewall.md](firewall.md#counters-and-show-commands)).
+
+### TFTP server
+
+`tftp-server PATH [alias NAME] [ACCESS-LIST]` publishes one file, read-only, on UDP port
+69 ([home-router.md](home-router.md#tftp-server-tftpgo)). `no tftp-server PATH` withdraws
+it. Example:
+
+```
+access-list 20 permit 192.168.1.0 0.0.0.255
+tftp-server /var/lib/bgprouter/tftp/pxelinux.0
+tftp-server /var/lib/bgprouter/tftp/spa525.cfg alias spa525g2.cfg 20
+```
 
 ## DNS forwarder and dynamic DNS
 

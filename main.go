@@ -40,6 +40,7 @@ type Router struct {
 	pim     *PIM
 	pppoe   []*pppoeWorker
 	lldp    *LLDP
+	tftp    atomic.Pointer[tftpServer] // services: read-only TFTP server (tftp.go)
 	rstp    *RSTP
 	evpn    *EVPN
 	ldp     *LDP
@@ -798,8 +799,9 @@ func (r *Router) apiHandler() http.Handler {
 		}
 		js(w, r.dhcp6.bindings())
 	})
-	r.dhcpAPI(mux)   // DHCP area: leases, pools, conflicts, statistics, relay, clear
-	r.fwAPI(mux, js) // firewall (fw_api.go)
+	r.dhcpAPI(mux)     // DHCP area: leases, pools, conflicts, statistics, relay, clear
+	r.fwAPI(mux, js)   // firewall (fw_api.go)
+	r.tftpAPI(mux, js) // services: tftp-server (tftp.go)
 	mux.HandleFunc("/api/firewall", func(w http.ResponseWriter, _ *http.Request) {
 		if r.config().Firewall == nil {
 			http.Error(w, "firewall not configured", 404)

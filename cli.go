@@ -445,6 +445,7 @@ func cliTree() *cliNode {
 			).do(func(c *cliCtx, _ []string) error { return c.showRouteMap("") }),
 			kw("firewall", "Firewall and NAT ruleset", fwAccelShowNode(), fwExplainNode(), fwShadowedNode()).do(func(c *cliCtx, _ []string) error { return c.showFirewall() }),
 			objectGroupShowNode(), // firewall (cli_fw.go)
+			kw("tftp-server", "TFTP server files and statistics").do(func(c *cliCtx, _ []string) error { return c.showTFTP() }), // tftp.go
 			aclShowNode("access-lists", ""), zoneShowNodes()[0], zoneShowNodes()[1],
 			qosPolicyMapShow(zoneShowNodes()[2]), qosClassMapShow(), // QoS area (cli_qos.go)
 			nat64ShowNode(),
@@ -499,6 +500,7 @@ func cliTree() *cliNode {
 			clearACLNodes()[0], clearACLNodes()[1],
 			dnsClearNode(),
 			nat66ClearNode(),
+			objectGroupClearNode(),
 			conntrackClearNode(),
 			loggingClearNode(), // system area (cli_system.go)
 		),

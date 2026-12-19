@@ -145,6 +145,13 @@ func aceExtText(e ACE) []string {
 		}
 		out = append(out, s)
 	}
+	if e.AddToGroup != "" {
+		s := "add-to-group " + e.AddToGroup
+		if e.AddTimeout > 0 {
+			s += fmt.Sprintf(" timeout %d", e.AddTimeout)
+		}
+		out = append(out, s)
+	}
 	return out
 }
 
@@ -199,6 +206,9 @@ func (p *aclProg) nftLimits(i int) []string {
 		} else {
 			out = append(out, fmt.Sprintf("ct count %d", l.Max))
 		}
+	}
+	if r.AddGroup != "" {
+		out = append(out, nftAddToGroup(r, p.V6))
 	}
 	return out
 }
@@ -263,6 +273,10 @@ func (r *aclRule) firewallOnly() string {
 		return "a rate-limit"
 	case r.Conn != nil:
 		return "a connection-limit"
+	case r.AddGroup != "":
+		return "an add-to-group action"
+	case r.SrcGroup != nil && r.SrcGroup.Learned || r.DstGroup != nil && r.DstGroup.Learned:
+		return "a dynamic object group"
 	}
 	return ""
 }
@@ -287,7 +301,7 @@ func checkFirewallOnly(p *aclProg, user string) error {
 // aceLimitWord tells whether a token starts one of these options.
 func aceExtWord(s string) bool {
 	switch s {
-	case "hbh", "routing", "routing-type", "dest-option", "rate-limit", "connection-limit":
+	case "hbh", "routing", "routing-type", "dest-option", "rate-limit", "connection-limit", "add-to-group":
 		return true
 	}
 	return false
@@ -346,6 +360,16 @@ func parseACEExt(e *ACE, t []string, i *int) (ok bool, err error) {
 			l.PerSource = true
 		}
 		e.RateLimit = l
+	case "add-to-group":
+		if e.AddToGroup, err = next(); err != nil {
+			return true, err
+		}
+		if *i+1 < len(t) && t[*i+1] == "timeout" {
+			*i++
+			if e.AddTimeout, err = num(); err != nil {
+				return true, err
+			}
+		}
 	case "connection-limit":
 		l := &ACLConnLimit{}
 		if l.Max, err = num(); err != nil {

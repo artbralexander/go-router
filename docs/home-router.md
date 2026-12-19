@@ -201,6 +201,41 @@ Ethernet and VLAN clients without PPPoE.
 - Dynamic DNS (`ip ddns update method`) publishes the WAN address: see
   [dns.md](dns.md#dynamic-dns).
 
+## TFTP server ([tftp.go](../tftp.go))
+
+A read-only TFTP server for phones, access points and PXE clients, as on IOS. Each
+`tftp-server` line publishes one file; nothing listens until one is configured:
+
+```
+access-list 20 permit 192.168.1.0 0.0.0.255
+tftp-server /var/lib/bgprouter/tftp/pxelinux.0
+tftp-server /var/lib/bgprouter/tftp/spa525.cfg alias spa525g2.cfg 20
+```
+
+- **Names:** a client asks for the alias, or without one for the full path, the path
+  without its leading `/`, or the base name. Two lines may not publish the same name.
+  A request for anything else, `..` included, gets "file not found": the server never
+  maps a requested name onto the file system.
+- **Access list:** the optional last word names a standard (or extended) IPv4 or IPv6
+  access list; a client it does not permit gets "access violation". Without one, every
+  client that reaches port 69 may read the file.
+- **Protocol:** read requests in `octet` and `netascii` mode (RFC 1350), with the
+  `blksize` (RFC 2348, capped at 1428 bytes so that a block fits an Ethernet frame),
+  `timeout` and `tsize` (RFC 2349) options, and block number roll-over for large files.
+  Each transfer gets its own port; a block is sent up to 5 times before the transfer is
+  given up. At most 64 transfers run at once. Write requests are refused.
+- **Where:** UDP port 69 on every address of the default VRF, IPv4 and IPv6. The firewall
+  opens it on every interface but the WAN ([What the router opens for
+  itself](#what-the-router-opens-for-itself)). On `dataplane vpp` the listener is a
+  router-local socket, reached through the kernel mirror like SSH or DNS.
+- The file is read when it is requested, so replacing it needs no reload. Changing the
+  lines or the access lists restarts the server; transfers in progress end.
+- `show tftp-server` lists the files and counts requests, transfers served, denied
+  clients, missing files, failed transfers and bytes sent.
+
+VyOS: `service tftp-server` (there a directory is published; here each file is named,
+as on IOS).
+
 ## Firewall and NAT ([firewall.go](../firewall.go), [nat.go](../nat.go))
 
 The configuration is compiled into an nftables ruleset (table `inet bgprouter`, plus
@@ -346,6 +381,7 @@ ICMP, ICMPv6, loopback and replies are always accepted.
 | DHCP relay, DHCPv6 relay | UDP 67, or link-local DHCPv6, on the relay interfaces; server replies to UDP 67 or 547 from the same port |
 | DHCP client, prefix delegation | UDP 68, 546 on the WAN |
 | EVPN or an L3VNI | VXLAN (UDP 4789) from any interface except the WAN |
+| `tftp-server` | UDP 69 from any interface except the WAN |
 | GRE tunnel | IP protocol 47 from the tunnel destination |
 | WireGuard mesh | its UDP listen ports, and BGP from inside the tunnels |
 

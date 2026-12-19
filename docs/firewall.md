@@ -113,6 +113,48 @@ lookup failed; `GET /api/object-groups/fqdn` gives every name with its groups, a
 TTL, time of the last answer, seconds to the next lookup, and lookup and failure counts.
 The shadowed-rule analysis never treats a group with names as covering another rule.
 
+### Dynamic groups filled by rules
+
+```
+object-group dynamic SCANNERS
+ description sources that probed telnet
+!
+ip access-list extended WAN-IN
+ deny ip object-group SCANNERS any
+ deny tcp any any eq 23 add-to-group SCANNERS timeout 86400
+ permit tcp any any eq 22 add-to-group SSH-SEEN
+ permit ...
+```
+
+A dynamic group (an extension: IOS has none; VyOS `firewall group dynamic-group` with
+`add-address-to-group`) has no configured members. An access-list entry with
+`add-to-group NAME [timeout SECONDS]` adds the **source address** of every packet it matches,
+permit or deny, to the group, or refreshes its timeout. Without a timeout the address stays
+until it is cleared. Other entries, in the same list or any other firewall list, match the
+group like a network group: `object-group NAME` as source or destination. IPv4 and IPv6
+addresses go into separate sets (`og4_NAME`, `og6_NAME`, at most 65535 addresses each; when
+one is full, further addresses are not added).
+
+- `show object-group NAME` lists the learned addresses with the seconds left of their
+  timeout; `GET /api/object-groups/dynamic[?name=NAME]`.
+- `clear object-group NAME` empties the group; `clear object-group NAME ADDRESS` removes one
+  address; `POST /api/object-groups/clear?name=NAME[&address=A]`.
+- A configuration change keeps the learned addresses (the loader copies them, with what is
+  left of their timeouts, into the new ruleset). A restart of the router starts empty.
+  Removing the group, or every list that uses it, discards them.
+- Only interface access groups and zone class maps may use a dynamic group or
+  `add-to-group`: NAT, policy routing, QoS and `ip conntrack exclude` refuse such entries,
+  because their tables cannot share the firewall's sets. A dynamic group cannot be nested
+  in a network group.
+- Entries that use or fill a dynamic group are decided by nftables for every packet: the
+  interface stays out of the flowtable and the XDP classifier passes such packets on
+  (`show firewall acceleration` names the reason), so a host added to a block group is
+  stopped even inside an established connection.
+- `show firewall explain` and the shadowed-rule analysis cannot know the members: explain
+  treats the group as empty, and the analysis never says an entry with one covers another.
+- An `add-to-group` entry on a busy permit rule costs a set update per packet; match only
+  what you need (for example `match-all +syn` for new TCP connections).
+
 ### Object groups for other subsystems
 
 NAT and policy routing resolve groups through `(*Config).objGroups()` in
