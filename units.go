@@ -192,7 +192,6 @@ func (r *Router) units(old, target *Config) []*unit {
 		},
 		start: r.startVPPUnit})
 
-
 	loopbacks := &unit{name: "loopbacks", class: classResource,
 		spec: func(c *Config) any {
 			names := []string{}
