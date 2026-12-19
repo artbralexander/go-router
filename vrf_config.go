@@ -190,8 +190,16 @@ func (c *Config) validateVRFs() error {
 			}
 			for j := range b.Neighbors {
 				n := &b.Neighbors[j]
-				if len(n.Families) == 0 {
+				if len(n.Families) == 0 && len(n.Deactivated) == 0 {
 					n.Families = []string{"ipv4", "ipv6"}
+				}
+				for k, f := range n.Families {
+					n.Families[k] = canonFamily(f)
+				}
+				for _, f := range n.Deactivated {
+					if f = canonFamily(f); f != "ipv4" && f != "ipv6" || hasFamily(n.Families, f) {
+						return fmt.Errorf("vrf %s: neighbor %s: cannot deactivate %s", v.Name, n.Address, f)
+					}
 				}
 				if _, err := netip.ParseAddr(n.Address); err != nil || !n.hasRemoteAS() {
 					return fmt.Errorf("vrf %s: neighbor %q needs an address and remote-as", v.Name, n.Address)
@@ -271,11 +279,11 @@ func (c *Config) vrfBGPConfig(v *VRFConfig) *BGPConfig {
 		bc.Networks, bc.Redistribute = b.Networks, b.Redistribute
 		bc.NetworkRouteMap, bc.RedistRouteMap = b.NetworkRouteMap, b.RedistRouteMap
 		for _, n := range b.Neighbors {
-			if len(n.Families) == 0 {
-				n.Families = []string{"ipv4", "ipv6"}
-			}
+			n.Families, n.Deactivated = vrfFamilies(n), nil
 			bc.Neighbors = append(bc.Neighbors, n)
 		}
 	}
+	off := false
+	bc.DefaultIPv4Unicast = &off // Families is resolved: empty means no family (bgp_af.go)
 	return bc
 }
