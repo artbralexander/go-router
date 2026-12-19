@@ -135,6 +135,13 @@ wait_for 10 "virtual-mac group answers with 00:00:5e:00:01:02" sh -c 'ip netns e
 check "show vrrp detail" sh -c "ip netns exec r1 bgprouter cli -a /run/r1.sock -c 'show vrrp' | grep -q 'Master Router is 192.0.2.1 (local)'"
 
 hold election
+# event manager (docs/system.md#event-manager): a transition script when r2 becomes master
+rm -f /tmp/eem.out
+printf '#!/bin/sh\necho "$EEM_APPLET $EEM_EVENT_TYPE $EEM_TRACK_STATE" >>/tmp/eem.out\n' >/tmp/eem.sh
+chmod +x /tmp/eem.sh
+rconf r2 "event manager applet TAKEOVER" ' event syslog pattern "VRRP state.* interface=eth0 group=1 family=ipv4 .*state=Master"' \
+	" action 1.0 script /tmp/eem.sh" ' action 2.0 cli command "show vrrp brief"' >/dev/null
+check "event manager: the applet is registered" sh -c "ip netns exec r2 bgprouter cli -a /run/r2.sock -c 'show event manager policy registered' | grep -q 'TAKEOVER .*syslog pattern'"
 echo "== master loss =="
 kill -TERM $pid_r1
 wait $pid_r1 2>/dev/null
@@ -144,6 +151,9 @@ check "r1 removed its virtual address when it stopped" sh -c '! ip -n r1 addr sh
 wait_for 5 "host still reaches the internet" host_ok 198.51.100.1
 check "gratuitous ARP moved the host to r2" neigh_is 192.0.2.254 "$(mac r2)"
 wait_for 5 "IPv6 still works (unsolicited NA)" host_ok 2001:db8:99::1
+wait_for 5 "event manager: r2's transition script ran on becoming master" grep -q "^TAKEOVER syslog" /tmp/eem.out
+wait_for 5 "event manager: the run is in the history, ok" sh -c "ip netns exec r2 bgprouter cli -a /run/r2.sock -c 'show event manager history events' | grep -q 'TAKEOVER .* ok'"
+check "event manager: the transition script ran once" [ "$(grep -c '^TAKEOVER' /tmp/eem.out)" = 1 ]
 
 echo "== preemption with delay =="
 start r1
@@ -154,7 +164,9 @@ wait_for 5 "r2 back to backup" is r2 IPv4 1 BACKUP
 wait_for 5 "host back on r1" sh -c "ip netns exec h ping -c1 -W1 198.51.100.1 && ip -n h neigh show 192.0.2.254 | grep -q $(mac r1)"
 
 echo "== tracked uplink failure =="
+rconf r1 "event manager applet UPLINK" " event track 1 state down" " action 1 script /tmp/eem.sh" >/dev/null
 ip -n r1 link set ul down
+wait_for 10 "event manager: track 1 down ran r1's script" grep -q "^UPLINK track down" /tmp/eem.out
 wait_for 10 "r1's priority drops to 90 and r2 takes over" is r2 IPv4 1 MASTER
 check "show vrrp shows the decrement" sh -c "ip netns exec r1 bgprouter cli -a /run/r1.sock -c 'show vrrp' | grep -q 'Priority is 90 (configured 150)'"
 check "sync group: IPv6 follows the lower priority" sh -c "ip netns exec r2 bgprouter cli -a /run/r2.sock -c 'show vrrp brief' | awk '\$3==\"IPv6\" && \$2==1' | grep -q MASTER"

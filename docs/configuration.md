@@ -179,7 +179,21 @@ kron policy-list NIGHTLY
  cli archive config
 kron occurrence BACKUP at 02:30 recurring   ! or: in [[DD:]HH:]MM; at HH:MM [mon..sun]; oneshot
  policy-list NIGHTLY
+event manager applet VRRP-MASTER       ! IOS EEM applet: one event, actions in label order
+ event syslog pattern "VRRP state.* interface=eth1 group=10 .* state=Master" occurs 1 period 60 maxrun 60
+ action 1.0 syslog msg "now master: $_syslog_msg"
+ action 2.0 cli command "clear ip nat translation *"
+ action 3.0 wait 2
+ action 4.0 script /config/scripts/master.sh eth1   ! extension: a program, run as root
+event manager applet UPLINK
+ event track 1 state down              ! or: event none [maxrun S] (event manager run NAME)
+ action 1 cli command "show wan uplinks"
 ```
+
+`event manager applet` runs actions on a log line (`event syslog pattern`), a track
+object's change (`event track`) or by hand (`event none`, `event manager run NAME`); see
+[system.md](system.md#event-manager) for the events, the actions, `maxrun` and the
+variables.
 
 `watchdog` (our own command), `kron`, `security passwords min-length`, `login block-for`,
 `session-limit` and `service timestamps` are explained in [system.md](system.md); each has
@@ -246,7 +260,22 @@ interface eth0
  ip flow monitor M4 input
  ip flow monitor M4 output
  ipv6 flow monitor M6 input
+sflow collector-ip 192.0.2.60 vrf mgmt
+sflow collector-port 6343
+sflow sampling-rate 1000
+sflow counter-poll-interval 20
+sflow max-sampled-size 128
+sflow max-datagram-size 1400
+sflow agent-ip 192.0.2.1
+sflow data-source interface eth1
 ```
+
+The `sflow` lines configure the sFlow v5 agent ([monitoring.md](monitoring.md#sflow)): it
+samples one in `sampling-rate` packets received on each `data-source` interface and sends
+them with interface counters every `counter-poll-interval` seconds to the collector. It runs
+only with a `collector-ip` and at least one `data-source`. JSON: `sflow` (`collector`, `vrf`,
+`port`, `sampling_rate`, `poll_interval`, `no_counter_poll`, `max_header`, `max_datagram`,
+`agent_ip`, `data_sources`).
 
 SNMPv3 passwords and the community of a trap host are secrets: `show running-config` prints
 them as `********`. A `snmp-server community` line is shown as written, as on IOS, because its
@@ -492,9 +521,9 @@ reserves `gre0`. In `configure terminal` a new tunnel is `TunnelN` or `greN`;
 a configuration file may also use any name of letters, digits, underscores or
 hyphens, starting with a letter, up to 15 characters.
 
-- Omit the key for plain GRE. A key (0–4294967295) identifies traffic in
+- Omit the key for plain GRE. A key (0â€“4294967295) identifies traffic in
   both directions. GRE provides no encryption or peer authentication.
-- Omit TTL to inherit the inner TTL or set 1–255.
+- Omit TTL to inherit the inner TTL or set 1â€“255.
 - Linux selects the MTU by default. Allow 24 bytes for outer IPv4 and GRE,
   plus four with a key. A 1500-byte path fits 1476 or 1472 bytes respectively.
   Explicit MTUs start at 68 bytes (1280 with IPv6) and stop at 65511 or
@@ -689,7 +718,7 @@ After the prefix comes where the traffic goes, then options in any order:
 | `tag N` | 1-4294967295. Carried into the RIB and shown by `show ip route PREFIX`. |
 | `name WORD` | A label, shown by `show ip route PREFIX` and `show ip static route`. |
 | `nexthop-vrf NAME` | The interface or next hop is in another table: a VRF, or `default` for the global table (FRR's syntax). |
-| `bfd [multi-hop] [source A] [profile P]` | The line is used only while BFD to the next hop is up (global table only). |
+| `bfd [multi-hop] [source A] [profile P]` | The line is used only while BFD to the next hop is up. In a VRF (`ip route vrf NAME ...`) the session's socket is bound to the VRF device, so its packets use the VRF's table; `show bfd peers` shows the VRF as the interface. |
 
 **How the lines of one prefix combine.** A line can forward when its track object and
 BFD session (if any) are up, its interface exists and is up, and its next hop resolves.
@@ -2768,6 +2797,8 @@ ip nat inside source list 1 interface eth0 overload
 ip nat pool PUBLIC 203.0.113.10 203.0.113.12 netmask 255.255.255.0   ! or prefix-length 24
 ip nat pool STICKY 203.0.113.30 203.0.113.39 prefix-length 24 persistent fully-random ! extension: allocation options (nat.md)
 ip nat inside source list 2 pool PUBLIC overload
+ip nat pool ONE 203.0.113.40 203.0.113.43 prefix-length 24
+ip nat inside source list 3 pool ONE                                 ! no overload: one pool address per inside host (nat.md)
 ip nat inside source static 192.168.1.20 203.0.113.20                ! one-to-one
 ip nat inside source static tcp 192.168.1.5 443 interface eth0 8443  ! port forward
 ip nat inside source static tcp 192.168.1.6 80 203.0.113.21 80 extendable
@@ -2874,8 +2905,12 @@ ipv6 access-list EDGE6-HDRS
  permit ipv6 any any
 ```
 
-[firewall.md](firewall.md#access-lists) explains each option, `remark`, `inactive` and
-`time-range`. JSON: entries take `sequence`, `remark` (with action `remark`), `inactive`,
+`ip access-list resequence FROM-WAN 100 10` (or `ipv6 access-list resequence NAME START
+STEP`) renumbers a list's entries in their current order; it is an action and is not kept
+in the configuration.
+
+[firewall.md](firewall.md#access-lists) explains each option, `remark`, `inactive`,
+`resequence` and `time-range`. JSON: entries take `sequence`, `remark` (with action `remark`), `inactive`,
 `dscp`, `ttl`, `packet_length`, `tcp_flags`, `time_range`, `log_cookie`, `mac_source`,
 `hop_by_hop`, `routing`, `routing_type`, `dest_option`, `rate_limit` (`rate`, `unit`,
 `burst`, `per_source`), `connection_limit` (`max`, `per_source`), `synproxy` (`mss`, `wscale`,
@@ -3305,7 +3340,9 @@ TACACS+ groups only. Root on the console is never subject to AAA.
 VLANs, switch ports, bridge groups, port-channels, spanning tree, the MAC table and LLDP
 are configured as in IOS and described in [layer2.md](layer2.md): `vlan N`,
 `switchport mode access|trunk`, `switchport access vlan`, `switchport trunk allowed|native vlan`,
-`switchport protected`, `bridge N protocol ieee`, `bridge-group N`, `channel-group N mode`,
+`switchport protected`, `switchport port-security [maximum N|violation
+shutdown|restrict|protect|mac-address H.H.H]` (see
+[layer2.md](layer2.md#port-security)), `bridge N protocol ieee`, `bridge-group N`, `channel-group N mode`,
 `port-channel N lacp rate`, `port-channel load-balance`, `port-channel N mode`,
 `port-channel N min-links`, `port-channel N link-monitor mii|arp`, `port-channel N arp-target`,
 `port-channel N primary`, `lacp system-priority`, `no ip igmp snooping`,

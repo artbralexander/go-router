@@ -62,7 +62,7 @@ for mode in plain vrf; do
     --entrypoint sh bgplab-gorouter -s $mode 2>/dev/null < zones.sh)
   echo "$out"
   pass=$((pass + $(echo "$out" | grep -c '  PASS'))); fail=$((fail + $(echo "$out" | grep -c '  FAIL')))
-  check "$mode: the zone checks ran" [ "$(echo "$out" | grep -c 'PASS\|FAIL')" = 36 ]
+  check "$mode: the zone checks ran" [ "$(echo "$out" | grep -c 'PASS\|FAIL')" = 42 ]
 done
 echo "== limits, extension headers, DNS-name groups (limits.sh) =="
 root=$(cd ../.. && pwd); command -v cygpath >/dev/null && root=$(cygpath -m "$root")

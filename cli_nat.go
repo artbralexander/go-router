@@ -433,6 +433,12 @@ func (c *cliCtx) showNATStatistics() error {
 	}
 	for _, p := range st.Pools {
 		fmt.Fprintf(c.out, "Pool %s: %s - %s, %d addresses, %d in use\n", p.Name, p.Start, p.End, p.Addresses, p.InUse)
+		if p.Type == "one-to-one" {
+			fmt.Fprintf(c.out, "  type one-to-one, allocated %d (%d%%), misses %d\n", p.Allocated, p.Allocated*100/max(p.Addresses, 1), p.Misses)
+			for _, b := range p.Bindings {
+				fmt.Fprintf(c.out, "    %s -> %s, idle %ds\n", b.Inside, b.Global, b.Idle)
+			}
+		}
 	}
 	if st.Error != "" {
 		fmt.Fprintf(c.out, "%% %s\n", st.Error)

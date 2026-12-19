@@ -170,6 +170,47 @@ Limits and differences from IOS:
   kernel ports under `dataplane vpp` (`show dataplane` names the reason). VPP's flowprobe
   plugin is not used.
 
+## sFlow
+
+An sFlow v5 agent samples the packets interfaces receive and sends the samples, with
+periodic interface counters, to one collector. The commands are NX-OS's (IOS XE has no
+sFlow):
+
+```
+sflow collector-ip 192.0.2.60 vrf mgmt     ! the collector; without vrf: the global table
+sflow collector-port 6343                  ! default 6343
+sflow sampling-rate 1000                   ! one in N received packets, default 4096
+sflow counter-poll-interval 20             ! seconds, default 20; 0: no counter samples
+sflow max-sampled-size 128                 ! bytes of each packet sent, 64-256, default 128
+sflow max-datagram-size 1400               ! default 1400
+sflow agent-ip 192.0.2.1                   ! default: the source address towards the collector
+sflow data-source interface eth1           ! one line per interface
+```
+
+The agent runs only with a collector and at least one data source; nothing is sampled
+until both are configured. Each datagram carries flow samples (format 1: a raw Ethernet
+header record with the frame length, FCS included, the sampling rate, the sample pool and
+the input ifIndex; the output ifIndex is 0, unknown) and counter samples (format 2: the
+generic interface counters record from the kernel's statistics). Samples are sent when a
+datagram is full and at least once a second.
+
+How it works: each data source has an `AF_PACKET` socket with a classic BPF filter that
+drops outgoing frames, keeps one received frame in N (`SKF_AD_RANDOM` modulo N) and
+truncates it to the header size, so the kernel copies only sampled frames to the daemon;
+`PACKET_AUXDATA` gives the original length. The sample pool is the interface's received
+packet counter since sampling started. Only received packets are sampled (ingress
+sampling, as most switches do), and frames the NIC received with a VLAN tag show it
+removed. A collector that is not listening answers with ICMP port unreachable; the agent
+then sends the datagram once more and otherwise counts a send error. Every configuration
+change restarts the agent (sequence numbers start again, which collectors accept).
+
+**VPP**: data sources stay kernel ports under `dataplane vpp` (`show dataplane`:
+*sFlow data source*), because the sampling sockets see only what the kernel receives.
+
+`show sflow` prints the settings, datagrams, flow and counter samples, send errors, and per
+data source its ifIndex and samples; the API is `/api/sflow`. `lab/sflow.sh` checks it with
+real traffic and tcpdump's sFlow decoder in the collector's namespace.
+
 ## Metrics
 
 ```
@@ -218,6 +259,7 @@ Interface counters are the raw kernel (or VPP) counters, never reset by `clear c
 | `show flow monitor [NAME] [cache]` | Monitors, their records, template IDs, exporters, interfaces and records exported; whether conntrack accounting is on; `cache`: up to 200 followed connections |
 | `show flow exporter [statistics]` | Destinations, protocol, packets and records sent, send errors |
 | `show flow interface` | Interfaces with monitors |
+| `show sflow` | sFlow agent: collector, rate, counters, data sources and their samples |
 
 See [operations.md](operations.md#troubleshooting) for the troubleshooting rows. The lab
 `lab/monitoring.sh` walks the agent with net-snmp's tools (v2c and v3 authPriv), receives

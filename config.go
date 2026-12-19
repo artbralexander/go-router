@@ -86,6 +86,12 @@ type Config struct {
 	PKI          *PKIConfig `json:"pki,omitempty"`            // PKI: crypto pki trustpoint, certificate chain (pki.go)
 	PPPUsers     []PPPUser  `json:"ppp_users,omitempty"`      // PPPoE server: username NAME password (pppoe_server.go)
 	IPLocalPools []IPPool   `json:"ip_local_pools,omitempty"` // PPPoE server: ip local pool (pppoe_server.go)
+	EventManager *EEMConfig `json:"event_manager,omitempty"`  // monitoring: event manager applets (eem.go)
+
+	// layer 2: switchport port-security (portsec.go)
+	PortSecurity []PortSecurityConf `json:"port_security,omitempty"`
+	// monitoring: sFlow agent (sflow.go)
+	SFlow *SFlowConfig `json:"sflow,omitempty"`
 
 	routerID netip.Addr
 	policy   *routePolicy
@@ -798,6 +804,15 @@ func (c *Config) validateServices() error {
 		}
 	}
 	if err := c.Conntrack.validate(); err != nil {
+		return err
+	}
+	if err := c.EventManager.validate(); err != nil { // monitoring: event manager (eem.go)
+		return err
+	}
+	if err := validatePortSecurity(c); err != nil { // layer 2: port security (portsec.go)
+		return err
+	}
+	if err := c.SFlow.validate(c); err != nil { // monitoring: sFlow (sflow.go)
 		return err
 	}
 	if err := c.TFTPServer.validate(c); err != nil {

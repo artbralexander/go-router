@@ -635,6 +635,7 @@ var runNft = applyFirewall
 func syncFirewall(c *Config) error {
 	fwMu.Lock()
 	defer fwMu.Unlock()
+	natBind.sync(c) // one-to-one NAT pools (nat_pool11.go)
 	if c.Firewall == nil {
 		if _, err := exec.LookPath("nft"); err == nil {
 			if err := runNft(clearFirewallScript); err != nil {
@@ -689,6 +690,7 @@ func loadFirewall(c *Config) error {
 			script = keepCounters(script, fwParseCounters(data))
 			script = dynKeepMembers(script, c, dynParseSets(data))
 		}
+		script = natBind.keep(script) // one-to-one NAT pools (nat_pool11.go)
 		err = fibHint(runNft(script))
 		if err != nil && pol.hasSynProxy() && !opts.NoSynProxy && strings.Contains(err.Error(), "synproxy") {
 			opts.NoSynProxy = true

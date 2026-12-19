@@ -693,11 +693,18 @@ it as clients.
   session on demand; a configured `peer` entry with the same address only sets timers.
 - **Static routes:** `ip route PREFIX NEXTHOP [DISTANCE] bfd [multi-hop] [source ADDR]
   [profile NAME]` (and `ipv6 route`) installs the route only while the BFD session to the
-  next hop is up and withdraws it when the session goes down.
+  next hop is up and withdraws it when the session goes down. In a VRF (`ip route vrf
+  NAME ...`) the session sends from a socket bound to the VRF device, and the router
+  turns on `net.ipv4.udp_l3mdev_accept` so that the one listener in the default table
+  receives the answers; `show bfd peers` names the VRF as the session's interface. The
+  first packets of a session are matched to it by the peer's address, so a peer address
+  used in two tables at once (two VRFs with overlapping addresses) can confuse the
+  sessions until the discriminators are learned: avoid it.
 - **TTL check (GTSM):** the listener reads the received TTL or hop limit. Single-hop
   packets must arrive with 255; multihop packets need at least `minimum-ttl` (default 254).
   Others are dropped and counted.
-- **Not implemented:** authentication, echo mode, demand mode and per-VRF sessions.
+- **Not implemented:** authentication, echo mode, demand mode, and per-VRF sessions for
+  configured `peer` entries (only static routes in VRFs open sessions there).
 
 Show commands: `show bfd peers [brief|counters]` and `show bfd peer ADDRESS`, in FRR's
 layout.

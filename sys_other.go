@@ -263,3 +263,4 @@ func nptCounters(map[string]uint64) {}
 func nptAttached() []string         { return nil }
 
 func (f *udpForwarder) Run(ctx context.Context) error { return errNotLinux } // udp_forward.go
+func sflowOpen(string, int, int) (sflowSource, error) { return nil, errNotLinux }

@@ -122,9 +122,6 @@ func validateStatic(c *Config) error {
 			if sr.Track != 0 && !tracks[sr.Track] {
 				return fmt.Errorf("%s %s: track %d is not configured", where, sr.Prefix, sr.Track)
 			}
-			if sr.BFD && own != "default" {
-				return fmt.Errorf("%s %s: bfd on a static route in a VRF is not supported (BFD runs in the default table only)", where, sr.Prefix)
-			}
 		}
 		return nil
 	}
@@ -258,7 +255,9 @@ func (s *staticLinks) set(routes []StaticRoute) {
 		c()
 	}
 	for _, k := range watch {
-		cancel := b.Watch(k.nh, k.src, "", k.multihop, k.profile, func(up bool) {
+		// in a VRF the session's socket is bound to the VRF device, so that its
+		// packets are routed in the VRF's table
+		cancel := b.Watch(k.nh, k.src, s.vrf, k.multihop, k.profile, func(up bool) {
 			s.mu.Lock()
 			if _, ok := s.bfdCancel[k]; ok {
 				s.bfdUp[k] = up
@@ -613,4 +612,28 @@ func (m *MainRIB) resolvesWithout(a netip.Addr, self netip.Prefix) bool {
 		return false
 	}
 	return walk(a.Unmap(), 0)
+}
+
+// vrfStaticBFD reports whether a static route in a VRF follows a BFD session.
+func vrfStaticBFD(c *Config) bool {
+	for _, v := range c.VRFs {
+		for _, sr := range v.StaticRoutes {
+			if sr.BFD {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// vrfStaticBFD gives a VRF's static route manager the BFD engine. Its sessions
+// send from sockets bound to the VRF device; the engine's one listener is in the
+// default table, so it needs udp_l3mdev_accept to receive the answers.
+func (r *Router) vrfStaticBFD(s *staticLinks, c *Config) {
+	s.bfd = func() *BFD { r.ensureBFD(c); return r.bfd }
+	if vrfStaticBFD(c) {
+		if err := writeSysctl("net/ipv4/udp_l3mdev_accept", "1"); err != nil {
+			slog.Warn("sysctl", "key", "net/ipv4/udp_l3mdev_accept", "err", err)
+		}
+	}
 }

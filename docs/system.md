@@ -315,6 +315,69 @@ failed` WARN with the last line of output) and its result kept: `show kron sched
 changing the occurrence restarts it; removing it stops it. A oneshot runs once per
 configuration (a restart of the daemon schedules it again).
 
+## Event manager
+
+IOS's Embedded Event Manager, in its applet form: when an event happens, the router runs
+a list of actions. Use it to react to the router's own state: run a script when this
+router becomes VRRP master (VyOS's `transition-script`), clear NAT translations when an
+uplink's track object goes down, write a log line or collect `show` output when a
+message appears.
+
+```
+event manager applet VRRP-MASTER
+ description takeover: start the services that follow the virtual address
+ event syslog pattern "VRRP state.* interface=eth1 group=10 .* state=Master" maxrun 60
+ action 1.0 syslog msg "now master: $_syslog_msg"
+ action 2.0 script /config/scripts/vrrp-master.sh eth1 10
+event manager applet UPLINK-DOWN
+ event track 1 state down
+ action 1.0 cli command "clear ip nat translation *"
+ action 2.0 cli command "show wan uplinks"
+event manager applet COLLECT
+ event none
+ action 1 cli command "show tech-support archive"
+```
+
+Each applet has **one event**; a new `event` line replaces the old one:
+
+| Event | Runs the applet when |
+|---|---|
+| `event syslog pattern "REGEXP" [occurs N] [period S]` | One of the router's own log lines (level info or above, as `show logging` prints them, without the time and level: `msg="VRRP state" interface=eth1 group=10 ... state=Master was=Backup ...`) matches the regular expression (Go syntax). With `occurs N`, only at the Nth match; with `period S`, the N matches must fall within S seconds. The event manager's own lines (`eem: ...`) never match; the lines of `action syslog` do, as on IOS. |
+| `event track N state up\|down\|any` | Track object N (`track`, [policy-routing.md](policy-routing.md)) changes to that state. |
+| `event none` | Only by hand: `event manager run NAME`. |
+
+Each event takes `maxrun SECONDS` at the end (default 20): the applet is cancelled after
+that long. The **actions** run in the order of their labels, compared as numbers (`2.0`
+before `10.0`; IOS compares them as text):
+
+| Action | Does |
+|---|---|
+| `action L cli command "COMMAND"` | Runs a CLI command as typed at the prompt. Consecutive `cli` actions are one session on the router's API socket, as root with privilege 15 and user `eem`, so `configure terminal`, `interface X`, `shutdown`, `end` work as on IOS. |
+| `action L syslog msg "TEXT"` | Writes the log line `EEM applet NAME: TEXT` (level info). |
+| `action L wait SECONDS` | Pauses. |
+| `action L script PATH [ARG...]` | Extension (VyOS's transition scripts): runs the program as root, with the event in its environment: `EEM_APPLET`, `EEM_EVENT_TYPE` (`syslog`, `track`, `none`), `EEM_SYSLOG_MSG`, `EEM_TRACK_NUMBER`, `EEM_TRACK_STATE`, `EEM_EVENT_PUB_TIME`. A non-zero exit fails the run. |
+
+In any action, `$_syslog_msg`, `$_track_number`, `$_track_state`, `$_event_type` and
+`$_event_pub_time` are replaced with the event's values (IOS's built-in variables).
+
+- An applet runs **once at a time**: an event while it runs is counted as *skipped*, not
+  queued. The actions stop at the first that fails (a `cli` line that prints `% ...`, a
+  script that exits non-zero, maxrun).
+- Every run is logged (`eem: running applet`, `eem: applet done`, `eem: applet failed`
+  WARN with the last line of output) and kept: `show event manager policy registered`
+  lists the applets with their runs, failures, skipped events and last result; `show event
+  manager history events [detail]` the last 32 runs with their trigger and (`detail`)
+  output.
+- Changing an applet's actions or description keeps its counters; changing its event
+  starts it afresh; removing it stops watching.
+- **Security:** an applet runs commands and programs as root. Only someone who can
+  configure the router can create one, and that person can do as much anyway; still,
+  keep scripts where only root can write. An applet that reconfigures the router on a log
+  line can loop when the change logs a matching line: make patterns specific.
+- Log lines are matched as they are written. With `logging` levels above info for a
+  subsystem its lines are not written and cannot match; a burst of more than 256 lines
+  faster than they can be matched is not matched completely.
+
 ## Scheduled reload
 
 ```

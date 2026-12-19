@@ -552,3 +552,15 @@ func TestQoSVPPModes(t *testing.T) {
 		t.Errorf("wants %+v", w)
 	}
 }
+
+// TestQoSRedStats: tc's red statistics (early and hard-limit drops) reach the queue view.
+func TestQoSRedStats(t *testing.T) {
+	var st []qosTCStat
+	if err := json.Unmarshal([]byte(`[{"kind":"red","handle":"15:","parent":"4242:15","bytes":1,"packets":1,"drops":9,"overlimits":0,"marked":0,"early":7,"pdrop":2,"other":0}]`), &st); err != nil {
+		t.Fatal(err)
+	}
+	st[0].norm()
+	if st[0].Early != 7 || st[0].PDrop != 2 || st[0].Drops != 9 {
+		t.Fatalf("%+v", st[0])
+	}
+}

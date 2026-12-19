@@ -335,6 +335,7 @@ func (a *allowList) monitoring() {
 // monitoringVPPModes keeps the ports with flow monitors in the kernel: flow
 // export reads the kernel's connection tracking, which VPP's forwarding bypasses.
 func monitoringVPPModes(c *Config, set func(name, why string)) {
+	sflowVPPModes(c, set) // sFlow data sources (sflow.go)
 	if c.Flow == nil {
 		return
 	}

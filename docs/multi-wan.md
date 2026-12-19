@@ -273,7 +273,11 @@ recovery, a link failure, IPv6 balancing, DHCPv6 prefix delegation from both ISP
 SLAAC address per prefix on the LAN host, source routing through each ISP with BCP 38
 filters upstream, deprecation of the failed uplink's prefix on the host and its return to
 preferred), a DHCP gateway change, and that removing the
-uplinks removes every rule, table and the nftables table.
+uplinks removes every rule, table and the nftables table. Then `lab/mwan/vrf.sh` repeats
+the core in a VRF (`cust`: both uplinks with static next hops and the LAN): probes bound
+to the uplinks, the VRF's multipath default and an empty global default, rules that look
+up the VRF's table and never the main one, the global table still in use for management,
+balancing of 40 flows, failover by probe and by link, recovery, and removal.
 
 ## Troubleshooting
 

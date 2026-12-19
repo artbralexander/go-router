@@ -199,6 +199,17 @@ where the number is not the one the entry would have got anyway. Remove an entry
 `no 15` (`no sequence 15` in an IPv6 list) or with its full text (`no permit tcp any any eq
 443`). A sequence number used twice in one list is rejected.
 
+`ip access-list resequence NAME START STEP` (and `ipv6 access-list resequence ...`)
+renumbers an extended or IPv6 list in its current order: the first entry gets START, the
+next START+STEP, and so on (`ip access-list resequence WEB 10 10` makes room between every
+entry again). As on IOS it is an action, not a setting: `show running-config` shows the new
+numbers, never the command. In a configuration file it renumbers the entries read so far.
+It fails, and changes nothing, when the list does not exist, is a standard list (those have
+no numbers here), or the last number would pass 2147483647 (IPv4) or 4294967295 (IPv6).
+Counters of renumbered entries start from zero, as for any changed number. Because the
+command shares `ipv6 access-list` with list names, an IPv6 list cannot be named
+`resequence` or an abbreviation of it (`r`, `re`, ...).
+
 `remark TEXT` (up to 100 characters) is a comment that matches nothing. `inactive` at the
 end of an entry is an extension: the entry stays in the configuration and in `show
 access-lists`, but is not loaded, so a rule can be switched off without losing it.
