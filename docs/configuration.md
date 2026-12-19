@@ -1313,8 +1313,10 @@ router ospf 1
  default-information originate [always] [metric N] [metric-type 1|2] [route-map NAME]
  distance 115
  max-metric router-lsa [on-startup 300]
+ auto-cost reference-bandwidth 100000         ! Mbit/s; cost = reference / link speed
 !
 ipv6 router ospf 1
+ auto-cost reference-bandwidth 100000
  passive-interface default
  redistribute static metric-type 1 route-map MAP
  default-information originate always metric 10
@@ -1351,11 +1353,20 @@ ipv6 router ospf 1
   its stub networks stay reachable: use it before maintenance. `on-startup SECONDS`
   (5-86400) does it only for that long after the OSPF process starts, until the
   router's BGP has converged, for example. `show ip ospf` says when it is in effect.
+- **`auto-cost reference-bandwidth MBPS`** (1-4294967, OSPFv2 and OSPFv3, as IOS and
+  FRR) gives every interface without `ip ospf cost` / `ipv6 ospf cost` the cost
+  MBPS / link speed in Mbit/s, between 1 and 65535. The speed is what the kernel reports
+  in `/sys/class/net/IF/speed`; virtual links that report none (veth, tun, many virtual
+  NICs) count as 10 Mbit/s, as on FRR. Without the command every such interface has cost
+  10, as before (IOS would derive it from 100 Mbit/s). Use the same reference on every
+  router of the domain. A change is applied in place (new router LSAs, no adjacency
+  reset); the speed is read when the interface opens and at each configuration change,
+  not when the link renegotiates. `show ip ospf interface` shows the cost.
 
 JSON: `networks` (`prefix`, `area`), `passive_interface_default`,
 `no_passive_interfaces`, `redistribute_options` (per protocol: `metric`,
 `metric_type`, `route_map`), `default_information` (`always`, `metric`,
-`metric_type`, `route_map`), `distance` and, for OSPFv2, `max_metric`
+`metric_type`, `route_map`), `distance`, `auto_cost_reference_bandwidth` and, for OSPFv2, `max_metric`
 (`administrative` or `on_startup`). Every referenced route-map must exist.
 
 ## OSPFv3

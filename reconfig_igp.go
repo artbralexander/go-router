@@ -65,10 +65,7 @@ func (o *OSPF) reconfigureLocked(cfg *OSPFConfig) {
 		}
 		have[ospfKey(ic)] = true
 		i.cfg = ic
-		i.cost, i.prio = 10, 1
-		if ic.Cost > 0 {
-			i.cost = uint16(ic.Cost)
-		}
+		i.cost, i.prio = ospfIfCost(ic.Cost, i.ifc.Name, cfg.RefBandwidth), 1 // ospf_autocost.go
 		if ic.Priority != nil {
 			i.prio = uint8(*ic.Priority)
 		}
@@ -145,10 +142,7 @@ func (o *OSPF6) reconfigure(cfg *OSPF6Config) {
 		}
 		have[ic.Name] = true
 		i.cfg = ic
-		i.cost, i.prio = 10, 1
-		if ic.Cost > 0 {
-			i.cost = uint16(ic.Cost)
-		}
+		i.cost, i.prio = ospfIfCost(ic.Cost, i.ifc.Name, cfg.RefBandwidth), 1 // ospf_autocost.go
 		if ic.Priority != nil {
 			i.prio = uint8(*ic.Priority)
 		}

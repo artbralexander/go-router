@@ -96,7 +96,11 @@ func routeFlags(e RIBEntry) string {
 func (c *cliCtx) routeLine(e RIBEntry) string {
 	age := fmtAge(e.Since, c.now())
 	if e.Type != "" { // a static discard route (static.go)
-		return fmt.Sprintf("%s %s [%d/%d] is directly connected, %s, %s", routeFlags(e), e.Prefix, e.Distance, e.Metric, staticDiscard[e.Type], age)
+		leak := ""
+		if e.LeakFrom != "" { // leaked from another VRF (vrfleak.go)
+			leak = " (vrf " + e.LeakFrom + ")"
+		}
+		return fmt.Sprintf("%s %s [%d/%d] is directly connected, %s%s, %s", routeFlags(e), e.Prefix, e.Distance, e.Metric, staticDiscard[e.Type], leak, age)
 	}
 	if e.Proto == "connected" || e.Proto == "static" && !e.NextHop.IsValid() && len(e.Alt) == 0 {
 		return fmt.Sprintf("%s %s is directly connected, %s, %s", routeFlags(e), e.Prefix, orDash(e.Iface), age)

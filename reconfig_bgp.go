@@ -102,7 +102,7 @@ func (b *BGP) reconfigure(cfg *BGPConfig, pol *routePolicy, policyChanged bool) 
 	c.DefaultIPv4Unicast = cfg.DefaultIPv4Unicast
 	if c.GracefulShutdown != cfg.GracefulShutdown { // bgp_gshut.go: stored routes again, both ways
 		c.GracefulShutdown, policyChanged = cfg.GracefulShutdown, true
-		b.log.Warn("graceful shutdown", "on", cfg.GracefulShutdown)
+		b.log.Info("graceful shutdown", "on", cfg.GracefulShutdown)
 	}
 	b.pmu.Unlock()
 	b.pol = pol

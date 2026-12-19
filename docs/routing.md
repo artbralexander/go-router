@@ -444,6 +444,9 @@ and [ospf_pkt.go](../ospf_pkt.go) implement RFC 2328 and the NSSA of RFC 3101:
   virtual links in our router LSAs to 65535 (stub links keep theirs), permanently or for
   `on-startup` seconds after the process starts. `distance` changes the administrative
   distance of OSPF routes.
+- `auto-cost reference-bandwidth` derives the cost of interfaces without a configured
+  cost from the kernel's link speed ([ospf_autocost.go](../ospf_autocost.go)); unknown
+  speeds count as 10 Mbit/s. Without it the cost stays 10.
 - Not implemented: virtual links, demand circuits, opaque LSAs (graceful restart, TE),
   point-to-multipoint and NBMA networks.
 
