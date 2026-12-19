@@ -48,12 +48,17 @@ func TestACLResequenceFile(t *testing.T) {
 // configuration shows the new numbers; errors leave the list as it was.
 func TestACLResequenceCLI(t *testing.T) {
 	e := newE2ERig(t, reseqBase)
+	running := func() string {
+		e.r.cfgMu.Lock()
+		defer e.r.cfgMu.Unlock()
+		return renderIOS(e.r.cfg)
+	}
 	out := e.session(t, "ip access-list resequence WEB 50 50", "ipv6 access-list resequence V6 100 100",
 		"ip access-list extended WEB", "75 permit udp any any eq 53", "end")
 	if strings.Contains(out, "% Invalid") || strings.Contains(out, "is not") {
 		t.Fatalf("errors:\n%s", out)
 	}
-	run := renderIOS(e.r.cfg)
+	run := running()
 	for _, want := range []string{" 50 permit tcp any any eq 80\n", " 100 remark the API\n", " 75 permit udp any any eq 53\n",
 		" 150 permit tcp any any eq 443\n", " 200 deny ip any any log\n", " sequence 100 permit tcp any any eq 22\n", " sequence 200 deny ipv6 any any\n"} {
 		if !strings.Contains(run, want) {
@@ -70,7 +75,7 @@ func TestACLResequenceCLI(t *testing.T) {
 			t.Errorf("%q: no error:\n%s", bad, out)
 		}
 	}
-	if renderIOS(e.r.cfg) != run {
+	if running() != run {
 		t.Errorf("a rejected resequence changed the configuration")
 	}
 }
