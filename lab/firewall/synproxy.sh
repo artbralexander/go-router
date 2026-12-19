@@ -49,6 +49,21 @@ ns in $PROBE tcp-echo :80 >/dev/null 2>&1 &
 sleep 1
 cli() { bgprouter cli "$@" 2>&1; }
 
+if ! nft -f - >/dev/null 2>&1 <<'NFT'
+table inet sptest { chain c { type filter hook forward priority 0; tcp dport 1 synproxy mss 1460 wscale 7; } }
+NFT
+then
+  # a kernel without nft synproxy (WSL2): the entries permit without the proxy
+  echo "== SYN proxy: kernel without nft_synproxy, fallback =="
+  check "the router keeps running" sh -c 'bgprouter cli -c "show version" >/dev/null'
+  check "the proxied entry still permits (no proxy)" ns out $PROBE echo 10.1.0.2:80 -w 3
+  check "show access-lists says the proxy is not active" sh -c 'bgprouter cli -c "show access-lists FROM-OUT" | grep -q "SYN proxy not active"'
+  check "no notrack rule without the proxy" no sh -c 'nft list table inet bgprouter | grep -q notrack'
+  check "the log names the refusal" grep -q "refused the SYN proxy" /tmp/router.log
+  echo "SYNPROXY DONE"
+  exit 0
+fi
+nft delete table inet sptest
 echo "== SYN proxy =="
 check "the ruleset has the notrack and synproxy rules" sh -c 'nft list table inet bgprouter | grep -q "tcp flags & (fin | syn | rst | ack) == syn notrack" && nft list table inet bgprouter | grep -q "synproxy mss 1460 wscale 7 timestamp sack-perm"'
 check "nf_conntrack_tcp_loose is 0 (was $before)" [ "$(cat $loose)" = 0 ]

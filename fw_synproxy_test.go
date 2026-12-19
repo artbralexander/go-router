@@ -64,7 +64,7 @@ func TestSynProxyRuleset(t *testing.T) {
 	}
 
 	// conntrack must not pick up the client's ACK as a connection
-	if got := synproxySysctls(c.Firewall); got["nf_conntrack_tcp_loose"] != "0" {
+	if got := synproxySysctls(c); got["nf_conntrack_tcp_loose"] != "0" {
 		t.Errorf("sysctls %v", got)
 	}
 	if got := synproxySysctls(nil); got != nil {
@@ -93,12 +93,12 @@ func TestSynProxyNotConfiguredLeavesLoose(t *testing.T) {
 	if strings.Contains(s, "synproxy") || strings.Contains(s, "notrack") {
 		t.Errorf("ruleset:\n%s", s)
 	}
-	if got := synproxySysctls(c.Firewall); got != nil {
+	if got := synproxySysctls(c); got != nil {
 		t.Errorf("sysctls %v", got)
 	}
 	// a list with the option but bound nowhere changes nothing either
 	c, _ = natRuleset(t, "router-id 192.0.2.1\nip access-list extended X\n permit tcp any any eq 80 synproxy\n")
-	if got := synproxySysctls(c.Firewall); got != nil {
+	if got := synproxySysctls(c); got != nil {
 		t.Errorf("unbound list: %v", got)
 	}
 }
@@ -190,5 +190,18 @@ func TestSynProxyKernelFallback(t *testing.T) {
 	}
 	if !found {
 		t.Error("no synproxy entry in the views")
+	}
+}
+
+// A list with an object group still sets the sysctl, whatever order the units'
+// specs are computed in.
+func TestSynProxySysctlWithObjectGroup(t *testing.T) {
+	c, err := parseIOS("router-id 192.0.2.1\nobject-group network WEB\n host 10.1.0.2\ninterface eth0\n ip address 203.0.113.2/24\n ip access-group A in\nip access-list extended A\n permit tcp any object-group WEB eq 80 synproxy\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Firewall.groups = nil
+	if got := synproxySysctls(c); got["nf_conntrack_tcp_loose"] != "0" {
+		t.Errorf("sysctls %v", got)
 	}
 }

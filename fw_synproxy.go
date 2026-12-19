@@ -175,11 +175,11 @@ func (p *fwPolicy) hasSynProxy() bool {
 }
 
 // synproxySysctls are the connection-tracking settings the proxy needs.
-func synproxySysctls(f *FirewallConfig) map[string]string {
-	if f == nil {
+func synproxySysctls(c *Config) map[string]string {
+	if c == nil || c.Firewall == nil || bindObjectGroups(c) != nil {
 		return nil
 	}
-	p, err := buildFWPolicy(f, nil)
+	p, err := buildFWPolicy(c.Firewall, nil)
 	if err != nil || !p.hasSynProxy() {
 		return nil
 	}

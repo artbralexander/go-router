@@ -795,9 +795,9 @@ func (r *Router) units(old, target *Config) []*unit {
 			return struct {
 				C *ConntrackConfig
 				S map[string]string // SYN proxy (fw_synproxy.go)
-			}{c.Conntrack, synproxySysctls(c.Firewall)}
+			}{c.Conntrack, synproxySysctls(c)}
 		},
-		start: func(c *Config) error { ctApplyExtra(c.Conntrack, synproxySysctls(c.Firewall)); return nil }})
+		start: func(c *Config) error { ctApplyExtra(c.Conntrack, synproxySysctls(c)); return nil }})
 
 	// services: ip forward-protocol udp with the helper addresses (udp_forward.go)
 	add(&unit{name: "udp-forward", class: classResource, deps: vrfUnits,
