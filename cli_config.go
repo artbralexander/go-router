@@ -165,6 +165,9 @@ func (c *cliCtx) configureAs(source string) error {
 			}
 			continue
 		}
+		if !c.aaaConfigLine(line) { // AAA area: command authorization (cli_aaa.go)
+			continue
+		}
 		if s.deferred {
 			if handled, done := s.commitCommand(line); handled {
 				if done {

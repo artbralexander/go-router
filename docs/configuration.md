@@ -2612,6 +2612,54 @@ the group `bgprouter`, which is what lets their CLI use the daemon's API socket.
 `no ip ssh server` stops the service and removes the accounts bgprouter created. The
 existing `username NAME secret PASSWORD` (no `ssh`) is the web UI login and is unchanged.
 
+`ip ssh server vrf NAME` runs sshd only in a VRF (the management VRF): it listens on that
+VRF's interfaces and no others ([aaa.md](aaa.md#management-vrf-for-ssh)).
+
+## AAA: RADIUS and TACACS+
+
+Remote authentication, authorization and accounting for the web UI and for the CLI
+sessions of SSH users, with the IOS commands; the guide is [aaa.md](aaa.md). Nothing
+happens until `aaa new-model`. SSH logins themselves stay local (keys or local passwords).
+
+```
+aaa new-model
+radius server RAD1
+ address ipv4 192.0.2.10 auth-port 1812 acct-port 1813   ! defaults 1812, 1813
+ key s3cret-shared                                        ! hidden in every export
+ timeout 5                                                ! seconds per try, default 5
+ retransmit 3                                             ! default 3
+tacacs server TAC1
+ address ipv4 192.0.2.20
+ port 49
+ key t4cacs-key
+ timeout 5
+ login-type ascii                                         ! or pap (not an IOS command)
+aaa group server tacacs+ TACS
+ server name TAC1
+ ip vrf forwarding mgmt
+ ip tacacs source-interface eth3
+aaa group server radius RADS
+ server name RAD1
+ ip radius source-interface eth3
+ip radius source-interface eth0          ! built-in group "radius"
+ip tacacs source-interface eth0          ! built-in group "tacacs+"
+aaa authentication login default group TACS group RADS local
+aaa authorization exec default group TACS if-authenticated
+aaa authorization commands 15 default group TACS none
+aaa accounting exec default start-stop group RADS
+aaa accounting commands 15 default stop-only group TACS
+aaa local authentication attempts max-fail 5
+ip http authentication aaa [login-authentication LIST | exec-authorization LIST]
+line vty 0 4
+ authorization exec|commands 15 LIST
+ accounting exec|commands 15 LIST
+```
+
+Methods: `group NAME` (`radius` and `tacacs+` are every server of the type), `local`,
+`if-authenticated` and `none` (authorization only). The next method is used only when the
+servers of the one before did not answer, never after a reject. Command lists take
+TACACS+ groups only. Root on the console is never subject to AAA.
+
 ## Layer 2
 
 VLANs, switch ports, bridge groups, port-channels, spanning tree, the MAC table and LLDP

@@ -417,6 +417,19 @@ with PPP and VRF support.
 docker run --rm --network none --privileged -v "$PWD/lab:/checks:ro" --entrypoint sh vrf-access-test /checks/vrf-access.sh
 ```
 
+## AAA lab
+
+`bash lab/aaa/verify.sh` (in the worktree's private Docker daemon, about 4 minutes with the
+image builds) runs the router in one privileged container with two network namespaces: a
+management station reached through VRF `mgmt`, running FreeRADIUS 3.0 and the TACACS+
+test server (the package's test binary, `TestAAALabServer`), and a host in the default
+VRF. It checks that sshd answers only through the VRF; web logins through RADIUS
+(Cisco-AVPair level 15, NAS-Prompt read only, a reject that does not fall back, accounting
+start and stop in FreeRADIUS's detail files, `clear users`); SSH CLI sessions with TACACS+
+exec authorization, a denied command, configuration lines authorized one by one and
+accounted; web logins through TACACS+; with the servers stopped, the local fallback and the
+`max-fail` lockout; and that removing AAA restores local logins. See [aaa.md](aaa.md).
+
 ## Configuration management lab
 
 [lab/cfgmgmt/verify.sh](../lab/cfgmgmt/verify.sh) runs one router (the `bgplab-qa` image,
@@ -756,6 +769,9 @@ debug output goes to the logging buffer (`show logging`), not the console.
 
 | Symptom | Check |
 |---|---|
+| Web logins or SSH CLI sessions refused after `aaa new-model`; `show aaa servers` shows timeouts or `last error` | Servers unreachable (VRF, source interface, the server does not know the router), a wrong key, or a RADIUS server that sends no Message-Authenticator (BlastRADIUS: upgrade it). Lists ending in `local` fall back only when no server answers. See [aaa.md](aaa.md#troubleshooting). |
+| Every CLI line prints `% Command authorization failed.`, or everyone is locked out | Log in as root on the console: root is never subject to AAA. Then end the list with `none` or `local`, or `clear aaa local user lockout all`. Log lines: `aaa: command authorization failed`, `aaa: local user locked out`, `aaa: accounting record lost`. |
+| SSH stops answering after `ip ssh server vrf V` | sshd listens only on VRF V's interfaces now. |
 | `ping` prints `% accepted on the router's local API socket only` | Diagnostics run only from the router's CLI, not over the web listener. |
 | `ping vrf X` fails while the host answers from the VRF's neighbors | `show ip cef vrf X DEST detail`, then `show firewall explain`; with `source`, the address must be in that VRF. |
 | A capture stays at 0 packets | Direction or filter family wrong, or the flow is offloaded (flowtable, XDP), which bypasses packet sockets. |
