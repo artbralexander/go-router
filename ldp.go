@@ -118,7 +118,7 @@ type LDP struct {
 	sessions  map[ldpID]*ldpSession
 	dials     map[ldpID]*ldpDial
 	local     map[netip.Prefix]*ldpLocal
-	labelsp   *labelSpace // the router's shared label space (label_alloc.go)
+	labelsp   *labelSpace          // the router's shared label space (label_alloc.go)
 	lfib      map[uint32]lfibEntry // what is installed
 	lfibWant  map[uint32]lfibEntry
 	lfibFail  map[uint32]int // labels whose install failed, with the number of tries
