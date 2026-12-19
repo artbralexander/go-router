@@ -197,7 +197,9 @@ ms0_cost=$((1000000 / ms0_speed)); [ "$ms0_cost" -gt 65535 ] && ms0_cost=65535; 
 export AUTOCOST_WANT=$((ms0_cost + 10))
 docker exec go-router bgprouter cli -c "configure terminal" -c "router ospf 1" -c "auto-cost reference-bandwidth 1000000" -c "end" >/dev/null 2>&1
 wait_for 30 "FRR-OSPF: auto-cost reference-bandwidth 1000000: 10.95.0.0/24 costs $AUTOCOST_WANT (ms0 at $ms0_speed Mbit/s)" sh -c 'docker exec frr-ospf vtysh -c "show ip ospf route" | grep -qE "^N +10\.95\.0\.0/24 +\[$AUTOCOST_WANT\]"'
-check "go-router: the configured cost of eth0 (ip ospf cost 10) is kept" sh -c 'docker exec go-router bgprouter cli -c "show ip ospf interface" | grep -A2 "^eth0 " | grep -q "Cost: 10$"'
+# the OSPF link is the port with 10.91.2.2: Docker does not attach networks in a fixed order
+export OSPF_IF=$(docker exec go-router ip -o -4 addr show | awk '$4 ~ /^10\.91\.2\.2\// {print $2; exit}')
+check "go-router: the configured cost of the OSPF link $OSPF_IF (ip ospf cost 10) is kept" sh -c 'docker exec go-router bgprouter cli -c "show ip ospf interface" | grep -A2 "^$OSPF_IF " | grep -q "Cost: 10$"'
 docker exec go-router bgprouter cli -c "configure terminal" -c "router ospf 1" -c "no auto-cost reference-bandwidth 1000000" -c "end" >/dev/null 2>&1
 wait_for 30 "FRR-OSPF: back to [20] without auto-cost" sh -c 'docker exec frr-ospf vtysh -c "show ip ospf route" | grep -qE "^N +10\.95\.0\.0/24 +\[20\]"'
 docker exec go-router bgprouter cli -c "configure terminal" -c "router isis" -c "redistribute bgp metric 500" -c "end" >/dev/null 2>&1
