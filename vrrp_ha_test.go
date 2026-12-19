@@ -56,8 +56,9 @@ func TestVRRPDelaysAndHooks(t *testing.T) {
 	g := c.VRRP[0]
 	r := &vrrpRun{m: m}
 	r.cfg.Store(&g)
-	wait, why := r.holdFor(time.Now())
-	if why != "vrrp delay reload" || wait < 3500*time.Second {
+	// measured from the process start, not from now: the suite may run for minutes first
+	wait, why := r.holdFor(vrrpBoot.Add(10 * time.Second))
+	if why != "vrrp delay reload" || wait != 3590*time.Second {
 		t.Fatalf("%s %s", wait, why)
 	}
 	// after the reload delay, only a fault holds a group back

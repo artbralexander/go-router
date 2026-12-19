@@ -75,7 +75,9 @@ func (f *fakeVPP) Batch(ops []vppOp) []error {
 	for i, op := range ops {
 		f.ops = append(f.ops, op.Desc)
 		if f.log != nil {
+			logMu.Lock()
 			*f.log = append(*f.log, "vpp "+op.Desc)
+			logMu.Unlock()
 		}
 		if id, ok := f.ids[op.Msg]; !ok || id == 0 {
 			errs[i] = fmt.Errorf("unknown message %s", op.Msg)
@@ -550,14 +552,22 @@ func (f *fakeVPP) route(table uint32, p string) *vppRoute {
 	return f.routes[vppKey{table, netip.MustParsePrefix(p)}]
 }
 
+// logMu guards the shared order log: the kernel side appends from the caller's
+// goroutine, the fake VPP from the dataplane's writer.
+var logMu sync.Mutex
+
 // orderFIB is a kernel FIB that logs into the same list as the fake VPP.
 type orderFIB struct{ log *[]string }
 
 func (o orderFIB) Replace(r *Route) error {
+	logMu.Lock()
+	defer logMu.Unlock()
 	*o.log = append(*o.log, "kernel replace "+r.Prefix.String())
 	return nil
 }
 func (o orderFIB) Delete(r *Route) error {
+	logMu.Lock()
+	defer logMu.Unlock()
 	*o.log = append(*o.log, "kernel delete "+r.Prefix.String())
 	return nil
 }
