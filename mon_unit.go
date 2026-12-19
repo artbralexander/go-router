@@ -115,6 +115,7 @@ func (r *Router) startSNMP(c *Config) error {
 	r.mon.mu.Unlock()
 	r.onStop("snmp", func() {
 		snmpLinkHook.Store(nil)
+		snmpVRRPHook.Store(nil)
 		r.mon.mu.Lock()
 		r.mon.snmp = nil
 		r.mon.mu.Unlock()
@@ -141,6 +142,8 @@ func (r *Router) startSNMP(c *Config) error {
 	})
 	hook := a.linkChanged
 	snmpLinkHook.Store(&hook)
+	vh := a.vrrpChanged
+	snmpVRRPHook.Store(&vh)
 	a.notify("coldstart", oidColdStart)
 	return nil
 }

@@ -66,6 +66,9 @@ func (c *cliCtx) showSNMP(engine bool) error {
 		fmt.Fprintf(c.out, "Notification host: %s\n", h)
 	}
 	fmt.Fprintf(c.out, "%d traps sent, %d failed\n", k.OutTraps, k.TrapErrors)
+	if i := s.Informs; i != nil {
+		fmt.Fprintf(c.out, "%d informs sent, %d acknowledged, %d failed, %d retries, %d dropped, %d pending\n", i.Sent, i.Acked, i.Failed, i.Retries, i.Dropped, i.Pending)
+	}
 	if s.LastError != "" {
 		fmt.Fprintf(c.out, "Last error: %s\n", s.LastError)
 	}

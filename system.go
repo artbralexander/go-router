@@ -39,6 +39,14 @@ type SystemConfig struct {
 	NTP          *NTPConfig     `json:"ntp,omitempty"`
 	Logging      *LoggingConfig `json:"logging,omitempty"`
 	Lines        *LinesConfig   `json:"lines,omitempty"`
+	// wave B (system2.go): watchdog
+	Watchdog *WatchdogConfig `json:"watchdog,omitempty"`
+	Kron     *KronConfig     `json:"kron,omitempty"` // command scheduler (kron.go)
+	// login.go: "security passwords min-length N", "login block-for ..."
+	PasswordMinLength int         `json:"password_min_length,omitempty"`
+	LoginBlock        *LoginBlock `json:"login_block,omitempty"`
+	// "service timestamps log|debug ..." (log_timestamps.go), by "log" or "debug"
+	Timestamps map[string]LogTimestamps `json:"timestamps,omitempty"`
 }
 
 // ClockTimezone is "clock timezone NAME [HOURS [MINUTES]]": an IANA zone, or a fixed
@@ -58,7 +66,7 @@ type BannerConfig struct {
 }
 
 func (s *SystemConfig) empty() bool {
-	return s == nil || (s.Timezone == nil && !s.DomainLookup && s.Banners == nil && s.NTP == nil && s.Logging == nil && s.Lines == nil)
+	return s == nil || (s.Timezone == nil && !s.DomainLookup && s.Banners == nil && s.NTP == nil && s.Logging == nil && s.Lines == nil && s.Watchdog == nil && s.Kron == nil && s.PasswordMinLength == 0 && s.LoginBlock == nil && len(s.Timestamps) == 0)
 }
 
 // hostnameRE is what IOS and RFC 1123 allow in a host name: one label.
@@ -105,6 +113,9 @@ func (c *Config) validateSystem() error {
 	}
 	if err := s.Logging.validate(c); err != nil {
 		return fmt.Errorf("logging: %w", err)
+	}
+	if err := s.validateSystem2(c); err != nil {
+		return err
 	}
 	if err := s.Lines.validate(c); err != nil {
 		return err

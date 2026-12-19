@@ -183,6 +183,30 @@ configuration in the body imports one. Files are read and written by the daemon,
 commands and endpoints work only on the router's local API socket, never from the web
 listener.
 
+### Remote backups
+
+`archive` / `path URL` copies the running configuration off the router: at `write memory`
+(`write-memory`), every `time-period MINUTES` when it changed since the last copy (an
+unchanged configuration is not uploaded again; IOS uploads every period), and when
+`archive config` is typed. Schemes: `https`/`http` (PUT, standard library, system CA
+roots, basic authentication with the password from the URL, which is stored as a secret),
+`scp` and `sftp` (the system's OpenSSH client: `BatchMode=yes`, root's keys,
+`StrictHostKeyChecking=accept-new`, so the first upload learns the host key and later
+ones check it; there is no SSH code in the router and no password is passed to it).
+`vrf NAME` sends through a VRF (`ip vrf exec` for scp/sftp). `$h` and `$t` in the file
+name are the host name and the UTC time.
+
+Secrets: the local revisions keep them (files mode 0600, as the startup configuration).
+Uploads are redacted unless the `path` line ends in `include-secrets`; a redacted copy
+restores everything but the secrets, which `configure replace` then asks for (posting the
+placeholder is refused). Choose `include-secrets` only for a server as trusted as the
+router's own disk. `show archive` shows the destination, the triggers, the counters and
+the last attempt with its error; failures are logged as `configuration backup failed`
+(WARN). The upload is the router's own traffic, so on the VPP dataplane it leaves through
+the kernel like SSH or NTP and needs nothing from VPP.
+
+`configure replace archive:N` (or just `N`) restores revision N.
+
 Every file write (startup configuration, `.bak`, revisions, the trial marker, copies) goes to
 a temporary file in the same directory, is flushed to disk, renamed over the old name, and
 the directory is flushed: a crash or power cut leaves the old file or the new one, never a
@@ -272,6 +296,8 @@ version had: its slot kept its own copy.
   text; state (sessions, leases, learned routes) is not part of it.
 - The trial timer starts with the first change of a `configure terminal revert timer`
   session, not when the session starts.
+- Remote backups are uploads only: `configure replace` reads local files and revisions,
+  not URLs, and old copies on the server are never pruned (`maximum` is local).
 - `copy FILE running-config` (merge) is available in the CLI; over HTTP only whole
   configurations can be posted.
 

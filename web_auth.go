@@ -4,10 +4,11 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
-	"log/slog"
+	"fmt"
 	"net"
 	"net/http"
 	"net/netip"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -40,8 +41,9 @@ const (
 )
 
 type webFailures struct {
-	n     int
-	since time.Time
+	n       int
+	since   time.Time
+	blocked time.Time // until when ("login block-for", login.go)
 }
 
 type webAuth struct {
@@ -126,17 +128,18 @@ func (a *webAuth) checkUser(w http.ResponseWriter, req *http.Request) (privInfo,
 	src, now := remoteAddr(req), a.now()
 	a.mu.Lock()
 	f := a.fails[src]
-	if f != nil && now.Sub(f.since) >= webFailWindow {
-		delete(a.fails, src)
-		f = nil
-	}
-	blocked := f != nil && f.n >= webMaxFailures
-	a.mu.Unlock()
-	if blocked {
-		w.Header().Set("Retry-After", "60")
-		http.Error(w, "too many failed logins: wait a minute", http.StatusTooManyRequests)
+	lb := loginBlockNow()
+	if f != nil && now.Before(f.blocked) {
+		wait := f.blocked.Sub(now)
+		a.mu.Unlock()
+		w.Header().Set("Retry-After", strconv.Itoa(int(wait/time.Second)+1))
+		http.Error(w, fmt.Sprintf("too many failed logins: wait %s", wait.Round(time.Second)), http.StatusTooManyRequests)
 		return privInfo{}, false
 	}
+	if f != nil && (now.Sub(f.since) >= lb.within() || !f.blocked.IsZero()) {
+		delete(a.fails, src)
+	}
+	a.mu.Unlock()
 	u, p, ok := req.BasicAuth()
 	if ok {
 		// AAA area (aaa_session.go): a login is a session; "clear line" ends it, and the
@@ -216,7 +219,9 @@ func (a *webAuth) failed(src netip.Addr, user string, now time.Time) {
 		a.fails[src] = f
 	}
 	f.n++
-	if f.n == webMaxFailures {
-		slog.Warn("web UI: too many failed logins, source blocked for a minute", "remote", src, "user", user)
+	lb := loginBlockNow()
+	if f.n >= lb.Attempts {
+		f.blocked = now.Add(lb.blockFor())
+		loginBlocked(src, user, lb)
 	}
 }

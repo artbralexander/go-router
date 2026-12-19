@@ -212,6 +212,9 @@ func (r *vrrpRun) publish(f func(s *VRRPStatus)) {
 	r.mu.Unlock()
 	if s.State != old.State {
 		r.m.ha.record(s, old.State)
+		if f := snmpVRRPHook.Load(); f != nil { // monitoring: vrrpv3NewMaster (snmp_inform.go)
+			(*f)(s, old.State)
+		}
 	}
 	if s.State != old.State || s.Reason != old.Reason {
 		slog.Info("VRRP state", "interface", s.Interface, "group", s.ID, "family", s.Family, "vrf", s.VRF,

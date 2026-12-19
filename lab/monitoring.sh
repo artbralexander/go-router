@@ -31,6 +31,8 @@ router-id 192.0.2.1
 access-list 10 permit 192.0.2.0 0.0.0.255
 interface lan
  ip address 192.0.2.1 255.255.255.0
+ vrrp 5 address-family ipv4
+  address 192.0.2.254 primary
 interface wan
  ip address 198.51.100.1 255.255.255.0
 interface spare
@@ -46,12 +48,18 @@ snmp-server engineID local $ENGINE
 snmp-server community labcomm ro 10
 snmp-server group OPS v3 priv access 10
 snmp-server user alice OPS v3 auth sha alicepass1 priv aes 128 aliceprivpw
+snmp-server user carol OPS v3 auth sha-256 carolpass1 priv aes 128 carolpriv1
+snmp-server user dave OPS v3 auth sha-512 davepass12 priv aes 128 davepriv12
 snmp-server location lab rack
 snmp-server contact noc@example.net
 snmp-server enable traps snmp linkdown linkup coldstart
 snmp-server enable traps bgp
+snmp-server enable traps vrrp
+snmp-server inform retries 2 timeout 2
 snmp-server host 192.0.2.2 traps version 2c trapcomm
 snmp-server host 192.0.2.3 traps version 3 priv alice
+snmp-server host 192.0.2.2 informs version 2c infcomm udp-port 1162
+snmp-server host 192.0.2.3 informs version 3 priv carol udp-port 1162
 flow record R4
  match ipv4 source address
  match ipv4 destination address
@@ -85,9 +93,12 @@ cat /tmp/base.conf /tmp/monpart.conf >/tmp/mon.conf
 cat >/tmp/snmptrapd.conf <<EOC
 disableAuthorization yes
 authCommunity log trapcomm
+authCommunity log infcomm
 createUser -e 0x$ENGINE alice SHA alicepass1 AES aliceprivpw
+createUser carol SHA-256 carolpass1 AES carolpriv1
 EOC
-ip netns exec mgr snmptrapd -f -n -Lf /tmp/traps.log -C -c /tmp/snmptrapd.conf udp:162 &
+# informs: carol is created with snmptrapd's own engine ID (the receiver is authoritative)
+ip netns exec mgr snmptrapd -f -n -Lf /tmp/traps.log -C -c /tmp/snmptrapd.conf udp:162 udp:1162 &
 traps=$!
 ip netns exec mgr /lab/monitoring/collector -listen 192.0.2.2:2055 >/tmp/v9.log 2>&1 &
 c1=$!
@@ -135,6 +146,12 @@ echo "$out" | grep -qi 'authentication failure' && ok "v3 wrong password rejecte
 out=$(mgr snmpget -v3 -l authNoPriv -u alice -a SHA -A alicepass1 -t1 -r0 192.0.2.1 1.3.6.1.2.1.1.5.0 2>&1 || true)
 echo "$out" | grep -Eq 'STRING: "?labmon' && fail "group priv answered authNoPriv: $out"
 ok "v3 below the group's level refused"
+out=$(mgr snmpget -v3 -l authPriv -u carol -a SHA-256 -A carolpass1 -x AES -X carolpriv1 -On 192.0.2.1 1.3.6.1.2.1.1.5.0 2>&1 || true)
+echo "$out" | grep -Eq 'STRING: "?labmon' && ok "v3 HMAC-SHA-256 (RFC 7860) authPriv get" || fail "v3 SHA-256: $out"
+out=$(mgr snmpget -v3 -l authPriv -u dave -a SHA-512 -A davepass12 -x AES -X davepriv12 -On 192.0.2.1 1.3.6.1.2.1.1.5.0 2>&1 || true)
+echo "$out" | grep -Eq 'STRING: "?labmon' && ok "v3 HMAC-SHA-512 authPriv get" || fail "v3 SHA-512: $out"
+out=$(mgr snmpget -v3 -l authPriv -u carol -a SHA-256 -A wrongpass1 -x AES -X carolpriv1 -t1 -r0 192.0.2.1 1.3.6.1.2.1.1.5.0 2>&1 || true)
+echo "$out" | grep -qi 'authentication failure' && ok "v3 SHA-256 wrong password rejected" || fail "v3 SHA-256 wrong password: $out"
 
 # --- traps: coldStart at start, linkDown/linkUp in both versions
 ip link set spare down
@@ -144,6 +161,14 @@ sleep 3
 grep -q 'coldStart\|1.3.6.1.6.3.1.1.5.1' /tmp/traps.log && ok "coldStart trap" || { cat /tmp/traps.log; fail "no coldStart"; }
 [ "$(grep -c 'linkDown\|1.3.6.1.6.3.1.1.5.3' /tmp/traps.log)" -ge 2 ] && ok "linkDown traps (v2c and v3)" || { cat /tmp/traps.log; fail "linkDown traps"; }
 grep -q 'linkUp\|1.3.6.1.6.3.1.1.5.4' /tmp/traps.log && ok "linkUp trap" || { cat /tmp/traps.log; fail "linkUp"; }
+# informs: v2c and v3 (engine discovery, SHA-256 + AES) acknowledged by snmptrapd
+for i in $(seq 15); do cli "show snmp" | grep -Eq '([4-9]|[1-9][0-9]+) acknowledged' && break; sleep 1; done
+out=$(cli "show snmp")
+echo "$out" | grep -E 'informs sent' | grep -Eq ' 0 failed' && echo "$out" | grep -Eq '([4-9]|[1-9][0-9]+) acknowledged' && ok "informs v2c and v3 acknowledged" || { echo "$out"; cat /tmp/traps.log; fail "informs"; }
+grep -q 'infcomm\|UDP: \[192.0.2.1\]:[0-9]*->\[192.0.2.2\]:1162' /tmp/traps.log && ok "snmptrapd logged the v2c inform" || { cat /tmp/traps.log; fail "no inform in the trap log"; }
+# VRRP: the group becomes master alone on the link: vrrpv3NewMaster
+for i in $(seq 15); do grep -q -E '(1.3.6.1.2.1|mib-2).207\.0\.1([^.0-9]|$)' /tmp/traps.log && break; sleep 1; done
+grep -q -E '(1.3.6.1.2.1|mib-2).207\.0\.1([^.0-9]|$)' /tmp/traps.log && grep -q -E '(1.3.6.1.2.1|mib-2).207.1.1.1.1.3.10.5.1 = Hex-STRING: C0 00 02 01' /tmp/traps.log && ok "vrrpv3NewMaster trap with the master address" || { cat /tmp/traps.log; cli "show vrrp brief"; fail "no VRRP trap"; }
 cli "show snmp"
 
 # --- flow export

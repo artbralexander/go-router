@@ -437,13 +437,14 @@ func (c *cliCtx) cfgPost(path string, body io.Reader, out any) error {
 }
 
 type archiveView struct {
-	Path      string     `json:"path"`
-	Maximum   int        `json:"maximum"`
-	Next      int        `json:"next"`
-	Revisions []revision `json:"revisions"`
-	Running   string     `json:"running"`
-	Trial     *cfgTrial  `json:"trial"`
-	Boot      bootReport `json:"boot"`
+	Backup    *BackupStatus `json:"backup"`
+	Path      string        `json:"path"`
+	Maximum   int           `json:"maximum"`
+	Next      int           `json:"next"`
+	Revisions []revision    `json:"revisions"`
+	Running   string        `json:"running"`
+	Trial     *cfgTrial     `json:"trial"`
+	Boot      bootReport    `json:"boot"`
 }
 
 func (c *cliCtx) archive() (archiveView, error) {
@@ -465,8 +466,65 @@ func (c *cliCtx) showArchive() error {
 	fmt.Fprintf(c.out, "Archive directory: %s\n", where)
 	fmt.Fprintf(c.out, "The next archive revision will be %d\n", v.Next)
 	c.revisionTable(v, false, false)
+	c.showBackup(v.Backup)
 	c.archiveNotes(v)
 	return nil
+}
+
+// showBackup prints the remote backup state (cfgmgmt_backup.go).
+func (c *cliCtx) showBackup(b *BackupStatus) {
+	if b == nil {
+		return
+	}
+	at := func(t time.Time) string {
+		if t.IsZero() {
+			return "never"
+		}
+		return t.Local().Format("2006-01-02 15:04:05")
+	}
+	fmt.Fprintf(c.out, "\nRemote backup: %s", b.URL)
+	if b.VRF != "" {
+		fmt.Fprintf(c.out, " (vrf %s)", b.VRF)
+	}
+	if b.Secrets {
+		fmt.Fprint(c.out, ", with secrets")
+	} else {
+		fmt.Fprint(c.out, ", secrets hidden")
+	}
+	fmt.Fprintln(c.out)
+	var when []string
+	if b.WriteMemory {
+		when = append(when, "write memory")
+	}
+	if b.Period > 0 {
+		when = append(when, fmt.Sprintf("every %d minutes when changed (next %s)", b.Period, at(b.NextPeriod)))
+	}
+	when = append(when, "archive config")
+	fmt.Fprintf(c.out, "  Copies at: %s\n", strings.Join(when, ", "))
+	fmt.Fprintf(c.out, "  Uploads: %d, failures: %d, last success: %s\n", b.OK, b.Failed, at(b.LastOK))
+	if !b.LastTry.IsZero() {
+		fmt.Fprintf(c.out, "  Last attempt: %s (%s) %s", at(b.LastTry), b.LastTrigger, b.LastFile)
+		if b.LastError != "" {
+			fmt.Fprintf(c.out, ": FAILED: %s", b.LastError)
+		}
+		fmt.Fprintln(c.out)
+	}
+}
+
+// archiveExecNode is "archive config": copy the running configuration to the remote
+// archive path now.
+func archiveExecNode() *cliNode {
+	return kw("archive", "Configuration archive",
+		kw("config", "Copy the running configuration to the remote archive path now").do(func(c *cliCtx, _ []string) error {
+			var res struct {
+				File string `json:"file"`
+			}
+			if err := c.cfgPost("/api/config/archive/backup", nil, &res); err != nil {
+				return err
+			}
+			fmt.Fprintf(c.out, "Configuration copied to %s\n", res.File)
+			return nil
+		}))
 }
 
 func (c *cliCtx) archiveNotes(v archiveView) {
@@ -534,6 +592,9 @@ func cfgSourceName(s string) string {
 		return "running"
 	case "startup-config", "startup", "nvram:startup-config":
 		return "startup"
+	}
+	if n, ok := strings.CutPrefix(strings.ToLower(s), "archive:"); ok {
+		return n // archive:N is revision N
 	}
 	return s
 }

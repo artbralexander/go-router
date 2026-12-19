@@ -610,6 +610,10 @@ there yet).
   their sockets live in the kernel and leave through the mirrors, which VPP forwards, so
   they work unchanged. `show ip cef` shows the kernel's table, which the VPP tee keeps
   equal to VPP's FIB; `show dataplane` shows VPP's own view.
+- **Management traffic** (syslog over UDP, TCP or TLS, SNMP traps and informs, NTP,
+  remote archive uploads over HTTP or scp, kron's CLI) is likewise the router's own
+  traffic: kernel sockets through the mirrors, so it needs no port mode and works on both
+  dataplanes. The hardware watchdog does not touch the network.
 - Kernel features configured on a mirror do not apply to forwarded traffic: tc, XDP,
   `ip rule`, bridges.
 - The eBPF fast paths do not run on VPP ports (XDP and tc act on the mirrors, which see

@@ -35,6 +35,9 @@ After `interface`, Tab and `?` also offer the types the router can create (`Loop
 | `show ntp associations detail` | Per server: address, VRF, source, version, counters, root delay and dispersion, authentication, last error |
 | `show ntp status` | Synchronised or not, stratum, reference, offset, clock steps and slews, kernel state, serving counters |
 | `show reload` | The scheduled reload, its reason and who scheduled it |
+| `show watchdog` | The watchdog device, its identity, timeout, keep-alives, health checks and any failing check (system.md#watchdog) |
+| `show login` | The web UI's failed-login limit (`login block-for` or the default), the password minimum length, and the source addresses blocked now |
+| `show kron schedule`, `show kron schedule detail` | Each kron occurrence: its schedule, the next run, runs, failures and the last result; `detail` adds the output of the last run |
 | `show processes cpu` | CPU use (5 s, 1 min, 5 min), load average, and Linux processes by PID |
 | `show processes cpu sorted` | The same, busiest first |
 | `show processes memory` | System memory and swap; the router's heap and goroutines |
@@ -132,7 +135,7 @@ from the `linux` shell:
 | `show ip dhcp pool WORD` | One pool |
 | `show ip dhcp conflict` | Addresses a client declined (found in use): quarantined for 10 minutes, with the client that reported them |
 | `show ip dhcp server statistics` | Messages received and sent by type, relayed requests, dropped and malformed packets, DISCOVERs refused because the pool was exhausted |
-| `show ip dhcp relay` | DHCPv4 and DHCPv6 relay agents: interface, its address (giaddr or link address), VRF, servers; whether option 82 is inserted and its policy; counters (`to-server`, `to-client`, `dropped`, and the same for DHCPv6, plus `hop-limit6` and the relayed delegations `pd-routes6`, `pd-released6`, `pd-expired6`, `pd-withdrawn6`), then the delegated prefixes it routes |
+| `show ip dhcp relay` | DHCPv4 and DHCPv6 relay agents: interface, its address (giaddr or link address), VRF, servers; whether option 82 is inserted and its policy; counters (`to-server`, `to-client`, `dropped`, and the same for DHCPv6, plus `hop-limit6`, `source-wait6` (Relay-forwards that waited for the upstream address to finish DAD) and the relayed delegations `pd-routes6`, `pd-released6`, `pd-expired6`, `pd-withdrawn6`), then the delegated prefixes it routes |
 | `show ip prefix-list` | Build a prefix list |
 | `show ip prefix-list WORD` | Name of a prefix list |
 | `show ipv6 dhcp binding` | DHCPv6 address leases (IA_NA), then the delegated prefixes (IA_PD): prefix, DUID, IAID, state, expiry, pool, the next hop of its route (`Via`, `-` when the server does not route it), interface and VRF ([dhcp.md](dhcp.md#dhcpv6-prefix-delegation-server)) |
@@ -571,7 +574,7 @@ SNMP agent, flow export and metrics: [monitoring.md](monitoring.md).
 
 | Command | Shows |
 |---|---|
-| `show snmp` | Agent state, packet and USM counters, notification receivers, traps sent and failed, last error |
+| `show snmp` | Agent state, packet and USM counters, notification receivers (traps or informs), traps sent and failed, informs sent, acknowledged, failed, retried, dropped and pending, last error |
 | `show snmp engineID` | Engine ID, boots and engine time (configure SNMPv3 trap receivers with it) |
 | `show flow monitor` | Every flow monitor: record, template ID, exporters, interfaces, records exported; connections followed and whether conntrack accounting is on |
 | `show flow monitor cache` | The same with up to 200 followed connections (tuples, interfaces, bytes, packets, age) |
@@ -634,7 +637,7 @@ The archive, rollback, confirmed changes, locks, copying and erasing; see
 
 | Command | Shows |
 |---|---|
-| `show archive` | The revision list: maximum, directory, each revision with time, user, source, whether it was saved, comment; a change on trial; a startup configuration that did not load |
+| `show archive` | The revision list: maximum, directory, each revision with time, user, source, whether it was saved, comment; the remote backup (destination, triggers, uploads, failures, last attempt and error); a change on trial; a startup configuration that did not load |
 | `show archive config differences` | Contextual differences from the startup to the running configuration |
 | `show archive config differences WORD` | From that configuration (`running-config`, `startup-config`, a revision number or a file path) to the running configuration |
 | `show archive config differences WORD WORD` | Between any two of them |
@@ -660,6 +663,7 @@ The archive, rollback, confirmed changes, locks, copying and erasing; see
 | `configure revert now`, `configure revert timer MINUTES` | Roll a change on trial back now, or restart its timer |
 | `rollback configuration last N`, `rollback configuration to ID` | Go back N revisions, or to a revision |
 | `clear configuration lock` | Take the lock from the session that holds it |
+| `archive config` | Copy the running configuration to the remote archive `path` now (redacted unless `include-secrets`); prints the file name |
 | `erase startup-config`, `write erase` | Make the startup configuration the factory default (asks; the old one stays in the archive) |
 | `more system:running-config` | The running configuration with its secrets |
 
@@ -794,7 +798,8 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/config/startup` | The startup configuration as IOS text, secrets hidden; a file that does not load comes back as it is, with the reason in `X-Config-Error` |
 | `/api/config/save` | `POST`: `write memory`. Answers the `revision` it saved |
 | `/api/config/validate` | `POST` a configuration: validated only |
-| `/api/config/archive` | The archive: `path`, `maximum`, `next`, `revisions` (`id`, `time`, `user`, `session`, `source`, `comment`, `saved`, `hash`, `size`), `running` (hash), `trial` and `boot` (`startup_error`, `recovered_from`, `unconfirmed`) |
+| `/api/config/archive/backup` | `POST`: `archive config`, upload a copy to the remote path now; answers `file`, or 502 with the error |
+| `/api/config/archive` | The archive: `backup` (remote backups: `url`, `vrf`, `include_secrets`, `write_memory`, `time_period_minutes`, `uploads`, `failures`, `last_attempt`, `last_success`, `last_file`, `last_error`, `last_trigger`, `next_periodic`; null without a URL path), `path`, `maximum`, `next`, `revisions` (`id`, `time`, `user`, `session`, `source`, `comment`, `saved`, `hash`, `size`), `running` (hash), `trial` and `boot` (`startup_error`, `recovered_from`, `unconfirmed`) |
 | `/api/config/archive/{id}` | One revision as IOS text, secrets hidden (`?secrets=1` on the local socket) |
 | `/api/config/diff` | `?from=A&to=B` (`running`, `startup`, `factory`, a revision ID or, on the local socket, a file): contextual differences as text |
 | `/api/config/rollback` | `POST ?to=ID` or `?last=N`, with `confirm=SECONDS` and `comment=`: replace the running configuration with a revision |
@@ -813,7 +818,7 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/logging` | Logging levels, destinations and counters (`show logging`) |
 | `/api/system/clock` | GET: time, zone, UTC offset, `source` (`ntp`, `kernel`, `none`), `synchronized`. POST `?time=RFC3339` (local socket only): `clock set` |
 | `/api/ntp` | NTP status and associations; 404 when NTP is not configured |
-| `/api/snmp` | SNMP agent status and counters (`show snmp`); 404 when no community or user is configured |
+| `/api/snmp` | SNMP agent status and counters (`show snmp`), with `informs` (`sent`, `acknowledged`, `failed`, `retries`, `dropped`, `pending`) once one was sent; 404 when no community or user is configured |
 | `/api/flow` | `?cache=N`: flow monitors, exporters and up to N followed connections (`show flow`); 404 without `ip flow monitor` |
 | `/api/metrics` | Prometheus text exposition; 404 without `ip http metrics`. Also served as `/metrics` on the web listener |
 | `/api/system/resources` | `?top=N`: uptime, load, CPU, the N busiest processes, memory, file systems, sensors, platform |
@@ -826,6 +831,9 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/system/session` | The caller's user and privilege, the exec banner, exec-timeouts, a scheduled reload, whether a confirmed commit is on trial |
 | `/api/system/reload/schedule` | GET: the scheduled reload. POST `?in=MMM\|HHH:MM` or `?at=HH:MM[&date=DAY MONTH][&reason=TEXT]` (local socket only): schedule one |
 | `/api/system/reload/cancel` | POST (local socket only): `reload cancel` |
+| `/api/system/watchdog` | `show watchdog`: `configured`, `device`, `identity`, `timeout`, `armed`, `healthy`, `failing`, `keepalives`, `last_keepalive`, `error`, `checks` |
+| `/api/system/login` | `show login`: `configured`, `block` (`block_for`, `attempts`, `within`), `password_min_length`, `blocked` |
+| `/api/system/kron` | `show kron schedule`: per occurrence `name`, `schedule`, `next`, `done`, `runs`, `failures`, `last_run`, `last_result`, `last_output` |
 | `/metrics` | Prometheus text for the WireGuard mesh, only on the `metrics listen` address (not on the API socket). On the web listener, with `ip http metrics`: the router's metrics (monitoring.md) |
 
 When a BGP RPKI cache is configured, prefix detail includes the validation result on received unicast paths. The corresponding `/api/bgp/rib` field is `rpki` (valid, invalid or not-found). Rejected routes are absent from the accepted table.

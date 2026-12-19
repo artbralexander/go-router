@@ -84,6 +84,28 @@ directory (revisions already there are read); the old one is left as it is. `no 
 and `no configuration mode exclusive` go back to the defaults. See
 [config-management.md](config-management.md).
 
+Remote backups: a `path` that is a URL is where copies of the running configuration go; a
+`path` that is a directory stays the local revision store, and both may be given.
+
+```
+archive
+ path scp://backup@192.0.2.10/srv/cfg/$h-$t                  ! or sftp://
+ path https://bk:PASSWORD@backup.example.net/cfg/$h-$t.cfg vrf mgmt include-secrets
+ write-memory          ! upload a copy at every "write memory"
+ time-period 1440      ! and every 1440 minutes (1-525600) when the configuration changed
+```
+
+The URL names a file: `$h` is replaced by the host name and `$t` by the UTC time
+(`20261219-100203`); a name without either gets `-$t` appended. `http`/`https` upload with
+PUT (basic authentication from the URL, certificates checked against the system roots, no
+redirects); `scp`/`sftp` run the system's OpenSSH client in batch mode with root's SSH keys
+(a password is refused), learning the server's host key at the first upload
+(`StrictHostKeyChecking=accept-new`). `vrf NAME` uploads through a VRF. Copies are redacted
+(`********`) unless `include-secrets` is given; the HTTP password is itself a secret and
+hidden in `show running-config`. Only one URL `path` is kept (the last). `write-memory` and
+`time-period` need a URL `path`; nothing is uploaded without one. `archive config` (exec)
+uploads a copy at once. Each `path`, `write-memory` and `time-period` line has a `no` form.
+
 ## Global settings
 
 ```
@@ -142,7 +164,23 @@ line vty 0 4
  exec-timeout 10 0                     ! minutes seconds; 0 = never
 line console 0
  exec-timeout 5
+logging host 192.0.2.21 transport tls ca-file /etc/ssl/syslog-ca.pem   ! RFC 5425, port 6514
+service timestamps log datetime msec localtime show-timezone       ! or: uptime [msec]; also "debug"
+security passwords min-length 12       ! new web and SSH secrets
+login block-for 300 attempts 3 within 60   ! web UI: refuse a source after 3 failures in 60 s
+line vty 0 4
+ session-limit 4                       ! concurrent SSH users' CLI sessions (root never refused)
+watchdog timeout 60                    ! [device /dev/watchdogN] keep the watchdog fed while healthy
+kron policy-list NIGHTLY
+ cli write memory                      ! exec commands only
+ cli archive config
+kron occurrence BACKUP at 02:30 recurring   ! or: in [[DD:]HH:]MM; at HH:MM [mon..sun]; oneshot
+ policy-list NIGHTLY
 ```
+
+`watchdog` (our own command), `kron`, `security passwords min-length`, `login block-for`,
+`session-limit` and `service timestamps` are explained in [system.md](system.md); each has
+a `no` form and does nothing until configured.
 
 Exec commands: `clock set 14:30:00 18 Dec 2026`, `reload in 30`, `reload at 02:00 24 Dec`,
 `reload cancel`, `show reload`, `clear logging`.
@@ -156,15 +194,19 @@ access-list 10 permit 192.0.2.0 0.0.0.255
 snmp-server community s3cret ro 10              ! SNMPv1/v2c, read only, from list 10
 snmp-server group OPS v3 priv access 10         ! SNMPv3 group: noauth, auth or priv
 snmp-server user alice OPS v3 auth sha alicepass1 priv aes 128 aliceprivpw
+snmp-server user carol OPS v3 auth sha-256 carolpass1 priv aes 128 carolpriv1   ! sha-224|sha-256|sha-384|sha-512 (RFC 7860)
 snmp-server engineID local 80001f8804626770726f75746572   ! optional
 snmp-server location Rack 4
 snmp-server contact noc@example.net
 snmp-server vrf mgmt                            ! answer in a VRF (optional)
 snmp-server enable traps snmp linkdown linkup coldstart authentication
 snmp-server enable traps bgp
+snmp-server enable traps vrrp                   ! VRRPv3-MIB vrrpv3NewMaster
 snmp-server trap-source eth0
 snmp-server host 192.0.2.50 traps version 2c trapcomm udp-port 162
 snmp-server host 192.0.2.51 vrf mgmt traps version 3 priv alice
+snmp-server host 192.0.2.52 informs version 2c infcomm   ! acknowledged, sent again
+snmp-server inform retries 3 timeout 15         ! the defaults
 ip http metrics                                 ! Prometheus /metrics on the web listener
 flow record R4
  match ipv4 source address
