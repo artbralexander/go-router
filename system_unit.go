@@ -226,6 +226,7 @@ func (r *Router) systemUnits(old, target *Config, add func(*unit) *unit) {
 			})
 			return nil
 		}})
+	r.system2Units(add) // wave B: watchdog, kron (system2.go)
 }
 
 func (r *Router) baseCtx() context.Context {
@@ -423,6 +424,7 @@ func (r *Router) registerSystemAPI(mux *http.ServeMux) {
 		_ = enc.Encode(v)
 	}
 	bad := func(w http.ResponseWriter, err error) { http.Error(w, err.Error(), http.StatusBadRequest) }
+	r.registerSystem2API(mux) // wave B: watchdog, kron (system2.go)
 	mux.HandleFunc("GET /api/system/clock", func(w http.ResponseWriter, _ *http.Request) { js(w, clockStatus(r.ntpEngine())) })
 	mux.Handle("POST /api/system/clock", localOnly(func(w http.ResponseWriter, req *http.Request) {
 		t, err := time.Parse(time.RFC3339, req.URL.Query().Get("time"))

@@ -1870,6 +1870,7 @@ func buildIOSGrammar() map[string]*cliNode {
 	haGrammar(g)         // multi-WAN and HA: vrrp, wan uplink (ios_vrrp.go, ios_mwan.go)
 	addCfgMgmtGrammar(g) // configuration management (ios_cfgmgmt.go)
 	addSystemGrammar(g)  // system area: clock, NTP, logging, lines, banners (ios_system.go)
+	addSystem2Grammar(g) // system area, wave B: watchdog, kron, password policy (ios_system2.go)
 	addAAAGrammar(g)     // AAA area: aaa, radius/tacacs servers, ip ssh server vrf (ios_aaa.go)
 	addQoSGrammar(g)     // QoS area: class-map, policy-map, service-policy (ios_qos.go)
 
@@ -2288,6 +2289,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 		}
 	}
 	renderSystem(w, c) // system area (ios_system.go)
+	renderSystem2(w, c) // system area, wave B (ios_system2.go)
 	renderAAA(w, c)    // AAA area (ios_aaa.go)
 	sep()
 	renderMonitoring(w, sep, c) // monitoring: snmp-server, ip http metrics, flow (ios_snmp.go, ios_flow.go)

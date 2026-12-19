@@ -240,3 +240,6 @@ func (kernelTunnelOps) setRemote(string, string, string) error   { return errNot
 func (kernelTunnelOps) resolve(string, bool) (netip.Addr, error) { return netip.Addr{}, errNotLinux }
 func (kernelTunnelOps) openKeepalive(string) (kaConn, error)     { return nil, errNotLinux }
 func openNHRPIO(string, int, bool) (nhrpIO, error)               { return nil, errNotLinux }
+
+// watchdog devices (watchdog_linux.go)
+func openWatchdogDevice(string) (wdDevice, error) { return nil, errNoWatchdog }
