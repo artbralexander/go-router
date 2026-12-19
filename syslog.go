@@ -312,6 +312,9 @@ func (h *logHub) Write(p []byte) (int, error) {
 		_, _ = h.ring.Write(p)
 	}
 	line := strings.TrimRight(string(p), "\n")
+	if f := eemTap.Load(); f != nil && lvl >= slog.LevelInfo { // event manager applets (eem.go)
+		(*f)(line)
+	}
 	if lvl >= s.trap && len(h.remotes) > 0 {
 		h.counts.trap++
 		msg := syslogMessage(s.facility*8+severityOf(lvl), time.Now().In(sysLocation()), s.hostname, line)

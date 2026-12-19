@@ -717,6 +717,7 @@ func (r *Router) apiHandler() http.Handler {
 	r.registerTunnels(mux)   // tunnels area: tunnel interfaces, TCP MSS clamping (cli_tunnel.go)
 	r.registerNHRP(mux)      // tunnels area: NHRP / DMVPN (nhrp_run.go)
 	r.registerSystemAPI(mux) // system area: clock, NTP, logging, resources, reload schedule (system_unit.go)
+	registerEEMAPI(mux)      // monitoring: event manager applets (eem_unit.go)
 	r.registerQoSAPI(mux)    // QoS area: policy-maps and their counters (cli_qos.go)
 	// monitoring: snmp, flow, metrics (mon_unit.go)
 	r.registerMonitoringAPI(mux)

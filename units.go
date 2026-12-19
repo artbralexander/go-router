@@ -1203,6 +1203,7 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 	r.haUnits(old, target, add)     // multi-WAN and HA: further WAN clients, multi-wan, vrrp (ha.go)
 	// monitoring: SNMP agent, flow export (mon_unit.go)
 	r.monitoringUnits(old, target, add)
+	add(r.eemUnit()) // monitoring: event manager applets (eem_unit.go)
 
 	// AAA area: the engine the web UI and the CLI sessions ask (aaa_session.go)
 	aaaUnit := &unit{name: "aaa", class: classUpdate, spec: aaaSpec,

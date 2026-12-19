@@ -105,6 +105,7 @@ type iosB struct {
 	mon   iosMon       // monitoring: current flow record, exporter, monitor (ios_flow.go)
 	aaast iosAAA       // AAA area: current server and server group (ios_aaa.go)
 	pki   iosPKI       // PKI: current trustpoint and certificate (ios_pki.go)
+	eem   string       // monitoring: current event manager applet (ios_eem.go)
 }
 
 func (n *cliNode) set(f func(b *iosB, t []string) error) *cliNode { n.apply = f; return n }
@@ -1890,6 +1891,7 @@ func buildIOSGrammar() map[string]*cliNode {
 	addCfgMgmtGrammar(g)                                                   // configuration management (ios_cfgmgmt.go)
 	addSystemGrammar(g)                                                    // system area: clock, NTP, logging, lines, banners (ios_system.go)
 	addSystem2Grammar(g)                                                   // system area, wave B: watchdog, kron, password policy (ios_system2.go)
+	addEEMGrammar(g)                                                       // monitoring: event manager applets (ios_eem.go)
 	addAAAGrammar(g)                                                       // AAA area: aaa, radius/tacacs servers, ip ssh server vrf (ios_aaa.go)
 	g[modeGlobal].children = append(g[modeGlobal].children, tftpGrammar()) // services: tftp-server (tftp.go)
 	addQoSGrammar(g)                                                       // QoS area: class-map, policy-map, service-policy (ios_qos.go)
@@ -2332,6 +2334,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 	}
 	renderSystem(w, c)  // system area (ios_system.go)
 	renderSystem2(w, c) // system area, wave B (ios_system2.go)
+	renderEEM(w, c)     // monitoring: event manager applets (ios_eem.go)
 	renderAAA(w, c)     // AAA area (ios_aaa.go)
 	sep()
 	renderMonitoring(w, sep, c) // monitoring: snmp-server, ip http metrics, flow (ios_snmp.go, ios_flow.go)

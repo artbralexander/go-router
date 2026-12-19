@@ -33,6 +33,7 @@ func consistencyCorpus(t *testing.T) map[string]*Config {
 		"dnsFullIOS": dnsFullIOS, "natForwards": "router-id 1.1.1.1\n" + natForwards, "pbrIOS": pbrIOS, "trackIOS": trackIOS,
 		"tunnelModesIOS": tunnelModesIOS, "ifaceIOS": ifaceIOS, "ogIOS": ogIOS,
 		"waveBIOS": waveBIOS, // tunnels area, wave B
+		"eemIOS":   eemIOS,   // event manager (eem_test.go)
 	} {
 		if cfg, err := parseIOS(text); err == nil {
 			out[name] = cfg
