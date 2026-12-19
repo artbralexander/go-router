@@ -343,7 +343,7 @@ Do not merge into `main`.
 | Tunnels: GRETAP, standalone VXLAN, GENEVE, keepalives, DMVPN (mGRE + NHRP) | specialist 2 | `vp-tunnels2` | merged |
 | Routing protocol completeness (fresh FRR/VyOS comparison) | specialist 3 | `vp-protocols2` | merged |
 | Firewall completeness (FQDN groups, conn limits, ext headers, shadowed rules) | specialist 1 | `vp-firewall2` | merged |
-| Firewall gaps (NPTv6, pool options, dynamic groups, notrack/timeouts) and a fresh VyOS docs sweep | specialist 1 | `vp-firewall3` | running |
+| Firewall gaps (NPTv6, pool options, dynamic groups, notrack/timeouts) and a fresh VyOS docs sweep | specialist 1 | `vp-firewall3` | merged |
 | System/management and SNMP extensions | specialist 2 | `vp-system2` | merged |
 | Routing protocol P2/P3 gaps (SPF throttling, OSPF HMAC-SHA, filter-list, RPKI caches, IS-IS levels, MPLS extras) | specialist 2 | `vp-protocols3` | running |
 | VPP verification (VRRP, DHCP relay, SSH access classes, live changes) | specialist 3 | `vp-qa2` | merged |
@@ -460,3 +460,12 @@ Do not merge into `main`.
   - Multi-WAN with PD per uplink is recorded as a gap.
   - Started vp-igpgr: OSPF/IS-IS graceful restart and multi-uplink PD.
 - Post-merge check on parity (vp-restart): go test ok (132 s); verify 192/0 twice on fresh labs (the EVPN type-5 failures from the branch did not come back); reconfig 142/0; lab/gr 52/0; all 17 scenarios 547 passed, 0 failed, 1 skipped (the commit-confirmed lock-out case).
+- Merged vp-firewall3:
+  - NAT pool `persistent|random|fully-random`; `ip|ipv6 conntrack exclude access-list` (notrack).
+  - Dynamic object groups (`object-group dynamic`, `add-to-group [timeout]`, show and clear).
+  - Checksum-neutral NPTv6 (`nat66 prefix ... checksum-neutral`): a tc eBPF translator, tested against a model of RFC 6296.
+  - A read-only TFTP server (`tftp-server PATH [alias] [ACL]`).
+  - Acceleration stays off where it cannot be exact: dynamic groups and NPTv6 outside interfaces.
+  - The VyOS sweep added MISSING rows: remote-group, synproxy, bridge firewall, PPPoE/IPoE server, broadcast relay, webproxy, Suricata, stunnel, console server, config-sync, sysctl, system proxy, serial console, LCD, containers, PKI, HAProxy.
+  - Branch evidence: firewall 157/0, firewall6 31/0, fwaccel 53/0, nat 117/0 (1 skip, nf_nat_ftp), verify 192/0, reconfig 136/6 then 142/0. The first reconfig run had VRF red not forwarding right after a recreate.
+  - That is the second VRF red failure right after a recreate, after vp-restart's 8 verify failures. Hypothesis: the lab router has `graceful_restart` set, so since vp-restart a container stop is a graceful stop and FRR, as helper, keeps stale state. The coordinator is investigating.
