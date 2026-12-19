@@ -1868,13 +1868,14 @@ func buildIOSGrammar() map[string]*cliNode {
 	addNHRPGrammar(g)     // tunnels area: ip nhrp (nhrp.go)
 	addFWGrammar(g)       // firewall: time ranges, policies
 	routingGrammar(g)
-	addDHCP6PDGrammar(g) // DHCP area: ipv6 local pool, ipv6 dhcp-relay (ios_dhcp6pd.go)
-	haGrammar(g)         // multi-WAN and HA: vrrp, wan uplink (ios_vrrp.go, ios_mwan.go)
-	addCfgMgmtGrammar(g) // configuration management (ios_cfgmgmt.go)
-	addSystemGrammar(g)  // system area: clock, NTP, logging, lines, banners (ios_system.go)
-	addSystem2Grammar(g) // system area, wave B: watchdog, kron, password policy (ios_system2.go)
-	addAAAGrammar(g)     // AAA area: aaa, radius/tacacs servers, ip ssh server vrf (ios_aaa.go)
-	addQoSGrammar(g)     // QoS area: class-map, policy-map, service-policy (ios_qos.go)
+	addDHCP6PDGrammar(g)                                                   // DHCP area: ipv6 local pool, ipv6 dhcp-relay (ios_dhcp6pd.go)
+	haGrammar(g)                                                           // multi-WAN and HA: vrrp, wan uplink (ios_vrrp.go, ios_mwan.go)
+	addCfgMgmtGrammar(g)                                                   // configuration management (ios_cfgmgmt.go)
+	addSystemGrammar(g)                                                    // system area: clock, NTP, logging, lines, banners (ios_system.go)
+	addSystem2Grammar(g)                                                   // system area, wave B: watchdog, kron, password policy (ios_system2.go)
+	addAAAGrammar(g)                                                       // AAA area: aaa, radius/tacacs servers, ip ssh server vrf (ios_aaa.go)
+	g[modeGlobal].children = append(g[modeGlobal].children, tftpGrammar()) // services: tftp-server (tftp.go)
+	addQoSGrammar(g)                                                       // QoS area: class-map, policy-map, service-policy (ios_qos.go)
 
 	addProtocolGrammar(g) // protocols area: OSPF and route-map options (ios_protocols.go)
 	// monitoring: snmp-server, flow, ip http metrics (ios_snmp.go, ios_flow.go)
@@ -3104,6 +3105,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 	renderMWAN(c, w, sep) // multi-WAN (ios_mwan.go)
 	// HA: conntrack sync (ios_ha.go)
 	renderRedundancy(c, w, sep)
+	renderTFTP(c, w, sep) // services: tftp-server (tftp.go)
 
 	// static routes
 	for _, sr := range c.StaticRoutes {

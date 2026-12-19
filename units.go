@@ -956,6 +956,24 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 		// names and descriptions are advertised: take them up without saying goodbye
 		update: nil})
 
+	add(&unit{name: "tftp-server", class: classResource,
+		spec: func(c *Config) any {
+			if c.TFTPServer == nil || len(c.TFTPServer.Files) == 0 {
+				return nil
+			}
+			return struct {
+				T    *TFTPServerConfig
+				ACLs any
+			}{c.TFTPServer, tftpACLs(c)}
+		},
+		start: func(c *Config) error {
+			s := newTFTPServer(c, tftpListen)
+			r.tftp.Store(s)
+			r.onStop("tftp-server", func() { r.tftp.Store(nil) })
+			r.launch("tftp-server", "tftp-server", s.Run)
+			return nil
+		}})
+
 	add(&unit{name: "spanning-tree", class: classProtocol,
 		spec: func(c *Config) any {
 			l := c.L2

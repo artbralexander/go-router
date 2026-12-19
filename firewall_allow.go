@@ -264,6 +264,9 @@ func (a *allowList) protocols() {
 			a.add("dns server", "%s%s daddr %s meta l4proto { tcp, udp } th dport 53", a.notWAN(), fam, ad)
 		}
 	}
+	if c.TFTPServer != nil && len(c.TFTPServer.Files) > 0 {
+		a.add("tftp server", "%sudp dport 69", a.notWAN())
+	}
 	if c.EVPN != nil || slices.ContainsFunc(c.VRFs, func(v VRFConfig) bool { return v.VNI != 0 }) {
 		a.add("vxlan", "%sudp dport 4789", a.notWAN())
 	}

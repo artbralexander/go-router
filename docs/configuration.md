@@ -2530,6 +2530,18 @@ interface eth0
 zone-pair` print the counts, `clear access-list counters` and `clear zone-pair counter`
 reset them ([firewall.md](firewall.md#counters-and-show-commands)).
 
+### TFTP server
+
+`tftp-server PATH [alias NAME] [ACCESS-LIST]` publishes one file, read-only, on UDP port
+69 ([home-router.md](home-router.md#tftp-server-tftpgo)). `no tftp-server PATH` withdraws
+it. Example:
+
+```
+access-list 20 permit 192.168.1.0 0.0.0.255
+tftp-server /var/lib/bgprouter/tftp/pxelinux.0
+tftp-server /var/lib/bgprouter/tftp/spa525.cfg alias spa525g2.cfg 20
+```
+
 ## DNS forwarder and dynamic DNS
 
 [dns.md](dns.md) explains each setting. Every line needs `ip dns server`; all have a

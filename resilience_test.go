@@ -171,6 +171,7 @@ func TestParsersRejectRandomInput(t *testing.T) {
 			decodeCTS(sealCTS(append(appendCTSHeader(nil, ctsHeader{Type: ctsUpdate}), b...), k), k)
 		},
 		"conntrack protoinfo": func(b []byte) { ctTCPInfo(b) },
+		"tftp request":        func(b []byte) { parseTFTPRequest(b) },        // services
 		"nhrp":                func(b []byte) { decodeNHRP(nhrpFuzzFix(b)) }, // tunnels area: size and checksum made valid
 	}
 	for name, parse := range parsers {
