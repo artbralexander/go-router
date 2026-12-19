@@ -335,6 +335,10 @@ func TestVPPPortModes(t *testing.T) {
 		{"", map[string]string{}},
 		{"firewall\n forward-policy drop\n", map[string]string{"eth1": "forward-policy drop", "eth2": "forward-policy drop", "eth3": "forward-policy drop"}},
 		{"ip nat pool p 192.0.2.1 192.0.2.9 prefix-length 24\n", map[string]string{"eth1": "NAT", "eth2": "NAT", "eth3": "NAT"}},
+		// ip nat outside also makes eth1 a WAN zone member: the reason names NAT (lab/vpp/services.sh)
+		{"access-list 1 permit 10.0.0.0 0.255.255.255\ninterface eth1\n ip address 192.0.2.1/24\n ip nat outside\ninterface eth2\n ip address 10.0.0.1/24\n ip nat inside\nip nat inside source list 1 interface eth1 overload\n",
+			map[string]string{"eth1": "NAT", "eth2": "NAT", "eth3": "NAT"}},
+		{"interface eth1\n ip nat outside\n", map[string]string{"eth1": "a WAN zone (ip nat outside)", "eth2": "a WAN zone (ip nat outside)", "eth3": "a WAN zone (ip nat outside)"}},
 		{"zone security A\ninterface eth1\n zone-member security A\n", map[string]string{"eth1": "the zone-based firewall", "eth2": "the zone-based firewall", "eth3": "the zone-based firewall"}},
 		{"interface eth1\n ip verify unicast source reachable-via rx allow-default\n", map[string]string{"eth1": "ip verify unicast", "eth2": "ip verify unicast", "eth3": "ip verify unicast"}},
 		{"firewall\n rule forward accept proto tcp\n", map[string]string{"eth1": "a forward rule", "eth2": "a forward rule", "eth3": "a forward rule"}},

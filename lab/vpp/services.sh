@@ -19,8 +19,9 @@ wait_for() { s=$1 n=$2; shift 2; i=0; while [ $i -lt "$s" ]; do "$@" >/dev/null 
 no() { ! "$@"; }
 cli() { bgprouter cli -c "$1" 2>&1; }
 cfg() { local a=(-c "configure terminal") l; for l in "$@"; do a+=(-c "$l"); done; bgprouter cli "${a[@]}" -c end 2>&1; }
-# applied OUTPUT: a configure session printed no error (the unsaved-changes note is not one)
-applied() { local e; e=$(echo "$1" | grep '^%' | grep -v 'differs from the saved'); [ -z "$e" ] || { echo "$e" | sed 's/^/    cli: /' >&2; return 1; }; }
+# applied OUTPUT: a configure session printed no error (the unsaved-changes note and
+# IOS's note that a VRF change removed the interface's addresses are not errors)
+applied() { local e; e=$(echo "$1" | grep '^%' | grep -v 'differs from the saved' | grep -v 'disabled and address(es) removed due to'); [ -z "$e" ] || { echo "$e" | sed 's/^/    cli: /' >&2; return 1; }; }
 nsx() { local n=$1; shift; ip netns exec "$n" "$@"; }
 mode() { cli "show dataplane" | grep "^$1 "; }
 vppmode() { mode "$1" | grep -q " VPP"; }

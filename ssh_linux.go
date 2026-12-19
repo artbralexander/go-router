@@ -76,13 +76,21 @@ func sshService(action string) error {
 	if p, err := exec.LookPath("rc-service"); err == nil {
 		return sshCmd("", p, "sshd", action)
 	}
-	if p, err := exec.LookPath("systemctl"); err == nil {
+	// systemctl only where systemd is the init system (sd_booted): a container
+	// of a systemd distribution has the command but no manager to talk to
+	if p, err := exec.LookPath("systemctl"); err == nil && systemdBooted() {
 		if err := sshCmd("", p, action, "sshd"); err != nil {
 			return sshCmd("", p, action, "ssh")
 		}
 		return nil
 	}
 	return sshDirect(action)
+}
+
+// systemdBooted reports whether systemd manages this system, as sd_booted(3) does.
+func systemdBooted() bool {
+	_, err := os.Stat("/run/systemd/system")
+	return err == nil
 }
 
 // sshDirect runs sshd without a service manager (a container): stop kills the daemon
