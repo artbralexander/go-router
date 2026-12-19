@@ -35,8 +35,8 @@ func shutdownText(n *notifyError) string {
 }
 
 // keepShutdownText keeps a peer's shutdown communication as the last error while
-// connection attempts fail (the peer refuses them while it is shut down), so
-// that "Last reset" still says why the session went down.
+// connection attempts fail (a shut down peer refuses them, or accepts and closes:
+// EOF), so that "Last reset" still says why. An established session clears it.
 func keepShutdownText(last, next string) string {
 	if strings.HasPrefix(last, "received NOTIFICATION: Cease (subcode 2): ") {
 		return last

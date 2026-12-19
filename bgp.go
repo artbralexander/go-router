@@ -781,7 +781,7 @@ func (p *Peer) handleConn(conn net.Conn, outbound bool) {
 		p.est = nil
 	}
 	if err != nil {
-		p.lastError = err.Error()
+		p.lastError = keepShutdownText(p.lastError, err.Error()) // bgp_shutdown_msg.go
 	}
 	if p.est != nil {
 		p.state = "Established"
