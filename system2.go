@@ -46,7 +46,10 @@ func (r *Router) system2Units(add func(*unit) *unit) {
 			r.onStop("kron", func() { kron.configure(nil, nil) })
 			return nil
 		}}
-	kr.update = func(_, c *Config) error { kron.configure(c.System.Kron, kronCLI(orStr(c.API, defaultAPISocket))); return nil }
+	kr.update = func(_, c *Config) error {
+		kron.configure(c.System.Kron, kronCLI(orStr(c.API, defaultAPISocket)))
+		return nil
+	}
 	add(kr)
 }
 
