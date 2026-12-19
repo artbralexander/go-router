@@ -205,7 +205,7 @@ check "host3 reaches the DHCP server with its lease" nsx host3 ping -c 2 -W 2 19
 
 echo "== SSH access class (traffic on a VPP-forwarded port) =="
 wait_for 30 "sshd listens" bash -c 'ss -ltnH | grep -q ":22 "'
-check "permitted 192.168.20.5 logs in" ssho srv 192.168.20.5 192.168.20.1
+wait_for 20 "permitted 192.168.20.5 logs in" ssho srv 192.168.20.5 192.168.20.1
 check "192.168.20.6 is refused by access-class 20" no ssho srv 192.168.20.6 192.168.20.1
 check "vpp4 is still forwarded by VPP" vppmode vpp4
 
@@ -259,6 +259,10 @@ out=$(cfg "interface vpp2" "no ip access-group WAN-IN in" "exit" "no ip access-l
 check "removed" applied "$out"
 wait_for 30 "vpp4 is forwarded by VPP again" vppmode vpp4
 check "the ISP reaches srv:8081 again" nsx isp nc -z -w 2 192.168.20.5 8081
+# what Linux sends through a mirror must still leave: leaving kernel mode used to
+# reset the tap to drop frames for other MACs (fixed in vpp_fib.go)
+check "back in VPP, srv reaches the router's TCP 7001 (Linux answers through the mirror)" nsx srv nc -z -w 2 192.168.20.1 7001
+check "and pings the router" nsx srv ping -c 1 -W 2 192.168.20.1
 
 echo "== NAT: overload and a port forward (live) =="
 out=$(cfg "access-list 1 permit 192.168.0.0 0.0.255.255" \
@@ -279,6 +283,8 @@ out=$(cfg "no ip nat inside source static tcp 192.168.20.5 8080 interface vpp2 2
 check "removed" applied "$out"
 wait_for 30 "vpp6 is forwarded by VPP again" vppmode vpp6
 wait_for 20 "srv reaches the server untranslated" bash -c 'ip netns exec srv curl -s --http0.9 -m 3 http://198.51.100.10/ | grep -q "peer=192.168.20.5"'
+check "back in VPP, SSH through VRF mgmt still works" ssho mgr 10.9.0.2 10.9.0.1
+check "back in VPP, host6 reaches its gateway in VRF red" nsx host6 ping -c 1 -W 2 192.168.60.1
 
 echo "== Multi-WAN stays refused on VPP =="
 out=$(cfg "wan uplink A" "interface vpp2" "ip next-hop 203.0.113.1")
