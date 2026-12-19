@@ -513,3 +513,4 @@ Do not merge into `main`.
   - Branch evidence: lab/gr/igp.sh 42/0 against FRR, with 0% loss over IPv4 and IPv6 in both directions. mwan 89/0, gr 52/0, restart 68/0, mwan-pbr 19/0, pd-chain 17/0, pd 35/0, pd-renumber 13/0, verify 192/0, reconfig 142/0, race ok.
   - Merge conflicts with vp-protocols4 resolved. The OSPF hello handler now gates DR election and the GR DR adoption on `noDR()` (p2p or p2mp); config.go, ios.go and the docs keep both sides; the BGP GR matrix row combines both limit lists.
   - Reported lab issue: twice on the branch, frr-bgp's session to go-router stayed Idle and its bfdd had no session, until the containers were rebuilt and recreated. vp-protocols3 saw the same once. Under investigation.
+- Post-merge check on parity (protocols4 and igpgr): go test ok (139 s), race ok (239 s); verify 193/0, reconfig 142/0, protocols4 43/0, gr/igp 42/0, gr 52/0, mwan 89/0. One of these labs left 3 containers behind.
