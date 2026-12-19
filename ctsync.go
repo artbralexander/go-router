@@ -360,7 +360,14 @@ func (s *ctSync) close() {
 // addresses that is not translated to a host behind it), and not an ignored
 // prefix.
 func (s *ctSync) want(e *ctsEntry) bool {
-	if e.Proto == 17 && (e.Orig.DPort == s.cfg.port || e.Orig.SPort == s.cfg.port) {
+	s.mu.Lock()
+	cfg := s.cfg
+	s.mu.Unlock()
+	return s.wantWith(e, &cfg)
+}
+
+func (s *ctSync) wantWith(e *ctsEntry, cfg *ctsSettings) bool {
+	if e.Proto == 17 && (e.Orig.DPort == cfg.port || e.Orig.SPort == cfg.port) {
 		return false
 	}
 	if e.Orig.Src.IsLoopback() || e.Orig.Dst.IsLoopback() || e.Orig.Dst.IsMulticast() || e.Orig.Src.IsLinkLocalUnicast() {
@@ -369,7 +376,7 @@ func (s *ctSync) want(e *ctsEntry) bool {
 	if s.local != nil && (s.local(e.Orig.Src) || s.local(e.Orig.Dst) && e.Status&ipsDstNAT == 0) {
 		return false
 	}
-	for _, p := range s.cfg.ignore {
+	for _, p := range cfg.ignore {
 		if p.Contains(e.Orig.Src) || p.Contains(e.Orig.Dst) || p.Contains(e.Reply.Src) || p.Contains(e.Reply.Dst) {
 			return false
 		}
@@ -615,6 +622,7 @@ func (s *ctSync) sendBulk() {
 		return
 	}
 	s.mu.Lock()
+	cfg := s.cfg
 	s.txGen++
 	if s.txGen == 0 {
 		s.txGen = 1
@@ -628,7 +636,7 @@ func (s *ctSync) sendBulk() {
 		if s.closed.Load() {
 			return
 		}
-		if !s.want(&es[i]) {
+		if !s.wantWith(&es[i], &cfg) {
 			continue
 		}
 		s.mu.Lock()
@@ -735,13 +743,16 @@ func (s *ctSync) purge(timeout uint32) {
 	if err != nil {
 		return
 	}
+	s.mu.Lock()
+	cfg := s.cfg
+	s.mu.Unlock()
 	n := 0
 	for i := range es {
 		e := &es[i]
 		if s.closed.Load() {
 			return
 		}
-		if e.Timeout <= timeout || !s.want(e) {
+		if e.Timeout <= timeout || !s.wantWith(e, &cfg) {
 			continue
 		}
 		if s.be.update(e, 0, timeout) == nil {
