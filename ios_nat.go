@@ -81,6 +81,9 @@ func natGrammar() *cliNode {
 				return fmt.Errorf("bad network mask %s", t[7])
 			}
 		}
+		if err := parsePoolFlags(&p, t[8:]); err != nil {
+			return err
+		}
 		if _, err := poolAddrs(p); err != nil {
 			return err
 		}
@@ -172,8 +175,8 @@ func natGrammar() *cliNode {
 			param("WORD", "Pool name",
 				param("A.B.C.D", "Start IP address",
 					param("A.B.C.D", "End IP address",
-						kw("netmask", "Specify the network mask", param("A.B.C.D", "Network mask").set(pool).key(4)),
-						kw("prefix-length", "Specify the prefix length", param("<1-32>", "Prefix length").set(pool).key(4)),
+						kw("netmask", "Specify the network mask", param("A.B.C.D", "Network mask", poolFlagGrammar(pool)...).set(pool).key(4)),
+						kw("prefix-length", "Specify the prefix length", param("<1-32>", "Prefix length", poolFlagGrammar(pool)...).set(pool).key(4)),
 					)))),
 		kw("inside", "Inside address translation",
 			kw("source", "Source address translation",
@@ -261,7 +264,7 @@ func renderNAT(f *FirewallConfig, w func(int, string, ...any), sep func()) {
 		sep()
 	}
 	for _, p := range f.NATPools {
-		w(0, "ip nat pool %s %s %s prefix-length %d", p.Name, p.Start, p.End, p.Length)
+		w(0, "ip nat pool %s %s %s prefix-length %d%s", p.Name, p.Start, p.End, p.Length, poolFlagText(p))
 	}
 	for _, r := range f.SourceNAT {
 		kind, name := "interface", r.Interface

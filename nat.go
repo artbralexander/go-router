@@ -33,6 +33,9 @@ type NATPool struct {
 	Start  string `json:"start"`
 	End    string `json:"end"`
 	Length int    `json:"prefix_length"`
+	// Allocation options (nat_pool.go): nftables persistent, random, fully-random
+	Persistent bool   `json:"persistent,omitempty"`
+	Random     string `json:"random,omitempty"` // "", "random" or "fully-random"
 }
 
 // SourceNAT is "ip nat inside source list ACL interface IF|pool NAME overload".
@@ -310,6 +313,9 @@ func compileNAT(c *FirewallConfig, inVRF func(string) bool) (natRules, error) {
 		if err != nil {
 			return out, err
 		}
+		if err := validPoolFlags(p); err != nil {
+			return out, err
+		}
 		pools[p.Name] = a
 	}
 
@@ -468,7 +474,7 @@ func compileNAT(c *FirewallConfig, inVRF func(string) bool) (natRules, error) {
 			if !ok {
 				continue
 			}
-			match, action = "oifname "+wan, fmt.Sprintf("snat to %s-%s", addrs[0], addrs[len(addrs)-1])
+			match, action = "oifname "+wan, fmt.Sprintf("snat to %s-%s", addrs[0], addrs[len(addrs)-1])+poolFlags(c.NATPools, r.Pool)
 		}
 		id := fmt.Sprintf("list %d", i+1)
 		name := fmt.Sprintf("list_%d", i+1)
