@@ -29,7 +29,8 @@ type unitState struct {
 	prevDHCP  *DHCPServer  // leases survive a restart of the DHCP server
 	prevDH6   []dh6Binding // DHCP area: DHCPv6 bindings survive a restart of the server
 	pppoe     map[string][]*pppoeWorker
-	pd        map[string]func() // the last delegated prefix per interface, to replay
+	pd        map[string]func() // the delegated prefixes per WAN and LAN interface, to replay (mwan_pd.go)
+	pdDown    map[string]bool   // WAN interfaces whose LAN prefixes are deprecated (mwan_pd.go)
 	// reinstall: VPP's mirrors were recreated, and the kernel dropped every route
 	// through them; the next applyIfaces programs all routes again
 	reinstall bool
@@ -1078,7 +1079,7 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 			w := r.newRouterWAN(c)
 			w.onDNS = func([]netip.Addr) { r.refreshUpstreams() } // with the other WAN clients' (ha.go)
 			w.noDefault.Store(mwanDHCP(c, c.WAN.Interface))       // multi-WAN installs the default route (ha.go)
-			w.onPD = r.delegated
+			w.onPD = r.delegatedFrom(c.WAN.Interface, true)
 			w.release = func() bool { return r.ctx.Err() == nil } // DHCP area: release when removed, not at shutdown
 			r.wan = w
 			r.onStop("wan", func() {
@@ -1087,7 +1088,7 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 				}
 				w.mrib.Flush("dhcp")
 				r.wan = nil
-				clear(r.st.pd)
+				r.forgetPD(w.cfg.Interface)
 			})
 			r.launch("wan", "wan", w.Run)
 			return nil
@@ -1190,31 +1191,6 @@ func (r *Router) dnsServer() *DNSServer {
 	r.svcMu.Lock()
 	defer r.svcMu.Unlock()
 	return r.dns
-}
-
-// delegated takes a prefix from the WAN client to the LAN services, and remembers it for
-// a service that starts again.
-func (r *Router) delegated(name string, prefix netip.Prefix, valid, pref time.Duration) {
-	at := time.Now()
-	deliver := func() {
-		r.svcMu.Lock()
-		dh, ra := r.dhcp6, r.ra
-		r.svcMu.Unlock()
-		left := func(d time.Duration) time.Duration {
-			if d >= 1<<32*time.Second-time.Hour {
-				return d
-			}
-			return max(d-time.Since(at), 0)
-		}
-		if dh != nil {
-			dh.setPrefix(name, prefix, left(valid), left(pref))
-		}
-		if ra != nil {
-			ra.SetPrefix(name, prefix, left(valid), left(pref))
-		}
-	}
-	r.setService(func() { r.st.pd[name] = deliver })
-	deliver()
 }
 
 func (r *Router) replayPD() {
