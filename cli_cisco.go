@@ -137,6 +137,9 @@ func (c *cliCtx) showInterfaceDetail(name string) error {
 		for _, l := range ifaceDetailLines(i) { // interfaces area (cli_iface.go)
 			fmt.Fprintln(c.out, l)
 		}
+		for _, l := range c.tunnelDetailLines(i.Name) { // tunnels area (cli_nhrp.go)
+			fmt.Fprintln(c.out, l)
+		}
 		fmt.Fprintf(c.out, "     %d packets input, %d bytes\n", i.RxPackets, i.RxBytes)
 		fmt.Fprintf(c.out, "     %d input errors, %d dropped\n", i.RxErrors, i.RxDropped)
 		fmt.Fprintf(c.out, "     %d packets output, %d bytes\n", i.TxPackets, i.TxBytes)

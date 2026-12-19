@@ -82,6 +82,12 @@ func (s *cfgSession) interfaceKind(block *cfgLine) string {
 		return "PPPoE"
 	case wgIfNameRE.MatchString(name) || has("wireguard "):
 		return "WireGuard"
+	case vxlanIfRE.MatchString(name) || has("vxlan "): // tunnels area, wave B (tunnel_scope.go)
+		return "VXLAN"
+	case geneveIfRE.MatchString(name) || has("geneve "):
+		return "GENEVE"
+	case has("tunnel mode ethernet "):
+		return "Ethernet tunnel"
 	case tunnelNameRE.MatchString(name) || has("tunnel "):
 		return "tunnel"
 	case ethNameRE.MatchString(name) || port != nil && port.Physical:

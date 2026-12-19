@@ -271,10 +271,13 @@ func (a *allowList) protocols() {
 		if w := ic.WireGuard; w != nil && w.ListenPort != 0 {
 			a.add("wireguard interface", "udp dport %d", w.ListenPort)
 		}
-		if ic.GRE != nil {
+		if ic.GRE != nil && ic.GRE.mode().proto != "" {
 			if m, ok := fromPeer(ic.GRE.Destination); ok {
 				a.add("gre tunnel", "%smeta l4proto "+ic.GRE.mode().proto, m) // tunnels: per mode (gre.go)
 			}
+		}
+		if ic.GRE != nil {
+			a.tunnelsWaveB(ic) // tunnels area: multipoint, host names, VXLAN, GENEVE (tunnel_fw.go)
 		}
 	}
 }
