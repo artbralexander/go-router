@@ -260,7 +260,11 @@ func (r *Router) units(old, target *Config) []*unit {
 				}
 				r.st.vrfIdx[name] = idx
 				r.onStop(uname, func() {
-					_ = dp.DeleteVRF(name)
+					// a graceful BGP restart keeps the VRF's table (bgp_grrestart.go): deleting the
+					// device detaches its ports, and the kernel flushes their routes
+					if !grExiting.Load() {
+						_ = dp.DeleteVRF(name)
+					}
 					delete(r.st.vrfIdx, name)
 				})
 				return nil

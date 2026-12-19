@@ -146,6 +146,9 @@ type BGPConfig struct {
 	// unicast unless deactivated. nil marks a configuration from before activation
 	// states, which parseConfig converts (bgp_af.go).
 	DefaultIPv4Unicast *bool `json:"default_ipv4_unicast,omitempty"`
+	// SelectDeferTime bounds how long a restarted router waits for its neighbors'
+	// End-of-RIB (bgp_grrestart.go; default: the restart time).
+	SelectDeferTime int `json:"select_defer_time,omitempty"`
 }
 
 type ListenRange struct {

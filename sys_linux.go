@@ -210,6 +210,10 @@ func (f *netlinkFIB) kernelTable() (table, port uint32) {
 }
 
 func (f *netlinkFIB) Replace(r *Route) error {
+	if grExiting.Load() {
+		return nil // a graceful stop leaves the kernel as it is (bgp_grrestart.go)
+	}
+	noteKernelWrite(f.table, r.Prefix)
 	if err := f.nl.request(syscall.RTM_NEWROUTE, syscall.NLM_F_CREATE|syscall.NLM_F_REPLACE, routeMsg(syscall.RTM_NEWROUTE, r, f.table)); err != nil {
 		return err
 	}
@@ -218,6 +222,10 @@ func (f *netlinkFIB) Replace(r *Route) error {
 }
 
 func (f *netlinkFIB) Delete(r *Route) error {
+	if grExiting.Load() && routeProto(r.Proto) == rtprotBGPNum {
+		return nil // kept for the next process (bgp_grrestart.go)
+	}
+	noteKernelWrite(f.table, r.Prefix)
 	f.trackMapped(r.Prefix, nil)
 	return f.nl.request(syscall.RTM_DELROUTE, 0, routeMsg(syscall.RTM_DELROUTE, r, f.table))
 }

@@ -55,7 +55,9 @@ bgprouter -config /etc/bgprouter/config.json [-debug]
 - **Logging:** structured, to stderr (`level=INFO msg=... proto=bgp peer=...`). Use
   `-debug` to include routes the FIB skipped on purpose and protocol detail.
 - **Signals:** `SIGHUP` reloads the configuration file. `SIGINT` and `SIGTERM` shut down
-  cleanly; VRF and L3VNI devices and the routes the router installed are removed.
+  cleanly; VRF and L3VNI devices and the routes the router installed are removed. With
+  `bgp graceful-restart` the stop is graceful instead: the BGP routes stay in the kernel
+  and the neighbors keep ours (see [BGP graceful restart](#bgp-graceful-restart)).
 - **Saved configuration:** changes saved through the API, CLI or web UI are written back
   to the `-config` file, with the previous version kept as `.bak`, so that file must be
   writable. The Docker lab copies a read-only file to `/var/lib/bgprouter/config.json`
@@ -459,7 +461,7 @@ networks. Build the lab image, then run one scenario or all, in your
 
 ```sh
 docker compose build gorouter
-bash lab/scenarios/run.sh home        # or home-zones, vrf, branch, recovery, lifecycle, restart, mwan-pbr, pd-chain, fw-replace, equiv-home, equiv-vrf, equiv-branch, all
+bash lab/scenarios/run.sh home        # or home-zones, vrf, branch, recovery, lifecycle, restart, mwan-pbr, pd-chain, fw-replace, dnssec-fwd, vrf-leak-bgp, vlan-vxlan, mgmt-aaa, equiv-home, equiv-vrf, equiv-branch, all
 ```
 
 | Scenario | Script | What it checks | Time |
@@ -470,10 +472,14 @@ bash lab/scenarios/run.sh home        # or home-zones, vrf, branch, recovery, li
 | A2, home router with zones | `home.sh` with `QA_HOME_CONF=home-zones.conf` (`run.sh home-zones`) | Scenario A with the guest LAN isolated by an IOS zone-based firewall (`self` zone, zone-pairs) instead of input rules, a port forward with hairpin NAT, a DNS view for the guest LAN, and DHCP options 42, 119 and 121 as a client receives them; `show policy-map type inspect zone-pair` counters and `show firewall explain`. | ~2 min |
 | B, VRF homelab | `vrf.sh` (`vrf.conf`) | Two VRFs with the same subnet NATed out of one WAN (including the same 5-tuple from both at once) with a port forward each, PBR sending the global LAN out of a second uplink (IPv4 and IPv6) while the router's own traffic and the VRFs keep the main uplink, a shared-services VRF leaked by route target to one VRF only, and zones per VRF. | ~1 min |
 | C, branch office | `branch.sh` (`branch.conf`) | Two bgprouters as a VRRP pair (IPv4 and IPv6 groups); r1 with two uplinks in failover (multi-WAN, IP SLA tracks), NAT per uplink, zones (LAN, WAN, HQ), a GRE tunnel to HQ, a QoS shaper with a priority child on the WAN, NetFlow v9 export, SNMP with a community ACL, NTP and syslog to a management host. Checks traffic through the VIP, the tunnel unNATed, zone drops, the uplink failover when ISP1's upstream fails and its recovery, the VRRP failover to r2 and preemption back, and that syslog received the transitions. | ~3 min |
-| Restart with active sessions | `restart.sh` (`run.sh restart`) | The daemon is stopped and started again twice, with `SIGTERM` (planned) and `kill -9` (crash), while a TCP connection runs through its NAT, pings cross it, a bgprouter BGP peer with graceful restart holds its routes, and probes every 0.1 s try ports the firewall (`input-policy drop`, `forward-policy drop`) closes. Checks the nftables rules and the NAT binding stay while the daemon is down, the connection continues with the same port, nothing closed is ever reachable, the session and routes come back, the peer's route is fresh afterwards; after a crash the kernel keeps the routes and the peer keeps the router's routes (helper mode). A planned stop removes the routes and sends a Cease, so the forwarding checks of that phase are `SKIP` (no restarting-speaker graceful restart). | ~2 min |
+| Restart with active sessions | `restart.sh` (`run.sh restart`) | The daemon is stopped and started again three times, with `SIGTERM` (planned, graceful restart), `kill -9` (crash) and `SIGTERM` after a full-stop request (what `rc-service bgprouter stop` does), while a TCP connection runs through its NAT, pings cross it, a bgprouter BGP peer with graceful restart holds its routes, and probes every 0.1 s try ports the firewall (`input-policy drop`, `forward-policy drop`) closes. Checks the nftables rules and the NAT binding stay while the daemon is down, the connection continues with the same port, nothing closed is ever reachable, the session and routes come back, the peer's route is fresh afterwards. Planned and crash: the kernel keeps the BGP routes, the peer keeps ours as stale, no ping is lost, the peer sees the restart and forwarding bits, the router reports convergence and sweeps a leftover `proto bgp` route (not a static one). Full stop: routes removed, the peer flushes at once (Hard Reset). | ~3 min |
 | Multi-WAN with policy routing | `mwan-pbr.sh` (`run.sh mwan-pbr`) | Two uplinks in failover with NAT each and a route-map on the LAN sending one host to the second uplink. Checks that every packet and connection mark is set with a mask (policy routing bits 16-23, multi-WAN 24-26), the ip rule preferences (policy routing from 500, multi-WAN 601-647), that the policy-routed host keeps its uplink while the other follows the failover and recovery, and falls back to normal routing while its next hop is down. | ~1 min |
 | Prefix delegation across routers | `pd-chain.sh` (`run.sh pd-chain`) | A bgprouter delegates /56s from `ipv6 local pool`; the router under test requests one with `ipv6 dhcp client pd`, numbers its LAN with `ipv6 address dhcp-pd subnet-id 7` and announces it; a host autoconfigures and reaches the delegating router through it. Removing the client releases the binding and the route at the server and the LAN address; adding it again brings them back. | ~1 min |
 | Firewall during configure replace | `fw-replace.sh` (`run.sh fw-replace`) | Ten `configure replace` between two configurations with the same firewall policy, while an outbound NAT connection and an inbound permitted connection run and probes try closed ports every 0.1 s: no stall, nothing closed reachable at any moment; then a replacement that removes the inbound permit stops that connection (re-evaluation of established connections). | ~1 min |
+| DNSSEC with conditional forwarding | `dnssec-fwd.sh` (`run.sh dnssec-fwd`, image `bgplab-dnssec`) | The router validates answers from a "public" BIND (signed root, `test.`, `sec.test.`, a bogus zone) and forwards `corp.test.` to an internal unsigned BIND through a view with `dns dnssec insecure`. Public names secure (AD), bogus SERVFAIL, internal names answered without AD; both servers' query logs prove no internal name reaches the public server and no public name the internal one, also with the internal server down (SERVFAIL, no leak). Live: validation turned on for the view (SERVFAIL, the public tree denies `corp.test.`), a negative trust anchor restores it, then the insecure view again. | ~1 min |
+| VRF leaking with BGP policy to FRR | `vrf-leak-bgp.sh` (`run.sh vrf-leak-bgp`, image `bgplab-gr`) | VRF `svc` originates two prefixes with a community; VRF `cust` imports them through an `import map` (one prefix, adds a community) and advertises them to FRR over eBGP; the reverse leak carries FRR's prefix back. FRR gets only the permitted prefix with both communities and AS path `65000`, pings the server across the leak, cannot reach the denied prefix. Live: a new map entry, a changed set clause and a changed origin route-map reach FRR (communities checked), removing the entry withdraws the prefix, the session is never reset. | ~1 min |
+| VLAN-aware bridge over VXLAN | `vlan-vxlan.sh` (`run.sh vlan-vxlan`) | Two routers with switch `sw0`, access ports in VLANs 10 and 20, a trunk, and one VXLAN interface per VLAN (VNI 10010/10020, static flood lists) as an access port. All hosts share one subnet, so only the VLANs separate them: same-VLAN pings across the overlay (access and trunk, 1422-byte frames at MTU 1450), no cross-VLAN reachability locally or remotely, MACs learned behind the right VTEP and VLAN, VLAN 20 carried in VNI 10020 only (tcpdump), a port moved to another VLAN live moves its host. | ~1 min |
+| Management VRF with AAA | `mgmt-aaa.sh` (`run.sh mgmt-aaa`, image `bgplab-qa-aaa`) | Web UI only in VRF `mgmt` (`ip http vrf`), FreeRADIUS reachable only through VRF `mgmt`, `aaa authentication login default group RADS local`. RADIUS users log in from the management network with their privilege, the default VRF reaches neither the web UI nor the server, a reject does not fall back, accounting arrives; with the server killed, and with the group's `ip vrf forwarding` removed live, the local user logs in and RADIUS users do not; back to RADIUS afterwards. | ~1 min |
 | Incremental equivalence | `equiv.sh CONF` (`run.sh equiv-home`, `equiv-vrf`, `equiv-branch`) | Builds the configuration up one top-level block per CLI session, then takes it down in reverse. After the build-up the running configuration and kernel state must equal a fresh boot of the configuration; after the take-down the kernel state must equal a fresh boot of the base (`hostname`, `router-id`, the web user and listener). No block refused, no daemon restart, no ERROR. | ~2 min each |
 
 Every check prints `PASS`, `FAIL` or `SKIP`, then a summary listing the failed checks; the
@@ -1118,6 +1124,52 @@ directions when the session goes down. See
 | A family shows `NoNeg` in `show bgp all summary` | `Address families configured` and `negotiated` in `show ip bgp neighbors X` | The peer did not activate the family: activate it there too. |
 | An IPv6 neighbor also negotiates IPv4 unicast | `show running-config` under `address-family ipv4 unicast` | As on IOS, every neighbor is active in IPv4 unicast by default: add `no neighbor X activate` there, or `no bgp default ipv4-unicast`. |
 | A hand-written configuration gives a neighbor IPv6 unicast it does not activate | The configuration lacks the `bgp default ipv4-unicast` line, so it is read as written for earlier versions | Add `bgp default ipv4-unicast` (or `no ...`) under `router bgp`. |
+
+### BGP graceful restart
+
+With `bgp graceful-restart` ([configuration.md](configuration.md#bgp-graceful-restart)),
+`rc-service bgprouter restart` (or `SIGTERM` to a daemon started by hand, or a change that
+needs a full restart) restarts without disturbing forwarding: the kernel keeps the BGP
+routes, the neighbors keep ours as stale, and the new process takes over both. The lab
+measured no lost ping across a planned restart (`lab/gr/verify.sh` against FRR, IPv4,
+IPv6 and a VRF; `lab/scenarios/restart.sh` against a bgprouter peer). `rc-service bgprouter
+stop` is a full stop: routes removed, Cease (Hard Reset) sent.
+
+The log tells the story: `graceful stop: BGP routes stay in the kernel` when the old
+process stops, `graceful restart: restarting kernel_routes_kept=N planned=true` when the
+new one starts, and `graceful restart: converged reason="End-of-RIB from every neighbor"
+after=... stale_routes_deleted=N` when it has every neighbor's routes again and deleted the
+kernel routes nobody announced. `show ip bgp neighbors` shows the same under `Graceful
+restart:`. Things to know:
+
+- The new process must start within the neighbors' `restart-time` (ours, default 120 s);
+  after that they flush our routes.
+- Until it converges, the router keeps its own End-of-RIB back; a neighbor that stays down
+  delays that until `select-defer-time` (default: `restart-time`). Neighbors that are shut
+  down, dynamic or do not do graceful restart are not waited for.
+- The other kernel state already survives a restart: nftables rules and conntrack
+  (NAT bindings), VRF devices and addresses. OSPF and IS-IS routes and static routes are
+  removed and written again, as before (no OSPF/IS-IS graceful restart as the restarting
+  router).
+- On VPP the dataplane restarts with the daemon, so forwarding is interrupted anyway; the
+  router then says so to the neighbors (no forwarding bit) and they flush at once.
+
+| Symptom | Check | Action |
+|---|---|---|
+| Neighbors flushed our routes during a restart | `show ip bgp neighbors X` on the neighbor: does it list our graceful restart capability? FRR: `show bgp neighbors X graceful-restart` | Configure `bgp graceful-restart` here and helper mode on the neighbor (FRR has it by default). A neighbor that received a NOTIFICATION without the N bit ends graceful restart: check that the stop was a restart, not `rc-service bgprouter stop`. |
+| Routes were removed although the stop should have been graceful | `ls /run/bgprouter/` for a leftover `api.sock.full-stop` | The init script writes it for `stop`; `start` removes it. Remove it, or use `restart`. |
+| The router took long to converge after a restart | `This router restarted: waiting for End-of-RIB` in `show ip bgp neighbors`, and which neighbor has no `End-of-RIB received` | A neighbor down or slow: it ends with `select-defer-time`. Lower it, or shut the neighbor down. |
+| A route stays in the kernel although no neighbor announces it | `ip route show proto bgp`; `stale_routes_not_deleted` in the neighbor JSON's `router` | The sweep deletes only `proto bgp` routes in the main and VRF tables after convergence; run with `-debug` to see why the kernel refused one. |
+
+**Lab.** `bash lab/gr/verify.sh` (after `docker compose build gorouter`, in your private
+daemon; about 2 minutes) runs FRR 10.2.1 as the helper and bgprouter in a network
+namespace with IPv4, IPv6 and VRF sessions, and restarts the router three times while
+hosts ping across it every 50 ms: planned (`SIGTERM`), crash (`kill -9`) and a full stop.
+It checks that the kernel and FRR keep the routes, no ping is lost, FRR saw the restart
+bit, the router converges and sweeps leftover `proto bgp` routes in the main and VRF
+tables, and that a full stop makes FRR flush at once. `HOLD=1` keeps the container for
+debugging. Measured: 0% loss of 300 pings per family for planned and crash restarts,
+about 15% for a full stop.
 
 ### BGP waiting for BFD
 

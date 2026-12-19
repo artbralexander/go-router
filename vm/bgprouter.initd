@@ -35,6 +35,14 @@ start_pre() {
 	done
 }
 
+stop_pre() {
+	# with "bgp graceful-restart", "restart" keeps the BGP routes in the kernel and
+	# the neighbors keep ours; a plain "stop" (or a shutdown) removes them
+	if [ "$RC_CMD" != restart ]; then
+		mkdir -p /run/bgprouter && : > /run/bgprouter/api.sock.full-stop
+	fi
+}
+
 start_post() {
 	# after an upgrade, keep the new system only if it comes up healthy
 	# The reboot here covers a new binary too broken to run its own check.

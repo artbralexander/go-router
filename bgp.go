@@ -76,6 +76,12 @@ type BGP struct {
 	rtcRefs  map[uint64]int
 	rtcPeers int
 	stale    map[*Peer]*staleState // graceful restart: peers whose routes are stale
+	// restarting side of graceful restart (bgp_grrestart.go): gr is the router's
+	// restart, grWait that this instance still waits for its neighbors' End-of-RIB,
+	// grDefer that it keeps its own End-of-RIB back meanwhile. Guarded by mu.
+	gr      *grRestart
+	grWait  bool
+	grDefer bool
 
 	// attrIntern shares identical attribute sets between paths: a full table has
 	// one set per few prefixes. Entries are weak so unused sets are freed.
@@ -366,7 +372,12 @@ func (b *BGP) Shutdown() {
 		ss = append(ss, s)
 	}
 	b.mu.Unlock()
+	graceful := grExiting.Load() && b.cfg.GracefulRestart
 	for _, s := range ss {
+		if graceful && s.grPeer {
+			s.close() // no NOTIFICATION: the helper keeps our routes (RFC 4724)
+			continue
+		}
 		s.abort(notif(6, 2))
 	}
 }
@@ -757,6 +768,9 @@ func (p *Peer) handleConn(conn net.Conn, outbound bool) {
 	}
 
 	err := s.run()
+	if rn, ok := err.(*receivedNotification); ok {
+		s.endNotif.CompareAndSwap(nil, rn.n)
+	}
 
 	s.close()
 	p.mu.Lock()
@@ -841,31 +855,37 @@ func (p *Peer) resolveCollision(s *session) error {
 var bgpMaxQueue = 256 << 20
 
 type session struct {
-	bmp       *bmpPeer
-	rovIn     map[rovKey]rovRoute
-	bfdFailed atomic.Bool
-	extNH     bool // IPv4 routes may carry IPv6 next hops (RFC 8950)
-	mdns      bool
-	wgRefresh bool
-	wgIn      map[netip.Addr]*wgLearned
-	wgOut     map[netip.Addr][]byte
-	peer      *Peer
-	conn      net.Conn
-	outbound  bool
-	localAddr netip.Addr
-	local4    netip.Addr // our IPv4 address on the interface toward the peer
-	local6    netip.Addr // our global IPv6 address on that interface
-	local6LL  netip.Addr // our link-local IPv6 address on that interface
-	ifindex   int
-	state     string // guarded by peer.mu
-	remoteID  netip.Addr
-	as4       bool
-	hold      time.Duration
-	refresh   bool
-	rtc       rtcFilter
-	families  map[afiSafi]bool // negotiated
-	grFams    map[afiSafi]bool // families whose routes the peer asks us to keep across a restart
-	grTime    time.Duration
+	bmp            *bmpPeer
+	rovIn          map[rovKey]rovRoute
+	bfdFailed      atomic.Bool
+	extNH          bool // IPv4 routes may carry IPv6 next hops (RFC 8950)
+	mdns           bool
+	wgRefresh      bool
+	wgIn           map[netip.Addr]*wgLearned
+	wgOut          map[netip.Addr][]byte
+	peer           *Peer
+	conn           net.Conn
+	outbound       bool
+	localAddr      netip.Addr
+	local4         netip.Addr // our IPv4 address on the interface toward the peer
+	local6         netip.Addr // our global IPv6 address on that interface
+	local6LL       netip.Addr // our link-local IPv6 address on that interface
+	ifindex        int
+	state          string // guarded by peer.mu
+	remoteID       netip.Addr
+	as4            bool
+	hold           time.Duration
+	refresh        bool
+	rtc            rtcFilter
+	families       map[afiSafi]bool // negotiated
+	grFams         map[afiSafi]bool // families whose routes the peer asks us to keep across a restart
+	grTime         time.Duration
+	grPeer         bool                        // the peer advertised graceful restart (we wait for its End-of-RIB)
+	grSent, grRecv *bgpOpenMsg                 // the OPENs exchanged, for the graceful restart status
+	nBit           bool                        // both sides set the N bit (RFC 8538)
+	eorIn          map[afiSafi]bool            // End-of-RIB received, by wire family; guarded by BGP.mu
+	eorOwed        bool                        // End-of-RIB kept back while the restart defers; guarded by BGP.mu
+	endNotif       atomic.Pointer[notifyError] // the NOTIFICATION that ended the session, sent or received
 
 	writeMu   sync.Mutex
 	qmu       sync.Mutex
@@ -926,6 +946,8 @@ func (s *session) abort(n *notifyError) {
 		return
 	default:
 	}
+	n = s.hardReset(n)
+	s.endNotif.CompareAndSwap(nil, n)
 	_ = s.write(encodeNotification(n))
 	s.close()
 }
@@ -992,7 +1014,10 @@ func (s *session) read(timeout time.Duration) (uint8, []byte, error) {
 // fail reports err to the peer if it is a protocol error.
 func (s *session) fail(err error) error {
 	if ne, ok := err.(*notifyError); ok {
+		ne = s.hardReset(ne)
+		s.endNotif.CompareAndSwap(nil, ne)
 		_ = s.write(encodeNotification(ne))
+		return ne
 	}
 	return err
 }
@@ -1013,7 +1038,7 @@ func (s *session) run() error {
 		}
 	}
 	if b.cfg.GracefulRestart && !s.peer.cfg.GracefulRestartDisable {
-		open.GRTime = uint16(orInt(b.cfg.RestartTime, 120))
+		b.grOpen(open, s.peer.families)
 	}
 	sentOpen := encodeOpen(open)
 	if err := s.write(sentOpen); err != nil {
@@ -1064,8 +1089,13 @@ func (s *session) run() error {
 	s.as4 = o.FourByteAS
 	s.refresh = o.RouteRefresh
 	if o.GRSeen && !s.peer.cfg.GracefulRestartDisable {
-		s.grFams, s.grTime = o.GRFams, time.Duration(o.GRTime)*time.Second
+		// retained across its restart: every family it lists (RFC 4724 4.2); the
+		// forwarding bits of its next OPEN decide what stays (grReopened)
+		s.grFams, s.grTime = o.GRListed, time.Duration(o.GRTime)*time.Second
+		s.grPeer = true
+		s.nBit = open.GRNotify && o.GRNotify
 	}
+	s.grSent, s.grRecv = open, o
 	s.hold = time.Duration(min(o.HoldTime, uint16(s.peer.holdTime()))) * time.Second
 	for _, f := range o.Families {
 		for _, mine := range s.peer.families {
