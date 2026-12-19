@@ -118,8 +118,55 @@ func addKronGrammar(g map[string]*cliNode) *cliNode {
 			param("WORD", "Occurrence name", append(when(), kw("user", "User (accepted; commands run as the router)", param("WORD", "User name", when()...)))...)))
 }
 
+// timestampsNodes is "service timestamps log|debug datetime [msec] [localtime]
+// [show-timezone] [year] | uptime [msec]".
+func timestampsNodes() []*cliNode {
+	apply := func(b *iosB, t []string) error {
+		s := b.sysCfg()
+		if s.Timestamps == nil {
+			s.Timestamps = map[string]LogTimestamps{}
+		}
+		var v LogTimestamps
+		for _, w := range t[4:] {
+			switch w {
+			case "msec":
+				v.Msec = true
+			case "localtime":
+				v.Localtime = true
+			case "show-timezone":
+				v.ShowTZ = true
+			case "year":
+				v.Year = true
+			}
+		}
+		v.Uptime = t[3] == "uptime"
+		s.Timestamps[t[2]] = v
+		return nil
+	}
+	opts := func() *cliNode {
+		n := kw("", "")
+		for _, o := range []struct{ w, h string }{{"msec", "Include milliseconds"}, {"localtime", "Use the router's time zone (default UTC)"},
+			{"show-timezone", "Add the time zone name"}, {"year", "Include the year"}} {
+			n.children = append(n.children, kw(o.w, o.h).set(apply))
+		}
+		for _, c := range n.children {
+			c.children = n.children
+		}
+		return n
+	}
+	var out []*cliNode
+	for _, k := range []struct{ w, h string }{{"log", "Timestamps of log lines"}, {"debug", "Timestamps of debug lines"}} {
+		out = append(out, kw(k.w, k.h,
+			kw("datetime", "Date and time", opts().children...).set(apply),
+			kw("uptime", "Time since the router started", kw("msec", "Include milliseconds").set(apply)).set(apply)))
+	}
+	return out
+}
+
 func addSystem2Grammar(g map[string]*cliNode) {
 	global := g[modeGlobal]
+	service := childNamed(global, "service")
+	service.children = append(service.children, kw("timestamps", "Timestamps of log lines", timestampsNodes()...))
 	global.children = append(global.children, addKronGrammar(g),
 		kw("security", "Infrastructure security",
 			kw("passwords", "Password security",
@@ -175,6 +222,27 @@ func renderSystem2(w func(depth int, f string, a ...any), c *Config) {
 		}
 		w(0, "%s", line)
 	}
+	for _, k := range []string{"debug", "log"} {
+		v, ok := s.Timestamps[k]
+		if !ok {
+			continue
+		}
+		line := "service timestamps " + k
+		if v.Uptime {
+			line += " uptime"
+		} else {
+			line += " datetime"
+		}
+		for _, o := range []struct {
+			on bool
+			w  string
+		}{{v.Msec, "msec"}, {v.Localtime, "localtime"}, {v.ShowTZ, "show-timezone"}, {v.Year, "year"}} {
+			if o.on {
+				line += " " + o.w
+			}
+		}
+		w(0, "%s", line)
+	}
 	if s.PasswordMinLength != 0 {
 		w(0, "security passwords min-length %d", s.PasswordMinLength)
 	}
@@ -210,6 +278,14 @@ func (s *SystemConfig) validateSystem2(c *Config) error {
 	}
 	if err := s.LoginBlock.validate(); err != nil {
 		return err
+	}
+	for k, v := range s.Timestamps {
+		if k != "log" && k != "debug" {
+			return fmt.Errorf("service timestamps %s: log or debug", k)
+		}
+		if v.Uptime && (v.Localtime || v.ShowTZ || v.Year) {
+			return fmt.Errorf("service timestamps %s uptime: only msec applies", k)
+		}
 	}
 	return nil
 }

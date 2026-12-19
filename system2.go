@@ -47,6 +47,21 @@ func (r *Router) system2Units(add func(*unit) *unit) {
 	lb.update = func(_, c *Config) error { l := *c.System.LoginBlock; loginBlockCfg.Store(&l); return nil }
 	add(lb)
 
+	ts := &unit{name: "log-timestamps", class: classUpdate,
+		spec: func(c *Config) any {
+			if c.System == nil || len(c.System.Timestamps) == 0 {
+				return nil
+			}
+			return c.System.Timestamps
+		},
+		start: func(c *Config) error {
+			setLogTimestamps(c.System.Timestamps)
+			r.onStop("log-timestamps", func() { setLogTimestamps(nil) })
+			return nil
+		}}
+	ts.update = func(_, c *Config) error { setLogTimestamps(c.System.Timestamps); return nil }
+	add(ts)
+
 	kr := &unit{name: "kron", class: classUpdate,
 		spec: func(c *Config) any {
 			if c.System == nil || c.System.Kron == nil || len(c.System.Kron.Occurrences) == 0 {

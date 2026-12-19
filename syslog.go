@@ -252,7 +252,7 @@ func (h *logHub) handler(base slog.Level) slog.Handler {
 	inner := slog.NewTextHandler(h, &slog.HandlerOptions{Level: slog.LevelDebug - 4, ReplaceAttr: func(groups []string, a slog.Attr) slog.Attr {
 		if a.Key == slog.TimeKey && len(groups) == 0 {
 			if t, ok := a.Value.Any().(time.Time); ok {
-				return slog.Time(slog.TimeKey, t.In(sysLocation()))
+				return logTimeAttr(t, h.curLevel < slog.LevelInfo) // service timestamps (log_timestamps.go)
 			}
 		}
 		return a
