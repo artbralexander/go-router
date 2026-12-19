@@ -337,7 +337,7 @@ Do not merge into `main`.
 | BGP address-family activation (`bgp default ipv4-unicast`, explicit activate/deactivate) | specialist 3 (user allowed a fourth agent) | `vp-bgpaf` | done, merged |
 | DHCPv6 PD server, pools, reservations, bindings, relay | specialist 1 | `vp-dhcp6pd` | done, merged |
 | DNSSEC validation, trust anchors, DNS64 interplay | specialist 3 | `vp-dnssec` | done, merged |
-| Management VRF for SSH, RADIUS, TACACS+, method lists | specialist 1 | `vp-aaa` | running |
+| Management VRF for SSH, RADIUS, TACACS+, method lists | specialist 1 | `vp-aaa` | done, merged |
 | PBR DSCP (done by coordinator: works through ACLs); VRF leak attribute preservation | specialist 3 | `vp-protocols2` | running |
 | HA: conntrack sync (conntrackd-free, ctnetlink), NAT state, VRRP extras | specialist 2 | `vp-ha` | done, merged |
 | Tunnels: GRETAP, standalone VXLAN, GENEVE, keepalives, DMVPN (mGRE + NHRP) | specialist 2 | `vp-tunnels2` | running |
@@ -413,3 +413,10 @@ Do not merge into `main`.
   excludes VRRP virtual addresses (proxy ARP on the backup answered for a VIP). Coordinator fixed
   two test races found by the race run (VPP order log, VRRP delay vs suite runtime); full -race
   on parity: ok 163.5 s.
+- 2026-12-19: vp-aaa merged (`ip ssh server vrf` via sshd rdomain; RADIUS RFC 2865/2866/3579 with
+  Message-Authenticator always (BlastRADIUS), TACACS+ RFC 8907; IOS method lists with fallback only
+  when no server answers; web UI login, exec and per-command authorisation and accounting for SSH
+  users' CLI; sessions with `show users`, `clear line`, `clear users`; local lockout; keys redacted;
+  lab/aaa 41/0 incl. FreeRADIUS; verify 168/0, reconfig 142/0, system 19/0). SSH login itself
+  stays local (no PAM in the image); root on the API socket is the recovery path. Flake seen by
+  the agent under load: TestConfirmedCommitRollsBackUnlessConfirmed (150 ms confirm timer).
