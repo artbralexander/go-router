@@ -2150,11 +2150,12 @@ func (b *iosB) inVRFBGP(f func() error) error {
 	}
 	vb, save := v.BGP, b.c.BGP
 	b.c.BGP = &BGPConfig{ASN: save.ASN, Networks: vb.Networks, Redistribute: vb.Redistribute, Neighbors: vb.Neighbors,
-		NetworkRouteMap: vb.NetworkRouteMap, RedistRouteMap: vb.RedistRouteMap}
+		NetworkRouteMap: vb.NetworkRouteMap, RedistRouteMap: vb.RedistRouteMap, Distance: vb.Distance}
 	err := f()
 	t := b.c.BGP
 	vb.Networks, vb.Redistribute, vb.Neighbors = t.Networks, t.Redistribute, t.Neighbors
 	vb.NetworkRouteMap, vb.RedistRouteMap = t.NetworkRouteMap, t.RedistRouteMap
+	vb.Distance = t.Distance
 	b.c.BGP = save
 	return err
 }
@@ -3307,6 +3308,9 @@ func renderVRFBGP(w func(depth int, f string, a ...any), vrfs []VRFConfig) {
 				for _, r := range vb.Redistribute {
 					lines = append(lines, withRM("redistribute "+r, vb.RedistRouteMap[r]))
 				}
+			}
+			if d := vb.Distance; d != nil && fam == "ipv4" {
+				lines = append(lines, fmt.Sprintf("distance bgp %d %d %d", d.External, d.Internal, d.Local))
 			}
 			if len(lines) == 0 {
 				continue

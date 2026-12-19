@@ -1095,8 +1095,10 @@ terminal` gets the line automatically.
 administrative distance of eBGP and iBGP routes in the global table, IPv4 and IPv6; a
 change is applied to every installed route without resetting a session. BGP never
 installs its own local routes (network, redistribute, aggregate), so LOCAL is kept for
-IOS compatibility and has no effect. VRF instances and VPN routes imported into a VRF
-keep 20 and 200. A `redistribute` route-map sees the RIB route's protocol and tag
+IOS compatibility and has no effect. A VRF's BGP instance takes its own `distance bgp`
+in `address-family ipv4 vrf NAME` (or `ipv6 vrf NAME`; one setting per VRF, rendered in
+the IPv4 block; JSON `distance` in the VRF's `bgp`), also applied in place; without it the
+VRF's neighbors get 20 and 200. VPN routes imported into a VRF keep 20 and 200. A `redistribute` route-map sees the RIB route's protocol and tag
 (`match source-protocol`, `match tag`).
 
 ### BGP labeled unicast
@@ -1543,6 +1545,7 @@ router ospf 1
  redistribute connected subnets               ! "subnets" is accepted and ignored: always classless
  default-information originate [always] [metric N] [metric-type 1|2] [route-map NAME]
  distance 115
+ distance ospf intra-area 90 inter-area 100 external 150   ! per route type, each optional
  max-metric router-lsa [on-startup 300]
  auto-cost reference-bandwidth 100000         ! Mbit/s; cost = reference / link speed
  timers throttle spf 50 200 5000              ! ms: initial delay, hold, maximum wait
@@ -1583,6 +1586,10 @@ ipv6 router ospf 1
   `redistribute` line selects is still advertised as before.
 - **`distance N`** (1-255) is the administrative distance of the protocol's routes
   (default 110). It is applied without restarting the process.
+- **`distance ospf [intra-area N] [inter-area N] [external N]`** (OSPFv2 and OSPFv3, at
+  least one, in this order) overrides it per route type; a type left out keeps `distance
+  N` or 110. External covers E1, E2 and NSSA routes. Use it, for example, to let a static
+  or BGP route win over OSPF external routes but not over intra-area ones. Applied in place.
 - **`max-metric router-lsa`** (RFC 6987, OSPFv2 only) advertises the router's transit,
   point-to-point and virtual links with metric 65535, so traffic avoids the router while
   its stub networks stay reachable: use it before maintenance. `on-startup SECONDS`
@@ -1621,7 +1628,8 @@ ipv6 router ospf 1
 JSON: `networks` (`prefix`, `area`), `passive_interface_default`,
 `no_passive_interfaces`, `redistribute_options` (per protocol: `metric`,
 `metric_type`, `route_map`), `default_information` (`always`, `metric`,
-`metric_type`, `route_map`), `distance`, `auto_cost_reference_bandwidth`,
+`metric_type`, `route_map`), `distance`, `distance_ospf` (`intra_area`, `inter_area`,
+`external`), `auto_cost_reference_bandwidth`,
 `timers_throttle_spf` and `timers_throttle_lsa` (`start`, `hold`, `max`),
 `timers_lsa_arrival` and, for OSPFv2, `max_metric`
 (`administrative` or `on_startup`). Every referenced route-map must exist.

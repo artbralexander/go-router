@@ -41,6 +41,8 @@ type IGPOptions struct {
 	NonPassive []string `json:"no_passive_interfaces,omitempty"`
 	// Distance is the administrative distance of the protocol's routes (0 = 110).
 	Distance int `json:"distance,omitempty"`
+	// DistanceOSPF is "distance ospf intra-area|inter-area|external N" (ospf_distance.go).
+	DistanceOSPF *OSPFDistance `json:"distance_ospf,omitempty"`
 	// RefBandwidth is "auto-cost reference-bandwidth" in Mbit/s (0: cost 10; ospf_autocost.go).
 	RefBandwidth uint32 `json:"auto_cost_reference_bandwidth,omitempty"`
 	// timers throttle spf|lsa, timers lsa arrival (milliseconds; ospf_throttle.go)
@@ -117,6 +119,9 @@ func (o *IGPOptions) validate(proto string, c *Config) error {
 	}
 	if o.Distance < 0 || o.Distance > 255 {
 		return fmt.Errorf("%s: distance must be 1-255", proto)
+	}
+	if err := o.DistanceOSPF.validate(); err != nil { // ospf_distance.go
+		return fmt.Errorf("%s: %w", proto, err)
 	}
 	if o.RefBandwidth > 4294967 {
 		return fmt.Errorf("%s: %w", proto, errBadRefBandwidth)

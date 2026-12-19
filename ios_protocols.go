@@ -118,6 +118,7 @@ func renderIGPOptions(w func(depth int, f string, a ...any), o *IGPOptions) {
 	if o.Distance != 0 {
 		w(1, "distance %d", o.Distance)
 	}
+	renderOSPFDistance(w, o.DistanceOSPF) // ospf_distance.go
 	if o.RefBandwidth != 0 {
 		w(1, "auto-cost reference-bandwidth %d", o.RefBandwidth)
 	}
@@ -184,6 +185,8 @@ func addProtocolGrammar(g map[string]*cliNode) {
 				})))
 		root.children = append(root.children, autoCostGrammar(opts)) // ospf_autocost.go
 		root.children = append(root.children, throttleGrammar(opts)) // ospf_throttle.go
+		dist := childNamed(root, "distance")
+		dist.children = append(dist.children, ospfDistanceGrammar(opts)) // ospf_distance.go
 		if mode == modeOSPF {
 			root.children = append(root.children, ospfLDPSyncNode()) // ldp_igp_sync.go
 		}
@@ -254,6 +257,7 @@ func addProtocolGrammar(g map[string]*cliNode) {
 	isisLevelGrammar(g)  // isis_levels.go
 	ospfFilterGrammar(g) // ospf_filter.go
 	g[modeBGPAF].children = append(g[modeBGPAF].children, bgpDistanceGrammar())
+	g[modeBGPVRF].children = append(g[modeBGPVRF].children, bgpDistanceGrammar()) // the VRF's own (inVRFBGP)
 
 	g[modeOSPF].children = append(g[modeOSPF].children,
 		kw("max-metric", "Set maximum metric",

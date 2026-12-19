@@ -32,6 +32,7 @@ type VRFBGPConfig struct {
 	Neighbors       []NeighborConfig  `json:"neighbors,omitempty"`
 	NetworkRouteMap map[string]string `json:"network_route_maps,omitempty"`
 	RedistRouteMap  map[string]string `json:"redistribute_route_maps,omitempty"`
+	Distance        *BGPDistance      `json:"distance,omitempty"` // distance bgp in the VRF's address families
 }
 
 // vrfParams are the effective (defaulted, parsed) settings of a VRF.
@@ -178,6 +179,9 @@ func (c *Config) validateVRFs() error {
 			if c.BGP == nil {
 				return fmt.Errorf("vrf %s: bgp needs router bgp", v.Name)
 			}
+			if err := b.Distance.validate(); err != nil {
+				return fmt.Errorf("vrf %s: %w", v.Name, err)
+			}
 			for _, n := range b.Networks {
 				if _, err := netip.ParsePrefix(n); err != nil {
 					return fmt.Errorf("vrf %s: bad network %q", v.Name, n)
@@ -278,6 +282,7 @@ func (c *Config) vrfBGPConfig(v *VRFConfig) *BGPConfig {
 	if b := v.BGP; b != nil {
 		bc.Networks, bc.Redistribute = b.Networks, b.Redistribute
 		bc.NetworkRouteMap, bc.RedistRouteMap = b.NetworkRouteMap, b.RedistRouteMap
+		bc.Distance = b.Distance
 		for _, n := range b.Neighbors {
 			n.Families, n.Deactivated = vrfFamilies(n), nil
 			bc.Neighbors = append(bc.Neighbors, n)

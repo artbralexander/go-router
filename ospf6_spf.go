@@ -636,7 +636,7 @@ func (o *OSPF6) spf() {
 		if r.kind == r6Ext2 {
 			metric = r.e2
 		}
-		routes[p] = &Route{Prefix: p, NextHop: ps[0].Addr, Ifindex: ps[0].Ifindex, Alt: ps[1:], Proto: "ospf6", Distance: o.cfg.distance(), Metric: metric}
+		routes[p] = &Route{Prefix: p, NextHop: ps[0].Addr, Ifindex: ps[0].Ifindex, Alt: ps[1:], Proto: "ospf6", Distance: o.cfg.routeDistance(r.kind == r6Intra, r.kind == r6Inter), Metric: metric}
 	}
 	o.routes = routes
 	o.mrib.Replace("ospf6", routes)
