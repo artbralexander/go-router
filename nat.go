@@ -432,6 +432,9 @@ func compileNAT(c *FirewallConfig, inVRF func(string) bool) (natRules, error) {
 			}
 		}
 		prog, err := lookupACL(c, r.List, false)
+		if err == nil {
+			err = checkFirewallOnly(prog, "NAT")
+		}
 		if err != nil {
 			return out, fmt.Errorf("ip nat inside source list %s: %w", r.List, err)
 		}

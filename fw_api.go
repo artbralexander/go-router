@@ -384,6 +384,9 @@ func explainRequest(q url.Values) (FWPacket, string, error) {
 			k.TCPFlags = 0x10
 		}
 	}
+	if err := explainExtRequest(q, &k); err != nil {
+		return k, "", err
+	}
 	return k, q.Get("vrf"), nil
 }
 

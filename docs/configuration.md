@@ -2271,12 +2271,22 @@ ipv6 access-list EDGE6
  sequence 15 permit tcp any any eq 443
 firewall
  log-level info                                  ! syslog level of firewall log lines
+ip access-list logging interval 500              ! at most one log line per entry per 500 ms
+ip access-list extended FROM-WAN
+ 10 permit tcp any host 192.0.2.10 eq 22 connection-limit 3 per-source
+ 20 permit tcp any any eq 443 rate-limit 50 second burst 100 per-source
+ipv6 access-list EDGE6-HDRS
+ deny ipv6 any any routing-type 0                ! also hbh, routing, dest-option
+ permit ipv6 any any
 ```
 
 [firewall.md](firewall.md#access-lists) explains each option, `remark`, `inactive` and
 `time-range`. JSON: entries take `sequence`, `remark` (with action `remark`), `inactive`,
-`dscp`, `ttl`, `packet_length`, `tcp_flags`, `time_range`, `log_cookie`, `mac_source`;
-`firewall.time_ranges` and `firewall.log_level`.
+`dscp`, `ttl`, `packet_length`, `tcp_flags`, `time_range`, `log_cookie`, `mac_source`,
+`hop_by_hop`, `routing`, `routing_type`, `dest_option`, `rate_limit` (`rate`, `unit`,
+`burst`, `per_source`), `connection_limit` (`max`, `per_source`);
+`firewall.time_ranges`, `firewall.log_level` and `firewall.acl_log_interval_ms`. Limits
+and extension headers are described in [firewall.md](firewall.md#limits-on-entries).
 
 ### Object groups
 

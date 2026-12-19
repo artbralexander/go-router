@@ -138,11 +138,56 @@ After the addresses (and ports), an entry takes these options in any order:
 | `mac-source H.H.H`, `mac-source object-group NAME` | The source MAC address (extension). Inbound lists only. |
 | `log [COOKIE]`, `log-input` | Log each match to the kernel log; the cookie becomes the message prefix (at most 20 characters, and not an option keyword or the start of one). |
 
+| `hbh`, `routing`, `routing-type N`, `dest-option` | IPv6 lists only (IOS): packets that carry a hop-by-hop options header, a routing header (of type N, 0-255), or a destination options header, wherever it sits in the header chain. `deny ipv6 any any routing-type 0` drops RFC 5095's deprecated RH0. |
+| `rate-limit N second\|minute [burst B] [per-source]` | Permit entries only (extension, VyOS `limit rate`): the entry matches while the rate is not exceeded. See [Limits](#limits-on-entries). |
+| `connection-limit N [per-source]` | Permit entries only (extension, VyOS `connection-limit`): the entry matches the packets of at most N connections. See [Limits](#limits-on-entries). |
+
 `fragments` is not supported: the kernel reassembles fragments before nftables sees them.
+For the same reason an IPv6 list cannot match the fragment header; non-initial fragments
+never reach the lists.
 
 The flags, TTL, length, DSCP, time range and MAC address can change between the packets of
 one connection, so an interface whose inbound list uses one of them stays out of the
 flowtable, and XDP leaves such entries to nftables ([firewall-acceleration.md](firewall-acceleration.md)).
+
+### Limits on entries
+
+A permit entry can carry a rate limit, a connection limit, or both. While under its limits
+the entry matches and permits; a packet over a limit **does not match the entry** and goes
+on to the next entries, usually to the implicit deny. A deny entry cannot carry a limit.
+
+```
+ip access-list extended FROM-WAN
+ 10 permit tcp any host 192.0.2.10 eq 22 connection-limit 3 per-source   ! 3 SSH sessions per client
+ 20 permit tcp any host 192.0.2.10 eq 443 rate-limit 50 second burst 100 per-source
+ 30 permit udp any any eq 53 rate-limit 600 minute                         ! one budget for everyone
+ 40 deny ip any any log
+```
+
+- `rate-limit N second|minute`: packets per second or minute (1-1000000), as a token
+  bucket. `burst B` lets B packets through at once above the rate (default: the kernel's,
+  5 packets).
+- `connection-limit N`: the packets of the first N connections match; a further
+  connection's packets do not, while N are open. Closed connections stop counting once
+  connection tracking forgets them (TCP after its FIN/RST timeouts).
+- `per-source` gives every source address its own budget, kept in a dynamic nftables set
+  (`rls4_LIST_SEQ`, `cls4_LIST_SEQ`; 6 for IPv6; up to 65535 sources, rate entries
+  expire after a minute idle). Without it, one budget is shared by all the packets the
+  entry matches (a named `limit` object `rl4_LIST_SEQ`, or `ct count` in the rule).
+  IPv6 sources count per address, not per /64.
+- The budget belongs to the entry: a list bound to two interfaces, or also used by a zone
+  class map, shares it.
+- The kernel counts connections by their original tuple before NAT, in the default
+  connection tracking zone.
+- `connection-limit` without `per-source` cannot be combined with a service object group
+  or a time range of several periods (the entry would become several rules with separate
+  counts); with `per-source` it can.
+- Only the firewall honours limits: a list with a limited entry is rejected when NAT,
+  policy routing, QoS or a management access class uses it.
+
+Limited entries change verdict within a connection, so an interface with one in its
+inbound list stays out of the flowtable, and XDP leaves the entry to nftables.
+`show firewall explain ... over-limit` shows where a packet over the limits ends up.
 
 ### Time ranges
 
@@ -176,6 +221,13 @@ firewall.
 firewall
  log-level info
 ```
+
+`ip access-list logging interval MS` (IOS) writes at most one log line per entry and
+interval (1-3600000 milliseconds; off by default, so every matching packet logs). The
+interval becomes an nftables rate (`limit rate 2/second` for 500 ms); the log line is then
+a rule of its own in front of the entry, so the limit cannot stop the entry's verdict. For
+an entry with a rate or connection limit, that log rule sees the packets before the limit,
+so it also logs packets over the limit.
 
 ## Stateful filtering
 
@@ -402,8 +454,11 @@ Result: ACCEPT
 - The trace covers the reverse-path check, bogons, inbound access lists, connection state,
   `firewall rule` entries, the zone firewall, the LAN/WAN zones, the default policy and
   outbound access lists. It does not cover NAT (it notes where NAT would rewrite the
-  packet), connection limits and rate limits (it says when a rule has one), or the kernel's
-  own checks such as `rp_filter`.
+  packet) or the kernel's own checks such as `rp_filter`. Rate and connection limits keep
+  their state in the kernel: an entry with one is taken as within its limit (the rule says
+  so), and `over-limit` explains a packet over every limit instead.
+- `ext-header hbh,routing,dest-option` and `routing-type N` describe the IPv6 extension
+  headers of the packet, for lists that match them.
 - It shows what the configuration says, not what the kernel did with a real packet. When
   the two disagree, compare with the counters (`show access-lists`) and
   `nft list table inet bgprouter`.

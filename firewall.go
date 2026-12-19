@@ -55,6 +55,8 @@ type FirewallConfig struct {
 	VerifyUnicast []VerifyUnicast `json:"verify_unicast,omitempty"`
 	// DropBogons are the interfaces that drop packets from special-use sources
 	DropBogons []string `json:"drop_bogons,omitempty"`
+	// ACLLogInterval is "ip access-list logging interval MS" (fw_aclx.go)
+	ACLLogInterval int `json:"acl_log_interval_ms,omitempty"`
 
 	// groups are the configuration's object groups (Config.ObjectGroups), bound by
 	// bindObjectGroups before the firewall is compiled
@@ -94,6 +96,9 @@ func bindObjectGroups(c *Config) error {
 func (f *FirewallConfig) normalize() error {
 	if f.LogLevel != "" && !slices.Contains(fwLogLevels, f.LogLevel) {
 		return fmt.Errorf("firewall: bad log level %q", f.LogLevel)
+	}
+	if f.ACLLogInterval < 0 || f.ACLLogInterval > 3600000 {
+		return fmt.Errorf("ip access-list logging interval %d: 1-3600000 milliseconds", f.ACLLogInterval)
 	}
 	seen := map[string]bool{}
 	if err := f.checkRPF(); err != nil {

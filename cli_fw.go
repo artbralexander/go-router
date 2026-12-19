@@ -224,7 +224,7 @@ func clearIPv6ACLNode() *cliNode {
 // PROTO SRC [SPORT] DST [DPORT] [state S] [flags F,F] [icmp-type N [icmp-code N]]".
 func fwExplainNode() *cliNode {
 	return kw("explain", "Trace a packet through the firewall",
-		param("LINE", "in IF|self [out IF|self] tcp|udp|icmp|PROTO SRC [SPORT] DST [DPORT] [state new|established|related|invalid] [flags syn,ack] [icmp-type N] [icmp-code N] [vrf NAME]").
+		param("LINE", "in IF|self [out IF|self] tcp|udp|icmp|PROTO SRC [SPORT] DST [DPORT] [state new|established|related|invalid] [flags syn,ack] [icmp-type N] [icmp-code N] [ext-header hbh,routing,dest-option] [routing-type N] [over-limit] [vrf NAME]").
 			do(func(c *cliCtx, a []string) error { return c.showExplain(a[0]) }))
 }
 
@@ -235,7 +235,9 @@ func explainQuery(line string) (url.Values, error) {
 	var pos []string
 	for i := 0; i < len(f); i++ {
 		switch f[i] {
-		case "in", "out", "vrf", "state", "flags", "icmp-type", "icmp-code":
+		case "over-limit":
+			q.Set("over-limit", "1")
+		case "in", "out", "vrf", "state", "flags", "icmp-type", "icmp-code", "ext-header", "routing-type":
 			if i+1 >= len(f) {
 				return nil, fmt.Errorf("%s needs a value", f[i])
 			}
