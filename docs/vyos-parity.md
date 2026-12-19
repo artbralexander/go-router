@@ -23,22 +23,22 @@ that only note "unchanged" are left out). The progress log has the evidence for 
 
 | Section | Complete | Partial | Untested | Missing | Deferred / n.a. | Before: complete |
 |---|---|---|---|---|---|---|
-| 1. Firewall | 23 | 1 | 0 | 2 | 0 | 1 of 26 |
-| 2. NAT and conntrack | 23 | 2 | 0 | 1 | 0 | 2 of 26 |
+| 1. Firewall | 24 | 0 | 0 | 2 | 0 | 1 of 26 |
+| 2. NAT and conntrack | 24 | 1 | 0 | 1 | 0 | 2 of 26 |
 | 3. DNS | 23 | 0 | 0 | 0 | 0 | 0 of 22 |
 | 4. DHCP, DHCPv6, RA | 31 | 0 | 0 | 0 | 0 | 3 of 31 |
-| 5. Interfaces and layer 2 | 27 | 0 | 0 | 1 | 0 | 8 of 28 |
-| 6. Static routing, VRFs, PBR | 16 | 2 | 0 | 0 | 0 | 4 of 17 |
-| 7. Multi-WAN and HA | 23 | 1 | 1 | 1 | 1 | 2 of 25 |
+| 5. Interfaces and layer 2 | 28 | 0 | 0 | 0 | 0 | 8 of 28 |
+| 6. Static routing, VRFs, PBR | 17 | 1 | 0 | 0 | 0 | 4 of 17 |
+| 7. Multi-WAN and HA | 25 | 1 | 0 | 0 | 1 | 2 of 25 |
 | 8. VPN and tunnels | 23 | 0 | 0 | 1 | 6 | 5 of 30 |
-| 9. QoS | 12 | 3 | 4 | 2 | 2 | 0 of 22 |
+| 9. QoS | 16 | 3 | 0 | 2 | 2 | 0 of 22 |
 | 10. System and services | 31 | 0 | 0 | 11 | 0 | 1 of 42 |
-| 11. Configuration management | 17 | 2 | 0 | 0 | 0 | 0 of 17 |
+| 11. Configuration management | 19 | 0 | 0 | 0 | 0 | 0 of 17 |
 | 12. Operational commands | 10 | 0 | 0 | 0 | 0 | 0 of 11 |
-| 13. Monitoring | 7 | 0 | 0 | 3 | 0 | 2 of 12 |
-| 14. Routing protocols | 39 | 0 | 0 | 2 | 0 | 11 of 39 |
+| 13. Monitoring | 9 | 0 | 0 | 1 | 0 | 2 of 12 |
+| 14. Routing protocols | 41 | 0 | 0 | 0 | 0 | 11 of 39 |
 | 15. CLI and web UI | 12 | 0 | 0 | 0 | 0 | 2 of 11 |
-| **Total** | **317** | **11** | **5** | **24** | **9** | **41 of 359** |
+| **Total** | **333** | **6** | **0** | **18** | **9** | **41 of 359** |
 
 Not done, by design or by decision:
 
@@ -49,15 +49,17 @@ Not done, by design or by decision:
 - **Multi-WAN on VPP is refused** on purpose. VRRP and policy routing on VPP run through the
   kernel fallback (PARTIAL rows).
 
-Still open:
+Still open (no P0 or P1 row is open):
 
-- **P1:** ACL sequence-number details and NAT pool ranges (PARTIAL), plus CAKE and output
-  policing (implemented, not yet proven with traffic).
-- **The rest is P2 and P3:** port security, VRRP transition scripts, event handlers, sFlow,
-  configuration sync, GeoIP, URL address groups, IPoE server, web proxy, IDS, containers,
-  reverse proxy and similar services.
-
-The P1 rows and the most useful P2 rows are being worked on (`vp-finish`).
+- **PARTIAL, P2/P3:** the ordered-rules model of the firewall (kept, documented), the VPP
+  dataplane as a whole, policy routing and VRRP on VPP (kernel fallback), fair queue (SFQ)
+  and weighted round robin in QoS.
+- **MISSING, P2:** configuration sync between routers.
+- **MISSING, P3:** GeoIP, URL address lists, `ip nat outside source`, the IPv6 encapsulation
+  limit and flow label, QoS matches on input interface/mark/VLAN/802.1p, the two-rate
+  policer, IPoE server, web proxy, intrusion detection, stunnel, console server, the system
+  download proxy, serial console settings, LCD display, containers, reverse proxy, and
+  Telegraf/InfluxDB/Zabbix agents.
 
 ## 1. Firewall and security policy
 
