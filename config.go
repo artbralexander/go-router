@@ -199,6 +199,9 @@ type NeighborConfig struct {
 	RouteMapOut       string            `json:"route_map_out,omitempty"`
 	PrefixListIn      string            `json:"prefix_list_in,omitempty"`
 	PrefixListOut     string            `json:"prefix_list_out,omitempty"`
+	// FilterListIn/Out name as-path access lists: "neighbor X filter-list NAME in|out" (bgp_filterlist.go)
+	FilterListIn  string `json:"filter_list_in,omitempty"`
+	FilterListOut string `json:"filter_list_out,omitempty"`
 	// NoSendCommunity lists community types not sent: standard, extended, large
 	NoSendCommunity []string `json:"no_send_community,omitempty"`
 	Weight          uint32   `json:"weight,omitempty"`
@@ -841,6 +844,9 @@ func (c *Config) validatePolicy() error {
 		return err
 	}
 	c.policy = p
+	if err := c.validateFilterLists(p); err != nil { // bgp_filterlist.go
+		return err
+	}
 	rm := func(where, name string) error {
 		if _, ok := p.rm[name]; name != "" && !ok {
 			return fmt.Errorf("%s: route-map %q is not defined", where, name)

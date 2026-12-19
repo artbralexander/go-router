@@ -1296,6 +1296,7 @@ func (b *BGP) ApplyPolicy(cfg *BGPConfig, pol *routePolicy) {
 		}
 		p.mu.Lock()
 		p.cfg.RouteMapIn, p.cfg.RouteMapOut, p.cfg.PrefixListIn, p.cfg.PrefixListOut = n.RouteMapIn, n.RouteMapOut, n.PrefixListIn, n.PrefixListOut
+		p.cfg.FilterListIn, p.cfg.FilterListOut = n.FilterListIn, n.FilterListOut
 		p.cfg.NoSendCommunity, p.cfg.Weight = n.NoSendCommunity, n.Weight
 		p.cfg.SoftReconfigIn = n.SoftReconfigIn
 		p.cfg.AdvertiseMap, p.cfg.ConditionMap, p.cfg.ConditionType = n.AdvertiseMap, n.ConditionMap, n.ConditionType

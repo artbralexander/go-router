@@ -390,10 +390,16 @@ Policy is applied at these points:
 
 | Where | What applies |
 |---|---|
-| Inbound | The neighbor's prefix-list, then its route-map. A denied route counts as withdrawn. |
-| Outbound | The neighbor's prefix-list and route-map, then `send-community` filtering. |
+| Inbound | The neighbor's prefix-list, its filter-list (an as-path access list: `neighbor X filter-list NAME in`), then its route-map. A denied route counts as withdrawn. |
+| Outbound | The neighbor's prefix-list, filter-list and route-map, then `send-community` filtering. |
 | Origination | The route-map of a `network` or `redistribute` statement. |
 | VRF leaking | `import map` and `export map`. |
+
+A filter-list is an as-path access list (`bgp as-path access-list`); a path that matches
+no entry is denied, as on IOS. Changing a neighbor's prefix-list, filter-list or route-map,
+or a list it names, applies by soft reset without resetting the session.
+`show ip bgp filter-list|prefix-list|route-map NAME` shows which paths of the table a
+list or map permits (a route-map's sets applied to the copy shown).
 
 ### Soft reconfiguration and route refresh
 

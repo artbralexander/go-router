@@ -24,7 +24,7 @@ func (c *cliCtx) showBGPWhere(fam string, keep func(BGPRouteStatus) bool) error 
 }
 
 func bgpShowFilters(fam string) []*cliNode {
-	return []*cliNode{
+	return append([]*cliNode{
 		kw("regexp", "Display routes matching the AS path regular expression",
 			param("LINE", "A regular-expression (1234567890_^|[,{}() ]$*+.?-\\) to match the BGP AS paths").do(func(c *cliCtx, a []string) error {
 				re, err := asPathRegexp(a[0])
@@ -43,7 +43,7 @@ func bgpShowFilters(fam string) []*cliNode {
 				}
 				return c.showBGPWhere(fam, want)
 			})),
-	}
+	}, bgpPolicyShowFilters(fam)...) // bgp_filterlist.go
 }
 
 // bgpCommunityFilter accepts paths carrying every community in line.

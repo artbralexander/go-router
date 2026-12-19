@@ -1109,6 +1109,9 @@ func (b *BGP) importPolicy(s *session, n nlri, a *pathAttrs) (*pathAttrs, uint32
 	if cfg.PrefixListIn != "" && n.Fam.isPrefix() && !b.pol.PrefixListPermits(cfg.PrefixListIn, n.Prefix) {
 		return nil, 0, false
 	}
+	if !b.pol.filterListPermits(cfg.FilterListIn, a) { // bgp_filterlist.go
+		return nil, 0, false
+	}
 	if cfg.RouteMapIn == "" {
 		return b.gshutIn(s, a), weight, true // "bgp graceful-shutdown" (bgp_gshut.go)
 	}
@@ -1131,6 +1134,9 @@ func (b *BGP) exportPolicy(s *session, best *bgpPath, a *pathAttrs) *pathAttrs {
 		return nil
 	}
 	if cfg.PrefixListOut != "" && n.Fam.isPrefix() && !b.pol.PrefixListPermits(cfg.PrefixListOut, n.Prefix) {
+		return nil
+	}
+	if !b.pol.filterListPermits(cfg.FilterListOut, a) { // bgp_filterlist.go
 		return nil
 	}
 	if cfg.RouteMapOut != "" {

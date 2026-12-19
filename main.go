@@ -643,6 +643,16 @@ func (r *Router) apiHandler() http.Handler {
 			js(w, b.RIBStatus())
 		}
 	})
+	mux.HandleFunc("/api/bgp/rib/filtered", func(w http.ResponseWriter, req *http.Request) { // bgp_filterlist.go
+		if b := bgpFor(w, req); b != nil {
+			st, err := b.ribFiltered(req.URL.Query())
+			if err != nil {
+				http.Error(w, err.Error(), 400)
+				return
+			}
+			js(w, st)
+		}
+	})
 	mux.HandleFunc("/api/vrfs", func(w http.ResponseWriter, _ *http.Request) {
 		if r.vrfs == nil {
 			js(w, []VRFStatus{})

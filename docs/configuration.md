@@ -941,6 +941,7 @@ router bgp 65001
  neighbor 10.91.1.3 soft-reconfiguration inbound
  neighbor 10.91.1.3 route-map NAME in|out
  neighbor 10.91.1.3 prefix-list NAME in|out
+ neighbor 10.91.1.3 filter-list NAME in|out   ! a bgp as-path access-list per neighbor
  neighbor 10.91.1.3 weight N
  neighbor 10.91.1.3 route-reflector-client
  neighbor 10.91.1.3 route-server               ! the neighbor is a transparent route server: no first-AS check

@@ -207,6 +207,9 @@ See [multi-wan.md](multi-wan.md) and [vrrp.md](vrrp.md).
 | `show ip bgp A.B.C.D/M` | Exact prefix; the best path says why it won, as FRR does: `best (AS Path)`, `best (Local Pref)`, ... ([routing.md](routing.md#best-path)) |
 | `show ip bgp A.B.C.D/M longer-prefixes` | The prefix and the more specific routes it covers |
 | `show ip bgp regexp LINE` | Paths whose AS path matches the regular expression (`_` matches a delimiter, as in as-path lists) |
+| `show ip bgp filter-list WORD` | Paths whose AS path the as-path access list permits (as `neighbor X filter-list` would) |
+| `show ip bgp prefix-list WORD` | Paths whose prefix the prefix list permits |
+| `show ip bgp route-map WORD` | Paths the route-map permits, shown with its `set` actions applied (as FRR); the stored paths are not changed |
 | `show ip bgp community LINE` | Paths carrying every community given (AA:NN, a well-known name, or GA:LD1:LD2 for large communities) |
 | `show ip bgp neighbors` | Detailed information on BGP neighbor connections, including the address families configured (`Address families configured:`) and, on an established session, negotiated with the peer |
 | `show ip bgp neighbors A.B.C.D` | Neighbor address |
@@ -238,6 +241,9 @@ See [multi-wan.md](multi-wan.md) and [vrrp.md](vrrp.md).
 | `show bgp ipv4 unicast A.B.C.D/M` | Exact prefix |
 | `show bgp ipv4 unicast A.B.C.D/M longer-prefixes` | The prefix and the more specific routes it covers |
 | `show bgp ipv4 unicast regexp LINE` | Paths whose AS path matches the regular expression (`_` matches a delimiter, as in as-path lists) |
+| `show bgp ipv4 unicast filter-list WORD` | Paths whose AS path the as-path access list permits |
+| `show bgp ipv4 unicast prefix-list WORD` | Paths whose prefix the prefix list permits |
+| `show bgp ipv4 unicast route-map WORD` | Paths the route-map permits, with its `set` actions applied to the copy shown |
 | `show bgp ipv4 unicast community LINE` | Paths carrying every community given (AA:NN, a well-known name, or GA:LD1:LD2 for large communities) |
 | `show bgp ipv4 unicast neighbors` | Detailed information on BGP neighbor connections |
 | `show bgp ipv4 unicast neighbors A.B.C.D` | Neighbor address |
@@ -254,6 +260,9 @@ See [multi-wan.md](multi-wan.md) and [vrrp.md](vrrp.md).
 | `show bgp ipv4 multicast A.B.C.D/M` | Exact prefix |
 | `show bgp ipv4 multicast A.B.C.D/M longer-prefixes` | The prefix and the more specific routes it covers |
 | `show bgp ipv4 multicast regexp LINE` | Paths whose AS path matches the regular expression (`_` matches a delimiter, as in as-path lists) |
+| `show bgp ipv4 multicast filter-list WORD` | Paths whose AS path the as-path access list permits |
+| `show bgp ipv4 multicast prefix-list WORD` | Paths whose prefix the prefix list permits |
+| `show bgp ipv4 multicast route-map WORD` | Paths the route-map permits, with its `set` actions applied to the copy shown |
 | `show bgp ipv4 multicast community LINE` | Paths carrying every community given (AA:NN, a well-known name, or GA:LD1:LD2 for large communities) |
 | `show bgp ipv4 multicast neighbors` | Detailed information on BGP neighbor connections |
 | `show bgp ipv4 multicast neighbors A.B.C.D` | Neighbor address |
@@ -270,6 +279,9 @@ See [multi-wan.md](multi-wan.md) and [vrrp.md](vrrp.md).
 | `show bgp ipv4 vpn A.B.C.D/M` | Exact prefix |
 | `show bgp ipv4 vpn A.B.C.D/M longer-prefixes` | The prefix and the more specific routes it covers |
 | `show bgp ipv4 vpn regexp LINE` | Paths whose AS path matches the regular expression (`_` matches a delimiter, as in as-path lists) |
+| `show bgp ipv4 vpn filter-list WORD` | Paths whose AS path the as-path access list permits |
+| `show bgp ipv4 vpn prefix-list WORD` | Paths whose prefix the prefix list permits |
+| `show bgp ipv4 vpn route-map WORD` | Paths the route-map permits, with its `set` actions applied to the copy shown |
 | `show bgp ipv4 vpn community LINE` | Paths carrying every community given (AA:NN, a well-known name, or GA:LD1:LD2 for large communities) |
 | `show bgp ipv4 vpn neighbors` | Detailed information on BGP neighbor connections |
 | `show bgp ipv4 vpn neighbors A.B.C.D` | Neighbor address |
@@ -289,6 +301,9 @@ See [multi-wan.md](multi-wan.md) and [vrrp.md](vrrp.md).
 | `show bgp ipv6 unicast X:X::X/M` | Exact prefix |
 | `show bgp ipv6 unicast X:X::X/M longer-prefixes` | The prefix and the more specific routes it covers |
 | `show bgp ipv6 unicast regexp LINE` | Paths whose AS path matches the regular expression (`_` matches a delimiter, as in as-path lists) |
+| `show bgp ipv6 unicast filter-list WORD` | Paths whose AS path the as-path access list permits |
+| `show bgp ipv6 unicast prefix-list WORD` | Paths whose prefix the prefix list permits |
+| `show bgp ipv6 unicast route-map WORD` | Paths the route-map permits, with its `set` actions applied to the copy shown |
 | `show bgp ipv6 unicast community LINE` | Paths carrying every community given (AA:NN, a well-known name, or GA:LD1:LD2 for large communities) |
 | `show bgp ipv6 unicast neighbors` | Detailed information on BGP neighbor connections |
 | `show bgp ipv6 unicast neighbors A.B.C.D` | Neighbor address |
@@ -305,6 +320,9 @@ See [multi-wan.md](multi-wan.md) and [vrrp.md](vrrp.md).
 | `show bgp ipv6 multicast X:X::X/M` | Exact prefix |
 | `show bgp ipv6 multicast X:X::X/M longer-prefixes` | The prefix and the more specific routes it covers |
 | `show bgp ipv6 multicast regexp LINE` | Paths whose AS path matches the regular expression (`_` matches a delimiter, as in as-path lists) |
+| `show bgp ipv6 multicast filter-list WORD` | Paths whose AS path the as-path access list permits |
+| `show bgp ipv6 multicast prefix-list WORD` | Paths whose prefix the prefix list permits |
+| `show bgp ipv6 multicast route-map WORD` | Paths the route-map permits, with its `set` actions applied to the copy shown |
 | `show bgp ipv6 multicast community LINE` | Paths carrying every community given (AA:NN, a well-known name, or GA:LD1:LD2 for large communities) |
 | `show bgp ipv6 multicast neighbors` | Detailed information on BGP neighbor connections |
 | `show bgp ipv6 multicast neighbors A.B.C.D` | Neighbor address |
@@ -321,6 +339,9 @@ See [multi-wan.md](multi-wan.md) and [vrrp.md](vrrp.md).
 | `show bgp ipv6 vpn X:X::X/M` | Exact prefix |
 | `show bgp ipv6 vpn X:X::X/M longer-prefixes` | The prefix and the more specific routes it covers |
 | `show bgp ipv6 vpn regexp LINE` | Paths whose AS path matches the regular expression (`_` matches a delimiter, as in as-path lists) |
+| `show bgp ipv6 vpn filter-list WORD` | Paths whose AS path the as-path access list permits |
+| `show bgp ipv6 vpn prefix-list WORD` | Paths whose prefix the prefix list permits |
+| `show bgp ipv6 vpn route-map WORD` | Paths the route-map permits, with its `set` actions applied to the copy shown |
 | `show bgp ipv6 vpn community LINE` | Paths carrying every community given (AA:NN, a well-known name, or GA:LD1:LD2 for large communities) |
 | `show bgp ipv6 vpn neighbors` | Detailed information on BGP neighbor connections |
 | `show bgp ipv6 vpn neighbors A.B.C.D` | Neighbor address |
@@ -728,6 +749,7 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/firewall/acceleration/flows` | Connections in the flowtable, read from conntrack |
 | `/api/vrfs` | VRFs and their routes |
 | `/api/bgp/neighbors` | BGP neighbors and session state. `malformed_updates` and `discarded_attributes` count what RFC 7606 error handling did since the daemon started (left out while 0); `show bgp neighbors` prints them as `Malformed updates`. `oversize_routes` counts routes not advertised to the neighbor because their attributes do not fit in a message. |
+| `/api/bgp/rib/filtered?filter_list=N\|prefix_list=N\|route_map=N` | The Loc-RIB reduced to the paths one policy object permits (a route-map's sets applied); 400 when the object is not defined. |
 | `/api/bgp/rib` | BGP RIB (Loc-RIB). `inaccessible` marks a path left out of best path selection because its next hop is unreachable; `igp_metric` is the metric of the route to the next hop. |
 | `/api/bgp/received` | Routes received from a neighbor (Adj-RIB-In) |
 | `/api/bgp/advertised` | Routes advertised to a neighbor (Adj-RIB-Out) |
