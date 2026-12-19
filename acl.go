@@ -72,6 +72,10 @@ type ACE struct {
 	// limits on permit entries (fw_aclx.go): over the limit, packets fall through
 	RateLimit *ACLRateLimit `json:"rate_limit,omitempty"`
 	ConnLimit *ACLConnLimit `json:"connection_limit,omitempty"`
+	// add-to-group NAME [timeout N] (fw_dyngroup.go): the source address joins a
+	// dynamic object group; 0 seconds: it stays until cleared
+	AddToGroup string `json:"add_to_group,omitempty"`
+	AddTimeout int    `json:"add_to_group_timeout,omitempty"`
 }
 
 // IPv6ACE was an address-only entry; it is now the general one (NAT64 still
@@ -142,6 +146,9 @@ type aclRule struct {
 	// limits (fw_aclx.go); nil when not limited
 	Rate *ACLRateLimit
 	Conn *ACLConnLimit
+	// AddGroup is the dynamic group the source joins, for AddTimeout seconds
+	AddGroup   string
+	AddTimeout int
 	// XDPDefer says why XDP cannot decide a packet this rule matches; such a
 	// packet is passed on, and nftables decides. Empty: XDP can enforce it.
 	XDPDefer string
@@ -617,6 +624,10 @@ func (r *aclRule) perPacket() string {
 		return "has a connection limit"
 	case r.ExtHdr != 0:
 		return "matches IPv6 extension headers"
+	case r.AddGroup != "":
+		return "adds its source to a dynamic object group"
+	case r.SrcGroup != nil && r.SrcGroup.Learned || r.DstGroup != nil && r.DstGroup.Learned:
+		return "uses a dynamic object group"
 	}
 	return ""
 }
@@ -659,7 +670,7 @@ func aceGroups(r *aclRule, e ACE, v6 bool, ogs *ogSet) error {
 			return err
 		}
 	}
-	return nil
+	return aceAddToGroup(r, e, ogs)
 }
 
 // aceText is the IOS spelling of an entry, without its sequence number.
@@ -1143,7 +1154,7 @@ func nftFlagsOr0(b uint8) string {
 func (p *aclProg) groupNames() []string {
 	var out []string
 	for _, r := range p.Rules {
-		for _, n := range []string{r.SrcName, r.DstName, r.MACGroup} {
+		for _, n := range []string{r.SrcName, r.DstName, r.MACGroup, r.AddGroup} {
 			if n != "" {
 				out = append(out, n)
 			}

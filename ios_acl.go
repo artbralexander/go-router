@@ -75,7 +75,10 @@ func aceOptions(tcp, v6 bool, set func(*iosB, []string) error) []*cliNode {
 	opts = append(opts,
 		kw("rate-limit", "Permit only up to a packet rate; the rest falls through", param("<1-1000000>", "Packets", units...)),
 		kw("connection-limit", "Permit only up to a number of connections; the rest falls through",
-			leaf(param("<1-1000000>", "Connections", perSrc()))))
+			leaf(param("<1-1000000>", "Connections", perSrc()))),
+		kw("add-to-group", "Add the source address to a dynamic object group",
+			leaf(param("WORD", "Dynamic object group name",
+				kw("timeout", "Remove the address after a time", leaf(param("<1-2147483>", "Seconds")))))))
 	if v6 {
 		opts = append(opts,
 			leaf(kw("hbh", "Match packets with a hop-by-hop options header")),

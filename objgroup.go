@@ -92,6 +92,9 @@ type ogNetwork struct {
 	// FQDNs are the DNS names among the members (fw_fqdn.go): their addresses
 	// come from the resolver at run time
 	FQDNs []fqdnRef
+	// Learned: a dynamic group (fw_dyngroup.go), filled by add-to-group entries
+	// at run time; its members are only in the kernel's sets
+	Learned bool
 }
 
 // Contains tells whether an address is in the group.
@@ -262,6 +265,9 @@ func (s *ogSet) lookup(name, typ string) error {
 
 // Network returns a network group.
 func (s *ogSet) Network(name string) (*ogNetwork, error) {
+	if s != nil && s.types[name] == "dynamic" {
+		return s.networks[name], nil
+	}
 	if err := s.lookup(name, "network"); err != nil {
 		return nil, err
 	}
@@ -323,7 +329,7 @@ func validObjName(s string) error {
 	return nil
 }
 
-var ogTypes = []string{"network", "service", "mac", "interface"}
+var ogTypes = []string{"network", "service", "mac", "interface", "dynamic"}
 
 // buildObjectGroups validates and flattens the groups.
 func buildObjectGroups(gs []ObjectGroup) (*ogSet, error) {
@@ -361,6 +367,9 @@ func buildObjectGroups(gs []ObjectGroup) (*ogSet, error) {
 		svc := &ogService{}
 		var macs []net.HardwareAddr
 		var ifs []string
+		if g.Type == "dynamic" && len(g.Entries) > 0 {
+			return fmt.Errorf("object-group dynamic %s: its members are added by access-list entries (add-to-group), not configured", g.Name)
+		}
 		for _, e := range g.Entries {
 			if err := e.check(g.Type); err != nil {
 				return fmt.Errorf("object-group %s %s: %w", g.Type, g.Name, err)
@@ -423,6 +432,8 @@ func buildObjectGroups(gs []ObjectGroup) (*ogSet, error) {
 			}
 		}
 		switch g.Type {
+		case "dynamic":
+			s.networks[name] = &ogNetwork{Learned: true}
 		case "network":
 			s.networks[name] = net4.dedup()
 		case "service":
@@ -816,6 +827,18 @@ func (s *ogSet) NftDecls(w func(string, ...any), names []string, family string) 
 			}
 			if family != "ip" {
 				set(ogSetName("6", n), "ipv6_addr", "interval", g.nftElements(true))
+			}
+		case "dynamic":
+			// no interval flag: the packet path cannot update interval sets
+			for _, v6 := range []bool{false, true} {
+				if family == map[bool]string{false: "ip6", true: "ip"}[v6] {
+					continue
+				}
+				w("  set %s {", ogSetName(map[bool]string{false: "4", true: "6"}[v6], n))
+				w("    type %s;", map[bool]string{false: "ipv4_addr", true: "ipv6_addr"}[v6])
+				w("    flags dynamic,timeout;")
+				w("    size %d;", dynGroupSize)
+				w("  }")
 			}
 		case "mac":
 			var e []string

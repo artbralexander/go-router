@@ -663,6 +663,7 @@ func loadFirewall(c *Config) error {
 		devs := ftDevices(&pol.Accel, opts)
 		if data, e := nftListTable(); e == nil {
 			script = keepCounters(script, fwParseCounters(data))
+			script = dynKeepMembers(script, c, dynParseSets(data))
 		}
 		err = fibHint(runNft(script))
 		if err != nil {

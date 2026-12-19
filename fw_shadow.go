@@ -148,7 +148,7 @@ func (s addrSide) prefixes(v6 bool) []netip.Prefix {
 	if s.group == nil {
 		return []netip.Prefix{s.pfx}
 	}
-	if s.group.dynamic() {
+	if s.group.dynamic() || s.group.Learned {
 		return nil
 	}
 	var out []netip.Prefix
@@ -179,7 +179,7 @@ func addrCovers(a, b addrSide, v6 bool) bool {
 		if a.group == nil {
 			continue
 		}
-		if a.group.dynamic() {
+		if a.group.dynamic() || a.group.Learned {
 			return false
 		}
 		ok := false

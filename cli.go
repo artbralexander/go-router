@@ -499,6 +499,7 @@ func cliTree() *cliNode {
 			clearACLNodes()[0], clearACLNodes()[1],
 			dnsClearNode(),
 			nat66ClearNode(),
+			objectGroupClearNode(),
 			conntrackClearNode(),
 			loggingClearNode(), // system area (cli_system.go)
 		),

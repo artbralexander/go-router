@@ -45,6 +45,27 @@ PPPoE uplinks whose address changes. `ip nat pool NAME START END netmask M|prefi
 and `ip nat inside source list L pool NAME overload` translate to a range of up to 256
 addresses instead; the router answers ARP for them on the outside interfaces.
 
+### Pool allocation options
+
+IOS has none; these are an extension (VyOS `address-mapping persistent`,
+`port-mapping random|fully-random`). They follow the pool's prefix length or netmask:
+
+```
+ip nat pool PUB 203.0.113.10 203.0.113.20 prefix-length 24 persistent fully-random
+```
+
+| Option | Effect (nftables `snat` flag) |
+|---|---|
+| `persistent` | A client keeps the same pool address for all its connections (`persistent`). Use it for services that tie a session to the client address (banking sites, some games). |
+| `random` | The translated source port is randomised, from a hash of the connection (`random`). |
+| `fully-random` | A fully random source port for each connection (`fully-random`): the strongest protection against port prediction, at the cost of port preservation. |
+
+Without options (the default) the kernel keeps the original source port when it is free and
+picks the pool address from a hash of the addresses, so a client usually but not always
+keeps its address. `random` and `fully-random` exclude each other. The options apply to
+`ip nat inside source ... pool NAME` statements only; the interface form (`masquerade`)
+takes none. Changing them reloads the ruleset; existing connections keep their translation.
+
 ### Access lists, exemptions and object groups
 
 The list may be a standard list (`access-list 1-99`, `ip access-list standard NAME`) or an
@@ -282,6 +303,42 @@ NAT timeouts, set the kernel's timeouts for **every** tracked connection:
 - A full table drops new connections (the kernel logs `nf_conntrack: table full`). Raise
   `max-entries`, or shorten `udp-timeout` when many short UDP flows (DNS) fill it.
 - A new value applies to connections as their next packet arrives.
+
+## Excluding traffic from connection tracking
+
+```
+ip access-list extended NOTRACK
+ permit udp any host 192.0.2.53 eq 53
+ permit udp host 192.0.2.53 eq 53 any
+ip conntrack exclude access-list NOTRACK
+ipv6 access-list NOTRACK6
+ permit udp any any eq 4789
+ipv6 conntrack exclude access-list NOTRACK6
+```
+
+`ip conntrack exclude access-list NAME` and `ipv6 conntrack exclude access-list NAME`
+(an extension: IOS has none; VyOS `system conntrack ignore`) stop the kernel from tracking
+the packets the list **permits**: they create no connection and use no table entry. A
+`deny` entry, and the end of the list, leave packets tracked as usual. The list is an
+ordinary extended (or IPv6) access list and may use object groups; it applies to packets
+the router forwards and receives (prerouting) and to those it sends (output), in table
+`inet bgprouter`, chains `ct_exclude_pre` and `ct_exclude_out`, before connection
+tracking. Nothing is excluded until configured; several lists may be given.
+
+Use it for heavy stateless traffic that would only fill the table: DNS to and from a busy
+resolver, a VXLAN or GRE underlay, a monitoring feed. What it costs:
+
+- Untracked packets are **not translated**: no NAT, no NAT66, no conntrack helper.
+- The stateful firewall never sees them as replies: with `input-policy drop`, a zone pair
+  or an access list, both directions must be permitted explicitly.
+- They are never offloaded to the flowtable and never appear in `show conntrack`.
+- Entries with `rate-limit`, `connection-limit`, `add-to-group`, a dynamic object group or
+  `mac-source` are refused.
+
+`show conntrack exclude` lists each list with the matches per entry and whether the entry
+excludes (`not tracked`) or not (`tracked`); `GET /api/conntrack/exclude`. The counters
+are the firewall's (`ctx ip NAME seq N` in `show firewall`). On VPP, traffic VPP forwards
+is never tracked in the first place; the exclusion applies to what the kernel handles.
 
 ## Connection tracking helpers (ALGs)
 
