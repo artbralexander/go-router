@@ -241,6 +241,12 @@ Devices named `sw0`, `bgN`, `poN` and `vlanN` that it creates carry the interfac
 configured, and releases ports that left the configuration. Devices with those names that
 it did not create are never removed. Failed commands are logged as `layer 2 command failed`.
 
+## Port access lists
+
+`ip access-group`, `ipv6 traffic-filter` and `mac access-group` on an access or
+bridge-group port filter the frames entering the port, bridged or not, in table
+`bridge bgprouter`: see [firewall.md](firewall.md#port-access-lists-bridge-firewall).
+
 ## Not implemented
 
 Per-VLAN spanning tree (PVST+/MST instances; RSTP runs one common tree), VTP, 802.1X, port security (MAC limits),

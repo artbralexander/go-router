@@ -3139,6 +3139,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 	if f := c.Firewall; f != nil {
 		renderTimeRanges(f, w, sep)
 		renderExtACLs(f, w, sep)
+		renderMACACLs(f, w, sep) // bridge firewall (ios_fwbridge.go)
 		renderZones(f, w, sep)
 		renderNAT(f, w, sep)
 		renderNAT64(f, w, sep)

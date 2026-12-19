@@ -43,6 +43,7 @@ type fwParseState struct {
 	zoneDecl []string // "zone security" blocks in the order they appear (orderZones)
 	zonePair string   // current "zone-pair security"
 	timeR    string   // current "time-range"
+	macl     string   // current "mac access-list extended" (ios_fwbridge.go)
 }
 
 func (b *iosB) objGroup() *ObjectGroup {

@@ -573,6 +573,7 @@ func renderFWInterface(f *FirewallConfig, add func(iface, line string)) {
 	for _, i := range f.DropBogons {
 		add(i, "firewall drop-bogons")
 	}
+	macAccessGroupLines(f, add) // bridge firewall (ios_fwbridge.go)
 	for _, g := range f.AccessGroups {
 		word := "ip access-group"
 		if g.IPv6 {

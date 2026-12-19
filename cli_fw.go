@@ -68,7 +68,7 @@ func (c *cliCtx) showACLs(family, name string) error {
 			continue
 		}
 		found = true
-		title := map[string]string{"standard": "Standard IP access list", "extended": "Extended IP access list", "ipv6": "IPv6 access list"}[l.Type]
+		title := map[string]string{"standard": "Standard IP access list", "extended": "Extended IP access list", "ipv6": "IPv6 access list", "mac": "Extended MAC access list"}[l.Type]
 		fmt.Fprintf(c.out, "%s %s\n", title, l.Name)
 		for _, e := range l.Entries {
 			var tail []string

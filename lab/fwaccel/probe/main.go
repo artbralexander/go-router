@@ -18,6 +18,8 @@
 //	                                      (destination options, default), hbh, rt0 or rt2
 //	                                      (a routing header of type 0 or 2, segments left 0)
 //	probe rawtcp4 ADDR:PORT -size N       an IPv4 TCP header cut to N bytes (raw socket)
+//	probe tcp-echo :PORT                  accept connections and echo what they send
+//	probe echo ADDR [-w 2s]               send "probe-echo" over TCP, exit 0 if it comes back
 package main
 
 import (
@@ -77,6 +79,28 @@ func main() {
 		}
 		c.Close()
 		fmt.Println("open")
+	case "tcp-echo":
+		l, err := net.Listen("tcp", addr)
+		check(err)
+		for {
+			c, err := l.Accept()
+			check(err)
+			go func() { io.Copy(c, c); c.Close() }()
+		}
+	case "echo":
+		c, err := net.DialTimeout("tcp", addr, *wait)
+		check(err)
+		c.SetDeadline(time.Now().Add(*wait))
+		_, err = c.Write([]byte("probe-echo"))
+		check(err)
+		buf := make([]byte, 10)
+		_, err = io.ReadFull(c, buf)
+		check(err)
+		if string(buf) != "probe-echo" {
+			fmt.Println("got", string(buf))
+			os.Exit(1)
+		}
+		fmt.Println("echoed")
 	case "udp-send":
 		c, err := net.Dial("udp", addr)
 		check(err)

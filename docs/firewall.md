@@ -355,6 +355,51 @@ a rule of its own in front of the entry, so the limit cannot stop the entry's ve
 an entry with a rate or connection limit, that log rule sees the packets before the limit,
 so it also logs packets over the limit.
 
+## Port access lists (bridge firewall)
+
+Frames bridged between switch ports never pass the IP hooks of netfilter, so an access
+list on a routed interface cannot filter them. On a **layer 2 port** (an access port, a
+bare `switchport`, or a `bridge-group` port) the router therefore applies access lists as
+IOS port ACLs, in their own table `bridge bgprouter` (hook bridge prerouting):
+
+```
+mac access-list extended GUEST-L2
+ 10 deny any host 0180.c200.000e 0x88cc 0x0      ! LLDP
+ 20 deny 0011.2200.0000 0000.00ff.ffff any       ! a vendor's OUI
+ 30 permit any any 0x806 0x0                     ! ARP
+!
+interface eth3
+ switchport mode access
+ ip access-group GUEST-IN in                     ! IPv4 frames entering the port
+ ipv6 traffic-filter GUEST6-IN in                ! IPv6 frames
+ mac access-group GUEST-L2 in                    ! every other frame
+```
+
+- `ip access-group NAME in` and `ipv6 traffic-filter NAME in` on such a port filter every
+  IPv4 (IPv6) frame that **enters** the port, whether it is bridged to another port or
+  addressed to the router through the bridge's VLAN interface. The same extended or IPv6
+  list can also be bound to routed interfaces; its entries, object groups, time ranges,
+  `mac-source` and `log` work the same, and `show access-lists` adds both counts.
+- `mac access-list extended NAME` entries are `[SEQ] permit|deny SRC DST [TYPE MASK]`, where
+  SRC and DST are `any`, `host H.H.H` or `H.H.H H.H.H` (address and wildcard bits, as
+  IOS: set bits are ignored), and TYPE MASK an EtherType with its wildcard bits (`0x806 0x0`
+  is exactly ARP). `mac access-group NAME in` applies the list to the frames that are not
+  IPv4 or IPv6 (as on IOS, IP frames are for the IP lists): ARP, LLDP, other EtherTypes, and
+  frames that arrive with an 802.1Q tag.
+- Every bound list ends in an implicit deny of the frames it sees. A port with only an IP
+  list still passes ARP and other non-IP frames; a port with only a MAC list still passes
+  IP. Permit ARP in a MAC list (`permit any any 0x806 0x0`), or IPv4 stops working.
+- Port lists are **stateless**, as on IOS: there is no connection tracking at the bridge,
+  so a list that permits a request must also permit the reply on the other port's list.
+- Not supported, and refused: outbound port lists, lists on trunk ports (their tagged
+  frames are not IP frames to the bridge hook), and entries with `rate-limit`,
+  `connection-limit`, `add-to-group`, dynamic or DNS-name object groups, or `synproxy`.
+- Needs a kernel with bridge nftables (`nf_tables_bridge`); the VM image's has it. The
+  table exists only while a port list is bound: a router without one loads nothing into
+  the bridge family. On VPP, layer 2 ports already run in kernel mode.
+- Before this feature, `ip access-group` on a switch port was accepted and filtered
+  nothing; such a configuration now filters the port's IP frames.
+
 ## Stateful filtering
 
 Every chain starts with the connection-tracking rules:

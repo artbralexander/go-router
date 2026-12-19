@@ -61,6 +61,11 @@ type FirewallConfig struct {
 	ACLLogInterval int `json:"acl_log_interval_ms,omitempty"`
 	// NATServices are "ip nat service": conntrack helpers (ct_helper.go)
 	NATServices []CTHelper `json:"nat_services,omitempty"`
+	// MAC access lists and port access groups (fw_bridge.go)
+	MACAccessLists  []MACAccessList  `json:"mac_access_lists,omitempty"`
+	MACAccessGroups []MACAccessGroup `json:"mac_access_groups,omitempty"`
+	// l2Ports are the layer 2 ports, by kind, bound before compiling (fw_bridge.go)
+	l2Ports map[string]string
 
 	// groups are the configuration's object groups (Config.ObjectGroups), bound by
 	// bindObjectGroups before the firewall is compiled
@@ -109,6 +114,10 @@ func (f *FirewallConfig) normalize() error {
 		return fmt.Errorf("ip access-list logging interval %d: 1-3600000 milliseconds", f.ACLLogInterval)
 	}
 	if _, err := planCTHelpers(f.NATServices); err != nil {
+		return err
+	}
+	normalizeMACACLs(f)
+	if err := validateMACACLs(f); err != nil {
 		return err
 	}
 	seen := map[string]bool{}
@@ -361,6 +370,7 @@ func compileRouterFirewallOpts(c *Config, opts fwCompileOpts) (string, *fwPolicy
 		return "", nil, err
 	}
 	bindNATVRFs(c)
+	c.Firewall.l2Ports = l2FilterPorts(c)
 	n64, err := planNAT64(c)
 	if err != nil {
 		return "", nil, err
@@ -387,6 +397,9 @@ func compileRulesetPol(c *FirewallConfig, d *DHCP6Config, control []string, vrfO
 	}
 	if opts.NoSynProxy {
 		pol.dropSynProxy()
+	}
+	if pol.Bridge, err = planBridge(c, pol); err != nil {
+		return "", nil, err
 	}
 	ftDevs := ftDevices(&pol.Accel, opts)
 	zbf, err := planZones(c)
@@ -605,6 +618,7 @@ func compileRulesetPol(c *FirewallConfig, d *DHCP6Config, control []string, vrfO
 	nat("ip", tr.lists, tr.dnat4, tr.snat4)
 	nat("ip6", nil, tr.dnat6, tr.snat6)
 	nftRPFTables(rpf4, rpf6, w)
+	nftBridgeTable(pol.Bridge, pol.Groups, w)
 	return b.String(), pol, nil
 }
 
@@ -626,6 +640,7 @@ func syncFirewall(c *Config) error {
 			if err := runNft(clearFirewallScript); err != nil {
 				slog.Debug("no firewall ruleset to remove", "err", err)
 			}
+			bridgeTableRemove()
 		}
 		fwAccel.reset()
 	} else if err := loadFirewall(c); err != nil {
@@ -681,6 +696,9 @@ func loadFirewall(c *Config) error {
 			continue
 		}
 		synproxySetNote(pol, opts, err)
+		if err == nil && pol.Bridge.empty() {
+			bridgeTableRemove()
+		}
 		if err != nil {
 			if len(devs) == 0 {
 				return err // the ruleset without a flowtable was refused: a real error

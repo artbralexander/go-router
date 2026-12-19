@@ -874,6 +874,7 @@ type aclBinding struct {
 // fwPolicy is the shared representation every backend is generated from.
 type fwPolicy struct {
 	Bindings []aclBinding
+	Bridge   *bridgePlan // port access lists (fw_bridge.go)
 	Accel    accelPlan
 	Groups   *ogSet // the configuration's object groups
 	// ExtraGroups are groups other chains of the table use (ct_notrack.go)

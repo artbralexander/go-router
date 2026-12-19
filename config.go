@@ -740,6 +740,7 @@ func (c *Config) validateServices() error {
 		return err
 	}
 	if c.Firewall != nil {
+		c.Firewall.l2Ports = l2FilterPorts(c) // port access lists (fw_bridge.go)
 		if _, err := compileFirewallWithDHCP6(c.Firewall, c.DHCP6); err != nil {
 			return fmt.Errorf("firewall: %w", err)
 		}

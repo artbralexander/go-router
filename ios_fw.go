@@ -22,6 +22,7 @@ var monthNames = []string{"january", "february", "march", "april", "may", "june"
 // addFWGrammar adds the firewall's global commands.
 func addFWGrammar(g map[string]*cliNode) {
 	addZoneGrammar(g)
+	addBridgeFWGrammar(g)
 	for _, c := range g[modeIf].children {
 		switch c.word {
 		case "ip":

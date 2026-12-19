@@ -2449,6 +2449,13 @@ ip access-list extended FROM-WAN
  10 permit tcp any host 192.0.2.10 eq 22 connection-limit 3 per-source
  20 permit tcp any any eq 443 rate-limit 50 second burst 100 per-source
  30 permit tcp any host 192.0.2.11 eq 80 synproxy mss 1460 wscale 7   ! the router answers SYNs (inbound groups only)
+mac access-list extended GUEST-L2               ! non-IP frames on layer 2 ports (firewall.md#port-access-lists-bridge-firewall)
+ 10 deny any host 0180.c200.000e 0x88cc 0x0      ! SRC DST [ETHERTYPE WILDCARD]
+ 20 permit any any 0x806 0x0
+interface eth3
+ switchport mode access
+ ip access-group GUEST-IN in                     ! on a layer 2 port: a port ACL (bridged IPv4 frames)
+ mac access-group GUEST-L2 in
 ipv6 access-list EDGE6-HDRS
  deny ipv6 any any routing-type 0                ! also hbh, routing, dest-option
  permit ipv6 any any
@@ -2459,7 +2466,9 @@ ipv6 access-list EDGE6-HDRS
 `dscp`, `ttl`, `packet_length`, `tcp_flags`, `time_range`, `log_cookie`, `mac_source`,
 `hop_by_hop`, `routing`, `routing_type`, `dest_option`, `rate_limit` (`rate`, `unit`,
 `burst`, `per_source`), `connection_limit` (`max`, `per_source`), `synproxy` (`mss`, `wscale`,
-[firewall.md](firewall.md#syn-proxy));
+[firewall.md](firewall.md#syn-proxy)); `mac_access_lists` (`name`, `entries` of `sequence`,
+`action`, `source`, `destination`, `ethertype`, `ethertype_mask`) and `mac_access_groups`
+(`interface`, `list`);
 `firewall.time_ranges`, `firewall.log_level` and `firewall.acl_log_interval_ms`. Limits
 and extension headers are described in [firewall.md](firewall.md#limits-on-entries).
 

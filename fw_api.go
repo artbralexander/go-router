@@ -224,7 +224,8 @@ func aclViews(c *Config, cnt map[string]fwCount) []ACLView {
 				v.Note = synproxyNote()
 			}
 			n := sumKey(cnt, fmt.Sprintf("%s %s seq %d", fam, name, e.Sequence))
-			v.Packets, v.Bytes = n.Packets, n.Bytes
+			nb := sumKey(cnt, fmt.Sprintf("bridge %s %s seq %d", fam, name, e.Sequence)) // port access lists (fw_bridge.go)
+			v.Packets, v.Bytes = n.Packets+nb.Packets, n.Bytes+nb.Bytes
 			out = append(out, v)
 		}
 		return out
@@ -243,6 +244,7 @@ func aclViews(c *Config, cnt map[string]fwCount) []ACLView {
 	for _, l := range f.IPv6AccessLists {
 		out = append(out, ACLView{Name: l.Name, Type: "ipv6", Bindings: binds(l.Name, true), Entries: entries("ipv6", l.Name, l.Entries, true)})
 	}
+	out = append(out, macACLViews(f, cnt)...) // bridge firewall (fw_bridge.go)
 	return out
 }
 

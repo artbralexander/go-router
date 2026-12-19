@@ -490,7 +490,7 @@ any L2VPN configuration they print `% L2VPN is not configured`.
 | `show object-group WORD` | One object group |
 | `show object-group WORD` (dynamic group) | The addresses `add-to-group` entries put in a dynamic group, with the seconds left of their timeout ([firewall.md](firewall.md#dynamic-groups-filled-by-rules)); `GET /api/object-groups/dynamic?name=WORD` |
 | `show access-lists` | Every access list with its entries, sequence numbers and per-entry packet and byte counters, and where it is applied ([firewall.md](firewall.md#counters-and-show-commands)); `GET /api/firewall/access-lists` |
-| `show access-lists WORD` | One access list |
+| `show access-lists WORD` | One access list; MAC lists (`mac access-list extended`) appear as "Extended MAC access list", and an IP list bound to a layer 2 port counts the bridged frames too |
 | `show ip access-lists` | The IPv4 access lists (standard and extended) |
 | `show ip access-lists WORD` | One IPv4 access list |
 | `show ipv6 access-list` | The IPv6 access lists |
