@@ -70,12 +70,12 @@ wait_for 30 "no mpls ldp igp sync on the interface: metric 10" sh -c 'docker exe
 check "OSPF adjacency never reset by the sync changes" sh -c 'docker exec o2a-fa vtysh -c "show ip ospf neighbor" | grep -qi full'
 
 echo "== BGP neighbor filter-list and policy show filters (vs FRR bgpd) =="
-wait_for 90 "BGP session with FRR" sh -c 'docker exec o2a-go bgprouter cli -c "show ip bgp summary" | awk "\$1==\"10.96.1.3\"{print \$7}" | grep -qE "^[0-9]+$"'
+wait_for 90 "BGP session with FRR" sh -c 'docker exec o2a-go bgprouter cli -c "show ip bgp summary" | awk "\$1==\"10.86.1.3\"{print \$7}" | grep -qE "^[0-9]+$"'
 wait_for 30 "FRR network learned" sh -c 'docker exec o2a-go bgprouter cli -c "show ip bgp" | grep -q "10.96.60.0/24"'
 check "show ip bgp filter-list (undefined list) is refused" sh -c '! docker exec o2a-go bgprouter cli -c "show ip bgp filter-list 7" | grep -q 10.96.60.0'
-goconf "bgp as-path access-list 7 deny _65002\$" "bgp as-path access-list 7 permit .*" "router bgp 65001" "neighbor 10.96.1.3 filter-list 7 in"
+goconf "bgp as-path access-list 7 deny _65002\$" "bgp as-path access-list 7 permit .*" "router bgp 65001" "neighbor 10.86.1.3 filter-list 7 in"
 wait_for 30 "filter-list in drops the AS 65002 route" sh -c '! docker exec o2a-go bgprouter cli -c "show ip bgp" | grep -q "10.96.60.0/24"'
-goconf "router bgp 65001" "no neighbor 10.96.1.3 filter-list 7 in"
+goconf "router bgp 65001" "no neighbor 10.86.1.3 filter-list 7 in"
 wait_for 30 "filter-list removed: the route returns" sh -c 'docker exec o2a-go bgprouter cli -c "show ip bgp" | grep -q "10.96.60.0/24"'
 check "show ip bgp filter-list 7: nothing (the list denies it)" sh -c '! docker exec o2a-go bgprouter cli -c "show ip bgp filter-list 7" | grep -q "10.96.60.0"'
 goconf "ip prefix-list P60 seq 5 permit 10.96.60.0/24"
@@ -83,15 +83,16 @@ check "show ip bgp prefix-list P60 lists the route" sh -c 'docker exec o2a-go bg
 check "the BGP session never reset" sh -c '! docker logs o2a-go 2>&1 | grep -q "configuration change resets the session"'
 
 echo "== BGP shutdown communication (RFC 8203) both ways =="
-goconf "router bgp 65001" "neighbor 10.96.1.3 shutdown message lab maintenance 42"
+goconf "router bgp 65001" "neighbor 10.86.1.3 shutdown message lab maintenance 42"
 wait_for 30 "FRR received our shutdown communication" sh -c 'docker logs o2a-fa 2>&1 | grep -q "Cease/Administrative Shutdown) \"lab maintenance 42\""'
-goconf "router bgp 65001" "no neighbor 10.96.1.3 shutdown"
-wait_for 90 "session back after no shutdown" sh -c 'docker exec o2a-go bgprouter cli -c "show ip bgp summary" | awk "\$1==\"10.96.1.3\"{print \$7}" | grep -qE "^[0-9]+$"'
-frr -c "conf t" -c "router bgp 65002" -c "neighbor 10.96.1.2 shutdown message from frr 7" >/dev/null
-wait_for 30 "go-router shows FRR's shutdown communication" sh -c 'docker exec o2a-go bgprouter cli -c "show ip bgp neighbors 10.96.1.3" | grep -q "Last reset: .*\"from frr 7\""'
-frr -c "conf t" -c "router bgp 65002" -c "no neighbor 10.96.1.2 shutdown" >/dev/null
+goconf "router bgp 65001" "no neighbor 10.86.1.3 shutdown"
+wait_for 90 "session back after no shutdown" sh -c 'docker exec o2a-go bgprouter cli -c "show ip bgp summary" | awk "\$1==\"10.86.1.3\"{print \$7}" | grep -qE "^[0-9]+$"'
+frr -c "conf t" -c "router bgp 65002" -c "neighbor 10.86.1.2 shutdown message from frr 7" >/dev/null
+wait_for 30 "go-router shows FRR's shutdown communication" sh -c 'docker exec o2a-go bgprouter cli -c "show ip bgp neighbors 10.86.1.3" | grep -q "Last reset: .*\"from frr 7\""'
+frr -c "conf t" -c "router bgp 65002" -c "no neighbor 10.86.1.2 shutdown" >/dev/null
 
 check "go-router log: no warnings except the wrong-key dead neighbour and the BGP/LDP sessions shut on purpose" sh -c '! docker logs o2a-go 2>&1 | grep -E "level=(ERROR|WARN)" | grep -vE "neighbor dead|session|NOTIFICATION|ldp|LDP|Cease"'
 check "FRR log: no crash" sh -c '! docker logs o2a-fa 2>&1 | grep -iE "crashed|assert|SIGSEGV"'
 echo; echo "passed: $pass  failed: $fail"
+[ -n "$KEEP" ] || docker compose down -v >/dev/null 2>&1  # KEEP=1 leaves the lab up for debugging
 [ "$fail" = 0 ]

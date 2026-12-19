@@ -80,4 +80,5 @@ echo "$out"
 pass=$((pass + $(echo "$out" | grep -c '  PASS'))); fail=$((fail + $(echo "$out" | grep -c '  FAIL')))
 check "the SYN proxy checks ran" sh -c "echo \"\$0\" | grep -q 'SYNPROXY DONE'" "$out"
 echo; echo "passed: $pass  failed: $fail"
+[ -n "$KEEP" ] || docker compose down -v >/dev/null 2>&1  # KEEP=1 leaves the lab up for debugging
 [ "$fail" = 0 ]
