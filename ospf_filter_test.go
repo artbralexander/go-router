@@ -88,3 +88,16 @@ func TestCLIConfigureOSPFFilterList(t *testing.T) {
 		t.Fatalf("filter stays: %+v", c.OSPF.Areas)
 	}
 }
+
+// Adding the first filter to an area that had no settings changes it in place.
+func TestOSPFFilterListNoRestart(t *testing.T) {
+	old := &OSPFConfig{Area: "0.0.0.0", Areas: []OSPFAreaConf{{ID: "0.0.0.2", Type: "stub"}}}
+	add := &OSPFConfig{Area: "0.0.0.0", Areas: []OSPFAreaConf{{ID: "0.0.0.1", FilterIn: "L"}, {ID: "0.0.0.2", Type: "stub", FilterOut: "L"}}}
+	if r := ospfRestartReason(old, add); r != "" {
+		t.Fatalf("filter-list restarts OSPF: %s", r)
+	}
+	stub := &OSPFConfig{Area: "0.0.0.0", Areas: []OSPFAreaConf{{ID: "0.0.0.1", Type: "stub"}, {ID: "0.0.0.2", Type: "stub"}}}
+	if ospfRestartReason(add, stub) == "" {
+		t.Fatal("a new stub area must still restart OSPF")
+	}
+}

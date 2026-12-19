@@ -43,10 +43,15 @@ func (o *OSPF) ospfApplyFilters(cfg *OSPFConfig) {
 
 // ospfAreasFixed is the area configuration without the filters (they change in place).
 func ospfAreasFixed(as []OSPFAreaConf) []OSPFAreaConf {
-	out := make([]OSPFAreaConf, len(as))
-	for i, a := range as {
+	// An entry that only carried filters is a plain area: adding the first filter
+	// to an area must not look like a new area setting.
+	var out []OSPFAreaConf
+	for _, a := range as {
 		a.FilterIn, a.FilterOut = "", ""
-		out[i] = a
+		if jsonEqual(a, OSPFAreaConf{ID: a.ID}) {
+			continue
+		}
+		out = append(out, a)
 	}
 	return out
 }
