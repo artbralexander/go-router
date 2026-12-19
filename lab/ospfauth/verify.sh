@@ -1,5 +1,6 @@
 #!/bin/bash
-# OSPFv2 key-chain authentication (RFC 5709 HMAC-SHA) and SPF/LSA throttling against FRR ospfd.
+# OSPFv2 key-chain authentication (RFC 5709 HMAC-SHA), SPF/LSA throttling, distance ospf and
+# LDP-IGP sync against FRR ospfd/ldpd; BGP filter-list and shutdown communication against bgpd.
 # The FRR image is built without OpenSSL: its key chains sign and check HMAC-SHA-256
 # only (an hmac-sha-512 key is "incomplete" there), so the rollover uses SHA-256 keys.
 # Run from the repo root in Git Bash, in your private Docker daemon:  bash lab/ospfauth/verify.sh
@@ -52,7 +53,45 @@ goconf "router ospf 1" "no timers throttle spf"
 check "no timers throttle spf: back to the one-second timer" sh -c 'docker exec o2a-go bgprouter cli -c "show ip ospf" | grep -q "SPF runs on the one-second timer"'
 check "FRR still Full after removing the throttle (no reset)" sh -c 'docker exec o2a-fa vtysh -c "show ip ospf neighbor" | grep -qi full'
 
-check "go-router log: no warnings except the wrong-key dead neighbour" sh -c '! docker logs o2a-go 2>&1 | grep -E "level=(ERROR|WARN)" | grep -v "neighbor dead"'
+echo "== distance ospf per route type =="
+goconf "router ospf 1" "distance ospf intra-area 90 external 150"
+wait_for 30 "intra-area route at distance 90" sh -c 'docker exec o2a-go bgprouter cli -c "show ip route 10.96.9.1" | grep -q "distance 90"'
+wait_for 30 "external route at distance 150" sh -c 'docker exec o2a-go bgprouter cli -c "show ip route 10.96.101.0" | grep -q "distance 150"'
+
+echo "== LDP-IGP synchronization (FRR sees the metric) =="
+goconf "router ospf 1" "mpls ldp sync"
+wait_for 60 "LDP down on the link: FRR sees metric 65535" sh -c 'docker exec o2a-fa vtysh -c "show ip ospf database router 10.96.0.9" | grep -q "TOS 0 Metric: 65535"'
+check "show ip ospf interface: not achieved" sh -c 'docker exec o2a-go bgprouter cli -c "show ip ospf interface" | grep -q "LDP-IGP sync not achieved: maximum metric"'
+check "FRR still routes to the go-router external" sh -c 'docker exec o2a-fa vtysh -c "show ip route 10.96.50.0/24" | grep -q ospf'
+# LDP itself cannot run here (no kernel MPLS: "cannot open hello socket"), so the link
+# stays unsynchronized; sync achieved is covered by the in-memory lab (TestLDPIGPSyncLab).
+goconf "interface eth0" "no mpls ldp igp sync"
+wait_for 30 "no mpls ldp igp sync on the interface: metric 10" sh -c 'docker exec o2a-fa vtysh -c "show ip ospf database router 10.96.0.9" | grep -q "TOS 0 Metric: 10$"'
+check "OSPF adjacency never reset by the sync changes" sh -c 'docker exec o2a-fa vtysh -c "show ip ospf neighbor" | grep -qi full'
+
+echo "== BGP neighbor filter-list and policy show filters (vs FRR bgpd) =="
+wait_for 90 "BGP session with FRR" sh -c 'docker exec o2a-go bgprouter cli -c "show ip bgp summary" | awk "\$1==\"10.96.1.3\"{print \$7}" | grep -qE "^[0-9]+$"'
+wait_for 30 "FRR network learned" sh -c 'docker exec o2a-go bgprouter cli -c "show ip bgp" | grep -q "10.96.60.0/24"'
+check "show ip bgp filter-list (undefined list) is refused" sh -c '! docker exec o2a-go bgprouter cli -c "show ip bgp filter-list 7" | grep -q 10.96.60.0'
+goconf "bgp as-path access-list 7 deny _65002\$" "bgp as-path access-list 7 permit .*" "router bgp 65001" "neighbor 10.96.1.3 filter-list 7 in"
+wait_for 30 "filter-list in drops the AS 65002 route" sh -c '! docker exec o2a-go bgprouter cli -c "show ip bgp" | grep -q "10.96.60.0/24"'
+goconf "router bgp 65001" "no neighbor 10.96.1.3 filter-list 7 in"
+wait_for 30 "filter-list removed: the route returns" sh -c 'docker exec o2a-go bgprouter cli -c "show ip bgp" | grep -q "10.96.60.0/24"'
+check "show ip bgp filter-list 7: nothing (the list denies it)" sh -c '! docker exec o2a-go bgprouter cli -c "show ip bgp filter-list 7" | grep -q "10.96.60.0"'
+goconf "ip prefix-list P60 seq 5 permit 10.96.60.0/24"
+check "show ip bgp prefix-list P60 lists the route" sh -c 'docker exec o2a-go bgprouter cli -c "show ip bgp prefix-list P60" | grep -q "10.96.60.0/24"'
+check "the BGP session never reset" sh -c '! docker logs o2a-go 2>&1 | grep -q "configuration change resets the session"'
+
+echo "== BGP shutdown communication (RFC 8203) both ways =="
+goconf "router bgp 65001" "neighbor 10.96.1.3 shutdown message lab maintenance 42"
+wait_for 30 "FRR received our shutdown communication" sh -c 'docker logs o2a-fa 2>&1 | grep -q "Cease/Administrative Shutdown) \"lab maintenance 42\""'
+goconf "router bgp 65001" "no neighbor 10.96.1.3 shutdown"
+wait_for 90 "session back after no shutdown" sh -c 'docker exec o2a-go bgprouter cli -c "show ip bgp summary" | awk "\$1==\"10.96.1.3\"{print \$7}" | grep -qE "^[0-9]+$"'
+frr -c "conf t" -c "router bgp 65002" -c "neighbor 10.96.1.2 shutdown message from frr 7" >/dev/null
+wait_for 30 "go-router shows FRR's shutdown communication" sh -c 'docker exec o2a-go bgprouter cli -c "show ip bgp neighbors 10.96.1.3" | grep -q "Last reset: .*\"from frr 7\""'
+frr -c "conf t" -c "router bgp 65002" -c "no neighbor 10.96.1.2 shutdown" >/dev/null
+
+check "go-router log: no warnings except the wrong-key dead neighbour and the BGP/LDP sessions shut on purpose" sh -c '! docker logs o2a-go 2>&1 | grep -E "level=(ERROR|WARN)" | grep -vE "neighbor dead|session|NOTIFICATION|ldp|LDP|Cease"'
 check "FRR log: no crash" sh -c '! docker logs o2a-fa 2>&1 | grep -iE "crashed|assert|SIGSEGV"'
 echo; echo "passed: $pass  failed: $fail"
 [ "$fail" = 0 ]

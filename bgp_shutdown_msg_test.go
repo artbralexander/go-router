@@ -24,6 +24,10 @@ func TestBGPShutdownMessageCodec(t *testing.T) {
 			t.Error("accepted", bad.Data)
 		}
 	}
+	last := (&receivedNotification{got}).Error()
+	if keepShutdownText(last, "connection refused") != last || keepShutdownText("EOF", "connection refused") != "connection refused" {
+		t.Error("keepShutdownText")
+	}
 	if shutdownText(notif(6, 4, 2, 'h', 'i')) != "hi" {
 		t.Error("admin reset")
 	}

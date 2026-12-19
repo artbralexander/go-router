@@ -619,7 +619,7 @@ func (p *Peer) run(ctx context.Context) {
 				go p.handleConn(conn, true)
 			} else {
 				p.mu.Lock()
-				p.lastError = err.Error()
+				p.lastError = keepShutdownText(p.lastError, err.Error()) // bgp_shutdown_msg.go
 				if len(p.sessions) == 0 {
 					p.state = "Active"
 				}

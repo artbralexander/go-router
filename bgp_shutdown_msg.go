@@ -8,6 +8,7 @@ package main
 import (
 	"fmt"
 	"net/netip"
+	"strings"
 	"unicode/utf8"
 )
 
@@ -31,6 +32,16 @@ func shutdownText(n *notifyError) string {
 		return ""
 	}
 	return string(n.Data[1 : 1+l])
+}
+
+// keepShutdownText keeps a peer's shutdown communication as the last error while
+// connection attempts fail (the peer refuses them while it is shut down), so
+// that "Last reset" still says why the session went down.
+func keepShutdownText(last, next string) string {
+	if strings.HasPrefix(last, "received NOTIFICATION: Cease (subcode 2): ") {
+		return last
+	}
+	return next
 }
 
 func validateShutdownMessage(n NeighborConfig) error {
