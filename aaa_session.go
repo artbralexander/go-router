@@ -516,6 +516,14 @@ func (rt *aaaRuntime) touchWeb(key [32]byte) *aaaSession {
 	return nil
 }
 
+// locked reports whether a local user is locked out (max-fail).
+func (rt *aaaRuntime) locked(user string) bool {
+	rt.smu.Lock()
+	defer rt.smu.Unlock()
+	f := rt.fails[user]
+	return f != nil && f.locked
+}
+
 // takeRevoked reports (once) that these credentials' session was cleared.
 func (rt *aaaRuntime) takeRevoked(key [32]byte) bool {
 	rt.mu.Lock()

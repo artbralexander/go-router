@@ -9,7 +9,8 @@ import (
 
 // TestAAALabServer is the TACACS+ (and spare RADIUS) server of lab/aaa: run from the
 // compiled test binary with AAA_LAB_SERVER=RADIUS_ADDR,TACACS_ADDR,RECORD_FILE it serves
-// until killed. Users: ops/opspw (priv-lvl 15), viewer/viewpw (1); command authorization
+// until killed. Users: ops/opspw (priv-lvl 15), viewer/viewpw (1); alice and bob are
+// known for authorization only (their logins are FreeRADIUS's); command authorization
 // refuses "clear"; every accounting and authorization request is written to RECORD_FILE.
 func TestAAALabServer(t *testing.T) {
 	spec := os.Getenv("AAA_LAB_SERVER")
@@ -20,8 +21,8 @@ func TestAAALabServer(t *testing.T) {
 	f := newAAAFakeServersAt(t, p[0], p[1])
 	f.mu.Lock()
 	f.key = orStr(os.Getenv("AAA_LAB_KEY"), "tackey123")
-	f.users = map[string]string{"ops": "opspw", "viewer": "viewpw"}
-	f.priv = map[string]int{"ops": 15, "viewer": 1}
+	f.users = map[string]string{"ops": "opspw", "viewer": "viewpw", "alice": "-", "bob": "-"}
+	f.priv = map[string]int{"ops": 15, "viewer": 1, "alice": 15, "bob": 1}
 	f.denyCmd = "clear"
 	f.mu.Unlock()
 	for {

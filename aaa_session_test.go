@@ -193,6 +193,16 @@ func TestAAAWebLogin(t *testing.T) {
 	if code, who := get("admin", "localpw"); code != 200 || who.level != 15 {
 		t.Fatalf("fallback to local: %d %+v", code, who)
 	}
+	// lockout also ends a remembered login
+	for range 3 {
+		get("admin", "bad")
+	}
+	if code, _ := get("admin", "localpw"); code != http.StatusUnauthorized {
+		t.Fatalf("locked-out user still logged in: %d", code)
+	}
+	aaaRT.smu.Lock()
+	clear(aaaRT.fails)
+	aaaRT.smu.Unlock()
 	aaaRT.clear("", "bob")
 	aaaRT.clear("", "admin")
 }

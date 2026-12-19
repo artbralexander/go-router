@@ -173,7 +173,7 @@ func (a *webAuth) verifyLevel(req *http.Request, user, pass string, now time.Tim
 	a.mu.Lock()
 	ok, cached := a.ok[key]
 	a.mu.Unlock()
-	if cached && now.Before(ok.until) && ok.gen == aaaRT.gen.Load() {
+	if cached && now.Before(ok.until) && ok.gen == aaaRT.gen.Load() && !aaaRT.locked(user) {
 		if s := aaaRT.touchWeb(key); s != nil || req == nil {
 			return ok.priv, s, true
 		}
