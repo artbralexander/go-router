@@ -57,6 +57,8 @@ type FirewallConfig struct {
 	DropBogons []string `json:"drop_bogons,omitempty"`
 	// ACLLogInterval is "ip access-list logging interval MS" (fw_aclx.go)
 	ACLLogInterval int `json:"acl_log_interval_ms,omitempty"`
+	// NATServices are "ip nat service": conntrack helpers (ct_helper.go)
+	NATServices []CTHelper `json:"nat_services,omitempty"`
 
 	// groups are the configuration's object groups (Config.ObjectGroups), bound by
 	// bindObjectGroups before the firewall is compiled
@@ -99,6 +101,9 @@ func (f *FirewallConfig) normalize() error {
 	}
 	if f.ACLLogInterval < 0 || f.ACLLogInterval > 3600000 {
 		return fmt.Errorf("ip access-list logging interval %d: 1-3600000 milliseconds", f.ACLLogInterval)
+	}
+	if _, err := planCTHelpers(f.NATServices); err != nil {
+		return err
 	}
 	seen := map[string]bool{}
 	if err := f.checkRPF(); err != nil {
@@ -548,6 +553,9 @@ func compileRulesetPol(c *FirewallConfig, d *DHCP6Config, control []string, vrfO
 		return "", nil, err
 	}
 	aclNftChains(pol, w)
+	if err := nftCTHelpers(c.NATServices, w); err != nil {
+		return "", nil, err
+	}
 	w("}")
 	// NAT: IPv4 and IPv6 need their own tables, loaded only when used
 	nat := func(family string, lists, dnat, snat []string) {

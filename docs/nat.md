@@ -249,6 +249,52 @@ NAT timeouts, set the kernel's timeouts for **every** tracked connection:
   `max-entries`, or shorten `udp-timeout` when many short UDP flows (DNS) fill it.
 - A new value applies to connections as their next packet arrives.
 
+## Connection tracking helpers (ALGs)
+
+Protocols that announce addresses and ports inside their payload (FTP's `PORT` and `PASV`,
+SIP's media, H.323, PPTP's GRE calls, TFTP's data port) need a helper that reads the
+control connection, expects the data connections it announces and, with NAT, rewrites the
+addresses in the payload. IOS runs its ALGs by default; here **none runs until it is
+configured**, with IOS's command:
+
+```
+ip nat service ftp                    ! the standard port: tcp 21
+ip nat service ftp tcp port 2121      ! one more port (each line adds one)
+ip nat service sip                    ! udp and tcp 5060
+ip nat service h323                   ! tcp 1720 (Q.931) and udp 1719 (RAS)
+ip nat service pptp                   ! tcp 1723
+ip nat service tftp                   ! udp 69
+ip nat service irc                    ! tcp 6667
+```
+
+| Service | Standard ports | Kernel helper |
+|---|---|---|
+| `ftp` | tcp 21 | `ftp` (and `nf_nat_ftp` with NAT) |
+| `tftp` | udp 69 | `tftp` |
+| `sip` | udp 5060, tcp 5060 | `sip` |
+| `h323` | tcp 1720, udp 1719 | `Q.931`, `RAS` |
+| `pptp` | tcp 1723 | `pptp` |
+| `irc` | tcp 6667 | `irc` |
+
+`ip nat service NAME tcp|udp port N` uses that port instead of the standard ones (only a
+protocol the helper speaks); give the plain line too to keep the standard port. Each
+port carries one service. The helpers apply to every connection to that port, with or
+without NAT, in any VRF: in table `inet bgprouter`, chain `ct_helpers` (prerouting, after
+destination NAT, so a port forward's inside port counts) attaches a `ct helper` object to
+new connections. The firewall accepts the connections a helper expects as *related*,
+before the zone policy and `forward-policy`.
+
+`show conntrack helpers` lists the helpers with the number of connections each was
+attached to, and the connections they currently expect (`/proc/net/nf_conntrack_expect`).
+
+- The kernel must have the helper (`nf_conntrack_ftp`, ...) and, for NAT, its NAT part
+  (`nf_nat_ftp`, ...); a missing one makes the firewall fail to load with `nft: ... No such
+  file or directory` on the `ct helper` line.
+- A helper only sees cleartext: FTPS (TLS) and SIP over TLS cannot be helped.
+- Helpers widen what the firewall accepts (a data connection the control connection
+  announced). Configure only the ones you need.
+- Under `dataplane vpp`, helpers send every port to the kernel (`show dataplane`).
+
 ## Watching it work
 
 | Command | What it shows |
@@ -318,7 +364,7 @@ connections must take the new translation.
 
 `ip nat outside source`, pools without `overload`, `ip nat inside source route-map`,
 `vrf NAME` with an outside interface in another VRF than the global table for static
-translations, NAT66 per VRF, connection helpers (FTP, SIP ALGs), and checksum-neutral NPTv6.
+translations, NAT66 per VRF, and checksum-neutral NPTv6.
 
 ## Troubleshooting
 

@@ -422,6 +422,8 @@ func vppFirewallConflict(f *FirewallConfig) string {
 		return "NAT"
 	case len(f.NAT66) > 0:
 		return "NAT66"
+	case len(f.NATServices) > 0:
+		return "conntrack helpers (ip nat service)"
 	case f.NAT64 != nil:
 		return "NAT64"
 	case len(f.AccessGroups) > 0:

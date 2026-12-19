@@ -164,6 +164,7 @@ func natGrammar() *cliNode {
 			return nil
 		}),
 		natTranslationGrammar(),
+		ctHelperGrammar(),
 		kw("pool", "Define a pool of addresses",
 			param("WORD", "Pool name",
 				param("A.B.C.D", "Start IP address",
@@ -280,6 +281,7 @@ func renderNAT(f *FirewallConfig, w func(int, string, ...any), sep func()) {
 	if f.NATHairpin {
 		w(0, "ip nat hairpin")
 	}
+	renderCTHelpers(f, w)
 	for _, p := range f.NAT66 {
 		w(0, "nat66 prefix inside %s outside %s", p.Inside, p.Outside)
 	}
