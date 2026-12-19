@@ -941,6 +941,40 @@ func (r *secRun) validate(m *dnsMsg, qname []byte, qtype uint16) secResult {
 	}
 }
 
+// chase completes a CNAME chain that the upstream left unfinished (an
+// authoritative server does not follow a CNAME into another zone): without the
+// target's records or its denial proof the answer could not be validated.
+func (r *secRun) chase(m *dnsMsg, qname []byte, qtype uint16) {
+	if qtype == dnsTypeCNAME || qtype == dnsTypeANY {
+		return
+	}
+	for i := 0; i < 8 && m.rcode() == rcodeOK && len(m.Auth) == 0; i++ {
+		cur := lowerWire(qname)
+		for hop := 0; hop < 16; hop++ {
+			cn := rrsetOf(m.Answer, cur, dnsTypeCNAME)
+			if len(cn) == 0 {
+				break
+			}
+			t, _, err := readWireName(cn[0].Data, 0)
+			if err != nil {
+				return
+			}
+			cur = lowerWire(t)
+		}
+		if nameEqual(cur, qname) || len(rrsetOf(m.Answer, cur, qtype)) > 0 {
+			return
+		}
+		more, err := r.fetch(cur, qtype)
+		if err != nil {
+			return
+		}
+		r.tracef("%s: CNAME target fetched separately", showName(cur))
+		m.Answer = append(m.Answer, more.Answer...)
+		m.Auth = more.Auth
+		m.setRcode(more.rcode())
+	}
+}
+
 // dnameStep finds a DNAME above cur in the answer and the name it maps cur to.
 func (r *secRun) dnameStep(m *dnsMsg, cur []byte) (owner, target []byte, ok bool) {
 	for _, rr := range m.Answer {
@@ -1110,6 +1144,7 @@ func (d *DNSServer) validatedForward(ctx context.Context, p *dnsPlan, v viewSel,
 		m.Extra = slices.DeleteFunc(m.Extra, func(rr dnsRR) bool { return rr.Type == dnsTypeTSIG || rr.Type == dnsTypeOPT })
 	}
 	clean(resp)
+	run.chase(resp, qname, qtype)
 	res := run.validate(resp, qname, qtype)
 	if res.state == secBogus {
 		// another server may have a good copy (a broken or lying upstream)
@@ -1314,6 +1349,7 @@ func (d *DNSServer) TestDNSSEC(ctx context.Context, name string, qtype uint16, v
 	for _, rr := range resp.Answer {
 		out.Answer = append(out.Answer, fmt.Sprintf("%s %d %s %s", showName(rr.Name), rr.TTL, dnsTypeString(rr.Type), rr.rdataString()))
 	}
+	run.chase(resp, w, qtype)
 	res := run.validate(resp, w, qtype)
 	out.State, out.Reason, out.EDE = res.state.String(), res.why, int(res.ede)
 	if res.state == secBogus {

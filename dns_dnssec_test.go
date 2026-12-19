@@ -757,3 +757,32 @@ func TestDNSSECMangledAnswers(t *testing.T) {
 		}
 	}
 }
+
+// An upstream that stops at a CNAME into another zone (an authoritative server):
+// the validator fetches the target itself.
+func TestDNSSECChasesUnfinishedCNAME(t *testing.T) {
+	h := sharedHierarchy(t)
+	up, _ := fakeDNS(t, func(q *dnsMsg, _ bool) *dnsMsg {
+		m := h.answer(q)
+		if q.qkey() == "cname.sec.test" {
+			m.Answer = slicesFilterRR(m.Answer, func(rr dnsRR) bool { return nameKey(rr.Name) == "cname.sec.test" })
+		}
+		return m
+	})
+	cfg := &DNSConfig{DNSSEC: &DNSSECConfig{Validate: true, TrustAnchors: []DNSSECAnchor{rootAnchor(h)}}}
+	d, _ := testDNSCfg(t, cfg, up)
+	a := secQuery(t, d, "cname.sec.test", dnsTypeA, false, false, true)
+	if a.rcode != 0 || !a.ad || len(a.answers) != 2 || a.answers[1] != "192.0.2.10" {
+		t.Errorf("unfinished CNAME chain: rcode %d AD %v %v", a.rcode, a.ad, a.answers)
+	}
+}
+
+func slicesFilterRR(rrs []dnsRR, keep func(dnsRR) bool) []dnsRR {
+	var out []dnsRR
+	for _, rr := range rrs {
+		if keep(rr) {
+			out = append(out, rr)
+		}
+	}
+	return out
+}
