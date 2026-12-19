@@ -260,7 +260,22 @@ interface eth0
  ip flow monitor M4 input
  ip flow monitor M4 output
  ipv6 flow monitor M6 input
+sflow collector-ip 192.0.2.60 vrf mgmt
+sflow collector-port 6343
+sflow sampling-rate 1000
+sflow counter-poll-interval 20
+sflow max-sampled-size 128
+sflow max-datagram-size 1400
+sflow agent-ip 192.0.2.1
+sflow data-source interface eth1
 ```
+
+The `sflow` lines configure the sFlow v5 agent ([monitoring.md](monitoring.md#sflow)): it
+samples one in `sampling-rate` packets received on each `data-source` interface and sends
+them with interface counters every `counter-poll-interval` seconds to the collector. It runs
+only with a `collector-ip` and at least one `data-source`. JSON: `sflow` (`collector`, `vrf`,
+`port`, `sampling_rate`, `poll_interval`, `no_counter_poll`, `max_header`, `max_datagram`,
+`agent_ip`, `data_sources`).
 
 SNMPv3 passwords and the community of a trap host are secrets: `show running-config` prints
 them as `********`. A `snmp-server community` line is shown as written, as on IOS, because its

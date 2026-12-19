@@ -90,6 +90,8 @@ type Config struct {
 
 	// layer 2: switchport port-security (portsec.go)
 	PortSecurity []PortSecurityConf `json:"port_security,omitempty"`
+	// monitoring: sFlow agent (sflow.go)
+	SFlow *SFlowConfig `json:"sflow,omitempty"`
 
 	routerID netip.Addr
 	policy   *routePolicy
@@ -808,6 +810,9 @@ func (c *Config) validateServices() error {
 		return err
 	}
 	if err := validatePortSecurity(c); err != nil { // layer 2: port security (portsec.go)
+		return err
+	}
+	if err := c.SFlow.validate(c); err != nil { // monitoring: sFlow (sflow.go)
 		return err
 	}
 	if err := c.TFTPServer.validate(c); err != nil {
