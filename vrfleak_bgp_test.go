@@ -266,3 +266,21 @@ func TestCLIShowVRFLeaks(t *testing.T) {
 		"Total leaked routes: 2")
 	wantLines(t, cliRun(t, c, out, "show ip route"), "V>* 10.21.0.0/16 [200/0] via 10.0.0.2, eth1 (vrf a)")
 }
+
+// The configuration lab/verify.sh applies and removes for its leak check.
+func TestCLIConfigureVRFLeakExportMap(t *testing.T) {
+	e := newE2ERig(t, "router-id 1.1.1.1\nvrf definition blue\n rd 65001:1\n route-target both 65000:300\nrouter bgp 65001\n address-family ipv4 vrf blue\n  redistribute connected\nend\n")
+	e.mustApply(t, "route-map LEAK-OUT permit 10", "set community 65001:555 additive", "set large-community 65001:5:5 additive", "set as-path prepend 64999", "exit",
+		"vrf definition green", "route-target export 65000:300", "export map LEAK-OUT", "exit", "ip route vrf green 10.220.1.0 255.255.255.0 Null0",
+		"router bgp 65001", "address-family ipv4 vrf green", "redistribute static", "end")
+	c := e.r.config()
+	if pairs := leakPairs(c); len(pairs) != 1 || pairs[0].Src != "green" || pairs[0].Dst != "blue" || pairs[0].ExportMap != "LEAK-OUT" {
+		t.Fatalf("pairs %+v", pairs)
+	}
+	e.mustApply(t, "router bgp 65001", "no address-family ipv4 vrf green", "exit", "no ip route vrf green 10.220.1.0 255.255.255.0 Null0",
+		"no vrf definition green", "no route-map LEAK-OUT", "end")
+	c = e.r.config()
+	if len(leakPairs(c)) != 0 || len(c.VRFs) != 1 {
+		t.Fatalf("green not removed: %+v", c.VRFs)
+	}
+}

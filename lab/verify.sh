@@ -123,6 +123,22 @@ wait_for 30 "go-router imported FRR VPNv6 into vrf blue (MPLS label)" sh -c 'doc
 check "go-router: vrf blue bgp table shows the import source" sh -c 'docker exec go-router bgprouter cli -c "show ip bgp vrf blue 10.210.2.0/24" | grep -q "65002:1"'
 check "VRF red did not import blue's VPN routes" sh -c '! docker exec go-router bgprouter cli -c "show ip route vrf red" | grep -q "10.210."'
 check "show vrf lists both VRFs" sh -c 'docker exec go-router bgprouter cli -c "show vrf" | grep -q "blue.*65001:1.*1001.*blue0"'
+# local leaking with attributes: VRF green (no rd) exports 65000:300, which blue imports; green's
+# export map sets communities and prepends; blue's BGP gets the path with them and sends it to FRR
+docker exec go-router bgprouter cli -c "configure terminal" -c "route-map LEAK-OUT permit 10" -c "set community 65001:555 additive" \
+  -c "set large-community 65001:5:5 additive" -c "set as-path prepend 64999" -c "exit" -c "vrf definition green" -c "route-target export 65000:300" \
+  -c "export map LEAK-OUT" -c "exit" -c "ip route vrf green 10.220.1.0 255.255.255.0 Null0" -c "router bgp 65001" -c "address-family ipv4 vrf green" \
+  -c "redistribute static" -c "end" >/dev/null 2>&1
+wait_for 30 "go-router: green's route leaked into vrf blue's RIB" sh -c 'docker exec go-router bgprouter cli -c "show ip route vrf blue" | grep "10.220.1.0/24" | grep -q "(vrf green)"'
+check "go-router: show bgp vrf blue marks the leaked path (@green)" sh -c 'docker exec go-router bgprouter cli -c "show ip bgp vrf blue" | grep "10.220.1.0/24" | grep -q "@green.*64999"'
+check "go-router: show vrf leaks blue" sh -c 'docker exec go-router bgprouter cli -c "show vrf leaks blue" | grep -Eq "^blue +10.220.1.0/24 +green +static.*yes +64999"'
+wait_for 30 "FRR: leaked route in vrf blue with AS path 65001 64999" sh -c 'docker exec frr-bgp vtysh -c "show bgp vrf blue ipv4 unicast 10.220.1.0/24" | grep -q "65001 64999"'
+check "FRR: leaked route keeps the communities set by the export map" sh -c 'docker exec frr-bgp vtysh -c "show bgp vrf blue ipv4 unicast 10.220.1.0/24" | grep -q "Community: 65001:555"'
+check "FRR: leaked route keeps the large community" sh -c 'docker exec frr-bgp vtysh -c "show bgp vrf blue ipv4 unicast 10.220.1.0/24" | grep -q "Large Community: 65001:5:5"'
+check "FRR: leaked route has origin incomplete (redistributed static in green)" sh -c 'docker exec frr-bgp vtysh -c "show bgp vrf blue ipv4 unicast 10.220.1.0/24" | grep -q "Origin incomplete"'
+docker exec go-router bgprouter cli -c "configure terminal" -c "router bgp 65001" -c "no address-family ipv4 vrf green" -c "exit" -c "no ip route vrf green 10.220.1.0 255.255.255.0 Null0" \
+  -c "no vrf definition green" -c "no route-map LEAK-OUT" -c "end" >/dev/null 2>&1
+wait_for 30 "FRR: leaked route withdrawn when the source VRF goes" sh -c '! docker exec frr-bgp vtysh -c "show bgp vrf blue ipv4 unicast" | grep -q "10.220.1.0/24"'
 
 echo "== IS-IS levels, broadcast DIS and authentication (vs FRR) =="
 wait_for 60 "FRR: Level-2 point-to-point adjacency (MD5 hellos)"   sh -c 'docker exec frr-isis vtysh -c "show isis neighbor" | grep -Eq "go-router +eth0 +2 +Up"'
