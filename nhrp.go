@@ -585,8 +585,8 @@ func (e *nhrpEngine) resolutionRequest(p *nhrpPacket, raw []byte, from netip.Add
 	fwd := append([]byte(nil), raw...)
 	if len(fwd) >= nhrpFixedLen {
 		fwd[9] = p.HopCount - 1
-		binary.BigEndian.PutUint16(fwd[14:], 0)
-		binary.BigEndian.PutUint16(fwd[14:], ipChecksum(fwd[:binary.BigEndian.Uint16(fwd[10:])]))
+		binary.BigEndian.PutUint16(fwd[12:], 0)
+		binary.BigEndian.PutUint16(fwd[12:], ipChecksum(fwd[:binary.BigEndian.Uint16(fwd[10:])]))
 	}
 	e.stats["forwarded resolution request"]++
 	if err := e.env.send(fwd, en.NBMA); err != nil {

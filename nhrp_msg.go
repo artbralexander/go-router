@@ -127,7 +127,7 @@ func (p *nhrpPacket) encode() []byte {
 	}
 	b = append(b, p.Payload...)
 	if p.HasAuth || len(p.Exts) > 0 {
-		binary.BigEndian.PutUint16(b[12:], uint16(len(b)))
+		binary.BigEndian.PutUint16(b[14:], uint16(len(b)))
 		ext := func(t uint16, data []byte) {
 			b = binary.BigEndian.AppendUint16(b, t)
 			b = binary.BigEndian.AppendUint16(b, uint16(len(data)))
@@ -146,7 +146,7 @@ func (p *nhrpPacket) encode() []byte {
 		ext(nhrpExtEnd|nhrpExtCompulsory, nil)
 	}
 	binary.BigEndian.PutUint16(b[10:], uint16(len(b)))
-	binary.BigEndian.PutUint16(b[14:], ipChecksum(b))
+	binary.BigEndian.PutUint16(b[12:], ipChecksum(b))
 	return b
 }
 
@@ -174,7 +174,7 @@ func decodeNHRP(b []byte) (p *nhrpPacket, err error) {
 	}
 	p = &nhrpPacket{HopCount: b[9], Type: b[17]}
 	shtl, sstl := int(b[18]&0x3f), int(b[19]&0x3f)
-	extOff := int(binary.BigEndian.Uint16(b[12:]))
+	extOff := int(binary.BigEndian.Uint16(b[14:]))
 	end := len(b)
 	if extOff != 0 {
 		if extOff < nhrpFixedLen+nhrpMandatoryFixed || extOff > len(b) {

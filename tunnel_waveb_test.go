@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/binary"
+	"encoding/hex"
 	"io"
 	"net/netip"
 	"reflect"
@@ -388,8 +389,8 @@ func nhrpFuzzFix(b []byte) []byte {
 	binary.BigEndian.PutUint16(b[2:], 0x0800)
 	b[16] = 1
 	binary.BigEndian.PutUint16(b[10:], uint16(len(b)))
-	binary.BigEndian.PutUint16(b[14:], 0)
-	binary.BigEndian.PutUint16(b[14:], ipChecksum(b))
+	binary.BigEndian.PutUint16(b[12:], 0)
+	binary.BigEndian.PutUint16(b[12:], ipChecksum(b))
 	return b
 }
 
@@ -402,7 +403,7 @@ func TestNHRPCodec(t *testing.T) {
 	b := p.encode()
 	// fixed header as Cisco and FRR write it
 	if binary.BigEndian.Uint16(b[0:]) != 1 || binary.BigEndian.Uint16(b[2:]) != 0x0800 || b[16] != 1 || b[17] != 3 || b[18] != 4 ||
-		int(binary.BigEndian.Uint16(b[10:])) != len(b) || ipChecksum(b) != 0 || binary.BigEndian.Uint16(b[12:]) != 20+8+12+12+8 {
+		int(binary.BigEndian.Uint16(b[10:])) != len(b) || ipChecksum(b) != 0 || binary.BigEndian.Uint16(b[14:]) != 20+8+12+12+8 {
 		t.Fatalf("% x", b)
 	}
 	d, err := decodeNHRP(b)
@@ -413,6 +414,14 @@ func TestNHRPCodec(t *testing.T) {
 	d.Exts[0].Data = nil
 	if !reflect.DeepEqual(p, d) {
 		t.Fatalf("%+v\n%+v", p, d)
+	}
+	// FRR 10.2.1 nhrpd's registration request, as captured on the wire
+	frr, _ := hex.DecodeString("00010800000000000001005ce38c00340103040004040002000000" +
+		"01c6122a0d0aff00030aff0001002000000000012c0000000080040000800500008003000000090014" +
+		"002000000000000004000400c6122a0b0aff000180000000")
+	if d, err := decodeNHRP(frr); err != nil || d.Type != nhrpRegistrationRequest || d.SrcNBMA != a("198.18.42.13") || d.SrcProto != a("10.255.0.3") ||
+		len(d.CIEs) != 1 || d.CIEs[0].Holdtime != 300 || d.CIEs[0].Proto.IsValid() || len(d.Exts) != 4 {
+		t.Fatalf("FRR registration: %+v %v", d, err)
 	}
 	ti := &nhrpPacket{Type: nhrpTrafficIndication, HopCount: 1, SrcNBMA: a("192.0.2.1"), SrcProto: a("10.255.0.1"), DstProto: a("10.1.0.5"), Payload: []byte{0x45, 1, 2, 3}}
 	if d, err := decodeNHRP(ti.encode()); err != nil || !reflect.DeepEqual(d.Payload, ti.Payload) {
