@@ -494,3 +494,8 @@ which breaks TCP MD5 on kernels that have MPTCP.
   separate containers. Docker's bridge ports use hairpin mode, which reflects floods and
   loops EVPN bridges.
 - **FRR 10.2.1** prints IPv4-mapped IPv6 next hops in hex (`::ffff:a5b:402`).
+- **FRR 10.2.1 L3VNI startup race:** if zebra reports an L3VNI before bgpd has read
+  `router bgp ... vrf NAME`, bgpd creates a second, automatic instance for that VRF
+  (`show bgp vrfs` lists it twice) and binds the VNI to it, so FRR originates no type-5
+  routes. `lab/frr-evpn/setup.sh` creates the L3VNI devices only after bgpd has the VRF;
+  `lab/verify.sh` checks for it as a lab precondition. Do the same in new FRR EVPN labs.
