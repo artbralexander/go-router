@@ -266,6 +266,32 @@ wait_for 90 "BFD sessions recover" sh -c 'docker exec go-router bgprouter cli -c
 wait_for 90 "BGP session recovers" sh -c 'docker exec go-router bgprouter cli -c "show bgp neighbors 10.91.1.3" | grep -q "BGP state = Established"'
 wait_for 90 "OSPF neighbor recovers" sh -c 'docker exec go-router bgprouter cli -c "show ip ospf neighbor" | grep -E " 10\.91\.2\.3 +eth[0-9]+$" | grep -q FULL'
 
+echo "== BGP address-family activation (vs FRR) =="
+# lab/gorouter.json predates activation states: it is converted to explicit ones that keep the families
+check "go-router: converted configuration writes bgp default ipv4-unicast" sh -c 'docker exec go-router bgprouter cli -c "show running-config" | grep -q "^ bgp default ipv4-unicast$"'
+check "go-router: EVPN-only neighbor is deactivated in IPv4 unicast" sh -c 'docker exec go-router bgprouter cli -c "show running-config" | grep -A20 "^ address-family ipv4 unicast" | grep -q "^  no neighbor 10.91.4.3 activate$"'
+check "FRR-EVPN: session carries L2VPN EVPN only (no IPv4 unicast)" sh -c '! docker exec frr-evpn vtysh -c "show bgp neighbor 10.91.4.2" | grep -q "IPv4 Unicast: advertised and received"'
+check "FRR-BGP: IPv6 unicast negotiated as before the conversion" sh -c 'docker exec frr-bgp vtysh -c "show bgp neighbor 10.91.1.2" | grep -q "IPv6 Unicast: advertised and received"'
+echo "-- no neighbor 10.91.1.3 activate in IPv6 unicast (the peer group activates it): session reset, IPv6 routes gone both ways"
+docker exec go-router bgprouter cli -c "configure terminal" -c "router bgp 65001" -c "address-family ipv6 unicast" -c "no neighbor 10.91.1.3 activate" -c "end" >/dev/null 2>&1
+wait_for 60 "FRR-BGP: IPv6 unicast no longer negotiated, session Established" sh -c 'docker exec frr-bgp vtysh -c "show bgp neighbor 10.91.1.2" | grep -q "BGP state = Established" && ! docker exec frr-bgp vtysh -c "show bgp neighbor 10.91.1.2" | grep -q "IPv6 Unicast: advertised and received"'
+wait_for 30 "FRR-BGP: no IPv6 unicast routes from go-router" sh -c '! docker exec frr-bgp vtysh -c "show bgp ipv6 unicast" | grep -q "2001:db8:172::/64"'
+wait_for 30 "go-router: no IPv6 unicast routes from FRR" sh -c '! docker exec go-router bgprouter cli -c "show bgp ipv6 unicast" | grep -q "2001:db8:1::/64"'
+wait_for 30 "IPv4 unicast still exchanged" sh -c 'docker exec go-router bgprouter cli -c "show ip bgp 192.168.1.0/24" | grep -q "10.91.1.3"'
+check "go-router: deactivation kept in the configuration" sh -c 'docker exec go-router bgprouter cli -c "show running-config" | grep -A12 "^ address-family ipv6 unicast" | grep -q "^  no neighbor 10.91.1.3 activate$"'
+check "go-router: neighbor shows configured families without IPv6 unicast" sh -c 'docker exec go-router bgprouter cli -c "show ip bgp neighbors 10.91.1.3" | grep "Address families configured" | grep -v -q "ipv6-unicast"'
+check "go-router log: the reset names the family" sh -c 'docker logs go-router 2>&1 | grep "address families changed" | grep -q -- "-ipv6"'
+echo "-- and out of IPv4 unicast: the session keeps the VPN and multicast families"
+docker exec go-router bgprouter cli -c "configure terminal" -c "router bgp 65001" -c "address-family ipv4 unicast" -c "no neighbor 10.91.1.3 activate" -c "end" >/dev/null 2>&1
+wait_for 60 "FRR-BGP: session Established without IPv4 unicast, with VPNv4" sh -c 'o=$(docker exec frr-bgp vtysh -c "show bgp neighbor 10.91.1.2"); echo "$o" | grep -q "BGP state = Established" && ! echo "$o" | grep -q "IPv4 Unicast: advertised and received" && echo "$o" | grep -q "IPv4 VPN: advertised and received"'
+wait_for 30 "go-router: no IPv4 unicast routes from FRR" sh -c '! docker exec go-router bgprouter cli -c "show ip bgp 192.168.1.0/24" | grep -q "10.91.1.3"'
+echo "-- activated again"
+docker exec go-router bgprouter cli -c "configure terminal" -c "router bgp 65001" -c "address-family ipv4 unicast" -c "neighbor 10.91.1.3 activate" -c "exit-address-family" \
+  -c "address-family ipv6 unicast" -c "neighbor 10.91.1.3 activate" -c "end" >/dev/null 2>&1
+wait_for 60 "FRR-BGP: IPv4 and IPv6 unicast negotiated again" sh -c 'o=$(docker exec frr-bgp vtysh -c "show bgp neighbor 10.91.1.2"); echo "$o" | grep -q "IPv4 Unicast: advertised and received" && echo "$o" | grep -q "IPv6 Unicast: advertised and received"'
+wait_for 60 "routes of both families back" sh -c 'docker exec go-router bgprouter cli -c "show ip bgp 192.168.1.0/24" | grep -q "10.91.1.3" && docker exec frr-bgp vtysh -c "show bgp ipv6 unicast" | grep -q "2001:db8:172::/64"'
+check "go-router: no deactivation left" sh -c '! docker exec go-router bgprouter cli -c "show running-config" | grep -q "no neighbor 10.91.1.3 activate"'
+
 echo
 echo "passed: $pass  failed: $fail"
 [ "$fail" -eq 0 ]
