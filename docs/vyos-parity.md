@@ -428,7 +428,7 @@ Owner: branch `vp-system`.
 | TLS tunnel (stunnel) | `service stunnel` | MISSING | MISSING | P3 | | | | | not started |
 | Console server | `service console-server` | MISSING | MISSING | P3 | | | | | not started |
 | Configuration sync between routers | `service config-sync` | MISSING | MISSING | P2 | | | | | not started |
-| Kernel sysctls | `system sysctl parameter` | MISSING | MISSING | P2 | | | | | not started |
+| Kernel sysctls | `system sysctl parameter` | MISSING | COMPLETE (vp-services3): `sysctl NAME VALUE` (extension), dotted or slashed names, multi-field values, originals saved in /run and restored on removal (also across a daemon restart), parameters the router manages refused naming their owner | P2 | yes | `show sysctl`, `/api/system/sysctl` | yes | yes (lab/system.sh: set, show, restore on removal) | per-device parameters of devices created later start from `conf.default`; VPP-forwarded traffic unaffected |
 | System proxy for router downloads | `system proxy` | MISSING | MISSING | P3 | | | | | not started (upgrades and archive use direct connections) |
 | Serial console settings | `system console device ... speed` | MISSING | MISSING | P3 | | | | | not started; the VM images fix the console |
 | LCD display | `system lcd` | MISSING | MISSING | P3 | | | | | specialist hardware |

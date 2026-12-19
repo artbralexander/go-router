@@ -78,6 +78,7 @@ type Config struct {
 	Redundancy *HAConfig `json:"redundancy,omitempty"` // HA: conntrack sync, vrrp delay (ctsync.go)
 
 	TFTPServer *TFTPServerConfig `json:"tftp_server,omitempty"` // services: read-only TFTP server (tftp.go)
+	Sysctls    []SysctlSetting   `json:"sysctls,omitempty"`     // services: sysctl NAME VALUE (sysctl.go)
 
 	routerID netip.Addr
 	policy   *routePolicy
@@ -752,6 +753,9 @@ func (c *Config) validateServices() error {
 		return err
 	}
 	if err := c.TFTPServer.validate(c); err != nil {
+		return err
+	}
+	if err := validateSysctls(c.Sysctls); err != nil { // sysctl.go
 		return err
 	}
 	if c.DHCP6 != nil {

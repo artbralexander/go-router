@@ -2580,6 +2580,17 @@ tftp-server /var/lib/bgprouter/tftp/pxelinux.0
 tftp-server /var/lib/bgprouter/tftp/spa525.cfg alias spa525g2.cfg 20
 ```
 
+### Kernel parameters
+
+`sysctl NAME VALUE` sets a kernel parameter; removing it restores the value it replaced
+([system.md](system.md#kernel-parameters-sysctl)). Parameters the router manages
+itself are refused. JSON: `sysctls`, a list of `{"name", "value"}`.
+
+```
+sysctl net.ipv4.tcp_syncookies 1
+sysctl net.ipv4.ip_local_port_range 32768 60999
+```
+
 ## DNS forwarder and dynamic DNS
 
 [dns.md](dns.md) explains each setting. Every line needs `ip dns server`; all have a

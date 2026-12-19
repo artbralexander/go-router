@@ -1883,6 +1883,8 @@ func buildIOSGrammar() map[string]*cliNode {
 	addQoSGrammar(g)                                                       // QoS area: class-map, policy-map, service-policy (ios_qos.go)
 
 	addProtocolGrammar(g) // protocols area: OSPF and route-map options (ios_protocols.go)
+	// services: sysctl (sysctl.go)
+	g[modeGlobal].children = append(g[modeGlobal].children, sysctlGrammar())
 	// monitoring: snmp-server, flow, ip http metrics (ios_snmp.go, ios_flow.go)
 	addMonitoringGrammar(g)
 	return g
@@ -3114,6 +3116,8 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 	// HA: conntrack sync (ios_ha.go)
 	renderRedundancy(c, w, sep)
 	renderTFTP(c, w, sep) // services: tftp-server (tftp.go)
+	// services: sysctl (sysctl.go)
+	renderSysctls(c, w, sep)
 
 	// static routes
 	for _, sr := range c.StaticRoutes {

@@ -35,7 +35,13 @@ access-list 20 permit 192.0.2.0 0.0.0.3
 ntp access-group serve-only 20
 ntp master 7
 EOC
-cat >/tmp/sys.conf <<'EOC'
+syncookies0=$(cat /proc/sys/net/ipv4/tcp_syncookies); ports0=$(cat /proc/sys/net/ipv4/ip_local_port_range | tr -s ' \t' ' ')
+newcookies=$((1 - syncookies0)); [ "$syncookies0" = 2 ] && newcookies=0
+cat >/tmp/sys.conf <<EOC
+sysctl net.ipv4.tcp_syncookies $newcookies
+sysctl net.ipv4.ip_local_port_range 20000 40000
+EOC
+cat >>/tmp/sys.conf <<'EOC'
 hostname sysedge
 router-id 192.0.2.1
 access-list 10 permit 10.99.99.0 0.0.0.255
@@ -136,6 +142,12 @@ check "source blocked after 3 failures" sh -c 'wget -T 3 -q -O- http://admin:adm
 check "show login lists the block" sh -c 'bgprouter cli -c "show login" | grep -q "127.0.0.1"'
 check "the API socket is not blocked" sh -c 'bgprouter cli -c "show version"'
 
+# kernel parameters (sysctl.go)
+check "sysctl: tcp_syncookies set" [ "$(cat /proc/sys/net/ipv4/tcp_syncookies)" = "$newcookies" ]
+check "sysctl: a two-field value set" sh -c '[ "$(cat /proc/sys/net/ipv4/ip_local_port_range | tr -s " \t" " ")" = "20000 40000" ]'
+check "show sysctl lists the original" sh -c "bgprouter cli -c 'show sysctl' | grep -E 'net.ipv4.tcp_syncookies +$newcookies +$newcookies +$syncookies0'"
+check "sysctl: a managed parameter is refused" sh -c 'bgprouter cli -c "configure terminal" -c "sysctl net.ipv4.ip_forward 0" -c end 2>&1 | grep -q "managed by the router"'
+
 # removing the commands puts the system back
 cat >/tmp/sys.conf <<'EOC'
 router-id 192.0.2.1
@@ -144,6 +156,8 @@ kill -HUP "$pid"
 sleep 5
 check "time zone file restored" sh -c '! date +%Z | grep -Eq "CET|CEST"'
 check "access-class table removed" sh -c '! nft list table inet bgprouter_mgmt'
+check "sysctl: tcp_syncookies restored" [ "$(cat /proc/sys/net/ipv4/tcp_syncookies)" = "$syncookies0" ]
+check "sysctl: port range restored" sh -c "[ \"\$(cat /proc/sys/net/ipv4/ip_local_port_range | tr -s ' \t' ' ')\" = '$ports0' ]"
 kill "$pid"
 echo "passed: $pass  failed: $failed"
 [ "$failed" -eq 0 ]
