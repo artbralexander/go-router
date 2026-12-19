@@ -459,3 +459,4 @@ Do not merge into `main`.
   - The branch's first verify run had 8 failures (EVPN type-5 into VRF red, and the area filter-list). A rerun was clean, so the coordinator reruns verify twice on parity.
   - Multi-WAN with PD per uplink is recorded as a gap.
   - Started vp-igpgr: OSPF/IS-IS graceful restart and multi-uplink PD.
+- Post-merge check on parity (vp-restart): go test ok (132 s); verify 192/0 twice on fresh labs (the EVPN type-5 failures from the branch did not come back); reconfig 142/0; lab/gr 52/0; all 17 scenarios 547 passed, 0 failed, 1 skipped (the commit-confirmed lock-out case).
