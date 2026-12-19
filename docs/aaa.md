@@ -88,6 +88,7 @@ aaa accounting commands 15 default stop-only group TACS
 aaa local authentication attempts max-fail 5
 ip http authentication aaa                         ! the web UI logs in through "default"
 ip http authentication aaa login-authentication WEB  ! ... or through a named list
+ip http authentication aaa exec-authorization WEBX   ! exec authorization of web logins (default "default")
 line vty 0 4
  authorization exec VTYEXEC          ! named lists for SSH CLI sessions
  authorization commands 15 VTYCMD

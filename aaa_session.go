@@ -462,8 +462,9 @@ func (e *aaaEngine) webLogin(ctx context.Context, user, pass, remote string) (pr
 	if strings.HasPrefix(res.Method, "group ") && e.isRadiusMethod(res.Method) {
 		q.RadiusPriv = priv
 	}
-	if _, found := findAAAList(e.cfg.AuthorExec, "default", 0); found {
-		a := e.AuthorizeExec(ctx, "default", q, func(u string) (int, bool) {
+	exec := orStr(e.cfg.HTTP.Exec, "default")
+	if _, found := findAAAList(e.cfg.AuthorExec, exec, 0); found {
+		a := e.AuthorizeExec(ctx, exec, q, func(u string) (int, bool) {
 			p, known, _ := e.localAuth(u, "")
 			return p, known
 		})

@@ -600,7 +600,9 @@ aaa authorization commands 15 default group TACS none
 aaa accounting exec default start-stop group RADS
 aaa accounting commands 15 default stop-only group tacacs+
 aaa local authentication attempts max-fail 5
+ip http authentication aaa
 ip http authentication aaa login-authentication WEB
+ip http authentication aaa exec-authorization default
 line vty 0 4
  authorization exec default
  accounting commands 15 default
@@ -616,7 +618,7 @@ func TestAAAIOSRoundTrip(t *testing.T) {
 	if a == nil || !a.NewModel || len(a.Radius) != 2 || a.Radius[0].AuthPort != 1645 || a.Radius[0].Retransmit != -1 ||
 		a.Tacacs[0].Port != 4949 || a.Tacacs[0].Login != "pap" || a.Groups[0].VRF != "mgmt" || a.Groups[0].Source != "eth1" ||
 		len(a.Authentication) != 2 || a.Authentication[0].Methods[1] != "group RADS" || a.AcctCommands[0].Mode != "stop-only" ||
-		a.MaxFail != 5 || a.HTTP.Login != "WEB" || a.VTY.AuthorExec != "default" || a.VTY.AcctCommands != "default" || c.SSH.VRF != "mgmt" {
+		a.MaxFail != 5 || a.HTTP.Login != "WEB" || a.HTTP.Exec != "default" || a.VTY.AuthorExec != "default" || a.VTY.AcctCommands != "default" || c.SSH.VRF != "mgmt" {
 		t.Fatalf("parsed: %+v", a)
 	}
 	out := renderIOS(c)

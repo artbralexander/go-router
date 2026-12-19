@@ -2618,7 +2618,7 @@ aaa authorization commands 15 default group TACS none
 aaa accounting exec default start-stop group RADS
 aaa accounting commands 15 default stop-only group TACS
 aaa local authentication attempts max-fail 5
-ip http authentication aaa [login-authentication LIST]
+ip http authentication aaa [login-authentication LIST | exec-authorization LIST]
 line vty 0 4
  authorization exec|commands 15 LIST
  accounting exec|commands 15 LIST

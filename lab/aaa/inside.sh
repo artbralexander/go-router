@@ -104,7 +104,7 @@ aaa group server tacacs+ TACS
  ip vrf forwarding mgmt
 aaa authentication login default group RADS local
 aaa authentication login TACL group TACS local
-aaa authorization exec default group TACS if-authenticated
+aaa authorization exec default group RADS group TACS if-authenticated
 aaa authorization commands 15 default group TACS if-authenticated
 aaa accounting exec default start-stop group RADS
 aaa accounting commands 15 default stop-only group TACS
@@ -147,7 +147,10 @@ out=$(ssho ops "show version")
 check "permitted command runs" sh -c "echo '$out' | grep -qi 'version'"
 out=$(ssho ops "clear logging")
 check "denied command: Command authorization failed" sh -c "echo '$out' | grep -q 'Command authorization failed'"
-wait_for 10 "TACACS+ command accounting" grep -q "cmd=show version <cr>" /tmp/tac.records
+printf 'configure terminal\nlogging buffered 100000\nend\n' | ip netns exec mgr ssh $SSHOPT -i /tmp/k/ops ops@10.9.0.1 >/tmp/cfg.out 2>&1
+check "configuration over SSH applied" sh -c 'bgprouter cli -c "show running-config" | grep -q "logging buffered 100000"'
+wait_for 10 "TACACS+ command accounting (level 15)" grep -q "cmd=logging buffered 100000 <cr>" /tmp/tac.records
+check "configuration lines authorized one by one" grep -q "cmd=logging cmd-arg=buffered cmd-arg=100000" /tmp/tac.records
 check "TACACS+ exec authorization asked" grep -q "ops service=shell cmd=" /tmp/tac.records
 wait_for 10 "RADIUS exec accounting of the SSH session" sh -c 'grep -rqs "User-Name = \"ops\"" /var/log/radius/radacct/'
 check "show users over SSH lists the vty session" sh -c "ip netns exec mgr ssh $SSHOPT -i /tmp/k/ops ops@10.9.0.1 'show users' | grep -q vty"

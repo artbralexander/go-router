@@ -80,6 +80,7 @@ type AAAList struct {
 // AAAHTTP is "ip http authentication aaa [login-authentication LIST]".
 type AAAHTTP struct {
 	Login string `json:"login,omitempty"` // default: "default"
+	Exec  string `json:"exec,omitempty"`  // exec-authorization list, default: "default"
 }
 
 // AAALine names the lists of "line vty".
@@ -300,6 +301,9 @@ func (a *AAAConfig) validate(c *Config) error {
 	if h := a.HTTP; h != nil {
 		if _, ok := findAAAList(a.Authentication, orStr(h.Login, "default"), 0); !ok {
 			return fmt.Errorf("ip http authentication aaa: no \"aaa authentication login %s\"", orStr(h.Login, "default"))
+		}
+		if _, ok := findAAAList(a.AuthorExec, h.Exec, 0); h.Exec != "" && !ok {
+			return fmt.Errorf("ip http authentication aaa exec-authorization %s: no such list", h.Exec)
 		}
 	}
 	if v := a.VTY; v != nil {

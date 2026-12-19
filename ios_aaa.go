@@ -15,7 +15,7 @@ package main
 //	aaa authorization commands LEVEL default|LIST METHOD...
 //	aaa accounting exec|commands [LEVEL] default|LIST start-stop|stop-only METHOD...
 //	aaa local authentication attempts max-fail N
-//	ip http authentication aaa [login-authentication LIST]
+//	ip http authentication aaa / ... login-authentication LIST / ... exec-authorization LIST
 //	ip ssh server vrf NAME
 //	line vty 0 4
 //	 authorization exec|commands 15 LIST / accounting exec|commands 15 LIST
@@ -54,6 +54,14 @@ func (b *iosB) aaaCfg() *AAAConfig {
 		b.c.AAA = &AAAConfig{}
 	}
 	return b.c.AAA
+}
+
+func (b *iosB) aaaHTTP() *AAAHTTP {
+	a := b.aaaCfg()
+	if a.HTTP == nil {
+		a.HTTP = &AAAHTTP{}
+	}
+	return a.HTTP
 }
 
 func (b *iosB) radiusSrv() *RadiusServer {
@@ -234,16 +242,15 @@ func addAAAGrammar(g map[string]*cliNode) {
 		kw("aaa", "Log in through AAA",
 			kw("login-authentication", "The login list",
 				param("WORD", "Authentication list name").set(func(b *iosB, t []string) error {
-					b.aaaCfg().HTTP = &AAAHTTP{Login: t[5]}
+					b.aaaHTTP().Login = t[5]
 					return nil
 				})),
-		).set(func(b *iosB, _ []string) error {
-			a := b.aaaCfg()
-			if a.HTTP == nil {
-				a.HTTP = &AAAHTTP{}
-			}
-			return nil
-		})))
+			kw("exec-authorization", "The exec authorization list",
+				param("WORD", "Authorization list name").set(func(b *iosB, t []string) error {
+					b.aaaHTTP().Exec = t[5]
+					return nil
+				})),
+		).set(func(b *iosB, _ []string) error { b.aaaHTTP(); return nil })))
 	if server := childNamed(childNamed(ip, "ssh"), "server"); server != nil {
 		server.children = append(server.children, kw("vrf", "Listen only in this VRF (management VRF)",
 			param("WORD", "VRF name").set(func(b *iosB, t []string) error {
@@ -473,10 +480,12 @@ func renderAAA(w func(depth int, f string, a ...any), c *Config) {
 		w(0, "aaa local authentication attempts max-fail %d", a.MaxFail)
 	}
 	if h := a.HTTP; h != nil {
+		w(0, "ip http authentication aaa")
 		if h.Login != "" {
 			w(0, "ip http authentication aaa login-authentication %s", h.Login)
-		} else {
-			w(0, "ip http authentication aaa")
+		}
+		if h.Exec != "" {
+			w(0, "ip http authentication aaa exec-authorization %s", h.Exec)
 		}
 	}
 	if v := a.VTY; v != nil {
