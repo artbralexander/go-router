@@ -362,10 +362,11 @@ func requestPrivilege(req *http.Request) (int, string) {
 type privInfo struct {
 	level int
 	user  string
+	sess  *aaaSession // AAA area: the web login's session (aaa_session.go)
 }
 
 func withPrivilege(ctx context.Context, level int, user string) context.Context {
-	return context.WithValue(ctx, privKey{}, privInfo{level, user})
+	return context.WithValue(ctx, privKey{}, privInfo{level: level, user: user})
 }
 
 // readOnlyAllowed lists the POSTs a read-only user may make: none change the router.
@@ -423,6 +424,7 @@ func webAllow(c *Config) func(netip.Addr) bool {
 // markAPISocketPeer marks a connection on the local API socket and remembers the
 // peer's user ID (SO_PEERCRED) for its privilege.
 func markAPISocketPeer(ctx context.Context, c net.Conn) context.Context {
+	ctx = context.WithValue(ctx, peerPIDKey{}, peerPID(c)) // AAA area: the CLI session's process (aaa_session.go)
 	return context.WithValue(markAPISocket(ctx, c), peerUIDKey{}, peerUID(c))
 }
 

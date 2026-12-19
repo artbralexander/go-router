@@ -101,6 +101,7 @@ type iosB struct {
 	ha    iosHA        // multi-WAN and HA: current VRRP group and uplink (ios_vrrp.go)
 	qosst iosQoS       // QoS area: current class-map, policy-map, class (ios_qos.go)
 	mon   iosMon       // monitoring: current flow record, exporter, monitor (ios_flow.go)
+	aaast iosAAA       // AAA area: current server and server group (ios_aaa.go)
 }
 
 func (n *cliNode) set(f func(b *iosB, t []string) error) *cliNode { n.apply = f; return n }
@@ -1867,6 +1868,7 @@ func buildIOSGrammar() map[string]*cliNode {
 	haGrammar(g)         // multi-WAN and HA: vrrp, wan uplink (ios_vrrp.go, ios_mwan.go)
 	addCfgMgmtGrammar(g) // configuration management (ios_cfgmgmt.go)
 	addSystemGrammar(g)  // system area: clock, NTP, logging, lines, banners (ios_system.go)
+	addAAAGrammar(g)     // AAA area: aaa, radius/tacacs servers, ip ssh server vrf (ios_aaa.go)
 	addQoSGrammar(g)     // QoS area: class-map, policy-map, service-policy (ios_qos.go)
 
 	addProtocolGrammar(g) // protocols area: OSPF and route-map options (ios_protocols.go)
@@ -2284,6 +2286,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 		}
 	}
 	renderSystem(w, c) // system area (ios_system.go)
+	renderAAA(w, c)    // AAA area (ios_aaa.go)
 	sep()
 	renderMonitoring(w, sep, c) // monitoring: snmp-server, ip http metrics, flow (ios_snmp.go, ios_flow.go)
 

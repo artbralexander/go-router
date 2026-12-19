@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/sha256"
 	"crypto/subtle"
 	"log/slog"
@@ -53,11 +54,17 @@ type webAuth struct {
 
 	mu    sync.Mutex
 	fails map[netip.Addr]*webFailures
-	ok    map[[32]byte]time.Time // verified credentials -> until when
+	ok    map[[32]byte]webOK // verified credentials -> until when, at which level
+}
+
+// webOK is a remembered login (AAA area: its level may come from a server).
+type webOK struct {
+	until time.Time
+	priv  int
 }
 
 func newWebAuth(cfg *WebConfig) *webAuth {
-	a := &webAuth{cfg: cfg, now: time.Now, fails: map[netip.Addr]*webFailures{}, ok: map[[32]byte]time.Time{}}
+	a := &webAuth{cfg: cfg, now: time.Now, fails: map[netip.Addr]*webFailures{}, ok: map[[32]byte]webOK{}}
 	a.live.Store(cfg)
 	return a
 }
@@ -130,11 +137,19 @@ func (a *webAuth) checkUser(w http.ResponseWriter, req *http.Request) (privInfo,
 		return privInfo{}, false
 	}
 	u, p, ok := req.BasicAuth()
-	if ok && a.verify(u, p, now) {
-		return privInfo{level: cfg.privilegeOf(u), user: u}, true
-	}
-	if ok { // no credentials at all is the browser asking for the dialog, not a failure
-		a.failed(src, u, now)
+	if ok {
+		// AAA area (aaa_session.go): a login is a session; "clear line" ends it, and the
+		// browser is asked for the password again
+		key := sha256.Sum256([]byte(u + "\x00" + p))
+		if aaaRT.takeRevoked(key) {
+			a.mu.Lock()
+			delete(a.ok, key)
+			a.mu.Unlock()
+		} else if lvl, sess, good := a.verifyLevel(req, u, p, now); good {
+			return privInfo{level: lvl, user: u, sess: sess}, true
+		} else { // no credentials at all is the browser asking for the dialog, not a failure
+			a.failed(src, u, now)
+		}
 	}
 	w.Header().Set("WWW-Authenticate", `Basic realm="bgprouter", charset="UTF-8"`)
 	http.Error(w, "authentication required", http.StatusUnauthorized)
@@ -142,23 +157,50 @@ func (a *webAuth) checkUser(w http.ResponseWriter, req *http.Request) (privInfo,
 }
 
 func (a *webAuth) verify(user, pass string, now time.Time) bool {
+	_, _, ok := a.verifyLevel(nil, user, pass, now)
+	return ok
+}
+
+// verifyLevel checks a login: locally, or through AAA with "ip http authentication
+// aaa" (AAA area, aaa_session.go). It returns the login's level and session.
+func (a *webAuth) verifyLevel(req *http.Request, user, pass string, now time.Time) (int, *aaaSession, bool) {
 	key := sha256.Sum256([]byte(user + "\x00" + pass))
-	a.mu.Lock()
-	until, cached := a.ok[key]
-	a.mu.Unlock()
-	if cached && now.Before(until) {
-		return true
+	remote := ""
+	if req != nil {
+		remote = remoteAddr(req).String()
 	}
-	if !webUserMatches(a.config(), user, pass) {
-		return false
+	a.mu.Lock()
+	ok, cached := a.ok[key]
+	a.mu.Unlock()
+	if cached && now.Before(ok.until) {
+		if s := aaaRT.touchWeb(key); s != nil || req == nil {
+			return ok.priv, s, true
+		}
+		return ok.priv, aaaRT.webSession(key, user, remote, ok.priv, "local", 0), true
+	}
+	priv, method, rpriv := a.config().privilegeOf(user), "local", 0
+	if e := aaaRT.engine(); e != nil && e.cfg.HTTP != nil {
+		ctx := context.Background()
+		if req != nil {
+			ctx = req.Context()
+		}
+		var good bool
+		if priv, method, rpriv, good = e.webLogin(ctx, user, pass, remote); !good {
+			return 0, nil, false
+		}
+	} else if !webUserMatches(a.config(), user, pass) {
+		return 0, nil, false
 	}
 	a.mu.Lock()
 	if len(a.ok) >= 64 {
 		clear(a.ok)
 	}
-	a.ok[key] = now.Add(webOKCacheTTL)
+	a.ok[key] = webOK{until: now.Add(webOKCacheTTL), priv: priv}
 	a.mu.Unlock()
-	return true
+	if req == nil {
+		return priv, nil, true
+	}
+	return priv, aaaRT.webSession(key, user, remote, priv, method, rpriv), true
 }
 
 func (a *webAuth) failed(src netip.Addr, user string, now time.Time) {

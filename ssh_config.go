@@ -24,6 +24,9 @@ type SSHConfig struct {
 	Retries    int       `json:"retries,omitempty"` // authentication attempts per connection (default 3)
 	Timeout    int       `json:"timeout,omitempty"` // seconds allowed for login (default 120)
 	Users      []SSHUser `json:"users,omitempty"`
+	// VRF is "ip ssh server vrf NAME" (AAA area, management VRF): sshd listens only in
+	// this VRF (OpenSSH's "ListenAddress ... rdomain", SO_BINDTODEVICE on the VRF device)
+	VRF string `json:"vrf,omitempty"`
 
 	// LoginBanner is derived from "banner login" (system area), not configured here:
 	// sshd shows /etc/issue before the password prompt.
@@ -59,6 +62,15 @@ var sshKeyTypes = map[string]bool{
 
 func (c *SSHConfig) port() int { return orInt(c.Port, 22) }
 
+// sshVRFDeps: sshd's sockets are bound to the VRF device, so a new device needs a new
+// sshd (AAA area: management VRF).
+func sshVRFDeps(c *Config) []string {
+	if c == nil || c.SSH == nil || c.SSH.VRF == "" {
+		return nil
+	}
+	return []string{"vrf-device " + c.SSH.VRF}
+}
+
 // checkSSHKey validates one authorized_keys public key line (type, base64, optional comment).
 func checkSSHKey(k string) error {
 	f := strings.Fields(k)
@@ -84,6 +96,9 @@ func (c *SSHConfig) validate() error {
 	}
 	if c.Timeout < 0 || c.Timeout > 600 {
 		return fmt.Errorf("time-out must be 1-600 seconds")
+	}
+	if c.VRF != "" && validIfname(c.VRF) != nil {
+		return fmt.Errorf("vrf %q is not a valid name", c.VRF)
 	}
 	for _, l := range c.Listen {
 		if _, err := netip.ParseAddr(l); err != nil {
@@ -141,8 +156,16 @@ func sshdConfig(c *SSHConfig) string {
 	w := func(f string, a ...any) { fmt.Fprintf(&sb, f+"\n", a...) }
 	w("# managed by bgprouter - changes are overwritten")
 	w("Port %d", c.port())
+	rdomain := ""
+	if c.VRF != "" {
+		rdomain = " rdomain " + c.VRF
+		if len(c.Listen) == 0 {
+			w("ListenAddress 0.0.0.0%s", rdomain)
+			w("ListenAddress ::%s", rdomain)
+		}
+	}
 	for _, l := range c.Listen {
-		w("ListenAddress %s", l)
+		w("ListenAddress %s%s", l, rdomain)
 	}
 	var names []string
 	for _, u := range c.Users {

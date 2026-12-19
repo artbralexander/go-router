@@ -73,6 +73,7 @@ type Config struct {
 	SNMP      *SNMPConfig      `json:"snmp,omitempty"`             // monitoring: snmp-server (snmp_config.go)
 	Flow      *FlowConfig      `json:"flow,omitempty"`             // monitoring: flow record/exporter/monitor (flow_config.go)
 	Metrics   *MetricsConfig   `json:"metrics,omitempty"`          // monitoring: ip http metrics (metrics.go)
+	AAA       *AAAConfig       `json:"aaa,omitempty"`              // AAA area: RADIUS, TACACS+, method lists (aaa_config.go)
 
 	routerID netip.Addr
 	policy   *routePolicy
@@ -627,6 +628,9 @@ func parseConfig(data []byte) (*Config, error) {
 		return nil, err
 	}
 	if err := c.validateMonitoring(); err != nil { // monitoring (snmp_config.go, flow_config.go, metrics.go)
+		return nil, err
+	}
+	if err := validateAAA(&c); err != nil { // AAA area: aaa, ip ssh server vrf (aaa_config.go)
 		return nil, err
 	}
 	return &c, nil

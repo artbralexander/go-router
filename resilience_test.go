@@ -155,9 +155,13 @@ func TestParsersRejectRandomInput(t *testing.T) {
 		"dhcp6 relay forward": func(b []byte) { parseDH6RelayChain(b, dh6RelayForw) },
 		"dhcp6 relay reply":   func(b []byte) { parseDH6RelayChain(append([]byte{dh6RelayRepl}, b...), dh6RelayRepl) },
 		"tunnel encap":        func(b []byte) { decodeTunnelEncap(b) }, "wg cert": func(b []byte) { parseCert(b) },
-		"wg endpoint": func(b []byte) { parseWGEndpoint(b) },
-		"conntrack":   func(b []byte) { parseCTEntry(b) },
-		"snmp":        func(b []byte) { decodeSNMP(b) }, // monitoring
+		"wg endpoint":          func(b []byte) { parseWGEndpoint(b) },
+		"conntrack":            func(b []byte) { parseCTEntry(b) },
+		"snmp":                 func(b []byte) { decodeSNMP(b) },  // monitoring
+		"radius":               func(b []byte) { parseRadius(b) }, // AAA area
+		"tacacs+ authen reply": func(b []byte) { parseTacAuthenReply(b) }, "tacacs+ author": func(b []byte) { parseTacAuthorResponse(b) },
+		"tacacs+ acct reply": func(b []byte) { parseTacAcctReply(b) }, "tacacs+ request": func(b []byte) { parseTacRequest(b, true) },
+		"tacacs+ start": func(b []byte) { parseTacAuthenStart(b) }, "tacacs+ continue": func(b []byte) { parseTacAuthenContinue(b) },
 		"snmp scoped": func(b []byte) { (&snmpMessage{}).decodeScopedPDU(b) },
 		"flow export": func(b []byte) { (&flowCollector{}).decode(b) },
 	}

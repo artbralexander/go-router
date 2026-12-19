@@ -46,6 +46,7 @@ var secretLineRE = []*regexp.Regexp{
 	// hidden one could not be told apart from another or removed with "no".
 	regexp.MustCompile(`^snmp-server user \S+ \S+ v3 auth (?:md5|sha) (\S+)(?: priv aes 128 (\S+))?$`),
 	regexp.MustCompile(`^snmp-server host \S+ (?:vrf \S+ )?traps version 2c (\S+)(?: udp-port \d+)?$`),
+	regexp.MustCompile(`^key (\S+)$`), // AAA area: radius server / tacacs server key (ios_aaa.go)
 }
 
 // secretFields are the same secrets in the model, by struct type and field.
@@ -62,6 +63,8 @@ var secretFields = map[reflect.Type][]string{
 	reflect.TypeOf(WebUser{}):        {"Password"},             // system area
 	reflect.TypeOf(SNMPUser{}):       {"AuthPass", "PrivPass"}, // monitoring
 	reflect.TypeOf(SNMPHost{}):       {"Community"},            // monitoring
+	reflect.TypeOf(RadiusServer{}):   {"Key"},                  // AAA area
+	reflect.TypeOf(TacacsServer{}):   {"Key"},                  // AAA area
 }
 
 // redactLine returns a line with its secret replaced, and whether it had one.

@@ -68,6 +68,7 @@ func (r *Router) webHandler(auth *WebConfig) http.Handler {
 	// monitoring: ip http metrics (metrics.go)
 	mux.HandleFunc("GET /metrics", r.handleMetrics)
 	r.registerConfigAPI(mux) // configuration management: cfgmgmt_api.go
+	r.registerAAAAPI(mux)    // AAA area: sessions, servers, lockouts (aaa_session.go)
 	if auth != nil {         // system area: logins and access classes change in place (mgmt.go)
 		login := newWebAuth(auth)
 		r.sys.webAuth.Store(login)
@@ -101,9 +102,14 @@ func secureHandlerWith(next http.Handler, login *webAuth) http.Handler {
 				return
 			}
 			req = req.WithContext(withPrivilege(req.Context(), who.level, who.user))
+			req = withAAASession(req, who.sess) // AAA area (aaa_session.go)
 		} else if fromAPISocket(req) {
 			lvl, user := socketLevel(req)
 			req = req.WithContext(withPrivilege(req.Context(), lvl, user))
+		}
+		var ok bool // AAA area: sessions, their privilege and command authorization (aaa_session.go)
+		if req, ok = aaaGuard(w, req); !ok {
+			return
 		}
 		// privilege 0-14: read only (system area, mgmt.go)
 		if lvl, _ := requestPrivilege(req); lvl < privAdmin && !readOnlyAllowed(req) {
