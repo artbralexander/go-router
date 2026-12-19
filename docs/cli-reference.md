@@ -464,6 +464,10 @@ any L2VPN configuration they print `% L2VPN is not configured`.
 | `show class-map WORD` | One QoS class-map |
 | `show pppoe` | Helper state, session IDs and peer MACs grouped by source Ethernet or VLAN port |
 | `show tunnel` | [Tunnel interfaces](tunnels.md) (`interface TunnelN`, every `tunnel mode`): mode, resolved source, destination, transport VRF, key, TTL (`inherit`), TOS, path MTU discovery, the device's MTU and state, and the dataplane that carries it (`kernel` or `vpp`, with the reason under VPP); `missing` when the kernel has no such device. Then the `ip`/`ipv6 tcp adjust-mss` rules: interface, family, direction, MSS and the SYNs clamped so far |
+| `show dmvpn` | [DMVPN](dmvpn.md): per multipoint or NHRP tunnel, its role (hub or spoke) and one line per peer: NBMA address, tunnel address, state, up time, attributes (`S` static, `D` dynamic, `T1` a shortcut route uses it) |
+| `show ip nhrp` | Every NHRP mapping and shortcut, IOS layout: tunnel address, interface, age, expiry, type (`static`, `nhs`, `dynamic` = registered with us, `resolved`, `shortcut`) and NBMA address |
+| `show ip nhrp brief` | The same, one line per entry |
+| `clear ip nhrp [IF]` | Drops learned NHRP mappings and shortcut routes (on one tunnel or all) and registers with the hubs again at once; configured mappings stay; `POST /api/nhrp/clear` |
 
 ## Home-router services
 
@@ -704,6 +708,8 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/wireguard` | WireGuard interfaces and the kernel's state of their peers |
 | `/api/qos` | QoS class-maps, policy-maps and, per attached policy, the class counters and queue statistics (`show policy-map`, `show class-map`, `show policy-map interface`) |
 | `/api/tunnels` | Tunnel interfaces as configured and their device state, and the TCP MSS clamping counters (`show tunnel`) |
+| `/api/nhrp` | NHRP per tunnel: role, mappings and shortcuts, the hubs' registration state, packet counters per type, authentication failures (`show ip nhrp`, `show dmvpn`) |
+| `/api/nhrp/clear` | POST, `?interface=NAME` optional: `clear ip nhrp` |
 | `/api/wireguard/keys` | Stored keys without their secrets. `POST ?name=N&kind=wireguard\|preshared` generates (empty body) or imports (base64 body) and `DELETE ?name=N` removes; both only from the router itself |
 | `/api/firewall/acceleration` | Firewall acceleration state, as `show firewall acceleration`; `?disasm=1` adds the XDP disassembly |
 | `/api/firewall/acceleration/flows` | Connections in the flowtable, read from conntrack |
