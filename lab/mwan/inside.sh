@@ -245,7 +245,9 @@ echo "== weighted balancing (both metric 1, weights 3:1) =="
 conf "wan uplink ISP2" " no metric" "wan uplink ISP1" " weight 3"
 wait_for 10 "both active" sh -c 'bgprouter cli -c "show wan uplinks" | grep "^ISP2 " | grep -q " active "'
 reset_counts
-burst 80
+# 300 flows: at a true 3:1 split ISP1 gets 225 +- 7.5, so "at least twice ISP2" (200)
+# fails by chance about once in 2000 runs; with 80 flows it was about once in 25.
+burst 300
 a=$(count isp1 1); b=$(count isp2 1)
 echo "    ISP1 $a flows, ISP2 $b flows"
 check "both uplinks carry new flows" sh -c "[ $a -gt 0 ] && [ $b -gt 0 ]"

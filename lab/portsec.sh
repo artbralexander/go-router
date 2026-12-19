@@ -2,12 +2,20 @@
 # Port security (switchport port-security) on a real kernel bridge.
 # Run in an isolated router container (in your private Docker daemon):
 #   docker run -i --rm --network none --privileged --entrypoint sh bgplab-gorouter -s < lab/portsec.sh
+# It needs the nftables bridge family, which the WSL2 kernel of Docker Desktop lacks; there
+# the script stops at once (exit 2). Run it in the VM image instead:
+#   SCRIPT=portsec.sh bash lab/qos-vm.sh
 #
 #   h1 --p1 (access vlan 10, maximum 2, restrict, one configured address)
 #   h2 --p2 (access vlan 10, maximum 1, shutdown)      router: interface vlan10 10.10.0.1/24
 #   h3 --p3 (access vlan 10, no port security)
 # A host sends from a new source address by changing its MAC address.
 set -u
+if ! nft add table bridge bgprouter_probe 2>/dev/null; then
+	echo "portsec.sh: this kernel has no nftables bridge family; run SCRIPT=portsec.sh bash lab/qos-vm.sh" >&2
+	exit 2
+fi
+nft delete table bridge bgprouter_probe
 pass=0
 failed=0
 ok() { echo "  PASS $1"; pass=$((pass + 1)); }

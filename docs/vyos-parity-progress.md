@@ -539,3 +539,22 @@ Do not merge into `main`.
   waited a fixed 2 s for a route that goes only after the 4 s dead interval. It now waits up
   to 15 s for the route to go (5 of 5 passes, then the full suite passed, 134 s). The disk
   filled during that run (107 MB free on C:); clearing the Go build cache freed 3.8 GB.
+
+- **vp-finish merged** (ad04710): `ip|ipv6 access-list resequence`, NAT pools without
+  `overload`, QoS proven with traffic (CAKE, output policing, RED, packet length and IP
+  version), BFD on static routes in VRFs, multi-WAN in a VRF, event manager applets (VRRP
+  transition scripts), port security, sFlow v5. All P0 and P1 rows are now COMPLETE.
+  - Post-merge: gofmt/vet both platforms ok, `go test` ok (140 s), race ok (224 s).
+    verify 193/0, reconfig 142/0, firewall 175/0, nat 132/0, vrrp 87/0, routing 52/0,
+    qos 43/0 (Docker) and 46/0 (VM, with cake), sflow 15/0, port security 26/0 (VM),
+    multi-WAN 111/0 three times. No containers left behind.
+  - Fixed by the coordinator:
+    - The multi-WAN 3:1 balance check failed twice (53:27 against a 2:1 minimum): 80 flows
+      gave it about a 4% chance of failing at a true 3:1 split. It now uses 300 flows
+      (222:78, 226:74, 218:82); the bound is unchanged.
+    - `lab/portsec.sh` failed 13 checks in Docker, whose kernel has no nftables bridge
+      family. It now stops at once with exit 2 and names the VM command.
+    - My first QoS run left out the IPv6 sysctls that `lab/qos.sh` names (2 failures from
+      that, not from the code).
+  - Matrix summary recounted: 333 complete, 6 partial, 0 untested, 18 missing, 9 deferred
+    or not applicable.
