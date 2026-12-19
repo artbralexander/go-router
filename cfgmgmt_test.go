@@ -140,9 +140,13 @@ ip ddns update method nsu
   key upd.example.net hmac-sha256 dHNpZ3NlY3JldHRzaWdzZWNyZXQ=
 archive
  path https://bk:backpass9@192.0.2.80/cfg/$h-$t vrf mgmt
+key chain KC
+ key 1
+  key-string kcsecret1
+  cryptographic-algorithm hmac-sha-256
 `
 
-var secretValues = []string{"webpass1", "ospfmd5key", "isisifkey", "ospfsimp", "ospf6secret", "areasecret", "domainsecret", "bgppass1", "aokeysecret", "ldpsecret", "dHNpZ3NlY3JldHRzaWdzZWNyZXQ=", "backpass9"}
+var secretValues = []string{"webpass1", "ospfmd5key", "isisifkey", "ospfsimp", "ospf6secret", "areasecret", "domainsecret", "bgppass1", "aokeysecret", "ldpsecret", "dHNpZ3NlY3JldHRzaWdzZWNyZXQ=", "backpass9", "kcsecret1"}
 
 func TestRedactionHidesEverySecret(t *testing.T) {
 	cfg, err := parseIOS(secretConfig)

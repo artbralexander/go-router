@@ -343,6 +343,9 @@ func (o *OSPF) send(i *ospfIface, dst netip.Addr, typ uint8, body []byte) {
 		return
 	}
 	pkt := sealOSPF(buildOSPF(typ, o.rid, i.area, body), i.cfg.Auth, nextCryptoSeq())
+	if pkt == nil { // no key of the key chain may sign now (ospf_keychain.go)
+		return
+	}
 	if err := conn.Send(dst, pkt); err != nil {
 		o.log.Debug("send", "if", i.ifc.Name, "dst", dst, "err", err)
 	}
@@ -354,9 +357,7 @@ func (i *ospfIface) maxBody() int {
 	if mtu <= 0 {
 		mtu = 1500
 	}
-	if i.cfg.Auth.auType() == 2 {
-		mtu -= 16 // the MD5 digest
-	}
+	mtu -= i.cfg.Auth.trailerLen() // the digest (ospf_keychain.go)
 	return mtu - 20 - 24
 }
 
@@ -1478,6 +1479,7 @@ type OSPFIfaceStatus struct {
 	BDR     string `json:"bdr"`
 	Nbrs    int    `json:"neighbors"`
 	Area    string `json:"area,omitempty"`
+	Auth    string `json:"auth,omitempty"` // ospf_keychain.go
 }
 
 type OSPFLSAStatus struct {
@@ -1527,7 +1529,8 @@ func (o *OSPF) Status() OSPFStatus {
 		if i.passive {
 			t = "passive"
 		}
-		is := OSPFIfaceStatus{Name: i.ifc.Name, Address: i.ifc.Prefix.String(), State: i.state, Type: t, Cost: i.cost, Nbrs: len(i.nbrs), Area: u32ToAddr(i.area).String()}
+		is := OSPFIfaceStatus{Name: i.ifc.Name, Address: i.ifc.Prefix.String(), State: i.state, Type: t, Cost: i.cost, Nbrs: len(i.nbrs), Area: u32ToAddr(i.area).String(),
+			Auth: ospfAuthText(i.cfg.Auth, time.Now().UTC())}
 		if i.dr.IsValid() {
 			is.DR = i.dr.String()
 		}

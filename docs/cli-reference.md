@@ -370,8 +370,10 @@ See [multi-wan.md](multi-wan.md) and [vrrp.md](vrrp.md).
 | Command | Shows |
 |---|---|
 | `show ip ospf` | OSPF information |
+| `show key chain` | Key chains: each key's algorithm, whether it has a key string, its send and accept lifetimes, whether they hold now, and the key a protocol sends with (`(sending)`); never the key strings |
+| `show key chain WORD` | One key chain |
 | `show ip ospf neighbor` | Neighbor list |
-| `show ip ospf interface` | Interface information |
+| `show ip ospf interface` | Interface information; with authentication, a line naming it (`Cryptographic authentication enabled, key chain K, sending with key id 1 (hmac-sha-256)`) |
 | `show ip ospf database` | Database summary |
 | `show ip ospf route` | OSPF routing table |
 | `show ipv6 ospf` | OSPFv3 information |
@@ -757,6 +759,7 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/firewall/acceleration/flows` | Connections in the flowtable, read from conntrack |
 | `/api/vrfs` | VRFs and their routes |
 | `/api/bgp/neighbors` | BGP neighbors and session state. `malformed_updates` and `discarded_attributes` count what RFC 7606 error handling did since the daemon started (left out while 0); `show bgp neighbors` prints them as `Malformed updates`. `oversize_routes` counts routes not advertised to the neighbor because their attributes do not fit in a message. |
+| `/api/keychains` | Key chains with their keys' state (`send_valid`, `accept_valid`, `send_active`); no key strings. |
 | `/api/bgp/rib/filtered?filter_list=N\|prefix_list=N\|route_map=N` | The Loc-RIB reduced to the paths one policy object permits (a route-map's sets applied); 400 when the object is not defined. |
 | `/api/bgp/rib` | BGP RIB (Loc-RIB). `inaccessible` marks a path left out of best path selection because its next hop is unreachable; `igp_metric` is the metric of the route to the next hop. |
 | `/api/bgp/received` | Routes received from a neighbor (Adj-RIB-In) |

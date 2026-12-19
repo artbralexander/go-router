@@ -75,7 +75,8 @@ type Config struct {
 	Metrics   *MetricsConfig   `json:"metrics,omitempty"`          // monitoring: ip http metrics (metrics.go)
 	AAA       *AAAConfig       `json:"aaa,omitempty"`              // AAA area: RADIUS, TACACS+, method lists (aaa_config.go)
 
-	Redundancy *HAConfig `json:"redundancy,omitempty"` // HA: conntrack sync, vrrp delay (ctsync.go)
+	Redundancy *HAConfig  `json:"redundancy,omitempty"` // HA: conntrack sync, vrrp delay (ctsync.go)
+	KeyChains  []KeyChain `json:"key_chains,omitempty"` // protocols area: key chain (keychain.go)
 
 	routerID netip.Addr
 	policy   *routePolicy
@@ -674,6 +675,12 @@ func (c *Config) validateServices() error {
 		return err
 	}
 	if err := validateIGPOptions(c); err != nil { // protocols area (igp_policy.go)
+		return err
+	}
+	if err := validateKeyChains(c.KeyChains); err != nil { // protocols area (keychain.go)
+		return err
+	}
+	if err := validateOSPFKeyChains(c); err != nil { // ospf_keychain.go
 		return err
 	}
 	if err := validateQoS(c); err != nil { // QoS area (qos_config.go)

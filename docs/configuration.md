@@ -1424,7 +1424,55 @@ interface eth2
  ip ospf authentication [message-digest]
  ip ospf authentication-key PASSWORD            ! simple, up to 8 characters
  ip ospf message-digest-key ID md5 KEY          ! MD5, up to 16 characters
+ ip ospf authentication key-chain NAME          ! HMAC-SHA (RFC 5709) or MD5 keys from a key chain
 ```
+
+### Key chains and OSPF HMAC-SHA authentication
+
+```
+key chain OSPF-KEYS
+ key 1
+  key-string SECRET1
+  cryptographic-algorithm hmac-sha-256          ! md5 | hmac-sha-1 | hmac-sha-256 | hmac-sha-384 | hmac-sha-512
+  send-lifetime 00:00:00 Jan 1 2025 00:00:00 Jul 1 2026
+  accept-lifetime 00:00:00 Jan 1 2025 00:00:00 Jul 8 2026
+ key 2
+  key-string SECRET2
+  cryptographic-algorithm hmac-sha-256
+  send-lifetime 00:00:00 Jul 1 2026 infinite     ! or: duration SECONDS
+!
+interface eth2
+ ip ospf authentication key-chain OSPF-KEYS
+```
+
+`ip ospf authentication key-chain NAME` (OSPFv2, IOS XE and FRR syntax) signs every packet
+on the interface with a key of the chain and checks received packets against it. The
+algorithm comes from each key's `cryptographic-algorithm`: `hmac-sha-1` to `hmac-sha-512`
+are RFC 5709 (the digest is 20 to 64 bytes), `md5` is the keyed MD5 of RFC 2328 (key up to
+16 characters). Every key of a chain used by OSPF needs an algorithm and an id of 0-255
+(the packet carries one byte); validation rejects the configuration otherwise.
+
+- **Sending** uses the lowest-numbered key whose `send-lifetime` holds now. A key without
+  a lifetime is always valid. When no key may send, the interface sends nothing, so its
+  adjacencies go down: `show ip ospf interface` says so.
+- **Receiving** checks the key the packet's key id names, if that key's
+  `accept-lifetime` holds; a key id the chain does not have, or one outside its accept
+  lifetime, drops the packet. Replayed (older) sequence numbers are dropped, as with MD5.
+- **Key rollover:** give the new key a higher id, overlap the accept lifetimes, and let
+  the send lifetimes hand over at the same time on both routers. Changing a chain takes
+  effect at once, without restarting OSPF or resetting adjacencies.
+- Lifetimes are `hh:mm:ss MONTH DAY YEAR` or `hh:mm:ss DAY MONTH YEAR` in UTC (IOS uses
+  local time; this router's configuration is always UTC), followed by `infinite`, an end
+  time or `duration SECONDS`. A duration is stored and shown as its end time.
+- Keys longer than the digest (for example over 32 characters with HMAC-SHA-256) are used
+  as RFC 2104 HMAC uses them, as FRR does; RFC 5709 would hash them first. The router
+  accepts both forms and sends FRR's. Up to 80 characters, no spaces.
+- `show key chain [NAME]` lists the keys, their lifetimes, which are valid now and which
+  one is sending; the key strings are never shown there and are `********` in the
+  running configuration (secrets). JSON: `key_chains` (`name`, `keys`: `id`,
+  `key_string`, `cryptographic_algorithm`, `send_lifetime`/`accept_lifetime` with
+  RFC 3339 `start` and optional `end`); an interface's `auth` is
+  `{"type": "key-chain", "key_chain": NAME}`.
 
 OSPF runs on an interface only when `ip ospf 1 area` (`ipv6 ospf 1 area` for OSPFv3),
 a covering `network` statement or `passive-interface` names it, as on IOS. Settings such

@@ -451,7 +451,8 @@ func cliTree() *cliNode {
 			nat66ShowNode(),
 			conntrackShowNode(),
 			kw("wan", "Internet uplink status", wanShowNodes()...).do(func(c *cliCtx, _ []string) error { return c.showKV("/api/wan") }),
-			vrrpShowNode(), // HA (cli_ha.go)
+			vrrpShowNode(),     // HA (cli_ha.go)
+			keyChainShowNode(), // protocols area (keychain.go)
 			// HA (cli_redundancy.go)
 			redundancyShowNode(),
 			dnsShowNode(),
@@ -1103,6 +1104,9 @@ func (c *cliCtx) showOSPFInterfaces() error {
 			fmt.Fprintf(c.out, ", Backup Designated router %s", i.BDR)
 		}
 		fmt.Fprintf(c.out, "\n  Neighbor Count is %d\n", i.Nbrs)
+		if i.Auth != "" { // ospf_keychain.go
+			fmt.Fprintf(c.out, "  %s\n", i.Auth)
+		}
 	}
 	return nil
 }

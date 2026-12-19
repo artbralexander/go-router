@@ -100,6 +100,7 @@ type iosB struct {
 	sysst iosSystem    // system area: current "line" (ios_system.go)
 	ha    iosHA        // multi-WAN and HA: current VRRP group and uplink (ios_vrrp.go)
 	qosst iosQoS       // QoS area: current class-map, policy-map, class (ios_qos.go)
+	kc    iosKC        // protocols area: current key chain and key (keychain.go)
 	mon   iosMon       // monitoring: current flow record, exporter, monitor (ios_flow.go)
 	aaast iosAAA       // AAA area: current server and server group (ios_aaa.go)
 }
@@ -1867,13 +1868,15 @@ func buildIOSGrammar() map[string]*cliNode {
 	addNHRPGrammar(g)     // tunnels area: ip nhrp (nhrp.go)
 	addFWGrammar(g)       // firewall: time ranges, policies
 	routingGrammar(g)
-	addDHCP6PDGrammar(g) // DHCP area: ipv6 local pool, ipv6 dhcp-relay (ios_dhcp6pd.go)
-	haGrammar(g)         // multi-WAN and HA: vrrp, wan uplink (ios_vrrp.go, ios_mwan.go)
-	addCfgMgmtGrammar(g) // configuration management (ios_cfgmgmt.go)
-	addSystemGrammar(g)  // system area: clock, NTP, logging, lines, banners (ios_system.go)
-	addSystem2Grammar(g) // system area, wave B: watchdog, kron, password policy (ios_system2.go)
-	addAAAGrammar(g)     // AAA area: aaa, radius/tacacs servers, ip ssh server vrf (ios_aaa.go)
-	addQoSGrammar(g)     // QoS area: class-map, policy-map, service-policy (ios_qos.go)
+	addDHCP6PDGrammar(g)      // DHCP area: ipv6 local pool, ipv6 dhcp-relay (ios_dhcp6pd.go)
+	haGrammar(g)              // multi-WAN and HA: vrrp, wan uplink (ios_vrrp.go, ios_mwan.go)
+	addCfgMgmtGrammar(g)      // configuration management (ios_cfgmgmt.go)
+	addSystemGrammar(g)       // system area: clock, NTP, logging, lines, banners (ios_system.go)
+	addSystem2Grammar(g)      // system area, wave B: watchdog, kron, password policy (ios_system2.go)
+	addAAAGrammar(g)          // AAA area: aaa, radius/tacacs servers, ip ssh server vrf (ios_aaa.go)
+	addQoSGrammar(g)          // QoS area: class-map, policy-map, service-policy (ios_qos.go)
+	addKeyChainGrammar(g)     // protocols area: key chain (keychain.go)
+	addOSPFKeyChainGrammar(g) // ip ospf authentication key-chain (ospf_keychain.go)
 
 	addProtocolGrammar(g) // protocols area: OSPF and route-map options (ios_protocols.go)
 	// monitoring: snmp-server, flow, ip http metrics (ios_snmp.go, ios_flow.go)
@@ -2505,6 +2508,8 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 			}
 			switch a := i.Auth; {
 			case a == nil:
+			case a.Type == "key-chain": // ospf_keychain.go
+				add(ref, "ip ospf authentication key-chain "+a.KeyChain)
 			case a.Type == "md5":
 				add(ref, "ip ospf authentication message-digest")
 				add(ref, fmt.Sprintf("ip ospf message-digest-key %d md5 %s", a.KeyID, a.Key))
@@ -3170,7 +3175,8 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 			sep()
 		}
 	}
-	renderQoS(c.QoS, w, sep) // QoS area (ios_qos.go)
+	renderQoS(c.QoS, w, sep)             // QoS area (ios_qos.go)
+	renderKeyChains(c.KeyChains, w, sep) // protocols area (keychain.go)
 	w(0, "end")
 	return b.String()
 }
