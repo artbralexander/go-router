@@ -235,7 +235,7 @@ Owner: branch `vp-routing`.
 | Local VRF route leaking by RT | `vrf ... route-target`, leak via BGP | MISSING (RTs without rd ignored) | COMPLETE | P1 | route-target, import/export map | `show ip route vrf` (`V`), `/api/vrf-leak` | yes | yes | not advertised to the importer's BGP peers; global table only via `nexthop-vrf` |
 | Overlapping VRFs, isolation | | COMPLETE | COMPLETE | P0 | | | | yes | |
 | PBR (interface) | `policy route`, `set table` | MISSING | COMPLETE | P1 | `ip policy route-map`, `ipv6 policy route-map` | `show ip[v6] policy`, `show route-map` counters | yes | yes | |
-| PBR matches | `source/destination/protocol/port`, `packet-length` | MISSING | PARTIAL | P1 | ACLs (std/ext/IPv6, object groups), `match length` | | yes | yes | no DSCP match (ACLs lack `dscp`) |
+| PBR matches | `source/destination/protocol/port`, `packet-length`, `dscp` | MISSING | COMPLETE | P1 | ACLs (std/ext/IPv6, object groups, `dscp`), `match length` | | yes | yes | DSCP through the ACL `dscp` keyword (TestPBRMatchesDSCP; unit-tested only); no packet-mark match (not IOS) |
 | PBR actions | `set table`, `set nexthop`, `set vrf` | MISSING | COMPLETE | P1 | next-hop (+verify-availability/track), default next-hop, interface, vrf, table | state per entry | yes | yes (next-hop, track, vrf, IPv6) | one action per entry and family; next hop must be connected |
 | Local policy | `policy local-route` | MISSING | COMPLETE | P2 | `ip local policy route-map` | yes | yes | yes | sockets bound to a VRF are routed by their VRF first |
 | PBR on VPP | | - | PARTIAL | P2 | | `show dataplane` | yes | - | ports with a policy are forwarded by the kernel |

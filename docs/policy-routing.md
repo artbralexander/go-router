@@ -251,7 +251,8 @@ everything, as with `ip access-group`. A `deny` entry of the route-map that matc
 the packet normally; a packet no entry matches is routed normally.
 
 The access lists match on addresses, protocol, ports, ICMP type and code and TCP
-`established`. DSCP is not matched: the access lists have no `dscp` keyword yet.
+`established`. DSCP is matched through the access list (`permit ip any any dscp ef`, `ipv6 access-list` with
+`dscp af41`), as on IOS.
 
 ### Actions
 
