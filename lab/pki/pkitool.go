@@ -57,7 +57,9 @@ func loadCA(dir string) (*x509.Certificate, *ecdsa.PrivateKey) {
 	return ca, k
 }
 
-func certPEM(der []byte) []byte { return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}) }
+func certPEM(der []byte) []byte {
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+}
 
 func serial() *big.Int { return big.NewInt(time.Now().UnixNano()) }
 
