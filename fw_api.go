@@ -60,6 +60,9 @@ func (r *Router) fwAPI(mux *http.ServeMux, js func(http.ResponseWriter, any)) {
 	mux.HandleFunc("/api/firewall/access-lists", func(w http.ResponseWriter, _ *http.Request) {
 		js(w, aclViews(r.config(), fwCounters.read()))
 	})
+	mux.HandleFunc("/api/firewall/shadowed", func(w http.ResponseWriter, _ *http.Request) {
+		js(w, fwShadowsOrEmpty(r.config()))
+	})
 	mux.HandleFunc("/api/firewall/zones", func(w http.ResponseWriter, _ *http.Request) {
 		js(w, zoneStatus(r.config(), fwCounters.read()))
 	})

@@ -463,6 +463,35 @@ Result: ACCEPT
   the two disagree, compare with the counters (`show access-lists`) and
   `nft list table inet bgprouter`.
 
+## Shadowed and redundant rules
+
+`show firewall shadowed` lists access-list entries and zone classes that can never decide a
+packet because one earlier entry (or class, in the same policy-map) matches every packet
+they match:
+
+```
+router# show firewall shadowed
+access-list FROM-WAN: Shadowed
+  20 deny tcp host 198.51.100.7 any eq 22
+  covered by: 10 permit tcp any any eq 22
+  the earlier entry matches every packet this one does, with the other action: this one never takes effect
+policy-map TO-DMZ: Redundant
+  class WEB
+  covered by: class ALL
+  ...
+```
+
+*Shadowed* means the earlier rule has the other action: the later one was probably meant to
+come first. *Redundant* means the same action: the later one only costs a rule. When the
+firewall loads, it logs each new finding once (`firewall rule never decides`, level WARN).
+Nothing is refused: IOS accepts such lists, and so does the router.
+
+The analysis is conservative: it reports a rule only when **one** earlier rule covers it
+(not when several together do), and an earlier rule with a time range, a rate or connection
+limit, or an object group with `fqdn` members never counts as covering (its matches change
+at run time). Zone classes are compared by their protocols and by the names of their access
+lists.
+
 ## NAT inside, trust and zones
 
 Without zones, `ip nat inside` does two things: the interface is the inside of NAT, and it

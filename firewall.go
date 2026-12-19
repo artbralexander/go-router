@@ -663,6 +663,7 @@ func loadFirewall(c *Config) error {
 			continue
 		}
 		fwAccel.loaded(c, pol, devs, opts, failures)
+		warnShadows(c)
 		if len(devs) > 0 {
 			ftSetup()
 		}

@@ -297,3 +297,21 @@ func (c *cliCtx) showExplain(line string) error {
 	fmt.Fprintf(c.out, "Result: %s\n", strings.ToUpper(x.Verdict))
 	return nil
 }
+
+// fwShadowedNode is "show firewall shadowed".
+func fwShadowedNode() *cliNode {
+	return kw("shadowed", "Access-list entries and zone classes an earlier one covers").do(func(c *cliCtx, _ []string) error {
+		var s []FWShadow
+		if err := c.get("/api/firewall/shadowed", &s); err != nil {
+			return err
+		}
+		if len(s) == 0 {
+			fmt.Fprintln(c.out, "No shadowed or redundant rules")
+			return nil
+		}
+		for _, x := range s {
+			fmt.Fprintf(c.out, "%s: %s\n  %s\n  covered by: %s\n  %s\n", x.Where, strings.ToUpper(x.Kind[:1])+x.Kind[1:], x.Rule, x.By, x.Detail)
+		}
+		return nil
+	})
+}
