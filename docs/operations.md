@@ -498,7 +498,7 @@ accumulates: goroutines, file descriptors, memory or kernel objects. Run it in y
 `docker compose build gorouter`:
 
 ```sh
-bash lab/soak/run.sh        # 50 iterations, about 10 minutes; bash lab/soak/run.sh 200 for longer
+bash lab/soak/run.sh        # 50 iterations, about 5 minutes; bash lab/soak/run.sh 200 for longer
 ```
 
 Each iteration flaps both LAN links, adds and removes a VRF (with a port and a static
