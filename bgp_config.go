@@ -24,6 +24,7 @@ func (bg *BGPConfig) effective(n NeighborConfig) NeighborConfig {
 }
 
 func (bg *BGPConfig) merged(n NeighborConfig, resolved bool) NeighborConfig {
+	n = bg.applyTemplates(n) // peer templates (bgp_template.go)
 	g, ok := bg.PeerGroups[n.PeerGroup]
 	if n.PeerGroup == "" || !ok {
 		return bg.resolveAS(n)
@@ -136,6 +137,9 @@ func (c *Config) validateBGP() error {
 		}
 	}
 	if e := bg.validateRPKIServers(); e != nil { // bgp_rpki_multi.go
+		return e
+	}
+	if e := bg.validateTemplates(); e != nil { // bgp_template.go
 		return e
 	}
 	if bg.RejectInvalid && !rpkiConfigured(bg) {

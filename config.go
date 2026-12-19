@@ -148,6 +148,9 @@ type BGPConfig struct {
 	// MDNSAll carries mDNS on every session, including VRF, dynamic and mesh
 	// sessions ("neighbor all activate" in address-family mdns).
 	MDNSAll bool `json:"mdns_all,omitempty"`
+	// peer templates (bgp_template.go)
+	SessionTemplates map[string]BGPTemplate `json:"session_templates,omitempty"`
+	PolicyTemplates  map[string]BGPTemplate `json:"policy_templates,omitempty"`
 	// DefaultIPv4Unicast is "bgp default ipv4-unicast": neighbors are active in IPv4
 	// unicast unless deactivated. nil marks a configuration from before activation
 	// states, which parseConfig converts (bgp_af.go).
@@ -289,6 +292,9 @@ type NeighborConfig struct {
 	ExtendedNextHop bool `json:"capability_extended_nexthop,omitempty"`
 	// GracefulRestartDisable turns off graceful restart toward this neighbor.
 	GracefulRestartDisable bool `json:"graceful_restart_disable,omitempty"`
+	// peer templates the neighbor inherits (bgp_template.go)
+	InheritSession string `json:"inherit_peer_session,omitempty"`
+	InheritPolicy  string `json:"inherit_peer_policy,omitempty"`
 }
 
 type OSPFConfig struct {

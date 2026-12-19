@@ -123,6 +123,12 @@ func (s *cfgSession) root() *cliNode {
 	if isAFMode(s.mode()) {
 		ch = append(ch, kw("exit-address-family", "Return to BGP configuration"))
 	}
+	switch s.mode() { // bgp_template.go
+	case modeBGPSessTmpl:
+		ch = append(ch, kw("exit-peer-session", "Exit from template configuration mode"))
+	case modeBGPPolTmpl:
+		ch = append(ch, kw("exit-peer-policy", "Exit from template configuration mode"))
+	}
 	return &cliNode{children: ch}
 }
 
@@ -226,6 +232,9 @@ func (s *cfgSession) handle(line string) (bool, error) {
 	rest = strings.TrimSpace(rest)
 	if isAFMode(s.mode()) && strings.EqualFold(first, "exit-address-family") {
 		first = "exit"
+	}
+	if m := s.mode(); (m == modeBGPSessTmpl && strings.EqualFold(first, "exit-peer-session")) || (m == modeBGPPolTmpl && strings.EqualFold(first, "exit-peer-policy")) {
+		first = "exit" // bgp_template.go
 	}
 	word := ""
 	for _, w := range []string{"exit", "end", "do", "no"} {
