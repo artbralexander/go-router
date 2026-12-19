@@ -302,9 +302,9 @@ Owner: branch `vp-tunnels`.
 | IPv4 in IPv4 | `encapsulation ipip` | MISSING | COMPLETE | P1 | yes | yes | yes | yes | `tunnel mode ipip`; Linux `ipip` pinned to mode ipip. VPP: kernel |
 | 6in4 (SIT), tunnel brokers | `encapsulation sit` | MISSING | COMPLETE | P1 | yes | yes | yes | yes | `tunnel mode ipv6ip`; `sit` pinned to mode ip6ip. No 6rd/6to4/ISATAP. VPP: kernel |
 | IPv4/IPv6 over IPv6 | `encapsulation ip6ip6`, `ipip6` | MISSING | COMPLETE | P2 | yes | yes | yes | yes | `tunnel mode ipv6` (one `ip6tnl mode any` carries both). VPP: kernel |
-| Ethernet over GRE | `encapsulation gretap`, `ip6gretap` | MISSING | DEFERRED | P2 | - | - | - | - | Needs bridge membership of the tunnel (layer 2 area) |
+| Ethernet over GRE | `encapsulation gretap`, `ip6gretap` | MISSING | COMPLETE | P2 | yes | yes | yes | kernel | Wave B: `tunnel mode ethernet gre ipv4\|ipv6`, a bridge port (VLAN-aware bridges carry VLANs across, `lab/tunnels2/l2.sh`). VPP: kernel, named reason |
 | ERSPAN | `encapsulation erspan`, `ip6erspan` | MISSING | DEFERRED | P3 | - | - | - | - |  |
-| Multipoint GRE with NHRP (DMVPN) | `protocols nhrp` | MISSING | DEFERRED | P2 | - | - | - | - | Needs an NHRP implementation |
+| Multipoint GRE with NHRP (DMVPN) | `protocols nhrp` | MISSING | COMPLETE | P2 | yes | yes | yes | kernel | Wave B: `tunnel mode gre multipoint`, `ip nhrp` (network-id, authentication, holdtime, nhs, map, redirect, shortcut), phases 1-3, `show dmvpn`, `show ip nhrp`, `clear ip nhrp` ([dmvpn.md](dmvpn.md)). Interop with FRR 10.2.1 nhrpd verified both ways (`lab/tunnels2/frr-interop.sh`). No IPsec (`tunnel protection`): unencrypted, or over a WireGuard underlay. IPv4 only; no multicast replication, so no OSPF over mGRE; no NAT extension, purge, `registration no-unique`. VPP: kernel |
 | 6rd, 6to4, ISATAP | `6rd-prefix` | MISSING | DEFERRED | P3 | - | - | - | - |  |
 | Tunnel key | `parameters ip key` | COMPLETE | COMPLETE | P1 | yes | yes | yes | yes | GRE over IPv4 and IPv6; refused for other modes |
 | Outer TTL / hop limit | `parameters ip ttl`, `ipv6 hoplimit` | PARTIAL | COMPLETE | P1 | yes | yes | yes | yes | Before: GRE over IPv4 only. Refused on a tunnel VPP carries (VPP copies the inner TTL) |
@@ -316,19 +316,24 @@ Owner: branch `vp-tunnels`.
 | Tunnel source as interface, IPv6 | `source-interface` | PARTIAL | COMPLETE | P1 | yes | yes | yes | yes | Before: IPv4 only. Uses the address in the configuration (not DHCP/SLAAC) |
 | TCP MSS clamping per interface | `interfaces X ip adjust-mss`, `ipv6 adjust-mss` | PARTIAL | COMPLETE | P1 | yes | yes | yes | yes | `ip/ipv6 tcp adjust-mss N` on any interface, both directions, counters in `show tunnel`. Before: only the global `firewall mss-clamp` (to path MTU). No per-interface `clamp-mss-to-pmtu`. VPP: port in kernel mode |
 | Tunnel status | `show interfaces tunnel` | PARTIAL | COMPLETE | P1 | - | yes | yes | yes | `show tunnel`, `GET /api/tunnels`: mode, endpoints, options, device state, dataplane |
+| GRE keepalives | none (IOS `keepalive`) | MISSING | COMPLETE | P2 | yes | yes | yes | kernel | Wave B: `keepalive [P [R]]` on `tunnel mode gre ip`, IOS packet format; line protocol down after R misses, so routes through it are withdrawn; counters in `show tunnel` and `show interfaces TunnelN` |
+| Tunnel destination by host name | `remote` (FQDN) | MISSING | COMPLETE | P2 | yes | yes | yes | kernel | Wave B: `tunnel destination HOSTNAME`, resolved every minute, the device follows the address |
+| Tunnel `shutdown` | `disable` | PARTIAL | COMPLETE | P2 | yes | yes | yes | yes | Wave B: every tunnel type including VXLAN/GENEVE; the monitor never brings a shut tunnel up |
 | WireGuard interfaces: keys, peers, preshared keys, allowed IPs, endpoint, keepalive, listen port, MTU | `interfaces wireguard` | COMPLETE | COMPLETE | P0 | yes | yes | yes | yes | Unchanged; verified by `lab/wireguard.sh` (not rerun in this work) |
 | WireGuard peer endpoint by host name | `peer X address` (host name) | MISSING | DEFERRED | P2 | - | - | - | - | IP:port only; needs periodic re-resolution |
 | WireGuard fwmark | `fwmark` | MISSING | DEFERRED | P3 | - | - | - | - | Mark bits are allocated by the coordinator |
 | WireGuard mesh with BGP discovery | none (beyond VyOS) | COMPLETE | COMPLETE | P2 | yes | yes | yes | yes | Unchanged |
-| VXLAN with static peers or multicast, outside EVPN | `interfaces vxlan` | MISSING | DEFERRED | P2 | - | - | - | - | VXLAN exists with EVPN only |
-| GENEVE | `interfaces geneve` | MISSING | DEFERRED | P3 | - | - | - | - |  |
+| VXLAN with static peers or multicast, outside EVPN | `interfaces vxlan` | MISSING | COMPLETE | P2 | yes | yes | yes | kernel | Wave B: `interface vxlanN` with `vxlan vni`, `source`, `ingress-replication` (all-zero FDB), `mcast-group`, `udp-port`, `vrf`, `ttl`, `tos`, MTU, bridge membership; EVPN VNIs and L3VNIs refused. A peer change rebuilds the device. VPP: kernel |
+| GENEVE | `interfaces geneve` | MISSING | COMPLETE | P3 | yes | yes | yes | kernel | Wave B: `interface geneveN` with `geneve vni`, `destination`, `udp-port`, `ttl`, `tos`; bridge port. VPP: kernel |
 | L2TPv3 (static) | `interfaces l2tpv3` | MISSING | DEFERRED | P3 | - | - | - | - | Ethernet pseudowires over MPLS exist ([l2vpn.md](l2vpn.md)) |
 | IPsec, OpenVPN | `vpn ipsec`, `interfaces openvpn` | MISSING | NOT APPLICABLE | P0 | - | - | - | - | Separate projects, out of this scope |
 
 Notes for vpn and tunnels: every new mode is a kernel device with the alias `bgprouter:gre`
 in the existing per-tunnel unit (`gre TunnelN`), so the JSON key stays `gre` (with `mode`).
 Under `dataplane vpp` only GRE over IPv4 is forwarded by VPP; the other modes and MSS
-clamping put the source port in kernel mode. Fixed on the way: cp1252 en dashes in
+clamping put the source port in kernel mode. Wave B (branch `vp-tunnels2`) added `ethernet gre`,
+VXLAN, GENEVE, keepalives, host-name destinations and DMVPN in the same unit; the
+`layer2` unit moved after the tunnel units so bridges can take them as ports. Fixed on the way: cp1252 en dashes in
 `docs/configuration.md` (invalid UTF-8).
 
 

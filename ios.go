@@ -707,6 +707,7 @@ func buildIOSGrammar() map[string]*cliNode {
 	}
 	g[modeIf] = kw("", "",
 		greGrammar(),
+		overlayGrammar()[0], overlayGrammar()[1], overlayGrammar()[2], // tunnels area: vxlan, geneve, keepalive (tunnel_l2.go)
 		kw("mdns", "Multicast DNS reflection",
 			kw("service-list", "Limit the services crossing this link",
 				param("WORD", "Service list name",
@@ -1862,6 +1863,7 @@ func buildIOSGrammar() map[string]*cliNode {
 	addObjGroupGrammar(g) // firewall: object groups
 	addIfaceGrammar(g)    // interfaces area (ios_iface.go)
 	addTCPMSSGrammar(g)   // tunnels area (tcp_mss.go)
+	addNHRPGrammar(g)     // tunnels area: ip nhrp (nhrp.go)
 	addFWGrammar(g)       // firewall: time ranges, policies
 	routingGrammar(g)
 	addDHCP6PDGrammar(g) // DHCP area: ipv6 local pool, ipv6 dhcp-relay (ios_dhcp6pd.go)

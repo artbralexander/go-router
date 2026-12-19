@@ -520,6 +520,71 @@ endpoints (and key). In JSON the mode, TOS and path MTU discovery are `gre.mode`
 (`""`, `gre-ipv6`, `ipip`, `ipv6ip`, `ipv6`), `gre.tos` and `gre.no_path_mtu_discovery`;
 MSS clamping is the interface's `tcp_adjust_mss` and `tcp_adjust_mss6`.
 
+#### Layer 2 tunnels, VXLAN, GENEVE, keepalives and DMVPN
+
+[tunnels.md](tunnels.md) and [dmvpn.md](dmvpn.md) describe these in full.
+
+```
+interface Tunnel10
+ tunnel mode ethernet gre ipv4
+ tunnel source eth0
+ tunnel destination 192.0.2.2
+!
+interface vxlan100
+ vxlan vni 100
+ vxlan source 192.0.2.1
+ vxlan ingress-replication 192.0.2.2
+ vxlan ingress-replication 192.0.2.3
+!
+interface geneve7
+ geneve vni 7
+ geneve destination 192.0.2.2
+!
+interface bridge 1
+ bridge-group member Tunnel10
+ bridge-group member vxlan100
+!
+interface Tunnel1
+ tunnel source eth0
+ tunnel destination vpn.example.net
+ keepalive 5 3
+ ip address 10.0.1.1 255.255.255.252
+!
+interface Tunnel0
+ tunnel mode gre multipoint
+ tunnel source eth0
+ tunnel key 42
+ ip address 10.255.0.2 255.255.255.0
+ ip nhrp network-id 1
+ ip nhrp authentication DMVPNKEY
+ ip nhrp holdtime 300
+ ip nhrp nhs 10.255.0.1 nbma 198.51.100.1
+ ip nhrp shortcut
+```
+
+| Command | Default | Notes |
+|---|---|---|
+| `tunnel mode ethernet gre ipv4\|ipv6` | | Ethernet over GRE (`gretap`, `ip6gretap`): a bridge port, not routed; `tunnel key` allowed |
+| `tunnel mode gre multipoint` | | mGRE: no `tunnel destination`; needs `ip nhrp` |
+| `tunnel destination HOSTNAME` | | Resolved at start and every minute; the tunnel follows the address |
+| `keepalive [<1-32767> [<1-255>]]` | off; `keepalive` alone is 10 s, 3 retries | `tunnel mode gre ip` only. Line protocol goes down after the retries, and routes through the tunnel are withdrawn |
+| `shutdown` | | Every tunnel type: the device stays down |
+| `vxlan vni N` | required | `interface vxlanN`. Must not equal an EVPN VNI |
+| `vxlan source A` | | Outer source address |
+| `vxlan ingress-replication A` (many) | | Static flood list (head-end replication) |
+| `vxlan mcast-group G` | | Flood to a multicast group instead; excludes peers and `vxlan vrf` |
+| `vxlan udp-port N` | 4789 | |
+| `vxlan vrf NAME`, `vxlan ttl N`, `vxlan tos N` | global table, kernel, 0 | Underlay |
+| `geneve vni N`, `geneve destination A` | required | `interface geneveN`; also `geneve udp-port` (6081), `ttl`, `tos` |
+| `ip nhrp network-id N` | off | Turns NHRP on for a GRE tunnel |
+| `ip nhrp authentication WORD` | none | Cleartext, at most 8 characters, redacted in output |
+| `ip nhrp holdtime N` | 7200 | Seconds our registrations and replies stay valid |
+| `ip nhrp registration timeout N` | holdtime / 3 | |
+| `ip nhrp nhs A [nbma B]` (many) | | Hub (next hop server) |
+| `ip nhrp map A B` (many) | | Static tunnel address to NBMA mapping |
+| `ip nhrp redirect` | off | Hub: tell spokes about better paths (phase 3) |
+| `ip nhrp shortcut` | off | Spoke: install shortcut routes from redirects (phase 3) |
+
 ### WireGuard
 
 ```

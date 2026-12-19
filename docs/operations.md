@@ -536,6 +536,36 @@ MSYS_NO_PATHCONV=1 docker run -i --rm --network none --cap-add NET_ADMIN --cap-a
   --sysctl net.ipv6.conf.all.forwarding=1 --entrypoint sh bgplab-gorouter -s < lab/tunnels.sh
 ```
 
+Layer 2 tunnels (`ethernet gre`, VXLAN, GENEVE), keepalives and DMVPN use the same unit
+and alias ([tunnels.md](tunnels.md), [dmvpn.md](dmvpn.md)). VXLAN and GENEVE devices
+are `vxlanN` and `geneveN`; a router's own devices of those names without the alias
+stay untouched, and EVPN's VXLAN devices are never touched. `show tunnel` and
+`show interfaces TunnelN` show the resolved destination of `tunnel destination
+HOSTNAME`, the keepalive state and counters (sent, received, missed). The log says
+`tunnel keepalive` when the line protocol changes and `tunnel destination` when a host
+name resolves to a new address or fails to resolve (the tunnel then keeps the last
+address, or stays down with `0.0.0.1` as its remote before the first success). The
+`layer2` unit runs after the tunnel units, so a bridge can take a tunnel as a port.
+
+Labs (unnamed containers from the lab image, Linux binary in `BIN`):
+
+```sh
+MSYS_NO_PATHCONV=1 docker run -i --rm --privileged --network none \
+  -v "$BIN:/usr/local/bin/bgprouter:ro" --entrypoint sh bgplab-gorouter -s < lab/tunnels2/l2.sh    # 38 checks
+MSYS_NO_PATHCONV=1 docker run -i --rm --privileged --network none \
+  -v "$BIN:/usr/local/bin/bgprouter:ro" --entrypoint sh bgplab-gorouter -s < lab/tunnels2/dmvpn.sh # 22 checks
+LAB_PREFIX=$(basename "$PWD")-interop BGPROUTER_BIN="$BIN" bash lab/tunnels2/frr-interop.sh       # FRR nhrpd, 7 checks
+```
+
+| Symptom | Cause and fix |
+|---|---|
+| A spoke stays `NHRP` in `show dmvpn`, never `UP` | The hub does not answer registrations: check `ip nhrp network-id` and `authentication` match (the hub counts `authentication failures` in `/api/nhrp`), the NBMA address in `ip nhrp nhs ... nbma`, and that GRE (protocol 47) is allowed between the outer addresses |
+| Spokes register but traffic between them always goes through the hub | Phase 2: the spoke needs a route to the other spoke's subnet through the tunnel. Phase 3: `ip nhrp redirect` on the hub and `ip nhrp shortcut` on the spokes; `show ip nhrp` lists `shortcut` entries once a redirect arrived |
+| An FRR spoke never answers resolution requests | Route the tunnel subnet through the hub's tunnel address on FRR, not out of the interface ([dmvpn.md](dmvpn.md#interoperability)) |
+| `tunnel keepalive` says down, the far end is up | The far end must reflect keepalives: IOS does by default; Linux needs `accept_local` on its tunnel (the router sets it on its own tunnels with `keepalive`) and a route back to our outer address |
+| A VXLAN peer gets no flooded traffic | Check `bridge fdb show dev vxlanN` for an all-zero entry to it, the UDP port on both ends, and that the firewall lets UDP 4789 in from it (the accept rule is per configured peer) |
+| `vxlan vni N` is rejected | The VNI is EVPN's (`evpn vni` or an L3VNI): pick another, or let EVPN own it |
+
 ## QoS
 
 QoS ([qos.md](qos.md)) needs `tc` (iproute2), nftables, and the kernel's `sch_htb`,
