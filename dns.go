@@ -352,7 +352,9 @@ func compileDNS(c *Config) (*dnsPlan, error) {
 	}
 	if c.DHCP6 != nil {
 		for _, i := range c.DHCP6.Interfaces {
-			p.defaultIfs = appendUnique(p.defaultIfs, i.Name)
+			if !i.relayed() { // DHCP area: a pool for relayed requests has no interface
+				p.defaultIfs = appendUnique(p.defaultIfs, i.Name)
+			}
 		}
 	}
 	if c.RA != nil {

@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/netip"
 	"sync"
+	"time"
 )
 
 // ============================================================================
@@ -32,6 +33,7 @@ type DHCPRelayConfig struct {
 	Policy      string            `json:"information_policy,omitempty"` // replace (default), keep, drop
 	NoCheck     bool              `json:"no_check,omitempty"`           // no ip dhcp relay information check
 	Interfaces6 []DHCP6RelayIface `json:"interfaces6,omitempty"`        // ipv6 dhcp relay destination
+	RemoteID6   bool              `json:"remote_id6,omitempty"`         // ipv6 dhcp-relay option remote-id
 }
 
 type DHCPRelayIface struct {
@@ -103,6 +105,7 @@ type RelayStatus struct {
 	Information bool               `json:"information"`
 	Policy      string             `json:"information_policy"`
 	Counters    map[string]uint64  `json:"counters"`
+	PD          []RelayPDBinding   `json:"pd,omitempty"` // delegated prefixes routed by the agent
 }
 
 type RelayIfaceStatus struct {
@@ -129,6 +132,10 @@ type dhcpRelay struct {
 	upConn   map[string]dhcpConn // server side, by VRF
 	upConn6  map[string]dhcpConn
 	counters map[string]uint64
+
+	// prefixes delegated through the agent and their routes (dhcp6_relay_pd.go)
+	route func(vrf string, p netip.Prefix, via netip.Addr, ifname string, add bool)
+	pd    map[netip.Prefix]RelayPDBinding
 }
 
 func newDHCPRelay(cfg *DHCPRelayConfig, remoteID string, vrfOf func(string) string) *dhcpRelay {
@@ -138,7 +145,7 @@ func newDHCPRelay(cfg *DHCPRelayConfig, remoteID string, vrfOf func(string) stri
 	return &dhcpRelay{cfg: cfg, remoteID: remoteID, vrfOf: vrfOf, log: slog.With("svc", "dhcp-relay"),
 		addr4: ifaceAddr4, addr6: ifaceAddr6,
 		ifConn: map[string]dhcpConn{}, ifConn6: map[string]dhcpConn{}, upConn: map[string]dhcpConn{}, upConn6: map[string]dhcpConn{},
-		counters: map[string]uint64{}}
+		counters: map[string]uint64{}, pd: map[netip.Prefix]RelayPDBinding{}}
 }
 
 func (r *dhcpRelay) count(k string) {
@@ -227,7 +234,8 @@ func (r *dhcpRelay) Run(ctx context.Context) error {
 		}
 		r.log.Info("relaying DHCPv6", "if", name, "servers", ri.Servers)
 	}
-	<-ctx.Done()
+	defer r.dropAllPD()
+	r.expirePDLoop(ctx)
 	return nil
 }
 
@@ -377,6 +385,9 @@ func (r *dhcpRelay) fromClient6(ifname string, p dhcpPkt) {
 	if p.src.Port() != 546 && p.b[0] != dh6RelayForw {
 		return
 	}
+	if p.b[0] == dh6Release || p.b[0] == dh6Decline {
+		r.releasedPD(p.b, p.src.Addr())
+	}
 	fwd, err := r.forward6(ifname, p.b, p.src.Addr())
 	if err != nil {
 		r.log.Debug("not relayed", "if", ifname, "err", err)
@@ -414,7 +425,8 @@ func (r *dhcpRelay) forward6(ifname string, msg []byte, peer netip.Addr) ([]byte
 		if len(msg) < 34 {
 			return nil, fmt.Errorf("short relay-forward")
 		}
-		if msg[1] >= 8 { // HOP_COUNT_LIMIT, RFC 8415 section 7.6
+		if msg[1] >= dh6HopLimit { // HOP_COUNT_LIMIT, RFC 8415 section 7.6
+			r.count("hop-limit6")
 			return nil, fmt.Errorf("hop count %d", msg[1])
 		}
 		hops = msg[1] + 1
@@ -431,10 +443,17 @@ func (r *dhcpRelay) forward6(ifname string, msg []byte, peer netip.Addr) ([]byte
 	l, pa := link.As16(), peer.As16()
 	b = append(b, l[:]...)
 	b = append(b, pa[:]...)
-	return appendDH6Opts(b, []dh6Opt{{o6IfaceID, []byte(ifname)}, {o6RelayMsg, msg}}), nil
+	opts := []dh6Opt{{o6IfaceID, []byte(ifname)}}
+	if r.cfg.RemoteID6 && r.remoteID != "" {
+		opts = append(opts, dh6Opt{o6RemoteID, encodeDH6RemoteID(0, r.remoteID)})
+	}
+	return appendDH6Opts(b, append(opts, dh6Opt{o6RelayMsg, msg})), nil
 }
 
 func (r *dhcpRelay) fromServer6(p dhcpPkt) {
+	if len(p.b) == 0 || p.b[0] != dh6RelayRepl {
+		return // for the DHCPv6 server sharing the socket
+	}
 	ifname, peer, inner, err := r.reply6(p.b)
 	if err != nil {
 		r.log.Debug("DHCPv6 reply not relayed", "err", err)
@@ -462,6 +481,7 @@ func (r *dhcpRelay) fromServer6(p dhcpPkt) {
 		return
 	}
 	r.count("to-client6")
+	r.learnPD(ifname, peer, inner, time.Now())
 }
 
 // reply6 unwraps a Relay-reply: the interface, the peer and the message for it.
@@ -533,6 +553,7 @@ func (r *dhcpRelay) Status() RelayStatus {
 		s.Counters[k] = v
 	}
 	r.mu.Unlock()
+	s.PD = r.pdBindings()
 	return s
 }
 

@@ -331,7 +331,10 @@ func renderDHCP(w func(int, string, ...any), sep func(), d *DHCPConfig, r *DHCPR
 		if r.NoCheck {
 			w(0, "no ip dhcp relay information check")
 		}
-		if r.Information || r.Policy != "" || r.NoCheck {
+		if r.RemoteID6 {
+			w(0, "ipv6 dhcp-relay option remote-id")
+		}
+		if r.Information || r.Policy != "" || r.NoCheck || r.RemoteID6 {
 			sep()
 		}
 	}

@@ -25,6 +25,13 @@ type dh6Binding struct {
 	IAID      uint32     `json:"iaid"`
 	State     string     `json:"state"`
 	Expires   time.Time  `json:"expires"`
+
+	// prefix delegation (dhcp6_pd.go): the delegated prefix, the pool, and the next hop
+	// of its route (Interface is then the interface towards it)
+	Prefix netip.Prefix `json:"prefix,omitzero"`
+	Pool   string       `json:"pool,omitempty"`
+	Via    netip.Addr   `json:"via,omitzero"`
+	VRF    string       `json:"vrf,omitempty"`
 }
 
 type dh6Pool struct {
@@ -34,6 +41,8 @@ type dh6Pool struct {
 	validUntil, preferredUntil time.Time
 	local                      map[netip.Addr]bool
 	leases                     map[netip.Addr]dh6Binding
+	pd                         *dh6PDState // shared by all pools (dhcp6_pd.go)
+	vrf                        string
 }
 
 func newDH6Pool(cfg DHCP6IfaceConf, duid []byte) *dh6Pool {
@@ -195,7 +204,7 @@ func (p *dh6Pool) assign(typ uint8, duid string, na dh6NA, now time.Time) []byte
 		if typ == dh6Solicit {
 			state, hold = "offered", min(valid, 60)
 		}
-		p.leases[a] = dh6Binding{p.cfg.Name, a, duid, na.id, state, now.Add(time.Duration(hold) * time.Second)}
+		p.leases[a] = dh6Binding{Interface: p.cfg.Name, Address: a, DUID: duid, IAID: na.id, State: state, Expires: now.Add(time.Duration(hold) * time.Second)}
 	}
 	binary.BigEndian.PutUint32(data[4:], pref/2)
 	binary.BigEndian.PutUint32(data[8:], pref*4/5)
@@ -206,7 +215,10 @@ func (p *dh6Pool) assign(typ uint8, duid string, na dh6NA, now time.Time) []byte
 
 // handle processes direct clients on this link. Validate all IA_NAs before
 // reserving any addresses so malformed packets cannot leave partial offers.
-func (p *dh6Pool) handle(m *dh6Msg, now time.Time) *dh6Msg {
+func (p *dh6Pool) handle(m *dh6Msg, now time.Time) *dh6Msg { return p.handleFrom(m, now, dh6Peer{}) }
+
+// handleFrom answers a client reached through peer (the next hop of delegated routes).
+func (p *dh6Pool) handleFrom(m *dh6Msg, now time.Time, peer dh6Peer) *dh6Msg {
 	client, server := m.get(o6ClientID), m.get(o6ServerID)
 	if len(client) > 130 || (len(client) < 2 && (m.Type != dh6InfoRequest || client != nil)) {
 		return nil
@@ -228,6 +240,8 @@ func (p *dh6Pool) handle(m *dh6Msg, now time.Time) *dh6Msg {
 		return nil
 	}
 	var nas []dh6NA
+	var pds []dh6IAPDReq
+	seenPD := map[uint32]bool{}
 	seen := map[uint32]bool{}
 	seenID := map[uint16]bool{}
 	for _, o := range m.Opts {
@@ -236,6 +250,15 @@ func (p *dh6Pool) handle(m *dh6Msg, now time.Time) *dh6Msg {
 				return nil
 			}
 			seenID[o.Code] = true
+		}
+		if o.Code == o6IAPD {
+			req, err := parseDH6PDReq(o.Data)
+			if err != nil || seenPD[req.id] || len(pds) >= 8 {
+				return nil
+			}
+			seenPD[req.id] = true
+			pds = append(pds, req)
+			continue
 		}
 		if o.Code != o6IANA {
 			continue
@@ -247,10 +270,14 @@ func (p *dh6Pool) handle(m *dh6Msg, now time.Time) *dh6Msg {
 		seen[na.id] = true
 		nas = append(nas, na)
 	}
-	if (m.Type == dh6InfoRequest && len(nas) != 0) || (m.Type != dh6InfoRequest && len(nas) == 0) {
+	if (m.Type == dh6InfoRequest && len(nas)+len(pds) != 0) || (m.Type != dh6InfoRequest && len(nas)+len(pds) == 0) ||
+		(m.Type == dh6Confirm && len(nas) == 0) {
 		return nil
 	}
 	p.expire(now)
+	if p.pd != nil {
+		p.pd.expire(now)
+	}
 	r := &dh6Msg{Type: dh6Reply, XID: m.XID}
 	r.add(o6ServerID, p.duid)
 	if client != nil {
@@ -283,6 +310,9 @@ func (p *dh6Pool) handle(m *dh6Msg, now time.Time) *dh6Msg {
 	}
 	for _, na := range nas {
 		r.add(o6IANA, p.assign(action, hex.EncodeToString(client), na, now))
+	}
+	for _, pd := range pds {
+		r.add(o6IAPD, p.assignPD(action, hex.EncodeToString(client), pd, now, peer))
 	}
 	if action == dh6Release || action == dh6Decline {
 		r.add(o6Status, dh6Status(0))

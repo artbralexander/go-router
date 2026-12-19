@@ -1845,6 +1845,7 @@ func buildIOSGrammar() map[string]*cliNode {
 	addTCPMSSGrammar(g)   // tunnels area (tcp_mss.go)
 	addFWGrammar(g)       // firewall: time ranges, policies
 	routingGrammar(g)
+	addDHCP6PDGrammar(g) // DHCP area: ipv6 local pool, ipv6 dhcp-relay (ios_dhcp6pd.go)
 	haGrammar(g)         // multi-WAN and HA: vrrp, wan uplink (ios_vrrp.go, ios_mwan.go)
 	addCfgMgmtGrammar(g) // configuration management (ios_cfgmgmt.go)
 	addSystemGrammar(g)  // system area: clock, NTP, logging, lines, banners (ios_system.go)
