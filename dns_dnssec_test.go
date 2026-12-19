@@ -91,26 +91,26 @@ func TestDNSSECValidation(t *testing.T) {
 		{"www.sec.test", dnsTypeA, 0, true, -1, "192.0.2.10"},
 		{"www.sec.test", dnsTypeAAAA, 0, true, -1, "2001:db8::10"},
 		{"mx.sec.test", dnsTypeMX, 0, true, -1, "10 www.sec.test."},
-		{"nx.sec.test", dnsTypeA, 3, true, -1, ""},                   // NXDOMAIN, NSEC
-		{"www.sec.test", dnsTypeTXT, 0, true, -1, ""},                // NODATA, NSEC
-		{"b.c.sec.test", dnsTypeA, 0, true, -1, ""},                  // empty non-terminal
-		{"x.wild.sec.test", dnsTypeA, 0, true, -1, "192.0.2.77"},     // wildcard, NSEC
-		{"x.wild.sec.test", dnsTypeAAAA, 0, true, -1, ""},            // wildcard NODATA
-		{"cname.sec.test", dnsTypeA, 0, true, -1, "www.n3.test"},     // CNAME into another zone
-		{"www.dname.sec.test", dnsTypeA, 0, true, -1, "n3.test."},    // DNAME, CNAME synthesized
-		{"www.n3.test", dnsTypeA, 0, true, -1, "192.0.2.10"},         // Ed25519
-		{"www.n3.test", dnsTypeTXT, 0, true, -1, ""},                 // NODATA, NSEC3
-		{"x.w.n3.test", dnsTypeA, 0, true, -1, "192.0.2.88"},         // wildcard, NSEC3
-		{"nx.n3.test", dnsTypeA, 3, false, -1, ""},                   // NXDOMAIN in an opt-out span: insecure
-		{"www.child.n3.test", dnsTypeA, 0, false, -1, "192.0.2.10"},  // unsigned delegation via opt-out
-		{"www.rsa.test", dnsTypeA, 0, true, -1, "192.0.2.10"},        // RSA/SHA-512
-		{"nx.rsa.test", dnsTypeA, 3, true, -1, ""},                   // NXDOMAIN, NSEC3 without opt-out
-		{"www.p384.test", dnsTypeA, 0, true, -1, "192.0.2.10"},       // ECDSA P-384
-		{"www.insec.test", dnsTypeA, 0, false, -1, "192.0.2.10"},     // unsigned delegation (NSEC)
-		{"www.unsup.test", dnsTypeA, 0, false, 1, "192.0.2.10"},      // unsupported algorithm: insecure
-		{"www.iter.test", dnsTypeA, 0, true, -1, "192.0.2.10"},       // signatures fine
-		{"nx.iter.test", dnsTypeA, 3, false, 27, ""},                 // 150 NSEC3 iterations: insecure
-		{"www.expired.test", dnsTypeA, 2, false, edeSigExpired, ""},  // bogus
+		{"nx.sec.test", dnsTypeA, 3, true, -1, ""},                  // NXDOMAIN, NSEC
+		{"www.sec.test", dnsTypeTXT, 0, true, -1, ""},               // NODATA, NSEC
+		{"b.c.sec.test", dnsTypeA, 0, true, -1, ""},                 // empty non-terminal
+		{"x.wild.sec.test", dnsTypeA, 0, true, -1, "192.0.2.77"},    // wildcard, NSEC
+		{"x.wild.sec.test", dnsTypeAAAA, 0, true, -1, ""},           // wildcard NODATA
+		{"cname.sec.test", dnsTypeA, 0, true, -1, "www.n3.test"},    // CNAME into another zone
+		{"www.dname.sec.test", dnsTypeA, 0, true, -1, "n3.test."},   // DNAME, CNAME synthesized
+		{"www.n3.test", dnsTypeA, 0, true, -1, "192.0.2.10"},        // Ed25519
+		{"www.n3.test", dnsTypeTXT, 0, true, -1, ""},                // NODATA, NSEC3
+		{"x.w.n3.test", dnsTypeA, 0, true, -1, "192.0.2.88"},        // wildcard, NSEC3
+		{"nx.n3.test", dnsTypeA, 3, false, -1, ""},                  // NXDOMAIN in an opt-out span: insecure
+		{"www.child.n3.test", dnsTypeA, 0, false, -1, "192.0.2.10"}, // unsigned delegation via opt-out
+		{"www.rsa.test", dnsTypeA, 0, true, -1, "192.0.2.10"},       // RSA/SHA-512
+		{"nx.rsa.test", dnsTypeA, 3, true, -1, ""},                  // NXDOMAIN, NSEC3 without opt-out
+		{"www.p384.test", dnsTypeA, 0, true, -1, "192.0.2.10"},      // ECDSA P-384
+		{"www.insec.test", dnsTypeA, 0, false, -1, "192.0.2.10"},    // unsigned delegation (NSEC)
+		{"www.unsup.test", dnsTypeA, 0, false, 1, "192.0.2.10"},     // unsupported algorithm: insecure
+		{"www.iter.test", dnsTypeA, 0, true, -1, "192.0.2.10"},      // signatures fine
+		{"nx.iter.test", dnsTypeA, 3, false, 27, ""},                // 150 NSEC3 iterations: insecure
+		{"www.expired.test", dnsTypeA, 2, false, edeSigExpired, ""}, // bogus
 		{"www.future.test", dnsTypeA, 2, false, edeSigNotYetValid, ""},
 		{"www.mismatch.test", dnsTypeA, 2, false, edeDNSKEYMissing, ""}, // DS does not match
 		{"nosig.sec.test", dnsTypeA, 2, false, edeRRSIGsMissing, ""},
