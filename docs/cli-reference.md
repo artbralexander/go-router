@@ -37,6 +37,9 @@ After `interface`, Tab and `?` also offer the types the router can create (`Loop
 | `show reload` | The scheduled reload, its reason and who scheduled it |
 | `show watchdog` | The watchdog device, its identity, timeout, keep-alives, health checks and any failing check (system.md#watchdog) |
 | `show login` | The web UI's failed-login limit (`login block-for` or the default), the password minimum length, and the source addresses blocked now |
+| `show event manager policy registered` | Each event manager applet: its event, runs, failures, events skipped while it ran, and the last run and result (system.md#event-manager) |
+| `show event manager history events`, `show event manager history events detail` | The last 32 applet runs: time, applet, trigger, duration, result; `detail` adds the full trigger and each run's output |
+| `event manager run NAME` | Run an applet with `event none` now |
 | `show kron schedule`, `show kron schedule detail` | Each kron occurrence: its schedule, the next run, runs, failures and the last result; `detail` adds the output of the last run |
 | `show processes cpu` | CPU use (5 s, 1 min, 5 min), load average, and Linux processes by PID |
 | `show processes cpu sorted` | The same, busiest first |
@@ -518,7 +521,7 @@ any L2VPN configuration they print `% L2VPN is not configured`.
 | `show wireguard mesh sites` | Show every known site with certificate expiry |
 | `show policy-map` | [QoS](qos.md) policy-maps and their classes' actions (and `show policy-map type inspect ...` for the zone firewall) |
 | `show policy-map WORD` | One QoS policy-map |
-| `show policy-map interface` | Every attached QoS policy, per interface and direction: each class's classified packets and bytes, the policer's conformed and exceeded counters and actions, and the queue (HTB classid, rate, ceiling, depth, drops, overlimits, packets and bytes sent, its queue discipline); `% queues not in place: REASON` when the queues could not be built |
+| `show policy-map interface` | Every attached QoS policy, per interface and direction: each class's classified packets and bytes, the policer's conformed and exceeded counters and actions, and the queue (HTB classid, rate, ceiling, depth, drops, overlimits, packets and bytes sent, its queue discipline; for a `random-detect` class the random and tail drops); `% queues not in place: REASON` when the queues could not be built |
 | `show policy-map interface WORD` | The same for one interface |
 | `show class-map` | QoS class-maps and their match lines |
 | `show class-map WORD` | One QoS class-map |
@@ -569,7 +572,7 @@ any L2VPN configuration they print `% L2VPN is not configured`.
 | `show ip nat translations inside A.B.C.D`, `show ip nat translations outside A.B.C.D` | The translations of one inside host (inside local address), or to one outside host |
 | `show ip nat translations vrf WORD`, `show ip nat translations vrf WORD verbose` | The static translations and connections of one VRF's statements (`vrf default`: of the global table's); verbose names the zone and VRF ([nat.md](nat.md#inside-hosts-in-vrfs)) |
 | `show ip nat translations verbose`, `show ip nat translations tcp verbose`, `show ip nat translations udp verbose`, `show ip nat translations icmp verbose`, `show ip nat translations inside A.B.C.D verbose`, `show ip nat translations outside A.B.C.D verbose` | The same with time left, TCP state, flags, packets, bytes and the conntrack id |
-| `show ip nat statistics` | Active translations, inside and outside interfaces, hairpin, per statement the translations made (inbound, outbound, hairpin) and exempted, pool use, connection table size; `GET /api/nat/statistics` |
+| `show ip nat statistics` | Active translations, inside and outside interfaces, hairpin, per statement the translations made (inbound, outbound, hairpin) and exempted, pool use (for a pool without `overload`: allocated addresses, misses and each host's binding), connection table size; `GET /api/nat/statistics` |
 | `show nat66 translations`, `show nat66 translations verbose` | Translated IPv6 connections (NAT66) |
 | `show conntrack`, `show conntrack detail` | The connection table: protocol, both tuples, TCP state, seconds left, flags (`detail`: ids, marks, zones, per-direction counters); `GET /api/conntrack` |
 | `show conntrack ipv4`, `show conntrack ipv6`, `show conntrack nat`, `show conntrack protocol WORD`, `show conntrack address WORD`, `show conntrack source WORD`, `show conntrack destination WORD`, `show conntrack port <1-65535>`, `show conntrack zone <0-65535>`, `show conntrack vrf WORD` | Filtered: by family, translated only, protocol name or number, an address or prefix at either end, the originator, the original destination, a port, a zone, the zone of a VRF's NAT statements |
@@ -906,6 +909,9 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/system/reload/cancel` | POST (local socket only): `reload cancel` |
 | `/api/system/watchdog` | `show watchdog`: `configured`, `device`, `identity`, `timeout`, `armed`, `healthy`, `failing`, `keepalives`, `last_keepalive`, `error`, `checks` |
 | `/api/system/login` | `show login`: `configured`, `block` (`block_for`, `attempts`, `within`), `password_min_length`, `blocked` |
+| `/api/event-manager` | `show event manager policy registered`: per applet `name`, `event`, `runs`, `failures`, `skipped`, `running`, `last_run`, `last_result` |
+| `/api/event-manager/history` | `show event manager history events`: per run `time`, `applet`, `trigger`, `duration_seconds`, `result`, `output` |
+| `/api/event-manager/run` | POST `?name=APPLET` (local socket only): `event manager run NAME` |
 | `/api/system/kron` | `show kron schedule`: per occurrence `name`, `schedule`, `next`, `done`, `runs`, `failures`, `last_run`, `last_result`, `last_output` |
 | `/metrics` | Prometheus text for the WireGuard mesh, only on the `metrics listen` address (not on the API socket). On the web listener, with `ip http metrics`: the router's metrics (monitoring.md) |
 

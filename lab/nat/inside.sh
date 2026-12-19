@@ -169,6 +169,28 @@ check "back to the interface statement" cfg -c "no ip nat inside source list 1 p
   -c "ip nat inside source list 1 interface wan0 overload"
 check "the pool is gone" sh -c '! nft list table ip bgprouter_nat | grep -q "10.2.0.50"'
 
+echo "== one-to-one pool (without overload) =="
+check "list 1 through a pool of one address without overload" cfg -c "no ip nat inside source list 1 interface wan0 overload" \
+  -c "ip nat pool ONE 10.2.0.60 10.2.0.60 prefix-length 24" -c "ip nat inside source list 1 pool ONE"
+check "the pool's chain translates through the router's map" sh -c 'nft list table ip bgprouter_nat | grep -q "snat to ip saddr map @np0"'
+check "the first host gets the pool address" seen wan 10.2.0.60 ns srv ping -c3 -W2 10.2.0.2
+check "show ip nat statistics shows the binding" sh -c 'bgprouter cli -c "show ip nat statistics" | tee /dev/stderr | grep -q "10.1.0.2 -> 10.2.0.60"'
+seen wan 10.2.0.60 ns cli ping -c2 -W1 10.2.0.2; r=$?
+check "a second host is not translated while the address is taken" [ "$r" != 0 ]
+seen wan 10.1.0.3 ns cli ping -c2 -W1 10.2.0.2; r=$?
+check "and nothing leaks untranslated" [ "$r" != 0 ]
+check "the misses are counted" sh -c 'bgprouter cli -c "show ip nat statistics" | grep -Eq "misses [1-9]"'
+check "clear ip nat translation * frees the address" sh -c 'bgprouter cli -c "clear ip nat translation *" | grep -q "translations cleared"'
+check "now the second host gets it" seen wan 10.2.0.60 ns cli ping -c3 -W2 10.2.0.2
+check "the binding moved" sh -c 'bgprouter cli -c "show ip nat statistics" | grep -q "10.1.0.3 -> 10.2.0.60"'
+cfg -c "access-list 9 permit 10.9.0.0 0.0.0.255" >/dev/null
+check "a reload of the ruleset keeps the binding" sh -c 'nft list map ip bgprouter_nat np0 | grep -q "10.1.0.3 : 10.2.0.60"'
+check "the bound host keeps working after the reload" seen wan 10.2.0.60 ns cli ping -c2 -W2 10.2.0.2
+check "back to the interface statement" cfg -c "no ip nat inside source list 1 pool ONE" -c "no ip nat pool ONE 10.2.0.60 10.2.0.60 prefix-length 24" \
+  -c "no access-list 9 permit 10.9.0.0 0.0.0.255" -c "ip nat inside source list 1 interface wan0 overload"
+check "the pool's chain is gone" sh -c '! nft list table ip bgprouter_nat | grep -q np0'
+check "the interface statement works again" seen wan 10.2.0.1 ns cli ping -c2 -W2 10.2.0.2
+
 echo "== conntrack exclusion (notrack) =="
 ns wan sh -c "nft add table ip udpseen; nft add chain ip udpseen in '{ type filter hook input priority -10; }'; nft add rule ip udpseen in udp dport 7777 ip saddr 10.1.0.2 counter; nft add rule ip udpseen in udp dport 7778 ip saddr 10.2.0.1 counter"
 udpseen() { ns wan nft list table ip udpseen | grep "dport $1" | grep -q "counter packets [1-9]"; }

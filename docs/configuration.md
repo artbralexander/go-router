@@ -179,7 +179,21 @@ kron policy-list NIGHTLY
  cli archive config
 kron occurrence BACKUP at 02:30 recurring   ! or: in [[DD:]HH:]MM; at HH:MM [mon..sun]; oneshot
  policy-list NIGHTLY
+event manager applet VRRP-MASTER       ! IOS EEM applet: one event, actions in label order
+ event syslog pattern "VRRP state interface=eth1 group=10 .* state=Master" occurs 1 period 60 maxrun 60
+ action 1.0 syslog msg "now master: $_syslog_msg"
+ action 2.0 cli command "clear ip nat translation *"
+ action 3.0 wait 2
+ action 4.0 script /config/scripts/master.sh eth1   ! extension: a program, run as root
+event manager applet UPLINK
+ event track 1 state down              ! or: event none [maxrun S] (event manager run NAME)
+ action 1 cli command "show wan uplinks"
 ```
+
+`event manager applet` runs actions on a log line (`event syslog pattern`), a track
+object's change (`event track`) or by hand (`event none`, `event manager run NAME`); see
+[system.md](system.md#event-manager) for the events, the actions, `maxrun` and the
+variables.
 
 `watchdog` (our own command), `kron`, `security passwords min-length`, `login block-for`,
 `session-limit` and `service timestamps` are explained in [system.md](system.md); each has
@@ -2768,6 +2782,8 @@ ip nat inside source list 1 interface eth0 overload
 ip nat pool PUBLIC 203.0.113.10 203.0.113.12 netmask 255.255.255.0   ! or prefix-length 24
 ip nat pool STICKY 203.0.113.30 203.0.113.39 prefix-length 24 persistent fully-random ! extension: allocation options (nat.md)
 ip nat inside source list 2 pool PUBLIC overload
+ip nat pool ONE 203.0.113.40 203.0.113.43 prefix-length 24
+ip nat inside source list 3 pool ONE                                 ! no overload: one pool address per inside host (nat.md)
 ip nat inside source static 192.168.1.20 203.0.113.20                ! one-to-one
 ip nat inside source static tcp 192.168.1.5 443 interface eth0 8443  ! port forward
 ip nat inside source static tcp 192.168.1.6 80 203.0.113.21 80 extendable

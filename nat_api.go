@@ -147,6 +147,11 @@ type NATPoolStats struct {
 	End       string `json:"end"`
 	Addresses int    `json:"addresses"`
 	InUse     int    `json:"in_use"` // addresses with a translation now
+	// one-to-one pools (without overload, nat_pool11.go)
+	Type      string       `json:"type,omitempty"` // "one-to-one"
+	Allocated int          `json:"allocated,omitempty"`
+	Misses    uint64       `json:"misses,omitempty"` // hosts refused: no address free
+	Bindings  []NATBinding `json:"bindings,omitempty"`
 }
 
 // NATStatistics is "show ip nat statistics".
@@ -381,6 +386,7 @@ func natStatistics(c *Config, counters map[string]uint64, es []CTEntry) NATStati
 			p.InUse = len(m)
 		}
 	}
+	natBind.stats(st.Pools)
 	return st
 }
 
@@ -469,6 +475,9 @@ func (r *Router) apiConntrackClear(w http.ResponseWriter, req *http.Request) {
 		http.Error(w, err.Error(), 500)
 		return
 	}
+	if f.Family != "ipv6" {
+		natBind.expire(true) // one-to-one bindings without connections now (nat_pool11.go)
+	}
 	apiJSON(w, ctClearResult{n})
 }
 
@@ -543,6 +552,9 @@ func (r *Router) apiNATClear(w http.ResponseWriter, req *http.Request) {
 	if err != nil && n == 0 {
 		http.Error(w, err.Error(), 500)
 		return
+	}
+	if f.Family == "ipv4" {
+		natBind.expire(true) // one-to-one bindings without connections now (nat_pool11.go)
 	}
 	apiJSON(w, ctClearResult{n})
 }

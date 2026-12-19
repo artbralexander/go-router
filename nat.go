@@ -45,6 +45,8 @@ type SourceNAT struct {
 	Interface string `json:"interface,omitempty"`
 	Pool      string `json:"pool,omitempty"`
 	VRF       string `json:"vrf,omitempty"` // inside VRF (nat_vrf.go)
+	// NoOverload: a pool without "overload", one address per inside host (nat_pool11.go)
+	NoOverload bool `json:"no_overload,omitempty"`
 }
 
 // StaticNAT is "ip nat inside source static". With a protocol it forwards one
@@ -431,7 +433,11 @@ func compileNAT(c *FirewallConfig, inVRF func(string) bool) (natRules, error) {
 		}
 	}
 
-	var groups []string // network object groups the access lists use
+	var groups []string  // network object groups the access lists use
+	var poolChains []int // one-to-one pools whose chain is written
+	if err := checkNATOneToOne(c); err != nil {
+		return out, err
+	}
 	for i, r := range c.SourceNAT {
 		if (r.Interface == "") == (r.Pool == "") {
 			return out, fmt.Errorf("source nat list %s: give an interface or a pool", r.List)
@@ -478,6 +484,14 @@ func compileNAT(c *FirewallConfig, inVRF func(string) bool) (natRules, error) {
 				continue
 			}
 			match, action = "oifname "+wan, fmt.Sprintf("snat to %s-%s", addrs[0], addrs[len(addrs)-1])+poolFlags(c.NATPools, r.Pool)
+			if r.NoOverload { // nat_pool11.go
+				idx := slices.IndexFunc(c.NATPools, func(p NATPool) bool { return p.Name == r.Pool })
+				action = "jump " + natPoolMap(idx)
+				if !slices.Contains(poolChains, idx) {
+					poolChains = append(poolChains, idx)
+					out.lists = append(out.lists, natPoolChain(idx, r.Pool))
+				}
+			}
 		}
 		id := fmt.Sprintf("list %d", i+1)
 		name := fmt.Sprintf("list_%d", i+1)

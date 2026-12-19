@@ -66,6 +66,36 @@ keeps its address. `random` and `fully-random` exclude each other. The options a
 `ip nat inside source ... pool NAME` statements only; the interface form (`masquerade`)
 takes none. Changing them reloads the ruleset; existing connections keep their translation.
 
+### Pools without overload (one address per host)
+
+`ip nat inside source list L pool NAME` without `overload` is IOS's dynamic one-to-one
+translation: each inside host gets an address of the pool to itself, and the outside sees
+that address with the host's own ports. Use it when a few hosts each need their own public
+address from a small block, without static translations.
+
+```
+ip nat pool PUB 203.0.113.10 203.0.113.13 prefix-length 29
+ip nat inside source list 1 pool PUB
+```
+
+- A host gets the lowest free address with its first packet. nftables cannot allocate from
+  a pool, so the router does: the first packet is dropped while the router binds the host
+  (within 250 ms), and the host's retransmission goes out translated. A TCP connect or a
+  ping takes about one second longer for the first connection of a host.
+- The binding stays while the host has connections, and for `ip nat translation timeout`
+  seconds (24 hours if not set, as on IOS) after the last one. `clear ip nat translation *`
+  (or any clear) releases at once the bindings left without connections.
+- When every address is taken, further hosts are **not translated and their packets are
+  dropped**, never sent with their inside address. `show ip nat statistics` counts these
+  as *misses*: each packet of such a host asks again.
+- `show ip nat statistics` lists each binding (`10.0.0.5 -> 203.0.113.10, idle 12s`) and
+  the allocation (`type one-to-one, allocated 1 (25%), misses 0`).
+- Bindings survive reloads of the ruleset, not a restart of the router (the connections
+  keep their translation in conntrack; a host whose connections all end is bound anew).
+- Limits: a pool is used with or without `overload`, not both (rejected); no `vrf`, no
+  route-map form, no allocation options on such a pool; outside hosts cannot open
+  connections to a bound address (IOS allows it while the binding lasts).
+
 ### Access lists, exemptions and object groups
 
 The list may be a standard list (`access-list 1-99`, `ip access-list standard NAME`) or an
@@ -504,7 +534,7 @@ connections must take the new translation.
 
 ## Not supported
 
-`ip nat outside source`, pools without `overload`, route-map `set` clauses and matches
+`ip nat outside source`, pools without `overload` with `vrf` or a route-map, route-map `set` clauses and matches
 other than `match ip address` and `match interface` in route-map NAT,
 `vrf NAME` with an outside interface in another VRF than the global table for static
 translations, NAT66 per VRF, NPTv6 between prefixes of different lengths, and the
@@ -516,6 +546,7 @@ translation of addresses inside ICMPv6 error messages by NPTv6.
 |---|---|
 | Nothing is translated | `show ip nat statistics`: both an inside and an outside interface must be listed, and the statement's counter must grow. A statement whose list or pool does not exist, or whose interface is not `ip nat outside`, does nothing. `show firewall` shows the NAT table. |
 | A host is not translated | `show ip nat statistics`: a growing *Exempt* count means a `deny` line of the list matched. |
+| A host behind a pool without `overload` cannot reach anything | `show ip nat statistics`: *misses* growing means every pool address is bound to another host. Bindings are released `ip nat translation timeout` seconds after a host's last connection (24 hours by default); `clear ip nat translation *` releases idle ones at once. The log says `nat: one-to-one pool binding not installed` when nft refused a binding. |
 | A port forward does not answer from the outside | `show ip nat translations` must list it; `show conntrack destination OUTSIDE-ADDR port N` shows whether connections arrive. The server's default route must point at the router. |
 | A port forward works from outside but not from the LAN | Configure `ip nat hairpin`. |
 | Connections use the wrong uplink after a failover | They keep their translation: `clear ip nat translation *`. |
@@ -536,4 +567,5 @@ group and an exemption, port forwards and a port range, hairpin, NAT66, two VRFs
 one uplink (the same UDP tuple from both at once, the answers reaching each, a static
 translation into each, `show`/`clear ... vrf`), a TCP connection
 that keeps running through firewall, NAT and interface changes with the same conntrack
-entry, the show and clear commands, the timeouts and their restoration, and removal.
+entry, the show and clear commands, the timeouts and their restoration, a pool without
+`overload` (binding, exhaustion with nothing leaking, release by clear, reload), and removal.
