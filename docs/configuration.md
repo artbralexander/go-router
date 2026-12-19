@@ -1518,6 +1518,42 @@ interface eth2
  ip ospf authentication key-chain NAME          ! HMAC-SHA (RFC 5709) or MD5 keys from a key chain
 ```
 
+### OSPF over unnumbered links
+
+```
+interface Loopback0
+ ip address 10.255.0.1 255.255.255.255
+ ip ospf 1 area 0                    ! advertises the address the links borrow
+ ipv6 address 2001:db8::1/128
+ ipv6 ospf 1 area 0
+interface eth1
+ ip unnumbered Loopback0             ! eth1 gets 10.255.0.1/32 and no subnet
+ ip ospf 1 area 0
+ ip ospf network point-to-point      ! optional: an unnumbered link always runs as point-to-point
+ ipv6 ospf 1 area 0                  ! OSPFv3 needs only the link-local address
+interface eth2
+ ip unnumbered Loopback0             ! several links may borrow the same address
+ ip ospf 1 area 0
+```
+
+The other end must run the link as point-to-point too: IOS with `ip unnumbered` and
+`ip ospf network point-to-point`, FRR with the same /32 on `lo` and on the interface and
+`ip ospf network point-to-point`. OSPF names each unnumbered link by its ifindex in the
+router LSA and installs routes through it as `onlink`. `show ip ospf interface` prints
+`Interface is unnumbered, using address 10.255.0.1`.
+
+Reverse-path filtering decides whether the first packets get through. The neighbor's
+address is on no subnet of the link, so until OSPF has installed a route back to it,
+a kernel with `rp_filter` on drops its hellos and ARP requests: strict mode (1)
+always, loose mode (2) unless some route covers the address, such as a default route.
+The VM image and the installed system set `rp_filter` to 0 on every interface, so the
+router itself is not affected. Where bgprouter runs on another Linux host, and on a
+Linux neighbor such as FRR, set `net.ipv4.conf.all.rp_filter` and the interface's own
+value to 0 (the kernel uses the higher of the two). `ip verify unicast source
+reachable-via rx` on an unnumbered interface can drop the same packets, so leave it off
+there.
+See [routing](routing.md#ospfv2).
+
 ### OSPF point-to-multipoint and non-broadcast networks
 
 ```

@@ -538,8 +538,8 @@ func (o *OSPF) spfArea(a *ospfArea) *areaTree {
 
 func (o *OSPF) ifaceInArea(a *ospfArea, addr uint32) *ospfIface {
 	for _, i := range a.ifaces {
-		if addrToU32(i.ifc.Addr) == addr {
-			return i
+		if i.unnum && uint32(i.ifc.Index) == addr || !i.unnum && addrToU32(i.ifc.Addr) == addr {
+			return i // an unnumbered link is named by its ifindex (RFC 2328 12.4.1.1)
 		}
 	}
 	return nil
@@ -763,7 +763,7 @@ func (o *OSPF) spf() {
 		if r.kind == routeExt2 {
 			metric = r.e2
 		}
-		routes[p] = &Route{Prefix: p, NextHop: ps[0].Addr, Ifindex: ps[0].Ifindex, Alt: ps[1:], Proto: "ospf", Distance: o.cfg.routeDistance(r.kind == routeIntra, r.kind == routeInter), Metric: metric}
+		routes[p] = &Route{Prefix: p, NextHop: ps[0].Addr, Ifindex: ps[0].Ifindex, Alt: ps[1:], Proto: "ospf", Distance: o.cfg.routeDistance(r.kind == routeIntra, r.kind == routeInter), Metric: metric, Onlink: nhOnlink(r.nhs)}
 	}
 	o.routes = routes
 	o.table, o.asbrs = tbl, asbrs

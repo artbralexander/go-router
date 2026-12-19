@@ -110,6 +110,10 @@ type ospfIface struct {
 	// point-to-multipoint and non-broadcast networks (ospf_p2mp.go)
 	p2mp, nbma     bool
 	polls, replied map[netip.Addr]time.Time
+	// unnum: an unnumbered link (a /32 on a non-loopback interface, as "ip unnumbered"
+	// leaves it). It runs as point-to-point (RFC 2328 8.1, 12.4.1.1): packets go to
+	// AllSPFRouters, the router LSA names it by ifindex, and routes through it are on-link.
+	unnum bool
 }
 
 type ospfNbr struct {
@@ -191,7 +195,14 @@ func (o *OSPF) initIface(ctx context.Context, ic OSPFIfaceConf) (*ospfIface, err
 	i := &ospfIface{area: aid, ar: o.areaFor(aid), cfg: ic, ifc: info, cost: 10, prio: 1, nbrs: map[netip.Addr]*ospfNbr{}, authSeq: map[uint32]uint32{},
 		p2p: ic.Network == "point-to-point", passive: ic.Passive || info.Loop || o.cfg.passiveByDefault(info.Name, ic.Address)}
 	i.cost = ospfIfCost(ic.Cost, info.Name, o.cfg.RefBandwidth) // ospf_autocost.go
-	i.setNetKind()                                              // ospf_p2mp.go
+	if i.unnum = !i.passive && isUnnumbered(info); i.unnum {
+		if ic.Network != "" && ic.Network != "point-to-point" {
+			o.log.Warn("unnumbered interface runs as point-to-point", "if", info.Name, "network", ic.Network)
+		}
+		i.p2p = true
+	} else {
+		i.setNetKind() // ospf_p2mp.go
+	}
 	if ic.Priority != nil {
 		i.prio = uint8(*ic.Priority)
 	}
@@ -355,6 +366,11 @@ func (o *OSPF) send(i *ospfIface, dst netip.Addr, typ uint8, body []byte) {
 	}
 	if conn == nil {
 		return
+	}
+	if i.unnum && !dst.IsMulticast() {
+		// the neighbor's address is on no subnet of the link: everything goes to
+		// AllSPFRouters, as RFC 2328 has it for point-to-point networks
+		dst = allSPFRouters
 	}
 	pkt := sealOSPF(buildOSPF(typ, o.rid, i.area, body), i.cfg.Auth, nextCryptoSeq())
 	if pkt == nil { // no key of the key chain may sign now (ospf_keychain.go)
@@ -1300,12 +1316,18 @@ func (o *OSPF) areaLinks(a *ospfArea, want map[lsaKey][]byte) []routerLink {
 				}
 			}
 		case i.p2p:
+			data := addrToU32(i.ifc.Addr)
+			if i.unnum {
+				data = uint32(i.ifc.Index) // RFC 2328 12.4.1.1: an unnumbered link's MIB-II ifIndex
+			}
 			for _, n := range i.nbrs {
 				if n.full() {
-					links = append(links, routerLink{ID: n.rid, Data: addrToU32(i.ifc.Addr), Type: linkP2P, Metric: i.cost})
+					links = append(links, routerLink{ID: n.rid, Data: data, Type: linkP2P, Metric: i.cost})
 				}
 			}
-			links = append(links, stub)
+			if !i.unnum { // an unnumbered link has no subnet to advertise
+				links = append(links, stub)
+			}
 		default:
 			full := 0
 			drFull := false
@@ -1476,6 +1498,35 @@ type ospfNH struct {
 	ifc  *ospfIface
 }
 
+// isUnnumbered reports whether an interface is an unnumbered link: a /32 IPv4
+// address on an interface that is not a loopback, the borrowed address that
+// "ip unnumbered" leaves. Its neighbors' addresses are on no subnet of the link.
+func isUnnumbered(info *ifaceInfo) bool {
+	return !info.Loop && info.Addr.Is4() && info.Bits == 32
+}
+
+// nhOnlink reports whether a route through these next hops must be installed as
+// on-link: one of them leaves through an unnumbered interface, where the kernel
+// has no subnet that contains the neighbor's address.
+func nhOnlink(nhs []ospfNH) bool {
+	for _, n := range nhs {
+		if n.ifc == nil {
+			continue
+		}
+		if n.ifc.unnum && n.addr.IsValid() {
+			return true
+		}
+		if v := n.ifc.virt; v != nil {
+			for _, m := range v.nhs {
+				if m.ifc != nil && m.ifc.unnum {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
 // linksBack reports whether w has a link back to v (two-way check).
 func linksBack(w, v *spfVertex) bool {
 	if w.key.Type == lsaNetwork {
@@ -1516,16 +1567,20 @@ type OSPFNeighborStatus struct {
 
 type OSPFIfaceStatus struct {
 	Name    string `json:"name"`
-	Address string `json:"address"`
-	State   string `json:"state"`
-	Type    string `json:"type"`
-	Cost    uint16 `json:"cost"`
-	DR      string `json:"dr"`
-	BDR     string `json:"bdr"`
-	Nbrs    int    `json:"neighbors"`
-	Area    string `json:"area,omitempty"`
-	Auth    string `json:"auth,omitempty"`     // ospf_keychain.go
-	LDPSync string `json:"ldp_sync,omitempty"` // ldp_igp_sync.go
+	Address string `json:"address"` // the interface's address with its prefix length
+	// Unnumbered: a /32 borrowed from another interface ("ip unnumbered"); the
+	// link runs as point-to-point and is named by ifindex in the router LSA.
+	Unnumbered bool   `json:"unnumbered,omitempty"`
+	IfIndex    int    `json:"ifindex,omitempty"`
+	State      string `json:"state"`
+	Type       string `json:"type"`
+	Cost       uint16 `json:"cost"`
+	DR         string `json:"dr"`
+	BDR        string `json:"bdr"`
+	Nbrs       int    `json:"neighbors"`
+	Area       string `json:"area,omitempty"`
+	Auth       string `json:"auth,omitempty"`     // ospf_keychain.go
+	LDPSync    string `json:"ldp_sync,omitempty"` // ldp_igp_sync.go
 }
 
 type OSPFLSAStatus struct {
@@ -1570,7 +1625,7 @@ func (o *OSPF) Status() OSPFStatus {
 	for _, i := range o.ifaces {
 		dead := o.deadFor(i)
 		t := i.netTypeName() // ospf_p2mp.go
-		is := OSPFIfaceStatus{Name: i.ifc.Name, Address: i.ifc.Prefix.String(), State: i.state, Type: t, Cost: i.cost, Nbrs: len(i.nbrs), Area: u32ToAddr(i.area).String(),
+		is := OSPFIfaceStatus{Name: i.ifc.Name, Address: netip.PrefixFrom(i.ifc.Addr, i.ifc.Bits).String(), Unnumbered: i.unnum, IfIndex: i.ifc.Index, State: i.state, Type: t, Cost: i.cost, Nbrs: len(i.nbrs), Area: u32ToAddr(i.area).String(),
 			Auth: ospfAuthText(i.cfg.Auth, time.Now().UTC())}
 		_, is.LDPSync = o.ldpSyncWanted(i, time.Now()) // ldp_igp_sync.go
 		if i.dr.IsValid() {

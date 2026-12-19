@@ -60,7 +60,7 @@ func (l *ospf6Lab) isDown(iface string) bool {
 
 type labIf6 struct {
 	seg   string
-	addr  string // global address/length
+	addr  string // global address/length ("": link-local only)
 	ll    string // link-local address
 	area  string
 	cost  int
@@ -90,9 +90,11 @@ func (l *ospf6Lab) router(name, rid string, cfg OSPF6Config, ifs ...labIf6) *OSP
 	infos := map[string]*ifaceInfo{}
 	segOf := map[string]string{}
 	for n, f := range ifs {
-		p := netip.MustParsePrefix(f.addr)
 		nm := name + "-" + string(rune('a'+n))
-		info := &ifaceInfo{Name: nm, Index: 10 + n, MTU: 1500, Addr6: []netip.Prefix{p}, Loop: f.loop}
+		info := &ifaceInfo{Name: nm, Index: 10 + n, MTU: 1500, Loop: f.loop}
+		if f.addr != "" {
+			info.Addr6 = []netip.Prefix{netip.MustParsePrefix(f.addr)}
+		}
 		if f.ll != "" {
 			info.LL = netip.MustParseAddr(f.ll)
 		}
