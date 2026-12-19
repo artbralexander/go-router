@@ -355,5 +355,5 @@ func (r *Router) isisUnit() *unit {
 	}, isisRestartReason,
 		func(c *Config) (*ISIS, error) { return newISIS(c.ISIS, c.routerID, r.mrib) },
 		func(s *ISIS, b *BFD) { s.mu.Lock(); s.bfd = b; s.mu.Unlock() },
-		func(*ISISConfig) []string { return nil })
+		isisRouteMaps) // isis_redist.go
 }

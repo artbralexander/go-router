@@ -2974,7 +2974,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 			}
 		}
 		for _, r := range is.Redistribute {
-			w(1, "redistribute %s", r)
+			w(1, "%s", igpRedistLine(r, is.RedistOptions[r])) // protocols area (isis_redist.go)
 		}
 		sep()
 	}

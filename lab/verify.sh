@@ -185,6 +185,11 @@ wait_for 30 "FRR-OSPF: auto-cost reference-bandwidth 1000: 10.95.0.0/24 costs 10
 check "go-router: the configured cost of eth5 is kept" sh -c 'docker exec go-router bgprouter cli -c "show ip ospf interface" | grep -A2 "^eth5" | grep -q "Cost: 10$"'
 docker exec go-router bgprouter cli -c "configure terminal" -c "router ospf 1" -c "no auto-cost reference-bandwidth 1000" -c "end" >/dev/null 2>&1
 wait_for 30 "FRR-OSPF: back to [20] without auto-cost" sh -c 'docker exec frr-ospf vtysh -c "show ip ospf route" | grep -qE "^N +10\.95\.0\.0/24 +\[20\]"'
+docker exec go-router bgprouter cli -c "configure terminal" -c "router isis" -c "redistribute bgp metric 500" -c "end" >/dev/null 2>&1
+wait_for 30 "FRR-ISIS: redistribute bgp metric 500 (500 + link 10)" sh -c 'docker exec frr-isis vtysh -c "show ip route 192.168.1.0/24" | grep -q "metric 510"'
+check "IS-IS adjacency stays Up through the redistribute change" sh -c 'docker exec frr-isis vtysh -c "show isis neighbor" | grep -q "go-router.*Up"'
+docker exec go-router bgprouter cli -c "configure terminal" -c "router isis" -c "redistribute bgp" -c "end" >/dev/null 2>&1
+wait_for 30 "FRR-ISIS: back to metric 20 without the option" sh -c 'docker exec frr-isis vtysh -c "show ip route 192.168.1.0/24" | grep -q "metric 20"'
 docker exec go-router bgprouter cli -c "configure terminal" -c "router bgp 65001" -c "bgp graceful-shutdown" -c "end" >/dev/null 2>&1
 wait_for 20 "FRR: bgp graceful-shutdown marks our routes (GRACEFUL_SHUTDOWN community)" sh -c 'docker exec frr-bgp vtysh -c "show ip bgp 172.16.0.0/24" | grep -q "graceful-shutdown"'
 check "go-router: graceful-shutdown sets local preference 0 on eBGP routes in" sh -c 'docker exec go-router bgprouter cli -c "show ip bgp 192.168.1.0/24" | grep -q "localpref 0"'

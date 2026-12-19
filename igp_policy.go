@@ -351,4 +351,8 @@ func (o *OSPF6) externals(set map[netip.Prefix]Route) map[netip.Prefix]igpExtern
 }
 
 // setPolicy: IS-IS has no route-maps; it satisfies igpUnit.
-func (s *ISIS) setPolicy(*routePolicy) {}
+func (s *ISIS) setPolicy(p *routePolicy) {
+	s.mu.Lock()
+	s.pol = p
+	s.mu.Unlock()
+}

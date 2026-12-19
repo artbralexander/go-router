@@ -526,6 +526,9 @@ flooding and origination, [isis_spf.go](../isis_spf.go), [isis_auth.go](../isis_
   domain authentication. Multipath, narrow metrics, SHA authentication and leaking are
   covered by in-process tests (`isis_test.go`, two or more speakers over an in-memory
   network) only.
+- Redistributed prefixes are carried at the redistribution level with metric 10, or the
+  `metric N` of their `redistribute` line; a `route-map` there filters them and can set the
+  metric ([isis_redist.go](../isis_redist.go)).
 - Not implemented: multi-topology IPv6, segment routing, graceful restart, LFA.
 
 Show commands: `show isis summary|interface [detail]|neighbors [detail]|database

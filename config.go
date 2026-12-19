@@ -353,6 +353,8 @@ type ISISConfig struct {
 	LeakL2L1       bool            `json:"leak_level2_into_level1,omitempty"`
 	IgnoreLSPError bool            `json:"ignore_lsp_errors,omitempty"`
 	Interfaces     []ISISIfaceConf `json:"interfaces"`
+	// RedistOptions: per protocol "metric N" and "route-map NAME" (protocols area, isis_redist.go).
+	RedistOptions map[string]IGPRedist `json:"redistribute_options,omitempty"`
 }
 
 type ISISIfaceConf struct {
@@ -602,6 +604,9 @@ func parseConfig(data []byte) (*Config, error) {
 		}
 	}
 	if err := c.validateOSPF6(); err != nil {
+		return nil, err
+	}
+	if err := c.validateISISRedist(); err != nil { // protocols area (isis_redist.go)
 		return nil, err
 	}
 	if err := c.validateISIS(); err != nil {

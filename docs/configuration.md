@@ -1410,7 +1410,7 @@ router isis
  set-attached-bit | ignore-attached-bit | ignore-lsp-errors
  redistribute isis level-2 into level-1        ! leak L2 routes into L1
  passive-interface IF|ADDRESS
- redistribute connected|static|bgp|ospf|dhcp
+ redistribute connected|static|bgp|ospf|dhcp [metric 0-16777215] [route-map NAME]
 !
 interface eth3
  ip router isis
@@ -1423,6 +1423,12 @@ interface eth3
  isis hello-padding disable
  isis prefix-suppression
 ```
+
+`redistribute PROTO metric N` sets the IS-IS metric of the redistributed prefixes
+(default 10; narrow metrics are capped at 63). `route-map NAME` denies routes or changes
+the metric (`set metric [+|-]N`), and can select by `match source-protocol`, `match tag`
+or prefix lists. Changes apply in place: our LSP is regenerated, adjacencies stay up. JSON:
+`redistribute_options` under `isis`, per protocol `metric` and `route_map`.
 
 ## BFD
 
