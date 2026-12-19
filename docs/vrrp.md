@@ -137,9 +137,11 @@ a route, or a list of these.
   interface already has.
 - Authentication is not part of VRRPv3; VRRPv2 is not spoken (no `vrrpv2` interoperability
   mode).
-- Connection tracking state is not synchronised between the routers (no conntrackd):
-  NAT and stateful firewall connections through the master break at a failover and must
-  be opened again. Plain routing is not affected.
+- Connection tracking state is synchronised only with `redundancy` / `conntrack sync`
+  ([ha.md](ha.md)); without it NAT and stateful firewall connections through the master
+  break at a failover and must be opened again. Plain routing is not affected.
+- `vrrp delay minimum|reload` under an interface, split-brain detection and `show
+  redundancy` are described in [ha.md](ha.md).
 - IPv6 hosts that learn their default router from router advertisements use both
   routers' own link-local addresses and do not need VRRP; VRRP for IPv6 serves hosts with
   a configured gateway.
@@ -162,3 +164,5 @@ cleanup.
 | Hosts keep the old router after a failover | Their ARP cache ignored the gratuitous ARP: use `virtual-mac` |
 | Firewall rules or NAT do not apply to LAN traffic with `virtual-mac` | Expected: the packets arrive on the `vr4...` macvlan device (see above) |
 | Priority does not drop when the uplink fails | `show track`: the object must be down; `show vrrp` lists each tracked object with its state |
+| `SPLIT BRAIN: another master keeps advertising` | This router is master and hears another master that does not give way: the other does not hear this router (one-way loss, a filter). See [ha.md](ha.md#split-brain-delays-tracking) |
+| A group stays in `INIT (vrrp delay reload: ...)` | `vrrp delay` on its interface holds it back; it starts when the time is up |

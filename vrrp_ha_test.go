@@ -126,3 +126,30 @@ func TestCLIShowRedundancy(t *testing.T) {
 	wantLines(t, cliRun(t, c, out, "show conntrack sync statistics"), "Messages sent", "7")
 	wantLines(t, cliRun(t, c, out, "show conntrack sync cache"), "tcp", "10.1.0.10:40000 -> 198.51.100.7:443", "ESTABLISHED", "1001", "1 connections")
 }
+
+// A NAT pool address that is a VRRP address gets no proxy ARP: only the master answers for it.
+func TestNATGlobalsLeaveVRRPAddresses(t *testing.T) {
+	c, err := parseIOS(`router-id 192.0.2.1
+interface eth0
+ ip address 10.1.0.1 255.255.255.0
+ ip nat inside
+interface wan
+ ip address 203.0.113.2 255.255.255.0
+ ip nat outside
+ vrrp 2 address-family ipv4
+  address 203.0.113.1 primary
+access-list 1 permit 10.1.0.0 0.0.0.255
+ip nat pool PUB 203.0.113.1 203.0.113.9 netmask 255.255.255.0
+ip nat inside source list 1 pool PUB overload
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := natGlobals(c)
+	if _, ok := g["203.0.113.1 wan"]; ok {
+		t.Fatal("proxy ARP for the VRRP address")
+	}
+	if _, ok := g["203.0.113.9 wan"]; !ok {
+		t.Fatalf("other pool addresses lost their proxy ARP: %v", g)
+	}
+}

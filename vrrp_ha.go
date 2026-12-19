@@ -188,3 +188,15 @@ func (d *vrrpSplit) tick(now time.Time, window time.Duration, r *vrrpRun) {
 		}
 	}
 }
+
+// vrrpVirtual tells whether a is a virtual address of a VRRP group. NAT leaves
+// such an address to VRRP (nat.go): the master holds it, and a proxy ARP entry
+// on the backup would answer for it too.
+func vrrpVirtual(c *Config, a netip.Addr) bool {
+	for i := range c.VRRP {
+		if slices.Contains(c.VRRP[i].virtual(), a) {
+			return true
+		}
+	}
+	return false
+}

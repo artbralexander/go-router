@@ -395,6 +395,13 @@ func TestCTSyncSplitBrain(t *testing.T) {
 	p.setMaster("b", true)
 	p.a.tick()
 	p.settle()
+	if p.b.status().SplitBrain {
+		t.Fatal("a takeover's overlap is a split brain")
+	}
+	later := time.Now().Add(2500 * time.Millisecond)
+	p.b.now = func() time.Time { return later }
+	p.a.tick()
+	p.settle()
 	st := p.b.status()
 	if !st.SplitBrain || st.Stats.SplitBrains != 1 || !st.PeerMaster {
 		t.Fatalf("status %+v", st)

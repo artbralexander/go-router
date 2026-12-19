@@ -276,11 +276,16 @@ Owner: branch `vp-wan-ha`.
 | Virtual MAC | `rfc3768-compatibility` | MISSING | COMPLETE: `virtual-mac` (macvlan, alias `bgprouter:vrrp`) | P2 | yes | MAC in detail | yes | yes | interface features do not see traffic to the macvlan (documented) |
 | VRRP in a VRF | VRF in vrrp | MISSING | COMPLETE | P1 | yes | `show vrrp vrf` | yes | yes (VRF lab pass) | - |
 | VRRP on VPP | - | - | PARTIAL: the group's interface stays in the kernel (`show dataplane` reason `VRRP`) | P2 | - | yes | yes | no | - |
-| Transition scripts | `transition-script` | MISSING | MISSING | P2 | - | - | - | - | log line `VRRP state` only |
-| Conntrack synchronisation | `service conntrack-sync` | MISSING | DEFERRED: needs a state replication protocol (conntrackd-like) with its own security model; out of scope for this wave | P1 | - | - | - | - | connections through the master break at a failover |
+| Transition scripts | `transition-script` | MISSING | MISSING | P2 | - | - | - | - | log line `VRRP state` only; `show redundancy` lists the last 32 transitions |
+| Conntrack synchronisation | `service conntrack-sync` (conntrackd FT-FW) | MISSING | COMPLETE (in process, no conntrackd): `redundancy` / `conntrack sync interface IF [peer A]`, `key` (HMAC-SHA256), `group`, `port`, `resync-interval`, `purge-timeout`, `mark-mask`, `ignore`; ctnetlink events, UDP unicast or multicast, sequence numbers, bulk on start/loss/overflow/periodic, external cache committed before the VRRP takeover with NAT bindings, zones (VRFs), masked marks, TCP state with per-connection be-liberal | P1 | yes | `show conntrack sync [statistics\|cache]`, `clear conntrack sync`, `/api/conntrack/sync` | unit (codec, random input, engine with fake kernel) + lab | yes (`lab/ha`: TCP and UDP through NAT and zones survive planned and `kill -9` failovers, same outside port, global and VRF) | no expectations, helpers' sequence adjustment or labels; connections opened in the last milliseconds before a crash are lost; two routers per link |
+| Split-brain detection | (keepalived logs) | MISSING | COMPLETE: VRRP (another master keeps advertising) and over the sync link (peer master too); log, counter, `show vrrp`/`show redundancy` flag | P2 | automatic | yes | yes | yes (one-way VRRP loss) | no automatic action |
+| Startup and recovery delay | `vrrp ... startup-delay` | MISSING | COMPLETE: `vrrp delay minimum N reload M` under the interface (IOS) | P2 | yes | reason in `show vrrp` | yes | no | - |
+| Route and IP SLA tracking for VRRP | `track`, `health-check` | COMPLETE (tracking with decrement) | COMPLETE: `track N ip route ...`/`ip sla` objects through the tracker; the sync link can be tracked as an interface | P1 | yes | yes | yes | yes | - |
+| HA summary | `show vrrp`, `show conntrack-sync` | MISSING | COMPLETE: `show redundancy` (groups, sync groups, delays, sync state, last transitions), `/api/redundancy` | P2 | - | yes | yes | yes | - |
 
 Notes for multi-wan and high availability: labs `lab/mwan/verify.sh` (40 checks) and
-`lab/vrrp/verify.sh` (77 checks, global table and VRF). Packet and connection marks use
+`lab/vrrp/verify.sh` (77 checks, global table and VRF), `lab/ha/verify.sh` (conntrack sync, see
+[ha.md](ha.md)). Packet and connection marks use
 bits 24-26 (mask `0x07000000`); ip rules 601-647; routing tables 1000301-1000307; nftables
 table `inet bgprouter_mwan`.
 

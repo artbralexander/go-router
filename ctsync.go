@@ -313,6 +313,7 @@ type ctSync struct {
 	lastBulkRx time.Time
 	lastBulkTx time.Time
 	splitBrain bool
+	splitSince time.Time // both masters since (a takeover overlaps for a moment)
 	committed  bool
 	lastCommit *CTSyncCommit
 	stats      CTSyncStats
@@ -566,16 +567,23 @@ func (s *ctSync) tick() {
 	s.checkSplitLocked()
 }
 
-// checkSplitLocked notices both routers claiming mastership over the sync link.
+// checkSplitLocked notices both routers claiming mastership over the sync link
+// for two hello intervals: a takeover makes them overlap for a moment.
 func (s *ctSync) checkSplitLocked() {
 	both := s.peerUp && s.peerMaster && s.master != nil && s.master()
-	if both && !s.splitBrain {
+	switch {
+	case !both:
+		if s.splitBrain {
+			slog.Info("conntrack sync: split brain over", "peer", s.peerAddr)
+		}
+		s.splitBrain, s.splitSince = false, time.Time{}
+	case s.splitSince.IsZero():
+		s.splitSince = s.now()
+	case !s.splitBrain && s.now().Sub(s.splitSince) >= 2*s.cfg.hello:
+		s.splitBrain = true
 		s.stats.SplitBrains++
 		s.logf("conntrack sync: split brain: the peer is VRRP master too", "peer", s.peerAddr)
-	} else if !both && s.splitBrain {
-		slog.Info("conntrack sync: split brain over", "peer", s.peerAddr)
 	}
-	s.splitBrain = both
 }
 
 // overflow is called when the kernel dropped events: the peer gets the whole table.
