@@ -873,6 +873,10 @@ func zbfACLRule(prog *aclProg, i int, r *aclRule, svcs []ogSvc, act string) []st
 		if cut < 0 {
 			cut = strings.Index(l, "counter ")
 		}
+		if cut < 0 {
+			out = append(out, l) // a rate-limited log line (fw_aclx.go): no verdict
+			continue
+		}
 		base := strings.TrimSpace(l[:max(cut, 0)])
 		verdict := "return"
 		if r.Permit {

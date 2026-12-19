@@ -100,7 +100,8 @@ func conntrackShowNode() *cliNode {
 	show := func(c *cliCtx, words []string) error { return c.showConntrack(words) }
 	ch := append(ctFilterTree(show, true),
 		kw("detail", "Timeouts, marks, ids and counters").do(func(c *cliCtx, _ []string) error { return c.showConntrack([]string{"detail"}) }),
-		kw("statistics", "Table size, protocols and the connection tracking settings").do(func(c *cliCtx, _ []string) error { return c.showConntrackStats() }))
+		kw("statistics", "Table size, protocols and the connection tracking settings").do(func(c *cliCtx, _ []string) error { return c.showConntrackStats() }),
+		kw("helpers", "Connection tracking helpers (ip nat service) and their expectations").do(func(c *cliCtx, _ []string) error { return c.showCTHelpers() }))
 	ch = append(ch, ctSyncShowNode()) // HA (cli_redundancy.go)
 	return kw("conntrack", "Connection tracking table", ch...).do(func(c *cliCtx, _ []string) error { return c.showConntrack(nil) })
 }

@@ -358,6 +358,45 @@ shutdown on=true|false`; sessions are not reset. Default: off. Check the effect 
 `show ip bgp neighbors X advertised-routes` and `show ip bgp PREFIX` (`localpref 0`,
 `Community: graceful-shutdown`). Neighbors that ignore the community are not drained.
 
+### Graceful restart
+
+[bgp_gr.go](../bgp_gr.go) is the helper side, [bgp_grrestart.go](../bgp_grrestart.go) the
+restarting side (RFC 4724, with the N bit of RFC 8538); configuration and operation are in
+[configuration.md](configuration.md#bgp-graceful-restart) and
+[operations.md](operations.md#bgp-graceful-restart).
+
+- **Capability (64).** Flags: R (0x8000) while this process defers after a restart, N
+  (0x4000) always, restart time in 12 bits. Each family the session carries is listed;
+  the F bit (0x80) is set for IPv4/IPv6 unicast and VPNv4/VPNv6 when the kernel kept the
+  routes over the restart (not on VPP), and after the process has converged. On a fresh
+  start the F bit is clear until then, so neighbors that still hold routes from before a
+  reboot flush them at once.
+- **What survives a graceful stop.** The kernel FIBs ignore deletions of protocol `bgp`
+  routes and every write once the stop begins (`grExiting`), so a fallback route never
+  replaces a BGP route on the way down. VRF and L3VNI devices are left in place: deleting
+  them detaches their ports, and the kernel would flush the VRF tables. The sessions are
+  closed without a NOTIFICATION. The marker file `<api socket>.gr` tells the next process
+  that the stop was planned.
+- **Restart.** At startup the router lists the `proto bgp` routes in the main table and
+  the VRF tables (a netlink dump). Every BGP instance created during the startup (the
+  default one and the VRF instances) waits until each of its neighbors that advertised
+  graceful restart has sent End-of-RIB for every family; shut-down, dynamic and mesh
+  neighbors are not waited for, and neither are neighbors without graceful restart once
+  they are up. Until then its End-of-RIB markers are held back (its UPDATEs are not: they
+  only refresh what the helpers hold). When the last instance is done, or
+  `select-defer-time` expires, the router deletes the listed kernel routes that the new
+  process did not write or delete itself (a delete names table, prefix and protocol, so a
+  route someone else replaced is left alone). Best-path selection is not deferred: a route
+  learned again replaces the old one in place, so forwarding never has a gap.
+- **Helper.** Routes are kept for every family the peer listed (RFC 4724 4.2), unless a
+  NOTIFICATION ended the session (without the N bit, or a Hard Reset with it). The
+  peer's next OPEN decides: families without the F bit are flushed at once, the others on
+  End-of-RIB or after `stalepath-time`.
+- **Hard Reset.** With the N bit, administrative Ceases (maximum prefixes, shutdown,
+  neighbor removed, reset) are sent as Cease/Hard Reset (subcode 9) whose data is the
+  inner error code, subcode and data. FRR 10.2.1's bgpd aborts on a Hard Reset whose data
+  is shorter than code and subcode, so the encoding matters.
+
 ### Route flap dampening
 
 `bgp dampening [HALF-LIFE [REUSE SUPPRESS MAX-SUPPRESS]]` (defaults 15 min, 750, 2000,

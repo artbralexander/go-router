@@ -266,8 +266,10 @@ func (b *BGP) handleUpdate(s *session, u *bgpUpdateMsg) {
 		switch {
 		case u.MPUnreach != nil && len(u.MPUnreach.NLRI) == 0:
 			b.endOfRIB(s.peer, u.MPUnreach.Fam.ribFamily()) // End-of-RIB (RFC 4724)
+			b.grEOR(s, u.MPUnreach.Fam)
 		case u.MPUnreach == nil && u.Attrs == nil:
 			b.endOfRIB(s.peer, famIPv4)
+			b.grEOR(s, famIPv4)
 		}
 	}
 	bad := u.Malformed != ""
@@ -401,7 +403,9 @@ func (b *BGP) sessionUp(s *session) {
 		}
 	}
 	b.evalCond(s)
+	b.grReopened(s)
 	b.sendFullTable(s)
+	b.grCheckLocked()
 }
 
 func (b *BGP) sendFullTable(s *session) {
@@ -418,19 +422,12 @@ func (b *BGP) sendFullTable(s *session) {
 	b.exportMany(s, ns)
 	b.defaultOriginate(s)
 	b.rtcDefault(s)
-	// End-of-RIB markers (RFC 4724)
-	fams := make([]afiSafi, 0, len(s.families))
-	for f := range s.families {
-		fams = append(fams, f)
+	// End-of-RIB markers (RFC 4724), kept back while a restart defers (bgp_grrestart.go)
+	if b.grDefer {
+		s.eorOwed = true
+		return
 	}
-	sort.Slice(fams, func(i, j int) bool { return fams[i] < fams[j] })
-	for _, f := range fams {
-		if f == famIPv4 {
-			s.enqueue(encodeUpdate(&bgpUpdateMsg{}, s.as4))
-		} else {
-			s.enqueue(encodeMPUpdate(f, nil, nil, nil, s.as4, nil))
-		}
-	}
+	b.sendEOR(s)
 }
 
 func (b *BGP) sessionDown(s *session) {
@@ -458,7 +455,7 @@ func (b *BGP) sessionDown(s *session) {
 	for n, d := range b.dests {
 		for _, x := range d.paths {
 			if x.src == s {
-				if !n.Fam.flow() && !s.bfdFailed.Load() && x.importKey == "" && s.grFams[s.wireFamily(n.Fam)] && !s.peer.cfg.overlay() && !s.peer.removed.Load() {
+				if !n.Fam.flow() && !s.bfdFailed.Load() && x.importKey == "" && s.grFams[s.wireFamily(n.Fam)] && !s.peer.cfg.overlay() && !s.peer.removed.Load() && s.grRetain() {
 					x.stale = true
 					kept[n.Fam] = true
 				} else {
@@ -1280,6 +1277,8 @@ type BGPNeighborStatus struct {
 	AdjIn        map[string]int    `json:"prefixes_stored,omitempty"` // pre-policy, with soft-reconfiguration
 	RouteRefresh bool              `json:"route_refresh,omitempty"`
 	AddPath      map[string]string `json:"addpath,omitempty"` // family -> "RX", "TX" or "RX and TX" (negotiated)
+	// GR is the graceful restart state with this neighbor (bgp_grrestart.go)
+	GR *BGPNeighborGR `json:"graceful_restart,omitempty"`
 }
 
 type BGPRouteStatus struct {
@@ -1309,6 +1308,7 @@ type BGPRouteStatus struct {
 	RD           string `json:"rd,omitempty"`            // VPN families: the route distinguisher (Prefix is the plain prefix)
 	LeakedFrom   string `json:"leaked_from,omitempty"`   // VRF: leaked from this local VRF (vrfleak_bgp.go)
 	BestReason   string `json:"best_reason,omitempty"`   // the best path: the selection step that decided
+	Stale        bool   `json:"stale,omitempty"`         // kept for a restarting neighbor (graceful restart)
 }
 
 func (b *BGP) NeighborStatus() []BGPNeighborStatus {
@@ -1349,6 +1349,7 @@ func (b *BGP) NeighborStatus() []BGPNeighborStatus {
 			stored[s] = st
 		}
 	}
+	grs := b.grNeighbors()
 	b.mu.Unlock()
 	var out []BGPNeighborStatus
 	for _, p := range b.peerMap() {
@@ -1392,6 +1393,10 @@ func (b *BGP) NeighborStatus() []BGPNeighborStatus {
 			if st.PfxRcvd == nil {
 				st.PfxRcvd = map[string]int{}
 			}
+		}
+		st.GR = grs[p]
+		if st.GR == nil && b.cfg.GracefulRestart && !p.cfg.GracefulRestartDisable {
+			st.GR = &BGPNeighborGR{Advertised: true, RestartTime: orInt(b.cfg.RestartTime, 120)}
 		}
 		p.mu.Unlock()
 		out = append(out, st)
@@ -1451,7 +1456,7 @@ func routeStatus(n nlri, x *bgpPath, best bool) BGPRouteStatus {
 	r := BGPRouteStatus{Validation: x.validation, Family: n.Fam.String(), Prefix: n.String(), Best: best, ASPath: x.Attrs.asPathString(),
 		Origin: []string{"i", "e", "?"}[x.Attrs.Origin], From: "local", ExtComm: extCommsText(x.Attrs.ExtCommunities),
 		Weight: x.weight, Comm: communitiesString(x.Attrs.Communities), LargeComm: largeCommsString(x.Attrs.LargeCommunities)}
-	r.Inaccessible, r.IGPMetric = x.unreach, x.igp
+	r.Inaccessible, r.IGPMetric, r.Stale = x.unreach, x.igp, x.stale
 	if isVPN(n.Fam) {
 		r.RD, r.Prefix = n.RD.String(), n.Prefix.String()
 	}

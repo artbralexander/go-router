@@ -241,5 +241,11 @@ func (kernelTunnelOps) resolve(string, bool) (netip.Addr, error) { return netip.
 func (kernelTunnelOps) openKeepalive(string) (kaConn, error)     { return nil, errNotLinux }
 func openNHRPIO(string, int, bool) (nhrpIO, error)               { return nil, errNotLinux }
 
+// graceful restart, restarting side (bgp_gr_linux.go)
+func grKernelRoutes([]uint32) ([]grKey, error) { return nil, errNotLinux }
+func grKernelDeleter() (func(grKey) error, func()) {
+	return func(grKey) error { return errNotLinux }, func() {}
+}
+
 // watchdog devices (watchdog_linux.go)
 func openWatchdogDevice(string) (wdDevice, error) { return nil, errNoWatchdog }

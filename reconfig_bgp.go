@@ -30,6 +30,7 @@ func bgpFixed(c *BGPConfig) string {
 	x.ASPathMultipathRelax, x.CompareRouterID, x.MEDMissingAsWorst = false, false, false
 	x.Distance = nil           // updated in place (bgp_qol.go)
 	x.GracefulShutdown = false // updated in place (bgp_gshut.go)
+	x.SelectDeferTime = 0      // read at startup only (bgp_grrestart.go)
 	// caches come and go in place (bgp_rpki_multi.go)
 	x.RPKICache, x.RPKIServers = "", nil
 	// resolved into each neighbor's families (bgp_af.go)

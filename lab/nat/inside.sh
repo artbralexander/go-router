@@ -157,6 +157,51 @@ check "no ip nat translation udp-timeout" cfg -c "no ip nat translation udp-time
 check "the original value is back" [ "$(cat /proc/sys/net/netfilter/nf_conntrack_udp_timeout_stream)" = "$orig" ]
 check "running-config round trip" sh -c 'bgprouter cli -c "show running-config" | grep -q "ip nat translation icmp-timeout 15"'
 
+echo "== policy NAT with a route-map =="
+check "route-map NAT replaces list 1 on wan0" cfg -c "ip access-list extended TO-W3" -c "permit ip any host 10.2.0.3" -c "exit" \
+  -c "route-map PNAT deny 10" -c "match ip address TO-W3" -c "exit" \
+  -c "route-map PNAT permit 20" -c "match ip address 1" -c "match interface wan0" -c "exit" \
+  -c "no ip nat inside source list 1 interface wan0 overload" -c "ip nat inside source route-map PNAT interface wan0 overload"
+check "the deny entry leaves 10.2.0.3 untranslated" seen wan 10.1.0.2 ns srv ping -c1 -W1 10.2.0.3
+check "the permit entry translates the rest" seen wan 10.2.0.1 ns srv ping -c2 -W2 10.2.0.2
+check "a route-map change applies in place" cfg -c "route-map PNAT permit 10" -c "exit" -c "no route-map PNAT deny 10"
+check "now 10.2.0.3 is translated too" seen wan 10.2.0.1 ns srv ping -c2 -W2 10.2.0.3
+check "the statement is counted" sh -c 'bgprouter cli -c "show ip nat statistics" | grep -E "route-map PNAT interface wan0 overload +0 +[1-9]"'
+check "back to list 1" cfg -c "no ip nat inside source route-map PNAT interface wan0 overload" -c "ip nat inside source list 1 interface wan0 overload"
+
+echo "== active FTP through NAT (conntrack helper) =="
+# srv sends PORT for its port 50000 to a fake FTP server on wan, which connects back
+# to the address and port the command names
+ftp_try() {
+  rm -f /tmp/ftp.cmd /tmp/ftp.data /tmp/ftp.expect
+  ip netns exec wan nc -l -p 21 >/tmp/ftp.cmd & s=$!
+  ip netns exec srv nc -l -p 50000 >/tmp/ftp.data & d=$!
+  sleep 1
+  ns srv sh -c "(printf 'USER x\r\n'; sleep 0.5; printf 'PORT 10,1,0,2,195,80\r\n'; sleep 3) | nc -w 4 10.2.0.2 21" >/dev/null 2>&1 &
+  sleep 2
+  bgprouter cli -c "show conntrack helpers" >/tmp/ftp.expect
+  set -- $(tr -d '\r' </tmp/ftp.cmd | sed -n 's/^PORT //p' | tr ',' ' ')
+  echo "PORT names $1.$2.$3.$4 port $(( $5 * 256 + $6 ))"
+  [ $# = 6 ] && echo data | ns wan nc -w 2 $1.$2.$3.$4 $(( $5 * 256 + $6 ))
+  sleep 1; kill $s $d 2>/dev/null; wait $s $d 2>/dev/null
+  grep -q data /tmp/ftp.data
+}
+check "without a helper the PORT command keeps the inside address" no ftp_try
+check "ip nat service ftp" cfg -c "ip nat service ftp"
+if [ -d /sys/module/nf_nat_ftp ] || modprobe nf_nat_ftp 2>/dev/null; then
+  check "with it the server connects back through the translation" ftp_try
+else
+  # the WSL2 lab kernel has nf_nat_ftp as a module that a container cannot load;
+  # the conntrack part still expects the data connection
+  ftp_try >/dev/null 2>&1
+  echo "  SKIP  the translated data connection: nf_nat_ftp is not loaded in this kernel"
+  check "the router says the NAT part is missing" grep -q "no (nf_nat_ftp not loaded)" /tmp/ftp.expect
+fi
+check "the helper expected the data connection" sh -c 'cat /tmp/ftp.expect; grep -E "Expected connections: [1-9]" /tmp/ftp.expect'
+check "show conntrack helpers counts the FTP connection" sh -c 'bgprouter cli -c "show conntrack helpers" | tee /dev/stderr | grep -E "^ftp +ftp +tcp +21 +[1-9]"'
+check "no ip nat service ftp" cfg -c "no ip nat service ftp"
+check "the helper is gone" sh -c '! nft list ruleset | grep -q "ct helper"'
+
 echo "== VRFs with the same inside subnet =="
 # hred and hblue are both 10.9.0.2, in VRFs red and blue, behind the one wan0
 for v in red blue; do

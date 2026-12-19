@@ -1868,18 +1868,45 @@ router bgp 65001
  bgp graceful-restart                       ! advertise the capability (RFC 4724)
  bgp graceful-restart restart-time 120      ! advertised restart time, 1-4095 s (default 120)
  bgp graceful-restart stalepath-time 360    ! most we keep a restarting peer's stale routes, 1-4095 s (default 360)
+ bgp graceful-restart select-defer-time 120 ! after our own restart, most we wait for End-of-RIB, 1-3600 s (default: restart-time)
  neighbor 10.0.0.2 graceful-restart-disable ! do not advertise it to this neighbor
 ```
 
-Helper mode is always on: when a peer that advertised graceful restart with the forwarding bit for
-a family goes away, its routes for that family stay in the RIB, marked stale, until it returns and
-sends End-of-RIB or `stalepath-time` passes. The `bgp graceful-restart` lines only control what this
-router advertises to others. `restart-time` and `stalepath-time` each turn the capability on.
-The WireGuard mesh's overlay sessions are the exception: their routes are withdrawn the moment the
-session drops, whatever the capability says.
+**Helper mode** is always on: when a peer that advertised graceful restart goes away without a
+NOTIFICATION (or with one other than a Hard Reset, when both sides set the RFC 8538 N bit), its routes
+stay in the RIB, marked stale, for the families it listed, until it returns and sends End-of-RIB or
+`stalepath-time` passes. A family the returning peer no longer lists with the forwarding bit is
+flushed at once. The WireGuard mesh's overlay sessions are the exception: their routes are withdrawn
+the moment the session drops, whatever the capability says.
 
-JSON: `bgp.graceful_restart`, `bgp.restart_time`, `bgp.stalepath_time`, and per neighbor
-`graceful_restart_disable`.
+**Restarting speaker.** With `bgp graceful-restart` this router also restarts gracefully (RFC 4724
+section 4.1). A planned stop (`SIGTERM`, `rc-service bgprouter restart`, or a change that needs a full
+restart) leaves the BGP routes in the kernel (main table and VRF tables), closes the sessions without a
+NOTIFICATION and writes a marker next to the API socket (`/run/bgprouter/api.sock.gr`). The next process
+advertises the Restart State bit and the forwarding bit for IPv4/IPv6 unicast and VPNv4/VPNv6, keeps its
+End-of-RIB back until every neighbor has sent its own (or `select-defer-time` passes), and then deletes
+the kernel BGP routes it did not write again. Routes it learns again replace the old ones in place, so
+forwarding does not stop. The neighbors keep our routes as stale for up to `restart-time`, so the router
+must be back within that time. The VRF instances (`address-family ipv4|ipv6 vrf`) follow the default
+instance's graceful restart settings.
+
+- `rc-service bgprouter stop` (and a shutdown) is a full stop: the init script asks for one through
+  `/run/bgprouter/api.sock.full-stop`, so the routes are removed and the neighbors are sent a Cease
+  (a Hard Reset when the N bit was negotiated), and they flush our routes at once. To stop a daemon
+  started by hand fully, create that file (named after its `api socket`) before `SIGTERM`.
+- A crash (`kill -9`) also leaves the routes in the kernel; the next process treats it as a restart.
+- Without `bgp graceful-restart`, a stop removes the routes and sends a Cease, as before; a new process
+  still deletes BGP routes that an earlier one left and that nobody announces again.
+- On the VPP dataplane the restart restarts VPP, whose FIB does not survive: the new process advertises
+  the capability without the forwarding bit until it has converged, so the neighbors flush our routes
+  at once. Helper mode works the same on both dataplanes.
+- `clear ip bgp` and other administrative Ceases (shutdown, neighbor removed, maximum-prefix) are sent
+  as Hard Resets when the N bit was negotiated, so the neighbor does not keep our routes.
+
+JSON: `bgp.graceful_restart`, `bgp.restart_time`, `bgp.stalepath_time`, `bgp.select_defer_time`, and
+per neighbor `graceful_restart_disable`. The state is in `show bgp neighbors` (see
+[cli-reference.md](cli-reference.md)); [operations.md](operations.md#bgp-graceful-restart) explains how
+to restart gracefully and what to check.
 
 ## BGP confederation
 
@@ -2471,7 +2498,13 @@ ip access-list extended NAT-OUT                                      ! extended 
  deny   ip any 10.20.0.0 0.0.255.255                                 ! exemption: to the VPN untranslated
  permit ip 192.168.1.0 0.0.0.255 any
 ip nat inside source list NAT-OUT interface eth1 overload            ! a second uplink: one statement per list
+route-map NAT permit 10                                              ! policy NAT: the first matching entry decides,
+ match ip address NAT-OUT                                            !  permit translates, deny exempts; only match ip address
+ match interface eth1                                                !  and match interface are allowed (nat.md)
+ip nat inside source route-map NAT interface eth1 overload
 ip nat hairpin                                                       ! inside hosts reach forwards by the public address
+ip nat service ftp                                                   ! conntrack helper (ALG), off by default; also tftp sip h323 pptp irc
+ip nat service ftp tcp port 2121                                     ! a helper on another port
 ip nat inside source list 1 interface eth0 vrf red overload          ! hosts of VRF red; VRFs may overlap (nat.md)
 ip nat inside source static tcp 192.168.1.5 443 interface eth0 9443 vrf red ! also on one-to-one and global-address forms
 ip nat translation tcp-timeout 86400                                 ! conntrack timeouts in seconds, for all connections:
@@ -2543,12 +2576,22 @@ ipv6 access-list EDGE6
  sequence 15 permit tcp any any eq 443
 firewall
  log-level info                                  ! syslog level of firewall log lines
+ip access-list logging interval 500              ! at most one log line per entry per 500 ms
+ip access-list extended FROM-WAN
+ 10 permit tcp any host 192.0.2.10 eq 22 connection-limit 3 per-source
+ 20 permit tcp any any eq 443 rate-limit 50 second burst 100 per-source
+ipv6 access-list EDGE6-HDRS
+ deny ipv6 any any routing-type 0                ! also hbh, routing, dest-option
+ permit ipv6 any any
 ```
 
 [firewall.md](firewall.md#access-lists) explains each option, `remark`, `inactive` and
 `time-range`. JSON: entries take `sequence`, `remark` (with action `remark`), `inactive`,
-`dscp`, `ttl`, `packet_length`, `tcp_flags`, `time_range`, `log_cookie`, `mac_source`;
-`firewall.time_ranges` and `firewall.log_level`.
+`dscp`, `ttl`, `packet_length`, `tcp_flags`, `time_range`, `log_cookie`, `mac_source`,
+`hop_by_hop`, `routing`, `routing_type`, `dest_option`, `rate_limit` (`rate`, `unit`,
+`burst`, `per_source`), `connection_limit` (`max`, `per_source`);
+`firewall.time_ranges`, `firewall.log_level` and `firewall.acl_log_interval_ms`. Limits
+and extension headers are described in [firewall.md](firewall.md#limits-on-entries).
 
 ### Object groups
 
@@ -2571,6 +2614,9 @@ object-group service WEB
  icmp echo
  icmpv6 echo-request
  esp
+object-group network PARTNERS         ! extension (ASA): DNS names, resolved by the router
+ fqdn api.partner.example
+ fqdn v4 vpn.partner.example          ! v4 or v6: one family only
 object-group mac PRINTERS             ! extension
  0011.2233.4455
 object-group interface INSIDE         ! extension
@@ -2581,7 +2627,8 @@ ip access-list extended WAN-IN
 
 JSON: a top-level `object_groups` list of `{"name", "type", "description", "entries"}`, each
 entry one of `{"address"}`, `{"range": "A-B"}`, `{"group"}`,
-`{"protocol", "source_port", "port", "icmp_type"}`, `{"mac"}` or `{"interface"}`.
+`{"protocol", "source_port", "port", "icmp_type"}`, `{"mac"}`, `{"interface"}` or
+`{"fqdn", "fqdn_family"}` ([firewall.md](firewall.md#dns-names-in-network-groups)).
 
 ### Zone-based firewall
 

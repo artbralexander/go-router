@@ -205,7 +205,7 @@ func (c *Config) validateBGP() error {
 			return fmt.Errorf("cluster-id %q must be an IPv4 address", bg.ClusterID)
 		}
 	}
-	if bg.RestartTime < 0 || bg.RestartTime > 4095 || bg.StalePathTime < 0 || bg.StalePathTime > 4095 {
+	if bg.RestartTime < 0 || bg.RestartTime > 4095 || bg.StalePathTime < 0 || bg.StalePathTime > 4095 || bg.SelectDeferTime < 0 || bg.SelectDeferTime > 3600 {
 		return fmt.Errorf("graceful-restart times must be 0-4095 seconds")
 	}
 	for _, ag := range bg.Aggregates {

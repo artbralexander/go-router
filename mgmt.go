@@ -260,7 +260,8 @@ func compileMgmtACL(c *Config, name string, v6 bool) (*mgmtACL, error) {
 			continue
 		}
 		if (e.Protocol != "" && e.Protocol != "ipv6") || (e.Destination != "" && e.Destination != "any") || e.DestPort != "" ||
-			e.SourcePort != "" || e.SourceGroup != "" || e.DestGroup != "" || e.ServiceGroup != "" {
+			e.SourcePort != "" || e.SourceGroup != "" || e.DestGroup != "" || e.ServiceGroup != "" ||
+			len(aceExtText(e)) > 0 {
 			return nil, fmt.Errorf("ipv6 access list %s: an access class uses the source address only", name)
 		}
 		if err := add(e.Action, e.Source); err != nil {

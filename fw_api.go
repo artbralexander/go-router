@@ -31,12 +31,12 @@ func objectGroupViews(c *Config) []ObjectGroupView {
 	for _, g := range c.ObjectGroups {
 		v := ObjectGroupView{Name: g.Name, Type: g.Type, Description: g.Description, Entries: []string{}}
 		for _, e := range g.Entries {
-			v.Entries = append(v.Entries, e.text())
+			v.Entries = append(v.Entries, e.text()+fqdnShowSuffix(e))
 		}
 		switch g.Type {
 		case "network":
 			n, _ := ogs.Network(g.Name)
-			v.Members = len(n.Prefixes4) + len(n.Prefixes6) + len(n.Ranges4) + len(n.Ranges6)
+			v.Members = len(n.Prefixes4) + len(n.Prefixes6) + len(n.Ranges4) + len(n.Ranges6) + len(n.fqdnAddrs(false)) + len(n.fqdnAddrs(true))
 		case "service":
 			s, _ := ogs.Service(g.Name)
 			v.Members = len(s.Members)
@@ -59,6 +59,15 @@ func (r *Router) fwAPI(mux *http.ServeMux, js func(http.ResponseWriter, any)) {
 	})
 	mux.HandleFunc("/api/firewall/access-lists", func(w http.ResponseWriter, _ *http.Request) {
 		js(w, aclViews(r.config(), fwCounters.read()))
+	})
+	mux.HandleFunc("/api/conntrack/helpers", func(w http.ResponseWriter, _ *http.Request) {
+		js(w, ctHelpersView(r.config(), fwCounters.read()))
+	})
+	mux.HandleFunc("/api/object-groups/fqdn", func(w http.ResponseWriter, _ *http.Request) {
+		js(w, fqdnStatus(r.config()))
+	})
+	mux.HandleFunc("/api/firewall/shadowed", func(w http.ResponseWriter, _ *http.Request) {
+		js(w, fwShadowsOrEmpty(r.config()))
 	})
 	mux.HandleFunc("/api/firewall/zones", func(w http.ResponseWriter, _ *http.Request) {
 		js(w, zoneStatus(r.config(), fwCounters.read()))
@@ -383,6 +392,9 @@ func explainRequest(q url.Values) (FWPacket, string, error) {
 		if k.State != "" && k.State != "new" {
 			k.TCPFlags = 0x10
 		}
+	}
+	if err := explainExtRequest(q, &k); err != nil {
+		return k, "", err
 	}
 	return k, q.Get("vrf"), nil
 }

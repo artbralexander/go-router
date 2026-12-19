@@ -500,6 +500,9 @@ func compilePBR(c *Config) (*pbrProgram, error) {
 			var jumps []string
 			for j, name := range acls {
 				acl, err := lookupACL(f, name, k.v6)
+				if err == nil {
+					err = checkFirewallOnly(acl, "policy routing")
+				}
 				if err != nil {
 					return nil, fmt.Errorf("route-map %s sequence %d: %w", k.rm, e.Seq, err)
 				}

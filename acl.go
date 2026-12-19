@@ -64,6 +64,14 @@ type ACE struct {
 	TimeRange string `json:"time_range,omitempty"`    // time-range NAME
 	LogCookie string `json:"log_cookie,omitempty"`    // "log WORD": the prefix of the log line
 	MACSource string `json:"mac_source,omitempty"`    // source MAC address, or "object-group NAME" (extension)
+	// IPv6 extension headers, as IOS (fw_aclx.go): hbh, routing, routing-type N, dest-option
+	HopByHop    bool `json:"hop_by_hop,omitempty"`
+	Routing     bool `json:"routing,omitempty"`
+	RoutingType *int `json:"routing_type,omitempty"`
+	DestOption  bool `json:"dest_option,omitempty"`
+	// limits on permit entries (fw_aclx.go): over the limit, packets fall through
+	RateLimit *ACLRateLimit `json:"rate_limit,omitempty"`
+	ConnLimit *ACLConnLimit `json:"connection_limit,omitempty"`
 }
 
 // IPv6ACE was an address-only entry; it is now the general one (NAT64 still
@@ -127,6 +135,13 @@ type aclRule struct {
 	MACGroup           string
 	MACs               []net.HardwareAddr
 	Cookie             string
+	// IPv6 extension headers the packet must carry (extHdr* bits), and the
+	// routing header type (-1: any)
+	ExtHdr uint8
+	RTType int
+	// limits (fw_aclx.go); nil when not limited
+	Rate *ACLRateLimit
+	Conn *ACLConnLimit
 	// XDPDefer says why XDP cannot decide a packet this rule matches; such a
 	// packet is passed on, and nftables decides. Empty: XDP can enforce it.
 	XDPDefer string
@@ -138,6 +153,7 @@ type aclProg struct {
 	V6       bool
 	Rules    []aclRule
 	LogLevel string // of its log statements
+	LogLimit string // "N/second" or "N/minute": the rate of its log lines ("" unlimited)
 }
 
 func (p *aclProg) family() string {
@@ -165,6 +181,12 @@ type aclPkt struct {
 	Length   int
 	MAC      net.HardwareAddr
 	Time     time.Time
+	// IPv6 extension headers present (extHdr* bits) and the routing header type
+	ExtHdr uint8
+	RTType int
+	// OverLimit: the packet exceeds the rate or connection limit of any limited
+	// entry it reaches (the limits' state is the kernel's; tests set this)
+	OverLimit bool
 }
 
 func inRanges(v int, rs []portRange) bool {
@@ -227,6 +249,12 @@ func (r *aclRule) match(k aclPkt) bool {
 		return false
 	}
 	if r.MACGroup != "" && !slices.ContainsFunc(r.MACs, func(m net.HardwareAddr) bool { return m.String() == k.MAC.String() }) {
+		return false
+	}
+	if r.ExtHdr != 0 && (!k.V6 || k.ExtHdr&r.ExtHdr != r.ExtHdr || r.RTType >= 0 && k.RTType != r.RTType) {
+		return false
+	}
+	if (r.Rate != nil || r.Conn != nil) && k.OverLimit {
 		return false
 	}
 	if r.Time != nil {
@@ -368,7 +396,7 @@ func aceRule(e ACE, v6 bool) (aclRule, error) { return aceRuleG(e, v6, nil) }
 // aceRuleG normalises an entry and resolves its object groups and time range in
 // env; with a nil env the names are only checked for syntax.
 func aceRuleG(e ACE, v6 bool, env *aclEnv) (aclRule, error) {
-	r := aclRule{Permit: e.Action == "permit", ICMPType: -1, ICMPCode: -1, DSCP: -1, Established: e.Established, Log: e.Log,
+	r := aclRule{Permit: e.Action == "permit", ICMPType: -1, ICMPCode: -1, DSCP: -1, RTType: -1, Established: e.Established, Log: e.Log,
 		Text: aceText(e, v6), Seq: e.Sequence, Cookie: e.LogCookie}
 	if e.Action == "remark" {
 		if e.Remark == "" {
@@ -394,6 +422,9 @@ func aceRuleG(e ACE, v6 bool, env *aclEnv) (aclRule, error) {
 		return r, err
 	}
 	if err := aceExtra(&r, e, v6, env); err != nil {
+		return r, err
+	}
+	if err := aceExt(&r, e, v6); err != nil {
 		return r, err
 	}
 	if r.Proto, err = aclProtoNum(e.Protocol, v6); err != nil {
@@ -580,6 +611,12 @@ func (r *aclRule) perPacket() string {
 		return "has a time range"
 	case r.MAC != nil || r.MACGroup != "":
 		return "matches the source MAC address"
+	case r.Rate != nil:
+		return "has a rate limit"
+	case r.Conn != nil:
+		return "has a connection limit"
+	case r.ExtHdr != 0:
+		return "matches IPv6 extension headers"
 	}
 	return ""
 }
@@ -704,6 +741,7 @@ func aceText(e ACE, v6 bool) string {
 		}
 		parts = append(parts, "mac-source "+m)
 	}
+	parts = append(parts, aceExtText(e)...)
 	if e.TimeRange != "" {
 		parts = append(parts, "time-range "+e.TimeRange)
 	}
@@ -746,7 +784,7 @@ func ndRules() []aclRule {
 // lookupACL compiles the list a binding names. nil, nil: no such list, which
 // IOS treats as permitting everything.
 func lookupACL(f *FirewallConfig, name string, v6 bool) (*aclProg, error) {
-	p := &aclProg{Name: name, V6: v6, LogLevel: f.LogLevel}
+	p := &aclProg{Name: name, V6: v6, LogLevel: f.LogLevel, LogLimit: aclLogLimit(f.ACLLogInterval)}
 	found := false
 	add := func(e ACE) error {
 		if e.Action == "remark" || e.Inactive {
@@ -997,13 +1035,18 @@ func nftACLRule(p *aclProg, i int) []string {
 	if r.MACGroup != "" {
 		parts = append(parts, "ether saddr @"+ogSetName("mac", r.MACGroup))
 	}
+	parts = append(parts, nftExtHdr(&r)...)
 	key := p.ruleKey(i)
 	verdict := map[bool]string{true: "accept", false: "drop"}[r.Permit]
 	logPfx := "acl " + p.Name + " " + map[bool]string{true: "permit", false: "deny"}[r.Permit] + ": "
 	if r.Cookie != "" {
 		logPfx = r.Cookie + ": "
 	}
-	return nftAlternatives(parts, ruleAlts(&r, p.V6), r.Log, fwLogStmt(logPfx, p.LogLevel), verdict, key)
+	logStmt := fwLogStmt(logPfx, p.LogLevel)
+	if r.Log && p.LogLimit != "" {
+		logStmt = "limit rate " + p.LogLimit + " " + logStmt
+	}
+	return nftAlternatives(parts, ruleAlts(&r, p.V6), p.nftLimits(i), r.Log, logStmt, verdict, key)
 }
 
 // ruleAlts are the alternatives of a rule: its service group members times the
@@ -1033,15 +1076,24 @@ func ruleAlts(r *aclRule, v6 bool) []string {
 
 // nftAlternatives writes a rule once per alternative. Each copy has its own
 // comment, KEY or KEY/2, KEY/3..., so that counters can be kept and summed.
-func nftAlternatives(parts, alts []string, log bool, logStmt, verdict, key string) []string {
+// limits (rate and connection limits) follow the matches and come before the log.
+func nftAlternatives(parts, alts, limits []string, log bool, logStmt, verdict, key string) []string {
 	var out []string
 	for n, a := range alts {
 		line := slices.Clone(parts)
 		if a != "" {
 			line = append(line, a)
 		}
-		if log {
-			line = append(line, logStmt)
+		if log && strings.HasPrefix(logStmt, "limit ") {
+			// a rate-limited log line is a rule of its own: the limit would
+			// otherwise stop the verdict as well
+			out = append(out, strings.Join(append(slices.Clone(line), logStmt), " "))
+			line = append(line, limits...)
+		} else {
+			line = append(line, limits...)
+			if log {
+				line = append(line, logStmt)
+			}
 		}
 		k := key
 		if n > 0 {
@@ -1191,4 +1243,18 @@ func fwGroupDecls(p *fwPolicy, z *zbfPlan, w func(string, ...any)) {
 		}
 	}
 	p.Groups.NftDecls(w, groups, "inet")
+	var progs []*aclProg
+	for _, b := range p.Bindings {
+		progs = append(progs, b.Prog)
+	}
+	if z != nil {
+		for _, pol := range z.Pairs {
+			for _, cl := range pol.Classes {
+				for _, a := range cl.Alts {
+					progs = append(progs, a.ACL4, a.ACL6)
+				}
+			}
+		}
+	}
+	aclLimitDecls(progs, w)
 }
