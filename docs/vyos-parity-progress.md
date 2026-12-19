@@ -347,8 +347,9 @@ Do not merge into `main`.
 | System/management and SNMP extensions | specialist 2 | `vp-system2` | merged |
 | Routing protocol P2/P3 gaps (SPF throttling, OSPF HMAC-SHA, filter-list, RPKI caches, IS-IS levels, MPLS extras) | specialist 2 | `vp-protocols3` | running |
 | VPP verification (VRRP, DHCP relay, SSH access classes, live changes) | specialist 3 | `vp-qa2` | merged |
-| Combined scenarios (multi-WAN+PD, VRRP+NAT conns, PD across routers, mgmt VRF+AAA, ...) | specialist 3 | `vp-qa2`, then `vp-restart` | 5 of 10 merged; rest running |
-| BGP graceful restart as the restarting speaker (planned restart kept 11% loss) | specialist 3 | `vp-restart` | running |
+| Combined scenarios (multi-WAN+PD, VRRP+NAT conns, PD across routers, mgmt VRF+AAA, ...) | specialist 3 | `vp-qa2`, then `vp-restart` | merged (multi-WAN+PD recorded as a gap) |
+| BGP graceful restart as the restarting speaker (planned restart kept 11% loss) | specialist 3 | `vp-restart` | merged |
+| OSPF/IS-IS graceful restart; DHCPv6-PD on more than one uplink | specialist 3 | `vp-igpgr` | running |
 
 ### Wave B review of behaviour changes (coordinator, 2026-12-19)
 
@@ -449,3 +450,12 @@ Do not merge into `main`.
   - Left for vp-firewall3: NPTv6, pool options, dynamic groups, notrack and timeouts.
   - The coordinator fixed two flaky tests. TestCLIE2EManySessionsKeepSecrets used three-letter secrets that a random hash sometimes contained. TestConfirmedCommitRollsBackUnlessConfirmed checked the marker file before revert had removed it.
 - Post-merge check on parity (system2 and firewall2): go test ok (130 s); race ok (233 s, no data races); verify 192/0, reconfig 142/0, firewall 143/0, firewall6 31/0, nat 75/0, fwaccel 53/0, system 40/0. The system lab needs lab/system/recv.go built first; without it the TLS syslog and HTTP archive checks fail.
+- Merged vp-restart: BGP graceful restart as the restarting speaker (RFC 4724, with the RFC 8538 N bit and Hard Reset).
+  - A planned stop keeps the kernel routes and VRF devices; after the restart, best-path selection waits for the peers' End-of-RIB, then stale routes are swept.
+  - `rc-service stop` still withdraws the routes; `restart` is graceful.
+  - lab/gr against FRR 52/0. Ping loss over planned and crash restarts was 0% on IPv4, IPv6 and VRF red; a full stop loses 15% by design.
+  - New scenarios, all on the branch: restart 68/0, dnssec-fwd 23/0, vrf-leak-bgp 21/0, vlan-vxlan 25/0, mgmt-aaa 24/0.
+  - FRR 10.2.1 bgpd aborts when a Hard Reset NOTIFICATION is too short. Our encoding is correct now; the FRR side is an upstream bug.
+  - The branch's first verify run had 8 failures (EVPN type-5 into VRF red, and the area filter-list). A rerun was clean, so the coordinator reruns verify twice on parity.
+  - Multi-WAN with PD per uplink is recorded as a gap.
+  - Started vp-igpgr: OSPF/IS-IS graceful restart and multi-uplink PD.
