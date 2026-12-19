@@ -79,6 +79,8 @@ type Config struct {
 
 	TFTPServer *TFTPServerConfig `json:"tftp_server,omitempty"` // services: read-only TFTP server (tftp.go)
 	Sysctls    []SysctlSetting   `json:"sysctls,omitempty"`     // services: sysctl NAME VALUE (sysctl.go)
+	// services: ip forward-protocol udp PORT (udp_forward.go)
+	UDPForwardPorts []int `json:"ip_forward_protocol_udp,omitempty"`
 
 	routerID netip.Addr
 	policy   *routePolicy
@@ -756,6 +758,9 @@ func (c *Config) validateServices() error {
 		return err
 	}
 	if err := validateSysctls(c.Sysctls); err != nil { // sysctl.go
+		return err
+	}
+	if err := validateUDPForward(c); err != nil { // udp_forward.go
 		return err
 	}
 	if c.DHCP6 != nil {

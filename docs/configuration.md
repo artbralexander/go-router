@@ -2161,7 +2161,14 @@ interface lan5
  ipv6 dhcp relay destination 2001:db8::547       ! DHCPv6 relay
  ipv6 dhcp relay destination ff02::1:2 eth1      ! link-local or multicast: name the interface
  ipv6 dhcp relay destination vrf red 2001:db8:1::547
+!
+ip forward-protocol udp 9                        ! also forward UDP broadcasts to port 9 to the helpers
 ```
+
+`ip forward-protocol udp PORT|NAME` (JSON `ip_forward_protocol_udp`, a list of ports)
+forwards other UDP broadcasts to the same helper addresses, keeping the client's source
+address ([dhcp.md](dhcp.md#udp-broadcast-forwarding)). Nothing but DHCP is forwarded
+without it.
 
 An interface relays or serves, not both. The relay agent uses the interface's primary
 IPv4 address as `giaddr`, and its first global IPv6 address as link address. The circuit

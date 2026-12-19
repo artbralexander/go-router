@@ -786,6 +786,21 @@ func (r *Router) units(old, target *Config) []*unit {
 		},
 		start: func(c *Config) error { ctApplyExtra(c.Conntrack, synproxySysctls(c.Firewall)); return nil }})
 
+	// services: ip forward-protocol udp with the helper addresses (udp_forward.go)
+	add(&unit{name: "udp-forward", class: classResource, deps: vrfUnits,
+		spec: func(c *Config) any { return planUDPForward(c) },
+		start: func(c *Config) error {
+			p := planUDPForward(c)
+			if p == nil {
+				return nil
+			}
+			f := newUDPForwarder(p)
+			r.udpFwd.Store(f)
+			r.onStop("udp-forward", func() { r.udpFwd.Store(nil) })
+			r.launch("udp-forward", "udp-forward", f.Run)
+			return nil
+		}})
+
 	// kernel parameters (sysctl.go): always present, so that removing one puts
 	// back the value it replaced; after the interfaces, whose parameters it may set
 	same(&unit{name: "sysctl", class: classResource,

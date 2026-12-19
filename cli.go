@@ -364,6 +364,7 @@ func cliTree() *cliNode {
 					kw("route", "OSPF routing table").do(func(c *cliCtx, _ []string) error { return c.showRoutes("ipv4", "ospf") }),
 				).do(func(c *cliCtx, _ []string) error { return c.showOSPF() }),
 				dhcpShowNode(),
+				udpForwardShowNode(), // services (udp_forward.go)
 				prefixList(false),
 				aclShowNode("access-lists", "ip"), // firewall (cli_fw.go)
 				natShowNode(),

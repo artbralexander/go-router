@@ -142,6 +142,39 @@ the option 82 settings, and counters of forwarded, returned and dropped messages
 The DHCPv4 server answers relayed requests itself through network pools, so one router
 can relay for its access interfaces and another serve them.
 
+### UDP broadcast forwarding
+
+```
+ip forward-protocol udp 9                ! Wake-on-LAN
+ip forward-protocol udp netbios-ns       ! names: time, tacacs, domain, tftp, netbios-ns, netbios-dgm
+interface lan5
+ ip helper-address 10.6.0.255            ! another subnet's broadcast: the router broadcasts there
+ ip helper-address 192.0.2.10            ! or a server
+```
+
+As on IOS, `ip forward-protocol udp PORT` makes the interfaces with `ip helper-address`
+forward the UDP broadcasts they receive for that port (to 255.255.255.255 or to the
+interface's subnet broadcast) to each helper address. The datagram keeps the client's
+source address and port; its TTL is one less; the server's answer goes straight to the
+client. A helper that is the broadcast address of a connected subnet makes the router
+broadcast the datagram on that subnet, which is what VyOS's `broadcast-relay` does
+between segments.
+
+- Unlike IOS, no port is forwarded by default (IOS forwards TFTP, DNS, time, NetBIOS and
+  TACACS as soon as a helper is set): only the listed ports are. DHCP (67, 68) cannot be
+  listed: the relay agent above handles it, with `giaddr`.
+- The helpers are the interface's `ip helper-address` entries, in the same routing table:
+  the interface's VRF, `vrf NAME`, or `global`.
+- A broadcast the router sends on a segment reaches its own sockets on that interface
+  too; the forwarder recognises its own datagrams for two seconds and does not forward
+  them again, so two segments that name each other's broadcast address do not loop.
+  Datagrams with TTL 1 are dropped.
+- Under `input-policy drop`, the router opens the listed ports on the helper interfaces.
+- `show ip forward-protocol` lists the ports, each interface's helpers and the counters
+  (received, forwarded, dropped for TTL and as the router's own, send errors);
+  `GET /api/ip/forward-protocol`. On VPP the helper interfaces run in kernel mode,
+  as for the DHCP relay. IPv4 only.
+
 ### DHCPv6 relay agent
 
 ```text

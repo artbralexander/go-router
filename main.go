@@ -61,6 +61,8 @@ type Router struct {
 	dns        *DNSServer
 	ddns       *DDNSClient // dynamic DNS client (dns_ddns.go)
 	dhcpRelay  *dhcpRelay  // DHCP area: helper addresses and DHCPv6 relay destinations
+	// services: ip forward-protocol udp (udp_forward.go)
+	udpFwd atomic.Pointer[udpForwarder]
 
 	super  *supervisor
 	rec    *reconciler
@@ -802,8 +804,9 @@ func (r *Router) apiHandler() http.Handler {
 	r.dhcpAPI(mux)     // DHCP area: leases, pools, conflicts, statistics, relay, clear
 	r.fwAPI(mux, js)   // firewall (fw_api.go)
 	r.tftpAPI(mux, js) // services: tftp-server (tftp.go)
-	// services: sysctl (sysctl.go)
+	// services: sysctl (sysctl.go), ip forward-protocol (udp_forward.go)
 	r.sysctlAPI(mux, js)
+	r.udpForwardAPI(mux, js)
 	mux.HandleFunc("/api/firewall", func(w http.ResponseWriter, _ *http.Request) {
 		if r.config().Firewall == nil {
 			http.Error(w, "firewall not configured", 404)
