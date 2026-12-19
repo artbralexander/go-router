@@ -342,7 +342,8 @@ Do not merge into `main`.
 | HA: conntrack sync (conntrackd-free, ctnetlink), NAT state, VRRP extras | specialist 2 | `vp-ha` | done, merged |
 | Tunnels: GRETAP, standalone VXLAN, GENEVE, keepalives, DMVPN (mGRE + NHRP) | specialist 2 | `vp-tunnels2` | merged |
 | Routing protocol completeness (fresh FRR/VyOS comparison) | specialist 3 | `vp-protocols2` | merged |
-| Firewall completeness (FQDN groups, conn limits, ext headers, shadowed rules) | specialist 1 | `vp-firewall2` | running |
+| Firewall completeness (FQDN groups, conn limits, ext headers, shadowed rules) | specialist 1 | `vp-firewall2` | merged |
+| Firewall gaps (NPTv6, pool options, dynamic groups, notrack/timeouts) and a fresh VyOS docs sweep | specialist 1 | `vp-firewall3` | running |
 | System/management and SNMP extensions | specialist 2 | `vp-system2` | merged |
 | Routing protocol P2/P3 gaps (SPF throttling, OSPF HMAC-SHA, filter-list, RPKI caches, IS-IS levels, MPLS extras) | specialist 2 | `vp-protocols3` | running |
 | VPP verification (VRRP, DHCP relay, SSH access classes, live changes) | specialist 3 | `vp-qa2` | merged |
@@ -439,3 +440,11 @@ Do not merge into `main`.
   - TLS syslog (RFC 5425), kron, `security passwords min-length`, `login block-for`, `line vty session-limit`, `service timestamps`.
   - Branch evidence: verify 192/0, reconfig 142/0, system 40/0, monitoring 24/0 (net-snmp), cfgmgmt 60/0, race ok.
   - Started vp-protocols3 (P2/P3 protocol gaps from section 14).
+- Merged vp-firewall2:
+  - IPv6 extension-header matches; `rate-limit` and `connection-limit` per permit entry (with an XDP fallback); `ip access-list logging interval`.
+  - Shadowed-rule detection: `show firewall shadowed`, plus a warning at load.
+  - DNS names (`fqdn`) in object groups, refreshed on the record's lifetime; conntrack helpers (`ip nat service`, off by default, with module loading); route-map NAT.
+  - Fixed `no ENTRY` in access-list mode, which removed nothing once entries showed sequence numbers.
+  - Branch evidence: firewall 143/0, firewall6 31/0, nat 75/0 (1 skip: the WSL2 kernel cannot load nf_nat_ftp), fwaccel 53/0.
+  - Left for vp-firewall3: NPTv6, pool options, dynamic groups, notrack and timeouts.
+  - The coordinator fixed two flaky tests. TestCLIE2EManySessionsKeepSecrets used three-letter secrets that a random hash sometimes contained. TestConfirmedCommitRollsBackUnlessConfirmed checked the marker file before revert had removed it.
