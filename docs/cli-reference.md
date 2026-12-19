@@ -132,7 +132,7 @@ from the `linux` shell:
 | `show ip dhcp pool WORD` | One pool |
 | `show ip dhcp conflict` | Addresses a client declined (found in use): quarantined for 10 minutes, with the client that reported them |
 | `show ip dhcp server statistics` | Messages received and sent by type, relayed requests, dropped and malformed packets, DISCOVERs refused because the pool was exhausted |
-| `show ip dhcp relay` | DHCPv4 and DHCPv6 relay agents: interface, its address (giaddr or link address), VRF, servers; whether option 82 is inserted and its policy; counters (`to-server`, `to-client`, `dropped`, and the same for DHCPv6, plus `hop-limit6` and the relayed delegations `pd-routes6`, `pd-released6`, `pd-expired6`, `pd-withdrawn6`), then the delegated prefixes it routes |
+| `show ip dhcp relay` | DHCPv4 and DHCPv6 relay agents: interface, its address (giaddr or link address), VRF, servers; whether option 82 is inserted and its policy; counters (`to-server`, `to-client`, `dropped`, and the same for DHCPv6, plus `hop-limit6`, `source-wait6` (Relay-forwards that waited for the upstream address to finish DAD) and the relayed delegations `pd-routes6`, `pd-released6`, `pd-expired6`, `pd-withdrawn6`), then the delegated prefixes it routes |
 | `show ip prefix-list` | Build a prefix list |
 | `show ip prefix-list WORD` | Name of a prefix list |
 | `show ipv6 dhcp binding` | DHCPv6 address leases (IA_NA), then the delegated prefixes (IA_PD): prefix, DUID, IAID, state, expiry, pool, the next hop of its route (`Via`, `-` when the server does not route it), interface and VRF ([dhcp.md](dhcp.md#dhcpv6-prefix-delegation-server)) |

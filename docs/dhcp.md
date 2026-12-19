@@ -159,6 +159,12 @@ interface acc
   interface's first global address (zero when relaying another agent's message), the
   peer address the sender's, and the Interface-Id option the interface name. A message
   whose hop count has reached 8 is dropped (counter `hop-limit6`).
+- The Relay-forward leaves with a global address of the interface the route to the
+  server uses (the destination's `interface` if it names one). While that address is
+  still tentative (duplicate address detection, about a second after it was added or
+  the link came up), the agent waits up to 3 s for it (counter `source-wait6`) instead of
+  letting the kernel pick another interface's address, which the server might answer
+  where the reply cannot come back; after 3 s the kernel chooses.
 - `ipv6 dhcp-relay option remote-id` adds the Remote-Id option (RFC 4649) with enterprise
   number 0 and the host name (or the router ID). The command is our own, in the IOS style.
 - Relay-reply messages are matched to the interface by the Interface-Id (or the link
