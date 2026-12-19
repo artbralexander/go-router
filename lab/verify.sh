@@ -123,6 +123,22 @@ wait_for 30 "go-router imported FRR VPNv6 into vrf blue (MPLS label)" sh -c 'doc
 check "go-router: vrf blue bgp table shows the import source" sh -c 'docker exec go-router bgprouter cli -c "show ip bgp vrf blue 10.210.2.0/24" | grep -q "65002:1"'
 check "VRF red did not import blue's VPN routes" sh -c '! docker exec go-router bgprouter cli -c "show ip route vrf red" | grep -q "10.210."'
 check "show vrf lists both VRFs" sh -c 'docker exec go-router bgprouter cli -c "show vrf" | grep -q "blue.*65001:1.*1001.*blue0"'
+# local leaking with attributes: VRF green (no rd) exports 65000:300, which blue imports; green's
+# export map sets communities and prepends; blue's BGP gets the path with them and sends it to FRR
+docker exec go-router bgprouter cli -c "configure terminal" -c "route-map LEAK-OUT permit 10" -c "set community 65001:555 additive" \
+  -c "set large-community 65001:5:5 additive" -c "set as-path prepend 64999" -c "exit" -c "vrf definition green" -c "route-target export 65000:300" \
+  -c "export map LEAK-OUT" -c "exit" -c "ip route vrf green 10.220.1.0 255.255.255.0 Null0" -c "router bgp 65001" -c "address-family ipv4 vrf green" \
+  -c "redistribute static" -c "end" >/dev/null 2>&1
+wait_for 30 "go-router: green's route leaked into vrf blue's RIB" sh -c 'docker exec go-router bgprouter cli -c "show ip route vrf blue" | grep "10.220.1.0/24" | grep -q "(vrf green)"'
+check "go-router: show bgp vrf blue marks the leaked path (@green)" sh -c 'docker exec go-router bgprouter cli -c "show ip bgp vrf blue" | grep "10.220.1.0/24" | grep -q "@green.*64999"'
+check "go-router: show vrf leaks blue" sh -c 'docker exec go-router bgprouter cli -c "show vrf leaks blue" | grep -Eq "^blue +10.220.1.0/24 +green +static.*yes +64999"'
+wait_for 30 "FRR: leaked route in vrf blue with AS path 65001 64999" sh -c 'docker exec frr-bgp vtysh -c "show bgp vrf blue ipv4 unicast 10.220.1.0/24" | grep -q "65001 64999"'
+check "FRR: leaked route keeps the communities set by the export map" sh -c 'docker exec frr-bgp vtysh -c "show bgp vrf blue ipv4 unicast 10.220.1.0/24" | grep -q "Community: 65001:555"'
+check "FRR: leaked route keeps the large community" sh -c 'docker exec frr-bgp vtysh -c "show bgp vrf blue ipv4 unicast 10.220.1.0/24" | grep -q "Large Community: 65001:5:5"'
+check "FRR: leaked route has origin incomplete (redistributed static in green)" sh -c 'docker exec frr-bgp vtysh -c "show bgp vrf blue ipv4 unicast 10.220.1.0/24" | grep -q "Origin incomplete"'
+docker exec go-router bgprouter cli -c "configure terminal" -c "router bgp 65001" -c "no address-family ipv4 vrf green" -c "exit" -c "no ip route vrf green 10.220.1.0 255.255.255.0 Null0" \
+  -c "no vrf definition green" -c "no route-map LEAK-OUT" -c "end" >/dev/null 2>&1
+wait_for 30 "FRR: leaked route withdrawn when the source VRF goes" sh -c '! docker exec frr-bgp vtysh -c "show bgp vrf blue ipv4 unicast" | grep -q "10.220.1.0/24"'
 
 echo "== IS-IS levels, broadcast DIS and authentication (vs FRR) =="
 wait_for 60 "FRR: Level-2 point-to-point adjacency (MD5 hellos)"   sh -c 'docker exec frr-isis vtysh -c "show isis neighbor" | grep -Eq "go-router +eth0 +2 +Up"'
@@ -155,6 +171,14 @@ wait_for 60 "FRR: second OSPF adjacency (area 1) Full" sh -c '[ "$(docker exec f
 check "go-router: is an area border router" sh -c 'docker exec go-router bgprouter cli -c "show ip ospf" | grep -q "area border"'
 wait_for 30 "go-router learned FRR area-1 prefix 192.168.22.1" sh -c 'docker exec go-router ip route | grep -q "192.168.22.1 via 10.91.6.3.*proto ospf"'
 check "go-router: area 1 interface listed in area 0.0.0.1" sh -c 'docker exec go-router bgprouter cli -c "show ip ospf interface" | grep -q "Area 0.0.0.1"'
+wait_for 30 "FRR: our type 3 summary of 10.95.0.0/24 in area 1" sh -c 'docker exec frr-ospf vtysh -c "show ip ospf database summary 10.95.0.0 adv-router 10.255.0.1" | grep -q "Link State ID"'
+docker exec go-router bgprouter cli -c "configure terminal" -c "ip prefix-list NO-95 seq 5 deny 10.95.0.0/24" -c "ip prefix-list NO-95 seq 10 permit 0.0.0.0/0 le 32" \
+  -c "router ospf 1" -c "area 1 filter-list prefix NO-95 in" -c "end" >/dev/null 2>&1
+wait_for 30 "FRR: area 1 filter-list prefix in removes our summary of 10.95.0.0/24" sh -c '! docker exec frr-ospf vtysh -c "show ip ospf database summary 10.95.0.0 adv-router 10.255.0.1" | grep -q "Link State ID"'
+check "FRR: other summaries from us stay (10.91.2.0/24 into area 1)" sh -c 'docker exec frr-ospf vtysh -c "show ip ospf database summary 10.91.2.0 adv-router 10.255.0.1" | grep -q "Link State ID"'
+check "FRR: area 1 adjacency stays Full through the filter change" sh -c '[ "$(docker exec frr-ospf vtysh -c "show ip ospf neighbor" | grep -c Full)" = 2 ]'
+docker exec go-router bgprouter cli -c "configure terminal" -c "router ospf 1" -c "no area 0.0.0.1 filter-list prefix NO-95 in" -c "exit" -c "no ip prefix-list NO-95" -c "end" >/dev/null 2>&1
+wait_for 30 "FRR: summary back after removing the filter" sh -c 'docker exec frr-ospf vtysh -c "show ip ospf database summary 10.95.0.0 adv-router 10.255.0.1" | grep -q "Link State ID"'
 
 echo "== routing protocol options (vs FRR) =="
 wait_for 60 "FRR-OSPF: default-information originate always metric-type 1 (E1 default)" sh -c 'docker exec frr-ospf vtysh -c "show ip ospf route" | grep -qE "E1 0\.0\.0\.0/0 "'
@@ -164,6 +188,29 @@ check "go-router: ms0 is OSPF-passive through passive-interface default" sh -c '
 check "go-router: show ip ospf reports the default origination" sh -c 'docker exec go-router bgprouter cli -c "show ip ospf" | grep -q "Originating a default route"'
 check "go-router: distance bgp 21 on eBGP routes" sh -c 'docker exec go-router bgprouter cli -c "show ip route 192.168.1.0/24" | grep -q "distance 21"'
 check "go-router: show ip bgp regexp ^65002" sh -c 'docker exec go-router bgprouter cli -c "show ip bgp regexp ^65002" | grep -q "192.168.1.0/24"'
+check "go-router: show ip bgp PREFIX names why the best path won" sh -c 'docker exec go-router bgprouter cli -c "show ip bgp 192.168.1.0/24" | grep -Eq "best \((First path received|AS Path|Local Pref|Peer Type|Older Path|Router ID|MED|Origin)\)"'
+# ms0's cost follows its link speed (a dummy reports 10000 Mbit/s on recent kernels, none on
+# older ones, which counts as 10 Mbit/s); FRR adds its own cost 10 toward us
+ms0_speed=$(docker exec go-router cat /sys/class/net/ms0/speed 2>/dev/null || echo -1)
+case "$ms0_speed" in ''|-*|0) ms0_speed=10 ;; esac
+ms0_cost=$((1000000 / ms0_speed)); [ "$ms0_cost" -gt 65535 ] && ms0_cost=65535; [ "$ms0_cost" -lt 1 ] && ms0_cost=1
+export AUTOCOST_WANT=$((ms0_cost + 10))
+docker exec go-router bgprouter cli -c "configure terminal" -c "router ospf 1" -c "auto-cost reference-bandwidth 1000000" -c "end" >/dev/null 2>&1
+wait_for 30 "FRR-OSPF: auto-cost reference-bandwidth 1000000: 10.95.0.0/24 costs $AUTOCOST_WANT (ms0 at $ms0_speed Mbit/s)" sh -c 'docker exec frr-ospf vtysh -c "show ip ospf route" | grep -qE "^N +10\.95\.0\.0/24 +\[$AUTOCOST_WANT\]"'
+check "go-router: the configured cost of eth0 (ip ospf cost 10) is kept" sh -c 'docker exec go-router bgprouter cli -c "show ip ospf interface" | grep -A2 "^eth0 " | grep -q "Cost: 10$"'
+docker exec go-router bgprouter cli -c "configure terminal" -c "router ospf 1" -c "no auto-cost reference-bandwidth 1000000" -c "end" >/dev/null 2>&1
+wait_for 30 "FRR-OSPF: back to [20] without auto-cost" sh -c 'docker exec frr-ospf vtysh -c "show ip ospf route" | grep -qE "^N +10\.95\.0\.0/24 +\[20\]"'
+docker exec go-router bgprouter cli -c "configure terminal" -c "router isis" -c "redistribute bgp metric 500" -c "end" >/dev/null 2>&1
+wait_for 30 "FRR-ISIS: redistribute bgp metric 500 (500 + link 10)" sh -c 'docker exec frr-isis vtysh -c "show ip route 192.168.1.0/24" | grep -q "metric 510"'
+check "IS-IS adjacency stays Up through the redistribute change" sh -c 'docker exec frr-isis vtysh -c "show isis neighbor" | grep -q "go-router.*Up"'
+docker exec go-router bgprouter cli -c "configure terminal" -c "router isis" -c "redistribute bgp" -c "end" >/dev/null 2>&1
+wait_for 30 "FRR-ISIS: back to metric 20 without the option" sh -c 'docker exec frr-isis vtysh -c "show ip route 192.168.1.0/24" | grep -q "metric 20"'
+docker exec go-router bgprouter cli -c "configure terminal" -c "router bgp 65001" -c "bgp graceful-shutdown" -c "end" >/dev/null 2>&1
+wait_for 20 "FRR: bgp graceful-shutdown marks our routes (GRACEFUL_SHUTDOWN community)" sh -c 'docker exec frr-bgp vtysh -c "show ip bgp 172.16.0.0/24" | grep -q "graceful-shutdown"'
+check "go-router: graceful-shutdown sets local preference 0 on eBGP routes in" sh -c 'docker exec go-router bgprouter cli -c "show ip bgp 192.168.1.0/24" | grep -q "localpref 0"'
+docker exec go-router bgprouter cli -c "configure terminal" -c "router bgp 65001" -c "no bgp graceful-shutdown" -c "end" >/dev/null 2>&1
+wait_for 20 "FRR: community gone after no bgp graceful-shutdown" sh -c '! docker exec frr-bgp vtysh -c "show ip bgp 172.16.0.0/24" | grep -q "graceful-shutdown"'
+wait_for 20 "go-router: local preference back after no bgp graceful-shutdown" sh -c 'docker exec go-router bgprouter cli -c "show ip bgp 192.168.1.0/24" | grep -q "localpref 175"'
 
 echo "== OSPFv3 (vs FRR ospf6d) =="
 wait_for 90 "FRR: OSPFv3 neighbor Full" sh -c 'docker exec frr-ospf vtysh -c "show ipv6 ospf6 neighbor" | grep -q "10.255.0.1.*Full"'
@@ -232,7 +279,7 @@ check "go-router: kernel multicast forwarding cache is populated" sh -c 'docker 
 echo "== router and FRR logs =="
 # Only the known lab warnings may appear (read-only /proc/sys, no kernel MPLS,
 # BFD multihop source); anything else at WARN/ERROR, or a panic, is a failure.
-check "go-router log: no unexpected WARN/ERROR lines" sh -c '! docker logs go-router 2>&1 | grep -E "level=(WARN|ERROR)" | grep -vE "msg=sysctl|CONFIG_MPLS_ROUTING|bfd multihop needs local-address|bfd down|session down|maximum-prefix"'
+check "go-router log: no unexpected WARN/ERROR lines" sh -c '! docker logs go-router 2>&1 | grep -E "level=(WARN|ERROR)" | grep -vE "msg=sysctl|CONFIG_MPLS_ROUTING|bfd multihop needs local-address|bfd down|session down|maximum-prefix|disrupts\" unit=\"?(vrf-device green|vrf green|vrf-leak)"'
 check "go-router log: no panic or goroutine dump" sh -c '! docker logs go-router 2>&1 | grep -E "^panic:|goroutine [0-9]+ [[]"'
 for c in frr-bgp frr-ospf frr-isis frr-evpn; do
   check "$c log: no crashed daemon or assertion" sh -c "! docker logs $c 2>&1 | grep -iE 'crashed|assert|SIGSEGV|core dumped|restarting'"

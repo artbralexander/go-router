@@ -135,6 +135,8 @@ type BGPConfig struct {
 	DefaultLocalPref     uint32 `json:"default_local_preference,omitempty"`
 	// Aggregates are summary routes originated while a more specific exists.
 	Aggregates []AggregateConfig `json:"aggregates,omitempty"`
+	// GracefulShutdown is "bgp graceful-shutdown" (protocols area, bgp_gshut.go).
+	GracefulShutdown bool `json:"graceful_shutdown,omitempty"`
 
 	Distance *BGPDistance `json:"distance,omitempty"` // protocols area: distance bgp (bgp_qol.go)
 	// MDNSAll carries mDNS on every session, including VRF, dynamic and mesh
@@ -354,6 +356,8 @@ type ISISConfig struct {
 	LeakL2L1       bool            `json:"leak_level2_into_level1,omitempty"`
 	IgnoreLSPError bool            `json:"ignore_lsp_errors,omitempty"`
 	Interfaces     []ISISIfaceConf `json:"interfaces"`
+	// RedistOptions: per protocol "metric N" and "route-map NAME" (protocols area, isis_redist.go).
+	RedistOptions map[string]IGPRedist `json:"redistribute_options,omitempty"`
 }
 
 type ISISIfaceConf struct {
@@ -603,6 +607,9 @@ func parseConfig(data []byte) (*Config, error) {
 		}
 	}
 	if err := c.validateOSPF6(); err != nil {
+		return nil, err
+	}
+	if err := c.validateISISRedist(); err != nil { // protocols area (isis_redist.go)
 		return nil, err
 	}
 	if err := c.validateISIS(); err != nil {

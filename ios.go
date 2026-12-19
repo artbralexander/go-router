@@ -2686,6 +2686,9 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 		if bg.DefaultLocalPref != 0 {
 			w(1, "bgp default local-preference %d", bg.DefaultLocalPref)
 		}
+		if bg.GracefulShutdown { // protocols area (bgp_gshut.go)
+			w(1, "bgp graceful-shutdown")
+		}
 		if bg.MaximumPathsEBGP > 0 {
 			w(1, "maximum-paths %d", bg.MaximumPathsEBGP)
 		}
@@ -2954,6 +2957,9 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 				}
 				w(1, "%s", l)
 			}
+			for _, l := range ospfFilterLines(a) { // protocols area (ospf_filter.go)
+				w(1, "%s", l)
+			}
 		}
 		sep()
 	}
@@ -2974,7 +2980,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 			}
 		}
 		for _, r := range is.Redistribute {
-			w(1, "redistribute %s", r)
+			w(1, "%s", igpRedistLine(r, is.RedistOptions[r])) // protocols area (isis_redist.go)
 		}
 		sep()
 	}

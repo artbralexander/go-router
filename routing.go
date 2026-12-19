@@ -17,8 +17,9 @@ type routingRuntime struct {
 	// ribs maps a VRF name to its RIB, for lookups across tables from goroutines that
 	// must not wait for a reconciliation (which holds stateMu while it runs).
 	ribs atomic.Pointer[map[string]*MainRIB]
-	pbr  *pbrManager // policy routing, while it runs (pbr.go)
-	leak *vrfLeaker  // local leaking between VRFs (vrfleak.go)
+	pbr  *pbrManager                     // policy routing, while it runs (pbr.go)
+	leak *vrfLeaker                      // local leaking between VRFs (vrfleak.go)
+	bgps atomic.Pointer[map[string]*BGP] // protocols area: each VRF's BGP instance (vrfleak_bgp.go)
 }
 
 // tracker returns the router's track engine, starting it the first time.
@@ -99,6 +100,9 @@ func (r *Router) routingAPI(mux *http.ServeMux, js func(http.ResponseWriter, any
 	})
 	mux.HandleFunc("/api/vrf-leak", func(w http.ResponseWriter, _ *http.Request) {
 		js(w, r.leakStatus())
+	})
+	mux.HandleFunc("/api/vrf-leak/routes", func(w http.ResponseWriter, req *http.Request) {
+		js(w, r.leakRoutes(req.URL.Query().Get("vrf"))) // protocols area (vrfleak_bgp.go)
 	})
 	mux.HandleFunc("/api/track", func(w http.ResponseWriter, _ *http.Request) {
 		js(w, r.trackerIfRunning().TrackStatus())

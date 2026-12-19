@@ -30,6 +30,7 @@ After `interface`, Tab and `?` also offer the types the router can create (`Loop
 | `show clock detail` | Also the time source: NTP, another NTP client, or none |
 | `show privilege` | `Current privilege level is N`: the level of this session, as the daemon sees it (local socket: the SSH user's level; 15 without one) |
 | `show ip vrf`, `show ip vrf detail` | The older IOS spelling of `show vrf` and `show vrf detail` |
+| `show vrf leaks`, `show vrf leaks WORD`, `show ip vrf leaks`, `show ip vrf leaks WORD` | Local route leaking between VRFs ([vrf-vpn.md](vrf-vpn.md#local-route-leaking)): each direction (source, importing VRF, shared route targets, export and import map), then every leaked route of all importing VRFs or of VRF WORD: prefix, source VRF and protocol, next hop and interface in the source VRF, metric, tag, whether the importing VRF's BGP got it (`BGP yes`) and its AS path. `show ip route vrf X` marks leaked routes `V` with `(vrf SOURCE)` after the interface; `show bgp vrf X` writes their next hop as `NEXTHOP@SOURCE` and `show bgp vrf X PREFIX` says `Imported from vrf SOURCE` |
 | `show ntp associations` | NTP servers: state (`*` system peer, `+` candidate, `x` falseticker), ref ID, stratum, when, poll, reach, delay, offset, jitter |
 | `show ntp associations detail` | Per server: address, VRF, source, version, counters, root delay and dispersion, authentication, last error |
 | `show ntp status` | Synchronised or not, stratum, reference, offset, clock steps and slews, kernel state, serving counters |
@@ -200,7 +201,7 @@ See [multi-wan.md](multi-wan.md) and [vrrp.md](vrrp.md).
 | `show ip bgp dampened-paths` | Display paths suppressed due to dampening |
 | `show ip bgp flap-statistics` | Display flap statistics of routes |
 | `show ip bgp A.B.C.D` | Network in the BGP routing table (longest match) |
-| `show ip bgp A.B.C.D/M` | Exact prefix |
+| `show ip bgp A.B.C.D/M` | Exact prefix; the best path says why it won, as FRR does: `best (AS Path)`, `best (Local Pref)`, ... ([routing.md](routing.md#best-path)) |
 | `show ip bgp A.B.C.D/M longer-prefixes` | The prefix and the more specific routes it covers |
 | `show ip bgp regexp LINE` | Paths whose AS path matches the regular expression (`_` matches a delimiter, as in as-path lists) |
 | `show ip bgp community LINE` | Paths carrying every community given (AA:NN, a well-known name, or GA:LD1:LD2 for large communities) |
@@ -730,6 +731,7 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/static` | Static route lines of a table (`?vrf=NAME`): each `line` as configured, `active`, and `down`, the reason it is not used |
 | `/api/pbr` | Policy routing: `bindings` (interface, VRF, family, route-map) and `clauses` per route-map entry, family and VRF (`set`, `state`, `next_hop`, `interface`, `table`, `mark`, `packets`, `bytes`), `rule_priority`, `error` |
 | `/api/vrf-leak` | Local route leaking between VRFs: per direction `from`, `to`, `route_targets`, `export_map`, `import_map`, and `routes`, the number of leaked routes in the importing VRF ([vrf-vpn.md](vrf-vpn.md#local-route-leaking)) |
+| `/api/vrf-leak/routes` | `[?vrf=NAME]`: the leaked routes (of one importing VRF): `prefix`, `from`, `to`, `proto` (in the source), `next_hop`, `interface`, `metric`, `tag`, `bgp` (imported into the importing VRF's BGP) and, then, `as_path`, `communities`, `ext_communities`, `large_communities` as the importing VRF's BGP got them |
 | `/api/track` | Track objects: configuration, `up`, `changes`, `last_change`, `pending` and `pending_at` for a change a delay holds back, the operation's latest result, `tracked_by` |
 | `/api/mpls` | LDP discovery, neighbors, bindings, the label forwarding table and `ttl_expired_replies` (404 without MPLS) |
 | `/api/mpls/forwarding` | The MPLS forwarding backend and fast path: interfaces, counters, map use, egress devices, exclusions, events; `?labels=1` adds per-label statistics (404 without MPLS) |

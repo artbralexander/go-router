@@ -7,10 +7,14 @@ package main
 // importing VRF's RIB as protocol "leak", distance 200 (like VPN routes), with the
 // source's gateways and interfaces, so the kernel or VPP forwards them straight
 // out of the other VRF's interface. Routes imported from elsewhere (VPN, EVPN,
-// WireGuard, other leaks) are not passed on.
+// WireGuard, other leaks) are not passed on: a leaked route carries its source
+// VRF (LeakFrom), the origin-VRF marker.
 //
-// The source's export map and the importer's import map filter the routes; of
-// their set clauses only "set metric" changes a leaked route.
+// The source's export map and the importer's import map filter the routes. They
+// see the route's BGP attributes when it is in the source VRF's BGP table (else
+// origin incomplete and the metric as MED), its protocol and tag, and the
+// source's export route targets; "set metric" and "set tag" change the leaked RIB
+// route, the BGP set clauses the path the importer's BGP gets (vrfleak_bgp.go).
 
 import (
 	"context"
@@ -75,7 +79,7 @@ func fmtRT(rt uint64) string {
 
 // leakable reports whether a route of the source table may be passed on.
 func leakable(r Route) bool {
-	return r.Proto != "leak" && r.Encap == "" && len(r.Labels) == 0 && r.VNI == 0 && !r.wgPeer.IsValid()
+	return r.Proto != "leak" && r.LeakFrom == "" && r.Encap == "" && len(r.Labels) == 0 && r.VNI == 0 && !r.wgPeer.IsValid()
 }
 
 // leakRoute builds the importer's route from a source route; nil when its next
@@ -116,31 +120,45 @@ func leakRoute(src *MainRIB, r Route) *Route {
 	return out
 }
 
-// leakFilter applies the export and import maps; false drops the route.
-func leakFilter(pol *routePolicy, pr leakPair, rt *Route, rts []uint64) bool {
+// leakFilter applies the export and import maps to the leaked route rt of the
+// source route src; best is src's prefix in the source VRF's BGP table (nil when
+// it is not there). It returns the attributes after the maps, or false to drop.
+func leakFilter(pol *routePolicy, pr leakPair, src Route, rt *Route, best *pathAttrs, rts []uint64) (*pathAttrs, bool) {
+	var a *pathAttrs
+	if best != nil {
+		a = best.clone()
+	} else {
+		a = &pathAttrs{Origin: originIncomplete, MED: rt.Metric, HasMED: true}
+	}
+	setRouteTargets(a, slices.Clone(rts))
 	if pr.ExportMap == "" && pr.ImportMap == "" {
-		return true
+		return a, true
 	}
-	a := &pathAttrs{MED: rt.Metric, HasMED: true, ExtCommunities: slices.Clone(rts)}
-	r := &polRoute{n: prefixNLRI(rt.Prefix), a: a}
+	med, hasMED := a.MED, a.HasMED
+	r := &polRoute{n: prefixNLRI(rt.Prefix), a: a, proto: src.Proto, tag: src.Tag}
 	if !pol.Apply(pr.ExportMap, r) || !pol.Apply(pr.ImportMap, r) {
-		return false
+		return nil, false
 	}
-	rt.Metric = r.a.MED
-	return true
+	if r.a.HasMED && (r.a.MED != med || !hasMED) {
+		rt.Metric = r.a.MED
+	}
+	rt.Tag = r.tag
+	return r.a, true
 }
 
 // vrfLeaker keeps the "leak" routes of every importing VRF in step with its sources.
 type vrfLeaker struct {
 	ribOf func(string) *MainRIB
+	bgpOf func(string) *BGP // a VRF's BGP instance, or nil (vrfleak_bgp.go)
 	log   *slog.Logger
 
 	mu     sync.Mutex
 	pairs  []leakPair
 	rts    map[string][]uint64 // export route targets per source, for the maps
 	pol    *routePolicy
-	bgpSrc map[string]leakBGPSrc // protocols area: what each VRF's BGP table holds (vrfleak_bgp.go)
-	counts map[string]int        // leaked routes per importing VRF
+	counts map[string]int           // leaked routes per importing VRF
+	leaked map[string][]LeakedRoute // per importing VRF
+	bgpIn  map[string]*leakBGPIn    // paths imported into each VRF's BGP (vrfleak_bgp.go)
 	dsts   map[string]*MainRIB
 	kick   chan struct{}
 	cancel context.CancelFunc
@@ -149,14 +167,13 @@ type vrfLeaker struct {
 
 func newVRFLeaker(ribOf func(string) *MainRIB) *vrfLeaker {
 	return &vrfLeaker{ribOf: ribOf, log: slog.With("proto", "vrf-leak"), kick: make(chan struct{}, 1),
-		counts: map[string]int{}, dsts: map[string]*MainRIB{}}
+		counts: map[string]int{}, dsts: map[string]*MainRIB{}, leaked: map[string][]LeakedRoute{}, bgpIn: map[string]*leakBGPIn{}}
 }
 
 func (l *vrfLeaker) configure(ctx context.Context, c *Config) {
 	l.mu.Lock()
 	l.pairs = leakPairs(c)
 	l.pol = c.policy
-	l.bgpSrc = leakBGPSources(c)
 	l.rts = map[string][]uint64{}
 	for _, v := range c.VRFs {
 		if exp, err := parseRTs(v.RouteTargets, v.ExportRT); err == nil {
@@ -260,18 +277,28 @@ func (l *vrfLeaker) sync() {
 			// the VRF was restarted: its old table is gone with its routes
 			delete(l.dsts, name)
 			delete(l.counts, name)
+			delete(l.leaked, name)
 		} else if _, ok := byDst[name]; !ok {
 			m.Replace("leak", nil)
 			delete(l.dsts, name)
 			delete(l.counts, name)
+			delete(l.leaked, name)
 		}
 	}
+	for name := range l.bgpIn {
+		if _, ok := byDst[name]; !ok {
+			l.syncBGP(name, nil, nil)
+		}
+	}
+	bests := map[string]map[netip.Prefix]*pathAttrs{} // per source VRF
 	for _, dst := range sortedKeys(byDst) {
 		dm := l.ribOf(dst)
 		if dm == nil {
 			continue
 		}
 		want := map[netip.Prefix]*Route{}
+		bgpWant := map[netip.Prefix]leakBGPPath{}
+		var list []LeakedRoute
 		pairs := byDst[dst]
 		sort.Slice(pairs, func(i, j int) bool { return pairs[i].Src < pairs[j].Src })
 		for _, pr := range pairs {
@@ -279,22 +306,88 @@ func (l *vrfLeaker) sync() {
 			if sm == nil {
 				continue
 			}
+			sb, ok := bests[pr.Src]
+			if !ok {
+				if l.bgpOf != nil {
+					sb = bgpBests(l.bgpOf(pr.Src))
+				}
+				bests[pr.Src] = sb
+			}
 			for _, r := range sm.Selected() {
 				if !leakable(r) || want[r.Prefix] != nil {
 					continue // the first source (by name) wins a prefix several export
 				}
 				lr := leakRoute(sm, r)
-				if lr == nil || !leakFilter(l.pol, pr, lr, l.rts[pr.Src]) {
+				if lr == nil {
 					continue
 				}
-				lr.LeakBGP = l.bgpSrc[pr.Src].has(r)
+				best := sb[r.Prefix]
+				a, ok := leakFilter(l.pol, pr, r, lr, best, l.rts[pr.Src])
+				if !ok {
+					continue
+				}
+				lr.LeakFrom = pr.Src
 				want[r.Prefix] = lr
+				lv := LeakedRoute{Prefix: r.Prefix.String(), From: pr.Src, To: dst, Proto: r.Proto, Metric: lr.Metric, Tag: lr.Tag, Ifindex: lr.Ifindex}
+				if lr.NextHop.IsValid() {
+					lv.NextHop = lr.NextHop.String()
+				}
+				if best != nil {
+					if lr.NextHop.IsValid() {
+						a.NextHop = lr.NextHop
+					}
+					bgpWant[r.Prefix] = leakBGPPath{key: leakKey(pr.Src), src: pr.Src, attrs: a, fp: attrsFingerprint(a)}
+					lv.BGP, lv.ASPath, lv.Communities, lv.LargeComm = true, a.asPathString(), communitiesString(a.Communities), largeCommsString(a.LargeCommunities)
+					lv.ExtComm = extCommsText(a.ExtCommunities)
+				}
+				list = append(list, lv)
 			}
 		}
 		dm.Replace("leak", want)
 		l.dsts[dst] = dm
 		l.counts[dst] = len(want)
+		sort.Slice(list, func(i, j int) bool { return list[i].Prefix < list[j].Prefix })
+		l.leaked[dst] = list
+		var db *BGP
+		if l.bgpOf != nil {
+			db = l.bgpOf(dst)
+		}
+		l.syncBGP(dst, db, bgpWant)
 	}
+}
+
+// LeakedRoute is one route leaked into a VRF ("show ip vrf leaks").
+type LeakedRoute struct {
+	Prefix      string `json:"prefix"`
+	From        string `json:"from"`
+	To          string `json:"to"`
+	Proto       string `json:"proto"` // in the source VRF
+	NextHop     string `json:"next_hop,omitempty"`
+	Ifindex     int    `json:"ifindex,omitempty"`
+	Iface       string `json:"interface,omitempty"`
+	Metric      uint32 `json:"metric"`
+	Tag         uint32 `json:"tag,omitempty"`
+	BGP         bool   `json:"bgp"` // also imported into the importing VRF's BGP
+	ASPath      string `json:"as_path,omitempty"`
+	Communities string `json:"communities,omitempty"`
+	ExtComm     string `json:"ext_communities,omitempty"`
+	LargeComm   string `json:"large_communities,omitempty"`
+}
+
+// routes lists the leaked routes, of one importing VRF or ("") all.
+func (l *vrfLeaker) routes(vrf string) []LeakedRoute {
+	out := []LeakedRoute{}
+	if l == nil {
+		return out
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, dst := range sortedKeys(l.leaked) {
+		if vrf == "" || vrf == dst {
+			out = append(out, l.leaked[dst]...)
+		}
+	}
+	return out
 }
 
 // stop removes every leaked route.
@@ -310,7 +403,8 @@ func (l *vrfLeaker) stop() {
 		m.Replace("leak", nil)
 		delete(l.dsts, name)
 	}
-	l.pairs, l.counts = nil, map[string]int{}
+	l.dropBGP()
+	l.pairs, l.counts, l.leaked = nil, map[string]int{}, map[string][]LeakedRoute{}
 }
 
 // LeakStatus is one direction of local leaking (/api/vrf-leak).
@@ -357,15 +451,22 @@ func (r *Router) vrfLeakUnit(deps []string) *unit {
 			return struct {
 				P []leakPair
 				M map[string][]RouteMapEntry
-				B map[string]leakBGPSrc // protocols area (vrfleak_bgp.go)
-			}{pairs, used, leakBGPSources(c)}
+			}{pairs, used}
 		},
 		start: func(c *Config) error {
 			l := newVRFLeaker(r.ribOf)
+			l.bgpOf = r.vrfBGPOf
 			r.rtg.mu.Lock()
 			r.rtg.leak = l
 			r.rtg.mu.Unlock()
+			if vs := r.vrfs; vs != nil {
+				f := l.poke
+				vs.localBest.Store(&f)
+			}
 			r.onStop("vrf-leak", func() {
+				if vs := r.vrfs; vs != nil {
+					vs.localBest.Store(nil)
+				}
 				l.stop()
 				r.rtg.mu.Lock()
 				r.rtg.leak = nil
@@ -391,4 +492,17 @@ func (r *Router) leakStatus() []LeakStatus {
 	l := r.rtg.leak
 	r.rtg.mu.Unlock()
 	return l.status()
+}
+
+func (r *Router) leakRoutes(vrf string) []LeakedRoute {
+	r.rtg.mu.Lock()
+	l := r.rtg.leak
+	r.rtg.mu.Unlock()
+	out := l.routes(vrf)
+	for i := range out {
+		if out[i].Ifindex != 0 {
+			out[i].Iface = ifNameOf(out[i].Ifindex)
+		}
+	}
+	return out
 }

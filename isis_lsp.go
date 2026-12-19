@@ -428,9 +428,9 @@ func (s *ISIS) reachability(lv *isisLevel) map[netip.Prefix]reachInfo {
 		}
 	}
 	if lv.n == s.redistLevel() {
-		for p := range s.redist {
+		for p, rt := range s.redist {
 			if _, ok := r[p]; !ok {
-				add(p, reachInfo{metric: 10})
+				add(p, reachInfo{metric: rt.Metric}) // isis_redist.go
 			}
 		}
 		if s.cfg.DefaultOriginate {

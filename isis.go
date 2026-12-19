@@ -156,7 +156,8 @@ type ISIS struct {
 	mu       sync.Mutex
 	circuits []*isisCircuit
 	lv       [3]*isisLevel
-	redist   map[netip.Prefix]Route
+	redist   map[netip.Prefix]Route // with the IS-IS metric (isis_redist.go)
+	pol      *routePolicy           // redistribute route-maps (isis_redist.go)
 	names    map[sysID]string
 	areas    map[sysID][][]byte // area addresses learned from LSPs
 	rx       chan isisRx
@@ -677,7 +678,7 @@ func (s *ISIS) name(id sysID) string {
 }
 
 func (s *ISIS) updateRedist() {
-	set := s.mrib.RedistSet("isis", s.cfg.Redistribute)
+	set := isisRedistRoutes(s.mrib.RedistSet("isis", s.cfg.Redistribute), s.cfg.RedistOptions, s.pol)
 	same := len(set) == len(s.redist)
 	for p, r := range set {
 		if o, ok := s.redist[p]; !ok || o.Metric != r.Metric {

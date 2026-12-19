@@ -433,6 +433,7 @@ func cliTree() *cliNode {
 			trackShowNode(), // routing area (cli_track.go)
 			kw("vrf", "VRF information",
 				kw("detail", "Detailed VRF information").do(func(c *cliCtx, _ []string) error { return c.showVRF(true) }),
+				vrfLeaksShowNode(), // protocols area (cli_vrfleak.go)
 			).do(func(c *cliCtx, _ []string) error { return c.showVRF(false) }),
 			kw("route-map", "route-map information",
 				param("WORD", "route-map name").do(func(c *cliCtx, a []string) error { return c.showRouteMap(a[0]) }),
