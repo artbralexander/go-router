@@ -48,6 +48,7 @@ type cliNode struct {
 	multi  bool                               // several lines may coexist (ip route, neighbor activate, ...)
 	keyLen int                                // tokens identifying the setting a new line replaces (0 = up to the last keyword)
 	neg    bool                               // "no <line>" is itself stored as a config line (no ip routing)
+	pref   bool                               // wins an ambiguous abbreviation, as IOS's "sh log" is show logging
 }
 
 type cliCtx struct {
@@ -278,7 +279,7 @@ func cliTree() *cliNode {
 					interfaceParam("Interface name").do(func(c *cliCtx, a []string) error { return c.showRunningInterface(a[0]) })),
 			).do(running),
 			kw("tech-support", "Show system information for Tech-Support", techArchiveNode()).do(func(c *cliCtx, _ []string) error { return c.showTechSupport() }),
-			kw("logging", "Show the contents of logging buffers", loggingShowNodes()...).do(func(c *cliCtx, _ []string) error { return c.showLoggingFull(200) }),
+			kw("logging", "Show the contents of logging buffers", loggingShowNodes()...).do(func(c *cliCtx, _ []string) error { return c.showLoggingFull(200) }).preferred(),
 			kw("startup-config", "Contents of startup configuration").do(func(c *cliCtx, _ []string) error { return c.showStartup() }),
 		).with(cfgMgmtShowNodes()...).with(systemShowNodes()...).with(monitoringShowNodes()...).with(consistencyShowNodes()...).with( // archive, commit history, locks: cli_cfgmgmt.go
 			kw("interfaces", "Interface status and configuration",
@@ -442,7 +443,7 @@ func cliTree() *cliNode {
 			kw("route-map", "route-map information",
 				param("WORD", "route-map name").do(func(c *cliCtx, a []string) error { return c.showRouteMap(a[0]) }),
 			).do(func(c *cliCtx, _ []string) error { return c.showRouteMap("") }),
-			kw("firewall", "Firewall and NAT ruleset", fwAccelShowNode(), fwExplainNode()).do(func(c *cliCtx, _ []string) error { return c.showFirewall() }),
+			kw("firewall", "Firewall and NAT ruleset", fwAccelShowNode(), fwExplainNode(), fwShadowedNode()).do(func(c *cliCtx, _ []string) error { return c.showFirewall() }),
 			objectGroupShowNode(), // firewall (cli_fw.go)
 			aclShowNode("access-lists", ""), zoneShowNodes()[0], zoneShowNodes()[1],
 			qosPolicyMapShow(zoneShowNodes()[2]), qosClassMapShow(), // QoS area (cli_qos.go)
@@ -469,7 +470,7 @@ func cliTree() *cliNode {
 		kw("configure", "Enter configuration mode",
 			kw("terminal", "Configure from the terminal", configureTerminalNodes()...).do(func(c *cliCtx, _ []string) error { return c.configure() }),
 		).with(configureNodes()...).do(func(c *cliCtx, _ []string) error { return c.configure() }),
-		rollbackNode(), eraseNode(), moreNode(), // cli_cfgmgmt.go
+		rollbackNode(), eraseNode(), moreNode(), archiveExecNode(), // cli_cfgmgmt.go
 		cryptoNode(),
 		kw("write", "Write running configuration to memory",
 			kw("memory", "Write to NV memory").do(func(c *cliCtx, _ []string) error { return c.writeMemory() }),
@@ -542,6 +543,13 @@ func matchChildren(n *cliNode, tok string) []*cliNode {
 	}
 	if len(exact) > 0 {
 		return exact
+	}
+	if len(prefix) > 1 {
+		for _, p := range prefix {
+			if p.pref {
+				return []*cliNode{p}
+			}
+		}
 	}
 	if len(prefix) > 0 {
 		return prefix

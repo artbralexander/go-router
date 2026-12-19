@@ -138,9 +138,11 @@ ip ddns update method nsu
   server 198.51.100.53
   zone example.net
   key upd.example.net hmac-sha256 dHNpZ3NlY3JldHRzaWdzZWNyZXQ=
+archive
+ path https://bk:backpass9@192.0.2.80/cfg/$h-$t vrf mgmt
 `
 
-var secretValues = []string{"webpass1", "ospfmd5key", "isisifkey", "ospfsimp", "ospf6secret", "areasecret", "domainsecret", "bgppass1", "aokeysecret", "ldpsecret", "dHNpZ3NlY3JldHRzaWdzZWNyZXQ="}
+var secretValues = []string{"webpass1", "ospfmd5key", "isisifkey", "ospfsimp", "ospf6secret", "areasecret", "domainsecret", "bgppass1", "aokeysecret", "ldpsecret", "dHNpZ3NlY3JldHRzaWdzZWNyZXQ=", "backpass9"}
 
 func TestRedactionHidesEverySecret(t *testing.T) {
 	cfg, err := parseIOS(secretConfig)
@@ -373,10 +375,10 @@ func TestConfirmedCommitRollsBackUnlessConfirmed(t *testing.T) {
 	if _, err := r.changeConfig(mustParse(t, "router-id 1.1.1.1\nhostname trial3\n"), nil, changeMeta{Source: "commit", User: "alex", Session: "s1", Confirm: 150 * time.Millisecond}); err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, 3*time.Second, "rollback", func() bool { return r.config().Hostname == "before" && cm.trialInfo() == nil })
-	if fileExists(cm.trialMarker()) {
-		t.Fatal("marker left after the rollback")
-	}
+	// revert removes the marker just after it drops the trial, outside the lock
+	waitFor(t, 3*time.Second, "rollback and its marker removed", func() bool {
+		return r.config().Hostname == "before" && cm.trialInfo() == nil && !fileExists(cm.trialMarker())
+	})
 	l, _ := cm.arch.latest()
 	if l.Source != "revert" || !strings.Contains(l.Comment, "not confirmed") {
 		t.Fatalf("rollback not recorded: %+v", l)

@@ -18,7 +18,7 @@ import (
 
 // systemShowNodes are added under "show".
 func systemShowNodes() []*cliNode {
-	return []*cliNode{
+	return append(system2ShowNodes(), // wave B: watchdog, kron (cli_system2.go)
 		kw("ntp", "Network time protocol",
 			kw("associations", "NTP associations",
 				kw("detail", "Show detail").do(func(c *cliCtx, _ []string) error { return c.showNTPAssociations(true) }),
@@ -34,7 +34,7 @@ func systemShowNodes() []*cliNode {
 		).do(func(c *cliCtx, _ []string) error { return c.showEnvironment("") }),
 		kw("file", "Show filesystem information",
 			kw("systems", "List filesystems").do(func(c *cliCtx, _ []string) error { return c.showFileSystems() })),
-	}
+	)
 }
 
 // processNodes extend "show processes".

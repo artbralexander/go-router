@@ -221,7 +221,7 @@ ports' modes and re-applies them to VPP, as a restart would.
 
 | Feature | Ports in kernel mode | Why |
 |---|---|---|
-| Firewall: `forward-policy drop`, forward rules (in JSON, a rule without a chain is one), interface access groups, the zone-based firewall (`zone security`), `ip verify unicast`, `firewall drop-bogons`, NAT, NAT66, NAT64, firewall acceleration, TCP MSS clamping | all | they act on forwarded traffic, which only the kernel's netfilter sees |
+| Firewall: `forward-policy drop`, forward rules (in JSON, a rule without a chain is one), interface access groups, the zone-based firewall (`zone security`), `ip verify unicast`, `firewall drop-bogons`, NAT, NAT66, NAT64, conntrack helpers (`ip nat service`), firewall acceleration, TCP MSS clamping | all | they act on forwarded traffic, which only the kernel's netfilter sees |
 | A WAN zone | the WAN interface | the same, and DHCP client on it |
 | VLAN subinterface `PORT.N` or `vlan` | the parent port | VPP would not tag or untag for Linux's VLAN devices |
 | `switchport`, `bridge-group`, `channel-group` | that port | Linux bridges and bonds need the frames |
@@ -610,6 +610,10 @@ there yet).
   their sockets live in the kernel and leave through the mirrors, which VPP forwards, so
   they work unchanged. `show ip cef` shows the kernel's table, which the VPP tee keeps
   equal to VPP's FIB; `show dataplane` shows VPP's own view.
+- **Management traffic** (syslog over UDP, TCP or TLS, SNMP traps and informs, NTP,
+  remote archive uploads over HTTP or scp, kron's CLI) is likewise the router's own
+  traffic: kernel sockets through the mirrors, so it needs no port mode and works on both
+  dataplanes. The hardware watchdog does not touch the network.
 - Kernel features configured on a mirror do not apply to forwarded traffic: tc, XDP,
   `ip rule`, bridges.
 - The eBPF fast paths do not run on VPP ports (XDP and tc act on the mirrors, which see

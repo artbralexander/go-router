@@ -34,7 +34,7 @@ var portOps = []string{"eq", "neq", "lt", "gt", "range"}
 
 // aceOptions are the options that may follow an entry's addresses, in any order;
 // each leads back to the list. tcp adds the TCP flag matches.
-func aceOptions(tcp bool, set func(*iosB, []string) error) []*cliNode {
+func aceOptions(tcp, v6 bool, set func(*iosB, []string) error) []*cliNode {
 	var leaves []*cliNode // terminals: they continue with the options
 	leaf := func(n *cliNode) *cliNode { n.set(set).many(); leaves = append(leaves, n); return n }
 	ops := func(lo, hi string, help string) []*cliNode {
@@ -65,6 +65,24 @@ func aceOptions(tcp bool, set func(*iosB, []string) error) []*cliNode {
 			leaf(param("H.H.H", "MAC address")),
 			kw("object-group", "MAC object group", leaf(param("WORD", "Object group name")))),
 	}
+	// limits (fw_aclx.go)
+	perSrc := func() *cliNode { return leaf(kw("per-source", "One budget per source address")) }
+	burst := kw("burst", "Packets allowed above the rate at once", leaf(param("<1-1000000>", "Packets", perSrc())))
+	var units []*cliNode
+	for _, u := range []string{"second", "minute"} {
+		units = append(units, leaf(kw(u, "Packets per "+u, burst, perSrc())))
+	}
+	opts = append(opts,
+		kw("rate-limit", "Permit only up to a packet rate; the rest falls through", param("<1-1000000>", "Packets", units...)),
+		kw("connection-limit", "Permit only up to a number of connections; the rest falls through",
+			leaf(param("<1-1000000>", "Connections", perSrc()))))
+	if v6 {
+		opts = append(opts,
+			leaf(kw("hbh", "Match packets with a hop-by-hop options header")),
+			leaf(kw("routing", "Match packets with a routing header")),
+			kw("routing-type", "Match packets with a routing header of a type", leaf(param("<0-255>", "Routing header type"))),
+			leaf(kw("dest-option", "Match packets with a destination options header")))
+	}
 	if tcp {
 		flags := func(word, help string) *cliNode {
 			f := leaf(param("+|-FLAG", "+ack +fin +psh +rst +syn +urg, or - for cleared (match-any: + only)"))
@@ -86,8 +104,8 @@ func aceOptions(tcp bool, set func(*iosB, []string) error) []*cliNode {
 
 // aceGrammar returns the nodes that follow "permit" or "deny".
 func aceGrammar(v6 bool, set func(*iosB, []string) error) []*cliNode {
-	plainOpts := aceOptions(false, set)
-	tcpOpts := aceOptions(true, set)
+	plainOpts := aceOptions(false, v6, set)
+	tcpOpts := aceOptions(true, v6, set)
 	leaf := func(n *cliNode, opts []*cliNode) *cliNode {
 		n.set(set).many()
 		n.children = append(n.children, opts...)
@@ -257,6 +275,10 @@ func parseACE(t []string, at int, v6 bool) (ACE, error) {
 			}
 		case tok == "established":
 			e.Established = true
+		case aceExtWord(tok):
+			if _, err := parseACEExt(&e, t, &i); err != nil {
+				return e, err
+			}
 		case tok == "inactive":
 			e.Inactive = true
 		case tok == "dscp":
@@ -329,7 +351,7 @@ func aceOptionWord(s string) bool {
 	case "log", "log-input", "inactive", "dscp", "ttl", "packet-length", "time-range", "mac-source", "established", "match-all", "match-any":
 		return true
 	}
-	return tcpFlagBits[s] != 0
+	return tcpFlagBits[s] != 0 || aceExtWord(s)
 }
 
 func (b *iosB) extACL(name string) *ExtAccessList {
@@ -516,9 +538,22 @@ func renderExtACLs(f *FirewallConfig, w func(int, string, ...any), sep func()) {
 		w(0, "ip access-list extended %s", l.Name)
 		renderACEs(l.Entries, w)
 	}
-	if len(f.ExtAccessLists) > 0 {
+	if f.ACLLogInterval > 0 {
+		w(0, "ip access-list logging interval %d", f.ACLLogInterval)
+	}
+	if len(f.ExtAccessLists) > 0 || f.ACLLogInterval > 0 {
 		sep()
 	}
+}
+
+// aclLoggingGrammar is "ip access-list logging interval MS".
+func aclLoggingGrammar() *cliNode {
+	return kw("logging", "Control access list logging",
+		kw("interval", "Minimum interval between log lines of an entry",
+			param("<1-3600000>", "Milliseconds").set(func(b *iosB, t []string) error {
+				b.fw().ACLLogInterval = atoi(t[4])
+				return nil
+			})))
 }
 
 // renderFWInterface adds the interface lines of access groups and acceleration.

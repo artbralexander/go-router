@@ -8,7 +8,7 @@ package main
 //	ntp server [vrf V] HOST [key N] [prefer] [source IF] [version N] [iburst] [minpoll N] [maxpoll N]
 //	ntp authentication-key N md5|sha1|sha256 KEY / ntp authenticate / ntp trusted-key N
 //	ntp source IF / ntp access-group serve-only ACL / ntp master [STRATUM] / no ntp update-clock
-//	logging host ADDRESS|NAME [vrf V] [transport udp|tcp [port N]]
+//	logging host ADDRESS|NAME [vrf V] [transport udp|tcp|tls [port N] [ca-file PATH]]
 //	logging trap|console LEVEL / logging buffered [SIZE] [LEVEL] / logging facility localN
 //	logging source-interface IF / logging persistent [url DIR] [size N] [filesize N]
 //	logging level SUBSYSTEM LEVEL
@@ -33,7 +33,9 @@ func init() { modePrompt[modeLine] = "config-line" }
 
 // iosSystem is the parser state of the system area.
 type iosSystem struct {
-	line string // current "line": vty or console
+	line    string // current "line": vty or console
+	kronPL  string // current "kron policy-list" (ios_system2.go)
+	kronOcc string // current "kron occurrence"
 }
 
 func (b *iosB) sysCfg() *SystemConfig {
@@ -212,9 +214,14 @@ func parseNTPServerTokens(t []string) (NTPServer, error) {
 	return s, nil
 }
 
-// loggingHostNodes is "ADDRESS|NAME [transport udp|tcp [port N]]".
+// loggingHostNodes is "ADDRESS|NAME [transport udp|tcp|tls [port N] [ca-file PATH]]".
 func loggingHostNodes(keyLen int) []*cliNode {
-	apply := func(b *iosB, t []string) error {
+	var apply func(b *iosB, t []string) error
+	tlsCA := func() *cliNode {
+		return kw("ca-file", "Verify the server with these CA certificates instead of the system's (PEM)",
+			param("PATH", "Absolute path of a PEM file").set(func(b *iosB, t []string) error { return apply(b, t) }).many().key(keyLen))
+	}
+	apply = func(b *iosB, t []string) error {
 		h := SyslogHost{}
 		i := 2
 		if t[i] == "ipv6" {
@@ -236,6 +243,9 @@ func loggingHostNodes(keyLen int) []*cliNode {
 			case "port":
 				h.Port = atoi(t[i+1])
 				i++
+			case "ca-file":
+				h.CAFile = t[i+1]
+				i++
 			}
 		}
 		l := b.logCfg()
@@ -251,7 +261,9 @@ func loggingHostNodes(keyLen int) []*cliNode {
 	leaf := func(n *cliNode) *cliNode { return n.set(apply).many().key(keyLen) }
 	transport := kw("transport", "Transport protocol",
 		leaf(kw("udp", "UDP (default port 514)", kw("port", "Port", leaf(param("<1-65535>", "Port number"))))),
-		leaf(kw("tcp", "TCP with octet counting (RFC 6587)", kw("port", "Port", leaf(param("<1-65535>", "Port number"))))))
+		leaf(kw("tcp", "TCP with octet counting (RFC 6587)", kw("port", "Port", leaf(param("<1-65535>", "Port number"))))),
+		leaf(kw("tls", "TLS (RFC 5425, default port 6514); the server certificate is verified",
+			kw("port", "Port", leaf(param("<1-65535>", "Port number", tlsCA()))), tlsCA())))
 	vrf := func() *cliNode {
 		return kw("vrf", "VRF the server is reached in", leaf(param("WORD", "VRF name", transport)))
 	}
@@ -410,6 +422,8 @@ func addSystemGrammar(g map[string]*cliNode) {
 				b.lineCfg().ExecTimeout = atoi(t[1])*60 + atoi(t[2])
 				return nil
 			})).set(func(b *iosB, t []string) error { b.lineCfg().ExecTimeout = atoi(t[1]) * 60; return nil })),
+		kw("session-limit", "At most this many CLI sessions at once (vty; root on the console or API socket is never refused)",
+			param("<1-64>", "Sessions").set(func(b *iosB, t []string) error { b.lineCfg().SessionLimit = atoi(t[1]); return nil })),
 		kw("access-class", "Filter SSH logins by source address",
 			param("WORD", "Standard access list", kw("in", "Incoming connections").set(func(b *iosB, t []string) error {
 				b.lineCfg().AccessClass = t[1]
@@ -665,6 +679,9 @@ func renderSystem(w func(depth int, f string, a ...any), c *Config) {
 				if h.Port != 0 {
 					line += " port " + strconv.Itoa(h.Port)
 				}
+				if h.CAFile != "" {
+					line += " ca-file " + h.CAFile
+				}
 			}
 			w(0, "%s", line)
 		}
@@ -690,6 +707,9 @@ func renderSystem(w func(depth int, f string, a ...any), c *Config) {
 			}
 			if x.s.AccessClass6 != "" {
 				w(1, "ipv6 access-class %s in", x.s.AccessClass6)
+			}
+			if x.s.SessionLimit != 0 {
+				w(1, "session-limit %d", x.s.SessionLimit)
 			}
 		}
 	}

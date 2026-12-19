@@ -43,6 +43,7 @@ type LineSettings struct {
 	ExecTimeout  int    `json:"exec_timeout,omitempty"`      // seconds without input before the CLI exits; 0: never
 	AccessClass  string `json:"access_class,omitempty"`      // IPv4 standard access list for SSH
 	AccessClass6 string `json:"ipv6_access_class,omitempty"` // IPv6 access list for SSH
+	SessionLimit int    `json:"session_limit,omitempty"`     // concurrent CLI sessions (vty); 0: no limit (login.go)
 }
 
 const privAdmin = 15
@@ -61,6 +62,9 @@ func (l *LinesConfig) validate(c *Config) error {
 		}
 		if s.ExecTimeout < 0 || s.ExecTimeout > 35791*60 {
 			return fmt.Errorf("%s: exec-timeout must be 0-35791 minutes", x.name)
+		}
+		if s.SessionLimit < 0 || s.SessionLimit > 64 || s.SessionLimit > 0 && x.s == l.Console {
+			return fmt.Errorf("%s: session-limit must be 1-64, on line vty", x.name)
 		}
 		if s.AccessClass != "" {
 			if _, err := compileMgmtACL(c, s.AccessClass, false); err != nil {
@@ -116,6 +120,9 @@ func (w *WebConfig) validateUsers(c *Config) error {
 			return fmt.Errorf("username %s: a one-line secret is required", u.Name)
 		}
 		if u.Password != redacted && !strings.HasPrefix(u.Password, "$6$") {
+			if err := c.passwordPolicy("username "+u.Name, u.Password); err != nil { // login.go
+				return err
+			}
 			h, err := hashSecret(u.Password)
 			if err != nil {
 				return err
@@ -253,7 +260,8 @@ func compileMgmtACL(c *Config, name string, v6 bool) (*mgmtACL, error) {
 			continue
 		}
 		if (e.Protocol != "" && e.Protocol != "ipv6") || (e.Destination != "" && e.Destination != "any") || e.DestPort != "" ||
-			e.SourcePort != "" || e.SourceGroup != "" || e.DestGroup != "" || e.ServiceGroup != "" {
+			e.SourcePort != "" || e.SourceGroup != "" || e.DestGroup != "" || e.ServiceGroup != "" ||
+			len(aceExtText(e)) > 0 {
 			return nil, fmt.Errorf("ipv6 access list %s: an access class uses the source address only", name)
 		}
 		if err := add(e.Action, e.Source); err != nil {

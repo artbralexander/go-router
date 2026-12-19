@@ -600,6 +600,9 @@ func parseConfig(data []byte) (*Config, error) {
 		}
 	}
 	if c.SSH != nil {
+		if err := c.sshPasswordPolicy(); err != nil { // system area (login.go): before the secrets are hashed
+			return nil, err
+		}
 		if err := c.SSH.validate(); err != nil {
 			return nil, fmt.Errorf("ssh: %w", err)
 		}
@@ -807,6 +810,9 @@ func (c *Config) validateServices() error {
 			return fmt.Errorf("web: the password must be one line")
 		}
 		if w.Password != "" && w.Password != redacted && !strings.HasPrefix(w.Password, "$6$") {
+			if err := c.passwordPolicy("username "+w.Username, w.Password); err != nil { // system area (login.go)
+				return err
+			}
 			h, err := hashSecret(w.Password)
 			if err != nil {
 				return err

@@ -45,6 +45,15 @@ type CfgMgmtConfig struct {
 	ArchiveMaximum int `json:"archive_maximum,omitempty"`
 	// Exclusive makes every "configure terminal" session take the configuration lock.
 	Exclusive bool `json:"exclusive,omitempty"`
+	// Remote backups (cfgmgmt_backup.go): "path URL [vrf V] [include-secrets]",
+	// "write-memory", "time-period MINUTES". The URL carries no password; an HTTP
+	// password is BackupPassword (a secret).
+	BackupURL      string `json:"backup_url,omitempty"`
+	BackupPassword string `json:"backup_password,omitempty"`
+	BackupVRF      string `json:"backup_vrf,omitempty"`
+	BackupSecrets  bool   `json:"backup_include_secrets,omitempty"`
+	WriteMemory    bool   `json:"write_memory,omitempty"`
+	TimePeriod     int    `json:"time_period,omitempty"`
 }
 
 func (m *CfgMgmtConfig) validate() error {
@@ -57,7 +66,7 @@ func (m *CfgMgmtConfig) validate() error {
 	if m.ArchiveMaximum < 0 || m.ArchiveMaximum > maxArchiveMaximum {
 		return fmt.Errorf("archive maximum %d: must be 1 to %d", m.ArchiveMaximum, maxArchiveMaximum)
 	}
-	return nil
+	return m.validateBackup()
 }
 
 // cfgTrial is a confirmed commit waiting for "configure confirm".
@@ -108,6 +117,7 @@ type cfgManager struct {
 	boot     bootReport
 
 	router atomic.Pointer[Router]
+	backup *backupper // remote copies (cfgmgmt_backup.go)
 }
 
 var cfgManagers sync.Map // configuration file -> *cfgManager
@@ -121,6 +131,14 @@ func cfgMgr(path string) *cfgManager {
 	cm := &cfgManager{path: path, sessions: map[string]*cfgSessionInfo{}}
 	cm.arch = newArchive(cm.defaultArchiveDir(), defaultArchiveMaximum)
 	cm.arch.keep = cm.protected
+	cm.backup = newBackupper(func() (string, string) {
+		r := cm.router.Load()
+		if r == nil {
+			return "", ""
+		}
+		c := r.config()
+		return c.Hostname, runningText(c)
+	})
 	m, _ := cfgManagers.LoadOrStore(path, cm)
 	return m.(*cfgManager)
 }
@@ -150,6 +168,7 @@ func (cm *cfgManager) configure(c *Config) {
 	}
 	cm.arch.mu.Unlock()
 	cm.arch.setMax(max)
+	cm.backup.configure(c.ConfigMgmt)
 }
 
 func (cm *cfgManager) protected() []int {
@@ -411,6 +430,8 @@ func (r *Router) writeMemory(m changeMeta) (revision, error) {
 	}
 	setPending(nil)
 	cm.configure(r.config())
+	cm.router.Store(r)
+	go cm.backup.run("write-memory", true)
 	if l, ok := cm.arch.latest(); ok && l.Hash == configHash(text) {
 		if err := cm.arch.markSaved(l.ID); err != nil {
 			slog.Warn("configuration archive: cannot mark the saved revision", "err", err)

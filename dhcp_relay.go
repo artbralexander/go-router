@@ -125,6 +125,8 @@ type dhcpRelay struct {
 	// replaced in tests
 	addr4 func(ifname string) (netip.Addr, int, error) // primary IPv4 address and index
 	addr6 func(ifname string) (netip.Addr, int, error) // first global IPv6 address and index
+	// upstream source of a Relay-forward (dhcp6_relay_src.go)
+	upSrc6 func(dst netip.Addr, vrf, oif string) netip.Addr
 
 	mu       sync.Mutex
 	ifConn   map[string]dhcpConn // client side, by interface
@@ -143,7 +145,7 @@ func newDHCPRelay(cfg *DHCPRelayConfig, remoteID string, vrfOf func(string) stri
 		vrfOf = func(string) string { return "" }
 	}
 	return &dhcpRelay{cfg: cfg, remoteID: remoteID, vrfOf: vrfOf, log: slog.With("svc", "dhcp-relay"),
-		addr4: ifaceAddr4, addr6: ifaceAddr6,
+		addr4: ifaceAddr4, addr6: ifaceAddr6, upSrc6: relayUpSource6,
 		ifConn: map[string]dhcpConn{}, ifConn6: map[string]dhcpConn{}, upConn: map[string]dhcpConn{}, upConn6: map[string]dhcpConn{},
 		counters: map[string]uint64{}, pd: map[netip.Prefix]RelayPDBinding{}}
 }
@@ -409,7 +411,7 @@ func (r *dhcpRelay) fromClient6(ifname string, p dhcpPkt) {
 				idx = ifc.Index
 			}
 		}
-		if err := conn.send(fwd, netip.AddrPortFrom(dst, 547), idx); err != nil {
+		if err := r.sendUp6(conn, fwd, netip.AddrPortFrom(dst, 547), idx, v, s.Interface); err != nil {
 			r.log.Warn("relay to DHCPv6 server", "server", dst, "err", err)
 			continue
 		}

@@ -50,6 +50,7 @@ type snmpAgent struct {
 	conns    []net.PacketConn
 	lastErr  string
 	trapErrs uint64
+	inf      *informState // informs (snmp_inform.go)
 }
 
 type snmpTrap struct {
@@ -526,6 +527,10 @@ func (a *snmpAgent) sendTraps(ctx context.Context) {
 			cfg := a.cfg
 			a.mu.Unlock()
 			for _, h := range cfg.Hosts {
+				if h.Informs {
+					a.startInform(h, t, cfg.TrapSource, orInt(cfg.InformRetries, defaultInformRetries), orInt(cfg.InformTimeout, defaultInformTimeout))
+					continue
+				}
 				err := func() error {
 					b, err := a.encodeTrap(h, t)
 					if err != nil {
@@ -659,7 +664,8 @@ type SNMPStatus struct {
 		DecryptionErrors  uint64 `json:"usm_decryption_errors"`
 		UnsupportedLevels uint64 `json:"usm_unsupported_sec_levels"`
 	} `json:"counters"`
-	LastError string `json:"last_error,omitempty"`
+	LastError string        `json:"last_error,omitempty"`
+	Informs   *InformStatus `json:"informs,omitempty"`
 }
 
 func (a *snmpAgent) status() SNMPStatus {
@@ -672,7 +678,11 @@ func (a *snmpAgent) status() SNMPStatus {
 		s.Users = append(s.Users, u.Name)
 	}
 	for _, h := range a.cfg.Hosts {
-		s.Hosts = append(s.Hosts, fmt.Sprintf("%s:%d version %s", h.Address, orInt(h.Port, 162), h.Version))
+		kind := "traps"
+		if h.Informs {
+			kind = "informs"
+		}
+		s.Hosts = append(s.Hosts, fmt.Sprintf("%s:%d %s version %s", h.Address, orInt(h.Port, 162), kind, h.Version))
 	}
 	st := a.stats
 	c := &s.Counters
@@ -681,6 +691,9 @@ func (a *snmpAgent) status() SNMPStatus {
 	c.UnknownUsers, c.UnknownEngineIDs, c.WrongDigests = st.USM[usmUnknownUserNames], st.USM[usmUnknownEngineIDs], st.USM[usmWrongDigests]
 	c.NotInTimeWindows, c.DecryptionErrors, c.UnsupportedLevels = st.USM[usmNotInTimeWindows], st.USM[usmDecryptionErrors], st.USM[usmUnsupportedSecLevels]
 	s.LastError = a.lastErr
+	a.mu.Unlock()
+	s.Informs = a.informStatus()
+	a.mu.Lock()
 	return s
 }
 

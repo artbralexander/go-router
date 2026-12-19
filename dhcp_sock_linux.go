@@ -109,4 +109,24 @@ func (p *pktinfoConn) send(b []byte, to netip.AddrPort, ifindex int) error {
 	return err
 }
 
+// sendFrom is send with the IPv6 source address pinned (IPV6_PKTINFO); the kernel
+// refuses a tentative address with EINVAL.
+func (p *pktinfoConn) sendFrom(b []byte, to netip.AddrPort, ifindex int, src netip.Addr) error {
+	if !p.v6 || !src.Is6() {
+		return p.send(b, to, ifindex)
+	}
+	ua := netip.AddrPortFrom(to.Addr(), to.Port())
+	if ifindex > 0 && (to.Addr().IsLinkLocalUnicast() || to.Addr().IsMulticast()) {
+		ua = netip.AddrPortFrom(to.Addr().WithZone(strconv.Itoa(ifindex)), to.Port())
+	}
+	cm := make([]byte, syscall.CmsgSpace(syscall.SizeofInet6Pktinfo))
+	h := (*syscall.Cmsghdr)(unsafe.Pointer(&cm[0]))
+	h.Level, h.Type = syscall.IPPROTO_IPV6, syscall.IPV6_PKTINFO
+	h.SetLen(syscall.CmsgLen(syscall.SizeofInet6Pktinfo))
+	pi := (*syscall.Inet6Pktinfo)(unsafe.Pointer(&cm[syscall.CmsgLen(0)]))
+	pi.Addr = src.As16()
+	_, _, err := p.c.WriteMsgUDPAddrPort(b, cm, ua)
+	return err
+}
+
 func (p *pktinfoConn) Close() error { return p.c.Close() }

@@ -97,6 +97,40 @@ With [`wan uplink`](multi-wan.md), each connection stays on the uplink it starte
 keeps its translation), new connections are shared by weight, and `flush-connections` clears
 a failed uplink's connections.
 
+### Policy NAT with a route-map
+
+`ip nat inside source route-map NAME interface IF|pool P [vrf V] overload` decides by a
+route-map instead of one access list, as on IOS. Its entries are tried in sequence order;
+the first whose matches all hold decides:
+
+- a `permit` entry translates the connection (to the interface's address or the pool);
+- a `deny` entry leaves it untranslated by this statement (later statements may still
+  translate it).
+
+NAT reads two matches: `match ip address ACL [ACL...]` (any of the lists permits the
+source traffic; a list's `deny` line moves on to the next list or entry) and
+`match interface IF [IF...]` (the outgoing interface). An entry without matches matches
+everything; traffic no entry matches is not translated. Any other `match` or a `set`
+clause is rejected when the configuration is applied, rather than ignored. The lists are
+the same ones `ip nat inside source list` takes, object groups included.
+
+```
+ip access-list extended TO-VPN
+ permit ip 192.168.1.0 0.0.0.255 10.20.0.0 0.0.255.255
+access-list 1 permit 192.168.1.0 0.0.0.255
+route-map NAT deny 10
+ match ip address TO-VPN                ! to the VPN untranslated
+route-map NAT permit 20
+ match ip address 1
+ match interface eth0 eth1              ! only towards these uplinks
+ip nat inside source route-map NAT interface eth0 overload
+```
+
+A change to the route-map or its lists recompiles the NAT chains in place, like any other
+NAT change. In nftables the statement is `chain list_N` and one chain per entry and list
+(`list_N_K_J`), linked by `goto`; the counters of `show ip nat statistics` are those of the
+statement (`list N`).
+
 ## Publishing servers (static translations)
 
 ```
@@ -249,6 +283,57 @@ NAT timeouts, set the kernel's timeouts for **every** tracked connection:
   `max-entries`, or shorten `udp-timeout` when many short UDP flows (DNS) fill it.
 - A new value applies to connections as their next packet arrives.
 
+## Connection tracking helpers (ALGs)
+
+Protocols that announce addresses and ports inside their payload (FTP's `PORT` and `PASV`,
+SIP's media, H.323, PPTP's GRE calls, TFTP's data port) need a helper that reads the
+control connection, expects the data connections it announces and, with NAT, rewrites the
+addresses in the payload. IOS runs its ALGs by default; here **none runs until it is
+configured**, with IOS's command:
+
+```
+ip nat service ftp                    ! the standard port: tcp 21
+ip nat service ftp tcp port 2121      ! one more port (each line adds one)
+ip nat service sip                    ! udp and tcp 5060
+ip nat service h323                   ! tcp 1720 (Q.931) and udp 1719 (RAS)
+ip nat service pptp                   ! tcp 1723
+ip nat service tftp                   ! udp 69
+ip nat service irc                    ! tcp 6667
+```
+
+| Service | Standard ports | Kernel helper |
+|---|---|---|
+| `ftp` | tcp 21 | `ftp` (and `nf_nat_ftp` with NAT) |
+| `tftp` | udp 69 | `tftp` |
+| `sip` | udp 5060, tcp 5060 | `sip` |
+| `h323` | tcp 1720, udp 1719 | `Q.931`, `RAS` |
+| `pptp` | tcp 1723 | `pptp` |
+| `irc` | tcp 6667 | `irc` |
+
+`ip nat service NAME tcp|udp port N` uses that port instead of the standard ones (only a
+protocol the helper speaks); give the plain line too to keep the standard port. Each
+port carries one service. The helpers apply to every connection to that port, with or
+without NAT, in any VRF: in table `inet bgprouter`, chain `ct_helpers` (prerouting, after
+destination NAT, so a port forward's inside port counts) attaches a `ct helper` object to
+new connections. The firewall accepts the connections a helper expects as *related*,
+before the zone policy and `forward-policy`.
+
+`show conntrack helpers` lists the helpers with the number of connections each was
+attached to, and the connections they currently expect (`/proc/net/nf_conntrack_expect`).
+
+- The kernel must have the helper (`nf_conntrack_ftp`, ...); a missing one makes the
+  firewall fail to load with `nft: ... No such file or directory` on the `ct helper` line.
+  The kernel loads it by itself, but not its NAT part (`nf_nat_ftp`, `nf_nat_sip`, ...): the
+  router runs `modprobe nf_nat_SERVICE` when it loads the firewall. If that fails, it logs
+  `conntrack helper: the kernel cannot rewrite addresses for this service behind NAT` once,
+  the `NAT` column of `show conntrack helpers` says `no (nf_nat_ftp not loaded)`, and the
+  helper still tracks connections without NAT; behind NAT the server is told the inside
+  address. (The Docker lab on WSL2 is such a kernel: a container cannot load modules.)
+- A helper only sees cleartext: FTPS (TLS) and SIP over TLS cannot be helped.
+- Helpers widen what the firewall accepts (a data connection the control connection
+  announced). Configure only the ones you need.
+- Under `dataplane vpp`, helpers send every port to the kernel (`show dataplane`).
+
 ## Watching it work
 
 | Command | What it shows |
@@ -316,9 +401,10 @@ connections must take the new translation.
 
 ## Not supported
 
-`ip nat outside source`, pools without `overload`, `ip nat inside source route-map`,
+`ip nat outside source`, pools without `overload`, route-map `set` clauses and matches
+other than `match ip address` and `match interface` in route-map NAT,
 `vrf NAME` with an outside interface in another VRF than the global table for static
-translations, NAT66 per VRF, connection helpers (FTP, SIP ALGs), and checksum-neutral NPTv6.
+translations, NAT66 per VRF, and checksum-neutral NPTv6.
 
 ## Troubleshooting
 

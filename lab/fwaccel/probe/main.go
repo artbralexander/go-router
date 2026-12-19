@@ -14,7 +14,9 @@
 //	probe flood ADDR -t 5s -size N        send UDP as fast as possible: prints packets/s
 //	probe count :PORT -t 5s               count UDP datagrams received: prints packets/s
 //	probe now                             the time in Unix milliseconds
-//	probe ext6 [ADDR]:PORT                a TCP SYN behind an IPv6 destination options header
+//	probe ext6 [ADDR]:PORT [-hdr H]       a TCP SYN behind an IPv6 extension header: dst
+//	                                      (destination options, default), hbh, rt0 or rt2
+//	                                      (a routing header of type 0 or 2, segments left 0)
 //	probe rawtcp4 ADDR:PORT -size N       an IPv4 TCP header cut to N bytes (raw socket)
 package main
 
@@ -29,6 +31,7 @@ import (
 	"strconv"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 )
 
@@ -63,6 +66,7 @@ func main() {
 	dur := dflag("t", 5*time.Second, "duration")
 	every := dflag("i", 500*time.Millisecond, "report interval")
 	par := fs.Int("p", 4, "parallel senders")
+	hdr := fs.String("hdr", "dst", "IPv6 extension header: dst, hbh, rt0, rt2")
 	fs.Parse(os.Args[3:])
 	switch cmd {
 	case "connect":
@@ -249,11 +253,29 @@ func main() {
 		binary.BigEndian.PutUint16(tcp[2:], p)
 		tcp[12], tcp[13] = 5<<4, 0x02                                             // SYN
 		netw, payload := "ip6:60", append([]byte{6, 0, 1, 4, 0, 0, 0, 0}, tcp...) // next header TCP, PadN
+		var hbh []byte
+		switch *hdr {
+		case "hbh":
+			// the kernel writes the hop-by-hop header from the socket option
+			netw, payload, hbh = "ip6:6", tcp, []byte{0, 0, 1, 4, 0, 0, 0, 0}
+		case "rt0", "rt2":
+			// next header TCP, length 0 (8 bytes), type, segments left 0, reserved
+			netw, payload = "ip6:43", append([]byte{6, 0, map[string]byte{"rt0": 0, "rt2": 2}[*hdr], 0, 0, 0, 0, 0}, tcp...)
+		}
 		if cmd == "rawtcp4" {
 			netw, payload = "ip4:6", tcp[:min(*size, len(tcp))]
 		}
 		c, err := net.ListenPacket(netw, "")
 		check(err)
+		if hbh != nil {
+			rc, err := c.(*net.IPConn).SyscallConn()
+			check(err)
+			var serr error
+			check(rc.Control(func(fd uintptr) {
+				serr = syscall.SetsockoptString(int(fd), syscall.IPPROTO_IPV6, syscall.IPV6_HOPOPTS, string(hbh))
+			}))
+			check(serr)
+		}
 		for range *n {
 			_, err = c.WriteTo(payload, &net.IPAddr{IP: net.ParseIP(host)})
 			check(err)

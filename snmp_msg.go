@@ -13,6 +13,8 @@ import (
 	"crypto/hmac"
 	"crypto/md5"
 	"crypto/sha1"
+	"crypto/sha256"
+	"crypto/sha512"
 	"errors"
 	"fmt"
 	"hash"
@@ -658,6 +660,10 @@ const (
 	usmNoAuth usmAuthProto = iota
 	usmMD5
 	usmSHA
+	usmSHA224 // RFC 7860
+	usmSHA256
+	usmSHA384
+	usmSHA512
 )
 
 func usmAuthByName(s string) (usmAuthProto, bool) {
@@ -666,6 +672,14 @@ func usmAuthByName(s string) (usmAuthProto, bool) {
 		return usmMD5, true
 	case "sha":
 		return usmSHA, true
+	case "sha-224":
+		return usmSHA224, true
+	case "sha-256":
+		return usmSHA256, true
+	case "sha-384":
+		return usmSHA384, true
+	case "sha-512":
+		return usmSHA512, true
 	}
 	return usmNoAuth, false
 }
@@ -676,6 +690,14 @@ func (a usmAuthProto) newHash() hash.Hash {
 		return md5.New()
 	case usmSHA:
 		return sha1.New()
+	case usmSHA224:
+		return sha256.New224()
+	case usmSHA256:
+		return sha256.New()
+	case usmSHA384:
+		return sha512.New384()
+	case usmSHA512:
+		return sha512.New()
 	}
 	return nil
 }
@@ -685,12 +707,20 @@ func (a usmAuthProto) macLen() int {
 	switch a {
 	case usmMD5, usmSHA:
 		return 12
+	case usmSHA224: // RFC 7860 section 4.2.2: usmHMAC128SHA224AuthProtocol
+		return 16
+	case usmSHA256:
+		return 24
+	case usmSHA384:
+		return 32
+	case usmSHA512:
+		return 48
 	}
 	return 0
 }
 
 func (a usmAuthProto) String() string {
-	return [...]string{"none", "md5", "sha"}[a]
+	return [...]string{"none", "md5", "sha", "sha-224", "sha-256", "sha-384", "sha-512"}[a]
 }
 
 // usmPasswordToKey turns a password into a key (RFC 3414 A.2): the hash of a

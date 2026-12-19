@@ -42,11 +42,12 @@ var secretLineRE = []*regexp.Regexp{
 	// monitoring: SNMPv3 passwords and trap host communities (snmp_config.go). A
 	// community line stays readable, as on IOS: its string is also its name, so a
 	// hidden one could not be told apart from another or removed with "no".
-	regexp.MustCompile(`^snmp-server user \S+ \S+ v3 auth (?:md5|sha) (\S+)(?: priv aes 128 (\S+))?$`),
-	regexp.MustCompile(`^snmp-server host \S+ (?:vrf \S+ )?traps version 2c (\S+)(?: udp-port \d+)?$`),
-	regexp.MustCompile(`^conntrack sync key (\S+)$`),     // HA (ctsync.go)
-	regexp.MustCompile(`^ip nhrp authentication (\S+)$`), // tunnels (nhrp.go)
-	regexp.MustCompile(`^key (\S+)$`),                    // AAA area: radius server / tacacs server key (ios_aaa.go)
+	regexp.MustCompile(`^snmp-server user \S+ \S+ v3 auth (?:md5|sha|sha-224|sha-256|sha-384|sha-512) (\S+)(?: priv aes 128 (\S+))?$`),
+	regexp.MustCompile(`^snmp-server host \S+ (?:vrf \S+ )?(?:traps|informs) version 2c (\S+)(?: udp-port \d+)?$`),
+	regexp.MustCompile(`^conntrack sync key (\S+)$`),                                                 // HA (ctsync.go)
+	regexp.MustCompile(`^ip nhrp authentication (\S+)$`),                                             // tunnels (nhrp.go)
+	regexp.MustCompile(`^path [a-z]+://[^/@:\s]*:([^/@\s]+)@\S*(?: vrf \S+)?(?: include-secrets)?$`), // archive remote backup (cfgmgmt_backup.go)
+	regexp.MustCompile(`^key (\S+)$`),                                                                // AAA area: radius server / tacacs server key (ios_aaa.go)
 }
 
 // secretFields are the same secrets in the model, by struct type and field.
@@ -67,6 +68,7 @@ var secretFields = map[reflect.Type][]string{
 	reflect.TypeOf(NHRPConfig{}):     {"Auth"},                 // tunnels (nhrp.go)
 	reflect.TypeOf(RadiusServer{}):   {"Key"},                  // AAA area
 	reflect.TypeOf(TacacsServer{}):   {"Key"},                  // AAA area
+	reflect.TypeOf(CfgMgmtConfig{}):  {"BackupPassword"},       // archive remote backup
 }
 
 // redactLine returns a line with its secret replaced, and whether it had one.

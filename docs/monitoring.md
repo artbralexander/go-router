@@ -32,13 +32,15 @@ snmp-server host 192.0.2.51 traps version 3 priv alice udp-port 1162
 |---|---|
 | `snmp-server community NAME ro [ipv6 ACL6] [ACL]` | SNMPv1 and v2c read access with the community NAME, from the managers the standard access list ACL (IPv4) and the IPv6 access list ACL6 permit; without a list every address may ask. There is no `rw`: the agent changes nothing, and a SET is answered with `noAccess` |
 | `snmp-server group NAME v3 noauth\|auth\|priv [access [ipv6 ACL6] [ACL]]` | An SNMPv3 group: the least security level its users must use, and who may ask. A request below the level is answered with `authorizationError` |
-| `snmp-server user NAME GROUP v3 [auth md5\|sha PASS [priv aes 128 PASS]]` | An SNMPv3 user: HMAC-MD5-96 or HMAC-SHA-96 authentication (RFC 3414) and AES-128 CFB privacy (RFC 3826). Passwords take 8 to 64 characters; the keys are localized to the engine ID |
+| `snmp-server user NAME GROUP v3 [auth md5\|sha\|sha-224\|sha-256\|sha-384\|sha-512 PASS [priv aes 128 PASS]]` | An SNMPv3 user: HMAC-MD5-96 or HMAC-SHA-96 authentication (RFC 3414), HMAC-SHA-2 (RFC 7860: `sha-224` HMAC-128-SHA-224, `sha-256` HMAC-192-SHA-256, `sha-384` HMAC-256-SHA-384, `sha-512` HMAC-384-SHA-512) and AES-128 CFB privacy (RFC 3826; the privacy key is localized with the authentication hash and its first 16 bytes used, as net-snmp does). Passwords take 8 to 64 characters; the keys are localized to the engine ID. net-snmp names them `-a SHA-224\|SHA-256\|SHA-384\|SHA-512` |
 | `snmp-server engineID local HEX` | The engine ID (10 to 64 hex digits). Without it the router makes one up once (net-snmp's format, `80001f8880` and 8 random bytes) and keeps it in `/var/lib/bgprouter/snmp-engine` with the boot counter |
 | `snmp-server location LINE`, `snmp-server contact LINE` | `sysLocation.0` and `sysContact.0`; `sysName.0` is the hostname |
 | `snmp-server vrf NAME` | Answer requests in a VRF (a management VRF). An extension in the style of IOS XR's `snmp-server vrf` |
-| `snmp-server enable traps [snmp [authentication] [coldstart] [linkdown] [linkup] \| bgp]` | Which notifications are sent. Without a keyword: all of them |
+| `snmp-server enable traps [snmp [authentication] [coldstart] [linkdown] [linkup] \| bgp \| vrrp]` | Which notifications are sent. Without a keyword: all of them |
 | `snmp-server host ADDR [vrf NAME] [traps] version 2c COMMUNITY [udp-port N]` | A notification receiver for SNMPv2c traps (UDP 162 by default) |
 | `snmp-server host ADDR [vrf NAME] [traps] version 3 noauth\|auth\|priv USER [udp-port N]` | A receiver of SNMPv3 traps sent as USER at that level. The router is the authoritative engine of its traps, so the receiver needs the user with the router's engine ID (`show snmp engineID`) |
+| `snmp-server host ADDR [vrf NAME] informs version 2c COMMUNITY\|3 LEVEL USER [udp-port N]` | A receiver of informs: notifications it acknowledges with a Response. Unanswered ones are sent again after `timeout` seconds, `retries` times, then counted as failed. For SNMPv3 informs the receiver is the authoritative engine: the router discovers its engine ID, boots and time first (an unauthenticated request that draws a Report), localizes USER's keys to it, and keeps it per host; a Report that says the time is off makes it discover again. So on snmptrapd the user is created with snmptrapd's own engine ID (`createUser NAME SHA-256 PASS AES PASS`, no `-e`) |
+| `snmp-server inform [retries 0-100] [timeout SECONDS]` | Defaults 3 retries and 15 seconds, as IOS. At most 25 informs wait for an answer at once; more are dropped and counted (`show snmp`) |
 | `snmp-server trap-source IFNAME` | The interface whose address the traps come from |
 
 The agent runs when a community or a user exists and listens on UDP 161 (IPv4 and IPv6).
@@ -47,8 +49,13 @@ outside` interfaces); the access lists of the communities and groups still decid
 an answer. A refused community, unknown user or wrong digest counts in `show snmp` and,
 with `snmp-server enable traps snmp authentication`, sends `authenticationFailure`.
 
-Not supported: SET (write access), informs, SNMPv1 traps (`version 1`), views
-(`snmp-server view`), contexts, DES and AES-192/256 privacy, proxy. A `snmp-server host`
+Not supported: SET (write access), SNMPv1 traps (`version 1`), views
+(`snmp-server view`), contexts, DES and AES-192/256 privacy, proxy. Write access is left
+out on purpose: the configuration has one model and one path (the reconciler, archive,
+confirmed commits), and an SNMP SET that changed `ifAdminStatus` behind it would be undone
+by the next reload or leave the running and archived configurations apart; it also needs
+SNMPv3 to be safe at all. AES-192/256 for USM exists only as an expired draft
+(Blumenthal), not an RFC, so it is not implemented. A `snmp-server host`
 without `version` is an IOS SNMPv1 receiver and is refused.
 
 ### MIBs
@@ -76,9 +83,12 @@ VPP), not the kernel mirror's.
 | `linkDown`, `linkUp` | the link monitor sees an interface go down or up (also `shutdown`) | `ifIndex`, `ifAdminStatus`, `ifOperStatus`, `ifDescr` |
 | `authenticationFailure` | a wrong community or SNMPv3 user or digest | |
 | `bgpEstablishedNotification`, `bgpBackwardTransNotification` | an IPv4 BGP session of the default instance reaches or leaves Established (sampled every second) | `bgpPeerRemoteAddr`, `bgpPeerLastError`, `bgpPeerState` |
+| `vrrpv3NewMaster` (VRRPv3-MIB, RFC 6527, `1.3.6.1.2.1.207.0.1`) | a VRRP group of this router becomes master (IPv4 or IPv6) | `vrrpv3OperationsMasterIpAddr` and `vrrpv3StatisticsNewMasterReason` indexed by ifIndex, VRID and address type; the reason is `priority` (1) from Init, `preempted` (2) when the VRRP reason names a preemption, else `masterNoResponse` (3) |
 
 Notifications are queued (256) and never wait: a full queue drops them. Failures show in
-`show snmp` (traps failed, last error).
+`show snmp` (traps failed, last error; informs sent, acknowledged, failed, retries,
+dropped and pending). Informs run in their own goroutines, so a silent receiver never
+delays traps to the others.
 
 ## Flow export
 
