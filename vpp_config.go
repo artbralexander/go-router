@@ -416,10 +416,12 @@ func vppFirewallConflict(f *FirewallConfig) string {
 		return "forward-policy drop"
 	case slices.ContainsFunc(f.Rules, func(r FWRule) bool { return r.Chain == "forward" || r.Chain == "" }):
 		return "a forward rule"
-	case len(f.WAN) > 0:
-		return "a WAN zone"
+	// NAT before the WAN zone: "ip nat outside" also makes its interface a WAN
+	// zone member, and NAT is what the operator configured
 	case len(f.NATPools)+len(f.SourceNAT)+len(f.PortForwards) > 0:
 		return "NAT"
+	case len(f.WAN) > 0:
+		return "a WAN zone (ip nat outside)"
 	case len(f.NAT66) > 0:
 		return "NAT66"
 	case f.NAT64 != nil:

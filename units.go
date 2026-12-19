@@ -278,7 +278,22 @@ func (r *Router) units(old, target *Config) []*unit {
 			}
 			return &c.Interfaces[i]
 		}
-		add(&unit{name: uname, class: classResource, deps: append(slices.Clone(vrfDevices), "vpp"),
+		// only the VRFs this tunnel uses, in either configuration: removing or
+		// renumbering another VRF must not restart it
+		deps := []string{"vpp"}
+		for _, c := range []*Config{old, target} {
+			if c == nil {
+				continue
+			}
+			if ic := find(c); ic != nil {
+				for _, v := range []string{ic.VRF, ic.GRE.VRF} {
+					if d := "vrf-device " + v; v != "" && slices.Contains(vrfDevices, d) && !slices.Contains(deps, d) {
+						deps = append(deps, d)
+					}
+				}
+			}
+		}
+		add(&unit{name: uname, class: classResource, deps: deps,
 			spec: func(c *Config) any {
 				ic := find(c)
 				if ic == nil {
