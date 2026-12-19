@@ -520,6 +520,7 @@ func (r *Router) apiHandler() http.Handler {
 	})
 	mux.HandleFunc("/api/processes", func(w http.ResponseWriter, _ *http.Request) {
 		out := processStatus{Components: []componentStatus{}, RecoveredPanics: recoveredPanics.Load(), Goroutines: runtime.NumGoroutine()}
+		out.OpenFDs, out.RSSBytes = selfResources()
 		if r.super != nil {
 			out.Components = r.super.Status()
 		}
@@ -834,6 +835,8 @@ type processStatus struct {
 	Components      []componentStatus `json:"components"`
 	RecoveredPanics uint64            `json:"recovered_panics"`
 	Goroutines      int               `json:"goroutines"`
+	OpenFDs         int               `json:"open_fds,omitempty"`  // QA: the daemon's open descriptors (Linux)
+	RSSBytes        uint64            `json:"rss_bytes,omitempty"` // QA: resident set size (Linux)
 }
 
 func (r *Router) degraded() []string {

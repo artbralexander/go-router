@@ -535,3 +535,16 @@ func TestCLISystemAreaCommands(t *testing.T) {
 		t.Fatal("privilege 1 may configure")
 	}
 }
+
+// show processes reports the daemon's descriptors and resident memory, which the
+// soak lab (lab/soak) samples for leaks.
+func TestCLIShowProcessesResources(t *testing.T) {
+	_, c, out := newFakeRouter(t)
+	wantLines(t, cliRun(t, c, out, "show processes"), "Goroutines: 42", "Open file descriptors: 17", "Resident memory: 20480 KiB")
+	if got := parseVmRSS("Name:\tbgprouter\nVmRSS:\t   12345 kB\nVmSwap:\t0 kB\n"); got != 12345*1024 {
+		t.Fatalf("parseVmRSS = %d", got)
+	}
+	if got := parseVmRSS("Name:\tx\n"); got != 0 {
+		t.Fatalf("parseVmRSS without VmRSS = %d", got)
+	}
+}

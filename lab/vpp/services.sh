@@ -1,0 +1,292 @@
+#!/bin/bash
+# Router services on the VPP dataplane, with real traffic: runs inside the
+# bgplab-vpp image (bash lab/vpp/verify.sh services). bgprouter ("r1") runs with
+# "dataplane vpp" and AF_PACKET ports:
+#   vpp1  LAN 192.168.10.0/24 through a Linux bridge (netns sw1) with host1 and a
+#         second bgprouter (netns r2, kernel dataplane): VRRP group 10, VIP .254
+#   vpp2  uplink to the ISP 203.0.113.0/24 (isp: server 198.51.100.10)
+#   vpp3  LAN 192.168.30.0/24 with ip helper-address: host3 leases through the relay
+#   vpp4  servers 192.168.20.0/24: srv (.5 and .6) runs the DHCP server, SSH clients
+#         and a web server for the port forward
+#   vpp5  VRF mgmt 10.9.0.0/24: mgr (.2 and .3), SSH through "ip ssh server vrf"
+#   vpp6  VRF red 192.168.60.0/24: host6, isolated from the default VRF
+# Then, live: the input firewall, an interface ACL, NAT (overload and a port
+# forward) are added and removed, a port is moved between VRFs, and multi-WAN is
+# refused. After each change "show dataplane" must name the new port modes, and
+# the daemon must not have restarted. Prints PASS/FAIL.
+check() { n=$1; shift; if "$@" >/dev/null 2>/tmp/check.err; then echo "  PASS  $n"; else echo "  FAIL  $n"; sed 's/^/    /' /tmp/check.err | head -5; fi; }
+wait_for() { s=$1 n=$2; shift 2; i=0; while [ $i -lt "$s" ]; do "$@" >/dev/null 2>&1 && break; sleep 1; i=$((i+1)); done; check "$n" "$@"; }
+no() { ! "$@"; }
+cli() { bgprouter cli -c "$1" 2>&1; }
+cfg() { local a=(-c "configure terminal") l; for l in "$@"; do a+=(-c "$l"); done; bgprouter cli "${a[@]}" -c end 2>&1; }
+# applied OUTPUT: a configure session printed no error (the unsaved-changes note is not one)
+applied() { local e; e=$(echo "$1" | grep '^%' | grep -v 'differs from the saved'); [ -z "$e" ] || { echo "$e" | sed 's/^/    cli: /' >&2; return 1; }; }
+nsx() { local n=$1; shift; ip netns exec "$n" "$@"; }
+mode() { cli "show dataplane" | grep "^$1 "; }
+vppmode() { mode "$1" | grep -q " VPP"; }
+r2cli() { ip netns exec r2 bgprouter cli -a /run/r2.sock -c "$1" 2>&1; }
+# state ROUTER: VRRP group 10 IPv4 state (MASTER, BACKUP, ...)
+state() { if [ "$1" = r1 ]; then cli "show vrrp brief"; else r2cli "show vrrp brief"; fi | awk '$2 == 10 && $3 == "IPv4" {print $8}'; }
+export -f cli mode vppmode nsx r2cli state
+SSHOPT="-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o BatchMode=yes -o ConnectTimeout=4 -o LogLevel=ERROR"
+# ssho NS SRC DST: the ops user's CLI over SSH from NS with source address SRC
+ssho() { ip netns exec "$1" ssh $SSHOPT -b "$2" -i /tmp/k/ops "ops@$3" 'show privilege' 2>&1 | grep -q 'level is 15'; }
+export -f ssho; export SSHOPT
+
+[ -e /dev/vhost-net ] || mknod /dev/vhost-net c 10 238
+sysctl -qw net.ipv6.conf.all.disable_ipv6=0 net.ipv6.conf.default.disable_ipv6=0
+sysctl -qw net.ipv4.ip_forward=1
+
+mk() { # mk NS N [ADDR GW]: a host behind vethN (N > 1)
+  ip netns add $1
+  ip link add veth$2 type veth peer name eth0 netns $1
+  nsx $1 ip link set lo up
+  nsx $1 ip link set eth0 address 02:aa:00:00:00:0$2 up
+  [ -n "$3" ] && nsx $1 ip addr add $3 dev eth0
+  [ -n "$4" ] && nsx $1 ip route add default via $4
+  nsx $1 ethtool -K eth0 tx off >/dev/null
+  ethtool -K veth$2 tx off >/dev/null
+}
+# vpp1's LAN: a bridge in sw1 joins the router's port, host1 and r2
+ip netns add sw1; ip netns add host1; ip netns add r2
+nsx sw1 ip link add br0 type bridge
+nsx sw1 ip link set br0 up
+ip link add veth1 type veth peer name p1 netns sw1
+ip link add h1 netns sw1 type veth peer name eth0 netns host1
+ip link add r2p netns sw1 type veth peer name eth0 netns r2
+for p in p1 h1 r2p; do nsx sw1 ip link set $p master br0 up; done
+for n in host1 r2; do nsx $n ip link set lo up; nsx $n ip link set eth0 up; nsx $n ethtool -K eth0 tx off >/dev/null; done
+ethtool -K veth1 tx off >/dev/null
+nsx host1 ip addr add 192.168.10.10/24 dev eth0
+nsx host1 ip route add default via 192.168.10.254
+nsx r2 ip addr add 192.168.10.2/24 dev eth0
+nsx r2 sysctl -qw net.ipv4.ip_forward=1
+mk isp 2 203.0.113.1/24
+mk host3 3
+mk srv 4 192.168.20.5/24 192.168.20.1
+mk mgr 5 10.9.0.2/24 10.9.0.1
+mk host6 6 192.168.60.10/24 192.168.60.1
+nsx srv ip addr add 192.168.20.6/24 dev eth0
+nsx mgr ip addr add 10.9.0.3/24 dev eth0
+nsx isp bash -c 'ip addr add 198.51.100.10/32 dev lo
+  for n in 10 20 30 60; do ip route add 192.168.$n.0/24 via 203.0.113.2; done'
+# servers: the ISP answers with the address it saw; srv's web server answers "srv"
+nsx isp socat -T2 TCP4-LISTEN:80,fork,reuseaddr SYSTEM:'echo peer=$SOCAT_PEERADDR' >/dev/null 2>&1 &
+nsx srv socat -T2 TCP4-LISTEN:8080,fork,reuseaddr SYSTEM:'echo srv' >/dev/null 2>&1 &
+nsx srv socat -T2 TCP4-LISTEN:8081,fork,reuseaddr SYSTEM:'echo srv8081' >/dev/null 2>&1 &
+# a service of the router itself, for the input firewall
+socat -T2 TCP4-LISTEN:7001,fork,reuseaddr SYSTEM:'echo router' >/dev/null 2>&1 &
+# srv's DHCP server for host3's LAN, reached through the relay on vpp3
+mkdir -p /var/lib/misc; touch /tmp/udhcpd.leases
+cat >/tmp/udhcpd.conf <<'EOF'
+start 192.168.30.100
+end 192.168.30.150
+interface eth0
+lease_file /tmp/udhcpd.leases
+opt subnet 255.255.255.0
+opt router 192.168.30.1
+EOF
+nsx srv busybox udhcpd -f /tmp/udhcpd.conf >/tmp/udhcpd.log 2>&1 &
+
+mkdir -p /tmp/k; ssh-keygen -q -t ed25519 -N '' -f /tmp/k/ops
+
+cat >/tmp/r.cfg <<CFG
+hostname vppsvc
+router-id 10.255.0.1
+ip routing
+!
+vrf definition red
+vrf definition mgmt
+!
+dataplane vpp
+ port vpp1 af-packet veth1
+ port vpp2 af-packet veth2
+ port vpp3 af-packet veth3
+ port vpp4 af-packet veth4
+ port vpp5 af-packet veth5
+ port vpp6 af-packet veth6
+!
+ip ssh server
+username ops ssh public-key $(cat /tmp/k/ops.pub)
+access-list 20 permit 192.168.20.5
+access-list 20 permit 10.9.0.2
+line vty 0 4
+ access-class 20 in
+!
+interface vpp1
+ ip address 192.168.10.1/24
+ vrrp 10 address-family ipv4
+  address 192.168.10.254 primary
+  priority 150
+  timers advertise 500
+!
+interface vpp2
+ ip address 203.0.113.2/24
+!
+interface vpp3
+ ip address 192.168.30.1/24
+ ip helper-address 192.168.20.5
+!
+interface vpp4
+ ip address 192.168.20.1/24
+!
+interface vpp5
+ vrf forwarding mgmt
+ ip address 10.9.0.1/24
+!
+interface vpp6
+ vrf forwarding red
+ ip address 192.168.60.1/24
+!
+ip route 198.51.100.0 255.255.255.0 203.0.113.1
+!
+end
+CFG
+cat >/tmp/r2.cfg <<'CFG'
+hostname r2
+router-id 10.255.0.2
+api socket /run/r2.sock
+ip routing
+interface eth0
+ ip address 192.168.10.2/24
+ vrrp 10 address-family ipv4
+  address 192.168.10.254 primary
+  priority 100
+  timers advertise 500
+!
+end
+CFG
+bgprouter -config /tmp/r.cfg >/tmp/router.log 2>&1 &
+pid=$!
+ip netns exec r2 bgprouter -config /tmp/r2.cfg >/tmp/r2.log 2>&1 &
+same_daemon() { kill -0 $pid && [ "$(pgrep -f 'bgprouter -config /tmp/r.cfg' | head -1)" = "$pid" ]; }
+
+echo "== VPP services: start =="
+wait_for 90 "VPP runs" bash -c 'bgprouter cli -c "show dataplane" | grep -q "running, pid"'
+check "the configuration was accepted (no ERROR)" no grep -q 'level=ERROR' /tmp/router.log
+cli "show dataplane" | sed -n '/^Port/,/^$/p' | sed 's/^/    /'
+check "vpp1: kernel, VRRP" bash -c 'mode vpp1 | grep -q "VRRP"'
+check "vpp3: kernel, DHCP relay" bash -c 'mode vpp3 | grep -q "DHCP relay"'
+for p in vpp2 vpp4 vpp5 vpp6; do check "$p: forwarded by VPP" vppmode $p; done
+
+echo "== VRRP on a VPP port =="
+wait_for 30 "r1 (priority 150) is master" bash -c '[ "$(state r1)" = MASTER ]'
+wait_for 30 "r2 is backup" bash -c '[ "$(state r2)" = BACKUP ]'
+mac1=$(cat /sys/class/net/vpp1/address); mac2=$(nsx r2 cat /sys/class/net/eth0/address)
+vipmac() { ip netns exec host1 ip neigh show 192.168.10.254 | awk '{print $5}'; }
+export -f vipmac
+check "host1 pings the virtual address" nsx host1 ping -c 2 -W 2 192.168.10.254
+check "the virtual address answers with r1's MAC ($mac1)" bash -c "[ \"\$(vipmac)\" = $mac1 ]"
+check "host1 reaches the Internet server through the virtual gateway" nsx host1 ping -c 2 -W 2 198.51.100.10
+out=$(cfg "interface vpp1" "vrrp 10 address-family ipv4" "shutdown")
+check "r1's group shut down live" applied "$out"
+wait_for 10 "r2 takes over" bash -c '[ "$(state r2)" = MASTER ]'
+check "r1 no longer holds the virtual address" no bash -c 'ip -4 addr show dev vpp1 | grep -q 192.168.10.254'
+wait_for 10 "host1 still pings the virtual address" nsx host1 ping -c 1 -W 1 192.168.10.254
+check "the virtual address now answers with r2's MAC ($mac2)" bash -c "[ \"\$(vipmac)\" = $mac2 ]"
+out=$(cfg "interface vpp1" "vrrp 10 address-family ipv4" "no shutdown")
+wait_for 10 "r1 preempts back" bash -c '[ "$(state r1)" = MASTER ]'
+wait_for 10 "the virtual address moves back to r1's MAC" bash -c "ip netns exec host1 ping -c 1 -W 1 192.168.10.254 && [ \"\$(vipmac)\" = $mac1 ]"
+
+echo "== DHCP relay on a VPP port =="
+cat >/tmp/udhcpc.sh <<'EOF'
+#!/bin/sh
+[ "$1" = bound ] || exit 0
+ip addr add $ip/${mask:-24} dev $interface
+[ -n "$router" ] && ip route replace default via ${router%% *}
+echo "$ip router=$router" >/tmp/lease.$(ip netns identify)
+EOF
+chmod +x /tmp/udhcpc.sh
+nsx host3 timeout 30 busybox udhcpc -i eth0 -n -q -t 8 -T 2 -s /tmp/udhcpc.sh >/tmp/udhcpc.host3 2>&1
+check "host3 leased 192.168.30.100-150 from srv through the relay" grep -q '^192\.168\.30\.1[0-5][0-9] ' /tmp/lease.host3
+check "the lease names the router 192.168.30.1" grep -q 'router=192.168.30.1' /tmp/lease.host3
+check "host3 reaches the DHCP server with its lease" nsx host3 ping -c 2 -W 2 192.168.20.5
+
+echo "== SSH access class (traffic on a VPP-forwarded port) =="
+wait_for 30 "sshd listens" bash -c 'ss -ltnH | grep -q ":22 "'
+check "permitted 192.168.20.5 logs in" ssho srv 192.168.20.5 192.168.20.1
+check "192.168.20.6 is refused by access-class 20" no ssho srv 192.168.20.6 192.168.20.1
+check "vpp4 is still forwarded by VPP" vppmode vpp4
+
+echo "== Management VRF: ip ssh server vrf mgmt (live) =="
+out=$(cfg "ip ssh server vrf mgmt")
+check "accepted" applied "$out"
+wait_for 30 "sshd listens in VRF mgmt" bash -c 'ss -ltnH | grep -q "%mgmt:22"'
+wait_for 20 "permitted 10.9.0.2 logs in through VRF mgmt (VPP port vpp5)" ssho mgr 10.9.0.2 10.9.0.1
+check "10.9.0.3 is refused by the access class in the VRF" no ssho mgr 10.9.0.3 10.9.0.1
+check "no SSH through the default VRF any more" no ssho srv 192.168.20.5 192.168.20.1
+check "vpp5 is still forwarded by VPP" vppmode vpp5
+
+echo "== VRF isolation in VPP =="
+check "host6 reaches its gateway in VRF red" nsx host6 ping -c 2 -W 2 192.168.60.1
+check "host6 (red) cannot reach srv (default VRF)" no nsx host6 ping -c 2 -W 1 192.168.20.5
+check "srv cannot reach host6" no nsx srv ping -c 2 -W 1 192.168.60.10
+check "mgr (mgmt) cannot reach srv" no nsx mgr ping -c 2 -W 1 192.168.20.5
+check "host6 cannot reach the router's default-VRF address 192.168.20.1" no nsx host6 nc -z -w 2 192.168.20.1 7001
+check "the red table in VPP has no route to 192.168.20.0/24" bash -c "t=\$(ip -d link show red | sed -n 's/.*table \([0-9]*\).*/\1/p'); vppctl -s /run/bgprouter/vpp/cli.sock show ip fib table \$t 192.168.20.5/32 | grep -q 'dpo-drop\|unreachable\|drop'"
+echo "-- move vpp6 out of VRF red (live)"
+out=$(cfg "interface vpp6" "no vrf forwarding red" "ip address 192.168.60.1 255.255.255.0")
+check "accepted" applied "$out"
+wait_for 20 "host6 now reaches srv" nsx host6 ping -c 1 -W 1 192.168.20.5
+check "vpp6 is still forwarded by VPP" vppmode vpp6
+out=$(cfg "interface vpp6" "vrf forwarding red" "ip address 192.168.60.1 255.255.255.0")
+check "moved back into red" applied "$out"
+wait_for 20 "host6 reaches its gateway again" nsx host6 ping -c 1 -W 1 192.168.60.1
+check "and is isolated from srv again" no nsx host6 ping -c 2 -W 1 192.168.20.5
+
+echo "== Input firewall on a VPP port (live) =="
+check "before: 192.168.20.6 reaches the router's TCP 7001" nsx srv nc -z -w 2 -s 192.168.20.6 192.168.20.1 7001
+check "before: 192.168.20.6 pings the router" nsx srv ping -c 1 -W 1 -I 192.168.20.6 192.168.20.1
+out=$(cfg "firewall" "rule input drop src 192.168.20.6/32 proto tcp dport 7001" "rule input drop src 192.168.20.6/32 proto icmp")
+check "accepted" applied "$out"
+wait_for 10 "192.168.20.6 no longer reaches TCP 7001" no nsx srv nc -z -w 2 -s 192.168.20.6 192.168.20.1 7001
+check "192.168.20.5 still does" nsx srv nc -z -w 2 -s 192.168.20.5 192.168.20.1 7001
+check "192.168.20.6's pings to the router are dropped too" no nsx srv ping -c 2 -W 1 -I 192.168.20.6 192.168.20.1
+check "an input rule keeps vpp4 in VPP" vppmode vpp4
+out=$(cfg "no firewall")
+wait_for 10 "removed: 192.168.20.6 reaches TCP 7001 again" nsx srv nc -z -w 2 -s 192.168.20.6 192.168.20.1 7001
+
+echo "== Interface ACL (live): every port to the kernel and back =="
+check "before: the ISP reaches srv:8081" nsx isp nc -z -w 2 192.168.20.5 8081
+out=$(cfg "ip access-list extended WAN-IN" "permit tcp any host 192.168.20.5 eq 8080" "deny ip any any" "exit" "interface vpp2" "ip access-group WAN-IN in")
+check "accepted" applied "$out"
+wait_for 30 "vpp4 goes to the kernel, show dataplane names the access group" bash -c 'mode vpp4 | grep -qi "kernel.*access"'
+mode vpp4 | sed 's/^/    /'
+check "the ISP still reaches srv:8080 (permitted)" nsx isp nc -z -w 2 192.168.20.5 8080
+check "the ISP no longer reaches srv:8081 (denied)" no nsx isp nc -z -w 2 192.168.20.5 8081
+out=$(cfg "interface vpp2" "no ip access-group WAN-IN in" "exit" "no ip access-list extended WAN-IN")
+check "removed" applied "$out"
+wait_for 30 "vpp4 is forwarded by VPP again" vppmode vpp4
+check "the ISP reaches srv:8081 again" nsx isp nc -z -w 2 192.168.20.5 8081
+
+echo "== NAT: overload and a port forward (live) =="
+out=$(cfg "access-list 1 permit 192.168.0.0 0.0.255.255" \
+  "interface vpp2" "ip nat outside" "exit" "interface vpp4" "ip nat inside" "exit" \
+  "ip nat inside source list 1 interface vpp2 overload" \
+  "ip nat inside source static tcp 192.168.20.5 8080 interface vpp2 2222")
+check "accepted" applied "$out"
+wait_for 30 "every port in the kernel, reason NAT" bash -c 'mode vpp6 | grep -qi "kernel.*NAT"'
+mode vpp6 | sed 's/^/    /'
+wait_for 20 "srv reaches the server as 203.0.113.2" bash -c 'ip netns exec srv curl -s --http0.9 -m 3 http://198.51.100.10/ | grep -q "peer=203.0.113.2"'
+check "port forward: the ISP reaches srv:8080 at 203.0.113.2:2222" bash -c 'ip netns exec isp curl -s --http0.9 -m 3 http://203.0.113.2:2222/ | grep -q "^srv$"'
+check "show ip nat translations lists srv" bash -c 'cli "show ip nat translations" | grep -q 192.168.20.5'
+check "VRRP survived the mode change: r1 master" bash -c '[ "$(state r1)" = MASTER ]'
+check "VRF red still isolated under the kernel" no nsx host6 ping -c 2 -W 1 192.168.20.5
+out=$(cfg "no ip nat inside source static tcp 192.168.20.5 8080 interface vpp2 2222" \
+  "no ip nat inside source list 1 interface vpp2 overload" \
+  "interface vpp2" "no ip nat outside" "exit" "interface vpp4" "no ip nat inside" "exit" "no access-list 1")
+check "removed" applied "$out"
+wait_for 30 "vpp6 is forwarded by VPP again" vppmode vpp6
+wait_for 20 "srv reaches the server untranslated" bash -c 'ip netns exec srv curl -s --http0.9 -m 3 http://198.51.100.10/ | grep -q "peer=192.168.20.5"'
+
+echo "== Multi-WAN stays refused on VPP =="
+out=$(cfg "wan uplink A" "interface vpp2" "ip next-hop 203.0.113.1")
+echo "$out" | grep '^%' | head -2 | sed 's/^/    cli: /'
+check "refused with a message naming VPP" bash -c "echo \"\$0\" | grep '^%' | grep -qi vpp" "$out"
+check "the running configuration has no uplink" no bash -c 'cli "show running-config" | grep -q "^wan uplink"'
+
+echo "== Daemon =="
+check "the daemon never restarted (same PID through every change)" same_daemon
+check "no router errors" no grep -q 'level=ERROR' /tmp/router.log
+grep -E 'level=(WARN|ERROR)' /tmp/router.log | head -15 | cut -c1-240 | sed 's/^/    log: /'
+if [ -n "$HOLD" ]; then sleep infinity; fi
