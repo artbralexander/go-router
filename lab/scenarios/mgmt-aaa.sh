@@ -29,7 +29,7 @@ alice Cleartext-Password := "wonderland"
 bob Cleartext-Password := "builder"
 	Service-Type = NAS-Prompt-User
 R
-rad_start() { nsx mgr radiusd -f -l /tmp/radius.log & radpid=$!; }
+rad_start() { nsx mgr radiusd -f -l stdout >>/tmp/radius.log 2>&1 & }
 rad_start
 
 cat >/tmp/router.conf <<'C'
@@ -92,7 +92,8 @@ check "show aaa servers counts the accepts" sh -c 'bgprouter cli -c "show aaa se
 check "the key is hidden" sh -c '! bgprouter cli -c "show running-config" | grep -q radkey123'
 
 section "server down: local fallback"
-kill $radpid; sleep 1
+pkill -x radiusd; sleep 1
+check "the RADIUS server is down" sh -c '! pgrep -x radiusd'
 wait_for 20 "the local admin logs in while RADIUS does not answer" is 200 mgr admin adminpw /api/system
 check "the local admin has level 15" is 200 mgr admin adminpw /api/logs/clear post
 check "alice cannot (she is not a local user)" is 401 mgr alice wonderland /api/system

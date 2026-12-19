@@ -17,6 +17,7 @@ cd "$(dirname "$0")" || exit 1
 . ./lib.sh
 for n in r1 r2 a1 b1 t1 a2 b2; do ip netns add $n; nsx $n ip link set lo up; done
 ip link add wan netns r1 type veth peer name wan netns r2
+nsx r1 ip link set wan up; nsx r2 ip link set wan up
 host() { # ROUTER PORT HOST ADDR
   ip link add "$2" netns "$1" type veth peer name eth0 netns "$3"
   nsx "$1" ip link set "$2" up

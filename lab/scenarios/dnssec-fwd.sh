@@ -59,8 +59,8 @@ zone "corp.test" { type primary; file "corp.zone"; };
 EOC
 mkdir -p /qlog   # not in /tmp: root may not open a file named owns in a sticky directory
 chown -R named $Z /qlog 2>/dev/null
-nsx pub named -c $Z/named.conf -u named -g >/tmp/named-pub.log 2>&1 &
-corp_start() { nsx corp named -c $Z/corp/named.conf -u named -g >/tmp/named-corp.log 2>&1 & }
+nsx pub named -c $Z/named.conf -u named -f >/tmp/named-pub.log 2>&1 &
+corp_start() { nsx corp named -c $Z/corp/named.conf -u named -f >/tmp/named-corp.log 2>&1 & }
 corp_start
 
 cat >/tmp/router.conf <<EOF

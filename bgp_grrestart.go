@@ -54,6 +54,7 @@ type grRestart struct {
 	waiting   map[*BGP]bool  // instances still waiting for their neighbors' End-of-RIB
 	sealed    bool           // every instance of the startup has joined
 	done      bool           // converged: the sweep ran (or there was nothing to do)
+	expired   bool           // select-defer-time passed
 	timer     *time.Timer    // select-defer-time
 	selDefer  time.Duration  // select-defer-time
 	del       func(grKey) error
@@ -144,15 +145,20 @@ func (g *grRestart) leave(b *BGP) {
 	g.mu.Lock()
 	delete(g.waiting, b)
 	ready := g.sealed && len(g.waiting) == 0 && !g.done
+	reason := "End-of-RIB from every neighbor"
+	if g.expired {
+		reason = "select-defer-time expired"
+	}
 	g.mu.Unlock()
 	if ready {
-		g.finish("End-of-RIB from every neighbor")
+		g.finish(reason)
 	}
 }
 
 // expire ends the deferral: select-defer-time has passed.
 func (g *grRestart) expire() {
 	g.mu.Lock()
+	g.expired = true
 	bs := make([]*BGP, 0, len(g.waiting))
 	for b := range g.waiting {
 		bs = append(bs, b)
