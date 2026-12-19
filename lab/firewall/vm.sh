@@ -31,10 +31,13 @@ cat > "$work/files/run.sh" <<'X'
 rc-service bgprouter stop >/dev/null 2>&1
 sysctl -qw net.ipv4.ip_forward=1 net.ipv6.conf.all.forwarding=1
 echo "=== FIREWALL VM START ==="
-out=$( (PROBE=/mnt/probe sh /mnt/synproxy.sh; pkill bgprouter; sleep 1; ip -all netns delete; nft flush ruleset
-        PROBE=/mnt/probe sh /mnt/bridge.sh) 2>&1)
-echo "$out"
-echo "=== FIREWALL VM DONE passed=$(echo "$out" | grep -c '  PASS') failed=$(echo "$out" | grep -c '  FAIL') ==="
+# output goes to a file, not a pipe: a process the scripts leave behind would hold a
+# pipe open and the run would never end
+: > /tmp/vm.log; tail -f /tmp/vm.log & tl=$!
+(PROBE=/mnt/probe sh /mnt/synproxy.sh; pkill bgprouter; sleep 1; ip -all netns delete; nft flush ruleset
+ PROBE=/mnt/probe sh /mnt/bridge.sh) </dev/null >>/tmp/vm.log 2>&1
+sleep 1; kill $tl
+echo "=== FIREWALL VM DONE passed=$(grep -c '  PASS' /tmp/vm.log) failed=$(grep -c '  FAIL' /tmp/vm.log) ==="
 X
 docker run --rm -v "$work:/work" alpine:3.21 sh -c \
   'apk add -q e2fsprogs >/dev/null && rm -f /work/data.img && truncate -s 64M /work/data.img && mkfs.ext4 -q -F -d /work/files /work/data.img'
@@ -43,7 +46,7 @@ kvm=; [ -e /dev/kvm ] && kvm="--device /dev/kvm"
 accel=; [ -n "$kvm" ] && accel="-enable-kvm"
 qemu="qemu-system-x86_64 $accel -m 2048 -smp 4 -nographic -drive file=/work/out/bgprouter.raw,format=raw,snapshot=on -drive file=/work/data.img,format=raw,if=virtio,snapshot=on -nic none -serial mon:stdio"
 cat > "$work/test.exp" <<'X'
-set timeout 1800
+set timeout 900
 eval spawn $env(QEMU)
 expect {
   "emergency recovery shell" { puts "\nBOOT FAILED: run again"; exit 2 }

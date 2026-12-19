@@ -2,7 +2,7 @@
 # Runs on a kernel with bridge nftables (the VM image, see vm.sh), with the probe tool
 # at $PROBE: port access lists on switch ports filter bridged IPv4, IPv6 and non-IP
 # frames; removing them removes table bridge bgprouter.
-check() { n=$1; shift; if "$@" >/tmp/check.out 2>&1; then echo "  PASS  bridge: $n"; else echo "  FAIL  bridge: $n"; sed 's/^/        /' /tmp/check.out | tail -8; fi; }
+check() { n=$1; shift; if "$@" >/tmp/check.out 2>&1; then echo "  PASS  bridge: $n"; else echo "  FAIL  bridge: $n"; sed 's/^/        /' /tmp/check.out | tail -8; return 1; fi; }
 no() { ! "$@"; }
 ns() { _n=$1; shift; ip netns exec "$_n" "$@"; }
 for h in a b; do
@@ -64,7 +64,8 @@ ns a ip neigh flush all; ns b ip neigh flush all
 check "with ARP denied, a cannot resolve b" no ns a ping -c1 -W2 10.10.0.3
 check "the ARP deny counted" sh -c 'bgprouter cli -c "show access-lists MACL" | grep -E "10 deny any any 0x806 0x0 \([1-9]"'
 bgprouter cli -c "configure terminal" -c "mac access-list extended MACL" -c "no 10" -c "10 deny host 0200.0000.000b any" -c end >/tmp/cli.log 2>&1
-check "a deny for another source MAC lets ARP through again" ns a ping -c1 -W2 10.10.0.3
+ns a ip neigh flush all
+check "a deny for another source MAC lets ARP through again" ns a ping -c2 -W2 10.10.0.3 || { nft list table bridge bgprouter; bgprouter cli -c "show access-lists MACL"; tail -5 /tmp/router.log; }
 
 echo "== removing the port lists =="
 bgprouter cli -c "configure terminal" -c "interface pa" -c "no ip access-group PACL in" -c "no ipv6 traffic-filter PACL6 in" -c "no mac access-group MACL in" -c end >/tmp/cli.log 2>&1

@@ -49,12 +49,18 @@ ns in $PROBE tcp-echo :80 >/dev/null 2>&1 &
 sleep 1
 cli() { bgprouter cli "$@" 2>&1; }
 
-if ! nft -f - >/dev/null 2>&1 <<'NFT'
-table inet sptest { chain c { type filter hook forward priority 0; tcp dport 1 synproxy mss 1460 wscale 7; } }
+if ! nft -f - >/tmp/sptest.err 2>&1 <<'NFT'
+table inet sptest {
+  chain c {
+    type filter hook forward priority 0
+    tcp dport 1 synproxy mss 1460 wscale 7
+  }
+}
 NFT
 then
   # a kernel without nft synproxy (WSL2): the entries permit without the proxy
   echo "== SYN proxy: kernel without nft_synproxy, fallback =="
+  sed 's/^/  nft: /' /tmp/sptest.err | head -5
   check "the router keeps running" sh -c 'bgprouter cli -c "show version" >/dev/null'
   check "the proxied entry still permits (no proxy)" ns out $PROBE echo 10.1.0.2:80 -w 3
   check "show access-lists says the proxy is not active" sh -c 'bgprouter cli -c "show access-lists FROM-OUT" | grep -q "SYN proxy not active"'
@@ -73,7 +79,11 @@ ns out $PROBE pull 10.1.0.2:80 -t 6s >/dev/null 2>&1 &
 sleep 2
 check "the connection is tracked once open" sh -c 'bgprouter cli -c "show conntrack" | grep -q "10.1.0.2"'
 # nothing listens on 81 and 82: the proxy completes the handshake itself, the plain entry does not
-check "the proxy answers the client itself (closed port 81 still connects)" ns out $PROBE connect 10.1.0.2:81 -w 3
+# a closed port answers a SYN with a reset; through the proxy the client gets a SYN-ACK
+# with the entry's options first (the reset that follows may still fail the connect)
+ns out tcpdump -U -vni eth0 -w /tmp/sa.pcap "tcp src port 81 and tcp[tcpflags] & tcp-syn != 0" >/dev/null 2>&1 & td=$!
+sleep 2; ns out $PROBE connect 10.1.0.2:81 -w 3 >/dev/null 2>&1; sleep 1; kill $td; sleep 1
+check "the proxy answers the client itself (SYN-ACK from closed port 81, mss 1400 wscale 5)" sh -c 'tcpdump -vnr /tmp/sa.pcap 2>/dev/null | grep -q "mss 1400.*wscale 5"'
 check "without the proxy the closed port 82 refuses" no ns out $PROBE connect 10.1.0.2:82 -w 3
 ns in tcpdump -U -ni eth0 -w /tmp/syn.pcap "tcp dst port 80 and tcp[tcpflags] & tcp-syn != 0" >/dev/null 2>&1 & td=$!
 sleep 2
