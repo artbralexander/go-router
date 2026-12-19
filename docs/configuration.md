@@ -3134,7 +3134,19 @@ router bgp 65001
  neighbor 192.0.2.2 route-map TO-UPSTREAM out
 ```
 
-Define both route-maps before using this example. The three BGP switches default off. Their JSON fields are `ebgp_requires_policy`, `rpki_cache` (one IP:port, bracket an IPv6 address), and `rpki_reject_invalid`. A cache alone monitors origins. Rejection requires a cache. These global changes require a BGP restart.
+Define both route-maps before using this example. The three BGP switches default off. Their JSON fields are `ebgp_requires_policy`, `rpki_cache` (one IP:port, bracket an IPv6 address), and `rpki_reject_invalid`. A cache alone monitors origins. Rejection requires a cache. `ebgp-requires-policy` and `reject-invalid` require a BGP restart; caches are added and removed in place (below).
+
+### More than one RPKI cache
+
+```
+router bgp 65001
+ bgp rpki server tcp 192.0.2.10 port 3323 preference 1
+ bgp rpki server tcp 192.0.2.11 port 3323 preference 1
+ bgp rpki server tcp 2001:db8::10 port 8282 preference 2
+ bgp rpki reject-invalid
+```
+
+`bgp rpki server tcp ADDR port PORT [preference <1-255>]` adds a cache; repeat it for more. Lower preference wins; without `preference` it is 1, and `bgp rpki cache IP:port` is the same as a server of preference 1. The router keeps an RTR session to every cache. It validates against the union of the records of all synchronized caches that share the best preference (RFC 8210 section 10). When every cache of that preference is down, the next preference takes over at once; when none is connected, it keeps using the best preference whose data has not passed its Expire Interval. JSON: `rpki_servers`, a list of `{"address", "port", "preference"}`. Adding, removing or re-preferencing a cache changes only that cache's session; no BGP session resets, and routes whose validation state changes are evaluated again. `show ip bgp rpki servers` shows which caches are in use.
 
 The policy requirement applies separately to each direction on external neighbors, including route servers. A route-map satisfies its direction. A prefix-list counts only for address families on which prefix filters run. Synthetic defaults also require export policy. Confederation members and iBGP are exempt. Existing sessions can be Established with no exchanged routes when a policy is missing.
 

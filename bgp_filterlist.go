@@ -170,9 +170,13 @@ func bgpPolicyShowFilters(fam string) []*cliNode {
 			return c.showBGPTable(fam, "", keep)
 		}))
 	}
-	return []*cliNode{
+	out := []*cliNode{
 		f("filter-list", "Display routes conforming to the filter-list", "filter_list"),
 		f("prefix-list", "Display routes conforming to the prefix-list", "prefix_list"),
 		f("route-map", "Display routes matching the route-map (with its set actions applied)", "route_map"),
 	}
+	if fam == "ipv4-unicast" {
+		out = append(out, rpkiShowNode()) // bgp_rpki_multi.go
+	}
+	return out
 }

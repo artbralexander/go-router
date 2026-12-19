@@ -186,7 +186,7 @@ func (b *BGP) rtrSession(ctx context.Context, addr string, s *rtrState) error {
 		if e := s.query(c, s.table == nil); e != nil {
 			return e
 		}
-		b.installROAs(s.table)
+		b.rpkiSynced(addr, s, nil) // bgp_rpki_multi.go
 		b.log.Info("RPKI cache synchronized", "cache", addr, "serial", s.serial, "records", s.count)
 		c.SetReadDeadline(s.deadline(s.refresh))
 		// Wait for a serial notification or the regular refresh timer.
@@ -215,6 +215,7 @@ func (b *BGP) runRTR(ctx context.Context, addr string) {
 			return
 		}
 		b.log.Warn("RPKI cache unavailable", "cache", addr, "error", err)
+		b.rpkiSynced(addr, &s, err)
 		select {
 		case <-ctx.Done():
 			return
@@ -223,7 +224,7 @@ func (b *BGP) runRTR(ctx context.Context, addr string) {
 		if s.table != nil && !time.Now().Before(s.expires) {
 			b.log.Warn("RPKI data expired", "cache", addr)
 			s = rtrState{retry: 30 * time.Second}
-			b.installROAs(nil)
+			b.rpkiSynced(addr, &s, fmt.Errorf("data expired"))
 		}
 	}
 }
@@ -234,7 +235,7 @@ type rovKey struct {
 }
 
 func (b *BGP) rov(n nlri, a *pathAttrs) string {
-	if b.cfg.RPKICache == "" || n.Fam != famIPv4 && n.Fam != famIPv6 {
+	if !rpkiConfigured(b.cfg) || n.Fam != famIPv4 && n.Fam != famIPv6 {
 		return ""
 	}
 	origin := b.cfg.ASN

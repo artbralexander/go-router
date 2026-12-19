@@ -1295,6 +1295,7 @@ func buildIOSGrammar() map[string]*cliNode {
 			kw("bmp", "BGP Monitoring Protocol", kw("collector", "BMP v3 collector", param("WORD", "IP:port").set(func(b *iosB, t []string) error { b.c.BGP.BMPCollector = t[3]; return nil }))),
 			kw("ebgp-requires-policy", "Require explicit import and export policies").set(func(b *iosB, _ []string) error { b.c.BGP.RequirePolicy = true; return nil }),
 			kw("rpki", "Origin validation", kw("cache", "RTR v1 validator", param("WORD", "IP:port").set(func(b *iosB, t []string) error { b.c.BGP.RPKICache = t[3]; return nil })),
+				rpkiServerGrammar(), // bgp_rpki_multi.go
 				kw("reject-invalid", "Reject invalid origins").set(func(b *iosB, _ []string) error { b.c.BGP.RejectInvalid = true; return nil })),
 			kw("always-compare-med", "Allow comparing MED from different neighbors").set(func(b *iosB, _ []string) error { b.c.BGP.AlwaysCompareMED = true; return nil }),
 			kw("dampening", "Enable route-flap dampening",
@@ -2682,6 +2683,9 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 			if o.on {
 				w(1, "%s", o.text)
 			}
+		}
+		for _, l := range renderRPKIServers(bg) { // bgp_rpki_multi.go
+			w(1, "%s", l)
 		}
 		if bg.ConfedID != 0 {
 			w(1, "bgp confederation identifier %d", bg.ConfedID)

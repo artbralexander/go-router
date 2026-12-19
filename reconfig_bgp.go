@@ -30,6 +30,8 @@ func bgpFixed(c *BGPConfig) string {
 	x.ASPathMultipathRelax, x.CompareRouterID, x.MEDMissingAsWorst = false, false, false
 	x.Distance = nil           // updated in place (bgp_qol.go)
 	x.GracefulShutdown = false // updated in place (bgp_gshut.go)
+	// caches come and go in place (bgp_rpki_multi.go)
+	x.RPKICache, x.RPKIServers = "", nil
 	// resolved into each neighbor's families (bgp_af.go)
 	x.DefaultIPv4Unicast = nil
 	b, _ := json.Marshal(&x)
@@ -105,9 +107,14 @@ func (b *BGP) reconfigure(cfg *BGPConfig, pol *routePolicy, policyChanged bool) 
 		c.GracefulShutdown, policyChanged = cfg.GracefulShutdown, true
 		b.log.Info("graceful shutdown", "on", cfg.GracefulShutdown)
 	}
+	c.RPKICache, c.RPKIServers = cfg.RPKICache, cfg.RPKIServers
+	runCtx := b.runCtx
 	b.pmu.Unlock()
 	b.pol = pol
 	b.mu.Unlock()
+	if b.rpki != nil && runCtx != nil {
+		b.syncRPKI(runCtx, cfg) // bgp_rpki_multi.go
+	}
 
 	// ---- neighbors
 	var add []NeighborConfig

@@ -134,7 +134,11 @@ func (c *Config) validateBGP() error {
 		if e != nil || ap.Port() == 0 || ap.Addr().IsUnspecified() || ap.Addr().IsMulticast() {
 			return fmt.Errorf("rpki cache needs a unicast IP:port")
 		}
-	} else if bg.RejectInvalid {
+	}
+	if e := bg.validateRPKIServers(); e != nil { // bgp_rpki_multi.go
+		return e
+	}
+	if bg.RejectInvalid && !rpkiConfigured(bg) {
 		return fmt.Errorf("rpki reject-invalid requires cache")
 	}
 	names := make([]string, 0, len(bg.PeerGroups))

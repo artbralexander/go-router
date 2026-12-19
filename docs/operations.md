@@ -1128,6 +1128,8 @@ directions when the session goes down. See
 | Symptom | Check | Action |
 |---|---|---|
 | All origins are not-found | Look for RPKI cache synchronized, unavailable or data expired in the log | Check the validator, address, RTR version and TCP connectivity. Last good data survives a disconnect until the advertised expiration. |
+| Validation follows a backup RPKI cache | `show ip bgp rpki servers`: the preferred cache is `connecting`, `stale` or `expired` and shows the last error | Fix the preferred cache; the router returns to it as soon as it synchronizes. The log says `RPKI caches in use` on every switch. |
+| Two caches of the same preference disagree | `show ip bgp rpki servers` lists both in use | Equal preference means the union of their records: a record either one has authorizes the route. Give them different preferences to make one the backup. |
 | External BGP session up with no prefixes | Check ebgp-requires-policy and inbound and outbound neighbor filters | Define and attach explicit filters before enabling the requirement. Review default route export separately. |
 
 ### FlowSpec troubleshooting

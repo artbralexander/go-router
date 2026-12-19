@@ -207,6 +207,7 @@ See [multi-wan.md](multi-wan.md) and [vrrp.md](vrrp.md).
 | `show ip bgp A.B.C.D/M` | Exact prefix; the best path says why it won, as FRR does: `best (AS Path)`, `best (Local Pref)`, ... ([routing.md](routing.md#best-path)) |
 | `show ip bgp A.B.C.D/M longer-prefixes` | The prefix and the more specific routes it covers |
 | `show ip bgp regexp LINE` | Paths whose AS path matches the regular expression (`_` matches a delimiter, as in as-path lists) |
+| `show ip bgp rpki servers` | Each RPKI cache: preference, state (synchronized, connecting, stale: down with unexpired data, expired), whether its records are in use, serial, record count, last sync and last error; then the number of records BGP validates against |
 | `show ip bgp filter-list WORD` | Paths whose AS path the as-path access list permits (as `neighbor X filter-list` would) |
 | `show ip bgp prefix-list WORD` | Paths whose prefix the prefix list permits |
 | `show ip bgp route-map WORD` | Paths the route-map permits, shown with its `set` actions applied (as FRR); the stored paths are not changed |
@@ -237,6 +238,7 @@ See [multi-wan.md](multi-wan.md) and [vrrp.md](vrrp.md).
 | `show bgp ipv4 unicast summary` | Summary of BGP neighbor status |
 | `show bgp ipv4 unicast dampened-paths` | Display paths suppressed due to dampening |
 | `show bgp ipv4 unicast flap-statistics` | Display flap statistics of routes |
+| `show bgp ipv4 unicast rpki servers` | Same as `show ip bgp rpki servers` |
 | `show bgp ipv4 unicast A.B.C.D` | Network in the BGP routing table (longest match) |
 | `show bgp ipv4 unicast A.B.C.D/M` | Exact prefix |
 | `show bgp ipv4 unicast A.B.C.D/M longer-prefixes` | The prefix and the more specific routes it covers |
@@ -760,6 +762,7 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/vrfs` | VRFs and their routes |
 | `/api/bgp/neighbors` | BGP neighbors and session state. `malformed_updates` and `discarded_attributes` count what RFC 7606 error handling did since the daemon started (left out while 0); `show bgp neighbors` prints them as `Malformed updates`. `oversize_routes` counts routes not advertised to the neighbor because their attributes do not fit in a message. |
 | `/api/keychains` | Key chains with their keys' state (`send_valid`, `accept_valid`, `send_active`); no key strings. |
+| `/api/bgp/rpki` | `show ip bgp rpki servers`: `servers` (`address`, `preference`, `state`, `in_use`, `session_id`, `serial`, `records`, `last_sync`, `expires`, `error`) and `vrps` |
 | `/api/bgp/rib/filtered?filter_list=N\|prefix_list=N\|route_map=N` | The Loc-RIB reduced to the paths one policy object permits (a route-map's sets applied); 400 when the object is not defined. |
 | `/api/bgp/rib` | BGP RIB (Loc-RIB). `inaccessible` marks a path left out of best path selection because its next hop is unreachable; `igp_metric` is the metric of the route to the next hop. |
 | `/api/bgp/received` | Routes received from a neighbor (Adj-RIB-In) |

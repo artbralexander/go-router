@@ -108,6 +108,9 @@ type BGPConfig struct {
 	NetworkRouteMap map[string]string `json:"network_route_maps,omitempty"`
 	RedistRouteMap  map[string]string `json:"redistribute_route_maps,omitempty"`
 
+	// more than one RPKI cache (bgp_rpki_multi.go)
+	RPKIServers []RPKIServer `json:"rpki_servers,omitempty"`
+
 	// PeerGroups are neighbor templates; a neighbor inherits every setting it
 	// leaves unset from its group.
 	PeerGroups map[string]NeighborConfig `json:"peer_groups,omitempty"`

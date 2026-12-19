@@ -24,6 +24,7 @@ type BGP struct {
 	bmp         *bmpStream
 	flowChanged chan struct{}
 	roas        roaTable
+	rpki        *rpkiMgr // caches (bgp_rpki_multi.go); set by Run
 	mdns        atomic.Pointer[mdnsRelay]
 	ln          net.Listener // the default instance's; guarded by pmu
 
@@ -186,10 +187,10 @@ func (b *BGP) Run(ctx context.Context) error {
 		stop := newSupervisor(false).start(ctx, "flowspec", func(c context.Context) error { return b.runFlows(c, iface) })
 		defer stop()
 	}
-	if addr := b.cfg.RPKICache; addr != "" {
-		stop := newSupervisor(false).start(ctx, "rpki", func(c context.Context) error { b.runRTR(c, addr); return nil })
-		defer stop()
-	}
+	b.pmu.Lock()
+	b.rpki = &rpkiMgr{caches: map[string]*rpkiCacheRun{}}
+	b.pmu.Unlock()
+	b.syncRPKI(ctx, b.cfg) // bgp_rpki_multi.go; the sessions end with ctx
 	if b.damp != nil {
 		go b.dampLoop(ctx, 5*time.Second)
 	}
