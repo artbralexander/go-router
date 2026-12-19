@@ -50,7 +50,6 @@ func aaaDo(t *testing.T, srv *httptest.Server, method, path, session string, seq
 	return resp.StatusCode, sb.String()
 }
 
-func itoaU(n uint64) string { b, _ := json.Marshal(n); return string(b) }
 
 // The CLI session of an SSH user under AAA: exec authorization and its privilege,
 // command authorization enforced by the daemon, accounting, show users, clear line.
