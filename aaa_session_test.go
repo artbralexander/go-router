@@ -50,7 +50,6 @@ func aaaDo(t *testing.T, srv *httptest.Server, method, path, session string, seq
 	return resp.StatusCode, sb.String()
 }
 
-
 // The CLI session of an SSH user under AAA: exec authorization and its privilege,
 // command authorization enforced by the daemon, accounting, show users, clear line.
 // Root is never subject to AAA. Not parallel: it installs the daemon's AAA engine.
