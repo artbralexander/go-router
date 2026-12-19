@@ -46,6 +46,7 @@ type Router struct {
 	ldp     *LDP
 	l2vpn   *L2VPN
 	mfwd    *mplsFwd                   // the label table and the forwarding backend
+	labels  *labelSpace                // the one MPLS label space (label_alloc.go)
 	vpp     atomic.Pointer[vppRuntime] // "dataplane vpp", while VPP runs
 	vppdp   *vppDP                     // what VPP's interfaces and FIB should hold
 	// ICMP time exceeded sent for labelled packets
@@ -360,7 +361,7 @@ func startRouter(ctx context.Context, cfg *Config, cfgPath string, strict bool) 
 		}
 	}
 	r := &Router{gr: gr, vppdp: vppdp, cfg: cfg, mrib: newMainRIB(fib), started: time.Now(), cfgPath: cfgPath, reload: make(chan struct{}, 1),
-		super: newSupervisor(strict), st: newUnitState(), mfwd: newMPLSFwd()}
+		super: newSupervisor(strict), st: newUnitState(), mfwd: newMPLSFwd(), labels: newLabelSpace()}
 	vppdp.mirrorAdded = r.vppMirrorAdded
 	var cancel context.CancelFunc
 	// not cancelled by the signal itself: a graceful stop still sends its grace LSAs
