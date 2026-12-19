@@ -321,3 +321,21 @@ func TestNPTv6KeepsXDPOff(t *testing.T) {
 		t.Errorf("no exclusion reason: %+v", pol.Accel.Excluded)
 	}
 }
+
+// On VPP each of these needs the kernel's conntrack or nftables, so the ports
+// stay in kernel mode and show dataplane names why.
+func TestVPPFallbackFirewall3(t *testing.T) {
+	for _, tc := range []struct{ cfg, why string }{
+		{nptCfg, "NAT66"},
+		{dynGroupCfg, "an interface access-group"},
+		{natInterfaces + "access-list 2 permit 10.0.0.0 0.0.0.255\nip nat pool P 203.0.113.10 203.0.113.12 prefix-length 24 persistent\nip nat inside source list 2 pool P overload\n", "NAT"},
+	} {
+		c, err := parseIOS(tc.cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := vppFirewallConflict(c.Firewall); got != tc.why {
+			t.Errorf("got %q, want %q", got, tc.why)
+		}
+	}
+}
