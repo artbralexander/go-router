@@ -5,6 +5,7 @@ import (
 	"crypto/x509"
 	"fmt"
 	"os"
+	"time"
 )
 
 // syslogTLSConfig is the client side of RFC 5425: TLS 1.2 or later, the server's
@@ -22,6 +23,9 @@ func syslogTLSConfig(h SyslogHost) (*tls.Config, error) {
 			return nil, fmt.Errorf("%s: no PEM certificates", h.CAFile)
 		}
 		cfg.RootCAs = pool
+	}
+	if h.TrustPoint != "" { // PKI (pki.go): CA certificates, and a client certificate if it has one
+		return pkiSyslogTLS(cfg, h.TrustPoint, time.Now())
 	}
 	return cfg, nil
 }

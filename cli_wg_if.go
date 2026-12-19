@@ -150,12 +150,16 @@ func cryptoNode() *cliNode {
 	return kw("crypto", "Encryption keys",
 		kw("key", "Keys in the key store",
 			kw("generate", "Create a new key",
-				kw("wireguard", "WireGuard private key", name(func(c *cliCtx, a []string) error { return c.addKey(keyKindWireGuard, a[0], "") }))),
+				append(pkiKeyGenerateNodes(), // PKI: rsa, ec (cli_pki.go)
+					kw("wireguard", "WireGuard private key", name(func(c *cliCtx, a []string) error { return c.addKey(keyKindWireGuard, a[0], "") })))...),
 			kw("import", "Store an existing key",
 				kw("wireguard", "WireGuard private key", imported(keyKindWireGuard)),
-				kw("wireguard-preshared", "Preshared key, the same on both peers", imported(keyKindPreshared))),
+				kw("wireguard-preshared", "Preshared key, the same on both peers", imported(keyKindPreshared)),
+				pkiKeyImportNode()), // PKI (cli_pki.go)
 			kw("zeroize", "Delete a key",
-				kw("wireguard", "WireGuard private or preshared key", name(func(c *cliCtx, a []string) error {
-					return c.keyRequest(http.MethodDelete, a[0], "", "", nil)
-				})))))
+				append(pkiKeyZeroizeNodes(), // PKI (cli_pki.go)
+					kw("wireguard", "WireGuard private or preshared key", name(func(c *cliCtx, a []string) error {
+						return c.keyRequest(http.MethodDelete, a[0], "", "", nil)
+					})))...)),
+		pkiExecNodes()) // PKI: crypto pki enroll, import, export (cli_pki.go)
 }

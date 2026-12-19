@@ -49,6 +49,9 @@ type SyslogHost struct {
 	Port      int    `json:"port,omitempty"`      // default 514, 6514 for tls
 	// CAFile verifies a TLS server instead of the system roots (PEM, on the router)
 	CAFile string `json:"ca_file,omitempty"`
+	// TrustPoint verifies the server with a trustpoint's CA certificates and presents
+	// its certificate as a client certificate (pki.go)
+	TrustPoint string `json:"trustpoint,omitempty"`
 }
 
 // defaultPort is the server's port when none is configured.

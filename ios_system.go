@@ -221,6 +221,10 @@ func loggingHostNodes(keyLen int) []*cliNode {
 		return kw("ca-file", "Verify the server with these CA certificates instead of the system's (PEM)",
 			param("PATH", "Absolute path of a PEM file").set(func(b *iosB, t []string) error { return apply(b, t) }).many().key(keyLen))
 	}
+	tlsTP := func() *cliNode { // PKI (pki.go)
+		return kw("trustpoint", "Verify the server with a trustpoint's CA certificates and present its certificate",
+			param("WORD", "Trustpoint name").set(func(b *iosB, t []string) error { return apply(b, t) }).many().key(keyLen))
+	}
 	apply = func(b *iosB, t []string) error {
 		h := SyslogHost{}
 		i := 2
@@ -246,6 +250,9 @@ func loggingHostNodes(keyLen int) []*cliNode {
 			case "ca-file":
 				h.CAFile = t[i+1]
 				i++
+			case "trustpoint": // PKI (pki.go)
+				h.TrustPoint = t[i+1]
+				i++
 			}
 		}
 		l := b.logCfg()
@@ -263,7 +270,7 @@ func loggingHostNodes(keyLen int) []*cliNode {
 		leaf(kw("udp", "UDP (default port 514)", kw("port", "Port", leaf(param("<1-65535>", "Port number"))))),
 		leaf(kw("tcp", "TCP with octet counting (RFC 6587)", kw("port", "Port", leaf(param("<1-65535>", "Port number"))))),
 		leaf(kw("tls", "TLS (RFC 5425, default port 6514); the server certificate is verified",
-			kw("port", "Port", leaf(param("<1-65535>", "Port number", tlsCA()))), tlsCA())))
+			kw("port", "Port", leaf(param("<1-65535>", "Port number", tlsCA(), tlsTP()))), tlsCA(), tlsTP())))
 	vrf := func() *cliNode {
 		return kw("vrf", "VRF the server is reached in", leaf(param("WORD", "VRF name", transport)))
 	}
@@ -681,6 +688,9 @@ func renderSystem(w func(depth int, f string, a ...any), c *Config) {
 				}
 				if h.CAFile != "" {
 					line += " ca-file " + h.CAFile
+				}
+				if h.TrustPoint != "" { // PKI (pki.go)
+					line += " trustpoint " + h.TrustPoint
 				}
 			}
 			w(0, "%s", line)

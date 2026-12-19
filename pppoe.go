@@ -24,6 +24,16 @@ type PPPoEConfig struct {
 	Local        string `json:"local,omitempty"`
 	First        string `json:"first,omitempty"`
 	Sessions     int    `json:"sessions,omitempty"`
+	// PPPoE server options and the client's own secret (pppoe_server.go)
+	Pool           string `json:"pool,omitempty"`                    // ip local pool instead of first and sessions
+	Auth           string `json:"authentication,omitempty"`          // chap (default), pap, "chap pap", "pap chap"
+	MaxPerMAC      int    `json:"max_sessions_per_mac,omitempty"`    // pppoe-server -x
+	IdleTimeout    int    `json:"idle_timeout,omitempty"`            // seconds (pppd idle)
+	SessionTimeout int    `json:"session_timeout_minutes,omitempty"` // minutes (pppd maxconnect)
+	ACName         string `json:"ac_name,omitempty"`
+	ServiceName    string `json:"service_name,omitempty"`
+	Password       string `json:"password,omitempty"` // client: ppp chap password
+	poolAddrs      []netip.Addr
 	// MTU is the session MTU, taken from the "mtu" of the dialer (client) or of the
 	// port (server) by pppSessions; 0 means 1492.
 	MTU int `json:"-"`
@@ -49,6 +59,9 @@ func (c *Config) pppSessions() ([]PPPoEConfig, error) {
 	}
 	for i := range entries {
 		p := &entries[i]
+		if err := c.resolvePool(p); err != nil { // pppoe_server.go
+			return nil, err
+		}
 		if p.Role != "client" {
 			if m := mtus[p.Interface]; m != 0 {
 				p.MTU = m - pppoeOverhead
@@ -128,17 +141,15 @@ func validatePPPoE(entries []PPPoEConfig) error {
 				pools = append(pools, pool)
 			}
 			local, _ := netip.ParseAddr(p.Local)
-			first, _ := netip.ParseAddr(p.First)
-			for i, ip := 0, local; i <= p.Sessions; i++ {
+			subs := p.subscriberAddrs() // first and sessions, or the pool (pppoe_server.go)
+			if len(subs) != p.Sessions {
+				return fmt.Errorf("pppoe server %s: invalid or overlapping addresses", p.Interface)
+			}
+			for _, ip := range append([]netip.Addr{local}, subs...) {
 				if !ip.Is4() || !ip.IsGlobalUnicast() || addresses[ip] {
 					return fmt.Errorf("pppoe server %s: invalid or overlapping addresses", p.Interface)
 				}
 				addresses[ip] = true
-				if i == 0 {
-					ip = first
-				} else {
-					ip = ip.Next()
-				}
 			}
 		default:
 			return fmt.Errorf("pppoe: expected client or server")
@@ -172,6 +183,9 @@ func (c *Config) normalizePPPoE() error {
 
 func (p PPPoEConfig) serverLine() string {
 	s := fmt.Sprintf("pppoe server %s %s %s %d", p.Interface, p.Local, p.First, p.Sessions)
+	if p.Pool != "" { // pppoe_server.go
+		s = fmt.Sprintf("pppoe server %s %s pool %s", p.Interface, p.Local, p.Pool)
+	}
 	if p.IPv6Pool != "" {
 		s += " ipv6 " + p.IPv6Pool
 		if p.PDPool != "" {
@@ -186,6 +200,9 @@ func (p PPPoEConfig) serverLine() string {
 
 func (p PPPoEConfig) clientLines() []string {
 	lines := []string{"source interface " + p.Interface, "ppp chap hostname " + p.Username}
+	if p.Password != "" { // pppoe_server.go
+		lines = append(lines, "ppp chap password 0 "+p.Password)
+	}
 	if p.IPv6 {
 		lines = append(lines, "ppp ipv6")
 	}
@@ -217,7 +234,10 @@ func pppoeInterfaceGrammar() []*cliNode {
 	return []*cliNode{
 		kw("source", "PPPoE transport", kw("interface", "Ethernet or VLAN port", interfaceParam("Source interface").set(apply(func(p *PPPoEConfig, v string) { p.Interface = v })))),
 		kw("ppp", "PPP client options",
-			kw("chap", "CHAP authentication", kw("hostname", "Local CHAP identity", param("WORD", "Username").set(apply(func(p *PPPoEConfig, v string) { p.Username = v })))),
+			kw("chap", "CHAP authentication", kw("hostname", "Local CHAP identity", param("WORD", "Username").set(apply(func(p *PPPoEConfig, v string) { p.Username = v }))),
+				kw("password", "Secret for CHAP and PAP (else /etc/ppp/chap-secrets)", // pppoe_server.go
+					kw("0", "The password follows unencrypted", param("WORD", "The password").set(apply(func(p *PPPoEConfig, v string) { p.Password = v }))),
+					param("WORD", "The password").set(apply(func(p *PPPoEConfig, v string) { p.Password = v })))),
 			kw("ipv6", "Negotiate IPv6CP and accept SLAAC").set(apply(func(p *PPPoEConfig, _ string) { p.IPv6 = true })),
 			kw("default-route", "Install negotiated defaults").set(apply(func(p *PPPoEConfig, _ string) { p.DefaultRoute = true })),
 			kw("reject-dns", "Ignore provider DNS").set(apply(func(p *PPPoEConfig, _ string) { p.RejectDNS = true }))),
@@ -241,16 +261,27 @@ func pppoeGrammar() *cliNode {
 			p.IPv6 = len(t) > 5 && t[5] == "ipv6"
 			p.DefaultRoute = t[len(t)-1] == "default-route" && len(t) > 5
 		} else {
-			p.Local = t[3]
-			p.First = t[4]
-			p.Sessions = atoi(t[5])
-			if len(t) == 11 {
-				p.PDPool = t[9]
-				p.PDLength = atoi(t[10])
+			// the server's option lines may have made the entry already (pppoe_server.go)
+			s := b.pppServer(p.Interface)
+			s.VRF, s.Local = p.VRF, t[3]
+			s.First, s.Sessions, s.Pool, s.IPv6Pool, s.PDPool, s.PDLength = "", 0, "", "", "", 0
+			i := 6
+			if t[4] == "pool" {
+				s.Pool = t[5]
+			} else {
+				s.First, s.Sessions = t[4], atoi(t[5])
 			}
-			if len(t) >= 8 {
-				p.IPv6Pool = t[7]
+			for ; i < len(t); i++ {
+				switch {
+				case t[i] == "ipv6" && i+1 < len(t):
+					s.IPv6Pool = t[i+1]
+					i++
+				case t[i] == "pd" && i+2 < len(t):
+					s.PDPool, s.PDLength = t[i+1], atoi(t[i+2])
+					i += 2
+				}
 			}
+			return nil
 		}
 		b.c.PPPoE = append(b.c.PPPoE, p)
 		return nil
@@ -271,6 +302,7 @@ func pppoeGrammar() *cliNode {
 type pppoeWorker struct {
 	config  PPPoEConfig
 	running atomic.Bool
+	sessDir string // where the ip-up script records sessions (pppoe_server.go)
 }
 
 type pppoeView struct {
