@@ -323,3 +323,26 @@ P0/P1 gaps; kernel dependencies.
   (no /etc/protocols dependency); `snmp-server community` lines are shown as written (as IOS) so
   `no snmp-server community NAME` works. Matrix rows annotated with the VPP evidence. Full
   regression of every lab on parity started.
+
+## Development wave B (from 2026-12-19)
+
+Limit: three agents in total, the coordinator included (two specialists at a time).
+Do not merge into `main`.
+
+| Item | Owner | Branch | State |
+|---|---|---|---|
+| Multi-WAN IPv6 link-flap regression (after keep_addr_on_down) | specialist | `vp-v6flap` | running |
+| Flaky tests: TestTrackerStates, TestOSPF6ECMP, TestISISBroadcastDIS | coordinator | `parity` | pending |
+| Review of behaviour changes and secret exposure (CLI, API, web, logs, tech-support) | coordinator | `parity` | pending |
+| BGP address-family activation (`bgp default ipv4-unicast`, explicit activate/deactivate) | coordinator | `vp-bgpaf` | pending |
+| DHCPv6 PD server, pools, reservations, bindings, relay | specialist 1 | `vp-dhcp6pd` | starting |
+| DNSSEC validation, trust anchors, DNS64 interplay | specialist 1 (next) | `vp-dnssec` | queued |
+| Management VRF for SSH, RADIUS, TACACS+, method lists | specialist 1 (next) | `vp-aaa` | queued |
+| PBR DSCP/marks, VRF leak attribute preservation | specialist 2 (after v6flap) | `vp-pbr2` | queued |
+| HA: conntrack sync (conntrackd-free, ctnetlink), NAT state, VRRP extras | specialist 2 | `vp-ha` | queued |
+| Tunnels: GRETAP, standalone VXLAN, GENEVE, keepalives, DMVPN (mGRE + NHRP) | specialist 2 | `vp-tunnels2` | queued |
+| Routing protocol completeness (fresh FRR/VyOS comparison) | rotating | `vp-protocols2` | queued |
+| Firewall completeness (FQDN groups, conn limits, ext headers, shadowed rules) | rotating | `vp-firewall2` | queued |
+| System/management and SNMP extensions | rotating | `vp-system2` | queued |
+| VPP verification (VRRP, DHCP relay, SSH access classes, live changes) | rotating QA | `vp-qa` | queued |
+| Combined scenarios (multi-WAN+PD, VRRP+NAT conns, PD across routers, mgmt VRF+AAA, ...) | rotating QA | `vp-qa` | queued |
