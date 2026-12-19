@@ -29,6 +29,7 @@ type DNSView struct {
 	VRF             string         `json:"vrf,omitempty"`
 	Forwarders      []DNSForwarder `json:"forwarders,omitempty"`
 	SourceInterface string         `json:"source_interface,omitempty"` // dns forwarding source-interface
+	DNSSECInsecure  bool           `json:"dnssec_insecure,omitempty"`  // dns dnssec insecure: answers of this view are not validated
 }
 
 // DNSViewList is "ip dns view-list NAME": views tried in order for each query.
@@ -121,6 +122,9 @@ func (c *DNSConfig) validate() error {
 	}
 	if c.CacheSize == 0 {
 		c.CacheSize = 2000
+	}
+	if err := c.DNSSEC.validate(); err != nil {
+		return fmt.Errorf("dnssec: %w", err)
 	}
 	if c.CacheSize < 0 || c.CacheSize > 1000000 {
 		return fmt.Errorf("cache size %d out of range 1-1000000", c.CacheSize)

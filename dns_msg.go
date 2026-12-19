@@ -111,7 +111,10 @@ type dnsMsg struct {
 	Auth     []dnsRR
 	Extra    []dnsRR
 	EDNS     *dnsEDNS
-	tsigSeen bool // a TSIG record was the last additional record (kept in Extra)
+	tsigSeen bool     // a TSIG record was the last additional record (kept in Extra)
+	sec      secState // DNSSEC validation result (dns_dnssec.go)
+	ede      uint16   // extended DNS error for the client (RFC 8914), 0: none
+	why      string   // why the answer is insecure or bogus
 }
 
 func (m *dnsMsg) opcode() int { return int(m.Flags>>11) & 0xf }

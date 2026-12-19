@@ -26,6 +26,8 @@ type dnsCacheKey struct {
 	Class uint16
 	DO    bool
 	CD    bool
+	Raw   bool // a DNSSEC validator lookup: the upstream's answer, unvalidated
+	Val   bool // a validated answer, with its DNSSEC records and state
 }
 
 type dnsCacheEntry struct {

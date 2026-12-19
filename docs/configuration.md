@@ -2358,6 +2358,9 @@ ip dns rebinding-protection allow corp.example
 ip dns dns64 [vrf NAME] [prefix 64:ff9b::/96]   ! default: the VRF's NAT64 prefix
 ip dns private-reverse-zones               ! RFC 6303 reverse zones answered locally
 ip dns hosts-file /etc/hosts.lan
+ip dns dnssec validate                     ! DNSSEC validation, off by default (dns.md#dnssec)
+ip dns dnssec trust-anchor corp.example ds 12345 13 2 9A3F...   ! or: dnskey 257 3 13 BASE64KEY
+ip dns dnssec negative-trust-anchor broken.example   ! not validated (RFC 7646)
 ip domain name home                        ! local domain, default lan
 ip domain list corp.example                ! search list for single-label names
 ip domain timeout 2                        ! seconds per attempt
@@ -2383,6 +2386,7 @@ ip dns view corp                           ! or: ip dns view vrf NAME VIEW
  dns forwarder 9.9.9.9 port 443 https https://dns.quad9.net/dns-query
  dns forwarder vrf red 10.9.0.53 port 5353
  dns forwarding source-interface eth0
+ dns dnssec insecure                       ! this view's answers are not validated
 !
 ip dns view-list split
  view corp 10

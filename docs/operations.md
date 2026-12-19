@@ -484,6 +484,13 @@ rebinding protection, that the WAN and a guest LAN reaching another LAN's addres
 nothing, live changes keeping the cache, and a dyndns2 update. It reuses the QA scenario
 image (`lab/scenarios/Dockerfile`).
 
+`bash lab/dnssec/verify.sh` (same preparation, about a minute) checks DNSSEC
+validation against a real signed hierarchy: BIND 9, as a test server only, serves a
+root, a TLD and child zones signed by `dnssec-signzone`, and the router validates with
+that root's key as its trust anchor. dig checks the AD bit, the DNSSEC records for DO
+clients, SERVFAIL and the extended error for bogus answers, CD, a negative trust anchor
+added live, DNS64 with DO, and `test ip dns dnssec`.
+
 ## GRE tunnels
 
 Linux needs GRE support, iproute2 and network administration privileges.
@@ -806,6 +813,10 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | IPv6 clients get no DNS answers | The forwarder listens on the RA/DHCPv6 interfaces' addresses by default; with `ip dns listen` you must list the IPv6 address or use `ip dns listen interface`. `show dns` lists the listeners; the log says `dns listener` with the error when a bind fails (address not yet configured: retried every 5 s). |
 | `show dns` shows an upstream `down` with a certificate error | A DoT/DoH forwarder's certificate does not match the `tls NAME` or the URL's host, or is not signed by a CA in the system roots. Fix the name; there is no fallback to plain DNS. |
 | A name resolves to fewer addresses than elsewhere; the log says `possible DNS rebinding` | `ip dns rebinding-protection` removed private addresses from a public answer. Allow the domain with `ip dns rebinding-protection allow DOMAIN` if it is yours. |
+| Every signed name gets SERVFAIL after `ip dns dnssec validate`; `test ip dns dnssec NAME` says `signature not valid before` or `signature expired` | The router's clock is wrong. Signatures are valid for a window (allowing a skew of a tenth of the window, 1 min to 1 h), so a clock days off breaks every signed name, typically after a boot without a real-time clock. Fix NTP (`show ntp status`), or set a negative trust anchor for `.` while the clock is wrong. |
+| Every signed name is bogus with `no DNSKEY ... matches its DS records or trust anchor` or `no RRSIG`; `show ip dns dnssec statistics` counts `bogus` | The upstream server strips DNSSEC records (some ISP and home-router resolvers do), or an `ip dns dnssec trust-anchor .` does not match the real root keys. `test ip dns dnssec . DNSKEY` shows whether RRSIGs arrive; use an upstream that supports DNSSEC (Quad9, Cloudflare, your own resolver) or turn validation off. |
+| One domain gets SERVFAIL, the log says `DNSSEC validation failed` with a reason | The domain's DNSSEC is broken (expired signatures, a DS that does not match after a key rollover). `test ip dns dnssec NAME` prints the chain and the reason. If you must reach it, add `ip dns dnssec negative-trust-anchor DOMAIN` and remove it when the domain is fixed. |
+| Answers lost the AD bit after adding DNS64 or rebinding protection | Synthesized AAAA records are never marked AD (RFC 6147 5.5), and an answer that rebinding protection changed is downgraded to insecure. Clients that validate themselves set DO and CD and get the original records. |
 | `show ip ddns update` says `blocked` | The provider refused permanently (bad password, unknown host, abuse) or the DNS server answered REFUSED/NOTAUTH/NOTZONE. The log line `dynamic DNS update refused` has the answer. Fix the method; changing it retries. |
 | `show ip ddns update` says `waiting for an address` | The interface has no IPv4 address (for `<a>`) or no global IPv6 address (for `<a6>`). |
 | A DHCP client behind a relay gets no address | The server answers relayed requests only from a network pool (`network A.B.C.D/M`) whose network holds the relay's `giaddr`, in the VRF the request arrives in, and needs a route back to the relay. On the relay router, `show ip dhcp relay` counts what was forwarded and dropped. See [dhcp.md](dhcp.md#troubleshooting). |
