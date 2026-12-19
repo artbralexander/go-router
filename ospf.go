@@ -1198,6 +1198,9 @@ func (o *OSPF) flood(l *ospfLSA, from *ospfNbr) {
 					continue
 				}
 				delete(n.lsReq, l.lsaKey)
+				if n.state == nbrLoading && len(n.lsReq) == 0 {
+					o.setNbrState(n, nbrFull) // another neighbor answered the last request
+				}
 				if c == 0 {
 					continue
 				}
