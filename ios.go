@@ -1891,6 +1891,7 @@ func buildIOSGrammar() map[string]*cliNode {
 	addOSPFKeyChainGrammar(g)                                              // ip ospf authentication key-chain (ospf_keychain.go)
 
 	addProtocolGrammar(g) // protocols area: OSPF and route-map options (ios_protocols.go)
+	addOSPFP2MPGrammar(g) // OSPF point-to-multipoint and NBMA (ospf_p2mp.go)
 	// monitoring: snmp-server, flow, ip http metrics (ios_snmp.go, ios_flow.go)
 	addMonitoringGrammar(g)
 	return g

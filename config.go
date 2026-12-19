@@ -305,16 +305,17 @@ type OSPFConfig struct {
 	// LDPSync advertises the maximum metric on LDP links until LDP is up there (ldp_igp_sync.go).
 	LDPSync bool `json:"mpls_ldp_sync,omitempty"`
 
-	IGPOptions                // protocols area: redistribute options, default-information, passive default, distance (igp_policy.go)
-	MaxMetric  *OSPFMaxMetric `json:"max_metric,omitempty"` // protocols area (igp_policy.go)
-	Networks   []OSPFNetwork  `json:"networks,omitempty"`   // protocols area (ospf_network.go)
+	IGPOptions                    // protocols area: redistribute options, default-information, passive default, distance (igp_policy.go)
+	MaxMetric  *OSPFMaxMetric     `json:"max_metric,omitempty"` // protocols area (igp_policy.go)
+	Networks   []OSPFNetwork      `json:"networks,omitempty"`   // protocols area (ospf_network.go)
+	Neighbors  []OSPFNeighborConf `json:"neighbors,omitempty"`  // non-broadcast networks (ospf_p2mp.go)
 }
 
 type OSPFIfaceConf struct {
 	BFD      bool   `json:"bfd,omitempty"` // watch full neighbors with BFD
 	Name     string `json:"name"`
 	Address  string `json:"address"`
-	Network  string `json:"network"` // "broadcast" (default) or "point-to-point"
+	Network  string `json:"network"` // "broadcast" (default), "point-to-point", "point-to-multipoint [non-broadcast]", "non-broadcast"
 	Cost     int    `json:"cost"`
 	Priority *int   `json:"priority"`
 	Passive  bool   `json:"passive"`
@@ -572,6 +573,9 @@ func parseConfig(data []byte) (*Config, error) {
 			o.DeadInterval = 4 * o.HelloInterval
 		}
 		if err := o.validateAreas(); err != nil {
+			return nil, err
+		}
+		if err := o.validateNeighbors(); err != nil { // ospf_p2mp.go
 			return nil, err
 		}
 		for i := range o.Interfaces {
