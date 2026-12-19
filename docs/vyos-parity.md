@@ -18,7 +18,46 @@ unit tests, **DP** verified with real traffic in a lab (`-` where not applicable
 
 ## Summary
 
-_Filled in by the coordinator at the end of each wave._
+Counted from the **Now** column after development wave B (one row per feature; a few rows
+that only note "unchanged" are left out). The progress log has the evidence for each merge.
+
+| Section | Complete | Partial | Untested | Missing | Deferred / n.a. | Before: complete |
+|---|---|---|---|---|---|---|
+| 1. Firewall | 23 | 1 | 0 | 2 | 0 | 1 of 26 |
+| 2. NAT and conntrack | 23 | 2 | 0 | 1 | 0 | 2 of 26 |
+| 3. DNS | 23 | 0 | 0 | 0 | 0 | 0 of 22 |
+| 4. DHCP, DHCPv6, RA | 31 | 0 | 0 | 0 | 0 | 3 of 31 |
+| 5. Interfaces and layer 2 | 27 | 0 | 0 | 1 | 0 | 8 of 28 |
+| 6. Static routing, VRFs, PBR | 16 | 2 | 0 | 0 | 0 | 4 of 17 |
+| 7. Multi-WAN and HA | 23 | 1 | 1 | 1 | 1 | 2 of 25 |
+| 8. VPN and tunnels | 23 | 0 | 0 | 1 | 6 | 5 of 30 |
+| 9. QoS | 12 | 3 | 4 | 2 | 2 | 0 of 22 |
+| 10. System and services | 31 | 0 | 0 | 11 | 0 | 1 of 42 |
+| 11. Configuration management | 17 | 2 | 0 | 0 | 0 | 0 of 17 |
+| 12. Operational commands | 10 | 0 | 0 | 0 | 0 | 0 of 11 |
+| 13. Monitoring | 7 | 0 | 0 | 3 | 0 | 2 of 12 |
+| 14. Routing protocols | 39 | 0 | 0 | 2 | 0 | 11 of 39 |
+| 15. CLI and web UI | 12 | 0 | 0 | 0 | 0 | 2 of 11 |
+| **Total** | **317** | **11** | **5** | **24** | **9** | **41 of 359** |
+
+Not done, by design or by decision:
+
+- **IPsec and OpenVPN** are separate projects (NOT APPLICABLE here). WireGuard covers
+  site-to-site and remote access today.
+- **Deferred tunnel types:** ERSPAN, 6rd/6to4/ISATAP, L2TPv3, and WireGuard endpoints by host
+  name and fwmark.
+- **Multi-WAN on VPP is refused** on purpose. VRRP and policy routing on VPP run through the
+  kernel fallback (PARTIAL rows).
+
+Still open:
+
+- **P1:** ACL sequence-number details and NAT pool ranges (PARTIAL), plus CAKE and output
+  policing (implemented, not yet proven with traffic).
+- **The rest is P2 and P3:** port security, VRRP transition scripts, event handlers, sFlow,
+  configuration sync, GeoIP, URL address groups, IPoE server, web proxy, IDS, containers,
+  reverse proxy and similar services.
+
+The P1 rows and the most useful P2 rows are being worked on (`vp-finish`).
 
 ## 1. Firewall and security policy
 
