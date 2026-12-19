@@ -542,6 +542,8 @@ func natGlobals(c *Config) map[string]string {
 			}
 		}
 	}
+	// HA: a VRRP virtual address answers ARP on the master only (vrrp_ha.go)
+	addrs = slices.DeleteFunc(addrs, func(a netip.Addr) bool { return vrrpVirtual(c, a) })
 	for _, i := range f.WAN {
 		for _, a := range addrs {
 			out[a.String()+" "+i] = c.vrfOf(i)

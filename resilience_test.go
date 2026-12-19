@@ -162,6 +162,11 @@ func TestParsersRejectRandomInput(t *testing.T) {
 		"flow export": func(b []byte) { (&flowCollector{}).decode(b) },
 		"dnskey":      func(b []byte) { parseDNSKEY(b) }, "ds": func(b []byte) { parseDS(b) }, // DNSSEC
 		"rrsig": func(b []byte) { parseRRSIG(b) }, "nsec": func(b []byte) { parseNSEC(b) }, "nsec3": func(b []byte) { parseNSEC3(b) },
+		"conntrack sync": func(b []byte) { // HA: the body behind a valid MAC
+			k := []byte("sync-key")
+			decodeCTS(sealCTS(append(appendCTSHeader(nil, ctsHeader{Type: ctsUpdate}), b...), k), k)
+		},
+		"conntrack protoinfo": func(b []byte) { ctTCPInfo(b) },
 	}
 	for name, parse := range parsers {
 		rng := rand.New(rand.NewSource(1))

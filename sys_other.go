@@ -221,3 +221,8 @@ func flowDumpKernel() ([]ctLabeled, error)             { return nil, errNotLinux
 func flowSockControl(string, int, bool) func(network, address string, c syscall.RawConn) error {
 	return nil
 }
+
+// conntrack synchronisation (ctsync_linux.go)
+func newCTSKernel() (ctsBackendCloser, error)        { return nil, errNotLinux }
+func runCTSyncEvents(context.Context, *ctSync) error { return errNotLinux }
+func ctsListen(*CTSyncConfig) (ctsConn, error)       { return nil, errNotLinux }

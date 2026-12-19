@@ -727,6 +727,7 @@ Docker daemon: one privileged container with network namespaces, no compose proj
 |---|---|
 | `bash lab/mwan/verify.sh` | Two DHCP uplinks (ISPs are bgprouter DHCP servers), probes bound to each uplink, failover order, a long-lived connection and its mark, 3:1 weighted balancing, per-source hashing, an upstream failure with the link up, flushing, recovery, a link failure, IPv6, a DHCP gateway change, clean removal. About 4 minutes |
 | `bash lab/vrrp/verify.sh` | Two routers and a host, in the global table and again in VRF `blue`: election, master loss with gratuitous ARP, preempt delay, tracked uplink failure, live priority change, sync group fault, virtual MAC, removal |
+| `bash lab/ha/verify.sh` | Conntrack synchronisation ([ha.md](ha.md#lab)): two NAT/zone-firewall routers in a VRRP pair, long-lived TCP and UDP flows (lab/ha/flow.go) through a planned and an unexpected failover (`kill -9` and links down), same NAT binding, zones still drop unsolicited traffic, a flow started on the new master, the dead router's return and bulk transfer, split brain; global table and LAN in VRF `red`. About 2 minutes |
 
 Log lines:
 
@@ -737,6 +738,11 @@ Log lines:
 | `multi-wan: connections of a failed uplink flushed` | `flush-connections` deleted this many connections |
 | `multi-wan: kernel update` at WARN | A kernel step failed (nftables, ip rule, route); it is retried every second |
 | `VRRP state` (`interface`, `group`, `family`, `vrf`, `state`, `was`, `master`, `priority`, `reason`) | A group changed state |
+| `VRRP split brain: another master advertises while this router is master` at WARN (`other`) | One-way VRRP failure or a filter: both routers answer for the addresses; `VRRP split brain over` when it ends |
+| `conntrack sync: committed the peer's connections` (`entries`, `created`, `updated`, `failed`, `ms`) | A takeover wrote the cache into the kernel; `some connections could not be committed` at WARN names the first errors |
+| `conntrack sync: peer up`, `peer restarted`, `peer down` at WARN | The HA peer appeared, restarted (a bulk transfer follows) or went silent for three seconds |
+| `conntrack sync: split brain: the peer is VRRP master too` at WARN | Both routers master for two seconds, seen over the sync link |
+| `conntrack sync: backup: shortened the timeouts of this router's connections` | Mastership lost: its own connections expire after `purge-timeout` unless traffic refreshes them |
 
 ## Troubleshooting
 
@@ -804,7 +810,9 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | A multi-WAN uplink stays `down` | `show wan uplinks` names the reason: `no DHCP lease` (`show dhcp client`), `track N down` (the probe must use `source-interface` of the uplink; `show ip sla statistics`), `link down`. See [multi-wan.md](multi-wan.md#troubleshooting) |
 | A multi-WAN uplink goes `down (track N down)` a second or two after its link came back, then `up` again | Its probe was sent between the link coming back and the uplink's routes being written again, so it left on-link and timed out. The routes are rewritten as soon as the link monitor reports the link (`link state changed` in the log); if that line is missing the monitor is not running and they wait for the next one-second check. A track `delay down` longer than one probe interval rides it out |
 | Connections through a failed uplink hang for minutes | Add `flush-connections` to the uplink, so that they are deleted when it goes down and start again elsewhere |
-| Both VRRP routers are master | They do not hear each other's advertisements: `show vrrp` counts them; check firewalls, the group number and family, and that 224.0.0.18 / ff02::12 pass the switch. See [vrrp.md](vrrp.md#troubleshooting) |
+| Both VRRP routers are master | They do not hear each other's advertisements: `show vrrp` counts them; check firewalls, the group number and family, and that 224.0.0.18 / ff02::12 pass the switch. See [vrrp.md](vrrp.md#troubleshooting). `show redundancy` flags a split brain that VRRP or the conntrack sync link noticed |
+| NAT or firewall connections break at a VRRP failover | Without `redundancy` / `conntrack sync` that is expected. With it: `show conntrack sync` on both (peer up, `Synchronised: yes`, `Last commit` without failures), the NAT address must be a VRRP address (`ip nat pool` of it), and both routers need the same NAT, zones and VRF table ids. See [ha.md](ha.md#troubleshooting) |
+| `show conntrack sync` says the peer is unknown or down | Key, port or peer address differ, or the clocks are more than five minutes apart: the statistics count authentication failures and stale messages |
 | The web UI answers `the web UI needs a password` | The configuration has `ip http server` but no `username NAME secret PASSWORD` (allowed on loopback in older versions). Add the user. |
 | The web UI answers `429 too many failed logins` | Five wrong passwords from that address within a minute. Wait a minute; if it was not you, the log names the address. |
 | The browser warns about the web UI's certificate | It is self-signed. Compare its SHA-256 fingerprint with the one in the log line `web UI serves HTTPS`, or install a certificate from your CA in `/var/lib/bgprouter/web.crt` and `web.key`. |

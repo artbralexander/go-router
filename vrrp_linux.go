@@ -309,6 +309,12 @@ func vrrpServe(ctx context.Context, r *vrrpRun) error {
 	if err := vrrpLinkCheck(dev, r.vrf, local); err != nil {
 		return err
 	}
+	if err := r.hold(ctx); err != nil { // vrrp delay minimum|reload (vrrp_ha.go)
+		return err
+	}
+	if err := vrrpLinkCheck(dev, r.vrf, local); err != nil {
+		return err
+	}
 	etherType, offset := uint32(0x800), uint32(23)
 	multicast := net.HardwareAddr{1, 0, 0x5e, 0, 0, 0x12}
 	if g.v6() {
@@ -375,6 +381,8 @@ func vrrpServe(ctx context.Context, r *vrrpRun) error {
 	})
 	check := now.Add(time.Second)
 	buf := make([]byte, 2048)
+	var split vrrpSplit
+	defer r.resigned() // the deferred release takes the addresses
 	var sent, rcvd uint64
 	for ctx.Err() == nil {
 		n, from, err := syscall.Recvfrom(rx, buf, 0)
@@ -396,6 +404,7 @@ func vrrpServe(ctx context.Context, r *vrrpRun) error {
 			if err := l.release(); err != nil {
 				return err
 			}
+			r.resigned()
 		}
 		if err == nil && n > 14 {
 			if ll, ok := from.(*syscall.SockaddrLinklayer); ok && ll.Pkttype == syscall.PACKET_OUTGOING {
@@ -412,15 +421,21 @@ func vrrpServe(ctx context.Context, r *vrrpRun) error {
 			}
 			if ok && a.source != local && (g.v6() || primary4OK(dev, a.source)) {
 				rcvd++
+				wasMaster := e.master
 				if e.receive(now, a) {
 					if err := l.release(); err != nil {
 						return err
 					}
+					r.resigned()
+				} else if wasMaster && a.priority > 0 {
+					split.foreign(now, 3*e.interval, r, a.source) // vrrp_ha.go
 				}
 			}
 		}
+		split.tick(now, 3*e.interval, r)
 		became, send := e.tick(now)
 		if became {
+			r.becoming() // conntrack sync commits before the addresses move (vrrp_ha.go)
 			if err := l.claim(); err != nil {
 				return err
 			}
@@ -457,6 +472,7 @@ func vrrpServe(ctx context.Context, r *vrrpRun) error {
 			s.State, s.MasterAddr, s.MasterAdvertMS, s.EffectivePriority = state, master, mi, e.prio
 			s.Reason = why
 			s.AdvertsSent, s.AdvertsReceived = sent, rcvd
+			s.SplitBrain, s.SplitBrains = split.active, split.events
 		})
 	}
 	if e.master {

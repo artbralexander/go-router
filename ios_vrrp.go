@@ -204,6 +204,7 @@ func vrrpGrammar(g map[string]*cliNode) {
 
 // renderVRRPInterface writes the groups into the interface blocks.
 func renderVRRPInterface(c *Config, add func(iface, line string)) {
+	renderVRRPDelays(c, add) // vrrp delay (ios_ha.go)
 	gs := slices.Clone(c.VRRP)
 	sortVRRP(gs)
 	for _, g := range gs {

@@ -145,9 +145,12 @@ func (c *Config) mwanVRF() string {
 	return c.interfaceVRF(c.MultiWAN.Uplinks[0].Interface)
 }
 
-// validateHA checks VRRP and multi-WAN.
+// validateHA checks VRRP, conntrack synchronisation and multi-WAN.
 func validateHA(c *Config) error {
 	if err := validateVRRP(c); err != nil {
+		return err
+	}
+	if err := validateCTSync(c); err != nil {
 		return err
 	}
 	return validateMWAN(c)

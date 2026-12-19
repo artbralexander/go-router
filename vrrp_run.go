@@ -42,6 +42,12 @@ type VRRPStatus struct {
 	Transitions       int               `json:"master_transitions"`
 	AdvertsSent       uint64            `json:"adverts_sent"`
 	AdvertsReceived   uint64            `json:"adverts_received"`
+	// SplitBrain: while master, another master keeps advertising (vrrp_ha.go);
+	// SplitBrains counts the episodes. SyncSplitBrain: the conntrack sync peer
+	// says it is master too (ctsync.go).
+	SplitBrain     bool `json:"split_brain,omitempty"`
+	SplitBrains    int  `json:"split_brains,omitempty"`
+	SyncSplitBrain bool `json:"sync_split_brain,omitempty"`
 }
 
 type VRRPTrackStatus struct {
@@ -58,6 +64,8 @@ type vrrpRun struct {
 	mainLocal6 bool // an IPv6 address of the global table that a VRF's prefix overlaps
 	cancel     context.CancelFunc
 	done       chan struct{}
+	master     atomic.Bool // holds the addresses (set before the transition hook runs)
+	faulted    atomic.Bool // the last serve failed: "vrrp delay minimum" applies
 
 	mu sync.Mutex
 	st VRRPStatus
@@ -73,6 +81,8 @@ type vrrpManager struct {
 	mu     sync.Mutex
 	groups map[string]*vrrpRun
 	sysctl *vrrpSysctls
+
+	ha vrrpHA // delays, transition hook, history (vrrp_ha.go)
 }
 
 func newVRRPManager(ctx context.Context, trackUp func(int) bool) *vrrpManager {
@@ -95,6 +105,7 @@ func (m *vrrpManager) configure(c *Config) {
 		g.Tracks = slices.Clone(g.Tracks)
 		want[g.key()] = &g
 	}
+	m.ha.configure(c)
 	m.mu.Lock()
 	var stop []*vrrpRun
 	for k, r := range m.groups {
@@ -170,6 +181,7 @@ func (r *vrrpRun) loop(ctx context.Context) {
 		if err != nil {
 			reason = err.Error()
 		}
+		r.faulted.Store(true)
 		r.publish(func(s *VRRPStatus) { s.State, s.Reason, s.MasterAddr = "Fault", reason, "" })
 		select {
 		case <-ctx.Done():
@@ -198,6 +210,9 @@ func (r *vrrpRun) publish(f func(s *VRRPStatus)) {
 	}
 	r.st = s
 	r.mu.Unlock()
+	if s.State != old.State {
+		r.m.ha.record(s, old.State)
+	}
 	if s.State != old.State || s.Reason != old.Reason {
 		slog.Info("VRRP state", "interface", s.Interface, "group", s.ID, "family", s.Family, "vrf", s.VRF,
 			"state", s.State, "was", old.State, "master", s.MasterAddr, "priority", s.EffectivePriority, "reason", s.Reason)
@@ -284,6 +299,9 @@ func (m *vrrpManager) status(vrf string) []VRRPStatus {
 		s.Description, s.Priority, s.Preempt, s.PreemptDelay = g.Description, g.priority(), !g.NoPreempt, g.PreemptDelay
 		s.AdvertiseMS, s.VirtualMAC, s.SyncGroup = int(g.advertInterval()/time.Millisecond), g.VirtualMAC, g.SyncGroup
 		s.Tracks = r.trackStatus()
+		if m.ha.syncSplit != nil && m.ha.syncSplit(g.SyncGroup) {
+			s.SyncSplitBrain = true
+		}
 		if s.EffectivePriority == 0 {
 			s.EffectivePriority = r.basePriority()
 		}
