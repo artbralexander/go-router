@@ -2288,9 +2288,9 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 			}
 		}
 	}
-	renderSystem(w, c) // system area (ios_system.go)
+	renderSystem(w, c)  // system area (ios_system.go)
 	renderSystem2(w, c) // system area, wave B (ios_system2.go)
-	renderAAA(w, c)    // AAA area (ios_aaa.go)
+	renderAAA(w, c)     // AAA area (ios_aaa.go)
 	sep()
 	renderMonitoring(w, sep, c) // monitoring: snmp-server, ip http metrics, flow (ios_snmp.go, ios_flow.go)
 

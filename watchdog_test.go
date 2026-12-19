@@ -39,9 +39,14 @@ func (f *fakeWD) setTimeout(s int) (int, error) {
 }
 func (f *fakeWD) timeout() (int, error) { f.mu.Lock(); defer f.mu.Unlock(); return f.tmo, nil }
 func (f *fakeWD) identity() string      { return "Software Watchdog" }
-func (f *fakeWD) magicClose() error     { f.mu.Lock(); defer f.mu.Unlock(); f.magic, f.closed = true, true; return nil }
-func (f *fakeWD) close() error          { f.mu.Lock(); defer f.mu.Unlock(); f.closed = true; return nil }
-func (f *fakeWD) kickCount() int        { f.mu.Lock(); defer f.mu.Unlock(); return f.kicks }
+func (f *fakeWD) magicClose() error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.magic, f.closed = true, true
+	return nil
+}
+func (f *fakeWD) close() error   { f.mu.Lock(); defer f.mu.Unlock(); f.closed = true; return nil }
+func (f *fakeWD) kickCount() int { f.mu.Lock(); defer f.mu.Unlock(); return f.kicks }
 
 func withFakeWD(t *testing.T, dev *fakeWD) *[]string {
 	t.Helper()
