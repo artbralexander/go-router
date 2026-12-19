@@ -24,9 +24,13 @@ package main
 
 import (
 	"fmt"
+	"log/slog"
 	"os"
+	"os/exec"
+	"runtime"
 	"slices"
 	"strings"
+	"sync"
 )
 
 // CTHelper is one "ip nat service" line.
@@ -133,6 +137,8 @@ type CTHelperView struct {
 	Protocol    string `json:"protocol"`
 	Port        int    `json:"port"`
 	Connections uint64 `json:"connections"` // connections it was attached to
+	// NAT is whether the kernel's NAT part of the helper (nf_nat_SERVICE) is loaded
+	NAT bool `json:"nat"`
 }
 
 // CTHelpersView is "show conntrack helpers".
@@ -146,7 +152,8 @@ func ctHelpersView(c *Config, cnt map[string]fwCount) CTHelpersView {
 	if c.Firewall != nil {
 		rules, _ := planCTHelpers(c.Firewall.NATServices)
 		for _, r := range rules {
-			v.Helpers = append(v.Helpers, CTHelperView{Service: r.Service, Helper: r.Type, Protocol: r.Proto, Port: r.Port, Connections: cnt[r.key()].Packets})
+			v.Helpers = append(v.Helpers, CTHelperView{Service: r.Service, Helper: r.Type, Protocol: r.Proto, Port: r.Port, Connections: cnt[r.key()].Packets,
+				NAT: ctModuleLoaded(ctHelperModule(r.Service, "nat"))})
 		}
 	}
 	if data, err := os.ReadFile("/proc/net/nf_conntrack_expect"); err == nil {
@@ -202,9 +209,13 @@ func (c *cliCtx) showCTHelpers() error {
 		fmt.Fprintln(c.out, "No connection tracking helpers configured (ip nat service)")
 	} else {
 		t := c.tab()
-		fmt.Fprintln(t, "Service\tHelper\tProtocol\tPort\tConnections")
+		fmt.Fprintln(t, "Service\tHelper\tProtocol\tPort\tConnections\tNAT")
 		for _, h := range v.Helpers {
-			fmt.Fprintf(t, "%s\t%s\t%s\t%d\t%d\n", h.Service, h.Helper, h.Protocol, h.Port, h.Connections)
+			nat := "yes"
+			if !h.NAT {
+				nat = "no (nf_nat_" + h.Service + " not loaded)"
+			}
+			fmt.Fprintf(t, "%s\t%s\t%s\t%d\t%d\t%s\n", h.Service, h.Helper, h.Protocol, h.Port, h.Connections, nat)
 		}
 		t.Flush()
 	}
@@ -213,4 +224,57 @@ func (c *cliCtx) showCTHelpers() error {
 		fmt.Fprintf(c.out, "  %s\n", e)
 	}
 	return nil
+}
+
+// ctHelperModule is the kernel module of a service's helper: "conntrack" reads
+// the control connection, "nat" rewrites the addresses in it. The kernel loads
+// the first itself when the ct helper object is created; the second only when
+// asked, and without it FTP through NAT announces the inside address.
+func ctHelperModule(svc, part string) string {
+	return "nf_" + part + "_" + svc
+}
+
+// ctModuleLoaded reports whether a module is in the kernel.
+func ctModuleLoaded(m string) bool {
+	_, err := os.Stat("/sys/module/" + m)
+	return err == nil
+}
+
+var ctModuleWarned sync.Map
+
+// loadCTHelperModules loads the NAT part of each configured helper, best effort:
+// a module that cannot be loaded is warned about once and shown in "show
+// conntrack helpers", and the helper still tracks the connections it expects.
+func loadCTHelperModules(c *Config) {
+	if c.Firewall == nil || runtime.GOOS != "linux" {
+		return
+	}
+	for m, err := range ctLoadModules(c.Firewall.NATServices, ctModuleLoaded, func(m string) error { return exec.Command("modprobe", m).Run() }) {
+		if _, done := ctModuleWarned.LoadOrStore(m, true); !done {
+			slog.Warn("conntrack helper: the kernel cannot rewrite addresses for this service behind NAT",
+				"module", m, "err", err)
+		}
+	}
+}
+
+// ctLoadModules loads the missing NAT modules of the helpers, each once, and
+// returns those that are still missing, with the error modprobe gave.
+func ctLoadModules(hs []CTHelper, loaded func(string) bool, modprobe func(string) error) map[string]error {
+	missing := map[string]error{}
+	seen := map[string]bool{}
+	for _, h := range hs {
+		m := ctHelperModule(h.Service, "nat")
+		if seen[m] || loaded(m) {
+			continue
+		}
+		seen[m] = true
+		err := modprobe(m)
+		if err == nil && !loaded(m) {
+			err = fmt.Errorf("modprobe %s succeeded but the module is not loaded", m)
+		}
+		if err != nil {
+			missing[m] = err
+		}
+	}
+	return missing
 }

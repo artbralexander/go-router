@@ -1,7 +1,9 @@
 package main
 
 import (
+	"errors"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -62,5 +64,27 @@ ip nat service tftp
 	}
 	if _, err := parseIOS("router-id 1.1.1.1\nip nat service ftp udp port 21\n"); err == nil {
 		t.Error("ftp over udp parsed")
+	}
+}
+
+// The NAT part of a helper is loaded once per service, and what cannot be loaded is reported.
+func TestCTHelperModules(t *testing.T) {
+	loaded := map[string]bool{"nf_nat_sip": true}
+	var probed []string
+	missing := ctLoadModules([]CTHelper{{Service: "ftp"}, {Service: "ftp", Proto: "tcp", Port: 2121}, {Service: "sip"}, {Service: "tftp"}},
+		func(m string) bool { return loaded[m] },
+		func(m string) error {
+			probed = append(probed, m)
+			if m == "nf_nat_ftp" {
+				loaded[m] = true
+				return nil
+			}
+			return errors.New("not found")
+		})
+	if !slices.Equal(probed, []string{"nf_nat_ftp", "nf_nat_tftp"}) {
+		t.Errorf("probed %v", probed)
+	}
+	if len(missing) != 1 || missing["nf_nat_tftp"] == nil {
+		t.Errorf("missing %v", missing)
 	}
 }

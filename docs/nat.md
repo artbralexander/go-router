@@ -321,9 +321,14 @@ before the zone policy and `forward-policy`.
 `show conntrack helpers` lists the helpers with the number of connections each was
 attached to, and the connections they currently expect (`/proc/net/nf_conntrack_expect`).
 
-- The kernel must have the helper (`nf_conntrack_ftp`, ...) and, for NAT, its NAT part
-  (`nf_nat_ftp`, ...); a missing one makes the firewall fail to load with `nft: ... No such
-  file or directory` on the `ct helper` line.
+- The kernel must have the helper (`nf_conntrack_ftp`, ...); a missing one makes the
+  firewall fail to load with `nft: ... No such file or directory` on the `ct helper` line.
+  The kernel loads it by itself, but not its NAT part (`nf_nat_ftp`, `nf_nat_sip`, ...): the
+  router runs `modprobe nf_nat_SERVICE` when it loads the firewall. If that fails, it logs
+  `conntrack helper: the kernel cannot rewrite addresses for this service behind NAT` once,
+  the `NAT` column of `show conntrack helpers` says `no (nf_nat_ftp not loaded)`, and the
+  helper still tracks connections without NAT; behind NAT the server is told the inside
+  address. (The Docker lab on WSL2 is such a kernel: a container cannot load modules.)
 - A helper only sees cleartext: FTPS (TLS) and SIP over TLS cannot be helped.
 - Helpers widen what the firewall accepts (a data connection the control connection
   announced). Configure only the ones you need.

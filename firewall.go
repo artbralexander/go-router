@@ -648,6 +648,7 @@ var fwMu sync.Mutex
 func loadFirewall(c *Config) error {
 	var failures []string
 	var opts fwCompileOpts
+	loadCTHelperModules(c)
 	for {
 		script, pol, err := compileRouterFirewallOpts(c, opts)
 		if err != nil {
