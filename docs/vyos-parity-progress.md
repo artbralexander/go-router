@@ -335,9 +335,9 @@ Do not merge into `main`.
 | Flaky tests: TestTrackerStates, TestOSPF6ECMP, TestISISBroadcastDIS | coordinator | `parity` | TestTrackerStates root cause fixed; IGP ones not reproducible, instrumented |
 | Review of behaviour changes and secret exposure (CLI, API, web, logs, tech-support) | coordinator | `parity` | done (see review below) |
 | BGP address-family activation (`bgp default ipv4-unicast`, explicit activate/deactivate) | specialist 3 (user allowed a fourth agent) | `vp-bgpaf` | done, merged |
-| DHCPv6 PD server, pools, reservations, bindings, relay | specialist 1 | `vp-dhcp6pd` | running |
+| DHCPv6 PD server, pools, reservations, bindings, relay | specialist 1 | `vp-dhcp6pd` | done, merged |
 | DNSSEC validation, trust anchors, DNS64 interplay | specialist 3 | `vp-dnssec` | running |
-| Management VRF for SSH, RADIUS, TACACS+, method lists | specialist 1 (next) | `vp-aaa` | queued |
+| Management VRF for SSH, RADIUS, TACACS+, method lists | specialist 1 | `vp-aaa` | running |
 | PBR DSCP/marks, VRF leak attribute preservation | specialist 2 (after v6flap) | `vp-pbr2` | queued |
 | HA: conntrack sync (conntrackd-free, ctnetlink), NAT state, VRRP extras | specialist 2 | `vp-ha` | running |
 | Tunnels: GRETAP, standalone VXLAN, GENEVE, keepalives, DMVPN (mGRE + NHRP) | specialist 2 | `vp-tunnels2` | queued |
@@ -389,3 +389,11 @@ Do not merge into `main`.
   Multi-WAN now re-evaluates on link events (`watchLinks` in iface_stats.go). Coordinator added
   three rounds of flaps per uplink (IPv4 and IPv6 multipath back and still there 5 s later) to
   lab/mwan and made the startup track check a wait_for. Started vp-ha.
+- 2026-12-19: vp-dhcp6pd merged (IA_PD server with `ipv6 local pool`, static delegations by DUID,
+  persistent bindings, relayed requests by link-address, Relay-forward/Reply with nested relays,
+  relay installs routes to delegated prefixes (proto dhcp6-pd) and withdraws them on
+  release/expiry, remote-id/interface-id options, statistics; WAN PD client now sends Release;
+  lab/dhcp/pd.sh 35/0 incl. Kea behind our relay; verify 168/0, reconfig 142/0, -race ok).
+  OPEN DEFECT (pre-existing, low): the relay's first Relay-forward may leave with another
+  interface's source address (likely the upstream address still tentative after DAD); the
+  client's retry works. Started vp-aaa.
