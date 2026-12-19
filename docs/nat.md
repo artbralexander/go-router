@@ -278,6 +278,52 @@ tracks each connection, and the checksum-neutral mapping of the RFC is not used)
 prefix must be routed to the router. NAT66 lets nothing in by itself; allow inbound
 connections with a firewall rule naming the inside address.
 
+### Checksum-neutral NPTv6 (RFC 6296)
+
+```
+nat66 prefix inside fd00:10::/48 outside 2001:db8:66::/48 checksum-neutral
+```
+
+With `checksum-neutral` (an extension of the IOS XE statement, which has no keyword) the
+statement is RFC 6296 Network Prefix Translation: **stateless**, in both directions, and
+checksum-neutral. The router replaces the prefix and adjusts one 16-bit word of the address
+so that the address's one's-complement sum does not change; TCP, UDP and ICMPv6 checksums
+(and those of any protocol that covers the pseudo-header) stay valid without being
+rewritten. Compared with the stateful form:
+
+| | `nat66 prefix ...` | `nat66 prefix ... checksum-neutral` |
+|---|---|---|
+| Where | nftables `snat/dnat ip6 prefix to`, conntrack | eBPF on the `nat66 outside` interfaces, before the firewall inbound and after it outbound |
+| State | one conntrack entry per connection | none: every packet is mapped on its own |
+| Checksums | rewritten by the kernel for TCP, UDP, ICMPv6 | untouched; ESP, SCTP and other protocols pass too |
+| Outside address of a host | same host part | the host part changes in one word (RFC 6296 section 3.2) |
+| `nat66 inside` | needed | not needed (the outside interface decides) |
+| `show nat66 translations` | lists the connections | lists nothing (nothing is tracked) |
+| `show ip nat statistics` | connections per direction | **packets** per direction |
+
+Section 3.2 of the RFC fixes which word changes: for a /48 or shorter prefix the subnet word
+(bits 48-63), for /49 to /64 the first word of the interface identifier that is not
+`ffff`. A result of `ffff` is written as `0000`. An address whose interface identifier is
+all ones cannot be mapped and is dropped. Prefixes longer than /64 are refused.
+
+- Inbound, the destination is mapped before the firewall, connection tracking and routing,
+  so the firewall, `show conntrack` and access lists see the inside address; outbound, the
+  source is mapped after them. Allow inbound connections with a rule naming the inside
+  address, as with the stateful form.
+- The outside prefix must be routed to the router (the router does not answer neighbour
+  discovery for it).
+- Neutral statements may not overlap any other `nat66 prefix`, and need at least one
+  `nat66 outside` interface.
+- The translator is attached to every `nat66 outside` interface, Ethernet or layer 3 (PPPoE,
+  WireGuard, tunnels), at tc priority 0x4e50 on ingress and egress, and attached again when
+  the interface is recreated (log: `nptv6: translator attached`). Other tc programs on the
+  same interface run after it.
+- ICMPv6 error messages are translated in their outer header only, as RFC 6296 allows; the
+  embedded packet keeps the other prefix.
+- XDP acceleration of an IPv6 inbound list is not used on such an interface (XDP runs before
+  the translation and would see the outside prefix); `show firewall acceleration` gives the
+  reason. On VPP the ports are in kernel mode, as for every NAT66 statement.
+
 ## Connection tracking settings
 
 Linux keeps one connection table for NAT and the stateful firewall. These commands, IOS's
@@ -461,7 +507,8 @@ connections must take the new translation.
 `ip nat outside source`, pools without `overload`, route-map `set` clauses and matches
 other than `match ip address` and `match interface` in route-map NAT,
 `vrf NAME` with an outside interface in another VRF than the global table for static
-translations, NAT66 per VRF, and checksum-neutral NPTv6.
+translations, NAT66 per VRF, NPTv6 between prefixes of different lengths, and the
+translation of addresses inside ICMPv6 error messages by NPTv6.
 
 ## Troubleshooting
 

@@ -738,6 +738,16 @@ func (r *Router) units(old, target *Config) []*unit {
 			return nil
 		}})
 
+	// NAT area: checksum-neutral NPTv6 (npt.go), eBPF on the nat66 outside interfaces
+	add(&unit{name: "nptv6", class: classResource, spec: nptUnitSpec,
+		start:  func(c *Config) error { return nptSync(nptUnitSpec(c).(nptSpec)) },
+		update: func(_, c *Config) error { return nptSync(nptUnitSpec(c).(nptSpec)) },
+		stop: func() {
+			if err := nptSync(nptSpec{}); err != nil {
+				slog.Warn("nptv6 stop", "err", err)
+			}
+		}})
+
 	// tunnels area: TCP MSS clamping (tcp_mss.go); always present, so that a table an
 	// earlier process left is removed
 	same(&unit{name: "tcp-mss", class: classResource,

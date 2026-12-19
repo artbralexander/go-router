@@ -2351,6 +2351,7 @@ ip nat translation max-entries 262144                                !  timeout 
 ip conntrack exclude access-list NOTRACK                             ! extension: what the list permits is not tracked (notrack)
 ipv6 conntrack exclude access-list NOTRACK6                          !  no NAT and no state for it (nat.md)
 nat66 prefix inside fd00:10::/64 outside 2001:db8:66::/64            ! with nat66 inside|outside on interfaces
+nat66 prefix inside fd00:20::/48 outside 2001:db8:77::/48 checksum-neutral ! stateless RFC 6296 NPTv6 (nat.md)
 ! the NAT guide, with what each statement does and how to watch it: nat.md
 ! stateful NAT64, see nat64.md; "nat64 enable" on the IPv6 and IPv4 interfaces
 ipv6 access-list LAN6

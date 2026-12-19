@@ -240,6 +240,7 @@ var natCountersFn = func() (map[string]uint64, error) {
 			return nil, err
 		}
 	}
+	nptCounters(out) // checksum-neutral NAT66 counts in eBPF (npt.go)
 	// the NAT64 masquerade rules live in the ip table too, under "nat64"
 	if !found && lastErr != nil {
 		if _, err := exec.LookPath("nft"); err != nil {

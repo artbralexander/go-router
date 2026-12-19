@@ -243,3 +243,12 @@ func openNHRPIO(string, int, bool) (nhrpIO, error)               { return nil, e
 
 // watchdog devices (watchdog_linux.go)
 func openWatchdogDevice(string) (wdDevice, error) { return nil, errNoWatchdog }
+
+func nptSync(spec nptSpec) error {
+	if len(spec.Rules) > 0 {
+		return errNotLinux
+	}
+	return nil
+}
+func nptCounters(map[string]uint64) {}
+func nptAttached() []string         { return nil }

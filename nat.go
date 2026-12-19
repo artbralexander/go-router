@@ -65,6 +65,9 @@ type StaticNAT struct {
 type NAT66Prefix struct {
 	Inside  string `json:"inside"`
 	Outside string `json:"outside"`
+	// ChecksumNeutral: stateless RFC 6296 NPTv6 in eBPF (npt.go) instead of
+	// stateful prefix NAT in nftables
+	ChecksumNeutral bool `json:"checksum_neutral,omitempty"`
 }
 
 const maxPoolSize = 256
@@ -532,7 +535,7 @@ func compileNAT(c *FirewallConfig, inVRF func(string) bool) (natRules, error) {
 		if err1 != nil || err2 != nil || !in.Addr().Is6() || !glob.Addr().Is6() || in.Bits() != glob.Bits() {
 			return out, fmt.Errorf("nat66 prefix %s %s: need two IPv6 prefixes of one length", p.Inside, p.Outside)
 		}
-		if out6 == "" || len(c.NAT66Inside) == 0 {
+		if out6 == "" || len(c.NAT66Inside) == 0 || p.ChecksumNeutral {
 			continue
 		}
 		id := fmt.Sprintf("nat66 %d", i+1)
@@ -540,6 +543,9 @@ func compileNAT(c *FirewallConfig, inVRF func(string) bool) (natRules, error) {
 		if err := fromInside(&out.snat6, c.NAT66Inside, inside6Mark, natRule(fmt.Sprintf("oifname %s ip6 saddr %s", out6, in.Masked()), "snat ip6 prefix to "+glob.Masked().String(), id+" out")); err != nil {
 			return out, err
 		}
+	}
+	if _, err := nptRules(c); err != nil {
+		return out, err
 	}
 	return out, nil
 }
