@@ -359,7 +359,7 @@ func TestBGPAFLiveChange(t *testing.T) {
 		t.Fatal(err)
 	}
 	b, err := newBGP(&BGPConfig{ASN: 65002, Listen: "127.0.0.2:" + strconv.Itoa(pb), HoldTime: 9, ConnectRetry: 1, DefaultIPv4Unicast: &on,
-		Networks: []string{"10.20.0.0/16", "2001:db8:20::/48"},
+		Networks:  []string{"10.20.0.0/16", "2001:db8:20::/48"},
 		Neighbors: []NeighborConfig{{Address: "127.0.0.1", RemoteAS: 65001, Passive: true, NextHopIPv6: "2001:db8::b", Families: []string{"ipv4", "ipv6"}}}}, ip("2.2.2.2"), ribB)
 	if err != nil {
 		t.Fatal(err)
