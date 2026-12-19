@@ -499,6 +499,19 @@ func (r *Router) units(old, target *Config) []*unit {
 
 	add(r.trackUnit()) // before what follows a track object (routing.go)
 
+	// protocols area: the key chains OSPF reads per packet (keychain.go)
+	keyChains := &unit{name: "key-chains", class: classUpdate, spec: func(c *Config) any { return c.KeyChains },
+		start: func(c *Config) error { setKeyChains(c.KeyChains); return nil },
+		stop:  func() { setKeyChains(nil) }}
+	keyChains.update = func(_, c *Config) error { return keyChains.start(c) }
+	add(keyChains)
+	// LDP-IGP synchronization settings OSPF reads (ldp_igp_sync.go)
+	ldpSync := &unit{name: "ldp-igp-sync", class: classUpdate, spec: ldpSyncSpec,
+		start: func(c *Config) error { setLDPSyncConf(c.MPLS); return nil },
+		stop:  func() { setLDPSyncConf(nil) }}
+	ldpSync.update = func(_, c *Config) error { return ldpSync.start(c) }
+	add(ldpSync)
+
 	add(&unit{name: "static", class: classResource,
 		spec: func(c *Config) any { return struct{ R []StaticRoute }{c.StaticRoutes} },
 		start: func(c *Config) error {
@@ -743,6 +756,16 @@ func (r *Router) units(old, target *Config) []*unit {
 			return nil
 		}})
 
+	// NAT area: checksum-neutral NPTv6 (npt.go), eBPF on the nat66 outside interfaces
+	add(&unit{name: "nptv6", class: classResource, spec: nptUnitSpec,
+		start:  func(c *Config) error { return nptSync(nptUnitSpec(c).(nptSpec)) },
+		update: func(_, c *Config) error { return nptSync(nptUnitSpec(c).(nptSpec)) },
+		stop: func() {
+			if err := nptSync(nptSpec{}); err != nil {
+				slog.Warn("nptv6 stop", "err", err)
+			}
+		}})
+
 	// tunnels area: TCP MSS clamping (tcp_mss.go); always present, so that a table an
 	// earlier process left is removed
 	same(&unit{name: "tcp-mss", class: classResource,
@@ -950,6 +973,24 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 		},
 		// names and descriptions are advertised: take them up without saying goodbye
 		update: nil})
+
+	add(&unit{name: "tftp-server", class: classResource,
+		spec: func(c *Config) any {
+			if c.TFTPServer == nil || len(c.TFTPServer.Files) == 0 {
+				return nil
+			}
+			return struct {
+				T    *TFTPServerConfig
+				ACLs any
+			}{c.TFTPServer, tftpACLs(c)}
+		},
+		start: func(c *Config) error {
+			s := newTFTPServer(c, tftpListen)
+			r.tftp.Store(s)
+			r.onStop("tftp-server", func() { r.tftp.Store(nil) })
+			r.launch("tftp-server", "tftp-server", s.Run)
+			return nil
+		}})
 
 	add(&unit{name: "spanning-tree", class: classProtocol,
 		spec: func(c *Config) any {

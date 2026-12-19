@@ -81,6 +81,9 @@ func natGrammar() *cliNode {
 				return fmt.Errorf("bad network mask %s", t[7])
 			}
 		}
+		if err := parsePoolFlags(&p, t[8:]); err != nil {
+			return err
+		}
 		if _, err := poolAddrs(p); err != nil {
 			return err
 		}
@@ -172,8 +175,8 @@ func natGrammar() *cliNode {
 			param("WORD", "Pool name",
 				param("A.B.C.D", "Start IP address",
 					param("A.B.C.D", "End IP address",
-						kw("netmask", "Specify the network mask", param("A.B.C.D", "Network mask").set(pool).key(4)),
-						kw("prefix-length", "Specify the prefix length", param("<1-32>", "Prefix length").set(pool).key(4)),
+						kw("netmask", "Specify the network mask", param("A.B.C.D", "Network mask", poolFlagGrammar(pool)...).set(pool).key(4)),
+						kw("prefix-length", "Specify the prefix length", param("<1-32>", "Prefix length", poolFlagGrammar(pool)...).set(pool).key(4)),
 					)))),
 		kw("inside", "Inside address translation",
 			kw("source", "Source address translation",
@@ -197,7 +200,7 @@ func natGrammar() *cliNode {
 // nat66Grammar is the global "nat66" command.
 func nat66Grammar() *cliNode {
 	prefix := func(b *iosB, t []string) error {
-		p := NAT66Prefix{Inside: t[3], Outside: t[5]}
+		p := NAT66Prefix{Inside: t[3], Outside: t[5], ChecksumNeutral: len(t) > 6}
 		if netip.MustParsePrefix(p.Inside).Bits() != netip.MustParsePrefix(p.Outside).Bits() {
 			return fmt.Errorf("the inside and outside prefixes must have the same length")
 		}
@@ -207,7 +210,8 @@ func nat66Grammar() *cliNode {
 	return kw("nat66", "IPv6-to-IPv6 prefix translation",
 		kw("prefix", "Translate between two prefixes",
 			kw("inside", "Prefix used inside", param("X:X::X/M", "Inside prefix",
-				kw("outside", "Prefix seen outside", param("X:X::X/M", "Outside prefix").set(prefix).many())))))
+				kw("outside", "Prefix seen outside", param("X:X::X/M", "Outside prefix",
+					kw("checksum-neutral", "Stateless RFC 6296 NPTv6: adjust the address, never the checksums").set(prefix).many()).set(prefix).many())))))
 }
 
 // accessListGrammar is the global numbered "access-list" command.
@@ -261,7 +265,7 @@ func renderNAT(f *FirewallConfig, w func(int, string, ...any), sep func()) {
 		sep()
 	}
 	for _, p := range f.NATPools {
-		w(0, "ip nat pool %s %s %s prefix-length %d", p.Name, p.Start, p.End, p.Length)
+		w(0, "ip nat pool %s %s %s prefix-length %d%s", p.Name, p.Start, p.End, p.Length, poolFlagText(p))
 	}
 	for _, r := range f.SourceNAT {
 		kind, name := "interface", r.Interface
@@ -294,8 +298,9 @@ func renderNAT(f *FirewallConfig, w func(int, string, ...any), sep func()) {
 		w(0, "ip nat hairpin")
 	}
 	renderCTHelpers(f, w)
+	renderCTExclude(f, w)
 	for _, p := range f.NAT66 {
-		w(0, "nat66 prefix inside %s outside %s", p.Inside, p.Outside)
+		w(0, "nat66 prefix inside %s outside %s%s", p.Inside, p.Outside, map[bool]string{true: " checksum-neutral"}[p.ChecksumNeutral])
 	}
 }
 

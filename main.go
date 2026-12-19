@@ -40,6 +40,7 @@ type Router struct {
 	pim     *PIM
 	pppoe   []*pppoeWorker
 	lldp    *LLDP
+	tftp    atomic.Pointer[tftpServer] // services: read-only TFTP server (tftp.go)
 	rstp    *RSTP
 	evpn    *EVPN
 	ldp     *LDP
@@ -681,6 +682,21 @@ func (r *Router) apiHandler() http.Handler {
 			js(w, b.RIBStatus())
 		}
 	})
+	mux.HandleFunc("/api/bgp/rib/filtered", func(w http.ResponseWriter, req *http.Request) { // bgp_filterlist.go
+		if b := bgpFor(w, req); b != nil {
+			st, err := b.ribFiltered(req.URL.Query())
+			if err != nil {
+				http.Error(w, err.Error(), 400)
+				return
+			}
+			js(w, st)
+		}
+	})
+	mux.HandleFunc("/api/bgp/rpki", func(w http.ResponseWriter, req *http.Request) { // bgp_rpki_multi.go
+		if b := bgpFor(w, req); b != nil {
+			js(w, b.RPKIStatus())
+		}
+	})
 	mux.HandleFunc("/api/vrfs", func(w http.ResponseWriter, _ *http.Request) {
 		if r.vrfs == nil {
 			js(w, []VRFStatus{})
@@ -702,6 +718,8 @@ func (r *Router) apiHandler() http.Handler {
 	r.registerQoSAPI(mux)    // QoS area: policy-maps and their counters (cli_qos.go)
 	// monitoring: snmp, flow, metrics (mon_unit.go)
 	r.registerMonitoringAPI(mux)
+	// protocols area: key chains (keychain.go)
+	registerKeyChainAPI(mux, js)
 	mux.HandleFunc("/api/wgmesh/paths", func(w http.ResponseWriter, _ *http.Request) {
 		var result wgPaths
 		if r.bgp != nil && r.bgp.mesh != nil {
@@ -809,8 +827,9 @@ func (r *Router) apiHandler() http.Handler {
 		}
 		js(w, r.dhcp6.bindings())
 	})
-	r.dhcpAPI(mux)   // DHCP area: leases, pools, conflicts, statistics, relay, clear
-	r.fwAPI(mux, js) // firewall (fw_api.go)
+	r.dhcpAPI(mux)     // DHCP area: leases, pools, conflicts, statistics, relay, clear
+	r.fwAPI(mux, js)   // firewall (fw_api.go)
+	r.tftpAPI(mux, js) // services: tftp-server (tftp.go)
 	mux.HandleFunc("/api/firewall", func(w http.ResponseWriter, _ *http.Request) {
 		if r.config().Firewall == nil {
 			http.Error(w, "firewall not configured", 404)

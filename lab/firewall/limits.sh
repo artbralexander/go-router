@@ -109,6 +109,27 @@ check "port 80 on the new address passes" ns out nc -w 3 -z 10.1.0.3 80
 check "port 80 on the old address is denied" no ns out nc -w 3 -z 10.1.0.2 80
 check "the log names the change" grep -q "fqdn addresses changed" /tmp/router.log
 
+echo "== dynamic object groups (add-to-group) =="
+check "object-group dynamic and add-to-group entries" sh -c 'bgprouter cli -c "configure terminal" -c "object-group dynamic BAD" -c "description probed 2323" -c "exit" \
+  -c "ip access-list extended FROM-OUT" -c "5 deny ip object-group BAD any" -c "7 deny tcp any any eq 2323 add-to-group BAD timeout 120" \
+  -c "8 deny tcp any any eq 2324 add-to-group BAD timeout 3" -c end 2>&1 | grep -v "write memory" | grep -q "^%" && exit 1; true'
+check "before: 20.0.0.3 reaches port 80" ns out nc -w 3 -z -s 20.0.0.3 10.1.0.3 80
+ns out nc -w 2 -z -s 20.0.0.3 10.1.0.2 2323 >/dev/null 2>&1
+check "show object-group lists the learned source with its timeout" sh -c 'bgprouter cli -c "show object-group BAD" | tee /dev/stderr | grep -E "^ 20.0.0.3 \(expires in [0-9]+ s of 120\)"'
+check "the source is now denied everywhere" no ns out nc -w 3 -z -s 20.0.0.3 10.1.0.3 80
+check "another source is not" ns out nc -w 3 -z -s 20.0.0.2 10.1.0.3 80
+cfg "ip access-list extended UNRELATED"
+check "an unrelated change reloads the ruleset" sh -c 'nft list ruleset | grep -q . && bgprouter cli -c "show running-config" | grep -q "ip access-list extended UNRELATED"'
+check "the learned member survived the reload" sh -c 'nft list set inet bgprouter og4_BAD | grep -q 20.0.0.3'
+check "and still blocks" no ns out nc -w 3 -z -s 20.0.0.3 10.1.0.3 80
+check "clear object-group BAD 20.0.0.3" sh -c 'bgprouter cli -c "clear object-group BAD 20.0.0.3" | grep -q "1 addresses removed"'
+check "the source passes again" ns out nc -w 3 -z -s 20.0.0.3 10.1.0.3 80
+ns out nc -w 2 -z -s 20.0.0.3 10.1.0.2 2324 >/dev/null 2>&1
+check "a short timeout adds the source too" sh -c 'nft list set inet bgprouter og4_BAD | grep -q 20.0.0.3'
+wait_for 15 "and it expires by itself" sh -c '! nft list set inet bgprouter og4_BAD | grep -q 20.0.0.3'
+check "explain: the add-to-group entry drops port 2323" sh -c 'bgprouter cli -c "show firewall explain in out0 out in0 tcp 20.0.0.3 40000 10.1.0.2 2323" | grep -q "Result: DROP"'
+check "removed again" sh -c 'bgprouter cli -c "configure terminal" -c "ip access-list extended FROM-OUT" -c "no 5" -c "no 7" -c "no 8" -c "exit" -c "no object-group dynamic BAD" -c "no ip access-list extended UNRELATED" -c end >/dev/null 2>&1; ! nft list table inet bgprouter | grep -q og4_BAD'
+
 echo "== log interval, shadowed entries =="
 check "the log line is rate-limited in its own rule" sh -c 'nft list chain inet bgprouter acl0 | grep -q "limit rate 1/second.* log prefix \"acl FROM-OUT deny: \""'
 check "the deny still counts every packet" sh -c 'bgprouter cli -c "show access-lists FROM-OUT" | grep -E "50 deny ip any any log \\([1-9]"'

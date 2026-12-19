@@ -445,13 +445,15 @@ func cliTree() *cliNode {
 			).do(func(c *cliCtx, _ []string) error { return c.showRouteMap("") }),
 			kw("firewall", "Firewall and NAT ruleset", fwAccelShowNode(), fwExplainNode(), fwShadowedNode()).do(func(c *cliCtx, _ []string) error { return c.showFirewall() }),
 			objectGroupShowNode(), // firewall (cli_fw.go)
+			kw("tftp-server", "TFTP server files and statistics").do(func(c *cliCtx, _ []string) error { return c.showTFTP() }), // tftp.go
 			aclShowNode("access-lists", ""), zoneShowNodes()[0], zoneShowNodes()[1],
 			qosPolicyMapShow(zoneShowNodes()[2]), qosClassMapShow(), // QoS area (cli_qos.go)
 			nat64ShowNode(),
 			nat66ShowNode(),
 			conntrackShowNode(),
 			kw("wan", "Internet uplink status", wanShowNodes()...).do(func(c *cliCtx, _ []string) error { return c.showKV("/api/wan") }),
-			vrrpShowNode(), // HA (cli_ha.go)
+			vrrpShowNode(),     // HA (cli_ha.go)
+			keyChainShowNode(), // protocols area (keychain.go)
 			// HA (cli_redundancy.go)
 			redundancyShowNode(),
 			dnsShowNode(),
@@ -499,6 +501,7 @@ func cliTree() *cliNode {
 			clearACLNodes()[0], clearACLNodes()[1],
 			dnsClearNode(),
 			nat66ClearNode(),
+			objectGroupClearNode(),
 			conntrackClearNode(),
 			loggingClearNode(), // system area (cli_system.go)
 		),
@@ -1057,6 +1060,7 @@ func (c *cliCtx) showOSPF() error {
 	}
 	ospfQoLLines(c.out, st.DefaultOriginate, st.MaxMetric) // protocols area (ios_protocols.go)
 	igpGRLines(c.out, st.GR)                               // ios_igpgr.go
+	ospfSPFLines(c, st.SPF)                                // ospf_throttle.go
 	if len(st.Areas) == 0 {
 		fmt.Fprintf(c.out, " Area %s: %d interfaces, %d neighbors, %d LSAs, %d routes\n",
 			st.Area, len(st.Interfaces), len(st.Neighbors), len(st.LSDB), len(st.Routes))
@@ -1103,6 +1107,12 @@ func (c *cliCtx) showOSPFInterfaces() error {
 			fmt.Fprintf(c.out, ", Backup Designated router %s", i.BDR)
 		}
 		fmt.Fprintf(c.out, "\n  Neighbor Count is %d\n", i.Nbrs)
+		if i.Auth != "" { // ospf_keychain.go
+			fmt.Fprintf(c.out, "  %s\n", i.Auth)
+		}
+		if i.LDPSync != "" { // ldp_igp_sync.go
+			fmt.Fprintf(c.out, "  %s\n", i.LDPSync)
+		}
 	}
 	return nil
 }

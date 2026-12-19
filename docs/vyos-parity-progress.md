@@ -343,12 +343,14 @@ Do not merge into `main`.
 | Tunnels: GRETAP, standalone VXLAN, GENEVE, keepalives, DMVPN (mGRE + NHRP) | specialist 2 | `vp-tunnels2` | merged |
 | Routing protocol completeness (fresh FRR/VyOS comparison) | specialist 3 | `vp-protocols2` | merged |
 | Firewall completeness (FQDN groups, conn limits, ext headers, shadowed rules) | specialist 1 | `vp-firewall2` | merged |
-| Firewall gaps (NPTv6, pool options, dynamic groups, notrack/timeouts) and a fresh VyOS docs sweep | specialist 1 | `vp-firewall3` | running |
+| Firewall gaps (NPTv6, pool options, dynamic groups, notrack/timeouts) and a fresh VyOS docs sweep | specialist 1 | `vp-firewall3` | merged |
+| VyOS sweep items: SYN proxy, bridge firewall, PPPoE server (if allowed), broadcast relay, sysctl, PKI | specialist 1 | `vp-services3` | running |
 | System/management and SNMP extensions | specialist 2 | `vp-system2` | merged |
-| Routing protocol P2/P3 gaps (SPF throttling, OSPF HMAC-SHA, filter-list, RPKI caches, IS-IS levels, MPLS extras) | specialist 2 | `vp-protocols3` | running |
+| Routing protocol P2/P3 gaps (SPF throttling, OSPF HMAC-SHA, filter-list, RPKI caches, IS-IS levels, MPLS extras) | specialist 2 | `vp-protocols3` | merged |
 | VPP verification (VRRP, DHCP relay, SSH access classes, live changes) | specialist 3 | `vp-qa2` | merged |
-| Combined scenarios (multi-WAN+PD, VRRP+NAT conns, PD across routers, mgmt VRF+AAA, ...) | specialist 3 | `vp-qa2`, then `vp-restart` | 5 of 10 merged; rest running |
-| BGP graceful restart as the restarting speaker (planned restart kept 11% loss) | specialist 3 | `vp-restart` | running |
+| Combined scenarios (multi-WAN+PD, VRRP+NAT conns, PD across routers, mgmt VRF+AAA, ...) | specialist 3 | `vp-qa2`, then `vp-restart` | merged (multi-WAN+PD recorded as a gap) |
+| BGP graceful restart as the restarting speaker (planned restart kept 11% loss) | specialist 3 | `vp-restart` | merged |
+| OSPF/IS-IS graceful restart; DHCPv6-PD on more than one uplink | specialist 3 | `vp-igpgr` | running |
 
 ### Wave B review of behaviour changes (coordinator, 2026-12-19)
 
@@ -449,3 +451,33 @@ Do not merge into `main`.
   - Left for vp-firewall3: NPTv6, pool options, dynamic groups, notrack and timeouts.
   - The coordinator fixed two flaky tests. TestCLIE2EManySessionsKeepSecrets used three-letter secrets that a random hash sometimes contained. TestConfirmedCommitRollsBackUnlessConfirmed checked the marker file before revert had removed it.
 - Post-merge check on parity (system2 and firewall2): go test ok (130 s); race ok (233 s, no data races); verify 192/0, reconfig 142/0, firewall 143/0, firewall6 31/0, nat 75/0, fwaccel 53/0, system 40/0. The system lab needs lab/system/recv.go built first; without it the TLS syslog and HTTP archive checks fail.
+- Merged vp-restart: BGP graceful restart as the restarting speaker (RFC 4724, with the RFC 8538 N bit and Hard Reset).
+  - A planned stop keeps the kernel routes and VRF devices; after the restart, best-path selection waits for the peers' End-of-RIB, then stale routes are swept.
+  - `rc-service stop` still withdraws the routes; `restart` is graceful.
+  - lab/gr against FRR 52/0. Ping loss over planned and crash restarts was 0% on IPv4, IPv6 and VRF red; a full stop loses 15% by design.
+  - New scenarios, all on the branch: restart 68/0, dnssec-fwd 23/0, vrf-leak-bgp 21/0, vlan-vxlan 25/0, mgmt-aaa 24/0.
+  - FRR 10.2.1 bgpd aborts when a Hard Reset NOTIFICATION is too short. Our encoding is correct now; the FRR side is an upstream bug.
+  - The branch's first verify run had 8 failures (EVPN type-5 into VRF red, and the area filter-list). A rerun was clean, so the coordinator reruns verify twice on parity.
+  - Multi-WAN with PD per uplink is recorded as a gap.
+  - Started vp-igpgr: OSPF/IS-IS graceful restart and multi-uplink PD.
+- Post-merge check on parity (vp-restart): go test ok (132 s); verify 192/0 twice on fresh labs (the EVPN type-5 failures from the branch did not come back); reconfig 142/0; lab/gr 52/0; all 17 scenarios 547 passed, 0 failed, 1 skipped (the commit-confirmed lock-out case).
+- Merged vp-firewall3:
+  - NAT pool `persistent|random|fully-random`; `ip|ipv6 conntrack exclude access-list` (notrack).
+  - Dynamic object groups (`object-group dynamic`, `add-to-group [timeout]`, show and clear).
+  - Checksum-neutral NPTv6 (`nat66 prefix ... checksum-neutral`): a tc eBPF translator, tested against a model of RFC 6296.
+  - A read-only TFTP server (`tftp-server PATH [alias] [ACL]`).
+  - Acceleration stays off where it cannot be exact: dynamic groups and NPTv6 outside interfaces.
+  - The VyOS sweep added MISSING rows: remote-group, synproxy, bridge firewall, PPPoE/IPoE server, broadcast relay, webproxy, Suricata, stunnel, console server, config-sync, sysctl, system proxy, serial console, LCD, containers, PKI, HAProxy.
+  - Branch evidence: firewall 157/0, firewall6 31/0, fwaccel 53/0, nat 117/0 (1 skip, nf_nat_ftp), verify 192/0, reconfig 136/6 then 142/0. The first reconfig run had VRF red not forwarding right after a recreate.
+  - That is the second VRF red failure right after a recreate, after vp-restart's 8 verify failures. Hypothesis: the lab router has `graceful_restart` set, so since vp-restart a container stop is a graceful stop and FRR, as helper, keeps stale state. The coordinator is investigating.
+- Merged vp-protocols3:
+  - BGP `neighbor filter-list` and `show ip bgp filter-list|prefix-list|route-map`.
+  - OSPF/OSPFv3 `timers throttle spf|lsa` and `timers lsa arrival`.
+  - `key chain` and OSPFv2 HMAC-SHA (RFC 5709), with an FRR rollover check.
+  - IS-IS per-level redistribution and the L2-to-L1 leak route-map.
+  - Several RPKI caches with preference failover; LDP-IGP sync (OSPFv2); RFC 8203/9003 shutdown communication.
+  - `distance ospf intra-area|inter-area|external` and VRF `distance bgp`; OSPFv3 max-metric.
+  - Branch evidence: lab/ospfauth 39/0, verify 192/0, reconfig 142/0, routing 42/0. An earlier verify had 6 failures from one BFD flap on the shared CPU.
+  - The ios.go and AGENTS.md conflicts were additions on both sides; both were kept.
+  - The coordinator fixed TestBFDEchoDetectsAFailureControlPacketsWouldMissSoon. It is now bounded by the control detection time (3 x 1 s) instead of 1.5 s; the echo-failed diagnostic proves which mechanism fired.
+- VRF red failing right after a full recreate: root cause found. FRR 10.2.1 sometimes creates a second, automatic BGP instance "red" when zebra reports L3VNI 5000 before bgpd has read `router bgp 65004 vrf red` (`show bgp vrfs` lists red twice). The L3VNI binds to the automatic instance, which has no route targets and no redistribution, so FRR stops originating type-5 for 10.200.2.0/24. Our router is not involved. Re-applying the route targets does not repair it.

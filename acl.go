@@ -72,6 +72,10 @@ type ACE struct {
 	// limits on permit entries (fw_aclx.go): over the limit, packets fall through
 	RateLimit *ACLRateLimit `json:"rate_limit,omitempty"`
 	ConnLimit *ACLConnLimit `json:"connection_limit,omitempty"`
+	// add-to-group NAME [timeout N] (fw_dyngroup.go): the source address joins a
+	// dynamic object group; 0 seconds: it stays until cleared
+	AddToGroup string `json:"add_to_group,omitempty"`
+	AddTimeout int    `json:"add_to_group_timeout,omitempty"`
 }
 
 // IPv6ACE was an address-only entry; it is now the general one (NAT64 still
@@ -142,6 +146,9 @@ type aclRule struct {
 	// limits (fw_aclx.go); nil when not limited
 	Rate *ACLRateLimit
 	Conn *ACLConnLimit
+	// AddGroup is the dynamic group the source joins, for AddTimeout seconds
+	AddGroup   string
+	AddTimeout int
 	// XDPDefer says why XDP cannot decide a packet this rule matches; such a
 	// packet is passed on, and nftables decides. Empty: XDP can enforce it.
 	XDPDefer string
@@ -617,6 +624,10 @@ func (r *aclRule) perPacket() string {
 		return "has a connection limit"
 	case r.ExtHdr != 0:
 		return "matches IPv6 extension headers"
+	case r.AddGroup != "":
+		return "adds its source to a dynamic object group"
+	case r.SrcGroup != nil && r.SrcGroup.Learned || r.DstGroup != nil && r.DstGroup.Learned:
+		return "uses a dynamic object group"
 	}
 	return ""
 }
@@ -659,7 +670,7 @@ func aceGroups(r *aclRule, e ACE, v6 bool, ogs *ogSet) error {
 			return err
 		}
 	}
-	return nil
+	return aceAddToGroup(r, e, ogs)
 }
 
 // aceText is the IOS spelling of an entry, without its sequence number.
@@ -856,6 +867,8 @@ type fwPolicy struct {
 	Bindings []aclBinding
 	Accel    accelPlan
 	Groups   *ogSet // the configuration's object groups
+	// ExtraGroups are groups other chains of the table use (ct_notrack.go)
+	ExtraGroups []string
 }
 
 // binding returns the list bound to an interface in a direction, or nil.
@@ -960,6 +973,12 @@ func nftPorts(spec string) string {
 // nftACLRule renders one rule: one nftables rule, or one per alternative of its
 // service object group (none when the group has no member of the family).
 func nftACLRule(p *aclProg, i int) []string {
+	return nftACLRuleAs(p, i, "accept", "drop", "")
+}
+
+// nftACLRuleAs is nftACLRule with other verdicts for permit and deny, and a
+// prefix for the counter key (ct_notrack.go).
+func nftACLRuleAs(p *aclProg, i int, permit, deny, keyPfx string) []string {
 	r := p.Rules[i]
 	ip := "ip"
 	if p.V6 {
@@ -1036,8 +1055,8 @@ func nftACLRule(p *aclProg, i int) []string {
 		parts = append(parts, "ether saddr @"+ogSetName("mac", r.MACGroup))
 	}
 	parts = append(parts, nftExtHdr(&r)...)
-	key := p.ruleKey(i)
-	verdict := map[bool]string{true: "accept", false: "drop"}[r.Permit]
+	key := keyPfx + p.ruleKey(i)
+	verdict := map[bool]string{true: permit, false: deny}[r.Permit]
 	logPfx := "acl " + p.Name + " " + map[bool]string{true: "permit", false: "deny"}[r.Permit] + ": "
 	if r.Cookie != "" {
 		logPfx = r.Cookie + ": "
@@ -1135,7 +1154,7 @@ func nftFlagsOr0(b uint8) string {
 func (p *aclProg) groupNames() []string {
 	var out []string
 	for _, r := range p.Rules {
-		for _, n := range []string{r.SrcName, r.DstName, r.MACGroup} {
+		for _, n := range []string{r.SrcName, r.DstName, r.MACGroup, r.AddGroup} {
 			if n != "" {
 				out = append(out, n)
 			}
@@ -1223,7 +1242,7 @@ func aclNftChains(p *fwPolicy, w func(string, ...any)) {
 // bound access lists and the zone firewall's classes use: nftables resolves a set
 // when it reads the rule that names it.
 func fwGroupDecls(p *fwPolicy, z *zbfPlan, w func(string, ...any)) {
-	var groups []string
+	groups := slices.Clone(p.ExtraGroups)
 	for _, b := range p.Bindings {
 		if b.Prog != nil {
 			groups = append(groups, b.Prog.groupNames()...)

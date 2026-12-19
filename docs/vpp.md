@@ -221,8 +221,9 @@ ports' modes and re-applies them to VPP, as a restart would.
 
 | Feature | Ports in kernel mode | Why |
 |---|---|---|
-| Firewall: `forward-policy drop`, forward rules (in JSON, a rule without a chain is one), interface access groups, the zone-based firewall (`zone security`), `ip verify unicast`, `firewall drop-bogons`, NAT, NAT66, NAT64, conntrack helpers (`ip nat service`), firewall acceleration, TCP MSS clamping | all | they act on forwarded traffic, which only the kernel's netfilter sees |
+| Firewall: `forward-policy drop`, forward rules (in JSON, a rule without a chain is one), interface access groups, the zone-based firewall (`zone security`), `ip verify unicast`, `firewall drop-bogons`, NAT, NAT66 (also checksum-neutral NPTv6, whose eBPF translator sits on the kernel interface), NAT64, conntrack helpers (`ip nat service`), firewall acceleration, TCP MSS clamping | all | they act on forwarded traffic, which only the kernel's netfilter sees |
 | A WAN zone | the WAN interface | the same, and DHCP client on it |
+| `ip conntrack exclude` alone, `tftp-server` | none | conntrack exclusions only matter where the kernel tracks: traffic VPP forwards is not tracked anyway, and traffic to the router (the TFTP server too) reaches the kernel through the mirror. Dynamic object groups (`add-to-group`) are used by access lists, which already put the ports in kernel mode |
 | VLAN subinterface `PORT.N` or `vlan` | the parent port | VPP would not tag or untag for Linux's VLAN devices |
 | `switchport`, `bridge-group`, `channel-group` | that port | Linux bridges and bonds need the frames |
 | EVPN access port, when EVPN runs in the kernel | that port | the kernel's VXLAN bridge (see [EVPN](#evpn)) |

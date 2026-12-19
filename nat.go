@@ -33,6 +33,9 @@ type NATPool struct {
 	Start  string `json:"start"`
 	End    string `json:"end"`
 	Length int    `json:"prefix_length"`
+	// Allocation options (nat_pool.go): nftables persistent, random, fully-random
+	Persistent bool   `json:"persistent,omitempty"`
+	Random     string `json:"random,omitempty"` // "", "random" or "fully-random"
 }
 
 // SourceNAT is "ip nat inside source list ACL interface IF|pool NAME overload".
@@ -62,6 +65,9 @@ type StaticNAT struct {
 type NAT66Prefix struct {
 	Inside  string `json:"inside"`
 	Outside string `json:"outside"`
+	// ChecksumNeutral: stateless RFC 6296 NPTv6 in eBPF (npt.go) instead of
+	// stateful prefix NAT in nftables
+	ChecksumNeutral bool `json:"checksum_neutral,omitempty"`
 }
 
 const maxPoolSize = 256
@@ -310,6 +316,9 @@ func compileNAT(c *FirewallConfig, inVRF func(string) bool) (natRules, error) {
 		if err != nil {
 			return out, err
 		}
+		if err := validPoolFlags(p); err != nil {
+			return out, err
+		}
 		pools[p.Name] = a
 	}
 
@@ -468,7 +477,7 @@ func compileNAT(c *FirewallConfig, inVRF func(string) bool) (natRules, error) {
 			if !ok {
 				continue
 			}
-			match, action = "oifname "+wan, fmt.Sprintf("snat to %s-%s", addrs[0], addrs[len(addrs)-1])
+			match, action = "oifname "+wan, fmt.Sprintf("snat to %s-%s", addrs[0], addrs[len(addrs)-1])+poolFlags(c.NATPools, r.Pool)
 		}
 		id := fmt.Sprintf("list %d", i+1)
 		name := fmt.Sprintf("list_%d", i+1)
@@ -526,7 +535,7 @@ func compileNAT(c *FirewallConfig, inVRF func(string) bool) (natRules, error) {
 		if err1 != nil || err2 != nil || !in.Addr().Is6() || !glob.Addr().Is6() || in.Bits() != glob.Bits() {
 			return out, fmt.Errorf("nat66 prefix %s %s: need two IPv6 prefixes of one length", p.Inside, p.Outside)
 		}
-		if out6 == "" || len(c.NAT66Inside) == 0 {
+		if out6 == "" || len(c.NAT66Inside) == 0 || p.ChecksumNeutral {
 			continue
 		}
 		id := fmt.Sprintf("nat66 %d", i+1)
@@ -534,6 +543,9 @@ func compileNAT(c *FirewallConfig, inVRF func(string) bool) (natRules, error) {
 		if err := fromInside(&out.snat6, c.NAT66Inside, inside6Mark, natRule(fmt.Sprintf("oifname %s ip6 saddr %s", out6, in.Masked()), "snat ip6 prefix to "+glob.Masked().String(), id+" out")); err != nil {
 			return out, err
 		}
+	}
+	if _, err := nptRules(c); err != nil {
+		return out, err
 	}
 	return out, nil
 }

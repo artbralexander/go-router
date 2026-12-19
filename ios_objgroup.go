@@ -21,6 +21,7 @@ const (
 	modeOGService = "config-service-group"
 	modeOGMAC     = "config-mac-group"
 	modeOGIface   = "config-interface-group"
+	modeOGDynamic = "config-dynamic-group"
 )
 
 func init() {
@@ -28,6 +29,7 @@ func init() {
 	modePrompt[modeOGService] = "config-service-group"
 	modePrompt[modeOGMAC] = "config-mac-group"
 	modePrompt[modeOGIface] = "config-interface-group"
+	modePrompt[modeOGDynamic] = "config-dynamic-group"
 }
 
 // fwParseState is the firewall's part of the IOS interpreter state.
@@ -92,7 +94,8 @@ func addObjGroupGrammar(g map[string]*cliNode) {
 			kw("network", "Network object group", enter("network", modeOGNetwork)),
 			kw("service", "Service object group", enter("service", modeOGService)),
 			kw("mac", "MAC address object group", enter("mac", modeOGMAC)),
-			kw("interface", "Interface object group", enter("interface", modeOGIface))))
+			kw("interface", "Interface object group", enter("interface", modeOGIface)),
+			kw("dynamic", "Address group filled by access-list entries (add-to-group)", enter("dynamic", modeOGDynamic))))
 
 	desc := kw("description", "Description of the object group",
 		param("LINE", "Text").set(func(b *iosB, t []string) error { b.objGroup().Description = t[1]; return nil }))
@@ -226,6 +229,9 @@ func addObjGroupGrammar(g map[string]*cliNode) {
 	}
 	svcNodes = append(svcNodes, leaf(param("<0-255>", "An IP protocol number")))
 	g[modeOGService] = kw("", "", svcNodes...)
+
+	// ---- dynamic (fw_dyngroup.go): only a description
+	g[modeOGDynamic] = kw("", "", desc)
 
 	// ---- mac
 	g[modeOGMAC] = kw("", "", desc, group,

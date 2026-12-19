@@ -21,8 +21,9 @@ func (c *cliCtx) showOSPF6() error {
 	case st.ASBR:
 		fmt.Fprintln(c.out, " It is an autonomous system boundary router")
 	}
-	ospfQoLLines(c.out, st.DefaultOriginate, false) // protocols area (ios_protocols.go)
-	igpGRLines(c.out, st.GR)                        // ios_igpgr.go
+	ospfQoLLines(c.out, st.DefaultOriginate, st.MaxMetric) // protocols area (ios_protocols.go)
+	igpGRLines(c.out, st.GR)                               // ios_igpgr.go
+	ospfSPFLines(c, st.SPF)                                // ospf_throttle.go
 	fmt.Fprintf(c.out, " %d neighbors, %d LSAs, %d routes\n", len(st.Neighbors), len(st.LSDB), len(st.Routes))
 	for _, a := range st.Areas {
 		fmt.Fprintf(c.out, "  Area %s: %d interfaces", a.ID, a.Interfaces)

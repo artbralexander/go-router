@@ -122,6 +122,69 @@ check "nat66 prefix" cfg -c "nat66 prefix inside fd00:10::/64 outside 2001:db8:6
 check "the outside sees the translated prefix" seen wan 2001:db8:66::2 ns srv ping -6 -c2 -W2 2001:db8:2::2
 check "show nat66 translations" sh -c 'bgprouter cli -c "show nat66 translations" | grep -q "2001:db8:66::2"'
 
+echo "== NPTv6, checksum-neutral (RFC 6296) =="
+# fd00:10::2 maps to 2001:db8:66:0:cef1::2: the first interface-identifier word
+# carries the adjustment (npt.go; TestNPTv6RFCExample checks the RFC's own example)
+M=2001:db8:66:0:cef1::2
+csumerr() { ns $1 awk '$1=="Icmp6InCsumErrors"||$1=="Udp6InCsumErrors"{s+=$2} END{print s+0}' /proc/net/snmp6; }
+# send with complete checksums (no offload), so that the receiver verifies them
+for h in srv wan; do
+  ns $h tc qdisc add dev eth0 clsact 2>/dev/null
+  ns $h tc filter add dev eth0 egress protocol ipv6 matchall action csum ip6h tcp udp icmp 2>/dev/null || echo "  (no act_csum: TCP checksums are verified only by ICMPv6 and the kernel's own checks)"
+done
+e_srv=$(csumerr srv); e_wan=$(csumerr wan)
+bgprouter cli -c "clear nat66 translation *" >/dev/null
+check "nat66 prefix ... checksum-neutral replaces the stateful statement" cfg -c "no nat66 prefix inside fd00:10::/64 outside 2001:db8:66::/64" \
+  -c "nat66 prefix inside fd00:10::/64 outside 2001:db8:66::/64 checksum-neutral"
+check "the translator is on wan0 both ways" sh -c 'tc filter show dev wan0 ingress | grep -q bgprouter_npt && tc filter show dev wan0 egress | grep -q bgprouter_npt'
+check "nftables has no NAT66 rule any more" sh -c '! nft list ruleset | grep -q "ip6 prefix to"'
+check "outbound ping: the outside sees $M" seen wan $M ns srv ping -6 -c2 -W2 2001:db8:2::2
+check "outbound TCP to the outside" sh -c 'ip netns exec wan sh -c "nc -l -p 7100 >/tmp/npt.out" & sleep 1; echo npt-out | ip netns exec srv nc -w 2 2001:db8:2::2 7100; sleep 1; grep -q npt-out /tmp/npt.out'
+check "nothing tracked as translated (stateless)" sh -c '! bgprouter cli -c "show nat66 translations" | grep -q "cef1"'
+check "inbound ping to the mapped address reaches the inside host" seen srv 2001:db8:2::2 ns wan ping -6 -c2 -W2 $M
+check "inbound TCP to the mapped address, permitted by the inside address" cfg -c "firewall" -c "rule forward accept in wan0 dst fd00:10::2/128 proto tcp dport 8080" -c "exit"
+ns srv sh -c 'while true; do echo npt-in | nc -l -p 8080; done' >/dev/null 2>&1 &
+sleep 1
+check "the outside host connects to $M port 8080" sh -c "ip netns exec wan nc -w 3 $M 8080 </dev/null | grep -q npt-in"
+check "no checksum errors at the receivers" sh -c "[ \$(ip netns exec srv awk '\$1==\"Icmp6InCsumErrors\"||\$1==\"Udp6InCsumErrors\"{s+=\$2} END{print s+0}' /proc/net/snmp6) = $e_srv ] && [ \$(ip netns exec wan awk '\$1==\"Icmp6InCsumErrors\"||\$1==\"Udp6InCsumErrors\"{s+=\$2} END{print s+0}' /proc/net/snmp6) = $e_wan ] && ! ip netns exec wan nstat -az TcpInCsumErrors 2>/dev/null | grep -E 'TcpInCsumErrors +[1-9]'"
+check "show ip nat statistics counts packets both ways" sh -c 'bgprouter cli -c "show ip nat statistics" | tee /dev/stderr | grep -E "checksum-neutral +[1-9][0-9]* +[1-9]"'
+check "running-config has it" sh -c 'bgprouter cli -c "show running-config" | grep -qx "nat66 prefix inside fd00:10::/64 outside 2001:db8:66::/64 checksum-neutral"'
+check "a translator removed behind the router's back is attached again" sh -c 'tc qdisc del dev wan0 clsact; sleep 5; tc filter show dev wan0 ingress | grep -q bgprouter_npt && tc filter show dev wan0 egress | grep -q bgprouter_npt'
+check "back to the stateful statement" cfg -c "no nat66 prefix inside fd00:10::/64 outside 2001:db8:66::/64 checksum-neutral" \
+  -c "nat66 prefix inside fd00:10::/64 outside 2001:db8:66::/64" -c "firewall" -c "no rule forward accept in wan0 dst fd00:10::2/128 proto tcp dport 8080" -c "exit"
+check "the translator is gone from wan0" sh -c '! tc filter show dev wan0 ingress | grep -q bgprouter_npt && ! tc filter show dev wan0 egress | grep -q bgprouter_npt'
+check "stateful NAT66 again" seen wan 2001:db8:66::2 ns srv ping -6 -c2 -W2 2001:db8:2::2
+for h in srv wan; do ns $h tc qdisc del dev eth0 clsact 2>/dev/null; done
+
+echo "== NAT pool allocation options =="
+check "list 1 through a pool with persistent and fully-random" cfg -c "no ip nat inside source list 1 interface wan0 overload" \
+  -c "ip nat pool RND 10.2.0.50 10.2.0.51 prefix-length 24 persistent fully-random" -c "ip nat inside source list 1 pool RND overload"
+check "the snat statement carries the flags" sh -c 'nft list table ip bgprouter_nat | grep -Eq "snat to 10.2.0.50(-10.2.0.51|/31) (persistent,fully-random|fully-random,persistent)"'
+ns wan sh -c 'nc -u -l -p 9999 >/dev/null' >/dev/null 2>&1 &
+for p in 5555 5556 5557; do echo x | ns srv nc -u -p $p -w1 10.2.0.2 9999 >/dev/null 2>&1; done
+check "UDP flows are translated into the pool" sh -c "pooltr() { bgprouter cli -c 'show ip nat translations udp' | awk '\$1==\"udp\" && \$3 ~ /^10.1.0.2:555[567]\$/ {print \$2}'; }; pooltr; [ \$(pooltr | grep -c '^10.2.0.5[01]:') = 3 ]"
+check "persistent: one pool address for all of them" sh -c "[ \$(bgprouter cli -c 'show ip nat translations udp' | awk '\$3 ~ /^10.1.0.2:555[567]\$/ {split(\$2,a,\":\"); print a[1]}' | sort -u | wc -l) = 1 ]"
+check "fully-random: the source ports were not kept" sh -c "! bgprouter cli -c 'show ip nat translations udp' | awk '\$3 ~ /^10.1.0.2:555[567]\$/' | grep -E ':(5555|5556|5557) +10.1.0.2'"
+check "back to the interface statement" cfg -c "no ip nat inside source list 1 pool RND overload" -c "no ip nat pool RND 10.2.0.50 10.2.0.51 prefix-length 24 persistent fully-random" \
+  -c "ip nat inside source list 1 interface wan0 overload"
+check "the pool is gone" sh -c '! nft list table ip bgprouter_nat | grep -q "10.2.0.50"'
+
+echo "== conntrack exclusion (notrack) =="
+ns wan sh -c "nft add table ip udpseen; nft add chain ip udpseen in '{ type filter hook input priority -10; }'; nft add rule ip udpseen in udp dport 7777 ip saddr 10.1.0.2 counter; nft add rule ip udpseen in udp dport 7778 ip saddr 10.2.0.1 counter"
+udpseen() { ns wan nft list table ip udpseen | grep "dport $1" | grep -q "counter packets [1-9]"; }
+check "ip conntrack exclude access-list NOTRACK" cfg -c "ip access-list extended NOTRACK" -c "permit udp any any eq 7777" -c "permit udp any eq 7777 any" -c "exit" \
+  -c "ip conntrack exclude access-list NOTRACK"
+echo a | ns srv nc -u -p 4000 -w1 10.2.0.2 7777 >/dev/null 2>&1
+echo b | ns srv nc -u -p 4001 -w1 10.2.0.2 7778 >/dev/null 2>&1
+check "an excluded flow leaves untracked, so untranslated" udpseen 7777
+check "it has no conntrack entry" sh -c '! bgprouter cli -c "show conntrack port 7777" | grep -q "10.1.0.2"'
+check "another flow is tracked and translated" udpseen 7778
+check "show conntrack exclude counts the entry" sh -c 'bgprouter cli -c "show conntrack exclude" | tee /dev/stderr | grep -E "10 permit udp any any eq 7777 \([1-9][0-9]* matches?, not tracked\)"'
+check "no ip conntrack exclude" cfg -c "no ip conntrack exclude access-list NOTRACK"
+check "the chains are gone" sh -c '! nft list table inet bgprouter | grep -q ct_exclude'
+echo c | ns srv nc -u -p 4002 -w1 10.2.0.2 7777 >/dev/null 2>&1
+check "the flow is tracked again" sh -c 'bgprouter cli -c "show conntrack port 7777" | grep -q "10.1.0.2"'
+
 echo "== connections survive unrelated changes =="
 ns wan sh -c 'nc -l -p 7000 >/tmp/recv' &
 sleep 1
@@ -249,6 +312,24 @@ check "lists only red's translations" sh -c '! bgprouter cli -c "show ip nat tra
 check "clear ip nat translation vrf blue" sh -c 'bgprouter cli -c "clear ip nat translation vrf blue" | grep -q "[1-9][0-9]* translations cleared"'
 check "red's connections are left" sh -c 'bgprouter cli -c "show conntrack vrf red" | grep -q "^[1-9][0-9]* connections"'
 check "the global inside still translates" seen wan 10.2.0.1 ns srv ping -c1 -W2 10.2.0.2
+
+echo "== TFTP server =="
+mkdir -p /srv/tftp && head -c 300000 /dev/urandom >/srv/tftp/boot.img && echo "hostname phone" >/srv/tftp/phone.cfg
+cp /srv/tftp/phone.cfg /srv/tftp/other.cfg
+check "tftp-server lines" cfg -c "access-list 3 permit 10.9.9.0 0.0.0.255" -c "tftp-server /srv/tftp/boot.img" \
+  -c "tftp-server /srv/tftp/phone.cfg alias spa.cfg 1" -c "tftp-server /srv/tftp/other.cfg 3"
+tget() { _h=$1 _a=$2 _f=$3; shift 3; rm -f /tmp/tftp.got; ns $_h sh -c "cd /tmp && busybox-extras tftp $* -g -r $_f -l /tmp/tftp.got $_a"; }
+for i in 1 2 3 4 5 6 7 8 9 10; do tget srv 10.1.0.1 boot.img >/dev/null 2>&1 && break; sleep 0.5; done
+check "an inside host reads a file by its base name" cmp /srv/tftp/boot.img /tmp/tftp.got
+check "with a large block size" sh -c "rm -f /tmp/tftp.got; ip netns exec srv busybox-extras tftp -b 1400 -g -r /srv/tftp/boot.img -l /tmp/tftp.got 10.1.0.1 && cmp /srv/tftp/boot.img /tmp/tftp.got"
+check "over IPv6" sh -c "rm -f /tmp/tftp.got; ip netns exec srv busybox-extras tftp -g -r boot.img -l /tmp/tftp.got fd00:10::1 && cmp /srv/tftp/boot.img /tmp/tftp.got"
+check "the alias, permitted by access list 1" sh -c "rm -f /tmp/tftp.got; ip netns exec srv busybox-extras tftp -g -r spa.cfg -l /tmp/tftp.got 10.1.0.1 && grep -q phone /tmp/tftp.got"
+check "a client the access list does not permit is refused" sh -c "ip netns exec srv busybox-extras tftp -g -r other.cfg -l /tmp/tftp.no 10.1.0.1 2>&1 | grep -qi 'access violation'"
+check "an unpublished name is not found" sh -c "ip netns exec srv busybox-extras tftp -g -r /etc/passwd -l /tmp/tftp.no 10.1.0.1 2>&1 | grep -qi 'not found'"
+check "a write is refused" sh -c "ip netns exec srv busybox-extras tftp -p -l /srv/tftp/phone.cfg -r x 10.1.0.1 2>&1 | grep -qi 'read-only'"
+check "show tftp-server counts" sh -c 'bgprouter cli -c "show tftp-server" | tee /dev/stderr | grep -E "served [4-9], denied [2-9], not found [1-9]"'
+check "the running configuration" sh -c 'bgprouter cli -c "show running-config" | grep -qx "tftp-server /srv/tftp/phone.cfg alias spa.cfg 1"'
+check "no tftp-server: nothing listens on port 69" sh -c 'bgprouter cli -c "configure terminal" -c "no tftp-server /srv/tftp/boot.img" -c "no tftp-server /srv/tftp/phone.cfg" -c "no tftp-server /srv/tftp/other.cfg" -c "no access-list 3" -c end >/dev/null; sleep 1; ! netstat -lnu 2>/dev/null | grep -q ":69 "'
 
 echo "== removal =="
 check "remove all NAT" cfg -c "no ip nat hairpin" -c "no ip nat inside source" -c "no nat66 prefix" -c "no ip nat translation"

@@ -44,6 +44,11 @@ type MPLSConfig struct {
 	XDPMode      string          `json:"forwarding_xdp_mode,omitempty"` // auto (default), native, generic
 	AccelEntries int             `json:"forwarding_entries,omitempty"`  // size of the fast path's label map
 	IfBackends   []MPLSIfBackend `json:"interface_backends,omitempty"`
+
+	// LDP-IGP synchronization (ldp_igp_sync.go): interfaces with "no mpls ldp
+	// igp sync", and how long the IGP waits for LDP (milliseconds, 0: for ever).
+	IGPSyncOff      []string `json:"igp_sync_disabled,omitempty"`
+	IGPSyncHolddown int      `json:"igp_sync_holddown,omitempty"`
 }
 
 // LDPNeighbor holds per-neighbor settings, keyed by the neighbor's LSR ID.
@@ -94,6 +99,9 @@ func orDefault(v, d int) int {
 }
 
 func (c *MPLSConfig) validate() error {
+	if err := c.validateIGPSync(); err != nil { // ldp_igp_sync.go
+		return err
+	}
 	for _, a := range []struct{ name, v string }{{"router_id", c.RouterID}, {"transport_address", c.TransportAddress}} {
 		if a.v == "" {
 			continue

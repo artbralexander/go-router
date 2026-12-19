@@ -3,7 +3,8 @@
 # lists with object groups, port forwards and ranges, hairpin, NAT66, two VRFs
 # with the same inside subnet behind one WAN, a TCP connection that survives
 # unrelated reconfiguration, show and clear commands,
-# conntrack timeouts, route-map NAT and active FTP with the helper. Needs the lab image: docker compose build gorouter.
+# conntrack timeouts, route-map NAT, active FTP with the helper, checksum-neutral
+# NPTv6, pool allocation options, conntrack exclusion and the TFTP server. Needs the lab image: docker compose build gorouter.
 # Run it in your private Docker daemon (AGENTS.md).
 export MSYS_NO_PATHCONV=1
 cd "$(dirname "$0")"

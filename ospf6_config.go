@@ -18,6 +18,9 @@ type OSPF6Config struct {
 	Areas           []OSPF6AreaConf  `json:"areas,omitempty"`
 	IGPOptions                       // protocols area (igp_policy.go)
 	GR              *OSPFGRConfig    `json:"graceful_restart,omitempty"` // restarting side (igp_gr.go)
+
+	// MaxMetric is "max-metric router-lsa [on-startup S]" (ospf6_maxmetric.go).
+	MaxMetric *OSPFMaxMetric `json:"max_metric,omitempty"`
 }
 
 type OSPF6IfaceConf struct {

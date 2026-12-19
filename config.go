@@ -75,7 +75,10 @@ type Config struct {
 	Metrics   *MetricsConfig   `json:"metrics,omitempty"`          // monitoring: ip http metrics (metrics.go)
 	AAA       *AAAConfig       `json:"aaa,omitempty"`              // AAA area: RADIUS, TACACS+, method lists (aaa_config.go)
 
-	Redundancy *HAConfig `json:"redundancy,omitempty"` // HA: conntrack sync, vrrp delay (ctsync.go)
+	Redundancy *HAConfig  `json:"redundancy,omitempty"` // HA: conntrack sync, vrrp delay (ctsync.go)
+	KeyChains  []KeyChain `json:"key_chains,omitempty"` // protocols area: key chain (keychain.go)
+
+	TFTPServer *TFTPServerConfig `json:"tftp_server,omitempty"` // services: read-only TFTP server (tftp.go)
 
 	routerID netip.Addr
 	policy   *routePolicy
@@ -106,6 +109,9 @@ type BGPConfig struct {
 	// route-maps applied at origination: per network prefix and per redistributed protocol
 	NetworkRouteMap map[string]string `json:"network_route_maps,omitempty"`
 	RedistRouteMap  map[string]string `json:"redistribute_route_maps,omitempty"`
+
+	// more than one RPKI cache (bgp_rpki_multi.go)
+	RPKIServers []RPKIServer `json:"rpki_servers,omitempty"`
 
 	// PeerGroups are neighbor templates; a neighbor inherits every setting it
 	// leaves unset from its group.
@@ -202,6 +208,9 @@ type NeighborConfig struct {
 	RouteMapOut       string            `json:"route_map_out,omitempty"`
 	PrefixListIn      string            `json:"prefix_list_in,omitempty"`
 	PrefixListOut     string            `json:"prefix_list_out,omitempty"`
+	// FilterListIn/Out name as-path access lists: "neighbor X filter-list NAME in|out" (bgp_filterlist.go)
+	FilterListIn  string `json:"filter_list_in,omitempty"`
+	FilterListOut string `json:"filter_list_out,omitempty"`
 	// NoSendCommunity lists community types not sent: standard, extended, large
 	NoSendCommunity []string `json:"no_send_community,omitempty"`
 	Weight          uint32   `json:"weight,omitempty"`
@@ -267,6 +276,8 @@ type NeighborConfig struct {
 	Keepalive int `json:"keepalive,omitempty"`
 	// Shutdown administratively disables the neighbor.
 	Shutdown bool `json:"shutdown,omitempty"`
+	// ShutdownMessage is sent with the Cease (RFC 8203, bgp_shutdown_msg.go).
+	ShutdownMessage string `json:"shutdown_message,omitempty"`
 	// NextHopUnchanged keeps the received next hop on eBGP advertisements.
 	NextHopUnchanged bool `json:"next_hop_unchanged,omitempty"`
 	// AddPath sends multiple paths per prefix (RFC 7911): "" , "rx", "tx-all", "tx-best-per-as", "both".
@@ -291,6 +302,8 @@ type OSPFConfig struct {
 	Areas []OSPFAreaConf `json:"areas,omitempty"`
 	// GRHelperDisable turns off graceful restart helper mode (RFC 3623), on by default.
 	GRHelperDisable bool `json:"graceful_restart_helper_disable,omitempty"`
+	// LDPSync advertises the maximum metric on LDP links until LDP is up there (ldp_igp_sync.go).
+	LDPSync bool `json:"mpls_ldp_sync,omitempty"`
 
 	IGPOptions                // protocols area: redistribute options, default-information, passive default, distance (igp_policy.go)
 	MaxMetric  *OSPFMaxMetric `json:"max_metric,omitempty"`       // protocols area (igp_policy.go)
@@ -362,6 +375,8 @@ type ISISConfig struct {
 	Interfaces     []ISISIfaceConf `json:"interfaces"`
 	// RedistOptions: per protocol "metric N" and "route-map NAME" (protocols area, isis_redist.go).
 	RedistOptions map[string]IGPRedist `json:"redistribute_options,omitempty"`
+	RedistLevels  map[string]string    `json:"redistribute_levels,omitempty"`               // protocol -> level-1|level-2|level-1-2 (isis_levels.go)
+	LeakRouteMap  string               `json:"leak_level2_into_level1_route_map,omitempty"` // filters the L2-into-L1 leak (isis_levels.go)
 }
 
 type ISISIfaceConf struct {
@@ -619,6 +634,9 @@ func parseConfig(data []byte) (*Config, error) {
 	if err := c.validateISISRedist(); err != nil { // protocols area (isis_redist.go)
 		return nil, err
 	}
+	if err := c.validateISISLevels(); err != nil { // isis_levels.go
+		return nil, err
+	}
 	if err := c.validateISIS(); err != nil {
 		return nil, err
 	}
@@ -678,6 +696,12 @@ func (c *Config) validateServices() error {
 		return err
 	}
 	if err := validateIGPGR(c); err != nil { // IGP graceful restart (igp_gr.go)
+		return err
+	}
+	if err := validateKeyChains(c.KeyChains); err != nil { // protocols area (keychain.go)
+		return err
+	}
+	if err := validateOSPFKeyChains(c); err != nil { // ospf_keychain.go
 		return err
 	}
 	if err := validateQoS(c); err != nil { // QoS area (qos_config.go)
@@ -750,6 +774,9 @@ func (c *Config) validateServices() error {
 		}
 	}
 	if err := c.Conntrack.validate(); err != nil {
+		return err
+	}
+	if err := c.TFTPServer.validate(c); err != nil {
 		return err
 	}
 	if c.DHCP6 != nil {
@@ -848,6 +875,9 @@ func (c *Config) validatePolicy() error {
 		return err
 	}
 	c.policy = p
+	if err := c.validateFilterLists(p); err != nil { // bgp_filterlist.go
+		return err
+	}
 	rm := func(where, name string) error {
 		if _, ok := p.rm[name]; name != "" && !ok {
 			return fmt.Errorf("%s: route-map %q is not defined", where, name)
