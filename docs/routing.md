@@ -464,6 +464,11 @@ and [ospf_pkt.go](../ospf_pkt.go) implement RFC 2328 and the NSSA of RFC 3101:
 - `auto-cost reference-bandwidth` derives the cost of interfaces without a configured
   cost from the kernel's link speed ([ospf_autocost.go](../ospf_autocost.go)); unknown
   speeds count as 10 Mbit/s. Without it the cost stays 10.
+- `timers throttle spf|lsa` and `timers lsa arrival` ([ospf_throttle.go](../ospf_throttle.go),
+  OSPFv2 and OSPFv3) replace the one-second timer by an event-driven schedule with
+  the IOS exponential back-off (START, then HOLD, doubling to MAX; reset after twice MAX
+  without a run). A wake-up timer runs the pending SPF or origination pass under the
+  instance lock; without the commands the engine behaves exactly as before.
 - Not implemented: virtual links, demand circuits, opaque LSAs (graceful restart, TE),
   point-to-multipoint and NBMA networks.
 

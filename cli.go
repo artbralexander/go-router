@@ -1056,6 +1056,7 @@ func (c *cliCtx) showOSPF() error {
 		fmt.Fprintf(c.out, "%s\n", role)
 	}
 	ospfQoLLines(c.out, st.DefaultOriginate, st.MaxMetric) // protocols area (ios_protocols.go)
+	ospfSPFLines(c, st.SPF)                                // ospf_throttle.go
 	if len(st.Areas) == 0 {
 		fmt.Fprintf(c.out, " Area %s: %d interfaces, %d neighbors, %d LSAs, %d routes\n",
 			st.Area, len(st.Interfaces), len(st.Neighbors), len(st.LSDB), len(st.Routes))

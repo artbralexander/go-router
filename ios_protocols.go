@@ -121,6 +121,7 @@ func renderIGPOptions(w func(depth int, f string, a ...any), o *IGPOptions) {
 	if o.RefBandwidth != 0 {
 		w(1, "auto-cost reference-bandwidth %d", o.RefBandwidth)
 	}
+	renderThrottle(w, o) // ospf_throttle.go
 }
 
 // renderOSPFv2 renders the OSPFv2-only lines of this area.
@@ -182,6 +183,7 @@ func addProtocolGrammar(g map[string]*cliNode) {
 					return nil
 				})))
 		root.children = append(root.children, autoCostGrammar(opts)) // ospf_autocost.go
+		root.children = append(root.children, throttleGrammar(opts)) // ospf_throttle.go
 		pi := childNamed(root, "passive-interface")
 		for _, p := range pi.children {
 			apply := p.apply

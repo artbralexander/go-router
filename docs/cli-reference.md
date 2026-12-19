@@ -386,6 +386,14 @@ router-LSAs with maximum metric` while `max-metric router-lsa` is in effect. The
 `GET /api/ospf` has `default_originate` and `max_metric`, that of `GET /api/ospf6`
 `default_originate`.
 
+Both also print the SPF schedule: with `timers throttle spf` the initial delay, hold and
+maximum wait (`Initial SPF schedule delay 50 msecs`, ...) and `Current SPF hold time` while
+the back-off is raised; otherwise `SPF runs on the one-second timer`. Then the LSA throttle
+timers when configured, `Minimum LSA arrival N msecs`, when SPF last ran and how long it
+took, a pending run (`SPF scheduled to run in N msecs`) and `SPF algorithm executed N
+times`. JSON: `spf` (`throttle_spf`, `throttle_lsa`, `lsa_arrival_ms`, `spf_runs`,
+`spf_last_ago_ms`, `spf_last_duration_us`, `spf_current_hold_ms`, `spf_pending_in_ms`).
+
 ## IS-IS
 
 | Command | Shows |

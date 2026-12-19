@@ -1460,9 +1460,13 @@ router ospf 1
  distance 115
  max-metric router-lsa [on-startup 300]
  auto-cost reference-bandwidth 100000         ! Mbit/s; cost = reference / link speed
+ timers throttle spf 50 200 5000              ! ms: initial delay, hold, maximum wait
+ timers throttle lsa 0 100 5000               ! ms: per LSA
+ timers lsa arrival 100                       ! ms between accepted copies of one LSA
 !
 ipv6 router ospf 1
  auto-cost reference-bandwidth 100000
+ timers throttle spf 50 200 5000
  passive-interface default
  redistribute static metric-type 1 route-map MAP
  default-information originate always metric 10
@@ -1508,11 +1512,33 @@ ipv6 router ospf 1
   router of the domain. A change is applied in place (new router LSAs, no adjacency
   reset); the speed is read when the interface opens and at each configuration change,
   not when the link renegotiates. `show ip ospf interface` shows the cost.
+- **`timers throttle spf START HOLD MAX`** (milliseconds, 0-600000, OSPFv2 and OSPFv3,
+  IOS XE and FRR syntax) makes SPF event driven with exponential back-off: the first
+  change after a quiet period runs SPF START ms later; the next run comes at least HOLD
+  ms after the previous one, and each further run while changes keep arriving doubles
+  that wait up to MAX. After twice MAX without a run the back-off starts over. HOLD must
+  not exceed MAX. Without the command SPF runs on the engine's one-second timer, as
+  before. Small values converge faster; larger ones protect the CPU during churn (a
+  flapping link far away). `show ip ospf` shows the timers, the hold now in force and
+  how often SPF ran.
+- **`timers throttle lsa START HOLD MAX`** (milliseconds) does the same for each LSA the
+  router originates: changes are collected for START ms, then one LSA is originated
+  again no sooner than HOLD ms after its previous instance, doubling to MAX while it
+  keeps changing. Without it, origination runs on the one-second timer and one LSA is
+  originated at most every 5 seconds (RFC 2328 MinLSInterval). A newer copy of our own
+  LSA from a neighbour is still answered at once.
+- **`timers lsa arrival MS`** (0-600000) is the minimum interval between two accepted
+  instances of the same LSA from a neighbour (RFC 2328 MinLSArrival, default 1000 ms);
+  a copy that comes sooner is dropped and the neighbour retransmits it. Set it below the
+  neighbours' LSA hold time, or their throttled LSAs are refused.
+- All three are applied without restarting the process or resetting adjacencies.
 
 JSON: `networks` (`prefix`, `area`), `passive_interface_default`,
 `no_passive_interfaces`, `redistribute_options` (per protocol: `metric`,
 `metric_type`, `route_map`), `default_information` (`always`, `metric`,
-`metric_type`, `route_map`), `distance`, `auto_cost_reference_bandwidth` and, for OSPFv2, `max_metric`
+`metric_type`, `route_map`), `distance`, `auto_cost_reference_bandwidth`,
+`timers_throttle_spf` and `timers_throttle_lsa` (`start`, `hold`, `max`),
+`timers_lsa_arrival` and, for OSPFv2, `max_metric`
 (`administrative` or `on_startup`). Every referenced route-map must exist.
 
 ## OSPFv3

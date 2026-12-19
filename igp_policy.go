@@ -43,6 +43,10 @@ type IGPOptions struct {
 	Distance int `json:"distance,omitempty"`
 	// RefBandwidth is "auto-cost reference-bandwidth" in Mbit/s (0: cost 10; ospf_autocost.go).
 	RefBandwidth uint32 `json:"auto_cost_reference_bandwidth,omitempty"`
+	// timers throttle spf|lsa, timers lsa arrival (milliseconds; ospf_throttle.go)
+	SPFThrottle *OSPFThrottleTimers `json:"timers_throttle_spf,omitempty"`
+	LSAThrottle *OSPFThrottleTimers `json:"timers_throttle_lsa,omitempty"`
+	LSAArrival  *int                `json:"timers_lsa_arrival,omitempty"`
 }
 
 // passiveByDefault reports whether "passive-interface default" makes the
@@ -84,6 +88,9 @@ type OSPFMaxMetric struct {
 const ospfMaxLinkMetric = 0xffff
 
 func (o *IGPOptions) validate(proto string, c *Config) error {
+	if err := o.validateThrottle(); err != nil { // ospf_throttle.go
+		return fmt.Errorf("%s: %v", proto, err)
+	}
 	for p, r := range o.RedistOptions {
 		if !slices.Contains(redistProtos, p) || p == proto {
 			return fmt.Errorf("%s: redistribute %s: unknown protocol", proto, p)

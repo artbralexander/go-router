@@ -69,7 +69,8 @@ type OSPF struct {
 	redist   map[netip.Prefix]igpExternal
 	routes   map[netip.Prefix]*Route
 	rx       chan ospfRx
-	qol      ospfQoL // protocols area: policy, default origination, max-metric (igp_policy.go)
+	qol      ospfQoL       // protocols area: policy, default origination, max-metric (igp_policy.go)
+	thr      ospfThrottler // timers throttle spf/lsa (ospf_throttle.go)
 
 	bfd       *BFD
 	ctx       context.Context
@@ -295,10 +296,12 @@ func (o *OSPF) Run(ctx context.Context) error {
 		case p := <-o.rx:
 			o.mu.Lock()
 			o.receive(p)
+			o.throttleKick() // ospf_throttle.go
 			o.mu.Unlock()
 		case <-redistCh:
 			o.mu.Lock()
 			o.updateRedist()
+			o.throttleKick()
 			o.mu.Unlock()
 		case <-tick.C:
 			o.mu.Lock()
@@ -442,13 +445,7 @@ func (o *OSPF) timers() {
 		}
 		o.spfDirty = true
 	}
-	if o.dirty {
-		o.originateAll()
-	}
-	if o.spfDirty {
-		o.spfDirty = false
-		o.spf()
-	}
+	o.runPending() // originate and run SPF, now or when throttling allows (ospf_throttle.go)
 }
 
 func (o *OSPF) inAnyRxmt(k lsaKey) bool {
@@ -1087,7 +1084,7 @@ func (o *OSPF) recvLSU(n *ospfNbr, b []byte) {
 		}
 		switch {
 		case cmp > 0:
-			if ours != nil && time.Since(ours.at) < minLSArrival && ours.baseAge != maxAge {
+			if ours != nil && time.Since(ours.at) < lsaArrival(&o.cfg.IGPOptions) && ours.baseAge != maxAge {
 				continue
 			}
 			o.removeFromRxmt(l.lsaKey)
@@ -1396,7 +1393,7 @@ func (o *OSPF) originateOpts(k lsaKey, opts uint8, body []byte) bool {
 	if own != nil && cur == own && bytes.Equal(own.body(), body) && own.Options == opts && own.Age() < lsRefreshTime {
 		return true
 	}
-	if t, ok := o.lastOrig[k]; ok && time.Since(t) < minLSInterval {
+	if t, ok := o.lastOrig[k]; ok && !o.thr.lsaAllowed(o.cfg.LSAThrottle, k, t, time.Now()) { // ospf_throttle.go
 		return false
 	}
 	seq := initialSeq
@@ -1409,6 +1406,7 @@ func (o *OSPF) originateOpts(k lsaKey, opts uint8, body []byte) bool {
 	l := buildLSA(k, opts, seq, body)
 	o.own[k] = l
 	o.lastOrig[k] = time.Now()
+	o.thr.lsaOriginated(o.cfg.LSAThrottle, k, o.lastOrig[k])
 	o.removeFromRxmt(k)
 	o.install(l)
 	o.flood(l, nil)
@@ -1511,14 +1509,15 @@ type OSPFStatus struct {
 	ASBR       bool                 `json:"asbr,omitempty"`
 	Areas      []OSPFAreaStatus     `json:"areas,omitempty"`
 	// protocols area: links advertised with the maximum metric, default originated
-	MaxMetric        bool `json:"max_metric,omitempty"`
-	DefaultOriginate bool `json:"default_originate,omitempty"`
+	MaxMetric        bool           `json:"max_metric,omitempty"`
+	DefaultOriginate bool           `json:"default_originate,omitempty"`
+	SPF              *OSPFSPFStatus `json:"spf,omitempty"` // ospf_throttle.go
 }
 
 func (o *OSPF) Status() OSPFStatus {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	st := OSPFStatus{RouterID: u32ToAddr(o.rid).String(), Area: u32ToAddr(o.area).String()}
+	st := OSPFStatus{RouterID: u32ToAddr(o.rid).String(), Area: u32ToAddr(o.area).String(), SPF: o.thr.status(&o.cfg.IGPOptions)}
 	for _, i := range o.ifaces {
 		dead := o.deadFor(i)
 		t := "broadcast"
