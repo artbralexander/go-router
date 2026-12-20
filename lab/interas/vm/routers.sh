@@ -49,9 +49,12 @@ start_router() {
     sleep 2
     vtysh -N $r -f /etc/frr/$r/frr.conf >/var/log/vtysh-$r.log 2>&1 || { echo "vtysh $r failed:"; tail -5 /var/log/vtysh-$r.log; }
   else
-    gocfg $r > /etc/ia/$r.cfg
+    # one directory per router: the configuration archive (and the last known good
+    # configuration a failed load falls back to) lives next to the file
+    # (emptied first, so a failed load cannot fall back to an earlier scenario's)
+    rm -rf /etc/ia/$r; mkdir -p /etc/ia/$r; gocfg $r > /etc/ia/$r/$r.cfg
     # ip netns exec execs the daemon, so $! is its pid (a shell function would fork)
-    ip netns exec $r bgprouter -config /etc/ia/$r.cfg >>/var/log/ia-$r.log 2>&1 </dev/null &
+    ip netns exec $r bgprouter -config /etc/ia/$r/$r.cfg >>/var/log/ia-$r.log 2>&1 </dev/null &
     echo $! > /tmp/ia-$r.pid
   fi
 }
