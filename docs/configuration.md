@@ -1034,6 +1034,20 @@ Changing only the text of a neighbor that is already shut down sends nothing. A
 communication received from a neighbor (with Cease subcode 2 or 4) is logged and shown as
 `Last reset: Cease (subcode 2): "TEXT"` in `show ip bgp neighbors`.
 
+```
+router bgp 64500
+ no bgp fast-external-fallover
+```
+
+`bgp fast-external-fallover` is on by default, as on IOS: when the interface of a directly
+connected eBGP session goes down (shut, carrier lost or deleted), the session is reset at
+once instead of when the hold timer expires, so its routes are withdrawn within a second.
+Multihop eBGP (`ebgp-multihop` above 1, `ttl-security` above 1) and iBGP sessions are not
+affected; they wait for the hold timer or BFD. `no bgp fast-external-fallover` (JSON
+`"no_fast_external_fallover": true` in `bgp`, or in a VRF's `bgp`) keeps the sessions up
+across short link flaps. It changes in place. The reset is logged at info level
+(`interface down: resetting the directly connected eBGP session (fast-external-fallover)`).
+
 ### BGP address-family activation
 
 The families a session carries follow IOS:

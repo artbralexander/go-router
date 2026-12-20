@@ -185,6 +185,9 @@ func (c *cliCtx) showBGPLabels(fam string) error {
 			}
 		}
 		nh := r.NextHop
+		if v := vrfOf[r.RD]; local && v != "" {
+			out = "nolabel(" + v + ")" // IOS marks a VRF's own routes so
+		}
 		if local {
 			nh = "0.0.0.0"
 			if strings.Contains(r.Prefix, ":") {

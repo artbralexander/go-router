@@ -68,6 +68,9 @@ The code is in [bgp.go](../bgp.go) (sessions), [bgp_rib.go](../bgp_rib.go) (RIB)
   ([configuration.md](configuration.md#bgp-address-family-activation)). The OPEN offers
   exactly those families, and the session carries the ones both sides offer; a change
   resets the session. A neighbor in no family does not connect.
+- Fast external fallover (`bgp fast-external-fallover`, on by default as on IOS): a
+  directly connected eBGP session is reset as soon as its interface goes down, instead of
+  after the hold time ([configuration.md](configuration.md#bgp)).
 - The router listens on `:179` and also dials out every `connect-retry` seconds, unless
   the neighbor is `passive`. A connection collision is resolved by router ID; with
   equal router IDs, the connection opened by the side with the higher AS is kept

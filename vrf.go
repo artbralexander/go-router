@@ -477,12 +477,13 @@ func (f *vrfFIB) prep(r *Route) (*Route, error) {
 		return r, nil
 	}
 	if !f.mpls && (f.on == nil || !f.on.Load()) {
-		f.warnOnce("mpls", "VPN routes are not installed: the kernel does not forward MPLS (CONFIG_MPLS_ROUTING; see show mpls forwarding-table)")
+		f.noteOnce(slog.LevelWarn, "mpls", "VPN routes are not installed: the kernel does not forward MPLS (CONFIG_MPLS_ROUTING; see show mpls forwarding-table)")
 		return nil, fmt.Errorf("%w: kernel MPLS routing (CONFIG_MPLS_ROUTING) not available", errFIBSkipped)
 	}
 	paths := f.global.Transport(r.NextHop)
 	if len(paths) == 0 {
-		f.warnOnce("nh "+r.NextHop.String(), "VPN routes are not installed: no label switched path to their next hop", "nexthop", r.NextHop)
+		// normal while the IGP or LDP converges: not a warning
+		f.noteOnce(slog.LevelInfo, "nh "+r.NextHop.String(), "VPN routes are not installed: no label switched path to their next hop", "nexthop", r.NextHop)
 		return nil, fmt.Errorf("%w: no label switched path to VPN next hop %s", errFIBSkipped, r.NextHop)
 	}
 	delete(f.warned, "nh "+r.NextHop.String())
@@ -499,8 +500,8 @@ func (f *vrfFIB) prep(r *Route) (*Route, error) {
 	return &cp, nil
 }
 
-// warnOnce logs why VPN routes are skipped, once per reason until it clears.
-func (f *vrfFIB) warnOnce(key, msg string, args ...any) {
+// noteOnce logs why VPN routes are skipped, once per reason until it clears.
+func (f *vrfFIB) noteOnce(level slog.Level, key, msg string, args ...any) {
 	if f.warned[key] {
 		return
 	}
@@ -508,7 +509,7 @@ func (f *vrfFIB) warnOnce(key, msg string, args ...any) {
 		f.warned = map[string]bool{}
 	}
 	f.warned[key] = true
-	slog.Warn(msg, append([]any{"proto", "vrf", "vrf", f.name}, args...)...)
+	slog.Log(context.Background(), level, msg, append([]any{"proto", "vrf", "vrf", f.name}, args...)...)
 }
 
 func (f *vrfFIB) Replace(r *Route) error {

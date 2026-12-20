@@ -4,14 +4,17 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"os"
 	"reflect"
 	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // Inter-AS MPLS with BGP labels (bgp_labels.go, mpls_bgp.go): option B label
@@ -598,7 +601,7 @@ func TestCLIShowBGPLabels(t *testing.T) {
 	wantLines(t, cliRun(t, c, out, "show bgp vpnv4 unicast all labels"),
 		"Network      Next Hop   In label/Out label",
 		"Route Distinguisher: 64500:100 (red)",
-		"10.3.3.0/24  0.0.0.0    1000/nolabel",
+		"10.3.3.0/24  0.0.0.0    1000/nolabel(red)",
 		"Route Distinguisher: 64501:100",
 		"10.1.1.0/24  192.0.2.2  17/38")
 	wantLines(t, cliRun(t, c, out, "show bgp ipv4 unicast labels"),
@@ -724,5 +727,112 @@ func TestBGPVPNv6Scenarios(t *testing.T) {
 	lf6.sync([]bgpLocalLabel{{Label: 600, N: vpnRoute(t, "64501:1", "2001:db8:6::/48"), NH: ip("10.255.1.1"), Out: []uint32{42}}})
 	if e := lf6.entries(); len(e) != 1 || !slices.Equal(e[0].Paths[0].Out, []uint32{55, 77, 42}) || e[0].RD != "64501:1" {
 		t.Fatalf("VPNv6 swap over LU %+v", e)
+	}
+}
+
+// The configuration lines the inter-AS lab (lab/interas) uses parse and render
+// back unchanged.
+func TestInterASConfigLines(t *testing.T) {
+	text := `hostname pe1
+router-id 10.255.0.1
+ipv6 unicast-routing
+!
+interface Loopback0
+ ip address 10.255.0.1 255.255.255.255
+ ipv6 address 2001:db8:ff::1/128
+!
+interface eth1
+ ip address 192.0.2.1 255.255.255.0
+ mpls bgp forwarding
+!
+router bgp 64500
+ bgp default ipv4-unicast
+ no bgp default route-target filter
+ no bgp fast-external-fallover
+ neighbor 192.0.2.2 remote-as 64501
+ neighbor 10.255.1.1 remote-as 64501
+ neighbor 10.255.1.1 ebgp-multihop 255
+ neighbor 10.255.1.1 update-source Loopback0
+ neighbor 10.255.0.2 remote-as 64500
+ neighbor 10.255.0.2 update-source Loopback0
+ address-family ipv4 unicast
+  network 10.255.0.1 mask 255.255.255.255
+  neighbor 192.0.2.2 activate
+  neighbor 192.0.2.2 send-label
+  neighbor 10.255.0.2 activate
+  neighbor 10.255.0.2 send-label
+  neighbor 10.255.0.2 next-hop-self
+ exit-address-family
+ address-family ipv6 unicast
+  network 2001:db8:ff::1/128
+  neighbor 192.0.2.2 activate
+  neighbor 192.0.2.2 send-label
+  neighbor 10.255.0.2 activate
+  neighbor 10.255.0.2 send-label
+  neighbor 10.255.0.2 next-hop-self
+ exit-address-family
+ address-family vpnv4 unicast
+  neighbor 10.255.1.1 activate
+  neighbor 10.255.1.1 next-hop-unchanged
+ exit-address-family
+ address-family vpnv6 unicast
+  neighbor 10.255.1.1 activate
+  neighbor 10.255.1.1 next-hop-unchanged
+ exit-address-family
+!
+end
+`
+	c, err := parseIOS(text)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !c.BGP.NoRTFilter || !c.BGP.NoFastExternalFallover || !slices.Equal(c.MPLSBGPForwarding, []string{"eth1"}) {
+		t.Fatalf("parsed %+v", c.BGP)
+	}
+	nb := map[string]NeighborConfig{}
+	for _, n := range c.BGP.Neighbors {
+		nb[n.Address] = n
+	}
+	if !nb["10.255.0.2"].NextHopSelf || !nb["10.255.1.1"].NextHopUnchanged || nb["192.0.2.2"].SendLabel["ipv6"] == "" {
+		t.Fatalf("neighbors %+v", nb)
+	}
+	c2, err := parseIOS(renderIOS(c))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a, b := renderIOS(c), renderIOS(c2); a != b {
+		t.Fatalf("round trip:\n%s\n---\n%s", a, b)
+	}
+}
+
+// fast-external-fallover: an interface going down resets the directly
+// connected eBGP sessions over it, not multihop or iBGP ones, and not when off.
+func TestBGPFastExternalFallover(t *testing.T) {
+	b, sa, sb, si := labelRig(t)
+	sb.peer.cfg.EBGPMultihop = 255
+	conns := map[*session]net.Conn{}
+	for _, s := range []*session{sa, sb, si} {
+		c1, c2 := net.Pipe()
+		t.Cleanup(func() { c1.Close(); c2.Close() })
+		s.conn, s.ifindex, conns[s] = c1, 2, c2
+	}
+	closed := func(s *session) bool {
+		conns[s].SetReadDeadline(time.Now().Add(50 * time.Millisecond))
+		_, err := conns[s].Read(make([]byte, 1))
+		return err != nil && !errors.Is(err, os.ErrDeadlineExceeded)
+	}
+	b.fastFallover(3) // another interface
+	if closed(sa) {
+		t.Fatal("reset for another interface")
+	}
+	b.cfg.NoFastExternalFallover = true
+	b.fastFallover(2)
+	if closed(sa) {
+		t.Fatal("reset with no bgp fast-external-fallover")
+	}
+	b.cfg.NoFastExternalFallover = false
+	b.fastFallover(2)
+	if !closed(sa) || closed(sb) || closed(si) {
+		t.Fatalf("direct eBGP reset %v, multihop %v, iBGP %v", closed(sa), closed(sb), closed(si))
 	}
 }

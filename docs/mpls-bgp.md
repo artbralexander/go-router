@@ -28,7 +28,9 @@ LDP is described in [mpls.md](mpls.md), VRFs and VPN routes in [vrf-vpn.md](vrf-
   interfaces its labelled packets arrive on, or `mpls ip`.
 - **VRFs follow the kernel.** A VRF started before MPLS was available installs its VPN label
   and its VPN routes as soon as it is, without a restart. A VPN route that cannot be
-  installed is logged once per reason (`VPN routes are not installed: ...`).
+  installed is logged once per reason (`VPN routes are not installed: ...`): a warning when
+  the kernel has no MPLS, at info level while there is no path to the next hop yet, which
+  is normal while the IGP, LDP or labeled unicast converges.
 - **Labels for routes passed on (option B, BGP-LU transit).** A VPNv4/VPNv6 or labeled
   unicast route learned from a neighbor and advertised with this router as next hop (eBGP,
   where next-hop-self is the default, or iBGP with `next-hop-self`) gets a label of this

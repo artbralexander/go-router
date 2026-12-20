@@ -182,6 +182,10 @@ type BGPConfig struct {
 	// routes whose route targets no local VRF imports (an inter-AS option B ASBR
 	// without VRFs). By default they are dropped (bgp_labels.go).
 	NoRTFilter bool `json:"no_route_target_filter,omitempty"`
+	// NoFastExternalFallover is "no bgp fast-external-fallover": directly
+	// connected eBGP sessions wait for the hold timer when their interface goes
+	// down, instead of being reset at once (bgp_fallover.go).
+	NoFastExternalFallover bool `json:"no_fast_external_fallover,omitempty"`
 }
 
 type ListenRange struct {

@@ -1337,6 +1337,10 @@ func buildIOSGrammar() map[string]*cliNode {
 				kw("compare-routerid", "Compare router-id for identical EBGP paths").set(func(b *iosB, _ []string) error { b.c.BGP.CompareRouterID = true; return nil }),
 				kw("med", "MED attribute",
 					kw("missing-as-worst", "Treat missing MED as the least preferred one").set(func(b *iosB, _ []string) error { b.c.BGP.MEDMissingAsWorst = true; return nil }))),
+			kw("fast-external-fallover", "Reset directly connected eBGP sessions at once when their link goes down (default)").negatable().set(func(b *iosB, t []string) error {
+				b.c.BGP.NoFastExternalFallover = t[0] == "no"
+				return nil
+			}),
 			kw("default", "Configure BGP defaults",
 				kw("ipv4-unicast", "Activate neighbors in IPv4 unicast by default (\"no\": only where activated)").negatable().set(func(b *iosB, t []string) error {
 					on := t[0] != "no"
@@ -2717,6 +2721,9 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 		}
 		if bg.NoRTFilter { // bgp_labels.go
 			w(1, "no bgp default route-target filter")
+		}
+		if bg.NoFastExternalFallover { // bgp_fallover.go
+			w(1, "no bgp fast-external-fallover")
 		}
 		if bg.Listen != "" && bg.Listen != ":179" {
 			w(1, "bgp listen %s", bg.Listen)

@@ -313,7 +313,7 @@ See [multi-wan.md](multi-wan.md) and [vrrp.md](vrrp.md).
 | `show bgp ipv4 vpn neighbors X:X::X advertised-routes` | Routes advertised to the neighbor (after outbound policy) |
 | `show bgp vpnv4 unicast` | IOS spelling of `show bgp ipv4 vpn` |
 | `show bgp vpnv4 unicast all` | Every VPNv4 route, all route distinguishers |
-| `show bgp vpnv4 unicast all labels` | Per route distinguisher (with the local VRF that has it) and best path: In label (the VRF's label for a route exported here, this router's own label for a route it passes on with next hop self, `nolabel`) and Out label (received with the route) |
+| `show bgp vpnv4 unicast all labels` | Per route distinguisher (with the local VRF that has it) and best path: In label (the VRF's label for a route exported here, this router's own label for a route it passes on with next hop self, `nolabel`) and Out label (received with the route; `nolabel(VRF)` for a route the local VRF exports, as on IOS) |
 | `show bgp ipv6` | Address family |
 | `show bgp ipv6 unicast` | Address Family modifier |
 | `show bgp ipv6 unicast summary` | Summary of BGP neighbor status |

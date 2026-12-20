@@ -39,7 +39,7 @@ echo "=== MPLS BGP VM TEST START $(uname -r)"
 sh $here/setup.sh
 
 echo "== no IGP, no LDP"
-wait_for 30 "show mpls says LDP is not configured" "cli 'show mpls ldp neighbor' 2>&1 | grep -qi 'not configured' || [ -z \"\$(cli 'show mpls ldp neighbor')\" ]"
+wait_for 30 "no LDP: show mpls ldp neighbor has none" "cli 'show mpls ldp neighbor' 2>&1 | grep -qiE 'not configured|No LDP neighbors'"
 wait_for 30 "kernel MPLS table is open without LDP" "[ \$(cat /proc/sys/net/mpls/platform_labels) -gt 0 ]"
 for i in paa pba c1a c2a; do
   wait_for 30 "labelled input on $i (automatic mpls bgp forwarding)" "[ \$(cat /proc/sys/net/mpls/conf/$i/input) = 1 ]"
@@ -69,18 +69,17 @@ capture pb/to-gw mpls "ns h2 ping -c2 192.168.1.10" > /tmp/b-in.txt
 wait_for 1 "on the wire from PB: GW's label $LB" "grep -q 'MPLS (label $LB,.*ICMP echo request' /tmp/b-in.txt"
 capture pa/to-gw mpls "ns h2 ping -c2 192.168.1.10" > /tmp/b-out.txt
 wait_for 1 "on the wire to PA: PA's label 1100" "grep -q 'MPLS (label 1100,.*ICMP echo request' /tmp/b-out.txt"
-echo "== option B, VPNv6 (6VPE over the IPv4 eBGP sessions)"
+echo "== option B, VPNv6 over IPv6 eBGP sessions"
+for n in fd00:21::2 fd00:22::2; do
+  wait_for 60 "BGP session with $n" "cli 'show bgp summary' | grep '^$n ' | awk '{print \$7}' | grep -qE '^[0-9]+\$'"
+done
 wait_for 60 "GW has PA's VPNv6 route with label 1101" "cli 'show bgp vpnv6 unicast all labels' | grep -E '^ *fd00:1::/64' | grep -q 1101"
 LB6=$(in_label 'show bgp vpnv6 unicast all labels' fd00:1::/64)
 echo "    GW's label for 64500:1:fd00:1::/64: $LB6"
-wait_for 30 "PB learned fd00:1::/64 with GW's label and an IPv4-mapped next hop" "v pb show bgp ipv6 vpn fd00:1::/64 | grep -q 'Remote label: $LB6' && v pb show bgp ipv6 vpn fd00:1::/64 | grep -q '::ffff:10.2.2.1'"
-wait_for 10 "kernel swaps $LB6 for 1101 toward PA" "ip -f mpls route show $LB6 | grep -q 'as to 1101 via inet 10.2.1.2'"
+wait_for 30 "PB learned fd00:1::/64 with GW's label, next hop GW's IPv6 address" "v pb show bgp ipv6 vpn fd00:1::/64 | grep -q 'Remote label: $LB6' && v pb show bgp ipv6 vpn fd00:1::/64 | grep -q 'fd00:22::1'"
+wait_for 10 "kernel swaps $LB6 for 1101 toward PA over IPv6" "ip -f mpls route show $LB6 | grep -q 'as to 1101 via inet6 fd00:21::2'"
 wait_for 30 "GW's vrf red: IPv6 routes from PA and PB with their VPN labels" "ip -6 route show vrf red fd00:1::/64 | grep -q 'encap mpls  1101' && ip -6 route show vrf red fd00:2::/64 | grep -q 'encap mpls  1201'"
-wait_for 30 "PA and PB received labels for the IPv6 routes" "[ -n \"\$(rlabel pa ipv6\ vpn fd00:2::/64)\" ] && [ -n \"\$(rlabel pa ipv6\ vpn fd00:3::/64)\" ] && [ -n \"\$(rlabel pb ipv6\ vpn fd00:3::/64)\" ]"
-frr6 pb red fd00:1::/64 $LB6 10.2.2.1 to-gw
-frr6 pa red fd00:2::/64 $(rlabel pa "ipv6 vpn" fd00:2::/64) 10.2.1.1 to-gw
-frr6 pa red fd00:3::/64 $(rlabel pa "ipv6 vpn" fd00:3::/64) 10.2.1.1 to-gw
-frr6 pb red fd00:3::/64 $(rlabel pb "ipv6 vpn" fd00:3::/64) 10.2.2.1 to-gw
+wait_for 60 "PB installed fd00:1::/64 with GW's label" "ns pb ip -6 route show vrf red fd00:1::/64 | grep -q 'encap mpls  $LB6 '"
 wait_for 30 "h2 -> h1 IPv6 across the option B ASBR" "ns h2 ping -6 -c2 -W2 fd00:1::10"
 wait_for 30 "h1 -> h2 IPv6" "ns h1 ping -6 -c2 -W2 fd00:2::10"
 capture pb/to-gw mpls "ns h2 ping -6 -c2 fd00:1::10" > /tmp/b6-in.txt
@@ -134,7 +133,7 @@ wait_for 5 "show mpls forwarding-table lists the LU pop" "cli 'show mpls forward
 
 echo "== option C, VPNv6 (6VPE through labeled unicast)"
 wait_for 60 "GW's vrf blue: PC1's IPv6 route via the LU path, VPN label 1301" "ip -6 route show vrf blue fd00:5::/64 | grep -q 'encap mpls  1301' && ip -6 route show vrf blue fd00:5::/64 | grep -q '10.3.1.2'"
-wait_for 30 "PC1 learned GW's IPv6 route (IPv4-mapped next hop of GW's loopback)" "v pc1 show bgp ipv6 vpn fd00:4::/64 | grep -q '::ffff:10.255.1.1' && [ -n \"\$(rlabel pc1 ipv6\ vpn fd00:4::/64)\" ]"
+wait_for 30 "PC1 learned GW's IPv6 route (IPv4-mapped next hop of GW's loopback, printed in hex)" "v pc1 show bgp ipv6 vpn fd00:4::/64 | grep -q '::ffff:aff:101' && [ -n \"\$(rlabel pc1 ipv6\ vpn fd00:4::/64)\" ]"
 frr6 pc1 blue fd00:4::/64 $(rlabel pc1 "ipv6 vpn" fd00:4::/64) 10.3.1.1 to-gw
 wait_for 30 "h4 (GW vrf blue) -> h5 IPv6" "ns h4 ping -6 -c2 -W2 fd00:5::10"
 wait_for 30 "h5 -> h4 IPv6" "ns h5 ping -6 -c2 -W2 fd00:4::10"

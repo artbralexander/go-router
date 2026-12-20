@@ -64,7 +64,7 @@ for n in p1 p2 pe3; do
   wait_for 30 "FRR $n sees us operational" "v $n show mpls ldp neighbor | grep '10.255.0.1 ' | grep -q OPERATIONAL"
 done
 wait_for 30 "FRR pe2 sees the targeted session" "v pe2 show mpls ldp neighbor | grep '10.255.0.1 ' | grep -q OPERATIONAL"
-wait_for 5 "show mpls interfaces" "[ \$(cli 'show mpls interfaces' | grep -c 'Yes (ldp) *Yes') = 3 ]"
+wait_for 5 "show mpls interfaces" "[ \$(cli 'show mpls interfaces' | grep -c 'Yes (ldp) .* Yes\$') = 3 ]"
 
 echo "== bindings and forwarding table"
 wait_for 60 "PE2's loopback has two equal paths with labels" "[ \$(ip route show $PE2 | grep -c 'encap mpls') = 2 ]"

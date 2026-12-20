@@ -28,9 +28,11 @@ func bgpFixed(c *BGPConfig) string {
 	x.HoldTime, x.ConnectRetry, x.MaximumPathsEBGP, x.MaximumPathsIBGP = 0, 0, 0, 0
 	x.AlwaysCompareMED, x.DeterministicMED, x.ASPathIgnore = false, false, false
 	x.ASPathMultipathRelax, x.CompareRouterID, x.MEDMissingAsWorst = false, false, false
-	x.Distance = nil           // updated in place (bgp_qol.go)
-	x.GracefulShutdown = false // updated in place (bgp_gshut.go)
-	x.SelectDeferTime = 0      // read at startup only (bgp_grrestart.go)
+	x.Distance = nil                 // updated in place (bgp_qol.go)
+	x.GracefulShutdown = false       // updated in place (bgp_gshut.go)
+	x.NoRTFilter = false             // updated in place, with a route refresh (bgp_labels.go)
+	x.NoFastExternalFallover = false // read at each link event (bgp_fallover.go)
+	x.SelectDeferTime = 0            // read at startup only (bgp_grrestart.go)
 	// caches come and go in place (bgp_rpki_multi.go)
 	x.RPKICache, x.RPKIServers = "", nil
 	// resolved into each neighbor's families (bgp_af.go)
@@ -108,8 +110,9 @@ func (b *BGP) reconfigure(cfg *BGPConfig, pol *routePolicy, policyChanged bool) 
 	c.ASPathMultipathRelax, c.CompareRouterID, c.MEDMissingAsWorst = cfg.ASPathMultipathRelax, cfg.CompareRouterID, cfg.MEDMissingAsWorst
 	c.Distance = cfg.Distance
 	c.DefaultIPv4Unicast = cfg.DefaultIPv4Unicast
-	c.NoRTFilter = cfg.NoRTFilter                   // the filter follows at the end (bgp_labels.go)
-	if c.GracefulShutdown != cfg.GracefulShutdown { // bgp_gshut.go: stored routes again, both ways
+	c.NoFastExternalFallover = cfg.NoFastExternalFallover // bgp_fallover.go
+	c.NoRTFilter = cfg.NoRTFilter                         // the filter follows at the end (bgp_labels.go)
+	if c.GracefulShutdown != cfg.GracefulShutdown {       // bgp_gshut.go: stored routes again, both ways
 		c.GracefulShutdown, policyChanged = cfg.GracefulShutdown, true
 		b.log.Info("graceful shutdown", "on", cfg.GracefulShutdown)
 	}

@@ -8,8 +8,9 @@
 # PA and PB exchange VPNv4 with GW, which passes the routes on with its own labels
 # (option B). PC1, GW and PC2 run labeled unicast for their loopbacks, GW passing each
 # on with a label of its own (BGP-only MPLS); PC1 has multihop VPNv4 sessions to GW and
-# PC2, whose next hops resolve through those labeled routes (option C). VPNv4 and VPNv6
-# (6VPE: IPv4 sessions, IPv4-mapped next hops) everywhere.
+# PC2, whose next hops resolve through those labeled routes (option C). VPNv6 runs over
+# IPv6 sessions between GW and PA/PB, and over the IPv4 sessions (6VPE, IPv4-mapped next
+# hops) in option C.
 set -u
 rc-service bgprouter stop >/dev/null 2>&1; pkill -x bgprouter 2>/dev/null; sleep 1
 for m in mpls_router mpls_iptunnel vrf dummy veth; do modprobe $m; done
@@ -33,8 +34,8 @@ link() {
     done
   done
 }
-link - paa none pa to-gw 10.2.1.2/24
-link - pba none pb to-gw 10.2.2.2/24
+link - paa none pa to-gw 10.2.1.2/24,fd00:21::2/64
+link - pba none pb to-gw 10.2.2.2/24,fd00:22::2/64
 link - c1a none pc1 to-gw 10.3.1.2/24
 link - c2a none pc2 to-gw 10.3.2.2/24
 # the labels add 8 bytes
