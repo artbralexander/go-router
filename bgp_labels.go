@@ -77,7 +77,10 @@ func labelOwnerOf(n nlri) string {
 }
 
 // swapOf is where a binding for best sends packets.
-func swapOf(best *bgpPath) (netip.Addr, []uint32) {
+func swapOf(n nlri, best *bgpPath) (netip.Addr, []uint32) {
+	if best.src == nil { // originated here for a route the RIB forwards elsewhere
+		return n.Prefix.Addr(), nil
+	}
 	nh := best.Attrs.NextHop.Unmap()
 	if !nh.IsValid() && best.Attrs.LinkLocal.IsValid() {
 		nh = best.Attrs.LinkLocal
@@ -103,7 +106,7 @@ func (l *bgpLabels) signal() {
 func (l *bgpLabels) get(n nlri, best *bgpPath, s *session) (uint32, bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	nh, out := swapOf(best)
+	nh, out := swapOf(n, best)
 	if e := l.byNLRI[n]; e != nil {
 		if e.NH != nh || !slices.Equal(e.Out, out) {
 			e.NH, e.Out = nh, out
@@ -195,21 +198,22 @@ func (b *BGP) originSetsLabel() bool {
 }
 
 // follow keeps n's binding in step with a new best path: it moves the swap, or
-// frees the label when the route is gone or now originated here.
-func (l *bgpLabels) follow(n nlri, best *bgpPath) {
+// frees the label when the route is gone, or now originated here for a prefix
+// of this router (fwd false).
+func (l *bgpLabels) follow(n nlri, best *bgpPath, fwd bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	e := l.byNLRI[n]
 	if e == nil {
 		return
 	}
-	if best == nil || best.src == nil {
+	if best == nil || best.src == nil && !fwd {
 		l.space.Free(labelOwnerOf(n), e.Label)
 		delete(l.byNLRI, n)
 		l.signal()
 		return
 	}
-	if nh, out := swapOf(best); e.NH != nh || !slices.Equal(e.Out, out) {
+	if nh, out := swapOf(n, best); e.NH != nh || !slices.Equal(e.Out, out) {
 		e.NH, e.Out = nh, out
 		l.signal()
 	}
@@ -300,10 +304,13 @@ func (b *BGP) vpnOutLabel(s *session, n nlri, a *pathAttrs, best *bgpPath) []byt
 // A route passed on with its next hop keeps the label it came with; one passed
 // on with next hop self gets a label of this router that swaps (or pops) toward
 // the next hop; a route this router originates gets implicit null, or explicit
-// null if the neighbor is configured so. Caller holds mu.
+// null if the neighbor is configured so, unless the RIB forwards the prefix to
+// another router (an IGP or static route, as for the remote PE's loopback an
+// option C ASBR originates): then, as on IOS, it gets a label of this router
+// that follows that route, swapping to its LDP label or popping. Caller holds mu.
 func (b *BGP) luLabel(s *session, f afiSafi, n nlri, a *pathAttrs, best *bgpPath) []byte {
 	key := nlri{Fam: f.ribFamily(), Prefix: n.Prefix}
-	if best != nil && best.src != nil && nextHopChanged(a, best) {
+	if best != nil && (best.src != nil && nextHopChanged(a, best) || b.originForwarded(key, best)) {
 		if v, ok := b.labels().get(key, best, s); ok {
 			return mplsLabelField(v, true)
 		}
@@ -326,11 +333,11 @@ func (b *BGP) shownOutLabel(s *session, n nlri, a *pathAttrs, best *bgpPath) []b
 		}
 		return best.extra
 	}
-	if best.src != nil && nextHopChanged(a, best) {
-		key := n
-		if wire.labeled() {
-			key.Fam = wire.ribFamily()
-		}
+	key := n
+	if wire.labeled() {
+		key.Fam = wire.ribFamily()
+	}
+	if best.src != nil && nextHopChanged(a, best) || wire.labeled() && b.originForwarded(key, best) {
 		if b.lbl != nil {
 			if v, ok := b.lbl.local(key); ok {
 				return mplsLabelField(v, true)
@@ -359,8 +366,16 @@ func (s *session) nullLabel(f afiSafi) []byte {
 // labelFollow updates BGP's binding for n after best path selection. Caller holds mu.
 func (b *BGP) labelFollow(n nlri, best *bgpPath) {
 	if b.lbl != nil && (isVPN(n.Fam) || n.Fam == famIPv4 || n.Fam == famIPv6) {
-		b.lbl.follow(n, best)
+		b.lbl.follow(n, best, b.originForwarded(n, best))
 	}
+}
+
+// originForwarded reports whether best is a unicast route this router
+// originates (network, redistribute) for a prefix the main RIB forwards to
+// another router: labelled, it needs a label of its own. Caller holds mu.
+func (b *BGP) originForwarded(n nlri, best *bgpPath) bool {
+	return best != nil && best.src == nil && best.importKey == "" && b.mrib != nil &&
+		(n.Fam == famIPv4 || n.Fam == famIPv6) && b.mrib.Forwarded(n.Prefix)
 }
 
 // inLabel is the label this router advertises n with (for "show ... labels"):

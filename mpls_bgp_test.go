@@ -345,6 +345,55 @@ func TestBGPLUTransitLabels(t *testing.T) {
 	}
 }
 
+// A labeled unicast route this router originates for a prefix the RIB forwards
+// to another router (the option C ASBR's "network" for its PE's loopback) gets a
+// label of its own that follows the IGP route and its LDP label, as on IOS; a
+// prefix of this router keeps implicit null.
+func TestBGPLUOriginatedForwarded(t *testing.T) {
+	b, _, sb, _ := labelRig(t, famIPv4, famLU4)
+	m := newMainRIB(&fakeFIB{routes: map[netip.Prefix]Route{}})
+	m.Set(&Route{Proto: "connected", Prefix: pfx("192.0.2.0/24"), Ifindex: 2})
+	m.Set(&Route{Proto: "connected", Prefix: pfx("10.255.0.1/32"), Ifindex: 1})
+	m.Set(&Route{Proto: "ospf", Prefix: pfx("10.255.7.7/32"), NextHop: ip("192.0.2.9"), Ifindex: 2})
+	m.labeler = func(fec netip.Prefix, _ netip.Addr) (uint32, bool) { return 55, fec == pfx("10.255.7.7/32") }
+	b.mu.Lock()
+	b.mrib = m
+	own, pe := prefixNLRI(pfx("10.255.0.1/32")), prefixNLRI(pfx("10.255.7.7/32"))
+	b.setLocal(own, &pathAttrs{Origin: originIGP}, nil)
+	b.setLocal(pe, &pathAttrs{Origin: originIGP}, nil)
+	b.mu.Unlock()
+	got := map[nlri]sentRoute{}
+	sent(t, sb, got)
+	if got[own].label != labelImplicitNul {
+		t.Fatalf("own loopback %+v", got[own])
+	}
+	r := got[pe]
+	if r.label < 16 {
+		t.Fatalf("PE loopback %+v", r)
+	}
+	bs := b.LabelBindings()
+	if len(bs) != 1 || bs[0].Label != r.label || bs[0].NH != ip("10.255.7.7") || len(bs[0].Out) != 0 {
+		t.Fatalf("binding %+v", bs)
+	}
+	lf := newBGPLFIB(m, &recLFIB{m: map[uint32][]lfibPath{}})
+	lf.sync(bs)
+	if e := lf.entries(); len(e) != 1 || len(e[0].Paths) != 1 || !slices.Equal(e[0].Paths[0].Out, []uint32{55}) || e[0].Paths[0].NextHop != ip("192.0.2.9") {
+		t.Fatalf("swap %+v", e)
+	}
+	b.mu.Lock()
+	if v, ok := b.inLabel(pe, b.dests[pe].best); !ok || v != r.label {
+		t.Errorf("show label %d %v", v, ok)
+	}
+	b.removePath(pe, nil)
+	b.mu.Unlock()
+	if bs := b.LabelBindings(); len(bs) != 0 {
+		t.Fatalf("label kept after the route went: %+v", bs)
+	}
+	if o, _ := b.lbl.space.Owner(r.label); o != "" {
+		t.Fatalf("label still owned by %q", o)
+	}
+}
+
 // "set mpls-label": a neighbor's outbound route-map with the clause sends only
 // the routes it chose; an origination route-map with it labels only its routes.
 func TestBGPSetMPLSLabel(t *testing.T) {

@@ -119,6 +119,21 @@ func (m *MainRIB) ResyncMPLS() {
 	}
 }
 
+// Forwarded reports whether p's selected route sends packets to another router:
+// an IGP or static route with a next hop, not a connected, discard or BGP route.
+// A labeled unicast route BGP originates for such a prefix gets a label of its
+// own (bgp_labels.go).
+func (m *MainRIB) Forwarded(p netip.Prefix) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	e := m.table[p.Masked()]
+	if e == nil || e.sel == nil {
+		return false
+	}
+	r := e.sel
+	return r.Proto != "connected" && r.Proto != "bgp" && r.Type == "" && r.NextHop.IsValid()
+}
+
 // Transport returns the paths toward a VPN next hop in this table, each with
 // the labels of the label switched path to it: none when the next hop is a
 // neighbor or an LDP neighbor asked for penultimate hop popping. It returns no
