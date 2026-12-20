@@ -16,7 +16,8 @@ asn() {
 }
 peer_asn() { case $1 in pe1|p1|asbr1) echo 64501 ;; *) echo 64500 ;; esac; }
 lo() { case $1 in pe1) echo 10.64.0.1 ;; p1) echo 10.64.0.2 ;; asbr1) echo 10.64.0.3 ;; pe2) echo 10.65.0.1 ;; p2) echo 10.65.0.2 ;; asbr2) echo 10.65.0.3 ;; esac; }
-lo6() { case $1 in pe1) echo 2001:db8:64::1 ;; pe2) echo 2001:db8:65::1 ;; esac; }
+# IPv6 loopbacks: FRR negotiates VPNv6 only from a router with an IPv6 address
+lo6() { case $1 in pe1) echo 2001:db8:64::1 ;; p1) echo 2001:db8:64::2 ;; asbr1) echo 2001:db8:64::3 ;; pe2) echo 2001:db8:65::1 ;; p2) echo 2001:db8:65::2 ;; asbr2) echo 2001:db8:65::3 ;; esac; }
 # x of the 10.6x.0.0/16 of the router's AS; side 1 is ASBR1 on the inter-AS links
 asx() { case $1 in pe1|p1|asbr1) echo 64 ;; *) echo 65 ;; esac; }
 side() { case $1 in asbr1) echo 1 ;; *) echo 2 ;; esac; }
@@ -285,11 +286,12 @@ frrcfg() {
     [ "$c" != 10 ] && echo " isis metric $c"
     echo "!"
   done
+  # "exit": vtysh would read the "mpls ldp" below as isisd's "mpls ldp-sync"
   echo "router isis 1"; echo " net $(nsap $r)"; echo " is-type level-2-only"; echo " metric-style wide"
-  echo "!"
+  echo "exit"; echo "!"
   echo "mpls ldp"; echo " router-id $l"; echo " address-family ipv4"; echo "  discovery transport-address $l"
   core_links $r | while read i ad c; do echo "  interface eth$i"; done
-  echo " exit-address-family"; echo "!"
+  echo " exit-address-family"; echo "exit"; echo "!"
   case $r in
   asbr*) frr_asbr_bgp $r ;;
   pe*) frr_pe_bgp $r ;;

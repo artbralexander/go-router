@@ -52,6 +52,7 @@ if [ "$(impl asbr2)" = go ]; then
 fi
 
 echo "== [$SCEN] forwarding"
+for r in $ROUTERS; do frr6 $r; done
 ces_listen
 traffic_matrix
 no_leak

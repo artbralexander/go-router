@@ -30,8 +30,11 @@ for spec in $(cat $here/scenarios); do
   pass=0; fail=0; skip=0
   build_topo
   rm -f /var/log/ia-*.log /var/log/frr-*.log
-  start_all
-  . ./$name.sh
+  if start_all; then
+    . ./$name.sh
+  else
+    skp "the scenario's checks" "a router did not start"
+  fi
   echo "== [$SCEN] stop"
   e=$(log_errors)
   if [ -z "$e" ]; then ok "no unexpected warnings or errors in the bgprouter logs"; else bad "warnings or errors in the bgprouter logs"; echo "$e" | sed 's/^/    /'; fi

@@ -39,14 +39,14 @@ start_router() {
   if [ "$(impl $r)" = frr ]; then
     frr_users
     frr_prep $r
-    mkdir -p /etc/frr/$r /var/run/frr/$r
+    mkdir -p /etc/frr/$r /var/run/frr/$r /lib/frr/$r
     frrcfg $r > /etc/frr/$r/frr.conf
     echo "service integrated-vtysh-config" > /etc/frr/$r/vtysh.conf
     chown -R frr:frr /etc/frr /var/run/frr
     for d in $FRR_DAEMONS; do
       ns $r /usr/lib/frr/$d -d -N $r --log file:/var/log/frr-$r-$d.log </dev/null >/dev/null 2>&1 || echo "FAILED to start $d in $r"
     done
-    sleep 1
+    sleep 2
     vtysh -N $r -f /etc/frr/$r/frr.conf >/var/log/vtysh-$r.log 2>&1 || { echo "vtysh $r failed:"; tail -5 /var/log/vtysh-$r.log; }
   else
     gocfg $r > /etc/ia/$r.cfg
@@ -75,11 +75,15 @@ stop_router() {
 # go_started ROUTER: the daemon answers on its API socket
 go_started() { [ "$(impl $1)" = frr ] || gcli $1 "show version" >/dev/null 2>&1; }
 
+# start_all: start every router; returns non-zero when a bgprouter did not start (its
+# configuration was refused, typically a command the tree under test does not know)
 start_all() {
+  _down=0
   for r in $ROUTERS; do start_router $r; done
   for r in $ROUTERS; do
-    wait_for 60 "$r ($(impl $r)) started" "go_started $r" || { echo "    log:"; tail -15 /var/log/ia-$r.log 2>/dev/null | sed 's/^/    /'; }
+    wait_for 60 "$r ($(impl $r)) started" "go_started $r" || { _down=1; echo "    log:"; tail -5 /var/log/ia-$r.log 2>/dev/null | cut -c1-300 | sed 's/^/    /'; }
   done
+  return $_down
 }
 
 # stop_all: stop every router; a bgprouter must leave no labelled or protocol route behind

@@ -36,6 +36,7 @@ for v in red blue; do
 done
 
 echo "== [$SCEN] forwarding"
+for r in $ROUTERS; do frr6 $r; done
 ces_listen
 traffic_matrix
 no_leak

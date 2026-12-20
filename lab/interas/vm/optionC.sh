@@ -36,6 +36,7 @@ echo "== [$SCEN] forwarding"
 for v in red blue; do
   wait_for 60 "PE1 vrf $v: three-label stack toward PE2's CE prefix" "pe_stack pe1 $v 192.168.20.0/24 | grep -qE '^[0-9]+/[0-9]+/[0-9]+\$'"
 done
+for r in $ROUTERS; do frr6 $r; done
 ces_listen
 traffic_matrix
 no_leak

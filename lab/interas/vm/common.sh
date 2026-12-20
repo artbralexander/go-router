@@ -14,6 +14,7 @@ igp_ldp_up() {
 # overlapping prefixes exist in both VRFs, so a leak would reach the other CE)
 reach() {
   f=$1 a=$2 want=$3 six=${4:-}
+  [ "$six" = 6 ] && for _r in $ROUTERS; do frr6 $_r >/dev/null; done
   if [ "$six" = 6 ]; then
     wait_for 60 "$f -> $want ($a, IPv6)" "ns $f ping -6 -c2 -W2 $a && [ \"\$(who $f $a)\" = $want ]"
   else
@@ -135,5 +136,23 @@ reverse_check() {
     else
       bad "reverse $1 -> $2 ($3) on $_if: want one label that PE1 pops into a VRF, got '$got'"
     fi
+  done
+}
+
+# frr6 ROUTER: FRR 10.2 computes 6VPE routes (IPv6 VPN prefix, IPv4-mapped next hop) but
+# zebra cannot program them into Linux ("rejected"), so on an FRR router the label stack
+# FRR computed is installed by hand, as in lab/mpls. The checks then test the labels FRR
+# chose. A limitation of FRR, not of the scenario: it is reported as a note.
+frr6() {
+  _fr=$1
+  [ "$(impl $_fr)" = frr ] || return 0
+  for _fv in red blue; do
+    vtysh -N $_fr -c "show ipv6 route vrf $_fv" | grep -E '^B>r' | awk '{print $2}' | while read _fp; do
+      set -- $(vtysh -N $_fr -c "show ipv6 route vrf $_fv $_fp" | grep -m1 -E '^ *r +[0-9.]+, via' | sed -E 's/^ *r +([0-9.]+), via ([a-z0-9.]+).*label ([0-9/]+|implicit-null[0-9/]*),.*/\1 \2 \3/')
+      [ $# = 3 ] || continue
+      _fl=${3#implicit-null/}
+      ns $_fr ip -6 route replace $_fp vrf $_fv encap mpls $_fl via inet $1 dev $2 2>/dev/null || ns $_fr ip -6 route replace $_fp vrf $_fv encap mpls $_fl via ::ffff:$1 dev $2 onlink
+      note "FRR $_fr: 6VPE route $_fp in $_fv installed by hand (labels $_fl via $1 $2)"
+    done
   done
 }
