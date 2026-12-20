@@ -22,7 +22,8 @@ wait_for 60 "PE1 reaches PE2's loopback by BGP-LU: LDP label + ASBR1's LU label"
 [ "$(impl pe2)" = go ] && wait_for 60 "PE2 reaches PE1's loopback the same way" "ns pe2 ip route show 10.64.0.1 | grep -q 'encap mpls *[0-9]*/[0-9]'"
 wait_for 30 "PE1 -> PE2 loopback ping" "ns pe1 ping -c2 -W2 -I 10.64.0.1 10.65.0.1"
 if [ "$(impl asbr1)" = go ]; then
-  check "ASBR1 advertises only PE1's loopback to AS 64501 (explicit prefix control)" "[ \"\$(gapi asbr1 '/api/bgp/advertised?neighbor=10.66.0.2' | jq -r '.[].prefix' | sort -u | tr '\n' ' ')\" = '10.64.0.1/32 ' ]"
+  # PE1's IPv6 loopback goes too when ASBR2 takes IPv6 labeled unicast (6PE)
+  check "ASBR1 advertises only PE1's loopbacks to AS 64501 (explicit prefix control)" "a=\$(gapi asbr1 '/api/bgp/advertised?neighbor=10.66.0.2' | jq -r '.[].prefix' | sort -u | tr '\n' ' '); echo \"advertised: \$a\"; [ \"\$a\" = '10.64.0.1/32 ' ] || [ \"\$a\" = '10.64.0.1/32 2001:db8:64::1/128 ' ]"
   check "ASBR1 carries no VPN routes" "[ -z \"\$(grib asbr1 ipv4-vpn)\" ] && [ -z \"\$(grib asbr1 ipv6-vpn)\" ]"
   wait_for 30 "ASBR1 stitches its LU label for PE1 to LDP (label route toward P1 or PE1)" "l=\$(grib asbr1 ipv4-unicast | grep '^10.64.0.1/32' | head -1); ns asbr1 ip -f mpls route | grep -qE 'dev eth[12]'"
 fi

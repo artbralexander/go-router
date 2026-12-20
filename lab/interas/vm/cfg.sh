@@ -229,7 +229,7 @@ go_pe_bgp() {
     echo " neighbor $(lo $rpe) remote-as $(asn $rpe)"
     echo " neighbor $(lo $rpe) ebgp-multihop 255"
     echo " neighbor $(lo $rpe) update-source Loopback0"
-    go_af "ipv4 unicast" "neighbor $(lo $asbr) activate" "neighbor $(lo $asbr) send-label"
+    go_af "ipv4 unicast" "network $(lo $r) mask 255.255.255.255" "neighbor $(lo $asbr) activate" "neighbor $(lo $asbr) send-label"
     go_af "ipv6 unicast" "network $(lo6 $r)/128" "neighbor $(lo $asbr) activate" "neighbor $(lo $asbr) send-label"
     go_af "vpnv4 unicast" "neighbor $(lo $rpe) activate" "neighbor $(lo $rpe) next-hop-unchanged"
     go_af "vpnv6 unicast" "neighbor $(lo $rpe) activate" "neighbor $(lo $rpe) next-hop-unchanged"
@@ -307,11 +307,16 @@ frr_asbr_bgp() {
     echo "interface eth$i"
     [ $SC = A ] || echo " ip address 10.66.$n.$s/24"
     case $SC in B|C) echo " mpls bgp forwarding" ;; esac
+    # FRR passes an option B route's label on unchanged unless the interface the
+    # route came in on allows label switching; with it, FRR swaps as IOS does
+    [ $SC = B ] && echo " mpls bgp l3vpn-multi-domain-switching"
     echo "!"
     if [ $SC = A ]; then for v in 100 200; do
       echo "interface eth$i.$v"; echo " ip address 10.66.$((v + n)).$s/24"; echo " ipv6 address 2001:db8:66:$((v + n))::$s/64"; echo "!"
     done; fi
   done
+  # and on the core links, for the routes from its PE
+  [ $SC = B ] && for i in 1 2; do echo "interface eth$i"; echo " mpls bgp l3vpn-multi-domain-switching"; echo "!"; done
   frr_nh6 $r
   echo "router bgp $a"
   echo " bgp router-id $(lo $r)"
@@ -363,11 +368,14 @@ frr_asbr_bgp() {
     ;;
   C)
     for p in $(ebgp_peers $r); do echo " neighbor $p remote-as $o"; done
-    echo " address-family ipv4 labeled-unicast"
-    echo "  neighbor $(lo $pe) activate"; echo "  neighbor $(lo $pe) next-hop-self"
-    for p in $(ebgp_peers $r); do echo "  neighbor $p activate"; done
-    echo " exit-address-family"
-    echo " address-family ipv4 unicast"; echo "  network $(lo $pe)/32"; echo " exit-address-family"
+    # The PE advertises its loopbacks in labeled unicast; FRR passes them on with
+    # next hop self and a label of its own (a "network" here would get implicit null)
+    for f in ipv4 ipv6; do
+      echo " address-family $f labeled-unicast"
+      echo "  neighbor $(lo $pe) activate"; echo "  neighbor $(lo $pe) next-hop-self"
+      for p in $(ebgp_peers $r); do echo "  neighbor $p activate"; done
+      echo " exit-address-family"
+    done
     echo "!"
     ;;
   esac
@@ -388,7 +396,9 @@ frr_pe_bgp() {
   *) n=$(lo $rpe); echo " neighbor $n remote-as $o"; echo " neighbor $n ebgp-multihop 255"; echo " neighbor $n update-source lo"
      if [ $SC = C ]; then
        echo " neighbor $(lo $asbr) remote-as $a"; echo " neighbor $(lo $asbr) update-source lo"
-       echo " address-family ipv4 labeled-unicast"; echo "  neighbor $(lo $asbr) activate"; echo " exit-address-family"
+       for f in ipv4 ipv6; do echo " address-family $f labeled-unicast"; echo "  neighbor $(lo $asbr) activate"; echo " exit-address-family"; done
+       echo " address-family ipv4 unicast"; echo "  network $(lo $r)/32"; echo " exit-address-family"
+       echo " address-family ipv6 unicast"; echo "  network $(lo6 $r)/128"; echo " exit-address-family"
      fi ;;
   esac
   for f in "ipv4 vpn" "ipv6 vpn"; do
