@@ -582,6 +582,12 @@ func (s *cfgSession) set(line string) {
 				return
 			}
 		}
+		if as, ok := s.otherBGP(canon); ok {
+			// as on IOS: one BGP instance per router (VRFs live inside it), so a second AS is
+			// refused here, not at the end, and the session stays in this mode
+			fmt.Fprintf(s.c.out, "%% BGP is already running; AS is %s\n", as)
+			return
+		}
 		l := &cfgLine{text: text}
 		if s.mode() == modeGlobal && len(canon) == 3 && canon[0] == "router" && canon[1] == "bgp" {
 			// a new BGP instance follows IOS activation rules; text without this line is
@@ -623,6 +629,26 @@ func (s *cfgSession) set(line string) {
 		keep = s.dropAddresses(keep, "enabling", canon[2])
 	}
 	*list = append(keep, &cfgLine{text: text})
+}
+
+// otherBGP reports the AS of the candidate's BGP instance when canon starts one with a
+// different AS ("router bgp N" in global mode). It reads the candidate, so "no router bgp M"
+// earlier in the session frees the way for a new AS.
+func (s *cfgSession) otherBGP(canon []string) (string, bool) {
+	if s.mode() != modeGlobal || len(canon) != 3 || canon[0] != "router" || canon[1] != "bgp" {
+		return "", false
+	}
+	want, _ := strconv.ParseUint(canon[2], 10, 32)
+	for _, l := range *s.container() {
+		f := strings.Fields(l.text)
+		if len(f) != 3 || f[0] != "router" || f[1] != "bgp" {
+			continue
+		}
+		if have, err := strconv.ParseUint(f[2], 10, 32); err == nil && have != want {
+			return strconv.FormatUint(have, 10), true
+		}
+	}
+	return "", false
 }
 
 func (s *cfgSession) negate(line string) {
