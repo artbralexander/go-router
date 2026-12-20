@@ -102,7 +102,9 @@ A best path in the VRF can be learned from a CE, or come from a `network` or
    extended community, and the VTEP as next hop.
 
 Paths that were themselves imported into the VRF are never exported again: there is no
-transit between PEs.
+transit between PEs. A path a VRF learned from an eBGP neighbor in the VRF is exported
+like a local one, which is what an inter-AS option A ASBR relies on; see
+[interas.md](interas.md) for VPNs that span two ASes.
 
 ### Import: VPN to VRF
 
