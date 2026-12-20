@@ -477,7 +477,7 @@ func (f *vrfFIB) prep(r *Route) (*Route, error) {
 		return r, nil
 	}
 	if !f.mpls && (f.on == nil || !f.on.Load()) {
-		f.warnOnce("mpls", "VPN routes are not installed: the kernel does not forward MPLS (see show mpls forwarding-table)")
+		f.warnOnce("mpls", "VPN routes are not installed: the kernel does not forward MPLS (CONFIG_MPLS_ROUTING; see show mpls forwarding-table)")
 		return nil, fmt.Errorf("%w: kernel MPLS routing (CONFIG_MPLS_ROUTING) not available", errFIBSkipped)
 	}
 	paths := f.global.Transport(r.NextHop)

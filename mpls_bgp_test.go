@@ -612,3 +612,117 @@ func TestCLIShowBGPLabels(t *testing.T) {
 	wantLines(t, cliRun(t, c, out, "show mpls interfaces"), "eth1       No  No      Yes  No      Yes")
 	wantLines(t, cliRun(t, c, out, "show mpls label table"), "17     bgp-vpn", "1000   vrf:red")
 }
+
+// VPNv6 everywhere VPNv4 works: option B over IPv6 sessions (IPv6 next hops,
+// swap toward an IPv6 neighbor), the route-target filter, next-hop modes, a
+// VRF's own route, and 6VPE option C (an IPv4-mapped next hop resolved through
+// labeled unicast).
+func TestBGPVPNv6Scenarios(t *testing.T) {
+	m := newMainRIB(&fakeFIB{routes: map[netip.Prefix]Route{}})
+	m.Set(&Route{Proto: "connected", Prefix: pfx("2001:db8:1::/64"), Ifindex: 2})
+	m.Set(&Route{Proto: "connected", Prefix: pfx("2001:db8:2::/64"), Ifindex: 3})
+	m.Set(&Route{Proto: "connected", Prefix: pfx("2001:db8:3::/64"), Ifindex: 4})
+	b := &BGP{cfg: &BGPConfig{ASN: 64500}, mrib: m, routerID: ip("10.255.0.1"),
+		dests: map[nlri]*bgpDest{}, sessions: map[*session]struct{}{}, pol: mustPolicy(t, &PolicyConfig{}), log: discardLogger(),
+		peers: map[netip.Addr]*Peer{}, networks: map[netip.Prefix]bool{}, netRM: map[netip.Prefix]string{}}
+	mk := func(addr, local string, as uint32) *session {
+		p := &Peer{bgp: b, addr: ip(addr), ibgp: as == 64500, cfg: NeighborConfig{Address: addr, RemoteAS: as}}
+		s := &session{peer: p, local6: ip(local), families: map[afiSafi]bool{famVPNv6: true}, adjOut: map[nlri]struct{}{}, qsig: make(chan struct{}, 1), refresh: true}
+		p.est = s
+		b.peers[p.addr] = p
+		b.sessions[s] = struct{}{}
+		return s
+	}
+	sa, sb, si := mk("2001:db8:1::2", "2001:db8:1::1", 64501), mk("2001:db8:2::2", "2001:db8:2::1", 64502), mk("2001:db8:3::2", "2001:db8:3::1", 64500)
+	si.peer.cfg.NextHopSelf = true
+	b.mu.Lock()
+	b.updateRTFilter()
+	b.mu.Unlock()
+
+	// the route-target filter applies to VPNv6 too
+	n := vpnRoute(t, "64501:100", "2001:db8:a::/48")
+	from := &pathAttrs{NextHop: ip("2001:db8:1::2"), ASPath: []asSegment{{asSequence, []uint32{64501}}}, ExtCommunities: []uint64{rtOf(t, "64501:7")}}
+	b.mu.Lock()
+	b.addPath(sa, n, from, mplsLabelField(38, true))
+	b.mu.Unlock()
+	if b.dests[n] != nil {
+		t.Fatal("VPNv6 route without an imported route target kept")
+	}
+	if r := sent(t, sa, map[nlri]sentRoute{}); r != 0 {
+		t.Fatalf("refresh before any import: %d", r)
+	}
+	b.rtcVRF(map[uint64]bool{rtOf(t, "64501:7"): true}, 1)
+	if r := sent(t, sa, map[nlri]sentRoute{}); r != 1 {
+		t.Fatalf("VPNv6 route refresh requests %d, want 1", r)
+	}
+	b.mu.Lock()
+	b.addPath(sa, n, from, mplsLabelField(38, true))
+	b.mu.Unlock()
+
+	// option B over IPv6 sessions: own label, IPv6 next hop of the session
+	gotB, gotI := map[nlri]sentRoute{}, map[nlri]sentRoute{}
+	sent(t, sb, gotB)
+	sent(t, si, gotI)
+	rb, ri := gotB[n], gotI[n]
+	if rb.label < 16 || rb.label == 38 || rb.nh != ip("2001:db8:2::1") {
+		t.Fatalf("to the other AS: %+v", rb)
+	}
+	if ri.label != rb.label || ri.nh != ip("2001:db8:3::1") {
+		t.Fatalf("to iBGP with next-hop-self: %+v (eBGP got %d)", ri, rb.label)
+	}
+	dp := &recLFIB{m: map[uint32][]lfibPath{}}
+	lf := newBGPLFIB(m, dp)
+	lf.sync(b.LabelBindings())
+	if p := dp.m[rb.label]; len(p) != 1 || p[0].NextHop != ip("2001:db8:1::2") || p[0].Ifindex != 2 || !slices.Equal(p[0].Out, []uint32{38}) {
+		t.Fatalf("swap toward the IPv6 neighbor %+v", dp.m)
+	}
+	// next-hop-unchanged keeps label and next hop
+	sb.peer.cfg.NextHopUnchanged = true
+	b.mu.Lock()
+	b.softOut(sb)
+	b.mu.Unlock()
+	sent(t, sb, gotB)
+	if r := gotB[n]; r.label != 38 || r.nh != ip("2001:db8:1::2") {
+		t.Fatalf("next-hop-unchanged %+v", r)
+	}
+	sb.peer.cfg.NextHopUnchanged = false
+	// withdrawal frees the label and the swap
+	b.mu.Lock()
+	b.withdrawPath(sa, n)
+	b.mu.Unlock()
+	sent(t, sb, gotB)
+	lf.sync(b.LabelBindings())
+	if _, ok := gotB[n]; ok || len(dp.m) != 0 || len(b.LabelBindings()) != 0 {
+		t.Fatalf("after withdrawal: sent %v lfib %v", gotB, dp.m)
+	}
+	// a VRF's own VPNv6 route keeps the VRF label
+	local := vpnRoute(t, "64500:1", "2001:db8:9::/48")
+	b.mu.Lock()
+	b.setLocal(local, &pathAttrs{Origin: originIGP, ExtCommunities: []uint64{rtOf(t, "64500:1")}}, mplsLabelField(1000, true))
+	b.mu.Unlock()
+	sent(t, sb, gotB)
+	if r := gotB[local]; r.label != 1000 || r.nh != ip("2001:db8:2::1") {
+		t.Fatalf("local VPNv6 route %+v", r)
+	}
+
+	// 6VPE option C: an IPv4-mapped next hop through labeled unicast and LDP
+	g := newMainRIB(&fakeFIB{routes: map[netip.Prefix]Route{}})
+	g.Set(&Route{Proto: "connected", Prefix: pfx("10.0.0.0/24"), Ifindex: 2})
+	g.Set(&Route{Proto: "ospf", Prefix: pfx("10.255.0.9/32"), NextHop: ip("10.0.0.1"), Ifindex: 2})
+	g.labeler = func(fec netip.Prefix, _ netip.Addr) (uint32, bool) { return 55, fec == pfx("10.255.0.9/32") }
+	g.Set(&Route{Proto: "bgp", Prefix: pfx("10.255.1.1/32"), NextHop: ip("10.255.0.9"), Labels: []uint32{77}, lu: true})
+	inner := &fakeFIB{routes: map[netip.Prefix]Route{}}
+	f := &vrfFIB{inner: inner, global: g, mpls: true}
+	if err := f.Replace(&Route{Prefix: pfx("2001:db8:5::/48"), Proto: "bgp", Encap: "mpls", NextHop: ip("::ffff:10.255.1.1"), Labels: []uint32{2001}}); err != nil {
+		t.Fatal(err)
+	}
+	if r := inner.routes[pfx("2001:db8:5::/48")]; !slices.Equal(r.Labels, []uint32{55, 77, 2001}) || r.NextHop != ip("10.0.0.1") || r.Ifindex != 2 {
+		t.Fatalf("6VPE route %+v", r)
+	}
+	// option B swap of a VPNv6 route learned over IPv4 (IPv4-mapped next hop)
+	lf6 := newBGPLFIB(g, &recLFIB{m: map[uint32][]lfibPath{}})
+	lf6.sync([]bgpLocalLabel{{Label: 600, N: vpnRoute(t, "64501:1", "2001:db8:6::/48"), NH: ip("10.255.1.1"), Out: []uint32{42}}})
+	if e := lf6.entries(); len(e) != 1 || !slices.Equal(e[0].Paths[0].Out, []uint32{55, 77, 42}) || e[0].RD != "64501:1" {
+		t.Fatalf("VPNv6 swap over LU %+v", e)
+	}
+}

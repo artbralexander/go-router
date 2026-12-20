@@ -149,6 +149,16 @@ A BGP label the kernel does not have is listed under the table with the reason (
 MPLS, no path to the next hop). The first line of `show mpls forwarding-table` says when
 the kernel forwards no MPLS at all.
 
+## Lab
+
+`bash lab/mpls-bgp/run.sh`, run in the worktree's private Docker daemon, boots the VM image
+under QEMU with FRR in network namespaces, without any IGP or LDP: bgprouter is an
+option B ASBR between two FRR PEs (VPNv4, its own swap labels, its own VRF), a BGP-only
+labeled unicast hop between two more FRR PEs, and an option C PE (multihop VPNv4 whose next
+hop resolves through labeled unicast). tcpdump checks the labels on the wire; the
+route-target filter, route refresh and the release of a withdrawn route's label are tested
+too. It takes about 15 minutes without KVM.
+
 ## Limits
 
 - `next-hop-self`, `next-hop-unchanged`, `route-map`, `prefix-list` given inside an address

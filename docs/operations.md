@@ -731,6 +731,15 @@ The eBPF MPLS fast path ([mpls-ebpf.md](mpls-ebpf.md)) is off by default. When i
   `bash lab/mpls/run.sh --equiv` runs the byte-level equivalence tests in the VM, and
   `--bench` adds the benchmark ([mpls-ebpf-bench.md](mpls-ebpf-bench.md)).
 
+## MPLS with BGP labels lab
+
+`bash lab/mpls-bgp/run.sh` (QEMU, in the private daemon; `--shell` boots the VM with SSH
+for debugging, `--keep` reuses the image) tests forwarding with BGP labels only, against
+FRR: inter-AS option B and C, BGP-only labeled unicast and the route-target filter. See
+[mpls-bgp.md](mpls-bgp.md#lab). It prints `PASS`/`FAIL` lines and
+`MPLS BGP VM TEST DONE passed=N failed=M`; on failure it adds the router's warnings and the
+kernel's label table.
+
 ## VPP dataplane
 
 With `dataplane vpp` ([vpp.md](vpp.md)) VPP forwards for its ports, and bgprouter writes
