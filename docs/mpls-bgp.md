@@ -42,8 +42,13 @@ LDP is described in [mpls.md](mpls.md), VRFs and VPN routes in [vrf-vpn.md](vrf-
   knows, and the traffic was dropped.
 - **Labels kept.** iBGP without `next-hop-self` and eBGP with `neighbor X next-hop-unchanged`
   (option C between route reflectors) pass the received label and next hop on unchanged.
-  A route a VRF exports carries the VRF's label; a route this router originates in labeled
-  unicast carries implicit null (`send-label explicit-null`: label 0 or 2).
+  A route a VRF exports carries the VRF's label. A route this router originates in labeled
+  unicast (`network`, `redistribute`) carries implicit null (`send-label explicit-null`:
+  label 0 or 2) when its prefix is the router's own (connected); when the RIB forwards the
+  prefix to another router (an IGP or static route, such as the PE loopback an option C
+  ASBR names in `network`), it gets a label of this router that swaps to the label toward
+  that prefix (LDP) or pops, as on IOS. BGP asks the RIB again on every change, so a route
+  originated before the IGP had the prefix is advertised again with its label.
 - **Lifetime.** A label is allocated the first time the route is advertised with next hop
   self, and freed when no neighbor gets it that way any more (withdrawn, denied by
   outbound policy, the neighbor's session ended) or the best path is gone or local. The

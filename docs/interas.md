@@ -129,6 +129,16 @@ stitches BGP to LDP: its label for its own PE's loopback is swapped to the LDP l
 toward that PE. Only the prefixes named by `network` (or a route-map) are labelled and
 advertised: the rest of the routing table gets no BGP label.
 
+The label of a route this router originates depends on the route the RIB has for the
+prefix, as on IOS. A connected prefix (the router's own loopback) gets implicit null. A
+prefix the RIB forwards to another router, an IGP or static route such as the PE loopback
+the ASBR names in `network`, gets a label of this router that swaps to the LDP label
+toward it (or pops, when the next hop is the PE). The network statement is usually read
+before the IGP has the route, so BGP asks the RIB again whenever it changes and
+advertises the route again when the answer changes. Each PE also advertises its own
+loopback (`network` under `ipv4 unicast`, implicit null); the ASBR passes that on with
+next-hop-self and a label of its own when it has no `network` of its own for it.
+
 ASBR1:
 
 | bgprouter | Cisco IOS XE |
@@ -139,7 +149,7 @@ PE1:
 
 | bgprouter | Cisco IOS XE |
 |---|---|
-| <pre>router bgp 64500<br> neighbor 10.64.0.3 remote-as 64500<br> neighbor 10.64.0.3 update-source Loopback0<br> neighbor 10.65.0.1 remote-as 64501<br> neighbor 10.65.0.1 ebgp-multihop 255<br> neighbor 10.65.0.1 update-source Loopback0<br> address-family ipv4 unicast<br>  neighbor 10.64.0.3 activate<br>  neighbor 10.64.0.3 send-label<br> address-family ipv6 unicast<br>  network 2001:db8:64::1/128<br>  neighbor 10.64.0.3 activate<br>  neighbor 10.64.0.3 send-label<br> address-family vpnv4 unicast<br>  neighbor 10.65.0.1 activate<br>  neighbor 10.65.0.1 next-hop-unchanged<br> address-family vpnv6 unicast<br>  neighbor 10.65.0.1 activate<br>  neighbor 10.65.0.1 next-hop-unchanged</pre> | <pre>router bgp 64500<br> neighbor 10.64.0.3 remote-as 64500<br> neighbor 10.64.0.3 update-source Loopback0<br> neighbor 10.65.0.1 remote-as 64501<br> neighbor 10.65.0.1 ebgp-multihop 255<br> neighbor 10.65.0.1 update-source Loopback0<br> address-family ipv4<br>  neighbor 10.64.0.3 activate<br>  neighbor 10.64.0.3 send-label<br> address-family ipv6<br>  network 2001:db8:64::1/128<br>  neighbor 10.64.0.3 activate<br>  neighbor 10.64.0.3 send-label<br> address-family vpnv4<br>  neighbor 10.65.0.1 activate<br>  neighbor 10.65.0.1 send-community extended<br>  neighbor 10.65.0.1 next-hop-unchanged<br> address-family vpnv6<br>  (the same)</pre> |
+| <pre>router bgp 64500<br> neighbor 10.64.0.3 remote-as 64500<br> neighbor 10.64.0.3 update-source Loopback0<br> neighbor 10.65.0.1 remote-as 64501<br> neighbor 10.65.0.1 ebgp-multihop 255<br> neighbor 10.65.0.1 update-source Loopback0<br> address-family ipv4 unicast<br>  network 10.64.0.1 mask 255.255.255.255<br>  neighbor 10.64.0.3 activate<br>  neighbor 10.64.0.3 send-label<br> address-family ipv6 unicast<br>  network 2001:db8:64::1/128<br>  neighbor 10.64.0.3 activate<br>  neighbor 10.64.0.3 send-label<br> address-family vpnv4 unicast<br>  neighbor 10.65.0.1 activate<br>  neighbor 10.65.0.1 next-hop-unchanged<br> address-family vpnv6 unicast<br>  neighbor 10.65.0.1 activate<br>  neighbor 10.65.0.1 next-hop-unchanged</pre> | <pre>router bgp 64500<br> neighbor 10.64.0.3 remote-as 64500<br> neighbor 10.64.0.3 update-source Loopback0<br> neighbor 10.65.0.1 remote-as 64501<br> neighbor 10.65.0.1 ebgp-multihop 255<br> neighbor 10.65.0.1 update-source Loopback0<br> address-family ipv4<br>  network 10.64.0.1 mask 255.255.255.255<br>  neighbor 10.64.0.3 activate<br>  neighbor 10.64.0.3 send-label<br> address-family ipv6<br>  network 2001:db8:64::1/128<br>  neighbor 10.64.0.3 activate<br>  neighbor 10.64.0.3 send-label<br> address-family vpnv4<br>  neighbor 10.65.0.1 activate<br>  neighbor 10.65.0.1 send-community extended<br>  neighbor 10.65.0.1 next-hop-unchanged<br> address-family vpnv6<br>  (the same)</pre> |
 
 `next-hop-unchanged` matters between route reflectors of the two ASes, which must not
 put themselves in the forwarding path; between PEs it changes nothing. VPNv6 between
@@ -184,34 +194,58 @@ router bgp 64500
 ## Status
 
 What is implemented in bgprouter and what the lab has verified. "Lab" means
-[lab/interas](../lab/interas/run.sh) with real packets in the VM kernel; "FRR" means the
-same scenario with FRR in the AS 64501 roles.
+[lab/interas](../lab/interas/run.sh) with real packets in the VM kernel (KVM); "FRR"
+means the same scenario with FRR 10.2.1 in some AS 64501 roles. Results are
+passed/failed/skipped checks.
 
-| Scenario | Implemented | Lab, bgprouter only | Lab, FRR interop | Cisco |
-|---|---|---|---|---|
-| Option A, IPv4 and IPv6 | yes (main) | 141 passed, 0 failed | FRR ASBR2: 121 passed, 0 failed; FRR ASBR2+P2+PE2: 104 passed, 0 failed, 1 skipped | not tested |
-| Option B, VPNv4 and VPNv6 | in progress (branch `mpls-bgp`) | main: routers do not start (see below) | pending | not tested |
-| Option C, IPv4 and IPv6 LU | in progress (branch `mpls-bgp`) | main: routers do not start | pending | not tested |
-| BGP-only MPLS | in progress (branch `mpls-bgp`) | main: routers do not start | n/a | not tested |
+| Scenario | bgprouter only | FRR P2+PE2 | FRR ASBR2 | FRR ASBR2+P2+PE2 | Cisco IOS XE (ISR C1111, 17.15) |
+|---|---|---|---|---|---|
+| Option A, IPv4 and IPv6 | 141/0/0 | n/a | 121/0/0 | 104/0/1 | not tested |
+| Option B, VPNv4 and VPNv6 | 127/0/0 | 110/0/1 | fails: FRR limitation 1 | not run | labelled VPNv4 and VPNv6 over one eBGP hop (see below) |
+| Option C, IPv4 and IPv6 LU | 119/0/0 | 100/1/1: FRR limitation 3 | fails: FRR limitation 2 | not run | IPv4 `send-label` over one eBGP hop (see below) |
+| BGP-only MPLS | 120/0/0 | n/a | n/a | n/a | not tested |
 
-Option A was run in the VM with KVM on main (commit f38b7d0 plus this lab), one scenario
-per boot of the debug VM. The skipped check with FRR in AS 64501 is the route withdrawal,
-which the lab drives on a bgprouter PE2. FRR 10.2 computes the 6VPE routes (IPv6 VPN
-prefix with an IPv4-mapped next hop) but its zebra cannot program them into Linux; in the
-FRR runs the lab installs the label stack FRR computed by hand, as lab/mpls does, so the
-IPv6 checks test FRR's labels but not its kernel programming.
+The skipped checks with FRR are the route withdrawal, which the lab drives on a bgprouter
+PE2.
 
-On main, the option B, C and BGP-only configurations are refused, so the routers that
-need the new commands do not start: `mpls bgp forwarding` (interface),
-`no bgp default route-target filter`, `neighbor X next-hop-unchanged` under `vpnv4`/`vpnv6`
-and `neighbor X next-hop-self` under `ipv4 unicast`/`ipv6 unicast` are unknown.
+FRR limitations found (FRR 10.2.1; each was checked by hand in the VM):
 
-Known gaps found by the lab:
+1. **Option B ASBR toward its own PE.** With `mpls bgp l3vpn-multi-domain-switching` FRR
+   swaps the label of VPN routes it passes on, but for routes from its iBGP PE behind a P
+   router it swaps to the PE's VPN label alone (`84 -> 1000 via P2`), without the LDP
+   label toward the PE, so P2 drops the packets. Without the command FRR passes the label
+   on unchanged. bgprouter's ASBR swaps to both (`19 -> 16/1000`).
+2. **Option C ASBR.** FRR marks a PE loopback received by iBGP labeled unicast whose next
+   hop is the prefix itself (a PE advertising its own loopback, which IOS accepts)
+   "inaccessible, import-check enabled"; its own `network` for the PE loopback gets
+   implicit null; and re-adding that `network` after `mpls label bind` crashed bgpd.
+3. **6VPE and 6PE kernel routes.** FRR computes IPv6 routes with an IPv4-mapped next hop
+   and labels, but zebra does not install them in Linux. For 6VPE (VRF routes) the lab
+   installs the label stack FRR computed by hand, as lab/mpls does, so those checks test
+   FRR's labels but not its kernel programming. The 6PE loopback route in the default
+   table is not installed by hand, so the IPv6 PE loopback ping toward an FRR PE fails.
 
-- No `fast-external-fallover`: when the link to a directly connected eBGP neighbor goes
-  down, the session stays up until the hold timer expires (9 s in the lab), so option A's
-  failover to the second inter-AS link takes the hold time. IOS resets the session when
-  the link goes down.
+Cisco: bgprouter in a VM, directly connected to an ISR C1111 (IOS XE 17.15) by eBGP,
+exchanged VPNv4 and VPNv6 routes with labels in both directions (the ISR labels per
+prefix; VPNv6 uses the IPv4-mapped next hop) and IPv4 labeled unicast with `send-label`
+(loopbacks with implicit null); pings passed both ways in the VRF, for IPv4 and IPv6, and
+between the loopbacks. The ISR also labels its eBGP neighbor's /32 under
+`mpls bgp forwarding`. bgprouter as a transit option B ASBR between two Cisco routers was
+not tested (it needs a third router); the lab tests that role against bgprouter and FRR.
+
+Problems the lab found in bgprouter, all fixed:
+
+- No `fast-external-fallover`: the session to a directly connected eBGP neighbor stayed
+  up until the hold timer expired when the link went down. It is now on by default, as on
+  IOS.
+- An option C ASBR advertised its `network` for the PE loopback (an IGP route) with
+  implicit null, so the far ASBR popped the transport label and the VPN label reached an
+  ASBR that does not know it. Such a route now gets a label of its own, also when the IGP
+  route arrives after the network statement.
+- VRF routes imported from an eBGP VPN neighbor had the iBGP distance (200); IOS uses 20.
+
+Not implemented: `label mode per-prefix` for VRFs (one VPN label per VRF only), and
+labeled unicast over labeled unicast inside an AS.
 
 ## The lab
 
@@ -256,6 +290,7 @@ Every scenario checks, with IPv4 and IPv6 customer traffic in both directions:
 
 | Symptom | Likely cause | What to check |
 |---|---|---|
+| Option C: PE loopbacks ping, but VPN traffic is lost at the far ASBR; the capture on the inter-AS link shows only the VPN label | the ASBR advertised the PE loopback with implicit null, or with a label it has no swap for | `show bgp ipv4 unicast labels` on both ASBRs (an IGP-learned PE loopback must have a label, not `imp-null`), `show mpls forwarding-table` for the swap to the LDP label |
 | Option A: a per-VRF eBGP session stays `Active` | subinterface without its VLAN or address on one side; IPv6 neighbor not activated under `address-family ipv6 vrf` | `show bgp vrf NAME summary`, `ip -d link show ethN.VLAN` |
 | Option A: remote prefixes in the ASBR's VRF but not on the PE | the ASBR's VRF has no `rd` or no export route target | `show bgp ipv4 vpn` on the ASBR |
 | Option B: the ASBR receives nothing from the other ASBR | `bgp default route-target filter` is on (the default) and the ASBR has no VRF importing the routes | `show bgp ipv4 vpn` on the ASBR; add `no bgp default route-target filter` |
