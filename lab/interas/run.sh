@@ -66,7 +66,7 @@ docker run --rm -v "$work:/work" alpine:3.21 sh -c \
 kvm= dev=
 if [ -c /dev/kvm ]; then kvm="-accel kvm -cpu host"; dev="--device /dev/kvm"; fi
 qemu="qemu-system-x86_64 $kvm -m $mem -smp 2 -nographic -drive file=/work/out/bgprouter.raw,format=raw,snapshot=on -drive file=/work/data.img,format=raw,if=virtio,snapshot=on -nic user,model=e1000,hostfwd=tcp::22-:22 -serial mon:stdio"
-login='set timeout 10800
+login='set timeout 21600
 eval spawn $env(QEMU)
 expect {
   "emergency recovery shell" { puts "\nBOOT FAILED: run again"; exit 2 }

@@ -4,7 +4,7 @@
 # leaves the helpers (gcli, vty, ns, ...) defined.
 cd /mnt
 . ./lib.sh; . ./topo.sh; . ./cfg.sh; . ./routers.sh; . ./common.sh
-[ -x /mnt/bgprouter ] && cp /mnt/bgprouter /usr/bin/bgprouter
+[ -x /mnt/bgprouter ] && cp /mnt/bgprouter "$(command -v bgprouter)"
 for m in mpls_router mpls_iptunnel mpls_gso vrf dummy veth 8021q; do modprobe $m 2>/dev/null; done
 spec=${1:-optionA}; name=${spec%%@*}; SCEN=$spec
 case $name in optionA) SC=A ;; optionB) SC=B ;; optionC) SC=C ;; bgponly) SC=O ;; esac
