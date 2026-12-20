@@ -51,6 +51,9 @@ type vpnImport struct {
 	Ifindex   int        // L3VNI bridge in the VRF (EVPN type-5)
 	PeerID    netip.Addr
 	PeerAddr  netip.Addr
+	// EBGP: the VPN route came from an eBGP neighbor (inter-AS option B, or a PE
+	// directly in another AS), so the VRF route gets the eBGP distance, as on IOS
+	EBGP bool
 	// SrcVRF: leaked from this local VRF (vrfleak_bgp.go); the RIB's "leak" route
 	// forwards it, so the path adds no BGP route to the RIB
 	SrcVRF string
@@ -881,7 +884,7 @@ func (b *BGP) pathRoute(p netip.Prefix, best *bgpPath) *Route {
 	if best != nil && best.vpn != nil {
 		// imported into a VRF: through the MPLS VPN label or the L3VNI
 		v := best.vpn
-		r := &Route{Prefix: p, NextHop: v.PE, Proto: "bgp", Distance: distIBGP, Metric: best.Attrs.MED}
+		r := &Route{Prefix: p, NextHop: v.PE, Proto: "bgp", Distance: b.distance(!v.EBGP), Metric: best.Attrs.MED}
 		if v.WireGuard {
 			r.Encap, r.Ifindex, r.NextHop, r.wgPeer = "wireguard", v.Ifindex, netip.Addr{}, v.PE
 			return r

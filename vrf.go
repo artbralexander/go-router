@@ -346,7 +346,8 @@ func (m *VRFs) importRoute(n nlri, best *bgpPath) {
 			continue
 		}
 		info := &vpnImport{From: n.String(), PE: best.Attrs.NextHop, Labels: labels, VNI: vni,
-			Ifindex: v.brIdx, PeerID: best.src.remoteID, PeerAddr: best.src.peer.addr}
+			Ifindex: v.brIdx, PeerID: best.src.remoteID, PeerAddr: best.src.peer.addr,
+			EBGP: !best.src.peer.ibgp}
 		if wgIndex != 0 {
 			info.WireGuard, info.Ifindex, info.Labels = true, wgIndex, nil
 		}

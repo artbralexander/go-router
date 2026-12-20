@@ -116,7 +116,9 @@ a VNI. The leaker then:
 2. Adds the path to the VRF's BGP instance as an *imported* path. Imported paths take
    part in best-path selection as internal (iBGP) paths, and are advertised to the VRF's
    CEs like any other best path.
-3. Lets the VRF RIB install the result with administrative distance 200.
+3. Lets the VRF RIB install the result with the BGP administrative distance: 200 when
+   the VPN route came from an iBGP neighbor, 20 when it came from an eBGP neighbor
+   (inter-AS option B, or a PE in another AS), as on IOS. `distance bgp` changes both.
 
 A live route-map change re-runs both directions for every route (`VRFs.ApplyPolicy`).
 

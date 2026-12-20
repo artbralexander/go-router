@@ -836,3 +836,27 @@ func TestBGPFastExternalFallover(t *testing.T) {
 		t.Fatalf("direct eBGP reset %v, multihop %v, iBGP %v", closed(sa), closed(sb), closed(si))
 	}
 }
+
+// A VPN route from an eBGP neighbor goes into the VRF with the eBGP distance (20),
+// one from an iBGP neighbor with the iBGP distance (200), as on IOS; "distance bgp"
+// changes both.
+func TestVPNImportDistance(t *testing.T) {
+	p := netip.MustParsePrefix("192.0.2.0/24")
+	path := func(ebgp bool) *bgpPath {
+		return &bgpPath{Attrs: &pathAttrs{}, vpn: &vpnImport{PE: netip.MustParseAddr("10.100.0.1"), Labels: []uint32{17}, EBGP: ebgp}}
+	}
+	b := &BGP{}
+	if r := b.pathRoute(p, path(true)); r == nil || r.Distance != distEBGP {
+		t.Fatalf("eBGP import: %+v, want distance %d", r, distEBGP)
+	}
+	if r := b.pathRoute(p, path(false)); r == nil || r.Distance != distIBGP {
+		t.Fatalf("iBGP import: %+v, want distance %d", r, distIBGP)
+	}
+	b.cfg = &BGPConfig{Distance: &BGPDistance{External: 30, Internal: 210, Local: 220}}
+	if r := b.pathRoute(p, path(true)); r.Distance != 30 {
+		t.Fatalf("eBGP import with distance bgp 30 210 220: %d", r.Distance)
+	}
+	if r := b.pathRoute(p, path(false)); r.Distance != 210 {
+		t.Fatalf("iBGP import with distance bgp 30 210 220: %d", r.Distance)
+	}
+}
