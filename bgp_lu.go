@@ -78,22 +78,6 @@ func (s *session) wireFamily(f afiSafi) afiSafi {
 	return f
 }
 
-func (s *session) luLabel(f afiSafi, a *pathAttrs, best *bgpPath) []byte {
-	// An unchanged next hop owns its binding. Never propagate its label
-	// after next-hop-self. At this hop we can terminate the LSP and route IP.
-	if best != nil && best.src != nil && a.NextHop == best.Attrs.NextHop && len(best.extra) == 3 {
-		return best.extra
-	}
-	v := uint32(labelImplicitNul)
-	if f == famLU4 && s.peer.cfg.SendLabel["ipv4"] == "explicit-null" {
-		v = 0
-	}
-	if f == famLU6 && s.peer.cfg.SendLabel["ipv6"] == "explicit-null" {
-		v = 2
-	}
-	return mplsLabelField(v, true)
-}
-
 // Accept explicit null only for the matching payload family. Other
 // reserved labels (e.g. Router Alert) cannot be data-plane bindings.
 func validLU(f afiSafi, field []byte) bool {

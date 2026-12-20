@@ -1,0 +1,409 @@
+package main
+
+import (
+	"fmt"
+	"log/slog"
+	"net/netip"
+	"slices"
+	"sort"
+	"sync"
+)
+
+// BGP's own label bindings (RFC 4364 section 10 options B and C, RFC 8277).
+//
+// A VPNv4/VPNv6 route learned from a neighbor and advertised with this router
+// as the next hop (eBGP, or iBGP with next-hop-self) needs a label this router
+// owns: the neighbor sends packets for the route with it, and this router swaps
+// it for the label it received the route with, toward the next hop it received
+// the route from. Passing on the received label instead would hand the neighbor
+// a label only the previous hop understands. The same holds for labeled unicast
+// (SAFI 4) re-advertised with next hop self. Locally originated routes keep
+// their labels: a VRF's VPN label, implicit or explicit null for LU.
+//
+// Labels are per prefix (per RD for VPN routes), taken from the router's label
+// space (label_alloc.go) under the owners bgp-vpn and bgp-lu, allocated the
+// first time the route is advertised with next hop self and kept while it has a
+// best path learned from a neighbor. The forwarding entries are computed and
+// written outside BGP's lock by the router (mpls_bgp.go), through the single
+// LFIB writer in mpls_fwd.go.
+
+// bgpLocalLabel is one label BGP bound.
+type bgpLocalLabel struct {
+	Label uint32
+	N     nlri
+	// NH is the next hop the route was received with: the swap sends packets
+	// there. Out is the label it was received with; none means pop (implicit
+	// null, or a route received without a label).
+	NH  netip.Addr
+	Out []uint32
+}
+
+type bgpLabels struct {
+	mu     sync.Mutex
+	space  *labelSpace
+	byNLRI map[nlri]*bgpLocalLabel
+	kick   chan struct{}
+	full   bool // the space ran out once: warned
+	log    *slog.Logger
+}
+
+func newBGPLabels(space *labelSpace) *bgpLabels {
+	return &bgpLabels{space: space, byNLRI: map[nlri]*bgpLocalLabel{}, kick: make(chan struct{}, 1), log: slog.With("proto", "bgp")}
+}
+
+// labels returns the instance's label bindings. Caller holds mu.
+func (b *BGP) labels() *bgpLabels {
+	if b.lbl == nil {
+		b.lbl = newBGPLabels(newLabelSpace())
+	}
+	return b.lbl
+}
+
+// SetLabelSpace makes the instance allocate from the router's label space.
+// Call it before the instance runs.
+func (b *BGP) SetLabelSpace(s *labelSpace) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.labels().space = s
+}
+
+func labelOwnerOf(n nlri) string {
+	if isVPN(n.Fam) {
+		return labelOwnerBGPVPN
+	}
+	return labelOwnerBGPLU
+}
+
+// swapOf is where a binding for best sends packets.
+func swapOf(best *bgpPath) (netip.Addr, []uint32) {
+	nh := best.Attrs.NextHop.Unmap()
+	if !nh.IsValid() && best.Attrs.LinkLocal.IsValid() {
+		nh = best.Attrs.LinkLocal
+	}
+	var out []uint32
+	for _, v := range labelsFromField(best.extra) {
+		if v != labelImplicitNul {
+			out = append(out, v)
+		}
+	}
+	return nh, out
+}
+
+func (l *bgpLabels) signal() {
+	select {
+	case l.kick <- struct{}{}:
+	default:
+	}
+}
+
+// get returns n's label, allocating it for best. Caller holds the BGP lock.
+func (l *bgpLabels) get(n nlri, best *bgpPath) (uint32, bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	nh, out := swapOf(best)
+	if e := l.byNLRI[n]; e != nil {
+		if e.NH != nh || !slices.Equal(e.Out, out) {
+			e.NH, e.Out = nh, out
+			l.signal()
+		}
+		return e.Label, true
+	}
+	v, ok := l.space.Alloc(labelOwnerOf(n))
+	if !ok {
+		if !l.full {
+			l.full = true
+			lo, hi := l.space.Range()
+			l.log.Warn("out of labels: a route advertised with next hop self is withdrawn instead", "range", fmt.Sprintf("%d-%d", lo, hi), "route", n.String())
+		}
+		return 0, false
+	}
+	l.byNLRI[n] = &bgpLocalLabel{Label: v, N: n, NH: nh, Out: out}
+	l.signal()
+	return v, true
+}
+
+// follow keeps n's binding in step with a new best path: it moves the swap, or
+// frees the label when the route is gone or now originated here.
+func (l *bgpLabels) follow(n nlri, best *bgpPath) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	e := l.byNLRI[n]
+	if e == nil {
+		return
+	}
+	if best == nil || best.src == nil {
+		l.space.Free(labelOwnerOf(n), e.Label)
+		delete(l.byNLRI, n)
+		l.signal()
+		return
+	}
+	if nh, out := swapOf(best); e.NH != nh || !slices.Equal(e.Out, out) {
+		e.NH, e.Out = nh, out
+		l.signal()
+	}
+}
+
+// local returns n's label, if it has one.
+func (l *bgpLabels) local(n nlri) (uint32, bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if e := l.byNLRI[n]; e != nil {
+		return e.Label, true
+	}
+	return 0, false
+}
+
+// snapshot returns every binding, sorted by label.
+func (l *bgpLabels) snapshot() []bgpLocalLabel {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	out := make([]bgpLocalLabel, 0, len(l.byNLRI))
+	for _, e := range l.byNLRI {
+		c := *e
+		c.Out = slices.Clone(e.Out)
+		out = append(out, c)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Label < out[j].Label })
+	return out
+}
+
+// releaseAll frees every label, when the instance stops.
+func (l *bgpLabels) releaseAll() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for n, e := range l.byNLRI {
+		l.space.Free(labelOwnerOf(n), e.Label)
+	}
+	l.byNLRI = map[nlri]*bgpLocalLabel{}
+	l.signal()
+}
+
+// LabelBindings returns BGP's label bindings.
+func (b *BGP) LabelBindings() []bgpLocalLabel {
+	b.mu.Lock()
+	l := b.labels()
+	b.mu.Unlock()
+	return l.snapshot()
+}
+
+// LabelKick is signalled whenever a binding changes.
+func (b *BGP) LabelKick() <-chan struct{} {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.labels().kick
+}
+
+// ReleaseLabels gives every label back to the label space.
+func (b *BGP) ReleaseLabels() {
+	b.mu.Lock()
+	l := b.lbl
+	b.mu.Unlock()
+	if l != nil {
+		l.releaseAll()
+	}
+}
+
+// nextHopChanged reports whether an advertisement carries another next hop than
+// the path was received with: then this router is in the forwarding path.
+func nextHopChanged(a *pathAttrs, best *bgpPath) bool {
+	return a.NextHop.Unmap() != best.Attrs.NextHop.Unmap() || !a.NextHop.IsValid() && a.LinkLocal != best.Attrs.LinkLocal
+}
+
+// vpnOutLabel is the label field a VPN route is advertised with to s: its own
+// for a local route or an unchanged next hop, else a label of this router. nil
+// means the route cannot be advertised (no label left). Caller holds mu.
+func (b *BGP) vpnOutLabel(n nlri, a *pathAttrs, best *bgpPath) []byte {
+	if best.src == nil || !nextHopChanged(a, best) {
+		return best.extra
+	}
+	v, ok := b.labels().get(n, best)
+	if !ok {
+		return nil
+	}
+	return mplsLabelField(v, true)
+}
+
+// luLabel is the label field a labeled unicast route is advertised with to s.
+// A route passed on with its next hop keeps the label it came with; one passed
+// on with next hop self gets a label of this router that swaps (or pops) toward
+// the next hop; a route this router originates gets implicit null, or explicit
+// null if the neighbor is configured so. Caller holds mu.
+func (b *BGP) luLabel(s *session, f afiSafi, n nlri, a *pathAttrs, best *bgpPath) []byte {
+	if best != nil && best.src != nil {
+		if !nextHopChanged(a, best) {
+			if len(best.extra) == 3 {
+				return best.extra
+			}
+		} else if v, ok := b.labels().get(nlri{Fam: f.ribFamily(), Prefix: n.Prefix}, best); ok {
+			return mplsLabelField(v, true)
+		} else {
+			return nil
+		}
+	}
+	return s.nullLabel(f)
+}
+
+// shownOutLabel is the label field n was advertised to s with, for the
+// Adj-RIB-Out: like vpnOutLabel and luLabel, but it never allocates. Caller holds mu.
+func (b *BGP) shownOutLabel(s *session, n nlri, a *pathAttrs, best *bgpPath) []byte {
+	wire := s.wireFamily(n.Fam)
+	if !wire.labeled() && !isVPN(n.Fam) {
+		if n.Fam == famIPv4 || n.Fam == famIPv6 {
+			return nil
+		}
+		return best.extra
+	}
+	if best.src != nil && nextHopChanged(a, best) {
+		key := n
+		if wire.labeled() {
+			key.Fam = wire.ribFamily()
+		}
+		if b.lbl != nil {
+			if v, ok := b.lbl.local(key); ok {
+				return mplsLabelField(v, true)
+			}
+		}
+		return nil
+	}
+	if isVPN(n.Fam) || best.src != nil && len(best.extra) == 3 {
+		return best.extra
+	}
+	return s.nullLabel(wire)
+}
+
+// nullLabel is the label of a route this router originates.
+func (s *session) nullLabel(f afiSafi) []byte {
+	v := uint32(labelImplicitNul)
+	if f == famLU4 && s.peer.cfg.SendLabel["ipv4"] == "explicit-null" {
+		v = 0
+	}
+	if f == famLU6 && s.peer.cfg.SendLabel["ipv6"] == "explicit-null" {
+		v = 2
+	}
+	return mplsLabelField(v, true)
+}
+
+// labelFollow updates BGP's binding for n after best path selection. Caller holds mu.
+func (b *BGP) labelFollow(n nlri, best *bgpPath) {
+	if b.lbl != nil && (isVPN(n.Fam) || n.Fam == famIPv4 || n.Fam == famIPv6) {
+		b.lbl.follow(n, best)
+	}
+}
+
+// inLabel is the label this router advertises n with (for "show ... labels"):
+// its own binding, or the label of a route it originates. Caller holds mu.
+func (b *BGP) inLabel(n nlri, best *bgpPath) (uint32, bool) {
+	if b.lbl != nil {
+		if v, ok := b.lbl.local(n); ok {
+			return v, true
+		}
+	}
+	if best != nil && best.src == nil && best.importKey == "" && isVPN(n.Fam) {
+		if ls := labelsFromField(best.extra); len(ls) > 0 {
+			return ls[0], true
+		}
+	}
+	return 0, false
+}
+
+// ---------------------------------------------------------------- route-target filter
+
+// rtFiltered reports whether a received VPN route is dropped by the
+// route-target filter (IOS "bgp default route-target filter", on by default):
+// none of its route targets is imported by a local VRF, and this router neither
+// reflects VPN routes nor has the filter turned off (an option B ASBR without
+// VRFs needs "no bgp default route-target filter"). Caller holds mu.
+func (b *BGP) rtFiltered(s *session, n nlri, a *pathAttrs) bool {
+	if !isVPN(n.Fam) || b.vrf != "" || b.cfg.NoRTFilter || b.rtKeepAll || s.peer.cfg.overlay() || s.peer.cfg.discovery() {
+		return false
+	}
+	for _, c := range a.ExtCommunities {
+		if isRouteTarget(c) && b.rtcRefs[c] > 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// updateRTFilter works out whether the filter applies, after the neighbors
+// changed: a route reflector with VPN clients keeps every VPN route. When the
+// filter is relaxed, the neighbors send their routes again. Caller holds mu.
+func (b *BGP) updateRTFilter() {
+	keep := b.cfg.NoRTFilter
+	vpnClient := func(n NeighborConfig) bool {
+		return n.RRClient && (slices.Contains(n.Families, "ipv4-vpn") || slices.Contains(n.Families, "ipv6-vpn"))
+	}
+	b.pmu.RLock()
+	for _, p := range b.peers {
+		if vpnClient(p.cfg) {
+			keep = true
+		}
+	}
+	b.pmu.RUnlock()
+	for _, g := range b.cfg.PeerGroups {
+		if vpnClient(g) {
+			keep = true
+		}
+	}
+	was := b.rtKeepAll
+	b.rtKeepAll = keep
+	if keep && !was {
+		b.rtRefresh()
+	}
+	if !keep && was {
+		b.rtPrune()
+	}
+}
+
+// rtRefresh asks every VPN neighbor for its routes again (or re-reads the
+// stored Adj-RIB-In), so routes the filter dropped come back. Caller holds mu.
+func (b *BGP) rtRefresh() {
+	for s := range b.sessions {
+		if s.rtDropped == 0 {
+			continue
+		}
+		s.rtDropped = 0
+		if s.adjIn != nil {
+			var ns []nlri
+			for n := range s.adjIn {
+				if isVPN(n.Fam) {
+					ns = append(ns, n)
+				}
+			}
+			sort.Slice(ns, func(i, j int) bool { return nlriLess(ns[i], ns[j]) })
+			for _, n := range ns {
+				e := s.adjIn[n]
+				b.importPath(s, n, e.id, e.attrs, e.extra)
+			}
+			continue
+		}
+		if !s.refresh {
+			b.log.Warn("route targets changed but the neighbor supports no route refresh: clear the session to get its VPN routes", "peer", s.peer.addr)
+			continue
+		}
+		for _, f := range []afiSafi{famVPNv4, famVPNv6} {
+			if s.families[f] {
+				s.enqueue(encodeRouteRefresh(f))
+			}
+		}
+	}
+}
+
+// rtPrune drops the received VPN routes no local VRF imports any more. Caller holds mu.
+func (b *BGP) rtPrune() {
+	for n, d := range b.dests {
+		if !isVPN(n.Fam) {
+			continue
+		}
+		for i := len(d.paths) - 1; i >= 0; i-- {
+			x := d.paths[i]
+			if x.src != nil && b.rtFiltered(x.src, n, x.Attrs) {
+				b.removePathID(n, x.src, x.rid)
+				x.src.rtDropped++
+				if b.dests[n] == nil {
+					break
+				}
+			}
+		}
+	}
+}

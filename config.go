@@ -173,6 +173,10 @@ type BGPConfig struct {
 	// SelectDeferTime bounds how long a restarted router waits for its neighbors'
 	// End-of-RIB (bgp_grrestart.go; default: the restart time).
 	SelectDeferTime int `json:"select_defer_time,omitempty"`
+	// NoRTFilter is "no bgp default route-target filter": keep received VPN
+	// routes whose route targets no local VRF imports (an inter-AS option B ASBR
+	// without VRFs). By default they are dropped (bgp_labels.go).
+	NoRTFilter bool `json:"no_route_target_filter,omitempty"`
 }
 
 type ListenRange struct {

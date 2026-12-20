@@ -187,14 +187,26 @@ func (b *BGP) rtcVRF(targets map[uint64]bool, delta int) {
 	if b.rtcRefs == nil {
 		b.rtcRefs = map[uint64]int{}
 	}
+	added, removed := false, false
 	for rt := range targets {
 		b.rtcRefs[rt] += delta
 		if b.rtcRefs[rt] == 0 {
 			delete(b.rtcRefs, rt)
+			removed = true
 			b.removePath(rtcNLRI(b.cfg.ASN, rt), nil)
-		} else if b.rtcRefs[rt] == 1 && delta > 0 && b.rtcPeers > 0 {
-			b.setLocal(rtcNLRI(b.cfg.ASN, rt), &pathAttrs{Origin: originIGP}, nil)
+		} else if b.rtcRefs[rt] == 1 && delta > 0 {
+			added = true
+			if b.rtcPeers > 0 {
+				b.setLocal(rtcNLRI(b.cfg.ASN, rt), &pathAttrs{Origin: originIGP}, nil)
+			}
 		}
+	}
+	// the route-target filter follows the VRFs' imports (bgp_labels.go)
+	if added && !b.rtKeepAll && !b.cfg.NoRTFilter {
+		b.rtRefresh()
+	}
+	if removed && !b.rtKeepAll && !b.cfg.NoRTFilter {
+		b.rtPrune()
 	}
 }
 

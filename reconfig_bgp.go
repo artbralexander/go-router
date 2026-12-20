@@ -108,6 +108,7 @@ func (b *BGP) reconfigure(cfg *BGPConfig, pol *routePolicy, policyChanged bool) 
 	c.ASPathMultipathRelax, c.CompareRouterID, c.MEDMissingAsWorst = cfg.ASPathMultipathRelax, cfg.CompareRouterID, cfg.MEDMissingAsWorst
 	c.Distance = cfg.Distance
 	c.DefaultIPv4Unicast = cfg.DefaultIPv4Unicast
+	c.NoRTFilter = cfg.NoRTFilter                   // the filter follows at the end (bgp_labels.go)
 	if c.GracefulShutdown != cfg.GracefulShutdown { // bgp_gshut.go: stored routes again, both ways
 		c.GracefulShutdown, policyChanged = cfg.GracefulShutdown, true
 		b.log.Info("graceful shutdown", "on", cfg.GracefulShutdown)
@@ -184,6 +185,7 @@ func (b *BGP) reconfigure(cfg *BGPConfig, pol *routePolicy, policyChanged bool) 
 			b.recompute(n)
 		}
 	}
+	b.updateRTFilter() // route reflector clients or the filter setting may have changed
 	b.mu.Unlock()
 	select {
 	case b.redistKick <- struct{}{}:
