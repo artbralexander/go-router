@@ -14,9 +14,10 @@ igp_ldp_up() {
 # overlapping prefixes exist in both VRFs, so a leak would reach the other CE)
 reach() {
   f=$1 a=$2 want=$3 six=${4:-}
-  [ "$six" = 6 ] && for _r in $ROUTERS; do frr6 $_r >/dev/null; done
   if [ "$six" = 6 ]; then
-    wait_for 60 "$f -> $want ($a, IPv6)" "ns $f ping -6 -c2 -W2 $a && [ \"\$(who $f $a)\" = $want ]"
+    # FRR may still be converging (after a failover or reset): install what it computed
+    # on every try, not once
+    wait_for 60 "$f -> $want ($a, IPv6)" "for _r in \$ROUTERS; do frr6 \$_r >/dev/null; done; ns $f ping -6 -c2 -W2 $a && [ \"\$(who $f $a)\" = $want ]"
   else
     wait_for 60 "$f -> $want ($a)" "ns $f ping -c2 -W2 $a && [ \"\$(who $f $a)\" = $want ]"
   fi

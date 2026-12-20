@@ -396,7 +396,12 @@ frr_pe_bgp() {
   *) n=$(lo $rpe); echo " neighbor $n remote-as $o"; echo " neighbor $n ebgp-multihop 255"; echo " neighbor $n update-source lo"
      if [ $SC = C ]; then
        echo " neighbor $(lo $asbr) remote-as $a"; echo " neighbor $(lo $asbr) update-source lo"
-       for f in ipv4 ipv6; do echo " address-family $f labeled-unicast"; echo "  neighbor $(lo $asbr) activate"; echo " exit-address-family"; done
+       for f in ipv4 ipv6; do
+         echo " address-family $f labeled-unicast"; echo "  neighbor $(lo $asbr) activate"
+         # 6PE: the IPv4-mapped loopback as next hop, as for the VPN families
+         [ $f = ipv6 ] && echo "  neighbor $(lo $asbr) route-map NH6 out"
+         echo " exit-address-family"
+       done
        echo " address-family ipv4 unicast"; echo "  network $(lo $r)/32"; echo " exit-address-family"
        echo " address-family ipv6 unicast"; echo "  network $(lo6 $r)/128"; echo " exit-address-family"
      fi ;;
