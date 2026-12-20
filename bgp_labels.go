@@ -365,8 +365,43 @@ func (s *session) nullLabel(f afiSafi) []byte {
 
 // labelFollow updates BGP's binding for n after best path selection. Caller holds mu.
 func (b *BGP) labelFollow(n nlri, best *bgpPath) {
+	fwd := b.originForwarded(n, best)
+	if (n.Fam == famIPv4 || n.Fam == famIPv6) && b.mrib != nil {
+		if best != nil && best.src == nil && best.importKey == "" {
+			if b.origFwd == nil {
+				b.origFwd = map[nlri]bool{}
+			}
+			b.origFwd[n] = fwd
+		} else {
+			delete(b.origFwd, n)
+		}
+	}
 	if b.lbl != nil && (isVPN(n.Fam) || n.Fam == famIPv4 || n.Fam == famIPv6) {
-		b.lbl.follow(n, best, b.originForwarded(n, best))
+		b.lbl.follow(n, best, fwd)
+	}
+}
+
+// originScan asks the main RIB again about the prefixes of the routes this
+// router originates: one that became forwarded elsewhere (the IGP route to it
+// arrived after the network statement) needs a label of its own, one that
+// became local needs implicit null again, so the route is advertised again,
+// as IOS's scanner does. Caller holds mu.
+func (b *BGP) originScan() {
+	for n, old := range b.origFwd {
+		d := b.dests[n]
+		if d == nil || d.best == nil {
+			delete(b.origFwd, n)
+			continue
+		}
+		if b.originForwarded(n, d.best) == old {
+			continue
+		}
+		b.labelFollow(n, d.best)
+		for s := range b.sessions {
+			if s.families[s.wireFamily(n.Fam)] && s.wireFamily(n.Fam).labeled() {
+				b.exportTo(s, n, d.best)
+			}
+		}
 	}
 }
 

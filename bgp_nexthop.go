@@ -75,6 +75,7 @@ func (b *BGP) nextHopLoop(ctx context.Context) {
 func (b *BGP) nextHopScan() int {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	b.originScan() // bgp_labels.go
 	changed := map[netip.Addr]bool{}
 	for a, old := range b.nh {
 		var st nhState

@@ -394,6 +394,44 @@ func TestBGPLUOriginatedForwarded(t *testing.T) {
 	}
 }
 
+// The IGP route to an originated prefix often arrives after the network
+// statement: the route is then advertised again with a label of its own, and
+// with implicit null again when the prefix becomes this router's.
+func TestBGPLUOriginatedLateIGP(t *testing.T) {
+	b, _, sb, _ := labelRig(t, famIPv4, famLU4)
+	b.nhTrack = true
+	pe := prefixNLRI(pfx("10.255.7.7/32"))
+	b.mu.Lock()
+	b.setLocal(pe, &pathAttrs{Origin: originIGP}, nil)
+	b.mu.Unlock()
+	got := map[nlri]sentRoute{}
+	sent(t, sb, got)
+	if got[pe].label != labelImplicitNul {
+		t.Fatalf("before the IGP route: %+v", got[pe])
+	}
+	b.mrib.Set(&Route{Proto: "ospf", Prefix: pfx("10.255.7.7/32"), NextHop: ip("192.0.2.9"), Ifindex: 2})
+	b.nextHopScan()
+	got = map[nlri]sentRoute{}
+	sent(t, sb, got)
+	if r := got[pe]; r.label < 16 {
+		t.Fatalf("after the IGP route: %+v", r)
+	}
+	if bs := b.LabelBindings(); len(bs) != 1 || bs[0].NH != ip("10.255.7.7") {
+		t.Fatalf("binding %+v", bs)
+	}
+	b.mrib.Delete("ospf", pfx("10.255.7.7/32"))
+	b.mrib.Set(&Route{Proto: "connected", Prefix: pfx("10.255.7.7/32"), Ifindex: 1})
+	b.nextHopScan()
+	got = map[nlri]sentRoute{}
+	sent(t, sb, got)
+	if got[pe].label != labelImplicitNul {
+		t.Fatalf("now local: %+v", got[pe])
+	}
+	if bs := b.LabelBindings(); len(bs) != 0 {
+		t.Fatalf("label kept: %+v", bs)
+	}
+}
+
 // "set mpls-label": a neighbor's outbound route-map with the clause sends only
 // the routes it chose; an origination route-map with it labels only its routes.
 func TestBGPSetMPLSLabel(t *testing.T) {

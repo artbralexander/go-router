@@ -61,6 +61,9 @@ type BGP struct {
 	nhTrack bool
 	nh      map[netip.Addr]nhState
 	nhKept  int // size of nh after unused next hops were last dropped
+	// origFwd is, per unicast route this router originates, whether the main RIB
+	// forwarded its prefix elsewhere when last asked (bgp_labels.go)
+	origFwd map[nlri]bool
 
 	// VRF instances: vrf names the VRF device sessions are bound to; they do
 	// not listen themselves (the default instance hands connections over).
