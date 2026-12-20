@@ -52,12 +52,22 @@ func TestBGPLULabels(t *testing.T) {
 		}
 	}
 	s := &session{peer: &Peer{}}
+	b := &BGP{}
+	n := nlri{Fam: famIPv4, Prefix: pfx("203.0.113.0/24")}
 	best := &bgpPath{src: &session{}, Attrs: &pathAttrs{NextHop: ip("192.0.2.2")}, extra: mplsLabelField(222, true)}
-	if !bytes.Equal(s.luLabel(famLU4, best.Attrs, best), best.extra) {
+	if !bytes.Equal(b.luLabel(s, famLU4, n, best.Attrs, best), best.extra) {
 		t.Fatal("reflection lost label")
 	}
-	if !bytes.Equal(s.luLabel(famLU4, &pathAttrs{NextHop: ip("192.0.2.1")}, best), mplsLabelField(3, true)) {
-		t.Fatal("next-hop-self reused remote binding")
+	// next hop self: a label of our own that swaps to the received one
+	got := labelsFromField(b.luLabel(s, famLU4, n, &pathAttrs{NextHop: ip("192.0.2.1")}, best))
+	if len(got) != 1 || got[0] < 16 || got[0] == 222 {
+		t.Fatalf("next-hop-self label %v", got)
+	}
+	if e := b.lbl.snapshot(); len(e) != 1 || e[0].Label != got[0] || e[0].NH != ip("192.0.2.2") || !slices.Equal(e[0].Out, []uint32{222}) {
+		t.Fatalf("binding %+v", e)
+	}
+	if !bytes.Equal(b.luLabel(s, famLU4, n, &pathAttrs{NextHop: ip("192.0.2.1")}, &bgpPath{Attrs: &pathAttrs{}}), mplsLabelField(3, true)) {
+		t.Fatal("a local route is not implicit null")
 	}
 }
 

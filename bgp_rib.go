@@ -51,6 +51,9 @@ type vpnImport struct {
 	Ifindex   int        // L3VNI bridge in the VRF (EVPN type-5)
 	PeerID    netip.Addr
 	PeerAddr  netip.Addr
+	// EBGP: the VPN route came from an eBGP neighbor (inter-AS option B, or a PE
+	// directly in another AS), so the VRF route gets the eBGP distance, as on IOS
+	EBGP bool
 	// SrcVRF: leaked from this local VRF (vrfleak_bgp.go); the RIB's "leak" route
 	// forwards it, so the path adds no BGP route to the RIB
 	SrcVRF string
@@ -203,6 +206,11 @@ func (b *BGP) importPath(s *session, n nlri, id uint32, a *pathAttrs, extra []by
 	}
 	if s.peer.ibgp && b.reflectLoop(a) {
 		b.removePathID(n, s, id) // route reflection loop (RFC 4456 section 8)
+		return
+	}
+	if b.rtFiltered(s, n, a) {
+		s.rtDropped++
+		b.removePathID(n, s, id) // no local VRF imports it (bgp_labels.go)
 		return
 	}
 	a, weight, ok := b.importPolicy(s, n, a)
@@ -434,6 +442,9 @@ func (b *BGP) sessionDown(s *session) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	delete(b.sessions, s)
+	if b.lbl != nil {
+		b.lbl.dropSession(s) // its labels are free once nobody else gets them (bgp_labels.go)
+	}
 	if s.bmp != nil && b.bmp != nil {
 		reason := s.bmp.down
 		if len(reason) == 0 {
@@ -812,6 +823,7 @@ func (b *BGP) recompute(n nlri) {
 	}
 	had := d.best != nil
 	d.best, d.multi = best, multi
+	b.labelFollow(n, best) // bgp_labels.go
 	defer func() {
 		if has := best != nil; has != had {
 			b.aggAdjust(n, has)
@@ -872,7 +884,7 @@ func (b *BGP) pathRoute(p netip.Prefix, best *bgpPath) *Route {
 	if best != nil && best.vpn != nil {
 		// imported into a VRF: through the MPLS VPN label or the L3VNI
 		v := best.vpn
-		r := &Route{Prefix: p, NextHop: v.PE, Proto: "bgp", Distance: distIBGP, Metric: best.Attrs.MED}
+		r := &Route{Prefix: p, NextHop: v.PE, Proto: "bgp", Distance: b.distance(!v.EBGP), Metric: best.Attrs.MED}
 		if v.WireGuard {
 			r.Encap, r.Ifindex, r.NextHop, r.wgPeer = "wireguard", v.Ifindex, netip.Addr{}, v.PE
 			return r
@@ -893,6 +905,7 @@ func (b *BGP) pathRoute(p netip.Prefix, best *bgpPath) *Route {
 	}
 	r := &Route{Prefix: p, NextHop: best.Attrs.NextHop, Proto: "bgp", Distance: dist, Metric: best.Attrs.MED}
 	if len(best.extra) == 3 {
+		r.lu = true
 		label := readLabel(best.extra) >> 4
 		if label != labelImplicitNul {
 			r.Labels = []uint32{label}
@@ -1004,22 +1017,43 @@ func (b *BGP) exportTo(s *session, n nlri, best *bgpPath) {
 	if wire.labeled() {
 		k := n
 		k.Fam = wire
+		if a != nil && !b.luChosen(s, a, best) {
+			a = nil // "set mpls-label" chose other routes (bgp_labels.go)
+		}
+		if a == nil || wire == famLU4 && !a.NextHop.Is4() {
+			b.labelUnuse(n, s)
+		}
 		if a != nil && (wire != famLU4 || a.NextHop.Is4()) {
 			s.adjOut[n] = struct{}{}
-			label := s.luLabel(wire, a, best)
-			s.enqueue(encodeMPUpdate(wire, a, []nlri{k}, nil, s.as4, func(nlri) []byte { return label }))
-		} else if _, ok := s.adjOut[n]; ok {
+			label := b.luLabel(s, wire, n, a, best)
+			if label != nil {
+				s.enqueue(encodeMPUpdate(wire, a, []nlri{k}, nil, s.as4, func(nlri) []byte { return label }))
+				return
+			}
+		}
+		if _, ok := s.adjOut[n]; ok {
 			delete(s.adjOut, n)
 			s.enqueue(encodeMPUpdate(wire, nil, nil, []nlri{k}, s.as4, nil))
 		}
 		return
+	}
+	var extra []byte
+	if a != nil && isVPN(n.Fam) {
+		// this router's label when it puts itself in the path (bgp_labels.go)
+		if extra = b.vpnOutLabel(s, n, a, best); extra == nil {
+			a = nil
+		}
+	} else if best != nil {
+		extra = best.extra
+	}
+	if a == nil && isVPN(n.Fam) {
+		b.labelUnuse(n, s)
 	}
 	if a != nil {
 		s.adjOut[n] = struct{}{}
 		if n.Fam == famIPv4 && !a.NextHop.Is6() {
 			s.enqueue(encodeUpdate(&bgpUpdateMsg{Attrs: a, NLRI: []netip.Prefix{n.Prefix}}, s.as4))
 		} else {
-			extra := best.extra
 			s.enqueue(encodeMPUpdate(n.Fam, a, []nlri{n}, nil, s.as4, func(nlri) []byte { return extra }))
 		}
 		return
@@ -1114,6 +1148,12 @@ func (b *BGP) exportAttrs(s *session, best *bgpPath) *pathAttrs {
 				return nil
 			}
 		case famIPv6, famIPv6M:
+			if fam == famIPv6 && s.families[famLU6] && s.peer.addr.Is4() && s.local4.IsValid() {
+				// IPv6 labeled unicast over an IPv4 session (6PE, RFC 4798): our
+				// IPv4 address, IPv4-mapped (bgp_labels.go)
+				a.NextHop, a.LinkLocal = netip.AddrFrom16(s.local4.As16()), netip.Addr{}
+				break
+			}
 			a.NextHop, a.LinkLocal = s.local6, s.local6LL
 			if !a.NextHop.IsValid() {
 				if !a.LinkLocal.IsValid() {
@@ -1319,6 +1359,9 @@ type BGPRouteStatus struct {
 	LeakedFrom   string `json:"leaked_from,omitempty"`   // VRF: leaked from this local VRF (vrfleak_bgp.go)
 	BestReason   string `json:"best_reason,omitempty"`   // the best path: the selection step that decided
 	Stale        bool   `json:"stale,omitempty"`         // kept for a restarting neighbor (graceful restart)
+	// InLabel is the label this router advertises the best path with: a number,
+	// imp-null, or empty for none (bgp_labels.go; "show bgp ... labels")
+	InLabel string `json:"in_label,omitempty"`
 }
 
 func (b *BGP) NeighborStatus() []BGPNeighborStatus {
@@ -1425,6 +1468,11 @@ func (b *BGP) RIBStatus() []BGPRouteStatus {
 	}
 	sort.Slice(ns, func(i, j int) bool { return nlriLess(ns[i], ns[j]) })
 	var out []BGPRouteStatus
+	lu := map[afiSafi]bool{}
+	for s := range b.sessions {
+		lu[famIPv4] = lu[famIPv4] || s.families[famLU4]
+		lu[famIPv6] = lu[famIPv6] || s.families[famLU6]
+	}
 	for _, n := range ns {
 		d := b.dests[n]
 		why := b.bestReason(d)
@@ -1432,6 +1480,7 @@ func (b *BGP) RIBStatus() []BGPRouteStatus {
 			st := routeStatus(n, x, x == d.best)
 			if x == d.best {
 				st.BestReason = why
+				st.InLabel = b.inLabelText(n, x, lu) // bgp_labels.go
 			}
 			out = append(out, st)
 		}
@@ -1611,12 +1660,7 @@ func (b *BGP) AdjRIBOut(addr string) ([]BGPRouteStatus, error) {
 		if a == nil {
 			continue
 		}
-		extra := d.best.extra
-		if wire := s.wireFamily(n.Fam); wire.labeled() {
-			extra = s.luLabel(wire, a, d.best)
-		} else if n.Fam == famIPv4 || n.Fam == famIPv6 {
-			extra = nil
-		}
+		extra := b.shownOutLabel(s, n, a, d.best) // bgp_labels.go
 		r := routeStatus(n, &bgpPath{NLRI: n, Attrs: a, extra: extra, weight: d.best.weight}, true)
 		out = append(out, r)
 	}
@@ -1677,7 +1721,7 @@ func (b *BGP) defaultOriginate(s *session) {
 		s.adjOut[n] = struct{}{}
 		if wire.labeled() {
 			n.Fam = wire
-			s.enqueue(encodeMPUpdate(wire, a, []nlri{n}, nil, s.as4, func(nlri) []byte { return s.luLabel(wire, a, nil) }))
+			s.enqueue(encodeMPUpdate(wire, a, []nlri{n}, nil, s.as4, func(nlri) []byte { return s.nullLabel(wire) }))
 			continue
 		}
 		// with ADD-PATH every NLRI carries an identifier; real paths count from 1

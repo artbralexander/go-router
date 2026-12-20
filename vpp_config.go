@@ -376,6 +376,15 @@ func vppBaseModes(c *Config) map[string]string {
 			}
 		}
 	}
+	// labelled packets from BGP neighbors (mpls_bgp.go): VPP forwards them with
+	// the vpp backend, the kernel otherwise
+	for _, name := range c.mplsBGPIfaces() {
+		if c.MPLS == nil {
+			set(name, "mpls bgp forwarding: mpls forwarding backend linux")
+		} else if b := c.MPLS.ifBackend(name); b != mplsBackendVPP && !slices.Contains(c.MPLS.Interfaces, name) {
+			set(name, "mpls bgp forwarding: mpls forwarding backend "+b)
+		}
+	}
 	// L2VPN's pseudowires are eBPF programs on the kernel's devices
 	// (l2vpn_bpf.go): the attachment circuits, and the decapsulation on every
 	// MPLS interface, which VPP would otherwise receive and drop

@@ -103,6 +103,6 @@ func TestCLIShowMPLS(t *testing.T) {
 		"remote binding: lsr: 10.255.0.4:0, label: imp-null")
 	wantLines(t, cliRun(t, c, out, "show mpls ldp bindings 10.9.9.9/32"), "% No matching bindings")
 	wantLines(t, cliRun(t, c, out, "show mpls ldp discovery"), "eth1       10.255.0.2:0  10.0.1.2  10.255.0.2         15 sec")
-	wantLines(t, cliRun(t, c, out, "show mpls interfaces"), "eth1       Yes (ldp)  Yes")
+	wantLines(t, cliRun(t, c, out, "show mpls interfaces"), "eth1       Yes (ldp)  No      No   No      Yes")
 	wantLines(t, cliRun(t, c, out, "show mpls label range"), "Min/Max label: 16/1048575")
 }

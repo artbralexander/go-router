@@ -11,6 +11,11 @@ services:
     privileged: true
     volumes: ["../addpath/daemons:/etc/frr/daemons","./frr.conf:/etc/frr/frr.conf"]
     networks: {link: {ipv4_address: 10.98.41.3, ipv6_address: "2001:db8:41::3"}}
+  frr2:
+    image: quay.io/frrouting/frr:10.2.1
+    privileged: true
+    volumes: ["../addpath/daemons:/etc/frr/daemons","./frr2.conf:/etc/frr/frr.conf"]
+    networks: {link: {ipv4_address: 10.98.41.4, ipv6_address: "2001:db8:41::4"}}
 networks:
   link:
     enable_ipv6: true

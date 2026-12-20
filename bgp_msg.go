@@ -576,6 +576,9 @@ type rawAttr struct {
 
 // pathAttrs holds decoded path attributes. Treat as immutable once shared.
 type pathAttrs struct {
+	// mplsLabel: a route-map's "set mpls-label" chose the route for labeled
+	// unicast (bgp_labels.go). Never on the wire.
+	mplsLabel        bool
 	Origin           uint8
 	ASPath           []asSegment
 	NextHop          netip.Addr // NEXT_HOP, or the MP_REACH next hop for other families

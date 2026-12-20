@@ -1034,6 +1034,20 @@ Changing only the text of a neighbor that is already shut down sends nothing. A
 communication received from a neighbor (with Cease subcode 2 or 4) is logged and shown as
 `Last reset: Cease (subcode 2): "TEXT"` in `show ip bgp neighbors`.
 
+```
+router bgp 64500
+ no bgp fast-external-fallover
+```
+
+`bgp fast-external-fallover` is on by default, as on IOS: when the interface of a directly
+connected eBGP session goes down (shut, carrier lost or deleted), the session is reset at
+once instead of when the hold timer expires, so its routes are withdrawn within a second.
+Multihop eBGP (`ebgp-multihop` above 1, `ttl-security` above 1) and iBGP sessions are not
+affected; they wait for the hold timer or BFD. `no bgp fast-external-fallover` (JSON
+`"no_fast_external_fallover": true` in `bgp`, or in a VRF's `bgp`) keeps the sessions up
+across short link flaps. It changes in place. The reset is logged at info level
+(`interface down: resetting the directly connected eBGP session (fast-external-fallover)`).
+
 ### BGP address-family activation
 
 The families a session carries follow IOS:
@@ -1158,6 +1172,49 @@ Give the link an IPv6 address for IPv6 export. Configure MPLS input on
 the receiving link for explicit null and use a kernel with MPLS support.
 See [routing](routing.md#labeled-unicast) for label behavior.
 
+### MPLS with BGP labels
+
+```
+interface eth2
+ mpls bgp forwarding            ! accept labelled packets without LDP
+!
+route-map LU-OUT permit 10
+ match ip address prefix-list LOOPBACKS
+ set mpls-label                 ! only these routes go to the LU neighbor
+!
+router bgp 64500
+ no bgp default route-target filter   ! keep VPN routes no VRF imports (option B ASBR)
+ address-family vpnv4 unicast
+  neighbor 10.255.0.2 activate
+  neighbor 10.255.0.2 next-hop-self
+  neighbor 192.0.2.2 activate
+  neighbor 192.0.2.2 next-hop-unchanged
+ exit-address-family
+ address-family ipv4 unicast
+  neighbor 192.0.2.6 send-label
+  neighbor 192.0.2.6 route-map LU-OUT out
+ exit-address-family
+```
+
+- `mpls bgp forwarding` (JSON `mpls_bgp_forwarding`, a list of interfaces) turns on
+  labelled input on the interface. It is automatic toward directly connected neighbors
+  active in VPNv4/VPNv6 or with `send-label`; set it for multihop neighbors. Not allowed on
+  an interface in a VRF.
+- `bgp default route-target filter` is on by default: VPN routes no VRF imports are
+  dropped, unless the router has VPN route reflector clients. `no bgp default
+  route-target filter` (JSON `"no_route_target_filter": true` in `bgp`) keeps them, as an
+  inter-AS option B ASBR needs.
+- `next-hop-self`, `next-hop-unchanged`, `route-map`, `prefix-list`, `filter-list`,
+  `soft-reconfiguration`, `route-reflector-client`, `allowas-in` and `as-override` are
+  accepted inside an address family as on IOS. They apply to the neighbor in every family
+  and are written back under `router bgp`.
+- `set mpls-label` (JSON `"mpls_label": true` in a route-map's `set`): in a neighbor's
+  outbound route-map, only the routes it is set on are sent to that labeled unicast
+  neighbor; in a `network` or `redistribute` route-map, only the local routes it is set on.
+
+The kernel MPLS table is opened as soon as BGP uses labels. Labels, the swap entries and
+the three inter-AS options are described in [mpls-bgp.md](mpls-bgp.md).
+
 ## Routing policy
 
 ```
@@ -1255,7 +1312,9 @@ mpls ldp holdtime SECONDS                         ! session keepalive hold time,
 mpls ldp neighbor A.B.C.D targeted                ! multihop session with that LSR
 mpls ldp neighbor A.B.C.D password WORD           ! TCP MD5
 mpls ldp explicit-null                            ! advertise label 0 for connected networks
-mpls ldp label allocate global host-routes        ! labels for /32 prefixes only
+mpls ldp label                                    ! label allocation sub-mode (IOS XE)
+ allocate global host-routes                      ! labels for /32 prefixes only
+ allocate global prefix-list NAME                 ! labels only for eligible prefixes the ip prefix-list permits
 mpls label range MIN MAX                          ! default 16 1048575
 no mpls ip propagate-ttl                          ! hide the core from traceroute
 mpls forwarding backend linux|ebpf-tc|ebpf-xdp|hybrid|vpp ! who forwards labelled packets, default linux
@@ -1283,6 +1342,29 @@ In JSON this is the `mpls` object: `interfaces`, `router_id`, `transport_address
 `holdtime`, `explicit_null`, `host_routes_only`, `no_propagate_ttl`, `accept_targeted`, and
 `neighbors` (each `address`, `targeted`, `password`). Changing any of these restarts MPLS
 and LDP only; other protocols keep running. [mpls.md](mpls.md) explains the behaviour.
+
+### LDP label allocation
+
+LDP binds labels to connected, static, OSPF and IS-IS routes, never to iBGP or eBGP
+routes (as IOS XE and FRR). The `mpls ldp label` sub-mode narrows that set; it cannot
+widen it:
+
+```
+ip prefix-list LOOPBACKS seq 5 permit 10.255.0.0/16 ge 32
+!
+mpls ldp label
+ allocate global prefix-list LOOPBACKS   ! only the prefixes the list permits
+ allocate global host-routes             ! only /32 prefixes
+```
+
+Default: every eligible prefix. The prefix-list must be defined (`ip prefix-list`). Both
+lines may be given, and a prefix then needs both. The one-line forms `mpls ldp label
+allocate global host-routes|prefix-list NAME` are accepted too; the configuration is shown
+in the sub-mode. In JSON: `host_routes_only` and `label_allocation.prefix_list` in the
+`mpls` object. A change of the prefix-list or of its entries applies in place (unit
+`ldp-label-allocation`): LDP withdraws the labels of prefixes now denied and advertises
+the new ones, without resetting sessions. For labels across an AS boundary, use BGP
+labeled unicast or VPNv4/VPNv6 ([interas.md](interas.md)).
 
 ### LDP session protection
 

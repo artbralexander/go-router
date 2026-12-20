@@ -49,13 +49,10 @@ func (r *Router) startVRFs(c *Config) error {
 			}
 		}
 	}
-	mpls := mplsAvailable()
-	if mpls {
-		_ = writeSysctl("net/mpls/platform_labels", "1048575")
-	} else {
+	if !r.mplsOn.Load() {
 		for _, v := range c.VRFs {
 			if v.RD != "" {
-				m.log.Warn("kernel MPLS routing not available (CONFIG_MPLS_ROUTING): VPNv4/VPNv6 routes are exchanged but not forwarded")
+				m.log.Warn("kernel MPLS routing not available: VPNv4/VPNv6 routes are exchanged but not forwarded until it is", "reason", r.mplsWhy.Load())
 				break
 			}
 		}
@@ -63,11 +60,11 @@ func (r *Router) startVRFs(c *Config) error {
 	r.vrfs = m
 	r.onStop("vrfs", func() { m.stop(); r.vrfs = nil })
 	r.launch("vrfs", "vrf route leaking", m.Run)
-	if mpls {
-		changed := r.mrib.Subscribe()
-		r.onStop("vrfs", func() { r.mrib.Unsubscribe(changed) })
-		r.launch("vrfs", "vrf label transport", func(ctx context.Context) error { m.watchTransport(ctx, changed); return nil })
-	}
+	// VPN routes follow the default table (their transport) and the kernel's
+	// MPLS, which may come up later (mpls_bgp.go)
+	changed := r.mrib.Subscribe()
+	r.onStop("vrfs", func() { r.mrib.Unsubscribe(changed) })
+	r.launch("vrfs", "vrf label transport", func(ctx context.Context) error { m.watchTransport(ctx, changed); return nil })
 	return nil
 }
 
@@ -195,20 +192,12 @@ func (r *Router) startVRF(uname, name string, c *Config) (err error) {
 			}
 		})
 	}
-	mpls := mplsAvailable()
-	if mpls {
-		for _, ic := range c.Interfaces {
-			if ic.VRF == "" {
-				_ = writeSysctl("net/mpls/conf/"+ic.Name+"/input", "1")
-			}
-		}
-	}
 	var fib FIB
 	if *c.InstallRoutes {
 		if inner, err := newTableFIB(p.table); err != nil {
 			m.log.Warn("vrf route installation disabled", "vrf", name, "err", err)
 		} else {
-			fib = &vrfFIB{inner: r.vppTee(inner, p.table), global: r.mrib, mpls: mpls}
+			fib = &vrfFIB{inner: r.vppTee(inner, p.table), global: r.mrib, on: &r.mplsOn, name: name}
 		}
 	}
 	v.mrib = newMainRIB(fib)
@@ -240,16 +229,17 @@ func (r *Router) startVRF(uname, name string, c *Config) (err error) {
 			md.attach(v.bgp)
 		}
 	}
-	if mpls && p.vpn {
-		label := p.label
-		if err := r.mfwd.popToVRF(label, idx, p.table, name, true); err != nil {
-			m.log.Warn("mpls label", "vrf", name, "label", label, "err", err)
-		}
-		r.onStop(uname, func() { _ = r.mfwd.popToVRF(label, idx, p.table, name, false) })
+	// the VPN label belongs to the VRF in the router's label space; the kernel
+	// pops it now or when MPLS comes up (mpls_bgp.go)
+	if !r.labels.Reserve(labelOwnerVRF(name), p.label) {
+		owner, _ := r.labels.Owner(p.label)
+		m.log.Warn("vrf label is already in use", "vrf", name, "label", p.label, "owner", owner)
 	}
-	if r.ldp != nil {
-		r.ldp.reserve(p.label)
+	r.onStop(uname, func() { r.labels.FreeOwner(labelOwnerVRF(name)) })
+	if r.mplsOn.Load() && p.vpn {
+		r.addVPNPop(name, p.label, idx, p.table)
 	}
+	r.onStop(uname, func() { r.delVPNPop(name) })
 	m.add(v)
 	r.onStop(uname, func() { m.remove(v) })
 	if b := v.bgp; b != nil {

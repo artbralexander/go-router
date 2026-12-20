@@ -102,7 +102,9 @@ A best path in the VRF can be learned from a CE, or come from a `network` or
    extended community, and the VTEP as next hop.
 
 Paths that were themselves imported into the VRF are never exported again: there is no
-transit between PEs.
+transit between PEs. A path a VRF learned from an eBGP neighbor in the VRF is exported
+like a local one, which is what an inter-AS option A ASBR relies on; see
+[interas.md](interas.md) for VPNs that span two ASes.
 
 ### Import: VPN to VRF
 
@@ -114,9 +116,18 @@ a VNI. The leaker then:
 2. Adds the path to the VRF's BGP instance as an *imported* path. Imported paths take
    part in best-path selection as internal (iBGP) paths, and are advertised to the VRF's
    CEs like any other best path.
-3. Lets the VRF RIB install the result with administrative distance 200.
+3. Lets the VRF RIB install the result with the BGP administrative distance: 200 when
+   the VPN route came from an iBGP neighbor, 20 when it came from an eBGP neighbor
+   (inter-AS option B, or a PE in another AS), as on IOS. `distance bgp` changes both.
 
 A live route-map change re-runs both directions for every route (`VRFs.ApplyPolicy`).
+
+VPN routes that carry no route target any local VRF imports are dropped on receipt
+(`bgp default route-target filter`, on by default as on IOS), unless the router has VPN
+route reflector clients. A router that passes VPN routes on without importing them, such
+as an inter-AS option B ASBR, needs `no bgp default route-target filter`. A new import
+target asks the neighbors for their routes again (route refresh). See
+[mpls-bgp.md](mpls-bgp.md).
 
 ### Local route leaking
 
@@ -210,6 +221,8 @@ table. The next hop toward the remote PE is resolved through the default table:
 - to a neighboring PE, only the VPN label is pushed;
 - across a core, the LDP transport label toward the PE is pushed above it (see
   [mpls.md](mpls.md)). With several equal paths, each gets its own transport label;
+- through a BGP labeled unicast route to the PE (inter-AS option C), the LU label is
+  pushed between the transport label and the VPN label;
 - with LDP running but no label switched path to the PE, the route is not installed.
 
 Incoming packets are handled by a per-VRF label entry, "pop and look up in the VRF". The
@@ -218,6 +231,7 @@ VRF's routes are reprogrammed when the default table or the LDP labels change.
 This needs kernel MPLS (`CONFIG_MPLS_ROUTING`, `/proc/sys/net/mpls/platform_labels`). When
 it is missing:
 - the router logs one warning;
+- a VRF started before kernel MPLS was available programs its routes once it is;
 - VPN routes are still exchanged and shown in the VRF RIB (`show ip route vrf NAME`), but
   are not programmed;
 - in the RIB they stay without the `*` (FIB) flag.

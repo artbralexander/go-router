@@ -731,6 +731,15 @@ The eBPF MPLS fast path ([mpls-ebpf.md](mpls-ebpf.md)) is off by default. When i
   `bash lab/mpls/run.sh --equiv` runs the byte-level equivalence tests in the VM, and
   `--bench` adds the benchmark ([mpls-ebpf-bench.md](mpls-ebpf-bench.md)).
 
+## MPLS with BGP labels lab
+
+`bash lab/mpls-bgp/run.sh` (QEMU, in the private daemon; `--shell` boots the VM with SSH
+for debugging, `--keep` reuses the image) tests forwarding with BGP labels only, against
+FRR: inter-AS option B and C, BGP-only labeled unicast and the route-target filter. See
+[mpls-bgp.md](mpls-bgp.md#lab). It prints `PASS`/`FAIL` lines and
+`MPLS BGP VM TEST DONE passed=N failed=M`; on failure it adds the router's warnings and the
+kernel's label table.
+
 ## VPP dataplane
 
 With `dataplane vpp` ([vpp.md](vpp.md)) VPP forwards for its ports, and bgprouter writes
@@ -821,6 +830,45 @@ next hop has no ARP entry. If small frames pass but large ones do not, check GRO
 the AC (log) and the MTU of the core path, which must fit the frame plus 4 bytes per
 label, 4 for the control word and 14 for the inner Ethernet header.
 
+## Inter-AS MPLS lab
+
+[docs/interas.md](interas.md) explains the options and the topology. The lab runs in the
+VM image under QEMU (KVM when the private daemon has `/dev/kvm`, about 10 minutes per
+scenario; several times that on TCG), in your private Docker daemon:
+
+```sh
+docker exec -w /src-N $lab bash lab/interas/run.sh                      # optionA optionB optionC bgponly
+docker exec -w /src-N $lab bash lab/interas/run.sh interop              # the same with FRR as ASBR2, P2, PE2
+docker exec -w /src-N $lab bash lab/interas/run.sh --src /src-other optionB   # another source tree
+docker exec -w /src-N -e WORK=/ia $lab bash lab/interas/run.sh --keep ...       # reuse the VM image
+```
+
+It prints PASS/FAIL/SKIP per check under `== [SCENARIO] section` headings, then a result
+matrix and `INTERAS VM TEST DONE passed=N failed=M skipped=K`. The routers' logs and
+configurations of each scenario are copied to `/tmp/logs/SCENARIO` in the VM; boot it with
+`--shell` and `. /mnt/up.sh SCENARIO` to rebuild one scenario by hand.
+
+The MPLS features the inter-AS work builds on have their own labs. Run them after a change
+to labels, LDP, BGP labeled unicast or VPN code:
+
+```sh
+docker exec -w /src-N $lab bash lab/interas/regress.sh    # all of the following
+bash lab/mpls/run.sh                    # single-AS LDP, VPNv4/VPNv6 (6VPE), FRR P and PE routers
+go test -count=1 -run 'L2VPN|PW|VPLS' . # pseudowires and VPLS (fake dataplane, eBPF interpreter)
+bash lab/wgmesh/verify.sh               # WireGuard mesh, VPN routes over the mesh
+bash lab/verify.sh                      # main lab: VRF blue (VPNv4/VPNv6 against FRR)
+```
+
+[lab/l2vpn](../lab/l2vpn/README.md) (pseudowires and VPLS against a Cisco) is run by hand.
+
+| Symptom in the lab | Meaning |
+|---|---|
+| `FAIL ... started` at the top of a scenario | the bgprouter of that router did not start: the configuration is rejected (a command the tree under test does not know) or the API socket is taken. The log is printed under the check |
+| `want A/B, got ''` in a label stack check | no echo request crossed the captured link: traffic took another path or was dropped; the routes printed above it show which |
+| `want A/B, got 'C/D'` | the packet carries a different stack than the kernel FIB of the pushing router says: a label was swapped wrongly or a stale label route was used |
+| `stop leaves no MPLS or protocol routes` fails | a stopped bgprouter left kernel state behind: the stale routes are printed |
+| `label table back to N entries` fails | a label was not released (orphan) or not allocated again after a withdrawal or restart |
+
 ## Multi-WAN and VRRP
 
 Both labs need the lab image (`docker compose build gorouter`) and run in your private
@@ -866,7 +914,13 @@ debug output goes to the logging buffer (`show logging`), not the console.
 | SSH stops answering after `ip ssh server vrf V` | sshd listens only on VRF V's interfaces now. |
 | `ping` prints `% accepted on the router's local API socket only` | Diagnostics run only from the router's CLI, not over the web listener. |
 | `ping vrf X` fails while the host answers from the VRF's neighbors | `show ip cef vrf X DEST detail`, then `show firewall explain`; with `source`, the address must be in that VRF. |
+| VPN routes from a neighbor are missing (`show bgp vpnv4 unicast all` empty) but the session is up | The route-target filter drops VPN routes no VRF imports. On an ASBR or a router without VRFs: `no bgp default route-target filter`. |
+| `show mpls forwarding-table` says the kernel forwards no MPLS, or BGP entries are `not installed` | The kernel lacks `mpls_router` (the Docker lab), or the next hop has no path (`no path to next hop`): check the route to it and its transport label. Log line: `VPN routes are not installed: ...` |
+| Labelled packets from a BGP neighbor are dropped | `show mpls interfaces`: the BGP column must say Yes on the incoming interface. A multihop neighbor needs `mpls bgp forwarding` on that interface. |
+| An option B neighbor's traffic is dropped at the ASBR | `show bgp vpnv4 unicast all labels`: routes passed on with next hop self need an In label, and `show mpls forwarding-table` the matching swap entry. |
 | A capture stays at 0 packets | Direction or filter family wrong, or the flow is offloaded (flowtable, XDP), which bypasses packet sockets. |
+| MPLS forwarding table empty with only eBGP and LDP (no IGP) | Expected: LDP binds connected, static and IGP routes, never iBGP or eBGP routes (as IOS XE and FRR), so across an AS boundary it has little to bind. `show mpls ldp bindings P/L` gives the reason per prefix (`BGP route: not eligible`). Carry inter-AS labels in BGP instead: labeled unicast (`neighbor X send-label`, Option C) or VPNv4/VPNv6 (Option B); see [interas.md](interas.md). The LDP session itself needs only IP reachability of the neighbor's transport address: `show mpls ldp neighbor` shows the route used (`Transport address route`). |
+| `show mpls forwarding-table` shows `No Label` | The prefix has a local label but the next hop gave no binding for it (it runs no LDP on that link, has no route to the prefix, or the session is down). Labelled packets are popped and forwarded as IP, as on IOS. Check `show mpls ldp bindings P/L` and the neighbor's session. |
 
 Monitoring ([monitoring.md](monitoring.md)): the SNMP agent (UDP 161, unit `snmp`), flow
 export (unit `flow`: table `inet bgprouter_flow`, conntrack labels, `nf_conntrack_acct`

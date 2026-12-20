@@ -44,6 +44,12 @@ func (r *Router) bgpUnit() *unit {
 			if !r.live {
 				r.gr.join(b) // graceful restart (bgp_grrestart.go)
 			}
+			// BGP's labels come from the router's label space and reach the
+			// label table through the single writer (mpls_bgp.go)
+			r.labels.SetRange(c.mplsLabelRange())
+			b.SetLabelSpace(r.labels)
+			lf := newBGPLFIB(r.mrib, mplsFwdLDP{r.mfwd})
+			r.bgpLFIBRef.Store(lf)
 			r.bgp = b
 			r.bgpRef.Store(b)
 			r.onStop("bgp", func() {
@@ -52,10 +58,13 @@ func (r *Router) bgpUnit() *unit {
 				r.bgp = nil
 			})
 			r.launch("bgp", "bgp", b.Run)
+			r.launch("bgp", "bgp labels", func(ctx context.Context) error { return r.runBGPLabels(ctx, b, lf) })
+			r.onStop("bgp", func() { b.ReleaseLabels(); r.bgpLFIBRef.Store(nil) })
 			r.onStop("bgp", b.Shutdown) // runs first: tell the peers
 			return nil
 		},
 		update: func(old, c *Config) error {
+			r.labels.SetRange(c.mplsLabelRange())
 			if needBFD(c) {
 				r.ensureBFD(c)
 				r.bgp.mu.Lock()

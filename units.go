@@ -488,7 +488,7 @@ func (r *Router) units(old, target *Config) []*unit {
 		start: func(*Config) error {
 			if r.st.stops["link-monitor"] == nil {
 				r.launch("link-monitor", "link-monitor", func(ctx context.Context) error {
-					runIfStats(ctx, r.allInterfaceViews)
+					runIfStats(ctx, r.allInterfaceViews, r.linkDown)
 					return nil
 				})
 			}
@@ -536,6 +536,7 @@ func (r *Router) units(old, target *Config) []*unit {
 		},
 		update: func(_, c *Config) error { r.bfd.Reconfigure(c.BFD); return nil }})
 
+	add(r.mplsKernelUnit()) // the kernel's label table, for LDP, BGP and the VRFs (mpls_bgp.go)
 	add(r.bgpUnit())
 
 	add(&unit{name: "evpn", class: classProtocol, deps: []string{"bgp", "vpp"},
@@ -587,7 +588,7 @@ func (r *Router) units(old, target *Config) []*unit {
 			return nil
 		}})
 
-	add(&unit{name: "mpls", class: classProtocol,
+	add(&unit{name: "mpls", class: classProtocol, deps: []string{"mpls-kernel"},
 		spec: func(c *Config) any {
 			if c.MPLS == nil {
 				return nil
@@ -596,7 +597,7 @@ func (r *Router) units(old, target *Config) []*unit {
 			return struct {
 				M  *MPLSConfig
 				ID netip.Addr
-			}{c.MPLS.ldpOnly(), c.routerID}
+			}{ldpRestartSpec(c.MPLS), c.routerID}
 		},
 		start: func(c *Config) error {
 			stop, err := r.startMPLS(c)
@@ -622,6 +623,22 @@ func (r *Router) units(old, target *Config) []*unit {
 		}}
 	ldpProt.update = func(_, c *Config) error { return ldpProt.start(c) }
 	add(ldpProt)
+
+	// LDP label allocation filter, changed in place on the running LDP (ldp_label.go)
+	ldpAlloc := &unit{name: "ldp-label-allocation", class: classUpdate, deps: []string{"mpls"}, spec: ldpAllocSpec,
+		start: func(c *Config) error {
+			if r.ldp != nil {
+				r.ldp.setAllocation(compileLDPAlloc(c))
+			}
+			return nil
+		},
+		stop: func() {
+			if r.ldp != nil {
+				r.ldp.setAllocation(nil)
+			}
+		}}
+	ldpAlloc.update = func(_, c *Config) error { return ldpAlloc.start(c) }
+	add(ldpAlloc)
 
 	// L2VPN: pseudowires and VPLS over the MPLS core. Restarted with LDP or BGP,
 	// updated in place otherwise.

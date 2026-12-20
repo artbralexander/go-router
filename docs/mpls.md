@@ -1,7 +1,8 @@
 # MPLS and LDP
 
 bgprouter can be a label switching router: a provider edge (PE) that pushes and pops
-labels, or a core (P) router that swaps them. Labels are distributed with LDP (RFC 5036).
+labels, or a core (P) router that swaps them. Labels are distributed with LDP (RFC 5036), or by BGP alone
+(labeled unicast and VPN routes, without LDP or an IGP: see [mpls-bgp.md](mpls-bgp.md)).
 The code is in [ldp.go](../ldp.go), [ldp_pkt.go](../ldp_pkt.go), [mpls.go](../mpls.go) and
 [label.go](../label.go). MPLS VPNs are described in [vrf-vpn.md](vrf-vpn.md).
 
@@ -11,11 +12,15 @@ The code is in [ldp.go](../ldp.go), [ldp_pkt.go](../ldp_pkt.go), [mpls.go](../mp
   [VM image](operations.md) has both. The daemon loads `mpls_router` and `mpls_iptunnel`
   when they are modules. **Docker Desktop / WSL2 kernels have neither**, so a container
   there distributes labels but forwards nothing, and logs a warning.
-- A writable `/proc/sys/net/mpls`. The daemon sets `platform_labels`, and `conf/IF/input`
-  on every `mpls ip` interface.
-- An IGP that carries a /32 for each router's LSR ID, and the LSR ID configured on a local
-  interface (normally a loopback). Until some interface has that address, LDP does not
-  start: it retries twice a second, the log and `show mpls ldp discovery` give the reason,
+- A writable `/proc/sys/net/mpls`. The daemon sets `platform_labels` (whenever LDP or BGP
+  uses labels), and `conf/IF/input` on every `mpls ip` or `mpls bgp forwarding` interface
+  and toward directly connected labelled BGP neighbors.
+- Reachability of each neighbor's transport address (by default its LSR ID, a /32 on a
+  loopback), and the LSR ID configured on a local interface (normally a loopback). Inside
+  an AS that is an IGP route; across an AS boundary a static or BGP route does just as
+  well: LDP knows nothing of autonomous systems and never refuses a neighbor for being in
+  another one. `show mpls ldp neighbor` shows the route used ("Transport address route").
+  Until some interface has the LSR ID, LDP does not start: it retries twice a second, the log and `show mpls ldp discovery` give the reason,
   and the rest of the router runs normally. A new router has no address at all, so on the
   VM image add one on a [loopback](configuration.md#loopback-interfaces):
 
@@ -63,10 +68,36 @@ interfaces that have `mpls ip`. MPLS interfaces must be in the default table.
 |---|---|
 | Connected network | implicit null (3), or explicit null (0) with `mpls ldp explicit-null` |
 | OSPF, IS-IS or static route | one from the label range |
-| BGP, DHCP, default route, IPv6 | none |
+| iBGP or eBGP route, DHCP, default route, IPv6 | none |
 
-`mpls ldp label allocate global host-routes` limits labels to /32 prefixes. The labels of
-VRFs (`mpls label N`, default 1000 + position) are never given out by LDP.
+This is what IOS XE and FRR do. **LDP never binds a BGP-learned prefix**, whatever the
+configuration: a BGP route is carried on the LSP of the route its next hop resolves
+through (see [Forwarding](#forwarding)). Labels for prefixes that are only known by BGP,
+across an AS boundary for example, come from BGP itself: labeled unicast (RFC 8277,
+`neighbor X send-label`) or VPNv4/VPNv6. See [interas.md](interas.md). So with eBGP and LDP
+on an inter-AS link and no IGP, LDP binds only the connected networks (and static
+routes), and the label forwarding table holds little or nothing: that is expected.
+
+The `mpls ldp label` sub-mode (IOS XE) narrows what gets a label; it never adds to it:
+
+```
+ip prefix-list LOOPBACKS seq 5 permit 10.255.0.0/16 ge 32
+mpls ldp label
+ allocate global prefix-list LOOPBACKS   ! only eligible prefixes the list permits
+ allocate global host-routes             ! only /32 prefixes
+```
+
+Both can be set; a prefix then needs both. The prefix-list must exist. A change applies
+at once, without a session reset: labels for prefixes now denied are withdrawn, new ones
+advertised. The one-line form `mpls ldp label allocate global ...` is accepted as well.
+`show mpls ldp bindings P/L` says why a prefix has no local label ("BGP route: not
+eligible", "denied by prefix-list ...", "not a host route", "no route ...").
+
+Labels come from the router's one label space ([label_alloc.go](../label_alloc.go)),
+shared with BGP, the VRFs and L2VPN, so a label is never given to two owners. LDP's
+labels are owner `ldp`; VPLS label blocks are owner `l2vpn`. LDP gives every label back
+when it stops. The labels of VRFs (`mpls label N`, default 1000 + position) are never
+given out by LDP.
 
 ## Protocol behaviour
 
@@ -79,7 +110,12 @@ VRFs (`mpls label N`, default 1000 + position) are never given out by LDP.
   Failed connections back off from 2 s to 30 s.
 - **Labels.** Downstream unsolicited advertisement, independent control, and liberal
   retention: every label a neighbor sends is kept, and used when the routing table's next
-  hop belongs to that neighbor (learned from its Address messages).
+  hop belongs to that neighbor. The neighbor's addresses are those of its Address
+  messages, plus the source address of its link hellos, which is its address on the
+  shared link even when its address list leaves it out. A route's next hop, resolved
+  recursively if needed, is matched against them. Every change of the routing table (a
+  next hop change, a withdrawal, a different best path) recomputes the bindings and the
+  label table at once; nothing waits for a timer.
 - **Withdrawal.** When a route leaves the table the label is withdrawn. A label is not
   reused until the allocator has gone round the whole range.
 - **TCP MD5.** `mpls ldp neighbor LSR password X` signs the session (RFC 2385). Both ends
@@ -118,9 +154,13 @@ synchronisation for IS-IS and OSPFv3, RSVP-TE and segment routing. FRR's LDP cap
   VPNv6 over an IPv4 core (6VPE) works when the PE advertises the IPv4-mapped next hop
   `::ffff:a.b.c.d` (RFC 4659).
 
-A labelled prefix whose next hop has no binding for it (the neighbor runs no LDP, or the
-session is down) is routed as plain IP by the ingress router and has no entry in the label
-table, so transit labelled packets for it are dropped.
+A prefix with a local label whose next hop has no binding for it (the neighbor runs no
+LDP, has no route to it, or the session is down) is routed as plain IP by the ingress
+router. Transit labelled packets for it are not dropped: as on IOS, the label table pops
+the label and forwards the packet unlabelled to the next hop. `show mpls
+forwarding-table` shows such an entry as `No Label` (`Pop Label` is a neighbor's implicit
+null). A packet that still carries a label below (a VPN label) reaches a router that
+does not expect it, as on IOS.
 
 ### Forwarding backend
 
@@ -182,6 +222,10 @@ Kernel state: `ip -f mpls route`, `ip route show` (`encap mpls`). The API is
 ## Testing
 
 - Unit tests run whole LDP networks in-process over loopback TCP (`ldp_test.go`).
+  `ldp_label_test.go` runs routers in separate ASes with eBGP and no IGP: sessions over
+  BGP-reachable transport addresses, no binding for BGP routes, static routes bound,
+  `No Label` entries, next hop changes and withdrawals, the hello-source address
+  association and the `mpls ldp label` filter.
 - `bash lab/mpls/run.sh` tests against FRR 10.2.1 on a kernel with MPLS. It boots the VM
   image (plus FRR) under QEMU inside Docker; FRR routers run in network namespaces:
 

@@ -34,6 +34,11 @@ type Config struct {
 	PIM           *PIMConfig   `json:"pim,omitempty"`
 	EVPN          *EVPNConfig  `json:"evpn"`
 	MPLS          *MPLSConfig  `json:"mpls,omitempty"`
+	// MPLSBGPForwarding lists the interfaces with "mpls bgp forwarding": they
+	// accept labelled packets for BGP's labels without LDP. Interfaces toward
+	// directly connected BGP neighbors in a VPN family or with send-label get it
+	// on their own (mpls_bgp.go).
+	MPLSBGPForwarding []string `json:"mpls_bgp_forwarding,omitempty"`
 	// VPP forwards for its ports instead of the kernel (vpp_config.go)
 	VPP          *VPPConfig      `json:"vpp,omitempty"`
 	DHCP6        *DHCP6Config    `json:"dhcp6,omitempty"`
@@ -173,6 +178,14 @@ type BGPConfig struct {
 	// SelectDeferTime bounds how long a restarted router waits for its neighbors'
 	// End-of-RIB (bgp_grrestart.go; default: the restart time).
 	SelectDeferTime int `json:"select_defer_time,omitempty"`
+	// NoRTFilter is "no bgp default route-target filter": keep received VPN
+	// routes whose route targets no local VRF imports (an inter-AS option B ASBR
+	// without VRFs). By default they are dropped (bgp_labels.go).
+	NoRTFilter bool `json:"no_route_target_filter,omitempty"`
+	// NoFastExternalFallover is "no bgp fast-external-fallover": directly
+	// connected eBGP sessions wait for the hold timer when their interface goes
+	// down, instead of being reset at once (bgp_fallover.go).
+	NoFastExternalFallover bool `json:"no_fast_external_fallover,omitempty"`
 }
 
 type ListenRange struct {
@@ -543,11 +556,17 @@ func parseConfig(data []byte) (*Config, error) {
 	if err := c.ConfigMgmt.validate(); err != nil { // configuration management (cfgmgmt.go)
 		return nil, err
 	}
+	if err := validateMPLSBGP(&c); err != nil { // mpls_bgp.go
+		return nil, err
+	}
 	if m := c.MPLS; m != nil {
 		if err := m.validate(); err != nil {
 			return nil, err
 		}
 		if err := m.SessionProtection.validate(&c); err != nil { // ldp_protect.go
+			return nil, err
+		}
+		if err := m.LabelAlloc.validate(&c); err != nil { // ldp_label.go
 			return nil, err
 		}
 		for _, ic := range c.Interfaces {

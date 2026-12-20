@@ -118,8 +118,7 @@ type LDP struct {
 	sessions  map[ldpID]*ldpSession
 	dials     map[ldpID]*ldpDial
 	local     map[netip.Prefix]*ldpLocal
-	used      map[uint32]bool
-	cursor    uint32
+	labelsp   *labelSpace          // the router's shared label space (label_alloc.go)
 	lfib      map[uint32]lfibEntry // what is installed
 	lfibWant  map[uint32]lfibEntry
 	lfibFail  map[uint32]int // labels whose install failed, with the number of tries
@@ -140,6 +139,9 @@ type LDP struct {
 	pwVersion uint64
 	macFlush  []MACFlush // MAC withdrawals received, for L2VPN to take
 
+	// "mpls ldp label" allocation filter (ldp_label.go)
+	alloc atomic.Pointer[ldpAllocConf]
+
 	// session protection (ldp_protect.go)
 	prot   atomic.Pointer[ldpProtConf]
 	protSt map[ldpID]*ldpProtState
@@ -149,18 +151,20 @@ type LDP struct {
 // label each neighbor address wants to receive.
 type ldpLabels map[netip.Prefix]map[netip.Addr]uint32
 
-func newLDP(cfg *MPLSConfig, routerID netip.Addr, mrib *MainRIB, nw ldpNet, dp mplsDataplane, reserved []uint32) *LDP {
+// newLDP creates LDP. Its labels come from space, the router's shared label
+// space (label_alloc.go), as owner "ldp"; nil gives it a private one (tests).
+func newLDP(cfg *MPLSConfig, routerID netip.Addr, mrib *MainRIB, nw ldpNet, dp mplsDataplane, space *labelSpace) *LDP {
+	if space == nil {
+		space = newLabelSpace()
+	}
+	space.SetRange(cfg.labelRange())
 	l := &LDP{
 		cfg: cfg, id: ldpID{LSR: cfg.lsrID(routerID)}, transport: cfg.transport(routerID),
 		mrib: mrib, net: nw, dp: dp, log: slog.Default().With("proto", "ldp"),
 		ifaces: map[string]*ldpIface{}, adjs: map[ldpAdjKey]*ldpAdj{}, sessions: map[ldpID]*ldpSession{},
-		dials: map[ldpID]*ldpDial{}, local: map[netip.Prefix]*ldpLocal{}, used: map[uint32]bool{},
+		dials: map[ldpID]*ldpDial{}, local: map[netip.Prefix]*ldpLocal{}, labelsp: space,
 		lfib: map[uint32]lfibEntry{}, dirty: make(chan struct{}, 1), pwNotify: make(chan struct{}, 1),
 	}
-	for _, r := range reserved { // VRF labels
-		l.used[r] = true
-	}
-	l.cursor, _ = cfg.labelRange()
 	l.labels.Store(&ldpLabels{})
 	if dp != nil {
 		mrib.SetLabeler(l.label)
@@ -221,6 +225,7 @@ func (l *LDP) setWaiting(why string) bool {
 
 // Run serves LDP until ctx ends.
 func (l *LDP) Run(ctx context.Context) error {
+	defer l.labelsp.FreeOwner(labelOwnerLDP) // after shutdown: nothing is bound any more
 	ln, tc, ok := l.open(ctx)
 	if !ok {
 		return nil
@@ -935,32 +940,23 @@ func (l *LDP) operational(s *ldpSession) {
 	l.pwSessionChanged()
 }
 
-// allocate returns a free label, or false when the range is used up.
-func (l *LDP) allocate() (uint32, bool) {
-	lo, hi := l.cfg.labelRange()
-	for n := uint32(0); n <= hi-lo; n++ {
-		v := l.cursor
-		if l.cursor++; l.cursor > hi {
-			l.cursor = lo
-		}
-		if !l.used[v] {
-			l.used[v] = true
-			return v, true
-		}
-	}
-	return 0, false
-}
+// allocate returns a free label from the shared label space, or false when
+// the range is used up. Every label LDP binds (FECs and pseudowires) comes
+// from here and goes back through release.
+func (l *LDP) allocate() (uint32, bool) { return l.labelsp.Alloc(labelOwnerLDP) }
 
-// ldpFECRoute reports whether LDP binds a label to the route.
+// release gives a label from allocate back.
+func (l *LDP) release(label uint32) { l.labelsp.Free(labelOwnerLDP, label) }
+
+// ldpFECRoute reports whether LDP binds a label to the route: connected,
+// static and IGP routes only, never BGP-learned ones (ldp_label.go).
 func (l *LDP) ldpFECRoute(r *Route) bool {
 	p := r.Prefix
-	switch r.Proto {
-	case "connected", "static", "ospf", "isis":
-	default:
+	if !slices.Contains(ldpEligibleProtos, r.Proto) {
 		return false
 	}
 	return p.Addr().Is4() && p.Bits() > 0 && !p.Addr().IsMulticast() &&
-		(!l.cfg.HostRoutesOnly || p.Bits() == 32)
+		(!l.cfg.HostRoutesOnly || p.Bits() == 32) && l.alloc.Load().permits(p)
 }
 
 // recompute brings local bindings, the LFIB and the labels the RIB pushes in
@@ -989,7 +985,7 @@ func (l *LDP) recompute() {
 		}
 		each(ldpLabelMsg(ldpMsgLabelWithdraw, 0, []ldpFEC{{Prefix: p}}, int64(loc.label)))
 		if !loc.egress {
-			delete(l.used, loc.label)
+			l.release(loc.label)
 		}
 		delete(l.local, p)
 	}
@@ -1006,7 +1002,7 @@ func (l *LDP) recompute() {
 			v, ok := l.allocate()
 			if !ok {
 				if !l.fullWarn {
-					lo, hi := l.cfg.labelRange()
+					lo, hi := l.labelsp.Range()
 					l.log.Warn("out of labels: some routes get no label", "range", fmt.Sprintf("%d-%d", lo, hi))
 					l.fullWarn = true
 				}
@@ -1021,13 +1017,20 @@ func (l *LDP) recompute() {
 		l.send(s, msgs...)
 	}
 
-	// which session owns each neighbor address
+	// which session owns each neighbor address: the addresses it advertised
+	// (RFC 5036 section 3.5.5), and the sources of its link hellos, which are
+	// its addresses on our links even if it left one out
 	owner := map[netip.Addr]*ldpSession{}
 	for _, s := range l.sessions {
 		if s.state == "operational" {
 			for a := range s.addrs {
 				owner[a] = s
 			}
+		}
+	}
+	for k, a := range l.adjs {
+		if s := l.sessions[k.peer]; k.iface != "" && s != nil && s.state == "operational" && owner[a.source] == nil {
+			owner[a.source] = s
 		}
 	}
 	labels := ldpLabels{}
@@ -1044,18 +1047,7 @@ func (l *LDP) recompute() {
 		if loc.egress {
 			continue // the kernel already handles explicit null, and implicit null never arrives
 		}
-		e := lfibEntry{Label: loc.label, FEC: p}
-		for _, hop := range want[p].Paths {
-			v, ok := labels[p][hop.Addr]
-			if !ok {
-				continue
-			}
-			np := lfibPath{NextHop: hop.Addr, Ifindex: hop.Ifindex}
-			if v != ldpImplicitNull {
-				np.Out = []uint32{v}
-			}
-			e.Paths = append(e.Paths, np)
-		}
+		e := lfibEntry{Label: loc.label, FEC: p, Paths: ldpFECPaths(p, want[p].Paths, labels)}
 		if len(e.Paths) > 0 {
 			lfib[loc.label] = e
 		}
@@ -1134,6 +1126,7 @@ func (l *LDP) shutdown() {
 	l.targeted.Close()
 	l.listener.Close()
 	l.syncLFIB(nil)
+	clear(l.local) // their labels go back to the label space when Run returns
 	l.labels.Store(&ldpLabels{})
 	ldpSyncState.Store(nil) // ldp_igp_sync.go
 	l.mu.Unlock()
@@ -1141,9 +1134,9 @@ func (l *LDP) shutdown() {
 	l.wg.Wait()
 }
 
-// reserve keeps LDP from allocating a label a VRF uses (one added while LDP runs).
+// reserve keeps LDP from allocating a label a VRF uses (one added while LDP
+// runs). The VRFs are to reserve their labels in the shared space themselves;
+// until then the label is held for them here.
 func (l *LDP) reserve(label uint32) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.used[label] = true
+	l.labelsp.Reserve(labelOwnerVRF(""), label)
 }

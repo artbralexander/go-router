@@ -61,6 +61,9 @@ type BGP struct {
 	nhTrack bool
 	nh      map[netip.Addr]nhState
 	nhKept  int // size of nh after unused next hops were last dropped
+	// origFwd is, per unicast route this router originates, whether the main RIB
+	// forwarded its prefix elsewhere when last asked (bgp_labels.go)
+	origFwd map[nlri]bool
 
 	// VRF instances: vrf names the VRF device sessions are bound to; they do
 	// not listen themselves (the default instance hands connections over).
@@ -76,7 +79,11 @@ type BGP struct {
 
 	rtcRefs  map[uint64]int
 	rtcPeers int
-	stale    map[*Peer]*staleState // graceful restart: peers whose routes are stale
+	// BGP's label bindings and the route-target filter (bgp_labels.go): rtKeepAll
+	// keeps every received VPN route (filter off, or VPN route reflection)
+	lbl       *bgpLabels
+	rtKeepAll bool
+	stale     map[*Peer]*staleState // graceful restart: peers whose routes are stale
 	// restarting side of graceful restart (bgp_grrestart.go): gr is the router's
 	// restart, grWait that this instance still waits for its neighbors' End-of-RIB,
 	// grDefer that it keeps its own End-of-RIB back meanwhile. Guarded by mu.
@@ -135,6 +142,7 @@ func newBGP(cfg *BGPConfig, routerID netip.Addr, mrib *MainRIB) (*BGP, error) {
 			b.netRM[p.Masked()] = rm
 		}
 	}
+	b.updateRTFilter() // bgp_labels.go
 	return b, nil
 }
 
@@ -877,6 +885,7 @@ type session struct {
 	as4            bool
 	hold           time.Duration
 	refresh        bool
+	rtDropped      int // VPN routes the route-target filter dropped since the last refresh (bgp_labels.go)
 	rtc            rtcFilter
 	families       map[afiSafi]bool // negotiated
 	grFams         map[afiSafi]bool // families whose routes the peer asks us to keep across a restart

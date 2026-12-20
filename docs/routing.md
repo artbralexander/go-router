@@ -68,6 +68,9 @@ The code is in [bgp.go](../bgp.go) (sessions), [bgp_rib.go](../bgp_rib.go) (RIB)
   ([configuration.md](configuration.md#bgp-address-family-activation)). The OPEN offers
   exactly those families, and the session carries the ones both sides offer; a change
   resets the session. A neighbor in no family does not connect.
+- Fast external fallover (`bgp fast-external-fallover`, on by default as on IOS): a
+  directly connected eBGP session is reset as soon as its interface goes down, instead of
+  after the hold time ([configuration.md](configuration.md#bgp)).
 - The router listens on `:179` and also dials out every `connect-retry` seconds, unless
   the neighbor is `passive`. A connection collision is resolved by router ID; with
   equal router IDs, the connection opened by the side with the higher AS is kept
@@ -229,8 +232,13 @@ the BGP label when available. A replacement updates the binding in place.
 An unchanged labeled next hop keeps its label on reflection. For local
 origination or next-hop-self the router terminates the LSP and routes IP.
 It signals implicit null by default or explicit null (IPv4 0, IPv6 2)
-when requested. It does not allocate a separate transit swap label per
-prefix. VPN transport resolution still uses the connected network or IGP/LDP.
+when requested. A route learned from a neighbor and passed on with next hop
+self gets a transit label of this router per prefix, and the label table
+swaps it for the received label (or pops on implicit null). A VPN or LU next
+hop reached through a labeled unicast route stacks that route's label under
+the transport (inter-AS option C). IPv6 LU over an IPv4 session carries an
+IPv4-mapped next hop (6PE). `set mpls-label` in a route-map limits which
+routes are sent with labels. See [mpls-bgp.md](mpls-bgp.md).
 
 ### Multicast address families
 

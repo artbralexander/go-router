@@ -26,7 +26,8 @@ func enableMPLS() bool {
 }
 
 // startMPLS creates LDP. It runs before the VRFs, so their labels are reserved
-// and their routes find transport labels. The returned function stops it.
+// and their routes find transport labels; after the mpls-kernel unit, which
+// opens the kernel's label table (mpls_bgp.go). The returned function stops it.
 func (r *Router) startMPLS(cfg *Config) (func(), error) {
 	mc := cfg.MPLS
 	if mc == nil {
@@ -37,13 +38,10 @@ func (r *Router) startMPLS(cfg *Config) (func(), error) {
 		return nil, fmt.Errorf("mpls: LDP needs Linux")
 	}
 	var dp mplsDataplane
-	if *cfg.InstallRoutes && enableMPLS() {
-		var err error
-		if dp, err = newMPLSDataplane(); err != nil {
-			return nil, fmt.Errorf("mpls dataplane: %w", err)
-		}
-		// every backend programs the kernel's table through the mirror
-		dp = r.mfwd.setLinux(dp)
+	if r.mplsOn.Load() {
+		// the mpls-kernel unit opened the kernel's table (mpls_bgp.go); every
+		// backend programs it through the mirror
+		dp = mplsFwdLDP{r.mfwd}
 		ttl := "1"
 		if mc.NoPropagateTTL {
 			ttl = "0"
@@ -66,7 +64,6 @@ func (r *Router) startMPLS(cfg *Config) (func(), error) {
 	} else {
 		slog.Warn("kernel MPLS routing not available (CONFIG_MPLS_ROUTING): labels are distributed but nothing is forwarded", "proto", "ldp")
 	}
-	var reserved []uint32
 	vpnLabels := map[uint32]string{}
 	for i := range cfg.VRFs {
 		var asn uint32
@@ -77,13 +74,14 @@ func (r *Router) startMPLS(cfg *Config) (func(), error) {
 		if err != nil {
 			return nil, fmt.Errorf("vrf %s: %w", cfg.VRFs[i].Name, err)
 		}
-		reserved = append(reserved, p.label)
+		r.labels.Reserve(labelOwnerVRF(cfg.VRFs[i].Name), p.label) // until the VRFs reserve their own
 		if p.vpn {
 			vpnLabels[p.label] = cfg.VRFs[i].Name
 		}
 	}
-	r.ldp = newLDP(mc, cfg.routerID, r.mrib, nw, dp, reserved)
+	r.ldp = newLDP(mc, cfg.routerID, r.mrib, nw, dp, r.labels)
 	l := r.ldp
+	l.setAllocation(compileLDPAlloc(cfg)) // before the first computation (ldp_label.go)
 	stop := r.super.start(r.ctx, "ldp", l.Run)
 	stopTTL := func() {}
 	if dp != nil {
@@ -94,20 +92,5 @@ func (r *Router) startMPLS(cfg *Config) (func(), error) {
 			stopTTL = stopResponder
 		}
 	}
-	return func() { stopTTL(); stop(); r.mfwd.setLinux(nil) }, nil
-}
-
-// mplsStatus is LDP's status with the VPN labels of the VRFs added.
-func (r *Router) mplsStatus() MPLSStatus {
-	st := r.ldp.Status()
-	st.TTLReplies = r.ttlReplies.Load()
-	if r.vrfs == nil {
-		return st
-	}
-	for _, v := range r.vrfs.Status(r.config().Interfaces) {
-		if v.Label != 0 && v.RD != "" {
-			st.Forwarding = append(st.Forwarding, lfibEntry{Label: v.Label, VRF: v.Name})
-		}
-	}
-	return st
+	return func() { stopTTL(); stop() }, nil
 }

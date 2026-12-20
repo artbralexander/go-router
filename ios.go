@@ -1337,12 +1337,21 @@ func buildIOSGrammar() map[string]*cliNode {
 				kw("compare-routerid", "Compare router-id for identical EBGP paths").set(func(b *iosB, _ []string) error { b.c.BGP.CompareRouterID = true; return nil }),
 				kw("med", "MED attribute",
 					kw("missing-as-worst", "Treat missing MED as the least preferred one").set(func(b *iosB, _ []string) error { b.c.BGP.MEDMissingAsWorst = true; return nil }))),
+			kw("fast-external-fallover", "Reset directly connected eBGP sessions at once when their link goes down (default)").negatable().set(func(b *iosB, t []string) error {
+				b.c.BGP.NoFastExternalFallover = t[0] == "no"
+				return nil
+			}),
 			kw("default", "Configure BGP defaults",
 				kw("ipv4-unicast", "Activate neighbors in IPv4 unicast by default (\"no\": only where activated)").negatable().set(func(b *iosB, t []string) error {
 					on := t[0] != "no"
 					b.c.BGP.DefaultIPv4Unicast = &on
 					return nil
 				}),
+				kw("route-target", "Route target options",
+					kw("filter", "Drop VPN routes no local VRF imports (\"no\": keep them, for an inter-AS option B ASBR)").negatable().set(func(b *iosB, t []string) error {
+						b.c.BGP.NoRTFilter = t[0] == "no"
+						return nil
+					})),
 				kw("local-preference", "local preference (higher=more preferred)",
 					param("<0-4294967295>", "Configure default local preference value").set(func(b *iosB, t []string) error {
 						b.c.BGP.DefaultLocalPref = uint32(atoi(t[3]))
@@ -1445,6 +1454,14 @@ func buildIOSGrammar() map[string]*cliNode {
 		}
 		n.SendLabel[b.bgpAF] = mode
 		return activate(b, t)
+	}
+	// IOS sets these per address family; here they apply to the neighbor in every
+	// family (and are written under router bgp)
+	for _, ch := range neighborCmds() {
+		switch ch.word {
+		case "next-hop-self", "next-hop-unchanged", "route-map", "prefix-list", "filter-list", "soft-reconfiguration", "route-reflector-client", "allowas-in", "as-override":
+			meshAF = append(meshAF, ch)
+		}
 	}
 	meshAF = append(meshAF, kw("send-label", "Exchange labeled unicast routes", kw("explicit-null", "Advertise explicit null instead of implicit null").set(sendLabel)).set(sendLabel))
 	meshAF = append(meshAF, kw("default-originate", "Originate default route to this neighbor",
@@ -1897,6 +1914,7 @@ func buildIOSGrammar() map[string]*cliNode {
 	addAAAGrammar(g)                                                       // AAA area: aaa, radius/tacacs servers, ip ssh server vrf (ios_aaa.go)
 	g[modeGlobal].children = append(g[modeGlobal].children, tftpGrammar()) // services: tftp-server (tftp.go)
 	addQoSGrammar(g)                                                       // QoS area: class-map, policy-map, service-policy (ios_qos.go)
+	addLDPLabelGrammar(g)                                                  // mpls ldp label sub-mode (ldp_label.go)
 	addKeyChainGrammar(g)                                                  // protocols area: key chain (keychain.go)
 	addOSPFKeyChainGrammar(g)                                              // ip ospf authentication key-chain (ospf_keychain.go)
 	addPKIGrammar(g)                                                       // PKI: crypto pki, ip http secure-trustpoint (ios_pki.go)
@@ -2657,6 +2675,9 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 			add(n, "no mpls ldp igp sync")
 		}
 	}
+	for _, n := range c.MPLSBGPForwarding { // mpls_bgp.go
+		add(n, "mpls bgp forwarding")
+	}
 	renderVPP(w, sep, c.VPP)
 	xcIfs, xcLines := l2vpnInterfaceLines(c.L2VPN)
 	for i := range xcIfs {
@@ -2697,6 +2718,12 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 			w(1, "bgp default ipv4-unicast")
 		} else {
 			w(1, "no bgp default ipv4-unicast")
+		}
+		if bg.NoRTFilter { // bgp_labels.go
+			w(1, "no bgp default route-target filter")
+		}
+		if bg.NoFastExternalFallover { // bgp_fallover.go
+			w(1, "no bgp fast-external-fallover")
 		}
 		if bg.Listen != "" && bg.Listen != ":179" {
 			w(1, "bgp listen %s", bg.Listen)
