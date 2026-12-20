@@ -15,6 +15,9 @@ type ospfSeg struct {
 	mu    sync.Mutex
 	conns []*memPkt
 	nbma  bool // drops multicast, like a non-broadcast network (ospf_p2mp_test.go)
+	// mcastOnly drops unicast, like an unnumbered link where the kernel has no
+	// route or ARP entry for the neighbor's address yet (ospf_unnumbered_test.go)
+	mcastOnly bool
 }
 
 type memMsg struct {
@@ -35,7 +38,7 @@ func (c *memPkt) Send(dst netip.Addr, pkt []byte) error {
 	peers := append([]*memPkt(nil), c.seg.conns...)
 	c.seg.mu.Unlock()
 	for _, o := range peers {
-		if o == c || !(dst.IsMulticast() && !c.seg.nbma || dst == o.addr) {
+		if o == c || !(dst.IsMulticast() && !c.seg.nbma || dst == o.addr && !c.seg.mcastOnly) {
 			continue
 		}
 		select {
@@ -144,12 +147,13 @@ func (l *ospfLab) router(name, rid string, cfg OSPFConfig, ifs ...labIf) *OSPF {
 		cfg.Area = "0.0.0.0"
 	}
 	cfg.HelloInterval, cfg.DeadInterval = 1, 4
-	infos := map[string]*ifaceInfo{}
+	infos := map[string]*ifaceInfo{} // by interface name: unnumbered links share an address
+	segOf := map[string]string{}
 	for n, f := range ifs {
 		p := netip.MustParsePrefix(f.addr)
 		name := name + "-" + string(rune('a'+n))
 		info := &ifaceInfo{Name: name, Index: 10 + n, MTU: 1500, Addr: p.Addr(), Prefix: p.Masked(), Bits: p.Bits(), Loop: f.loop}
-		infos[p.Addr().String()] = info
+		infos[name], segOf[name] = info, f.seg
 		ic := OSPFIfaceConf{Name: name, Address: p.Addr().String(), Network: "point-to-point", Area: f.area, Cost: f.cost, Passive: f.loop}
 		if f.bcast {
 			ic.Network = ""
@@ -164,19 +168,22 @@ func (l *ospfLab) router(name, rid string, cfg OSPFConfig, ifs ...labIf) *OSPF {
 		l.t.Fatal(err)
 	}
 	o.log = discardLogger()
-	o.resolve = func(_, addr string) (*ifaceInfo, error) {
-		if i := infos[addr]; i != nil && !l.isDown(i.Name) {
+	o.resolve = func(name, addr string) (*ifaceInfo, error) {
+		i := infos[name]
+		if name == "" {
+			for _, x := range infos {
+				if x.Addr.String() == addr {
+					i = x
+				}
+			}
+		}
+		if i != nil && !l.isDown(i.Name) {
 			return l.current(i), nil
 		}
 		return nil, errors.New("no such interface")
 	}
 	o.openSock = func(info *ifaceInfo) (pktConn, error) {
-		var seg string
-		for _, f := range ifs {
-			if netip.MustParsePrefix(f.addr).Addr() == info.Addr {
-				seg = f.seg
-			}
-		}
+		seg := segOf[info.Name]
 		l.mu.Lock()
 		s := l.segs[seg]
 		if s == nil {

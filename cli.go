@@ -1107,7 +1107,11 @@ func (c *cliCtx) showOSPFInterfaces() error {
 	}
 	for _, i := range st.Interfaces {
 		fmt.Fprintf(c.out, "%s is up, line protocol is up\n", i.Name)
-		fmt.Fprintf(c.out, "  Internet Address %s, Area %s\n", i.Address, orStr(i.Area, st.Area))
+		if i.Unnumbered { // as IOS prints an unnumbered interface
+			fmt.Fprintf(c.out, "  Interface is unnumbered, using address %s, Interface ID %d, Area %s\n", strings.TrimSuffix(i.Address, "/32"), i.IfIndex, orStr(i.Area, st.Area))
+		} else {
+			fmt.Fprintf(c.out, "  Internet Address %s, Area %s\n", i.Address, orStr(i.Area, st.Area))
+		}
 		fmt.Fprintf(c.out, "  Process ID 1, Router ID %s, Network Type %s, Cost: %d\n", st.RouterID, strings.ToUpper(i.Type), i.Cost)
 		fmt.Fprintf(c.out, "  State %s", i.State)
 		if i.DR != "" {

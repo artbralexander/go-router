@@ -554,6 +554,18 @@ and [ospf_pkt.go](../ospf_pkt.go) implement RFC 2328 and the NSSA of RFC 3101:
   sets metric, type and the LSA's route tag ([igp_policy.go](../igp_policy.go)).
 - `default-information originate` adds a type 5 default, conditional on a default in the
   RIB unless `always`; it takes the same metric, type and route-map options.
+- **Unnumbered links.** An interface whose only IPv4 address is a /32 and that is not a
+  loopback, which is what `ip unnumbered Loopback0` leaves, is an unnumbered link. It
+  runs as point-to-point whatever `ip ospf network` says (another type is logged as
+  `unnumbered interface runs as point-to-point`). Every packet on it goes to
+  224.0.0.5, because the neighbor's address is on no subnet of the link. The router LSA
+  names the link by its ifindex in the Link Data field (RFC 2328 12.4.1.1) and adds no
+  stub network for it, so several unnumbered links can borrow the same address. Routes
+  through it are installed `onlink` (`via 10.255.0.2 dev eth1 onlink`), since the kernel
+  has no connected route to the neighbor. This is the form FRR and IOS use, and FRR
+  treats a /32 on a point-to-point interface the same way. The borrowed address itself
+  is advertised only if OSPF runs on the loopback that owns it. FRR lab:
+  `bash lab/ospfunnum/verify.sh`.
 - Passive interfaces are advertised but form no adjacencies; `passive-interface default`
   makes that the rule and `no passive-interface NAME` the exception.
 - `network PREFIX WILDCARD area A` statements ([ospf_network.go](../ospf_network.go))
@@ -578,8 +590,7 @@ and [ospf_pkt.go](../ospf_pkt.go) implement RFC 2328 and the NSSA of RFC 3101:
   chain with HMAC-SHA-1/256/384/512 (RFC 5709) or MD5 keys, selected by lifetime
   ([ospf_keychain.go](../ospf_keychain.go), [keychain.go](../keychain.go)). FRR lab:
   `bash lab/ospfauth/verify.sh` (also checks SPF/LSA throttling).
-- Not implemented: demand circuits, opaque LSAs other than the grace LSA (TE),
-  point-to-multipoint and NBMA networks.
+- Not implemented: demand circuits, opaque LSAs other than the grace LSA (TE).
 
 ## OSPFv3
 
@@ -591,6 +602,11 @@ OSPFv3 (RFC 5340) is in [ospf6.go](../ospf6.go) (neighbors, DR election, floodin
   hops are the neighbor's link-local address plus the interface index. An interface is
   named by name or by one of its addresses. The kernel fills in and checks the
   pseudo-header checksum (`IPV6_CHECKSUM`).
+- **No global address needed.** A link with only its link-local address forms
+  adjacencies and carries routes: an IPv4-unnumbered link runs OSPFv3 unchanged. The
+  same link-local address on several interfaces (`fe80::1` set by hand on each) is fine,
+  because next hops carry the interface index. An interface without even a link-local
+  address (IPv6 disabled on it) is retried every 2 seconds until it has one.
 - **LSAs:** router, network, link (link-local scope), intra-area-prefix, inter-area-prefix,
   inter-area-router and AS-external, each flooded in its own scope (link, area or AS).
   DR and BDR are router IDs, and the DR's network LSA is identified by its interface ID.

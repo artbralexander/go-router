@@ -108,7 +108,10 @@ interface eth2
 - `ip unnumbered IF` gives a point-to-point interface the IPv4 addresses of another
   interface (usually a loopback) as /32 host addresses, so it needs no subnet of its own.
   Reach the far end with an interface route (`ip route 10.255.0.2 255.255.255.255 eth2`)
-  or a routing protocol that runs on unnumbered links. The source interface must have an
+  or a routing protocol that runs on unnumbered links: OSPF does (see
+  [routing](routing.md#ospfv2): add `ip ospf N area A` to the interface, and to the
+  loopback so the borrowed address is advertised), and OSPFv3 needs no IPv4 address at
+  all. IS-IS IPv4 routes over an unnumbered link are not supported yet. The source interface must have an
   IPv4 address, be in the same VRF and not be unnumbered itself, and the unnumbered
   interface cannot also have its own IPv4 address. Changing the loopback's address
   changes the borrowed address too.
