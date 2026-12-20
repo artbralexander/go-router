@@ -104,10 +104,10 @@ wait_for 5 "red routes stay (VRF red imports them)" "v pb show bgp ipv4 vpn | gr
 configure "router bgp 64501" "no bgp default route-target filter" >/dev/null
 wait_for 60 "filter off again: GW asks PA again (route refresh) and passes it on" "v pb show bgp ipv4 vpn | grep -q 192.168.9.0/24"
 echo "== withdrawal frees the label"
-v pa "configure terminal" -c "router bgp 64500 vrf red" -c "address-family ipv4 unicast" -c "no redistribute connected" >/dev/null
+vtysh -N pa -c "configure terminal" -c "router bgp 64500 vrf red" -c "address-family ipv4 unicast" -c "no redistribute connected" >/dev/null
 wait_for 60 "PB loses the route" "! v pb show bgp ipv4 vpn | grep -q 192.168.1.0/24"
 wait_for 10 "GW's label $LB is gone from the kernel and the label table" "[ -z \"\$(ip -f mpls route show $LB)\" ] && ! cli 'show mpls label table' | grep -qE '^ *$LB '"
-v pa "configure terminal" -c "router bgp 64500 vrf red" -c "address-family ipv4 unicast" -c "redistribute connected" >/dev/null
+vtysh -N pa -c "configure terminal" -c "router bgp 64500 vrf red" -c "address-family ipv4 unicast" -c "redistribute connected" >/dev/null
 wait_for 60 "re-advertised: h2 -> h1 again" "ns h2 ping -c2 -W2 192.168.1.10"
 
 echo "== BGP-only MPLS: labeled unicast hop by hop"
