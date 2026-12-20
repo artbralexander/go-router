@@ -550,6 +550,9 @@ func parseConfig(data []byte) (*Config, error) {
 		if err := m.SessionProtection.validate(&c); err != nil { // ldp_protect.go
 			return nil, err
 		}
+		if err := m.LabelAlloc.validate(&c); err != nil { // ldp_label.go
+			return nil, err
+		}
 		for _, ic := range c.Interfaces {
 			if ic.VRF != "" && slices.Contains(m.Interfaces, ic.Name) {
 				return nil, fmt.Errorf("mpls interface %s is in vrf %s: MPLS runs on default table interfaces only", ic.Name, ic.VRF)

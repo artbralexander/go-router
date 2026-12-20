@@ -79,10 +79,7 @@ func mplsGlobal() *cliNode {
 				kw("targeted-hello", "Targeted (multihop) hellos",
 					flag("accept", "Answer targeted hellos from any router", func(m *MPLSConfig) { m.AcceptTargeted = true }),
 					kw("holdtime", "Targeted adjacency hold time", num("Seconds", func(m *MPLSConfig, v int) { m.TargetHoldtime = v })))),
-			kw("label", "Label allocation",
-				kw("allocate", "Which prefixes get labels",
-					kw("global", "The default table",
-						flag("host-routes", "Only /32 prefixes", func(m *MPLSConfig) { m.HostRoutesOnly = true })))),
+			kw("label", "Label allocation (sub-mode, as IOS XE)", ldpLabelAllocate()).enter(modeLDPLabel).set(func(*iosB, []string) error { return nil }), // ldp_label.go
 			kw("neighbor", "Per-neighbor settings",
 				param("A.B.C.D", "Neighbor LSR ID",
 					flag2("targeted", "Send targeted hellos to form a multihop session", func(b *iosB, t []string) { b.ldpNeighbor(t[3]).Targeted = true }),
@@ -180,8 +177,8 @@ func renderMPLS(w func(depth int, f string, a ...any), sep func(), m *MPLSConfig
 	if m.IGPSyncHolddown != 0 { // ldp_igp_sync.go
 		line("mpls ldp igp sync holddown %d", m.IGPSyncHolddown)
 	}
-	if m.HostRoutesOnly {
-		line("mpls ldp label allocate global host-routes")
+	if m.HostRoutesOnly || m.LabelAlloc != nil {
+		renderLDPLabel(line, w, m) // ldp_label.go
 	}
 	renderLDPProt(line, m) // ldp_protect.go
 	for _, nb := range m.Neighbors {

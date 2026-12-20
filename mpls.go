@@ -16,6 +16,9 @@ type lfibPath struct {
 	Ifindex int        `json:"ifindex,omitempty"`
 	Out     []uint32   `json:"out,omitempty"`
 	Iface   string     `json:"interface,omitempty"` // filled in by the API
+	// Untagged: Out is empty because the neighbor has no binding, not because it
+	// asked for penultimate hop popping (IOS "No Label"). The kernel does the same.
+	Untagged bool `json:"untagged,omitempty"`
 }
 
 type lfibEntry struct {
@@ -27,7 +30,7 @@ type lfibEntry struct {
 
 func (e lfibEntry) equal(o lfibEntry) bool {
 	return e.Label == o.Label && e.FEC == o.FEC && slices.EqualFunc(e.Paths, o.Paths, func(a, b lfibPath) bool {
-		return a.NextHop == b.NextHop && a.Ifindex == b.Ifindex && slices.Equal(a.Out, b.Out)
+		return a.NextHop == b.NextHop && a.Ifindex == b.Ifindex && slices.Equal(a.Out, b.Out) && a.Untagged == b.Untagged
 	})
 }
 
@@ -52,6 +55,10 @@ type MPLSStatus struct {
 	Bindings   []LDPBindStatus `json:"bindings"`
 	Forwarding []lfibEntry     `json:"forwarding"`
 	TTLReplies uint64          `json:"ttl_expired_replies"` // ICMP time exceeded sent for labelled packets
+	// Allocation is the "mpls ldp label" filter (ldp_label.go);
+	// Explain answers ?prefix=P: why P has or lacks a local label.
+	Allocation *LDPAllocStatus `json:"label_allocation,omitempty"`
+	Explain    *LDPExplain     `json:"explain,omitempty"`
 }
 
 type MPLSIfStatus struct {
@@ -78,6 +85,9 @@ type LDPNbrStatus struct {
 	Sources   []string `json:"discovery_sources,omitempty"`
 	MD5       bool     `json:"md5,omitempty"`
 	Received  int      `json:"labels_received"`
+	// TransportRoute is how this router reaches the neighbor's transport
+	// address ("bgp via 192.0.2.1"; empty: no route), ldp_label.go
+	TransportRoute string `json:"transport_route,omitempty"`
 	// Protection is the session protection state (ldp_protect.go)
 	Protection string `json:"session_protection,omitempty"`
 }
@@ -104,6 +114,12 @@ func (l *LDP) installed(label uint32) (lfibEntry, bool) {
 
 // Status returns a snapshot of the LDP instance.
 func (l *LDP) Status() MPLSStatus {
+	st := l.status()
+	l.transportRoutes(st.Neighbors) // ldp_label.go; without mu: it asks the RIB
+	return st
+}
+
+func (l *LDP) status() MPLSStatus {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	lo, hi := l.cfg.labelRange()
@@ -184,6 +200,7 @@ func (l *LDP) Status() MPLSStatus {
 		sort.Slice(b.Remote, func(i, j int) bool { return b.Remote[i].Peer < b.Remote[j].Peer })
 		st.Bindings = append(st.Bindings, *b)
 	}
+	st.Allocation = l.allocStatus()
 	for _, e := range l.lfibWant {
 		e.Paths = slices.Clone(e.Paths)
 		st.Forwarding = append(st.Forwarding, e)

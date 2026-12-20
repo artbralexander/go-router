@@ -1897,6 +1897,7 @@ func buildIOSGrammar() map[string]*cliNode {
 	addAAAGrammar(g)                                                       // AAA area: aaa, radius/tacacs servers, ip ssh server vrf (ios_aaa.go)
 	g[modeGlobal].children = append(g[modeGlobal].children, tftpGrammar()) // services: tftp-server (tftp.go)
 	addQoSGrammar(g)                                                       // QoS area: class-map, policy-map, service-policy (ios_qos.go)
+	addLDPLabelGrammar(g)                                                  // mpls ldp label sub-mode (ldp_label.go)
 	addKeyChainGrammar(g)                                                  // protocols area: key chain (keychain.go)
 	addOSPFKeyChainGrammar(g)                                              // ip ospf authentication key-chain (ospf_keychain.go)
 	addPKIGrammar(g)                                                       // PKI: crypto pki, ip http secure-trustpoint (ios_pki.go)

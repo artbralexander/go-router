@@ -794,12 +794,16 @@ func (r *Router) apiHandler() http.Handler {
 		}
 		js(w, r.mfwd.Status(req.URL.Query().Get("labels") != ""))
 	})
-	mux.HandleFunc("/api/mpls", func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("/api/mpls", func(w http.ResponseWriter, req *http.Request) {
 		if r.ldp == nil {
 			http.Error(w, "mpls not configured", 404)
 			return
 		}
 		st := r.mplsStatus()
+		if p, err := netip.ParsePrefix(req.URL.Query().Get("prefix")); err == nil { // ldp_label.go
+			x := r.ldp.explain(p)
+			st.Explain = &x
+		}
 		names := map[int]string{}
 		for i := range st.Forwarding {
 			for j := range st.Forwarding[i].Paths {

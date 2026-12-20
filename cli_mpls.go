@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"net/netip"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -82,6 +83,9 @@ func (c *cliCtx) showMPLSForwarding() error {
 					local, pfx = "", ""
 				}
 				out := "Pop Label"
+				if p.Untagged {
+					out = "No Label"
+				}
 				if len(p.Out) > 0 {
 					out = labelsText(p.Out)
 				}
@@ -118,6 +122,9 @@ func (c *cliCtx) showLDPNeighbors() error {
 				md5 = ", MD5 on"
 			}
 			fmt.Fprintf(c.out, "\tTCP connection: %s, we are %s%s\n", n.Transport, role, md5)
+			if n.TransportRoute != "" { // ldp_label.go
+				fmt.Fprintf(c.out, "\tTransport address route: %s\n", n.TransportRoute)
+			}
 			fmt.Fprintf(c.out, "\tState: %s; Holdtime: %d sec; Labels received: %d\n", state, n.HoldSec, n.Received)
 			if n.State == "operational" {
 				fmt.Fprintf(c.out, "\tUp time: %s\n", time.Duration(n.UptimeSec)*time.Second)
@@ -155,14 +162,28 @@ func (c *cliCtx) showLDPDiscovery() error {
 
 func (c *cliCtx) showLDPBindings(prefix string) error {
 	var want netip.Prefix
+	path := "/api/mpls"
 	if prefix != "" {
 		p, err := netip.ParsePrefix(prefix)
 		if err != nil {
 			return fmt.Errorf("bad prefix %q", prefix)
 		}
 		want = p.Masked()
+		path += "?prefix=" + url.QueryEscape(want.String())
 	}
-	return c.withMPLS(func(st MPLSStatus) {
+	var st MPLSStatus
+	if err := c.get(path, &st); err != nil {
+		return err
+	}
+	if a := st.Allocation; a != nil && !want.IsValid() {
+		if a.PrefixList != "" {
+			fmt.Fprintf(c.out, "  Label allocation: prefix-list %s\n", a.PrefixList)
+		}
+		if a.HostRoutes {
+			fmt.Fprintln(c.out, "  Label allocation: host routes only")
+		}
+	}
+	func() {
 		found := false
 		for _, b := range st.Bindings {
 			if want.IsValid() && b.Prefix != want {
@@ -184,5 +205,13 @@ func (c *cliCtx) showLDPBindings(prefix string) error {
 		if !found {
 			fmt.Fprintln(c.out, "% No matching bindings")
 		}
-	})
+		if x := st.Explain; x != nil && !x.Bound { // ldp_label.go
+			proto := ""
+			if x.Proto != "" {
+				proto = " (" + x.Proto + ")"
+			}
+			fmt.Fprintf(c.out, "  %s%s: no local binding: %s\n", x.Prefix, proto, x.Reason)
+		}
+	}()
+	return nil
 }

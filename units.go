@@ -596,7 +596,7 @@ func (r *Router) units(old, target *Config) []*unit {
 			return struct {
 				M  *MPLSConfig
 				ID netip.Addr
-			}{c.MPLS.ldpOnly(), c.routerID}
+			}{ldpRestartSpec(c.MPLS), c.routerID}
 		},
 		start: func(c *Config) error {
 			stop, err := r.startMPLS(c)
@@ -622,6 +622,22 @@ func (r *Router) units(old, target *Config) []*unit {
 		}}
 	ldpProt.update = func(_, c *Config) error { return ldpProt.start(c) }
 	add(ldpProt)
+
+	// LDP label allocation filter, changed in place on the running LDP (ldp_label.go)
+	ldpAlloc := &unit{name: "ldp-label-allocation", class: classUpdate, deps: []string{"mpls"}, spec: ldpAllocSpec,
+		start: func(c *Config) error {
+			if r.ldp != nil {
+				r.ldp.setAllocation(compileLDPAlloc(c))
+			}
+			return nil
+		},
+		stop: func() {
+			if r.ldp != nil {
+				r.ldp.setAllocation(nil)
+			}
+		}}
+	ldpAlloc.update = func(_, c *Config) error { return ldpAlloc.start(c) }
+	add(ldpAlloc)
 
 	// L2VPN: pseudowires and VPLS over the MPLS core. Restarted with LDP or BGP,
 	// updated in place otherwise.

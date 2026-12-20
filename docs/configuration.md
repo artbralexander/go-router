@@ -1255,7 +1255,9 @@ mpls ldp holdtime SECONDS                         ! session keepalive hold time,
 mpls ldp neighbor A.B.C.D targeted                ! multihop session with that LSR
 mpls ldp neighbor A.B.C.D password WORD           ! TCP MD5
 mpls ldp explicit-null                            ! advertise label 0 for connected networks
-mpls ldp label allocate global host-routes        ! labels for /32 prefixes only
+mpls ldp label                                    ! label allocation sub-mode (IOS XE)
+ allocate global host-routes                      ! labels for /32 prefixes only
+ allocate global prefix-list NAME                 ! labels only for eligible prefixes the ip prefix-list permits
 mpls label range MIN MAX                          ! default 16 1048575
 no mpls ip propagate-ttl                          ! hide the core from traceroute
 mpls forwarding backend linux|ebpf-tc|ebpf-xdp|hybrid|vpp ! who forwards labelled packets, default linux
@@ -1283,6 +1285,29 @@ In JSON this is the `mpls` object: `interfaces`, `router_id`, `transport_address
 `holdtime`, `explicit_null`, `host_routes_only`, `no_propagate_ttl`, `accept_targeted`, and
 `neighbors` (each `address`, `targeted`, `password`). Changing any of these restarts MPLS
 and LDP only; other protocols keep running. [mpls.md](mpls.md) explains the behaviour.
+
+### LDP label allocation
+
+LDP binds labels to connected, static, OSPF and IS-IS routes, never to iBGP or eBGP
+routes (as IOS XE and FRR). The `mpls ldp label` sub-mode narrows that set; it cannot
+widen it:
+
+```
+ip prefix-list LOOPBACKS seq 5 permit 10.255.0.0/16 ge 32
+!
+mpls ldp label
+ allocate global prefix-list LOOPBACKS   ! only the prefixes the list permits
+ allocate global host-routes             ! only /32 prefixes
+```
+
+Default: every eligible prefix. The prefix-list must be defined (`ip prefix-list`). Both
+lines may be given, and a prefix then needs both. The one-line forms `mpls ldp label
+allocate global host-routes|prefix-list NAME` are accepted too; the configuration is shown
+in the sub-mode. In JSON: `host_routes_only` and `label_allocation.prefix_list` in the
+`mpls` object. A change of the prefix-list or of its entries applies in place (unit
+`ldp-label-allocation`): LDP withdraws the labels of prefixes now denied and advertises
+the new ones, without resetting sessions. For labels across an AS boundary, use BGP
+labeled unicast or VPNv4/VPNv6 ([interas.md](interas.md)).
 
 ### LDP session protection
 

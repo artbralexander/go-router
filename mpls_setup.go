@@ -83,6 +83,7 @@ func (r *Router) startMPLS(cfg *Config) (func(), error) {
 	}
 	r.ldp = newLDP(mc, cfg.routerID, r.mrib, nw, dp, r.labels)
 	l := r.ldp
+	l.setAllocation(compileLDPAlloc(cfg)) // before the first computation (ldp_label.go)
 	stop := r.super.start(r.ctx, "ldp", l.Run)
 	stopTTL := func() {}
 	if dp != nil {

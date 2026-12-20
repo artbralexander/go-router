@@ -139,6 +139,9 @@ type LDP struct {
 	pwVersion uint64
 	macFlush  []MACFlush // MAC withdrawals received, for L2VPN to take
 
+	// "mpls ldp label" allocation filter (ldp_label.go)
+	alloc atomic.Pointer[ldpAllocConf]
+
 	// session protection (ldp_protect.go)
 	prot   atomic.Pointer[ldpProtConf]
 	protSt map[ldpID]*ldpProtState
@@ -945,16 +948,15 @@ func (l *LDP) allocate() (uint32, bool) { return l.labelsp.Alloc(labelOwnerLDP) 
 // release gives a label from allocate back.
 func (l *LDP) release(label uint32) { l.labelsp.Free(labelOwnerLDP, label) }
 
-// ldpFECRoute reports whether LDP binds a label to the route.
+// ldpFECRoute reports whether LDP binds a label to the route: connected,
+// static and IGP routes only, never BGP-learned ones (ldp_label.go).
 func (l *LDP) ldpFECRoute(r *Route) bool {
 	p := r.Prefix
-	switch r.Proto {
-	case "connected", "static", "ospf", "isis":
-	default:
+	if !slices.Contains(ldpEligibleProtos, r.Proto) {
 		return false
 	}
 	return p.Addr().Is4() && p.Bits() > 0 && !p.Addr().IsMulticast() &&
-		(!l.cfg.HostRoutesOnly || p.Bits() == 32)
+		(!l.cfg.HostRoutesOnly || p.Bits() == 32) && l.alloc.Load().permits(p)
 }
 
 // recompute brings local bindings, the LFIB and the labels the RIB pushes in
@@ -1000,7 +1002,7 @@ func (l *LDP) recompute() {
 			v, ok := l.allocate()
 			if !ok {
 				if !l.fullWarn {
-					lo, hi := l.cfg.labelRange()
+					lo, hi := l.labelsp.Range()
 					l.log.Warn("out of labels: some routes get no label", "range", fmt.Sprintf("%d-%d", lo, hi))
 					l.fullWarn = true
 				}
@@ -1015,13 +1017,20 @@ func (l *LDP) recompute() {
 		l.send(s, msgs...)
 	}
 
-	// which session owns each neighbor address
+	// which session owns each neighbor address: the addresses it advertised
+	// (RFC 5036 section 3.5.5), and the sources of its link hellos, which are
+	// its addresses on our links even if it left one out
 	owner := map[netip.Addr]*ldpSession{}
 	for _, s := range l.sessions {
 		if s.state == "operational" {
 			for a := range s.addrs {
 				owner[a] = s
 			}
+		}
+	}
+	for k, a := range l.adjs {
+		if s := l.sessions[k.peer]; k.iface != "" && s != nil && s.state == "operational" && owner[a.source] == nil {
+			owner[a.source] = s
 		}
 	}
 	labels := ldpLabels{}
@@ -1038,18 +1047,7 @@ func (l *LDP) recompute() {
 		if loc.egress {
 			continue // the kernel already handles explicit null, and implicit null never arrives
 		}
-		e := lfibEntry{Label: loc.label, FEC: p}
-		for _, hop := range want[p].Paths {
-			v, ok := labels[p][hop.Addr]
-			if !ok {
-				continue
-			}
-			np := lfibPath{NextHop: hop.Addr, Ifindex: hop.Ifindex}
-			if v != ldpImplicitNull {
-				np.Out = []uint32{v}
-			}
-			e.Paths = append(e.Paths, np)
-		}
+		e := lfibEntry{Label: loc.label, FEC: p, Paths: ldpFECPaths(p, want[p].Paths, labels)}
 		if len(e.Paths) > 0 {
 			lfib[loc.label] = e
 		}

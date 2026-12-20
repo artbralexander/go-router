@@ -473,12 +473,12 @@ any L2VPN configuration they print `% L2VPN is not configured`.
 | Command | Shows |
 |---|---|
 | `show mpls interfaces` | Interfaces with `mpls ip`, and whether LDP runs on them |
-| `show mpls forwarding-table` | Label table: local label, outgoing label (or Pop Label), prefix or VRF, next hop |
+| `show mpls forwarding-table` | Label table: local label, outgoing label (`Pop Label` for a neighbor's implicit null, `No Label` when the next hop gave no binding: the label is popped and the packet forwarded as IP; JSON `untagged`), prefix or VRF, next hop |
 | `show mpls label range` | Range LDP allocates from |
-| `show mpls ldp neighbor` | LDP sessions: state, role, MD5, uptime, discovery sources, neighbor addresses; with `mpls ldp session protection`, `LDP Session Protection:` (`ready (targeted adjacency up), duration D`, `incomplete (no targeted adjacency yet: ...)`, or `protecting: no link adjacency for T, R left`) (JSON field `session_protection`) |
+| `show mpls ldp neighbor` | LDP sessions: state, role, MD5, `Transport address route` (the route to the neighbor's transport address: connected, IGP, static or BGP; JSON `transport_route`), uptime, discovery sources, neighbor addresses; with `mpls ldp session protection`, `LDP Session Protection:` (`ready (targeted adjacency up), duration D`, `incomplete (no targeted adjacency yet: ...)`, or `protecting: no link adjacency for T, R left`) (JSON field `session_protection`) |
 | `show mpls ldp discovery` | Hello adjacencies (link and targeted) |
-| `show mpls ldp bindings` | Label information base: local and received labels, which are in use |
-| `show mpls ldp bindings A.B.C.D/M` | The bindings of one prefix |
+| `show mpls ldp bindings` | Label information base: local and received labels, which are in use; with `mpls ldp label` set, the allocation filter first (JSON `label_allocation`) |
+| `show mpls ldp bindings A.B.C.D/M` | The bindings of one prefix, and when it has no local label, why: `BGP route: not eligible`, `denied by prefix-list NAME`, `not a host route`, `no route to exactly this prefix`, ... (API `/api/mpls?prefix=P/L`, JSON `explain`) |
 | `show mpls forwarding backend` | Configured and active forwarding backend, and per interface the backend, the hook in use (`xdp-native`, `xdp-generic`, `tc`, `linux`), the program ID and why it is not attached |
 | `show mpls forwarding statistics` | Per label: whether the fast path has it, packets, bytes, packets it handed to the kernel, and why a label is not in it |
 | `show dataplane` | The VPP dataplane: VPP's process, version, starts and last error, files; per port the driver, device, VPP interface, mirror (ifindex, up), VRF table and forwarding mode (`VPP`, `VPP, door`, `kernel (reason)`); per GRE and WireGuard tunnel the dataplane that carries it and its VPP interface; EVPN: `VPP` or `kernel (reason)`, and per VNI in VPP its kind (L2 or L3), VRF table, BVI, state (`pending`, `ready`, `failed: ...`), remote VTEPs, flood list and static MAC count. An access port in VPP reads `VPP, VNI N bridge domain` |
@@ -812,7 +812,7 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/vrf-leak` | Local route leaking between VRFs: per direction `from`, `to`, `route_targets`, `export_map`, `import_map`, and `routes`, the number of leaked routes in the importing VRF ([vrf-vpn.md](vrf-vpn.md#local-route-leaking)) |
 | `/api/vrf-leak/routes` | `[?vrf=NAME]`: the leaked routes (of one importing VRF): `prefix`, `from`, `to`, `proto` (in the source), `next_hop`, `interface`, `metric`, `tag`, `bgp` (imported into the importing VRF's BGP) and, then, `as_path`, `communities`, `ext_communities`, `large_communities` as the importing VRF's BGP got them |
 | `/api/track` | Track objects: configuration, `up`, `changes`, `last_change`, `pending` and `pending_at` for a change a delay holds back, the operation's latest result, `tracked_by` |
-| `/api/mpls` | LDP discovery, neighbors, bindings, the label forwarding table and `ttl_expired_replies` (404 without MPLS) |
+| `/api/mpls` | LDP discovery, neighbors, bindings, the label forwarding table, `label_allocation` and `ttl_expired_replies`; `?prefix=P/L` adds `explain`, why that prefix has or lacks a local label (404 without MPLS) |
 | `/api/mpls/forwarding` | The MPLS forwarding backend and fast path: interfaces, counters, map use, egress devices, exclusions, events; `?labels=1` adds per-label statistics (404 without MPLS) |
 | `/api/dataplane` | The VPP dataplane: process, ports and `fib` (the VPP FIB status); `?show=fib` the FIB status alone (after the queued writes are done); `?show=WORD` one of VPP's show commands as `{"command", "output"}` (404 without `dataplane vpp`, 503 while VPP is not running) |
 | `/api/dataplane` | The VPP dataplane: process, ports and `fib` (the VPP FIB status); `?show=fib` the FIB status alone (after the queued writes are done); `?show=WORD` one of VPP's show commands as `{"command", "output"}` (404 without `dataplane vpp`, 503 while VPP is not running) |

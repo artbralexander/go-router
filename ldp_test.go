@@ -244,6 +244,9 @@ type ldpTestNet struct {
 	ifaces    map[string]netip.Addr // interface name (also the link name) -> address
 	mu        sync.Mutex
 	md5       map[netip.Addr]string
+	// hideIfAddrs leaves the interface addresses out of the LDP address
+	// message, as a neighbor with a sparse address list does
+	hideIfAddrs bool
 }
 
 func (n *ldpTestNet) OpenHello(ifname string, local netip.Addr) (ldpHelloConn, error) {
@@ -306,7 +309,9 @@ func (n *ldpTestNet) Addresses() []netip.Addr {
 	defer n.mu.Unlock()
 	out := []netip.Addr{n.transport}
 	for _, a := range n.ifaces {
-		out = append(out, a)
+		if !n.hideIfAddrs {
+			out = append(out, a)
+		}
 	}
 	slices.SortFunc(out, netip.Addr.Compare)
 	return out
@@ -526,9 +531,18 @@ func TestLDPNetwork(t *testing.T) {
 		return v != 0 && a.labelsTo("127.0.1.3/32") == fmt.Sprintf("[%d]", v)
 	})
 
-	// B stops: its neighbors drop the session and every label from it
+	// B stops: its neighbors drop the session and every label from it. A keeps
+	// its own label for C's loopback and forwards what arrives with it
+	// unlabelled, as IOS does ("No Label")
 	b.stop()
-	ldpWait(t, "A forgets B's labels", func() bool { return a.labelsTo("127.0.1.3/32") == "[]" && a.lfib.size() == 0 })
+	ldpWait(t, "A forgets B's labels", func() bool {
+		return a.labelsTo("127.0.1.3/32") == "[]" && a.lfib.get(aLabel) == "pop via 10.0.1.2"
+	})
+	for _, e := range a.l.Status().Forwarding {
+		if e.Label == aLabel && (len(e.Paths) != 1 || !e.Paths[0].Untagged) {
+			t.Errorf("A's entry is not marked untagged: %+v", e)
+		}
+	}
 	if b.lfib.size() != 0 {
 		t.Errorf("B left %d LFIB entries behind", b.lfib.size())
 	}

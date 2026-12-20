@@ -30,6 +30,9 @@ type MPLSConfig struct {
 	ExplicitNull bool `json:"explicit_null,omitempty"`
 	// HostRoutesOnly allocates labels only for /32 prefixes.
 	HostRoutesOnly bool `json:"host_routes_only,omitempty"`
+	// LabelAlloc filters which eligible prefixes get labels ("mpls ldp label" /
+	// "allocate global prefix-list", ldp_label.go). Changed in place.
+	LabelAlloc *LDPLabelAlloc `json:"label_allocation,omitempty"`
 	// NoPropagateTTL hides the MPLS core from traceroute: labelled packets get
 	// TTL 255 instead of the IP packet's TTL.
 	NoPropagateTTL bool `json:"no_propagate_ttl,omitempty"`
