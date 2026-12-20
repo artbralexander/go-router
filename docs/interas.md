@@ -189,12 +189,29 @@ same scenario with FRR in the AS 64501 roles.
 
 | Scenario | Implemented | Lab, bgprouter only | Lab, FRR interop | Cisco |
 |---|---|---|---|---|
-| Option A, IPv4 and IPv6 | yes | see below | pending | not tested |
-| Option B, VPNv4 and VPNv6 | in progress (branch `mpls-bgp`) | baseline on main fails | pending | not tested |
-| Option C, IPv4 and IPv6 LU | in progress (branch `mpls-bgp`) | baseline on main fails | pending | not tested |
-| BGP-only MPLS | in progress (branch `mpls-bgp`) | baseline on main fails | n/a | not tested |
+| Option A, IPv4 and IPv6 | yes (main) | 141 passed, 0 failed | FRR ASBR2: 121 passed, 0 failed; FRR ASBR2+P2+PE2: 104 passed, 0 failed, 1 skipped | not tested |
+| Option B, VPNv4 and VPNv6 | in progress (branch `mpls-bgp`) | main: routers do not start (see below) | pending | not tested |
+| Option C, IPv4 and IPv6 LU | in progress (branch `mpls-bgp`) | main: routers do not start | pending | not tested |
+| BGP-only MPLS | in progress (branch `mpls-bgp`) | main: routers do not start | n/a | not tested |
 
-The run results are recorded below each time the lab is run on an integrated branch.
+Option A was run in the VM with KVM on main (commit f38b7d0 plus this lab), one scenario
+per boot of the debug VM. The skipped check with FRR in AS 64501 is the route withdrawal,
+which the lab drives on a bgprouter PE2. FRR 10.2 computes the 6VPE routes (IPv6 VPN
+prefix with an IPv4-mapped next hop) but its zebra cannot program them into Linux; in the
+FRR runs the lab installs the label stack FRR computed by hand, as lab/mpls does, so the
+IPv6 checks test FRR's labels but not its kernel programming.
+
+On main, the option B, C and BGP-only configurations are refused, so the routers that
+need the new commands do not start: `mpls bgp forwarding` (interface),
+`no bgp default route-target filter`, `neighbor X next-hop-unchanged` under `vpnv4`/`vpnv6`
+and `neighbor X next-hop-self` under `ipv4 unicast`/`ipv6 unicast` are unknown.
+
+Known gaps found by the lab:
+
+- No `fast-external-fallover`: when the link to a directly connected eBGP neighbor goes
+  down, the session stays up until the hold timer expires (9 s in the lab), so option A's
+  failover to the second inter-AS link takes the hold time. IOS resets the session when
+  the link goes down.
 
 ## The lab
 
