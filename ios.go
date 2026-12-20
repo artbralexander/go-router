@@ -1343,6 +1343,11 @@ func buildIOSGrammar() map[string]*cliNode {
 					b.c.BGP.DefaultIPv4Unicast = &on
 					return nil
 				}),
+				kw("route-target", "Route target options",
+					kw("filter", "Drop VPN routes no local VRF imports (\"no\": keep them, for an inter-AS option B ASBR)").negatable().set(func(b *iosB, t []string) error {
+						b.c.BGP.NoRTFilter = t[0] == "no"
+						return nil
+					})),
 				kw("local-preference", "local preference (higher=more preferred)",
 					param("<0-4294967295>", "Configure default local preference value").set(func(b *iosB, t []string) error {
 						b.c.BGP.DefaultLocalPref = uint32(atoi(t[3]))
@@ -2658,6 +2663,9 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 			add(n, "no mpls ldp igp sync")
 		}
 	}
+	for _, n := range c.MPLSBGPForwarding { // mpls_bgp.go
+		add(n, "mpls bgp forwarding")
+	}
 	renderVPP(w, sep, c.VPP)
 	xcIfs, xcLines := l2vpnInterfaceLines(c.L2VPN)
 	for i := range xcIfs {
@@ -2698,6 +2706,9 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 			w(1, "bgp default ipv4-unicast")
 		} else {
 			w(1, "no bgp default ipv4-unicast")
+		}
+		if bg.NoRTFilter { // bgp_labels.go
+			w(1, "no bgp default route-target filter")
 		}
 		if bg.Listen != "" && bg.Listen != ":179" {
 			w(1, "bgp listen %s", bg.Listen)

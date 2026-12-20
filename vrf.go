@@ -435,7 +435,10 @@ func (m *VRFs) accept(conn net.Conn, remote netip.Addr) *Peer {
 type vrfFIB struct {
 	inner  FIB
 	global *MainRIB
-	mpls   bool
+	mpls   bool         // the kernel forwards labelled packets (tests)
+	on     *atomic.Bool // the same, followed while the VRF runs (mpls_bgp.go)
+	name   string
+	warned map[string]bool // reasons already logged for skipped VPN routes
 	// last is what was programmed for each MPLS route, so that a change in the
 	// default table rewrites only the routes whose transport changed. The VRF
 	// RIB calls every method with its lock held.
@@ -473,13 +476,17 @@ func (f *vrfFIB) prep(r *Route) (*Route, error) {
 	if r.Encap != "mpls" {
 		return r, nil
 	}
-	if !f.mpls {
+	if !f.mpls && (f.on == nil || !f.on.Load()) {
+		f.warnOnce("mpls", "VPN routes are not installed: the kernel does not forward MPLS (see show mpls forwarding-table)")
 		return nil, fmt.Errorf("%w: kernel MPLS routing (CONFIG_MPLS_ROUTING) not available", errFIBSkipped)
 	}
 	paths := f.global.Transport(r.NextHop)
 	if len(paths) == 0 {
+		f.warnOnce("nh "+r.NextHop.String(), "VPN routes are not installed: no label switched path to their next hop", "nexthop", r.NextHop)
 		return nil, fmt.Errorf("%w: no label switched path to VPN next hop %s", errFIBSkipped, r.NextHop)
 	}
+	delete(f.warned, "nh "+r.NextHop.String())
+	delete(f.warned, "mpls")
 	for i := range paths {
 		paths[i].Labels = append(slices.Clone(paths[i].Labels), r.Labels...)
 	}
@@ -490,6 +497,18 @@ func (f *vrfFIB) prep(r *Route) (*Route, error) {
 		cp.Alt = paths[1:]
 	}
 	return &cp, nil
+}
+
+// warnOnce logs why VPN routes are skipped, once per reason until it clears.
+func (f *vrfFIB) warnOnce(key, msg string, args ...any) {
+	if f.warned[key] {
+		return
+	}
+	if f.warned == nil {
+		f.warned = map[string]bool{}
+	}
+	f.warned[key] = true
+	slog.Warn(msg, append([]any{"proto", "vrf", "vrf", f.name}, args...)...)
 }
 
 func (f *vrfFIB) Replace(r *Route) error {

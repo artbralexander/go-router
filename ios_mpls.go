@@ -128,6 +128,14 @@ func mplsInterface() *cliNode {
 				m.IfBackends = slices.DeleteFunc(m.IfBackends, func(x MPLSIfBackend) bool { return x.Name == name })
 				m.IfBackends = append(m.IfBackends, MPLSIfBackend{Name: name, Backend: v})
 			})),
+		kw("bgp", "MPLS over BGP",
+			kw("forwarding", "Accept labelled packets from BGP neighbors here, without LDP (mpls_bgp.go)").set(func(b *iosB, _ []string) error {
+				name, _ := ifRef(b.iface)
+				if !slices.Contains(b.c.MPLSBGPForwarding, name) {
+					b.c.MPLSBGPForwarding = append(b.c.MPLSBGPForwarding, name)
+				}
+				return nil
+			})),
 		ldpIGPSyncInterface()) // ldp_igp_sync.go
 }
 

@@ -34,6 +34,11 @@ type Config struct {
 	PIM           *PIMConfig   `json:"pim,omitempty"`
 	EVPN          *EVPNConfig  `json:"evpn"`
 	MPLS          *MPLSConfig  `json:"mpls,omitempty"`
+	// MPLSBGPForwarding lists the interfaces with "mpls bgp forwarding": they
+	// accept labelled packets for BGP's labels without LDP. Interfaces toward
+	// directly connected BGP neighbors in a VPN family or with send-label get it
+	// on their own (mpls_bgp.go).
+	MPLSBGPForwarding []string `json:"mpls_bgp_forwarding,omitempty"`
 	// VPP forwards for its ports instead of the kernel (vpp_config.go)
 	VPP          *VPPConfig      `json:"vpp,omitempty"`
 	DHCP6        *DHCP6Config    `json:"dhcp6,omitempty"`
@@ -545,6 +550,9 @@ func parseConfig(data []byte) (*Config, error) {
 		return nil, err
 	}
 	if err := c.ConfigMgmt.validate(); err != nil { // configuration management (cfgmgmt.go)
+		return nil, err
+	}
+	if err := validateMPLSBGP(&c); err != nil { // mpls_bgp.go
 		return nil, err
 	}
 	if m := c.MPLS; m != nil {

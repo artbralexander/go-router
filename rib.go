@@ -52,6 +52,7 @@ type Route struct {
 	LeakFrom string `json:"leak_from,omitempty"`
 
 	wgPeer netip.Addr // signed site owning this prefix on the WireGuard device
+	lu     bool       // a BGP labeled unicast route: a label switched path (label.go)
 	since  time.Time  // when this candidate last changed (not part of same())
 }
 

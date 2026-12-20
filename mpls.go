@@ -26,6 +26,11 @@ type lfibEntry struct {
 	FEC   netip.Prefix `json:"prefix"`
 	Paths []lfibPath   `json:"paths,omitempty"`
 	VRF   string       `json:"vrf,omitempty"` // a VPN label: pop and look up in the VRF
+	// Proto owns the label: ldp, vrf or bgp (mpls_bgp.go). RD is a BGP VPN
+	// route's route distinguisher, Reason why a BGP entry is not in the kernel.
+	Proto  string `json:"owner,omitempty"`
+	RD     string `json:"rd,omitempty"`
+	Reason string `json:"not_installed,omitempty"`
 }
 
 func (e lfibEntry) equal(o lfibEntry) bool {
@@ -43,18 +48,22 @@ type mplsDataplane interface {
 // ---------------------------------------------------------------- status
 
 type MPLSStatus struct {
-	Waiting    string          `json:"waiting,omitempty"` // why LDP is not running yet
-	LSRID      string          `json:"lsr_id,omitempty"`
-	Transport  string          `json:"transport_address,omitempty"`
-	Kernel     bool            `json:"kernel"` // labelled packets can be forwarded
-	LabelMin   uint32          `json:"label_min"`
-	LabelMax   uint32          `json:"label_max"`
-	Interfaces []MPLSIfStatus  `json:"interfaces"`
-	Discovery  []LDPAdjStatus  `json:"discovery"`
-	Neighbors  []LDPNbrStatus  `json:"neighbors"`
-	Bindings   []LDPBindStatus `json:"bindings"`
-	Forwarding []lfibEntry     `json:"forwarding"`
-	TTLReplies uint64          `json:"ttl_expired_replies"` // ICMP time exceeded sent for labelled packets
+	Waiting   string `json:"waiting,omitempty"` // why LDP is not running yet
+	LSRID     string `json:"lsr_id,omitempty"`
+	Transport string `json:"transport_address,omitempty"`
+	Kernel    bool   `json:"kernel"` // labelled packets can be forwarded
+	// KernelReason says why not (mpls_bgp.go)
+	KernelReason string `json:"kernel_reason,omitempty"`
+	// Space lists every label the router holds and its owner (label_alloc.go)
+	Space      []LabelOwnership `json:"label_space,omitempty"`
+	LabelMin   uint32           `json:"label_min"`
+	LabelMax   uint32           `json:"label_max"`
+	Interfaces []MPLSIfStatus   `json:"interfaces"`
+	Discovery  []LDPAdjStatus   `json:"discovery"`
+	Neighbors  []LDPNbrStatus   `json:"neighbors"`
+	Bindings   []LDPBindStatus  `json:"bindings"`
+	Forwarding []lfibEntry      `json:"forwarding"`
+	TTLReplies uint64           `json:"ttl_expired_replies"` // ICMP time exceeded sent for labelled packets
 	// Allocation is the "mpls ldp label" filter (ldp_label.go);
 	// Explain answers ?prefix=P: why P has or lacks a local label.
 	Allocation *LDPAllocStatus `json:"label_allocation,omitempty"`
@@ -64,6 +73,10 @@ type MPLSStatus struct {
 type MPLSIfStatus struct {
 	Name string `json:"name"`
 	Up   bool   `json:"up"` // LDP hellos are running
+	// BGP: labelled packets from BGP neighbors are accepted (mpls bgp forwarding)
+	BGP bool `json:"bgp,omitempty"`
+	// LDP: the interface has mpls ip
+	LDP bool `json:"ldp,omitempty"`
 }
 
 type LDPAdjStatus struct {
@@ -126,7 +139,7 @@ func (l *LDP) status() MPLSStatus {
 	st := MPLSStatus{Waiting: l.waiting, LSRID: l.id.String(), Transport: l.transport.String(), Kernel: l.dp != nil, LabelMin: lo, LabelMax: hi,
 		Interfaces: []MPLSIfStatus{}, Discovery: []LDPAdjStatus{}, Neighbors: []LDPNbrStatus{}, Bindings: []LDPBindStatus{}, Forwarding: []lfibEntry{}}
 	for _, n := range l.cfg.Interfaces {
-		st.Interfaces = append(st.Interfaces, MPLSIfStatus{Name: n, Up: l.ifaces[n] != nil})
+		st.Interfaces = append(st.Interfaces, MPLSIfStatus{Name: n, Up: l.ifaces[n] != nil, LDP: true})
 	}
 	for k, a := range l.adjs {
 		st.Discovery = append(st.Discovery, LDPAdjStatus{Peer: k.peer.String(), Interface: ldpIfaceName(k.iface),

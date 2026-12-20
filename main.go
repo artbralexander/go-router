@@ -45,10 +45,20 @@ type Router struct {
 	evpn    *EVPN
 	ldp     *LDP
 	l2vpn   *L2VPN
-	mfwd    *mplsFwd                   // the label table and the forwarding backend
-	labels  *labelSpace                // the one MPLS label space (label_alloc.go)
-	vpp     atomic.Pointer[vppRuntime] // "dataplane vpp", while VPP runs
-	vppdp   *vppDP                     // what VPP's interfaces and FIB should hold
+	mfwd    *mplsFwd    // the label table and the forwarding backend
+	labels  *labelSpace // the one MPLS label space (label_alloc.go)
+	// MPLS without LDP (mpls_bgp.go): the kernel forwards labelled packets,
+	// why not, the interfaces BGP's labelled packets arrive on, the VRFs' VPN
+	// labels, BGP's label table
+	mplsOn       atomic.Bool
+	mplsWhy      atomic.Value
+	mplsBGPIfs   atomic.Pointer[[]string]
+	popMu        sync.Mutex
+	vpnPops      map[string]vpnPop
+	bgpLabelKick chan struct{}
+	bgpLFIBRef   atomic.Pointer[bgpLFIB]
+	vpp          atomic.Pointer[vppRuntime] // "dataplane vpp", while VPP runs
+	vppdp        *vppDP                     // what VPP's interfaces and FIB should hold
 	// ICMP time exceeded sent for labelled packets
 	ttlReplies atomic.Uint64
 	vrfs       *VRFs
@@ -361,7 +371,8 @@ func startRouter(ctx context.Context, cfg *Config, cfgPath string, strict bool) 
 		}
 	}
 	r := &Router{gr: gr, vppdp: vppdp, cfg: cfg, mrib: newMainRIB(fib), started: time.Now(), cfgPath: cfgPath, reload: make(chan struct{}, 1),
-		super: newSupervisor(strict), st: newUnitState(), mfwd: newMPLSFwd(), labels: newLabelSpace()}
+		super: newSupervisor(strict), st: newUnitState(), mfwd: newMPLSFwd(), labels: newLabelSpace(),
+		bgpLabelKick: make(chan struct{}, 1)}
 	vppdp.mirrorAdded = r.vppMirrorAdded
 	var cancel context.CancelFunc
 	// not cancelled by the signal itself: a graceful stop still sends its grace LSAs
@@ -788,19 +799,19 @@ func (r *Router) apiHandler() http.Handler {
 	})
 	mux.HandleFunc("/api/dataplane", r.handleVPP)
 	mux.HandleFunc("/api/mpls/forwarding", func(w http.ResponseWriter, req *http.Request) {
-		if r.config().MPLS == nil {
+		if !r.mplsConfigured() {
 			http.Error(w, "mpls not configured", 404)
 			return
 		}
 		js(w, r.mfwd.Status(req.URL.Query().Get("labels") != ""))
 	})
 	mux.HandleFunc("/api/mpls", func(w http.ResponseWriter, req *http.Request) {
-		if r.ldp == nil {
+		if !r.mplsConfigured() {
 			http.Error(w, "mpls not configured", 404)
 			return
 		}
 		st := r.mplsStatus()
-		if p, err := netip.ParsePrefix(req.URL.Query().Get("prefix")); err == nil { // ldp_label.go
+		if p, err := netip.ParsePrefix(req.URL.Query().Get("prefix")); err == nil && r.ldp != nil { // ldp_label.go
 			x := r.ldp.explain(p)
 			st.Explain = &x
 		}

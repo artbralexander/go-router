@@ -124,10 +124,63 @@ func (m *MainRIB) ResyncMPLS() {
 // neighbor or an LDP neighbor asked for penultimate hop popping. It returns no
 // paths when the next hop is unreachable, or (with LDP running) no neighbor on
 // the way has a label for it.
+//
+// A next hop whose longest match is a BGP labeled unicast route (RFC 8277;
+// inter-AS option C) is reached through that route: the paths toward the LU
+// route's next hop, with their own transport labels, and the LU label under
+// them.
 func (m *MainRIB) Transport(nexthop netip.Addr) []PathNH {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	a := nexthop.Unmap()
+	return m.transport(nexthop.Unmap(), 0)
+}
+
+// lookupAny is the longest match among the selected routes of every protocol.
+func (m *MainRIB) lookupAny(a netip.Addr) (*Route, bool) {
+	fam, maxBits := 0, 32
+	if a.Is6() {
+		fam, maxBits = 1, 128
+	}
+	for bits := maxBits; bits >= 0; bits-- {
+		if m.nlen[fam][bits] == 0 {
+			continue
+		}
+		p, err := a.Prefix(bits)
+		if err != nil {
+			continue
+		}
+		if e := m.table[p]; e != nil && e.sel != nil {
+			return e.sel, true
+		}
+	}
+	return nil, false
+}
+
+func (m *MainRIB) transport(a netip.Addr, depth int) []PathNH {
+	if r, ok := m.lookupAny(a); ok && r.Proto == "bgp" && r.lu && depth < 3 {
+		var out []PathNH
+		for _, h := range r.paths() {
+			if !h.Addr.IsValid() {
+				continue
+			}
+			nh := h.Addr.Unmap()
+			sub := m.transportIGP(nh)
+			if nh != a {
+				sub = m.transport(nh, depth+1)
+			}
+			for _, p := range sub {
+				p.Labels = append(slices.Clone(p.Labels), h.Labels...)
+				out = appendPath(out, p)
+			}
+		}
+		return out
+	}
+	return m.transportIGP(a)
+}
+
+// transportIGP is the label switched path to a through the IGP (or a
+// connected network) and LDP.
+func (m *MainRIB) transportIGP(a netip.Addr) []PathNH {
 	rs := m.resolveHop(a, 0)
 	switch {
 	case !rs.ok:
@@ -159,6 +212,16 @@ func (m *MainRIB) Transport(nexthop netip.Addr) []PathNH {
 		out = appendPath(out, p)
 	}
 	return out
+}
+
+// ConnectedIfindex returns the interface of the connected network holding a.
+func (m *MainRIB) ConnectedIfindex(a netip.Addr) (int, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if r, ok := m.lookupIGP(a.Unmap()); ok && r.Proto == "connected" && r.Ifindex != 0 {
+		return r.Ifindex, true
+	}
+	return 0, false
 }
 
 // ForwardingRoute is a selected route with its next hops resolved to neighbors.

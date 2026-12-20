@@ -899,6 +899,7 @@ func (b *BGP) pathRoute(p netip.Prefix, best *bgpPath) *Route {
 	}
 	r := &Route{Prefix: p, NextHop: best.Attrs.NextHop, Proto: "bgp", Distance: dist, Metric: best.Attrs.MED}
 	if len(best.extra) == 3 {
+		r.lu = true
 		label := readLabel(best.extra) >> 4
 		if label != labelImplicitNul {
 			r.Labels = []uint32{label}
@@ -1337,6 +1338,9 @@ type BGPRouteStatus struct {
 	LeakedFrom   string `json:"leaked_from,omitempty"`   // VRF: leaked from this local VRF (vrfleak_bgp.go)
 	BestReason   string `json:"best_reason,omitempty"`   // the best path: the selection step that decided
 	Stale        bool   `json:"stale,omitempty"`         // kept for a restarting neighbor (graceful restart)
+	// InLabel is the label this router advertises the best path with: a number,
+	// imp-null, or empty for none (bgp_labels.go; "show bgp ... labels")
+	InLabel string `json:"in_label,omitempty"`
 }
 
 func (b *BGP) NeighborStatus() []BGPNeighborStatus {
@@ -1443,6 +1447,11 @@ func (b *BGP) RIBStatus() []BGPRouteStatus {
 	}
 	sort.Slice(ns, func(i, j int) bool { return nlriLess(ns[i], ns[j]) })
 	var out []BGPRouteStatus
+	lu := map[afiSafi]bool{}
+	for s := range b.sessions {
+		lu[famIPv4] = lu[famIPv4] || s.families[famLU4]
+		lu[famIPv6] = lu[famIPv6] || s.families[famLU6]
+	}
 	for _, n := range ns {
 		d := b.dests[n]
 		why := b.bestReason(d)
@@ -1450,6 +1459,7 @@ func (b *BGP) RIBStatus() []BGPRouteStatus {
 			st := routeStatus(n, x, x == d.best)
 			if x == d.best {
 				st.BestReason = why
+				st.InLabel = b.inLabelText(n, x, lu) // bgp_labels.go
 			}
 			out = append(out, st)
 		}

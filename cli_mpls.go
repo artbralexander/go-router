@@ -20,7 +20,8 @@ func mplsShowNodes() []*cliNode {
 				return c.withMPLS(func(st MPLSStatus) {
 					fmt.Fprintf(c.out, "Downstream Generic label region: Min/Max label: %d/%d\n", st.LabelMin, st.LabelMax)
 				})
-			})),
+			}),
+			kw("table", "Every label held and its owner").do(func(c *cliCtx, _ []string) error { return c.showMPLSLabelTable() })),
 		kw("ldp", "Label Distribution Protocol",
 			kw("neighbor", "LDP sessions").do(func(c *cliCtx, _ []string) error { return c.showLDPNeighbors() }),
 			kw("discovery", "Hello adjacencies").do(func(c *cliCtx, _ []string) error { return c.showLDPDiscovery() }),
@@ -28,6 +29,19 @@ func mplsShowNodes() []*cliNode {
 				param("A.B.C.D/M", "Prefix").do(func(c *cliCtx, a []string) error { return c.showLDPBindings(a[0]) }),
 			).do(func(c *cliCtx, _ []string) error { return c.showLDPBindings("") })),
 	}
+}
+
+// bgpLabelsNode is "labels" after a BGP address family.
+func bgpLabelsNode(fam string) *cliNode {
+	return kw("labels", "Labels this router advertises (In) and received (Out)").do(func(c *cliCtx, _ []string) error { return c.showBGPLabels(fam) })
+}
+
+// bgpVPNShow is "show bgp vpnv4|vpnv6 unicast all [labels]" (IOS spelling).
+func bgpVPNShow(word, fam string) *cliNode {
+	return kw(word, "VPN address family",
+		kw("unicast", "Address Family modifier",
+			kw("all", "Every route distinguisher", bgpLabelsNode(fam)).do(func(c *cliCtx, _ []string) error { return c.showBGP(fam, "") }),
+		).do(func(c *cliCtx, _ []string) error { return c.showBGP(fam, "") }))
 }
 
 // withMPLS fetches the MPLS status and hands it to f.
@@ -50,19 +64,46 @@ func labelName(v uint32) string {
 	return strconv.FormatUint(uint64(v), 10)
 }
 
+// kernelNote says why labelled packets are not forwarded.
+func (c *cliCtx) kernelNote(st MPLSStatus) {
+	if st.Kernel {
+		return
+	}
+	why := st.KernelReason
+	if why == "" {
+		why = "kernel MPLS routing (CONFIG_MPLS_ROUTING) is not available"
+	}
+	fmt.Fprintf(c.out, "%% The kernel does not forward MPLS packets: %s\n", why)
+}
+
 func (c *cliCtx) showMPLSInterfaces() error {
 	return c.withMPLS(func(st MPLSStatus) {
-		if !st.Kernel {
-			fmt.Fprintln(c.out, "% The kernel cannot forward MPLS packets (CONFIG_MPLS_ROUTING)")
-		}
+		c.kernelNote(st)
 		w := c.tab()
-		fmt.Fprintln(w, "Interface\tIP (LDP)\tOperational")
-		for _, i := range st.Interfaces {
-			up := "No"
-			if i.Up {
-				up = "Yes"
+		fmt.Fprintln(w, "Interface\tIP\tTunnel\tBGP\tStatic\tOperational")
+		yn := func(b bool) string {
+			if b {
+				return "Yes"
 			}
-			fmt.Fprintf(w, "%s\tYes (ldp)\t%s\n", i.Name, up)
+			return "No"
+		}
+		for _, i := range st.Interfaces {
+			ip := "No"
+			if i.LDP || !i.BGP {
+				ip = "Yes (ldp)"
+			}
+			fmt.Fprintf(w, "%s\t%s\tNo\t%s\tNo\t%s\n", i.Name, ip, yn(i.BGP), yn(i.Up))
+		}
+		w.Flush()
+	})
+}
+
+func (c *cliCtx) showMPLSLabelTable() error {
+	return c.withMPLS(func(st MPLSStatus) {
+		w := c.tab()
+		fmt.Fprintln(w, "Label\tOwner")
+		for _, l := range st.Space {
+			fmt.Fprintf(w, "%d\t%s\n", l.Label, l.Owner)
 		}
 		w.Flush()
 	})
@@ -70,15 +111,24 @@ func (c *cliCtx) showMPLSInterfaces() error {
 
 func (c *cliCtx) showMPLSForwarding() error {
 	return c.withMPLS(func(st MPLSStatus) {
+		c.kernelNote(st)
 		w := c.tab()
 		fmt.Fprintln(w, "Local Label\tOutgoing Label\tPrefix or VRF\tOutgoing interface\tNext Hop")
+		var notes []string
 		for _, e := range st.Forwarding {
 			if e.VRF != "" {
 				fmt.Fprintf(w, "%d\tPop Label\tvrf %s\t-\t-\n", e.Label, e.VRF)
 				continue
 			}
+			fec := e.FEC.String()
+			if e.RD != "" {
+				fec = e.RD + ":" + fec // a BGP VPN route, as IOS shows it
+			}
+			if e.Reason != "" {
+				notes = append(notes, fmt.Sprintf("%d (%s): not installed: %s", e.Label, fec, e.Reason))
+			}
 			for i, p := range e.Paths {
-				local, pfx := strconv.FormatUint(uint64(e.Label), 10), e.FEC.String()
+				local, pfx := strconv.FormatUint(uint64(e.Label), 10), fec
 				if i > 0 {
 					local, pfx = "", ""
 				}
@@ -93,7 +143,65 @@ func (c *cliCtx) showMPLSForwarding() error {
 			}
 		}
 		w.Flush()
+		for _, n := range notes {
+			fmt.Fprintf(c.out, "%% %s\n", n)
+		}
 	})
+}
+
+// showBGPLabels is "show bgp ipv4 unicast labels" and "show bgp vpnv4 unicast
+// all labels": per best path, the label this router advertises it with (In)
+// and the one it was received with (Out), as IOS prints them.
+func (c *cliCtx) showBGPLabels(fam string) error {
+	var rib []BGPRouteStatus
+	if err := c.get("/api/bgp/rib", &rib); err != nil {
+		return err
+	}
+	vrfOf := map[string]string{}
+	if fam == "ipv4-vpn" || fam == "ipv6-vpn" {
+		var vs []VRFStatus
+		if err := c.get("/api/vrfs", &vs); err == nil {
+			for _, v := range vs {
+				if v.RD != "" {
+					vrfOf[v.RD] = v.Name
+				}
+			}
+		}
+	}
+	w := c.tab()
+	fmt.Fprintln(w, "   Network\tNext Hop\tIn label/Out label")
+	rd := "-"
+	for _, r := range rib {
+		if r.Family != fam || !r.Best {
+			continue
+		}
+		if r.RD != rd && r.RD != "" {
+			rd = r.RD
+			name := ""
+			if v := vrfOf[rd]; v != "" {
+				name = " (" + v + ")"
+			}
+			fmt.Fprintf(w, "Route Distinguisher: %s%s\n", rd, name)
+		}
+		in, out := orStr(r.InLabel, "nolabel"), "nolabel"
+		local := r.From == "local" || r.From == ""
+		if !local && r.Labels != "" {
+			out = r.Labels
+			if v, err := strconv.ParseUint(out, 10, 32); err == nil {
+				out = labelName(uint32(v))
+			}
+		}
+		nh := r.NextHop
+		if local {
+			nh = "0.0.0.0"
+			if strings.Contains(r.Prefix, ":") {
+				nh = "::"
+			}
+		}
+		fmt.Fprintf(w, "   %s\t%s\t%s/%s\n", r.Prefix, nh, in, out)
+	}
+	w.Flush()
+	return nil
 }
 
 func (c *cliCtx) showLDPNeighbors() error {

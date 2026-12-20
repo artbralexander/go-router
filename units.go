@@ -536,6 +536,7 @@ func (r *Router) units(old, target *Config) []*unit {
 		},
 		update: func(_, c *Config) error { r.bfd.Reconfigure(c.BFD); return nil }})
 
+	add(r.mplsKernelUnit()) // the kernel's label table, for LDP, BGP and the VRFs (mpls_bgp.go)
 	add(r.bgpUnit())
 
 	add(&unit{name: "evpn", class: classProtocol, deps: []string{"bgp", "vpp"},
@@ -587,7 +588,7 @@ func (r *Router) units(old, target *Config) []*unit {
 			return nil
 		}})
 
-	add(&unit{name: "mpls", class: classProtocol,
+	add(&unit{name: "mpls", class: classProtocol, deps: []string{"mpls-kernel"},
 		spec: func(c *Config) any {
 			if c.MPLS == nil {
 				return nil

@@ -306,6 +306,18 @@ func (b *BGP) inLabel(n nlri, best *bgpPath) (uint32, bool) {
 	return 0, false
 }
 
+// inLabelText is inLabel for the status: a route this router originates in a
+// family it sends labelled has implicit null. Caller holds mu.
+func (b *BGP) inLabelText(n nlri, best *bgpPath, lu map[afiSafi]bool) string {
+	if v, ok := b.inLabel(n, best); ok {
+		return labelName(v)
+	}
+	if best != nil && best.src == nil && lu[n.Fam] {
+		return labelName(labelImplicitNul)
+	}
+	return ""
+}
+
 // ---------------------------------------------------------------- route-target filter
 
 // rtFiltered reports whether a received VPN route is dropped by the
