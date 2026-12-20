@@ -1451,6 +1451,14 @@ func buildIOSGrammar() map[string]*cliNode {
 		n.SendLabel[b.bgpAF] = mode
 		return activate(b, t)
 	}
+	// IOS sets these per address family; here they apply to the neighbor in every
+	// family (and are written under router bgp)
+	for _, ch := range neighborCmds() {
+		switch ch.word {
+		case "next-hop-self", "next-hop-unchanged", "route-map", "prefix-list", "filter-list", "soft-reconfiguration", "route-reflector-client", "allowas-in", "as-override":
+			meshAF = append(meshAF, ch)
+		}
+	}
 	meshAF = append(meshAF, kw("send-label", "Exchange labeled unicast routes", kw("explicit-null", "Advertise explicit null instead of implicit null").set(sendLabel)).set(sendLabel))
 	meshAF = append(meshAF, kw("default-originate", "Originate default route to this neighbor",
 		kw("route-map", "Route-map to specify criteria to originate default",

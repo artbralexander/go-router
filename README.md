@@ -29,6 +29,7 @@ and FRR-style `show` output. A Docker lab checks it against FRR.
 | [docs/wg-mesh-design.md](docs/wg-mesh-design.md) | WireGuard mesh design history and decisions |
 | [docs/wg-mesh-overnight.md](docs/wg-mesh-overnight.md) | Report on the site cache, direct peering, key rotation, observability and shared-secret work: what passed, what failed, decisions to review |
 | [docs/mpls.md](docs/mpls.md) | MPLS forwarding and LDP: what gets a label, push/swap/pop, the VM lab against FRR |
+| [docs/mpls-bgp.md](docs/mpls-bgp.md) | MPLS with BGP labels: inter-AS options B and C, transit labels, BGP-only MPLS without LDP or IGP |
 | [docs/l2vpn.md](docs/l2vpn.md) | Ethernet pseudowires (EoMPLS) and VPLS: signalling, label blocks, the eBPF dataplane, limits |
 | [docs/l2vpn-interop.md](docs/l2vpn-interop.md) | L2VPN test results against Cisco IOS XE and between bgprouter PEs |
 | [docs/mpls-ebpf.md](docs/mpls-ebpf.md) | Experimental eBPF MPLS fast path (tc, XDP, hybrid): design, fallback rules, commands |

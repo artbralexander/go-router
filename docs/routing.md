@@ -229,8 +229,13 @@ the BGP label when available. A replacement updates the binding in place.
 An unchanged labeled next hop keeps its label on reflection. For local
 origination or next-hop-self the router terminates the LSP and routes IP.
 It signals implicit null by default or explicit null (IPv4 0, IPv6 2)
-when requested. It does not allocate a separate transit swap label per
-prefix. VPN transport resolution still uses the connected network or IGP/LDP.
+when requested. A route learned from a neighbor and passed on with next hop
+self gets a transit label of this router per prefix, and the label table
+swaps it for the received label (or pops on implicit null). A VPN or LU next
+hop reached through a labeled unicast route stacks that route's label under
+the transport (inter-AS option C). IPv6 LU over an IPv4 session carries an
+IPv4-mapped next hop (6PE). `set mpls-label` in a route-map limits which
+routes are sent with labels. See [mpls-bgp.md](mpls-bgp.md).
 
 ### Multicast address families
 

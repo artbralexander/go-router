@@ -1,7 +1,8 @@
 # MPLS and LDP
 
 bgprouter can be a label switching router: a provider edge (PE) that pushes and pops
-labels, or a core (P) router that swaps them. Labels are distributed with LDP (RFC 5036).
+labels, or a core (P) router that swaps them. Labels are distributed with LDP (RFC 5036), or by BGP alone
+(labeled unicast and VPN routes, without LDP or an IGP: see [mpls-bgp.md](mpls-bgp.md)).
 The code is in [ldp.go](../ldp.go), [ldp_pkt.go](../ldp_pkt.go), [mpls.go](../mpls.go) and
 [label.go](../label.go). MPLS VPNs are described in [vrf-vpn.md](vrf-vpn.md).
 
@@ -11,8 +12,9 @@ The code is in [ldp.go](../ldp.go), [ldp_pkt.go](../ldp_pkt.go), [mpls.go](../mp
   [VM image](operations.md) has both. The daemon loads `mpls_router` and `mpls_iptunnel`
   when they are modules. **Docker Desktop / WSL2 kernels have neither**, so a container
   there distributes labels but forwards nothing, and logs a warning.
-- A writable `/proc/sys/net/mpls`. The daemon sets `platform_labels`, and `conf/IF/input`
-  on every `mpls ip` interface.
+- A writable `/proc/sys/net/mpls`. The daemon sets `platform_labels` (whenever LDP or BGP
+  uses labels), and `conf/IF/input` on every `mpls ip` or `mpls bgp forwarding` interface
+  and toward directly connected labelled BGP neighbors.
 - Reachability of each neighbor's transport address (by default its LSR ID, a /32 on a
   loopback), and the LSR ID configured on a local interface (normally a loopback). Inside
   an AS that is an IGP route; across an AS boundary a static or BGP route does just as

@@ -168,20 +168,13 @@ func (c *cliCtx) showBGPLabels(fam string) error {
 			}
 		}
 	}
-	w := c.tab()
-	fmt.Fprintln(w, "   Network\tNext Hop\tIn label/Out label")
-	rd := "-"
+	// RD lines break a tab writer's columns: the widths are worked out first
+	type row struct{ rd, pfx, nh, labels string }
+	var rows []row
+	wp, wn := len("Network"), len("Next Hop")
 	for _, r := range rib {
 		if r.Family != fam || !r.Best {
 			continue
-		}
-		if r.RD != rd && r.RD != "" {
-			rd = r.RD
-			name := ""
-			if v := vrfOf[rd]; v != "" {
-				name = " (" + v + ")"
-			}
-			fmt.Fprintf(w, "Route Distinguisher: %s%s\n", rd, name)
 		}
 		in, out := orStr(r.InLabel, "nolabel"), "nolabel"
 		local := r.From == "local" || r.From == ""
@@ -198,9 +191,22 @@ func (c *cliCtx) showBGPLabels(fam string) error {
 				nh = "::"
 			}
 		}
-		fmt.Fprintf(w, "   %s\t%s\t%s/%s\n", r.Prefix, nh, in, out)
+		rows = append(rows, row{r.RD, r.Prefix, nh, in + "/" + out})
+		wp, wn = max(wp, len(r.Prefix)), max(wn, len(nh))
 	}
-	w.Flush()
+	fmt.Fprintf(c.out, "   %-*s  %-*s  In label/Out label\n", wp, "Network", wn, "Next Hop")
+	rd := "-"
+	for _, r := range rows {
+		if r.rd != rd && r.rd != "" {
+			rd = r.rd
+			name := ""
+			if v := vrfOf[rd]; v != "" {
+				name = " (" + v + ")"
+			}
+			fmt.Fprintf(c.out, "Route Distinguisher: %s%s\n", rd, name)
+		}
+		fmt.Fprintf(c.out, "   %-*s  %-*s  %s\n", wp, r.pfx, wn, r.nh, r.labels)
+	}
 	return nil
 }
 

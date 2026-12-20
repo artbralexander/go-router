@@ -153,7 +153,13 @@ func planMPLSAccel(c *Config) *mplsAccelPlan {
 	if mode == "" {
 		mode = "auto"
 	}
-	for _, name := range m.Interfaces {
+	ifaces := slices.Clone(m.Interfaces)
+	for _, n := range c.mplsBGPIfaces() { // labelled packets from BGP neighbors (mpls_bgp.go)
+		if !slices.Contains(ifaces, n) {
+			ifaces = append(ifaces, n)
+		}
+	}
+	for _, name := range ifaces {
 		b := m.ifBackend(name)
 		if b == mplsBackendLinux {
 			continue

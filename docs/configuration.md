@@ -1158,6 +1158,49 @@ Give the link an IPv6 address for IPv6 export. Configure MPLS input on
 the receiving link for explicit null and use a kernel with MPLS support.
 See [routing](routing.md#labeled-unicast) for label behavior.
 
+### MPLS with BGP labels
+
+```
+interface eth2
+ mpls bgp forwarding            ! accept labelled packets without LDP
+!
+route-map LU-OUT permit 10
+ match ip address prefix-list LOOPBACKS
+ set mpls-label                 ! only these routes go to the LU neighbor
+!
+router bgp 64500
+ no bgp default route-target filter   ! keep VPN routes no VRF imports (option B ASBR)
+ address-family vpnv4 unicast
+  neighbor 10.255.0.2 activate
+  neighbor 10.255.0.2 next-hop-self
+  neighbor 192.0.2.2 activate
+  neighbor 192.0.2.2 next-hop-unchanged
+ exit-address-family
+ address-family ipv4 unicast
+  neighbor 192.0.2.6 send-label
+  neighbor 192.0.2.6 route-map LU-OUT out
+ exit-address-family
+```
+
+- `mpls bgp forwarding` (JSON `mpls_bgp_forwarding`, a list of interfaces) turns on
+  labelled input on the interface. It is automatic toward directly connected neighbors
+  active in VPNv4/VPNv6 or with `send-label`; set it for multihop neighbors. Not allowed on
+  an interface in a VRF.
+- `bgp default route-target filter` is on by default: VPN routes no VRF imports are
+  dropped, unless the router has VPN route reflector clients. `no bgp default
+  route-target filter` (JSON `"no_route_target_filter": true` in `bgp`) keeps them, as an
+  inter-AS option B ASBR needs.
+- `next-hop-self`, `next-hop-unchanged`, `route-map`, `prefix-list`, `filter-list`,
+  `soft-reconfiguration`, `route-reflector-client`, `allowas-in` and `as-override` are
+  accepted inside an address family as on IOS. They apply to the neighbor in every family
+  and are written back under `router bgp`.
+- `set mpls-label` (JSON `"mpls_label": true` in a route-map's `set`): in a neighbor's
+  outbound route-map, only the routes it is set on are sent to that labeled unicast
+  neighbor; in a `network` or `redistribute` route-map, only the local routes it is set on.
+
+The kernel MPLS table is opened as soon as BGP uses labels. Labels, the swap entries and
+the three inter-AS options are described in [mpls-bgp.md](mpls-bgp.md).
+
 ## Routing policy
 
 ```

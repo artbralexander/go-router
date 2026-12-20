@@ -36,6 +36,8 @@ type bgpLocalLabel struct {
 	// null, or a route received without a label).
 	NH  netip.Addr
 	Out []uint32
+
+	users map[*session]bool // the neighbors it is advertised to
 }
 
 type bgpLabels struct {
@@ -96,8 +98,9 @@ func (l *bgpLabels) signal() {
 	}
 }
 
-// get returns n's label, allocating it for best. Caller holds the BGP lock.
-func (l *bgpLabels) get(n nlri, best *bgpPath) (uint32, bool) {
+// get returns n's label as advertised to s, allocating it for best. Caller
+// holds the BGP lock.
+func (l *bgpLabels) get(n nlri, best *bgpPath, s *session) (uint32, bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	nh, out := swapOf(best)
@@ -106,6 +109,7 @@ func (l *bgpLabels) get(n nlri, best *bgpPath) (uint32, bool) {
 			e.NH, e.Out = nh, out
 			l.signal()
 		}
+		e.users[s] = true
 		return e.Label, true
 	}
 	v, ok := l.space.Alloc(labelOwnerOf(n))
@@ -117,9 +121,77 @@ func (l *bgpLabels) get(n nlri, best *bgpPath) (uint32, bool) {
 		}
 		return 0, false
 	}
-	l.byNLRI[n] = &bgpLocalLabel{Label: v, N: n, NH: nh, Out: out}
+	l.byNLRI[n] = &bgpLocalLabel{Label: v, N: n, NH: nh, Out: out, users: map[*session]bool{s: true}}
 	l.signal()
 	return v, true
+}
+
+// unuse notes that s no longer gets n with this router's label; the label is
+// freed when no neighbor does. Caller holds the BGP lock.
+func (l *bgpLabels) unuse(n nlri, s *session) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	e := l.byNLRI[n]
+	if e == nil || !e.users[s] {
+		return
+	}
+	delete(e.users, s)
+	if len(e.users) == 0 {
+		l.space.Free(labelOwnerOf(n), e.Label)
+		delete(l.byNLRI, n)
+		l.signal()
+	}
+}
+
+// dropSession forgets a neighbor whose session ended.
+func (l *bgpLabels) dropSession(s *session) {
+	l.mu.Lock()
+	var ns []nlri
+	for n, e := range l.byNLRI {
+		if e.users[s] {
+			ns = append(ns, n)
+		}
+	}
+	l.mu.Unlock()
+	for _, n := range ns {
+		l.unuse(n, s)
+	}
+}
+
+// labelUnuse is unuse for the binding key of n. Caller holds mu.
+func (b *BGP) labelUnuse(n nlri, s *session) {
+	if b.lbl != nil {
+		b.lbl.unuse(n, s)
+	}
+}
+
+// luChosen applies "set mpls-label" (IOS): when the neighbor's outbound
+// route-map has the clause, only the routes it sets it on are sent labelled;
+// when an origination route-map (network, redistribute) of this instance has
+// it, only the local routes it chose are. Caller holds mu.
+func (b *BGP) luChosen(s *session, a *pathAttrs, best *bgpPath) bool {
+	if b.pol.setsMPLSLabel(s.peer.cfg.RouteMapOut) && !a.mplsLabel {
+		return false
+	}
+	if best != nil && best.src == nil && best.importKey == "" && b.originSetsLabel() && !best.Attrs.mplsLabel {
+		return false
+	}
+	return true
+}
+
+// originSetsLabel reports whether an origination route-map uses "set mpls-label".
+func (b *BGP) originSetsLabel() bool {
+	for _, rm := range b.netRM {
+		if b.pol.setsMPLSLabel(rm) {
+			return true
+		}
+	}
+	for _, rm := range b.cfg.RedistRouteMap {
+		if b.pol.setsMPLSLabel(rm) {
+			return true
+		}
+	}
+	return false
 }
 
 // follow keeps n's binding in step with a new best path: it moves the swap, or
@@ -212,11 +284,12 @@ func nextHopChanged(a *pathAttrs, best *bgpPath) bool {
 // vpnOutLabel is the label field a VPN route is advertised with to s: its own
 // for a local route or an unchanged next hop, else a label of this router. nil
 // means the route cannot be advertised (no label left). Caller holds mu.
-func (b *BGP) vpnOutLabel(n nlri, a *pathAttrs, best *bgpPath) []byte {
+func (b *BGP) vpnOutLabel(s *session, n nlri, a *pathAttrs, best *bgpPath) []byte {
 	if best.src == nil || !nextHopChanged(a, best) {
+		b.labelUnuse(n, s)
 		return best.extra
 	}
-	v, ok := b.labels().get(n, best)
+	v, ok := b.labels().get(n, best, s)
 	if !ok {
 		return nil
 	}
@@ -229,16 +302,16 @@ func (b *BGP) vpnOutLabel(n nlri, a *pathAttrs, best *bgpPath) []byte {
 // the next hop; a route this router originates gets implicit null, or explicit
 // null if the neighbor is configured so. Caller holds mu.
 func (b *BGP) luLabel(s *session, f afiSafi, n nlri, a *pathAttrs, best *bgpPath) []byte {
-	if best != nil && best.src != nil {
-		if !nextHopChanged(a, best) {
-			if len(best.extra) == 3 {
-				return best.extra
-			}
-		} else if v, ok := b.labels().get(nlri{Fam: f.ribFamily(), Prefix: n.Prefix}, best); ok {
+	key := nlri{Fam: f.ribFamily(), Prefix: n.Prefix}
+	if best != nil && best.src != nil && nextHopChanged(a, best) {
+		if v, ok := b.labels().get(key, best, s); ok {
 			return mplsLabelField(v, true)
-		} else {
-			return nil
 		}
+		return nil
+	}
+	b.labelUnuse(key, s)
+	if best != nil && best.src != nil && len(best.extra) == 3 {
+		return best.extra
 	}
 	return s.nullLabel(f)
 }

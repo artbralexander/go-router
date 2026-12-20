@@ -447,6 +447,7 @@ func routeMapGrammar() *cliNode {
 					param("A.B.C.D", "IP address of next hop").set(lastWord(func(e *RouteMapEntry, v string) { e.Set.NextHop = v })).key(3),
 					kw("peer-address", "Use peer address (for BGP only)").set(lastWord(func(e *RouteMapEntry, v string) { e.Set.NextHop = v })).key(3),
 					kw("unchanged", "Don't modify existing next hop address").set(lastWord(func(e *RouteMapEntry, v string) { e.Set.NextHop = v })).key(3))),
+			kw("mpls-label", "Advertise the route to labeled unicast neighbors (send-label)").set(rm(func(e *RouteMapEntry, _ []string) error { e.Set.MPLSLabel = true; return nil })),
 			kw("ipv6", "IPv6 information",
 				kw("next-hop", "IPv6 next-hop address",
 					kw("global", "IPv6 global address",
@@ -784,6 +785,9 @@ func routeMapLines(e RouteMapEntry) []string {
 	}
 	if s.NextHop6 != "" {
 		add("set ipv6 next-hop global %s", s.NextHop6)
+	}
+	if s.MPLSLabel {
+		add("set mpls-label")
 	}
 	out = append(out, pbrRouteMapLines(e)...) // routing: policy routing (pbr.go)
 

@@ -301,6 +301,9 @@ type RouteMapSet struct {
 	ExtCommunityNone    bool     `json:"extcommunity_none,omitempty"`
 	NextHop             string   `json:"next_hop,omitempty"` // A.B.C.D | peer-address | unchanged
 	NextHop6            string   `json:"next_hop_v6,omitempty"`
+	// MPLSLabel is "set mpls-label": the route is advertised to labeled unicast
+	// neighbors (bgp_labels.go)
+	MPLSLabel bool `json:"mpls_label,omitempty"`
 	// protocols area: the tag and external metric type of routes redistributed into OSPF
 	Tag        *uint32 `json:"tag,omitempty"`
 	MetricType string  `json:"metric_type,omitempty"` // type-1 | type-2
@@ -1019,6 +1022,9 @@ func (p *routePolicy) applySets(e *rmEntry, r *polRoute) {
 		}
 		a.ExtCommunities = append(keep, linkBandwidth(p.localAS, s.ExtBandwidth))
 	}
+	if s.MPLSLabel {
+		a.mplsLabel = true // bgp_labels.go
+	}
 	switch s.NextHop {
 	case "peer-address":
 		r.nhPeer = true
@@ -1176,6 +1182,19 @@ func (b *BGP) exportPolicy(s *session, best *bgpPath, a *pathAttrs) *pathAttrs {
 
 // originate installs a locally originated path after applying route-map rm
 // (network/redistribute route-map). A deny withdraws it. Caller holds b.mu.
+// setsMPLSLabel reports whether a route-map has a "set mpls-label" clause.
+func (p *routePolicy) setsMPLSLabel(name string) bool {
+	if p == nil || name == "" {
+		return false
+	}
+	for _, e := range p.rm[name] {
+		if e.Set.MPLSLabel {
+			return true
+		}
+	}
+	return false
+}
+
 func (b *BGP) originate(n nlri, a *pathAttrs, rm string) {
 	if rm == "" {
 		b.setLocal(n, a, nil)

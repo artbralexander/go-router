@@ -439,6 +439,9 @@ func (b *BGP) sessionDown(s *session) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	delete(b.sessions, s)
+	if b.lbl != nil {
+		b.lbl.dropSession(s) // its labels are free once nobody else gets them (bgp_labels.go)
+	}
 	if s.bmp != nil && b.bmp != nil {
 		reason := s.bmp.down
 		if len(reason) == 0 {
@@ -1011,6 +1014,12 @@ func (b *BGP) exportTo(s *session, n nlri, best *bgpPath) {
 	if wire.labeled() {
 		k := n
 		k.Fam = wire
+		if a != nil && !b.luChosen(s, a, best) {
+			a = nil // "set mpls-label" chose other routes (bgp_labels.go)
+		}
+		if a == nil || wire == famLU4 && !a.NextHop.Is4() {
+			b.labelUnuse(n, s)
+		}
 		if a != nil && (wire != famLU4 || a.NextHop.Is4()) {
 			s.adjOut[n] = struct{}{}
 			label := b.luLabel(s, wire, n, a, best)
@@ -1028,11 +1037,14 @@ func (b *BGP) exportTo(s *session, n nlri, best *bgpPath) {
 	var extra []byte
 	if a != nil && isVPN(n.Fam) {
 		// this router's label when it puts itself in the path (bgp_labels.go)
-		if extra = b.vpnOutLabel(n, a, best); extra == nil {
+		if extra = b.vpnOutLabel(s, n, a, best); extra == nil {
 			a = nil
 		}
 	} else if best != nil {
 		extra = best.extra
+	}
+	if a == nil && isVPN(n.Fam) {
+		b.labelUnuse(n, s)
 	}
 	if a != nil {
 		s.adjOut[n] = struct{}{}
@@ -1133,6 +1145,12 @@ func (b *BGP) exportAttrs(s *session, best *bgpPath) *pathAttrs {
 				return nil
 			}
 		case famIPv6, famIPv6M:
+			if fam == famIPv6 && s.families[famLU6] && s.peer.addr.Is4() && s.local4.IsValid() {
+				// IPv6 labeled unicast over an IPv4 session (6PE, RFC 4798): our
+				// IPv4 address, IPv4-mapped (bgp_labels.go)
+				a.NextHop, a.LinkLocal = netip.AddrFrom16(s.local4.As16()), netip.Addr{}
+				break
+			}
 			a.NextHop, a.LinkLocal = s.local6, s.local6LL
 			if !a.NextHop.IsValid() {
 				if !a.LinkLocal.IsValid() {
