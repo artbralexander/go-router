@@ -37,7 +37,7 @@ capture() {
 # configure LINE...: enter configuration mode on the router
 configure() { { echo "configure terminal"; for l in "$@"; do echo "$l"; done; echo end; } | bgprouter cli; }
 # local_label PREFIX: the router's label for PREFIX
-local_label() { cli "show mpls ldp bindings $1" | awk '/local binding/ {print $NF; exit}'; }
+local_label() { cli "show mpls ldp bindings $1" | awk '/local binding: *label/ {print $NF; exit}'; }
 # the forwarding backend under test (run.sh --backend), and its fast path counters
 B=$(cat $here/backend 2>/dev/null || echo linux)
 # on veth, which the lab uses, auto and hybrid stay away from native XDP
@@ -215,7 +215,7 @@ wait_for 60 "a new loopback on PE2 gets labels" "ip route show 10.255.0.22 | gre
 NEW=$(local_label 10.255.0.22/32)
 ns pe2 ip link del lb1
 # FRR keeps advertising the deleted loopback, so neighbors' bindings may remain
-wait_for 60 "removing it withdraws our label and its forwarding entry" "[ -z \"\$(ip -f mpls route show $NEW)\" ] && ! cli 'show mpls ldp bindings 10.255.0.22/32' | grep -q 'local binding' && ! ip route show 10.255.0.22 | grep -q ."
+wait_for 60 "removing it withdraws our label and its forwarding entry" "[ -z \"\$(ip -f mpls route show $NEW)\" ] && ! cli 'show mpls ldp bindings 10.255.0.22/32' | grep -q 'local binding: *label' && ! ip route show 10.255.0.22 | grep -q ."
 if [ "$B" != linux ]; then
   wait_for 10 "the withdrawn label $NEW left the fast path" "! cli 'show mpls forwarding statistics' | grep -q '^$NEW '"
 fi
@@ -236,7 +236,7 @@ wait_for 90 "implicit null restored" "v p1 show mpls ldp binding 10.255.0.1/32 |
 echo "== label range and host routes"
 configure "mpls label range 500 600" "mpls ldp label allocate global host-routes"
 wait_for 120 "labels come from the configured range" "cli 'show mpls label range' | grep -q '500/600' && l=\$(local_label $PE2) && [ \$l -ge 500 ] && [ \$l -le 600 ]"
-wait_for 30 "only host routes get labels" "! cli 'show mpls ldp bindings 10.1.11.0/24' | grep -q 'local binding'"
+wait_for 30 "only host routes get labels" "b=\$(cli 'show mpls ldp bindings 10.1.11.0/24'); ! echo \"\$b\" | grep -q 'local binding: *label' && echo \"\$b\" | grep -q 'no local binding: not a host route'"
 wait_for 90 "VPN still works" "ns h1 ping -c2 -W2 192.168.2.10"
 configure "no mpls label range 500 600" "no mpls ldp label allocate global host-routes"
 wait_for 120 "defaults restored" "cli 'show mpls label range' | grep -q '16/1048575' && ns h1 ping -c1 -W2 192.168.2.10"
