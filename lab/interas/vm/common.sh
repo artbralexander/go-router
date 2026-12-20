@@ -147,13 +147,19 @@ reverse_check() {
 frr6() {
   _fr=$1
   [ "$(impl $_fr)" = frr ] || return 0
+  # The BGP route's resolved path, whether or not it is selected: once installed by
+  # hand, zebra prefers the kernel route (K>*), and the BGP route's labels can change
+  # after a reset or failover.
   for _fv in red blue; do
-    vtysh -N $_fr -c "show ipv6 route vrf $_fv" | grep -E '^B>r' | awk '{print $2}' | while read _fp; do
-      set -- $(vtysh -N $_fr -c "show ipv6 route vrf $_fv $_fp" | grep -m1 -E '^ *r +[0-9.]+, via' | sed -E 's/^ *r +([0-9.]+), via ([a-z0-9.]+).*label ([0-9/]+|implicit-null[0-9/]*),.*/\1 \2 \3/')
+    vtysh -N $_fr -c "show ipv6 route vrf $_fv" | while read -r _fl_line; do
+      case $_fl_line in B*) _fp=$(echo "$_fl_line" | awk '{print $2}') ;; [A-Z]*) _fp= ;; esac
+      [ -n "$_fp" ] || continue
+      set -- $(echo "$_fl_line" | sed -nE 's/.*via ([0-9.]+), ([a-z0-9.]+).*label ([0-9/]+|implicit-null[0-9/]*),.*/\1 \2 \3/p')
       [ $# = 3 ] || continue
       _fl=${3#implicit-null/}
       ns $_fr ip -6 route replace $_fp vrf $_fv encap mpls $_fl via inet $1 dev $2 2>/dev/null || ns $_fr ip -6 route replace $_fp vrf $_fv encap mpls $_fl via ::ffff:$1 dev $2 onlink
       note "FRR $_fr: 6VPE route $_fp in $_fv installed by hand (labels $_fl via $1 $2)"
+      _fp=
     done
   done
 }
