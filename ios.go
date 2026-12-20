@@ -623,7 +623,7 @@ func buildIOSGrammar() map[string]*cliNode {
 						b.c.BGP = &BGPConfig{}
 					}
 					if b.c.BGP.ASN != 0 && b.c.BGP.ASN != uint32(asn) {
-						return fmt.Errorf("BGP is already running with AS %d", b.c.BGP.ASN)
+						return fmt.Errorf("BGP is already running; AS is %d", b.c.BGP.ASN)
 					}
 					b.c.BGP.ASN = uint32(asn)
 					b.bgpAF = ""

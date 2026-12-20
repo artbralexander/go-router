@@ -1026,6 +1026,21 @@ A neighbor is active in IPv4 unicast unless deactivated there, and in every othe
 only where it is activated; see [address-family activation](#bgp-address-family-activation).
 [routing.md](routing.md) explains best-path selection, next hops and communities.
 
+There is one BGP instance per router, as on IOS. VRFs run inside it (`address-family ipv4
+vrf NAME`), not as a second `router bgp`. In `configure terminal`, `router bgp N` with
+another AS is refused at once, and the session stays in global configuration mode:
+
+```
+coresw(config)#router bgp 6500
+% BGP is already running; AS is 203873
+coresw(config)#
+```
+
+To change the AS, remove the instance first with `no router bgp 203873` (in the same session
+or an earlier one), then enter `router bgp 6500`. A configuration file or paste with two
+`router bgp` blocks with different AS numbers is refused with the same message. To present
+another AS to some neighbors, use `neighbor X local-as N` instead.
+
 `neighbor X shutdown` closes the session with a Cease, Administrative Shutdown (subcode 2).
 `neighbor X shutdown message TEXT` also shuts the neighbor down and sends TEXT, up to 255
 bytes of UTF-8, as the shutdown communication (RFC 8203 and RFC 9003), so the operator at the
