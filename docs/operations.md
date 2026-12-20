@@ -821,6 +821,45 @@ next hop has no ARP entry. If small frames pass but large ones do not, check GRO
 the AC (log) and the MTU of the core path, which must fit the frame plus 4 bytes per
 label, 4 for the control word and 14 for the inner Ethernet header.
 
+## Inter-AS MPLS lab
+
+[docs/interas.md](interas.md) explains the options and the topology. The lab runs in the
+VM image under QEMU (KVM when the private daemon has `/dev/kvm`, about 10 minutes per
+scenario; several times that on TCG), in your private Docker daemon:
+
+```sh
+docker exec -w /src-N $lab bash lab/interas/run.sh                      # optionA optionB optionC bgponly
+docker exec -w /src-N $lab bash lab/interas/run.sh interop              # the same with FRR as ASBR2, P2, PE2
+docker exec -w /src-N $lab bash lab/interas/run.sh --src /src-other optionB   # another source tree
+docker exec -w /src-N -e WORK=/ia $lab bash lab/interas/run.sh --keep ...       # reuse the VM image
+```
+
+It prints PASS/FAIL/SKIP per check under `== [SCENARIO] section` headings, then a result
+matrix and `INTERAS VM TEST DONE passed=N failed=M skipped=K`. The routers' logs and
+configurations of each scenario are copied to `/tmp/logs/SCENARIO` in the VM; boot it with
+`--shell` and `. /mnt/up.sh SCENARIO` to rebuild one scenario by hand.
+
+The MPLS features the inter-AS work builds on have their own labs. Run them after a change
+to labels, LDP, BGP labeled unicast or VPN code:
+
+```sh
+docker exec -w /src-N $lab bash lab/interas/regress.sh    # all of the following
+bash lab/mpls/run.sh                    # single-AS LDP, VPNv4/VPNv6 (6VPE), FRR P and PE routers
+go test -count=1 -run 'L2VPN|PW|VPLS' . # pseudowires and VPLS (fake dataplane, eBPF interpreter)
+bash lab/wgmesh/verify.sh               # WireGuard mesh, VPN routes over the mesh
+bash lab/verify.sh                      # main lab: VRF blue (VPNv4/VPNv6 against FRR)
+```
+
+[lab/l2vpn](../lab/l2vpn/README.md) (pseudowires and VPLS against a Cisco) is run by hand.
+
+| Symptom in the lab | Meaning |
+|---|---|
+| `FAIL ... started` at the top of a scenario | the bgprouter of that router did not start: the configuration is rejected (a command the tree under test does not know) or the API socket is taken. The log is printed under the check |
+| `want A/B, got ''` in a label stack check | no echo request crossed the captured link: traffic took another path or was dropped; the routes printed above it show which |
+| `want A/B, got 'C/D'` | the packet carries a different stack than the kernel FIB of the pushing router says: a label was swapped wrongly or a stale label route was used |
+| `stop leaves no MPLS or protocol routes` fails | a stopped bgprouter left kernel state behind: the stale routes are printed |
+| `label table back to N entries` fails | a label was not released (orphan) or not allocated again after a withdrawal or restart |
+
 ## Multi-WAN and VRRP
 
 Both labs need the lab image (`docker compose build gorouter`) and run in your private
