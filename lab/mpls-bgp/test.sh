@@ -3,9 +3,10 @@
 # topology. Prints PASS/FAIL lines and "MPLS BGP VM TEST DONE".
 here=$(dirname "$0")
 exec 2>&1
-pass=0; fail=0
-ok() { echo "PASS $1"; pass=$((pass+1)); }
-bad() { echo "FAIL $1"; fail=$((fail+1)); }
+# counted in files: a check that runs in a subshell still counts
+: >/tmp/passes; : >/tmp/fails
+ok() { echo "PASS $1"; echo >>/tmp/passes; }
+bad() { echo "FAIL $1"; echo >>/tmp/fails; }
 wait_for() {
   t=$1 name=$2 cmd=$3; end=$(($(date +%s) + t))
   while :; do
@@ -20,7 +21,9 @@ ns() { n=$1; shift; ip netns exec $n "$@"; }
 configure() { { echo "configure terminal"; for l in "$@"; do echo "$l"; done; echo end; } | bgprouter cli; }
 # capture NS/IF FILTER COMMAND: the packets seen on IF in NS while COMMAND runs, one per line
 capture() {
-  ip netns exec ${1%/*} tcpdump -lnv -i ${1#*/} "$2" >/tmp/cap 2>/dev/null & pid=$!
+  # -p: no promiscuous mode. Its link change makes FRR 10.2 drop the VPN routes it
+  # imported into its VRFs, for good.
+  ip netns exec ${1%/*} tcpdump -p -lnv -i ${1#*/} "$2" >/tmp/cap 2>/dev/null & pid=$!
   sleep 2; eval "$3" >/dev/null 2>&1; sleep 2
   kill -INT $pid 2>/dev/null; wait $pid 2>/dev/null
   awk '/^[0-9]/ {if (l) print l; l=$0; next} {l=l " " $0} END {print l}' /tmp/cap
@@ -149,6 +152,7 @@ echo "--- show mpls forwarding-table"; cli 'show mpls forwarding-table'
 echo "--- show bgp vpnv4 unicast all labels"; cli 'show bgp vpnv4 unicast all labels'
 echo "--- show bgp vpnv6 unicast all labels"; cli 'show bgp vpnv6 unicast all labels'
 echo "--- show bgp ipv4 unicast labels"; cli 'show bgp ipv4 unicast labels'
+pass=$(wc -l </tmp/passes); fail=$(wc -l </tmp/fails)
 if [ $fail -gt 0 ]; then
   echo "--- gw.log (WARN/ERROR)"; grep -E 'WARN|ERROR' /var/log/gw.log | tail -30
   echo "--- ip -f mpls route"; ip -f mpls route
