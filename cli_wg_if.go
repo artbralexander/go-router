@@ -31,6 +31,12 @@ func (c *cliCtx) showWireGuard(iface string) error {
 			continue
 		}
 		fmt.Fprintf(c.out, "  public key: %s\n  listening port: %d\n", d.PublicKey, d.ListenPort)
+		switch {
+		case d.UnderlayVRF != "" && d.Dataplane == "vpp":
+			fmt.Fprintf(c.out, "  underlay: vrf %s\n", d.UnderlayVRF)
+		case d.UnderlayVRF != "":
+			fmt.Fprintf(c.out, "  underlay: vrf %s (fwmark %#x)\n", d.UnderlayVRF, d.FwMark)
+		}
 		if d.Dataplane == "vpp" {
 			fmt.Fprintln(c.out, "  forwarded by VPP")
 		}

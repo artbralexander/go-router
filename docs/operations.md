@@ -713,6 +713,11 @@ MSYS_NO_PATHCONV=1 docker run --rm --cap-add NET_ADMIN --cap-add SYS_ADMIN \
   --entrypoint sh -v "$PWD/lab/wireguard.sh:/wireguard.sh" bgplab-gorouter /wireguard.sh
 ```
 
+`lab/wg-vrf.sh` checks a tunnel over an underlay in a VRF (`wireguard vrf`) the same way;
+give the container `--sysctl net.ipv4.udp_l3mdev_accept=1` as well, because its
+`/proc/sys` is read-only (the command is in the script's header). `UNDERLAY=1 bash
+lab/wgmesh/verify.sh` runs the mesh lab with every underlay in a VRF.
+
 ## MPLS forwarding backends
 
 The eBPF MPLS fast path ([mpls-ebpf.md](mpls-ebpf.md)) is off by default. When it runs:
@@ -1038,6 +1043,7 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | An interface static route is missing from `show ip route` | The interface must exist and be up, and with `nexthop-vrf` it must be in that VRF (`show vrf`; the log says `static route not installed`). The router looks again every two seconds. |
 | WireGuard `latest handshake: never` | Traffic must flow first, or set `persistent-keepalive`. Check the peer has our public key from `show crypto key wireguard`, the preshared keys match, the `endpoint` is right and UDP `listen-port` gets through. Both routers' clocks must not go backwards. |
 | WireGuard handshakes but no traffic | The source and destination must be inside the peer's `allowed-ips` on each end, and a subnet behind a peer needs an `ip route` ([wireguard.md](wireguard.md#routes)). |
+| WireGuard or the mesh over `wireguard vrf` / mesh `vrf` does not handshake | `show wireguard` (or `show wireguard mesh paths`) must show the underlay's fwmark, not `0x0`. `ip rule show pref 970` and `ip -6 rule show pref 970` must list `lookup TABLE` for the VRF; the log says `wireguard: underlay rule not installed` when the kernel refused it. `ip route get ENDPOINT mark 0x1000XXXX` must leave through the uplink, so the VRF needs a route to the endpoint. `sysctl net.ipv4.udp_l3mdev_accept` must be 1 for the answers to arrive. |
 | `WireGuard interface left out` in the log | The named key is missing or unreadable. `show crypto key wireguard`; the key file must be mode 0600. |
 | `show boot` says the last upgrade failed | The new version did not come up healthy and the router returned to the old one. `/var/log/bgprouter.log` of the failed boot is in that slot: `mount /dev/sda2` or `sda3` from the Linux shell. Often the new version rejects the configuration. |
 | `install` or `copy` says the system has no second slot | The VM was installed from an image without upgrade support; reinstall it once. See [upgrades.md](upgrades.md). |

@@ -824,7 +824,7 @@ func vppWGPeerMsg(id uint16, client, ctx, sw uint32, p *vppWGPeer) []byte {
 	e.b = append(e.b, p.PublicKey[:]...)
 	e.u16(p.Endpoint.Port())
 	e.u16(p.Keepalive)
-	e.u32(0) // table of the endpoint
+	e.u32(p.Table) // table of the endpoint: the underlay VRF's
 	e.addr(p.Endpoint.Addr())
 	e.u32(sw)
 	e.u8(0) // flags
@@ -841,6 +841,7 @@ type vppWGPeerState struct {
 	PublicKey   [32]byte
 	Endpoint    netip.AddrPort
 	Keepalive   uint16
+	Table       uint32 // where the endpoint is reached
 	SwIfIndex   uint32
 	Established bool
 	AllowedIPs  []netip.Prefix
@@ -854,7 +855,7 @@ func vppParseWGPeer(rest []byte) (vppWGPeerState, error) {
 	copy(p.PublicKey[:], d.take(32))
 	port := d.u16()
 	p.Keepalive = d.u16()
-	d.u32() // table
+	p.Table = d.u32()
 	p.Endpoint = netip.AddrPortFrom(d.addr(), port)
 	p.SwIfIndex = d.u32()
 	p.Established = d.u8()&2 != 0

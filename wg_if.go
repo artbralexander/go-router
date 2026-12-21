@@ -36,6 +36,7 @@ type WireGuardConfig struct {
 	PrivateKey string       `json:"private_key"`
 	ListenPort int          `json:"listen_port,omitempty"` // 0: the kernel picks one
 	MTU        int          `json:"mtu,omitempty"`         // 0: the kernel default (1420)
+	VRF        string       `json:"vrf,omitempty"`         // underlay: where the encrypted packets go; "" is the global table (wg_underlay.go)
 	Peers      []WGPeerConf `json:"peers,omitempty"`
 }
 
@@ -184,6 +185,10 @@ func wireGuardGrammar() *cliNode {
 			b.wgIf().MTU = atoi(t[2])
 			return nil
 		})),
+		kw("vrf", "Underlay: the VRF the encrypted packets are sent and received in", param("WORD", "VRF name").set(func(b *iosB, t []string) error {
+			b.wgIf().VRF = t[2]
+			return nil
+		})),
 		kw("peer", "A remote end of the tunnel", param("WORD", "Peer name").enter(modeWGPeer).set(func(b *iosB, t []string) error {
 			w := b.wgIf()
 			b.wgPeer = slices.IndexFunc(w.Peers, func(p WGPeerConf) bool { return p.Name == t[2] })
@@ -248,6 +253,9 @@ func (w *WireGuardConfig) lines() []string {
 	}
 	if w.MTU != 0 {
 		lines = append(lines, "wireguard mtu "+strconv.Itoa(w.MTU))
+	}
+	if w.VRF != "" {
+		lines = append(lines, "wireguard vrf "+w.VRF)
 	}
 	for _, p := range w.Peers {
 		lines = append(lines, "wireguard peer "+p.Name, " public-key "+p.PublicKey)
@@ -358,7 +366,7 @@ func cleanWireGuard(run l2Runner, keep map[string]bool) error {
 // cannot be loaded leaves that one interface out, so the router still starts; a kernel
 // refusal is an error, which rolls a configuration change back. reloading tells the
 // returned stop function to leave the devices for the next start.
-func startWireGuard(interfaces []InterfaceConf, keys *keyStore, run l2Runner, open func() (wgDataplane, error), reloading func() bool) (func(), error) {
+func startWireGuard(interfaces []InterfaceConf, keys *keyStore, run l2Runner, open func() (wgDataplane, error), reloading func() bool, table func(vrf string) uint32) (func(), error) {
 	var tunnels []InterfaceConf
 	changes := map[string]*wgDeviceChange{}
 	keep := map[string]bool{}
@@ -371,6 +379,12 @@ func startWireGuard(interfaces []InterfaceConf, keys *keyStore, run l2Runner, op
 			slog.Warn("WireGuard interface left out", "if", ic.Name, "err", err)
 			continue
 		}
+		// always set, so that removing "wireguard vrf" clears the mark
+		mark := uint32(0)
+		if ic.WireGuard.VRF != "" {
+			mark = wgUnderlayMark(table(ic.WireGuard.VRF))
+		}
+		change.FwMark = &mark
 		tunnels = append(tunnels, ic)
 		changes[ic.Name], keep[ic.Name] = change, true
 	}

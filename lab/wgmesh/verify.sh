@@ -11,6 +11,8 @@
 # configured, every site and the anchor hold one secret and issue their own certificates.
 # ROTATE=1 (implies DIRECT=1) rotates site 3's WireGuard key with the anchor stopped, while pinging.
 # FRR=1 sends every discovery session through an FRR route server (see verify-frr.sh).
+# UNDERLAY=1 puts every router's underlay (eth0) in VRF internet with "vrf internet" in the mesh
+# block: the tunnels must leave through the VRF (docs/wg-mesh.md#underlay-in-a-vrf).
 set -euo pipefail
 export MSYS_NO_PATHCONV=1
 root=$(pwd -W 2>/dev/null || pwd)
@@ -29,7 +31,7 @@ docker volume create "$vol" >/dev/null
 # KEEP=1 leaves the containers up for inspection; remove them with "docker rm -f $(docker ps -aq -f name=bgp-wg-)".
 [ "${KEEP:-0}" = 1 ] || trap cleanup EXIT
 docker network create --internal --subnet 172.29.231.0/24 "$net" >/dev/null
-docker run --rm --network none -v "$root:/src:ro" -v "$vol:/lab" -w /src -e BGPROUTER_WG_LAB=1 -e BGPROUTER_WG_LAB_FRR="${FRR:-0}" -e BGPROUTER_WG_LAB_V6="${V6:-0}" -e BGPROUTER_WG_LAB_DIRECT="${DIRECT:-0}" -e BGPROUTER_WG_LAB_ROTATE="${ROTATE:-0}" -e BGPROUTER_WG_LAB_DROP="${DROP:-0}" -e BGPROUTER_WG_LAB_SHARED="${SHARED:-0}" -e BGPROUTER_WG_LAB_SHORT="$([ "${CACHE:-0}" = 1 ] && echo "${SHORT:-420}" || echo 0)" golang:1.24 sh -ec '
+docker run --rm --network none -v "$root:/src:ro" -v "$vol:/lab" -w /src -e BGPROUTER_WG_LAB=1 -e BGPROUTER_WG_LAB_FRR="${FRR:-0}" -e BGPROUTER_WG_LAB_V6="${V6:-0}" -e BGPROUTER_WG_LAB_DIRECT="${DIRECT:-0}" -e BGPROUTER_WG_LAB_ROTATE="${ROTATE:-0}" -e BGPROUTER_WG_LAB_DROP="${DROP:-0}" -e BGPROUTER_WG_LAB_SHARED="${SHARED:-0}" -e BGPROUTER_WG_LAB_UNDERLAY="${UNDERLAY:-0}" -e BGPROUTER_WG_LAB_SHORT="$([ "${CACHE:-0}" = 1 ] && echo "${SHORT:-420}" || echo 0)" golang:1.24 sh -ec '
   go test -count=1 -run ^TestWGMeshLabConfigs$ .
   CGO_ENABLED=0 go build -o /lab/router .'
 for i in $(seq 1 $N); do
@@ -94,6 +96,14 @@ if [ "${FRR:-0}" = 1 ]; then
   [ "$(frr -c "show bgp $fam unicast" | grep -c '^ *\*>')" = 3 ]
   if docker logs "$tag-frr" 2>&1 | grep -i 'tunnel encap\|treating as withdrawal\|errors in attr'; then echo 'FRR rejected the attribute'; exit 1; fi
   echo 'PASS FRR accepts the site routes and their Tunnel Encapsulation attribute'
+fi
+if [ "${UNDERLAY:-0}" = 1 ]; then
+  # site 3 is reachable from site 2 only through VRF internet: the tunnel between them works
+  # only if WireGuard sends through the VRF
+  if run 2 ip route get 172.29.231.13 2>/dev/null | grep -q eth0; then echo 'site 3 reachable in the global table'; exit 1; fi
+  run 2 ip rule show pref 970 | grep -q 'lookup 900'
+  run 2 /lab/router cli -c 'show wireguard mesh paths' | grep -q 'Underlay vrf internet (fwmark 0x10000384)'
+  echo 'PASS the mesh runs over an underlay in VRF internet'
 fi
 run 2 nft list table inet bgprouter_wg | grep -q 'maxseg'
 run 2 /lab/router cli -c 'show wireguard mesh paths' -c 'show bgp summary'

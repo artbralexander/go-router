@@ -339,7 +339,8 @@ type wgDeviceChange struct {
 	Name         string
 	PrivateKey   *secretKey // nil: leave unchanged
 	ListenPort   *int
-	ReplacePeers bool // remove every peer not listed
+	FwMark       *uint32 // nil: leave unchanged; the underlay VRF's mark (wg_underlay.go)
+	ReplacePeers bool    // remove every peer not listed
 	Peers        []wgPeerChange
 }
 
@@ -418,6 +419,9 @@ func wgSetDeviceBodiesAt(c *wgDeviceChange, index int) ([][]byte, error) {
 		}
 		if c.ListenPort != nil {
 			b = rtattr(b, wgDeviceAListenPort, nlU16(uint16(*c.ListenPort)))
+		}
+		if c.FwMark != nil {
+			b = rtattr(b, wgDeviceAFwmark, nlU32(*c.FwMark))
 		}
 		if c.ReplacePeers {
 			b = rtattr(b, wgDeviceAFlags, nlU32(wgDeviceFReplace))

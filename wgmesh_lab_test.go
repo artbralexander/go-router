@@ -120,6 +120,20 @@ func TestWGMeshLabConfigs(t *testing.T) {
 				c.VRFs = append(c.VRFs, VRFConfig{Name: name, RD: fmt.Sprintf("%s:%d", rid, j+1), RouteTargets: []string{fmt.Sprintf("65000:%d", (j+1)*100)}, WG: overlay, BGP: &VRFBGPConfig{Networks: []string{fmt.Sprintf("10.44.%d.1/32", i), fmt.Sprintf("2001:db8:44:%d::1/128", i)}}})
 			}
 		}
+		// BGPROUTER_WG_LAB_UNDERLAY=1 moves the underlay (eth0) into VRF internet: the
+		// mesh sends its tunnels there ("vrf internet", wg_underlay.go), and the global
+		// table only reaches the anchor (the sites) for the discovery sessions, through a
+		// nexthop-vrf host route. Site-to-site tunnels have no global route at all.
+		if os.Getenv("BGPROUTER_WG_LAB_UNDERLAY") == "1" {
+			m.VRF = "internet"
+			c.VRFs = append([]VRFConfig{{Name: "internet", Table: 900}}, c.VRFs...)
+			c.Interfaces = append(c.Interfaces, InterfaceConf{Name: "eth0", VRF: "internet", Addresses: []string{endpoint + "/24"}})
+			reach := "172.29.231.11/32"
+			if i == 1 {
+				reach = "172.29.231.0/24"
+			}
+			c.StaticRoutes = append(c.StaticRoutes, StaticRoute{Prefix: reach, Interface: "eth0", NextHopVRF: "internet", Distance: 1})
+		}
 		if os.Getenv("BGPROUTER_WG_LAB_SHARED") == "1" {
 			// Shared-secret mode: every site and the anchor hold the same secret and issue their own
 			// certificates; no root, signing key or certificate is configured.

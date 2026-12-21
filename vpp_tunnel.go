@@ -47,11 +47,12 @@ type vppWGPeer struct {
 	Endpoint   netip.AddrPort
 	Keepalive  uint16
 	AllowedIPs []netip.Prefix
+	Table      uint32 // VPP table the endpoint is reached in: the underlay VRF's
 }
 
 func (p vppWGPeer) equal(q vppWGPeer) bool {
 	return p.PublicKey == q.PublicKey && p.PSK == q.PSK && p.HasPSK == q.HasPSK && p.Endpoint == q.Endpoint &&
-		p.Keepalive == q.Keepalive && slices.Equal(p.AllowedIPs, q.AllowedIPs)
+		p.Keepalive == q.Keepalive && slices.Equal(p.AllowedIPs, q.AllowedIPs) && p.Table == q.Table
 }
 
 // sameBase: the same tunnel apart from its peers and MTU, which change in place.
@@ -336,7 +337,7 @@ func (d *vppDP) tunnelStatus() map[string]string {
 // a kernel one. VPP keeps no handshake times or byte counts per peer: it says
 // whether the session is up.
 func (d *vppDP) wgStatus(ic InterfaceConf) wgIfStatus {
-	st := wgIfStatus{Interface: ic.Name, Dataplane: "vpp"}
+	st := wgIfStatus{Interface: ic.Name, Dataplane: "vpp", UnderlayVRF: ic.WireGuard.VRF}
 	d.mu.Lock()
 	t, s, api := d.tuns[ic.Name], d.tunSt[ic.Name], d.api
 	d.mu.Unlock()
@@ -448,9 +449,10 @@ func vppGRESource(c *Config, g *GREConfig) (netip.Addr, string) {
 
 // vppWGSource picks the address a WireGuard tunnel's packets leave from: the
 // one of the VPP port on a peer's subnet, else the first of the endpoints'
-// IP version on a VPP port in the global table.
+// IP version on a VPP port in the underlay's table ("wireguard vrf", else the
+// global table).
 func vppWGSource(c *Config, w *WireGuardConfig) (netip.Addr, string) {
-	addrs := vppPortAddrs(c, "")
+	addrs := vppPortAddrs(c, w.VRF)
 	v6, families := false, map[bool]bool{}
 	for _, p := range w.Peers {
 		if ep, err := netip.ParseAddrPort(p.Endpoint); err == nil {
@@ -471,6 +473,9 @@ func vppWGSource(c *Config, w *WireGuardConfig) (netip.Addr, string) {
 			return a.Addr(), ""
 		}
 	}
+	if w.VRF != "" {
+		return netip.Addr{}, "no VPP port in vrf " + w.VRF + " has an address to send from"
+	}
 	return netip.Addr{}, "no VPP port in the global table has an address to send from"
 }
 
@@ -486,16 +491,17 @@ func vppGRETunnel(c *Config, ic InterfaceConf, table func(vrf string) uint32) *v
 }
 
 // vppWGTunnel is a WireGuard interface as VPP should have it, keys included.
-func vppWGTunnel(c *Config, ic InterfaceConf, keys *keyStore) (*vppTunnel, error) {
+func vppWGTunnel(c *Config, ic InterfaceConf, keys *keyStore, table func(vrf string) uint32) (*vppTunnel, error) {
 	w := ic.WireGuard
 	change, err := w.deviceChange(ic.Name, keys)
 	if err != nil {
 		return nil, err
 	}
 	src, _ := vppWGSource(c, w)
-	t := &vppTunnel{Kind: "wireguard", Src: src, PrivateKey: [32]byte(*change.PrivateKey), Port: vppWGPort(ic.Name, w), MTU: vppTunnelMTU(ic)}
+	outer := table(w.VRF)
+	t := &vppTunnel{Kind: "wireguard", Src: src, PrivateKey: [32]byte(*change.PrivateKey), Port: vppWGPort(ic.Name, w), MTU: vppTunnelMTU(ic), OuterTable: outer}
 	for _, p := range change.Peers {
-		vp := vppWGPeer{PublicKey: p.PublicKey, Endpoint: p.Endpoint, AllowedIPs: p.AllowedIPs}
+		vp := vppWGPeer{PublicKey: p.PublicKey, Endpoint: p.Endpoint, AllowedIPs: p.AllowedIPs, Table: outer}
 		if p.Keepalive != nil {
 			vp.Keepalive = uint16(*p.Keepalive)
 		}

@@ -151,7 +151,7 @@ func TestWireGuardLifecycle(t *testing.T) {
 	open := func() (wgDataplane, error) { return f, nil }
 	reload := false
 	reloading := func() bool { return reload }
-	stop, err := startWireGuard(c.Interfaces, ks, run, open, reloading)
+	stop, err := startWireGuard(c.Interfaces, ks, run, open, reloading, noWGTable)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -178,7 +178,7 @@ func TestWireGuardLifecycle(t *testing.T) {
 	gone := [32]byte{9}
 	f = &fakeWG{dev: &wgDeviceState{Peers: []wgPeerState{{PublicKey: gone}}}}
 	cmds, reload = nil, true
-	if stop, err = startWireGuard(c.Interfaces, ks, run, open, reloading); err != nil {
+	if stop, err = startWireGuard(c.Interfaces, ks, run, open, reloading, noWGTable); err != nil {
 		t.Fatal(err)
 	}
 	stop()
@@ -191,13 +191,13 @@ func TestWireGuardLifecycle(t *testing.T) {
 	reload = false
 
 	f = &fakeWG{fail: "set", dev: &wgDeviceState{}}
-	if _, err := startWireGuard(c.Interfaces, ks, run, open, reloading); err == nil {
+	if _, err := startWireGuard(c.Interfaces, ks, run, open, reloading, noWGTable); err == nil {
 		t.Fatal("a kernel refusal must fail the start")
 	}
 
 	// a missing key leaves the interface out and lets the router start
 	f = &fakeWG{}
-	if _, err := startWireGuard(c.Interfaces, &keyStore{dir: t.TempDir()}, run, open, reloading); err != nil || len(f.calls) != 0 {
+	if _, err := startWireGuard(c.Interfaces, &keyStore{dir: t.TempDir()}, run, open, reloading, noWGTable); err != nil || len(f.calls) != 0 {
 		t.Fatal(err, f.calls)
 	}
 	if err := checkWireGuardKeys(c, &keyStore{dir: t.TempDir()}); err == nil {

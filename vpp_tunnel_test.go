@@ -101,7 +101,7 @@ func TestVPPTunnelModes(t *testing.T) {
 	if g.Src.String() != "10.1.0.1" || g.Dst.String() != "10.1.0.2" || g.Key != 42 {
 		t.Errorf("gre %+v", g)
 	}
-	wt, err := vppWGTunnel(c, c.Interfaces[slices.IndexFunc(c.Interfaces, func(ic InterfaceConf) bool { return ic.Name == "wg0" })], wgTestKeys(t))
+	wt, err := vppWGTunnel(c, c.Interfaces[slices.IndexFunc(c.Interfaces, func(ic InterfaceConf) bool { return ic.Name == "wg0" })], wgTestKeys(t), noWGTable)
 	if err != nil {
 		t.Fatal(err)
 	}

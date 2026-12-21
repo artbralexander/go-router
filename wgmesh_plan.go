@@ -104,6 +104,7 @@ type wgPlan struct {
 	inherited                    map[[32]byte]bool
 	name, vrf                    string
 	port, master, mtu, keepalive int
+	fwmark                       uint32 // the underlay VRF's mark (wg_underlay.go)
 	address                      netip.Prefix
 	peers                        map[netip.Addr]*wgPeerChange
 	// spare holds, per site, a second peer for the key it announced to rotate to. It has
@@ -133,7 +134,7 @@ func (m *wgMesh) plans(local *wgSiteAdvert, sites map[netip.Addr]*wgLearned) []*
 	if slices.ContainsFunc(local.Endpoints, func(e wgEndpoint) bool { return e.Addr.Is6() }) {
 		mtu = 1400
 	}
-	ctl := &wgPlan{name: "wg-ctl", port: int(local.Port), mtu: mtu, keepalive: c.keepalive(), peers: map[netip.Addr]*wgPeerChange{}, spare: map[netip.Addr]*wgPeerChange{}}
+	ctl := &wgPlan{name: "wg-ctl", port: int(local.Port), mtu: mtu, keepalive: c.keepalive(), fwmark: m.underlay.Load(), peers: map[netip.Addr]*wgPeerChange{}, spare: map[netip.Addr]*wgPeerChange{}}
 	plans := []*wgPlan{ctl}
 	keys := map[[32]byte]int{local.PublicKey: 1}
 	for _, r := range sites {
@@ -167,7 +168,7 @@ func (m *wgMesh) plans(local *wgSiteAdvert, sites map[netip.Addr]*wgLearned) []*
 		if w == nil || w.ListenPort == 0 || !v.p.vpn || len(v.p.exportRT) == 0 || v.idx == 0 {
 			continue
 		}
-		p := &wgPlan{name: "wg-" + v.name, vrf: v.name, master: v.idx, port: w.ListenPort, mtu: w.MTU, keepalive: w.Keepalive, peers: map[netip.Addr]*wgPeerChange{}, spare: map[netip.Addr]*wgPeerChange{}}
+		p := &wgPlan{name: "wg-" + v.name, vrf: v.name, master: v.idx, port: w.ListenPort, mtu: w.MTU, keepalive: w.Keepalive, fwmark: ctl.fwmark, peers: map[netip.Addr]*wgPeerChange{}, spare: map[netip.Addr]*wgPeerChange{}}
 		if p.mtu == 0 {
 			p.mtu = mtu
 		}
@@ -227,6 +228,9 @@ func (p *wgPlan) diff(d *wgDeviceState, priv *secretKey, pub [32]byte) (*wgDevic
 	if d.ListenPort != p.port {
 		change.ListenPort = &p.port
 	}
+	if d.FwMark != p.fwmark {
+		change.FwMark = &p.fwmark
+	}
 	existing := map[[32]byte]wgPeerState{}
 	for _, peer := range d.Peers {
 		existing[peer.PublicKey] = peer
@@ -270,7 +274,7 @@ func (p *wgPlan) diff(d *wgDeviceState, priv *secretKey, pub [32]byte) (*wgDevic
 		}
 		change.Peers = append(change.Peers, wgPeerChange{PublicKey: key, Remove: true})
 	}
-	if change.PrivateKey == nil && change.ListenPort == nil && len(change.Peers) == 0 {
+	if change.PrivateKey == nil && change.ListenPort == nil && change.FwMark == nil && len(change.Peers) == 0 {
 		return nil, nil
 	}
 	return change, nil

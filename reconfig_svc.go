@@ -244,6 +244,7 @@ func (r *Router) meshUnit() *unit {
 			r.bgp.mu.Unlock()
 		}
 		m := newWGMesh(c, r.bgp, r.vrfs, keyStoreFor(r.cfgPath))
+		m.underlay.Store(wgUnderlayMark(r.vrfTable(c, c.WGMesh.VRF)))
 		b := r.bgp
 		b.mu.Lock()
 		b.mesh = m
@@ -261,6 +262,7 @@ func (r *Router) meshUnit() *unit {
 		return nil
 	}
 	u.update = func(_, c *Config) error {
+		r.bgp.mesh.underlay.Store(wgUnderlayMark(r.vrfTable(c, c.WGMesh.VRF)))
 		r.bgp.mesh.reconfigure(c, keyStoreFor(r.cfgPath))
 		return nil
 	}
