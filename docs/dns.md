@@ -64,7 +64,16 @@ served with sockets bound to that VRF, so clients of a VRF are answered in it.
 on the listening interfaces. Each listener's sockets are bound to its interface
 (or to its VRF), so a guest LAN cannot reach the forwarder through another LAN's
 address: the query finds no socket. Explicit listen
-addresses are opened on non-WAN interfaces. A WAN interface is opened only if you name
+addresses are opened on non-WAN interfaces.
+
+**Loopback addresses.** A DNS server address on a loopback (`interface LoopbackN`, for
+example one address that DHCP hands out to every subnet and that OSPF advertises) is
+reached through the other interfaces, never through the loopback device itself. Its
+listener is therefore bound only to its VRF (nothing in the global table), so a query to
+it is answered whichever interface it arrives on; who may ask is up to the client ACL
+below. With `ip dns listen interface LoopbackN` the firewall opens the loopback's
+addresses on every non-WAN interface, as for explicit listen addresses. Before this, such
+a listener was bound to the loopback device and answered nothing. A WAN interface is opened only if you name
 it in `ip dns listen interface`.
 
 **Client ACL: never an open resolver.** A query is answered only if it comes from

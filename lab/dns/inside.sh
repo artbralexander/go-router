@@ -61,6 +61,9 @@ interface wan0
  ip ddns update dyn
  ip nat outside
 !
+interface Loopback0
+ ip address 10.53.53.53 255.255.255.255
+!
 interface lan1
  ip address 192.168.10.1 255.255.255.0
  ipv6 address fd00:10::1/64
@@ -90,6 +93,7 @@ ip dns server
 ip dns listen interface lan1
 ip dns listen interface guest
 ip dns listen interface red0
+ip dns listen interface Loopback0
 ip dns rebinding-protection
 ip dns rebinding-protection allow corp.example
 ip dns dns64 prefix 64:ff9b::/96
@@ -138,6 +142,7 @@ ds() { d "$@" +short; }
 
 section "Forwarding"
 wait_for 20 "lan1 resolves an internet name" sh -c "$(declare -f d ds); ds lan1 192.168.10.1 www.example.net | grep -qx 198.51.100.10"
+check "a loopback address (Loopback0) answers queries from the LAN" sh -c "$(declare -f d ds); ds lan1 10.53.53.53 www.example.net | grep -qx 198.51.100.10"
 check "AAAA" sh -c "$(declare -f d ds); ds lan1 192.168.10.1 www.example.net AAAA | grep -qx 2001:db8:ffff::10"
 check "over TCP" sh -c "$(declare -f d ds); ds lan1 192.168.10.1 www.example.net +tcp | grep -qx 198.51.100.10"
 check "a large answer is truncated over UDP without EDNS" sh -c "$(declare -f d); d lan1 192.168.10.1 big.example.net TXT +noedns +ignore | grep -q 'flags:.* tc'"
