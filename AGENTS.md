@@ -156,7 +156,7 @@ Describe what the feature does, when to use it, its defaults, and what can go wr
     Translate it, or ignore it with a warning, but never stop the boot.
   - Add a test that loads the old form and checks the result. When a release changes
     the syntax, add its configurations to `testdata/config-compat/` (with the
-    `.expected` rendering): `TestConfigCompat` must keep passing for every older file.
+    `.expected` rendering): `TestOlderConfigurationsStillLoad` must keep passing for every older file.
   - Document the change and the translation in the area's document and in
     [docs/upgrades.md](docs/upgrades.md).
 - **Every new feature must work on both dataplanes: the Linux kernel and VPP
