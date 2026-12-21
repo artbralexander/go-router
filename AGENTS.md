@@ -142,6 +142,23 @@ Describe what the feature does, when to use it, its defaults, and what can go wr
   enforces this. When you edit with Python on Windows, use `open(p, 'w', newline='')`: a
   CRLF shebang makes the container exit with "no such file or directory".
 - **Add unit tests with every feature.** The user asks for this explicitly.
+- **Old configurations must keep booting.** bgprouter runs on real systems, and they
+  boot from the configuration an older release saved. A change to the configuration
+  syntax (IOS text or JSON) that would make an older configuration fail to load, or
+  load with a different meaning, must translate the old form to the new one at load
+  time, in `parseIOS`/`parseConfig`, so the router comes up with the same behaviour.
+  - Prefer additive changes: new keywords and fields with defaults that keep the old
+    behaviour. Never repurpose an existing keyword or JSON field.
+  - When a break cannot be avoided, write a one-time conversion (as
+    `migrateActivation` in [bgp_af.go](bgp_af.go) does), log once at info level what
+    it changed, and let the next save write the new form.
+  - Do not turn something an old configuration contains into a validation error.
+    Translate it, or ignore it with a warning, but never stop the boot.
+  - Add a test that loads the old form and checks the result. When a release changes
+    the syntax, add its configurations to `testdata/config-compat/` (with the
+    `.expected` rendering): `TestConfigCompat` must keep passing for every older file.
+  - Document the change and the translation in the area's document and in
+    [docs/upgrades.md](docs/upgrades.md).
 - **Every new feature must work on both dataplanes: the Linux kernel and VPP
   (`dataplane vpp`, see [docs/vpp.md](docs/vpp.md)).** On VPP, forward in VPP where
   VPP can: program it over the binary API ([vppapi_msg.go](vppapi_msg.go),
