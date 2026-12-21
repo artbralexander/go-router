@@ -127,7 +127,7 @@ The winner goes into the RIB with distance 20 (eBGP) or 200 (iBGP).
 `show ip bgp PREFIX` names the step that made the best path win over the next best usable
 path, with FRR's words: `best (Weight)`, `(Local Route)`, `(Local Pref)`, `(AS Path)`,
 `(Origin)`, `(MED)`, `(Peer Type)`, `(IGP Metric)`, `(Older Path)`, `(Router ID)`,
-`(Cluster length)`, `(Neighbor IP)`, `(Nothing left to compare)`, or `(First path
+`(Cluster length)`, `(Neighbor IP)`, `(Path ID)`, `(Nothing left to compare)`, or `(First path
 received)` when it is the only usable path. The API has it as `best_reason`. With
 `bgp deterministic-med` the paths are first compared within each neighboring AS, so the
 step named is the one between the winner and the runner-up overall.
@@ -333,9 +333,25 @@ part in best-path selection. `neighbor X addpath-tx-all-paths` sends every usabl
 prefix (best first) under a stable identifier; `addpath-tx-bestpath-per-AS` sends the best
 path of each neighboring AS; `addpath-limit N` caps the paths per prefix. Both directions
 can be combined. The capability is only advertised when configured (FRR advertises receive
-by default). `show bgp neighbors` lists the negotiated mode. Limits: soft-reconfiguration
-inbound remembers one path per prefix, and EVPN/VPN families have no ADD-PATH. Verified
-against FRR with `bash lab/addpath/verify.sh`.
+by default). `show bgp neighbors` lists the negotiated mode. EVPN/VPN families have no
+ADD-PATH. Verified against FRR with `bash lab/addpath/verify.sh`.
+
+Receiving from a neighbor that sends all paths (`addpath-tx-all-paths` on FRR or IOS):
+
+- Equal paths from that neighbor are decided by the lower path identifier, as on FRR
+  (`best (Path ID)`), so the choice does not depend on the order they arrived in. The
+  ECMP set (`maximum-paths`) is ordered by neighbor and identifier.
+- Such a neighbor sends every path of a prefix again when one of them changes. A path
+  that arrives unchanged (same identifier, attributes, weight and validation state) is
+  ignored: it keeps its age, so the eBGP `Older Path` rule does not swap the best path,
+  and nothing is re-advertised or written to the FIB. Before this, such re-sends made
+  the best path and the kernel route flip between equal paths. The same applies to any
+  neighbor that repeats an unchanged route.
+- Soft-reconfiguration inbound stores every path by prefix and identifier; a withdrawal
+  removes only the path it names, and `show ip bgp neighbors X received-routes` lists
+  each path.
+- Dampening keeps a flap history per path, so one flapping path does not suppress the
+  neighbor's other paths to the prefix.
 
 ### Confederations
 
@@ -432,7 +448,8 @@ graceful restart; End-of-RIB ends the phase. See
 withdrawal and 500 per attribute change. A route whose penalty reaches the suppress limit
 stays in the table but is not selected or advertised until the penalty decays below the
 reuse limit (checked every 5 s). iBGP routes are never dampened. `show ip bgp
-dampened-paths` (also `flap-statistics`) lists routes with a history. Not implemented:
+dampened-paths` (also `flap-statistics`) lists routes with a history. With ADD-PATH each
+received path has its own history; a route sent again unchanged is not a flap. Not implemented:
 per-neighbor or route-map dampening parameters, and clearing history on session reset.
 
 ### Communities

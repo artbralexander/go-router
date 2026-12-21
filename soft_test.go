@@ -75,7 +75,7 @@ func TestSoftReconfigInboundStored(t *testing.T) {
 
 	// a withdrawal removes the route from the Adj-RIB-In as well
 	b.handleUpdate(se, &bgpUpdateMsg{Withdrawn: []netip.Prefix{pfx("10.1.0.0/16")}})
-	if _, ok := se.adjIn[prefixNLRI(pfx("10.1.0.0/16"))]; ok {
+	if _, ok := se.adjIn[pathKey{n: prefixNLRI(pfx("10.1.0.0/16"))}]; ok {
 		t.Fatal("withdrawn route still stored")
 	}
 }
@@ -164,7 +164,7 @@ func TestApplyPolicyLive(t *testing.T) {
 	si.refresh = true
 	b.mu.Lock()
 	b.importPath(se, prefixNLRI(pfx("10.1.0.0/16")), 0, &pathAttrs{NextHop: ip("10.0.0.2"), ASPath: []asSegment{{asSequence, []uint32{65002}}}}, nil)
-	se.adjIn[prefixNLRI(pfx("10.1.0.0/16"))] = adjInRoute{attrs: &pathAttrs{NextHop: ip("10.0.0.2"), ASPath: []asSegment{{asSequence, []uint32{65002}}}}}
+	se.adjIn[pathKey{n: prefixNLRI(pfx("10.1.0.0/16"))}] = adjInRoute{attrs: &pathAttrs{NextHop: ip("10.0.0.2"), ASPath: []asSegment{{asSequence, []uint32{65002}}}}}
 	b.mu.Unlock()
 
 	cfg := &BGPConfig{ASN: 65000, Neighbors: []NeighborConfig{
