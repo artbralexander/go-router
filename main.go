@@ -36,6 +36,7 @@ type Router struct {
 	ospf    *OSPF
 	ospf6   *OSPF6
 	isis    *ISIS
+	vrfIGPs map[string]*vrfIGP // IGP instances in VRFs (igp_vrf.go)
 	bfd     *BFD
 	pim     *PIM
 	pppoe   []*pppoeWorker
@@ -718,12 +719,13 @@ func (r *Router) apiHandler() http.Handler {
 		}
 		js(w, r.vrfs.Status(r.config().Interfaces))
 	})
-	mux.HandleFunc("/api/ospf", func(w http.ResponseWriter, _ *http.Request) {
-		if r.ospf == nil {
-			http.Error(w, "ospf not configured", 404)
+	mux.HandleFunc("/api/ospf", func(w http.ResponseWriter, req *http.Request) {
+		p, vrf := igpFor(r, req, r.ospf, func(h *vrfIGP) *OSPF { return h.ospf }) // ?vrf= (igp_vrf.go)
+		if p == nil {
+			http.Error(w, igpNotConfigured("ospf", vrf), 404)
 			return
 		}
-		js(w, r.ospf.Status())
+		js(w, p.Status())
 	})
 	r.registerWireGuard(mux)
 	r.registerTunnels(mux)   // tunnels area: tunnel interfaces, TCP MSS clamping (cli_tunnel.go)
@@ -836,12 +838,13 @@ func (r *Router) apiHandler() http.Handler {
 		}
 		js(w, r.bfd.Status())
 	})
-	mux.HandleFunc("/api/ospf6", func(w http.ResponseWriter, _ *http.Request) {
-		if r.ospf6 == nil {
-			http.Error(w, "ospf6 not configured", 404)
+	mux.HandleFunc("/api/ospf6", func(w http.ResponseWriter, req *http.Request) {
+		p, vrf := igpFor(r, req, r.ospf6, func(h *vrfIGP) *OSPF6 { return h.ospf6 }) // ?vrf= (igp_vrf.go)
+		if p == nil {
+			http.Error(w, igpNotConfigured("ospf6", vrf), 404)
 			return
 		}
-		js(w, r.ospf6.Status())
+		js(w, p.Status())
 	})
 	mux.HandleFunc("/api/dhcp6/leases", func(w http.ResponseWriter, _ *http.Request) {
 		if r.dhcp6 == nil {
@@ -901,12 +904,13 @@ func (r *Router) apiHandler() http.Handler {
 	r.haAPI(mux, js)      // multi-WAN and HA: /api/multi-wan, /api/vrrp (ha.go)
 	r.ifaceAPI(mux, js)   // interfaces area: counters, ARP/ND tables (iface_api.go)
 	r.diagAPI(mux, js)    // diagnostics: ping, traceroute, capture, debug, tech-support (diag_api.go)
-	mux.HandleFunc("/api/isis", func(w http.ResponseWriter, _ *http.Request) {
-		if r.isis == nil {
-			http.Error(w, "isis not configured", 404)
+	mux.HandleFunc("/api/isis", func(w http.ResponseWriter, req *http.Request) {
+		p, vrf := igpFor(r, req, r.isis, func(h *vrfIGP) *ISIS { return h.isis }) // ?vrf= (igp_vrf.go)
+		if p == nil {
+			http.Error(w, igpNotConfigured("isis", vrf), 404)
 			return
 		}
-		js(w, r.isis.Status())
+		js(w, p.Status())
 	})
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		r.stateMu.RLock()

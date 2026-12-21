@@ -13,7 +13,12 @@ import (
 // frozen instance that re-forms its adjacencies and ends the restart once every
 // adjacency of its pre-restart router LSA is full again.
 
-func (o *OSPF6) grBegin() { o.gr.begin(igpGRTakeBoot("ospf6"), o.log) }
+func (o *OSPF6) grBegin() {
+	if o.vrf != "" { // the boot marker is the default instance's (igp_vrf.go)
+		return
+	}
+	o.gr.begin(igpGRTakeBoot("ospf6"), o.log)
+}
 
 func (o *OSPF6) graceKey(i *ospf6Iface) lsa6Key {
 	return lsa6Key{Type: lsa6Grace, ID: i.id, Adv: o.rid, Scope: i.id}

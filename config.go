@@ -326,6 +326,10 @@ type NeighborConfig struct {
 }
 
 type OSPFConfig struct {
+	// Process and RouterID belong to an instance in a VRF ("router ospf 2 vrf red"):
+	// the default instance renders as process 1 and uses the global router ID.
+	Process       int             `json:"process,omitempty"`
+	RouterID      string          `json:"router_id,omitempty"`
 	Area          string          `json:"area"`
 	HelloInterval int             `json:"hello_interval"`
 	DeadInterval  int             `json:"dead_interval"`
@@ -379,6 +383,8 @@ type ISISAuth struct {
 }
 
 type ISISConfig struct {
+	// Tag is the area tag of an instance in a VRF ("router isis TAG vrf red").
+	Tag      string `json:"tag,omitempty"`
 	NET      string `json:"net"`
 	Hostname string `json:"hostname"`
 	// IsType is level-1, level-1-2 or level-2-only (the default).
@@ -611,39 +617,8 @@ func parseConfig(data []byte) (*Config, error) {
 		}
 	}
 	if o := c.OSPF; o != nil {
-		if o.Area == "" {
-			o.Area = "0.0.0.0"
-		}
-		if o.HelloInterval == 0 {
-			o.HelloInterval = 10
-		}
-		if o.DeadInterval == 0 {
-			o.DeadInterval = 4 * o.HelloInterval
-		}
-		if err := o.validateAreas(); err != nil {
+		if err := validateOSPFBase(o); err != nil {
 			return nil, err
-		}
-		if err := o.validateNeighbors(); err != nil { // ospf_p2mp.go
-			return nil, err
-		}
-		for i := range o.Interfaces {
-			oi := &o.Interfaces[i]
-			if oi.Area == o.Area {
-				oi.Area = "" // canonical: the default area is not repeated
-			} else if oi.Area != "" {
-				if a, err := netip.ParseAddr(oi.Area); err != nil || !a.Is4() {
-					return nil, fmt.Errorf("ospf interface %s: bad area %q", oi.Name, oi.Area)
-				}
-			}
-			if err := oi.Auth.validate("ospf interface " + oi.Name); err != nil {
-				return nil, err
-			}
-			if oi.HelloInterval < 0 || oi.HelloInterval > 65535 || oi.DeadInterval < 0 || (oi.DeadInterval > 0 && oi.DeadInterval <= oi.HelloInterval && oi.HelloInterval > 0) {
-				return nil, fmt.Errorf("ospf interface %s: dead interval must exceed the hello interval", oi.Name)
-			}
-			if o.Interfaces[i].Network == "broadcast" {
-				o.Interfaces[i].Network = "" // the default; one canonical form for JSON and IOS
-			}
 		}
 	}
 	if c.EVPN != nil && c.BGP == nil {
@@ -753,6 +728,9 @@ func (c *Config) validateServices() error {
 		return err
 	}
 	if err := validateOSPFKeyChains(c); err != nil { // ospf_keychain.go
+		return err
+	}
+	if err := c.validateVRFIGPs(); err != nil { // IGP instances in VRFs (igp_vrf.go)
 		return err
 	}
 	if err := validateQoS(c); err != nil { // QoS area (qos_config.go)
@@ -1071,6 +1049,46 @@ func (c *Config) validatePolicy() error {
 		}
 		if err := rm("redistribute "+proto, name); err != nil {
 			return err
+		}
+	}
+	return nil
+}
+
+// validateOSPFBase sets the defaults of an OSPF instance and checks its areas,
+// neighbors and interfaces (the default instance and those in VRFs).
+func validateOSPFBase(o *OSPFConfig) error {
+	if o.Area == "" {
+		o.Area = "0.0.0.0"
+	}
+	if o.HelloInterval == 0 {
+		o.HelloInterval = 10
+	}
+	if o.DeadInterval == 0 {
+		o.DeadInterval = 4 * o.HelloInterval
+	}
+	if err := o.validateAreas(); err != nil {
+		return err
+	}
+	if err := o.validateNeighbors(); err != nil { // ospf_p2mp.go
+		return err
+	}
+	for i := range o.Interfaces {
+		oi := &o.Interfaces[i]
+		if oi.Area == o.Area {
+			oi.Area = "" // canonical: the default area is not repeated
+		} else if oi.Area != "" {
+			if a, err := netip.ParseAddr(oi.Area); err != nil || !a.Is4() {
+				return fmt.Errorf("ospf interface %s: bad area %q", oi.Name, oi.Area)
+			}
+		}
+		if err := oi.Auth.validate("ospf interface " + oi.Name); err != nil {
+			return err
+		}
+		if oi.HelloInterval < 0 || oi.HelloInterval > 65535 || oi.DeadInterval < 0 || (oi.DeadInterval > 0 && oi.DeadInterval <= oi.HelloInterval && oi.HelloInterval > 0) {
+			return fmt.Errorf("ospf interface %s: dead interval must exceed the hello interval", oi.Name)
+		}
+		if o.Interfaces[i].Network == "broadcast" {
+			o.Interfaces[i].Network = "" // the default; one canonical form for JSON and IOS
 		}
 	}
 	return nil
