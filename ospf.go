@@ -836,7 +836,7 @@ func (o *OSPF) startExStart(n *ospfNbr) {
 }
 
 func (o *OSPF) ddBody(n *ospfNbr, flags uint8, hdrs [][]byte) []byte {
-	b := binary.BigEndian.AppendUint16(nil, uint16(n.ifc.ifc.MTU))
+	b := binary.BigEndian.AppendUint16(nil, uint16(ospfDBDMTU(n.ifc.ifc.MTU, n.ifc.cfg.MTUIgnore)))
 	b = append(b, optE|optO, flags)
 	b = binary.BigEndian.AppendUint32(b, n.ddSeq)
 	for _, h := range hdrs {
@@ -908,8 +908,8 @@ func (o *OSPF) recvDBD(n *ospfNbr, b []byte) {
 	}
 	mtu := int(binary.BigEndian.Uint16(b[0:2]))
 	opts, flags, seq := b[2], b[3], binary.BigEndian.Uint32(b[4:8])
-	if mtu > n.ifc.ifc.MTU {
-		o.log.Warn("dbd mtu mismatch", "nbr", u32ToAddr(n.rid), "theirs", mtu, "ours", n.ifc.ifc.MTU)
+	if ospfMTUMismatch(mtu, n.ifc.ifc.MTU, n.ifc.cfg.MTUIgnore) {
+		o.log.Warn("dbd mtu mismatch", "nbr", u32ToAddr(n.rid), "theirs", mtu, "ours", n.ifc.ifc.MTU, "hint", "match the MTUs or set ip ospf mtu-ignore")
 		return
 	}
 	var hdrs []*ospfLSA
@@ -1697,4 +1697,21 @@ func (o *OSPF) Status() OSPFStatus {
 	}
 	sort.Slice(st.Routes, func(a, b int) bool { return prefixLess(st.Routes[a].Prefix, st.Routes[b].Prefix) })
 	return st
+}
+
+// ospfDBDMTU is the interface MTU written into a database description packet:
+// 0 with mtu-ignore, which a neighbor without it accepts too (RFC 2328 10.6
+// rejects only an MTU larger than its own).
+func ospfDBDMTU(mtu int, ignore bool) int {
+	if ignore || mtu < 0 || mtu > 0xffff {
+		return 0
+	}
+	return mtu
+}
+
+// ospfMTUMismatch says whether a database description packet carrying the
+// neighbor's MTU theirs must be rejected on an interface with MTU ours
+// (RFC 2328 10.6): it is larger, our MTU is known, and mtu-ignore is off.
+func ospfMTUMismatch(theirs, ours int, ignore bool) bool {
+	return !ignore && ours > 0 && theirs > ours
 }

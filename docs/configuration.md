@@ -378,7 +378,9 @@ What the hardware and the network must allow:
   to 9000 facing one at 1500 passes small packets and loses large ones. OSPF also
   refuses the adjacency when the neighbor's MTU is larger than ours (`dbd mtu mismatch`
   in the log). OSPF and OSPFv3 take a changed MTU within 2 seconds (`interface MTU
-  changed` in the log), without dropping their adjacencies.
+  changed` in the log), without dropping their adjacencies. Where the MTUs must stay
+  different, `ip ospf mtu-ignore` / `ipv6 ospf mtu-ignore` lets the adjacency form
+  (see [OSPF](#ospf)).
 - **A virtual machine needs the host to allow jumbo frames** on the virtual switch and
   the physical adapter.
 - **A driver may support less than 9216.** The kernel then refuses the value, the router
@@ -1615,7 +1617,21 @@ interface eth2
  ip ospf authentication-key PASSWORD            ! simple, up to 8 characters
  ip ospf message-digest-key ID md5 KEY          ! MD5, up to 16 characters
  ip ospf authentication key-chain NAME          ! HMAC-SHA (RFC 5709) or MD5 keys from a key chain
+ ip ospf mtu-ignore                             ! form the adjacency across an MTU mismatch
 ```
+
+`ip ospf mtu-ignore` (and `ipv6 ospf mtu-ignore` for OSPFv3) turns off the MTU check of
+RFC 2328 section 10.6. Without it, a router drops the neighbor's database description
+packets when they carry an interface MTU larger than its own, and the adjacency stays in
+ExStart/Exchange (`dbd mtu mismatch` in the log). With it, the router accepts them, and
+it writes MTU 0 into its own, so a neighbor without `mtu-ignore` accepts them too: as
+FRR and VyOS do, one end is enough. It is off by default, and changes in place without
+resetting the adjacency.
+
+Use it only where the MTUs differ on purpose, such as a router on 9000 facing a switch
+whose routed interface runs at 1500. The check exists because the two ends then disagree
+on the largest packet: an LSA update bigger than the smaller MTU is lost, and the
+adjacency can stall in Loading. Setting the same `mtu` on both ends is the better fix.
 
 ### OSPF over unnumbered links
 
@@ -1885,6 +1901,7 @@ interface eth0
  ipv6 ospf network point-to-point              ! default: broadcast
  ipv6 ospf hello-interval 5
  ipv6 ospf dead-interval 20
+ ipv6 ospf mtu-ignore                          ! as ip ospf mtu-ignore (see OSPF)
 ```
 
 The first area named becomes the process default. The JSON section is `ospf6` with

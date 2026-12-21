@@ -33,6 +33,8 @@ type OSPF6IfaceConf struct {
 	Passive       bool   `json:"passive,omitempty"`
 	HelloInterval int    `json:"hello_interval,omitempty"`
 	DeadInterval  int    `json:"dead_interval,omitempty"`
+	// MTUIgnore ("ipv6 ospf mtu-ignore"): as in OSPFIfaceConf.
+	MTUIgnore bool `json:"mtu_ignore,omitempty"`
 	// Auth enables the RFC 7166 authentication trailer on the interface.
 	Auth *OSPF6Auth `json:"auth,omitempty"`
 	// Inactive: settings only ("ipv6 ospf cost" without "ipv6 ospf 1 area"); OSPFv3

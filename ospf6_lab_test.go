@@ -59,15 +59,16 @@ func (l *ospf6Lab) isDown(iface string) bool {
 }
 
 type labIf6 struct {
-	seg   string
-	addr  string // global address/length ("": link-local only)
-	ll    string // link-local address
-	area  string
-	cost  int
-	loop  bool
-	bcast bool
-	prio  *int
-	auth  *OSPF6Auth
+	seg       string
+	addr      string // global address/length ("": link-local only)
+	ll        string // link-local address
+	area      string
+	cost      int
+	loop      bool
+	bcast     bool
+	prio      *int
+	auth      *OSPF6Auth
+	mtuIgnore bool // ipv6 ospf mtu-ignore
 }
 
 func newOSPF6Lab(t *testing.T) *ospf6Lab {
@@ -100,7 +101,7 @@ func (l *ospf6Lab) router(name, rid string, cfg OSPF6Config, ifs ...labIf6) *OSP
 		}
 		infos[nm] = info
 		segOf[nm] = f.seg
-		ic := OSPF6IfaceConf{Name: nm, Area: f.area, Network: "point-to-point", Cost: f.cost, Passive: f.loop, Priority: f.prio, Auth: f.auth}
+		ic := OSPF6IfaceConf{Name: nm, Area: f.area, Network: "point-to-point", Cost: f.cost, Passive: f.loop, Priority: f.prio, Auth: f.auth, MTUIgnore: f.mtuIgnore}
 		if f.bcast {
 			ic.Network = ""
 		}
