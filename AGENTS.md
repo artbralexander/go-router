@@ -570,4 +570,9 @@ Not fixed yet. When you fix one, add a unit test, update the docs, and remove it
   `capability dynamic` and `addpath-tx-all-paths`; FRR logs the reset as
   `No AFI/SAFI activated for peer`, after ~430 resets and ~43M updates sent. The cause may
   be on either side; reproduce with FRR in the lab before changing code.
+- **`next-hop-self` rewrites reflected routes too, and adding it resets the session.**
+  [bgp_rib.go](bgp_rib.go) sets `nhSelf` whenever `cfg.NextHopSelf` is on, for every route,
+  reflected iBGP routes included; IOS and FRR only rewrite eBGP-learned routes unless
+  `force`/`all` is given. Adding `neighbor core next-hop-self` also reset the session
+  instead of a soft outbound refresh.
 - **Missing command:** `show ipv6 interface <if>`.
