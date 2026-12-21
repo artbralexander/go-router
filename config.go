@@ -358,6 +358,9 @@ type OSPFIfaceConf struct {
 	// interface (seconds; 0 = inherit). A dead interval defaults to 4 hellos.
 	HelloInterval int `json:"hello_interval,omitempty"`
 	DeadInterval  int `json:"dead_interval,omitempty"`
+	// MTUIgnore ("ip ospf mtu-ignore") accepts database description packets whose
+	// interface MTU is larger than ours, and advertises MTU 0 in our own.
+	MTUIgnore bool `json:"mtu_ignore,omitempty"`
 	// Area overrides the process area for this interface ("" = the default).
 	Area string `json:"area,omitempty"`
 	// Auth enables simple-password or MD5 authentication on the interface.

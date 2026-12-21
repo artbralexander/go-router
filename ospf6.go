@@ -837,7 +837,7 @@ func (o *OSPF6) startExStart(n *ospf6Nbr) {
 
 func (o *OSPF6) ddBody(n *ospf6Nbr, flags uint8, hdrs [][]byte) []byte {
 	b := binary.BigEndian.AppendUint32(nil, o.ifOptions(n.ifc))
-	b = binary.BigEndian.AppendUint16(b, uint16(n.ifc.ifc.MTU))
+	b = binary.BigEndian.AppendUint16(b, uint16(ospfDBDMTU(n.ifc.ifc.MTU, n.ifc.cfg.MTUIgnore)))
 	b = append(b, 0, flags)
 	b = binary.BigEndian.AppendUint32(b, n.ddSeq)
 	for _, h := range hdrs {
@@ -909,8 +909,8 @@ func (o *OSPF6) recvDBD(n *ospf6Nbr, b []byte) {
 	}
 	mtu := int(binary.BigEndian.Uint16(b[4:6]))
 	flags, seq := b[7], binary.BigEndian.Uint32(b[8:12])
-	if mtu > n.ifc.ifc.MTU && n.ifc.ifc.MTU > 0 {
-		o.log.Warn("dbd mtu mismatch", "nbr", u32ToAddr(n.rid))
+	if ospfMTUMismatch(mtu, n.ifc.ifc.MTU, n.ifc.cfg.MTUIgnore) {
+		o.log.Warn("dbd mtu mismatch", "nbr", u32ToAddr(n.rid), "theirs", mtu, "ours", n.ifc.ifc.MTU, "hint", "match the MTUs or set ipv6 ospf mtu-ignore")
 		return
 	}
 	var hdrs []*lsa6

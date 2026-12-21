@@ -825,6 +825,7 @@ func buildIOSGrammar() map[string]*cliNode {
 					})),
 				kw("hello-interval", "Time between HELLO packets",
 					param("<1-65535>", "Seconds").set(func(b *iosB, t []string) error { b.ospfIf(b.iface).HelloInterval = atoi(t[3]); return nil })),
+				kw("mtu-ignore", "Disable MTU mismatch detection").set(func(b *iosB, _ []string) error { b.ospfIf(b.iface).MTUIgnore = true; return nil }),
 				kw("dead-interval", "Interval after which a neighbor is declared dead",
 					param("<1-65535>", "Seconds").set(func(b *iosB, t []string) error { b.ospfIf(b.iface).DeadInterval = atoi(t[3]); return nil })),
 				kw("authentication", "Enable authentication",
@@ -907,6 +908,7 @@ func buildIOSGrammar() map[string]*cliNode {
 					})),
 				kw("hello-interval", "Time between HELLO packets",
 					param("<1-65535>", "Seconds").set(func(b *iosB, t []string) error { b.ospf6If(b.iface).HelloInterval = atoi(t[3]); return nil })),
+				kw("mtu-ignore", "Disable MTU mismatch detection").set(func(b *iosB, _ []string) error { b.ospf6If(b.iface).MTUIgnore = true; return nil }),
 				kw("dead-interval", "Interval after which a neighbor is declared dead",
 					param("<1-65535>", "Seconds").set(func(b *iosB, t []string) error { b.ospf6If(b.iface).DeadInterval = atoi(t[3]); return nil })),
 				kw("authentication", "Authentication trailer (RFC 7166)",
@@ -2574,6 +2576,9 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 			if i.DeadInterval != 0 {
 				add(ref, fmt.Sprintf("ip ospf dead-interval %d", i.DeadInterval))
 			}
+			if i.MTUIgnore {
+				add(ref, "ip ospf mtu-ignore")
+			}
 			switch a := i.Auth; {
 			case a == nil:
 			case a.Type == "key-chain": // ospf_keychain.go
@@ -2609,6 +2614,9 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 			}
 			if i.DeadInterval != 0 {
 				add(i.Name, fmt.Sprintf("ipv6 ospf dead-interval %d", i.DeadInterval))
+			}
+			if i.MTUIgnore {
+				add(i.Name, "ipv6 ospf mtu-ignore")
 			}
 			if a := i.Auth; a != nil {
 				add(i.Name, fmt.Sprintf("ipv6 ospf authentication key-id %d hash-algo %s key %s", a.KeyID, a.Algorithm, a.Key))

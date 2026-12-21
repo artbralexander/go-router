@@ -29,7 +29,7 @@ func ospfKey(c OSPFIfaceConf) string { return c.Name + "|" + c.Address }
 
 // ospfCircuit is what an open interface cannot change without being reopened.
 func ospfCircuit(c OSPFIfaceConf) string {
-	c.Cost, c.Priority, c.BFD = 0, nil, false
+	c.Cost, c.Priority, c.BFD, c.MTUIgnore = 0, nil, false, false
 	return marshal(c)
 }
 
@@ -116,7 +116,7 @@ func ospf6RestartReason(old, new *OSPF6Config) string {
 }
 
 func ospf6Circuit(c OSPF6IfaceConf) string {
-	c.Cost, c.Priority, c.BFD = 0, nil, false
+	c.Cost, c.Priority, c.BFD, c.MTUIgnore = 0, nil, false, false
 	return marshal(c)
 }
 

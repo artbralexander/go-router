@@ -113,14 +113,15 @@ func (l *ospfLab) isDown(iface string) bool {
 
 // labIf describes one interface of a lab router.
 type labIf struct {
-	seg   string // segment name ("" for a loopback)
-	addr  string // address/length
-	area  string // "" = the router's default area
-	cost  int
-	loop  bool
-	bcast bool   // broadcast network type instead of point-to-point
-	net   string // another network type (ospf_p2mp_test.go)
-	prio  *int
+	seg       string // segment name ("" for a loopback)
+	addr      string // address/length
+	area      string // "" = the router's default area
+	cost      int
+	loop      bool
+	bcast     bool   // broadcast network type instead of point-to-point
+	net       string // another network type (ospf_p2mp_test.go)
+	prio      *int
+	mtuIgnore bool // ip ospf mtu-ignore
 }
 
 // The OSPF labs run on short timers. They are set once for the whole test binary: labs
@@ -154,7 +155,7 @@ func (l *ospfLab) router(name, rid string, cfg OSPFConfig, ifs ...labIf) *OSPF {
 		name := name + "-" + string(rune('a'+n))
 		info := &ifaceInfo{Name: name, Index: 10 + n, MTU: 1500, Addr: p.Addr(), Prefix: p.Masked(), Bits: p.Bits(), Loop: f.loop}
 		infos[name], segOf[name] = info, f.seg
-		ic := OSPFIfaceConf{Name: name, Address: p.Addr().String(), Network: "point-to-point", Area: f.area, Cost: f.cost, Passive: f.loop}
+		ic := OSPFIfaceConf{Name: name, Address: p.Addr().String(), Network: "point-to-point", Area: f.area, Cost: f.cost, Passive: f.loop, MTUIgnore: f.mtuIgnore}
 		if f.bcast {
 			ic.Network = ""
 		}
