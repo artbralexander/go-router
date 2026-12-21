@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"io"
+	"maps"
 	"math/rand"
 	"net/http"
 	"net/http/httptest"
@@ -805,5 +806,59 @@ func TestDNSHostChangeKeepsCache(t *testing.T) {
 				t.Fatal("spec does not see the host")
 			}
 		}
+	}
+}
+
+// A listener on a loopback address (the DNS server address DHCP hands out, on
+// "interface LoopbackN") is not bound to the loopback device: queries to it arrive
+// on the LAN interfaces, and a socket bound to the loopback would never see them.
+// In a VRF it is bound to the VRF device, as every listener there is. With
+// "ip dns listen interface LoopbackN" the firewall opens its addresses on the
+// non-WAN interfaces, not "iifname LoopbackN".
+func TestDNSLoopbackListeners(t *testing.T) {
+	text := `vrf definition red
+!
+interface Loopback0
+ ip address 10.0.0.53 255.255.255.255
+ ip address 100.64.0.1 255.255.255.255 secondary
+!
+interface Loopback1
+ vrf forwarding red
+ ip address 10.9.0.53 255.255.255.255
+!
+interface eth1
+ ip address 10.50.0.1 255.255.255.0
+!
+ip dns server
+ip dns listen 10.0.0.53
+ip dns listen 10.50.0.1
+ip dns listen interface Loopback1
+`
+	d, _ := testDNSPlan(t, text)
+	d.ifAddrs = func(n string) ([]netip.Prefix, error) {
+		return map[string][]netip.Prefix{"Loopback1": {netip.MustParsePrefix("10.9.0.53/32")}}[n], nil
+	}
+	want := map[string]string{"10.0.0.53:53": "", "10.50.0.1:53": "eth1", "10.9.0.53:53": "red"}
+	got := map[string]string{}
+	for _, l := range d.desiredListeners(d.plan.Load()) {
+		got[l.addr.String()] = l.device()
+	}
+	if !maps.Equal(got, want) {
+		t.Fatalf("listeners bound to %v, want %v", got, want)
+	}
+
+	c, err := parseIOS("router-id 192.0.2.1\nip http server 127.0.0.1:8080\nusername a secret b\nfirewall\n input-policy drop\n!\n" +
+		strings.Replace(text, "ip dns listen interface Loopback1\n", "ip dns listen interface Loopback0\n", 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rules := strings.Join(controlPlaneRules(c), "\n")
+	for _, a := range []string{"10.0.0.53", "100.64.0.1"} {
+		if !strings.Contains(rules, "ip daddr "+a+" meta l4proto { tcp, udp } th dport 53") {
+			t.Errorf("no rule for %s:\n%s", a, rules)
+		}
+	}
+	if strings.Contains(rules, `"Loopback0"`) {
+		t.Errorf("rule bound to the loopback device:\n%s", rules)
 	}
 }

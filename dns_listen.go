@@ -49,10 +49,15 @@ type dnsListener struct {
 // device is what the sockets are bound to: the VRF of an interface in one, else
 // the interface itself, so that a listener on one LAN's address does not answer
 // queries arriving on another LAN (a guest network reaching the trusted LAN's
-// address). Loopback listeners are not bound.
+// address). Listeners on a loopback ("lo" or "interface LoopbackN") are bound to
+// their VRF only: queries to a loopback address arrive on the other interfaces,
+// never on the loopback device, so a socket bound to it would get none.
 func (l *dnsListener) device() string {
 	if l.vrf != "" {
 		return l.vrf
+	}
+	if isLoopback(l.iface) {
+		return ""
 	}
 	return l.iface
 }
@@ -522,7 +527,24 @@ func dnsListenScope(c *Config) (addrs []netip.Addr, ifaces []string) {
 			addrs = append(addrs, ap.Addr())
 		}
 	}
-	ifaces = append(ifaces, d.ListenInterfaces...)
+	for _, n := range d.ListenInterfaces {
+		// a loopback's addresses are reached through the other interfaces: open
+		// them by address, as an explicit listen address is
+		if n = strings.TrimSpace(n); isLoopback(n) {
+			for _, ic := range c.Interfaces {
+				if ic.Name != n {
+					continue
+				}
+				for _, cidr := range ic.Addresses {
+					if pfx, err := netip.ParsePrefix(cidr); err == nil && !pfx.Addr().IsLinkLocalUnicast() {
+						addrs = append(addrs, pfx.Addr())
+					}
+				}
+			}
+			continue
+		}
+		ifaces = append(ifaces, n)
+	}
 	if len(d.Listen) == 0 && len(d.ListenInterfaces) == 0 {
 		if p, err := compileDNS(c); err == nil {
 			ifaces = append(ifaces, p.defaultIfs...)
