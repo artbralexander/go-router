@@ -427,7 +427,7 @@ func vppFirewallConflict(f *FirewallConfig) string {
 		return "a forward rule"
 	// NAT before the WAN zone: "ip nat outside" also makes its interface a WAN
 	// zone member, and NAT is what the operator configured
-	case len(f.NATPools)+len(f.SourceNAT)+len(f.PortForwards) > 0:
+	case len(f.NATPools)+len(f.SourceNAT)+len(f.PortForwards)+len(f.NATSourceRules) > 0:
 		return "NAT"
 	case len(f.WAN) > 0:
 		return "a WAN zone (ip nat outside)"

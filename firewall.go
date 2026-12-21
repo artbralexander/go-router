@@ -64,6 +64,8 @@ type FirewallConfig struct {
 	// MAC access lists and port access groups (fw_bridge.go)
 	MACAccessLists  []MACAccessList  `json:"mac_access_lists,omitempty"`
 	MACAccessGroups []MACAccessGroup `json:"mac_access_groups,omitempty"`
+	// NATSourceRules are VyOS-style "nat source rule N" blocks (nat_rule.go)
+	NATSourceRules []NATSourceRule `json:"nat_source_rules,omitempty"`
 	// l2Ports are the layer 2 ports, by kind, bound before compiling (fw_bridge.go)
 	l2Ports map[string]string
 

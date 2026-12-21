@@ -433,6 +433,14 @@ func compileNAT(c *FirewallConfig, inVRF func(string) bool) (natRules, error) {
 		}
 	}
 
+	// VyOS-style rules (nat_rule.go): after the static translations, before the IOS
+	// dynamic statements, and needing no inside or outside interfaces
+	rules, err := natSourceRules(c.NATSourceRules)
+	if err != nil {
+		return out, err
+	}
+	out.snat4 = append(out.snat4, rules...)
+
 	var groups []string  // network object groups the access lists use
 	var poolChains []int // one-to-one pools whose chain is written
 	if err := checkNATOneToOne(c); err != nil {
