@@ -102,6 +102,22 @@ check "a permitted one is" seen wan 10.2.0.1 ns srv ping -c2 -W2 10.2.0.2
 check "the exemption is counted" sh -c 'bgprouter cli -c "show ip nat statistics" | grep -E "list 101 interface wan0 overload +0 +[1-9][0-9]* +0 +[1-9]"'
 check "back to a standard list" cfg -c "no ip nat inside source list 101 interface wan0 overload" -c "ip nat inside source list 1 interface wan0 overload"
 
+echo "== VyOS-style source rules (nat source rule) =="
+check "rules load" cfg -c "nat source rule 5" -c "outbound-interface name wan0" -c "destination address 10.2.0.3" -c "exclude" -c "exit" \
+  -c "nat source rule 10" -c "outbound-interface wan0" -c "source address 10.1.0.3" -c "protocol all" -c "translation address 10.2.0.9" -c "exit"
+check "rule 10: its fixed address, ahead of the IOS statement" seen wan 10.2.0.9 ns cli ping -c1 -W1 10.2.0.2
+check "a host no rule names still uses the IOS statement" seen wan 10.2.0.1 ns srv ping -c2 -W2 10.2.0.2
+check "rule 5 excludes: untranslated, and no later statement either" seen wan 10.1.0.2 ns srv ping -c1 -W1 10.2.0.3
+check "show ip nat statistics counts the rules" sh -c 'o=$(bgprouter cli -c "show ip nat statistics"); echo "$o"; echo "$o" | grep -E "nat source rule 10 \(translation address 10.2.0.9\) +0 +[1-9]" && echo "$o" | grep -E "nat source rule 5 \(exclude\) +0 +0 +0 +[1-9]"'
+check "masquerade with no ip nat inside anywhere" cfg -c "interface lan0" -c "no ip nat inside" -c "exit" \
+  -c "nat source rule 10" -c "source address 10.1.0.0/24" -c "translation address masquerade" -c "exit"
+check "the rule translates on its own" seen wan 10.2.0.1 ns srv ping -c2 -W2 10.2.0.2
+check "disable" cfg -c "nat source rule 10" -c "disable" -c "exit"
+check "a disabled rule translates nothing" seen wan 10.1.0.2 ns srv ping -c1 -W1 10.2.0.2
+check "rules removed, ip nat inside back" cfg -c "no nat source rule 5" -c "no nat source rule 10" -c "interface lan0" -c "ip nat inside" -c "exit"
+check "no rule left in the ruleset" sh -c '! nft list table ip bgprouter_nat | grep -q "rule 10"'
+check "the IOS statement translates again" seen wan 10.2.0.1 ns srv ping -c2 -W2 10.2.0.2
+
 echo "== port forwards, ranges and hairpin =="
 ns srv sh -c 'while true; do echo web | nc -l -p 443; done' >/dev/null 2>&1 &
 ns srv sh -c 'for p in 60003 60009; do (while true; do nc -u -l -p $p >>/tmp/udp.$p; done) & done' >/dev/null 2>&1
