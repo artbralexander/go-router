@@ -511,9 +511,13 @@ func (c *cliCtx) showBGPAdj(fam, addr, kind string) error {
 }
 
 func (c *cliCtx) showBGPTable(fam, from string, rib []BGPRouteStatus) error {
-	// a best BGP path that lost to another protocol in the main RIB is "r" (RIB-failure)
+	// A best BGP path that lost to another protocol in the routing table is "r" (RIB-failure).
+	// That applies to unicast paths only, checked against the table of the instance shown.
+	// VPN paths are never installed as they are (they are imported into VRFs), and a VPN
+	// prefix without its RD says nothing about any one table, so VPN families never show "r".
 	selected := map[string]string{}
-	if fam != "l2vpn-evpn" {
+	vpn := strings.HasSuffix(fam, "-vpn")
+	if fam != "l2vpn-evpn" && !vpn {
 		var all []RIBEntry
 		if c.get("/api/rib", &all) == nil {
 			for _, e := range all {
@@ -540,7 +544,6 @@ func (c *cliCtx) showBGPTable(fam, from string, rib []BGPRouteStatus) error {
 		}
 	}
 	sort.SliceStable(rows, func(i, j int) bool { return rows[i].Prefix == rows[j].Prefix && rows[i].Best && !rows[j].Best })
-	vpn := strings.HasSuffix(fam, "-vpn")
 	if vpn { // grouped by route distinguisher
 		sort.SliceStable(rows, func(i, j int) bool { return rows[i].RD < rows[j].RD })
 	}
@@ -573,7 +576,9 @@ func (c *cliCtx) showBGPTable(fam, from string, rib []BGPRouteStatus) error {
 		if r.LeakedFrom != "" { // leaked from another local VRF (vrfleak_bgp.go), as FRR marks it
 			r.NextHop += "@" + r.LeakedFrom
 		}
-		rejected := r.Best && selected[r.Prefix] != "" && selected[r.Prefix] != "bgp"
+		// Paths this router originates (redistributed, network) and paths leaked from
+		// another local VRF are never installed by BGP: the route they come from forwards.
+		rejected := r.Best && r.From != "local" && r.LeakedFrom == "" && selected[r.Prefix] != "" && selected[r.Prefix] != "bgp"
 		if fam == "l2vpn-evpn" {
 			fmt.Fprintf(w, " %s\t%s\t%s\t%s\t%s\t%s\n", bgpStatus(r, false), pfx, r.NextHop, r.Labels, path, r.ExtComm)
 		} else {
