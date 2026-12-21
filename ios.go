@@ -96,16 +96,17 @@ type iosB struct {
 	l2vfi   string // current "l2vpn vfi context"
 	bdomain int    // current "bridge-domain"
 
-	fwst  fwParseState // firewall: object groups, zones, policies (ios_objgroup.go)
-	rtg   iosRouting   // routing area: current "ip sla" and "track" (ios_track.go)
-	sysst iosSystem    // system area: current "line" (ios_system.go)
-	ha    iosHA        // multi-WAN and HA: current VRRP group and uplink (ios_vrrp.go)
-	qosst iosQoS       // QoS area: current class-map, policy-map, class (ios_qos.go)
-	kc    iosKC        // protocols area: current key chain and key (keychain.go)
-	mon   iosMon       // monitoring: current flow record, exporter, monitor (ios_flow.go)
-	aaast iosAAA       // AAA area: current server and server group (ios_aaa.go)
-	pki   iosPKI       // PKI: current trustpoint and certificate (ios_pki.go)
-	eem   string       // monitoring: current event manager applet (ios_eem.go)
+	fwst    fwParseState // firewall: object groups, zones, policies (ios_objgroup.go)
+	rtg     iosRouting   // routing area: current "ip sla" and "track" (ios_track.go)
+	sysst   iosSystem    // system area: current "line" (ios_system.go)
+	ha      iosHA        // multi-WAN and HA: current VRRP group and uplink (ios_vrrp.go)
+	qosst   iosQoS       // QoS area: current class-map, policy-map, class (ios_qos.go)
+	kc      iosKC        // protocols area: current key chain and key (keychain.go)
+	mon     iosMon       // monitoring: current flow record, exporter, monitor (ios_flow.go)
+	aaast   iosAAA       // AAA area: current server and server group (ios_aaa.go)
+	pki     iosPKI       // PKI: current trustpoint and certificate (ios_pki.go)
+	eem     string       // monitoring: current event manager applet (ios_eem.go)
+	natRule int          // NAT: current "nat source rule" (nat_rule.go)
 }
 
 func (n *cliNode) set(f func(b *iosB, t []string) error) *cliNode { n.apply = f; return n }
@@ -1911,6 +1912,7 @@ func buildIOSGrammar() map[string]*cliNode {
 	addPortSecGrammar(g)                                                   // layer 2: switchport port-security (ios_portsec.go)
 	addSFlowGrammar(g)                                                     // monitoring: sFlow agent (ios_sflow.go)
 	addEEMGrammar(g)                                                       // monitoring: event manager applets (ios_eem.go)
+	addNATRuleGrammar(g)                                                   // NAT: VyOS-style nat source rule (nat_rule.go)
 	addAAAGrammar(g)                                                       // AAA area: aaa, radius/tacacs servers, ip ssh server vrf (ios_aaa.go)
 	g[modeGlobal].children = append(g[modeGlobal].children, tftpGrammar()) // services: tftp-server (tftp.go)
 	addQoSGrammar(g)                                                       // QoS area: class-map, policy-map, service-policy (ios_qos.go)
@@ -3233,6 +3235,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 		renderMACACLs(f, w, sep) // bridge firewall (ios_fwbridge.go)
 		renderZones(f, w, sep)
 		renderNAT(f, w, sep)
+		renderNATRules(f, w, sep) // VyOS-style source rules (nat_rule.go)
 		renderNAT64(f, w, sep)
 		// a firewall with nothing configured (a bare "firewall" line) is still on: its
 		// ruleset is loaded. Nothing else would bring it back when the text is read.

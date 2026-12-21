@@ -2946,6 +2946,11 @@ route-map NAT permit 10                                              ! policy NA
  match interface eth1                                                !  and match interface are allowed (nat.md)
 ip nat inside source route-map NAT interface eth1 overload
 ip nat hairpin                                                       ! inside hosts reach forwards by the public address
+nat source rule 10                                                   ! extension, VyOS-style source rule: no inside/outside needed
+ outbound-interface pppoe0                                           !  (or "outbound-interface name pppoe0")
+ source address 10.100.0.0/16                                        !  also destination address, !PREFIX, source|destination port
+ protocol tcp_udp                                                    !  all (default), tcp, udp, tcp_udp, icmp or 0-255
+ translation address masquerade                                      !  or A.B.C.D, A.B.C.D-A.B.C.D; or "exclude"; "disable" (nat.md)
 ip nat service ftp                                                   ! conntrack helper (ALG), off by default; also tftp sip h323 pptp irc
 ip nat service ftp tcp port 2121                                     ! a helper on another port
 ip nat inside source list 1 interface eth0 vrf red overload          ! hosts of VRF red; VRFs may overlap (nat.md)

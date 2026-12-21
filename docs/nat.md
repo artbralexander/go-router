@@ -45,6 +45,66 @@ PPPoE uplinks whose address changes. `ip nat pool NAME START END netmask M|prefi
 and `ip nat inside source list L pool NAME overload` translate to a range of up to 256
 addresses instead; the router answers ARP for them on the outside interfaces.
 
+### VyOS-style source rules (`nat source rule`)
+
+For a configuration coming from VyOS, source NAT can also be written as numbered rules
+with VyOS's words. There is no IOS command for this; the block copies `set nat source
+rule N ...` line by line:
+
+```
+nat source rule 10
+ description masquerade to the Internet
+ outbound-interface pppoe0               ! VyOS's "outbound-interface name pppoe0" works too
+ source address 10.100.0.0/16            ! optional: an address or prefix, !PREFIX for all others
+ translation address masquerade          ! or A.B.C.D, or A.B.C.D-A.B.C.D
+!
+nat source rule 110
+ description NAT reflection
+ outbound-interface eth1.100
+ protocol tcp_udp                        ! tcp, udp, tcp_udp, icmp, all (default) or 0-255
+ source address 10.100.100.0/24
+ destination address 10.100.100.0/24
+ translation address masquerade
+!
+nat source rule 5
+ outbound-interface pppoe0
+ destination address 192.0.2.0/24
+ exclude                                 ! leave this traffic untranslated
+```
+
+| Command | Meaning | Default |
+|---|---|---|
+| `nat source rule <1-999999>` | Enters the rule. Rules are tried in number order; `no nat source rule N` removes one | |
+| `outbound-interface [name] IF` | Translate what leaves through this interface (any interface type, in any VRF) | every interface |
+| `source address A` / `destination address A` | Match an IPv4 address or prefix; `!` in front matches every other address | any |
+| `source port P` / `destination port P` | Ports: `80`, `80,443`, `1000-2000`, or a service name (`http`, `https`, `ssh`, `domain`, `ntp`, ...). Needs protocol `tcp`, `udp`, `tcp_udp`, 6 or 17 | any |
+| `protocol P` | `all`, `tcp`, `udp`, `tcp_udp`, `icmp` or an IP protocol number | all |
+| `translation address masquerade\|A.B.C.D\|A.B.C.D-A.B.C.D` | The new source: the address of the interface the packet leaves through, a fixed address, or a range | none |
+| `exclude` | Translate nothing that matches; later rules are not tried | |
+| `disable` | Keep the rule without using it | |
+| `description TEXT` | A note | |
+
+How they relate to the IOS statements:
+
+- A rule needs no `ip nat inside` or `ip nat outside` interfaces. It matches only on what
+  it names, as on VyOS, and it makes no interface a WAN zone member: it changes nothing in
+  the firewall. Filter inbound traffic with the firewall as usual.
+- In the postrouting chain the rules come after the static translations (a host with a
+  static translation keeps its global address) and before the IOS dynamic statements
+  (`ip nat inside source list|route-map`). The first rule or statement that matches a
+  connection decides.
+- A rule with neither `translation address` nor `exclude` is inactive, so that a block
+  can be typed line by line; `show ip nat statistics` lists it as `inactive`. Both
+  together are refused.
+- `masquerade` follows the interface's current address, so it suits DHCP and PPPoE
+  uplinks; an interface in a VRF works as any other.
+- IPv4 only, as VyOS's `nat source`. IPv6 is `nat66` ([IPv6: NAT66](#ipv6-nat66)).
+- `show ip nat statistics` lists each rule as `nat source rule N (translation address
+  ...)` with its translation count (or *Exempt* count for `exclude`); `show ip nat
+  translations` and `clear ip nat translation` cover their connections like any others.
+- With `dataplane vpp` the rules put the VPP ports in kernel mode, as all NAT does
+  ([Interactions](#interactions)).
+
 ### Pool allocation options
 
 IOS has none; these are an extension (VyOS `address-mapping persistent`,
@@ -556,6 +616,7 @@ translation of addresses inside ICMPv6 error messages by NPTv6.
 | A VRF's hosts send, but the answers do not arrive | `ip rule show pref 990` must list the VRF's table; the log says `nat: vrf translation rule not installed` when the kernel refused it. `show conntrack vrf NAME detail` shows the zones. |
 | A VRF's static translation does not answer from the outside | Its outside interface must be in the global table, and the global table must route the outside host through an `ip nat outside` interface. |
 | `vrf NAME is not configured` | The statement names a VRF without `vrf definition NAME`. |
+| A `nat source rule` translates nothing | `show ip nat statistics`: `inactive` means the rule has no `translation address` (or `exclude`); `disabled` that it has `disable`. Otherwise its counter must grow: check `outbound-interface` is the interface the traffic leaves through (`show ip route`) and that an earlier rule, an `exclude` or a static translation did not match first. |
 | `show ip nat statistics` says `rule counters: ...` | `nft` could not list the NAT table: is `nft` installed, does the router run as root? |
 
 ## Lab

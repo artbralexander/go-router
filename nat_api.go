@@ -184,6 +184,21 @@ func natStatementText(f *FirewallConfig, id string) string {
 		renderNAT(&FirewallConfig{PortForwards: f.PortForwards[i : i+1]}, w, func() {})
 	case kind == "list" && i >= 0 && i < len(f.SourceNAT):
 		renderNAT(&FirewallConfig{SourceNAT: f.SourceNAT[i : i+1]}, w, func() {})
+	case kind == "rule": // nat_rule.go: the block's first line and its translation
+		for _, r := range f.NATSourceRules {
+			if r.Rule == i+1 {
+				t := "translation address " + r.Translation
+				switch {
+				case r.Exclude:
+					t = "exclude"
+				case r.Disable:
+					t += ", disabled"
+				case r.Translation == "":
+					t = "inactive: no translation address or exclude"
+				}
+				return fmt.Sprintf("nat source rule %d (%s)", r.Rule, t)
+			}
+		}
 	case kind == "nat66" && i >= 0 && i < len(f.NAT66):
 		renderNAT(&FirewallConfig{NAT66: f.NAT66[i : i+1]}, w, func() {})
 	case id == "hairpin":
@@ -309,6 +324,9 @@ func natStatistics(c *Config, counters map[string]uint64, es []CTEntry) NATStati
 	}
 	for i := range f.SourceNAT {
 		ids = append(ids, fmt.Sprintf("list %d", i+1))
+	}
+	for _, r := range f.NATSourceRules { // nat_rule.go
+		ids = append(ids, fmt.Sprintf("rule %d", r.Rule))
 	}
 	for i := range f.NAT66 {
 		ids = append(ids, fmt.Sprintf("nat66 %d", i+1))
