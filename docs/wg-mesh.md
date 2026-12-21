@@ -231,7 +231,15 @@ unaffected: they are the inside of the tunnels.
 - The VRF needs a route to the anchors and the other sites' endpoints, usually a
   default route out of the uplink. Its table id must be at most 65535.
 - `show wireguard mesh paths` prints `Underlay vrf internet (fwmark 0x100003e9)`.
-- The mesh's BGP sessions run inside `wg-ctl`, so they need nothing else.
+- The discovery sessions to the anchors (the `neighbor ... wireguard-discovery` lines)
+  run over the underlay from the global BGP instance. Give the global table a host route
+  to each anchor through the uplink, for example `ip route 192.0.2.1 255.255.255.255
+  pppoe0 nexthop-vrf internet`; an anchor gives the global table a route to the sites'
+  underlay range the same way. Such a route also turns on `tcp_l3mdev_accept`, so the
+  answers arriving in the VRF reach the BGP socket. The tunnels themselves need no global
+  route: only these sessions do. The VPN sessions run inside `wg-ctl`.
+- Lab: `UNDERLAY=1 bash lab/wgmesh/verify.sh` runs the whole mesh scenario with every
+  router's underlay in a VRF, where sites reach each other only through it.
 
 ## Verify operation
 
