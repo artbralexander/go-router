@@ -389,3 +389,35 @@ func TestIGPVRFNegateTakesOnlyItsInterfaces(t *testing.T) {
 		t.Errorf("eth2 lost its vrf instance line: %s", l)
 	}
 }
+
+// "ip ospf cost" without an area on a VRF member: settings only, in the VRF's
+// instance, and inactive there as in the default one.
+func TestIGPVRFSettingsOnlyInterfaceStaysInactive(t *testing.T) {
+	c, err := parseIOS(`router-id 10.255.0.1
+vrf definition red
+!
+interface eth2
+ vrf forwarding red
+ ip address 10.0.2.1 255.255.255.0
+ ip ospf cost 40
+!
+interface eth3
+ vrf forwarding red
+ ip address 10.0.3.1 255.255.255.0
+ ip ospf 2 area 0.0.0.4
+!
+router ospf 2 vrf red
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o := c.vrfConf("red").OSPF
+	if o == nil || len(o.Interfaces) != 2 || c.OSPF != nil {
+		t.Fatalf("instances: %+v %+v", o, c.OSPF)
+	}
+	for _, ic := range o.Interfaces {
+		if ic.Name == "eth2" && (!ic.Inactive || ic.Cost != 40) || ic.Name == "eth3" && ic.Inactive {
+			t.Errorf("%s: %+v", ic.Name, ic)
+		}
+	}
+}

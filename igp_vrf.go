@@ -294,10 +294,7 @@ func (b *iosB) moveVRFIGPIfaces() {
 				keep = append(keep, ic)
 				continue
 			}
-			if ic.Area == "" && !ic.Inactive {
-				ic.Area = o.Area
-			}
-			if v.OSPF.Area == "" {
+			if v.OSPF.Area == "" { // "" stays "": settings only, or the instance's default area
 				v.OSPF.Area = ic.Area
 			}
 			mergeOSPFIface(v.OSPF, ic)
@@ -326,9 +323,6 @@ func (b *iosB) moveVRFIGPIfaces() {
 			if vrf == "" || v == nil || v.OSPF6 == nil {
 				keep = append(keep, ic)
 				continue
-			}
-			if ic.Area == "" && !ic.Inactive {
-				ic.Area = o.Area
 			}
 			if v.OSPF6.Area == "" {
 				v.OSPF6.Area = ic.Area

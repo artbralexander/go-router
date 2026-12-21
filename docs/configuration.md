@@ -1884,6 +1884,61 @@ JSON: `networks` (`prefix`, `area`), `passive_interface_default`,
 `timers_lsa_arrival` and `max_metric`
 (`administrative` or `on_startup`). Every referenced route-map must exist.
 
+## OSPF, OSPFv3 and IS-IS in a VRF
+
+```
+router ospf N vrf NAME             ! or FRR's "router ospf vrf NAME"
+ router-id A.B.C.D                 ! this instance's (default: the global router-id)
+ ...                               ! every "router ospf" command
+ipv6 router ospf N vrf NAME        ! or "ipv6 router ospf vrf NAME"
+ router-id A.B.C.D
+router isis [TAG] vrf NAME         ! needs its own net
+ net 49.0002.0000.0000.0001.00
+router bgp ASN
+ address-family ipv4 vrf NAME
+  redistribute ospf | ospf6 | isis ! the VRF's instance's routes
+```
+
+Each VRF can run one instance of each IGP. It runs only on the VRF's interfaces and
+installs its routes in the VRF's table. The interface commands are the usual ones:
+`ip ospf N area A`, `ipv6 ospf N area A` and `ip router isis [TAG]` on an interface with
+`vrf forwarding NAME` put it in the VRF's instance when the configuration has one. A
+VRF member whose VRF has no instance stays in the default instance, as before VRF
+instances existed, and the router logs a warning at start. Example, a PE with a CE on
+eth1:
+
+```
+interface eth1
+ vrf forwarding red
+ ip address 10.88.2.2 255.255.255.0
+ ip ospf 2 area 0
+!
+router ospf 2 vrf red
+ redistribute bgp
+!
+router bgp 65000
+ address-family ipv4 vrf red
+  redistribute ospf
+```
+
+JSON: `vrfs[].ospf`, `vrfs[].ospf6` and `vrfs[].isis` take the fields of the top-level
+`ospf`, `ospf6` and `isis`, plus `process` (1-65535, how the instance renders; omitted:
+`router ospf vrf NAME`) and `router_id` for OSPF and OSPFv3, and `tag` for IS-IS.
+
+```json
+"vrfs": [{"name": "red", "rd": "65000:1", "route_targets": ["65000:1"],
+  "ospf": {"process": 2, "router_id": "10.88.0.11", "area": "0.0.0.0",
+           "interfaces": [{"name": "eth1", "network": "point-to-point"}],
+           "redistribute": ["bgp"]},
+  "isis": {"tag": "CE", "net": "49.0002.0000.0000.0001.00", "interfaces": [{"name": "eth1"}]},
+  "bgp": {"redistribute": ["ospf", "isis"]}}]
+```
+
+Refused in a VRF instance: an interface the configuration puts in another table,
+`mpls ldp sync`, graceful restart's restarting side (`nsf ietf`, `graceful-restart`),
+OSPF virtual links, and an area that is not a dotted quad. See
+[vrf-vpn.md](vrf-vpn.md#igp-instances-in-a-vrf) for how the instances work and their limits.
+
 ## OSPFv3
 
 ```

@@ -407,6 +407,8 @@ See [multi-wan.md](multi-wan.md) and [vrrp.md](vrrp.md).
 | `show ipv6 ospf interface` | Interface information |
 | `show ipv6 ospf database` | Database summary |
 | `show ipv6 ospf route` | OSPFv3 routing table |
+| `show ip ospf vrf WORD` | The OSPF instance of a VRF; `neighbor`, `interface`, `database` and `route` follow as above (`% ospf not configured in vrf WORD` without one) |
+| `show ipv6 ospf vrf WORD` | The OSPFv3 instance of a VRF, with the same subcommands |
 
 `show ip ospf` and `show ipv6 ospf` add `Originating a default route` while
 `default-information originate` advertises one, and both add `Originating
@@ -439,6 +441,10 @@ times`. JSON: `spf` (`throttle_spf`, `throttle_lsa`, `lsa_arrival_ms`, `spf_runs
 | `show isis topology` | SPF tree of each level |
 | `show isis hostname` | Dynamic hostname mappings |
 | `show isis route` | IS-IS routing table |
+| `show isis vrf WORD` | The IS-IS instance of a VRF: `summary`, `interface`, `neighbors`, `database`, `topology`, `hostname` and `route` follow as above |
+
+`show ip protocols` lists every instance; a VRF's carries its VRF and its own router ID
+(`Routing Protocol is "ospf 2" (vrf red)`, `Routing Protocol is "isis CE" (vrf red)`).
 
 ## BFD
 
@@ -811,9 +817,9 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/bgp/advertised` | Routes advertised to a neighbor (Adj-RIB-Out) |
 | `/api/bgp/dampened` | Dampened and flapping paths (404 when dampening is off) |
 | `/api/bgp/clear` | `POST` `?neighbor=ADDR` (hard reset) with optional `&mode=soft|in|out`: refresh or re-send routes without dropping the session |
-| `/api/ospf` | OSPFv2 neighbors, interfaces, database, routes |
-| `/api/ospf6` | OSPFv3 state |
-| `/api/isis` | IS-IS adjacencies, database, topology |
+| `/api/ospf` | OSPFv2 neighbors, interfaces, database, routes; `?vrf=NAME` for a VRF's instance (404 `ospf not configured in vrf NAME` without one) |
+| `/api/ospf6` | OSPFv3 state; `?vrf=NAME` as for `/api/ospf` |
+| `/api/isis` | IS-IS adjacencies, database, topology; `?vrf=NAME` as for `/api/ospf` |
 | `/api/bfd` | BFD sessions and counters |
 | `/api/ip-sla` | `ip sla` operations: type, target, VRF, state (`pending`, `active`, `finished`), latest RTT, return code and error, successes, failures, `life_left` (-1 forever) |
 | `/api/static` | Static route lines of a table (`?vrf=NAME`): each `line` as configured, `active`, and `down`, the reason it is not used |
