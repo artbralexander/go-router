@@ -676,8 +676,10 @@ interface wg0
 ```
 
 Create the private key first with `crypto key generate wireguard HOME`.
-`wireguard mtu` changes the inner MTU. See [wireguard.md](wireguard.md) for
-every command, routing, keys and troubleshooting.
+`wireguard mtu` changes the inner MTU. `wireguard vrf NAME` sends the encrypted
+packets through a VRF's table, for an Internet uplink that is in a VRF (the WireGuard
+mesh has `vrf NAME` in its block for the same). See [wireguard.md](wireguard.md) for
+every command, routing, keys, the underlay VRF and troubleshooting.
 
 ## Static routes
 

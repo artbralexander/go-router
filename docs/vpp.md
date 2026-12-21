@@ -322,8 +322,9 @@ GRE and WireGuard interfaces are forwarded by VPP when their source is VPP's:
   tunnel's `tunnel vrf`; the outer table is that VRF's. The key is supported. VPP copies
   the inner TTL, as Linux does by default; `tunnel ttl` is refused for a tunnel VPP
   carries. Changing the source, destination, key or VRF creates the tunnel again.
-- **WireGuard** goes to VPP when a VPP-forwarded port in the global table has an address
-  to send from: the one on a peer's subnet, else the first of the peers' IP version. The
+- **WireGuard** goes to VPP when a VPP-forwarded port in the underlay's table (`wireguard
+  vrf`, else the global table) has an address to send from; each peer is added with that
+  VRF's table as the table of its endpoint (`wireguard_peer_add_v2`'s `table_id`): the one on a peer's subnet, else the first of the peers' IP version. The
   listen port is the configured one, else 51820 + N for `wgN` (VPP needs one). Peers are
   added, changed and removed in place: the others keep their sessions. VPP picks a peer
   by the route's next hop, among the peers' allowed IPs; a route through the tunnel with
@@ -346,7 +347,10 @@ GRE and WireGuard interfaces are forwarded by VPP when their source is VPP's:
 - With IS-IS configured VPP also loads `osi`, which hands IS-IS frames to the mirrors,
   and `ppp`, without which `osi` fails to initialise ("ppp_plugin.so is not loaded" in
   `vpp.out`) and VPP exits at startup.
-- The WireGuard mesh's devices are the kernel's.
+- The WireGuard mesh's devices are the kernel's. With an underlay VRF (`vrf` in the mesh
+  block, or a plain tunnel the kernel carries) the kernel routes the encrypted packets
+  with a firewall mark and an ip rule ([wireguard.md](wireguard.md#underlay-in-a-vrf)),
+  so they leave through the VRF's port: through VPP when VPP forwards that port.
 
 ### PPPoE
 

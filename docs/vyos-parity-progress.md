@@ -94,10 +94,11 @@ Packet marks and ip rule preferences are allocated; set marks only with a mask
 | NAT, VRF translations (`nat_vrf.go`) | bit 27 + bits 0-15 (mask `0x0800ffff`) | 990 |
 | Policy routing (`pbr.go`) | bits 16-23 (mask `0x00ff0000`) | 500 + 2 per action (`ip policy rule-priority`) |
 | Multi-WAN (`mwan*.go`) | bits 24-26 (mask `0x07000000`) | 601-647; tables 1000301-1000307 |
-| Free (QoS did not need marks) | bits 28-31: ask the coordinator first | ask the coordinator |
+| WireGuard underlay VRF (`wg_underlay.go`) | bit 28 + bits 0-15 (the table id), matched with mask `0xf800ffff`; set only by WireGuard devices on their own packets | 970 |
+| Free (QoS did not need marks) | bits 29-31: ask the coordinator first | ask the coordinator |
 
 Known overlap: PBR uses 500 + 2 per action, so more than about 50 PBR actions reach 600 and
-share preferences with multi-WAN (and above 245 actions, NAT's 990). A shared preference does
+share preferences with multi-WAN (above 235 actions, the WireGuard underlay's 970, and above 245, NAT's 990). A shared preference does
 not break routing but leaves the order between those rules unspecified.
 
 nftables: a subsystem that needs its own rules uses its own table (for example

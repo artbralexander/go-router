@@ -45,6 +45,7 @@ type WGMeshConfig struct {
 	ContainerCode   int              `json:"container_subtlv,omitempty"`
 	ListenPort      int              `json:"listen_port,omitempty"` // wg-ctl, default 51820
 	SourceInterface string           `json:"source_interface,omitempty"`
+	VRF             string           `json:"vrf,omitempty"` // underlay VRF, "" the global table (wg_underlay.go)
 	Endpoints       []WGEndpointConf `json:"endpoints,omitempty"`
 	PathPreference  []string         `json:"path_preference,omitempty"`
 	ProbeInterval   int              `json:"probe_interval,omitempty"` // seconds, default 60
@@ -577,6 +578,8 @@ func addWGMeshGrammar(g map[string]*cliNode) {
 			param("<1-65535>", "Port (default 51820)").set(meshSet(func(m *WGMeshConfig, t []string) error { m.ListenPort = atoi(t[1]); return nil }))),
 		kw("source-interface", "Underlay (Internet) interface",
 			interfaceParam("Interface name").set(meshSet(func(m *WGMeshConfig, t []string) error { m.SourceInterface = t[1]; return nil }))),
+		kw("vrf", "Underlay VRF: where the mesh's encrypted packets are sent and received",
+			param("WORD", "VRF name").set(meshSet(func(m *WGMeshConfig, t []string) error { m.VRF = t[1]; return nil }))),
 		kw("endpoint", "Endpoints this site advertises",
 			kw("advertise", "Advertise an endpoint", endpoint("ipv4"), endpoint("ipv6")).many()),
 		kw("nat-traversal", "NAT traversal").set(func(b *iosB, t []string) error {
@@ -750,6 +753,9 @@ func renderWGMesh(w func(depth int, f string, a ...any), sep func(), m *WGMeshCo
 	}
 	if m.SourceInterface != "" {
 		w(1, "source-interface %s", m.SourceInterface)
+	}
+	if m.VRF != "" {
+		w(1, "vrf %s", m.VRF)
 	}
 	for _, ep := range m.Endpoints {
 		line := fmt.Sprintf("endpoint advertise %s %s", ep.Family, ep.Mode)

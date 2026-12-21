@@ -758,6 +758,9 @@ func (c *Config) validateServices() error {
 	if err := validateWireGuard(c); err != nil {
 		return err
 	}
+	if err := validateWGUnderlay(c); err != nil { // wg_underlay.go
+		return err
+	}
 	if err := c.validatePWEthers(); err != nil {
 		return err
 	}

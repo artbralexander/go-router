@@ -22,6 +22,10 @@ type wgIfStatus struct {
 	Problem    string           `json:"problem,omitempty"`
 	Peers      []wgIfPeerStatus `json:"peers,omitempty"`
 	Dataplane  string           `json:"dataplane,omitempty"` // "vpp": VPP carries it
+	// UnderlayVRF is "wireguard vrf"; FwMark the device's mark, which sends its packets
+	// to that VRF's table (wg_underlay.go)
+	UnderlayVRF string `json:"underlay_vrf,omitempty"`
+	FwMark      uint32 `json:"fwmark,omitempty"`
 }
 
 type wgIfPeerStatus struct {
@@ -51,7 +55,7 @@ func wireGuardStatus(c *Config, open func() (wgDataplane, error)) []wgIfStatus {
 				defer dp.Close()
 			}
 		}
-		st := wgIfStatus{Interface: ic.Name}
+		st := wgIfStatus{Interface: ic.Name, UnderlayVRF: ic.WireGuard.VRF}
 		var dev *wgDeviceState
 		err := openErr
 		if err == nil {
@@ -62,7 +66,7 @@ func wireGuardStatus(c *Config, open func() (wgDataplane, error)) []wgIfStatus {
 			out = append(out, st)
 			continue
 		}
-		st.PublicKey, st.ListenPort = base64.StdEncoding.EncodeToString(dev.PublicKey[:]), dev.ListenPort
+		st.PublicKey, st.ListenPort, st.FwMark = base64.StdEncoding.EncodeToString(dev.PublicKey[:]), dev.ListenPort, dev.FwMark
 		names := map[string]string{}
 		for _, p := range ic.WireGuard.Peers {
 			names[p.PublicKey] = p.Name

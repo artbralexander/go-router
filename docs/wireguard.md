@@ -54,10 +54,13 @@ Under `interface wgN` (N from 0 to 9999; the name must have this form):
 | `wireguard private-key NAME` | This router's key, from the key store. Required | none |
 | `wireguard listen-port <1-65535>` | UDP port to receive on. Set it on the end that others dial | random |
 | `wireguard mtu <68-65455>` | Inner MTU, at least 1280 with IPv6 | 1420 (kernel) |
+| `wireguard vrf NAME` | Underlay: the VRF the encrypted packets are sent and received in. See [Underlay in a VRF](#underlay-in-a-vrf) | the global table |
 | `wireguard peer NAME` | Enters the peer sub-mode; `no wireguard peer NAME` removes the peer | |
 
 `ip address`, `ipv6 address`, `vrf forwarding` and `description` work as on any
-other interface. `no interface wg0` removes the tunnel.
+other interface. `no interface wg0` removes the tunnel. `vrf forwarding` places the
+inside of the tunnel (its addresses and routes) in a VRF; `wireguard vrf` places the
+outside (the encrypted packets). The two are independent.
 
 In `wireguard peer NAME`:
 
@@ -68,6 +71,61 @@ In `wireguard peer NAME`:
 | `endpoint ADDRESS port PORT` | Where to reach the peer. IPv4 or IPv6 address, not a host name | learned from the peer's packets |
 | `persistent-keepalive <1-65535>` | Send a packet this often, so a NAT or firewall keeps the path open. 25 is usual | off |
 | `preshared-key NAME` | An extra symmetric key from the key store, the same on both ends | none |
+
+## Underlay in a VRF
+
+When the Internet uplink is in a VRF, for example a PPPoE session in `vrf definition
+internet`, `wireguard vrf internet` sends the tunnel's encrypted packets through that
+VRF's routing table and receives them there. The inside of the tunnel stays where `vrf
+forwarding` puts it (the global table by default).
+
+```
+vrf definition internet
+!
+interface pppoe0
+ vrf forwarding internet
+ source interface eth1.1000
+ ppp chap hostname user@isp.example
+!
+ip route vrf internet 0.0.0.0 0.0.0.0 pppoe0
+!
+interface wg10
+ ip address 192.168.10.2 255.255.255.0
+ wireguard private-key VULTR
+ wireguard vrf internet
+ wireguard peer vultr
+  public-key BASE64-PUBLIC-KEY
+  allowed-ips 0.0.0.0/0
+  endpoint 95.179.224.115 port 41820
+  persistent-keepalive 10
+```
+
+How it works. Kernel WireGuard cannot bind its socket to a VRF, so the router:
+
+- gives the device the firewall mark `0x10000000 | TABLE` (the VRF's table id), which
+  WireGuard puts on every encrypted packet and uses for its route lookup;
+- adds one ip rule per underlay VRF, IPv4 and IPv6, at preference 970:
+  `fwmark 0x100003e9/0xf800ffff lookup 1001` for a VRF with table 1001;
+- sets `net.ipv4.udp_l3mdev_accept` to 1, so the tunnel's socket receives packets that
+  arrive on an interface in a VRF (the setting covers IPv6 too).
+
+What to know:
+
+- The VRF needs a route to each peer's endpoint, usually a default route out of the
+  uplink, and the tunnel sends from the address the VRF's route chooses.
+- The VRF's table id must be at most 65535 (the default ids are).
+- The mark uses bit 28 and the table id in bits 0-15. NAT's VRF rules (bit 27),
+  policy routing (bits 16-23) and multi-WAN (bits 24-26) do not match it. `ip local
+  policy` (preference 500 and up) comes before the rule, so a local policy that matches
+  the tunnel's packets overrides it.
+- The ip rules are written only when the set of underlay VRFs changes: a reload does
+  not interrupt the tunnels. They stay over a daemon restart, as the devices do, and go
+  when no tunnel uses the VRF any more.
+- `show wireguard` names the underlay and the device's mark (`underlay: vrf internet
+  (fwmark 0x100003e9)`). A mark of `0x0` there means the device was not updated; see
+  [operations.md](operations.md#troubleshooting).
+- The WireGuard mesh has the same setting, `vrf NAME` in the `wireguard mesh` block
+  ([wg-mesh.md](wg-mesh.md#underlay-in-a-vrf)).
 
 ## Routes
 
@@ -114,6 +172,7 @@ router# show wireguard
 interface: wg0
   public key: 7Xo...=
   listening port: 51820
+  underlay: vrf internet (fwmark 0x100003e9)
 
   peer: laptop
     public key: Lk3...=
@@ -123,7 +182,10 @@ interface: wg0
     transfer: 5120 bytes received, 7340 bytes sent
 ```
 
-`show wireguard interface wg0` shows one interface. WireGuard is silent until
+`show wireguard interface wg0` shows one interface. The `underlay` line appears only
+with `wireguard vrf`.
+
+WireGuard is silent until
 there is traffic: `latest handshake: never` is normal on an idle tunnel without
 `persistent-keepalive`.
 
@@ -131,7 +193,7 @@ there is traffic: `latest handshake: never` is normal on an idle tunnel without
 
 ```json
 {"name":"wg0","addresses":["10.9.0.1/24"],
- "wireguard":{"private_key":"HOME","listen_port":51820,"peers":[
+ "wireguard":{"private_key":"HOME","listen_port":51820,"vrf":"internet","peers":[
   {"name":"laptop","public_key":"Lk3...=","allowed_ips":["10.9.0.2/32"],
    "endpoint":"203.0.113.5:51820","keepalive":25,"preshared_key":"LINK"}]}}
 ```
@@ -148,8 +210,9 @@ there is traffic: `latest handshake: never` is normal on an idle tunnel without
   an `endpoint` is unreachable until it makes a new handshake: within about 15
   seconds once it sends traffic, and up to about two minutes if it only sends
   keepalives.
-- The encrypted packets always use the default VRF's routing table. `vrf
-  forwarding` places only the inner side of the tunnel in a VRF.
+- The encrypted packets use the global routing table unless `wireguard vrf` names
+  another ([Underlay in a VRF](#underlay-in-a-vrf)). `vrf forwarding` places only the
+  inner side of the tunnel in a VRF.
 - `listen-port` is opened automatically under `input-policy drop`. Traffic that
   arrives through the tunnel is filtered like traffic on any interface.
 - A tunnel whose key has gone missing is left out at startup and logged
@@ -161,7 +224,8 @@ there is traffic: `latest handshake: never` is normal on an idle tunnel without
 ## With the VPP dataplane
 
 With `dataplane vpp`, VPP carries a WireGuard interface when one of its ports in the
-global table has an address to send from ([vpp.md](vpp.md#tunnels-in-vpp)):
+underlay's table (the `wireguard vrf`, else the global table) has an address to send
+from ([vpp.md](vpp.md#tunnels-in-vpp)):
 
 - The tunnel is VPP's, and Linux has a TUN device of the same name (`wg0`) for the
   router's own traffic. `ip link` shows no WireGuard device, and `wg show` knows nothing
@@ -170,6 +234,11 @@ global table has an address to send from ([vpp.md](vpp.md#tunnels-in-vpp)):
   not) instead of the latest handshake and the byte counts, which VPP does not keep per
   peer. `show dataplane vpp interfaces` has the tunnel's counters.
 - Without `listen-port`, the port is 51820 + N for `wgN` rather than a random one.
+- With `wireguard vrf`, each peer is added with the VRF's table as the table its
+  endpoint is reached in. When no VPP port in that VRF has an address (a PPPoE uplink,
+  which the kernel forwards), the tunnel stays a kernel device, uses the mark and ip
+  rule above, and `show dataplane` gives the reason `no VPP port in vrf NAME has an
+  address to send from`.
 - Peers change in place, as with the kernel. A change of the private key, the listen
   port or the address the tunnel sends from creates the tunnel again, and every peer
   makes a new handshake.

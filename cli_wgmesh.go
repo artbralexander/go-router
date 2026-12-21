@@ -11,11 +11,19 @@ type wgPaths struct {
 	Paths    []wgPathStatus
 	Rejected uint64
 	Problem  string
+	// Underlay is the mesh's "vrf" (wg_underlay.go), FwMark its devices' mark
+	Underlay string `json:",omitempty"`
+	FwMark   uint32 `json:",omitempty"`
 }
 
 func (m *wgMesh) status() wgPaths {
 	v := m.view.Load()
-	st := wgPaths{Paths: slices.Clone(v.paths), Rejected: m.rejected.Load(), Problem: v.problem}
+	st := wgPaths{Paths: slices.Clone(v.paths), Rejected: m.rejected.Load(), Problem: v.problem, FwMark: m.underlay.Load()}
+	m.b.mu.Lock()
+	if m.cfg != nil && m.cfg.WGMesh != nil {
+		st.Underlay = m.cfg.WGMesh.VRF
+	}
+	m.b.mu.Unlock()
 	slices.SortFunc(st.Paths, func(a, b wgPathStatus) int {
 		if a.Device != b.Device {
 			return strings.Compare(a.Device, b.Device)
@@ -31,6 +39,9 @@ func (c *cliCtx) showWGPaths() error {
 		return err
 	}
 	fmt.Fprintf(c.out, "WireGuard mesh paths, rejected advertisements %d\n", st.Rejected)
+	if st.Underlay != "" {
+		fmt.Fprintf(c.out, "  Underlay vrf %s (fwmark %#x)\n", st.Underlay, st.FwMark)
+	}
 	if st.Problem != "" {
 		fmt.Fprintf(c.out, "  Idle: %s\n", st.Problem)
 	}

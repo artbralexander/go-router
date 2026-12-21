@@ -206,6 +206,33 @@ router bgp 4200000001
  exit-address-family
 ```
 
+### Underlay in a VRF
+
+When the Internet uplink is in a VRF (a PPPoE session or WAN port with `vrf
+forwarding internet`), name that VRF in the mesh block:
+
+```
+wireguard mesh
+ source-interface pppoe0
+ vrf internet
+ ...
+```
+
+The mesh's devices (`wg-ctl` and each `wg-VRF`) then send and receive their encrypted
+packets in that VRF's table, the same way as a plain WireGuard interface with `wireguard
+vrf` ([wireguard.md](wireguard.md#underlay-in-a-vrf)): each device carries the mark
+`0x10000000 | TABLE`, an ip rule at preference 970 sends the mark to the VRF's table,
+and `net.ipv4.udp_l3mdev_accept` is set. The overlay VRFs (`wireguard-overlay`) are
+unaffected: they are the inside of the tunnels.
+
+- If `source-interface` is in a VRF, `vrf` must name that VRF: the configuration is
+  refused otherwise (`source-interface pppoe0 is in vrf internet: add "vrf internet"`),
+  because the mesh would advertise an address its packets cannot leave from.
+- The VRF needs a route to the anchors and the other sites' endpoints, usually a
+  default route out of the uplink. Its table id must be at most 65535.
+- `show wireguard mesh paths` prints `Underlay vrf internet (fwmark 0x100003e9)`.
+- The mesh's BGP sessions run inside `wg-ctl`, so they need nothing else.
+
 ## Verify operation
 
 1. Run `show wireguard mesh` to check the local certificate, keys and endpoints.

@@ -356,10 +356,11 @@ func (r *Router) units(old, target *Config) []*unit {
 	wireguardUnit := &unit{name: "wireguard", class: classResource, deps: []string{"vpp"},
 		spec: func(c *Config) any {
 			type wg struct {
-				Name string
-				MTU  int
-				W    any
-				Mode string // "kernel", or "vpp SOURCE"
+				Name  string
+				MTU   int
+				W     any
+				Mode  string // "kernel", or "vpp SOURCE"
+				Table uint32 // of the underlay VRF (wg_underlay.go)
 			}
 			var out []wg
 			modes := vppTunnelModes(c)
@@ -370,7 +371,7 @@ func (r *Router) units(old, target *Config) []*unit {
 						src, _ := vppWGSource(c, ic.WireGuard)
 						mode = "vpp " + src.String()
 					}
-					out = append(out, wg{ic.Name, ic.MTU, ic.WireGuard, mode})
+					out = append(out, wg{ic.Name, ic.MTU, ic.WireGuard, mode, r.vrfTable(c, ic.WireGuard.VRF)})
 				}
 			}
 			return out
@@ -392,7 +393,8 @@ func (r *Router) units(old, target *Config) []*unit {
 		// removed (those VPP now carries included)
 		kernel := slices.DeleteFunc(slices.Clone(c.Interfaces), inVPP)
 		stop, err := startWireGuard(kernel, keys, execRunner,
-			func() (wgDataplane, error) { return newWGKernelAs(wgIfAlias) }, restarting.Load)
+			func() (wgDataplane, error) { return newWGKernelAs(wgIfAlias) }, restarting.Load,
+			func(vrf string) uint32 { return r.vrfTable(c, vrf) })
 		if err != nil {
 			return fmt.Errorf("WireGuard: %w", err)
 		}
@@ -400,7 +402,7 @@ func (r *Router) units(old, target *Config) []*unit {
 			if !inVPP(ic) {
 				continue
 			}
-			t, err := vppWGTunnel(c, ic, keys)
+			t, err := vppWGTunnel(c, ic, keys, func(vrf string) uint32 { return r.vrfTable(c, vrf) })
 			if err != nil {
 				slog.Warn("WireGuard interface left out", "if", ic.Name, "err", err)
 				continue
@@ -422,6 +424,37 @@ func (r *Router) units(old, target *Config) []*unit {
 	}
 	same(wireguardUnit)
 	tunnels = append(tunnels, "wireguard")
+
+	// WireGuard over a VRF (wg_underlay.go): the ip rules that send the marked packets
+	// of WireGuard devices (plain and mesh) to their underlay VRF's table
+	same(&unit{name: "wg-underlay", class: classResource,
+		spec: func(c *Config) any {
+			var tables []uint32
+			for _, v := range wgUnderlayVRFs(c) {
+				tables = append(tables, r.vrfTable(c, v))
+			}
+			if len(tables) == 0 {
+				return nil
+			}
+			return tables
+		},
+		start: func(c *Config) error {
+			var tables []uint32
+			for _, v := range wgUnderlayVRFs(c) {
+				tables = append(tables, r.vrfTable(c, v))
+			}
+			// the unbound WireGuard sockets receive what arrives in a VRF
+			if err := writeSysctl("net/ipv4/udp_l3mdev_accept", "1"); err != nil {
+				slog.Warn("sysctl", "key", "net/ipv4/udp_l3mdev_accept", "err", err)
+			}
+			delete(r.st.stops, "wg-underlay")
+			r.onStop("wg-underlay", func() {
+				if !restarting.Load() { // devices outlive a restart, and so do their rules
+					_ = syncWGUnderlay(nil, runIP)
+				}
+			})
+			return syncWGUnderlay(tables, runIP)
+		}})
 
 	same(&unit{name: "layer2", class: classResource, deps: append([]string{"vpp"}, l2TunnelUnits(old, target)...), // after the tunnels that are bridge ports (tunnel_l2.go)
 		spec: func(c *Config) any {

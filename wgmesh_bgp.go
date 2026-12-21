@@ -73,6 +73,9 @@ type wgMesh struct {
 	settled map[*session]time.Time   // first exchange that saw each discovery session
 	cacheOK bool                     // the persisted cache has been read
 	wake    chan struct{}
+	// underlay is the firewall mark of the devices: the underlay VRF's (wg_underlay.go),
+	// 0 for the global table. Set by the unit before the worker reads it.
+	underlay atomic.Uint32
 }
 
 func (m *WGMeshConfig) trust() meshTrust {
