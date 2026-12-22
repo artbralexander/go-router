@@ -493,7 +493,7 @@ func (c *cliCtx) showBGP(fam, from string) error {
 	if err := c.get("/api/bgp/rib", &rib); err != nil {
 		return err
 	}
-	return c.showBGPTable(fam, from, rib)
+	return c.showBGPTable(fam, from, rib, from != "")
 }
 
 // showBGPAdj shows a neighbor's Adj-RIB-In (received-routes, before inbound
@@ -512,7 +512,7 @@ func (c *cliCtx) showBGPAdj(fam, addr, kind string) error {
 			rib[i].Best = false // status "*" only: these are pre-policy routes
 		}
 	}
-	if err := c.showBGPTable(fam, "", rib); err != nil {
+	if err := c.showBGPTable(fam, "", rib, true); err != nil {
 		return err
 	}
 	n := 0
@@ -525,7 +525,10 @@ func (c *cliCtx) showBGPAdj(fam, addr, kind string) error {
 	return nil
 }
 
-func (c *cliCtx) showBGPTable(fam, from string, rib []BGPRouteStatus) error {
+// showBGPTable prints the routes of one family. For the routes exchanged with one neighbor
+// (nbr), VPN families show the label and the extended communities instead of the weight:
+// whether the other side uses a VPN route depends on its route targets.
+func (c *cliCtx) showBGPTable(fam, from string, rib []BGPRouteStatus, nbr bool) error {
 	// A best BGP path that lost to another protocol in the routing table is "r" (RIB-failure).
 	// That applies to unicast paths only, checked against the table of the instance shown.
 	// VPN paths are never installed as they are (they are imported into VRFs), and a VPN
@@ -568,6 +571,8 @@ func (c *cliCtx) showBGPTable(fam, from string, rib []BGPRouteStatus) error {
 	lineNo := 1
 	if fam == "l2vpn-evpn" {
 		fmt.Fprintln(w, "   \tNetwork\tNext Hop\tLabel\tPath\tExtended Communities")
+	} else if vpn && nbr {
+		fmt.Fprintln(w, "   \tNetwork\tNext Hop\tLabel\tMetric\tLocPrf\tPath\tExtended Communities")
 	} else {
 		fmt.Fprintln(w, "   \tNetwork\tNext Hop\tMetric\tLocPrf\tWeight\tPath")
 	}
@@ -596,6 +601,8 @@ func (c *cliCtx) showBGPTable(fam, from string, rib []BGPRouteStatus) error {
 		rejected := r.Best && r.From != "local" && r.LeakedFrom == "" && selected[r.Prefix] != "" && selected[r.Prefix] != "bgp"
 		if fam == "l2vpn-evpn" {
 			fmt.Fprintf(w, " %s\t%s\t%s\t%s\t%s\t%s\n", bgpStatus(r, false), pfx, r.NextHop, r.Labels, path, r.ExtComm)
+		} else if vpn && nbr {
+			fmt.Fprintf(w, " %s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", bgpStatus(r, false), pfx, r.NextHop, r.Labels, r.MED, r.LocalPref, path, r.ExtComm)
 		} else {
 			fmt.Fprintf(w, " %s\t%s\t%s\t%s\t%s\t%s\t%s\n", bgpStatus(r, rejected), pfx, r.NextHop, r.MED, r.LocalPref, weight, path)
 		}

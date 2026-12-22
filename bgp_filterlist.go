@@ -158,7 +158,7 @@ func bgpPolicyShowFilters(fam string) []*cliNode {
 					keep = append(keep, r)
 				}
 			}
-			return c.showBGPTable(fam, "", keep)
+			return c.showBGPTable(fam, "", keep, false)
 		}))
 	}
 	out := []*cliNode{
