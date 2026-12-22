@@ -88,6 +88,7 @@ for r in ve-all ve-pe ve-rtc; do wait_for 30 "$r: the same prefix with the secon
 conf ve-go "no interface Loopback20" "router bgp 65000" "no address-family ipv4 vrf blue" "exit" "no vrf definition blue"
 check "vrf blue is gone" no sh -c 'docker exec ve-go bgprouter cli -c "show running-config" | grep -q "vrf definition blue"'
 for r in ve-all ve-pe ve-rtc; do wait_for 30 "$r: VRF removed, route withdrawn" lacks $r 65000:2 192.0.2.1/32 65000:1; done
+docker exec ve-rtc bgprouter cli -c "write memory" >/dev/null
 docker compose restart all pe rtc >/dev/null 2>&1
 wait_for 120 "neighbors restarted: sessions return" up
 for r in ve-all ve-rtc; do wait_for 60 "$r has 192.0.2.1/32" has $r 65000:1 192.0.2.1/32 65000:1; done
