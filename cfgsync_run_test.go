@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/rand"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -654,6 +655,43 @@ func TestCfgSyncRefusedUntilLocalPartIsFixed(t *testing.T) {
 	p.settle()
 	p.want(p.a, "in-sync", "")
 	p.has(p.b, "username ops ssh secret", true)
+}
+
+// Whatever an authenticated peer sends: no panic, and nothing but the shared sections
+// changes.
+func TestCfgSyncRejectsRandomMessages(t *testing.T) {
+	p := newCSPair(t, csShared, "")
+	p.settle()
+	local := func() string { return renderCfgTree(csSplit(p.b.r.config()).rest) }
+	was, h := local(), must(p.a.e.hello(context.Background()))
+	text := h.snap.parts.items["access-lists"]
+	var valid [][2]string
+	add := func(path string, v any) {
+		valid = append(valid, [2]string{path, string(must(json.Marshal(v)))})
+	}
+	add("state", h)
+	add("get", csGet{Items: []string{"access-lists", "nat"}})
+	add("save", csSave{Items: map[string]string{"access-lists": configHash(text)}})
+	for _, dry := range []bool{true, false} {
+		add("apply", csApply{Node: h.Node, Host: "r1", Texts: map[string]string{"access-lists": text + "access-list 9 permit 10.9.0.0 0.0.0.255\n"},
+			Expect: map[string]string{"access-lists": configHash(text)}, Seq: map[string]uint64{"access-lists": 99}, Force: true, Manual: true, DryRun: dry})
+	}
+	before, rng, handler := recoveredPanics.Load(), rand.New(rand.NewSource(1)), p.b.e.handler()
+	for i := 0; i < 1500; i++ {
+		v := valid[i%len(valid)]
+		b := mutate(rng, []byte(v[1]))
+		if i%7 == 0 {
+			b = make([]byte, rng.Intn(64))
+			rng.Read(b)
+		}
+		handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/v1/"+v[0], bytes.NewReader(b)))
+		if recoveredPanics.Load() != before {
+			t.Fatalf("%s panicked on %q", v[0], b)
+		}
+	}
+	if now := local(); now != was {
+		t.Fatalf("the peer changed local settings:\n%s", strings.Join(contextualDiff(was, now, false), "\n"))
+	}
 }
 
 func must[T any](v T, err error) T {
