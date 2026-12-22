@@ -3909,7 +3909,7 @@ router bgp 65001
  neighbor 192.0.2.2 route-map TO-UPSTREAM out
 ```
 
-Define both route-maps before using this example. The three BGP switches default off. Their JSON fields are `ebgp_requires_policy`, `rpki_cache` (one IP:port, bracket an IPv6 address), and `rpki_reject_invalid`. A cache alone monitors origins. Rejection requires a cache. `ebgp-requires-policy` and `reject-invalid` require a BGP restart; caches are added and removed in place (below).
+Define both route-maps before using this example. The three BGP switches default off. Their JSON fields are `ebgp_requires_policy`, `rpki_cache` (one IP:port, bracket an IPv6 address), and `rpki_reject_invalid`. A cache alone monitors origins, and a route-map can use the state (`match rpki`, below). Rejection requires a cache. `ebgp-requires-policy` and `reject-invalid` require a BGP restart; caches are added and removed in place (below).
 
 ### More than one RPKI cache
 
@@ -3922,6 +3922,40 @@ router bgp 65001
 ```
 
 `bgp rpki server tcp ADDR port PORT [preference <1-255>]` adds a cache; repeat it for more. Lower preference wins; without `preference` it is 1, and `bgp rpki cache IP:port` is the same as a server of preference 1. The router keeps an RTR session to every cache. It validates against the union of the records of all synchronized caches that share the best preference (RFC 8210 section 10). When every cache of that preference is down, the next preference takes over at once; when none is connected, it keeps using the best preference whose data has not passed its Expire Interval. JSON: `rpki_servers`, a list of `{"address", "port", "preference"}`. Adding, removing or re-preferencing a cache changes only that cache's session; no BGP session resets, and routes whose validation state changes are evaluated again. `show ip bgp rpki servers` shows which caches are in use.
+
+### BGP roles and ASPA path validation
+
+```
+router bgp 65001
+ bgp rpki server tcp 192.0.2.10 port 3323
+ bgp rpki aspa validate
+ bgp rpki aspa reject-invalid
+ neighbor 192.0.2.1 remote-as 65010
+ neighbor 192.0.2.1 local-role customer
+ neighbor 192.0.2.5 remote-as 65020
+ neighbor 192.0.2.5 local-role provider strict-mode
+!
+route-map FROM-PEER deny 10
+ match aspa invalid
+route-map FROM-PEER permit 20
+ match rpki valid
+ match aspa unknown
+ set local-preference 110
+```
+
+| Command | Meaning |
+|---|---|
+| `neighbor X local-role provider\|customer\|peer\|rs-server\|rs-client [strict-mode]` | What this router is toward the neighbor (RFC 9234). The neighbor's announced role must fit, and routes are marked and filtered with the Only to Customer attribute. `strict-mode` refuses a neighbor that announces no role. External neighbors, peer groups and session templates, also in VRFs. Changing it resets the session. Default: none. JSON: `local_role`, `local_role_strict` |
+| `bgp rpki aspa validate` | Validate the AS paths of neighbors with a `local-role` against ASPA records. The caches are asked for RTR version 2. JSON: `aspa_validate` |
+| `bgp rpki aspa reject-invalid` | Validate, and do not use invalid paths. Works without the `validate` line. JSON: `aspa_reject_invalid` |
+| `match rpki valid\|invalid\|not-found` | Route-map clause: the origin validation state. JSON: `rpki` in `match` |
+| `match aspa valid\|invalid\|unknown` | Route-map clause: the path validation state. JSON: `aspa` in `match` |
+
+All of it is off by default, and `no` in front of a line removes it. The two `match` clauses are for the
+route-maps of BGP neighbors (`in`, `out`, advertise-map); a route that was not validated, such as a local or redistributed one, has no state
+and matches none of them. The `aspa` lines are applied without a session reset. What the
+results mean: [routing.md](routing.md#bgp-roles-and-only-to-customer) and
+[routing.md](routing.md#aspa-path-validation).
 
 The policy requirement applies separately to each direction on external neighbors, including route servers. A route-map satisfies its direction. A prefix-list counts only for address families on which prefix filters run. Synthetic defaults also require export policy. Confederation members and iBGP are exempt. Existing sessions can be Established with no exchanged routes when a policy is missing.
 

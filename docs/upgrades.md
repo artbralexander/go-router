@@ -335,3 +335,19 @@ now follow the RFCs, IOS and FRR:
   routes that stayed inside the NSSA may appear outside. Filter them with a `route-map`
   on the `redistribute` line if that is not wanted.
 - **IS-IS** links with metric 16777215 and prefixes above 0xFE000000 are not used.
+
+### RPKI caches and the Only to Customer attribute
+
+**Changed after 0.3.0.** Configurations load unchanged, and roles and ASPA validation are
+off until configured. Differences for a router that uses neither:
+
+- **The first cache validates old routes.** Routes learned before `bgp rpki cache` or `bgp rpki server`
+  was configured are validated now (route refresh or stored routes, no session reset).
+  Before, they stayed without a state until the neighbor sent them again; with
+  `reject-invalid`, invalid ones among them now disappear. Removing the last cache clears the states the same way.
+- **A protocol error of a cache ends the use of its records at once** (RFC 8210 section 12), and the next
+  preference takes over. Before, the last good records stayed until they expired. A lost
+  connection still keeps them.
+- **RTR version 0** is tried when a cache does not speak version 1. Such a cache failed before.
+- **The Only to Customer attribute (35)** is known now: it is shown and passed on without the
+  Partial flag being added. A malformed one makes the route withdrawn, as RFC 9234 requires; before it was passed on unread.

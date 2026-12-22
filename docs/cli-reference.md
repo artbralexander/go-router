@@ -220,7 +220,18 @@ See [multi-wan.md](multi-wan.md) and [vrrp.md](vrrp.md).
 | `show ip bgp A.B.C.D/M` | Exact prefix; the best path says why it won, as FRR does: `best (AS Path)`, `best (Local Pref)`, ... ([routing.md](routing.md#best-path)) |
 | `show ip bgp A.B.C.D/M longer-prefixes` | The prefix and the more specific routes it covers |
 | `show ip bgp regexp LINE` | Paths whose AS path matches the regular expression (`_` matches a delimiter, as in as-path lists) |
-| `show ip bgp rpki servers` | Each RPKI cache: preference, state (synchronized, connecting, stale: down with unexpired data, expired), whether its records are in use, serial, record count, last sync and last error; then the number of records BGP validates against |
+| `show ip bgp rpki servers` | Each RPKI cache: preference, state (synchronized, connecting, stale: down with unexpired data, expired), whether its records are in use, serial, record count, last sync and last error; with ASPA validation also the RTR version and the ASPA records of each cache; then the number of records BGP validates against |
+| `show ip bgp rpki aspa` | ASPA path validation ([routing.md](routing.md#aspa-path-validation)): off, marking or rejecting; records in use; received paths by result; external neighbors that are not validated because they have no `local-role` |
+| `show ip bgp rpki aspa records` | Every ASPA record in use: customer AS and its providers (`none (AS 0)`: it declares to have none) |
+| `show ip bgp rpki aspa customer <1-4294967295>` | The record of one customer AS |
+| `show ip bgp rpki aspa route A.B.C.D/M` | Explains each received path of the prefix, used or not: result, procedure, the reason, every hop with what the records say, and the ramp lengths of the draft |
+| `show ip bgp rpki aspa route X:X::X/M` | The same for an IPv6 prefix |
+| `show ip bgp rpki aspa path provider LINE` | Validates an AS path typed by hand (nearest AS first), as if received from a customer |
+| `show ip bgp rpki aspa path rs-server LINE` | As if received from a route server client |
+| `show ip bgp rpki aspa path rs-client LINE` | As if received from a route server |
+| `show ip bgp rpki aspa path customer LINE` | As if received from a provider (downstream procedure) |
+| `show ip bgp rpki aspa path peer LINE` | As if received from a lateral peer |
+| `show ip bgp leaks` | Received routes that are route leaks: refused by the Only to Customer attribute (RFC 9234), or with an invalid ASPA path; with neighbor, path, whether they are used, and the reason |
 | `show ip bgp template peer-session` | Every BGP session template (`Template:NAME`): what it inherits, its own commands (`Locally configured session commands:`), those it inherits (`Inherited session commands:`) and the neighbors and templates that use it (`Used by:`). From the configuration (`/api/config`) |
 | `show ip bgp template peer-session WORD` | One session template |
 | `show ip bgp template peer-policy` | Every BGP policy template, as for session templates, with the inherited policy templates and their sequence numbers |
@@ -264,6 +275,17 @@ See [multi-wan.md](multi-wan.md) and [vrrp.md](vrrp.md).
 | `show bgp ipv4 unicast dampened-paths` | Display paths suppressed due to dampening |
 | `show bgp ipv4 unicast flap-statistics` | Display flap statistics of routes |
 | `show bgp ipv4 unicast rpki servers` | Same as `show ip bgp rpki servers` |
+| `show bgp ipv4 unicast rpki aspa` | Same as `show ip bgp rpki aspa` |
+| `show bgp ipv4 unicast rpki aspa records` | Same as `show ip bgp rpki aspa records` |
+| `show bgp ipv4 unicast rpki aspa customer <1-4294967295>` | Same as `show ip bgp rpki aspa customer <1-4294967295>` |
+| `show bgp ipv4 unicast rpki aspa route A.B.C.D/M` | Same as `show ip bgp rpki aspa route A.B.C.D/M` |
+| `show bgp ipv4 unicast rpki aspa route X:X::X/M` | Same as `show ip bgp rpki aspa route X:X::X/M` |
+| `show bgp ipv4 unicast rpki aspa path provider LINE` | Same as `show ip bgp rpki aspa path provider LINE` |
+| `show bgp ipv4 unicast rpki aspa path rs-server LINE` | Same as `show ip bgp rpki aspa path rs-server LINE` |
+| `show bgp ipv4 unicast rpki aspa path rs-client LINE` | Same as `show ip bgp rpki aspa path rs-client LINE` |
+| `show bgp ipv4 unicast rpki aspa path customer LINE` | Same as `show ip bgp rpki aspa path customer LINE` |
+| `show bgp ipv4 unicast rpki aspa path peer LINE` | Same as `show ip bgp rpki aspa path peer LINE` |
+| `show bgp ipv4 unicast leaks` | Same as `show ip bgp leaks` |
 | `show bgp ipv4 unicast template peer-session` | Same as `show ip bgp template peer-session` |
 | `show bgp ipv4 unicast template peer-session WORD` | Same as `show ip bgp template peer-session WORD` |
 | `show bgp ipv4 unicast template peer-policy` | Same as `show ip bgp template peer-policy` |
@@ -873,7 +895,9 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/vrfs` | VRFs and their routes |
 | `/api/bgp/neighbors` | BGP neighbors and session state. `malformed_updates` and `discarded_attributes` count what RFC 7606 error handling did since the daemon started (left out while 0); `show bgp neighbors` prints them as `Malformed updates`. `oversize_routes` counts routes not advertised to the neighbor because their attributes do not fit in a message. |
 | `/api/keychains` | Key chains with their keys' state (`send_valid`, `accept_valid`, `send_active`); no key strings. |
-| `/api/bgp/rpki` | `show ip bgp rpki servers`: `servers` (`address`, `preference`, `state`, `in_use`, `session_id`, `serial`, `records`, `last_sync`, `expires`, `error`) and `vrps` |
+| `/api/bgp/rpki` | `show ip bgp rpki servers`: `servers` (`address`, `preference`, `state`, `in_use`, `session_id`, `serial`, `records`, `last_sync`, `expires`, `error`, `rtr_version`, `aspa_records`), `vrps`, `aspa_records` (in use) and `aspa_enabled` |
+| `/api/bgp/aspa` | ASPA path validation: `enabled`, `reject_invalid`, `count` (records), `paths` (received paths by result), `no_role`. `?records=all` or `?customer=ASN` adds `records`, `?prefix=P` or `?path=ASNS&role=ROLE` adds `routes` with the explanation (`state`, `reason`, `hops`, ramps). 400 for a malformed query |
+| `/api/bgp/leaks` | `show ip bgp leaks`: the leaked routes, in the form of `routes` above |
 | `/api/bgp/rib/filtered?filter_list=N\|prefix_list=N\|route_map=N` | The Loc-RIB reduced to the paths one policy object permits (a route-map's sets applied); 400 when the object is not defined. |
 | `/api/bgp/rib` | BGP RIB (Loc-RIB). `inaccessible` marks a path left out of best path selection because its next hop is unreachable; `igp_metric` is the metric of the route to the next hop. |
 | `/api/bgp/received` | Routes received from a neighbor (Adj-RIB-In) |
@@ -1001,7 +1025,7 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/system/kron` | `show kron schedule`: per occurrence `name`, `schedule`, `next`, `done`, `runs`, `failures`, `last_run`, `last_result`, `last_output` |
 | `/metrics` | Prometheus text for the WireGuard mesh, only on the `metrics listen` address (not on the API socket). On the web listener, with `ip http metrics`: the router's metrics (monitoring.md) |
 
-When a BGP RPKI cache is configured, prefix detail includes the validation result on received unicast paths. The corresponding `/api/bgp/rib` field is `rpki` (valid, invalid or not-found). Rejected routes are absent from the accepted table.
+When a BGP RPKI cache is configured, prefix detail includes the validation result on received unicast paths. The corresponding `/api/bgp/rib` field is `rpki` (valid, invalid or not-found). Rejected routes are absent from the accepted table. With ASPA validation it also has the path's state, field `aspa` (valid, invalid or unknown). `only_to_customer` is the AS of the Only to Customer attribute. `/api/bgp/neighbors` has `role` (`local`, `strict`, `remote`, `leaks`) when either side has a BGP role.
 
 | Command | Purpose |
 |---|---|

@@ -1072,13 +1072,170 @@ Explicit single-hop and multi-hop override GTSM and AS-based selection. Strict m
 
 ### RPKI origin validation
 
-Use a trusted validating cache on loopback or an isolated management path. The router consumes validated prefix/ASN records over plain TCP (RTR v1, RFC 8210). The validator is responsible for signatures, repositories and trust anchors. BGP origin validation does not authenticate the whole path.
+Use a trusted validating cache on loopback or an isolated management path. The router consumes validated prefix/ASN records over plain TCP (RTR version 1, RFC 8210; version 2 with [ASPA](#aspa-path-validation); version 0, RFC 6810, when a cache knows nothing newer). The validator is responsible for signatures, repositories and trust anchors. BGP origin validation does not authenticate the whole path: a neighbor that leaks a route keeps the right origin. [Roles](#bgp-roles-and-only-to-customer) and [ASPA](#aspa-path-validation) are for that.
 
 For received IPv4 and IPv6 unicast routes, including labeled unicast, the router checks the origin AS before inbound policy. A covering record authorizing both origin and prefix length yields valid. A covered route with no authorization is invalid. AS zero never authorizes an origin. Routes without covering data are not-found. Only invalid routes are dropped by reject-invalid. This means routes can be accepted before initial sync and after cache expiry.
 
 With several caches (`bgp rpki server`), each has its own session and its own records. BGP validates against the union of the synchronized caches of the best (lowest) preference, so two caches of equal preference back each other up without either one's withdrawals hiding the other's records; when all of them are down the next preference is used, and when no cache is connected the best preference with unexpired data. The switch is immediate and only routes whose state changes are imported again. The log line `RPKI caches in use` names the caches after each change.
 
-A completed End-of-Data replaces the active records. Serial queries and notifications update them. Incomplete batches never replace the current snapshot. The router retains the received paths (including ADD-PATH IDs) for revalidation, so allow memory for a second route index, even for rejected paths. VPN and EVPN routes are outside the validation scope.
+A completed End-of-Data replaces the active records. Serial queries and notifications update them. Incomplete batches never replace the current snapshot. A lost connection leaves the data in use until its Expire Interval; a protocol error (malformed or inconsistent records, or an Error Report of the cache) ends its use at once, and the cache is sent an Error Report. A route-map can match the state with `match rpki valid|invalid|not-found`. The router retains the received paths (including ADD-PATH IDs) for revalidation, so allow memory for a second route index, even for rejected paths. VPN and EVPN routes are outside the validation scope.
+
+### BGP roles and Only to Customer
+
+A route leak is a route that goes where the business relation does not allow it: typically a
+customer with two providers passes the routes of one to the other. BGP roles (RFC 9234) stop
+this without any registry. Tell the router what it is toward an external neighbor:
+
+```
+router bgp 65001
+ neighbor 192.0.2.1 remote-as 65010
+ neighbor 192.0.2.1 local-role customer          ! 192.0.2.1 is our transit provider
+ neighbor 192.0.2.5 remote-as 65020
+ neighbor 192.0.2.5 local-role provider strict-mode
+```
+
+| `local-role` | We are | The neighbor must be |
+|---|---|---|
+| `provider` | its transit provider | `customer` |
+| `customer` | its customer | `provider` |
+| `peer` | a lateral peer | `peer` |
+| `rs-server` | a route server | `rs-client` |
+| `rs-client` | a client of its route server | `rs-server` |
+
+The keywords are FRR's. The role is off by default. Three things follow from it:
+
+- **The OPEN carries the role** (capability 9). If the neighbor announces one that does not
+  fit, the session does not come up: NOTIFICATION 2/11, Role Mismatch. A neighbor that
+  announces none is accepted, unless `strict-mode` is set. Changing the role resets the
+  session, because it is negotiated.
+- **Routes are marked** with the Only to Customer attribute (OTC, attribute 35), which says
+  from which AS on a route may only go down to customers. A route received from a provider,
+  peer or route server without it gets the neighbor's AS; a route sent to a customer, peer
+  or route server client without it gets ours (the `local-as` or confederation identifier the
+  neighbor knows us by).
+- **Leaks are refused.** A route with OTC is not sent to a provider, peer or route server. A
+  route that arrives with OTC from a customer or route server client, or from a peer with
+  another AS than the peer's, is a leak and not used.
+
+This applies to IPv4 and IPv6 unicast on external sessions, in VRFs too; not to labeled
+unicast, VPN or EVPN routes, iBGP or confederation members (`local-role` is refused there).
+The attribute travels unchanged through iBGP, so all border routers of an AS protect each
+other. No route-map changes it, because RFC 9234 forbids that. `route-server-client` goes with `rs-server`
+and `route-server` with `rs-client`.
+
+`show ip bgp leaks` lists the refused routes with the reason, `show ip bgp neighbors` both
+roles and the number of refused routes, `show ip bgp PREFIX` the attribute as `Only to customer: AS`.
+The log has `route leak refused` at most once a minute per session. Refused routes are kept
+in memory, only to be shown.
+
+A neighbor that is a provider for some prefixes and a peer for others has no single role: do
+not configure one (RFC 9234 section 6), or use one session per relation.
+
+### ASPA path validation
+
+An Autonomous System Provider Authorization is an RPKI record in which an AS lists its
+transit providers. With the records of the ASes on a path, a router can tell that a route climbed
+from customer to provider, descended, and then climbed again: a leak, or a forged path. It
+catches leaks that happened several ASes away and by networks without roles.
+
+Implemented: verification as in draft-ietf-sidrops-aspa-verification-34, records over RTR
+version 2 as in draft-ietf-sidrops-8210bis-31 (both of December 2026). These are drafts: the
+PDU layout changed between revisions, and a cache that implements an old one is refused with
+an error, not misread. Off by default.
+
+```
+router bgp 65001
+ bgp rpki server tcp 192.0.2.10 port 3323
+ bgp rpki aspa validate                 ! mark the paths
+ bgp rpki aspa reject-invalid           ! and do not use the invalid ones
+ neighbor 192.0.2.1 remote-as 65010
+ neighbor 192.0.2.1 local-role customer
+```
+
+**The role decides which procedure applies**, so only neighbors with a `local-role` are
+validated; `show ip bgp rpki aspa` lists the external neighbors without one.
+
+| Received from a | Our `local-role` | Procedure | The path may |
+|---|---|---|---|
+| customer, peer, route server client, route server | `provider`, `peer`, `rs-server`, `rs-client` | upstream | only climb from the origin to the neighbor |
+| provider | `customer` | downstream | climb, cross once, and descend to us |
+
+Every pair of neighboring ASes is looked up: the customer side's record lists the other AS
+(authorized), does not list it (not a provider), or does not exist. The result:
+
+- `valid`: the records prove the path is as it should be;
+- `invalid`: they prove it is not;
+- `unknown`: nothing is wrong, but records are missing.
+
+Details that matter:
+
+- The path checked is the one received, with repetitions (prepending) removed. For a neighbor
+  with 2-byte AS numbers AS4_PATH was merged before; an AS_TRANS (23456) that is left is an AS like any other,
+  normally without a record. Our own AS and `local-as` are not on that path.
+- A path with an AS_SET or confederation segment, an empty one, and one whose first AS is not
+  the neighbor's are invalid. A route server does not add its AS: with `rs-client` the first AS may be another.
+  Configure `neighbor X route-server` as well, or BGP itself refuses such paths.
+- A record with provider AS 0 says that the AS has no provider.
+- Only IPv4 and IPv6 unicast from external neighbors are validated: not iBGP, not
+  confederation members, not labeled unicast, and not the BGP instances of VRFs, which have no RPKI
+  configuration of their own.
+
+**Using the result.** `validate` only marks: `show ip bgp PREFIX` shows it, and a
+route-map can match it, inbound and outbound:
+
+```
+route-map FROM-PEER deny 10
+ match aspa invalid
+route-map FROM-PEER permit 20
+ match aspa unknown
+ set local-preference 90
+route-map FROM-PEER permit 30
+```
+
+`reject-invalid` keeps invalid paths out of best path selection, as `bgp rpki reject-invalid`
+does for origins; they stay in memory and return when the records change. The state is not
+sent to other routers and is not a best path criterion by itself. Start with `validate`, look at
+`show ip bgp leaks`, then reject.
+
+**Records.** With `aspa` configured the router asks each cache for version 2. A cache that
+answers with an error, in an older version, or by closing the connection is asked again in the older version at
+once and serves origins only; `show ip bgp rpki servers` says so. The rules for several
+caches are those of origin validation, by preference and as a union: an AS's providers are those
+any cache in use lists, and AS 0 counts only if no cache lists a real one. Without any record every path
+is `unknown` (one with an AS_SET is still invalid), so a missing cache never drops
+good routes.
+
+**Changes** of the records, and turning validation on or off, never reset a session. New
+records are checked against every stored path; only the routes whose state changes go through policy and best path
+again. Turning it on asks neighbors for their routes with route refresh, or uses the
+routes of `soft-reconfiguration inbound`. A neighbor that offers neither keeps its routes
+unvalidated until it is cleared, which the log says. Stale routes of a neighbor in graceful restart
+keep the state they had.
+
+**Cost.** Measured with `TestASPAFullTable`, 1,000,000 routes from one provider and 40,000
+records on a desktop PC: loading took 11.7 s instead of 10.9 s, revalidation after one changed
+record 0.8 s, after replacing every record 4.1 s (390,000 routes changed state). BGP processes nothing else in that
+time. The received paths are kept a second time, about 350 bytes a route; origin validation
+keeps the same copy, so with both there is one.
+
+**Finding the culprit.** `show ip bgp rpki aspa route PREFIX` explains every received path:
+
+```
+r1# show ip bgp rpki aspa route 198.51.100.0/24
+198.51.100.0/24 from 192.0.2.5 (AS 65020), not used
+  AS path: 65020 65099
+  ASPA: invalid (upstream procedure, our role: provider)
+  Reason: AS 65099 does not list AS 65020 as a provider, so AS 65020 did not get the route from a customer and must not pass it to a provider or peer
+    up   AS 65099 -> AS 65020: NOT an authorized provider
+    path length 2, up-ramp 1 to 1
+```
+
+`show ip bgp rpki aspa path ROLE LINE` does the same for a path typed by hand. An invalid
+result is a leak only if the record is right: an AS that forgot a new provider in its record makes its own routes
+invalid. Compare with `show ip bgp rpki aspa customer ASN`.
+
+Code: [aspa.go](../aspa.go), [bgp_role.go](../bgp_role.go), [rpki_rtr.go](../rpki_rtr.go). Lab:
+[lab/aspa](../lab/aspa/verify.sh) (FRR for the roles, caches of three RTR versions).
 
 ### FlowSpec
 
