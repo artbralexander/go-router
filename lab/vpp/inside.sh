@@ -646,6 +646,14 @@ check "after it, only the expected one (vpp exited: signal: killed)" no sh -c "t
 grep 'level=ERROR' /tmp/router.log | head -20 | sed 's/^/    error: /'
 grep -E 'WARN|ERROR' /tmp/router.log | head -20 | sed 's/^/    log: /'
 cli "show dataplane vpp fib" | sed 's/^/    /'
+
+echo "== An Ethernet segment moves EVPN to the kernel =="
+printf 'configure terminal\ninterface po1\nevpn ethernet-segment 1\nexit\nl2vpn evpn ethernet-segment 1\nidentifier type 3 system-mac 0200.0000.0a01\nend\n' | bgprouter cli >/dev/null
+wait_for 60 "show dataplane names the reason" sh -c 'bgprouter cli -c "show dataplane" | grep "^EVPN: kernel" | grep -q "Ethernet segments"'
+wait_for 90 "host7 reaches host8 through the kernel's VXLAN device" sh -c 'ip link show vxlan10100 && ip netns exec host7 ping -c 2 -W 2 10.150.0.8'
+printf 'configure terminal\ninterface po1\nno evpn ethernet-segment 1\nexit\nno l2vpn evpn ethernet-segment 1\nend\n' | bgprouter cli >/dev/null
+wait_for 90 "without the segment EVPN is back in VPP" sh -c 'bgprouter cli -c "show dataplane" | grep -q "^EVPN: VPP" && ip netns exec host7 ping -c 2 -W 2 10.150.0.8'
+
 # HOLD=1 keeps the lab up after the checks, for debugging:
 # docker run -d --privileged --network none -e HOLD=1 bgplab-vpp, then docker exec
 if [ -n "$HOLD" ]; then sleep infinity; fi

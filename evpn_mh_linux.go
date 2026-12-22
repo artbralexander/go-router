@@ -58,6 +58,8 @@ func (d *linuxEVPNDataplane) StartMH(ports []string) error {
 			d.detachFilter(idx)
 		}
 	}
+	// fails when there is no such table, as nearly always
+	_ = exec.Command("nft", "delete", "table", "ip", mhNFTTable).Run()
 	// next hops of a run that did not end cleanly; their FDB entries go with them
 	msgs, err := d.nl.dump(rtmGetNexthop, make([]byte, 8))
 	if err != nil {
