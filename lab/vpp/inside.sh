@@ -598,6 +598,15 @@ wait_for 90 "IPv6: withdrawn from VPP" sh -c "[ \$(bgprouter cli -c 'show datapl
 check "IPv6: VPP's FIB lost them" sh -c "! $V show ip6 fib 2001:db8:200::3e7/128 | grep -q host-veth2"
 check "no failed VPP writes" sh -c 'bgprouter cli -c "show dataplane vpp fib" | grep -q "Failed: *0"'
 
+echo "== Alerts leave through a VPP port =="
+mkdir -p /tmp/www/cgi-bin
+printf '#!/bin/sh\ncat >>/tmp/hook.log\necho >>/tmp/hook.log\nprintf "Content-Type: text/plain\\r\\n\\r\\nok"\n' >/tmp/www/cgi-bin/hook
+chmod +x /tmp/www/cgi-bin/hook
+ip netns exec peer busybox httpd -p 10.91.2.10:8099 -h /tmp/www
+bgprouter cli -c "configure terminal" -c "call-home" -c "hold-time 0" -c "group-delay 0" -c "profile LAB" \
+  -c "destination address http http://10.91.2.10:8099/cgi-bin/hook" -c "subscribe-to-alert-group all" -c end >/dev/null
+check "call-home test over the port's mirror" sh -c 'bgprouter cli -c "call-home test" | grep -q ": sent" && grep -q "Test message" /tmp/hook.log'
+
 echo "== VPP restart =="
 macs="$(portmac 1) $(portmac 2) $(portmac 3)"; t0=$(date +%s)
 logn=$(wc -l </tmp/router.log)
@@ -609,6 +618,7 @@ wait_for 30 "addresses back on the mirrors" sh -c 'ip addr show vpp1 | grep -q 1
 check "the ports keep their MAC addresses, which the neighbours have cached" [ "$(portmac 1) $(portmac 2) $(portmac 3)" = "$macs" ]
 wait_for 90 "OSPF comes back" sh -c 'bgprouter cli -c "show ip ospf neighbor" | grep -qi full'
 wait_for 60 "forwarding comes back" ip netns exec host1 ping -c 2 -W 2 10.99.0.1
+wait_for 60 "alert about VPP's crash, delivered once VPP forwards again" grep -q 'Component vpp has failed' /tmp/hook.log
 wait_for 30 "VRF forwarding comes back" ip netns exec host3 ping -c 2 -W 2 10.97.0.1
 wait_for 60 "OSPF in VRF red comes back" sh -c "bgprouter cli -c 'show ip ospf vrf red neighbor' | grep -qi full && $V show ip fib table 1001 10.97.5.1/32 | grep -q host-veth4"
 wait_for 30 "IPv6 addresses back in VPP" sh -c "$V show interface address | grep -q 2001:db8:91:1::1/64"

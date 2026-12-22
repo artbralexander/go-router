@@ -506,6 +506,7 @@ type DNSServer struct {
 	leases     func() map[string][]netip.Addr // DHCP client hostname -> addresses
 	leaseZone  *dnsZone
 	leaseAt    time.Time
+	leaseGen   uint64 // dhcpLeaseGen when the leases were read
 	leaseSig   string
 	limiter    *dnsLimiter
 	lstate     map[string]*dnsListener
@@ -729,13 +730,14 @@ func (d *DNSServer) allViews(p *dnsPlan) []viewSel {
 }
 
 // zones returns the static zone and the DHCP clients' zone, rebuilding the latter
-// when the leases changed (looked at once a second at most).
+// when the leases changed: at once after a change by the DHCP server, else (leases that
+// expire) looked at once a second at most.
 func (d *DNSServer) zones(p *dnsPlan) []*dnsZone {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	now := d.now()
-	if d.leases != nil && (d.leaseZone == nil || now.Sub(d.leaseAt) >= time.Second || now.Before(d.leaseAt)) {
-		d.leaseAt = now
+	now, gen := d.now(), dhcpLeaseGen.Load()
+	if d.leases != nil && (d.leaseZone == nil || gen != d.leaseGen || now.Sub(d.leaseAt) >= time.Second || now.Before(d.leaseAt)) {
+		d.leaseAt, d.leaseGen = now, gen
 		l := d.leases()
 		sig := fmt.Sprint(l)
 		if sig != d.leaseSig || d.leaseZone == nil {

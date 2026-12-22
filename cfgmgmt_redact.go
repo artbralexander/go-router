@@ -56,6 +56,11 @@ var secretLineRE = []*regexp.Regexp{
 	regexp.MustCompile(`^authentication (?:basic|header|query) \S+ (.+)$`),
 	regexp.MustCompile(`^ppp chap password (?:0 )?(\S+)$`),         // PPPoE client secret (pppoe_server.go)
 	regexp.MustCompile(`^enrollment protocol acme eab \S+ (\S+)$`), // PKI: ACME external account (ios_pki.go)
+	// alerts (callhome.go): the path of a webhook usually is its credential
+	regexp.MustCompile(`^mail-server \S+ .*\bpassword (\S+)$`),
+	regexp.MustCompile(`^destination address http [a-z]+://[^/\s]+/(\S+)$`),
+	regexp.MustCompile(`^destination http-header \S+ (.+)$`),
+	regexp.MustCompile(`^destination token (\S+)$`),
 }
 
 // secretFields are the same secrets in the model, by struct type and field.
@@ -82,6 +87,9 @@ var secretFields = map[reflect.Type][]string{
 	reflect.TypeOf(PPPUser{}):        {"Password"},             // PPPoE server users (pppoe_server.go)
 	reflect.TypeOf(PPPoEConfig{}):    {"Password"},             // PPPoE client secret (pppoe_server.go)
 	reflect.TypeOf(ACMEConfig{}):     {"EABKey"},               // PKI: ACME external account (acme_run.go)
+	reflect.TypeOf(CHMailServer{}):   {"Password"},             // alerts (callhome.go)
+	reflect.TypeOf(CHHTTP{}):         {"Path", "Token"},        // alerts: a webhook's path is its credential
+	reflect.TypeOf(CHHeader{}):       {"Value"},                // alerts
 }
 
 // redactLine returns a line with its secret replaced, and whether it had one.

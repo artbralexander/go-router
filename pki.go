@@ -720,6 +720,19 @@ func pkiTLSCertificate(name string, now time.Time) (tls.Certificate, error) {
 // pkiRoots are the certificates a trustpoint trusts: its CA certificates, or its own
 // certificate when it is self-signed and has none.
 func pkiRoots(name string) (*x509.CertPool, error) {
+	cas, err := pkiCAs(name)
+	if err != nil {
+		return nil, err
+	}
+	pool := x509.NewCertPool()
+	for _, c := range cas {
+		pool.AddCert(c)
+	}
+	return pool, nil
+}
+
+// pkiCAs are the CA certificates of a trustpoint; a self-signed certificate is its own.
+func pkiCAs(name string) ([]*x509.Certificate, error) {
 	tp, _, err := pkiLookup(name)
 	if err != nil {
 		return nil, err
@@ -734,11 +747,7 @@ func pkiRoots(name string) (*x509.CertPool, error) {
 	if len(cas) == 0 {
 		return nil, fmt.Errorf("trustpoint %s has no CA certificate: crypto pki import %s ca", name, name)
 	}
-	pool := x509.NewCertPool()
-	for _, c := range cas {
-		pool.AddCert(c)
-	}
-	return pool, nil
+	return cas, nil
 }
 
 // ---- status

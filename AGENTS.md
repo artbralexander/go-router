@@ -102,7 +102,7 @@ docker rm -f -v $lab
   `lab/test.sh` does it itself. A timing-sensitive check can still fail on a loaded
   machine, so rerun it before you treat it as a bug. A unit test that fails only under load
   is a bug of the test: fix its cause, do not raise its limit.
-- `go test` and unnamed `docker run --rm` containers need no private daemon.
+- `lab/gotest.sh` and unnamed `docker run --rm` containers need no private daemon.
 
 ## Document every feature
 
@@ -179,7 +179,7 @@ Describe what the feature does, when to use it, its defaults, and what can go wr
 ```sh
 gofmt -l .                       # must print nothing
 go vet . && GOOS=linux go vet .  # both platforms
-go test -count=1 .               # 2-3 min on a busy machine
+bash lab/gotest.sh -count=1 .    # 2-3 min on a busy machine
 docker compose up -d --build && bash lab/verify.sh   # when protocol or dataplane code changed
 ```
 
@@ -196,12 +196,17 @@ others before you finish.
 
 | Layer | Command | Time | Needs |
 |---|---|---|---|
-| Unit and in-process tests | `go test -count=1 .` | 2-3 min on a machine shared with other agents | Go only, any OS |
+| Unit and in-process tests | `bash lab/gotest.sh -count=1 .` | 2-3 min on a machine shared with other agents | Go only, any OS |
 | Linux and race detector | `docker run --rm -v "$(pwd -W):/src" -w /src golang:1.24 go test -race -count=1 .` | ~1-2 min (first run pulls the image) | Docker |
 | Lab against FRR | `docker compose up -d --build && bash lab/verify.sh` | checks ~3–4 min, plus the image build | Docker, Bash |
 
 ### Unit tests
 
+- **On Windows, never run `go test`, `go run` or a built `bgprouter.exe` directly.** Every
+  test run is a new program that listens on the network, and Windows interrupts the user with a
+  permission prompt each time. `bash lab/gotest.sh ARGS` is `go test ARGS` in a Linux container
+  (and plain `go test` on other systems); `lab/test.sh` uses it too. `go vet`, `go build` and
+  `gofmt` are fine. Do nothing else that asks for administrator rights either.
 - Everything is in package `main`, so `go test .` runs all of it. Use `-count=1`: cached
   results hide flaky tests.
 - **Keep the suite fast.** Most of its time is spent waiting, not computing.
@@ -513,6 +518,7 @@ which breaks TCP MD5 on kernels that have MPTCP.
 | [portsec.go](portsec.go), [ios_portsec.go](ios_portsec.go), [cli_portsec.go](cli_portsec.go) | Port security (`switchport port-security`), see [docs/layer2.md](docs/layer2.md#port-security): model, validation, the nftables table `bridge bgprouter_portsec` (a size-limited dynamic set per port), the poller that acts on violations (err-disable, log) and forgets addresses on link loss; grammar and rendering; `show port-security`, `clear port-security`. Lab: `lab/portsec.sh`, in the VM image with `SCRIPT=portsec.sh bash lab/qos-vm.sh` (needs the nftables bridge family). |
 | [pppoe_route.go](pppoe_route.go), [pppoe_route_test.go](pppoe_route_test.go) | The PPPoE client's default routes as RIB candidates (protocol `pppoe`, distance 19): follows the session, leaves a foreign kernel default alone (`claimRoute`), steps back for multi-WAN. What the route must not do (be leaked, originate a default, resolve next hops) is decided by `leakable`, `selectedBehindPPPoE` and `ribEntry.resolving`. Lab: `lab/pppoe-default.sh`. |
 | [languard_config.go](languard_config.go), [languard_bpf.go](languard_bpf.go), [languard_bind.go](languard_bind.go), [languard.go](languard.go), [languard_linux.go](languard_linux.go), [ios_languard.go](ios_languard.go), [cli_languard.go](cli_languard.go) | LAN guard (DHCP snooping, ARP inspection, IP/IPv6 source guard, RA guard, DHCPv6 guard, ND inspection), see [docs/lan-guard.md](docs/lan-guard.md): model, validation and the plan per port and VLAN; the eBPF tc program (generated, all enforcement); the binding table and what it learns from, its file; the runtime over a `guardBackend` (the tests' runs the program in the interpreter, and as root in the kernel too); maps, attachment and packet sockets; grammar, and VLAN lists that add up in a session (`guardListEdit`); show and clear. The program stays on the ports when the daemon crashes or restarts, and the kernel never expires a binding. Lab: `lab/languard/verify.sh`, in the VM image `lab/languard/vm.sh`. |
+| [callhome.go](callhome.go), [ios_callhome.go](ios_callhome.go), [callhome_collect.go](callhome_collect.go), [callhome_engine.go](callhome_engine.go), [callhome_send.go](callhome_send.go), [callhome_unit.go](callhome_unit.go) | Alerts by webhook and e-mail (`call-home`), see [docs/monitoring.md](docs/monitoring.md#alerts): model, validation and body templates; IOS XE grammar; the conditions read once a second (a new thing to watch is a `chCond` here; something without a state calls `callHome.note`, which never blocks); the engine (hold time, flapping, grouping, rate limit, queues, retries), driven by `tick` with simulated time in the tests; HTTP and SMTP delivery (error texts never carry secrets); unit, API and commands. Lab: `lab/alerts/verify.sh`. |
 | [sflow.go](sflow.go), [sflow_linux.go](sflow_linux.go), [sflow_unit.go](sflow_unit.go), [ios_sflow.go](ios_sflow.go) | sFlow v5 agent, see [docs/monitoring.md](docs/monitoring.md#sflow): model and validation, the portable XDR encoder and the cBPF sampling filter, the agent (samplers, counter polling, datagram batching); the `AF_PACKET` sampling socket; unit, `/api/sflow` and `show sflow`; NX-OS grammar. Lab: `lab/sflow.sh` (tcpdump as the decoder). |
 | [firewall_allow.go](firewall_allow.go) | The accept rules the router's own configuration needs under `input-policy drop` or a WAN zone. A new protocol or listener needs an entry here. Labs: `lab/firewall/verify.sh` (IPv4) and `verify6.sh` (IPv6, and interfaces in a VRF). |
 | [pki.go](pki.go), [pki_api.go](pki_api.go), [ios_pki.go](ios_pki.go), [cli_pki.go](cli_pki.go), [pki_test.go](pki_test.go) | PKI, see [docs/pki.md](docs/pki.md): trustpoints, certificate validation and chains, RSA/EC key pairs in the key store (kinds `rsa`, `ec`), self-signed and local-CA issuing, CSRs, import; the `pki` unit publishes trustpoints to the web UI (`ip http secure-trustpoint`, certificate looked up per handshake) and TLS syslog (`trustpoint`, mutual TLS); enroll and import change the running configuration from beside the configuration API (`registerPKIChangeAPI`, outside the API read lock); IOS grammar with `crypto pki certificate chain` hex blocks; exec and show commands, and the PPPoE server's session commands. Lab: `lab/pki.sh`. |
@@ -522,7 +528,7 @@ which breaks TCP MD5 on kernels that have MPTCP.
 
 | [cfgdiff_test.go](cfgdiff_test.go), [cfgsweep_test.go](cfgsweep_test.go), [cfgstateful_test.go](cfgstateful_test.go), [cfgcover_test.go](cfgcover_test.go), [clikeep_test.go](clikeep_test.go), [overwrite_test.go](overwrite_test.go), [cli_regress_test.go](cli_regress_test.go), [testsupport_test.go](testsupport_test.go) | General configuration tests on a model of the router whose units are recorded instead of started (`newModelRig`, `freshState`); see [above](#general-tests-that-find-new-bugs-by-themselves). |
 | [ktruth_test.go](ktruth_test.go), [ktruth_linux_test.go](ktruth_linux_test.go), [lab/kernel](lab/kernel/run.sh) | Kernel truth: operations and their text form, random sequences, reduction and the comparable kernel state (portable); the routers in namespaces and the snapshots (Linux, root). |
-| [lab/test.sh](lab/test.sh), [lab/lib.sh](lab/lib.sh), [lab/slot.sh](lab/slot.sh), [lab/watch.sh](lab/watch.sh) (machine stalls next to failures, the FRR startup race; tested by `lab/watch-test.sh`), [lab/images.sh](lab/images.sh), [lab_images_test.go](lab_images_test.go), [.github/workflows/test.yml](.github/workflows/test.yml) | The suite runner, the helpers of the lab scripts (sections, evidence of failures), the queue for the machine's slots, the kept images, and a CI workflow that only runs by hand. |
+| [lab/test.sh](lab/test.sh), [lab/gotest.sh](lab/gotest.sh) (`go test`, in a container on Windows), [lab/lib.sh](lab/lib.sh), [lab/slot.sh](lab/slot.sh), [lab/watch.sh](lab/watch.sh) (machine stalls next to failures, the FRR startup race; tested by `lab/watch-test.sh`), [lab/images.sh](lab/images.sh), [lab_images_test.go](lab_images_test.go), [.github/workflows/test.yml](.github/workflows/test.yml) | The suite runner, the helpers of the lab scripts (sections, evidence of failures), the queue for the machine's slots, the kept images, and a CI workflow that only runs by hand. |
 
 ## How things fit together
 

@@ -155,10 +155,17 @@ address-list AL4
 crypto pki trustpoint TP
  enrollment protocol acme url https://ca.example/directory
  enrollment protocol acme eab kid-1 ZWFic2VjcmV0ZWFic2VjcmV0
+call-home
+ mail-server mail.example.com priority 1 username router password mailsecret1
+ profile CHAT
+  destination address http https://hooks.example.com/hooksecret1
+  destination http-header X-Key hdrsecret1
+  destination token toksecret1
 `
 
 var secretValues = []string{"webpass1", "ospfmd5key", "isisifkey", "ospfsimp", "ospf6secret", "areasecret", "domainsecret", "bgppass1", "aokeysecret", "ldpsecret", "dHNpZ3NlY3JldHRzaWdzZWNyZXQ=", "backpass9", "kcsecret1",
-	"listsecret1", "listsecret2", "listsecret3 more", "listsecret4", "ZWFic2VjcmV0ZWFic2VjcmV0"}
+	"listsecret1", "listsecret2", "listsecret3 more", "listsecret4", "ZWFic2VjcmV0ZWFic2VjcmV0",
+	"mailsecret1", "hooksecret1", "hdrsecret1", "toksecret1"}
 
 func TestRedactionHidesEverySecret(t *testing.T) {
 	cfg, err := parseIOS(secretConfig)

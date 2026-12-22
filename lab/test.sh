@@ -43,7 +43,7 @@ wireguard|3|lab|600|plain WireGuard interfaces through the CLI
 wgmesh|3|lab|2400|WireGuard mesh; wgmesh:V6|CACHE|DIRECT|SHARED|ROTATE|FRR picks a variant, wgmesh:all runs all
 l2|3|lab|900|VLANs, trunks, SVIs, LACP, LLDP in one container
 services|3|lab|1800|loopback, GRE, VRF access, MTU, PPPoE, DHCPv6 labs
-containers|3|lab|3600|labs in one router container: interfaces, VRF membership, static routes and policy routing, monitoring, services in VRFs, address lists from URLs, the LAN guard; containers:NAME runs one (interfaces vrf routing monitoring svcvrf addrlist languard)
+containers|3|lab|3600|labs in one router container: interfaces, VRF membership, static routes and policy routing, monitoring, services in VRFs, address lists from URLs, the LAN guard, alerts; containers:NAME runs one (interfaces vrf routing monitoring svcvrf addrlist languard alerts)
 network|3|lab|7200|router services with real peers: multi-WAN, VRRP, HA, graceful restart, PPPoE, DHCP, prefix delegation, DNS, DNSSEC, tunnels, DMVPN, WireGuard in VRFs, QoS; network:NAME[,NAME] runs some (names in lab/test.sh)
 management|3|lab|2400|AAA, configuration management, diagnostics, PKI, ACME, system services, sFlow; management:NAME runs one (aaa acme cfgmgmt diag pki system sflow)
 interop|3|lab|5400|small FRR labs: addpath bfdecho bfdvrf bgp-keys bgp-lu bgp-unnumbered condadv confed igpinterop igpsecondary igpvrf ospf6auth ospf6nssa ospf6stub ospfauth ospfgr ospfunnum ospfvl parity peersource protocols4 vpnexport; interop:NAME runs one
@@ -197,6 +197,8 @@ trap 'echo interrupted >&2; exit 2' INT TERM
 if [ "${want[0]}" = unlock ]; then docker exec "$dind" rm -rf /lab.lock && echo "lock removed from $dind"; exit 0; fi
 
 # ---- Go suites -------------------------------------------------------------------
+# go test never runs on Windows itself: see lab/gotest.sh
+go() { if [ "$1" = test ]; then shift; bash lab/gotest.sh "$@"; else command go "$@"; fi; }
 # gotest LOGDIR ARGS...: go test -json, with a readable log and the failures' output
 gotest() {
   local d=$1; shift
@@ -360,7 +362,7 @@ s_containers() {
   ensure_image "$1" || return 2
   local l list=()
   set -- "$1" "${2//,/ }" # NAME,NAME runs several
-  for l in ${2:-interfaces vrf routing monitoring svcvrf addrlist languard}; do
+  for l in ${2:-interfaces vrf routing monitoring svcvrf addrlist languard alerts}; do
     case $l in
       interfaces) list+=("one_container interfaces/verify.sh") ;;
       vrf) list+=("one_container interfaces/vrf.sh") ;;
@@ -370,6 +372,7 @@ s_containers() {
       svcvrf) list+=("bash lab/svcvrf/verify.sh") ;;
       addrlist) list+=("bash lab/addrlist/verify.sh") ;;
       languard) list+=("bash lab/languard/verify.sh") ;;
+      alerts) list+=("SKIP_BUILD=1 bash lab/alerts/verify.sh") ;;
       *) echo "unknown container lab: $l"; return 3 ;;
     esac
   done
