@@ -1,0 +1,661 @@
+package main
+
+// IPsec at run time (docs/ipsec.md): the XFRM interfaces of the tunnels, the sockets of
+// IKE, the unit that keeps the engine (ike_sa.go) in step with the configuration, and
+// what keeps protected traffic from leaving in clear.
+//
+// A tunnel is an XFRM interface: the kernel encrypts whatever is routed into it with the
+// SA of its interface ID, and drops it when there is none. So while the interface exists
+// nothing goes out in clear. The two cases without it are covered by keeping it when the
+// daemon stops for a restart, and by guard routes (ipsec_status.go) when it is replaced.
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/netip"
+	"runtime"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+const (
+	ipsecAlias    = "bgprouter:ipsec"
+	ipsecTick     = 200 * time.Millisecond
+	ipsecMTUCheck = 5 * time.Second
+	ipsecOuterMTU = 1500 // a larger outer MTU is seldom that of the whole path
+)
+
+// ---------------------------------------------------------------- interfaces
+
+type xfrmLink struct {
+	Alias string
+	IfID  uint32
+	Link  string
+	MTU   int
+}
+
+// parseXfrmLinks reads "ip -j -d link show type xfrm".
+func parseXfrmLinks(b []byte) (map[string]xfrmLink, error) {
+	var raw []struct {
+		Name  string `json:"ifname"`
+		Alias string `json:"ifalias"`
+		Link  string `json:"link"`
+		MTU   int    `json:"mtu"`
+		Info  struct {
+			Kind string `json:"info_kind"`
+			Data struct {
+				IfID any `json:"if_id"`
+			} `json:"info_data"`
+		} `json:"linkinfo"`
+	}
+	if len(strings.TrimSpace(string(b))) == 0 {
+		return nil, nil
+	}
+	if err := json.Unmarshal(b, &raw); err != nil {
+		return nil, fmt.Errorf("ip link output: %w", err)
+	}
+	out := map[string]xfrmLink{}
+	for _, r := range raw {
+		if r.Info.Kind != "xfrm" {
+			continue
+		}
+		l := xfrmLink{Alias: r.Alias, Link: r.Link, MTU: r.MTU}
+		switch v := r.Info.Data.IfID.(type) {
+		case string:
+			n, _ := strconv.ParseUint(v, 0, 32)
+			l.IfID = uint32(n)
+		case float64:
+			l.IfID = uint32(v)
+		}
+		out[r.Name] = l
+	}
+	return out, nil
+}
+
+func xfrmLinks(run l2Runner) (map[string]xfrmLink, error) {
+	out, err := run("ip", "-j", "-d", "link", "show", "type", "xfrm")
+	if err != nil {
+		return nil, fmt.Errorf("list ipsec interfaces: %w: %s", err, strings.TrimSpace(string(out)))
+	}
+	return parseXfrmLinks(out)
+}
+
+// ensureXfrmLink creates a tunnel's interface, or takes over the one an earlier run left.
+func ensureXfrmLink(name string, ifID uint32, fvrf string, mtu int, run l2Runner) error {
+	links, _ := xfrmLinks(run)
+	if l, ok := links[name]; ok {
+		if l.Alias == ipsecAlias && l.IfID == ifID && l.Link == fvrf {
+			return greLink(run, "set", "dev", name, "mtu", strconv.Itoa(mtu), "up")
+		}
+		if l.Alias != ipsecAlias {
+			return fmt.Errorf("interface %s exists and is not the router's", name)
+		}
+		if err := greLink(run, "delete", "dev", name); err != nil {
+			return err
+		}
+	}
+	args := []string{"add", "name", name, "type", "xfrm"}
+	if fvrf != "" {
+		args = append(args, "dev", fvrf)
+	}
+	if err := greLink(run, append(args, "if_id", strconv.FormatUint(uint64(ifID), 10))...); err != nil {
+		if strings.Contains(err.Error(), "Unknown device type") || strings.Contains(err.Error(), "not supported") {
+			err = fmt.Errorf("%w (the kernel needs CONFIG_XFRM_INTERFACE)", err)
+		}
+		return err
+	}
+	if err := greLink(run, "set", "dev", name, "alias", ipsecAlias, "mtu", strconv.Itoa(mtu), "up"); err != nil {
+		_ = greLink(run, "delete", "dev", name)
+		return err
+	}
+	return nil
+}
+
+func ipsecTunnels(c *Config) []string {
+	var out []string
+	for _, ic := range c.Interfaces {
+		if ic.GRE != nil && isIPsecMode(ic.GRE.Mode) {
+			out = append(out, ic.Name)
+		}
+	}
+	return out
+}
+
+// ipsecFixedMTU is the configured MTU of a tunnel, 0 when it follows the outer one.
+func ipsecFixedMTU(ic InterfaceConf) int {
+	if ic.GRE.MTU != 0 {
+		return ic.GRE.MTU
+	}
+	return ic.MTU
+}
+
+// startIPsecLink is the per-tunnel unit's start (units.go).
+func (r *Router) startIPsecLink(uname string, c *Config, ic *InterfaceConf) error {
+	name := ic.Name
+	mtu := ipsecFixedMTU(*ic)
+	if mtu == 0 {
+		x, err := ipsecConn(c, *ic, 0)
+		if err != nil {
+			return err
+		}
+		mtu = ipsecMTU(ipsecOuterMTU, x.Remote, x.ESP)
+	}
+	if err := ensureXfrmLink(name, ipsecIfIDs(c)[name], ic.GRE.VRF, mtu, execRunner); err != nil {
+		return fmt.Errorf("ipsec: %w", err)
+	}
+	r.onStop(uname, func() {
+		if ipsecHeld(name) {
+			return
+		}
+		if t := r.target; t != nil && slices.Contains(ipsecTunnels(t), name) {
+			// about to be made again, with another transport VRF
+			r.ipsecGuard([]string{name})
+		}
+		if err := greLink(execRunner, "delete", "dev", name); err != nil {
+			slog.Warn("ipsec cleanup", "if", name, "err", err)
+		}
+	})
+	return nil
+}
+
+// ---------------------------------------------------------------- stop and start
+
+// ipsecKept are the interfaces that outlive the daemon: the protected tunnels and the
+// VRFs they are in. Set while it stops for a restart.
+var ipsecKept atomic.Pointer[map[string]bool]
+
+func ipsecHeld(name string) bool {
+	m := ipsecKept.Load()
+	return m != nil && (*m)[name]
+}
+
+// ipsecHold prepares a stop that is not final: the interfaces stay, without SAs and so
+// dropping everything, and guards stand in for the routes that go with the daemon.
+func (r *Router) ipsecHold(c *Config) {
+	names := ipsecTunnels(c)
+	if len(names) == 0 || runtime.GOOS != "linux" {
+		return
+	}
+	keep := map[string]bool{}
+	for _, n := range names {
+		keep[n] = true
+	}
+	for _, ic := range c.Interfaces {
+		if keep[ic.Name] && ic.VRF != "" {
+			keep[ic.VRF] = true
+		}
+	}
+	r.ipsecGuard(names)
+	ipsecKept.Store(&keep)
+	slog.Info("ipsec: tunnel interfaces stay and drop what is routed to them until the router is back", "tunnels", len(names))
+}
+
+// ipsecGuard installs guards for everything routed through tunnels now.
+func (r *Router) ipsecGuard(names []string) {
+	via := map[int]bool{}
+	for _, n := range names {
+		if i, err := net.InterfaceByName(n); err == nil {
+			via[i.Index] = true
+		}
+	}
+	if len(via) == 0 {
+		return
+	}
+	list, err := ipsecGuardRoutes(via)
+	if err == nil {
+		err = ipsecSetGuards(list, true)
+	}
+	if err != nil {
+		slog.Error("ipsec: guard routes not installed: until its routes are back, traffic of the tunnels may follow other routes, unencrypted", "err", err)
+		return
+	}
+	ipsecGuardsAt.Store(time.Now().UnixNano())
+}
+
+// ipsecGuardsAt is when guards were last installed or found, 0 without any.
+var ipsecGuardsAt atomic.Int64
+
+func ipsecLiftGuards() {
+	ipsecGuardsAt.Store(0)
+	list, err := ipsecGuardsLeft()
+	if err == nil {
+		err = ipsecSetGuards(list, false)
+	}
+	if err != nil {
+		slog.Warn("ipsec: guard routes not removed", "err", err)
+	} else if len(list) > 0 {
+		slog.Info("ipsec: guard routes removed", "routes", len(list))
+	}
+}
+
+// ipsecStartup removes what an earlier run left and this configuration does not use.
+func ipsecStartup(c *Config) {
+	ipsecKept.Store(nil)
+	ipsecGuardsAt.Store(0)
+	want := ipsecTunnels(c)
+	if !xfrmInUse() && len(want) == 0 {
+		return
+	}
+	if n, err := cleanXFRM(); err != nil {
+		slog.Warn("ipsec cleanup", "err", err)
+	} else if n > 0 {
+		slog.Info("ipsec: removed the SAs and policies of an earlier run", "entries", n)
+	}
+	links, err := xfrmLinks(execRunner)
+	if err != nil {
+		slog.Debug("ipsec cleanup", "err", err)
+	}
+	for name, l := range links {
+		if l.Alias == ipsecAlias && !slices.Contains(want, name) {
+			if err := greLink(execRunner, "delete", "dev", name); err != nil {
+				slog.Warn("ipsec cleanup", "if", name, "err", err)
+			}
+		}
+	}
+	if len(want) == 0 {
+		ipsecLiftGuards()
+	} else {
+		ipsecGuardsAt.Store(time.Now().UnixNano())
+	}
+}
+
+// ---------------------------------------------------------------- the running daemon
+
+type ipsecSockKey struct {
+	dev  string
+	port uint16
+	v6   bool
+}
+
+type ipsecRunner struct {
+	engine *ikeEngine
+	binder *vrfBinder
+	close  func()
+
+	mu    sync.Mutex
+	socks map[ipsecSockKey]net.PacketConn
+	vrfs  svcVRFs
+	conns []ikeConnConf
+	fixed map[string]int       // configured MTU
+	info  map[string][2]string // profile, inside VRF
+	mtu   map[string]int
+	// replaced in tests
+	listen func(at netip.AddrPort, dev string, encap bool) (net.PacketConn, error)
+	run    l2Runner
+}
+
+func newIPsecRunner(k ipsecKernel, closeKernel func()) *ipsecRunner {
+	x := &ipsecRunner{close: closeKernel, socks: map[ipsecSockKey]net.PacketConn{}, mtu: map[string]int{}, listen: listenIPsec, run: execRunner}
+	x.engine = newIKEEngine(ikeEnv{Now: time.Now, Rand: rand.Reader, Send: x.send, Local: x.local, Kernel: k,
+		Log: slog.With("proto", "ikev2")})
+	return x
+}
+
+// configure takes over a configuration.
+func (x *ipsecRunner) configure(c *Config) error {
+	conns, err := ipsecConns(c)
+	if err != nil {
+		return err
+	}
+	x.mu.Lock()
+	x.conns, x.fixed, x.info = conns, map[string]int{}, map[string][2]string{}
+	x.vrfs = nil
+	for _, ic := range c.Interfaces {
+		if ic.GRE != nil && isIPsecMode(ic.GRE.Mode) {
+			x.fixed[ic.Name] = ipsecFixedMTU(ic)
+			x.info[ic.Name] = [2]string{ic.GRE.Protection, ic.VRF}
+			x.vrfs = appendUnique(x.vrfs, orStr(ic.GRE.VRF, svcVRFDefault))
+		}
+	}
+	vrfs := x.vrfs
+	x.mu.Unlock()
+	if len(vrfs) > 1 && vrfs.global() {
+		// one socket serves every table (svc_vrf.go)
+		if err := writeSysctl("net/ipv4/udp_l3mdev_accept", "1"); err != nil {
+			slog.Warn("sysctl", "key", "net/ipv4/udp_l3mdev_accept", "err", err)
+		}
+	}
+	if x.binder != nil {
+		x.binder.set(vrfs)
+	}
+	x.engine.Configure(conns, ikeGlobals{}.of(c.IPsec))
+	x.syncMTU()
+	return nil
+}
+
+// local finds the address of a tunnel source now.
+func (x *ipsecRunner) local(c *ikeConnConf) (netip.Addr, error) {
+	if a, err := netip.ParseAddr(c.Source); err == nil {
+		if ifaceOfAddr(a) == "" {
+			return netip.Addr{}, fmt.Errorf("%s is not an address of the router", a)
+		}
+		return a, nil
+	}
+	list, err := interfaceAddrs(c.Source)
+	if err != nil {
+		return netip.Addr{}, err
+	}
+	for _, a := range list {
+		if a.Is4() == c.Remote.Is4() && a.IsGlobalUnicast() {
+			return a, nil
+		}
+	}
+	return netip.Addr{}, fmt.Errorf("%s has no address for a tunnel to %s", c.Source, c.Remote)
+}
+
+// ifaceOfAddr names the interface that has an address, "" if none has; tests replace it.
+var ifaceOfAddr = func(a netip.Addr) string {
+	list, err := net.Interfaces()
+	if err != nil {
+		return ""
+	}
+	for _, i := range list {
+		as, err := i.Addrs()
+		if err != nil {
+			continue
+		}
+		for _, s := range as {
+			if p, err := netip.ParsePrefix(s.String()); err == nil && p.Addr().Unmap() == a {
+				return i.Name
+			}
+		}
+	}
+	return ""
+}
+
+// open is the binder's: the sockets of one device, both ports and both IP versions.
+func (x *ipsecRunner) open(dev string, failed func(error)) (func(), error) {
+	var opened []net.PacketConn
+	var keys []ipsecSockKey
+	closeAll := func() {
+		x.mu.Lock()
+		for i, k := range keys {
+			if x.socks[k] == opened[i] {
+				delete(x.socks, k)
+			}
+		}
+		x.mu.Unlock()
+		for _, c := range opened {
+			c.Close()
+		}
+	}
+	for _, k := range []ipsecSockKey{{dev, ikePort, false}, {dev, ikeNATTPort, false}, {dev, ikePort, true}, {dev, ikeNATTPort, true}} {
+		all := netip.IPv4Unspecified()
+		if k.v6 {
+			all = netip.IPv6Unspecified()
+		}
+		pc, err := x.listen(netip.AddrPortFrom(all, k.port), dev, k.port == ikeNATTPort)
+		if err != nil {
+			if k.v6 && !x.needs6() {
+				slog.Debug("ipsec: no IPv6 socket", "port", k.port, "err", err)
+				continue
+			}
+			closeAll()
+			return nil, fmt.Errorf("udp port %d: %w", k.port, err)
+		}
+		opened, keys = append(opened, pc), append(keys, k)
+	}
+	x.mu.Lock()
+	for i, k := range keys {
+		x.socks[k] = opened[i]
+	}
+	x.mu.Unlock()
+	for i, k := range keys {
+		go x.read(opened[i], k, failed)
+	}
+	return closeAll, nil
+}
+
+func (x *ipsecRunner) needs6() bool {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	return slices.ContainsFunc(x.conns, func(c ikeConnConf) bool { return c.Remote.Is6() })
+}
+
+func (x *ipsecRunner) read(pc net.PacketConn, k ipsecSockKey, failed func(error)) {
+	buf := make([]byte, 65536)
+	for {
+		n, from, err := pc.ReadFrom(buf)
+		if err != nil {
+			var ne net.Error
+			if errors.As(err, &ne) && ne.Timeout() || strings.Contains(err.Error(), "connection refused") || strings.Contains(err.Error(), "unreachable") {
+				continue // an ICMP error for something sent earlier
+			}
+			failed(err)
+			return
+		}
+		p := ikePacket{VRF: k.dev, Data: buf[:n]}
+		switch a := from.(type) {
+		case *svcAddr:
+			src := a.UDPAddr.AddrPort()
+			p.Remote, p.Local, p.VRF = netip.AddrPortFrom(src.Addr().Unmap(), src.Port()), netip.AddrPortFrom(a.local.Unmap(), k.port), a.vrf
+		case *net.UDPAddr: // tests
+			p.Remote, p.Local = a.AddrPort(), netip.AddrPortFrom(netip.IPv4Unspecified(), k.port)
+		}
+		if !p.Local.Addr().IsValid() {
+			continue
+		}
+		if k.port == ikeNATTPort {
+			if n < 4 || buf[0]|buf[1]|buf[2]|buf[3] != 0 {
+				continue // a keepalive, or ESP the kernel did not want
+			}
+			p.Data = buf[4:n]
+		}
+		p.Data = slices.Clone(p.Data)
+		x.engine.Input(p)
+	}
+}
+
+// send is called with the engine's lock held: it must not block or call back.
+func (x *ipsecRunner) send(p ikePacket) {
+	k := ipsecSockKey{p.VRF, p.Local.Port(), p.Local.Addr().Is6()}
+	to := &svcAddr{UDPAddr: net.UDPAddrFromAddrPort(p.Remote), local: p.Local.Addr(), vrf: p.VRF}
+	x.mu.Lock()
+	pc := x.socks[k]
+	if pc == nil { // the socket of all tables
+		k.dev = ""
+		if pc = x.socks[k]; pc != nil && p.VRF != "" {
+			if to.ifindex = vrfDeviceIndex(p.VRF); to.ifindex == 0 {
+				pc = nil
+			}
+		}
+	}
+	x.mu.Unlock()
+	if pc == nil {
+		slog.Debug("ipsec: no socket", "vrf", p.VRF, "port", p.Local.Port())
+		return
+	}
+	data := p.Data
+	switch {
+	case p.Keepalive:
+		data = []byte{0xff}
+	case p.Local.Port() == ikeNATTPort:
+		data = append(make([]byte, 4, 4+len(p.Data)), p.Data...)
+	}
+	if _, err := pc.WriteTo(data, to); err != nil {
+		slog.Debug("ipsec: send failed", "to", p.Remote, "err", err)
+	}
+}
+
+// syncMTU gives the tunnels that have no configured MTU the one that fits their outer
+// interface, which may change (PPPoE).
+func (x *ipsecRunner) syncMTU() {
+	if runtime.GOOS != "linux" {
+		return
+	}
+	x.mu.Lock()
+	conns, fixed := x.conns, x.fixed
+	x.mu.Unlock()
+	for _, c := range conns {
+		mtu := fixed[c.Name]
+		if mtu == 0 {
+			outer := ipsecOuterMTU
+			if a, err := x.local(&c); err == nil {
+				if i, err := net.InterfaceByName(ifaceOfAddr(a)); err == nil && i.MTU >= 576 {
+					outer = min(outer, i.MTU)
+				}
+			}
+			mtu = ipsecMTU(outer, c.Remote, c.ESP)
+		}
+		i, err := net.InterfaceByName(c.Name)
+		if err != nil {
+			continue
+		}
+		x.mu.Lock()
+		x.mtu[c.Name] = mtu
+		x.mu.Unlock()
+		if i.MTU != mtu {
+			if err := greLink(x.run, "set", "dev", c.Name, "mtu", strconv.Itoa(mtu)); err != nil {
+				slog.Warn("ipsec: mtu not set", "if", c.Name, "mtu", mtu, "err", err)
+			}
+		}
+	}
+}
+
+func (x *ipsecRunner) loop(ctx context.Context) error {
+	t := time.NewTicker(ipsecTick)
+	defer t.Stop()
+	next := time.Now().Add(ipsecMTUCheck)
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case now := <-t.C:
+			x.engine.Tick()
+			if now.Before(next) {
+				continue
+			}
+			next = now.Add(ipsecMTUCheck)
+			x.syncMTU()
+			if at := ipsecGuardsAt.Load(); at != 0 && now.UnixNano()-at > int64(ipsecGuardTime) {
+				ipsecLiftGuards()
+			}
+		}
+	}
+}
+
+func (x *ipsecRunner) status() IPsecStatus {
+	st := IPsecStatus{}
+	st.Tunnels, st.Stats = x.engine.Status()
+	if x.binder != nil {
+		x.mu.Lock()
+		vrfs := x.vrfs
+		x.mu.Unlock()
+		st.Listeners = x.binder.listeners(vrfs)
+	}
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	for i := range st.Tunnels {
+		t := &st.Tunnels[i]
+		t.Profile, t.IVRF, t.MTU = x.info[t.Name][0], x.info[t.Name][1], x.mtu[t.Name]
+	}
+	return st
+}
+
+// ipsecUnit runs IKE. It does not depend on the tunnels' units: the SAs refer to an
+// interface by its ID, so they outlive a tunnel device that is made again.
+func (r *Router) ipsecUnit() *unit {
+	u := &unit{name: "ipsec", class: classUpdate,
+		spec: func(c *Config) any {
+			if len(ipsecTunnels(c)) == 0 {
+				return nil
+			}
+			type tun struct {
+				Name, IVRF string
+				MTU        int
+				Shut       bool
+				G          GREConfig
+				Src        string
+				V4, V6     bool
+			}
+			var list []tun
+			for _, ic := range c.Interfaces {
+				if ic.GRE != nil && isIPsecMode(ic.GRE.Mode) {
+					t := tun{Name: ic.Name, IVRF: ic.VRF, MTU: ic.MTU, Shut: ic.Shutdown, G: *ic.GRE}
+					t.Src, _ = ic.GRE.resolveSource(c.Interfaces)
+					if x, err := ipsecConn(c, ic, 0); err == nil {
+						t.V4, t.V6 = x.V4, x.V6
+					}
+					list = append(list, t)
+				}
+			}
+			return struct {
+				IPsec   *IPsecConfig
+				Tunnels []tun
+			}{c.IPsec, list}
+		}}
+	u.start = func(c *Config) error {
+		for _, w := range ipsecWarnings(c) {
+			slog.Warn(w, "proto", "ipsec")
+		}
+		k, closeKernel, err := newIPsecKernel()
+		if err != nil {
+			r.st.ipsecProblem.Store(err.Error())
+			return r.optional("ipsec", err)
+		}
+		x := newIPsecRunner(k, closeKernel)
+		x.binder = newVRFBinder("ipsec", nil, x.open)
+		x.binder.want = nil
+		if err := x.configure(c); err != nil {
+			closeKernel()
+			return err
+		}
+		r.st.ipsecProblem.Store("")
+		r.st.ipsec.Store(x)
+		r.onStop("ipsec", func() {
+			r.st.ipsec.Store(nil)
+			x.engine.Shutdown()
+			x.binder.closeAll()
+			closeKernel()
+		})
+		if err := r.startBinder("ipsec", x.binder); err != nil {
+			return err
+		}
+		r.launch("ipsec", "ipsec", x.loop)
+		return nil
+	}
+	u.update = func(_, c *Config) error {
+		x := r.st.ipsec.Load()
+		if x == nil {
+			return u.start(c)
+		}
+		for _, w := range ipsecWarnings(c) {
+			slog.Warn(w, "proto", "ipsec")
+		}
+		return x.configure(c)
+	}
+	return u
+}
+
+// ---------------------------------------------------------------- API
+
+func (r *Router) registerIPsecAPI(mux *http.ServeMux) {
+	mux.HandleFunc("GET /api/crypto/ipsec", func(w http.ResponseWriter, _ *http.Request) {
+		st := IPsecStatus{Tunnels: []IPsecTunnelStatus{}}
+		if x := r.st.ipsec.Load(); x != nil {
+			st = x.status()
+		} else if p, _ := r.st.ipsecProblem.Load().(string); p != "" {
+			st.Problem = p
+		}
+		_ = json.NewEncoder(w).Encode(st)
+	})
+	mux.HandleFunc("POST /api/crypto/ipsec/clear", func(w http.ResponseWriter, req *http.Request) {
+		x := r.st.ipsec.Load()
+		name := req.URL.Query().Get("interface")
+		if x == nil || !x.engine.Clear(name, req.URL.Query().Get("what") == "sa") {
+			http.Error(w, "no such IPsec tunnel", http.StatusNotFound)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]bool{"cleared": true})
+	})
+}

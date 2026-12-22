@@ -560,6 +560,9 @@ func validateIPsec(c *Config) error {
 		case g.Source == "":
 			return fmt.Errorf("interface %s: tunnel mode %s needs a tunnel source", ic.Name, g.mode().words)
 		}
+		if a, err := netip.ParseAddr(g.Destination); err == nil && a.IsLinkLocalUnicast() {
+			return fmt.Errorf("interface %s: tunnel mode %s: the tunnel destination cannot be a link-local address", ic.Name, g.mode().words)
+		}
 		src := g.Source
 		if a, err := g.resolveSource(c.Interfaces); err == nil {
 			src = a

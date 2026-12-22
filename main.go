@@ -324,7 +324,11 @@ loop:
 	}
 	restarting.Store(reload)
 	// BGP graceful restart: keep the routes and the helpers' copies (bgp_grrestart.go)
-	if c := r.config(); err == nil && (grConfigured(c) || igpGRConfigured(c)) && !grFullStop(cfg.API) {
+	full := grFullStop(cfg.API)
+	if !full {
+		r.ipsecHold(r.config()) // protected tunnels stay, closed (ipsec_run.go)
+	}
+	if c := r.config(); err == nil && (grConfigured(c) || igpGRConfigured(c)) && !full {
 		if grConfigured(c) {
 			if werr := grWriteMarker(cfg.API); werr != nil {
 				slog.Warn("graceful restart: cannot write the marker", "err", werr)
@@ -393,6 +397,7 @@ func startRouter(ctx context.Context, cfg *Config, cfgPath string, strict bool) 
 		mplsAccelCleanup(nil)
 	}
 	if runtime.GOOS == "linux" {
+		ipsecStartup(cfg) // SAs, tunnels and guard routes of an earlier run (ipsec_run.go)
 		if err := cleanGRE(execRunner); err != nil {
 			slog.Warn("GRE cleanup", "err", err)
 		}
@@ -743,6 +748,7 @@ func (r *Router) apiHandler() http.Handler {
 	// protocols area: key chains (keychain.go)
 	registerKeyChainAPI(mux, js)
 	r.registerPKIAPI(mux)       // PKI (pki_api.go)
+	r.registerIPsecAPI(mux)     // IPsec: SAs and "clear crypto" (ipsec_run.go)
 	r.registerPPPServerAPI(mux) // PPPoE server sessions (pppoe_server.go)
 	mux.HandleFunc("/api/wgmesh/paths", func(w http.ResponseWriter, _ *http.Request) {
 		var result wgPaths

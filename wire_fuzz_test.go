@@ -58,10 +58,18 @@ func wireSeeds(t testing.TB) map[string][][]byte {
 		"tacacs+ authen reply": {encodeTacAuthenReply(tacAuthenReply{Status: tacAuthenGetPass, Msg: "Password: "})},
 		"tacacs+ author":       {encodeTacAuthorResponse(tacAuthorResponse{Status: tacAuthorPassAdd, Args: []string{"priv-lvl=15"}})},
 		"conntrack sync":       {cts[:len(cts)-ctsMACLen][len(appendCTSHeader(nil, ctsHeader{Type: ctsUpdate})):]},
-		"nhrp":                 {nhrpFuzzFix(mustHex("000108000000000000ff0040000000000100010004040000000000010000001cc0000201ac100001ac100002"))},
-		"tunnel encap":         {mustAttr(t, testSite())},
+		"ikev2": {encodeIKEClear(ikeHeader{SPIi: ikeSPI{1}, Exchange: ikeSAInit, Flags: ikeFlagInitiator}, []ikePayload{
+			{Type: ikePSA, Body: ikeSeedSA()}, {Type: ikePKE, Body: encodeIKEKE(groupX25519, make([]byte, 32))}, {Type: ikePNonce, Body: make([]byte, 32)},
+			ikeNotify{Type: ikeNNATSource, Data: make([]byte, 20)}.payload()})},
+		"ikev2 sa":     {ikeSeedSA()},
+		"ikev2 ts":     {encodeIKETS(anyTS(true, true))},
+		"ikev2 id":     {ikeID{ikeIDFQDN, "a.example.com"}.body(), ikeAddrID(ip("192.0.2.1")).body()},
+		"nhrp":         {nhrpFuzzFix(mustHex("000108000000000000ff0040000000000100010004040000000000010000001cc0000201ac100001ac100002"))},
+		"tunnel encap": {mustAttr(t, testSite())},
 	}
 }
+
+func ikeSeedSA() []byte { return encodeIKESA(ikeOffer(ikeDefaultProposals, ikeProtoIKE, nil, nil)) }
 
 // mutate changes a message the way the interesting ones differ: single bytes, lengths
 // that are too large or zero, a piece missing or doubled.

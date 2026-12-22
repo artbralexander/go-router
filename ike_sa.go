@@ -623,6 +623,7 @@ func (sa *ikeSA) transmit(r *ikeRequest, now time.Time) {
 	}
 	r.tries++
 	r.at = now.Add(wait)
+	sa.e.log(sa.conn).Debug("ikev2 request", "exchange", ikeExchangeNames[r.exchange], "id", r.id, "datagrams", len(r.dgrams), "try", r.tries, "to", sa.remote.String())
 	sa.send(r.dgrams)
 }
 
@@ -697,6 +698,9 @@ func (e *ikeEngine) Input(p ikePacket) {
 		return
 	}
 	now := e.env.Now()
+	if m.Exchange == ikeSAInit {
+		e.env.Log.Debug("ikev2 received", "exchange", ikeExchangeNames[ikeSAInit], "answer", m.response(), "from", p.Remote.String(), "vrf", p.VRF, "payloads", ikeDescribe(m.Payloads))
+	}
 	if m.Exchange == ikeSAInit && !m.response() {
 		if m.Flags&ikeFlagInitiator != 0 && m.SPIr == (ikeSPI{}) && m.SPIi != (ikeSPI{}) && m.ID == 0 && m.Sealed == nil {
 			e.initRequest(p, m, now)
@@ -748,6 +752,7 @@ func (e *ikeEngine) Input(p ikePacket) {
 	if err == nil {
 		ps, err = parseIKEPayloads(inner, plain)
 	}
+	e.log(sa.conn).Debug("ikev2 received", "exchange", ikeExchangeNames[m.Exchange], "answer", m.response(), "id", m.ID, "from", p.Remote.String(), "payloads", ikeDescribe(ps))
 	if sa.state != saAuthWait && sa.state != saAuthSent {
 		// authenticated: a peer behind a NAT may have a new port (RFC 7296 2.23)
 		sa.hear(now)

@@ -23,6 +23,15 @@ func listenDHCP6Server(*ifaceInfo) (net.PacketConn, error) { return nil, errNotL
 func kernelPPPoE() string                                  { return "" }
 func killPPPD(int) error                                   { return errNotLinux } // pppoe_server.go
 
+// ipsec_linux.go
+func newIPsecKernel() (ipsecKernel, func(), error)                     { return nil, nil, errNotLinux }
+func listenIPsec(netip.AddrPort, string, bool) (net.PacketConn, error) { return nil, errNotLinux }
+func ipsecGuardRoutes(map[int]bool) ([]ipsecGuard, error)              { return nil, errNotLinux }
+func ipsecGuardsLeft() ([]ipsecGuard, error)                           { return nil, errNotLinux }
+func ipsecSetGuards([]ipsecGuard, bool) error                          { return errNotLinux }
+func cleanXFRM() (int, error)                                          { return 0, errNotLinux }
+func xfrmInUse() bool                                                  { return false }
+
 var errNotLinux = errors.New("only supported on Linux")
 
 func dialBFDEcho(peer, local netip.Addr, iface string) (bfdEchoer, error) { return nil, errNotLinux }
