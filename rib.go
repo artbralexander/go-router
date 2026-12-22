@@ -51,10 +51,11 @@ type Route struct {
 	// marker that keeps it from being leaked again, shown by "show ip route vrf".
 	LeakFrom string `json:"leak_from,omitempty"`
 
-	via    []ribKey   // a route through another table: what it stands on there (rib_resolve.go)
-	wgPeer netip.Addr // signed site owning this prefix on the WireGuard device
-	lu     bool       // a BGP labeled unicast route: a label switched path (label.go)
-	since  time.Time  // when this candidate last changed (not part of same())
+	via    []ribKey       // a route through another table: what it stands on there (rib_resolve.go)
+	wgPeer netip.Addr     // signed site owning this prefix on the WireGuard device
+	lu     bool           // a BGP labeled unicast route: a label switched path (label.go)
+	since  time.Time      // when this candidate last changed (not part of same())
+	ospf   *ospfRouteInfo // of an OSPF route of a PE, or a VPN route that was one (ospf_pe.go); never changed in place
 }
 
 // PathNH is one path of an equal-cost multipath route.
@@ -89,7 +90,7 @@ func (r *Route) same(o *Route) bool {
 		r.Proto == o.Proto && r.Distance == o.Distance && r.Metric == o.Metric &&
 		r.wgPeer == o.wgPeer && r.Encap == o.Encap && r.Onlink == o.Onlink && r.VNI == o.VNI && slices.Equal(r.Labels, o.Labels) &&
 		r.Type == o.Type && r.Weight == o.Weight && r.Tag == o.Tag && r.Name == o.Name && r.LeakFrom == o.LeakFrom &&
-		r.lu == o.lu && slices.Equal(r.via, o.via) &&
+		r.lu == o.lu && sameOSPFInfo(r.ospf, o.ospf) && slices.Equal(r.via, o.via) &&
 		slices.EqualFunc(r.Alt, o.Alt, func(a, b PathNH) bool {
 			return a.Addr == b.Addr && a.Ifindex == b.Ifindex && slices.Equal(a.Labels, b.Labels) && a.Weight == b.Weight
 		})

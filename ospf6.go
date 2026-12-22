@@ -53,6 +53,7 @@ type OSPF6 struct {
 	thr ospfThrottler  // timers throttle spf/lsa (ospf_throttle.go)
 	mm  ospf6MaxMetric // max-metric router-lsa (ospf6_maxmetric.go)
 	gr  igpGR          // graceful restart, restarting side (ospf6_gr.go)
+	pe  ospfPE         // PE-CE protocol of a VPN (ospf6_pe.go)
 
 	bfd       *BFD
 	ctx       context.Context

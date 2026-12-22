@@ -80,6 +80,7 @@ type OSPF struct {
 	thr      ospfThrottler // timers throttle spf/lsa (ospf_throttle.go)
 	ldps     ospfLDPSync   // mpls ldp sync (ldp_igp_sync.go)
 	gr       igpGR         // graceful restart, restarting side (ospf_gr.go)
+	pe       ospfPE        // PE-CE protocol of a VPN (ospf_pe.go)
 
 	fast      *time.Ticker // hellos of dead-interval minimal (ospf_ifopts.go)
 	bfd       *BFD
@@ -1506,7 +1507,7 @@ func (o *OSPF) nssaExternals(a *ospfArea, want map[lsaKey][]byte) {
 	}
 	// an NSSA ABR floods a default into the NSSA: a type 7 default for a plain
 	// NSSA, a type 3 default (see summariesInto) for a totally-NSSA area
-	if (o.isABR() && !a.noSummary && !a.noDefault) || a.defOrig {
+	if (o.attachedABR() && !a.noSummary && !a.noDefault) || a.defOrig {
 		want[lsaKey{lsaNSSA, 0, o.rid, a.id}] = encodeExternalLSAFull(0, a.t7Cost, a.t7Type == 2, 0)
 	}
 }
@@ -1688,6 +1689,7 @@ type OSPFStatus struct {
 	MaxMetric        bool                `json:"max_metric,omitempty"`
 	DefaultOriginate bool                `json:"default_originate,omitempty"`
 	SPF              *OSPFSPFStatus      `json:"spf,omitempty"`              // ospf_throttle.go
+	PE               *OSPFPEStatus       `json:"pe_ce,omitempty"`            // ospf_pe.go
 	GR               *IGPGRStatus        `json:"graceful_restart,omitempty"` // ospf_gr.go
 	Summaries        []OSPFSummaryStatus `json:"summaries,omitempty"`        // ospf_show.go
 	VirtualLinks     []OSPFVLinkStatus   `json:"virtual_links,omitempty"`
@@ -1696,7 +1698,7 @@ type OSPFStatus struct {
 func (o *OSPF) Status() OSPFStatus {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	st := OSPFStatus{RouterID: u32ToAddr(o.rid).String(), Area: u32ToAddr(o.area).String(), SPF: o.thr.status(&o.cfg.IGPOptions)}
+	st := OSPFStatus{RouterID: u32ToAddr(o.rid).String(), Area: u32ToAddr(o.area).String(), SPF: o.thr.status(&o.cfg.IGPOptions), PE: o.pe.status(o.vrf, true)}
 	for _, i := range o.ifaces {
 		dead := o.deadFor(i)
 		t := i.netTypeName() // ospf_p2mp.go

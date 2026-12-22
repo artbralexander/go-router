@@ -48,7 +48,8 @@ func (o *OSPF) reconfigure(cfg *OSPFConfig) {
 // reconfigureLocked applies cfg with its network statements expanded. Caller holds o.mu.
 func (o *OSPF) reconfigureLocked(cfg *OSPFConfig) {
 	o.cfg = cfg
-	o.applyAreas(cfg) // ospf_areaopts.go
+	o.applyAreas(cfg)             // ospf_areaopts.go
+	o.pe.configure(o.vrf, cfg.PE) // ospf_pe.go
 	want := map[string]OSPFIfaceConf{}
 	for _, ic := range cfg.Interfaces {
 		want[ospfKey(ic)] = ic
@@ -136,6 +137,7 @@ func (o *OSPF6) reconfigure(cfg *OSPF6Config) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	o.cfg = cfg
+	o.pe.configure(o.vrf, cfg.PE) // ospf_pe.go
 	want := map[string]OSPF6IfaceConf{}
 	for _, ic := range cfg.Interfaces {
 		want[ic.Name] = ic
@@ -290,6 +292,7 @@ type igpSpec[C any] struct {
 	C   *C
 	ID  netip.Addr
 	Pol string // the policy, when the protocol uses route-maps (igpPolicySpec)
+	AS  uint32 // for the default VPN route tag (ospfTagAS)
 }
 
 // igpUnit builds the unit of a link-state protocol.
@@ -306,7 +309,7 @@ func igpUnit[C any, P interface {
 			if conf(c) == nil {
 				return nil
 			}
-			return igpSpec[C]{conf(c), c.routerID, igpPolicySpec(c, maps(conf(c)))}
+			return igpSpec[C]{conf(c), c.routerID, igpPolicySpec(c, maps(conf(c))), ospfTagAS(c, conf(c))}
 		},
 		restart: func(old, new *Config) string {
 			if old.routerID != new.routerID {
@@ -324,6 +327,7 @@ func igpUnit[C any, P interface {
 			}
 			attachBFD(p, r.bfd)
 			p.setPolicy(c.policy)
+			setTagAS(p, c, conf(c))
 			*field = p
 			r.onStop(name, func() {
 				p.shutdown()
@@ -339,6 +343,7 @@ func igpUnit[C any, P interface {
 				attachBFD(*field, r.bfd)
 			}
 			(*field).setPolicy(c.policy)
+			setTagAS(*field, c, conf(c))
 			(*field).reconfigure(conf(c))
 			return nil
 		}}

@@ -260,6 +260,7 @@ func (m *VRFs) exportRoute(v *VRF, n nlri, best *bgpPath) {
 		return
 	}
 	r.a.HasLocalPref = false
+	withOSPFInfo(r.a) // ospf_pe.go
 	v.exported[n] = true
 	if v.p.vpn && len(v.p.exportRT) > 0 {
 		a := r.a.clone()

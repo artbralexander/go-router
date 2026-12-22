@@ -155,6 +155,8 @@ type areaRoute struct {
 	nhs  []ospfNH
 	e2   uint32 // type 2 external metric (compared first)
 	tag  uint32 // external route tag
+	net  bool   // from a network LSA
+	t7   bool   // from a type 7 LSA
 }
 
 const (
@@ -225,8 +227,12 @@ func (o *OSPF) attach(i *ospfIface, aid uint32) {
 	o.ifaces = append(o.ifaces, i)
 }
 
-// isABR reports whether this router attaches to the backbone and another area.
-func (o *OSPF) isABR() bool {
+// isABR reports whether this router is an area border router: a PE always is, between its
+// areas and the VPN backbone (ospf_pe.go).
+func (o *OSPF) isABR() bool { return o.pe.on && len(o.ifaces) > 0 || o.attachedABR() }
+
+// attachedABR reports whether this router attaches to the backbone and another area.
+func (o *OSPF) attachedABR() bool {
 	n, backbone := 0, len(o.vlConf) > 0 // a configured virtual link makes this router an ABR
 	for id, a := range o.areas {
 		if len(a.ifaces) == 0 {
@@ -373,6 +379,7 @@ func (o *OSPF) summariesInto(t *ospfArea, tbl map[netip.Prefix]*areaRoute, asbrs
 			sums[p] = r.cost
 		}
 	}
+	o.peSummaries(t, tbl, sums) // ospf_pe.go
 	if t.external() {
 		for rid, r := range asbrs {
 			if r.area == t.id || rid == o.rid || allIn(r.nhs, t) {
@@ -632,7 +639,7 @@ func (o *OSPF) spf() {
 			if v.key.Type == lsaNetwork {
 				mask, _ := decodeNetworkLSA(v.lsa.body())
 				p := netip.PrefixFrom(u32ToAddr(v.key.ID&mask), maskBits(u32ToAddr(mask)))
-				offer(&areaRoute{pfx: p, cost: v.dist, kind: routeIntra, area: id, nhs: v.nhs})
+				offer(&areaRoute{pfx: p, cost: v.dist, kind: routeIntra, area: id, nhs: v.nhs, net: true})
 				continue
 			}
 			fl, links := decodeRouterLSA(v.lsa.body())
@@ -662,6 +669,9 @@ func (o *OSPF) spf() {
 		for k, l := range o.lsdb {
 			if k.Area != id || l.Age() == maxAge || k.Adv == o.rid || (k.Type != lsaSummary && k.Type != lsaASBRSum) {
 				continue
+			}
+			if k.Type == lsaSummary && o.pe.looped(l.Options&optDN != 0, 0) {
+				continue // a PE advertised it from the VPN
 			}
 			mask, metric, ok := decodeSummaryLSA(l.body())
 			if !ok || metric == 0xffffff {
@@ -693,7 +703,7 @@ func (o *OSPF) spf() {
 			continue
 		}
 		e, ok := decodeExternalLSA(l.body())
-		if !ok || e.Metric == 0xffffff {
+		if !ok || e.Metric == 0xffffff || o.pe.looped(l.Options&optDN != 0, e.Tag) {
 			continue
 		}
 		p := netip.PrefixFrom(u32ToAddr(k.ID&e.Mask), maskBits(u32ToAddr(e.Mask)))
@@ -715,7 +725,7 @@ func (o *OSPF) spf() {
 		if asbr == nil {
 			continue
 		}
-		r := &areaRoute{pfx: p, kind: routeExt1, nhs: asbr.nhs, area: asbr.area, tag: e.Tag}
+		r := &areaRoute{pfx: p, kind: routeExt1, nhs: asbr.nhs, area: asbr.area, tag: e.Tag, t7: k.Type == lsaNSSA}
 		r.cost = e.Metric + asbr.cost
 		if e.E2 {
 			r.kind, r.cost, r.e2 = routeExt2, asbr.cost, e.Metric
@@ -737,7 +747,8 @@ func (o *OSPF) spf() {
 		if r.kind == routeExt2 {
 			metric = r.e2
 		}
-		routes[p] = &Route{Prefix: p, NextHop: ps[0].Addr, Ifindex: ps[0].Ifindex, Alt: ps[1:], Proto: "ospf", Distance: o.cfg.routeDistance(r.kind == routeIntra, r.kind == routeInter), Metric: metric, Onlink: nhOnlink(r.nhs), Tag: r.tag}
+		routes[p] = &Route{Prefix: p, NextHop: ps[0].Addr, Ifindex: ps[0].Ifindex, Alt: ps[1:], Proto: "ospf", Distance: o.cfg.routeDistance(r.kind == routeIntra, r.kind == routeInter), Metric: metric, Onlink: nhOnlink(r.nhs), Tag: r.tag,
+			ospf: o.pe.info(o.rid, r.vpnType(r.t7), r.area, r.kind == routeExt2)}
 	}
 	o.discardRoutes(tbl, routes) // ospf_summary.go
 	o.routes = routes
@@ -782,7 +793,7 @@ func (o *OSPF) originateIn(k lsaKey, body []byte) bool {
 	switch k.Type {
 	case lsaNSSA:
 		opts = optNP
-		if o.isABR() || binary.BigEndian.Uint32(body[8:]) == 0 {
+		if o.isABR() && (!o.pe.on || o.hasExternalArea()) || binary.BigEndian.Uint32(body[8:]) == 0 {
 			// a border router announces its own externals itself, and only an LSA with a
 			// forwarding address may be translated (RFC 3101 2.4)
 			opts = 0
@@ -792,6 +803,9 @@ func (o *OSPF) originateIn(k lsaKey, body []byte) bool {
 		if a := o.areas[k.Area]; a != nil {
 			opts = a.options()
 		}
+	}
+	if o.dnFor(k, body) { // ospf_pe.go
+		opts |= optDN
 	}
 	return o.originateOpts(k, opts, body)
 }

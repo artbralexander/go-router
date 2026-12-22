@@ -501,7 +501,7 @@ func ospfOptionText(o uint8, opaque bool) string {
 	for _, x := range []struct {
 		bit  uint8
 		name string
-	}{{optE, "E"}, {0x04, "MC"}, {optNP, "N/P"}, {0x10, "L"}, {0x20, "DC"}, {optO, "O"}} {
+	}{{optE, "E"}, {0x04, "MC"}, {optNP, "N/P"}, {0x10, "L"}, {0x20, "DC"}, {optO, "O"}, {optDN, "DN"}} {
 		if o&x.bit != 0 || x.bit == optO && opaque {
 			out = append(out, x.name)
 		}

@@ -248,7 +248,7 @@ func (b *BGP) updateNetworks(old, cfg *BGPConfig, policyChanged bool) {
 		delete(b.networks, p)
 		delete(b.netRM, p)
 		if r, ok := b.redist[p]; ok {
-			b.originate(prefixNLRI(p), &pathAttrs{Origin: originIncomplete, MED: r.Metric, HasMED: true}, cfg.RedistRouteMap[r.Proto])
+			b.originate(prefixNLRI(p), &pathAttrs{Origin: originIncomplete, MED: r.Metric, HasMED: true, ospf: r.ospfOrigin()}, cfg.RedistRouteMap[r.Proto])
 		} else {
 			b.removePath(prefixNLRI(p), nil)
 		}
@@ -268,7 +268,7 @@ func (b *BGP) updateNetworks(old, cfg *BGPConfig, policyChanged bool) {
 	if !maps.Equal(old.RedistRouteMap, cfg.RedistRouteMap) {
 		for p, r := range b.redist {
 			if !b.networks[p] {
-				b.originate(prefixNLRI(p), &pathAttrs{Origin: originIncomplete, MED: r.Metric, HasMED: true}, cfg.RedistRouteMap[r.Proto])
+				b.originate(prefixNLRI(p), &pathAttrs{Origin: originIncomplete, MED: r.Metric, HasMED: true, ospf: r.ospfOrigin()}, cfg.RedistRouteMap[r.Proto])
 			}
 		}
 	}
