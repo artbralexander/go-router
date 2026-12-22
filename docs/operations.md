@@ -357,7 +357,9 @@ diagnostics of each suite. The exit status tells three things apart:
 - **The FRR 10.2.1 startup race.** Now and then bgpd starts with its neighbor `Idle` for
   ever, no entry for it in `show bgp nexthop` and nothing in `show bfd peers`. Both scripts
   recognise exactly that state on `frr-bgp` when it lasts 20 seconds, say so, and recreate
-  that one container, once. Any other reason for a missing session fails as before.
+  that one container, once. If the new one loses the race too, they stop with status 2: such a
+  run says nothing about the code, so start it again. Any other reason for a missing session
+  fails as before.
 
 | Variable | Used by | Meaning |
 |---|---|---|
