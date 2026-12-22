@@ -794,6 +794,17 @@ spoofing, address theft, rogue RAs (extension headers, fragments, SNAP, VLAN tag
 flood, first in monitoring mode, where every attack must arrive, then enforced. It also
 checks renewal, moving to another port, trunks, bridge groups, and a crash and an orderly
 restart. `bash lab/languard/vm.sh` (`lab/test.sh languard-vm`) runs it in the VM image.
+The guard together with port security on one port is in `lab/portsec.sh` (`lab/test.sh
+vmkernel:portsec`), on VPP's mirrors, also after a VPP restart, in `lab/vpp/inside.sh`.
+
+### Layer 2 lab
+
+`bash lab/l2/verify.sh` (`bash lab/test.sh l2`) runs three switches, hosts and an `lldpd`
+system in one container: VLANs, trunks, spanning tree, LACP, bridge groups and LLDP. It also
+deletes and recreates an access port, a trunk, a port-channel member, a bridge-group port and
+the device under a subinterface, and checks that each returns with its settings while other
+ports lose no packet, and that a device somebody put elsewhere stays there until the next
+configuration change. The EVPN access port is in the `evpn` section of `lab/verify.sh`.
 
 ## Loopback interfaces
 
@@ -1426,6 +1437,8 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | sFlow sample counts look low or high | The rate is 1 in N of the packets the data source *receives*; traffic leaving through it is not sampled. Collectors scale by the sampling rate in each sample. |
 | `port-security violation, port err-disabled interface=IF address=MAC` (WARN) | A port with `violation shutdown` saw one source address too many and was taken down. `show port-security interface IF` names the address; remove the extra device, then `clear port-security all interface IF`. |
 | `port-security violation interface=IF address=MAC frames=N` (WARN) | `violation restrict`: frames from addresses beyond the maximum are dropped and counted. Raise `switchport port-security maximum` if the addresses are legitimate (a phone with a PC behind it needs 2). |
+| `layer 2 port is in use elsewhere interface=IF master=DEV` (WARN), the port carries no traffic | The port's device was recreated and something else (a script, a network manager, a hypervisor) put it into `DEV`. The router leaves it there until the next configuration change. Take it out (`ip link set IF nomaster`), or make any configuration change, and stop whatever claims it. |
+| `layer 2 port came back but cannot be set up, will retry` (WARN) | The kernel refused one of the port's settings; the error names the command. It is tried again every few seconds. |
 | `port security not enforced` (WARN), `show port-security` starts with `% Port security is not enforced` | The table `bridge bgprouter_portsec` could not be loaded; usually the kernel has no nftables bridge family (`CONFIG_NF_TABLES_BRIDGE`, missing in Docker Desktop's WSL2 kernel). Frames are not limited. |
 | A device behind a secure port stops working after another was plugged in | The learned addresses do not age: the first ones stay until the link drops or `clear port-security dynamic interface IF`. |
 | `lan guard: frame dropped reason="..." interface=IF mac=MAC address=A frames=N` (WARN) | A guard of [lan-guard.md](lan-guard.md) refused frames of that host. An attack, or a legitimate host the guard does not know: see the next rows. Once a minute per host and reason. |

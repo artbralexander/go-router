@@ -163,6 +163,12 @@ func TestPortSecurityManager(t *testing.T) {
 	if up, ok := be.links["eth2"]; !ok || up {
 		t.Fatalf("eth2 not shut down: %v", be.links)
 	}
+	// its device is recreated, and comes back into the bridge with the link up
+	be.links["eth2"] = true
+	s.poll()
+	if be.links["eth2"] {
+		t.Fatal("a recreated device lifted the err-disable")
+	}
 	// eth1 (restrict) only counts
 	be.viol[0], be.bad[0] = 5, []string{"02:00:00:00:00:05"}
 	s.poll()

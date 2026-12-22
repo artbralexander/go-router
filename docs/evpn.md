@@ -14,7 +14,8 @@ netlink).
 - **VLAN-based service:** each VNI is one broadcast domain, with its own Linux bridge
   (`br<VNI>` by default) and VXLAN device (`vxlan<VNI>`). The VXLAN device uses UDP 4789
   and `local <vtep>`, with learning off. The access ports (`member interface`) are
-  enslaved to the bridge.
+  enslaved to the bridge. One whose device is deleted and recreated is put back within
+  about two seconds, by the rules of [layer 2 ports](layer2.md#ports-that-disappear-and-come-back).
 - **Ingress replication:** broadcast, unknown-unicast and multicast traffic is copied to
   every remote VTEP of the VNI. No underlay multicast is needed.
 - **Route distinguishers and targets:** the RD is `router-id:VNI`. Route targets default

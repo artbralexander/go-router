@@ -254,7 +254,8 @@ interface eth1
 Addresses are learned from the first frames, up to the maximum, and never age; a port
 that loses its link forgets its learned addresses (the configured ones stay), and so does
 `clear port-security all|dynamic [interface IF]`, which also brings an err-disabled port
-back up. IOS recovers err-disabled ports with `shutdown`/`no shutdown` or `errdisable
+back up. An err-disabled port stays down when its device is recreated or something else
+sets it up. IOS recovers err-disabled ports with `shutdown`/`no shutdown` or `errdisable
 recovery`; here only `clear port-security` does. A change to the port security lines
 reloads the table, so every port learns its addresses again.
 
@@ -293,6 +294,39 @@ Devices named `sw0`, `bgN`, `poN` and `vlanN` that it creates carry the interfac
 `bgprouter-l2`; on a configuration change it removes such devices that are no longer
 configured, and releases ports that left the configuration. Devices with those names that
 it did not create are never removed. Failed commands are logged as `layer 2 command failed`.
+
+## Ports that disappear and come back
+
+A port's device can go away and return under the same name while the router runs: a USB or
+hot-plugged adapter, a reloaded driver, the interface of a virtual machine or container, an
+Ethernet tunnel. The kernel forgets the port's bridge or bond, VLANs, spanning tree settings
+and static MAC addresses with the old device. The router gives the new one all of it back
+within about a second, without a configuration change and without touching the other ports.
+That holds for switch ports, bridge-group ports, port-channel members, subinterfaces
+(`eth1.50`) that are ports, and for a device that did not exist yet when the configuration
+was applied. EVPN access ports return to their VNI's bridge the same way, within about two
+seconds. The log has `layer 2 port is back: set up again interface=IF master=sw0`.
+
+Between configuration changes, what somebody does with a device outside the router is
+respected, as for [VRF members](vrf-vpn.md#joining-and-leaving-a-vrf):
+
+- A new device that is already a port of a bridge or bond, or a member of a VRF, that the
+  layer 2 configuration did not make stays there. The log has `layer 2 port is in use
+  elsewhere` (WARN). When it is released, the router takes it.
+- A device the router had set up and that was taken out by hand (`ip link set eth1
+  nomaster`) stays out.
+- The next configuration change, whatever it is, puts both back where the configuration says:
+  `configuration change unit=layer2 action=resync reason="eth1 is not in sw0 in the kernel"`.
+
+Limits:
+
+- This covers layer 2 ports. A *routed* interface that is recreated, or a routed subinterface
+  of one, is not given its addresses and its VRF again by this.
+- `sw0`, `bgN` and `poN` themselves are not made again when somebody deletes them, until the
+  layer 2 configuration is applied again.
+- Spanning tree starts from the beginning on the new port: without `spanning-tree portfast`
+  it forwards after the usual delay.
+- A port that port security err-disabled stays down when its device is recreated.
 
 ## Port access lists
 
