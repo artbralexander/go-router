@@ -91,7 +91,8 @@ func TestLLDPIDStringAndCaps(t *testing.T) {
 type lldpHub struct {
 	mu    sync.Mutex
 	conns map[string]*hubConn
-	links map[string]string // port -> peer port
+	links map[string]string   // port -> peer port
+	early map[string][][]byte // frames for a port that is not open yet, which gets them then
 }
 
 type hubConn struct {
@@ -108,13 +109,26 @@ func (h *lldpHub) open(i lldpIface) (lldpConn, error) {
 	defer h.mu.Unlock()
 	c := &hubConn{hub: h, name: i.Name, in: make(chan []byte, 32), done: make(chan struct{})}
 	h.conns[i.Name] = c
+	for _, pdu := range h.early[i.Name] {
+		c.in <- pdu
+	}
+	delete(h.early, i.Name)
 	return c, nil
 }
 
 func (c *hubConn) Send(pdu []byte) error {
 	c.hub.mu.Lock()
 	c.sent = append(c.sent, append([]byte(nil), pdu...))
-	peer := c.hub.conns[c.hub.links[c.name]]
+	to := c.hub.links[c.name]
+	peer := c.hub.conns[to]
+	if peer == nil && to != "" && len(c.hub.early[to]) < 8 {
+		// The agents start at the same time. A frame lost because the other one was a
+		// moment later would only be repeated after "lldp timer", 5 s.
+		if c.hub.early == nil {
+			c.hub.early = map[string][][]byte{}
+		}
+		c.hub.early[to] = append(c.hub.early[to], append([]byte(nil), pdu...))
+	}
 	c.hub.mu.Unlock()
 	if peer != nil {
 		select {
