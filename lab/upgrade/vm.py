@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """End-to-end upgrade test of the VM image under QEMU. Runs in the container that
 lab/upgrade/vm.sh starts: /in/bgprouter.raw is the installed system (version
-test-1) and /in/new.upg the upgrade (test-2)."""
+test-1) and /in/new.upg the upgrade (test-2). Packages are signed with throwaway keys."""
 import gzip
 import hashlib
 import io
@@ -16,17 +16,20 @@ import http.server
 
 import pexpect
 
+import signing
+
 PASSWORD = "bgprouter"
 
 
-def variant(version, breakage):
-    """A copy of new.upg that must not survive its trial boot."""
+def variant(version, breakage=None, key=None, built=0, after=None, name=None):
+    """A copy of new.upg: broken so that it must not survive its trial boot, signed with
+    key, built that many seconds later, or with its manifest changed after signing."""
     with tarfile.open("/in/new.upg") as t:
         files = {m.name: t.extractfile(m).read() for m in t.getmembers()}
     manifest = json.loads(files.pop("manifest.json"))
     if breakage == "kernel":
         files["vmlinuz"] = b"this is not a kernel" * 100
-    else:  # a router binary that cannot run
+    elif breakage == "binary":  # a router binary that cannot run
         out = io.BytesIO()
         script = b"#!/bin/sh\nexit 1\n"
         with tarfile.open(fileobj=io.BytesIO(files["rootfs.tar.gz"]), mode="r:gz") as old, \
@@ -39,14 +42,27 @@ def variant(version, breakage):
                     new.addfile(m, old.extractfile(m) if m.isreg() else None)
         files["rootfs.tar.gz"] = out.getvalue()
     manifest["version"] = version
+    manifest["built"] += built
+    manifest.pop("signatures", None)
     manifest["files"] = {n: {"size": len(b), "sha256": hashlib.sha256(b).hexdigest()} for n, b in files.items()}
-    path = "/work/%s.upg" % version
+    path = "/work/%s.upg" % (name or version)
+    write_package(path, manifest, files)
+    if key:
+        key.sign(path)
+    if after:
+        with tarfile.open(path) as t:
+            manifest = json.loads(t.extractfile("manifest.json").read())
+        after(manifest)
+        write_package(path, manifest, files)
+    return path
+
+
+def write_package(path, manifest, files):
     with tarfile.open(path, "w", format=tarfile.GNU_FORMAT) as t:
         for name, data in [("manifest.json", json.dumps(manifest).encode())] + [(n, files[n]) for n in ("vmlinuz", "initramfs", "rootfs.tar.gz")]:
             info = tarfile.TarInfo(name)
             info.size = len(data)
             t.addfile(info, io.BytesIO(data))
-    return path
 
 
 passed = failed = 0
@@ -98,9 +114,20 @@ class VM:
 
 def main():
     global PASSWORD
+    signing.take_tool("/in/new.upg")
+    key, stranger = signing.Key("lab"), signing.Key("stranger")
     shutil.copy("/in/new.upg", "/work/new.upg")
-    variant("broken-binary", "binary")
-    variant("broken-kernel", "kernel")
+    key.sign("/work/new.upg")
+    variant("broken-binary", "binary", key)
+    variant("broken-kernel", "kernel", key)
+    variant("unsigned")
+    variant("foreign", key=stranger)
+    variant("older", key=key, built=-86400)
+    variant("genuine", key=key, name="changed", after=lambda m: m.update(version="changed"))
+    with open("/work/new.upg", "rb") as f:
+        whole = f.read()
+    with open("/work/cut.upg", "wb") as f:
+        f.write(whole[:len(whole) * 2 // 3])
     # the USB stick
     subprocess.run("mkdir -p /work/usb && cp /work/broken-binary.upg /work/usb/ && "
                    "truncate -s 400M /work/usb.img && mkfs.ext4 -q -F -d /work/usb /work/usb.img", shell=True, check=True)
@@ -122,8 +149,13 @@ def main():
     check("fresh install: slot a runs, slot b is empty", "test-1  [running, default]" in out and "Slot b: (empty)" in out, out)
     out = vm.cli("install http://10.0.2.2:8000/missing.upg")
     check("a URL that does not exist is refused", "404" in out, out)
+    out = vm.cli("show software authenticity")
+    before = "be signed" not in out and "No upgrade key" not in out
+    print("  ----  the old image is %s signed images" % ("from before" if before else "of a release with"), flush=True)
+    if not before:
+        vm.cli("software authenticity key add " + key.public)
     out = vm.cli("install http://10.0.2.2:8000/new.upg")
-    check("install from a URL", "Installed. Version test-2" in out, out)
+    check("install from a URL, signed", "Installed. Version test-2" in out, out)
     out = vm.cli("show boot")
     check("slot b is armed for one boot", "test-2  [boots once at the next reload]" in out, out)
 
@@ -136,6 +168,30 @@ def main():
     check("the configuration came over", "hostname upgtest" in out and "ip address dhcp" in out, out)
     out = vm.cli("show version")
     check("show version names the image", "System image test-2, running from slot b" in out, out)
+
+    print("== signatures ==", flush=True)
+    vm.cli("delete flash:new.upg")
+    out = vm.cli("software authenticity key add " + key.public, "show software authenticity")
+    check("a key can be trusted", "must be signed" in out and key.id + "  trusted   operator" in out, out)
+    for name, want in (("unsigned", "the image is not signed"), ("foreign", "signed with key %s, which this router does not trust" % stranger.id),
+                       ("changed", "the image was changed after it was signed"), ("older", "before the running one"), ("cut", "damaged")):
+        out = vm.cli("install http://10.0.2.2:8000/%s.upg" % name, "delete flash:%s.upg" % name)
+        check("refused: " + name, want in out and "Installed" not in out, out)
+    out = vm.cli("show boot")
+    check("the other slot was not touched", "Slot a: test-1" in out and "next reload" not in out, out)
+
+    print("== back to the old release and forward again ==", flush=True)
+    out = vm.cli("install previous")
+    check("install previous arms the old release", "Version test-1 boots" in out, out)
+    vm.p.sendline("reboot")
+    vm.login()
+    vm.wait("the old release runs again", "bgprouter cli -c 'show boot'", "Slot a: test-1  [running, default]")
+    vm.cli("install previous")
+    vm.p.sendline("reboot")
+    vm.login()
+    vm.wait("and the new one after it", "bgprouter cli -c 'show boot'", "Slot b: test-2  [running, default]")
+    out = vm.cli("show software authenticity")
+    check("the key is still trusted", key.id + "  trusted" in out, out)
 
     print("== a router that cannot run, from a USB stick ==", flush=True)
     out = vm.cli("dir usb:")
@@ -159,7 +215,7 @@ def main():
     print("== going back on purpose ==", flush=True)
     vm.cli("delete flash:broken-kernel.upg", "delete flash:new.upg")
     out = vm.cli("copy http://10.0.2.2:8000/new.upg flash:again.upg", "verify flash:again.upg", "install flash:again.upg")
-    check("copy, verify and install from flash:", "Verified: the image is intact" in out and "Installed. Version test-2" in out, out)
+    check("copy, verify and install from flash:", "Verified: the image is intact" in out and "Signed with trusted key " + key.id in out and "Installed. Version test-2" in out, out)
     vm.cli("configure terminal", "hostname changed-later", "end", "write memory")
     vm.p.sendline("reboot")
     vm.login()
@@ -172,6 +228,12 @@ def main():
     vm.wait("back in slot b", "bgprouter cli -c 'show boot'", "Slot b: test-2  [running, default]")
     out = vm.cli("show running-config")
     check("with the configuration as it was last saved", "hostname latest" in out, out)
+
+    print("== overrides ==", flush=True)
+    out = vm.cli("delete flash:again.upg", "software authenticity key revoke " + key.id, "install http://10.0.2.2:8000/new.upg unverified", "delete flash:new.upg")
+    check("a revoked key is refused even then", "is revoked" in out and "Installed" not in out, out)
+    out = vm.cli("install http://10.0.2.2:8000/unsigned.upg unverified")
+    check("an unsigned image installs when told to", "WARNING" in out and "Installed. Version unsigned" in out, out)
 
     vm.p.sendline("poweroff")
     vm.p.expect(pexpect.EOF)
