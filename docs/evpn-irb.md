@@ -13,6 +13,8 @@ The router's own interface in a VNI (the SVI of a switch) is the VNI's bridge,
 `interface br<VNI>`. On every VTEP of the fabric:
 
 ```
+ip routing                                ! forwarding is off unless something needs it
+ipv6 unicast-routing
 fabric forwarding anycast-gateway-mac 0200.5e00.0001     ! the same MAC on every VTEP
 !
 vrf definition red

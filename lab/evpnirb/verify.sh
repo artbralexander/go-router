@@ -143,6 +143,7 @@ gwreply() { # HOST DEV KIND SRC GW: exactly one answer, from the fabric's MAC
 
 up
 section gateway "one gateway on every VTEP" && {
+  quiet_wait 60 ping4 h3 192.168.100.1 # nobody knows a host that has never spoken
   wait_for 90 "v1 hears of h3 behind f3 (FRR)" cache v1 "192.168.100.13 .*remote.*10.0.0.3"
   for h in h1:v1 h2:v2 h3:f3; do n=${h%:*}
     wait_for 20 "$n: the gateway of ${h#*:} answers, once, with the fabric's MAC" gwreply $n eth0 gw "$(addr $n)" 192.168.100.1
