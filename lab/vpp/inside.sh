@@ -467,6 +467,7 @@ check "codec and client against real VPP (100000 routes, MPLS)" sh -c "echo '$ou
 echo "== Logs =="
 check "no router errors before the forced VPP restart" no sh -c "head -n $logn /tmp/router.log | grep -E 'level=ERROR'"
 check "after it, only the expected one (vpp exited: signal: killed)" no sh -c "tail -n +$((logn + 1)) /tmp/router.log | grep -E 'level=ERROR' | grep -v 'component=vpp err=\"vpp exited: signal: killed\"'"
+grep 'level=ERROR' /tmp/router.log | head -20 | sed 's/^/    error: /'
 grep -E 'WARN|ERROR' /tmp/router.log | head -20 | sed 's/^/    log: /'
 cli "show dataplane vpp fib" | sed 's/^/    /'
 # HOLD=1 keeps the lab up after the checks, for debugging:
