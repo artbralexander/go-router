@@ -197,6 +197,8 @@ trap 'echo interrupted >&2; exit 2' INT TERM
 if [ "${want[0]}" = unlock ]; then docker exec "$dind" rm -rf /lab.lock && echo "lock removed from $dind"; exit 0; fi
 
 # ---- Go suites -------------------------------------------------------------------
+# go test never runs on Windows itself: see lab/gotest.sh
+go() { if [ "$1" = test ]; then shift; bash lab/gotest.sh "$@"; else command go "$@"; fi; }
 # gotest LOGDIR ARGS...: go test -json, with a readable log and the failures' output
 gotest() {
   local d=$1; shift

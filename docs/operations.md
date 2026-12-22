@@ -326,6 +326,12 @@ bash lab/test.sh --repeat 5 --seed 7 stateful
 bash lab/test.sh --tier 3               # every suite up to that tier
 ```
 
+On Windows the unit tests run in a Linux container, through
+[lab/gotest.sh](../lab/gotest.sh) (`bash lab/gotest.sh ARGS` is `go test ARGS`). `go test` on
+Windows itself makes a new program for every run, and Windows asks for permission each time
+one listens on the network. The container keeps its build cache in the Docker volume
+`bgprouter-gocache`.
+
 Results are in `lab/out/run-TIME/`: `summary.txt`, `summary.json`, and the log and failure
 diagnostics of each suite. The exit status tells three things apart:
 

@@ -102,7 +102,7 @@ docker rm -f -v $lab
   `lab/test.sh` does it itself. A timing-sensitive check can still fail on a loaded
   machine, so rerun it before you treat it as a bug. A unit test that fails only under load
   is a bug of the test: fix its cause, do not raise its limit.
-- `go test` and unnamed `docker run --rm` containers need no private daemon.
+- `lab/gotest.sh` and unnamed `docker run --rm` containers need no private daemon.
 
 ## Document every feature
 
@@ -179,7 +179,7 @@ Describe what the feature does, when to use it, its defaults, and what can go wr
 ```sh
 gofmt -l .                       # must print nothing
 go vet . && GOOS=linux go vet .  # both platforms
-go test -count=1 .               # 2-3 min on a busy machine
+bash lab/gotest.sh -count=1 .    # 2-3 min on a busy machine
 docker compose up -d --build && bash lab/verify.sh   # when protocol or dataplane code changed
 ```
 
@@ -196,12 +196,17 @@ others before you finish.
 
 | Layer | Command | Time | Needs |
 |---|---|---|---|
-| Unit and in-process tests | `go test -count=1 .` | 2-3 min on a machine shared with other agents | Go only, any OS |
+| Unit and in-process tests | `bash lab/gotest.sh -count=1 .` | 2-3 min on a machine shared with other agents | Go only, any OS |
 | Linux and race detector | `docker run --rm -v "$(pwd -W):/src" -w /src golang:1.24 go test -race -count=1 .` | ~1-2 min (first run pulls the image) | Docker |
 | Lab against FRR | `docker compose up -d --build && bash lab/verify.sh` | checks ~3–4 min, plus the image build | Docker, Bash |
 
 ### Unit tests
 
+- **On Windows, never run `go test`, `go run` or a built `bgprouter.exe` directly.** Every
+  test run is a new program that listens on the network, and Windows interrupts the user with a
+  permission prompt each time. `bash lab/gotest.sh ARGS` is `go test ARGS` in a Linux container
+  (and plain `go test` on other systems); `lab/test.sh` uses it too. `go vet`, `go build` and
+  `gofmt` are fine. Do nothing else that asks for administrator rights either.
 - Everything is in package `main`, so `go test .` runs all of it. Use `-count=1`: cached
   results hide flaky tests.
 - **Keep the suite fast.** Most of its time is spent waiting, not computing.
@@ -522,7 +527,7 @@ which breaks TCP MD5 on kernels that have MPTCP.
 
 | [cfgdiff_test.go](cfgdiff_test.go), [cfgsweep_test.go](cfgsweep_test.go), [cfgstateful_test.go](cfgstateful_test.go), [cfgcover_test.go](cfgcover_test.go), [clikeep_test.go](clikeep_test.go), [overwrite_test.go](overwrite_test.go), [cli_regress_test.go](cli_regress_test.go), [testsupport_test.go](testsupport_test.go) | General configuration tests on a model of the router whose units are recorded instead of started (`newModelRig`, `freshState`); see [above](#general-tests-that-find-new-bugs-by-themselves). |
 | [ktruth_test.go](ktruth_test.go), [ktruth_linux_test.go](ktruth_linux_test.go), [lab/kernel](lab/kernel/run.sh) | Kernel truth: operations and their text form, random sequences, reduction and the comparable kernel state (portable); the routers in namespaces and the snapshots (Linux, root). |
-| [lab/test.sh](lab/test.sh), [lab/lib.sh](lab/lib.sh), [lab/slot.sh](lab/slot.sh), [lab/watch.sh](lab/watch.sh) (machine stalls next to failures, the FRR startup race; tested by `lab/watch-test.sh`), [lab/images.sh](lab/images.sh), [lab_images_test.go](lab_images_test.go), [.github/workflows/test.yml](.github/workflows/test.yml) | The suite runner, the helpers of the lab scripts (sections, evidence of failures), the queue for the machine's slots, the kept images, and a CI workflow that only runs by hand. |
+| [lab/test.sh](lab/test.sh), [lab/gotest.sh](lab/gotest.sh) (`go test`, in a container on Windows), [lab/lib.sh](lab/lib.sh), [lab/slot.sh](lab/slot.sh), [lab/watch.sh](lab/watch.sh) (machine stalls next to failures, the FRR startup race; tested by `lab/watch-test.sh`), [lab/images.sh](lab/images.sh), [lab_images_test.go](lab_images_test.go), [.github/workflows/test.yml](.github/workflows/test.yml) | The suite runner, the helpers of the lab scripts (sections, evidence of failures), the queue for the machine's slots, the kept images, and a CI workflow that only runs by hand. |
 
 ## How things fit together
 
