@@ -314,7 +314,7 @@ diag_frr() {
   local d=$1 c=$2; mkdir -p "$d"
   docker logs --tail 200 "$c" > "$d/$c.log" 2>&1
   local f=$d/$c.frr.txt q
-  for q in "show bgp summary" "show ip route" "show ipv6 route" "show ip ospf neighbor" "show isis neighbor" "show bfd peers brief" "show mpls ldp neighbor"; do
+  for q in "show bgp summary" "show ip route" "show ipv6 route" "show ip ospf neighbor" "show ip ospf database" "show ip ospf database summary" "show isis neighbor" "show isis database" "show bfd peers brief" "show mpls ldp neighbor"; do
     dump "$f" docker exec "$c" vtysh -c "$q"
   done
   dump "$f" docker exec "$c" ip route; dump "$f" docker exec "$c" ip -6 route
