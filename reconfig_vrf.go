@@ -41,6 +41,7 @@ func (r *Router) startVRFs(c *Config) error {
 		return err
 	}
 	m := newVRFs(r.bgp, c.policy, dp, vtep)
+	m.followHosts(r.st.hosts)
 	if r.bgp != nil {
 		// let the default instance's listener accept sessions arriving in VRFs
 		for _, k := range []string{"net/ipv4/tcp_l3mdev_accept", "net/ipv4/udp_l3mdev_accept"} {
@@ -70,12 +71,13 @@ func (r *Router) startVRFs(c *Config) error {
 
 // vrfSpec is what one VRF instance is built from.
 type vrfSpec struct {
-	V    VRFConfig
-	BGP  *BGPConfig
-	ASN  uint32
-	ID   netip.Addr
-	Pol  *PolicyConfig
-	MPLS []string // interfaces that accept labelled packets
+	V     VRFConfig
+	BGP   *BGPConfig
+	ASN   uint32
+	ID    netip.Addr
+	Pol   *PolicyConfig
+	MPLS  []string // interfaces that accept labelled packets
+	Hosts bool     // vrfHostRoutes
 }
 
 func (r *Router) vrfSpecOf(c *Config, name string) *vrfSpec {
@@ -83,7 +85,7 @@ func (r *Router) vrfSpecOf(c *Config, name string) *vrfSpec {
 	if i < 0 {
 		return nil
 	}
-	s := &vrfSpec{V: c.VRFs[i], ID: c.routerID, Pol: c.Policy}
+	s := &vrfSpec{V: c.VRFs[i], ID: c.routerID, Pol: c.Policy, Hosts: c.vrfHostRoutes(name)}
 	s.V.OSPF, s.V.OSPF6, s.V.ISIS = nil, nil, nil // their own units (igp_vrf.go)
 	if c.BGP != nil {
 		s.ASN, s.BGP = c.BGP.ASN, c.vrfBGPConfig(&c.VRFs[i])
@@ -161,7 +163,7 @@ func (r *Router) vrfUnit(name string) *unit {
 			r.vrfs.global.rtcVRF(v.p.importRT, -1)
 		}
 		r.vrfs.mu.Lock()
-		v.cfg, v.p = &vc, p
+		v.cfg, v.p, v.hostRoutes = &vc, p, c.vrfHostRoutes(name)
 		r.vrfs.mu.Unlock()
 		r.vrfStaticBFD(r.st.vrfStatic[name], c)
 		r.st.vrfStatic[name].set(vc.StaticRoutes)
@@ -202,7 +204,7 @@ func (r *Router) startVRF(uname, name string, c *Config) (err error) {
 		}
 	}()
 	idx := r.st.vrfIdx[name]
-	v := &VRF{cfg: &vc, p: p, name: name, idx: idx, rmac: routerMAC(c.routerID)}
+	v := &VRF{cfg: &vc, p: p, name: name, idx: idx, rmac: routerMAC(c.routerID), hostRoutes: c.vrfHostRoutes(name)}
 	if vc.VNI != 0 {
 		var vtep netip.Addr
 		if c.EVPN != nil {

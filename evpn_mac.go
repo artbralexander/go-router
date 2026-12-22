@@ -45,6 +45,7 @@ type evpnLocal struct {
 	hold    time.Time // when it goes, if no VTEP hears it
 	n       nlri
 	sent    string // what is advertised
+	crowded bool   // more addresses than hostsPerMAC, logged
 }
 
 const (
@@ -73,7 +74,7 @@ type evpnMoves struct {
 	frozen time.Time // until then
 }
 
-// moved records a move here and reports whether it may be advertised.
+// moved records a move of a MAC or IP address here and reports whether it may be advertised.
 func (e *EVPN) moved(v *evpnVNI, mac string) bool {
 	m := v.moves[mac]
 	if m == nil {
@@ -88,6 +89,11 @@ func (e *EVPN) moved(v *evpnVNI, mac string) bool {
 	m.at = append(m.at, now)
 	if len(m.at) > evpnMaxMoves {
 		m.at, m.frozen = nil, now.Add(evpnMoveWindow)
+		if a, err := netip.ParseAddr(mac); err == nil {
+			e.log.Warn("duplicate ip address: it keeps moving between MAC addresses, not advertised from here for a while (two hosts with one address)",
+				"vni", v.vni, "ip", a, "moves", evpnMaxMoves, "for", evpnMoveWindow)
+			return false
+		}
 		e.log.Warn("duplicate mac: it keeps moving between VTEPs, not advertised for a while (a loop, or two hosts with one address)",
 			"vni", v.vni, "mac", mac, "moves", evpnMaxMoves, "for", evpnMoveWindow)
 		return false
@@ -111,7 +117,11 @@ func (e *EVPN) localTable(v *evpnVNI) ([]localMAC, error) {
 func (e *EVPN) pollLocal() {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	begin := time.Now()
+	heard := e.irb.takeHeard()
 	e.mh.run()
+	var hosts map[int][]hostNeigh
+	hostsRead := false
 	for _, v := range e.sortedVNIs() {
 		macs, err := e.localTable(v)
 		if err != nil {
@@ -119,7 +129,23 @@ func (e *EVPN) pollLocal() {
 			continue
 		}
 		e.learn(v, macs)
+		if !e.irb.started || e.irb.dp == nil || !e.irb.vni(v).Learn {
+			continue
+		}
+		if !hostsRead { // one table for all VNIs
+			hostsRead = true
+			if hosts, err = e.irb.dp.Hosts(); err != nil {
+				e.log.Warn("neighbor table read", "err", err)
+			}
+		}
+		if hosts != nil {
+			e.learnHosts(v, hosts[v.brIdx], heard[v.vni])
+		}
 	}
+	if e.irb.started {
+		e.irb.advertiseSVIs()
+	}
+	e.irb.polled(time.Since(begin))
 }
 
 func (e *EVPN) learn(v *evpnVNI, macs []localMAC) {
@@ -300,6 +326,7 @@ func (e *EVPN) selectMAC(v *evpnVNI, mac string) {
 	if l = v.local[mac]; l != nil {
 		e.advertiseMAC(v, mac, l)
 	}
+	e.hostsOf(v, mac) // its addresses go where it is (evpn_host.go)
 }
 
 func (e *EVPN) advertiseMAC(v *evpnVNI, mac string, l *evpnLocal) {
