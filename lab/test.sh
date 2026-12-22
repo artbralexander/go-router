@@ -386,7 +386,7 @@ s_vpp() { ensure_image "$1" || return 2; run_each "bash lab/vpp/verify.sh" "bash
 s_race() { docker run --rm -v "$PWD:/src" -w /src golang:1.24 go test -race -count=1 ${2:+-run "$2"} . ; }
 s_root() {
   # the tests that skip without root or a kernel feature say so; a skip is reported, never hidden
-  docker run --rm --privileged -v "$PWD:/src" -w /src golang:1.24 sh -c \
+  docker run --rm --privileged -v "$PWD:/src" -w /src golang:1.24 bash -c \
     "apt-get -qq update >/dev/null 2>&1; apt-get -qq install -y iproute2 nftables >/dev/null 2>&1; go test -count=1 -v -run '${2:-Kernel|Linux|Root|BPF|XDP|WG|FIBWatch|Sockopt|AO|FlowSpec|SockFD|NAT64|L2VPN}' . 2>&1 | grep -E '^(=== RUN|--- |PASS|FAIL|ok|panic|\s+\S+_test.go)' | sed -E 's/^--- PASS: /  PASS  /; s/^--- FAIL: /  FAIL  /; s/^--- SKIP: /  SKIP  /' | grep -v '^=== RUN'; exit \${PIPESTATUS[0]}"
 }
 # VM suites
