@@ -562,10 +562,6 @@ Not fixed yet. When you fix one, add a unit test, update the docs, and remove it
 - **Help text for `local-as ... no-prepend replace-as` is wrong.** [ios.go](ios.go) says
   "Do not prepend local-as to updates from ibgp peers"; `replace-as` means: send only the
   local-as in the AS path, not the real AS.
-- **A long-running CLI command blocks the daemon.** A `traceroute` to a target that never
-  answers makes other CLI sessions fail with
-  `cannot reach router daemon at /run/bgprouter/api.sock` until it ends. Forwarding is not
-  affected.
 - **Unconfirmed: iBGP to FRR 8.3.1 flaps every 3-5 minutes.** FRR's peer-group has
   `capability dynamic` and `addpath-tx-all-paths`; FRR logs the reset as
   `No AFI/SAFI activated for peer`, after ~430 resets and ~43M updates sent. The cause may
