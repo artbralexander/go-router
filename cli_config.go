@@ -701,6 +701,7 @@ func (s *cfgSession) negate(line string) {
 	*list = keep
 	removed += s.negateLDPLabel(canon) // ldp_label.go
 	s.negateCascade(canon)             // cli_negate.go
+	s.negatePeerGroup(canon)
 	// As on IOS, removing a neighbor also removes what was said about it in the address
 	// families; left behind, those lines would name a neighbor with no remote-as.
 	if s.mode() == modeBGP && len(canon) >= 2 && canon[0] == "neighbor" && (len(canon) == 2 || canon[2] == "remote-as") {
