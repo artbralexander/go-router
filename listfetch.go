@@ -875,21 +875,6 @@ func (e *listEngine) refresh(name string, force bool) (int, error) {
 	return n, nil
 }
 
-// reload reads the saved copies of the named lists again (what they are cut by changed).
-func (e *listEngine) reload(names []string) {
-	for _, n := range names {
-		e.mu.Lock()
-		s := e.st[n]
-		if s == nil || !s.loaded {
-			e.mu.Unlock()
-			continue
-		}
-		j, gen := s.job, s.gen
-		e.mu.Unlock()
-		e.load(s, j, gen, false)
-	}
-}
-
 func (e *listEngine) stop() {
 	e.mu.Lock()
 	e.st = map[string]*listState{}

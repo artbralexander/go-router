@@ -144,9 +144,18 @@ key chain KC
  key 1
   key-string kcsecret1
   cryptographic-algorithm hmac-sha-256
+address-list AL1
+ authentication bearer listsecret1
+address-list AL2
+ authentication basic user listsecret2
+address-list AL3
+ authentication header X-Key listsecret3 more
+address-list AL4
+ authentication query token listsecret4
 `
 
-var secretValues = []string{"webpass1", "ospfmd5key", "isisifkey", "ospfsimp", "ospf6secret", "areasecret", "domainsecret", "bgppass1", "aokeysecret", "ldpsecret", "dHNpZ3NlY3JldHRzaWdzZWNyZXQ=", "backpass9", "kcsecret1"}
+var secretValues = []string{"webpass1", "ospfmd5key", "isisifkey", "ospfsimp", "ospf6secret", "areasecret", "domainsecret", "bgppass1", "aokeysecret", "ldpsecret", "dHNpZ3NlY3JldHRzaWdzZWNyZXQ=", "backpass9", "kcsecret1",
+	"listsecret1", "listsecret2", "listsecret3 more", "listsecret4"}
 
 func TestRedactionHidesEverySecret(t *testing.T) {
 	cfg, err := parseIOS(secretConfig)

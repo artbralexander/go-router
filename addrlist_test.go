@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -524,7 +525,9 @@ func TestListFetchDiskCopy(t *testing.T) {
 
 func TestListFetchBackoff(t *testing.T) {
 	r := newListRig(t)
-	r.e.get = func(context.Context, ListSource, string, string, string) (*listDoc, error) { return nil, errors.New("down") }
+	r.e.get = func(context.Context, ListSource, string, string, string) (*listDoc, error) {
+		return nil, errors.New("down")
+	}
 	r.configure(AddressList{Name: "A", ListSource: ListSource{URL: "http://192.0.2.1/x"}})
 	last := 0
 	for i := 1; i <= 15; i++ {
@@ -996,4 +999,139 @@ func manyRanges(n int) string {
 		fmt.Fprintf(&b, "%s/24\n", x.addr(false))
 	}
 	return b.String()
+}
+
+// A list group in every place that takes a network group: each table declares its own set.
+func TestAddressListEverywhere(t *testing.T) {
+	c, err := parseIOS(`router-id 192.0.2.2
+address-list L1
+ url http://192.0.2.80/a
+object-group network G
+ address-list L1
+ip access-list extended VPN
+ deny ip any object-group G
+ permit ip 10.1.0.0 0.0.255.255 any
+ip access-list extended TO-LIST
+ permit ip any object-group G
+route-map PBR permit 10
+ match ip address TO-LIST
+ set ip next-hop 192.0.2.9
+class-map type inspect match-any CM
+ match access-group name TO-LIST
+policy-map type inspect PM
+ class type inspect CM
+  inspect
+ class class-default
+  drop
+zone security IN
+zone security OUT
+zone-pair security IN-OUT source IN destination OUT
+ service-policy type inspect PM
+interface eth0
+ ip address 10.1.0.1/16
+ ip nat inside
+ ip policy route-map PBR
+ zone-member security IN
+interface eth1
+ ip address 192.0.2.2/24
+ ip nat outside
+ zone-member security OUT
+ip nat inside source list VPN interface eth1 overload
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fw, err := compileRouterFirewall(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pbr, err := compilePBR(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sets, err := wantedListSets(fw + "\n" + pbr.Script)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tables := map[string]bool{}
+	for _, s := range sets {
+		tables[s.tkey()] = true
+	}
+	if !tables["inet bgprouter"] || !tables["ip bgprouter_nat"] || !tables["inet bgprouter_pbr"] {
+		t.Errorf("sets in %v:\n%s\n%s", tables, fw, pbr.Script)
+	}
+}
+
+// The messages, read back attribute by attribute.
+func TestNFTSetBatchEncoding(t *testing.T) {
+	v4 := func(a, b string) ipSpan {
+		s, _, ok := parseEntry(a + "-" + b)
+		if !ok {
+			t.Fatal(a, b)
+		}
+		return s
+	}
+	b, ack, err := nftSetBatch([]nftSetOp{
+		{Family: "inet", Table: "tb", Set: "s4", Flush: true, Add: []ipSpan{v4("192.0.2.0", "192.0.2.255"), v4("240.0.0.0", "255.255.255.255")}},
+		{Family: "ip6", Table: "tb", Set: "s6", V6: true, Del: []ipSpan{prefixSpan(netip.MustParsePrefix("2001:db8::/32"))}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	ne := binary.NativeEndian
+	for len(b) > 0 {
+		n := int(ne.Uint32(b))
+		if n < 20 || n%4 != 0 || n > len(b) {
+			t.Fatalf("message length %d of %d", n, len(b))
+		}
+		m := b[:n]
+		b = b[n:]
+		typ, flags, seq := ne.Uint16(m[4:]), ne.Uint16(m[6:]), ne.Uint32(m[8:])
+		if (seq == ack) != (flags&nlmAck != 0) {
+			t.Errorf("message %d: flags %x, acknowledged is %d", seq, flags, ack)
+		}
+		line := fmt.Sprintf("%x/%x fam %d", typ, flags&^nlmAck, m[16])
+		if len(m) > 20 {
+			at := parseAttrs(m[20:])
+			line += fmt.Sprintf(" %q %q", at[nftaElemListTable], at[nftaElemListSet])
+			for e := at[nftaElemListElements]; len(e) > 0; {
+				l := int(ne.Uint16(e))
+				if ne.Uint16(e[2:]) != nftaListElem|nlaNested {
+					t.Errorf("element type %x", ne.Uint16(e[2:]))
+				}
+				el := parseAttrs(e[4:l])
+				line += fmt.Sprintf(" %x", parseAttrs(el[nftaElemKey])[nftaDataValue])
+				if f := el[nftaElemFlags]; len(f) == 4 && f[3] == 1 {
+					line += "(end)"
+				}
+				e = e[l:]
+			}
+		}
+		got = append(got, line)
+	}
+	want := []string{"10/1 fam 0",
+		`a0e/1 fam 1 "tb\x00" "s4\x00"`,
+		`a0c/401 fam 1 "tb\x00" "s4\x00" c0000200 c0000300(end) f0000000`, // to the last address: no end
+		`a0e/1 fam 10 "tb\x00" "s6\x00" 20010db8000000000000000000000000 20010db9000000000000000000000000(end)`,
+		"11/1 fam 0"}
+	if !slices.Equal(got, want) {
+		t.Errorf("got\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	// many elements need several messages: each attribute stays below its 16-bit length
+	b, _, err = nftSetBatch([]nftSetOp{{Family: "inet", Table: "tb", Set: "s", Add: mergeSpans(func() (ss []ipSpan) {
+		for i := range 5000 {
+			ss = append(ss, ipSpan{ip128{0, uint64(i * 4)}, ip128{0, uint64(i*4 + 1)}})
+		}
+		return
+	}(), false)}})
+	msgs := 0
+	for ; len(b) > 0; b = b[ne.Uint32(b):] {
+		msgs++
+	}
+	if err != nil || msgs != 2+5000*40/nftElemsMax+1 {
+		t.Errorf("%d messages, %v", msgs, err)
+	}
+	if _, _, err := nftSetBatch([]nftSetOp{{Family: "arp"}}); err == nil {
+		t.Error("family arp accepted")
+	}
 }
