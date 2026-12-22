@@ -143,7 +143,9 @@ synchronisation for IS-IS and OSPFv3, RSVP-TE and segment routing. FRR's LDP cap
   is the next hop's label for that prefix. ECMP routes get one label per path. A label of
   implicit null means no encapsulation.
 - **BGP over MPLS (BGP-free core).** A BGP route whose next hop resolves through the IGP
-  pushes the label of the IGP route it resolved through. Core routers need no BGP.
+  pushes the label of the IGP route it resolved through. Core routers need no BGP. If the
+  next hop is reached through further BGP routes, the label is that of the IGP route to the
+  last BGP next hop ([routing](routing.md#next-hop-resolution)).
 - **Transit (swap / pop).** For every labelled prefix, the kernel label table maps our
   label to the next hop's label (swap), or removes it when the next hop sent implicit null
   (penultimate hop popping).

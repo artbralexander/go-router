@@ -297,6 +297,39 @@ wait_for 20 "go-router: local preference back after no bgp graceful-shutdown" sh
 
 fi
 
+if section nexthops "next hops reached through BGP routes"; then
+# frr-bgp announces 198.18.7.0/24 with next hop 192.168.1.1, which only its other BGP
+# route 192.168.1.0/24 covers; static routes in the main table and (nexthop-vrf default)
+# in VRF red go through the same address, IPv4 and IPv6
+docker exec frr-bgp vtysh -c "configure terminal" -c "ip route 198.18.7.0/24 Null0" -c "ip prefix-list REC permit 198.18.7.0/24" \
+  -c "route-map TO-GO permit 5" -c "match ip address prefix-list REC" -c "set ip next-hop 192.168.1.1" -c "exit" \
+  -c "router bgp 65002" -c "address-family ipv4 unicast" -c "network 198.18.7.0/24" -c "end" >/dev/null 2>&1
+docker exec go-router bgprouter cli -c "configure terminal" -c "ip route 198.18.8.0 255.255.255.0 192.168.1.1" \
+  -c "ip route vrf red 198.18.9.0 255.255.255.0 192.168.1.1 nexthop-vrf default" \
+  -c "ipv6 route vrf red 2001:db8:9::/48 2001:db8:1::1 nexthop-vrf default" -c "end" >/dev/null 2>&1
+rec_in() { # the four routes are in the kernel through frr-bgp's address on the link
+  docker exec go-router ip route show 198.18.7.0/24 | grep -q "via 10.91.1.3 .*proto bgp" &&
+  docker exec go-router ip route show 198.18.8.0/24 | grep -q "via 10.91.1.3 .*proto static" &&
+  docker exec go-router ip route show vrf red 198.18.9.0/24 | grep -q "via 10.91.1.3 .*proto static" &&
+  docker exec go-router ip -6 route show vrf red 2001:db8:9::/48 | grep -q "via fd00:91:1::3 .*proto static"
+}
+rec_out() { # and none of them is, whatever default routes there are
+  [ -z "$(docker exec go-router sh -c 'ip route show 198.18.7.0/24; ip route show 198.18.8.0/24; ip route show vrf red 198.18.9.0/24')" ]
+}
+wait_for 60 "BGP over BGP, static over BGP, nexthop-vrf over BGP (IPv4 and IPv6) in the kernel" rec_in
+check "go-router: the next hop is still 192.168.1.1 in the BGP table, and accessible" sh -c 'docker exec go-router bgprouter cli -c "show ip bgp 198.18.7.0/24" | grep "192.168.1.1" | grep -vq inaccessible'
+docker exec frr-bgp vtysh -c "configure terminal" -c "router bgp 65002" -c "address-family ipv4 unicast" -c "no network 192.168.1.0/24" -c "end" >/dev/null 2>&1
+wait_for 30 "the covering BGP route is withdrawn: the routes over it leave the kernel" rec_out
+check "go-router: the BGP path is kept as inaccessible" sh -c 'docker exec go-router bgprouter cli -c "show ip bgp 198.18.7.0/24" | grep -q "inaccessible"'
+docker exec frr-bgp vtysh -c "configure terminal" -c "router bgp 65002" -c "address-family ipv4 unicast" -c "network 192.168.1.0/24" -c "end" >/dev/null 2>&1
+wait_for 30 "the covering BGP route returns: so do they" rec_in
+docker exec go-router bgprouter cli -c "configure terminal" -c "no ip route 198.18.8.0 255.255.255.0 192.168.1.1" \
+  -c "no ip route vrf red 198.18.9.0 255.255.255.0" -c "no ipv6 route vrf red 2001:db8:9::/48" -c "end" >/dev/null 2>&1
+docker exec frr-bgp vtysh -c "configure terminal" -c "router bgp 65002" -c "address-family ipv4 unicast" -c "no network 198.18.7.0/24" -c "end" \
+  -c "configure terminal" -c "no route-map TO-GO permit 5" -c "no ip prefix-list REC" -c "no ip route 198.18.7.0/24 Null0" -c "end" >/dev/null 2>&1
+wait_for 30 "all of it is gone after the configuration" rec_out
+fi
+
 if section ospf6 "OSPFv3 (vs FRR ospf6d)"; then
 wait_for 90 "FRR: OSPFv3 neighbor Full" sh -c 'docker exec frr-ospf vtysh -c "show ipv6 ospf6 neighbor" | grep -q "10.255.0.1.*Full"'
 wait_for 60 "go-router: OSPFv3 neighbor Full" sh -c 'docker exec go-router bgprouter cli -c "show ipv6 ospf neighbor" | grep -q "10.91.2.3.*FULL"'

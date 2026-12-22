@@ -301,7 +301,8 @@ dataplane` names the reason `policy routing (ip policy route-map)`. `ip local po
 nothing from VPP. See [policy-routing.md](policy-routing.md#dataplanes-1).
 
 **Static routes** go to VPP like other routes. A `nexthop-vrf` route with a next hop alone
-becomes a path through the gateway and port found in the other table. ECMP lines keep their
+becomes a path through the gateway and port found in the other table, also when the way
+there leads over BGP routes: VPP always gets the final gateway. ECMP lines keep their
 `weight` (the path weight of `ip_route_add_del`). `Null0`, `unreachable` and `prohibit`
 become `drop`, `icmp-unreachable` and `icmp-prohibit` paths, so VPP discards the traffic
 itself. The reconciliation after a VPP restart does not read discard routes back from

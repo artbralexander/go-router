@@ -171,7 +171,7 @@ too. It takes about 15 minutes without KVM.
 - `next-hop-self`, `next-hop-unchanged`, `route-map`, `prefix-list` given inside an address
   family apply to the neighbor in every family (they are written under `router bgp`).
 - A labeled unicast route whose own next hop is reached only through another BGP route is
-  not selected (the RIB resolves BGP next hops through connected, static and IGP routes):
+  not selected (a labelled packet needs a labelled or IGP path, see [routing](routing.md#next-hop-resolution)):
   hierarchical LU over LU is not supported; use next-hop-self on each LU hop.
 - Labels are per prefix; per-VRF or per-next-hop allocation modes are not offered.
 - A VRF instance's own BGP neighbors (CE side) with `send-label` get implicit null only.

@@ -107,7 +107,9 @@ func ldpFECPaths(p netip.Prefix, hops []PathNH, labels ldpLabels) []lfibPath {
 	var out []lfibPath
 	for _, hop := range hops {
 		np := lfibPath{NextHop: hop.Addr, Ifindex: hop.Ifindex}
-		if v, ok := labels[p][hop.Addr]; !ok {
+		if len(hop.Labels) > 0 { // a static route over a BGP route
+			np.Out = hop.Labels
+		} else if v, ok := labels[p][hop.Addr]; !ok {
 			np.Untagged = true // IOS "No Label"
 		} else if v != ldpImplicitNull {
 			np.Out = []uint32{v}

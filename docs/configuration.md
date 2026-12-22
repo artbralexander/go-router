@@ -725,7 +725,7 @@ After the prefix comes where the traffic goes, then options in any order:
 
 | Part | Meaning |
 |---|---|
-| `NEXTHOP` | A gateway. It may be several hops away: it is resolved through connected, static and IGP routes (never BGP, never the route itself). |
+| `NEXTHOP` | A gateway. It may be several hops away: it is [resolved](routing.md#next-hop-resolution) through any route but a BGP default route, and never through the route itself. |
 | `IFNAME [NEXTHOP]` | Out of an interface (also `NEXTHOP IFNAME`). The gateway, if given, is taken to be on that link (on-link). |
 | `Null0` | Discard silently (kernel `blackhole`). |
 | `unreachable`, `prohibit` | Discard and answer ICMP destination unreachable (host unreachable), or administratively prohibited. These two are an extension: IOS has only `Null0` (FRR calls the first `reject`). |
@@ -761,7 +761,10 @@ it is removed within about two seconds of the link going down. `show ip route` p
 `nexthop-vrf NAME` with an interface installs the route only while the interface is in
 that VRF (`default` means no VRF), and logs a warning otherwise. With a next hop alone, the
 next hop is looked up in that VRF's table: the route is installed through the gateway and
-interface found there, and follows that table's changes. Return traffic needs a route the
+interface found there, and follows that table's changes. It may be reached there through BGP
+([how](routing.md#next-hop-resolution)). If that table has no way to it the line is not used
+(`show ip static route`: `next hop unreachable in vrf NAME`); the route's own table is never
+tried instead. Return traffic needs a route the
 other way. A `nexthop-vrf` route also turns on `net.ipv4.tcp_l3mdev_accept` and
 `udp_l3mdev_accept`, so that BGP and BFD in the default table can reach a peer behind that
 interface. Link-local next hops in another VRF need the interface.

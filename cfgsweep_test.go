@@ -27,7 +27,7 @@ import (
 //
 // The regular suite sweeps one command in sweepStride; `LAB_SWEEP=all go test -run
 // TestSweepGrammar .` (bash lab/test.sh config) sweeps all of them.
-const sweepStride = 6
+const sweepStride = 10
 
 const sweepBase = `router-id 1.1.1.1
 ip routing

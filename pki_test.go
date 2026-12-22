@@ -443,7 +443,6 @@ func TestPKIWebAndSyslogTLS(t *testing.T) {
 			err = io.ErrUnexpectedEOF
 		}
 		errc <- err
-		s.Close()
 	}()
 	cc := tls.Client(b, clientCfg)
 	if err := cc.Handshake(); err != nil {
@@ -452,7 +451,9 @@ func TestPKIWebAndSyslogTLS(t *testing.T) {
 	if err := <-errc; err != nil {
 		t.Fatal(err)
 	}
-	cc.Close()
+	// the pipe itself: closing a TLS side waits 5 s for a reader of its last alert
+	a.Close()
+	b.Close()
 }
 
 func TestPKIStatus(t *testing.T) {

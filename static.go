@@ -276,6 +276,7 @@ func (s *staticLinks) set(routes []StaticRoute) {
 		}
 	}
 	s.sync()
+	s.poke() // the follower may have other tables to watch now
 }
 
 func (s *staticLinks) who(track int) string {
@@ -293,6 +294,11 @@ func (s *staticLinks) poke() {
 	}
 }
 
+// crossTable lets one table at a time look into another and change its own routes.
+// Two tables whose routes could each use the other's would otherwise both switch, see
+// that they now lead back to themselves, and both switch back, for ever.
+var crossTable sync.Mutex
+
 // sync works out every prefix again and changes the RIB where the result differs.
 func (s *staticLinks) sync() {
 	s.mu.Lock()
@@ -301,6 +307,10 @@ func (s *staticLinks) sync() {
 }
 
 func (s *staticLinks) syncLocked() {
+	if slices.ContainsFunc(s.routes, func(sr StaticRoute) bool { return sr.NextHopVRF != "" }) {
+		crossTable.Lock()
+		defer crossTable.Unlock()
+	}
 	byPrefix := map[netip.Prefix][]StaticRoute{}
 	var order []netip.Prefix
 	for _, sr := range s.routes {
@@ -342,31 +352,31 @@ type lineView struct {
 
 // eligible returns the paths of one line that can forward now, whether they are
 // on-link gateways, and otherwise why the line cannot forward.
-func (s *staticLinks) eligible(p netip.Prefix, sr StaticRoute) (paths []PathNH, onlink bool, why string) {
+func (s *staticLinks) eligible(p netip.Prefix, sr StaticRoute) (paths []PathNH, onlink bool, via []ribKey, why string) {
 	if sr.Track != 0 {
 		var tr *Tracker
 		if s.tracker != nil {
 			tr = s.tracker()
 		}
 		if !tr.Up(sr.Track) {
-			return nil, false, fmt.Sprintf("track %d is down", sr.Track)
+			return nil, false, nil, fmt.Sprintf("track %d is down", sr.Track)
 		}
 	}
 	if sr.BFD && !s.bfdUp[sr.bfdKey()] {
-		return nil, false, "BFD session down"
+		return nil, false, nil, "BFD session down"
 	}
 	if sr.Type != "" {
-		return nil, false, ""
+		return nil, false, nil, ""
 	}
 	nh, _ := netip.ParseAddr(sr.NextHop)
 	w := uint8(sr.Weight)
 	if sr.Interface != "" {
 		idx, up, master := s.lookup(sr.Interface)
 		if idx == 0 {
-			return nil, false, "interface " + sr.Interface + " does not exist"
+			return nil, false, nil, "interface " + sr.Interface + " does not exist"
 		}
 		if !up && !sr.Permanent {
-			return nil, false, "interface " + sr.Interface + " is down"
+			return nil, false, nil, "interface " + sr.Interface + " is down"
 		}
 		if v := sr.NextHopVRF; v != "" && master != v && !(v == "default" && master == "") {
 			if key := p.String() + " " + sr.Interface; !s.wrongVRF[key] {
@@ -374,9 +384,9 @@ func (s *staticLinks) eligible(p netip.Prefix, sr StaticRoute) (paths []PathNH, 
 				slog.Warn("static route not installed: the interface is not in the next-hop vrf",
 					"prefix", p, "if", sr.Interface, "nexthop_vrf", v)
 			}
-			return nil, false, "interface " + sr.Interface + " is not in vrf " + v
+			return nil, false, nil, "interface " + sr.Interface + " is not in vrf " + v
 		}
-		return []PathNH{{Addr: nh, Ifindex: idx, Weight: w}}, nh.IsValid(), ""
+		return []PathNH{{Addr: nh, Ifindex: idx, Weight: w}}, nh.IsValid(), nil, ""
 	}
 	if sr.NextHopVRF != "" {
 		// the next hop is looked up in the other table: the route leaves through the
@@ -386,23 +396,24 @@ func (s *staticLinks) eligible(p netip.Prefix, sr StaticRoute) (paths []PathNH, 
 			other = s.ribOf(sr.NextHopVRF)
 		}
 		if other == nil {
-			return nil, false, "vrf " + sr.NextHopVRF + " is not running"
+			return nil, false, nil, "vrf " + sr.NextHopVRF + " is not running"
 		}
-		gws := other.Gateways(nh)
+		// never through this route itself, by way of a route there that leads back
+		gws, via := other.Gateways(nh, ribKey{s.mrib.name, p})
 		if len(gws) == 0 {
-			return nil, false, "next hop unreachable in vrf " + sr.NextHopVRF
+			return nil, false, nil, "next hop unreachable in vrf " + sr.NextHopVRF
 		}
 		for i := range gws {
 			gws[i].Weight = w
 		}
-		return gws, true, ""
+		return gws, true, via, ""
 	}
 	if !sr.Permanent && !nh.IsLinkLocalUnicast() {
-		if !s.mrib.resolvesWithout(nh, p) {
-			return nil, false, "next hop unreachable"
+		if !s.mrib.Usable(&Route{Prefix: p, Proto: "static", Distance: sr.distance(), NextHop: nh}) {
+			return nil, false, nil, "next hop unreachable"
 		}
 	}
-	return []PathNH{{Addr: nh, Weight: w}}, false, ""
+	return []PathNH{{Addr: nh, Weight: w}}, false, nil, ""
 }
 
 // best builds the route for p from its lines, or nil when none can forward. It
@@ -411,11 +422,12 @@ func (s *staticLinks) best(p netip.Prefix, lines []StaticRoute) *Route {
 	var r *Route
 	var paths []PathNH
 	var used []int // lines making up r
+	var via []ribKey
 	allOnlink := true
 	views := make([]lineView, len(lines))
 	for i, sr := range lines {
 		views[i].Line = sr
-		ps, onlink, why := s.eligible(p, sr)
+		ps, onlink, on, why := s.eligible(p, sr)
 		if why != "" {
 			views[i].Reason = why
 			continue
@@ -430,7 +442,7 @@ func (s *staticLinks) best(p netip.Prefix, lines []StaticRoute) *Route {
 				views[j].Reason = fmt.Sprintf("backup: distance %d", r.Distance)
 			}
 			r = &Route{Prefix: p, Proto: "static", Distance: d, Type: sr.Type, Tag: sr.Tag, Name: sr.Name}
-			paths, used, allOnlink = nil, nil, true
+			paths, used, via, allOnlink = nil, nil, nil, true
 		case r.Type != "" || sr.Type != "":
 			// at the same distance the first discard line, or the first lines that
 			// forward, win
@@ -438,6 +450,7 @@ func (s *staticLinks) best(p netip.Prefix, lines []StaticRoute) *Route {
 			continue
 		}
 		used = append(used, i)
+		via = append(via, on...)
 		if r.Tag == 0 {
 			r.Tag = sr.Tag
 		}
@@ -463,7 +476,7 @@ func (s *staticLinks) best(p netip.Prefix, lines []StaticRoute) *Route {
 	if len(paths) == 0 {
 		return nil
 	}
-	r.NextHop, r.Ifindex, r.Weight = paths[0].Addr, paths[0].Ifindex, paths[0].Weight
+	r.NextHop, r.Ifindex, r.Labels, r.Weight, r.via = paths[0].Addr, paths[0].Ifindex, paths[0].Labels, paths[0].Weight, via
 	if len(paths) > 1 {
 		r.Alt = paths[1:]
 	} else {
@@ -497,6 +510,45 @@ func (s *staticLinks) status() []lineView {
 	return out
 }
 
+// watchTables follows the tables the "nexthop-vrf" lines look into, so that a change
+// there is taken up at once: subs is brought in line with the lines and the tables
+// that exist now.
+func (s *staticLinks) watchTables(subs map[*MainRIB]func()) {
+	want := map[*MainRIB]bool{}
+	s.mu.Lock()
+	for _, sr := range s.routes {
+		if sr.NextHopVRF != "" && sr.Interface == "" && s.ribOf != nil {
+			if m := s.ribOf(sr.NextHopVRF); m != nil {
+				want[m] = true
+			}
+		}
+	}
+	s.mu.Unlock()
+	for m, stop := range subs {
+		if !want[m] {
+			stop()
+			delete(subs, m)
+		}
+	}
+	for m := range want {
+		if subs[m] != nil {
+			continue
+		}
+		ch, quit := m.Subscribe(), make(chan struct{})
+		go func() {
+			for {
+				select {
+				case <-quit:
+					return
+				case <-ch:
+					s.poke()
+				}
+			}
+		}()
+		subs[m] = func() { close(quit); m.Unsubscribe(ch) }
+	}
+}
+
 // follow keeps the routes in step with their links, track objects, BFD sessions
 // and next hops; the returned function stops it and removes the routes.
 func (s *staticLinks) follow(ctx context.Context) (stop func()) {
@@ -505,9 +557,17 @@ func (s *staticLinks) follow(ctx context.Context) (stop func()) {
 	ribChanged := s.mrib.Subscribe()
 	go func() {
 		defer close(done)
+		tables := map[*MainRIB]func(){}
+		defer func() {
+			for _, stop := range tables {
+				stop()
+			}
+		}()
 		t := time.NewTicker(2 * time.Second)
 		defer t.Stop()
 		for {
+			s.watchTables(tables) // before the sync, which then sees every earlier change
+			s.sync()
 			select {
 			case <-ctx.Done():
 				return
@@ -515,7 +575,6 @@ func (s *staticLinks) follow(ctx context.Context) (stop func()) {
 			case <-s.kick:
 			case <-ribChanged:
 			}
-			s.sync()
 		}
 	}()
 	return func() {
@@ -532,86 +591,6 @@ func startStaticRoutes(ctx context.Context, m *MainRIB, routes []StaticRoute, lo
 	s := newStaticLinks(m, lookup)
 	s.set(routes)
 	return s.follow(ctx)
-}
-
-// Gateways returns the directly reachable gateways toward a, each with its
-// output interface, for a route in another table that leaves through this one.
-// It returns nothing when a is unreachable.
-func (m *MainRIB) Gateways(a netip.Addr) []PathNH {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	a = a.Unmap()
-	rs := m.resolveHop(a, 0)
-	if !rs.ok {
-		return nil
-	}
-	if rs.direct {
-		return []PathNH{{Addr: a, Ifindex: rs.ifindex}}
-	}
-	var out []PathNH
-	for _, p := range rs.paths {
-		if p.Ifindex == 0 && p.Addr.IsValid() {
-			if sub := m.resolveHop(p.Addr, 0); sub.direct {
-				p.Ifindex = sub.ifindex
-			}
-		}
-		if p.Ifindex != 0 {
-			out = append(out, PathNH{Addr: p.Addr, Ifindex: p.Ifindex})
-		}
-	}
-	return out
-}
-
-// resolvesWithout reports whether next hop a is reachable through a connected,
-// static or IGP route other than self: a static route must not resolve through
-// itself (a default route whose gateway only the default route reaches), or it
-// would be chosen, become unusable, be dropped and be chosen again.
-func (m *MainRIB) resolvesWithout(a netip.Addr, self netip.Prefix) bool {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	var walk func(a netip.Addr, depth int) bool
-	walk = func(a netip.Addr, depth int) bool {
-		if depth > 4 {
-			return false
-		}
-		fam, maxBits := 0, 32
-		if a.Is6() {
-			fam, maxBits = 1, 128
-		}
-		var r *Route
-		for bits := maxBits; bits >= 0 && r == nil; bits-- {
-			if m.nlen[fam][bits] == 0 {
-				continue
-			}
-			q, err := a.Prefix(bits)
-			if err != nil || q == self {
-				continue
-			}
-			if e := m.table[q]; e != nil && e.sel != nil && e.sel.Proto != "bgp" {
-				r = e.sel
-			}
-		}
-		if r == nil || r.Type != "" {
-			return false
-		}
-		if r.Proto == "connected" {
-			return true
-		}
-		for _, pa := range r.paths() {
-			switch {
-			case !pa.Addr.IsValid() && pa.Ifindex != 0:
-				return true
-			case pa.Addr.IsValid() && pa.Ifindex == 0 && !pa.Addr.IsLinkLocalUnicast():
-				if walk(pa.Addr, depth+1) {
-					return true
-				}
-			case pa.Addr.IsValid():
-				return true
-			}
-		}
-		return false
-	}
-	return walk(a.Unmap(), 0)
 }
 
 // vrfStaticBFD reports whether a static route in a VRF follows a BFD session.

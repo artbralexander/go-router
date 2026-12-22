@@ -10,6 +10,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync/atomic"
+	"time"
 )
 
 // AAAConfig is "aaa new-model" and everything under it.
@@ -100,6 +102,15 @@ const (
 )
 
 var aaaNameRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.+-]{0,63}$`)
+
+// aaaSecond is a second, except for a test whose servers are not going to answer.
+var aaaSecond atomic.Int64
+
+func init() { aaaSecond.Store(int64(time.Second)) }
+
+func aaaWait(seconds int) time.Duration {
+	return time.Duration(seconds) * time.Duration(aaaSecond.Load())
+}
 
 func (s RadiusServer) authPort() int { return orInt(s.AuthPort, aaaRadiusAuthPort) }
 func (s RadiusServer) acctPort() int { return orInt(s.AcctPort, aaaRadiusAcctPort) }

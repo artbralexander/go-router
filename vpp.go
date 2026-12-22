@@ -202,6 +202,9 @@ func (v *vppRuntime) prepare() error {
 	return nil
 }
 
+// vppStopDelay is how long VPP has to exit after SIGTERM before it is killed.
+var vppStopDelay = 10 * time.Second
+
 // run is one life of the VPP process, under the supervisor: it returns when VPP
 // exits, and the supervisor starts it again.
 func (v *vppRuntime) run(ctx context.Context) error {
@@ -214,7 +217,7 @@ func (v *vppRuntime) run(ctx context.Context) error {
 	cmd.Stdout, cmd.Stderr = logf, logf
 	cmd.SysProcAttr = vppProcAttr()
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
-	cmd.WaitDelay = 10 * time.Second
+	cmd.WaitDelay = vppStopDelay
 	if err := cmd.Start(); err != nil {
 		return v.failed(fmt.Errorf("start vpp: %w", err))
 	}
