@@ -149,7 +149,8 @@ ip dns view default
 - **Local domain**: `ip domain name NAME` (default `lan`). DHCP clients' host names are
   published under it (`laptop.home`), with their PTR records. Names a client may not
   claim (`wpad`, `isatap`, `localhost`) are ignored, and a static entry wins over a
-  DHCP client of the same name. The lease list is re-read at most once a second.
+  DHCP client of the same name. A new or released lease
+  counts at once; one that expires, within a second.
 - **Search list**: `ip domain list NAME` (repeatable). A single-label query (`nas`) is
   answered from the local domain and then each search domain, as a CNAME to the full
   name plus its records. The DHCP and RA services hand the domain to clients through
