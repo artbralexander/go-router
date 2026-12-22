@@ -520,6 +520,8 @@ func (r *Router) units(old, target *Config) []*unit {
 			return nil
 		}})
 
+	add(r.ipsecGuardUnit()) // before a protected tunnel is shut (ipsec_run.go)
+
 	// interfaces area: administrative state, MAC addresses, link speed and duplex after
 	// everything that creates or brings up devices; proxy ARP/ND and static neighbors
 	// once the addresses are set (iface_links.go, iface_neigh.go)

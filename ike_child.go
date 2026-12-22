@@ -64,6 +64,7 @@ type doomedSA struct {
 
 const (
 	ikeMaxChildren   = 8
+	ikeOldOutbound   = time.Second
 	ikeChildRetry    = 10 * time.Second
 	ikeMaxPackets    = 3_000_000_000 // rekey before 2^32 without extended sequence numbers
 	ikeSupersedeAge  = time.Minute
@@ -152,8 +153,13 @@ func (sa *ikeSA) installOut(ch *childSA) {
 		return
 	}
 	ch.hasOut = true
-	if ch.replaces != nil {
-		ch.replaces.dropOut()
+	if old := ch.replaces; old != nil {
+		if old.hasOut {
+			// the kernel sends with the newest from now on; the old one goes a moment later,
+			// because a packet may have been given to it already and would be refused
+			old.hasOut = false
+			sa.e.doomed = append(sa.e.doomed, doomedSA{old.sa.remote.Addr(), old.spiOut, sa.e.env.Now().Add(ikeOldOutbound)})
+		}
 		ch.replaces.replaced = true
 		ch.replaces = nil
 	}

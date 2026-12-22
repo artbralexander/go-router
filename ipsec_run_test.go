@@ -423,3 +423,99 @@ func TestIPsecStatusHasNoSecrets(t *testing.T) {
 		}
 	}
 }
+
+// A tunnel that is shut down refuses its networks and static routes instead of leaving
+// them to the default route.
+func TestIPsecShutGuards(t *testing.T) {
+	text := `router-id 10.0.0.1
+vrf definition IN
+!
+crypto ikev2 keyring K
+ peer any
+  address 0.0.0.0 0.0.0.0
+  pre-shared-key a-long-key-with-many-characters
+!
+crypto ikev2 profile P
+ match identity remote address 198.51.100.1
+ authentication local pre-share
+ authentication remote pre-share
+ keyring local K
+!
+crypto ipsec profile P
+ set ikev2-profile P
+!
+interface Tunnel1
+ ip address 10.0.0.1 255.255.255.252
+ ipv6 address 2001:db8:ff::1/64
+ tunnel source 192.0.2.1
+ tunnel destination 198.51.100.1
+ tunnel mode ipsec ipv4
+ tunnel protection ipsec profile P
+ shutdown
+!
+interface Tunnel2
+ vrf forwarding IN
+ ip address 10.0.1.1 255.255.255.252
+ tunnel source 192.0.2.1
+ tunnel destination 198.51.100.2
+ tunnel mode ipsec ipv4
+ tunnel protection ipsec profile P
+ shutdown
+!
+ip route 0.0.0.0 0.0.0.0 192.0.2.254
+ip route 10.2.0.0 255.255.0.0 Tunnel1
+ip route 10.3.0.0 255.255.0.0 10.0.0.2
+ip route 10.3.0.0 255.255.0.0 Null0 250
+ip route vrf IN 10.4.0.0 255.255.0.0 Tunnel2
+`
+	table := func(v string) uint32 { return map[string]uint32{"IN": 1000}[v] }
+	got := map[string]bool{}
+	for _, g := range ipsecShutGuards(ipsecParse(t, text), table) {
+		got[fmt.Sprint(g.Table, " ", g.Prefix)] = true
+	}
+	want := []string{"254 10.0.0.0/30", "254 2001:db8:ff::/64", "254 10.2.0.0/16", "254 10.3.0.0/16", "1000 10.0.1.0/30", "1000 10.4.0.0/16"}
+	for _, w := range want {
+		if !got[w] {
+			t.Errorf("no guard %s", w)
+		}
+	}
+	if len(got) != len(want) {
+		t.Errorf("guards %v", got)
+	}
+	if g := ipsecShutGuards(ipsecParse(t, strings.ReplaceAll(text, " shutdown\n", "")), table); len(g) != 0 {
+		t.Errorf("guards of tunnels that are not shut: %v", g)
+	}
+}
+
+// Typed by hand, "tunnel mode ipsec" and "tunnel protection" come one after the other.
+func TestCLIIPsecTunnelTypedLineByLine(t *testing.T) {
+	base := `router-id 10.0.0.1
+crypto ikev2 keyring K
+ peer any
+  address 0.0.0.0 0.0.0.0
+  pre-shared-key a-long-key-with-many-characters
+!
+crypto ikev2 profile P
+ match identity remote address 198.51.100.1
+ authentication local pre-share
+ authentication remote pre-share
+ keyring local K
+!
+crypto ipsec profile P
+ set ikev2-profile P
+`
+	src, dst, addr := "tunnel source 192.0.2.1", "tunnel destination 198.51.100.1", "ip address 10.0.0.1 255.255.255.252"
+	mode, prot := "tunnel mode ipsec ipv4", "tunnel protection ipsec profile P"
+	for _, lines := range [][]string{{addr, src, dst, mode, prot}, {src, dst, prot, mode, addr}, {mode, prot, src, dst, addr}} {
+		g := newModelRig(t, base)
+		g.mustApply(t, append(append([]string{"interface Tunnel1"}, lines...), "end")...)
+		if c := g.r.config(); len(ipsecTunnels(c)) != 1 {
+			t.Errorf("%v: no tunnel", lines)
+		}
+		if bad := refusals(g.session(t, "interface Tunnel1", "no "+prot, "end")); len(bad) == 0 {
+			t.Error("a tunnel without protection was accepted")
+		} else if !strings.Contains(strings.Join(bad, " "), "only valid together") {
+			t.Errorf("refused with %v", bad)
+		}
+	}
+}

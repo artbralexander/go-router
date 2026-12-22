@@ -305,8 +305,13 @@ lifetime. A full stop (`rc-service bgprouter stop`) removes everything, guards i
 the machine is no longer a router then, but if something else gives it a default route
 and forwarding stays on, traffic would follow that.
 
-`shutdown` on the tunnel, removing it or removing its routes is your decision to stop
-using it: no guards are made, so mind where the traffic goes then.
+**Shutting the tunnel.** While a tunnel is configured and `shutdown`, guards refuse its own
+networks and the destinations of static routes through it (unlike on IOS, where they would
+follow the default route). Another route for the same prefix, over a second tunnel say, is
+used as usual. Routes from BGP or OSPF are not covered: use one of the two remedies.
+
+Removing the tunnel or its routes is your decision to stop using it: no guards are made,
+so mind where the traffic goes then.
 
 ## Checking and troubleshooting
 

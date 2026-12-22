@@ -226,9 +226,13 @@ func (r *Router) ipsecGuard(names []string) {
 // ipsecGuardsAt is when guards were last installed or found, nil without any.
 var ipsecGuardsAt atomic.Pointer[time.Time] // with its monotonic reading: NTP may step the clock
 
+// ipsecLiftGuards removes the guards, except those of tunnels that are shut down.
 func ipsecLiftGuards() {
 	ipsecGuardsAt.Store(nil)
 	list, err := ipsecGuardsLeft()
+	if keep := ipsecShut.Load(); keep != nil {
+		list = slices.DeleteFunc(list, func(g ipsecGuard) bool { return slices.Contains(*keep, g) })
+	}
 	if err == nil {
 		err = ipsecSetGuards(list, false)
 	}
@@ -236,6 +240,117 @@ func ipsecLiftGuards() {
 		slog.Warn("ipsec: guard routes not removed", "err", err)
 	} else if len(list) > 0 {
 		slog.Info("ipsec: guard routes removed", "routes", len(list))
+	}
+}
+
+// ipsecShut are the guards of tunnels that are configured and shut down.
+var ipsecShut atomic.Pointer[[]ipsecGuard]
+
+// ipsecShutGuards lists them: a tunnel's own networks and the static routes through it,
+// which the kernel forgets when the interface goes down. Routes learned from a routing
+// protocol are not known here.
+func ipsecShutGuards(c *Config, table func(vrf string) uint32) []ipsecGuard {
+	var out []ipsecGuard
+	for _, ic := range c.Interfaces {
+		if ic.GRE == nil || !isIPsecMode(ic.GRE.Mode) || !ic.Shutdown {
+			continue
+		}
+		t := uint32(rtTableMain)
+		if ic.VRF != "" {
+			t = table(ic.VRF)
+		}
+		var nets []netip.Prefix
+		for _, a := range ic.Addresses {
+			if p, err := netip.ParsePrefix(a); err == nil && !p.Addr().IsLinkLocalUnicast() {
+				nets = append(nets, p.Masked())
+			}
+		}
+		add := func(p netip.Prefix) {
+			if g := (ipsecGuard{t, p}); t != 0 && !slices.Contains(out, g) {
+				out = append(out, g)
+			}
+		}
+		for _, p := range nets {
+			add(p)
+		}
+		statics := c.StaticRoutes
+		if i := slices.IndexFunc(c.VRFs, func(v VRFConfig) bool { return v.Name == ic.VRF }); ic.VRF != "" && i >= 0 {
+			statics = c.VRFs[i].StaticRoutes
+		}
+		for _, r := range statics {
+			nh, _ := netip.ParseAddr(r.NextHop)
+			p, err := netip.ParsePrefix(r.Prefix)
+			if err == nil && r.Type == "" && (r.Interface == ic.Name || slices.ContainsFunc(nets, func(n netip.Prefix) bool { return n.Contains(nh) })) {
+				add(p.Masked())
+			}
+		}
+	}
+	return out
+}
+
+// ipsecGuardUnit keeps the guards of tunnels that are shut down. It comes before the unit
+// that shuts the interface.
+func (r *Router) ipsecGuardUnit() *unit {
+	list := func(c *Config) []ipsecGuard {
+		return ipsecShutGuards(c, func(vrf string) uint32 { return r.vrfTable(c, vrf) })
+	}
+	apply := func(c *Config) error {
+		var was []ipsecGuard
+		if p := ipsecShut.Load(); p != nil {
+			was = *p
+		}
+		now := list(c)
+		ipsecShut.Store(&now)
+		if runtime.GOOS != "linux" {
+			return nil
+		}
+		if err := ipsecSetGuards(now, true); err != nil {
+			slog.Error("ipsec: guard routes of a shut tunnel not installed: its traffic may follow other routes, unencrypted", "err", err)
+		}
+		r.ipsecDropShut(slices.DeleteFunc(was, func(g ipsecGuard) bool { return slices.Contains(now, g) }))
+		return nil
+	}
+	return &unit{name: "ipsec-guards", class: classUpdate,
+		spec: func(c *Config) any {
+			if l := list(c); len(l) > 0 {
+				return l
+			}
+			return nil
+		},
+		start: func(c *Config) error {
+			r.onStop("ipsec-guards", func() {
+				was := ipsecShut.Swap(nil)
+				if was != nil && ipsecKept.Load() == nil && runtime.GOOS == "linux" {
+					r.ipsecDropShut(*was)
+				}
+			})
+			return apply(c)
+		},
+		update: func(_, c *Config) error { return apply(c) }}
+}
+
+// ipsecDropShut removes guards that are no longer wanted: with the tunnel's removal at
+// once, else by the timer, when the tunnel's routes have had time to come back.
+func (r *Router) ipsecDropShut(gone []ipsecGuard) {
+	if len(gone) == 0 {
+		return
+	}
+	if t := r.target; t != nil {
+		later := *t
+		later.Interfaces = slices.Clone(t.Interfaces)
+		for i := range later.Interfaces {
+			later.Interfaces[i].Shutdown = true
+		}
+		still := ipsecShutGuards(&later, func(vrf string) uint32 { return r.vrfTable(t, vrf) })
+		n := len(gone)
+		gone = slices.DeleteFunc(gone, func(g ipsecGuard) bool { return slices.Contains(still, g) })
+		if len(gone) < n {
+			at := time.Now()
+			ipsecGuardsAt.Store(&at)
+		}
+	}
+	if err := ipsecSetGuards(gone, false); err != nil {
+		slog.Warn("ipsec: guard routes not removed", "err", err)
 	}
 }
 

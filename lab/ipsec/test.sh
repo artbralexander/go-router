@@ -25,6 +25,9 @@ wait_for() {
   ok "$n"
 }
 ns() { n_=$1; shift; ip netns exec $n_ "$@"; }
+pinging() { # OPTIONS DESTINATION: pings from host1 in the background until quiet
+  ip netns exec host1 ping "$@" >/tmp/bg.out 2>&1 & }
+quiet() { pkill ping; sleep 0.2; }
 cli() { r_=$1; shift; ip netns exec $r_ bgprouter cli -a /run/bgprouter-$r_/api.sock "$@"; }
 conf() { # ROUTER: configuration lines on stdin
   { echo "configure terminal"; cat; echo "end"; } | cli $1; }
@@ -128,8 +131,11 @@ start() { # ROUTER
 stop() { # ROUTER [SIGNAL]
   p=$(cat /tmp/$1.pid); kill ${2:--TERM} $p; for i in $(seq 200); do kill -0 $p 2>/dev/null || return; sleep 0.1; done; bad "$1 stops"
 }
+halt() { # stop r1 for good, if it runs
+  if [ -f /tmp/r1.pid ] && kill -0 $(cat /tmp/r1.pid) 2>/dev/null; then touch /run/bgprouter-r1/api.sock.full-stop; stop r1; fi
+}
 fresh() { # start r1 from nothing with the configuration on stdin
-  if [ -f /tmp/r1.pid ]; then touch /run/bgprouter-r1/api.sock.full-stop; stop r1; fi
+  halt
   rm -rf /etc/lab-r1; mkdir -p /etc/lab-r1; cat >/etc/lab-r1/r1.cfg; start r1
 }
 
@@ -276,9 +282,11 @@ fi
 if want nat; then
   # r1 behind a NAT: strongSwan sees 198.51.100.77
   r1cfg 4 | sed 's/^ authentication local pre-share/ identity local fqdn r1.example.com\n&/' >/tmp/nat.cfg
+  # nothing may be running yet: a connection that begins before the rule is not translated
+  halt; down
   ip -n inet addr add 198.51.100.77/24 dev ss
   ns inet nft 'add table ip n; add chain ip n post { type nat hook postrouting priority 100; }; add rule ip n post oifname "ss" ip saddr 192.0.2.1 meta l4proto udp snat to 198.51.100.77:20000-30000'
-  RADDR=%any RID=r1.example.com; down; ssconf
+  RADDR=%any RID=r1.example.com; down; ssconf; ns inet conntrack -F >/dev/null 2>&1
   fresh </tmp/nat.cfg
   wait_for 10 "tunnel up from behind a NAT" up
   check "traffic both ways" ping1 10.2.0.1
@@ -295,6 +303,7 @@ if want nat; then
   r1cfg 4 | sed 's/198.51.100.1$/192.0.2.99/; s/^ match identity remote.*/ match identity remote fqdn ss.example.com/' >/tmp/nat2.cfg
   ip -n inet addr add 192.0.2.99/24 dev r1
   ns inet nft 'add table ip n; add chain ip n post { type nat hook postrouting priority 100; }; add rule ip n post oifname "r1" ip saddr 198.51.100.1 meta l4proto udp snat to 192.0.2.99:20000-30000'
+  halt; ns inet conntrack -F >/dev/null 2>&1
   { cat /tmp/nat2.cfg | sed 's/^end$//'; printf '%s\nend\n' "$passive"; } | fresh
   down; ssconf
   check "strongSwan connects from behind a NAT" init
@@ -307,7 +316,7 @@ fi
 
 if want rekey; then
   loss() { # SECONDS NAME: pings every 20 ms, none may be lost
-    o=$(ns host1 ping -q -i 0.02 -w $1 10.2.0.1); echo "$o" | grep -q ' 0% packet loss' && ok "$2: $(echo "$o" | grep -o '^[0-9]* packets.*loss')" || bad "$2" "$o"; }
+    o=$(ns host1 ping -i 0.02 -w $1 10.2.0.1 | grep -v ' bytes from '); echo "$o" | grep -q ' 0% packet loss' && ok "$2: $(echo "$o" | grep -o '^[0-9]* packets.*loss')" || bad "$2" "$o"; }
   # with room before strongSwan's hard expiry, which would delete the SA instead
   SSX="rekey_time = 9s
     over_time = 60s" SSC="rekey_time = 5s
@@ -362,14 +371,17 @@ if want change; then
   printf 'interface wan\nshutdown\n' | conf r1 >/dev/null; sleep 1; printf 'interface wan\nno shutdown\n' | conf r1 >/dev/null
   wait_for 30 "the outside link went down and came back" ping1 10.2.0.1
   check "the running configuration hides the key" sh -c "! ip netns exec r1 bgprouter cli -a /run/bgprouter-r1/api.sock -c 'show running-config' | grep -q lab-key"
+  printf 'no router bgp 65001\n' | conf r1 >/dev/null
+  # a default route is there all the time: these must not take it (the recording tells)
+  pinging -i 0.02 10.2.0.1; pinging -i 0.02 2001:db8:2::1; pinging -i 0.02 10.0.0.2
   printf 'interface Tunnel1\nshutdown\n' | conf r1 >/dev/null
+  check "shut down, its destinations are refused" sh -c "ip netns exec host1 ping -c2 -W1 10.2.0.1 | grep -qi unreachable"
   wait_for 5 "shutdown deletes the SAs, at the peer too" sh -c "[ -z \"\$(ip -n r1 xfrm state)\" ] && ! swanctl --list-sas | grep -q ESTABLISHED"
   printf 'interface Tunnel1\nno shutdown\n' | conf r1 >/dev/null
   wait_for 15 "no shutdown brings it back" ping1 10.2.0.1
-  # removing a tunnel gives up its protection (docs/ipsec.md): BGP to 10.0.0.2 would now
-  # follow the default route, so it goes first
-  printf 'no router bgp 65001\nno interface Tunnel1\n' | conf r1 >/dev/null
-  check "no interface Tunnel1 leaves nothing in the kernel" sh -c "[ -z \"\$(ip -n r1 xfrm state; ip -n r1 xfrm policy; ip -n r1 link show type xfrm)\" ]"
+  quiet # removing a tunnel gives up its protection (docs/ipsec.md)
+  printf 'no interface Tunnel1\n' | conf r1 >/dev/null
+  check "no interface Tunnel1 leaves nothing in the kernel" sh -c "[ -z \"\$(ip -n r1 xfrm state; ip -n r1 xfrm policy; ip -n r1 link show type xfrm; ip -n r1 route show proto 171)\" ]"
 fi
 
 if want cert; then
@@ -474,12 +486,12 @@ X
   check "traffic between the VRFs" ping1 10.3.0.1
   check "the tunnel is in the inside VRF, its outside in the other" sh -c "ip netns exec r1 bgprouter cli -a /run/bgprouter-r1/api.sock -c 'show crypto session' | grep -q 'fvrf/ivrf: OUT/IN'"
   wait_for 10 "both ends agree on one SA pair" sh -c "[ \$(ip -n r1 xfrm state | grep -c ^src) = 2 ] && [ \$(ip -n r2 xfrm state | grep -c ^src) = 2 ]"
-  ns host1 ping -i 0.05 10.3.0.1 >/tmp/restart.out 2>&1 & bg=$!
+  pinging -i 0.05 10.3.0.1
   stop r1; sleep 2
   check "stopped for a restart: VRF and tunnel stay, without SAs" sh -c "ip -n r1 link show Tunnel1 && ip -n r1 link show IN && [ -z \"\$(ip -n r1 xfrm state)\" ]"
   start r1
   wait_for 60 "r1 restarted: traffic is back" ping1 10.3.0.1
-  kill $bg; wait $bg 2>/dev/null
+  quiet # the next configuration has no tunnel to 10.3.0.1
   touch /run/bgprouter-r2/api.sock.full-stop; stop r2
   ssstart
 fi
@@ -488,8 +500,7 @@ if want stop; then
   # an extra route would take the traffic out in clear if anything let go
   r1cfg 4 | fresh; down; ssconf
   wait_for 10 "tunnel up" up
-  ns host1 ping -i 0.02 -W1 10.2.0.1 >/dev/null 2>&1 & bg=$!
-  ns host1 ping -i 0.02 -W1 2001:db8:2::1 >/dev/null 2>&1 & bg6=$!
+  pinging -i 0.02 10.2.0.1; pinging -i 0.02 2001:db8:2::1
   for how in TERM KILL; do
     stop r1 -$how
     ip -n r1 route replace default via 192.0.2.254 metric 500; ip -n r1 -6 route replace default via 2001:db8:a::fe metric 5000
@@ -503,7 +514,7 @@ if want stop; then
     check "nothing of the old run is left" sh -c "[ \$(ip -n r1 xfrm state | grep -c ^src) = 2 ]"
     ip -n r1 route del default metric 500; ip -n r1 -6 route del default metric 5000
   done
-  kill $bg $bg6
+  quiet
   touch /run/bgprouter-r1/api.sock.full-stop; stop r1
   left=$(ip -n r1 xfrm state; ip -n r1 xfrm policy; ip -n r1 link show type xfrm; ip -n r1 route show proto 171; ip -n r1 -6 route show proto 171)
   [ -z "$left" ] && ok "a full stop leaves no SA, policy, interface or guard" || bad "a full stop leaves no SA, policy, interface or guard" "$left"
@@ -513,10 +524,10 @@ echo "== the recording of r1's outside link"
 sleep 1; kill $pcap; sleep 1
 total=$(tcpdump -r /tmp/wan.pcap -n esp or udp port 4500 2>/dev/null | wc -l)
 [ $total -ge 8 ] && ok "$total ESP packets were recorded" || bad "only $total ESP packets were recorded"
-clear=$(tcpdump -r /tmp/wan.pcap -n 'not (esp or arp or udp port 500 or udp port 4500 or (ip6 protochain 58) or (icmp[0] = 3 and src 198.51.100.1))' 2>/dev/null)
+clear=$(tcpdump -r /tmp/wan.pcap -n 'not (esp or arp or udp port 500 or udp port 4500 or (ip6 protochain 58) or (icmp[0] = 3 and icmp[1] = 3 and host 198.51.100.1))' 2>/dev/null)
 inner=$(tcpdump -r /tmp/wan.pcap -n 'net 10.0.0.0/8 or net 2001:db8:1::/64 or net 2001:db8:2::/64 or net 2001:db8:ff::/64' 2>/dev/null)
 [ -z "$inner" ] && ok "no packet of the inner networks went out in clear" || bad "packets went out in clear" "$(echo "$inner" | wc -l) packets: $(echo "$inner" | head -5)"
-[ -z "$clear" ] && ok "nothing but IKE, ESP, ARP, ICMPv6 and the peer's \"port unreachable\" was on the link" || bad "something else was on the link" "$(echo "$clear" | wc -l) packets: $(echo "$clear" | head -5)"
+[ -z "$clear" ] && ok "nothing but IKE, ESP, ARP, ICMPv6 and the two ends' \"port unreachable\" was on the link" || bad "something else was on the link" "$(echo "$clear" | wc -l) packets: $(echo "$clear" | head -5)"
 grep -E 'level=ERROR|panic' /tmp/r1.log /tmp/r2.log 2>/dev/null | head -5 | grep . && bad "errors in the log" || ok "no errors in the log"
 stopall() { for r in r1 r2; do [ -f /tmp/$r.pid ] && kill -9 $(cat /tmp/$r.pid); done; pkill charon; } 2>/dev/null
 stopall
