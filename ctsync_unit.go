@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"slices"
 	"sync"
 	"time"
 )
@@ -93,12 +94,7 @@ func (r *Router) ctSyncUnit(old, target *Config, add func(*unit) *unit, vrfDep f
 			}
 			h := r.haState()
 			group := cfg.Group
-			s := newCTSync(newCTSSettings(cfg), be, conn.send, func() bool {
-				h.mu.Lock()
-				m := h.vrrp
-				h.mu.Unlock()
-				return m.groupMaster(group)
-			})
+			s := newCTSync(newCTSSettings(cfg), be, conn.send, func() bool { return h.groupMaster(group) })
 			s.local = ctsLocalAddrs()
 			h.mu.Lock()
 			h.ctsync = s
@@ -133,15 +129,15 @@ func (h *haRuntime) syncEngine() *ctSync {
 	return h.ctsync
 }
 
-// vrrpHooks connects a VRRP manager to conntrack synchronisation.
-func (r *Router) vrrpHooks(m *vrrpManager) {
+// fhrpHooks connects a VRRP or HSRP manager to conntrack synchronisation.
+func (r *Router) fhrpHooks(ha *vrrpHA) {
 	h := r.haState()
-	m.ha.onTransition = func(group string, master bool) {
+	ha.onTransition = func(group string, master bool) {
 		if s := h.syncEngine(); s != nil {
 			s.transition(group, master)
 		}
 	}
-	m.ha.syncSplit = func(group string) bool {
+	ha.syncSplit = func(group string) bool {
 		s := h.syncEngine()
 		if s == nil {
 			return false
@@ -154,6 +150,7 @@ func (r *Router) vrrpHooks(m *vrrpManager) {
 // RedundancyStatus is "show redundancy" and /api/redundancy.
 type RedundancyStatus struct {
 	Groups      []VRRPStatus     `json:"vrrp"`
+	HSRP        []VRRPStatus     `json:"hsrp,omitempty"`
 	SyncGroups  []SyncGroupState `json:"sync_groups,omitempty"`
 	Sync        *CTSyncStatus    `json:"conntrack_sync,omitempty"`
 	Delays      []VRRPDelay      `json:"vrrp_delays,omitempty"`
@@ -172,11 +169,15 @@ type SyncGroupState struct {
 func (r *Router) redundancyStatus() RedundancyStatus {
 	h := r.haState()
 	h.mu.Lock()
-	m := h.vrrp
+	m, hs := h.vrrp, h.hsrp
 	h.mu.Unlock()
-	st := RedundancyStatus{Groups: m.status(""), BootTime: vrrpBoot, Transitions: []VRRPTransition{}}
+	st := RedundancyStatus{Groups: m.status(""), HSRP: hs.redundancy(), BootTime: vrrpBoot, Transitions: []VRRPTransition{}}
 	if m != nil {
 		st.Transitions = m.ha.history()
+	}
+	if hs != nil {
+		st.Transitions = append(st.Transitions, hs.ha.history()...)
+		slices.SortStableFunc(st.Transitions, func(a, b VRRPTransition) int { return a.Time.Compare(b.Time) })
 	}
 	sg := map[string]*SyncGroupState{}
 	var names []string

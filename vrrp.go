@@ -132,6 +132,9 @@ func primary4(c *Config, iface string) netip.Prefix {
 
 // validateVRRP checks every group and sync group.
 func validateVRRP(c *Config) error {
+	if c.VRRPVersion != 0 && c.VRRPVersion != 2 && c.VRRPVersion != 3 {
+		return fmt.Errorf("fhrp version vrrp: must be 2 or 3")
+	}
 	if len(c.VRRP) == 0 {
 		return nil
 	}
@@ -143,27 +146,7 @@ func validateVRRP(c *Config) error {
 	for _, t := range c.Tracks {
 		tracks[t.ID] = true
 	}
-	// addresses are scoped by routing table, link-local ones by link
-	type scoped struct {
-		vrf, link string
-		a         netip.Addr
-	}
-	scope := func(ic *InterfaceConf, a netip.Addr) scoped {
-		k := scoped{vrf: ic.VRF, a: a}
-		if a.IsLinkLocalUnicast() {
-			k.link = ic.Name
-		}
-		return k
-	}
-	used := map[scoped]string{}
-	for i := range c.Interfaces {
-		ic := &c.Interfaces[i]
-		for _, s := range ic.Addresses {
-			if p, err := netip.ParsePrefix(s); err == nil {
-				used[scope(ic, p.Addr())] = "interface " + ic.Name
-			}
-		}
-	}
+	used := newFHRPAddrs(c)
 	seen := map[string]bool{}
 	syncVRF := map[string]string{}
 	for i := range c.VRRP {
@@ -197,6 +180,9 @@ func validateVRRP(c *Config) error {
 		}
 		if g.AdvertiseMS != 0 && (g.AdvertiseMS < 10 || g.AdvertiseMS > 40950 || g.AdvertiseMS%10 != 0) {
 			return fmt.Errorf("%s: timers advertise must be 10-40950 ms in steps of 10", where)
+		}
+		if c.VRRPVersion == 2 && !g.v6() && g.AdvertiseMS%1000 != 0 {
+			return fmt.Errorf("%s: VRRPv2 (fhrp version vrrp v2) counts whole seconds: timers advertise must be a multiple of 1000 ms", where)
 		}
 		if len(g.Description) > 80 || strings.ContainsAny(g.Description, "\r\n") {
 			return fmt.Errorf("%s: description must be one line of at most 80 characters", where)
@@ -263,11 +249,9 @@ func validateVRRP(c *Config) error {
 			g.Addresses[j] = a.String()
 		}
 		for _, a := range g.virtual() {
-			k := scope(ic, a)
-			if other, ok := used[k]; ok {
+			if other := used.claim(g.Interface, a, where); other != "" {
 				return fmt.Errorf("%s: address %s is already used by %s", where, a, other)
 			}
-			used[k] = where
 		}
 	}
 	return nil
@@ -313,14 +297,7 @@ func vrrpBody(id, prio int, interval time.Duration, addrs []netip.Addr) []byte {
 func advert4(src netip.Addr, id, prio int, interval time.Duration, addrs []netip.Addr) []byte {
 	body := vrrpBody(id, prio, interval, addrs)
 	binary.BigEndian.PutUint16(body[6:], pseudoChecksum4(src, vrrp4Group, 112, body))
-	pkt := make([]byte, 20, 20+len(body))
-	pkt[0], pkt[8], pkt[9] = 0x45, 255, 112
-	copy(pkt[12:], src.AsSlice())
-	copy(pkt[16:], vrrp4Group.AsSlice())
-	pkt = append(pkt, body...)
-	binary.BigEndian.PutUint16(pkt[2:], uint16(len(pkt)))
-	binary.BigEndian.PutUint16(pkt[10:], ipChecksum(pkt[:20]))
-	return pkt
+	return ip4Packet(src, vrrp4Group, 255, 112, body)
 }
 
 func pseudoChecksum4(src, dst netip.Addr, proto byte, body []byte) uint16 {
@@ -341,26 +318,34 @@ type vrrpAdvert struct {
 	addrs    []netip.Addr
 }
 
-// decodeVRRP4 parses an IPv4 packet (from the IP header) for group id.
+// decodeVRRP4 parses a VRRPv3 packet over IPv4 (from the IP header) for group id.
 func decodeVRRP4(pkt []byte, id int) (a vrrpAdvert, ok bool) {
 	defer func() {
 		if recover() != nil {
 			ok = false
 		}
 	}()
-	if len(pkt) < 28 || pkt[0]>>4 != 4 || pkt[8] != 255 || pkt[9] != 112 {
+	src, body, ok := vrrp4Message(pkt)
+	if !ok {
 		return a, false
+	}
+	return parseVRRPBody(body, src, vrrp4Group, id, 4, pseudoChecksum4)
+}
+
+// vrrp4Message checks the IPv4 header and returns the sender and the VRRP message.
+func vrrp4Message(pkt []byte) (src netip.Addr, body []byte, ok bool) {
+	if len(pkt) < 28 || pkt[0]>>4 != 4 || pkt[8] != 255 || pkt[9] != 112 {
+		return src, nil, false
 	}
 	n := int(pkt[0]&15) * 4
 	total := int(binary.BigEndian.Uint16(pkt[2:]))
 	if n < 20 || total > len(pkt) || total < n+8 || binary.BigEndian.Uint16(pkt[6:])&0x3fff != 0 || ipChecksum(pkt[:n]) != 0 {
-		return a, false
+		return src, nil, false
 	}
 	if netip.AddrFrom4([4]byte(pkt[16:20])) != vrrp4Group {
-		return a, false
+		return src, nil, false
 	}
-	a.source = netip.AddrFrom4([4]byte(pkt[12:16]))
-	return parseVRRPBody(pkt[n:total], a.source, vrrp4Group, id, 4, pseudoChecksum4)
+	return netip.AddrFrom4([4]byte(pkt[12:16])), pkt[n:total], true
 }
 
 // decodeVRRP6 parses an IPv6 packet (from the IPv6 header) for group id.
@@ -466,6 +451,7 @@ type vrrpElection struct {
 	delay    time.Duration // preempt delay
 	interval time.Duration // our advertisement interval
 	inhibit  bool          // a member of the sync group is in fault: never become master
+	v2       bool          // VRRPv2 (vrrp2.go)
 
 	master     bool
 	masterAddr netip.Addr    // the master we hear (backup)
@@ -476,6 +462,9 @@ type vrrpElection struct {
 }
 
 func (e *vrrpElection) skew() time.Duration {
+	if e.v2 {
+		return time.Second * time.Duration(256-e.prio) / 256 // RFC 3768 6.1
+	}
 	return e.masterInt * time.Duration(256-e.prio) / 256
 }
 

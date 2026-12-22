@@ -464,6 +464,7 @@ func cliTree() *cliNode {
 			conntrackShowNode(),
 			kw("wan", "Internet uplink status", wanShowNodes()...).do(func(c *cliCtx, _ []string) error { return c.showKV("/api/wan") }),
 			vrrpShowNode(),     // HA (cli_ha.go)
+			standbyShowNode(),  // HSRP (cli_hsrp.go)
 			keyChainShowNode(), // protocols area (keychain.go)
 			// HA (cli_redundancy.go)
 			redundancyShowNode(),

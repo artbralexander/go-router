@@ -18,6 +18,7 @@ type haRuntime struct {
 	extra map[string]*WAN // DHCP clients of further uplinks, by interface
 	mwan  *mwanManager
 	vrrp  *vrrpManager
+	hsrp  *hsrpManager
 
 	ctsync *ctSync // conntrack synchronisation (ctsync_unit.go)
 
@@ -297,10 +298,11 @@ func (r *Router) haUnits(old, target *Config, add func(*unit) *unit) {
 				G      VRRPGroup
 				VRF    string
 				Local6 bool
+				V2     bool
 			}
 			var out []g
 			for i := range c.VRRP {
-				out = append(out, g{c.VRRP[i], c.interfaceVRF(c.VRRP[i].Interface), vrrpOverlaps6(c, &c.VRRP[i])})
+				out = append(out, g{c.VRRP[i], c.interfaceVRF(c.VRRP[i].Interface), vrrpOverlaps6(c, &c.VRRP[i]), vrrpV2(c, &c.VRRP[i])})
 			}
 			if c.Redundancy != nil && len(c.Redundancy.VRRPDelays) > 0 {
 				return struct {
@@ -315,7 +317,7 @@ func (r *Router) haUnits(old, target *Config, add func(*unit) *unit) {
 				slog.Warn("VRRP: stale macvlan cleanup", "err", err)
 			}
 			m := newVRRPManager(r.ctx, func(id int) bool { return r.tracker().Up(id) })
-			r.vrrpHooks(m) // conntrack sync (ctsync_unit.go)
+			r.fhrpHooks(&m.ha) // conntrack sync (ctsync_unit.go)
 			h := r.haState()
 			h.mu.Lock()
 			h.vrrp = m
@@ -338,6 +340,7 @@ func (r *Router) haUnits(old, target *Config, add func(*unit) *unit) {
 			return nil
 		}})
 
+	r.hsrpUnit(old, target, add, vrfDep)    // HSRP (hsrp_run.go)
 	r.ctSyncUnit(old, target, add, vrfDep)  // conntrack synchronisation (ctsync_unit.go)
 	r.cfgSyncUnit(old, target, add, vrfDep) // configuration synchronisation (cfgsync_unit.go)
 }
@@ -364,6 +367,9 @@ func (r *Router) haAPI(mux *http.ServeMux, js func(http.ResponseWriter, any)) {
 	})
 	mux.HandleFunc("/api/vrrp", func(w http.ResponseWriter, req *http.Request) {
 		js(w, r.haState().vrrp.status(req.URL.Query().Get("vrf")))
+	})
+	mux.HandleFunc("/api/hsrp", func(w http.ResponseWriter, req *http.Request) {
+		js(w, r.haState().hsrp.status(req.URL.Query().Get("vrf")))
 	})
 	r.ctSyncAPI(mux, js) // /api/redundancy, /api/conntrack/sync (ctsync_unit.go)
 	mux.HandleFunc("/api/wan/uplinks", func(w http.ResponseWriter, _ *http.Request) {

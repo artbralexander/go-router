@@ -50,6 +50,7 @@ var secretLineRE = []*regexp.Regexp{
 	regexp.MustCompile(`^snmp-server host \S+ (?:vrf \S+ )?(?:traps|informs) version 2c (\S+)(?: udp-port \d+)?$`),
 	regexp.MustCompile(`^conntrack sync key (\S+)$`),                                                 // HA (ctsync.go)
 	regexp.MustCompile(`^config sync key (\S+)$`),                                                    // HA (cfgsync.go)
+	regexp.MustCompile(`^standby (?:\d+ )?authentication md5 key-string (\S+)(?: timeout \d+)?$`),    // HSRP (ios_hsrp.go)
 	regexp.MustCompile(`^ip nhrp authentication (\S+)$`),                                             // tunnels (nhrp.go)
 	regexp.MustCompile(`^path [a-z]+://[^/@:\s]*:([^/@\s]+)@\S*(?: vrf \S+)?(?: include-secrets)?$`), // archive remote backup (cfgmgmt_backup.go)
 	regexp.MustCompile(`^key-string (.+)$`),                                                          // protocols area: key chain (keychain.go)
@@ -82,6 +83,7 @@ var secretFields = map[reflect.Type][]string{
 	reflect.TypeOf(SNMPHost{}):       {"Community"},            // monitoring
 	reflect.TypeOf(CTSyncConfig{}):   {"Key"},                  // HA (ctsync.go)
 	reflect.TypeOf(CfgSyncConfig{}):  {"Key"},                  // HA (cfgsync.go)
+	reflect.TypeOf(HSRPGroup{}):      {"AuthKey"},              // HSRP (hsrp.go)
 	reflect.TypeOf(NHRPConfig{}):     {"Auth"},                 // tunnels (nhrp.go)
 	reflect.TypeOf(RadiusServer{}):   {"Key"},                  // AAA area
 	reflect.TypeOf(TacacsServer{}):   {"Key"},                  // AAA area

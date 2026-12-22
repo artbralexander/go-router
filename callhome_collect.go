@@ -377,7 +377,7 @@ func (k *chCollector) links(s *chSnapshot, c *Config) {
 func (k *chCollector) wan(s *chSnapshot, c *Config) {
 	h := k.r.haState()
 	h.mu.Lock()
-	m, v := h.mwan, h.vrrp
+	m, v, hs := h.mwan, h.vrrp, h.hsrp
 	h.mu.Unlock()
 	if m != nil {
 		s.Conds = append(s.Conds, chWANConds(m.uplinkStates())...)
@@ -389,10 +389,10 @@ func (k *chCollector) wan(s *chSnapshot, c *Config) {
 		s.Conds = append(s.Conds, chCond{Group: "wan", Object: n, Interface: n, VRF: c.interfaceVRF(n), Bad: !lease, Severity: sevError,
 			Problem: "WAN interface " + n + " has no DHCP lease", Good: "WAN interface " + n + " has a DHCP lease"})
 	}
-	if v != nil {
-		for _, g := range v.status("") {
-			who := fmt.Sprintf("VRRP group %d (%s) on %s", g.ID, g.Family, g.Interface)
-			s.Conds = append(s.Conds, chCond{Group: "vrrp", Object: fmt.Sprintf("%s/%d/%s/split-brain", g.Interface, g.ID, g.Family), Interface: g.Interface,
+	if v != nil || hs != nil {
+		for _, g := range append(v.status(""), hs.redundancy()...) {
+			who := fmt.Sprintf(orStr(g.Protocol, "VRRP")+" group %d (%s) on %s", g.ID, g.Family, g.Interface)
+			s.Conds = append(s.Conds, chCond{Group: "vrrp", Object: fmt.Sprintf("%s%s/%d/%s/split-brain", chFHRP(g.Protocol), g.Interface, g.ID, g.Family), Interface: g.Interface,
 				Bad: g.SplitBrain || g.SyncSplitBrain, Severity: sevCritical,
 				Problem: who + ": split brain, another router is master too", Good: who + ": one master again"})
 		}
