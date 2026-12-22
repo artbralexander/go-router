@@ -156,4 +156,18 @@ func TestRoutedSubinterfaceMadeAgain(t *testing.T) {
 	if back := p.pass(); back != nil {
 		t.Errorf("again: %v", back)
 	}
+
+	// they do not bring up an interface that is shut
+	c, err = parseIOS("router-id 1.1.1.1\ninterface eth1\n ip address 10.0.0.1 255.255.255.0\n shutdown\ninterface eth1.7\n encapsulation dot1q 7\n" +
+		"interface eth1.8\n encapsulation dot1q 8 second-dot1q 5\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	k = newL2Kernel("eth1")
+	if err := applyL2With(c, k.run); err != nil {
+		t.Fatal(err)
+	}
+	if k.devs["eth1"].up || k.devs["eth1.7"] == nil || k.devs["eth1.8"] == nil {
+		t.Errorf("eth1 is shut: %+v", k.devs["eth1"])
+	}
 }
