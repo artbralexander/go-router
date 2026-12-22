@@ -306,6 +306,13 @@ func (b *BGP) rtrSession(ctx context.Context, addr string, s *rtrState, ver byte
 		if errors.As(err, &mine) {
 			c.SetWriteDeadline(time.Now().Add(2 * time.Second))
 			c.Write(encodeRTRError(ver, mine))
+			// Closing with unread data would reset the connection, and the cache would lose
+			// the report: read what it still sends, until it closes or for a second.
+			if t, ok := c.(*net.TCPConn); ok {
+				t.CloseWrite()
+				t.SetReadDeadline(time.Now().Add(time.Second))
+				io.Copy(io.Discard, t)
+			}
 		}
 	}()
 	for open := false; ; open = true {

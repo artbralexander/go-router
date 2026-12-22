@@ -73,7 +73,10 @@ func (s *rtrState) change(p []byte) error {
 		return &rtrError{rtrCorrupt, "noncanonical RTR prefix", p}
 	}
 	if !s.ownTable { // the previous table is in use until End of Data
-		s.table, s.ownTable = maps.Clone(s.table), true
+		if s.table = maps.Clone(s.table); s.table == nil {
+			s.table = roaTable{}
+		}
+		s.ownTable = true
 	}
 	r := vrp{binary.BigEndian.Uint32(p[12+size:]), p[10]}
 	rs := s.table[k]
