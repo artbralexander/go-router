@@ -470,12 +470,8 @@ func (r *Router) units(old, target *Config) []*unit {
 				Ifacs []InterfaceConf
 			}{c.L2, ics}
 		},
-		start: func(c *Config) error {
-			if err := applyL2(c); err != nil {
-				slog.Warn("layer 2 configuration incomplete", "proto", "l2", "err", err)
-			}
-			return nil
-		}})
+		drift: r.l2Drift,
+		start: r.startL2}) // l2_keeper.go
 
 	same(&unit{name: "interfaces", class: classResource, resync: true, deps: append(append(slices.Clone(vrfDevices), tunnels...), "vpp"),
 		spec:  func(c *Config) any { return struct{ I map[string]appliedIface }{r.wantIfaces(c)} },

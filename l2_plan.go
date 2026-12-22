@@ -19,6 +19,9 @@ const l2Alias = "bgprouter-l2" // interface alias marking devices this code crea
 type l2Cmd struct {
 	Args []string
 	Soft bool // failure only warns (the tool or daemon may be absent)
+	// Dev is the port or subinterface the command sets up, "" for the rest (bridges, bonds,
+	// SVIs, removals): what l2_keeper.go runs again for a device that was recreated
+	Dev string
 }
 
 func (c l2Cmd) String() string { return strings.Join(c.Args, " ") }
@@ -108,14 +111,35 @@ func desiredVLANs(p *L2Port) (map[int]vlanFlags, error) {
 	return out, nil
 }
 
+// masters is the bridge or bond every layer 2 port belongs into.
+func (l *L2Config) masters() map[string]string {
+	out := map[string]string{}
+	if l == nil {
+		return out
+	}
+	for i := range l.Ports {
+		p := &l.Ports[i]
+		switch {
+		case p.ChannelGroup != 0:
+			out[p.Name] = channelDev(p.ChannelGroup)
+		case p.isSwitchport():
+			out[p.Name] = switchBridge
+		case p.BridgeGroup != 0:
+			out[p.Name] = bridgeDev(p.BridgeGroup)
+		}
+	}
+	return out
+}
+
 func planL2(cfg *Config, st l2State) ([]l2Cmd, error) {
 	l := cfg.L2
 	if l == nil {
 		l = &L2Config{}
 	}
 	var cmds []l2Cmd
-	run := func(a ...string) { cmds = append(cmds, l2Cmd{Args: a}) }
-	soft := func(a ...string) { cmds = append(cmds, l2Cmd{Args: a, Soft: true}) }
+	dev := "" // the port being set up
+	run := func(a ...string) { cmds = append(cmds, l2Cmd{Args: a, Dev: dev}) }
+	soft := func(a ...string) { cmds = append(cmds, l2Cmd{Args: a, Soft: true, Dev: dev}) }
 
 	// ---- which devices should exist
 	needSw := l.needsSwitch(cfg)
@@ -212,18 +236,7 @@ func planL2(cfg *Config, st l2State) ([]l2Cmd, error) {
 	}
 
 	// ---- port roles
-	roles := map[string]string{} // port -> master device
-	for i := range l.Ports {
-		p := &l.Ports[i]
-		switch {
-		case p.ChannelGroup != 0:
-			roles[p.Name] = channelDev(p.ChannelGroup)
-		case p.isSwitchport():
-			roles[p.Name] = switchBridge
-		case p.BridgeGroup != 0:
-			roles[p.Name] = bridgeDev(p.BridgeGroup)
-		}
-	}
+	roles := l.masters()
 	// ports we enslaved before but no longer configured
 	var freed []string
 	for n, lk := range st.Links {
@@ -385,17 +398,20 @@ func planL2(cfg *Config, st l2State) ([]l2Cmd, error) {
 	}
 	for _, name := range slices.Sorted(maps.Keys(outers)) {
 		sd := outers[name]
+		dev = sd.name
 		mkVLAN(sd)
 		soft("ip", "link", "set", sd.parent, "up")
 		run("ip", "link", "set", sd.name, "up")
 	}
 	for _, sd := range subs {
+		dev = sd.name
 		mkVLAN(sd)
 		if _, qinq := outers[sd.parent]; !qinq {
 			soft("ip", "link", "set", sd.parent, "up")
 		}
 		up(sd.name)
 	}
+	dev = ""
 
 	// ---- enslave: bond members first, then everything into bridges
 	var names []string
@@ -410,6 +426,7 @@ func planL2(cfg *Config, st l2State) ([]l2Cmd, error) {
 			if (pass == 0) != isBond {
 				continue
 			}
+			dev = n
 			cur := st.Links[n].Master
 			if cur == m {
 				continue
@@ -423,11 +440,14 @@ func planL2(cfg *Config, st l2State) ([]l2Cmd, error) {
 			run("ip", "link", "set", n, "master", m)
 			up(n)
 		}
+		dev = ""
 		if pass == 0 {
 			for _, ch := range l.Channels {
 				if ch.Primary != "" {
+					dev = ch.Primary
 					run("ip", "link", "set", channelDev(ch.ID), "type", "bond", "primary", ch.Primary)
 				}
+				dev = ""
 				up(channelDev(ch.ID))
 			}
 		}
@@ -440,6 +460,7 @@ func planL2(cfg *Config, st l2State) ([]l2Cmd, error) {
 		if m == "" || strings.HasPrefix(m, "po") {
 			continue
 		}
+		dev = p.Name
 		if m == switchBridge {
 			want, err := desiredVLANs(p)
 			if err != nil {
@@ -492,7 +513,7 @@ func planL2(cfg *Config, st l2State) ([]l2Cmd, error) {
 	// ---- static MAC entries
 	wantFDB := map[string]bool{}
 	for _, m := range l.StaticMACs {
-		dev := m.Interface
+		dev = m.Interface
 		master := roles[dev]
 		if master == "" || strings.HasPrefix(master, "po") {
 			continue // the interface is not in a bridge (yet)
@@ -504,6 +525,7 @@ func planL2(cfg *Config, st l2State) ([]l2Cmd, error) {
 		run(a...)
 		wantFDB[fdbKey(m.MAC, m.VLAN, dev)] = true
 	}
+	dev = ""
 	var stale []string
 	for k := range st.StaticFDB {
 		if !wantFDB[k] {

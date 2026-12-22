@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/netip"
 	"sync"
@@ -37,6 +38,8 @@ type linuxEVPNDataplane struct {
 
 	mu     sync.Mutex
 	tables map[string]uint32 // VRF device -> the table its unreachable defaults are in
+
+	ports *portWatch // EVPN access ports, used by the EVPN goroutine only
 }
 
 func newEVPNDataplane() (evpnDataplane, error) {
@@ -125,8 +128,45 @@ func (d *linuxEVPNDataplane) EnsureVNI(v *evpnVNI, vtep netip.Addr) error {
 		if err := d.setMasterUp(idx, v.brIdx); err != nil {
 			return fmt.Errorf("enslave %s: %w", p, err)
 		}
+		if d.ports == nil {
+			d.ports = newPortWatch()
+		}
+		d.ports.done(p, idx)
 	}
 	return nil
+}
+
+// KeepPorts puts access ports that were recreated back into their VNI's bridge
+// (l2_keeper.go has the rules).
+func (d *linuxEVPNDataplane) KeepPorts(vnis []*evpnVNI) {
+	if d.ports == nil {
+		return // no VNI has access ports
+	}
+	links := linkIndexes()
+	want, of := map[string]string{}, map[string]*evpnVNI{}
+	for _, v := range vnis {
+		if links[v.bridge] != v.brIdx {
+			continue // not the bridge the VNI runs on
+		}
+		for _, p := range v.ports {
+			want[p], of[p] = v.bridge, v
+		}
+	}
+	for _, p := range d.ports.check(want, links, ifaceMaster, func(string) bool { return false }) {
+		v := of[p]
+		err := d.nl.request(syscall.RTM_NEWLINK, 0, setMasterMsg(links[p], v.brIdx))
+		if err == nil && !kernelLinks.shut(p) {
+			err = d.setMasterUp(links[p], 0)
+		}
+		if err != nil {
+			if d.ports.once(p, err.Error()) {
+				slog.Warn("evpn: access port came back but cannot join its bridge, will retry", "proto", "evpn", "vni", v.vni, "interface", p, "err", err)
+			}
+			continue
+		}
+		d.ports.done(p, links[p])
+		slog.Info("evpn: access port is back in its bridge", "proto", "evpn", "vni", v.vni, "interface", p, "bridge", v.bridge)
+	}
 }
 
 func ndmsg(ifindex int, state uint16, flags uint8) []byte {

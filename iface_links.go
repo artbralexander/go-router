@@ -136,6 +136,13 @@ func (k *linkKeeper) set(want map[string]linkWant, quiet map[string][]uint32, ip
 	k.mu.Unlock()
 }
 
+// shut reports whether an interface is configured "shutdown".
+func (k *linkKeeper) shut(name string) bool {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.want[name].Down
+}
+
 func (k *linkKeeper) fail(name, what string, err error) {
 	key := name + " " + what
 	msg := err.Error()
