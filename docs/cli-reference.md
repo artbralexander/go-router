@@ -139,11 +139,21 @@ from the `linux` shell:
 | `show ip http server status` | Web UI: listen address, HTTPS, access classes, the VRFs it answers in |
 | `show ip ssh` | SSH server: state, port, listen addresses, the VRFs it answers in, authentication, users |
 | `show ip protocols` | IP routing protocol process parameters and statistics |
-| `show ip pim neighbor` | PIM neighbor information |
-| `show ip pim interface` | PIM interface information |
-| `show ip pim rp mapping` | Group-to-RP mappings |
-| `show ip mroute` | IP multicast routing table |
+| `show ip pim neighbor` | PIM neighbors with uptime, expiry, DR priority and which one is the DR. Every `show ip pim`, `show ip mroute` and `show ip igmp` command below also takes `vrf NAME` after its first word (`show ip pim vrf red neighbor`) |
+| `show ip pim neighbor WORD` | Neighbors on one interface |
+| `show ip pim interface` | PIM interfaces: neighbors, hello interval, DR, message counters, and configured interfaces that do not run, with the reason |
+| `show ip pim interface WORD` | One interface |
+| `show ip pim rp` | The RP of each active group |
+| `show ip pim rp mapping` | Every group range with its RPs: static, bootstrap and Auto-RP, with source, priority and expiry |
+| `show ip pim rp-hash A.B.C.D` | The RP this router uses for a group, and where it comes from |
+| `show ip pim bsr-router` | The bootstrap router, this router's candidate roles, message counters |
+| `show ip pim assert` | Assert winners and losers per interface, with the metric that won |
+| `show ip mroute` | IP multicast routing table, IOS layout: timers, flags, RPF neighbor, outgoing interfaces |
+| `show ip mroute A.B.C.D` | The entries of one group (or source) |
+| `show ip mroute A.B.C.D A.B.C.D` | One group and source, in either order |
+| `show ip mroute count` | Packets forwarded per source and group |
 | `show ip igmp groups` | IGMP group membership |
+| `show ip igmp groups detail` | With sources, blocked sources and timers |
 | `show ip igmp interface` | IGMP interface information |
 | `show ip arp` | IP ARP table of the default VRF: address, MAC, kernel state (`PERMANENT` for `arp` entries, `REACHABLE`, `STALE`, `FAILED`, ...) and interface. `show ip arp vrf NAME` for a VRF |
 | `show ip arp WORD` | Only this interface |
@@ -970,7 +980,8 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/dataplane` | The VPP dataplane: process, ports and `fib` (the VPP FIB status); `?show=fib` the FIB status alone (after the queued writes are done); `?show=WORD` one of VPP's show commands as `{"command", "output"}` (404 without `dataplane vpp`, 503 while VPP is not running) |
 | `/api/evpn` | EVPN routes, VNIs and the MAC table |
 | `/api/l2vpn` | Pseudowires (labels, transport, negotiation, counters, down reason), VFIs with label blocks, bridge domains, VPLS routes and dataplane errors; `?macs=1` adds the learned MACs per bridge domain (404 when L2VPN is not configured) |
-| `/api/pim` | PIM neighbors, RPs and multicast routes (404 when PIM is off) |
+| `/api/pim` | PIM neighbors, RPs, bootstrap router, asserts, IGMP groups and multicast routes; `?vrf=NAME` for a VRF's instance (404 when PIM is off there) |
+| `/api/pim/rp-hash` | `?group=G[&vrf=NAME]`: the RP used for a group and its source (`static`, `auto-rp`, `bootstrap`) |
 | `/api/dhcp/leases` | DHCPv4 leases (404 without a DHCP server). The DNS service reads the active ones with a host name |
 | `/api/dhcp/pools` | DHCPv4 pools and their utilisation |
 | `/api/dhcp/conflicts` | Declined (quarantined) addresses |

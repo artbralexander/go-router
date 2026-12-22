@@ -59,7 +59,7 @@ In `configure terminal`:
   `router bgp` while `bgp default ipv4-unicast` activates neighbors there. `no neighbor X
   activate` is itself a setting (an explicit deactivation, see
   [address-family activation](#bgp-address-family-activation)).
-- `no ip multicast-routing` is refused while an `ip pim` or `ip igmp` line is
+- `no ip multicast-routing [vrf NAME]` is refused while an `ip pim` or `ip igmp` line is
   configured, because those lines turn multicast routing on by themselves; remove them
   first.
 - A WireGuard mesh key rotation (`next-identity key` and `next-certificate`) is held
@@ -2641,23 +2641,43 @@ JSON: `confederation_id` and `confederation_peers` under `bgp`. `bgp dampening [
 ## Multicast (PIM and IGMP)
 
 ```
-ip multicast-routing
-ip pim rp-address 10.9.9.9
-ip pim rp-address 10.8.8.8 group-list 239.8.0.0/16
+ip multicast-routing                               ! "distributed" is accepted
+ip multicast-routing vrf red                       ! an instance of its own for a VRF
+ip pim rp-address 10.9.9.9                         ! for every group
+ip pim rp-address 10.8.8.8 group-list 239.8.0.0/16 ! or a standard access list, also without "group-list"
+ip pim vrf red rp-address 10.7.7.7                 ! every "ip pim" line takes "vrf NAME"
 ip pim ssm range 232.0.0.0/8
 ip pim join-prune-interval 60
 ip pim keep-alive-timer 210
-interface eth0
+ip pim spt-threshold 0 | infinity                  ! infinity: stay on the shared tree
+!
+ip pim bsr-candidate Loopback0 30 100              ! hash mask length (default 0), priority (default 0, highest wins)
+ip pim rp-candidate Loopback0 group-list RPGROUPS interval 60 priority 0   ! lowest priority wins
+ip pim send-rp-announce Loopback0 scope 16 group-list RPGROUPS interval 60 ! Auto-RP: candidate RP
+ip pim send-rp-discovery Loopback0 scope 16 interval 60                    ! Auto-RP: mapping agent
+ip pim autorp listener                             ! learn from Auto-RP, flood its two groups
+ip pim anycast-rp 10.9.9.9 10.0.0.1                ! one line per member that shares 10.9.9.9
+!
+ip access-list standard RPGROUPS
+ deny 239.255.0.0 0.0.255.255
+ permit 239.0.0.0 0.255.255.255
+!
+interface eth1
  ip pim sparse-mode
  ip pim dr-priority 10
- ip pim query-interval 30
+ ip pim query-interval 30                          ! hellos
+ ip pim bsr-border                                 ! no bootstrap messages in or out
  ip igmp version 3
  ip igmp query-interval 125
+ ip igmp query-max-response-time 10
 ```
 
-`ip pim sparse-mode` on an interface also turns on IGMP there. JSON uses a top-level `pim`
-object with `interfaces`, `rp_addresses`, `ssm_range`, `join_prune_interval` and
-`keepalive_time`. The BGP `address-family ipv4 multicast` table feeds RPF lookups. See
+`ip pim sparse-mode` on an interface also turns on IGMP there. A candidate names an interface
+of the instance; the candidacy waits while the interface has no address. JSON uses a top-level
+`pim` object (`interfaces`, `rp_addresses`, `ssm_range`, `join_prune_interval`, `keepalive_time`,
+`spt_threshold`, `bsr_candidate`, `rp_candidates`, `auto_rp`, `anycast_rp`), and the same object
+as `pim` of a VRF. A configured RP comes before a learned one, unlike on IOS. The BGP
+`address-family ipv4 multicast` table feeds RPF lookups. See
 [routing.md](routing.md#multicast-pim-sparse-mode-and-igmp).
 
 ## EVPN (layer 2)

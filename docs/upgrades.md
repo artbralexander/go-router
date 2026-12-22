@@ -552,3 +552,22 @@ names are still accepted in every spelling, as words of their own.
   (`Port-channel3`, `GigabitEthernet0/0/1`) are turned back when the configuration is loaded.
 - A password that is nothing but an interface name (`Vlan10`) is still stored in the router's
   spelling (`vlan10`), as before. Do not use one.
+
+### Multicast: learned RPs, asserts and prunes
+
+**Changed after 0.3.0.** Nothing is translated, and a configured RP is still the one used for
+its groups.
+
+- A PIM router now takes part in the bootstrap router protocol without configuration, as on
+  IOS and FRR: it floods bootstrap messages, and **groups without a static RP get the RP** that a
+  bootstrap router in the network announces. They had none before. `ip pim bsr-border` on an
+  interface keeps the messages out.
+- Two routers that forward onto one link now settle with an Assert who does, and a Prune is
+  sent when the last receiver leaves instead of waiting for the state to run out.
+- An interface that is missing or down at the start no longer keeps multicast routing from
+  starting: it joins when it is there.
+- `show ip mroute`, `show ip pim ...` and `show ip igmp groups` print the IOS layout. Scripts
+  that read the text need a look; `/api/pim` only got new fields, but the letters in the `flags`
+  of a route now have their IOS meaning (`P` instead of `N`, `R` only for the shared tree).
+- `ip pim` on an interface of a VRF still runs in the default instance until
+  `ip multicast-routing vrf NAME` is there.
