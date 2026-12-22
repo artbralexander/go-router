@@ -305,7 +305,9 @@ sets. Measured on a shared virtual machine (Linux 6.6), one set of IPv4 ranges:
 | 1000000 | 8.8 s | 0.2 s | 10.7 s | 82 MB |
 
 The same through `nft -f` took 1.9 s and 151 MB, 7 to 11 s and 450 MB, and 28 to 41 s and 1.5 GB.
-The kernel needs memory for the set as well, once for each table that uses the group
+Loading the ruleset again beside a set of 300000 ranges takes 0.15 s; after a restart of the
+router process the sets are written whole once (the old ones filter until then), which took up to
+8 s per set on the same machine. The kernel needs memory for the set as well, once for each table that uses the group
 (firewall, NAT, policy routing). While a list is read, its document is in memory too. `nft
 list ruleset` prints every element and can take minutes with such sets: use `nft -t list
 ruleset`. The router's own show commands and `show tech-support` leave the elements out.
