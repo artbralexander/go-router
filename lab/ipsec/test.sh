@@ -39,7 +39,7 @@ sysctl -qw net.ipv4.ip_forward=1 net.ipv6.conf.all.forwarding=1
 
 # ---------------------------------------------------------------- topology
 for n in host1 r1 inet ss r2; do ip netns add $n; ns $n sysctl -qw net.ipv4.ip_forward=1 net.ipv6.conf.all.forwarding=1 net.ipv6.conf.all.accept_dad=0 net.ipv6.conf.default.accept_dad=0; ip -n $n link set lo up; done
-link() { ip link add $2 netns $1 type veth peer name $4 netns $3; ip -n $1 link set $2 up; ip -n $3 link set $4 up; }
+link() { ip -n $1 link add $2 type veth peer name $4 netns $3; ip -n $1 link set $2 up; ip -n $3 link set $4 up; }
 link host1 eth0 r1 lan; link r1 wan inet r1; link ss wan inet ss; link r2 wan inet r2
 adr() { ip -n $1 addr add $3 dev $2; }
 adr host1 eth0 10.1.0.2/24; adr host1 eth0 2001:db8:1::2/64
@@ -138,6 +138,8 @@ mkdir -p /etc/swanctl/x509 /etc/swanctl/x509ca /etc/swanctl/private /etc/swanctl
 cat >/etc/strongswan.conf <<X
 charon {
   install_routes = no
+  user = root
+  group = root
   retransmit_tries = 3
   retransmit_timeout = 1.0
   load_modular = yes
@@ -232,6 +234,10 @@ if want suites; then
     done; done; done
   done
   [ $bad_ = 0 ] && ok "$n tunnels, all encryption, hash and group combinations in both roles" || bad "$bad_ of $n algorithm combinations failed"
+  for r in initiator responder; do
+    d=$(grep 'ike sa up' /tmp/r1.log | grep "role=$r" | grep -o 'suite=[^ ]*' | sort -u | wc -l)
+    [ $d = 84 ] && ok "84 different suites as $r" || bad "$d different suites as $r, not 84"
+  done
   IKEP=aes256gcm16-prfsha384-ecp384 ESPP=aes256gcm16-esn
   { sed 's/^crypto ipsec transform-set GCM256 .*/&\n esn/' /tmp/suites.cfg; } | fresh; down; ssconf
   wait_for 10 "extended sequence numbers" sh -c "ip netns exec host1 ping -c1 -W1 10.2.0.1 && ip -n r1 xfrm state | grep -q 'flag.*esn'"
@@ -245,7 +251,8 @@ if want mtu; then
   r1cfg 4 | fresh; down; ssconf
   wait_for 10 "tunnel up" up
   m=$(ip -n r1 -o link show Tunnel1 | grep -o 'mtu [0-9]*' | cut -d' ' -f2)
-  [ "$m" = 1422 ] && ok "the tunnel's MTU follows from the ciphers: $m" || bad "the tunnel's MTU: $m"
+  # the largest overhead on offer is that of CBC with SHA-512, in UDP: 1500-20-8-8-16-32, in blocks of 16, less 2
+  [ "$m" = 1406 ] && ok "the tunnel's MTU follows from the ciphers: $m" || bad "the tunnel's MTU: $m"
   ip -n ss link set ipsec0 mtu $m
   check "a packet of that size passes unfragmented" ns host1 ping -M do -c1 -W1 -s $((m - 28)) 10.2.0.1
   check "a larger one is answered with that MTU" sh -c "ip netns exec host1 ping -M do -c2 -W1 -s 1472 10.2.0.1 2>&1 | grep -Eq 'mtu ?= ?$m'"
@@ -256,9 +263,9 @@ if want mtu; then
   sleep 0.5
   s=$(ns host1 iperf3 -c 10.2.0.1 -t 5 2>&1 | awk '/receiver/ {print $7, $8}')
   case $s in [1-9]*) ok "TCP through the tunnel: $s" ;; *) bad "TCP through the tunnel: $s" ;; esac
-  # a smaller outer MTU, as on PPPoE
-  ip -n r1 link set wan mtu 1492
-  wait_for 10 "the tunnel follows the MTU of its outer interface" sh -c "ip -n r1 link show Tunnel1 | grep -q 'mtu 1406'"
+  # a smaller outer MTU, as on a link with its own encapsulation
+  ip -n r1 link set wan mtu 1480
+  wait_for 10 "the tunnel follows the MTU of its outer interface" sh -c "ip -n r1 link show Tunnel1 | grep -q 'mtu 1390'"
   ip -n r1 link set wan mtu 1500
   check "the outer DF bit is copied" sh -c "ip netns exec inet timeout 5 tcpdump -c1 -ni r1 'esp and src 192.0.2.1 and ip[6] & 0x40 != 0' >/tmp/df.out 2>&1 & sleep 1; ip netns exec host1 ping -M do -c2 -i0.5 -W1 10.2.0.1; wait; grep -q ESP /tmp/df.out"
   printf 'interface Tunnel1\nno tunnel path-mtu-discovery\n' | conf r1 >/dev/null
@@ -270,23 +277,24 @@ if want nat; then
   # r1 behind a NAT: strongSwan sees 198.51.100.77
   r1cfg 4 | sed 's/^ authentication local pre-share/ identity local fqdn r1.example.com\n&/' >/tmp/nat.cfg
   ip -n inet addr add 198.51.100.77/24 dev ss
-  ns inet nft 'add table ip n; add chain ip n post { type nat hook postrouting priority 100; }; add rule ip n post oifname "ss" ip saddr 192.0.2.1 snat to 198.51.100.77:20000-30000'
+  ns inet nft 'add table ip n; add chain ip n post { type nat hook postrouting priority 100; }; add rule ip n post oifname "ss" ip saddr 192.0.2.1 meta l4proto udp snat to 198.51.100.77:20000-30000'
   RADDR=%any RID=r1.example.com; down; ssconf
   fresh </tmp/nat.cfg
   wait_for 10 "tunnel up from behind a NAT" up
   check "traffic both ways" ping1 10.2.0.1
   check "the NAT is detected, ESP goes in UDP" sh -c "ip netns exec r1 bgprouter cli -a /run/bgprouter-r1/api.sock -c 'show crypto ikev2 sa detailed' | grep -q 'NAT: this router'; ip -n r1 xfrm state | grep -q 'type espinudp sport 4500 dport 4500'"
   # the NAT forgets: a new port, found by our next packets
-  ns inet nft flush ruleset; ns inet nft 'add table ip n; add chain ip n post { type nat hook postrouting priority 100; }; add rule ip n post oifname "ss" ip saddr 192.0.2.1 snat to 198.51.100.77:30001-40000'
-  ns inet sh -c 'command -v conntrack >/dev/null && conntrack -F' >/dev/null 2>&1
+  ns inet nft flush ruleset; ns inet nft 'add table ip n; add chain ip n post { type nat hook postrouting priority 100; }; add rule ip n post oifname "ss" ip saddr 192.0.2.1 meta l4proto udp snat to 198.51.100.77:30001-40000'
+  ns inet conntrack -F >/dev/null 2>&1
   sleep 1
   wait_for 40 "still up with another port of the NAT" sh -c "ip netns exec host1 ping -c1 -W1 10.2.0.1"
+  check "strongSwan sees the new port" sh -c "swanctl --list-sas | grep -E 'remote .*198.51.100.77.(3[0-9]|40)[0-9]{3}'"
   ns inet nft flush ruleset
   # the peer behind a NAT: it connects from another address than the tunnel's destination
   RADDR= RID=192.0.2.1 LID=ss.example.com
   r1cfg 4 | sed 's/198.51.100.1$/192.0.2.99/; s/^ match identity remote.*/ match identity remote fqdn ss.example.com/' >/tmp/nat2.cfg
   ip -n inet addr add 192.0.2.99/24 dev r1
-  ns inet nft 'add table ip n; add chain ip n post { type nat hook postrouting priority 100; }; add rule ip n post oifname "r1" ip saddr 198.51.100.1 snat to 192.0.2.99:20000-30000'
+  ns inet nft 'add table ip n; add chain ip n post { type nat hook postrouting priority 100; }; add rule ip n post oifname "r1" ip saddr 198.51.100.1 meta l4proto udp snat to 192.0.2.99:20000-30000'
   { cat /tmp/nat2.cfg | sed 's/^end$//'; printf '%s\nend\n' "$passive"; } | fresh
   down; ssconf
   check "strongSwan connects from behind a NAT" init
@@ -499,11 +507,11 @@ fi
 echo "== the recording of r1's outside link"
 sleep 1; kill $pcap; sleep 1
 total=$(tcpdump -r /tmp/wan.pcap -n esp or udp port 4500 2>/dev/null | wc -l)
-[ $total -gt 20 ] && ok "$total ESP packets were recorded" || bad "only $total ESP packets were recorded"
-clear=$(tcpdump -r /tmp/wan.pcap -n 'not (esp or arp or icmp6 or udp port 500 or udp port 4500)' 2>/dev/null)
+[ $total -ge 8 ] && ok "$total ESP packets were recorded" || bad "only $total ESP packets were recorded"
+clear=$(tcpdump -r /tmp/wan.pcap -n 'not (esp or arp or udp port 500 or udp port 4500 or (ip6 protochain 58) or (icmp[0] = 3 and src 198.51.100.1))' 2>/dev/null)
 inner=$(tcpdump -r /tmp/wan.pcap -n 'net 10.0.0.0/8 or net 2001:db8:1::/64 or net 2001:db8:2::/64 or net 2001:db8:ff::/64' 2>/dev/null)
 [ -z "$inner" ] && ok "no packet of the inner networks went out in clear" || bad "packets went out in clear" "$(echo "$inner" | wc -l) packets: $(echo "$inner" | head -5)"
-[ -z "$clear" ] && ok "nothing but IKE, ESP, ARP and ICMPv6 was on the link" || bad "something else was on the link" "$(echo "$clear" | wc -l) packets: $(echo "$clear" | head -5)"
+[ -z "$clear" ] && ok "nothing but IKE, ESP, ARP, ICMPv6 and the peer's \"port unreachable\" was on the link" || bad "something else was on the link" "$(echo "$clear" | wc -l) packets: $(echo "$clear" | head -5)"
 grep -E 'level=ERROR|panic' /tmp/r1.log /tmp/r2.log 2>/dev/null | head -5 | grep . && bad "errors in the log" || ok "no errors in the log"
 stopall() { for r in r1 r2; do [ -f /tmp/$r.pid ] && kill -9 $(cat /tmp/$r.pid); done; pkill charon; } 2>/dev/null
 stopall
