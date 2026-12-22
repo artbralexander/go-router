@@ -1,0 +1,36 @@
+name: fflab
+x-frr: &frr
+  image: quay.io/frrouting/frr:10.2.1
+  privileged: true
+  sysctls:
+    - net.ipv6.conf.all.disable_ipv6=0
+services:
+  go:
+    image: bgplab-gorouter
+    container_name: ff-go
+    cap_add: [NET_ADMIN, NET_RAW, SYS_ADMIN]
+    sysctls:
+      - net.ipv6.conf.all.disable_ipv6=0
+    entrypoint: ["bgprouter","-config","/etc/bgprouter/config.cfg"]
+    volumes: ["./gen/go.cfg:/etc/bgprouter/config.cfg:ro"]
+    networks: {n: {ipv4_address: 10.97.0.2, ipv6_address: "fd97::2"}}
+  hub:
+    <<: *frr
+    image: ${FRR_HUB_IMAGE:-quay.io/frrouting/frr:8.3.1}
+    container_name: ff-hub
+    volumes: ["./daemons:/etc/frr/daemons","./gen/hub.conf:/etc/frr/frr.conf","../vtysh.conf:/etc/frr/vtysh.conf"]
+    networks: {n: {ipv4_address: 10.97.0.3, ipv6_address: "fd97::3"}}
+  u1:
+    <<: *frr
+    container_name: ff-u1
+    volumes: ["./daemons:/etc/frr/daemons","./u1.conf:/etc/frr/frr.conf","../vtysh.conf:/etc/frr/vtysh.conf"]
+    networks: {n: {ipv4_address: 10.97.0.11, ipv6_address: "fd97::11"}}
+  u2:
+    <<: *frr
+    container_name: ff-u2
+    volumes: ["./daemons:/etc/frr/daemons","./u2.conf:/etc/frr/frr.conf","../vtysh.conf:/etc/frr/vtysh.conf"]
+    networks: {n: {ipv4_address: 10.97.0.12, ipv6_address: "fd97::12"}}
+networks:
+  n:
+    enable_ipv6: true
+    ipam: {config: [{subnet: 10.97.0.0/24}, {subnet: "fd97::/64"}]}
