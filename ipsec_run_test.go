@@ -61,7 +61,8 @@ func TestIPsecRunnerSockets(t *testing.T) {
 	var ends []*ipsecRunner
 	var kern []*lockedXFRM
 	for i, a := range addrs {
-		k := &lockedXFRM{fakeXFRM: &fakeXFRM{sas: map[string]espSA{}, use: map[string]*espUsage{}, policies: map[string]ipsecPolicies{}, seen: map[string]bool{}, t: t}}
+		k := &lockedXFRM{fakeXFRM: &fakeXFRM{sas: map[string]espSA{}, use: map[string]*espUsage{}, policies: map[string]ipsecPolicies{}, seen: map[string]bool{},
+			born: map[string]time.Time{}, now: time.Now, t: t}}
 		x := newIPsecRunner(k, func() {})
 		x.engine.env.Local = func(*ikeConnConf) (netip.Addr, error) { return netip.MustParseAddr(a), nil }
 		x.listen = func(at netip.AddrPort, _ string, _ bool) (net.PacketConn, error) {

@@ -57,13 +57,17 @@ type ipsecKernel interface {
 }
 
 type doomedSA struct {
-	dst netip.Addr
-	spi uint32
-	at  time.Time
+	conn *ikeConn
+	dst  netip.Addr
+	spi  uint32
+	at   time.Time
 }
 
 const (
-	ikeMaxChildren   = 8
+	ikeMaxChildren = 8
+	// How long an outbound SA outlives the moment a newer one takes over. The kernel sends
+	// with the newest, but a CPU that began to look for one just before does not see it: if
+	// the old one is gone by then, it drops the packet and tells the sender "unreachable".
 	ikeOldOutbound   = time.Second
 	ikeChildRetry    = 10 * time.Second
 	ikeMaxPackets    = 3_000_000_000 // rekey before 2^32 without extended sequence numbers
@@ -88,6 +92,7 @@ type childSA struct {
 
 	life                       time.Duration // the one it was made with
 	created, rekeyAt, expireAt time.Time
+	outNo                      uint64 // order in which the outbound SAs were installed
 	in, out                    espUsage
 }
 
@@ -153,13 +158,10 @@ func (sa *ikeSA) installOut(ch *childSA) {
 		return
 	}
 	ch.hasOut = true
+	sa.e.outs++
+	ch.outNo = sa.e.outs
 	if old := ch.replaces; old != nil {
-		if old.hasOut {
-			// the kernel sends with the newest from now on; the old one goes a moment later,
-			// because a packet may have been given to it already and would be refused
-			old.hasOut = false
-			sa.e.doomed = append(sa.e.doomed, doomedSA{old.sa.remote.Addr(), old.spiOut, sa.e.env.Now().Add(ikeOldOutbound)})
-		}
+		old.dropOut()
 		ch.replaces.replaced = true
 		ch.replaces = nil
 	}
@@ -171,11 +173,23 @@ func (sa *ikeSA) installOut(ch *childSA) {
 	}
 }
 
+// dropOut stops sending with a child: at once if that ends the traffic or an older SA
+// takes over, a moment later if a newer one has.
 func (ch *childSA) dropOut() {
-	if ch.hasOut {
-		_ = ch.sa.e.env.Kernel.DelSA(ch.sa.remote.Addr(), ch.spiOut)
-		ch.hasOut = false
+	if !ch.hasOut {
+		return
 	}
+	ch.hasOut = false
+	e, dst := ch.sa.e, ch.sa.remote.Addr()
+	for _, sa := range ch.sa.conn.sas {
+		for _, x := range sa.children {
+			if x.hasOut && !x.closing && x.outNo > ch.outNo && (x.v4 || !ch.v4) && (x.v6 || !ch.v6) {
+				e.doomed = append(e.doomed, doomedSA{ch.sa.conn, dst, ch.spiOut, e.env.Now().Add(ikeOldOutbound)})
+				return
+			}
+		}
+	}
+	_ = e.env.Kernel.DelSA(dst, ch.spiOut)
 }
 
 // removeChild forgets a child. late keeps its inbound SA a moment for packets on their
@@ -190,7 +204,7 @@ func (sa *ikeSA) removeChild(ch *childSA, late bool) {
 	ch.dropOut()
 	if ch.hasIn {
 		ch.hasIn = false
-		d := doomedSA{sa.local.Addr(), ch.spiIn, sa.e.env.Now().Add(ikeOldInbound)}
+		d := doomedSA{sa.conn, sa.local.Addr(), ch.spiIn, sa.e.env.Now().Add(ikeOldInbound)}
 		if late {
 			sa.e.doomed = append(sa.e.doomed, d)
 		} else {
@@ -208,7 +222,7 @@ func (sa *ikeSA) removeChild(ch *childSA, late bool) {
 
 func (sa *ikeSA) dropChildren() {
 	for _, ch := range sa.children {
-		ch.replaces = nil
+		ch.replaces, ch.closing = nil, true // none takes over from another
 	}
 	for _, ch := range slices.Clone(sa.children) {
 		sa.removeChild(ch, false)

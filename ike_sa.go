@@ -252,7 +252,8 @@ type ikeEngine struct {
 	sas    map[ikeSPI]*ikeSA // by our SPI
 	secret [2][32]byte       // cookie secrets, current and previous
 	secAt  time.Time
-	doomed []doomedSA // replaced inbound ESP SAs to remove
+	doomed []doomedSA // replaced ESP SAs to remove
+	outs   uint64     // outbound ESP SAs installed so far
 	stats  ikeStats
 	certs  ikeCertStore
 }
@@ -342,11 +343,17 @@ func (e *ikeEngine) Configure(list []ikeConnConf, g ikeGlobals) {
 
 // dropConn ends a connection at once, telling the peer without waiting for an answer.
 func (e *ikeEngine) dropConn(c *ikeConn, why string) {
+	for _, sa := range c.sas {
+		for _, ch := range sa.children {
+			ch.closing = true
+		}
+	}
 	for _, sa := range slices.Clone(c.sas) {
 		sa.goodbye()
 		sa.kill(why)
 	}
 	e.dropPolicies(c)
+	e.reap(func(d doomedSA) bool { return d.conn == c })
 	clear(c.conf.PSKLocal)
 	clear(c.conf.PSKRemote)
 }
@@ -359,10 +366,18 @@ func (e *ikeEngine) Shutdown() {
 		e.dropConn(c, "router stopping")
 		delete(e.conns, name)
 	}
-	for _, d := range e.doomed {
+	e.reap(func(doomedSA) bool { return true })
+}
+
+// reap removes the ESP SAs that have waited for it and which now says to.
+func (e *ikeEngine) reap(which func(doomedSA) bool) {
+	e.doomed = slices.DeleteFunc(e.doomed, func(d doomedSA) bool {
+		if !which(d) {
+			return false
+		}
 		_ = e.env.Kernel.DelSA(d.dst, d.spi)
-	}
-	e.doomed = nil
+		return true
+	})
 }
 
 // Clear ends SAs on request ("clear crypto ..."): of one tunnel, or of all. With
@@ -404,13 +419,7 @@ func (e *ikeEngine) Tick() {
 		}
 		e.secAt = now
 	}
-	e.doomed = slices.DeleteFunc(e.doomed, func(d doomedSA) bool {
-		if now.Before(d.at) {
-			return false
-		}
-		_ = e.env.Kernel.DelSA(d.dst, d.spi)
-		return true
-	})
+	e.reap(func(d doomedSA) bool { return !now.Before(d.at) })
 	for _, c := range e.conns {
 		for _, sa := range slices.Clone(c.sas) {
 			sa.tick(now)
@@ -425,6 +434,7 @@ func (e *ikeEngine) tickConn(c *ikeConn, now time.Time) {
 			sa.goodbye()
 			sa.kill("shutdown")
 		}
+		e.reap(func(d doomedSA) bool { return d.conn == c })
 		return
 	}
 	if now.Sub(c.checked) >= 5*time.Second || !c.local.IsValid() {

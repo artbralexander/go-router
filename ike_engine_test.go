@@ -56,6 +56,9 @@ type fakeXFRM struct {
 	seen     map[string]bool // every key ever installed
 	fail     error
 	gaps     int // times the last outbound SA went
+	hasty    int // times one went less than a second after a newer one came
+	born     map[string]time.Time
+	now      func() time.Time
 	t        testing.TB
 }
 
@@ -78,7 +81,7 @@ func (k *fakeXFRM) AddSA(s espSA) error {
 		k.t.Error("a key was used twice")
 	}
 	k.seen[kk] = true
-	k.sas[id], k.use[id] = s, &espUsage{}
+	k.sas[id], k.use[id], k.born[id] = s, &espUsage{}, k.now()
 	return nil
 }
 func (k *fakeXFRM) UpdateSA(s espSA) error {
@@ -98,12 +101,20 @@ func (k *fakeXFRM) DelSA(dst netip.Addr, spi uint32) error {
 	gone := k.sas[xkey(dst, spi)]
 	delete(k.sas, xkey(dst, spi))
 	if !gone.In {
-		k.gaps++
-		for _, s := range k.sas {
-			if !s.In && s.IfID == gone.IfID {
-				k.gaps--
-				break
+		others, next := 0, time.Time{} // the first that came after it
+		for id, s := range k.sas {
+			if s.In || s.IfID != gone.IfID {
+				continue
 			}
+			others++
+			if at := k.born[id]; at.After(k.born[xkey(dst, spi)]) && (next.IsZero() || at.Before(next)) {
+				next = at
+			}
+		}
+		if others == 0 {
+			k.gaps++
+		} else if !next.IsZero() && k.now().Sub(next) < time.Second {
+			k.hasty++
 		}
 	}
 	return nil
@@ -154,7 +165,8 @@ func newIKEPair(t testing.TB, seed int64, edit func(i int, c *ikeConnConf)) *ike
 }
 
 func (d *ikeEnd) start() {
-	d.k = &fakeXFRM{sas: map[string]espSA{}, use: map[string]*espUsage{}, policies: map[string]ipsecPolicies{}, seen: map[string]bool{}, t: d.n.t}
+	d.k = &fakeXFRM{sas: map[string]espSA{}, use: map[string]*espUsage{}, policies: map[string]ipsecPolicies{}, seen: map[string]bool{},
+		born: map[string]time.Time{}, now: func() time.Time { return d.n.now }, t: d.n.t}
 	n := d.n
 	d.e = newIKEEngine(ikeEnv{Now: func() time.Time { return n.now }, Rand: n.rnd, Kernel: d.k,
 		Local: func(*ikeConnConf) (netip.Addr, error) { return d.addr, nil },
@@ -407,6 +419,11 @@ func TestIKERekeyOverBadNetwork(t *testing.T) {
 				// one missing between two calls to the kernel is enough to lose packets
 				if g := n.ends[0].k.gaps + n.ends[1].k.gaps; tc.name == "clean" && g != 0 {
 					t.Errorf("seed %d: %d times without an outbound SA", seed, g)
+				}
+				// and so is one that goes right after the next has come: a CPU may be between
+				// the two (measured in docs/ipsec.md)
+				if h := n.ends[0].k.hasty + n.ends[1].k.hasty; h != 0 {
+					t.Errorf("seed %d: %d times an outbound SA went right after a newer one came", seed, h)
 				}
 				if up := n.ends[0].conn().upCount; tc.name != "lossy" && up > 2 {
 					t.Errorf("seed %d: %d IKE SAs were set up from scratch", seed, up)

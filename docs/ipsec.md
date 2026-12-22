@@ -313,7 +313,8 @@ follow the default route). Another route for the same prefix, over a second tunn
 used as usual. Routes from BGP or OSPF are not covered: use one of the two remedies.
 
 Removing the tunnel or its routes is your decision to stop using it: no guards are made,
-so mind where the traffic goes then.
+and those left from a shutdown or a restart go at once, so mind where the traffic goes
+then.
 
 ## Checking and troubleshooting
 
@@ -395,6 +396,13 @@ itself. Other vendors are untested.
   the other end has the new one (a delete of the old, or traffic). If both ends rekey at
   once, the lowest nonce decides (RFC 7296 2.8), and a loser whose delete is lost is
   cleaned up after ten seconds.
+- **A replaced outbound SA stays for a second.** The kernel sends with the newest SA, but a
+  CPU that began to look for one just before the swap still sees only the old one. If that
+  is gone by the time it takes it, the packet is dropped (`XfrmOutNoStates`, and the sender
+  gets "unreachable", or `XfrmOutStateInvalid`). Measured on Linux 6.12 under full load
+  with both virtual CPUs on one core, which makes the window as wide as it gets: deleting
+  the old SA right after adding the new one lost 1940 packets in 8000 swaps; deleting it
+  50 ms later lost none in 8000 swaps and 7 million packets.
 - **The outer packet has mark 0**, so rules for policy routing or multi-WAN that mark the
   inner packet do not route the outer one.
 - An SA in the kernel expires five minutes after its lifetime even without a daemon.
