@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/netip"
 	"slices"
 	"strconv"
 	"strings"
@@ -200,6 +201,15 @@ func (c *cliCtx) configureAs(source string) error {
 // Hold incomplete virtual links until the operator supplies both endpoints
 // (GRE) or the source and identity (PPPoE), or leaves the block.
 func (s *cfgSession) incompleteInterface() bool {
+	if s.mode() == modeWGMesh {
+		// a key rotation is two lines that are only valid together
+		var key, cert bool
+		for _, l := range *s.container() {
+			key = key || strings.HasPrefix(l.text, "next-identity key ")
+			cert = cert || strings.HasPrefix(l.text, "next-certificate ")
+		}
+		return key != cert
+	}
 	depth := len(s.stack) - 1
 	if s.mode() == modeWGPeer {
 		depth-- // the interface block that holds the peer
@@ -582,6 +592,12 @@ func (s *cfgSession) set(line string) {
 				return
 			}
 		}
+		if l := s.sameBlock(*list, text); l != nil {
+			s.stack = append(s.stack, l)
+			s.modes = append(s.modes, n.mode)
+			s.entered = true
+			return
+		}
 		if as, ok := s.otherBGP(canon); ok {
 			// as on IOS: one BGP instance per router (VRFs live inside it), so a second AS is
 			// refused here, not at the end, and the session stays in this mode
@@ -686,6 +702,30 @@ func (s *cfgSession) negate(line string) {
 		*list = append(keep, &cfgLine{text: "no " + text})
 		return
 	}
+	if s.mode() == modeGlobal && text == "ip multicast-routing" {
+		// PIM and IGMP lines turn multicast routing on by themselves: with them in place
+		// this would do nothing, and say nothing
+		uses := func(l *cfgLine) bool {
+			return tokensHavePrefix(l.text, []string{"ip", "pim"}) || tokensHavePrefix(l.text, []string{"ip", "igmp"})
+		}
+		for _, l := range *list {
+			if uses(l) || strings.HasPrefix(l.text, "interface ") && slices.ContainsFunc(l.children, uses) {
+				fmt.Fprintf(s.c.out, "%% Multicast routing stays on while \"ip pim\" or \"ip igmp\" is configured (%s): remove those lines first\n", l.text)
+				return
+			}
+		}
+	}
+	// As on IOS, a neighbor without its remote-as is no neighbor: all of it goes.
+	if s.mode() == modeBGP && len(canon) >= 3 && canon[0] == "neighbor" && canon[2] == "remote-as" {
+		if _, err := netip.ParseAddr(canon[1]); err == nil {
+			canon = canon[:2]
+		}
+	}
+	if n.mode != "" {
+		if l := s.sameBlock(*list, text); l != nil {
+			text, canon = l.text, strings.Fields(l.text)
+		}
+	}
 	var keep []*cfgLine
 	removed, leftVRF := 0, ""
 	for _, l := range *list {
@@ -702,8 +742,10 @@ func (s *cfgSession) negate(line string) {
 		keep = s.dropAddresses(keep, "disabling", leftVRF)
 	}
 	*list = keep
-	removed += s.negateLDPLabel(canon)                // ldp_label.go
-	s.negateCascade(canon)                            // cli_negate.go
+	removed += s.negateLDPLabel(canon) // ldp_label.go
+	before := len(*list)
+	s.negateCascade(canon) // cli_negate.go
+	removed += before - len(*list)
 	removed += s.negateInterfaceNeighbor(canon, list) // ios_unnum.go
 	s.negateBGPShared(canon, list)                    // cli_negate.go
 	s.negatePeerGroup(canon)                          // cli_negate.go
@@ -719,8 +761,140 @@ func (s *cfgSession) negate(line string) {
 		}
 	}
 	if removed == 0 {
+		l := s.sameSetting(list, text)
+		if l == nil {
+			// a line with a secret is shown with the secret hidden: "no" with the secret
+			// typed out removes it, whether or not the secret is the right one
+			top := ""
+			if len(s.stack) > 0 {
+				top = s.stack[0].text
+			}
+			if hidden, was := redactLineIn(text, top); was {
+				if i := slices.IndexFunc(*list, func(c *cfgLine) bool { return c.text == hidden }); i >= 0 {
+					l = (*list)[i]
+				} else {
+					l = s.sameSetting(list, hidden)
+				}
+			}
+		}
+		if l != nil {
+			*list = slices.DeleteFunc(*list, func(c *cfgLine) bool { return c == l })
+			removed = 1
+		}
+	}
+	if removed == 0 {
 		fmt.Fprintf(s.c.out, "%% Nothing to remove: \"%s\" is not configured here\n", text)
 	}
+}
+
+// sameSetting finds the line that configures what text would, when the router shows it
+// in another form than it can be typed: "ip route 10.0.0.0/24 ..." is shown with a
+// mask, an access-list entry with its sequence number, an address with its host bits
+// cleared. "no" followed by the line as it was typed must still remove it. The test is
+// the configuration itself: with the candidate replaced by text it reads the same.
+func (s *cfgSession) sameSetting(list *[]*cfgLine, text string) *cfgLine {
+	read := func() (string, bool) {
+		text := renderCfgTree(s.tree)
+		cfg, err := parseIOS(text)
+		if err != nil { // a few secrets have to look like one: "username X password ********"
+			cfg, err = parseIOS(strings.ReplaceAll(text, redacted, "hidden"))
+		}
+		if err != nil {
+			return "", false
+		}
+		return redactIOS(renderIOS(cfg)), true // the candidate has its secrets hidden already
+	}
+	want, ok := read()
+	if !ok {
+		return nil
+	}
+	// the first word that is not a sequence number names the command
+	word := func(line string) (seq, first string) {
+		f := strings.Fields(line)
+		if len(f) > 1 {
+			if _, err := strconv.Atoi(f[0]); err == nil {
+				return f[0], f[1]
+			}
+		}
+		if len(f) == 0 {
+			return "", ""
+		}
+		return "", f[0]
+	}
+	tseq, tfirst := word(text)
+	// lines of the same command first, then the others: "graceful-restart ..." may be shown
+	// as "nsf ietf ...", a MAC address in another notation. Not in a long list, where
+	// reading the configuration once a line would take too long.
+	var lines []*cfgLine
+	for _, l := range *list {
+		if _, first := word(l.text); len(l.children) == 0 && first == tfirst {
+			lines = append(lines, l)
+		}
+	}
+	if len(*list) <= 64 {
+		for _, l := range *list {
+			if _, first := word(l.text); len(l.children) == 0 && first != tfirst {
+				lines = append(lines, l)
+			}
+		}
+	}
+	for _, l := range lines {
+		lseq, _ := word(l.text)
+		old := l.text
+		// a line the configuration reads the same without says nothing about text:
+		// a duplicate of another line, or a default written out
+		l.text = "!"
+		if got, ok := read(); ok && got == want {
+			l.text = old
+			continue
+		}
+		tries := []string{text}
+		if tseq == "" && lseq != "" {
+			tries = append(tries, lseq+" "+text)
+		}
+		for _, try := range tries {
+			l.text = try
+			got, ok := read()
+			l.text = old
+			if ok && got == want {
+				return l
+			}
+		}
+	}
+	return nil
+}
+
+// sameBlock finds the block that text enters when the router shows its first line with a
+// default written out: "class-map WEB" is shown as "class-map match-all WEB".
+func (s *cfgSession) sameBlock(list []*cfgLine, text string) *cfgLine {
+	words := strings.Fields(text)
+	for _, l := range list {
+		have := strings.Fields(l.text)
+		if len(have) <= len(words) || have[0] != words[0] {
+			continue
+		}
+		i := 0
+		for _, w := range have {
+			if i < len(words) && w == words[i] {
+				i++
+			}
+		}
+		if i < len(words) || l.text == text {
+			continue
+		}
+		before, err := parseIOS(renderCfgTree(s.tree))
+		if err != nil {
+			return nil
+		}
+		old := l.text
+		l.text = text
+		after, err := parseIOS(renderCfgTree(s.tree))
+		l.text = old
+		if err == nil && renderIOS(after) == renderIOS(before) {
+			return l
+		}
+	}
+	return nil
 }
 
 // startError is a configuration that passed validation but did not start; the daemon has

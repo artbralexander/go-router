@@ -1,0 +1,10 @@
+# Listeners and rules that belong to a VRF go with it.
+# known bug: tcp_l3mdev_accept and udp_l3mdev_accept stay 1 after the last BGP session of a VRF is removed, so listeners without a VRF still answer in every VRF
+cfg: vrf definition red / exit / interface lan0 / vrf forwarding red / ip address 10.1.0.1 255.255.255.0
+cfg: ip dhcp pool lan0 / address range 10.1.0.100 10.1.0.150 / default-router 10.1.0.1
+cfg: router ospf 1 / network 10.2.0.0 0.0.255.255 area 0
+cfg: router bgp 65001 / address-family ipv4 vrf red / neighbor 10.1.0.9 remote-as 65003
+flap lan0:
+cfg: no router bgp 65001
+cfg: no ip dhcp pool lan0
+cfg: no vrf definition red

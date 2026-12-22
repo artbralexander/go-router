@@ -1,0 +1,53 @@
+# A proposal, switched off: it runs only when somebody presses "Run workflow" on GitHub.
+# Hosted runners use the account's minutes (free for public repositories, a monthly
+# allowance for private ones), so turning it on for every push is the owner's decision:
+# add this under "on:".
+#
+#   push:
+#     branches: [main]
+#   pull_request:
+#
+# It needs no secrets and only reads the repository.
+name: test
+on:
+  workflow_dispatch:
+    inputs:
+      labs:
+        description: "Lab suites to run as well (names from: bash lab/test.sh list)"
+        default: ""
+permissions:
+  contents: read
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  unit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+          cache: false
+      - run: bash lab/test.sh --here quick unit
+        env:
+          LAB_SLOTS: "0"
+      - run: go test -race -count=1 -timeout 25m .
+  labs:
+    if: inputs.labs != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      # the runner is a machine of its own, so its Docker daemon is a private one
+      - run: bash lab/test.sh --here $LABS
+        env:
+          LABS: ${{ inputs.labs }}
+          LAB_SLOTS: "0"
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lab-results
+          path: lab/out/
+          retention-days: 7

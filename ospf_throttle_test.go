@@ -121,21 +121,41 @@ func TestOSPFThrottleIOS(t *testing.T) {
 
 // spfRuns follows an instance's SPF runs: it polls until stop and returns the
 // times of the runs it saw.
-func spfRunTimes(o *OSPF, d time.Duration) []time.Time {
-	var out []time.Time
-	var last time.Time
-	end := time.Now().Add(d)
-	for time.Now().Before(end) {
-		o.mu.Lock()
-		r := o.thr.lastRun
-		o.mu.Unlock()
-		if !r.Equal(last) {
-			out = append(out, r)
-			last = r
+// throttleWatch records when a throttled action ran, until n runs were seen, while the
+// caller keeps wanting it. How late a run comes depends on how busy the machine is, so
+// the times have no upper limit; what must hold on any machine is checked instead: no
+// run comes before the back-off allows it (replayed through backoff, which
+// TestOSPFThrottleBackoff checks with a clock of its own), and whatever is pending has the
+// right deadline and a wake-up timer armed for it.
+func throttleWatch(t *testing.T, tt *OSPFThrottleTimers, n int, look func() (last, due, timerAt time.Time)) (gaps []time.Duration) {
+	t.Helper()
+	var b backoff
+	start := time.Now()
+	for time.Since(start) < 60*time.Second {
+		last, due, timerAt := look()
+		switch {
+		case b.last.IsZero(): // the run before the churn
+			b.ran(tt, last)
+		case !last.Equal(b.last):
+			if at := b.last.Add(b.wait); !b.quiet(tt, last) && last.Before(at) {
+				t.Errorf("run %d came %v after the previous, %v too early (gaps before it %v)", len(gaps)+1, last.Sub(b.last), at.Sub(last), gaps)
+			}
+			gaps = append(gaps, last.Sub(b.last))
+			b.ran(tt, last)
+			if len(gaps) == n {
+				return gaps
+			}
+		}
+		if limit := last.Add(ms(tt.Max)); !due.IsZero() && time.Since(last) < ms(tt.Max) && due.After(limit) {
+			t.Errorf("the pending run is due %v after the last, the maximum is %v", due.Sub(last), ms(tt.Max))
+		}
+		if !due.IsZero() && (timerAt.IsZero() || timerAt.After(due)) && time.Now().Before(due) {
+			t.Errorf("a run is due at %v, but the timer is set for %v", due, timerAt)
 		}
 		time.Sleep(2 * time.Millisecond)
 	}
-	return out
+	t.Fatalf("%d runs in a minute, want %d: %v", len(gaps), n, gaps)
+	return nil
 }
 
 // In a running lab: R1 redistributes a new static route every 20 ms. Without
@@ -153,32 +173,28 @@ func TestOSPFThrottleSPFLab(t *testing.T) {
 	ospfWantRoute(t, r2, "172.16.0.0/16", 0)
 	time.Sleep(2500 * time.Millisecond) // quiet for twice MAX: the back-off starts over
 
-	done := make(chan struct{})
+	stop, done := make(chan struct{}), make(chan struct{})
+	lastNet := 0
 	go func() {
 		defer close(done)
-		for i := 0; i < 150; i++ { // 3 s of churn
-			r1.mrib.Set(&Route{Prefix: netip.MustParsePrefix(fmt.Sprintf("172.17.%d.0/24", i)), NextHop: ip("192.0.2.1"), Proto: "static", Distance: 1})
-			time.Sleep(20 * time.Millisecond)
+		for i := 0; ; i++ {
+			lastNet = i % 250
+			r1.mrib.Set(&Route{Prefix: netip.MustParsePrefix(fmt.Sprintf("172.17.%d.0/24", lastNet)), NextHop: ip("192.0.2.1"), Proto: "static", Distance: 1 + uint8(i/250)})
+			select {
+			case <-stop:
+				return
+			case <-time.After(20 * time.Millisecond):
+			}
 		}
 	}()
-	runs := spfRunTimes(r2, 3*time.Second)[1:] // the first is the run before the churn
+	runs := throttleWatch(t, cfg2.SPFThrottle, 5, func() (time.Time, time.Time, time.Time) {
+		r2.mu.Lock()
+		defer r2.mu.Unlock()
+		return r2.thr.lastRun, r2.thr.spfDue, r2.thr.timerAt
+	})
+	close(stop)
 	<-done
-	if len(runs) < 4 || len(runs) > 7 {
-		t.Fatalf("%d SPF runs in 3 s of churn: %v", len(runs), runs)
-	}
-	var gaps []time.Duration
-	for i := 1; i < len(runs); i++ {
-		gaps = append(gaps, runs[i].Sub(runs[i-1]).Round(10*time.Millisecond))
-	}
-	for i, want := range []time.Duration{300, 600, 1200} {
-		if i >= len(gaps) {
-			break
-		}
-		if g := gaps[i]; g < want*time.Millisecond-5*time.Millisecond || g > want*time.Millisecond+250*time.Millisecond {
-			t.Errorf("gap %d is %v, want about %d ms (all %v)", i, g, want, gaps)
-		}
-	}
-	ospfWantRoute(t, r2, "172.17.149.0/24", 0)
+	ospfWantRoute(t, r2, fmt.Sprintf("172.17.%d.0/24", lastNet), 0)
 	st := r2.Status().SPF
 	if st == nil || st.Throttle == nil || st.Runs < len(runs) {
 		t.Errorf("status %+v", st)
@@ -211,49 +227,32 @@ func TestOSPFThrottleLSALab(t *testing.T) {
 	k := lsaKey{lsaExternal, addrToU32(netip.MustParseAddr("172.16.0.0")), addrToU32(netip.MustParseAddr("1.1.1.1")), 0}
 	r1.mu.Lock()
 	base := *r1.cfg
-	first := r1.lastOrig[k]
 	r1.mu.Unlock()
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		// a reconfiguration takes long on some hosts; what matters is that changes
-		// keep coming faster than the hold time
-		end := time.Now().Add(1500 * time.Millisecond)
-		for i := 1; time.Now().Before(end); i++ {
-			c := base
-			m := uint32(100 + i)
-			c.RedistOptions = map[string]IGPRedist{"static": {Metric: &m}}
-			r1.reconfigure(&c)
-			time.Sleep(10 * time.Millisecond)
-		}
+	stop, done := make(chan struct{}), make(chan struct{})
+	metric := func(m uint32) {
 		c := base
-		m := uint32(999) // the last change
 		c.RedistOptions = map[string]IGPRedist{"static": {Metric: &m}}
 		r1.reconfigure(&c)
+	}
+	go func() {
+		defer close(done)
+		for i := uint32(1); ; i++ {
+			metric(1000 + i)
+			select {
+			case <-stop:
+				metric(999) // the last change
+				return
+			case <-time.After(10 * time.Millisecond):
+			}
+		}
 	}()
-	var gens []time.Time
-	last := first
-	for end := time.Now().Add(2 * time.Second); time.Now().Before(end); time.Sleep(2 * time.Millisecond) {
+	throttleWatch(t, base.LSAThrottle, 5, func() (time.Time, time.Time, time.Time) {
 		r1.mu.Lock()
-		if t := r1.lastOrig[k]; !t.Equal(last) {
-			gens, last = append(gens, t), t
-		}
-		r1.mu.Unlock()
-	}
+		defer r1.mu.Unlock()
+		return r1.lastOrig[k], r1.thr.origDue, r1.thr.timerAt
+	})
+	close(stop)
 	<-done
-	var gaps []time.Duration
-	for i := 1; i < len(gens); i++ {
-		gaps = append(gaps, gens[i].Sub(gens[i-1]))
-	}
-	if len(gens) < 4 || len(gens) > 8 {
-		t.Errorf("%d originations, apart %v", len(gens), gaps)
-	}
-	for i, g := range gaps {
-		want := []time.Duration{100, 200, 400}[min(i, 2)] * time.Millisecond
-		if g < want-5*time.Millisecond || (i < len(gaps)-1 && g > want+150*time.Millisecond) {
-			t.Errorf("origination %d came %v after the previous, want about %v (all %v)", i+1, g, want, gaps)
-		}
-	}
 	eventually(t, 10*time.Second, "metric 999 at R2", func() bool {
 		r, ok := r2.route("172.16.0.0/16")
 		return ok && r.Metric == 999

@@ -1,0 +1,3 @@
+cfg: vrf definition red / exit / interface lan0 / vrf forwarding red / ip address 10.1.0.1 255.255.255.0
+cfg: no vrf definition red
+rollback:

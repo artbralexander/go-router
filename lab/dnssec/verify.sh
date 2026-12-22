@@ -11,7 +11,7 @@ export MSYS_NO_PATHCONV=1
 dir=$(cd "$(dirname "$0")" && pwd)
 qa=${QA_IMAGE:-bgplab-qa}
 image=${DNSSEC_IMAGE:-bgplab-dnssec}
-docker build -q -t "$qa" "$dir/../scenarios" >/dev/null || { echo "cannot build $qa (is bgplab-gorouter built?)"; exit 2; }
+docker build -q $(bash "$dir/../images.sh" arg tools) -t "$qa" "$dir/../scenarios" >/dev/null || { echo "cannot build $qa (is bgplab-gorouter built?)"; exit 2; }
 docker build -q -t "$image" "$dir" >/dev/null || { echo "cannot build $image"; exit 2; }
 docker rm -f qa-dnssec >/dev/null 2>&1
 docker run --rm --name qa-dnssec --privileged --network none -v "$dir:/dnssec:ro" -v "$dir/../scenarios/lib.sh:/sc/lib.sh:ro" "$image" bash /dnssec/inside.sh

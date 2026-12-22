@@ -304,7 +304,10 @@ func TestVPPProcess(t *testing.T) {
 		t.Errorf("status %+v", st)
 	}
 
-	// stopping it is not a failure
+	// stopping it is not a failure; where there is no SIGTERM (Windows) it is killed
+	// after the delay
+	defer func(d time.Duration) { vppStopDelay = d }(vppStopDelay)
+	vppStopDelay = 200 * time.Millisecond
 	v = fakeVPPRuntime(t, "60000")
 	ctx, cancel := context.WithCancel(context.Background())
 	v.ready = func(int) error { cancel(); return nil }

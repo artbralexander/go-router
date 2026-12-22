@@ -1,0 +1,191 @@
+package main
+
+import (
+	"math/rand"
+	"net/netip"
+	"os"
+	"slices"
+	"sort"
+	"testing"
+	"time"
+)
+
+// wireSeeds are valid messages for the parsers of wireParsers. Random bytes rarely get
+// past the first length field; a valid message with a few bytes changed reaches the code
+// behind it.
+func wireSeeds(t testing.TB) map[string][][]byte {
+	a := &pathAttrs{NextHop: ip("10.0.0.1"), ASPath: []asSegment{{Type: 2, ASNs: []uint32{65001, 65002}}}, HasLocalPref: true, LocalPref: 100, HasMED: true, MED: 5}
+	v4, v6 := []netip.Prefix{pfx("10.1.0.0/16"), pfx("10.2.3.0/24")}, []nlri{prefixNLRI(pfx("2001:db8:1::/48")), prefixNLRI(pfx("2001:db8:2::/64"))}
+	a6 := *a
+	a6.NextHop = ip("2001:db8::1")
+	upd := func(m []byte) []byte { return m[bgpHeaderLen:] }
+	links := []routerLink{{ID: 0x0a000001, Data: 0x0a000002, Type: linkTransit, Metric: 10}, {ID: 0xc0a80100, Data: 0xffffff00, Type: linkStub, Metric: 1}}
+	hello := encodeHello(&ospfHelloPkt{Mask: ip("255.255.255.0"), HelloInt: 10, Options: optE, Priority: 1, DeadInt: 40, DR: ip("10.0.0.1"), BDR: ip("10.0.0.2"), Neighbors: []uint32{1, 2}})
+	dns := dnsQueryEDNS(7, "www.example.org", dnsTypeA, 1232, true)
+	answer := append(dnsQuery(7, "www.example.org", dnsTypeA), 0xc0, 12, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, 192, 0, 2, 1, 0xc0, 16, 0, 5, 0, 1, 0, 0, 0, 60, 0, 2, 0xc0, 12)
+	answer[7] = 2
+	key := []byte("sync-key")
+	cts := encodeCTS(ctsHeader{Type: ctsUpdate, Node: 1, Seq: 1}, []ctsEntry{ctsTestEntry4(), ctsTestEntry6()}, key)
+	radius, err := (&radiusPacket{Code: radAccessRequest, ID: 7}).marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	lldp := &LLDPDU{ChassisSub: 4, ChassisID: []byte{2, 0, 0, 0, 0, 9}, PortSub: 5, PortID: []byte("eth0"), TTL: 30}
+	pdu := (&dh6Msg{Type: dh6Solicit, XID: 7, Opts: []dh6Opt{{Code: 1, Data: []byte{0, 3, 0, 1, 2, 0, 0, 0, 0, 1}}, {Code: 25, Data: make([]byte, 12)}}}).encode()
+	prefixes := []netip.Prefix{pfx("2001:db8:1::/64"), pfx("2001:db8:2::/48")}
+	return map[string][][]byte{
+		"bgp open": {upd(encodeOpen(&bgpOpenMsg{ASN: 4200000001, HoldTime: 90, RouterID: ip("1.1.1.1"), Families: []afiSafi{famIPv4, famIPv6, famEVPN}, ExtNextHop: true, GRTime: 120}))},
+		"bgp update": {upd(encodeUpdate(&bgpUpdateMsg{Attrs: a, NLRI: v4, Withdrawn: v4[:1]}, true)),
+			upd(encodeMPUpdate(famIPv6, &a6, v6, nil, true, nil)), upd(encodeMPUpdate(famIPv6, nil, nil, v6, true, nil))},
+		"bgp update addpath": {upd(encodeUpdate(&bgpUpdateMsg{Attrs: a, NLRI: v4, NLRIIDs: []uint32{1, 2}}, false)), upd(encodeMPUpdateAP(famIPv6, &a6, v6, []uint32{1, 2}, nil, nil, false, nil))},
+		"ospf":               {buildOSPF(ospfHello, 1, 0, hello)}, "ospf hello": {hello},
+		"ospf lsa":          {buildLSA(lsaKey{lsaRouter, 1, 1, 0}, optE, initialSeq, encodeRouterLSA(2, links)).raw},
+		"ospf router lsa":   {encodeRouterLSA(2, links)},
+		"ospf external lsa": {encodeExternalLSA(0xffffff00, 20)}, "ospf summary": {encodeSummaryLSA(0xffffff00, 20)},
+		"ospf3 router": {encodeRouter6LSA(1, 0x13, []router6Link{{Type: 2, Metric: 10}})}, "ospf3 network": {encodeNetwork6LSA(0x13, []uint32{1, 2})},
+		"ospf3 link": {encodeLink6LSA(1, 0x13, ip("fe80::1"), prefixes)}, "ospf3 inter": {encodeInterPfx6LSA(10, prefixes[1])},
+		"ospf3 external": {encodeExternal6LSA(prefixes[1], 20, true, ip("2001:db8::9"))}, "ospf3 asbr": {encodeInterRtr6LSA(0x13, 10, 5)},
+		"dns message": {dns, answer}, "dns records": {answer}, "dns question": {dns}, "mdns": {answer},
+		"dhcp":  {(&dhcpPacket{Op: 1, XID: 1, CHAddr: mustMAC("02:00:00:00:00:01")}).encode()},
+		"dhcp6": {pdu}, "dhcp6 pd request": {pdu},
+		"lldp": {lldp.Encode()}, "bpdu": {EncodeBPDU(&BPDU{Type: bpduRST, Version: 2})},
+		"igmp":                 {encodeIGMPQuery(ip("239.1.1.1"), 100, true, 2, 125, []netip.Addr{ip("10.0.0.1")}), encodeIGMPReportV2(ip("239.1.1.1"))},
+		"pim":                  {(&pimHelloMsg{Holdtime: 30}).encode()},
+		"bfd":                  {(&bfdPacket{Version: 1, State: bfdUp, DetectMult: 3, MyDisc: 5, YourDisc: 99, DesiredMinTx: 1000, RequiredMinRx: 1000}).encode()},
+		"ldp":                  {ldpPDU(ldpID{LSR: ip("10.0.0.1")}, ldpHello{HoldTime: 15, Transport: ip("10.0.0.1")}.msg(1))},
+		"snmp":                 {encodeCommunity(1, []byte("notpublic"), snmpPDU{Type: 0xa0, RequestID: 1})},
+		"radius":               {radius},
+		"tacacs+ authen reply": {encodeTacAuthenReply(tacAuthenReply{Status: tacAuthenGetPass, Msg: "Password: "})},
+		"tacacs+ author":       {encodeTacAuthorResponse(tacAuthorResponse{Status: tacAuthorPassAdd, Args: []string{"priv-lvl=15"}})},
+		"conntrack sync":       {cts[:len(cts)-ctsMACLen][len(appendCTSHeader(nil, ctsHeader{Type: ctsUpdate})):]},
+		"nhrp":                 {nhrpFuzzFix(mustHex("000108000000000000ff0040000000000100010004040000000000010000001cc0000201ac100001ac100002"))},
+		"tunnel encap":         {mustAttr(t, testSite())},
+	}
+}
+
+// mutate changes a message the way the interesting ones differ: single bytes, lengths
+// that are too large or zero, a piece missing or doubled.
+func mutate(rng *rand.Rand, b []byte) []byte {
+	b = slices.Clone(b)
+	for n := 1 + rng.Intn(3); n > 0 && len(b) > 0; n-- {
+		i := rng.Intn(len(b))
+		switch rng.Intn(7) {
+		case 0:
+			b[i] ^= 1 << rng.Intn(8)
+		case 1:
+			b[i] = []byte{0, 1, 0x7f, 0x80, 0xff}[rng.Intn(5)]
+		case 2:
+			b[i] += byte(rng.Intn(5)) - 2
+		case 3:
+			b = b[:i]
+		case 4:
+			b = slices.Delete(b, i, min(i+1+rng.Intn(4), len(b)))
+		case 5:
+			b = slices.Insert(b, i, b[i:min(i+1+rng.Intn(16), len(b))]...)
+		case 6:
+			b = slices.Insert(b, i, byte(rng.Intn(256)))
+		}
+	}
+	return b
+}
+
+// tryParser reports what is wrong with how a parser takes an input: a panic, also one
+// that recoverInput turned into an error, or taking far too long over a small message.
+func tryParser(parse func([]byte), b []byte) (bad string) {
+	before := recoveredPanics.Load()
+	defer func() {
+		if recover() != nil || recoveredPanics.Load() != before {
+			bad = "panicked"
+		}
+	}()
+	start := time.Now()
+	parse(slices.Clone(b))
+	if d := time.Since(start); d > 5*time.Second {
+		bad = "took " + d.String()
+	}
+	return
+}
+
+// TestParsersRejectMutatedMessages: LAB_SEED picks the mutations, LAB_ITER how many of
+// each message (default 10000).
+func TestParsersRejectMutatedMessages(t *testing.T) {
+	seeds, parsers := wireSeeds(t), wireParsers()
+	names := make([]string, 0, len(seeds))
+	for n := range seeds {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	seed, iter := int64(envInt("LAB_SEED", 1)), envInt("LAB_ITER", 10000)
+	for _, name := range names {
+		parse := parsers[name]
+		if parse == nil {
+			t.Errorf("wireSeeds has a message for %q, which is no parser", name)
+			continue
+		}
+		rng := rand.New(rand.NewSource(seed))
+	next:
+		for _, valid := range seeds[name] {
+			for i := 0; i < iter; i++ {
+				b := valid
+				if i > 0 {
+					b = mutate(rng, valid)
+				}
+				if bad := tryParser(parse, b); bad != "" {
+					t.Errorf("%s %s on %x", name, bad, b)
+					break next
+				}
+			}
+		}
+	}
+}
+
+// FuzzWire is native fuzzing of one parser, picked by LAB_FUZZ:
+//
+//	LAB_FUZZ="bgp update" go test -run '^$' -fuzz '^FuzzWire$' -fuzztime 5m .
+//
+// Without LAB_FUZZ the first byte of the input picks the parser. An input that fails is
+// kept in testdata/fuzz/FuzzWire and is from then on part of the normal suite.
+func FuzzWire(f *testing.F) {
+	parsers, seeds := wireParsers(), wireSeeds(f)
+	names := make([]string, 0, len(parsers))
+	for n := range parsers {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	only := os.Getenv("LAB_FUZZ")
+	if only != "" && parsers[only] == nil {
+		f.Fatalf("no parser %q; there are %q", only, names)
+	}
+	for i, n := range names {
+		for _, b := range seeds[n] {
+			if only == "" || only == n {
+				f.Add(byte(i), b)
+			}
+		}
+	}
+	f.Fuzz(func(t *testing.T, pick byte, b []byte) {
+		n := only
+		if n == "" {
+			n = names[int(pick)%len(names)]
+		}
+		if bad := tryParser(parsers[n], b); bad != "" {
+			t.Fatalf("%s %s on %x", n, bad, b)
+		}
+	})
+}
+
+// The checks above are worth something only if a broken parser is noticed, also behind
+// the guard that turns a panic into an error.
+func TestTryParserNotices(t *testing.T) {
+	short := func(b []byte) { _ = b[4] }
+	guarded := func(b []byte) {
+		var err error
+		defer recoverInput("test", &err)
+		short(b)
+	}
+	for name, parse := range map[string]func([]byte){"bare": short, "guarded": guarded} {
+		if tryParser(parse, []byte{1, 2}) == "" || tryParser(parse, make([]byte, 5)) != "" {
+			t.Errorf("%s: a panic is not told from a good run", name)
+		}
+	}
+}

@@ -5,8 +5,10 @@ package main
 // CLI on the router), never on the web listener.
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"io"
 	"net/http"
 )
 
@@ -19,6 +21,45 @@ import (
 type unlockedAPI struct{ http.Handler }
 
 func isUnlockedAPI(h http.Handler) bool { _, ok := h.(unlockedAPI); return ok }
+
+// serveLocked answers a request with the state lock held for reading, but never while it
+// waits for the client: the body is read before, and the answer sent after. A client on a
+// dead link would otherwise hold back the next configuration change until TCP gives up,
+// and every request behind that change with it.
+func (r *Router) serveLocked(w http.ResponseWriter, req *http.Request, h http.HandlerFunc) {
+	if req.Body != nil && req.Body != http.NoBody {
+		body, err := io.ReadAll(http.MaxBytesReader(w, req.Body, 1<<20))
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		req.Body = io.NopCloser(bytes.NewReader(body))
+	}
+	out := heldResponse{head: w.Header(), code: http.StatusOK}
+	func() {
+		r.stateMu.RLock()
+		defer r.stateMu.RUnlock()
+		h(&out, req)
+	}()
+	w.WriteHeader(out.code)
+	_, _ = w.Write(out.body.Bytes())
+}
+
+// heldResponse keeps an answer until the lock it was made under is free.
+type heldResponse struct {
+	head http.Header
+	code int
+	body bytes.Buffer
+	sent bool
+}
+
+func (h *heldResponse) Header() http.Header { return h.head }
+func (h *heldResponse) WriteHeader(code int) {
+	if !h.sent {
+		h.code, h.sent = code, true
+	}
+}
+func (h *heldResponse) Write(b []byte) (int, error) { h.sent = true; return h.body.Write(b) }
 
 func (r *Router) diagEnv() diagEnv {
 	return defaultDiagEnv(func() []string {

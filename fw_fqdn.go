@@ -42,10 +42,11 @@ import (
 )
 
 const (
-	fqdnMinRefresh = 5 * time.Second
 	fqdnMaxRefresh = time.Hour
 	fqdnRetry      = 30 * time.Second
 )
+
+var fqdnMinRefresh = 5 * time.Second // variable for tests
 
 // fqdnRef is one DNS name of a group and the families it contributes.
 type fqdnRef struct {

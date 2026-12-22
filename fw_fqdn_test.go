@@ -151,6 +151,8 @@ func TestFQDNSetsFollowTheCache(t *testing.T) {
 }
 
 func TestFQDNResolverPushes(t *testing.T) {
+	defer func(d time.Duration) { fqdnMinRefresh = d }(fqdnMinRefresh) // after the resolver has stopped
+	fqdnMinRefresh = 300 * time.Millisecond
 	t.Cleanup(fqdnCache.reset)
 	c := aclConfig(t, fqdnIOS)
 	var mu sync.Mutex

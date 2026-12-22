@@ -39,18 +39,29 @@ In `configure terminal`:
 - `?` shows help and Tab completes.
 - `no <command>` removes a setting. Free text may be repeated in full or left out:
   `no description` and `no description uplink to core` both remove a description.
+  The line may also be given as it was typed where the router shows it differently:
+  `no ip route 10.0.0.0/24 10.1.1.1` removes `ip route 10.0.0.0 255.255.255.0 10.1.1.1`.
   Removing some settings takes with it the lines that would otherwise bring it back:
   - `no router ospf N` (the last OSPF process) removes every interface `ip ospf ...`
-    line, as IOS does; `no ipv6 router ospf N` likewise removes `ipv6 ospf ...` lines.
+    line, as IOS does; `no ipv6 router ospf N` likewise removes `ipv6 ospf ...` lines, and
+    `no router isis` the `ip router isis`, `ipv6 router isis` and `isis ...` lines.
   - `no zone security Z` removes `zone-member security Z` from the interfaces.
   - `no lldp run` removes `lldp timer` and `lldp holdtime`; `no spanning-tree mode`
     removes the other global `spanning-tree` lines. Both would turn the feature back on.
+  - `no neighbor A.B.C.D remote-as N` removes the neighbor: every line about it, in the
+    address families too. A peer group keeps its other lines.
+
   Some lines are implied by others and stay: `switchport mode access` while
   `switchport access vlan N` is set, `ip ospf N area 0` while another `ip ospf` setting
   or `passive-interface` names the interface, and `address-family ipv4 unicast` under
   `router bgp` while `bgp default ipv4-unicast` activates neighbors there. `no neighbor X
   activate` is itself a setting (an explicit deactivation, see
   [address-family activation](#bgp-address-family-activation)).
+- `no ip multicast-routing` is refused while an `ip pim` or `ip igmp` line is
+  configured, because those lines turn multicast routing on by themselves; remove them
+  first.
+- A WireGuard mesh key rotation (`next-identity key` and `next-certificate`) is held
+  until both lines are there, like the PPPoE client below.
 - `show privilege` prints the session's privilege level, as on IOS.
 - A command from an enclosing mode leaves the sub-mode, as on IOS.
 - Interactive edits normally apply immediately. For a new [PPPoE client](#pppoe),
@@ -126,7 +137,9 @@ Forwarding is on by default when the configuration has a WAN, a DHCP server or a
 and otherwise off. Off means the router leaves the kernel's forwarding settings as they are:
 it does not turn forwarding off at boot, and when forwarding is turned off while running (with
 `no ip routing`, or by removing the last of those features), it restores the values the
-system had before the router turned forwarding on.
+system had before the router turned forwarding on. `ip routing` that you configured is
+not affected by those features: it stays in the configuration, and forwarding stays on,
+when the last of them is removed.
 
 `hostname` is also set in the kernel and in `/etc/hostname` (see [system.md](system.md#host-name)).
 

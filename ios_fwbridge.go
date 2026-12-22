@@ -93,9 +93,9 @@ func addBridgeFWGrammar(g map[string]*cliNode) {
 	entry := func(at int) []*cliNode {
 		f := func(b *iosB, t []string) error { return set(b, t, at) }
 		typ := param("TYPE", "EtherType, as 0x806 or 2054",
-			param("MASK", "EtherType wildcard bits (0x0 matches the type exactly)").set(f))
+			param("MASK", "EtherType wildcard bits (0x0 matches the type exactly)").set(f).many())
 		dst := func() []*cliNode {
-			end := func(n *cliNode) *cliNode { n.set(f); n.children = append(n.children, typ); return n }
+			end := func(n *cliNode) *cliNode { n.set(f).many(); n.children = append(n.children, typ); return n }
 			return []*cliNode{
 				end(kw("any", "Any destination MAC address")),
 				kw("host", "A single destination MAC address", end(param("H.H.H", "Destination MAC address"))),

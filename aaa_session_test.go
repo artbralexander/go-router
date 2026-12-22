@@ -187,10 +187,13 @@ func TestAAAWebLogin(t *testing.T) {
 	if code, _ := get("bob", "builder"); code != 200 {
 		t.Fatal("login after clear")
 	}
-	// servers down: the local web user still logs in (default list: group RAD local)
+	// servers down: the local web user still logs in (default list: group RAD local).
+	// Nothing answers from here on, so there is no need to wait long for it.
 	f.mu.Lock()
 	f.silent = true
 	f.mu.Unlock()
+	aaaSecond.Store(int64(100 * time.Millisecond))
+	defer aaaSecond.Store(int64(time.Second))
 	if code, who := get("admin", "localpw"); code != 200 || who.level != 15 {
 		t.Fatalf("fallback to local: %d %+v", code, who)
 	}

@@ -63,8 +63,8 @@ lab=$(basename "$PWD")-dind
 docker run -d --name $lab --privileged -e DOCKER_TLS_CERTDIR= docker:dind
 until docker exec $lab docker info >/dev/null 2>&1; do sleep 2; done
 docker exec $lab apk add -q bash
-# optional, saves downloads: pass images the host already has
-docker save quay.io/frrouting/frr:10.2.1 golang:1.24-alpine alpine:3.21 | docker exec -i $lab docker load
+# saves downloads: the images this machine keeps (bash lab/images.sh fill $lab keeps missing ones)
+bash lab/images.sh load $lab
 
 # after every change: copy the source (uncommitted files too) into a new directory, then
 # test the copy. A new directory needs no `rm -rf` to drop deleted files.
@@ -87,6 +87,8 @@ mkdir -p vm/out && docker cp $lab:$src/vm/out/. vm/out/
 docker rm -f -v $lab
 ```
 
+- `bash lab/test.sh SUITE...` does all of this for any suite: the daemon, the images, the
+  copy, the run and the results ([docs/operations.md](docs/operations.md#running-the-test-suites)).
 - Run the other labs under `lab/` the same way. Use `docker exec $lab ...` for the
   `docker logs` and `docker exec` debugging commands below.
 - Do not run `docker compose up`, `down` or `restart`, `lab/verify.sh` or `vm/build.sh`
@@ -95,8 +97,11 @@ docker rm -f -v $lab
   image and volume names. Never use a fixed name that another agent could also use.
 - Remove or stop only what you started. For compose containers, this shows the owner:
   `docker ps --format '{{.Names}} {{.Label "com.docker.compose.project.working_dir"}}'`.
-- The CPU is still shared. A timing-sensitive check can fail while another lab is running,
-  so rerun it before you treat it as a bug.
+- The CPU is still shared. Run every heavy job (a lab, an image build, the whole Go suite)
+  through the queue: `bash lab/slot.sh CMD...` waits for one of the machine's slots;
+  `lab/test.sh` does it itself. A timing-sensitive check can still fail on a loaded
+  machine, so rerun it before you treat it as a bug. A unit test that fails only under load
+  is a bug of the test: fix its cause, do not raise its limit.
 - `go test` and unnamed `docker run --rm` containers need no private daemon.
 
 ## Document every feature
@@ -174,7 +179,7 @@ Describe what the feature does, when to use it, its defaults, and what can go wr
 ```sh
 gofmt -l .                       # must print nothing
 go vet . && GOOS=linux go vet .  # both platforms
-go test -count=1 .               # about 40 s
+go test -count=1 .               # 2-3 min on a busy machine
 docker compose up -d --build && bash lab/verify.sh   # when protocol or dataplane code changed
 ```
 
@@ -185,12 +190,13 @@ Run the lab command in your worktree's
 
 ## Running the tests
 
-There are three layers. Run the cheapest layer that can show your change works, then the
+`bash lab/test.sh list` shows every suite; `bash lab/test.sh quick` is the one to run after
+each change. There are three layers. Run the cheapest layer that can show your change works, then the
 others before you finish.
 
 | Layer | Command | Time | Needs |
 |---|---|---|---|
-| Unit and in-process tests | `go test -count=1 .` | ~40 s | Go only, any OS |
+| Unit and in-process tests | `go test -count=1 .` | 2-3 min on a machine shared with other agents | Go only, any OS |
 | Linux and race detector | `docker run --rm -v "$(pwd -W):/src" -w /src golang:1.24 go test -race -count=1 .` | ~1-2 min (first run pulls the image) | Docker |
 | Lab against FRR | `docker compose up -d --build && bash lab/verify.sh` | checks ~3–4 min, plus the image build | Docker, Bash |
 
@@ -205,6 +211,8 @@ others before you finish.
     in an `init` in its `_test.go` file; it never changes and restores them per test.
   - The CLI end-to-end rig (`newE2ERig`) applies a reload before it answers, so tests do
     not sleep waiting for one. Do not add fixed sleeps to it.
+    Tests that use it (`newModelRig` too) do not call `t.Parallel()`: the routers share
+    package state, and one test then sees the configuration of another.
 - **Run a subset** with `-run`, which takes a regex over test names. Areas use common
   prefixes:
 
@@ -236,6 +244,26 @@ others before you finish.
   verified in the lab.
 - **The Docker image build** also runs `go vet` and `go test`. If either fails,
   `docker compose up --build` fails with the test output.
+
+### General tests that find new bugs by themselves
+
+These read the grammar, the lab configurations and the documentation examples, so a new
+command, endpoint or parser is covered without a new test, and a failure may be about your
+feature although its name says nothing of it.
+
+| Test | What must hold |
+|---|---|
+| `TestDiff...` ([cfgdiff_test.go](cfgdiff_test.go)) | Typing a configuration line by line, in any order, removing each line and typing it again, saving and loading: always the router that a fresh start gives. `LAB_FULL=1` takes every configuration |
+| `TestCLITypedLineKeepsTheOthers` ([clikeep_test.go](clikeep_test.go)) | A typed line removes no other line, except where a rule says that it replaces it |
+| `TestNoOverwrite...` ([overwrite_test.go](overwrite_test.go)) | A setting of one address family, VRF or neighbor survives the same setting of another |
+| `TestSweepGrammar` ([cfgsweep_test.go](cfgsweep_test.go)) | Every configuration command is accepted, saved, loaded and removed. `LAB_SWEEP=all` |
+| `TestStatefulConfig` ([cfgstateful_test.go](cfgstateful_test.go)) | The same after random sequences of operations; a failure is reduced |
+| `TestAPIStalledClientBlocksNobody` ([api_block_test.go](api_block_test.go)) | No endpoint keeps the state lock while it waits for its client |
+| `TestParsersReject...`, `FuzzWire` ([wire_fuzz_test.go](wire_fuzz_test.go)) | No message makes a parser panic. Add a new parser to `wireParsers` and a valid message to `wireSeeds` |
+| `bash lab/test.sh kernel` ([lab/kernel](lab/kernel/run.sh)) | After changes, reverts and rollbacks the kernel equals a fresh boot. Run it when a unit's `start`, `stop` or `update` changes |
+
+Bugs that are known and not fixed yet are listed next to these tests with the reason. A
+rule whose bug is gone fails the test: delete the rule in the change that fixes the bug.
 
 ### The network lab
 
@@ -479,6 +507,10 @@ which breaks TCP MD5 on kernels that have MPTCP.
 | [pki.go](pki.go), [pki_api.go](pki_api.go), [ios_pki.go](ios_pki.go), [cli_pki.go](cli_pki.go), [pki_test.go](pki_test.go) | PKI, see [docs/pki.md](docs/pki.md): trustpoints, certificate validation and chains, RSA/EC key pairs in the key store (kinds `rsa`, `ec`), self-signed and local-CA issuing, CSRs, import; the `pki` unit publishes trustpoints to the web UI (`ip http secure-trustpoint`, certificate looked up per handshake) and TLS syslog (`trustpoint`, mutual TLS); enroll and import change the running configuration from beside the configuration API (`registerPKIChangeAPI`, outside the API read lock); IOS grammar with `crypto pki certificate chain` hex blocks; exec and show commands, and the PPPoE server's session commands. Lab: `lab/pki.sh`. |
 | [pppoe_server.go](pppoe_server.go), [pppoe_server_test.go](pppoe_server_test.go) | PPPoE server completeness on rp-pppoe and pppd: `username NAME password` (unit `ppp-users`, a marked block in `/etc/ppp/chap-secrets` and `pap-secrets`), `ip local pool`, the `pppoe server IF ...` option lines (authentication, timeouts, per-MAC limit, AC and service names), the client's `ppp chap password`, session records written by generated ip-up/ip-down scripts, `show pppoe server sessions`, `clear pppoe session`. Lab: `lab/pppoe-server.sh`. |
 | [snmp_msg.go](snmp_msg.go), [snmp_config.go](snmp_config.go), [ios_snmp.go](ios_snmp.go), [snmp_mib.go](snmp_mib.go), [snmp_agent.go](snmp_agent.go), [flow_config.go](flow_config.go), [ios_flow.go](ios_flow.go), [flow_msg.go](flow_msg.go), [flow.go](flow.go), [flow_linux.go](flow_linux.go), [metrics.go](metrics.go), [metrics_config.go](metrics_config.go), [mon_unit.go](mon_unit.go), [mon_vpp.go](mon_vpp.go), [cli_monitoring.go](cli_monitoring.go) | Monitoring, see [docs/monitoring.md](docs/monitoring.md): BER and SNMP v1/v2c/v3 USM codec (RFC 3414 vectors), configuration and grammar, the MIB snapshot (IF-MIB, IP-MIB, BGP4-MIB, OSPF-MIB, host resources), the agent and its traps (link hook in iface_stats.go); flow export from conntrack events with interface labels (`inet bgprouter_flow`), NetFlow v9/IPFIX encoder and test collector; the Prometheus exposition (`ip http metrics`); units, API, VPP port counters via `show interface`, show commands. Lab: `lab/monitoring.sh`. |
+
+| [cfgdiff_test.go](cfgdiff_test.go), [cfgsweep_test.go](cfgsweep_test.go), [cfgstateful_test.go](cfgstateful_test.go), [cfgcover_test.go](cfgcover_test.go), [clikeep_test.go](clikeep_test.go), [overwrite_test.go](overwrite_test.go), [cli_regress_test.go](cli_regress_test.go), [testsupport_test.go](testsupport_test.go) | General configuration tests on a model of the router whose units are recorded instead of started (`newModelRig`, `freshState`); see [above](#general-tests-that-find-new-bugs-by-themselves). |
+| [ktruth_test.go](ktruth_test.go), [ktruth_linux_test.go](ktruth_linux_test.go), [lab/kernel](lab/kernel/run.sh) | Kernel truth: operations and their text form, random sequences, reduction and the comparable kernel state (portable); the routers in namespaces and the snapshots (Linux, root). |
+| [lab/test.sh](lab/test.sh), [lab/lib.sh](lab/lib.sh), [lab/slot.sh](lab/slot.sh), [lab/watch.sh](lab/watch.sh) (machine stalls next to failures, the FRR startup race; tested by `lab/watch-test.sh`), [lab/images.sh](lab/images.sh), [lab_images_test.go](lab_images_test.go), [.github/workflows/test.yml](.github/workflows/test.yml) | The suite runner, the helpers of the lab scripts (sections, evidence of failures), the queue for the machine's slots, the kept images, and a CI workflow that only runs by hand. |
 
 ## How things fit together
 

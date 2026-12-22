@@ -1,0 +1,5 @@
+cfg: access-list 1 permit 10.0.0.0 0.255.255.255 / interface lan0 / ip nat inside / exit / interface up0 / ip nat outside / exit / ip nat inside source list 1 interface up0 overload
+revert: no ip nat inside source list 1 interface up0 overload
+cfg: access-list 101 deny tcp any any eq 23 / access-list 101 permit ip any any / interface lan0 / ip access-group 101 in
+cfg: interface lan0 / no ip access-group 101 in / no ip nat inside
+back 3:

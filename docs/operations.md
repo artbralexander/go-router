@@ -258,6 +258,11 @@ daemon refuses the request. `-a SOCKET` or `BGPROUTER_API` names another daemon'
   Scripts that used `curl localhost:8179/...` must change to one of the forms above; a
   remote `bgprouter cli -a HOST:PORT` no longer works, use SSH to the router instead.
 
+A request never holds up another one while it waits for its client or for the network: the
+answer is made under the router's state lock and sent after it, and the diagnostics and
+`test ip dns dnssec` take no lock while they wait. A browser on a dead link therefore does
+not delay a configuration change (`TestAPIStalledClientBlocksNobody`).
+
 A successful `POST /api/config` answers
 `{"ok":true,"reloading":false,"applied":"incremental","changes":[...]}`, where `changes`
 lists each part that was started, stopped, restarted or updated. `reloading` is `true`
@@ -288,6 +293,10 @@ docker compose down
 and checks that each change disturbs only what it concerns (about 6 minutes). Run it on a
 fresh lab. See [reconfiguration.md](reconfiguration.md#measured-disruption).
 
+`bash lab/verify.sh --list` shows the sections of the lab and `--section ID[,ID...]` runs
+some of them: each waits for what it needs. The output of a failed check and the state of
+the routers concerned are kept in `lab/out/`.
+
 MPLS forwarding and LDP need a kernel with MPLS, which Docker Desktop's lacks, so they have
 their own lab in a VM: `bash lab/mpls/run.sh` (see [mpls.md](mpls.md#testing)).
 
@@ -299,6 +308,99 @@ What the checks cover:
 - **EVPN:** L2 VNI, MAC exchange and pings between hosts.
 - **VRFs:** type-5 routes with pings; VPNv4/VPNv6 exchange and import.
 - **Stability:** IS-IS LSPs stop changing.
+
+## Running the test suites
+
+[lab/test.sh](../lab/test.sh) is one entry to every suite of the repository. It creates the
+worktree's private Docker daemon when it is missing, copies the source into it, builds the
+images and runs the suite there.
+
+```sh
+bash lab/test.sh list                   # the suites, their tier and what they need
+bash lab/test.sh quick                  # tier 1: after every change
+bash lab/test.sh unit kernel            # several suites
+bash lab/test.sh routing:bgp-af,bfd     # sections of the FRR lab
+bash lab/test.sh --repeat 5 --seed 7 stateful
+bash lab/test.sh --tier 3               # every suite up to that tier
+```
+
+Results are in `lab/out/run-TIME/`: `summary.txt`, `summary.json`, and the log and failure
+diagnostics of each suite. The exit status tells three things apart:
+
+| Status | Meaning |
+|---|---|
+| 0 | Everything passed; a skipped check says why |
+| 1 | A check failed: look at the code |
+| 2 | `INFRASTRUCTURE`: an image could not be built or downloaded, Docker does not answer. It says nothing about the code |
+
+- **Images without a network.** [lab/images.sh](../lab/images.sh) keeps the images the labs
+  start from, packages installed, as files under `~/.cache/bgplab` (`BGPLAB_CACHE`; about
+  0.5 GB). `bash lab/images.sh fill DAEMON` builds and downloads what is missing, where
+  DAEMON is the container of a private daemon; `lab/test.sh` loads them into each daemon it
+  uses. A changed package list gives the file a new name, so an old one is never used.
+  Labs with packages of their own (AAA, DNSSEC, graceful restart, `lldpd`, VPP) still
+  download those.
+- **Several worktrees, one CPU.** Heavy runs wait for one of the machine's slots
+  ([lab/slot.sh](../lab/slot.sh), a quarter of the CPUs; `LAB_SLOTS` changes it, 0 turns it
+  off), because too many labs at once fail timing checks that have nothing wrong with
+  them. `bash lab/slot.sh CMD...` does the same for any command, first come, first served;
+  `LAB_WEIGHT=N` takes N slots for a lab that others must not starve. `lab/test.sh
+  reconfig` takes four.
+- **Machine stalls.** When the host gives a lab no CPU for a second, BFD (3 x 300 ms) takes
+  every session down, and checks fail that have nothing wrong with them. `lab/verify.sh` and
+  `lab/reconfig.sh` run a watcher that only sleeps ([lab/watch.sh](../lab/watch.sh)) and print
+  the stalls over 350 ms (`STALL_MS`) of the same section below each failure, then
+  `RERUN NEEDED: N of M failures came after a machine stall`. Such a failure still counts, and
+  the run still exits with 1: run it again. A failure without a stall is about the code.
+- **The FRR 10.2.1 startup race.** Now and then bgpd starts with its neighbor `Idle` for
+  ever, no entry for it in `show bgp nexthop` and nothing in `show bfd peers`. Both scripts
+  recognise exactly that state on `frr-bgp` when it lasts 20 seconds, say so, and recreate
+  that one container, once. Any other reason for a missing session fails as before.
+
+| Variable | Used by | Meaning |
+|---|---|---|
+| `LAB_SEED` | the random tests and suites | The seed; every failure prints the one to repeat it with |
+| `LAB_ITER`, `LAB_STEPS` | `stateful`, `kernel`, the parser mutations | How many sequences or messages, and how long |
+| `LAB_FULL=1` | `go test -run TestDiff` | Compares every configuration of the repository instead of a sixth of them |
+| `LAB_SWEEP=all` | `go test -run 'TestSweep\|TestCLITyped'` | Every configuration command instead of a sample |
+| `LAB_FUZZ=NAME` | `go test -run '^$' -fuzz '^FuzzWire$'` | Fuzzes the parser of that name in [wire_fuzz_test.go](../wire_fuzz_test.go) |
+
+The sweep of the configuration grammar knows two kinds of behaviour that IOS does not have.
+They are deliberate for now, and worth knowing at the keyboard:
+
+- A parameter of a feature turns the feature on: `lldp timer` starts LLDP, an `ip ospf cost`
+  puts the interface into area 0. `no` of that line then leaves the feature on.
+- A setting of a service that is off is accepted and says nothing: `ip ssh` lines without
+  `ip ssh server`, `ntp update-clock` without a server.
+
+### Kernel truth
+
+After any sequence of changes, removals, reverts, expired confirmed commits and rollbacks,
+the kernel must be what a fresh boot of the same configuration makes it. `lab/kernel` checks
+that with the real daemon in network namespaces: after every step it boots a second router
+on the running configuration and compares links and their VRFs, addresses and their order,
+routes of every table, ip rules, neighbours, nftables, sysctls, tc and listening sockets
+per VRF.
+
+```sh
+bash lab/test.sh kernel                           # the sequences, and some random ones
+bash lab/kernel/run.sh --sequence vrf-detach      # one file of lab/kernel/sequences
+bash lab/kernel/run.sh --iter 20 --seed 100       # random sequences, seeds 100 to 119
+```
+
+A random sequence that fails is reduced to the fewest steps that still fail and printed
+with its seed. Save the reduced steps in `lab/kernel/sequences/NAME.txt` with the fix. A
+line `# known bug: WHY` marks a sequence that is expected to fail; once it passes, the lab
+fails until the line is deleted.
+
+| Step | Meaning |
+|---|---|
+| `cfg: LINE / LINE` | The lines typed in one `configure terminal` session |
+| `revert: LINE / LINE` | The same as a confirmed commit, then `configure revert now` |
+| `expire: LINE / LINE` | The same, and nobody confirms: the timer takes it back |
+| `rollback:` | `rollback configuration last 1` |
+| `back N:` | `configure replace` with the configuration of N steps before |
+| `flap IF:` | The link goes down and comes back |
 
 ## MTU lab
 

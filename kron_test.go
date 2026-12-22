@@ -99,8 +99,24 @@ func TestKronNext(t *testing.T) {
 }
 
 func TestKronEngineRuns(t *testing.T) {
-	tick := make(chan time.Time)
-	e := &kronEngine{occ: map[string]*kronTimer{}, now: time.Now, wait: func(time.Duration) <-chan time.Time { return tick }}
+	// Every wait gets a channel of its own: with one for all, the recurring occurrence can
+	// come round and take the tick meant for the other one.
+	waits := make(chan chan time.Time, 10)
+	e := &kronEngine{occ: map[string]*kronTimer{}, now: time.Now, wait: func(time.Duration) <-chan time.Time {
+		c := make(chan time.Time, 1)
+		waits <- c
+		return c
+	}}
+	nextWait := func() chan time.Time {
+		t.Helper()
+		select {
+		case c := <-waits:
+			return c
+		case <-time.After(30 * time.Second):
+			t.Fatal("no occurrence is waiting for its time")
+			return nil
+		}
+	}
 	var mu sync.Mutex
 	var ran [][]string
 	fail := false
@@ -118,25 +134,10 @@ func TestKronEngineRuns(t *testing.T) {
 	k.Occurrences = k.Occurrences[:2] // NIGHTLY, HOURLY
 	k.Occurrences[1].Recurring = false
 	e.configure(k, run)
-	waitRuns := func(n int) {
-		t.Helper()
-		deadline := time.Now().Add(3 * time.Second)
-		for {
-			mu.Lock()
-			got := len(ran)
-			mu.Unlock()
-			if got >= n {
-				return
-			}
-			if time.Now().After(deadline) {
-				t.Fatalf("%d runs, want %d", got, n)
-			}
-			time.Sleep(5 * time.Millisecond)
-		}
-	}
-	tick <- time.Now()
-	tick <- time.Now()
-	waitRuns(2)
+	first, second := nextWait(), nextWait()
+	first <- time.Now()
+	second <- time.Now()
+	again := nextWait() // the recurring one has run, noted the result and waits again
 	st := e.status()
 	if len(st) != 2 {
 		t.Fatalf("%+v", st)
@@ -150,24 +151,22 @@ func TestKronEngineRuns(t *testing.T) {
 		}
 	}
 	// the oneshot is done after one run; the recurring one waits for its next run
-	deadline := time.Now().Add(2 * time.Second)
-	for !hourly.Done && time.Now().Before(deadline) {
-		time.Sleep(5 * time.Millisecond)
+	eventually(t, 30*time.Second, "the oneshot to be done", func() bool {
 		for _, s := range e.status() {
 			if s.Name == "HOURLY" {
 				hourly = s
 			}
 		}
-	}
+		return hourly.Done
+	})
 	if !hourly.Done || hourly.Runs != 1 || hourly.LastResult != "ok" || nightly.Schedule != "at 02:30 recurring" {
 		t.Fatalf("%+v %+v", hourly, nightly)
 	}
 	mu.Lock()
 	fail = true
 	mu.Unlock()
-	tick <- time.Now()
-	waitRuns(3)
-	time.Sleep(20 * time.Millisecond)
+	again <- time.Now()
+	nextWait()
 	for _, s := range e.status() {
 		if s.Name == "NIGHTLY" && (s.Failures != 1 || !strings.HasPrefix(s.LastResult, "failed") || s.LastOutput == "") {
 			t.Fatalf("%+v", s)
