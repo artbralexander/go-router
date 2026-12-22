@@ -1059,7 +1059,11 @@ func (c *cliCtx) postText(path, body string) error {
 
 // postJSON posts a configuration and decodes the answer.
 func (c *cliCtx) postJSON(path, body string, out any) error {
-	cl, base := apiClient(c.api, 30*time.Second)
+	return c.postJSONWithin(30*time.Second, path, body, out)
+}
+
+func (c *cliCtx) postJSONWithin(d time.Duration, path, body string, out any) error {
+	cl, base := apiClient(c.api, d)
 	req, err := http.NewRequest(http.MethodPost, base+path, strings.NewReader(body))
 	if err != nil {
 		return err

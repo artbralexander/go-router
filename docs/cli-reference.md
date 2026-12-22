@@ -615,10 +615,12 @@ any L2VPN configuration they print `% L2VPN is not configured`.
 | `show crypto key mypubkey` | [PKI](pki.md) RSA and EC key pairs: type and size, SHA-256 fingerprint of the public key, the trustpoint that uses it, the public key in PEM; never the private key |
 | `show crypto key mypubkey rsa` | The RSA key pairs only |
 | `show crypto key mypubkey ec` | The EC key pairs only |
+| `show crypto pki acme` | Trustpoints with [ACME enrollment](pki.md#acme-lets-encrypt): server, names, challenge type, account key, state of the certificate (`valid`, `expired`, `none`, `incomplete` with what is missing), when it was issued and expires, the step of a running attempt, the next automatic attempt and its reason, failures in a row and the last error, until when the CA asked to wait |
+| `show crypto pki acme WORD` | The same for one trustpoint |
 | `show crypto pki certificates` | Every trustpoint certificate, IOS layout: status (`valid`, `expiring` within 30 days, `expired`, `not yet valid`), serial, issuer, subject, alternative names, start and end date, days left, key, SHA-256 fingerprint, trustpoint; a problem with the trustpoint (key pair does not match) after them |
 | `show crypto pki certificates WORD` | The certificates of one trustpoint |
 | `show crypto pki trustpoints` | Per trustpoint: enrollment, key pair and whether the key store has it, number of router and CA certificates, users (`ip http secure-trustpoint`, `logging host H`) |
-| `crypto pki enroll WORD`, `crypto pki import WORD pem\|ca terminal\|url PATH`, `crypto pki authenticate WORD`, `crypto pki export WORD pem terminal` | Exec: enroll (sign or print a CSR), import certificates and a key, print certificates; see [PKI](pki.md). `crypto key generate rsa label L [modulus N]`, `crypto key generate ec keysize 256\|384 label L`, `crypto key import pem L terminal\|url PATH`, `crypto key zeroize rsa\|ec L` manage the key pairs |
+| `crypto pki enroll WORD`, `crypto pki import WORD pem\|ca terminal\|url PATH`, `crypto pki authenticate WORD`, `crypto pki export WORD pem terminal` | Exec: enroll (sign or print a CSR), import certificates and a key, print certificates; see [PKI](pki.md). `crypto key generate rsa label L [modulus N]`, `crypto key generate ec keysize 256\|384 label L`, `crypto key import pem L terminal\|url PATH`, `crypto key zeroize rsa\|ec L` manage the key pairs. Enroll with ACME orders a certificate at once and waits for it |
 | `show wireguard mesh` | Check local site advertisement |
 | `show wireguard mesh paths` | Show WireGuard path health and AllowedIPs |
 | `show wireguard mesh sites` | Show every known site with certificate expiry |
@@ -938,9 +940,10 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/pppoe/sessions` | PPPoE server sessions: `interface`, `device`, `user`, `address`, `mac`, `pid`, `since`, `uptime_seconds` |
 | `/api/pppoe/sessions/clear` | `POST ?all=1`, `?device=pppN` or `?user=NAME`: hangs the sessions up, answers `{"cleared": N}` |
 | `/api/pki/trustpoints` | Trustpoints with enrollment, key pair state, users and each certificate's subject, issuer, serial, dates, `days_left`, `status`, alternative names, key and fingerprint |
+| `/api/pki/acme` | `show crypto pki acme`: per trustpoint `trustpoint`, `url`, `names`, `authentication`, `state`, `detail`, `step`, `account_key`, `issued`, `not_after`, `auto_enroll`, `next_attempt`, `reason`, `last_try`, `failures`, `last_error`, `wait_until` |
 | `/api/pki/keys` | RSA and EC key pairs: name, kind, fingerprint, type, public key in PEM, trustpoint. `POST ?name=N&kind=rsa\|ec&bits=B` generates (empty body) or imports a PEM key (body); `DELETE ?name=N` removes one no trustpoint uses; both local socket |
 | `/api/pki/export` | `?trustpoint=NAME`: the trustpoint's certificates in PEM (text) |
-| `/api/pki/enroll` | `POST ?trustpoint=NAME` (local socket): signs the certificate into the running configuration (`selfsigned`, `trustpoint ISSUER`) or answers the CSR (`terminal`); `{"csr", "key_generated", "certificate"}` |
+| `/api/pki/enroll` | `POST ?trustpoint=NAME` (local socket): signs the certificate into the running configuration (`selfsigned`, `trustpoint ISSUER`) or answers the CSR (`terminal`); `{"csr", "key_generated", "certificate"}`. With ACME enrollment it orders a certificate and answers when the CA has (up to 15 minutes), with `"kept": true`: the certificate is on disk, not in the configuration |
 | `/api/pki/import` | `POST ?trustpoint=NAME&kind=pem\|ca` (local socket), PEM body: imports certificates (and a key with `pem`) into the running configuration; answers the trustpoints' status |
 | `/api/wan` | WAN status including DHCPv6-PD, or 404 when unconfigured |
 | `/api/wan/uplinks` | Status of the further DHCP clients of multi-WAN (one entry per interface, as `/api/wan`) |

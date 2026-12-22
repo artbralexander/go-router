@@ -410,6 +410,12 @@ fails until the line is deleted.
 
 ## PKI and PPPoE server labs
 
+`bash lab/acme/verify.sh` (or `lab/test.sh management:acme`) runs ACME enrollment against
+Pebble, Let's Encrypt's test server, and BIND in one container without a network: `http01`
+through a closed firewall that opens for the validation only, a renewal by itself with
+certificates of two minutes, a restart, a failed renewal, `dns01` with TSIG and a wildcard,
+external account binding, a VRF, and port 80 shared with the web UI. No lab talks to a real CA.
+
 `lab/pki.sh` runs in the lab image (`docker run --rm --privileged -v "$PWD/lab:/lab:ro"
 --entrypoint sh bgplab-gorouter /lab/pki.sh`, after building `lab/pki/pkitool` as its
 header says): a local CA and the web UI checked with `curl --cacert` (or the helper when
@@ -1409,6 +1415,12 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | `ip http secure-trustpoint` is refused or the web UI is down | The trustpoint has no certificate (`crypto pki enroll` or `import`), the certificate expired or is not yet valid (check the clock), or the key pair is missing or does not match: `show crypto pki trustpoints` names the problem. A live change is rolled back with the reason. |
 | TLS syslog with a trustpoint sends nothing | `show logging` shows the connection error: the server's certificate does not chain to the trustpoint's CA certificates or is not valid for the configured host name or address, or the server refused the router's client certificate (expired, or from a CA it does not trust). |
 | Log says `certificate expires soon` or `certificate expired` | Renew: `crypto pki enroll NAME` (selfsigned, local CA) or a new CSR and `crypto pki import NAME pem ...`; then `write memory`. The web UI serves the new certificate at once; syslog uses it from the next connection. |
+| Log says `no certificate from the CA`, or an ACME certificate is not renewed | `show crypto pki acme NAME`: last error, failures, next attempt. `validation failed` with `http01`: the name does not resolve to the router, or port 80 does not reach it (a port forward of port 80, a deny entry, the provider) | Fix it, then `crypto pki enroll NAME`. No way to open port 80: `authentication dns01`. The certificate in use stays until a new one is there |
+| ACME: `the CA asked us to wait until ...` | A rate limit of the CA (`rateLimited` in the last error) | Wait; with `auto-enroll` the router comes back by itself. Try new setups against the CA's staging directory |
+| ACME: `the web UI has port 80 ...` or `port 80 is in use on this router` | Something else has port 80 and cannot answer the challenge | Give the web UI another port, or `authentication dns01` |
+| ACME: `dns update: ... NOTAUTH` or `REFUSED` | The DNS server does not take the key, or not for `_acme-challenge` names | Compare the key of the `ip ddns update method` with the server's, and its update policy |
+| ACME: `the CA's terms of service must be accepted` | The CA has terms and the trustpoint lacks the line | Read them, then `enrollment protocol acme terms-of-service agreed` |
+| ACME: `certificate signed by unknown authority` | The ACME server is a private CA's | Import its CA into a trustpoint and name it with `enrollment protocol acme ca-trustpoint` |
 | No DHCPv6 leases | `show ipv6 dhcp binding`; the LAN needs an `ipv6 dhcp pool` whose address range lies in the interface's on-link /64, and clients must ask for IA_NA (SLAAC-only hosts never appear). |
 | A downstream router gets no delegated prefix | `show ipv6 dhcp statistics`: `pd-no-prefix` means the local pool is exhausted (`show ipv6 local pool`); `no-pool` means a relayed request whose relay link address no `link-address` holds, or the pool's `vrf` is not the one the request arrives in. The pool needs `prefix-delegation pool` or a reservation for the router's DUID. |
 | A delegated prefix is bound but unreachable | `show ipv6 dhcp binding`: `Via -` is a relayed request whose agent is not on a connected network, so the agent (`show ipv6 dhcp relay binding` on it) or a static route must route it; `show ipv6 route` shows the `D` route otherwise. The downstream router needs a route back (on bgprouter, `ipv6 address autoconfig` on its WAN). Log lines `delegated prefix routed` and `delegated prefix route removed` name prefix, next hop and VRF. |

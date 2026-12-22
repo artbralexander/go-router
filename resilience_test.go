@@ -174,6 +174,8 @@ func wireParsers() map[string]func([]byte) {
 			decodeCTS(sealCTS(append(appendCTSHeader(nil, ctsHeader{Type: ctsUpdate}), b...), k), k)
 		},
 		"conntrack protoinfo": func(b []byte) { ctTCPInfo(b) },
+		"acme answer":         acmeAnswers, // PKI
+		"acme chain":          func(b []byte) { _, _ = acmeParseChain(b) },
 		"address list":        addrListParseAny, // lists from URLs
 		"upgrade package": func(b []byte) { // upgrade_sign.go: the manifest, and the checks on it
 			if m, _ := readPackage(bytes.NewReader(b), nil); m.Version != "" {

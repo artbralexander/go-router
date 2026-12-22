@@ -152,10 +152,13 @@ address-list AL3
  authentication header X-Key listsecret3 more
 address-list AL4
  authentication query token listsecret4
+crypto pki trustpoint TP
+ enrollment protocol acme url https://ca.example/directory
+ enrollment protocol acme eab kid-1 ZWFic2VjcmV0ZWFic2VjcmV0
 `
 
 var secretValues = []string{"webpass1", "ospfmd5key", "isisifkey", "ospfsimp", "ospf6secret", "areasecret", "domainsecret", "bgppass1", "aokeysecret", "ldpsecret", "dHNpZ3NlY3JldHRzaWdzZWNyZXQ=", "backpass9", "kcsecret1",
-	"listsecret1", "listsecret2", "listsecret3 more", "listsecret4"}
+	"listsecret1", "listsecret2", "listsecret3 more", "listsecret4", "ZWFic2VjcmV0ZWFic2VjcmV0"}
 
 func TestRedactionHidesEverySecret(t *testing.T) {
 	cfg, err := parseIOS(secretConfig)

@@ -2827,6 +2827,24 @@ ip http secure-trustpoint WEB
 logging host 198.51.100.2 transport tls trustpoint WEB
 ```
 
+A certificate from Let's Encrypt or another ACME CA, renewed by the router
+([docs/pki.md](pki.md#acme-lets-encrypt) has every line, `dns01` for routers without a public
+port 80, and what happens on failures):
+
+```text
+crypto pki trustpoint PUB
+ enrollment protocol acme url letsencrypt        ! or https://CA/directory
+ enrollment protocol acme authentication http01  ! default; or dns01 DDNS-METHOD [delay SECONDS]
+ enrollment protocol acme terms-of-service agreed
+ enrollment protocol acme contact admin@example.com
+ enrollment protocol acme eab KEY-ID KEY         ! only for CAs that hand one out
+ enrollment protocol acme ca-trustpoint NAME     ! private CA: verifies the ACME server
+ subject-alt-name gw.example.net
+ auto-enroll                                     ! renew after 66 % of the lifetime; off without it
+ vrf MGMT                                        ! default: the global table
+ source interface lan0
+```
+
 Exec mode: `crypto pki enroll ROOT`, `crypto pki enroll WEB`, then `write memory`. The
 certificates appear as `crypto pki certificate chain NAME` blocks (DER in hex, IOS
 layout, each certificate ending in `quit`) and are written only by `crypto pki enroll`
