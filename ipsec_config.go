@@ -112,11 +112,12 @@ var espEncrWords = map[string]ikeEncr{"esp-gcm-128": {encrAESGCM, 128}, "esp-gcm
 										"esp-aes-128": {encrAESCBC, 128}, "esp-aes-256": {encrAESCBC, 256}}
 var ikeHashWords = map[string]uint16{"sha256": 0, "sha384": 1, "sha512": 2} // offset from the SHA-256 ID
 
-// the proposals without configuration: AES-GCM first, no group below 128-bit strength
-// except MODP 2048, which many devices still need
+// the proposals without configuration: AES-GCM first, and only elliptic groups. The MODP
+// groups run on math/big, which is not constant time, so they need a proposal that names
+// them.
 var ikeDefaultProposals = []ikePropConf{{Encr: []ikeEncr{{encrAESGCM, 256}, {encrAESGCM, 128}, {encrAESCBC, 256}, {encrAESCBC, 128}},
 	Integ: []uint16{integSHA512, integSHA384, integSHA256}, PRF: []uint16{prfSHA512, prfSHA384, prfSHA256},
-	Groups: []uint16{groupP384, groupX25519, groupP256, groupP521, groupMODP4096, groupMODP3072, groupMODP2048}}}
+	Groups: []uint16{groupP384, groupX25519, groupP256, groupP521}}}
 var espDefaultProposals = []ikePropConf{{Encr: []ikeEncr{{encrAESGCM, 256}, {encrAESCBC, 256}}, Integ: []uint16{integSHA256}}}
 
 func isIPsecMode(mode string) bool { return mode == "ipsec-ipv4" || mode == "ipsec-ipv6" }

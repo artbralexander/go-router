@@ -96,8 +96,8 @@ with something that was not offered. There is no option to allow them.
 - MODP groups (14, 15, 16) use Go's `math/big`, whose arithmetic is **not constant time**.
   Every exchange uses a new exponent, used once, which leaves an attacker who measures
   time a single noisy sample; the elliptic groups (19, 20, 21, 31) are constant time and
-  faster. The router offers MODP last. Leave the groups out of your proposal if the peer
-  does not need them.
+  faster. The router neither offers nor accepts MODP unless a `crypto ikev2 proposal`
+  or `set pfs` names such a group. Do that only for a peer that has nothing better.
 - Keys are overwritten in the router's memory when an SA ends, as far as Go allows: the
   runtime and the standard library may have made copies. Someone who can read the memory
   of the daemon or be root on the router has the keys (`ip xfrm state` prints them).
@@ -109,8 +109,10 @@ with something that was not offered. There is no option to allow them.
 ### IKE proposals and policies
 
 Without them the router offers, in this order, AES-GCM-256, AES-GCM-128, AES-CBC-256 and
-AES-CBC-128 with SHA-512, SHA-384 or SHA-256, and the groups 20, 31, 19, 21, 16, 15, 14.
-To narrow that:
+AES-CBC-128 with SHA-512, SHA-384 or SHA-256, and the groups 20, 31, 19 and 21.
+The MODP groups 14, 15 and 16, which some older devices and cloud VPNs still ask for, are
+not among them: such a peer is refused (`NO_PROPOSAL_CHOSEN`) until a proposal names the
+group, as `OLDER` does here:
 
 ```
 crypto ikev2 proposal STRONG

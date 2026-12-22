@@ -733,3 +733,42 @@ func TestIKEInjection(t *testing.T) {
 		t.Errorf("replayed and changed messages had an effect: %s", n.ends[1].state())
 	}
 }
+
+// The MODP groups are only there for who asks for them: the built-in proposals neither
+// offer nor accept one, for the IKE SA and for a peer's PFS.
+func TestIKEModpOnlyWhenConfigured(t *testing.T) {
+	for _, p := range ikeOffer(ikeDefaultProposals, ikeProtoIKE, nil, nil) {
+		for _, tr := range p.Transforms {
+			if tr.Type == ikeTDH && modpPrime(tr.ID) != nil {
+				t.Errorf("group %d is offered by default", tr.ID)
+			}
+		}
+	}
+	modp := []ikePropConf{{Encr: []ikeEncr{{encrAESGCM, 256}}, PRF: []uint16{prfSHA256}, Groups: []uint16{groupMODP2048}}}
+	for _, initiator := range []int{0, 1} { // the end with the built-in proposals
+		n := newIKEPair(t, 31, func(i int, c *ikeConnConf) {
+			c.Passive = i != initiator
+			c.IKE = modp
+			if i == 0 {
+				c.IKE = ikeDefaultProposals
+			}
+		})
+		n.run(time.Minute)
+		for i, d := range n.ends {
+			if len(d.k.sas) != 0 {
+				t.Errorf("initiator %d: end %d has SAs with a peer that only does MODP", initiator, i)
+			}
+		}
+	}
+	n := newIKEPair(t, 32, func(i int, c *ikeConnConf) {
+		c.Passive = i == 1
+		c.IKE = modp
+		if i == 0 {
+			c.IKE = append(slices.Clone(ikeDefaultProposals), modp...)
+		}
+	})
+	n.until(time.Minute, "a tunnel with MODP by configuration", n.settled)
+	if g := n.ends[0].conn().sas[0].suite.Group; g != groupMODP2048 {
+		t.Errorf("group %d", g)
+	}
+}

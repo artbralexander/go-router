@@ -519,3 +519,27 @@ crypto ipsec profile P
 		}
 	}
 }
+
+// Guards of a tunnel that is removed go at once, also when it was only shut down before or
+// the router has just started; those of a tunnel that comes back stay for a while.
+func TestIPsecGuardsGone(t *testing.T) {
+	g := func(s string) ipsecGuard { return ipsecGuard{254, netip.MustParsePrefix(s)} }
+	net1, route, net2 := g("10.0.0.0/30"), g("10.2.0.0/16"), g("10.0.1.0/30")
+	all := []ipsecGuard{net1, route, net2}
+	for _, tc := range []struct {
+		name     string
+		was, now ipsecGuardSets
+		gone     []ipsecGuard
+		later    bool
+	}{
+		{"no shutdown", ipsecGuardSets{[]ipsecGuard{net1, route}, all}, ipsecGuardSets{nil, all}, nil, true},
+		{"removed while shut", ipsecGuardSets{[]ipsecGuard{net1, route}, all}, ipsecGuardSets{nil, []ipsecGuard{net2}}, []ipsecGuard{net1, route}, false},
+		{"removed after no shutdown", ipsecGuardSets{nil, all}, ipsecGuardSets{nil, []ipsecGuard{net2}}, []ipsecGuard{net1, route}, false},
+		{"its route removed", ipsecGuardSets{[]ipsecGuard{net1, route}, all}, ipsecGuardSets{[]ipsecGuard{net1}, []ipsecGuard{net1, net2}}, []ipsecGuard{route}, false},
+		{"nothing changes", ipsecGuardSets{[]ipsecGuard{net1}, all}, ipsecGuardSets{[]ipsecGuard{net1}, all}, nil, false},
+	} {
+		if gone, later := tc.was.gone(tc.now); !slices.Equal(gone, tc.gone) || later != tc.later {
+			t.Errorf("%s: %v at once, later %v", tc.name, gone, later)
+		}
+	}
+}

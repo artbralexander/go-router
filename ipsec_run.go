@@ -288,70 +288,79 @@ func ipsecShutGuards(c *Config, table func(vrf string) uint32) []ipsecGuard {
 	return out
 }
 
+// ipsecGuardSets are the guards of a configuration: those of the tunnels that are shut
+// down, and those that its tunnels would have if all were.
+type ipsecGuardSets struct{ Shut, All []ipsecGuard }
+
+func ipsecGuardsOf(c *Config, table func(vrf string) uint32) ipsecGuardSets {
+	all := *c
+	all.Interfaces = slices.Clone(c.Interfaces)
+	for i := range all.Interfaces {
+		all.Interfaces[i].Shutdown = true
+	}
+	return ipsecGuardSets{ipsecShutGuards(c, table), ipsecShutGuards(&all, table)}
+}
+
+// gone are the guards to remove when the configuration changes from s to now. Those of a
+// tunnel or route that is no longer configured go at once, also when they are left from an
+// earlier shutdown or a restart. Those of a tunnel that is not shut any more go later, when
+// its routes have had time to come back.
+func (s ipsecGuardSets) gone(now ipsecGuardSets) (atOnce []ipsecGuard, later bool) {
+	for _, g := range s.All {
+		if !slices.Contains(now.All, g) {
+			atOnce = append(atOnce, g)
+		} else if slices.Contains(s.Shut, g) && !slices.Contains(now.Shut, g) {
+			later = true
+		}
+	}
+	return atOnce, later
+}
+
 // ipsecGuardUnit keeps the guards of tunnels that are shut down. It comes before the unit
 // that shuts the interface.
 func (r *Router) ipsecGuardUnit() *unit {
-	list := func(c *Config) []ipsecGuard {
-		return ipsecShutGuards(c, func(vrf string) uint32 { return r.vrfTable(c, vrf) })
+	list := func(c *Config) ipsecGuardSets {
+		return ipsecGuardsOf(c, func(vrf string) uint32 { return r.vrfTable(c, vrf) })
 	}
-	apply := func(c *Config) error {
-		var was []ipsecGuard
-		if p := ipsecShut.Load(); p != nil {
-			was = *p
-		}
-		now := list(c)
-		ipsecShut.Store(&now)
+	var was ipsecGuardSets
+	apply := func(now ipsecGuardSets) {
+		old := was
+		was = now
+		ipsecShut.Store(&now.Shut)
 		if runtime.GOOS != "linux" {
-			return nil
+			return
 		}
-		if err := ipsecSetGuards(now, true); err != nil {
+		if err := ipsecSetGuards(now.Shut, true); err != nil {
 			slog.Error("ipsec: guard routes of a shut tunnel not installed: its traffic may follow other routes, unencrypted", "err", err)
 		}
-		r.ipsecDropShut(slices.DeleteFunc(was, func(g ipsecGuard) bool { return slices.Contains(now, g) }))
-		return nil
+		atOnce, later := old.gone(now)
+		if later {
+			at := time.Now()
+			ipsecGuardsAt.Store(&at)
+		}
+		if err := ipsecSetGuards(atOnce, false); err != nil {
+			slog.Warn("ipsec: guard routes not removed", "err", err)
+		}
 	}
 	return &unit{name: "ipsec-guards", class: classUpdate,
 		spec: func(c *Config) any {
-			if l := list(c); len(l) > 0 {
+			if l := list(c); len(l.All) > 0 {
 				return l
 			}
 			return nil
 		},
 		start: func(c *Config) error {
 			r.onStop("ipsec-guards", func() {
-				was := ipsecShut.Swap(nil)
-				if was != nil && ipsecKept.Load() == nil && runtime.GOOS == "linux" {
-					r.ipsecDropShut(*was)
+				if ipsecKept.Load() == nil { // else the router stops for a restart
+					apply(ipsecGuardSets{})
 				}
+				was = ipsecGuardSets{}
+				ipsecShut.Store(nil)
 			})
-			return apply(c)
+			apply(list(c))
+			return nil
 		},
-		update: func(_, c *Config) error { return apply(c) }}
-}
-
-// ipsecDropShut removes guards that are no longer wanted: with the tunnel's removal at
-// once, else by the timer, when the tunnel's routes have had time to come back.
-func (r *Router) ipsecDropShut(gone []ipsecGuard) {
-	if len(gone) == 0 {
-		return
-	}
-	if t := r.target; t != nil {
-		later := *t
-		later.Interfaces = slices.Clone(t.Interfaces)
-		for i := range later.Interfaces {
-			later.Interfaces[i].Shutdown = true
-		}
-		still := ipsecShutGuards(&later, func(vrf string) uint32 { return r.vrfTable(t, vrf) })
-		n := len(gone)
-		gone = slices.DeleteFunc(gone, func(g ipsecGuard) bool { return slices.Contains(still, g) })
-		if len(gone) < n {
-			at := time.Now()
-			ipsecGuardsAt.Store(&at)
-		}
-	}
-	if err := ipsecSetGuards(gone, false); err != nil {
-		slog.Warn("ipsec: guard routes not removed", "err", err)
-	}
+		update: func(_, c *Config) error { apply(list(c)); return nil }}
 }
 
 // ipsecStartup removes what an earlier run left and this configuration does not use.
