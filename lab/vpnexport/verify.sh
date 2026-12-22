@@ -49,7 +49,7 @@ echo "== a second loopback in the running VRF =="
 conf ve-go "interface Loopback11" "vrf forwarding red" "ip address 192.0.2.2 255.255.255.255"
 wait_for 20 "ve-all has 192.0.2.2/32" has ve-all 65000:1 192.0.2.2/32 65000:1
 label=$(adv 4 10.95.1.3 | awk '/192.0.2.2\/32/ {print $4}')
-check "with the label advertised-routes shows ($label)" sh -c "docker exec ve-all vtysh -c 'show bgp ipv4 vpn 192.0.2.2/32' | grep -qi 'label $label\b\|remote label: $label\b'"
+check "with the label advertised-routes shows ($label)" sh -c "[ -n '$label' ] && docker exec ve-all vtysh -c 'show bgp ipv4 vpn 192.0.2.2/32' | grep -qi 'label $label\b\|remote label: $label\b'"
 conf ve-go "interface Loopback11" "shutdown"
 wait_for 20 "loopback down: withdrawn" lacks ve-all 65000:1 192.0.2.2/32 65000:1
 conf ve-go "interface Loopback11" "no shutdown"
