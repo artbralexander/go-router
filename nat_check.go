@@ -213,12 +213,13 @@ func (m *MainRIB) connectedOn(ifindex int) []netip.Prefix {
 	return out
 }
 
-// selectedInside reports whether a route more specific than p, within p, is selected.
+// selectedInside reports whether a route more specific than p, within p, is selected. A
+// route to the router's own address (vrf_own.go) does not lead to hosts.
 func (m *MainRIB) selectedInside(p netip.Prefix) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for q, e := range m.table {
-		if e.sel != nil && q.Bits() > p.Bits() && p.Contains(q.Addr()) {
+		if e.sel != nil && e.sel.Proto != ownProto && q.Bits() > p.Bits() && p.Contains(q.Addr()) {
 			return true
 		}
 	}

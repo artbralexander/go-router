@@ -67,6 +67,12 @@ func TestNATCheckNoWayBack(t *testing.T) {
 		}
 		ribs["WAN"].Delete("static", pfx)
 	}
+	// the route to the router's own address leads to no host
+	ribs["WAN"].Set(&Route{Prefix: netip.MustParsePrefix("192.0.2.1/32"), Proto: ownProto, Ifindex: 50})
+	if got := problems(); len(got) != 1 {
+		t.Errorf("with the router's own address: %q", got)
+	}
+	ribs["WAN"].Delete(ownProto, netip.MustParsePrefix("192.0.2.1/32"))
 	// a discard route is no way back
 	ribs["WAN"].Set(&Route{Prefix: netip.MustParsePrefix("192.0.2.0/24"), Proto: "static", Type: "blackhole"})
 	if got := problems(); len(got) != 1 {

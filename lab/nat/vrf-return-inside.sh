@@ -158,10 +158,9 @@ own_conf() { # NAT statement, return routes, VRF INSIDE lines, VRF WAN lines
   conf "interface wan0
  ip address 203.0.113.2 255.255.255.0
  ipv6 address 2001:db8:2::2/64" "wan0 203.0.113.1" "ip route vrf WAN 0.0.0.0 0.0.0.0 203.0.113.1
-ipv6 route vrf INSIDE ::/0 wan0 2001:db8:2::1 nexthop-vrf WAN
-$2"
+ipv6 route vrf INSIDE ::/0 wan0 2001:db8:2::1 nexthop-vrf WAN"
   grep -v "^$RET" /tmp/r.conf | sed "s/^ ip nat .*/!/; s/^ ip address 192.0.2.1 .*/&\n ipv6 address 2001:db8:1::1\/64/; s/^vrf definition INSIDE/&$3/; s/^vrf definition WAN/&$4/" >/tmp/r2.conf
-  { cat /tmp/r2.conf; echo "$1"; } >/tmp/r.conf
+  { cat /tmp/r2.conf; echo "$2"; echo "$1"; } >/tmp/r.conf
 }
 RULE="nat source rule 10
  outbound-interface name wan0
@@ -204,9 +203,11 @@ kill $pid; wait $pid
 # No firewall and no NAT: routing alone decides, so the leaked address answers. This
 # also proves that the refusals above are the firewall's doing.
 own_conf "!" "$MEMBER"
+sed -i '/^access-list/d' /tmp/r.conf
 bgprouter -config /tmp/r.conf >/tmp/router.log 2>&1 &
 pid=$!
-check "without a firewall the address answers from outside" until_ok 40 in4
+check "no firewall: the routes are there" until_ok 40 own
+check "without a firewall the address answers from outside" until_ok 10 in4
 check "IPv6 too" until_ok 10 in6
 check "no guard table then" no nft list table inet bgprouter_own
 check "with input-policy drop it does not" cfg -c firewall -c "input-policy drop" -c exit
