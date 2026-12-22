@@ -295,6 +295,7 @@ sed -n 's/^.*transmitted/   transmitted/p' /run/ping4.txt /run/ping6.txt
 check "no IPv4 packet lost" grep -q " 0% packet loss" /run/ping4.txt
 check "no IPv6 packet lost" grep -q " 0% packet loss" /run/ping6.txt
 
+cp /etc/bgprouter/config.json /run/full.cfg
 echo "== clear and removal =="
 cli "clear ospfv3 1 ipv4 process" >/dev/null
 wait_for 60 "clear ospfv3 1 ipv4 process: Full again" is 'full "1 ipv4" 10.255.66.1 && full "1 ipv4" 10.255.66.2'
@@ -304,6 +305,20 @@ wait_for 20 "no address-family ipv4: its routes leave the kernel" is '! ip route
 check "the IPv6 routes stay" is 'ip -6 route show 2001:db8:66:101::1 | grep -q via'
 conf "no router ospfv3 1" "no router ospfv3 2" >/dev/null
 wait_for 20 "no router ospfv3: no route left" is '! ip -6 route show proto ospf | grep -q . && ! ip route show table all proto ospf | grep -q .'
+
+echo "== graceful stop, then a start without the IPv4 family =="
+kill -TERM $gopid; wait $gopid
+cp /run/full.cfg /etc/bgprouter/config.json
+go_up
+wait_for 60 "both families are back" is 'ip route show 10.66.102.1 | grep -q "via 10.66.2.1" && ip -6 route show 2001:db8:66:102::1 | grep -q via && full "1 ipv4" 10.255.66.1 && full "1 ipv6" 10.255.66.1'
+kill -TERM $gopid; wait $gopid
+check "stopped: the kernel keeps the IPv4 routes" is 'ip route show 10.66.102.1 proto ospf | grep -q via'
+sed -e '/ospfv3 1 ipv4 area/d' -e '/^router ospfv3 1$/,/^  *address-family ipv6/{/address-family ipv4 unicast$/,/exit-address-family/d}' /run/full.cfg >/etc/bgprouter/config.json
+go_up
+wait_for 40 "no IPv4 route of the removed family is left" is 'cli "show ospfv3 1 ipv6 neighbor" | grep -q 10.255.66 && ! ip route show proto ospf | grep -q .'
+check "the log says why" grep -q "no longer configured.*proto=ospf6-ipv4" /run/go.log
+wait_for 60 "the IPv6 family finished its restart" is 'full "1 ipv6" 10.255.66.1 && ip -6 route show 2001:db8:66:102::1 | grep -q via'
+
 never "go-router log: no error, no route the kernel refused" is 'grep -E "level=ERROR|fib install failed|panic" /run/go.log'
 
 echo; echo "passed: $pass  failed: $failed"

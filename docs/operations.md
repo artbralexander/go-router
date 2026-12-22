@@ -576,7 +576,8 @@ FRR from Alpine's packages, all in one container: a LAN with BIRD (both families
 a VRF. It checks both families' adjacencies with go-router as DR and not, inter-area and
 external routes and traffic both ways, a BIRD restart, one family removed while the other
 keeps its adjacency, an FRR neighbor on instance 64 without the AF-bit, next hops without
-a common subnet and without IPv4, a graceful restart under traffic, and clean removal.
+a common subnet and without IPv4, a graceful restart under traffic, clean removal, and no
+routes left when the IPv4 family is removed from the configuration during a graceful stop.
 `HOLD=1` keeps the container (`qa-ospf6af`).
 
 ## OSPF areas lab
@@ -1741,7 +1742,12 @@ deleted`, and `Helping N restarting neighbors` while this router helps. The JSON
 Things to know:
 
 - The new process must start within the grace period (`restart-interval`, default 120 s);
-  later it starts normally, and the neighbors have dropped it by then.
+  later it starts normally, and the neighbors have dropped it by then. The routes the old
+  process kept are deleted at once then (`graceful restart: too late, starting normally
+  proto=... stale_routes_deleted=N`).
+- When the protocol or the OSPFv3 address family was removed from the configuration before
+  the start, its kept routes are deleted at the end of startup (`graceful restart: no longer
+  configured proto=...`).
 - While restarting, OSPF routes are not in the RIB (the kernel keeps them): `show ip route
   ospf` is empty for a second or two, and redistribution of OSPF into BGP waits too. BGP's
   own restart sweep waits for the OSPF restart.

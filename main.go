@@ -422,7 +422,8 @@ func startRouter(ctx context.Context, cfg *Config, cfgPath string, strict bool) 
 		r.gr.stop()
 		return nil, err
 	}
-	r.gr.seal() // every BGP instance of the startup has joined
+	r.gr.seal()       // every BGP instance of the startup has joined
+	igpGRRelease(cfg) // kernel routes of an IGP that is no longer configured (igp_gr.go)
 	r.live = true
 	r.super.setStrict(false)
 	if fib != nil && runtime.GOOS == "linux" {

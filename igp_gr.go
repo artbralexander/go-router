@@ -318,14 +318,21 @@ func igpGRPrepare(api string, kernel func(proto string) ([]grKey, error), del fu
 	igpBootsMu.Lock()
 	defer igpBootsMu.Unlock()
 	clear(igpBoots)
+	late := map[string][]grKey{} // stopped gracefully, but the grace period is over
 	for _, proto := range []string{"ospf", "ospf6", ospf6IPv4} {
+		_, err := os.Stat(igpGRMarkerPath(api, proto))
+		left := err == nil
 		until, ok := igpGRTakeMarker(api, proto, now)
-		if !ok {
+		if !left {
 			continue
 		}
 		ks, err := kernel(proto)
 		if err != nil {
 			slog.Warn("graceful restart: cannot read the kernel routes", "proto", proto, "err", err)
+		}
+		if !ok {
+			late[proto] = ks
+			continue
 		}
 		if b := igpBoots["ospf"]; proto == ospf6IPv4 && b != nil {
 			// both protocols' routes look alike in the kernel: one sweep, after both are back
@@ -334,6 +341,39 @@ func igpGRPrepare(api string, kernel func(proto string) ([]grKey, error), del fu
 			continue
 		}
 		igpBoots[proto] = &igpBoot{until: until, kept: len(ks), sweep: newIGPSweep(proto, ks, del(proto))}
+	}
+	if late["ospf"] != nil || igpBoots["ospf"] != nil {
+		delete(late, ospf6IPv4) // the same kernel routes
+	}
+	if igpBoots[ospf6IPv4] != nil {
+		delete(late, "ospf")
+	}
+	for proto, ks := range late {
+		// a normal start: without the routes the last process kept for a graceful one
+		swept, failed := newIGPSweep(proto, ks, del(proto)).run()
+		slog.Info("graceful restart: too late, starting normally", "proto", proto, "stale_routes_deleted", swept, "not_deleted", failed)
+	}
+}
+
+// igpGRRelease ends the restarts no instance will finish, because the protocol or
+// address family was removed from the configuration between the stop and this start:
+// their kernel routes are swept now, or with the last instance that shares the sweep.
+func igpGRRelease(c *Config) {
+	in := c.igpInstances()[0]
+	runs := map[string]bool{"ospf": in.OSPF != nil, "ospf6": in.OSPF6 != nil, ospf6IPv4: in.OSPF6v4 != nil}
+	igpBootsMu.Lock()
+	var left []string
+	var sweeps []*igpSweep
+	for proto, b := range igpBoots {
+		if !runs[proto] {
+			left, sweeps = append(left, proto), append(sweeps, b.sweep)
+			delete(igpBoots, proto)
+		}
+	}
+	igpBootsMu.Unlock()
+	for i, s := range sweeps {
+		swept, failed := s.run()
+		slog.Info("graceful restart: no longer configured", "proto", left[i], "stale_routes_deleted", swept, "not_deleted", failed)
 	}
 }
 

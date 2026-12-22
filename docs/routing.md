@@ -702,6 +702,7 @@ OSPFv3 ([ospf6_gr.go](../ospf6_gr.go), RFC 5187) share; the helper side is in
   no LSA is originated and no SPF runs while the instance is torn down. The kernel FIBs ignore
   deletions of the kept protocols' routes during the stop (`grKeptProtos`, as for BGP), and the
   marker `<api socket>.gr-ospf` / `.gr-ospf6` holds the stop time and the grace period.
+  An address family of `router ospfv3` has a marker of its own (`.gr-ospf6-ipv4` for IPv4).
 - **Restart.** At startup the router lists the main table's routes with kernel protocol 188
   (`ospf`; OSPFv3 routes use the same number, IPv6 family, as FRR's) and hands them, with the
   end of the grace period, to the starting instance. The instance runs hellos and database
@@ -716,6 +717,12 @@ OSPFv3 ([ospf6_gr.go](../ospf6_gr.go), RFC 5187) share; the helper side is in
   deletes the listed kernel routes that were not written again. Without a copy of its router
   LSA it exits once every neighbor it forms an adjacency with is full, or after a dead
   interval with none.
+  Nobody finishes the restart of a protocol or address family that was removed from the
+  configuration between the stop and the start: its kernel routes are deleted at the end of
+  startup (log line `graceful restart: no longer configured`). OSPFv2 and OSPFv3's IPv4
+  family have the same kernel protocol number, so when only one of the two is left, the
+  routes go when that one has finished. A start after the grace period deletes the kept
+  routes at once (`graceful restart: too late, starting normally`).
 - **Helper.** A helped neighbor's hellos are taken only as a sign of life: neither a missing
   1-way listing nor a changed DR/BDR changes its state or triggers an election (RFC 3623 3.2,
   as FRR does), so the segment's DR stays the restarting router. Its database description
