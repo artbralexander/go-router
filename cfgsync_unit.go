@@ -376,7 +376,9 @@ func (r *Router) registerCfgSyncAPI(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/redundancy/config-sync/push", act(false))
 	mux.HandleFunc("POST /api/redundancy/config-sync/pull", act(true))
 	mux.HandleFunc("POST /api/redundancy/config-sync/clear", func(w http.ResponseWriter, _ *http.Request) {
-		cfgMgr(r.cfgPath).syncStore().forget()
+		st := cfgMgr(r.cfgPath).syncStore()
+		st.forget()
+		st.flush(2 * time.Second) // "ok" means that a restart keeps the new identity
 		if e := r.haState().cfgSyncEngine(); e != nil {
 			e.mu.Lock()
 			e.peer, e.refused, e.unread = nil, "", map[string]csRefusal{}

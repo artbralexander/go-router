@@ -42,6 +42,8 @@ func newE2ERigPorts(t *testing.T, initial string, ports ...string) *e2eRig {
 		t.Fatal(err)
 	}
 	path := t.TempDir() + "/config.json"
+	// The state of config sync is written by a goroutine: not into a folder being removed.
+	t.Cleanup(func() { cfgMgr(path).syncStore().flush(10 * time.Second) })
 	var inv []ifaceView
 	for _, p := range ports {
 		inv = append(inv, ifaceView{Name: p, Physical: true})
