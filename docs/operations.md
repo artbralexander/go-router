@@ -765,6 +765,15 @@ and the keeper with real traffic (43 checks in Docker, about 3 minutes); the cak
 only see the reported failure there. `bash lab/qos-vm.sh` (private daemon) runs the same
 script in the VM image under QEMU, whose kernel has `sch_cake` (46 checks):
 
+### LAN guard lab
+
+`bash lab/languard/verify.sh` (or `bash lab/test.sh containers:languard`) puts a switch with
+real DHCP clients, a static host and an attacker into one container: rogue DHCP server, ARP
+spoofing, address theft, rogue RAs (extension headers, fragments, SNAP, VLAN tags) and a DHCP
+flood, first in monitoring mode, where every attack must arrive, then enforced. It also
+checks renewal, moving to another port, trunks, bridge groups, and a crash and an orderly
+restart. `bash lab/languard/vm.sh` (`lab/test.sh languard-vm`) runs it in the VM image.
+
 ```sh
 MSYS_NO_PATHCONV=1 docker run -i --rm --network none --cap-add NET_ADMIN --cap-add SYS_ADMIN \
   --entrypoint sh bgplab-gorouter -s < lab/qos.sh
