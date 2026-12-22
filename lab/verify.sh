@@ -414,6 +414,7 @@ docker exec go-router sh -c 'pkill -f "ping -I 10.95.0.100"' >/dev/null 2>&1
 fi
 
 if section logs "router and FRR logs"; then
+_stall_from=0 # the logs are of the whole run, so a failure is compared with all of its stalls
 # Only the known lab warnings may appear (read-only /proc/sys, no kernel MPLS,
 # BFD multihop source); anything else at WARN/ERROR, or a panic, is a failure.
 check "go-router log: no unexpected WARN/ERROR lines" sh -c '! docker logs go-router 2>&1 | grep -E "level=(WARN|ERROR)" | grep -vE "msg=sysctl|CONFIG_MPLS_ROUTING|bfd multihop needs local-address|bfd down|session down|maximum-prefix|disrupts\" unit=\"?(vrf-device green|vrf green|vrf-leak)"'
