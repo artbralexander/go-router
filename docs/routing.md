@@ -807,6 +807,8 @@ it as clients.
     interface's VRF, whatever discriminator it carries. One exception: a peer reached
     through a leaked route (`nexthop-vrf`) answers in the VRF of the outgoing interface,
     so the session also accepts packets from there.
+    A multihop session's first packets must also have its local address as destination
+    (RFC 5883), so two sessions with one peer stay apart.
   - A VRF, interface or address that disappears takes the session down; the socket is
     opened again every second until it is back. The log says so once, then at most every
     five minutes, and once more when the socket is open again.
