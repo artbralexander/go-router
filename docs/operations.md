@@ -437,7 +437,7 @@ compared with what happened.
 ## History lab
 
 `bash lab/history/verify.sh` (in the private daemon, or `bash lab/test.sh containers:history`,
-about 6 minutes, 34 checks) compares the recorded rate with the kernel's byte counter, breaks a link, a
+about 5 minutes, 34 checks) compares the recorded rate with the kernel's byte counter, breaks a link, a
 BGP session and an uplink and looks for the dip, the gap and the mark, recreates a device,
 and restarts the router: in order, by `kill -9` and with a damaged file. Clock steps are only
 unit-tested (`TestHistoryClock`): a container has no clock of its own. The counters of VPP
