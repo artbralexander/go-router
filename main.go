@@ -35,6 +35,7 @@ type Router struct {
 	bgp     *BGP
 	ospf    *OSPF
 	ospf6   *OSPF6
+	ospf6v4 *OSPF6 // the IPv4 address family of OSPFv3 (ospfv3_config.go)
 	isis    *ISIS
 	vrfIGPs map[string]*vrfIGP // IGP instances in VRFs (igp_vrf.go)
 	bfd     *BFD
@@ -598,7 +599,7 @@ func (r *Router) apiHandler() http.Handler {
 		if r.ospf != nil {
 			protos = append(protos, "ospf")
 		}
-		if r.ospf6 != nil {
+		if r.ospf6 != nil || r.ospf6v4 != nil {
 			protos = append(protos, "ospf6")
 		}
 		if r.isis != nil {
@@ -861,6 +862,7 @@ func (r *Router) apiHandler() http.Handler {
 		}
 		js(w, r.dhcp6.bindings())
 	})
+	r.ospfv3API(mux)   // router ospfv3: every instance, clear (cli_ospfv3.go)
 	r.dhcpAPI(mux)     // DHCP area: leases, pools, conflicts, statistics, relay, clear
 	r.fwAPI(mux, js)   // firewall (fw_api.go)
 	r.tftpAPI(mux, js) // services: tftp-server (tftp.go)

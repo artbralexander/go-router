@@ -122,7 +122,7 @@ func (s *cfgSession) root() *cliNode {
 		ch = append(ch, commitNodes()...)
 	}
 	if isAFMode(s.mode()) {
-		ch = append(ch, kw("exit-address-family", "Return to BGP configuration"))
+		ch = append(ch, kw("exit-address-family", "Return to router configuration"))
 	}
 	switch s.mode() { // bgp_template.go
 	case modeBGPSessTmpl:
@@ -228,9 +228,11 @@ func (s *cfgSession) incompleteInterface() bool {
 	return (source || ppp) && !(source && user)
 }
 
-// isAFMode reports whether a mode is a BGP address family, which IOS leaves with
+// isAFMode reports whether a mode is a BGP or OSPFv3 address family, which IOS leaves with
 // exit-address-family as well as exit.
-func isAFMode(m string) bool { return m == modeMDNS || m == modeBGPAF || m == modeBGPVRF }
+func isAFMode(m string) bool {
+	return m == modeMDNS || m == modeBGPAF || m == modeBGPVRF || m == modeOSPFv3AF
+}
 
 // handle runs one configuration-mode line; done ends the session.
 func (s *cfgSession) handle(line string) (bool, error) {
@@ -478,6 +480,11 @@ func (s *cfgSession) resolve(line string, partial bool) (*cliNode, []string, err
 			}
 		}
 		if err == nil {
+			if t := ospfv3Spelling(s.modes[depth], canon); t != nil { // ios_ospfv3.go
+				if n2, c2, _, err := parseCanon(g, strings.Join(t, " "), partial); err == nil {
+					n, canon = n2, c2
+				}
+			}
 			s.stack = s.stack[:depth]
 			s.modes = s.modes[:depth+1]
 			return n, canon, nil

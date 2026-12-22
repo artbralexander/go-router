@@ -157,8 +157,8 @@ ipv6 router ospf 1
 func TestCLIShowOSPF6(t *testing.T) {
 	st := OSPF6Status{RouterID: "2.2.2.2", Area: "0.0.0.0", ABR: true,
 		Areas:      []OSPFAreaStatus{{ID: "0.0.0.0", Type: "normal", Interfaces: 1}},
-		Interfaces: []OSPFIfaceStatus{{Name: "eth1", Address: "fe80::1", Area: "0.0.0.0", State: "DR", Type: "broadcast", Cost: 10, DR: "2.2.2.2", Nbrs: 1}},
-		Neighbors:  []OSPFNeighborStatus{{RouterID: "3.3.3.3", Address: "fe80::3", Interface: "eth1", Priority: 1, State: "Full", Role: "DROther", DeadIn: "35s"}},
+		Interfaces: []OSPF6IfaceStatus{{OSPFIfaceStatus: OSPFIfaceStatus{Name: "eth1", Address: "fe80::1", Area: "0.0.0.0", State: "DR", Type: "broadcast", Cost: 10, DR: "2.2.2.2", Nbrs: 1}}},
+		Neighbors:  []OSPF6NeighborStatus{{OSPFNeighborStatus: OSPFNeighborStatus{RouterID: "3.3.3.3", Address: "fe80::3", Interface: "eth1", Priority: 1, State: "Full", Role: "DROther", DeadIn: "35s"}}},
 		LSDB: []OSPF6LSAStatus{
 			{Type: "Router", Code: lsa6Router, ID: "0", Adv: "2.2.2.2", Scope: "area 0.0.0.0", Seq: "80000001", Checksum: "aaaa"},
 			{Type: "AS-External", Code: lsa6External, ID: "1", Adv: "3.3.3.3", Seq: "80000001", Checksum: "bbbb"}}}

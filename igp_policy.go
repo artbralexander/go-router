@@ -359,7 +359,7 @@ func (o *OSPF6) setPolicy(p *routePolicy) {
 // externals: as OSPF.externals; OSPFv3 keeps the route's own metric by default.
 func (o *OSPF6) externals(set map[netip.Prefix]Route) map[netip.Prefix]igpExternal {
 	ext := igpExternals(set, &o.cfg.IGPOptions, o.qol.pol, func(r Route) uint32 { return r.Metric })
-	dflt := netip.PrefixFrom(netip.IPv6Unspecified(), 0)
+	dflt := o.defaultPfx()
 	x, ok := igpDefault(o.cfg.DefaultInfo, ribDefault(o.mrib, dflt, "ospf6"), dflt, o.qol.pol)
 	o.qol.defOrig = ok
 	if ok {

@@ -30,10 +30,14 @@ type Config struct {
 	OSPF          *OSPFConfig  `json:"ospf"`
 	ISIS          *ISISConfig  `json:"isis"`
 	OSPF6         *OSPF6Config `json:"ospf6,omitempty"`
-	BFD           *BFDConfig   `json:"bfd,omitempty"`
-	PIM           *PIMConfig   `json:"pim,omitempty"`
-	EVPN          *EVPNConfig  `json:"evpn"`
-	MPLS          *MPLSConfig  `json:"mpls,omitempty"`
+	// OSPFv3 is "router ospfv3" with address families (ospfv3_config.go); ospfv3Eff the
+	// instances it resolves to, found with ospf6In.
+	OSPFv3    *OSPFv3Config `json:"ospfv3,omitempty"`
+	ospfv3Eff map[ospf6Table]*OSPF6Config
+	BFD       *BFDConfig  `json:"bfd,omitempty"`
+	PIM       *PIMConfig  `json:"pim,omitempty"`
+	EVPN      *EVPNConfig `json:"evpn"`
+	MPLS      *MPLSConfig `json:"mpls,omitempty"`
 	// MPLSBGPForwarding lists the interfaces with "mpls bgp forwarding": they
 	// accept labelled packets for BGP's labels without LDP. Interfaces toward
 	// directly connected BGP neighbors in a VPN family or with send-label get it
@@ -677,6 +681,9 @@ func parseConfig(data []byte) (*Config, error) {
 		if err := c.PIM.validate(); err != nil {
 			return nil, err
 		}
+	}
+	if err := c.settleOSPFv3(); err != nil { // router ospfv3 (ospfv3_config.go)
+		return nil, err
 	}
 	if err := c.validateOSPF6(); err != nil {
 		return nil, err

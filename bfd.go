@@ -842,8 +842,8 @@ func needBFD(c *Config) bool {
 				}
 			}
 		}
-		if in.OSPF6 != nil {
-			for _, i := range in.OSPF6.Interfaces {
+		for _, o := range in.ospf6s() {
+			for _, i := range o.Interfaces {
 				if i.BFD {
 					return true
 				}
