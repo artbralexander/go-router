@@ -382,7 +382,7 @@ func validateLANGuard(c *Config) error {
 			return fmt.Errorf("ip arp inspection validate: %q is not one of %s", v, strings.Join(guardARPChecks, ", "))
 		}
 	}
-	lists := map[string]bool{}
+	lists, entries := map[string]bool{}, 0
 	for _, l := range g.ARPLists {
 		if err := validObjName(l.Name); err != nil {
 			return fmt.Errorf("arp access-list %q: %w", l.Name, err)
@@ -399,6 +399,11 @@ func validateLANGuard(c *Config) error {
 	}
 	filtered := guardScope{}
 	for _, f := range g.ARPFilters {
+		for _, l := range g.ARPLists {
+			if l.Name == f.List {
+				entries += len(l.Entries)
+			}
+		}
 		if !lists[f.List] {
 			return fmt.Errorf("ip arp inspection filter %s: no such arp access-list", f.List)
 		}
@@ -413,8 +418,9 @@ func validateLANGuard(c *Config) error {
 			filtered[d] = true
 		}
 	}
-	if len(g.ARPFilters) > 200 {
-		return fmt.Errorf("ip arp inspection filter: at most 200 filters")
+	// each entry is code in the kernel program, whose jumps reach 32767 instructions
+	if len(g.ARPFilters) > 200 || entries > guardMaxACEs {
+		return fmt.Errorf("ip arp inspection filter: at most 200 filters with %d access list entries together", guardMaxACEs)
 	}
 	bound := map[guardKey]bool{}
 	for _, b := range g.Bindings {
@@ -512,6 +518,8 @@ func validateLANGuard(c *Config) error {
 	}
 	return nil
 }
+
+const guardMaxACEs = 1000
 
 var guardARPChecks = []string{"src-mac", "dst-mac", "ip", "allow-zeros"}
 

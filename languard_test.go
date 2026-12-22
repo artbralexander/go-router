@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"math/rand"
@@ -11,6 +12,7 @@ import (
 	"net/netip"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -35,6 +37,32 @@ type fakeGuard struct {
 	fdb      map[guardFDBKey]string
 	addrs    map[string][]netip.Addr
 	maxSteps int
+	twin     guardTwin // the same program in a kernel, or nil
+	twinRuns int
+}
+
+// guardTwin is set up by languard_linux_test.go when the tests run as root.
+type guardTwin interface {
+	Load([]guardFilter) error
+	Put(m int, key, val []byte) error
+	Del(m int, key []byte) error
+	Run(ifindex int, frame []byte) (uint32, error)
+}
+
+var guardKernelTwin func(t *testing.T, f *fakeGuard) guardTwin
+
+// guardLargeFilters are as many access list entries as a configuration may have.
+func guardLargeFilters() []guardFilter {
+	var fs []guardFilter
+	for f := range 200 {
+		x := guardFilter{List: "L"}
+		for i := range guardMaxACEs / 200 {
+			e, _ := compileARPACE(ARPACE{"permit", fmt.Sprintf("10.%d.%d.0 0.0.0.255", f, i), fmt.Sprintf("0200.00%02x.%02x00 0000.0000.00ff", f, i)})
+			x.Entries = append(x.Entries, e)
+		}
+		fs = append(fs, x)
+	}
+	return fs
 }
 
 func newFakeGuard(ports ...string) *fakeGuard {
@@ -55,6 +83,11 @@ func newFakeGuard(ports ...string) *fakeGuard {
 }
 
 func (f *fakeGuard) Load(filters []guardFilter) error {
+	if f.twin != nil {
+		if err := f.twin.Load(filters); err != nil {
+			return err
+		}
+	}
 	var fds [gmCount]int
 	for i := range fds {
 		fds[i] = 100 + i
@@ -92,6 +125,13 @@ func (f *fakeGuard) Put(m int, key, val []byte) error {
 	}
 	if m == gmPrefix6 {
 		_ = f.Del(m, key)
+	}
+	if f.twin != nil {
+		if err := f.twin.Put(m, key, val); err != nil {
+			return err
+		}
+	}
+	if m == gmPrefix6 {
 		vm.lpm = append(vm.lpm, vmLPM{key, val})
 		return nil
 	}
@@ -99,6 +139,9 @@ func (f *fakeGuard) Put(m int, key, val []byte) error {
 	return nil
 }
 func (f *fakeGuard) Del(m int, key []byte) error {
+	if f.twin != nil {
+		_ = f.twin.Del(m, key)
+	}
 	vm := f.vm.maps[100+m]
 	if m == gmPrefix6 {
 		for i, e := range vm.lpm {
@@ -132,6 +175,7 @@ func (f *fakeGuard) FDB() (map[guardFDBKey]string, error) { return f.fdb, nil }
 func (f *fakeGuard) Up(p string) bool                     { return !f.down[p] }
 func (f *fakeGuard) Addrs(i string) []netip.Addr          { return f.addrs[i] }
 func (f *fakeGuard) Close() { // the maps go with their descriptors
+	f.twin = nil
 	for _, m := range f.vm.maps {
 		clear(m.hash)
 		m.lpm = nil
@@ -168,6 +212,11 @@ func guardConf(t *testing.T, text string) *Config {
 func newGuardRig(t *testing.T, text string) *guardRig {
 	t.Helper()
 	be := newFakeGuard("eth1", "eth2", "eth3", "eth4", "sw0")
+	if guardKernelTwin != nil {
+		if be.twin = guardKernelTwin(t, be); be.twin != nil {
+			t.Cleanup(func() { t.Logf("%d frames judged by the kernel too", be.twinRuns) })
+		}
+	}
 	r := &guardRig{t: t, be: be, time: time.Unix(1_900_000_000, 0)}
 	r.g = newLANGuard(func() (guardBackend, error) { return be, nil })
 	r.g.now = func() time.Time { return r.time }
@@ -206,6 +255,20 @@ func (r *guardRig) verdict(port string, tci int, frame []byte) bool {
 	r.be.maxSteps = max(r.be.maxSteps, r.be.vm.steps)
 	if int32(res.verdict) != tcActUnspec && res.verdict != tcActShot {
 		r.t.Fatalf("verdict %d", int32(res.verdict))
+	}
+	// a test run takes no VLAN tag and at least an Ethernet header, and its clock is not ours
+	if r.be.twin != nil && tci < 0 && len(frame) >= 14 && len(r.be.vm.maps[100+gmRate].hash) == 0 {
+		v, err := r.be.twin.Run(r.be.ifs[port], frame)
+		if errors.Is(err, syscall.ENODEV) { // a port the test recreated
+			return res.verdict != tcActShot
+		}
+		if err != nil {
+			r.t.Fatalf("test run: %v (%d bytes)", err, len(frame))
+		}
+		if v != uint32(res.verdict) {
+			r.t.Fatalf("%s: the kernel says %d, the interpreter %d: %x", port, int32(v), int32(res.verdict), frame)
+		}
+		r.be.twinRuns++
 	}
 	return res.verdict != tcActShot
 }
@@ -1087,5 +1150,20 @@ func TestLANGuardListSession(t *testing.T) {
 	e.mustApply(t, "no ip dhcp snooping vlan 10,20,22", "no ip dhcp snooping", "no ip arp inspection vlan 10", "end")
 	if e.r.config().LANGuard != nil {
 		t.Fatalf("left: %+v", e.r.config().LANGuard)
+	}
+}
+
+// Every jump of the largest program reaches its target.
+func TestLANGuardLargeLists(t *testing.T) {
+	if err := newFakeGuard().Load(guardLargeFilters()); err != nil {
+		t.Fatal(err)
+	}
+	var b strings.Builder
+	b.WriteString("arp access-list BIG\n")
+	for i := range guardMaxACEs + 1 {
+		fmt.Fprintf(&b, " permit ip host 10.0.%d.%d mac any\n", i/250, 1+i%250)
+	}
+	if _, err := parseIOS(guardL2Text + b.String() + "ip arp inspection filter BIG vlan 10\n"); err == nil {
+		t.Error("more entries than fit accepted")
 	}
 }
