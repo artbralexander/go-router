@@ -272,6 +272,14 @@ func (o *OSPF6) watchIfaces() {
 				o.log.Info("interface MTU changed", "if", i.ifc.Name, "from", i.ifc.MTU, "to", info.MTU)
 				i.ifc.MTU = info.MTU
 			}
+			// Global addresses come and go under a running interface: a recreated one
+			// has its link-local address, all OSPFv3 needs to start, before it gets
+			// them. They are only advertised, so the adjacencies stay.
+			if !slices.Equal(info.Addr6, i.ifc.Addr6) {
+				o.log.Info("interface prefixes changed", "if", i.ifc.Name, "from", i.ifc.Addr6, "to", info.Addr6)
+				i.ifc.Addr6 = info.Addr6
+				o.dirty = true
+			}
 			continue
 		}
 		o.log.Warn("interface changed or gone", "if", i.ifc.Name, "err", err)
