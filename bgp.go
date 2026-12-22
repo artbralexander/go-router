@@ -57,9 +57,11 @@ type BGP struct {
 	pol   *routePolicy
 	netRM map[netip.Prefix]string
 	// Next hop tracking (bgp_nexthop.go): nhTrack turns it on, nh is what the main
-	// RIB last said about each next hop a path resolves through.
+	// RIB last said about each next hop a path resolves through, nhDirty the ones
+	// a path has seen in another state since.
 	nhTrack bool
-	nh      map[netip.Addr]nhState
+	nh      map[nhKey]nhState
+	nhDirty map[nhKey]bool
 	nhKept  int // size of nh after unused next hops were last dropped
 	// origFwd is, per unicast route this router originates, whether the main RIB
 	// forwarded its prefix elsewhere when last asked (bgp_labels.go)

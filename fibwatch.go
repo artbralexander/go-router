@@ -172,7 +172,7 @@ func (m *MainRIB) through(r *Route, ifaces map[int]bool) bool {
 				return true
 			}
 		case h.Addr.IsValid():
-			if rs := m.resolveHop(h.Addr, 0); rs.ok && rs.direct && ifaces[rs.ifindex] {
+			if rs := m.resolve(h.Addr, nil, true); rs.ok && rs.direct && ifaces[rs.ifindex] {
 				return true
 			}
 		}

@@ -148,6 +148,36 @@ the other side connected. It now connects from the default source address, and t
 so once. The configuration does not change. If the other side accepts sessions from one
 address only, give the group an interface name or the neighbor its own `update-source`.
 
+### Next hops reached through BGP routes
+
+**Changed after 0.3.0.** The next hop of a BGP or static route may now be reached through
+another BGP route, as on IOS and FRR ([rules](routing.md#next-hop-resolution)). Before, BGP
+routes were skipped in this lookup. That had two effects:
+
+- a BGP path or static route whose next hop only a BGP route covered was unusable
+  (`(inaccessible)`);
+- if a less specific static or IGP route covered it too, typically the default route, *that*
+  was used, and traffic went out of the wrong interface. A static route with
+  `nexthop-vrf default` could so send traffic to the internet once the route to its next hop
+  moved from OSPF to iBGP.
+
+Nothing is translated at load time. What to expect after the upgrade:
+
+- More BGP paths are usable, so the best path of a prefix can change, and with it what is
+  advertised. Paths that used to go out of the default route now follow the BGP route that
+  covers their next hop.
+- The IGP metric that breaks ties is, over a BGP route, the metric to that route's next hop.
+- Unchanged: a connected, static or IGP default route still carries next hops, a BGP default
+  route still does not, and next hops on connected networks, labeled unicast and VPN routes
+  resolve as before.
+- A route whose next hop lies in its own prefix now uses the less specific route steadily;
+  before, the result depended on the order of events.
+
+Look at `show bgp ipv4 unicast` for `(inaccessible)` paths before upgrading: those with a next
+hop inside another BGP route become usable. To keep such a path out, filter it with a
+route-map or prefix-list on the neighbor. To keep a next hop on another way, give it a more
+specific static route (`ip route 192.0.2.254 255.255.255.255 GATEWAY`).
+
 ### Neighbor filters per address family
 
 `neighbor X prefix-list|route-map|filter-list NAME in|out` typed inside an

@@ -952,7 +952,7 @@ func (b *BGP) pathRoute(p netip.Prefix, best *bgpPath) *Route {
 		dist = b.distance(true)
 	}
 	r := &Route{Prefix: p, NextHop: best.Attrs.NextHop, Proto: "bgp", Distance: dist, Metric: best.Attrs.MED}
-	if len(best.extra) == 3 {
+	if best.labeled() {
 		r.lu = true
 		label := readLabel(best.extra) >> 4
 		if label != labelImplicitNul {
