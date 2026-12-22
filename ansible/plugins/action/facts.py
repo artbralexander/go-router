@@ -28,7 +28,6 @@ class ActionModule(ActionBase):
 
     def run(self, tmp=None, task_vars=None):
         result = super().run(tmp, task_vars)
-        # gather_facts passes options of the setup module, which mean nothing here
         given = self._task.args.get("gather_subset") or DEFAULT
         if isinstance(given, str):
             given = [s.strip() for s in given.split(",")]
@@ -56,7 +55,6 @@ class ActionModule(ActionBase):
             return result
         result.update(changed=False, ansible_facts={
             "bgprouter": facts,
-            "ansible_network_os": "bgprouter.router.bgprouter",
             "ansible_net_hostname": system.get("hostname"),
             "ansible_net_version": system.get("version"),
             "ansible_net_system": "bgprouter",

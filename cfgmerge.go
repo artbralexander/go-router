@@ -112,10 +112,11 @@ func stableSecrets(text, running string) string {
 				t = l.text
 			}
 			if !strings.Contains(l.text, " $6$") {
-				typed := strings.Replace(l.text, " privilege 15 ", " ", 1) // the default, which is not stored
+				// level 15 is the default, and shown only next to users with another one
+				level := func(s string) string { return strings.Replace(s, " privilege 15 ", " ", 1) }
 				for _, h := range hashed {
 					i := strings.Index(h, "$6$")
-					if plain, ok := strings.CutPrefix(typed, h[:i]); ok && plain != "" && webPasswordMatches(h[i:], plain) {
+					if plain, ok := strings.CutPrefix(level(l.text), level(h[:i])); ok && plain != "" && webPasswordMatches(h[i:], plain) {
 						l.text, changed = h, true
 						break
 					}

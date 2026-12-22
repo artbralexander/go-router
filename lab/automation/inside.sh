@@ -34,7 +34,8 @@ hostname lab1
 router-id 10.8.0.1
 interface d0
  ip address 10.8.0.1 255.255.255.0
-ip http secure-server 10.8.0.1:443
+ip http server 10.8.0.1:443
+ip http secure-server
 username admin secret adminpass
 username viewer privilege 1 secret viewerpass
 ip ssh server
@@ -49,6 +50,7 @@ pid=$!
 wait_for 40 "router API up" cli "show version"
 wait_for 30 "sshd listens" sh -c 'ss -ltnH | grep -q ":22 "'
 wait_for 30 "HTTPS listens" sh -c 'ss -ltnH | grep -q ":443 "'
+[ "$failed" = 0 ] || { echo "the router did not start:"; tail -20 /tmp/router.log; echo "passed: $pass  failed: $failed"; exit 1; }
 cp "$(find / -name web.crt -not -path '/proc/*' 2>/dev/null | head -1)" /tmp/router.crt
 
 export ANSIBLE_COLLECTIONS_PATH=/collections ANSIBLE_HOST_KEY_CHECKING=False ANSIBLE_NOCOLOR=1 \
@@ -77,7 +79,7 @@ echo "== documentation =="
 for m in config command facts; do check "ansible-doc $m" ansible-doc "bgprouter.router.$m"; done
 check "ansible-doc of the connection" ansible-doc -t connection bgprouter.router.https
 
-for h in ssh api; do
+for h in ${HOSTS:-ssh api}; do
 	echo "== config over $h =="
 	L='{"parents":["interface lan0"],"lines":["description from '$h'","ip address 192.0.2.1 255.255.255.0"]}'
 	run $h config "$L" --check --diff
@@ -146,24 +148,24 @@ run api command '{"commands":["show version"]}'
 check "a show command over HTTPS says what to use" res FAILED "SSH"
 for h in sshview apiview; do
 	run $h facts '{"gather_subset":["min"]}'
-	check "$h (privilege 1) reads" res SUCCESS confirmed-api
+	check "$h (privilege 1) reads" res SUCCESS confirmed-
 	run $h config '{"lines":["hostname taken"]}'
 	check "$h may not change" res FAILED
 	run $h config '{"lines":["hostname taken"]}' --check
 	check "$h may not ask for a check" res FAILED
 done
 check "nothing was changed by them" runsnot "hostname taken"
-run apinoca facts '{}'
-check "an unknown certificate is refused" sh -c 'grep -qi "certificate" /tmp/res && ! grep -q SUCCESS /tmp/res'
-run apibad facts '{}'
-check "a wrong password is refused" sh -c 'grep -q "refused the login" /tmp/res'
+run apinoca facts '{"gather_subset":["min"]}'
+check "an unknown certificate is refused" sh -c 'cat /tmp/res; grep -qi "certificate" /tmp/res && ! grep -q SUCCESS /tmp/res'
+run apibad facts '{"gather_subset":["min"]}'
+check "a wrong password is refused" sh -c 'cat /tmp/res; grep -q "refused the login" /tmp/res'
 run wrapped config '{"lines":["hostname wrapped"]}'
 check "bgprouter_cli: a login shell that is not the CLI" res CHANGED "+ hostname wrapped"
 (printf 'configure terminal lock\n'; sleep 25) | bgprouter cli >/dev/null 2>&1 &
 lock=$!
 wait_for 10 "somebody locks the configuration" sh -c 'bgprouter cli -c "show configuration lock" | grep -q LOCKED'
 run api config '{"lines":["hostname locked"]}' --check
-check "check mode says that it is locked" res CHANGED "locked by"
+check "check mode says that it is locked" res CHANGED "would refuse this change now"
 run ssh config '{"lines":["hostname locked"]}'
 check "a change is refused while it is locked" res FAILED "locked by"
 kill $lock 2>/dev/null; wait $lock 2>/dev/null
@@ -171,21 +173,23 @@ kill $lock 2>/dev/null; wait $lock 2>/dev/null
 echo "== a play =="
 cat >play.yml <<'EOC'
 - hosts: ssh:api
-  gather_facts: true
+  gather_facts: false
   serial: 1
-  vars: {ansible_facts_modules: bgprouter.router.facts}
   tasks:
+    - bgprouter.router.facts:
+        gather_subset: [min]
     - bgprouter.router.config:
         lines: ["interface lan0", " description {{ bgprouter.system.version is defined }}"]
         save_when: modified
 EOC
 wait_for 30 "the lock is gone" sh -c '! bgprouter cli -c "show configuration lock" | grep -q LOCKED'
 ip netns exec mgr ansible-playbook -i inventory.ini play.yml >/tmp/res 2>&1
-check "gather_facts and a change; the second host has nothing to do" sh -c 'cat /tmp/res; grep -q "^ssh .*changed=1 .*failed=0" /tmp/res && grep -q "^api .*changed=0 .*failed=0" /tmp/res'
+check "facts used in a change; the second host has nothing to do" sh -c 'cat /tmp/res; grep -q "^ssh .*changed=1 .*failed=0" /tmp/res && grep -q "^api .*changed=0 .*failed=0" /tmp/res'
 check "the router's log holds no password" sh -c '! grep -E "tool-pass|adminpass|viewerpass" /tmp/router.log'
 check "the API description is served" sh -c 'bgprouter cli -c "api get /api/openapi.json" | python3 -c "import json,sys; d=json.load(sys.stdin); assert len(d[\"paths\"])>150"'
 
 kill $pid; wait $pid 2>/dev/null
 echo
+[ "$failed" = 0 ] || { echo "--- router log"; grep -E 'configur|WARN|ERROR|confirm' /tmp/router.log | tail -60; }
 echo "passed: $pass  failed: $failed"
 [ "$failed" = 0 ]

@@ -162,6 +162,17 @@ func TestMergeKeepsUnchangedSecrets(t *testing.T) {
 	if code, a := e.post(t, "/api/config/merge", lines); code != 200 || a.Changed || runningText(e.r.config()) != running {
 		t.Errorf("same secrets: %d %+v", code, a)
 	}
+	// next to a user with another level, the router shows level 15 too
+	mixed := "username viewer privilege 1 secret example-four\n" + strings.Replace(lines, " privilege 15", "", 1)
+	if code, a := e.post(t, "/api/config/merge", mixed); code != 200 || !a.Changed {
+		t.Errorf("second user: %d %+v", code, a)
+	}
+	for _, l := range []string{mixed, lines} {
+		if code, a := e.post(t, "/api/config/merge", l); code != 200 || a.Changed {
+			t.Errorf("same secrets, two levels: %d %+v", code, a)
+		}
+	}
+	running = runningText(e.r.config())
 	if code, a := e.post(t, "/api/config?save=0&check=1", redactIOS(running)); code != 200 || a.Changed {
 		t.Errorf("redacted configuration: %d %+v", code, a)
 	}
@@ -363,5 +374,35 @@ func TestCLIAPIMergeIsAuthorizedByLine(t *testing.T) {
 	}
 	if !slices.Contains(asked, "username x secret y?") {
 		t.Errorf("asked %q", asked)
+	}
+}
+
+// A confirmation that arrives while the rollback is applied must not be answered with ok:
+// the change is on its way out.
+func TestConfirmDuringTheRollbackIsRefused(t *testing.T) {
+	r, cm := testMgmtRouter(t, "router-id 1.1.1.1\nhostname before\n")
+	if _, err := r.changeConfig(mustParse(t, "router-id 1.1.1.1\nhostname trial\n"), nil, changeMeta{Session: "s", Confirm: time.Hour}); err != nil {
+		t.Fatal(err)
+	}
+	r.stateMu.Lock() // the rollback has begun and cannot finish
+	done := make(chan error, 1)
+	go func() { done <- cm.revertNow(0) }()
+	waitFor(t, 10*time.Second, "the rollback has begun", func() bool {
+		cm.stateMu.Lock()
+		defer cm.stateMu.Unlock()
+		return cm.trial.reverting
+	})
+	if _, err := cm.confirm("bob"); cfgErrorCode(err) != 409 {
+		t.Errorf("confirmed during the rollback: %v", err)
+	}
+	if err := cm.revertNow(time.Minute); cfgErrorCode(err) != 409 {
+		t.Errorf("timer restarted during the rollback: %v", err)
+	}
+	r.stateMu.Unlock()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if r.config().Hostname != "before" || cm.trialInfo() != nil {
+		t.Errorf("not rolled back: %s", r.config().Hostname)
 	}
 }

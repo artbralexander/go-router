@@ -79,6 +79,7 @@ type cfgTrial struct {
 	User       string    `json:"user,omitempty"`
 	prev       *Config
 	timer      *time.Timer
+	reverting  bool // the rollback has begun: too late to confirm
 }
 
 // cfgSessionInfo is a configuration session (a CLI in "configure terminal").
@@ -521,17 +522,21 @@ func (cm *cfgManager) revert(t *cfgTrial, why string) error {
 	defer cm.mu.Unlock()
 	cm.stateMu.Lock()
 	live := cm.trial == t
+	r := cm.router.Load()
+	t.reverting = live && r != nil
 	cm.stateMu.Unlock()
 	if !live {
 		return nil
 	}
-	r := cm.router.Load()
 	if r == nil {
 		return errors.New("the router is restarting")
 	}
 	_, err := cm.change(r, t.prev, nil, changeMeta{Source: "revert", Internal: true,
 		Comment: fmt.Sprintf("confirmed commit %d rolled back to %d: %s", t.Revision, t.Checkpoint, why)})
 	if err != nil {
+		cm.stateMu.Lock()
+		t.reverting = false
+		cm.stateMu.Unlock()
 		return err
 	}
 	cm.stateMu.Lock()
@@ -551,6 +556,11 @@ func (cm *cfgManager) revert(t *cfgTrial, why string) error {
 func (cm *cfgManager) confirm(user string) (*cfgTrial, error) {
 	cm.stateMu.Lock()
 	t := cm.trial
+	if t != nil && t.reverting {
+		// the router is reachable again because the old configuration is coming back
+		cm.stateMu.Unlock()
+		return nil, &cfgError{code: http.StatusConflict, msg: "too late: the change is being rolled back"}
+	}
 	if t != nil {
 		t.timer.Stop()
 		cm.trial = nil
@@ -577,6 +587,9 @@ func (cm *cfgManager) revertNow(timer time.Duration) error {
 		defer cm.stateMu.Unlock()
 		if cm.trial != t {
 			return nil
+		}
+		if t.reverting {
+			return &cfgError{code: http.StatusConflict, msg: "too late: the change is being rolled back"}
 		}
 		t.timer.Stop()
 		t.Deadline = time.Now().Add(timer)

@@ -3,7 +3,7 @@ module: facts
 short_description: Read the state of a bgprouter
 description:
   - Returns system data and the chosen subsets as facts under C(bgprouter).
-  - C(ansible_facts_modules=bgprouter.router.facts) makes C(gather_facts) use it.
+  - Plays need C(gather_facts=false), because fact gathering of Ansible itself runs Python on the router.
 author: The bgprouter authors
 options:
   gather_subset:

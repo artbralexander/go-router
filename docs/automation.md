@@ -8,7 +8,7 @@ changes and locks it builds on are in [config-management.md](config-management.m
 
 | | SSH | HTTPS |
 |---|---|---|
-| Turn on | `ip ssh server`, `username NAME ssh public-key ...` | `ip http secure-server`, `username NAME secret ...` |
+| Turn on | `ip ssh server`, `username NAME ssh public-key ...` | `ip http server ADDRESS:443`, `ip http secure-server`, `username NAME secret ...` |
 | Read | `ssh ops@router 'api get /api/bgp/neighbors'` | `curl --cacert router.crt -u ops https://router/api/bgp/neighbors` |
 | Change | `ssh ops@router 'api post /api/config/merge' < lines.cfg` | `curl ... -H 'X-Requested-With: bgprouter' --data-binary @lines.cfg https://router/api/config/merge` |
 | Show commands | yes | no, read the endpoints |
@@ -134,9 +134,9 @@ r2 ansible_host=192.0.2.2 ansible_user=ops ansible_connection=bgprouter.router.h
   when it does not, the task fails and the router goes back by itself. `save_when` is `never` by default.
 - **`command`** runs show commands (SSH) and API paths (both). Other commands report a change and
   are skipped in check mode.
-- **`facts`** returns `bgprouter.system`, `.config`, `.interfaces`, `.bgp`, ... Set
-  `ansible_facts_modules: bgprouter.router.facts` to use it for `gather_facts: true`; the default
-  fact gathering needs Python on the router and fails.
+- **`facts`** returns `bgprouter.system`, `.config`, `.interfaces`, `.bgp`, ...
+  Set `gather_facts: false` in the play: Ansible's own fact gathering needs Python on the
+  router and fails.
 
 `ansible-doc bgprouter.router.config` has every option, and `ansible-doc -t connection
 bgprouter.router.https` the connection's variables.
@@ -144,7 +144,7 @@ bgprouter.router.https` the connection's variables.
 | Variable | Use |
 |---|---|
 | `bgprouter_cli` | SSH to an account whose login shell is not the router's CLI: `bgprouter cli -c`, or `sudo bgprouter cli -c` |
-| `ansible_https_ca_path` | The CA or the router's own certificate (`/var/lib/bgprouter/web.crt`; its names must include the address used: give one in `ip http secure-server ADDRESS:443`, or use a [trustpoint](pki.md)) |
+| `ansible_https_ca_path` | The CA or the router's own certificate (`/var/lib/bgprouter/web.crt`; its names must include the address used: give one in `ip http server ADDRESS:443`, or use a [trustpoint](pki.md)) |
 | `ansible_https_validate_certs` | `false` skips the check: the password then goes to whoever answers |
 
 **Secrets:** put them in Ansible Vault and set `no_log: true` on the task. The router hides

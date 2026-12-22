@@ -136,6 +136,8 @@ router# configure revert timer 10                              ! more time
   configuration, which is the one from before the trial because a trial cannot be saved. A
   marker file (`<config>.confirm-pending`) makes it say so: in the log (`UNCONFIRMED
   CONFIGURATION ROLLED BACK BY RESTART`) and in `show archive`.
+- A confirmation that arrives when the rollback has already begun is refused (`too late: the
+  change is being rolled back`).
 - The rollback is recorded as revision source `revert` with the reason; the log line is
   `confirmed commit not confirmed in time: rolling back`.
 

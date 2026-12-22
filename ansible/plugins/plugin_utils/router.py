@@ -47,7 +47,7 @@ class Router:
             # the CLI has no quotes or escapes: what the path must not hold is encoded
             rc, text, err = self.cli("api %s %s" % (method.lower(), path), body)
             ok = rc == 0
-            if not text.strip():
+            if not ok and not text.strip():
                 raise RouterError("the router did not answer %s: %s" % (path, err.strip() or "exit status %d" % rc))
         try:
             answer = json.loads(text)
