@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -877,6 +878,29 @@ func listenDHCP6Server(info *ifaceInfo) (net.PacketConn, error) {
 		return nil, err
 	}
 	return conn, nil
+}
+
+// connDevice is the device an accepted connection is bound to, "" for none: the kernel
+// binds a connection that arrived in a VRF to the VRF device (tcp_l3mdev_accept).
+func connDevice(conn net.Conn) string {
+	sc, ok := conn.(syscall.Conn)
+	if !ok {
+		return ""
+	}
+	rc, err := sc.SyscallConn()
+	if err != nil {
+		return ""
+	}
+	name := ""
+	_ = rc.Control(func(fd uintptr) {
+		var buf [syscall.IFNAMSIZ]byte
+		n := uint32(len(buf))
+		if _, _, e := syscall.Syscall6(syscall.SYS_GETSOCKOPT, fd, syscall.SOL_SOCKET, syscall.SO_BINDTODEVICE,
+			uintptr(unsafe.Pointer(&buf[0])), uintptr(unsafe.Pointer(&n)), 0); e == 0 {
+			name = strings.TrimRight(string(buf[:min(n, uint32(len(buf)))]), "\x00")
+		}
+	})
+	return name
 }
 
 // isVRFDevice reports whether name is a kernel VRF device. sysfs does not say,

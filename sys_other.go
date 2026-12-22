@@ -79,6 +79,8 @@ func mplsAccelCleanup(map[string]bool) {}
 func newVRFDataplane() (vrfDataplane, error)          { return nil, errNotLinux }
 func openOSPF6Socket(ifc *ifaceInfo) (pktConn, error) { return nil, errNotLinux }
 
+func connDevice(net.Conn) string { return "" }
+
 func bfdListenControl(network, address string, c syscall.RawConn) error        { return nil }
 func bfdTTL([]byte) int                                                        { return -1 }
 func bfdArrivedAt([]byte) bfdTo                                                { return bfdTo{} }

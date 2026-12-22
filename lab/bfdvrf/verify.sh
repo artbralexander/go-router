@@ -40,6 +40,7 @@ for r in fa fb fc; do
 done
 wait_for 60 "BGP in vrf red is up" bgp_up red
 wait_for 30 "BGP in vrf blue is up" bgp_up blue
+wait_for 30 "BGP in the default table is up" bgp_up ""
 wait_for 30 "echo function active in all three tables" sh -c '[ "$(docker exec bvf-go bgprouter cli -c "show bfd peers" | grep -c "Echo function: active")" = 3 ]'
 sleep 5
 check "echo packets return in all three tables" sh -c '

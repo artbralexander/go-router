@@ -75,9 +75,9 @@ type BGP struct {
 	// best path changes (default instance: import into VRFs).
 	onBest func(n nlri, best *bgpPath)
 	onVPN  func(n nlri, best *bgpPath)
-	// acceptVRF finds the VRF peer for a connection the default instance
-	// accepted from an unknown address.
-	acceptVRF func(conn net.Conn, remote netip.Addr) *Peer
+	// acceptVRF finds the VRF peer for a connection the default instance accepted: dev is
+	// the VRF device it arrived in, or "" (connDevice).
+	acceptVRF func(dev string, conn net.Conn, remote netip.Addr) *Peer
 
 	rtcRefs  map[uint64]int
 	rtcPeers int
@@ -286,13 +286,7 @@ func (b *BGP) Run(ctx context.Context) error {
 		}
 		backoff = 0
 		ra := conn.RemoteAddr().(*net.TCPAddr).AddrPort().Addr().Unmap()
-		p := b.peerAt(ra)
-		if p == nil {
-			p = b.dynamicPeer(ctx, ra)
-		}
-		if p == nil && b.acceptVRF != nil {
-			p = b.acceptVRF(conn, ra)
-		}
+		p := b.incomingPeer(ctx, connDevice(conn), conn, ra)
 		if p == nil {
 			b.log.Info("rejecting connection from unconfigured peer", "addr", ra)
 			conn.Close()
@@ -314,6 +308,31 @@ func (b *BGP) Run(ctx context.Context) error {
 		}
 		go p.handleConn(conn, false)
 	}
+}
+
+// incomingPeer finds the neighbor a connection from ra belongs to. A connection that
+// arrived in a VRF (dev) goes to that VRF's neighbor, whatever other tables have a neighbor
+// with the same address. The default instance's neighbor takes it only when the VRF has
+// none: it may be reached through a VRF ("nexthop-vrf").
+func (b *BGP) incomingPeer(ctx context.Context, dev string, conn net.Conn, ra netip.Addr) *Peer {
+	b.pmu.RLock()
+	inVRF := b.acceptVRF
+	b.pmu.RUnlock()
+	if dev != "" && inVRF != nil {
+		if p := inVRF(dev, conn, ra); p != nil {
+			return p
+		}
+	}
+	if p := b.peerAt(ra); p != nil {
+		return p
+	}
+	if p := b.dynamicPeer(ctx, ra); p != nil {
+		return p
+	}
+	if dev == "" && inVRF != nil {
+		return inVRF("", conn, ra)
+	}
+	return nil
 }
 
 func (b *BGP) peerMap() map[netip.Addr]*Peer {

@@ -47,7 +47,9 @@ Each `vrf definition NAME` gets:
   never listens on its own. It dials out bound to the VRF device (`SO_BINDTODEVICE`), and
   the default instance's listener hands it incoming connections. Accepting in a VRF needs
   `net.ipv4.tcp_l3mdev_accept=1`; the router sets it, or it must come from the container
-  runtime when `/proc/sys` is read-only. Its `redistribute` takes `connected`, `static`
+  runtime when `/proc/sys` is read-only. A connection belongs to the VRF it arrived in, so
+  VRFs and the default table may have neighbors, and local addresses, that are the same.
+  Its `redistribute` takes `connected`, `static`
   and the VRF's own `ospf`, `ospf6` and `isis`.
 - **Its own OSPF, OSPFv3 and IS-IS instances**, when configured: see
   [IGP instances in a VRF](#igp-instances-in-a-vrf).
