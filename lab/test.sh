@@ -44,9 +44,9 @@ wgmesh|3|lab|2400|WireGuard mesh; wgmesh:V6|CACHE|DIRECT|SHARED|ROTATE|FRR picks
 l2|3|lab|900|VLANs, trunks, SVIs, LACP, LLDP in one container
 services|3|lab|1800|loopback, GRE, VRF access, MTU, PPPoE, DHCPv6 labs
 containers|3|lab|3600|labs in one router container: interfaces, VRF membership, static routes and policy routing, monitoring, services in VRFs, address lists from URLs, the LAN guard, alerts, history graphs; containers:NAME runs one (interfaces vrf routing monitoring svcvrf addrlist languard alerts history)
-network|3|lab|7200|router services with real peers: multi-WAN, VRRP, HA, graceful restart, PPPoE, DHCP, prefix delegation, DNS, DNSSEC, tunnels, DMVPN, WireGuard in VRFs, QoS; network:NAME[,NAME] runs some (names in lab/test.sh)
+network|3|lab|7200|router services with real peers: multi-WAN, VRRP, HA, graceful restart, PPPoE, DHCP, prefix delegation, DNS, DNSSEC, DNS blocklists, tunnels, DMVPN, WireGuard in VRFs, QoS; network:NAME[,NAME] runs some (names in lab/test.sh)
 management|3|lab|2400|AAA, configuration management, diagnostics, PKI, system services, sFlow; management:NAME runs one (aaa cfgmgmt diag pki system sflow)
-interop|3|lab|5400|small FRR labs: addpath bfdecho bfdvrf bgp-keys bgp-lu bgp-unnumbered condadv confed igpinterop igpsecondary igpvrf ospf6auth ospf6nssa ospf6stub ospfauth ospfgr ospfunnum ospfvl parity peersource protocols4 vpnexport; interop:NAME runs one
+interop|3|lab|5400|small FRR labs: addpath bfdecho bfdvrf bgp-keys bgp-lu bgp-unnumbered condadv confed igpinterop igpsecondary igpvrf ospf6auth ospf6nssa ospf6stub ospfareas ospfauth ospfgr ospfunnum ospfvl parity peersource protocols4 vpnexport; interop:NAME runs one
 labnet|4|lab|2400|12-node Go+FRR network with route reflectors and failure scenarios
 mpls|4|vm|3600|MPLS/LDP/L3VPN against FRR on a kernel with MPLS; mpls:BACKEND, mpls:all runs every backend
 languard-vm|4|vm|2400|the LAN guard lab (rogue DHCP, ARP and RA, address theft) on the VM kernel
@@ -197,6 +197,8 @@ trap 'echo interrupted >&2; exit 2' INT TERM
 if [ "${want[0]}" = unlock ]; then docker exec "$dind" rm -rf /lab.lock && echo "lock removed from $dind"; exit 0; fi
 
 # ---- Go suites -------------------------------------------------------------------
+# go test never runs on Windows itself: see lab/gotest.sh
+go() { if [ "$1" = test ]; then shift; bash lab/gotest.sh "$@"; else command go "$@"; fi; }
 # gotest LOGDIR ARGS...: go test -json, with a readable log and the failures' output
 gotest() {
   local d=$1; shift
@@ -383,9 +385,9 @@ s_network() {
   ensure_image "$1" || return 2; qa_image || return 2
   local l list=() box='docker run --rm --privileged --network none' router='-v "$PWD/lab:/lab:ro" --entrypoint sh bgplab-gorouter'
   set -- "$1" "${2//,/ }" # NAME,NAME runs several
-  for l in ${2:-mwan vrrp ha gr gr-igp pppoe-default pppoe-server dhcp dhcp-dns pd pd-renumber dns dnssec tunnels tunnels-l2 dmvpn dmvpn-frr udp-forward wg-vrf secondary-addr qos}; do
+  for l in ${2:-mwan vrrp ha gr gr-igp pppoe-default pppoe-server dhcp dhcp-dns pd pd-renumber dns dnssec dnsblock tunnels tunnels-l2 dmvpn dmvpn-frr udp-forward wg-vrf secondary-addr qos}; do
     case $l in
-      mwan|vrrp|ha|gr|dns|dnssec) list+=("bash lab/$l/verify.sh") ;;
+      mwan|vrrp|ha|gr|dns|dnssec|dnsblock) list+=("bash lab/$l/verify.sh") ;;
       gr-igp) list+=("bash lab/gr/igp.sh") ;;
       pppoe-server) list+=("bash lab/pppoe-server.sh") ;;
       pppoe-default|dhcp-dns) list+=("$box $router /lab/$l.sh") ;;
@@ -440,7 +442,7 @@ s_interop() {
   ensure_image "$1" || return 2
   local l list=()
   set -- "$1" "${2//,/ }" # NAME,NAME runs several
-  for l in ${2:-addpath bfdecho bfdvrf bgp-keys bgp-lu bgp-unnumbered condadv confed igpinterop igpsecondary igpvrf ospf6auth ospf6nssa ospf6stub ospfauth ospfgr ospfunnum ospfvl parity peersource protocols4 vpnexport}; do
+  for l in ${2:-addpath bfdecho bfdvrf bgp-keys bgp-lu bgp-unnumbered condadv confed igpinterop igpsecondary igpvrf ospf6auth ospf6nssa ospf6stub ospfareas ospfauth ospfgr ospfunnum ospfvl parity peersource protocols4 vpnexport}; do
     # its routers find each other with router advertisements, which the daemon's bridge filter would drop
     [ "$l" = bgp-unnumbered ] && sysctl -qw net.bridge.bridge-nf-call-ip6tables=0 2>/dev/null
     list+=("bash lab/$l/verify.sh")

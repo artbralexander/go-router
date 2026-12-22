@@ -734,6 +734,7 @@ func (r *Router) apiHandler() http.Handler {
 		}
 		js(w, p.Status())
 	})
+	r.registerOSPFShowAPI(mux) // ospf_show.go
 	r.registerWireGuard(mux)
 	r.registerTunnels(mux)   // tunnels area: tunnel interfaces, TCP MSS clamping (cli_tunnel.go)
 	r.registerNHRP(mux)      // tunnels area: NHRP / DMVPN (nhrp_run.go)
@@ -774,6 +775,7 @@ func (r *Router) apiHandler() http.Handler {
 	mux.HandleFunc("/api/dns/cache/clear", r.handleDNSCacheClear)
 	mux.HandleFunc("/api/dns/hosts", r.handleDNSHosts)
 	mux.HandleFunc("/api/ddns", r.handleDDNS)
+	r.dnsBlockAPI(mux)                                                                               // blocklists and filters (dns_block.go)
 	mux.HandleFunc("/api/dns/dnssec", r.handleDNSSEC)                                                // dns_dnssec_api.go
 	mux.Handle("/api/dns/dnssec/test", unlockedAPI{localOnly(http.HandlerFunc(r.handleDNSSECTest))}) // local socket only: it sends queries, and waits for the answers
 	// NAT and connection tracking (nat_api.go)

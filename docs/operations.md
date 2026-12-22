@@ -326,6 +326,12 @@ bash lab/test.sh --repeat 5 --seed 7 stateful
 bash lab/test.sh --tier 3               # every suite up to that tier
 ```
 
+On Windows the unit tests run in a Linux container, through
+[lab/gotest.sh](../lab/gotest.sh) (`bash lab/gotest.sh ARGS` is `go test ARGS`). `go test` on
+Windows itself makes a new program for every run, and Windows asks for permission each time
+one listens on the network. The container keeps its build cache in the Docker volume
+`bgprouter-gocache`.
+
 Results are in `lab/out/run-TIME/`: `summary.txt`, `summary.json`, and the log and failure
 diagnostics of each suite. The exit status tells three things apart:
 
@@ -570,6 +576,16 @@ forwarding addresses, prefixes that share a network address, route tags, an ASBR
 away, type 7 LSAs of a VRF instance that FRR translates (withdrawn and announced again), and IS-IS with narrow metrics and a
 neighbor without the three-way handshake. `KEEP=1` leaves the lab up.
 
+## OSPF areas lab
+
+`bash lab/ospfareas/verify.sh` (about 5 minutes, in your private Docker daemon after the lab
+image is built) puts go-router as area border router between FRR routers in the backbone, an
+NSSA and a normal area, and checks in FRR's databases and routes, and with traffic:
+`summary-address` and its discard route, area range options, the NSSA options and ranges,
+area authentication, MD5 key changes and fast hellos without losing an adjacency, a
+virtual link with its own timers and key, `maximum-paths`, the helper options, `show` and
+`clear`. `KEEP=1` leaves the lab up.
+
 ## VRF access lab
 
 Build with `docker build -t vrf-access-test .` and run the isolated
@@ -718,6 +734,13 @@ root, a TLD and child zones signed by `dnssec-signzone`, and the router validate
 that root's key as its trust anchor. dig checks the AD bit, the DNSSEC records for DO
 clients, SERVFAIL and the extended error for bogus answers, CD, a negative trust anchor
 added live, DNS64 with DO, and `test ip dns dnssec`.
+
+`bash lab/dnsblock/verify.sh` (same preparation, about three minutes, also `bash lab/test.sh
+network:dnsblock`) checks [DNS blocklists](dns.md#blocklists) with dig and a list server of
+its own, whose name the router resolves through its own forwarder: DNS while the list
+server is down, the formats, each kind of answer, aliases, allow lists, filters for a group
+of clients and a VRF, pauses, documents that must be refused, a restart without the server,
+and a million names, with the router's memory.
 
 ## GRE tunnels
 
@@ -1229,6 +1252,9 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | An address list is `stale` | The last good list stays in use, however old. `refused: only N entries instead of M` (or `the list is empty`): look at the document; if it is right, `address-list refresh NAME force` takes it. The log says `address list: fetch failed` once per kind of failure. |
 | A host is blocked and you do not know why | `show address-list lookup ADDRESS` names the list and the range. Leave it out with `exclude PREFIX`, or permit it in an entry before the deny. |
 | `the list holds addresses of this router` or `private or special addresses` in the log | The feed would block your own networks if a deny uses it: add `exclude connected` and `exclude private`. |
+| A site does not work with DNS blocklists | `show ip dns blocklist lookup NAME` names the list and the entry. If it says `in no blocklist`, the name may be an alias of a listed one: look up the names in the answer to `dig @127.0.0.1 NAME` on the router. Add the name to a list of `allow`; `dns blocklist pause 5` shows whether the lists are the cause. |
+| A DNS blocklist blocks nothing | `show ip dns blocklist`: `never loaded` blocks nothing (`show ip dns blocklist NAME` has the reason), and `Used by` must name a filter. `show ip dns filter`: a pause, a filter with a lower `order` that takes these clients, or no queries at all because the clients ask another DNS server. A name in a `hosts` list does not cover the names below it (`match subdomains`). |
+| A DNS blocklist is refused with `are no entries` | The document is an error page or in a format the router does not read (dnsmasq, Unbound, RPZ), or `format` does not fit. The first such line is in the message. |
 | `address list: cannot save a copy` | `/var/lib/bgprouter/lists` is not writable or the disk is full: the list is in use, but a restart would begin without it. |
 | `address list: the nftables sets were not updated` | The kernel refused the change (`err`), usually for lack of memory. The previous members filter on; the router tries again every minute and logs `written after an earlier failure`. |
 | `nft list ruleset` hangs or uses much memory | The sets of address lists print every element. Use `nft -t list ruleset`; `show firewall` does. |
@@ -1657,6 +1683,21 @@ point-to-multipoint non-broadcast, all changed live; BGP sessions from peer temp
 without a reset, and a session template change); and LLGR in both directions: a paused FRR
 router's routes become `llgr-stale` here, stay in the kernel and reach the other FRR router
 with the community, and FRR keeps ours as `llgr-stale` when this router is paused.
+
+### OSPF areas, summaries and keys
+
+| Symptom | Check | Action |
+|---|---|---|
+| `summary-address` is configured but the specific routes are still advertised | `show ip ospf summary-address`: `inactive`? | It covers only externals this router originates or translates. Intra-area routes need `area A range`, on a border router. |
+| Traffic for part of a summary is dropped here | `show ip route ADDRESS` shows the `Null0` route of the summary | No component covers the address: that is what the discard route is for. `no discard-route external` turns it off, at the risk of a loop. |
+| Nobody translates an NSSA's externals | `show ip ospf database external` on a backbone router; `translate type7 never` on the border router with the highest router ID | The others still leave the translation to it: configure `translate type7 always` on one of them. |
+| An NSSA has a default route nobody asked for | `show ip ospf database nssa-external 0.0.0.0` names the border router | bgprouter injects one by default: `area A nssa no-default-information`. |
+| Adjacency lost after a key change | `show ip ospf interface` on both ends; `debug ip ospf` names the unknown key ID | Add the new key on every router of the link before removing the old one. |
+| Neighbor missing after `dead-interval minimal` | the same command on the neighbor (`hello timer mismatch` in the debug log) | Every router on the link needs the minimal dead interval. |
+
+A neighbor that never gets past `EXSTART` or `EXCHANGE`: the log names the cause (`db exchange
+restart ... reason=...`, `dbd mtu mismatch`), at most once per retransmission interval after five
+failures.
 
 ### LDP session protection
 

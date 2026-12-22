@@ -43,7 +43,7 @@ var (
 
 const (
 	externalMetric = 20
-	ospfMaxPaths   = 8 // equal-cost paths installed per route
+	ospfMaxPaths   = 32 // equal-cost paths SPF collects per route; maximum-paths (default 8) says how many are installed
 )
 
 type OSPF struct {
@@ -54,7 +54,8 @@ type OSPF struct {
 	log  *slog.Logger
 	vrf  string // "" for the default instance (igp_vrf.go)
 
-	vlConf   []vlKey              // configured virtual links
+	vlConf   []vlKey // configured virtual links
+	vlOpts   map[vlKey]OSPFVLinkConf
 	vlinks   map[vlKey]*ospfIface // the ones that are up
 	mu       sync.Mutex
 	ifaces   []*ospfIface
@@ -69,7 +70,10 @@ type OSPF struct {
 	seqs     lastSeqs[lsaKey] // of our flushed LSAs (ospf_seq.go)
 	dirty    bool
 	spfDirty bool
-	redist   map[netip.Prefix]igpExternal
+	redist   map[netip.Prefix]igpExternal  // what we originate: summary-address applied
+	sumAddrs []areaRange                   // summary-address (ospf_summary.go)
+	extSums  map[netip.Prefix]ospfSumState // active summaries of our own externals
+	xlatSums map[netip.Prefix]ospfSumState // and of translated ones
 	routes   map[netip.Prefix]*Route
 	rx       chan ospfRx
 	qol      ospfQoL       // protocols area: policy, default origination, max-metric (igp_policy.go)
@@ -77,6 +81,7 @@ type OSPF struct {
 	ldps     ospfLDPSync   // mpls ldp sync (ldp_igp_sync.go)
 	gr       igpGR         // graceful restart, restarting side (ospf_gr.go)
 
+	fast      *time.Ticker // hellos of dead-interval minimal (ospf_ifopts.go)
 	bfd       *BFD
 	ctx       context.Context
 	pending   []OSPFIfaceConf // interfaces that are missing and retried
@@ -117,6 +122,7 @@ type ospfIface struct {
 	// leaves it). It runs as point-to-point (RFC 2328 8.1, 12.4.1.1): packets go to
 	// AllSPFRouters, the router LSA names it by ifindex, and routes through it are on-link.
 	unnum bool
+	rxKey map[netip.Addr]uint8 // MD5 key id of the last packet from each neighbor (ospf_ifopts.go)
 }
 
 type ospfNbr struct {
@@ -141,6 +147,7 @@ type ospfNbr struct {
 		flags, opts uint8
 	}
 	ddRxmtAt time.Time
+	guard    ddGuard // ospf_ddguard.go
 	reqAt    time.Time
 	lsReq    map[lsaKey]*ospfLSA
 	rxmt     map[lsaKey]*ospfLSA
@@ -151,6 +158,9 @@ type ospfNbr struct {
 	// kept in our router LSA although it has gone silent
 	helper      bool
 	helperUntil time.Time
+
+	since   time.Time // of the last state change
+	changes int       // state changes
 }
 
 func newOSPF(cfg *OSPFConfig, rid netip.Addr, mrib *MainRIB) (*OSPF, error) {
@@ -175,9 +185,7 @@ func newOSPF(cfg *OSPFConfig, rid netip.Addr, mrib *MainRIB) (*OSPF, error) {
 	}
 	o.qol.user, o.qol.scan = cfg, scanIPv4 // protocols area: network statements (ospf_network.go)
 	o.cfg = expandNetworks(cfg, o.qol.scan())
-	if err := o.initAreas(); err != nil {
-		return nil, err
-	}
+	o.applyAreas(o.cfg) // ospf_areaopts.go
 	o.areaFor(o.area)
 	return o, nil
 }
@@ -315,6 +323,10 @@ func (o *OSPF) Run(ctx context.Context) error {
 	tick := time.NewTicker(ospfTick)
 	defer tick.Stop()
 	o.mu.Lock()
+	fast := time.NewTicker(time.Hour)
+	defer fast.Stop()
+	o.fast = fast
+	o.syncFast() // dead-interval minimal (ospf_ifopts.go)
 	o.updateRedist()
 	o.timers()
 	o.mu.Unlock()
@@ -342,6 +354,10 @@ func (o *OSPF) Run(ctx context.Context) error {
 		case <-tick.C:
 			o.mu.Lock()
 			o.timers()
+			o.mu.Unlock()
+		case <-fast.C:
+			o.mu.Lock()
+			o.fastTimers()
 			o.mu.Unlock()
 		}
 	}
@@ -383,12 +399,14 @@ func (o *OSPF) send(i *ospfIface, dst netip.Addr, typ uint8, body []byte) {
 		// AllSPFRouters, as RFC 2328 has it for point-to-point networks
 		dst = allSPFRouters
 	}
-	pkt := sealOSPF(buildOSPF(typ, o.rid, i.area, body), i.cfg.Auth, nextCryptoSeq())
-	if pkt == nil { // no key of the key chain may sign now (ospf_keychain.go)
-		return
-	}
-	if err := conn.Send(dst, pkt); err != nil {
-		o.log.Debug("send", "if", i.ifc.Name, "dst", dst, "err", err)
+	for _, a := range i.sendAuth() { // one, or one per MD5 key during a key change (ospf_ifopts.go)
+		pkt := sealOSPF(buildOSPF(typ, o.rid, i.area, body), a, nextCryptoSeq())
+		if pkt == nil { // no key of the key chain may sign now (ospf_keychain.go)
+			return
+		}
+		if err := conn.Send(dst, pkt); err != nil {
+			o.log.Debug("send", "if", i.ifc.Name, "dst", dst, "err", err)
+		}
 	}
 }
 
@@ -398,7 +416,7 @@ func (i *ospfIface) maxBody() int {
 	if mtu <= 0 {
 		mtu = 1500
 	}
-	mtu -= i.cfg.Auth.trailerLen() // the digest (ospf_keychain.go)
+	mtu -= i.auth().trailerLen() // the digest (ospf_keychain.go)
 	return mtu - 20 - 24
 }
 
@@ -406,6 +424,9 @@ func (i *ospfIface) maxBody() int {
 
 // helloFor and deadFor are the interface's timers: its own, else the process's.
 func (o *OSPF) helloFor(i *ospfIface) time.Duration {
+	if m := i.cfg.HelloMultiplier; m > 0 {
+		return time.Second / time.Duration(m)
+	}
 	if i.cfg.HelloInterval > 0 {
 		return time.Duration(i.cfg.HelloInterval) * time.Second
 	}
@@ -414,6 +435,8 @@ func (o *OSPF) helloFor(i *ospfIface) time.Duration {
 
 func (o *OSPF) deadFor(i *ospfIface) time.Duration {
 	switch {
+	case i.cfg.HelloMultiplier > 0:
+		return time.Second
 	case i.cfg.DeadInterval > 0:
 		return time.Duration(i.cfg.DeadInterval) * time.Second
 	case i.cfg.HelloInterval > 0:
@@ -432,7 +455,6 @@ func (o *OSPF) timers() {
 		if i.passive {
 			continue
 		}
-		dead := o.deadFor(i)
 		for _, n := range i.nbrs {
 			if n.helper && now.After(n.helperUntil) {
 				o.exitHelper(n, "grace period expired")
@@ -441,23 +463,11 @@ func (o *OSPF) timers() {
 		if i.state == "Waiting" && now.After(i.waitEnd) {
 			o.elect(i)
 		}
-		if now.After(i.helloAt) {
-			o.sendHello(i)
-			i.helloAt = now.Add(o.helloFor(i))
-		}
-		for a, n := range i.nbrs {
-			if now.Sub(n.last) > dead && !n.helper {
-				o.log.Warn("neighbor dead", "if", i.ifc.Name, "nbr", u32ToAddr(n.rid), "addr", n.addr)
-				o.nbrDown(n)
-				delete(i.nbrs, a)
-				if !i.noDR() {
-					o.elect(i)
-				}
-				continue
-			}
+		o.helloTimers(i, now) // ospf_ifopts.go
+		for _, n := range i.nbrs {
 			if (n.state == nbrExStart || (n.state == nbrExchange && n.master)) && now.After(n.ddRxmtAt) && n.lastSent != nil {
 				o.send(i, n.addr, ospfDBD, n.lastSent)
-				n.ddRxmtAt = now.Add(rxmtInterval)
+				n.ddRxmtAt = now.Add(i.rxmt())
 			}
 			if (n.state == nbrExchange || n.state == nbrLoading) && len(n.lsReq) > 0 && now.After(n.reqAt) {
 				o.sendLSR(n)
@@ -468,7 +478,7 @@ func (o *OSPF) timers() {
 					ls = append(ls, l)
 				}
 				o.sendLSU(i, n.addr, ls)
-				n.rxmtAt = now.Add(rxmtInterval)
+				n.rxmtAt = now.Add(i.rxmt())
 			}
 		}
 	}
@@ -566,11 +576,12 @@ func (o *OSPF) receive(p ospfRx) {
 	if p.src == i.ifc.Addr {
 		return
 	}
-	data, err := openOSPF(p.data, i.cfg.Auth, i.authSeq)
+	data, err := openOSPF(p.data, i.auth(), i.authSeq)
 	if err != nil {
 		o.log.Debug("drop packet", "if", i.ifc.Name, "src", p.src, "err", err)
 		return
 	}
+	i.noteKey(p.src, p.data[18]) // ospf_ifopts.go
 	h, body, err := parseOSPF(data)
 	if err != nil {
 		o.log.Debug("drop packet", "if", i.ifc.Name, "src", p.src, "err", err)
@@ -610,7 +621,7 @@ func (o *OSPF) recvHello(i *ospfIface, h ospfHeader, body []byte, src netip.Addr
 	if err != nil {
 		return
 	}
-	if hp.HelloInt != uint16(o.helloFor(i)/time.Second) || hp.DeadInt != uint32(o.deadFor(i)/time.Second) {
+	if i.cfg.HelloMultiplier == 0 && hp.HelloInt != uint16(o.helloFor(i)/time.Second) || hp.DeadInt != uint32(o.deadFor(i)/time.Second) {
 		o.log.Debug("hello timer mismatch", "if", i.ifc.Name, "src", src)
 		return
 	}
@@ -700,6 +711,10 @@ func (o *OSPF) setNbrState(n *ospfNbr, st int) {
 	}
 	old := n.state
 	n.state = st
+	n.since, n.changes = time.Now(), n.changes+1
+	if st >= nbrLoading {
+		n.guard.done()
+	}
 	o.log.Info("neighbor state", "if", n.ifc.Name(), "nbr", u32ToAddr(n.rid), "from", nbrStateNames[old], "to", nbrStateNames[st])
 	if old == nbrFull || st == nbrFull {
 		o.dirty = true
@@ -737,6 +752,7 @@ func (o *OSPF) bfdSync(n *ospfNbr) {
 func (o *OSPF) nbrDown(n *ospfNbr) {
 	o.setNbrState(n, nbrDown)
 	o.clearLists(n)
+	delete(n.ifc.rxKey, n.addr)
 }
 
 func (o *OSPF) clearLists(n *ospfNbr) {
@@ -850,7 +866,7 @@ func (o *OSPF) startExStart(n *ospfNbr) {
 	n.ddSeq = uint32(time.Now().UnixNano()>>20) | 1
 	n.lastSent = o.ddBody(n, ddI|ddM|ddMS, nil)
 	o.send(n.ifc, n.addr, ospfDBD, n.lastSent)
-	n.ddRxmtAt = time.Now().Add(rxmtInterval)
+	n.ddRxmtAt = time.Now().Add(n.ifc.rxmt())
 }
 
 func (o *OSPF) ddBody(n *ospfNbr, flags uint8, hdrs [][]byte) []byte {
@@ -916,16 +932,17 @@ func (o *OSPF) sendNextDD(n *ospfNbr) {
 	n.sentLast = flags&ddM == 0
 	n.lastSent = o.ddBody(n, flags, hdrs)
 	o.send(n.ifc, n.addr, ospfDBD, n.lastSent)
-	n.ddRxmtAt = time.Now().Add(rxmtInterval)
+	n.ddRxmtAt = time.Now().Add(n.ifc.rxmt())
 }
 
 func (o *OSPF) seqMismatch(n *ospfNbr, why string) {
 	o.log.Info("db exchange restart", "nbr", u32ToAddr(n.rid), "reason", why)
+	n.guard.failed(time.Now(), n.ifc.rxmt())
 	o.startExStart(n)
 }
 
 func (o *OSPF) recvDBD(n *ospfNbr, b []byte) {
-	if len(b) < 8 {
+	if len(b) < 8 || n.guard.holds(time.Now()) {
 		return
 	}
 	mtu := int(binary.BigEndian.Uint16(b[0:2]))
@@ -1022,6 +1039,9 @@ func (o *OSPF) recvDBD(n *ospfNbr, b []byte) {
 
 func (o *OSPF) processDDHeaders(n *ospfNbr, hdrs []*ospfLSA) bool {
 	for _, h := range hdrs {
+		if h.Type == lsaOpaqueLink && n.ifc.virt != nil {
+			continue // FRR lists its grace LSA on a virtual link, which has no link to be local to
+		}
 		if !validLSAType(h.Type) || !n.ifc.floodsInto(h.lsaKey) && h.Type != lsaNSSA {
 			o.seqMismatch(n, "bad lsa type")
 			return false
@@ -1073,7 +1093,7 @@ func (o *OSPF) sendLSR(n *ospfNbr) {
 	if cnt > 0 {
 		o.send(n.ifc, n.addr, ospfLSR, b)
 	}
-	n.reqAt = time.Now().Add(rxmtInterval)
+	n.reqAt = time.Now().Add(n.ifc.rxmt())
 }
 
 func (o *OSPF) recvLSR(n *ospfNbr, b []byte) {
@@ -1097,7 +1117,7 @@ func (o *OSPF) sendLSU(i *ospfIface, dst netip.Addr, ls []*ospfLSA) {
 		var body []byte
 		cnt := 0
 		for len(ls) > 0 {
-			w := ls[0].wire(1)
+			w := ls[0].wire(i.txDelay())
 			if cnt > 0 && len(body)+len(w) > max {
 				break
 			}
@@ -1136,6 +1156,10 @@ func (o *OSPF) recvLSU(n *ospfNbr, b []byte) {
 		}
 		b = b[used:]
 		l.Area = n.ifc.keyArea(l.Type)
+		if l.Type == lsaOpaqueLink && n.ifc.virt != nil && l.checksumOK() {
+			acks = append(acks, l.header()) // of no use here, but else it is sent again and again
+			continue
+		}
 		if !l.checksumOK() || !validLSAType(l.Type) || !n.ifc.floodsInto(l.lsaKey) {
 			continue
 		}
@@ -1262,7 +1286,7 @@ func (o *OSPF) flood(l *ospfLSA, from *ospfNbr) {
 			}
 			n.rxmt[l.lsaKey] = l
 			if n.rxmtAt.Before(now) {
-				n.rxmtAt = now.Add(rxmtInterval)
+				n.rxmtAt = now.Add(i.rxmt())
 			}
 			added = true
 		}
@@ -1419,6 +1443,9 @@ func (o *OSPF) originateAll() {
 		}
 		want[lsaKey{lsaRouter, o.rid, o.rid, a.id}] = encodeRouterLSA(flags, links)
 		if a.kind == "nssa" {
+			if abr && a.translate == "always" {
+				want[lsaKey{lsaRouter, o.rid, o.rid, a.id}][0] |= 0x10 // Nt: translates whatever its router ID (RFC 3101 3.1)
+			}
 			o.nssaExternals(a, want)
 		}
 	}
@@ -1463,8 +1490,11 @@ func (o *OSPF) nssaExternals(a *ospfArea, want map[lsaKey][]byte) {
 			break
 		}
 	}
-	ids := lsaIDs(slices.Collect(maps.Keys(o.redist)))
+	ids := o.idsFor(lsaNSSA, a.id, slices.Collect(maps.Keys(o.redist)))
 	for p, x := range o.redist {
+		if a.noRedist && o.isABR() {
+			break // no-redistribution (ospf_areaopts.go)
+		}
 		if o.qol.defOrig && p.Bits() == 0 {
 			continue // default-information originate makes a type 5 only, as on IOS
 		}
@@ -1476,8 +1506,8 @@ func (o *OSPF) nssaExternals(a *ospfArea, want map[lsaKey][]byte) {
 	}
 	// an NSSA ABR floods a default into the NSSA: a type 7 default for a plain
 	// NSSA, a type 3 default (see summariesInto) for a totally-NSSA area
-	if (o.isABR() && !a.noSummary) || a.defOrig {
-		want[lsaKey{lsaNSSA, 0, o.rid, a.id}] = encodeExternalLSAFull(0, a.defCost, false, 0)
+	if (o.isABR() && !a.noSummary && !a.noDefault) || a.defOrig {
+		want[lsaKey{lsaNSSA, 0, o.rid, a.id}] = encodeExternalLSAFull(0, a.t7Cost, a.t7Type == 2, 0)
 	}
 }
 
@@ -1591,6 +1621,14 @@ type OSPFNeighborStatus struct {
 	Rxmt      int    `json:"retransmit"`
 	Req       int    `json:"request"`
 	Helper    bool   `json:"graceful_restart_helper,omitempty"` // we keep this neighbor through its restart
+	// "show ip ospf neighbor detail" (ospf_show.go)
+	Area    string `json:"area,omitempty"`
+	DR      string `json:"dr,omitempty"`
+	BDR     string `json:"bdr,omitempty"`
+	Options uint8  `json:"options,omitempty"`
+	Opaque  bool   `json:"opaque,omitempty"`
+	Changes int    `json:"state_changes,omitempty"`
+	Uptime  string `json:"state_uptime,omitempty"`
 }
 
 type OSPFIfaceStatus struct {
@@ -1609,6 +1647,11 @@ type OSPFIfaceStatus struct {
 	Area       string `json:"area,omitempty"`
 	Auth       string `json:"auth,omitempty"`     // ospf_keychain.go
 	LDPSync    string `json:"ldp_sync,omitempty"` // ldp_igp_sync.go
+	Hello      string `json:"hello_interval,omitempty"`
+	Dead       string `json:"dead_interval,omitempty"`
+	Rxmt       string `json:"retransmit_interval,omitempty"`
+	Delay      int    `json:"transmit_delay,omitempty"`
+	Priority   uint8  `json:"priority"`
 }
 
 type OSPFLSAStatus struct {
@@ -1620,6 +1663,8 @@ type OSPFLSAStatus struct {
 	Checksum string `json:"checksum"`
 	Self     bool   `json:"self"`
 	Area     string `json:"area,omitempty"` // empty for AS-scoped LSAs
+	// Interface is where a link-local (type 9) LSA lives.
+	Interface string `json:"interface,omitempty"`
 }
 
 type OSPFAreaStatus struct {
@@ -1640,10 +1685,12 @@ type OSPFStatus struct {
 	ASBR       bool                 `json:"asbr,omitempty"`
 	Areas      []OSPFAreaStatus     `json:"areas,omitempty"`
 	// protocols area: links advertised with the maximum metric, default originated
-	MaxMetric        bool           `json:"max_metric,omitempty"`
-	DefaultOriginate bool           `json:"default_originate,omitempty"`
-	SPF              *OSPFSPFStatus `json:"spf,omitempty"`              // ospf_throttle.go
-	GR               *IGPGRStatus   `json:"graceful_restart,omitempty"` // ospf_gr.go
+	MaxMetric        bool                `json:"max_metric,omitempty"`
+	DefaultOriginate bool                `json:"default_originate,omitempty"`
+	SPF              *OSPFSPFStatus      `json:"spf,omitempty"`              // ospf_throttle.go
+	GR               *IGPGRStatus        `json:"graceful_restart,omitempty"` // ospf_gr.go
+	Summaries        []OSPFSummaryStatus `json:"summaries,omitempty"`        // ospf_show.go
+	VirtualLinks     []OSPFVLinkStatus   `json:"virtual_links,omitempty"`
 }
 
 func (o *OSPF) Status() OSPFStatus {
@@ -1654,7 +1701,11 @@ func (o *OSPF) Status() OSPFStatus {
 		dead := o.deadFor(i)
 		t := i.netTypeName() // ospf_p2mp.go
 		is := OSPFIfaceStatus{Name: i.ifc.Name, Address: netip.PrefixFrom(i.ifc.Addr, i.ifc.Bits).String(), Unnumbered: i.unnum, IfIndex: i.ifc.Index, State: i.state, Type: t, Cost: i.cost, Nbrs: len(i.nbrs), Area: u32ToAddr(i.area).String(),
-			Auth: ospfAuthText(i.cfg.Auth, time.Now().UTC())}
+			Auth: ospfAuthText(i.auth(), time.Now().UTC())}
+		is.Priority = i.prio
+		if !i.passive {
+			is.Hello, is.Dead, is.Rxmt, is.Delay = o.helloFor(i).String(), dead.String(), i.rxmt().String(), i.txDelay()
+		}
 		_, is.LDPSync = o.ldpSyncWanted(i, time.Now()) // ldp_igp_sync.go
 		if i.dr.IsValid() {
 			is.DR = i.dr.String()
@@ -1677,18 +1728,19 @@ func (o *OSPF) Status() OSPFStatus {
 				RouterID: u32ToAddr(n.rid).String(), Address: n.addr.String(), Interface: i.ifc.Name, Priority: n.prio,
 				State: nbrStateNames[n.state], Role: role, DeadIn: (dead - time.Since(n.last)).Round(time.Second).String(),
 				Rxmt: len(n.rxmt), Req: len(n.lsReq), Helper: n.helper,
+				Area: u32ToAddr(i.area).String(), DR: is.DR, BDR: is.BDR, Options: n.options, Opaque: n.opaque, Changes: n.changes,
+				Uptime: time.Since(n.since).Round(time.Second).String(),
 			})
 		}
 		st.Neighbors = append(st.Neighbors, o.nbmaDownStatus(i)...) // ospf_p2mp.go
 	}
 	for _, l := range o.lsdb {
-		st.LSDB = append(st.LSDB, OSPFLSAStatus{Type: l.Type, ID: u32ToAddr(l.ID).String(), Adv: u32ToAddr(l.Adv).String(),
-			Age: l.Age(), Seq: fmt.Sprintf("%08x", uint32(l.Seq)), Checksum: fmt.Sprintf("%04x", l.Checksum), Self: l.Adv == o.rid,
-			Area: map[bool]string{true: "", false: u32ToAddr(l.Area).String()}[l.Type == lsaExternal || l.Type == lsaOpaqueAS]})
+		st.LSDB = append(st.LSDB, o.lsaStatus(l)) // ospf_show.go
 	}
 	st.ABR, st.ASBR = o.isABR(), len(o.redist) > 0
 	st.MaxMetric, st.DefaultOriginate = o.qol.maxMetric, o.qol.defOrig
 	st.GR = o.grStatus()
+	o.extraStatus(&st) // ospf_show.go
 	for id, a := range o.areas {
 		if len(a.ifaces) == 0 {
 			continue

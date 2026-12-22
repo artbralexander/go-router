@@ -26,6 +26,7 @@ func dnsSpec(c *Config) any {
 		FW     any
 		DHCP   []string
 		Pools  []string
+		Hosts  []string
 	}{D: c.DNS, IfVRF: map[string]string{}, Addrs: map[string][]string{}}
 	for _, ic := range c.Interfaces {
 		s.IfVRF[ic.Name] = c.vrfOf(ic.Name)
@@ -47,6 +48,7 @@ func dnsSpec(c *Config) any {
 	}
 	if p, err := compileDNS(c); err == nil {
 		s.DHCP = p.defaultIfs
+		s.Hosts = sortedKeys(p.listHosts)
 		for _, a := range p.defaultAddrs {
 			s.Pools = append(s.Pools, a.String())
 		}

@@ -9,7 +9,7 @@ import (
 
 func TestLSAIDsOfPrefixesSharingAnAddress(t *testing.T) {
 	ps := []netip.Prefix{pfx("10.0.0.0/8"), pfx("10.0.0.0/16"), pfx("10.0.0.0/24"), pfx("192.0.2.0/24"), pfx("0.0.0.0/0")}
-	ids := lsaIDs(ps)
+	ids := lsaIDs(ps, nil)
 	want := map[string]string{"10.0.0.0/24": "10.0.0.0", "10.0.0.0/16": "10.0.255.255", "10.0.0.0/8": "10.255.255.255",
 		"192.0.2.0/24": "192.0.2.0", "0.0.0.0/0": "0.0.0.0"}
 	for p, id := range want {
@@ -18,9 +18,25 @@ func TestLSAIDsOfPrefixesSharingAnAddress(t *testing.T) {
 		}
 	}
 	// a /31 whose two addresses are both taken by host routes has no ID left
-	ids = lsaIDs([]netip.Prefix{pfx("10.0.0.0/31"), pfx("10.0.0.0/32"), pfx("10.0.0.1/32")})
+	ids = lsaIDs([]netip.Prefix{pfx("10.0.0.0/31"), pfx("10.0.0.0/32"), pfx("10.0.0.1/32")}, nil)
 	if _, ok := ids[pfx("10.0.0.0/31")]; ok || len(ids) != 2 {
 		t.Errorf("/31: %v", ids)
+	}
+}
+
+// An ID is not passed from one prefix to another while the first LSA is out there.
+func TestLSAIDsKeepAndAvoidLiveOnes(t *testing.T) {
+	id := func(s string) uint32 { return addrToU32(ip(s)) }
+	live := map[uint32]netip.Prefix{id("192.0.2.0"): pfx("192.0.2.0/26"), id("10.255.255.255"): pfx("10.0.0.0/8"), id("198.51.100.0"): pfx("198.51.100.0/24")}
+	ids := lsaIDs([]netip.Prefix{pfx("192.0.2.0/24"), pfx("10.0.0.0/8"), pfx("198.51.100.0/32")}, live)
+	for p, want := range map[string]string{
+		"192.0.2.0/24":    "192.0.2.255",    // the /26 it replaces has the address
+		"10.0.0.0/8":      "10.255.255.255", // keeps what it has
+		"198.51.100.0/32": "198.51.100.0",   // a host route has no other ID
+	} {
+		if got := ids[pfx(p)]; got != id(want) {
+			t.Errorf("%s: %v, want %s", p, u32ToAddr(got), want)
+		}
 	}
 }
 
