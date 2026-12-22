@@ -371,7 +371,7 @@ func eigrpClearNode(v6 bool) *cliNode {
 		if v6 {
 			path = "/api/eigrp6/clear"
 		}
-		if len(a) > 0 && a[len(a)-1] != c.vrf {
+		if len(a) > 0 {
 			key := "interface"
 			if _, err := netip.ParseAddr(a[len(a)-1]); err == nil {
 				key = "neighbor"

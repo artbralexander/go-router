@@ -47,6 +47,8 @@ func wireSeeds(t testing.TB) map[string][][]byte {
 		"ospf3 external": {encodeExternal6LSA(prefixes[1], 20, true, ip("2001:db8::9"))}, "ospf3 asbr": {encodeInterRtr6LSA(0x13, 10, 5)},
 		"rip": {encodeRIP(ripResponse, 2, []ripRTE{{Prefix: v4[0], Metric: 2, NextHop: ip("10.0.0.2")}, {Prefix: v4[1], Metric: 3}}, ripSign{Type: ripAuthMD5, KeyID: 1, Key: "k"}),
 			encodeRIP(ripResponse, 1, []ripRTE{{Prefix: v4[0], Metric: 2}}, ripSign{}), encodeRIPWholeRequest(2, ripSign{Type: ripAuthText, Key: "k"})},
+		"eigrp":       eigrpSeeds(false),
+		"eigrp6":      eigrpSeeds(true),
 		"ripng":       {encodeRIPng(ripResponse, []ripRTE{{Prefix: prefixes[0], Metric: 2}, {Prefix: prefixes[1], Metric: 3, NextHop: ip("fe80::2")}}), encodeRIPngWholeRequest()},
 		"dns message": {dns, answer}, "dns records": {answer}, "dns question": {dns}, "mdns": {answer},
 		"dhcp":  {(&dhcpPacket{Op: 1, XID: 1, CHAddr: mustMAC("02:00:00:00:00:01")}).encode()},
@@ -195,4 +197,13 @@ func TestTryParserNotices(t *testing.T) {
 			t.Errorf("%s: a panic is not told from a good run", name)
 		}
 	}
+}
+
+func eigrpSeeds(v6 bool) (out [][]byte) {
+	for _, r := range eigrpRouteSamples(v6) {
+		for _, wide := range []bool{false, true} {
+			out = append(out, encodeEIGRP(eigrpUpdate, 0, 5, 6, 100, encodeERoute(r, wide), eigrpSign{Type: eigrpAuthSHA, Key: "k", Src: netip.MustParseAddr("192.0.2.1")}))
+		}
+	}
+	return append(out, encodeEIGRP(eigrpHello, 0, 0, 0, 100, eigrpParamTLV([6]uint8{1, 0, 1}, 15), eigrpSign{Type: eigrpAuthMD5, KeyID: 1, Key: "k"}))
 }

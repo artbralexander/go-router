@@ -131,6 +131,7 @@ func TestRecoverInput(t *testing.T) {
 func wireParsers() map[string]func([]byte) {
 	return map[string]func([]byte){
 		"rip": func(b []byte) { parseRIP(b) }, "ripng": func(b []byte) { parseRIPng(b) },
+		"eigrp": func(b []byte) { parseEIGRP(b, false) }, "eigrp6": func(b []byte) { parseEIGRP(b, true) },
 		"bfd": func(b []byte) { parseBFD(b) }, "bgp open": func(b []byte) { decodeOpen(b) },
 		"bgp update":         func(b []byte) { decodeUpdateAP(b, true, nil) },
 		"kernel route event": func(b []byte) { parseKernelEvent(rtmDelRoute, b) },

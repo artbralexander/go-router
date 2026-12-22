@@ -292,9 +292,9 @@ func addEIGRPGrammar(g map[string]*cliNode) {
 
 	// one mode serves both families; what does not fit is refused by the validation
 	both := func(f func(bool) []*cliNode) []*cliNode {
-		out := f(false)
+		out, done := f(false), map[[2]*cliNode]bool{}
 		for _, n := range f(true) {
-			mergeNode(&out, n)
+			mergeNode(&out, n, done)
 		}
 		return out
 	}
@@ -312,11 +312,15 @@ func addEIGRPGrammar(g map[string]*cliNode) {
 }
 
 // mergeNode adds n to a list of nodes, or its children to the node of the same word.
-func mergeNode(l *[]*cliNode, n *cliNode) {
+// done holds the pairs under way: options that may follow each other make a circle.
+func mergeNode(l *[]*cliNode, n *cliNode, done map[[2]*cliNode]bool) {
 	for _, have := range *l {
 		if have.word == n.word && have.param == n.param {
-			for _, c := range n.children {
-				mergeNode(&have.children, c)
+			if k := [2]*cliNode{have, n}; !done[k] {
+				done[k] = true
+				for _, c := range n.children {
+					mergeNode(&have.children, c, done)
+				}
 			}
 			return
 		}
