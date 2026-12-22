@@ -15,7 +15,10 @@ master, before it takes the virtual addresses. The connections continue with the
 outside address and port; the lab (below) shows a long-lived TCP connection and a UDP flow
 surviving a planned and an unexpected failover without a reset.
 
-The code is in [ctsync.go](../ctsync.go) (model, validation, engine),
+**[Configuration synchronisation](#configuration-synchronisation)** keeps the shared parts of
+both routers' configurations equal.
+
+The code of conntrack synchronisation is in [ctsync.go](../ctsync.go) (model, validation, engine),
 [ctsync_msg.go](../ctsync_msg.go) (wire format and ctnetlink messages),
 [ctsync_linux.go](../ctsync_linux.go) (sockets), [ctsync_unit.go](../ctsync_unit.go) (unit,
 VRRP hooks, API), [vrrp_ha.go](../vrrp_ha.go) (VRRP additions), [ios_ha.go](../ios_ha.go)
@@ -237,6 +240,185 @@ API: `GET /api/redundancy`, `GET /api/conntrack/sync`, `GET /api/conntrack/sync/
 - The commit runs before the takeover: tens of thousands of connections delay it by the
   time ctnetlink needs to create them (about 20-50 us each).
 
+## Configuration synchronisation
+
+Both routers of a pair need the same firewall, NAT, DHCP and policy configuration, or a
+failover changes what the network does. **Configuration synchronisation** copies the shared
+sections of the configuration from the router that is the source to the other, whenever they
+change. What belongs to one router (host name, addresses, router ID, VRRP priority, keys,
+certificates) is never copied. It is off until configured, and independent of conntrack
+synchronisation; the two can share the link.
+
+The code is in [cfgsync.go](../cfgsync.go) (model, sections, taking a configuration apart and
+merging), [cfgsync_store.go](../cfgsync_store.go) (what a router remembers, comparison),
+[cfgsync_run.go](../cfgsync_run.go) (the engine), [cfgsync_net.go](../cfgsync_net.go) (TLS),
+[cfgsync_unit.go](../cfgsync_unit.go) (unit, hooks, API),
+[ios_cfgsync.go](../ios_cfgsync.go) and [cli_cfgsync.go](../cli_cfgsync.go).
+
+### Example
+
+On both routers (r2: `peer 10.255.0.1`, the same key):
+
+```
+redundancy
+ config sync interface sync peer 10.255.0.2
+ config sync key 8f0c2be1d7a94c3e5b6d            ! make one: openssl rand -hex 24
+ config sync source vrrp-master group LAN        ! optional: default is any VRRP group
+```
+
+If only one of them has shared configuration so far, it is copied when that router is the
+source. If both have, and it differs, nothing is copied until you choose:
+
+```
+r1# show redundancy config-sync diff
+r1# redundancy config-sync push dry-run
+r1# redundancy config-sync push force
+```
+
+### Commands
+
+Under `redundancy` (an extension; IOS has no equivalent between two routers):
+
+| Command | Meaning | Default |
+|---|---|---|
+| `config sync interface IFNAME peer A.B.C.D\|X:X::X` | The link and the other router's address on it. The sockets are bound to the interface, so the link works in the interface's VRF | required |
+| `config sync key WORD` | 16-128 characters, the same on both routers. Hidden like every secret | required |
+| `config sync port <1-65535>` | TCP port | 3781 |
+| `config sync source vrrp-master [group WORD]` | The source is the router that is VRRP master, of any group or of a VRRP `sync-group` | this |
+| `config sync source local`, `config sync source peer` | A fixed source: `local` on the router you configure, `peer` on the other | - |
+| `config sync include SECTION` | Also synchronise a section that is not by default | - |
+| `config sync exclude SECTION` | Do not synchronise a section that is by default | - |
+| `config sync manual` | Compare only; copy with the commands below | off |
+
+A section is synchronised only if both routers have it in their list; the receiver decides
+for itself what it accepts. Lines can be typed in any order: until the interface, the peer
+and the key are there (and a VRRP group for `vrrp-master`), the state is `INCOMPLETE` with
+the reason. JSON: `redundancy.config_sync` (`interface`, `peer`, `key`, `port`, `source`,
+`group`, `include`, `exclude`, `manual`).
+
+| Exec command | What it does |
+|---|---|
+| `redundancy config-sync push` | Copy this router's shared sections to the peer now, whoever is the source |
+| `redundancy config-sync pull` | Copy the peer's to this router |
+| `... section SECTION` | Only that section |
+| `... dry-run` | The receiving router validates the change and answers what it would change (lines and units); nothing is applied |
+| `... force` | Also where it overwrites something that was only configured on the receiving router. Without it such a copy is refused and names the sections |
+| `show redundancy config-sync` | State and reason, source, link, peer and version, last sync, per section whether it is synchronised (and if not, why), its state, whether it is saved on both, the last events |
+| `show redundancy config-sync diff [SECTION]` | `-` lines are only here, `+` lines only on the peer |
+| `clear redundancy config-sync` | Forget the history: the routers are compared from scratch, as at the first contact |
+
+API: `GET /api/redundancy/config-sync`, `GET /api/redundancy/config-sync/diff?section=`,
+`POST /api/redundancy/config-sync/push` and `/pull` (`section=`, `force=1`, `dry-run=1`),
+`POST /api/redundancy/config-sync/clear`.
+
+### Sections
+
+| Section | By default | Contents |
+|---|---|---|
+| `access-lists` | yes | IP, IPv6 and MAC access lists, time ranges |
+| `object-groups` | yes | Object groups |
+| `firewall` | yes | `firewall`, zones, zone pairs, inspect class, policy and parameter maps, `ip conntrack exclude` |
+| `nat` | yes | `ip nat`, `nat source`, `nat66`, `nat64` statements and pools |
+| `qos` | yes | Class maps and policy maps |
+| `policy` | yes | Route maps, prefix lists, community and AS path lists, local policy routing |
+| `dhcp` | yes | DHCP and DHCPv6 pools and options, `ip forward-protocol` |
+| `dns` | yes | `ip dns` (not `ip dns listen`), `ip host`, `ip domain`, `ip name-server` |
+| `users` | yes | `username` |
+| `interface-policy` | yes | On interfaces that both routers have configured under the same name: `ip access-group`, `ipv6 traffic-filter`, `mac access-group`, `ip nat`, `nat66`, `nat64`, `zone-member`, `firewall`, `service-policy`, `ip policy`, `ip verify`, `ip helper-address`, `ip tcp adjust-mss`, `ip dns` |
+| `aaa` | no | AAA, RADIUS, TACACS+ |
+| `automation` | no | Event manager applets, kron |
+| `bgp` | no | `router bgp`, without `bgp router-id` and `bgp cluster-id` |
+| `logging` | no | `logging`, `service timestamps` |
+| `management` | no | Lines, banners, login protection, `ip ssh` without its listen addresses and VRFs |
+| `mdns` | no | mDNS service lists |
+| `monitoring` | no | SNMP, flow export, sFlow |
+| `static-routes` | no | `ip route`, `ipv6 route` |
+| `time` | no | NTP, time zone |
+| `tracking` | no | `ip sla`, `track` |
+| `vrf` | no | VRF definitions without the route distinguisher |
+| everything else | never | Host name, router ID, interfaces and their addresses, VRRP, IGPs, MPLS, `redundancy`, certificates, key chains, WireGuard, dataplane, web listener, sysctls, archive, uplinks |
+
+- Interface names in the shared sections (`ip nat inside source list 1 interface wan
+  overload`) mean the same interface on both: give the interfaces of both routers the same
+  names. An interface only one router has is listed and left alone.
+- A shared section may refer to one that is not shared (a NAT statement `vrf red`, a route
+  map with `track 3`, a policy with a VRF). The peer then needs that part by hand, or the
+  section has to be included; otherwise it refuses the change and says what is missing.
+- SSH users need `ip ssh server` on both routers, web users `ip http server`.
+- The DHCP server has no failover protocol: with `dhcp` synchronised, both routers answer
+  on the LAN, each with its own leases. Exclude `dhcp` and give each router its own range,
+  if two servers with the same pool are not what you want.
+
+### Who changed what
+
+Each router remembers, per section, the text both last agreed on, with a number that grows
+with each synchronisation, in `<configuration file>.config-sync` (mode 0600). Comparing
+"changed since" on both sides tells what to do without comparing clocks:
+
+| Situation | What happens |
+|---|---|
+| Changed on the source only | Copied, about two seconds after the last line was typed |
+| Changed on the other router only | Kept there and reported (`changed on the router that is not the source`), never overwritten. Entering `configure terminal` there prints a warning. When that router becomes master its change is copied |
+| Changed on both (a split, or an edit on the backup) | Conflict: that section is left alone on both and reported. Other sections continue |
+| Changed on the master of the time, while the other was away | Copied when it returns, even if mastership went back first |
+| Never synchronised and different | As a conflict, unless the receiver has nothing in that section |
+| Both routers are the source (both master, or both `source local`) | Nothing is copied |
+| A router restarted without `write memory` and lost a change that was already copied | With `vrrp-master` it gets the change back from the peer. With a fixed source nothing is copied until you choose, because the restart may have been meant to undo it |
+
+You solve a conflict with `push` or `pull`, for all sections or one. What `force`
+overwrites stays in the archive of the router it was overwritten on.
+
+### How a change is applied
+
+- The receiver puts the sections in the place of its own, validates the result as any
+  configuration and checks that nothing else changed. A transfer is applied whole or not at
+  all, through the reconciler, so only what differs is touched: running connections and
+  sessions stay.
+- It is a normal change there: a revision with source `config-sync` and the user and
+  revision of the origin (`show archive`), and rollback works. A rollback on the receiver
+  is a change on the router that is not the source: it stays, and is reported.
+- **Confirmed commits.** While a commit is on trial on either router, nothing is copied
+  (state `HELD`). The change goes to the peer when it is confirmed, and never if it is
+  rolled back.
+- **Locks.** If somebody holds the configuration lock on the receiver, the copy waits
+  (`WAITING`) and is tried again.
+- **Saving.** A change is saved on the receiver when it is saved on the source: `write
+  memory` on the source saves the shared sections on both. Only those are written to the
+  receiver's startup configuration; its own unsaved changes stay unsaved.
+- **Refused changes.** If the change does not validate or does not start on the receiver,
+  the receiver keeps running what it ran, the source keeps its change, and the state is
+  `REFUSED` with the reason. It is tried again when either configuration changes, or with
+  `push`.
+- **Different versions.** Synchronisation works between versions. A section with a line the
+  other version cannot read, or would write differently, is refused with the line and both
+  version numbers; the other sections are copied. It follows by itself after the upgrade.
+
+### Security
+
+- TLS 1.3 with authentication of both ends. The key pair both use is derived from `config
+  sync key` (PBKDF2, 600000 rounds, to an Ed25519 key), so there are no certificates to
+  manage or renew, and clocks do not matter. A router with another key sees nothing. Every
+  connection has fresh keys, so a recorded one can neither be decrypted later nor replayed.
+- Use a long random key. Someone who can connect as the peer address can try guesses
+  offline against the certificate; the key derivation only makes that slow.
+- The port accepts connections from the peer address on the sync interface only, eight at a
+  time, and at most 4 MB per message. With `input-policy drop` or zones the firewall rule is
+  added by itself.
+- The receiver refuses sections it does not synchronise, and lines that do not belong to
+  the section they were sent in. So the peer can never change `redundancy`, interfaces,
+  keys or anything else that is local. But it can change what is shared, `users` included:
+  whoever controls one router controls the shared part of the other. Exclude `users` if
+  that is not acceptable.
+- `diff` and `dry-run` hide secrets.
+
+### Limits
+
+- Two routers. Removing an interface or a VRF that only the receiver has is up to you.
+- On VPP the sync interface stays in the kernel (reason `config sync`); the sections are
+  configuration, so they work with either dataplane, also when the routers differ in it.
+- Comparison is per section (per interface for `interface-policy`), not per line: two edits
+  in the same section on both sides are a conflict even if they do not overlap.
+
 ## Lab
 
 `bash lab/ha/verify.sh` (in your private Docker daemon; about 2 minutes) builds
@@ -255,6 +437,15 @@ and the peer counts its restart (its LAN group waits out `vrrp delay reload` fir
 VRRP and by the sync link, and its end too. `VRFS=default` or `VRFS=red` runs one pass,
 `HOLD=start|planned|unexpected|end` keeps the lab running at that point.
 
+Then [lab/ha/config.sh](../lab/ha/config.sh) runs configuration synchronisation between two
+routers, with the link in the global table and in a VRF: the first copy to an empty r2, the
+link's traffic captured and searched for clear text, a change on the master with a
+connection through the pair and one to the backup itself, `write memory`, confirmed commits
+(confirmed and rolled back), a failover and a change on the new master, a split with a
+conflict (diff, refused push, dry run, pull), a change that does not start on the peer, a
+peer built without one command, the peer killed at different points of a sync, another key, and
+removal. `VRFS=none` runs only this part, `CONFIG=0` leaves it out.
+
 ## Troubleshooting
 
 | Symptom | Check |
@@ -266,3 +457,9 @@ VRRP and by the sync link, and its end too. `VRFS=default` or `VRFS=red` runs on
 | `SPLIT BRAIN` | Both routers are master: `show vrrp` (advertisements received), a filter or one-way link between them; `show redundancy` lists the transitions |
 | `Kernel event overflows` grows | The kernel dropped events (a burst of new connections): each overflow sends a bulk; nothing to do unless it is constant |
 | A router takes over at boot before it has the table | Add `vrrp delay reload N` to its VRRP interfaces |
+| `show redundancy config-sync` says `PEER-DOWN` | The reason is on the next line. `does not answer`: is `config sync` configured on the peer with this router's address as `peer`, the same port, the link up? A connection from another address than `peer` is closed without an answer. `another "config sync key"`: the keys differ |
+| `CONFLICT` | Both routers have something the other does not. `show redundancy config-sync diff`, then `push` or `pull` with `section NAME` and `force` |
+| `REFUSED` | The peer could not read, validate or start the change; the reason names the section. Fix it on either router, exclude the section, or upgrade the older router; `redundancy config-sync push` tries again at once |
+| `HELD` | A confirmed commit waits for `configure confirm` on one of the routers |
+| A section is `no: not synchronised on the peer` | `config sync include`/`exclude` differ between the routers |
+| `the peer has this router's own identity` | One router's disk is a copy of the other's: `clear redundancy config-sync` on one of them |

@@ -204,6 +204,9 @@ See [multi-wan.md](multi-wan.md) and [vrrp.md](vrrp.md).
 | `show vrrp interface WORD brief` | The same, one line per group |
 | `show vrrp vrf NAME [brief\|detail]` | The groups in a VRF |
 | `show redundancy` | HA summary ([ha.md](ha.md)): per VRRP group state, since when, sync group and flags (split brain); sync groups as a whole; VRRP delays; conntrack sync role, peer, cache and last commit; the last 32 state changes; `GET /api/redundancy` |
+| `show redundancy config-sync` | Configuration synchronisation ([ha.md](ha.md#configuration-synchronisation)): state and reason, source, link, peer and its version, last sync, each section (synchronised or why not, state, saved on both), last events; `GET /api/redundancy/config-sync` |
+| `show redundancy config-sync diff` | What differs between the routers in the synchronised sections: `-` only here, `+` only on the peer; `GET /api/redundancy/config-sync/diff` |
+| `show redundancy config-sync diff SECTION` | The same for one section (`?section=`) |
 | `show conntrack sync` | Conntrack synchronisation: link, transport, port, this node's role, the peer (node, address, role, last heard), whether a whole table arrived, cache size, last bulk transfers, split brain, last commit, counters; `GET /api/conntrack/sync` |
 | `show conntrack sync statistics` | The counters: messages and entries both ways, send errors, authentication failures, malformed, stale, duplicates or replays, lost messages, bulk requests and transfers, kernel event overflows, peer restarts, split brains, commits, local events not synchronised |
 | `show conntrack sync cache` | The peer's connections this router would commit at a takeover, with zone, VRF and mark; `GET /api/conntrack/sync/cache` |
@@ -697,6 +700,9 @@ NAT and connection tracking clear commands ([nat.md](nat.md#clearing)):
 | `clear object-group WORD [ADDRESS]` | Remove every learned address, or one, from a dynamic object group; `POST /api/object-groups/clear?name=WORD[&address=A]` |
 | `clear conntrack FILTERS` | Delete the connections the `show conntrack` filters select, translated or not |
 | `clear conntrack all` | Empty the connection table |
+| `redundancy config-sync push [section NAME] [dry-run\|force]` | Copy this router's shared configuration to the HA peer now; `POST /api/redundancy/config-sync/push` |
+| `redundancy config-sync pull [section NAME] [dry-run\|force]` | Copy the peer's to this router; `POST /api/redundancy/config-sync/pull` |
+| `clear redundancy config-sync` | Forget what was synchronised and compare the routers from scratch; `POST /api/redundancy/config-sync/clear` |
 | `clear conntrack sync` | Drop the conntrack synchronisation cache and request the peer's whole table ([ha.md](ha.md)); `POST /api/conntrack/sync/clear` |
 | `clear conntrack sync statistics` | Reset the synchronisation counters (`?what=statistics`) |
 
@@ -929,6 +935,12 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/ra` | Router advertisement status, or 404 when unconfigured; `managed` and `other` are the M and O flags |
 | `/api/firewall` | Firewall, NAT and port-forward state |
 | `/api/redundancy` | HA summary: `vrrp` (as `/api/vrrp`), `sync_groups` (`name`, `state`, `members`), `conntrack_sync` (as below), `vrrp_delays`, `boot_time`, `transitions` (`time`, `interface`, `id`, `family`, `vrf`, `from`, `to`, `reason`) |
+| `/api/redundancy/config-sync` | Configuration synchronisation: `state` (`in-sync`, `pending`, `held`, `waiting`, `conflict`, `refused`, `manual`, `peer-down`, `incomplete`), `detail`, `interface`, `vrf`, `peer`, `port`, `source`, `is_source`, `peer_up`, `peer_host`, `peer_version`, `peer_error`, `last_sync`, `sections[]` (`name`, `synchronised`, `why`, `status`, `saved`, `peer_saved`, `items`), `auth_failures`, `events[]`; 404 when unconfigured |
+| `/api/redundancy/config-sync/diff` | `GET ?section=NAME`: `diff`, the differing lines, secrets hidden (asks the peer) |
+| `/api/redundancy/config-sync/push` | `POST ?section=NAME&force=1&dry-run=1`: copy to the peer; answers `items`, `diff`, `changes`, `revision`, `saved`. 409 when it would overwrite something without `force`, when a confirmed commit is on trial, or when the receiver refused it (`kind`, `error`); 502 when the peer does not answer |
+| `/api/redundancy/config-sync/pull` | `POST`, the same options: copy from the peer |
+| `/api/redundancy/config-sync/clear` | `POST`: forget the history |
+| `/v1/` (TCP 3781 on the sync link, not on the API) | What the two routers of an HA pair say to each other: `state`, `apply`, `get`, `save`. TLS with the shared key on both ends, only for the configured peer ([ha.md](ha.md#security-1)) |
 | `/api/conntrack/sync` | Conntrack synchronisation: `interface`, `vrf`, `transport`, `port`, `group`, `error`, `node`, `master`, `peer_state`, `peer_node`, `peer_address`, `peer_master`, `peer_last_heard`, `synced`, `cache_entries`, `split_brain`, `resync_interval`, `last_bulk_received`, `last_bulk_sent`, `statistics`, `last_commit` (`at`, `entries`, `created`, `updated`, `failed`, `duration_ms`, `error`); 404 when not configured |
 | `/api/conntrack/sync/cache` | The synchronisation cache, as `/api/conntrack` entries |
 | `/api/conntrack/sync/clear` | POST: drop the cache and request a bulk transfer; `?what=statistics` resets the counters |

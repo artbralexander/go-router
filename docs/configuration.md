@@ -967,6 +967,25 @@ interface's own address. JSON: `redundancy` with `conntrack_sync` (`interface`, 
 `group`, `key`, `port`, `resync_interval`, `purge_timeout`, `mark_mask`, `ignore`) and
 `vrrp_delays[]` (`interface`, `minimum`, `reload`).
 
+## Configuration synchronisation (HA pairs)
+
+The shared parts of the configuration are copied from the VRRP master (or a fixed source) to
+the other router. Sections, conflicts and security: [ha.md](ha.md#configuration-synchronisation).
+
+```
+redundancy
+ config sync interface sync peer 10.255.0.2      ! required; the interface's VRF is used
+ config sync key 8f0c2be1d7a94c3e5b6d            ! required, 16-128 characters, same on both
+ config sync port 3781                           ! TCP, default
+ config sync source vrrp-master group LAN        ! default: the master of any VRRP group; or: local, peer
+ config sync include static-routes               ! a section that is not synchronised by default
+ config sync exclude users                       ! a section that is
+ config sync manual                              ! copy only with "redundancy config-sync push|pull"
+```
+
+JSON: `redundancy.config_sync` (`interface`, `peer`, `key`, `port`, `source` (`local`,
+`peer`, or unset for the VRRP master), `group`, `include`, `exclude`, `manual`).
+
 ## Administrative distances
 
 The RIB of each VRF selects one route per prefix by distance. The lowest distance wins.
