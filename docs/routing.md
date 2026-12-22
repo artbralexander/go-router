@@ -275,6 +275,8 @@ sourced multicast route in the lab, so that direction is covered by unit tests o
   A neighbor configured for an address in the range replaces the dynamic one, and its
   session is made again. A group may hold neighbors of both families: an `update-source`
   address applies to those of its own family, and the others use the default source.
+  `no neighbor NAME peer-group` removes the group with all its lines, its listen ranges
+  and the memberships; a member keeps the settings of its own.
 - **Peer templates** ([bgp_template.go](../bgp_template.go)): `template peer-session` and
   `template peer-policy`, inherited with `neighbor X inherit peer-session|peer-policy NAME`,
   are resolved into each neighbor in the same merge as peer groups: the neighbor's own

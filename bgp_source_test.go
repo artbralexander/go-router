@@ -117,3 +117,13 @@ func TestBGPStaticNeighborReplacesDynamic(t *testing.T) {
 	}
 	waitFor(t, 15*time.Second, "the static session", up)
 }
+
+// "no neighbor G peer-group" takes the group's lines and what refers to it along.
+func TestCLINoPeerGroupRemovesTheGroup(t *testing.T) {
+	e := newE2ERig(t, "router-id 1.1.1.1\nrouter bgp 65000\n neighbor G peer-group\n neighbor G remote-as 65001\n neighbor G2 peer-group\n neighbor G2 remote-as 65002\n neighbor 192.0.2.2 peer-group G\n bgp listen range 192.0.2.0/24 peer-group G\n address-family ipv6 unicast\n  neighbor G activate\n  neighbor G2 activate\n")
+	e.mustApply(t, "router bgp 65000", "no neighbor G peer-group", "end")
+	bg := e.r.config().BGP
+	if _, ok := bg.PeerGroups["G"]; ok || len(bg.Neighbors) != 0 || len(bg.ListenRanges) != 0 || len(bg.PeerGroups) != 1 {
+		t.Fatalf("groups %v, neighbors %v, ranges %v", bg.PeerGroups, bg.Neighbors, bg.ListenRanges)
+	}
+}

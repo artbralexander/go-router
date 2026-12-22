@@ -11,6 +11,25 @@ import (
 // the "no" a silent no-op. Removing a routing process also takes its interface
 // statements with it, as IOS does.
 func (s *cfgSession) negateCascade(canon []string) {
+	// any other line of a peer group, and any line that uses it, defines the group again
+	if len(canon) == 3 && canon[0] == "neighbor" && canon[2] == "peer-group" && s.mode() == modeBGP && len(s.stack) > 0 {
+		var drop func(l *cfgLine)
+		drop = func(l *cfgLine) {
+			l.children = slices.DeleteFunc(l.children, func(c *cfgLine) bool {
+				f := strings.Fields(c.text)
+				if strings.HasPrefix(c.text, "no neighbor "+canon[1]+" ") {
+					return true
+				}
+				return strings.HasPrefix(c.text, "neighbor "+canon[1]+" ") ||
+					len(f) >= 4 && f[len(f)-2] == "peer-group" && f[len(f)-1] == canon[1] && (f[0] == "neighbor" || f[0] == "bgp")
+			})
+			for _, c := range l.children {
+				drop(c)
+			}
+		}
+		drop(s.stack[len(s.stack)-1])
+		return
+	}
 	if s.mode() != modeGlobal || len(canon) < 2 {
 		return
 	}
