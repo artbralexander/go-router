@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"runtime"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -34,9 +35,15 @@ func (r *Router) wantIfaces(c *Config) map[string]appliedIface {
 	return out
 }
 
-// staleAddresses lists what was set on an interface and is no longer wanted there.
+// staleAddresses lists what was set on an interface and is no longer wanted there. The
+// kernel's primary address is the first one it was given, so with a new IPv4 primary the
+// secondaries that stay are taken off too and set again behind it, as after a boot.
+// (Without promote_secondaries Linux drops those of the primary's subnet in any case.)
 func staleAddresses(had, now appliedIface) []string {
-	return slices.DeleteFunc(slices.Clone(had.Addrs), func(a string) bool { return slices.Contains(now.Addrs, a) })
+	moved := primaryAddr(had.Addrs) != primaryAddr(now.Addrs)
+	return slices.DeleteFunc(slices.Clone(had.Addrs), func(a string) bool {
+		return slices.Contains(now.Addrs, a) && !(moved && !strings.Contains(a, ":"))
+	})
 }
 
 // applyIfaces adds and removes exactly the addresses and VRF memberships that differ

@@ -613,6 +613,9 @@ func (s *cfgSession) set(line string) {
 		if lt == text && l.text == text {
 			return // already configured
 		}
+		if s.mode() == modeIf && promotes(canon, l.text) {
+			continue // the secondary becomes the primary (addresses.go)
+		}
 		if l.text == "no "+text && n.neg {
 			continue // "no X" was the setting: X replaces it
 		}

@@ -660,6 +660,10 @@ MSYS_NO_PATHCONV=1 docker run --rm --privileged -v "$(pwd -W)/lab:/lab:ro" \
   --entrypoint sh bgplab-gorouter /lab/loopback.sh
 ```
 
+`lab/secondary-addr.sh` runs in the same way (under a minute). It changes, promotes and
+removes primary and secondary addresses on a loopback and a LAN port and compares the
+kernel's addresses and their order, with `promote_secondaries` off and on.
+
 ## Interfaces lab
 
 `lab/interfaces/verify.sh` checks the interface settings of [interfaces.md](interfaces.md)
