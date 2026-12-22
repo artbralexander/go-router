@@ -98,6 +98,8 @@ type Config struct {
 
 	// layer 2: switchport port-security (portsec.go)
 	PortSecurity []PortSecurityConf `json:"port_security,omitempty"`
+	// layer 2: DHCP snooping, ARP inspection, source guard, RA guard (languard_config.go)
+	LANGuard *LANGuardConfig `json:"lan_guard,omitempty"`
 	// monitoring: sFlow agent (sflow.go)
 	SFlow *SFlowConfig `json:"sflow,omitempty"`
 
@@ -837,6 +839,9 @@ func (c *Config) validateServices() error {
 		return err
 	}
 	if err := validatePortSecurity(c); err != nil { // layer 2: port security (portsec.go)
+		return err
+	}
+	if err := validateLANGuard(c); err != nil { // layer 2: LAN guard (languard_config.go)
 		return err
 	}
 	if err := c.SFlow.validate(c); err != nil { // monitoring: sFlow (sflow.go)
