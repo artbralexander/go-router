@@ -15,7 +15,7 @@ check() { local n=$1; shift; if "$@" >/dev/null 2>&1; then echo "  PASS  $n"; pa
 wait_for() { local t=$1 n=$2 e; shift 2; e=$((SECONDS+t)); while :; do "$@" >/dev/null 2>&1 && { echo "  PASS  $n"; pass=$((pass+1)); return; }; [ $SECONDS -ge $e ] && break; sleep 1; done; echo "  FAIL  $n"; fail=$((fail+1)); }
 no() { ! "$@"; }
 go() { docker exec ve-go bgprouter cli -c "$1"; }
-conf() { local r=$1; shift; { echo "configure terminal"; for l in "$@"; do echo "$l"; done; echo end; } | docker exec -i "$r" bgprouter cli >/dev/null; }
+conf() { local r=$1; shift; { echo "configure terminal"; for l in "$@"; do echo "$l"; done; echo end; } | docker exec -i "$r" bgprouter cli | grep "rejected\|Invalid"; }
 # has ROUTER RD PREFIX RT: the router's own table has the route with that route target
 has() {
 	local f=4 d; [[ $3 == *:* ]] && f=6
@@ -85,7 +85,8 @@ echo "== VRFs and sessions that go and return =="
 conf ve-go "vrf definition blue" "rd 65000:2" "route-target both 65000:1" "exit" "interface Loopback20" "vrf forwarding blue" "ip address 192.0.2.1 255.255.255.255" "exit" \
 	"router bgp 65000" "address-family ipv4 vrf blue" "redistribute connected"
 for r in ve-all ve-pe ve-rtc; do wait_for 30 "$r: the same prefix with the second VRF's RD" has $r 65000:2 192.0.2.1/32 65000:1; done
-conf ve-go "no interface Loopback20" "no vrf definition blue"
+conf ve-go "no interface Loopback20" "router bgp 65000" "no address-family ipv4 vrf blue" "exit" "no vrf definition blue"
+check "vrf blue is gone" no sh -c 'docker exec ve-go bgprouter cli -c "show running-config" | grep -q "vrf definition blue"'
 for r in ve-all ve-pe ve-rtc; do wait_for 30 "$r: VRF removed, route withdrawn" lacks $r 65000:2 192.0.2.1/32 65000:1; done
 docker compose restart all pe rtc >/dev/null 2>&1
 wait_for 120 "neighbors restarted: sessions return" up
