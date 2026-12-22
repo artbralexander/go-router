@@ -4,7 +4,7 @@
 #   net  203.0.113.80   the internet: Pebble (14000; 14001 wants an external account)
 #        203.0.113.53   and BIND, primary of example.net
 #        198.51.100.80  the same, behind the router's VRF red
-#   router wan0 203.0.113.2 (ip nat outside, input-policy drop), red0 198.51.100.2
+#   router wan0 203.0.113.2 (ip nat outside: input closed but for 443), red0 198.51.100.2
 . /sc/lib.sh
 ip link set lo up
 veth wan0 net
@@ -53,7 +53,8 @@ pebble_conf 14000 15000 120 false >p1.json
 pebble_conf 14001 15001 86400 true >p2.json
 # a third of the nonces refused; no authorization is reused, so every order is validated
 export PEBBLE_VA_NOSLEEP=1 PEBBLE_WFE_NONCEREJECT=33 PEBBLE_AUTHZREUSE=0
-ca1() { nsx net pebble -config p1.json -strict -dnsserver 203.0.113.53:53 >>/tmp/pebble1.log 2>&1 & ca1=$!; }
+# not through nsx: $! must be Pebble itself
+ca1() { ip netns exec net pebble -config p1.json -strict -dnsserver 203.0.113.53:53 >>/tmp/pebble1.log 2>&1 & ca1=$!; }
 ca1
 nsx net pebble -config p2.json -strict -dnsserver 203.0.113.53:53 >/tmp/pebble2.log 2>&1 &
 pcurl() { nsx net curl -s --max-time 5 --cacert /tmp/ca/ca.pem "$@"; }
@@ -66,17 +67,14 @@ cat >/tmp/r/router.conf <<EOC
 hostname gw
 router-id 203.0.113.2
 vrf definition red
- rd 65000:1
 interface wan0
  ip address 203.0.113.2 255.255.255.0
  ip nat outside
 interface red0
  vrf forwarding red
  ip address 198.51.100.2 255.255.255.0
-ip access-list extended HTTPS
- permit tcp any any eq 443
-interface wan0
- ip access-group HTTPS in
+firewall
+ rule input accept proto tcp dport 443
 ip http server 0.0.0.0:443
 ip http secure-server
 username admin secret adminpw
@@ -152,12 +150,15 @@ cfg "crypto pki trustpoint WEB" "no auto-enroll" >/dev/null
 section "the CA is down"
 cli -c "crypto pki enroll WEB" >/dev/null; s1=$(served)
 kill $ca1; wait $ca1 2>/dev/null
+refuse "the CA is down" pcurl https://203.0.113.80:14000/dir
+registered=$(grep -c "account registered" /tmp/router.log)
 cfg "crypto pki trustpoint WEB" "auto-enroll" >/dev/null
 wait_for 110 "the renewal fails" has "in a row" acme WEB
 check "the certificate in use stays" [ "$(served)" = "$s1" ]
 refuse "port 80 stays closed" port80
 ca1 # a new process: it has forgotten the account and has another root
-wait_for 100 "renewed after the CA is back, with a new account" changed
+wait_for 100 "renewed after the CA is back" changed
+check "a new account was registered" [ "$(grep -c "account registered" /tmp/router.log)" -gt "$registered" ]
 pcurl https://203.0.113.80:15000/roots/0 >/tmp/ca/issued.pem
 check "HTTPS is verified with it" verified
 check "no failure is left" lacks "in a row" acme WEB

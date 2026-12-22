@@ -1003,3 +1003,47 @@ func TestACMECallHomeAlert(t *testing.T) {
 		t.Error("without auto-enroll it is one at once")
 	}
 }
+
+// Found by lab/acme on a busy machine: one late answer from the DNS server left the
+// challenge records behind.
+func TestACMEDNS01RetriesUpdates(t *testing.T) {
+	zone, sent := map[string]bool{}, 0
+	refuse := false
+	s := &acmeDNS01{update: DDNSUpdate{Server: "192.0.2.53", Zone: "example.net"},
+		send: func(_ context.Context, _ *DDNSUpdate, _ string, _ uint16, msg []byte) error {
+			sent++
+			if refuse {
+				return fmt.Errorf("%w: server answered REFUSED", errDDNSPermanent)
+			}
+			m, err := parseDNSMsg(msg)
+			if err != nil {
+				return err
+			}
+			k := nameKey(m.Auth[0].Name) + string(m.Auth[0].Data)
+			if m.Auth[0].Class == dnsClassIN {
+				zone[k] = true
+			} else {
+				delete(zone, k)
+			}
+			if sent%2 == 1 { // carried out, but the answer is lost
+				return context.DeadlineExceeded
+			}
+			return nil
+		}}
+	for _, v := range []string{"a", "b"} {
+		if err := s.present(t.Context(), "example.net", "", v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(zone) != 2 || sent != 4 {
+		t.Fatalf("%d records, %d updates", len(zone), sent)
+	}
+	s.cleanup()
+	if len(zone) != 0 || sent != 8 {
+		t.Errorf("%d records left, %d updates", len(zone), sent)
+	}
+	refuse, sent = true, 0
+	if err := s.present(t.Context(), "example.net", "", "c"); !errors.Is(err, errDDNSPermanent) || sent != 1 {
+		t.Errorf("refused: %v after %d updates", err, sent)
+	}
+}

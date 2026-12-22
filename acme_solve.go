@@ -216,24 +216,37 @@ func (s *acmeDNS01) present(ctx context.Context, name, _, keyAuth string) error 
 	}
 	sum := sha256.Sum256([]byte(keyAuth))
 	val := acmeB64.EncodeToString(sum[:])
-	id := newQueryID()
 	// noted first: an update whose answer was lost may have been carried out
 	s.wrote = append(s.wrote, [2]string{owner, val})
-	if err := s.send(ctx, &s.update, s.vrf, id, ddnsTXTMsg(id, s.update.Zone, owner, val, true)); err != nil {
+	if err := s.change(ctx, owner, val, true); err != nil {
 		return fmt.Errorf("dns update: %w", err)
 	}
 	return nil
+}
+
+// change adds or removes a record. The update is a datagram: lost or answered late, it is
+// sent again, which changes nothing if the server had carried it out.
+func (s *acmeDNS01) change(ctx context.Context, owner, val string, add bool) (err error) {
+	for try := 0; try < 3; try++ {
+		id := newQueryID()
+		one, cancel := context.WithTimeout(ctx, 5*time.Second)
+		err = s.send(one, &s.update, s.vrf, id, ddnsTXTMsg(id, s.update.Zone, owner, val, add))
+		cancel()
+		if err == nil || errors.Is(err, errDDNSPermanent) || ctx.Err() != nil {
+			return err
+		}
+	}
+	return err
 }
 
 func (s *acmeDNS01) ready(ctx context.Context) error { return s.sleep(ctx, s.delay) }
 
 func (s *acmeDNS01) cleanup() {
 	// the attempt may have ended because its context did
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	for _, w := range s.wrote {
-		id := newQueryID()
-		if err := s.send(ctx, &s.update, s.vrf, id, ddnsTXTMsg(id, s.update.Zone, w[0], w[1], false)); err != nil {
+		if err := s.change(ctx, w[0], w[1], false); err != nil {
 			slog.Warn("acme: the challenge record could not be removed", "name", w[0], "err", err)
 		}
 	}
