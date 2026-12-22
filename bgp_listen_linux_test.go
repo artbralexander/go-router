@@ -297,7 +297,7 @@ func keyKinds(t *testing.T, f func(t *testing.T, mk func(addr, key string) Neigh
 	})
 	t.Run("ao", func(t *testing.T) {
 		keyNet(t)
-		ln, err := net.Listen("tcp4", "127.0.0.1:0")
+		ln, err := listenBGP(context.Background(), "127.0.0.1:0", "", false, nil) // not MPTCP
 		if err != nil {
 			t.Fatal(err)
 		}

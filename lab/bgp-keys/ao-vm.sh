@@ -21,6 +21,7 @@ cat >"$w/init" <<'I'
 #!/bin/sh
 export PATH=/bin:/sbin:/usr/bin:/usr/sbin
 mount -t proc proc /proc; mount -t sysfs sys /sys; mount -t tmpfs tmp /tmp; mount -t tmpfs run /run
+mkdir /run/netns; rm -rf /var/run; ln -s /run /var/run
 for m in vrf veth cmac; do modprobe $m; done
 ip link set lo up; ip addr add 127.0.0.2/8 dev lo 2>/dev/null
 cd /tmp
