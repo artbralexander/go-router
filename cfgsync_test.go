@@ -152,9 +152,9 @@ func TestCfgSyncMergeErrors(t *testing.T) {
 	}
 	// valid lines, invalid configuration: the section is named
 	_, err = csMerge(c, map[string]string{
-		"nat": "ip nat inside source list 44 pool NOPE overload\n",
-		"dns": "ip domain name example.com\n"})
-	if err == nil || errors.As(err, &un) || !strings.Contains(err.Error(), "section nat") {
+		"access-lists": "ip access-list extended E\n permit ip object-group NOPE any\n",
+		"policy":       "route-map R permit 10\n"})
+	if err == nil || errors.As(err, &un) || !strings.Contains(err.Error(), "section access-lists") {
 		t.Errorf("invalid: %v", err)
 	}
 	for i := range 2000 {

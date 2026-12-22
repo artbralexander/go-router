@@ -501,7 +501,7 @@ func cliTree() *cliNode {
 		kw("clear", "Reset functions",
 			clearConfigLockNode(),
 			cfgSyncClearNode(), // HA (cli_cfgsync.go)
-			pppoeClearNode(), // PPPoE server (cli_pki.go)
+			pppoeClearNode(),   // PPPoE server (cli_pki.go)
 			// port security (cli_portsec.go)
 			portSecClearNode(),
 			kw("ip", "IP",

@@ -29,8 +29,13 @@ func (cm *cfgManager) noteSync(r *Router) {
 	if c == nil || cfg == nil && !st.exists() {
 		return
 	}
-	st.observe(c, cfgSyncSource(r, cfg), cm.trialInfo() != nil)
-	if e := r.haState().cfgSyncEngine(); e != nil {
+	e := r.haState().cfgSyncEngine()
+	src := false
+	if e != nil {
+		src = e.source()
+	}
+	st.observe(c, src, cm.trialInfo() != nil)
+	if e != nil {
 		e.poke()
 	}
 }
