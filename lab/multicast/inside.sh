@@ -14,7 +14,7 @@ wait_for() {
 section() { echo "== $* =="; }
 
 # ---- the network
-nodes=() lans=()
+nodes=() lans=() seen=0
 declare -A kind lines extra routes started
 node() { # NAME
 	ip netns add "$1"; nodes+=("$1")
@@ -97,6 +97,16 @@ val() { sed -E "s/.*$2=([0-9]+).*/\1/" <<<"$1"; }
 once() { # NAME NODE IF GROUP: the link carries the stream, each packet once
 	local o; o=$(wire "$2" "$3" "$4" 5)
 	if [ "$(val "$o" packets)" -ge 80 ] && [ "$(val "$o" dup)" = 0 ] && [ "$(val "$o" lost)" = 0 ]; then ok "$1 ($o)"; else bad "$1" "$o"; fi
+}
+evidence() { # NODE...: what the routers think, printed after a failure
+	local n c
+	[ $fail -gt "${seen:=0}" ] || return
+	seen=$fail
+	for n in "$@"; do
+		if [ "${kind[$n]}" = go ]; then set -- "show ip pim bsr-router" "show ip pim rp mapping" "show ip pim assert" "show ip mroute"
+		else set -- "show ip pim bsr" "show ip pim rp-info" "show ip pim assert" "show ip pim assert-metric" "show ip pim join" "show ip pim upstream" "show ip mroute"; fi
+		for c in "$@"; do echo "    [$n ${kind[$n]}] $c"; sh_ "$n" "$c" 2>&1 | head -40 | sed 's/^/      /'; done
+	done
 }
 never() { local o; o=$(wire "$2" "$3" "$4" 4); if [ "$(val "$o" packets)" = 0 ]; then ok "$1"; else bad "$1" "$o"; fi; }
 quiet() { [ "$(val "$(wire "$1" "$2" "$3" 2)" packets)" = 0 ]; }
@@ -207,6 +217,7 @@ s_bsr() {
 		for i in "${pids[@]}"; do leave $i; done
 		join hr eth0 239.5.6.7; n=$rx; send hs eth0 239.5.6.7
 		wait_for 30 "a new group works after the failover" more hr-239.5.6.7
+		evidence r1 r3
 		leave $n; leave $tx
 		teardown
 	done
@@ -291,12 +302,15 @@ s_assert() {
 		for g in 232.1.1.1 239.1.1.1; do
 			src=; [ $g = 239.1.1.1 ] || src=10.1.0.100
 			join h3 eth0 $g $src; local a=$rx; join h4 eth0 $g $src; local b=$rx
+			ip netns exec spy python3 /mc.py asserts eth0 15 >/tmp/asserts & local w=$!
 			sleep 3; send hs eth0 $g; local s=$tx
 			wait_for 30 "$g: both receivers get the stream" bash -c "$(declare -f got more); more h3-$g && more h4-$g"
 			sleep 5
 			once "$g: the shared LAN carries one copy" spy eth0 $g
 			once "$g: r3's receiver" h3 eth0 $g
 			once "$g: r4's receiver" h4 eth0 $g
+			wait $w; [ $fail -gt "${seen:-0}" ] && sed 's/^/      /' /tmp/asserts
+			evidence r1 r2 r3 r4
 			[ $g = 232.1.1.1 ] && for n in r1 r2; do [ "${kind[$n]}" = go ] && echo "        $n: $(G $n show ip pim assert | grep $g)"; done
 			if [ $g = 232.1.1.1 ]; then leave $a; leave $b; leave $s; fi
 		done

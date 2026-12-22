@@ -4,6 +4,7 @@
   mc.py send GROUP IFNAME LABEL [RATE]     numbered packets until killed
   mc.py recv FILE GROUP IFNAME [SOURCE]    joins, and appends "SOURCE LABEL SEQ" per packet
   mc.py wire IFNAME GROUP SECONDS          what the link carries: every packet and its copies
+  mc.py asserts IFNAME SECONDS             the PIM Asserts on a link
   mc.py report FILE [SKIP]                 packets, lost, dup and labels of a receiver's file
 """
 import collections, ipaddress, socket, struct, sys, time
@@ -83,6 +84,25 @@ def wire(ifn, group, seconds):
                 continue
             seen[p[48:]] += 1
     show([k.decode(errors="replace") for k in seen.elements()])
+
+
+def asserts(ifn, seconds):
+    """Every PIM Assert on the link: sender, tree, preference/metric, and time."""
+    s = socket.socket(socket.AF_PACKET, socket.SOCK_DGRAM, socket.htons(0x0800))
+    s.bind((ifn, 0x0800))
+    s.settimeout(0.2)
+    start = time.time()
+    while time.time() < start + float(seconds):
+        try:
+            p = s.recv(4096)
+        except socket.timeout:
+            continue
+        b = p[(p[0] & 15) * 4:]
+        if p[9] != 103 or b[0] & 15 != 5 or len(b) < 26:
+            continue
+        pref, metric = struct.unpack("!II", b[18:26])
+        print("%.1fs assert from %s (%s, %s) %s %d/%d" % (time.time() - start, socket.inet_ntoa(p[12:16]), socket.inet_ntoa(b[14:18]),
+              socket.inet_ntoa(b[8:12]), "rpt" if pref >> 31 else "spt", pref & 0x7FFFFFFF, metric), flush=True)
 
 
 def show(rows):
