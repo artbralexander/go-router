@@ -371,6 +371,7 @@ var sweepKnown = []struct{ match, why string }{
 	{`^ACCEPTED-INVISIBLE config: (bfd|ip routing|ipv6 unicast-routing|interface WORD)$`, "what the base configuration has"},
 	{`^ACCEPTED-INVISIBLE config: ip dhcp relay information check`, "the default"},
 	{`^ACCEPTED-INVISIBLE config-if: lldp (transmit|receive)`, "the default"},
+	{`^ACCEPTED-INVISIBLE config-(if|rtr-rip|router-rip(-af)?): (ip split-horizon$|split-horizon|validate-update-source)`, "the default"},
 	{`^ACCEPTED-INVISIBLE config: (api listen|dataplane vpp)`, "takes effect at the next restart, which the unit model does not run"},
 	// a setting of a service that is off (open question, docs/operations.md)
 	{`^ACCEPTED-INVISIBLE config: (snmp-server inform|ntp update-clock)`, "says nothing without a community, or a server"},
