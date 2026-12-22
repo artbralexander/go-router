@@ -998,6 +998,17 @@ func TestLANGuardFDB(t *testing.T) {
 	}
 }
 
+// Seen by TestStatefulConfig: the line of a default alone left an empty section behind.
+func TestLANGuardDefaultLineLeavesNothing(t *testing.T) {
+	c, err := parseIOS("router-id 192.0.2.1\nip dhcp snooping verify mac-address\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.LANGuard != nil {
+		t.Errorf("section %+v", c.LANGuard)
+	}
+}
+
 const guardAllText = `ip dhcp snooping
 ip dhcp snooping vlan 10,20
 no ip dhcp snooping verify mac-address
