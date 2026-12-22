@@ -82,12 +82,13 @@ func (e *histEngine) load() {
 
 // save writes the history if that is configured.
 func (e *histEngine) save() {
+	e.saving.Lock()
+	defer e.saving.Unlock()
+	// only now: "clear history" may have replaced the store while this waited
 	st, c := e.store()
 	if st == nil || c == nil || c.SaveInterval == 0 {
 		return
 	}
-	e.saving.Lock()
-	defer e.saving.Unlock()
 	st.mu.Lock()
 	empty := st.time == 0
 	st.mu.Unlock()

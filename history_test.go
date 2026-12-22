@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -567,6 +568,25 @@ func TestHistoryEngineRestartAndClear(t *testing.T) {
 	}
 	if _, err := loadHistory(historyFile, 10); err == nil {
 		t.Fatal("the file is still there")
+	}
+}
+
+// A save that waits while the history is cleared must not write the old one back.
+func TestHistoryClearDuringSave(t *testing.T) {
+	histTestEngine(t, &HistoryConfig{SaveInterval: 60})
+	var clk histClock
+	history.record(&clk, time.Unix(histT0+5, 0), 0, []histSample{{Key: histKey{"cpu", "", ""}, Value: 12}}, nil, true)
+	history.saving.Lock() // clear() is at work
+	done := make(chan struct{})
+	go func() { history.save(); close(done) }()
+	time.Sleep(20 * time.Millisecond)
+	history.mu.Lock()
+	history.st = newHistStore(10)
+	history.mu.Unlock()
+	history.saving.Unlock()
+	<-done
+	if _, err := os.Stat(historyFile); err == nil {
+		t.Fatal("the cleared history was written")
 	}
 }
 
