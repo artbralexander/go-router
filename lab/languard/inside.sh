@@ -311,7 +311,7 @@ check_not "rogue DHCP offer and ARP in the bridge group" grep -q bg- /tmp/seen6
 kill $l6
 
 echo "== restart of the router =="
-conf "do write memory" >/dev/null 2>&1; cli "write memory" >/dev/null 2>&1
+cli "write memory" >/dev/null 2>&1
 kill -KILL $pid; wait $pid 2>/dev/null
 ip -n h1 neigh flush all
 check "after a crash, bound hosts still reach each other" ping4 h1 10.10.0.12
