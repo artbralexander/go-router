@@ -18,19 +18,6 @@ import (
 	"sort"
 )
 
-// filterListNode is the "filter-list NAME in|out" neighbor command; dir builds the
-// in/out keywords (addBGPPolicyGrammar).
-func filterListNode(dir func(set func(n *NeighborConfig, in bool, name string)) []*cliNode) *cliNode {
-	return kw("filter-list", "Establish BGP filters",
-		param("WORD", "AS path access-list name", dir(func(n *NeighborConfig, in bool, name string) {
-			if in {
-				n.FilterListIn = name
-			} else {
-				n.FilterListOut = name
-			}
-		})...))
-}
-
 // renderFilterLists writes a neighbor's filter-list lines.
 func renderFilterLists(w func(depth int, f string, a ...any), n NeighborConfig) {
 	if n.FilterListIn != "" {
@@ -44,9 +31,13 @@ func renderFilterLists(w func(depth int, f string, a ...any), n NeighborConfig) 
 // validateFilterLists checks that every filter-list names a defined as-path list.
 func (c *Config) validateFilterLists(p *routePolicy) error {
 	check := func(where string, n NeighborConfig) error {
-		for _, name := range []string{n.FilterListIn, n.FilterListOut} {
-			if _, ok := p.ap[name]; name != "" && !ok {
-				return fmt.Errorf("%s: filter-list: as-path access-list %q is not defined", where, name)
+		for _, x := range n.policyNames("filter-list") { // all families and each one (bgp_afpolicy.go)
+			w := where
+			if x.fam != "" {
+				w += " address-family " + x.fam
+			}
+			if _, ok := p.ap[x.name]; !ok {
+				return fmt.Errorf("%s: filter-list: as-path access-list %q is not defined", w, x.name)
 			}
 		}
 		return nil

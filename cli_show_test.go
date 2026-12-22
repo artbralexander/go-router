@@ -653,9 +653,10 @@ func TestCLIShowBGPCommunities(t *testing.T) {
 
 func TestCLICiscoAliases(t *testing.T) {
 	_, c, out := newFakeRouter(t)
-	for _, cmd := range []string{"show ip interface brief", "show ipv6 interface brief", "sh ip int br"} {
+	for _, cmd := range []string{"show ip interface brief", "sh ip int br"} {
 		wantLines(t, cliRun(t, c, out, cmd), "Interface")
 	}
+	wantLines(t, cliRun(t, c, out, "show ipv6 interface brief"), "[up/up]") // the IOS layout, no header
 	if cliRun(t, c, out, "show clock") == "" {
 		t.Error("show clock printed nothing")
 	}

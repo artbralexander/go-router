@@ -1115,9 +1115,11 @@ func buildIOSGrammar() map[string]*cliNode {
 				param("A.B.C.D", "Local address").set(nb(func(n *NeighborConfig, t []string) error { n.LocalAddress = t[3]; return nil })),
 				param("X:X::X", "Local address").set(nb(func(n *NeighborConfig, t []string) error { n.LocalAddress = t[3]; return nil }))),
 			kw("next-hop-self", "Disable the next hop calculation for this neighbor").set(nb(func(n *NeighborConfig, _ []string) error {
-				n.NextHopSelf = true
+				n.NextHopSelf, n.NextHopSelfAll = true, false
 				return nil
-			})),
+			})).with(
+				kw("all", "Enable next-hop-self for both eBGP and iBGP received paths").set(nb(nextHopSelfAll)),
+				kw("force", "Set the next hop to self for reflected routes too (same as all)").set(nb(nextHopSelfAll))),
 			kw("maximum-prefix", "Maximum number of prefixes accepted from this peer",
 				param("<1-4294967295>", "Maximum number of prefixes").set(nb(func(n *NeighborConfig, t []string) error { n.MaxPrefix = atoi(t[3]); return nil })).
 					with(kw("warning-only", "Only give a warning message when the limit is exceeded").set(nb(func(n *NeighborConfig, t []string) error {
@@ -1143,7 +1145,7 @@ func buildIOSGrammar() map[string]*cliNode {
 					n.LocalAS = asnArg(t[3])
 					return nil
 				})).with(kw("no-prepend", "Do not prepend local-as to updates from ebgp peers",
-					kw("replace-as", "Do not prepend local-as to updates from ibgp peers").set(nb(func(n *NeighborConfig, t []string) error {
+					kw("replace-as", "Replace the real AS with the local-as in updates to this neighbor").set(nb(func(n *NeighborConfig, t []string) error {
 						n.LocalAS, n.LocalASNoPrepend, n.LocalASReplace = asnArg(t[3]), true, true
 						return nil
 					}))).set(nb(func(n *NeighborConfig, t []string) error {
@@ -1459,10 +1461,11 @@ func buildIOSGrammar() map[string]*cliNode {
 		return activate(b, t)
 	}
 	// IOS sets these per address family; here they apply to the neighbor in every
-	// family (and are written under router bgp)
+	// family (and are written under router bgp). route-map, prefix-list and
+	// filter-list are per family: addBGPPolicyGrammar adds them (bgp_afpolicy.go).
 	for _, ch := range neighborCmds() {
 		switch ch.word {
-		case "next-hop-self", "next-hop-unchanged", "route-map", "prefix-list", "filter-list", "soft-reconfiguration", "route-reflector-client", "allowas-in", "as-override":
+		case "next-hop-self", "next-hop-unchanged", "route-reflector-client", "allowas-in", "as-override":
 			meshAF = append(meshAF, ch)
 		}
 	}
@@ -2874,10 +2877,12 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 			for _, name := range groups {
 				meshLines(name, bg.PeerGroups[name])
 				activation(name, bg.PeerGroups[name])
+				lines = append(lines, renderAFPolicy(name, bg.PeerGroups[name].AFPolicy[fam])...) // bgp_afpolicy.go
 			}
 			for _, n := range bg.Neighbors {
 				meshLines(n.Address, n)
 				activation(n.Address, n)
+				lines = append(lines, renderAFPolicy(n.Address, n.AFPolicy[fam])...)
 			}
 			withRM := func(line, rm string) string {
 				if rm != "" {
@@ -3385,6 +3390,7 @@ func renderVRFBGP(w func(depth int, f string, a ...any), vrfs []VRFConfig) {
 				}
 				lines = append(lines, fmt.Sprintf("neighbor %s remote-as %s", n.Address, remoteASText(n)))
 				renderNeighbor(func(_ int, f string, a ...any) { lines = append(lines, fmt.Sprintf(f, a...)) }, n)
+				lines = append(lines, renderAFPolicy(n.Address, n.AFPolicy[fam])...) // bgp_afpolicy.go
 				if active {
 					lines = append(lines, fmt.Sprintf("neighbor %s activate", n.Address))
 				} else {
@@ -3528,6 +3534,13 @@ func renderNeighborOptions(w func(int, string, ...any), n NeighborConfig) {
 	}
 }
 
+// nextHopSelfAll is "neighbor X next-hop-self all" (IOS) or "... force" (FRR):
+// reflected iBGP routes get this router's next hop too.
+func nextHopSelfAll(n *NeighborConfig, _ []string) error {
+	n.NextHopSelf, n.NextHopSelfAll = true, true
+	return nil
+}
+
 // renderNeighbor writes one neighbor's (or peer group's) settings, except its
 // remote-as for a neighbor, which comes first.
 func renderNeighbor(w func(int, string, ...any), n NeighborConfig) {
@@ -3546,7 +3559,9 @@ func renderNeighbor(w func(int, string, ...any), n NeighborConfig) {
 	if n.LocalAddress != "" {
 		w(1, "neighbor %s update-source %s", n.Address, n.LocalAddress)
 	}
-	if n.NextHopSelf {
+	if n.NextHopSelfAll {
+		w(1, "neighbor %s next-hop-self all", n.Address)
+	} else if n.NextHopSelf {
 		w(1, "neighbor %s next-hop-self", n.Address)
 	}
 	if n.RouteServer {

@@ -973,7 +973,7 @@ router bgp 65001
  neighbor 10.91.1.3 port N
  neighbor 10.91.1.3 update-source A.B.C.D|INTERFACE
  neighbor 10.91.1.3 transport connection-mode passive
- neighbor 10.91.1.3 next-hop-self
+ neighbor 10.91.1.3 next-hop-self [all|force]  ! eBGP-learned routes; "all" (FRR: force) reflected iBGP routes too
  neighbor 10.91.1.3 next-hop-ipv6 X:X::X     ! IPv6 next hop over an IPv4 session
  neighbor 10.91.1.3 soft-reconfiguration inbound
  neighbor 10.91.1.3 route-map NAME in|out
@@ -988,7 +988,7 @@ router bgp 65001
  neighbor 10.91.1.3 allowas-in [N]
  neighbor 10.91.1.3 as-override
  neighbor 10.91.1.3 remove-private-as [all [replace-as]]
- neighbor 10.91.1.3 local-as N [no-prepend [replace-as]]
+ neighbor 10.91.1.3 local-as N [no-prepend [replace-as]]   ! appear as AS N: in the OPEN and the AS path
  neighbor 10.91.1.3 default-originate [route-map NAME]   ! both families; in an address-family, that one only
  neighbor 2001:db8::3 capability extended-nexthop   ! IPv4 routes with IPv6 next hops (RFC 8950)
  neighbor 10.91.1.3 advertise-map ADV (exist-map|non-exist-map) COND   ! conditional advertisement
@@ -1010,6 +1010,7 @@ router bgp 65001
  !
  address-family ipv4 unicast | ipv6 unicast | ipv4 multicast | ipv6 multicast | vpnv4 unicast | vpnv6 unicast | l2vpn evpn | l2vpn vpls
   neighbor 10.91.1.3 activate                ! "no neighbor X activate": deactivate (see below)
+  neighbor 10.91.1.3 prefix-list|route-map|filter-list NAME in|out   ! this family only (see below)
   network 172.16.0.0 mask 255.255.255.0 [route-map NAME]
   network 2001:db8:172::/64 [route-map NAME]
   redistribute connected|static|ospf|isis|dhcp [route-map NAME]
@@ -1024,6 +1025,20 @@ router bgp 65001
   network ...
   redistribute connected|static [route-map NAME]
  exit-address-family
+```
+
+`next-hop-self` sets this router as the next hop of the routes it passes on from eBGP
+neighbors and of its own routes; routes it reflects between iBGP neighbors keep their next
+hop, as on IOS and FRR. `next-hop-self all` (JSON `next_hop_self_all`; `force` is FRR's
+word for it and is saved as `all`) rewrites the reflected routes too. Changing either on a
+running router sends the routes again; the session stays up. See
+[routing.md](routing.md) for the details.
+
+```
+router bgp 65000
+ neighbor 198.51.100.6 remote-as 65000
+ neighbor 198.51.100.6 route-reflector-client
+ neighbor 198.51.100.6 next-hop-self all     ! this RR is the hub its clients forward through
 ```
 
 A neighbor is active in IPv4 unicast unless deactivated there, and in every other family
@@ -1043,7 +1058,20 @@ coresw(config)#
 To change the AS, remove the instance first with `no router bgp 203873` (in the same session
 or an earlier one), then enter `router bgp 6500`. A configuration file or paste with two
 `router bgp` blocks with different AS numbers is refused with the same message. To present
-another AS to some neighbors, use `neighbor X local-as N` instead.
+another AS to some neighbors, use `neighbor X local-as N` instead:
+
+```
+router bgp 64500
+ neighbor 192.0.2.2 remote-as 64500
+ neighbor 192.0.2.2 local-as 65005 no-prepend replace-as
+```
+
+The neighbor sees AS 65005 in the OPEN and in the AS path (`replace-as` leaves 64500 out),
+and the session is external although the neighbor is in AS 64500; configure it with
+`remote-as 65005`. `no-prepend` keeps 65005 out of the paths learned from it. A `local-as`
+equal to the BGP AS or the neighbor's `remote-as`, or set on an internal, confederation or
+route-reflector-client neighbor, is ignored with a warning. See
+[routing](routing.md#local-as).
 
 `neighbor X shutdown` closes the session with a Cease, Administrative Shutdown (subcode 2).
 `neighbor X shutdown message TEXT` also shuts the neighbor down and sends TEXT, up to 255
@@ -1223,9 +1251,36 @@ router bgp 64500
   dropped, unless the router has VPN route reflector clients. `no bgp default
   route-target filter` (JSON `"no_route_target_filter": true` in `bgp`) keeps them, as an
   inter-AS option B ASBR needs.
-- `next-hop-self`, `next-hop-unchanged`, `route-map`, `prefix-list`, `filter-list`,
-  `soft-reconfiguration`, `route-reflector-client`, `allowas-in` and `as-override` are
-  accepted inside an address family as on IOS. They apply to the neighbor in every family
+- `neighbor X prefix-list|route-map|filter-list NAME in|out` under `router bgp` applies to
+  every family. Inside an `address-family` block (global or `vrf`) it applies to that
+  family only, overrides the `router bgp` line of the same filter for that family, and is
+  written back inside the block, as on IOS and FRR. Peer groups work the same way; a
+  member's own filter (per family, then for all families) wins over the group's. Peer-policy
+  templates take these filters under the template, for every family. Example: separate
+  IPv4 and IPv6 lists on one dual-stack session:
+
+  ```
+  router bgp 65000
+   neighbor 2001:db8::2 remote-as 65002
+   address-family ipv4 unicast
+    neighbor 2001:db8::2 prefix-list CUST-V4 in
+   exit-address-family
+   address-family ipv6 unicast
+    neighbor 2001:db8::2 activate
+    neighbor 2001:db8::2 prefix-list CUST-V6 in
+   exit-address-family
+  ```
+
+  JSON: `af_policy` on the neighbor or peer group, keyed by family (`ipv4`, `ipv6`,
+  `ipv4-multicast`, `ipv4-vpn`, `evpn`, ...), with the fields `prefix_list_in`,
+  `prefix_list_out`, `route_map_in`, `route_map_out`, `filter_list_in`, `filter_list_out`:
+  `"af_policy": {"ipv6": {"prefix_list_in": "CUST-V6"}}`. A prefix-list filters only IPv4
+  and IPv6 unicast and multicast routes; labeled unicast uses the unicast family's filters.
+  A prefix-list name with no entries of the route's family denies the route, so a
+  `router bgp` line naming an IPv6-only list still denies every IPv4 route.
+- `next-hop-self`, `next-hop-unchanged`, `soft-reconfiguration`, `route-reflector-client`,
+  `allowas-in`, `as-override`, `weight`, `send-community` and `inherit peer-policy` are
+  accepted inside an address family as on IOS, but apply to the neighbor in every family
   and are written back under `router bgp`.
 - `set mpls-label` (JSON `"mpls_label": true` in a route-map's `set`): in a neighbor's
   outbound route-map, only the routes it is set on are sent to that labeled unicast

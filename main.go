@@ -909,6 +909,13 @@ func (r *Router) apiHandler() http.Handler {
 		js(w, r.isis.Status())
 	})
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		// a long-running request (ping, traceroute, tech-support) holds no lock: a
+		// configuration change would wait for it, and every request behind that
+		// change too, since a waiting writer keeps new readers out (diag_api.go)
+		if h, _ := mux.Handler(req); isUnlockedAPI(h) {
+			mux.ServeHTTP(w, req)
+			return
+		}
 		r.stateMu.RLock()
 		defer r.stateMu.RUnlock()
 		mux.ServeHTTP(w, req)

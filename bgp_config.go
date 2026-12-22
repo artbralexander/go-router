@@ -34,10 +34,12 @@ func (bg *BGPConfig) merged(n NeighborConfig, resolved bool) NeighborConfig {
 	}
 	// default-originate is inherited per address family, not as one setting
 	origin := originateFamilies(n, g)
+	// so are the filters configured inside an address family (bgp_afpolicy.go)
+	afPolicy := mergeAFPolicy(n, g)
 	nv, gv := reflect.ValueOf(&n).Elem(), reflect.ValueOf(g)
 	for i := 0; i < nv.NumField(); i++ {
 		switch nv.Type().Field(i).Name {
-		case "Address", "PeerGroup":
+		case "Address", "PeerGroup", "AFPolicy":
 			continue
 		case "Families", "Deactivated":
 			if resolved {
@@ -49,6 +51,7 @@ func (bg *BGPConfig) merged(n NeighborConfig, resolved bool) NeighborConfig {
 		}
 	}
 	n.DefaultOriginateFamilies = origin
+	n.AFPolicy = afPolicy
 	return bg.resolveAS(n)
 }
 
@@ -228,13 +231,14 @@ func (c *Config) validateBGP() error {
 
 // checkPeerRole expects a neighbor with its remote AS resolved.
 func (bg *BGPConfig) checkPeerRole(w string, n NeighborConfig) error {
-	if n.meshPeer() && n.RemoteAS == bg.ASN {
+	ibgp := n.RemoteAS == bg.ASN && bg.effectiveLocalAS(n) == 0 // a local-as makes it external
+	if n.meshPeer() && ibgp {
 		return fmt.Errorf("%s: mesh sessions need eBGP", w)
 	}
-	if n.RRClient && n.RemoteAS != bg.ASN {
+	if n.RRClient && !ibgp {
 		return fmt.Errorf("%s: route-reflector-client needs an iBGP neighbor", w)
 	}
-	if (n.RouteServer || n.RouteServerClient) && n.RemoteAS == bg.ASN {
+	if (n.RouteServer || n.RouteServerClient) && ibgp {
 		return fmt.Errorf("%s: route-server and route-server-client need an eBGP neighbor", w)
 	}
 	return nil

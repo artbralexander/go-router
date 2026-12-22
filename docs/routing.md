@@ -156,7 +156,9 @@ detail. It is not installed and not advertised, and another path for the prefix 
   iBGP neighbors, unless one side is a route-reflector client (RFC 4456). Client routes
   are reflected to everyone, non-client routes only to clients. Reflected routes get
   ORIGINATOR_ID and the cluster id prepended to CLUSTER_LIST (`bgp cluster-id`, default
-  the router id); a route that carries our router id or cluster id is dropped. Both
+  the router id); a route that carries our router id or cluster id is dropped.
+  Reflected routes keep their next hop even with `next-hop-self`; only
+  `next-hop-self all` changes it (see "Toward iBGP neighbors" below). Both
   attributes are removed toward eBGP. Routes are never sent back to the neighbor they came from, nor to an
   eBGP neighbor whose AS is already in the AS path.
 - **Malformed UPDATE messages (RFC 7606):** a bad path attribute does not reset the
@@ -204,6 +206,20 @@ detail. It is not installed and not advertised, and another path for the prefix 
   - the next hop is set to self.
 - **Toward iBGP neighbors:** the next hop is left unchanged, unless `next-hop-self` is set
   or the route is local.
+  - `neighbor X next-hop-self` sets this router as the next hop of routes learned from
+    eBGP (and confederation) neighbors. **Reflected iBGP routes keep the next hop of the
+    client that sent them**, as on IOS and FRR: the clients usually reach each other's
+    next hops through the IGP, and a route reflector that is not in the forwarding path
+    must not pull the traffic through itself.
+  - `neighbor X next-hop-self all` (IOS; FRR's spelling `force` is accepted and saved as
+    `all`) rewrites reflected routes too. Use it on a route reflector that is also the
+    forwarding hop between its clients, for example a hub whose clients cannot reach each
+    other's next hops. JSON: `"next_hop_self_all": true`, which implies `next_hop_self`.
+  - Before this was fixed, plain `next-hop-self` rewrote reflected routes too. See
+    [upgrades.md](upgrades.md#next-hop-self-and-reflected-routes).
+  - Adding, removing or changing `next-hop-self` on a running router does not reset the
+    session: the routes are sent again with the new next hop (soft outbound refresh).
+    The same holds for `next-hop-unchanged`, `as-override` and `remove-private-as`.
 - **IPv6 over an IPv4 session:** the IPv6 next hop is the session's IPv6 address, or
   `next-hop-ipv6`. On receive, IOS XE may instead send a mapped gateway such as
   `::ffff:10.40.0.2` for an IPv6 prefix. BGP retains that attribute and resolves
@@ -272,8 +288,9 @@ sourced multicast route in the lab, so that direction is covered by unit tests o
 - **maximum-prefix N [warning-only] [restart MIN]:** exceeding the limit sends
   Cease/Maximum Prefixes (6/1), or only logs with `warning-only`. `restart` keeps the
   neighbor down for that many minutes.
-- **allowas-in [N]**, **as-override**, **remove-private-as [all [replace-as]]**,
-  **local-as N [no-prepend [replace-as]]**: AS path rewriting as in FRR.
+- **allowas-in [N]**, **as-override**, **remove-private-as [all [replace-as]]**: AS path
+  rewriting as in FRR.
+- **local-as N [no-prepend [replace-as]]**: see [local-as](#local-as) below.
 - **default-originate [route-map NAME]:** under `router bgp` it sends 0.0.0.0/0 and ::/0;
   inside `address-family ipv4|ipv6 unicast` only the default of that family, as in FRR. A
   neighbor adds its own families to those of its peer group. Outbound policy does
@@ -483,6 +500,13 @@ Policy is applied at these points:
 | Origination | The route-map of a `network` or `redistribute` statement. |
 | VRF leaking | `import map` and `export map`. |
 
+The neighbor's prefix-list, filter-list and route-map are taken per address family: a
+filter configured inside `address-family FAMILY` ([bgp_afpolicy.go](../bgp_afpolicy.go))
+applies to routes of that family and replaces, for that family, the one configured under
+`router bgp`, which applies to every family. Labeled unicast routes use their unicast
+family's filters. A peer group's filters fill in what the neighbor leaves unset, filter by
+filter and family by family.
+
 A filter-list is an as-path access list (`bgp as-path access-list`); a path that matches
 no entry is denied, as on IOS. Changing a neighbor's prefix-list, filter-list or route-map,
 or a list it names, applies by soft reset without resetting the session.
@@ -539,6 +563,38 @@ OSPFv3 ([ospf6_gr.go](../ospf6_gr.go), RFC 5187) share; the helper side is in
 - **BGP.** BGP's sweep (`grRestart.finish`) waits until no IGP is restarting, plus two
   seconds, so that BGP paths whose next hops resolve through IGP routes are usable again
   before stale BGP routes are deleted.
+
+### local-as
+
+`neighbor X local-as N` makes the router appear to that neighbor as AS N instead of the
+`router bgp` AS, as on IOS and FRR. Use it to move a router to a new AS without
+reconfiguring every neighbor at once, or to show one AS to a provider from a VRF.
+
+- **The OPEN carries N.** The neighbor must be configured with `remote-as N`; with the real
+  AS it refuses the session (Bad Peer AS).
+- **The session is external** whenever the neighbor's `remote-as` differs from N, even
+  when it equals the `router bgp` AS. That is the usual migration: `router bgp 64500`,
+  `neighbor 192.0.2.2 remote-as 64500`, `neighbor 192.0.2.2 local-as 65005 no-prepend
+  replace-as`, and the neighbor, still in AS 64500, configured with `remote-as 65005`.
+  `show ip bgp neighbors` then says `local AS 65005 no-prepend replace-as, external link`.
+- **Outbound:** N is prepended in front of our AS (`N 64500 ...`). With `replace-as` our
+  real AS is left out and N alone is sent (`N ...`).
+- **Inbound:** N is prepended to routes learned from the neighbor, so they look as if
+  they came through AS N; `no-prepend` leaves the path as received.
+- **Loop check:** a route whose AS path contains N, or our real AS, more often than
+  `allowas-in` permits (default 0) is dropped, as on IOS. In the migration example the
+  neighbor's routes carry 64500, so they are dropped unless `allowas-in` is set.
+
+A `local-as` that cannot describe an external session is **ignored**, with a warning in
+the log (`local-as ignored`), and the neighbor behaves as if it had none. Older releases
+accepted these, so they are not configuration errors: the router still boots. That is a
+`local-as` equal to the `router bgp` AS or to the neighbor's `remote-as`, and one on a
+`remote-as internal` neighbor, a confederation peer or a `route-reflector-client`.
+`show ip bgp neighbors` prints the real AS for them.
+
+Releases up to 0.3.0 sent the real AS in the OPEN and treated a neighbor whose
+`remote-as` was the `router bgp` AS as internal, whatever its `local-as`; see
+[upgrades](upgrades.md#behaviour-changes).
 
 ## OSPFv2
 

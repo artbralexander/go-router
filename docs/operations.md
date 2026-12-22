@@ -148,7 +148,7 @@ Every word can be abbreviated as long as it stays unique (`sh ip ro`). Output fi
 
 | Area | Commands |
 |---|---|
-| System | `show version`, `show running-config`, `show interfaces [brief]` |
+| System | `show version`, `show running-config`, `show interfaces [brief]`, `show ip interface [brief \| IF]`, `show ipv6 interface [brief \| IF \| vrf NAME]` |
 | Routes | `show ip route [vrf NAME] [A.B.C.D \| A.B.C.D/M \| summary \| connected \| static \| bgp \| ospf \| isis \| dhcp]`, `show ipv6 route ...` |
 | BGP | `show ip bgp [vrf NAME] [PREFIX \| summary \| neighbors [ADDR [routes \| received-routes \| advertised-routes]]]`, `show bgp summary`, `show bgp ipv4\|ipv6 unicast\|vpn ...`, `show bgp l2vpn evpn`, `show bgp vrf NAME [summary \| ipv4 unicast \| ipv6 unicast]` |
 | Policy | `show route-map [NAME]`, `show ip prefix-list [NAME]`, `show ipv6 prefix-list`, `show bgp community-list`, `large-community-list`, `extcommunity-list`, `as-path-access-list` |
@@ -1028,6 +1028,7 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | A route is selected (`>`) but not installed (no `*`) in `show ip route` | The kernel refused it, usually because the outgoing interface is down or has no address yet: `fib install failed` in the log gives the kernel's reason. It is tried again when an interface or address changes and every 30 seconds; `routes the kernel had refused are installed` reports success. |
 | The log says `kernel events were lost; every installed route was written again` | The monitor's socket overflowed, so it could not know what the kernel dropped and rewrote the whole table to be safe. Harmless once; if it repeats, something is churning routes or interfaces very fast. |
 | The CLI says `cannot reach router daemon at /run/bgprouter/api.sock` | The daemon is not running, or it serves another socket: look for `api socket` in its configuration and pass that path with `-a` or `BGPROUTER_API`. In a container or namespace setup, the CLI must see the same `/run` as the daemon. |
+| `cannot reach router daemon` only while another session runs `traceroute`, `ping` or `mtr` | Seen with older releases, where a long probe held the API's state lock; a configuration change then waited for it and blocked every request behind it. Current releases run probes without that lock ([diagnostics.md](diagnostics.md)). On an older release, stop the probe with Ctrl-C. |
 | The CLI says `no permission to use /run/bgprouter/api.sock` | The socket answers root and the group `bgprouter` only. Run the CLI as root, or add the account to the group and log in again. |
 | The daemon exits with `api socket ...: another daemon is serving it` | Two daemons share one socket path. Give each its own `api socket PATH`. |
 | After an upgrade, `curl localhost:8179` is refused | The API moved from TCP to a Unix socket: see [HTTP API](#http-api). The log line `the local API no longer listens on TCP` names the ignored address. |

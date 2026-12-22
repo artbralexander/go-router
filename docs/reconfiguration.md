@@ -82,6 +82,7 @@ Classes:
 | SSH server and users | 1 | |
 | Route-maps, prefix, community and AS-path lists | 1 | Every BGP session is soft-reset (route refresh). A peer that supports neither route refresh nor stored routes is reset. |
 | Neighbor route-map, prefix-list, weight, `send-community`, soft reconfiguration, advertise map, description | 1 | Only that neighbor is evaluated again |
+| Neighbor `next-hop-self [all]`, `next-hop-unchanged`, `as-override`, `remove-private-as` | 1 | Only that neighbor: its routes are sent again (soft out), no route refresh is asked for and the session stays up |
 | BGP `network`, `redistribute`, `aggregate-address`, `maximum-paths`, best-path options | 1 | |
 | BGP timers | 1 | Used by sessions established afterwards |
 | BGP neighbor added or removed | 2 | Only that neighbor |

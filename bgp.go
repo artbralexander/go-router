@@ -159,7 +159,8 @@ func (b *BGP) buildPeer(n NeighborConfig) (*Peer, error) {
 	if n.Port == 0 {
 		n.Port = 179
 	}
-	p := &Peer{bgp: b, cfg: n, addr: a, ibgp: n.RemoteAS == b.cfg.ASN, confed: isConfedPeer(b.cfg, n.RemoteAS), state: "Idle", kick: make(chan struct{}, 1)}
+	p := &Peer{bgp: b, cfg: n, addr: a, state: "Idle", kick: make(chan struct{}, 1)}
+	p.setKind()
 	fams := n.Families
 	if len(fams) == 0 && b.cfg.legacyActivation() {
 		fams = []string{"ipv4", "ipv6"} // a configuration from before activation states (bgp_af.go)
@@ -355,7 +356,8 @@ func (b *BGP) dynamicPeer(ctx context.Context, ra netip.Addr) *Peer {
 	if cfg.Port == 0 {
 		cfg.Port = 179
 	}
-	p := &Peer{bgp: b, cfg: cfg, addr: ra, ibgp: cfg.RemoteAS == b.cfg.ASN, confed: isConfedPeer(b.cfg, cfg.RemoteAS), state: "Idle", kick: make(chan struct{}, 1)}
+	p := &Peer{bgp: b, cfg: cfg, addr: ra, state: "Idle", kick: make(chan struct{}, 1)}
+	p.setKind()
 	lr, _ := b.cfg.listenRangeFor(ra)
 	p.dynamic = lr.Prefix
 	fams := cfg.Families
@@ -437,7 +439,8 @@ type Peer struct {
 	cfg      NeighborConfig
 	addr     netip.Addr
 	ibgp     bool
-	confed   bool // confederation eBGP (RFC 5065)
+	confed   bool   // confederation eBGP (RFC 5065)
+	localAS  uint32 // "local-as" in effect for this neighbor, 0 for none (bgp_localas.go)
 	families []afiSafi
 	noFamily bool // active in no address family: never connects (bgp_af.go)
 	nh6      netip.Addr
@@ -844,7 +847,7 @@ func (p *Peer) resolveCollision(s *session) error {
 			// with equal identifiers the higher AS number (RFC 6286 section 2.3)
 			keepOutbound := p.bgp.routerID.Compare(s.remoteID) > 0
 			if p.bgp.routerID == s.remoteID {
-				keepOutbound = p.bgp.openAS(p.confed, p.ibgp) > p.remoteAS()
+				keepOutbound = p.bgp.openAS(p) > p.remoteAS()
 			}
 			if s.outbound != keepOutbound {
 				return errCollision
@@ -1035,7 +1038,7 @@ func (s *session) fail(err error) error {
 func (s *session) run() error {
 	b := s.peer.bgp
 	s.setState("OpenSent")
-	open := &bgpOpenMsg{BFDStrict: s.peer.cfg.BFDStrict, ASN: b.openAS(s.peer.confed, s.peer.ibgp), HoldTime: uint16(s.peer.holdTime()), RouterID: b.routerID, Families: s.peer.families, AddPath: s.peer.addPathCaps()}
+	open := &bgpOpenMsg{BFDStrict: s.peer.cfg.BFDStrict, ASN: b.openAS(s.peer), HoldTime: uint16(s.peer.holdTime()), RouterID: b.routerID, Families: s.peer.families, AddPath: s.peer.addPathCaps()}
 	open.MDNS = b.mdns.Load().enabled(s.peer)
 	open.ExtNextHop = s.peer.cfg.ExtendedNextHop
 	meshCode := uint8(0)
@@ -1079,7 +1082,7 @@ func (s *session) run() error {
 			return s.fail(notif(2, 7)) // Unsupported Capability
 		}
 	}
-	if !openASOK(b.cfg, s.peer.cfg.RemoteAS, o.ASN) {
+	if !openASOK(b.cfg, s.peer.cfg.RemoteAS, o.ASN) || s.peer.localAS != 0 && o.ASN == s.peer.localAS {
 		return s.fail(notif(2, 2)) // Bad Peer AS
 	}
 	if s.peer.cfg.RemoteAS == 0 {
@@ -1336,11 +1339,7 @@ func (b *BGP) ApplyPolicy(cfg *BGPConfig, pol *routePolicy) {
 			continue
 		}
 		p.mu.Lock()
-		p.cfg.RouteMapIn, p.cfg.RouteMapOut, p.cfg.PrefixListIn, p.cfg.PrefixListOut = n.RouteMapIn, n.RouteMapOut, n.PrefixListIn, n.PrefixListOut
-		p.cfg.FilterListIn, p.cfg.FilterListOut = n.FilterListIn, n.FilterListOut
-		p.cfg.NoSendCommunity, p.cfg.Weight = n.NoSendCommunity, n.Weight
-		p.cfg.SoftReconfigIn = n.SoftReconfigIn
-		p.cfg.AdvertiseMap, p.cfg.ConditionMap, p.cfg.ConditionType = n.AdvertiseMap, n.ConditionMap, n.ConditionType
+		setPeerPolicy(&p.cfg, n) // reconfig_bgp.go
 		s := p.est
 		p.mu.Unlock()
 		if s == nil {

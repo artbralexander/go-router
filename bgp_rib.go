@@ -190,7 +190,8 @@ func (b *BGP) importPath(s *session, n nlri, id uint32, a *pathAttrs, extra []by
 			return
 		}
 	}
-	if !s.peer.ibgp && (a.countAS(b.cfg.ASN) > s.peer.cfg.AllowASIn || b.confedLoop(a, s.peer.confed)) {
+	if !s.peer.ibgp && (a.countAS(b.cfg.ASN) > s.peer.cfg.AllowASIn || b.confedLoop(a, s.peer.confed) ||
+		s.peer.localAS != 0 && a.countAS(s.peer.localAS) > s.peer.cfg.AllowASIn) { // local-as is ours too
 		b.removePathID(n, s, id) // AS loop: treat as withdraw
 		return
 	}
@@ -200,7 +201,7 @@ func (b *BGP) importPath(s *session, n nlri, id uint32, a *pathAttrs, extra []by
 		b.removePathID(n, s, id)
 		return
 	}
-	if la := s.peer.cfg.LocalAS; la != 0 && !s.peer.ibgp && !s.peer.cfg.LocalASNoPrepend {
+	if la := s.peer.localAS; la != 0 && !s.peer.cfg.LocalASNoPrepend {
 		a = a.clone()
 		a.prepend(la) // the path appears to have come through the local-as
 	}
@@ -1064,7 +1065,7 @@ func (b *BGP) exportTo(s *session, n nlri, best *bgpPath) {
 	if wire.labeled() {
 		k := n
 		k.Fam = wire
-		if a != nil && !b.luChosen(s, a, best) {
+		if a != nil && !b.luChosen(s, n.Fam, a, best) {
 			a = nil // "set mpls-label" chose other routes (bgp_labels.go)
 		}
 		if a == nil || wire == famLU4 && !a.NextHop.Is4() {
@@ -1178,7 +1179,11 @@ func (b *BGP) exportAttrs(s *session, best *bgpPath) *pathAttrs {
 	}
 	a := best.Attrs.clone()
 	fam := best.NLRI.Fam
-	nhSelf := !peerIBGP && !s.peer.confed && !s.peer.cfg.NextHopUnchanged && !s.peer.cfg.RouteServerClient || best.src == nil || s.peer.cfg.NextHopSelf
+	// next-hop-self rewrites the routes this router passes on from outside the AS,
+	// not the iBGP routes it reflects: those keep the next hop of the client that
+	// sent them, as on IOS and FRR, unless "next-hop-self all" (FRR: force) says so.
+	nhSelfCfg := s.peer.cfg.NextHopSelfAll || s.peer.cfg.NextHopSelf && !reflect
+	nhSelf := !peerIBGP && !s.peer.confed && !s.peer.cfg.NextHopUnchanged && !s.peer.cfg.RouteServerClient || best.src == nil || nhSelfCfg
 	if fam == famEVPN || fam == famVPLS && best.src == nil {
 		nhSelf = false // EVPN next hop is the originating VTEP; a local VPLS route carries the PE address
 	}
@@ -1281,7 +1286,7 @@ func (b *BGP) exportAttrs(s *session, best *bgpPath) *pathAttrs {
 		}
 		if s.peer.cfg.RouteServerClient && best.src != nil {
 			// route server (RFC 7947): our AS is not added to learned paths
-		} else if la := s.peer.cfg.LocalAS; la != 0 {
+		} else if la := s.peer.localAS; la != 0 {
 			if !s.peer.cfg.LocalASReplace {
 				b.prependOut(a, s)
 			}
@@ -1347,17 +1352,21 @@ func (b *BGP) attrsFit(s *session, n nlri, a *pathAttrs) bool {
 // ---------------------------------------------------------------- status
 
 type BGPNeighborStatus struct {
-	Address  string         `json:"address"`
-	RemoteAS uint32         `json:"remote_as"`
-	Type     string         `json:"type"`
-	State    string         `json:"state"`
-	RouterID string         `json:"router_id,omitempty"`
-	Uptime   string         `json:"uptime,omitempty"`
-	Families []string       `json:"families,omitempty"`
-	PfxRcvd  map[string]int `json:"prefixes_received,omitempty"`
-	PfxSent  map[string]int `json:"prefixes_sent,omitempty"`
-	MsgIn    uint64         `json:"msg_in"`
-	MsgOut   uint64         `json:"msg_out"`
+	Address  string `json:"address"`
+	RemoteAS uint32 `json:"remote_as"`
+	// LocalAS is the AS this neighbor sees ("local-as"), set only when one is in effect
+	LocalAS          uint32         `json:"local_as,omitempty"`
+	LocalASNoPrepend bool           `json:"local_as_no_prepend,omitempty"`
+	LocalASReplace   bool           `json:"local_as_replace_as,omitempty"`
+	Type             string         `json:"type"`
+	State            string         `json:"state"`
+	RouterID         string         `json:"router_id,omitempty"`
+	Uptime           string         `json:"uptime,omitempty"`
+	Families         []string       `json:"families,omitempty"`
+	PfxRcvd          map[string]int `json:"prefixes_received,omitempty"`
+	PfxSent          map[string]int `json:"prefixes_sent,omitempty"`
+	MsgIn            uint64         `json:"msg_in"`
+	MsgOut           uint64         `json:"msg_out"`
 	// RFC 7606: UPDATEs whose routes were treated as withdrawn, and malformed
 	// attributes that were dropped, since the daemon started.
 	Malformed uint64 `json:"malformed_updates,omitempty"`
@@ -1464,6 +1473,9 @@ func (b *BGP) NeighborStatus() []BGPNeighborStatus {
 		}
 		if p.ibgp {
 			st.Type = "ibgp"
+		}
+		if p.localAS != 0 {
+			st.LocalAS, st.LocalASNoPrepend, st.LocalASReplace = p.localAS, p.cfg.LocalASNoPrepend, p.cfg.LocalASReplace
 		}
 		for _, f := range p.families {
 			st.Configured = append(st.Configured, f.String())

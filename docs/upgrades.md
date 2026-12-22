@@ -105,3 +105,56 @@ upper case or shortened; `dir cdrom:` shows what the router sees.
   `https://`, or compare the SHA-256 with `verify`.
 - The commands are served only to the CLI on the router itself, not by the web UI or to
   remote API clients. Every CLI user, including SSH users, can use them.
+
+## Configuration behaviour changes
+
+Saved configurations from older releases keep loading. Where a release changes what an
+existing line does, it is listed here with the way to keep the old behaviour.
+
+### next-hop-self and reflected routes
+
+**Changed after 0.3.0.** `neighbor X next-hop-self` now sets this router as the next hop
+only of routes learned from eBGP (and confederation) neighbors and of its own routes.
+Routes reflected from one iBGP neighbor to a route reflector client keep the client's next
+hop, as on IOS and FRR. Up to 0.3.0 it rewrote reflected routes as well.
+
+- Nothing is translated at load time: the line and the JSON field `next_hop_self` are
+  unchanged, and the new behaviour is the one IOS and FRR have.
+- A route reflector that relied on the old behaviour, because it is the forwarding hop
+  between its clients, needs `neighbor X next-hop-self all` (JSON
+  `"next_hop_self_all": true`; FRR's `force` is accepted too) to keep it.
+- Check before upgrading: on a route reflector with `next-hop-self` toward clients, look at
+  `show bgp ipv4 unicast` on a client. After the upgrade, routes from other clients show
+  their originating client as the next hop; the client needs a route to it (IGP or static).
+- Changing `next-hop-self` no longer resets the session; the routes are sent again.
+
+### local-as
+
+**Changed after 0.3.0.** With `neighbor X local-as N`, the OPEN now carries N, not the `router bgp` AS,
+and a neighbor whose `remote-as` differs from N is external, even when it equals the
+`router bgp` AS; routes whose AS path contains N are loops (subject to `allowas-in`).
+Before, only the AS path was rewritten, so a neighbor configured with `remote-as N`
+never came up. A neighbor that worked only because it was configured with our real AS
+must now be configured with `remote-as N`. A `local-as` that cannot make the session
+external (our AS, the neighbor's AS, `remote-as internal`, confederation peers,
+route-reflector clients) is ignored with a warning instead of being refused. See
+[routing](routing.md#local-as).
+
+### Neighbor filters per address family
+
+`neighbor X prefix-list|route-map|filter-list NAME in|out` typed inside an
+`address-family` block now applies to that family only, and is written back inside the
+block (JSON: `af_policy` on the neighbor or peer group, keyed by family). Before, the line
+was stored on the neighbor, applied to every family and was written under `router bgp`, so
+a second line in another family silently replaced the first, and an IPv6-only prefix-list
+denied every IPv4 route.
+
+- **Saved configurations need no conversion.** Older releases wrote every one of these
+  filters under `router bgp` (JSON `prefix_list_in` and so on on the neighbor), and that
+  form keeps its meaning: it applies to every family. A per-family filter overrides it for
+  its family only. A VRF neighbor's filters, which older releases repeated in each of its
+  `address-family ipv4|ipv6 vrf` blocks, come back as one setting for both.
+- **Hand-written files** that put these lines inside an address family now get the
+  per-family meaning, as on IOS and FRR: a `prefix-list` under `address-family ipv4
+  unicast` no longer filters IPv6 routes. If you relied on one line filtering every family,
+  move it under `router bgp`.
