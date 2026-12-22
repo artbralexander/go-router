@@ -79,9 +79,7 @@ func (k *kernelTwin) Run(ifindex int, frame []byte) (uint32, error) {
 // TestLANGuardKernelLargeLists loads the program with as many access list entries as the
 // configuration accepts.
 func TestLANGuardKernelLargeLists(t *testing.T) {
-	if os.Getuid() != 0 {
-		t.Skip("needs root")
-	}
+	pwKernelRoot(t) // root in a plain container may not load eBPF
 	be, err := openGuardBackend()
 	if err != nil {
 		t.Skip(err)
