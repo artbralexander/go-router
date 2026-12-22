@@ -108,7 +108,9 @@ during the build, into an Alpine image that has iproute2, nftables, iputils and 
 The entrypoint is [lab/gorouter-start.sh](../lab/gorouter-start.sh). The container needs
 `NET_ADMIN`, `NET_RAW` and `SYS_ADMIN` (`SYS_ADMIN` for network namespaces in the lab).
 `/proc/sys` is read-only in containers, so set sysctls such as `ip_forward` and
-`tcp_l3mdev_accept` with `docker run --sysctl` or in compose.
+`tcp_l3mdev_accept` with `docker run --sysctl` or in compose. With VRFs, set
+`net.ipv4.udp_l3mdev_accept=1` as well: without it the BFD packets of a VRF never reach the
+router, and its sessions stay `down`.
 
 ## CLI
 
