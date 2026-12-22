@@ -81,8 +81,9 @@ core_if() { # the core link of PE $1, on the PE (last octet = PE) or on p (4, on
   echo " ip ospf hello-interval 1"; echo " ip ospf dead-interval 4"
   [ $MODE = mpls ] && echo " mpls ip"; return 0
 }
-# FRR refuses an LSA that comes within 1 s of the last one, so the hold time is 1 s
-throttle() { echo " timers throttle spf 50 200 5000"; echo " timers throttle lsa 0 1000 5000"; }
+# FRR refuses an LSA that comes within 1 s of the last one, so the hold time is above that.
+# A long maximum wait makes loops longer: a PE that computes seconds after its CE
+throttle() { echo " timers throttle spf 20 100 400"; echo " timers throttle lsa 0 1200 1200"; }
 pe_cfg() {
   i=$1 a=$AREA; [ $i = 3 ] && a=5
   echo "router-id 10.80.0.$i"; echo "api socket /run/sl-pe$i.sock"; echo "ip routing"; echo "ipv6 unicast-routing"

@@ -582,8 +582,11 @@ Limits:
   and its PE can point at each other until both have computed the new topology, as in any
   link-state network. By default the PE computes once a second and sends a changed LSA at most
   every 5 seconds, so two changes within 5 seconds can make such a loop last seconds. With
-  `timers throttle spf 50 200 5000` and `timers throttle lsa 0 1000 5000` in the VRF's
-  instances (the lab uses them) it is usually below one.
+  `timers throttle spf 20 100 400` and `timers throttle lsa 0 1200 1200` in the VRF's
+  instances (the lab uses them) the longest in the lab was 0.2 seconds. Do not give SPF a long maximum wait there: a
+  PE that computes seconds after its CE is what makes the loop. Keep the LSA hold time above
+  the CEs' minimum LSA arrival interval (1 s by default), or they refuse the LSA and get it
+  again only after the retransmit interval.
 - A [key chain](configuration.md#key-chains-and-ospf-hmac-sha-authentication) cannot be used
   on them. Graceful restart of the PE itself does not cover VRF instances: at a restart the
   sites move to the backdoor and back.
