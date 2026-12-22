@@ -973,7 +973,7 @@ func TestCallHomeUnit(t *testing.T) {
 	callHome = newCHEngine()
 	t.Cleanup(func() { callHome = old })
 	e := newE2ERig(t, "router-id 1.1.1.1\nhostname edge1\n")
-	e.r.st = newUnitState()
+	e.r.st, e.r.ctx = newUnitState(), t.Context()
 	u := e.r.callHomeUnit()
 	if u.spec(e.r.config()) != nil {
 		t.Fatal("the unit exists without call-home")
