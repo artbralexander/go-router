@@ -259,6 +259,17 @@ func TestListenerVerify(t *testing.T) {
 	}
 }
 
+func TestCLIShowInboundRefused(t *testing.T) {
+	_, c, out := newFakeRouter(t)
+	cliRun(t, c, out, "show bgp neighbors 10.91.4.3")
+	wantLines(t, out.String(), "  Incoming connections are refused: not listening: x")
+	out.Reset()
+	cliRun(t, c, out, "show bgp neighbors 10.91.1.3")
+	if strings.Contains(out.String(), "refused:") {
+		t.Error(out.String())
+	}
+}
+
 func TestVRFNeighborTCPAO(t *testing.T) {
 	c, err := parseIOS(`router-id 192.0.2.1
 vrf definition red
