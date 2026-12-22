@@ -54,7 +54,7 @@ for n in b1 b2 b3 f; do
   h $n ip link set dum0 up
 done
 lan() { # NS DEV PORT: a LAN port of namespace NS ("" is go-router)
-  ip link add "$2" ${1:+netns $1} type veth peer name "$3" netns sw
+  ip ${1:+-n $1} link add "$2" type veth peer name "$3" netns sw
   h sw ip link set "$3" master br0 up
 }
 lan "" eth0 pgo
@@ -115,6 +115,7 @@ interface dum0
  ipv6 ospf6 area 0
 router ospf6
  ospf6 router-id 10.255.66.4
+ graceful-restart helper enable
 X
 chown frr:frr /run/frr66/frr.conf
 frr_up() {
@@ -194,7 +195,7 @@ wait_for 30 "BIRD b2: go-router Full/PtP in both families" is 'b b2 show ospf ne
 check "b1 is the DR of the IPv4 instance" is 'cli "show ospfv3 1 ipv4 interface eth0" | grep -q "Designated Router (ID) 10.255.66.1"'
 check "the instances have IDs 64 and 0" is 'cli "show ospfv3 1 ipv4 interface eth0" | grep -q "Instance ID 64" && cli "show ospfv3 1 ipv6 interface eth0" | grep -q "Instance ID 0"'
 never "f is no neighbor in the IPv4 instance" is 'cli "show ospfv3 ipv4 neighbor" | grep -q 10.255.66.4'
-wait_for 30 "BFD sessions with b2 up, one for both families" is 'cli "show bfd neighbors" | grep -i eth1 | grep -qi up'
+wait_for 30 "BFD sessions with b2 up, one for both families" is '[ "$(cli "show bfd peers brief" | grep -c "fe80::.* up ")" = 1 ]'
 
 routes() { # LABEL: every route in both directions
   wait_for 60 "$1: b1's IPv4 loopback via 10.66.1.1" is 'ip route show 10.66.101.1 | grep -q "via 10.66.1.1 dev eth0"'
@@ -211,14 +212,14 @@ routes() { # LABEL: every route in both directions
 echo "== routes and traffic =="
 routes "b1 is DR"
 check "show ip route: O with the OSPF distance" is 'cli "show ip route" | grep "10.66.101.1/32" | grep -q "^O.*\[110/"'
-check "show ip route ospfv3: only its routes" is 'cli "show ip route ospfv3" | grep -q 198.51.100.0/24 && ! cli "show ip route ospfv3" | grep -q "^C"'
+check "show ip route ospfv3: only its routes" is 'cli "show ip route ospfv3" | grep -q 198.51.100.0/24 && ! cli "show ip route ospfv3" | grep -q "^[CSL]>"'
 check "our external has metric 33 in BIRD" is 'b b1 show route 192.0.2.0/24 all | grep -q "10000\|33"'
 wait_for 30 "VRF red: IPv4 and IPv6 routes of b3 in the VRF" is 'ip route show vrf red 10.66.103.1 | grep -q "via 10.66.3.1" && ip -6 route show vrf red 2001:db8:66:103::1 | grep -q "via fe80::"'
 never "VRF red: not in the default table" is 'ip route show 10.66.103.1 | grep -q via'
 check "VRF red: IPv4 traffic to b3's loopback" is 'ip vrf exec red ping -c2 -W1 10.66.103.1 || ping -I red -c2 -W1 10.66.103.1'
 
 echo "== the wire =="
-h sw timeout 5 tcpdump -r /run/lan.pcap -nn -vv 2>/dev/null >/run/lan.txt; tcpdump -r /run/lan.pcap -nn -vv 2>/dev/null >/run/lan.txt
+tcpdump -r /run/lan.pcap -nn -vv 2>/dev/null >/run/lan.txt
 check "tcpdump: hellos of instance 64 and of instance 0" is 'grep -q "Instance 64\|Instance 0x40\|instance 64" /run/lan.txt'
 never "BIRD logs no error about our packets" is 'grep -iE "bad packet|bad|mismatch|too short|invalid|unknown" /run/b1.log /run/b2.log /run/b3.log | grep -v "sequence number"'
 b1lsadb() { b b1 show ospf lsadb o4; }
@@ -264,8 +265,11 @@ wait_for 40 "b2 has no IPv4 on the link: IPv4 routes over its link-local address
 check "the kernel forwards to b2 that way" is 'ip route get 10.66.102.1 | grep -q "via inet6 fe80"'
 h b2 ip addr add 10.66.202.1/24 dev eth0
 wait_for 40 "b2 in another subnet: next hop 10.66.202.1 on-link" is 'ip route show 10.66.102.1 | grep "via 10.66.202.1 dev eth1" | grep -q onlink'
-wait_for 40 "BIRD in another subnet: next hop 10.66.2.9 on-link" is 'h b2 ip route show 10.66.101.1 | grep -q "via 10.66.2.9 dev eth0.*onlink"'
-wait_for 20 "IPv4 traffic b1 <-> b2 across the two subnets" is 'h b1 ping -c2 -W1 -I 10.66.101.1 10.66.102.1'
+# BIRD installs no route through a next hop outside its subnets: a static one stands in
+never "(BIRD does not: it has no IPv4 route through us then)" is 'h b2 ip route show 10.66.101.1 | grep -q via'
+h b2 ip route add 10.66.101.1/32 via 10.66.2.9 dev eth0 onlink
+wait_for 20 "IPv4 traffic b1 <-> b2 with our route across the two subnets" is 'h b1 ping -c2 -W1 -I 10.66.101.1 10.66.102.1'
+h b2 ip route del 10.66.101.1/32 via 10.66.2.9 dev eth0
 h b2 ip addr del 10.66.202.1/24 dev eth0
 h b2 ip addr add 10.66.2.1/24 dev eth0
 wait_for 40 "b2's address is back" is 'ip route show 10.66.102.1 | grep -q "via 10.66.2.1 dev eth1"'
@@ -278,6 +282,11 @@ p2=$!
 sleep 1
 kill -TERM $gopid; wait $gopid
 check "stopped: the kernel keeps the IPv4 and IPv6 routes" is 'ip route show 10.66.102.1 | grep -q via && ip -6 route show 2001:db8:66:102::1 | grep -q via'
+# Two seconds, as an upgrade takes at least. A restart faster than the second after which
+# BIRD recomputes its routes, or than the BFD detection time, can lose them: BIRD counts
+# only Full neighbors as next hops of IPv6 routes on a point-to-point link, and takes the
+# old BFD session's end for a failure when the restart is over by then.
+sleep 2
 check "BIRD helps" is 'b b1 show ospf neighbors o4 | grep -q 10.255.66.9'
 go_up
 wait_for 60 "both families Full again" is 'full "1 ipv4" 10.255.66.1 && full "1 ipv4" 10.255.66.2 && full "1 ipv6" 10.255.66.1 && full "1 ipv6" 10.255.66.2'

@@ -950,7 +950,9 @@ instances, [ospfv3_config.go](../ospfv3_config.go).
   for IPv6 only. Prefixes longer than /32 are ignored in an IPv4 instance.
 - **Next hops** of IPv4 routes come from the neighbor's link LSA, which holds the first
   IPv4 address of its interface. It need not be in one of our subnets: the route is then
-  installed `onlink`. An unnumbered link (a borrowed /32) works the same way.
+  installed `onlink`. An unnumbered link (a borrowed /32) works the same way. BIRD does
+  this only when its own address on the link is a /32: with different subnets on the two
+  ends it has no routes through us.
 - **A neighbor without IPv4 on the link** announces 0.0.0.0, and we use its IPv6
   link-local address as the next hop of the IPv4 routes (`via inet6 fe80::...`), which
   Linux and VPP forward. RFC 5838 leaves this case open, and others may not do it: BIRD
@@ -966,6 +968,11 @@ instances, [ospfv3_config.go](../ospfv3_config.go).
 - **BFD** runs between the link-local addresses, one session for both families.
 - **Graceful restart**, both sides, works per family. The kernel does not tell OSPFv2's
   IPv4 routes from OSPFv3's: with both restarting, stale ones go when both are done.
+  With BIRD as the helper, a restart that is over within about two seconds can still
+  interrupt traffic for some seconds: BIRD may recompute its routes while the adjacency
+  is not Full, or see the old BFD session time out when it no longer helps. FRR as
+  another neighbor on the LAN needs `graceful-restart helper enable`, or its new LSAs end
+  BIRD's help (strict LSA checking).
 - **Not there:** virtual links (RFC 5838 has none for IPv4), multicast families, the
   IPv6 MTU TLV.
 
