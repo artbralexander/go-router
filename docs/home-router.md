@@ -12,7 +12,9 @@ DHCPv6 pools follow their named LAN. The single WAN client installs its
 IPv4 gateway in its own VRF. Its DHCPv6 client requests a delegated prefix
 (IA_PD). The Ethernet DHCPv6 server leases individual addresses (IA_NA).
 Keep delegated LANs in the WAN or PPP session VRF unless you provide
-routing between tables. DNS forwarding remains a shared service.
+routing between tables. DNS, SSH, NTP and the other services of the router
+itself can each be limited to the VRFs you name
+([system.md](system.md#services-in-vrfs)).
 
 ## PPPoE
 
@@ -230,7 +232,9 @@ tftp-server /var/lib/bgprouter/tftp/spa525.cfg alias spa525g2.cfg 20
   `timeout` and `tsize` (RFC 2349) options, and block number roll-over for large files.
   Each transfer gets its own port; a block is sent up to 5 times before the transfer is
   given up. At most 64 transfers run at once. Write requests are refused.
-- **Where:** UDP port 69 on every address of the default VRF, IPv4 and IPv6. The firewall
+- **Where:** UDP port 69 on every address, IPv4 and IPv6, in the global table and every
+  VRF; `tftp-server vrf NAME|default` (repeatable) limits it to the tables named. Files
+  are sent from the address that was asked. The firewall
   opens it on every interface but the WAN ([What the router opens for
   itself](#what-the-router-opens-for-itself)). On `dataplane vpp` the listener is a
   router-local socket, reached through the kernel mirror like SSH or DNS.

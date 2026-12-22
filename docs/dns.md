@@ -60,6 +60,18 @@ The forwarder never binds the wildcard `::` or `0.0.0.0`. Interface listeners fo
 the forwarder rescans every 5 s and binds or closes sockets. An interface in a VRF is
 served with sockets bound to that VRF, so clients of a VRF are answered in it.
 
+**VRFs.** `ip dns server vrf NAME|default` (repeatable; `default` is the global table)
+chooses the tables the forwarder answers in, and no others. In each of them it listens on
+the `ip dns listen` addresses and interfaces that are in it; in a table with none, on the
+addresses of its configured interfaces, the WAN excepted. Without the line, the listeners
+above decide. The router does not offer itself as DNS server (DHCP, RDNSS) in a VRF where it
+does not answer. See [Services in VRFs](system.md#services-in-vrfs).
+
+**One address in several tables.** The same address, for example a shared loopback, may
+exist in the global table and in any number of VRFs. `ip dns listen` opens a listener for
+each copy, and clients of each table are answered in it, over UDP and TCP. Removing one copy
+does not affect the others.
+
 **Firewall.** With `input-policy drop` (or a WAN zone), port 53 (UDP and TCP) is opened
 on the listening interfaces. Each listener's sockets are bound to its interface
 (or to its VRF), so a guest LAN cannot reach the forwarder through another LAN's
@@ -197,8 +209,33 @@ interface eth3
   case-insensitive; access list: the client's source). The first match chooses the
   view; with no match, the client's VRF default view is used.
 - An interface view group overrides the global one.
-- Views in VRFs: `ip dns view vrf NAME VIEW`. The default view of a VRF serves that
-  VRF's clients.
+- **Views and VRFs.** As on IOS, an entry serves the clients of its view's own VRF:
+  `view corp 10` those of the global table, `view vrf red corp 10` those of VRF `red`
+  (`ip dns view vrf NAME VIEW`). A client of another VRF skips the entry. To let one view
+  serve other clients, add `restrict source vrf NAME|default|any` (an extension,
+  repeatable) to the entry; it replaces the view's own VRF as the condition:
+
+  ```
+  ip dns view corp
+   dns forwarder vrf red 10.9.0.53          ! the servers are reached through VRF red
+  ip dns view-list split
+   view corp 10
+    restrict name-group 1
+    restrict source vrf any                 ! clients of every VRF and the global table
+   view default 20
+  ```
+
+  Mind the difference: `dns forwarder vrf` says where the *servers* are, `restrict source
+  vrf` where the *clients* are. When a client's VRF makes it skip an entry whose name list
+  matches, the query goes to that VRF's default view, whose upstreams may be public. The
+  router then logs a warning (`a name of a split DNS view was asked from another vrf`, at most every ten minutes per entry and VRF), counts
+  `view_vrf_mismatch`, and `show dns` warns about view lists that have nothing for a VRF.
+  The view group applies to the clients of every VRF. A client counts as one of the VRF
+  whose listener answers it: without `ip dns server vrf` lines, a query from a VRF for an
+  address that only the global table listens on is served like one of the global table.
+- **A chosen view is final.** When none of its forwarders answers, the client gets SERVFAIL
+  (or a stale answer, with `ip dns cache serve-stale`). The query is never sent to another
+  view's or to the public upstreams.
 - The cache is separate per view, so the same name can have different answers.
 - A view without forwarders uses the upstreams of its VRF (`ip name-server vrf`),
   then the global ones.

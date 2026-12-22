@@ -135,3 +135,13 @@ func TestDNSNotOfferedWhereNotServed(t *testing.T) {
 		t.Error("eth1 (A) is served, eth2 (global) is not")
 	}
 }
+
+// An old configuration's VRF clients that reach the listener of the global table keep
+// its views; with "ip dns server vrf" they are clients of their VRF.
+func TestDNSClientsOfUnboundListener(t *testing.T) {
+	for lines, want := range map[string]string{"": "", "ip dns server vrf default\nip dns server vrf A\n": "A"} {
+		if got := newDNSServerPlan(dnsPlanOf(t, dnsSplitText+lines)).ingressVRF("A"); got != want {
+			t.Errorf("%q: %q, want %q", lines, got, want)
+		}
+	}
+}

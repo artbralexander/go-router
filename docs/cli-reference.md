@@ -33,7 +33,7 @@ After `interface`, Tab and `?` also offer the types the router can create (`Loop
 | `show vrf leaks`, `show vrf leaks WORD`, `show ip vrf leaks`, `show ip vrf leaks WORD` | Local route leaking between VRFs ([vrf-vpn.md](vrf-vpn.md#local-route-leaking)): each direction (source, importing VRF, shared route targets, export and import map), then every leaked route of all importing VRFs or of VRF WORD: prefix, source VRF and protocol, next hop and interface in the source VRF, metric, tag, whether the importing VRF's BGP got it (`BGP yes`) and its AS path. `show ip route vrf X` marks leaked routes `V` with `(vrf SOURCE)` after the interface; `show bgp vrf X` writes their next hop as `NEXTHOP@SOURCE` and `show bgp vrf X PREFIX` says `Imported from vrf SOURCE` |
 | `show ntp associations` | NTP servers: state (`*` system peer, `+` candidate, `x` falseticker), ref ID, stratum, when, poll, reach, delay, offset, jitter |
 | `show ntp associations detail` | Per server: address, VRF, source, version, counters, root delay and dispersion, authentication, last error |
-| `show ntp status` | Synchronised or not, stratum, reference, offset, clock steps and slews, kernel state, serving counters |
+| `show ntp status` | Synchronised or not, stratum, reference, offset, clock steps and slews, kernel state, serving counters, the VRFs clients are served in |
 | `show reload` | The scheduled reload, its reason and who scheduled it |
 | `show watchdog` | The watchdog device, its identity, timeout, keep-alives, health checks and any failing check (system.md#watchdog) |
 | `show login` | The web UI's failed-login limit (`login block-for` or the default), the password minimum length, and the source addresses blocked now |
@@ -116,7 +116,7 @@ from the `linux` shell:
 | `show ip interface` | IP interface status and configuration |
 | `show ip interface brief` | Brief summary of IP status and configuration |
 | `show ip interface WORD` | Interface name |
-| `show ip ssh` | Information on SSH |
+| `show ip ssh` | SSH server: state, port, listen addresses, the VRFs it answers in, authentication, users |
 | `show ip protocols` | IP routing protocol process parameters and statistics |
 | `show ip pim neighbor` | PIM neighbor information |
 | `show ip pim interface` | PIM interface information |
@@ -600,7 +600,7 @@ any L2VPN configuration they print `% L2VPN is not configured`.
 | `show nat64 translations` | NAT64 bindings: each IPv6 host and the IPv4 address it is translated to, static or dynamic, age and idle time ([nat64.md](nat64.md#watching-it-work)) |
 | `show nat64 statistics` | Per VRF: NAT64 device, prefix, overload target, whether the eBPF kernel fast path is attached, and packet and drop counters for both paths |
 | `show wan` | WAN address, gateway, DNS and delegated prefix state when configured |
-| `show dns` | DNS forwarder status: domain, listeners, upstream servers with health, views, ACL, statistics, hosts files ([dns.md](dns.md#status-and-troubleshooting)) |
+| `show dns` | DNS forwarder status: domain, listeners, upstream servers with health, views, view-list warnings, ACL, statistics, hosts files ([dns.md](dns.md#status-and-troubleshooting)) |
 | `show dns cache` | Cached answers: name, type, view, remaining TTL, rcode, records |
 | `show dns cache WORD` | The cached answers for one name |
 | `show hosts` | Local names: `ip host` records, hosts files, DHCP clients, automatic PTRs, with their VRF or view |
@@ -650,8 +650,8 @@ SNMP agent, flow export and metrics: [monitoring.md](monitoring.md).
 | Command | Shows |
 |---|---|
 | `show sysctl` | Configured kernel parameters: configured value, the kernel's current value, the original value removal restores, errors ([system.md](system.md#kernel-parameters-sysctl)); `GET /api/system/sysctl` |
-| `show tftp-server` | TFTP server: listening address, files with alias and access list, requests, transfers served, denied, not found, failed, bytes sent |
-| `show snmp` | Agent state, packet and USM counters, notification receivers (traps or informs), traps sent and failed, informs sent, acknowledged, failed, retried, dropped and pending, last error |
+| `show tftp-server` | TFTP server: listening address, the VRFs it answers in, files with alias and access list, requests, transfers served, denied, not found, failed, bytes sent |
+| `show snmp` | Agent state, the VRFs it answers in, packet and USM counters, notification receivers (traps or informs), traps sent and failed, informs sent, acknowledged, failed, retried, dropped and pending, last error |
 | `show snmp engineID` | Engine ID, boots and engine time (configure SNMPv3 trap receivers with it) |
 | `show flow monitor` | Every flow monitor: record, template ID, exporters, interfaces, records exported; connections followed and whether conntrack accounting is on |
 | `show flow monitor cache` | The same with up to 200 followed connections (tuples, interfaces, bytes, packets, age) |
@@ -854,7 +854,7 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/wan/uplinks` | Status of the further DHCP clients of multi-WAN (one entry per interface, as `/api/wan`) |
 | `/api/multi-wan` | Multi-WAN: `configured`, `vrf`, `hash`, `error`, and `uplinks[]` with `name`, `interface`, `state`, `reason`, `gateway`, `gateway6`, `address`, `track`, `track_up`, `weight`, `metric`, `share_ipv4`, `share_ipv6`, `mark`, `table`, `flush_connections`, `last_change`, `changes`, `connections_flushed`, `new_connections` |
 | `/api/vrrp` | VRRP groups (`?vrf=NAME`): `interface`, `id`, `family`, `vrf`, `state` (Init, Backup, Master, Fault, Shutdown), `reason`, `addresses`, `priority`, `effective_priority`, `preempt`, `preempt_delay`, `advertise_ms`, `master_address`, `master_advertise_ms`, `local_address`, `virtual_mac`, `mac`, `sync_group`, `tracks` (`track`, `decrement`, `up`), `last_change`, `master_transitions`, `adverts_sent`, `adverts_received`, `split_brain` (another master keeps advertising), `split_brains`, `sync_split_brain` (the conntrack sync peer is master too) |
-| `/api/dns` | DNS forwarder status, or 404 when unconfigured. `busy` counts queries that arrived with every upstream slot taken |
+| `/api/dns` | DNS forwarder status, or 404 when unconfigured. `vrfs` is the `ip dns server vrf` choice, `warnings` names view lists without a view for a VRF's clients. `busy` counts queries that arrived with every upstream slot taken |
 | `/api/dns/cache` | DNS cache entries (`?name=` filters, `?limit=` caps, default 1000) and the total, or 404 when unconfigured |
 | `/api/dns/cache/clear` | POST: empty the DNS cache, or one name with `?name=`; returns the number of entries dropped |
 | `/api/dns/hosts` | Local DNS names with type, data, source and scope, or 404 when unconfigured |
@@ -880,7 +880,7 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/nat64` | NAT64 per VRF: device, prefix, fast path, bindings and counters (an empty list when nothing translates) |
 | `/api/system/boot`, `/api/system/dir` | System slots and files, for `show boot` and `dir`. These and the `/api/system/...` actions below exist only on the local API socket |
 | `/api/system/copy`, `/api/system/verify`, `/api/system/install`, `/api/system/boot-previous`, `/api/system/delete`, `/api/system/reload` | POST: the `copy`, `verify`, `install`, `install previous`, `delete` and `reload` commands; progress as text, a failure as a last line starting `%ERROR` |
-| `/api/ssh` | SSH server status |
+| `/api/ssh` | SSH server status; `listeners` gives the state per VRF |
 | `/api/wgmesh/status` | WireGuard mesh: the local advertisement and why it is idle |
 | `/api/wgmesh/paths` | WireGuard tunnel paths, handshakes, probes |
 | `/api/wgmesh/sites` | Every known mesh site, certificate expiry, stale, direct neighbor |
@@ -909,7 +909,7 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/logs/persistent` | `?n=N`: the last N lines of the persistent log files; 404 when persistent logging is off |
 | `/api/logging` | Logging levels, destinations and counters (`show logging`) |
 | `/api/system/clock` | GET: time, zone, UTC offset, `source` (`ntp`, `kernel`, `none`), `synchronized`. POST `?time=RFC3339` (local socket only): `clock set` |
-| `/api/ntp` | NTP status and associations; 404 when NTP is not configured |
+| `/api/ntp` | NTP status and associations; `listeners` gives the server's state per VRF; 404 when NTP is not configured |
 | `/api/ip/forward-protocol` | UDP broadcast forwarding: ports, interfaces with helpers, counters (`show ip forward-protocol`) |
 | `/api/system/sysctl` | Configured kernel parameters with current and original values (`show sysctl`) |
 | `/api/tftp-server` | TFTP server files, listening address or start error, and counters (`show tftp-server`) |

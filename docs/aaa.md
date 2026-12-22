@@ -201,18 +201,24 @@ sshd then listens only in VRF `mgmt` (`ListenAddress 0.0.0.0 rdomain mgmt` and
 runs with `net.ipv4.tcp_l3mdev_accept=1`, so without the VRF sshd answers on every
 interface of every VRF; with it, only on the VRF's interfaces. `ip ssh listen-address`
 still narrows the addresses. When the VRF device is created anew, sshd is restarted with
-it. `line vty` access classes keep working.
+it; established sessions stay. `line vty` access classes keep working. Repeat the line for
+more VRFs, and use `vrf default` for the global table
+([Services in VRFs](system.md#services-in-vrfs)).
 
 The rest of the management plane already has VRF and source settings, and these are
 consistent with the AAA groups:
 
 | Service | VRF | Source |
 |---|---|---|
-| SSH | `ip ssh server vrf V` | `ip ssh listen-address A` |
-| Web UI | `ip http vrf V` | the listen address |
+| SSH | `ip ssh server vrf V`, repeatable | `ip ssh listen-address A` |
+| Web UI | `ip http vrf V`, repeatable | the listen address |
+| DNS forwarder | `ip dns server vrf V`, repeatable | `ip dns listen ...` |
+| NTP server | `ntp vrf V`, repeatable | the address asked |
+| SNMP agent | `snmp-server vrf V`, repeatable | the address asked |
+| TFTP server | `tftp-server vrf V`, repeatable | the address asked |
 | RADIUS, TACACS+ | `ip vrf forwarding V` in the server group | `ip radius\|tacacs source-interface IF` (group or global) |
 | Syslog | `logging host A vrf V` | `logging source-interface IF` |
-| NTP | `ntp server vrf V A` | `ntp source IF`, `source IF` per server |
+| NTP client | `ntp server vrf V A` | `ntp source IF`, `source IF` per server |
 | SNMP traps | `snmp-server host A vrf V ...` | `snmp-server trap-source IF` |
 
 ## Sessions

@@ -205,6 +205,13 @@ done; done; done
 kill "$(cat /tmp/pid.ca)"; cli -c "clear dns cache" >/dev/null 2>&1; cfg "no ip dns serve-stale" >/dev/null 2>&1
 check "forwarder down: SERVFAIL, not the public answer" sh -c "ip netns exec ca dig +time=8 +tries=1 @203.0.113.53 wiki.corp.example | grep -q SERVFAIL"
 check "no other upstream saw the internal name" sh -c '! grep -q "query.*wiki.corp" /tmp/dns.cg /tmp/dns.cb'
+section "DNS: only the global copy is listened on"
+out=$(cfg "no ip dns listen interface Loopback1" "ip dns view-list split" "view CORP 10" "no restrict source vrf any")
+accepted "$out"
+nsx ca dnsmasq --conf-file=/dev/null --listen-address=198.51.100.4 --bind-interfaces --no-resolv --no-hosts --host-record=wiki.corp.example,198.51.100.80 --pid-file=/tmp/pid.ca
+sleep 6; cli -c "clear dns cache" >/dev/null 2>&1
+for t in +notcp +tcp; do wait_for 12 "a client in A counts as a global one, as before ($t)" is ca 203.0.113.53 198.51.100.80 $t; done
+cfg "ip dns listen interface Loopback1" >/dev/null
 section "DNS: the global copy of the address goes away and returns"
 cfg "interface Loopback0" "no ip address 203.0.113.53 255.255.255.255" >/dev/null
 wait_for 8 "VRF A is still served" sh -c "ip netns exec cb dig +time=2 +tries=1 +short @203.0.113.53 www.example.net | grep -q '\.81\$'"

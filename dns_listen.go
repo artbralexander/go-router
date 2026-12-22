@@ -450,6 +450,16 @@ func (d *DNSServer) reloadHostsFiles(p *dnsPlan) {
 
 // ---------------------------------------------------------------- serving
 
+// ingressVRF is the VRF of a client that reached a listener of the global table from a
+// VRF. Without "ip dns server vrf" lines it counts as a client of the global table, as
+// it always has: a split-DNS view list written for it must not stop matching.
+func (d *DNSServer) ingressVRF(vrf string) string {
+	if len(d.plan.Load().cfg.VRFs) == 0 {
+		return ""
+	}
+	return vrf
+}
+
 func (d *DNSServer) serveUDP(ctx context.Context, pc net.PacketConn, iface, vrf string, unbound bool) {
 	sem := make(chan struct{}, dnsMaxInFlight)
 	for {
@@ -464,7 +474,7 @@ func (d *DNSServer) serveUDP(ctx context.Context, pc net.PacketConn, iface, vrf 
 		}
 		cl := dnsClient{Addr: ua.AddrPort().Addr().Unmap(), Iface: iface, VRF: vrf}
 		if a, ok := from.(*svcAddr); ok && unbound {
-			cl.VRF = a.vrf // a client in a VRF asking a global loopback address is still in its VRF
+			cl.VRF = d.ingressVRF(a.vrf)
 		}
 		if !d.limit(cl.Addr) {
 			continue // dropped: answering would be the amplification the limit prevents
@@ -512,7 +522,7 @@ func (d *DNSServer) serveTCP(ctx context.Context, ln net.Listener, iface, vrf st
 			ta, _ := c.RemoteAddr().(*net.TCPAddr)
 			cl := dnsClient{TCP: true, Iface: iface, VRF: vrf}
 			if unbound {
-				cl.VRF = connVRF(c)
+				cl.VRF = d.ingressVRF(connVRF(c))
 			}
 			if ta != nil {
 				cl.Addr = ta.AddrPort().Addr().Unmap()
