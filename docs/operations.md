@@ -156,7 +156,7 @@ Every word can be abbreviated as long as it stays unique (`sh ip ro`). Output fi
 | Policy | `show route-map [NAME]`, `show ip prefix-list [NAME]`, `show ipv6 prefix-list`, `show bgp community-list`, `large-community-list`, `extcommunity-list`, `as-path-access-list` |
 | VRFs | `show vrf [detail]` |
 | IGPs | `show ip ospf [vrf NAME] [neighbor \| interface \| database \| route]`, `show isis [vrf NAME] neighbors \| database \| route` |
-| EVPN | `show evpn vni`, `show evpn mac [vni all]` |
+| EVPN | `show evpn vni`, `show evpn mac [vni all]`, `show evpn arp-cache`, `show evpn duplicate`, `show fabric forwarding anycast-gateway` |
 | Services | `show ip dhcp binding`, `show ip dhcp pool`, `show ip dhcp server statistics`, `show ip dhcp relay`, `show ipv6 ra`, `show wan`, `show dns`, `show dns cache`, `show hosts`, `show ip ddns update`, `show firewall` |
 | Layer 2 | `show vlan [brief]`, `show spanning-tree`, `show mac address-table`, `show etherchannel [summary]`, `show lldp neighbors [detail]`, `show port-security` |
 | BFD | `show bfd peers [brief \| counters]` |
@@ -553,6 +553,15 @@ host and measures what numbered UDP flows lose when a link, an uplink or a VTEP 
 and returns. `--section go|frr` runs one mix, `KEEP=1` leaves the lab up,
 `BIN=/path/bgprouter` uses another static binary. See
 [evpn-multihoming.md](evpn-multihoming.md#lab).
+
+## EVPN gateway lab
+
+`bash lab/evpnirb/verify.sh` (about 6 minutes, in your private Docker daemon after the lab
+image is built) runs two bgprouter VTEPs and an FRR one with the same anycast gateway: host
+routes, moving hosts, ARP suppression, a central gateway, a server on two VTEPs, duplicate
+addresses and a VTEP that fails. Sections: `gateway`, `routes`, `moves`, `silent`,
+`suppression`, `central`, `segment`, `duplicate`, `vtepfail`, `config`. `KEEP=1` and `BIN=`
+as above. See [evpn-irb.md](evpn-irb.md#lab).
 
 ## IGP interoperability lab
 
@@ -1380,6 +1389,11 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | Broadcasts (ARP) do not reach a multihomed server | `show evpn es-evi` on every VTEP of the segment: exactly one must be the forwarder. None: the algorithms differ (FRR blocks if any VTEP does not use `preference`). |
 | Broadcasts reach a multihomed server twice, or come back to it | More than one forwarder: the VTEPs do not see each other's type 4 routes (`show evpn es detail` must list both; check the ESI, and that the route reflector passes `l2vpn evpn` on). An error line in `show evpn es` says that the filter is not in place. FRR on plain Linux has no such filter ([limits](evpn-multihoming.md#limits)). |
 | Traffic to a multihomed server uses one VTEP only | `show evpn l2-nh` on the sending VTEP: one VTEP listed means that the other's type 1 routes are missing or have other route targets; `per MAC` means that the kernel has no FDB next hop groups. |
+| Hosts cannot reach their anycast gateway | `show fabric forwarding anycast-gateway`: the VNI must say `Anycast yes`; a line starting with `%` says what is missing. Hosts behind a VTEP without the gateway get no answer, because the other VTEPs keep theirs to themselves: configure it there too, or use `default-gateway advertise` ([evpn-irb.md](evpn-irb.md#a-central-gateway)). |
+| Host routes of other VTEPs are missing in a VRF | `show evpn arp-cache` on the VTEP of the host: is the address `local`? Not listed: `IP learning` is `no`, the address is outside the interface's subnets, or the host has never spoken. Listed: `show bgp l2vpn evpn` must show the route with the L3VNI and the VRF's route target; the receiving VRF needs `vni` and an interface in a VNI that learns, or `evpn host-routes`. |
+| Hosts of different VNIs reach each other one way only | Strict `rp_filter` on `br<VNI>` or the L3VNI's bridge, or a VTEP without the VRF's `redistribute connected`. |
+| Log line `duplicate ip address` | Two hosts use one IP address, or two machines pass it back and forth. The line names VNI and address; `show evpn duplicate`. After fixing it, `clear evpn dup-addr vni N ip A`, or wait 180 s. |
+| Log line `more addresses than one host can have` | More than 256 addresses answer from one MAC: a router or proxy ARP on an access port, or a scan. The rest is not advertised. |
 | Log line `duplicate mac` | Two hosts use one MAC address, or a loop between VTEPs moves it back and forth. The line names VNI and MAC; `show evpn mac` shows where it is. |
 | Type-5 traffic not flowing | `ip neigh show dev l3br<VNI>` (router MAC entries), `bridge fdb show dev l3vx<VNI>`, and `ip route show vrf NAME`. |
 | A WireGuard mesh site is missing or marked stale | `show wireguard mesh sites` (is its certificate near expiry, is it stale?), `show wireguard mesh paths` (handshakes, probes), and the log for `discovery route rejected` (the reason says which check failed). A stale site is one no anchor vouches for: it stays only while a direct session to it is established. |

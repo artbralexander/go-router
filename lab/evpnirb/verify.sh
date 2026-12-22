@@ -1,0 +1,273 @@
+#!/usr/bin/env bash
+# Routing in EVPN: one anycast gateway on two bgprouter VTEPs and an FRR one, host routes
+# (symmetric IRB), hosts that move, ARP and ND suppression, a server on an Ethernet
+# segment, and a central gateway.
+#
+#                    core (FRR: loopbacks and EVPN routes, eBGP)
+#             /                  |                    \
+#   v1 (bgprouter)        v2 (bgprouter)          f3 (FRR)
+#    VNI 10100: h1         VNI 10100: h2           VNI 10100: h3
+#                          VNI 10200: g2           VNI 10200: g3
+#    VNI 10400: gateway    VNI 10400: c2
+#   hm: one host with a cable to each VTEP in VNI 10100, of which one is in use (a virtual
+#       machine that moves); srv: a server with an LACP bond to v1 and v2.
+#
+# VNI 10100 is 192.168.100.0/24 and 2001:db8:100::/64, VNI 10200 is .200, both in VRF red
+# with L3VNI 5000 and the same gateway on each VTEP. v1 does not have VNI 10200.
+#
+# Run from the repo root in your private Docker daemon, after the lab image is built:
+#   bash lab/evpnirb/verify.sh [--section gateway,routes,...] [--list]
+# KEEP=1 leaves it up; BIN=/path/to/bgprouter runs that static binary instead of the
+# image's.
+export MSYS_NO_PATHCONV=1
+cd "$(dirname "$0")" || exit 1
+. ../lib.sh
+lab_begin evpnirb "$@"
+nodes="core v1 v2 f3 h1 h2 h3 hm g2 g3 c2 srv"
+FRR=quay.io/frrouting/frr:10.2.1
+GW=02:00:5e:00:00:01
+here=$PWD
+
+x() { local n=$1; shift; docker exec "eib-$n" "$@"; }
+sh_() { local n=$1; shift; docker exec "eib-$n" sh -c "$*"; }
+cli() { local n=$1; shift; docker exec "eib-$n" bgprouter cli -c "$*"; }
+# These print what they looked at: it is the evidence when a check fails.
+look() { local out; out=$(cat); echo "$out"; grep -qE -- "$1" <<<"$out"; }
+none() { local out; out=$(cat); echo "$out"; [ -n "$out" ] && ! grep -qE -- "$1" <<<"$out"; }
+has() { local n=$1 re=$2; shift 2; cli "$n" "$*" | look "$re"; }
+vty() { local n=$1 re=$2; shift 2; x "$n" vtysh -c "$*" | look "$re"; }
+kern() { local n=$1 re=$2; shift 2; sh_ "$n" "$*" | look "$re"; }
+nokern() { local n=$1 re=$2; shift 2; sh_ "$n" "$*" | none "$re"; }
+cache() { cli "$1" "show evpn arp-cache vni ${3:-10100}" | look "$2"; }
+macips() { x "$1" vtysh -c "show bgp l2vpn evpn route type macip"; }
+logs() { docker logs "eib-$1" 2>&1; }
+conf() { local n=$1; shift; { echo "configure terminal"; printf '%s\n' "$@"; echo end; } | docker exec -i "eib-$n" bgprouter cli; }
+pid() { docker inspect -f '{{.State.Pid}}' "eib-$1"; }
+wire() { # NODE IF NODE IF
+  docker exec eib-wire sh -c "ip link add irw0 netns $(pid "$1") mtu 1600 type veth peer name irw1 netns $(pid "$3") mtu 1600 &&
+    nsenter -t $(pid "$1") -n ip link set irw0 name $2 && nsenter -t $(pid "$3") -n ip link set irw1 name $4" || echo "wire $* failed"
+}
+go_() { # NAME LAST-INTERFACE
+  docker run -d --name "eib-$1" --hostname "$1" --network none --privileged --sysctl net.ipv6.conf.all.disable_ipv6=0 ${BIN:+-v "$BIN:/usr/local/bin/bgprouter:ro"} \
+    -v "$here/$1.conf:/r.conf:ro" --entrypoint sh bgplab-gorouter -c \
+    "until ip link show $2 >/dev/null 2>&1; do sleep 0.1; done; ip link set lo up; ip link set eth0 up
+     sysctl -qw net.ipv4.conf.all.rp_filter=0; mkdir -p /var/lib/bgprouter; cp /r.conf /var/lib/bgprouter/r.conf
+     exec bgprouter -config /var/lib/bgprouter/r.conf" >/dev/null
+}
+frr_() { # NAME ROLE
+  docker run -d --name "eib-$1" --hostname "$1" --network none --privileged --sysctl net.ipv6.conf.all.disable_ipv6=0 -e "ROLE=$2" \
+    -v "$here/$1.frr:/lab/frr.conf:ro" -v "$here/frr-start.sh:/lab/start.sh:ro" --entrypoint sh $FRR /lab/start.sh >/dev/null
+}
+host_() { # NAME
+  docker run -d --name "eib-$1" --hostname "$1" --network none --privileged --sysctl net.ipv6.conf.all.disable_ipv6=0 --sysctl net.ipv6.conf.default.disable_ipv6=0 \
+    -v "$here/../evpnmh/probe.py:/probe.py:ro" -v "$here/wire.py:/wire.py:ro" --entrypoint sh $FRR -c "exec sleep infinity" >/dev/null
+}
+ip_() { # NAME DEV SUBNET HOST: addresses and default routes through the anycast gateway
+  sh_ "$1" "ip addr add 192.168.$3.$4/24 dev $2; ip addr add 2001:db8:$3::$4/64 dev $2 nodad; ip link set $2 mtu 1500 up
+    ip route replace default via 192.168.$3.1; ip -6 route replace default via 2001:db8:$3::1"
+}
+down() { for n in $nodes wire; do docker rm -f -v "eib-$n" >/dev/null 2>&1; done; }
+up() {
+  down
+  docker run -d --name eib-wire --privileged --pid host --network host --entrypoint sleep bgplab-gorouter infinity >/dev/null
+  frr_ core core; frr_ f3 vtep; go_ v1 eth3; go_ v2 eth5
+  local h; for h in h1 h2 h3 hm g2 g3 c2 srv; do host_ $h; done
+  sh_ hm 'ip link add bond0 type bond mode active-backup num_grat_arp 2'
+  sh_ srv 'ip link add bond0 type bond mode 802.3ad miimon 100 lacp_rate fast xmit_hash_policy layer3+4'
+  # the last interface of each router is wired last: it is what they wait for
+  wire core eth1 v1 eth0; wire core eth2 v2 eth0; wire core eth3 f3 eth0
+  wire v1 eth1 h1 eth0; wire v1 eth2 hm m-1; wire v1 eth3 srv s-1
+  wire v2 eth1 h2 eth0; wire v2 eth2 hm m-2; wire v2 eth3 srv s-2; wire v2 eth4 g2 eth0; wire v2 eth5 c2 eth0
+  wire f3 eth1 h3 eth0; wire f3 eth2 hm m-3; wire f3 eth3 g3 eth0
+  sh_ hm 'for i in m-1 m-2 m-3; do ip link set $i down; ip link set $i mtu 1500 master bond0; ip link set $i up; done; ip link set bond0 type bond active_slave m-1'
+  sh_ srv 'for i in s-1 s-2; do ip link set $i down; ip link set $i mtu 1500 master bond0; ip link set $i up; done'
+  ip_ h1 eth0 100 11; ip_ h2 eth0 100 12; ip_ h3 eth0 100 13; ip_ hm bond0 100 50; ip_ srv bond0 100 60
+  ip_ g2 eth0 200 12; ip_ g3 eth0 200 13
+  sh_ c2 'ip addr add 192.168.104.12/24 dev eth0; ip link set eth0 mtu 1500 up; ip route add default via 192.168.104.1'
+}
+diag() {
+  local n
+  for n in v1 v2; do diag_gorouter "$1" eib-$n bgp evpn
+    dump "$1/eib-$n.irb.txt" docker exec eib-$n bgprouter cli -c "show fabric forwarding anycast-gateway" -c "show evpn arp-cache" -c "show evpn mac" -c "show evpn duplicate" -c "show bgp l2vpn evpn" -c "show ip route vrf red" -c "show ipv6 route vrf red"
+    dump "$1/eib-$n.irb.txt" docker exec eib-$n sh -c 'ip neigh; ip -6 neigh; bridge fdb; ip route show vrf red; ip -6 route show vrf red; ip -d addr; tc filter show dev vxlan10100 ingress'; done
+  for n in core f3; do diag_frr "$1" eib-$n
+    dump "$1/eib-$n.irb.txt" docker exec eib-$n vtysh -c "show evpn arp-cache vni all" -c "show evpn mac vni all" -c "show bgp l2vpn evpn" -c "show ip route vrf red" -c "show ipv6 route vrf red" -c "show evpn vni detail"
+    dump "$1/eib-$n.irb.txt" docker exec eib-$n sh -c 'ip neigh; ip -6 neigh; bridge fdb'; done
+}
+
+# ---- measuring --------------------------------------------------------------------
+# Every measurement has a directory of its own, which stays with the results.
+runs=0; run=
+new_run() { runs=$((runs + 1)); run=$LAB_OUT/measured/$runs; mkdir -p "$run"; }
+ready() { local f i; for f; do for i in $(seq 100); do grep -q ready "$f" && break; sleep 0.1; done; done; }
+addr() { case $1 in h1) echo 192.168.100.11 ;; h2) echo 192.168.100.12 ;; h3) echo 192.168.100.13 ;; hm) echo 192.168.100.50 ;; srv) echo 192.168.100.60 ;; g2) echo 192.168.200.12 ;; g3) echo 192.168.200.13 ;; esac; }
+# event NAME LIMIT-MS SECONDS "FROM:TO..." COMMAND...: 8 flows per pair of 100 packets/s
+# while COMMAND runs; no flow may be silent for longer than the limit
+event() {
+  local name=$1 limit=$2 secs=$3 pairs=$4 p a b port bad= r i=0; shift 4
+  new_run
+  local senders=() sinks=()
+  for p in $pairs; do b=${p#*:}; port=$((9300 + i)); i=$((i + 1)); : > "$run/$port"; x "$b" python3 /probe.py sink $port > "$run/$port" 2>&1 & sinks+=($!); done
+  ready "$run"/*
+  i=0
+  for p in $pairs; do a=${p%:*}; b=${p#*:}; x "$a" python3 /probe.py flows "$(addr "$b")" $((9300 + i)) 8 100 "$secs" & senders+=($!); i=$((i + 1)); done
+  sleep 3
+  "$@"
+  wait "${senders[@]}"; sleep 1
+  for p in $pairs; do x "${p#*:}" pkill -TERM -f 'probe.py sink'; done
+  wait "${sinks[@]}"
+  i=0
+  for p in $pairs; do
+    r=$(grep flows= "$run/$((9300 + i))"); i=$((i + 1))
+    measure "$name, ${p/:/ to }" "$(sed -E 's/.*lost=([0-9]+) dup=([0-9]+) .*longest_gap_ms=([0-9]+)/\3 ms, \1 lost, \2 twice/' <<<"$r")" "of $((800 * secs))"
+    [[ "$r" =~ received=([0-9]+)\ lost=([0-9]+) ]] && [ $((BASH_REMATCH[1] + BASH_REMATCH[2])) = $((800 * secs)) ] || bad="$bad $p(packets missing: $r)"
+    [[ "$r" =~ longest_gap_ms=([0-9]+) ]] && [ "${BASH_REMATCH[1]}" -le "$limit" ] || bad="$bad $p($r)"
+  done
+  if [ -z "$bad" ]; then ok "$name: no flow silent for more than $limit ms"
+  else echo "$bad" > "$_lab_cap"; _lab_failed "$name: no flow silent for more than $limit ms" 1 0 "" measured "$bad"; fi
+}
+ping4() { x "$1" ping -c2 -i0.2 -W1 "$2"; }
+ping6() { x "$1" ping -6 -c2 -i0.2 -W1 "$2"; }
+# watchers IP SECONDS HOST...: what arrives at each host about an address, in $run/HOST
+watchers() {
+  local a=$1 s=$2 h; shift 2; new_run; watching=()
+  for h; do : > "$run/$h"; x "$h" python3 /wire.py watch eth0 "$s" "$a" > "$run/$h" 2>&1 & watching+=($!); done
+  ready "$run"/*
+}
+seen() { cat "$run"/*; cat "$run"/* | grep -qE 'asked=[1-9]'; }
+unseen() { cat "$run"/*; [ "$(cat "$run"/* | grep -c 'asked=0 ')" = "$1" ]; }
+gone() { sh_ "$1" "ip neigh flush all; ip -6 neigh flush all" >/dev/null 2>&1; }
+gwreply() { # HOST DEV KIND SRC GW: exactly one answer, from the fabric's MAC
+  x "$1" python3 /wire.py "$3" "$2" "$4" "$5" | look "^replies=1 macs=$GW\$"
+}
+
+up
+section gateway "one gateway on every VTEP" && {
+  wait_for 90 "v1 hears of h3 behind f3 (FRR)" cache v1 "192.168.100.13 .*remote.*10.0.0.3"
+  for h in h1:v1 h2:v2 h3:f3; do n=${h%:*}
+    wait_for 20 "$n: the gateway of ${h#*:} answers, once, with the fabric's MAC" gwreply $n eth0 gw "$(addr $n)" 192.168.100.1
+    wait_for 20 "$n: the same for IPv6" gwreply $n eth0 gw6 "2001:db8:100::1${n#h}" 2001:db8:100::1
+  done
+  check "v1: the bridge has the fabric's MAC" kern v1 "$GW" "ip link show br10100"
+  check "v1: and the link-local address made from it, no other" sh -c "docker exec eib-v1 ip -6 addr show br10100 scope link | tee /dev/stderr | grep -c 'inet6 fe80' | grep -x 1 && docker exec eib-v1 ip -6 addr show br10100 | grep fe80::5eff:fe00:1"
+  for n in v1 v2; do check "$n: no duplicate of the gateway address found" nokern $n "dadfailed|tentative" "ip -6 addr"; done
+  watchers 192.168.100.1 4 h2 h3
+  for i in 1 2 3; do gwreply h1 eth0 gw 192.168.100.11 192.168.100.1 >/dev/null; done; wait "${watching[@]}"
+  check "h2 and h3 do not see h1 ask for the gateway" unseen 2
+  gwroute() { macips core | none "\\[(192.168.100.1|2001:db8:100::1)\\]|\\[$GW\\]"; }
+  check "nobody advertises the gateway" gwroute
+  check "show fabric forwarding anycast-gateway" has v1 "10100 +br10100 +red +5000 +yes +yes +no" "show fabric forwarding anycast-gateway"
+}
+section routes "host routes and routing between the VNIs" && {
+  for p in h1:100.12 h1:100.13 h1:200.12 h1:200.13 h2:200.12 h2:200.13 h3:200.12 g3:100.11 g2:100.11; do n=${p%:*} s=${p#*:}
+    wait_for 40 "$n to 192.168.$s" ping4 $n "192.168.$s"
+    wait_for 40 "$n to 2001:db8:${s%.*}::${s#*.}" ping6 $n "2001:db8:${s%.*}::${s#*.}"
+  done
+  wait_for 20 "v1: host route to g3 through the L3VNI" kern v1 "^192.168.200.13 .*via 10.0.0.3 .*onlink" "ip route show vrf red"
+  wait_for 20 "v1: host route to g2" kern v1 "^192.168.200.12 .*via 10.0.0.2 .*onlink" "ip route show vrf red"
+  wait_for 20 "v1: the same for IPv6" kern v1 "^2001:db8:200::13 " "ip -6 route show vrf red"
+  check "v1: no host route for its own host" nokern v1 "^192.168.100.11 " "ip route show vrf red"
+  frrhost() { x f3 vtysh -c "show ${3:-ip} route vrf red" | grep -A1 "$1" | look "$2"; }
+  wait_for 20 "FRR: host route to h1" frrhost 192.168.100.11/32 10.0.0.1
+  wait_for 20 "FRR: host route to g2" frrhost 192.168.200.12/32 10.0.0.2
+  wait_for 20 "FRR: the same for IPv6" frrhost 2001:db8:100::11/128 10.0.0.1 ipv6
+  attrs() { macips f3 | grep -A5 '192.168.100.11\]' | look "$1"; }
+  check "FRR: the route of h1 has the route target of the VNI" attrs "RT:65000:10100"
+  check "FRR: and of the VRF" attrs "RT:65000:5000"
+  check "FRR: and the router MAC" attrs "Rmac:"
+  wait_for 20 "FRR: h1 in its ARP cache, behind v1" vty f3 "192.168.100.11 .*remote .*10.0.0.1" "show evpn arp-cache vni 10100"
+}
+section moves "a host that moves" && {
+  wait_for 30 "hm is reached behind v1" ping4 g3 192.168.100.50
+  flows="h1:hm g2:hm g3:hm hm:g3 hm:h2"
+  use() { sh_ hm "ip link set bond0 type bond active_slave m-$1"; }
+  frrcache() { x f3 vtysh -c 'show evpn arp-cache vni 10100' | look "$1"; }
+  event "hm moves from v1 to v2" 1000 8 "$flows" use 2
+  wait_for 10 "v1 knows" cache v1 "192.168.100.50 .*remote.*10.0.0.2 +[1-9]"
+  wait_for 10 "f3 knows" frrcache "192.168.100.50 .*remote.*10.0.0.2"
+  wait_for 10 "its IPv6 address moved as well" cache v1 "2001:db8:100::50 .*remote.*10.0.0.2"
+  event "hm moves from v2 to f3 (FRR)" 3000 8 "$flows" use 3
+  for n in v1 v2; do wait_for 10 "$n knows" cache $n "192.168.100.50 .*remote.*10.0.0.3"; done
+  event "hm moves from f3 to v1" 1000 8 "$flows" use 1
+  wait_for 10 "v2: the host route leads to v1" kern v2 "^192.168.100.50 .*via 10.0.0.1 " "ip route show vrf red"
+  quiet_log() { logs "$1" | none duplicate; }
+  for n in v1 v2; do check "$n: not taken for a duplicate" quiet_log $n; done
+}
+section silent "a host that says nothing" && {
+  sh_ g2 'ip addr add 192.168.200.99/24 dev eth0'
+  check "no route for 192.168.200.99 yet" nokern v1 "^192.168.200.99 " "ip route show vrf red"
+  wait_for 10 "h1 reaches it through the subnet: the VTEPs ask for it" ping4 h1 192.168.200.99
+  wait_for 10 "now it has a host route" kern v1 "^192.168.200.99 .*via 10.0.0.2 " "ip route show vrf red"
+  sh_ g2 'ip addr del 192.168.200.99/24 dev eth0'
+}
+section suppression "ARP and ND suppression" && {
+  ask() { gone h1; x h1 ping -c1 -W1 "$1"; }
+  for a in 192.168.100.13 2001:db8:100::13; do
+    watchers $a 3 h2; ask $a >/dev/null; wait "${watching[@]}"
+    check "off: h2 sees h1 ask for $a" seen
+  done
+  for n in v1 v2; do conf $n "l2vpn evpn" "vni 10100" suppress-arp >/dev/null; done
+  wait_for 10 "the bridge port suppresses" kern v1 "neigh_suppress on" "bridge -d link show dev vxlan10100"
+  for a in 192.168.100.13 2001:db8:100::13; do
+    watchers $a 3 h2 h3; check "on: h1 gets its answer for $a" ask $a; wait "${watching[@]}"
+    check "h2 and h3 see no question" unseen 2
+  done
+  for n in v1 v2; do conf $n "l2vpn evpn" "vni 10100" "no suppress-arp" >/dev/null; done
+  wait_for 10 "off again" kern v1 "neigh_suppress off" "bridge -d link show dev vxlan10100"
+}
+section central "a gateway for a VTEP that only bridges" && {
+  wait_for 30 "c2 (on v2) reaches the gateway on v1" ping4 c2 192.168.104.1
+  wait_for 20 "v2 has the gateway from the route, sticky" cache v2 "192.168.104.1 .*remote.*10.0.0.1.*sticky" 10400
+  defgw() { macips f3 | grep -A5 '192.168.104.1\]' | look "[Dd]efault [Gg]ateway"; }
+  check "FRR: the route has the default gateway community" defgw
+}
+section segment "a server on two VTEPs" && {
+  wait_for 90 "f3 reaches the server" ping4 g3 192.168.100.60
+  x srv ping -c1 -W1 192.168.100.13 >/dev/null
+  for n in v1 v2; do wait_for 30 "$n has the server as a host of its own" cache $n "192.168.100.60 .*local .*po1"; done
+  both() { [ "$(x f3 vtysh -c 'show ip route vrf red' | grep -A1 192.168.100.60/32 | tee /dev/stderr | grep -cE 'via 10.0.0.[12]')" = 2 ]; }
+  wait_for 20 "FRR: the server's host route has both VTEPs" both
+  flows="g3:srv srv:g3 h3:srv srv:h3"
+  event "the server's link to v1 fails" 1000 8 "$flows" sh_ srv 'ip link set s-1 down'
+  event "and returns" 1000 14 "$flows" sh_ srv 'ip link set s-1 up'
+  event "the server's link to v2 fails" 1000 8 "$flows" sh_ srv 'ip link set s-2 down'
+  event "and returns, v2" 1000 14 "$flows" sh_ srv 'ip link set s-2 up'
+}
+section duplicate "two hosts with one address" && {
+  sh_ h1 'ip addr add 192.168.100.77/24 dev eth0'; sh_ h2 'ip addr add 192.168.100.77/24 dev eth0'
+  for i in 1 2 3 4 5 6 7 8; do for h in h1 h2; do x $h python3 /wire.py gw eth0 192.168.100.77 192.168.100.1 >/dev/null; done; done
+  dups() { for n in v1 v2; do cli $n "show evpn duplicate"; done; }
+  frozen() { dups | look "192.168.100.77 .*not followed"; }
+  thawed() { dups | none "not followed"; }
+  duplog() { { logs v1; logs v2; } | grep 'duplicate ip' | look 192.168.100.77; }
+  wait_for 10 "the VTEPs stop following it" frozen
+  check "logged" duplog
+  sh_ h1 'ip addr del 192.168.100.77/24 dev eth0'
+  for n in v1 v2; do cli $n "clear evpn dup-addr vni all" >/dev/null; done
+  check "cleared" thawed
+  left() { x h2 python3 /wire.py gw eth0 192.168.100.77 192.168.100.1; cache v1 "192.168.100.77 .*remote.*10.0.0.2"; }
+  wait_for 20 "the host that is left has it" left
+  sh_ h2 'ip addr del 192.168.100.77/24 dev eth0'
+}
+section vtepfail "a VTEP fails" && {
+  wait_for 60 "the server is reached" ping4 g3 192.168.100.60
+  # both cables at once, then the machine: its daemon has no time to say goodbye
+  power_off() { sh_ core 'ip link set eth2 down' & sh_ srv 'ip link set s-2 down' & sleep 1; docker rm -f -v eib-v2 >/dev/null; }
+  event "v2 loses its power" 2000 14 "g3:srv srv:g3 h1:g3 h3:h1" power_off
+  wait_for 20 "v1: the routes through v2 are gone" nokern v1 "via 10.0.0.2 " "ip route show vrf red"
+}
+section config "taking it back" && {
+  clean_log() { logs v1 | none "level=ERROR|panic|level=WARN.*(fdb|neighbor|gateway|suppression|address)"; }
+  check "v1 log: no errors" clean_log
+  conf v1 "interface br10100" "no fabric forwarding mode anycast-gateway" >/dev/null
+  wait_for 20 "v1: the filter is gone" sh -c '! docker exec eib-v1 tc filter show dev vxlan10100 ingress | grep bgpr_evpn_gw'
+  wait_for 20 "v1: the bridge has a MAC of its own" nokern v1 "$GW" "ip link show br10100"
+  wait_for 20 "v1: no neighbour entry of a remote host" sh -c '! docker exec eib-v1 ip neigh show dev br10100 | grep extern_learn'
+  noh1() { macips core | none '192.168.100.11\]'; }
+  wait_for 20 "h1's address is no longer advertised" noh1
+  conf v1 "interface br10100" "fabric forwarding mode anycast-gateway" >/dev/null
+  wait_for 20 "and on again" gwreply h1 eth0 gw 192.168.100.11 192.168.100.1
+  wait_for 20 "h1 reaches g3" ping4 h1 192.168.200.13
+}
+[ -n "$KEEP" ] || down
+lab_end

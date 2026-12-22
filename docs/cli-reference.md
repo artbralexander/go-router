@@ -530,6 +530,12 @@ times`. JSON: `spf` (`throttle_spf`, `throttle_lsa`, `lsa_arrival_ms`, `spf_runs
 | `show evpn es detail` | Why a segment is down, each VTEP's algorithm and preference, who forwards broadcasts per VNI and why, frames the filter dropped |
 | `show evpn es-evi` | The designated forwarder per segment and VNI, with the reason |
 | `show evpn l2-nh` | Next hop groups toward the VTEPs of segments |
+| `show evpn arp-cache` | IP addresses of the hosts of every VNI: MAC, port or VTEP, sequence number ([evpn-irb.md](evpn-irb.md)) |
+| `show evpn arp-cache vni <1-16777215>` | The same for one VNI |
+| `show evpn arp-cache vni all` | The same as `show evpn arp-cache` |
+| `show evpn duplicate` | MAC and IP addresses that keep moving, and those not followed for a while |
+| `show fabric forwarding anycast-gateway` | Gateway MAC; per VNI its interface, VRF, L3VNI, anycast gateway, address learning, ARP suppression and host counts; lines without effect, with the reason |
+| `clear evpn dup-addr vni all`, `clear evpn dup-addr vni <1-16777215> [mac H.H.H \| ip ADDR]` | Follows addresses found to be duplicates again |
 | `show l2vpn evpn ethernet-segment` | The same as `show evpn es` |
 | `show l2vpn evpn ethernet-segment detail` | The same as `show evpn es detail` |
 
@@ -902,6 +908,8 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/dataplane` | The VPP dataplane: process, ports and `fib` (the VPP FIB status); `?show=fib` the FIB status alone (after the queued writes are done); `?show=WORD` one of VPP's show commands as `{"command", "output"}` (404 without `dataplane vpp`, 503 while VPP is not running) |
 | `/api/dataplane` | The VPP dataplane: process, ports and `fib` (the VPP FIB status); `?show=fib` the FIB status alone (after the queued writes are done); `?show=WORD` one of VPP's show commands as `{"command", "output"}` (404 without `dataplane vpp`, 503 while VPP is not running) |
 | `/api/evpn` | EVPN routes, VNIs and the MAC table |
+| `/api/evpn/irb` | EVPN gateways, addresses of hosts and duplicates per VNI |
+| `POST /api/evpn/duplicates/clear?vni=N[&address=A]` | Lets duplicate addresses move again (`vni=0`: every VNI) |
 | `/api/evpn/es` | EVPN Ethernet segments, elections and next hop groups |
 | `/api/l2vpn` | Pseudowires (labels, transport, negotiation, counters, down reason), VFIs with label blocks, bridge domains, VPLS routes and dataplane errors; `?macs=1` adds the learned MACs per bridge domain (404 when L2VPN is not configured) |
 | `/api/pim` | PIM neighbors, RPs and multicast routes (404 when PIM is off) |

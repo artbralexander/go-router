@@ -164,9 +164,10 @@ Route-maps can match the new types: `match evpn route-type ead` and
 
 - **All-active only.** Single-active segments of other VTEPs are understood (traffic goes
   to the VTEP that advertises the MAC); bgprouter's own segments are always all-active.
-- **MACs, not hosts.** Type 2 routes carry MAC addresses without IP addresses
-  ([evpn.md](evpn.md)), so ARP and neighbour entries are not synchronised between the
-  VTEPs of a segment.
+- **IP addresses of hosts** are synchronised between the VTEPs of a segment where the VNI
+  learns them ([evpn-irb.md](evpn-irb.md#servers-on-two-vteps)), otherwise only their MACs.
+- **Host routes** of a segment go one by one when a VTEP loses its link, not all at once with
+  the withdrawal of its Ethernet A-D route.
 - **IPv4 underlay**, as for all of EVPN here.
 - **Unknown unicast can arrive twice for a moment** when both VTEPs of a segment know a MAC
   that a remote VTEP does not know yet: both take the flooded frame for a known one. It
