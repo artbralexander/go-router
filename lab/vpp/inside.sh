@@ -312,8 +312,8 @@ check "IPv6: host1 (main) reaches host4 (VRF red)" ip netns exec host1 ping -6 -
 # the router's own address in red: the main table needs a route through red's device,
 # or the answers to what the router sends from red are lost (vrf_own.go)
 wait_for 20 "the router's own address in red: in VPP, handed to the kernel" sh -c "$V show ip fib 10.94.0.1/32 | grep -q 169.254.255.254"
-check "the router reaches host1 (main) from VRF red" ping -c 3 -W 2 -I red 10.91.1.10
-check "IPv6: the router reaches host1 (main) from VRF red" ping -6 -c 3 -W 2 -I red 2001:db8:91:1::10
+check "the router reaches host1 (main) from VRF red" ping -c 3 -W 2 -I red -I 10.94.0.1 10.91.1.10
+check "IPv6: the router reaches host1 (main) from VRF red" ping -6 -c 3 -W 2 -I red -I 2001:db8:94::1 2001:db8:91:1::10
 check "host1 (main) reaches the router's address in red" ip netns exec host1 ping -c 3 -W 2 10.94.0.1
 check "IPv6: host1 (main) reaches the router's address in red" ip netns exec host1 ping -6 -c 3 -W 2 2001:db8:94::1
 check "only the leaked subnets: host1 still cannot reach host3" no ip netns exec host1 ping -c 1 -W 1 10.93.0.10
