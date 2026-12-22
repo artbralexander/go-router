@@ -187,7 +187,7 @@ type TechResult struct {
 }
 
 func (r *Router) techAPI(mux *http.ServeMux, js func(http.ResponseWriter, any)) {
-	mux.Handle("POST /api/diag/tech-support", localOnly(func(w http.ResponseWriter, req *http.Request) {
+	mux.Handle("POST /api/diag/tech-support", unlockedAPI{localOnly(func(w http.ResponseWriter, req *http.Request) {
 		var body struct {
 			File string `json:"file,omitempty"`
 		}
@@ -207,7 +207,7 @@ func (r *Router) techAPI(mux *http.ServeMux, js func(http.ResponseWriter, any)) 
 			return
 		}
 		_ = newDiagStream(w).send(TechResult{File: path, Size: n}) // one line, as the CLI reads it
-	}))
+	})})
 }
 
 // ---------------------------------------------------------------- CLI

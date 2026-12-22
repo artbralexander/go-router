@@ -10,7 +10,15 @@ CLI asks the daemon over the local API socket and prints the answers as they str
 So they behave the same from SSH, the console and scripts, and they respect VRFs: every
 probe socket is bound to the VRF device before it binds its source address, exactly as the
 routing protocols' sockets are. Ctrl-C stops a running command and prints what arrived so
-far.
+far; a CLI that goes away (a closed SSH session, a killed script) stops it too, since the
+daemon ends a probe as soon as its client disconnects.
+
+A running probe never holds up the rest of the router. Ping, traceroute, mtr, `test tcp`
+and the support archive run outside the lock that keeps API readers away from a
+configuration change, so a 30-hop traceroute toward a silent target (up to 30 x 3 probes
+x 3 seconds) does not delay `configure terminal`, a commit or other sessions' show
+commands. Up to 16 probes run at once; a 17th is refused with `% too many diagnostics
+running`.
 
 Everything that sends packets, captures them, changes debugging or writes the archive is
 accepted on the local API socket only (the CLI on the router), never on the web listener,
@@ -291,6 +299,7 @@ treat it as confidential even without secrets. JSON: `POST /api/diag/tech-suppor
 | `% accepted on the router's local API socket only` | A diagnostic was asked for over the web listener; run it from the router's CLI. |
 | Capture shows nothing | Wrong direction (`in` versus `out`), a filter for the wrong family, or traffic offloaded to the flowtable or XDP fast path, which bypasses packet sockets for forwarded flows (`show firewall acceleration`). |
 | `% too many diagnostics running` | 16 pings, traces or TCP tests already run; wait for one to end. |
+| Other sessions fail with `cannot reach router daemon` while a traceroute runs | Fixed: releases before this one held the API's state lock for the whole probe, so a configuration change waited for it and every request behind that change timed out. Upgrade; until then, Ctrl-C the probe or give `timeout 1` and fewer `probe`s. |
 
 On the VPP dataplane the probes work unchanged (the router's own traffic goes through the
 kernel), but a capture on a VPP port sees only traffic to and from the router, not

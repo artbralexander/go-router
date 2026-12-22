@@ -10,6 +10,16 @@ import (
 	"net/http"
 )
 
+// unlockedAPI marks a handler that runs without the router's state lock (stateMu). The
+// probes and the support archive run for minutes; under the read lock they made a
+// configuration change wait for them, and every other API request wait behind that
+// change, so other CLI sessions timed out with "cannot reach router daemon". They read
+// only the configuration (cfgMu) and the kernel, never the units' objects; the
+// support archive takes its show commands through the API, each under the lock.
+type unlockedAPI struct{ http.Handler }
+
+func isUnlockedAPI(h http.Handler) bool { _, ok := h.(unlockedAPI); return ok }
+
 func (r *Router) diagEnv() diagEnv {
 	return defaultDiagEnv(func() []string {
 		var out []string
@@ -27,7 +37,7 @@ func (r *Router) diagAPI(mux *http.ServeMux, js func(http.ResponseWriter, any)) 
 
 // diagHandlers registers the endpoints; env gives the current VRFs and resolver.
 func diagHandlers(mux *http.ServeMux, env func() diagEnv, js func(http.ResponseWriter, any)) {
-	local := func(pattern string, h http.HandlerFunc) { mux.Handle(pattern, localOnly(h)) }
+	local := func(pattern string, h http.HandlerFunc) { mux.Handle(pattern, unlockedAPI{localOnly(h)}) }
 	debugAPI(mux, js)
 	fwdLookupAPI(mux, func() []string { return env().vrfs() }, js)
 	socketsAPI(mux, func() []string { return env().vrfs() }, js)
