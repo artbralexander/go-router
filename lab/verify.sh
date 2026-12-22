@@ -183,14 +183,17 @@ wait_for 60 "FRR: second OSPF adjacency (area 1) Full" sh -c '[ "$(docker exec f
 check "go-router: is an area border router" sh -c 'docker exec go-router bgprouter cli -c "show ip ospf" | grep -q "area border"'
 wait_for 30 "go-router learned FRR area-1 prefix 192.168.22.1" sh -c 'docker exec go-router ip route | grep -q "192.168.22.1 via 10.91.6.3.*proto ospf"'
 check "go-router: area 1 interface listed in area 0.0.0.1" sh -c 'docker exec go-router bgprouter cli -c "show ip ospf interface" | grep -q "Area 0.0.0.1"'
-wait_for 30 "FRR: our type 3 summary of 10.95.0.0/24 in area 1" sh -c 'docker exec frr-ospf vtysh -c "show ip ospf database summary 10.95.0.0 adv-router 10.255.0.1" | grep -q "Link State ID"'
+# In FRR's database and not withdrawn: a withdrawn LSA has age 3600, and FRR goes on listing
+# it for up to a minute.
+export LIVE95='docker exec frr-ospf vtysh -c "show ip ospf database summary 10.95.0.0 adv-router 10.255.0.1" | grep "LS age:" | grep -qv "LS age: 3600"'
+wait_for 30 "FRR: our type 3 summary of 10.95.0.0/24 in area 1" sh -c "$LIVE95"
 docker exec go-router bgprouter cli -c "configure terminal" -c "ip prefix-list NO-95 seq 5 deny 10.95.0.0/24" -c "ip prefix-list NO-95 seq 10 permit 0.0.0.0/0 le 32" \
   -c "router ospf 1" -c "area 1 filter-list prefix NO-95 in" -c "end" >/dev/null 2>&1
-wait_for 30 "FRR: area 1 filter-list prefix in removes our summary of 10.95.0.0/24" sh -c '! docker exec frr-ospf vtysh -c "show ip ospf database summary 10.95.0.0 adv-router 10.255.0.1" | grep -q "Link State ID"'
+wait_for 30 "FRR: area 1 filter-list prefix in removes our summary of 10.95.0.0/24" sh -c '! sh -c "$LIVE95"'
 check "FRR: other summaries from us stay (10.91.2.0/24 into area 1)" sh -c 'docker exec frr-ospf vtysh -c "show ip ospf database summary 10.91.2.0 adv-router 10.255.0.1" | grep -q "Link State ID"'
 check "FRR: area 1 adjacency stays Full through the filter change" sh -c '[ "$(docker exec frr-ospf vtysh -c "show ip ospf neighbor" | grep -c Full)" = 2 ]'
 docker exec go-router bgprouter cli -c "configure terminal" -c "router ospf 1" -c "no area 0.0.0.1 filter-list prefix NO-95 in" -c "exit" -c "no ip prefix-list NO-95" -c "end" >/dev/null 2>&1
-wait_for 30 "FRR: summary back after removing the filter" sh -c 'docker exec frr-ospf vtysh -c "show ip ospf database summary 10.95.0.0 adv-router 10.255.0.1" | grep -q "Link State ID"'
+wait_for 30 "FRR: summary back after removing the filter" sh -c "$LIVE95"
 
 echo "== routing protocol options (vs FRR) =="
 wait_for 60 "FRR-OSPF: default-information originate always metric-type 1 (E1 default)" sh -c 'docker exec frr-ospf vtysh -c "show ip ospf route" | grep -qE "E1 0\.0\.0\.0/0 "'
