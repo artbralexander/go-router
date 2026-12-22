@@ -33,19 +33,19 @@ services:
     container_name: aspa-cache2
     command: ["/lab/rtrd","-records","/lab/work/records2"]
     volumes: [".:/lab"]
-    networks: {n1: {ipv4_address: "10.85.1.40"}}
+    networks: {n1: {ipv4_address: "10.85.1.40", ipv6_address: "2001:db8:85::40"}}
   cache1: # RTR version 1 at most
     <<: *cache
     container_name: aspa-cache1
     command: ["/lab/rtrd","-records","/lab/work/records1","-max-version","1"]
     volumes: [".:/lab"]
-    networks: {n1: {ipv4_address: "10.85.1.41"}}
+    networks: {n1: {ipv4_address: "10.85.1.41", ipv6_address: "2001:db8:85::41"}}
   cache0: # RTR version 0, and closes on anything newer
     <<: *cache
     container_name: aspa-cache0
     command: ["/lab/rtrd","-records","/lab/work/records1","-max-version","0","-silent"]
     volumes: [".:/lab"]
-    networks: {n1: {ipv4_address: "10.85.1.42"}}
+    networks: {n1: {ipv4_address: "10.85.1.42", ipv6_address: "2001:db8:85::42"}}
 networks:
   n1:
     enable_ipv6: true
