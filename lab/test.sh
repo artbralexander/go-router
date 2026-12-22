@@ -38,17 +38,18 @@ routing|3|lab|1500|FRR interoperability lab (lab/verify.sh); routing:SECTION run
 reconfig|3|lab|1500|live configuration changes on the converged lab (lab/reconfig.sh)
 scenarios|3|lab|2400|whole-router QA scenarios with real packets (lab/scenarios); scenarios:NAME runs one
 firewall|3|lab|1800|firewall labs: IPv4, IPv6, VRF zones, acceleration (XDP)
-nat|3|lab|1500|NAT44/NAT66 (firewall lab) and stateful NAT64
+nat|3|lab|2400|NAT44/NAT66 (nat and firewall labs), NAT between VRFs, stateful NAT64
 wireguard|3|lab|600|plain WireGuard interfaces through the CLI
 wgmesh|3|lab|2400|WireGuard mesh; wgmesh:V6|CACHE|DIRECT|SHARED|ROTATE|FRR picks a variant, wgmesh:all runs all
 l2|3|lab|900|VLANs, trunks, SVIs, LACP, LLDP in one container
 services|3|lab|1800|loopback, GRE, VRF access, MTU, PPPoE, DHCPv6 labs
-interop|3|lab|2400|small FRR labs: addpath bfdecho bgp-lu condadv confed ospf6auth ospf6nssa ospf6stub ospfgr ospfvl parity
+containers|3|lab|3600|labs in one router container: interfaces, VRF membership, static routes and policy routing, monitoring, services in VRFs; containers:NAME runs one (interfaces vrf routing monitoring svcvrf)
+interop|3|lab|5400|small FRR labs: addpath bfdecho bfdvrf bgp-keys bgp-lu bgp-unnumbered condadv confed igpsecondary igpvrf ospf6auth ospf6nssa ospf6stub ospfauth ospfgr ospfunnum ospfvl parity peersource protocols4 vpnexport; interop:NAME runs one
 labnet|4|lab|2400|12-node Go+FRR network with route reflectors and failure scenarios
 mpls|4|vm|3600|MPLS/LDP/L3VPN against FRR on a kernel with MPLS; mpls:BACKEND, mpls:all runs every backend
 rstp|4|vm|2400|RSTP on a real kernel (single VM and a pair)
 fwaccel-vm|4|vm|2400|firewall acceleration with the flowtable on the VM kernel
-vpp|4|lab|2400|the VPP dataplane lab (builds a VPP image)
+vpp|4|lab|3600|the VPP dataplane lab and router services on VPP (builds a VPP image)
 vmimage|4|vm|3600|builds the VM images and the ISO, boots the image, installs from the ISO
 soak|5|lab|7200|lifecycle soak: churn while memory, goroutines and kernel objects are sampled (lab/soak)
 scale|5|go|3600|a full BGP table in process (BGPSCALE routes, default 1000000)
@@ -334,7 +335,7 @@ one_container() { # script: runs it in a disposable privileged router container
     -v "$PWD/lab:/lab:ro" --entrypoint sh bgplab-gorouter "/lab/$1"
 }
 s_firewall() { ensure_image "$1" || return 2; run_each ${2:-"bash lab/firewall/verify.sh" "bash lab/firewall/verify6.sh" "bash lab/fwaccel/verify.sh"}; }
-s_nat() { ensure_image "$1" || return 2; run_each "bash lab/nat64/verify.sh" "bash lab/firewall/verify.sh"; }
+s_nat() { ensure_image "$1" || return 2; run_each "bash lab/nat64/verify.sh" "bash lab/nat/verify.sh" "bash lab/nat/vrf-return.sh" "bash lab/firewall/verify.sh"; }
 s_wireguard() { ensure_image "$1" || return 2; clean_lab; one_container wireguard.sh; }
 s_wgmesh() {
   ensure_image "$1" || return 2
@@ -350,10 +351,30 @@ s_services() {
   run_each "one_container loopback.sh" "one_container gre.sh" "one_container vrf-access.sh" \
     "IMAGE=bgplab-gorouter bash lab/mtu.sh" "bash lab/verify-pppoe.sh" "IMAGE=bgplab-gorouter bash lab/verify-dhcp6.sh"
 }
+s_containers() {
+  ensure_image "$1" || return 2
+  local l list=()
+  for l in ${2:-interfaces vrf routing monitoring svcvrf}; do
+    case $l in
+      interfaces) list+=("one_container interfaces/verify.sh") ;;
+      vrf) list+=("one_container interfaces/vrf.sh") ;;
+      routing) list+=("docker run --rm --privileged -v '$PWD/lab:/lab:ro' --entrypoint sh bgplab-gorouter /lab/routing.sh") ;;
+      # it installs net-snmp-tools, so it needs a network
+      monitoring) list+=("docker run --rm -v '$PWD/lab/monitoring:/m' -w /m -e CGO_ENABLED=0 golang:1.24-alpine go build -o collector collector.go && docker run --rm --privileged -v '$PWD/lab:/lab:ro' --entrypoint sh bgplab-gorouter /lab/monitoring.sh") ;;
+      svcvrf) list+=("bash lab/svcvrf/verify.sh") ;;
+      *) echo "unknown container lab: $l"; return 3 ;;
+    esac
+  done
+  run_each "${list[@]}"
+}
 s_interop() {
   ensure_image "$1" || return 2
   local l list=()
-  for l in ${2:-addpath bfdecho bgp-lu condadv confed ospf6auth ospf6nssa ospf6stub ospfgr ospfvl parity}; do list+=("bash lab/$l/verify.sh"); done
+  for l in ${2:-addpath bfdecho bfdvrf bgp-keys bgp-lu bgp-unnumbered condadv confed igpsecondary igpvrf ospf6auth ospf6nssa ospf6stub ospfauth ospfgr ospfunnum ospfvl parity peersource protocols4 vpnexport}; do
+    # its routers find each other with router advertisements, which the daemon's bridge filter would drop
+    [ "$l" = bgp-unnumbered ] && sysctl -qw net.bridge.bridge-nf-call-ip6tables=0 2>/dev/null
+    list+=("bash lab/$l/verify.sh")
+  done
   run_each "${list[@]}"
 }
 s_labnet() {
@@ -361,7 +382,7 @@ s_labnet() {
   ( cd labnet && python3 gen.py "${LABNET_ROUTES:-2000}" >/dev/null && docker compose up -d --force-recreate > "$1/compose.log" 2>&1 ) || { infra "labnet did not start"; tail -n 20 "$1/compose.log"; return 2; }
   ( cd labnet && LAB_OUT=$1 bash verify.sh )
 }
-s_vpp() { ensure_image "$1" || return 2; run_each "bash lab/vpp/verify.sh"; }
+s_vpp() { ensure_image "$1" || return 2; run_each "bash lab/vpp/verify.sh" "bash lab/vpp/verify.sh services"; }
 s_race() { docker run --rm -v "$PWD:/src" -w /src golang:1.24 go test -race -count=1 ${2:+-run "$2"} . ; }
 s_root() {
   # the tests that skip without root or a kernel feature say so; a skip is reported, never hidden

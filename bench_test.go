@@ -8,7 +8,7 @@ import (
 
 // Benchmarks of the control plane's hot paths, with allocations. They measure this
 // machine and this build: use them to compare a change with what was there before
-// (bash lab/test.sh bench saves the numbers; docs/testing.md says how to compare), not
+// (bash lab/test.sh bench saves the numbers; docs/operations.md says how to compare), not
 // as a statement about a router's capacity. Nothing here forwards a packet.
 
 func benchPrefix(i int) netip.Prefix {
