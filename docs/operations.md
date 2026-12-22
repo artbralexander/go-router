@@ -148,7 +148,7 @@ Every word can be abbreviated as long as it stays unique (`sh ip ro`). Output fi
 
 | Area | Commands |
 |---|---|
-| System | `show version`, `show running-config`, `show interfaces [brief]` |
+| System | `show version`, `show running-config`, `show interfaces [brief]`, `show ip interface [brief \| IF]`, `show ipv6 interface [brief \| IF \| vrf NAME]` |
 | Routes | `show ip route [vrf NAME] [A.B.C.D \| A.B.C.D/M \| summary \| connected \| static \| bgp \| ospf \| isis \| dhcp]`, `show ipv6 route ...` |
 | BGP | `show ip bgp [vrf NAME] [PREFIX \| summary \| neighbors [ADDR [routes \| received-routes \| advertised-routes]]]`, `show bgp summary`, `show bgp ipv4\|ipv6 unicast\|vpn ...`, `show bgp l2vpn evpn`, `show bgp vrf NAME [summary \| ipv4 unicast \| ipv6 unicast]` |
 | Policy | `show route-map [NAME]`, `show ip prefix-list [NAME]`, `show ipv6 prefix-list`, `show bgp community-list`, `large-community-list`, `extcommunity-list`, `as-path-access-list` |

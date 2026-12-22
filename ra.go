@@ -444,6 +444,8 @@ type RAStatus struct {
 	Suppress    string   `json:"suppress,omitempty"`
 	DNSSL       []string `json:"dnssl,omitempty"`
 	Routes      []string `json:"routes,omitempty"`
+	Managed     bool     `json:"managed,omitempty"` // M flag
+	Other       bool     `json:"other,omitempty"`   // O flag
 }
 
 func (d *RADaemon) Status() []RAStatus {
@@ -470,6 +472,7 @@ func (d *RADaemon) Status() []RAStatus {
 			s.MinInterval = r.minInterval.String()
 		}
 		s.Preference, s.Suppress, s.DNSSL = r.cfg.Preference, r.cfg.Suppress, r.cfg.DNSSL
+		s.Managed, s.Other = r.cfg.Managed, r.cfg.Other
 		for _, rt := range r.routes {
 			s.Routes = append(s.Routes, fmt.Sprintf("%s preference %s lifetime %s", rt.p, map[byte]string{0: "medium", 1: "high", 3: "low"}[rt.prf], lifetimeText(rt.lifetime)))
 		}
