@@ -281,8 +281,19 @@ wait_for 30 "vpp4 goes to the kernel, show dataplane names the access group" bas
 mode vpp4 | sed 's/^/    /'
 check "the ISP still reaches srv:8080 (permitted)" nsx isp nc -z -w 2 192.168.20.5 8080
 check "the ISP no longer reaches srv:8081 (denied)" no nsx isp nc -z -w 2 192.168.20.5 8081
-out=$(cfg "interface vpp2" "no ip access-group WAN-IN in" "exit" "no ip access-list extended WAN-IN")
+# an address list from a URL (docs/firewall.md): a local web server gives the ISP's own address
+printf 'HTTP/1.0 200 OK\r\nContent-Length: 17\r\n\r\n198.51.100.0/24 \n' >/tmp/feed.http
+nsx srv socat -T2 TCP4-LISTEN:8099,fork,reuseaddr SYSTEM:'head -c 10 >/dev/null; cat /tmp/feed.http; sleep 0.3' >/dev/null 2>&1 & lpid=$!
+check "before: 198.51.100.10 reaches srv:8080" nsx isp nc -z -w 2 -s 198.51.100.10 192.168.20.5 8080
+out=$(cfg "address-list FEED" "url http://192.168.20.5:8099/feed" "exit" "object-group network BLOCKED" "address-list FEED" "exit" \
+  "ip access-list extended WAN-IN" "5 deny ip object-group BLOCKED any")
+check "accepted" applied "$out"
+wait_for 60 "the address list is loaded" bash -c 'bgprouter cli -c "show address-list" | grep -qE "^FEED +ok"'
+check "198.51.100.10, in the list, no longer reaches srv:8080" no nsx isp nc -z -w 2 -s 198.51.100.10 192.168.20.5 8080
+check "203.0.113.1 still does" nsx isp nc -z -w 2 -s 203.0.113.1 192.168.20.5 8080
+out=$(cfg "interface vpp2" "no ip access-group WAN-IN in" "exit" "no ip access-list extended WAN-IN" "no object-group network BLOCKED" "no address-list FEED")
 check "removed" applied "$out"
+kill $lpid
 wait_for 30 "vpp4 is forwarded by VPP again" vppmode vpp4
 check "the ISP reaches srv:8081 again" nsx isp nc -z -w 2 192.168.20.5 8081
 # what Linux sends through a mirror must still leave: leaving kernel mode used to

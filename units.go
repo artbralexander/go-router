@@ -816,6 +816,9 @@ func (r *Router) units(old, target *Config) []*unit {
 
 	// ---- services
 
+	// firewall area: address lists from URLs; before the firewall, which uses the saved
+	// copies (addrlist.go)
+	add(r.addrListUnit())
 	// firewall area: DNS names in network object groups (fw_fqdn.go)
 	add(&unit{name: "fqdn-groups", class: classResource, spec: fqdnSpec, start: r.startFQDN,
 		update: func(_, c *Config) error { return updateFQDN(c) }})
@@ -1282,8 +1285,11 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 	add(r.eemUnit()) // monitoring: event manager applets (eem_unit.go)
 	// layer 2: port security (portsec.go)
 	add(r.portSecUnit())
+	// layer 2: LAN guard (languard.go)
+	add(r.lanGuardUnit())
 	// monitoring: sFlow agent (sflow_unit.go)
 	add(r.sflowUnit(old, target))
+	add(r.callHomeUnit()) // monitoring: alerts by webhook and e-mail (callhome_unit.go)
 
 	// AAA area: the engine the web UI and the CLI sessions ask (aaa_session.go)
 	aaaUnit := &unit{name: "aaa", class: classUpdate, spec: aaaSpec,

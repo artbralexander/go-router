@@ -11,8 +11,8 @@ import (
 )
 
 // ============================================================================
-// The OpenAPI 3.0 description of the HTTP API (GET /api/openapi.json, and
-// docs/openapi.json in the repository). Paths and methods come from the endpoints that
+// The OpenAPI 3.0 description of the HTTP API (GET /api/openapi.json;
+// the repository has no copy, which every change of a type would touch). Paths and methods come from the endpoints that
 // are registered (api_mux.go), the words from apiDocs (openapi_doc.go), and the schemas
 // from the Go types that are encoded, so that all three agree: tests fail for an
 // endpoint without a description, a description without an endpoint, and an answer that
@@ -61,6 +61,7 @@ func openAPISpec(eps []apiEndpoint) jsonMap {
 		"ok": jsonMap{"type": "boolean"}, "error": jsonMap{"type": "string"},
 		"conflict": jsonMap{"type": "boolean", "description": "The running configuration is not the one of X-Config-Base"},
 		"lines":    jsonMap{"type": "array", "description": "The lines that were refused (merge)", "items": g.schema(reflect.TypeFor[lineError]())}}}
+	g.optional("Config")
 	return jsonMap{
 		"openapi": "3.0.3",
 		"info": jsonMap{"title": "bgprouter", "version": version,
@@ -79,6 +80,9 @@ func (g *schemaGen) operation(method string, e apiEndpoint, d apiDoc) jsonMap {
 	id := strings.ToLower(method)
 	for _, w := range regexp.MustCompile(`[A-Za-z0-9]+`).FindAllString(strings.TrimPrefix(e.Path, "/api"), -1) {
 		id += strings.ToUpper(w[:1]) + w[1:]
+	}
+	if !strings.HasPrefix(e.Path, "/api/") {
+		id += "Root" // GET /metrics next to GET /api/metrics
 	}
 	tag := strings.Split(strings.TrimPrefix(e.Path, "/api/"), "/")[0]
 	op := jsonMap{"operationId": id, "summary": d.Sum, "tags": []string{strings.Trim(tag, "/")}}
@@ -266,6 +270,36 @@ func (g *schemaGen) object(t reflect.Type) jsonMap {
 		o["required"] = required
 	}
 	return o
+}
+
+// optional makes every field of a schema optional, and of those it refers to: a
+// configuration leaves out the parts that are not configured (configJSON).
+func (g *schemaGen) optional(name string) {
+	seen := map[string]bool{}
+	var walk func(v any)
+	walk = func(v any) {
+		switch v := v.(type) {
+		case []any:
+			for _, x := range v {
+				walk(x)
+			}
+		case jsonMap:
+			if ref, ok := v["$ref"].(string); ok {
+				if name := strings.TrimPrefix(ref, "#/components/schemas/"); !seen[name] {
+					seen[name] = true
+					walk(g.defs[name])
+				}
+				return
+			}
+			if v["type"] == "object" {
+				delete(v, "required")
+			}
+			for _, x := range v {
+				walk(x)
+			}
+		}
+	}
+	walk(jsonMap{"$ref": "#/components/schemas/" + name})
 }
 
 func openAPIJSON() []byte {

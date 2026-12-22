@@ -24,6 +24,9 @@ type (
 		OK       bool `json:"ok"`
 		Revision int  `json:"revision"`
 	}
+	apiFetching struct {
+		Fetching int `json:"fetching"`
+	}
 	apiCleared struct {
 		Cleared int `json:"cleared"`
 	}
@@ -113,6 +116,7 @@ var apiParams = map[string]string{
 	"family":        "ipv4 or ipv6",
 	"filter_list":   "AS path access list",
 	"flags":         "TCP flags",
+	"force":         "true: also when the last copy is recent",
 	"format":        "json: the JSON model instead of IOS text",
 	"from":          "running, startup, factory or a revision number",
 	"fs":            "File system: flash:, usb: or cdrom:",
@@ -130,12 +134,14 @@ var apiParams = map[string]string{
 	"line":          "Management line, as in GET /api/aaa/sessions",
 	"lock":          "1: take the exclusive configuration lock",
 	"macs":          "1: with the learned MAC addresses",
+	"message":       "Text of the message",
 	"mode":          "soft, in or out: refresh the routes without a session reset",
 	"n":             "How many lines",
 	"name":          "Name",
 	"nat":           "nat, snat or dnat: only translated connections",
 	"neighbor":      "Neighbor address or interface",
 	"on":            "true or false",
+	"older":         "1: also an older version",
 	"out":           "Outgoing interface",
 	"outside":       "Outside address",
 	"over-limit":    "1: as if rate limits were exceeded",
@@ -145,6 +151,7 @@ var apiParams = map[string]string{
 	"port":          "Source or destination port",
 	"prefix":        "Prefix",
 	"prefix_list":   "Prefix list",
+	"profile":       "Call-home profile; all when left out",
 	"proto":         "IP protocol",
 	"reason":        "Reason",
 	"records":       "all: with every ASPA record",
@@ -166,6 +173,7 @@ var apiParams = map[string]string{
 	"topic":         "Debug topic",
 	"trustpoint":    "Trustpoint name",
 	"type":          "DNS record type",
+	"unverified":    "1: also without a trusted signature",
 	"user":          "User name",
 	"vlan":          "VLAN ID",
 	"vrf":           "VRF name; default or none: the global table",
@@ -223,7 +231,9 @@ var apiDocs = map[string]apiDoc{
 	"GET /api/system/dir":              {Sum: "System image files", Query: "fs", Out: []FlashFile{}},
 	"POST /api/system/copy":            {Sum: "Copy a system image to flash", Query: "source! name", Out: apiText{}},
 	"POST /api/system/verify":          {Sum: "Check a system image", Query: "name! sha256", Out: apiText{}},
-	"POST /api/system/install":         {Sum: "Install a system image", Query: "source!", Out: apiText{}},
+	"GET /api/system/authenticity":     {Sum: "Keys that sign system images", Out: AuthenticityStatus{}},
+	"POST /api/system/authenticity":    {Sum: "Trust, revoke or delete a signing key", Query: "action!=add,_revoke_or_delete key=Public_key,_base64 id=Key_ID", Out: apiText{}},
+	"POST /api/system/install":         {Sum: "Install a system image", Query: "source! unverified older", Out: apiText{}},
 	"POST /api/system/delete":          {Sum: "Delete a system image", Query: "name!", Out: apiText{}},
 	"POST /api/system/boot-previous":   {Sum: "Boot the previous version next", Out: apiText{}},
 	"POST /api/system/reload":          {Sum: "Restart the machine", Out: apiText{}},
@@ -369,6 +379,15 @@ var apiDocs = map[string]apiDoc{
 	"GET /api/conntrack/sync":              {Sum: "Connection table synchronisation", Out: &CTSyncStatus{}},
 	"GET /api/conntrack/sync/cache":        {Sum: "The peer's connections", Out: []CTEntry{}},
 	"POST /api/conntrack/sync/clear":       {Sum: "Drop the cache and ask for it again", Query: "what=statistics:_only_the_counters", Out: apiStatusOK{}},
+	"GET /api/address-lists":               {Sum: "Address lists fetched from a URL", Out: []AddressListStatus{}},
+	"GET /api/address-lists/lookup":        {Sum: "The address lists that hold an address", Query: "address!", Out: []AddressListMatch{}},
+	"POST /api/address-lists/refresh":      {Sum: "Fetch address lists now", Query: "name force", Out: apiFetching{}},
+	"GET /api/lan-guard":                   {Sum: "DHCP snooping, ARP inspection, IP source guard and RA guard", Out: LANGuardStatus{}},
+	"POST /api/lan-guard/clear":            {Sum: "Clear LAN guard bindings or counters", Query: "what! family address interface", Out: apiCleared{}},
+	"GET /api/call-home":                   {Sum: "Alerts by webhook and e-mail", Out: AlertStatus{}},
+	"GET /api/call-home/history":           {Sum: "Recent alerts and their messages", Out: AlertHistory{}},
+	"POST /api/call-home/test":             {Sum: "Send a test message", Query: "profile message", Out: []AlertTestResult{}},
+	"POST /api/call-home/clear":            {Sum: "Forget alerts or drop queued messages", Query: "what=alerts_or_queue", Out: apiCleared{}},
 	"GET /api/qos":                         {Sum: "QoS policies and counters", Out: qosReport{}},
 
 	// diagnostics

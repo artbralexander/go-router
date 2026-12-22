@@ -102,17 +102,20 @@ type iosB struct {
 	l2vfi   string // current "l2vpn vfi context"
 	bdomain int    // current "bridge-domain"
 
-	fwst    fwParseState // firewall: object groups, zones, policies (ios_objgroup.go)
-	rtg     iosRouting   // routing area: current "ip sla" and "track" (ios_track.go)
-	sysst   iosSystem    // system area: current "line" (ios_system.go)
-	ha      iosHA        // multi-WAN and HA: current VRRP group and uplink (ios_vrrp.go)
-	qosst   iosQoS       // QoS area: current class-map, policy-map, class (ios_qos.go)
-	kc      iosKC        // protocols area: current key chain and key (keychain.go)
-	mon     iosMon       // monitoring: current flow record, exporter, monitor (ios_flow.go)
-	aaast   iosAAA       // AAA area: current server and server group (ios_aaa.go)
-	pki     iosPKI       // PKI: current trustpoint and certificate (ios_pki.go)
-	eem     string       // monitoring: current event manager applet (ios_eem.go)
-	natRule int          // NAT: current "nat source rule" (nat_rule.go)
+	fwst     fwParseState // firewall: object groups, zones, policies (ios_objgroup.go)
+	rtg      iosRouting   // routing area: current "ip sla" and "track" (ios_track.go)
+	sysst    iosSystem    // system area: current "line" (ios_system.go)
+	ha       iosHA        // multi-WAN and HA: current VRRP group and uplink (ios_vrrp.go)
+	qosst    iosQoS       // QoS area: current class-map, policy-map, class (ios_qos.go)
+	kc       iosKC        // protocols area: current key chain and key (keychain.go)
+	mon      iosMon       // monitoring: current flow record, exporter, monitor (ios_flow.go)
+	aaast    iosAAA       // AAA area: current server and server group (ios_aaa.go)
+	pki      iosPKI       // PKI: current trustpoint and certificate (ios_pki.go)
+	addrList string       // firewall: current "address-list" (ios_addrlist.go)
+	eem      string       // monitoring: current event manager applet (ios_eem.go)
+	natRule  int          // NAT: current "nat source rule" (nat_rule.go)
+	guard    iosGuard     // LAN guard: current policy, ARP list, VLANs (ios_languard.go)
+	chProf   string       // monitoring: current call-home profile (ios_callhome.go)
 }
 
 func (n *cliNode) set(f func(b *iosB, t []string) error) *cliNode { n.apply = f; return n }
@@ -1945,6 +1948,7 @@ func buildIOSGrammar() map[string]*cliNode {
 	addRAGrammar(g)
 	addDNSGrammar(g)
 	addObjGroupGrammar(g) // firewall: object groups
+	addAddrListGrammar(g) // firewall: address lists from URLs (ios_addrlist.go)
 	addIfaceGrammar(g)    // interfaces area (ios_iface.go)
 	addTCPMSSGrammar(g)   // tunnels area (tcp_mss.go)
 	addNHRPGrammar(g)     // tunnels area: ip nhrp (nhrp.go)
@@ -1958,6 +1962,7 @@ func buildIOSGrammar() map[string]*cliNode {
 	addPortSecGrammar(g)                                                   // layer 2: switchport port-security (ios_portsec.go)
 	addSFlowGrammar(g)                                                     // monitoring: sFlow agent (ios_sflow.go)
 	addEEMGrammar(g)                                                       // monitoring: event manager applets (ios_eem.go)
+	addCallHomeGrammar(g)                                                  // monitoring: alerts (ios_callhome.go)
 	addNATRuleGrammar(g)                                                   // NAT: VyOS-style nat source rule (nat_rule.go)
 	addAAAGrammar(g)                                                       // AAA area: aaa, radius/tacacs servers, ip ssh server vrf (ios_aaa.go)
 	g[modeGlobal].children = append(g[modeGlobal].children, tftpGrammar()) // services: tftp-server (tftp.go)
@@ -1982,6 +1987,7 @@ func buildIOSGrammar() map[string]*cliNode {
 	addIGPGRGrammar(g)    // IGP graceful restart (ios_igpgr.go)
 	// monitoring: snmp-server, flow, ip http metrics (ios_snmp.go, ios_flow.go)
 	addMonitoringGrammar(g)
+	addLANGuardGrammar(g)    // layer 2: DHCP snooping, ARP inspection, IPv6 guards (ios_languard.go)
 	addBGPTemplateGrammar(g) // peer templates, after every neighbor command (bgp_template.go)
 	addLLGRGrammar(g)        // bgp long-lived-graceful-restart (bgp_llgr.go)
 	return g
@@ -2411,6 +2417,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 	renderMonitoring(w, sep, c) // monitoring: snmp-server, ip http metrics, flow (ios_snmp.go, ios_flow.go)
 	// monitoring: sFlow agent (ios_sflow.go)
 	renderSFlow(w, sep, c)
+	renderCallHome(w, c) // monitoring: alerts (ios_callhome.go)
 
 	renderL2Global(w, sep, c.L2)
 	renderNeighbors(w, sep, c) // interfaces area (ios_iface.go)
@@ -2748,6 +2755,8 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 	}
 	dhcpInterfaceLines(c.DHCPRelay, add)
 	portSecInterfaceLines(c, add) // layer 2: port security (ios_portsec.go)
+	guardInterfaceLines(c.LANGuard, add)
+	renderLANGuard(w, sep, c.LANGuard) // ios_languard.go
 	for _, l := range dnsInterfaceLines(c) {
 		add(l[0], l[1])
 	}
@@ -3312,6 +3321,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 		sep()
 	}
 
+	renderAddressLists(c, w, sep) // firewall: address lists (ios_addrlist.go)
 	renderObjectGroups(c, w, sep) // firewall: object groups
 	// NAT and firewall
 	renderConntrack(c.Conntrack, w, sep)

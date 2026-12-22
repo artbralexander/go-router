@@ -74,7 +74,13 @@ func withSystemAPI(next http.Handler) http.Handler {
 		progress(w, func(out io.Writer) error {
 			m, sum, err := system.verify(q.Get("name"), q.Get("sha256"))
 			if err == nil {
-				fmt.Fprintf(out, "Version %s\nSHA-256 %s\nVerified: the image is intact\n", m.Version, sum)
+				fmt.Fprintf(out, "Version %s\nSHA-256 %s\nVerified: the image is intact\n", printable(m.Version), sum)
+				if m.Built > 0 {
+					fmt.Fprintf(out, "Built %s\n", builtText(m.Built))
+				}
+				if e := system.admit(m, installOptions{}, out); e != nil {
+					fmt.Fprintf(out, "install refuses it: %v\n", e)
+				}
 			}
 			return err
 		})
@@ -82,7 +88,37 @@ func withSystemAPI(next http.Handler) http.Handler {
 	local("POST /api/system/install", func(w http.ResponseWriter, req *http.Request) {
 		progress(w, func(out io.Writer) error {
 			slog.Info("installing a system image")
-			return system.install(req.Context(), req.URL.Query().Get("source"), out)
+			q := req.URL.Query()
+			return system.install(req.Context(), q.Get("source"),
+				installOptions{Unverified: q.Get("unverified") == "1", Older: q.Get("older") == "1"}, out)
+		})
+	})
+	local("GET /api/system/authenticity", func(w http.ResponseWriter, _ *http.Request) { js(w, system.authenticity(), nil) })
+	local("POST /api/system/authenticity", func(w http.ResponseWriter, req *http.Request) {
+		q := req.URL.Query()
+		progress(w, func(out io.Writer) error {
+			id, done, err := q.Get("id"), "", error(nil)
+			switch q.Get("action") {
+			case "add":
+				id, err = system.addKey(q.Get("key"))
+				done = "trusted"
+			case "revoke":
+				err, done = system.revokeKey(id), "revoked"
+			case "delete":
+				err, done = system.deleteKey(id), "deleted"
+			default:
+				err = errors.New("the action is add, revoke or delete")
+			}
+			if err != nil {
+				return err
+			}
+			_, user := requestPrivilege(req)
+			slog.Warn("upgrade key changed", "key", id, "action", done, "user", user)
+			fmt.Fprintf(out, "Key %s is %s\n", id, done)
+			if s := system.authenticity(); !s.Required {
+				fmt.Fprintln(out, "No upgrade key is left: images are installed without checking who made them")
+			}
+			return nil
 		})
 	})
 	local("POST /api/system/delete", func(w http.ResponseWriter, req *http.Request) {
@@ -116,17 +152,21 @@ func withSystemAPI(next http.Handler) http.Handler {
 }
 
 // runSystemTool is "bgprouter system ...": migrate and boot-check are run by the
-// service script, install by the operator on the installer's live system, and
-// image-layout by vm/mkimage.sh.
+// service script, install by the operator on the installer's live system,
+// image-layout and check-keys by vm/mkimage.sh, and sign-image by vm/sign.sh.
 func runSystemTool(args []string) error {
 	if len(args) < 1 {
-		return errors.New("usage: bgprouter system install [DISK] [--yes] | migrate | boot-check [config]")
+		return errors.New("usage: bgprouter system install [DISK] [--yes] | migrate | boot-check [config] | sign-image --key FILE PACKAGE")
 	}
 	switch args[0] {
 	case "install":
 		return runSystemInstall(args[1:], os.Stdin, os.Stdout)
 	case "image-layout":
 		return imageLayout(args[1:], os.Stdout)
+	case "check-keys":
+		return checkKeyDir(args[1:], os.Stdout)
+	case "sign-image":
+		return signImage(args[1:], os.Stdin, os.Stdout)
 	case "migrate":
 		err := system.migrate()
 		if run, e := system.running(); err != nil && e == nil && system.defaultSlot() != run.Slot {

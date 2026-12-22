@@ -62,6 +62,8 @@ func (l *LoginBlock) validate() error {
 func loginBlocked(src netip.Addr, user string, l LoginBlock) {
 	slog.Warn("web UI: too many failed logins, source blocked", "remote", src, "user", user,
 		"attempts", l.Attempts, "within", l.Within, "block_for", l.BlockFor)
+	callHome.note(chPoint{Group: "login", Object: "web", Severity: sevWarning,
+		Text: fmt.Sprintf("Web UI: %s is blocked for %d s after %d failed logins, last as user %s", src, l.BlockFor, l.Attempts, chPrintable(user))})
 }
 
 // passwordPolicy checks a new plaintext secret against "security passwords min-length".

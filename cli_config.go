@@ -587,6 +587,12 @@ func (s *cfgSession) set(line string) {
 			return
 		}
 	}
+	if ok, _, err := s.guardListEdit(canon, false); ok { // ios_languard.go
+		if err != nil {
+			s.report(line, err)
+		}
+		return
+	}
 	if ok, err := s.aclResequenceEdit(canon); ok { // acl_reseq.go
 		if err != nil {
 			s.report(line, err)
@@ -703,6 +709,14 @@ func (s *cfgSession) negate(line string) {
 		if !s.checkInterface(canon, true) {
 			return
 		}
+	}
+	if ok, removed, err := s.guardListEdit(canon, true); ok { // ios_languard.go
+		if err != nil {
+			s.report("no "+line, err)
+		} else if removed == 0 {
+			fmt.Fprintf(s.c.out, "%% Nothing to remove: \"%s\" is not configured here\n", text)
+		}
+		return
 	}
 	if n.neg && n.apply != nil {
 		// "no ip routing" is itself a setting

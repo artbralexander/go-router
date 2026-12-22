@@ -135,7 +135,7 @@ func qosTCStats(dev, what string) []qosTCStat {
 
 // qosCountersNow reads the rule counters; tests replace it.
 var qosCountersNow = func() (map[string]qosCounter, error) {
-	out, err := exec.Command("nft", "list", "table", "inet", qosTable).CombinedOutput()
+	out, err := exec.Command("nft", nftListArgs("list", "table", "inet", qosTable)...).CombinedOutput()
 	if err != nil {
 		return nil, fmt.Errorf("nft: %s", strings.TrimSpace(string(out)))
 	}

@@ -98,8 +98,14 @@ type Config struct {
 
 	// layer 2: switchport port-security (portsec.go)
 	PortSecurity []PortSecurityConf `json:"port_security,omitempty"`
+	// layer 2: DHCP snooping, ARP inspection, source guard, RA guard (languard_config.go)
+	LANGuard *LANGuardConfig `json:"lan_guard,omitempty"`
 	// monitoring: sFlow agent (sflow.go)
 	SFlow *SFlowConfig `json:"sflow,omitempty"`
+	// firewall: address lists fetched from a URL (addrlist.go)
+	AddressLists []AddressList `json:"address_lists,omitempty"`
+	// monitoring: alerts by webhook and e-mail (callhome.go)
+	CallHome *CallHomeConfig `json:"call_home,omitempty"`
 
 	routerID netip.Addr
 	policy   *routePolicy
@@ -819,6 +825,9 @@ func (c *Config) validateServices() error {
 			return fmt.Errorf("static_routes[%d]: %w", i, err)
 		}
 	}
+	if err := validateAddressLists(c); err != nil { // firewall: address lists (addrlist.go)
+		return err
+	}
 	if err := bindObjectGroups(c); err != nil { // firewall: object groups
 		return err
 	}
@@ -848,7 +857,13 @@ func (c *Config) validateServices() error {
 	if err := validatePortSecurity(c); err != nil { // layer 2: port security (portsec.go)
 		return err
 	}
+	if err := validateLANGuard(c); err != nil { // layer 2: LAN guard (languard_config.go)
+		return err
+	}
 	if err := c.SFlow.validate(c); err != nil { // monitoring: sFlow (sflow.go)
+		return err
+	}
+	if err := c.CallHome.validate(); err != nil { // monitoring: alerts (callhome.go)
 		return err
 	}
 	if err := c.TFTPServer.validate(c); err != nil {

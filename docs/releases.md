@@ -55,6 +55,10 @@ a DNS server and the right time for `https`. Read
   router.
 - Whoever can push to `main` or push a tag decides what routers get from these addresses.
   The checksums find a damaged download, not a forged release: they are stored next to it.
+- The packages are **not signed**. A router that trusts an upgrade key
+  ([signed images](upgrades.md#signed-images)) refuses them unless `install ... unverified` is
+  given. To publish a signed one, download the package of a numbered release, compare its
+  SHA-256, sign it with `vm/sign.sh` where the key is, and replace both files of the release.
 - Only the job that publishes may write to the repository. It uses GitHub's token for the
   run; no other secret is needed.
 

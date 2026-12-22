@@ -501,7 +501,8 @@ func TestMetricsExposition(t *testing.T) {
 		ISIS:       []ISISAdjStatus{{System: "r2", Interface: "eth1", State: "Up", Level: "L2"}},
 		Routes:     map[string]map[string]int{"default": {"bgp": 7, "connected": 2}},
 		CTCount:    5, CTMax: 1000, DHCPLeases: map[string]int{"LAN": 3},
-		Res: &SystemResources{Load: [3]float64{1, 2, 3}},
+		Res:          &SystemResources{Load: [3]float64{1, 2, 3}},
+		AddressLists: []AddressListStatus{{ListStatus: ListStatus{Name: "DROP", Entries: 9, Failures: 2, LastOK: "2026-01-02T03:04:05Z"}, Ranges4: 5, Ranges6: 1}},
 	}
 	out := renderMetrics(in)
 	for _, l := range []string{
@@ -514,6 +515,8 @@ func TestMetricsExposition(t *testing.T) {
 		`bgprouter_rib_routes{vrf="default",protocol="bgp"} 7`,
 		`bgprouter_conntrack_entries 5`, `bgprouter_dhcp_leases{pool="LAN"} 3`,
 		`bgprouter_load_average{minutes="15"} 3`,
+		`bgprouter_address_list_entries{list="DROP"} 9`, `bgprouter_address_list_ranges{list="DROP",family="ipv4"} 5`,
+		`bgprouter_address_list_failures_total{list="DROP"} 2`, `bgprouter_address_list_last_success_timestamp_seconds{list="DROP"} 1.767323045e+09`,
 		"# TYPE bgprouter_interface_receive_bytes_total counter",
 	} {
 		if !strings.Contains(out, l+"\n") {

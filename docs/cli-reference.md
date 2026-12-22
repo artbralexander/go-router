@@ -19,6 +19,7 @@ After `interface`, Tab and `?` also offer the types the router can create (`Loop
 |---|---|
 | `show version` | System hardware and software status |
 | `show boot` | System image slots, the running and default one, and the last failed upgrade (VM image; see [upgrades.md](upgrades.md)) |
+| `show software authenticity` | The keys whose signatures `install` accepts, where they come from, revoked ones, and when the running image was built ([upgrades.md](upgrades.md#signed-images)) |
 | `show running-config` | Current operating configuration |
 | `show running-config interface WORD` | Interface name |
 | `show processes` | Router components (one per protocol or service), their state, restarts and last error, and how many bad inputs were recovered from, how many goroutines run, the daemon's open file descriptors and resident memory (Linux; what a leak shows first, see [lifecycle soak](operations.md#lifecycle-soak)) ([operations.md](operations.md#failure-handling)) |
@@ -102,6 +103,25 @@ from the `linux` shell:
 | `show port-security interface WORD` | One port: status (secure-up, secure-down, secure-shutdown), mode, maximum, addresses, last violating source, violation count |
 | `show port-security address` | The secure MAC addresses, configured or learned, per port |
 | `clear port-security all\|dynamic [interface WORD]` | Forget learned secure addresses and bring err-disabled ports back up |
+| `show ip dhcp snooping` | DHCP snooping: VLANs, checks, ports with trust and rate limit ([lan-guard.md](lan-guard.md)) |
+| `show ip dhcp snooping binding` | Learned IPv4 bindings: address, MAC, lease, VLAN, port |
+| `show ip dhcp snooping binding interface WORD` | Those of one port |
+| `show ip dhcp snooping statistics` | Refused and accepted DHCP messages per port and reason |
+| `show ip source binding` | IPv4 bindings, static ones included |
+| `show ip source binding interface WORD` | Those of one port |
+| `show ip arp inspection` | ARP inspection: extra checks, access lists, ports with trust and rate limit |
+| `show ip arp inspection statistics` | Refused and accepted ARP packets per port and reason |
+| `show ip verify source` | IP source guard: the addresses each port may send from, or why it is inactive |
+| `show ip verify source interface WORD` | One port |
+| `show ipv6 neighbors binding` | IPv6 bindings: from neighbor discovery, DHCPv6 and the configuration |
+| `show ipv6 neighbors binding interface WORD` | Those of one port |
+| `show first-hop-security` | Every guard per port and VLAN, enforcing or monitoring, with refused frames |
+| `show first-hop-security violations` | Refused frames by host: last seen, port, MAC, address, reason |
+| `show first-hop-security statistics` | Refused frames per port and reason |
+| `show first-hop-security policies` | IPv6 RA guard, DHCPv6 guard, ND inspection and source guard policies and where they apply |
+| `clear ip dhcp snooping binding *\|A.B.C.D\|interface WORD` | Forget learned IPv4 bindings; the hosts need a new DHCP exchange |
+| `clear ipv6 neighbors binding *\|X:X::X\|interface WORD` | Forget learned IPv6 bindings |
+| `clear first-hop-security counters` | Reset the counters and the list of violations |
 | `show lldp` | LLDP information |
 | `show lldp neighbors` | LLDP neighbor information |
 | `show lldp neighbors detail` | Show detailed information |
@@ -647,6 +667,10 @@ any L2VPN configuration they print `% L2VPN is not configured`.
 | `show object-group` | Object groups as configured, with the member count after nested groups are expanded, and the current addresses of each `fqdn` member ([firewall.md](firewall.md#object-groups)); `GET /api/object-groups`. `GET /api/object-groups/fqdn`: each DNS name with its groups, addresses, TTL, last answer, seconds to the next lookup, lookups and failures |
 | `show object-group WORD` | One object group |
 | `show object-group WORD` (dynamic group) | The addresses `add-to-group` entries put in a dynamic group, with the seconds left of their timeout ([firewall.md](firewall.md#dynamic-groups-filled-by-rules)); `GET /api/object-groups/dynamic?name=WORD` |
+| `show address-list` | Address lists fetched from URLs: state (`ok`, `stale`: the last fetch failed and the old list is in use, `never loaded`: matches nothing, `fetching`, `no url`), entries, merged ranges, last success, next fetch, object groups ([firewall.md](firewall.md#address-lists-from-urls)); `GET /api/address-lists` |
+| `show address-list WORD` | One list in detail: warnings, lines that are no entries, the last error |
+| `show address-list lookup A.B.C.D` | Which lists hold an IPv4 address, and in which range; `GET /api/address-lists/lookup?address=A` |
+| `show address-list lookup X:X::X` | The same for an IPv6 address |
 | `show access-lists` | Every access list with its entries, sequence numbers and per-entry packet and byte counters, and where it is applied ([firewall.md](firewall.md#counters-and-show-commands)); `GET /api/firewall/access-lists` |
 | `show access-lists WORD` | One access list; MAC lists (`mac access-list extended`) appear as "Extended MAC access list", and an IP list bound to a layer 2 port counts the bridged frames too |
 | `show ip access-lists` | The IPv4 access lists (standard and extended) |
@@ -718,6 +742,7 @@ NAT and connection tracking clear commands ([nat.md](nat.md#clearing)):
 | `clear ip nat statistics` | Reset the per-statement counters of `show ip nat statistics` |
 | `clear nat66 translation *` | Delete every translated IPv6 connection |
 | `clear object-group WORD [ADDRESS]` | Remove every learned address, or one, from a dynamic object group; `POST /api/object-groups/clear?name=WORD[&address=A]` |
+| `address-list refresh [WORD [force]]` | Fetch one address list, or all, now. `force` fetches it whole and accepts it however small it is; `POST /api/address-lists/refresh?name=WORD[&force=true]` |
 | `clear conntrack FILTERS` | Delete the connections the `show conntrack` filters select, translated or not |
 | `clear conntrack all` | Empty the connection table |
 | `clear conntrack sync` | Drop the conntrack synchronisation cache and request the peer's whole table ([ha.md](ha.md)); `POST /api/conntrack/sync/clear` |
@@ -749,6 +774,15 @@ SNMP agent, flow export and metrics: [monitoring.md](monitoring.md).
 | `show flow exporter statistics` | The same |
 | `show sflow` | sFlow agent: collector and VRF, agent address, sampling rate, poll interval, datagrams, flow and counter samples, send errors, and per data source its ifIndex and samples ([monitoring.md](monitoring.md#sflow)) |
 | `show flow interface` | Interfaces with a flow monitor and its direction |
+| `show call-home` | Alerts by webhook and e-mail ([monitoring.md](monitoring.md#alerts)): hold time, group delay, rate limit, sender, mail servers; per profile its alert groups, what is missing, and per destination messages and alerts sent, queued, failed, given up, dropped, the last error and next attempt |
+| `show call-home alerts` | Active alerts: since when, `reported`, `recovering` or `pending`, severity, group, object, count, text |
+| `show call-home history` | The last 200 alerts, and the last 200 messages with attempts and result, newest first |
+
+| Command | Does |
+|---|---|
+| `call-home test [profile NAME] [message TEXT]` | Sends a test message to all active profiles, or one (also an inactive one), at once, and prints each destination's answer |
+| `clear call-home alerts` | Stops waiting for lost neighbors and interfaces that will not come back |
+| `clear call-home queue` | Drops the alerts that wait for delivery |
 
 ## Diagnostics
 
@@ -883,6 +917,7 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/l2` | VLANs, bridge ports, MAC table, port-channels, spanning tree |
 | `/api/lldp` | LLDP neighbors |
 | `/api/port-security` | `show port-security`: per port `interface`, `enabled`, `maximum`, `violation`, `status`, `static`, `addresses`, `violations`, `last_source`, `violators`, `err_disabled`, `error`; POST `/api/port-security/clear?interface=IF` (local socket only) is `clear port-security` |
+| `/api/lan-guard` | DHCP snooping, ARP inspection, source guard and IPv6 guards: `ports` (guards, `active`, `monitor`, `counters` by reason), `bindings`, `violations`, `config`, `error`; POST `/api/lan-guard/clear?what=bindings\|counters[&family=4\|6][&address=A][&interface=IF]` (local socket only) is the clear commands |
 | `/api/routes` | Routing table (all protocols) |
 | `/api/rib` | The RIB with candidates per protocol. `unresolved` marks a candidate that cannot be selected because its next hop is unreachable. |
 | `/api/wireguard` | WireGuard interfaces and the kernel's state of their peers |
@@ -964,12 +999,16 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/conntrack` | Connection table entries. Filters: `family`, `proto`, `address`, `source`, `destination`, `port`, `sport`, `dport`, `zone`, `nat` (`nat`, `snat`, `dnat`), `inside-local`, `inside-global`, `outside`, `vrf` (the zone of a VRF's NAT statements; `default`: zone 0); an unknown filter is an error. Entries carry `zone` and `reply_zone` (directional zones) and `vrf` |
 | `/api/conntrack/statistics` | Table size and limit, counts by protocol and TCP state, connection tracking settings |
 | `/api/conntrack/exclude` | The conntrack exclusion lists: `list`, `ipv6`, `entries` (`entry`, `notrack`, `packets`) |
+| `/api/address-lists` | Address lists fetched from URLs: `state`, `entries`, `ipv4_ranges`, `ipv6_ranges`, `last_success`, `next_in_seconds`, `error`, `warnings`, `groups` |
+| `/api/address-lists/lookup` | The lists that hold `address`: `list`, `range` |
+| `/api/address-lists/refresh` | POST: fetch `name` (all without it) now; `force=true` accepts a list however small. Answers `{"fetching": N}` |
 | `/api/object-groups/dynamic` | Dynamic object groups and their learned `members` (`address`, `timeout`, `expires`); `?name=` selects one |
 | `/api/object-groups/clear` | POST: `name` (a dynamic group), `address` optional; answers `{"cleared": N}` |
 | `/api/conntrack/clear` | POST: delete the entries the filters select; without a filter it needs `all=1`. Answers `{"deleted": N}` |
 | `/api/nat64` | NAT64 per VRF: device, prefix, fast path, bindings and counters (an empty list when nothing translates) |
 | `/api/system/boot`, `/api/system/dir` | System slots and files, for `show boot` and `dir`. These and the `/api/system/...` actions below exist only on the local API socket |
-| `/api/system/copy`, `/api/system/verify`, `/api/system/install`, `/api/system/boot-previous`, `/api/system/delete`, `/api/system/reload` | POST: the `copy`, `verify`, `install`, `install previous`, `delete` and `reload` commands; progress as text, a failure as a last line starting `%ERROR` |
+| `/api/system/copy`, `/api/system/verify`, `/api/system/install`, `/api/system/boot-previous`, `/api/system/delete`, `/api/system/reload` | POST: the `copy`, `verify`, `install`, `install previous`, `delete` and `reload` commands; progress as text, a failure as a last line starting `%ERROR`. `install` takes `source`, `unverified=1` and `older=1` |
+| `/api/system/authenticity` | Local socket. `GET`: `required`, `built`, `keys[]` (`id`, `source`, `state`, `key`), `problem`. `POST ?action=add&key=BASE64`, `?action=revoke&id=ID`, `?action=delete&id=ID`: the `install key` commands |
 | `/api/http-server` | Web UI status: listen address, `tls`, access classes and `listeners`, the state per VRF (`show ip http server status`) |
 | `/api/ssh` | SSH server status; `listeners` gives the state per VRF |
 | `/api/wgmesh/status` | WireGuard mesh: the local advertisement and why it is idle |
@@ -1006,6 +1045,10 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/tftp-server` | TFTP server files, listening address or start error, and counters (`show tftp-server`) |
 | `/api/snmp` | SNMP agent status and counters (`show snmp`), with `informs` (`sent`, `acknowledged`, `failed`, `retries`, `dropped`, `pending`) once one was sent; 404 when no community or user is configured |
 | `/api/sflow` | `show sflow`: `running`, `collector`, `vrf`, `port`, `agent_ip`, `sampling_rate`, `poll_interval`, `max_header`, `datagrams`, `flow_samples`, `counter_samples`, `send_errors`, `error`, `data_sources` (`interface`, `ifindex`, `samples`, `error`) |
+| `/api/call-home` | `show call-home`: settings, `profiles` (with `problems`), `receivers` (counters, `queued`, `last_error`, `next_try`), `active` alerts; `configured` false without `call-home` |
+| `/api/call-home/history` | `alerts` and `deliveries`, oldest first, at most 200 of each |
+| `POST /api/call-home/test?profile=&message=` | Send a test message; answers with a list of `profile`, `type`, `destination`, `ok`, `error`, `milliseconds` (local socket only) |
+| `POST /api/call-home/clear?what=alerts\|queue` | Forget lost objects, or drop waiting alerts; answers `cleared` (local socket only) |
 | `/api/flow` | `?cache=N`: flow monitors, exporters and up to N followed connections (`show flow`); 404 without `ip flow monitor` |
 | `/api/metrics` | Prometheus text exposition; 404 without `ip http metrics`. Also served as `/metrics` on the web listener |
 | `/api/system/resources` | `?top=N`: uptime, load, CPU, the N busiest processes, memory, file systems, sensors, platform |

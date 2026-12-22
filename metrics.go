@@ -70,7 +70,9 @@ type metricsInput struct {
 	Res        *SystemResources
 	SNMP       *SNMPStatus
 	Flow       *FlowStatus
-	Uptime     time.Duration
+	// AddressLists are the lists fetched from URLs
+	AddressLists []AddressListStatus
+	Uptime       time.Duration
 }
 
 func renderMetrics(in metricsInput) string {
@@ -172,6 +174,15 @@ func renderMetrics(in metricsInput) string {
 		p.m("bgprouter_snmp_traps_sent_total", "counter", "Notifications sent", float64(c.OutTraps))
 		p.m("bgprouter_snmp_trap_errors_total", "counter", "Notifications that could not be sent", float64(c.TrapErrors))
 	}
+	for _, l := range in.AddressLists {
+		p.m("bgprouter_address_list_entries", "gauge", "Entries of the address list in use", float64(l.Entries), "list", l.Name)
+		p.m("bgprouter_address_list_ranges", "gauge", "Ranges in use after merging and exclusions", float64(l.Ranges4), "list", l.Name, "family", "ipv4")
+		p.m("bgprouter_address_list_ranges", "gauge", "Ranges in use after merging and exclusions", float64(l.Ranges6), "list", l.Name, "family", "ipv6")
+		if at, err := time.Parse(time.RFC3339, l.LastOK); err == nil {
+			p.m("bgprouter_address_list_last_success_timestamp_seconds", "gauge", "When the server last gave or confirmed the list", float64(at.Unix()), "list", l.Name)
+		}
+		p.m("bgprouter_address_list_failures_total", "counter", "Fetches that failed or were refused", float64(l.Failures), "list", l.Name)
+	}
 	if f := in.Flow; f != nil {
 		p.m("bgprouter_flow_tracked_connections", "gauge", "Connections the flow exporter follows", float64(f.Tracked))
 		p.m("bgprouter_flow_lost_events_total", "counter", "Connections that ended without an event (socket overflow)", float64(f.Lost))
@@ -237,6 +248,7 @@ func (r *Router) metricsInput() metricsInput {
 			}
 		}
 	}
+	in.AddressLists = addressListStatus(c)
 	res := systemResources(0)
 	in.Res = &res
 	r.mon.mu.Lock()

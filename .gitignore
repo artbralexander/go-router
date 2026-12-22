@@ -9,9 +9,14 @@
 .vscode/
 vm/out/
 vm/stage/
+# private keys belong outside the repository (docs/upgrades.md); should one end up here, it
+# must not be committed or copied into a lab
+vm/keys/
 lab/fwaccel/probe.bin
 /lab/pki/pkitool
+/lab/addrlist/listd
 # test results and failure diagnostics (lab/test.sh, lab/lib.sh)
 lab/out/
 /lab/aspa/work/
 /lab/aspa/rtrd
+/lab/languard/attack.bin

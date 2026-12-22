@@ -32,7 +32,7 @@ var errAnswered = errors.New("the router refused the request")
 
 func apiNode() *cliNode {
 	path := func(method string) *cliNode {
-		return param("PATH", "Endpoint, as in show api endpoints: /api/bgp/neighbors").do(func(c *cliCtx, a []string) error {
+		return param("PATH", "Endpoint, such as /api/bgp/neighbors; /api/openapi.json lists them all").do(func(c *cliCtx, a []string) error {
 			return c.apiRequest(method, a[len(a)-1])
 		})
 	}

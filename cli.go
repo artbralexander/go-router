@@ -274,10 +274,12 @@ func cliTree() *cliNode {
 			param("WORD", "List name").do(func(c *cliCtx, a []string) error { return c.showCommList(kind, a[0]) }),
 		).do(func(c *cliCtx, _ []string) error { return c.showCommList(kind, "") })
 	}
-	return aaaCLI(ifaceCLI(kw("", "", // AAA area: show users, clear line (cli_aaa.go)
+	return languardCLI(aaaCLI(ifaceCLI(kw("", "", // AAA area: show users, clear line (cli_aaa.go)
 		kw("show", "Show running system information",
 			kw("version", "System hardware and software status").do(func(c *cliCtx, _ []string) error { return c.showVersion() }),
 			kw("boot", "System image slots").do(func(c *cliCtx, _ []string) error { return c.showBoot() }),
+			kw("software", "System software",
+				kw("authenticity", "Keys that sign system images").do(func(c *cliCtx, _ []string) error { return c.showAuthenticity() })),
 			kw("running-config", "Current operating configuration",
 				kw("interface", "Show interface configuration",
 					interfaceParam("Interface name").do(func(c *cliCtx, a []string) error { return c.showRunningInterface(a[0]) })),
@@ -285,7 +287,7 @@ func cliTree() *cliNode {
 			kw("tech-support", "Show system information for Tech-Support", techArchiveNode()).do(func(c *cliCtx, _ []string) error { return c.showTechSupport() }),
 			kw("logging", "Show the contents of logging buffers", loggingShowNodes()...).do(func(c *cliCtx, _ []string) error { return c.showLoggingFull(200) }).preferred(),
 			kw("startup-config", "Contents of startup configuration").do(func(c *cliCtx, _ []string) error { return c.showStartup() }),
-		).with(cfgMgmtShowNodes()...).with(systemShowNodes()...).with(monitoringShowNodes()...).with(eemShowNodes()...).with(portSecShowNodes()...).with(sflowShowNodes()...).with(consistencyShowNodes()...).with( // archive, commit history, locks: cli_cfgmgmt.go
+		).with(cfgMgmtShowNodes()...).with(systemShowNodes()...).with(monitoringShowNodes()...).with(eemShowNodes()...).with(callHomeShowNodes()...).with(portSecShowNodes()...).with(sflowShowNodes()...).with(consistencyShowNodes()...).with( // archive, commit history, locks: cli_cfgmgmt.go
 			kw("interfaces", "Interface status and configuration",
 				kw("brief", "Brief summary").do(func(c *cliCtx, _ []string) error { return c.showInterfaces() }),
 				kw("status", "Line status").do(func(c *cliCtx, _ []string) error { return c.showInterfacesStatus() }),
@@ -454,6 +456,7 @@ func cliTree() *cliNode {
 			).do(func(c *cliCtx, _ []string) error { return c.showRouteMap("") }),
 			kw("firewall", "Firewall and NAT ruleset", fwAccelShowNode(), fwExplainNode(), fwShadowedNode()).do(func(c *cliCtx, _ []string) error { return c.showFirewall() }),
 			objectGroupShowNode(), // firewall (cli_fw.go)
+			addrListShowNode(),    // firewall: address lists (cli_addrlist.go)
 			kw("tftp-server", "TFTP server files and statistics").do(func(c *cliCtx, _ []string) error { return c.showTFTP() }), // tftp.go
 			// sysctl.go
 			kw("sysctl", "Configured kernel parameters and their values").do(func(c *cliCtx, _ []string) error { return c.showSysctl() }),
@@ -518,6 +521,7 @@ func cliTree() *cliNode {
 			objectGroupClearNode(),
 			conntrackClearNode(),
 			loggingClearNode(), // system area (cli_system.go)
+			callHomeClearNode(),
 		),
 		clockExecNode(),
 		ciscoTop()[0], ciscoTop()[1],
@@ -525,7 +529,7 @@ func cliTree() *cliNode {
 		apiNode(), // tools over SSH (cli_api.go)
 		kw("exit", "Exit from the EXEC").do(func(*cliCtx, []string) error { return errExit }),
 		kw("quit", "Exit from the EXEC").do(func(*cliCtx, []string) error { return errExit }),
-	).with(systemCommands()...).with(diagExecNodes()...).with(eemExecNodes()...))) // event manager: cli_eem.go // interfaces area (cli_iface.go); diagnostics (cli_diag.go)
+	).with(systemCommands()...).with(diagExecNodes()...).with(eemExecNodes()...).with(addrListExecNode()).with(callHomeExecNodes()...)))) // LAN guard: cli_languard.go // event manager: cli_eem.go // interfaces area (cli_iface.go); diagnostics (cli_diag.go)
 }
 
 var errExit = errors.New("exit")

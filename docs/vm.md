@@ -10,7 +10,9 @@ bash vm/build.sh        # Git Bash, needs Docker
 ```
 
 The script takes the binary from the `bgplab-gorouter` image (building it if absent) and
-assembles the images in a privileged Alpine container. The disk is an MBR disk with three
+assembles the images in a privileged Alpine container. It puts the public keys of
+`vm/upgrade-keys/` into the image and leaves the upgrade package unsigned, which it says at the
+end; `bash vm/sign.sh KEYFILE` signs it ([Signed images](upgrades.md#signed-images)). The disk is an MBR disk with three
 partitions: a 512 MiB FAT32 boot partition, which is also the router's `flash:`, and two
 640 MiB ext4 system slots for [upgrades](upgrades.md). The initramfs has drivers for
 SATA/AHCI, NVMe, USB storage, eMMC, virtio and Hyper-V. Output, in `vm/out/`:
@@ -22,6 +24,7 @@ SATA/AHCI, NVMe, USB storage, eMMC, virtio and Hyper-V. Output, in `vm/out/`:
 | `bgprouter.raw` | any hypervisor, or `dd` to a disk |
 | `bgprouter.upg` | [upgrades](upgrades.md) a running router |
 | `bgprouter.iso` | [installs on hardware](#install-on-hardware) from a USB stick or DVD |
+| `bgprouter.upg.sha256`, `bgprouter.iso.sha256` | their SHA-256 |
 
 The disk images boot by BIOS only. The ISO, and a disk installed from it, boot by BIOS
 or UEFI.

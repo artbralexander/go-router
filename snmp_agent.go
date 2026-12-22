@@ -574,13 +574,13 @@ func (a *snmpAgent) watchBGP(ctx context.Context, bgp func() *BGP) {
 			continue
 		}
 		seen := map[string]bool{}
-		for _, n := range b.NeighborStatus() {
-			seen[n.Address] = true
+		for _, n := range b.peerStates() { // without counting prefixes (callhome_collect.go)
+			seen[n.Name] = true
 			st := bgpStateNum(n.State)
-			old, known := states[n.Address]
-			states[n.Address] = st
+			old, known := states[n.Name]
+			states[n.Name] = st
 			if known && old != st && (st == 6 || old == 6) {
-				addr, _ := netip.ParseAddr(n.Address)
+				addr, _ := netip.ParseAddr(n.Name)
 				a.bgpChanged(addr.Unmap(), old, st, nil)
 			}
 		}

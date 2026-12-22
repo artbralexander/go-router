@@ -143,8 +143,9 @@ func wireParsers() map[string]func([]byte) {
 		"kernel route event": func(b []byte) { parseKernelEvent(rtmDelRoute, b) },
 		"kernel link event":  func(b []byte) { parseKernelEvent(rtmNewLink, b) },
 		"bgp update addpath": func(b []byte) { decodeUpdateAP(b, false, func(afiSafi) bool { return true }) },
-		"dhcp":               func(b []byte) { parseDHCP(b) }, "dns question": func(b []byte) { parseQuestion(b) },
-		"dns message": func(b []byte) { parseDNSMsg(b) }, "dns records": func(b []byte) { lastRecord(b) }, "igmp": func(b []byte) { parseIGMP(b) },
+		"dhcp":               func(b []byte) { parseDHCP(b) }, "lan guard frame": func(b []byte) { parseGuardFrame(b) }, "lan guard bindings": func(b []byte) { decodeGuardBindings(b, time.Now()) },
+		"dns question": func(b []byte) { parseQuestion(b) },
+		"dns message":  func(b []byte) { parseDNSMsg(b) }, "dns records": func(b []byte) { lastRecord(b) }, "igmp": func(b []byte) { parseIGMP(b) },
 		"isis hello": func(b []byte) { parseHelloTLVs(b) }, "isis lsp": func(b []byte) { parseLSPOpt(b, false) },
 		"ldp": func(b []byte) { ldpParsePDU(b) }, "lldp": func(b []byte) { ParseLLDPDU(b) },
 		"mdns": func(b []byte) { parseMDNS(b) }, "ospf": func(b []byte) { parseOSPF(b) },
@@ -181,8 +182,15 @@ func wireParsers() map[string]func([]byte) {
 			decodeCTS(sealCTS(append(appendCTSHeader(nil, ctsHeader{Type: ctsUpdate}), b...), k), k)
 		},
 		"conntrack protoinfo": func(b []byte) { ctTCPInfo(b) },
-		"tftp request":        func(b []byte) { parseTFTPRequest(b) },        // services
-		"nhrp":                func(b []byte) { decodeNHRP(nhrpFuzzFix(b)) }, // tunnels area: size and checksum made valid
+		"address list":        addrListParseAny, // lists from URLs
+		"upgrade package": func(b []byte) { // upgrade_sign.go: the manifest, and the checks on it
+			if m, _ := readPackage(bytes.NewReader(b), nil); m.Version != "" {
+				testTrust().check(m)
+			}
+		},
+		"upgrade key":  func(b []byte) { _, _ = parseUpgradeKey(string(b)) },
+		"tftp request": func(b []byte) { parseTFTPRequest(b) },        // services
+		"nhrp":         func(b []byte) { decodeNHRP(nhrpFuzzFix(b)) }, // tunnels area: size and checksum made valid
 	}
 }
 

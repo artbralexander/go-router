@@ -31,12 +31,12 @@ func objectGroupViews(c *Config) []ObjectGroupView {
 	for _, g := range c.ObjectGroups {
 		v := ObjectGroupView{Name: g.Name, Type: g.Type, Description: g.Description, Entries: []string{}}
 		for _, e := range g.Entries {
-			v.Entries = append(v.Entries, e.text()+fqdnShowSuffix(e))
+			v.Entries = append(v.Entries, e.text()+fqdnShowSuffix(e)+addrListShowSuffix(e))
 		}
 		switch g.Type {
 		case "network":
 			n, _ := ogs.Network(g.Name)
-			v.Members = len(n.Prefixes4) + len(n.Prefixes6) + len(n.Ranges4) + len(n.Ranges6) + len(n.fqdnAddrs(false)) + len(n.fqdnAddrs(true))
+			v.Members = len(n.Prefixes4) + len(n.Prefixes6) + len(n.Ranges4) + len(n.Ranges6) + len(n.fqdnAddrs(false)) + len(n.fqdnAddrs(true)) + n.listRanges()
 		case "service":
 			s, _ := ogs.Service(g.Name)
 			v.Members = len(s.Members)
@@ -65,6 +65,7 @@ func (r *Router) fwAPI(mux *apiMux, js func(http.ResponseWriter, any)) {
 	})
 	r.ctExcludeAPI(mux, js)
 	r.dynGroupAPI(mux, js)
+	r.addrListAPI(mux, js) // address lists (addrlist.go)
 	mux.HandleFunc("/api/object-groups/fqdn", func(w http.ResponseWriter, _ *http.Request) {
 		js(w, fqdnStatus(r.config()))
 	})

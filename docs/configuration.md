@@ -293,6 +293,49 @@ only with a `collector-ip` and at least one `data-source`. JSON: `sflow` (`colle
 `port`, `sampling_rate`, `poll_interval`, `no_counter_poll`, `max_header`, `max_datagram`,
 `agent_ip`, `data_sources`).
 
+### Alerts by webhook and e-mail
+
+`call-home` sends a message when something goes wrong and when it is over
+([monitoring.md](monitoring.md#alerts) explains every line, the alert groups and body
+examples for chat services). Off without a profile that has a destination and a subscription.
+
+```
+call-home
+ sender from router@example.com                 ! default router@HOSTNAME
+ sender reply-to noc@example.com
+ mail-server mail.example.com priority 1 username router password S3cret   ! STARTTLS, port 587
+ mail-server 192.0.2.25 priority 2 port 2525 secure none                   ! also: secure tls (465)
+ vrf mgmt                                       ! connect from this VRF
+ source-interface eth1
+ trustpoint LAB                                 ! also trust this trustpoint's CA
+ rate-limit 60                                  ! messages an hour per destination (1-3600)
+ hold-time 30                                   ! seconds a problem lasts before it is reported (0-3600)
+ group-delay 10                                 ! seconds alerts wait for others (0-3600)
+ threshold disk 90                              ! percent; also: memory 90
+ threshold temperature 85                       ! degrees C; default: the sensor's own limit
+ threshold certificate 30                       ! days before expiry
+ exclude interface eth3                         ! GROUP OBJECT, with * and ?
+ profile CHAT
+  destination address http https://hooks.example.com/services/T000/XXXX
+  destination http-header Authorization Bearer TOKEN
+  destination token KEY                         ! $token in the body
+  content-type application/json                 ! the default
+  body {"text":"$text"}                         ! default: the router's own JSON document
+  subscribe-to-alert-group all severity warnings
+  subscribe-to-alert-group syslog severity warnings pattern "fib install failed"
+ profile NOC
+  no active                                     ! keep it, but send nothing
+  destination address email noc@example.com     ! repeatable
+  subscribe-to-alert-group bgp
+```
+
+Lines may come in any order; what a profile still lacks (a mail server, a VRF or trustpoint
+that does not exist, a body that is not JSON) is shown by `show call-home` and does not
+refuse the configuration. The mail password, the path of the URL, header values and the
+token are secrets and print as `********`. JSON: `call_home` (`sender_from`, `sender_reply_to`,
+`mail_servers`, `vrf`, `source_interface`, `trustpoint`, `rate_limit`, `hold_time`,
+`group_delay`, `threshold_*`, `excludes`, `profiles`).
+
 SNMPv3 passwords and the community of a trap host are secrets: `show running-config` prints
 them as `********`. A `snmp-server community` line is shown as written, as on IOS, because its
 string is also the entry's name: `no snmp-server community NAME` must be able to name it. Restrict
@@ -3251,6 +3294,8 @@ object-group service WEB
 object-group network PARTNERS         ! extension (ASA): DNS names, resolved by the router
  fqdn api.partner.example
  fqdn v4 vpn.partner.example          ! v4 or v6: one family only
+object-group network BLOCKED          ! extension: a list fetched from a URL, see below
+ address-list DROP
 object-group mac PRINTERS             ! extension
  0011.2233.4455
 object-group interface INSIDE         ! extension
@@ -3269,6 +3314,42 @@ entry one of `{"address"}`, `{"range": "A-B"}`, `{"group"}`,
 `{"fqdn", "fqdn_family"}` ([firewall.md](firewall.md#dns-names-in-network-groups)). A
 `dynamic` group has no entries; an access-list entry fills it with `add_to_group` and
 `add_to_group_timeout` ([firewall.md](firewall.md#dynamic-groups-filled-by-rules)).
+
+#### Address lists
+
+`address-list NAME` fetches addresses from a URL for `address-list NAME` members of network
+groups. [firewall.md](firewall.md#address-lists-from-urls) describes the formats, the safety
+rules, what an empty list means and how to block countries.
+
+```
+address-list DROP
+ description known bad networks
+ url https://lists.example.com/drop.txt
+ format text                          ! default: one address, prefix or range per line
+ refresh 3600                         ! seconds, 300-2592000, default 21600
+ max-size 64                          ! megabytes, 1-256, default 32
+ max-entries 1000000                  ! 1-2000000, default 500000
+ shrink-limit 50                      ! percent of the entries in use a new list must have; 0: any
+ exclude private                      ! private, loopback, multicast and other special addresses
+ exclude connected                    ! the networks on the router's interfaces
+ exclude 198.51.100.0/24
+ authentication bearer TOKEN          ! or: basic USER PASSWORD | header NAME VALUE | query NAME VALUE
+ trustpoint FEEDS                     ! CA certificates that verify the server; default: the system's
+ vrf mgmt
+ source-interface Loopback0
+address-list COUNTRY-BB
+ url https://geo.example.com/countries.csv
+ format csv column 1 to 2 where 3 BB delimiter semicolon   ! comma (default), semicolon, tab, pipe
+address-list CLOUD
+ url https://cloud.example.com/ranges.json
+ format json prefixes.ipv4Prefix prefixes.ipv6Prefix
+```
+
+JSON: a top-level `address_lists` list of `{"name", "description", "url", "refresh",
+"max_size", "max_entries", "shrink_limit", "exclude", "trustpoint", "vrf",
+"source_interface"}`, with `"auth": {"type", "name", "secret"}` and `"format": {"type",
+"column", "end_column", "where_column", "where_value", "delimiter", "paths"}`; an object
+group entry `{"address_list": "DROP"}`.
 
 ### Zone-based firewall
 
@@ -3677,6 +3758,30 @@ shutdown|restrict|protect|mac-address H.H.H]` (see
 `port-channel N primary`, `lacp system-priority`, `no ip igmp snooping`,
 `ip igmp snooping querier`, `spanning-tree ...`,
 `mac address-table ...`, `lldp run|timer|holdtime`, `no lldp transmit|receive`.
+
+Protection against rogue hosts on switch and bridge-group ports, described in
+[lan-guard.md](lan-guard.md): `ip dhcp snooping [vlan|bridge LIST]`,
+`ip dhcp snooping information option allow-untrusted`, `no ip dhcp snooping verify mac-address`,
+`ip arp inspection vlan|bridge LIST`, `ip arp inspection validate [src-mac] [dst-mac] [ip [allow zeros]]`,
+`ip arp inspection filter NAME vlan|bridge LIST [static]`, `arp access-list NAME`,
+`ip source binding H.H.H vlan|bridge N A.B.C.D interface IF`,
+`ipv6 neighbor binding vlan|bridge N X:X::X interface IF H.H.H`, the policies
+`ipv6 nd raguard|dhcp guard|nd inspection|source-guard policy NAME`, `vlan configuration LIST`
+and `first-hop-security monitor [vlan|bridge LIST]`; on interfaces `ip dhcp snooping trust`,
+`ip dhcp snooping limit rate N`, `ip arp inspection trust`,
+`ip arp inspection limit rate N [burst interval S]`, `ip verify source [port-security|mac-check]` and
+`ipv6 nd raguard|dhcp guard|nd inspection|source-guard [attach-policy NAME]`:
+
+```
+ip dhcp snooping
+ip dhcp snooping vlan 10
+ip arp inspection vlan 10
+interface eth1
+ ip dhcp snooping trust
+ ip arp inspection trust
+interface eth2
+ ip verify source port-security
+```
 
 A static active-backup channel with ARP monitoring:
 
