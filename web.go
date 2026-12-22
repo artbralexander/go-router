@@ -36,15 +36,15 @@ func (r *Router) webHandler(auth *WebConfig) http.Handler {
 		_ = json.NewEncoder(w).Encode(v)
 	}
 	status := func(path string, f func() any) {
-		mux.HandleFunc("GET "+path, func(w http.ResponseWriter, _ *http.Request) {
-			r.stateMu.RLock()
-			defer r.stateMu.RUnlock()
-			v := f()
-			if v == nil {
-				http.Error(w, "not configured", http.StatusNotFound)
-				return
-			}
-			js(w, 200, v)
+		mux.HandleFunc("GET "+path, func(w http.ResponseWriter, req *http.Request) {
+			r.serveLocked(w, req, func(w http.ResponseWriter, _ *http.Request) {
+				v := f()
+				if v == nil {
+					http.Error(w, "not configured", http.StatusNotFound)
+					return
+				}
+				js(w, 200, v)
+			})
 		})
 	}
 	status("/api/wan", func() any {

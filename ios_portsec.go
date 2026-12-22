@@ -55,8 +55,8 @@ func portSecGrammar() *cliNode {
 					p.MACs = append(p.MACs, m)
 				}
 				return nil
-			})).many().key(3)),
-	).set(ps(func(p *PortSecurityConf, _ []string) error { p.Enabled = true; return nil }))
+			})).many().key(4)),
+	).set(ps(func(p *PortSecurityConf, _ []string) error { p.Enabled = true; return nil })).many() // beside its parameters, not instead of them
 }
 
 // addPortSecGrammar puts "port-security" under the interface mode's "switchport".

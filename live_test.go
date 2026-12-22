@@ -4,20 +4,37 @@ import (
 	"context"
 	"net"
 	"net/netip"
+	"os"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
 
+var testPort atomic.Uint32
+
+// freePort gives a port nothing listens on, never the same one twice in a test run. It is
+// below the ports the system hands out by itself: one from ":0" is free only until the
+// next connection or listener of a parallel test gets it, before the caller opens it.
 func freePort(t *testing.T, host string) int {
 	t.Helper()
-	l, err := net.Listen("tcp", host+":0")
+	const first, count = 15000, 15000
+	testPort.CompareAndSwap(0, uint32(1+os.Getpid()*97%count)) // test processes side by side start apart
+	for i := 0; i < 1000; i++ {
+		port := first + int(testPort.Add(1))%count
+		if l, err := net.Listen("tcp", net.JoinHostPort(host, strconv.Itoa(port))); err == nil {
+			l.Close()
+			return port
+		}
+	}
+	l, err := net.Listen("tcp", net.JoinHostPort(host, "0"))
 	if err != nil {
 		t.Skipf("cannot listen on %s: %v", host, err)
 	}
-	defer l.Close()
-	return l.Addr().(*net.TCPAddr).Port
+	l.Close()
+	t.Fatalf("no free port on %s from %d to %d", host, first, first+count)
+	return 0
 }
 
 func waitFor(t *testing.T, d time.Duration, what string, cond func() bool) {
@@ -157,6 +174,7 @@ func (d *fakeDP) flood(vtep string) bool {
 
 // TestEVPNLive: two VTEPs exchange IMET and MAC routes over a real BGP session.
 func TestEVPNLive(t *testing.T) {
+	t.Parallel()
 	pa, pb := freePort(t, "127.0.0.1"), freePort(t, "127.0.0.2")
 	evpnFam := []string{"evpn"}
 	a, _ := newBGP(&BGPConfig{ASN: 65001, Listen: "127.0.0.1:" + strconv.Itoa(pa), HoldTime: 9, ConnectRetry: 1,

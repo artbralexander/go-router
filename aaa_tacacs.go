@@ -27,7 +27,7 @@ type tacConn struct {
 
 func (e *aaaEngine) tacOpen(ctx context.Context, g AAAGroup, s TacacsServer, version byte) (*tacConn, error) {
 	addr, _ := netip.ParseAddr(s.Address)
-	ctx, cancel := context.WithTimeout(ctx, time.Duration(s.timeout())*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, aaaWait(s.timeout()))
 	defer cancel()
 	c, err := e.dial(ctx, "tcp", g, e.cfg.source(g), netip.AddrPortFrom(addr, uint16(s.port())))
 	if err != nil {
@@ -38,7 +38,7 @@ func (e *aaaEngine) tacOpen(ctx context.Context, g AAAGroup, s TacacsServer, ver
 		c.Close()
 		return nil, err
 	}
-	_ = c.SetDeadline(time.Now().Add(time.Duration(s.timeout()) * time.Second))
+	_ = c.SetDeadline(time.Now().Add(aaaWait(s.timeout())))
 	return &tacConn{c: c, key: []byte(s.Key), session: binary.BigEndian.Uint32(sid[:]), version: version}, nil
 }
 

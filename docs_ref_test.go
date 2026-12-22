@@ -98,9 +98,18 @@ func TestConfigKeywordsDocumented(t *testing.T) {
 	for _, root := range iosGrammar() {
 		walk(root)
 	}
+	isWord := func(r rune) bool { return r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '-' }
+	documented := map[string]bool{}
+	for _, w := range strings.FieldsFunc(docs, func(r rune) bool { return !isWord(r) }) {
+		documented[w] = true
+	}
 	for w := range words {
-		re := regexp.MustCompile(`(^|[^a-z0-9-])` + regexp.QuoteMeta(strings.ToLower(w)) + `($|[^a-z0-9-])`)
-		if !re.MatchString(docs) {
+		w = strings.ToLower(w)
+		found := documented[w]
+		if strings.ContainsFunc(w, func(r rune) bool { return !isWord(r) }) { // "802.1x": not one word of the split
+			found = regexp.MustCompile(`(^|[^a-z0-9-])` + regexp.QuoteMeta(w) + `($|[^a-z0-9-])`).MatchString(docs)
+		}
+		if !found {
 			t.Errorf("configuration keyword %q is not mentioned in docs/", w)
 		}
 	}

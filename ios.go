@@ -981,7 +981,7 @@ func buildIOSGrammar() map[string]*cliNode {
 							}
 							return raSet(func(r *RAIfaceConf, _ []string) { r.NAT64Prefix = p.String() })(b, t)
 						})),
-				).set(raSet(func(*RAIfaceConf, []string) {})),
+				).set(raSet(func(*RAIfaceConf, []string) {})).many(), // beside its parameters
 				kw("prefix", "Advertise an on-link SLAAC prefix",
 					param("X:X::X/M", "IPv6 prefix").set(raSet(func(r *RAIfaceConf, t []string) {
 						r.Prefixes = appendUnique(r.Prefixes, netip.MustParsePrefix(t[3]).Masked().String())
@@ -1192,7 +1192,7 @@ func buildIOSGrammar() map[string]*cliNode {
 						n.TCPAO = &TCPAOConfig{Algorithm: t[3], SendID: uint8(send), ReceiveID: uint8(recv), Key: t[6]}
 						return nil
 					})))))),
-			kw("flowspec-accept", "Trust discard rules within destination", param("WORD", "Destination prefix").set(nb(func(n *NeighborConfig, t []string) error { n.FlowAccept = appendUnique(n.FlowAccept, t[3]); return nil }))),
+			kw("flowspec-accept", "Trust discard rules within destination", param("WORD", "Destination prefix").set(nb(func(n *NeighborConfig, t []string) error { n.FlowAccept = appendUnique(n.FlowAccept, t[3]); return nil })).many()),
 			bfdNeighbor(),
 			kw("fall-over", "Session failover on peer failure", bfdNeighbor()),
 			kw("graceful-restart-disable", "Disable the graceful restart capability toward this neighbor").set(nb(func(n *NeighborConfig, _ []string) error { n.GracefulRestartDisable = true; return nil })),
@@ -1354,9 +1354,11 @@ func buildIOSGrammar() map[string]*cliNode {
 					param("<1-4294967295>", "Confederation AS").set(func(b *iosB, t []string) error { b.c.BGP.ConfedID = uint32(atoi(t[3])); return nil })),
 				kw("peers", "Peer ASs in the BGP confederation",
 					param("<1-4294967295>", "Member AS").set(func(b *iosB, t []string) error {
-						b.c.BGP.ConfedPeers = append(b.c.BGP.ConfedPeers, uint32(atoi(t[3])))
+						if as := uint32(atoi(t[3])); !slices.Contains(b.c.BGP.ConfedPeers, as) {
+							b.c.BGP.ConfedPeers = append(b.c.BGP.ConfedPeers, as)
+						}
 						return nil
-					}))),
+					}).many())),
 			kw("deterministic-med", "Pick the best-MED path among paths advertised by the neighboring AS").set(func(b *iosB, _ []string) error { b.c.BGP.DeterministicMED = true; return nil }),
 			kw("bestpath", "Change the default bestpath selection",
 				kw("as-path", "AS-path attribute",
@@ -1650,7 +1652,7 @@ func buildIOSGrammar() map[string]*cliNode {
 					a := areaConf(b, t[1])
 					a.VirtualLinks = appendUnique(a.VirtualLinks, t[3])
 					return nil
-				})),
+				}).many()),
 			kw("default-cost", "Set the summary default-cost of a NSSA/stub area",
 				param("<0-16777215>", "Stub's advertised default summary cost").set(func(b *iosB, t []string) error {
 					areaConf(b, t[1]).DefaultCost = atoi(t[3])
@@ -1660,11 +1662,11 @@ func buildIOSGrammar() map[string]*cliNode {
 				param("A.B.C.D/M", "Area range prefix",
 					kw("not-advertise", "DoNotAdvertise this range").set(func(b *iosB, t []string) error {
 						return addRange(areaConf(b, t[1]), t[3], true, 0)
-					}),
+					}).many().key(4),
 					kw("cost", "User specified metric for this range",
 						param("<0-16777215>", "Advertised metric for this range").set(func(b *iosB, t []string) error {
 							return addRange(areaConf(b, t[1]), t[3], false, atoi(t[5]))
-						}))).set(func(b *iosB, t []string) error { return addRange(areaConf(b, t[1]), t[3], false, 0) })),
+						}).many().key(4))).set(func(b *iosB, t []string) error { return addRange(areaConf(b, t[1]), t[3], false, 0) }).many().key(4)),
 		)...),
 		kw("passive-interface", "Suppress routing updates on an interface",
 			interfaceParam("Interface name or address").set(func(b *iosB, t []string) error { b.ospfIf(t[1]).Passive = true; return nil }).many()),
@@ -1738,11 +1740,11 @@ func buildIOSGrammar() map[string]*cliNode {
 				param("<0-16777215>", "Cost").set(func(b *iosB, t []string) error { area6(b, t[1]).DefaultCost = atoi(t[3]); return nil })),
 			kw("range", "Summarize routes matching prefix (border routers only)",
 				param("X:X::X/M", "Area range prefix",
-					kw("not-advertise", "DoNotAdvertise this range").set(func(b *iosB, t []string) error { return range6(b, t, true, 0) }),
+					kw("not-advertise", "DoNotAdvertise this range").set(func(b *iosB, t []string) error { return range6(b, t, true, 0) }).many().key(4),
 					kw("cost", "User specified metric for this range",
 						param("<0-16777215>", "Advertised metric for this range").set(func(b *iosB, t []string) error {
 							return range6(b, t, false, atoi(t[5]))
-						}))).set(func(b *iosB, t []string) error { return range6(b, t, false, 0) })),
+						}).many().key(4))).set(func(b *iosB, t []string) error { return range6(b, t, false, 0) }).many().key(4)),
 		)...),
 		kw("graceful-restart", "Graceful restart (RFC 5187)",
 			kw("helper", "Help neighbors that restart",
@@ -2280,7 +2282,7 @@ func (b *iosB) finish() error {
 		sort.SliceStable(c.L2.Ports, func(i, j int) bool { return ifaceLess(c.L2.Ports[i].Name, c.L2.Ports[j].Name) })
 	}
 	if !b.sshOn {
-		c.SSH = nil // the other ssh lines stay in the text but do nothing
+		c.SSH = nil // the other ssh lines are accepted and do nothing: docs/configuration.md
 	}
 	if err := b.finishDNS(); err != nil {
 		return err
@@ -2341,10 +2343,12 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 	renderCfgMgmt(w, c.ConfigMgmt) // configuration management (ios_cfgmgmt.go)
 	w(0, "router-id %s", c.RouterID)
 	if c.IPForwarding != nil {
-		// Only what differs from the default parseConfig gives: writing the default
-		// out would keep forwarding on after the features that implied it are gone.
+		// A default parseConfig filled in is not written out: that would keep forwarding
+		// on after the features that implied it are gone. "ip routing" that was
+		// configured is, even while it equals the default: left out, removing the last
+		// access list or DHCP pool would turn forwarding off.
 		homeDefault := c.WAN != nil || c.DHCP != nil || c.DHCP6 != nil || c.Firewall != nil
-		if *c.IPForwarding && !homeDefault {
+		if *c.IPForwarding && !c.ForwardingImplied {
 			w(0, "ip routing")
 			w(0, "ipv6 unicast-routing")
 		} else if !*c.IPForwarding && homeDefault {
@@ -2867,9 +2871,6 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 		if lim := bg.listenLimit(); lim > 0 {
 			w(1, "bgp listen limit %d", lim)
 		}
-		for _, lr := range bg.ListenRanges {
-			w(1, "bgp listen range %s peer-group %s", lr.Prefix, lr.PeerGroup)
-		}
 		renderBGPTemplates(w, bg) // bgp_template.go
 		groups := make([]string, 0, len(bg.PeerGroups))
 		for name := range bg.PeerGroups {
@@ -2884,6 +2885,10 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 				w(1, "neighbor %s remote-as %s", name, remoteASText(g))
 			}
 			renderNeighbor(w, g)
+		}
+		// after the peer groups they name: the text is typed back in this order
+		for _, lr := range bg.ListenRanges {
+			w(1, "bgp listen range %s peer-group %s", lr.Prefix, lr.PeerGroup)
 		}
 		for _, n := range bg.Neighbors {
 			if n.Interface { // ios_unnum.go

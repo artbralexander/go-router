@@ -50,7 +50,7 @@ func (e *aaaEngine) radiusExchange(ctx context.Context, g AAAGroup, s RadiusServ
 			last = err
 			break
 		}
-		deadline := time.Now().Add(time.Duration(s.timeout()) * time.Second)
+		deadline := time.Now().Add(aaaWait(s.timeout()))
 		if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
 			deadline = d
 		}

@@ -1,0 +1,3 @@
+cfg: interface lan0 / shutdown
+cfg: interface lan0 / no shutdown
+flap lan0:

@@ -840,10 +840,11 @@ func completeWithInterfaces(root *cliNode, line string, names func() []string, v
 		if ch.param {
 			continue
 		}
-		if ch.word == lp && lp != "" {
+		word := strings.ToLower(ch.word) // "Null0" and "HTTP" can be typed in either case
+		if word == lp && lp != "" {
 			return base + ch.word + " ", nil // exact keyword wins, as in parse
 		}
-		if strings.HasPrefix(ch.word, lp) {
+		if strings.HasPrefix(word, lp) {
 			cands = append(cands, ch.word)
 		}
 	}

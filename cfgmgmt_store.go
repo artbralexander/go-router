@@ -52,7 +52,7 @@ func atomicWriteFile(path string, data []byte, perm os.FileMode) error {
 	if _, err := f.Write(data); err != nil {
 		return err
 	}
-	if err := f.Sync(); err != nil {
+	if err := syncFile(f); err != nil {
 		return err
 	}
 	if err := f.Close(); err != nil {
@@ -69,11 +69,15 @@ func atomicWriteFile(path string, data []byte, perm os.FileMode) error {
 	return nil
 }
 
+// syncFile flushes a file to the disk. The tests replace it: they write thousands of
+// configurations, no crash follows them, and a flush costs milliseconds each.
+var syncFile = (*os.File).Sync
+
 // syncDir flushes a directory, which makes a rename or unlink in it durable. Not every
 // system can open a directory for this (Windows cannot); the data itself is already safe.
 func syncDir(dir string) {
 	if d, err := os.Open(dir); err == nil {
-		_ = d.Sync()
+		_ = syncFile(d)
 		d.Close()
 	}
 }

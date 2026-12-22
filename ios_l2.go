@@ -136,7 +136,7 @@ func l2Global() []*cliNode {
 					b.bridgeDef(atoi(t[1])).Aging = atoi(t[3])
 					return nil
 				})),
-			).set(func(b *iosB, t []string) error { b.bridgeDef(atoi(t[1])); return nil })),
+			).set(func(b *iosB, t []string) error { b.bridgeDef(atoi(t[1])); return nil }).many()),
 		kw("port-channel", "EtherChannel configuration",
 			kw("load-balance", "Load balancing method",
 				kw("src-mac", "Source MAC").set(lb("src-mac")),

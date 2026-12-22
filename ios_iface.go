@@ -122,7 +122,7 @@ func addIfaceGrammar(g map[string]*cliNode) {
 				).negatable().set(func(b *iosB, t []string) error {
 					b.l2().NoSnooping = t[0] == "no"
 					return nil
-				})))
+				}).many()))
 		}
 	}
 

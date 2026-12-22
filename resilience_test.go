@@ -125,10 +125,10 @@ func TestRecoverInput(t *testing.T) {
 	}
 }
 
-// No parser may need its guard: random and truncated input has to be refused by the
-// parser's own checks. A failure here is a real bug that the guard would hide.
-func TestParsersRejectRandomInput(t *testing.T) {
-	parsers := map[string]func([]byte){
+// wireParsers are the parsers of everything that arrives from outside, by name. A new
+// parser goes in here, and a valid message for it in wireSeeds (wire_fuzz_test.go).
+func wireParsers() map[string]func([]byte) {
+	return map[string]func([]byte){
 		"bfd": func(b []byte) { parseBFD(b) }, "bgp open": func(b []byte) { decodeOpen(b) },
 		"bgp update":         func(b []byte) { decodeUpdateAP(b, true, nil) },
 		"kernel route event": func(b []byte) { parseKernelEvent(rtmDelRoute, b) },
@@ -175,7 +175,12 @@ func TestParsersRejectRandomInput(t *testing.T) {
 		"tftp request":        func(b []byte) { parseTFTPRequest(b) },        // services
 		"nhrp":                func(b []byte) { decodeNHRP(nhrpFuzzFix(b)) }, // tunnels area: size and checksum made valid
 	}
-	for name, parse := range parsers {
+}
+
+// No parser may need its guard: random and truncated input has to be refused by the
+// parser's own checks. A failure here is a real bug that the guard would hide.
+func TestParsersRejectRandomInput(t *testing.T) {
+	for name, parse := range wireParsers() {
 		rng := rand.New(rand.NewSource(1))
 		before := recoveredPanics.Load()
 		for i := 0; i < 20000 && recoveredPanics.Load() == before; i++ {

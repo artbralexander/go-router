@@ -767,8 +767,8 @@ func (r *Router) apiHandler() http.Handler {
 	mux.HandleFunc("/api/dns/cache/clear", r.handleDNSCacheClear)
 	mux.HandleFunc("/api/dns/hosts", r.handleDNSHosts)
 	mux.HandleFunc("/api/ddns", r.handleDDNS)
-	mux.HandleFunc("/api/dns/dnssec", r.handleDNSSEC)                                   // dns_dnssec_api.go
-	mux.Handle("/api/dns/dnssec/test", localOnly(http.HandlerFunc(r.handleDNSSECTest))) // local socket only: it sends queries
+	mux.HandleFunc("/api/dns/dnssec", r.handleDNSSEC)                                                // dns_dnssec_api.go
+	mux.Handle("/api/dns/dnssec/test", unlockedAPI{localOnly(http.HandlerFunc(r.handleDNSSECTest))}) // local socket only: it sends queries, and waits for the answers
 	// NAT and connection tracking (nat_api.go)
 	mux.HandleFunc("/api/nat/translations", r.apiNATTranslations)
 	mux.HandleFunc("/api/nat/statistics", r.apiNATStatistics)
@@ -927,9 +927,7 @@ func (r *Router) apiHandler() http.Handler {
 			mux.ServeHTTP(w, req)
 			return
 		}
-		r.stateMu.RLock()
-		defer r.stateMu.RUnlock()
-		mux.ServeHTTP(w, req)
+		r.serveLocked(w, req, mux.ServeHTTP)
 	})
 }
 

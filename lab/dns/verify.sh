@@ -11,6 +11,6 @@
 export MSYS_NO_PATHCONV=1
 dir=$(cd "$(dirname "$0")" && pwd)
 image=${QA_IMAGE:-bgplab-qa}
-docker build -q -t "$image" "$dir/../scenarios" >/dev/null || { echo "cannot build $image (is bgplab-gorouter built?)"; exit 2; }
+docker build -q $(bash "$dir/../images.sh" arg tools) -t "$image" "$dir/../scenarios" >/dev/null || { echo "cannot build $image (is bgplab-gorouter built?)"; exit 2; }
 docker rm -f qa-dns >/dev/null 2>&1
 docker run --rm --name qa-dns --privileged --network none -v "$dir:/dns:ro" -v "$dir/../scenarios/lib.sh:/sc/lib.sh:ro" "$image" bash /dns/inside.sh

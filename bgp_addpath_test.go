@@ -366,6 +366,7 @@ func TestAddPathIOSRoundTrip(t *testing.T) {
 // TestAddPathLive: S1 and S2 originate the same prefix to A; A sends all paths
 // to R, which receives them with ADD-PATH and keeps both.
 func TestAddPathLive(t *testing.T) {
+	t.Parallel()
 	p1, p2, pa, pr := freePort(t, "127.0.0.1"), freePort(t, "127.0.0.2"), freePort(t, "127.0.0.3"), freePort(t, "127.0.0.4")
 	mk := func(c *BGPConfig, id string) *BGP {
 		b, err := newBGP(c, ip(id), loopRIB())

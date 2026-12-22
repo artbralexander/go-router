@@ -25,18 +25,30 @@ type e2eRig struct {
 	c    *cliCtx
 	out  *strings.Builder
 	path string
+	// reloaded, when set, is told about a configuration that only a restart applies.
+	reloaded func(*Config)
 }
 
 func newE2ERig(t *testing.T, initial string) *e2eRig {
+	t.Helper()
+	return newE2ERigPorts(t, initial, "eth0", "eth1", "eth5")
+}
+
+// newE2ERigPorts is newE2ERig on a machine with the given physical ports.
+func newE2ERigPorts(t *testing.T, initial string, ports ...string) *e2eRig {
 	t.Helper()
 	cfg, err := parseIOS(initial)
 	if err != nil {
 		t.Fatal(err)
 	}
 	path := t.TempDir() + "/config.json"
-	r := &Router{inventory: func() ([]ifaceView, error) {
-		return []ifaceView{{Name: "eth0", Physical: true}, {Name: "eth1", Physical: true}, {Name: "eth5", Physical: true}}, nil
-	}, cfg: cfg, cfgPath: path, reload: make(chan struct{}, 1), mrib: newMainRIB(nil), started: time.Now()}
+	var inv []ifaceView
+	for _, p := range ports {
+		inv = append(inv, ifaceView{Name: p, Physical: true})
+	}
+	e := &e2eRig{path: path}
+	r := &Router{inventory: func() ([]ifaceView, error) { return inv, nil },
+		cfg: cfg, cfgPath: path, reload: make(chan struct{}, 1), mrib: newMainRIB(nil), started: time.Now()}
 	if err := os.WriteFile(path, []byte(renderIOS(cfg)), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -44,9 +56,19 @@ func newE2ERig(t *testing.T, initial string) *e2eRig {
 	// Stands in for the main loop: a reload makes the pending configuration the running
 	// one. It happens before the response is sent, so the CLI never has to wait for it.
 	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.Method == http.MethodGet || req.URL.Path == "/api/config/session" {
+			// The session request stays open for as long as "configure terminal" does and
+			// ends while the next session is already changing the router: taking the
+			// pending configuration then would put an older one back.
+			h.ServeHTTP(w, req)
+			return
+		}
 		before := takePending()
 		h.ServeHTTP(w, req)
 		if c := takePending(); c != nil && c != before {
+			if e.reloaded != nil && r.config() != c {
+				e.reloaded(c) // a change that needs a full restart: the main loop would do it
+			}
 			r.cfgMu.Lock()
 			r.cfg = c
 			r.cfgMu.Unlock()
@@ -58,7 +80,9 @@ func newE2ERig(t *testing.T, initial string) *e2eRig {
 	setPending(nil)
 	t.Cleanup(func() { setPending(nil) })
 	out := &strings.Builder{}
-	return &e2eRig{r: r, c: &cliCtx{api: strings.TrimPrefix(srv.URL, "http://"), out: out, host: "r"}, out: out, path: path}
+	e.r, e.out = r, out
+	e.c = &cliCtx{api: strings.TrimPrefix(srv.URL, "http://"), out: out, host: "r"}
+	return e
 }
 
 // session runs lines as one typed "configure terminal" session and returns the output.

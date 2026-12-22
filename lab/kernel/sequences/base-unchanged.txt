@@ -1,0 +1,3 @@
+# The control: no change must give no difference.
+cfg: hostname truth
+cfg: hostname other

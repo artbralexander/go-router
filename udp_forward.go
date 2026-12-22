@@ -69,9 +69,9 @@ func udpForwardGrammar() *cliNode {
 		}
 		return nil
 	}
-	ports := []*cliNode{param("<1-65535>", "UDP port").set(set)}
+	ports := []*cliNode{param("<1-65535>", "UDP port").set(set).many().key(4)}
 	for _, n := range sortedKeys(udpForwardNames) {
-		ports = append(ports, kw(n, fmt.Sprintf("Port %d", udpForwardNames[n])).set(set))
+		ports = append(ports, kw(n, fmt.Sprintf("Port %d", udpForwardNames[n])).set(set).many().key(4))
 	}
 	return kw("forward-protocol", "Forward broadcasts of a protocol to the helper addresses",
 		kw("udp", "UDP broadcasts to a port", ports...))

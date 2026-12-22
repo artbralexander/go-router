@@ -653,9 +653,12 @@ func bfdPeer(b *BFD, peer string) BFDPeerStatus {
 	return BFDPeerStatus{}
 }
 
+// echoPeer sends echo every 100 ms, so that a session goes down after 300 ms without one.
+// At 20 ms a busy machine that did not run the test for 60 ms took the session down, and
+// rightly so.
 func echoPeer(peer string, demand bool) BFDPeerConf {
 	c := fastBFD(peer)
-	c.Echo, c.EchoTx, c.EchoRx, c.Demand = true, 20, 20, demand
+	c.Echo, c.EchoTx, c.EchoRx, c.Demand = true, 100, 100, demand
 	return c
 }
 
@@ -669,17 +672,17 @@ func TestBFDEchoDetectsAFailureControlPacketsWouldMissSoon(t *testing.T) {
 	eventually(t, 5*time.Second, "echo active on both", func() bool {
 		return bfdPeer(a, "10.0.0.2").EchoActive && bfdPeer(b, "10.0.0.1").EchoActive
 	})
-	time.Sleep(300 * time.Millisecond)
-	if p := bfdPeer(a, "10.0.0.2"); p.EchoSent < 5 || p.EchoReceived < 5 || p.State != "Up" {
-		t.Fatalf("echo not flowing: %+v", p)
-	}
+	eventually(t, 5*time.Second, "echo flowing", func() bool {
+		p := bfdPeer(a, "10.0.0.2")
+		return p.EchoSent >= 5 && p.EchoReceived >= 5 && p.State == "Up"
+	})
 	// control packets are slow while echo runs: far fewer than one per 50 ms
 	before := bfdPeer(a, "10.0.0.2").TxPackets
 	time.Sleep(500 * time.Millisecond)
 	if n := bfdPeer(a, "10.0.0.2").TxPackets - before; n > 3 {
 		t.Errorf("%d control packets in 500 ms while echo is active", n)
 	}
-	// the forwarding path drops echo packets: echo notices it (3 x 20 ms) long before the
+	// the forwarding path drops echo packets: echo notices it (3 x 100 ms) long before the
 	// control packets would (3 x the 1 s slow rate). The diagnostic proves which one did; the
 	// bound is the control detection time, not a guess at scheduling, which a loaded
 	// race-detector run stretched past an earlier 1.5 s limit.
