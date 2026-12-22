@@ -66,6 +66,9 @@ interface bg1                   ! the routed (BVI-like) side of the group
  ip address 10.50.0.1 255.255.255.0
 ```
 
+A subinterface can be a port as well (`interface eth3.70`, `encapsulation dot1q 70`,
+`bridge-group 1`), as on IOS: that VLAN of the interface is then bridged into the group.
+
 `show bridge` lists groups and members.
 
 ## Port-channels
@@ -81,6 +84,11 @@ interface po1
 
 Members of one channel must all use LACP or all be static. `show etherchannel summary`
 shows `po1(SU)` and each member as `(P)` bundled, `(I)` stand-alone or `(D)` down.
+
+Changing the mode, the LACP rate or system priority, or the hash (`load-balance`), and
+removing `primary`, makes a new bond device: the channel's traffic stops until its members
+have joined it, a few seconds with LACP. Members, VLANs and addresses are set again. Any
+other change leaves the bond alone.
 
 ### Bonding modes, link monitoring and min-links
 
@@ -305,7 +313,9 @@ within about a second, without a configuration change and without touching the o
 That holds for switch ports, bridge-group ports, port-channel members, subinterfaces
 (`eth1.50`) that are ports, and for a device that did not exist yet when the configuration
 was applied. EVPN access ports return to their VNI's bridge the same way, within about two
-seconds. The log has `layer 2 port is back: set up again interface=IF master=sw0`.
+seconds. Routed interfaces come back too: see
+[interfaces.md](interfaces.md#interfaces-that-disappear-and-come-back).
+The log has `layer 2 port is back: set up again interface=IF master=sw0`.
 
 Between configuration changes, what somebody does with a device outside the router is
 respected, as for [VRF members](vrf-vpn.md#joining-and-leaving-a-vrf):
@@ -320,8 +330,6 @@ respected, as for [VRF members](vrf-vpn.md#joining-and-leaving-a-vrf):
 
 Limits:
 
-- This covers layer 2 ports. A *routed* interface that is recreated, or a routed subinterface
-  of one, is not given its addresses and its VRF again by this.
 - `sw0`, `bgN` and `poN` themselves are not made again when somebody deletes them, until the
   layer 2 configuration is applied again.
 - Spanning tree starts from the beginning on the new port: without `spanning-tree portfast`

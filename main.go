@@ -66,6 +66,7 @@ type Router struct {
 	ttlReplies atomic.Uint64
 	vrfs       *VRFs
 	stopFIBMon func()
+	stopIfMon  func() // iface_keeper.go
 	vrfdp      vrfDataplane
 	dhcp6      *dh6Server
 	dhcp       *DHCPServer
@@ -428,6 +429,9 @@ func startRouter(ctx context.Context, cfg *Config, cfgPath string, strict bool) 
 		// the kernel drops routes behind our back: follow it (fibwatch.go)
 		r.stopFIBMon = r.super.start(r.ctx, "fib-monitor", r.watchKernel)
 	}
+	if runtime.GOOS == "linux" {
+		r.stopIfMon = r.super.start(r.ctx, "interface-keeper", r.keepIfaces)
+	}
 	return r, nil
 }
 
@@ -436,6 +440,9 @@ func (r *Router) stop() {
 		r.bgp.Shutdown()
 	}
 	r.target = nil
+	if r.stopIfMon != nil {
+		r.stopIfMon()
+	}
 	if r.stopFIBMon != nil {
 		r.stopFIBMon()
 	}

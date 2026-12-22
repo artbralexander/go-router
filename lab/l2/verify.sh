@@ -55,6 +55,22 @@ wait_for 30 "one member down: traffic still flows" ping1 h1 10.10.0.16
 wait_for 30 "show etherchannel marks l1 down" sh -c "docker exec $L bgprouter cli -c 'show etherchannel summary' | grep -q 'l1(D)'"
 docker exec $L ip link set l1 up
 wait_for 60 "member back: bundled again" sh -c "docker exec $L bgprouter cli -c 'show etherchannel summary' | grep -q 'l1(P)'"
+wait_for 60 "traffic flows through both members: h1 -> h6" ping1 h1 10.10.0.16
+wait_for 30 "and h2 -> h6" ping1 h2 10.10.0.16
+# a change that has nothing to do with it must leave the port-channel alone
+po=$(docker exec $L cat /sys/class/net/po1/ifindex)
+docker exec $L bgprouter cli -c 'configure terminal' -c 'interface x1.61' -c 'encapsulation dot1q 61' -c 'end' >/dev/null
+wait_for 12 "a subinterface is added elsewhere" docker exec $L ip link show x1.61
+check "the port-channel is the same device" sh -c "[ \"\$(docker exec $L cat /sys/class/net/po1/ifindex)\" = $po ]"
+check "h2 -> h6 goes on" ping1 h2 10.10.0.16
+docker exec $L bgprouter cli -c 'configure terminal' -c 'no interface x1.61' -c 'end' >/dev/null
+# the LACP rate needs a new bond: it must come back complete
+docker exec $L bgprouter cli -c 'configure terminal' -c 'port-channel 1 lacp rate slow' -c 'end' >/dev/null
+wait_for 12 "the LACP rate is changed" docker exec $L grep -q 'LACP rate: slow' /proc/net/bonding/po1
+wait_for 12 "with both members" sh -c "[ \$(docker exec $L grep -c 'Slave Interface' /proc/net/bonding/po1) = 2 ]"
+check "and its VLANs" sh -c "docker exec $L bridge vlan show dev po1 | tr -s '[:space:]' ' ' | grep -q '10 20'"
+docker exec $L bgprouter cli -c 'configure terminal' -c 'port-channel 1 lacp rate fast' -c 'end' >/dev/null
+wait_for 90 "h1 -> h6 again" ping1 h1 10.10.0.16
 
 echo "== classic bridge group =="
 wait_for 60 "hb1 -> hb2 through bridge group 1" ping1 hb1 10.50.0.22
@@ -98,6 +114,7 @@ replug() { # HOST PORT ADDR GW [ip link options]: like host() in start.sh
 docker exec $L bgprouter cli -c 'configure terminal' -c 'interface p1' -c 'switchport protected' -c 'end' >/dev/null
 sleep 3
 before=$(vlans p1) old=$(idx p1)
+wait_for 30 "h2 -> h6 works before the port is replaced" ping1 h2 10.10.0.16
 # traffic between two other ports must not notice
 docker exec $L ip netns exec h2 ping -q -i 0.1 -c 150 -W1 10.10.0.16 > /tmp/l2-others.$$ 2>&1 & others=$!
 sleep 1

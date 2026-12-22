@@ -80,24 +80,11 @@ func (r *Router) applyIfaces(c *Config) error {
 	}
 	r.keepIPv6(want)
 	for _, name := range slices.Sorted(maps.Keys(want)) {
-		w := want[name]
-		if w.VRF != "" {
-			w.VRFIdx = r.st.vrfIdx[w.VRF]
-			// joining a VRF moves the addresses, so it comes before they are set
-			// (a recreated device has left the VRF even though nothing here changed)
-			if had := r.st.ifaces[name]; had.VRF != w.VRF || had.VRFIdx != w.VRFIdx || r.st.member.exists(name) && r.st.member.master(name) != w.VRF {
-				if err := r.moveMember(dp, name, w.VRFIdx, w.Addrs, !c.ifaceShutdown(name)); err != nil {
-					return fmtVRFIface(w.VRF, name, err)
-				}
-			}
+		if err := r.applyIface(c, dp, name, want[name]); err != nil {
+			return err
 		}
-		for _, a := range w.Addrs {
-			if err := r.st.member.addAddr(name, netip.MustParsePrefix(a)); err != nil {
-				slog.Warn("interface address", "if", name, "addr", a, "err", err)
-			}
-		}
-		r.st.ifaces[name] = w
 	}
+	r.st.routed.note(want, r.st.links()) // iface_keeper.go
 	// routes through the router's own links may have gone with a link that was rebuilt
 	var own []netip.Prefix
 	for _, ic := range c.Interfaces {
@@ -130,6 +117,27 @@ func (r *Router) applyIfaces(c *Config) error {
 			m.Reinstall(through)
 		}
 	}
+	return nil
+}
+
+// applyIface gives one interface its VRF and addresses.
+func (r *Router) applyIface(c *Config, dp vrfDataplane, name string, w appliedIface) error {
+	if w.VRF != "" {
+		w.VRFIdx = r.st.vrfIdx[w.VRF]
+		// joining a VRF moves the addresses, so it comes before they are set
+		// (a recreated device has left the VRF even though nothing here changed)
+		if had := r.st.ifaces[name]; had.VRF != w.VRF || had.VRFIdx != w.VRFIdx || r.st.member.exists(name) && r.st.member.master(name) != w.VRF {
+			if err := r.moveMember(dp, name, w.VRFIdx, w.Addrs, !c.ifaceShutdown(name)); err != nil {
+				return fmtVRFIface(w.VRF, name, err)
+			}
+		}
+	}
+	for _, a := range w.Addrs {
+		if err := r.st.member.addAddr(name, netip.MustParsePrefix(a)); err != nil {
+			slog.Warn("interface address", "if", name, "addr", a, "err", err)
+		}
+	}
+	r.st.ifaces[name] = w
 	return nil
 }
 

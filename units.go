@@ -37,12 +37,16 @@ type unitState struct {
 	// reinstall: VPP's mirrors were recreated, and the kernel dropped every route
 	// through them; the next applyIfaces programs all routes again
 	reinstall bool
+	// the devices the routed interfaces are set up on (iface_keeper.go)
+	routed *portWatch
+	links  func() map[string]int
 }
 
 func newUnitState() *unitState {
 	return &unitState{stops: map[string]func(){}, vrfIdx: map[string]int{}, slots: map[string]int{},
 		ifaces: map[string]appliedIface{}, member: kernelMember{}, keepAddr: map[string]string{}, vrfStatic: map[string]*staticLinks{},
-		pppoe: map[string][]*pppoeWorker{}, pd: map[string]func(){}}
+		pppoe: map[string][]*pppoeWorker{}, pd: map[string]func(){},
+		routed: newPortWatch("interface"), links: linkIndexes}
 }
 
 func (s *unitState) slot(name string, preferred int) int {

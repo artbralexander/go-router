@@ -129,7 +129,7 @@ func (d *linuxEVPNDataplane) EnsureVNI(v *evpnVNI, vtep netip.Addr) error {
 			return fmt.Errorf("enslave %s: %w", p, err)
 		}
 		if d.ports == nil {
-			d.ports = newPortWatch()
+			d.ports = newPortWatch("EVPN access port")
 		}
 		d.ports.done(p, idx)
 	}

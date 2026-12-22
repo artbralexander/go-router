@@ -26,12 +26,13 @@ import (
 
 // portWatch remembers which device it is that was set up under each port's name.
 type portWatch struct {
+	what string            // "layer 2 port" or "interface", for the log
 	seen map[string]int    // port -> ifindex of the device that is set up
 	told map[string]string // port -> what was logged about it
 }
 
-func newPortWatch() *portWatch {
-	return &portWatch{seen: map[string]int{}, told: map[string]string{}}
+func newPortWatch(what string) *portWatch {
+	return &portWatch{what: what, seen: map[string]int{}, told: map[string]string{}}
 }
 
 // once reports whether msg is news about the port.
@@ -50,7 +51,8 @@ func (w *portWatch) done(port string, index int) {
 
 // check lists the ports to set up: those whose device is not the one that was set up, and
 // that nobody else has put to use. want is each port's bridge or bond, links the
-// interfaces there are with their index, ours tells the router's own bridges and bonds.
+// interfaces there are with their index, ours tells the router's own bridges and bonds. For
+// a routed interface (iface_keeper.go) it is its VRF or "", and the router's own VRFs.
 func (w *portWatch) check(want map[string]string, links map[string]int, master func(string) string, ours func(string) bool) (todo []string) {
 	for _, port := range slices.Sorted(maps.Keys(want)) {
 		index, ok := links[port]
@@ -58,12 +60,12 @@ func (w *portWatch) check(want map[string]string, links map[string]int, master f
 			delete(w.seen, port)
 			continue
 		}
-		if w.seen[port] == index || links[want[port]] == 0 {
+		if w.seen[port] == index || want[port] != "" && links[want[port]] == 0 {
 			continue
 		}
 		if m := master(port); m != "" && m != want[port] && !ours(m) {
 			if w.once(port, strconv.Itoa(index)+" in "+m) {
-				slog.Warn("layer 2 port is in use elsewhere: left there until the next configuration change", "proto", "l2",
+				slog.Warn(w.what+" is in use elsewhere: left there until the next configuration change",
 					"interface", port, "master", m, "configured", want[port])
 			}
 			continue
@@ -116,7 +118,7 @@ type l2Keeper struct {
 }
 
 func newL2Keeper(cfg *Config) *l2Keeper {
-	return &l2Keeper{cfg: cfg, want: keptL2Ports(cfg), links: linkIndexes, master: ifaceMaster, run: execRunner, watch: newPortWatch(),
+	return &l2Keeper{cfg: cfg, want: keptL2Ports(cfg), links: linkIndexes, master: ifaceMaster, run: execRunner, watch: newPortWatch("layer 2 port"),
 		alias: func(dev string) string { return readTrim("/sys/class/net/" + dev + "/ifalias") }}
 }
 
@@ -135,12 +137,13 @@ func (k *l2Keeper) applied() {
 	}
 }
 
-// lostSubs are the ports that are subinterfaces and went with the device under them,
-// which is back, with the devices that carry the outer tag of QinQ ones.
+// lostSubs are the subinterfaces, layer 2 ports or routed, that went with the device under
+// them, which is back, with the devices that carry the outer tag of QinQ ones. (VPP makes
+// the routed ones on its ports.)
 func (k *l2Keeper) lostSubs(links map[string]int) (ports, devs []string) {
 	for _, ic := range k.cfg.Interfaces {
 		parent, _, sub := subInterface(ic.Name)
-		if !sub || k.want[ic.Name] == "" || links[ic.Name] != 0 || links[parent] == 0 {
+		if !sub || k.want[ic.Name] == "" && k.cfg.VPP != nil || links[ic.Name] != 0 || links[parent] == 0 {
 			continue
 		}
 		ports = append(ports, ic.Name)
@@ -196,7 +199,11 @@ func (k *l2Keeper) pass() []string {
 		}
 		k.watch.done(port, index)
 		done = append(done, port)
-		slog.Info("layer 2 port is back: set up again", "proto", "l2", "interface", port, "master", k.want[port])
+		if m := k.want[port]; m != "" {
+			slog.Info("layer 2 port is back: set up again", "proto", "l2", "interface", port, "master", m)
+		} else {
+			slog.Info("subinterface made again: the interface under it is back", "proto", "l2", "interface", port)
+		}
 	}
 	return done
 }
@@ -206,13 +213,17 @@ const (
 	l2KeeperSettle = 300 * time.Millisecond // whoever makes a device may rename or place it
 )
 
-// Run follows the kernel's link notifications, and looks every few seconds in case one
-// was lost.
 func (k *l2Keeper) Run(ctx context.Context) error {
+	return followLinks(ctx, func() { k.pass() })
+}
+
+// followLinks calls pass after link notifications, and every few seconds in case one was
+// lost.
+func followLinks(ctx context.Context, pass func()) error {
 	events := make(chan linkEvent, 64)
 	go func() {
 		if err := readLinkEvents(ctx, events); err != nil && ctx.Err() == nil {
-			slog.Debug("layer 2: no link notifications, polling only", "proto", "l2", "err", err)
+			slog.Debug("recreated interfaces: no link notifications, polling only", "err", err)
 		}
 	}()
 	tick := time.NewTicker(l2KeeperEvery)
@@ -228,9 +239,9 @@ func (k *l2Keeper) Run(ctx context.Context) error {
 			}
 		case <-settle:
 			settle = nil
-			k.pass()
+			pass()
 		case <-tick.C:
-			k.pass()
+			pass()
 		}
 	}
 }
@@ -241,7 +252,10 @@ func (r *Router) startL2(c *Config) error {
 	if err := applyL2(c); err != nil {
 		slog.Warn("layer 2 configuration incomplete", "proto", "l2", "err", err)
 	}
-	if k := newL2Keeper(c); runtime.GOOS == "linux" && len(k.want) > 0 {
+	if k := newL2Keeper(c); runtime.GOOS == "linux" && (len(k.want) > 0 || slices.ContainsFunc(c.Interfaces, func(ic InterfaceConf) bool {
+		_, _, sub := subInterface(ic.Name)
+		return sub
+	})) {
 		k.applied()
 		r.launch("layer2", "layer2-ports", k.Run)
 	}
