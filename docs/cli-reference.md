@@ -484,6 +484,22 @@ See [multi-wan.md](multi-wan.md) and [vrrp.md](vrrp.md).
 | `show key chain WORD` | One key chain |
 | `show ip ospf neighbor` | Neighbor list; on `non-broadcast` and `point-to-multipoint non-broadcast` interfaces a configured neighbor not heard from is listed as `Down` with router ID 0.0.0.0 |
 | `show ip ospf interface` | Interface information (`Internet Address` is the interface's address and prefix length; an unnumbered link prints `Interface is unnumbered, using address A, Interface ID N`, with `/api/ospf` fields `unnumbered` and `ifindex`; `Network Type BROADCAST`, `POINT-TO-POINT`, `POINT-TO-MULTIPOINT`, `POINT-TO-MULTIPOINT NON-BROADCAST` or `NON-BROADCAST`; no DR on the point-to-point types); with authentication, a line naming it (`Cryptographic authentication enabled, key chain K, sending with key id 1 (hmac-sha-256)`); with `mpls ldp sync` on an LDP interface, `LDP-IGP sync achieved`, `LDP-IGP sync not achieved: maximum metric`, `... holddown expired: normal metric` or `LDP-IGP sync disabled on this interface` (`/api/ospf` field `ldp_sync`) |
+| `show ip ospf neighbor IFNAME`, `show ip ospf neighbor IFNAME detail` | The neighbors on one interface |
+| `show ip ospf neighbor detail`, `show ip ospf neighbor A.B.C.D` | All neighbors, or one (router ID or address), with area, DR and BDR, options, number of state changes, time in the state, retransmission and request lists |
+| `show ip ospf interface IFNAME` | One interface |
+| `show ip ospf interface brief` | One line per interface: area, address, cost, state, neighbors full/all |
+| `show ip ospf border-routers` | Routes to area border and AS boundary routers: cost, next hops, role, area |
+| `show ip ospf summary-address` | Every `summary-address` and `area A nssa range`: whether it is advertised, how many own and translated externals it covers, its metric |
+| `show ip ospf virtual-links` | Virtual links: state, transit area, interface, cost, timers, authentication |
+| `show ip ospf database router`, `show ip ospf database router A.B.C.D`, `show ip ospf database router adv-router A.B.C.D`, `show ip ospf database router self-originate`, `show ip ospf database router A.B.C.D adv-router A.B.C.D`, `show ip ospf database router A.B.C.D self-originate` | Router LSAs with flags and links: all, one link state ID, those of one advertising router, or this router's own |
+| `show ip ospf database network`, `show ip ospf database network A.B.C.D`, `show ip ospf database network adv-router A.B.C.D`, `show ip ospf database network self-originate`, `show ip ospf database network A.B.C.D adv-router A.B.C.D`, `show ip ospf database network A.B.C.D self-originate` | Network LSAs: attached routers |
+| `show ip ospf database summary`, `show ip ospf database summary A.B.C.D`, `show ip ospf database summary adv-router A.B.C.D`, `show ip ospf database summary self-originate`, `show ip ospf database summary A.B.C.D adv-router A.B.C.D`, `show ip ospf database summary A.B.C.D self-originate` | Type 3 summaries |
+| `show ip ospf database asbr-summary`, `show ip ospf database asbr-summary A.B.C.D`, `show ip ospf database asbr-summary adv-router A.B.C.D`, `show ip ospf database asbr-summary self-originate`, `show ip ospf database asbr-summary A.B.C.D adv-router A.B.C.D`, `show ip ospf database asbr-summary A.B.C.D self-originate` | Type 4 summaries |
+| `show ip ospf database external`, `show ip ospf database external A.B.C.D`, `show ip ospf database external adv-router A.B.C.D`, `show ip ospf database external self-originate`, `show ip ospf database external A.B.C.D adv-router A.B.C.D`, `show ip ospf database external A.B.C.D self-originate` | Type 5 externals: metric, type, forwarding address, tag |
+| `show ip ospf database nssa-external`, `show ip ospf database nssa-external A.B.C.D`, `show ip ospf database nssa-external adv-router A.B.C.D`, `show ip ospf database nssa-external self-originate`, `show ip ospf database nssa-external A.B.C.D adv-router A.B.C.D`, `show ip ospf database nssa-external A.B.C.D self-originate` | Type 7 externals of NSSAs |
+| `show ip ospf database opaque-link`, `show ip ospf database opaque-link A.B.C.D`, `show ip ospf database opaque-link adv-router A.B.C.D`, `show ip ospf database opaque-link self-originate`, `show ip ospf database opaque-link A.B.C.D adv-router A.B.C.D`, `show ip ospf database opaque-link A.B.C.D self-originate` | Type 9 opaque LSAs, data in hexadecimal |
+| `show ip ospf database opaque-area`, `show ip ospf database opaque-area A.B.C.D`, `show ip ospf database opaque-area adv-router A.B.C.D`, `show ip ospf database opaque-area self-originate`, `show ip ospf database opaque-area A.B.C.D adv-router A.B.C.D`, `show ip ospf database opaque-area A.B.C.D self-originate` | Type 10 opaque LSAs |
+| `show ip ospf database opaque-as`, `show ip ospf database opaque-as A.B.C.D`, `show ip ospf database opaque-as adv-router A.B.C.D`, `show ip ospf database opaque-as self-originate`, `show ip ospf database opaque-as A.B.C.D adv-router A.B.C.D`, `show ip ospf database opaque-as A.B.C.D self-originate` | Type 11 opaque LSAs |
 | `show ip ospf database` | Database summary, one table per LSA type and area; opaque LSAs (types 9, 10 and 11) of other routers are listed too |
 | `show ip ospf route` | OSPF routing table |
 | `show ipv6 ospf` | OSPFv3 information, including graceful restart |
@@ -491,8 +507,10 @@ See [multi-wan.md](multi-wan.md) and [vrrp.md](vrrp.md).
 | `show ipv6 ospf interface` | Interface information |
 | `show ipv6 ospf database` | Database summary |
 | `show ipv6 ospf route` | OSPFv3 routing table |
-| `show ip ospf vrf WORD` | The OSPF instance of a VRF; `neighbor`, `interface`, `database` and `route` follow as above (`% ospf not configured in vrf WORD` without one) |
-| `show ipv6 ospf vrf WORD` | The OSPFv3 instance of a VRF, with the same subcommands |
+| `show ip ospf vrf WORD` | The OSPF instance of a VRF; everything that follows `show ip ospf` above can follow (`% ospf not configured in vrf WORD` without one) |
+| `show ipv6 ospf vrf WORD` | The OSPFv3 instance of a VRF, with the subcommands of `show ipv6 ospf` |
+| `clear ip ospf [vrf WORD] process` | Starts the OSPF process over: it withdraws its LSAs, drops every neighbor and its database, and the adjacencies form again. OSPF routes are gone meanwhile |
+| `clear ip ospf [vrf WORD] neighbor [A.B.C.D]` | Drops all neighbors, or one (router ID or address); the adjacency forms again from the next hello |
 
 `show ip ospf` and `show ipv6 ospf` add `Originating a default route` while
 `default-information originate` advertises one, and both add `Originating
@@ -917,6 +935,9 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/bgp/dampened` | Dampened and flapping paths (404 when dampening is off) |
 | `/api/bgp/clear` | `POST` `?neighbor=ADDR` (hard reset) with optional `&mode=soft|in|out`: refresh or re-send routes without dropping the session |
 | `/api/ospf` | OSPFv2 neighbors, interfaces, database, routes; `?vrf=NAME` for a VRF's instance (404 `ospf not configured in vrf NAME` without one) |
+| `/api/ospf/database` | LSAs with their contents: `?type=router` (the keywords of `show ip ospf database`), `&id=`, `&adv=`, `&self=1`, `&vrf=` |
+| `/api/ospf/border-routers` | Routes to border routers, `?vrf=` |
+| `/api/ospf/clear` | `POST ?what=process` or `?what=neighbor[&neighbor=A.B.C.D]`, `&vrf=`: `clear ip ospf` |
 | `/api/ospf6` | OSPFv3 state; `?vrf=NAME` as for `/api/ospf` |
 | `/api/isis` | IS-IS adjacencies, database, topology; `?vrf=NAME` as for `/api/ospf` |
 | `/api/bfd` | BFD sessions and counters |

@@ -175,8 +175,14 @@ func ospfAuthText(a *OSPFAuth, now time.Time) string {
 		return ""
 	case a.Type == "simple":
 		return "Simple password authentication enabled"
+	case a.Type == "null":
+		return "No authentication (ip ospf authentication null)"
 	case a.Type == "md5":
-		return fmt.Sprintf("Cryptographic authentication enabled, MD5 key id %d", a.KeyID)
+		s := fmt.Sprintf("Cryptographic authentication enabled, MD5 key id %d", a.sendKey().KeyID)
+		if len(a.MoreKeys) > 0 {
+			s += fmt.Sprintf(" (youngest), %d older accepted", len(a.MoreKeys))
+		}
+		return s
 	case a.Type == "key-chain":
 		c, ok := lookupKeyChain(a.KeyChain)
 		if !ok {

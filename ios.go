@@ -140,7 +140,6 @@ func asnArg(s string) uint32 {
 	return uint32(v)
 }
 
-// ospfAuthOf returns the current interface's OSPF authentication, creating it.
 // ifaceArea puts the current interface into an OSPF area. The first area named
 // becomes the process default.
 func (b *iosB) ifaceArea(area string) {
@@ -161,22 +160,7 @@ func (b *iosB) ifaceArea6(area string) {
 	b.ospf6If(b.iface).Area = area
 }
 
-func addRange(a *OSPFAreaConf, prefix string, notAdv bool, cost int) error {
-	p, err := netip.ParsePrefix(prefix)
-	if err != nil {
-		return err
-	}
-	p = p.Masked()
-	for i := range a.Ranges {
-		if a.Ranges[i].Prefix == p.String() {
-			a.Ranges[i].NotAdvertise, a.Ranges[i].Cost = notAdv, cost
-			return nil
-		}
-	}
-	a.Ranges = append(a.Ranges, OSPFRange{Prefix: p.String(), NotAdvertise: notAdv, Cost: cost})
-	return nil
-}
-
+// ospfAuthOf returns the current interface's OSPF authentication, creating it.
 func ospfAuthOf(b *iosB) *OSPFAuth {
 	oi := b.ospfIf(b.iface)
 	if oi.Auth == nil {
@@ -187,10 +171,7 @@ func ospfAuthOf(b *iosB) *OSPFAuth {
 
 func ospfAuthType(typ string) func(b *iosB, t []string) error {
 	return func(b *iosB, _ []string) error {
-		a := ospfAuthOf(b)
-		if typ == "md5" || a.Type == "" {
-			a.Type = typ
-		}
+		ospfAuthOf(b).setType(typ) // ospf_ifopts.go
 		return nil
 	}
 }
@@ -851,26 +832,25 @@ func buildIOSGrammar() map[string]*cliNode {
 					param("<1-65535>", "Seconds").set(func(b *iosB, t []string) error { b.ospfIf(b.iface).HelloInterval = atoi(t[3]); return nil })),
 				kw("mtu-ignore", "Disable MTU mismatch detection").set(func(b *iosB, _ []string) error { b.ospfIf(b.iface).MTUIgnore = true; return nil }),
 				kw("dead-interval", "Interval after which a neighbor is declared dead",
-					param("<1-65535>", "Seconds").set(func(b *iosB, t []string) error { b.ospfIf(b.iface).DeadInterval = atoi(t[3]); return nil })),
+					param("<1-65535>", "Seconds").set(func(b *iosB, t []string) error {
+						i := b.ospfIf(b.iface)
+						i.DeadInterval, i.HelloMultiplier = atoi(t[3]), 0
+						return nil
+					}).key(3)),
 				kw("authentication", "Enable authentication",
 					kw("message-digest", "Use message-digest authentication").set(ospfAuthType("md5")),
-					kw("null", "Use no authentication").set(func(b *iosB, _ []string) error { b.ospfIf(b.iface).Auth = nil; return nil }),
+					kw("null", "Use no authentication").set(ospfAuthType("null")),
 				).set(ospfAuthType("simple")),
 				kw("authentication-key", "Authentication password (key)",
 					param("WORD", "The OSPF password (key)").set(func(b *iosB, t []string) error {
-						a := ospfAuthOf(b)
-						if a.Type == "" {
-							a.Type = "simple"
-						}
-						a.Key = t[3]
+						ospfAuthOf(b).setSimpleKey(t[3])
 						return nil
 					})),
 				kw("message-digest-key", "Message digest authentication password (key)",
 					param("<0-255>", "Key ID",
 						kw("md5", "Use MD5 algorithm",
 							param("WORD", "The OSPF password (key)").set(func(b *iosB, t []string) error {
-								a := ospfAuthOf(b)
-								a.Type, a.KeyID, a.Key = "md5", atoi(t[3]), t[5]
+								ospfAuthOf(b).addDigestKey(atoi(t[3]), t[5])
 								return nil
 							})))),
 				kw("network", "Network type",
@@ -1634,42 +1614,11 @@ func buildIOSGrammar() map[string]*cliNode {
 					a.Type, a.NoSummary = "stub", true
 					return nil
 				})).set(func(b *iosB, t []string) error { areaConf(b, t[1]).Type = "stub"; return nil }),
-			kw("nssa", "Specify a NSSA area",
-				kw("no-summary", "Do not send summary LSA into NSSA",
-					kw("default-information-originate", "Originate Type 7 default into NSSA area").set(func(b *iosB, t []string) error {
-						a := areaConf(b, t[1])
-						a.Type, a.NoSummary, a.DefaultOriginate = "nssa", true, true
-						return nil
-					})).set(func(b *iosB, t []string) error {
-					a := areaConf(b, t[1])
-					a.Type, a.NoSummary = "nssa", true
-					return nil
-				}),
-				kw("default-information-originate", "Originate Type 7 default into NSSA area").set(func(b *iosB, t []string) error {
-					a := areaConf(b, t[1])
-					a.Type, a.DefaultOriginate = "nssa", true
-					return nil
-				})).set(func(b *iosB, t []string) error { areaConf(b, t[1]).Type = "nssa"; return nil }),
-			kw("virtual-link", "Define a virtual link through this transit area",
-				param("A.B.C.D", "Router ID of the virtual link neighbor").set(func(b *iosB, t []string) error {
-					a := areaConf(b, t[1])
-					a.VirtualLinks = appendUnique(a.VirtualLinks, t[3])
-					return nil
-				}).many()),
 			kw("default-cost", "Set the summary default-cost of a NSSA/stub area",
 				param("<0-16777215>", "Stub's advertised default summary cost").set(func(b *iosB, t []string) error {
 					areaConf(b, t[1]).DefaultCost = atoi(t[3])
 					return nil
 				})),
-			kw("range", "Summarize routes matching address/mask (border routers only)",
-				param("A.B.C.D/M", "Area range prefix",
-					kw("not-advertise", "DoNotAdvertise this range").set(func(b *iosB, t []string) error {
-						return addRange(areaConf(b, t[1]), t[3], true, 0)
-					}).many().key(4),
-					kw("cost", "User specified metric for this range",
-						param("<0-16777215>", "Advertised metric for this range").set(func(b *iosB, t []string) error {
-							return addRange(areaConf(b, t[1]), t[3], false, atoi(t[5]))
-						}).many().key(4))).set(func(b *iosB, t []string) error { return addRange(areaConf(b, t[1]), t[3], false, 0) }).many().key(4)),
 		)...),
 		kw("passive-interface", "Suppress routing updates on an interface",
 			interfaceParam("Interface name or address").set(func(b *iosB, t []string) error { b.ospfIf(t[1]).Passive = true; return nil }).many()),
@@ -2636,12 +2585,13 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 				case a == nil:
 				case a.Type == "key-chain": // ospf_keychain.go
 					add(ref, "ip ospf authentication key-chain "+a.KeyChain)
-				case a.Type == "md5":
-					add(ref, "ip ospf authentication message-digest")
-					add(ref, fmt.Sprintf("ip ospf message-digest-key %d md5 %s", a.KeyID, a.Key))
 				default:
-					add(ref, "ip ospf authentication")
-					add(ref, "ip ospf authentication-key "+a.Key)
+					for _, l := range a.lines() { // ospf_ifopts.go
+						add(ref, "ip ospf "+l)
+					}
+				}
+				for _, l := range i.timerLines() { // ospf_ifopts.go
+					add(ref, "ip ospf "+l)
 				}
 			}
 		}
@@ -3117,39 +3067,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 				w(1, "%s", igpRedistLine(r, o.RedistOptions[r]))
 			}
 			for _, a := range o.Areas {
-				switch a.Type {
-				case "stub":
-					l := "area " + a.ID + " stub"
-					if a.NoSummary {
-						l += " no-summary"
-					}
-					w(1, "%s", l)
-				case "nssa":
-					l := "area " + a.ID + " nssa"
-					if a.NoSummary {
-						l += " no-summary"
-					}
-					if a.DefaultOriginate {
-						l += " default-information-originate"
-					}
-					w(1, "%s", l)
-				}
-				if a.DefaultCost > 0 {
-					w(1, "area %s default-cost %d", a.ID, a.DefaultCost)
-				}
-				for _, v := range a.VirtualLinks {
-					w(1, "area %s virtual-link %s", a.ID, v)
-				}
-				for _, r := range a.Ranges {
-					l := "area " + a.ID + " range " + r.Prefix
-					if r.NotAdvertise {
-						l += " not-advertise"
-					} else if r.Cost > 0 {
-						l += fmt.Sprintf(" cost %d", r.Cost)
-					}
-					w(1, "%s", l)
-				}
-				for _, l := range ospfFilterLines(a) { // protocols area (ospf_filter.go)
+				for _, l := range ospfAreaLines(a) { // ospf_areaopts.go
 					w(1, "%s", l)
 				}
 			}

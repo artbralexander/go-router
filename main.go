@@ -734,6 +734,7 @@ func (r *Router) apiHandler() http.Handler {
 		}
 		js(w, p.Status())
 	})
+	r.registerOSPFShowAPI(mux) // ospf_show.go
 	r.registerWireGuard(mux)
 	r.registerTunnels(mux)   // tunnels area: tunnel interfaces, TCP MSS clamping (cli_tunnel.go)
 	r.registerNHRP(mux)      // tunnels area: NHRP / DMVPN (nhrp_run.go)

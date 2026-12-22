@@ -567,6 +567,16 @@ forwarding addresses, prefixes that share a network address, route tags, an ASBR
 away, type 7 LSAs of a VRF instance that FRR translates (withdrawn and announced again), and IS-IS with narrow metrics and a
 neighbor without the three-way handshake. `KEEP=1` leaves the lab up.
 
+## OSPF areas lab
+
+`bash lab/ospfareas/verify.sh` (about 5 minutes, in your private Docker daemon after the lab
+image is built) puts go-router as area border router between FRR routers in the backbone, an
+NSSA and a normal area, and checks in FRR's databases and routes, and with traffic:
+`summary-address` and its discard route, area range options, the NSSA options and ranges,
+area authentication, MD5 key changes and fast hellos without losing an adjacency, a
+virtual link with its own timers and key, `maximum-paths`, the helper options, `show` and
+`clear`. `KEEP=1` leaves the lab up.
+
 ## VRF access lab
 
 Build with `docker build -t vrf-access-test .` and run the isolated
@@ -1648,6 +1658,21 @@ point-to-multipoint non-broadcast, all changed live; BGP sessions from peer temp
 without a reset, and a session template change); and LLGR in both directions: a paused FRR
 router's routes become `llgr-stale` here, stay in the kernel and reach the other FRR router
 with the community, and FRR keeps ours as `llgr-stale` when this router is paused.
+
+### OSPF areas, summaries and keys
+
+| Symptom | Check | Action |
+|---|---|---|
+| `summary-address` is configured but the specific routes are still advertised | `show ip ospf summary-address`: `inactive`? | It covers only externals this router originates or translates. Intra-area routes need `area A range`, on a border router. |
+| Traffic for part of a summary is dropped here | `show ip route ADDRESS` shows the `Null0` route of the summary | No component covers the address: that is what the discard route is for. `no discard-route external` turns it off, at the risk of a loop. |
+| Nobody translates an NSSA's externals | `show ip ospf database external` on a backbone router; `translate type7 never` on the border router with the highest router ID | The others still leave the translation to it: configure `translate type7 always` on one of them. |
+| An NSSA has a default route nobody asked for | `show ip ospf database nssa-external 0.0.0.0` names the border router | bgprouter injects one by default: `area A nssa no-default-information`. |
+| Adjacency lost after a key change | `show ip ospf interface` on both ends; `debug ip ospf` names the unknown key ID | Add the new key on every router of the link before removing the old one. |
+| Neighbor missing after `dead-interval minimal` | the same command on the neighbor (`hello timer mismatch` in the debug log) | Every router on the link needs the minimal dead interval. |
+
+A neighbor that never gets past `EXSTART` or `EXCHANGE`: the log names the cause (`db exchange
+restart ... reason=...`, `dbd mtu mismatch`), at most once per retransmission interval after five
+failures.
 
 ### LDP session protection
 

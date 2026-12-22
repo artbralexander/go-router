@@ -493,6 +493,21 @@ now follow the RFCs, IOS and FRR:
   routes that stayed inside the NSSA may appear outside. Filter them with a `route-map`
   on the `redistribute` line if that is not wanted.
 - **IS-IS** links with metric 16777215 and prefixes above 0xFE000000 are not used.
+- **OSPF authentication lines.** Several `ip ospf message-digest-key` lines on an interface are
+  all kept now, and the last one signs; before, only the last one counted, for sending
+  and receiving, so an adjacency that formed still forms. While the neighbor uses another
+  key, packets go out once per key. An `authentication-key` next to a
+  `message-digest-key` no longer replaces the MD5 key.
+- **`ip ospf authentication null`** is saved as a line now, since it overrides
+  `area A authentication`. Without that command it means what it did: no authentication.
+- **`no area A stub no-summary`** and `no area A nssa OPTION`, typed in configuration mode,
+  remove the option and keep the area a stub or NSSA, as on IOS; before, the whole line went.
+  Saved configurations are not affected.
+
+The rest of the OSPF area options is new and changes nothing by itself: an existing
+`area range` gets no discard route, and an NSSA keeps the default route its border router
+injects ([configuration.md](configuration.md#ospf-areas-summaries-and-timers) has the
+differences from IOS and FRR).
 
 ### nexthop-vrf with a VRF of the operating system
 

@@ -41,6 +41,22 @@ func gracePeriod(body []byte) (uint32, bool) {
 	return 0, false
 }
 
+// graceReason reads the restart reason TLV (type 2): 0 unknown, 1 software restart,
+// 2 reload or upgrade, 3 switch to a redundant processor.
+func graceReason(body []byte) uint8 {
+	for len(body) >= 4 {
+		t, l := binary.BigEndian.Uint16(body), int(binary.BigEndian.Uint16(body[2:]))
+		if 4+l > len(body) || 4+(l+3)&^3 > len(body) && 4+l != len(body) {
+			return 0
+		}
+		if t == 2 && l == 1 {
+			return body[4]
+		}
+		body = body[min(4+(l+3)&^3, len(body)):]
+	}
+	return 0
+}
+
 // graceReceived handles a link-local opaque LSA from neighbor n. Caller holds mu.
 func (o *OSPF) graceReceived(n *ospfNbr, l *ospfLSA) {
 	if l.ID != graceOpaqueID || l.Adv != n.rid {
@@ -53,7 +69,7 @@ func (o *OSPF) graceReceived(n *ospfNbr, l *ospfLSA) {
 		return
 	}
 	period, ok := gracePeriod(l.body())
-	if !ok || o.cfg.GRHelperDisable || n.state != nbrFull {
+	if !ok || !o.cfg.GR.helps(o.cfg.GRHelperDisable, n.rid, graceReason(l.body()), period) || n.state != nbrFull {
 		return
 	}
 	left := time.Duration(period)*time.Second - time.Duration(l.Age())*time.Second
@@ -90,7 +106,7 @@ func (o *OSPF6) graceReceived6(n *ospf6Nbr, l *lsa6) {
 		return
 	}
 	period, ok := gracePeriod(l.body())
-	if !ok || o.cfg.GRHelperDisable || n.state != nbrFull {
+	if !ok || !o.cfg.GR.helps(o.cfg.GRHelperDisable, n.rid, graceReason(l.body()), period) || n.state != nbrFull {
 		return
 	}
 	left := time.Duration(period)*time.Second - time.Duration(l.Age())*time.Second
