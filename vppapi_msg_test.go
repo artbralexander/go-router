@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/binary"
+	"fmt"
 	"net"
 	"net/netip"
 	"path/filepath"
@@ -206,6 +207,21 @@ func fakeVPPServer(t *testing.T, missing string) string {
 				r := vppIPRouteMsg(0, 0, 0, true, &vppRoute{Prefix: netip.MustParsePrefix("10.9.0.0/16"),
 					Paths: []vppPath{{SwIfIndex: 1, NextHop: netip.MustParseAddr("10.1.0.2")}}})
 				reply(vppMsgIPRouteDetails, ctx, r[12:]...)
+			case vppMsgLCPPairGet:
+				// three pairs, one per page, as a busy VPP sends them
+				cur := binary.BigEndian.Uint32(m[10:])
+				d := &vppEnc{}
+				d.u32(cur + 1) // phy
+				d.u32(cur + 7) // host
+				d.u32(0)
+				d.str(fmt.Sprintf("eth%d", cur+1), 16)
+				d.b = append(d.b, make([]byte, 4+32)...)
+				reply(vppMsgLCPPairDetails, ctx, d.b...)
+				if cur < 2 {
+					reply(vppMsgLCPPairGetReply, ctx, 0xff, 0xff, 0xff, 0x5b, 0, 0, 0, byte(cur+1)) // EAGAIN
+				} else {
+					reply(vppMsgLCPPairGetReply, ctx, 0, 0, 0, 0, 0xff, 0xff, 0xff, 0xff)
+				}
 			case vppMsgControlPing:
 				reply(vppMsgControlPingReply, ctx, 0, 0, 0, 0, 0, 0, 0, 5, 0, 0, 0, 1)
 			case vppMsgVXLANAddDel:
@@ -247,6 +263,11 @@ func TestVPPAPIClient(t *testing.T) {
 	rs, err := a.DumpRoutes(0, false)
 	if err != nil || len(rs) != 1 || rs[0].Prefix != netip.MustParsePrefix("10.9.0.0/16") {
 		t.Errorf("dump %+v %v", rs, err)
+	}
+	// a listing VPP interrupts (EAGAIN) goes on from its cursor
+	ps, err := a.LCPPairs()
+	if err != nil || len(ps) != 3 || ps[0].HostName != "eth1" || ps[2].HostName != "eth3" || ps[2].Phy != 3 || ps[2].Host != 9 {
+		t.Errorf("paged pairs %+v %v", ps, err)
 	}
 	// a VPP without a message the router needs is refused, by name
 	if _, err := dialVPPAPI(fakeVPPServer(t, vppMsgLCPPairGet)); err == nil || !strings.Contains(err.Error(), "lcp_itf_pair_get") {

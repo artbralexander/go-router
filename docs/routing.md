@@ -687,6 +687,11 @@ OSPFv3 (RFC 5340) is in [ospf6.go](../ospf6.go) (neighbors, DR election, floodin
   hops are the neighbor's link-local address plus the interface index. An interface is
   named by name or by one of its addresses. The kernel fills in and checks the
   pseudo-header checksum (`IPV6_CHECKSUM`).
+- **Addresses may change.** A global address added to or removed from a running
+  interface is advertised or withdrawn within about two seconds, and the adjacencies
+  stay (log: `interface prefixes changed`). The same holds for the IPv6 prefixes in
+  IS-IS. A recreated device gets its link-local address first, so OSPFv3 usually starts
+  before the global one is there.
 - **No global address needed.** A link with only its link-local address forms
   adjacencies and carries routes: an IPv4-unnumbered link runs OSPFv3 unchanged. The
   same link-local address on several interfaces (`fe80::1` set by hand on each) is fine,

@@ -157,6 +157,11 @@ func (a *vppAPI) window(ops []vppOp, errs []error) error {
 
 // dump sends a dump request and a control_ping, and hands each details message to each.
 func (a *vppAPI) dump(msg []byte, details string, each func(rest []byte) error) error {
+	return a.dumpEnd(msg, details, each, nil)
+}
+
+// dumpEnd is dump for a request that also has a reply of its own, given to end.
+func (a *vppAPI) dumpEnd(msg []byte, details string, each func(rest []byte) error, end func(id uint16, rest []byte) error) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	_ = a.conn.SetDeadline(time.Now().Add(vppCallTimeout))
@@ -191,9 +196,9 @@ func (a *vppAPI) dump(msg []byte, details string, each func(rest []byte) error) 
 				first = err
 			}
 		default:
-			// a get-style reply (lcp_itf_pair_get_reply) or something unsolicited
-			if id == a.ids[vppMsgLCPPairGetReply] && c == ctx {
-				if _, err := vppParseLCPPairGetReply(rest); err != nil && first == nil {
+			// the reply of a get-style dump (LCPPairs), or something unsolicited
+			if c == ctx && end != nil {
+				if err := end(id, rest); err != nil && first == nil {
 					first = err
 				}
 			}
@@ -236,19 +241,36 @@ func (a *vppAPI) DumpMPLS() ([]*vppMPLSRoute, error) {
 	return out, err
 }
 
+// LCPPairs lists the linux-cp pairs. VPP sends them in pages: when it has used up
+// its time slice, which a busy machine makes happen after a single pair, it
+// answers EAGAIN and the cursor to go on from.
 func (a *vppAPI) LCPPairs() ([]vppLCPPair, error) {
 	var out []vppLCPPair
-	a.mu.Lock()
-	msg := vppLCPPairGetMsg(a.ids[vppMsgLCPPairGet], a.client, a.next(), 0)
-	a.mu.Unlock()
-	err := a.dump(msg, vppMsgLCPPairDetails, func(rest []byte) error {
-		p, err := vppParseLCPPairDetails(rest)
-		if err == nil {
-			out = append(out, p)
+	for cursor := uint32(0); ; {
+		next := vppCursorEnd
+		a.mu.Lock()
+		msg := vppLCPPairGetMsg(a.ids[vppMsgLCPPairGet], a.client, a.next(), cursor)
+		a.mu.Unlock()
+		err := a.dumpEnd(msg, vppMsgLCPPairDetails, func(rest []byte) error {
+			p, err := vppParseLCPPairDetails(rest)
+			if err == nil {
+				out = append(out, p)
+			}
+			return err
+		}, func(id uint16, rest []byte) (err error) {
+			if id == a.ids[vppMsgLCPPairGetReply] {
+				next, err = vppParseLCPPairGetReply(rest)
+			}
+			return err
+		})
+		if err != nil || next == vppCursorEnd {
+			return out, err
 		}
-		return err
-	})
-	return out, err
+		if next == cursor {
+			return out, fmt.Errorf("vpp api: lcp_itf_pair_get makes no progress at cursor %d", cursor)
+		}
+		cursor = next
+	}
 }
 
 func (a *vppAPI) WGPeers() ([]vppWGPeerState, error) {

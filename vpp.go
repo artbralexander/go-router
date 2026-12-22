@@ -170,7 +170,7 @@ func (v *vppRuntime) prepare() error {
 	if err := vppKillStale(v.paths.PID); err != nil {
 		return err
 	}
-	if err := os.WriteFile(v.paths.Setup, []byte(vppSetup(v.cfg)), 0o640); err != nil {
+	if err := os.WriteFile(v.paths.Setup, []byte(vppSetup(v.cfg, kernelMAC)), 0o640); err != nil {
 		return err
 	}
 	if v.cfg.Hugepages > 0 {
@@ -193,11 +193,22 @@ func (v *vppRuntime) prepare() error {
 				_, _ = v.exec("ip", "link", "set", "dev", dev, "down")
 			}
 		default:
-			// AF_PACKET reads only a device that is up
-			if out, err := v.exec("ip", "link", "set", "dev", p.AFPacket, "up"); err != nil {
-				return fmt.Errorf("dataplane vpp port %s: af-packet device %s: %s", p.Name, p.AFPacket, strings.TrimSpace(string(out)))
+			if err := v.takeAFPacket(p); err != nil {
+				return err
 			}
 		}
+	}
+	return nil
+}
+
+// takeAFPacket readies the kernel device of an AF_PACKET port. VPP reads only a
+// device that is up. The kernel must not answer ARP on it: the port's address is on
+// the mirror, but Linux answers for a local address on every interface, with this
+// device's MAC. A neighbour that took that answer sent its traffic to the kernel,
+// around VPP and into the main table whatever the port's VRF.
+func (v *vppRuntime) takeAFPacket(p VPPPort) error {
+	if out, err := v.exec("ip", "link", "set", "dev", p.AFPacket, "arp", "off", "up"); err != nil {
+		return fmt.Errorf("dataplane vpp port %s: af-packet device %s: %s", p.Name, p.AFPacket, strings.TrimSpace(string(out)))
 	}
 	return nil
 }
@@ -318,8 +329,14 @@ func (v *vppRuntime) missing() []string {
 }
 
 // restoreNICs gives the DPDK NICs back to the kernel drivers they had, so that
-// removing the dataplane brings the interfaces back without a reboot.
+// removing the dataplane brings the interfaces back without a reboot, and lets the
+// kernel answer ARP on the AF_PACKET devices again.
 func (v *vppRuntime) restoreNICs() {
+	for _, p := range v.cfg.Ports {
+		if p.AFPacket != "" {
+			_, _ = v.exec("ip", "link", "set", "dev", p.AFPacket, "arp", "on")
+		}
+	}
 	for pci, drv := range v.drivers {
 		if drv == "" || drv == "vfio-pci" || drv == "uio_pci_generic" || drv == "igb_uio" {
 			continue
