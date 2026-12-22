@@ -346,7 +346,7 @@ API: `GET /api/redundancy/config-sync`, `GET /api/redundancy/config-sync/diff?se
   section has to be included; otherwise it refuses the change and says what is missing.
 - `username NAME secret` is a web user and is only valid with `ip http server` configured,
   which is not shared: configure it on both routers, or the peer refuses the
-  whole change. SSH users need `ip ssh server` on both.
+  whole change. SSH users need `ip ssh server` on both, or the peer refuses `users`.
 - The DHCP server has no failover protocol: with `dhcp` synchronised, both routers answer
   on the LAN, each with its own leases. Exclude `dhcp` and give each router its own range,
   if two servers with the same pool are not what you want.
@@ -382,15 +382,16 @@ overwrites stays in the archive of the router it was overwritten on.
 - **Confirmed commits.** While a commit is on trial on either router, nothing is copied
   (state `HELD`). The change goes to the peer when it is confirmed, and never if it is
   rolled back.
-- **Locks.** If somebody holds the configuration lock on the receiver, the copy waits
+- **Locks.** If somebody holds the configuration lock on the receiver, or it is busy with
+  another change, the copy waits
   (`WAITING`) and is tried again.
 - **Saving.** A change is saved on the receiver when it is saved on the source: `write
   memory` on the source saves the shared sections on both. Only those are written to the
   receiver's startup configuration; its own unsaved changes stay unsaved.
 - **Refused changes.** If the change does not validate or does not start on the receiver,
   the receiver keeps running what it ran, the source keeps its change, and the state is
-  `REFUSED` with the reason. It is tried again when either configuration changes, or with
-  `push`.
+  `REFUSED` with the reason. It is tried again when anything in either configuration changes, or
+  with `push`.
 - **Different versions.** Synchronisation works between versions. A section with a line the
   other version cannot read, or would write differently, is refused with the line and both
   version numbers; the other sections are copied. It follows by itself after the upgrade.

@@ -43,6 +43,9 @@ type csHello struct {
 	Trial    bool                   `json:"trial,omitempty"`
 	Sections []string               `json:"sections"`
 	Items    map[string]csItemState `json:"items"`
+	// Config is the hash of the whole configuration: a change the peer refused is tried
+	// again when anything there was changed, also in a part that is not shared.
+	Config string `json:"config,omitempty"`
 
 	snap *csSnap
 }
@@ -140,7 +143,7 @@ type cfgSync struct {
 	events    []CfgSyncEvent
 }
 
-type csRefusal struct{ hash, version, why string }
+type csRefusal struct{ hash, version, config, why string }
 
 func newCfgSync(r *Router, cfg *CfgSyncConfig, st *csStore) *cfgSync {
 	e := &cfgSync{r: r, st: st, kick: make(chan struct{}, 1), unread: map[string]csRefusal{}, state: "starting"}
@@ -238,7 +241,7 @@ func (e *cfgSync) helloLocked(cm *cfgManager) *csHello {
 		host = "router-id " + c.RouterID
 	}
 	h := &csHello{Proto: csProto, Node: e.st.node(), Host: host, Version: version, Source: src, Trial: trial,
-		Sections: e.cfg.Load().sections(), Items: map[string]csItemState{}, snap: snap}
+		Sections: e.cfg.Load().sections(), Items: map[string]csItemState{}, Config: snap.all, snap: snap}
 	for item, s := range items {
 		if slices.Contains(h.Sections, csItemSection(item)) {
 			h.Items[item] = s
@@ -392,7 +395,12 @@ func (e *cfgSync) run(ctx context.Context) error {
 func (e *cfgSync) round(ctx context.Context) {
 	here, there, err := e.exchange(ctx)
 	if err != nil {
-		if ctx.Err() == nil && !errors.Is(err, errCSBusy) {
+		var says csPeerSays
+		switch {
+		case ctx.Err() != nil || errors.Is(err, errCSBusy):
+		case errors.As(err, &says):
+			e.setState("waiting", "the peer cannot answer now, it is tried again: "+string(says))
+		default:
 			e.setState("peer-down", err.Error())
 		}
 		return
@@ -487,7 +495,7 @@ func (e *cfgSync) autoPush(ctx context.Context, here, there *csHello, rows []csR
 		e.mu.Lock()
 		defer e.mu.Unlock()
 		u, ok := e.unread[i]
-		if ok && u.hash == here.Items[i].Hash && u.version == there.Version {
+		if ok && u.hash == here.Items[i].Hash && u.version == there.Version && u.config == there.Config {
 			return true
 		}
 		delete(e.unread, i)
@@ -511,7 +519,7 @@ func (e *cfgSync) autoPush(ctx context.Context, here, there *csHello, rows []csR
 	}
 	for len(left) > 0 {
 		req := e.request(here, there, left)
-		key := there.Node + there.Version
+		key := there.Node + there.Version + here.Config + there.Config
 		for _, i := range slices.Sorted(slices.Values(left)) {
 			key += "|" + i + "=" + here.Items[i].Hash + ">" + there.Items[i].Hash
 		}
@@ -542,7 +550,7 @@ func (e *cfgSync) autoPush(ctx context.Context, here, there *csHello, rows []csR
 			e.mu.Lock()
 			for i, why := range res.Bad {
 				if j := slices.Index(left, i); j >= 0 {
-					e.unread[i] = csRefusal{here.Items[i].Hash, there.Version, why}
+					e.unread[i] = csRefusal{here.Items[i].Hash, there.Version, there.Config, why}
 					left = slices.Delete(left, j, j+1)
 				}
 			}

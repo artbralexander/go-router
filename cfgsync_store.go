@@ -75,7 +75,11 @@ type csStore struct {
 
 	mu     sync.Mutex
 	f      csFile
-	disk   string // what the file holds
+	disk   string // what the file holds, or is about to
+	queued []byte // waiting for the writer
+	// writer is closed when the running writer is done, nil without one
+	writer chan struct{}
+	writef func(path string, data []byte, perm os.FileMode) error
 	booted bool
 
 	snap     *csSnap
@@ -88,10 +92,11 @@ type csSnap struct {
 	cfg   *Config
 	parts csParts
 	hash  map[string]string
+	all   string // hash of the whole configuration
 }
 
 func newCSSnap(c *Config) *csSnap {
-	s := &csSnap{cfg: c, parts: csSplit(c), hash: map[string]string{}}
+	s := &csSnap{cfg: c, parts: csSplit(c), hash: map[string]string{}, all: configHash(runningText(c))}
 	for item, t := range s.parts.items {
 		s.hash[item] = configHash(t)
 	}
@@ -99,7 +104,7 @@ func newCSSnap(c *Config) *csSnap {
 }
 
 func newCSStore(cfgPath string) *csStore {
-	s := &csStore{f: csFile{Items: map[string]*csItem{}}}
+	s := &csStore{f: csFile{Items: map[string]*csItem{}}, writef: atomicWriteFile}
 	if cfgPath != "" {
 		s.path = cfgPath + ".config-sync"
 		if b, err := os.ReadFile(s.path); err == nil {
@@ -131,7 +136,11 @@ func newCSNode() string {
 	return hex.EncodeToString(b)
 }
 
-// write saves the state if it changed. Called with mu held.
+// write saves the state if it changed. Called with mu held, and often with the
+// configuration lock too, so the disk is left to another goroutine: a slow one must
+// not stop the router's API or its answers to the peer. A crash before the file is
+// written costs nothing: with equal texts the routers agree again, and otherwise the
+// older state only makes them more careful.
 func (s *csStore) write() {
 	if s.path == "" {
 		return
@@ -140,11 +149,45 @@ func (s *csStore) write() {
 	if err != nil || string(b) == s.disk {
 		return
 	}
-	if err := atomicWriteFile(s.path, b, 0o600); err != nil {
-		slog.Error("config sync: cannot write the state file: after a restart the routers may not know who changed what", "err", err)
+	s.disk, s.queued = string(b), b
+	if s.writer == nil {
+		s.writer = make(chan struct{})
+		go s.writeQueued()
+	}
+}
+
+func (s *csStore) writeQueued() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for s.queued != nil {
+		b := s.queued
+		s.queued = nil
+		s.mu.Unlock()
+		err := s.writef(s.path, b, 0o600)
+		s.mu.Lock()
+		if err != nil {
+			slog.Error("config sync: cannot write the state file: after a restart the routers may not know who changed what", "err", err)
+			if s.queued == nil {
+				s.disk = "" // the next look at the configuration tries again
+			}
+		}
+	}
+	close(s.writer)
+	s.writer = nil
+}
+
+// flush waits until the file is written, but not longer than d.
+func (s *csStore) flush(d time.Duration) {
+	s.mu.Lock()
+	w := s.writer
+	s.mu.Unlock()
+	if w == nil {
 		return
 	}
-	s.disk = string(b)
+	select {
+	case <-w:
+	case <-time.After(d):
+	}
 }
 
 // observe looks at the running configuration: it notes what changed, and returns its

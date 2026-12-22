@@ -80,6 +80,9 @@ func (p *csPair) start(x *csNode) {
 	if err != nil {
 		p.t.Fatal(err)
 	}
+	if x.e != nil {
+		x.e.st.flush(10 * time.Second)
+	}
 	cfgManagers.Delete(x.path)
 	setPending(nil)
 	x.r = &Router{inventory: func() ([]ifaceView, error) { return nil, nil }, cfg: cfg, cfgPath: x.path, reload: make(chan struct{}, 1), mrib: newMainRIB(nil), started: time.Now()}
@@ -118,6 +121,8 @@ func newCSPair(t *testing.T, extraA, extraB string) *csPair {
 	p.a.src = true
 	t.Cleanup(func() {
 		setPending(nil)
+		p.a.e.st.flush(10 * time.Second)
+		p.b.e.st.flush(10 * time.Second)
 		cfgManagers.Delete(p.a.path)
 		cfgManagers.Delete(p.b.path)
 	})
@@ -574,6 +579,81 @@ func TestCfgSyncUpgradeIsNotAChange(t *testing.T) {
 	}
 	p.settle()
 	p.want(p.a, "in-sync", "")
+}
+
+// A disk that hangs stops neither the synchronisation nor the status.
+func TestCfgSyncSlowDisk(t *testing.T) {
+	p := newCSPair(t, csShared, "")
+	p.settle()
+	for _, x := range []*csNode{p.a, p.b} {
+		x.e.st.flush(10 * time.Second)
+	}
+	hang := make(chan struct{})
+	st := p.b.e.st
+	st.mu.Lock()
+	st.writef = func(path string, data []byte, perm os.FileMode) error {
+		<-hang
+		return atomicWriteFile(path, data, perm)
+	}
+	st.mu.Unlock()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		p.edit(p.a, false, addLine("access-list 4 permit 10.4.0.0 0.0.0.255"))
+		p.settle()
+		p.edit(p.a, false, addLine("access-list 5 permit 10.5.0.0 0.0.0.255"))
+		p.settle()
+		p.b.r.cfgSyncStatus()
+	}()
+	select {
+	case <-done:
+	case <-time.After(30 * time.Second):
+		close(hang)
+		t.Fatal("waits for the disk")
+	}
+	p.want(p.a, "in-sync", "")
+	p.has(p.b, "access-list 5", true)
+	st.flush(time.Millisecond) // does not wait for ever
+	close(hang)
+	st.flush(10 * time.Second)
+	// the file has the last state, not the first one that hung
+	if it := newCSStore(p.b.path).f.Items["access-lists"]; it == nil || !strings.Contains(it.Base.Text, "access-list 5") {
+		t.Fatalf("%+v", it)
+	}
+}
+
+// A peer that answers "busy" is not down.
+func TestCfgSyncPeerBusy(t *testing.T) {
+	p := newCSPair(t, csShared, "")
+	p.settle()
+	cm := cfgMgr(p.b.path)
+	cm.mu.Lock()
+	call := p.a.e.call
+	p.a.e.call = func(ctx context.Context, path string, in, out any) error {
+		if err := call(ctx, path, in, out); err != nil {
+			return csPeerSays(strings.TrimSpace(err.Error())) // as csCaller reports a 503
+		}
+		return nil
+	}
+	p.a.e.round(context.Background())
+	cm.mu.Unlock()
+	p.want(p.a, "waiting", "is being changed")
+	p.a.e.round(context.Background())
+	p.want(p.a, "in-sync", "")
+}
+
+// SSH users need "ip ssh server", which is not shared: the peer refuses only that section
+// and says why, and it follows once the operator added the line there.
+func TestCfgSyncRefusedUntilLocalPartIsFixed(t *testing.T) {
+	p := newCSPair(t, csShared+"ip ssh server\nusername ops ssh secret $6$abc$def\n", "")
+	p.settle()
+	p.want(p.a, "refused", "section users: SSH users need \"ip ssh server\"")
+	p.has(p.b, "access-list 1 ", true)
+	p.has(p.b, "username ops", false)
+	p.edit(p.b, false, addLine("ip ssh server"))
+	p.settle()
+	p.want(p.a, "in-sync", "")
+	p.has(p.b, "username ops ssh secret", true)
 }
 
 func must[T any](v T, err error) T {

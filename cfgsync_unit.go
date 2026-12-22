@@ -112,6 +112,7 @@ func (r *Router) cfgSyncUnit(old, target *Config, add func(*unit) *unit, vrfDep 
 				h.mu.Lock()
 				h.cfgsync = nil
 				h.mu.Unlock()
+				e.st.flush(2 * time.Second)
 			})
 			if err := r.startBinder("config-sync", b); err != nil {
 				return err

@@ -64,6 +64,11 @@ func csCert(key string) (*tls.Certificate, error) {
 	return c, nil
 }
 
+// csPeerSays is an answer of the peer that is not a result: it runs, but it is busy.
+type csPeerSays string
+
+func (e csPeerSays) Error() string { return "the peer: " + string(e) }
+
 var errCSKey = errors.New("the peer has another \"config sync key\"")
 
 func csTLS(key string) (*tls.Config, error) {
@@ -149,7 +154,7 @@ func csCaller(cfg *CfgSyncConfig, addr, dev string) (func(ctx context.Context, p
 			return errors.New("the answer of the peer is too large")
 		}
 		if resp.StatusCode != http.StatusOK {
-			return fmt.Errorf("the peer: %s", csClean(strings.TrimSpace(string(body))))
+			return csPeerSays(csClean(strings.TrimSpace(string(body))))
 		}
 		return json.Unmarshal(body, out)
 	}, nil
