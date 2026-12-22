@@ -335,3 +335,10 @@ now follow the RFCs, IOS and FRR:
   routes that stayed inside the NSSA may appear outside. Filter them with a `route-map`
   on the `redistribute` line if that is not wanted.
 - **IS-IS** links with metric 16777215 and prefixes above 0xFE000000 are not used.
+
+### nexthop-vrf with a VRF of the operating system
+
+**Fixed after 0.3.0.** A static route with an interface and `nexthop-vrf NAME` loads again when
+the configuration does not define the VRF `NAME`, because something else on the host created
+it. Builds since December 18, 2026 refused such a configuration at startup (`nexthop-vrf NAME
+is not defined`). Without an interface the VRF must still be defined.

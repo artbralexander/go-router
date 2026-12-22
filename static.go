@@ -100,6 +100,10 @@ func (sr StaticRoute) check() error {
 }
 
 // validateStatic checks what static routes name elsewhere: VRFs and track objects.
+// Next to an interface, nexthop-vrf only says which table that interface must be in. It
+// may then name a VRF the configuration does not define (the operating system created it)
+// or the route's own table: older releases loaded both, and refusing them stops the boot.
+// "show ip static route" says when the interface is not there.
 func validateStatic(c *Config) error {
 	vrfs := map[string]bool{"default": true}
 	for _, v := range c.VRFs {
@@ -111,7 +115,7 @@ func validateStatic(c *Config) error {
 	}
 	check := func(where, own string, routes []StaticRoute) error {
 		for _, sr := range routes {
-			if sr.NextHopVRF != "" {
+			if sr.NextHopVRF != "" && sr.Interface == "" {
 				if !vrfs[sr.NextHopVRF] {
 					return fmt.Errorf("%s %s: nexthop-vrf %s is not defined", where, sr.Prefix, sr.NextHopVRF)
 				}
