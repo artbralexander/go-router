@@ -335,7 +335,10 @@ func addrListSpec(c *Config) any {
 
 func (r *Router) startAddrLists(c *Config) error {
 	cleanListFiles("address", addrListNames(c))
-	addrListEngine.tick = followAddresses
+	addrListEngine.tick = func() {
+		followAddresses()
+		listSets.repair()
+	}
 	configureAddrLists(c)
 	r.launch("address-lists", "address-lists", addrListEngine.run)
 	r.onStop("address-lists", func() {

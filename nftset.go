@@ -561,11 +561,32 @@ func (k *listSetKeeper) update(which func(*kernelListSet) bool) (bool, error) {
 	return changed, err
 }
 
+// repair writes the sets again that could not be written.
+func (k *listSetKeeper) repair() {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	n := 0
+	broken := func(s *kernelListSet) bool { return s.handle == 0 }
+	for _, s := range k.sets {
+		if broken(s) {
+			n++
+		}
+	}
+	if n == 0 {
+		return
+	}
+	if _, err := k.sync(broken); err != nil {
+		slog.Debug("address list sets: still not written", "sets", n, "err", err)
+		return
+	}
+	slog.Info("address list sets written after an earlier failure", "sets", n)
+}
+
 // listSetsChanged writes a list that changed into the sets that use it.
 func listSetsChanged(list string) {
 	changed, err := listSets.update(func(s *kernelListSet) bool { return s.uses(list) })
 	if err != nil {
-		slog.Error("address list: the nftables sets were not updated; the old members stay in force", "name", list, "err", err)
+		slog.Error("address list: the nftables sets were not updated; the old members stay in force until a retry in a minute succeeds", "name", list, "err", err)
 		return
 	}
 	if changed && fwAccel.flowtable() {

@@ -874,6 +874,17 @@ func TestListSetsKeptAcrossReloads(t *testing.T) {
 	}
 	want("after a failure", "og4_G", "[192.0.2.0/24 203.0.113.1]")
 	want("after a failure", "og6_G", "[]")
+	// failing twice: the next minute writes it
+	setTestList(t, "T1", "192.0.2.0/24", "198.51.100.8")
+	k.failSet = 2
+	if _, err := ls.update(func(*kernelListSet) bool { return true }); err == nil {
+		t.Error("the failure was lost")
+	}
+	want("not written", "og4_G", "[192.0.2.0/24 203.0.113.1]")
+	ls.repair()
+	want("repaired", "og4_G", "[192.0.2.0/24 198.51.100.8 203.0.113.1]")
+	setTestList(t, "T1", "192.0.2.0/24")
+	ls.update(func(*kernelListSet) bool { return true })
 	// a kernel that does not let the sets stay gets the table from nothing
 	k.refuse = func(s string) error {
 		if strings.Contains(s, "flush table") {
