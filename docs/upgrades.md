@@ -105,3 +105,18 @@ upper case or shortened; `dir cdrom:` shows what the router sees.
   `https://`, or compare the SHA-256 with `verify`.
 - The commands are served only to the CLI on the router itself, not by the web UI or to
   remote API clients. Every CLI user, including SSH users, can use them.
+
+## Behaviour changes
+
+Configurations saved by an older release keep loading. Where a release changes what a
+configuration means, it is listed here.
+
+- **`neighbor X local-as N`** (after 0.3.0). The OPEN now carries N, not the `router bgp` AS,
+  and a neighbor whose `remote-as` differs from N is external, even when it equals the
+  `router bgp` AS; routes whose AS path contains N are loops (subject to `allowas-in`).
+  Before, only the AS path was rewritten, so a neighbor configured with `remote-as N`
+  never came up. A neighbor that worked only because it was configured with our real AS
+  must now be configured with `remote-as N`. A `local-as` that cannot make the session
+  external (our AS, the neighbor's AS, `remote-as internal`, confederation peers,
+  route-reflector clients) is ignored with a warning instead of being refused. See
+  [routing](routing.md#local-as).

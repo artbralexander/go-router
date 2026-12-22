@@ -272,8 +272,9 @@ sourced multicast route in the lab, so that direction is covered by unit tests o
 - **maximum-prefix N [warning-only] [restart MIN]:** exceeding the limit sends
   Cease/Maximum Prefixes (6/1), or only logs with `warning-only`. `restart` keeps the
   neighbor down for that many minutes.
-- **allowas-in [N]**, **as-override**, **remove-private-as [all [replace-as]]**,
-  **local-as N [no-prepend [replace-as]]**: AS path rewriting as in FRR.
+- **allowas-in [N]**, **as-override**, **remove-private-as [all [replace-as]]**: AS path
+  rewriting as in FRR.
+- **local-as N [no-prepend [replace-as]]**: see [local-as](#local-as) below.
 - **default-originate [route-map NAME]:** under `router bgp` it sends 0.0.0.0/0 and ::/0;
   inside `address-family ipv4|ipv6 unicast` only the default of that family, as in FRR. A
   neighbor adds its own families to those of its peer group. Outbound policy does
@@ -539,6 +540,38 @@ OSPFv3 ([ospf6_gr.go](../ospf6_gr.go), RFC 5187) share; the helper side is in
 - **BGP.** BGP's sweep (`grRestart.finish`) waits until no IGP is restarting, plus two
   seconds, so that BGP paths whose next hops resolve through IGP routes are usable again
   before stale BGP routes are deleted.
+
+### local-as
+
+`neighbor X local-as N` makes the router appear to that neighbor as AS N instead of the
+`router bgp` AS, as on IOS and FRR. Use it to move a router to a new AS without
+reconfiguring every neighbor at once, or to show one AS to a provider from a VRF.
+
+- **The OPEN carries N.** The neighbor must be configured with `remote-as N`; with the real
+  AS it refuses the session (Bad Peer AS).
+- **The session is external** whenever the neighbor's `remote-as` differs from N, even
+  when it equals the `router bgp` AS. That is the usual migration: `router bgp 64500`,
+  `neighbor 192.0.2.2 remote-as 64500`, `neighbor 192.0.2.2 local-as 65005 no-prepend
+  replace-as`, and the neighbor, still in AS 64500, configured with `remote-as 65005`.
+  `show ip bgp neighbors` then says `local AS 65005 no-prepend replace-as, external link`.
+- **Outbound:** N is prepended in front of our AS (`N 64500 ...`). With `replace-as` our
+  real AS is left out and N alone is sent (`N ...`).
+- **Inbound:** N is prepended to routes learned from the neighbor, so they look as if
+  they came through AS N; `no-prepend` leaves the path as received.
+- **Loop check:** a route whose AS path contains N, or our real AS, more often than
+  `allowas-in` permits (default 0) is dropped, as on IOS. In the migration example the
+  neighbor's routes carry 64500, so they are dropped unless `allowas-in` is set.
+
+A `local-as` that cannot describe an external session is **ignored**, with a warning in
+the log (`local-as ignored`), and the neighbor behaves as if it had none. Older releases
+accepted these, so they are not configuration errors: the router still boots. That is a
+`local-as` equal to the `router bgp` AS or to the neighbor's `remote-as`, and one on a
+`remote-as internal` neighbor, a confederation peer or a `route-reflector-client`.
+`show ip bgp neighbors` prints the real AS for them.
+
+Releases up to 0.3.0 sent the real AS in the OPEN and treated a neighbor whose
+`remote-as` was the `router bgp` AS as internal, whatever its `local-as`; see
+[upgrades](upgrades.md#behaviour-changes).
 
 ## OSPFv2
 
