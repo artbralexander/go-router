@@ -344,7 +344,6 @@ var sweepKnown = []struct{ match, why string }{
 	{`^NO-LEAVES config-if: (ip|ipv6) ospf `, "an OSPF interface parameter puts the interface in area 0 and starts the process"},
 	{`^NO-LEAVES config-(router-ospf|rtr): area \S+ (nssa|stub) `, "removing an option of a stub area or NSSA keeps the area type, as on IOS"},
 	{`^NO-LEAVES config-router-ospf: area \S+ virtual-link A.B.C.D (authentication null|\S+-(interval|delay))[ :]`, "removing an option of a virtual link keeps the link, as on IOS"},
-	{`^NO-LEAVES config-(router-ospf|rtr): area \S+ sham-link \S+ \S+ (authentication null|cost|ttl-security|bfd|\S+-(interval|delay))[ :]`, "removing an option of a sham link keeps the link, as on IOS"},
 	{`^ACCEPTED-INVISIBLE config-router-ospf: discard-route external`, "the default"},
 	{`^NO-LEAVES config-rtr: passive-interface`, "passive-interface creates the interface in area 0"},
 	{`^NO-LEAVES config-if: (isis |ip router isis)`, "an IS-IS interface parameter enables IS-IS on the interface and the process"},

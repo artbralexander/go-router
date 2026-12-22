@@ -636,7 +636,7 @@ router bgp 65001
   network 10.83.0.2 mask 255.255.255.255
  exit-address-family
  address-family ipv6 vrf red
-  redistribute ospf
+  redistribute ospf6
   network 2001:db8:83::2/128
  exit-address-family
 !
@@ -653,7 +653,7 @@ printf '%s\n' "configure terminal" "interface Loopback1" "vrf forwarding red" "i
   "ipv6 router ospf 2 vrf red" "domain-id 192.0.2.1" "redistribute bgp" "area 0 sham-link 2001:db8:83::1 2001:db8:83::2 hello-interval 1 dead-interval 4" \
   "router bgp 65001" "neighbor 10.91.9.10 remote-as 65001" "neighbor 10.91.9.10 timers 3 9" "address-family l2vpn evpn" "neighbor 10.91.9.10 activate" "exit-address-family" \
   "address-family ipv4 vrf red" "redistribute ospf" "network 10.83.0.1 mask 255.255.255.255" "exit-address-family" \
-  "address-family ipv6 vrf red" "redistribute ospf" "network 2001:db8:83::1/128" "exit-address-family" "end" | bgprouter cli | grep '%'
+  "address-family ipv6 vrf red" "redistribute ospf6" "network 2001:db8:83::1/128" "exit-address-family" "end" | bgprouter cli | grep '%'
 sham() { cli "show $1 ospf vrf red sham-links" | grep -q "Adjacency State FULL"; }
 wait_for 90 "OSPF neighbor Full over the sham link" sham ip
 wait_for 60 "OSPFv3 neighbor Full over the sham link" sham ipv6

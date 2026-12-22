@@ -579,15 +579,17 @@ virtual link with its own timers and key, `maximum-paths`, the helper options, `
 
 ## Sham link lab
 
-`bash lab/shamlink/verify.sh` (about 10 minutes, in your private Docker daemon after the lab
+`bash lab/shamlink/verify.sh` (about 6 minutes, in your private Docker daemon after the lab
 image is built) runs three PEs and a core router (bgprouter) and three customer routers (FRR
 with OSPFv2 and OSPFv3) in namespaces of one container. The VPN is EVPN type-5 over VXLAN.
 Sites 1 and 2 are in one area and joined by a backdoor link. It checks the route types at the
 CEs with the same and with another domain, the path without and with a sham link, cost,
 authentication, `ttl-security` and BFD changes on the running link, and moves to the backdoor
 and back when the core link fails, a PE stops, the process is cleared, the link is removed or
-the VRF deleted. Pings run between the sites all the time in both families: an answer that is
-a TTL error or a duplicate fails the lab, and the packets each event lost are printed.
+the VRF deleted. Pings run between the sites all the time in both families: a
+duplicate fails the lab, and so does a loop (answers that are TTL errors) of more than 2 s.
+Shorter ones are the convergence of any link-state protocol, and the lab prints how long each
+was, with the packets that each event lost.
 
 `bash lab/shamlink/vm.sh` runs the same over MPLS (LDP, VPNv4 and VPNv6) in the VM of the
 [inter-AS lab](#inter-as-mpls-lab), and also turns LDP off and on (`lab/test.sh
@@ -1697,7 +1699,7 @@ In a VRF ([PE-CE](vrf-vpn.md#ospf-as-pe-ce-protocol), [sham links](vrf-vpn.md#sh
 | `... is down: the route ... is from ospf, not from the VPN` | the same | The endpoint is in the customer's OSPF. Take it out: remove `ip ospf` or the `network` statement that covers it. |
 | `... is down: ... is not the address of an interface` | `show ip interface brief` | The source must be a /32 (/128) of a loopback in the VRF. |
 | Up, but `No neighbor` | the same command at the other PE; timers, area and keys at both ends | Configure the same there. With a firewall between, let OSPF (protocol 89) between the endpoints pass. |
-| `PREFIX has no VPN route: traffic to it is dropped` | `show bgp vrf NAME PREFIX` | The other PE does not export it: `redistribute ospf` in its VRF address family, route-maps, route targets. |
+| `PREFIX has no VPN route: traffic to it is dropped` | `show bgp vrf NAME PREFIX` | The other PE does not export it: `redistribute ospf` (OSPFv3: `ospf6`) in its VRF address family, route-maps, route targets. |
 
 A neighbor that never gets past `EXSTART` or `EXCHANGE`: the log names the cause (`db exchange
 restart ... reason=...`, `dbd mtu mismatch`), at most once per retransmission interval after five

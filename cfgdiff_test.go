@@ -904,6 +904,10 @@ func ownNo(b *cfgLine, line string) bool {
 		strings.HasPrefix(strings.TrimPrefix(line, "no "), "passive-interface ")
 }
 
+// areaTypeOptRE: "no area X nssa OPTIONS" removes the options and keeps the area's type,
+// as on IOS.
+var areaTypeOptRE = regexp.MustCompile(`^(area \S+ (?:nssa|stub)) .+`)
+
 // without returns the configuration text with one line of a block gone, together with
 // the lines that go with it, and those lines.
 func without(blocks []*cfgLine, bi, li int) (text string, gone []*cfgLine) {
@@ -917,6 +921,9 @@ func without(blocks []*cfgLine, bi, li int) (text string, gone []*cfgLine) {
 		nbr := wholeNeighbor(b.children[li].text)
 		for _, c := range b.children {
 			switch {
+			case c == b.children[li] && areaTypeOptRE.MatchString(c.text) && strings.Contains(b.text, "router ospf"):
+				gone = append(gone, c)
+				nb.children = append(nb.children, &cfgLine{text: areaTypeOptRE.FindStringSubmatch(c.text)[1]})
 			case c == b.children[li] && ownNo(b, c.text):
 				gone = append(gone, c)
 				nb.children = append(nb.children, &cfgLine{text: negated(c.text)})

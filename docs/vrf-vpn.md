@@ -450,8 +450,8 @@ CE only, and removing and adding the VRF's instance while the default one stays 
 
 ## OSPF as PE-CE protocol
 
-With `redistribute ospf` in the VRF's BGP and `redistribute bgp` in its OSPF, two sites
-exchange routes over the VPN, but each sees the other's as externals. A **domain ID** makes
+With `redistribute ospf` (OSPFv3: `redistribute ospf6`) in the VRF's BGP and `redistribute
+bgp` in its OSPF, two sites exchange routes over the VPN, but each sees the other's as externals. A **domain ID** makes
 the PE behave as RFC 4577 (OSPFv2) and RFC 6565 (OSPFv3) describe:
 
 ```
@@ -531,7 +531,7 @@ router bgp 65000
   redistribute ospf
   network 10.83.0.1 mask 255.255.255.255              ! the endpoint, through BGP only
  address-family ipv6 vrf red
-  redistribute ospf
+  redistribute ospf6
   network 2001:db8:83::1/128
 ```
 
@@ -553,7 +553,7 @@ How it works:
 - **Forwarding.** A route whose best path crosses the sham link is in OSPF's own table (`show
   ip ospf route`) but not in the VRF's: the BGP route from the other PE forwards, with its
   labels or VXLAN encapsulation. So the other PE must export each such prefix, which
-  `redistribute ospf` does. If BGP does not have it, traffic for it is dropped, and `show ip
+  `redistribute ospf` (`ospf6`) does. If BGP does not have it, traffic for it is dropped, and `show ip
   ospf sham-links` names the prefix. With equal costs the VPN is used, not both.
 - **What stays out of OSPF and BGP.** A BGP route for a prefix that OSPF already reaches over
   the sham link is not redistributed into OSPF, and what OSPF learned over it is not exported
@@ -578,6 +578,12 @@ Limits:
   against bytes worked out from the RFCs. Use it with PEs of another vendor only after a test.
 - Sham links run in VRF instances only. In the default instance the lines are accepted, do
   nothing and are named in a warning at start.
+- **Short loops while converging.** When traffic moves between the VPN and the backdoor, a CE
+  and its PE can point at each other until both have computed the new topology, as in any
+  link-state network. By default the PE computes once a second and sends a changed LSA at most
+  every 5 seconds, so two changes within 5 seconds can make such a loop last seconds. With
+  `timers throttle spf 50 200 5000` and `timers throttle lsa 0 1000 5000` in the VRF's
+  instances (the lab uses them) it is usually below one.
 - A [key chain](configuration.md#key-chains-and-ospf-hmac-sha-authentication) cannot be used
   on them. Graceful restart of the PE itself does not cover VRF instances: at a restart the
   sites move to the backdoor and back.

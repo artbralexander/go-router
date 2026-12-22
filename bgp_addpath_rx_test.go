@@ -182,7 +182,7 @@ func TestAddPathRXDuplicateIPv6(t *testing.T) {
 
 // attrsSame compares field by field: a new pathAttrs field must be added there.
 func TestAttrsSameCoversEveryField(t *testing.T) {
-	if n := reflect.TypeOf(pathAttrs{}).NumField(); n != 21 {
+	if n := reflect.TypeOf(pathAttrs{}).NumField(); n != 22 {
 		t.Fatalf("pathAttrs has %d fields: compare the new one in attrsSame (bgp_damp.go), then update this count", n)
 	}
 	base := func() *pathAttrs {
@@ -195,6 +195,7 @@ func TestAttrsSameCoversEveryField(t *testing.T) {
 		"community":   func(a *pathAttrs) { a.Communities = []uint32{2} },
 		"unknown":     func(a *pathAttrs) { a.Unknown = []rawAttr{{Flags: 0xc0, Type: 99}} },
 		"label":       func(a *pathAttrs) { a.mplsLabel = true },
+		"ospf":        func(a *pathAttrs) { a.ospf = &ospfRouteInfo{Type: 1} },
 		"cluster":     func(a *pathAttrs) { a.ClusterList = []netip.Addr{ip("1.1.1.1")} },
 		"originator":  func(a *pathAttrs) { a.OriginatorID = ip("1.1.1.1") },
 		"tunnel":      func(a *pathAttrs) { a.TunnelEncap = []byte{1} },

@@ -36,12 +36,12 @@ vty() { vtysh -N $1 -c "$2"; }
 vconf() { _r=$1; shift; { echo "configure terminal"; for _l; do echo "$_l"; done; } > /tmp/vc.$_r; vtysh -N $_r -f /tmp/vc.$_r; }
 diags=0
 diag() {
-  diags=$((diags+1)); [ $diags -le 4 ] || return 0
+  diags=$((diags+1)); [ $diags -le 3 ] || return 0
   for r in pe1 pe2; do
-    for c in "show ip ospf vrf red sham-links" "show ip ospf vrf red neighbor" "show ip route vrf red" "show ipv6 ospf vrf red sham-links" "show ipv6 route vrf red"; do echo "$r: $c"; gcli $r "$c"; done
-    tail -n 8 /var/log/sl-$r.log | cut -c1-240
+    for c in "show ip ospf vrf red sham-links" "show ip ospf vrf red neighbor" "show ip route vrf red" "show ipv6 ospf vrf red sham-links" "show ipv6 route vrf red"; do echo "$r: $c"; gcli $r "$c" | grep -vE "^(Codes| {7})|^Gateway|^ *$"; done
+    grep -v "neighbor state" /var/log/sl-$r.log | tail -n 6 | cut -c1-240
   done 2>&1 | sed 's/^/    | /'
-  vty ce1 "show ip route ospf" | sed 's/^/    | ce1 /'
+  vty ce1 "show ip route ospf" | grep '^O' | sed 's/^/    | ce1 /'
 }
 
 # ---- topology
@@ -57,7 +57,7 @@ build() {
     ns $n sysctl -qw net.ipv6.conf.all.disable_ipv6=0 net.ipv6.conf.default.disable_ipv6=0
     ns $n ip link set lo up
     # every error counts here: a rate limit would hide a loop
-    ns $n sysctl -qw net.ipv4.conf.all.rp_filter=0 net.ipv4.conf.default.rp_filter=0 net.ipv4.icmp_ratelimit=0 net.ipv6.icmp.ratelimit=0
+    ns $n sysctl -qw net.ipv4.conf.all.rp_filter=0 net.ipv4.conf.default.rp_filter=0 net.ipv4.icmp_ratelimit=0 net.ipv4.icmp_errors_use_inbound_ifaddr=1 net.ipv6.icmp.ratelimit=0
     case $n in h*) ;; *) ns $n sysctl -qw net.ipv4.ip_forward=1 net.ipv6.conf.all.forwarding=1 ;; esac
   done
   for i in 1 2 3; do
@@ -81,6 +81,8 @@ core_if() { # the core link of PE $1, on the PE (last octet = PE) or on p (4, on
   echo " ip ospf hello-interval 1"; echo " ip ospf dead-interval 4"
   [ $MODE = mpls ] && echo " mpls ip"; return 0
 }
+# FRR refuses an LSA that comes within 1 s of the last one, so the hold time is 1 s
+throttle() { echo " timers throttle spf 50 200 5000"; echo " timers throttle lsa 0 1000 5000"; }
 pe_cfg() {
   i=$1 a=$AREA; [ $i = 3 ] && a=5
   echo "router-id 10.80.0.$i"; echo "api socket /run/sl-pe$i.sock"; echo "ip routing"; echo "ipv6 unicast-routing"
@@ -94,8 +96,8 @@ pe_cfg() {
     echo " $f ospf 10 area $a"; echo " $f ospf network point-to-point"; echo " $f ospf hello-interval 1"; echo " $f ospf dead-interval 4"
   done
   echo "router ospf 1"
-  echo "router ospf 10 vrf red"; echo " router-id 10.83.0.$i"; echo " domain-id 192.0.2.1"; echo " redistribute bgp"
-  echo "ipv6 router ospf 10 vrf red"; echo " router-id 10.83.0.$i"; echo " domain-id 192.0.2.1"; echo " redistribute bgp"
+  echo "router ospf 10 vrf red"; echo " router-id 10.83.0.$i"; echo " domain-id 192.0.2.1"; echo " redistribute bgp"; throttle
+  echo "ipv6 router ospf 10 vrf red"; echo " router-id 10.83.0.$i"; echo " domain-id 192.0.2.1"; echo " redistribute bgp"; throttle
   [ $MODE = evpn ] && { echo "l2vpn evpn"; echo " vtep source 10.80.0.$i"; }
   echo "router bgp 65000"; echo " timers bgp 3 9"; echo " no bgp default ipv4-unicast"
   for j in 1 2 3; do [ $j = $i ] || { echo " neighbor 10.80.0.$j remote-as 65000"; echo " neighbor 10.80.0.$j update-source Loopback0"; }; done
@@ -105,13 +107,13 @@ pe_cfg() {
     echo " exit-address-family"
   done
   echo " address-family ipv4 vrf red"; echo "  redistribute ospf"; echo "  network 10.83.0.$i mask 255.255.255.255"; echo " exit-address-family"
-  echo " address-family ipv6 vrf red"; echo "  redistribute ospf"; echo "  network 2001:db8:83::$i/128"; echo " exit-address-family"
+  echo " address-family ipv6 vrf red"; echo "  redistribute ospf6"; echo "  network 2001:db8:83::$i/128"; echo " exit-address-family"
   echo "end"
 }
 ce_cfg() {
   i=$1 a=$AREA; [ $i = 3 ] && a=5
   o=$((3 - i))
-  echo "hostname ce$i"; echo "log file /var/log/frr-ce$i.log"
+  echo "hostname ce$i"
   ifc() { # IF ADDR ADDR6 COST p2p|passive
     echo "interface $1"; echo " ip address $2"; echo " ipv6 address $3"
     echo " ip ospf area $a"; echo " ip ospf cost $4"; echo " ipv6 ospf6 area $a"; echo " ipv6 ospf6 cost $4"
@@ -142,7 +144,7 @@ start_frr() {
   ce_cfg ${1#ce} > /etc/frr/$1/frr.conf; echo "service integrated-vtysh-config" > /etc/frr/$1/vtysh.conf
   chown -R frr:frr /etc/frr/$1 /var/run/frr /var/lib/frr
   for d in mgmtd zebra staticd ospfd ospf6d; do ns $1 /usr/lib/frr/$d -d -N $1 </dev/null >/dev/null 2>&1 || bad "$d starts in $1"; done
-  sleep 2; vtysh -N $1 -f /etc/frr/$1/frr.conf >/var/log/vtysh-$1.log 2>&1 || { bad "FRR takes the configuration of $1"; tail -5 /var/log/vtysh-$1.log; }
+  sleep 2; vtysh -N $1 -f /etc/frr/$1/frr.conf >/var/log/vtysh-$1.log 2>&1 || { bad "FRR takes the configuration of $1"; grep -v "^Waiting\|processing failure" /var/log/vtysh-$1.log | head -8; }
 }
 
 # ---- what the checks look at
@@ -161,18 +163,22 @@ sham4() { gcli $1 "show ip ospf vrf red sham-links"; }
 sham6() { gcli $1 "show ipv6 ospf vrf red sham-links"; }
 ftype() { # CE PREFIX: FRR's type of an OSPF route: "N" intra-area, "N IA", "N E1", "N E2"
   case $2 in *:*) vty $1 "show ipv6 ospf6 route" | awk -v p=$2 '$3 == p && $1 ~ /^\*/ {print $2; exit}' ;;
-  *) vty $1 "show ip ospf route" | awk -v p=$2 '$0 ~ " " p " " {print $1 " " $2; exit}' ;; esac
+  *) vty $1 "show ip ospf route" | awk -v p=$2 '$0 ~ " " p " " {print ($2 ~ /\// ? $1 : $1 " " $2); exit}' ;; esac
 }
 nbr_up() { [ $(vty $1 "show ip ospf neighbor" | grep -c Full) = $2 ] && [ $(vty $1 "show ipv6 ospf6 neighbor" | grep -c Full) = $2 ]; }
 # streams: pings all the time in both families and directions; every answer that is an error
 # or comes twice is counted at the end
 stream_start() {
-  ns h1 ping -n -i 0.1 10.82.2.10 > /tmp/st.h1-4 2>&1 & echo $! > /tmp/st.pids
-  ns h1 ping -n -i 0.1 2001:db8:82:2::10 > /tmp/st.h1-6 2>&1 & echo $! >> /tmp/st.pids
-  ns h2 ping -n -i 0.1 10.82.1.10 > /tmp/st.h2-4 2>&1 & echo $! >> /tmp/st.pids
-  ns h2 ping -n -i 0.1 2001:db8:82:1::10 > /tmp/st.h2-6 2>&1 & echo $! >> /tmp/st.pids
+  ns h1 ping -D -n -i 0.1 10.82.2.10 > /tmp/st.h1-4 2>&1 & echo $! > /tmp/st.pids
+  ns h1 ping -D -n -i 0.1 2001:db8:82:2::10 > /tmp/st.h1-6 2>&1 & echo $! >> /tmp/st.pids
+  ns h2 ping -D -n -i 0.1 10.82.1.10 > /tmp/st.h2-4 2>&1 & echo $! >> /tmp/st.pids
+  ns h2 ping -D -n -i 0.1 2001:db8:82:1::10 > /tmp/st.h2-6 2>&1 & echo $! >> /tmp/st.pids
 }
-bad_answers() { cat /tmp/st.h* | grep -cE 'Time to live|Hop limit|DUP!'; }
+dups() { cat /tmp/st.h* | grep -c 'DUP!'; }
+# While the routers converge, one of them can forward by the new topology and its neighbor
+# still by the old one. loops prints how long each such loop held, in packets (0.1 s).
+loops() { for _f in /tmp/st.h*; do sed -nE 's/.*icmp_seq=([0-9]+).*(Time to live|Hop limit|Time exceeded).*/\1/p' $_f | sort -nu |
+  awk 'NR == 1 {p = $1; n = 1; next} $1 <= p + 2 {n += $1 - p; p = $1; next} {print n; n = 1; p = $1} END {if (n) print n}'; done | sort -rn; }
 lost() { # the packets h1's stream has lost so far: gaps in the numbers that came back
   sed -n 's/.*bytes from.*icmp_seq=\([0-9]*\).*/\1/p' /tmp/st.$1 | awk 'NR > 1 && $1 > p {n += $1 - p - 1} {p = $1} END {print n + 0}'
 }
@@ -182,7 +188,7 @@ event() { # NAME: prints what the event since the last call cost
     _l=$(lost $f); eval _o=\${lost_$(echo $f | tr - _):-0}; eval lost_$(echo $f | tr - _)=$_l
     echo "  ----  $1: $((_l - _o)) of 10 packets per second lost, $f"
   done
-  _b=$(bad_answers); [ "$_b" = "${lastbad:-0}" ] || { bad "$1: no loop, no duplicates ($((_b - ${lastbad:-0})) answers)"; grep -hE 'Time to live|Hop limit|DUP!' /tmp/st.h* | tail -3 | sed 's/^/    | /'; }
+  _b=$(dups); [ "$_b" = "${lastbad:-0}" ] || { bad "$1: no duplicates ($((_b - ${lastbad:-0})) answers)"; grep -h 'DUP!' /tmp/st.h* | tail -3 | sed 's/^/    | /'; }
   lastbad=$_b
 }
 shams() { # PE... : the sham links of both families
@@ -192,6 +198,12 @@ shams() { # PE... : the sham links of both families
       "ipv6 router ospf 10 vrf red" "area $AREA sham-link 2001:db8:83::${r#pe} 2001:db8:83::$q cost 5" "area $AREA sham-link 2001:db8:83::${r#pe} 2001:db8:83::$q hello-interval 1 dead-interval 4" | grep '%'
   done
 }
+
+logs() { # LOGS=DIR (verify.sh) keeps what helps to explain a failure
+  [ -n "$LOGS" ] || return 0
+  cp /var/log/sl-*.log /tmp/st.* /tmp/mon.* $LOGS/ 2>/dev/null
+}
+monitor() { for r in pe1 pe2 ce1 ce2; do ns $r ip -ts monitor route > /tmp/mon.$r 2>&1 & echo $! >> /tmp/st.pids; done; }
 
 # ---- run
 [ $MODE = mpls ] && {
@@ -225,6 +237,7 @@ check "with the VPN route tag 0xD000FDE8" "vty ce1 'show ip ospf database extern
 gconf pe3 "router ospf 10 vrf red" "domain-id 192.0.2.1" "ipv6 router ospf 10 vrf red" "domain-id 192.0.2.1" >/dev/null
 wait_for 40 "back in the domain: inter-area again" "[ \"\$(ftype ce1 10.82.3.0/24)\" = 'N IA' ] && [ \"\$(ftype ce1 2001:db8:82:3::/64)\" = IE ]"
 stream_start
+[ -z "$LOGS" ] || monitor
 path "without a sham link site 1 and 2 use the backdoor" 30 $BACK4 $BACK6
 event "start"
 
@@ -239,7 +252,7 @@ done
 path "with it they use the VPN" 40 $VPN4 $VPN6
 back 10.81.2.1 2001:db8:81:2::1
 event "sham link configured"
-check "ce1: site 2 is intra-area" "[ \"\$(ftype ce1 10.82.2.0/24 | cut -c1-4 | tr -d ' ')\" = N ]"
+check "ce1: site 2 is intra-area" "[ \"\$(ftype ce1 10.82.2.0/24)\" = N ]"
 check "ce1: site 2 is intra-area (IPv6)" "[ \"\$(ftype ce1 2001:db8:82:2::/64)\" = IA ]"
 check "ce1: the endpoints are not in OSPF" "! vty ce1 'show ip route 10.83.0.2/32' | grep -i 'via \"ospf\"' && ! vty ce1 'show ipv6 route 2001:db8:83::2/128' | grep -i 'via \"ospf'"
 check "ce1: an unnumbered link between the PEs in pe1's router LSA" "vty ce1 'show ip ospf database router 10.83.0.1' | grep -A1 'Neighboring Router ID: 10.83.0.2'"
@@ -264,7 +277,7 @@ wait_for 40 "at both ends: Full" "sham4 pe1 | grep FULL && sham6 pe1 | grep FULL
 event "authentication"
 for r in pe1 pe2; do q=$((3 - ${r#pe})); gconf $r "router ospf 10 vrf red" "area $AREA sham-link 10.83.0.${r#pe} 10.83.0.$q ttl-security hops 3" "area $AREA sham-link 10.83.0.${r#pe} 10.83.0.$q bfd" "ipv6 router ospf 10 vrf red" "area $AREA sham-link 2001:db8:83::${r#pe} 2001:db8:83::$q ttl-security hops 3" "area $AREA sham-link 2001:db8:83::${r#pe} 2001:db8:83::$q bfd" >/dev/null; done
 wait_for 60 "ttl-security and BFD: Full" "sham4 pe1 | grep FULL && sham6 pe1 | grep FULL && sham4 pe1 | grep 'ttl-security hops 3'"
-wait_for 30 "both BFD sessions up" "[ \$(gcli pe1 'show bfd peers' | grep -E '10.83.0.2|2001:db8:83::2' | grep -ci up) -ge 2 ]"
+wait_for 30 "both BFD sessions up" "for a in 10.83.0.2 2001:db8:83::2; do gcli pe1 'show bfd peers' | grep -A8 \"peer \$a \" | grep 'Status: up' || break; done | grep -c up | grep 2"
 path "the VPN carries the traffic" 30 $VPN4 $VPN6
 event "ttl-security, BFD"
 
@@ -318,13 +331,16 @@ gconf pe1 "router ospf 10 vrf red" "area $AREA sham-link 10.83.0.1 10.83.0.2 aut
 path "configured again: the VPN" 60 $VPN4 $VPN6
 event "sham link configured again"
 gconf pe1 "no router ospf 10 vrf red" "no ipv6 router ospf 10 vrf red" >/dev/null
-gconf pe1 "no vrf definition red" >/dev/null
+gconf pe1 "router bgp 65000" "no address-family ipv4 vrf red" "no address-family ipv6 vrf red" \
+  "interface Loopback1" "no vrf forwarding" "interface eth2" "no vrf forwarding" "no vrf definition red" | grep "%.*reject"
 path "pe1's VRF deleted: the backdoor" 40 $BACK4 $BACK6
 check "nothing of the VRF is left in pe1's kernel" "! ns pe1 ip link show red && ! ns pe1 ip route show table 1001 | grep ."
 event "VRF deleted"
-kill $(cat /tmp/st.pids) 2>/dev/null; sleep 1
-n=$(bad_answers); t=$(cat /tmp/st.h* | grep -c 'bytes from')
-[ "$n" = 0 ] && [ "$t" -gt 1000 ] && ok "no loop and no duplicate at any time ($t answers)" || bad "no loop and no duplicate at any time ($n of $t answers)"
+kill $(cat /tmp/st.pids) 2>/dev/null; sleep 1; logs
+n=$(dups); l=$(loops | tr '\n' ' '); worst=${l%% *}; t=$(cat /tmp/st.h* | grep -c 'bytes from')
+[ "$n" = 0 ] && [ "$t" -gt 1000 ] && ok "no duplicate at any time ($t answers)" || bad "no duplicate at any time ($n of $t answers)"
+echo "  ----  loops while converging, in packets of 0.1 s: ${l:-none}"
+[ "${worst:-0}" -le 20 ] && ok "no loop lasts longer than a convergence (2 s)" || bad "no loop lasts longer than a convergence (2 s)"
 e=$(grep -hE 'level=ERROR|panic' /var/log/sl-*.log | sort | uniq -c | head -5); [ -z "$e" ] && ok "no errors in the PEs' logs" || { bad "no errors in the PEs' logs"; echo "$e" | cut -c1-300; }
 echo "=== SHAM LINK TEST DONE ($MODE)"
 [ $MODE = mpls ] && echo "=== INTERAS VM TEST DONE passed=$pass failed=$fail"
