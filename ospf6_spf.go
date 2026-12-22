@@ -148,7 +148,7 @@ func (o *OSPF6) originate(k lsa6Key, body []byte) bool {
 	if t, ok := o.lastOrig[k]; ok && !o.thr.lsaAllowed(o.cfg.LSAThrottle, k, t, time.Now()) { // ospf_throttle.go
 		return false
 	}
-	seq := initialSeq
+	seq := o.seqs.next(k) // ospf_seq.go
 	if cur != nil && cur.Seq >= seq {
 		seq = cur.Seq + 1
 	}

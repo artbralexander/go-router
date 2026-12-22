@@ -80,8 +80,10 @@ wait_for 60 "vrf red: fa Full (OSPFv3)" bash -c 'go "show ipv6 ospf vrf red neig
 wait_for 60 "FRR fd: routes to the forwarding addresses" bash -c 'frr fd "show ip route 10.87.4.0/24" | grep -q "Known via \"ospf\"" && frr fd "show ipv6 route fd00:87:4::/64" | grep -q "Known via \"ospf6\""'
 red() { docker exec iio-go bgprouter cli -c "configure terminal" -c "router ospf 2 vrf red" -c "$1" -c "exit" -c "ipv6 router ospf 2 vrf red" -c "$1" -c "end" >/dev/null 2>&1; }
 red "no redistribute static"
-wait_for 60 "FRR: the withdrawn prefixes are gone from fa and fd" bash -c 'for r in fa fd; do ! frr $r "show ip ospf database external 198.51.100.0" | grep -q "Link State ID" && ! frr $r "show ipv6 route 2001:db8:51::/48" | grep -q "Known via" || exit 1; done'
+wait_for 60 "FRR: the withdrawn prefixes are gone from fa and fd" bash -c 'for r in fa fd; do ! frr $r "show ip route 198.51.100.0/24" | grep -q "Known via" && ! frr $r "show ipv6 route 2001:db8:51::/48" | grep -q "Known via" || exit 1; done'
 red "redistribute static"
+# fa still lists the flushed LSA at its maximum age (3600): the new one must be newer than that
+wait_for 9 "FRR fa takes the type 7 LSA announced again at once" bash -c 'frr fa "show ip ospf database nssa-external 198.51.100.0" | grep "LS age" | grep -qv 3600'
 wait_for 60 "FRR fd: 198.51.100.0/24, translated by fa" bash -c 'frr fd "show ip route 198.51.100.0/24" | grep -q "Known via \"ospf\""'
 wait_for 60 "FRR fd: 2001:db8:51::/48, translated by fa" bash -c 'frr fd "show ipv6 route 2001:db8:51::/48" | grep -q "Known via \"ospf6\""'
 wait_for 30 "go-router's default instance learns it back from fa with its tag" bash -c 'go "show ip route 198.51.100.0/24" | grep -qi "tag 5100"'

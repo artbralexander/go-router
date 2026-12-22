@@ -193,3 +193,56 @@ func TestOSPFOpaqueBitOnlyInDatabaseDescriptions(t *testing.T) {
 		t.Errorf("database description options %#x, want %#x", opts, optE|optO)
 	}
 }
+
+// An LSA announced again after a flush continues the numbering: a neighbor that still
+// has the flushed copy at MaxAge would take the initial sequence number for an old one.
+func TestOSPFSequenceContinuesAfterAFlush(t *testing.T) {
+	t.Parallel()
+	r1, _, r3 := stubLab(t, "", false)
+	k := lsaKey{lsaExternal, addrToU32(ip("198.51.100.0")), addrToU32(ip("3.3.3.3")), 0}
+	seq := func(o *OSPF) int32 {
+		o.mu.Lock()
+		defer o.mu.Unlock()
+		if l := o.lsdb[k]; l != nil && l.Age() < maxAge {
+			return l.Seq
+		}
+		return 0
+	}
+	addStatic(r3, "198.51.100.0/24")
+	ospfWantRoute(t, r1, "198.51.100.0/24", 20)
+	first := seq(r1)
+	r3.mrib.Delete("static", pfx("198.51.100.0/24"))
+	eventually(t, 10*time.Second, "the flush to leave both databases", func() bool {
+		for _, o := range []*OSPF{r1, r3} {
+			o.mu.Lock()
+			_, there := o.lsdb[k]
+			o.mu.Unlock()
+			if there {
+				return false
+			}
+		}
+		return true
+	})
+	addStatic(r3, "198.51.100.0/24")
+	ospfWantRoute(t, r1, "198.51.100.0/24", 20)
+	if s := seq(r1); s <= first {
+		t.Errorf("sequence number %#x after a flush at %#x", uint32(s), uint32(first))
+	}
+}
+
+func TestLastSeqs(t *testing.T) {
+	var m lastSeqs[int]
+	now := time.Now()
+	if m.next(1) != initialSeq {
+		t.Error("a new LSA starts at the initial sequence number")
+	}
+	m.flushed(1, 5, now)
+	m.flushed(2, maxSeq, now)
+	if m.next(1) != 6 || m.next(2) != initialSeq {
+		t.Errorf("next: %d and %#x, want 6 and the initial number after the last one", m.next(1), uint32(m.next(2)))
+	}
+	m.flushed(3, 1, now.Add((maxAge+1)*time.Second))
+	if len(m) != 1 {
+		t.Errorf("%d entries, those older than MaxAge must go", len(m))
+	}
+}

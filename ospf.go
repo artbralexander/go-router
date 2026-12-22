@@ -66,6 +66,7 @@ type OSPF struct {
 	lsdb     map[lsaKey]*ospfLSA
 	own      map[lsaKey]*ospfLSA
 	lastOrig map[lsaKey]time.Time
+	seqs     lastSeqs[lsaKey] // of our flushed LSAs (ospf_seq.go)
 	dirty    bool
 	spfDirty bool
 	redist   map[netip.Prefix]igpExternal
@@ -480,6 +481,9 @@ func (o *OSPF) timers() {
 			continue
 		}
 		delete(o.lsdb, k)
+		if k.Adv == o.rid {
+			o.seqs.flushed(k, l.Seq, now)
+		}
 		if o.own[k] == l {
 			delete(o.own, k)
 		}
@@ -1469,7 +1473,7 @@ func (o *OSPF) originateOpts(k lsaKey, opts uint8, body []byte) bool {
 	if t, ok := o.lastOrig[k]; ok && !o.thr.lsaAllowed(o.cfg.LSAThrottle, k, t, time.Now()) { // ospf_throttle.go
 		return false
 	}
-	seq := initialSeq
+	seq := o.seqs.next(k) // ospf_seq.go
 	if cur != nil && cur.Seq >= seq {
 		seq = cur.Seq + 1
 	}

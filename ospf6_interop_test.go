@@ -198,3 +198,43 @@ func TestOSPF6NSSAForwardingAddress(t *testing.T) {
 		}
 	}
 }
+
+func TestOSPF6SequenceContinuesAfterAFlush(t *testing.T) {
+	t.Parallel()
+	l := newOSPF6Lab(t)
+	r1 := l.router("r1", "1.1.1.1", OSPF6Config{}, labIf6{seg: "a", ll: "fe80::1", cost: 10})
+	r2 := l.router("r2", "2.2.2.2", OSPF6Config{Redistribute: []string{"static"}}, labIf6{seg: "a", ll: "fe80::2", cost: 10})
+	seqs := func() map[lsa6Key]int32 {
+		r1.mu.Lock()
+		defer r1.mu.Unlock()
+		m := map[lsa6Key]int32{}
+		for k, l := range r1.lsdb {
+			if k.Type == lsa6External {
+				m[k] = l.Seq
+			}
+		}
+		return m
+	}
+	st := &Route{Prefix: pfx("2001:db8:ee::/48"), NextHop: ip("fe80::99"), Proto: "static", Distance: 1}
+	r2.mrib.Set(st)
+	ospf6WantRoute(t, r1, "2001:db8:ee::/48", 0)
+	first := seqs()
+	r2.mrib.Delete("static", st.Prefix)
+	eventually(t, 10*time.Second, "the flush to leave the database", func() bool {
+		r2.mu.Lock()
+		defer r2.mu.Unlock()
+		for k := range r2.lsdb {
+			if k.Type == lsa6External {
+				return false
+			}
+		}
+		return len(seqs()) == 0
+	})
+	r2.mrib.Set(&Route{Prefix: st.Prefix, NextHop: st.NextHop, Proto: "static", Distance: 1})
+	ospf6WantRoute(t, r1, "2001:db8:ee::/48", 0)
+	for k, s := range seqs() {
+		if old, same := first[k]; same && s <= old {
+			t.Errorf("%+v: sequence number %#x after a flush at %#x", k, uint32(s), uint32(old))
+		}
+	}
+}

@@ -38,6 +38,7 @@ type OSPF6 struct {
 	lsdb     map[lsa6Key]*lsa6
 	own      map[lsa6Key]*lsa6
 	lastOrig map[lsa6Key]time.Time
+	seqs     lastSeqs[lsa6Key] // of our flushed LSAs (ospf_seq.go)
 	dirty    bool
 	spfDirty bool
 	redist   map[netip.Prefix]igpExternal
@@ -471,6 +472,9 @@ func (o *OSPF6) timers() {
 			continue
 		}
 		delete(o.lsdb, k)
+		if k.Adv == o.rid {
+			o.seqs.flushed(k, l.Seq, now)
+		}
 		if o.own[k] == l {
 			delete(o.own, k)
 		}

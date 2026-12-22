@@ -443,7 +443,7 @@ leaves the lab up.
 lab image is built) checks details of OSPF, OSPFv3 and IS-IS that only show with another
 implementation, with three FRR routers in four areas: opaque LSAs in FRR's database,
 forwarding addresses, prefixes that share a network address, route tags, an ASBR two areas
-away, type 7 LSAs of a VRF instance that FRR translates, and IS-IS with narrow metrics and a
+away, type 7 LSAs of a VRF instance that FRR translates (withdrawn and announced again), and IS-IS with narrow metrics and a
 neighbor without the three-way handshake. `KEEP=1` leaves the lab up.
 
 ## VRF access lab
