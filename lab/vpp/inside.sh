@@ -20,7 +20,8 @@ vpp() { $V "$@"; }
 cli() { bgprouter cli -c "$1" 2>&1; }
 # DIAG=diag: a failed check prints the state of the forwarding path as it is at
 # that moment (at most three times a run): who the hosts think the gateway is, VPP's
-# ports, routes, neighbours and errors, both ends' routes and OSPF databases.
+# ports, routes, neighbours and errors, both ends' routes and OSPF databases, and
+# both ends of the GRE tunnel.
 DIAG=
 diags=0
 diag() {
@@ -32,6 +33,8 @@ diag() {
     vpp show ip neighbors; vpp show ip6 neighbors
     vpp show ip fib 10.99.0.1/32; vpp show ip fib table 1001 10.97.0.0/24; vpp show ip6 fib 2001:db8:99::1/128
     vpp show errors
+    vpp show gre tunnel; vpp show interface gre0; vpp show ip fib 10.202.0.1/32
+    ip netns exec peer sh -c 'ip -s link show gre1; ip rule; ip route show table 100; ip route get 10.91.1.10 from 10.202.0.1'
     ip -br addr show; ip route get 10.99.0.1; ip -6 route get 2001:db8:99::1
     ip netns exec peer ip route show 10.91.1.0/24; ip netns exec peer ip -6 route show 2001:db8:91:1::/64
     cli "show ip ospf neighbor"; cli "show ipv6 ospf neighbor"; cli "show ipv6 ospf database"
@@ -492,6 +495,14 @@ wait_for 60 "OSPF across the GRE tunnel (multicast decapsulated and punted)" sh 
 before=$(txc gre0)
 check "host1 reaches the peer through GRE, both ways" ip netns exec host1 ping -c 5 -i 0.1 -W 2 10.202.0.1
 check "VPP encapsulated it (gre0 tx +$(( $(txc gre0) - before )))" [ $(( $(txc gre0) - before )) -ge 5 ]
+# TCP from the peer: host1's SYN-ACKs have IP ID 0. VPP once made the outer TTL of a
+# tunnel with a key from the high byte of that ID, so it dropped IDs below 512: every
+# SYN-ACK, and one run of pings in 128.
+ip netns exec host1 socat TCP-LISTEN:7001,reuseaddr,fork SYSTEM:'echo hello' &
+gretcp=$!; sleep 1
+grehello() { for i in 1 2 3; do [ "$(ip netns exec peer timeout 3 socat -T2 TCP:10.91.1.10:7001,bind=10.202.0.1 - </dev/null 2>/dev/null)" = hello ] || return 1; done; }
+check "TCP through GRE from the peer to host1 (SYN-ACKs with IP ID 0)" grehello
+kill $gretcp
 wait_for 30 "WireGuard handshake between VPP and the kernel" sh -c 'ip netns exec peer wg show wgp latest-handshakes | awk "{exit !(\$2 > 0)}"'
 check "show wireguard: forwarded by VPP, established" sh -c 'o=$(bgprouter cli -c "show wireguard"); echo "$o" | grep -q "forwarded by VPP" && echo "$o" | grep -q "session: established"'
 before=$(txc wg0)

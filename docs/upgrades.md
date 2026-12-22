@@ -305,3 +305,11 @@ also pick up addresses added while they run.
   whose lowest matching address is a secondary changes its hello source at the upgrade:
   check that the neighbors have an address in the primary's subnet, or cover only the
   secondary with the `network` statement. If only a secondary matches, nothing changes.
+
+### Outer TTL of GRE tunnels in VPP
+
+**Changed after 0.3.0.** With `dataplane vpp`, a GRE tunnel that VPP carries sends its outer
+packets with TTL 254. Before, the inner packet's TTL was copied, and with a `tunnel key` VPP
+took a wrong byte for it and dropped, among others, every SYN-ACK of a Linux host (see
+[vpp.md](vpp.md#tunnels-in-vpp)). Nothing is translated. Tunnels the kernel carries still
+copy the inner TTL.

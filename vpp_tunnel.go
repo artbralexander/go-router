@@ -546,7 +546,7 @@ func vppValidateTunnels(c *Config) error {
 	modes := vppTunnelModes(c)
 	for _, ic := range c.Interfaces {
 		if ic.GRE != nil && modes[ic.Name] == "" && ic.GRE.TTL != 0 {
-			return errors.New("dataplane vpp: interface " + ic.Name + ": VPP copies the inner TTL to a GRE tunnel it carries: remove \"tunnel ttl\", or use a tunnel source that is not on a VPP port")
+			return errors.New("dataplane vpp: interface " + ic.Name + ": VPP sends a GRE tunnel it carries with its own TTL (254): remove \"tunnel ttl\", or use a tunnel source that is not on a VPP port")
 		}
 		if err := vppValidateTunnelOptions(ic, modes); err != nil { // tunnels area (tcp_mss.go)
 			return err
