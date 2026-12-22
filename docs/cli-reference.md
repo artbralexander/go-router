@@ -590,6 +590,12 @@ times`. JSON: `spf` (`throttle_spf`, `throttle_lsa`, `lsa_arrival_ms`, `spf_runs
 | `show evpn vni` | VNI information |
 | `show evpn mac` | MAC addresses |
 | `show evpn mac vni all` | All VNIs |
+| `show evpn es` | Ethernet segments: identifier, port, state, designated forwarder, other VTEPs ([evpn-multihoming.md](evpn-multihoming.md)) |
+| `show evpn es detail` | Why a segment is down, each VTEP's algorithm and preference, who forwards broadcasts per VNI and why, frames the filter dropped |
+| `show evpn es-evi` | The designated forwarder per segment and VNI, with the reason |
+| `show evpn l2-nh` | Next hop groups toward the VTEPs of segments |
+| `show l2vpn evpn ethernet-segment` | The same as `show evpn es` |
+| `show l2vpn evpn ethernet-segment detail` | The same as `show evpn es detail` |
 
 ## L2VPN
 
@@ -1008,6 +1014,7 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/dataplane` | The VPP dataplane: process, ports and `fib` (the VPP FIB status); `?show=fib` the FIB status alone (after the queued writes are done); `?show=WORD` one of VPP's show commands as `{"command", "output"}` (404 without `dataplane vpp`, 503 while VPP is not running) |
 | `/api/dataplane` | The VPP dataplane: process, ports and `fib` (the VPP FIB status); `?show=fib` the FIB status alone (after the queued writes are done); `?show=WORD` one of VPP's show commands as `{"command", "output"}` (404 without `dataplane vpp`, 503 while VPP is not running) |
 | `/api/evpn` | EVPN routes, VNIs and the MAC table |
+| `/api/evpn/es` | EVPN Ethernet segments, elections and next hop groups |
 | `/api/l2vpn` | Pseudowires (labels, transport, negotiation, counters, down reason), VFIs with label blocks, bridge domains, VPLS routes and dataplane errors; `?macs=1` adds the learned MACs per bridge domain (404 when L2VPN is not configured) |
 | `/api/pim` | PIM neighbors, RPs and multicast routes (404 when PIM is off) |
 | `/api/dhcp/leases` | DHCPv4 leases (404 without a DHCP server). The DNS service reads the active ones with a host name |

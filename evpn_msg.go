@@ -12,9 +12,10 @@ import (
 // EVPN NLRI codec (RFC 7432, RFC 8365 for VXLAN, RFC 9136 for type 5).
 //
 // Routes are keyed (nlri.EVPN) by their RFC 7432 §7 key fields only:
-// type 2: RD, Ethernet Tag, MAC, IP;  type 3: RD, Ethernet Tag, originator IP;
-// type 5: RD, Ethernet Tag, IP prefix. ESI, gateway and labels are "extra"
-// bytes that travel next to the key.
+// type 1: RD, ESI, Ethernet Tag;  type 2: RD, Ethernet Tag, MAC, IP;
+// type 3: RD, Ethernet Tag, originator IP;  type 4: RD, ESI, originator IP;
+// type 5: RD, Ethernet Tag, IP prefix. The ESI of types 2 and 5, gateway and
+// labels are "extra" bytes that travel next to the key.
 
 const (
 	evpnEthAD      = 1
@@ -55,15 +56,19 @@ type evpnRoute struct {
 	ESI    [10]byte
 	EthTag uint32
 	MAC    net.HardwareAddr
-	IP     netip.Addr   // type 2 (optional) / type 3 originator
+	IP     netip.Addr   // type 2 (optional) / type 3 and 4 originator
 	Prefix netip.Prefix // type 5
 	GW     netip.Addr   // type 5 gateway
 	Labels []uint32     // MPLS label fields; with VXLAN these carry the VNI (24 bits)
-	raw    []byte       // value for types we do not interpret (1, 4)
+	raw    []byte       // value for types we do not interpret
 }
 
 func (r *evpnRoute) String() string {
 	switch r.Type {
+	case evpnEthAD:
+		return fmt.Sprintf("RD %s [1]:[%d]:[%s]", r.RD, r.EthTag, esiID(r.ESI))
+	case evpnES:
+		return fmt.Sprintf("RD %s [4]:[%s]:[%d]:[%s]", r.RD, esiID(r.ESI), r.IP.BitLen(), r.IP)
 	case evpnMACIP:
 		s := fmt.Sprintf("[2]:[%d]:[48]:[%s]", r.EthTag, r.MAC)
 		if r.IP.IsValid() {
@@ -76,6 +81,14 @@ func (r *evpnRoute) String() string {
 		return fmt.Sprintf("RD %s [5]:[%d]:[%d]:[%s]", r.RD, r.EthTag, r.Prefix.Bits(), r.Prefix.Addr())
 	}
 	return fmt.Sprintf("RD %s [%d]", r.RD, r.Type)
+}
+
+// label is the first label field, 0 without one.
+func (r *evpnRoute) label() uint32 {
+	if len(r.Labels) == 0 {
+		return 0
+	}
+	return r.Labels[0]
 }
 
 func appendLabel(b []byte, l uint32) []byte { return append(b, byte(l>>16), byte(l>>8), byte(l)) }
@@ -94,6 +107,15 @@ func (r *evpnRoute) key() (string, []byte) {
 	k := []byte{r.Type}
 	var extra []byte
 	switch r.Type {
+	case evpnEthAD:
+		k = append(k, r.RD[:]...)
+		k = append(k, r.ESI[:]...)
+		k = binary.BigEndian.AppendUint32(k, r.EthTag)
+		extra = appendLabel(extra, r.label())
+	case evpnES:
+		k = append(k, r.RD[:]...)
+		k = append(k, r.ESI[:]...)
+		k = appendIP(k, r.IP)
 	case evpnMACIP:
 		k = append(k, r.RD[:]...)
 		k = binary.BigEndian.AppendUint32(k, r.EthTag)
@@ -167,6 +189,28 @@ func readIP(b []byte) (netip.Addr, int, error) {
 func parseEVPNRoute(typ uint8, v []byte) (*evpnRoute, error) {
 	r := &evpnRoute{Type: typ}
 	switch typ {
+	case evpnEthAD:
+		if len(v) != 8+10+4+3 {
+			return nil, errEVPN
+		}
+		copy(r.RD[:], v[0:8])
+		copy(r.ESI[:], v[8:18])
+		r.EthTag = binary.BigEndian.Uint32(v[18:22])
+		r.Labels = []uint32{readLabel(v[22:])}
+	case evpnES:
+		if len(v) < 8+10+1 {
+			return nil, errEVPN
+		}
+		copy(r.RD[:], v[0:8])
+		copy(r.ESI[:], v[8:18])
+		ip, n, err := readIP(v[18:])
+		if err != nil {
+			return nil, err
+		}
+		if !ip.IsValid() || len(v) != 18+n {
+			return nil, errEVPN
+		}
+		r.IP = ip
 	case evpnMACIP:
 		if len(v) < 8+10+4+1+6+1+3 {
 			return nil, errEVPN
@@ -273,6 +317,27 @@ func evpnFromKey(k string, extra []byte) (*evpnRoute, error) {
 	r := &evpnRoute{Type: b[0]}
 	b = b[1:]
 	switch r.Type {
+	case evpnEthAD:
+		if len(b) != 22 {
+			return nil, errEVPN
+		}
+		copy(r.RD[:], b[0:8])
+		copy(r.ESI[:], b[8:18])
+		r.EthTag = binary.BigEndian.Uint32(b[18:22])
+		if len(extra) == 3 {
+			r.Labels = []uint32{readLabel(extra)}
+		}
+	case evpnES:
+		if len(b) < 19 {
+			return nil, errEVPN
+		}
+		copy(r.RD[:], b[0:8])
+		copy(r.ESI[:], b[8:18])
+		ip, _, err := readIP(b[18:])
+		if err != nil {
+			return nil, err
+		}
+		r.IP = ip
 	case evpnMACIP:
 		if len(b) < 19 {
 			return nil, errEVPN
@@ -342,6 +407,15 @@ func evpnFromKey(k string, extra []byte) (*evpnRoute, error) {
 func (r *evpnRoute) value() []byte {
 	var v []byte
 	switch r.Type {
+	case evpnEthAD:
+		v = append(v, r.RD[:]...)
+		v = append(v, r.ESI[:]...)
+		v = binary.BigEndian.AppendUint32(v, r.EthTag)
+		v = appendLabel(v, r.label())
+	case evpnES:
+		v = append(v, r.RD[:]...)
+		v = append(v, r.ESI[:]...)
+		v = appendIP(v, r.IP)
 	case evpnMACIP:
 		v = append(v, r.RD[:]...)
 		v = append(v, r.ESI[:]...)
@@ -452,7 +526,12 @@ func extCommString(c uint64) string {
 			return "ET:8"
 		}
 		return fmt.Sprintf("ET:%d", uint16(c))
+	case ecESILabel, ecESImport, ecDFElection, ecNDFlags:
+		return mhExtCommString(c)
 	case ecMACMobility:
+		if c&mmSticky != 0 {
+			return fmt.Sprintf("MM:%d, sticky MAC", uint32(c))
+		}
 		return fmt.Sprintf("MM:%d", uint32(c))
 	case ecRouterMAC:
 		m := make(net.HardwareAddr, 6)

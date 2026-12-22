@@ -534,9 +534,9 @@ func (p *routePolicy) compileEntry(name string, e RouteMapEntry) (*rmEntry, erro
 		return fail("%v", err)
 	}
 	switch m.EVPNRouteType {
-	case "", "macip", "multicast", "prefix":
+	case "", "macip", "multicast", "prefix", "ead", "es":
 	default:
-		return fail("evpn route-type must be macip, multicast or prefix")
+		return fail("evpn route-type must be ead, macip, multicast, es or prefix")
 	}
 	if s.Metric != "" {
 		v := s.Metric
@@ -863,7 +863,7 @@ func (p *routePolicy) matches(e *rmEntry, r *polRoute) bool {
 		if err != nil {
 			return false
 		}
-		want := map[string]uint8{"macip": 2, "multicast": 3, "prefix": 5}[m.EVPNRouteType]
+		want := map[string]uint8{"macip": 2, "multicast": 3, "prefix": 5, "ead": evpnEthAD, "es": evpnES}[m.EVPNRouteType]
 		if m.EVPNRouteType != "" && er.Type != want {
 			return false
 		}

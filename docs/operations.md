@@ -567,6 +567,16 @@ redistribution into the VRF's BGP and to the CE only, and that removing and addi
 VRF's OSPF instance leaves the default instance's adjacency and routes alone. `KEEP=1`
 leaves the lab up.
 
+## EVPN multihoming lab
+
+`bash lab/evpnmh/verify.sh` (about 12 minutes, in your private Docker daemon after the lab
+image is built) runs a server with an LACP bond to two VTEPs, first two bgprouter VTEPs,
+then bgprouter and FRR, with a remote VTEP of each kind. It counts every flooded frame at every
+host and measures what numbered UDP flows lose when a link, an uplink or a VTEP fails
+and returns. `--section go|frr` runs one mix, `KEEP=1` leaves the lab up,
+`BIN=/path/bgprouter` uses another static binary. See
+[evpn-multihoming.md](evpn-multihoming.md#lab).
+
 ## IGP interoperability lab
 
 `bash lab/igpinterop/verify.sh` (about 3 minutes, in your private Docker daemon after the
@@ -1445,6 +1455,12 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | Labeled unicast shows NoNeg or no routes | Run `bash lab/bgp-lu/verify.sh` after building the private lab image to check dual-stack exchange with FRR. Check `show bgp summary` on both peers for SAFI 4, then the unicast prefix detail for Label. FRR uses `address-family ipv4 labeled-unicast`. On IOS XE check `show ip bgp labels` and the neighbor's Invalid Labels counter. An outbound route map may need `set mpls-label`. For actual label push check `ip -d route`, `ip -6 route` and kernel MPLS support. Implicit null (3) leaves the packet unlabeled. |
 | Route selected (`>`) but not in the kernel (`*` missing) | `-debug` log lines `fib install failed` / `fib install skipped`. MPLS routes are skipped when the kernel has no MPLS. |
 | VRF routes missing | `show vrf detail` (route targets), `show bgp ipv4 vpn` / `show bgp l2vpn evpn` (were the routes received?), and the VRF's import map. |
+| The server's port-channel does not come up on a new or restarted VTEP | `show evpn es`: `Member links are held down: start-up delay` for `ethernet-segment delay-restore time` (180 s by default) after the daemon starts, or `all uplinks are down` with `evpn multihoming core-tracking`. |
+| The server bundles only the links to one VTEP | The LACP system ID differs: `show evpn es detail` on both, `cat /proc/net/bonding/bond0` on a Linux server. It comes from `identifier type 3 system-mac`, or `lacp system-mac`. |
+| Broadcasts (ARP) do not reach a multihomed server | `show evpn es-evi` on every VTEP of the segment: exactly one must be the forwarder. None: the algorithms differ (FRR blocks if any VTEP does not use `preference`). |
+| Broadcasts reach a multihomed server twice, or come back to it | More than one forwarder: the VTEPs do not see each other's type 4 routes (`show evpn es detail` must list both; check the ESI, and that the route reflector passes `l2vpn evpn` on). An error line in `show evpn es` says that the filter is not in place. FRR on plain Linux has no such filter ([limits](evpn-multihoming.md#limits)). |
+| Traffic to a multihomed server uses one VTEP only | `show evpn l2-nh` on the sending VTEP: one VTEP listed means that the other's type 1 routes are missing or have other route targets; `per MAC` means that the kernel has no FDB next hop groups. |
+| Log line `duplicate mac` | Two hosts use one MAC address, or a loop between VTEPs moves it back and forth. The line names VNI and MAC; `show evpn mac` shows where it is. |
 | Type-5 traffic not flowing | `ip neigh show dev l3br<VNI>` (router MAC entries), `bridge fdb show dev l3vx<VNI>`, and `ip route show vrf NAME`. |
 | A WireGuard mesh site is missing or marked stale | `show wireguard mesh sites` (is its certificate near expiry, is it stale?), `show wireguard mesh paths` (handshakes, probes), and the log for `discovery route rejected` (the reason says which check failed). A stale site is one no anchor vouches for: it stays only while a direct session to it is established. |
 | Direct sessions between mesh sites do not come up | `direct-peering` must be on at both ends, with a shared route target and a shared family; look for `unsupported capability` (the capability code differs) and check `max-sessions` at the far end. |

@@ -113,6 +113,7 @@ type iosB struct {
 	pki      iosPKI       // PKI: current trustpoint and certificate (ios_pki.go)
 	addrList string       // firewall: current "address-list" (ios_addrlist.go)
 	eem      string       // monitoring: current event manager applet (ios_eem.go)
+	evpnES   int          // EVPN multihoming: current Ethernet segment (evpn_mh_config.go)
 	natRule  int          // NAT: current "nat source rule" (nat_rule.go)
 	guard    iosGuard     // LAN guard: current policy, ARP list, VLANs (ios_languard.go)
 	chProf   string       // monitoring: current call-home profile (ios_callhome.go)
@@ -641,7 +642,7 @@ func buildIOSGrammar() map[string]*cliNode {
 					b.c.EVPN = &EVPNConfig{}
 				}
 				return nil
-			})),
+			}).with(evpnSegmentNode())),
 		kw("bfd", "Bidirectional Forwarding Detection").enter(modeBFD).set(func(b *iosB, _ []string) error {
 			if b.c.BFD == nil {
 				b.c.BFD = &BFDConfig{}
@@ -1831,6 +1832,8 @@ func buildIOSGrammar() map[string]*cliNode {
 				return nil
 			})),
 	)
+	g[modeEVPN].with(evpnSegmentGlobals())
+	g[modeEVPNES] = evpnSegmentMode()
 	g[modeVNI] = kw("", "",
 		kw("route-target", "Route target",
 			kw("both", "Import and export", param("ASN:NN", "Route target").set(func(b *iosB, t []string) error { b.evpnVNI().RouteTarget = t[2]; return nil })),
@@ -3190,6 +3193,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 		if e.VTEP != "" {
 			w(1, "vtep source %s", e.VTEP)
 		}
+		renderEVPNGlobals(w, e)
 		for _, v := range e.VNIs {
 			w(1, "vni %d", v.VNI)
 			if v.RouteTarget != "" {
@@ -3212,6 +3216,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 			}
 		}
 		sep()
+		renderEVPNSegments(w, sep, e)
 	}
 
 	renderPolicy(w, sep, c.Policy)

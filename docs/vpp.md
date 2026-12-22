@@ -548,6 +548,8 @@ EVPN runs in VPP when:
   send from an address it does not own.
 - every access port (`member interface`) of every L2 VNI is a VPP port that would
   otherwise be VPP-forwarded (no other feature needs it in kernel mode).
+- there is no [Ethernet segment](evpn-multihoming.md#with-a-vpp-dataplane): bonding with a shared
+  LACP system ID and the filters for broadcasts need the kernel.
 
 It is all or nothing, for every VNI at once. Once VPP has one VXLAN tunnel, it claims
 UDP 4789 for the router's addresses and drops a VXLAN packet from a VTEP it has no
@@ -556,6 +558,12 @@ Otherwise every access port runs in kernel mode, with the reason `EVPN VNI N acc
 port (EVPN in the kernel: WHY)`, and the router logs `evpn stays in the kernel: WHY`;
 EVPN works exactly as without VPP (VXLAN is punted to the kernel's devices). `show
 dataplane` prints `EVPN: VPP` or `EVPN: kernel (WHY)`.
+
+A configuration change can move EVPN between the two, for example an Ethernet segment
+added or removed. EVPN's kernel devices are removed on the move to VPP, because VPP's
+interface in Linux takes the name `br<VNI>`. A bridge of that name that EVPN did not
+create, or that holds other ports, stays: the router logs `evpn moves to VPP` with the
+bridge's name, the change is rolled back, and it works once you have removed the bridge.
 
 The vxlan plugin is loaded only when EVPN runs in VPP.
 
