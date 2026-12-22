@@ -374,27 +374,45 @@ The **History** tab of the web UI (`ip http server`; privilege 1 is enough) has 
 time range, kind, VRF and object. Pointer, touch or arrow keys read a value, *Table* lists
 them all, and state changes are marked. It loads nothing from elsewhere.
 
-On the CLI (`last` takes a number with `m`, `h`, `d` or `w`; the default is an hour):
+On the CLI (`last` takes a number with `m`, `h`, `d` or `w`; the default is an hour). This is
+the lab: the recording had just started, 35 seconds of traffic came in on `eth1`, and
+later two links were cut for 20 seconds:
 
 ```
-router# show history interface eth1 last 6h
-eth1: Input rate (to the neighbor), last 6h
-      10 M |                     *
-           |                     *
-       8 M |                     **
-           |                     #*
-       6 M |                     ##
-           |                     ##
-       4 M |        *            ##         ....
-           ...
+router# show history interface eth1 last 10m
+GigabitEthernet0/0/1: Input rate (to the neighbor), last 10m
+      10 M |
+           |
+       8 M |                                                       ##
+           |                                                       ###
+       6 M |                                                      ####
+           |                                                      ####
+       4 M |                                                      ####
+           |                                                      ####
+       2 M |                                                      ####
+           |............................................          ####
            ++---------+---------+---------+---------+---------+---------
-            09:00     10:00     11:00     12:00     13:00     14:00
-            # = average   * = maximum   . = no data   1 column = 6 min
-            last 1.2 Mbit/s, average 1.4 Mbit/s, lowest 0.9 Mbit/s, maximum 9.8 Mbit/s
+            17:06     17:08     17:09     17:11     17:13     17:14
+            # = average   * = maximum   . = no data   1 column = 10 s
+            last 204 bit/s, average 1.78 Mbit/s, lowest 204 bit/s, maximum 8.11 Mbit/s
+...
+
+router# show history events
+Time                 Kind    VRF  Change
+2026-12-22 17:13:35  start   -    The recording started, version 0.3.0
+2026-12-22 17:16:40  bgp     -    BGP neighbor 10.1.0.2 is down
+2026-12-22 17:16:40  uplink  -    WAN uplink ISP1 is down
+2026-12-22 17:16:40  link    -    Interface GigabitEthernet0/0/1 is down
+2026-12-22 17:16:40  link    -    Interface GigabitEthernet0/0/4 is down
+2026-12-22 17:16:49  ip-sla  -    IP SLA 1 (icmp-echo 203.0.113.1, uplink ISP1) is down
+2026-12-22 17:17:00  bgp     -    BGP neighbor 10.1.0.2 is up
+2026-12-22 17:17:00  ip-sla  -    IP SLA 1 (icmp-echo 203.0.113.1, uplink ISP1) is up
+2026-12-22 17:17:00  uplink  -    WAN uplink ISP1 is up
+2026-12-22 17:17:00  link    -    Interface GigabitEthernet0/0/1 is up
+2026-12-22 17:17:00  link    -    Interface GigabitEthernet0/0/4 is up
 
 router# show history bgp 192.0.2.1 last 1d     ! session and prefixes
 router# show history ip-sla 1 last 7d          ! round trip time and loss
-router# show history events last 7d
 router# show processes cpu history             ! 10 minutes, an hour, 72 hours, as on IOS
 ```
 
