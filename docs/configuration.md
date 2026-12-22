@@ -984,6 +984,36 @@ form), and its settings with `no` in the group's mode. JSON: `vrrp[]` with `inte
 `advertise_ms`, `tracks` (`track`, `decrement`), `description`, `shutdown`, `virtual_mac`,
 `sync_group`.
 
+`fhrp version vrrp v2` (JSON `vrrp_version`) makes the IPv4 groups speak version 2; see
+[vrrp.md](vrrp.md#version-2).
+
+## HSRP
+
+Cisco's gateway redundancy protocol. The full guide, with every default, is
+[hsrp.md](hsrp.md).
+
+```
+interface eth0
+ standby version 2                              ! default 1; for all groups of the interface
+ standby delay minimum 10 reload 60             ! hold the groups back (default 1 and 5)
+ standby use-bia                                ! the interface's own MAC, no virtual one
+ standby 1 ip 192.0.2.1                         ! without an address: learned
+ standby 1 ip 192.0.2.9 secondary
+ standby 1 priority 110                         ! default 100
+ standby 1 preempt delay minimum 30 reload 60 sync 20   ! default: no preemption
+ standby 1 timers msec 300 msec 1000            ! hello and hold; default 3 and 10 seconds
+ standby 1 track 1 decrement 20                 ! default 10; or: track 1 shutdown
+ standby 1 authentication md5 key-string KEY timeout 60  ! or: md5 key-chain NAME, text WORD
+ standby 1 mac-address 0200.0000.0001
+ standby 1 name LAN
+ standby 2 ip 192.0.2.5
+ standby 2 follow LAN                           ! no election of its own
+ standby 6 ipv6 autoconfig                      ! or: ipv6 fe80::1
+ standby 6 ipv6 2001:db8:1::1/64
+```
+
+Remove a group with `no standby N`. JSON: `hsrp[]` and `hsrp_interfaces[]`.
+
 ## Conntrack synchronisation (HA pairs)
 
 Two NAT/firewall routers in a VRRP pair copy their connection tracking tables over a

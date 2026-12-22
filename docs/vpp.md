@@ -256,6 +256,7 @@ ports' modes and re-applies them to VPP, as a restart would.
 | `mpls ip` with a backend other than `vpp` | that port | the label table it uses is not VPP's |
 | L2VPN: an `xconnect` or a `bridge-domain` member, when an xconnect or VFI is configured | the attachment circuit's port (the parent of `PORT.N`) | pseudowires are eBPF programs on the kernel's devices ([l2vpn.md](l2vpn.md)) |
 | VRRP group (`vrrp N address-family ...`) | its interface | advertisements and virtual addresses use the kernel's interface ([vrrp.md](vrrp.md)) |
+| HSRP group (`standby N ...`) | its interface | the same: messages, virtual MAC and addresses use the kernel's interface ([hsrp.md](hsrp.md)) |
 | A further WAN DHCP client (multi-WAN) | its interface | the DHCP client runs on the kernel's interface |
 | `ip proxy-arp`, `ipv6 nd proxy`, `ip unnumbered`, a static `arp` or `ipv6 neighbor` entry | that port | the kernel answers the proxied requests, owns the /32 unnumbered addresses and the permanent neighbor entries ([interfaces.md](interfaces.md)) |
 | `ip tcp adjust-mss`, `ipv6 tcp adjust-mss` | that port | the clamping is an nftables rule ([tunnels.md](tunnels.md)) |
