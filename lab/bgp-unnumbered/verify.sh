@@ -38,7 +38,7 @@ check "running configuration" bash -c 'o=$(cli "show running-config"); echo "$o"
 echo "== routes and traffic =="
 wait_for 30 "kernel: fa's IPv4 loopback over both links, by IPv6 next hop" sh -c 'o=$(docker exec bun-go ip route show 192.0.2.2); echo "$o" | grep -q "via inet6 fe80::ff:fe00:99 dev eth0" && echo "$o" | grep -q "via inet6 fe80::ff:fe00:99 dev eth1"'
 wait_for 30 "kernel: fa's IPv6 loopback over both links" sh -c 'o=$(docker exec bun-go ip -6 route show 2001:db8::2); echo "$o" | grep -q "via fe80::ff:fe00:99 dev eth0" && echo "$o" | grep -q "via fe80::ff:fe00:99 dev eth1"'
-wait_for 30 "kernel: VRF red, fb's IPv4 loopback over both links" sh -c 'o=$(docker exec bun-go ip route show vrf red 192.0.2.3); echo "$o" | grep -q "dev eth2" && echo "$o" | grep -q "dev eth3"'
+wait_for 30 "kernel: VRF red, fb's IPv4 loopback by IPv6 next hop (one link: a VRF's BGP has no maximum-paths)" sh -c 'docker exec bun-go ip route show vrf red 192.0.2.3 | grep -q "via inet6 fe80::ff:fe00:99 dev eth[23]"'
 check "FRR fa: our loopback over both links" sh -c '[ "$(docker exec bun-fa ip route show 192.0.2.1 | grep -c "via inet6 fe80")" = 2 ]'
 wait_for 20 "IPv4 go -> fa between loopbacks" go ping -c3 -W1 -I 192.0.2.1 192.0.2.2
 wait_for 20 "IPv6 go -> fa between loopbacks" go ping -6 -c3 -W1 -I 2001:db8::1 2001:db8::2
@@ -50,8 +50,10 @@ for p in $(seq 1 40); do echo "ip route get 192.0.2.2 ipproto udp sport $((40000
 check "ECMP: flows are spread over both links" sh -c 'grep -q "dev eth0" /tmp/bun-ecmp.txt && grep -q "dev eth1" /tmp/bun-ecmp.txt'
 
 echo "== nothing else is disturbed =="
+# FRR's own advertisements do carry a router lifetime, so fa may be the host's router: we must not
+ll=$(go ip -6 -o addr show dev eth0 scope link | awk '{sub("/.*","",$4); print $4}')
 ra=$(docker exec bun-host sh -c 'ip -6 route show default; ip -6 addr show dev eth0 scope global')
-check "the host on eth0's link got no default route and no address from the advertisements" [ -z "$ra" ]
+check "the host on eth0's link got no default route through go, and no address" bash -c "[ -n '$ll' ] && ! echo '$ra' | grep -qE 'via $ll |inet6'"
 check "go sends advertisements with router lifetime 0" bash -c 'cli "show bgp neighbors eth0" | grep -q "sent for BGP, router lifetime 0"'
 check "no advertisements on interfaces without a neighbor" bash -c '! docker exec bun-go2 bgprouter cli -c "show bgp neighbors" | grep -q "on eth1"'
 
@@ -64,6 +66,12 @@ check "traffic continues" go ping -c3 -W1 -I 192.0.2.1 192.0.2.2
 go ip link set eth0 up
 wait_for 45 "eth0 up: established again" up eth0
 wait_for 20 "both links in use again" sh -c '[ "$(docker exec bun-go ip route show 192.0.2.2 | grep -c "dev eth[01]")" = 2 ]'
+
+go ip link set eth2 down
+wait_for 5 "VRF red: eth2 down, the route moves to eth3" sh -c 'docker exec bun-go ip route show vrf red 192.0.2.3 | grep -q "dev eth3"'
+check "VRF red: traffic continues" go ip vrf exec red ping -c3 -W1 -I 192.0.2.101 192.0.2.3
+go ip link set eth2 up
+wait_for 45 "VRF red: eth2 established again" up eth2 red
 
 echo "== the interface goes away and returns =="
 go sh -c 'ip link set eth1 down; ip link set eth1 name gone1; ip link set gone1 up'
@@ -101,7 +109,7 @@ check "running configuration has nothing of it left" bash -c '! cli "show runnin
 conf "router bgp 65001" "neighbor eth4 interface remote-as internal" "neighbor eth4 timers 3 9" "neighbor eth4 password lab-key" "address-family ipv6" "neighbor eth4 activate" >/dev/null
 wait_for 60 "neighbor added again: established" up eth4
 check "the other sessions were not reset" bash -c 'up eth0 && up eth1 && up eth2 red && up eth3 red'
-conf "interface eth0" "ipv6 address 2001:db8:a::1/64" "ipv6 nd ra-interval 5" >/dev/null
+conf "interface eth0" "ipv6 address 2001:db8:a::1/64" "ipv6 nd ra interval 5" >/dev/null
 wait_for 20 "with \"ipv6 nd\" on the interface, only those advertisements are sent" bash -c 'cli "show bgp neighbors eth0" | grep -q "as configured with"'
 wait_for 30 "and the session stays or returns" up eth0
 

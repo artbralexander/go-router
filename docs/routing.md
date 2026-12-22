@@ -353,9 +353,12 @@ router bgp 65001
  neighbor eth2 interface peer-group FABRIC
  neighbor eth3 interface remote-as 65010
  address-family ipv4 unicast
+  neighbor FABRIC activate
+  neighbor eth3 activate
   network 192.0.2.1 mask 255.255.255.255
  address-family ipv6 unicast
   neighbor FABRIC activate
+  neighbor eth3 activate
   network 2001:db8::1/128
 ```
 
@@ -374,6 +377,8 @@ unicast is not (`neighbor IFNAME activate`), as for any neighbor.
 - This router announces itself the same way: an advertisement every 10 s, and an answer to
   router solicitations. It has **router lifetime 0**, no prefixes and no flags, so a host
   on the link does not take the router for a default gateway or make an address from it.
+  (FRR's own advertisements for its interface neighbors do carry a lifetime: a host on
+  such a link takes the FRR router as its default gateway.)
 - These advertisements are sent only on interfaces that have an interface neighbor. If
   the interface has its own `ipv6 nd` configuration, that is used unchanged and nothing is
   added. With `ipv6 nd ra suppress all` there the neighbor cannot learn this router,
@@ -429,7 +434,8 @@ iBGP too.
 **Differences from FRR.** `v6only` is accepted and kept, but changes nothing: FRR without
 it may use the other end of an IPv4 /30 or /31 on the link instead, bgprouter always uses
 link-local addresses. In a VRF there are no peer groups, so only the `remote-as` form
-exists there.
+exists there, and no `maximum-paths`: with several links to one neighbor, a VRF's route uses
+one of them and moves to another when it fails.
 
 FRR lab, with duplicate link-local addresses, ECMP, a VRF, link failures and a host on the
 link: `bash lab/bgp-unnumbered/verify.sh`.

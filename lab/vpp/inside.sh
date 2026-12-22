@@ -257,6 +257,7 @@ router bgp 65001
  neighbor vpp8 interface remote-as external
  neighbor vpp8 timers 3 9
  address-family ipv4 unicast
+  neighbor vpp8 activate
   network 10.91.1.0 mask 255.255.255.0
  exit-address-family
  address-family ipv6 unicast

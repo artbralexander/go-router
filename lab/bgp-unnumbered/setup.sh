@@ -17,6 +17,7 @@ for x in "$@"; do
 	ip link set "tmp$i" name "$i"
 	ip -4 addr flush dev "$i"
 	[ "$kind" = frr ] && ip link set "$i" address 02:00:00:00:00:99
+	echo 0 >"/proc/sys/net/ipv6/conf/$i/disable_ipv6" # Docker sets it on IPv4-only networks
 	ip link set "$i" up
 done
 ip route flush default 2>/dev/null || true
