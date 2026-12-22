@@ -305,3 +305,17 @@ func TestOSPFv3API(t *testing.T) {
 		t.Errorf("unknown action: %d", code)
 	}
 }
+
+// The input firewall opens OSPF over IPv6 and BFD where only the IPv4 family runs.
+func TestOSPFv3FirewallAllows(t *testing.T) {
+	c, err := parseIOS("router-id 192.0.2.1\ninterface eth1\n ospfv3 1 ipv4 area 0\n ospfv3 1 bfd\nfirewall\n input-policy drop\nend\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := strings.Join(controlPlaneRules(c), "\n")
+	for _, want := range []string{`iifname { "eth1" } meta nfproto ipv6 meta l4proto 89`, "udp dport { 3784, 3785, 4784 }"} {
+		if !strings.Contains(s, want) {
+			t.Errorf("missing %q in\n%s", want, s)
+		}
+	}
+}

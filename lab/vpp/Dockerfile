@@ -11,7 +11,7 @@ RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /bgprouter . \
 FROM ubuntu:24.04
 ARG VPP_VERSION=26.10-release
 RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
-      ca-certificates curl gpg iproute2 iputils-ping ethtool frr procps wireguard-tools \
+      ca-certificates curl gpg iproute2 iputils-ping ethtool frr bird2 procps wireguard-tools \
       busybox dnsutils nftables netbase conntrack isc-dhcp-client socat netcat-openbsd \
       openssh-server openssh-client >/dev/null \
  && mkdir -p /etc/apt/keyrings \

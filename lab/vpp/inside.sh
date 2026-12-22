@@ -11,7 +11,8 @@
 # VPP. EVPN in VPP against FRR with kernel VXLAN (namespace vtep, behind vpp6):
 # L2 VNI 10100 between host7 (access port vpp7) and host8, and VRF red's L3VNI
 # 5000 (type-5) between host3/host4 and host9. BGP unnumbered with FRR (namespace
-# unnum, behind vpp8): IPv4 and IPv6 over a link without addresses. Prints PASS/FAIL.
+# unnum, behind vpp8): IPv4 and IPv6 over a link without addresses. BIRD in host1's
+# namespace speaks OSPFv3 for IPv4 and IPv6 (RFC 5838). Prints PASS/FAIL.
 check() { n=$1; shift; if "$@" >/dev/null 2>&1; then echo "  PASS  $n"; else echo "  FAIL  $n"; $DIAG; fi; }
 wait_for() { s=$1 n=$2; shift 2; i=0; while [ $i -lt "$s" ]; do "$@" >/dev/null 2>&1 && break; sleep 1; i=$((i+1)); done; check "$n" "$@"; }
 no() { ! "$@"; }
@@ -202,6 +203,19 @@ ip netns exec peer /usr/lib/frr/bfdd -d -N peer -i /run/peer/bfdd.pid --vty_sock
 i=0; until vtysh --vty_socket /run/peer -c "configure terminal" -c "interface eth0" -c "ipv6 ospf6 area 0" -c "ip ospf bfd" \
   -c "interface gre1" -c "ip ospf network point-to-point" -c "ip ospf cost 1000" -c "router ospf" -c "network 10.110.0.0/30 area 0" >/dev/null 2>&1 || [ $i -ge 20 ]; do sleep 0.5; i=$((i+1)); done
 
+# BIRD beside host1: OSPFv3 with an IPv4 (instance 64) and an IPv6 address family,
+# announcing 10.98.9.1 and 2001:db8:98:9::1
+ip netns exec host1 sh -c 'ip addr add 10.98.9.1/32 dev lo; ip -6 addr add 2001:db8:98:9::1/128 dev lo'
+ip netns exec peer ip route add 10.98.9.1/32 via 10.91.2.1
+cat >/tmp/bird.conf <<'BIRD'
+log "/tmp/bird.log" all;
+router id 10.98.9.1;
+protocol device {}
+protocol ospf v3 o4 { ipv4 { import all; export none; }; area 0 { interface "eth0" instance 64 { hello 2; dead 8; }; interface "lo" instance 64 { stub; }; }; }
+protocol ospf v3 o6 { ipv6 { import all; export none; }; area 0 { interface "eth0" { hello 2; dead 8; }; interface "lo" { stub; }; }; }
+BIRD
+ip netns exec host1 bird -c /tmp/bird.conf -s /run/bird1.ctl -P /run/bird1.pid
+
 # an OSPF neighbour in VRF red: FRR in host4's namespace, behind vpp4, announcing
 # 10.97.5.1 to the router's OSPF instance in the VRF (igp_vrf.go)
 ip netns exec host4 ip addr add 10.97.5.1/32 dev lo
@@ -256,6 +270,11 @@ interface vpp1
  ipv6 address 2001:db8:91:1::1/64
  ip ospf 1 area 0
  ipv6 ospf 1 area 0
+ ospfv3 1 ipv4 area 0
+ ospfv3 hello-interval 2
+ ospfv3 dead-interval 8
+ ipv6 ospf hello-interval 2
+ ipv6 ospf dead-interval 8
 !
 interface vpp2
  ip address 10.91.2.1/24
@@ -317,6 +336,11 @@ router ospf 1
 router ospf 2 vrf red
 !
 ipv6 router ospf 1
+!
+router ospfv3 1
+ address-family ipv4 unicast
+  redistribute static
+ exit-address-family
 !
 router bgp 65001
  bgp router-id 10.255.0.1
@@ -404,6 +428,11 @@ wait_for 30 "VRF static route in VPP table 1001" sh -c "$V show ip fib table 100
 wait_for 90 "OSPFv3 adjacency with FRR (ff02::5 punted to Linux)" sh -c 'bgprouter cli -c "show ipv6 ospf neighbor" | grep -qi full'
 wait_for 30 "OSPFv3 route in the kernel (link-local next hop)" sh -c 'ip -6 route show 2001:db8:99::1 | grep -q "via fe80::.* dev vpp2"'
 wait_for 30 "bgprouter wrote the OSPFv3 route to VPP" sh -c "$V show ip6 fib 2001:db8:99::1/128 | grep -q 'fe80::.*host-veth2'"
+wait_for 60 "OSPFv3 address families: BIRD Full for IPv4 and IPv6" sh -c 'bgprouter cli -c "show ospfv3 ipv4 neighbor" | grep -q "^10.98.9.1 .*FULL" && bgprouter cli -c "show ospfv3 ipv6 neighbor" | grep -q "^10.98.9.1 .*FULL"'
+wait_for 30 "OSPFv3 IPv4 route in the kernel" sh -c 'ip route show 10.98.9.1 | grep -q "via 10.91.1.10 dev vpp1"'
+wait_for 30 "OSPFv3 IPv4 route in VPP" sh -c "$V show ip fib 10.98.9.1/32 | grep -q '10.91.1.10 host-veth1'"
+wait_for 30 "OSPFv3 IPv6 route from BIRD in VPP" sh -c "$V show ip6 fib 2001:db8:98:9::1/128 | grep -q 'fe80::.*host-veth1'"
+wait_for 30 "BIRD has the router's IPv4 static route over OSPFv3" sh -c 'ip netns exec host1 birdc -s /run/bird1.ctl show route protocol o4 | grep -q 10.202.0.1/32'
 wait_for 30 "IPv6 VRF static route in VPP table 1001" sh -c "$V show ip6 fib table 1001 2001:db8:97::/64 | grep -q '2001:db8:94::10 host-veth4'"
 
 echo "== Forwarding in VPP =="
@@ -420,6 +449,11 @@ after=$(txc host-veth2); kafter=$(cat /sys/class/net/vpp2/statistics/tx_packets)
 check "VPP forwarded them (host-veth2 tx +$((after - before)), at least 20)" [ $((after - before)) -ge 20 ]
 # the mirror still sends OSPF's own packets
 check "the kernel did not (mirror vpp2 tx +$((kafter - kbefore)), under 10)" [ $((kafter - kbefore)) -lt 10 ]
+before=$(txc host-veth1); kbefore=$(cat /sys/class/net/vpp1/statistics/tx_packets)
+check "the peer reaches the OSPFv3 IPv4 prefix" ip netns exec peer ping -c 20 -i 0.05 -W 2 -I 10.91.2.10 10.98.9.1
+after=$(txc host-veth1); kafter=$(cat /sys/class/net/vpp1/statistics/tx_packets)
+check "VPP forwarded them (host-veth1 tx +$((after - before)), at least 20)" [ $((after - before)) -ge 20 ]
+check "the kernel did not (mirror vpp1 tx +$((kafter - kbefore)), under 10)" [ $((kafter - kbefore)) -lt 10 ]
 before=$(txc host-veth4)
 check "VRF red: host3 reaches 10.97.0.1 behind host4" ip netns exec host3 ping -c 3 -i 0.2 -W 2 10.97.0.1
 check "VPP forwarded the VRF pings (host-veth4 tx +3)" [ $(( $(txc host-veth4) - before )) -ge 3 ]

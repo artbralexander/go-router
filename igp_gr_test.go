@@ -131,6 +131,25 @@ func TestIGPGRSweep(t *testing.T) {
 	}
 }
 
+// OSPFv2's and OSPFv3's IPv4 routes have the same protocol number in the kernel: with
+// both restarting, the first to finish must not sweep the other's.
+func TestIGPGRSweepShared(t *testing.T) {
+	a, b := netip.MustParsePrefix("10.1.0.0/24"), netip.MustParsePrefix("10.2.0.0/24")
+	var deleted []netip.Prefix
+	s := newIGPSweep("ospf", []grKey{{rtTableMain, a}, {rtTableMain, b}}, func(k grKey) error {
+		deleted = append(deleted, k.Prefix)
+		return nil
+	})
+	s.users++
+	if swept, _ := s.run(); swept != 0 || len(deleted) != 0 || s.pending() != 2 {
+		t.Fatalf("the first swept %v", deleted)
+	}
+	igpNoteWrite(rtTableMain, a) // the second is back
+	if swept, _ := s.run(); swept != 1 || len(deleted) != 1 || deleted[0] != b {
+		t.Fatalf("the last swept %v", deleted)
+	}
+}
+
 // BGP keeps its sweep back while an IGP restarts: its next hops may resolve through
 // IGP routes that are not in the RIB yet.
 func TestIGPGRHoldsBGPSweepBack(t *testing.T) {
