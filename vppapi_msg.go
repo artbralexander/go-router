@@ -729,14 +729,26 @@ func vppParseLCPPairDetails(rest []byte) (vppLCPPair, error) {
 	return p, d.err
 }
 
-// vppParseLCPPairGetReply returns the cursor of the next page (~0: done).
+const (
+	vppCursorEnd = ^uint32(0)     // a paged reply's cursor after the last page
+	vppEAGAIN    = vppErrno(-165) // VNET_API_ERROR_EAGAIN: more pages follow
+)
+
+// vppParseLCPPairGetReply returns the cursor of the next page (vppCursorEnd: done).
 func vppParseLCPPairGetReply(rest []byte) (uint32, error) {
 	d := &vppDec{b: rest}
-	if rv := d.i32(); rv != 0 {
-		return 0, vppErrno(rv)
-	}
+	rv := vppErrno(d.i32())
 	c := d.u32()
-	return c, d.err
+	if d.err != nil {
+		return vppCursorEnd, d.err
+	}
+	switch rv {
+	case 0:
+		return vppCursorEnd, nil
+	case vppEAGAIN:
+		return c, nil
+	}
+	return vppCursorEnd, rv
 }
 
 // ---------------------------------------------------------------- tunnels

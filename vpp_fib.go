@@ -582,8 +582,48 @@ func (d *vppDP) stamp(w *vppRouteWant) *vppRouteWant {
 }
 
 // toKernel: a route VPP hands to the kernel. Caller holds mu.
-func (d *vppDP) toKernel(w *vppRouteWant) bool {
-	return slices.ContainsFunc(w.Paths, func(p vppPathWant) bool { return p.Kernel || p.Port != "" && !d.vppPort(p.Port) })
+func (d *vppDP) toKernel(k vppKey, w *vppRouteWant) bool {
+	return slices.ContainsFunc(w.Paths, func(p vppPathWant) bool {
+		if p.Kernel || p.Port != "" && !d.vppPort(p.Port) {
+			return true
+		}
+		leak, own := d.onLinkLeak(k, p)
+		return leak && !own
+	})
+}
+
+// onLinkLeak: the path is out of a port in another table without a next hop, as a
+// static "nexthop-vrf" route to a subnet of that VRF makes it; own says that the
+// route is (part of) one of the port's own subnets.
+//
+// Such a route must not be an attached path in VPP. VPP then copies the port's
+// neighbours into the route's table, and does it wrong: a neighbour that was still
+// unresolved when it was copied stays unresolved there for ever, so its traffic is
+// dropped while the port's own table forwards it; and deleting the route while a
+// neighbour is in use crashes VPP (26.10, fib_attached_export_purge). For the port's
+// own subnets the route is a lookup in the port's table, which has the neighbours;
+// any other on-link prefix goes to the kernel. Caller holds mu.
+func (d *vppDP) onLinkLeak(k vppKey, p vppPathWant) (leak, own bool) {
+	if p.Port == "" || p.NextHop.IsValid() || d.tuns[p.Port] != nil || d.ifs[p.Port].Table == k.Table {
+		return false, false
+	}
+	return true, slices.ContainsFunc(d.ifs[p.Port].Addrs, func(a netip.Prefix) bool {
+		return a.Bits() <= k.Prefix.Bits() && a.Masked().Contains(k.Prefix.Addr())
+	})
+}
+
+// staleLeaks marks the on-link routes of other tables through a port whose
+// addresses change: how they are written depends on its subnets. Caller holds mu.
+func (d *vppDP) staleLeaks(port string) {
+	for k, w := range d.routes {
+		if w == nil || !slices.ContainsFunc(w.Paths, func(p vppPathWant) bool { l, _ := d.onLinkLeak(k, p); return l && p.Port == port }) {
+			continue
+		}
+		if h := d.have[k]; h != nil {
+			h.layout = ^uint64(0) // not as it would be written now
+		}
+		d.dirty[k] = true
+	}
 }
 
 // door is the path into the kernel for table t: out of the tap of a VPP port
@@ -612,7 +652,7 @@ func (d *vppDP) routeOp(add bool, k vppKey, w *vppRouteWant) vppOp {
 // build makes the API form of a route. Caller holds mu.
 func (d *vppDP) build(k vppKey, w *vppRouteWant) (*vppRoute, string) {
 	r := &vppRoute{Table: k.Table, Prefix: k.Prefix}
-	if d.toKernel(w) {
+	if d.toKernel(k, w) {
 		// the kernel has the same route and does the rest (labels included)
 		p, ok := d.door(k.Table, k.Prefix.Addr().Is6())
 		if !ok {
@@ -648,6 +688,9 @@ func (d *vppDP) build(k vppKey, w *vppRouteWant) (*vppRoute, string) {
 				return nil, "port " + p.Port + " has no VPP interface"
 			}
 			vp.SwIfIndex = sw
+			if leak, _ := d.onLinkLeak(k, p); leak {
+				vp.SwIfIndex, vp.TableID = vppNoIf, d.ifs[p.Port].Table // neither interface nor next hop: a lookup there
+			}
 			if !p.NextHop.IsValid() && d.wgPort(p.Port) {
 				// VPP picks a WireGuard peer by the next hop, among its
 				// allowed IPs: the route's own address is one of them
@@ -915,6 +958,9 @@ func (d *vppDP) ifOps(ops []vppOp, after []func(error)) ([]vppOp, []func(error))
 			}
 			ops, after = vppPuntOps(ops, after, sw, name, w.Table, true, note("multicast punt "+name))
 		}
+		if known && !slices.Equal(h.Addrs, w.Addrs) {
+			d.staleLeaks(name)
+		}
 		for _, a := range h.Addrs {
 			if !slices.Contains(w.Addrs, a) {
 				add("address del "+name+" "+a.String(), vppMsgAddDelAddress, vppMsgAddDelAddressReply, func(id uint16, c, ctx uint32) []byte {
@@ -1140,12 +1186,12 @@ func (d *vppDP) Status() VPPFIBStatus {
 			st.Modes[n] = w.Kernel
 		}
 	}
-	for _, w := range d.routes {
+	for k, w := range d.routes {
 		switch {
 		case w == nil:
 		case w.Connected && d.vppPort(w.Paths[0].Port):
 			st.PortOwn++
-		case d.toKernel(w):
+		case d.toKernel(k, w):
 			st.ToKernel++
 		default:
 			st.Wanted++

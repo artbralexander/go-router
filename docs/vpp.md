@@ -103,6 +103,22 @@ bgprouter programs one kind of neighbour: the static entries of each table's
 mirrors for the router's own traffic, and for what VPP hands it. The two are
 independent, as on any router with a separate forwarding plane.
 
+Two things about an `af-packet` port follow from its device staying in the kernel:
+
+- **The kernel does not answer ARP on the device** (`ip link set DEVICE arp off`, turned
+  on again when the dataplane is removed). The port's address is on the mirror, but Linux
+  answers ARP for any local address on every interface. A neighbour then got two answers,
+  VPP's and the kernel's with the device's own MAC, and used whichever came last: its
+  IPv4 traffic could go through the kernel until the entry expired, and into the main
+  table even on a VRF port. IPv6 never had this: Linux answers a neighbour solicitation
+  only for an address of that interface.
+- **The port's MAC address is the same at every start.** VPP would pick a random one, and
+  after a VPP restart every neighbour went on sending to the old address until its ARP or
+  ND entry expired (up to about a minute for Linux, hours for some routers). bgprouter
+  passes `hw-addr`, a locally administered address derived from the device's name and its
+  own MAC. It is not the device's own MAC: the kernel would take the frames too and
+  forward them twice. A DPDK port uses the NIC's address, which does not change.
+
 ### Talking to VPP: the binary API
 
 bgprouter speaks VPP's binary API over the socket transport (`api.sock`), with a client
@@ -120,6 +136,9 @@ written in Go's standard library ([vppapi.go](../vppapi.go), codec in
   messages below needs the codec updated.
 - Requests are pipelined, 512 at a time, and VPP answers them in order. A dump is
   followed by a `control_ping`, whose reply ends it.
+- `lcp_itf_pair_get` is paged: a VPP that has used up its time slice, on a busy machine
+  after a single pair, answers EAGAIN (-165) with a cursor, and bgprouter asks again
+  from there. (It used to count as a failed connection, which restarted VPP.)
 
 Messages used: `sockclnt_create`/`delete`, `control_ping`, `sw_interface_set_flags`,
 `sw_interface_add_del_address`, `sw_interface_set_table`, `sw_interface_set_mtu`,
@@ -294,8 +313,14 @@ system's `net.ipv4.ip_forward` and `net.ipv6.conf.all.forwarding`), or what VPP 
 is dropped.
 
 **Route leaking** works as without VPP: a static route through an interface in another
-VRF (`nexthop-vrf`) becomes a VPP path out of that interface, whose own table is then
-used, in both directions. VPN routes imported between VRFs are labelled or tunnelled,
+VRF (`nexthop-vrf`) becomes a VPP path to its next hop out of that interface, in both
+directions. Without a next hop (a whole subnet of the other VRF leaked on-link) it becomes
+a lookup in the interface's own table, where VPP has the subnet's neighbours; an on-link
+prefix that is not in one of the port's subnets goes to the kernel. VPP's own form for
+such a route, an attached path into the other table, is not used: VPP copies the
+neighbours into the route's table, a neighbour copied before its ARP was answered stays
+unresolved there for good (all its traffic dropped until something rewrites the route),
+and removing the route can crash VPP 26.10 (`fib_attached_export_purge` in `vpp.out`). VPN routes imported between VRFs are labelled or tunnelled,
 and go to VPP like any other.
 
 **Multi-WAN** (`wan uplink`) is rejected with `dataplane vpp`: it steers connections with
@@ -443,7 +468,7 @@ mpls forwarding backend vpp
 | Command | Meaning | Default |
 |---|---|---|
 | `port NAME dpdk PCI [rx-queues N]` | Hand the NIC at PCI address `PCI` (`0000:00:08.0`, lower case) to VPP through DPDK. The VPP interface and the Linux mirror are both called `NAME`. `rx-queues` (1-64) spreads receive across workers. | - |
-| `port NAME af-packet DEVICE` | VPP reads kernel device `DEVICE` through AF_PACKET (VPP interface `host-DEVICE`), and the mirror is called `NAME`, which must differ from `DEVICE`. Much slower than DPDK; for labs and NICs DPDK cannot drive. | - |
+| `port NAME af-packet DEVICE` | VPP reads kernel device `DEVICE` through AF_PACKET (VPP interface `host-DEVICE`), and the mirror is called `NAME`, which must differ from `DEVICE`. Much slower than DPDK; for labs and NICs DPDK cannot drive. The kernel stops answering ARP on `DEVICE`, and the port has [a MAC address of its own](#neighbours). | - |
 | `cpu main-core N` | Core (0-1023) of VPP's main thread. | VPP's (core 1) |
 | `cpu workers N` | Worker threads (0-64). With none, the main thread forwards. | 0 |
 | `buffers N` | Packet buffers per NUMA node (4096-4194304). | VPP's |
@@ -469,7 +494,9 @@ mpls forwarding backend vpp
   first GRE or WireGuard tunnel VPP carries, removing the last one, and adding or
   removing `router isis`.
 - **Removing `dataplane vpp`** stops VPP and gives the DPDK NICs back to the kernel
-  drivers they had, so the kernel interfaces come back without a reboot.
+  drivers they had, so the kernel interfaces come back without a reboot. `af-packet`
+  devices answer ARP again. If bgprouter was killed instead of stopped and the dataplane
+  is then removed, do it by hand: `ip link set DEVICE arp on`.
 
 ## MPLS
 
@@ -644,13 +671,15 @@ there yet).
 | `TestVPPFIBKernelMode`, `TestVPPFIBConnected` | Cross-connects in and out of kernel mode, the doors and their neighbours, routes rewritten when they change; subnets of kernel interfaces written through the door, VPP ports' own left to VPP. |
 | `TestVPPTunnelModes`, `TestVPPTunnelLifecycle`, `TestVPPAPITunnelMessages` | Which tunnels VPP carries and why not; the plugins; GRE and WireGuard created, paired with TUN mirrors, configured as ports, recreated on a change, peers changed in place, routes through them (WireGuard next hops), restored after a VPP restart, removed; failures reported; the tunnel messages' layout; an operation of a plugin VPP did not load failing alone. |
 | `TestVPPStartupFiles` | `startup.conf` for DPDK and for AF_PACKET only, linux-nl off and no lcp-sync; `setup.vpp`. |
-| `TestVPPAPIFraming`, `TestVPPAPIRouteLayout`, `TestVPPAPIMessages`, `TestVPPAPIClient` | The codec at fixed byte offsets and back; the client against a fake VPP socket: registration, pipelining across windows, dumps, a VPP missing a message. |
+| `TestVPPAPIFraming`, `TestVPPAPIRouteLayout`, `TestVPPAPIMessages`, `TestVPPAPIClient` | The codec at fixed byte offsets and back; the client against a fake VPP socket: registration, pipelining, a pair listing interrupted (EAGAIN) and continued, across windows, dumps, a VPP missing a message. |
 | `TestVPPFIBRoutes`, `TestVPPFIBFailures`, `TestVPPFIBReconcile`, `TestVPPFIBInterfaces` | Against a fake VPP that decodes the requests: which routes go to VPP (ports, kernel-only, recursive, IPv6, ECMP, labels, VRF tables), the kernel/VPP order both ways, no rewrite of unchanged routes, failures and retries, reconcile (stale, wrong, right and VPP's own entries), a VPP restart, port addresses, tables and MTU, the multicast entries that follow a port's VRF, IPv6 enabled only in the port's own table (also after a VRF change). |
 | `TestVPPLabelRoutes`, `TestMPLSFwdVPP` | Label entries (swap, PHP, VPN, kernel next hop); programming through the label mirror, in-place replacement, no half-written label, refill after a restart. |
+| `TestVPPAFPacketMAC`, `TestVPPAFPacketARP` | An AF_PACKET port's MAC: the same at every start, not the device's own, different per device and machine; ARP turned off on the device while VPP has it, and on again afterwards. |
+| `TestVPPFIBOnLinkLeak` | Subnets leaked on-link to another table, both ways and both families: lookups in the port's table, prefixes outside the port's subnets to the kernel, rewritten when the port's addresses change. |
 | `TestVPPUnits`, `TestVPPProcess*`, `TestVPPVhostCheck`, `TestVPPIfWants` | Unit dependencies; the child process: waiting for the mirrors, bringing them up at MTU 1500 on every start, restarts, failures at start; the `/dev/vhost-net` check; each port's table, addresses and MTU (default 1500). |
 | `TestVPPEVPNModes`, `TestVPPEVPNL2`, `TestVPPEVPNType5`, `TestVPPEVPNRemovedUnderPort`, `TestVPPEVPNFailure`, `TestVPPEVPNShowDataplane`, `TestVPPAPIEVPNMessages` | When EVPN runs in VPP and why not (VTEP not on a VPP port, an access port in kernel mode); the vxlan plugin; bridge domains, BVIs, tunnels and their mirrors created in stages; type-3 and type-2 routes driving tunnels, flooding and static MACs; learned MACs read back from VPP; type-5 routes via the BVI with the router-MAC neighbours; restart recovery; removal (also with a port still in the bridge domain); failures; `show dataplane`; the messages' layout. |
 | `TestVPPAPILive` | The client against a real VPP (run by the lab): 100000 labelled routes written, dumped and read back, deleted; an MPLS entry; the rate against `vppctl`. |
-| `bash lab/vpp/verify.sh` | Real VPP 26.10, AF_PACKET ports, linux-nl not loaded, dual stack: mirrors and pairs, port addresses (IPv4 and IPv6) and a VRF port's table set over the API, OSPF and OSPFv3 with FRR through the punt path, the OSPF and OSPFv3 routes (link-local next hop) and IPv4 and IPv6 VRF static routes written to VPP, IPv4 and IPv6 pings forwarded by VPP (VPP's counters, not the kernel's) in the default table and in the VRF, VRF isolation for both families, two rounds of 2000 IPv4 routes and one of 1000 IPv6 routes of churn, recovery after `kill -9` of VPP (OSPF, OSPFv3, IPv4 and IPv6 forwarding in both tables, the route count matching the RIB), no router errors other than the forced restart, `TestVPPAPILive`. Parity: static `nexthop-vrf` route leaking between the main table and a VRF (IPv4 and IPv6, through VPP), a host behind a kernel interface reached through the door (both families), a kernel-mode port carrying a VLAN subinterface, BFD with FRR (UDP punt), a GRE tunnel (key, OSPF across it) and a WireGuard tunnel to kernel peers, both encapsulating in VPP, and all of it again after VPP is killed. EVPN in VPP against FRR with kernel VXLAN (a second VTEP behind `vpp6`): the bridge domains, BVIs and tunnels (split horizon), L2 pings across VNI 10100 with VPP's tunnel counters moving both ways, MAC learning both ways (VPP learns the access host and the router advertises it; FRR's MAC is a static L2 FIB entry), no learning through the tunnel, IRB on the BVI's mirror (IPv4 and IPv6, local and across the VNI), type-5 in both directions between VRF `red` and FRR's VRF (IPv4 and IPv6, the remote router MAC as a neighbour on the BVI, VPP's counters moving and the kernel's L3VNI not), and all of it after VPP is killed. BGP unnumbered with FRR on a port without addresses, IPv4 and IPv6 forwarded by VPP, also after VPP is killed. `HOLD=1` keeps the lab up for debugging. 146 checks, about 15 minutes. |
+| `bash lab/vpp/verify.sh` | Real VPP 26.10, AF_PACKET ports, linux-nl not loaded, dual stack: mirrors and pairs, port addresses (IPv4 and IPv6) and a VRF port's table set over the API, OSPF and OSPFv3 with FRR through the punt path, the OSPF and OSPFv3 routes (link-local next hop) and IPv4 and IPv6 VRF static routes written to VPP, IPv4 and IPv6 pings forwarded by VPP (VPP's counters, not the kernel's) in the default table and in the VRF, VRF isolation for both families, two rounds of 2000 IPv4 routes and one of 1000 IPv6 routes of churn, recovery after `kill -9` of VPP (OSPF, OSPFv3, IPv4 and IPv6 forwarding in both tables, the route count matching the RIB), no router errors other than the forced restart, `TestVPPAPILive`. Parity: static `nexthop-vrf` route leaking between the main table and a VRF (IPv4 and IPv6, through VPP; also with the route removed and added again while its neighbour is unresolved, without a VPP crash), a host behind a kernel interface reached through the door (both families), a kernel-mode port carrying a VLAN subinterface, BFD with FRR (UDP punt), a GRE tunnel (key, OSPF across it) and a WireGuard tunnel to kernel peers, both encapsulating in VPP, and all of it again after VPP is killed. EVPN in VPP against FRR with kernel VXLAN (a second VTEP behind `vpp6`): the bridge domains, BVIs and tunnels (split horizon), L2 pings across VNI 10100 with VPP's tunnel counters moving both ways, MAC learning both ways (VPP learns the access host and the router advertises it; FRR's MAC is a static L2 FIB entry), no learning through the tunnel, IRB on the BVI's mirror (IPv4 and IPv6, local and across the VNI), type-5 in both directions between VRF `red` and FRR's VRF (IPv4 and IPv6, the remote router MAC as a neighbour on the BVI, VPP's counters moving and the kernel's L3VNI not), and all of it after VPP is killed. BGP unnumbered with FRR on a port without addresses, IPv4 and IPv6 forwarded by VPP, also after VPP is killed. Only VPP answers ARP for a port's address, and the ports keep their MACs across the restart. A failed check in the forwarding and restart parts prints the state at that moment (neighbour tables, port MACs, VPP's routes and errors, both ends' OSPF databases, the log; lines with `|`). `HOLD=1` keeps the lab up for debugging. 155 checks, about 15 minutes. |
 | `bash lab/vpp/verify.sh home` | Home-router services on real VPP (`lab/vpp/home.sh`): `show dataplane` naming each kernel-mode port's reason (an interface DHCP pool, a network pool with `vrf`, `service-policy`, a flow monitor, the source of an ipip tunnel), DHCPv4 leases on a kernel-mode port and in a VRF, a DHCPv6 reservation by DUID, DNS answers through the mirror of a port VPP forwards (IPv4 and IPv6) and none to the uplink, the DNS rate limit, the web UI's access class enforced on a VPP port, forwarding through each fallback (QoS shaper on the mirror, flow cache), then NAT and the zone firewall added live: the remaining VPP port moves to the kernel, the LAN is translated, the uplink cannot reach the LAN. About 6 minutes. |
 | `bash lab/vpp/verify.sh services` | Router services on real VPP with real traffic (`lab/vpp/services.sh`), a second bgprouter (kernel dataplane) as VRRP peer: `show dataplane` naming VRRP and DHCP relay ports; VRRP master on a VPP port, the virtual address answering with the master's MAC, failover to the peer (MAC moves) and preemption back; a DHCPv4 lease through `ip helper-address` on a VPP port from a server behind another; the `line vty` access class on a VPP-forwarded port (one source permitted, one refused), then `ip ssh server vrf mgmt` live (SSH through a VPP port in VRF `mgmt`, the access class there too, none through the default VRF); VRF isolation in VPP both ways and in VPP's table, a port moved out of its VRF and back live; `firewall` input rules (TCP and ICMP to the router) on a VPP port that stays in VPP; an interface ACL added live (every port to the kernel, reason named), enforced, removed (ports back in VPP, the router reachable through the mirror again); NAT overload and a port forward added live and removed; multi-WAN refused with its message; one daemon PID throughout. About 5 minutes. |
 | `bash lab/vpp/parity.sh` | The main lab (`lab/verify.sh`, FRR for BGP, OSPF, OSPFv3, IS-IS, BFD, EVPN, VRFs, PIM) against go-router running `dataplane vpp`, every lab network an AF_PACKET port. |

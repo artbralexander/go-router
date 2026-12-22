@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -182,6 +183,47 @@ func wantRoute(t *testing.T, r *isisRouter, prefix, via string) {
 }
 
 // ---- tests ----------------------------------------------------------------
+
+// An interface that gets its IPv6 address after IS-IS started on it is advertised
+// with it (the IS-IS side of TestOSPF6LateGlobalAddress).
+func TestISISLateIPv6Address(t *testing.T) {
+	t.Parallel()
+	n := newISISNet(t)
+	r1 := n.router(isisCfg("r1", "0000.0000.0001", "", fastIf("eth0"), ISISIfaceConf{Name: "lan", Passive: true}),
+		isisIf{"eth0", "l12", "10.0.12.1/24"}, isisIf{"lan", "lan", "10.1.0.1/24"})
+	r2 := n.router(isisCfg("r2", "0000.0000.0002", "", fastIf("eth0")), isisIf{"eth0", "l12", "10.0.12.2/24"})
+	var late atomic.Bool
+	inner := r1.s.resolve
+	r1.s.resolve = func(name, addr string) (*ifaceInfo, error) {
+		i, err := inner(name, addr)
+		if err != nil {
+			return nil, err
+		}
+		c := *i
+		if name == "lan" && late.Load() {
+			c.Addr6 = []netip.Prefix{netip.MustParsePrefix("2001:db8:1::1/64")}
+		}
+		return &c, nil
+	}
+	advertised := func() bool {
+		r1.s.mu.Lock()
+		defer r1.s.mu.Unlock()
+		_, ok := r1.s.reachability(r1.s.lv[2])[netip.MustParsePrefix("2001:db8:1::/64")]
+		return ok
+	}
+	n.start()
+	wantRoute(t, r2, "10.1.0.0/24", "10.0.12.1")
+	if advertised() {
+		t.Fatal("advertised before the address")
+	}
+	late.Store(true)
+	eventually(t, 20*time.Second, "the IPv6 prefix in r1's LSP", advertised)
+	late.Store(false)
+	eventually(t, 20*time.Second, "the IPv6 prefix withdrawn", func() bool { return !advertised() })
+	if a := r1.s.Status().Adjacency; len(a) == 0 {
+		t.Error("the address change dropped the adjacency")
+	}
+}
 
 func TestISISPointToPointMetricStyles(t *testing.T) {
 	for _, style := range []string{"wide", "narrow", "transition"} {
