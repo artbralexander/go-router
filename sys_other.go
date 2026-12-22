@@ -130,7 +130,7 @@ func listenBGP(ctx context.Context, addr, device string, _ bool, keys func(keySe
 
 func openPIMSocket(*ifaceInfo) (pktConn, error)  { return nil, errNotLinux }
 func openIGMPSocket(*ifaceInfo) (pktConn, error) { return nil, errNotLinux }
-func openPIMUnicast() (pktConn, error)           { return nil, errNotLinux }
+func openPIMUnicast(string) (pimUniConn, error)  { return nil, errNotLinux }
 func newMrouteDP() (mrouteDP, error)             { return nil, errNotLinux }
 
 // applySSH needs a Linux host with OpenSSH.

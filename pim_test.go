@@ -143,7 +143,7 @@ func TestPIMASMRegisterAndSPT(t *testing.T) {
 			return false
 		}
 		for _, o := range e.oifs {
-			if o == 2 { // register vif
+			if o == maxVIFs-1 { // register vif
 				return false
 			}
 		}

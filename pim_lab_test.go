@@ -158,6 +158,8 @@ func init() {
 	pimRegSuppress, pimRegProbe, pimPruneDelay = 2500*time.Millisecond, 600*time.Millisecond, 300*time.Millisecond
 	igmpQueryEvery, igmpMaxResp, pimOverrideDelay = 2*time.Second, 200*time.Millisecond, 300*time.Millisecond
 	igmpLastMember = 200 * time.Millisecond
+	pimPollEvery, pimScanEvery, pimHelloDelay = 200*time.Millisecond, 500*time.Millisecond, 500*time.Millisecond
+	pimAssertTime, pimAssertOverride = 3*time.Second, 500*time.Millisecond
 }
 
 func newPIMLab(t *testing.T) *pimLab {
@@ -231,6 +233,7 @@ func (l *pimLab) router(name, rid string, cfg PIMConfig, routes []pimRoute, ifs 
 			return c, nil
 		}
 	}
+	p.localAddrs = func() map[netip.Addr]bool { return nil }
 	p.openPIM, p.openIGMP = open(false), open(true)
 	p.lookup = func(a netip.Addr) (Route, bool) {
 		best, bits := pimRoute{}, -1
@@ -244,10 +247,10 @@ func (l *pimLab) router(name, rid string, cfg PIMConfig, routes []pimRoute, ifs 
 		}
 		return Route{Prefix: best.pfx, NextHop: best.nh, Ifindex: r.ifs[best.ifname].Index}, true
 	}
-	p.sendRaw = func(dst netip.Addr, data []byte) error {
-		var from netip.Addr
+	p.sendRaw = func(from, dst netip.Addr, data []byte) error {
+		chosen := from.IsValid()
 		for _, i := range r.ifs {
-			if !from.IsValid() || i.Addr.Less(from) {
+			if !chosen && (!from.IsValid() || i.Addr.Less(from)) {
 				from = i.Addr
 			}
 		}

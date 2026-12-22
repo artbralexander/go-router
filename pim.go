@@ -4,8 +4,12 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"maps"
 	"math/rand"
+	"net"
 	"net/netip"
+	"reflect"
+	"slices"
 	"sort"
 	"sync"
 	"sync/atomic"
@@ -14,11 +18,11 @@ import (
 
 // PIM sparse mode (RFC 7761) for IPv4, with IGMPv2/v3 on the receiver side.
 //
-// Supported: hello, neighbors and DR election; (*,G), (S,G) and (S,G,rpt) state;
-// static RPs; SSM (232.0.0.0/8, or a configured range); Register and
-// Register-Stop; SPT switchover; join/prune override on shared links; kernel
-// forwarding through the MFC. Not implemented: BSR and Auto-RP, assert, bidirectional
-// PIM, anycast RP and IPv6.
+// Hello, neighbors and DR election are here; pim_tree.go has the (*,G), (S,G) and
+// (S,G,rpt) state, Join/Prune, Register and the kernel's forwarding entries;
+// pim_assert.go asserts; pim_rp.go which RP serves a group. One goroutine per instance
+// (Run) handles every packet, kernel upcall and timer; events change the state and
+// settle() then derives everything else from it once.
 
 // Timers are variables so that tests can run them quickly.
 var (
@@ -34,6 +38,15 @@ var (
 	igmpLastMember   = time.Second
 	igmpRobustness   = 2
 	pimOverrideDelay = 2500 * time.Millisecond
+	pimPollEvery     = 5 * time.Second // how often forwarding counters are read
+	pimScanEvery     = 3 * time.Second // how often the interfaces are compared with the kernel's
+	pimHelloDelay    = 5 * time.Second // Triggered_Hello_Delay
+)
+
+// pimMaxRoutes and igmpMaxGroups bound what strangers can make the router remember.
+const (
+	pimMaxRoutes  = 100000
+	igmpMaxGroups = 10000
 )
 
 type PIMConfig struct {
@@ -46,6 +59,9 @@ type PIMConfig struct {
 	JoinPruneInterval int `json:"join_prune_interval,omitempty"`
 	// KeepaliveTime is how long (S,G) state outlives its data, in seconds (default 210).
 	KeepaliveTime int `json:"keepalive_time,omitempty"`
+	// SPTThreshold "infinity" keeps last-hop routers on the shared tree; "" or "0"
+	// moves them to the source's tree with its first packet.
+	SPTThreshold string `json:"spt_threshold,omitempty"`
 }
 
 type PIMRPConf struct {
@@ -64,6 +80,8 @@ type PIMIfaceConf struct {
 	IGMPVersion int `json:"igmp_version,omitempty"`
 	// QueryInterval is the IGMP general query interval in seconds (default 125).
 	QueryInterval int `json:"igmp_query_interval,omitempty"`
+	// MaxResponse is the time hosts have to answer a general query, in seconds (default 10).
+	MaxResponse int `json:"igmp_max_response,omitempty"`
 }
 
 func (c *PIMConfig) validate() error {
@@ -96,6 +114,9 @@ func (c *PIMConfig) validate() error {
 			}
 		}
 	}
+	if c.SPTThreshold != "" && c.SPTThreshold != "0" && c.SPTThreshold != "infinity" {
+		return fmt.Errorf("pim spt-threshold must be 0 or infinity")
+	}
 	if c.SSMRange != "" {
 		if p, err := netip.ParsePrefix(c.SSMRange); err != nil || !p.Addr().IsMulticast() {
 			return fmt.Errorf("bad pim ssm range %q", c.SSMRange)
@@ -115,17 +136,21 @@ type pimNbr struct {
 	hasGenID   bool
 	up         time.Time
 	secondary  []netip.Addr
+	hasLAN     bool
 	lanDelay   uint16
 	overrideMS uint16
+	greeted    bool // it was sent a Hello since it came up: it accepts our Joins
 }
 
 type pimIface struct {
 	cfg      PIMIfaceConf
 	ifc      *ifaceInfo
-	conn     pktConn // PIM, protocol 103
-	iconn    pktConn // IGMP, protocol 2
+	nets     []netip.Prefix // every subnet attached to the interface
+	conn     pktConn        // PIM, protocol 103
+	iconn    pktConn        // IGMP, protocol 2, or MLD
 	vif      int
 	stopped  atomic.Bool
+	gone     bool // removed: nothing may be sent any more
 	drPrio   uint32
 	genID    uint32
 	hello    time.Duration
@@ -137,10 +162,68 @@ type pimIface struct {
 	helloRx  uint64
 	jpTx     uint64
 	jpRx     uint64
-	bsrNoted bool
+	assertTx uint64
+	assertRx uint64
 }
 
-func (i *pimIface) isDR() bool { return i.dr == i.ifc.Addr }
+// addr is the interface's address in PIM messages: the IPv6 one is link-local.
+func (i *pimIface) addr() netip.Addr { return i.ifc.Addr }
+
+func (i *pimIface) isDR() bool { return i.dr == i.addr() }
+
+// attached reports whether a is on one of the interface's subnets.
+func (i *pimIface) attached(a netip.Addr) bool {
+	for _, n := range i.nets {
+		if n.Contains(a) {
+			return true
+		}
+	}
+	return false
+}
+
+func (i *pimIface) owns(a netip.Addr) bool {
+	if a == i.ifc.Addr {
+		return true
+	}
+	for _, list := range [][]netip.Prefix{i.ifc.Secondary, i.ifc.Addr6} {
+		for _, p := range list {
+			if p.Addr() == a {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (i *pimIface) holdtime() uint16 { return uint16(min(i.hello.Seconds()*3.5, 65534)) }
+
+// lanDelays are the propagation delay and override interval of the link: the largest
+// any router on it announces, or the defaults when one announces none (RFC 7761 4.3.3).
+func (i *pimIface) lanDelays() (prop, override time.Duration) {
+	prop, override = pimPruneDelay-pimOverrideDelay, pimOverrideDelay
+	if prop < 0 {
+		prop = 0
+	}
+	p, o := prop, override
+	for _, n := range i.nbrs {
+		if !n.hasLAN {
+			return prop, override
+		}
+		p = max(p, time.Duration(n.lanDelay)*time.Millisecond)
+		o = max(o, time.Duration(n.overrideMS)*time.Millisecond)
+	}
+	return p, o
+}
+
+func (i *pimIface) pruneDelay() time.Duration {
+	p, o := i.lanDelays()
+	return p + o
+}
+
+func (i *pimIface) overrideInterval() time.Duration {
+	_, o := i.lanDelays()
+	return max(o, time.Millisecond)
+}
 
 type pimRx struct {
 	ifc      *pimIface
@@ -149,9 +232,17 @@ type pimRx struct {
 	src, dst netip.Addr
 }
 
+// pimUniConn sends unicast PIM messages from a chosen address (invalid: the kernel's choice).
+type pimUniConn interface {
+	SendFrom(from, to netip.Addr, pkt []byte) error
+	Close() error
+}
+
 type PIM struct {
 	mu     sync.Mutex
 	cfg    *PIMConfig
+	v6     bool   // PIM for IPv6, with MLD
+	vrf    string // "" is the default table
 	rid    netip.Addr
 	mrib   *MainRIB
 	log    *slog.Logger
@@ -165,26 +256,35 @@ type PIM struct {
 	regVif int
 
 	// test hooks
-	resolve  func(name, addr string) (*ifaceInfo, error)
-	openPIM  func(*ifaceInfo) (pktConn, error)
-	openIGMP func(*ifaceInfo) (pktConn, error)
-	lookup   func(netip.Addr) (Route, bool)
-	sendRaw  func(dst netip.Addr, pkt []byte) error // unicast PIM (Register); nil = a raw socket
+	resolve    func(name, addr string) (*ifaceInfo, error)
+	openPIM    func(*ifaceInfo) (pktConn, error)
+	openIGMP   func(*ifaceInfo) (pktConn, error)
+	openUni    func() (pimUniConn, error)
+	lookup     func(netip.Addr) (Route, bool)
+	localAddrs func() map[netip.Addr]bool                  // the addresses of this routing table's interfaces
+	sendRaw    func(from, to netip.Addr, pkt []byte) error // unicast PIM; nil = a raw socket
 
-	rps    []pimRP
-	ssm    netip.Prefix
-	stars  map[netip.Addr]*pimStar
-	sgs    map[sgKey]*pimSG
-	mfc    map[sgKey]mfcEntry
-	rawUni pktConn
-	nextJP time.Time
-	pend   bool // triggered join/prune requested
-	pendAt time.Time
-}
+	rps       []pimRP
+	ssm       netip.Prefix
+	own       map[netip.Addr]bool
+	stars     map[netip.Addr]*pimStar
+	sgs       map[sgKey]*pimSG
+	mfc       map[sgKey]mfcEntry
+	asserts   map[asKey]*pimAssertState
+	sent      map[jpEntry]jpKey // the Joins and Prunes the upstream neighbors have
+	overrides map[jpEntry]jpOverride
+	rawUni    pimUniConn
+	regTx     uint64
+	regRx     uint64
 
-type pimRP struct {
-	addr  netip.Addr
-	group netip.Prefix
+	dirty    bool // settle() has work
+	nextJP   time.Time
+	nextPoll time.Time
+	nextScan time.Time
+	fullNote time.Time
+	notReady map[string]string // interfaces that cannot run yet, and why
+	wake     *time.Timer
+	wakeT    time.Time
 }
 
 func newPIM(cfg *PIMConfig, rid netip.Addr, mrib *MainRIB) (*PIM, error) {
@@ -192,23 +292,24 @@ func newPIM(cfg *PIMConfig, rid netip.Addr, mrib *MainRIB) (*PIM, error) {
 		return nil, err
 	}
 	p := &PIM{
-		cfg: cfg, rid: rid, mrib: mrib, log: slog.With("proto", "pim"),
+		rid: rid, mrib: mrib, log: slog.With("proto", "pim"),
 		rx: make(chan pimRx, 512), rnd: rand.New(rand.NewSource(time.Now().UnixNano())),
-		byName: map[string]*pimIface{}, byVif: map[int]*pimIface{},
-		resolve: resolveIface, openPIM: openPIMSocket, openIGMP: openIGMPSocket,
+		byName: map[string]*pimIface{}, byVif: map[int]*pimIface{}, regVif: -1,
+		openPIM: openPIMSocket, openIGMP: openIGMPSocket,
 		stars: map[netip.Addr]*pimStar{}, sgs: map[sgKey]*pimSG{}, mfc: map[sgKey]mfcEntry{},
-		ssm: netip.MustParsePrefix("232.0.0.0/8"),
+		asserts: map[asKey]*pimAssertState{}, sent: map[jpEntry]jpKey{}, overrides: map[jpEntry]jpOverride{},
+		notReady: map[string]string{}, wake: time.NewTimer(time.Hour),
 	}
-	if cfg.SSMRange != "" {
-		p.ssm = netip.MustParsePrefix(cfg.SSMRange)
-	}
-	for _, r := range cfg.RPs {
-		g := netip.MustParsePrefix("224.0.0.0/4")
-		if r.Group != "" {
-			g = netip.MustParsePrefix(r.Group).Masked()
+	p.openUni = func() (pimUniConn, error) { return openPIMUnicast(p.vrf) }
+	p.resolve = func(name, addr string) (*ifaceInfo, error) {
+		info, err := resolveIface(name, addr)
+		if err == nil && !linkRunning(info.Name) {
+			return nil, fmt.Errorf("%s is down", info.Name)
 		}
-		p.rps = append(p.rps, pimRP{addr: netip.MustParseAddr(r.Address), group: g})
+		return info, err
 	}
+	p.localAddrs = func() map[netip.Addr]bool { return kernelAddrs(nil) }
+	p.setConfig(cfg)
 	p.lookup = func(a netip.Addr) (Route, bool) {
 		if p.mrib == nil {
 			return Route{}, false
@@ -217,6 +318,61 @@ func newPIM(cfg *PIMConfig, rid netip.Addr, mrib *MainRIB) (*PIM, error) {
 	}
 	return p, nil
 }
+
+// linkRunning: the interface is up and has a carrier.
+func linkRunning(name string) bool {
+	ifc, err := net.InterfaceByName(name)
+	return err == nil && ifc.Flags&net.FlagUp != 0 && ifc.Flags&net.FlagRunning != 0
+}
+
+// kernelAddrs lists the addresses of the interfaces keep accepts (nil: all).
+func kernelAddrs(keep func(string) bool) map[netip.Addr]bool {
+	out := map[netip.Addr]bool{}
+	ifs, err := net.Interfaces()
+	if err != nil {
+		return out
+	}
+	for _, ifc := range ifs {
+		if keep != nil && !keep(ifc.Name) {
+			continue
+		}
+		as, _ := ifc.Addrs()
+		for _, a := range as {
+			if x, err := netip.ParsePrefix(a.String()); err == nil {
+				out[x.Addr().Unmap()] = true
+			}
+		}
+	}
+	return out
+}
+
+// setConfig takes over the settings of the instance; the interfaces follow in scan.
+func (p *PIM) setConfig(cfg *PIMConfig) {
+	p.cfg = cfg
+	p.ssm = netip.MustParsePrefix("232.0.0.0/8")
+	if cfg.SSMRange != "" {
+		p.ssm = netip.MustParsePrefix(cfg.SSMRange)
+	}
+	p.rps = cfg.staticRPs()
+}
+
+// Reconfigure moves a running instance to cfg. Interfaces and trees that the change
+// does not concern keep forwarding.
+func (p *PIM) Reconfigure(cfg *PIMConfig) error {
+	if err := cfg.validate(); err != nil {
+		return err
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.setConfig(cfg)
+	p.scanIfaces(time.Now())
+	p.settle()
+	return nil
+}
+
+func (p *PIM) allRouters() netip.Addr { return allPIMRouters }
+
+func (p *PIM) anyAddr() netip.Addr { return netip.IPv4Unspecified() }
 
 func (p *PIM) jpEvery() time.Duration {
 	if p.cfg.JoinPruneInterval > 0 {
@@ -232,26 +388,18 @@ func (p *PIM) keepalive() time.Duration {
 	return pimKeepalive
 }
 
-// rpFor returns the RP for a group (the longest matching group range).
-func (p *PIM) rpFor(g netip.Addr) (netip.Addr, bool) {
-	best, bits := netip.Addr{}, -1
-	for _, r := range p.rps {
-		if r.group.Contains(g) && r.group.Bits() > bits {
-			best, bits = r.addr, r.group.Bits()
-		}
-	}
-	return best, bits >= 0
-}
+// sptNever: "spt-threshold infinity" keeps receivers of g on the shared tree.
+func (p *PIM) sptNever(netip.Addr) bool { return p.cfg.SPTThreshold == "infinity" }
 
 func (p *PIM) isSSM(g netip.Addr) bool { return p.ssm.Contains(g) }
 
-// isLocal reports whether a is one of our interface addresses.
+// isLocal reports whether a is one of our addresses.
 func (p *PIM) isLocal(a netip.Addr) bool {
-	if a == p.rid {
+	if a == p.rid || p.own[a] {
 		return true
 	}
 	for _, i := range p.ifaces {
-		if i.ifc.Addr == a {
+		if i.owns(a) {
 			return true
 		}
 	}
@@ -260,34 +408,31 @@ func (p *PIM) isLocal(a netip.Addr) bool {
 
 // ---------------------------------------------------------------- run loop
 
+// wakeAt makes the run loop look at the timers at t; the regular tick is too coarse for
+// the delays between routers on a link.
+func (p *PIM) wakeAt(t time.Time) {
+	if !p.wakeT.IsZero() && p.wakeT.Before(t) {
+		return
+	}
+	p.wakeT = t
+	p.wake.Reset(max(time.Until(t), 0) + time.Millisecond)
+}
+
 func (p *PIM) Run(ctx context.Context, dp mrouteDP) error {
+	p.mu.Lock()
 	p.ctx = ctx
 	p.mr = dp
-	p.mu.Lock()
-	for _, ic := range p.cfg.Interfaces {
-		if err := p.addIface(ctx, ic); err != nil {
-			p.log.Warn("interface not ready", "if", ifLabel(ic.Name, ic.Address), "err", err)
-		}
-	}
-	p.regVif = len(p.ifaces)
-	if p.regVif < maxVIFs {
-		if err := p.mr.AddVIF(p.regVif, &ifaceInfo{Name: "pimreg"}, true); err != nil {
-			p.log.Warn("register vif", "err", err)
-			p.regVif = -1
-		}
-	} else {
+	p.regVif = maxVIFs - 1
+	if err := p.mr.AddVIF(p.regVif, &ifaceInfo{Name: "pimreg"}, true); err != nil {
+		p.log.Warn("register vif", "err", err)
 		p.regVif = -1
 	}
-	p.mu.Unlock()
-	var ev <-chan mrEvent
-	if dp != nil {
-		ev = dp.Events()
-	}
-	tick := time.NewTicker(pimTick)
-	defer tick.Stop()
-	p.mu.Lock()
+	p.scanIfaces(time.Now())
 	p.timers(time.Now())
 	p.mu.Unlock()
+	ev := dp.Events()
+	tick := time.NewTicker(pimTick)
+	defer tick.Stop()
 	var ribCh <-chan struct{}
 	if p.mrib != nil {
 		ribCh = p.mrib.Subscribe()
@@ -297,48 +442,133 @@ func (p *PIM) Run(ctx context.Context, dp mrouteDP) error {
 		select {
 		case <-ctx.Done():
 			p.mu.Lock()
-			for _, i := range p.ifaces {
-				i.stopped.Store(true)
-				i.conn.Close()
-				if i.iconn != nil {
-					i.iconn.Close()
-				}
+			for len(p.ifaces) > 0 {
+				p.removeIface(p.ifaces[0], "stopped")
+			}
+			if p.rawUni != nil {
+				p.rawUni.Close()
+				p.rawUni = nil
 			}
 			p.mu.Unlock()
-			if dp != nil {
-				dp.Close()
-			}
+			dp.Close()
 			return nil
 		case r := <-p.rx:
 			p.mu.Lock()
-			if r.igmp {
-				p.igmpReceive(r)
-			} else {
-				p.receive(r)
+			p.handle(r)
+			// one settle for everything that is waiting
+			for n := 0; n < 256; n++ {
+				select {
+				case r = <-p.rx:
+					p.handle(r)
+					continue
+				case e := <-ev:
+					p.upcall(e)
+					continue
+				default:
+				}
+				break
 			}
-			p.mu.Unlock()
 		case e := <-ev:
 			p.mu.Lock()
 			p.upcall(e)
-			p.mu.Unlock()
 		case <-ribCh:
 			p.mu.Lock()
 			p.recompute()
-			p.mu.Unlock()
+		case <-p.wake.C:
+			p.mu.Lock()
+			p.wakeT = time.Time{}
+			p.treeTimers(time.Now())
 		case <-tick.C:
 			p.mu.Lock()
 			p.timers(time.Now())
-			p.mu.Unlock()
+		}
+		if p.dirty {
+			p.settle()
+		}
+		p.mu.Unlock()
+	}
+}
+
+func (p *PIM) handle(r pimRx) {
+	switch {
+	case r.ifc.gone:
+	case r.igmp:
+		p.igmpReceive(r)
+	default:
+		p.receive(r)
+	}
+}
+
+// scanIfaces brings the running interfaces in line with the configuration and the
+// kernel: one that vanished, went down or changed its address is taken out, and comes
+// back when it can run again.
+func (p *PIM) scanIfaces(now time.Time) {
+	p.nextScan = now.Add(pimScanEvery)
+	if own := p.localAddrs(); !maps.Equal(own, p.own) {
+		p.own = own
+		p.recompute()
+	}
+	conf := func(i *pimIface) *PIMIfaceConf {
+		for k := range p.cfg.Interfaces {
+			if ic := &p.cfg.Interfaces[k]; ic.Name == i.cfg.Name && ic.Address == i.cfg.Address {
+				return ic
+			}
+		}
+		return nil
+	}
+	for _, i := range slices.Clone(p.ifaces) {
+		if conf(i) == nil {
+			p.removeIface(i, "not configured")
+		}
+	}
+	for _, ic := range p.cfg.Interfaces {
+		var cur *pimIface
+		for _, i := range p.ifaces {
+			if i.cfg.Name == ic.Name && i.cfg.Address == ic.Address {
+				cur = i
+			}
+		}
+		label := ifLabel(ic.Name, ic.Address)
+		info, err := p.resolve(ic.Name, ic.Address)
+		if cur != nil {
+			if err == nil && info.Index == cur.ifc.Index && info.Addr == cur.ifc.Addr && slices.Equal(p.netsOf(info), cur.nets) {
+				cur.ifc.Secondary, cur.ifc.Addr6 = info.Secondary, info.Addr6
+				p.setIfaceConf(cur, ic, now)
+				continue
+			}
+			why := "address or device changed"
+			if err != nil {
+				why = err.Error()
+			}
+			p.removeIface(cur, why)
+		}
+		if err == nil {
+			err = p.addIface(ic, info)
+		}
+		switch {
+		case err == nil:
+			delete(p.notReady, label)
+		case p.notReady[label] != err.Error():
+			p.notReady[label] = err.Error()
+			p.log.Warn("interface not ready", "if", label, "err", err)
 		}
 	}
 }
 
-func (p *PIM) addIface(ctx context.Context, ic PIMIfaceConf) error {
-	info, err := p.resolve(ic.Name, ic.Address)
-	if err != nil {
-		return err
+// netsOf lists the subnets on an interface, in the instance's address family.
+func (p *PIM) netsOf(info *ifaceInfo) []netip.Prefix {
+	return append([]netip.Prefix{info.Prefix}, info.secondaryNets()...)
+}
+
+func (p *PIM) addIface(ic PIMIfaceConf, info *ifaceInfo) error {
+	if p.byName[info.Name] != nil {
+		return fmt.Errorf("%s runs already", info.Name)
 	}
-	if len(p.ifaces) >= maxVIFs-1 {
+	vif := 0
+	for p.byVif[vif] != nil {
+		vif++
+	}
+	if vif >= maxVIFs-1 {
 		return fmt.Errorf("too many interfaces for the kernel (%d)", maxVIFs-1)
 	}
 	conn, err := p.openPIM(info)
@@ -350,15 +580,9 @@ func (p *PIM) addIface(ctx context.Context, ic PIMIfaceConf) error {
 		conn.Close()
 		return err
 	}
-	i := &pimIface{cfg: ic, ifc: info, conn: conn, iconn: iconn, vif: len(p.ifaces), drPrio: 1,
-		hello: pimHelloEvery, genID: p.rnd.Uint32(), nbrs: map[netip.Addr]*pimNbr{}, dr: info.Addr}
-	if ic.DRPriority != nil {
-		i.drPrio = uint32(*ic.DRPriority)
-	}
-	if ic.HelloInterval > 0 {
-		i.hello = time.Duration(ic.HelloInterval) * time.Second
-	}
-	i.igmp = newIGMPIface(ic)
+	i := &pimIface{cfg: ic, ifc: info, nets: p.netsOf(info), conn: conn, iconn: iconn, vif: vif,
+		genID: p.rnd.Uint32(), nbrs: map[netip.Addr]*pimNbr{}, dr: info.Addr, igmp: newIGMPIface(ic)}
+	i.drPrio, i.hello = ic.drPriority(), ic.helloEvery()
 	if err := p.mr.AddVIF(i.vif, info, false); err != nil {
 		conn.Close()
 		iconn.Close()
@@ -367,11 +591,78 @@ func (p *PIM) addIface(ctx context.Context, ic PIMIfaceConf) error {
 	p.ifaces = append(p.ifaces, i)
 	p.byName[info.Name] = i
 	p.byVif[i.vif] = i
-	go p.recvLoop(ctx, i, conn, false)
-	go p.recvLoop(ctx, i, iconn, true)
+	go p.recvLoop(p.ctx, i, conn, false)
+	go p.recvLoop(p.ctx, i, iconn, true)
 	i.nextHel = time.Now()
 	p.log.Info("interface up", "if", info.Name, "addr", info.Addr, "vif", i.vif, "dr-priority", i.drPrio)
+	p.recompute()
 	return nil
+}
+
+func (ic *PIMIfaceConf) drPriority() uint32 {
+	if ic.DRPriority != nil {
+		return uint32(*ic.DRPriority)
+	}
+	return 1
+}
+
+func (ic *PIMIfaceConf) helloEvery() time.Duration {
+	if ic.HelloInterval > 0 {
+		return time.Duration(ic.HelloInterval) * time.Second
+	}
+	return pimHelloEvery
+}
+
+// setIfaceConf applies changed settings to a running interface.
+func (p *PIM) setIfaceConf(i *pimIface, ic PIMIfaceConf, now time.Time) {
+	if reflect.DeepEqual(i.cfg, ic) {
+		return
+	}
+	i.cfg = ic
+	i.drPrio, i.hello = ic.drPriority(), ic.helloEvery()
+	i.nextHel = now
+	i.igmp.configure(ic)
+	p.electDR(i)
+	p.recompute()
+}
+
+// removeIface takes an interface and every trace of it out of the trees.
+func (p *PIM) removeIface(i *pimIface, why string) {
+	p.sendHello(i, 0) // goodbye: the neighbors elect a new DR at once
+	i.gone = true
+	i.stopped.Store(true)
+	i.conn.Close()
+	i.iconn.Close()
+	_ = p.mr.DelVIF(i.vif)
+	p.ifaces = slices.DeleteFunc(p.ifaces, func(x *pimIface) bool { return x == i })
+	delete(p.byName, i.ifc.Name)
+	delete(p.byVif, i.vif)
+	for _, s := range p.stars {
+		delete(s.down, i)
+		delete(s.oifUp, i)
+	}
+	for _, sg := range p.sgs {
+		delete(sg.down, i)
+		delete(sg.rptPrune, i)
+		delete(sg.oifUp, i)
+	}
+	for k := range p.asserts {
+		if k.ifc == i {
+			delete(p.asserts, k)
+		}
+	}
+	for e, to := range p.sent {
+		if to.ifc == i {
+			delete(p.sent, e)
+		}
+	}
+	for e, o := range p.overrides {
+		if o.to.ifc == i {
+			delete(p.overrides, e)
+		}
+	}
+	p.log.Info("interface down", "if", i.ifc.Name, "reason", why)
+	p.recompute()
 }
 
 func (p *PIM) recvLoop(ctx context.Context, i *pimIface, c pktConn, igmp bool) {
@@ -396,13 +687,19 @@ func (p *PIM) recvLoop(ctx context.Context, i *pimIface, c pktConn, igmp bool) {
 
 func (p *PIM) sendHello(i *pimIface, hold uint16) {
 	h := &pimHelloMsg{Holdtime: hold, DRPriority: i.drPrio, HasDRPrio: true, GenID: i.genID, HasGenID: true,
-		HasLAN: true, LANDelay: 500, OverrideMS: 2500}
-	_ = i.conn.Send(allPIMRouters, h.encode())
+		HasLAN: true, LANDelay: uint16((pimPruneDelay - pimOverrideDelay) / time.Millisecond), OverrideMS: uint16(pimOverrideDelay / time.Millisecond)}
+	for _, s := range i.ifc.Secondary {
+		h.Secondary = append(h.Secondary, s.Addr())
+	}
+	_ = i.conn.Send(p.allRouters(), h.encode())
 	i.helloTx++
+	for _, n := range i.nbrs {
+		n.greeted = hold > 0
+	}
 }
 
 func (p *PIM) receive(r pimRx) {
-	if r.src == r.ifc.ifc.Addr || !r.src.IsValid() {
+	if !r.src.IsValid() || r.ifc.owns(r.src) {
 		return
 	}
 	typ, body, err := pimParse(r.data)
@@ -413,21 +710,35 @@ func (p *PIM) receive(r pimRx) {
 	switch typ {
 	case pimHello:
 		h, err := parsePIMHello(body)
-		if err == nil {
+		if err == nil && r.dst.IsMulticast() {
 			p.recvHello(r.ifc, r.src, h)
 		}
+		return
+	case pimRegister:
+		if m, err := parsePIMRegister(body); err == nil {
+			p.recvRegister(r.src, r.dst, m)
+		}
+		return
+	case pimRegisterStop:
+		if g, s, err := parsePIMRegisterStop(body); err == nil {
+			p.recvRegisterStop(g, s)
+		}
+		return
+	}
+	// the other messages are link-local and only count from a neighbor (RFC 7761 4.3.1)
+	if r.ifc.nbrs[r.src] == nil {
+		p.log.Debug("pim packet from a router that sent no hello", "if", r.ifc.ifc.Name, "src", r.src, "type", typ)
+		return
+	}
+	switch typ {
 	case pimJoinPrune:
 		if m, err := parsePIMJoinPrune(body); err == nil {
 			r.ifc.jpRx++
 			p.recvJoinPrune(r.ifc, r.src, m)
 		}
-	case pimRegister:
-		if m, err := parsePIMRegister(body); err == nil {
-			p.recvRegister(r.ifc, r.src, r.dst, m)
-		}
-	case pimRegisterStop:
-		if g, s, err := parsePIMRegisterStop(body); err == nil {
-			p.recvRegisterStop(g, s)
+	case pimAssert:
+		if m, err := parsePIMAssert(body); err == nil {
+			p.recvAssert(r.ifc, r.src, m)
 		}
 	}
 }
@@ -443,7 +754,7 @@ func (p *PIM) recvHello(i *pimIface, src netip.Addr, h *pimHelloMsg) {
 		return
 	}
 	isNew := n == nil
-	genChanged := n != nil && h.HasGenID && n.hasGenID && n.genID != h.GenID
+	genChanged := n != nil && (h.HasGenID != n.hasGenID || n.genID != h.GenID)
 	if isNew {
 		n = &pimNbr{addr: src, up: now}
 		i.nbrs[src] = n
@@ -454,26 +765,44 @@ func (p *PIM) recvHello(i *pimIface, src netip.Addr, h *pimHelloMsg) {
 		n.expires = now.Add(time.Duration(h.Holdtime) * time.Second)
 	}
 	n.drPrio, n.hasDRPrio, n.genID, n.hasGenID = h.DRPriority, h.HasDRPrio, h.GenID, h.HasGenID
-	n.secondary, n.lanDelay, n.overrideMS = h.Secondary, h.LANDelay, h.OverrideMS
+	n.hasLAN, n.lanDelay, n.overrideMS = h.HasLAN, h.LANDelay, h.OverrideMS
+	if !slices.Equal(n.secondary, h.Secondary) {
+		n.secondary = h.Secondary
+		p.recompute() // a next hop may be one of them
+	}
 	if isNew {
 		p.log.Info("neighbor up", "if", i.ifc.Name, "nbr", src)
-		// answer a new neighbor promptly so that it learns about us (RFC 7761 4.3.1)
-		i.nextHel = now.Add(time.Duration(p.rnd.Intn(1000)) * time.Millisecond)
+	}
+	if genChanged {
+		p.log.Info("neighbor restarted", "if", i.ifc.Name, "nbr", src)
+		n.greeted = false
+		p.dropAsserts(i, src)
+		p.forgetSent(i, src) // it lost our Joins: send them again
 	}
 	if isNew || genChanged {
-		p.electDR(i)
-		p.recompute()
-		if genChanged {
-			p.pend = true // the neighbor restarted: refresh state toward it
+		// answer promptly so that it learns about us (RFC 7761 4.3.1)
+		if at := now.Add(time.Duration(p.rnd.Int63n(int64(pimHelloDelay)))); at.Before(i.nextHel) {
+			i.nextHel = at
 		}
-	} else {
-		p.electDR(i)
+		p.recompute()
+	}
+	p.electDR(i)
+}
+
+// forgetSent drops the record of what a neighbor was sent.
+func (p *PIM) forgetSent(i *pimIface, nbr netip.Addr) {
+	for e, to := range p.sent {
+		if to.ifc == i && to.nbr == nbr {
+			delete(p.sent, e)
+		}
 	}
 }
 
 func (p *PIM) nbrDown(i *pimIface, n *pimNbr, why string) {
 	delete(i.nbrs, n.addr)
 	p.log.Info("neighbor down", "if", i.ifc.Name, "nbr", n.addr, "reason", why)
+	p.dropAsserts(i, n.addr)
+	p.forgetSent(i, n.addr)
 	p.electDR(i)
 	p.recompute()
 }
@@ -487,7 +816,7 @@ func (p *PIM) electDR(i *pimIface) {
 			all = false
 		}
 	}
-	best, bestPrio := i.ifc.Addr, i.drPrio
+	best, bestPrio := i.addr(), i.drPrio
 	for a, n := range i.nbrs {
 		better := false
 		switch {
@@ -503,7 +832,7 @@ func (p *PIM) electDR(i *pimIface) {
 	if best != i.dr {
 		old := i.dr
 		i.dr = best
-		p.log.Info("designated router", "if", i.ifc.Name, "dr", best, "was", old, "self", best == i.ifc.Addr)
+		p.log.Info("designated router", "if", i.ifc.Name, "dr", best, "was", old, "self", best == i.addr())
 		p.recompute()
 	}
 }
@@ -526,9 +855,12 @@ func (i *pimIface) nbrFor(a netip.Addr) *pimNbr {
 // ---------------------------------------------------------------- timers
 
 func (p *PIM) timers(now time.Time) {
+	if !now.Before(p.nextScan) {
+		p.scanIfaces(now)
+	}
 	for _, i := range p.ifaces {
 		if now.After(i.nextHel) || now.Equal(i.nextHel) {
-			p.sendHello(i, uint16(i.hello.Seconds()*3.5))
+			p.sendHello(i, i.holdtime())
 			i.nextHel = now.Add(i.hello)
 		}
 		var dead []*pimNbr
@@ -543,12 +875,12 @@ func (p *PIM) timers(now time.Time) {
 		p.igmpTimers(i, now)
 	}
 	p.treeTimers(now)
-	if p.pend || now.After(p.nextJP) {
-		p.sendJoinPrune(now.After(p.nextJP))
-		if now.After(p.nextJP) {
-			p.nextJP = now.Add(p.jpEvery())
+	if now.After(p.nextJP) {
+		if p.dirty {
+			p.settle()
 		}
-		p.pend = false
+		p.syncUpstream(now, true)
+		p.nextJP = now.Add(p.jpEvery())
 	}
 }
 
@@ -573,13 +905,11 @@ type PIMIfaceStatus struct {
 	HelloRx     uint64 `json:"hello_rx"`
 	JoinPruneTx uint64 `json:"join_prune_tx"`
 	JoinPruneRx uint64 `json:"join_prune_rx"`
+	AssertTx    uint64 `json:"assert_tx,omitempty"`
+	AssertRx    uint64 `json:"assert_rx,omitempty"`
+	HelloEvery  int    `json:"hello_interval,omitempty"`
 	IGMPVersion int    `json:"igmp_version"`
 	Querier     string `json:"igmp_querier"`
-}
-
-type PIMRPStatus struct {
-	RP    string `json:"rp"`
-	Group string `json:"group"`
 }
 
 type PIMStatus struct {
@@ -589,19 +919,25 @@ type PIMStatus struct {
 	SSMRange   string              `json:"ssm_range"`
 	Groups     []IGMPGroupStatus   `json:"igmp_groups"`
 	Mroutes    []MrouteStatus      `json:"mroutes"`
+	Asserts    []PIMAssertStatus   `json:"asserts,omitempty"`
+	NotReady   map[string]string   `json:"not_ready,omitempty"`
+	RegisterTx uint64              `json:"register_tx,omitempty"`
+	RegisterRx uint64              `json:"register_rx,omitempty"`
 }
 
 func (p *PIM) Status() PIMStatus {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	now := time.Now()
-	st := PIMStatus{SSMRange: p.ssm.String()}
-	for _, r := range p.rps {
-		st.RPs = append(st.RPs, PIMRPStatus{RP: r.addr.String(), Group: r.group.String()})
+	st := PIMStatus{SSMRange: p.ssm.String(), Asserts: p.assertStatus(now), RegisterTx: p.regTx, RegisterRx: p.regRx}
+	if len(p.notReady) > 0 {
+		st.NotReady = maps.Clone(p.notReady)
 	}
+	st.RPs = p.rpStatus(now)
 	for _, i := range p.ifaces {
 		is := PIMIfaceStatus{Name: i.ifc.Name, Address: i.ifc.Addr.String(), DR: i.dr.String(), DRPriority: i.drPrio,
 			Neighbors: len(i.nbrs), HelloTx: i.helloTx, HelloRx: i.helloRx, JoinPruneTx: i.jpTx, JoinPruneRx: i.jpRx,
+			AssertTx: i.assertTx, AssertRx: i.assertRx, HelloEvery: int(i.hello.Seconds()),
 			IGMPVersion: i.igmp.version, Querier: i.igmp.querierAddr(i.ifc.Addr).String()}
 		st.Interfaces = append(st.Interfaces, is)
 		for _, n := range i.nbrs {
