@@ -168,7 +168,7 @@ echo "$out" | grep -E 'informs sent' | grep -Eq ' 0 failed' && echo "$out" | gre
 grep -q 'infcomm\|UDP: \[192.0.2.1\]:[0-9]*->\[192.0.2.2\]:1162' /tmp/traps.log && ok "snmptrapd logged the v2c inform" || { cat /tmp/traps.log; fail "no inform in the trap log"; }
 # VRRP: the group becomes master alone on the link: vrrpv3NewMaster
 for i in $(seq 15); do grep -q -E '(1.3.6.1.2.1|mib-2).207\.0\.1([^.0-9]|$)' /tmp/traps.log && break; sleep 1; done
-grep -q -E '(1.3.6.1.2.1|mib-2).207\.0\.1([^.0-9]|$)' /tmp/traps.log && grep -q -E '(1.3.6.1.2.1|mib-2).207.1.1.1.1.3.10.5.1 = Hex-STRING: C0 00 02 01' /tmp/traps.log && ok "vrrpv3NewMaster trap with the master address" || { cat /tmp/traps.log; cli "show vrrp brief"; fail "no VRRP trap"; }
+grep -q -E '(1.3.6.1.2.1|mib-2).207\.0\.1([^.0-9]|$)' /tmp/traps.log && grep -q -E '(1.3.6.1.2.1|mib-2).207.1.1.1.1.3.'"$(cat /sys/class/net/lan/ifindex)"'.5.1 = Hex-STRING: C0 00 02 01' /tmp/traps.log && ok "vrrpv3NewMaster trap with the master address" || { cat /tmp/traps.log; cli "show vrrp brief"; fail "no VRRP trap"; }
 cli "show snmp"
 
 # --- flow export
