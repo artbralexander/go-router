@@ -160,7 +160,15 @@ pings() { local h; for h in 11 21 22; do x srv ping -c2 -i0.2 -W1 192.168.100.$h
 power_off() {
   sh_ core 'ip link set eth2 down' & sh_ srv 'ip link set s-b down' &
   sleep 1; docker rm -f -v emh-vb >/dev/null
+  # the kernel may keep the dead container's end of the cables for a while
+  sh_ core 'ip link del eth2 2>/dev/null'; sh_ srv 'ip link del s-b 2>/dev/null'
 }
+# limit GO FRR: how long a flow may be silent when vb is bgprouter, and when it is FRR. FRR
+# asks for traffic as soon as the bond has a carrier, 2 s before LACP has agreed, and
+# gives the server its link back with the uplink, before BGP has any routes. And
+# when its uplink fails it puts the bond's members into protodown, which the other end of
+# a real cable sees, but not that of a veth pair: there LACP has to time out.
+limit() { if [ "$MIX" = go ]; then echo "$1"; else echo "$2"; fi; }
 run_mix() {
   local both="both VTEPs"
   up
@@ -188,7 +196,7 @@ run_mix() {
   event "link to vb fails" 1000 8 sh_ srv 'ip link set s-b down'
   wait_for 20 "r1: only va is left behind the segment" hasnt r1 "10.0.0.1, 10.0.0.2" "show evpn l2-nh"
   bums "one link" "$([ "$MIX" = frr ] && echo skip)"
-  event "link to vb returns" 500 10 sh_ srv 'ip link set s-b up'
+  event "link to vb returns" "$(limit 500 4000)" 10 sh_ srv 'ip link set s-b up'
   wait_for 40 "both links bundled again" bundled 2
   wait_for 30 "r1: both VTEPs again" has r1 "10.0.0.1, 10.0.0.2" "show evpn l2-nh"
   event "link to va (the forwarder) fails" 1000 8 sh_ srv 'ip link set s-a down'
@@ -201,17 +209,17 @@ run_mix() {
   wait_for 20 "va is the designated forwarder again" has va "10100 .*yes" "show evpn es-evi"
 
   echo "-- the uplink of a VTEP"
-  event "uplink of vb fails" 1500 8 sh_ core 'ip link set eth2 down'
+  event "uplink of vb fails" "$(limit 1500 7000)" 8 sh_ core 'ip link set eth2 down'
   if [ "$MIX" = go ]; then check "vb holds the server's link down, and says why" has vb "uplinks are down" "show evpn es detail"; fi
   bum "uplink down: broadcast from h1" h1 $BC
-  event "uplink of vb returns" 500 18 sh_ core 'ip link set eth2 up'
+  event "uplink of vb returns" "$(limit 500 8000)" 18 sh_ core 'ip link set eth2 up'
   wait_for 40 "both links bundled again" bundled 2
 
   echo "-- a whole VTEP"
   wait_for 30 "r1: both VTEPs" has r1 "10.0.0.1, 10.0.0.2" "show evpn l2-nh"
   event "vb loses its power" 1500 8 power_off
   bum "one VTEP: broadcast from the server" srv $BC
-  event "vb returns" 500 30 start_vb
+  event "vb returns" "$(limit 500 8000)" 30 start_vb
   wait_for 60 "both links bundled again" bundled 2
   wait_for 30 "r1: both VTEPs again" has r1 "10.0.0.1, 10.0.0.2" "show evpn l2-nh"
   bums "after all of it" "$([ "$MIX" = frr ] && echo skip)"

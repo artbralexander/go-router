@@ -190,3 +190,15 @@ bgprouter VTEPs and once bgprouter and FRR 10.2.1, with a bgprouter and an FRR V
 without multihoming as remotes. It counts every flooded frame at every host, checks that
 flows use both VTEPs, and measures what numbered UDP flows lose when a link, an uplink or
 a VTEP fails and returns. `--section go` or `--section frr` runs one mix.
+
+What one run measured (containers on one busy machine, 50 packets a second per flow, so
+nothing below 20 ms is seen). The time is the longest silence of any flow:
+
+| Event at the second VTEP | Two bgprouter VTEPs | That VTEP is FRR 10.2.1 |
+|---|---|---|
+| Server link fails | 140 ms | 160 ms |
+| Server link returns | 120 ms | 2.3 s: FRR asks for traffic before LACP has agreed |
+| Uplink fails | 80 ms | 5.1 s: FRR sets the bond's links to protodown, which a veth pair does not show to its other end, so LACP times out. A real cable goes down |
+| Uplink returns | 20 ms | 4.3 s: FRR gives the server its link back before BGP has converged |
+| Power fails | not above the limit of 1.5 s | 80 ms |
+| VTEP returns | 80 ms | 240 ms |
