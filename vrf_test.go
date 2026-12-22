@@ -607,6 +607,9 @@ func TestIncomingConnectionStaysInItsVRF(t *testing.T) {
 	}
 	def, red, blue := add(r.global, same), add(r.v.bgp, same), add(bb, same)
 	defOnly := add(r.global, only)
+	dyn := ip("10.96.10.4")
+	defDyn := add(r.global, dyn) // of a listen range
+	defDyn.dynamic = "10.96.10.0/24"
 	redIf := add(r.v.bgp, ifPeerKey("eth2")) // an interface neighbor in red
 	blueLL := add(bb, ip("fe80::2%eth2"))
 	for _, c := range []struct {
@@ -614,9 +617,23 @@ func TestIncomingConnectionStaysInItsVRF(t *testing.T) {
 		from netip.Addr
 		want *Peer
 	}{{"", same, def}, {"red", same, red}, {"blue", same, blue}, {"blue", only, defOnly}, {"red", ip("10.96.10.9"), nil},
-		{"red", ip("fe80::2%eth2"), redIf}, {"", ip("fe80::9%eth2"), redIf}, {"blue", ip("fe80::2%eth2"), blueLL}} {
-		if got := r.global.incomingPeer(t.Context(), c.dev, nil, c.from); got != c.want {
+		{"", dyn, defDyn}, {"red", dyn, nil}, // a range is not open to the VRFs
+		{"red", ip("fe80::2%eth2"), redIf}, {"blue", ip("fe80::2%eth2"), blueLL}} {
+		// on the default instance's socket
+		if _, got := r.global.peerOn(c.dev, c.from); got != c.want {
 			t.Errorf("connection from %s in %q: went to the wrong neighbor (%p, want %p)", c.from, c.dev, got, c.want)
 		}
+		// on the VRF's own
+		if v := r.m.lookup(c.dev); v != nil {
+			v.bgp.listenVia = r.global
+			if _, got := v.bgp.vrfPeer(c.from); got != c.want {
+				t.Errorf("connection from %s to the listener of %q: went to the wrong neighbor (%p, want %p)", c.from, c.dev, got, c.want)
+			}
+		}
+	}
+	// the default table's neighbor has a key, and the VRF's listener does not hold it
+	var l bgpListener
+	if err := l.verify(nil, only, lnKey{Password: "s"}, time.Now()); err == nil {
+		t.Error("an unsigned connection through a VRF was accepted for a neighbor with a key")
 	}
 }

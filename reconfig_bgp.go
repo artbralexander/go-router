@@ -206,6 +206,8 @@ func (b *BGP) reconfigure(cfg *BGPConfig, pol *routePolicy, policyChanged bool) 
 		}
 	}
 
+	b.syncKeys() // a peer group's key is the key of its listen ranges
+
 	// ---- routes this speaker originates
 	b.mu.Lock()
 	b.updateNetworks(&old, cfg, policyChanged)
@@ -313,7 +315,7 @@ func (b *BGP) updateAggregates(old, cfg *BGPConfig) {
 // addPeer starts a new neighbor on the running speaker.
 func (b *BGP) addPeer(p *Peer) error {
 	b.pmu.Lock()
-	ctx, ln := b.runCtx, b.ln
+	ctx := b.runCtx
 	// A listen range may have made a dynamic neighbor of this address: before it was
 	// configured, or when it reconnected while a change was replacing its peer. The
 	// configured neighbor takes its place.
@@ -327,20 +329,19 @@ func (b *BGP) addPeer(p *Peer) error {
 		b.pmu.Unlock()
 		return fmt.Errorf("neighbor %s already exists", p.name())
 	}
-	if ln != nil && p.cfg.TCPAO != nil && p.unnum == nil {
-		if err := listenerAO(ln, p.addr, p.cfg.TCPAO, false); err != nil {
-			b.pmu.Unlock()
-			return err
-		}
-	}
 	b.peers[p.addr] = p
 	b.pmu.Unlock()
-	b.log.Info("neighbor added", "peer", p.name(), "remote_as", p.cfg.RemoteAS)
-	if ln != nil && p.cfg.Password != "" && p.unnum == nil {
-		if err := listenerMD5(ln, p.addr, p.cfg.Password); err != nil {
-			b.log.Warn("tcp md5 key for incoming connections", "peer", p.name(), "err", err)
+	b.syncKeys()
+	if p.cfg.TCPAO != nil && p.unnum == nil {
+		if why := b.keyFailure(p.addr); why != "" {
+			b.pmu.Lock()
+			delete(b.peers, p.addr)
+			b.pmu.Unlock()
+			b.syncKeys()
+			return fmt.Errorf("neighbor %s: %s", p.name(), why)
 		}
 	}
+	b.log.Info("neighbor added", "peer", p.name(), "remote_as", p.cfg.RemoteAS)
 	if ctx == nil {
 		return nil // not running yet: Run starts it
 	}
@@ -352,7 +353,7 @@ func (b *BGP) addPeer(p *Peer) error {
 // including any kept for a graceful restart.
 func (b *BGP) removePeer(a netip.Addr) {
 	b.pmu.Lock()
-	p, ln := b.peers[a], b.ln
+	p := b.peers[a]
 	delete(b.peers, a)
 	b.pmu.Unlock()
 	if p == nil {
@@ -369,18 +370,9 @@ func (b *BGP) removePeer(a netip.Addr) {
 	for _, s := range sessions {
 		s.abort(notif(6, 3)) // Cease: peer de-configured
 	}
-	if ln != nil && p.cfg.Password != "" && p.unnum == nil {
-		if err := listenerMD5(ln, a, ""); err != nil {
-			b.log.Debug("remove tcp md5 key", "peer", peerName(a), "err", err)
-		}
-	}
+	b.syncKeys()
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if ln != nil && p.cfg.TCPAO != nil && p.unnum == nil {
-		if err := listenerAO(ln, p.addr, p.cfg.TCPAO, true); err != nil {
-			b.log.Warn("TCP-AO key removal failed", "peer", peerName(a), "error", err)
-		}
-	}
 	if st := b.stale[p]; st != nil {
 		st.timer.Stop()
 		delete(b.stale, p)

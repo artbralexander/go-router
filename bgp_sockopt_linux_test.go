@@ -15,7 +15,7 @@ import (
 // A listener with an MD5 key for 127.0.0.2 accepts only a client that signs its
 // segments with the same key.
 func TestTCPMD5Live(t *testing.T) {
-	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	ln, err := listenBGP(context.Background(), "127.0.0.1:0", "", false, nil) // not MPTCP
 	if err != nil {
 		t.Skip(err)
 	}
@@ -40,6 +40,7 @@ func TestTCPMD5Live(t *testing.T) {
 		d := net.Dialer{Timeout: 1500 * time.Millisecond, LocalAddr: &net.TCPAddr{IP: net.ParseIP("127.0.0.2")},
 			Control: bgpDialControl("", netip.MustParseAddr("127.0.0.1"), key, 0, 0)}
 		// the key on the dialing side is for the *listener's* address
+		d.SetMultipathTCP(false)
 		c, err := d.DialContext(context.Background(), "tcp4", ln.Addr().String())
 		if err == nil {
 			c.Close()

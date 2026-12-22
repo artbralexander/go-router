@@ -26,7 +26,7 @@ type BGP struct {
 	roas        roaTable
 	rpki        *rpkiMgr // caches (bgp_rpki_multi.go); set by Run
 	mdns        atomic.Pointer[mdnsRelay]
-	ln          net.Listener // the default instance's; guarded by pmu
+	lis         bgpListener // this instance's listening socket (bgp_listen.go)
 
 	redistKick chan struct{}
 	mesh       *wgMesh
@@ -67,25 +67,25 @@ type BGP struct {
 	// forwarded its prefix elsewhere when last asked (bgp_labels.go)
 	origFwd map[nlri]bool
 
-	// VRF instances: vrf names the VRF device sessions are bound to; they do
-	// not listen themselves (the default instance hands connections over).
+	// VRF instances: vrf names the VRF device sessions are bound to. listenVia is the
+	// default instance: they listen on its address, in their VRF, once it does.
 	vrf string
 	// onBest is called (with mu held) when an IPv4/IPv6 best path changes
 	// (VRF instances: export to VPN); onVPN when a VPNv4/VPNv6 or EVPN type-5
 	// best path changes (default instance: import into VRFs).
-	onBest func(n nlri, best *bgpPath)
-	onVPN  func(n nlri, best *bgpPath)
-	// acceptVRF finds the VRF peer for a connection the default instance accepted: vrf is
-	// the VRF it arrived in, "" when there is none or it is not known (connVRF).
-	acceptVRF func(vrf string, conn net.Conn, remote netip.Addr) *Peer
-
-	// interface neighbors (bgp_unnum.go): the kernel's side (nil: the real one), whether an
-	// interface has its own router advertisements, and the listener's keys. listenVia is
-	// the default instance, whose listener takes a VRF instance's connections.
-	nd        ndBackend
-	raServed  func(ifname string) bool
+	onBest    func(n nlri, best *bgpPath)
+	onVPN     func(n nlri, best *bgpPath)
 	listenVia *BGP
-	lnKeys    listenerKeys
+	// acceptVRF finds the neighbor (nil: none) of a connection the default instance
+	// accepted on a socket bound to device; ok reports whether that is in a VRF.
+	acceptVRF func(device string, remote netip.Addr) (p *Peer, ok bool)
+	// socks is, in the default instance, every open listener (bgp_listen.go)
+	socks openSockets
+
+	// interface neighbors (bgp_unnum.go): the kernel's side (nil: the real one) and whether
+	// an interface has its own router advertisements.
+	nd       ndBackend
+	raServed func(ifname string) bool
 
 	rtcRefs  map[uint64]int
 	rtcPeers int
@@ -246,119 +246,34 @@ func (b *BGP) Run(ctx context.Context) error {
 		}
 		go b.redistLoop(ctx)
 		go b.nextHopLoop(ctx)
+		if b.listenVia != nil {
+			go b.retryKeys(ctx)
+			b.listenVRF(ctx)
+		}
 		<-ctx.Done()
 		return nil
 	}
-	lc := net.ListenConfig{}
-	lc.SetMultipathTCP(false) // MPTCP sockets reject TCP MD5 keys
-	ln, err := lc.Listen(ctx, "tcp", b.cfg.Listen)
+	// the keys are on the socket before it listens
+	b.lis.mu.Lock()
+	err := b.lis.open(ctx, &b.socks, b.cfg.Listen, "", 0, b.wantKeys(), b.log)
+	ln := b.lis.ln
+	b.lis.mu.Unlock()
 	if err != nil {
 		return fmt.Errorf("bgp listen: %w", err)
 	}
 	b.log.Info("listening", "addr", b.cfg.Listen, "asn", b.cfg.ASN, "router_id", b.routerID)
 	go func() {
 		<-ctx.Done()
-		ln.Close()
+		b.lis.close("")
 	}()
-	b.pmu.Lock()
-	b.ln = ln // before the neighbors start: interface neighbors put their keys on it
-	b.pmu.Unlock()
-	for a, p := range b.peerMap() {
-		// an interface neighbor's keys follow its address (syncKey in bgp_unnum.go)
-		if k := p.cfg.TCPAO; k != nil && p.unnum == nil {
-			if err := listenerAO(ln, a, k, false); err != nil {
-				b.log.Warn("TCP-AO listener key failed", "peer", a, "error", err)
-			}
-		}
-		if p.cfg.Password != "" && p.unnum == nil {
-			if err := listenerMD5(ln, a, p.cfg.Password); err != nil {
-				b.log.Warn("tcp md5 key for incoming connections", "peer", a, "err", err)
-			}
-		}
+	b.syncKeys() // neighbors added since wantKeys
+	for _, p := range b.peerMap() {
 		b.startPeer(ctx, p)
 	}
 	go b.redistLoop(ctx)
 	go b.nextHopLoop(ctx)
-	var backoff time.Duration
-	for {
-		conn, err := ln.Accept()
-		if err != nil {
-			if ctx.Err() != nil {
-				return nil
-			}
-			// out of descriptors or memory: retry, but slower each time, as net/http does,
-			// instead of spinning on the error and filling the log
-			backoff = min(max(2*backoff, 5*time.Millisecond), time.Second)
-			if backoff == time.Second || backoff == 5*time.Millisecond {
-				b.log.Warn("accept", "err", err, "retry_in", backoff)
-			}
-			select {
-			case <-ctx.Done():
-				return nil
-			case <-time.After(backoff):
-			}
-			continue
-		}
-		backoff = 0
-		ra := conn.RemoteAddr().(*net.TCPAddr).AddrPort().Addr().Unmap()
-		p := b.incomingPeer(ctx, connVRF(conn), conn, ra)
-		if p == nil {
-			b.log.Info("rejecting connection from unconfigured peer", "addr", ra)
-			conn.Close()
-			continue
-		}
-		if p.quiet() {
-			why := "neighbor shut down"
-			if p.noFamily {
-				why = "neighbor not active in any address family"
-			} else if !p.cfg.Shutdown {
-				why = "neighbor held off (flapping or maximum-prefix)"
-			}
-			b.log.Info("rejecting connection: "+why, "addr", ra)
-			conn.Close()
-			continue
-		}
-		if p.unnum != nil {
-			if err := p.admit(ra, time.Now()); err != nil {
-				b.log.Info("rejecting connection to an interface neighbor", "peer", p.name(), "addr", ra, "reason", err)
-				conn.Close()
-				continue
-			}
-		}
-		if ttl, minTTL := bgpTTLs(&p.cfg); ttl != 0 || minTTL != 0 {
-			if err := connTTLs(conn, ttl, minTTL); err != nil {
-				b.log.Warn("ttl settings on incoming connection", "peer", ra, "err", err)
-			}
-		}
-		go p.handleConn(conn, false)
-	}
-}
-
-// incomingPeer finds the neighbor a connection from ra belongs to. A connection that
-// arrived in a VRF goes to that VRF's neighbor, whatever other tables have a neighbor
-// with the same address. The default instance's neighbor takes it only when the VRF has
-// none: it may be reached through a VRF ("nexthop-vrf").
-func (b *BGP) incomingPeer(ctx context.Context, vrf string, conn net.Conn, ra netip.Addr) *Peer {
-	b.pmu.RLock()
-	inVRF := b.acceptVRF
-	b.pmu.RUnlock()
-	if vrf != "" && inVRF != nil {
-		if p := inVRF(vrf, conn, ra); p != nil {
-			return p
-		}
-	}
-	if p := b.peerAt(ra); p != nil {
-		return p
-	}
-	if p := b.ifPeer(ra); p != nil {
-		return p
-	}
-	if p := b.dynamicPeer(ctx, ra); p != nil {
-		return p
-	}
-	if vrf == "" && inVRF != nil {
-		return inVRF("", conn, ra)
-	}
+	go b.retryKeys(ctx)
+	b.serve(ctx, &b.lis, ln, b.findPeer)
 	return nil
 }
 
@@ -695,7 +610,6 @@ func (p *Peer) run(ctx context.Context) {
 	}()
 	if p.unnum != nil {
 		go p.discover(ctx)
-		defer p.syncKey(netip.Addr{})
 	}
 	var bfd unnumBFD
 	defer bfd.stop()

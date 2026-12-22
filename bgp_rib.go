@@ -1399,14 +1399,16 @@ type BGPNeighborStatus struct {
 	Malformed uint64 `json:"malformed_updates,omitempty"`
 	Discarded uint64 `json:"discarded_attributes,omitempty"`
 	// routes not advertised because their attributes do not fit in a message
-	Oversize     uint64            `json:"oversize_routes,omitempty"`
-	LastError    string            `json:"last_error,omitempty"`
-	Description  string            `json:"description,omitempty"`
-	Configured   []string          `json:"configured_families,omitempty"`
-	SoftIn       bool              `json:"soft_reconfiguration_inbound,omitempty"`
-	AdjIn        map[string]int    `json:"prefixes_stored,omitempty"` // pre-policy, with soft-reconfiguration
-	RouteRefresh bool              `json:"route_refresh,omitempty"`
-	AddPath      map[string]string `json:"addpath,omitempty"` // family -> "RX", "TX" or "RX and TX" (negotiated)
+	Oversize  uint64 `json:"oversize_routes,omitempty"`
+	LastError string `json:"last_error,omitempty"`
+	// InboundRefused is why connections the neighbor opens cannot be verified, with a key
+	InboundRefused string            `json:"inbound_refused,omitempty"`
+	Description    string            `json:"description,omitempty"`
+	Configured     []string          `json:"configured_families,omitempty"`
+	SoftIn         bool              `json:"soft_reconfiguration_inbound,omitempty"`
+	AdjIn          map[string]int    `json:"prefixes_stored,omitempty"` // pre-policy, with soft-reconfiguration
+	RouteRefresh   bool              `json:"route_refresh,omitempty"`
+	AddPath        map[string]string `json:"addpath,omitempty"` // family -> "RX", "TX" or "RX and TX" (negotiated)
 	// GR is the graceful restart state with this neighbor (bgp_grrestart.go)
 	GR *BGPNeighborGR `json:"graceful_restart,omitempty"`
 	// peer templates the neighbor inherits (bgp_template.go)
@@ -1491,6 +1493,7 @@ func (b *BGP) NeighborStatus() []BGPNeighborStatus {
 	b.mu.Unlock()
 	var out []BGPNeighborStatus
 	for _, p := range b.peerMap() {
+		refused := b.inboundProblem(p) // bgp_listen.go
 		p.mu.Lock()
 		st := BGPNeighborStatus{
 			Address: p.name(), RemoteAS: p.remoteAS(), State: p.state, Type: "ebgp",
@@ -1535,7 +1538,7 @@ func (b *BGP) NeighborStatus() []BGPNeighborStatus {
 				st.PfxRcvd = map[string]int{}
 			}
 		}
-		st.Unnumbered = p.unnumStatus()
+		st.Unnumbered, st.InboundRefused = p.unnumStatus(), refused
 		st.GR = grs[p]
 		st.InheritSession, st.InheritPolicy = p.cfg.InheritSession, p.cfg.InheritPolicy // bgp_template.go
 		if st.GR == nil && b.cfg.GracefulRestart && !p.cfg.GracefulRestartDisable {

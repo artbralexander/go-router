@@ -11,7 +11,6 @@ import (
 	"net"
 	"net/netip"
 	"os"
-	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -824,7 +823,7 @@ func bgpDialControl(vrf string, peer netip.Addr, password string, ttl, minTTL in
 				}
 			}
 			if k != nil {
-				if serr = setTCPAO(f, peer, k, v6, false); serr != nil {
+				if serr = setTCPAO(f, hostPrefix(peer), k, v6, false); serr != nil {
 					return
 				}
 			}
@@ -837,26 +836,20 @@ func bgpDialControl(vrf string, peer netip.Addr, password string, ttl, minTTL in
 	}
 }
 
-// listenerMD5 installs an MD5 key for a peer on the listening socket.
+func getsockoptBytes(fd, level, opt int, b []byte) (int, error) {
+	n := uint32(len(b))
+	_, _, e := syscall.Syscall6(syscall.SYS_GETSOCKOPT, uintptr(fd), uintptr(level), uintptr(opt),
+		uintptr(unsafe.Pointer(&b[0])), uintptr(unsafe.Pointer(&n)), 0)
+	if e != 0 {
+		return 0, e
+	}
+	return int(n), nil
+}
+
+// listenerMD5 installs an MD5 key for a peer on the listening socket; an empty password
+// removes it.
 func listenerMD5(ln net.Listener, peer netip.Addr, password string) error {
-	tl, ok := ln.(*net.TCPListener)
-	if !ok {
-		return errors.New("not a TCP listener")
-	}
-	rc, err := tl.SyscallConn()
-	if err != nil {
-		return err
-	}
-	v6 := tl.Addr().(*net.TCPAddr).IP.To4() == nil
-	b, err := tcpMD5Sig(peer, password, v6)
-	if err != nil {
-		return err
-	}
-	var serr error
-	if err := rc.Control(func(fd uintptr) { serr = setsockoptBytes(int(fd), syscall.IPPROTO_TCP, tcpMD5SigOpt, b) }); err != nil {
-		return err
-	}
-	return serr
+	return listenerKeySetter(ln)(hostPrefix(peer), lnKey{Password: password}, password == "")
 }
 
 // connTTLs applies TTL settings to an accepted connection.
@@ -899,29 +892,6 @@ func listenDHCP6Server(info *ifaceInfo) (net.PacketConn, error) {
 		return nil, err
 	}
 	return conn, nil
-}
-
-// connDevice is the device an accepted connection is bound to, "" for none: the kernel
-// binds a connection that arrived in a VRF to the VRF device (tcp_l3mdev_accept).
-func connDevice(conn net.Conn) string {
-	sc, ok := conn.(syscall.Conn)
-	if !ok {
-		return ""
-	}
-	rc, err := sc.SyscallConn()
-	if err != nil {
-		return ""
-	}
-	name := ""
-	_ = rc.Control(func(fd uintptr) {
-		var buf [syscall.IFNAMSIZ]byte
-		n := uint32(len(buf))
-		if _, _, e := syscall.Syscall6(syscall.SYS_GETSOCKOPT, fd, syscall.SOL_SOCKET, syscall.SO_BINDTODEVICE,
-			uintptr(unsafe.Pointer(&buf[0])), uintptr(unsafe.Pointer(&n)), 0); e == 0 {
-			name = strings.TrimRight(string(buf[:min(n, uint32(len(buf)))]), "\x00")
-		}
-	})
-	return name
 }
 
 // isVRFDevice reports whether name is a kernel VRF device. sysfs does not say,

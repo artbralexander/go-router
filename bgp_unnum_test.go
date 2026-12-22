@@ -455,41 +455,6 @@ func TestUnnumberedAdmit(t *testing.T) {
 	if b.ifPeer(ip("fe80::2%eth1")) != p || b.ifPeer(ip("fe80::2%eth2")) != nil || b.ifPeer(ip("fe80::2")) != nil || b.ifPeer(ip("192.0.2.2")) != nil {
 		t.Fatal("a connection belongs to the interface it arrived on")
 	}
-
-	_, p, _ = unnumPeer(t, NeighborConfig{Password: "k"})
-	p.discoverStep(now)
-	if err := p.admit(ip("fe80::2%eth1"), now); err != errKeyWait {
-		t.Fatalf("accepted without the key on the listener: %v", err)
-	}
-	p.unnum.keyed, p.unnum.keyedAt = ip("fe80::2"), now
-	if err := p.admit(ip("fe80::2%eth1"), now.Add(100*time.Millisecond)); err != errKeyWait {
-		t.Fatalf("accepted what may have connected before the key: %v", err)
-	}
-	if err := p.admit(ip("fe80::2%eth1"), now.Add(2*time.Second)); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func TestListenerKeysShared(t *testing.T) {
-	k := &listenerKeys{held: map[netip.Addr]*heldKey{}}
-	mk := func(pw string) *Peer { return &Peer{cfg: NeighborConfig{Password: pw}} }
-	a, b, c := mk("x"), mk("x"), mk("y")
-	k.held[ip("fe80::2")] = &heldKey{password: "x", users: map[*Peer]bool{a: true}}
-	if err := k.acquire(nil, ip("fe80::2"), b); err != nil {
-		t.Fatal(err)
-	}
-	if k.acquire(nil, ip("fe80::2"), c) == nil {
-		t.Fatal("two keys for one address")
-	}
-	k.release(nil, ip("fe80::2"), a)
-	k.release(nil, ip("fe80::2"), c) // holds nothing
-	if k.held[ip("fe80::2")] == nil {
-		t.Fatal("removed while in use")
-	}
-	k.release(nil, ip("fe80::2"), b)
-	if len(k.held) != 0 {
-		t.Fatal("left behind")
-	}
 }
 
 // ---------------------------------------------------------------- next hops

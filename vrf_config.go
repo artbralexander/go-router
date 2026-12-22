@@ -222,9 +222,6 @@ func (c *Config) validateVRFs() error {
 				if n.RemoteAS != 0 && n.RemoteASType != "" {
 					return fmt.Errorf("%s: remote_as and remote_as_type are mutually exclusive", where)
 				}
-				if n.TCPAO != nil {
-					return fmt.Errorf("%s: TCP-AO requires a global peer", where)
-				}
 				if err := checkNeighbor(where, *n); err != nil {
 					return err
 				}

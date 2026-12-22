@@ -34,10 +34,15 @@ func (k *TCPAOConfig) validate() error {
 // 8-byte aligned. The prefix is the unmapped peer width on dual-stack
 // sockets too. Do not set current or rnext on a listener.
 func tcpAOKey(peer netip.Addr, k *TCPAOConfig, v6, remove bool) ([]byte, error) {
+	return tcpAOPrefix(hostPrefix(peer), k, v6, remove)
+}
+
+// tcpAOPrefix is tcpAOKey for an address or a range of addresses.
+func tcpAOPrefix(p netip.Prefix, k *TCPAOConfig, v6, remove bool) ([]byte, error) {
 	if e := k.validate(); e != nil {
 		return nil, e
 	}
-	peer = peer.Unmap()
+	peer := p.Addr()
 	if !peer.IsValid() || !v6 && peer.Is6() {
 		return nil, fmt.Errorf("invalid TCP-AO peer address")
 	}
@@ -54,7 +59,7 @@ func tcpAOKey(peer netip.Addr, k *TCPAOConfig, v6, remove bool) ([]byte, error) 
 		binary.NativeEndian.PutUint16(b, 2)
 		copy(b[4:], peer.AsSlice())
 	}
-	b[off], b[off+1], b[off+2] = byte(peer.BitLen()), k.SendID, k.ReceiveID
+	b[off], b[off+1], b[off+2] = byte(p.Bits()), k.SendID, k.ReceiveID
 	if !remove {
 		copy(b[128:], k.algorithm())
 		b[205], b[207] = 12, byte(len(k.Key))

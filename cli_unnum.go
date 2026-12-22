@@ -32,9 +32,6 @@ func (c *cliCtx) showUnnumbered(u *UnnumberedStatus) {
 	if u.Problem != "" {
 		fmt.Fprintf(c.out, "    %s\n", u.Problem)
 	}
-	if u.NoKeyedIn {
-		fmt.Fprintln(c.out, "    Incoming connections are refused: another neighbor with this address has a different key")
-	}
 	if u.Local != "" {
 		if u.ExtendNH {
 			fmt.Fprintln(c.out, "    Extended next hop (IPv4 over IPv6): negotiated")

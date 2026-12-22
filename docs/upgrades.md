@@ -266,3 +266,24 @@ Now every copy has its own listener.
   `show dns` and the log name them.
 - Nothing is translated at load time: whether an entry should serve other VRFs cannot be
   told from the old configuration, and doing it unasked could show internal names to guests.
+
+### Keys of neighbors in VRFs and listen ranges
+
+**Changed after 0.3.0 (security fix).** `password` on a neighbor in a VRF, or in the peer
+group of a `bgp listen range`, now also protects the sessions the *neighbor* opens. Up to
+0.3.0 only sessions this router opened were signed: an unsigned session from the neighbor's
+address was accepted, and a correctly signed one was dropped. See
+[session protection](routing.md#session-protection).
+
+- Nothing is translated: the configuration lines are the same and still load.
+- **Check before upgrading:** a neighbor with `password` here whose own side has none, or
+  another one, may have worked through this gap. After the upgrade its sessions are
+  refused. Compare the keys, or remove `password` on both sides.
+- Removing a `password` from a running router now removes the key from the listening socket
+  too. Before, the neighbor's unsigned connections stayed blocked until a restart.
+- A connection that arrives in a VRF goes to that VRF's neighbor. Before, a neighbor with
+  the same address in the default table or another VRF could get it. Only when the VRF has
+  no such neighbor does a configured one of the default table take it, as before (it may be
+  reached through the VRF); not when it has a key, nor for a listen range.
+- `tcp-ao` is accepted on neighbors in VRFs.
+- BGP listens on a socket per VRF, which other programs on the host now find in use.

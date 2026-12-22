@@ -404,54 +404,24 @@ func (m *VRFs) unrefRMAC(v *VRF, ir importedRoute) {
 
 // ---------------------------------------------------------------- sessions
 
-// accept finds the VRF BGP peer for a connection the default instance accepted
-// (with net.ipv4.tcp_l3mdev_accept=1): in "in", the VRF the connection arrived in, or, when
-// that is not known (""), the VRF owning the local address. Two VRFs may have the same
-// addresses, so the address is only the second choice.
-func (m *VRFs) accept(in string, conn net.Conn, remote netip.Addr) *Peer {
-	if v := m.lookup(in); in != "" && v != nil {
-		if v.bgp == nil {
-			return nil
-		}
-		if p := v.bgp.ifPeer(remote); p != nil { // an interface neighbor (bgp_unnum.go)
-			return p
-		}
-		return v.bgp.peerAt(remote)
+// accept finds the neighbor of a connection the default instance accepted on a socket
+// bound to device: its VRF decides, since addresses may repeat in other VRFs. It gets
+// there when the VRF's own listener is not open, and for link-local addresses on kernels
+// that do not match them with a socket bound to the VRF.
+func (m *VRFs) accept(device string, remote netip.Addr) (*Peer, bool) {
+	if device == "" {
+		return nil, false
 	}
-	if remote.IsLinkLocalUnicast() {
-		for _, v := range m.list() {
-			if v.bgp != nil {
-				if p := v.bgp.ifPeer(remote); p != nil {
-					return p
-				}
-			}
+	v := m.lookup(device)
+	if v == nil {
+		if v = m.lookup(ifaceMaster(device)); v == nil {
+			return nil, false
 		}
 	}
-	local := conn.LocalAddr().(*net.TCPAddr).AddrPort().Addr().Unmap()
-	vrf := ""
-	if ifs, err := net.Interfaces(); err == nil {
-		for _, ifc := range ifs {
-			addrs, _ := ifc.Addrs()
-			for _, a := range addrs {
-				if ipn, ok := a.(*net.IPNet); ok {
-					if ip, ok := netip.AddrFromSlice(ipn.IP); ok && ip.Unmap() == local {
-						vrf = ifaceMaster(ifc.Name)
-						if isVRF := m.lookup(ifc.Name) != nil; isVRF {
-							vrf = ifc.Name
-						}
-					}
-				}
-			}
-		}
+	if v.bgp == nil {
+		return nil, true
 	}
-	for _, v := range m.list() {
-		if v.bgp != nil && (vrf == "" || v.name == vrf) {
-			if p := v.bgp.peerAt(remote); p != nil {
-				return p
-			}
-		}
-	}
-	return nil
+	return v.bgp.neighborAt(remote), true
 }
 
 // ---------------------------------------------------------------- VRF FIB

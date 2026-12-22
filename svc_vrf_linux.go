@@ -20,9 +20,6 @@ type svcConn struct {
 	dev string
 }
 
-// soReusePort is SO_REUSEPORT, which package syscall does not have on every port.
-const soReusePort = 0xf
-
 // reusePort lets listeners of the forwarder for one address in several tables coexist:
 // the kernel refuses an unbound socket and one bound to a VRF on the same address and
 // port without it, and with it prefers the bound one for packets of that VRF.
@@ -40,32 +37,6 @@ func reusePort(dev string) func(network, address string, c syscall.RawConn) erro
 		return serr
 	}
 }
-
-// connVRF is the VRF a connection arrived in: with tcp_l3mdev_accept the kernel binds
-// a connection accepted by an unbound listener to the VRF device.
-func connVRF(c net.Conn) string {
-	sc, ok := c.(syscall.Conn)
-	if !ok {
-		return ""
-	}
-	raw, err := sc.SyscallConn()
-	if err != nil {
-		return ""
-	}
-	idx := 0
-	_ = raw.Control(func(fd uintptr) {
-		if v, err := syscall.GetsockoptInt(int(fd), syscall.SOL_SOCKET, soBindToIfindex); err == nil {
-			idx = v
-		}
-	})
-	if idx == 0 {
-		return ""
-	}
-	_, name := svcMasters.vrfOf(idx)
-	return name
-}
-
-const soBindToIfindex = 62 // SO_BINDTOIFINDEX (Linux 5.0)
 
 // listenSvcUDP opens a socket on an address, or on every address of a family. share
 // allows other listeners on the same address (reusePort).

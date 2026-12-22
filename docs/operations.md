@@ -809,6 +809,20 @@ that restarts or changes its address, a third router on the link, configuration 
 that leave the other sessions alone, and that a plain host on such a link gets no default
 route. `KEEP=1` leaves the containers up. `lab/vpp/verify.sh` has the check on VPP.
 
+## BGP keys lab
+
+`bash lab/bgp-keys/verify.sh` (in the private daemon, after `docker compose build`; about 6
+minutes) checks [session protection](routing.md#session-protection) against FRR 10.2.1: one
+neighbor address in the default table and in two VRFs, IPv4 and IPv6, each with its own MD5
+key, first with FRR opening every session and then this router; wrong keys, another VRF's
+key and no key; live password changes in one VRF; a listen range; and two unnumbered links
+with one link-local address and two keys. `KEEP=1` leaves the containers up.
+
+`bash lab/bgp-keys/ao-vm.sh` (run inside the private daemon) boots a kernel with
+TCP-AO under QEMU and runs the socket tests with TCP-AO and MD5 on it. The same tests with
+MD5 only run in any privileged container with `iproute2`: `KEYS_KERNEL=1 go test -count=1
+-run TestBGPKeys .`
+
 ## VPP dataplane
 
 With `dataplane vpp` ([vpp.md](vpp.md)) VPP forwards for its ports, and bgprouter writes
@@ -1117,7 +1131,7 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | A BGP neighbor connects from another address than the group's `update-source` | The address is of the other family, so it does not apply to this neighbor (log: `update-source is an address of the other family: ignored`). Name an interface that has both families, or set `update-source` on the neighbor. Before this release such a neighbor could not connect at all (`no suitable address found`): it came up only when the other side connected. |
 | `rejecting connection: neighbor not active in any address family` | The neighbor (or its peer group) has no `activate` in any address family, for example after `no neighbor GROUP activate`. `show ip bgp neighbors` says `Idle`, `not active in any address family`. |
 | An interface lost its address after `vrf forwarding` | Intended, as on IOS. Enter `ip address` and `ipv6 address` again inside the interface block. |
-| A BGP peer behind an interface in a VRF never establishes | `sysctl net.ipv4.tcp_l3mdev_accept` must be 1. The router sets it for a `nexthop-vrf` static route, but cannot in a container with a read-only `/proc/sys`. |
+| A BGP peer behind an interface in a VRF never establishes | `show control-plane host open-ports` must list port 179 with the VRF as its device: BGP listens there once the VRF device exists. An interface neighbor without a key may also need `sysctl net.ipv4.tcp_l3mdev_accept` 1; the router sets it, but cannot in a container with a read-only `/proc/sys`. |
 | An interface static route is missing from `show ip route` | The interface must exist and be up, and with `nexthop-vrf` it must be in that VRF (`show vrf`; the log says `static route not installed`). The router looks again every two seconds. |
 | WireGuard `latest handshake: never` | Traffic must flow first, or set `persistent-keepalive`. Check the peer has our public key from `show crypto key wireguard`, the preshared keys match, the `endpoint` is right and UDP `listen-port` gets through. Both routers' clocks must not go backwards. |
 | WireGuard handshakes but no traffic | The source and destination must be inside the peer's `allowed-ips` on each end, and a subnet behind a peer needs an `ip route` ([wireguard.md](wireguard.md#routes)). |
@@ -1151,7 +1165,8 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | An unnumbered neighbor says `interface eth1 is down`, `does not exist` or `has no IPv6 link-local address` | `show ipv6 interface eth1`. The interface must be up with IPv6 enabled (`net.ipv6.conf.eth1.disable_ipv6` 0). On a tunnel without a link-local address use a numbered neighbor. |
 | An unnumbered neighbor says `2 routers on eth1 (...)` | Two routers send router advertisements on the link and the router will not guess. Take the other one off the segment (or its advertisements), or use neighbors with addresses. After a neighbor was replaced, the old address goes by itself within 25 s. |
 | An unnumbered neighbor is up but there are no IPv4 routes | `show bgp neighbors eth1`: `Extended next hop` must be negotiated. The other end must offer it (FRR does for interface neighbors). `show bgp neighbors` must also list IPv4 unicast as negotiated. |
-| An unnumbered neighbor with a password: `Incoming connections are refused: another neighbor with this address has a different key` | Two links lead to neighbors with one link-local address and different keys. Use the same key on both, or give the neighbors different link-local addresses. The session this router opens still works. |
+| A neighbor with a password or TCP-AO connects but is dropped or logged as `rejecting connection ... reason="it is not signed with the neighbor's key"` | The two ends do not have the same key. Up to 0.3.0 a VRF neighbor or a listen range accepted sessions without one ([upgrades.md](upgrades.md#keys-of-neighbors-in-vrfs-and-listen-ranges)): set the key on the neighbor, or remove `password` here. On Linux `nstat -az TcpExtTCPMD5NotFound TcpExtTCPMD5Unexpected TcpExtTCPMD5Failure` counts unsigned, unexpectedly signed and wrongly signed segments. |
+| `show bgp neighbors`: `Incoming connections are refused: REASON` | The router cannot check the neighbor's signature, so it accepts nothing from it; the session comes up only if this router can connect. `option memory is used up`: raise `sysctl net.core.optmem_max`; the router tries again every 10 s. `the VRF device does not exist`: `show vrf`. `address already in use`: another program listens on the port in that VRF (`show control-plane host open-ports`). `protocol not available`: the kernel has no TCP-AO or TCP MD5. `another neighbor with this address has a different key`: two neighbors are configured with one link-local address on different links; use `neighbor IFNAME interface`. |
 | BGP session flaps with "UPDATE Message Error" | The peer's log says which attribute it rejected. Check the families both sides activate. |
 | `session flapping, holding off` (WARN, with `for` and `flaps`) | A session ended in an error less than 60 s after it came up. The neighbor is held idle, refusing connections both ways, for 1 s, then 2, 4, ... up to 2 minutes at each further flap (RFC 4271 peer oscillation damping). A Cease (shutdown, clear, configuration change) or a session that stayed up 60 s resets the count. Fix the error in the preceding `session down` line; `show ip bgp neighbors` shows it as the last error. |
 | `LDP is not running: cannot use transport address` | No interface has the LSR ID (by default the router ID). Configure it, for example on `lo` ([mpls.md](mpls.md)). LDP starts by itself. |
@@ -1532,4 +1547,4 @@ Reserve clsact ingress preference 49150 and handle 0x464c for this program. A no
 |---|---|---|
 | TCP-AO listener key failed, protocol unavailable, or connection timeouts | Verify Linux CONFIG_TCP_AO, algorithm support and reciprocal key IDs | Use a kernel built with AO. Check the far-end key, source address and both IDs. Authentication failure can look like silent TCP loss. |
 
-The stock Alpine VM kernel may omit AO. Verify kernel support before rollout. To require signed IPv4 and IPv6 sockets, wrong-key rejection, unsigned rejection and a live BGP route in tests, run `AO_KERNEL=1 go test -count=1 -run TCPAO .` on the target kernel. Without that variable the socket test can skip unsupported kernels.
+The stock Alpine VM kernel may omit AO. Verify kernel support before rollout. To require signed IPv4 and IPv6 sockets, wrong-key rejection, unsigned rejection and a live BGP route in tests, run `AO_KERNEL=1 go test -count=1 -run 'TCPAO|TestBGPKeys' .` as root on the target kernel (`lab/bgp-keys/ao-vm.sh` does it on Fedora's). Without that variable the socket test can skip unsupported kernels.
