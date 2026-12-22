@@ -220,7 +220,9 @@ fi
 
 # ---------------------------------------------------------------- every algorithm
 if want suites; then
-  r1cfg 4 >/tmp/suites.cfg; fresh </tmp/suites.cfg
+  r1cfg 4 >/tmp/suites.cfg
+  # the MODP groups are not in the built-in proposals
+  sed 's/^crypto ikev2 keyring KEYS/crypto ikev2 proposal ALL\n encryption aes-gcm-256 aes-gcm-128 aes-cbc-256 aes-cbc-128\n integrity sha512 sha384 sha256\n prf sha512 sha384 sha256\n group 20 31 19 21 16 15 14\n!\ncrypto ikev2 policy ALL\n proposal ALL\n!\n&/' /tmp/suites.cfg | fresh
   n=0 bad_=0
   tryone() { # ROLE: with the proposals in IKEP and ESPP
     n=$((n + 1)); down
@@ -250,6 +252,10 @@ if want suites; then
   ESPP=aes256gcm16
   IKEP=aes256-sha1-modp1024; ssconf; down
   if init >/tmp/init.out 2>&1; then bad "SHA-1 and MODP 1024 are refused"; else ok "SHA-1 and MODP 1024 are refused"; fi
+  IKEP=aes256gcm16-prfsha256-modp2048; ssconf; down
+  if init >/tmp/init.out 2>&1; then bad "MODP 2048 is refused without a proposal that names it"; else ok "MODP 2048 is refused without a proposal that names it"; fi
+  IKEP=aes256gcm16-prfsha256-x25519; ssconf; down
+  check "the built-in proposals take x25519" init
   IKEP=aes256gcm16-prfsha384-ecp384
 fi
 
