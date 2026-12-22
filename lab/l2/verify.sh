@@ -85,8 +85,83 @@ check "protected ports: h1 and h2 can no longer talk" sh -c "docker exec $L bgpr
 check "removing 'switchport protected' restores it" sh -c "docker exec $L bgprouter cli -c 'configure terminal' -c 'interface p1' -c 'no switchport protected' -c 'exit' -c 'interface p2' -c 'no switchport protected' -c 'end' && sleep 8 && docker exec $L ip netns exec h1 ping -c3 -W2 10.10.0.12"
 check "the change was not saved (config files untouched, needs write memory)" sh -c "! docker exec $L cat /lab/dut.cfg | grep -q protected"
 
+echo "== ports that are deleted and recreated =="
+# the kernel forgets bridge, VLANs and settings with the device: the router puts them back
+idx() { docker exec $L cat "/sys/class/net/$1/ifindex"; }
+master() { docker exec $L sh -c "basename \$(readlink /sys/class/net/$1/master) 2>/dev/null"; }
+in_master() { [ "$(master "$1")" = "$2" ]; }
+vlans() { docker exec $L bridge vlan show dev "$1" | tr -s '[:space:]' ' '; } # one line
+replug() { # HOST PORT ADDR GW [ip link options]: like host() in start.sh
+  docker exec $L sh -c "ip link del $2; ip link add $2 $5 type veth peer name eth0 netns $1 && ip link set $2 up &&
+    ip -n $1 addr add $3 dev eth0 && ip -n $1 link set eth0 up && ip -n $1 route add default via $4"
+}
+docker exec $L bgprouter cli -c 'configure terminal' -c 'interface p1' -c 'switchport protected' -c 'end' >/dev/null
+sleep 3
+before=$(vlans p1) old=$(idx p1)
+# traffic between two other ports must not notice
+docker exec $L ip netns exec h2 ping -q -i 0.1 -c 150 -W1 10.10.0.16 > /tmp/l2-others.$$ 2>&1 & others=$!
+sleep 1
+replug h1 p1 10.10.0.11/24 10.10.0.1
+wait_for 12 "access port p1 is back in sw0" in_master p1 sw0
+check "it is a new device" [ "$(idx p1)" != "$old" ]
+check "its VLANs are as before ($before)" [ "$(vlans p1)" = "$before" ]
+check "it is protected, as before" sh -c "docker exec $L bridge -d link show dev p1 | grep -q 'isolated on'"
+wait_for 30 "h1 reaches its gateway" ping1 h1 10.10.0.1
+wait $others
+echo "  ----  $(grep loss /tmp/l2-others.$$)"
+check "traffic between other ports lost nothing" grep -q ' 0% packet loss' /tmp/l2-others.$$
+rm -f /tmp/l2-others.$$
+docker exec $L bgprouter cli -c 'configure terminal' -c 'interface p1' -c 'no switchport protected' -c 'end' >/dev/null
+
+before=$(vlans t1)
+docker exec $L sh -c 'ip link del t1; ip link add t1 type veth peer name t1b netns sw2; ip link set t1 up; ip -n sw2 link set t1b up'
+wait_for 12 "trunk t1 is back in sw0" in_master t1 sw0
+check "with its VLANs ($before)" [ "$(vlans t1)" = "$before" ]
+wait_for 12 "the other switch took its end back, too" sh -c "docker exec $L ip -n sw2 link show t1b | grep -q 'master sw0'"
+wait_for 60 "h1 -> h4 across the trunks" ping1 h1 10.10.0.14
+wait_for 60 "one blocking port on sw2 again" sh -c "[ \$(docker exec $L ip netns exec sw2 bgprouter cli -a /run/bgprouter-sw2/api.sock -c 'show spanning-tree' | grep -c BLK) = 1 ]"
+wait_for 30 "LLDP on the new trunk device sees sw2" sh -c "docker exec $L bgprouter cli -c 'show lldp neighbors' | grep sw2 | grep -q t1"
+
+docker exec $L sh -c 'ip link del l1; ip link add l1 type veth peer name l1b netns sw3'
+wait_for 12 "port-channel member l1 is back in po1" in_master l1 po1
+wait_for 60 "and bundled (LACP)" sh -c "docker exec $L bgprouter cli -c 'show etherchannel summary' | grep -q 'l1(P)'"
+docker exec $L ip link set l2 down
+wait_for 30 "it carries the traffic alone: h1 -> h6" ping1 h1 10.10.0.16
+docker exec $L ip link set l2 up
+
+replug hb1 b1 10.50.0.21/24 10.50.0.1
+wait_for 12 "bridge-group port b1 is back in bg1" in_master b1 bg1
+wait_for 60 "hb1 -> hb2" ping1 hb1 10.50.0.22
+
+# a subinterface is deleted with the device under it
+mkv() { docker exec $L sh -c 'ip netns add hv 2>/dev/null; ip link add v1 type veth peer name eth0 netns hv; ip link set v1 up; ip -n hv link set eth0 up
+  ip -n hv link add link eth0 name eth0.70 type vlan id 70; ip -n hv addr add 10.50.0.23/24 dev eth0.70; ip -n hv link set eth0.70 up'; }
+mkv
+docker exec $L bgprouter cli -c 'configure terminal' -c 'interface v1.70' -c 'encapsulation dot1q 70' -c 'bridge-group 1' -c 'end' >/dev/null
+wait_for 60 "a subinterface as bridge-group port: hv -> hb2" ping1 hv 10.50.0.22
+docker exec $L ip link del v1; mkv
+wait_for 12 "the port under it recreated: v1.70 is back in bg1" in_master v1.70 bg1
+wait_for 60 "hv -> hb2" ping1 hv 10.50.0.22
+docker exec $L bgprouter cli -c 'configure terminal' -c 'no interface v1.70' -c 'end' >/dev/null
+
+# somebody else's use of the new device is respected until the next configuration change
+docker exec $L ip link add br-lab type bridge
+replug h2 p2 10.10.0.12/24 10.10.0.1 "master br-lab"
+sleep 8
+check "a new p2 that somebody put into br-lab stays there" in_master p2 br-lab
+check "and the log says so" sh -c "docker logs $L 2>&1 | grep -q 'in use elsewhere.*interface=p2 master=br-lab configured=sw0'"
+docker exec $L bgprouter cli -c 'configure terminal' -c 'interface x1' -c 'description changed' -c 'end' >/dev/null
+wait_for 12 "the next configuration change puts it back into sw0" in_master p2 sw0
+wait_for 30 "h2 -> h1" ping1 h2 10.10.0.11
+docker exec $L ip link set p2 nomaster
+sleep 8
+check "a port taken out by hand stays out" in_master p2 ""
+docker exec $L bgprouter cli -c 'configure terminal' -c 'interface x1' -c 'no description' -c 'end' >/dev/null
+wait_for 12 "until the next configuration change" in_master p2 sw0
+docker exec $L ip link del br-lab
+
 echo "== logs =="
-check "DUT log: no unexpected warnings or errors" sh -c "! docker logs $L 2>&1 | grep -E 'level=(ERROR|WARN)' | grep -vE 'sysctl|ssh server|layer 2 command failed.*(mstpctl|rc-service)|bfd|session down|configuration archive: revisions are not being written'"
+check "DUT log: no unexpected warnings or errors" sh -c "! docker logs $L 2>&1 | grep -E 'level=(ERROR|WARN)' | grep -vE 'sysctl|ssh server|layer 2 command failed.*(mstpctl|rc-service)|bfd|session down|configuration archive: revisions are not being written|layer 2 port is in use elsewhere'"
 check "sw2 log: no errors" sh -c "! docker exec $L cat /var/log/lab/sw2.log | grep -E 'level=(ERROR)'"
 check "sw3 log: no errors" sh -c "! docker exec $L cat /var/log/lab/sw3.log | grep -E 'level=(ERROR)'"
 check "no crash anywhere" sh -c "! docker logs $L 2>&1 | grep -iE 'panic|goroutine [0-9]+ \[|SIGSEGV'"

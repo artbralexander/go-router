@@ -177,6 +177,15 @@ for dm in zebra bgpd; do
   ip netns exec unnum /usr/lib/frr/$dm -d -N unnum -i /run/unnum/$dm.pid --vty_socket /run/unnum -z /run/unnum/zserv.api -f /run/unnum/frr.conf 2>/dev/null
 done
 
+# a VLAN with two switch ports: host10 behind vpp9, a DHCP client, and host11 behind
+# vpp10, the attacker of the LAN guard's checks
+for n in 10 11; do
+  ip netns add host$n
+  ip link add veth$((n-1)) type veth peer name eth0 netns host$n
+  ip netns exec host$n sh -c "ip link set lo up; ip link set eth0 address 02:aa:00:00:00:$n up; ethtool -K eth0 tx off >/dev/null"
+  ethtool -K veth$((n-1)) tx off >/dev/null
+done
+
 # the FRR neighbour: OSPF and OSPFv3, announcing its loopback and (for the churn
 # test) kernel routes
 mkdir -p /run/peer && chown frr:frr /run/peer
@@ -241,6 +250,23 @@ dataplane vpp
  port vpp6 af-packet veth6
  port vpp7 af-packet veth7
  port vpp8 af-packet veth8
+ port vpp9 af-packet veth9
+ port vpp10 af-packet veth10
+!
+vlan 30
+ip dhcp pool LAN30
+ address range 10.92.0.100 10.92.0.150
+ip dhcp snooping
+ip dhcp snooping vlan 30
+ip arp inspection vlan 30
+interface vpp9
+ switchport access vlan 30
+ ip verify source port-security
+interface vpp10
+ switchport access vlan 30
+ ip verify source port-security
+interface vlan30
+ ip address 10.92.0.1/24
 !
 interface vpp6
  ip address 10.91.6.1/24
@@ -512,6 +538,57 @@ check "the peer received it encrypted" sh -c 'ip netns exec peer wg show wgp tra
 check "show dataplane lists the tunnels" sh -c 'o=$(bgprouter cli -c "show dataplane"); echo "$o" | grep Tunnel1 | grep -q VPP && echo "$o" | grep wg0 | grep -q VPP'
 check "show dataplane vpp fib counts the kernel's routes" sh -c 'bgprouter cli -c "show dataplane vpp fib" | grep -q "handed to the kernel: *[1-9]"'
 
+echo "== LAN guard on switch ports of VPP =="
+check "vpp9 and vpp10 are kernel-mode ports (switch ports)" sh -c 'o=$(bgprouter cli -c "show dataplane"); echo "$o" | grep "^vpp9 " | grep -qi kernel && echo "$o" | grep "^vpp10 " | grep -qi kernel'
+# what udhcpc got goes on the interface; the lease file tells who gave it
+cat >/tmp/lease.sh <<'X'
+#!/bin/sh
+case $1 in bound|renew) ip addr replace "$ip/${mask:-24}" dev "$interface"; echo "$ip $serverid" >/tmp/lease ;; esac
+X
+chmod +x /tmp/lease.sh
+lease() { rm -f /tmp/lease; ip netns exec host10 busybox udhcpc -i eth0 -n -q -f -t 6 -T 1 -s /tmp/lease.sh && cat /tmp/lease; }
+reach() { ip netns exec "$1" ping -c 3 -i 0.2 -W 2 "${2:-10.92.0.1}"; }
+stat30() { cli "show first-hop-security statistics" | grep -E "^ *$1 " | grep -qi "$2"; }
+# spoof: host11 announces the gateway's address as its own; does host10 believe it?
+spoof() {
+  ip netns exec host11 busybox arping -U -c 3 -I eth0 -s 10.92.0.1 10.92.0.1 >/dev/null 2>&1
+  ip netns exec host10 ip neigh show 10.92.0.1 | grep -q 02:aa:00:00:00:11
+}
+spoofing() { # LABEL
+  ip netns exec host11 ip addr add 10.92.0.1/24 dev eth0
+  check "$1: host11 cannot take the gateway's address (ARP)" no spoof
+  ip netns exec host11 ip addr flush dev eth0
+  ip netns exec host11 ip addr add 10.92.0.200/24 dev eth0
+  check "$1: host11 cannot use an address it did not lease" no reach host11
+  ip netns exec host11 ip addr flush dev eth0
+}
+wait_for 20 "the guard is on the mirrors" sh -c 'tc filter show dev vpp9 ingress | grep -q bgprouter_guard && tc filter show dev vpp10 ingress | grep -q bgprouter_guard'
+wait_for 30 "host10 leases an address through VPP's port" lease
+lip=$(cut -d' ' -f1 /tmp/lease)
+check "its binding: $lip on vpp9" sh -c "bgprouter cli -c 'show ip dhcp snooping binding' | grep '$lip' | grep -q vpp9"
+check "host10 reaches the router" reach host10
+check "host10 reaches host1 behind a VPP-forwarded port" reach host10 10.91.1.10
+spoofing "guarded"
+check "the drops are counted on vpp10" stat30 vpp10 arp
+printf 'start 10.92.0.60\nend 10.92.0.66\ninterface eth0\nlease_file /tmp/rogue.leases\nopt subnet 255.255.255.0\n' >/tmp/rogue.conf; : >/tmp/rogue.leases; mkdir -p /var/lib/misc
+ip netns exec host11 ip addr add 10.92.0.200/24 dev eth0
+ip netns exec host11 busybox udhcpd -f /tmp/rogue.conf >/tmp/rogue.log 2>&1 & rogue=$!
+sleep 1
+check "a rogue DHCP server runs on host11" kill -0 $rogue
+check "host10 leases again" lease
+check "from the router ($(cat /tmp/lease))" grep -q "^10.92.0.1[0-5][0-9] 10.92.0.1$" /tmp/lease
+kill $rogue
+ip netns exec host11 ip addr flush dev eth0
+# the control: in monitoring mode the same attack works, so the path does carry it
+bgprouter cli -c "configure terminal" -c "first-hop-security monitor" -c "end" >/dev/null 2>&1
+reach host10 >/dev/null 2>&1
+ip netns exec host11 ip addr add 10.92.0.1/24 dev eth0
+check "monitoring mode: the same ARP attack works" spoof
+ip netns exec host11 ip addr flush dev eth0
+bgprouter cli -c "configure terminal" -c "no first-hop-security monitor" -c "end" >/dev/null 2>&1
+ip netns exec host10 ip neigh flush dev eth0
+wait_for 10 "enforcing again, host10 works" reach host10
+
 echo "== EVPN in VPP =="
 # the counters of the VXLAN tunnel to the far VTEP for a VNI
 vxif() { echo "vxlan_tunnel$($V show vxlan tunnel | sed -n "s/^\[\([0-9]*\)\].*dst 10.91.6.10.* vni $1 .*/\1/p" | head -1)"; }
@@ -599,6 +676,7 @@ check "IPv6: VPP's FIB lost them" sh -c "! $V show ip6 fib 2001:db8:200::3e7/128
 check "no failed VPP writes" sh -c 'bgprouter cli -c "show dataplane vpp fib" | grep -q "Failed: *0"'
 
 echo "== VPP restart =="
+gidx=$(cat /sys/class/net/vpp9/ifindex)
 macs="$(portmac 1) $(portmac 2) $(portmac 3)"; t0=$(date +%s)
 logn=$(wc -l </tmp/router.log)
 kill -9 "$(pidof vpp)"
@@ -631,6 +709,11 @@ wait_for 60 "EVPN type-5 comes back" ip netns exec host3 ping -c 2 -W 2 10.98.0.
 wait_for 30 "EVPN type-5 IPv6 comes back" ip netns exec host4 ping -6 -c 2 -W 2 2001:db8:98::10
 wait_for 30 "MACs learned again after the restart" sh -c "$V show l2fib all | grep 02:aa:00:00:00:07 | grep -q host-veth7"
 wait_for 30 "IRB comes back" ip netns exec host8 ping -c 2 -W 2 10.150.0.1
+check "switch ports: the mirrors are new devices" [ "$(cat /sys/class/net/vpp9/ifindex)" != "$gidx" ]
+wait_for 20 "they are back in the switch, in VLAN 30" sh -c 'for p in vpp9 vpp10; do ip link show $p | grep -q "master sw0" && bridge vlan show dev $p | grep -q " 30 PVID" || exit 1; done'
+wait_for 20 "the LAN guard is on them" sh -c 'tc filter show dev vpp9 ingress | grep -q bgprouter_guard && tc filter show dev vpp10 ingress | grep -q bgprouter_guard'
+wait_for 30 "host10 works without a new lease" reach host10
+spoofing "after the restart"
 
 DIAG=
 
