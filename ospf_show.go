@@ -71,7 +71,15 @@ type OSPFLinkStatus struct {
 func (o *OSPF) lsaStatus(l *ospfLSA) OSPFLSAStatus {
 	s := OSPFLSAStatus{Type: l.Type, ID: u32ToAddr(l.ID).String(), Adv: u32ToAddr(l.Adv).String(),
 		Age: l.Age(), Seq: fmt.Sprintf("%08x", uint32(l.Seq)), Checksum: fmt.Sprintf("%04x", l.Checksum), Self: l.Adv == o.rid}
-	if l.Type != lsaExternal && l.Type != lsaOpaqueAS {
+	switch l.Type {
+	case lsaExternal, lsaOpaqueAS: // the whole AS
+	case lsaOpaqueLink: // one link: l.Area is its interface index
+		for _, i := range o.ifaces {
+			if uint32(i.ifc.Index) == l.Area {
+				s.Area, s.Interface = u32ToAddr(i.area).String(), i.ifc.Name
+			}
+		}
+	default:
 		s.Area = u32ToAddr(l.Area).String()
 	}
 	return s
@@ -533,7 +541,9 @@ func (c *cliCtx) showOSPFLSAs(q url.Values) error {
 	title := ""
 	for _, l := range ls {
 		t := ospfLSATitles[l.Type]
-		if l.Area != "" {
+		if l.Interface != "" {
+			t += " (Area " + l.Area + ", " + l.Interface + ")"
+		} else if l.Area != "" {
 			t += " (Area " + l.Area + ")"
 		}
 		if t != title {

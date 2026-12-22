@@ -819,7 +819,9 @@ and [ospf_pkt.go](../ospf_pkt.go) implement RFC 2328 and the NSSA of RFC 3101:
   sets metric, type and the LSA's route tag ([igp_policy.go](../igp_policy.go)).
 - **Link state IDs.** Prefixes with the same network address and different lengths
   (10.0.0.0/8 and 10.0.0.0/16) get distinct IDs: the longest keeps the address, the others
-  set host bits (RFC 2328 appendix E, [ospf_lsid.go](../ospf_lsid.go)).
+  set host bits (RFC 2328 appendix E, [ospf_lsid.go](../ospf_lsid.go)). A prefix keeps its ID
+  as long as it is announced, and a new one does not take the ID of an LSA that is still out
+  there: FRR 10.2.1 keeps the old route when the mask of an LSA changes.
 - **Opaque LSAs** (RFC 5250, [ospf_opaque.go](../ospf_opaque.go)) of type 9, 10 and 11
   are stored and flooded, to neighbors that set the O-bit in their database
   descriptions (this router sets it there and nowhere else), whatever they contain: this

@@ -304,7 +304,7 @@ func (o *OSPF) originateSummaries(tbl map[netip.Prefix]*areaRoute, asbrs map[uin
 func (o *OSPF) summariesInto(t *ospfArea, tbl map[netip.Prefix]*areaRoute, asbrs map[uint32]*areaRoute, want map[lsaKey][]byte) {
 	sums := map[netip.Prefix]uint32{} // prefix to metric
 	defer func() {
-		ids := lsaIDs(slices.Collect(maps.Keys(sums)))
+		ids := o.idsFor(lsaSummary, t.id, slices.Collect(maps.Keys(sums)))
 		for p, c := range sums {
 			if id, ok := ids[p]; ok && c < 0xffffff { // LSInfinity: unreachable
 				want[lsaKey{lsaSummary, id, o.rid, t.id}] = encodeSummaryLSA(addrToU32(maskOf(p.Bits())), c)

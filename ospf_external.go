@@ -56,7 +56,7 @@ func (o *OSPF) viaForwarding(tbl map[netip.Prefix]*areaRoute, r *areaRoute, k ls
 // externals and the ones it translates share the ID space. Caller holds o.mu.
 func (o *OSPF) extIDs() map[netip.Prefix]uint32 {
 	ps := slices.Collect(maps.Keys(o.redist))
-	return lsaIDs(append(ps, o.xlatPfx...))
+	return o.idsFor(lsaExternal, 0, append(ps, o.xlatPfx...))
 }
 
 // translateNSSA adds the type 5 LSAs an NSSA border router originates from the type 7

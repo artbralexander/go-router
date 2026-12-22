@@ -26,7 +26,7 @@ those marked with a star against FRR; the others have unit tests only.
 | OSPFv2, OSPFv3 | An ABR never refreshed its summaries and translated externals: they expired after an hour and came back | Refreshed every 30 minutes |
 | OSPFv2, OSPFv3 | A summary held back by the minimum LSA interval waited for the next SPF | Sent when the interval has passed |
 | OSPFv2 *, OSPFv3 * | A forwarding address on a connected network lost the route (v2) or was ignored (v3); an unreachable one sent traffic to the ASBR | RFC 2328 16.4: the route follows the forwarding address, and is not used when that is unreachable |
-| OSPFv2 * | Prefixes with the same network address and different lengths fought over one link state ID | Distinct IDs, always the same for the same set (RFC 2328 appendix E) |
+| OSPFv2 * | Prefixes with the same network address and different lengths fought over one link state ID | Distinct IDs (RFC 2328 appendix E) that stay with their prefix |
 | OSPFv2, OSPFv3 | An unreachable ABR with a higher router ID stopped NSSA translation until its LSA expired | Only reachable ABRs count, and one that always translates (Nt) is honoured |
 | OSPFv3 | An LSA type this router does not know kept the adjacency from forming | Stored and flooded by its U-bit and scope (RFC 5340 4.5.2) |
 | OSPFv3 | The R-bit and V6-bit were ignored, so an FRR `stub-router` was used as transit | RFC 5340 4.8.1 |
@@ -165,6 +165,6 @@ those marked with a star against FRR; the others have unit tests only.
   only with `discard-route internal`, so that running routers do not change; for the newer
   `summary-address` and `nssa range` it is on by default, as on IOS.
 - **An OSPFv3 border router needs no backbone.** A router with interfaces in two areas
-  summarises between them even if neither is area 0; IOS and FRR do not. OSPFv2 follows
-  them (`cisco` ABR type). Networks that run OSPFv3 this way would lose routes otherwise.
+  summarises between them even if neither is area 0, as FRR's `ospf6d` does; IOS does not.
+  OSPFv2 needs the backbone, as IOS and FRR do (`cisco` ABR type).
 - **An interface with an OSPF key authenticates** without `ip ospf authentication`.

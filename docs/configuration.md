@@ -1744,6 +1744,11 @@ interface eth1
 Every command here works in `router ospf N vrf NAME` too and changes in place: only the
 type of an area (normal, stub, NSSA) restarts the instance.
 
+In configuration mode `area 1` and `area 0.0.0.1`, and a mask and a length, name the same
+thing, whichever `show running-config` prints. `no area A nssa OPTION` (and `no area A stub
+no-summary`) removes the option and keeps the area's type; `no area A nssa` makes it a normal
+area.
+
 **`area A range P`** (an address with a mask, or `P/LENGTH`) announces the intra-area routes
 of area A that lie inside P to the other areas as one route, with the highest cost of its
 components or `cost N`. `not-advertise` announces nothing for them. `substitute Q` (as in

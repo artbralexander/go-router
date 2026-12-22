@@ -478,6 +478,11 @@ func (s *cfgSession) resolve(line string, partial bool) (*cliNode, []string, err
 			}
 		}
 		if err == nil {
+			if t := ospfSpelling(s.modes[depth], canon); !slices.Equal(t, canon) { // ospf_cli.go
+				if n2, c2, _, err := parseCanon(g, strings.Join(t, " "), partial); err == nil {
+					n, canon = n2, c2
+				}
+			}
 			s.stack = s.stack[:depth]
 			s.modes = s.modes[:depth+1]
 			return n, canon, nil
@@ -729,6 +734,9 @@ func (s *cfgSession) negate(line string) {
 		if l := s.sameBlock(*list, text); l != nil {
 			text, canon = l.text, strings.Fields(l.text)
 		}
+	}
+	if negateAreaOptions(s.mode(), canon, *list) { // ospf_cli.go
+		return
 	}
 	var keep []*cfgLine
 	removed, leftVRF := 0, ""

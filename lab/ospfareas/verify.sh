@@ -50,10 +50,10 @@ goconf "router ospf 1" "summary-address 192.0.2.0 255.255.255.0 tag 55" >/dev/nu
 wait_for 30 "FRR fa: 192.0.2.0/24 with tag 55" bash -c 'ext fa 192.0.2.0 "External Route Tag: 55" && ext fa 192.0.2.0 "Network Mask: /24"'
 wait_for 30 "FRR fa: its components are gone" bash -c 'gone fa 192.0.2.0/26 && gone fa 192.0.2.128/26'
 wait_for 10 "go-router: kernel discard route for the summary" bash -c 'kroute type blackhole 192.0.2.0/24 | grep -q "proto ospf"'
-check "traffic to an uncovered address does not loop" bash -c '! docker exec oaa-fa ping -c2 -W1 -I 10.86.100.3 192.0.2.100 | grep -qi "time to live exceeded"'
+check "traffic to an uncovered address does not loop" bash -c '! docker exec oaa-go ping -c2 -W1 -I 10.86.100.2 192.0.2.100 2>&1 | grep -qi "time to live exceeded"'
 goconf "router ospf 1" "no discard-route external" >/dev/null
 wait_for 10 "no discard-route external: the route is gone" bash -c '[ -z "$(kroute type blackhole 192.0.2.0/24)" ]'
-check "and that traffic loops (precondition of the check above)" bash -c 'docker exec oaa-fa ping -c2 -W1 -I 10.86.100.3 192.0.2.100 | grep -qi "time to live exceeded"'
+check "and that traffic loops (precondition of the check above)" bash -c 'docker exec oaa-go ping -c2 -W1 -I 10.86.100.2 192.0.2.100 2>&1 | grep -qi "time to live exceeded"'
 goconf "router ospf 1" "discard-route external" >/dev/null
 wait_for 10 "discard-route external: it is back" bash -c 'kroute type blackhole 192.0.2.0/24 | grep -q "proto ospf"'
 check "show ip ospf summary-address" bash -c 'go "show ip ospf summary-address" | grep -E "192.0.2.0/24 +summary-address +advertised +2 +0 +20 \(type 2\) +55"'
@@ -72,7 +72,7 @@ frrconf fc "interface eth1" "ip ospf message-digest-key 1 md5 keyone" "router os
 sleep 10
 check "FRR fc: still Full, more than a dead interval later" bash -c 'frr fc "show ip ospf neighbor" | grep -q "10.86.0.2 .*Full"'
 check "go-router: still Full" bash -c 'go "show ip ospf neighbor" | grep -q "10.86.0.4 .*FULL"'
-check "FRR signs with it (precondition)" bash -c 'frr fc "show ip ospf interface eth1" | grep -qi "cryptographic authentication enabled"'
+check "FRR signs with it (precondition)" bash -c 'frr fc "show ip ospf" | grep -qi "message digest authentication"'
 
 echo "== MD5 key change =="
 goconf "interface eth1" "ip ospf message-digest-key 2 md5 keytwo" >/dev/null
@@ -109,15 +109,14 @@ goconf "router ospf 1" "area 0.0.0.1 nssa translate type7 always" >/dev/null
 wait_for 30 "translate always: they are back" bash -c 'has fa 198.51.100.0/24 && has fa 203.0.113.0/24'
 
 echo "== virtual link with its own timers and key =="
-check "FRR fa has nothing of area 3 yet" gone fa 10.86.30.0/25
+check "FRR fa has nothing of area 3 yet" gone fa 10.86.30.0/24
 goconf "router ospf 1" "area 0.0.0.2 virtual-link 10.86.0.5 hello-interval 1 dead-interval 5 authentication message-digest" "area 0.0.0.2 virtual-link 10.86.0.5 message-digest-key 7 md5 vlkey" >/dev/null
 frrconf fd "router ospf" "area 0.0.0.2 virtual-link 10.86.0.2 hello-interval 1 dead-interval 5" "area 0.0.0.2 virtual-link 10.86.0.2 authentication message-digest" "area 0.0.0.2 virtual-link 10.86.0.2 message-digest-key 7 md5 vlkey" >/dev/null
 wait_for 60 "go-router: virtual link up and Full" bash -c 'go "show ip ospf virtual-links" | tr "\n" " " | grep -q "10.86.0.5 is up.*Adjacency State FULL.*Hello 1s, Dead 5s"'
 wait_for 60 "FRR fd: virtual link Full" bash -c 'frr fd "show ip ospf neighbor" | grep -q "10.86.0.2 .*Full.*VLINK"'
-wait_for 30 "FRR fa: area 3 through the virtual link" bash -c 'has fa 10.86.30.0/25 && has fa 10.86.30.128/25'
+wait_for 60 "go-router: FRR's area range over the virtual link" bash -c 'kroute 10.86.30.0/24 | grep -q "via 10.86.3.5"'
+wait_for 30 "FRR fa: area 3 through the virtual link" has fa 10.86.30.0/24
 wait_for 20 "traffic fa to area 3" docker exec oaa-fa ping -c1 -W1 -I 10.86.100.3 10.86.30.129
-frrconf fd "router ospf" "area 0.0.0.3 range 10.86.30.0/24" >/dev/null
-wait_for 40 "go-router: FRR's area range over the virtual link" bash -c 'kroute 10.86.30.0/24 | grep -q "via 10.86.3.5"'
 
 echo "== area range options =="
 wait_for 30 "FRR fa has fd's loopback (precondition)" has fa 10.86.100.5/32
@@ -164,16 +163,15 @@ done
 
 echo "== graceful restart helper options =="
 goconf "router ospf 1" "graceful-restart helper supported-grace-time 30" "graceful-restart helper planned-only" >/dev/null
-gr() { frrconf fc "router ospf" "graceful-restart grace-period $1" >/dev/null; frr fc "graceful-restart prepare ip ospf" >/dev/null 2>&1; sleep 1; docker exec oaa-fc pkill -STOP ospfd; sleep 12; }
-gr 60
-check "60 s asked, 30 s allowed: not helped, fc is dropped" bash -c '! go "show ip ospf neighbor" | grep -q 10.86.0.4'
+gr() { frrconf $1 "router ospf" "graceful-restart grace-period $2" >/dev/null; frr $1 "graceful-restart prepare ip ospf" >/dev/null 2>&1; sleep 1; docker exec oaa-$1 pkill -STOP ospfd; sleep 12; }
+gr fc 60
+check "fc asks for 60 s, 30 s allowed: not helped, fc is dropped" bash -c '! go "show ip ospf neighbor" | grep -q 10.86.0.4'
 docker exec oaa-fc pkill -CONT ospfd
 wait_for 60 "Full again" bash -c 'go "show ip ospf neighbor" | grep -q "10.86.0.4 .*FULL" && frr fc "show ip ospf neighbor" | grep -q "10.86.0.2 .*Full"'
-sleep 5
-gr 25
-check "25 s asked: helped, the adjacency and routes stay" bash -c 'go "show ip ospf neighbor 10.86.0.4" | grep -q "helping this neighbor" && kroute 203.0.113.0/24 | grep -q "via 10.86.2.4"'
-docker exec oaa-fc pkill -CONT ospfd
-wait_for 60 "Full afterwards" bash -c 'frr fc "show ip ospf neighbor" | grep -q "10.86.0.2 .*Full" && go "show ip ospf neighbor" | grep -q "10.86.0.4 .*FULL"'
+gr fd 25
+check "fd asks for 25 s: helped, the adjacency and routes stay" bash -c 'go "show ip ospf neighbor eth2 detail" | grep -q "helping this neighbor" && kroute 10.86.100.5 | grep -q "via 10.86.3.5"'
+docker exec oaa-fd pkill -CONT ospfd
+wait_for 60 "Full afterwards" bash -c 'frr fd "show ip ospf neighbor" | grep -q "10.86.0.2 .*Full" && go "show ip ospf neighbor eth2" | grep -q "10.86.0.5 .*FULL"'
 
 echo "== clear =="
 b=$(alive fd)

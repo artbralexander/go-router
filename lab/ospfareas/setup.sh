@@ -14,7 +14,10 @@ for n in 1 2 3 4 5; do
 	ip link set "eth$((n - 1))" up
 done
 ip route del default 2>/dev/null || true
-[ "$1" = go ] && exec bgprouter -config /etc/bgprouter/config.cfg
+if [ "$1" = go ]; then
+	cp /go.cfg /etc/bgprouter/config.cfg # a copy: "write memory" must work
+	exec bgprouter -config /etc/bgprouter/config.cfg
+fi
 for d in dum0 dum1; do
 	ip link add $d type dummy
 	ip link set $d up

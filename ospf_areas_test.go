@@ -88,6 +88,13 @@ func TestOSPFSummaryAddress(t *testing.T) {
 	}
 	ospfGone(t, r1, "198.51.100.0/25")
 	ospfGone(t, r1, "198.51.100.128/26")
+	r1.mu.Lock()
+	for k, x := range r1.lsdb { // the /25 had the ID 198.51.100.0: the summary must not take it over
+		if e, _ := decodeExternalLSA(x.body()); k.Type == lsaExternal && u32ToAddr(k.ID) == ip("198.51.100.0") && x.Age() < maxAge && maskBits(u32ToAddr(e.Mask)) == 24 {
+			t.Error("the summary took over the LSA of a component")
+		}
+	}
+	r1.mu.Unlock()
 	ospfWantRoute(t, r1, "203.0.113.0/24", 20)
 	// the originator discards what the summary covers and it has no route for
 	r := ospfWantRoute(t, r3, "198.51.100.0/24", 0)

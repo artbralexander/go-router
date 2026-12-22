@@ -1478,7 +1478,7 @@ func (o *OSPF) nssaExternals(a *ospfArea, want map[lsaKey][]byte) {
 			break
 		}
 	}
-	ids := lsaIDs(slices.Collect(maps.Keys(o.redist)))
+	ids := o.idsFor(lsaNSSA, a.id, slices.Collect(maps.Keys(o.redist)))
 	for p, x := range o.redist {
 		if a.noRedist && o.isABR() {
 			break // no-redistribution (ospf_areaopts.go)
@@ -1651,6 +1651,8 @@ type OSPFLSAStatus struct {
 	Checksum string `json:"checksum"`
 	Self     bool   `json:"self"`
 	Area     string `json:"area,omitempty"` // empty for AS-scoped LSAs
+	// Interface is where a link-local (type 9) LSA lives.
+	Interface string `json:"interface,omitempty"`
 }
 
 type OSPFAreaStatus struct {
