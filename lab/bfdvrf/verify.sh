@@ -75,14 +75,16 @@ wait_for 60 "and it returns" ups "3 3 3"
 echo "== interfaces and VRFs that go and return =="
 conf "no interface Loopback1" >/dev/null
 wait_for 10 "source interface removed: red's multihop session is down" ups "2 3 3"
-sleep 12
-n=$(docker logs bvf-go 2>&1 | grep -c "cannot open session socket")
-check "the failure is logged once, not every second ($n lines)" [ "$n" -ge 1 -a "$n" -le 2 ]
 conf "interface Loopback1" "vrf forwarding red" "ip address 10.96.10.1 255.255.255.255" >/dev/null
 wait_for 60 "source interface returned: the session is up" ups "3 3 3"
+r=$(downs red)
 docker exec bvf-go ip link del blue
 wait_for 10 "VRF device blue deleted behind the router: its sessions leave Up or its interface leaves the VRF" sh -c '[ "$(docker exec bvf-go bgprouter cli -c "show bfd peers brief" | awk "\$4 == \"up\" && \$5 == \"blue\"" | wc -l)" -lt 3 ]'
-check "red and the default table do not notice" sh -c '[ "$(docker exec bvf-go bgprouter cli -c "show bfd peers brief" | awk "\$4 == \"up\" && \$5 != \"blue\"" | wc -l)" -ge 6 ]'
+sleep 12
+# eth1 is in the default table now, with the addresses eth2 has: only red is independent of it
+check "red does not notice" [ "$(up red) $(downs red)" = "3 $r" ]
+n=$(docker logs bvf-go 2>&1 | grep -c "cannot open session socket")
+check "each session logs the missing device once, not every second ($n lines for 3 sessions)" [ "$n" -ge 1 -a "$n" -le 3 ]
 docker compose restart go >/dev/null 2>&1
 wait_for 90 "after a restart all sessions return" ups "3 3 3"
 
