@@ -228,13 +228,14 @@ func (c *Config) validateBGP() error {
 
 // checkPeerRole expects a neighbor with its remote AS resolved.
 func (bg *BGPConfig) checkPeerRole(w string, n NeighborConfig) error {
-	if n.meshPeer() && n.RemoteAS == bg.ASN {
+	ibgp := n.RemoteAS == bg.ASN && bg.effectiveLocalAS(n) == 0 // a local-as makes it external
+	if n.meshPeer() && ibgp {
 		return fmt.Errorf("%s: mesh sessions need eBGP", w)
 	}
-	if n.RRClient && n.RemoteAS != bg.ASN {
+	if n.RRClient && !ibgp {
 		return fmt.Errorf("%s: route-reflector-client needs an iBGP neighbor", w)
 	}
-	if (n.RouteServer || n.RouteServerClient) && n.RemoteAS == bg.ASN {
+	if (n.RouteServer || n.RouteServerClient) && ibgp {
 		return fmt.Errorf("%s: route-server and route-server-client need an eBGP neighbor", w)
 	}
 	return nil

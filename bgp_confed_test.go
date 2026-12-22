@@ -41,11 +41,12 @@ func TestConfedPeerKind(t *testing.T) {
 
 func TestConfedOpenAS(t *testing.T) {
 	b, _, _, _ := confedRig(t)
-	if b.openAS(true, false) != 65001 || b.openAS(false, true) != 65001 || b.openAS(false, false) != 100 {
+	confed, ibgp, ext := &Peer{confed: true}, &Peer{ibgp: true}, &Peer{}
+	if b.openAS(confed) != 65001 || b.openAS(ibgp) != 65001 || b.openAS(ext) != 100 {
 		t.Error("OPEN must carry the member AS inside the confederation and the identifier outside")
 	}
 	b.cfg.ConfedID = 0
-	if b.openAS(false, false) != 65001 {
+	if b.openAS(ext) != 65001 {
 		t.Error("no confederation: own AS")
 	}
 }

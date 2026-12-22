@@ -380,7 +380,7 @@ func policyBGP(t *testing.T, pc *PolicyConfig, ebgpCfg NeighborConfig) (*BGP, *s
 		dests: map[nlri]*bgpDest{}, sessions: map[*session]struct{}{}, pol: mustPolicy(t, pc), log: discardLogger()}
 	ebgpCfg.RemoteAS = 65002
 	all := map[afiSafi]bool{famIPv4: true, famIPv6: true}
-	se := &session{peer: &Peer{addr: ip("10.0.0.2"), cfg: ebgpCfg}, local4: ip("10.0.0.1"), families: all, adjOut: map[nlri]struct{}{}}
+	se := &session{peer: &Peer{addr: ip("10.0.0.2"), cfg: ebgpCfg, localAS: b.cfg.effectiveLocalAS(ebgpCfg)}, local4: ip("10.0.0.1"), families: all, adjOut: map[nlri]struct{}{}}
 	si := &session{peer: &Peer{addr: ip("10.0.1.2"), ibgp: true, cfg: NeighborConfig{RemoteAS: 65000}}, local4: ip("10.0.1.1"), families: all, adjOut: map[nlri]struct{}{}}
 	return b, se, si
 }
