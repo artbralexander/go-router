@@ -220,4 +220,5 @@ same on the kernel and the VPP dataplane.
 - No revocation checking (CRL, OCSP) and no SCEP/EST/ACME enrollment.
 - One level of local CA; no intermediate CA signed by a local CA.
 - Encrypted PEM keys are refused; decrypt them before the import.
-- Certificates of BGP, RPKI, IPsec and the WireGuard mesh do not come from trustpoints.
+- Certificates of BGP, RPKI and the WireGuard mesh do not come from trustpoints. Those of
+  [IPsec](ipsec.md#certificates) do.

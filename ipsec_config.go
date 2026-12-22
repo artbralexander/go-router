@@ -556,7 +556,7 @@ func validateIPsec(c *Config) error {
 		case g.Protection == "":
 			return fmt.Errorf("interface %s: tunnel mode %s needs \"tunnel protection ipsec profile NAME\"", ic.Name, g.mode().words)
 		case g.TTL != 0 || g.TOS != 0:
-			return fmt.Errorf("interface %s: tunnel mode %s copies TTL and TOS: remove \"tunnel ttl\" and \"tunnel tos\"", ic.Name, g.mode().words)
+			return fmt.Errorf("interface %s: tunnel mode %s sets the outer TTL itself and copies the DSCP: remove \"tunnel ttl\" and \"tunnel tos\"", ic.Name, g.mode().words)
 		case g.Source == "":
 			return fmt.Errorf("interface %s: tunnel mode %s needs a tunnel source", ic.Name, g.mode().words)
 		}

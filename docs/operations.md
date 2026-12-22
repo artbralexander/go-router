@@ -882,6 +882,25 @@ give the container `--sysctl net.ipv4.udp_l3mdev_accept=1` as well, because its
 `/proc/sys` is read-only (the command is in the script's header). `UNDERLAY=1 bash
 lab/wgmesh/verify.sh` runs the mesh lab with every underlay in a VRF.
 
+## IPsec lab
+
+See [ipsec.md](ipsec.md); start with `show crypto session`. The WSL2 kernel has no XFRM
+interfaces, so the lab runs in the VM image, in the private daemon:
+
+```sh
+bash lab/ipsec/run.sh                 # or: bash lab/test.sh ipsec
+bash lab/ipsec/run.sh --keep nat vrf  # some sections, with the image of the last run
+bash lab/ipsec/run.sh --shell         # boot the VM with SSH, for debugging
+```
+
+Sections: `basic` (both roles, IPv4 and IPv6, show commands), `suites` (every encryption, hash
+and group in both roles against strongSwan), `mtu`, `nat` (either end behind one), `rekey`
+(under traffic, no packet may be lost), `failures` (peer killed, wrong key), `change`
+(configuration changes with and without effect on the SAs), `cert`, `vrf` (two bgprouters,
+IPv6 outside in a front-door VRF, BGP inside) and `stop` (daemon stopped, killed, full stop,
+with a default route that would take the traffic out in clear). The router's outside link is
+recorded for the whole run: at the end the recording may hold nothing but IKE and ESP.
+
 ## MPLS forwarding backends
 
 The eBPF MPLS fast path ([mpls-ebpf.md](mpls-ebpf.md)) is off by default. When it runs:
@@ -1245,6 +1264,11 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | An interface lost its address after `vrf forwarding` | Intended, as on IOS. Enter `ip address` and `ipv6 address` again inside the interface block. |
 | A BGP peer behind an interface in a VRF never establishes | `show control-plane host open-ports` must list port 179 with the VRF as its device: BGP listens there once the VRF device exists. An interface neighbor without a key may also need `sysctl net.ipv4.tcp_l3mdev_accept` 1; the router sets it, but cannot in a container with a read-only `/proc/sys`. |
 | An interface static route is missing from `show ip route` | The interface must exist and be up, and with `nexthop-vrf` it must be in that VRF (`show vrf`; the log says `static route not installed`). The router looks again every two seconds. |
+| An IPsec tunnel is down | `show crypto session`: the state and the last error; [ipsec.md](ipsec.md#checking-and-troubleshooting) says what each means. No answer: UDP 500 and 4500 on the path. `AUTHENTICATION_FAILED`: key or identity, the peer's log says which |
+| An IPsec tunnel is up and carries nothing | `show crypto ipsec sa`: packets out but none in means the path drops ESP (try `nat force-encap`) or the peer has no route back; none out means no route leads into the tunnel (`show ip route`) |
+| Large packets stall in an IPsec tunnel | The path's MTU is smaller than the outer interface's: set `tunnel mtu`, and `ip tcp adjust-mss` |
+| Destinations behind an IPsec tunnel are `unreachable` after a restart | Guard routes (`ip route show proto 171`) refuse them until the tunnel's routes are back, three minutes at most: see why BGP or the static route is missing |
+| `the kernel needs CONFIG_XFRM_INTERFACE` | The kernel cannot do route-based IPsec (WSL2, some containers): use the VM image |
 | WireGuard `latest handshake: never` | Traffic must flow first, or set `persistent-keepalive`. Check the peer has our public key from `show crypto key wireguard`, the preshared keys match, the `endpoint` is right and UDP `listen-port` gets through. Both routers' clocks must not go backwards. |
 | WireGuard handshakes but no traffic | The source and destination must be inside the peer's `allowed-ips` on each end, and a subnet behind a peer needs an `ip route` ([wireguard.md](wireguard.md#routes)). |
 | WireGuard or the mesh over `wireguard vrf` / mesh `vrf` does not handshake | `show wireguard` (or `show wireguard mesh paths`) must show the underlay's fwmark, not `0x0`. `ip rule show pref 970` and `ip -6 rule show pref 970` must list `lookup TABLE` for the VRF; the log says `wireguard: underlay rule not installed` when the kernel refused it. `ip route get ENDPOINT mark 0x1000XXXX` must leave through the uplink, so the VRF needs a route to the endpoint. `sysctl net.ipv4.udp_l3mdev_accept` must be 1 for the answers to arrive. |
