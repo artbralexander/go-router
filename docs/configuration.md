@@ -977,7 +977,7 @@ The RIB of each VRF selects one route per prefix by distance. The lowest distanc
 | connected | 0 |
 | static | 1 (or as configured) |
 | eBGP | 20 |
-| OSPF | 110 |
+| OSPF, OSPFv3 | 110 (at the same distance OSPFv2 is preferred to OSPFv3's IPv4 routes) |
 | IS-IS | 115 |
 | iBGP, and VPN/EVPN routes imported into a VRF | 200 |
 | DHCP-learned default route | 254 |
@@ -2034,7 +2034,7 @@ ipv6 router ospf 1
  area 0.0.0.1 range 2001:db8:9::/48 [not-advertise | cost N]
 
 interface eth0
- ipv6 ospf 1 area 0
+ ipv6 ospf 1 area 0 [instance 0-255]
  ipv6 ospf cost 10
  ipv6 ospf priority 1
  ipv6 ospf network point-to-point              ! default: broadcast
@@ -2044,8 +2044,100 @@ interface eth0
 ```
 
 The first area named becomes the process default. The JSON section is `ospf6` with
-`area`, `instance_id`, `interfaces` (`name` is an interface name or one of its
-addresses) and `areas` (ranges).
+`area`, `interfaces` (`name` is an interface name or one of its addresses, `instance_id`
+the interface's instance) and `areas` (ranges). An `instance_id` for the whole section,
+which older configurations may have, is moved to its interfaces when it is read.
+
+This form carries IPv6 routes only. OSPFv3 for IPv4, and both families in one process, is
+`router ospfv3`:
+
+### OSPFv3 address families
+
+`router ospfv3` runs OSPFv3 for IPv4 and IPv6 (RFC 5838), configured as on Cisco IOS XE.
+Each address family is an instance of its own, with its neighbors, database and routes,
+over the same links. How it works is in [routing.md](routing.md#ospfv3-address-families).
+
+```
+interface eth0
+ ip address 10.0.0.1 255.255.255.0
+ ospfv3 1 ipv4 area 0 [instance 64-95]     ! runs the family here; default instance 64
+ ospfv3 1 ipv6 area 0 [instance 0-31]      ! default instance 0
+ ospfv3 cost 20                            ! every process and family on the interface
+ ospfv3 1 hello-interval 5                 ! both families of process 1
+ ospfv3 1 ipv4 cost 30                     ! this family only
+
+router ospfv3 1
+ router-id 192.0.2.1                       ! for every family of the process
+ passive-interface default
+ no passive-interface eth0
+ area 0.0.0.1 stub
+ address-family ipv4 unicast
+  redistribute static metric 20
+  default-information originate
+  area 0.0.0.1 range 10.20.0.0 255.255.0.0 [not-advertise | cost N]
+ exit-address-family
+ address-family ipv6 unicast
+  redistribute connected
+  area 0.0.0.1 range 2001:db8:9::/48
+ exit-address-family
+ address-family ipv4 unicast vrf red
+ exit-address-family
+```
+
+**What enables it.** Only `ospfv3 N ipv4|ipv6 area A` on an interface starts a family
+there. It creates `router ospfv3 N` and the address family when they are missing, as IOS
+does; they stay when the interface line is removed. Every other `ospfv3` line, and an
+address family without interfaces, starts nothing. `ospfv3 1 area 0 ipv4` is accepted too
+and shown in the form above.
+
+**Interface settings.** Each can be given for the interface (`ospfv3 cost`), a process
+(`ospfv3 1 cost`) or a family (`ospfv3 1 ipv4 cost`); the most specific one wins:
+
+| `ospfv3 [N [ipv4\|ipv6]] ...` | |
+|---|---|
+| `cost 1-65535` | Default 10, or from `auto-cost reference-bandwidth` |
+| `network broadcast\|point-to-point` | Default broadcast |
+| `priority 0-255` | For the DR election, default 1 |
+| `hello-interval`, `dead-interval` | Seconds, default 10 and four hellos |
+| `bfd [disable]` | BFD with the neighbors; `disable` makes an exception to `bfd all-interfaces` |
+| `mtu-ignore [disable]` | As `ip ospf mtu-ignore` |
+| `authentication key-id N hash-algo ALG key SECRET` | RFC 7166 trailer, as for [`ipv6 ospf`](#ospfv3-authentication) |
+| `authentication key-chain NAME` | The same with a [key chain](#key-chains-and-ospf-hmac-sha-authentication): keys can be rolled over. It needs key ids 1-65535 and an `hmac-sha-` algorithm |
+| `authentication null` | None, whatever a wider scope says |
+
+**Router settings.** Under `router ospfv3 N` and, overriding it, in an address family:
+`router-id` (default: the router's), `passive-interface`, `auto-cost
+reference-bandwidth`, `bfd all-interfaces`, `timers throttle spf|lsa`, `timers lsa
+arrival`, `max-metric router-lsa`, `graceful-restart`, `area A stub|nssa|default-cost`.
+In address families only: `redistribute`, `default-information originate`, `distance`,
+`area A range`. They mean what they do under `router ospf` and `ipv6 router ospf`.
+
+**VRFs.** An interface belongs to the family of the VRF it is in, so `ospfv3 1 ipv4 area
+0` on a member of `red` runs `address-family ipv4 unicast vrf red`. The restarting side of
+`graceful-restart` runs in the default table only: what the process says about it does not
+apply to VRFs, and `address-family ... vrf NAME` refuses it.
+
+**Limits.** One process per address family and routing table; IPv6 is configured with
+either `ipv6 router ospf` or `router ospfv3` in one table, not both (IPv4 with `router
+ospfv3` beside `ipv6 router ospf` is fine, and beside `router ospf` too). An instance ID
+outside the family's range is refused here. `ipv6 ospf 1 area 0 instance N` still takes
+0-255 and always runs IPv6: a log line says so when N is outside 0-31.
+
+**Different from IOS XE:**
+
+- Routes of OSPFv3 are redistributed with `redistribute ospf6`, for both families, not
+  `redistribute ospfv3 N`.
+- Missing: `default-metric`, `summary-prefix`, `distribute-list`, `maximum-paths`,
+  `log-adjacency-changes`, `queue-depth`, `interface-id`, the network types `manet`,
+  `non-broadcast` and `point-to-multipoint`, `demand-circuit`, `flood-reduction`,
+  `database-filter`, `retransmit-interval`, `transmit-delay`, IPsec authentication and
+  encryption, and authentication for a whole area.
+- `redistribute`, `distance` and ranges are refused outside an address family.
+
+JSON: `ospfv3` with `processes` (`process`, the router settings, `address_families` with
+`family` and `vrf`) and `interfaces`, one entry per scope (`name`, `process`, `family`,
+then `area`, `instance_id`, `cost`, `network`, `priority`, `hello_interval`,
+`dead_interval`, `bfd`, `mtu_ignore`, `auth`, `auth_null`).
 
 ## IS-IS
 

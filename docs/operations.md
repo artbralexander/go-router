@@ -553,6 +553,18 @@ forwarding addresses, prefixes that share a network address, route tags, an ASBR
 away, type 7 LSAs of a VRF instance that FRR translates (withdrawn and announced again), and IS-IS with narrow metrics and a
 neighbor without the three-way handshake. `KEEP=1` leaves the lab up.
 
+## OSPFv3 address family lab
+
+`bash lab/ospf6af/verify.sh` (about 5 minutes, in your private Docker daemon after the lab
+image is built; suite `interop:ospf6af`) runs go-router between routers with BIRD 2 and
+FRR from Alpine's packages, all in one container: a LAN with BIRD (both families) and FRR
+(IPv6 only), an authenticated point-to-point link with BIRD in another area, and BIRD in
+a VRF. It checks both families' adjacencies with go-router as DR and not, inter-area and
+external routes and traffic both ways, a BIRD restart, one family removed while the other
+keeps its adjacency, an FRR neighbor on instance 64 without the AF-bit, next hops without
+a common subnet and without IPv4, a graceful restart under traffic, and clean removal.
+`HOLD=1` keeps the container (`qa-ospf6af`).
+
 ## VRF access lab
 
 Build with `docker build -t vrf-access-test .` and run the isolated
@@ -1344,6 +1356,9 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | An OSPF external route is in `show ip ospf database` but not in the routing table | The LSA may have a forwarding address: on FRR `show ip ospf database external PREFIX` shows it. Run `show ip route ADDRESS` | The forwarding address must be reachable over an OSPF intra-area or inter-area route (RFC 2328 16.4), for a type 7 LSA inside the NSSA. Run OSPF, passively if need be, on the network it is in. |
 | Routes redistributed inside an OSPFv3 NSSA do not leave the area | On the ASBR, `show ipv6 interface`: a global address on an interface of the area | Without a global address the type 7 LSA has no forwarding address, and border routers do not translate it. Give a loopback in the area one. |
 | Log line `LSP is larger than the interface can send` | `lsp-mtu` (default 1492) of the router named in `lsp`, and the interface's MTU | Set `lsp-mtu` to at most the smallest link MTU minus 3 on every IS-IS router. Until then the neighbor misses the routes in that LSP. |
+| `ospfv3 N ipv4 area A` is configured, and no neighbor appears | `show ospfv3 ipv4 interface IF` must list the interface; `debug ipv6 ospf` names what is dropped | The interface needs IPv6 (a link-local address, `show ipv6 interface IF`), and the neighbor an IPv4 address family with the same instance ID (64 unless set). FRR has none. A router that uses instance 64 for plain OSPFv3 does not set the AF-bit and is ignored. |
+| OSPFv3 IPv4 neighbor Full, but the other router does not install our routes | `show ip interface brief`: an IPv4 address on the link | Our link LSA has no next hop for it then. Give the interface an address, or `ip unnumbered`. |
+| `show ip route` has a prefix through OSPF, although OSPFv3 has it with a lower metric | `show ip route PREFIX` | OSPFv2 wins at the same distance: set `distance` in the OSPFv3 address family below 110, or under `router ospf` above it. |
 | OSPF neighbor stuck with `dbd mtu mismatch` | The two ends of the link have different MTUs (`ours=` is the MTU the router uses now, `theirs=` the neighbor's). Set the same `mtu` on both. On the Cisco side OSPF uses `ip mtu`, which can differ from `mtu`. Where they must differ (a configuration from VyOS or FRR with `mtu-ignore`), set `ip ospf mtu-ignore` / `ipv6 ospf mtu-ignore` on the interface: one end is enough, because the router then advertises MTU 0. After an `mtu` change the log shows `interface MTU changed` within 2 seconds; before this release OSPF kept the MTU it started with until the interface left OSPF and came back. |
 | OSPF does not run on an interface a `network` statement covers | The statement matches the interface's IPv4 address, rescanned every 2 s: check `ip -4 addr show IF` and that the prefix and wildcard cover it. Interfaces in a VRF are never matched. The log says `network statements match other interfaces` when the set changes. |
 | OSPF does not advertise a secondary address | `show ip ospf database router` on a neighbor; `network` statements in `show running-config` | An interface enabled by a `network` statement advertises only the secondaries that a statement of the same area covers: add one, or use `ip ospf 1 area A` on the interface. A host address inside another subnet of the link (a VRRP address) and addresses of unnumbered links are never advertised. The log says `secondary addresses changed` when a change is picked up. |

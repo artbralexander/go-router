@@ -921,9 +921,57 @@ OSPFv3 (RFC 5340) is in [ospf6.go](../ospf6.go) (neighbors, DR election, floodin
   translated.
 - **Routes:** intra > inter > E1 > E2, equal-cost multipath (up to 8). Routes enter the
   RIB with protocol `ospf6` (distance 110) and show as `O` in `show ipv6 route`.
-- **Instances:** one instance ID per process (`instance_id`, default 0).
+- **Instances:** an instance ID per interface (`ipv6 ospf 1 area 0 instance N`, default 0).
 
-Show commands: `show ipv6 ospf`, `show ipv6 ospf neighbor|interface|database|route`.
+Show commands: `show ipv6 ospf`, `show ipv6 ospf neighbor|interface|database|route`, and
+`show ospfv3` for every instance.
+
+### OSPFv3 address families
+
+OSPFv3 carries IPv4 as well (RFC 5838): `router ospfv3 N` with `address-family ipv4
+unicast` and `address-family ipv6 unicast`
+([configuration.md](configuration.md#ospfv3-address-families)). Use it to run one IGP for
+both protocols, over links that need no more than link-local IPv6 between the routers.
+The engine's part is [ospf6_af.go](../ospf6_af.go); the model, and how it resolves into
+instances, [ospfv3_config.go](../ospfv3_config.go).
+
+- **One instance per family and table.** Both run the code above, side by side on the
+  same interfaces, and the instance ID in every packet tells them apart: 0-31 is IPv6
+  unicast, 64-95 IPv4 unicast (32-63 and 96-127, multicast, are not used). A problem in
+  one family leaves the other's adjacencies alone. The price is two hellos per link.
+- **Packets are IPv6 in both**, between link-local addresses. An interface needs IPv6
+  for OSPFv3 to carry IPv4.
+- **AF-bit.** Hellos, database descriptions and LSAs carry the AF-bit (options
+  0x000100). An IPv4 instance ignores neighbors without it; IPv6 accepts them, so plain
+  RFC 5340 routers (FRR) keep working. An IPv6 instance configured with an instance ID
+  above 31 does not set the bit and is what it was before RFC 5838.
+- **IPv4 in LSAs:** prefixes of up to 32 bits in one word; addresses (the next hop in the
+  link LSA, forwarding addresses) in the first four of the sixteen bytes. The V6-bit is
+  for IPv6 only. Prefixes longer than /32 are ignored in an IPv4 instance.
+- **Next hops** of IPv4 routes come from the neighbor's link LSA, which holds the first
+  IPv4 address of its interface. It need not be in one of our subnets: the route is then
+  installed `onlink`. An unnumbered link (a borrowed /32) works the same way.
+- **A neighbor without IPv4 on the link** announces 0.0.0.0, and we use its IPv6
+  link-local address as the next hop of the IPv4 routes (`via inet6 fe80::...`), which
+  Linux and VPP forward. RFC 5838 leaves this case open, and others may not do it: BIRD
+  drops the routes through a router without IPv4 on the link. Give both ends an address,
+  or borrow a loopback's with `ip unnumbered`.
+- **MTU.** Database descriptions carry the IPv4 MTU in an IPv4 instance and set the
+  M6-bit when the IPv6 MTU differs (section 2.7). The neighbor's IPv6 MTU, which it may
+  send in a link-local signalling block, is not read.
+- **Routes** have the RIB protocol `ospf6`, code `O` and distance 110. **Beside OSPFv2:**
+  at the same distance a prefix that both know goes through OSPFv2, whatever the metrics,
+  which do not compare; `distance 109` in the address family turns that around for a
+  migration. LDP binds labels to OSPFv3's IPv4 routes as to any IGP's.
+- **BFD** runs between the link-local addresses, one session for both families.
+- **Graceful restart**, both sides, works per family. The kernel does not tell OSPFv2's
+  IPv4 routes from OSPFv3's: with both restarting, stale ones go when both are done.
+- **Not there:** virtual links (RFC 5838 has none for IPv4), multicast families, the
+  IPv6 MTU TLV.
+
+Tested against BIRD 2, which implements RFC 5838 (FRR does not), as DR and not, on a LAN
+and a point-to-point link, with areas and externals in both directions:
+`bash lab/ospf6af/verify.sh` ([operations.md](operations.md#ospfv3-address-family-lab)).
 
 ## IS-IS
 

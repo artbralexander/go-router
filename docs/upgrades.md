@@ -336,6 +336,17 @@ now follow the RFCs, IOS and FRR:
   on the `redistribute` line if that is not wanted.
 - **IS-IS** links with metric 16777215 and prefixes above 0xFE000000 are not used.
 
+### OSPFv3 and address families
+
+**Changed after 0.3.0.** `ipv6 router ospf` and `ipv6 ospf` load, run and save as before.
+On the wire OSPFv3 now sets the AF-bit (RFC 5838) in its options, as BIRD and IOS XE do;
+neighbors without address family support ignore it. An instance with an instance ID above
+31 does not set it, and a log line (`the instance ID is outside 0-31`) says that the ID
+belongs to another address family by now: it keeps running IPv6.
+
+An instance ID from JSON (`ospf6.instance_id`) was lost when the configuration was saved
+as IOS text. It is now `ipv6 ospf 1 area A instance N`, per interface.
+
 ### nexthop-vrf with a VRF of the operating system
 
 **Fixed after 0.3.0.** A static route with an interface and `nexthop-vrf NAME` loads again when
