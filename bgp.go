@@ -298,7 +298,9 @@ func (b *BGP) Run(ctx context.Context) error {
 		}
 		if p.quiet() {
 			why := "neighbor shut down"
-			if !p.cfg.Shutdown {
+			if p.noFamily {
+				why = "neighbor not active in any address family"
+			} else if !p.cfg.Shutdown {
 				why = "neighbor held off (flapping or maximum-prefix)"
 			}
 			b.log.Info("rejecting connection: "+why, "addr", ra)
@@ -605,6 +607,10 @@ func (p *Peer) run(ctx context.Context) {
 	p.bgp.pmu.RLock() // a live change may be writing the timers
 	retry := time.Duration(p.bgp.cfg.ConnectRetry) * time.Second
 	p.bgp.pmu.RUnlock()
+	if !p.cfg.overlay() && otherFamily(p.cfg.LocalAddress, p.addr) {
+		p.bgp.log.Warn("update-source is an address of the other family: ignored, the default source is used",
+			"peer", p.addr, "source", p.cfg.LocalAddress, "group", p.cfg.PeerGroup)
+	}
 	for {
 		p.mu.Lock()
 		idle := len(p.sessions) == 0

@@ -272,6 +272,9 @@ sourced multicast route in the lab, so that direction is covered by unit tests o
 - **Peer groups:** a neighbor inherits every setting it leaves unset from its group.
   `bgp listen range PREFIX peer-group NAME` accepts sessions from any address in the
   prefix and creates a passive dynamic neighbor from the group (`bgp listen limit N`).
+  A neighbor configured for an address in the range replaces the dynamic one, and its
+  session is made again. A group may hold neighbors of both families: an `update-source`
+  address applies to those of its own family, and the others use the default source.
 - **Peer templates** ([bgp_template.go](../bgp_template.go)): `template peer-session` and
   `template peer-policy`, inherited with `neighbor X inherit peer-session|peer-policy NAME`,
   are resolved into each neighbor in the same merge as peer groups: the neighbor's own

@@ -140,6 +140,14 @@ external (our AS, the neighbor's AS, `remote-as internal`, confederation peers,
 route-reflector clients) is ignored with a warning instead of being refused. See
 [routing](routing.md#local-as).
 
+### update-source of the other address family
+
+A neighbor whose `update-source` is an address of the other family, usually inherited from
+a peer group, never connected by itself in earlier releases; its session came up only when
+the other side connected. It now connects from the default source address, and the log says
+so once. The configuration does not change. If the other side accepts sessions from one
+address only, give the group an interface name or the neighbor its own `update-source`.
+
 ### Neighbor filters per address family
 
 `neighbor X prefix-list|route-map|filter-list NAME in|out` typed inside an
