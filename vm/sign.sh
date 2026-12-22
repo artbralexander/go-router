@@ -13,7 +13,8 @@ key=$1 pkg=${2:-$root/vm/out/bgprouter.upg}
 key=$(cd "$(dirname "$key")" && pwd)/$(basename "$key")
 pkg=$(cd "$(dirname "$pkg")" && pwd)/$(basename "$pkg")
 case $key in "$root"/*) echo "the private key is inside the repository: move it out first (docs/upgrades.md)" >&2; exit 1 ;; esac
-# go run, as well as openssl, must see a path of its own system in Git Bash
-command -v cygpath >/dev/null && pkg=$(cygpath -m "$pkg")
+# in Git Bash, Windows programs need C:/ paths; do not rely on its automatic conversion,
+# which MSYS_NO_PATHCONV switches off
+command -v cygpath >/dev/null && { pkg=$(cygpath -m "$pkg"); key=$(cygpath -m "$key"); }
 cd "$root"
 openssl pkey -in "$key" | go run . system sign-image --key - "$pkg"

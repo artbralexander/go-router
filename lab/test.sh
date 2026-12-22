@@ -420,7 +420,7 @@ s_upgrade() {
     [ "$v" = test-1 ] && [ -n "${OLD_RAW:-}" ] && continue
     echo "  ----  building $v (vm/build.sh)"
     VERSION=$v bash vm/build.sh > "$1/vm-build-$v.log" 2>&1 || { infra "vm/build.sh failed; see vm-build-$v.log"; tail -n 30 "$1/vm-build-$v.log"; return 2; }
-    [ "$v" = test-2 ] || cp --sparse=always vm/out/bgprouter.raw "$old"
+    [ "$v" = test-2 ] || cp vm/out/bgprouter.raw "$old"
   done
   bash lab/upgrade/vm.sh "$old" vm/out/bgprouter.upg
 }
