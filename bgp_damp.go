@@ -1,10 +1,12 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"math"
 	"net/netip"
+	"slices"
 	"sort"
 	"time"
 )
@@ -145,7 +147,20 @@ func attrsSame(a, b *pathAttrs) bool {
 	if a == nil || b == nil {
 		return false
 	}
-	return string(encodeAttrs(a, true, true)) == string(encodeAttrs(b, true, true))
+	// field by field: encoding would need the family (an IPv6 next hop has no
+	// NEXT_HOP attribute) and skips fields that never go on the wire
+	return a.mplsLabel == b.mplsLabel && a.Origin == b.Origin &&
+		a.NextHop == b.NextHop && a.LinkLocal == b.LinkLocal &&
+		a.MED == b.MED && a.HasMED == b.HasMED && a.LocalPref == b.LocalPref && a.HasLocalPref == b.HasLocalPref &&
+		a.AtomicAggregate == b.AtomicAggregate && a.AggregatorAS == b.AggregatorAS && a.AggregatorAddr == b.AggregatorAddr &&
+		a.OriginatorID == b.OriginatorID && a.TunnelEncapPartial == b.TunnelEncapPartial &&
+		slices.EqualFunc(a.ASPath, b.ASPath, func(x, y asSegment) bool { return x.Type == y.Type && slices.Equal(x.ASNs, y.ASNs) }) &&
+		slices.Equal(a.Communities, b.Communities) && slices.Equal(a.ExtCommunities, b.ExtCommunities) &&
+		slices.Equal(a.LargeCommunities, b.LargeCommunities) && slices.Equal(a.ClusterList, b.ClusterList) &&
+		bytes.Equal(a.PMSI, b.PMSI) && bytes.Equal(a.TunnelEncap, b.TunnelEncap) &&
+		slices.EqualFunc(a.Unknown, b.Unknown, func(x, y rawAttr) bool {
+			return x.Flags == y.Flags && x.Type == y.Type && bytes.Equal(x.Value, y.Value)
+		})
 }
 
 // dampWithdraw records an explicit withdrawal of a route we hold. Caller holds mu.

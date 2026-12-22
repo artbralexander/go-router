@@ -1,6 +1,8 @@
 package main
 
 import (
+	"net/netip"
+	"reflect"
 	"testing"
 	"time"
 )
@@ -154,5 +156,59 @@ func TestAddPathRXDampingPerPath(t *testing.T) {
 	b.addPathID(se, n, 1, apAttrs("10.0.0.2", 65002), nil)
 	if st := b.damp.state[dampKey{se.peer.addr, n, 1}]; st != nil {
 		t.Errorf("a duplicate counted as a flap: %+v", st)
+	}
+}
+
+// IPv6 paths (MP_REACH next hop) are compared too: encoding them as IPv4
+// attributes panicked during a soft reset in the lab.
+func TestAddPathRXDuplicateIPv6(t *testing.T) {
+	b, se, _ := policyBGP(t, &PolicyConfig{}, NeighborConfig{AddPath: "rx"})
+	se.addRX = map[afiSafi]bool{famIPv6: true}
+	n := prefixNLRI(pfx("2001:db8:1::/48"))
+	a := func(ll string) *pathAttrs {
+		return &pathAttrs{NextHop: ip("2001:db8::2"), LinkLocal: netip.MustParseAddr(ll), ASPath: []asSegment{{asSequence, []uint32{65002}}}}
+	}
+	b.addPathID(se, n, 1, a("fe80::1"), nil)
+	first := b.dests[n].best
+	b.addPathID(se, n, 1, a("fe80::1"), nil)
+	if b.dests[n].best != first {
+		t.Error("an unchanged IPv6 path was replaced")
+	}
+	b.addPathID(se, n, 1, a("fe80::2"), nil)
+	if b.dests[n].best == first {
+		t.Error("a new link-local next hop is a change")
+	}
+}
+
+// attrsSame compares field by field: a new pathAttrs field must be added there.
+func TestAttrsSameCoversEveryField(t *testing.T) {
+	if n := reflect.TypeOf(pathAttrs{}).NumField(); n != 21 {
+		t.Fatalf("pathAttrs has %d fields: compare the new one in attrsSame (bgp_damp.go), then update this count", n)
+	}
+	base := func() *pathAttrs {
+		return &pathAttrs{NextHop: ip("10.0.0.2"), ASPath: []asSegment{{asSequence, []uint32{65002}}}, Communities: []uint32{1}}
+	}
+	for name, mod := range map[string]func(*pathAttrs){
+		"as path":     func(a *pathAttrs) { a.ASPath[0].ASNs = []uint32{65003} },
+		"next hop":    func(a *pathAttrs) { a.NextHop = ip("10.0.0.3") },
+		"med":         func(a *pathAttrs) { a.HasMED = true },
+		"community":   func(a *pathAttrs) { a.Communities = []uint32{2} },
+		"unknown":     func(a *pathAttrs) { a.Unknown = []rawAttr{{Flags: 0xc0, Type: 99}} },
+		"label":       func(a *pathAttrs) { a.mplsLabel = true },
+		"cluster":     func(a *pathAttrs) { a.ClusterList = []netip.Addr{ip("1.1.1.1")} },
+		"originator":  func(a *pathAttrs) { a.OriginatorID = ip("1.1.1.1") },
+		"tunnel":      func(a *pathAttrs) { a.TunnelEncap = []byte{1} },
+		"local pref":  func(a *pathAttrs) { a.LocalPref = 5 },
+		"aggregator":  func(a *pathAttrs) { a.AggregatorAS = 5 },
+		"large comms": func(a *pathAttrs) { a.LargeCommunities = make([]largeComm, 1) },
+	} {
+		x, y := base(), base()
+		if !attrsSame(x, y) {
+			t.Fatal("equal attributes differ")
+		}
+		mod(y)
+		if attrsSame(x, y) {
+			t.Errorf("%s: change not seen", name)
+		}
 	}
 }

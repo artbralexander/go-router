@@ -353,6 +353,10 @@ Receiving from a neighbor that sends all paths (`addpath-tx-all-paths` on FRR or
 - Dampening keeps a flap history per path, so one flapping path does not suppress the
   neighbor's other paths to the prefix.
 
+`lab/addpath/verify.sh` checks this against an FRR hub with `addpath-tx-all-paths`: the hub
+re-sends its two equal paths (`clear bgp ... soft out`) and the best path and the kernel
+route must stay put; the stored received routes must hold both paths.
+
 ### Confederations
 
 `bgp confederation identifier N` and `bgp confederation peers M` (one line per member AS)
