@@ -41,6 +41,7 @@ firewall|3|lab|1800|firewall labs: IPv4, IPv6, VRF zones, acceleration (XDP)
 nat|3|lab|2400|NAT44/NAT66 (nat and firewall labs), NAT between VRFs, stateful NAT64
 wireguard|3|lab|600|plain WireGuard interfaces through the CLI
 wgmesh|3|lab|2400|WireGuard mesh; wgmesh:V6|CACHE|DIRECT|SHARED|ROTATE|FRR picks a variant, wgmesh:all runs all
+ha|3|lab|2400|HA pairs: VRRP, conntrack and configuration synchronisation; ha:config runs the last one
 l2|3|lab|900|VLANs, trunks, SVIs, LACP, LLDP in one container
 services|3|lab|1800|loopback, GRE, VRF access, MTU, PPPoE, DHCPv6 labs
 containers|3|lab|3600|labs in one router container: interfaces, VRF membership, static routes and policy routing, monitoring, services in VRFs, address lists from URLs, the LAN guard, alerts; containers:NAME runs one (interfaces vrf routing monitoring svcvrf addrlist languard alerts)
@@ -350,6 +351,13 @@ s_wgmesh() {
     base) run_each "bash lab/wgmesh/verify.sh" ;;
     all) run_each "bash lab/wgmesh/verify.sh" "V6=1 bash lab/wgmesh/verify.sh" "SHARED=1 bash lab/wgmesh/verify.sh" "DIRECT=1 bash lab/wgmesh/verify.sh" "CACHE=1 bash lab/wgmesh/verify.sh" "ROTATE=1 bash lab/wgmesh/verify.sh" "FRR=1 bash lab/wgmesh/verify.sh" ;;
     *) run_each "$2=1 bash lab/wgmesh/verify.sh" ;;
+  esac
+}
+s_ha() {
+  ensure_image "$1" || return 2
+  case ${2:-} in
+    config) run_each "VRFS=none bash lab/ha/verify.sh" ;;
+    *) run_each "bash lab/vrrp/verify.sh" "bash lab/ha/verify.sh" ;;
   esac
 }
 s_l2() { ensure_image "$1" || return 2; run_each "bash lab/l2/verify.sh"; }

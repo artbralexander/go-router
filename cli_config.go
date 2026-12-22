@@ -155,6 +155,7 @@ func (c *cliCtx) configureAs(source string) error {
 	s.typedFrom = s.good
 	if source != "merge" { // a merge applies as one paste, whatever the commit mode
 		fmt.Fprintln(c.out, "Enter configuration commands, one per line.  End with CNTL/Z.")
+		c.cfgSyncNote(text) // HA (cli_cfgsync.go)
 		s.startCommitMode()
 	}
 	c.candidate = s

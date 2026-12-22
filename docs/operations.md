@@ -1141,7 +1141,7 @@ Docker daemon: one privileged container with network namespaces, no compose proj
 |---|---|
 | `bash lab/mwan/verify.sh` | Two DHCP uplinks (ISPs are bgprouter DHCP servers), probes bound to each uplink, failover order, a long-lived connection and its mark, 3:1 weighted balancing, per-source hashing, an upstream failure with the link up, flushing, recovery, a link failure, IPv6, DHCPv6-PD from both ISPs (source routing past BCP 38 filters, deprecation of the failed uplink's LAN prefix on the host, recovery), a DHCP gateway change, clean removal. 89 checks, about 5 minutes |
 | `bash lab/vrrp/verify.sh` | Two routers and a host, in the global table and again in VRF `blue`: election, master loss with gratuitous ARP, preempt delay, tracked uplink failure, live priority change, sync group fault, virtual MAC, removal |
-| `bash lab/ha/verify.sh` | Conntrack synchronisation ([ha.md](ha.md#lab)): two NAT/zone-firewall routers in a VRRP pair, long-lived TCP and UDP flows (lab/ha/flow.go) through a planned and an unexpected failover (`kill -9` and links down), same NAT binding, zones still drop unsolicited traffic, a flow started on the new master, the dead router's return and bulk transfer, split brain; global table and LAN in VRF `red`. About 2 minutes |
+| `bash lab/ha/verify.sh` | Conntrack synchronisation ([ha.md](ha.md#lab)): two NAT/zone-firewall routers in a VRRP pair, long-lived TCP and UDP flows (lab/ha/flow.go) through a planned and an unexpected failover (`kill -9` and links down), same NAT binding, zones still drop unsolicited traffic, a flow started on the new master, the dead router's return and bulk transfer, split brain; global table and LAN in VRF `red`. Then configuration synchronisation ([ha.md](ha.md#configuration-synchronisation), lab/ha/config.sh): copy, connections undisturbed, confirmed commits, failover, conflict after a split, refused change, older peer, kills during a sync, wrong key; link in the global table and in a VRF. About 10 minutes; `bash lab/test.sh ha`, or `ha:config` for the second part |
 
 Log lines:
 
@@ -1159,6 +1159,10 @@ Log lines:
 | `conntrack sync: peer up`, `peer restarted`, `peer down` at WARN | The HA peer appeared, restarted (a bulk transfer follows) or went silent for three seconds |
 | `conntrack sync: split brain: the peer is VRRP master too` at WARN | Both routers master for two seconds, seen over the sync link |
 | `conntrack sync: backup: shortened the timeouts of this router's connections` | Mastership lost: its own connections expire after `purge-timeout` unless traffic refreshes them |
+| `config sync: copied to the peer` (`sections`, `peer_revision`, `saved`), `config sync: took over the peer's configuration` (`from`, `user`, `sections`, `revision`) | The shared configuration of an HA pair was copied ([ha.md](ha.md#configuration-synchronisation)) |
+| `config sync: needs attention` at WARN (`state`, `detail`) | A conflict, or the peer refused a change: nothing is copied for these sections until it is solved |
+| `config sync: a change from the peer was refused` at ERROR | The receiver's side of a refusal; its configuration is unchanged |
+| `config sync: a connection from the peer address failed to authenticate` at WARN | The routers have different `config sync key`s (logged once a minute) |
 
 ## Troubleshooting
 
@@ -1273,6 +1277,7 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | Both VRRP routers are master | They do not hear each other's advertisements: `show vrrp` counts them; check firewalls, the group number and family, and that 224.0.0.18 / ff02::12 pass the switch. See [vrrp.md](vrrp.md#troubleshooting). `show redundancy` flags a split brain that VRRP or the conntrack sync link noticed |
 | NAT or firewall connections break at a VRRP failover | Without `redundancy` / `conntrack sync` that is expected. With it: `show conntrack sync` on both (peer up, `Synchronised: yes`, `Last commit` without failures), the NAT address must be a VRRP address (`ip nat pool` of it), and both routers need the same NAT, zones and VRF table ids. See [ha.md](ha.md#troubleshooting) |
 | `show conntrack sync` says the peer is unknown or down | Key, port or peer address differ, or the clocks are more than five minutes apart: the statistics count authentication failures and stale messages |
+| A change on one router of an HA pair does not arrive at the other | `show redundancy config-sync` names the reason: `CONFLICT` (both were changed: `diff`, then `push` or `pull`), `REFUSED` (the peer cannot read, validate or start it), `HELD` (a confirmed commit waits), `PEER-DOWN`, or the section says `no:` and why. See [ha.md](ha.md#troubleshooting) |
 | The web UI answers `the web UI needs a password` | The configuration has `ip http server` but no `username NAME secret PASSWORD` (allowed on loopback in older versions). Add the user. |
 | The web UI answers `429 too many failed logins` | Five wrong passwords from that address within a minute. Wait a minute; if it was not you, the log names the address. |
 | The browser warns about the web UI's certificate | It is self-signed. Compare its SHA-256 fingerprint with the one in the log line `web UI serves HTTPS`, or install a certificate from your CA in `/var/lib/bgprouter/web.crt` and `web.key`. |
