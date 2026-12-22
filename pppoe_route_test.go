@@ -150,7 +150,7 @@ func TestPPPoEDefaultIsNotAdvertised(t *testing.T) {
 	if _, ok := g.fib.routes[remote.Prefix]; ok {
 		t.Error("a BGP next hop resolves through the PPPoE default")
 	}
-	if g.m.resolvesWithout(ip("203.0.113.9"), pfx("198.51.100.0/24")) {
+	if g.m.Usable(&Route{Prefix: pfx("198.51.100.0/24"), Proto: "static", NextHop: ip("203.0.113.9")}) {
 		t.Error("a static next hop resolves through the PPPoE default")
 	}
 	if _, ok := g.m.covering(pfx("198.51.100.0/24")); !ok { // the BGP route itself is selected only if usable
@@ -175,6 +175,8 @@ func TestPPPoEDefaultIsNotAdvertised(t *testing.T) {
 	if _, ok := g.m.covering(pfx("198.51.100.0/24")); !ok {
 		t.Error("tracked prefix lost")
 	}
+	// a default whose gateway only the PPPoE default reaches does not stand on its own
+	g.m.Set(&Route{Prefix: dflt4, Proto: "static", Distance: 250, NextHop: ip("203.0.113.1")})
 	g.m.Delete("ospf", dflt4)
 	if _, ok := g.fib.routes[remote.Prefix]; ok {
 		t.Error("the BGP route stays when the OSPF default goes")

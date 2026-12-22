@@ -10,12 +10,11 @@ Each routing table (the default one and one per VRF) has a `MainRIB` ([rib.go](.
 - Every protocol offers candidate routes. The RIB keeps all of them and selects one per
   prefix by administrative distance; `show ip route` lists every candidate.
 - **A candidate whose next hop is unreachable is not selected.** A static or BGP route
-  through a gateway that is not on a connected network needs a connected, static or IGP
-  route to that gateway (never a BGP one). Without it the candidate is passed over and
-  the next one by distance is used: a floating static route or an IGP route for the same
-  prefix. It takes over again as soon as the gateway is reachable. `/api/rib` marks such
-  a candidate `unresolved`, and it is not redistributed. Routes that resolve only through
-  each other are never used.
+  through a gateway that is not on a connected network needs a route to that gateway, of
+  any protocol (see [Next hop resolution](#next-hop-resolution)). Without it the
+  candidate is passed over and the next one by distance is used: a floating static route
+  or an IGP route for the same prefix. It takes over again as soon as the gateway is
+  reachable. `/api/rib` marks such a candidate `unresolved`, and it is not redistributed.
 - In the output, `>` marks the selected route and `*` marks a route programmed in the
   kernel.
 - Selected routes are written to the kernel over netlink with a protocol tag, so
@@ -45,6 +44,49 @@ Each routing table (the default one and one per VRF) has a `MainRIB` ([rib.go](.
   [home-router.md](home-router.md#pppoe).
 - **`no fib-install`** keeps all of this but writes nothing to the kernel. Use it for
   route servers, or for testing on a workstation.
+
+### Next hop resolution
+
+A next hop that is not on a connected network is looked up in the table (longest match),
+then the next hop of the route found, and so on until the chain ends at a gateway on a
+known interface ([rib_resolve.go](../rib_resolve.go)). The kernel and VPP always get those
+gateways, never a next hop they would have to resolve. For example, with
+`192.0.2.0/24` learned over iBGP from `10.255.0.5`, and `10.255.0.5/32` from OSPF through
+`10.0.0.1`, a route with next hop `192.0.2.254` is installed through `10.0.0.1`.
+
+What can carry a next hop:
+
+| Route that covers it | Used |
+|---|---|
+| Connected | Yes, and it ends the chain. An address on a connected network is a neighbor even if BGP has a more specific route to it. |
+| Static, OSPF, IS-IS, DHCP and so on, the default route included | Yes |
+| BGP | Yes, since after 0.3.0 ([upgrade note](upgrades.md#next-hops-reached-through-bgp-routes)) |
+| BGP default route | No: it would make every next hop reachable. |
+| Default route of a PPPoE session (`pppoe`) | Only while another protocol's default (not BGP's) stands behind it; the next hop is then reached through the session. By itself the session's default carries no next hop. |
+| `Null0`, `unreachable`, `prohibit` | No: the next hop is unreachable, also when a less specific route exists. |
+| VPN, EVPN or WireGuard route | No, in the same way. |
+
+- **No loops.** A route never resolves through its own prefix or through one already in the
+  chain: that prefix is passed over and the next less specific route is used, as FRR does.
+  Two routes whose next hops lie in each other are used while something below them (an IGP
+  default route, say) carries both, and neither is used otherwise. Each chain is followed
+  to its end every time, so routes cannot keep each other alive, and one route taking over
+  from another does not make a third one unusable, so the selection settles.
+- **Same prefix in two protocols.** While the IGP's route for a prefix is preferred, a BGP
+  path for the same prefix may have its next hop in it (a loopback in OSPF and in iBGP, with
+  itself as the next hop). A path that would replace the only route to its next hop, such as
+  an eBGP route for the loopback it comes from, is not used.
+- **Limits.** A chain has at most 32 routes; a longer one is unreachable. If a selection
+  ever failed to settle, the router would stop repeating it and log
+  `route selection does not settle`.
+- **Changes** at any level select and program again every route that depends on it. A
+  `nexthop-vrf` route follows the other table in the same way.
+- **Labels.** Over a chain of BGP routes the LDP label pushed is the one for the last BGP
+  next hop. LDP never binds a BGP route. A plain route over a labeled unicast route gets that
+  route's label below the transport label; if LDP runs and no neighbor has given a transport
+  label, the path is left out rather than sent without. Labeled unicast routes themselves and
+  VPN next hops resolve as before: through connected, static and IGP routes and labeled
+  unicast (VPN), never through a plain BGP route, whose far end does not know the label.
 
 ## BGP
 
@@ -137,8 +179,8 @@ step named is the one between the winner and the runner-up overall.
 
 **Next hop tracking.** An IPv4 or IPv6 unicast path learned from a neighbor takes part
 in this comparison only while its next hop is reachable, by the rule the RIB uses
-(above): through a connected, static or IGP route, the default route included, but
-never through a BGP route. A path with an unreachable next hop stays in the table,
+([above](#next-hop-resolution)): through a route of any protocol, but not through a BGP
+default route and not through the path's own prefix. A path with an unreachable next hop stays in the table,
 shown without `*` in `show bgp ipv4 unicast` and as `(inaccessible)` in the prefix
 detail. It is not installed and not advertised, and another path for the prefix is used.
 
@@ -147,8 +189,10 @@ detail. It is not installed and not advertised, and another path for the prefix 
   says `next hop changed`.
 - Equal-cost multipath (`maximum-paths`) takes only paths with the same IGP metric as
   the best one.
-- This is always on, as on IOS. An iBGP neighbor's routes are unusable until an IGP or
-  static route reaches their next hops: run `next-hop-self` on the border routers or
+- The IGP metric is the cost to where the chain ends. If the next hop is reached through
+  another BGP route, that is the metric to *that* route's next hop, never its MED.
+- This is always on, as on IOS. An iBGP neighbor's routes are unusable until some route
+  reaches their next hops: run `next-hop-self` on the border routers or
   carry the border subnets in the IGP.
 - Not checked: locally originated routes, and the VPN, EVPN, FlowSpec and RTC families,
   which do not forward through this next hop lookup.

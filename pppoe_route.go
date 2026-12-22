@@ -192,19 +192,18 @@ func pppoeUnitDeps(iface string, cs ...*Config) []string {
 	return out
 }
 
-// resolving is the selected route as far as next hops and tracked routes are concerned:
-// nil for a BGP route, and for a PPPoE default unless another protocol's default stands
-// behind it, which would have made them reachable without the session.
-func (e *ribEntry) resolving() *Route {
-	switch {
-	case e.sel == nil || e.sel.Proto == "bgp":
-		return nil
-	case e.sel.Proto == protoPPPoE && !slices.ContainsFunc(e.cands, func(r *Route) bool {
-		return r.Proto != protoPPPoE && r.Proto != "bgp"
-	}):
-		return nil
+// carrierOf is the route that carries next hops when best is selected: best itself, but
+// none for a PPPoE default unless another protocol's default (BGP's does not count)
+// stands behind it, which would have made them reachable without the session. It is
+// worked out at selection, not when a next hop is resolved: that would go in circles
+// through usable. Caller holds mu.
+func (m *MainRIB) carrierOf(e *ribEntry, best *Route) *Route {
+	if best != nil && best.Proto == protoPPPoE {
+		if r := m.bestOf(e, protoPPPoE); r == nil || r.Proto == "bgp" {
+			return nil
+		}
 	}
-	return e.sel
+	return best
 }
 
 // selectedBehindPPPoE returns the selected route for exactly p, looking past a PPPoE

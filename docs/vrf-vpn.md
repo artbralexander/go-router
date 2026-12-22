@@ -218,6 +218,21 @@ vrf definition cust1
 - The global table does not take part: use a static route with `nexthop-vrf`
   ([configuration.md](configuration.md#static-routes)) for that.
 
+### Static routes into another table
+
+`ip route vrf RED 192.0.2.0 255.255.255.0 192.0.2.254 nexthop-vrf default` looks its next hop
+up in the global table only, through any protocol there including BGP
+([rules](routing.md#next-hop-resolution)): BGP to its next hop, that through OSPF to a
+gateway and interface, which is what VRF RED's table gets (on-link), in the kernel and in
+VPP. A change at any step is taken up at once. If the global table has no way to the next
+hop, the route is not used. RED's own routes, its default route included, are never used in
+its place.
+
+Over an MPLS core the labels toward the BGP next hop are pushed as for the global table's
+own BGP routes. Two tables may have static routes into each other; a route is never resolved
+through one that itself leads back to it, so they stop working together when the last real
+route below them goes.
+
 `show vrf leaks [VRF]` lists each direction (route targets, maps) and every leaked
 route with its source VRF, next hop, metric, tag and, for routes B's BGP got, the AS
 path. `show ip route vrf B` writes `(vrf A)` after a leaked route's interface,
