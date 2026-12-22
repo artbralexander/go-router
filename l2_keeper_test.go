@@ -360,6 +360,15 @@ func TestL2Drift(t *testing.T) {
 			t.Error("the unit does not ask")
 		}
 	}
+	// EVPN and VRFs have the last word about a port that is configured there, too
+	c, err = parseIOS("router-id 1.1.1.1\nvrf definition red\ninterface eth1\n switchport\ninterface eth2\n vrf forwarding red\n switchport\ninterface eth3\n switchport\n" +
+		"router bgp 65000\nl2vpn evpn\n vtep source 10.0.0.1\n vni 100\n  member interface eth1\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := keptL2Ports(c); !maps.Equal(got, map[string]string{"eth3": "sw0"}) {
+		t.Errorf("kept ports %v", got)
+	}
 	if why := r.l2Drift(&Config{}); why != "" {
 		t.Errorf("no layer 2 configuration: %q", why)
 	}

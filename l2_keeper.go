@@ -85,6 +85,26 @@ func linkIndexes() map[string]int {
 // l2Mu keeps the keeper and a configuration change from working on the ports together.
 var l2Mu sync.Mutex
 
+// keptL2Ports is the bridge or bond of every port that belongs to layer 2 alone. A
+// configuration can also name a switch port as an EVPN access port or give it a VRF: these
+// are applied after layer 2 and have the port in the end, so it is theirs to keep.
+func keptL2Ports(c *Config) map[string]string {
+	out := c.L2.masters()
+	if c.EVPN != nil {
+		for _, v := range c.EVPN.VNIs {
+			for _, p := range v.Ports {
+				delete(out, p.Name)
+			}
+		}
+	}
+	for _, ic := range c.Interfaces {
+		if ic.VRF != "" {
+			delete(out, ic.Name)
+		}
+	}
+	return out
+}
+
 type l2Keeper struct {
 	cfg    *Config
 	want   map[string]string
@@ -96,7 +116,7 @@ type l2Keeper struct {
 }
 
 func newL2Keeper(cfg *Config) *l2Keeper {
-	return &l2Keeper{cfg: cfg, want: cfg.L2.masters(), links: linkIndexes, master: ifaceMaster, run: execRunner, watch: newPortWatch(),
+	return &l2Keeper{cfg: cfg, want: keptL2Ports(cfg), links: linkIndexes, master: ifaceMaster, run: execRunner, watch: newPortWatch(),
 		alias: func(dev string) string { return readTrim("/sys/class/net/" + dev + "/ifalias") }}
 }
 
@@ -232,7 +252,7 @@ func (r *Router) startL2(c *Config) error {
 // all are. The reconciler asks when the layer 2 configuration did not change (vrf_member.go
 // does the same for VRFs).
 func (r *Router) l2Drift(c *Config) string {
-	want := c.L2.masters()
+	want := keptL2Ports(c)
 	for _, port := range slices.Sorted(maps.Keys(want)) {
 		if r.st.member.exists(port) && r.st.member.master(port) != want[port] {
 			return port + " is not in " + want[port] + " in the kernel"
