@@ -745,6 +745,18 @@ FRR: inter-AS option B and C, BGP-only labeled unicast and the route-target filt
 `MPLS BGP VM TEST DONE passed=N failed=M`; on failure it adds the router's warnings and the
 kernel's label table.
 
+## BGP unnumbered lab
+
+`bash lab/bgp-unnumbered/verify.sh` (in the private daemon, after `docker compose build`;
+about 5 minutes) runs [unnumbered neighbors](routing.md#bgp-unnumbered) against two FRR
+10.2.1 routers and a second bgprouter, on links with nothing but link-local addresses:
+two links to one FRR router that uses the same link-local address on both, two in a VRF
+with TCP MD5 and BFD, and one iBGP link. It checks the sessions and `show` output, kernel
+routes and ping in IPv4 and IPv6, ECMP, link failure, a renamed interface, a neighbor
+that restarts or changes its address, a third router on the link, configuration changes
+that leave the other sessions alone, and that a plain host on such a link gets no default
+route. `KEEP=1` leaves the containers up. `lab/vpp/verify.sh` has the check on VPP.
+
 ## VPP dataplane
 
 With `dataplane vpp` ([vpp.md](vpp.md)) VPP forwards for its ports, and bgprouter writes

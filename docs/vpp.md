@@ -254,6 +254,12 @@ The DNS forwarder and the dynamic DNS client need no kernel-mode port: queries t
 router's addresses (UDP and TCP 53) and the answers to its own upstream queries reach
 Linux through the mirrors like other traffic for the router ([dns.md](dns.md#vpp-dataplane)).
 
+[Unnumbered BGP neighbors](routing.md#bgp-unnumbered) need no kernel-mode port: router
+advertisements and the session reach Linux through the port's mirror, and VPP forwards
+IPv4 to the neighbor's IPv6 link-local next hop itself. VPP drops IPv4 that arrives on a
+port without an IPv4 address, so bgprouter enables IPv4 on each port with an interface
+neighbor (`sw_interface_ip4_enable_disable`), and disables it when the neighbor goes.
+
 AAA and the management VRF need no kernel-mode port either ([aaa.md](aaa.md)): RADIUS and
 TACACS+ are the router's own connections, whose answers reach Linux through the mirrors
 (RADIUS is UDP, which VPP hands to Linux), and SSH to a VRF's address arrives on the
