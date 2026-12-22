@@ -973,7 +973,7 @@ router bgp 65001
  neighbor 10.91.1.3 port N
  neighbor 10.91.1.3 update-source A.B.C.D|INTERFACE
  neighbor 10.91.1.3 transport connection-mode passive
- neighbor 10.91.1.3 next-hop-self
+ neighbor 10.91.1.3 next-hop-self [all|force]  ! eBGP-learned routes; "all" (FRR: force) reflected iBGP routes too
  neighbor 10.91.1.3 next-hop-ipv6 X:X::X     ! IPv6 next hop over an IPv4 session
  neighbor 10.91.1.3 soft-reconfiguration inbound
  neighbor 10.91.1.3 route-map NAME in|out
@@ -1024,6 +1024,20 @@ router bgp 65001
   network ...
   redistribute connected|static [route-map NAME]
  exit-address-family
+```
+
+`next-hop-self` sets this router as the next hop of the routes it passes on from eBGP
+neighbors and of its own routes; routes it reflects between iBGP neighbors keep their next
+hop, as on IOS and FRR. `next-hop-self all` (JSON `next_hop_self_all`; `force` is FRR's
+word for it and is saved as `all`) rewrites the reflected routes too. Changing either on a
+running router sends the routes again; the session stays up. See
+[routing.md](routing.md) for the details.
+
+```
+router bgp 65000
+ neighbor 198.51.100.6 remote-as 65000
+ neighbor 198.51.100.6 route-reflector-client
+ neighbor 198.51.100.6 next-hop-self all     ! this RR is the hub its clients forward through
 ```
 
 A neighbor is active in IPv4 unicast unless deactivated there, and in every other family

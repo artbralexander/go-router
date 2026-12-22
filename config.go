@@ -226,19 +226,22 @@ type NeighborConfig struct {
 	RouteServer bool `json:"route_server,omitempty"`
 	// RouteServerClient makes us a route server toward this neighbor: no AS
 	// prepend, next hop and MED unchanged.
-	RouteServerClient bool              `json:"route_server_client,omitempty"`
-	Port              int               `json:"port"`
-	Passive           bool              `json:"passive"`
-	NextHopSelf       bool              `json:"next_hop_self"`
-	LocalAddress      string            `json:"local_address"`
-	Families          []string          `json:"families"`
-	SendLabel         map[string]string `json:"send_label,omitempty"` // ipv4/ipv6 -> implicit-null or explicit-null
-	NextHopIPv6       string            `json:"next_hop_ipv6"`
-	Description       string            `json:"description"`
-	RouteMapIn        string            `json:"route_map_in,omitempty"`
-	RouteMapOut       string            `json:"route_map_out,omitempty"`
-	PrefixListIn      string            `json:"prefix_list_in,omitempty"`
-	PrefixListOut     string            `json:"prefix_list_out,omitempty"`
+	RouteServerClient bool `json:"route_server_client,omitempty"`
+	Port              int  `json:"port"`
+	Passive           bool `json:"passive"`
+	NextHopSelf       bool `json:"next_hop_self"`
+	// NextHopSelfAll ("next-hop-self all", FRR "force") rewrites reflected iBGP
+	// routes too; plain next-hop-self leaves them alone. It implies NextHopSelf.
+	NextHopSelfAll bool              `json:"next_hop_self_all,omitempty"`
+	LocalAddress   string            `json:"local_address"`
+	Families       []string          `json:"families"`
+	SendLabel      map[string]string `json:"send_label,omitempty"` // ipv4/ipv6 -> implicit-null or explicit-null
+	NextHopIPv6    string            `json:"next_hop_ipv6"`
+	Description    string            `json:"description"`
+	RouteMapIn     string            `json:"route_map_in,omitempty"`
+	RouteMapOut    string            `json:"route_map_out,omitempty"`
+	PrefixListIn   string            `json:"prefix_list_in,omitempty"`
+	PrefixListOut  string            `json:"prefix_list_out,omitempty"`
 	// FilterListIn/Out name as-path access lists: "neighbor X filter-list NAME in|out" (bgp_filterlist.go)
 	FilterListIn  string `json:"filter_list_in,omitempty"`
 	FilterListOut string `json:"filter_list_out,omitempty"`

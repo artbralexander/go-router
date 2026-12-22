@@ -105,3 +105,25 @@ upper case or shortened; `dir cdrom:` shows what the router sees.
   `https://`, or compare the SHA-256 with `verify`.
 - The commands are served only to the CLI on the router itself, not by the web UI or to
   remote API clients. Every CLI user, including SSH users, can use them.
+
+## Configuration behaviour changes
+
+Saved configurations from older releases keep loading. Where a release changes what an
+existing line does, it is listed here with the way to keep the old behaviour.
+
+### next-hop-self and reflected routes
+
+**Changed after 0.3.0.** `neighbor X next-hop-self` now sets this router as the next hop
+only of routes learned from eBGP (and confederation) neighbors and of its own routes.
+Routes reflected from one iBGP neighbor to a route reflector client keep the client's next
+hop, as on IOS and FRR. Up to 0.3.0 it rewrote reflected routes as well.
+
+- Nothing is translated at load time: the line and the JSON field `next_hop_self` are
+  unchanged, and the new behaviour is the one IOS and FRR have.
+- A route reflector that relied on the old behaviour, because it is the forwarding hop
+  between its clients, needs `neighbor X next-hop-self all` (JSON
+  `"next_hop_self_all": true`; FRR's `force` is accepted too) to keep it.
+- Check before upgrading: on a route reflector with `next-hop-self` toward clients, look at
+  `show bgp ipv4 unicast` on a client. After the upgrade, routes from other clients show
+  their originating client as the next hop; the client needs a route to it (IGP or static).
+- Changing `next-hop-self` no longer resets the session; the routes are sent again.

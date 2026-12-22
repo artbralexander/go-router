@@ -59,7 +59,28 @@ func neighborPolicy(n NeighborConfig) NeighborConfig {
 	n.Description = ""
 	n.ShutdownMessage = ""                     // bgp_shutdown_msg.go: only sent when the neighbor goes down
 	n.InheritSession, n.InheritPolicy = "", "" // what they bring is compared (bgp_template.go)
+	n = neighborOutOnly(n, NeighborConfig{})
 	return n
+}
+
+// neighborOutOnly copies from src the settings that change only what is sent to
+// the neighbor: they are applied by sending the Adj-RIB-Out again (soft out), with
+// no route refresh and no session reset.
+func neighborOutOnly(dst, src NeighborConfig) NeighborConfig {
+	dst.NextHopSelf, dst.NextHopSelfAll, dst.NextHopUnchanged = src.NextHopSelf, src.NextHopSelfAll, src.NextHopUnchanged
+	dst.ASOverride, dst.RemovePrivateAS = src.ASOverride, src.RemovePrivateAS
+	return dst
+}
+
+// setPeerPolicy copies a neighbor's policy settings (those neighborPolicy clears)
+// into the running peer's configuration. Caller holds p.mu.
+func setPeerPolicy(c *NeighborConfig, n NeighborConfig) {
+	c.RouteMapIn, c.RouteMapOut, c.PrefixListIn, c.PrefixListOut = n.RouteMapIn, n.RouteMapOut, n.PrefixListIn, n.PrefixListOut
+	c.FilterListIn, c.FilterListOut = n.FilterListIn, n.FilterListOut
+	c.NoSendCommunity, c.Weight = n.NoSendCommunity, n.Weight
+	c.SoftReconfigIn = n.SoftReconfigIn
+	c.AdvertiseMap, c.ConditionMap, c.ConditionType = n.AdvertiseMap, n.ConditionMap, n.ConditionType
+	*c = neighborOutOnly(*c, n)
 }
 
 func effectiveNeighbors(c *BGPConfig) map[netip.Addr]NeighborConfig {
@@ -367,19 +388,24 @@ func (b *BGP) updatePeer(a netip.Addr, n NeighborConfig, softReset bool) {
 	p.mu.Lock()
 	policyOnly := p.cfg
 	p.cfg.Description = n.Description
-	p.cfg.RouteMapIn, p.cfg.RouteMapOut, p.cfg.PrefixListIn, p.cfg.PrefixListOut = n.RouteMapIn, n.RouteMapOut, n.PrefixListIn, n.PrefixListOut
-	p.cfg.FilterListIn, p.cfg.FilterListOut = n.FilterListIn, n.FilterListOut
-	p.cfg.NoSendCommunity, p.cfg.Weight = n.NoSendCommunity, n.Weight
-	p.cfg.SoftReconfigIn = n.SoftReconfigIn
-	p.cfg.AdvertiseMap, p.cfg.ConditionMap, p.cfg.ConditionType = n.AdvertiseMap, n.ConditionMap, n.ConditionType
+	setPeerPolicy(&p.cfg, n)
 	policyOnly.Description = n.Description
 	changed := !jsonEqual(policyOnly, p.cfg)
+	// only outbound settings (next-hop-self and the like): send the routes again,
+	// without asking the neighbor for its routes
+	outOnly := jsonEqual(neighborOutOnly(policyOnly, p.cfg), p.cfg)
 	s := p.est
 	p.mu.Unlock()
 	if !changed || !softReset || s == nil {
 		return
 	}
-	if _, ok := b.sessions[s]; ok {
-		b.softReset(s, n)
+	if _, ok := b.sessions[s]; !ok {
+		return
 	}
+	if outOnly {
+		b.log.Info("outbound policy changed: sending the routes again", "peer", a)
+		b.softOut(s)
+		return
+	}
+	b.softReset(s, n)
 }
