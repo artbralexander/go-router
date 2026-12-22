@@ -21,6 +21,7 @@ those marked with a star against FRR; the others have unit tests only.
 | Protocol | Before | Now |
 |---|---|---|
 | OSPFv2 * | No adjacency with a router that has type 10 or 11 opaque LSAs (traffic engineering, router information, segment routing) | They are stored, synchronized and flooded (RFC 5250), to O-bit neighbors only |
+| OSPFv2 | The O-bit was set in hellos too; FRR logs "O-bit abuse?" for each one | It is set in database descriptions only (RFC 5250 3.1) |
 | OSPFv2, OSPFv3 | An ABR never refreshed its summaries and translated externals: they expired after an hour and came back | Refreshed every 30 minutes |
 | OSPFv2, OSPFv3 | A summary held back by the minimum LSA interval waited for the next SPF | Sent when the interval has passed |
 | OSPFv2 *, OSPFv3 * | A forwarding address on a connected network lost the route (v2) or was ignored (v3); an unreachable one sent traffic to the ASBR | RFC 2328 16.4: the route follows the forwarding address, and is not used when that is unreachable |

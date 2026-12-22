@@ -179,3 +179,17 @@ func networkBody(mask uint32, rtrs ...uint32) []byte {
 	}
 	return b
 }
+
+// The O-bit belongs to database descriptions only (RFC 5250 section 3.1); FRR logs a
+// warning for every hello that carries it.
+func TestOSPFOpaqueBitOnlyInDatabaseDescriptions(t *testing.T) {
+	a := &ospfArea{}
+	i := &ospfIface{ar: a, ifc: &ifaceInfo{MTU: 1500, Bits: 24}}
+	o := &OSPF{cfg: &OSPFConfig{}}
+	if opts := o.helloPkt(i).Options; opts != optE {
+		t.Errorf("hello options %#x, want %#x", opts, optE)
+	}
+	if opts := o.ddBody(&ospfNbr{ifc: i}, 0, nil)[2]; opts != optE|optO {
+		t.Errorf("database description options %#x, want %#x", opts, optE|optO)
+	}
+}

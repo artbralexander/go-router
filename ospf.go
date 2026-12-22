@@ -522,7 +522,7 @@ func (o *OSPF) sendHello(i *ospfIface) {
 
 func (o *OSPF) helloPkt(i *ospfIface) *ospfHelloPkt {
 	h := &ospfHelloPkt{
-		Mask: maskOf(i.ifc.Bits), HelloInt: uint16(o.helloFor(i) / time.Second), Options: i.ar.options() | optO, Priority: i.prio,
+		Mask: maskOf(i.ifc.Bits), HelloInt: uint16(o.helloFor(i) / time.Second), Options: i.ar.options(), Priority: i.prio,
 		DeadInt: uint32(o.deadFor(i) / time.Second), DR: netip.IPv4Unspecified(), BDR: netip.IPv4Unspecified(),
 	}
 	if i.p2p {

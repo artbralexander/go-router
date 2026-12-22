@@ -35,7 +35,7 @@ wait_for 30 "go-router's database shows fa's type 10 LSAs" bash -c 'go "show ip 
 # FRR makes them only once it has an opaque-capable neighbor, so the first database
 # exchange carried none: form the adjacency again
 frr() { docker exec "iio-$1" vtysh -c "$2"; }
-frr fa "clear ip ospf neighbor" >/dev/null 2>&1
+frr fa "clear ip ospf neighbor 10.87.0.2" >/dev/null 2>&1
 sleep 3
 check "FRR fa still has opaque LSAs (precondition)" bash -c 'frr fa "show ip ospf database" | grep -A9 "Area-Local Opaque-LSA (Area 0.0.0.0)" | grep -q "10.87.0.3"'
 wait_for 60 "FRR fa: go-router Full again, with opaque LSAs in the database exchange" bash -c 'frr fa "show ip ospf neighbor" | grep -q "10.87.0.2 .*Full"'
@@ -73,6 +73,15 @@ wait_for 30 "the same over IPv6" docker exec iio-fc ping -6 -c2 -W1 -I 2001:db8:
 echo "== type 7 LSAs of a VRF instance, translated by FRR =="
 wait_for 60 "vrf red: fa Full (OSPF)" bash -c 'go "show ip ospf vrf red neighbor" | grep -qi "10.87.0.3 .*full"'
 wait_for 60 "vrf red: fa Full (OSPFv3)" bash -c 'go "show ipv6 ospf vrf red neighbor" | grep -qi "10.87.0.3.*full"'
+# FRR 10.2.1 loses a translated LSA when adjacencies change while it translates: fa has the
+# type 5 and fd does not get it (OSPFv2), or fd has it but not yet a route to the forwarding
+# address and never looks again (OSPFv3). So withdraw the prefixes and announce them again
+# once everything has converged, which also shows that a withdrawal is translated.
+wait_for 60 "FRR fd: routes to the forwarding addresses" bash -c 'frr fd "show ip route 10.87.4.0/24" | grep -q "Known via \"ospf\"" && frr fd "show ipv6 route fd00:87:4::/64" | grep -q "Known via \"ospf6\""'
+red() { docker exec iio-go bgprouter cli -c "configure terminal" -c "router ospf 2 vrf red" -c "$1" -c "exit" -c "ipv6 router ospf 2 vrf red" -c "$1" -c "end" >/dev/null 2>&1; }
+red "no redistribute static"
+wait_for 60 "FRR: the withdrawn prefixes are gone from fa and fd" bash -c 'for r in fa fd; do ! frr $r "show ip ospf database external 198.51.100.0" | grep -q "Link State ID" && ! frr $r "show ipv6 route 2001:db8:51::/48" | grep -q "Known via" || exit 1; done'
+red "redistribute static"
 wait_for 60 "FRR fd: 198.51.100.0/24, translated by fa" bash -c 'frr fd "show ip route 198.51.100.0/24" | grep -q "Known via \"ospf\""'
 wait_for 60 "FRR fd: 2001:db8:51::/48, translated by fa" bash -c 'frr fd "show ipv6 route 2001:db8:51::/48" | grep -q "Known via \"ospf6\""'
 wait_for 30 "go-router's default instance learns it back from fa with its tag" bash -c 'go "show ip route 198.51.100.0/24" | grep -qi "tag 5100"'
@@ -84,6 +93,7 @@ wait_for 30 "go-router: 10.87.200.3/32 over IS-IS" bash -c 'docker exec iio-go i
 wait_for 30 "FRR fa: 10.87.200.2/32 over IS-IS" bash -c 'frr fa "show ip route 10.87.200.2/32" | grep -q "Known via \"isis\""'
 check "traffic between the two" docker exec iio-go ping -c2 -W1 -I 10.87.200.2 10.87.200.3
 
+check "FRR fa: no O-bit warning about go-router's hellos" bash -c '! docker logs iio-fa 2>&1 | grep -q "O-bit abuse"'
 check "go-router log: no error" bash -c '! docker logs iio-go 2>&1 | grep -iE "fib install failed|invalid gateway|level=ERROR"'
 check "FRR logs: no crash" bash -c 'for c in fa fc fd; do docker logs iio-$c 2>&1 | grep -iE "crashed|assert|SIGSEGV" && exit 1; done; exit 0'
 echo; echo "passed: $pass  failed: $fail"

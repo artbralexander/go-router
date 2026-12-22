@@ -645,7 +645,8 @@ and [ospf_pkt.go](../ospf_pkt.go) implement RFC 2328 and the NSSA of RFC 3101:
   (10.0.0.0/8 and 10.0.0.0/16) get distinct IDs: the longest keeps the address, the others
   set host bits (RFC 2328 appendix E, [ospf_lsid.go](../ospf_lsid.go)).
 - **Opaque LSAs** (RFC 5250, [ospf_opaque.go](../ospf_opaque.go)) of type 9, 10 and 11
-  are stored and flooded, to neighbors that set the O-bit, whatever they contain: this
+  are stored and flooded, to neighbors that set the O-bit in their database
+  descriptions (this router sets it there and nowhere else), whatever they contain: this
   router sits between traffic engineering or segment routing routers without taking part.
   It originates and reads only the grace LSA.
 - `default-information originate` adds a type 5 default, conditional on a default in the
