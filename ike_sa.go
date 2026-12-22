@@ -102,8 +102,9 @@ func eqFold(a, b string) bool {
 }
 
 const (
-	ikeAuthPSK  = "pre-share"
-	ikeAuthCert = "certificate" // rsa-sig, ecdsa-sig: the key decides the algorithm
+	ikeAuthPSK = "pre-share"
+	ikeAuthRSA = "rsa-sig"
+	ikeAuthEC  = "ecdsa-sig"
 )
 
 // ikeConnConf is one protected tunnel, resolved from the configuration.
@@ -117,11 +118,11 @@ type ikeConnConf struct {
 	Disabled bool // "shutdown"
 	Passive  bool // "responder-only"
 
-	LocalID                ikeID // Type 0: the source address
-	RemoteIDs              []ikeIDMatch
-	AuthLocal, AuthRemote  string
-	PSKLocal, PSKRemote    secretBytes
-	TrustPoint, VerifyWith string
+	LocalID               ikeID // Type 0: the source address
+	RemoteIDs             []ikeIDMatch
+	AuthLocal, AuthRemote string
+	PSKLocal, PSKRemote   secretBytes
+	TrustPoint            string
 
 	IKE        []ikePropConf
 	ESP        []ikePropConf
@@ -922,7 +923,7 @@ func (e *ikeEngine) capabilities(c *ikeConn) []ikePayload {
 	if e.glob.FragSize > 0 {
 		ps = append(ps, ikeNotify{Type: ikeNFragSupported}.payload())
 	}
-	if c.conf.AuthRemote == ikeAuthCert || c.conf.AuthLocal == ikeAuthCert {
+	if isCertAuth(c.conf.AuthRemote) || isCertAuth(c.conf.AuthLocal) {
 		ps = append(ps, ikeNotify{Type: ikeNSigHashes, Data: ikeSigHashList()}.payload())
 	}
 	return ps
@@ -1202,8 +1203,8 @@ func (e *ikeEngine) initRequest(p ikePacket, m *ikeMessage, now time.Time) {
 	ps := []ikePayload{{Type: ikePSA, Body: encodeIKESA([]ikeProposal{prop})},
 		{Type: ikePKE, Body: encodeIKEKE(g, dh.Public)}, {Type: ikePNonce, Body: sa.nr}}
 	ps = append(ps, sa.natNotifies(sa.spiR)...)
-	if c.conf.AuthRemote == ikeAuthCert {
-		if req := e.certs.request(c.conf.VerifyWith); req != nil {
+	if isCertAuth(c.conf.AuthRemote) {
+		if req := e.certs.request(c.conf.TrustPoint); req != nil {
 			ps = append(ps, ikePayload{Type: ikePCertReq, Body: req})
 		}
 	}
@@ -1221,25 +1222,32 @@ func (e *ikeEngine) initRequest(p ikePacket, m *ikeMessage, now time.Time) {
 
 // ---------------------------------------------------------------- IKE_AUTH
 
-func (sa *ikeSA) localID() ikeID {
-	if id := sa.conn.conf.LocalID; id.Type != 0 {
-		return id
+func (sa *ikeSA) localID() (ikeID, error) {
+	id := sa.conn.conf.LocalID
+	switch {
+	case id.Type == 0:
+		return ikeAddrID(sa.conn.local), nil
+	case id.Type == ikeIDDN && id.Data == "":
+		return sa.e.certs.subject(sa.conn.conf.TrustPoint)
 	}
-	return ikeAddrID(sa.conn.local)
+	return id, nil
 }
 
 // authPayloads are our identity and its proof: CERT and AUTH. The signed octets are our
 // first message, the peer's nonce and our ID payload.
 func (sa *ikeSA) authPayloads(idType uint8) ([]ikePayload, error) {
-	id := sa.localID()
+	id, err := sa.localID()
+	if err != nil {
+		return nil, err
+	}
 	nonce, skp := sa.nr, sa.keys.Pi
 	if !sa.initiator {
 		nonce, skp = sa.ni, sa.keys.Pr
 	}
 	signed := ikeSignedOctets(sa.suite.PRF, sa.initMsg, nonce, skp, id)
 	ps := []ikePayload{{Type: idType, Body: id.body()}}
-	if sa.conn.conf.AuthLocal == ikeAuthCert {
-		certs, method, sig, err := sa.e.certs.sign(sa.conn.conf.TrustPoint, signed, sa.sigHashes)
+	if isCertAuth(sa.conn.conf.AuthLocal) {
+		certs, method, sig, err := sa.e.certs.sign(sa.conn.conf.TrustPoint, sa.conn.conf.AuthLocal, signed, sa.sigHashes)
 		if err != nil {
 			return nil, err
 		}
@@ -1277,8 +1285,8 @@ func (sa *ikeSA) verifyPeer(ps []ikePayload, idType uint8) error {
 	// the ID payload as received: its reserved bytes are signed too
 	signed := append(append(slices.Clone(sa.peerInit), nonce...), ikePRF(sa.suite.PRF, skp, body)...)
 	method, proof := auth[0], auth[4:]
-	if c.AuthRemote == ikeAuthCert {
-		if err := sa.e.certs.verify(c.VerifyWith, id, ps, method, signed, proof, sa.e.env.Now()); err != nil {
+	if isCertAuth(c.AuthRemote) {
+		if err := sa.e.certs.verify(c.TrustPoint, c.AuthRemote, id, ps, method, signed, proof, sa.e.env.Now()); err != nil {
 			return err
 		}
 	} else {
@@ -1304,8 +1312,8 @@ func (sa *ikeSA) sendAuth(c *ikeConn, now time.Time) {
 		sa.kill("cannot authenticate")
 		return
 	}
-	if c.conf.AuthRemote == ikeAuthCert {
-		if req := sa.e.certs.request(c.conf.VerifyWith); req != nil {
+	if isCertAuth(c.conf.AuthRemote) {
+		if req := sa.e.certs.request(c.conf.TrustPoint); req != nil {
 			ps = append(ps, ikePayload{Type: ikePCertReq, Body: req})
 		}
 	}

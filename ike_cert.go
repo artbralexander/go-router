@@ -33,8 +33,10 @@ import (
 type ikeCertStore interface {
 	// request is the body of a CERTREQ payload, nil if there is nothing to ask for
 	request(trustpoint string) []byte
-	sign(trustpoint string, signed []byte, hashes []uint16) (certs [][]byte, method uint8, sig []byte, err error)
-	verify(trustpoint string, id ikeID, ps []ikePayload, method uint8, signed, sig []byte, now time.Time) error
+	sign(trustpoint, kind string, signed []byte, hashes []uint16) (certs [][]byte, method uint8, sig []byte, err error)
+	verify(trustpoint, kind string, id ikeID, ps []ikePayload, method uint8, signed, sig []byte, now time.Time) error
+	// subject is the identity used when none is configured
+	subject(trustpoint string) (ikeID, error)
 }
 
 const (
@@ -210,6 +212,13 @@ func pssHash(alg []byte) (crypto.Hash, bool) {
 	return 0, false
 }
 
+func ikeKeyKind(pub crypto.PublicKey) string {
+	if _, ok := pub.(*ecdsa.PublicKey); ok {
+		return ikeAuthEC
+	}
+	return ikeAuthRSA
+}
+
 // certHasID says whether a certificate was issued to an identity.
 func certHasID(c *x509.Certificate, id ikeID) bool {
 	switch id.Type {
@@ -288,7 +297,7 @@ func (pkiCertStore) request(name string) []byte {
 	return b
 }
 
-func (pkiCertStore) sign(name string, signed []byte, hashes []uint16) ([][]byte, uint8, []byte, error) {
+func (pkiCertStore) sign(name, kind string, signed []byte, hashes []uint16) ([][]byte, uint8, []byte, error) {
 	c, err := pkiTLSCertificate(name, time.Now())
 	if err != nil {
 		return nil, 0, nil, err
@@ -296,6 +305,9 @@ func (pkiCertStore) sign(name string, signed []byte, hashes []uint16) ([][]byte,
 	key, ok := c.PrivateKey.(crypto.Signer)
 	if !ok {
 		return nil, 0, nil, fmt.Errorf("trustpoint %s: the key cannot sign", name)
+	}
+	if ikeKeyKind(key.Public()) != kind {
+		return nil, 0, nil, fmt.Errorf("the key of trustpoint %s is not for authentication local %s", name, kind)
 	}
 	method, sig, err := ikeSign(key, signed, hashes)
 	if err != nil {
@@ -310,7 +322,7 @@ func (pkiCertStore) sign(name string, signed []byte, hashes []uint16) ([][]byte,
 	return certs, method, sig, nil
 }
 
-func (pkiCertStore) verify(name string, id ikeID, ps []ikePayload, method uint8, signed, sig []byte, now time.Time) error {
+func (pkiCertStore) verify(name, kind string, id ikeID, ps []ikePayload, method uint8, signed, sig []byte, now time.Time) error {
 	roots, err := pkiRoots(name)
 	if err != nil {
 		return err
@@ -319,11 +331,13 @@ func (pkiCertStore) verify(name string, id ikeID, ps []ikePayload, method uint8,
 	if err != nil {
 		return err
 	}
+	if ikeKeyKind(leaf.PublicKey) != kind {
+		return fmt.Errorf("the peer's certificate is not for authentication remote %s", kind)
+	}
 	return ikeVerify(leaf.PublicKey, method, signed, sig)
 }
 
-// ikeCertID is the identity used when none is configured: the certificate's subject.
-func ikeCertID(name string) (ikeID, error) {
+func (pkiCertStore) subject(name string) (ikeID, error) {
 	tp, _, err := pkiLookup(name)
 	if err != nil {
 		return ikeID{}, err

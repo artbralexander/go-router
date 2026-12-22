@@ -111,6 +111,7 @@ type iosB struct {
 	mon     iosMon       // monitoring: current flow record, exporter, monitor (ios_flow.go)
 	aaast   iosAAA       // AAA area: current server and server group (ios_aaa.go)
 	pki     iosPKI       // PKI: current trustpoint and certificate (ios_pki.go)
+	ipsec   iosIPsec     // IPsec: current crypto block (ios_ipsec.go)
 	eem     string       // monitoring: current event manager applet (ios_eem.go)
 	natRule int          // NAT: current "nat source rule" (nat_rule.go)
 }
@@ -1964,6 +1965,7 @@ func buildIOSGrammar() map[string]*cliNode {
 	addKeyChainGrammar(g)                                                  // protocols area: key chain (keychain.go)
 	addOSPFKeyChainGrammar(g)                                              // ip ospf authentication key-chain (ospf_keychain.go)
 	addPKIGrammar(g)                                                       // PKI: crypto pki, ip http secure-trustpoint (ios_pki.go)
+	addIPsecGrammar(g)                                                     // IPsec: crypto ikev2, crypto ipsec (ios_ipsec.go)
 	addPPPServerGrammar(g)                                                 // PPPoE server: username password, ip local pool (pppoe_server.go)
 
 	addProtocolGrammar(g) // protocols area: OSPF and route-map options (ios_protocols.go)
@@ -3363,6 +3365,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 	renderQoS(c.QoS, w, sep)             // QoS area (ios_qos.go)
 	renderKeyChains(c.KeyChains, w, sep) // protocols area (keychain.go)
 	renderPKI(c, w, sep)                 // PKI (ios_pki.go)
+	renderIPsec(c.IPsec, w, sep)         // IPsec (ios_ipsec.go)
 	renderPPPServer(c, w, sep)           // PPPoE server: users and pools (pppoe_server.go)
 	w(0, "end")
 	return b.String()

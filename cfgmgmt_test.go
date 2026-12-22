@@ -105,6 +105,12 @@ func TestArchiveInMemory(t *testing.T) {
 
 // secretConfig sets every secret the model has.
 const secretConfig = `router-id 10.0.0.1
+crypto ikev2 keyring K
+ peer a
+  address 192.0.2.1
+  pre-shared-key ipsecpsk-one
+  pre-shared-key local ipsecpsk-two
+  pre-shared-key remote hex abcdef0123456789
 ip http server 127.0.0.1:8080
 username admin secret webpass1
 interface eth1
@@ -146,7 +152,7 @@ key chain KC
   cryptographic-algorithm hmac-sha-256
 `
 
-var secretValues = []string{"webpass1", "ospfmd5key", "isisifkey", "ospfsimp", "ospf6secret", "areasecret", "domainsecret", "bgppass1", "aokeysecret", "ldpsecret", "dHNpZ3NlY3JldHRzaWdzZWNyZXQ=", "backpass9", "kcsecret1"}
+var secretValues = []string{"webpass1", "ospfmd5key", "isisifkey", "ospfsimp", "ospf6secret", "areasecret", "domainsecret", "bgppass1", "aokeysecret", "ldpsecret", "dHNpZ3NlY3JldHRzaWdzZWNyZXQ=", "backpass9", "kcsecret1", "ipsecpsk-one", "ipsecpsk-two", "abcdef0123456789"}
 
 func TestRedactionHidesEverySecret(t *testing.T) {
 	cfg, err := parseIOS(secretConfig)
