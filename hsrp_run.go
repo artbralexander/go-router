@@ -169,7 +169,11 @@ func (m *hsrpManager) configure(c *Config) {
 		var ctx context.Context
 		ctx, r.cancel = context.WithCancel(m.ctx)
 		m.groups[k] = r
-		r.publish(hsrpInit, "", nil)
+		reason := ""
+		if n.Family == "" {
+			reason = "no virtual IP address"
+		}
+		r.publish(hsrpInit, reason, nil)
 		go r.loop(ctx)
 	}
 }
@@ -189,7 +193,6 @@ func (m *hsrpManager) stop() {
 func (r *hsrpRun) loop(ctx context.Context) {
 	defer close(r.done)
 	if g := r.cfg.Load(); g.Family == "" {
-		r.publish(hsrpInit, "no virtual IP address", nil)
 		<-ctx.Done()
 		return
 	}
