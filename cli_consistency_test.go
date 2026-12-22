@@ -156,6 +156,9 @@ func impliedByOthers(text string, path []string, line string) bool {
 		return true
 	case in("router bgp ") && len(path) == 1 && line == "address-family ipv4 unicast" && !strings.Contains(text, "\n no bgp default ipv4-unicast\n"):
 		return true
+	case in("router bgp ") && len(path) == 1 && strings.HasPrefix(line, "address-family ipv4 vrf ") &&
+		strings.Contains(text, "address-family ipv6 vrf "+strings.TrimPrefix(line, "address-family ipv4 vrf ")+"\n"):
+		return true // the VRF's BGP is still there, with its redistribution
 	}
 	return false
 }

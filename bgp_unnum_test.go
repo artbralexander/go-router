@@ -742,3 +742,38 @@ func TestFirewallAllowsInterfaceNeighbor(t *testing.T) {
 		}
 	}
 }
+
+// Settings a VRF neighbor has once are written in both address families: "no" in one
+// removes them, and "no neighbor GROUP peer-group" removes the group.
+func TestCLINegateBGPShared(t *testing.T) {
+	e := newE2ERig(t, `router-id 1.1.1.1
+vrf definition red
+router bgp 65001
+ neighbor G peer-group
+ neighbor G remote-as 65009
+ address-family ipv6 unicast
+  neighbor G activate
+ exit-address-family
+ address-family ipv4 vrf red
+  neighbor 10.0.0.2 remote-as 65002
+  neighbor 10.0.0.2 password lab-key
+  neighbor 10.0.0.2 activate
+  redistribute connected
+ exit-address-family
+ address-family ipv6 vrf red
+  neighbor 10.0.0.2 remote-as 65002
+  neighbor 10.0.0.2 activate
+ exit-address-family
+`)
+	e.mustApply(t, "router bgp 65001", "no neighbor G peer-group", "address-family ipv4 vrf red",
+		"no neighbor 10.0.0.2 password", "no redistribute connected", "end")
+	got := e.r.runningIOS()
+	for _, gone := range []string{"neighbor G", "password", "redistribute"} {
+		if strings.Contains(got, gone) {
+			t.Errorf("%q still configured:\n%s", gone, got)
+		}
+	}
+	if strings.Count(got, "neighbor 10.0.0.2 activate") != 2 {
+		t.Errorf("the neighbor must stay in both families:\n%s", got)
+	}
+}
