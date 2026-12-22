@@ -141,6 +141,10 @@ type BGPConfig struct {
 
 	// more than one RPKI cache (bgp_rpki_multi.go)
 	RPKIServers []RPKIServer `json:"rpki_servers,omitempty"`
+	// ASPAValidate checks the AS paths of eBGP neighbors with a local role against
+	// the caches' ASPA records; ASPARejectInvalid also refuses invalid ones (aspa.go)
+	ASPAValidate      bool `json:"aspa_validate,omitempty"`
+	ASPARejectInvalid bool `json:"aspa_reject_invalid,omitempty"`
 
 	// PeerGroups are neighbor templates; a neighbor inherits every setting it
 	// leaves unset from its group.
@@ -323,6 +327,11 @@ type NeighborConfig struct {
 	// TTLSecurity is the GTSM hop count (RFC 5082).
 	EBGPMultihop int `json:"ebgp_multihop,omitempty"`
 	TTLSecurity  int `json:"ttl_security_hops,omitempty"`
+	// LocalRole is our BGP role on this session (RFC 9234, bgp_role.go): provider,
+	// rs-server, rs-client, customer or peer. LocalRoleStrict refuses a neighbor that
+	// does not announce its own role.
+	LocalRole       string `json:"local_role,omitempty"`
+	LocalRoleStrict bool   `json:"local_role_strict,omitempty"`
 	// Password is the TCP MD5 signature key (RFC 2385).
 	Password string `json:"password,omitempty"`
 	// HoldTime and Keepalive override the global timers (seconds; 0 = default).

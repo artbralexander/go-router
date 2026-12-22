@@ -1095,6 +1095,7 @@ func buildIOSGrammar() map[string]*cliNode {
 					n.RemoteAS, n.RemoteASType = 0, "internal"
 					return nil
 				}))),
+			localRoleGrammar(nb), // bgp_role.go
 			kw("route-server", "The neighbor is a transparent route server: skip the first-AS check").set(nb(func(n *NeighborConfig, _ []string) error {
 				n.RouteServer = true
 				return nil
@@ -1317,8 +1318,9 @@ func buildIOSGrammar() map[string]*cliNode {
 				kw("discard", "Originate discard rule", param("WORD", "Prefix[,protocol,dport]").set(func(b *iosB, t []string) error { b.c.BGP.FlowRules = appendUnique(b.c.BGP.FlowRules, t[3]); return nil }))),
 			kw("bmp", "BGP Monitoring Protocol", kw("collector", "BMP v3 collector", param("WORD", "IP:port").set(func(b *iosB, t []string) error { b.c.BGP.BMPCollector = t[3]; return nil }))),
 			kw("ebgp-requires-policy", "Require explicit import and export policies").set(func(b *iosB, _ []string) error { b.c.BGP.RequirePolicy = true; return nil }),
-			kw("rpki", "Origin validation", kw("cache", "RTR v1 validator", param("WORD", "IP:port").set(func(b *iosB, t []string) error { b.c.BGP.RPKICache = t[3]; return nil })),
+			kw("rpki", "Origin and path validation", kw("cache", "RTR validator", param("WORD", "IP:port").set(func(b *iosB, t []string) error { b.c.BGP.RPKICache = t[3]; return nil })),
 				rpkiServerGrammar(), // bgp_rpki_multi.go
+				aspaGrammar(),       // aspa.go
 				kw("reject-invalid", "Reject invalid origins").set(func(b *iosB, _ []string) error { b.c.BGP.RejectInvalid = true; return nil })),
 			kw("always-compare-med", "Allow comparing MED from different neighbors").set(func(b *iosB, _ []string) error { b.c.BGP.AlwaysCompareMED = true; return nil }),
 			kw("dampening", "Enable route-flap dampening",
@@ -2789,7 +2791,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 				w(1, "%s", o.text)
 			}
 		}
-		for _, l := range renderRPKIServers(bg) { // bgp_rpki_multi.go
+		for _, l := range append(renderRPKIServers(bg), renderASPA(bg)...) { // bgp_rpki_multi.go, aspa.go
 			w(1, "%s", l)
 		}
 		if bg.ConfedID != 0 {
@@ -3569,6 +3571,9 @@ func renderNeighbor(w func(int, string, ...any), n NeighborConfig) {
 		w(1, "neighbor %s next-hop-self all", n.Address)
 	} else if n.NextHopSelf {
 		w(1, "neighbor %s next-hop-self", n.Address)
+	}
+	if n.LocalRole != "" { // bgp_role.go
+		w(1, "%s", n.localRoleLine())
 	}
 	if n.RouteServer {
 		w(1, "neighbor %s route-server", n.Address)

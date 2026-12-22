@@ -277,6 +277,10 @@ type RouteMapMatch struct {
 	// from ("bgp" for paths learned from peers) and its tag
 	SourceProtocol string  `json:"source_protocol,omitempty"`
 	Tag            *uint32 `json:"tag,omitempty"`
+	// the route's RPKI states: match rpki valid|invalid|not-found (origin) and match
+	// aspa valid|invalid|unknown (path) (aspa.go)
+	RPKI string `json:"rpki,omitempty"`
+	ASPA string `json:"aspa,omitempty"`
 }
 
 type RouteMapSet struct {
@@ -525,6 +529,9 @@ func (p *routePolicy) compileEntry(name string, e RouteMapEntry) (*rmEntry, erro
 	}
 	if s.MetricType != "" && s.MetricType != "type-1" && s.MetricType != "type-2" {
 		return fail("set metric-type must be type-1 or type-2")
+	}
+	if err := m.checkValidation(); err != nil { // aspa.go
+		return fail("%v", err)
 	}
 	switch m.EVPNRouteType {
 	case "", "macip", "multicast", "prefix":
@@ -797,6 +804,7 @@ type polRoute struct {
 	proto      string // source protocol of a redistributed route ("" = bgp)
 	tag        uint32 // route tag (match tag, set tag)
 	metricType string // set metric-type
+	valid      pathValidation
 }
 
 func (p *routePolicy) matches(e *rmEntry, r *polRoute) bool {
@@ -842,6 +850,9 @@ func (p *routePolicy) matches(e *rmEntry, r *polRoute) bool {
 		return false
 	}
 	if m.Tag != nil && r.tag != *m.Tag {
+		return false
+	}
+	if m.RPKI != "" && m.RPKI != r.valid.rpki || m.ASPA != "" && m.ASPA != r.valid.aspa {
 		return false
 	}
 	if m.EVPNRouteType != "" || m.EVPNVNI != 0 {
@@ -1103,6 +1114,11 @@ func (p *routePolicy) apply(name string, r *polRoute, depth int) bool {
 // prefix-list and route-map. It returns the (possibly copied) attributes, the
 // path weight, and false when the route is denied. Caller holds b.mu.
 func (b *BGP) importPolicy(s *session, n nlri, a *pathAttrs) (*pathAttrs, uint32, bool) {
+	return b.importPolicyFor(s, n, a, pathValidation{})
+}
+
+// importPolicyFor is importPolicy for a route whose RPKI states are known (aspa.go).
+func (b *BGP) importPolicyFor(s *session, n nlri, a *pathAttrs, valid pathValidation) (*pathAttrs, uint32, bool) {
 	cfg := s.peer.cfg.familyPolicy(n.Fam) // the filters of this address family (bgp_afpolicy.go)
 	if b.cfg.RequirePolicy && !s.peer.ibgp && !s.peer.confed && cfg.RouteMapIn == "" && !(n.Fam.isPrefix() && cfg.PrefixListIn != "") {
 		return nil, 0, false
@@ -1121,7 +1137,7 @@ func (b *BGP) importPolicy(s *session, n nlri, a *pathAttrs) (*pathAttrs, uint32
 	if cfg.RouteMapIn == "" {
 		return b.gshutIn(s, a), weight, true // "bgp graceful-shutdown" (bgp_gshut.go)
 	}
-	r := &polRoute{n: n, a: a.clone(), peer: s.peer.addr, weight: weight}
+	r := &polRoute{n: n, a: a.clone(), peer: s.peer.addr, weight: weight, valid: valid}
 	if !b.pol.Apply(cfg.RouteMapIn, r) {
 		return nil, 0, false
 	}
@@ -1149,7 +1165,7 @@ func (b *BGP) exportPolicy(s *session, best *bgpPath, a *pathAttrs) *pathAttrs {
 		return nil
 	}
 	if cfg.RouteMapOut != "" {
-		r := &polRoute{n: n, a: a, peer: s.peer.addr, ebgpOut: !s.peer.ibgp}
+		r := &polRoute{n: n, a: a, peer: s.peer.addr, ebgpOut: !s.peer.ibgp, valid: best.valid()}
 		if !b.pol.Apply(cfg.RouteMapOut, r) {
 			return nil
 		}

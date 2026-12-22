@@ -300,6 +300,7 @@ var overwriteRules = []struct{ match, why string }{
 	// one line with options: the second form replaces the first
 	{` / isis password .* // .* / isis password `, "one password"},
 	{` / neighbor \S+ (fall-over )?bfd\b.* // .* / neighbor \S+ (fall-over )?bfd\b`, "one BFD line per neighbor"},
+	{` / neighbor \S+ remote-as \S+ // .* / neighbor \S+ interface (v6only )?remote-as `, "one remote AS per neighbor, also in the interface form"},
 	{` / neighbor \S+ advertise-map .* // .* / neighbor \S+ advertise-map `, "one advertise-map per neighbor"},
 	{` / ipv6 nd (prefix|ra route) (\S+)\b.* // .* / ipv6 nd (prefix|ra route) `, "one line per prefix"},
 	{` / redistribute (\w+) .* // .* / redistribute `, "one line per source (IOS adds the options of the second line to the first)"},
