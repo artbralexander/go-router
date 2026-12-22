@@ -439,7 +439,11 @@ million names takes about 0.3 s, and a lookup in three such lists about 1 µs, o
 processor. A name outside the lists is blocked by accident with a chance of about 1 in 10^13
 for each query with a million names; the key changes at every start.
 
-LABNUMBERS
+Measured in the lab with a document of a million names (42 MB): it was fetched, read and in use
+after about 1 s. The router's memory rose from 32 MB to a peak of 161 MB, most of it for the
+document, which the Go runtime gives back to the system only later; plan for about four times
+the size of the largest document. 400 queries answered from the cache took 160 ms with the filter
+and 156 ms without.
 
 ## DNS64
 
