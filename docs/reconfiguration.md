@@ -11,6 +11,9 @@ and `SIGHUP` all use the same mechanism.
    instance, service or resource (`bgp`, `ospf`, `vrf red`, `gre Tunnel0`, `dhcp`, ...).
 3. Units that are no longer wanted or must be rebuilt stop first, dependents before what
    they depend on. Then units are updated or started in dependency order.
+   The `interfaces` unit is also compared with the kernel: if an interface is not in the
+   VRF its configuration says, the unit is resynchronised even though its configuration did
+   not change (see [VRFs](vrf-vpn.md#joining-and-leaving-a-vrf)).
 4. If a step fails, the router goes back to the previous configuration, and the change is
    refused with the reason. A component that starts and fails within 300 ms (a port
    already in use, say) counts as a failed step.
@@ -75,7 +78,7 @@ Classes:
 |---|---|---|
 | `hostname`, interface `description`, `service commit-mode`, `service interface-naming`, secrets | 1 | No protocol is involved |
 | Static routes (`ip route`, `ipv6 route`), also in a VRF | 1 | Only the changed prefixes |
-| Interface addresses and `vrf forwarding` | 1 | Only the changed addresses; a changed subnet resets the adjacencies on that interface |
+| Interface addresses and `vrf forwarding` | 1 | Only the changed addresses; a changed subnet resets the adjacencies on that interface. A VRF change takes the link down and up once. |
 | `mtu` | 1 | |
 | Layer 2: VLANs, switchports, port-channels and LACP | 1 | The kernel is given only the differences |
 | Firewall, NAT, NAT64, access lists | 1 | The ruleset is replaced in one kernel transaction. Existing connections are tracked through it. |

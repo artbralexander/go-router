@@ -50,6 +50,13 @@ func (r *Router) strayMember(c *Config, ic InterfaceConf) string {
 	return ""
 }
 
+// leftBehind reports whether an interface the configuration no longer mentions is still
+// in the VRF the router put it into.
+func (r *Router) leftBehind(c *Config, name string) bool {
+	vrf := r.st.ifaces[name].VRF
+	return c.ifaceByName(name) == nil && r.ownsVRF(vrf) && r.st.member.master(name) == vrf
+}
+
 // ifaceDrift says which interface is not in the VRF the configuration gives it; "" when
 // all are. The reconciler asks when the configuration did not change.
 func (r *Router) ifaceDrift(c *Config) string {
@@ -59,6 +66,11 @@ func (r *Router) ifaceDrift(c *Config) string {
 		}
 		if ic.VRF != "" && !c.dialDevice(ic.Name) && r.st.member.exists(ic.Name) && r.st.member.master(ic.Name) != ic.VRF {
 			return ic.Name + " is not in VRF " + ic.VRF + " in the kernel"
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(r.st.ifaces)) {
+		if r.leftBehind(c, name) {
+			return name + " is still in VRF " + r.st.ifaces[name].VRF + " in the kernel"
 		}
 	}
 	return ""
@@ -98,17 +110,18 @@ func (r *Router) moveMember(dp vrfDataplane, name string, idx int, addrs []strin
 	return err
 }
 
-// leaveVRF takes an interface out of a VRF.
-func (r *Router) leaveVRF(name, vrf string, addrs []string) {
+// leaveVRF takes an interface out of a VRF and reports whether that worked.
+func (r *Router) leaveVRF(name, vrf string, addrs []string) bool {
 	dp, err := r.vrfDP()
 	if err == nil {
 		err = r.moveMember(dp, name, 0, addrs, false)
 	}
 	if err != nil {
 		slog.Warn("cannot take the interface out of the VRF, will retry with the next change", "if", name, "vrf", vrf, "err", err)
-		return
+		return false
 	}
 	slog.Info("interface left the VRF", "if", name, "vrf", vrf)
+	return true
 }
 
 // keepIPv6 sets keep_addr_on_down while an interface has IPv6 addresses, and puts the

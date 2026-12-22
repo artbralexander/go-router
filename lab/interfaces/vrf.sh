@@ -181,6 +181,9 @@ $v
 ip address 10.8.0.1 255.255.255.252
 ipv6 address 2001:db8:8::1/64"
 }
+heard_ra() { # the host hears a router advertisement from eth1 within 12 s
+  timeout 12 ip netns exec h1 tcpdump -lni eth1 -c1 'icmp6 and ip6[40] == 134' 2>/dev/null | grep -q 'router advertisement'
+}
 feed() { { echo "configure terminal${TIMER:-}"; cat; echo end; } | bgprouter cli; }
 
 echo "== booted"
@@ -200,6 +203,12 @@ wait_for 5 "the host reaches the port" h ping -c1 -W1 192.168.1.1
 wait_for 5 "the host reaches the port over IPv6" h ping -c1 -W1 2001:db8:1::1
 like_boot "after configure revert now"
 
+echo "== a timed change expires"
+into red | TIMER=" revert timer 1" feed >/dev/null 2>&1
+check "the port joined the VRF" in_vrf eth1 red
+wait_for 90 "the port leaves it when the timer expires" no_master eth1
+like_boot "after the timer expired"
+
 echo "== attach, move, detach"
 { into red; soft red; } | feed >/dev/null
 for d in eth1 eth1.50 wg0 Loopback1 Tunnel1; do check "$d joined red" in_vrf $d red; done
@@ -208,6 +217,8 @@ wait_for 5 "IPv6 to a loopback in the VRF" h ping -c1 -W1 2001:db8:ff:1::1
 wait_for 5 "IPv4 to a loopback in the VRF" h ping -c1 -W1 10.255.1.1
 wait_for 5 "IPv6 to the subinterface in the VRF" h ping -c1 -W1 2001:db8:50::1
 wait_for 5 "neighbor discovery from the VRF" ip vrf exec red ping -c1 -W1 2001:db8:1::10
+conf "interface eth1" "ipv6 nd ra" "ipv6 nd ra interval 4" >/dev/null
+check "router advertisements from a port in a VRF" heard_ra
 like_boot "attached"
 { into blue; soft blue; } | feed >/dev/null
 for d in eth1 eth1.50 wg0 Loopback1 Tunnel1; do check "$d moved to blue" in_vrf $d blue; done
@@ -215,13 +226,22 @@ like_boot "moved"
 { into none; soft none; } | feed >/dev/null
 for d in eth1 eth1.50 wg0 Loopback1 Tunnel1; do check "$d left the VRF" no_master $d; done
 wait_for 5 "IPv6 to the loopback in the global table" h ping -c1 -W1 2001:db8:ff:1::1
+check "router advertisements go on after leaving the VRF" heard_ra
+conf "interface eth1" "no ipv6 nd ra interval 4" "no ipv6 nd ra" >/dev/null
 like_boot "detached"
 
 echo "== a VRF is deleted under its interfaces"
 { into blue; soft blue; } | feed >/dev/null
 { into none; soft none; echo "no vrf definition blue"; } | feed >/dev/null
 never "the VRF device is gone" ip link show blue
+{ into none; soft none; } | feed >/dev/null
 like_boot "VRF deleted"
+session "configure terminal" "vrf definition blue" "interface eth1" "vrf forwarding blue" "ip address 192.168.1.1 255.255.255.0" \
+  "ip address 192.168.2.1 255.255.255.0 secondary" "ipv6 address 2001:db8:1::1/64" end >/dev/null
+conf "no vrf definition blue" "interface eth1" "no vrf forwarding" "ip address 192.168.1.1 255.255.255.0" \
+  "ip address 192.168.2.1 255.255.255.0 secondary" "ipv6 address 2001:db8:1::1/64" >/dev/null
+check "a VRF deleted with a member still in it frees the port" no_master eth1
+like_boot "VRF deleted with a member"
 conf "vrf definition blue" >/dev/null
 
 echo "== drift is repaired"
@@ -268,7 +288,9 @@ like_boot "shut"
 conf "interface eth1.50" "no shutdown" "no description" >/dev/null
 wait_for 5 "no shutdown makes it answer again" h ping -c1 -W1 192.168.50.1
 wait_for 5 "over IPv6 too" h ping -c1 -W1 2001:db8:50::1
+check "a session can use the loopback as its source" ping -c1 -W1 -I 10.255.1.1 192.168.1.10
 conf "interface Loopback1" "shutdown" >/dev/null
+never "a session cannot use a shut loopback as its source" ping -c1 -W1 -I 10.255.1.1 192.168.1.10
 never "a shut loopback does not answer" h ping -c1 -W1 10.255.1.1
 never "a shut loopback does not answer over IPv6" h ping -c1 -W1 2001:db8:ff:1::1
 conf "interface Loopback1" "no shutdown" >/dev/null
@@ -282,6 +304,17 @@ check "a loopback still does, through another port" h ping -c1 -W1 10.255.1.1
 conf "interface eth1" "no shutdown" >/dev/null
 wait_for 5 "both come back with the port" h ping -c1 -W1 192.168.50.1
 like_boot "at the end"
+
+echo "== an unnumbered interface keeps the address it borrowed from a shut loopback"
+ip link add eth3 address 02:00:00:00:00:03 type veth peer name eth3 netns h1
+ip link set eth3 up; h ip link set eth3 up
+h ip addr add 10.255.0.4/32 dev eth3
+h ip route add 10.255.0.1/32 dev eth3 src 10.255.0.4
+conf "interface eth3" "ip unnumbered Loopback0" "ip route 10.255.0.4 255.255.255.255 eth3" >/dev/null
+wait_for 10 "the unnumbered link answers" h ping -c1 -W1 10.255.0.1
+conf "interface Loopback0" "shutdown" >/dev/null
+check "and still does with the loopback shut" h ping -c1 -W1 10.255.0.1
+conf "interface Loopback0" "no shutdown" >/dev/null
 
 echo "== link-local addresses the kernel does not make (addr_gen_mode none)"
 # as on a system where a network manager makes them: each link cycle loses them

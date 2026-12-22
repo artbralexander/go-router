@@ -140,6 +140,24 @@ external (our AS, the neighbor's AS, `remote-as internal`, confederation peers,
 route-reflector clients) is ignored with a warning instead of being refused. See
 [routing](routing.md#local-as).
 
+### Addresses of a shut interface
+
+**Changed after 0.3.0.** The router no longer answers for the addresses of an interface
+that is `shutdown`, or of the subinterfaces of a shut port, as on IOS. Before, the IPv4
+address went on answering on the other interfaces. Nothing is translated at load time. If a
+session or a service depends on the address of a shut interface (a loopback with `shutdown`
+used as `update-source`, say), remove the `shutdown` before upgrading. See
+[interfaces](interfaces.md#administrative-state).
+
+### Leaving a VRF
+
+**Changed after 0.3.0.** `no vrf forwarding`, and a rollback that amounts to it, now take
+the interface out of the VRF in the kernel; before, it stayed until the VRF was deleted or
+the system restarted. A configured interface without `vrf forwarding` that is found in one
+of the router's VRFs, because a script put it there for example, is taken out as well: give
+it `vrf forwarding NAME` to keep it. See
+[VRFs](vrf-vpn.md#joining-and-leaving-a-vrf).
+
 ### Neighbor filters per address family
 
 `neighbor X prefix-list|route-map|filter-list NAME in|out` typed inside an

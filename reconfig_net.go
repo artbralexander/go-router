@@ -57,8 +57,9 @@ func (r *Router) applyIfaces(c *Config) error {
 			}
 		}
 		// one that is no longer configured at all; those that are, are looked at below
-		if c.ifaceByName(name) == nil && had.VRF != "" && r.ownsVRF(had.VRF) && r.st.member.master(name) == had.VRF {
-			r.leaveVRF(name, had.VRF, nil)
+		if r.leftBehind(c, name) && !r.leaveVRF(name, had.VRF, nil) {
+			r.st.ifaces[name] = appliedIface{VRF: had.VRF} // tried again next time
+			continue
 		}
 		if _, ok := want[name]; !ok {
 			delete(r.st.ifaces, name)

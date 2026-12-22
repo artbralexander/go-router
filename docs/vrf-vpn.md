@@ -22,7 +22,7 @@ Each `vrf definition NAME` gets:
 
 - **A Linux VRF device** `NAME`, bound to its own kernel routing table. The router attaches
   interfaces with `vrf forwarding NAME` before assigning configured addresses.
-  Attaching a link can drop IPv6 addresses. PPP interfaces join their session
+  See [joining and leaving a VRF](#joining-and-leaving-a-vrf). PPP interfaces join their session
   VRF when pppd creates them on each dial. The device is internal: the CLI and web UI
   neither list it nor let you configure it. Addresses that belong to the VRF itself go on
   a [loopback interface](configuration.md#loopback-interfaces) in it.
@@ -55,6 +55,25 @@ Each `vrf definition NAME` gets:
 | `mpls label` | 1000, 1001, … (one label per VRF) |
 | EVPN RD | `router-id:VNI` |
 | EVPN route targets (when none are configured) | `ASN:VNI` (FRR's "auto") |
+
+### Joining and leaving a VRF
+
+`vrf forwarding NAME`, `no vrf forwarding`, a move to another VRF, the deletion of the VRF
+and a rollback of any of them leave the kernel as a boot of the resulting configuration
+would: the interface's master, its IPv4, IPv6 and link-local addresses, and its connected
+routes. The link goes down and up for a moment, which Linux does on every such change.
+
+- The router compares with the kernel, not only with the previous configuration. An
+  interface configured without a VRF that is found in one of the router's VRFs is taken
+  out with the next change, whatever that change is, and one that is missing from its VRF
+  is put back. `show logging` has `configuration change unit=interfaces action=resync
+  reason="eth1 is still in VRF red in the kernel"`.
+- An interface that something else enslaved is left alone when it has no `vrf forwarding`:
+  a port of a bridge or bond, or a member of a VRF device the router does not run. So is a
+  VRF member that the configuration has never mentioned.
+- An interface that is `shutdown` changes VRF without being brought up.
+- On `dataplane vpp` this applies to the ports' Linux mirrors; VPP's own table for the port
+  changes with it.
 
 ## WAN, LAN and tunnel interfaces
 
@@ -265,6 +284,11 @@ The API exposes the same data: `GET /api/vrfs`, plus `?vrf=NAME` on `/api/rib`,
 - VPNv4/VPNv6 exchange with RDs and labels;
 - import into the VRF on both sides;
 - route-target separation between the VRFs.
+
+[lab/interfaces/vrf.sh](../lab/interfaces/vrf.sh) checks attaching, moving, detaching, VRF
+deletion, rollback and drift for a port, a subinterface, loopbacks, a WireGuard and a GRE
+interface, each time against a fresh boot (see
+[operations.md](operations.md#interfaces-lab)).
 
 MPLS forwarding, including VPNs over LDP, is covered by [lab/mpls](../lab/mpls/run.sh).
 
