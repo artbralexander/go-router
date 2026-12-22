@@ -309,6 +309,13 @@ check "host1 (main) reaches host4 (VRF red)" ip netns exec host1 ping -c 10 -i 0
 check "VPP forwarded the leaked traffic (host-veth4 tx +$(( $(txc host-veth4) - before )), at least 10)" [ $(( $(txc host-veth4) - before )) -ge 10 ]
 check "host1 reaches host4's second address through the VRF device (kernel)" ip netns exec host1 ping -c 3 -W 2 10.94.0.11
 check "IPv6: host1 (main) reaches host4 (VRF red)" ip netns exec host1 ping -6 -c 3 -W 2 2001:db8:94::10
+# the router's own address in red: the main table needs a route through red's device,
+# or the answers to what the router sends from red are lost (vrf_own.go)
+wait_for 20 "the router's own address in red: in VPP, handed to the kernel" sh -c "$V show ip fib 10.94.0.1/32 | grep -q 169.254.255.254"
+check "the router reaches host1 (main) from VRF red" ping -c 3 -W 2 -I red 10.91.1.10
+check "IPv6: the router reaches host1 (main) from VRF red" ping -6 -c 3 -W 2 -I red 2001:db8:91:1::10
+check "host1 (main) reaches the router's address in red" ip netns exec host1 ping -c 3 -W 2 10.94.0.1
+check "IPv6: host1 (main) reaches the router's address in red" ip netns exec host1 ping -6 -c 3 -W 2 2001:db8:94::1
 check "only the leaked subnets: host1 still cannot reach host3" no ip netns exec host1 ping -c 1 -W 1 10.93.0.10
 
 echo "== Kernel fallback =="

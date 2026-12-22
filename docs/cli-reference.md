@@ -126,7 +126,7 @@ from the `linux` shell:
 | `show ip igmp interface` | IGMP interface information |
 | `show ip arp` | IP ARP table of the default VRF: address, MAC, kernel state (`PERMANENT` for `arp` entries, `REACHABLE`, `STALE`, `FAILED`, ...) and interface. `show ip arp vrf NAME` for a VRF |
 | `show ip arp WORD` | Only this interface |
-| `show ip route` | IP routing table |
+| `show ip route` | IP routing table. The letters are explained above the routes; `L` is the router's own address in another VRF ([vrf-vpn.md](vrf-vpn.md#the-routers-own-addresses)) |
 | `show ip route A.B.C.D` | Network in the routing table (longest match) |
 | `show ip route A.B.C.D/M` | Exact prefix |
 | `show ip route summary` | Summary of all routes |

@@ -364,10 +364,20 @@ translations) with `vrf` need the outside interface in the global table; with an
 VRF, use the second form for them. The return route may also name the VRF device,
 `... 192.0.2.0 255.255.255.0 INSIDE nexthop-vrf INSIDE`: the packet is then looked up again
 in the table of `INSIDE`, which covers several interfaces with one line. (Releases before
-this was fixed did not install that form; the log said `static route not installed`.)
+this was fixed did not install that form; the log said `static route not installed`.) Do
+not use it with the zone firewall: the firewall then sees the device `INSIDE` as the output
+interface, not the port and its zone. Leaking the subnet into `WAN` by route target
+([vrf-vpn.md](vrf-vpn.md#local-route-leaking)) works like the route through the interface.
 
-Neither form opens the inside to the uplink: `ip nat outside`, the zone firewall and
+None of these opens the inside to the uplink: `ip nat outside`, the zone firewall and
 `input-policy` still drop connections from there.
+
+The router's own connections from VRF `INSIDE` (a ping with source 192.0.2.1, for example)
+need a way back to 192.0.2.1 itself, not to a host on the port. With a return route or a
+leaked one, the router adds it: see
+[The router's own addresses](vrf-vpn.md#the-routers-own-addresses). To translate them, use a
+[`nat source rule`](#vyos-style-source-rules-nat-source-rule); `ip nat inside source`
+translates what arrives on an `ip nat inside` interface.
 
 **Without a way back** the hosts get no answers although everything looks right: `show ip
 nat translations` lists their connections. The answer arrives on the uplink, gets the
@@ -697,5 +707,7 @@ entry, the show and clear commands, the timeouts and their restoration, a pool w
 a veth and then a real PPPoE session: ICMP, TCP and UDP with the return route through the
 interface and through the VRF device, with the zone firewall and `input-policy drop`, and with
 `vrf` on the statement; the failure without a return route and its warnings; and that the
-outside never opens a connection to the inside. `SCRIPT=nat/vrf-return-inside.sh bash
+outside never opens a connection to the inside. The router's own traffic from the inside VRF
+is checked with a static, a leaked and a device return route, in IPv4 (translated) and IPv6,
+with zones, and against new connections from outside. `SCRIPT=nat/vrf-return-inside.sh bash
 lab/qos-vm.sh` runs the same in the VM image, with its kernel.
