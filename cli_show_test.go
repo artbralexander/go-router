@@ -168,6 +168,8 @@ func newFakeRouter(t *testing.T) (*fakeRouter, *cliCtx, *strings.Builder) {
 	mux.HandleFunc("/api/bgp/advertised", func(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode([]BGPRouteStatus{
 			{Family: "ipv4-unicast", Prefix: "172.16.0.0/24", Best: true, NextHop: "10.91.1.2", From: "local", ASPath: "65001 65001", Origin: "i", Weight: 32768},
+			{Family: "ipv4-vpn", RD: "65001:7", Prefix: "192.0.2.1/32", Best: true, NextHop: "10.91.1.2", From: "local", Origin: "?", LocalPref: "100", Labels: "16", ExtComm: "RT:65001:7", Weight: 32768},
+			{Family: "ipv6-vpn", RD: "65001:7", Prefix: "2001:db8::1/128", Best: true, NextHop: "::ffff:10.91.1.2", From: "local", Origin: "?", LocalPref: "100", Labels: "16", ExtComm: "RT:65001:7", Weight: 32768},
 		})
 	})
 	mux.HandleFunc("POST /api/bgp/clear", func(w http.ResponseWriter, r *http.Request) {

@@ -149,6 +149,8 @@ func TestVPNExportAnyOrder(t *testing.T) {
 			case k == 6 && peer == nil:
 				op = "session up"
 				peer = newVPNWire(g, rtc)
+				g.peers = map[netip.Addr]*Peer{peer.s.peer.addr: peer.s.peer}
+				peer.s.peer.est = peer.s
 				g.sessionUp(peer.s)
 				if rtc {
 					for _, rt := range slices.Sorted(maps.Keys(member)) {
@@ -202,9 +204,38 @@ func TestVPNExportAnyOrder(t *testing.T) {
 					_ = name
 				}
 			}
+			// "show ... advertised-routes" must say what the neighbor was sent
+			shown := map[string]string{}
+			sent, err := g.AdjRIBOut(peer.s.peer.addr.String())
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, r := range sent {
+				if strings.HasSuffix(r.Family, "-vpn") {
+					shown[r.RD+" "+r.Prefix] = fmt.Sprintf("%s label [%s] via %s", r.ExtComm, r.Labels, strings.TrimPrefix(r.NextHop, "::ffff:"))
+				}
+			}
+			if !maps.Equal(shown, peer.table) {
+				t.Fatalf("seed %d: advertised-routes shows %v\nbut sent was %v", seed, shown, peer.table)
+			}
 			if !maps.Equal(want, peer.table) {
 				t.Fatalf("seed %d (rtc %v)\nthe neighbor has %v\nwant             %v\nafter:\n  %s", seed, rtc, peer.table, want, strings.Join(trace, "\n  "))
 			}
 		}
 	}
+}
+
+// The routes exchanged with a VPN neighbor show the label and the route targets, on which
+// it depends whether the other side uses them.
+func TestCLIShowBGPVPNNeighborRoutes(t *testing.T) {
+	_, c, out := newFakeRouter(t)
+	wantLines(t, cliRun(t, c, out, "show bgp vpnv4 unicast all neighbors 10.91.1.3 advertised-routes"),
+		"Network       Next Hop   Label  Metric  LocPrf  Path  Extended Communities",
+		"Route Distinguisher: 65001:7",
+		"192.0.2.1/32  10.91.1.2  16             100     ?  RT:65001:7",
+		"Total number of prefixes 1")
+	wantLines(t, cliRun(t, c, out, "show bgp vpnv6 unicast all neighbors 10.91.1.3 advertised-routes"),
+		"2001:db8::1/128  ::ffff:10.91.1.2  16             100     ?  RT:65001:7")
+	wantLines(t, cliRun(t, c, out, "show bgp vpnv4 unicast all neighbors 10.91.1.4 received-routes"), "Inbound soft reconfiguration not enabled")
+	wantLines(t, cliRun(t, c, out, "show bgp vpnv4 unicast all neighbors 10.91.1.3 routes"), "Extended Communities")
 }

@@ -405,7 +405,7 @@ func cliTree() *cliNode {
 				kw("summary", "Summary of BGP neighbor status (all address families)").do(func(c *cliCtx, _ []string) error { return c.showBGPSummary() }),
 				kw("all", "All address families", kw("summary", "Summary of BGP neighbor status per address family").do(func(c *cliCtx, _ []string) error { return c.showBGPSummary() })),
 				neighbors("ipv4-unicast"),
-				bgpVPNShow("vpnv4", "ipv4-vpn"), bgpVPNShow("vpnv6", "ipv6-vpn"), // cli_mpls.go
+				bgpVPNShow("vpnv4", "ipv4-vpn", neighbors), bgpVPNShow("vpnv6", "ipv6-vpn", neighbors), // cli_mpls.go
 				kw("ipv4", "Address family",
 					kw("unicast", "Address Family modifier", append(bgpFamily("ipv4-unicast"), neighbors("ipv4-unicast"), bgpLabelsNode("ipv4-unicast"))...).do(func(c *cliCtx, _ []string) error { return c.showBGP("ipv4-unicast", "") }),
 					kw("flowspec", "Flow Specification", kw("summary", "FlowSpec summary").do(func(c *cliCtx, _ []string) error { return c.showBGPSummary("ipv4-flowspec") })).do(func(c *cliCtx, _ []string) error { return c.showBGP("ipv4-flowspec", "") }), kw("multicast", "Address Family modifier", append(bgpFamily("ipv4-multicast"), neighbors("ipv4-multicast"))...).do(func(c *cliCtx, _ []string) error { return c.showBGP("ipv4-multicast", "") }),
