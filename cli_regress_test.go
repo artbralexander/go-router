@@ -214,3 +214,19 @@ func TestCLINoOfLinesShownDifferently(t *testing.T) {
 		}
 	}
 }
+
+// "logging host vrf V ipv6 ADDRESS" kept the word ipv6 as the server and lost the address,
+// and the saved line did not load at the next boot.
+func TestLoggingHostVRFIPv6(t *testing.T) {
+	c, err := parseIOS("router-id 1.1.1.1\nvrf definition mgmt\n!\nlogging host vrf mgmt ipv6 2001:db8::7 transport tcp port 6514\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := renderIOS(c)
+	if !strings.Contains(text, "logging host ipv6 2001:db8::7 vrf mgmt transport tcp port 6514") {
+		t.Errorf("rendered as\n%s", text)
+	}
+	if _, err := parseIOS(text); err != nil {
+		t.Error(err)
+	}
+}

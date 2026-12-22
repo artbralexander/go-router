@@ -235,6 +235,9 @@ func loggingHostNodes(keyLen int) []*cliNode {
 			h.VRF = t[i+1]
 			i += 2
 		}
+		if t[i] == "ipv6" { // logging host vrf V ipv6 ADDRESS
+			i++
+		}
 		h.Host = t[i]
 		for i++; i < len(t); i++ {
 			switch t[i] {
