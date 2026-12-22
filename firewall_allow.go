@@ -142,14 +142,16 @@ func (a *allowList) bfd() {
 			a.add("bfd peer", "%s%s", m, ports)
 		}
 	}
-	if o := a.c.OSPF; o != nil {
-		dynamic = dynamic || slices.ContainsFunc(o.Interfaces, func(i OSPFIfaceConf) bool { return i.BFD })
-	}
-	if o := a.c.OSPF6; o != nil {
-		dynamic = dynamic || slices.ContainsFunc(o.Interfaces, func(i OSPF6IfaceConf) bool { return i.BFD })
-	}
-	if s := a.c.ISIS; s != nil {
-		dynamic = dynamic || slices.ContainsFunc(s.Interfaces, func(i ISISIfaceConf) bool { return i.BFD })
+	for _, in := range a.c.igpInstances() { // instances in VRFs (igp_vrf.go)
+		if o := in.OSPF; o != nil {
+			dynamic = dynamic || slices.ContainsFunc(o.Interfaces, func(i OSPFIfaceConf) bool { return i.BFD })
+		}
+		if o := in.OSPF6; o != nil {
+			dynamic = dynamic || slices.ContainsFunc(o.Interfaces, func(i OSPF6IfaceConf) bool { return i.BFD })
+		}
+		if s := in.ISIS; s != nil {
+			dynamic = dynamic || slices.ContainsFunc(s.Interfaces, func(i ISISIfaceConf) bool { return i.BFD })
+		}
 	}
 	if dynamic {
 		a.add("bfd", "%s%s", a.notWAN(), ports)
@@ -158,25 +160,26 @@ func (a *allowList) bfd() {
 
 func (a *allowList) protocols() {
 	c := a.c
-	if o := c.OSPF; o != nil {
-		var names []string
-		for _, i := range o.Interfaces {
-			if !i.Passive {
-				names = append(names, i.Name)
+	var ospf, ospf6 []string
+	for _, in := range c.igpInstances() { // instances in VRFs (igp_vrf.go)
+		if o := in.OSPF; o != nil {
+			for _, i := range o.Interfaces {
+				if !i.Passive {
+					ospf = append(ospf, i.Name)
+				}
 			}
 		}
-		if len(names) > 0 {
-			a.add("ospf", "%smeta nfproto ipv4 meta l4proto 89", a.ifaces(names))
+		if o := in.OSPF6; o != nil {
+			for _, i := range o.Interfaces {
+				ospf6 = append(ospf6, i.Name)
+			}
 		}
 	}
-	if o := c.OSPF6; o != nil {
-		var names []string
-		for _, i := range o.Interfaces {
-			names = append(names, i.Name)
-		}
-		if len(names) > 0 {
-			a.add("ospfv3", "%smeta nfproto ipv6 meta l4proto 89", a.ifaces(names))
-		}
+	if len(ospf) > 0 {
+		a.add("ospf", "%smeta nfproto ipv4 meta l4proto 89", a.ifaces(ospf))
+	}
+	if len(ospf6) > 0 {
+		a.add("ospfv3", "%smeta nfproto ipv6 meta l4proto 89", a.ifaces(ospf6))
 	}
 	if p := c.PIM; p != nil {
 		var names []string

@@ -60,8 +60,8 @@ func vppPlugins(c *Config) []string {
 	if on, _ := vppEVPN(c); on {
 		set["vxlan"] = true // EVPN (vpp_evpn.go)
 	}
-	if c.ISIS != nil {
-		// IS-IS frames reach the mirrors through osi (lcp_osi_proto_enable).
+	if slices.ContainsFunc(c.igpInstances(), func(in igpInstance) bool { return in.ISIS != nil }) {
+		// IS-IS (in any VRF, igp_vrf.go) frames reach the mirrors through osi (lcp_osi_proto_enable).
 		// Its init registers with ppp and fails, and VPP exits, without it.
 		set["osi"] = true
 		set["ppp"] = true

@@ -760,24 +760,26 @@ func needBFD(c *Config) bool {
 			}
 		}
 	}
-	if c.OSPF != nil {
-		for _, i := range c.OSPF.Interfaces {
-			if i.BFD {
-				return true
+	for _, in := range c.igpInstances() { // instances in VRFs (igp_vrf.go)
+		if in.OSPF != nil {
+			for _, i := range in.OSPF.Interfaces {
+				if i.BFD {
+					return true
+				}
 			}
 		}
-	}
-	if c.OSPF6 != nil {
-		for _, i := range c.OSPF6.Interfaces {
-			if i.BFD {
-				return true
+		if in.OSPF6 != nil {
+			for _, i := range in.OSPF6.Interfaces {
+				if i.BFD {
+					return true
+				}
 			}
 		}
-	}
-	if c.ISIS != nil {
-		for _, i := range c.ISIS.Interfaces {
-			if i.BFD {
-				return true
+		if in.ISIS != nil {
+			for _, i := range in.ISIS.Interfaces {
+				if i.BFD {
+					return true
+				}
 			}
 		}
 	}

@@ -46,9 +46,6 @@ func (s *cfgSession) negateCascade(canon []string) {
 	if s.mode() != modeGlobal || len(canon) < 2 {
 		return
 	}
-	remains := func(prefix string) bool {
-		return slices.ContainsFunc(s.tree, func(l *cfgLine) bool { return strings.HasPrefix(l.text, prefix) })
-	}
 	inInterfaces := func(drop func(text string) bool) {
 		for _, l := range s.tree {
 			if strings.HasPrefix(l.text, "interface ") {
@@ -60,10 +57,12 @@ func (s *cfgSession) negateCascade(canon []string) {
 		s.tree = slices.DeleteFunc(s.tree, func(l *cfgLine) bool { return strings.HasPrefix(l.text, prefix) })
 	}
 	switch {
-	case canon[0] == "router" && canon[1] == "ospf" && !remains("router ospf "):
-		inInterfaces(func(t string) bool { return strings.HasPrefix(t, "ip ospf ") })
-	case len(canon) >= 3 && canon[0] == "ipv6" && canon[1] == "router" && canon[2] == "ospf" && !remains("ipv6 router ospf "):
-		inInterfaces(func(t string) bool { return strings.HasPrefix(t, "ipv6 ospf ") })
+	case canon[0] == "router" && canon[1] == "ospf": // one instance per VRF (igp_vrf.go)
+		s.negateIGPInterfaces("router ospf", canon, func(t string) bool { return strings.HasPrefix(t, "ip ospf ") })
+	case len(canon) >= 3 && canon[0] == "ipv6" && canon[1] == "router" && canon[2] == "ospf":
+		s.negateIGPInterfaces("ipv6 router ospf", canon, func(t string) bool { return strings.HasPrefix(t, "ipv6 ospf ") })
+	case canon[0] == "router" && canon[1] == "isis":
+		s.negateIGPInterfaces("router isis", canon, func(t string) bool { return strings.HasPrefix(t, "ip router isis") || strings.HasPrefix(t, "isis ") })
 	case len(canon) == 3 && canon[0] == "zone" && canon[1] == "security":
 		inInterfaces(func(t string) bool { return t == "zone-member security "+canon[2] })
 	case canon[0] == "lldp" && canon[1] == "run":

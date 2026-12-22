@@ -169,6 +169,17 @@ ip netns exec peer /usr/lib/frr/bfdd -d -N peer -i /run/peer/bfdd.pid --vty_sock
 i=0; until vtysh --vty_socket /run/peer -c "configure terminal" -c "interface eth0" -c "ipv6 ospf6 area 0" -c "ip ospf bfd" \
   -c "interface gre1" -c "ip ospf network point-to-point" -c "ip ospf cost 1000" -c "router ospf" -c "network 10.110.0.0/30 area 0" >/dev/null 2>&1 || [ $i -ge 20 ]; do sleep 0.5; i=$((i+1)); done
 
+# an OSPF neighbour in VRF red: FRR in host4's namespace, behind vpp4, announcing
+# 10.97.5.1 to the router's OSPF instance in the VRF (igp_vrf.go)
+ip netns exec host4 ip addr add 10.97.5.1/32 dev lo
+mkdir -p /run/h4 && chown frr:frr /run/h4
+printf 'hostname host4\nrouter ospf\n ospf router-id 10.94.0.10\n network 10.94.0.0/24 area 0\n network 10.97.5.1/32 area 0\n' >/run/h4/frr.conf && chown frr:frr /run/h4/frr.conf
+for dm in zebra ospfd; do
+  ip netns exec host4 /usr/lib/frr/$dm -d -N h4 -i /run/h4/$dm.pid --vty_socket /run/h4 -z /run/h4/zserv.api -f /run/h4/frr.conf 2>/dev/null
+done
+i=0; until vtysh --vty_socket /run/h4 -c "configure terminal" -c "interface eth0" -c "ip ospf network point-to-point" \
+  -c "ip ospf hello-interval 2" -c "ip ospf dead-interval 8" >/dev/null 2>&1 || [ $i -ge 20 ]; do sleep 0.5; i=$((i+1)); done
+
 cat >/tmp/r.cfg <<CFG
 hostname vpplab
 router-id 10.255.0.1
@@ -217,6 +228,10 @@ interface vpp4
  vrf forwarding red
  ip address 10.94.0.1/24
  ipv6 address 2001:db8:94::1/64
+ ip ospf 2 area 0
+ ip ospf network point-to-point
+ ip ospf hello-interval 2
+ ip ospf dead-interval 8
 !
 interface vpp5.100
  encapsulation dot1q 100
@@ -247,6 +262,8 @@ interface wg0
   persistent-keepalive 5
 !
 router ospf 1
+!
+router ospf 2 vrf red
 !
 ipv6 router ospf 1
 !
@@ -309,6 +326,12 @@ check "IPv6 VRF port in VPP table 1001" sh -c "$V show ip6 fib table 1001 | grep
 echo "== Control plane through the mirrors =="
 wait_for 90 "OSPF adjacency with FRR (punted to Linux)" sh -c 'bgprouter cli -c "show ip ospf neighbor" | grep -qi full'
 wait_for 90 "OSPF route in the kernel" sh -c 'ip route show 10.99.0.1 | grep -q "via 10.91.2.10 dev vpp2"'
+wait_for 60 "OSPF in VRF red: host4 Full (vrf instance, punted to Linux)" sh -c 'bgprouter cli -c "show ip ospf vrf red neighbor" | grep -qi "10.94.0.10 .*full"'
+check "OSPF in VRF red: the default instance does not see host4" no sh -c 'bgprouter cli -c "show ip ospf neighbor" | grep -q 10.94.0.10'
+wait_for 30 "OSPF in VRF red: route in the VRF's kernel table" sh -c 'ip route show vrf red 10.97.5.1 | grep -q "via 10.94.0.10 dev vpp4"'
+check "OSPF in VRF red: not in the main table" no sh -c 'ip route show 10.97.5.1 | grep -q via'
+wait_for 30 "OSPF in VRF red: route in VPP table 1001" sh -c "$V show ip fib table 1001 10.97.5.1/32 | grep -q '10.94.0.10 host-veth4'"
+check "OSPF in VRF red: host3 reaches 10.97.5.1 through VPP" ip netns exec host3 ping -c 3 -i 0.2 -W 2 10.97.5.1
 wait_for 30 "bgprouter wrote the OSPF route to VPP" sh -c "$V show ip fib 10.99.0.1/32 | grep -q '10.91.2.10 host-veth2'"
 wait_for 30 "VRF static route in VPP table 1001" sh -c "$V show ip fib table 1001 10.97.0.0/24 | grep -q '10.94.0.10 host-veth4'"
 wait_for 90 "OSPFv3 adjacency with FRR (ff02::5 punted to Linux)" sh -c 'bgprouter cli -c "show ipv6 ospf neighbor" | grep -qi full'
@@ -448,6 +471,7 @@ wait_for 30 "addresses back on the mirrors" sh -c 'ip addr show vpp1 | grep -q 1
 wait_for 90 "OSPF comes back" sh -c 'bgprouter cli -c "show ip ospf neighbor" | grep -qi full'
 wait_for 60 "forwarding comes back" ip netns exec host1 ping -c 2 -W 2 10.99.0.1
 wait_for 30 "VRF forwarding comes back" ip netns exec host3 ping -c 2 -W 2 10.97.0.1
+wait_for 60 "OSPF in VRF red comes back" sh -c "bgprouter cli -c 'show ip ospf vrf red neighbor' | grep -qi full && $V show ip fib table 1001 10.97.5.1/32 | grep -q host-veth4"
 wait_for 30 "IPv6 addresses back in VPP" sh -c "$V show interface address | grep -q 2001:db8:91:1::1/64"
 wait_for 90 "OSPFv3 comes back" sh -c 'bgprouter cli -c "show ipv6 ospf neighbor" | grep -qi full'
 wait_for 60 "IPv6 forwarding comes back" ip netns exec host1 ping -6 -c 2 -W 2 2001:db8:99::1
