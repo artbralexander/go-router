@@ -734,7 +734,7 @@ func TestCLIShowStandby(t *testing.T) {
 }
 
 func TestHSRPKeepsPortInKernelOnVPP(t *testing.T) {
-	c, err := parseIOS([]byte("router-id 192.0.2.1\ndataplane vpp\n port eth1 af-packet veth1\n port eth2 af-packet veth2\ninterface eth1\n ip address 192.0.2.1/24\n standby 1 ip 192.0.2.254\n"))
+	c, err := parseIOS("router-id 192.0.2.1\ndataplane vpp\n port eth1 af-packet veth1\n port eth2 af-packet veth2\ninterface eth1\n ip address 192.0.2.1/24\n standby 1 ip 192.0.2.254\n")
 	if err != nil {
 		t.Fatal(err)
 	}
