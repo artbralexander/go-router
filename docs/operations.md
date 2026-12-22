@@ -577,6 +577,22 @@ area authentication, MD5 key changes and fast hellos without losing an adjacency
 virtual link with its own timers and key, `maximum-paths`, the helper options, `show` and
 `clear`. `KEEP=1` leaves the lab up.
 
+## Sham link lab
+
+`bash lab/shamlink/verify.sh` (about 10 minutes, in your private Docker daemon after the lab
+image is built) runs three PEs and a core router (bgprouter) and three customer routers (FRR
+with OSPFv2 and OSPFv3) in namespaces of one container. The VPN is EVPN type-5 over VXLAN.
+Sites 1 and 2 are in one area and joined by a backdoor link. It checks the route types at the
+CEs with the same and with another domain, the path without and with a sham link, cost,
+authentication, `ttl-security` and BFD changes on the running link, and moves to the backdoor
+and back when the core link fails, a PE stops, the process is cleared, the link is removed or
+the VRF deleted. Pings run between the sites all the time in both families: an answer that is
+a TTL error or a duplicate fails the lab, and the packets each event lost are printed.
+
+`bash lab/shamlink/vm.sh` runs the same over MPLS (LDP, VPNv4 and VPNv6) in the VM of the
+[inter-AS lab](#inter-as-mpls-lab), and also turns LDP off and on (`lab/test.sh
+vmkernel:shamlink-vm`; `--keep` reuses the image, `--shell` boots the VM for debugging).
+
 ## VRF access lab
 
 Build with `docker build -t vrf-access-test .` and run the isolated
@@ -1669,6 +1685,19 @@ with the community, and FRR keeps ours as `llgr-stale` when this router is pause
 | An NSSA has a default route nobody asked for | `show ip ospf database nssa-external 0.0.0.0` names the border router | bgprouter injects one by default: `area A nssa no-default-information`. |
 | Adjacency lost after a key change | `show ip ospf interface` on both ends; `debug ip ospf` names the unknown key ID | Add the new key on every router of the link before removing the old one. |
 | Neighbor missing after `dead-interval minimal` | the same command on the neighbor (`hello timer mismatch` in the debug log) | Every router on the link needs the minimal dead interval. |
+
+In a VRF ([PE-CE](vrf-vpn.md#ospf-as-pe-ce-protocol), [sham links](vrf-vpn.md#sham-links)):
+
+| Symptom | Check | Action |
+|---|---|---|
+| Routes of the other site are external (`E2`) at the CE | `show ip ospf vrf NAME` on both PEs: `Domain ID` | The same `domain-id` on both, or the other's as `secondary`. Without `domain-id` the instance is no PE. |
+| A multi-VRF CE lost its routes after `domain-id` or `domain-tag` was added | the LSAs have the DN bit | It is a customer's router: `capability vrf-lite`. |
+| Traffic uses the backdoor although the sham link is up | `show ip ospf route` at the CE: costs of both ways | Raise the backdoor's cost at both CEs, or lower the sham link's at both PEs. |
+| `Sham Link ... is down: no route to` | `show ip route vrf NAME ADDRESS` | The other PE must announce its endpoint: `network ADDRESS mask 255.255.255.255` in the VRF's BGP. |
+| `... is down: the route ... is from ospf, not from the VPN` | the same | The endpoint is in the customer's OSPF. Take it out: remove `ip ospf` or the `network` statement that covers it. |
+| `... is down: ... is not the address of an interface` | `show ip interface brief` | The source must be a /32 (/128) of a loopback in the VRF. |
+| Up, but `No neighbor` | the same command at the other PE; timers, area and keys at both ends | Configure the same there. With a firewall between, let OSPF (protocol 89) between the endpoints pass. |
+| `PREFIX has no VPN route: traffic to it is dropped` | `show bgp vrf NAME PREFIX` | The other PE does not export it: `redistribute ospf` in its VRF address family, route-maps, route targets. |
 
 A neighbor that never gets past `EXSTART` or `EXCHANGE`: the log names the cause (`db exchange
 restart ... reason=...`, `dbd mtu mismatch`), at most once per retransmission interval after five

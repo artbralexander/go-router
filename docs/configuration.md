@@ -2351,6 +2351,57 @@ chain](#key-chains-and-ospf-hmac-sha-authentication) is not supported here. JSON
 `dead_interval`, `retransmit_interval`, `transmit_delay`, `auth`) on an entry of
 `ospf.areas`. Verified against FRR in `lab/ospfvl` and `lab/ospfareas`.
 
+## OSPF domain ID and PE-CE options
+
+```
+router ospf 10 vrf red
+ domain-id 192.0.2.1 | null | type 0005|0105|0205|8005 value HHHHHHHHHHHH
+ domain-id 192.0.2.2 secondary                 ! also with type ... value ...; several
+ domain-tag 65010                              ! OSPFv2 only, 1-4294967295
+ capability vrf-lite
+!
+ipv6 router ospf 10 vrf red
+ domain-id 192.0.2.1
+ capability vrf-lite
+```
+
+These make an instance in a VRF the PE side of RFC 4577 and RFC 6565. Nothing of it is on
+without one of `domain-id`, `domain-tag` or a sham link, which differs from IOS;
+`capability vrf-lite` turns it off. [vrf-vpn.md](vrf-vpn.md#ospf-as-pe-ce-protocol) says what
+changes. `domain-id A.B.C.D` is type 0005 with value `AABBCCDD0200`, as on IOS. In the
+default instance the lines are accepted and have no effect. JSON: `pe_ce` on a VRF's `ospf` or
+`ospf6`, with `domain_id`, `domain_id_secondary`, `domain_tag` and `vrf_lite`.
+
+## OSPF sham links
+
+```
+router ospf 10 vrf red
+ area 1 sham-link 10.83.0.1 10.83.0.2 cost 5
+ area 1 sham-link 10.83.0.1 10.83.0.2 ttl-security hops 3
+ area 1 sham-link 10.83.0.1 10.83.0.2 bfd
+ area 1 sham-link 10.83.0.1 10.83.0.2 hello-interval 5 dead-interval 20
+ area 1 sham-link 10.83.0.1 10.83.0.2 retransmit-interval 5 transmit-delay 2
+ area 1 sham-link 10.83.0.1 10.83.0.2 authentication [message-digest | null]
+ area 1 sham-link 10.83.0.1 10.83.0.2 authentication-key PASSWORD
+ area 1 sham-link 10.83.0.1 10.83.0.2 message-digest-key ID md5 KEY
+!
+ipv6 router ospf 10 vrf red
+ area 1 sham-link 2001:db8:83::1 2001:db8:83::2 cost 5 hello-interval 5 dead-interval 20
+ area 1 sham-link 2001:db8:83::1 2001:db8:83::2 ttl-security hops 3 bfd
+ area 1 sham-link 2001:db8:83::1 2001:db8:83::2 authentication key-id 7 hash-algo hmac-sha-256 key SECRET
+```
+
+`area A sham-link SOURCE DESTINATION`: SOURCE is a host address (/32 or /128) of this VRF,
+DESTINATION that of the other PE, and both are advertised by BGP, not by OSPF. The options may
+stand on one line or several; a key ends its line. Defaults: cost 1, the timers of `router
+ospf`, no authentication of its own (OSPFv2: that of the area). `ttl-security hops` is 1-254.
+Both ends need the same timers and keys. `no area 1 sham-link SOURCE DESTINATION` removes the
+link. [vrf-vpn.md](vrf-vpn.md#sham-links) explains when to use one and what it needs, and
+`show ip ospf vrf NAME sham-links` says why a link is down. JSON: `sham_links` on an entry of
+`areas`: `source`, `destination`, `cost`, `ttl_security_hops`, `bfd`, `hello_interval`,
+`dead_interval`, `retransmit_interval`, `transmit_delay`, `auth` (OSPFv2) and `auth_trailer`
+(OSPFv3).
+
 ## OSPF graceful restart
 
 ```
