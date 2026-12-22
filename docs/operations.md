@@ -418,6 +418,14 @@ configuration. `lab/pppoe-server.sh` runs two bgprouter containers (the PPPoE cl
 the subscriber): users from the configuration, a pool, PAP and CHAP, the per-MAC limit,
 `show pppoe server sessions` and `clear pppoe session`.
 
+## Alerts lab
+
+`bash lab/alerts/verify.sh` (in the private daemon, or `bash lab/test.sh containers:alerts`)
+runs a router with an FRR neighbor, a webhook receiver and Postfix as the mail server
+(STARTTLS, TLS and authentication, certificates of a lab CA), all without a way out: links
+and sessions really fail, the way to the receivers is cut and restored, and what arrived is
+compared with what happened.
+
 `lab/mtu.sh` checks interface MTUs against a real kernel and pppd: a 1500-byte PPPoE
 session over a 1508-byte port, subinterfaces, tunnels, SVIs, and removal of `mtu`. Run it
 in a private Docker daemon on a host with PPP support:
@@ -1378,6 +1386,12 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | `sflow: cannot sample interface=IF` (WARN), `show sflow` shows `% ...` next to a data source | The interface does not exist (yet) or the packet socket failed. The agent opens its sockets when it starts: after adding the interface, change the `sflow` configuration (or remove and add the `data-source` line) to restart it. |
 | The collector receives no sFlow, `show sflow` counts send errors | No route to the collector in its table (`sflow collector-ip A vrf V`: the VRF), or a firewall drops UDP 6343. `ping vrf V A` from the router. |
 | sFlow sample counts look low or high | The rate is 1 in N of the packets the data source *receives*; traffic leaving through it is not sampled. Collectors scale by the sampling rate in each sample. |
+| `call-home: delivery failed, trying again` (WARN, once per message, with `err`) | A webhook or mail server cannot be reached or did not accept the message. `call-home test` repeats it now and prints the answer; `show call-home` has the last error and the next attempt. `x509: certificate signed by unknown authority`: a private CA needs `trustpoint`. `no such host`, `unreachable`: is the way out in a VRF (`vrf NAME` under `call-home`)? |
+| `call-home: destination reachable again` (INFO) | The waiting alerts were delivered, with their original times |
+| `call-home: destination refuses the message, dropped` (WARN) | Five refusals in a row (HTTP 4xx, SMTP 5xx): a deleted webhook, a wrong token, a `body` the service does not understand, wrong mail credentials. Correct it and check with `call-home test` |
+| `call-home: a recipient was refused, the others got the message` (WARN) | One e-mail address of the profile is wrong |
+| No alert came | `show call-home`: a `%` line names what the profile lacks. `show call-home alerts`: `pending` waits for `hold-time`; an object that was never up is not missed. `show call-home history`: was the alert made and the severity of the subscription too high for it? |
+| Too many alerts | `exclude GROUP OBJECT` for ports and neighbors that come and go; a longer `hold-time`; `severity warnings` leaves out changes and starts |
 | `port-security violation, port err-disabled interface=IF address=MAC` (WARN) | A port with `violation shutdown` saw one source address too many and was taken down. `show port-security interface IF` names the address; remove the extra device, then `clear port-security all interface IF`. |
 | `port-security violation interface=IF address=MAC frames=N` (WARN) | `violation restrict`: frames from addresses beyond the maximum are dropped and counted. Raise `switchport port-security maximum` if the addresses are legitimate (a phone with a PC behind it needs 2). |
 | `port security not enforced` (WARN), `show port-security` starts with `% Port security is not enforced` | The table `bridge bgprouter_portsec` could not be loaded; usually the kernel has no nftables bridge family (`CONFIG_NF_TABLES_BRIDGE`, missing in Docker Desktop's WSL2 kernel). Frames are not limited. |

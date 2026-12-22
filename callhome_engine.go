@@ -6,7 +6,8 @@ package main
 //   - a problem is reported once it has lasted hold-time, with the time it started,
 //     and its end once that has lasted as long;
 //   - something that keeps going down and up is one problem ("flapping"), and each
-//     further report within the hour waits twice as long for quiet, up to 30 minutes;
+//     further report waits twice as long for quiet, up to 30 minutes, until an hour has
+//     passed without a problem;
 //   - alerts wait group-delay for others and leave in one message per destination, and
 //     what exceeds the rate limit goes into the next message: nothing is lost by it;
 //   - a destination that cannot be reached keeps its alerts, up to chMaxQueue, and is
@@ -77,7 +78,7 @@ type chState struct {
 	sev     int
 	started time.Time
 	count   int
-	fires   []time.Time // reports in the last hour
+	level   int // reports without an hour of quiet between them
 }
 
 // chPoint is something that happened, reported by the code that did it.
@@ -94,7 +95,7 @@ type chRepeat struct {
 	first   time.Time // of the ones held back
 	count   int
 	next    time.Time
-	fires   []time.Time
+	level   int
 	touched time.Time
 }
 
@@ -277,7 +278,8 @@ func (e *chEngine) tapLog(lvl slog.Level, line string) {
 	}
 }
 
-// chQuiet is how long to wait for quiet after n reports within the hour.
+// chQuiet is how long to wait for quiet after n reports without an hour of quiet
+// between them.
 func chQuiet(hold time.Duration, n int) time.Duration {
 	if n <= 1 {
 		return hold
@@ -366,7 +368,9 @@ func (e *chEngine) step(now time.Time, st *chState, c chCond) {
 	st.c = c
 	st.good = st.good || !c.Bad
 	st.downs = chRecent(st.downs, now, chFlapWindow)
-	st.fires = chRecent(st.fires, now, time.Hour)
+	if !st.firing && !st.bad && now.Sub(st.since) > time.Hour {
+		st.level = 0
+	}
 	hold := e.cfg.hold()
 	ev := AlertEvent{Group: c.Group, Object: c.Object, sev: c.Severity, VRF: c.VRF, Iface: c.Interface}
 	switch {
@@ -390,7 +394,7 @@ func (e *chEngine) step(now time.Time, st *chState, c chCond) {
 		ev.Status, ev.Time, ev.Text, ev.Count = chProblem, now, c.Problem, st.count
 		e.emit(ev, now)
 		return
-	case !st.bad && now.Sub(st.since) >= chQuiet(hold, len(st.fires)):
+	case !st.bad && now.Sub(st.since) >= chQuiet(hold, st.level):
 		st.firing = false
 		ev.sev, ev.Status, ev.Time, ev.Since, ev.Count = st.sev, chRecovered, st.since, st.started, st.count
 		ev.Duration = max(int64(st.since.Sub(st.started).Seconds()), 0)
@@ -414,7 +418,7 @@ func (e *chEngine) step(now time.Time, st *chState, c chCond) {
 		}
 		ev.Text = fmt.Sprintf("Flapping, down %d times in %d minutes; now: %s", len(st.downs), int(chFlapWindow.Minutes()), what)
 	}
-	st.fires = append(st.fires, now)
+	st.level++
 	ev.Status, ev.Time, ev.Count = chProblem, st.started, st.count
 	e.emit(ev, now)
 }
@@ -467,8 +471,8 @@ func (e *chEngine) repeated(now time.Time) {
 			ev.Count, ev.Since = r.count, r.first
 			ev.Text += fmt.Sprintf(" (the last of %d such events since %s)", r.count, r.first.In(sysLocation()).Format("15:04:05"))
 		}
-		r.fires = append(chRecent(r.fires, now, time.Hour), now)
-		r.next = now.Add(chQuiet(max(e.cfg.hold(), chRetryMin), len(r.fires)))
+		r.level++
+		r.next = now.Add(chQuiet(max(e.cfg.hold(), chRetryMin), r.level))
 		r.count = 0
 		e.emit(ev, now)
 	}

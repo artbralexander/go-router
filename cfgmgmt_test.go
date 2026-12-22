@@ -144,9 +144,16 @@ key chain KC
  key 1
   key-string kcsecret1
   cryptographic-algorithm hmac-sha-256
+call-home
+ mail-server mail.example.com priority 1 username router password mailsecret1
+ profile CHAT
+  destination address http https://hooks.example.com/hooksecret1
+  destination http-header X-Key hdrsecret1
+  destination token toksecret1
 `
 
-var secretValues = []string{"webpass1", "ospfmd5key", "isisifkey", "ospfsimp", "ospf6secret", "areasecret", "domainsecret", "bgppass1", "aokeysecret", "ldpsecret", "dHNpZ3NlY3JldHRzaWdzZWNyZXQ=", "backpass9", "kcsecret1"}
+var secretValues = []string{"webpass1", "ospfmd5key", "isisifkey", "ospfsimp", "ospf6secret", "areasecret", "domainsecret", "bgppass1", "aokeysecret", "ldpsecret", "dHNpZ3NlY3JldHRzaWdzZWNyZXQ=", "backpass9", "kcsecret1",
+	"mailsecret1", "hooksecret1", "hdrsecret1", "toksecret1"}
 
 func TestRedactionHidesEverySecret(t *testing.T) {
 	cfg, err := parseIOS(secretConfig)

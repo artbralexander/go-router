@@ -1,6 +1,7 @@
 # Monitoring and telemetry
 
-Three ways to watch the router from a network management system, all off until configured:
+Three ways to watch the router from a network management system, and **alerts** the router
+sends itself by webhook and e-mail ([below](#alerts)); all off until configured:
 
 - an **SNMP agent** (SNMPv1, v2c and v3 with USM) that serves IF-MIB, IP-MIB, BGP4-MIB,
   OSPF-MIB and host resources, and sends **notifications** (traps) for link changes, cold
@@ -89,6 +90,169 @@ Notifications are queued (256) and never wait: a full queue drops them. Failures
 `show snmp` (traps failed, last error; informs sent, acknowledged, failed, retries,
 dropped and pending). Informs run in their own goroutines, so a silent receiver never
 delays traps to the others.
+
+## Alerts
+
+The router tells you when something goes wrong, and when it is over, with an HTTP POST to
+a webhook (chat, incident or home automation services) or by e-mail:
+
+```
+call-home
+ sender from router@example.com
+ mail-server mail.example.com priority 1 username router password S3cret
+ profile CHAT
+  destination address http https://hooks.example.com/services/T000/B000/XXXX
+  body {"text":"$text"}
+  subscribe-to-alert-group all severity warnings
+  subscribe-to-alert-group configuration
+ profile NOC
+  destination address email noc@example.com
+  subscribe-to-alert-group bgp
+  subscribe-to-alert-group wan severity errors
+```
+
+Then `call-home test` sends a message to every active profile at once and prints what each
+destination answered. `show call-home` shows the state, `show call-home alerts` what is
+wrong now, `show call-home history` the last 200 alerts and messages.
+
+**Why `call-home`.** IOS has no command for webhook alerts. Its Call Home feature is the
+nearest: profiles with HTTP and e-mail destinations, `mail-server` with priorities,
+alert groups with severities, a rate limit and a test command. The keywords above are IOS
+XE's. Differences: the messages are ours, not Cisco's XML, and nothing is ever sent to
+Cisco or anyone else you did not configure; `service call-home` is not needed, a profile
+with a destination and a subscription is enough; `rate-limit` counts messages per hour, not
+per minute; the alert groups are the router's. `hold-time`, `group-delay`, `threshold`,
+`exclude`, `trustpoint`, `destination http-header`, `destination token`, `content-type`
+and `body` are extensions. The event manager ([system.md](system.md#event-manager)) remains
+the tool for *doing* something about an event.
+
+### What is reported
+
+| Alert group | Problem and recovery | Severity |
+|---|---|---|
+| `bgp` | A session that is not established, in the default instance and every VRF (not neighbors that are `shutdown`). A dynamic neighbor counts once it has been up | errors |
+| `igp` | An OSPF, OSPFv3 or IS-IS adjacency that was up and is lost, as long as the protocol still runs on the interface | errors |
+| `interface` | A configured or physical interface that was up and goes down or disappears. `shutdown` is not a problem, and a port that never had a link is not reported | warnings |
+| `wan` | A `wan uplink` that fails its checks; without multi-WAN, a WAN port without a DHCP lease | errors; critical when no uplink is left |
+| `vrrp` | Each change to or from master, and faults (single events); split brain (problem) | notifications; fault errors; split brain critical |
+| `track` | A `track` object that is down, and with it its `ip sla` operation | warnings |
+| `environment` | A file system or memory at 90 % or more, a temperature at its sensor's own limit (85 C if it has none) | warnings; critical from 97 % or at the sensor's critical limit |
+| `certificate` | A trustpoint's certificate or CA certificate that expires within 30 days | warnings; critical when expired |
+| `component` | A part of the router that fails and is being restarted | errors |
+| `configuration` | The running configuration was changed, by whom, or rolled back (single event) | notifications |
+| `login` | A source or user locked out after failed logins (single event) | warnings |
+| `system` | The router started (single event) | notifications |
+| `syslog pattern "RE"` | A line of the router's log that matches the regular expression: for anything the other groups lack | the line's |
+
+`subscribe-to-alert-group all` takes every group but `syslog`; a line for one group
+overrides `all` for it. `severity LEVEL` takes that level and worse (`emergencies` ...
+`debugging`, as in `logging`); the default is `notifications`, for `syslog`
+`informational`. `threshold disk|memory|temperature|certificate N` changes the limits. A
+value must fall a little below its limit (3 percentage points, 5 C) to be good again.
+`exclude GROUP OBJECT` silences an object, named as in `show call-home alerts`; `*` and `?`
+are wildcards: `exclude interface eth3`, `exclude bgp 10.9.*`, `exclude environment disk:/mnt/*`.
+An object in a VRF is `NAME@VRF`.
+
+### How many messages
+
+- A problem is reported after it has lasted `hold-time` (default 30 seconds, 0-3600), with
+  the time it *started*. What is over sooner is not reported. The recovery must last as
+  long. A neighbor that has not been up yet, after a restart or when it is new, gets at
+  least 2 minutes.
+- Something that goes down 5 times in 10 minutes is reported once as *flapping*, even if
+  no single outage lasts `hold-time`.
+- Each further problem of the same object doubles the quiet time before its recovery is
+  believed, up to 30 minutes, until an hour has passed without a problem. A link that goes
+  down and up every minute for a day gives a handful of messages, and the recovery says how
+  many interruptions there were. Repeated single events are gathered the same way.
+- Alerts wait `group-delay` (default 10 seconds) for others and leave in one message, up
+  to 50 in each.
+- Each destination gets at most `rate-limit` messages an hour (default 60, 1-3600), 10 of
+  them at once. What exceeds that is not lost: it goes into the next message.
+
+### When the way out is down
+
+Alerts wait in memory for a destination that cannot be reached, up to 200 for each, and are
+tried again after 10 seconds, doubling to 5 minutes, and at once when an uplink, interface,
+session or track recovers. So the outage of the only uplink is reported when it is over,
+with the time it began and a line that says how late the message is. When more than 200
+wait, the oldest are dropped and the next message says how many. A message the server
+*refuses* (HTTP 3xx and 4xx except 408 and 429, SMTP 5xx) is given up after 5 attempts, so that one bad
+message does not block the rest; `Retry-After` is honoured.
+
+A message can arrive twice when the answer to the first attempt was lost; each alert has an
+`id` that stays the same. Queue, history and what was reported live in memory: they
+survive configuration changes and `reload` of the router's configuration, but not a restart
+of the daemon or the machine. After one, what is still wrong is reported again. **A router
+that is dead or cut off for good cannot say so**: watch its reachability from outside too.
+
+### Webhooks
+
+`destination address http URL` takes one `http://` or `https://` URL per profile. Without
+`body` the router posts this document:
+
+```json
+{"router":"edge1","time":"2030-01-01T12:00:41Z","profile":"NOC","status":"problem","severity":"errors",
+ "subject":"[edge1] PROBLEM: BGP neighbor 192.0.2.1 is down: hold timer expired",
+ "text":"2030-01-01 12:00:01 UTC PROBLEM errors: BGP neighbor 192.0.2.1 is down: hold timer expired\n",
+ "alerts":[{"id":"t1x2y3-7","group":"bgp","object":"192.0.2.1","severity":"errors","status":"problem",
+            "time":"2030-01-01T12:00:01Z","text":"BGP neighbor 192.0.2.1 is down: hold timer expired"}]}
+```
+
+`status` is `problem`, `recovered` (every alert in it is a recovery) or `event`. Alerts have
+`since`, `duration_seconds` and `count` when they apply, and `vrf` and `interface`.
+
+`body LINE` replaces the document for services with a format of their own. These are
+filled in, quoted for JSON unless `content-type` is another type (write the quotes around
+them yourself): `$text` (all alerts, one line each), `$subject`, `$status`, `$severity`,
+`$count`, `$hostname`, `$time`, `$group` and `$object` (of the most severe alert), `$token`,
+and `$alerts`, the JSON array. `$$` is a dollar sign. Examples, by the format each service
+documents (the lab checks the substitution, not these services):
+
+| Service | Lines in the profile |
+|---|---|
+| Slack, Mattermost, Rocket.Chat incoming webhook | `body {"text":"$text"}` |
+| Discord webhook | `body {"content":"$text"}` (a message has at most 2000 characters: prefer `$subject` where many alerts come together) |
+| Telegram bot | `destination address http https://.../botTOKEN/sendMessage` and `body {"chat_id":"-100123","text":"$text"}` |
+| ntfy topic | `content-type text/plain` and `body $text` |
+| Gotify | `destination http-header X-Gotify-Key KEY` and `body {"title":"$subject","message":"$text"}` |
+| A service with a bearer token | `destination http-header Authorization Bearer TOKEN` |
+| A service with the key in the document | `destination token KEY` and `body {"key":"$token","summary":"$subject"}` |
+
+The URL's path, header values and the token are secrets: `show running-config` prints
+`https://hooks.example.com/********`, and they are removed from error texts. Put a key into
+`destination token`, not into `body`, which is shown. Redirects are not followed.
+
+### E-mail
+
+`destination address email ADDRESS` may be repeated (20). `mail-server HOST priority N`
+names a server; several are tried in order of priority. `secure starttls` is the default
+(port 587): without STARTTLS on offer nothing is sent. `secure tls` is TLS from the start
+(port 465). `secure none` (port 25) is for a relay in your own network and refuses a
+password. `port` changes the port. PLAIN and LOGIN authentication are supported; services
+that ask for OAuth usually offer an application password. `sender from` sets the sender
+(default `router@HOSTNAME`), `sender reply-to` the reply address.
+
+### Certificates, VRF, source
+
+HTTPS and SMTP servers are verified against the system's CA certificates (the VM images and
+the container image have them); `trustpoint NAME` adds the CA of a trustpoint
+([pki.md](pki.md)) for a server with a private one. There is no way to switch the check
+off. `vrf NAME` makes the connections and the name lookup in a VRF, `source-interface IF`
+uses that interface's address.
+
+### How it works
+
+`callhome_collect.go` reads the state once a second (environment every 30 seconds,
+certificates hourly) into a list of conditions, good or bad. Alerts follow state and not
+log lines because state has an end: that gives recoveries, and forgets what is removed from
+the configuration. Only what has no state is reported by the code that logs it
+(configuration, login, VRRP transitions). `callhome_engine.go` decides what becomes a
+message; it runs on the times it is given, so its tests simulate a day in milliseconds.
+`callhome_send.go` delivers, each destination on its own, so that a silent one delays no
+other. Alerts are independent of the event manager's applets and of SNMP traps, which read
+the same sources. On VPP the messages leave through the kernel's sockets like all
+management traffic ([vpp.md](vpp.md)).
 
 ## Flow export
 
@@ -260,6 +424,10 @@ Interface counters are the raw kernel (or VPP) counters, never reset by `clear c
 | `show flow exporter [statistics]` | Destinations, protocol, packets and records sent, send errors |
 | `show flow interface` | Interfaces with monitors |
 | `show sflow` | sFlow agent: collector, rate, counters, data sources and their samples |
+| `show call-home` | Alerts: settings, profiles with what is missing in them, and per destination messages sent, queued, failed and the last error |
+| `show call-home alerts` | What is wrong now: *reported*, *recovering* (good again, waiting to be sure) or *pending* (waiting for `hold-time`) |
+| `show call-home history` | The last 200 alerts and the messages that carried them, with attempts and result |
+| `call-home test [profile NAME] [message TEXT]` | Sends a test message now, past queue and rate limit, and prints each destination's answer |
 
 See [operations.md](operations.md#troubleshooting) for the troubleshooting rows. The lab
 `lab/monitoring.sh` walks the agent with net-snmp's tools (v2c and v3 authPriv), receives

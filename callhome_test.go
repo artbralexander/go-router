@@ -113,7 +113,7 @@ func TestCallHomeConfig(t *testing.T) {
 	}
 	for _, bad := range []string{
 		" sender from nobody\n",
-		" mail-server bad_host!. priority 1\n",
+		" mail-server a..example.com priority 1\n",
 		" mail-server mail.example.com priority 1 secure none username a password b\n",
 		" exclude interface [\n",
 		" profile bad/name\n",
@@ -252,7 +252,7 @@ func TestCallHomeHoldAndRecovery(t *testing.T) {
 		t.Fatalf("no recovery:\n%s", r.texts())
 	}
 	a := r.sent[1].Alerts[0]
-	if a.Status != chRecovered || !a.Time.Equal(up) || a.Duration != 151 || a.Severity != "errors" || !strings.Contains(a.Text, "n1 is up, after 2m31s") {
+	if a.Status != chRecovered || !a.Time.Equal(up) || a.Duration != 149 || a.Severity != "errors" || !strings.Contains(a.Text, "n1 is up, after 2m29s") {
 		t.Fatalf("%+v", a)
 	}
 }
@@ -696,6 +696,10 @@ func TestCallHomeWebhook(t *testing.T) {
 	code, answer = 403, "no such hook /hook/s3cret?x=1 for Bearer abcd1234\n<b>"
 	err := chSend(context.Background(), m)
 	if final, _ := chRefusal(err); !final || strings.Contains(err.Error(), "s3cret") || strings.Contains(err.Error(), "abcd1234") || !strings.Contains(err.Error(), "403") {
+		t.Fatalf("%v", err)
+	}
+	answer = strings.Repeat("x", 155) + "abcd1234 s3cret" // cut in the middle, only a part of the path
+	if err := chSend(context.Background(), m); strings.Contains(err.Error(), "abc") || strings.Contains(err.Error(), "s3c") {
 		t.Fatalf("%v", err)
 	}
 	code = 429

@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"mime"
 	"net"
 	"net/http"
@@ -148,23 +149,28 @@ func chSend(ctx context.Context, m chMessage) error {
 	return m.scrub(m.post(ctx))
 }
 
-// scrub removes the webhook's secrets from an error text.
-func (m *chMessage) scrub(err error) error {
-	h := m.Profile.HTTP
-	if err == nil || h == nil {
-		return err
+// hide removes the webhook's secrets, whole or a part a server would quote, from a text.
+func (h *CHHTTP) hide(s string) string {
+	secrets := []string{h.Path, h.Token}
+	secrets = append(secrets, strings.FieldsFunc(h.Path, func(r rune) bool { return strings.ContainsRune("/?&=", r) })...)
+	for _, x := range h.Headers {
+		secrets = append(append(secrets, x.Value), strings.Fields(x.Value)...)
 	}
-	s := err.Error()
-	for _, v := range append([]string{h.Path, h.Token}, func() (out []string) {
-		for _, x := range h.Headers {
-			out = append(out, x.Value)
-		}
-		return
-	}()...) {
+	slices.SortFunc(secrets, func(a, b string) int { return len(b) - len(a) })
+	for _, v := range secrets {
 		if len(v) > 3 {
 			s = strings.ReplaceAll(s, v, redacted)
 		}
 	}
+	return s
+}
+
+// scrub does so for an error.
+func (m *chMessage) scrub(err error) error {
+	if err == nil || m.Profile.HTTP == nil {
+		return err
+	}
+	s := m.Profile.HTTP.hide(err.Error())
 	if s == err.Error() {
 		return err
 	}
@@ -258,12 +264,12 @@ func (m *chMessage) post(ctx context.Context) error {
 		return err
 	}
 	defer resp.Body.Close()
-	answer, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+	answer, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 	if resp.StatusCode/100 == 2 {
 		return nil
 	}
 	r := &chRefused{err: fmt.Errorf("HTTP %s", resp.Status), final: resp.StatusCode/100 != 5 && resp.StatusCode != http.StatusTooManyRequests && resp.StatusCode != http.StatusRequestTimeout}
-	if s := chPrintable(string(answer)); s != "" {
+	if s := chPrintable(h.hide(string(answer))); s != "" {
 		r.err = fmt.Errorf("HTTP %s: %s", resp.Status, s)
 	}
 	if n, err := strconv.Atoi(resp.Header.Get("Retry-After")); err == nil && n > 0 {
@@ -419,6 +425,9 @@ func (m *chMessage) smtp(ctx context.Context, s CHMailServer) error {
 		return chSMTPErr("message", err)
 	}
 	_ = c.Quit()
+	if refused != nil {
+		slog.Warn(chSelf+" a recipient was refused, the others got the message", "profile", m.Profile.Name, "err", refused)
+	}
 	return nil
 }
 
