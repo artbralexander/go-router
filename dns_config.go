@@ -46,7 +46,7 @@ type DNSViewListEntry struct {
 	// SourceVRFs is "restrict source vrf NAME|default|any": the VRFs whose clients the
 	// entry serves. Without it, as on IOS, only those of the view's own VRF.
 	SourceVRFs []string `json:"source_vrfs,omitempty"`
-	NameGroup int    `json:"name_group,omitempty"` // restrict name-group
+	NameGroup  int      `json:"name_group,omitempty"` // restrict name-group
 }
 
 // DNSNameList is "ip dns name-list N permit|deny REGEX".

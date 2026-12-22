@@ -134,7 +134,13 @@ func svcBindings(c *Config) []svcBinding {
 		}
 	}
 	if s := c.SSH; s != nil {
-		add(svcBinding{name: "ssh", vrfs: s.bind(), tcp: []int{s.port()}, line: "ip ssh server vrf", other: "nobody can log in over SSH"})
+		ports := []int{s.port()}
+		for _, l := range s.Listen {
+			if _, p, err := net.SplitHostPort(l); err == nil && atoi(p) > 0 && !slices.Contains(ports, atoi(p)) {
+				ports = append(ports, atoi(p))
+			}
+		}
+		add(svcBinding{name: "ssh", vrfs: s.bind(), tcp: ports, line: "ip ssh server vrf", other: "nobody can log in over SSH"})
 	}
 	if d := c.DNS; d != nil {
 		ports := []int{53}
@@ -189,15 +195,14 @@ func svcVRFWarnings(c *Config) []string {
 
 // ---------------------------------------------------------------- grammar
 
-// svcVRFNode is "vrf NAME|default", one line per VRF; more are further words in place
-// of a name.
-func svcVRFNode(help string, add func(b *iosB, vrf string), more ...*cliNode) *cliNode {
+// svcVRFNode is "vrf NAME|default", one line per VRF.
+func svcVRFNode(help string, add func(b *iosB, vrf string)) *cliNode {
 	n := param("WORD", "VRF name, or \"default\" for the global table").set(func(b *iosB, t []string) error {
 		add(b, t[len(t)-1])
 		return nil
 	}).many()
 	n.vrfArg = true
-	return kw("vrf", help, append(more, n)...)
+	return kw("vrf", help, n)
 }
 
 // vrfNames are the VRFs of the configuration being edited, or of the running one, for

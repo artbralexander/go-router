@@ -25,6 +25,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -185,7 +186,7 @@ type clockControl interface {
 }
 
 const (
-	ntpStepThreshold = 0.128  // seconds
+	ntpStepThreshold = 0.128 // seconds
 	ntpPort          = 123
 	ntpPanic         = 1000.0 // seconds: refused after the first synchronisation
 )
@@ -260,10 +261,8 @@ type ntpEngine struct {
 	steps      int
 	slews      int
 
-	serving   bool
 	served    uint64
 	refused   uint64
-	serveErr  string
 	serveRate map[netip.Addr]int
 }
 
@@ -711,7 +710,7 @@ func (e *ntpEngine) serveReply(raw []byte, from netip.Addr, rx time.Time, permit
 	if e.serveRate == nil {
 		e.serveRate = map[netip.Addr]int{}
 	}
-	if e.serveRate[from]++; e.serveRate[from] > 8 { // per second, see serveLoop
+	if e.serveRate[from]++; e.serveRate[from] > 8 { // per second, see ntpServer.run
 		e.refused++
 		return nil
 	}
@@ -753,68 +752,113 @@ func (e *ntpEngine) serveReply(raw []byte, from netip.Addr, rx time.Time, permit
 	return resp.marshal(key)
 }
 
-// serveLoop answers clients on UDP port 123 until ctx ends.
-func (e *ntpEngine) serveLoop(ctx context.Context, conn net.PacketConn, permit func(netip.Addr) bool) error {
-	go func() { <-ctx.Done(); conn.Close() }()
-	tick := time.NewTicker(time.Second)
-	defer tick.Stop()
-	go func() {
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-tick.C:
-				e.mu.Lock()
-				clear(e.serveRate)
-				e.mu.Unlock()
-			}
-		}
-	}()
+// ntpServer answers clients on UDP port 123 in the VRFs chosen with "ntp vrf". It
+// outlives changes of the client side, whose engine it asks for each packet.
+type ntpServer struct {
+	engine func() *ntpEngine // nil result: being replaced
+	permit atomic.Pointer[func(netip.Addr) bool]
+	vrfs   atomic.Pointer[svcVRFs]
+	bind   *vrfBinder
+}
+
+func newNTPServer(engine func() *ntpEngine, v svcVRFs, permit func(netip.Addr) bool) *ntpServer {
+	s := &ntpServer{engine: engine}
+	s.permit.Store(&permit)
+	s.vrfs.Store(&v)
+	s.bind = newVRFBinder("ntp", v, udpOpener(func(dev string) ([]net.PacketConn, error) {
+		return listenSvc(dev, fmt.Sprintf(":%d", ntpPort))
+	}, s.serve))
+	return s
+}
+
+// set changes who is served and where; sockets that stay are not touched.
+func (s *ntpServer) set(v svcVRFs, permit func(netip.Addr) bool) {
+	s.permit.Store(&permit)
+	s.vrfs.Store(&v)
+	s.bind.set(v)
+}
+
+// serve answers on one socket until it is closed.
+func (s *ntpServer) serve(conn net.PacketConn) error {
 	buf := make([]byte, 512)
 	for {
 		n, from, err := conn.ReadFrom(buf)
 		rx := time.Now()
 		if err != nil {
-			if ctx.Err() != nil {
-				return nil
-			}
 			return err
 		}
-		ua, ok := from.(*net.UDPAddr)
-		if !ok {
+		ua, ok := udpSource(from)
+		e := s.engine()
+		if !ok || e == nil {
 			continue
 		}
 		src, _ := netip.AddrFromSlice(ua.IP)
-		if out := e.serveReply(buf[:n], src.Unmap(), rx, permit); out != nil {
+		if out := e.serveReply(buf[:n], src.Unmap(), rx, *s.permit.Load()); out != nil {
 			_, _ = conn.WriteTo(out, from)
 		}
 	}
+}
+
+// run follows the VRFs and starts each second's request budget.
+func (s *ntpServer) run(ctx context.Context) error {
+	go func() {
+		t := time.NewTicker(time.Second)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				if e := s.engine(); e != nil {
+					e.mu.Lock()
+					clear(e.serveRate)
+					e.mu.Unlock()
+				}
+			}
+		}
+	}()
+	return s.bind.run(ctx)
+}
+
+// fill adds the server's state to the status.
+func (s *ntpServer) fill(st *NTPStatus) {
+	st.Listeners = s.bind.listeners(*s.vrfs.Load())
+	var why []string
+	for _, l := range st.Listeners {
+		if l.State == "listening" {
+			st.Serving = true
+		} else {
+			why = append(why, l.VRF+": "+l.State)
+		}
+	}
+	st.ServeError = strings.Join(why, "; ")
 }
 
 // ---------------------------------------------------------------- status
 
 // NTPStatus is what "show ntp status" and "show ntp associations" print.
 type NTPStatus struct {
-	Synchronized  bool       `json:"synchronized"`
-	Stratum       int        `json:"stratum"`
-	Reference     string     `json:"reference,omitempty"`
-	OffsetMS      float64    `json:"offset_ms"`
-	RootDelayMS   float64    `json:"root_delay_ms"`
-	RootDispMS    float64    `json:"root_dispersion_ms"`
-	LastUpdate    string     `json:"last_update,omitempty"`
-	ClockError    string     `json:"clock_error,omitempty"`
-	ClockUpdate   bool       `json:"clock_update"`
-	Steps         int        `json:"steps"`
-	Slews         int        `json:"slews"`
-	Serving       bool       `json:"serving"`
-	ServeError    string     `json:"serve_error,omitempty"`
-	Served        uint64     `json:"served"`
-	Refused       uint64     `json:"refused"`
-	Master        int        `json:"master,omitempty"`
-	Authenticate  bool       `json:"authenticate"`
-	Associations  []NTPAssoc `json:"associations"`
-	KernelSynced  *bool      `json:"kernel_synced,omitempty"`
-	KernelOffsetU int64      `json:"kernel_offset_us,omitempty"`
+	Synchronized  bool          `json:"synchronized"`
+	Stratum       int           `json:"stratum"`
+	Reference     string        `json:"reference,omitempty"`
+	OffsetMS      float64       `json:"offset_ms"`
+	RootDelayMS   float64       `json:"root_delay_ms"`
+	RootDispMS    float64       `json:"root_dispersion_ms"`
+	LastUpdate    string        `json:"last_update,omitempty"`
+	ClockError    string        `json:"clock_error,omitempty"`
+	ClockUpdate   bool          `json:"clock_update"`
+	Steps         int           `json:"steps"`
+	Slews         int           `json:"slews"`
+	Serving       bool          `json:"serving"`
+	ServeError    string        `json:"serve_error,omitempty"`
+	Served        uint64        `json:"served"`
+	Listeners     []SvcListener `json:"listeners,omitempty"` // the VRFs clients are served in
+	Refused       uint64        `json:"refused"`
+	Master        int           `json:"master,omitempty"`
+	Authenticate  bool          `json:"authenticate"`
+	Associations  []NTPAssoc    `json:"associations"`
+	KernelSynced  *bool         `json:"kernel_synced,omitempty"`
+	KernelOffsetU int64         `json:"kernel_offset_us,omitempty"`
 }
 
 type NTPAssoc struct {
@@ -847,7 +891,7 @@ func (e *ntpEngine) status() NTPStatus {
 	defer e.mu.Unlock()
 	ms := func(s float64) float64 { return math.Round(s*1e6) / 1e3 }
 	st := NTPStatus{Synchronized: e.synced, Stratum: ntpMaxStratum, ClockError: e.clockErr, ClockUpdate: !e.cfg.NoUpdateTime,
-		Steps: e.steps, Slews: e.slews, Serving: e.serving, ServeError: e.serveErr, Served: e.served, Refused: e.refused,
+		Steps: e.steps, Slews: e.slews, Served: e.served, Refused: e.refused,
 		Master: e.cfg.Master, Authenticate: e.cfg.Authenticate, Associations: []NTPAssoc{}}
 	if p := e.sysPeer; p != nil {
 		st.Stratum = int(p.stratum) + 1

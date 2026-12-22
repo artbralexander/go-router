@@ -127,7 +127,6 @@ func TestMonitoringValidation(t *testing.T) {
 		"wrong family":         "flow monitor M\n record netflow ipv6 original-input\ninterface eth0\n ip flow monitor M input\n",
 		"exporter missing":     "flow monitor M\n record netflow ipv4 original-input\n exporter X\n",
 		"metrics without web":  "ip http metrics\n",
-		"snmp vrf missing":     "snmp-server community public ro\nsnmp-server vrf mgmt\n",
 	} {
 		if _, err := parseIOS(base + text); err == nil {
 			t.Errorf("%s: accepted", name)

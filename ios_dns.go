@@ -156,12 +156,10 @@ func addDNSGrammar(g map[string]*cliNode) {
 				b.dnsViewEntry().SourceACL = t[3]
 				return nil
 			})),
-			svcVRFNode("Clients of these VRFs instead of the view's own (repeat for more)", func(b *iosB, v string) {
+			// "any" is a value, not a keyword: as one, a VRF called "a" would abbreviate it
+			svcVRFNode("Clients of these VRFs (or \"any\") instead of the view's own (repeat for more)", func(b *iosB, v string) {
 				b.dnsViewEntry().SourceVRFs = appendUnique(b.dnsViewEntry().SourceVRFs, v)
-			}, kw("any", "Clients of every VRF and of the global table").set(func(b *iosB, _ []string) error {
-				b.dnsViewEntry().SourceVRFs = appendUnique(b.dnsViewEntry().SourceVRFs, dnsAnyVRF)
-				return nil
-			}).many())),
+			})),
 		kw("name-group", "Restrict by the name asked for", param("<1-500>", "DNS name list").set(func(b *iosB, t []string) error {
 			b.dnsViewEntry().NameGroup = atoi(t[2])
 			return nil

@@ -89,8 +89,8 @@ type DHCPLeaseStatus struct {
 // dhcpEnv is what the server needs from the rest of the configuration.
 type dhcpEnv struct {
 	routerDNS func(iface string) bool // hand out the router's address when a pool names no DNS server
-	vrfOf     func(string) string // the VRF of an interface
-	addrs     map[string][]string // configured addresses of every interface (network pools)
+	vrfOf     func(string) string     // the VRF of an interface
+	addrs     map[string][]string     // configured addresses of every interface (network pools)
 	resolve   func(name, addr string) (*ifaceInfo, error)
 }
 

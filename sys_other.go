@@ -119,7 +119,8 @@ func applySSH(c *SSHConfig) error {
 	return nil
 }
 
-func sshRunning() bool { return false }
+func applySSHListen(*SSHConfig) error { return errNotLinux }
+func sshRunning() bool                { return false }
 
 func openLLDPConn(lldpIface) (lldpConn, error) { return nil, errNotLinux }
 

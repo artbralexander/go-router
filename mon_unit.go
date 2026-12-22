@@ -21,13 +21,13 @@ import (
 
 // monRuntime is what the monitoring units keep (Router.mon).
 type monRuntime struct {
-	mu      sync.Mutex
-	snmp    *snmpAgent
+	mu       sync.Mutex
+	snmp     *snmpAgent
 	snmpBind *vrfBinder // its sockets (svc_vrf.go)
-	flow    *flowEngine
-	fk      *flowKernel
-	flowErr string
-	lastIn  mibInput
+	flow     *flowEngine
+	fk       *flowKernel
+	flowErr  string
+	lastIn   mibInput
 }
 
 // snmpLinkHook is called by the link monitor on every link state change

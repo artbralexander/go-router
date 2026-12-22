@@ -802,7 +802,9 @@ func (c *cliCtx) attachEditor(ed *lineEditor, root *cliNode) {
 		return root
 	}
 	ed.help = func(line string) []string { return help(cur(), line) }
-	ed.complete = func(line string) (string, []string) { return completeWithInterfaces(cur(), line, c.interfaceNames, c.vrfNames) }
+	ed.complete = func(line string) (string, []string) {
+		return completeWithInterfaces(cur(), line, c.interfaceNames, c.vrfNames)
+	}
 	ed.ctrlZ = func() string {
 		if c.cur != nil {
 			return "end"

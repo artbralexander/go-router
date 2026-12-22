@@ -142,6 +142,7 @@ func applySSH(c *SSHConfig) error {
 			return nil
 		}
 		_ = sshService("stop")
+		sshApplied = ""
 		for n := range managed {
 			_ = sshAccount("del", n)
 		}
@@ -197,11 +198,35 @@ func applySSH(c *SSHConfig) error {
 	}
 	sshSaveManaged(managed)
 	if len(c.Users) == 0 {
+		sshApplied = ""
 		_ = sshService("stop") // AllowUsers cannot be empty; no users, no logins
 		return nil
 	}
-	if err := writeSSHFiles("/", c); err != nil {
+	return applySSHListen(c)
+}
+
+// sshApplied is the sshd_config this process last started sshd with. Only the ssh unit
+// uses it, whose parts never run at the same time.
+var sshApplied string
+
+// applySSHListen writes sshd's files and starts it again when its configuration
+// changed. Established sessions stay: they have processes of their own.
+func applySSHListen(c *SSHConfig) error {
+	ls, sig := sshListeners(c, vrfDeviceIndex, svcCanBind)
+	text := sshdConfigFor(c, ls, sig)
+	if err := writeSSHFiles("/", c, text); err != nil {
 		return err
+	}
+	if len(ls) == 0 && len(c.bind()) > 0 {
+		// without a ListenAddress sshd would listen everywhere
+		sshApplied = ""
+		_ = sshService("stop")
+		slog.Warn("ssh server is NOT listening: none of its VRFs or listen addresses exists; it starts when one appears",
+			"proto", "ssh", "vrfs", strings.Join(c.bind(), " "), "listen", strings.Join(c.Listen, " "))
+		return nil
+	}
+	if text == sshApplied && sshRunning() {
+		return nil
 	}
 	_ = sshCmd("", "ssh-keygen", "-A")
 	// OpenSSH as Debian and Ubuntu build it refuses to start, and even to check
@@ -214,6 +239,7 @@ func applySSH(c *SSHConfig) error {
 	if err := sshService("restart"); err != nil {
 		return err
 	}
-	slog.Info("ssh server configured", "proto", "ssh", "port", c.port(), "users", len(c.Users))
+	sshApplied = text
+	slog.Info("ssh server configured", "proto", "ssh", "port", c.port(), "users", len(c.Users), "vrfs", strings.Join(c.bind(), " "))
 	return nil
 }

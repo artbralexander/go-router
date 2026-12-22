@@ -623,15 +623,15 @@ func (a *snmpAgent) serve(ctx context.Context, c net.PacketConn) {
 
 // SNMPStatus is "show snmp".
 type SNMPStatus struct {
-	EngineID    string   `json:"engine_id"`
-	Boots       int32    `json:"engine_boots"`
-	Uptime      int64    `json:"uptime_seconds"`
- 	VRF         string   `json:"vrf,omitempty"`
-	Listeners []SvcListener `json:"listeners,omitempty"`
-	Communities int      `json:"communities"`
-	Users       []string `json:"users,omitempty"`
-	Hosts       []string `json:"hosts,omitempty"`
-	Traps       []string `json:"traps,omitempty"`
+	EngineID    string        `json:"engine_id"`
+	Boots       int32         `json:"engine_boots"`
+	Uptime      int64         `json:"uptime_seconds"`
+	VRF         string        `json:"vrf,omitempty"`
+	Listeners   []SvcListener `json:"listeners,omitempty"`
+	Communities int           `json:"communities"`
+	Users       []string      `json:"users,omitempty"`
+	Hosts       []string      `json:"hosts,omitempty"`
+	Traps       []string      `json:"traps,omitempty"`
 	Counters    struct {
 		InPkts            uint64 `json:"in_packets"`
 		OutPkts           uint64 `json:"out_packets"`

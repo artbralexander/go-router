@@ -202,7 +202,7 @@ type dnsPlan struct {
 	lists        map[string][]DNSViewListEntry
 	nameLists    map[int][]dnsNameRule
 	acls         map[string]*dnsACL
-	ifVRF        map[string]string // interface -> VRF
+	ifVRF        map[string]string       // interface -> VRF
 	addrIfs      map[netip.Addr][]string // every interface with the address: VRFs may share one
 	wan          map[string]bool
 	wanVRF       string
@@ -479,7 +479,7 @@ type dnsClient struct {
 
 type dnsStats struct {
 	queries, local, cacheHits, misses, forwarded, servfail, nxdomain, refused, formerr atomic.Uint64
-	viewSkipped, rateLimited, rebindBlocked, dns64, stale, truncated, tcp, malformed                atomic.Uint64
+	viewSkipped, rateLimited, rebindBlocked, dns64, stale, truncated, tcp, malformed   atomic.Uint64
 }
 
 type DNSServer struct {

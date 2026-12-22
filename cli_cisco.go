@@ -407,6 +407,9 @@ func writeSSHStatus(c *cliCtx, st SSHStatus) {
 	if len(st.Listen) > 0 {
 		fmt.Fprintf(c.out, "Listening on: %s\n", strings.Join(st.Listen, ", "))
 	}
+	if len(st.Listeners) > 0 {
+		fmt.Fprintf(c.out, "Answering in: %s\n", svcListenText(st.Listeners))
+	}
 	auth := "password, public-key"
 	if st.NoPassword {
 		auth = "public-key"

@@ -183,17 +183,17 @@ func renderTFTP(c *Config, w func(int, string, ...any), sep func()) {
 
 // TFTPStats is "show tftp-server".
 type TFTPStats struct {
-	Files    []TFTPFile `json:"files"`
-	Listen   string     `json:"listen,omitempty"`
-	Error    string     `json:"error,omitempty"`
+	Files     []TFTPFile    `json:"files"`
+	Listen    string        `json:"listen,omitempty"`
+	Error     string        `json:"error,omitempty"`
 	Listeners []SvcListener `json:"listeners,omitempty"`
-	Requests uint64     `json:"requests"`
-	Served   uint64     `json:"served"`
-	Denied   uint64     `json:"denied"`
-	NotFound uint64     `json:"not_found"`
-	Failed   uint64     `json:"failed"`
-	Bytes    uint64     `json:"bytes"`
-	Active   int64      `json:"active"`
+	Requests  uint64        `json:"requests"`
+	Served    uint64        `json:"served"`
+	Denied    uint64        `json:"denied"`
+	NotFound  uint64        `json:"not_found"`
+	Failed    uint64        `json:"failed"`
+	Bytes     uint64        `json:"bytes"`
+	Active    int64         `json:"active"`
 }
 
 type tftpServer struct {

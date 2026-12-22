@@ -548,8 +548,8 @@ func renderSystem(w func(depth int, f string, a ...any), c *Config) {
 		if wc.AccessClass6 != "" {
 			w(0, "ip http access-class ipv6 %s", wc.AccessClass6)
 		}
-		if wc.VRF != "" {
-			w(0, "ip http vrf %s", wc.VRF)
+		for _, v := range wc.bind() {
+			w(0, "ip http vrf %s", v)
 		}
 	}
 	if s := c.SSH; s != nil {
