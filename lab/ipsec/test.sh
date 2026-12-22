@@ -308,7 +308,10 @@ fi
 if want rekey; then
   loss() { # SECONDS NAME: pings every 20 ms, none may be lost
     o=$(ns host1 ping -q -i 0.02 -w $1 10.2.0.1); echo "$o" | grep -q ' 0% packet loss' && ok "$2: $(echo "$o" | grep -o '^[0-9]* packets.*loss')" || bad "$2" "$o"; }
-  SSX="rekey_time = 9s" SSC="rekey_time = 5s"; ESPP=aes256gcm16-ecp256
+  # with room before strongSwan's hard expiry, which would delete the SA instead
+  SSX="rekey_time = 9s
+    over_time = 60s" SSC="rekey_time = 5s
+        life_time = 60s"; ESPP=aes256gcm16-ecp256
   { r1cfg 4 | sed 's/^end$//'; printf '%s\nend\n' "$passive"; } | fresh; down; ssconf; check "tunnel up" init
   a=$(spis)
   loss 40 "strongSwan rekeys ESP every 5 s and IKE every 9 s under traffic"
@@ -363,7 +366,9 @@ if want change; then
   wait_for 5 "shutdown deletes the SAs, at the peer too" sh -c "[ -z \"\$(ip -n r1 xfrm state)\" ] && ! swanctl --list-sas | grep -q ESTABLISHED"
   printf 'interface Tunnel1\nno shutdown\n' | conf r1 >/dev/null
   wait_for 15 "no shutdown brings it back" ping1 10.2.0.1
-  printf 'no interface Tunnel1\n' | conf r1 >/dev/null
+  # removing a tunnel gives up its protection (docs/ipsec.md): BGP to 10.0.0.2 would now
+  # follow the default route, so it goes first
+  printf 'no router bgp 65001\nno interface Tunnel1\n' | conf r1 >/dev/null
   check "no interface Tunnel1 leaves nothing in the kernel" sh -c "[ -z \"\$(ip -n r1 xfrm state; ip -n r1 xfrm policy; ip -n r1 link show type xfrm)\" ]"
 fi
 
@@ -375,7 +380,7 @@ if want cert; then
     s=384; [ $k = rsa ] && s=2048
     for e in r1 ss; do
       pk --gen --type $k --size $s --outform pem >$P/$e-$k.key
-      pk --pub --in $P/$e-$k.key --type $k | pk --issue --cacert $P/ca.pem --cakey $P/ca.key --cakeytype ecdsa --dn "CN=$e.example.com" --san $e.example.com --lifetime 365 --outform pem >$P/$e-$k.pem
+      pk --pub --in $P/$e-$k.key --type $k | pk --issue --cacert $P/ca.pem --cakey $P/ca.key --dn "CN=$e.example.com" --san $e.example.com --lifetime 365 --outform pem >$P/$e-$k.pem
     done
   done
   cp $P/ca.pem /etc/swanctl/x509ca/
@@ -469,12 +474,12 @@ X
   check "traffic between the VRFs" ping1 10.3.0.1
   check "the tunnel is in the inside VRF, its outside in the other" sh -c "ip netns exec r1 bgprouter cli -a /run/bgprouter-r1/api.sock -c 'show crypto session' | grep -q 'fvrf/ivrf: OUT/IN'"
   wait_for 10 "both ends agree on one SA pair" sh -c "[ \$(ip -n r1 xfrm state | grep -c ^src) = 2 ] && [ \$(ip -n r2 xfrm state | grep -c ^src) = 2 ]"
-  ns host1 ping -i 0.05 10.3.0.1 >/tmp/restart.out 2>&1 & p=$!
+  ns host1 ping -i 0.05 10.3.0.1 >/tmp/restart.out 2>&1 & bg=$!
   stop r1; sleep 2
   check "stopped for a restart: VRF and tunnel stay, without SAs" sh -c "ip -n r1 link show Tunnel1 && ip -n r1 link show IN && [ -z \"\$(ip -n r1 xfrm state)\" ]"
   start r1
   wait_for 60 "r1 restarted: traffic is back" ping1 10.3.0.1
-  kill -INT $p; wait $p 2>/dev/null
+  kill $bg; wait $bg 2>/dev/null
   touch /run/bgprouter-r2/api.sock.full-stop; stop r2
   ssstart
 fi
@@ -483,8 +488,8 @@ if want stop; then
   # an extra route would take the traffic out in clear if anything let go
   r1cfg 4 | fresh; down; ssconf
   wait_for 10 "tunnel up" up
-  ns host1 ping -i 0.02 -W1 10.2.0.1 >/dev/null 2>&1 & p=$!
-  ns host1 ping -i 0.02 -W1 2001:db8:2::1 >/dev/null 2>&1 & p6=$!
+  ns host1 ping -i 0.02 -W1 10.2.0.1 >/dev/null 2>&1 & bg=$!
+  ns host1 ping -i 0.02 -W1 2001:db8:2::1 >/dev/null 2>&1 & bg6=$!
   for how in TERM KILL; do
     stop r1 -$how
     ip -n r1 route replace default via 192.0.2.254 metric 500; ip -n r1 -6 route replace default via 2001:db8:a::fe metric 5000
@@ -498,7 +503,7 @@ if want stop; then
     check "nothing of the old run is left" sh -c "[ \$(ip -n r1 xfrm state | grep -c ^src) = 2 ]"
     ip -n r1 route del default metric 500; ip -n r1 -6 route del default metric 5000
   done
-  kill $p $p6
+  kill $bg $bg6
   touch /run/bgprouter-r1/api.sock.full-stop; stop r1
   left=$(ip -n r1 xfrm state; ip -n r1 xfrm policy; ip -n r1 link show type xfrm; ip -n r1 route show proto 171; ip -n r1 -6 route show proto 171)
   [ -z "$left" ] && ok "a full stop leaves no SA, policy, interface or guard" || bad "a full stop leaves no SA, policy, interface or guard" "$left"

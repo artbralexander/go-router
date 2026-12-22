@@ -55,6 +55,7 @@ type fakeXFRM struct {
 	policies map[string]ipsecPolicies
 	seen     map[string]bool // every key ever installed
 	fail     error
+	gaps     int // times the last outbound SA went
 	t        testing.TB
 }
 
@@ -94,7 +95,17 @@ func (k *fakeXFRM) DelSA(dst netip.Addr, spi uint32) error {
 	if _, ok := k.sas[xkey(dst, spi)]; !ok {
 		return errors.New("no such SA")
 	}
+	gone := k.sas[xkey(dst, spi)]
 	delete(k.sas, xkey(dst, spi))
+	if !gone.In {
+		k.gaps++
+		for _, s := range k.sas {
+			if !s.In && s.IfID == gone.IfID {
+				k.gaps--
+				break
+			}
+		}
+	}
 	return nil
 }
 func (k *fakeXFRM) Usage(dst netip.Addr, spi uint32) (espUsage, error) {
@@ -377,6 +388,7 @@ func TestIKERekeyOverBadNetwork(t *testing.T) {
 				})
 				n.loss, n.dup, n.delay = tc.loss, tc.dup, tc.delay
 				n.until(3*time.Minute, "first SA", n.settled)
+				n.ends[0].k.gaps, n.ends[1].k.gaps = 0, 0 // both may have connected at once
 				down, longest, until := 0, 0, time.Duration(0)
 				for range 3600 {
 					n.run(time.Second)
@@ -391,6 +403,10 @@ func TestIKERekeyOverBadNetwork(t *testing.T) {
 				}
 				if limit := map[string]int{"clean": 0, "slow": 6, "lossy": 60}[tc.name]; longest > limit {
 					t.Errorf("seed %d: no traffic for %d s until %v\n%s\n%s", seed, longest, until, n.ends[0].log, n.ends[1].log)
+				}
+				// one missing between two calls to the kernel is enough to lose packets
+				if g := n.ends[0].k.gaps + n.ends[1].k.gaps; tc.name == "clean" && g != 0 {
+					t.Errorf("seed %d: %d times without an outbound SA", seed, g)
 				}
 				if up := n.ends[0].conn().upCount; tc.name != "lossy" && up > 2 {
 					t.Errorf("seed %d: %d IKE SAs were set up from scratch", seed, up)

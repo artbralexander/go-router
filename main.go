@@ -327,6 +327,8 @@ loop:
 	full := grFullStop(cfg.API)
 	if !full {
 		r.ipsecHold(r.config()) // protected tunnels stay, closed (ipsec_run.go)
+	} else if ipsecGuardsAt.Load() != nil {
+		ipsecLiftGuards() // stopped for good soon after a restart
 	}
 	if c := r.config(); err == nil && (grConfigured(c) || igpGRConfigured(c)) && !full {
 		if grConfigured(c) {

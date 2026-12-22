@@ -175,6 +175,12 @@ func (ch *childSA) dropOut() {
 // removeChild forgets a child. late keeps its inbound SA a moment for packets on their
 // way.
 func (sa *ikeSA) removeChild(ch *childSA, late bool) {
+	// the new outbound SA before the old one goes: the kernel refuses packets without one
+	for _, n := range slices.Clone(sa.children) {
+		if n.replaces == ch {
+			sa.installOut(n)
+		}
+	}
 	ch.dropOut()
 	if ch.hasIn {
 		ch.hasIn = false
@@ -191,11 +197,6 @@ func (sa *ikeSA) removeChild(ch *childSA, late bool) {
 	}
 	sa.children = slices.DeleteFunc(sa.children, func(x *childSA) bool { return x == ch })
 	sa.tasks = slices.DeleteFunc(sa.tasks, func(t *ikeTask) bool { return t.child == ch })
-	for _, n := range slices.Clone(sa.children) {
-		if n.replaces == ch {
-			sa.installOut(n)
-		}
-	}
 	sa.e.syncPolicies(sa.conn)
 }
 
