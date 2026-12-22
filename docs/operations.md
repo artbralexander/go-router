@@ -789,6 +789,18 @@ MSYS_NO_PATHCONV=1 docker run --rm --privileged -v "$(pwd -W)/lab:/lab:ro" \
 removes primary and secondary addresses on a loopback and a LAN port and compares the
 kernel's addresses and their order, with `promote_secondaries` off and on.
 
+## Address list lab
+
+`bash lab/addrlist/verify.sh` (in your private Docker daemon, after `docker compose build`;
+about two minutes, also `bash lab/test.sh containers:addrlist`) runs the router with a list server of
+its own in a VRF and clients on both sides, and contacts nothing outside. It checks
+[address lists](firewall.md#address-lists-from-urls): a list that never arrived, text, CSV and JSON
+lists in access lists and NAT, refresh in place without packet loss, a running connection
+that is stopped, documents that must be refused (error, cut transfer, error page, shrunk, empty), a
+restart with the server down, HTTPS with a trustpoint, a key header, and 300000 entries. The checks of the
+nftables sets alone need root: `TestNFTSetKernel`, `TestNFTSetKernelLarge` and
+`TestListSetsKernel` in `nftset_linux_test.go`.
+
 ## Interfaces lab
 
 `bash lab/bfdvrf/verify.sh` (in your private Docker daemon, after `docker compose build`)
