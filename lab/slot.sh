@@ -10,7 +10,7 @@
 set -u
 [ $# -gt 0 ] || { sed -n '2,10p' "${BASH_SOURCE[0]}"; exit 3; }
 n=${LAB_SLOTS:-$(( ($(nproc 2>/dev/null || echo 4) + 3) / 4 ))}
-if [ "$n" = 0 ] || [ -n "${LAB_SLOT_HELD:-}" ]; then exec "$@"; fi
+if [ "$n" = 0 ] || [ -n "${LAB_SLOT_HELD:-}" ]; then LAB_SLOT_HELD=1 exec "$@"; fi
 dir=${LAB_SLOT_DIR:-${BGPLAB_CACHE:-$HOME/.cache/bgplab}/slots}
 mkdir -p "$dir" || { echo "INFRASTRUCTURE: cannot write $dir" >&2; exit 2; }
 slot= told=
