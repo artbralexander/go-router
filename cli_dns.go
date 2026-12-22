@@ -33,7 +33,8 @@ func dnsClearNode() *cliNode {
 	return kw("dns", "DNS forwarder",
 		kw("cache", "Drop cached answers",
 			param("WORD", "Name: drop it and the names below it").do(func(c *cliCtx, a []string) error { return c.clearDNSCache(a[0]) }),
-		).do(func(c *cliCtx, _ []string) error { return c.clearDNSCache("") }))
+		).do(func(c *cliCtx, _ []string) error { return c.clearDNSCache("") }),
+		dnsBlockClearNode())
 }
 
 func (c *cliCtx) showDNS() error {

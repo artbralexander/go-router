@@ -176,6 +176,7 @@ func wireParsers() map[string]func([]byte) {
 		},
 		"conntrack protoinfo": func(b []byte) { ctTCPInfo(b) },
 		"address list":        addrListParseAny, // lists from URLs
+		"dns blocklist":       blockParseAny,
 		"upgrade package": func(b []byte) { // upgrade_sign.go: the manifest, and the checks on it
 			if m, _ := readPackage(bytes.NewReader(b), nil); m.Version != "" {
 				testTrust().check(m)

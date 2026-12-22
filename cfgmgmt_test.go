@@ -158,10 +158,13 @@ call-home
   destination address http https://hooks.example.com/hooksecret1
   destination http-header X-Key hdrsecret1
   destination token toksecret1
+ip dns server
+ip dns blocklist BL1
+ authentication bearer listsecret5
 `
 
 var secretValues = []string{"webpass1", "ospfmd5key", "isisifkey", "ospfsimp", "ospf6secret", "areasecret", "domainsecret", "bgppass1", "aokeysecret", "ldpsecret", "dHNpZ3NlY3JldHRzaWdzZWNyZXQ=", "backpass9", "kcsecret1",
-	"listsecret1", "listsecret2", "listsecret3 more", "listsecret4",
+	"listsecret1", "listsecret2", "listsecret3 more", "listsecret4", "listsecret5",
 	"mailsecret1", "hooksecret1", "hdrsecret1", "toksecret1"}
 
 func TestRedactionHidesEverySecret(t *testing.T) {
