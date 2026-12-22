@@ -5,6 +5,6 @@
 #   bash lab/aaa/verify.sh
 set -eu
 export MSYS_NO_PATHCONV=1
-docker build -q -t bgplab-gorouter . >/dev/null
+docker build -q $(bash lab/images.sh arg runtime) -t bgplab-gorouter . >/dev/null
 docker build -q -f lab/aaa/Dockerfile -t bgplab-aaa . >/dev/null
 exec docker run --rm --privileged -v "$PWD/lab:/lab:ro" --entrypoint sh bgplab-aaa /lab/aaa/inside.sh

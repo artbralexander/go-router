@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# lab/slot.sh CMD...: runs a heavy job (a lab, an image build, the whole Go suite) when one
+# of the machine's shared slots is free. Worktrees keep their containers apart, but not the
+# CPU: too many labs at once make timing checks fail that have nothing wrong with them.
+#
+# LAB_SLOTS      how many jobs run at a time (default: a quarter of the CPUs, at least 1; 0: no queue)
+# LAB_SLOT_DIR   where the slots are (default ~/.cache/bgplab/slots); the same for everybody
+#
+# A job started by a job that holds a slot runs in the same slot. The exit status is CMD's.
+set -u
+[ $# -gt 0 ] || { sed -n '2,10p' "${BASH_SOURCE[0]}"; exit 3; }
+n=${LAB_SLOTS:-$(( ($(nproc 2>/dev/null || echo 4) + 3) / 4 ))}
+if [ "$n" = 0 ] || [ -n "${LAB_SLOT_HELD:-}" ]; then exec "$@"; fi
+dir=${LAB_SLOT_DIR:-${BGPLAB_CACHE:-$HOME/.cache/bgplab}/slots}
+mkdir -p "$dir" || { echo "INFRASTRUCTURE: cannot write $dir" >&2; exit 2; }
+slot= told=
+while [ -z "$slot" ]; do
+  for i in $(seq "$n"); do
+    s=$dir/$i
+    # the owner touches its slot every 20 s: one untouched for 3 minutes was killed
+    if [ -d "$s" ] && [ -n "$(find "$s" -maxdepth 0 -mmin +3)" ]; then
+      mv "$s" "$dir/dead.$i.$$" 2>/dev/null && rm -rf "$dir/dead.$i.$$"
+    fi
+    if mkdir "$s" 2>/dev/null; then slot=$s; break; fi
+  done
+  [ -n "$slot" ] && break
+  [ -n "$told" ] || { echo "waiting for one of $n lab slots:" >&2; cat "$dir"/*/owner >&2 2>/dev/null; told=1; }
+  sleep 5
+done
+echo "$$ $PWD $*" > "$slot/owner"
+( while kill -0 $$ 2>/dev/null && [ -d "$slot" ]; do touch "$slot"; sleep 20; done ) >/dev/null 2>&1 &
+beat=$!
+trap 'kill $beat 2>/dev/null; rm -rf "$slot"' EXIT
+trap 'exit 130' INT TERM
+LAB_SLOT_HELD=1 "$@"

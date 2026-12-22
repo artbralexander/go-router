@@ -11,7 +11,7 @@
 export MSYS_NO_PATHCONV=1
 dir=$(cd "$(dirname "$0")" && pwd)
 image=${QA_IMAGE:-bgplab-qa}
-docker build -q -t "$image" "$dir" >/dev/null || { echo "cannot build $image (is bgplab-gorouter built?)"; exit 2; }
+docker build -q $(bash "$dir/../images.sh" arg tools) -t "$image" "$dir" >/dev/null || { echo "cannot build $image (is bgplab-gorouter built?)"; exit 2; }
 
 # one privileged container per scenario, without Docker networking: the endpoints
 # are network namespaces inside it

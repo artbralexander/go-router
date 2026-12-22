@@ -21,7 +21,7 @@ check() {
   else echo "  FAIL  $n"; echo "$out" | tail -5 | sed 's/^/        /'; fail=$((fail+1)); failed+=("$n"); fi
 }
 image=${QA_IMAGE:-bgplab-qa}
-docker build -q -t "$image" "$dir/../scenarios" >/dev/null || { echo "cannot build $image (is bgplab-gorouter built?)"; exit 2; }
+docker build -q $(bash "$dir/../images.sh" arg tools) -t "$image" "$dir/../scenarios" >/dev/null || { echo "cannot build $image (is bgplab-gorouter built?)"; exit 2; }
 c=qa-cfgmgmt vol=qa-cfgmgmt-cfg
 conf=/var/lib/bgprouter/router.conf
 d() { docker exec $c "$@"; }
