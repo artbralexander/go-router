@@ -151,7 +151,8 @@ type ISIS struct {
 	routerID netip.Addr
 	mrib     *MainRIB
 	log      *slog.Logger
-	rmask    uint8 // levels this router runs: 1 = L1, 2 = L2
+	vrf      string // "" for the default instance (igp_vrf.go)
+	rmask    uint8  // levels this router runs: 1 = L1, 2 = L2
 	style    string
 
 	mu       sync.Mutex

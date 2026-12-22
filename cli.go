@@ -361,12 +361,9 @@ func cliTree() *cliNode {
 					return kw("", "", append(bgpFamily("ipv4-unicast"), neighbors("ipv4-unicast"))...).do(func(c *cliCtx, _ []string) error { return c.showBGP("ipv4-unicast", "") })
 				}))...).
 					do(func(c *cliCtx, _ []string) error { return c.showBGP("ipv4-unicast", "") }),
-				kw("ospf", "OSPF information",
-					kw("neighbor", "Neighbor list").do(func(c *cliCtx, _ []string) error { return c.showOSPFNeighbors() }),
-					kw("interface", "Interface information").do(func(c *cliCtx, _ []string) error { return c.showOSPFInterfaces() }),
-					kw("database", "Database summary").do(func(c *cliCtx, _ []string) error { return c.showOSPFDatabase() }),
-					kw("route", "OSPF routing table").do(func(c *cliCtx, _ []string) error { return c.showRoutes("ipv4", "ospf") }),
-				).do(func(c *cliCtx, _ []string) error { return c.showOSPF() }),
+				kw("ospf", "OSPF information", append(ospfShowNodes(), vrfNode(func() *cliNode { // instances in VRFs (igp_vrf.go)
+					return kw("", "", ospfShowNodes()...).do(func(c *cliCtx, _ []string) error { return c.showOSPF() })
+				}))...).do(func(c *cliCtx, _ []string) error { return c.showOSPF() }),
 				dhcpShowNode(),
 				udpForwardShowNode(), // services (udp_forward.go)
 				prefixList(false),
@@ -397,12 +394,9 @@ func cliTree() *cliNode {
 				kw("route", "IPv6 routing table", append(routeCmds("ipv6"), vrfNode(func() *cliNode {
 					return kw("", "", routeCmds("ipv6")...).do(func(c *cliCtx, _ []string) error { return c.showRoutes("ipv6", "") })
 				}))...).do(func(c *cliCtx, _ []string) error { return c.showRoutes("ipv6", "") }),
-				kw("ospf", "OSPFv3 information",
-					kw("neighbor", "Neighbor list").do(func(c *cliCtx, _ []string) error { return c.showOSPF6Neighbors() }),
-					kw("interface", "Interface information").do(func(c *cliCtx, _ []string) error { return c.showOSPF6Interfaces() }),
-					kw("database", "Database summary").do(func(c *cliCtx, _ []string) error { return c.showOSPF6Database() }),
-					kw("route", "OSPFv3 routing table").do(func(c *cliCtx, _ []string) error { return c.showRoutes("ipv6", "ospf6") }),
-				).do(func(c *cliCtx, _ []string) error { return c.showOSPF6() }),
+				kw("ospf", "OSPFv3 information", append(ospf6ShowNodes(), vrfNode(func() *cliNode {
+					return kw("", "", ospf6ShowNodes()...).do(func(c *cliCtx, _ []string) error { return c.showOSPF6() })
+				}))...).do(func(c *cliCtx, _ []string) error { return c.showOSPF6() }),
 				kw("ra", "Router advertisement status").do(func(c *cliCtx, _ []string) error { return c.showRA() }),
 				staticShowNode("ipv6"), pbrShowNode(true), // routing area (cli_static.go, cli_pbr.go)
 				cefNodes("ipv6"), // diagnostics (diag_route.go)
@@ -479,7 +473,7 @@ func cliTree() *cliNode {
 				kw("vni", "VNI information").do(func(c *cliCtx, _ []string) error { return c.showEVPNVNI() }),
 				kw("mac", "MAC addresses", kw("vni", "VNI", kw("all", "All VNIs").do(func(c *cliCtx, _ []string) error { return c.showEVPNMAC() }))).do(func(c *cliCtx, _ []string) error { return c.showEVPNMAC() }),
 			),
-			kw("isis", "IS-IS information", isisShowNodes()...),
+			kw("isis", "IS-IS information", append(isisShowNodes(), vrfNode(func() *cliNode { return kw("", "", isisShowNodes()...) }))...),
 		).with(diagShowNodes()...), // diagnostics (cli_diag.go)
 		kw("configure", "Enter configuration mode",
 			kw("terminal", "Configure from the terminal", configureTerminalNodes()...).do(func(c *cliCtx, _ []string) error { return c.configure() }),
