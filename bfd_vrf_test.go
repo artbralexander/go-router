@@ -303,6 +303,23 @@ func TestBFDPeerVRFConfig(t *testing.T) {
 	}
 }
 
+// Under input-policy drop a returned echo packet must be let in: its source is this router.
+func TestFirewallAcceptsReturnedEcho(t *testing.T) {
+	text := "router-id 1.1.1.1\nbfd\n profile fast\n  detect-multiplier 3\n"
+	for _, echo := range []bool{false, true} {
+		if echo {
+			text += "  echo-mode\n"
+		}
+		c, err := parseIOS(text)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Contains(strings.Join(controlPlaneRules(c), "\n"), "ip ttl 254-255 udp dport 3785"); got != echo {
+			t.Errorf("echo %v: rule present %v", echo, got)
+		}
+	}
+}
+
 // BFD must run when only a VRF's neighbor, or only a peer group, asks for it.
 func TestNeedBFDForVRFNeighborAndGroup(t *testing.T) {
 	for _, body := range []string{
