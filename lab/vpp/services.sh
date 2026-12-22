@@ -221,7 +221,9 @@ check "vpp5 is still forwarded by VPP" vppmode vpp5
 
 echo "== Services in chosen VRFs: SSH, DNS and NTP (live) =="
 # ntpask NS ADDR: a 48 byte answer to an NTP client request
-ntpask() { [ "$( (printf '\043'; head -c 47 /dev/zero) | ip netns exec "$1" nc -u -w 2 "$2" 123 | wc -c)" = 48 ]; }
+# (from a file: through a pipe nc could send the request as two datagrams)
+(printf '\043'; head -c 47 /dev/zero) >/tmp/ntp.req
+ntpask() { [ "$(ip netns exec "$1" nc -u -w 2 "$2" 123 </tmp/ntp.req | wc -c)" = 48 ]; }
 dnsask() { ip netns exec "$1" dig +time=2 +tries=1 +short $3 "@$2" printer.lan | grep -qx 192.168.20.9; }
 export -f ntpask dnsask
 out=$(cfg "ip ssh server vrf default" "access-list 21 permit any" "ntp access-group serve-only 21" "ntp master 5" "ntp vrf mgmt" "ntp vrf red" \
