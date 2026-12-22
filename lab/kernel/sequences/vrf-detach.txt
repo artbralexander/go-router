@@ -1,4 +1,5 @@
 # "no vrf forwarding" once left the interface enslaved to the VRF: an outage.
+# known bug: "no vrf forwarding" leaves the interface in the VRF (fixed on branch vrf-detach)
 cfg: vrf definition red
 cfg: interface lan0 / vrf forwarding red / ip address 10.1.0.1 255.255.255.0
 cfg: interface lan0 / no vrf forwarding / ip address 10.1.0.1 255.255.255.0

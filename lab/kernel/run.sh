@@ -10,6 +10,8 @@
 #        --areas a,b     address, vrf, route, service, protocol (default: vrf and another)
 #        --parallel N    routers at a time (default 4)
 #
+#   KTRUTH_SRC=DIR takes the router from another source tree (a branch), the checks from here.
+#
 # One privileged container with no network, in the worktree's private Docker daemon
 # (AGENTS.md); inside a container already, the daemon in reach is used.
 # Exit status: 0, 1 the kernel differs, 2 infrastructure.
@@ -27,7 +29,7 @@ while [ $# -gt 0 ]; do
     --areas) areas=$2; shift ;;
     --sequence) seq=$2; shift ;;
     --parallel) parallel=$2; shift ;;
-    *) sed -n '2,17p' "${BASH_SOURCE[0]}"; exit 3 ;;
+    *) sed -n '2,19p' "${BASH_SOURCE[0]}"; exit 3 ;;
   esac
   shift
 done
@@ -43,13 +45,14 @@ if [ -f /.dockerenv ]; then dind=; else
 fi
 in_dind() { if [ -n "$dind" ]; then docker exec -i "$dind" "$@"; else "$@"; fi; }
 
-work=/kernel-truth
-in_dind sh -c "rm -rf $work; mkdir -p $work/sequences" || infra "cannot write to the daemon's container"
+work=/kernel-truth-$$-$(date +%s) tmp= # one per run: two may share a daemon
+trap '[ -z "$tmp" ] || rm -rf "$tmp"; in_dind rm -rf "$work"' EXIT
+in_dind sh -c "mkdir -p $work/sequences" || infra "cannot write to the daemon's container"
 if command -v go >/dev/null 2>&1; then
-  tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+  tmp=$(mktemp -d)
   out=$tmp; command -v cygpath >/dev/null 2>&1 && out=$(cygpath -m "$tmp")
   export GOOS=linux CGO_ENABLED=0
-  go build -o "$out/bgprouter" . && go test -c -o "$out/ktruth.test" . || { echo "FAIL  the router does not build"; exit 1; }
+  ( cd "${KTRUTH_SRC:-.}" && go build -o "$out/bgprouter" . ) && go test -c -o "$out/ktruth.test" . || { echo "FAIL  the router does not build"; exit 1; }
   tar c -C "$tmp" bgprouter ktruth.test | in_dind tar x -C $work && in_dind chmod 755 $work/bgprouter $work/ktruth.test || infra "cannot copy the binaries"
 else
   in_dind docker run --rm -v "$root:/src:ro" -v $work:/out -v bgplab-gocache:/root/.cache -w /src -e CGO_ENABLED=0 golang:1.24-alpine \

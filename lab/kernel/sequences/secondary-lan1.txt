@@ -1,3 +1,4 @@
 # On an interface without IPv6: the first secondary address was dropped with the primary.
+# known bug: a new primary address drops the first secondary, and the kernel keeps the old order (branch secondary-addr)
 cfg: interface lan1 / ip address 10.3.0.1 255.255.255.0 secondary / ip address 10.4.0.1 255.255.255.0 secondary
 cfg: interface lan1 / ip address 10.5.0.1 255.255.255.0
