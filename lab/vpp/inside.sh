@@ -615,7 +615,7 @@ check "call-home test over the port's mirror" sh -c 'bgprouter cli -c "call-home
 
 echo "== History graphs from VPP's counters =="
 # packets a second out of vpp2: the highest the history recorded
-hpps() { bgprouter cli -c "show history interface vpp2 packets last 10m" | awk '/Output packets/ {o=1} o && /maximum/ {v=$(NF-1); if ($NF ~ /^k/) v*=1000; print int(v); exit}'; }
+hpps() { bgprouter cli -c "show history interface vpp2 packets last 10m" | awk '/Output packets/ {o=1} o && /lowest/ {v=$(NF-1); if ($NF ~ /^k/) v*=1000; print int(v); exit}'; }
 bgprouter cli -c "configure terminal" -c "history" -c end >/dev/null
 sleep 22 # two readings before the traffic
 kbefore=$(cat /sys/class/net/vpp2/statistics/tx_packets)
