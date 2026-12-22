@@ -388,7 +388,7 @@ func (i *ospf6Iface) maxBody() int {
 
 // scopeOf is the LSDB scope of an LSA type as seen on interface i.
 func (i *ospf6Iface) scopeOf(t uint16) uint32 {
-	switch lsa6Scope(t) {
+	switch lsa6FloodScope(t) { // ospf6_interop.go
 	case lsa6ScopeLink:
 		return i.id
 	case lsa6ScopeAS:
@@ -398,8 +398,8 @@ func (i *ospf6Iface) scopeOf(t uint16) uint32 {
 }
 
 func (i *ospf6Iface) floodsInto(k lsa6Key) bool {
-	if k.Type == lsa6External && i.ar != nil && (i.ar.stub || i.ar.nssa) {
-		return false // stub areas carry no AS-external LSAs (RFC 5340 section 3.1)
+	if lsa6FloodScope(k.Type) == lsa6ScopeAS && i.ar != nil && (i.ar.stub || i.ar.nssa) {
+		return false // stub areas carry nothing of AS scope (RFC 5340 section 2.10)
 	}
 	return k.Scope == i.scopeOf(k.Type)
 }
@@ -459,7 +459,11 @@ func (o *OSPF6) timers() {
 	for k, l := range o.lsdb {
 		if l.Age() < ospf6MaxLSAAge {
 			if k.Adv == o.rid && l.Age() >= lsRefreshTime {
-				o.dirty = true
+				if k.Type == lsa6InterPfx || k.Type == lsa6InterRtr || o.xlat[k] {
+					o.thr.wantSummaries(now) // the summary pass originates these
+				} else {
+					o.dirty = true
+				}
 			}
 			continue
 		}
@@ -998,11 +1002,12 @@ func (o *OSPF6) recvDBD(n *ospf6Nbr, b []byte) {
 
 func (o *OSPF6) processDDHeaders(n *ospf6Nbr, hdrs []*lsa6) bool {
 	for _, h := range hdrs {
-		switch h.Type {
-		case lsa6Router, lsa6Network, lsa6InterPfx, lsa6InterRtr, lsa6External, lsa6NSSA, lsa6Link, lsa6IntraPfx, lsa6Grace:
-		default:
-			o.seqMismatch(n, "bad lsa type")
-			return false
+		if !n.ifc.accepts(h.Type) { // ospf6_interop.go
+			if h.Type == lsa6External {
+				o.seqMismatch(n, "as-external lsa in a stub area")
+				return false
+			}
+			continue
 		}
 		if ours := o.lsdb[h.lsa6Key]; ours == nil || lsa6Compare(h, ours) > 0 {
 			n.lsReq[h.lsa6Key] = h
@@ -1115,18 +1120,7 @@ func (o *OSPF6) recvLSU(n *ospf6Nbr, b []byte) {
 		}
 		b = b[used:]
 		l.Scope = n.ifc.scopeOf(l.Type)
-		switch l.Type {
-		case lsa6Router, lsa6Network, lsa6InterPfx, lsa6InterRtr, lsa6External, lsa6NSSA, lsa6Link, lsa6IntraPfx, lsa6Grace:
-		default:
-			continue
-		}
-		if l.Type == lsa6External && n.ifc.ar != nil && (n.ifc.ar.stub || n.ifc.ar.nssa) {
-			continue // never accept AS-external LSAs in a stub or NSSA area
-		}
-		if l.Type == lsa6NSSA && (n.ifc.ar == nil || !n.ifc.ar.nssa) {
-			continue // NSSA-LSAs exist only inside an NSSA
-		}
-		if !l.checksumOK() {
+		if !n.ifc.accepts(l.Type) || !l.checksumOK() { // ospf6_interop.go
 			continue
 		}
 		ours := o.lsdb[l.lsa6Key]
