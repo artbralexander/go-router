@@ -33,6 +33,7 @@ type Config struct {
 	// RIP and RIPng, and the interface commands of the distance vector protocols (rip_config.go)
 	RIP           *RIPConfig     `json:"rip,omitempty"`
 	RIPng         *RIPConfig     `json:"ripng,omitempty"`
+	EIGRP         []EIGRPProcess `json:"eigrp,omitempty"` // eigrp_config.go
 	RoutingIfaces []RoutingIface `json:"routing_interfaces,omitempty"`
 	BFD           *BFDConfig     `json:"bfd,omitempty"`
 	PIM           *PIMConfig     `json:"pim,omitempty"`
@@ -709,6 +710,9 @@ func parseConfig(data []byte) (*Config, error) {
 		return nil, err
 	}
 	if err := c.validateRIP(); err != nil { // rip_config.go
+		return nil, err
+	}
+	if err := c.validateEIGRP(); err != nil { // eigrp_config.go
 		return nil, err
 	}
 	if err := c.validateServices(); err != nil {

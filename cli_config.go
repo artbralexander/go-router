@@ -129,6 +129,10 @@ func (s *cfgSession) root() *cliNode {
 		ch = append(ch, kw("exit-peer-session", "Exit from template configuration mode"))
 	case modeBGPPolTmpl:
 		ch = append(ch, kw("exit-peer-policy", "Exit from template configuration mode"))
+	case modeEIGRPIf:
+		ch = append(ch, kw("exit-af-interface", "Exit from address family interface configuration mode"))
+	case modeEIGRPTopo:
+		ch = append(ch, kw("exit-af-topology", "Exit from address family topology configuration mode"))
 	}
 	return &cliNode{children: ch}
 }
@@ -232,7 +236,7 @@ func (s *cfgSession) incompleteInterface() bool {
 // isAFMode reports whether a mode is a BGP address family, which IOS leaves with
 // exit-address-family as well as exit.
 func isAFMode(m string) bool {
-	return m == modeMDNS || m == modeBGPAF || m == modeBGPVRF || m == modeRIPVRF
+	return m == modeMDNS || m == modeBGPAF || m == modeBGPVRF || m == modeRIPVRF || m == modeEIGRPVRF || m == modeEIGRPAF
 }
 
 // handle runs one configuration-mode line; done ends the session.
@@ -248,6 +252,9 @@ func (s *cfgSession) handle(line string) (bool, error) {
 	}
 	if m := s.mode(); (m == modeBGPSessTmpl && strings.EqualFold(first, "exit-peer-session")) || (m == modeBGPPolTmpl && strings.EqualFold(first, "exit-peer-policy")) {
 		first = "exit" // bgp_template.go
+	}
+	if m := s.mode(); m == modeEIGRPIf && strings.EqualFold(first, "exit-af-interface") || m == modeEIGRPTopo && strings.EqualFold(first, "exit-af-topology") {
+		first = "exit" // ios_eigrp.go
 	}
 	word := ""
 	for _, w := range []string{"exit", "end", "do", "no"} {

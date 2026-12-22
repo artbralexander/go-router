@@ -86,9 +86,12 @@ type RIPTimers struct {
 
 // RoutingIface holds the interface commands of the distance vector protocols.
 type RoutingIface struct {
-	Name  string       `json:"name"`
-	RIP   *RIPIface    `json:"rip,omitempty"`
-	RIPng []RIPngIface `json:"ripng,omitempty"`
+	Name      string       `json:"name"`
+	Bandwidth int          `json:"bandwidth,omitempty"` // kbit/s, for the EIGRP metric
+	Delay     int          `json:"delay,omitempty"`     // tens of microseconds, for the EIGRP metric
+	RIP       *RIPIface    `json:"rip,omitempty"`
+	RIPng     []RIPngIface `json:"ripng,omitempty"`
+	EIGRP     []EIGRPIface `json:"eigrp,omitempty"` // eigrp_config.go
 }
 
 // RIPIface is "ip rip ..." and "ip summary-address rip ..." on an interface.
@@ -715,5 +718,6 @@ func (r *Router) ripUnits(vrf string) []*unit {
 
 // dvIGP holds the running distance vector instances of one table.
 type dvIGP struct {
-	rip, ripng *RIP
+	rip, ripng    *RIP
+	eigrp, eigrp6 *EIGRP
 }

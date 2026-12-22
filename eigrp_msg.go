@@ -74,7 +74,7 @@ type eRoute struct {
 	Ext     bool
 	X       eExt
 	RID     uint32 // wide form: the router the route comes from
-	Active  bool   // wide form
+	Active  bool   // the sender is still looking for a way
 }
 
 // ePacket is a parsed packet.
@@ -317,6 +317,7 @@ func eigrpRoutes(typ uint16, v []byte, v6 bool) (out []eRoute, ok bool) {
 		}
 		delay, bw := be.Uint32(m), be.Uint32(m[4:])
 		r.Vec = eVec{Delay: uint64(delay) / 256 * eigrpTens, MTU: be.Uint32(m[8:]) >> 8, Hops: m[11], Rel: m[12], Load: m[13], Tag: m[14]}
+		r.Active = m[15]&eigrpOpaqueActive != 0
 		if delay%256 != 0 {
 			r.Vec.Delay += eigrpTens // no router sends this; round up
 		}
@@ -433,7 +434,11 @@ func encodeERoute(r eRoute, wide bool) []byte {
 	v = be.AppendUint32(v, uint32(delay))
 	v = be.AppendUint32(v, uint32(bw))
 	v = be.AppendUint32(v, r.Vec.MTU<<8|uint32(r.Vec.Hops))
-	v = append(v, r.Vec.Rel, r.Vec.Load, r.Vec.Tag, 0)
+	flags := byte(0)
+	if r.Active {
+		flags = eigrpOpaqueActive
+	}
+	v = append(v, r.Vec.Rel, r.Vec.Load, r.Vec.Tag, flags)
 	return eigrpTLV(fam<<8|kind, append(v, dest...))
 }
 

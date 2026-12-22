@@ -19,8 +19,9 @@ const (
 
 // iosDV is the parser state of the distance vector protocols.
 type iosDV struct {
-	ripVRF string // current "address-family ipv4 vrf NAME" of router rip
-	ngVRF  string // VRF of the current "ipv6 router rip NAME"
+	ripVRF string   // current "address-family ipv4 vrf NAME" of router rip
+	ngVRF  string   // VRF of the current "ipv6 router rip NAME"
+	e      iosEIGRP // ios_eigrp.go
 }
 
 func (b *iosB) rip() *RIPConfig {
@@ -583,6 +584,12 @@ func renderRIP(c *Config, w func(depth int, f string, a ...any), sep func()) {
 func routingIfaceLines(i *RoutingIface) []string {
 	var out []string
 	w := func(f string, a ...any) { out = append(out, fmt.Sprintf(f, a...)) }
+	if i.Bandwidth != 0 {
+		w("bandwidth %d", i.Bandwidth)
+	}
+	if i.Delay != 0 {
+		w("delay %d", i.Delay)
+	}
 	if r := i.RIP; r != nil {
 		if len(r.Send) > 0 {
 			w("ip rip send version %s", versionWords(r.Send))
@@ -640,18 +647,32 @@ func routingIfaceLines(i *RoutingIface) []string {
 			w("%sdefault-information %s%s", p, word, m)
 		}
 	}
+	for k := range i.EIGRP {
+		out = append(out, eigrpIfaceLines(&i.EIGRP[k])...)
+	}
 	return out
 }
 
 // settleRoutingIfaces drops entries that say nothing and orders the rest, so that the
 // text and the JSON form of a configuration agree.
 func (c *Config) settleRoutingIfaces() {
+	for k := range c.RoutingIfaces {
+		i := &c.RoutingIfaces[k]
+		for n := range i.EIGRP {
+			i.EIGRP[n].settle(EIGRPIface{})
+		}
+		i.EIGRP = slices.DeleteFunc(i.EIGRP, func(x EIGRPIface) bool { return len(eigrpIfaceLines(&x)) == 0 })
+		if len(i.EIGRP) == 0 {
+			i.EIGRP = nil
+		}
+	}
 	c.RoutingIfaces = slices.DeleteFunc(c.RoutingIfaces, func(i RoutingIface) bool { return len(routingIfaceLines(&i)) == 0 })
 	for k := range c.RoutingIfaces {
 		i := &c.RoutingIfaces[k]
 		if i.RIP != nil && len(routingIfaceLines(&RoutingIface{RIP: i.RIP})) == 0 {
 			i.RIP = nil
 		}
+		slices.SortStableFunc(i.EIGRP, func(a, b EIGRPIface) int { return cmp.Or(cmp.Compare(btou(a.V6), btou(b.V6)), cmp.Compare(a.AS, b.AS)) })
 	}
 	slices.SortStableFunc(c.RoutingIfaces, func(a, b RoutingIface) int {
 		if ifaceLess(a.Name, b.Name) {

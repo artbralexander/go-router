@@ -20,6 +20,8 @@ const (
 	distOSPF      = 110
 	distISIS      = 115
 	distRIP       = 120
+	distEIGRP     = 90
+	distEIGRPExt  = 170
 	distIBGP      = 200
 	distDHCP      = 254
 )

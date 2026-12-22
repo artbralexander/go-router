@@ -194,8 +194,8 @@ func (c *Config) validateVRFs() error {
 				}
 			}
 			for _, r := range b.Redistribute {
-				if !contains([]string{"connected", "static", "ospf", "ospf6", "isis", "rip", "ripng"}, r) {
-					return fmt.Errorf("vrf %s: can redistribute connected, static, ospf, ospf6, isis, rip or ripng, not %q", v.Name, r)
+				if !contains([]string{"connected", "static", "ospf", "ospf6", "isis", "rip", "ripng", "eigrp", "eigrp6"}, r) {
+					return fmt.Errorf("vrf %s: can redistribute connected, static, ospf, ospf6, isis, rip, ripng, eigrp or eigrp6, not %q", v.Name, r)
 				}
 			}
 			if err := c.checkInterfaceNeighbors(v.Name, b.Neighbors); err != nil { // bgp_unnum.go

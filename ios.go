@@ -424,7 +424,7 @@ func appendUnique(list []string, v string) []string {
 	return append(list, v)
 }
 
-var redistProtos = []string{"connected", "static", "bgp", "ospf", "ospf6", "isis", "rip", "ripng", "dhcp"}
+var redistProtos = []string{"connected", "static", "bgp", "ospf", "ospf6", "isis", "rip", "ripng", "eigrp", "eigrp6", "dhcp"}
 
 func redistNodes(self string, f func(b *iosB, proto string)) []*cliNode {
 	var out []*cliNode
@@ -1529,7 +1529,9 @@ func buildIOSGrammar() map[string]*cliNode {
 			vrfRedistIGP("ospf6", "OSPFv3 routes of the VRF's instance"),
 			vrfRedistIGP("isis", "IS-IS routes of the VRF's instance"),
 			vrfRedistIGP("rip", "RIP routes of the VRF's instance"),
-			vrfRedistIGP("ripng", "RIPng routes of the VRF's instance")))
+			vrfRedistIGP("ripng", "RIPng routes of the VRF's instance"),
+			vrfRedistIGP("eigrp", "EIGRP routes of the VRF's instance"),
+			vrfRedistIGP("eigrp6", "EIGRP for IPv6 routes of the VRF's instance")))
 	g[modeBGPVRF].children = append(g[modeBGPVRF].children, networkNodes()...)
 
 	// ---- vrf definition
@@ -1941,6 +1943,7 @@ func buildIOSGrammar() map[string]*cliNode {
 	addBGPTemplateGrammar(g) // peer templates, after every neighbor command (bgp_template.go)
 	addLLGRGrammar(g)        // bgp long-lived-graceful-restart (bgp_llgr.go)
 	addRIPGrammar(g)         // router rip, ipv6 router rip (ios_rip.go)
+	addEIGRPGrammar(g)       // router eigrp (ios_eigrp.go)
 	return g
 }
 
@@ -2064,7 +2067,7 @@ func parseCfgTree(text string) []*cfgLine {
 		if trimmed == "" || strings.HasPrefix(trimmed, "!") || strings.HasPrefix(trimmed, "#") {
 			continue
 		}
-		if trimmed == "end" || trimmed == "exit" || trimmed == "exit-address-family" || trimmed == "exit-vni" || trimmed == "exit-peer-session" || trimmed == "exit-peer-policy" {
+		if trimmed == "end" || trimmed == "exit" || trimmed == "exit-address-family" || trimmed == "exit-vni" || trimmed == "exit-peer-session" || trimmed == "exit-peer-policy" || trimmed == "exit-af-interface" || trimmed == "exit-af-topology" {
 			continue
 		}
 		indent := len(raw) - len(strings.TrimLeft(raw, " \t"))
@@ -2180,6 +2183,9 @@ func iosToConfig(text string) (*Config, error) {
 			}
 			if n.mode == modeRIPVRF {
 				b.dv.ripVRF = "" // back in "router rip"
+			}
+			if n.mode == modeEIGRPVRF {
+				b.dv.e.af = 0 // back in "router eigrp AS"
 			}
 		}
 		return nil
@@ -3109,7 +3115,8 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 			sep()
 		}
 	}
-	renderRIP(c, w, sep) // ios_rip.go
+	renderRIP(c, w, sep)   // ios_rip.go
+	renderEIGRP(c, w, sep) // ios_eigrp.go
 	if pc := c.PIM; pc != nil {
 		w(0, "ip multicast-routing")
 		for _, r := range pc.RPs {

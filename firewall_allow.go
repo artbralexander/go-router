@@ -159,7 +159,7 @@ func (a *allowList) bfd() {
 			dynamic = dynamic || slices.ContainsFunc(s.Interfaces, func(i ISISIfaceConf) bool { return i.BFD })
 		}
 	}
-	if dynamic || ripWantsBFD(a.c) {
+	if dynamic || ripWantsBFD(a.c) || eigrpWantsBFD(a.c) {
 		a.add("bfd", "%s%s", a.notWAN(), ports)
 	}
 }
@@ -181,7 +181,8 @@ func (a *allowList) protocols() {
 			}
 		}
 	}
-	a.rip() // rip_status.go
+	a.rip()   // rip_status.go
+	a.eigrp() // eigrp_status.go
 	if len(ospf) > 0 {
 		a.add("ospf", "%smeta nfproto ipv4 meta l4proto 89", a.ifaces(ospf))
 	}

@@ -37,7 +37,7 @@ type Router struct {
 	ospf    *OSPF
 	ospf6   *OSPF6
 	isis    *ISIS
-	dvIGP   dvIGP              // RIP, RIPng (rip_config.go)
+	dvIGP   dvIGP              // RIP, RIPng, EIGRP (rip_config.go)
 	vrfIGPs map[string]*vrfIGP // IGP instances in VRFs (igp_vrf.go)
 	bfd     *BFD
 	pim     *PIM
@@ -930,7 +930,8 @@ func (r *Router) apiHandler() http.Handler {
 		}
 		js(w, p.Status())
 	})
-	r.ripAPI(mux, js) // rip_status.go
+	r.ripAPI(mux, js)   // rip_status.go
+	r.eigrpAPI(mux, js) // eigrp_status.go
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		// a long-running request (ping, traceroute, tech-support) holds no lock: a
 		// configuration change would wait for it, and every request behind that

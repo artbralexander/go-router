@@ -166,6 +166,8 @@ func paramValid(word, tok string) bool {
 		return err == nil && p.Addr().Is6()
 	case "HOSTNAME": // a DNS name, never an address (tunnels area, tunnel_l2.go)
 		return validDNSName(tok)
+	case "EIGRP-NAME": // a number is the AS of classic mode (ios_eigrp.go)
+		return !isDigits(tok) && validProcessName(tok)
 	case "PEER-GROUP":
 		_, err := netip.ParseAddr(tok)
 		return err != nil
@@ -213,7 +215,7 @@ func cliTree() *cliNode {
 			param(pfx, "Exact prefix").do(func(c *cliCtx, a []string) error { return c.showRouteDetail(fam, a[0]) }),
 			kw("summary", "Summary of all routes").do(func(c *cliCtx, _ []string) error { return c.showRouteSummary(fam) }),
 		}
-		for _, p := range []string{"connected", "static", "bgp", "ospf", "isis", "rip", "dhcp", "pppoe"} {
+		for _, p := range []string{"connected", "static", "bgp", "ospf", "isis", "rip", "eigrp", "dhcp", "pppoe"} {
 			p := p
 			proto := p
 			if fam == "ipv6" && p == "ospf" {
@@ -221,6 +223,9 @@ func cliTree() *cliNode {
 			}
 			if fam == "ipv6" && p == "rip" {
 				proto = "ripng"
+			}
+			if fam == "ipv6" && p == "eigrp" {
+				proto = "eigrp6"
 			}
 			out = append(out, kw(p, strings.ToUpper(p[:1])+p[1:]+" routes").do(func(c *cliCtx, _ []string) error { return c.showRoutes(fam, proto) }))
 		}
@@ -368,6 +373,7 @@ func cliTree() *cliNode {
 					return kw("", "", append(bgpFamily("ipv4-unicast"), neighbors("ipv4-unicast"))...).do(func(c *cliCtx, _ []string) error { return c.showBGP("ipv4-unicast", "") })
 				}))...).
 					do(func(c *cliCtx, _ []string) error { return c.showBGP("ipv4-unicast", "") }),
+				eigrpShowNode(false), // eigrp_status.go
 				kw("rip", "RIP information", append(ripShowNodes(false), vrfNode(func() *cliNode { // rip_status.go
 					return kw("", "", ripShowNodes(false)...).do(func(c *cliCtx, _ []string) error { return c.showRIPSummary(false) })
 				}))...).do(func(c *cliCtx, _ []string) error { return c.showRIPSummary(false) }),
@@ -404,6 +410,7 @@ func cliTree() *cliNode {
 				kw("route", "IPv6 routing table", append(routeCmds("ipv6"), vrfNode(func() *cliNode {
 					return kw("", "", routeCmds("ipv6")...).do(func(c *cliCtx, _ []string) error { return c.showRoutes("ipv6", "") })
 				}))...).do(func(c *cliCtx, _ []string) error { return c.showRoutes("ipv6", "") }),
+				eigrpShowNode(true), // eigrp_status.go
 				kw("rip", "RIPng information", append(ripShowNodes(true), vrfNode(func() *cliNode { // rip_status.go
 					return kw("", "", ripShowNodes(true)...).do(func(c *cliCtx, _ []string) error { return c.showRIPSummary(true) })
 				}))...).do(func(c *cliCtx, _ []string) error { return c.showRIPSummary(true) }),
@@ -520,10 +527,11 @@ func cliTree() *cliNode {
 				kw("bgp", "Clear BGP connections", clearTargets()...),
 				dhcpClearNode(),
 				natClearNode(),
-				nhrpClearNode(), // tunnels area (cli_nhrp.go)
-				ospfClearNode(), // ospf_show.go
+				nhrpClearNode(),       // tunnels area (cli_nhrp.go)
+				ospfClearNode(),       // ospf_show.go
+				eigrpClearNode(false), // eigrp_status.go
 			),
-			kw("ipv6", "IPv6", clearIPv6ACLNode(), dhcp6ClearNode()), // firewall (cli_fw.go), DHCP area
+			kw("ipv6", "IPv6", clearIPv6ACLNode(), dhcp6ClearNode(), eigrpClearNode(true)), // firewall (cli_fw.go), DHCP area
 			clearACLNodes()[0], clearACLNodes()[1],
 			dnsClearNode(),
 			nat66ClearNode(),

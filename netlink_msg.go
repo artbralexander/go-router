@@ -77,6 +77,8 @@ func routeProto(p string) uint8 {
 		return 189
 	case "ripng":
 		return 190 // as FRR
+	case "eigrp", "eigrp6":
+		return 192
 	case "dhcp":
 		return 16 // RTPROT_DHCP
 	}

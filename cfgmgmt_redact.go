@@ -33,6 +33,7 @@ var secretLineRE = []*regexp.Regexp{
 	regexp.MustCompile(`^password (.+)$`),            // BGP peer-session template (bgp_template.go)
 	regexp.MustCompile(`^tcp-ao \S+ \d+ \d+ (\S+)$`), // BGP peer-session template
 	regexp.MustCompile(`^mpls ldp neighbor \S+ password (.+)$`),
+	regexp.MustCompile(`^authentication mode hmac-sha-256 (.+)$`), // EIGRP af-interface
 	regexp.MustCompile(`^ip ospf authentication-key (.+)$`),
 	regexp.MustCompile(`^ip ospf message-digest-key \d+ md5 (.+)$`),
 	regexp.MustCompile(`^area \S+ virtual-link \S+ (?:.* )?authentication-key (\S+)$`),
@@ -71,6 +72,7 @@ var secretFields = map[reflect.Type][]string{
 	reflect.TypeOf(WebConfig{}):      {"Password"},
 	reflect.TypeOf(LDPNeighbor{}):    {"Password"},
 	reflect.TypeOf(TCPAOConfig{}):    {"Key"},
+	reflect.TypeOf(EIGRPIface{}):     {"Key"},
 	reflect.TypeOf(OSPFAuth{}):       {"Key"},
 	reflect.TypeOf(OSPFMD5Key{}):     {"Key"},
 	reflect.TypeOf(OSPF6Auth{}):      {"Key"},

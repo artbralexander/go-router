@@ -817,6 +817,9 @@ func needBFD(c *Config) bool {
 	if vrfStaticBFD(c) {
 		return true
 	}
+	if eigrpWantsBFD(c) {
+		return true
+	}
 	if ripWantsBFD(c) { // rip_config.go
 		return true
 	}

@@ -150,6 +150,12 @@ func (d *dvIGP) protocols() []string {
 	if d.ripng != nil {
 		out = append(out, "ripng")
 	}
+	if d.eigrp != nil {
+		out = append(out, "eigrp")
+	}
+	if d.eigrp6 != nil {
+		out = append(out, "eigrp6")
+	}
 	return out
 }
 
@@ -174,19 +180,8 @@ func (a *allowList) rip() {
 	for _, vrf := range a.c.routingTables() {
 		if run := ripRunOf(a.c, vrf, false); run != nil {
 			from := a.notWAN()
-			if from != "" && a.c.Firewall != nil {
-				var wan []string
-				for _, ic := range a.c.Interfaces {
-					if slices.Contains(a.c.Firewall.WAN, ic.Name) && ic.VRF == vrf && slices.ContainsFunc(ic.Addresses, func(s string) bool {
-						p, err := netip.ParsePrefix(s)
-						return err == nil && p.Addr().Is4() && run.covers(p.Addr())
-					}) {
-						wan = append(wan, ic.Name)
-					}
-				}
-				if len(wan) > 0 {
-					a.add("rip", "%smeta nfproto ipv4 udp dport %d", a.ifaces(wan), ripPort)
-				}
+			if wan := a.wanWith(vrf, run.covers); from != "" && len(wan) > 0 {
+				a.add("rip", "%smeta nfproto ipv4 udp dport %d", a.ifaces(wan), ripPort)
 			}
 			a.add("rip", "%smeta nfproto ipv4 udp dport %d", from, ripPort)
 		}
@@ -194,6 +189,22 @@ func (a *allowList) rip() {
 			a.add("ripng", "%smeta nfproto ipv6 udp dport %d", a.ifaces(slices.Sorted(maps.Keys(run.Ifaces))), ripngPort)
 		}
 	}
+}
+
+// wanWith lists the WAN interfaces of a table with an IPv4 address that covers accepts.
+func (a *allowList) wanWith(vrf string, covers func(netip.Addr) bool) (wan []string) {
+	if a.c.Firewall == nil {
+		return nil
+	}
+	for _, ic := range a.c.Interfaces {
+		if slices.Contains(a.c.Firewall.WAN, ic.Name) && ic.VRF == vrf && slices.ContainsFunc(ic.Addresses, func(s string) bool {
+			p, err := netip.ParsePrefix(s)
+			return err == nil && p.Addr().Is4() && covers(p.Addr())
+		}) {
+			wan = append(wan, ic.Name)
+		}
+	}
+	return wan
 }
 
 // ---- show commands
