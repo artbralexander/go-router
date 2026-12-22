@@ -156,7 +156,9 @@ detail. It is not installed and not advertised, and another path for the prefix 
   iBGP neighbors, unless one side is a route-reflector client (RFC 4456). Client routes
   are reflected to everyone, non-client routes only to clients. Reflected routes get
   ORIGINATOR_ID and the cluster id prepended to CLUSTER_LIST (`bgp cluster-id`, default
-  the router id); a route that carries our router id or cluster id is dropped. Both
+  the router id); a route that carries our router id or cluster id is dropped.
+  Reflected routes keep their next hop even with `next-hop-self`; only
+  `next-hop-self all` changes it (see "Toward iBGP neighbors" below). Both
   attributes are removed toward eBGP. Routes are never sent back to the neighbor they came from, nor to an
   eBGP neighbor whose AS is already in the AS path.
 - **Malformed UPDATE messages (RFC 7606):** a bad path attribute does not reset the
@@ -204,6 +206,20 @@ detail. It is not installed and not advertised, and another path for the prefix 
   - the next hop is set to self.
 - **Toward iBGP neighbors:** the next hop is left unchanged, unless `next-hop-self` is set
   or the route is local.
+  - `neighbor X next-hop-self` sets this router as the next hop of routes learned from
+    eBGP (and confederation) neighbors. **Reflected iBGP routes keep the next hop of the
+    client that sent them**, as on IOS and FRR: the clients usually reach each other's
+    next hops through the IGP, and a route reflector that is not in the forwarding path
+    must not pull the traffic through itself.
+  - `neighbor X next-hop-self all` (IOS; FRR's spelling `force` is accepted and saved as
+    `all`) rewrites reflected routes too. Use it on a route reflector that is also the
+    forwarding hop between its clients, for example a hub whose clients cannot reach each
+    other's next hops. JSON: `"next_hop_self_all": true`, which implies `next_hop_self`.
+  - Before this was fixed, plain `next-hop-self` rewrote reflected routes too. See
+    [upgrades.md](upgrades.md#next-hop-self-and-reflected-routes).
+  - Adding, removing or changing `next-hop-self` on a running router does not reset the
+    session: the routes are sent again with the new next hop (soft outbound refresh).
+    The same holds for `next-hop-unchanged`, `as-override` and `remove-private-as`.
 - **IPv6 over an IPv4 session:** the IPv6 next hop is the session's IPv6 address, or
   `next-hop-ipv6`. On receive, IOS XE may instead send a mapped gateway such as
   `::ffff:10.40.0.2` for an IPv6 prefix. BGP retains that attribute and resolves

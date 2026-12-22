@@ -1115,9 +1115,11 @@ func buildIOSGrammar() map[string]*cliNode {
 				param("A.B.C.D", "Local address").set(nb(func(n *NeighborConfig, t []string) error { n.LocalAddress = t[3]; return nil })),
 				param("X:X::X", "Local address").set(nb(func(n *NeighborConfig, t []string) error { n.LocalAddress = t[3]; return nil }))),
 			kw("next-hop-self", "Disable the next hop calculation for this neighbor").set(nb(func(n *NeighborConfig, _ []string) error {
-				n.NextHopSelf = true
+				n.NextHopSelf, n.NextHopSelfAll = true, false
 				return nil
-			})),
+			})).with(
+				kw("all", "Enable next-hop-self for both eBGP and iBGP received paths").set(nb(nextHopSelfAll)),
+				kw("force", "Set the next hop to self for reflected routes too (same as all)").set(nb(nextHopSelfAll))),
 			kw("maximum-prefix", "Maximum number of prefixes accepted from this peer",
 				param("<1-4294967295>", "Maximum number of prefixes").set(nb(func(n *NeighborConfig, t []string) error { n.MaxPrefix = atoi(t[3]); return nil })).
 					with(kw("warning-only", "Only give a warning message when the limit is exceeded").set(nb(func(n *NeighborConfig, t []string) error {
@@ -3528,6 +3530,13 @@ func renderNeighborOptions(w func(int, string, ...any), n NeighborConfig) {
 	}
 }
 
+// nextHopSelfAll is "neighbor X next-hop-self all" (IOS) or "... force" (FRR):
+// reflected iBGP routes get this router's next hop too.
+func nextHopSelfAll(n *NeighborConfig, _ []string) error {
+	n.NextHopSelf, n.NextHopSelfAll = true, true
+	return nil
+}
+
 // renderNeighbor writes one neighbor's (or peer group's) settings, except its
 // remote-as for a neighbor, which comes first.
 func renderNeighbor(w func(int, string, ...any), n NeighborConfig) {
@@ -3546,7 +3555,9 @@ func renderNeighbor(w func(int, string, ...any), n NeighborConfig) {
 	if n.LocalAddress != "" {
 		w(1, "neighbor %s update-source %s", n.Address, n.LocalAddress)
 	}
-	if n.NextHopSelf {
+	if n.NextHopSelfAll {
+		w(1, "neighbor %s next-hop-self all", n.Address)
+	} else if n.NextHopSelf {
 		w(1, "neighbor %s next-hop-self", n.Address)
 	}
 	if n.RouteServer {

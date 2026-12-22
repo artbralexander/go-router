@@ -61,7 +61,7 @@ var bgpSessionFields = map[string]bool{
 var bgpPolicyFields = map[string]bool{
 	"RouteMapIn": true, "RouteMapOut": true, "PrefixListIn": true, "PrefixListOut": true,
 	"FilterListIn": true, "FilterListOut": true, "NoSendCommunity": true, "Weight": true,
-	"SoftReconfigIn": true, "NextHopSelf": true, "NextHopUnchanged": true, "MaxPrefix": true,
+	"SoftReconfigIn": true, "NextHopSelf": true, "NextHopSelfAll": true, "NextHopUnchanged": true, "MaxPrefix": true,
 	"MaxPrefixWarnOnly": true, "MaxPrefixRestart": true, "AllowASIn": true, "ASOverride": true,
 	"RemovePrivateAS": true, "DefaultOriginate": true, "DefaultOriginateMap": true,
 	"RRClient": true, "RouteServerClient": true, "AdvertiseMap": true, "ConditionMap": true,

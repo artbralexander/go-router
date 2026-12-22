@@ -1178,7 +1178,11 @@ func (b *BGP) exportAttrs(s *session, best *bgpPath) *pathAttrs {
 	}
 	a := best.Attrs.clone()
 	fam := best.NLRI.Fam
-	nhSelf := !peerIBGP && !s.peer.confed && !s.peer.cfg.NextHopUnchanged && !s.peer.cfg.RouteServerClient || best.src == nil || s.peer.cfg.NextHopSelf
+	// next-hop-self rewrites the routes this router passes on from outside the AS,
+	// not the iBGP routes it reflects: those keep the next hop of the client that
+	// sent them, as on IOS and FRR, unless "next-hop-self all" (FRR: force) says so.
+	nhSelfCfg := s.peer.cfg.NextHopSelfAll || s.peer.cfg.NextHopSelf && !reflect
+	nhSelf := !peerIBGP && !s.peer.confed && !s.peer.cfg.NextHopUnchanged && !s.peer.cfg.RouteServerClient || best.src == nil || nhSelfCfg
 	if fam == famEVPN || fam == famVPLS && best.src == nil {
 		nhSelf = false // EVPN next hop is the originating VTEP; a local VPLS route carries the PE address
 	}
