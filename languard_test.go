@@ -1175,7 +1175,7 @@ func TestLANGuardLargeLists(t *testing.T) {
 
 // Under VPP every port a guard applies to is forwarded by the kernel, where the program is.
 func TestLANGuardPortsStayInTheKernelOnVPP(t *testing.T) {
-	c := guardConf(t, guardAllText+"interface eth5\n bridge-group 3\n ip verify source\nip dhcp snooping bridge 3\ndataplane vpp\n port eth1 af-packet v1\n port eth2 af-packet v2\n port eth3 af-packet v3\n port eth4 af-packet v4\n port eth5 af-packet v5\n")
+	c := guardConf(t, guardAllText+"bridge 3 protocol ieee\ninterface eth5\n bridge-group 3\n ip verify source\nip dhcp snooping bridge 3\ndataplane vpp\n port eth1 af-packet v1\n port eth2 af-packet v2\n port eth3 af-packet v3\n port eth4 af-packet v4\n port eth5 af-packet v5\n")
 	modes, ports := vppPortModes(c), planGuard(c).enforced()
 	if !slices.Contains(ports, "eth5") || !slices.Contains(ports, "eth2") {
 		t.Fatalf("guarded: %v", ports)
