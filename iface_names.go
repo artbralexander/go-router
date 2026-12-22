@@ -33,6 +33,13 @@ var (
 	linuxPoRE   = regexp.MustCompile(`\bpo(\d+)(\.\d+)?\b`)
 	linuxVlanRE = regexp.MustCompile(`\bvlan(\d+)\b`)
 
+	// a word of configuration text, and one that is an interface name in any spelling
+	ifaceTokenRE = regexp.MustCompile(`[^\s,%"]+`)
+	ifaceWordRE  = regexp.MustCompile(`(?i)^(?:(?:gigabitethernet|gig|gi|g)0/0/\d+(?:\.\d+)?|eth\d+(?:\.\d+)?|(?:port-channel|po)\d+(?:\.\d+)?|vlan\d+|(?:loopback|lo)\d+)$`)
+	// what older releases made of eth0 or po3 inside a longer word when they saved with
+	// "interface-naming cisco"
+	savedLongRE = regexp.MustCompile(`\b(?:GigabitEthernet0/0/|Port-channel)\d+(?:\.\d+)?\b`)
+
 	// whole JSON string values that are interface names
 	jsonIfaceRE = regexp.MustCompile(`"(eth\d+(?:\.\d+)?|po\d+(?:\.\d+)?|vlan\d+)"`)
 	// a subinterface: parent device, dot, VLAN id
@@ -65,6 +72,18 @@ func displayName(s string, cisco bool) string {
 	return s
 }
 
+// mapIfaceWords converts the words of a line that are interface names with f. A name
+// inside a longer word is none: password hashes and base64 keys contain "Po9" or "lo5"
+// between two of their punctuation characters now and then, and must not change.
+func mapIfaceWords(line string, f func(string) string) string {
+	return ifaceTokenRE.ReplaceAllStringFunc(line, func(w string) string {
+		if ifaceWordRE.MatchString(w) {
+			return f(w)
+		}
+		return w
+	})
+}
+
 // mapIfaceText converts every interface name in configuration or command text with f. The
 // free text after "description" is left as typed.
 func mapIfaceText(text string, f func(string) string) string {
@@ -78,12 +97,22 @@ func mapIfaceText(text string, f func(string) string) string {
 			strings.HasPrefix(strings.TrimSpace(l), "public-key ") {
 			continue
 		}
-		lines[i] = f(joinLoopback(head)) + tail
+		lines[i] = mapIfaceWords(joinLoopback(head), f) + tail
 	}
 	return strings.Join(lines, "\n")
 }
 
-func ifaceTextToLinux(text string) string { return mapIfaceText(text, linuxName) }
+// ifaceTextToLinux also turns back the long names that older releases saved inside
+// longer words, so that the hash or key that was meant is loaded.
+func ifaceTextToLinux(text string) string {
+	lines := strings.Split(mapIfaceText(text, linuxName), "\n")
+	for i, l := range lines {
+		if !strings.Contains(l, "description ") && !strings.HasPrefix(l, "hostname ") && !strings.HasPrefix(l, "banner ") {
+			lines[i] = savedLongRE.ReplaceAllStringFunc(l, linuxName)
+		}
+	}
+	return strings.Join(lines, "\n")
+}
 func ifaceTextToCisco(text string) string { return mapIfaceText(text, ciscoName) }
 
 // ifaceJSONToCisco rewrites interface names in an API response so the show commands print
