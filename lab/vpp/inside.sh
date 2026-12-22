@@ -613,6 +613,18 @@ bgprouter cli -c "configure terminal" -c "call-home" -c "hold-time 0" -c "group-
   -c "destination address http http://10.91.2.10:8099/cgi-bin/hook" -c "subscribe-to-alert-group all" -c end >/dev/null
 check "call-home test over the port's mirror" sh -c 'bgprouter cli -c "call-home test" | grep -q ": sent" && grep -q "Test message" /tmp/hook.log'
 
+echo "== History graphs from VPP's counters =="
+# packets a second out of vpp2: the highest the history recorded
+hpps() { bgprouter cli -c "show history interface vpp2 packets last 10m" | awk '/Output packets/ {o=1} o && /lowest/ {v=$(NF-1); if ($NF ~ /^k/) v*=1000; print int(v); exit}'; }
+bgprouter cli -c "configure terminal" -c "history" -c end >/dev/null
+sleep 22 # two readings before the traffic
+kbefore=$(cat /sys/class/net/vpp2/statistics/tx_packets)
+ip netns exec host1 ping -c 2500 -i 0.01 -W 2 -q 10.99.0.1 >/dev/null
+kafter=$(cat /sys/class/net/vpp2/statistics/tx_packets)
+sleep 12
+rate=$(hpps)
+check "a flow VPP forwards is recorded (${rate:-0} packets/s out of vpp2, the kernel's mirror saw $((kafter - kbefore)))" [ "${rate:-0}" -ge 40 ]
+
 echo "== VPP restart =="
 macs="$(portmac 1) $(portmac 2) $(portmac 3)"; t0=$(date +%s)
 logn=$(wc -l </tmp/router.log)
@@ -633,6 +645,9 @@ wait_for 60 "IPv6 forwarding comes back" ip netns exec host1 ping -6 -c 2 -W 2 2
 wait_for 30 "IPv6 VRF forwarding comes back" ip netns exec host3 ping -6 -c 2 -W 2 2001:db8:97::1
 check "routes in VPP match the RIB again" sh -c 'o=$(bgprouter cli -c "show dataplane vpp fib"); w=$(echo "$o" | sed -n "s/^ *forwarded by VPP: *\([0-9]*\).*/\1/p"); k=$(echo "$o" | sed -n "s/^ *handed to the kernel: *\([0-9]*\).*/\1/p"); v=$(echo "$o" | sed -n "s/^ *Routes in VPP: *\([0-9]*\).*/\1/p"); [ $((w + k)) = "$v" ]'
 echo "    main table, VRF, IPv4 and IPv6 forward again $(($(date +%s) - t0)) s after the kill"
+sleep 21
+rate=$(hpps)
+check "VPP's counters started again at 0: no spike in the history (${rate:-0} packets/s)" [ "${rate:-0}" -ge 40 -a "${rate:-0}" -le 2000 ]
 wait_for 60 "kernel fallback comes back" ip netns exec host1 ping -c 2 -W 2 10.95.0.10
 wait_for 30 "kernel-mode port comes back" ip netns exec host1 ping -c 2 -W 2 10.96.0.10
 wait_for 30 "leaked route comes back" ip netns exec host1 ping -c 2 -W 2 10.94.0.10

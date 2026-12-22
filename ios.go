@@ -1910,6 +1910,7 @@ func buildIOSGrammar() map[string]*cliNode {
 	addSFlowGrammar(g)                                                     // monitoring: sFlow agent (ios_sflow.go)
 	addEEMGrammar(g)                                                       // monitoring: event manager applets (ios_eem.go)
 	addCallHomeGrammar(g)                                                  // monitoring: alerts (ios_callhome.go)
+	addHistoryGrammar(g)                                                   // monitoring: history graphs (ios_history.go)
 	addNATRuleGrammar(g)                                                   // NAT: VyOS-style nat source rule (nat_rule.go)
 	addAAAGrammar(g)                                                       // AAA area: aaa, radius/tacacs servers, ip ssh server vrf (ios_aaa.go)
 	g[modeGlobal].children = append(g[modeGlobal].children, tftpGrammar()) // services: tftp-server (tftp.go)
@@ -2365,6 +2366,8 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 	// monitoring: sFlow agent (ios_sflow.go)
 	renderSFlow(w, sep, c)
 	renderCallHome(w, c) // monitoring: alerts (ios_callhome.go)
+	// monitoring: history graphs (ios_history.go)
+	renderHistory(w, sep, c)
 
 	renderL2Global(w, sep, c.L2)
 	renderNeighbors(w, sep, c) // interfaces area (ios_iface.go)

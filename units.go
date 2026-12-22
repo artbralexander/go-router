@@ -1301,6 +1301,7 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 	// monitoring: sFlow agent (sflow_unit.go)
 	add(r.sflowUnit(old, target))
 	add(r.callHomeUnit()) // monitoring: alerts by webhook and e-mail (callhome_unit.go)
+	add(r.historyUnit())  // monitoring: history graphs (history_unit.go)
 
 	// AAA area: the engine the web UI and the CLI sessions ask (aaa_session.go)
 	aaaUnit := &unit{name: "aaa", class: classUpdate, spec: aaaSpec,

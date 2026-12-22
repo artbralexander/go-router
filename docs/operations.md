@@ -434,6 +434,15 @@ runs a router with an FRR neighbor, a webhook receiver and Postfix as the mail s
 and sessions really fail, the way to the receivers is cut and restored, and what arrived is
 compared with what happened.
 
+## History lab
+
+`bash lab/history/verify.sh` (in the private daemon, or `bash lab/test.sh containers:history`,
+about 5 minutes, 34 checks) compares the recorded rate with the kernel's byte counter, breaks a link, a
+BGP session and an uplink and looks for the dip, the gap and the mark, recreates a device,
+and restarts the router: in order, by `kill -9` and with a damaged file. Clock steps are only
+unit-tested (`TestHistoryClock`): a container has no clock of its own. The counters of VPP
+are checked by `lab/vpp/verify.sh`.
+
 `lab/mtu.sh` checks interface MTUs against a real kernel and pppd: a 1500-byte PPPoE
 session over a 1508-byte port, subinterfaces, tunnels, SVIs, and removal of `mtu`. Run it
 in a private Docker daemon on a host with PPP support:
@@ -1473,6 +1482,12 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | `call-home: a recipient was refused, the others got the message` (WARN) | One e-mail address of the profile is wrong |
 | No alert came | `show call-home`: a `%` line names what the profile lacks. `show call-home alerts`: `pending` waits for `hold-time`; an object that was never up is not missed. `show call-home history`: was the alert made and the severity of the subscription too high for it? |
 | Too many alerts | `exclude GROUP OBJECT` for ports and neighbors that come and go; a longer `hold-time`; `severity warnings` leaves out changes and starts |
+| The History tab or `show history` says nothing is recorded | `history` is not configured; or it started less than 20 seconds ago (a rate needs two readings) |
+| A gap in every graph | The router was off, or the clock was in doubt: `show history events` lists the starts and clock changes |
+| `history: the clock does not fit what is recorded, waiting for it to be set` (WARN) | The clock is well behind the newest recorded value, or jumped ahead by more than a day. Recording goes on when NTP has set it (`show ntp status`), or after 15 minutes with the clock as it is, which drops what is newer |
+| `history: cannot be saved, trying again at the next save-interval` (WARN), `show history` prints *Saving failed* | The disk is full or read only (`show file systems`). The history stays in memory |
+| `history: the saved history cannot be used, starting with an empty one` (WARN) | `/var/lib/bgprouter/history.db` is damaged. The next save replaces it |
+| `show history`: *N series are not recorded* | `max-series` is reached: raise it (24 KB each), or leave out interfaces with `exclude interface` |
 | `port-security violation, port err-disabled interface=IF address=MAC` (WARN) | A port with `violation shutdown` saw one source address too many and was taken down. `show port-security interface IF` names the address; remove the extra device, then `clear port-security all interface IF`. |
 | `port-security violation interface=IF address=MAC frames=N` (WARN) | `violation restrict`: frames from addresses beyond the maximum are dropped and counted. Raise `switchport port-security maximum` if the addresses are legitimate (a phone with a PC behind it needs 2). |
 | `port security not enforced` (WARN), `show port-security` starts with `% Port security is not enforced` | The table `bridge bgprouter_portsec` could not be loaded; usually the kernel has no nftables bridge family (`CONFIG_NF_TABLES_BRIDGE`, missing in Docker Desktop's WSL2 kernel). Frames are not limited. |

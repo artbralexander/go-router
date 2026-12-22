@@ -106,6 +106,8 @@ type Config struct {
 	AddressLists []AddressList `json:"address_lists,omitempty"`
 	// monitoring: alerts by webhook and e-mail (callhome.go)
 	CallHome *CallHomeConfig `json:"call_home,omitempty"`
+	// monitoring: history graphs (history.go)
+	History *HistoryConfig `json:"history,omitempty"`
 
 	routerID netip.Addr
 	policy   *routePolicy
@@ -860,6 +862,9 @@ func (c *Config) validateServices() error {
 		return err
 	}
 	if err := c.SFlow.validate(c); err != nil { // monitoring: sFlow (sflow.go)
+		return err
+	}
+	if err := c.History.validate(); err != nil { // monitoring: history graphs (history.go)
 		return err
 	}
 	if err := c.CallHome.validate(); err != nil { // monitoring: alerts (callhome.go)
