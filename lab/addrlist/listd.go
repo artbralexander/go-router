@@ -93,6 +93,7 @@ func main() {
 			note("cut")
 			w.Header().Set("Content-Length", fmt.Sprint(len(body)))
 			_, _ = w.Write(body[:len(body)*2/3])
+			w.(http.Flusher).Flush()
 			panic(http.ErrAbortHandler)
 		}
 		tag := fmt.Sprintf(`"%x"`, sha256.Sum256(body))

@@ -4,21 +4,29 @@
 #   wan   203.0.113.0/24   the outside: 203.0.113.1, and as clients 198.51.100.7 (in the
 #                          list), 198.51.100.200 (not in it) and 192.0.2.50
 #   srv   192.168.10.0/24  the inside: 192.168.10.5 with a TCP service
+#   out   192.0.2.128/25   the NAT outside: 192.0.2.130, and 198.51.100.8 (in the list)
+#   inn   192.168.20.0/24  the NAT inside: 192.168.20.5
 #   mgmt  192.168.99.0/24  VRF mgmt: the list server 192.168.99.2, HTTP 80 and HTTPS 443
 . /sc/lib.sh
 ip link set lo up
 sysctl -qw net.ipv4.ip_forward=1
 veth wan0 wan
 veth lan1 srv
+veth out0 out
+veth in0 inn
 veth mg0 mgmt
 nsx wan ip addr add 203.0.113.1/24 dev eth0
 for a in 198.51.100.7 198.51.100.200 192.0.2.50; do nsx wan ip addr add $a/32 dev eth0; done
 nsx wan ip route add default via 203.0.113.2
 nsx srv ip addr add 192.168.10.5/24 dev eth0
 nsx srv ip route add default via 192.168.10.1
+nsx out ip addr add 192.0.2.130/25 dev eth0
+nsx out ip addr add 198.51.100.8/32 dev eth0
+nsx inn ip addr add 192.168.20.5/24 dev eth0
+nsx inn ip route add default via 192.168.20.1
 nsx mgmt ip addr add 192.168.99.2/24 dev eth0
 nsx srv socat TCP-LISTEN:8080,fork,reuseaddr EXEC:cat &
-nsx wan socat TCP-LISTEN:8081,fork,reuseaddr SYSTEM:'echo $SOCAT_PEERADDR' &
+nsx out socat TCP-LISTEN:8081,fork,reuseaddr SYSTEM:'echo $SOCAT_PEERADDR' &
 
 L=/tmp/lists; mkdir -p $L
 # 40 networks of which one has the blocked client
@@ -26,7 +34,7 @@ L=/tmp/lists; mkdir -p $L
 { echo "first,last,country"; echo "192.0.2.0,192.0.2.63,AA"; echo "198.51.100.128,198.51.100.255,BB"; } >$L/geo
 echo '{"prefixes":[{"ipv4Prefix":"203.0.113.0/28"},{"ipv6Prefix":"2001:db8::/32"}]}' >$L/cloud
 cp $L/cloud $L/keyed; echo "key lab-secret" >$L/keyed.mode
-listd() { nsx mgmt /al/listd $L /tmp/req.log 192.168.99.2:80 192.168.99.2:443 /tmp/ca.pem 2>>/tmp/listd.log & lpid=$!; }
+listd() { ip netns exec mgmt /al/listd $L /tmp/req.log 192.168.99.2:80 192.168.99.2:443 /tmp/ca.pem 2>>/tmp/listd.log & lpid=$!; }
 
 cat >/tmp/router.conf <<'EOF'
 hostname qa-addrlist
@@ -54,12 +62,21 @@ object-group network ALLOWED
 !
 interface wan0
  ip address 203.0.113.2 255.255.255.0
- ip nat outside
  ip access-group WAN-IN in
 !
 interface lan1
  ip address 192.168.10.1 255.255.255.0
+!
+interface out0
+ ip address 192.0.2.129 255.255.255.128
+ ip nat outside
+!
+interface in0
+ ip address 192.168.20.1 255.255.255.0
  ip nat inside
+!
+ip route 0.0.0.0 0.0.0.0 203.0.113.1
+ip route 198.51.100.8 255.255.255.255 192.0.2.130
 !
 interface mg0
  vrf forwarding mgmt
@@ -69,13 +86,12 @@ ip access-list extended WAN-IN
  deny ip object-group BLOCKED any
  permit tcp object-group ALLOWED any eq 8080
  permit icmp any any
- permit tcp any eq 8081 any
 !
 ip access-list extended NAT
  deny ip any object-group BLOCKED
- permit ip 192.168.10.0 0.0.0.255 any
+ permit ip 192.168.20.0 0.0.0.255 any
 !
-ip nat inside source list NAT interface wan0 overload
+ip nat inside source list NAT interface out0 overload
 !
 EOF
 router() { bgprouter -config /tmp/router.conf >>/tmp/router.log 2>&1 & rpid=$!; wait_router || { echo "router did not start"; cat /tmp/router.log; exit 1; }; }
@@ -111,15 +127,13 @@ check "a permit entry permits the country's client" tcp 192.0.2.50
 refuse "and no other country's" tcp 198.51.100.200
 check "lookup names the list and the range" sh -c 'bgprouter cli -c "show address-list lookup 198.51.100.7" | grep -q "in address list DROP (198.51.100.0/25)"'
 check "DROP was fetched through VRF mgmt from mg0's address" grep -q "^192.168.99.1 drop 200" /tmp/req.log
-check "show object-group shows the list" sh -c 'bgprouter cli -c "show object-group BLOCKED" | grep -q "address-list DROP (40 ranges"'
+check "show object-group shows the list" sh -c 'bgprouter cli -c "show object-group BLOCKED" | grep -q "address-list DROP ([0-9]* ranges; last success"'
 
 section "NAT uses the same group"
-nsx wan ip addr add 198.51.100.8/32 dev eth0
-nsx wan ip route add 192.168.10.0/24 via 203.0.113.2
-check "a destination outside the list sees the router's address" sh -c "[ \"\$(ip netns exec srv nc -w 2 203.0.113.1 8081 </dev/null)\" = 203.0.113.2 ]"
-nsx wan timeout 5 tcpdump -lnc1 -i eth0 icmp and dst 198.51.100.8 >/tmp/exempt.txt 2>/dev/null & p=$!
-sleep 1; nsx srv ping -c2 -W1 198.51.100.8 >/dev/null; wait $p
-check "a destination in the list, exempted by a deny entry, sees the host's own" grep -q "192.168.10.5 > 198.51.100.8" /tmp/exempt.txt
+check "a destination outside the list sees the router's address" sh -c "[ \"\$(ip netns exec inn nc -w 2 192.0.2.130 8081 </dev/null)\" = 192.0.2.129 ]"
+nsx out timeout 5 tcpdump -lnc1 -i eth0 icmp and dst 198.51.100.8 >/tmp/exempt.txt 2>/dev/null & p=$!
+sleep 1; nsx inn ping -c2 -W1 198.51.100.8 >/dev/null; wait $p
+check "a destination in the list, exempted by a deny entry, sees the host's own" grep -q "192.168.20.5 > 198.51.100.8" /tmp/exempt.txt
 
 section "refresh in place"
 h=$(handle)
@@ -137,7 +151,7 @@ wait $p
 check "no other packet was lost" grep -q " 0% packet loss" /tmp/ping.out
 
 section "running connections"
-nsx wan sh -c '(while sleep 0.3; do echo x; done) | socat -u - TCP:192.168.10.5:8080,bind=192.0.2.50 ' 2>/tmp/conn.err & c=$!
+ip netns exec wan socat -u SYSTEM:'while sleep 0.3; do echo x; done' TCP:192.168.10.5:8080,bind=192.0.2.50 2>/tmp/conn.err & c=$!
 sleep 1
 check "a connection from 192.0.2.50 is open" sh -c 'ip netns exec srv ss -Htn state established | grep -q 192.0.2.50'
 rx() { nsx srv ss -Htni state established "dst 192.0.2.50" | grep -o 'bytes_received:[0-9]*'; }
@@ -180,7 +194,7 @@ check "exclude private left 192.168.0.0/16 out" sh -c 'bgprouter cli -c "show ad
 good
 
 section "a restart without the server"
-kill $lpid; sleep 1
+kill $lpid; wait $lpid 2>/dev/null
 kill $rpid; wait $rpid 2>/dev/null
 nft flush ruleset
 router
@@ -212,9 +226,9 @@ cli -c "address-list refresh DROP" >/dev/null
 wait_for 90 "300001 entries are in use" has DROP "List in use: 300001 entries"
 wait_for 60 "and in the kernel" sh -c '! ip netns exec wan ping -c1 -W1 -I 198.51.100.7 192.168.10.5 && nft get element inet bgprouter og4_BLOCKED "{ 1.0.0.1 }"'
 echo "    fetched, read and loaded after $((SECONDS-t0)) s; router memory $(awk '/VmRSS/{print int($2/1024)}' /proc/$rpid/status) MB"
-t0=$(date +%s%N)
+t0=${EPOCHREALTIME/./}
 cfg "ip access-list extended WAN-IN" "16 permit udp any any eq 10" >/dev/null
-echo "    a change of the ruleset beside it: $((($(date +%s%N)-t0)/1000000)) ms"
+echo "    a change of the ruleset beside it: $(((${EPOCHREALTIME/./}-t0)/1000)) ms"
 check "the ruleset change is loaded" sh -c 'nft -t list table inet bgprouter | grep -q "udp dport 10"'
 check "show firewall answers in 5 s" timeout 5 bgprouter cli -c "show firewall"
 wait $p

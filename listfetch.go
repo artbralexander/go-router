@@ -270,6 +270,9 @@ func listGet(ctx context.Context, src ListSource, vrf, etag, modified string) (*
 		if errors.As(err, &ue) {
 			err = ue.Err
 		}
+		if errors.Is(err, io.EOF) {
+			err = errors.New("the server closed the connection without an answer")
+		}
 		return nil, err
 	}
 	defer resp.Body.Close()
