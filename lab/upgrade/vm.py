@@ -153,7 +153,7 @@ def main():
     before = "be signed" not in out and "No upgrade key" not in out
     print("  ----  the old image is %s signed images" % ("from before" if before else "of a release with"), flush=True)
     if not before:
-        vm.cli("software authenticity key add " + key.public)
+        vm.cli("install key add " + key.public)
     out = vm.cli("install http://10.0.2.2:8000/new.upg")
     check("install from a URL, signed", "Installed. Version test-2" in out, out)
     out = vm.cli("show boot")
@@ -171,7 +171,7 @@ def main():
 
     print("== signatures ==", flush=True)
     vm.cli("delete flash:new.upg")
-    out = vm.cli("software authenticity key add " + key.public, "show software authenticity")
+    out = vm.cli("install key add " + key.public, "show software authenticity")
     check("a key can be trusted", "must be signed" in out and key.id + "  trusted   operator" in out, out)
     for name, want in (("unsigned", "the image is not signed"), ("foreign", "signed with key %s, which this router does not trust" % stranger.id),
                        ("changed", "the image was changed after it was signed"), ("older", "before the running one"), ("cut", "damaged")):
@@ -230,7 +230,7 @@ def main():
     check("with the configuration as it was last saved", "hostname latest" in out, out)
 
     print("== overrides ==", flush=True)
-    out = vm.cli("delete flash:again.upg", "software authenticity key revoke " + key.id, "install http://10.0.2.2:8000/new.upg unverified", "delete flash:new.upg")
+    out = vm.cli("delete flash:again.upg", "install key revoke " + key.id, "install http://10.0.2.2:8000/new.upg unverified", "delete flash:new.upg")
     check("a revoked key is refused even then", "is revoked" in out and "Installed" not in out, out)
     out = vm.cli("install http://10.0.2.2:8000/unsigned.upg unverified")
     check("an unsigned image installs when told to", "WARNING" in out and "Installed. Version unsigned" in out, out)

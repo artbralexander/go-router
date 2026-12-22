@@ -189,7 +189,7 @@ def install_run(medium, fw, disk):
     print("  -- upgrade", flush=True)
     vm.wait(run + ": the management address", "bgprouter cli -c 'configure terminal' -c 'interface GigabitEthernet0/0/0' "
             "-c 'ip address dhcp' -c end -c 'write memory'; ip -4 addr show eth0", "10.0.2.15")
-    out = vm.cli("software authenticity key add " + KEY.public, "install http://10.0.2.2:8000/unsigned.upg", "delete flash:unsigned.upg")
+    out = vm.cli("install key add " + KEY.public, "install http://10.0.2.2:8000/unsigned.upg", "delete flash:unsigned.upg")
     check(run + ": an unsigned package is refused", "the image is not signed" in out and "Installed" not in out, out)
     out = vm.cli("install http://10.0.2.2:8000/upgraded.upg")
     check(run + ": install the upgrade package", "Installed. Version upgraded" in out, out)

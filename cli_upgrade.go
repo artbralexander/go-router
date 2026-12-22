@@ -186,12 +186,6 @@ func systemCommands() []*cliNode {
 	}
 	const unverified, older = "Install even without a signature by a trusted key", "Install even if it is older than the running image"
 	return []*cliNode{
-		kw("software", "Software authenticity",
-			kw("authenticity", "Keys that sign system images",
-				kw("key", "Trusted upgrade keys",
-					kw("add", "Trust a public key", param("WORD", "Base64 line of the public key's PEM file").do(key("add", "key"))),
-					kw("revoke", "Refuse a key from now on", param("WORD", "Key ID").do(key("revoke", "id"))),
-					kw("delete", "Forget a key added on this router", param("WORD", "Key ID").do(key("delete", "id")))))),
 		kw("dir", "List files", dir("flash:"), dir("usb:"), dir("cdrom:")).
 			do(func(c *cliCtx, _ []string) error { return c.dirFiles("flash:") }),
 		kw("verify", "Check a system image",
@@ -200,6 +194,11 @@ func systemCommands() []*cliNode {
 			kw("previous", "Go back to the version that ran before").do(func(c *cliCtx, _ []string) error {
 				return c.systemPost("/api/system/boot-previous", nil)
 			}),
+			// under "install", not "software" as "show" has it: that would make "s" ambiguous
+			kw("key", "Keys that sign system images",
+				kw("add", "Trust a public key", param("WORD", "Base64 line of the public key's PEM file").do(key("add", "key"))),
+				kw("revoke", "Refuse a key from now on", param("WORD", "Key ID").do(key("revoke", "id"))),
+				kw("delete", "Forget a key added on this router", param("WORD", "Key ID").do(key("delete", "id")))),
 			param("WORD", "flash:NAME, usb:NAME, cdrom:NAME, http(s)://... or a path",
 				kw("unverified", unverified, kw("older", older).do(inst(true, true))).do(inst(true, false)),
 				kw("older", older, kw("unverified", unverified).do(inst(true, true))).do(inst(false, true)),
