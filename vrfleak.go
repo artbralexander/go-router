@@ -79,7 +79,7 @@ func fmtRT(rt uint64) string {
 
 // leakable reports whether a route of the source table may be passed on.
 func leakable(r Route) bool {
-	return r.Proto != "leak" && r.LeakFrom == "" && r.Encap == "" && len(r.Labels) == 0 && r.VNI == 0 && !r.wgPeer.IsValid()
+	return r.Proto != "leak" && r.Proto != protoPPPoE && r.LeakFrom == "" && r.Encap == "" && len(r.Labels) == 0 && r.VNI == 0 && !r.wgPeer.IsValid()
 }
 
 // leakRoute builds the importer's route from a source route; nil when its next

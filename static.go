@@ -587,8 +587,8 @@ func (m *MainRIB) resolvesWithout(a netip.Addr, self netip.Prefix) bool {
 			if err != nil || q == self {
 				continue
 			}
-			if e := m.table[q]; e != nil && e.sel != nil && e.sel.Proto != "bgp" {
-				r = e.sel
+			if e := m.table[q]; e != nil {
+				r = e.resolving()
 			}
 		}
 		if r == nil || r.Type != "" {

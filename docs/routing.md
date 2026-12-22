@@ -40,6 +40,9 @@ Each routing table (the default one and one per VRF) has a `MainRIB` ([rib.go](.
   addresses but never programs them itself.
 - **Redistribution** works on what is selected in the RIB. For example, `redistribute ospf`
   in BGP originates the OSPF routes that won the RIB.
+- **A PPPoE client's default route** (`ppp default-route`) is a candidate of protocol
+  `pppoe`, distance 19, while the session is up. It forwards and does nothing else: see
+  [home-router.md](home-router.md#pppoe).
 - **`no fib-install`** keeps all of this but writes nothing to the kernel. Use it for
   route servers, or for testing on a workstation.
 

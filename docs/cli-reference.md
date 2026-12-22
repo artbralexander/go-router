@@ -132,6 +132,7 @@ from the `linux` shell:
 | `show ip route summary` | Summary of all routes |
 | `show ip route connected` | Connected routes |
 | `show ip route static` | Static routes |
+| `show ip route pppoe` | Default routes of PPPoE clients (`P`; `show ipv6 route pppoe` too) |
 | `show ip route bgp` | Bgp routes |
 | `show ip route ospf` | Ospf routes |
 | `show ip route isis` | Isis routes |

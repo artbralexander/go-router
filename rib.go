@@ -165,6 +165,8 @@ type ribEntry struct {
 	cands []*Route // one per protocol
 	sel   *Route
 	inst  *Route
+	// resolves: next hops could be looked up through sel (pppoe_route.go)
+	resolves bool
 }
 
 func newMainRIB(fib FIB) *MainRIB {
@@ -334,15 +336,12 @@ func (m *MainRIB) setSelected(e *ribEntry, p netip.Prefix, best *Route) {
 	}
 }
 
-// reselect picks the best route for p and syncs the FIB. Caller holds mu.
-func (m *MainRIB) reselect(p netip.Prefix) bool {
-	e := m.table[p]
-	if e == nil {
-		return false
-	}
+// bestOf returns the best usable candidate that is not of protocol except. Caller
+// holds mu.
+func (m *MainRIB) bestOf(e *ribEntry, except string) *Route {
 	var best *Route
 	for _, r := range e.cands {
-		if !m.usable(r) {
+		if r.Proto == except || !m.usable(r) {
 			continue // its next hop is unreachable: the next candidate takes over
 		}
 		if best == nil || r.Distance < best.Distance ||
@@ -351,18 +350,31 @@ func (m *MainRIB) reselect(p netip.Prefix) bool {
 			best = r
 		}
 	}
+	return best
+}
+
+// reselect picks the best route for p and syncs the FIB. Caller holds mu.
+func (m *MainRIB) reselect(p netip.Prefix) bool {
+	e := m.table[p]
+	if e == nil {
+		return false
+	}
+	best := m.bestOf(e, "")
 	old := e.sel
+	resolved := e.resolves
 	m.setSelected(e, p, best)
 	changed := !(best == nil && old == nil) && (best == nil || !best.same(old))
 	m.syncFIB(e, p, best)
 	if len(e.cands) == 0 && e.inst == nil {
 		delete(m.table, p)
 	}
-	if changed && ((old != nil && old.Proto != "bgp") || (best != nil && best.Proto != "bgp")) {
+	e.resolves = e.resolving() != nil
+	flipped := resolved != e.resolves
+	if changed && (resolved || e.resolves) || flipped {
 		m.resGen++
 		m.resyncDeps(p)
 	}
-	return changed
+	return changed || flipped
 }
 
 // connectedFIB is a FIB that also wants the subnets of interfaces, which the
@@ -386,7 +398,7 @@ func (m *MainRIB) syncFIB(e *ribEntry, p netip.Prefix, best *Route) {
 		if want.Ifindex == 0 || m.wgIndex != want.Ifindex || !want.wgPeer.IsValid() || m.wgAllowed[p] != want.wgPeer {
 			want = nil
 		}
-	} else if want != nil && (want.Proto == "connected" || !want.NextHop.IsValid() && !((want.Proto == "static" || want.Proto == "leak") && (want.Ifindex != 0 || want.Type != ""))) {
+	} else if want != nil && (want.Proto == "connected" || !want.NextHop.IsValid() && !((want.Proto == "static" || want.Proto == "leak" || want.Proto == "wan" || want.Proto == protoPPPoE) && (want.Ifindex != 0 || want.Type != ""))) {
 		want = nil
 	}
 	if want != nil && want.needsResolve() {
@@ -618,8 +630,10 @@ func (m *MainRIB) lookupIGP(a netip.Addr) (*Route, bool) {
 		if err != nil {
 			continue
 		}
-		if e := m.table[p]; e != nil && e.sel != nil && e.sel.Proto != "bgp" {
-			return e.sel, true
+		if e := m.table[p]; e != nil {
+			if r := e.resolving(); r != nil {
+				return r, true
+			}
 		}
 	}
 	return nil, false
@@ -639,7 +653,7 @@ func (m *MainRIB) resolveHop(a netip.Addr, depth int) resolved {
 			default:
 				out.fec, out.metric = r.Prefix, r.Metric
 				for _, pa := range r.paths() {
-					if r.Proto == "static" && !pa.Addr.IsValid() && pa.Ifindex != 0 {
+					if (r.Proto == "static" || r.Proto == protoPPPoE) && !pa.Addr.IsValid() && pa.Ifindex != 0 {
 						// a destination routed to an interface is itself the neighbor there
 						out.paths = append(out.paths, PathNH{Addr: a, Ifindex: pa.Ifindex})
 					} else if pa.Addr.IsValid() && pa.Ifindex == 0 && !pa.Addr.IsLinkLocalUnicast() {

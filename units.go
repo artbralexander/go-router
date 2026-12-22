@@ -1034,7 +1034,7 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 				}
 				return &entries[i]
 			}
-			add(&unit{name: uname, class: classResource, deps: vrfUnits,
+			add(&unit{name: uname, class: classResource, deps: pppoeUnitDeps(name, old, target),
 				spec: func(c *Config) any {
 					p := find(c)
 					if p == nil {
@@ -1048,12 +1048,16 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 					}{p, p.MTU, p.poolAddrs}
 				},
 				start: func(c *Config) error {
-					workers, stop, err := startPPPoE(r.ctx, []PPPoEConfig{*find(c)})
+					p := *find(c)
+					p.pppdDefault = c.InstallRoutes != nil && !*c.InstallRoutes
+					workers, stop, err := startPPPoE(r.ctx, []PPPoEConfig{p})
 					if err != nil {
 						return r.optional("pppoe", err)
 					}
 					r.setService(func() { r.st.pppoe[name] = workers; r.collectPPPoE() })
+					withdraw := r.followPPPDefault(p) // pppoe_route.go
 					r.onStop(uname, func() {
+						withdraw()
 						stop()
 						r.setService(func() { delete(r.st.pppoe, name); r.collectPPPoE() })
 					})

@@ -25,11 +25,12 @@ var routeCodes = map[string]string{
 	"leak": "V", // routing: leaked from another VRF on this router (vrfleak.go)
 
 	"dhcp6-pd": "D", // DHCP area: a delegated prefix (dhcp6_route.go)
+	protoPPPoE: "P", // home-router area: a PPPoE client's default route (pppoe_route.go)
 	"nhrp":     "H", // tunnels area: an NHRP shortcut (nhrp.go)
 }
 
 const routeLegend = `Codes: K - kernel route, C - connected, S - static, D - DHCP,
-       B - BGP, O - OSPF, i - IS-IS, V - leaked from a VRF,
+       B - BGP, O - OSPF, i - IS-IS, V - leaked from a VRF, P - PPPoE,
        > - selected route, * - FIB route, r - rejected route
 `
 
@@ -103,7 +104,7 @@ func (c *cliCtx) routeLine(e RIBEntry) string {
 		}
 		return fmt.Sprintf("%s %s [%d/%d] is directly connected, %s%s, %s", routeFlags(e), e.Prefix, e.Distance, e.Metric, staticDiscard[e.Type], leak, age)
 	}
-	if e.Proto == "connected" || e.Proto == "static" && !e.NextHop.IsValid() && len(e.Alt) == 0 {
+	if e.Proto == "connected" || (e.Proto == "static" || e.Proto == protoPPPoE) && !e.NextHop.IsValid() && len(e.Alt) == 0 {
 		return fmt.Sprintf("%s %s is directly connected, %s, %s", routeFlags(e), e.Prefix, orDash(e.Iface), age)
 	}
 	via := "unknown"
@@ -177,7 +178,11 @@ func (c *cliCtx) showRoutes(fam, proto string) error {
 	gw := "Gateway of last resort is not set"
 	for _, e := range es {
 		if e.Prefix.Bits() == 0 && e.Selected {
-			gw = fmt.Sprintf("Gateway of last resort is %s to network %s", e.NextHop, e.Prefix)
+			nh := e.NextHop
+			if !nh.IsValid() { // out of an interface, or discarded: 0.0.0.0, as on IOS
+				nh = e.Prefix.Addr()
+			}
+			gw = fmt.Sprintf("Gateway of last resort is %s to network %s", nh, e.Prefix)
 		}
 	}
 	fmt.Fprintln(c.out, gw)
@@ -235,7 +240,7 @@ func (c *cliCtx) showRouteDetail(fam, arg string) error {
 		}
 		if e.Type != "" {
 			fmt.Fprintf(c.out, "  %s directly connected, %s\n\n", fib, staticDiscard[e.Type])
-		} else if e.Proto == "connected" || e.Proto == "static" && !e.NextHop.IsValid() {
+		} else if e.Proto == "connected" || (e.Proto == "static" || e.Proto == protoPPPoE) && !e.NextHop.IsValid() {
 			fmt.Fprintf(c.out, "  %s directly connected, %s\n\n", fib, orDash(e.Iface))
 		} else {
 			fmt.Fprintf(c.out, "  %s %s, via %s\n\n", fib, e.NextHop, orDash(e.Iface))

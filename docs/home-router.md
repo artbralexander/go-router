@@ -57,21 +57,40 @@ a different prefix after redial. To number subscriber LANs, add a separate
 [DHCPv6-PD pool](configuration.md#dhcpv6-prefix-delegation-over-pppoe).
 
 Enable IPv6 on the host and allow ICMPv6. On a forwarding client, bgprouter
-sets `accept_ra=2` and `accept_ra_defrtr=0` on the dial interface so pppd
-controls the default route. In containers with read-only sysctls, set
+sets `accept_ra=2` and `accept_ra_defrtr=0` on the dial interface so the
+router controls the default route. In containers with read-only sysctls, set
 `net.ipv6.conf.default.accept_ra=2` and
 `net.ipv6.conf.default.accept_ra_defrtr=0` at startup so new PPP links
 inherit them. Check `ip -6 addr show dev dial0` and `ip -6 route`.
 
-The client can request a kernel default route from pppd, which leaves an
-existing default route in place.
+`ppp default-route` gives the routing table of the session (the global one, or the VRF of
+the dial interface) an IPv4 default route while IPCP is up, and with `ppp ipv6` an IPv6
+one while IPv6CP is up:
+
+- It is a candidate in the RIB like any other: protocol `pppoe`, distance 19, code `P` in
+  `show ip route [vrf NAME]` and `show ipv6 route`. It beats defaults from eBGP, OSPF,
+  IS-IS, DHCP and iBGP and those [leaked from another VRF](vrf-vpn.md#local-route-leaking).
+  A static default with a distance below 19 (1 unless given) wins; one above 19 is a
+  backup for when the session is down.
+- It goes when the session ends, within about a second, and comes back after the redial.
+- For an interface that is a [multi-WAN](multi-wan.md) uplink with a next hop for the
+  family, multi-WAN installs the default instead.
+- A kernel default route the router did not install (by the system's DHCP client, say) is
+  left in place: the log says `PPPoE default route not installed`, and the session's
+  default follows once the other is gone.
+- It only forwards. `redistribute` has no keyword for it, it is not leaked to other VRFs,
+  `default-information originate` does not take it as a reason (use `always`), and alone it
+  does not make a BGP or static next hop, or a `track ... ip route` other than the default
+  itself, reachable. For those, use a static default out of the session:
+  `ip route 0.0.0.0 0.0.0.0 pppoe0`, with `no ppp default-route`.
+- With `no fib-install` the router writes no routes, so pppd installs the default itself.
+
 For a named session VRF, pppd 2.5.1 runs a generated net-pre-up script
-before address negotiation on every connection. The client uses ip-up
-and ipv6-up scripts for requested defaults in that VRF. The scripts
-replace the corresponding system hooks and need an executable temporary
+before address negotiation on every connection. The script
+replaces the corresponding system hook and needs an executable temporary
 directory. Subscriber PD routes and the client's discard route also use
 the session VRF. Discovery stays on the specified Ethernet or VLAN port.
-PPP routes are managed outside the router RIB. Configure forwarding, firewall
+Apart from the default, PPP routes are managed outside the router RIB. Configure forwarding, firewall
 and NAT separately as needed. Use the client's PPP device for egress rules.
 A full configuration reload stops the helpers and drops their sessions.
 Exited helpers restart after five seconds.
