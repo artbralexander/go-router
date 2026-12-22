@@ -95,7 +95,10 @@ lease_file /tmp/udhcpd.leases
 pidfile /tmp/udhcpd.pid
 X
 : >/tmp/udhcpd.leases
-ip netns exec s1 udhcpd -f /tmp/udhcpd.conf >/tmp/udhcpd.log 2>&1 &
+# the VM image has the server only as an applet of busybox-extras
+dhcpd=udhcpd
+command -v udhcpd >/dev/null || dhcpd="busybox-extras udhcpd"
+ip netns exec s1 $dhcpd -f /tmp/udhcpd.conf >/tmp/udhcpd.log 2>&1 &
 udhcpd=$!
 
 cat >/tmp/r.conf <<'X'
@@ -291,6 +294,7 @@ check "h4 works on p5" ping4 h4 10.10.0.1
 check "the binding moved" has "show ip source binding" "$h4a .*p5"
 
 echo "== an external DHCP server behind a trusted port, a client behind a trunk =="
+check "the server runs" kill -0 $udhcpd
 conf "ip dhcp snooping vlan 20"
 check_not "untrusted, the server is not heard" lease h5 eth0.20
 conf "interface p6" " ip dhcp snooping trust"
