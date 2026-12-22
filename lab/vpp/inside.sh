@@ -204,15 +204,15 @@ i=0; until vtysh --vty_socket /run/peer -c "configure terminal" -c "interface et
   -c "interface gre1" -c "ip ospf network point-to-point" -c "ip ospf cost 1000" -c "router ospf" -c "network 10.110.0.0/30 area 0" >/dev/null 2>&1 || [ $i -ge 20 ]; do sleep 0.5; i=$((i+1)); done
 
 # BIRD beside host1: OSPFv3 with an IPv4 (instance 64) and an IPv6 address family,
-# announcing 10.98.9.1 and 2001:db8:98:9::1
-ip netns exec host1 sh -c 'ip addr add 10.98.9.1/32 dev lo; ip -6 addr add 2001:db8:98:9::1/128 dev lo'
+# announcing 10.98.9.1 and 2001:db8:98:9::1 (on a dummy: BIRD ignores lo)
+ip netns exec host1 sh -c 'ip link add dum0 type dummy; ip link set dum0 up; ip addr add 10.98.9.1/32 dev dum0; ip -6 addr add 2001:db8:98:9::1/128 dev dum0 nodad'
 ip netns exec peer ip route add 10.98.9.1/32 via 10.91.2.1
 cat >/tmp/bird.conf <<'BIRD'
 log "/tmp/bird.log" all;
 router id 10.98.9.1;
 protocol device {}
-protocol ospf v3 o4 { ipv4 { import all; export none; }; area 0 { interface "eth0" instance 64 { hello 2; dead 8; }; interface "lo" instance 64 { stub; }; }; }
-protocol ospf v3 o6 { ipv6 { import all; export none; }; area 0 { interface "eth0" { hello 2; dead 8; }; interface "lo" { stub; }; }; }
+protocol ospf v3 o4 { ipv4 { import all; export none; }; area 0 { interface "eth0" instance 64 { hello 2; dead 8; }; interface "dum0" instance 64 { stub; }; }; }
+protocol ospf v3 o6 { ipv6 { import all; export none; }; area 0 { interface "eth0" { hello 2; dead 8; }; interface "dum0" { stub; }; }; }
 BIRD
 ip netns exec host1 bird -c /tmp/bird.conf -s /run/bird1.ctl -P /run/bird1.pid
 
