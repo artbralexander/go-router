@@ -100,3 +100,23 @@ func (c *cliCtx) showOSPF6Database() error {
 	}
 	return nil
 }
+
+// ospf6ShowNodes are the commands under "show ipv6 ospf [vrf NAME]".
+func ospf6ShowNodes() []*cliNode {
+	return []*cliNode{
+		kw("neighbor", "Neighbor list").do(func(c *cliCtx, _ []string) error { return c.showOSPF6Neighbors() }),
+		kw("interface", "Interface information").do(func(c *cliCtx, _ []string) error { return c.showOSPF6Interfaces() }),
+		kw("database", "Database summary").do(func(c *cliCtx, _ []string) error { return c.showOSPF6Database() }),
+		kw("route", "OSPFv3 routing table").do(func(c *cliCtx, _ []string) error { return c.showRoutes("ipv6", "ospf6") }),
+	}
+}
+
+// ospfShowNodes are the commands under "show ip ospf [vrf NAME]".
+func ospfShowNodes() []*cliNode {
+	return []*cliNode{
+		kw("neighbor", "Neighbor list").do(func(c *cliCtx, _ []string) error { return c.showOSPFNeighbors() }),
+		kw("interface", "Interface information").do(func(c *cliCtx, _ []string) error { return c.showOSPFInterfaces() }),
+		kw("database", "Database summary").do(func(c *cliCtx, _ []string) error { return c.showOSPFDatabase() }),
+		kw("route", "OSPF routing table").do(func(c *cliCtx, _ []string) error { return c.showRoutes("ipv4", "ospf") }),
+	}
+}

@@ -1,0 +1,29 @@
+name: ivrflab
+x-frr: &frr
+  image: quay.io/frrouting/frr:10.2.1
+  privileged: true
+  entrypoint: ["/bin/sh", "/setup.sh", "frr"]
+  command: []
+  sysctls: ["net.ipv4.ip_forward=1", "net.ipv4.conf.all.rp_filter=0", "net.ipv4.conf.default.rp_filter=0", "net.ipv6.conf.all.disable_ipv6=0", "net.ipv6.conf.all.forwarding=1"]
+services:
+  go:
+    image: bgplab-gorouter
+    container_name: ivrf-go
+    cap_add: [NET_ADMIN, NET_RAW, SYS_ADMIN]
+    sysctls: ["net.ipv4.ip_forward=1", "net.ipv4.conf.all.rp_filter=0", "net.ipv4.conf.default.rp_filter=0", "net.ipv6.conf.all.disable_ipv6=0", "net.ipv6.conf.all.forwarding=1", "net.ipv6.conf.all.keep_addr_on_down=1"]
+    entrypoint: ["/bin/sh", "/setup.sh", "go"]
+    volumes: ["./setup.sh:/setup.sh:ro", "./go.cfg:/etc/bgprouter/config.cfg:ro"]
+    networks: {core: {ipv4_address: "10.88.1.2"}, cust: {ipv4_address: "10.88.2.2"}}
+  core:
+    <<: *frr
+    container_name: ivrf-core
+    volumes: ["./setup.sh:/setup.sh:ro", "./daemons:/etc/frr/daemons", "./core.conf:/etc/frr/frr.conf", "../vtysh.conf:/etc/frr/vtysh.conf"]
+    networks: {core: {ipv4_address: "10.88.1.3"}}
+  ce:
+    <<: *frr
+    container_name: ivrf-ce
+    volumes: ["./setup.sh:/setup.sh:ro", "./daemons:/etc/frr/daemons", "./ce.conf:/etc/frr/frr.conf", "../vtysh.conf:/etc/frr/vtysh.conf"]
+    networks: {cust: {ipv4_address: "10.88.2.3"}}
+networks:
+  core: {enable_ipv6: true, ipam: {config: [{subnet: "10.88.1.0/24"}, {subnet: "fd00:88:1::/64"}]}}
+  cust: {enable_ipv6: true, ipam: {config: [{subnet: "10.88.2.0/24"}, {subnet: "fd00:88:2::/64"}]}}

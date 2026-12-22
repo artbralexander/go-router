@@ -153,7 +153,7 @@ Every word can be abbreviated as long as it stays unique (`sh ip ro`). Output fi
 | BGP | `show ip bgp [vrf NAME] [PREFIX \| summary \| neighbors [ADDR [routes \| received-routes \| advertised-routes]]]`, `show bgp summary`, `show bgp ipv4\|ipv6 unicast\|vpn ...`, `show bgp l2vpn evpn`, `show bgp vrf NAME [summary \| ipv4 unicast \| ipv6 unicast]` |
 | Policy | `show route-map [NAME]`, `show ip prefix-list [NAME]`, `show ipv6 prefix-list`, `show bgp community-list`, `large-community-list`, `extcommunity-list`, `as-path-access-list` |
 | VRFs | `show vrf [detail]` |
-| IGPs | `show ip ospf [neighbor \| interface \| database \| route]`, `show isis neighbors \| database \| route` |
+| IGPs | `show ip ospf [vrf NAME] [neighbor \| interface \| database \| route]`, `show isis [vrf NAME] neighbors \| database \| route` |
 | EVPN | `show evpn vni`, `show evpn mac [vni all]` |
 | Services | `show ip dhcp binding`, `show ip dhcp pool`, `show ip dhcp server statistics`, `show ip dhcp relay`, `show ipv6 ra`, `show wan`, `show dns`, `show dns cache`, `show hosts`, `show ip ddns update`, `show firewall` |
 | Layer 2 | `show vlan [brief]`, `show spanning-tree`, `show mac address-table`, `show etherchannel [summary]`, `show lldp neighbors [detail]`, `show port-security` |
@@ -425,6 +425,17 @@ lists (`bridge.sh`). It ends with `FIREWALL VM DONE passed=N failed=M`.
 docker build -t bgplab-gorouter . && bash lab/firewall/verify.sh   # in your private daemon
 bash lab/firewall/vm.sh                                            # in your private daemon
 ```
+
+## IGP-in-VRF lab
+
+`bash lab/igpvrf/verify.sh` (about 3 minutes, in your private Docker daemon after the lab
+image is built) runs go-router between two FRR routers: `core` in the default table and
+`ce` in VRF `red`, with OSPF, OSPFv3 and IS-IS on both links and the same loopbacks on
+both FRR routers. It checks that each instance sees only its own neighbor, that each copy
+of an overlapping prefix lands in its own kernel table, traffic in both tables,
+redistribution into the VRF's BGP and to the CE only, and that removing and adding the
+VRF's OSPF instance leaves the default instance's adjacency and routes alone. `KEEP=1`
+leaves the lab up.
 
 ## VRF access lab
 
@@ -1108,6 +1119,9 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | Labels are exchanged but traffic is dropped | `ip -f mpls route`; `/proc/sys/net/mpls/conf/IF/input` must be 1; a kernel without MPLS logs `kernel MPLS routing not available`. |
 | Small pings pass across the core, large transfers stall | MTU: each label adds 4 bytes. Set `mtu` on both ends of every core link ([MTU](configuration.md#mtu-and-jumbo-frames)) and check with `ping -M do -s 1472` from a customer host. |
 | `cannot set interface MTU` in the log | The driver or a parent device does not allow the size. `ip -d link show IF` lists `maxmtu`; the parent of a VLAN device must be at least as large. |
+| An OSPF, OSPFv3 or IS-IS instance in a VRF (`router ospf N vrf NAME`) has no neighbor | `show ip ospf vrf NAME interface` (`show ipv6 ospf vrf NAME interface`, `show isis vrf NAME interface`) must list the interface; `ip -o link show IF` must say `master NAME`; the log line `interface not ready, will retry` with `vrf=NAME` names the interface it waits for | The instance only opens interfaces enslaved to its VRF: the interface needs `vrf forwarding NAME`. If the interface is listed in `show ip ospf interface` instead, its lines went to the default instance (next row). |
+| Log at start: `interface of the default instance is in a vrf: its routes go to the default table` | `show running-config`: the interface has `vrf forwarding NAME` and `ip ospf N area A`, and there is no `router ospf N vrf NAME` | A configuration from before VRF instances: the default instance runs on a VRF member, as it always did, and its routes go to the default table. Add `router ospf N vrf NAME` (or `ipv6 router ospf N vrf NAME`, `router isis TAG vrf NAME`) to move the interface into the VRF's instance. |
+| A VRF instance's routes are in `show ip route vrf NAME` but the far PE never gets them | `show ip bgp vrf NAME`: they need `redistribute ospf` (or `ospf6`, `isis`) under `address-family ipv4 vrf NAME` | The VRF's BGP only exports what it originates or learns from CEs. |
 | OSPF over an `ip unnumbered` link: no neighbor at all, though `monitor capture` shows hellos arriving | `cat /proc/sys/net/ipv4/conf/IF/rp_filter` and `.../all/rp_filter` | Reverse-path filtering drops packets from the neighbor's address, which is on no subnet of the link, until a route back exists: strict mode (1) always, loose mode (2) when no route covers it (no default route). The VM image sets 0 everywhere; on another host set both to 0 before starting bgprouter, and the same on a Linux neighbor. Also check that `ip verify unicast ... rx` is not configured on the interface. |
 | OSPF over an `ip unnumbered` link: neighbor Full but no traffic | `ip route show PREFIX` must show `via NEIGHBOR dev IF onlink`; `ip neigh show dev IF` must show the neighbor's address `REACHABLE`, not `FAILED`; `show ip ospf interface` must say `Interface is unnumbered` | Without `onlink` the interface was not seen as unnumbered: it must have no IPv4 address but the borrowed /32. A `FAILED` neighbor entry means the other end does not answer ARP from an address on no shared subnet: turn `rp_filter` off there (see the row above), and on IOS check `ip unnumbered` on its side. Both ends must run point-to-point. |
 | OSPF neighbor stuck with `dbd mtu mismatch` | The two ends of the link have different MTUs (`ours=` is the MTU the router uses now, `theirs=` the neighbor's). Set the same `mtu` on both. On the Cisco side OSPF uses `ip mtu`, which can differ from `mtu`. Where they must differ (a configuration from VyOS or FRR with `mtu-ignore`), set `ip ospf mtu-ignore` / `ipv6 ospf mtu-ignore` on the interface: one end is enough, because the router then advertises MTU 0. After an `mtu` change the log shows `interface MTU changed` within 2 seconds; before this release OSPF kept the MTU it started with until the interface left OSPF and came back. |
