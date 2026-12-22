@@ -217,6 +217,19 @@ func TestMembershipOfAShutInterface(t *testing.T) {
 	}
 }
 
+// A restart that kept the VRF finds the interface in place: its addresses are not touched.
+func TestMembershipKeptOverARestart(t *testing.T) {
+	f := &fakeMember{names: map[int]string{7: "red"}, masters: map[string]string{"eth1": "red"},
+		address: map[string][]netip.Prefix{"eth1": pfxs("2001:db8:1::1/64")}}
+	r := memberRouter(f)
+	if err := r.applyIfaces(memberConfig(t, "interface eth1\n vrf forwarding red\n ipv6 address 2001:db8:1::1/64\n")); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.take(); !reflect.DeepEqual(got, []string{"eth1 into [red] up"}) {
+		t.Errorf("did %q", got)
+	}
+}
+
 // An unchanged configuration still repairs drift, once.
 func TestReconcileRepairsDrift(t *testing.T) {
 	var ran []string

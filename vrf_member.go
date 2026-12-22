@@ -92,6 +92,10 @@ func (r *Router) ifaceDrift(c *Config) string {
 // one that was set by hand, and none at all with addr_gen_mode none.
 func (r *Router) moveMember(dp vrfDataplane, name string, idx int, addrs []string, up bool) error {
 	ops := r.st.member
+	if idx != 0 && r.st.vrfIdx[ops.master(name)] == idx {
+		// already there (kept over a graceful restart): leave its addresses alone
+		return dp.Enslave(name, idx, up)
+	}
 	present := ops.addrs(name)
 	down := !ops.up(name)
 	for _, a := range addrs {
