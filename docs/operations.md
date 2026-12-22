@@ -158,7 +158,7 @@ Every word can be abbreviated as long as it stays unique (`sh ip ro`). Output fi
 | IGPs | `show ip ospf [vrf NAME] [neighbor \| interface \| database \| route]`, `show isis [vrf NAME] neighbors \| database \| route` |
 | EVPN | `show evpn vni`, `show evpn mac [vni all]` |
 | Services | `show ip dhcp binding`, `show ip dhcp pool`, `show ip dhcp server statistics`, `show ip dhcp relay`, `show ipv6 ra`, `show wan`, `show dns`, `show dns cache`, `show hosts`, `show ip ddns update`, `show firewall` |
-| Layer 2 | `show vlan [brief]`, `show spanning-tree`, `show mac address-table`, `show etherchannel [summary]`, `show lldp neighbors [detail]`, `show port-security` |
+| Layer 2 | `show vlan [brief]`, `show spanning-tree`, `show mac address-table`, `show etherchannel [summary]`, `show lldp neighbors [detail]`, `show port-security`, `show first-hop-security`, `show ip dhcp snooping binding` |
 | BFD | `show bfd peers [brief \| counters]` |
 | MPLS | `show mpls ldp neighbor \| discovery \| bindings`, `show mpls forwarding-table`, `show mpls interfaces`, `show mpls label range`, `show mpls forwarding backend \| statistics`, `show mpls acceleration [errors]` |
 | Multicast | `show ip pim neighbor \| interface \| rp mapping`, `show ip mroute`, `show ip igmp groups \| interface` |
@@ -1382,6 +1382,14 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | `port-security violation interface=IF address=MAC frames=N` (WARN) | `violation restrict`: frames from addresses beyond the maximum are dropped and counted. Raise `switchport port-security maximum` if the addresses are legitimate (a phone with a PC behind it needs 2). |
 | `port security not enforced` (WARN), `show port-security` starts with `% Port security is not enforced` | The table `bridge bgprouter_portsec` could not be loaded; usually the kernel has no nftables bridge family (`CONFIG_NF_TABLES_BRIDGE`, missing in Docker Desktop's WSL2 kernel). Frames are not limited. |
 | A device behind a secure port stops working after another was plugged in | The learned addresses do not age: the first ones stay until the link drops or `clear port-security dynamic interface IF`. |
+| `lan guard: frame dropped reason="..." interface=IF mac=MAC address=A frames=N` (WARN) | A guard of [lan-guard.md](lan-guard.md) refused frames of that host. An attack, or a legitimate host the guard does not know: see the next rows. Once a minute per host and reason. |
+| A host with a fixed address lost its connection after `ip arp inspection` or `ip verify source` was turned on | It has no binding. `show first-hop-security violations` lists it: add `ip source binding`, or trust the port. Use `first-hop-security monitor vlan N` to find such hosts before anything is dropped. |
+| No client gets an address after `ip dhcp snooping vlan N` | The port toward the DHCP server (or the switch in front of it) is not trusted: `DHCP server message on an untrusted port` in `show ip dhcp snooping statistics`. Add `ip dhcp snooping trust` there. Clients behind another switch or relay that adds option 82 need `ip dhcp snooping information option allow-untrusted`. |
+| A host that moved to another port has no IPv4 | `ip verify source` binds the address to the port: the host needs a DHCP exchange there (reconnect it, or renew), a static binding needs the new interface. |
+| IPv6 stopped for a device after its network card was replaced | ND inspection keeps its address for the old MAC address while the old port has a link, up to 24 hours: `clear ipv6 neighbors binding X:X::X`. |
+| `lan guard not enforced` (WARN), show commands start with `% Not (fully) enforced` | The kernel refused the eBPF program, a map or its attachment; the text says which. Frames are not checked. |
+| `lan guard: the port holds as many IPv6 addresses as it may` (WARN) | A host uses very many addresses (or floods claims). Raise `limit address-count` in an `ipv6 nd inspection policy` if it is legitimate, such as a hypervisor. |
+| `lan guard: a host claims an address of this router` (WARN) | A host answers for the router's own IPv6 address: an attack or a duplicate address. The claim is refused under ND inspection. |
 | `kron: occurrence failed` (WARN, with the last line of output) | A scheduled command reported an error or ran over 5 minutes. `show kron schedule detail` has the output; run the commands by hand with `bgprouter cli -c "..."` to see them. |
 | `CLI session refused: session-limit reached` (WARN) | `line vty` / `session-limit` is reached: `show users`, `clear line vty N`. root (console, API socket) is never refused. |
 | `web UI: too many failed logins, source blocked` (WARN) | A source passed `login block-for`'s attempts (or 5 a minute). `show login` lists blocked addresses and how long they wait. |

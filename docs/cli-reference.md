@@ -102,6 +102,25 @@ from the `linux` shell:
 | `show port-security interface WORD` | One port: status (secure-up, secure-down, secure-shutdown), mode, maximum, addresses, last violating source, violation count |
 | `show port-security address` | The secure MAC addresses, configured or learned, per port |
 | `clear port-security all\|dynamic [interface WORD]` | Forget learned secure addresses and bring err-disabled ports back up |
+| `show ip dhcp snooping` | DHCP snooping: VLANs, checks, ports with trust and rate limit ([lan-guard.md](lan-guard.md)) |
+| `show ip dhcp snooping binding` | Learned IPv4 bindings: address, MAC, lease, VLAN, port |
+| `show ip dhcp snooping binding interface WORD` | Those of one port |
+| `show ip dhcp snooping statistics` | Refused and accepted DHCP messages per port and reason |
+| `show ip source binding` | IPv4 bindings, static ones included |
+| `show ip source binding interface WORD` | Those of one port |
+| `show ip arp inspection` | ARP inspection: extra checks, access lists, ports with trust and rate limit |
+| `show ip arp inspection statistics` | Refused and accepted ARP packets per port and reason |
+| `show ip verify source` | IP source guard: the addresses each port may send from, or why it is inactive |
+| `show ip verify source interface WORD` | One port |
+| `show ipv6 neighbors binding` | IPv6 bindings: from neighbor discovery, DHCPv6 and the configuration |
+| `show ipv6 neighbors binding interface WORD` | Those of one port |
+| `show first-hop-security` | Every guard per port and VLAN, enforcing or monitoring, with refused frames |
+| `show first-hop-security violations` | Refused frames by host: last seen, port, MAC, address, reason |
+| `show first-hop-security statistics` | Refused frames per port and reason |
+| `show first-hop-security policies` | IPv6 RA guard, DHCPv6 guard, ND inspection and source guard policies and where they apply |
+| `clear ip dhcp snooping binding *\|A.B.C.D\|interface WORD` | Forget learned IPv4 bindings; the hosts need a new DHCP exchange |
+| `clear ipv6 neighbors binding *\|X:X::X\|interface WORD` | Forget learned IPv6 bindings |
+| `clear first-hop-security counters` | Reset the counters and the list of violations |
 | `show lldp` | LLDP information |
 | `show lldp neighbors` | LLDP neighbor information |
 | `show lldp neighbors detail` | Show detailed information |
@@ -860,6 +879,7 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/l2` | VLANs, bridge ports, MAC table, port-channels, spanning tree |
 | `/api/lldp` | LLDP neighbors |
 | `/api/port-security` | `show port-security`: per port `interface`, `enabled`, `maximum`, `violation`, `status`, `static`, `addresses`, `violations`, `last_source`, `violators`, `err_disabled`, `error`; POST `/api/port-security/clear?interface=IF` (local socket only) is `clear port-security` |
+| `/api/lan-guard` | DHCP snooping, ARP inspection, source guard and IPv6 guards: `ports` (guards, `active`, `monitor`, `counters` by reason), `bindings`, `violations`, `config`, `error`; POST `/api/lan-guard/clear?what=bindings\|counters[&family=4\|6][&address=A][&interface=IF]` (local socket only) is the clear commands |
 | `/api/routes` | Routing table (all protocols) |
 | `/api/rib` | The RIB with candidates per protocol. `unresolved` marks a candidate that cannot be selected because its next hop is unreachable. |
 | `/api/wireguard` | WireGuard interfaces and the kernel's state of their peers |
