@@ -29,7 +29,10 @@ Each routing table (the default one and one per VRF) has a `MainRIB` ([rib.go](.
     loses an address, the attached subnets are read again at once and every installed
     route through that interface is written again;
   - when the kernel reports that one of our routes was deleted by something else
-    (`ip route del`, another daemon), the route is written again;
+    (`ip route del`, another daemon), the route is written again, in the main table and
+    in VRF tables (before this release the VPP tee in front of every kernel table hid
+    the table from the monitor, so such a route stayed missing until the next interface
+    event, while `show ip route` still showed it installed);
   - a route the kernel refuses, because its interface is down or not there yet, is
     marked not installed (no `*` in `show ip route`) and tried again after each such
     event and every 30 seconds.

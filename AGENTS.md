@@ -387,6 +387,7 @@ which breaks TCP MD5 on kernels that have MPTCP.
 | [bgp_gshut.go](bgp_gshut.go), [ospf_autocost.go](ospf_autocost.go), [isis_redist.go](isis_redist.go), [ospf_filter.go](ospf_filter.go) | `bgp graceful-shutdown` (RFC 8326), OSPF/OSPFv3 `auto-cost reference-bandwidth` (link speed from sysfs), IS-IS `redistribute ... metric/route-map`, OSPF `area ID filter-list prefix NAME in\|out` on ABR type 3 summaries. Best-path reasons (`betterWhy`) are in [bgp_rib.go](bgp_rib.go). |
 | [lab/interas](lab/interas/run.sh) | Inter-AS MPLS VPN lab in the VM (options A, B, C, BGP-only; FRR in any role with `SCENARIO@ROUTER=frr`), see [docs/interas.md](docs/interas.md): `run.sh` (image, binary from `--src`, QEMU), `vm/topo.sh` (namespaces), `vm/cfg.sh` (bgprouter and FRR configurations per scenario), `vm/routers.sh`, `vm/common.sh` (traffic, label stack and failure checks), one script per scenario, `vm/up.sh` for `--shell` debugging; `regress.sh` runs the MPLS-related regression labs. |
 | [lab/parity](lab/parity/verify.sh) | An FRR router's deployment over WireGuard, with bgprouter in its place. |
+| [lab/frr-flap](lab/frr-flap/verify.sh) | iBGP to an FRR 8.3.1 or 10.2.1 route reflector with `capability dynamic` and `addpath-tx-all-paths`: watches for resets and update loops under churn, and shows where FRR's `No AFI/SAFI activated for peer` reset reason comes from; `loopback.sh` runs the session between loopbacks with BFD while the route to the peer's loopback blips, is deleted from the kernel, and flaps. See [docs/operations.md](docs/operations.md#replacing-an-frr-router). |
 | [rib_resolve.go](rib_resolve.go), [bgp_nexthop.go](bgp_nexthop.go) | Next hop resolution, see [docs/routing.md](docs/routing.md#next-hop-resolution): BGP and static routes with a non-connected next hop resolve through the selected routes of any protocol, BGP included, to final gateways (rules and why it settles at the top of the file; `TestResolveSettles` tries random tables). `resolve` caches per address, and evaluates again for a route whose own prefix is in the chain. A candidate that does not resolve is not selected (`usable`), so the next one by distance is used; every address looked up is a dependency (`setDeps`), and `reselect` works through the prefixes a change affects. `labelHop` adds the labels; LDP, LU and VPN transport resolve without plain BGP routes (`igp`). `Gateways` answers for other tables and refuses routes that lead back to the asking one (`Route.via`). BGP asks per path (`pathUsable`), always the RIB as it is now, follows RIB changes (`nextHopLoop`) and uses the IGP metric as a tie-break. |
 | [fibwatch.go](fibwatch.go), [fibwatch_linux.go](fibwatch_linux.go) | Keeping the kernel in step with the RIB: the kernel drops routes when an interface goes down or loses an address, without telling for IPv4. The monitor reads rtnetlink link, address and route-delete events (a socket filter drops the route additions), writes the routes through a changed interface again and retries what the kernel refused. `e.inst` must only be set when the kernel has the route. `fibwatch_linux_test.go` needs root and iproute2 (the command is in the file). |
 | [sys_linux.go](sys_linux.go), [netlink_msg.go](netlink_msg.go) | Netlink socket, route messages (tables, onlink, MPLS encap), sysctls. |
@@ -545,10 +546,24 @@ which breaks TCP MD5 on kernels that have MPTCP.
 
 ## Known bugs seen in production
 
-Found on the user's production router (lon-border-1, bgprouter 0.3.0) on 2026-12-21.
+Found on a production router (bgprouter 0.3.0) on 2026-12-21.
 Not fixed yet. When you fix one, add a unit test, update the docs, and remove its entry.
 
-- **Unconfirmed: iBGP to FRR 8.3.1 flaps every 3-5 minutes.** FRR's peer-group has
-  `capability dynamic` and `addpath-tx-all-paths`; FRR logs the reset as
-  `No AFI/SAFI activated for peer`, after ~430 resets and ~43M updates sent. The cause may
-  be on either side; reproduce with FRR in the lab before changing code.
+- **Not reproduced: iBGP to FRR 8.3.1 flapped every 3-5 minutes.** FRR's peer-group had
+  `capability dynamic` and `addpath-tx-all-paths`; FRR showed the last reset as
+  `No AFI/SAFI activated for peer`, after ~430 resets and ~43M updates sent.
+  `lab/frr-flap/verify.sh` (FRR 8.3.1 and 10.2.1 as route reflector, IPv6 session with
+  IPv4 and IPv6 unicast, both options, each alone, with and without `addpath-rx` on our
+  side, up to 20000+5000 prefixes with churn, 5-10 minutes each) never reset and showed no
+  update loop, neither on current main nor on dc3c056, the build production ran (before
+  the addpath-rx change d6fce55; FRR 8.3.1, defaults and 20000+5000 prefixes, 600 s each).
+  FRR's reason is not the cause: FRR gives the temporary peer of every accepted
+  connection that reason and copies it into the real peer when the session comes up
+  (`peer_xfer_conn`), so it is shown whenever bgprouter opened the connection, whatever
+  ended the previous session (the lab's last section shows it after a plain
+  `clear bgp`). 43M updates over ~430 sessions is a full table sent again per session,
+  not a loop. `lab/frr-flap/loopback.sh` covers the likelier trigger (session between
+  loopbacks with BFD, the route to the peer's loopback flapping): bgprouter resets only
+  when BFD says down and recovers after each flap; it found that a route deleted from the
+  kernel by something else was never written again (fixed, see docs/routing.md). If the
+  flap returns, bgprouter's log (`session down` with `err`) tells which side ended it.

@@ -716,6 +716,27 @@ The configuration is IOS syntax, not FRR's. When converting one, watch for:
 - A prefix list rejects `ge` equal to the prefix length: write `P/44`, or `P/44 le 48`.
 - A neighbor with no `activate` line carries both IPv4 and IPv6 unicast.
 
+`lab/frr-flap/verify.sh` checks the session to an FRR route reflector whose peer-group
+has `capability dynamic` and `addpath-tx-all-paths` (FRR 8.3.1 by default, `FRR=10.2.1`
+for the other): an iBGP session over IPv6 carrying IPv4 and IPv6 unicast, two paths per
+prefix, upstream churn, and no reset or update loop allowed while it watches. `MODE`
+(`both`, `dyn`, `addpath`, `none`), `GOADDPATH=0`, `ROUTES`, `ROUTES6` and `WATCH`
+(seconds, default 300) vary it. Its last section shows FRR's misleading reset reason
+(below). `lab/frr-flap/loopback.sh` runs the same session between loopbacks with BFD
+on both sides (multihop) and checks that a blip of the route to the peer's loopback
+shorter than BFD's detection time resets nothing, that a route deleted from the kernel
+by hand is written again, and that each 10-second loss of the route takes the session
+down once and it comes back (`FLAPS`, `WATCH`). Run both in your private Docker daemon
+after `docker compose build gorouter`; on a loaded machine a BFD or hold timer expiry can
+be the load, not a bug.
+
+**FRR's "No AFI/SAFI activated for peer".** `show bgp neighbors` on FRR shows this as
+the last reset whenever bgprouter opened the TCP connection of the current session: FRR
+creates a temporary peer for an accepted connection with that reason and copies it into
+the real peer when the session comes up. It says nothing about why the previous session
+ended. Look at bgprouter's log instead: `session down` names the error (hold timer,
+notification received or sent, connection closed).
+
 ## WireGuard interfaces
 
 See [wireguard.md](wireguard.md). Start with `show wireguard`. To run the
@@ -947,6 +968,7 @@ debug output goes to the logging buffer (`show logging`), not the console.
 | `ping` prints `% accepted on the router's local API socket only` | Diagnostics run only from the router's CLI, not over the web listener. |
 | `ping vrf X` fails while the host answers from the VRF's neighbors | `show ip cef vrf X DEST detail`, then `show firewall explain`; with `source`, the address must be in that VRF. |
 | BGP routes from a neighbor with `addpath-tx-all-paths` (or several equal eBGP neighbors) flap between next hops, `show ip bgp PREFIX` shows the best path changing with `(Older Path)` | Fixed in this release: a path re-sent unchanged no longer restarts its age, and equal paths from one neighbor are decided by `(Path ID)`. On an older release, `bgp bestpath compare-routerid` avoids the age rule. If it still flaps, the neighbor really changes the path: compare two `show ip bgp PREFIX` outputs (attributes, `Last update`). See [routing.md](routing.md#add-path). |
+| FRR shows the session's last reset as `No AFI/SAFI activated for peer`, and the session keeps coming back | Not the reason: FRR shows it whenever bgprouter opened the connection. Read `session down` in bgprouter's log (`err` names a hold timer, a notification or a closed connection), and for sessions between loopbacks check the route to the peer's address and BFD. See [Replacing an FRR router](#replacing-an-frr-router). |
 | VPN routes from a neighbor are missing (`show bgp vpnv4 unicast all` empty) but the session is up | The route-target filter drops VPN routes no VRF imports. On an ASBR or a router without VRFs: `no bgp default route-target filter`. |
 | `show mpls forwarding-table` says the kernel forwards no MPLS, or BGP entries are `not installed` | The kernel lacks `mpls_router` (the Docker lab), or the next hop has no path (`no path to next hop`): check the route to it and its transport label. Log line: `VPN routes are not installed: ...` |
 | Labelled packets from a BGP neighbor are dropped | `show mpls interfaces`: the BGP column must say Yes on the incoming interface. A multihop neighbor needs `mpls bgp forwarding` on that interface. |
