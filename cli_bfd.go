@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"fmt"
 	"strings"
 	"time"
@@ -68,7 +69,7 @@ func (c *cliCtx) showBFDPeers(only string) error {
 		if p.Local != "" {
 			line += " local-address " + p.Local
 		}
-		line += " vrf default"
+		line += " vrf " + cmp.Or(p.VRF, "default")
 		if p.Interface != "" {
 			line += " interface " + p.Interface
 		}
@@ -126,14 +127,14 @@ func (c *cliCtx) showBFDBrief() error {
 	}
 	fmt.Fprintf(c.out, "Session count: %d\n", len(st.Peers))
 	w := c.tab()
-	fmt.Fprintln(w, "SessionId\tLocalAddress\tPeerAddress\tStatus")
-	fmt.Fprintln(w, "=========\t============\t===========\t======")
+	fmt.Fprintln(w, "SessionId\tLocalAddress\tPeerAddress\tStatus\tVRF")
+	fmt.Fprintln(w, "=========\t============\t===========\t======\t===")
 	for _, p := range st.Peers {
 		l := p.Local
 		if l == "" {
 			l = "*"
 		}
-		fmt.Fprintf(w, "%d\t%s\t%s\t%s\n", p.LocalDisc, l, p.Peer, bfdLower(p.State))
+		fmt.Fprintf(w, "%d\t%s\t%s\t%s\t%s\n", p.LocalDisc, l, p.Peer, bfdLower(p.State), cmp.Or(p.VRF, "default"))
 	}
 	return w.Flush()
 }
@@ -146,6 +147,9 @@ func (c *cliCtx) showBFDCounters() error {
 	fmt.Fprintln(c.out, "BFD Peers:")
 	for _, p := range st.Peers {
 		line := "\tpeer " + p.Peer
+		if p.VRF != "" {
+			line += " vrf " + p.VRF
+		}
 		if p.Interface != "" {
 			line += " interface " + p.Interface
 		}

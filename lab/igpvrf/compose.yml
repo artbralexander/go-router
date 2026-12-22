@@ -10,7 +10,7 @@ services:
     image: bgplab-gorouter
     container_name: ivrf-go
     cap_add: [NET_ADMIN, NET_RAW, SYS_ADMIN]
-    sysctls: ["net.ipv4.ip_forward=1", "net.ipv4.conf.all.rp_filter=0", "net.ipv4.conf.default.rp_filter=0", "net.ipv6.conf.all.disable_ipv6=0", "net.ipv6.conf.all.forwarding=1", "net.ipv6.conf.all.keep_addr_on_down=1"]
+    sysctls: ["net.ipv4.ip_forward=1", "net.ipv4.conf.all.rp_filter=0", "net.ipv4.conf.default.rp_filter=0", "net.ipv6.conf.all.disable_ipv6=0", "net.ipv6.conf.all.forwarding=1", "net.ipv6.conf.all.keep_addr_on_down=1", "net.ipv4.udp_l3mdev_accept=1"]
     entrypoint: ["/bin/sh", "/setup.sh", "go"]
     volumes: ["./setup.sh:/setup.sh:ro", "./go.cfg:/etc/bgprouter/config.cfg:ro"]
     networks: {core: {ipv4_address: "10.88.1.2"}, cust: {ipv4_address: "10.88.2.2"}}

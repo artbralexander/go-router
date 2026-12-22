@@ -75,9 +75,9 @@ type BGP struct {
 	// best path changes (default instance: import into VRFs).
 	onBest func(n nlri, best *bgpPath)
 	onVPN  func(n nlri, best *bgpPath)
-	// acceptVRF finds the VRF peer for a connection the default instance
-	// accepted from an unknown address.
-	acceptVRF func(conn net.Conn, remote netip.Addr) *Peer
+	// acceptVRF finds the VRF peer for a connection the default instance accepted: vrf is
+	// the VRF it arrived in, "" when there is none or it is not known (connVRF).
+	acceptVRF func(vrf string, conn net.Conn, remote netip.Addr) *Peer
 
 	// interface neighbors (bgp_unnum.go): the kernel's side (nil: the real one), whether an
 	// interface has its own router advertisements, and the listener's keys. listenVia is
@@ -301,16 +301,7 @@ func (b *BGP) Run(ctx context.Context) error {
 		}
 		backoff = 0
 		ra := conn.RemoteAddr().(*net.TCPAddr).AddrPort().Addr().Unmap()
-		p := b.peerAt(ra)
-		if p == nil {
-			p = b.ifPeer(ra)
-		}
-		if p == nil {
-			p = b.dynamicPeer(ctx, ra)
-		}
-		if p == nil && b.acceptVRF != nil {
-			p = b.acceptVRF(conn, ra)
-		}
+		p := b.incomingPeer(ctx, connVRF(conn), conn, ra)
 		if p == nil {
 			b.log.Info("rejecting connection from unconfigured peer", "addr", ra)
 			conn.Close()
@@ -341,6 +332,34 @@ func (b *BGP) Run(ctx context.Context) error {
 		}
 		go p.handleConn(conn, false)
 	}
+}
+
+// incomingPeer finds the neighbor a connection from ra belongs to. A connection that
+// arrived in a VRF goes to that VRF's neighbor, whatever other tables have a neighbor
+// with the same address. The default instance's neighbor takes it only when the VRF has
+// none: it may be reached through a VRF ("nexthop-vrf").
+func (b *BGP) incomingPeer(ctx context.Context, vrf string, conn net.Conn, ra netip.Addr) *Peer {
+	b.pmu.RLock()
+	inVRF := b.acceptVRF
+	b.pmu.RUnlock()
+	if vrf != "" && inVRF != nil {
+		if p := inVRF(vrf, conn, ra); p != nil {
+			return p
+		}
+	}
+	if p := b.peerAt(ra); p != nil {
+		return p
+	}
+	if p := b.ifPeer(ra); p != nil {
+		return p
+	}
+	if p := b.dynamicPeer(ctx, ra); p != nil {
+		return p
+	}
+	if vrf == "" && inVRF != nil {
+		return inVRF("", conn, ra)
+	}
+	return nil
 }
 
 func (b *BGP) peerMap() map[netip.Addr]*Peer {
@@ -538,51 +557,87 @@ func (p *Peer) bfdReset(up bool) {
 	}
 }
 
-// watchBFD registers the neighbor with BFD; a Down report resets the session.
-func (p *Peer) watchBFD() func() {
+// bfdWant lists the BFD sessions the neighbor needs now. They are in the neighbor's
+// VRF: a session with no interface names the VRF device (bfd_vrf.go).
+func (p *Peer) bfdWant() []bfdKey {
 	b := p.bgp.bfd
-	if b == nil || !p.cfg.BFD || p.unnum != nil { // an interface neighbor's: watchUnnumBFD
-		return nil
-	}
+	vrf := p.bgp.vrf
 	local, _ := sourceAddr(p.cfg.LocalAddress, p.addr)
 	// FRR uses multihop BFD with GTSM, even on a directly attached link.
 	multi := p.ibgp || p.cfg.EBGPMultihop > 1 || p.cfg.TTLSecurity > 0
 	if p.cfg.BFDMode != "" {
 		multi = p.cfg.BFDMode == "multi-hop"
 	}
-	if multi && !local.IsValid() {
-		p.bgp.log.Warn("bfd multihop needs local-address; session uses the route's source", "peer", p.name())
-	}
-	reset := p.bfdReset
 	if multi && !local.IsValid() && b.srcFor != nil {
-		local = b.srcFor(p.addr)
+		local = b.srcFor(p.addr, vrf)
 	}
-	key := bfdKey{p.addr, local, "", multi}
-	cancel := b.Watch(p.addr, local, "", multi, p.cfg.BFDProfile, reset)
-	p.mu.Lock()
-	p.bfdKeys = []bfdKey{key}
-	p.mu.Unlock()
+	keys := []bfdKey{{p.addr, local, vrf, multi}}
 	if p.cfg.BFDMode != "" || p.ibgp || p.cfg.EBGPMultihop > 1 || p.cfg.TTLSecurity != 1 {
-		return cancel
+		return keys
 	}
 	// IOS XE uses single-hop BFD for directly connected eBGP even with
 	// TTL security. Use the same key as OSPF so both clients share the
 	// discriminator. Only a session that reached Up can trigger a reset.
 	if !local.IsValid() && b.srcFor != nil {
-		local = b.srcFor(p.addr)
+		local = b.srcFor(p.addr, vrf)
 	}
-	var name string
+	name := vrf
 	if local.IsValid() {
-		_, _, _, idx := localAddrsFor(local)
-		if ifc, err := net.InterfaceByIndex(idx); err == nil {
-			name = ifc.Name
+		if n := interfaceOwning(local, vrf); n != "" {
+			name = n
 		}
 	}
-	single := b.Watch(p.addr, local, name, false, p.cfg.BFDProfile, reset)
+	return append(keys, bfdKey{p.addr, local, name, false})
+}
+
+// watchBFD registers the neighbor with BFD; a Down report resets the session.
+func (p *Peer) watchBFD() func() {
+	b := p.bgp.bfd
+	if b == nil || !p.cfg.BFD || p.unnum != nil { // an interface neighbor's: unnumBFD
+		return nil
+	}
+	keys := p.bfdWant()
+	if local, _ := sourceAddr(p.cfg.LocalAddress, p.addr); keys[0].multi && !local.IsValid() {
+		p.bgp.log.Warn("bfd multihop needs local-address; session uses the route's source", "peer", p.name())
+	}
+	return p.watchBFDKeys(b, keys)
+}
+
+// followBFD moves the BFD sessions of a neighbor that is not connected when its source
+// address or interface changed, for example because the interface returned with another
+// address. It returns what stops them, stop when nothing changed.
+func (p *Peer) followBFD(stop func()) func() {
+	b := p.bgp.bfd
+	if b == nil || !p.cfg.BFD || p.unnum != nil {
+		return stop
+	}
+	keys := p.bfdWant()
 	p.mu.Lock()
-	p.bfdKeys = append(p.bfdKeys, bfdKey{p.addr, local, name, false})
+	same := slices.Equal(keys, p.bfdKeys)
 	p.mu.Unlock()
-	return func() { single(); cancel() }
+	if same || !keys[0].local.IsValid() && stop != nil {
+		return stop // an address that is missing for a while is no reason to move
+	}
+	next := p.watchBFDKeys(b, keys)
+	if stop != nil {
+		stop()
+	}
+	return next
+}
+
+func (p *Peer) watchBFDKeys(b *BFD, keys []bfdKey) func() {
+	var cancels []func()
+	for _, k := range keys {
+		cancels = append(cancels, b.Watch(k.peer, k.local, k.iface, k.multi, p.cfg.BFDProfile, p.bfdReset))
+	}
+	p.mu.Lock()
+	p.bfdKeys = keys
+	p.mu.Unlock()
+	return func() {
+		for _, c := range cancels {
+			c()
+		}
+	}
 }
 
 // Called with p.mu held. Query actual state, including sessions already
@@ -632,9 +687,12 @@ func (s *session) waitBFD() error {
 }
 
 func (p *Peer) run(ctx context.Context) {
-	if cancel := p.watchBFD(); cancel != nil {
-		defer cancel()
-	}
+	stopBFD := p.watchBFD()
+	defer func() {
+		if stopBFD != nil {
+			stopBFD()
+		}
+	}()
 	if p.unnum != nil {
 		go p.discover(ctx)
 		defer p.syncKey(netip.Addr{})
@@ -655,6 +713,9 @@ func (p *Peer) run(ctx context.Context) {
 			p.state = "Active"
 		}
 		p.mu.Unlock()
+		if idle {
+			stopBFD = p.followBFD(stopBFD)
+		}
 		target, device := p.addr, p.bgp.vrf
 		if p.unnum != nil {
 			var found bool

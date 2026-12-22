@@ -40,6 +40,19 @@ wait_for 90 "IS-IS default: core Up" sh -c 'docker exec ivrf-go bgprouter cli -c
 wait_for 60 "IS-IS vrf red: ce Up" sh -c 'docker exec ivrf-go bgprouter cli -c "show isis vrf red neighbors" | grep -qE "eth1 +10.88.2.3 +UP"'
 check "IS-IS default does not see ce" sh -c '! docker exec ivrf-go bgprouter cli -c "show isis neighbors" | grep -q 10.88.2.3'
 
+echo "== BFD for the instances: each session in the table of its interface =="
+wait_for 60 "BFD up with core in the default table and with ce in vrf red, IPv4 and IPv6" sh -c '
+	docker exec ivrf-go bgprouter cli -c "show bfd peers brief" | awk "
+		\$4 == \"up\" && \$5 == \"default\" {if (\$3 ~ /^10.88.1.3/) a = 1; if (\$3 ~ /^fe80/) b = 1}
+		\$4 == \"up\" && \$5 == \"red\" {if (\$3 ~ /^10.88.2.3/) c = 1; if (\$3 ~ /^fe80/) d = 1}
+		END {exit a+b+c+d != 4}"'
+docker pause ivrf-ce >/dev/null
+wait_for 6 "ce frozen: vrf red loses its neighbor by BFD, before the dead interval" sh -c '! docker exec ivrf-go bgprouter cli -c "show ip ospf vrf red neighbor" | grep -qi "10.88.0.3 .*full"'
+check "the default OSPF is still Full with core" sh -c 'docker exec ivrf-go bgprouter cli -c "show ip ospf neighbor" | grep -qi "10.88.0.2 .*full"'
+docker unpause ivrf-ce >/dev/null
+wait_for 60 "ce returns: Full in vrf red" sh -c 'docker exec ivrf-go bgprouter cli -c "show ip ospf vrf red neighbor" | grep -qi "10.88.0.3 .*full"'
+wait_for 60 "ce returns: IS-IS Up in vrf red" sh -c 'docker exec ivrf-go bgprouter cli -c "show isis vrf red neighbors" | grep -qE "eth1 +10.88.2.3 +UP"'
+
 echo "== routes in their own tables =="
 wait_for 30 "kernel default: 10.89.0.1 via core (eth0)" sh -c 'docker exec ivrf-go ip route show 10.89.0.1 | grep -q "via 10.88.1.3 dev eth0"'
 wait_for 30 "kernel vrf red: 10.89.0.1 via ce (eth1)" sh -c 'docker exec ivrf-go ip route show vrf red 10.89.0.1 | grep -q "via 10.88.2.3 dev eth1"'

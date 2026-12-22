@@ -132,6 +132,12 @@ func (a *allowList) bfd() {
 				a.add("bfd peer", "%s%s", m, ports)
 			}
 		}
+		// Our echo packets return with our own address as their source, whatever the
+		// peer. The one hop through the neighbor leaves the TTL at 254.
+		if slices.ContainsFunc(b.Profiles, func(p BFDProfile) bool { return p.Echo }) ||
+			slices.ContainsFunc(b.Peers, func(p BFDPeerConf) bool { return p.Echo }) {
+			a.add("bfd echo, returned", "ip ttl 254-255 udp dport 3785")
+		}
 	}
 	static := slices.Clone(a.c.StaticRoutes)
 	for _, v := range a.c.VRFs {

@@ -151,7 +151,6 @@ func (r *Router) vrfUnit(name string) *unit {
 			r.vrfs.setPolicy(c.policy)
 			if needBFD(c) {
 				r.ensureBFD(c)
-				r.vrfBGPBFD(&vc)
 				v.bgp.mu.Lock()
 				v.bgp.bfd = r.bfd
 				v.bgp.mu.Unlock()
@@ -235,7 +234,6 @@ func (r *Router) startVRF(uname, name string, c *Config) (err error) {
 		if needBFD(c) {
 			r.ensureBFD(c)
 		}
-		r.vrfBGPBFD(&vc)
 		v.bgp.bfd = r.bfd
 		v.bgp.raServed, v.bgp.listenVia = r.raServes, r.bgp // bgp_unnum.go
 		if md := r.bgp.mdns.Load(); md != nil {

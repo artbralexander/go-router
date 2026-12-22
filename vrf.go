@@ -405,9 +405,20 @@ func (m *VRFs) unrefRMAC(v *VRF, ir importedRoute) {
 // ---------------------------------------------------------------- sessions
 
 // accept finds the VRF BGP peer for a connection the default instance accepted
-// (with net.ipv4.tcp_l3mdev_accept=1): the VRF owning the local address.
-func (m *VRFs) accept(conn net.Conn, remote netip.Addr) *Peer {
-	if remote.IsLinkLocalUnicast() { // an interface neighbor (bgp_unnum.go)
+// (with net.ipv4.tcp_l3mdev_accept=1): in "in", the VRF the connection arrived in, or, when
+// that is not known (""), the VRF owning the local address. Two VRFs may have the same
+// addresses, so the address is only the second choice.
+func (m *VRFs) accept(in string, conn net.Conn, remote netip.Addr) *Peer {
+	if v := m.lookup(in); in != "" && v != nil {
+		if v.bgp == nil {
+			return nil
+		}
+		if p := v.bgp.ifPeer(remote); p != nil { // an interface neighbor (bgp_unnum.go)
+			return p
+		}
+		return v.bgp.peerAt(remote)
+	}
+	if remote.IsLinkLocalUnicast() {
 		for _, v := range m.list() {
 			if v.bgp != nil {
 				if p := v.bgp.ifPeer(remote); p != nil {

@@ -957,21 +957,36 @@ it as clients.
   session on demand; a configured `peer` entry with the same address only sets timers.
 - **Static routes:** `ip route PREFIX NEXTHOP [DISTANCE] bfd [multi-hop] [source ADDR]
   [profile NAME]` (and `ipv6 route`) installs the route only while the BFD session to the
-  next hop is up and withdraws it when the session goes down. In a VRF (`ip route vrf
-  NAME ...`) the session sends from a socket bound to the VRF device, and the router
-  turns on `net.ipv4.udp_l3mdev_accept` so that the one listener in the default table
-  receives the answers; `show bfd peers` names the VRF as the session's interface. The
-  first packets of a session are matched to it by the peer's address, so a peer address
-  used in two tables at once (two VRFs with overlapping addresses) can confuse the
-  sessions until the discriminators are learned: avoid it.
+  next hop is up and withdraws it when the session goes down.
+- **VRFs:** a session belongs to one table. A BGP neighbor under `address-family ipv4|ipv6
+  vrf NAME`, a static route in a VRF (`ip route vrf NAME ...`) and `peer ADDRESS vrf NAME`
+  send from sockets bound to the VRF device; a session with an interface (OSPF, OSPFv3,
+  IS-IS, `peer ... interface IF`) is in the VRF of its interface and moves with it. The
+  same peer address in two VRFs is two sessions with their own state. Single hop,
+  multihop, echo, IPv4 and IPv6 all work in a VRF.
+  - One listener per port takes the packets of every VRF
+    (`net.ipv4.udp_l3mdev_accept`, which the router turns on). The kernel reports the
+    interface each packet arrived on, and a packet is only given to a session of that
+    interface's VRF, whatever discriminator it carries. One exception: a peer reached
+    through a leaked route (`nexthop-vrf`) answers in the VRF of the outgoing interface,
+    so the session also accepts packets from there.
+    A multihop session's first packets must also have its local address as destination
+    (RFC 5883), so two sessions with one peer stay apart.
+  - A VRF, interface or address that disappears takes the session down; the socket is
+    opened again every second until it is back. The log says so once, then at most every
+    five minutes, and once more when the socket is open again.
+  - When the address of a neighbor's `update-source` interface changes, its BFD session
+    moves to the new address with the next connection attempt.
 - **TTL check (GTSM):** the listener reads the received TTL or hop limit. Single-hop
   packets must arrive with 255; multihop packets need at least `minimum-ttl` (default 254).
   Others are dropped and counted.
-- **Not implemented:** authentication, echo mode, demand mode, and per-VRF sessions for
-  configured `peer` entries (only static routes in VRFs open sessions there).
+- **Echo and demand mode:** see
+  [configuration.md](configuration.md#bfd-echo-and-demand-mode).
+- **Not implemented:** authentication.
 
 Show commands: `show bfd peers [brief|counters]` and `show bfd peer ADDRESS`, in FRR's
-layout.
+layout, with each session's VRF. `lab/bfdvrf` runs nine sessions against three FRR routers
+that all have the same addresses, in two VRFs and the default table.
 
 ## Multicast: PIM sparse mode and IGMP
 

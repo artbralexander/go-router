@@ -211,9 +211,7 @@ func (b *BFD) Reconfigure(cfg *BFDConfig) {
 	}
 	want := map[bfdKey]BFDPeerConf{}
 	for _, p := range cfg.Peers {
-		a, _ := netip.ParseAddr(p.Address)
-		la, _ := netip.ParseAddr(p.LocalAddress)
-		want[bfdKey{a, la, p.Interface, p.Multihop}] = p
+		want[p.key()] = p
 	}
 	for k, s := range b.sessions {
 		p, configured := want[k]

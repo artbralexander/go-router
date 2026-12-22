@@ -48,9 +48,9 @@ func (s *bfdMemSender) Close()                {}
 
 type bfdIdleListener struct{ ch chan struct{} }
 
-func (l *bfdIdleListener) Recv() ([]byte, netip.Addr, int, error) {
+func (l *bfdIdleListener) Recv() ([]byte, netip.Addr, int, bfdTo, error) {
 	<-l.ch
-	return nil, netip.Addr{}, -1, context.Canceled
+	return nil, netip.Addr{}, -1, bfdTo{}, context.Canceled
 }
 func (l *bfdIdleListener) Close() { close(l.ch) }
 
@@ -583,7 +583,7 @@ func TestBFDStaticRouteFollowsSession(t *testing.T) {
 func TestBFDWatchSharesSession(t *testing.T) {
 	w := newBFDWire()
 	a := w.node(t, "10.0.0.1", BFDConfig{})
-	a.srcFor = func(netip.Addr) netip.Addr { return netip.MustParseAddr("10.0.0.1") }
+	a.srcFor = func(netip.Addr, string) netip.Addr { return netip.MustParseAddr("10.0.0.1") }
 	peer := netip.MustParseAddr("10.0.0.2")
 	c1 := a.Watch(peer, netip.Addr{}, "", true, "", func(bool) {})
 	c2 := a.Watch(peer, netip.MustParseAddr("10.0.0.1"), "", true, "", func(bool) {})
@@ -618,7 +618,7 @@ func (e *echoLoop) SendEcho(p []byte) error {
 		return nil
 	}
 	buf := append([]byte(nil), p...)
-	e.w.q <- func() { e.me.receiveEcho(buf) }
+	e.w.q <- func() { e.me.receiveEcho(buf, bfdArrival{}) }
 	return nil
 }
 func (e *echoLoop) Close() {}
@@ -799,7 +799,7 @@ func TestBFDGTSMInterop(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			b := newBFD(nil)
 			local := ip("192.0.2.1")
-			b.srcFor = func(netip.Addr) netip.Addr { return local }
+			b.srcFor = func(netip.Addr, string) netip.Addr { return local }
 			b.dial = func(peer, _ netip.Addr, _ string, multi bool) (bfdSender, error) {
 				return &bfdMemSender{local: local, peer: peer, multi: multi}, nil
 			}

@@ -2,11 +2,13 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math/rand"
 	"net"
 	"net/netip"
 	"strconv"
+	"syscall"
 )
 
 // udpBFDSender sends from a fixed source port in 49152-65535 (RFC 5881 4).
@@ -25,7 +27,11 @@ func dialBFD(peer, local netip.Addr, iface string, multi bool) (bfdSender, error
 		port = bfdPortMulti
 	}
 	zone := iface
-	if ifc, err := net.InterfaceByName(iface); err == nil {
+	if iface != "" {
+		ifc, err := net.InterfaceByName(iface)
+		if err != nil {
+			return nil, fmt.Errorf("bfd dial %s: device %s does not exist", peer, iface)
+		}
 		zone = strconv.Itoa(ifc.Index) // the net package may remember the index of a deleted one
 	}
 	raddr := &net.UDPAddr{IP: peer.AsSlice(), Port: port}
@@ -49,6 +55,9 @@ func dialBFD(peer, local netip.Addr, iface string, multi bool) (bfdSender, error
 		c, err := d.Dial("udp", raddr.String())
 		if err != nil {
 			lastErr = err
+			if !errors.Is(err, syscall.EADDRINUSE) {
+				break // another port would not help
+			}
 			continue
 		}
 		u := c.(*net.UDPConn)
@@ -60,17 +69,17 @@ func dialBFD(peer, local netip.Addr, iface string, multi bool) (bfdSender, error
 
 type udpBFDListener struct{ c *net.UDPConn }
 
-func (l *udpBFDListener) Recv() ([]byte, netip.Addr, int, error) {
+func (l *udpBFDListener) Recv() ([]byte, netip.Addr, int, bfdTo, error) {
 	buf, oob := make([]byte, 1500), make([]byte, 256)
 	n, on, _, ap, err := l.c.ReadMsgUDPAddrPort(buf, oob)
 	if err != nil {
-		return nil, netip.Addr{}, -1, err
+		return nil, netip.Addr{}, -1, bfdTo{}, err
 	}
-	src := ap.Addr()
-	if idx := bfdIfindex(oob[:on]); idx != 0 && src.IsLinkLocalUnicast() && src.Is6() {
-		src = src.WithZone(strconv.Itoa(idx)) // in a VRF, the address names the VRF device
+	to, src := bfdArrivedAt(oob[:on]), ap.Addr()
+	if to.ifindex != 0 && src.IsLinkLocalUnicast() && src.Is6() {
+		src = src.WithZone(strconv.Itoa(to.ifindex)) // in a VRF, the address names the VRF device
 	}
-	return buf[:n], src, bfdTTL(oob[:on]), nil
+	return buf[:n], src, bfdTTL(oob[:on]), to, nil
 }
 func (l *udpBFDListener) Close() { l.c.Close() }
 
@@ -100,9 +109,14 @@ func linkLocalOf(iface string) netip.Addr {
 	return netip.Addr{}
 }
 
-// routeSource returns the local address the kernel would use to reach peer.
-func routeSource(peer netip.Addr) netip.Addr {
-	c, err := net.Dial("udp", netip.AddrPortFrom(peer, bfdPortMulti).String())
+// routeSource returns the local address the kernel would use to reach peer in a VRF ("" for
+// the default table).
+func routeSource(peer netip.Addr, vrf string) netip.Addr {
+	d := net.Dialer{}
+	if vrf != "" {
+		d.Control = bfdControl(vrf)
+	}
+	c, err := d.Dial("udp", netip.AddrPortFrom(peer, bfdPortMulti).String())
 	if err != nil {
 		return netip.Addr{}
 	}

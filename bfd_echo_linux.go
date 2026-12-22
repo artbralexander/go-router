@@ -42,11 +42,17 @@ func dialBFDEcho(peer, local netip.Addr, iface string) (bfdEchoer, error) {
 	if err != nil {
 		return nil, err
 	}
-	for _, kv := range [][2]string{
+	sysctls := [][2]string{
 		{"net/ipv4/conf/" + ifc.Name + "/accept_local", "1"},
 		{"net/ipv4/conf/" + ifc.Name + "/rp_filter", "0"},
 		{"net/ipv4/conf/all/rp_filter", "0"},
-	} {
+	}
+	if vrf, _ := deviceVRF(ifc.Name); vrf != "" {
+		// a packet that arrives in a VRF is checked against the VRF device's settings
+		sysctls = append(sysctls, [2]string{"net/ipv4/conf/" + vrf + "/accept_local", "1"},
+			[2]string{"net/ipv4/conf/" + vrf + "/rp_filter", "0"})
+	}
+	for _, kv := range sysctls {
 		if err := writeSysctl(kv[0], kv[1]); err != nil {
 			slog.Default().Warn("bfd echo: cannot set sysctl, returned echo packets may be dropped", "sysctl", kv[0], "err", err)
 		}
@@ -60,21 +66,15 @@ func dialBFDEcho(peer, local netip.Addr, iface string) (bfdEchoer, error) {
 	return e, nil
 }
 
-// echoInterface finds the interface for the session: the named one, or the one that owns local.
+// echoInterface finds the interface for the session: the named one, or the one in the
+// session's VRF (the default table without a name) that owns local.
 func echoInterface(local netip.Addr, name string) (*net.Interface, error) {
-	if name != "" {
-		return net.InterfaceByName(name)
-	}
-	ifs, _ := net.Interfaces()
-	for i := range ifs {
-		as, _ := ifs[i].Addrs()
-		for _, a := range as {
-			if p, err := netip.ParsePrefix(a.String()); err == nil && p.Addr() == local {
-				return &ifs[i], nil
-			}
+	if vrf, _ := deviceVRF(name); name == vrf {
+		if name = interfaceOwning(local, vrf); name == "" {
+			return nil, fmt.Errorf("no interface owns %s", local)
 		}
 	}
-	return nil, fmt.Errorf("no interface owns %s", local)
+	return net.InterfaceByName(name)
 }
 
 // neighborMAC reads the neighbor's MAC address from the ARP table (the control packets

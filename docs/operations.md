@@ -108,7 +108,9 @@ during the build, into an Alpine image that has iproute2, nftables, iputils and 
 The entrypoint is [lab/gorouter-start.sh](../lab/gorouter-start.sh). The container needs
 `NET_ADMIN`, `NET_RAW` and `SYS_ADMIN` (`SYS_ADMIN` for network namespaces in the lab).
 `/proc/sys` is read-only in containers, so set sysctls such as `ip_forward` and
-`tcp_l3mdev_accept` with `docker run --sysctl` or in compose.
+`tcp_l3mdev_accept` with `docker run --sysctl` or in compose. With VRFs, set
+`net.ipv4.udp_l3mdev_accept=1` as well: without it the BFD packets of a VRF never reach the
+router, and its sessions stay `down`.
 
 ## CLI
 
@@ -677,6 +679,11 @@ kernel's addresses and their order, with `promote_secondaries` off and on.
 
 ## Interfaces lab
 
+`bash lab/bfdvrf/verify.sh` (in your private Docker daemon, after `docker compose build`)
+checks BFD for BGP neighbors in two VRFs and the default table, all with the same addresses,
+against three FRR routers: single hop with echo, multihop and IPv6, under `input-policy drop`;
+a frozen peer, forged packets from another VRF, a source interface that goes and returns.
+
 `lab/interfaces/verify.sh` checks the interface settings of [interfaces.md](interfaces.md)
 and the port-channel, trunk, MAC table and snooping commands of [layer2.md](layer2.md)
 against a real kernel, with hosts in network namespaces, in one privileged container
@@ -1199,6 +1206,8 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | A route leaked from another VRF is not advertised to the VRF's BGP neighbours | Only routes in the source VRF's BGP table go to the importing VRF's BGP: the source must learn them by BGP or originate them (`redistribute`, `network` in `address-family ipv4 vrf SOURCE`). The importing VRF needs a BGP address family. |
 | PPPoE session stays at 1492 with `mtu 1500` | The concentrator does not offer RFC 4638. The source interface must really be 1508 (`show interfaces`), including the parent of a VLAN. |
 | IPv6 prefix has a mapped BGP next hop but traffic stalls | Compare `show bgp ipv6 unicast`, `ip -6 route`, `ip neigh` and `ip -6 neigh` on the egress link. Check IPv4 reachability, ARP and IPv6 forwarding at the peer. Allow a five-second scan after ARP resolves. Check logs for `mapped gateway neighbor dump failed` or `mapped gateway neighbor update failed` and check for a conflicting permanent entry. |
+| `cannot open session socket, retrying every second` from BFD | The session's source address or device is not there now; the message names both. For a neighbor in a VRF check that the `update-source` interface is in the same VRF (`show vrf`) and has the address. The router keeps trying, repeats the message at most every five minutes, and logs `session socket open again` when it works. |
+| A BFD session in a VRF stays `down` while the peer sends | `show bfd peers` must show the session in the VRF of the interface toward the peer. Packets that arrive in another VRF are not counted for it (`show bfd peers counters`). If nothing is counted, check `net.ipv4.udp_l3mdev_accept` is 1 (the router sets it; read-only `/proc/sys` in a container needs it from outside) and `tcpdump -ni IFACE udp port 3784 or udp port 4784`. |
 | Two BFD sessions for one eBGP peer with TTL security | With one hop, `show bfd peers` can show one Up and one Down. IOS XE typically answers single-hop and FRR multihop. The FRR lab checks the multihop session explicitly. If both stay Down, verify UDP 3784 or 4784 and the local address. A session that never came Up provides no failure detection. |
 | Labeled unicast shows NoNeg or no routes | Run `bash lab/bgp-lu/verify.sh` after building the private lab image to check dual-stack exchange with FRR. Check `show bgp summary` on both peers for SAFI 4, then the unicast prefix detail for Label. FRR uses `address-family ipv4 labeled-unicast`. On IOS XE check `show ip bgp labels` and the neighbor's Invalid Labels counter. An outbound route map may need `set mpls-label`. For actual label push check `ip -d route`, `ip -6 route` and kernel MPLS support. Implicit null (3) leaves the packet unlabeled. |
 | Route selected (`>`) but not in the kernel (`*` missing) | `-debug` log lines `fib install failed` / `fib install skipped`. MPLS routes are skipped when the kernel has no MPLS. |

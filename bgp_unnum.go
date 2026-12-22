@@ -21,7 +21,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net"
 	"net/netip"
 	"slices"
@@ -902,17 +901,6 @@ func (r *Router) setRAIfaces(c *RAConfig) {
 		l = append(l, i.Name)
 	}
 	r.raIfaces.Store(&l)
-}
-
-// vrfBGPBFD lets the BFD sockets, which are in no VRF, take the packets of a VRF's
-// neighbors.
-func (r *Router) vrfBGPBFD(v *VRFConfig) {
-	if v.BGP == nil || !slices.ContainsFunc(v.BGP.Neighbors, func(n NeighborConfig) bool { return n.BFD }) {
-		return
-	}
-	if err := writeSysctl("net/ipv4/udp_l3mdev_accept", "1"); err != nil {
-		slog.Warn("sysctl", "key", "net/ipv4/udp_l3mdev_accept", "err", err)
-	}
 }
 
 // raServes reports whether the interface has its own router advertisements.
