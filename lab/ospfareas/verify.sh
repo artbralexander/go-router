@@ -23,6 +23,8 @@ kroute() { docker exec oaa-go ip route show "$@"; }
 ext() { frr "$1" "show ip ospf database external $2" | grep "$3"; }          # router, link state ID, text
 has() { frr "$1" "show ip route $2" | grep 'Known via "ospf"'; }              # an OSPF route
 gone() { ! has "$1" "$2"; }
+# whether a packet from fc for an address inside go-router's summary that nothing covers is sent on to fa
+loops() { docker exec oaa-fc traceroute -n -w1 -q1 -m5 -s 10.86.100.4 192.0.2.100 2>&1 | grep -E "10.86.(1|4).3"; }
 alive() { frr "$1" "show ip ospf neighbor json" | grep -o '"upTimeInMsec":[0-9]*' | cut -d: -f2 | sort -n | head -1; }
 FN
 . "$fn"
@@ -47,13 +49,14 @@ for r in fa fc fd; do eval "up_$r=$(alive $r)"; done
 echo "== summary-address =="
 wait_for 30 "go-router: default route from fa" bash -c 'kroute default | grep -q "proto ospf"'
 goconf "router ospf 1" "summary-address 192.0.2.0 255.255.255.0 tag 55" >/dev/null
-wait_for 30 "FRR fa: 192.0.2.0/24 with tag 55" bash -c 'ext fa 192.0.2.0 "External Route Tag: 55" && ext fa 192.0.2.0 "Network Mask: /24"'
+# its link state ID is 192.0.2.255: 192.0.2.0 belongs to the /26 being withdrawn (ospf_lsid.go)
+wait_for 30 "FRR fa: 192.0.2.0/24 with tag 55" bash -c 'ext fa 192.0.2.255 "External Route Tag: 55" && ext fa 192.0.2.255 "Network Mask: /24" && has fa 192.0.2.0/24'
 wait_for 30 "FRR fa: its components are gone" bash -c 'gone fa 192.0.2.0/26 && gone fa 192.0.2.128/26'
 wait_for 10 "go-router: kernel discard route for the summary" bash -c 'kroute type blackhole 192.0.2.0/24 | grep -q "proto ospf"'
-check "traffic to an uncovered address does not loop" bash -c '! docker exec oaa-go ping -c2 -W1 -I 10.86.100.2 192.0.2.100 2>&1 | grep -qi "time to live exceeded"'
+check "traffic to an uncovered address ends here" bash -c '! loops'
 goconf "router ospf 1" "no discard-route external" >/dev/null
 wait_for 10 "no discard-route external: the route is gone" bash -c '[ -z "$(kroute type blackhole 192.0.2.0/24)" ]'
-check "and that traffic loops (precondition of the check above)" bash -c 'docker exec oaa-go ping -c2 -W1 -I 10.86.100.2 192.0.2.100 2>&1 | grep -qi "time to live exceeded"'
+wait_for 10 "and that traffic loops between go-router and fa (precondition of the check above)" loops
 goconf "router ospf 1" "discard-route external" >/dev/null
 wait_for 10 "discard-route external: it is back" bash -c 'kroute type blackhole 192.0.2.0/24 | grep -q "proto ospf"'
 check "show ip ospf summary-address" bash -c 'go "show ip ospf summary-address" | grep -E "192.0.2.0/24 +summary-address +advertised +2 +0 +20 \(type 2\) +55"'
@@ -99,7 +102,7 @@ check "FRR fa: a forwarding address in the translated LSA (precondition)" bash -
 goconf "router ospf 1" "area 0.0.0.1 nssa translate type7 suppress-fa" >/dev/null
 wait_for 30 "suppress-fa: 0.0.0.0" ext fa 198.51.100.0 "Forward Address: 0.0.0.0"
 goconf "router ospf 1" "area 0.0.0.1 nssa range 198.51.100.0/24" >/dev/null
-wait_for 30 "nssa range: FRR fa has 198.51.100.0/24, metric 21" bash -c 'ext fa 198.51.100.0 "Network Mask: /24" && ext fa 198.51.100.0 "Metric: 21"'
+wait_for 30 "nssa range: FRR fa has 198.51.100.0/24, metric 21" bash -c 'ext fa 198.51.100.255 "Network Mask: /24" && ext fa 198.51.100.255 "Metric: 21" && has fa 198.51.100.0/24'
 wait_for 30 "and not its components" bash -c 'gone fa 198.51.100.0/25 && gone fa 198.51.100.128/25 && has fa 203.0.113.0/24'
 docker exec oaa-fc ip addr add 198.51.100.129/32 dev lo
 wait_for 20 "fa reaches a host behind the range" docker exec oaa-fa ping -c1 -W1 -I 10.86.100.3 198.51.100.129
@@ -119,14 +122,15 @@ wait_for 30 "FRR fa: area 3 through the virtual link" has fa 10.86.30.0/24
 wait_for 20 "traffic fa to area 3" docker exec oaa-fa ping -c1 -W1 -I 10.86.100.3 10.86.30.129
 
 echo "== area range options =="
+# fd is a border router too, over the virtual link, and announces its loopback itself
 wait_for 30 "FRR fa has fd's loopback (precondition)" has fa 10.86.100.5/32
 goconf "router ospf 1" "area 0.0.0.2 range 10.86.100.0 255.255.255.128 cost 44" "discard-route internal" >/dev/null
-wait_for 30 "range with a cost: FRR fa" bash -c 'has fa 10.86.100.0/25 && gone fa 10.86.100.5/32 && frr fa "show ip ospf database summary 10.86.100.0" | grep -q "Metric: 44"'
+wait_for 30 "range with a cost: FRR fa" bash -c 'has fa 10.86.100.0/25 && ! frr fa "show ip ospf database summary 10.86.100.5 adv-router 10.86.0.2" | grep "LS age" | grep -qv 3600 && frr fa "show ip ospf database summary 10.86.100.0" | grep -q "Metric: 44"'
 wait_for 10 "discard-route internal: kernel route" bash -c 'kroute type blackhole 10.86.100.0/25 | grep -q "proto ospf"'
 goconf "router ospf 1" "area 0.0.0.2 range 10.86.100.0 255.255.255.128 substitute 10.86.200.0/25" >/dev/null
 wait_for 30 "substitute: FRR fa has the other prefix" bash -c 'has fa 10.86.200.0/25 && gone fa 10.86.100.0/25'
 goconf "router ospf 1" "no area 0.0.0.2 range 10.86.100.0 255.255.255.128" "no discard-route internal" >/dev/null
-wait_for 30 "no range: the loopback is back" bash -c 'has fa 10.86.100.5/32 && gone fa 10.86.200.0/25'
+wait_for 30 "no range: go-router announces the loopback again" bash -c 'frr fa "show ip ospf database summary 10.86.100.5 adv-router 10.86.0.2" | grep "LS age" | grep -qv 3600 && gone fa 10.86.200.0/25'
 
 echo "== maximum-paths =="
 wait_for 20 "go-router: two paths to fa's loopback" bash -c '[ $(kroute 10.86.100.3 | grep -c nexthop) = 2 ]'
@@ -188,7 +192,7 @@ echo "== what was configured survives a restart =="
 go "write memory" >/dev/null
 check "running and startup configuration agree" bash -c 'a=$(go "show running-config" | grep -E "^ (area|summary-address|graceful)"); b=$(go "show startup-config" | grep -E "^ (area|summary-address|graceful)"); [ -n "$a" ] && [ "$a" = "$b" ]'
 check "go-router log: no error" bash -c '! docker logs oaa-go 2>&1 | grep -iE "fib install failed|panic|level=ERROR"'
-check "FRR logs: no crash" bash -c 'for c in fa fc fd; do docker logs oaa-$c 2>&1 | grep -iE "crashed|assert|SIGSEGV" && exit 1; done; exit 0'
+check "FRR logs: no crash" bash -c 'for c in fa fc fd; do docker logs oaa-$c 2>&1 | grep -iE "crashed|assert|SIGSEGV|received signal" && exit 1; done; exit 0'
 echo; echo "passed: $pass  failed: $fail"
 rm -f "$fn"
 [ -n "$KEEP" ] || docker compose down -v >/dev/null 2>&1 # KEEP=1 leaves the lab up for debugging

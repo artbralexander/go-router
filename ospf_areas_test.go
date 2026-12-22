@@ -602,3 +602,34 @@ router ospf 2 vrf red
 		t.Fatalf("%s", b)
 	}
 }
+
+// FRR lists its grace LSA in the database exchange of a virtual link. The exchange must
+// get through, and the LSA be acknowledged.
+func TestOSPFLinkLocalLSAOnVirtualLink(t *testing.T) {
+	o, _ := ospfRig(t, 0x02020202)
+	i := &ospfIface{cfg: OSPFIfaceConf{Name: "VL-x"}, p2p: true, ifc: &ifaceInfo{Name: "VL-x", MTU: 1500}, virt: &ospfVLink{}, nbrs: map[netip.Addr]*ospfNbr{}}
+	o.attach(i, 0)
+	n := &ospfNbr{ifc: i, rid: 9, state: nbrExchange, lsReq: map[lsaKey]*ospfLSA{}, rxmt: map[lsaKey]*ospfLSA{}}
+	g := buildLSA(lsaKey{lsaOpaqueLink, graceOpaqueID, 9, 0}, optO, initialSeq, graceLSABody(60))
+	if !o.processDDHeaders(n, []*ospfLSA{g}) || len(n.lsReq) != 0 || n.guard.fails != 0 {
+		t.Errorf("exchange refused: %+v", n.guard)
+	}
+}
+
+func TestDDGuard(t *testing.T) {
+	var g ddGuard
+	now := time.Now()
+	for i := 1; i <= ddGuardTries; i++ {
+		if g.holds(now) {
+			t.Fatalf("holds after %d failures", i-1)
+		}
+		g.failed(now, time.Second)
+	}
+	if !g.holds(now) || g.holds(now.Add(time.Second)) {
+		t.Error("must hold for the interval")
+	}
+	g.done()
+	if g.holds(now) {
+		t.Error("holds after a success")
+	}
+}

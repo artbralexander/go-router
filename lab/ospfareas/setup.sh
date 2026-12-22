@@ -15,6 +15,7 @@ for n in 1 2 3 4 5; do
 done
 ip route del default 2>/dev/null || true
 if [ "$1" = go ]; then
+	mkdir -p /etc/bgprouter
 	cp /go.cfg /etc/bgprouter/config.cfg # a copy: "write memory" must work
 	exec bgprouter -config /etc/bgprouter/config.cfg
 fi

@@ -147,6 +147,7 @@ type ospfNbr struct {
 		flags, opts uint8
 	}
 	ddRxmtAt time.Time
+	guard    ddGuard // ospf_ddguard.go
 	reqAt    time.Time
 	lsReq    map[lsaKey]*ospfLSA
 	rxmt     map[lsaKey]*ospfLSA
@@ -711,6 +712,9 @@ func (o *OSPF) setNbrState(n *ospfNbr, st int) {
 	old := n.state
 	n.state = st
 	n.since, n.changes = time.Now(), n.changes+1
+	if st >= nbrLoading {
+		n.guard.done()
+	}
 	o.log.Info("neighbor state", "if", n.ifc.Name(), "nbr", u32ToAddr(n.rid), "from", nbrStateNames[old], "to", nbrStateNames[st])
 	if old == nbrFull || st == nbrFull {
 		o.dirty = true
@@ -933,11 +937,12 @@ func (o *OSPF) sendNextDD(n *ospfNbr) {
 
 func (o *OSPF) seqMismatch(n *ospfNbr, why string) {
 	o.log.Info("db exchange restart", "nbr", u32ToAddr(n.rid), "reason", why)
+	n.guard.failed(time.Now(), n.ifc.rxmt())
 	o.startExStart(n)
 }
 
 func (o *OSPF) recvDBD(n *ospfNbr, b []byte) {
-	if len(b) < 8 {
+	if len(b) < 8 || n.guard.holds(time.Now()) {
 		return
 	}
 	mtu := int(binary.BigEndian.Uint16(b[0:2]))
@@ -1034,6 +1039,9 @@ func (o *OSPF) recvDBD(n *ospfNbr, b []byte) {
 
 func (o *OSPF) processDDHeaders(n *ospfNbr, hdrs []*ospfLSA) bool {
 	for _, h := range hdrs {
+		if h.Type == lsaOpaqueLink && n.ifc.virt != nil {
+			continue // FRR lists its grace LSA on a virtual link, which has no link to be local to
+		}
 		if !validLSAType(h.Type) || !n.ifc.floodsInto(h.lsaKey) && h.Type != lsaNSSA {
 			o.seqMismatch(n, "bad lsa type")
 			return false
@@ -1148,6 +1156,10 @@ func (o *OSPF) recvLSU(n *ospfNbr, b []byte) {
 		}
 		b = b[used:]
 		l.Area = n.ifc.keyArea(l.Type)
+		if l.Type == lsaOpaqueLink && n.ifc.virt != nil && l.checksumOK() {
+			acks = append(acks, l.header()) // of no use here, but else it is sent again and again
+			continue
+		}
 		if !l.checksumOK() || !validLSAType(l.Type) || !n.ifc.floodsInto(l.lsaKey) {
 			continue
 		}

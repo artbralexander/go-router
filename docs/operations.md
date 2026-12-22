@@ -1592,6 +1592,10 @@ with the community, and FRR keeps ours as `llgr-stale` when this router is pause
 | Adjacency lost after a key change | `show ip ospf interface` on both ends; `debug ip ospf` names the unknown key ID | Add the new key on every router of the link before removing the old one. |
 | Neighbor missing after `dead-interval minimal` | the same command on the neighbor (`hello timer mismatch` in the debug log) | Every router on the link needs the minimal dead interval. |
 
+A neighbor that never gets past `EXSTART` or `EXCHANGE`: the log names the cause (`db exchange
+restart ... reason=...`, `dbd mtu mismatch`), at most once per retransmission interval after five
+failures.
+
 ### LDP session protection
 
 With `mpls ldp session protection` the log says `session protection: targeted hellos to the

@@ -343,6 +343,10 @@ now follow the RFCs, IOS and FRR:
 - **`ip ospf authentication null`** is saved as a line now, since it overrides
   `area A authentication`. Without that command it means what it did: no authentication.
 
+- **`no area A stub no-summary`** and `no area A nssa OPTION`, typed in configuration mode,
+  remove the option and keep the area a stub or NSSA, as on IOS; before, the whole line went.
+  Saved configurations are not affected.
+
 The rest of the OSPF area options is new and changes nothing by itself: an existing
 `area range` gets no discard route, and an NSSA keeps the default route its border router
 injects ([configuration.md](configuration.md#ospf-areas-summaries-and-timers) has the

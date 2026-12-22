@@ -809,7 +809,11 @@ and [ospf_pkt.go](../ospf_pkt.go) implement RFC 2328 and the NSSA of RFC 3101:
   of 1 s, and the received hello interval is not compared. A second ticker runs while an
   interface uses them.
 - **Virtual links** ([ospf_vlink.go](../ospf_vlink.go)) are added, changed and removed in place,
-  with timers and authentication of their own.
+  with timers and authentication of their own. Grace LSAs on them (FRR sends them) are
+  acknowledged and ignored: a virtual link goes down while its far end restarts.
+- **A database exchange that fails five times in a row** is tried again once per
+  retransmission interval (OSPFv2 and OSPFv3, [ospf_ddguard.go](../ospf_ddguard.go)), instead
+  of at once. The log says `db exchange restart` with the reason.
 - Redistributed routes are originated as type-5 external LSAs (type 7 in an NSSA).
   Received E1 and E2 externals are both handled, and their route tag is on the route.
   An external with a forwarding address follows the route to that address; on a connected
