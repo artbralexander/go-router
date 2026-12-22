@@ -489,6 +489,14 @@ See [multi-wan.md](multi-wan.md) and [vrrp.md](vrrp.md).
 | `show ipv6 rip`, `show ipv6 rip vrf NAME` | RIPng state (`/api/ripng`, `?vrf=NAME`); `database`, `neighbors` and `interface` as for RIP |
 | `show ipv6 rip database`, `show ipv6 rip neighbors`, `show ipv6 rip interface` | RIPng prefixes, neighbors and interfaces, also with `vrf NAME` |
 | `show ip route rip`, `show ipv6 route rip` | Routes from RIP and RIPng |
+| `show ip eigrp neighbors`, `show ip eigrp vrf NAME neighbors` | EIGRP neighbors: hold time, uptime, SRTT, RTO, queue (`/api/eigrp`, `?vrf=NAME`); `detail` adds version, stub, BFD and retransmissions |
+| `show ip eigrp topology`, `show ip eigrp vrf NAME topology` | Destinations with successors and feasible successors; `all-links`, `active`, or an address or prefix for every path with its metric components |
+| `show ip eigrp interfaces`, `show ip eigrp vrf NAME interfaces` | Interfaces in EIGRP; `detail` adds timers, authentication, summaries, ignored packets and why |
+| `show ip eigrp traffic`, `show ip eigrp vrf NAME traffic` | EIGRP packet counters |
+| `show ipv6 eigrp neighbors`, `show ipv6 eigrp topology`, `show ipv6 eigrp interfaces`, `show ipv6 eigrp traffic` | The same for the IPv6 process (`/api/eigrp6`, `?vrf=NAME`), also with `vrf NAME` |
+| `show ip route eigrp`, `show ipv6 route eigrp` | Routes from EIGRP |
+| `clear ip eigrp neighbors [ADDRESS\|IF]`, `clear ip eigrp vrf NAME neighbors` | Reset EIGRP adjacencies (`POST /api/eigrp/clear?neighbor=ADDRESS&interface=IF`) |
+| `clear ipv6 eigrp neighbors [ADDRESS\|IF]`, `clear ipv6 eigrp vrf NAME neighbors` | The same for IPv6 (`POST /api/eigrp6/clear`) |
 | `show ip ospf` | OSPF information, including graceful restart (configured, in progress, last restart, neighbors helped) |
 | `show key chain` | Key chains: each key's algorithm, whether it has a key string, its send and accept lifetimes, whether they hold now, and the key a protocol sends with (`(sending)`); never the key strings |
 | `show key chain WORD` | One key chain |

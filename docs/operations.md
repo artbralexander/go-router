@@ -557,6 +557,16 @@ withdrawals, filters and summaries changed on the running router, key changes, v
 and removal. `KEEP=1` leaves the lab up. RIP's own troubleshooting table is in
 [rip.md](rip.md#troubleshooting).
 
+## EIGRP lab
+
+`bash lab/eigrp/verify.sh` (about 5 minutes, in your private Docker daemon after the lab
+image is built) runs go-router between an FRR router with eigrpd (`eth0`, IPv4, classic
+metrics) and a second bgprouter (`eth1`: classic with MD5, IPv6 and named mode with
+HMAC-SHA-256 in VRF `red`), because eigrpd lacks most of the protocol; see
+[eigrp.md](eigrp.md#interoperability). It checks routes in both directions, traffic, queries
+after a loss, summaries, variance, stub, authentication and removal. `KEEP=1` leaves the lab
+up. EIGRP's own troubleshooting table is in [eigrp.md](eigrp.md#troubleshooting).
+
 ## IGP-in-VRF lab
 
 `bash lab/igpvrf/verify.sh` (about 3 minutes, in your private Docker daemon after the lab

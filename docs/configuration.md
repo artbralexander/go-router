@@ -1402,7 +1402,7 @@ route-map NAME permit|deny SEQ
  set ip next-hop A.B.C.D|peer-address|unchanged | set ipv6 next-hop global X:X::X
  on-match next | on-match goto SEQ        ! "continue [SEQ]" is accepted and shown as on-match
  call NAME
- match source-protocol bgp|connected|static|ospf|ospf6|isis|rip|ripng|dhcp|kernel|leak
+ match source-protocol bgp|connected|static|ospf|ospf6|isis|rip|ripng|eigrp|eigrp6|dhcp|kernel|leak
  match tag N | set tag N | set metric-type type-1|type-2
 ```
 
@@ -2148,7 +2148,7 @@ router isis [TAG] vrf NAME         ! needs its own net
  net 49.0002.0000.0000.0001.00
 router bgp ASN
  address-family ipv4 vrf NAME
-  redistribute ospf | ospf6 | isis | rip | ripng ! the VRF's instance's routes
+  redistribute ospf | ospf6 | isis | rip | ripng | eigrp | eigrp6 ! the VRF's instance's routes
 ```
 
 Each VRF can run one instance of each IGP. It runs only on the VRF's interfaces and
@@ -2250,6 +2250,81 @@ JSON: `rip` and `ripng` at the top level and in `vrfs[]`, with `version`, `netwo
 `distances`, `distribute_lists`, `offset_lists`, `timers`, `maximum_paths`, `auto_summary`,
 `no_validate_update_source`, `bfd`, `name`, `poison_reverse` and `no_split_horizon`; the
 interface commands are in `routing_interfaces[]` (`name`, `rip`, `ripng`).
+
+## EIGRP
+
+[eigrp.md](eigrp.md) explains every command, its default and what can go wrong.
+
+```text
+interface eth0
+ bandwidth 100000                            ! kbit/s, only for the metric
+ delay 10                                    ! tens of microseconds, only for the metric
+ ip hello-interval eigrp 100 5
+ ip hold-time eigrp 100 15
+ ip authentication mode eigrp 100 md5
+ ip authentication key-chain eigrp 100 EIGRPKEY
+ ip summary-address eigrp 100 10.8.0.0 255.248.0.0
+ no ip split-horizon eigrp 100
+ no ip next-hop-self eigrp 100
+ ipv6 eigrp 100                              ! IPv6 has no network statement
+!
+router eigrp 100                             ! classic mode
+ eigrp router-id 192.0.2.1
+ network 10.0.0.0
+ network 172.16.5.0 0.0.0.255
+ passive-interface default
+ no passive-interface eth0
+ neighbor 10.0.0.2 eth0
+ redistribute static metric 100000 10 255 1 1500 route-map RM   ! bandwidth delay reliability load MTU
+ default-metric 10000 100 255 1 1500
+ distance eigrp 90 170
+ distribute-list 10 in eth0
+ distribute-list prefix PL out
+ offset-list 10 in 2560 eth0
+ variance 2
+ maximum-paths 4
+ metric maximum-hops 100
+ metric weights 0 1 0 1 0 0
+ timers active-time 3                        ! or: timers active-time disabled
+ eigrp stub connected summary
+ auto-summary
+ bfd all-interfaces
+ !
+ address-family ipv4 vrf red autonomous-system 200
+  network 10.0.0.0
+!
+ipv6 router eigrp 100
+ redistribute connected
+!
+router eigrp OFFICE                          ! named mode, with wide metrics
+ address-family ipv6 unicast autonomous-system 300
+  af-interface default
+   hello-interval 5
+   hold-time 15
+  exit-af-interface
+  af-interface eth1
+   authentication mode hmac-sha-256 s3cret
+   passive-interface
+   shutdown
+   bfd
+   next-hop-self
+   split-horizon
+   summary-address 2001:db8::/32
+  exit-af-interface
+  topology base
+   redistribute static
+  exit-af-topology
+  metric rib-scale 128
+ exit-address-family
+```
+
+JSON: `eigrp[]` with `name`, `ipv6`, `shutdown` and `address_families[]` (`ipv6`, `vrf`, `as`,
+`router_id`, `networks`, `passive_interface_default`, `passive_interfaces`,
+`no_passive_interfaces`, `neighbors`, `interfaces`, `redistribute`, `redistribute_options`,
+`default_metric`, `distance_internal`, `distance_external`, `distribute_lists`, `offset_lists`,
+`variance`, `maximum_paths`, `maximum_hops`, `metric_weights`, `rib_scale`, `active_time`,
+`stub`, `auto_summary`, `bfd`); classic interface commands are in `routing_interfaces[].eigrp`
+with `bandwidth` and `delay` beside it.
 
 ## OSPFv3
 
