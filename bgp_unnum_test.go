@@ -720,7 +720,7 @@ func TestVPPInterfaceNeighbor(t *testing.T) {
 	if r == nil || len(r.Paths) != 2 || r.Paths[0].NextHop != ip("fe80::2") || r.Paths[0].SwIfIndex == r.Paths[1].SwIfIndex {
 		t.Errorf("IPv4 route over both links: %+v", r)
 	}
-	w["eth1"] = vppIfWant{MTU: 1500}
+	w = map[string]vppIfWant{"eth1": {MTU: 1500}, "eth2": w["eth2"]}
 	d.setIfaces(w)
 	d.sync()
 	if f.ip4On[1] {

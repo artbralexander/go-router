@@ -306,8 +306,8 @@ sourced multicast route in the lab, so that direction is covered by unit tests o
   it (FRR: `neighbor X capability extended-nexthop`). The kernel route is `ip route
   PREFIX via inet6 ADDRESS`, which needs Linux 5.2 or later. A neighbor without the
   capability is sent our IPv4 address in place of an IPv6 next hop, and if we have none
-  on that session it is sent nothing. Unlike FRR it is never turned on by itself for
-  link-local neighbors.
+  on that session it is sent nothing. It is turned on by itself only for interface
+  neighbors ([BGP unnumbered](#bgp-unnumbered)).
 - **IPv6 next hops to internal peers:** a route learned with a global and a link-local
   next hop is passed to iBGP peers with the global address alone.
 - **next-hop-unchanged**, **shutdown**, **timers KEEPALIVE HOLD** (per neighbor),
@@ -332,6 +332,107 @@ sourced multicast route in the lab, so that direction is covered by unit tests o
   `compare-routerid` is set.
 - **maximum-paths N / maximum-paths ibgp N:** installs equal-cost paths as a kernel
   multipath route.
+
+### BGP unnumbered
+
+`neighbor IFNAME interface remote-as AS` is a neighbor known by the interface it is on, not
+by an address ([bgp_unnum.go](../bgp_unnum.go)). The session runs between the two routers'
+IPv6 link-local addresses and carries IPv4 as well as IPv6, so the link needs no addresses
+at all. Use it for router-to-router links, typically between the leaves and spines of a
+data center fabric, where numbering every link is work with no benefit. It is FRR's
+feature and syntax and interoperates with FRR and Cumulus; NX-OS writes it
+`neighbor Ethernet1/1`, and IOS XE has no equivalent.
+
+```
+router bgp 65001
+ maximum-paths 8
+ neighbor FABRIC peer-group
+ neighbor FABRIC remote-as external
+ neighbor FABRIC bfd
+ neighbor eth1 interface peer-group FABRIC
+ neighbor eth2 interface peer-group FABRIC
+ neighbor eth3 interface remote-as 65010
+ address-family ipv4 unicast
+  network 192.0.2.1 mask 255.255.255.255
+ address-family ipv6 unicast
+  neighbor FABRIC activate
+  network 2001:db8::1/128
+```
+
+**What it needs.** The interface must be up, with IPv6 enabled (a link-local address), and
+in the VRF the neighbor is configured in. There must be exactly one other router on the
+link. The rest of the neighbor commands work with the interface name in place of the
+address; `update-source`, `ebgp-multihop` and `bfd multi-hop` are refused on the neighbor
+and ignored when they come from its peer group. IPv4 unicast is active by default and IPv6
+unicast is not (`neighbor IFNAME activate`), as for any neighbor.
+
+**Discovery.**
+
+- The neighbor's address is the source of the IPv6 router advertisements heard on the
+  interface. Only advertisements with hop limit 255 from a link-local address count
+  (RFC 4861). An incoming connection also tells it, if no router is known yet.
+- This router announces itself the same way: an advertisement every 10 s, and an answer to
+  router solicitations. It has **router lifetime 0**, no prefixes and no flags, so a host
+  on the link does not take the router for a default gateway or make an address from it.
+- These advertisements are sent only on interfaces that have an interface neighbor. If
+  the interface has its own `ipv6 nd` configuration, that is used unchanged and nothing is
+  added. With `ipv6 nd ra suppress all` there the neighbor cannot learn this router,
+  unless this router connects first; with `ipv6 nd ra suppress` only if it asks (bgprouter
+  does, FRR does not).
+- A router is remembered for 30 minutes after its last advertisement. A second router
+  heard on the link makes the link **ambiguous**: both are asked for an advertisement, and
+  one that does not answer for 25 s is forgotten. That is how a neighbor with a new address
+  (a replaced router or a changed MAC address) is followed. When both answer, no new
+  session is opened or accepted, the neighbor stays `Idle`, and a WARN log line and `show
+  bgp neighbors IFNAME` name the addresses. An established session is kept. The router
+  never picks one of them.
+- The interface may appear later than the router, disappear and return: discovery starts
+  again each time. A link that goes down ends the session at once (iBGP too), unless
+  `no bgp fast-external-fallover` is set; the routes over the link are not used meanwhile
+  either way.
+
+**Identity.** The neighbor is `eth1` in the configuration, the logs, the show commands, the
+API, the metrics and in `clear ip bgp eth1`. The same link-local address may be on several
+links (VLANs of one port, for example); sessions, BFD and routes are kept apart by
+interface.
+
+**Next hops.**
+
+- The extended next hop capability (RFC 8950) is always offered. IPv4 routes are installed
+  as `192.0.2.2 via inet6 fe80::1 dev eth1`, and `maximum-paths` spreads them over several
+  such links. Without the capability on the other end IPv4 routes need an IPv4 address on
+  the link; a log line says so when there is none.
+- Routes from an interface neighbor always use its link-local address on the session's
+  interface, even if it also sends a global one. `show ip bgp` shows them so.
+- Toward the neighbor, the next hop is the interface's global IPv6 address with the
+  link-local one, or the link-local address in both places when there is no global one, as
+  FRR does.
+- A link-local next hop means nothing beyond its link. Routes passed on to another
+  neighbor, iBGP without `next-hop-self` included, get this router's own address. If it has
+  none of the family for that session, the route is not sent.
+- VPNv4, VPNv6 and labeled unicast need a next hop that others can reach: use a numbered
+  session (between loopbacks, for example) for them. EVPN works, since its next hop is
+  the VTEP.
+
+**Security.** A connection is accepted only from a link-local address, on the configured
+interface, and only from the router known there. Link-local packets are never forwarded, so
+nobody beyond the link can reach the session; `ttl-security hops 1` adds the hop limit check.
+Anyone *on* the link can claim to be the neighbor, so use `password` or TCP-AO where the
+link is shared. The kernel looks up the key of an incoming connection by address alone:
+if two links have neighbors with the same link-local address but different keys, the second
+one's incoming connections are refused, and its session comes up only when this router
+connects (`show bgp neighbors` says so). TCP-AO is not available in VRFs.
+
+**BFD** (`neighbor IFNAME bfd`) runs single-hop on the interface to the learned address, for
+iBGP too.
+
+**Differences from FRR.** `v6only` is accepted and kept, but changes nothing: FRR without
+it may use the other end of an IPv4 /30 or /31 on the link instead, bgprouter always uses
+link-local addresses. In a VRF there are no peer groups, so only the `remote-as` form
+exists there.
+
+FRR lab, with duplicate link-local addresses, ECMP, a VRF, link failures and a host on the
+link: `bash lab/bgp-unnumbered/verify.sh`.
 
 ### Scale
 

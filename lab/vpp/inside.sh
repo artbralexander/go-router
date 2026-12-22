@@ -10,7 +10,8 @@
 # a WireGuard tunnel to kernel tunnels in the peer's namespace, both carried by
 # VPP. EVPN in VPP against FRR with kernel VXLAN (namespace vtep, behind vpp6):
 # L2 VNI 10100 between host7 (access port vpp7) and host8, and VRF red's L3VNI
-# 5000 (type-5) between host3/host4 and host9. Prints PASS/FAIL.
+# 5000 (type-5) between host3/host4 and host9. BGP unnumbered with FRR (namespace
+# unnum, behind vpp8): IPv4 and IPv6 over a link without addresses. Prints PASS/FAIL.
 check() { n=$1; shift; if "$@" >/dev/null 2>&1; then echo "  PASS  $n"; else echo "  FAIL  $n"; fi; }
 wait_for() { s=$1 n=$2; shift 2; i=0; while [ $i -lt "$s" ]; do "$@" >/dev/null 2>&1 && break; sleep 1; i=$((i+1)); done; check "$n" "$@"; }
 no() { ! "$@"; }
@@ -116,6 +117,33 @@ i=0; until vtysh --vty_socket /run/vtep -c "configure terminal" \
   -c "route-target import 65000:5000" -c "route-target export 65000:5000" >/dev/null 2>&1 || [ $i -ge 20 ]; do sleep 0.5; i=$((i+1)); done
 FV="vtysh --vty_socket /run/vtep"
 
+# BGP unnumbered: FRR behind vpp8, no address on the link but the link-local ones
+ip netns add unnum
+ip netns exec unnum sysctl -qw net.ipv6.conf.all.disable_ipv6=0 net.ipv6.conf.default.disable_ipv6=0 net.ipv6.conf.all.forwarding=1 net.ipv4.ip_forward=1
+ip link add veth8 type veth peer name eth0 netns unnum
+ip netns exec unnum sh -c 'ip link set lo up; ip link set eth0 up; ip addr add 10.99.8.1/32 dev lo; ip -6 addr add 2001:db8:99:8::1/128 dev lo; ethtool -K eth0 tx off >/dev/null'
+ethtool -K veth8 tx off >/dev/null
+mkdir -p /run/unnum && chown frr:frr /run/unnum
+cat >/run/unnum/frr.conf <<CFG
+hostname unnum
+router bgp 65008
+ bgp router-id 10.99.8.1
+ no bgp ebgp-requires-policy
+ neighbor eth0 interface remote-as external
+ neighbor eth0 timers 3 9
+ address-family ipv4 unicast
+  network 10.99.8.1/32
+ exit-address-family
+ address-family ipv6 unicast
+  neighbor eth0 activate
+  network 2001:db8:99:8::1/128
+ exit-address-family
+CFG
+chown frr:frr /run/unnum/frr.conf
+for dm in zebra bgpd; do
+  ip netns exec unnum /usr/lib/frr/$dm -d -N unnum -i /run/unnum/$dm.pid --vty_socket /run/unnum -z /run/unnum/zserv.api -f /run/unnum/frr.conf 2>/dev/null
+done
+
 # the FRR neighbour: OSPF and OSPFv3, announcing its loopback and (for the churn
 # test) kernel routes
 mkdir -p /run/peer && chown frr:frr /run/peer
@@ -157,6 +185,7 @@ dataplane vpp
  port vpp5 af-packet veth5
  port vpp6 af-packet veth6
  port vpp7 af-packet veth7
+ port vpp8 af-packet veth8
 !
 interface vpp6
  ip address 10.91.6.1/24
@@ -225,6 +254,15 @@ router bgp 65001
  bgp router-id 10.255.0.1
  neighbor 10.91.6.10 remote-as 65004
  neighbor 10.91.6.10 timers 3 9
+ neighbor vpp8 interface remote-as external
+ neighbor vpp8 timers 3 9
+ address-family ipv4 unicast
+  network 10.91.1.0 mask 255.255.255.0
+ exit-address-family
+ address-family ipv6 unicast
+  neighbor vpp8 activate
+  network 2001:db8:91:1::/64
+ exit-address-family
  address-family l2vpn evpn
   neighbor 10.91.6.10 activate
  exit-address-family
@@ -369,6 +407,18 @@ wait_for 60 "type-5 IPv6: via the VTEP's IPv4-mapped address (::ffff:10.91.6.10)
 wait_for 30 "type-5 IPv6: host4 (VRF red) reaches host9" ip netns exec host4 ping -6 -c 3 -W 2 2001:db8:98::10
 check "show dataplane: both VNIs ready" sh -c 'o=$(bgprouter cli -c "show dataplane"); echo "$o" | grep -E "^5000 +L3 +1001" | grep -q ready && echo "$o" | grep -E "^10100 +L2" | grep -q ready'
 
+echo "== BGP unnumbered on a VPP port =="
+wait_for 90 "session with FRR by interface (router advertisements punted)" sh -c 'bgprouter cli -c "show bgp neighbors vpp8" | grep -q "BGP state = Established"'
+check "port vpp8 is forwarded by VPP and has no addresses" sh -c '! bgprouter cli -c "show dataplane" | grep "^vpp8" | grep -q kernel && ! ip -o addr show vpp8 | grep -v "inet6 fe80::" | grep -q inet'
+wait_for 30 "IPv4 route with an IPv6 next hop in VPP" sh -c "$V show ip fib 10.99.8.1/32 | grep -q 'fe80::.*host-veth8'"
+wait_for 30 "IPv6 route in VPP" sh -c "$V show ip6 fib 2001:db8:99:8::1/128 | grep -q 'fe80::.*host-veth8'"
+wait_for 30 "host1 reaches FRR's IPv4 loopback" ip netns exec host1 ping -c 2 -W 2 10.99.8.1
+before=$(txc host-veth8); kbefore=$(cat /sys/class/net/vpp8/statistics/tx_packets)
+check "20 IPv4 pings, both ways over the unnumbered link" ip netns exec host1 ping -c 20 -i 0.05 -W 2 10.99.8.1
+check "VPP forwarded them (host-veth8 tx +$(( $(txc host-veth8) - before )), at least 20)" [ $(( $(txc host-veth8) - before )) -ge 20 ]
+check "the kernel did not (mirror vpp8 tx +$(( $(cat /sys/class/net/vpp8/statistics/tx_packets) - kbefore )), under 15)" [ $(( $(cat /sys/class/net/vpp8/statistics/tx_packets) - kbefore )) -lt 15 ]
+check "IPv6: host1 reaches FRR's loopback" ip netns exec host1 ping -6 -c 3 -W 2 2001:db8:99:8::1
+
 echo "== Route churn =="
 base=$(fib "Routes in VPP")
 for round in 1 2; do
@@ -405,6 +455,8 @@ check "routes in VPP match the RIB again" sh -c 'o=$(bgprouter cli -c "show data
 wait_for 60 "kernel fallback comes back" ip netns exec host1 ping -c 2 -W 2 10.95.0.10
 wait_for 30 "kernel-mode port comes back" ip netns exec host1 ping -c 2 -W 2 10.96.0.10
 wait_for 30 "leaked route comes back" ip netns exec host1 ping -c 2 -W 2 10.94.0.10
+wait_for 90 "BGP unnumbered comes back" sh -c 'bgprouter cli -c "show bgp neighbors vpp8" | grep -q "BGP state = Established"'
+wait_for 30 "IPv4 over the unnumbered link comes back" ip netns exec host1 ping -c 2 -W 2 10.99.8.1
 wait_for 60 "GRE tunnel comes back" ip netns exec host1 ping -c 2 -W 2 10.202.0.1
 wait_for 60 "WireGuard tunnel comes back" ip netns exec host1 ping -c 2 -W 2 10.201.0.1
 wait_for 60 "EVPN L2 comes back" ip netns exec host7 ping -c 2 -W 2 10.150.0.8

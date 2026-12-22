@@ -193,7 +193,7 @@ show ip bgp [vrf NAME] [A.B.C.D/M | summary | neighbors [A.B.C.D [routes|receive
 show bgp ipv4|ipv6 vpn          show bgp l2vpn evpn           show bgp vrf NAME summary
 show vrf [detail]               show evpn vni | mac           show ip ospf neighbor
 show isis neighbors             show route-map | prefix-list  show running-config
-clear ip bgp (*|A.B.C.D) [soft [in|out]]
+clear ip bgp (*|A.B.C.D|IFNAME) [soft [in|out]]
 configure terminal
 ```
 
