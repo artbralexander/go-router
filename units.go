@@ -582,13 +582,23 @@ func (r *Router) units(old, target *Config) []*unit {
 			if c.EVPN == nil || c.BGP == nil {
 				return nil
 			}
-			inVPP, _ := vppEVPN(c)
 			return struct {
-				E   *EVPNConfig
-				ASN uint32
-				ID  netip.Addr
-				VPP bool
-			}{c.EVPN, c.BGP.ASN, c.routerID, inVPP}
+				E  evpnBase
+				MH mhPlan
+			}{evpnBaseOf(c), planMH(c)}
+		},
+		// the segments change in place (evpn_mh.go)
+		restart: func(old, new *Config) string {
+			if !jsonEqual(evpnBaseOf(old), evpnBaseOf(new)) {
+				return "the VNIs or the VTEP changed"
+			}
+			return ""
+		},
+		update: func(_, c *Config) error {
+			if r.evpn != nil {
+				r.evpn.SetMH(planMH(c))
+			}
+			return nil
 		},
 		start: func(c *Config) error {
 			var dp evpnDataplane
@@ -609,8 +619,12 @@ func (r *Router) units(old, target *Config) []*unit {
 			if err != nil {
 				return r.optional("evpn", fmt.Errorf("evpn: %w", err))
 			}
+			e.mh.setPlan(planMH(c))
 			r.evpn = e
 			r.onStop("evpn", func() {
+				if r.target == nil {
+					e.mh.leave() // the router stops: hand the segments to the other VTEPs
+				}
 				var keep []uint32
 				// VNIs that stay configured keep their devices across the restart
 				if next := r.target; next != nil && next.EVPN != nil && next.BGP != nil {
@@ -619,6 +633,9 @@ func (r *Router) units(old, target *Config) []*unit {
 					}
 				}
 				e.Withdraw(keep)
+				if next := r.target; next != nil && (next.EVPN == nil || next.BGP == nil) {
+					e.mh.releaseLinks()
+				}
 				r.evpn = nil
 			})
 			r.launch("evpn", "evpn", e.Run)

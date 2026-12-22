@@ -472,6 +472,7 @@ func cliTree() *cliNode {
 			l2vpnShowNode(),
 			bridgeDomainShowNode(),
 			kw("evpn", "EVPN information",
+				esShowNode("es"), esEVIShowNode(), l2NHShowNode(), // multihoming (cli_evpn_mh.go)
 				kw("vni", "VNI information").do(func(c *cliCtx, _ []string) error { return c.showEVPNVNI() }),
 				kw("mac", "MAC addresses", kw("vni", "VNI", kw("all", "All VNIs").do(func(c *cliCtx, _ []string) error { return c.showEVPNMAC() }))).do(func(c *cliCtx, _ []string) error { return c.showEVPNMAC() }),
 			),

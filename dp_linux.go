@@ -37,6 +37,8 @@ type linuxEVPNDataplane struct {
 
 	mu     sync.Mutex
 	tables map[string]uint32 // VRF device -> the table its unreachable defaults are in
+
+	mh *linuxMH // Ethernet segments (evpn_mh_linux.go)
 }
 
 func newEVPNDataplane() (evpnDataplane, error) {

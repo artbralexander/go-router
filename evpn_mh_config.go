@@ -383,11 +383,9 @@ func evpnSegmentMode() *cliNode {
 					s.LACPSystemMAC, err = mac(t[2])
 					return err
 				})))),
-		kw("redundancy", "Redundancy mode",
-			kw("all-active", "All VTEPs forward (the default and only mode)").set(func(*iosB, []string) error { return nil })),
 		kw("df-election", "Designated forwarder election (who sends broadcasts to the segment)",
 			kw("algorithm", "Election algorithm",
-				kw("preference", "The highest preference wins, then the lowest address (default)").set(seg(func(s *EVPNSegment, _ []string) error { s.DFAlgorithm = ""; return nil })).key(2),
+				kw("preference", "The highest preference wins, then the lowest address (default)").set(seg(func(s *EVPNSegment, _ []string) error { s.DFAlgorithm = "preference"; return nil })).key(2),
 				kw("modulo", "RFC 7432 service carving: by VNI").set(seg(func(s *EVPNSegment, _ []string) error { s.DFAlgorithm = "modulo"; return nil })).key(2)),
 			kw("preference", "Preference of this VTEP",
 				param("<0-65535>", "Preference (default 32767)").set(num(func(s *EVPNSegment) **int { return &s.DFPref }))),
@@ -442,8 +440,8 @@ func renderEVPNSegments(w func(int, string, ...any), sep func(), e *EVPNConfig) 
 		if s.LACPSystemMAC != "" {
 			w(1, "lacp system-mac %s", s.LACPSystemMAC)
 		}
-		if s.DFAlgorithm == "modulo" {
-			w(1, "df-election algorithm modulo")
+		if s.DFAlgorithm != "" {
+			w(1, "df-election algorithm %s", s.DFAlgorithm)
 		}
 		if s.DFPref != nil {
 			w(1, "df-election preference %d", *s.DFPref)
