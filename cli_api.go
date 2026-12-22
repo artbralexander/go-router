@@ -59,7 +59,9 @@ func (c *cliCtx) apiRequest(method, path string) error {
 	}
 	if bare == "/api/config/merge" && cliAAA.check.Load() && cliAAA.id.Load() != nil {
 		for _, l := range mergeLines(strings.Split(strings.ReplaceAll(body, "\r\n", "\n"), "\n")) {
-			if !c.aaaConfigLine(l) {
+			// a "?" at the end asks for help in the CLI (aaaConfigLine lets it through); here it is text
+			ok := !strings.HasSuffix(l, "?") || c.aaaAuthorize(l, "config") == nil
+			if !ok || !c.aaaConfigLine(l) {
 				return errAuthorization
 			}
 		}
