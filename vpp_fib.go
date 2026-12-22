@@ -1153,16 +1153,6 @@ type vppTeeFIB struct {
 	table uint32
 }
 
-// kernelTable passes on the kernel table and netlink port of the FIB behind the tee.
-// The kernel monitor (fibwatch.go) finds a RIB's table through it: without it a route
-// that something else deletes from the kernel is never written again.
-func (f *vppTeeFIB) kernelTable() (table, port uint32) {
-	if inner, ok := f.inner.(interface{ kernelTable() (uint32, uint32) }); ok {
-		return inner.kernelTable()
-	}
-	return 0, 0
-}
-
 func (f *vppTeeFIB) Replace(r *Route) error {
 	if err := f.inner.Replace(r); err != nil {
 		return err
@@ -1185,6 +1175,15 @@ func (f *vppTeeFIB) refreshMapped() {
 	if inner, ok := f.inner.(interface{ refreshMapped() }); ok {
 		inner.refreshMapped()
 	}
+}
+
+// kernelTable passes on the kernel table and netlink port of the FIB behind the tee,
+// so that the FIB monitor (fibwatch.go) knows the routes this RIB writes there.
+func (f *vppTeeFIB) kernelTable() (table, port uint32) {
+	if inner, ok := f.inner.(interface{ kernelTable() (uint32, uint32) }); ok {
+		return inner.kernelTable()
+	}
+	return 0, 0
 }
 
 func (f *vppTeeFIB) Close() error {

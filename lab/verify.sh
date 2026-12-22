@@ -345,6 +345,9 @@ fi
 
 if section stability "stability"; then
 need
+# the section before may have changed routes that IS-IS redistributes: that LSP is generated
+# within a second and sent again after five if it was lost. What comes later is churn.
+sleep 6
 s1=$(docker exec frr-isis vtysh -c "show isis database" | awk '/go-router/{print $3}' | tr '\n' ' ')
 sleep 10
 s2=$(docker exec frr-isis vtysh -c "show isis database" | awk '/go-router/{print $3}' | tr '\n' ' ')

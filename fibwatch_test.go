@@ -337,20 +337,46 @@ func TestFIBProtocolChangeReplacesInPlace(t *testing.T) {
 	}
 }
 
-// The router never hands a RIB the kernel FIB itself: startRouter and the VRF dataplane
-// put the VPP tee in front of it. The kernel monitor must still find the table behind
-// it. Without that, "ip route del" of a route the router installed was never repaired
-// (found by lab/resilience, section fib-repair).
-func TestKernelMonitorFindsTheTableBehindTheTee(t *testing.T) {
-	fib := newKernelFIB()
-	m := newMainRIB(&vppTeeFIB{inner: fib, dp: newVPPDP()})
-	table, port, ok := m.kernelTable()
-	if !ok || table != rtTableMain || port != 4242 {
-		t.Fatalf("kernelTable through the tee = %d, %d, %v; want %d, 4242, true", table, port, ok, rtTableMain)
-	}
-	// and through the VRF wrapper around a tee, as the VRF dataplane builds it
-	v := newMainRIB(&vrfFIB{inner: &vppTeeFIB{inner: fib, dp: newVPPDP(), table: 1001}})
-	if table, _, ok := v.kernelTable(); !ok || table != rtTableMain {
-		t.Fatalf("kernelTable through vrfFIB and the tee = %d, %v", table, ok)
+// The router never hands the RIB the kernel FIB itself: main.go puts the VPP tee in
+// front of it, and a VRF's table is a vrfFIB around a tee. The monitor must still see
+// the kernel table through both, or a route deleted behind the router's back is never
+// written again (found by lab/frr-flap/loopback.sh).
+func TestFIBMonitorSeesKernelTableThroughWrappers(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		wrap func(FIB) FIB
+	}{
+		{"tee", func(k FIB) FIB { return &vppTeeFIB{inner: k, dp: newVPPDP()} }},
+		{"vrf around tee", func(k FIB) FIB { return &vrfFIB{inner: &vppTeeFIB{inner: k, dp: newVPPDP(), table: 1001}} }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			fib := newKernelFIB()
+			r := &Router{mrib: newMainRIB(c.wrap(fib))}
+			m := r.mrib
+			if table, port, ok := m.kernelTable(); !ok || table != rtTableMain || port != 4242 {
+				t.Fatalf("kernelTable = %d, %d, %v; want the kernel FIB's %d, 4242", table, port, ok, rtTableMain)
+			}
+			a := pfx("10.1.0.0/16")
+			m.Set(&Route{Prefix: a, NextHop: ip("10.0.5.2"), Ifindex: 5, Proto: "static", Distance: 1})
+			events := make(chan kernelEvent)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			done := make(chan error, 1)
+			go func() { done <- r.followKernel(ctx, events, nil) }()
+			m.mu.Lock()
+			delete(fib.routes, a)
+			m.mu.Unlock()
+			events <- kernelEvent{kind: kevRouteGone, table: rtTableMain, prefix: a, proto: routeProto("static"), port: 999}
+			waitFor(t, 2*time.Second, "the deleted route to be installed again", func() bool {
+				m.mu.Lock()
+				defer m.mu.Unlock()
+				_, ok := fib.routes[a]
+				return ok
+			})
+			cancel()
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }
