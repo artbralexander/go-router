@@ -97,8 +97,9 @@ for u in 1 2; do
 done
 hubnb() { docker exec ff-hub vtysh -c "show bgp neighbors fd97::2 json"; }
 jnum() { grep -oE "\"$1\": ?[0-9]+" | head -1 | grep -oE '[0-9]+$'; }
-# PfxRcd of the hub in "show bgp summary": line 1 IPv4, line 2 IPv6
-pfxis() { [ "$(docker exec ff-go bgprouter cli -c "show bgp summary" | awk '$1=="fd97::3"{print $7}' | sed -n "$1p")" = "$2" ]; }
+# PfxRcd of the hub in "show bgp summary" (line 1 IPv4, line 2 IPv6) is at least $2:
+# the upstreams also redistribute the container's own kernel routes (the default route)
+pfxis() { [ "$(docker exec ff-go bgprouter cli -c "show bgp summary" | awk '$1=="fd97::3"{print $7}' | sed -n "$1p")" -ge "$2" ] 2>/dev/null; }
 wait_for 120 "hub: go-router Established" sh -c 'docker exec ff-hub vtysh -c "show bgp neighbors fd97::2" | grep -q "BGP state = Established"'
 wait_for 60 "go-router: session Established" sh -c 'docker exec ff-go bgprouter cli -c "show bgp summary" | grep fd97::3 | grep -qE "[0-9]+:[0-9]{2}:[0-9]{2}"'
 case $FRR in 8.*) [ -n "$dyn" ] && check "hub: dynamic capability advertised, not received" sh -c 'docker exec ff-hub vtysh -c "show bgp neighbors fd97::2" | grep -i "dynamic:" | grep -qx " *Dynamic: advertised"' ;; esac
