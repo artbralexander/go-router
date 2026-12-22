@@ -24,6 +24,8 @@ type unitState struct {
 	vrfIdx    map[string]int    // VRF devices
 	slots     map[string]int    // stable VRF number, for default tables and labels
 	ifaces    map[string]appliedIface
+	member    memberOps         // VRF membership in the kernel (vrf_member.go)
+	keepAddr  map[string]string // keep_addr_on_down before the router set it
 	static    *staticState
 	vrfStatic map[string]*staticLinks
 	prevDHCP  *DHCPServer  // leases survive a restart of the DHCP server
@@ -38,7 +40,7 @@ type unitState struct {
 
 func newUnitState() *unitState {
 	return &unitState{stops: map[string]func(){}, vrfIdx: map[string]int{}, slots: map[string]int{},
-		ifaces: map[string]appliedIface{}, vrfStatic: map[string]*staticLinks{},
+		ifaces: map[string]appliedIface{}, member: kernelMember{}, keepAddr: map[string]string{}, vrfStatic: map[string]*staticLinks{},
 		pppoe: map[string][]*pppoeWorker{}, pd: map[string]func(){}}
 }
 
@@ -476,6 +478,7 @@ func (r *Router) units(old, target *Config) []*unit {
 
 	same(&unit{name: "interfaces", class: classResource, resync: true, deps: append(append(slices.Clone(vrfDevices), tunnels...), "vpp"),
 		spec:  func(c *Config) any { return struct{ I map[string]appliedIface }{r.wantIfaces(c)} },
+		drift: r.ifaceDrift,
 		start: r.applyIfaces})
 
 	same(&unit{name: "mtu", class: classResource, resync: true, deps: append(slices.Clone(tunnels), "vpp"),
@@ -487,7 +490,8 @@ func (r *Router) units(old, target *Config) []*unit {
 				M map[string]int
 				S map[string]bool
 				P map[string]string
-			}{c.kernelMTUs(), c.selfManaged(), vppPortModes(c)}
+				N []string // ports that take IPv4 without an address (bgp_unnum.go)
+			}{c.kernelMTUs(), c.selfManaged(), vppPortModes(c), c.vppInterfaceNeighbors()}
 		},
 		start: func(c *Config) error {
 			if runtime.GOOS != "linux" {
@@ -1205,7 +1209,8 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 				return r.optional("ra", err)
 			}
 			r.setService(func() { r.ra = d })
-			r.onStop("ra", func() { r.setService(func() { r.ra = nil }) })
+			r.setRAIfaces(&ra)
+			r.onStop("ra", func() { r.setRAIfaces(nil); r.setService(func() { r.ra = nil }) })
 			r.launch("ra", "ra", d.Run)
 			r.replayPD()
 			return nil

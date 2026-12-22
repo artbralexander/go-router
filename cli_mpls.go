@@ -37,10 +37,10 @@ func bgpLabelsNode(fam string) *cliNode {
 }
 
 // bgpVPNShow is "show bgp vpnv4|vpnv6 unicast all [labels]" (IOS spelling).
-func bgpVPNShow(word, fam string) *cliNode {
+func bgpVPNShow(word, fam string, neighbors func(fam string) *cliNode) *cliNode {
 	return kw(word, "VPN address family",
 		kw("unicast", "Address Family modifier",
-			kw("all", "Every route distinguisher", bgpLabelsNode(fam)).do(func(c *cliCtx, _ []string) error { return c.showBGP(fam, "") }),
+			kw("all", "Every route distinguisher", bgpLabelsNode(fam), neighbors(fam)).do(func(c *cliCtx, _ []string) error { return c.showBGP(fam, "") }),
 		).do(func(c *cliCtx, _ []string) error { return c.showBGP(fam, "") }))
 }
 

@@ -378,6 +378,7 @@ ICMP, ICMPv6, loopback and replies are always accepted.
 | Configured | Accepted |
 |---|---|
 | BGP neighbor or listen range (default instance and VRFs) | TCP to the BGP port from that address or prefix only |
+| BGP interface neighbor (`neighbor eth1 interface`) | TCP to the BGP port, and UDP 3784 and 3785 with `bfd`, between link-local addresses on that interface only (in a VRF: on the VRF) |
 | OSPF, OSPFv3 | IP protocol 89 on their interfaces |
 | PIM | IGMP and PIM on its interfaces |
 | LDP (`mpls ip`) | TCP and UDP 646 on those interfaces |

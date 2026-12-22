@@ -34,7 +34,9 @@ import (
 type vrfDataplane interface {
 	EnsureVRF(name string, table uint32) (int, error)
 	DeleteVRF(name string) error
-	Enslave(ifname string, vrfIdx int) error
+	// Enslave puts an interface into a VRF (up: and brings it up), or with vrfIdx 0
+	// takes it out of whatever it is in
+	Enslave(ifname string, vrfIdx int, up bool) error
 	// table is the VRF's routing table (VPP's BVI goes there; the kernel
 	// finds it through the VRF device)
 	EnsureL3VNI(vrfIdx int, table, vni uint32, vtep netip.Addr, rmac net.HardwareAddr) (brIdx, vxIdx int, err error)
@@ -55,6 +57,7 @@ type VRF struct {
 	bgp   *BGP
 
 	imported map[string]importedRoute // guarded by VRFs.mu
+	exported map[nlri]bool            // prefixes given to the default instance as VPN or type 5 routes (guarded by VRFs.mu)
 }
 
 type importedRoute struct {
@@ -115,6 +118,7 @@ func newVRFs(global *BGP, pol *routePolicy, dp vrfDataplane, vtep netip.Addr) *V
 // add registers a VRF (its RIB and BGP instance already created).
 func (m *VRFs) add(v *VRF) {
 	v.imported = map[string]importedRoute{}
+	v.exported = map[nlri]bool{}
 	if v.bgp != nil {
 		v.bgp.onBest = func(n nlri, best *bgpPath) { m.enqueue(leakEvent{vrf: v, n: n, best: best}) }
 	}
@@ -233,6 +237,7 @@ func (m *VRFs) exportRoute(v *VRF, n nlri, best *bgpPath) {
 	}
 	t5, t5extra := v.type5(n.Prefix)
 	withdraw := func() {
+		delete(v.exported, n)
 		if v.p.vpn {
 			m.global.RemoveLocal(v.vpnNLRI(n))
 		}
@@ -255,6 +260,7 @@ func (m *VRFs) exportRoute(v *VRF, n nlri, best *bgpPath) {
 		return
 	}
 	r.a.HasLocalPref = false
+	v.exported[n] = true
 	if v.p.vpn && len(v.p.exportRT) > 0 {
 		a := r.a.clone()
 		setRouteTargets(a, v.p.exportRT)
@@ -399,15 +405,27 @@ func (m *VRFs) unrefRMAC(v *VRF, ir importedRoute) {
 // ---------------------------------------------------------------- sessions
 
 // accept finds the VRF BGP peer for a connection the default instance accepted
-// (with net.ipv4.tcp_l3mdev_accept=1): in the VRF whose device the kernel bound the
-// connection to, or, when it does not say, the VRF owning the local address. Two VRFs may
-// have the same addresses, so the address is only the second choice.
-func (m *VRFs) accept(dev string, conn net.Conn, remote netip.Addr) *Peer {
-	if v := m.lookup(dev); dev != "" && v != nil {
+// (with net.ipv4.tcp_l3mdev_accept=1): in "in", the VRF the connection arrived in, or, when
+// that is not known (""), the VRF owning the local address. Two VRFs may have the same
+// addresses, so the address is only the second choice.
+func (m *VRFs) accept(in string, conn net.Conn, remote netip.Addr) *Peer {
+	if v := m.lookup(in); in != "" && v != nil {
 		if v.bgp == nil {
 			return nil
 		}
+		if p := v.bgp.ifPeer(remote); p != nil { // an interface neighbor (bgp_unnum.go)
+			return p
+		}
 		return v.bgp.peerAt(remote)
+	}
+	if remote.IsLinkLocalUnicast() {
+		for _, v := range m.list() {
+			if v.bgp != nil {
+				if p := v.bgp.ifPeer(remote); p != nil {
+					return p
+				}
+			}
+		}
 	}
 	local := conn.LocalAddr().(*net.TCPAddr).AddrPort().Addr().Unmap()
 	vrf := ""
@@ -723,14 +741,10 @@ func (m *VRFs) remove(v *VRF) {
 	if v.bgp != nil {
 		v.bgp.mu.Lock()
 		v.bgp.onBest = nil
-		var nlris []nlri
-		for n := range v.bgp.dests {
-			if n.Fam == famIPv4 || n.Fam == famIPv6 {
-				nlris = append(nlris, n)
-			}
-		}
 		v.bgp.mu.Unlock()
-		for _, n := range nlris {
+		// What was exported, not what the VRF's BGP has now: a route that has just gone
+		// from it may still have its withdrawal in the queue, which skips removed VRFs.
+		for n := range maps.Clone(v.exported) {
 			m.exportRoute(v, n, nil)
 		}
 	}

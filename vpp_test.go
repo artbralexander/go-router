@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"net"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -134,15 +135,68 @@ func TestVPPStartupFiles(t *testing.T) {
 		t.Errorf("af-packet startup.conf:\n%s", conf)
 	}
 
-	got := strings.Split(strings.TrimSpace(vppSetup(c.VPP)), "\n")
+	veth3 := net.HardwareAddr{0x0e, 1, 2, 3, 4, 5}
+	macOf := func(dev string) net.HardwareAddr {
+		if dev == "veth3" {
+			return veth3
+		}
+		return nil
+	}
+	got := strings.Split(strings.TrimSpace(vppSetup(c.VPP, macOf)), "\n")
 	want := []string{
 		"lcp create eth1 host-if eth1",
 		"lcp create eth2 host-if eth2",
-		"create host-interface name veth3",
+		"create host-interface name veth3 hw-addr " + vppAFPacketMAC("veth3", veth3).String(),
 		"lcp create host-veth3 host-if lab3",
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("setup script\n got %q\nwant %q", got, want)
+	}
+}
+
+// The kernel is silent on an AF_PACKET port's device while VPP has it, and answers
+// ARP there again afterwards.
+func TestVPPAFPacketARP(t *testing.T) {
+	v := newVPPRuntime(&VPPConfig{Ports: []VPPPort{{Name: "eth1", AFPacket: "veth1"}, {Name: "eth2", PCI: "0000:00:08.0"}}})
+	var ran []string
+	v.exec = func(args ...string) ([]byte, error) { ran = append(ran, strings.Join(args, " ")); return nil, nil }
+	if err := v.takeAFPacket(v.cfg.Ports[0]); err != nil {
+		t.Fatal(err)
+	}
+	v.restoreNICs()
+	if want := []string{"ip link set dev veth1 arp off up", "ip link set dev veth1 arp on"}; !reflect.DeepEqual(ran, want) {
+		t.Errorf("ran %q, want %q", ran, want)
+	}
+	v.exec = func(...string) ([]byte, error) { return []byte("Cannot find device\n"), os.ErrNotExist }
+	if err := v.takeAFPacket(v.cfg.Ports[0]); err == nil || !strings.Contains(err.Error(), "af-packet device veth1: Cannot find device") {
+		t.Errorf("missing device: %v", err)
+	}
+}
+
+// An AF_PACKET port keeps its MAC across VPP restarts, so that its neighbours'
+// ARP and ND entries stay right; it is never the device's own, which would make the
+// kernel forward the frames too.
+func TestVPPAFPacketMAC(t *testing.T) {
+	own := net.HardwareAddr{0x0e, 1, 2, 3, 4, 5}
+	a := vppAFPacketMAC("veth3", own)
+	if len(a) != 6 || a[0]&3 != 2 || a.String() == own.String() {
+		t.Errorf("MAC %s: want a local unicast address other than the device's", a)
+	}
+	if b := vppAFPacketMAC("veth3", own); b.String() != a.String() {
+		t.Errorf("MAC changed between starts: %s, %s", a, b)
+	}
+	if b := vppAFPacketMAC("veth4", own); b.String() == a.String() {
+		t.Error("two devices with one MAC (VLAN or bridge siblings) share a port MAC")
+	}
+	if b := vppAFPacketMAC("veth3", net.HardwareAddr{0x0e, 1, 2, 3, 4, 6}); b.String() == a.String() {
+		t.Error("the same device name on two machines gives one port MAC")
+	}
+	if b := vppAFPacketMAC("veth3", nil); b != nil {
+		t.Errorf("no device address: %s", b)
+	}
+	c := vppCfg(t, "router-id 1.1.1.1\ndataplane vpp\n port eth1 af-packet veth1\n").VPP
+	if s := vppSetup(c, func(string) net.HardwareAddr { return nil }); !strings.HasPrefix(s, "create host-interface name veth1\n") {
+		t.Errorf("setup without a device address:\n%s", s)
 	}
 }
 

@@ -17,7 +17,8 @@ import (
 //
 //   - unchanged: the unit is not touched;
 //   - newly wanted or no longer wanted: started or stopped;
-//   - changed: updated in place if the unit can, restarted if it cannot.
+//   - changed: updated in place if the unit can, restarted if it cannot;
+//   - unchanged, but the system no longer matches it: resynchronised.
 //
 // Startup, configuration changes, rollback and shutdown all go through here.
 // Stops run first, in reverse dependency order, then everything else forwards.
@@ -48,6 +49,10 @@ type unit struct {
 	// restart says why going from old to new needs a restart; "" means update can do it.
 	restart func(old, new *Config) string
 	update  func(old, new *Config) error
+	// drift says how the system differs from what the unit set up for this
+	// configuration ("": not at all); the unit is then resynchronised even though its
+	// part of the configuration is unchanged.
+	drift func(*Config) string
 }
 
 // A planned change to one unit.
@@ -208,7 +213,14 @@ func (r *reconciler) planLocked(units []*unit, target *Config) []unitChange {
 		case dep != "":
 			c.Action, c.Reason = "restart", "depends on "+dep
 		case was == now:
-			continue
+			why := ""
+			if u.drift != nil {
+				why = u.drift(target)
+			}
+			if why == "" {
+				continue
+			}
+			c.Action, c.Class, c.Reason = "resync", classUpdate, why
 		default:
 			why := ""
 			if u.restart != nil {

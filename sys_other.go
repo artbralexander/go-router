@@ -45,6 +45,7 @@ func listenDHCPClient4(string) (net.PacketConn, error)                { return n
 func listenDHCPConn(bool, string, int) (dhcpConn, error) { return nil, errNotLinux }
 
 func openICMPv6Socket(ifc *ifaceInfo) (icmp6Conn, error) { return nil, errNotLinux }
+func openNDSocket(string, int) (ndConn, error)           { return nil, errNotLinux }
 
 var _ = net.HardwareAddr(nil)
 var _ = netip.Addr{}
@@ -52,6 +53,8 @@ var _ = netip.Addr{}
 func addrReplace(string, netip.Prefix, uint32, uint32) error { return errNotLinux }
 
 func addrDelete(string, netip.Prefix) error { return errNotLinux }
+
+func localRoutesDelete(int, []netip.Prefix, []uint32) error { return nil }
 
 func listenUDP6Device(string, int) (net.PacketConn, error) { return nil, errNotLinux }
 

@@ -288,7 +288,7 @@ type fakeVRFDP struct{ calls []string }
 
 func (x *fakeVRFDP) EnsureVRF(string, uint32) (int, error) { return 1, nil }
 func (x *fakeVRFDP) DeleteVRF(string) error                { return nil }
-func (x *fakeVRFDP) Enslave(string, int) error             { return nil }
+func (x *fakeVRFDP) Enslave(string, int, bool) error       { return nil }
 func (x *fakeVRFDP) EnsureL3VNI(_ int, table, vni uint32, _ netip.Addr, _ net.HardwareAddr) (int, int, error) {
 	x.calls = append(x.calls, fmt.Sprintf("l3vni %d table %d", vni, table))
 	return 50, 51, nil

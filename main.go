@@ -89,9 +89,11 @@ type Router struct {
 	stateMu sync.RWMutex
 	svcMu   sync.Mutex
 	bgpRef  atomic.Pointer[BGP] // for readers outside stateMu
-	cfgPath string
-	reload  chan struct{}
-	cfgMu   sync.Mutex // guards cfg once the API is serving (live policy changes swap it)
+	// raIfaces are the interfaces with "ipv6 nd" advertisements (bgp_unnum.go)
+	raIfaces atomic.Pointer[[]string]
+	cfgPath  string
+	reload   chan struct{}
+	cfgMu    sync.Mutex // guards cfg once the API is serving (live policy changes swap it)
 
 	rtg routingRuntime // routing area: tracking, VRF RIBs (routing.go)
 	sys systemRuntime  // system area: NTP, web logins (system_unit.go)

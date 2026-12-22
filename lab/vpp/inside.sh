@@ -10,13 +10,37 @@
 # a WireGuard tunnel to kernel tunnels in the peer's namespace, both carried by
 # VPP. EVPN in VPP against FRR with kernel VXLAN (namespace vtep, behind vpp6):
 # L2 VNI 10100 between host7 (access port vpp7) and host8, and VRF red's L3VNI
-# 5000 (type-5) between host3/host4 and host9. Prints PASS/FAIL.
-check() { n=$1; shift; if "$@" >/dev/null 2>&1; then echo "  PASS  $n"; else echo "  FAIL  $n"; fi; }
+# 5000 (type-5) between host3/host4 and host9. BGP unnumbered with FRR (namespace
+# unnum, behind vpp8): IPv4 and IPv6 over a link without addresses. Prints PASS/FAIL.
+check() { n=$1; shift; if "$@" >/dev/null 2>&1; then echo "  PASS  $n"; else echo "  FAIL  $n"; $DIAG; fi; }
 wait_for() { s=$1 n=$2; shift 2; i=0; while [ $i -lt "$s" ]; do "$@" >/dev/null 2>&1 && break; sleep 1; i=$((i+1)); done; check "$n" "$@"; }
 no() { ! "$@"; }
 V="vppctl -s /run/bgprouter/vpp/cli.sock"
 vpp() { $V "$@"; }
 cli() { bgprouter cli -c "$1" 2>&1; }
+# DIAG=diag: a failed check prints the state of the forwarding path as it is at
+# that moment (at most three times a run): who the hosts think the gateway is, VPP's
+# ports, routes, neighbours and errors, both ends' routes and OSPF databases.
+DIAG=
+diags=0
+diag() {
+  diags=$((diags+1)); [ $diags -le 3 ] || return 0
+  {
+    echo "at $(date +%T), load $(cut -d' ' -f1-3 /proc/loadavg)"
+    for x in host1 host3 host4 peer; do ip netns exec $x ip neigh show | sed "s/^/$x neigh: /"; done
+    for x in 1 2 3 4; do echo "veth$x (kernel) $(cat /sys/class/net/veth$x/address), VPP $(portmac $x)"; done
+    vpp show ip neighbors; vpp show ip6 neighbors
+    vpp show ip fib 10.99.0.1/32; vpp show ip fib table 1001 10.97.0.0/24; vpp show ip6 fib 2001:db8:99::1/128
+    vpp show errors
+    ip -br addr show; ip route get 10.99.0.1; ip -6 route get 2001:db8:99::1
+    ip netns exec peer ip route show 10.91.1.0/24; ip netns exec peer ip -6 route show 2001:db8:91:1::/64
+    cli "show ip ospf neighbor"; cli "show ipv6 ospf neighbor"; cli "show ipv6 ospf database"
+    vtysh --vty_socket /run/peer -c "show ipv6 ospf6 neighbor" -c "show ipv6 ospf6 database"
+    cli "show dataplane vpp fib"; tail -n 25 /tmp/router.log
+  } 2>&1 | sed 's/^/    | /'
+}
+# the MAC address of port vppN in VPP
+portmac() { vpp show hardware-interfaces "host-veth$1" | sed -n 's/^ *Ethernet address \([0-9a-f:]*\).*/\1/p'; }
 
 # linux-cp opens /dev/vhost-net for its taps; the module is loaded in the lab
 # kernel but a container has no node for it
@@ -122,6 +146,33 @@ i=0; until vtysh --vty_socket /run/vtep -c "configure terminal" \
   -c "route-target import 65000:5000" -c "route-target export 65000:5000" >/dev/null 2>&1 || [ $i -ge 20 ]; do sleep 0.5; i=$((i+1)); done
 FV="vtysh --vty_socket /run/vtep"
 
+# BGP unnumbered: FRR behind vpp8, no address on the link but the link-local ones
+ip netns add unnum
+ip netns exec unnum sysctl -qw net.ipv6.conf.all.disable_ipv6=0 net.ipv6.conf.default.disable_ipv6=0 net.ipv6.conf.all.forwarding=1 net.ipv4.ip_forward=1
+ip link add veth8 type veth peer name eth0 netns unnum
+ip netns exec unnum sh -c 'ip link set lo up; ip link set eth0 up; ip addr add 10.99.8.1/32 dev lo; ip -6 addr add 2001:db8:99:8::1/128 dev lo; ethtool -K eth0 tx off >/dev/null'
+ethtool -K veth8 tx off >/dev/null
+mkdir -p /run/unnum && chown frr:frr /run/unnum
+cat >/run/unnum/frr.conf <<CFG
+hostname unnum
+router bgp 65008
+ bgp router-id 10.99.8.1
+ no bgp ebgp-requires-policy
+ neighbor eth0 interface remote-as external
+ neighbor eth0 timers 3 9
+ address-family ipv4 unicast
+  network 10.99.8.1/32
+ exit-address-family
+ address-family ipv6 unicast
+  neighbor eth0 activate
+  network 2001:db8:99:8::1/128
+ exit-address-family
+CFG
+chown frr:frr /run/unnum/frr.conf
+for dm in zebra bgpd; do
+  ip netns exec unnum /usr/lib/frr/$dm -d -N unnum -i /run/unnum/$dm.pid --vty_socket /run/unnum -z /run/unnum/zserv.api -f /run/unnum/frr.conf 2>/dev/null
+done
+
 # the FRR neighbour: OSPF and OSPFv3, announcing its loopback and (for the churn
 # test) kernel routes
 mkdir -p /run/peer && chown frr:frr /run/peer
@@ -175,6 +226,7 @@ dataplane vpp
  port vpp5 af-packet veth5
  port vpp6 af-packet veth6
  port vpp7 af-packet veth7
+ port vpp8 af-packet veth8
 !
 interface vpp6
  ip address 10.91.6.1/24
@@ -253,8 +305,16 @@ router bgp 65001
  bgp router-id 10.255.0.1
  neighbor 10.91.6.10 remote-as 65004
  neighbor 10.91.6.10 timers 3 9
+ neighbor vpp8 interface remote-as external
+ neighbor vpp8 timers 3 9
  address-family ipv4 unicast
   neighbor 10.91.6.10 activate
+  neighbor vpp8 activate
+  network 10.91.1.0 mask 255.255.255.0
+ exit-address-family
+ address-family ipv6 unicast
+  neighbor vpp8 activate
+  network 2001:db8:91:1::/64
  exit-address-family
  address-family l2vpn evpn
   neighbor 10.91.6.10 activate
@@ -317,6 +377,13 @@ wait_for 30 "bgprouter wrote the OSPFv3 route to VPP" sh -c "$V show ip6 fib 200
 wait_for 30 "IPv6 VRF static route in VPP table 1001" sh -c "$V show ip6 fib table 1001 2001:db8:97::/64 | grep -q '2001:db8:94::10 host-veth4'"
 
 echo "== Forwarding in VPP =="
+DIAG=diag
+# Linux answers ARP for a local address on every interface, so the kernel's side of
+# the port (veth1) would answer for the mirror's address too, and a host that took
+# that answer would send around VPP. Asked 5 times: VPP's answer alone comes back.
+arps() { ip netns exec host1 busybox arping -b -c 5 -I eth0 10.91.1.1; }
+gwmac=$(portmac 1)
+check "only VPP answers ARP for the port's address ($gwmac)" sh -c 'o="$1"; echo "$o" | grep -qi "reply from.*$2" && ! echo "$o" | grep -i "reply from" | grep -qvi "$2"' - "$(arps 2>&1)" "$gwmac"
 before=$(txc host-veth2); kbefore=$(cat /sys/class/net/vpp2/statistics/tx_packets)
 check "host1 reaches the OSPF prefix" ip netns exec host1 ping -c 20 -i 0.05 -W 2 10.99.0.1
 after=$(txc host-veth2); kafter=$(cat /sys/class/net/vpp2/statistics/tx_packets)
@@ -338,13 +405,28 @@ check "IPv6: VPP forwarded the VRF pings (host-veth4 tx +3)" [ $(( $(txc host-ve
 check "IPv6 VRFs are apart: host1 cannot reach host3" no ip netns exec host1 ping -6 -c 1 -W 1 2001:db8:93::10
 
 echo "== Route leaking (static nexthop-vrf) =="
-check "leaked route in VPP's main table, out of a VRF port" sh -c "$V show ip fib 10.94.0.0/24 | grep -q host-veth4"
-check "leaked route in VPP's table 1001, out of a main-table port" sh -c "$V show ip fib table 1001 10.91.1.0/24 | grep -q host-veth1"
+check "leaked subnet in VPP's main table: a lookup in table 1001" sh -c "$V show ip fib 10.94.0.0/24 | grep -A3 deag | grep -q 'fib-index:1'"
+check "leaked subnet in VPP's table 1001: a lookup in the main table" sh -c "$V show ip fib table 1001 10.91.1.0/24 | grep -A3 deag | grep -q 'fib-index:0'"
 before=$(txc host-veth4)
 check "host1 (main) reaches host4 (VRF red)" ip netns exec host1 ping -c 10 -i 0.05 -W 2 10.94.0.10
 check "VPP forwarded the leaked traffic (host-veth4 tx +$(( $(txc host-veth4) - before )), at least 10)" [ $(( $(txc host-veth4) - before )) -ge 10 ]
 check "IPv6: host1 (main) reaches host4 (VRF red)" ip netns exec host1 ping -6 -c 3 -W 2 2001:db8:94::10
 check "only the leaked subnets: host1 still cannot reach host3" no ip netns exec host1 ping -c 1 -W 1 10.93.0.10
+
+# the leaked route goes and comes back while VPP has forgotten the neighbour behind it
+# and other routes still use that neighbour. As an attached path this left the
+# neighbour unresolved in the main table for good, and removing the route could
+# crash VPP.
+pid=$(pidof vpp)
+leak() { bgprouter cli -c "configure terminal" -c "$1 ip route 10.94.0.0 255.255.255.0 vpp4 nexthop-vrf red" -c "end"; }
+unresolve() { $V set ip neighbor del host-veth4 10.94.0.10 "$(ip netns exec host4 cat /sys/class/net/eth0/address)"; }
+relearn() { ip netns exec host3 ping -c 3 -i 0.3 -W 1 10.97.0.1; ip netns exec host1 ping -c 5 -i 0.2 -W 1 10.94.0.10; }
+for round in 1 2 3; do
+  leak no >/dev/null 2>&1; unresolve >/dev/null 2>&1; leak "" >/dev/null 2>&1
+  wait_for 10 "round $round: leaked route written again" sh -c "$V show ip fib 10.94.0.0/24 | grep -q '10.94.0.0/24'"
+  check "round $round: host1 reaches host4 once its neighbour is resolved again" relearn
+done
+check "VPP did not restart" [ "$(pidof vpp)" = "$pid" ]
 
 echo "== Next hops reached through BGP routes =="
 ip netns exec vtep sh -c 'ip addr add 198.18.7.1/32 dev lo; ip route add 10.91.1.0/24 via 10.91.6.1'
@@ -420,6 +502,18 @@ wait_for 60 "type-5 IPv6: via the VTEP's IPv4-mapped address (::ffff:10.91.6.10)
 wait_for 30 "type-5 IPv6: host4 (VRF red) reaches host9" ip netns exec host4 ping -6 -c 3 -W 2 2001:db8:98::10
 check "show dataplane: both VNIs ready" sh -c 'o=$(bgprouter cli -c "show dataplane"); echo "$o" | grep -E "^5000 +L3 +1001" | grep -q ready && echo "$o" | grep -E "^10100 +L2" | grep -q ready'
 
+echo "== BGP unnumbered on a VPP port =="
+wait_for 90 "session with FRR by interface (router advertisements punted)" sh -c 'bgprouter cli -c "show bgp neighbors vpp8" | grep -q "BGP state = Established"'
+check "port vpp8 is forwarded by VPP and has no addresses" sh -c '! bgprouter cli -c "show dataplane" | grep "^vpp8" | grep -q kernel && ! ip -o addr show vpp8 | grep -v "inet6 fe80::" | grep -q inet'
+wait_for 30 "IPv4 route with an IPv6 next hop in VPP" sh -c "$V show ip fib 10.99.8.1/32 | grep -q 'fe80::.*host-veth8'"
+wait_for 30 "IPv6 route in VPP" sh -c "$V show ip6 fib 2001:db8:99:8::1/128 | grep -q 'fe80::.*host-veth8'"
+wait_for 30 "host1 reaches FRR's IPv4 loopback" ip netns exec host1 ping -c 2 -W 2 10.99.8.1
+before=$(txc host-veth8); kbefore=$(cat /sys/class/net/vpp8/statistics/tx_packets)
+check "20 IPv4 pings, both ways over the unnumbered link" ip netns exec host1 ping -c 20 -i 0.05 -W 2 10.99.8.1
+check "VPP forwarded them (host-veth8 tx +$(( $(txc host-veth8) - before )), at least 20)" [ $(( $(txc host-veth8) - before )) -ge 20 ]
+check "the kernel did not (mirror vpp8 tx +$(( $(cat /sys/class/net/vpp8/statistics/tx_packets) - kbefore )), under 15)" [ $(( $(cat /sys/class/net/vpp8/statistics/tx_packets) - kbefore )) -lt 15 ]
+check "IPv6: host1 reaches FRR's loopback" ip netns exec host1 ping -6 -c 3 -W 2 2001:db8:99:8::1
+
 echo "== Route churn =="
 base=$(fib "Routes in VPP")
 for round in 1 2; do
@@ -439,12 +533,14 @@ check "IPv6: VPP's FIB lost them" sh -c "! $V show ip6 fib 2001:db8:200::3e7/128
 check "no failed VPP writes" sh -c 'bgprouter cli -c "show dataplane vpp fib" | grep -q "Failed: *0"'
 
 echo "== VPP restart =="
+macs="$(portmac 1) $(portmac 2) $(portmac 3)"; t0=$(date +%s)
 logn=$(wc -l </tmp/router.log)
 kill -9 "$(pidof vpp)"
 wait_for 90 "bgprouter starts VPP again" sh -c 'bgprouter cli -c "show dataplane" | grep -q "Starts: 2"'
 wait_for 30 "reconciled against the new VPP" sh -c 'bgprouter cli -c "show dataplane vpp fib" | grep -q "Last reconcile"'
 wait_for 30 "addresses back in VPP" sh -c "$V show interface address | grep -q 10.91.1.1/24"
 wait_for 30 "addresses back on the mirrors" sh -c 'ip addr show vpp1 | grep -q 10.91.1.1/24'
+check "the ports keep their MAC addresses, which the neighbours have cached" [ "$(portmac 1) $(portmac 2) $(portmac 3)" = "$macs" ]
 wait_for 90 "OSPF comes back" sh -c 'bgprouter cli -c "show ip ospf neighbor" | grep -qi full'
 wait_for 60 "forwarding comes back" ip netns exec host1 ping -c 2 -W 2 10.99.0.1
 wait_for 30 "VRF forwarding comes back" ip netns exec host3 ping -c 2 -W 2 10.97.0.1
@@ -454,9 +550,12 @@ wait_for 90 "OSPFv3 comes back" sh -c 'bgprouter cli -c "show ipv6 ospf neighbor
 wait_for 60 "IPv6 forwarding comes back" ip netns exec host1 ping -6 -c 2 -W 2 2001:db8:99::1
 wait_for 30 "IPv6 VRF forwarding comes back" ip netns exec host3 ping -6 -c 2 -W 2 2001:db8:97::1
 check "routes in VPP match the RIB again" sh -c 'o=$(bgprouter cli -c "show dataplane vpp fib"); w=$(echo "$o" | sed -n "s/^ *forwarded by VPP: *\([0-9]*\).*/\1/p"); k=$(echo "$o" | sed -n "s/^ *handed to the kernel: *\([0-9]*\).*/\1/p"); v=$(echo "$o" | sed -n "s/^ *Routes in VPP: *\([0-9]*\).*/\1/p"); [ $((w + k)) = "$v" ]'
+echo "    main table, VRF, IPv4 and IPv6 forward again $(($(date +%s) - t0)) s after the kill"
 wait_for 60 "kernel fallback comes back" ip netns exec host1 ping -c 2 -W 2 10.95.0.10
 wait_for 30 "kernel-mode port comes back" ip netns exec host1 ping -c 2 -W 2 10.96.0.10
 wait_for 30 "leaked route comes back" ip netns exec host1 ping -c 2 -W 2 10.94.0.10
+wait_for 90 "BGP unnumbered comes back" sh -c 'bgprouter cli -c "show bgp neighbors vpp8" | grep -q "BGP state = Established"'
+wait_for 30 "IPv4 over the unnumbered link comes back" ip netns exec host1 ping -c 2 -W 2 10.99.8.1
 wait_for 60 "GRE tunnel comes back" ip netns exec host1 ping -c 2 -W 2 10.202.0.1
 wait_for 60 "WireGuard tunnel comes back" ip netns exec host1 ping -c 2 -W 2 10.201.0.1
 wait_for 60 "EVPN L2 comes back" ip netns exec host7 ping -c 2 -W 2 10.150.0.8
@@ -464,6 +563,8 @@ wait_for 60 "EVPN type-5 comes back" ip netns exec host3 ping -c 2 -W 2 10.98.0.
 wait_for 30 "EVPN type-5 IPv6 comes back" ip netns exec host4 ping -6 -c 2 -W 2 2001:db8:98::10
 wait_for 30 "MACs learned again after the restart" sh -c "$V show l2fib all | grep 02:aa:00:00:00:07 | grep -q host-veth7"
 wait_for 30 "IRB comes back" ip netns exec host8 ping -c 2 -W 2 10.150.0.1
+
+DIAG=
 
 echo "== API against VPP 26.10 =="
 out=$(VPP_API_SOCK=/run/bgprouter/vpp/api.sock VPP_CLI_SOCK=/run/bgprouter/vpp/cli.sock VPP_LIVE_ROUTES=100000 \
@@ -474,6 +575,7 @@ check "codec and client against real VPP (100000 routes, MPLS)" sh -c "echo '$ou
 echo "== Logs =="
 check "no router errors before the forced VPP restart" no sh -c "head -n $logn /tmp/router.log | grep -E 'level=ERROR'"
 check "after it, only the expected one (vpp exited: signal: killed)" no sh -c "tail -n +$((logn + 1)) /tmp/router.log | grep -E 'level=ERROR' | grep -v 'component=vpp err=\"vpp exited: signal: killed\"'"
+grep 'level=ERROR' /tmp/router.log | head -20 | sed 's/^/    error: /'
 grep -E 'WARN|ERROR' /tmp/router.log | head -20 | sed 's/^/    log: /'
 cli "show dataplane vpp fib" | sed 's/^/    /'
 # HOLD=1 keeps the lab up after the checks, for debugging:

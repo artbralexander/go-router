@@ -75,9 +75,17 @@ type BGP struct {
 	// best path changes (default instance: import into VRFs).
 	onBest func(n nlri, best *bgpPath)
 	onVPN  func(n nlri, best *bgpPath)
-	// acceptVRF finds the VRF peer for a connection the default instance accepted: dev is
-	// the VRF device it arrived in, or "" (connDevice).
-	acceptVRF func(dev string, conn net.Conn, remote netip.Addr) *Peer
+	// acceptVRF finds the VRF peer for a connection the default instance accepted: vrf is
+	// the VRF it arrived in, "" when there is none or it is not known (connVRF).
+	acceptVRF func(vrf string, conn net.Conn, remote netip.Addr) *Peer
+
+	// interface neighbors (bgp_unnum.go): the kernel's side (nil: the real one), whether an
+	// interface has its own router advertisements, and the listener's keys. listenVia is
+	// the default instance, whose listener takes a VRF instance's connections.
+	nd        ndBackend
+	raServed  func(ifname string) bool
+	listenVia *BGP
+	lnKeys    listenerKeys
 
 	rtcRefs  map[uint64]int
 	rtcPeers int
@@ -86,6 +94,7 @@ type BGP struct {
 	lbl       *bgpLabels
 	rtKeepAll bool
 	stale     map[*Peer]*staleState // graceful restart: peers whose routes are stale
+	linkDown  map[int]bool          // links of interface neighbors that are down, by ifindex (bgp_unnum.go)
 	// restarting side of graceful restart (bgp_grrestart.go): gr is the router's
 	// restart, grWait that this instance still waits for its neighbors' End-of-RIB,
 	// grDefer that it keeps its own End-of-RIB back meanwhile. Guarded by mu.
@@ -150,18 +159,23 @@ func newBGP(cfg *BGPConfig, routerID netip.Addr, mrib *MainRIB) (*BGP, error) {
 
 // buildPeer makes the neighbor an effective (peer group applied) configuration describes.
 func (b *BGP) buildPeer(n NeighborConfig) (*Peer, error) {
-	a, err := netip.ParseAddr(n.Address)
+	a, err := n.key()
 	if err != nil {
-		return nil, fmt.Errorf("bad neighbor address %q", n.Address)
+		return nil, err
 	}
-	a = a.Unmap()
 	if !n.hasRemoteAS() {
-		return nil, fmt.Errorf("neighbor %s: remote_as required", a)
+		return nil, fmt.Errorf("neighbor %s: remote_as required", n.Address)
+	}
+	if n.Interface {
+		n = unnumberedSettings(n)
 	}
 	if n.Port == 0 {
 		n.Port = 179
 	}
 	p := &Peer{bgp: b, cfg: n, addr: a, state: "Idle", kick: make(chan struct{}, 1)}
+	if n.Interface {
+		p.unnum = newIfNeighbor(n.Address, b.nd)
+	}
 	p.setKind()
 	fams := n.Families
 	if len(fams) == 0 && b.cfg.legacyActivation() {
@@ -170,14 +184,14 @@ func (b *BGP) buildPeer(n NeighborConfig) (*Peer, error) {
 	for _, f := range fams {
 		fam, err := parseFamily(f)
 		if err != nil {
-			return nil, fmt.Errorf("neighbor %s: %w", a, err)
+			return nil, fmt.Errorf("neighbor %s: %w", n.Address, err)
 		}
 		p.families = append(p.families, n.wireFamily(fam))
 	}
 	p.noFamily = len(p.families) == 0
 	if n.NextHopIPv6 != "" {
 		if p.nh6, err = netip.ParseAddr(n.NextHopIPv6); err != nil || !p.nh6.Is6() {
-			return nil, fmt.Errorf("neighbor %s: bad next_hop_ipv6", a)
+			return nil, fmt.Errorf("neighbor %s: bad next_hop_ipv6", n.Address)
 		}
 	}
 	return p, nil
@@ -246,22 +260,23 @@ func (b *BGP) Run(ctx context.Context) error {
 		<-ctx.Done()
 		ln.Close()
 	}()
+	b.pmu.Lock()
+	b.ln = ln // before the neighbors start: interface neighbors put their keys on it
+	b.pmu.Unlock()
 	for a, p := range b.peerMap() {
-		if k := p.cfg.TCPAO; k != nil {
+		// an interface neighbor's keys follow its address (syncKey in bgp_unnum.go)
+		if k := p.cfg.TCPAO; k != nil && p.unnum == nil {
 			if err := listenerAO(ln, a, k, false); err != nil {
 				b.log.Warn("TCP-AO listener key failed", "peer", a, "error", err)
 			}
 		}
-		if p.cfg.Password != "" {
+		if p.cfg.Password != "" && p.unnum == nil {
 			if err := listenerMD5(ln, a, p.cfg.Password); err != nil {
 				b.log.Warn("tcp md5 key for incoming connections", "peer", a, "err", err)
 			}
 		}
 		b.startPeer(ctx, p)
 	}
-	b.pmu.Lock()
-	b.ln = ln
-	b.pmu.Unlock()
 	go b.redistLoop(ctx)
 	go b.nextHopLoop(ctx)
 	var backoff time.Duration
@@ -286,7 +301,7 @@ func (b *BGP) Run(ctx context.Context) error {
 		}
 		backoff = 0
 		ra := conn.RemoteAddr().(*net.TCPAddr).AddrPort().Addr().Unmap()
-		p := b.incomingPeer(ctx, connDevice(conn), conn, ra)
+		p := b.incomingPeer(ctx, connVRF(conn), conn, ra)
 		if p == nil {
 			b.log.Info("rejecting connection from unconfigured peer", "addr", ra)
 			conn.Close()
@@ -294,12 +309,21 @@ func (b *BGP) Run(ctx context.Context) error {
 		}
 		if p.quiet() {
 			why := "neighbor shut down"
-			if !p.cfg.Shutdown {
+			if p.noFamily {
+				why = "neighbor not active in any address family"
+			} else if !p.cfg.Shutdown {
 				why = "neighbor held off (flapping or maximum-prefix)"
 			}
 			b.log.Info("rejecting connection: "+why, "addr", ra)
 			conn.Close()
 			continue
+		}
+		if p.unnum != nil {
+			if err := p.admit(ra, time.Now()); err != nil {
+				b.log.Info("rejecting connection to an interface neighbor", "peer", p.name(), "addr", ra, "reason", err)
+				conn.Close()
+				continue
+			}
 		}
 		if ttl, minTTL := bgpTTLs(&p.cfg); ttl != 0 || minTTL != 0 {
 			if err := connTTLs(conn, ttl, minTTL); err != nil {
@@ -311,25 +335,28 @@ func (b *BGP) Run(ctx context.Context) error {
 }
 
 // incomingPeer finds the neighbor a connection from ra belongs to. A connection that
-// arrived in a VRF (dev) goes to that VRF's neighbor, whatever other tables have a neighbor
+// arrived in a VRF goes to that VRF's neighbor, whatever other tables have a neighbor
 // with the same address. The default instance's neighbor takes it only when the VRF has
 // none: it may be reached through a VRF ("nexthop-vrf").
-func (b *BGP) incomingPeer(ctx context.Context, dev string, conn net.Conn, ra netip.Addr) *Peer {
+func (b *BGP) incomingPeer(ctx context.Context, vrf string, conn net.Conn, ra netip.Addr) *Peer {
 	b.pmu.RLock()
 	inVRF := b.acceptVRF
 	b.pmu.RUnlock()
-	if dev != "" && inVRF != nil {
-		if p := inVRF(dev, conn, ra); p != nil {
+	if vrf != "" && inVRF != nil {
+		if p := inVRF(vrf, conn, ra); p != nil {
 			return p
 		}
 	}
 	if p := b.peerAt(ra); p != nil {
 		return p
 	}
+	if p := b.ifPeer(ra); p != nil {
+		return p
+	}
 	if p := b.dynamicPeer(ctx, ra); p != nil {
 		return p
 	}
-	if dev == "" && inVRF != nil {
+	if vrf == "" && inVRF != nil {
 		return inVRF("", conn, ra)
 	}
 	return nil
@@ -458,7 +485,8 @@ func (b *BGP) redistLoop(ctx context.Context) {
 type Peer struct {
 	bgp      *BGP
 	cfg      NeighborConfig
-	addr     netip.Addr
+	addr     netip.Addr  // identifies the neighbor; for an interface neighbor not its address
+	unnum    *ifNeighbor // an interface neighbor (bgp_unnum.go), nil for one with an address
 	ibgp     bool
 	confed   bool   // confederation eBGP (RFC 5065)
 	localAS  uint32 // "local-as" in effect for this neighbor, 0 for none (bgp_localas.go)
@@ -506,6 +534,29 @@ func (p *Peer) remoteAS() uint32 {
 	return p.learnedAS.Load()
 }
 
+// bfdReset is told of the neighbor's BFD state; Down resets the session.
+func (p *Peer) bfdReset(up bool) {
+	if up {
+		return
+	}
+	p.mu.Lock()
+	s := p.est
+	if s != nil {
+		s.bfdFailed.Store(true)
+	}
+	p.mu.Unlock()
+	if s != nil {
+		p.bgp.log.Warn("bfd down, resetting session", "peer", p.name())
+		// Do not block BFD receive while writing the Cease.
+		if s.done == nil {
+			s.conn.Close()
+			return
+		}
+		go s.abort(notif(6, 10))
+		time.AfterFunc(50*time.Millisecond, s.close)
+	}
+}
+
 // bfdWant lists the BFD sessions the neighbor needs now. They are in the neighbor's
 // VRF: a session with no interface names the VRF device (bfd_vrf.go).
 func (p *Peer) bfdWant() []bfdKey {
@@ -542,12 +593,12 @@ func (p *Peer) bfdWant() []bfdKey {
 // watchBFD registers the neighbor with BFD; a Down report resets the session.
 func (p *Peer) watchBFD() func() {
 	b := p.bgp.bfd
-	if b == nil || !p.cfg.BFD {
+	if b == nil || !p.cfg.BFD || p.unnum != nil { // an interface neighbor's: unnumBFD
 		return nil
 	}
 	keys := p.bfdWant()
 	if local, _ := sourceAddr(p.cfg.LocalAddress, p.addr); keys[0].multi && !local.IsValid() {
-		p.bgp.log.Warn("bfd multihop needs local-address; session uses the route's source", "peer", p.addr)
+		p.bgp.log.Warn("bfd multihop needs local-address; session uses the route's source", "peer", p.name())
 	}
 	return p.watchBFDKeys(b, keys)
 }
@@ -557,7 +608,7 @@ func (p *Peer) watchBFD() func() {
 // address. It returns what stops them, stop when nothing changed.
 func (p *Peer) followBFD(stop func()) func() {
 	b := p.bgp.bfd
-	if b == nil || !p.cfg.BFD {
+	if b == nil || !p.cfg.BFD || p.unnum != nil {
 		return stop
 	}
 	keys := p.bfdWant()
@@ -575,30 +626,9 @@ func (p *Peer) followBFD(stop func()) func() {
 }
 
 func (p *Peer) watchBFDKeys(b *BFD, keys []bfdKey) func() {
-	reset := func(up bool) {
-		if up {
-			return
-		}
-		p.mu.Lock()
-		s := p.est
-		if s != nil {
-			s.bfdFailed.Store(true)
-		}
-		p.mu.Unlock()
-		if s != nil {
-			p.bgp.log.Warn("bfd down, resetting session", "peer", p.addr)
-			// Do not block BFD receive while writing the Cease.
-			if s.done == nil {
-				s.conn.Close()
-				return
-			}
-			go s.abort(notif(6, 10))
-			time.AfterFunc(50*time.Millisecond, s.close)
-		}
-	}
 	var cancels []func()
 	for _, k := range keys {
-		cancels = append(cancels, b.Watch(k.peer, k.local, k.iface, k.multi, p.cfg.BFDProfile, reset))
+		cancels = append(cancels, b.Watch(k.peer, k.local, k.iface, k.multi, p.cfg.BFDProfile, p.bfdReset))
 	}
 	p.mu.Lock()
 	p.bfdKeys = keys
@@ -663,9 +693,19 @@ func (p *Peer) run(ctx context.Context) {
 			stopBFD()
 		}
 	}()
+	if p.unnum != nil {
+		go p.discover(ctx)
+		defer p.syncKey(netip.Addr{})
+	}
+	var bfd unnumBFD
+	defer bfd.stop()
 	p.bgp.pmu.RLock() // a live change may be writing the timers
 	retry := time.Duration(p.bgp.cfg.ConnectRetry) * time.Second
 	p.bgp.pmu.RUnlock()
+	if !p.cfg.overlay() && otherFamily(p.cfg.LocalAddress, p.addr) {
+		p.bgp.log.Warn("update-source is an address of the other family: ignored, the default source is used",
+			"peer", p.addr, "source", p.cfg.LocalAddress, "group", p.cfg.PeerGroup)
+	}
 	for {
 		p.mu.Lock()
 		idle := len(p.sessions) == 0
@@ -675,6 +715,13 @@ func (p *Peer) run(ctx context.Context) {
 		p.mu.Unlock()
 		if idle {
 			stopBFD = p.followBFD(stopBFD)
+		}
+		target, device := p.addr, p.bgp.vrf
+		if p.unnum != nil {
+			var found bool
+			if target, device, found = p.unnumTarget(&bfd, idle); !found {
+				idle = false // nobody to call yet; discovery kicks
+			}
 		}
 		if idle && !p.cfg.Passive && !p.quiet() && (!p.cfg.overlay() || p.bgp.mesh.canDial(p.addr, 0)) {
 			p.setState("Connect")
@@ -689,17 +736,16 @@ func (p *Peer) run(ctx context.Context) {
 				d.LocalAddr = &net.TCPAddr{IP: la.AsSlice(), Zone: la.Zone()}
 			}
 			ttl, minTTL := bgpTTLs(&p.cfg)
-			device := p.bgp.vrf
 			if p.cfg.overlay() {
 				device = "wg-ctl"
 				d.LocalAddr = &net.TCPAddr{IP: p.bgp.mesh.id.AsSlice()}
 			}
 			d.SetMultipathTCP(false)
-			d.Control = bgpDialControl(device, p.addr, p.cfg.Password, ttl, minTTL, p.cfg.TCPAO)
+			d.Control = bgpDialControl(device, target, p.cfg.Password, ttl, minTTL, p.cfg.TCPAO)
 			var conn net.Conn
 			err := sourceErr // never fall back to another source address
 			if err == nil {
-				conn, err = d.DialContext(ctx, "tcp", netip.AddrPortFrom(p.addr, uint16(p.cfg.Port)).String())
+				conn, err = d.DialContext(ctx, "tcp", netip.AddrPortFrom(target, uint16(p.cfg.Port)).String())
 			}
 			if err == nil {
 				go p.handleConn(conn, true)
@@ -801,7 +847,7 @@ func (p *Peer) holdTime() int {
 }
 
 func (p *Peer) setState(s string) {
-	p.bgp.log.Debug("neighbor state", "peer", p.addr, "state", s) // "debug ip bgp"
+	p.bgp.log.Debug("neighbor state", "peer", p.name(), "state", s) // "debug ip bgp"
 	p.mu.Lock()
 	p.state = s
 	p.mu.Unlock()
@@ -811,7 +857,7 @@ func (p *Peer) handleConn(conn net.Conn, outbound bool) {
 	if k := p.cfg.TCPAO; k != nil {
 		if err := checkAOConn(conn, k); err != nil {
 			conn.Close()
-			p.bgp.log.Warn("TCP-AO verification failed", "peer", p.addr, "error", err)
+			p.bgp.log.Warn("TCP-AO verification failed", "peer", p.name(), "error", err)
 			return
 		}
 	}
@@ -823,7 +869,13 @@ func (p *Peer) handleConn(conn net.Conn, outbound bool) {
 		adjIn:    adjInFor(p.cfg),
 	}
 	s.localAddr = conn.LocalAddr().(*net.TCPAddr).AddrPort().Addr().Unmap()
-	s.local4, s.local6, s.local6LL, s.ifindex = localAddrsFor(s.localAddr)
+	s.remoteAddr = conn.RemoteAddr().(*net.TCPAddr).AddrPort().Addr().Unmap()
+	if zone := s.localAddr.Zone(); zone != "" {
+		s.local4, s.local6, s.ifindex = localAddrsOn(zone) // the same address may be on other links
+		s.local6LL = s.localAddr.WithZone("")
+	} else {
+		s.local4, s.local6, s.local6LL, s.ifindex = localAddrsFor(s.localAddr)
+	}
 	if !s.local4.IsValid() && s.localAddr.Is4() {
 		s.local4 = s.localAddr
 	}
@@ -865,7 +917,7 @@ func (p *Peer) handleConn(conn net.Conn, outbound bool) {
 	}
 	p.mu.Unlock()
 	if wasEst {
-		p.bgp.log.Warn("session down", "peer", p.addr, "err", err)
+		p.bgp.log.Warn("session down", "peer", p.name(), "err", err)
 		if s.bmp != nil {
 			switch e := err.(type) {
 			case *receivedNotification:
@@ -876,7 +928,7 @@ func (p *Peer) handleConn(conn net.Conn, outbound bool) {
 		}
 		p.bgp.sessionDown(s)
 	} else if err != nil && !errors.Is(err, errCollision) {
-		p.bgp.log.Debug("connection closed", "peer", p.addr, "err", err)
+		p.bgp.log.Debug("connection closed", "peer", p.name(), "err", err)
 	}
 	// Reconnect at once only after losing an established session: a peer that
 	// keeps rejecting our OPEN must be retried at the connect-retry interval.
@@ -884,7 +936,7 @@ func (p *Peer) handleConn(conn net.Conn, outbound bool) {
 		return
 	}
 	if d := p.dampOscillation(err); d > 0 {
-		p.bgp.log.Warn("session flapping, holding off", "peer", p.addr, "for", d, "flaps", p.flapCount())
+		p.bgp.log.Warn("session flapping, holding off", "peer", p.name(), "for", d, "flaps", p.flapCount())
 		return
 	}
 	select {
@@ -943,6 +995,7 @@ type session struct {
 	conn           net.Conn
 	outbound       bool
 	localAddr      netip.Addr
+	remoteAddr     netip.Addr // with its zone when link-local
 	local4         netip.Addr // our IPv4 address on the interface toward the peer
 	local6         netip.Addr // our global IPv6 address on that interface
 	local6LL       netip.Addr // our link-local IPv6 address on that interface
@@ -1042,7 +1095,7 @@ func (s *session) enqueue(b []byte) {
 		s.qfull, s.queue, s.qbytes = true, nil, 0
 		s.qmu.Unlock()
 		s.peer.bgp.log.Warn("output queue full: the neighbor does not read its updates, session reset",
-			"peer", s.peer.addr, "limit_bytes", bgpMaxQueue)
+			"peer", s.peer.name(), "limit_bytes", bgpMaxQueue)
 		go s.abort(notif(6, 8)) // Cease, Out of Resources
 		return
 	}
@@ -1142,7 +1195,7 @@ func (s *session) run() error {
 		// A direct session must be a mesh session on both ends: the other side has to say so.
 		var ok bool
 		if meshFams, ok = parseMeshCap(o.Caps[meshCode]); !ok || len(meshFams) == 0 {
-			b.log.Warn("direct mesh session refused: no mesh-member capability", "peer", s.peer.addr)
+			b.log.Warn("direct mesh session refused: no mesh-member capability", "peer", s.peer.name())
 			return s.fail(notif(2, 7)) // Unsupported Capability
 		}
 	}
@@ -1187,6 +1240,9 @@ func (s *session) run() error {
 	}
 	s.negotiateAddPath(open.AddPath, o.AddPath)
 	s.extNH = open.ExtNextHop && offersExtNextHop(o.Caps[capExtNextHop])
+	if s.peer.unnum != nil && !s.extNH && s.families[famIPv4] && !s.local4.IsValid() {
+		b.log.Warn("the neighbor does not offer extended next hops (RFC 8950) and the link has no IPv4 address: no IPv4 routes are sent to it", "peer", s.peer.name())
+	}
 	if err := s.waitBFD(); err != nil {
 		return err
 	}
@@ -1231,7 +1287,7 @@ func (s *session) run() error {
 		fams = append(fams, f.String())
 	}
 	sort.Strings(fams)
-	b.log.Info("session established", "peer", p.addr, "remote_as", o.ASN, "router_id", o.RouterID,
+	b.log.Info("session established", "peer", p.name(), "remote_as", o.ASN, "router_id", o.RouterID,
 		"hold", s.hold, "as4", s.as4, "families", fams)
 
 	go s.writer()
@@ -1306,7 +1362,7 @@ func (s *session) writer() {
 func (b *BGP) Clear(target string) error {
 	found := false
 	for a, p := range b.peerMap() {
-		if target != "*" && a.String() != target {
+		if target != "*" && peerName(a) != target {
 			continue
 		}
 		found = true
@@ -1329,7 +1385,7 @@ func (b *BGP) ClearSoft(target string, in, out bool) error {
 	found := false
 	var errs []error
 	for a, p := range b.peerMap() {
-		if target != "*" && a.String() != target {
+		if target != "*" && peerName(a) != target {
 			continue
 		}
 		found = true
@@ -1394,11 +1450,11 @@ func (b *BGP) ApplyPolicy(cfg *BGPConfig, pol *routePolicy) {
 	}
 	for _, n := range cfg.Neighbors {
 		n = cfg.effective(n)
-		a, err := netip.ParseAddr(n.Address)
+		a, err := n.key()
 		if err != nil {
 			continue
 		}
-		p := b.peerAt(a.Unmap())
+		p := b.peerAt(a)
 		if p == nil {
 			continue
 		}

@@ -348,6 +348,7 @@ interface Tunnel1
 | Command | Address used | If there is none |
 |---|---|---|
 | `update-source NAME` | The interface's first address of the neighbor's family, looked up on each connection attempt | The session stays down, and the neighbor's last error says `update-source: NAME has no IPv4 address`. No other source is used |
+| `update-source ADDRESS` | That address | An address of the other family (a peer group with an IPv6 source that also holds IPv4 neighbors, or the reverse) is ignored for the neighbor: it connects from the default source, and the log says once `update-source is an address of the other family`. An interface name serves both families |
 | `tunnel source NAME` | The first IPv4 `ip address` in that interface's configuration; for a tunnel over IPv6 (`tunnel mode gre ipv6` or `ipv6`), its first global `ipv6 address` | The configuration is rejected. An address from DHCP or SLAAC, or set outside the router, does not count |
 
 A mesh neighbor (`transport overlay`) with `update-source Loopback0` uses the site ID, as
@@ -1000,6 +1001,8 @@ router bgp 65001
  neighbor 10.91.1.3 shutdown [message TEXT]    ! TEXT goes to the neighbor with the Cease (RFC 8203)
  neighbor 10.91.1.3 ebgp-multihop [N] | ttl-security hops N | password TEXT | disable-connected-check
  neighbor GROUP peer-group                     ! declare a group; configure it like a neighbor
+ neighbor eth1 interface [v6only] [remote-as N|external|internal]   ! BGP unnumbered: the router on eth1 (see routing.md)
+ neighbor eth1 interface [v6only] peer-group GROUP
  bgp listen range PREFIX peer-group GROUP      ! dynamic neighbors
  bgp listen limit N
  bgp cluster-id A.B.C.D

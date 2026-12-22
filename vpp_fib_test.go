@@ -982,6 +982,60 @@ func TestVPPFIBKernelMode(t *testing.T) {
 	}
 }
 
+// A subnet leaked to another table (a static nexthop-vrf route, on-link) is a lookup in
+// the port's table, never an attached path there: VPP copies unresolved neighbours
+// for those, and crashes when the route goes.
+func TestVPPFIBOnLinkLeak(t *testing.T) {
+	d, f, log := vppRig(t)
+	p := netip.MustParsePrefix
+	if err := d.connect(f); err != nil {
+		t.Fatal(err)
+	}
+	red := func(addrs ...netip.Prefix) {
+		d.setIfaces(map[string]vppIfWant{"eth1": {Addrs: []netip.Prefix{p("10.1.0.1/24")}}, "eth2": {Table: 1001, Addrs: addrs}})
+		d.sync()
+	}
+	red(p("10.2.0.1/24"), p("2001:db8:2::1/64"))
+	main := &vppTeeFIB{inner: orderFIB{log}, dp: d}
+	vrf := &vppTeeFIB{inner: orderFIB{log}, dp: d, table: 1001}
+	for _, r := range []*Route{rt("10.2.0.0/24", "", 6), rt("10.2.0.7/32", "", 6), rt("2001:db8:2::/64", "", 6), rt("10.20.0.0/16", "", 6), rt("10.21.0.0/16", "10.2.0.9", 6)} {
+		_ = main.Replace(r)
+	}
+	_ = vrf.Replace(rt("10.1.0.0/24", "", 5))  // the other way
+	_ = vrf.Replace(rt("10.30.0.0/16", "", 6)) // on-link in its own table: a normal attached path
+	d.sync()
+	lookup := func(table uint32, prefix string, in uint32) {
+		t.Helper()
+		r := f.route(table, prefix)
+		if r == nil || len(r.Paths) != 1 || r.Paths[0].SwIfIndex != vppNoIf || r.Paths[0].TableID != in || r.Paths[0].NextHop.IsValid() && !r.Paths[0].NextHop.IsUnspecified() {
+			t.Errorf("table %d %s: %+v, want a lookup in table %d", table, prefix, r, in)
+		}
+	}
+	lookup(0, "10.2.0.0/24", 1001)
+	lookup(0, "10.2.0.7/32", 1001)
+	lookup(0, "2001:db8:2::/64", 1001)
+	lookup(1001, "10.1.0.0/24", 0)
+	// not a subnet of the port: the VRF's table has no route for it, the kernel does it
+	if r := f.route(0, "10.20.0.0/16"); r == nil || r.Paths[0].SwIfIndex != 11 {
+		t.Errorf("on-link prefix outside the port's subnets: %+v", r)
+	}
+	if r := f.route(0, "10.21.0.0/16"); r == nil || r.Paths[0].SwIfIndex != 2 {
+		t.Errorf("leak with a next hop: %+v", r)
+	}
+	if r := f.route(1001, "10.30.0.0/16"); r == nil || r.Paths[0].SwIfIndex != 2 {
+		t.Errorf("on-link in the port's own table: %+v", r)
+	}
+	if st := d.Status(); st.ToKernel != 1 || st.Failed != 0 {
+		t.Errorf("status %+v", st)
+	}
+	// the port's subnet changes: the routes follow
+	red(p("10.20.0.1/16"))
+	lookup(0, "10.20.0.0/16", 1001)
+	if r := f.route(0, "10.2.0.0/24"); r == nil || r.Paths[0].SwIfIndex != 11 {
+		t.Errorf("subnet gone from the port: %+v", r)
+	}
+}
+
 // Subnets of interfaces reach VPP: those of kernel interfaces (a loopback, a
 // tunnel) go to the kernel, those of VPP ports are VPP's own.
 func TestVPPFIBConnected(t *testing.T) {

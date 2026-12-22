@@ -235,6 +235,7 @@ func (r *Router) startVRF(uname, name string, c *Config) (err error) {
 			r.ensureBFD(c)
 		}
 		v.bgp.bfd = r.bfd
+		v.bgp.raServed, v.bgp.listenVia = r.raServes, r.bgp // bgp_unnum.go
 		if md := r.bgp.mdns.Load(); md != nil {
 			md.attach(v.bgp)
 		}

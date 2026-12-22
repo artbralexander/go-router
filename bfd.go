@@ -483,7 +483,12 @@ func (b *BFD) receiveIn(data []byte, src netip.Addr, multi bool, ttl int, in bfd
 	if err != nil {
 		return
 	}
-	src = src.Unmap().WithZone("")
+	src = src.Unmap()
+	iface := "" // where a link-local source is: several links may have the same address
+	if p.YourDisc == 0 && src.IsLinkLocalUnicast() && src.Zone() != "" {
+		iface = zoneIface(src.Zone())
+	}
+	src = src.WithZone("")
 	now := time.Now()
 	b.mu.Lock()
 	var s *bfdSession
@@ -499,18 +504,35 @@ func (b *BFD) receiveIn(data []byte, src netip.Addr, multi bool, ttl int, in bfd
 		}
 	} else {
 		// Match by VRF and peer address; prefer a session of the packet's own VRF to one
-		// that only leaks into it, then one that has not learned a discriminator.
-		sOwn := false
+		// that only leaks into it, then a link-local peer's session on the packet's link,
+		// then one that has not learned a discriminator.
+		best := 0
 		for _, c := range b.sessions {
 			if c.key.peer != src || c.key.multi != multi {
 				continue
+			}
+			if iface != "" && c.key.iface != "" && c.key.iface != iface && c.key.iface != in.vrf {
+				continue // the same link-local address on another link
 			}
 			if multi && in.dst.IsValid() && c.key.local.IsValid() && c.key.local != in.dst {
 				continue // RFC 5883: the address pair names a multihop session
 			}
 			ok, own := b.takes(c, in, now)
-			if ok && (s == nil || own && !sOwn || own == sOwn && c.remoteDisc == 0 && s.remoteDisc != 0) {
-				s, sOwn = c, own
+			if !ok {
+				continue
+			}
+			rank := 1
+			if own {
+				rank += 4
+			}
+			if iface != "" && c.key.iface == iface {
+				rank += 2
+			}
+			if c.remoteDisc == 0 {
+				rank++
+			}
+			if rank > best {
+				s, best = c, rank
 			}
 		}
 	}

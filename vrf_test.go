@@ -607,11 +607,14 @@ func TestIncomingConnectionStaysInItsVRF(t *testing.T) {
 	}
 	def, red, blue := add(r.global, same), add(r.v.bgp, same), add(bb, same)
 	defOnly := add(r.global, only)
+	redIf := add(r.v.bgp, ifPeerKey("eth2")) // an interface neighbor in red
+	blueLL := add(bb, ip("fe80::2%eth2"))
 	for _, c := range []struct {
 		dev  string
 		from netip.Addr
 		want *Peer
-	}{{"", same, def}, {"red", same, red}, {"blue", same, blue}, {"blue", only, defOnly}, {"red", ip("10.96.10.9"), nil}} {
+	}{{"", same, def}, {"red", same, red}, {"blue", same, blue}, {"blue", only, defOnly}, {"red", ip("10.96.10.9"), nil},
+		{"red", ip("fe80::2%eth2"), redIf}, {"", ip("fe80::9%eth2"), redIf}, {"blue", ip("fe80::2%eth2"), blueLL}} {
 		if got := r.global.incomingPeer(t.Context(), c.dev, nil, c.from); got != c.want {
 			t.Errorf("connection from %s in %q: went to the wrong neighbor (%p, want %p)", c.from, c.dev, got, c.want)
 		}

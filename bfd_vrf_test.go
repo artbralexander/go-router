@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -381,5 +382,34 @@ func TestBFDMultihopMatchesDestination(t *testing.T) {
 	}
 	if got := send(one); got != "true true" {
 		t.Errorf("after a packet to the first address: %s", got)
+	}
+}
+
+// The same link-local peer on a link in the default table and on two links of a VRF, and as
+// a multihop-less neighbor bound to the VRF device: each packet goes to the session of its
+// link, and one from a link with no session of its own to the VRF's.
+func TestBFDLinkLocalPeersInVRFs(t *testing.T) {
+	b := newBFD(nil)
+	b.log = discardLogger()
+	b.dial = func(netip.Addr, netip.Addr, string, bool) (bfdSender, error) { return nil, io.EOF }
+	b.vrfOf = func(dev string) (string, bool) {
+		return map[string]string{"eth1": "", "eth2": "red", "eth3": "red", "eth4": "red", "red": "red"}[dev], true
+	}
+	for _, i := range []string{"eth1", "eth2", "eth3", "red"} {
+		defer b.Watch(ip("fe80::2"), netip.Addr{}, i, false, "", func(bool) {})()
+	}
+	pkt := (&bfdPacket{Version: bfdVersion, State: bfdDown, DetectMult: 3, MyDisc: 77, DesiredMinTx: 1000000, RequiredMinRx: 300000}).encode()
+	for link, want := range map[string]string{"eth1": "eth1", "eth2": "eth2", "eth3": "eth3", "eth4": "red"} {
+		vrf, _ := b.vrfOf(link)
+		before := map[string]uint64{}
+		for k, s := range b.sessions {
+			before[k.iface] = s.rxCount
+		}
+		b.receiveIn(pkt, ip("fe80::2%"+link), false, 255, bfdArrival{vrf: vrf, known: true})
+		for k, s := range b.sessions {
+			if got := s.rxCount - before[k.iface]; (got == 1) != (k.iface == want) {
+				t.Errorf("packet on %s: session on %s received %d", link, k.iface, got)
+			}
+		}
 	}
 }

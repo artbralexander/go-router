@@ -73,6 +73,7 @@ type vppIfWant struct {
 	Kernel string
 	Bridge uint32
 	Down   bool // "shutdown": the port is administratively down (iface_links.go)
+	IP4    bool // take IPv4 without an IPv4 address: BGP interface neighbors (bgp_unnum.go)
 }
 
 // The next hops of the routes VPP hands to the kernel: never on the wire, they
@@ -390,7 +391,7 @@ func (d *vppDP) setIfaces(ifs map[string]vppIfWant) {
 }
 
 func ifEqual(a, b vppIfWant) bool {
-	return a.Table == b.Table && a.MTU == b.MTU && a.Kernel == b.Kernel && a.Bridge == b.Bridge && a.Down == b.Down && slices.Equal(a.Addrs, b.Addrs)
+	return a.Table == b.Table && a.MTU == b.MTU && a.Kernel == b.Kernel && a.Bridge == b.Bridge && a.Down == b.Down && a.IP4 == b.IP4 && slices.Equal(a.Addrs, b.Addrs)
 }
 
 // ---------------------------------------------------------------- connection
@@ -581,8 +582,48 @@ func (d *vppDP) stamp(w *vppRouteWant) *vppRouteWant {
 }
 
 // toKernel: a route VPP hands to the kernel. Caller holds mu.
-func (d *vppDP) toKernel(w *vppRouteWant) bool {
-	return slices.ContainsFunc(w.Paths, func(p vppPathWant) bool { return p.Kernel || p.Port != "" && !d.vppPort(p.Port) })
+func (d *vppDP) toKernel(k vppKey, w *vppRouteWant) bool {
+	return slices.ContainsFunc(w.Paths, func(p vppPathWant) bool {
+		if p.Kernel || p.Port != "" && !d.vppPort(p.Port) {
+			return true
+		}
+		leak, own := d.onLinkLeak(k, p)
+		return leak && !own
+	})
+}
+
+// onLinkLeak: the path is out of a port in another table without a next hop, as a
+// static "nexthop-vrf" route to a subnet of that VRF makes it; own says that the
+// route is (part of) one of the port's own subnets.
+//
+// Such a route must not be an attached path in VPP. VPP then copies the port's
+// neighbours into the route's table, and does it wrong: a neighbour that was still
+// unresolved when it was copied stays unresolved there for ever, so its traffic is
+// dropped while the port's own table forwards it; and deleting the route while a
+// neighbour is in use crashes VPP (26.10, fib_attached_export_purge). For the port's
+// own subnets the route is a lookup in the port's table, which has the neighbours;
+// any other on-link prefix goes to the kernel. Caller holds mu.
+func (d *vppDP) onLinkLeak(k vppKey, p vppPathWant) (leak, own bool) {
+	if p.Port == "" || p.NextHop.IsValid() || d.tuns[p.Port] != nil || d.ifs[p.Port].Table == k.Table {
+		return false, false
+	}
+	return true, slices.ContainsFunc(d.ifs[p.Port].Addrs, func(a netip.Prefix) bool {
+		return a.Bits() <= k.Prefix.Bits() && a.Masked().Contains(k.Prefix.Addr())
+	})
+}
+
+// staleLeaks marks the on-link routes of other tables through a port whose
+// addresses change: how they are written depends on its subnets. Caller holds mu.
+func (d *vppDP) staleLeaks(port string) {
+	for k, w := range d.routes {
+		if w == nil || !slices.ContainsFunc(w.Paths, func(p vppPathWant) bool { l, _ := d.onLinkLeak(k, p); return l && p.Port == port }) {
+			continue
+		}
+		if h := d.have[k]; h != nil {
+			h.layout = ^uint64(0) // not as it would be written now
+		}
+		d.dirty[k] = true
+	}
 }
 
 // door is the path into the kernel for table t: out of the tap of a VPP port
@@ -611,7 +652,7 @@ func (d *vppDP) routeOp(add bool, k vppKey, w *vppRouteWant) vppOp {
 // build makes the API form of a route. Caller holds mu.
 func (d *vppDP) build(k vppKey, w *vppRouteWant) (*vppRoute, string) {
 	r := &vppRoute{Table: k.Table, Prefix: k.Prefix}
-	if d.toKernel(w) {
+	if d.toKernel(k, w) {
 		// the kernel has the same route and does the rest (labels included)
 		p, ok := d.door(k.Table, k.Prefix.Addr().Is6())
 		if !ok {
@@ -647,6 +688,9 @@ func (d *vppDP) build(k vppKey, w *vppRouteWant) (*vppRoute, string) {
 				return nil, "port " + p.Port + " has no VPP interface"
 			}
 			vp.SwIfIndex = sw
+			if leak, _ := d.onLinkLeak(k, p); leak {
+				vp.SwIfIndex, vp.TableID = vppNoIf, d.ifs[p.Port].Table // neither interface nor next hop: a lookup there
+			}
 			if !p.NextHop.IsValid() && d.wgPort(p.Port) {
 				// VPP picks a WireGuard peer by the next hop, among its
 				// allowed IPs: the route's own address is one of them
@@ -798,6 +842,12 @@ func (d *vppDP) ifOps(ops []vppOp, after []func(error)) ([]vppOp, []func(error))
 		up := !w.Down
 		add(fmt.Sprintf("admin %s up=%v", name, up), vppMsgSetFlags, vppMsgSetFlagsReply, func(id uint16, c, ctx uint32) []byte { return vppIfFlagsMsg(id, c, ctx, sw, up) }, note("admin "+name))
 	}
+	// VPP drops IPv4 on a port without an IPv4 address (ip4-not-enabled)
+	ip4 := func(name string, sw uint32, on bool, f func(error)) {
+		add(fmt.Sprintf("ip4 %s %v", name, on), vppMsgIP4Enable, vppMsgIP4EnableReply, func(id uint16, c, ctx uint32) []byte {
+			return vppIfEnableMsg(id, c, ctx, sw, on == vppIP4On)
+		}, f)
+	}
 	relayout := false
 	for _, name := range slices.Sorted(maps.Keys(d.ports)) {
 		sw, ok := d.swIf[name]
@@ -826,6 +876,9 @@ func (d *vppDP) ifOps(ops []vppOp, after []func(error)) ([]vppOp, []func(error))
 			} else {
 				h.Bridge = 0
 			}
+		}
+		if known && h.IP4 && (w.Bridge != 0 || w.Kernel != "") {
+			ip4(name, sw, false, ignore)
 		}
 		if w.Bridge != 0 {
 			fresh := !known || h.Bridge == 0
@@ -905,6 +958,9 @@ func (d *vppDP) ifOps(ops []vppOp, after []func(error)) ([]vppOp, []func(error))
 			}
 			ops, after = vppPuntOps(ops, after, sw, name, w.Table, true, note("multicast punt "+name))
 		}
+		if known && !slices.Equal(h.Addrs, w.Addrs) {
+			d.staleLeaks(name)
+		}
 		for _, a := range h.Addrs {
 			if !slices.Contains(w.Addrs, a) {
 				add("address del "+name+" "+a.String(), vppMsgAddDelAddress, vppMsgAddDelAddressReply, func(id uint16, c, ctx uint32) []byte {
@@ -924,6 +980,9 @@ func (d *vppDP) ifOps(ops []vppOp, after []func(error)) ([]vppOp, []func(error))
 			add(fmt.Sprintf("mtu %s %d", name, mtu), vppMsgSetMTU, vppMsgSetMTUReply, func(id uint16, c, ctx uint32) []byte {
 				return vppSetMTUMsg(id, c, ctx, sw, mtu)
 			}, note(fmt.Sprintf("mtu %s", name)))
+		}
+		if w.IP4 != h.IP4 {
+			ip4(name, sw, w.IP4, note("ip4 enable "+name))
 		}
 		admin(name, sw, w, h, !known)
 		d.ifsHave[name] = w
@@ -1127,12 +1186,12 @@ func (d *vppDP) Status() VPPFIBStatus {
 			st.Modes[n] = w.Kernel
 		}
 	}
-	for _, w := range d.routes {
+	for k, w := range d.routes {
 		switch {
 		case w == nil:
 		case w.Connected && d.vppPort(w.Paths[0].Port):
 			st.PortOwn++
-		case d.toKernel(w):
+		case d.toKernel(k, w):
 			st.ToKernel++
 		default:
 			st.Wanted++
@@ -1175,6 +1234,15 @@ func (f *vppTeeFIB) refreshMapped() {
 	if inner, ok := f.inner.(interface{ refreshMapped() }); ok {
 		inner.refreshMapped()
 	}
+}
+
+// kernelTable passes on the kernel table and netlink port of the FIB behind the tee,
+// so that the FIB monitor (fibwatch.go) knows the routes this RIB writes there.
+func (f *vppTeeFIB) kernelTable() (table, port uint32) {
+	if inner, ok := f.inner.(interface{ kernelTable() (uint32, uint32) }); ok {
+		return inner.kernelTable()
+	}
+	return 0, 0
 }
 
 func (f *vppTeeFIB) Close() error {

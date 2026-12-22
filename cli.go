@@ -249,7 +249,7 @@ func cliTree() *cliNode {
 			).do(func(c *cliCtx, a []string) error { return c.showBGPNeighbors(a[0]) })
 		}
 		return kw("neighbors", "Detailed information on BGP neighbor connections",
-			nbr("A.B.C.D", "Neighbor address"), nbr("X:X::X", "IPv6 neighbor address"),
+			nbr("A.B.C.D", "Neighbor address"), nbr("X:X::X", "IPv6 neighbor address"), ifaceNeighbor(nbr("IFNAME", "Interface of an unnumbered neighbor")),
 		).do(func(c *cliCtx, _ []string) error { return c.showBGPNeighbors("") })
 	}
 	running := func(c *cliCtx, _ []string) error { return c.showRunning() }
@@ -405,7 +405,7 @@ func cliTree() *cliNode {
 				kw("summary", "Summary of BGP neighbor status (all address families)").do(func(c *cliCtx, _ []string) error { return c.showBGPSummary() }),
 				kw("all", "All address families", kw("summary", "Summary of BGP neighbor status per address family").do(func(c *cliCtx, _ []string) error { return c.showBGPSummary() })),
 				neighbors("ipv4-unicast"),
-				bgpVPNShow("vpnv4", "ipv4-vpn"), bgpVPNShow("vpnv6", "ipv6-vpn"), // cli_mpls.go
+				bgpVPNShow("vpnv4", "ipv4-vpn", neighbors), bgpVPNShow("vpnv6", "ipv6-vpn", neighbors), // cli_mpls.go
 				kw("ipv4", "Address family",
 					kw("unicast", "Address Family modifier", append(bgpFamily("ipv4-unicast"), neighbors("ipv4-unicast"), bgpLabelsNode("ipv4-unicast"))...).do(func(c *cliCtx, _ []string) error { return c.showBGP("ipv4-unicast", "") }),
 					kw("flowspec", "Flow Specification", kw("summary", "FlowSpec summary").do(func(c *cliCtx, _ []string) error { return c.showBGPSummary("ipv4-flowspec") })).do(func(c *cliCtx, _ []string) error { return c.showBGP("ipv4-flowspec", "") }), kw("multicast", "Address Family modifier", append(bgpFamily("ipv4-multicast"), neighbors("ipv4-multicast"))...).do(func(c *cliCtx, _ []string) error { return c.showBGP("ipv4-multicast", "") }),
@@ -1184,7 +1184,7 @@ func (c *cliCtx) showOSPFDatabase() error {
 	return nil
 }
 
-// clearTargets is "* | A.B.C.D | X:X::X" followed by "[soft [in|out] | in | out]".
+// clearTargets is "* | A.B.C.D | X:X::X | IFNAME" followed by "[soft [in|out] | in | out]".
 func clearTargets() []*cliNode {
 	modes := func(target func(a []string) string) []*cliNode {
 		do := func(mode string) func(c *cliCtx, a []string) error {
@@ -1205,6 +1205,7 @@ func clearTargets() []*cliNode {
 		param("*", "Clear all peers", modes(all)...).do(func(c *cliCtx, _ []string) error { return c.clearBGP("*", "") }),
 		param("A.B.C.D", "BGP neighbor address to clear", modes(first)...).do(func(c *cliCtx, a []string) error { return c.clearBGP(a[0], "") }),
 		param("X:X::X", "BGP IPv6 neighbor to clear", modes(first)...).do(func(c *cliCtx, a []string) error { return c.clearBGP(a[0], "") }),
+		interfaceNameParam("Interface of an unnumbered neighbor to clear", modes(first)...).do(func(c *cliCtx, a []string) error { return c.clearBGP(a[0], "") }),
 	}
 }
 

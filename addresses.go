@@ -1,6 +1,7 @@
 package main
 
 import (
+	"net/netip"
 	"slices"
 	"strings"
 )
@@ -32,4 +33,30 @@ func (s *cfgSession) dropAddresses(lines []*cfgLine, action, vrf string) []*cfgL
 // vrfDefined reports whether the candidate configuration has the VRF.
 func (s *cfgSession) vrfDefined(name string) bool {
 	return slices.ContainsFunc(s.tree, func(l *cfgLine) bool { return l.text == "vrf definition "+name })
+}
+
+// promotes reports whether the "ip address" line canon makes the secondary address of
+// line the interface's primary one: the secondary is then no longer configured.
+func promotes(canon []string, line string) bool {
+	if len(canon) < 3 || canon[0] != "ip" || canon[1] != "address" || canon[len(canon)-1] == "secondary" {
+		return false
+	}
+	f := strings.Fields(line)
+	if len(f) < 4 || f[0] != "ip" || f[1] != "address" || f[len(f)-1] != "secondary" {
+		return false
+	}
+	host := func(s string) string { a, _, _ := strings.Cut(s, "/"); return a }
+	return host(f[2]) == host(canon[2])
+}
+
+// primaryAddr is the first IPv4 address of a list, the interface's primary one.
+func primaryAddr(addrs []string) string {
+	i := slices.IndexFunc(addrs, func(a string) bool {
+		p, err := netip.ParsePrefix(a)
+		return err == nil && p.Addr().Is4()
+	})
+	if i < 0 {
+		return ""
+	}
+	return addrs[i]
 }

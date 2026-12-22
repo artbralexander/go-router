@@ -57,7 +57,7 @@ func neighborPolicy(n NeighborConfig) NeighborConfig {
 	n.AFPolicy = nil                         // bgp_afpolicy.go
 	n.NoSendCommunity, n.Weight, n.SoftReconfigIn = nil, 0, false
 	n.AdvertiseMap, n.ConditionMap, n.ConditionType = "", "", ""
-	n.Description = ""
+	n.Description, n.V6Only = "", false
 	n.ShutdownMessage = ""                     // bgp_shutdown_msg.go: only sent when the neighbor goes down
 	n.InheritSession, n.InheritPolicy = "", "" // what they bring is compared (bgp_template.go)
 	n = neighborOutOnly(n, NeighborConfig{})
@@ -68,13 +68,18 @@ func neighborPolicy(n NeighborConfig) NeighborConfig {
 // the neighbor: they are applied by sending the Adj-RIB-Out again (soft out), with
 // no route refresh and no session reset.
 func neighborOutOnly(dst, src NeighborConfig) NeighborConfig {
-	dst.NextHopSelf, dst.NextHopSelfAll, dst.NextHopUnchanged = src.NextHopSelf, src.NextHopSelfAll, src.NextHopUnchanged
-	dst.ASOverride, dst.RemovePrivateAS = src.ASOverride, src.RemovePrivateAS
+	setOutOnly(&dst, src)
 	return dst
 }
 
+func setOutOnly(dst *NeighborConfig, src NeighborConfig) {
+	dst.NextHopSelf, dst.NextHopSelfAll, dst.NextHopUnchanged = src.NextHopSelf, src.NextHopSelfAll, src.NextHopUnchanged
+	dst.ASOverride, dst.RemovePrivateAS = src.ASOverride, src.RemovePrivateAS
+}
+
 // setPeerPolicy copies a neighbor's policy settings (those neighborPolicy clears)
-// into the running peer's configuration. Caller holds p.mu.
+// into the running peer's configuration, and writes nothing else: the session reads its
+// timers and other settings without a lock. Caller holds p.mu.
 func setPeerPolicy(c *NeighborConfig, n NeighborConfig) {
 	c.RouteMapIn, c.RouteMapOut, c.PrefixListIn, c.PrefixListOut = n.RouteMapIn, n.RouteMapOut, n.PrefixListIn, n.PrefixListOut
 	c.FilterListIn, c.FilterListOut = n.FilterListIn, n.FilterListOut
@@ -82,18 +87,21 @@ func setPeerPolicy(c *NeighborConfig, n NeighborConfig) {
 	c.NoSendCommunity, c.Weight = n.NoSendCommunity, n.Weight
 	c.SoftReconfigIn = n.SoftReconfigIn
 	c.AdvertiseMap, c.ConditionMap, c.ConditionType = n.AdvertiseMap, n.ConditionMap, n.ConditionType
-	*c = neighborOutOnly(*c, n)
+	setOutOnly(c, n)
 }
 
 func effectiveNeighbors(c *BGPConfig) map[netip.Addr]NeighborConfig {
 	out := map[netip.Addr]NeighborConfig{}
 	for _, n := range c.Neighbors {
 		n = c.effective(n)
-		if a, err := netip.ParseAddr(n.Address); err == nil {
+		if a, err := n.key(); err == nil {
 			if n.Port == 0 {
 				n.Port = 179
 			}
-			out[a.Unmap()] = n
+			if n.Interface {
+				n = unnumberedSettings(n)
+			}
+			out[a] = n
 		}
 	}
 	return out
@@ -154,15 +162,15 @@ func (b *BGP) reconfigure(cfg *BGPConfig, pol *routePolicy, policyChanged bool) 
 		m, ok := now[a]
 		switch {
 		case !ok:
-			b.log.Info("neighbor removed", "peer", a)
+			b.log.Info("neighbor removed", "peer", peerName(a))
 			b.removePeer(a)
 		case !jsonEqual(neighborPolicy(n), neighborPolicy(m)):
 			if f := familyChange(n, m); f != "" {
 				// as on IOS: the families are capabilities in the OPEN, so only a new
 				// session can change them; the routes of a family go with it
-				b.log.Warn("address families changed: resetting the session to renegotiate capabilities", "peer", a, "families", f)
+				b.log.Warn("address families changed: resetting the session to renegotiate capabilities", "peer", peerName(a), "families", f)
 			} else {
-				b.log.Warn("configuration change resets the session", "peer", a, "reason", changedPaths(marshal(neighborPolicy(n)), marshal(neighborPolicy(m))))
+				b.log.Warn("configuration change resets the session", "peer", peerName(a), "reason", changedPaths(marshal(neighborPolicy(n)), marshal(neighborPolicy(m))))
 			}
 			if m.Shutdown && !n.Shutdown { // RFC 8203 (bgp_shutdown_msg.go)
 				b.pmu.Lock()
@@ -306,11 +314,20 @@ func (b *BGP) updateAggregates(old, cfg *BGPConfig) {
 func (b *BGP) addPeer(p *Peer) error {
 	b.pmu.Lock()
 	ctx, ln := b.runCtx, b.ln
+	// A listen range may have made a dynamic neighbor of this address: before it was
+	// configured, or when it reconnected while a change was replacing its peer. The
+	// configured neighbor takes its place.
+	for o := b.peers[p.addr]; o != nil && o.dynamic != "" && p.dynamic == ""; o = b.peers[p.addr] {
+		b.pmu.Unlock()
+		b.log.Info("dynamic neighbor replaced by the configured one", "peer", p.addr, "range", o.dynamic)
+		b.removePeer(p.addr)
+		b.pmu.Lock()
+	}
 	if b.peers[p.addr] != nil {
 		b.pmu.Unlock()
-		return fmt.Errorf("neighbor %s already exists", p.addr)
+		return fmt.Errorf("neighbor %s already exists", p.name())
 	}
-	if ln != nil && p.cfg.TCPAO != nil {
+	if ln != nil && p.cfg.TCPAO != nil && p.unnum == nil {
 		if err := listenerAO(ln, p.addr, p.cfg.TCPAO, false); err != nil {
 			b.pmu.Unlock()
 			return err
@@ -318,10 +335,10 @@ func (b *BGP) addPeer(p *Peer) error {
 	}
 	b.peers[p.addr] = p
 	b.pmu.Unlock()
-	b.log.Info("neighbor added", "peer", p.addr, "remote_as", p.cfg.RemoteAS)
-	if ln != nil && p.cfg.Password != "" {
+	b.log.Info("neighbor added", "peer", p.name(), "remote_as", p.cfg.RemoteAS)
+	if ln != nil && p.cfg.Password != "" && p.unnum == nil {
 		if err := listenerMD5(ln, p.addr, p.cfg.Password); err != nil {
-			b.log.Warn("tcp md5 key for incoming connections", "peer", p.addr, "err", err)
+			b.log.Warn("tcp md5 key for incoming connections", "peer", p.name(), "err", err)
 		}
 	}
 	if ctx == nil {
@@ -352,16 +369,16 @@ func (b *BGP) removePeer(a netip.Addr) {
 	for _, s := range sessions {
 		s.abort(notif(6, 3)) // Cease: peer de-configured
 	}
-	if ln != nil && p.cfg.Password != "" {
+	if ln != nil && p.cfg.Password != "" && p.unnum == nil {
 		if err := listenerMD5(ln, a, ""); err != nil {
-			b.log.Debug("remove tcp md5 key", "peer", a, "err", err)
+			b.log.Debug("remove tcp md5 key", "peer", peerName(a), "err", err)
 		}
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if ln != nil && p.cfg.TCPAO != nil {
+	if ln != nil && p.cfg.TCPAO != nil && p.unnum == nil {
 		if err := listenerAO(ln, p.addr, p.cfg.TCPAO, true); err != nil {
-			b.log.Warn("TCP-AO key removal failed", "peer", a, "error", err)
+			b.log.Warn("TCP-AO key removal failed", "peer", peerName(a), "error", err)
 		}
 	}
 	if st := b.stale[p]; st != nil {
@@ -405,7 +422,7 @@ func (b *BGP) updatePeer(a netip.Addr, n NeighborConfig, softReset bool) {
 		return
 	}
 	if outOnly {
-		b.log.Info("outbound policy changed: sending the routes again", "peer", a)
+		b.log.Info("outbound policy changed: sending the routes again", "peer", peerName(a))
 		b.softOut(s)
 		return
 	}

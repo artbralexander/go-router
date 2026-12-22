@@ -164,7 +164,7 @@ Every word can be abbreviated as long as it stays unique (`sh ip ro`). Output fi
 | Multicast | `show ip pim neighbor \| interface \| rp mapping`, `show ip mroute`, `show ip igmp groups \| interface` |
 | WireGuard mesh | `show wireguard mesh [paths \| sites]` |
 | Access and DHCPv6 | `show pppoe`, `show ipv6 dhcp binding`, `show ipv6 dhcp statistics`, `show ipv6 local pool`, `show ipv6 dhcp relay binding` |
-| Actions | `clear ip bgp (* \| ADDR) [soft [in \| out] \| in \| out]`, `configure terminal` |
+| Actions | `clear ip bgp (* \| ADDR \| IFNAME) [soft [in \| out] \| in \| out]`, `configure terminal` |
 
 Every `show` command is listed in the [CLI and API reference](cli-reference.md), which a test keeps
 complete. [configuration.md](configuration.md) covers configuration mode.
@@ -673,6 +673,10 @@ MSYS_NO_PATHCONV=1 docker run --rm --privileged -v "$(pwd -W)/lab:/lab:ro" \
   --entrypoint sh bgplab-gorouter /lab/loopback.sh
 ```
 
+`lab/secondary-addr.sh` runs in the same way (under a minute). It changes, promotes and
+removes primary and secondary addresses on a loopback and a LAN port and compares the
+kernel's addresses and their order, with `promote_secondaries` off and on.
+
 ## Interfaces lab
 
 `bash lab/bfdvrf/verify.sh` (in your private Docker daemon, after `docker compose build`)
@@ -690,7 +694,16 @@ MSYS_NO_PATHCONV=1 docker run --rm --privileged --network none -v "$(pwd -W)/lab
   --entrypoint sh bgplab-gorouter /lab/interfaces/verify.sh
 ```
 
-Log lines of the interfaces area: `link state changed interface=IF state=up|down flaps=N`
+`lab/interfaces/vrf.sh` (same command with `/lab/interfaces/vrf.sh`, about 6 minutes) moves
+interfaces into, between and out of VRFs, reverts and expires timed changes, deletes a VRF
+under its members, makes the kernel drift, and shuts interfaces. After each step it boots a
+second router with the running configuration in a namespace of its own and compares masters,
+addresses, every routing table, ip rules and interface sysctls. A failure prints the
+difference: `boot` lines are missing here, `here` lines should not be there.
+
+Log lines of the interfaces area: `interface left the VRF if=IF vrf=NAME`, a WARN `cannot
+take the interface out of the VRF` (tried again with the next change), `interface has no
+link-local address and the kernel makes none: adding it`, `link state changed interface=IF state=up|down flaps=N`
 (carrier changes of an administratively up interface), `interface state changed:
 administratively up|down`, and a WARN naming the interface when the kernel or the driver
 refuses `speed`, `duplex`, `negotiation`, `mac-address` or `shutdown` (also shown by
@@ -718,6 +731,27 @@ The configuration is IOS syntax, not FRR's. When converting one, watch for:
   `router bgp`, not under `address-family`.
 - A prefix list rejects `ge` equal to the prefix length: write `P/44`, or `P/44 le 48`.
 - A neighbor with no `activate` line carries both IPv4 and IPv6 unicast.
+
+`lab/frr-flap/verify.sh` checks the session to an FRR route reflector whose peer-group
+has `capability dynamic` and `addpath-tx-all-paths` (FRR 8.3.1 by default, `FRR=10.2.1`
+for the other): an iBGP session over IPv6 carrying IPv4 and IPv6 unicast, two paths per
+prefix, upstream churn, and no reset or update loop allowed while it watches. `MODE`
+(`both`, `dyn`, `addpath`, `none`), `GOADDPATH=0`, `ROUTES`, `ROUTES6` and `WATCH`
+(seconds, default 300) vary it. Its last section shows FRR's misleading reset reason
+(below). `lab/frr-flap/loopback.sh` runs the same session between loopbacks with BFD
+on both sides (multihop) and checks that a blip of the route to the peer's loopback
+shorter than BFD's detection time resets nothing, that a route deleted from the kernel
+by hand is written again, and that each 10-second loss of the route takes the session
+down once and it comes back (`FLAPS`, `WATCH`). Run both in your private Docker daemon
+after `docker compose build gorouter`; on a loaded machine a BFD or hold timer expiry can
+be the load, not a bug.
+
+**FRR's "No AFI/SAFI activated for peer".** `show bgp neighbors` on FRR shows this as
+the last reset whenever bgprouter opened the TCP connection of the current session: FRR
+creates a temporary peer for an accepted connection with that reason and copies it into
+the real peer when the session comes up. It says nothing about why the previous session
+ended. Look at bgprouter's log instead: `session down` names the error (hold timer,
+notification received or sent, connection closed).
 
 ## WireGuard interfaces
 
@@ -762,6 +796,18 @@ FRR: inter-AS option B and C, BGP-only labeled unicast and the route-target filt
 [mpls-bgp.md](mpls-bgp.md#lab). It prints `PASS`/`FAIL` lines and
 `MPLS BGP VM TEST DONE passed=N failed=M`; on failure it adds the router's warnings and the
 kernel's label table.
+
+## BGP unnumbered lab
+
+`bash lab/bgp-unnumbered/verify.sh` (in the private daemon, after `docker compose build`;
+about 5 minutes) runs [unnumbered neighbors](routing.md#bgp-unnumbered) against two FRR
+10.2.1 routers and a second bgprouter, on links with nothing but link-local addresses:
+two links to one FRR router that uses the same link-local address on both, two in a VRF
+with TCP MD5 and BFD, and one iBGP link. It checks the sessions and `show` output, kernel
+routes and ping in IPv4 and IPv6, ECMP, link failure, a renamed interface, a neighbor
+that restarts or changes its address, a third router on the link, configuration changes
+that leave the other sessions alone, and that a plain host on such a link gets no default
+route. `KEEP=1` leaves the containers up. `lab/vpp/verify.sh` has the check on VPP.
 
 ## VPP dataplane
 
@@ -936,8 +982,13 @@ debug output goes to the logging buffer (`show logging`), not the console.
 | Every CLI line prints `% Command authorization failed.`, or everyone is locked out | Log in as root on the console: root is never subject to AAA. Then end the list with `none` or `local`, or `clear aaa local user lockout all`. Log lines: `aaa: command authorization failed`, `aaa: local user locked out`, `aaa: accounting record lost`. |
 | SSH stops answering after `ip ssh server vrf V` | sshd listens only on VRF V's interfaces now. |
 | `ping` prints `% accepted on the router's local API socket only` | Diagnostics run only from the router's CLI, not over the web listener. |
+| After `no vrf forwarding` or a rollback, connected routes stay in the VRF's table, the global table has no route to a next hop, `ip link show IF` says `master NAME` | Releases up to 0.3.0 never took an interface out of a VRF in the kernel. Upgrade; until then `ip link set IF nomaster` and enter the addresses again. Later releases repair it with the next configuration change; `cannot take the interface out of the VRF` in the log gives the kernel's reason if not. |
+| An address stopped answering, or a BGP session stays down, after `shutdown` of a loopback or another interface | A shut interface's addresses do not answer ([interfaces.md](interfaces.md#administrative-state)): `no shutdown`, or use another `update-source`. |
+| No router advertisements on a port, `show ipv6 interface` shows no link-local address | The link is down or has no carrier, or `disable_ipv6` is set. With `addr_gen_mode` none the router adds an address within 5 s. |
 | `ping vrf X` fails while the host answers from the VRF's neighbors | `show ip cef vrf X DEST detail`, then `show firewall explain`; with `source`, the address must be in that VRF. |
 | BGP routes from a neighbor with `addpath-tx-all-paths` (or several equal eBGP neighbors) flap between next hops, `show ip bgp PREFIX` shows the best path changing with `(Older Path)` | Fixed in this release: a path re-sent unchanged no longer restarts its age, and equal paths from one neighbor are decided by `(Path ID)`. On an older release, `bgp bestpath compare-routerid` avoids the age rule. If it still flaps, the neighbor really changes the path: compare two `show ip bgp PREFIX` outputs (attributes, `Last update`). See [routing.md](routing.md#add-path). |
+| FRR shows the session's last reset as `No AFI/SAFI activated for peer`, and the session keeps coming back | Not the reason: FRR shows it whenever bgprouter opened the connection. Read `session down` in bgprouter's log (`err` names a hold timer, a notification or a closed connection), and for sessions between loopbacks check the route to the peer's address and BFD. See [Replacing an FRR router](#replacing-an-frr-router). |
+| A VPN neighbor does not have a route of a VRF, although `show bgp vpnv4 unicast all` lists it here | `show bgp vpnv4 unicast all neighbors X advertised-routes`. Listed: it was sent, with the route targets shown, and the neighbor dropped it. PE routers (IOS XE, FRR with `no bgp retain route-target all`, bgprouter) keep only VPN routes whose route targets one of their VRFs imports, and ask for the routes again (route refresh) when their own import list changes, not when yours does: compare the `RT:` values with the neighbor's `route-target import`. Not listed: the session has no `vpnv4`/`vpnv6` family, an outbound filter denies it, the VRF has no `route-target export`, or the neighbor negotiated `rtfilter` and did not ask for the route target. |
 | VPN routes from a neighbor are missing (`show bgp vpnv4 unicast all` empty) but the session is up | The route-target filter drops VPN routes no VRF imports. On an ASBR or a router without VRFs: `no bgp default route-target filter`. |
 | `show mpls forwarding-table` says the kernel forwards no MPLS, or BGP entries are `not installed` | The kernel lacks `mpls_router` (the Docker lab), or the next hop has no path (`no path to next hop`): check the route to it and its transport label. Log line: `VPN routes are not installed: ...` |
 | Labelled packets from a BGP neighbor are dropped | `show mpls interfaces`: the BGP column must say Yes on the incoming interface. A multihop neighbor needs `mpls bgp forwarding` on that interface. |
@@ -1061,6 +1112,8 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | A slot change is refused | Check `show boot`. Reload for a scheduled trial, then wait for the running slot to become the default. If the slots still disagree, inspect the boot log and `/boot/syslinux.cfg` before retrying. |
 | `% Invalid interface` for a VRF name, or a VRF missing from `show interfaces` | A VRF is not an interface. `show vrf` lists its members; put addresses on the member ports or on an `interface LoopbackN` with `vrf forwarding NAME`. |
 | A BGP neighbor stays `Active` with `update-source: NAME has no IPv4 address` (or `no interface NAME`) | `show ip interface brief`: the interface named by `update-source` must exist and have an address of the neighbor's family. |
+| A BGP neighbor connects from another address than the group's `update-source` | The address is of the other family, so it does not apply to this neighbor (log: `update-source is an address of the other family: ignored`). Name an interface that has both families, or set `update-source` on the neighbor. Before this release such a neighbor could not connect at all (`no suitable address found`): it came up only when the other side connected. |
+| `rejecting connection: neighbor not active in any address family` | The neighbor (or its peer group) has no `activate` in any address family, for example after `no neighbor GROUP activate`. `show ip bgp neighbors` says `Idle`, `not active in any address family`. |
 | An interface lost its address after `vrf forwarding` | Intended, as on IOS. Enter `ip address` and `ipv6 address` again inside the interface block. |
 | A BGP peer behind an interface in a VRF never establishes | `sysctl net.ipv4.tcp_l3mdev_accept` must be 1. The router sets it for a `nexthop-vrf` static route, but cannot in a container with a read-only `/proc/sys`. |
 | An interface static route is missing from `show ip route` | The interface must exist and be up, and with `nexthop-vrf` it must be in that VRF (`show vrf`; the log says `static route not installed`). The router looks again every two seconds. |
@@ -1092,6 +1145,11 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | A LAN host cannot reach the internet over IPv4 | NAT is off until configured: you need `ip nat inside` and `ip nat outside` on the interfaces, an access list that permits the host, and `ip nat inside source list ... overload`. `show firewall` should list `table ip bgprouter_nat`. |
 | A new drop rule does not stop an existing connection | Established connections are accepted before the rules. They end when the connection closes or its conntrack entry expires. |
 | No IPv4 routes from or to a neighbor on an IPv6 session | Without `capability extended-nexthop` on both ends, IPv4 routes need IPv4 next hops: each side needs an IPv4 address on the session's interface. |
+| An unnumbered neighbor (`neighbor eth1 interface`) stays `Idle` with `waiting for a router advertisement from the neighbor` | The other end is not heard. It must be a router that sends router advertisements on the link: FRR does as soon as its side has `neighbor X interface`; elsewhere turn them on. Check the cable and the VLAN, and that nothing between filters ICMPv6 multicast (`monitor capture` on the interface should show ICMPv6 type 134). |
+| An unnumbered neighbor says `interface eth1 is down`, `does not exist` or `has no IPv6 link-local address` | `show ipv6 interface eth1`. The interface must be up with IPv6 enabled (`net.ipv6.conf.eth1.disable_ipv6` 0). On a tunnel without a link-local address use a numbered neighbor. |
+| An unnumbered neighbor says `2 routers on eth1 (...)` | Two routers send router advertisements on the link and the router will not guess. Take the other one off the segment (or its advertisements), or use neighbors with addresses. After a neighbor was replaced, the old address goes by itself within 25 s. |
+| An unnumbered neighbor is up but there are no IPv4 routes | `show bgp neighbors eth1`: `Extended next hop` must be negotiated. The other end must offer it (FRR does for interface neighbors). `show bgp neighbors` must also list IPv4 unicast as negotiated. |
+| An unnumbered neighbor with a password: `Incoming connections are refused: another neighbor with this address has a different key` | Two links lead to neighbors with one link-local address and different keys. Use the same key on both, or give the neighbors different link-local addresses. The session this router opens still works. |
 | BGP session flaps with "UPDATE Message Error" | The peer's log says which attribute it rejected. Check the families both sides activate. |
 | `session flapping, holding off` (WARN, with `for` and `flaps`) | A session ended in an error less than 60 s after it came up. The neighbor is held idle, refusing connections both ways, for 1 s, then 2, 4, ... up to 2 minutes at each further flap (RFC 4271 peer oscillation damping). A Cease (shutdown, clear, configuration change) or a session that stayed up 60 s resets the count. Fix the error in the preceding `session down` line; `show ip bgp neighbors` shows it as the last error. |
 | `LDP is not running: cannot use transport address` | No interface has the LSR ID (by default the router ID). Configure it, for example on `lo` ([mpls.md](mpls.md)). LDP starts by itself. |
@@ -1116,6 +1174,9 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | A tunnel is `failed: ...` in `show dataplane` | VPP refused a step (create, mirror, peer); the log has a `vpp tunnel` line. `VPP lacks message`: the `gre` or `wireguard` plugin did not load (`vpp.log`). A mirror name taken by an existing Linux device fails the mirror step. |
 | WireGuard to a VPP tunnel never completes a handshake | `show dataplane vpp errors` counting "Peer error" under `wg4-input`: VPP has no crypto engine for ChaCha20-Poly1305. Install `vpp-crypto-engines` (VPP 26.10). Otherwise check the keys and that the endpoint reaches the port's address. |
 | OSPF or BGP over a VPP port does not come up | The protocols use the mirror: `ip addr show PORT` must have the address and be up, and `show dataplane vpp errors` shows whether VPP dropped the packets instead of punting them. "Multicast RPF check failed" means the port has no mFIB entry for link-local multicast (the log has a `vpp interface` warning for `multicast punt`). OSPF stuck in ExStart/Exchange is an MTU mismatch: the port's `mtu` (default 1500) must match the neighbour's. |
+| Traffic between VPP ports shows up on the mirrors, or a neighbour has the MAC of an `af-packet` device itself for the router | The kernel answered ARP on the device (releases before this was turned off, or somebody ran `ip link set DEVICE arp on`). `ip -d link show DEVICE` must say `NOARP`; the neighbour's entry must be the address `show dataplane vpp hardware` shows. Clear the neighbour's ARP entry to correct it at once. |
+| After a VPP restart, hosts reach the router only after a minute or more | Their ARP or ND entries point to an old MAC address. An `af-packet` port keeps its MAC as long as the device keeps its own: compare `show dataplane vpp hardware` before and after. A device recreated with a random MAC changes the port's too. |
+| Traffic to a leaked subnet is dropped by VPP, or VPP crashes when the route is removed | Releases before the lookup form wrote it as an attached path. `vppctl -s /run/bgprouter/vpp/cli.sock show ip fib PREFIX` must show `deag` with the VRF's `fib-index`, not `attached`. See [vpp.md](vpp.md) (route leaking). |
 | IPv6 hosts on a VPP port in a VRF get no neighbour advertisement from the router | `show dataplane vpp errors` counts "Multicast RPF check failed" for their solicitations: the port's IPv6 was enabled in another table. `show dataplane vpp fib` has the `ip6 enable` error, if any; a restart of VPP (or of the router) rebuilds the port in the right order. |
 | `show dataplane` says `EVPN: kernel (...)` | The VTEP source is not an address of a VPP-forwarded port, or an access port is in kernel mode for another feature (the reason names it). EVPN works, in the kernel. Put the VTEP address on a VPP port (not a loopback), and keep the access ports free of kernel-mode features. |
 | At start, `interface address if=br<VNI> ... no such network interface` | Expected once with EVPN in VPP: the interfaces are set up before the evpn unit creates the VNI's BVI and its mirror. The addresses follow when the mirror appears; a lasting failure has a `vpp: interfaces after a new mirror` line. |

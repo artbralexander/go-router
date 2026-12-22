@@ -134,6 +134,9 @@ func (m *MainRIB) resolve(a netip.Addr, r *Route, igp bool) *resolved {
 
 // resolvePath resolves one path of r.
 func (m *MainRIB) resolvePath(r *Route, h PathNH) *resolved {
+	if onLink(h) { // a neighbor known by its interface (bgp_unnum.go)
+		return &resolved{ok: true, direct: true, ifindex: h.Ifindex}
+	}
 	return m.resolve(h.Addr, r, r.lu || len(h.Labels) > 0)
 }
 

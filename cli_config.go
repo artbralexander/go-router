@@ -613,6 +613,9 @@ func (s *cfgSession) set(line string) {
 		if lt == text && l.text == text {
 			return // already configured
 		}
+		if s.mode() == modeIf && promotes(canon, l.text) {
+			continue // the secondary becomes the primary (addresses.go)
+		}
 		if l.text == "no "+text && n.neg {
 			continue // "no X" was the setting: X replaces it
 		}
@@ -699,11 +702,14 @@ func (s *cfgSession) negate(line string) {
 		keep = s.dropAddresses(keep, "disabling", leftVRF)
 	}
 	*list = keep
-	removed += s.negateLDPLabel(canon) // ldp_label.go
-	s.negateCascade(canon)             // cli_negate.go
+	removed += s.negateLDPLabel(canon)                // ldp_label.go
+	s.negateCascade(canon)                            // cli_negate.go
+	removed += s.negateInterfaceNeighbor(canon, list) // ios_unnum.go
+	s.negateBGPShared(canon, list)                    // cli_negate.go
+	s.negatePeerGroup(canon)                          // cli_negate.go
 	// As on IOS, removing a neighbor also removes what was said about it in the address
 	// families; left behind, those lines would name a neighbor with no remote-as.
-	if s.mode() == modeBGP && len(canon) >= 2 && canon[0] == "neighbor" && (len(canon) == 2 || canon[2] == "remote-as") {
+	if s.mode() == modeBGP && len(canon) >= 2 && canon[0] == "neighbor" && (len(canon) == 2 || canon[2] == "remote-as" || canon[2] == "interface" && removed > 0) {
 		for _, l := range *list {
 			if strings.HasPrefix(l.text, "address-family ") && !strings.Contains(l.text, " vrf ") {
 				l.children = slices.DeleteFunc(l.children, func(c *cfgLine) bool {

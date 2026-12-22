@@ -296,7 +296,7 @@ func TestBGPAFOldConfigurationsNegotiateTheSame(t *testing.T) {
 				if len(old) == 0 {
 					old = []string{"ipv4", "ipv6"}
 				}
-				oldFams := peerFams(&BGPConfig{ASN: bc.ASN}, NeighborConfig{Address: n.Address, RemoteAS: 1, Families: old})
+				oldFams := peerFams(&BGPConfig{ASN: bc.ASN}, NeighborConfig{Address: n.Address, Interface: n.Interface, RemoteAS: 1, Families: old})
 				if cur := peerFams(bc, bc.effective(bc.Neighbors[j])); !slices.Equal(oldFams, cur) {
 					t.Errorf("%s: vrf %s neighbor %s negotiated %v, now %v", f, v.Name, n.Address, oldFams, cur)
 				}

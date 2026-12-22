@@ -18,9 +18,10 @@ type ospf6Lab struct {
 	ctx  context.Context
 	segs map[string]*ospfSeg
 	down map[string]bool
-	mtus map[string]int // interface MTUs changed after start (setMTU)
-	wg   sync.WaitGroup // running routers; cleanup waits for them before restoring the timer globals
-	prep func(*OSPF6)   // runs before a router starts (igp_gr_test.go)
+	mtus map[string]int            // interface MTUs changed after start (setMTU)
+	addr map[string][]netip.Prefix // global addresses changed after start (setAddr6)
+	wg   sync.WaitGroup            // running routers; cleanup waits for them before restoring the timer globals
+	prep func(*OSPF6)              // runs before a router starts (igp_gr_test.go)
 }
 
 func (l *ospf6Lab) setDown(iface string, v bool) {
@@ -42,12 +43,25 @@ func (l *ospf6Lab) setMTU(iface string, mtu int) {
 	l.mtus[iface] = mtu
 }
 
+// setAddr6 replaces an interface's global addresses.
+func (l *ospf6Lab) setAddr6(iface string, a ...netip.Prefix) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.addr == nil {
+		l.addr = map[string][]netip.Prefix{}
+	}
+	l.addr[iface] = a
+}
+
 func (l *ospf6Lab) current(i *ifaceInfo) *ifaceInfo {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	c := *i
 	if m, ok := l.mtus[i.Name]; ok {
 		c.MTU = m
+	}
+	if a, ok := l.addr[i.Name]; ok {
+		c.Addr6 = a
 	}
 	return &c
 }
@@ -199,6 +213,37 @@ func TestOSPF6PointToPoint(t *testing.T) {
 	}
 	if len(st.LSDB) < 6 {
 		t.Errorf("lsdb has %d LSAs", len(st.LSDB))
+	}
+}
+
+// An interface comes up with its link-local address and gets its global one later (a
+// recreated device: VPP's mirrors after a restart, a veth, a tunnel). OSPFv3 has to
+// advertise the prefix then, without losing the adjacency, and withdraw it again when
+// it goes. It used to keep the addresses it had found first, for ever.
+func TestOSPF6LateGlobalAddress(t *testing.T) {
+	t.Parallel()
+	l := newOSPF6Lab(t)
+	r1 := l.router("r1", "1.1.1.1", OSPF6Config{},
+		labIf6{seg: "s", addr: "2001:db8:12::1/64", ll: "fe80::1", cost: 10},
+		labIf6{seg: "stub", ll: "fe80::11", cost: 5, bcast: true})
+	r2 := l.router("r2", "2.2.2.2", OSPF6Config{}, labIf6{seg: "s", ll: "fe80::2", cost: 10})
+	eventually(t, 30*time.Second, "full", func() bool { return ospf6Full(r1) == 1 && ospf6Full(r2) == 1 })
+	r1.mu.Lock()
+	nbr := r1.ifaces[0].nbrs[0x02020202]
+	r1.mu.Unlock()
+	if _, ok := r2.route("2001:db8:91::/64"); ok {
+		t.Fatal("route before the address")
+	}
+	l.setAddr6("r1-b", netip.MustParsePrefix("2001:db8:91::1/64")) // a LAN
+	l.setAddr6("r1-a", netip.MustParsePrefix("2001:db8:12::1/64"), netip.MustParsePrefix("2001:db8:13::1/64"))
+	ospf6WantRoute(t, r2, "2001:db8:91::/64", 15)
+	ospf6WantRoute(t, r2, "2001:db8:13::/64", 20)
+	l.setAddr6("r1-b")
+	eventually(t, 30*time.Second, "withdrawn", func() bool { _, ok := r2.route("2001:db8:91::/64"); return !ok })
+	r1.mu.Lock()
+	defer r1.mu.Unlock()
+	if n := r1.ifaces[0].nbrs[0x02020202]; n != nbr || n.state != nbrFull {
+		t.Errorf("the address change disturbed the adjacency: %+v", n)
 	}
 }
 

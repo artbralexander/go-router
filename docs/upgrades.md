@@ -140,6 +140,14 @@ external (our AS, the neighbor's AS, `remote-as internal`, confederation peers,
 route-reflector clients) is ignored with a warning instead of being refused. See
 [routing](routing.md#local-as).
 
+### update-source of the other address family
+
+A neighbor whose `update-source` is an address of the other family, usually inherited from
+a peer group, never connected by itself in earlier releases; its session came up only when
+the other side connected. It now connects from the default source address, and the log says
+so once. The configuration does not change. If the other side accepts sessions from one
+address only, give the group an interface name or the neighbor its own `update-source`.
+
 ### Next hops reached through BGP routes
 
 **Changed after 0.3.0.** The next hop of a BGP or static route may now be reached through
@@ -169,6 +177,24 @@ Look at `show bgp ipv4 unicast` for `(inaccessible)` paths before upgrading: tho
 hop inside another BGP route become usable. To keep such a path out, filter it with a
 route-map or prefix-list on the neighbor. To keep a next hop on another way, give it a more
 specific static route (`ip route 192.0.2.254 255.255.255.255 GATEWAY`).
+
+### Addresses of a shut interface
+
+**Changed after 0.3.0.** The router no longer answers for the addresses of an interface
+that is `shutdown`, or of the subinterfaces of a shut port, as on IOS. Before, the IPv4
+address went on answering on the other interfaces. Nothing is translated at load time. If a
+session or a service depends on the address of a shut interface (a loopback with `shutdown`
+used as `update-source`, say), remove the `shutdown` before upgrading. See
+[interfaces](interfaces.md#administrative-state).
+
+### Leaving a VRF
+
+**Changed after 0.3.0.** `no vrf forwarding`, and a rollback that amounts to it, now take
+the interface out of the VRF in the kernel; before, it stayed until the VRF was deleted or
+the system restarted. A configured interface without `vrf forwarding` that is found in one
+of the router's VRFs, because a script put it there for example, is taken out as well: give
+it `vrf forwarding NAME` to keep it. See
+[VRFs](vrf-vpn.md#joining-and-leaving-a-vrf).
 
 ### Neighbor filters per address family
 
@@ -201,3 +227,10 @@ else had to need it.
 `show bfd peers` and `/api/bfd` name the VRF of a session bound to a VRF device as its `VRF`,
 not as its interface. `peer X interface VRFNAME` under `bfd` still loads and means the same;
 `peer X vrf VRFNAME` is the new way to write it.
+
+### Replacing the primary IPv4 address
+
+**Changed after 0.3.0.** `ip address A MASK` on an interface that has secondary addresses
+replaces the primary only, as on IOS. Before, the first secondary was lost as well. Saved
+configurations list the primary first and load as before. In a hand-written file whose
+`secondary` lines come before the primary, the first secondary is no longer dropped.

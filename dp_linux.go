@@ -70,6 +70,8 @@ func (d *linuxEVPNDataplane) createLink(name, kind string, data []byte) error {
 	return err
 }
 
+// setMasterUp brings a link up, in the given master. master 0 leaves the link where it
+// is; Enslave takes one out.
 func (d *linuxEVPNDataplane) setMasterUp(idx, master int) error {
 	body := ifinfomsg(idx, syscall.IFF_UP, syscall.IFF_UP)
 	if master > 0 {
@@ -299,12 +301,19 @@ func (d *linuxEVPNDataplane) DeleteVRF(name string) error {
 	return errors.Join(d.vrfUnreachable(name, 0, false), d.deleteLink(name))
 }
 
-func (d *linuxEVPNDataplane) Enslave(ifname string, vrfIdx int) error {
+func (d *linuxEVPNDataplane) Enslave(ifname string, vrfIdx int, up bool) error {
 	idx, err := ifIndex(ifname)
 	if err != nil {
 		return err
 	}
-	return d.setMasterUp(idx, vrfIdx)
+	if err := d.nl.request(syscall.RTM_NEWLINK, 0, setMasterMsg(idx, vrfIdx)); err != nil || !up {
+		return err
+	}
+	// a subinterface cannot come up while its port is down; it does when the port does
+	if err := d.setMasterUp(idx, 0); err != nil && !errors.Is(err, syscall.ENETDOWN) {
+		return err
+	}
+	return nil
 }
 
 func (d *linuxEVPNDataplane) EnsureL3VNI(vrfIdx int, _, vni uint32, vtep netip.Addr, rmac net.HardwareAddr) (int, int, error) {

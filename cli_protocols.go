@@ -20,7 +20,7 @@ func (c *cliCtx) showBGPWhere(fam string, keep func(BGPRouteStatus) bool) error 
 		return err
 	}
 	rib = slices.DeleteFunc(rib, func(r BGPRouteStatus) bool { return r.Family != fam || !keep(r) })
-	return c.showBGPTable(fam, "", rib)
+	return c.showBGPTable(fam, "", rib, false)
 }
 
 func bgpShowFilters(fam string) []*cliNode {

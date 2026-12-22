@@ -1125,8 +1125,11 @@ func (b *BGP) importPolicy(s *session, n nlri, a *pathAttrs) (*pathAttrs, uint32
 	if !b.pol.Apply(cfg.RouteMapIn, r) {
 		return nil, 0, false
 	}
-	if r.nhPeer && s.peer.addr.Is4() == !n.Fam.is6p() {
+	if r.nhPeer && s.peer.unnum == nil && s.peer.addr.Is4() == !n.Fam.is6p() {
 		r.a.NextHop = s.peer.addr
+	}
+	if r.nhPeer && s.peer.unnum != nil && (n.Fam == famIPv4 || n.Fam == famIPv6) {
+		r.a.NextHop, r.a.LinkLocal = netip.Addr{}, s.remoteAddr.WithZone("")
 	}
 	return b.gshutIn(s, r.a), r.weight, true
 }
@@ -1156,6 +1159,8 @@ func (b *BGP) exportPolicy(s *session, best *bgpPath, a *pathAttrs) *pathAttrs {
 				a.NextHop = s.local4
 			} else if n.Fam.is6p() && s.local6.IsValid() {
 				a.NextHop, a.LinkLocal = s.local6, s.local6LL
+			} else if s.peer.unnum != nil && (n.Fam == famIPv6 || n.Fam == famIPv4 && s.extNH) {
+				a.NextHop, a.LinkLocal = s.linkLocalOnly()
 			}
 		case r.nhUnchanged:
 			a.NextHop, a.LinkLocal = best.Attrs.NextHop, best.Attrs.LinkLocal

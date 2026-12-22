@@ -506,7 +506,7 @@ func (b *BGP) rtRefresh() {
 			continue
 		}
 		if !s.refresh {
-			b.log.Warn("route targets changed but the neighbor supports no route refresh: clear the session to get its VPN routes", "peer", s.peer.addr)
+			b.log.Warn("route targets changed but the neighbor supports no route refresh: clear the session to get its VPN routes", "peer", s.peer.name())
 			continue
 		}
 		for _, f := range []afiSafi{famVPNv4, famVPNv6} {

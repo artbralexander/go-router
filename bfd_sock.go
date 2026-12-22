@@ -7,6 +7,7 @@ import (
 	"math/rand"
 	"net"
 	"net/netip"
+	"strconv"
 	"syscall"
 )
 
@@ -25,17 +26,20 @@ func dialBFD(peer, local netip.Addr, iface string, multi bool) (bfdSender, error
 	if multi {
 		port = bfdPortMulti
 	}
+	zone := iface
+	if iface != "" {
+		ifc, err := net.InterfaceByName(iface)
+		if err != nil {
+			return nil, fmt.Errorf("bfd dial %s: device %s does not exist", peer, iface)
+		}
+		zone = strconv.Itoa(ifc.Index) // the net package may remember the index of a deleted one
+	}
 	raddr := &net.UDPAddr{IP: peer.AsSlice(), Port: port}
 	if peer.IsLinkLocalUnicast() {
-		raddr.Zone = iface
+		raddr.Zone = zone
 	}
 	if !local.IsValid() && peer.IsLinkLocalUnicast() && iface != "" {
 		local = linkLocalOf(iface)
-	}
-	if iface != "" {
-		if _, err := net.InterfaceByName(iface); err != nil {
-			return nil, fmt.Errorf("bfd dial %s: device %s does not exist", peer, iface)
-		}
 	}
 	var lastErr error
 	for try := 0; try < 20; try++ {
@@ -45,7 +49,7 @@ func dialBFD(peer, local netip.Addr, iface string, multi bool) (bfdSender, error
 			// global address, which the peer rejects. A link-local source needs its zone.
 			d.LocalAddr = &net.UDPAddr{IP: local.AsSlice(), Port: 49152 + rand.Intn(16384)}
 			if local.IsLinkLocalUnicast() {
-				d.LocalAddr.(*net.UDPAddr).Zone = iface
+				d.LocalAddr.(*net.UDPAddr).Zone = zone
 			}
 		}
 		c, err := d.Dial("udp", raddr.String())
@@ -71,7 +75,11 @@ func (l *udpBFDListener) Recv() ([]byte, netip.Addr, int, bfdTo, error) {
 	if err != nil {
 		return nil, netip.Addr{}, -1, bfdTo{}, err
 	}
-	return buf[:n], ap.Addr(), bfdTTL(oob[:on]), bfdArrivedAt(oob[:on]), nil
+	to, src := bfdArrivedAt(oob[:on]), ap.Addr()
+	if to.ifindex != 0 && src.IsLinkLocalUnicast() && src.Is6() {
+		src = src.WithZone(strconv.Itoa(to.ifindex)) // in a VRF, the address names the VRF device
+	}
+	return buf[:n], src, bfdTTL(oob[:on]), to, nil
 }
 func (l *udpBFDListener) Close() { l.c.Close() }
 

@@ -11,8 +11,10 @@ package main
 // starts from; vpp.go runs it. See docs/vpp.md.
 
 import (
+	"crypto/sha256"
 	"fmt"
 	"maps"
+	"net"
 	"net/netip"
 	"regexp"
 	"slices"
@@ -546,15 +548,35 @@ func vppStartupConf(v *VPPConfig, p vppPaths) string {
 // the ports and their Linux mirrors, which only a restart of VPP can change.
 // Everything that can change live (link state, tables, addresses, MTU, routes,
 // labels) bgprouter sets over the API once VPP is up.
-func vppSetup(v *VPPConfig) string {
+func vppSetup(v *VPPConfig, macOf func(dev string) net.HardwareAddr) string {
 	var b strings.Builder
 	for _, p := range v.Ports {
 		if p.AFPacket != "" {
-			fmt.Fprintf(&b, "create host-interface name %s\n", p.AFPacket)
+			fmt.Fprintf(&b, "create host-interface name %s", p.AFPacket)
+			if mac := vppAFPacketMAC(p.AFPacket, macOf(p.AFPacket)); mac != nil {
+				fmt.Fprintf(&b, " hw-addr %s", mac)
+			}
+			b.WriteByte('\n')
 		}
 		fmt.Fprintf(&b, "lcp create %s host-if %s\n", p.vppName(), p.Name)
 	}
 	return b.String()
+}
+
+// vppAFPacketMAC is the MAC address of an AF_PACKET port: the same one at every
+// start. Left to itself VPP picks a random one each time it starts, and every
+// neighbour then goes on sending to the old address until its ARP or ND entry
+// expires: tens of seconds for a Linux host, up to four hours for some routers.
+// It must not be the device's own address either: the kernel would then take the
+// frames as its own and forward them a second time. nil: the device has none.
+func vppAFPacketMAC(dev string, own net.HardwareAddr) net.HardwareAddr {
+	if len(own) != 6 {
+		return nil
+	}
+	h := sha256.Sum256([]byte("bgprouter vpp af-packet " + dev + " " + own.String()))
+	mac := net.HardwareAddr(h[:6])
+	mac[0] = mac[0]&^0x01 | 0x02 // unicast, locally administered
+	return mac
 }
 
 // ---------------------------------------------------------------- IOS grammar

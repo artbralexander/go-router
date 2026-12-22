@@ -304,6 +304,32 @@ const (
 	rtprotBoot           = 3
 )
 
+// setMasterMsg builds the RTM_NEWLINK body that puts a link into a master device. Master
+// 0 must be sent too: it is what takes a link out, and leaving the attribute out changes
+// nothing.
+func setMasterMsg(ifindex, master int) []byte {
+	return rtattr(ifInfoMsg(ifindex, 0, 0), iflaMaster, nlU32(uint32(master)))
+}
+
+// localRouteMsg builds the RTM_DELROUTE body for the route that makes an address the
+// router's own on one device. The kernel adds it with the address, and again whenever the
+// link comes up.
+func localRouteMsg(a netip.Addr, ifindex int, table uint32) []byte {
+	family := uint8(afINET)
+	if a.Is6() {
+		family = afINET6
+	}
+	tb := uint8(table)
+	if table > 255 {
+		tb = 0
+	}
+	const rtnLocal = 2
+	body := []byte{family, uint8(a.BitLen()), 0, 0, tb, 0, rtScopeNowhere, rtnLocal, 0, 0, 0, 0}
+	body = rtattr(body, rtaDst, a.AsSlice())
+	body = rtattr(body, rtaTable, nlU32(table))
+	return rtattr(body, rtaOif, nlU32(uint32(ifindex)))
+}
+
 // vrfUnreachableMsg builds the RTM_NEWROUTE/RTM_DELROUTE body of that route.
 func vrfUnreachableMsg(typ uint16, table uint32, v6 bool) []byte {
 	family, dst := uint8(afINET), netip.IPv4Unspecified()

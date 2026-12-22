@@ -47,6 +47,10 @@ func (b *BGP) pathUsable(n nlri, x *bgpPath) bool {
 		return false
 	}
 	if !r.needsResolve() { // link-local on the session's interface, for one
+		if r.Ifindex != 0 && b.linkDown[r.Ifindex] { // bgp_unnum.go
+			x.unreach = true
+			return false
+		}
 		return true
 	}
 	all, st := b.mrib.PathState(r)

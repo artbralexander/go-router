@@ -205,6 +205,18 @@ func deviceVRF(name string) (vrf string, ok bool) {
 	return "", true
 }
 
+// connVRF is the VRF an accepted connection arrived in, "" for the default table or when
+// unknown. A connection from a link-local address is bound to its interface, others in a
+// VRF to the VRF device.
+func connVRF(conn net.Conn) string {
+	dev := connDevice(conn)
+	if dev == "" {
+		return ""
+	}
+	vrf, _ := deviceVRF(dev)
+	return vrf
+}
+
 // sysfsIfindex is the index of a device, 0 when it does not exist. The net package dumps
 // every link to answer that, which is too much for something asked every second.
 func sysfsIfindex(name string) int {

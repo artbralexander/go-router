@@ -99,6 +99,14 @@ func (a *allowList) bgp() {
 		}
 	}
 	for _, n := range neighbors {
+		if n.Interface { // bgp_unnum.go; router discovery is ICMPv6, accepted above
+			m := a.ifaces([]string{n.Address}) + "ip6 saddr fe80::/10 ip6 daddr fe80::/10 "
+			a.add("bgp interface neighbor", "%stcp dport %s", m, port)
+			if b.effective(n).BFD {
+				a.add("bfd interface neighbor", "%sudp dport { 3784, 3785 }", m)
+			}
+			continue
+		}
 		if m, ok := fromPeer(n.Address); ok {
 			a.add("bgp neighbor", "%stcp dport %s", m, port)
 			if b.effective(n).BFD {
