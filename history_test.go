@@ -396,7 +396,7 @@ func TestHistoryPrefixCounts(t *testing.T) {
 	b, s, _ := policyBGP(t, nil, NeighborConfig{})
 	b.sessions[s] = struct{}{}
 	for i := range 5 {
-		b.addPath(s, prefixNLRI(pfx(fmt.Sprintf("10.%d.0.0/16", i))), &pathAttrs{NextHop: s.peer.addr}, nil)
+		b.addPath(s, prefixNLRI(pfx(fmt.Sprintf("10.%d.0.0/16", i))), apAttrs("10.0.0.2", 65002), nil)
 	}
 	b.withdrawPath(s, prefixNLRI(pfx("10.1.0.0/16")))
 	if n := b.receivedCounts()[s.peer.name()]; n != 4 {

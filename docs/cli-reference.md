@@ -44,6 +44,7 @@ After `interface`, Tab and `?` also offer the types the router can create (`Loop
 | `show kron schedule`, `show kron schedule detail` | Each kron occurrence: its schedule, the next run, runs, failures and the last result; `detail` adds the output of the last run |
 | `show processes cpu` | CPU use (5 s, 1 min, 5 min), load average, and Linux processes by PID |
 | `show processes cpu sorted` | The same, busiest first |
+| `show processes cpu history` | CPU use as text graphs: the last 10 minutes, 60 minutes and 72 hours; needs `history` ([monitoring.md](monitoring.md#history)) |
 | `show processes memory` | System memory and swap; the router's heap and goroutines |
 | `show platform` | Vendor, product, board, BIOS, CPU, memory and kernel |
 | `show inventory` | Chassis and serial number, network ports (driver, PCI ID, MAC), disks |
@@ -755,9 +756,23 @@ SNMP agent, flow export and metrics: [monitoring.md](monitoring.md).
 | `show call-home` | Alerts by webhook and e-mail ([monitoring.md](monitoring.md#alerts)): hold time, group delay, rate limit, sender, mail servers; per profile its alert groups, what is missing, and per destination messages and alerts sent, queued, failed, given up, dropped, the last error and next attempt |
 | `show call-home alerts` | Active alerts: since when, `reported`, `recovering` or `pending`, severity, group, object, count, text |
 | `show call-home history` | The last 200 alerts, and the last 200 messages with attempts and result, newest first |
+| `show history` | Recorded history ([monitoring.md](monitoring.md#history)): series and memory, resolutions, first and last value, last save and its size, series per metric |
+| `show history cpu`, `show history cpu last RANGE`, `show history memory`, `show history memory last RANGE`, `show history conntrack`, `show history conntrack last RANGE` | Text graph of the CPU use, memory use or tracked connections. RANGE is a number with `m`, `h`, `d` or `w`; without `last`, an hour |
+| `show history temperature`, `show history temperature last RANGE`, `show history temperature WORD`, `show history temperature WORD last RANGE` | Temperatures, or one sensor |
+| `show history interface WORD`, `show history interface WORD last RANGE`, `show history interface WORD traffic`, `show history interface WORD traffic last RANGE` | Input and output rate of an interface |
+| `show history interface WORD packets`, `show history interface WORD packets last RANGE`, `show history interface WORD errors`, `show history interface WORD errors last RANGE` | Packets per second; errors and drops |
+| `show history bgp`, `show history bgp last RANGE`, `show history bgp WORD`, `show history bgp WORD last RANGE` | BGP sessions (up or down over time) and prefixes received, or one neighbor; before `last`, `vrf NAME` chooses a VRF |
+| `show history adjacencies`, `show history adjacencies last RANGE`, `show history adjacencies WORD`, `show history adjacencies WORD last RANGE` | OSPF, OSPFv3 and IS-IS adjacencies up; `ospf`, `ospfv3` or `isis`; `vrf NAME` |
+| `show history routes`, `show history routes last RANGE` | Size of the routing tables; `vrf NAME` |
+| `show history ip-sla`, `show history ip-sla last RANGE`, `show history ip-sla <1-2147483647>`, `show history ip-sla <1-2147483647> last RANGE` | Round trip time and failed probes of IP SLA operations |
+| `show history uplink`, `show history uplink last RANGE`, `show history uplink WORD`, `show history uplink WORD last RANGE` | Health of WAN uplinks |
+| `show history dhcp`, `show history dhcp last RANGE`, `show history dhcp WORD`, `show history dhcp WORD last RANGE` | Active leases per DHCP pool; `vrf NAME` |
+| `show history events`, `show history events last RANGE` | Changes of state: links, BGP sessions, probes, uplinks, starts (default: the last day) |
+| `show history series` | Every recorded series with its VRF, unit, last value's time and description |
 
 | Command | Does |
 |---|---|
+| `clear history` | Forgets the recorded history, also on disk |
 | `call-home test [profile NAME] [message TEXT]` | Sends a test message to all active profiles, or one (also an inactive one), at once, and prints each destination's answer |
 | `clear call-home alerts` | Stops waiting for lost neighbors and interfaces that will not come back |
 | `clear call-home queue` | Drops the alerts that wait for delivery |
@@ -1025,6 +1040,10 @@ Conventions, which every endpoint follows and new ones must too:
 | `/api/call-home/history` | `alerts` and `deliveries`, oldest first, at most 200 of each |
 | `POST /api/call-home/test?profile=&message=` | Send a test message; answers with a list of `profile`, `type`, `destination`, `ok`, `error`, `milliseconds` (local socket only) |
 | `POST /api/call-home/clear?what=alerts\|queue` | Forget lost objects, or drop waiting alerts; answers `cleared` (local socket only) |
+| `/api/history` | `show history`: `configured`, `series`, `max_series`, `refused`, `memory_bytes`, `memory_max_bytes`, `oldest`, `newest` (Unix time), `clock_held`, `save_interval`, `saved_at`, `saved_bytes`, `save_error`, `levels`, `metrics`, `counts` |
+| `/api/history/series` | The recorded series: `metric`, `group`, `unit`, `object`, `vrf`, `label`, `last_seen`; the filters of `/api/history/data` |
+| `/api/history/data` | Values: `?metric=A,B`, `group=` (`system`, `interface`, `bgp`, ...), `object=` or `interface=`, `vrf=` (`default` for the global table), `range=6h` or `from=`/`to=` (Unix time), `points=` (at most, 1-5000, default 400), `step=` (at least, seconds). Answers `start`, `step`, `count`, `series` with `avg` and `max` (`null`: nothing recorded) and `events`; at most 200 series; 404 without `history` |
+| `POST /api/history/clear` | Forget everything, also the file (local socket only) |
 | `/api/flow` | `?cache=N`: flow monitors, exporters and up to N followed connections (`show flow`); 404 without `ip flow monitor` |
 | `/api/metrics` | Prometheus text exposition; 404 without `ip http metrics`. Also served as `/metrics` on the web listener |
 | `/api/system/resources` | `?top=N`: uptime, load, CPU, the N busiest processes, memory, file systems, sensors, platform |

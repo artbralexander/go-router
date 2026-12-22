@@ -1,7 +1,8 @@
 # Monitoring and telemetry
 
 Three ways to watch the router from a network management system, and **alerts** the router
-sends itself by webhook and e-mail ([below](#alerts)); all off until configured:
+sends itself by webhook and e-mail ([below](#alerts)), and **graphs** of what it recorded
+itself, without any other system ([below](#history)); all off until configured:
 
 - an **SNMP agent** (SNMPv1, v2c and v3 with USM) that serves IF-MIB, IP-MIB, BGP4-MIB,
   OSPF-MIB and host resources, and sends **notifications** (traps) for link changes, cold
@@ -257,6 +258,158 @@ again. The link state of a VPP port is that of its Linux mirror: the `interface`
 depends on VPP passing a lost carrier on to it, which the lab, with virtual ports, does not
 check. Lost sessions, adjacencies and uplinks over such a port are reported in any case.
 
+## History
+
+```
+history
+```
+
+The router records its own traffic, load, sessions and probes in memory and shows them as
+graphs: in the web UI (tab **History**) and as text with `show history`. It answers "what
+happened last night" on a router that sends its counters nowhere. For more than a month,
+or for many routers in one place, use [Prometheus](#metrics) or [SNMP](#snmp).
+
+### What is recorded
+
+Every ten seconds, in the global table and every VRF:
+
+| Metric | Object | Value |
+|---|---|---|
+| `rx-bps`, `tx-bps`, `rx-pps`, `tx-pps` | interface | Bits and packets per second |
+| `errors`, `drops` | interface | Input and output errors, and drops, per second |
+| `cpu`, `memory` | | Percent in use |
+| `conntrack` | | Tracked connections |
+| `temperature` | sensor (`chip/name`) | Degrees C, read every 30 seconds |
+| `bgp-up` | neighbor | 1 while the session is established |
+| `bgp-prefixes` | neighbor | Prefixes received |
+| `adjacencies` | `ospf`, `ospfv3`, `isis` | Neighbors up |
+| `routes` | table | Selected routes |
+| `sla-rtt`, `sla-loss` | `ip sla` operation | Round trip time in ms, failed probes in percent |
+| `uplink-up` | `wan uplink` | 1 while the uplink is healthy |
+| `dhcp-leases` | pool | Active DHCPv4 leases |
+
+Latency and loss of a WAN uplink are those of the `ip sla` operation its `track` object
+watches; the graph names the uplink. Between two probes the last result stands, so an
+operation that runs once a minute gives a line and not a row of dots.
+
+Changes of state (a link, a BGP session, a probe, an uplink, the start of the recording, the
+clock set back) are kept as well, the last 1000 of them, and marked in the graphs. They are
+found by comparing two readings: the time is right to ten seconds, and a session or link that
+went down and came back in between is reported as *went down and up*.
+
+Not recorded: the loopback `lo`, the internal devices of VRFs and pseudowires, and packets a
+firewall rule dropped (`show access-lists` counts those).
+
+### Resolution and memory
+
+| One value every | Kept for |
+|---|---|
+| 10 seconds | 1 hour |
+| 1 minute | 1 day |
+| 10 minutes | 31 days |
+
+The coarser levels hold the average **and** the highest ten-second value of each step, so a
+short peak is still there after a week. Each value takes two bytes and is right to 0.05 %.
+Memory is fixed: **24.3 KB for a series**, whatever it holds and however long the router
+runs.
+
+`max-series` bounds it: 1000 series by default, 24 MB. An interface has six series. A
+router with 100 interfaces has 604 (14.7 MB). When the limit is reached, a series that has
+had no values for ten minutes (a removed interface) makes room; otherwise the new one is not
+recorded and `show history` says how many are left out. Configured interfaces go before
+others, and the router's own values and sessions before interfaces. A series without values
+for 31 days is forgotten.
+
+| With 100 interfaces (604 series) | Measured on a Ryzen 7 5800X |
+|---|---|
+| Reading and storing, every 10 s | 0.8 ms (0.01 % of one core) |
+| Writing the file, once per `save-interval` | 50 ms |
+| A graph of one interface over a month | under 0.1 ms |
+
+`BenchmarkHistoryRecord`, `...Save` and `...Query` measure it again. The first figure leaves
+out the kernel's own work for `/proc/net/dev`. On VPP, `vppctl show interface` runs once per
+reading.
+
+### Settings
+
+```
+history
+ max-series 2000                 ! 50 to 10000, default 1000
+ save-interval 360               ! minutes, 30 to 10080; default: never written to disk
+ exclude interface veth*         ! repeatable; * and ? match
+```
+
+**Disk.** Without `save-interval` nothing is written, and a restart loses the history. With
+it, the whole history is written every so many minutes and once more at an orderly stop or
+upgrade, compressed, to `/var/lib/bgprouter/history.db`. The file is replaced atomically: a
+power cut leaves the old one, and costs what was recorded since. Each save rewrites the
+file, at most the memory in use and usually much less; at the largest, 1000 series every 6
+hours are about 100 MB a day. On a USB stick or SD card, choose a long interval or none.
+A file that is damaged is refused with a warning, and the recording starts empty.
+
+`no history` stops the recording and frees the memory. The file, if there is one, stays, and
+is read when `history` with `save-interval` comes back; `clear history` deletes both.
+
+### Gaps
+
+Nothing recorded is not the same as zero, and is shown as a gap: the line ends, the
+background is gray, and the text graph has a dot. There is a gap while the router was off,
+while an interface did not exist, for the round trip time while no probe is answered, and for
+the ten seconds in which counters started again (a device made anew, a restart of VPP, a
+port that moved between VPP and the kernel). A restarted counter is never a spike.
+`clear counters` does not touch the history.
+
+**The clock.** Values are stored by time of day. Set back by up to ten minutes, the clock
+overwrites that time again. A router without a battery-backed clock starts in the past until
+NTP answers: when the clock is more than ten minutes behind the newest values, or jumps ahead
+by more than a day, nothing is recorded for up to 15 minutes, so that a wrong clock does not
+cost what was saved (`show history` says *Waiting*). After that the clock is believed.
+
+### Looking at it
+
+The **History** tab of the web UI (`ip http server`; privilege 1 is enough) has a choice of
+time range, kind, VRF and object. Pointer, touch or arrow keys read a value, *Table* lists
+them all, and state changes are marked. It loads nothing from elsewhere.
+
+On the CLI (`last` takes a number with `m`, `h`, `d` or `w`; the default is an hour):
+
+```
+router# show history interface eth1 last 6h
+eth1: Input rate (to the neighbor), last 6h
+      10 M |                     *
+           |                     *
+       8 M |                     **
+           |                     #*
+       6 M |                     ##
+           |                     ##
+       4 M |        *            ##         ....
+           ...
+           ++---------+---------+---------+---------+---------+---------
+            09:00     10:00     11:00     12:00     13:00     14:00
+            # = average   * = maximum   . = no data   1 column = 6 min
+            last 1.2 Mbit/s, average 1.4 Mbit/s, lowest 0.9 Mbit/s, maximum 9.8 Mbit/s
+
+router# show history bgp 192.0.2.1 last 1d     ! session and prefixes
+router# show history ip-sla 1 last 7d          ! round trip time and loss
+router# show history events last 7d
+router# show processes cpu history             ! 10 minutes, an hour, 72 hours, as on IOS
+```
+
+The API is `GET /api/history/data` ([cli-reference.md](cli-reference.md#http-api)), which
+gives the numbers to scripts.
+
+### How it works
+
+`history.go` holds the store: round-robin levels indexed by time, one array per series and
+level, so that a value needs no timestamp. A value is an unsigned 16-bit floating point
+number (6 bits of exponent, 10 of mantissa), 0 meaning nothing recorded; temperatures are
+stored with an offset of 100. `histClock` decides whether the clock can be believed.
+`history_collect.go` reads the values: interface counters from `/proc/net/dev` in one read or
+from VPP, prefixes from the counter of `maximum-prefix` instead of a walk through the table.
+`history_file.go` is the file: a header, the series and the events, compressed, with a
+checksum over the content. `history_unit.go` has the unit `history`, which is changed in place,
+and the API; `webui/history.js` draws the graphs. The lab is `lab/history/verify.sh`.
+
 ## Flow export
 
 ```
@@ -431,6 +584,7 @@ Interface counters are the raw kernel (or VPP) counters, never reset by `clear c
 | `show call-home` | Alerts: settings, profiles with what is missing in them, and per destination messages sent, queued, failed and the last error |
 | `show call-home alerts` | What is wrong now: *reported*, *recovering* (good again, waiting to be sure) or *pending* (waiting for `hold-time`) |
 | `show call-home history` | The last 200 alerts and the messages that carried them, with attempts and result |
+| `show history` | What is recorded, memory, last save; `show history interface IF`, `cpu`, `bgp`, `ip-sla` ... draw graphs ([above](#looking-at-it)) |
 | `call-home test [profile NAME] [message TEXT]` | Sends a test message now, past queue and rate limit, and prints each destination's answer |
 
 See [operations.md](operations.md#troubleshooting) for the troubleshooting rows. The lab

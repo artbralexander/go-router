@@ -344,6 +344,19 @@ community must stay private. In JSON: `snmp` (`communities`, `groups`, `users`, 
 `contact`, `engine_id`, `vrf`, `traps`, `trap_source`), `flow` (`records`, `exporters`,
 `monitors`, `interfaces`) and `metrics: {}`.
 
+### History graphs
+
+```
+history                          ! record traffic, load, sessions and probes for a month
+ max-series 1000                 ! bounds the memory: 24 KB each (50-10000)
+ save-interval 360               ! minutes between writes to disk (30-10080); default never
+ exclude interface veth*         ! repeatable, with * and ?
+```
+
+Off by default. `show history` and the web UI's History tab draw what was recorded
+([monitoring.md](monitoring.md#history)). `no history` stops it and frees the memory. JSON:
+`history` (`max_series`, `save_interval`, `exclude_interfaces`).
+
 ## Interfaces
 
 ```

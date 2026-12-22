@@ -28,7 +28,7 @@ const HIST_GROUPS = {
   igp: {name: "OSPF and IS-IS", graphs: [{title: "Adjacencies", metrics: ["adjacencies"]}]},
   routes: {name: "Routing tables", graphs: [{title: "Routes", metrics: ["routes"]}]},
   uplink: {name: "WAN uplinks", graphs: [{title: "Health", metrics: [], strip: "uplink-up"}]},
-  "ip-sla": {name: "Latency and loss (IP SLA)", graphs: [{title: "Round trip time", metrics: ["sla-rtt"]}, {title: "Failed probes", metrics: ["sla-loss"]}]},
+  "ip-sla": {name: "IP SLA (latency, loss)", graphs: [{title: "Round trip time", metrics: ["sla-rtt"]}, {title: "Failed probes", metrics: ["sla-loss"]}]},
   dhcp: {name: "DHCP leases", graphs: [{title: "Active leases", metrics: ["dhcp-leases"]}]},
   sensor: {name: "Temperatures", graphs: [{title: "Temperature", metrics: ["temperature"]}]},
 };
@@ -55,7 +55,7 @@ function histTime(t, span) {
 // ticks at round local times
 function histTicks(start, end, width) {
   const steps = [60, 120, 300, 600, 900, 1800, 3600, 7200, 10800, 21600, 43200, 86400, 172800, 432000, 604800];
-  const step = steps.find(s => (end - start) / s <= Math.max(2, width / 75)) || 604800;
+  const step = steps.find(s => (end - start) / s <= Math.max(2, width / 60)) || 604800;
   const off = new Date(start * 1000).getTimezoneOffset() * 60, out = [];
   for (let t = Math.ceil((start - off) / step) * step + off; t <= end; t += step) out.push(t);
   return out;
@@ -146,6 +146,7 @@ function histDraw() {
   const evs = (d && d.events) || [];
   $("#hist-events-card").hidden = !evs.length;
   table($("#hist-events"), [["Time", "", e => esc(new Date(e.time * 1000).toLocaleString())], ["Change", "text"]], evs.slice(-50).reverse());
+  $("#hist-key").hidden = !d;
   if (!d) { box.replaceChildren(); return; }
   // one card for each object and graph
   const objects = new Map();
@@ -193,7 +194,7 @@ function histCard(card, d, width, g, lines, strip) {
   });
   if (strip) {
     const have = strip.avg.filter(v => v !== null), up = have.reduce((a, b) => a + b, 0) / (have.length || 1);
-    legend.append(htmlEl("span", "", have.length ? `${last(strip) === 1 ? "✓ up" : "✕ down"}, up ${(100 * up).toFixed(up > 0.999 && up < 1 ? 2 : 1).replace(/\.0+$/, "")} % of the time` : "no data"));
+    legend.append(htmlEl("span", "", have.length ? `${last(strip) === 1 ? "✓ up" : "✕ down"} now, up ${(100 * up).toFixed(up > 0.999 && up < 1 ? 2 : 1).replace(/\.0+$/, "")} % of the time` : "no data"));
   }
   card.append(legend, histSVG(card, d, width, lines, strip, unit, g));
 
