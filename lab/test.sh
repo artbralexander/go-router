@@ -44,11 +44,14 @@ wgmesh|3|lab|2400|WireGuard mesh; wgmesh:V6|CACHE|DIRECT|SHARED|ROTATE|FRR picks
 l2|3|lab|900|VLANs, trunks, SVIs, LACP, LLDP in one container
 services|3|lab|1800|loopback, GRE, VRF access, MTU, PPPoE, DHCPv6 labs
 containers|3|lab|3600|labs in one router container: interfaces, VRF membership, static routes and policy routing, monitoring, services in VRFs, address lists from URLs; containers:NAME runs one (interfaces vrf routing monitoring svcvrf addrlist)
+network|3|lab|7200|router services with real peers: multi-WAN, VRRP, HA, graceful restart, PPPoE, DHCP, prefix delegation, DNS, DNSSEC, tunnels, DMVPN, WireGuard in VRFs, QoS; network:NAME[,NAME] runs some (names in lab/test.sh)
+management|3|lab|2400|AAA, configuration management, diagnostics, PKI, system services, sFlow; management:NAME runs one (aaa cfgmgmt diag pki system sflow)
 interop|3|lab|5400|small FRR labs: addpath bfdecho bfdvrf bgp-keys bgp-lu bgp-unnumbered condadv confed igpinterop igpsecondary igpvrf ospf6auth ospf6nssa ospf6stub ospfauth ospfgr ospfunnum ospfvl parity peersource protocols4 vpnexport; interop:NAME runs one
 labnet|4|lab|2400|12-node Go+FRR network with route reflectors and failure scenarios
 mpls|4|vm|3600|MPLS/LDP/L3VPN against FRR on a kernel with MPLS; mpls:BACKEND, mpls:all runs every backend
 rstp|4|vm|2400|RSTP on a real kernel (single VM and a pair)
 fwaccel-vm|4|vm|2400|firewall acceleration with the flowtable on the VM kernel
+vmkernel|4|vm|7200|labs that need the kernel of the VM image: QoS with cake, port security, bridge firewall, MPLS with BGP labels; vmkernel:NAME runs one (qos portsec firewall mpls-bgp)
 vpp|4|lab|3600|the VPP dataplane lab and router services on VPP (builds a VPP image)
 vmimage|4|vm|3600|builds the VM images and the ISO, boots the image, installs from the ISO
 soak|5|lab|7200|lifecycle soak: churn while memory, goroutines and kernel objects are sampled (lab/soak)
@@ -354,6 +357,7 @@ s_services() {
 s_containers() {
   ensure_image "$1" || return 2
   local l list=()
+  set -- "$1" "${2//,/ }" # NAME,NAME runs several
   for l in ${2:-interfaces vrf routing monitoring svcvrf addrlist}; do
     case $l in
       interfaces) list+=("one_container interfaces/verify.sh") ;;
@@ -368,9 +372,69 @@ s_containers() {
   done
   run_each "${list[@]}"
 }
+qa_image() { docker build -q $(bash lab/images.sh arg tools) -t bgplab-qa lab/scenarios >/dev/null || { infra "cannot build bgplab-qa"; return 2; }; }
+go_tool() { docker run --rm -v "$PWD:/src" -w /src -e CGO_ENABLED=0 golang:1.24-alpine go build -trimpath -o "$1" "$2"; } # output, package or file
+s_network() {
+  ensure_image "$1" || return 2; qa_image || return 2
+  local l list=() box='docker run --rm --privileged --network none' router='-v "$PWD/lab:/lab:ro" --entrypoint sh bgplab-gorouter'
+  set -- "$1" "${2//,/ }" # NAME,NAME runs several
+  for l in ${2:-mwan vrrp ha gr gr-igp pppoe-default pppoe-server dhcp dhcp-dns pd pd-renumber dns dnssec tunnels tunnels-l2 dmvpn dmvpn-frr udp-forward wg-vrf secondary-addr qos}; do
+    case $l in
+      mwan|vrrp|ha|gr|dns|dnssec) list+=("bash lab/$l/verify.sh") ;;
+      gr-igp) list+=("bash lab/gr/igp.sh") ;;
+      pppoe-server) list+=("bash lab/pppoe-server.sh") ;;
+      pppoe-default|dhcp-dns) list+=("$box $router /lab/$l.sh") ;;
+      dhcp) list+=("$box $router /lab/dhcp/verify.sh") ;;
+      pd|pd-renumber) list+=("$box -v \"\$PWD/lab:/lab:ro\" bgplab-qa bash /lab/dhcp/$l.sh") ;;
+      tunnels) list+=("docker run --rm --network none --cap-add NET_ADMIN --cap-add SYS_ADMIN --sysctl net.ipv6.conf.all.forwarding=1 $router /lab/tunnels.sh") ;;
+      tunnels-l2) list+=("$box $router /lab/tunnels2/l2.sh") ;;
+      dmvpn) list+=("$box $router /lab/tunnels2/dmvpn.sh") ;;
+      # it mounts the binary into two routers: the one of the image
+      dmvpn-frr) list+=("docker run --rm --entrypoint cat bgplab-gorouter /usr/local/bin/bgprouter > /tmp/bgprouter && chmod +x /tmp/bgprouter && BGPROUTER_BIN=/tmp/bgprouter bash lab/tunnels2/frr-interop.sh") ;;
+      udp-forward) list+=("go_tool lab/fwaccel/probe.bin ./lab/fwaccel/probe && docker run --rm --privileged -e PROBE=/lab/fwaccel/probe.bin $router /lab/udp-forward.sh") ;;
+      wg-vrf) list+=("docker run --rm --cap-add NET_ADMIN --cap-add SYS_ADMIN --security-opt apparmor=unconfined --sysctl net.ipv6.conf.all.disable_ipv6=0 --sysctl net.ipv4.udp_l3mdev_accept=1 $router /lab/wg-vrf.sh") ;;
+      secondary-addr) list+=("docker run --rm --privileged $router /lab/secondary-addr.sh") ;;
+      qos) list+=("docker run --rm --network none --cap-add NET_ADMIN --cap-add SYS_ADMIN --sysctl net.ipv6.conf.all.disable_ipv6=0 --sysctl net.ipv6.conf.all.forwarding=1 $router /lab/qos.sh") ;;
+      *) echo "unknown network lab: $l"; return 3 ;;
+    esac
+  done
+  run_each "${list[@]}"
+}
+s_management() {
+  ensure_image "$1" || return 2
+  local l list=() router='-v "$PWD/lab:/lab:ro" --entrypoint sh bgplab-gorouter'
+  set -- "$1" "${2//,/ }" # NAME,NAME runs several
+  for l in ${2:-aaa cfgmgmt diag pki system sflow}; do
+    case $l in
+      aaa|cfgmgmt) list+=("bash lab/$l/verify.sh") ;;
+      diag) list+=("docker run --rm --privileged --network none $router /lab/diag/verify.sh") ;;
+      pki) list+=("go_tool lab/pki/pkitool lab/pki/pkitool.go && docker run --rm --privileged $router /lab/pki.sh") ;;
+      system) list+=("go_tool lab/system/recv lab/system/recv.go && docker run --rm --privileged $router /lab/system.sh") ;;
+      sflow) list+=("docker run --rm --network none --privileged $router /lab/sflow.sh") ;;
+      *) echo "unknown management lab: $l"; return 3 ;;
+    esac
+  done
+  run_each "${list[@]}"
+}
+s_vmkernel() {
+  kvm_note; ensure_image "$1" || return 2
+  local l list=()
+  set -- "$1" "${2//,/ }" # NAME,NAME runs several
+  for l in ${2:-qos portsec firewall mpls-bgp}; do
+    case $l in
+      qos) list+=("bash lab/qos-vm.sh") ;;
+      portsec) list+=("SCRIPT=portsec.sh bash lab/qos-vm.sh") ;;
+      firewall) list+=("bash lab/firewall/vm.sh") ;;
+      mpls-bgp) list+=("bash lab/mpls-bgp/run.sh") ;;
+      *) echo "unknown VM lab: $l"; return 3 ;;
+    esac
+  done
+  run_each "${list[@]}"
+}
 s_interop() {
   ensure_image "$1" || return 2
   local l list=()
+  set -- "$1" "${2//,/ }" # NAME,NAME runs several
   for l in ${2:-addpath bfdecho bfdvrf bgp-keys bgp-lu bgp-unnumbered condadv confed igpinterop igpsecondary igpvrf ospf6auth ospf6nssa ospf6stub ospfauth ospfgr ospfunnum ospfvl parity peersource protocols4 vpnexport}; do
     # its routers find each other with router advertisements, which the daemon's bridge filter would drop
     [ "$l" = bgp-unnumbered ] && sysctl -qw net.bridge.bridge-nf-call-ip6tables=0 2>/dev/null

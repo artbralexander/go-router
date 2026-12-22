@@ -11,7 +11,7 @@
 lab_groups="bgp:control,policy,soft,bgp-features,mcast-bgp,bgp-security,bgp-af forwarding:fib,forwarding,ipv6 evpn:evpn,vrf-red vrf:vrf-red,vrf-blue ospf:ospf,ospf-area,ospf6 igp:isis,ospf,ospf-area,ospf6,stability multicast:mcast-bgp,pim"
 lab_begin verify "$@"
 lab_require go-router frr-bgp frr-ospf frr-isis frr-evpn
-[ -n "$_lab_list" ] || { stall_start frr-bgp; frr_race_check frr-bgp 10.91.1.2; }
+[ -n "$_lab_list" ] || { stall_start frr-bgp; frr_race_check frr-bgp 10.91.1.2 || { stall_stop; exit 2; }; }
 vt() { local c=$1; shift; docker exec "$c" vtysh -c "$*"; }
 
 # What to collect when a check of a section fails: only what bears on it.

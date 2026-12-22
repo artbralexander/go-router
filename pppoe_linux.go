@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -41,7 +42,7 @@ func (p PPPoEConfig) command(pppd, options string) []string {
 	}
 	if p.IPv6 {
 		args = append(args, "+ipv6", "ipv6cp-accept-local")
-		if p.DefaultRoute && p.VRF == "" {
+		if p.pppdDefault && p.DefaultRoute && p.VRF == "" {
 			args = append(args, "defaultroute6")
 		} else {
 			args = append(args, "nodefaultroute6")
@@ -49,14 +50,15 @@ func (p PPPoEConfig) command(pppd, options string) []string {
 	} else {
 		args = append(args, "noipv6")
 	}
-	if p.DefaultRoute && p.VRF == "" {
+	if p.pppdDefault && p.DefaultRoute && p.VRF == "" {
 		return append(args, "defaultroute")
 	}
 	return append(args, "nodefaultroute")
 }
 
 // pppd runs net-pre-up synchronously before IPCP and IPv6CP, including
-// each concentrator redial. Never let pppd install a VRF default in main.
+// each concentrator redial. The default routes are the RIB's (pppoe_route.go); only
+// with "no fib-install" does pppd, or a hook for a VRF, install them.
 func (p PPPoEConfig) writeOptions(base string) (string, error) {
 	opts := ""
 	if p.Role == "server" {
@@ -82,7 +84,7 @@ func (p PPPoEConfig) writeOptions(base string) (string, error) {
 		if err := hook("net-pre-up", `ip link set dev "$IFNAME" master `+vrf+` || kill -TERM "$PPPD_PID"`); err != nil {
 			return "", err
 		}
-		if p.DefaultRoute {
+		if p.pppdDefault && p.DefaultRoute {
 			for name, family := range map[string]string{"ip-up": "-4", "ipv6-up": "-6"} {
 				if family == "-6" && !p.IPv6 {
 					continue
@@ -219,7 +221,7 @@ func (w *pppoeWorker) watchIPv6(ctx context.Context) {
 }
 
 func enablePPPSLAAC(device string) {
-	// pppd owns the default route. Accept prefix information even on a forwarding router.
+	// The RIB owns the default route. Accept prefix information even on a forwarding router.
 	path := "net/ipv6/conf/" + device + "/"
 	if err := writeSysctl(path+"accept_ra_defrtr", "0"); err != nil {
 		slog.Warn("PPPoE RA default route setting", "device", device, "err", err)
@@ -434,3 +436,14 @@ func pppPDDiscard(prefix netip.Prefix, add bool, vrf string) error {
 
 // killPPPD ends one session (clear pppoe session, pppoe_server.go).
 func killPPPD(pid int) error { return syscall.Kill(pid, syscall.SIGTERM) }
+
+// claimRoute adds r to a kernel table unless the table has a route for its prefix: false.
+func claimRoute(r *Route, table uint32) bool {
+	nl, err := newNLSock()
+	if err != nil {
+		return true
+	}
+	defer nl.Close()
+	err = nl.request(syscall.RTM_NEWROUTE, syscall.NLM_F_CREATE|syscall.NLM_F_EXCL, routeMsg(syscall.RTM_NEWROUTE, r, table))
+	return !errors.Is(err, syscall.EEXIST) // anything else: the RIB tries, and retries
+}

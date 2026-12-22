@@ -71,13 +71,16 @@ frr_race() { # container neighbor: true while the container is in that state
   ! grep -q 'peer ' <<<"$o"
 }
 _frr_recreated=
-frr_race_check() { # container neighbor: call it before the first check that needs the session
+# frr_race_check CONTAINER NEIGHBOR: call it before the first check that needs the session.
+# It recreates the container once. Status 2: the race was lost again, so the lab cannot
+# say anything about bgprouter; the caller must stop with that status.
+frr_race_check() {
   local i
   # a healthy bgpd is in this state for a moment at startup: it must last
   for ((i = 0; i < ${FRR_RACE_SECONDS:-20}; i++)); do frr_race "$1" "$2" || return 0; sleep 1; done
   if [ -n "$_frr_recreated" ]; then
-    echo "  ----  lab: $1 has lost the FRR 10.2.1 startup race again; it is not recreated twice"
-    return 0
+    echo "INFRASTRUCTURE: $1 has lost the FRR 10.2.1 startup race again; it is not recreated twice: rerun the lab"
+    return 2
   fi
   _frr_recreated=1
   echo "  ----  lab: $1 lost the FRR 10.2.1 startup race (neighbor $2 Idle, not in bgpd's next hop cache, no BFD peers, for $i s): recreating this container, once"
@@ -87,6 +90,8 @@ frr_race_check() { # container neighbor: call it before the first check that nee
   svc=$(docker inspect -f "{{index .Config.Labels \"$p.service\"}}" "$1")
   for f in ${files//,/ }; do args+=(-f "$f"); done
   docker compose --project-directory "$dir" "${args[@]}" up -d --no-deps --force-recreate "$svc" >/dev/null 2>&1 ||
-    echo "  ----  lab: $1 could not be recreated"
-  return 0
+    { echo "INFRASTRUCTURE: $1 could not be recreated"; return 2; }
+  # judge the new container once its bgpd has read the configuration
+  for ((i = 0; i < 60; i++)); do docker exec "$1" vtysh -c "show bgp neighbor $2 json" 2>/dev/null | grep -q '"bgpState"' && break; sleep 1; done
+  frr_race_check "$1" "$2"
 }
