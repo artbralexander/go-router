@@ -355,9 +355,8 @@ sourced multicast route in the lab, so that direction is covered by unit tests o
   next hop is passed to iBGP peers with the global address alone.
 - **next-hop-unchanged**, **shutdown**, **timers KEEPALIVE HOLD** (per neighbor),
   **disable-connected-check**: as in FRR.
-- **password:** TCP MD5 signatures (RFC 2385). The key is set on the outgoing socket
-  before connect and on the listening socket for incoming connections, so an unsigned or
-  wrongly signed segment never reaches the session. Verified against FRR in the lab.
+- **password:** TCP MD5 signatures (RFC 2385), for sessions either end opens, in every
+  VRF and for `bgp listen range` neighbors. See [Session protection](#session-protection).
 - **ttl-security hops N** (RFC 5082) sends with TTL 255 and drops packets with a TTL below
   256-N (`IP_MINTTL`). **ebgp-multihop N** sets the outgoing TTL. With `bfd`, iBGP,
   multihop and GTSM neighbors use multihop BFD. For directly connected eBGP
@@ -466,10 +465,10 @@ interface.
 interface, and only from the router known there. Link-local packets are never forwarded, so
 nobody beyond the link can reach the session; `ttl-security hops 1` adds the hop limit check.
 Anyone *on* the link can claim to be the neighbor, so use `password` or TCP-AO where the
-link is shared. The kernel looks up the key of an incoming connection by address alone:
-if two links have neighbors with the same link-local address but different keys, the second
-one's incoming connections are refused, and its session comes up only when this router
-connects (`show bgp neighbors` says so). TCP-AO is not available in VRFs.
+link is shared. A neighbor with a key gets a listening socket of its own on the
+interface's link-local address, so neighbors with the same link-local address on two links
+can have different keys, in one VRF or several
+([session protection](#session-protection)). Such a key needs Linux 4.13.
 
 **BFD** (`neighbor IFNAME bfd`) runs single-hop on the interface to the learned address, for
 iBGP too.
@@ -1018,6 +1017,48 @@ Best-path changes wake a worker that compiles a complete eBPF classifier and rep
 
 The global BGP speaker opens an outbound BMP v3 connection (RFC 7854) for pre-policy monitoring. Initiation identifies the router. Peer Up includes both OPENs. Route Monitoring forwards received UPDATEs and Peer Down reports session loss. The router stores an additional pre-policy index by family, NLRI and path ID when monitoring is enabled. On reconnect it snapshots the current peers, sends their routes and End-of-RIB markers, then catches up on queued events. Private mesh peers are excluded. There is no post-policy feed, route mirroring or statistics stream.
 
+### Session protection
+
+`neighbor X password KEY` (TCP MD5) and `neighbor X tcp-ao ...` protect the TCP connection
+whichever end opens it. The kernel signs and checks the segments: for connections this
+router opens with a key on the connecting socket, for those the neighbor opens with a key on
+the listening socket.
+
+- **Keys belong to a VRF.** The default instance listens on `bgp listen` (default `:179`),
+  every VRF with a BGP instance on the same address and port bound to the VRF device, and
+  every interface neighbor with a key on its interface's link-local address. Each socket
+  holds only its own neighbors' keys, so the same address can be a different neighbor, with
+  another key or none, in each VRF. `show control-plane host open-ports` lists the sockets.
+- **Listen ranges** (`bgp listen range P peer-group G`): the peer group's key applies to the
+  whole range. Configured neighbors and more specific ranges inside it keep their own key,
+  or none. An unsigned or wrongly signed connection creates no dynamic neighbor.
+- **Checked twice.** The kernel drops the unsigned and wrongly signed. In addition the
+  router checks every accepted connection of a neighbor with a key and closes it unless it
+  carries the configured key; that covers connections that completed before the key was
+  configured or changed and those that reached another socket. The log says
+  `rejecting connection` with `reason="it is not signed with the neighbor's key"`. It asks
+  the kernel for the connection's MD5 key (`sock_diag`, Linux 4.14). On a kernel without
+  `inet_diag`, and after a TCP-AO key change that keeps the key IDs, the router instead
+  refuses connections for a second after the change; the neighbor tries again.
+- **Never open instead.** When a key cannot be put on the socket, or the VRF's socket cannot
+  be opened, connections the neighbor opens are refused, the log says why once, and
+  `show bgp neighbors` prints `Incoming connections are refused: REASON` (JSON
+  `inbound_refused`). Sessions this router opens still work. For a TCP-AO key added to a
+  running router the change itself is refused.
+- **Many keys.** The kernel keeps the keys of a socket in its option memory
+  (`net.core.optmem_max`, about 150 MD5 keys with the 20 KB default before Linux 6.9). The
+  reason then says so; raise it with `sysctl net.core.optmem_max 131072`: the
+  router tries again every 10 seconds.
+- A neighbor in a VRF whose VRF device is created again is reachable again within a second:
+  the socket is opened on the new device.
+
+Why a socket per VRF, and not the VRF index the kernel allows on a key
+(`TCP_MD5SIG_FLAG_IFINDEX`): that needs Linux 5.6, cannot tell apart two links with one
+link-local address, and puts every key on one socket's memory budget.
+
+FRR lab, both directions, right, wrong and no keys, one neighbor address in three tables:
+`bash lab/bgp-keys/verify.sh`. TCP-AO on a kernel that has it: `bash lab/bgp-keys/ao-vm.sh`.
+
 ### TCP-AO
 
-The Linux kernel signs and verifies segments (RFC 5925 and RFC 5926). The daemon installs host-specific master keys on the listener and before active connect. It requests 96-bit MACs and disables multipath TCP. An AO peer must also pass a socket check on the established connection before the BGP OPEN. Unsupported operating systems, unsigned connections and failed AO key installation cannot silently fall back to an unauthenticated BGP session. AO provides authentication and integrity. It does not encrypt BGP traffic.
+The Linux kernel signs and verifies segments (RFC 5925 and RFC 5926). The daemon installs the master keys on the listening socket of the neighbor's VRF and before active connect (see [session protection](#session-protection)). It requests 96-bit MACs and disables multipath TCP. An AO peer must also pass a socket check on the established connection before the BGP OPEN. Unsupported operating systems, unsigned connections and failed AO key installation cannot silently fall back to an unauthenticated BGP session. AO provides authentication and integrity. It does not encrypt BGP traffic.

@@ -188,3 +188,22 @@ denied every IPv4 route.
   per-family meaning, as on IOS and FRR: a `prefix-list` under `address-family ipv4
   unicast` no longer filters IPv6 routes. If you relied on one line filtering every family,
   move it under `router bgp`.
+
+### Keys of neighbors in VRFs and listen ranges
+
+**Changed after 0.3.0 (security fix).** `password` on a neighbor in a VRF, or in the peer
+group of a `bgp listen range`, now also protects the sessions the *neighbor* opens. Up to
+0.3.0 only sessions this router opened were signed: an unsigned session from the neighbor's
+address was accepted, and a correctly signed one was dropped. See
+[session protection](routing.md#session-protection).
+
+- Nothing is translated: the configuration lines are the same and still load.
+- **Check before upgrading:** a neighbor with `password` here whose own side has none, or
+  another one, may have worked through this gap. After the upgrade its sessions are
+  refused. Compare the keys, or remove `password` on both sides.
+- Removing a `password` from a running router now removes the key from the listening socket
+  too. Before, the neighbor's unsigned connections stayed blocked until a restart.
+- A connection that arrives in a VRF is only ever given to that VRF's neighbor. Before,
+  a neighbor with the same address in the default table or another VRF could get it.
+- `tcp-ao` is accepted on neighbors in VRFs.
+- BGP listens on a socket per VRF, which other programs on the host now find in use.

@@ -91,7 +91,8 @@ func (l *bgpListener) apply(want map[netip.Prefix]lnKey, at time.Time, log *slog
 	replaced := map[netip.Prefix]bool{}
 	// removals first: a TCP-AO key cannot overlap another one with the same IDs, nor an
 	// MD5 key
-	for p, h := range l.held {
+	for _, p := range slices.SortedFunc(maps.Keys(l.held), comparePrefix) {
+		h := l.held[p]
 		if k := want[p]; k == h.k {
 			continue
 		} else if k.isSet() {
@@ -346,6 +347,27 @@ func (b *BGP) syncKeys() {
 		b.lis.apply(b.wantKeys(), time.Now(), b.log)
 	}
 }
+
+// retryKeys tries keys the kernel refused again: it may have been short of option memory.
+func (b *BGP) retryKeys(ctx context.Context) {
+	t := time.NewTicker(keyRetry)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		b.lis.mu.Lock()
+		again := len(b.lis.failed) > 0
+		b.lis.mu.Unlock()
+		if again {
+			b.syncKeys()
+		}
+	}
+}
+
+const keyRetry = 10 * time.Second
 
 // keyFailure is why the listener does not have the key of a neighbor with an address.
 func (b *BGP) keyFailure(a netip.Addr) string {

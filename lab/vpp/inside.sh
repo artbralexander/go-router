@@ -186,6 +186,16 @@ done
 i=0; until vtysh --vty_socket /run/h4 -c "configure terminal" -c "interface eth0" -c "ip ospf network point-to-point" \
   -c "ip ospf hello-interval 2" -c "ip ospf dead-interval 8" >/dev/null 2>&1 || [ $i -ge 20 ]; do sleep 0.5; i=$((i+1)); done
 
+# TCP MD5 per VRF: a neighbour with one address, 192.0.2.2, in the default table (peer,
+# behind vpp2) and in VRF red (host4, behind vpp4), each with its own key
+echo "peer peer 65010 def-key
+host4 h4 65011 red-key" | while read -r ns dir as key; do
+  ip netns exec "$ns" ip addr add 192.0.2.2/24 dev eth0
+  printf 'router bgp %s\n bgp router-id 10.99.9.%s\n no bgp ebgp-requires-policy\n neighbor 192.0.2.1 remote-as 65001\n neighbor 192.0.2.1 password %s\n neighbor 192.0.2.1 timers 3 9\n neighbor 192.0.2.1 timers connect 2\n' \
+    "$as" "$((as - 65000))" "$key" >/run/$dir/bgpd.conf && chown frr:frr /run/$dir/bgpd.conf
+  ip netns exec "$ns" /usr/lib/frr/bgpd -d -N "$dir" -i /run/$dir/bgpd.pid --vty_socket /run/$dir -z /run/$dir/zserv.api -f /run/$dir/bgpd.conf 2>/dev/null
+done
+
 cat >/tmp/r.cfg <<CFG
 hostname vpplab
 router-id 10.255.0.1
@@ -220,6 +230,7 @@ interface vpp1
 !
 interface vpp2
  ip address 10.91.2.1/24
+ ip address 192.0.2.1/24 secondary
  ipv6 address 2001:db8:91:2::1/64
  ip ospf 1 area 0
  ip ospf bfd
@@ -233,6 +244,7 @@ interface vpp3
 interface vpp4
  vrf forwarding red
  ip address 10.94.0.1/24
+ ip address 192.0.2.1/24 secondary
  ipv6 address 2001:db8:94::1/64
  ip ospf 2 area 0
  ip ospf network point-to-point
@@ -279,7 +291,12 @@ router bgp 65001
  neighbor 10.91.6.10 timers 3 9
  neighbor vpp8 interface remote-as external
  neighbor vpp8 timers 3 9
+ neighbor 192.0.2.2 remote-as 65010
+ neighbor 192.0.2.2 password def-key
+ neighbor 192.0.2.2 timers 3 9
+ neighbor 192.0.2.2 transport connection-mode passive
  address-family ipv4 unicast
+  neighbor 192.0.2.2 activate
   neighbor 10.91.6.10 activate
   neighbor vpp8 activate
   network 10.91.1.0 mask 255.255.255.0
@@ -293,6 +310,11 @@ router bgp 65001
  exit-address-family
  address-family ipv4 vrf red
   redistribute connected
+  neighbor 192.0.2.2 remote-as 65011
+  neighbor 192.0.2.2 password red-key
+  neighbor 192.0.2.2 timers 3 9
+  neighbor 192.0.2.2 transport connection-mode passive
+  neighbor 192.0.2.2 activate
  exit-address-family
 !
 l2vpn evpn
@@ -462,6 +484,26 @@ check "VPP forwarded them (host-veth8 tx +$(( $(txc host-veth8) - before )), at 
 check "the kernel did not (mirror vpp8 tx +$(( $(cat /sys/class/net/vpp8/statistics/tx_packets) - kbefore )), under 15)" [ $(( $(cat /sys/class/net/vpp8/statistics/tx_packets) - kbefore )) -lt 15 ]
 check "IPv6: host1 reaches FRR's loopback" ip netns exec host1 ping -6 -c 3 -W 2 2001:db8:99:8::1
 
+echo "== BGP keys: one neighbor address in two VRFs =="
+kup() { cli "show bgp$1 neighbors 192.0.2.2" | grep -q "BGP state = Established"; }
+knever() { for _ in 1 2 3 4 5 6 7 8; do kup "$1" && return 1; sleep 1; done; }
+fkey() { d=$1 as=$2; shift 2; for l in "$@"; do vtysh --vty_socket /run/"$d" -c "configure terminal" -c "router bgp $as" -c "$l"; done >/dev/null 2>&1; }
+kdown() { ! kup "$1"; }
+wait_for 60 "FRR opens, default table: its key" kup ""
+wait_for 60 "FRR opens, VRF red: the same address with another key" kup " vrf red"
+fkey h4 65011 "neighbor 192.0.2.1 password def-key"
+wait_for 20 "VRF red: FRR changes to the default table's key, session ends" kdown " vrf red"
+check "VRF red: that key does not open a session" knever " vrf red"
+fkey h4 65011 "no neighbor 192.0.2.1 password"
+check "VRF red: an unsigned session is refused" knever " vrf red"
+check "the default table's session is not disturbed" kup ""
+fkey h4 65011 "neighbor 192.0.2.1 password red-key" "neighbor 192.0.2.1 passive"
+fkey peer 65010 "neighbor 192.0.2.1 passive"
+printf '%s\n' "configure terminal" "router bgp 65001" "no neighbor 192.0.2.2 transport connection-mode passive" \
+  "address-family ipv4 vrf red" "no neighbor 192.0.2.2 transport connection-mode passive" "end" | bgprouter cli >/dev/null
+wait_for 60 "the router opens, default table" kup ""
+wait_for 60 "the router opens, VRF red" kup " vrf red"
+
 echo "== Route churn =="
 base=$(fib "Routes in VPP")
 for round in 1 2; do
@@ -501,6 +543,8 @@ wait_for 30 "kernel-mode port comes back" ip netns exec host1 ping -c 2 -W 2 10.
 wait_for 30 "leaked route comes back" ip netns exec host1 ping -c 2 -W 2 10.94.0.10
 wait_for 90 "BGP unnumbered comes back" sh -c 'bgprouter cli -c "show bgp neighbors vpp8" | grep -q "BGP state = Established"'
 wait_for 30 "IPv4 over the unnumbered link comes back" ip netns exec host1 ping -c 2 -W 2 10.99.8.1
+wait_for 90 "BGP with keys comes back, default table" kup ""
+wait_for 60 "BGP with keys comes back, VRF red" kup " vrf red"
 wait_for 60 "GRE tunnel comes back" ip netns exec host1 ping -c 2 -W 2 10.202.0.1
 wait_for 60 "WireGuard tunnel comes back" ip netns exec host1 ping -c 2 -W 2 10.201.0.1
 wait_for 60 "EVPN L2 comes back" ip netns exec host7 ping -c 2 -W 2 10.150.0.8

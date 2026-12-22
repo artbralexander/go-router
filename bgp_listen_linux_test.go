@@ -550,3 +550,36 @@ addr add fe80::1/64 dev kr-X nodad
 		keyDial{from: "blue", src: "fe80::2"}.want(t, "open")
 	})
 }
+
+// The kernel limits the memory for a socket's keys. The neighbors whose keys do not fit are
+// refused, with the reason, until there is room.
+func TestBGPKeysOptionMemory(t *testing.T) {
+	keyNet(t)
+	const knob = "/proc/sys/net/core/optmem_max"
+	was, err := os.ReadFile(knob)
+	if err != nil {
+		t.Skip(err)
+	}
+	if err := os.WriteFile(knob, []byte("20480"), 0o644); err != nil {
+		t.Skip(err)
+	}
+	defer os.WriteFile(knob, was, 0o644)
+	c := &BGPConfig{}
+	for i := range 250 {
+		c.Neighbors = append(c.Neighbors, keyNbr(fmt.Sprintf("198.51.100.%d", i+3), "k"))
+	}
+	r := startKeyRouter(t, map[string]*BGPConfig{"red": c})
+	refused := func() (n int) {
+		for _, st := range r.vrf["red"].NeighborStatus() {
+			if strings.Contains(st.InboundRefused, "optmem_max") {
+				n++
+			}
+		}
+		return n
+	}
+	if n := refused(); n == 0 || n == 250 {
+		t.Errorf("%d of 250 refused", n)
+	}
+	os.WriteFile(knob, []byte("262144"), 0o644)
+	waitFor(t, keyRetry+5*time.Second, "the other keys", func() bool { return refused() == 0 })
+}

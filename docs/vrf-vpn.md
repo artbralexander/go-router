@@ -43,11 +43,11 @@ Each `vrf definition NAME` gets:
 - **Its own RIB.** Its connected routes come only from the VRF's interfaces. The default
   RIB in turn ignores those interfaces.
 - **Its own BGP instance**, with the same AS and router ID as the default instance. It
-  holds the VRF's `network`/`redistribute` statements and its CE neighbors. A VRF instance
-  never listens on its own. It dials out bound to the VRF device (`SO_BINDTODEVICE`), and
-  the default instance's listener hands it incoming connections. Accepting in a VRF needs
-  `net.ipv4.tcp_l3mdev_accept=1`; the router sets it, or it must come from the container
-  runtime when `/proc/sys` is read-only. Its `redistribute` takes `connected`, `static`
+  holds the VRF's `network`/`redistribute` statements and its CE neighbors. It
+  listens on the default instance's address and port (`bgp listen`) and dials out, both
+  bound to the VRF device (`SO_BINDTODEVICE`), so neighbors in different VRFs may have the
+  same address, each with its own MD5 or TCP-AO key
+  ([session protection](routing.md#session-protection)). Its `redistribute` takes `connected`, `static`
   and the VRF's own `ospf`, `ospf6` and `isis`.
 - **Its own OSPF, OSPFv3 and IS-IS instances**, when configured: see
   [IGP instances in a VRF](#igp-instances-in-a-vrf).

@@ -247,6 +247,7 @@ func (b *BGP) Run(ctx context.Context) error {
 		go b.redistLoop(ctx)
 		go b.nextHopLoop(ctx)
 		if b.listenVia != nil {
+			go b.retryKeys(ctx)
 			b.listenVRF(ctx)
 		}
 		<-ctx.Done()
@@ -271,6 +272,7 @@ func (b *BGP) Run(ctx context.Context) error {
 	}
 	go b.redistLoop(ctx)
 	go b.nextHopLoop(ctx)
+	go b.retryKeys(ctx)
 	b.serve(ctx, &b.lis, ln, b.findPeer)
 	return nil
 }

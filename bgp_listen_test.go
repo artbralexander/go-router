@@ -220,7 +220,7 @@ func TestListenerKeysApply(t *testing.T) {
 	if !l.held[b].replaced || !l.held[a].replaced {
 		t.Fatal("a changed key is marked")
 	}
-	step(map[netip.Prefix]lnKey{a: aoKey("z")}, "-10.0.0.2/32", "-10.0.0.1/32", "+10.0.0.1/32")
+	step(map[netip.Prefix]lnKey{a: aoKey("z")}, "-10.0.0.1/32", "-10.0.0.2/32", "+10.0.0.1/32")
 	f.fail[b] = errors.New("refused")
 	step(map[netip.Prefix]lnKey{a: aoKey("z"), b: md5Key("q")}, "+10.0.0.2/32")
 	if l.failed[b] != "refused" {

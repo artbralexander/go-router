@@ -237,7 +237,7 @@ See [multi-wan.md](multi-wan.md) and [vrrp.md](vrrp.md).
 | `show ip bgp neighbors X:X::X routes` | Routes learned from the neighbor (after inbound policy) |
 | `show ip bgp neighbors X:X::X received-routes` | Routes received before inbound policy (soft-reconfiguration inbound) |
 | `show ip bgp neighbors X:X::X advertised-routes` | Routes advertised to the neighbor (after outbound policy) |
-| `show ip bgp neighbors IFNAME` | Interface of an unnumbered neighbor. The first line is `BGP neighbor on eth1: fe80::..., remote AS ...` with the learned address; then the local address, the routers heard on the link, which router advertisements announce this router, why no session can start (JSON `unnumbered`: `address`, `local`, `routers`, `problem`, `own_ra`, `configured_ra`, `extended_nexthop`, `no_incoming_key`). See [routing.md](routing.md#bgp-unnumbered) |
+| `show ip bgp neighbors IFNAME` | Interface of an unnumbered neighbor. The first line is `BGP neighbor on eth1: fe80::..., remote AS ...` with the learned address; then the local address, the routers heard on the link, which router advertisements announce this router, why no session can start (JSON `unnumbered`: `address`, `local`, `routers`, `problem`, `own_ra`, `configured_ra`, `extended_nexthop`). See [routing.md](routing.md#bgp-unnumbered) |
 | `show ip bgp neighbors IFNAME routes` | Routes learned from the neighbor (after inbound policy) |
 | `show ip bgp neighbors IFNAME received-routes` | Routes received before inbound policy (soft-reconfiguration inbound) |
 | `show ip bgp neighbors IFNAME advertised-routes` | Routes advertised to the neighbor (after outbound policy) |
@@ -253,7 +253,7 @@ See [multi-wan.md](multi-wan.md) and [vrrp.md](vrrp.md).
 | `show bgp neighbors X:X::X routes` | Routes learned from the neighbor (after inbound policy) |
 | `show bgp neighbors X:X::X received-routes` | Routes received before inbound policy (soft-reconfiguration inbound) |
 | `show bgp neighbors X:X::X advertised-routes` | Routes advertised to the neighbor (after outbound policy) |
-| `show bgp neighbors IFNAME` | Interface of an unnumbered neighbor. The first line is `BGP neighbor on eth1: fe80::..., remote AS ...` with the learned address; then the local address, the routers heard on the link, which router advertisements announce this router, why no session can start (JSON `unnumbered`: `address`, `local`, `routers`, `problem`, `own_ra`, `configured_ra`, `extended_nexthop`, `no_incoming_key`). See [routing.md](routing.md#bgp-unnumbered) |
+| `show bgp neighbors IFNAME` | Interface of an unnumbered neighbor. The first line is `BGP neighbor on eth1: fe80::..., remote AS ...` with the learned address; then the local address, the routers heard on the link, which router advertisements announce this router, why no session can start (JSON `unnumbered`: `address`, `local`, `routers`, `problem`, `own_ra`, `configured_ra`, `extended_nexthop`). See [routing.md](routing.md#bgp-unnumbered) |
 | `show bgp neighbors IFNAME routes` | Routes learned from the neighbor (after inbound policy) |
 | `show bgp neighbors IFNAME received-routes` | Routes received before inbound policy (soft-reconfiguration inbound) |
 | `show bgp neighbors IFNAME advertised-routes` | Routes advertised to the neighbor (after outbound policy) |
