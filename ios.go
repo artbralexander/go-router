@@ -114,6 +114,7 @@ type iosB struct {
 	addrList string       // firewall: current "address-list" (ios_addrlist.go)
 	eem      string       // monitoring: current event manager applet (ios_eem.go)
 	natRule  int          // NAT: current "nat source rule" (nat_rule.go)
+	guard    iosGuard     // LAN guard: current policy, ARP list, VLANs (ios_languard.go)
 }
 
 func (n *cliNode) set(f func(b *iosB, t []string) error) *cliNode { n.apply = f; return n }
@@ -1982,6 +1983,7 @@ func buildIOSGrammar() map[string]*cliNode {
 	addIGPGRGrammar(g)    // IGP graceful restart (ios_igpgr.go)
 	// monitoring: snmp-server, flow, ip http metrics (ios_snmp.go, ios_flow.go)
 	addMonitoringGrammar(g)
+	addLANGuardGrammar(g)    // layer 2: DHCP snooping, ARP inspection, IPv6 guards (ios_languard.go)
 	addBGPTemplateGrammar(g) // peer templates, after every neighbor command (bgp_template.go)
 	addLLGRGrammar(g)        // bgp long-lived-graceful-restart (bgp_llgr.go)
 	return g
@@ -2748,6 +2750,8 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 	}
 	dhcpInterfaceLines(c.DHCPRelay, add)
 	portSecInterfaceLines(c, add) // layer 2: port security (ios_portsec.go)
+	guardInterfaceLines(c.LANGuard, add)
+	renderLANGuard(w, sep, c.LANGuard) // ios_languard.go
 	for _, l := range dnsInterfaceLines(c) {
 		add(l[0], l[1])
 	}

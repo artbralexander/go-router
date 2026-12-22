@@ -271,7 +271,7 @@ func cliTree() *cliNode {
 			param("WORD", "List name").do(func(c *cliCtx, a []string) error { return c.showCommList(kind, a[0]) }),
 		).do(func(c *cliCtx, _ []string) error { return c.showCommList(kind, "") })
 	}
-	return aaaCLI(ifaceCLI(kw("", "", // AAA area: show users, clear line (cli_aaa.go)
+	return languardCLI(aaaCLI(ifaceCLI(kw("", "", // AAA area: show users, clear line (cli_aaa.go)
 		kw("show", "Show running system information",
 			kw("version", "System hardware and software status").do(func(c *cliCtx, _ []string) error { return c.showVersion() }),
 			kw("boot", "System image slots").do(func(c *cliCtx, _ []string) error { return c.showBoot() }),
@@ -522,7 +522,7 @@ func cliTree() *cliNode {
 		kw("terminal", "Set terminal line parameters", kw("length", "Set number of lines on a screen", param("<0-512>", "Number of lines").do(func(*cliCtx, []string) error { return nil }))),
 		kw("exit", "Exit from the EXEC").do(func(*cliCtx, []string) error { return errExit }),
 		kw("quit", "Exit from the EXEC").do(func(*cliCtx, []string) error { return errExit }),
-	).with(systemCommands()...).with(diagExecNodes()...).with(eemExecNodes()...).with(addrListExecNode()))) // event manager: cli_eem.go // interfaces area (cli_iface.go); diagnostics (cli_diag.go)
+	).with(systemCommands()...).with(diagExecNodes()...).with(eemExecNodes()...).with(addrListExecNode())))) // LAN guard: cli_languard.go // event manager: cli_eem.go // interfaces area (cli_iface.go); diagnostics (cli_diag.go)
 }
 
 var errExit = errors.New("exit")

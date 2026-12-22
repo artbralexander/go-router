@@ -1285,6 +1285,8 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 	add(r.eemUnit()) // monitoring: event manager applets (eem_unit.go)
 	// layer 2: port security (portsec.go)
 	add(r.portSecUnit())
+	// layer 2: LAN guard (languard.go)
+	add(r.lanGuardUnit())
 	// monitoring: sFlow agent (sflow_unit.go)
 	add(r.sflowUnit(old, target))
 

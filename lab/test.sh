@@ -43,12 +43,13 @@ wireguard|3|lab|600|plain WireGuard interfaces through the CLI
 wgmesh|3|lab|2400|WireGuard mesh; wgmesh:V6|CACHE|DIRECT|SHARED|ROTATE|FRR picks a variant, wgmesh:all runs all
 l2|3|lab|900|VLANs, trunks, SVIs, LACP, LLDP in one container
 services|3|lab|1800|loopback, GRE, VRF access, MTU, PPPoE, DHCPv6 labs
-containers|3|lab|3600|labs in one router container: interfaces, VRF membership, static routes and policy routing, monitoring, services in VRFs, address lists from URLs; containers:NAME runs one (interfaces vrf routing monitoring svcvrf addrlist)
+containers|3|lab|3600|labs in one router container: interfaces, VRF membership, static routes and policy routing, monitoring, services in VRFs, address lists from URLs, the LAN guard; containers:NAME runs one (interfaces vrf routing monitoring svcvrf addrlist languard)
 network|3|lab|7200|router services with real peers: multi-WAN, VRRP, HA, graceful restart, PPPoE, DHCP, prefix delegation, DNS, DNSSEC, tunnels, DMVPN, WireGuard in VRFs, QoS; network:NAME[,NAME] runs some (names in lab/test.sh)
 management|3|lab|2400|AAA, configuration management, diagnostics, PKI, system services, sFlow; management:NAME runs one (aaa cfgmgmt diag pki system sflow)
 interop|3|lab|5400|small FRR labs: addpath bfdecho bfdvrf bgp-keys bgp-lu bgp-unnumbered condadv confed igpinterop igpsecondary igpvrf ospf6auth ospf6nssa ospf6stub ospfauth ospfgr ospfunnum ospfvl parity peersource protocols4 vpnexport; interop:NAME runs one
 labnet|4|lab|2400|12-node Go+FRR network with route reflectors and failure scenarios
 mpls|4|vm|3600|MPLS/LDP/L3VPN against FRR on a kernel with MPLS; mpls:BACKEND, mpls:all runs every backend
+languard-vm|4|vm|2400|the LAN guard lab (rogue DHCP, ARP and RA, address theft) on the VM kernel
 rstp|4|vm|2400|RSTP on a real kernel (single VM and a pair)
 fwaccel-vm|4|vm|2400|firewall acceleration with the flowtable on the VM kernel
 vmkernel|4|vm|7200|labs that need the kernel of the VM image: QoS with cake, port security, bridge firewall, MPLS with BGP labels; vmkernel:NAME runs one (qos portsec firewall mpls-bgp)
@@ -358,7 +359,7 @@ s_containers() {
   ensure_image "$1" || return 2
   local l list=()
   set -- "$1" "${2//,/ }" # NAME,NAME runs several
-  for l in ${2:-interfaces vrf routing monitoring svcvrf addrlist}; do
+  for l in ${2:-interfaces vrf routing monitoring svcvrf addrlist languard}; do
     case $l in
       interfaces) list+=("one_container interfaces/verify.sh") ;;
       vrf) list+=("one_container interfaces/vrf.sh") ;;
@@ -367,6 +368,7 @@ s_containers() {
       monitoring) list+=("docker run --rm -v '$PWD/lab/monitoring:/m' -w /m -e CGO_ENABLED=0 golang:1.24-alpine go build -o collector collector.go && docker run --rm --privileged -v '$PWD/lab:/lab:ro' --entrypoint sh bgplab-gorouter /lab/monitoring.sh") ;;
       svcvrf) list+=("bash lab/svcvrf/verify.sh") ;;
       addrlist) list+=("bash lab/addrlist/verify.sh") ;;
+      languard) list+=("bash lab/languard/verify.sh") ;;
       *) echo "unknown container lab: $l"; return 3 ;;
     esac
   done
@@ -452,7 +454,7 @@ s_race() { docker run --rm -v "$PWD:/src" -w /src golang:1.24 go test -race -cou
 s_root() {
   # the tests that skip without root or a kernel feature say so; a skip is reported, never hidden
   docker run --rm --privileged -v "$PWD:/src" -w /src golang:1.24 sh -c \
-    "apt-get -qq update >/dev/null 2>&1; apt-get -qq install -y iproute2 nftables >/dev/null 2>&1; go test -count=1 -v -run '${2:-Kernel|Linux|Root|BPF|XDP|WG|FIBWatch|Sockopt|AO|FlowSpec|SockFD|NAT64|L2VPN}' . 2>&1 | grep -E '^(=== RUN|--- |PASS|FAIL|ok|panic|\s+\S+_test.go)' | sed -E 's/^--- PASS: /  PASS  /; s/^--- FAIL: /  FAIL  /; s/^--- SKIP: /  SKIP  /' | grep -v '^=== RUN'; exit \${PIPESTATUS[0]}"
+    "apt-get -qq update >/dev/null 2>&1; apt-get -qq install -y iproute2 nftables >/dev/null 2>&1; go test -count=1 -v -run '${2:-Kernel|Linux|Root|BPF|LANGuard|XDP|WG|FIBWatch|Sockopt|AO|FlowSpec|SockFD|NAT64|L2VPN}' . 2>&1 | grep -E '^(=== RUN|--- |PASS|FAIL|ok|panic|\s+\S+_test.go)' | sed -E 's/^--- PASS: /  PASS  /; s/^--- FAIL: /  FAIL  /; s/^--- SKIP: /  SKIP  /' | grep -v '^=== RUN'; exit \${PIPESTATUS[0]}"
 }
 # VM suites
 kvm_note() { [ -e /dev/kvm ] || echo "  ----  no /dev/kvm here: QEMU emulates, expect this to take several times longer"; }
@@ -463,6 +465,7 @@ s_mpls() {
     *) bash lab/mpls/run.sh ${keep:+--keep} --backend "${2:-linux}" ;;
   esac
 }
+s_languard-vm() { kvm_note; bash lab/languard/vm.sh ${keep:+--keep}; }
 s_rstp() { kvm_note; vm_images "$1" || return 2; run_each "bash lab/rstp/run.sh" "bash lab/rstp/run-pair.sh"; }
 s_fwaccel-vm() { kvm_note; bash lab/fwaccel/vm.sh ${keep:+--keep}; }
 s_bench-vm() { kvm_note; run_each "bash lab/mpls/run.sh --bench" "bash lab/fwaccel/vm.sh --bench"; echo "  ----  virtual machine throughput: compare runs on this machine only, never with hardware"; }

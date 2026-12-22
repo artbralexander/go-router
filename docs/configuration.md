@@ -3716,6 +3716,30 @@ shutdown|restrict|protect|mac-address H.H.H]` (see
 `ip igmp snooping querier`, `spanning-tree ...`,
 `mac address-table ...`, `lldp run|timer|holdtime`, `no lldp transmit|receive`.
 
+Protection against rogue hosts on switch and bridge-group ports, described in
+[lan-guard.md](lan-guard.md): `ip dhcp snooping [vlan|bridge LIST]`,
+`ip dhcp snooping information option allow-untrusted`, `no ip dhcp snooping verify mac-address`,
+`ip arp inspection vlan|bridge LIST`, `ip arp inspection validate [src-mac] [dst-mac] [ip [allow zeros]]`,
+`ip arp inspection filter NAME vlan|bridge LIST [static]`, `arp access-list NAME`,
+`ip source binding H.H.H vlan|bridge N A.B.C.D interface IF`,
+`ipv6 neighbor binding vlan|bridge N X:X::X interface IF H.H.H`, the policies
+`ipv6 nd raguard|dhcp guard|nd inspection|source-guard policy NAME`, `vlan configuration LIST`
+and `first-hop-security monitor [vlan|bridge LIST]`; on interfaces `ip dhcp snooping trust`,
+`ip dhcp snooping limit rate N`, `ip arp inspection trust`,
+`ip arp inspection limit rate N [burst interval S]`, `ip verify source [port-security|mac-check]` and
+`ipv6 nd raguard|dhcp guard|nd inspection|source-guard [attach-policy NAME]`:
+
+```
+ip dhcp snooping
+ip dhcp snooping vlan 10
+ip arp inspection vlan 10
+interface eth1
+ ip dhcp snooping trust
+ ip arp inspection trust
+interface eth2
+ ip verify source port-security
+```
+
 A static active-backup channel with ARP monitoring:
 
 ```

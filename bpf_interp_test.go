@@ -90,6 +90,7 @@ type bpfVM struct {
 	// fib answers bpf_fib_lookup: it fills the 64-byte parameters in place and
 	// returns the result code
 	fib func(params []byte, flags int64) int64
+	now uint64 // bpf_ktime_get_ns
 }
 
 // vmRun is one packet for runProg.
@@ -385,7 +386,10 @@ func (vm *bpfVM) runProg(code []byte, in vmRun) (vmResult, error) {
 					r[0] = v
 				}
 				switch i.imm {
-				case fnMapLookup:
+				case fnMapLookup, fnMapUpdate:
+				case fnKtimeGetNS:
+					clobber(vmVal{n: vm.now})
+					continue
 				case fnFibLookup:
 					p := r[2]
 					if p.mem == nil || p.off < 0 || p.off+64 > int64(len(p.mem.b)) || r[3].n != 64 {
@@ -490,6 +494,15 @@ func (vm *bpfVM) runProg(code []byte, in vmRun) (vmResult, error) {
 				kp := r[2]
 				if kp.mem == nil || kp.off < 0 || kp.off+int64(m.key) > int64(len(kp.mem.b)) {
 					return res, fmt.Errorf("pc %d: bad key pointer", pc)
+				}
+				if i.imm == fnMapUpdate {
+					vp := r[3]
+					if m.hash == nil || vp.mem == nil || vp.off < 0 || vp.off+int64(m.val) > int64(len(vp.mem.b)) {
+						return res, fmt.Errorf("pc %d: bad map update", pc)
+					}
+					m.hash[string(kp.mem.b[kp.off:kp.off+int64(m.key)])] = bytes.Clone(vp.mem.b[vp.off : vp.off+int64(m.val)])
+					clobber(vmVal{})
+					continue
 				}
 				v := m.lookup(kp.mem.b[kp.off : kp.off+int64(m.key)])
 				for j := 1; j <= 5; j++ {

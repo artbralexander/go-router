@@ -14,3 +14,4 @@ lab/fwaccel/probe.bin
 /lab/addrlist/listd
 # test results and failure diagnostics (lab/test.sh, lab/lib.sh)
 lab/out/
+/lab/languard/attack.bin

@@ -299,3 +299,6 @@ func nptAttached() []string         { return nil }
 
 func (f *udpForwarder) Run(ctx context.Context) error { return errNotLinux } // udp_forward.go
 func sflowOpen(string, int, int) (sflowSource, error) { return nil, errNotLinux }
+
+func openGuardBackend() (guardBackend, error) { return nil, errNotLinux } // languard_linux.go
+func guardCleanupStale()                      {}
