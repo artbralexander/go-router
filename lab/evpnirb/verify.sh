@@ -164,6 +164,10 @@ section routes "host routes and routing between the VNIs" && {
     wait_for 40 "$n to 192.168.$s" ping4 $n "192.168.$s"
     wait_for 40 "$n to 2001:db8:${s%.*}::${s#*.}" ping6 $n "2001:db8:${s%.*}::${s#*.}"
   done
+  # f3's bridge floods what is for the gateway MAC into the tunnels: v1 and v2 must not route it
+  once() { x "$1" ping -c5 -i0.2 -W1 "$2" | tee /dev/stderr | none "duplicate" && x "$1" ping -c5 -i0.2 -W1 "$2" | look "5 (packets )?received"; }
+  check "h3 to g3, both behind f3: every packet once" once h3 192.168.200.13
+  check "the same for IPv6" once h3 2001:db8:200::13
   wait_for 20 "v1: host route to g3 through the L3VNI" kern v1 "^192.168.200.13 .*via 10.0.0.3 .*onlink" "ip route show vrf red"
   wait_for 20 "v1: host route to g2" kern v1 "^192.168.200.12 .*via 10.0.0.2 .*onlink" "ip route show vrf red"
   wait_for 20 "v1: the same for IPv6" kern v1 "^2001:db8:200::13 " "ip -6 route show vrf red"
@@ -171,7 +175,7 @@ section routes "host routes and routing between the VNIs" && {
   frrhost() { x f3 vtysh -c "show ${3:-ip} route vrf red" | grep -A1 "$1" | look "$2"; }
   wait_for 20 "FRR: host route to h1" frrhost 192.168.100.11/32 10.0.0.1
   wait_for 20 "FRR: host route to g2" frrhost 192.168.200.12/32 10.0.0.2
-  wait_for 20 "FRR: the same for IPv6" frrhost 2001:db8:100::11/128 10.0.0.1 ipv6
+  wait_for 20 "FRR: the same for IPv6" frrhost 2001:db8:100::11/128 "::ffff:a00:1," ipv6
   attrs() { macips f3 | grep -A5 '192.168.100.11\]' | look "$1"; }
   check "FRR: the route of h1 has the route target of the VNI" attrs "RT:65000:10100"
   check "FRR: and of the VRF" attrs "RT:65000:5000"
@@ -209,7 +213,10 @@ section suppression "ARP and ND suppression" && {
   done
   for n in v1 v2; do conf $n "l2vpn evpn" "vni 10100" suppress-arp >/dev/null; done
   wait_for 10 "the bridge port suppresses" kern v1 "neigh_suppress on" "bridge -d link show dev vxlan10100"
+  # a VTEP answers for what it knows: h3 speaks, so that FRR has its addresses (it forgets idle ones)
+  x h3 ping -c1 -W1 192.168.100.1 >/dev/null; x h3 ping -6 -c1 -W1 2001:db8:100::1 >/dev/null
   for a in 192.168.100.13 2001:db8:100::13; do
+    wait_for 20 "v1 knows $a" cache v1 "$a .*remote.*10.0.0.3"
     watchers $a 3 h2 h3; check "on: h1 gets its answer for $a" ask $a; wait "${watching[@]}"
     check "h2 and h3 see no question" unseen 2
   done

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"math/rand"
@@ -288,6 +289,8 @@ func TestEVPNGatewayFilter(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	to := func(mac string, b []byte) []byte { b = bytes.Clone(b); copy(b, hwaddr(mac)); return b }
+	ipFrame := append(append(make([]byte, 12), 0x08, 0x00, 0x45), make([]byte, 60)...)
 	for _, x := range []struct {
 		name string
 		b    []byte
@@ -307,7 +310,12 @@ func TestEVPNGatewayFilter(t *testing.T) {
 		{"advertisement of a host", ndFrame(136, host, "2001:db8::5", "2001:db8::5"), true},
 		{"router advertisement of the gateway", ndFrame(134, gw, "fe80::5eff:fe00:1", "::"), false},
 		{"router advertisement of another router", ndFrame(134, host, "fe80::9", "::"), true},
-		{"echo request to the gateway", ndFrame(128, host, "2001:db8::5", "2001:db8::1"), true},
+		{"echo request to the gateway", to(gw, ndFrame(128, host, "2001:db8::5", "2001:db8::1")), false},
+		{"echo request to a host", to(host, ndFrame(128, host, "2001:db8::5", "2001:db8::6")), true},
+		{"IPv4 packet to be routed", to(gw, ipFrame), false},
+		{"IPv4 packet to a host", to(host, ipFrame), true},
+		{"a host answers the gateway of another VTEP", to(gw, arpFrame(2, host, "10.0.0.5", "10.0.0.6")), true},
+		{"the same for IPv6", to(gw, ndFrame(136, host, "2001:db8::5", "2001:db8::5")), true},
 		{"short frame", arpFrame(1, host, "10.0.0.5", "10.0.0.1")[:30], true},
 	} {
 		res, err := (&bpfVM{}).runProg(code, vmRun{frame: x.b, tc: true})

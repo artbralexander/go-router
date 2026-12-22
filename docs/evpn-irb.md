@@ -81,7 +81,9 @@ things prevent it:
 - A tc filter on the VNI's VXLAN device (`bgpr_evpn_gw`, priority 8, both directions) drops
   ARP and ND messages that ask for a gateway address or answer for it, and router
   advertisements from the gateway MAC. A host hears its own VTEP's gateway only, once.
-  The gateways' own questions about hosts pass.
+  The gateways' own questions about hosts pass. It also drops packets addressed to the
+  gateway MAC: each VTEP routes for its own hosts, and a VTEP whose bridge floods such
+  packets (FRR on a VLAN-aware Linux bridge does) would have them delivered twice.
 - The VXLAN port does not learn MACs, so the gateway MAC never seems to move.
 - IPv6 duplicate address detection is off on the interface. The original settings return
   with the mode.
@@ -186,6 +188,18 @@ address, for monitoring for example.
   `ipv6`); raise it with `sysctl` for more hosts. The log then says `neighbour table overflow` in
   the kernel's messages.
 - **128 gateway addresses** per VNI at most.
+
+## With FRR 10.2.1 VTEPs
+
+Two faults in FRR 10.2.1 show as soon as another VTEP, of any make, sends it host routes. Both have a
+line that avoids them:
+
+- **bgpd crashes** on a host route whose host is on an Ethernet segment (a null pointer in
+  `bgp_evpn_path_nh_add`, corrected in FRR's current source), as soon as the VTEP has the VRF,
+  and again after each restart. Set `no use-es-l3nhg` under `address-family l2vpn evpn`.
+- **A host that moves to the FRR VTEP is not advertised by it**: with `bgp deterministic-med` (on
+  with `frr defaults datacenter`) the old remote route wins over the new local one despite the lower sequence number, and
+  traffic keeps going to the old VTEP. Set `no bgp deterministic-med` in `router bgp`.
 
 ## With the VPP dataplane
 

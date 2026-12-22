@@ -11,6 +11,9 @@ router bgp 65003
  bgp router-id 10.0.0.3
  no bgp ebgp-requires-policy
  no bgp default ipv4-unicast
+ ! with it, 10.2.1 drops a local MAC in favor of the remote route it moved away from
+ no bgp deterministic-med
+ bgp bestpath as-path multipath-relax
  neighbor 10.100.3.1 remote-as 65100
  neighbor 10.100.3.1 timers 3 9
  neighbor 10.100.3.1 timers connect 2
@@ -21,6 +24,8 @@ router bgp 65003
  address-family l2vpn evpn
   neighbor 10.100.3.1 activate
   advertise-all-vni
+  ! with it, 10.2.1 crashes on a host route of an Ethernet segment (fixed later)
+  no use-es-l3nhg
   vni 10100
    route-target import 65000:10100
    route-target export 65000:10100
@@ -36,6 +41,8 @@ router bgp 65003
  exit-address-family
 router bgp 65003 vrf red
  bgp router-id 10.0.0.3
+ no bgp deterministic-med
+ bgp bestpath as-path multipath-relax
  no bgp ebgp-requires-policy
  address-family ipv4 unicast
   redistribute connected

@@ -98,7 +98,9 @@ var zeroHW = make(net.HardwareAddr, 6)
 //
 //   - ARP and neighbor discovery messages that ask for a gateway address or answer for
 //     it: every VTEP has the gateway, and a host must hear its own only once;
-//   - router advertisements sent from the gateway MAC, for the same reason.
+//   - router advertisements sent from the gateway MAC, for the same reason;
+//   - packets for the gateway MAC: a VTEP routes for its own hosts, and a bridge that does
+//     not know the MAC as its own (FRR's with VLANs) floods what it also routes.
 //
 // The gateways' questions about hosts pass: a silent host may be on any VTEP.
 
@@ -116,6 +118,7 @@ func gwFilterProgram(mac net.HardwareAddr, addrs []netip.Addr) (*bpfAsm, error) 
 	const (
 		buf = -80 // the frame from its source address on: offset 6
 		at  = buf - 6
+		dst = buf - 8 // the destination address, on its own
 	)
 	load := func(n int32) {
 		a.movX(r1, r6)
@@ -139,6 +142,7 @@ func gwFilterProgram(mac net.HardwareAddr, addrs []netip.Addr) (*bpfAsm, error) 
 	load(42 - 6)
 	a.ldx(bpfH, r7, rFP, at+12)
 	a.jK(bpfJEQ, r7, b16(0x86dd), "v6")
+	a.jK(bpfJEQ, r7, b16(0x0800), "routed")
 	a.jK(bpfJNE, r7, b16(0x0806), "pass")
 	a.ldx(bpfH, r8, rFP, at+20) // operation
 	for _, x := range addrs {
@@ -158,12 +162,12 @@ func gwFilterProgram(mac net.HardwareAddr, addrs []netip.Addr) (*bpfAsm, error) 
 
 	a.label("v6")
 	a.ldx(bpfB, r7, rFP, at+20)
-	a.jK(bpfJNE, r7, 58, "pass")
+	a.jK(bpfJNE, r7, 58, "routed")
 	load(78 - 6)
 	a.ldx(bpfB, r7, rFP, at+54)
 	a.jK(bpfJEQ, r7, 134, "ra")
 	a.jK(bpfJEQ, r7, 135, "nd")
-	a.jK(bpfJNE, r7, 136, "pass")
+	a.jK(bpfJNE, r7, 136, "routed")
 	a.label("nd")
 	for _, x := range addrs {
 		if !x.Is6() {
@@ -177,6 +181,17 @@ func gwFilterProgram(mac net.HardwareAddr, addrs []netip.Addr) (*bpfAsm, error) 
 	a.ja("pass")
 	a.label("ra")
 	unless(6, mac, "pass")
+	a.ja("drop")
+
+	a.label("routed")
+	a.movX(r1, r6)
+	a.movK(r2, 0)
+	a.movX(r3, rFP)
+	a.addK(r3, dst)
+	a.movK(r4, 6)
+	a.call(fnSkbLoadBytes)
+	a.jK(bpfJNE, r0, 0, "pass")
+	unless(dst-at, mac, "pass")
 	a.label("drop")
 	a.movK(r0, tcActShot)
 	a.exit()
