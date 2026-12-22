@@ -68,13 +68,18 @@ func neighborPolicy(n NeighborConfig) NeighborConfig {
 // the neighbor: they are applied by sending the Adj-RIB-Out again (soft out), with
 // no route refresh and no session reset.
 func neighborOutOnly(dst, src NeighborConfig) NeighborConfig {
-	dst.NextHopSelf, dst.NextHopSelfAll, dst.NextHopUnchanged = src.NextHopSelf, src.NextHopSelfAll, src.NextHopUnchanged
-	dst.ASOverride, dst.RemovePrivateAS = src.ASOverride, src.RemovePrivateAS
+	setOutOnly(&dst, src)
 	return dst
 }
 
+func setOutOnly(dst *NeighborConfig, src NeighborConfig) {
+	dst.NextHopSelf, dst.NextHopSelfAll, dst.NextHopUnchanged = src.NextHopSelf, src.NextHopSelfAll, src.NextHopUnchanged
+	dst.ASOverride, dst.RemovePrivateAS = src.ASOverride, src.RemovePrivateAS
+}
+
 // setPeerPolicy copies a neighbor's policy settings (those neighborPolicy clears)
-// into the running peer's configuration. Caller holds p.mu.
+// into the running peer's configuration, and writes nothing else: the session reads its
+// timers and other settings without a lock. Caller holds p.mu.
 func setPeerPolicy(c *NeighborConfig, n NeighborConfig) {
 	c.RouteMapIn, c.RouteMapOut, c.PrefixListIn, c.PrefixListOut = n.RouteMapIn, n.RouteMapOut, n.PrefixListIn, n.PrefixListOut
 	c.FilterListIn, c.FilterListOut = n.FilterListIn, n.FilterListOut
@@ -82,7 +87,7 @@ func setPeerPolicy(c *NeighborConfig, n NeighborConfig) {
 	c.NoSendCommunity, c.Weight = n.NoSendCommunity, n.Weight
 	c.SoftReconfigIn = n.SoftReconfigIn
 	c.AdvertiseMap, c.ConditionMap, c.ConditionType = n.AdvertiseMap, n.ConditionMap, n.ConditionType
-	*c = neighborOutOnly(*c, n)
+	setOutOnly(c, n)
 }
 
 func effectiveNeighbors(c *BGPConfig) map[netip.Addr]NeighborConfig {

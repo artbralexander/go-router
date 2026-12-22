@@ -21,6 +21,15 @@ notup() { ! up "$@"; }
 since() { cli "show bgp neighbors $1" | sed -n 's/.*Established, up for //p'; }
 export -f go cli vty up notup since
 docker compose up -d --force-recreate >/dev/null 2>&1
+# Docker drops IPv6 between containers of these IPv4-only networks once another lab has
+# made it filter IPv6 (bridge-nf-call-ip6tables): no advertisement would arrive.
+heard=
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+	ll=$(docker exec bun-go2 ip -6 -o addr show dev eth0 scope link 2>/dev/null | awk '{print $4}' | cut -d/ -f1)
+	[ -n "$ll" ] && docker exec bun-go ping -6 -c 1 -W 1 "$ll%eth4" >/dev/null 2>&1 && { heard=1; break; }
+	sleep 2
+done
+[ -n "$heard" ] || { echo "PRECONDITION: no IPv6 between the lab's containers. Run this lab in a daemon of its own, or set net.bridge.bridge-nf-call-ip6tables=0 in the daemon's container." >&2; exit 2; }
 
 echo "== the links have no addresses =="
 check "go: only link-local addresses on eth0 to eth4" sh -c '! docker exec bun-go ip -o addr show | grep -E " eth[0-4] " | grep -v "inet6 fe80::"'
