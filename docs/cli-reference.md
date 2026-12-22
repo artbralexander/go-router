@@ -224,7 +224,7 @@ See [multi-wan.md](multi-wan.md), [vrrp.md](vrrp.md) and [hsrp.md](hsrp.md).
 | `show vrrp interface WORD` | The groups of one interface, in detail |
 | `show vrrp interface WORD brief` | The same, one line per group |
 | `show vrrp vrf NAME [brief\|detail]` | The groups in a VRF |
-| `show standby [all]` | Every HSRP group in detail ([hsrp.md](hsrp.md)): `show standby all` is the same |
+| `show standby`, `show standby all` | Every HSRP group in detail ([hsrp.md](hsrp.md)) |
 | `show standby brief` | One line per HSRP group: interface, group, priority, preemption (`P`), state, active and standby router, virtual address |
 | `show standby WORD`, `show standby WORD brief` | The HSRP groups of one interface |
 | `show standby WORD <0-4095>`, `show standby WORD <0-4095> brief` | One HSRP group |
