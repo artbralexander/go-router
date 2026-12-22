@@ -106,3 +106,136 @@ func TestNFTSetKernelLarge(t *testing.T) {
 	apply("2% changed, as a difference", nftSetOp{Del: gone, Add: added})
 	apply("replace everything", nftSetOp{Flush: true, Add: cur})
 }
+
+// The whole path in a kernel: rulesets of the compiler, reloaded while they hold a list.
+func TestListSetsKernel(t *testing.T) {
+	needNft(t)
+	c, err := parseIOS(`router-id 192.0.2.2
+address-list T1
+object-group network G
+ host 203.0.113.1
+ address-list T1
+object-group dynamic SEEN
+ip nat service ftp
+ip access-list extended WAN-IN
+ deny ip object-group G any
+ permit tcp any any eq 22 add-to-group SEEN
+ permit tcp any any eq 25 connection-limit 5 per-source
+ permit ip any any
+ip access-list extended NATLIST
+ permit ip object-group G any
+interface eth0
+ ip address 10.1.0.1/24
+ ip nat inside
+interface eth1
+ ip address 192.0.2.2/24
+ ip nat outside
+ ip access-group WAN-IN in
+ip nat inside source list NATLIST interface eth1 overload
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = runNft(clearFirewallScript) })
+	n, _ := strconv.Atoi(os.Getenv("NFTSET_N"))
+	if n == 0 {
+		n = 20000
+	}
+	r := rand.New(rand.NewPCG(1, 2))
+	set := func(ss []ipSpan) {
+		addrLists.change(func(m map[string]*ipSet) { m["T1"] = &ipSet{v4: ss, v6: testSpans(t, true, "2001:db8::/32")} })
+	}
+	t.Cleanup(func() { addrLists.change(func(m map[string]*ipSet) { delete(m, "T1") }) })
+	set(randomSpans(n, r))
+	load := func(what string) {
+		t.Helper()
+		start := time.Now()
+		if err := loadFirewall(c); err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+		t.Logf("%-32s %s", what, time.Since(start).Round(time.Millisecond))
+	}
+	handle := func(table string) (h int) {
+		t.Helper()
+		data, err := listSets.b.json("list", "sets")
+		if err != nil {
+			t.Fatal(err)
+		}
+		objs, err := parseNftObjects(data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return setHandle(objs, &kernelListSet{family: strings.Fields(table)[0], table: strings.Fields(table)[1], name: "og4_G"})
+	}
+	has := func(table, addr string) bool {
+		f := strings.Fields(table)
+		return exec.Command("nft", "get", "element", f[0], f[1], "og4_G", "{ "+addr+" }").Run() == nil
+	}
+	tables := []string{"inet bgprouter", "ip bgprouter_nat"}
+	load("first load")
+	first := map[string]int{}
+	for _, tb := range tables {
+		first[tb] = handle(tb)
+		if first[tb] == 0 || !has(tb, "203.0.113.1") {
+			t.Fatalf("%s: set %d", tb, first[tb])
+		}
+	}
+	if err := exec.Command("nft", "add", "element", "inet", "bgprouter", "og4_SEEN", "{ 192.0.2.77 }").Run(); err != nil {
+		t.Error(err)
+	}
+	for range 3 {
+		load("reload")
+	}
+	for _, tb := range tables {
+		if h := handle(tb); h != first[tb] {
+			t.Errorf("%s: the set was written again (%d, was %d)", tb, h, first[tb])
+		}
+	}
+	if err := exec.Command("nft", "get", "element", "inet", "bgprouter", "og4_SEEN", "{ 192.0.2.77 }").Run(); err != nil {
+		t.Error("the learned member of a dynamic group was lost: ", err)
+	}
+	if out, err := exec.Command("nft", "-t", "list", "table", "inet", "bgprouter").Output(); err != nil || strings.Count(string(out), "chain input {") != 1 ||
+		!strings.Contains(string(out), "ip saddr @og4_G") {
+		t.Errorf("%v\n%s", err, out)
+	}
+	set(append(testSpans(t, false, "0.0.0.0/8"), addrLists.get("T1").v4[1:]...))
+	start := time.Now()
+	listSetsChanged("T1")
+	t.Logf("%-32s %s", "one range changed", time.Since(start).Round(time.Millisecond))
+	for _, tb := range tables {
+		if !has(tb, "0.1.2.3") || !has(tb, "203.0.113.1") {
+			t.Errorf("%s: the change is missing", tb)
+		}
+	}
+	start = time.Now()
+	fwCounters.read()
+	t.Logf("%-32s %s", "read the counters", time.Since(start).Round(time.Millisecond))
+
+	// a new process finds the sets of the old one
+	listSets.sets = map[string]*kernelListSet{}
+	load("reload by a new process")
+	if h := handle("inet bgprouter"); h != first["inet bgprouter"] || !has("inet bgprouter", "0.1.2.3") {
+		t.Errorf("set %d, was %d", h, first["inet bgprouter"])
+	}
+	// the group loses its list and gets it back
+	entries := c.ObjectGroups[0].Entries
+	c.ObjectGroups[0].Entries = entries[:1]
+	if err := bindObjectGroups(c); err != nil {
+		t.Fatal(err)
+	}
+	load("without the list")
+	if has("inet bgprouter", "0.1.2.3") || !has("inet bgprouter", "203.0.113.1") || listSets.active() {
+		t.Error("the list is still there")
+	}
+	c.ObjectGroups[0].Entries = entries
+	if err := bindObjectGroups(c); err != nil {
+		t.Fatal(err)
+	}
+	load("with the list again")
+	if !has("inet bgprouter", "0.1.2.3") || !has("inet bgprouter", "203.0.113.1") {
+		t.Error("the list is missing")
+	}
+	if err := runNft(clearFirewallScript); err != nil || listSets.active() {
+		t.Errorf("removal: %v", err)
+	}
+}
