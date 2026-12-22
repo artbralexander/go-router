@@ -213,11 +213,14 @@ func cliTree() *cliNode {
 			param(pfx, "Exact prefix").do(func(c *cliCtx, a []string) error { return c.showRouteDetail(fam, a[0]) }),
 			kw("summary", "Summary of all routes").do(func(c *cliCtx, _ []string) error { return c.showRouteSummary(fam) }),
 		}
-		for _, p := range []string{"connected", "static", "bgp", "ospf", "isis", "dhcp", "pppoe"} {
+		for _, p := range []string{"connected", "static", "bgp", "ospf", "isis", "rip", "dhcp", "pppoe"} {
 			p := p
 			proto := p
 			if fam == "ipv6" && p == "ospf" {
 				proto = "ospf6"
+			}
+			if fam == "ipv6" && p == "rip" {
+				proto = "ripng"
 			}
 			out = append(out, kw(p, strings.ToUpper(p[:1])+p[1:]+" routes").do(func(c *cliCtx, _ []string) error { return c.showRoutes(fam, proto) }))
 		}
@@ -365,6 +368,9 @@ func cliTree() *cliNode {
 					return kw("", "", append(bgpFamily("ipv4-unicast"), neighbors("ipv4-unicast"))...).do(func(c *cliCtx, _ []string) error { return c.showBGP("ipv4-unicast", "") })
 				}))...).
 					do(func(c *cliCtx, _ []string) error { return c.showBGP("ipv4-unicast", "") }),
+				kw("rip", "RIP information", append(ripShowNodes(false), vrfNode(func() *cliNode { // rip_status.go
+					return kw("", "", ripShowNodes(false)...).do(func(c *cliCtx, _ []string) error { return c.showRIPSummary(false) })
+				}))...).do(func(c *cliCtx, _ []string) error { return c.showRIPSummary(false) }),
 				kw("ospf", "OSPF information", append(ospfShowNodes(), vrfNode(func() *cliNode { // instances in VRFs (igp_vrf.go)
 					return kw("", "", ospfShowNodes()...).do(func(c *cliCtx, _ []string) error { return c.showOSPF() })
 				}))...).do(func(c *cliCtx, _ []string) error { return c.showOSPF() }),
@@ -398,6 +404,9 @@ func cliTree() *cliNode {
 				kw("route", "IPv6 routing table", append(routeCmds("ipv6"), vrfNode(func() *cliNode {
 					return kw("", "", routeCmds("ipv6")...).do(func(c *cliCtx, _ []string) error { return c.showRoutes("ipv6", "") })
 				}))...).do(func(c *cliCtx, _ []string) error { return c.showRoutes("ipv6", "") }),
+				kw("rip", "RIPng information", append(ripShowNodes(true), vrfNode(func() *cliNode { // rip_status.go
+					return kw("", "", ripShowNodes(true)...).do(func(c *cliCtx, _ []string) error { return c.showRIPSummary(true) })
+				}))...).do(func(c *cliCtx, _ []string) error { return c.showRIPSummary(true) }),
 				kw("ospf", "OSPFv3 information", append(ospf6ShowNodes(), vrfNode(func() *cliNode {
 					return kw("", "", ospf6ShowNodes()...).do(func(c *cliCtx, _ []string) error { return c.showOSPF6() })
 				}))...).do(func(c *cliCtx, _ []string) error { return c.showOSPF6() }),

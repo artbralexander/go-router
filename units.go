@@ -788,8 +788,11 @@ func (r *Router) units(old, target *Config) []*unit {
 	add(r.ospfUnit())
 	add(r.ospf6Unit())
 	add(r.isisUnit())
+	for _, u := range r.ripUnits("") { // rip_config.go
+		add(u)
+	}
 	for _, name := range vrfNames { // IGP instances in VRFs (igp_vrf.go)
-		for _, u := range r.vrfIGPUnits(name) {
+		for _, u := range append(r.vrfIGPUnits(name), r.ripUnits(name)...) {
 			add(u)
 		}
 	}

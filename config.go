@@ -30,10 +30,14 @@ type Config struct {
 	OSPF          *OSPFConfig  `json:"ospf"`
 	ISIS          *ISISConfig  `json:"isis"`
 	OSPF6         *OSPF6Config `json:"ospf6,omitempty"`
-	BFD           *BFDConfig   `json:"bfd,omitempty"`
-	PIM           *PIMConfig   `json:"pim,omitempty"`
-	EVPN          *EVPNConfig  `json:"evpn"`
-	MPLS          *MPLSConfig  `json:"mpls,omitempty"`
+	// RIP and RIPng, and the interface commands of the distance vector protocols (rip_config.go)
+	RIP           *RIPConfig     `json:"rip,omitempty"`
+	RIPng         *RIPConfig     `json:"ripng,omitempty"`
+	RoutingIfaces []RoutingIface `json:"routing_interfaces,omitempty"`
+	BFD           *BFDConfig     `json:"bfd,omitempty"`
+	PIM           *PIMConfig     `json:"pim,omitempty"`
+	EVPN          *EVPNConfig    `json:"evpn"`
+	MPLS          *MPLSConfig    `json:"mpls,omitempty"`
 	// MPLSBGPForwarding lists the interfaces with "mpls bgp forwarding": they
 	// accept labelled packets for BGP's labels without LDP. Interfaces toward
 	// directly connected BGP neighbors in a VPN family or with send-label get it
@@ -702,6 +706,9 @@ func parseConfig(data []byte) (*Config, error) {
 		return nil, err
 	}
 	if err := c.validateISIS(); err != nil {
+		return nil, err
+	}
+	if err := c.validateRIP(); err != nil { // rip_config.go
 		return nil, err
 	}
 	if err := c.validateServices(); err != nil {

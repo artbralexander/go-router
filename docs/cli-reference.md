@@ -482,6 +482,13 @@ See [multi-wan.md](multi-wan.md) and [vrrp.md](vrrp.md).
 
 | Command | Shows |
 |---|---|
+| `show ip rip`, `show ip rip vrf NAME` | RIP state: timers, next update, versions per interface, gateways (`/api/rip`, `?vrf=NAME`) |
+| `show ip rip database`, `show ip rip vrf NAME database` | Every prefix RIP knows: connected, redistributed, learned with hop count, next hop and age, or held down |
+| `show ip rip neighbors`, `show ip rip vrf NAME neighbors` | Routers heard from: version, distance, last update, bad packets and routes |
+| `show ip rip interface`, `show ip rip vrf NAME interface` | Interfaces in RIP: versions, authentication, split horizon, updates received, sent and ignored |
+| `show ipv6 rip`, `show ipv6 rip vrf NAME` | RIPng state (`/api/ripng`, `?vrf=NAME`); `database`, `neighbors` and `interface` as for RIP |
+| `show ipv6 rip database`, `show ipv6 rip neighbors`, `show ipv6 rip interface` | RIPng prefixes, neighbors and interfaces, also with `vrf NAME` |
+| `show ip route rip`, `show ipv6 route rip` | Routes from RIP and RIPng |
 | `show ip ospf` | OSPF information, including graceful restart (configured, in progress, last restart, neighbors helped) |
 | `show key chain` | Key chains: each key's algorithm, whether it has a key string, its send and accept lifetimes, whether they hold now, and the key a protocol sends with (`(sending)`); never the key strings |
 | `show key chain WORD` | One key chain |

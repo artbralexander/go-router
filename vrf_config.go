@@ -27,6 +27,8 @@ type VRFConfig struct {
 	OSPF  *OSPFConfig  `json:"ospf,omitempty"`
 	OSPF6 *OSPF6Config `json:"ospf6,omitempty"`
 	ISIS  *ISISConfig  `json:"isis,omitempty"`
+	RIP   *RIPConfig   `json:"rip,omitempty"` // rip_config.go
+	RIPng *RIPConfig   `json:"ripng,omitempty"`
 }
 
 // VRFBGPConfig is "address-family ipv4|ipv6 vrf NAME" under router bgp.
@@ -192,8 +194,8 @@ func (c *Config) validateVRFs() error {
 				}
 			}
 			for _, r := range b.Redistribute {
-				if !contains([]string{"connected", "static", "ospf", "ospf6", "isis"}, r) {
-					return fmt.Errorf("vrf %s: can redistribute connected, static, ospf, ospf6 or isis, not %q", v.Name, r)
+				if !contains([]string{"connected", "static", "ospf", "ospf6", "isis", "rip", "ripng"}, r) {
+					return fmt.Errorf("vrf %s: can redistribute connected, static, ospf, ospf6, isis, rip or ripng, not %q", v.Name, r)
 				}
 			}
 			if err := c.checkInterfaceNeighbors(v.Name, b.Neighbors); err != nil { // bgp_unnum.go

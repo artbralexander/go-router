@@ -48,7 +48,7 @@ unchanged. The change that finishes a feature updates its row here.
 
 | Feature | IOS | Status |
 |---|---|---|
-| RIPv2 and RIPng | `router rip`, `ipv6 router rip` | wave 1 |
+| RIPv2 and RIPng ([rip.md](rip.md)); not RFC 2091 demand circuits | `router rip`, `ipv6 router rip` | testing |
 | EIGRP (RFC 7868), classic and named mode | `router eigrp` | wave 1 |
 | Remaining OSPFv3 options: `summary-prefix`, `default-metric`, `distribute-list`, virtual links in address families, timers | `router ospfv3` | wave 1 |
 | Remaining OSPFv2 options: prefix suppression, ABR types, RFC 1583 preference, DSCP | `router ospf` | wave 1 |

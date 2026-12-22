@@ -101,6 +101,7 @@ type iosB struct {
 	pwClass string // current "pseudowire-class"
 	l2vfi   string // current "l2vpn vfi context"
 	bdomain int    // current "bridge-domain"
+	dv      iosDV  // RIP: current address family and process (ios_rip.go)
 
 	fwst     fwParseState // firewall: object groups, zones, policies (ios_objgroup.go)
 	rtg      iosRouting   // routing area: current "ip sla" and "track" (ios_track.go)
@@ -423,7 +424,7 @@ func appendUnique(list []string, v string) []string {
 	return append(list, v)
 }
 
-var redistProtos = []string{"connected", "static", "bgp", "ospf", "ospf6", "isis", "dhcp"}
+var redistProtos = []string{"connected", "static", "bgp", "ospf", "ospf6", "isis", "rip", "ripng", "dhcp"}
 
 func redistNodes(self string, f func(b *iosB, proto string)) []*cliNode {
 	var out []*cliNode
@@ -1526,7 +1527,9 @@ func buildIOSGrammar() map[string]*cliNode {
 			}).many(),
 			vrfRedistIGP("ospf", "OSPF routes of the VRF's instance"), // igp_vrf.go
 			vrfRedistIGP("ospf6", "OSPFv3 routes of the VRF's instance"),
-			vrfRedistIGP("isis", "IS-IS routes of the VRF's instance")))
+			vrfRedistIGP("isis", "IS-IS routes of the VRF's instance"),
+			vrfRedistIGP("rip", "RIP routes of the VRF's instance"),
+			vrfRedistIGP("ripng", "RIPng routes of the VRF's instance")))
 	g[modeBGPVRF].children = append(g[modeBGPVRF].children, networkNodes()...)
 
 	// ---- vrf definition
@@ -1937,6 +1940,7 @@ func buildIOSGrammar() map[string]*cliNode {
 	addLANGuardGrammar(g)    // layer 2: DHCP snooping, ARP inspection, IPv6 guards (ios_languard.go)
 	addBGPTemplateGrammar(g) // peer templates, after every neighbor command (bgp_template.go)
 	addLLGRGrammar(g)        // bgp long-lived-graceful-restart (bgp_llgr.go)
+	addRIPGrammar(g)         // router rip, ipv6 router rip (ios_rip.go)
 	return g
 }
 
@@ -2173,6 +2177,9 @@ func iosToConfig(text string) (*Config, error) {
 			}
 			if n.mode == modeBGPAF || n.mode == modeBGPVRF {
 				b.bgpAF, b.bgpVRF = "", ""
+			}
+			if n.mode == modeRIPVRF {
+				b.dv.ripVRF = "" // back in "router rip"
 			}
 		}
 		return nil
@@ -2644,6 +2651,11 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 			}
 		}
 	}
+	for i := range c.RoutingIfaces { // RIP (ios_rip.go)
+		for _, ln := range routingIfaceLines(&c.RoutingIfaces[i]) {
+			add(c.RoutingIfaces[i].Name, ln)
+		}
+	}
 	if ra := c.RA; ra != nil {
 		for _, r := range ra.Interfaces {
 			ref := ifLabel(r.Name, r.Address)
@@ -3097,6 +3109,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 			sep()
 		}
 	}
+	renderRIP(c, w, sep) // ios_rip.go
 	if pc := c.PIM; pc != nil {
 		w(0, "ip multicast-routing")
 		for _, r := range pc.RPs {

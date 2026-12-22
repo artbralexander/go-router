@@ -19,6 +19,7 @@ and FRR-style `show` output. A Docker lab checks it against FRR.
 | [docs/feature-tracker.md](docs/feature-tracker.md) | What is missing next to Cisco IOS XE, what is being built and what comes next |
 | [docs/igp-parity.md](docs/igp-parity.md) | OSPF, OSPFv3 and IS-IS feature by feature next to FRR: what is there, what is missing |
 | [docs/vrf-vpn.md](docs/vrf-vpn.md) | VRFs, MPLS VPNv4/VPNv6, EVPN type-5 and symmetric IRB |
+| [docs/rip.md](docs/rip.md) | RIPv2, RIPv1 and RIPng: commands, redistribution, timers, authentication |
 | [docs/policy-routing.md](docs/policy-routing.md) | IP SLA probes, track objects and policy-based routing |
 | [docs/multi-wan.md](docs/multi-wan.md) | Several Internet uplinks: health checks, failover, weighted balancing, connection persistence, per-uplink NAT |
 | [docs/vrrp.md](docs/vrrp.md) | VRRPv3 (IPv4 and IPv6): a redundant gateway address, tracking, preemption, sync groups |

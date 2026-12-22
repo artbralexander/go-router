@@ -547,6 +547,16 @@ docker build -t bgplab-gorouter . && bash lab/firewall/verify.sh   # in your pri
 bash lab/firewall/vm.sh                                            # in your private daemon
 ```
 
+## RIP lab
+
+`bash lab/rip/verify.sh` (about 4 minutes, in your private Docker daemon after the lab image
+is built) runs go-router between two FRR routers with ripd and ripngd: `core` in the default
+table with MD5 authentication and BFD, `ce` in VRF `red` with a plain text password. It
+checks routes, metrics and tags in both directions, separation of the tables, traffic,
+withdrawals, filters and summaries changed on the running router, key changes, version 1
+and removal. `KEEP=1` leaves the lab up. RIP's own troubleshooting table is in
+[rip.md](rip.md#troubleshooting).
+
 ## IGP-in-VRF lab
 
 `bash lab/igpvrf/verify.sh` (about 3 minutes, in your private Docker daemon after the lab

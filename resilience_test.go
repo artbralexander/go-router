@@ -130,6 +130,7 @@ func TestRecoverInput(t *testing.T) {
 // parser goes in here, and a valid message for it in wireSeeds (wire_fuzz_test.go).
 func wireParsers() map[string]func([]byte) {
 	return map[string]func([]byte){
+		"rip": func(b []byte) { parseRIP(b) }, "ripng": func(b []byte) { parseRIPng(b) },
 		"bfd": func(b []byte) { parseBFD(b) }, "bgp open": func(b []byte) { decodeOpen(b) },
 		"bgp update":         func(b []byte) { decodeUpdateAP(b, true, nil) },
 		"kernel route event": func(b []byte) { parseKernelEvent(rtmDelRoute, b) },

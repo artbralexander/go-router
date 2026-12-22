@@ -427,6 +427,7 @@ type vrfIGP struct {
 	ospf  *OSPF
 	ospf6 *OSPF6
 	isis  *ISIS
+	dv    dvIGP // RIP (rip_config.go)
 }
 
 func (r *Router) vrfIGPOf(vrf string) *vrfIGP {

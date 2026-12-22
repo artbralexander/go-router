@@ -1402,7 +1402,7 @@ route-map NAME permit|deny SEQ
  set ip next-hop A.B.C.D|peer-address|unchanged | set ipv6 next-hop global X:X::X
  on-match next | on-match goto SEQ        ! "continue [SEQ]" is accepted and shown as on-match
  call NAME
- match source-protocol bgp|connected|static|ospf|ospf6|isis|dhcp|kernel|leak
+ match source-protocol bgp|connected|static|ospf|ospf6|isis|rip|ripng|dhcp|kernel|leak
  match tag N | set tag N | set metric-type type-1|type-2
 ```
 
@@ -2148,7 +2148,7 @@ router isis [TAG] vrf NAME         ! needs its own net
  net 49.0002.0000.0000.0001.00
 router bgp ASN
  address-family ipv4 vrf NAME
-  redistribute ospf | ospf6 | isis ! the VRF's instance's routes
+  redistribute ospf | ospf6 | isis | rip | ripng ! the VRF's instance's routes
 ```
 
 Each VRF can run one instance of each IGP. It runs only on the VRF's interfaces and
@@ -2190,6 +2190,66 @@ Refused in a VRF instance: an interface the configuration puts in another table,
 `mpls ldp sync`, graceful restart's restarting side (`nsf ietf`, `graceful-restart`),
 OSPF virtual links, and an area that is not a dotted quad. See
 [vrf-vpn.md](vrf-vpn.md#igp-instances-in-a-vrf) for how the instances work and their limits.
+
+## RIP and RIPng
+
+[rip.md](rip.md) explains every command, its default and what can go wrong.
+
+```text
+router rip                                   ! RIP for IPv4; nothing runs without a network statement
+ version 2
+ timers basic 30 180 180 240                 ! update, invalid, holddown, flush
+ passive-interface default
+ no passive-interface eth0
+ network 10.0.0.0                            ! the class A network; also 10.1.0.0/16
+ neighbor 10.0.0.9                           ! updates by unicast
+ redistribute static metric 3 route-map RM   ! connected and static need no metric, others do
+ default-information originate route-map RM
+ default-metric 2
+ distance 130
+ distance 90 10.0.0.2 0.0.0.0 10             ! what 10.0.0.2 advertises, of access list 10
+ distribute-list 10 in eth0
+ distribute-list prefix PL out
+ offset-list 10 in 3 eth0
+ maximum-paths 4
+ auto-summary                                ! off unless configured
+ no validate-update-source
+ bfd all-interfaces
+ !
+ address-family ipv4 vrf red                 ! the same commands for the VRF's instance
+  version 2
+  network 10.0.0.0
+!
+ipv6 router rip HOME                         ! RIPng; "ipv6 router rip NAME vrf red" in a VRF
+ timers 30 180 0 120
+ redistribute connected
+ distance 120
+ distribute-list prefix-list P6 in eth0
+ poison-reverse
+ no split-horizon
+!
+interface eth0
+ ip rip send version 2
+ ip rip receive version 1 2
+ ip rip v2-broadcast
+ ip rip authentication mode md5              ! or text, the default
+ ip rip authentication key-chain RIPKEY
+ ip rip split-horizon poisoned-reverse
+ no ip split-horizon
+ ip summary-address rip 10.4.0.0 255.252.0.0
+ ip rip bfd                                  ! or: ip rip bfd disable
+ ipv6 rip HOME enable                        ! starts the process by itself
+ ipv6 rip HOME metric-offset 3
+ ipv6 rip HOME summary-address 2001:db8::/32
+ ipv6 rip HOME default-information originate metric 4   ! or: only
+```
+
+JSON: `rip` and `ripng` at the top level and in `vrfs[]`, with `version`, `networks`,
+`passive_interface_default`, `passive_interfaces`, `no_passive_interfaces`, `neighbors`,
+`redistribute`, `redistribute_options`, `default_information`, `default_metric`, `distance`,
+`distances`, `distribute_lists`, `offset_lists`, `timers`, `maximum_paths`, `auto_summary`,
+`no_validate_update_source`, `bfd`, `name`, `poison_reverse` and `no_split_horizon`; the
+interface commands are in `routing_interfaces[]` (`name`, `rip`, `ripng`).
 
 ## OSPFv3
 

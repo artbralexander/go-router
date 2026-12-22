@@ -22,6 +22,7 @@ func pppPDDiscard(netip.Prefix, bool, string) error        { return errNotLinux 
 func listenDHCP6Server(*ifaceInfo) (net.PacketConn, error) { return nil, errNotLinux }
 func claimRoute(*Route, uint32) bool                       { return true }
 func kernelPPPoE() string                                  { return "" }
+func openRIPSocket(*dvIface, bool) (ripConn, error)        { return nil, errNotLinux }
 func killPPPD(int) error                                   { return errNotLinux } // pppoe_server.go
 
 var errNotLinux = errors.New("only supported on Linux")
