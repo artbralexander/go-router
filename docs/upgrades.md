@@ -170,6 +170,24 @@ hop inside another BGP route become usable. To keep such a path out, filter it w
 route-map or prefix-list on the neighbor. To keep a next hop on another way, give it a more
 specific static route (`ip route 192.0.2.254 255.255.255.255 GATEWAY`).
 
+### Addresses of a shut interface
+
+**Changed after 0.3.0.** The router no longer answers for the addresses of an interface
+that is `shutdown`, or of the subinterfaces of a shut port, as on IOS. Before, the IPv4
+address went on answering on the other interfaces. Nothing is translated at load time. If a
+session or a service depends on the address of a shut interface (a loopback with `shutdown`
+used as `update-source`, say), remove the `shutdown` before upgrading. See
+[interfaces](interfaces.md#administrative-state).
+
+### Leaving a VRF
+
+**Changed after 0.3.0.** `no vrf forwarding`, and a rollback that amounts to it, now take
+the interface out of the VRF in the kernel; before, it stayed until the VRF was deleted or
+the system restarted. A configured interface without `vrf forwarding` that is found in one
+of the router's VRFs, because a script put it there for example, is taken out as well: give
+it `vrf forwarding NAME` to keep it. See
+[VRFs](vrf-vpn.md#joining-and-leaving-a-vrf).
+
 ### Neighbor filters per address family
 
 `neighbor X prefix-list|route-map|filter-list NAME in|out` typed inside an

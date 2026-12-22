@@ -30,9 +30,26 @@ interface eth2
 through the interface, the routing protocols see the interface go down (OSPF and IS-IS
 adjacencies drop, BGP sessions over it time out or go down with BFD), and the port stops
 forwarding. The interface keeps its addresses and the rest of its configuration.
+
+**A shut interface's addresses do not answer**, as on IOS. Linux by itself goes on
+accepting traffic for the IPv4 address of a link that is down when it arrives on another
+interface, so while the interface is shut the router removes the `local` routes behind its
+addresses (`ip route show table local`; `table 1001` and so on in a VRF). `ip addr` and
+`show ip interface` still list the addresses. The kernel puts the routes back when the
+link comes up. The same goes for the subinterfaces of a shut port. In consequence:
+
+- a BGP session with `update-source` on a shut interface, a loopback for example, ends by
+  its hold timer and stays down until `no shutdown`; a service told to listen on that
+  address cannot be reached, and cannot start there until the interface is up;
+- an `ip unnumbered` interface has its own copy of the borrowed address and goes on
+  answering for it when the interface it borrows from is shut;
+- a VRRP virtual address is taken over by the other router, as for any link that is down;
+- a link that is down by itself (no cable) still answers for its addresses.
+
 The same holds when the link goes down by itself (a cable pulled, the peer gone): Linux
 would flush the interface's IPv6 addresses and not restore them, so the router sets
-`net.ipv6.conf.IF.keep_addr_on_down` to 1 on every interface it gives an IPv6 address.
+`net.ipv6.conf.IF.keep_addr_on_down` to 1 on every interface it gives an IPv6 address (and
+puts the old value back when the last one is removed).
 `no shutdown` brings it back up. An interface that is not configured `shutdown` is brought
 up by the router only when it changes it: removing `shutdown` sets the link up again, and
 devices the router creates (subinterfaces, bridges, port-channels, loopbacks, tunnels) are
@@ -141,7 +158,10 @@ the advertised prefixes and DNS servers. An interface where the router sends no 
 `ND router advertisements are not sent`. `IPv6 is disabled` means the kernel has
 `net.ipv6.conf.IF.disable_ipv6` set; `IPv6 is not enabled` means the interface has no
 IPv6 address, not even a link-local one (a device that is down, or `addr_gen_mode`
-none). `brief` lists every interface as `NAME [status/protocol]` with its IPv6 addresses
+none). An interface configured with an IPv6 address needs a link-local one (neighbor
+discovery and router advertisements use it). Where `addr_gen_mode` is none, as some network
+managers set it, the kernel makes none and loses one set by hand each time the link goes down;
+the router then adds the address derived from the MAC address itself. `brief` lists every interface as `NAME [status/protocol]` with its IPv6 addresses
 below, `unassigned` when it has none. The view is read from the kernel, which on the VPP
 dataplane holds the linux-cp mirrors of the VPP ports with the same addresses.
 

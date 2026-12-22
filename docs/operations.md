@@ -687,7 +687,16 @@ MSYS_NO_PATHCONV=1 docker run --rm --privileged --network none -v "$(pwd -W)/lab
   --entrypoint sh bgplab-gorouter /lab/interfaces/verify.sh
 ```
 
-Log lines of the interfaces area: `link state changed interface=IF state=up|down flaps=N`
+`lab/interfaces/vrf.sh` (same command with `/lab/interfaces/vrf.sh`, about 6 minutes) moves
+interfaces into, between and out of VRFs, reverts and expires timed changes, deletes a VRF
+under its members, makes the kernel drift, and shuts interfaces. After each step it boots a
+second router with the running configuration in a namespace of its own and compares masters,
+addresses, every routing table, ip rules and interface sysctls. A failure prints the
+difference: `boot` lines are missing here, `here` lines should not be there.
+
+Log lines of the interfaces area: `interface left the VRF if=IF vrf=NAME`, a WARN `cannot
+take the interface out of the VRF` (tried again with the next change), `interface has no
+link-local address and the kernel makes none: adding it`, `link state changed interface=IF state=up|down flaps=N`
 (carrier changes of an administratively up interface), `interface state changed:
 administratively up|down`, and a WARN naming the interface when the kernel or the driver
 refuses `speed`, `duplex`, `negotiation`, `mac-address` or `shutdown` (also shown by
@@ -966,6 +975,9 @@ debug output goes to the logging buffer (`show logging`), not the console.
 | Every CLI line prints `% Command authorization failed.`, or everyone is locked out | Log in as root on the console: root is never subject to AAA. Then end the list with `none` or `local`, or `clear aaa local user lockout all`. Log lines: `aaa: command authorization failed`, `aaa: local user locked out`, `aaa: accounting record lost`. |
 | SSH stops answering after `ip ssh server vrf V` | sshd listens only on VRF V's interfaces now. |
 | `ping` prints `% accepted on the router's local API socket only` | Diagnostics run only from the router's CLI, not over the web listener. |
+| After `no vrf forwarding` or a rollback, connected routes stay in the VRF's table, the global table has no route to a next hop, `ip link show IF` says `master NAME` | Releases up to 0.3.0 never took an interface out of a VRF in the kernel. Upgrade; until then `ip link set IF nomaster` and enter the addresses again. Later releases repair it with the next configuration change; `cannot take the interface out of the VRF` in the log gives the kernel's reason if not. |
+| An address stopped answering, or a BGP session stays down, after `shutdown` of a loopback or another interface | A shut interface's addresses do not answer ([interfaces.md](interfaces.md#administrative-state)): `no shutdown`, or use another `update-source`. |
+| No router advertisements on a port, `show ipv6 interface` shows no link-local address | The link is down or has no carrier, or `disable_ipv6` is set. With `addr_gen_mode` none the router adds an address within 5 s. |
 | `ping vrf X` fails while the host answers from the VRF's neighbors | `show ip cef vrf X DEST detail`, then `show firewall explain`; with `source`, the address must be in that VRF. |
 | BGP routes from a neighbor with `addpath-tx-all-paths` (or several equal eBGP neighbors) flap between next hops, `show ip bgp PREFIX` shows the best path changing with `(Older Path)` | Fixed in this release: a path re-sent unchanged no longer restarts its age, and equal paths from one neighbor are decided by `(Path ID)`. On an older release, `bgp bestpath compare-routerid` avoids the age rule. If it still flaps, the neighbor really changes the path: compare two `show ip bgp PREFIX` outputs (attributes, `Last update`). See [routing.md](routing.md#add-path). |
 | FRR shows the session's last reset as `No AFI/SAFI activated for peer`, and the session keeps coming back | Not the reason: FRR shows it whenever bgprouter opened the connection. Read `session down` in bgprouter's log (`err` names a hold timer, a notification or a closed connection), and for sessions between loopbacks check the route to the peer's address and BFD. See [Replacing an FRR router](#replacing-an-frr-router). |

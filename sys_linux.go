@@ -699,6 +699,27 @@ func addrDelete(ifname string, p netip.Prefix) error {
 	return nl.request(syscall.RTM_DELADDR, 0, addrMsg(ifc.Index, p, 0, 0))
 }
 
+// localRoutesDelete stops the kernel from answering for addresses of one device; those
+// whose route is already gone are skipped.
+func localRoutesDelete(ifindex int, addrs []netip.Prefix, tables []uint32) error {
+	nl, err := newNLSock()
+	if err != nil {
+		return err
+	}
+	defer nl.Close()
+	var errs []error
+	for _, p := range addrs {
+		for _, t := range tables {
+			err := nl.request(syscall.RTM_DELROUTE, 0, localRouteMsg(p.Addr(), ifindex, t))
+			// ENETUNREACH, ENOENT: there is no such table (yet)
+			if err != nil && !errors.Is(err, syscall.ESRCH) && !errors.Is(err, syscall.ENETUNREACH) && !errors.Is(err, syscall.ENOENT) {
+				errs = append(errs, fmt.Errorf("%s: %w", p.Addr(), err))
+			}
+		}
+	}
+	return errors.Join(errs...)
+}
+
 func listenUDP6Device(ifname string, port int) (net.PacketConn, error) {
 	lc := net.ListenConfig{Control: func(_, _ string, c syscall.RawConn) error {
 		var serr error

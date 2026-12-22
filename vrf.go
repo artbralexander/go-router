@@ -34,7 +34,9 @@ import (
 type vrfDataplane interface {
 	EnsureVRF(name string, table uint32) (int, error)
 	DeleteVRF(name string) error
-	Enslave(ifname string, vrfIdx int) error
+	// Enslave puts an interface into a VRF (up: and brings it up), or with vrfIdx 0
+	// takes it out of whatever it is in
+	Enslave(ifname string, vrfIdx int, up bool) error
 	// table is the VRF's routing table (VPP's BVI goes there; the kernel
 	// finds it through the VRF device)
 	EnsureL3VNI(vrfIdx int, table, vni uint32, vtep netip.Addr, rmac net.HardwareAddr) (brIdx, vxIdx int, err error)
