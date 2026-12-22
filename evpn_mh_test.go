@@ -460,6 +460,7 @@ func newMHRig(t *testing.T, vteps []string, on map[string]mhSegPlan) *mhRig {
 			t.Fatal(err)
 		}
 		e.log, e.now = discardLogger(), now
+		e.mh.member = &mhLinkState{}
 		e.mh.linkUp = func(name string) bool { return n.up[name] }
 		e.mh.lacpUp = func([]string) bool { return true }
 		n.e = e
@@ -848,18 +849,11 @@ func TestEVPNMHStaleLACP(t *testing.T) {
 }
 
 func TestEVPNMHUplinkTracking(t *testing.T) {
-	reset := func() {
-		mhLinks.Lock()
-		mhLinks.set, mhLinks.held, mhLinks.until = false, nil, time.Time{}
-		mhLinks.Unlock()
-	}
-	reset()
-	defer reset()
 	r := newMHRig(t, []string{vA, vB}, map[string]mhSegPlan{vA: prefSeg(2), vB: prefSeg(1)})
 	a := r.nodes[vA]
 	p := a.e.mh.plan
 	p.Uplinks, p.Delay = []string{"u1", "u2"}, 60
-	mhLinks.until = r.clock // the start is long ago
+	a.e.mh.member.until = r.clock // the start is long ago
 	a.up["u1"], a.up["u2"] = true, true
 	a.e.SetMH(p)
 	r.sync()

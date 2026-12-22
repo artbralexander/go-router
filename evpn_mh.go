@@ -123,6 +123,7 @@ type evpnMH struct {
 	timer    *time.Timer
 	wake     chan struct{}
 
+	member *mhLinkState // &mhLinks; the VTEPs of a test have their own
 	linkUp func(name string) bool
 	lacpUp func(members []string) bool
 }
@@ -139,7 +140,7 @@ func newEVPNMH(e *EVPN) *evpnMH {
 	m := &evpnMH{e: e, byESI: map[esiID]*mhSeg{}, routes: map[nlri]mhRoute{}, index: map[esiID]map[nlri]bool{},
 		macs: map[mhKey]map[netip.Addr]int{}, groups: map[mhKey]*mhGroup{}, nextID: mhGroupBase,
 		dirty: map[esiID]bool{}, marks: map[netip.Addr]uint32{}, uplinks: map[string]bool{},
-		wake: make(chan struct{}, 1), linkUp: sysLinkUp, lacpUp: sysLACPUp}
+		wake: make(chan struct{}, 1), member: &mhLinks, linkUp: sysLinkUp, lacpUp: sysLACPUp}
 	m.dp, _ = e.dp.(mhDataplane)
 	m.plan = mhPlan{Delay: mhDelayDefault, Hold: mhHoldDefault, Aging: 300}
 	return m
@@ -410,18 +411,18 @@ func (m *evpnMH) links() (next time.Duration) {
 		lost = lost && !m.uplinks[u]
 	}
 	delay := time.Duration(m.plan.Delay) * time.Second
-	mhLinks.Lock()
-	if !mhLinks.set {
-		mhLinks.set = true
-		if mhLinks.until.IsZero() {
-			mhLinks.until = mhProcStart.Add(delay)
+	m.member.Lock()
+	if !m.member.set {
+		m.member.set = true
+		if m.member.until.IsZero() {
+			m.member.until = mhProcStart.Add(delay)
 		}
 	}
 	if m.lost && !lost {
-		mhLinks.until = now.Add(delay)
+		m.member.until = now.Add(delay)
 	}
-	until := mhLinks.until
-	mhLinks.Unlock()
+	until := m.member.until
+	m.member.Unlock()
 	if lim := now.Add(delay); until.After(lim) { // the delay was shortened
 		until = lim
 	}
@@ -480,10 +481,10 @@ func (m *evpnMH) holdLinks(why string) {
 			}
 		}
 	}
-	mhLinks.Lock()
-	was := mhLinks.held
-	mhLinks.held = held
-	mhLinks.Unlock()
+	m.member.Lock()
+	was := m.member.held
+	m.member.held = held
+	m.member.Unlock()
 	shut := map[string]bool{}
 	for _, s := range m.segs {
 		for _, l := range s.Shut {
@@ -523,10 +524,10 @@ func (m *evpnMH) holdLinks(why string) {
 
 // releaseLinks gives back links held down, when EVPN is no longer configured.
 func (m *evpnMH) releaseLinks() {
-	mhLinks.Lock()
-	held := mhLinks.held
-	mhLinks.set, mhLinks.held = false, nil
-	mhLinks.Unlock()
+	m.member.Lock()
+	held := m.member.held
+	m.member.set, m.member.held = false, nil
+	m.member.Unlock()
 	var up []string
 	for _, s := range m.plan.Segs {
 		for _, l := range s.Members {

@@ -268,13 +268,15 @@ func planMH(c *Config) mhPlan {
 // first (planL2).
 var (
 	mhProcStart = time.Now()
-	mhLinks     struct {
-		sync.Mutex
-		set   bool            // EVPN runs and decides
-		held  map[string]bool // members it keeps down
-		until time.Time       // start-up delay in progress, kept across restarts of the unit
-	}
+	mhLinks     mhLinkState
 )
+
+type mhLinkState struct {
+	sync.Mutex
+	set   bool            // EVPN runs and decides
+	held  map[string]bool // members it keeps down
+	until time.Time       // start-up delay in progress, kept across restarts of the unit
+}
 
 // mhHeld are the member links the layer 2 unit must leave down.
 func mhHeld(c *Config) map[string]bool {
