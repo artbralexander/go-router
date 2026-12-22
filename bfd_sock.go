@@ -6,6 +6,7 @@ import (
 	"math/rand"
 	"net"
 	"net/netip"
+	"strconv"
 )
 
 // udpBFDSender sends from a fixed source port in 49152-65535 (RFC 5881 4).
@@ -23,9 +24,13 @@ func dialBFD(peer, local netip.Addr, iface string, multi bool) (bfdSender, error
 	if multi {
 		port = bfdPortMulti
 	}
+	zone := iface
+	if ifc, err := net.InterfaceByName(iface); err == nil {
+		zone = strconv.Itoa(ifc.Index) // the net package may remember the index of a deleted one
+	}
 	raddr := &net.UDPAddr{IP: peer.AsSlice(), Port: port}
 	if peer.IsLinkLocalUnicast() {
-		raddr.Zone = iface
+		raddr.Zone = zone
 	}
 	if !local.IsValid() && peer.IsLinkLocalUnicast() && iface != "" {
 		local = linkLocalOf(iface)
@@ -38,7 +43,7 @@ func dialBFD(peer, local netip.Addr, iface string, multi bool) (bfdSender, error
 			// global address, which the peer rejects. A link-local source needs its zone.
 			d.LocalAddr = &net.UDPAddr{IP: local.AsSlice(), Port: 49152 + rand.Intn(16384)}
 			if local.IsLinkLocalUnicast() {
-				d.LocalAddr.(*net.UDPAddr).Zone = iface
+				d.LocalAddr.(*net.UDPAddr).Zone = zone
 			}
 		}
 		c, err := d.Dial("udp", raddr.String())
@@ -56,12 +61,16 @@ func dialBFD(peer, local netip.Addr, iface string, multi bool) (bfdSender, error
 type udpBFDListener struct{ c *net.UDPConn }
 
 func (l *udpBFDListener) Recv() ([]byte, netip.Addr, int, error) {
-	buf, oob := make([]byte, 1500), make([]byte, 128)
+	buf, oob := make([]byte, 1500), make([]byte, 256)
 	n, on, _, ap, err := l.c.ReadMsgUDPAddrPort(buf, oob)
 	if err != nil {
 		return nil, netip.Addr{}, -1, err
 	}
-	return buf[:n], ap.Addr(), bfdTTL(oob[:on]), nil
+	src := ap.Addr()
+	if idx := bfdIfindex(oob[:on]); idx != 0 && src.IsLinkLocalUnicast() && src.Is6() {
+		src = src.WithZone(strconv.Itoa(idx)) // in a VRF, the address names the VRF device
+	}
+	return buf[:n], src, bfdTTL(oob[:on]), nil
 }
 func (l *udpBFDListener) Close() { l.c.Close() }
 

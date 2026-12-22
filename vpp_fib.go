@@ -73,6 +73,7 @@ type vppIfWant struct {
 	Kernel string
 	Bridge uint32
 	Down   bool // "shutdown": the port is administratively down (iface_links.go)
+	IP4    bool // take IPv4 without an IPv4 address: BGP interface neighbors (bgp_unnum.go)
 }
 
 // The next hops of the routes VPP hands to the kernel: never on the wire, they
@@ -390,7 +391,7 @@ func (d *vppDP) setIfaces(ifs map[string]vppIfWant) {
 }
 
 func ifEqual(a, b vppIfWant) bool {
-	return a.Table == b.Table && a.MTU == b.MTU && a.Kernel == b.Kernel && a.Bridge == b.Bridge && a.Down == b.Down && slices.Equal(a.Addrs, b.Addrs)
+	return a.Table == b.Table && a.MTU == b.MTU && a.Kernel == b.Kernel && a.Bridge == b.Bridge && a.Down == b.Down && a.IP4 == b.IP4 && slices.Equal(a.Addrs, b.Addrs)
 }
 
 // ---------------------------------------------------------------- connection
@@ -798,6 +799,12 @@ func (d *vppDP) ifOps(ops []vppOp, after []func(error)) ([]vppOp, []func(error))
 		up := !w.Down
 		add(fmt.Sprintf("admin %s up=%v", name, up), vppMsgSetFlags, vppMsgSetFlagsReply, func(id uint16, c, ctx uint32) []byte { return vppIfFlagsMsg(id, c, ctx, sw, up) }, note("admin "+name))
 	}
+	// VPP drops IPv4 on a port without an IPv4 address (ip4-not-enabled)
+	ip4 := func(name string, sw uint32, on bool, f func(error)) {
+		add(fmt.Sprintf("ip4 %s %v", name, on), vppMsgIP4Enable, vppMsgIP4EnableReply, func(id uint16, c, ctx uint32) []byte {
+			return vppIfEnableMsg(id, c, ctx, sw, on == vppIP4On)
+		}, f)
+	}
 	relayout := false
 	for _, name := range slices.Sorted(maps.Keys(d.ports)) {
 		sw, ok := d.swIf[name]
@@ -826,6 +833,9 @@ func (d *vppDP) ifOps(ops []vppOp, after []func(error)) ([]vppOp, []func(error))
 			} else {
 				h.Bridge = 0
 			}
+		}
+		if known && h.IP4 && (w.Bridge != 0 || w.Kernel != "") {
+			ip4(name, sw, false, ignore)
 		}
 		if w.Bridge != 0 {
 			fresh := !known || h.Bridge == 0
@@ -924,6 +934,9 @@ func (d *vppDP) ifOps(ops []vppOp, after []func(error)) ([]vppOp, []func(error))
 			add(fmt.Sprintf("mtu %s %d", name, mtu), vppMsgSetMTU, vppMsgSetMTUReply, func(id uint16, c, ctx uint32) []byte {
 				return vppSetMTUMsg(id, c, ctx, sw, mtu)
 			}, note(fmt.Sprintf("mtu %s", name)))
+		}
+		if w.IP4 != h.IP4 {
+			ip4(name, sw, w.IP4, note("ip4 enable "+name))
 		}
 		admin(name, sw, w, h, !known)
 		d.ifsHave[name] = w

@@ -47,7 +47,7 @@ func (b *BGP) condRun() {
 			continue
 		}
 		if b.evalCond(s) {
-			b.log.Info("conditional advertisement changed", "neighbor", s.peer.addr, "withheld", s.condHold)
+			b.log.Info("conditional advertisement changed", "neighbor", s.peer.name(), "withheld", s.condHold)
 			b.resendFamily(s, famIPv4)
 			b.resendFamily(s, famIPv6)
 		}

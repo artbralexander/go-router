@@ -386,7 +386,10 @@ func (b *iosB) neighbor(addr string) *NeighborConfig {
 	if t := b.tmplNeighbor(addr); t != nil { // template mode (bgp_template.go)
 		return t
 	}
-	if _, err := netip.ParseAddr(addr); err != nil {
+	// a name is an interface neighbor (bgp_unnum.go) if there is one, else a peer group;
+	// a VRF has no groups, so there it can only be the former
+	isIface := func(n NeighborConfig) bool { return n.Interface && n.Address == addr }
+	if _, err := netip.ParseAddr(addr); err != nil && b.bgpVRF == "" && !slices.ContainsFunc(b.c.BGP.Neighbors, isIface) {
 		if b.groups == nil {
 			b.groups = map[string]*NeighborConfig{}
 		}
@@ -1258,8 +1261,8 @@ func buildIOSGrammar() map[string]*cliNode {
 						}))))),
 			kw("peer-group", "Member of the peer-group",
 				param("WORD", "Peer-group name").set(nb(func(n *NeighborConfig, t []string) error {
-					if _, err := netip.ParseAddr(t[1]); err != nil {
-						return fmt.Errorf("a peer group cannot join another")
+					if _, err := netip.ParseAddr(t[1]); err != nil && !n.Interface {
+						return fmt.Errorf("a peer group cannot join another (for an unnumbered neighbor: \"neighbor %s interface\" first)", t[1])
 					}
 					n.PeerGroup = t[3]
 					return nil
@@ -1267,7 +1270,9 @@ func buildIOSGrammar() map[string]*cliNode {
 				if _, err := netip.ParseAddr(t[1]); err == nil {
 					return fmt.Errorf("%s is an address: use \"neighbor %s peer-group NAME\"", t[1], t[1])
 				}
-				b.neighbor(t[1])
+				if n := b.neighbor(t[1]); n.Interface {
+					return fmt.Errorf("%s is an interface neighbor: use \"neighbor %s peer-group NAME\"", t[1], t[1])
+				}
 				return nil
 			}),
 			kw("route-reflector-client", "Configure a neighbor as Route Reflector client").set(nb(func(n *NeighborConfig, _ []string) error {
@@ -1411,7 +1416,7 @@ func buildIOSGrammar() map[string]*cliNode {
 			param("A.B.C.D/M", "Aggregate prefix").set(aggregate).many().with(aggOpts(aggregate)...),
 			param("X:X::X/M", "Aggregate prefix").set(aggregate).many().with(aggOpts(aggregate)...)),
 		kw("neighbor", "Specify a neighbor router", append(addrParam("Neighbor address", nil, neighborCmds()...),
-			param("PEER-GROUP", "Peer-group name", neighborCmds()...))...),
+			neighborNameParam(groupOrIface, append(neighborCmds(), interfaceNeighborNode())...))...),
 		kw("address-family", "Enter Address Family command mode",
 			kw("mdns", "IPv4 and IPv6 multicast DNS").enter(modeMDNS).set(func(*iosB, []string) error { return nil }),
 			kw("ipv4", "Address family", kw("unicast", "Address Family modifier").enter(modeBGPAF).set(af("ipv4")),
@@ -1518,12 +1523,13 @@ func buildIOSGrammar() map[string]*cliNode {
 					b.c.BGP.MDNSAll = true
 					return nil
 				}).many()),
-			param("PEER-GROUP", "Peer-group name", mdnsAF...))...))
-	g[modeBGPAF] = kw("", "", kw("neighbor", "Specify a neighbor router", append(addrParam("Neighbor address", nil, meshAF...), param("PEER-GROUP", "Peer-group name", meshAF...))...))
+			neighborNameParam(groupOrIface, mdnsAF...))...))
+	g[modeBGPAF] = kw("", "", kw("neighbor", "Specify a neighbor router", append(addrParam("Neighbor address", nil, meshAF...), neighborNameParam(groupOrIface, meshAF...))...))
 	g[modeBGPAF].children = append(g[modeBGPAF].children, networkNodes()...)
 	g[modeBGPAF].children = append(g[modeBGPAF].children, redist()...)
 	g[modeBGPVRF] = kw("", "",
-		kw("neighbor", "Specify a neighbor router", addrParam("Neighbor address", nil, append(neighborCmds(), afNeighbor...)...)...),
+		kw("neighbor", "Specify a neighbor router", append(addrParam("Neighbor address", nil, append(neighborCmds(), afNeighbor...)...),
+			interfaceNameParam("Interface of an unnumbered neighbor", append(append(neighborCmds(), afNeighbor...), interfaceNeighborNode())...))...),
 		kw("redistribute", "Redistribute information from another routing protocol",
 			kw("connected", "Connected routes").set(func(b *iosB, _ []string) error {
 				b.c.BGP.Redistribute = appendUnique(b.c.BGP.Redistribute, "connected")
@@ -2870,6 +2876,13 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 			renderNeighbor(w, g)
 		}
 		for _, n := range bg.Neighbors {
+			if n.Interface { // ios_unnum.go
+				for _, l := range interfaceNeighborLines(n) {
+					w(1, "%s", l)
+				}
+				renderNeighbor(w, n)
+				continue
+			}
 			if n.hasRemoteAS() {
 				w(1, "neighbor %s remote-as %s", n.Address, remoteASText(n))
 			}
@@ -3428,7 +3441,11 @@ func renderVRFBGP(w func(depth int, f string, a ...any), vrfs []VRFConfig) {
 				if !active && !hasFamily(n.Deactivated, fam) {
 					continue
 				}
-				lines = append(lines, fmt.Sprintf("neighbor %s remote-as %s", n.Address, remoteASText(n)))
+				if n.Interface {
+					lines = append(lines, interfaceNeighborLines(n)...)
+				} else {
+					lines = append(lines, fmt.Sprintf("neighbor %s remote-as %s", n.Address, remoteASText(n)))
+				}
 				renderNeighbor(func(_ int, f string, a ...any) { lines = append(lines, fmt.Sprintf(f, a...)) }, n)
 				lines = append(lines, renderAFPolicy(n.Address, n.AFPolicy[fam])...) // bgp_afpolicy.go
 				if active {

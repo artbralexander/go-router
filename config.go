@@ -217,7 +217,12 @@ type NeighborConfig struct {
 	BFD        bool   `json:"bfd,omitempty"`
 	BFDProfile string `json:"bfd_profile,omitempty"`
 	Address    string `json:"address"`
-	RemoteAS   uint32 `json:"remote_as"`
+	// Interface: Address is an interface name, and the neighbor is the router on that
+	// link, over IPv6 link-local addresses (bgp_unnum.go). V6Only is FRR's "v6only": it
+	// changes nothing here, link-local addresses are always used.
+	Interface bool   `json:"interface,omitempty"`
+	V6Only    bool   `json:"v6only,omitempty"`
+	RemoteAS  uint32 `json:"remote_as"`
 	// RemoteASType replaces RemoteAS: "external" accepts any AS but ours, learned
 	// from the OPEN; "internal" means our own AS.
 	RemoteASType string `json:"remote_as_type,omitempty"`

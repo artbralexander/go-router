@@ -520,6 +520,13 @@ func vppIfWants(c *Config, table func(vrf string) uint32) map[string]vppIfWant {
 		}
 		ifs[ic.Name] = w
 	}
+	// IPv4 with IPv6 next hops comes in on links without an IPv4 address
+	for _, name := range c.interfaceNeighbors() {
+		if w, ok := ifs[name]; ok && w.Kernel == "" && w.Bridge == 0 {
+			w.IP4 = true
+			ifs[name] = w
+		}
+	}
 	return ifs
 }
 

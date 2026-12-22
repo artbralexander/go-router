@@ -45,6 +45,7 @@ func listenDHCPClient4(string) (net.PacketConn, error)                { return n
 func listenDHCPConn(bool, string, int) (dhcpConn, error) { return nil, errNotLinux }
 
 func openICMPv6Socket(ifc *ifaceInfo) (icmp6Conn, error) { return nil, errNotLinux }
+func openNDSocket(string, int) (ndConn, error)           { return nil, errNotLinux }
 
 var _ = net.HardwareAddr(nil)
 var _ = netip.Addr{}
@@ -81,6 +82,7 @@ func openOSPF6Socket(ifc *ifaceInfo) (pktConn, error) { return nil, errNotLinux 
 
 func bfdListenControl(network, address string, c syscall.RawConn) error        { return nil }
 func bfdTTL([]byte) int                                                        { return -1 }
+func bfdIfindex([]byte) int                                                    { return 0 }
 func bfdControl(string) func(network, address string, c syscall.RawConn) error { return nil }
 
 func bgpDialControl(_ string, _ netip.Addr, _ string, _ int, _ int, ao ...*TCPAOConfig) func(network, address string, c syscall.RawConn) error {

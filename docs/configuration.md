@@ -1000,6 +1000,8 @@ router bgp 65001
  neighbor 10.91.1.3 shutdown [message TEXT]    ! TEXT goes to the neighbor with the Cease (RFC 8203)
  neighbor 10.91.1.3 ebgp-multihop [N] | ttl-security hops N | password TEXT | disable-connected-check
  neighbor GROUP peer-group                     ! declare a group; configure it like a neighbor
+ neighbor eth1 interface [v6only] [remote-as N|external|internal]   ! BGP unnumbered: the router on eth1 (see routing.md)
+ neighbor eth1 interface [v6only] peer-group GROUP
  bgp listen range PREFIX peer-group GROUP      ! dynamic neighbors
  bgp listen limit N
  bgp cluster-id A.B.C.D

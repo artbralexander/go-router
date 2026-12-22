@@ -512,7 +512,7 @@ func (b *BGP) grReopened(s *session) {
 		}
 	}
 	if len(drop) > 0 {
-		b.log.Info("graceful restart: the peer did not keep its forwarding state, flushing stale routes", "peer", s.peer.addr)
+		b.log.Info("graceful restart: the peer did not keep its forwarding state, flushing stale routes", "peer", s.peer.name())
 		b.purgeStale(s.peer, drop)
 	}
 }

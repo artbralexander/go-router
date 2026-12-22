@@ -166,7 +166,7 @@ func (b *BGP) grStaleExpired(p *Peer, st *staleState) {
 		}
 	}
 	if len(drop) > 0 {
-		b.log.Info("graceful restart timer expired, flushing stale routes", "peer", p.addr, "families", famNames(drop))
+		b.log.Info("graceful restart timer expired, flushing stale routes", "peer", p.name(), "families", famNames(drop))
 		b.purgeStale(p, drop)
 	}
 	switch {
@@ -224,7 +224,7 @@ func (b *BGP) enterLLGR(p *Peer, st *staleState, fams map[afiSafi]bool) {
 	for f := range fams {
 		st.until[f] = now.Add(st.long[f])
 	}
-	b.log.Info("long-lived graceful restart: keeping stale routes", "peer", p.addr, "routes", len(refs)-dropped,
+	b.log.Info("long-lived graceful restart: keeping stale routes", "peer", p.name(), "routes", len(refs)-dropped,
 		"no_llgr_dropped", dropped, "families", famNames(fams))
 	b.llgrArm(p, st)
 }
@@ -257,7 +257,7 @@ func (b *BGP) llgrArm(p *Peer, st *staleState) {
 			}
 		}
 		if len(drop) > 0 {
-			b.log.Info("long-lived graceful restart: stale time expired, flushing", "peer", p.addr, "families", famNames(drop))
+			b.log.Info("long-lived graceful restart: stale time expired, flushing", "peer", p.name(), "families", famNames(drop))
 			b.purgeStale(p, drop)
 		}
 		if b.stale[p] == st {

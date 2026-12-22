@@ -39,7 +39,7 @@ func (bg *BGPConfig) merged(n NeighborConfig, resolved bool) NeighborConfig {
 	nv, gv := reflect.ValueOf(&n).Elem(), reflect.ValueOf(g)
 	for i := 0; i < nv.NumField(); i++ {
 		switch nv.Type().Field(i).Name {
-		case "Address", "PeerGroup", "AFPolicy":
+		case "Address", "PeerGroup", "AFPolicy", "Interface", "V6Only":
 			continue
 		case "Families", "Deactivated":
 			if resolved {
@@ -158,7 +158,7 @@ func (c *Config) validateBGP() error {
 	sort.Strings(names)
 	for _, name := range names {
 		g := bg.PeerGroups[name]
-		if g.PeerGroup != "" || g.Address != "" {
+		if g.PeerGroup != "" || g.Address != "" || g.Interface {
 			return fmt.Errorf("peer-group %s: cannot nest groups or set an address", name)
 		}
 		if err := checkNeighbor("peer-group "+name, g); err != nil {
@@ -167,6 +167,9 @@ func (c *Config) validateBGP() error {
 		if g.RemoteAS != 0 && g.RemoteASType != "" {
 			return fmt.Errorf("peer-group %s: remote_as and remote_as_type are mutually exclusive", name)
 		}
+	}
+	if err := c.checkInterfaceNeighbors("", bg.Neighbors); err != nil { // bgp_unnum.go
+		return err
 	}
 	for _, n := range bg.Neighbors {
 		w := "neighbor " + n.Address

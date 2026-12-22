@@ -162,7 +162,7 @@ Every word can be abbreviated as long as it stays unique (`sh ip ro`). Output fi
 | Multicast | `show ip pim neighbor \| interface \| rp mapping`, `show ip mroute`, `show ip igmp groups \| interface` |
 | WireGuard mesh | `show wireguard mesh [paths \| sites]` |
 | Access and DHCPv6 | `show pppoe`, `show ipv6 dhcp binding`, `show ipv6 dhcp statistics`, `show ipv6 local pool`, `show ipv6 dhcp relay binding` |
-| Actions | `clear ip bgp (* \| ADDR) [soft [in \| out] \| in \| out]`, `configure terminal` |
+| Actions | `clear ip bgp (* \| ADDR \| IFNAME) [soft [in \| out] \| in \| out]`, `configure terminal` |
 
 Every `show` command is listed in the [CLI and API reference](cli-reference.md), which a test keeps
 complete. [configuration.md](configuration.md) covers configuration mode.
@@ -760,6 +760,18 @@ FRR: inter-AS option B and C, BGP-only labeled unicast and the route-target filt
 `MPLS BGP VM TEST DONE passed=N failed=M`; on failure it adds the router's warnings and the
 kernel's label table.
 
+## BGP unnumbered lab
+
+`bash lab/bgp-unnumbered/verify.sh` (in the private daemon, after `docker compose build`;
+about 5 minutes) runs [unnumbered neighbors](routing.md#bgp-unnumbered) against two FRR
+10.2.1 routers and a second bgprouter, on links with nothing but link-local addresses:
+two links to one FRR router that uses the same link-local address on both, two in a VRF
+with TCP MD5 and BFD, and one iBGP link. It checks the sessions and `show` output, kernel
+routes and ping in IPv4 and IPv6, ECMP, link failure, a renamed interface, a neighbor
+that restarts or changes its address, a third router on the link, configuration changes
+that leave the other sessions alone, and that a plain host on such a link gets no default
+route. `KEEP=1` leaves the containers up. `lab/vpp/verify.sh` has the check on VPP.
+
 ## VPP dataplane
 
 With `dataplane vpp` ([vpp.md](vpp.md)) VPP forwards for its ports, and bgprouter writes
@@ -1089,6 +1101,11 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | A LAN host cannot reach the internet over IPv4 | NAT is off until configured: you need `ip nat inside` and `ip nat outside` on the interfaces, an access list that permits the host, and `ip nat inside source list ... overload`. `show firewall` should list `table ip bgprouter_nat`. |
 | A new drop rule does not stop an existing connection | Established connections are accepted before the rules. They end when the connection closes or its conntrack entry expires. |
 | No IPv4 routes from or to a neighbor on an IPv6 session | Without `capability extended-nexthop` on both ends, IPv4 routes need IPv4 next hops: each side needs an IPv4 address on the session's interface. |
+| An unnumbered neighbor (`neighbor eth1 interface`) stays `Idle` with `waiting for a router advertisement from the neighbor` | The other end is not heard. It must be a router that sends router advertisements on the link: FRR does as soon as its side has `neighbor X interface`; elsewhere turn them on. Check the cable and the VLAN, and that nothing between filters ICMPv6 multicast (`monitor capture` on the interface should show ICMPv6 type 134). |
+| An unnumbered neighbor says `interface eth1 is down`, `does not exist` or `has no IPv6 link-local address` | `show ipv6 interface eth1`. The interface must be up with IPv6 enabled (`net.ipv6.conf.eth1.disable_ipv6` 0). On a tunnel without a link-local address use a numbered neighbor. |
+| An unnumbered neighbor says `2 routers on eth1 (...)` | Two routers send router advertisements on the link and the router will not guess. Take the other one off the segment (or its advertisements), or use neighbors with addresses. After a neighbor was replaced, the old address goes by itself within 25 s. |
+| An unnumbered neighbor is up but there are no IPv4 routes | `show bgp neighbors eth1`: `Extended next hop` must be negotiated. The other end must offer it (FRR does for interface neighbors). `show bgp neighbors` must also list IPv4 unicast as negotiated. |
+| An unnumbered neighbor with a password: `Incoming connections are refused: another neighbor with this address has a different key` | Two links lead to neighbors with one link-local address and different keys. Use the same key on both, or give the neighbors different link-local addresses. The session this router opens still works. |
 | BGP session flaps with "UPDATE Message Error" | The peer's log says which attribute it rejected. Check the families both sides activate. |
 | `session flapping, holding off` (WARN, with `for` and `flaps`) | A session ended in an error less than 60 s after it came up. The neighbor is held idle, refusing connections both ways, for 1 s, then 2, 4, ... up to 2 minutes at each further flap (RFC 4271 peer oscillation damping). A Cease (shutdown, clear, configuration change) or a session that stayed up 60 s resets the count. Fix the error in the preceding `session down` line; `show ip bgp neighbors` shows it as the last error. |
 | `LDP is not running: cannot use transport address` | No interface has the LSR ID (by default the router ID). Configure it, for example on `lo` ([mpls.md](mpls.md)). LDP starts by itself. |
