@@ -344,7 +344,9 @@ API: `GET /api/redundancy/config-sync`, `GET /api/redundancy/config-sync/diff?se
 - A shared section may refer to one that is not shared (a NAT statement `vrf red`, a route
   map with `track 3`, a policy with a VRF). The peer then needs that part by hand, or the
   section has to be included; otherwise it refuses the change and says what is missing.
-- SSH users need `ip ssh server` on both routers, web users `ip http server`.
+- `username NAME secret` is a web user and is only valid with `ip http server` configured,
+  which is not shared: configure it on both routers, or the peer refuses the `users`
+  section. SSH users need `ip ssh server` on both.
 - The DHCP server has no failover protocol: with `dhcp` synchronised, both routers answer
   on the LAN, each with its own leases. Exclude `dhcp` and give each router its own range,
   if two servers with the same pool are not what you want.
