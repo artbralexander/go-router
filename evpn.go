@@ -23,6 +23,10 @@ import (
 type EVPNConfig struct {
 	VTEP string        `json:"vtep_ip"`
 	VNIs []EVPNVNIConf `json:"vnis"`
+	// Multihoming (evpn_mh_config.go)
+	Segments     []EVPNSegment `json:"ethernet_segments,omitempty"`
+	DelayRestore *int          `json:"es_delay_restore,omitempty"`
+	MACHold      *int          `json:"es_mac_holdtime,omitempty"`
 }
 
 type EVPNVNIConf struct {

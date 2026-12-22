@@ -643,6 +643,9 @@ func parseConfig(data []byte) (*Config, error) {
 	if c.EVPN != nil && c.BGP == nil {
 		return nil, fmt.Errorf("evpn requires bgp")
 	}
+	if err := c.validateMH(); err != nil { // EVPN multihoming (evpn_mh_config.go)
+		return nil, err
+	}
 	if err := c.validateBGP(); err != nil {
 		return nil, err
 	}
