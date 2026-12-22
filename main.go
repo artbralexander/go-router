@@ -26,8 +26,9 @@ type Router struct {
 	gr *grRestart // BGP graceful restart, restarting side (bgp_grrestart.go)
 	// fwdSaved: the kernel forwarding values from before the router turned
 	// forwarding on, restored when it is turned off (the "forwarding" unit).
-	fwdSaved  map[string]string
-	inventory func() ([]ifaceView, error) // optional inventory provider
+	fwdSaved    map[string]string
+	l3mdevSaved map[string]string           // l3mdev.go
+	inventory   func() ([]ifaceView, error) // optional inventory provider
 
 	started time.Time
 	cfg     *Config
@@ -774,6 +775,7 @@ func (r *Router) apiHandler() http.Handler {
 	mux.HandleFunc("/api/dns/cache/clear", r.handleDNSCacheClear)
 	mux.HandleFunc("/api/dns/hosts", r.handleDNSHosts)
 	mux.HandleFunc("/api/ddns", r.handleDDNS)
+	r.dnsBlockAPI(mux)                                                                               // blocklists and filters (dns_block.go)
 	mux.HandleFunc("/api/dns/dnssec", r.handleDNSSEC)                                                // dns_dnssec_api.go
 	mux.Handle("/api/dns/dnssec/test", unlockedAPI{localOnly(http.HandlerFunc(r.handleDNSSECTest))}) // local socket only: it sends queries, and waits for the answers
 	// NAT and connection tracking (nat_api.go)

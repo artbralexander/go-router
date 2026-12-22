@@ -414,6 +414,8 @@ scrape_configs:
 | `bgprouter_load_average`, `_cpu_utilization_percent`, `_memory_{total,available}_bytes`, `_process_heap_bytes`, `_goroutines`, `_system_uptime_seconds`, `_filesystem_{size,free}_bytes` | `minutes`, `mount` |
 | `bgprouter_snmp_{requests,bad_community,usm_errors,traps_sent,trap_errors}_total` | when the agent runs |
 | `bgprouter_address_list_entries`, `_ranges`, `_last_success_timestamp_seconds`, `_failures_total` | `list`, `family` (`_ranges`): address lists fetched from URLs. Alert on an old `_last_success` |
+| `bgprouter_dns_blocklist_names`, `_blocked_total`, `_last_success_timestamp_seconds`, `_failures_total` | `list`: [DNS blocklists](dns.md#blocklists) |
+| `bgprouter_dns_filter_queries_total`, `_blocked_total`, `_paused` | `filter`: DNS filters |
 | `bgprouter_flow_tracked_connections`, `_lost_events_total`, `_export_{packets,records,errors}_total` | `exporter`, when flow export runs |
 
 Interface counters are the raw kernel (or VPP) counters, never reset by `clear counters`.

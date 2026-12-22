@@ -16,12 +16,13 @@ and FRR-style `show` output. A Docker lab checks it against FRR.
 | [docs/layer2.md](docs/layer2.md) | VLANs, trunks, bridging, spanning tree, port-channels, LLDP |
 | [docs/lan-guard.md](docs/lan-guard.md) | Rogue hosts on the LAN: DHCP snooping, ARP inspection, source guard, RA guard, DHCPv6 guard, ND inspection |
 | [docs/routing.md](docs/routing.md) | RIB and distances; BGP best path, advertisement, communities and policy; OSPF; IS-IS |
+| [docs/feature-tracker.md](docs/feature-tracker.md) | What is missing next to Cisco IOS XE, what is being built and what comes next |
 | [docs/igp-parity.md](docs/igp-parity.md) | OSPF, OSPFv3 and IS-IS feature by feature next to FRR: what is there, what is missing |
 | [docs/vrf-vpn.md](docs/vrf-vpn.md) | VRFs, MPLS VPNv4/VPNv6, EVPN type-5 and symmetric IRB |
 | [docs/policy-routing.md](docs/policy-routing.md) | IP SLA probes, track objects and policy-based routing |
 | [docs/multi-wan.md](docs/multi-wan.md) | Several Internet uplinks: health checks, failover, weighted balancing, connection persistence, per-uplink NAT |
 | [docs/vrrp.md](docs/vrrp.md) | VRRPv3 (IPv4 and IPv6): a redundant gateway address, tracking, preemption, sync groups |
-| [docs/ha.md](docs/ha.md) | HA pairs of stateful firewall/NAT routers: conntrack synchronisation, split brain, VRRP delays, `show redundancy` |
+| [docs/ha.md](docs/ha.md) | HA pairs of stateful firewall/NAT routers: conntrack and configuration synchronisation, split brain, VRRP delays, `show redundancy` |
 | [docs/wireguard.md](docs/wireguard.md) | WireGuard interfaces (`interface wgN`): keys, peers, routes and checks |
 | [docs/qos.md](docs/qos.md) | Quality of service (IOS MQC): class-maps, policy-maps, shaping, priority and bandwidth classes, policing, DSCP marking, fq_codel and cake, `show policy-map interface` |
 | [docs/tunnels.md](docs/tunnels.md) | IP tunnels (`interface TunnelN`): GRE over IPv4 and IPv6, IPIP, 6in4, IPv6 tunnels, tunnel options, TCP MSS clamping; Ethernet over GRE, standalone VXLAN and GENEVE as bridge ports; GRE keepalives and host-name destinations |
@@ -41,7 +42,7 @@ and FRR-style `show` output. A Docker lab checks it against FRR.
 | [docs/evpn.md](docs/evpn.md) | Layer-2 EVPN/VXLAN |
 | [docs/home-router.md](docs/home-router.md) | WAN, PPPoE, DHCP, router advertisements, DNS, firewall and NAT |
 | [docs/dhcp.md](docs/dhcp.md) | DHCPv4 server pools, DHCP relays (IPv4, IPv6, option 82), the WAN DHCP and PD clients, router advertisement options |
-| [docs/dns.md](docs/dns.md) | DNS forwarder: listeners and client ACL, upstreams with DoT/DoH, local records, split DNS views, cache, DNS64, rebinding protection, DNSSEC validation, dynamic DNS |
+| [docs/dns.md](docs/dns.md) | DNS forwarder: listeners and client ACL, upstreams with DoT/DoH, local records, split DNS views, cache, DNS64, rebinding protection, DNSSEC validation, blocklists, dynamic DNS |
 | [docs/firewall.md](docs/firewall.md) | Firewall operator guide: object groups, access lists, policies, and how to see what the firewall decides |
 | [docs/firewall-acceleration.md](docs/firewall-acceleration.md) | Extended access lists (`ip access-group`), and the optional nftables flowtable and XDP backends: eligibility, security properties, `show firewall acceleration`, measured results |
 | [docs/nat.md](docs/nat.md) | NAT operator guide: overload, multi-WAN, exemptions, port forwards and ranges, hairpin, NAT66, connection tracking timeouts, show and clear commands, troubleshooting |
@@ -76,7 +77,7 @@ and FRR-style `show` output. A Docker lab checks it against FRR.
 | Tracking | [IP SLA probes](docs/policy-routing.md) (ICMP echo, TCP connect, HTTP GET; IPv4 and IPv6, per VRF) and `track` objects over probes, interfaces, routes and boolean lists, with hold-down delays. |
 | Policy routing | [`ip policy route-map`](docs/policy-routing.md#policy-based-routing) on interfaces and `ip local policy route-map`: match access lists (object groups too) and packet length, `set ip next-hop` (with `verify-availability` and track), `set ip default next-hop`, `set interface`, `set vrf`, `set table`; IPv4 and IPv6, VRF-aware, counters in `show ip policy`. |
 | Multi-WAN | [`wan uplink`](docs/multi-wan.md): several DHCP, static or PPPoE uplinks, health by `ip sla`/`track`, failover and recovery, weighted balancing per connection or per source, connections kept on their uplink by conntrack marks, flush on failure; IPv4 and IPv6. |
-| VRRP | [VRRPv3](docs/vrrp.md) for IPv4 and IPv6: priority, preemption with delay, tracking, sync groups, gratuitous ARP/unsolicited NA, optional virtual MAC, VRFs; `show vrrp`. [HA pairs](docs/ha.md): conntrack synchronisation (NAT bindings, zones, marks) so connections survive a failover, split-brain detection, `vrrp delay`, `show redundancy`. |
+| VRRP | [VRRPv3](docs/vrrp.md) for IPv4 and IPv6: priority, preemption with delay, tracking, sync groups, gratuitous ARP/unsolicited NA, optional virtual MAC, VRFs; `show vrrp`. [HA pairs](docs/ha.md): conntrack synchronisation (NAT bindings, zones, marks) so connections survive a failover, configuration synchronisation (firewall, NAT, DHCP, DNS, policy and more, over TLS), split-brain detection, `vrrp delay`, `show redundancy`. |
 | RIB / FIB | One RIB per VRF, selecting by administrative distance. Routes go into the kernel over netlink with `proto bgp/ospf/isis/static`. |
 | WireGuard mesh | VRFs carried between sites in per-VRF WireGuard tunnels, with signed BGP discovery through anchor route servers, root-signed (or, less securely, shared-secret) certificates, a site cache, automatic direct eBGP sessions between sites, coordinated key rotation, and a `/metrics` endpoint. |
 | WireGuard | [`interface wgN`](docs/wireguard.md) with hand-configured peers, preshared keys and a key store, and `show wireguard`. |

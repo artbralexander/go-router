@@ -485,6 +485,7 @@ func cliTree() *cliNode {
 		).with(configureNodes()...).do(func(c *cliCtx, _ []string) error { return c.configure() }),
 		rollbackNode(), eraseNode(), moreNode(), archiveExecNode(), // cli_cfgmgmt.go
 		cryptoNode(),
+		redundancyExecNode(), // HA (cli_cfgsync.go)
 		kw("write", "Write running configuration to memory",
 			kw("memory", "Write to NV memory").do(func(c *cliCtx, _ []string) error { return c.writeMemory() }),
 			kw("erase", "Erase the startup configuration").do(func(c *cliCtx, _ []string) error { return c.eraseStartup() }),
@@ -502,7 +503,8 @@ func cliTree() *cliNode {
 		),
 		kw("clear", "Reset functions",
 			clearConfigLockNode(),
-			pppoeClearNode(), // PPPoE server (cli_pki.go)
+			cfgSyncClearNode(), // HA (cli_cfgsync.go)
+			pppoeClearNode(),   // PPPoE server (cli_pki.go)
 			// port security (cli_portsec.go)
 			portSecClearNode(),
 			kw("ip", "IP",
@@ -526,7 +528,7 @@ func cliTree() *cliNode {
 		kw("terminal", "Set terminal line parameters", kw("length", "Set number of lines on a screen", param("<0-512>", "Number of lines").do(func(*cliCtx, []string) error { return nil }))),
 		kw("exit", "Exit from the EXEC").do(func(*cliCtx, []string) error { return errExit }),
 		kw("quit", "Exit from the EXEC").do(func(*cliCtx, []string) error { return errExit }),
-	).with(systemCommands()...).with(diagExecNodes()...).with(eemExecNodes()...).with(addrListExecNode()).with(callHomeExecNodes()...)))) // LAN guard: cli_languard.go // event manager: cli_eem.go // interfaces area (cli_iface.go); diagnostics (cli_diag.go)
+	).with(systemCommands()...).with(diagExecNodes()...).with(eemExecNodes()...).with(addrListExecNode(), dnsBlockExecNode()).with(callHomeExecNodes()...)))) // LAN guard: cli_languard.go // event manager: cli_eem.go // interfaces area (cli_iface.go); diagnostics (cli_diag.go)
 }
 
 var errExit = errors.New("exit")

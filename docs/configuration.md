@@ -1011,6 +1011,25 @@ interface's own address. JSON: `redundancy` with `conntrack_sync` (`interface`, 
 `group`, `key`, `port`, `resync_interval`, `purge_timeout`, `mark_mask`, `ignore`) and
 `vrrp_delays[]` (`interface`, `minimum`, `reload`).
 
+## Configuration synchronisation (HA pairs)
+
+The shared parts of the configuration are copied from the VRRP master (or a fixed source) to
+the other router. Sections, conflicts and security: [ha.md](ha.md#configuration-synchronisation).
+
+```
+redundancy
+ config sync interface sync peer 10.255.0.2      ! required; the interface's VRF is used
+ config sync key 8f0c2be1d7a94c3e5b6d            ! required, 16-128 characters, same on both
+ config sync port 3781                           ! TCP, default
+ config sync source vrrp-master group LAN        ! default: the master of any VRRP group; or: local, peer
+ config sync include static-routes               ! a section that is not synchronised by default
+ config sync exclude users                       ! a section that is
+ config sync manual                              ! copy only with "redundancy config-sync push|pull"
+```
+
+JSON: `redundancy.config_sync` (`interface`, `peer`, `key`, `port`, `source` (`local`,
+`peer`, or unset for the VRRP master), `group`, `include`, `exclude`, `manual`).
+
 ## Administrative distances
 
 The RIB of each VRF selects one route per prefix by distance. The lowest distance wins.
@@ -3632,6 +3651,25 @@ ip dns hosts-file /etc/hosts.lan
 ip dns dnssec validate                     ! DNSSEC validation, off by default (dns.md#dnssec)
 ip dns dnssec trust-anchor corp.example ds 12345 13 2 9A3F...   ! or: dnskey 257 3 13 BASE64KEY
 ip dns dnssec negative-trust-anchor broken.example   ! not validated (RFC 7646)
+ip dns blocklist ADS                       ! names to block or allow (dns.md#blocklists)
+ url https://lists.example.com/ads.txt     ! and the other fetch settings of address-list
+ format hosts                              ! domains, hosts, adblock; default: found out
+ match subdomains                          ! or exact; default: what the format says
+ max-entries 3000000                       ! default 2000000
+ip dns blocklist GOOD
+ domain shop.example.com                   ! the name and everything below it
+ host www.example.net                      ! the name alone
+ip dns filter HOME                         ! who is filtered, and how
+ order 10                                  ! default 100, lowest first
+ restrict source access-group staff        ! default: every client
+ restrict source vrf red
+ restrict view corp
+ block ADS
+ allow GOOD                                ! wins over every block line
+ answer address 192.168.1.1 fd00::1        ! or null, or nxdomain (default)
+ ttl 300                                   ! default 60
+ router-lookups                            ! the router's own lookups too
+ logging
 ip domain name home                        ! local domain, default lan
 ip domain list corp.example                ! search list for single-label names
 ip domain timeout 2                        ! seconds per attempt

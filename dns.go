@@ -56,7 +56,9 @@ type DNSConfig struct {
 	RebindAllow         []string            `json:"rebinding_allow,omitempty"`
 	DNS64               []DNS64Config       `json:"dns64,omitempty"`
 	PrivateReverse      bool                `json:"private_reverse_zones,omitempty"`
-	DNSSEC              *DNSSECConfig       `json:"dnssec,omitempty"` // ip dns dnssec (dns_dnssec_config.go)
+	DNSSEC              *DNSSECConfig       `json:"dnssec,omitempty"`     // ip dns dnssec (dns_dnssec_config.go)
+	Blocklists          []DNSBlocklist      `json:"blocklists,omitempty"` // ip dns blocklist (dns_block_config.go)
+	Filters             []DNSFilter         `json:"filters,omitempty"`    // ip dns filter
 }
 
 func dnsListenAddr(s string) (netip.AddrPort, error) {
@@ -211,7 +213,9 @@ type dnsPlan struct {
 	defaultAddrs []netip.Addr // DHCP pools given by address
 	rebindAllow  []string
 	timeout      time.Duration
-	sec          *dnssecPlan // nil: no DNSSEC validation
+	sec          *dnssecPlan  // nil: no DNSSEC validation
+	filters      []*dnsFilter // blocklists (dns_block.go), in order
+	listHosts    map[string]bool
 }
 
 type dnsNameRule struct {
@@ -342,6 +346,7 @@ func compileDNS(c *Config) (*dnsPlan, error) {
 		}
 		p.dns64[x.VRF] = pfx
 	}
+	p.compileFilters(c)
 	if c.DHCP != nil {
 		for _, i := range c.DHCP.Interfaces {
 			if i.Network != "" {
@@ -392,8 +397,9 @@ type viewSel struct {
 	key     string
 	vrf     string
 	name    string
-	view    *DNSView // nil: a default view with no "ip dns view" of its own
-	builtin bool     // the default view
+	view    *DNSView   // nil: a default view with no "ip dns view" of its own
+	builtin bool       // the default view
+	filter  *dnsFilter // blocklists for this query (dns_block.go), nil: none
 }
 
 // selectView applies the view list of the client's interface, or the server's,
@@ -493,6 +499,7 @@ type DNSServer struct {
 	// the cache or local names, or with SERVFAIL (TCP: connection closed)
 	busy atomic.Uint64
 
+	block    dnsBlockState // dns_block.go
 	sec      dnssecStats
 	secZones secCache // the validator's zones and delegations
 
@@ -506,11 +513,13 @@ type DNSServer struct {
 	leases     func() map[string][]netip.Addr // DHCP client hostname -> addresses
 	leaseZone  *dnsZone
 	leaseAt    time.Time
+	leaseGen   uint64 // dhcpLeaseGen when the leases were read
 	leaseSig   string
 	limiter    *dnsLimiter
 	lstate     map[string]*dnsListener
 	lanSnap    atomic.Pointer[[]netip.Prefix]
-	skipWarned map[string]time.Time // view entries passed over for the client's VRF, last logged
+	ownSnap    atomic.Pointer[map[netip.Addr]bool] // the router's addresses
+	skipWarned map[string]time.Time                // view entries passed over for the client's VRF, last logged
 	reconf     chan struct{}
 	ifAddrs    func(name string) ([]netip.Prefix, error) // runtime interface addresses
 	allIfAddrs func() (map[string][]netip.Prefix, error)
@@ -554,6 +563,7 @@ func (d *DNSServer) Reconfigure(p *dnsPlan) {
 		d.secZones.clear()
 	}
 	d.cache.resize(nc.CacheSize)
+	d.block.prune(p)
 	d.mu.Lock()
 	d.limiter = newDNSLimiter(nc.RateLimit)
 	d.static = buildStaticZone(nc, d.files)
@@ -729,13 +739,14 @@ func (d *DNSServer) allViews(p *dnsPlan) []viewSel {
 }
 
 // zones returns the static zone and the DHCP clients' zone, rebuilding the latter
-// when the leases changed (looked at once a second at most).
+// when the leases changed: at once after a change by the DHCP server, else (leases that
+// expire) looked at once a second at most.
 func (d *DNSServer) zones(p *dnsPlan) []*dnsZone {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	now := d.now()
-	if d.leases != nil && (d.leaseZone == nil || now.Sub(d.leaseAt) >= time.Second || now.Before(d.leaseAt)) {
-		d.leaseAt = now
+	now, gen := d.now(), dhcpLeaseGen.Load()
+	if d.leases != nil && (d.leaseZone == nil || gen != d.leaseGen || now.Sub(d.leaseAt) >= time.Second || now.Before(d.leaseAt)) {
+		d.leaseAt, d.leaseGen = now, gen
 		l := d.leases()
 		sig := fmt.Sprint(l)
 		if sig != d.leaseSig || d.leaseZone == nil {
@@ -809,6 +820,7 @@ func (d *DNSServer) Resolve(ctx context.Context, req []byte, cl dnsClient) []byt
 				d.warnSkipped(list, e, cl, v)
 			}
 		}
+		v.filter = d.filterFor(p, cl, v, q.QName)
 		res, how = d.answer(ctx, p, v, q.QName, q.QType, q.QClass, do, q.flag(dnsFlagCD), 0)
 		if p.cfg.Logging {
 			defer func() {
@@ -944,6 +956,21 @@ func (d *DNSServer) answer(ctx context.Context, p *dnsPlan, v viewSel, qname []b
 			}
 		}
 	}
+	if v.filter != nil && depth == 0 { // names of the local zone, and what they are aliases of, are not filtered
+		if m, how := d.blocked(v.filter, qname, qtype, nil); m != nil {
+			return m, how
+		}
+		m, how := d.outside(ctx, p, v, qname, qtype, qclass, do, cd)
+		if b, bhow := d.blocked(v.filter, qname, qtype, m); b != nil {
+			return b, bhow
+		}
+		return m, how
+	}
+	return d.outside(ctx, p, v, qname, qtype, qclass, do, cd)
+}
+
+// outside answers from the cache or the upstream servers, with DNS64.
+func (d *DNSServer) outside(ctx context.Context, p *dnsPlan, v viewSel, qname []byte, qtype, qclass uint16, do, cd bool) (*dnsMsg, string) {
 	m, how := d.forwarded(ctx, p, v, qname, qtype, qclass, do, cd)
 	if pfx, ok := p.dns64[v.vrf]; ok && qtype == dnsTypeAAAA && !(cd && do) && m.rcode() == rcodeOK && !hasRealAAAA(m) {
 		if am, _ := d.forwarded(ctx, p, v, qname, dnsTypeA, qclass, do, cd); am.rcode() == rcodeOK {
@@ -1237,7 +1264,8 @@ func (d *DNSServer) Status() DNSStatus {
 		"forwarded": st.forwarded.Load(), "servfail": st.servfail.Load(), "nxdomain": st.nxdomain.Load(), "refused": st.refused.Load(),
 		"formerr": st.formerr.Load(), "rate_limited": st.rateLimited.Load(), "rebinding_blocked": st.rebindBlocked.Load(),
 		"dns64_synthesized": st.dns64.Load(), "served_stale": st.stale.Load(), "truncated": st.truncated.Load(), "tcp": st.tcp.Load(),
-		"malformed": st.malformed.Load(), "view_vrf_mismatch": st.viewSkipped.Load()}
+		"malformed": st.malformed.Load(), "view_vrf_mismatch": st.viewSkipped.Load(),
+		"blocked": d.block.total.Load()}
 	for _, l := range d.listenerStatus() {
 		s.Listeners = append(s.Listeners, l)
 		if l.State == "listening" {

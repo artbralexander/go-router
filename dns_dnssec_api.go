@@ -71,7 +71,7 @@ func dnssecShowNode() *cliNode {
 		kw("dnssec", "DNSSEC validation",
 			kw("trust-anchors", "Trust anchors and negative trust anchors").do(func(c *cliCtx, _ []string) error { return c.showDNSSEC("anchors") }),
 			kw("statistics", "Validation results and lookups").do(func(c *cliCtx, _ []string) error { return c.showDNSSEC("stats") }),
-		).do(func(c *cliCtx, _ []string) error { return c.showDNSSEC("") }))
+		).do(func(c *cliCtx, _ []string) error { return c.showDNSSEC("") })).with(dnsBlockShowNodes()...) // blocklists (cli_dns_block.go)
 }
 
 func dnssecTestNode() *cliNode {
