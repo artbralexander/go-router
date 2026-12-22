@@ -6,6 +6,8 @@ import (
 	"io"
 	"math/rand"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"net/netip"
 	"path/filepath"
 	"strings"
@@ -1014,5 +1016,76 @@ func TestLANGuardIOSRoundTrip(t *testing.T) {
 		if _, err := parseIOS(guardL2Text + bad + "\n"); err == nil {
 			t.Errorf("accepted: %s", bad)
 		}
+	}
+}
+
+// TestLANGuardCLI runs the show and clear commands on the state of a rig, over HTTP.
+func TestLANGuardCLI(t *testing.T) {
+	r := newGuardRig(t, guard4Text+" ip arp inspection limit rate 15\narp access-list L\n permit ip any mac any\nip arp inspection filter L vlan 20\nipv6 nd raguard policy UP\n trusted-port\nvlan configuration 10\n ipv6 nd raguard\ninterface eth1\n ipv6 nd raguard attach-policy UP\nip source binding 0200.0000.0009 vlan 10 10.10.0.9 interface eth3\n")
+	r.lease("eth2", gmac(2), 1, "10.10.0.50", 3600)
+	r.send("eth3", serverFrame(dhcpOffer, gmac(4), 9, "10.10.0.66", 600))
+	r.g.tick()
+	old := lanGuardRT
+	lanGuardRT = r.g
+	defer func() { lanGuardRT = old }()
+	mux := http.NewServeMux()
+	registerLANGuardAPI(mux)
+	srv := httptest.NewUnstartedServer(mux)
+	srv.Config.ConnContext = markAPISocket
+	srv.Start()
+	defer srv.Close()
+	out := &strings.Builder{}
+	c := &cliCtx{api: strings.TrimPrefix(srv.URL, "http://"), out: out, host: "r1", clock: func() time.Time { return testNow }}
+	run := func(cmd string) string {
+		t.Helper()
+		var ls []string // columns one space apart
+		for _, l := range strings.Split(cliRun(t, c, out, cmd), "\n") {
+			ls = append(ls, strings.Join(strings.Fields(l), " "))
+		}
+		out := strings.Join(ls, "\n")
+		t.Logf("# %s\n%s", cmd, out)
+		return out
+	}
+	wantLines(t, run("show ip dhcp snooping"), "DHCP snooping is enabled", "VLANs: 10", "eth1 vlan 10 yes unlimited", "eth2 vlan 10 no unlimited enforce")
+	wantLines(t, run("show ip dhcp snooping binding"), "0200.0000.0002 10.10.0.50 3600 dhcp-snooping vlan 10 eth2", "Total number of bindings: 1")
+	wantLines(t, run("show ip source binding interface eth3"), "0200.0000.0009 10.10.0.9 infinite static vlan 10 eth3", "Total number of bindings: 1")
+	wantLines(t, run("show ip dhcp snooping statistics"), "eth3 vlan 10 1 DHCP server message on an untrusted port")
+	wantLines(t, run("show ip arp inspection"), "eth1 vlan 10 yes", "Access list L on vlan 20")
+	wantLines(t, run("show ip arp inspection statistics"), "Interface")
+	wantLines(t, run("show ip verify source"), "eth2 ip-mac active 10.10.0.50 0200.0000.0002 vlan 10", "eth3 ip active 10.10.0.9 permit-all vlan 10")
+	wantLines(t, run("show ipv6 neighbors binding"), "Total number of bindings: 0")
+	wantLines(t, run("show first-hop-security"), "eth3 vlan 10 enforce 1 dhcp-snooping arp-inspection verify-source ra-guard")
+	wantLines(t, run("show first-hop-security statistics"), "eth3 vlan 10 1")
+	wantLines(t, run("show first-hop-security violations"), "0200.0000.00fe 10.10.0.254 1 dropped DHCP server")
+	wantLines(t, run("show first-hop-security policies"), "raguard default - vlan 10", "raguard UP trusted-port eth1")
+	run("clear first-hop-security counters")
+	wantLines(t, run("show first-hop-security"), "eth3 vlan 10 enforce 0")
+	wantLines(t, run("clear ip dhcp snooping binding interface eth2"), "1 cleared")
+	wantLines(t, run("clear ip dhcp snooping binding *"), "0 cleared")
+}
+
+// TestLANGuardListSession: lists add up in configure terminal and "no" takes numbers out.
+func TestLANGuardListSession(t *testing.T) {
+	e := newE2ERigPorts(t, guardL2Text+"ip dhcp snooping\nip dhcp snooping vlan 10\n", "eth1", "eth2", "eth3", "eth4")
+	vlans := func() string {
+		if g := e.r.config().LANGuard; g != nil {
+			return g.SnoopVLANs + "/" + g.ARPVLANs + "/" + g.MonitorVLANs
+		}
+		return "none"
+	}
+	e.mustApply(t, "ip dhcp snooping vlan 20-22", "ip arp inspection vlan 10", "first-hop-security monitor vlan 10", "end")
+	if got := vlans(); got != "10,20-22/10/10" {
+		t.Fatal(got)
+	}
+	e.mustApply(t, "no ip dhcp snooping vlan 21", "no first-hop-security monitor vlan 10", "end")
+	if got := vlans(); got != "10,20,22/10/" {
+		t.Fatal(got)
+	}
+	if out := e.session(t, "no ip dhcp snooping vlan 99", "end"); !strings.Contains(out, "Nothing to remove") {
+		t.Fatal(out)
+	}
+	e.mustApply(t, "no ip dhcp snooping vlan 10,20,22", "no ip dhcp snooping", "no ip arp inspection vlan 10", "end")
+	if e.r.config().LANGuard != nil {
+		t.Fatalf("left: %+v", e.r.config().LANGuard)
 	}
 }

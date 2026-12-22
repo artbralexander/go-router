@@ -497,36 +497,8 @@ func renderLANGuard(w func(int, string, ...any), sep func(), g *LANGuardConfig) 
 	sep()
 	for _, p := range g.Policies {
 		w(0, "%s policy %s", guardCommands[p.Kind].cmd, p.Name)
-		if p.Role != "" {
-			w(1, "device-role %s", p.Role)
-		}
-		if p.Trusted {
-			if p.Kind == guardSource {
-				w(1, "trusted")
-			} else {
-				w(1, "trusted-port")
-			}
-		}
-		if p.HopMin != 0 {
-			w(1, "hop-limit minimum %d", p.HopMin)
-		}
-		if p.HopMax != 0 {
-			w(1, "hop-limit maximum %d", p.HopMax)
-		}
-		if p.Managed != "" {
-			w(1, "managed-config-flag %s", p.Managed)
-		}
-		if p.Other != "" {
-			w(1, "other-config-flag %s", p.Other)
-		}
-		if p.PrefMax != "" {
-			w(1, "router-preference maximum %s", p.PrefMax)
-		}
-		if p.MaxAddrs != 0 {
-			w(1, "limit address-count %d", p.MaxAddrs)
-		}
-		if p.PermitLL {
-			w(1, "permit link-local")
+		for _, l := range p.lines() {
+			w(1, "%s", l)
 		}
 		sep()
 	}
@@ -537,6 +509,42 @@ func renderLANGuard(w func(int, string, ...any), sep func(), g *LANGuardConfig) 
 		}
 		sep()
 	}
+}
+
+// lines are the settings of a policy, as its sub-mode takes them.
+func (p *GuardPolicy) lines() (out []string) {
+	if p.Role != "" {
+		out = append(out, fmt.Sprintf("device-role %s", p.Role))
+	}
+	if p.Trusted {
+		if p.Kind == guardSource {
+			out = append(out, "trusted")
+		} else {
+			out = append(out, "trusted-port")
+		}
+	}
+	if p.HopMin != 0 {
+		out = append(out, fmt.Sprintf("hop-limit minimum %d", p.HopMin))
+	}
+	if p.HopMax != 0 {
+		out = append(out, fmt.Sprintf("hop-limit maximum %d", p.HopMax))
+	}
+	if p.Managed != "" {
+		out = append(out, fmt.Sprintf("managed-config-flag %s", p.Managed))
+	}
+	if p.Other != "" {
+		out = append(out, fmt.Sprintf("other-config-flag %s", p.Other))
+	}
+	if p.PrefMax != "" {
+		out = append(out, fmt.Sprintf("router-preference maximum %s", p.PrefMax))
+	}
+	if p.MaxAddrs != 0 {
+		out = append(out, fmt.Sprintf("limit address-count %d", p.MaxAddrs))
+	}
+	if p.PermitLL {
+		out = append(out, "permit link-local")
+	}
+	return out
 }
 
 func guardAttachLines(a *GuardAttach) []string {
