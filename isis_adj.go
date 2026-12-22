@@ -86,8 +86,10 @@ func (s *ISIS) sendP2PHello(c *isisCircuit) {
 	if len(c.adjs) > 0 {
 		a := c.adjs[0]
 		state = byte(a.state)
-		v = append(v, a.sys[:]...)
-		v = binary.BigEndian.AppendUint32(v, a.extCirc)
+		if a.tlv3way { // both fields only when known (RFC 5303 3.1): a wrong circuit ID gets the hello dropped
+			v = append(v, a.sys[:]...)
+			v = binary.BigEndian.AppendUint32(v, a.extCirc)
+		}
 	}
 	v[0] = state
 	b = appendTLV(b, tlvP2P3Way, v)
@@ -227,7 +229,7 @@ func (s *ISIS) recvP2PHello(c *isisCircuit, b []byte, mac net.HardwareAddr) {
 		c.adjs = []*isisAdj{a}
 	}
 	oldMask := a.mask
-	a.mask, a.ctype = mask, ctype
+	a.mask, a.ctype, a.tlv3way = mask, ctype, h.has3way
 	a.hold, a.last, a.ipv4, a.ipv6, a.mac, a.extCirc, a.areas = h.hold, time.Now(), h.ipv4, h.ipv6, mac, h.rExt, h.areas
 	s.recordAreas(nsys, h.areas)
 	old := a.state

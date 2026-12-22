@@ -271,6 +271,7 @@ type isisAdj struct {
 	ctype   uint8
 	bfdStop []func()
 	seenUs  bool // broadcast: our MAC is listed in the neighbor's hello
+	tlv3way bool // point-to-point: its hellos have the three-way option, so extCirc is known
 }
 
 type tlv struct {

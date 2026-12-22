@@ -107,6 +107,19 @@ func TestISISNeighborWithoutThreeWayHandshake(t *testing.T) {
 	if c.adjs[0].state != adjUp {
 		t.Error("the next hello must keep it up")
 	}
+	// our hello must not name a circuit ID the neighbor never told us: FRR drops it
+	cc := &captureConn{}
+	c.conn = cc
+	s.sendP2PHello(c)
+	h := parseHelloTLVs(cc.pdus[0][20:])
+	if !h.has3way || h.rState != adjUp || h.rNbr != nil {
+		t.Errorf("three-way option: state %d, neighbor %v; want Up without a neighbor", h.rState, h.rNbr)
+	}
+	c.adjs[0].tlv3way, c.adjs[0].extCirc = true, 77
+	s.sendP2PHello(c)
+	if h = parseHelloTLVs(cc.pdus[1][20:]); h.rNbr == nil || *h.rNbr != (sysID{0, 0, 0, 0, 0, 2}) {
+		t.Errorf("a neighbor with the option must be named: %v", h.rNbr)
+	}
 }
 
 type captureConn struct{ pdus [][]byte }
