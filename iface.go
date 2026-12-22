@@ -26,7 +26,11 @@ type ifaceInfo struct {
 }
 
 // resolveIface finds an interface by name or by one of its IPv4 addresses.
-func resolveIface(name, addr string) (*ifaceInfo, error) {
+func resolveIface(name, addr string) (*ifaceInfo, error) { return resolveIfaceIn(name, addr, nil) }
+
+// resolveIfaceIn is resolveIface over the interfaces keep accepts (nil: all): an
+// IGP instance in a VRF sees only that VRF's (igp_vrf.go).
+func resolveIfaceIn(name, addr string, keep func(string) bool) (*ifaceInfo, error) {
 	var want netip.Addr
 	if addr != "" {
 		a, err := netip.ParseAddr(addr)
@@ -40,7 +44,7 @@ func resolveIface(name, addr string) (*ifaceInfo, error) {
 		return nil, err
 	}
 	for _, ifc := range ifs {
-		if name != "" && ifc.Name != name {
+		if name != "" && ifc.Name != name || keep != nil && !keep(ifc.Name) {
 			continue
 		}
 		addrs, err := ifc.Addrs()
@@ -294,12 +298,18 @@ func pendingIface6(name string) (*ifaceInfo, error) {
 	return info, nil
 }
 
-func resolveIface6(name string) (*ifaceInfo, error) {
+func resolveIface6(name string) (*ifaceInfo, error) { return resolveIface6In(name, nil) }
+
+// resolveIface6In is resolveIface6 over the interfaces keep accepts (nil: all).
+func resolveIface6In(name string, keep func(string) bool) (*ifaceInfo, error) {
 	var ifc *net.Interface
 	if want, err := netip.ParseAddr(name); err == nil {
 		// an address names the interface that owns it
 		all, _ := net.Interfaces()
 		for i := range all {
+			if keep != nil && !keep(all[i].Name) {
+				continue
+			}
 			as, _ := all[i].Addrs()
 			for _, a := range as {
 				if p, err := netip.ParsePrefix(a.String()); err == nil && p.Addr() == want {
@@ -312,6 +322,8 @@ func resolveIface6(name string) (*ifaceInfo, error) {
 		}
 	} else if ifc, err = net.InterfaceByName(name); err != nil {
 		return nil, fmt.Errorf("no interface %q", name)
+	} else if keep != nil && !keep(name) {
+		return nil, fmt.Errorf("interface %q is not in this instance's vrf", name)
 	}
 	addrs, err := ifc.Addrs()
 	if err != nil {

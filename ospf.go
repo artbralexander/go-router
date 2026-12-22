@@ -52,6 +52,7 @@ type OSPF struct {
 	area uint32
 	mrib *MainRIB
 	log  *slog.Logger
+	vrf  string // "" for the default instance (igp_vrf.go)
 
 	vlConf   []vlKey              // configured virtual links
 	vlinks   map[vlKey]*ospfIface // the ones that are up

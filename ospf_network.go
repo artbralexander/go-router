@@ -31,7 +31,10 @@ type ifAddr struct {
 
 // scanIPv4 lists the IPv4 addresses of the interfaces that are not enslaved
 // to another device (a VRF member belongs to its VRF, not to this process).
-func scanIPv4() []ifAddr {
+func scanIPv4() []ifAddr { return scanIPv4In("") }
+
+// scanIPv4In lists the addresses of the members of VRF vrf instead ("" is scanIPv4).
+func scanIPv4In(vrf string) []ifAddr {
 	ifs, err := net.Interfaces()
 	if err != nil {
 		return nil
@@ -41,7 +44,11 @@ func scanIPv4() []ifAddr {
 		if ifc.Flags&net.FlagLoopback != 0 {
 			continue
 		}
-		if _, err := os.Readlink("/sys/class/net/" + ifc.Name + "/master"); err == nil {
+		if vrf != "" {
+			if ifaceMaster(ifc.Name) != vrf {
+				continue
+			}
+		} else if _, err := os.Readlink("/sys/class/net/" + ifc.Name + "/master"); err == nil {
 			continue
 		}
 		addrs, _ := ifc.Addrs()
@@ -227,6 +234,12 @@ func validateOSPFNetworks(c *OSPFConfig) error {
 // settings do not run OSPF on the interface. "passive-interface X" alone still does
 // (it advertises the interface's network), as it always has.
 func markInactiveOSPF(c *Config) {
+	for _, in := range c.igpInstances() {
+		markInactiveOSPFIn(in)
+	}
+}
+
+func markInactiveOSPFIn(c igpInstance) {
 	if o := c.OSPF; o != nil {
 		for i := range o.Interfaces {
 			ic := &o.Interfaces[i]

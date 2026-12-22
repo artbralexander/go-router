@@ -30,6 +30,7 @@ type OSPF6 struct {
 	area     uint32
 	mrib     *MainRIB
 	log      *slog.Logger
+	vrf      string // "" for the default instance (igp_vrf.go)
 
 	mu       sync.Mutex
 	areas    map[uint32]*ospf6Area
