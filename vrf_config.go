@@ -23,6 +23,10 @@ type VRFConfig struct {
 	StaticRoutes []StaticRoute `json:"static_routes,omitempty"`
 	BGP          *VRFBGPConfig `json:"bgp,omitempty"`
 	WG           *VRFWGConf    `json:"wireguard_overlay,omitempty"` // WireGuard mesh (wgmesh_config.go)
+	// IGP instances whose interfaces and routes are this VRF's (igp_vrf.go)
+	OSPF  *OSPFConfig  `json:"ospf,omitempty"`
+	OSPF6 *OSPF6Config `json:"ospf6,omitempty"`
+	ISIS  *ISISConfig  `json:"isis,omitempty"`
 }
 
 // VRFBGPConfig is "address-family ipv4|ipv6 vrf NAME" under router bgp.
@@ -188,8 +192,8 @@ func (c *Config) validateVRFs() error {
 				}
 			}
 			for _, r := range b.Redistribute {
-				if !contains([]string{"connected", "static"}, r) {
-					return fmt.Errorf("vrf %s: can redistribute connected or static, not %q", v.Name, r)
+				if !contains([]string{"connected", "static", "ospf", "ospf6", "isis"}, r) {
+					return fmt.Errorf("vrf %s: can redistribute connected, static, ospf, ospf6 or isis, not %q", v.Name, r)
 				}
 			}
 			for j := range b.Neighbors {

@@ -17,6 +17,8 @@ import (
 
 func ospfRestartReason(old, new *OSPFConfig) string {
 	switch {
+	case old.RouterID != new.RouterID: // instances in VRFs (igp_vrf.go)
+		return "the router ID changed"
 	case old.Area != new.Area:
 		return "the default area changed"
 	case !jsonEqual(ospfAreasFixed(old.Areas), ospfAreasFixed(new.Areas)): // filters change in place (ospf_filter.go)
@@ -105,6 +107,8 @@ func (o *OSPF) shutdown() {
 
 func ospf6RestartReason(old, new *OSPF6Config) string {
 	switch {
+	case old.RouterID != new.RouterID: // instances in VRFs (igp_vrf.go)
+		return "the router ID changed"
 	case old.Area != new.Area:
 		return "the default area changed"
 	case !jsonEqual(old.Areas, new.Areas):
@@ -337,14 +341,20 @@ func igpUnit[C any, P interface {
 
 func (r *Router) ospfUnit() *unit {
 	return igpUnit(r, "ospf", &r.ospf, func(c *Config) *OSPFConfig { return c.OSPF }, ospfRestartReason,
-		func(c *Config) (*OSPF, error) { return newOSPF(c.OSPF, c.routerID, r.mrib) },
+		func(c *Config) (*OSPF, error) {
+			warnDefaultIGPInVRF(c, "ospf", ospfIfaceRefs(c.OSPF))
+			return newOSPF(c.OSPF, c.routerID, r.mrib)
+		},
 		func(o *OSPF, b *BFD) { o.mu.Lock(); o.bfd = b; o.mu.Unlock() },
 		func(c *OSPFConfig) []string { return append(c.routeMaps(), ospfFilterLists(c)...) })
 }
 
 func (r *Router) ospf6Unit() *unit {
 	return igpUnit(r, "ospf6", &r.ospf6, func(c *Config) *OSPF6Config { return c.OSPF6 }, ospf6RestartReason,
-		func(c *Config) (*OSPF6, error) { return newOSPF6(c.OSPF6, c.routerID, r.mrib) },
+		func(c *Config) (*OSPF6, error) {
+			warnDefaultIGPInVRF(c, "ospf6", ospf6IfaceRefs(c.OSPF6))
+			return newOSPF6(c.OSPF6, c.routerID, r.mrib)
+		},
 		func(o *OSPF6, b *BFD) { o.mu.Lock(); o.bfd = b; o.mu.Unlock() },
 		func(c *OSPF6Config) []string { return c.routeMaps() })
 }
@@ -356,7 +366,10 @@ func (r *Router) isisUnit() *unit {
 		}
 		return c.ISIS
 	}, isisRestartReason,
-		func(c *Config) (*ISIS, error) { return newISIS(c.ISIS, c.routerID, r.mrib) },
+		func(c *Config) (*ISIS, error) {
+			warnDefaultIGPInVRF(c, "isis", isisIfaceRefs(c.ISIS))
+			return newISIS(c.ISIS, c.routerID, r.mrib)
+		},
 		func(s *ISIS, b *BFD) { s.mu.Lock(); s.bfd = b; s.mu.Unlock() },
 		isisRouteMaps) // isis_redist.go
 }

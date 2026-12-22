@@ -85,10 +85,14 @@ type iosB struct {
 	rmName string // current route-map
 	rmIdx  int
 
-	vrf        int    // current "vrf definition" index
-	bgpVRF     string // current "address-family ipv4|ipv6 vrf NAME"
-	mdnsList   string // current "mdns service-list"
-	vrfDefined map[string]bool
+	vrf    int    // current "vrf definition" index
+	bgpVRF string // current "address-family ipv4|ipv6 vrf NAME"
+	// igpVRF is the VRF of the current IGP router block ("router ospf 2 vrf red");
+	// the *Explicit flags record a router block of a default instance (igp_vrf.go)
+	igpVRF                                    string
+	ospfExplicit, ospf6Explicit, isisExplicit bool
+	mdnsList                                  string // current "mdns service-list"
+	vrfDefined                                map[string]bool
 
 	wgPeer int // current "wireguard peer" index
 
@@ -233,6 +237,9 @@ func ifLabel(name, addr string) string {
 }
 
 func (b *iosB) ospf() *OSPFConfig {
+	if b.igpVRF != "" {
+		return b.vrfOSPF(b.igpVRF)
+	}
 	if b.c.OSPF == nil {
 		b.c.OSPF = &OSPFConfig{}
 	}
@@ -300,6 +307,9 @@ func (b *iosB) pimRP(addr, group string) error {
 }
 
 func (b *iosB) ospf6() *OSPF6Config {
+	if b.igpVRF != "" {
+		return b.vrfOSPF6(b.igpVRF)
+	}
 	if b.c.OSPF6 == nil {
 		b.c.OSPF6 = &OSPF6Config{}
 	}
@@ -318,6 +328,9 @@ func (b *iosB) ospf6If(ref string) *OSPF6IfaceConf {
 }
 
 func (b *iosB) isis() *ISISConfig {
+	if b.igpVRF != "" {
+		return b.vrfISIS(b.igpVRF)
+	}
 	if b.c.ISIS == nil {
 		b.c.ISIS = &ISISConfig{}
 	}
@@ -592,8 +605,7 @@ func buildIOSGrammar() map[string]*cliNode {
 				return nil
 			}),
 			kw("router", "Enable an IPv6 routing process",
-				kw("ospf", "Open Shortest Path First (OSPFv3)",
-					param("<1-65535>", "Process ID").enter(modeOSPF6).set(func(b *iosB, _ []string) error { b.ospf6(); return nil }))),
+				kw("ospf", "Open Shortest Path First (OSPFv3)", igpRouterNodes("ospf", modeOSPF6)...)),
 			kw("route", "Configure static routes", v6route(0),
 				kw("vrf", "Configure static route for a VPN Routing/Forwarding instance",
 					param("WORD", "VPN Routing/Forwarding instance name", v6route(2)))),
@@ -611,6 +623,7 @@ func buildIOSGrammar() map[string]*cliNode {
 		kw("interface", "Select an interface to configure",
 			newIfaceParam("Interface name (or an address to select the interface owning it)").enter(modeIf).set(func(b *iosB, t []string) error {
 				b.iface = t[1]
+				b.igpVRF = "" // its IGP lines go to the default instances until finish moves them (igp_vrf.go)
 				if loopbackRE.MatchString(b.iface) || strings.HasPrefix(b.iface, "pw-ether") {
 					b.ifConf(b.iface) // the block alone creates the interface
 				}
@@ -630,11 +643,8 @@ func buildIOSGrammar() map[string]*cliNode {
 					b.bgpAF = ""
 					return nil
 				})),
-			kw("ospf", "Open Shortest Path First (OSPF)",
-				param("<1-65535>", "Process ID").enter(modeOSPF).set(func(b *iosB, _ []string) error { b.ospf(); return nil })),
-			kw("isis", "ISO IS-IS",
-				param("WORD", "ISO routing area tag").enter(modeISIS).set(func(b *iosB, _ []string) error { b.isis(); return nil }),
-			).enter(modeISIS).set(func(b *iosB, _ []string) error { b.isis(); return nil }),
+			kw("ospf", "Open Shortest Path First (OSPF)", igpRouterNodes("ospf", modeOSPF)...),
+			kw("isis", "ISO IS-IS", igpRouterNodes("isis", modeISIS)...).enter(modeISIS).set(func(b *iosB, t []string) error { b.enterIGP("isis", t); return nil }),
 		),
 		kw("l2vpn", "Layer 2 VPN",
 			kw("evpn", "Ethernet VPN").enter(modeEVPN).set(func(b *iosB, _ []string) error {
@@ -1514,7 +1524,10 @@ func buildIOSGrammar() map[string]*cliNode {
 			kw("static", "Static routes").set(func(b *iosB, _ []string) error {
 				b.c.BGP.Redistribute = appendUnique(b.c.BGP.Redistribute, "static")
 				return nil
-			}).many()))
+			}).many(),
+			vrfRedistIGP("ospf", "OSPF routes of the VRF's instance"), // igp_vrf.go
+			vrfRedistIGP("ospf6", "OSPFv3 routes of the VRF's instance"),
+			vrfRedistIGP("isis", "IS-IS routes of the VRF's instance")))
 	g[modeBGPVRF].children = append(g[modeBGPVRF].children, networkNodes()...)
 
 	// ---- vrf definition
@@ -1650,8 +1663,8 @@ func buildIOSGrammar() map[string]*cliNode {
 			param("<1-65535>", "Seconds").set(func(b *iosB, t []string) error { b.ospf().HelloInterval = atoi(t[1]); return nil })),
 		kw("dead-interval", "Seconds before a silent neighbor is declared dead",
 			param("<1-65535>", "Seconds").set(func(b *iosB, t []string) error { b.ospf().DeadInterval = atoi(t[1]); return nil })),
-		kw("router-id", "Router ID for all routing protocols",
-			param("A.B.C.D", "Router ID").set(func(b *iosB, t []string) error { b.c.RouterID = t[1]; return nil })),
+		kw("router-id", "Router ID for all routing protocols (in a vrf: of this instance)",
+			param("A.B.C.D", "Router ID").set(func(b *iosB, t []string) error { b.setIGPRouterID(false, t[1]); return nil })),
 	)
 
 	// ---- ipv6 router ospf
@@ -1728,8 +1741,8 @@ func buildIOSGrammar() map[string]*cliNode {
 			param("<1-65535>", "Seconds").set(func(b *iosB, t []string) error { b.ospf6().HelloInterval = atoi(t[1]); return nil })),
 		kw("dead-interval", "Seconds before a silent neighbor is declared dead",
 			param("<1-65535>", "Seconds").set(func(b *iosB, t []string) error { b.ospf6().DeadInterval = atoi(t[1]); return nil })),
-		kw("router-id", "Router ID for all routing protocols",
-			param("A.B.C.D", "Router ID").set(func(b *iosB, t []string) error { b.c.RouterID = t[1]; return nil })),
+		kw("router-id", "Router ID for all routing protocols (in a vrf: of this instance)",
+			param("A.B.C.D", "Router ID").set(func(b *iosB, t []string) error { b.setIGPRouterID(true, t[1]); return nil })),
 	)
 
 	// ---- router isis
@@ -2199,6 +2212,7 @@ func iosToConfig(text string) (*Config, error) {
 	if err := b.finish(); err != nil {
 		return nil, err
 	}
+	b.moveVRFIGPIfaces()  // IGP instances in VRFs (igp_vrf.go)
 	markInactiveOSPF(b.c) // protocols area (ospf_network.go)
 	return b.c, nil
 }
@@ -2561,91 +2575,97 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 			}
 		}
 	}
-	if o := c.OSPF; o != nil {
-		for _, i := range o.Interfaces {
-			ref := ifLabel(i.Name, i.Address)
-			if i.Inactive { // settings only (ospf_network.go)
-				touch(ref)
-			} else if !i.Passive || i.Cost != 0 || i.Network != "" || i.Priority != nil {
-				add(ref, "ip ospf 1 area "+orStr(i.Area, o.Area))
-			} else {
-				touch(ref)
-			}
-			if i.BFD {
-				add(ref, "ip ospf bfd")
-			}
-			if i.Network != "" && i.Network != "broadcast" {
-				add(ref, "ip ospf network "+i.Network)
-			}
-			if i.Cost != 0 {
-				add(ref, fmt.Sprintf("ip ospf cost %d", i.Cost))
-			}
-			if i.Priority != nil {
-				add(ref, fmt.Sprintf("ip ospf priority %d", *i.Priority))
-			}
-			if i.HelloInterval != 0 {
-				add(ref, fmt.Sprintf("ip ospf hello-interval %d", i.HelloInterval))
-			}
-			if i.DeadInterval != 0 {
-				add(ref, fmt.Sprintf("ip ospf dead-interval %d", i.DeadInterval))
-			}
-			if i.MTUIgnore {
-				add(ref, "ip ospf mtu-ignore")
-			}
-			switch a := i.Auth; {
-			case a == nil:
-			case a.Type == "key-chain": // ospf_keychain.go
-				add(ref, "ip ospf authentication key-chain "+a.KeyChain)
-			case a.Type == "md5":
-				add(ref, "ip ospf authentication message-digest")
-				add(ref, fmt.Sprintf("ip ospf message-digest-key %d md5 %s", a.KeyID, a.Key))
-			default:
-				add(ref, "ip ospf authentication")
-				add(ref, "ip ospf authentication-key "+a.Key)
-			}
-		}
-	}
-	if o := c.OSPF6; o != nil {
-		for _, i := range o.Interfaces {
-			if !i.Inactive { // settings only (ospf_network.go)
-				add(i.Name, "ipv6 ospf 1 area "+orStr(i.Area, o.Area))
-			}
-			if i.Network != "" && i.Network != "broadcast" {
-				add(i.Name, "ipv6 ospf network "+i.Network)
-			}
-			if i.Cost != 0 {
-				add(i.Name, fmt.Sprintf("ipv6 ospf cost %d", i.Cost))
-			}
-			if i.Priority != nil {
-				add(i.Name, fmt.Sprintf("ipv6 ospf priority %d", *i.Priority))
-			}
-			if i.BFD {
-				add(i.Name, "ipv6 ospf bfd")
-			}
-			if i.HelloInterval != 0 {
-				add(i.Name, fmt.Sprintf("ipv6 ospf hello-interval %d", i.HelloInterval))
-			}
-			if i.DeadInterval != 0 {
-				add(i.Name, fmt.Sprintf("ipv6 ospf dead-interval %d", i.DeadInterval))
-			}
-			if i.MTUIgnore {
-				add(i.Name, "ipv6 ospf mtu-ignore")
-			}
-			if a := i.Auth; a != nil {
-				add(i.Name, fmt.Sprintf("ipv6 ospf authentication key-id %d hash-algo %s key %s", a.KeyID, a.Algorithm, a.Key))
+	for _, in := range c.igpInstances() {
+		if o := in.OSPF; o != nil {
+			for _, i := range o.Interfaces {
+				ref := ifLabel(i.Name, i.Address)
+				if i.Inactive { // settings only (ospf_network.go)
+					touch(ref)
+				} else if !i.Passive || i.Cost != 0 || i.Network != "" || i.Priority != nil {
+					add(ref, "ip ospf "+in.ospfProc(o.Process)+" area "+orStr(i.Area, o.Area))
+				} else {
+					touch(ref)
+				}
+				if i.BFD {
+					add(ref, "ip ospf bfd")
+				}
+				if i.Network != "" && i.Network != "broadcast" {
+					add(ref, "ip ospf network "+i.Network)
+				}
+				if i.Cost != 0 {
+					add(ref, fmt.Sprintf("ip ospf cost %d", i.Cost))
+				}
+				if i.Priority != nil {
+					add(ref, fmt.Sprintf("ip ospf priority %d", *i.Priority))
+				}
+				if i.HelloInterval != 0 {
+					add(ref, fmt.Sprintf("ip ospf hello-interval %d", i.HelloInterval))
+				}
+				if i.DeadInterval != 0 {
+					add(ref, fmt.Sprintf("ip ospf dead-interval %d", i.DeadInterval))
+				}
+				if i.MTUIgnore {
+					add(ref, "ip ospf mtu-ignore")
+				}
+				switch a := i.Auth; {
+				case a == nil:
+				case a.Type == "key-chain": // ospf_keychain.go
+					add(ref, "ip ospf authentication key-chain "+a.KeyChain)
+				case a.Type == "md5":
+					add(ref, "ip ospf authentication message-digest")
+					add(ref, fmt.Sprintf("ip ospf message-digest-key %d md5 %s", a.KeyID, a.Key))
+				default:
+					add(ref, "ip ospf authentication")
+					add(ref, "ip ospf authentication-key "+a.Key)
+				}
 			}
 		}
 	}
-	if is := c.ISIS; is != nil {
-		for _, i := range is.Interfaces {
-			ref := ifLabel(i.Name, i.Address)
-			if !i.Passive {
-				add(ref, "ip router isis")
-			} else {
-				touch(ref)
+	for _, in := range c.igpInstances() {
+		if o := in.OSPF6; o != nil {
+			for _, i := range o.Interfaces {
+				if !i.Inactive { // settings only (ospf_network.go)
+					add(i.Name, "ipv6 ospf "+in.ospfProc(o.Process)+" area "+orStr(i.Area, o.Area))
+				}
+				if i.Network != "" && i.Network != "broadcast" {
+					add(i.Name, "ipv6 ospf network "+i.Network)
+				}
+				if i.Cost != 0 {
+					add(i.Name, fmt.Sprintf("ipv6 ospf cost %d", i.Cost))
+				}
+				if i.Priority != nil {
+					add(i.Name, fmt.Sprintf("ipv6 ospf priority %d", *i.Priority))
+				}
+				if i.BFD {
+					add(i.Name, "ipv6 ospf bfd")
+				}
+				if i.HelloInterval != 0 {
+					add(i.Name, fmt.Sprintf("ipv6 ospf hello-interval %d", i.HelloInterval))
+				}
+				if i.DeadInterval != 0 {
+					add(i.Name, fmt.Sprintf("ipv6 ospf dead-interval %d", i.DeadInterval))
+				}
+				if i.MTUIgnore {
+					add(i.Name, "ipv6 ospf mtu-ignore")
+				}
+				if a := i.Auth; a != nil {
+					add(i.Name, fmt.Sprintf("ipv6 ospf authentication key-id %d hash-algo %s key %s", a.KeyID, a.Algorithm, a.Key))
+				}
 			}
-			for _, ln := range isisIfLines(i) {
-				add(ref, ln)
+		}
+	}
+	for _, in := range c.igpInstances() {
+		if is := in.ISIS; is != nil {
+			for _, i := range is.Interfaces {
+				ref := ifLabel(i.Name, i.Address)
+				if !i.Passive {
+					add(ref, "ip router isis")
+				} else {
+					touch(ref)
+				}
+				for _, ln := range isisIfLines(i) {
+					add(ref, ln)
+				}
 			}
 		}
 	}
@@ -2979,138 +2999,150 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 		}
 		sep()
 	}
-	if o := c.OSPF6; o != nil {
-		w(0, "ipv6 router ospf 1")
-		if o.GRHelperDisable {
-			w(1, "graceful-restart helper disable")
-		}
-		renderIGPGR(w, "graceful-restart", o.GR) // ios_igpgr.go
-		if o.HelloInterval != 0 && o.HelloInterval != 10 {
-			w(1, "hello-interval %d", o.HelloInterval)
-		}
-		if o.DeadInterval != 0 && o.DeadInterval != 4*max(o.HelloInterval, 10) && !(o.HelloInterval != 0 && o.DeadInterval == 4*o.HelloInterval) {
-			w(1, "dead-interval %d", o.DeadInterval)
-		}
-		for _, i := range o.Interfaces {
-			if i.Passive {
-				w(1, "passive-interface %s", i.Name)
+	for _, in := range c.igpInstances() {
+		if o := in.OSPF6; o != nil {
+			w(0, "%s", in.routerLine("ipv6 router ospf"))
+			if o.RouterID != "" {
+				w(1, "router-id %s", o.RouterID)
 			}
-		}
-		renderIGPOptions(w, &o.IGPOptions) // protocols area (ios_protocols.go)
-		renderMaxMetric(w, o.MaxMetric)    // ospf6_maxmetric.go
-		for _, r := range o.Redistribute {
-			w(1, "%s", igpRedistLine(r, o.RedistOptions[r]))
-		}
-		for _, a := range o.Areas {
-			if a.Type == "stub" || a.Type == "nssa" {
-				l := "area " + a.ID + " " + a.Type
-				if a.NoSummary {
-					l += " no-summary"
+			if o.GRHelperDisable {
+				w(1, "graceful-restart helper disable")
+			}
+			renderIGPGR(w, "graceful-restart", o.GR) // ios_igpgr.go
+			if o.HelloInterval != 0 && o.HelloInterval != 10 {
+				w(1, "hello-interval %d", o.HelloInterval)
+			}
+			if o.DeadInterval != 0 && o.DeadInterval != 4*max(o.HelloInterval, 10) && !(o.HelloInterval != 0 && o.DeadInterval == 4*o.HelloInterval) {
+				w(1, "dead-interval %d", o.DeadInterval)
+			}
+			for _, i := range o.Interfaces {
+				if i.Passive {
+					w(1, "passive-interface %s", i.Name)
 				}
-				if a.DefaultOriginate {
-					l += " default-information-originate"
+			}
+			renderIGPOptions(w, &o.IGPOptions) // protocols area (ios_protocols.go)
+			renderMaxMetric(w, o.MaxMetric)    // ospf6_maxmetric.go
+			for _, r := range o.Redistribute {
+				w(1, "%s", igpRedistLine(r, o.RedistOptions[r]))
+			}
+			for _, a := range o.Areas {
+				if a.Type == "stub" || a.Type == "nssa" {
+					l := "area " + a.ID + " " + a.Type
+					if a.NoSummary {
+						l += " no-summary"
+					}
+					if a.DefaultOriginate {
+						l += " default-information-originate"
+					}
+					w(1, "%s", l)
 				}
-				w(1, "%s", l)
-			}
-			if a.DefaultCost > 0 {
-				w(1, "area %s default-cost %d", a.ID, a.DefaultCost)
-			}
-			for _, r := range a.Ranges {
-				l := "area " + a.ID + " range " + r.Prefix
-				if r.NotAdvertise {
-					l += " not-advertise"
-				} else if r.Cost > 0 {
-					l += fmt.Sprintf(" cost %d", r.Cost)
+				if a.DefaultCost > 0 {
+					w(1, "area %s default-cost %d", a.ID, a.DefaultCost)
 				}
-				w(1, "%s", l)
+				for _, r := range a.Ranges {
+					l := "area " + a.ID + " range " + r.Prefix
+					if r.NotAdvertise {
+						l += " not-advertise"
+					} else if r.Cost > 0 {
+						l += fmt.Sprintf(" cost %d", r.Cost)
+					}
+					w(1, "%s", l)
+				}
 			}
+			sep()
 		}
-		sep()
 	}
-	if o := c.OSPF; o != nil {
-		w(0, "router ospf 1")
-		if o.GRHelperDisable {
-			w(1, "graceful-restart helper disable")
-		}
-		renderIGPGR(w, "nsf ietf", o.GR) // ios_igpgr.go
-		if o.LDPSync {                   // ldp_igp_sync.go
-			w(1, "mpls ldp sync")
-		}
-		if o.HelloInterval != 0 && o.HelloInterval != 10 {
-			w(1, "hello-interval %d", o.HelloInterval)
-		}
-		if o.DeadInterval != 0 && o.DeadInterval != 4*max(o.HelloInterval, 10) && !(o.HelloInterval != 0 && o.DeadInterval == 4*o.HelloInterval) {
-			w(1, "dead-interval %d", o.DeadInterval)
-		}
-		for _, i := range o.Interfaces {
-			if i.Passive {
-				w(1, "passive-interface %s", ifLabel(i.Name, i.Address))
+	for _, in := range c.igpInstances() {
+		if o := in.OSPF; o != nil {
+			w(0, "%s", in.routerLine("router ospf"))
+			if o.RouterID != "" {
+				w(1, "router-id %s", o.RouterID)
 			}
-		}
-		renderIGPOptions(w, &o.IGPOptions) // protocols area (ios_protocols.go)
-		renderOSPFv2(w, o)
-		for _, r := range o.Redistribute {
-			w(1, "%s", igpRedistLine(r, o.RedistOptions[r]))
-		}
-		for _, a := range o.Areas {
-			switch a.Type {
-			case "stub":
-				l := "area " + a.ID + " stub"
-				if a.NoSummary {
-					l += " no-summary"
+			if o.GRHelperDisable {
+				w(1, "graceful-restart helper disable")
+			}
+			renderIGPGR(w, "nsf ietf", o.GR) // ios_igpgr.go
+			if o.LDPSync {                   // ldp_igp_sync.go
+				w(1, "mpls ldp sync")
+			}
+			if o.HelloInterval != 0 && o.HelloInterval != 10 {
+				w(1, "hello-interval %d", o.HelloInterval)
+			}
+			if o.DeadInterval != 0 && o.DeadInterval != 4*max(o.HelloInterval, 10) && !(o.HelloInterval != 0 && o.DeadInterval == 4*o.HelloInterval) {
+				w(1, "dead-interval %d", o.DeadInterval)
+			}
+			for _, i := range o.Interfaces {
+				if i.Passive {
+					w(1, "passive-interface %s", ifLabel(i.Name, i.Address))
 				}
-				w(1, "%s", l)
-			case "nssa":
-				l := "area " + a.ID + " nssa"
-				if a.NoSummary {
-					l += " no-summary"
+			}
+			renderIGPOptions(w, &o.IGPOptions) // protocols area (ios_protocols.go)
+			renderOSPFv2(w, o)
+			for _, r := range o.Redistribute {
+				w(1, "%s", igpRedistLine(r, o.RedistOptions[r]))
+			}
+			for _, a := range o.Areas {
+				switch a.Type {
+				case "stub":
+					l := "area " + a.ID + " stub"
+					if a.NoSummary {
+						l += " no-summary"
+					}
+					w(1, "%s", l)
+				case "nssa":
+					l := "area " + a.ID + " nssa"
+					if a.NoSummary {
+						l += " no-summary"
+					}
+					if a.DefaultOriginate {
+						l += " default-information-originate"
+					}
+					w(1, "%s", l)
 				}
-				if a.DefaultOriginate {
-					l += " default-information-originate"
+				if a.DefaultCost > 0 {
+					w(1, "area %s default-cost %d", a.ID, a.DefaultCost)
 				}
-				w(1, "%s", l)
-			}
-			if a.DefaultCost > 0 {
-				w(1, "area %s default-cost %d", a.ID, a.DefaultCost)
-			}
-			for _, v := range a.VirtualLinks {
-				w(1, "area %s virtual-link %s", a.ID, v)
-			}
-			for _, r := range a.Ranges {
-				l := "area " + a.ID + " range " + r.Prefix
-				if r.NotAdvertise {
-					l += " not-advertise"
-				} else if r.Cost > 0 {
-					l += fmt.Sprintf(" cost %d", r.Cost)
+				for _, v := range a.VirtualLinks {
+					w(1, "area %s virtual-link %s", a.ID, v)
 				}
-				w(1, "%s", l)
+				for _, r := range a.Ranges {
+					l := "area " + a.ID + " range " + r.Prefix
+					if r.NotAdvertise {
+						l += " not-advertise"
+					} else if r.Cost > 0 {
+						l += fmt.Sprintf(" cost %d", r.Cost)
+					}
+					w(1, "%s", l)
+				}
+				for _, l := range ospfFilterLines(a) { // protocols area (ospf_filter.go)
+					w(1, "%s", l)
+				}
 			}
-			for _, l := range ospfFilterLines(a) { // protocols area (ospf_filter.go)
-				w(1, "%s", l)
-			}
+			sep()
 		}
-		sep()
 	}
-	if is := c.ISIS; is != nil {
-		w(0, "router isis")
-		if is.NET != "" {
-			w(1, "net %s", is.NET)
-		}
-		if is.Hostname != "" {
-			w(1, "hostname %s", is.Hostname)
-		}
-		for _, ln := range isisRouterLines(is) {
-			w(1, "%s", ln)
-		}
-		for _, i := range is.Interfaces {
-			if i.Passive {
-				w(1, "passive-interface %s", ifLabel(i.Name, i.Address))
+	for _, in := range c.igpInstances() {
+		if is := in.ISIS; is != nil {
+			w(0, "%s", in.routerLine("router isis"))
+			if is.NET != "" {
+				w(1, "net %s", is.NET)
 			}
+			if is.Hostname != "" {
+				w(1, "hostname %s", is.Hostname)
+			}
+			for _, ln := range isisRouterLines(is) {
+				w(1, "%s", ln)
+			}
+			for _, i := range is.Interfaces {
+				if i.Passive {
+					w(1, "passive-interface %s", ifLabel(i.Name, i.Address))
+				}
+			}
+			for _, r := range is.Redistribute {
+				w(1, "%s", isisRedistLine(is, r)) // protocols area (isis_redist.go, isis_levels.go)
+			}
+			sep()
 		}
-		for _, r := range is.Redistribute {
-			w(1, "%s", isisRedistLine(is, r)) // protocols area (isis_redist.go, isis_levels.go)
-		}
-		sep()
 	}
 	if pc := c.PIM; pc != nil {
 		w(0, "ip multicast-routing")

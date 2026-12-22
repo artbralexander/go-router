@@ -47,7 +47,10 @@ Each `vrf definition NAME` gets:
   never listens on its own. It dials out bound to the VRF device (`SO_BINDTODEVICE`), and
   the default instance's listener hands it incoming connections. Accepting in a VRF needs
   `net.ipv4.tcp_l3mdev_accept=1`; the router sets it, or it must come from the container
-  runtime when `/proc/sys` is read-only.
+  runtime when `/proc/sys` is read-only. Its `redistribute` takes `connected`, `static`
+  and the VRF's own `ospf`, `ospf6` and `isis`.
+- **Its own OSPF, OSPFv3 and IS-IS instances**, when configured: see
+  [IGP instances in a VRF](#igp-instances-in-a-vrf).
 
 | Setting | Default |
 |---|---|
@@ -256,6 +259,87 @@ it is missing:
   are not programmed;
 - in the RIB they stay without the `*` (FIB) flag.
 
+## IGP instances in a VRF
+
+A VRF can run its own OSPF, OSPFv3 and IS-IS instances, as FRR's `router ospf vrf NAME`
+does: the usual way to learn a customer's routes on a PE (OSPF or IS-IS as the PE-CE
+protocol), or to run a separate IGP domain per VRF on a VRF-lite router.
+
+```
+vrf definition red
+ rd 65000:1
+ route-target both 65000:1
+!
+interface eth1
+ vrf forwarding red
+ ip address 10.88.2.2 255.255.255.0
+ ip ospf 2 area 0                 ! the process of the VRF's instance
+ ipv6 ospf 2 area 0
+ ip router isis CE
+!
+router ospf 2 vrf red              ! FRR's "router ospf vrf red" reads the same
+ router-id 10.88.0.11             ! this instance's router ID (default: the global one)
+ redistribute bgp                 ! VPN routes imported into the VRF, to the CE
+!
+ipv6 router ospf 2 vrf red
+!
+router isis CE vrf red             ! area tag optional: "router isis vrf red"
+ net 49.0002.0000.0000.0001.00
+!
+router bgp 65000
+ address-family ipv4 vrf red
+  redistribute ospf                ! the CE's routes, exported as VPNv4
+  redistribute isis
+```
+
+What each instance is:
+
+- **The same engine as the default instance**, with every option of its protocol (areas,
+  authentication, network statements, redistribution with route-maps, BFD, timers),
+  run against the VRF's RIB. Its routes are installed in the VRF's table, and the VRF's
+  BGP can redistribute them.
+- **Only the VRF's interfaces.** An instance opens only interfaces enslaved to its VRF
+  device; `network` statements and interfaces named by address match only them, so the
+  same subnet in two VRFs is no conflict. The sockets are bound to the member port
+  (`SO_BINDTODEVICE`), which the kernel delivers to in a VRF too; IS-IS uses its packet
+  socket unchanged.
+- **One instance of each protocol per VRF.** The interface lines (`ip ospf N area A`,
+  `ipv6 ospf N area A`, `ip router isis [TAG]`) of a VRF member belong to its VRF's
+  instance; the process ID or tag on them is not used to choose. In JSON the instance is
+  `vrfs[].ospf`, `vrfs[].ospf6` and `vrfs[].isis`, with the same fields as the top-level
+  `ospf`, `ospf6` and `isis`, plus `process` and `router_id` (OSPF, OSPFv3) and `tag`
+  (IS-IS); its interfaces must be the VRF's members.
+- **Its own units.** `ospf vrf NAME`, `ospf6 vrf NAME` and `isis vrf NAME` start, change
+  and stop without touching the default instances or other VRFs. A new router ID
+  restarts the instance; most other changes apply in place, as in the default instance.
+  `no router ospf N vrf NAME` also removes the `ip ospf` lines of the VRF's interfaces.
+
+**Configurations from before.** A configuration that runs the default instance on an
+interface in a VRF (`ip ospf 1 area 0` under `vrf forwarding red` with only `router ospf
+1`) loads and runs as it did: the interface stays in the default instance and its routes
+go to the default table. The router logs `interface of the default instance is in a vrf`
+once at start. Add `router ospf N vrf red` to move it; the interface lines then belong to
+the VRF's instance.
+
+Limits:
+
+- Graceful restart (the restarting side), `mpls ldp sync` and OSPF virtual links run in
+  the default instance only, and a VRF instance that sets them is refused. The helper
+  side of graceful restart works in a VRF.
+- No RFC 4577 down bit or domain ID: a route that BGP gets from OSPF at one PE and gives
+  back to OSPF at another arrives as an external (type 5). Where a CE site is multi-homed,
+  use tags (`set tag`, `match tag`) in the redistribution route-maps to stop loops.
+- SNMP's OSPF-MIB and the Prometheus neighbor gauges describe the default instances.
+
+On `dataplane vpp` the VRF's members are VPP ports whose Linux mirrors are in the kernel
+VRF: hellos and LSAs reach the instance through them, and its routes are written to the
+VRF's VPP FIB like the VRF's other routes.
+
+The lab is [lab/igpvrf](../lab/igpvrf/verify.sh): FRR in the default table and FRR in VRF
+`red` advertise the same loopbacks over OSPF, OSPFv3 and IS-IS; the lab checks that each
+copy lands in its own table, traffic in both, redistribution into the VRF's BGP and to the
+CE only, and removing and adding the VRF's instance while the default one stays up.
+
 ## Inspecting
 
 ```
@@ -263,10 +347,12 @@ show vrf [detail]
 show ip route vrf NAME              show ipv6 route vrf NAME
 show ip bgp vrf NAME [PREFIX]       show bgp vrf NAME summary
 show bgp ipv4 vpn                   show bgp ipv6 vpn         show bgp l2vpn evpn
+show ip ospf vrf NAME [neighbor|interface|database|route]
+show ipv6 ospf vrf NAME [...]       show isis vrf NAME [neighbors|interface|database|...]
 ```
 
 The API exposes the same data: `GET /api/vrfs`, plus `?vrf=NAME` on `/api/rib`,
-`/api/routes` and `/api/bgp/*`.
+`/api/routes`, `/api/bgp/*`, `/api/ospf`, `/api/ospf6` and `/api/isis`.
 
 ## Lab coverage
 
