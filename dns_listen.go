@@ -8,7 +8,8 @@ package main
 // that DHCP, DHCPv6 and router advertisements serve (it is the DNS server they
 // hand out). A listener in a VRF is bound to the VRF device. Every few seconds the
 // addresses are read again, so delegated prefixes and late interfaces are picked
-// up, and a listener that could not bind is tried again.
+// up, and a listener that could not bind is tried again. "ip dns server vrf NAME"
+// limits the forwarder to some VRFs (boundAddrs, boundIfs).
 //
 // Without "ip dns server access-group" only clients on a connected subnet of an
 // interface that is not a WAN interface, and the router itself, get answers:
@@ -159,10 +160,20 @@ func (d *DNSServer) desiredListeners(p *dnsPlan) []*dnsListener {
 			add(netip.AddrPortFrom(a, 53), name, p.ifVRF[name])
 		}
 	}
+	if len(p.cfg.VRFs) > 0 {
+		for _, l := range p.boundAddrs() {
+			add(l.addr, l.iface, l.vrf)
+		}
+		for _, n := range p.boundIfs() {
+			ifaceAddrs(n)
+		}
+		return out
+	}
 	for _, s := range p.cfg.Listen {
 		ap, _ := dnsListenAddr(s)
-		ifn := p.addrIf[ap.Addr()]
-		add(ap, ifn, p.ifVRF[ifn])
+		for _, n := range p.ifacesOf(ap.Addr()) { // each table's copy of the address
+			add(ap, n, p.ifVRF[n])
+		}
 	}
 	for _, n := range p.cfg.ListenInterfaces {
 		ifaceAddrs(n)
@@ -174,11 +185,78 @@ func (d *DNSServer) desiredListeners(p *dnsPlan) []*dnsListener {
 			ifaceAddrs(n)
 		}
 		for _, a := range p.defaultAddrs {
-			ifn := p.addrIf[a]
-			add(netip.AddrPortFrom(a, 53), ifn, p.ifVRF[ifn])
+			for _, n := range p.ifacesOf(a) {
+				add(netip.AddrPortFrom(a, 53), n, p.ifVRF[n])
+			}
 		}
 	}
 	return out
+}
+
+// With "ip dns server vrf NAME" lines the forwarder answers only in those VRFs: on the
+// "ip dns listen" addresses and interfaces that are in them, and in a VRF that has
+// none on every address of the configured interfaces that are not WAN interfaces. On
+// loopback, for the router itself, as without the lines.
+
+// ifacesOf are the interfaces that have an address: VRFs may use the same one. An
+// address the configuration does not know is taken to be in the global table.
+func (p *dnsPlan) ifacesOf(a netip.Addr) []string {
+	if ifs := p.addrIfs[a]; len(ifs) > 0 {
+		return ifs
+	}
+	return []string{""}
+}
+
+// boundAddrs are the explicit addresses in the chosen VRFs, and loopback.
+func (p *dnsPlan) boundAddrs() []dnsListener {
+	var out []dnsListener
+	if len(p.cfg.Listen) == 0 && len(p.cfg.ListenInterfaces) == 0 {
+		out = append(out, dnsListener{addr: netip.MustParseAddrPort("127.0.0.1:53")}, dnsListener{addr: netip.MustParseAddrPort("[::1]:53")})
+	}
+	b := p.cfg.bind()
+	for _, s := range p.cfg.Listen {
+		ap, _ := dnsListenAddr(s)
+		if ap.Addr().IsLoopback() {
+			out = append(out, dnsListener{addr: ap})
+			continue
+		}
+		for _, n := range p.ifacesOf(ap.Addr()) {
+			if b.has(p.ifVRF[n]) {
+				out = append(out, dnsListener{addr: ap, iface: n, vrf: p.ifVRF[n]})
+			}
+		}
+	}
+	return out
+}
+
+// boundIfs are the interfaces whose addresses are served in the chosen VRFs.
+func (p *dnsPlan) boundIfs() []string {
+	b := p.cfg.bind()
+	var out []string
+	explicit := map[string]bool{}
+	for _, l := range p.boundAddrs() {
+		if !l.addr.Addr().IsLoopback() {
+			explicit[l.vrf] = true
+		}
+	}
+	for _, n := range p.cfg.ListenInterfaces {
+		if b.has(p.ifVRF[n]) {
+			explicit[p.ifVRF[n]] = true
+			out = append(out, n)
+		}
+	}
+	for _, n := range sortedKeys(p.ifVRF) {
+		if n != "" && !p.wan[n] && b.has(p.ifVRF[n]) && !explicit[p.ifVRF[n]] {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+// dnsServesVRF reports whether the forwarder may answer in the VRF of an interface: a
+// DHCP pool there hands out the router's address as DNS server only then.
+func dnsServesVRF(c *Config, iface string) bool {
+	return c.DNS != nil && c.DNS.bind().has(c.vrfOf(iface))
 }
 
 // Serve runs the listeners until ctx ends.
@@ -257,12 +335,12 @@ func vrfIndex(name string) int {
 }
 
 func (d *DNSServer) bind(ctx context.Context, l *dnsListener) error {
-	lc := net.ListenConfig{}
+	// shared: the same address may be served in other VRFs, each by its own listener
+	lc := net.ListenConfig{Control: reusePort(l.device())}
 	if dev := l.device(); dev != "" {
-		lc.Control = bindToDevice(dev)
 		l.vrfIdx = vrfIndex(dev)
 	}
-	pc, err := lc.ListenPacket(ctx, "udp", l.addr.String())
+	pc, err := listenSvcUDP(l.addr, l.device(), true)
 	if err != nil {
 		return err
 	}
@@ -273,8 +351,8 @@ func (d *DNSServer) bind(ctx context.Context, l *dnsListener) error {
 	}
 	lctx, cancel := context.WithCancel(ctx)
 	l.pc, l.ln, l.cancel = pc, ln, cancel
-	go d.serveUDP(lctx, pc, l.iface, l.vrf)
-	go d.serveTCP(lctx, ln, l.iface, l.vrf)
+	go d.serveUDP(lctx, pc, l.iface, l.vrf, l.device() == "")
+	go d.serveTCP(lctx, ln, l.iface, l.vrf, l.device() == "")
 	return nil
 }
 
@@ -372,7 +450,7 @@ func (d *DNSServer) reloadHostsFiles(p *dnsPlan) {
 
 // ---------------------------------------------------------------- serving
 
-func (d *DNSServer) serveUDP(ctx context.Context, pc net.PacketConn, iface, vrf string) {
+func (d *DNSServer) serveUDP(ctx context.Context, pc net.PacketConn, iface, vrf string, unbound bool) {
 	sem := make(chan struct{}, dnsMaxInFlight)
 	for {
 		buf := make([]byte, 4096)
@@ -380,11 +458,14 @@ func (d *DNSServer) serveUDP(ctx context.Context, pc net.PacketConn, iface, vrf 
 		if err != nil {
 			return
 		}
-		ua, ok := from.(*net.UDPAddr)
+		ua, ok := udpSource(from)
 		if !ok {
 			continue
 		}
 		cl := dnsClient{Addr: ua.AddrPort().Addr().Unmap(), Iface: iface, VRF: vrf}
+		if a, ok := from.(*svcAddr); ok && unbound {
+			cl.VRF = a.vrf // a client in a VRF asking a global loopback address is still in its VRF
+		}
 		if !d.limit(cl.Addr) {
 			continue // dropped: answering would be the amplification the limit prevents
 		}
@@ -409,7 +490,7 @@ func (d *DNSServer) serveUDP(ctx context.Context, pc net.PacketConn, iface, vrf 
 	}
 }
 
-func (d *DNSServer) serveTCP(ctx context.Context, ln net.Listener, iface, vrf string) {
+func (d *DNSServer) serveTCP(ctx context.Context, ln net.Listener, iface, vrf string, unbound bool) {
 	sem := make(chan struct{}, dnsMaxInFlight/4) // TCP clients are few: stub resolvers retrying
 	for {
 		c, err := ln.Accept()
@@ -430,6 +511,9 @@ func (d *DNSServer) serveTCP(ctx context.Context, ln net.Listener, iface, vrf st
 			defer stop()
 			ta, _ := c.RemoteAddr().(*net.TCPAddr)
 			cl := dnsClient{TCP: true, Iface: iface, VRF: vrf}
+			if unbound {
+				cl.VRF = connVRF(c)
+			}
 			if ta != nil {
 				cl.Addr = ta.AddrPort().Addr().Unmap()
 			}
@@ -522,6 +606,25 @@ func dnsListenScope(c *Config) (addrs []netip.Addr, ifaces []string) {
 	if d == nil {
 		return nil, nil
 	}
+	if len(d.VRFs) > 0 {
+		p, err := compileDNS(c)
+		if err != nil {
+			return nil, nil
+		}
+		for _, l := range p.boundAddrs() {
+			if !l.addr.Addr().IsLoopback() {
+				addrs = append(addrs, l.addr.Addr())
+			}
+		}
+		for _, n := range p.boundIfs() {
+			if isLoopback(n) {
+				addrs = append(addrs, loopbackAddrs(c, n)...)
+			} else {
+				ifaces = append(ifaces, n)
+			}
+		}
+		return addrs, ifaces
+	}
 	for _, s := range d.Listen {
 		if ap, err := dnsListenAddr(s); err == nil && !ap.Addr().IsLoopback() {
 			addrs = append(addrs, ap.Addr())
@@ -531,16 +634,7 @@ func dnsListenScope(c *Config) (addrs []netip.Addr, ifaces []string) {
 		// a loopback's addresses are reached through the other interfaces: open
 		// them by address, as an explicit listen address is
 		if n = strings.TrimSpace(n); isLoopback(n) {
-			for _, ic := range c.Interfaces {
-				if ic.Name != n {
-					continue
-				}
-				for _, cidr := range ic.Addresses {
-					if pfx, err := netip.ParsePrefix(cidr); err == nil && !pfx.Addr().IsLinkLocalUnicast() {
-						addrs = append(addrs, pfx.Addr())
-					}
-				}
-			}
+			addrs = append(addrs, loopbackAddrs(c, n)...)
 			continue
 		}
 		ifaces = append(ifaces, n)
@@ -557,6 +651,20 @@ func dnsListenScope(c *Config) (addrs []netip.Addr, ifaces []string) {
 	return addrs, ifaces
 }
 
+func loopbackAddrs(c *Config, name string) (out []netip.Addr) {
+	for _, ic := range c.Interfaces {
+		if ic.Name != name {
+			continue
+		}
+		for _, cidr := range ic.Addresses {
+			if pfx, err := netip.ParsePrefix(cidr); err == nil && !pfx.Addr().IsLinkLocalUnicast() {
+				out = append(out, pfx.Addr())
+			}
+		}
+	}
+	return out
+}
+
 // dnsRDNSSInterfaces are the RA interfaces on which the router may announce its
 // own address as DNS server (RDNSS, RFC 8106): those whose addresses the
 // forwarder listens on. That is every RA interface with the default listeners,
@@ -569,6 +677,19 @@ func dnsRDNSSInterfaces(c *Config) []string {
 		return nil
 	}
 	var out []string
+	if len(c.DNS.VRFs) > 0 {
+		p, err := compileDNS(c)
+		if err != nil {
+			return nil
+		}
+		served := p.boundIfs()
+		for _, i := range c.RA.Interfaces {
+			if slices.Contains(served, i.Name) {
+				out = append(out, i.Name)
+			}
+		}
+		return out
+	}
 	for _, i := range c.RA.Interfaces {
 		if len(c.DNS.Listen) == 0 && len(c.DNS.ListenInterfaces) == 0 || slices.Contains(c.DNS.ListenInterfaces, i.Name) {
 			out = append(out, i.Name)

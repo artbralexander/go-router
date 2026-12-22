@@ -225,8 +225,9 @@ func addSNMPGrammar(g map[string]*cliNode) {
 		kw("engineID", "Configure a local SNMPv3 engineID",
 			kw("local", "engineID of the local agent",
 				param("WORD", "Engine ID in hexadecimal (10-64 digits)").set(func(b *iosB, t []string) error { b.snmp().EngineID = t[3]; return nil }))),
-		kw("vrf", "Answer SNMP requests in a VRF (management VRF)",
-			param("WORD", "VRF name").set(func(b *iosB, t []string) error { b.snmp().VRF = t[2]; return nil })),
+		svcVRFNode("Answer SNMP requests only in this VRF (repeat for more)", func(b *iosB, v string) {
+			b.snmp().VRFs = appendUnique(b.snmp().VRFs, v)
+		}),
 	)
 	// one line per community, group, user and receiver: a new line replaces the old one
 	for _, w := range []string{"community", "group", "user", "host"} {
@@ -253,8 +254,8 @@ func renderSNMP(w func(depth int, f string, a ...any), c *Config) {
 	if s.EngineID != "" {
 		w(0, "snmp-server engineID local %s", s.EngineID)
 	}
-	if s.VRF != "" {
-		w(0, "snmp-server vrf %s", s.VRF)
+	for _, v := range s.bind() {
+		w(0, "snmp-server vrf %s", v)
 	}
 	acls := func(acl, acl6 string) string {
 		out := ""

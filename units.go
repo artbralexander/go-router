@@ -953,9 +953,10 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 			return struct {
 				D     *DHCPConfig
 				DNS   bool
+				NoDNS []string
 				Addrs map[string][]string
 				VRFs  map[string]string
-			}{c.DHCP, c.DNS != nil, dhcpServedAddrs(c), dhcpVRFs(c)}
+			}{c.DHCP, c.DNS != nil, dhcpNoRouterDNS(c), dhcpServedAddrs(c), dhcpVRFs(c)}
 		},
 		start: func(c *Config) error {
 			d, err := newDHCPServer(c.DHCP, dhcpEnvFrom(c))
@@ -1083,6 +1084,8 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 		// names and descriptions are advertised: take them up without saying goodbye
 		update: nil})
 
+	add(r.svcVRFUnit()) // before the services it guards (svc_vrf.go)
+
 	add(&unit{name: "tftp-server", class: classResource,
 		spec: func(c *Config) any {
 			if c.TFTPServer == nil || len(c.TFTPServer.Files) == 0 {
@@ -1098,6 +1101,12 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 			r.tftp.Store(s)
 			r.onStop("tftp-server", func() { r.tftp.Store(nil) })
 			r.launch("tftp-server", "tftp-server", s.Run)
+			return nil
+		},
+		update: func(_, c *Config) error { // files, access lists and VRFs change under running transfers
+			if s := r.tftp.Load(); s != nil {
+				s.reconfigure(c)
+			}
 			return nil
 		}})
 
@@ -1136,12 +1145,10 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 		},
 		start: func(c *Config) error {
 			setSSHPrivileges(c.SSH) // system area: read-only CLI users (mgmt.go)
-			if err := applySSH(sshWithBanner(c)); err != nil {
-				slog.Warn("ssh server not configured", "proto", "ssh", "err", err)
-			}
+			r.startSSH(sshWithBanner(c))
 			return nil
 		}}
-	ssh.update = func(_, c *Config) error { return ssh.start(c) }
+	ssh.update = func(_, c *Config) error { r.stopUnit("ssh"); return ssh.start(c) }
 	add(ssh)
 
 	add(&unit{name: "mdns", class: classResource, deps: append([]string{"bgp"}, vrfUnits...),
@@ -1279,10 +1286,23 @@ func (r *Router) serviceUnits(add func(*unit) *unit, old, target *Config, vrfUni
 func (r *Router) startWeb(c *Config) error {
 	web := &http.Server{Addr: c.Web.Listen, Handler: r.webHandler(c.Web), ReadHeaderTimeout: 10 * time.Second}
 	_ = r.updateWeb(c) // system area: access classes (mgmt.go)
-	first, err := webListen(c)
-	if err != nil && (r.live || r.super.strict) {
-		return fmt.Errorf("http %s: %w", web.Addr, err)
+	b := newVRFBinder("web", c.Web.bind(), func(dev string, failed func(error)) (func(), error) {
+		l, err := webListen(c, dev)
+		if err != nil {
+			return nil, fmt.Errorf("http %s: %w", web.Addr, err)
+		}
+		go func() {
+			if err := web.Serve(l); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				failed(err)
+			}
+		}()
+		return func() { _ = l.Close() }, nil
+	})
+	if err := b.sync(); err != nil && (r.live || r.super.strict) {
+		b.closeAll()
+		return err
 	}
+	r.webBind.Store(b)
 	if host, _, _ := net.SplitHostPort(web.Addr); !c.Web.TLS && !isLoopbackHost(host) {
 		slog.Warn("web UI over plain HTTP: its password crosses the network unencrypted; use \"ip http secure-server\"",
 			"listen", web.Addr)
@@ -1297,39 +1317,18 @@ func (r *Router) startWeb(c *Config) error {
 			}
 		}()
 	})
-	// stop accepting before the replacement listens
-	var ln net.Listener = first
-	var current net.Listener = first
-	stopped := make(chan struct{})
+	// stop accepting before the replacement listens. While the address cannot be bound
+	// the component counts as failed and is retried by the supervisor.
 	stop := r.super.start(r.ctx, "web", func(ctx context.Context) error {
-		l := ln
-		ln = nil
-		if l == nil {
-			var err error
-			if l, err = webListen(c); err != nil {
-				return fmt.Errorf("http %s: %w", web.Addr, err)
-			}
-			current = l
+		if err := b.sync(); err != nil {
+			return err
 		}
-		errc := make(chan error, 1)
-		go func() { errc <- web.Serve(l) }()
-		select {
-		case <-ctx.Done():
-			_ = l.Close()
-			return nil
-		case err := <-errc:
-			if errors.Is(err, http.ErrServerClosed) {
-				return nil
-			}
-			return fmt.Errorf("http %s: %w", web.Addr, err)
-		}
+		return b.run(ctx)
 	})
 	r.onStop("web", func() {
-		close(stopped)
 		stop()
-		if current != nil {
-			_ = current.Close()
-		}
+		r.webBind.Store(nil)
+		b.closeAll()
 	})
 	return nil
 }

@@ -596,24 +596,7 @@ func (a *snmpAgent) watchBGP(ctx context.Context, bgp func() *BGP) {
 
 // snmpListen opens the agent's sockets: IPv4 and IPv6, in a VRF if configured.
 var snmpListen = func(vrf string, port int) ([]net.PacketConn, error) {
-	var out []net.PacketConn
-	var errs []error
-	for _, n := range []struct{ net, addr string }{{"udp4", "0.0.0.0"}, {"udp6", "[::]"}} {
-		lc := net.ListenConfig{}
-		if vrf != "" {
-			lc.Control = bindToDevice(vrf)
-		}
-		c, err := lc.ListenPacket(context.Background(), n.net, fmt.Sprintf("%s:%d", n.addr, port))
-		if err != nil {
-			errs = append(errs, err)
-			continue
-		}
-		out = append(out, c)
-	}
-	if len(out) == 0 {
-		return nil, errors.Join(errs...)
-	}
-	return out, nil
+	return listenSvc(vrf, fmt.Sprintf(":%d", port))
 }
 
 func (a *snmpAgent) serve(ctx context.Context, c net.PacketConn) {
@@ -627,7 +610,7 @@ func (a *snmpAgent) serve(ctx context.Context, c net.PacketConn) {
 			}
 			continue
 		}
-		ua, ok := from.(*net.UDPAddr)
+		ua, ok := udpSource(from)
 		if !ok {
 			continue
 		}
@@ -643,7 +626,8 @@ type SNMPStatus struct {
 	EngineID    string   `json:"engine_id"`
 	Boots       int32    `json:"engine_boots"`
 	Uptime      int64    `json:"uptime_seconds"`
-	VRF         string   `json:"vrf,omitempty"`
+ 	VRF         string   `json:"vrf,omitempty"`
+	Listeners []SvcListener `json:"listeners,omitempty"`
 	Communities int      `json:"communities"`
 	Users       []string `json:"users,omitempty"`
 	Hosts       []string `json:"hosts,omitempty"`

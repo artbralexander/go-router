@@ -25,8 +25,10 @@ type SSHConfig struct {
 	Timeout    int       `json:"timeout,omitempty"` // seconds allowed for login (default 120)
 	Users      []SSHUser `json:"users,omitempty"`
 	// VRF is "ip ssh server vrf NAME" (AAA area, management VRF): sshd listens only in
-	// this VRF (OpenSSH's "ListenAddress ... rdomain", SO_BINDTODEVICE on the VRF device)
-	VRF string `json:"vrf,omitempty"`
+	// this VRF (OpenSSH's "ListenAddress ... rdomain", SO_BINDTODEVICE on the VRF device).
+	// VRFs holds several, or "default" for the global table (svc_vrf.go).
+	VRF  string   `json:"vrf,omitempty"`
+	VRFs []string `json:"vrfs,omitempty"`
 
 	// LoginBanner is derived from "banner login" (system area), not configured here:
 	// sshd shows /etc/issue before the password prompt.
@@ -97,8 +99,8 @@ func (c *SSHConfig) validate() error {
 	if c.Timeout < 0 || c.Timeout > 600 {
 		return fmt.Errorf("time-out must be 1-600 seconds")
 	}
-	if c.VRF != "" && validIfname(c.VRF) != nil {
-		return fmt.Errorf("vrf %q is not a valid name", c.VRF)
+	if err := settleSvcVRFs("ip ssh server", &c.VRF, &c.VRFs); err != nil {
+		return err
 	}
 	for _, l := range c.Listen {
 		if _, err := netip.ParseAddr(l); err != nil {

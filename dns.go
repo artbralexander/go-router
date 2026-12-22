@@ -32,6 +32,7 @@ type DNSConfig struct {
 	CacheSize int               `json:"cache_size"`
 
 	ListenInterfaces    []string            `json:"listen_interfaces,omitempty"`     // ip dns listen interface IF
+	VRFs                []string            `json:"vrfs,omitempty"`                  // ip dns server vrf NAME: serve only these ("default": the global table; svc_vrf.go)
 	AccessGroup         string              `json:"access_group,omitempty"`          // ip dns server access-group ACL
 	ViewGroup           string              `json:"view_group,omitempty"`            // ip dns server view-group LIST
 	InterfaceViewGroups map[string]string   `json:"interface_view_groups,omitempty"` // interface: ip dns view-group LIST
@@ -202,7 +203,7 @@ type dnsPlan struct {
 	nameLists    map[int][]dnsNameRule
 	acls         map[string]*dnsACL
 	ifVRF        map[string]string // interface -> VRF
-	addrIf       map[netip.Addr]string
+	addrIfs      map[netip.Addr][]string // every interface with the address: VRFs may share one
 	wan          map[string]bool
 	wanVRF       string
 	dns64        map[string]netip.Prefix
@@ -269,7 +270,7 @@ func compileDNS(c *Config) (*dnsPlan, error) {
 		return nil, errors.New("dns is not configured")
 	}
 	p := &dnsPlan{cfg: d, views: map[string]*DNSView{}, lists: map[string][]DNSViewListEntry{}, nameLists: map[int][]dnsNameRule{},
-		acls: map[string]*dnsACL{}, ifVRF: map[string]string{}, addrIf: map[netip.Addr]string{}, wan: map[string]bool{},
+		acls: map[string]*dnsACL{}, ifVRF: map[string]string{}, addrIfs: map[netip.Addr][]string{}, wan: map[string]bool{},
 		dns64: map[string]netip.Prefix{}, rebindAllow: d.RebindAllow, timeout: time.Duration(max(d.Timeout, 1)) * time.Second,
 		sec: compileDNSSEC(d.DNSSEC)}
 	for i := range d.Views {
@@ -324,7 +325,7 @@ func compileDNS(c *Config) (*dnsPlan, error) {
 		p.ifVRF[ic.Name] = c.vrfOf(ic.Name)
 		for _, a := range ic.Addresses {
 			if pfx, err := netip.ParsePrefix(a); err == nil {
-				p.addrIf[pfx.Addr()] = ic.Name
+				p.addrIfs[pfx.Addr()] = append(p.addrIfs[pfx.Addr()], ic.Name)
 			}
 		}
 	}
@@ -396,15 +397,16 @@ type viewSel struct {
 }
 
 // selectView applies the view list of the client's interface, or the server's,
-// as IOS XE does: the first view (in order) of the client's VRF whose restrictions
-// the query meets. Without a match the client's default view answers.
+// as IOS XE does: the first view (in order) whose restrictions the query meets. An
+// entry is for the clients of its view's VRF, or of those "restrict source vrf" names.
+// Without a match the client's default view answers.
 func (p *dnsPlan) selectView(cl dnsClient, name string) viewSel {
 	list := p.cfg.InterfaceViewGroups[cl.Iface]
 	if list == "" {
 		list = p.cfg.ViewGroup
 	}
 	for _, e := range p.lists[list] {
-		if e.VRF != cl.VRF {
+		if !e.serves(cl.VRF) {
 			continue
 		}
 		if e.SourceACL != "" && !p.acls[e.SourceACL].permits(cl.Addr) {
@@ -416,6 +418,48 @@ func (p *dnsPlan) selectView(cl dnsClient, name string) viewSel {
 		return p.viewSel(e.VRF, e.View)
 	}
 	return p.viewSel(cl.VRF, "default")
+}
+
+// skippedView finds the entry a query would have matched if its client were in the
+// view's VRF. The query then goes to the client's default view, and perhaps to public
+// servers: that is IOS's rule, but the operator must be able to see it.
+func (p *dnsPlan) skippedView(cl dnsClient, name string) (list string, _ *DNSViewListEntry) {
+	list = p.cfg.InterfaceViewGroups[cl.Iface]
+	if list == "" {
+		list = p.cfg.ViewGroup
+	}
+	for i, e := range p.lists[list] {
+		if e.NameGroup != 0 && !e.serves(cl.VRF) && p.nameMatch(e.NameGroup, name) &&
+			(e.SourceACL == "" || p.acls[e.SourceACL].permits(cl.Addr)) {
+			return list, &p.lists[list][i]
+		}
+	}
+	return "", nil
+}
+
+// viewListWarnings names the VRFs that are served by a view list without any entry for
+// their clients: the list then does nothing there.
+func (p *dnsPlan) viewListWarnings(vrfs []string) []string {
+	var out []string
+	check := func(list, vrf, where string) {
+		es := p.lists[list]
+		if len(es) == 0 || slices.ContainsFunc(es, func(e DNSViewListEntry) bool { return e.serves(vrf) }) {
+			return
+		}
+		out = appendUnique(out, fmt.Sprintf("view-list %s has no view for clients in vrf %s%s: their queries use the default view of that vrf (add \"restrict source vrf %s\" to an entry, or a view of the vrf)",
+			list, vrf, where, vrf))
+	}
+	for _, v := range vrfs {
+		if v != "" {
+			check(p.cfg.ViewGroup, v, "")
+		}
+	}
+	for _, n := range sortedKeys(p.cfg.InterfaceViewGroups) {
+		if v := p.ifVRF[n]; v != "" {
+			check(p.cfg.InterfaceViewGroups[n], v, " (interface "+n+")")
+		}
+	}
+	return out
 }
 
 func (p *dnsPlan) viewSel(vrf, name string) viewSel {
@@ -435,7 +479,7 @@ type dnsClient struct {
 
 type dnsStats struct {
 	queries, local, cacheHits, misses, forwarded, servfail, nxdomain, refused, formerr atomic.Uint64
-	rateLimited, rebindBlocked, dns64, stale, truncated, tcp, malformed                atomic.Uint64
+	viewSkipped, rateLimited, rebindBlocked, dns64, stale, truncated, tcp, malformed                atomic.Uint64
 }
 
 type DNSServer struct {
@@ -466,6 +510,7 @@ type DNSServer struct {
 	limiter    *dnsLimiter
 	lstate     map[string]*dnsListener
 	lanSnap    atomic.Pointer[[]netip.Prefix]
+	skipWarned map[string]time.Time // view entries passed over for the client's VRF, last logged
 	reconf     chan struct{}
 	ifAddrs    func(name string) ([]netip.Prefix, error) // runtime interface addresses
 	allIfAddrs func() (map[string][]netip.Prefix, error)
@@ -758,6 +803,12 @@ func (d *DNSServer) Resolve(ctx context.Context, req []byte, cl dnsClient) []byt
 	default:
 		do := q.EDNS != nil && q.EDNS.DO
 		v := p.selectView(cl, q.qkey())
+		if v.builtin {
+			if list, e := p.skippedView(cl, q.qkey()); e != nil {
+				d.stats.viewSkipped.Add(1)
+				d.warnSkipped(list, e, cl, v)
+			}
+		}
 		res, how = d.answer(ctx, p, v, q.QName, q.QType, q.QClass, do, q.flag(dnsFlagCD), 0)
 		if p.cfg.Logging {
 			defer func() {
@@ -775,6 +826,27 @@ func (d *DNSServer) Resolve(ctx context.Context, req []byte, cl dnsClient) []byt
 		d.stats.formerr.Add(1)
 	}
 	return d.reply(q, res, cl)
+}
+
+// warnSkipped logs, at most once in ten minutes for an entry and a VRF, that a view's
+// names are being answered elsewhere.
+func (d *DNSServer) warnSkipped(list string, e *DNSViewListEntry, cl dnsClient, v viewSel) {
+	key := fmt.Sprintf("%s|%d|%s", list, e.Order, cl.VRF)
+	d.mu.Lock()
+	now := d.now()
+	last, seen := d.skipWarned[key]
+	if seen && now.Sub(last) < 10*time.Minute {
+		d.mu.Unlock()
+		return
+	}
+	if d.skipWarned == nil {
+		d.skipWarned = map[string]time.Time{}
+	}
+	d.skipWarned[key] = now
+	d.mu.Unlock()
+	d.log.Warn("a name of a split DNS view was asked from another vrf and is answered by the default view there",
+		"view-list", list, "view", viewLabel(e.VRF, e.View), "client-vrf", orStr(cl.VRF, svcVRFDefault), "answered-by", v.key,
+		"fix", "restrict source vrf "+orStr(cl.VRF, svcVRFDefault)+" under the view-list entry")
 }
 
 // reply builds the response for the client: its ID, question and flags, our EDNS
@@ -1115,6 +1187,8 @@ func filterRebind(m *dnsMsg) int {
 // ---------------------------------------------------------------- status
 
 type DNSStatus struct {
+	VRFs        []string            `json:"vrfs,omitempty"`     // ip dns server vrf
+	Warnings    []string            `json:"warnings,omitempty"` // view lists that do nothing in a VRF
 	Listen      []string            `json:"listen"`
 	Listeners   []DNSListenerStatus `json:"listeners"`
 	Upstreams   []string            `json:"upstreams"`
@@ -1148,7 +1222,7 @@ type DNSViewStatus struct {
 func (d *DNSServer) Status() DNSStatus {
 	p := d.plan.Load()
 	now := d.now()
-	s := DNSStatus{Domain: p.cfg.Domain, Search: p.cfg.Search, Cached: d.cache.len(), CacheSize: p.cfg.CacheSize,
+	s := DNSStatus{VRFs: p.cfg.VRFs, Domain: p.cfg.Domain, Search: p.cfg.Search, Cached: d.cache.len(), CacheSize: p.cfg.CacheSize,
 		Hits: d.stats.cacheHits.Load(), Misses: d.stats.misses.Load(), Busy: d.busy.Load(), Local: map[string]string{},
 		Rebind: p.cfg.Rebind, ServeStale: p.cfg.ServeStale, RateLimit: p.cfg.RateLimit, QueryLogged: p.cfg.Logging}
 	d.cache.mu.Lock()
@@ -1163,13 +1237,18 @@ func (d *DNSServer) Status() DNSStatus {
 		"forwarded": st.forwarded.Load(), "servfail": st.servfail.Load(), "nxdomain": st.nxdomain.Load(), "refused": st.refused.Load(),
 		"formerr": st.formerr.Load(), "rate_limited": st.rateLimited.Load(), "rebinding_blocked": st.rebindBlocked.Load(),
 		"dns64_synthesized": st.dns64.Load(), "served_stale": st.stale.Load(), "truncated": st.truncated.Load(), "tcp": st.tcp.Load(),
-		"malformed": st.malformed.Load()}
+		"malformed": st.malformed.Load(), "view_vrf_mismatch": st.viewSkipped.Load()}
 	for _, l := range d.listenerStatus() {
 		s.Listeners = append(s.Listeners, l)
 		if l.State == "listening" {
 			s.Listen = append(s.Listen, l.Address)
 		}
 	}
+	var vrfs []string
+	for _, l := range s.Listeners {
+		vrfs = appendUnique(vrfs, l.VRF)
+	}
+	s.Warnings = p.viewListWarnings(vrfs)
 	for _, v := range d.allViews(p) {
 		d.mu.Lock()
 		specs, _, learned := d.upstreamSpecs(p, v)

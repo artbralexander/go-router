@@ -8,6 +8,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/netip"
 	"os"
@@ -22,6 +23,7 @@ import (
 type monRuntime struct {
 	mu      sync.Mutex
 	snmp    *snmpAgent
+	snmpBind *vrfBinder // its sockets (svc_vrf.go)
 	flow    *flowEngine
 	fk      *flowKernel
 	flowErr string
@@ -39,9 +41,6 @@ func (r *Router) monitoringUnits(old, target *Config, add func(*unit) *unit) {
 			return nil
 		}
 		if s := c.SNMP; s != nil {
-			if s.VRF != "" {
-				out = appendUnique(out, "vrf "+s.VRF)
-			}
 			for _, h := range s.Hosts {
 				if h.VRF != "" {
 					out = appendUnique(out, "vrf "+h.VRF)
@@ -66,20 +65,23 @@ func (r *Router) monitoringUnits(old, target *Config, add func(*unit) *unit) {
 			return c.SNMP
 		},
 		start: r.startSNMP,
-		// communities, users, receivers and traps change in place; the listener's VRF
-		// and the engine ID need a new agent
+		// communities, users, receivers, traps and the VRFs change in place; the engine
+		// ID needs a new agent
 		restart: func(o, n *Config) string {
-			if o.SNMP.VRF != n.SNMP.VRF || o.SNMP.EngineID != n.SNMP.EngineID {
-				return "snmp-server vrf or engineID changed"
+			if o.SNMP.EngineID != n.SNMP.EngineID {
+				return "snmp-server engineID changed"
 			}
 			return ""
 		},
 		update: func(_, c *Config) error {
 			r.mon.mu.Lock()
-			a := r.mon.snmp
+			a, b := r.mon.snmp, r.mon.snmpBind
 			r.mon.mu.Unlock()
 			if a != nil {
 				a.setConfig(c.SNMP, c)
+			}
+			if b != nil {
+				b.set(c.SNMP.bind())
 			}
 			return nil
 		}})
@@ -117,23 +119,19 @@ func (r *Router) startSNMP(c *Config) error {
 		snmpLinkHook.Store(nil)
 		snmpVRRPHook.Store(nil)
 		r.mon.mu.Lock()
-		r.mon.snmp = nil
+		r.mon.snmp, r.mon.snmpBind = nil, nil
 		r.mon.mu.Unlock()
 	})
 	if r.super == nil || r.ctx == nil {
 		return nil
 	}
-	conns, err := snmpListen(c.SNMP.VRF, snmpAgentPort)
-	if err != nil {
-		return r.optional("snmp", err)
-	}
-	r.onStop("snmp", func() {
-		for _, cn := range conns {
-			cn.Close()
-		}
-	})
-	for _, cn := range conns {
-		r.launch("snmp", "snmp", func(ctx context.Context) error { a.serve(ctx, cn); return nil })
+	b := newVRFBinder("snmp", c.SNMP.bind(), udpOpener(func(dev string) ([]net.PacketConn, error) { return snmpListen(dev, snmpAgentPort) },
+		func(cn net.PacketConn) error { a.serve(r.ctx, cn); return nil }))
+	r.mon.mu.Lock()
+	r.mon.snmpBind = b
+	r.mon.mu.Unlock()
+	if err := r.startBinder("snmp", b); err != nil {
+		return err
 	}
 	r.launch("snmp", "snmp-traps", func(ctx context.Context) error { a.sendTraps(ctx); return nil })
 	r.launch("snmp", "snmp-bgp-watch", func(ctx context.Context) error {
@@ -293,13 +291,17 @@ func (r *Router) registerMonitoringAPI(mux *http.ServeMux) {
 	}
 	mux.HandleFunc("GET /api/snmp", func(w http.ResponseWriter, _ *http.Request) {
 		r.mon.mu.Lock()
-		a := r.mon.snmp
+		a, b := r.mon.snmp, r.mon.snmpBind
 		r.mon.mu.Unlock()
 		if a == nil {
 			http.Error(w, "snmp not configured", http.StatusNotFound)
 			return
 		}
-		js(w, a.status())
+		st := a.status()
+		if c := r.config().SNMP; b != nil && c != nil {
+			st.Listeners = b.listeners(c.bind())
+		}
+		js(w, st)
 	})
 	mux.HandleFunc("GET /api/flow", func(w http.ResponseWriter, req *http.Request) {
 		r.mon.mu.Lock()
@@ -325,11 +327,9 @@ func (a *allowList) monitoring() {
 	if !a.c.SNMP.enabled() {
 		return
 	}
-	in := ""
-	if v := a.c.SNMP.VRF; v != "" {
-		in = "iifname " + nftQuote(v) + " "
+	for _, in := range a.boundMatches(a.c.SNMP.bind()) {
+		a.add("snmp agent", "%sudp dport 161", in)
 	}
-	a.add("snmp agent", "%s%sudp dport 161", in, a.notWAN())
 }
 
 // monitoringVPPModes keeps the ports with flow monitors in the kernel: flow

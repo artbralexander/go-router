@@ -36,6 +36,7 @@ type NTPConfig struct {
 	TrustedKeys  []int       `json:"trusted_keys,omitempty"`    // ntp trusted-key N
 	Source       string      `json:"source,omitempty"`          // ntp source IF
 	ServeACL     string      `json:"serve_acl,omitempty"`       // ntp access-group serve-only ACL
+	VRFs         []string    `json:"vrfs,omitempty"`            // ntp vrf NAME: the server answers only in these ("default": the global table; svc_vrf.go)
 	Master       int         `json:"master,omitempty"`          // ntp master [STRATUM]: serve unsynchronised
 	NoUpdateTime bool        `json:"no_clock_update,omitempty"` // "no ntp update-clock": measure only (extension)
 }
@@ -147,6 +148,9 @@ func (n *NTPConfig) validate(c *Config) error {
 	if n.ServeACL != "" && !c.hasAccessList(n.ServeACL) {
 		return fmt.Errorf("access-group serve-only %s: no such access list", n.ServeACL)
 	}
+	if err := settleVRFList("ntp", &n.VRFs); err != nil {
+		return err
+	}
 	if n.Master < 0 || n.Master > 15 {
 		return fmt.Errorf("master: stratum must be 1-15")
 	}
@@ -182,6 +186,7 @@ type clockControl interface {
 
 const (
 	ntpStepThreshold = 0.128  // seconds
+	ntpPort          = 123
 	ntpPanic         = 1000.0 // seconds: refused after the first synchronisation
 )
 

@@ -50,10 +50,10 @@ func (c *cliCtx) showSNMP(engine bool) error {
 	}
 	k := s.Counters
 	fmt.Fprintf(c.out, "SNMP agent enabled")
-	if s.VRF != "" {
-		fmt.Fprintf(c.out, " in VRF %s", s.VRF)
-	}
 	fmt.Fprintf(c.out, ", up %s, %d communities, users: %s\n", fmtUptime(time.Duration(s.Uptime)*time.Second), s.Communities, orDash(strings.Join(s.Users, ", ")))
+	if len(s.Listeners) > 0 {
+		fmt.Fprintf(c.out, "Answering in: %s\n", svcListenText(s.Listeners))
+	}
 	fmt.Fprintf(c.out, "%d SNMP packets input\n    %d Bad SNMP version errors\n    %d Unknown community name\n    %d Encoding errors\n    %d Silently dropped\n",
 		k.InPkts, k.BadVersions, k.BadCommunityNames, k.ParseErrs, k.SilentDrops)
 	fmt.Fprintf(c.out, "%d SNMP packets output\n", k.OutPkts)

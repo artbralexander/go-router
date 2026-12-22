@@ -43,6 +43,9 @@ type DNSViewListEntry struct {
 	VRF       string `json:"vrf,omitempty"`
 	Order     int    `json:"order"`
 	SourceACL string `json:"source_acl,omitempty"` // restrict source access-group
+	// SourceVRFs is "restrict source vrf NAME|default|any": the VRFs whose clients the
+	// entry serves. Without it, as on IOS, only those of the view's own VRF.
+	SourceVRFs []string `json:"source_vrfs,omitempty"`
 	NameGroup int    `json:"name_group,omitempty"` // restrict name-group
 }
 
@@ -128,6 +131,9 @@ func (c *DNSConfig) validate() error {
 	}
 	if c.CacheSize < 0 || c.CacheSize > 1000000 {
 		return fmt.Errorf("cache size %d out of range 1-1000000", c.CacheSize)
+	}
+	if err := settleVRFList("ip dns server", &c.VRFs); err != nil {
+		return err
 	}
 	for _, l := range c.Listen {
 		if _, err := dnsListenAddr(l); err != nil {
@@ -239,6 +245,11 @@ func (c *DNSConfig) validate() error {
 				return fmt.Errorf("view-list %s: order %d out of range or used twice", l.Name, e.Order)
 			}
 			orders[e.Order] = true
+			for _, v := range e.SourceVRFs {
+				if err := validIfname(v); err != nil {
+					return fmt.Errorf("view-list %s: restrict source vrf: %w", l.Name, err)
+				}
+			}
 			if e.NameGroup != 0 && !seenNL[e.NameGroup] {
 				return fmt.Errorf("view-list %s: name-list %d is not defined", l.Name, e.NameGroup)
 			}
@@ -290,6 +301,16 @@ func (c *DNSConfig) validate() error {
 	}
 	return nil
 }
+
+// serves reports whether the entry is for clients of a VRF ("": the global table).
+func (e DNSViewListEntry) serves(vrf string) bool {
+	if len(e.SourceVRFs) == 0 {
+		return e.VRF == vrf
+	}
+	return slices.Contains(e.SourceVRFs, dnsAnyVRF) || slices.Contains(e.SourceVRFs, orStr(vrf, svcVRFDefault))
+}
+
+const dnsAnyVRF = "any"
 
 func viewLabel(vrf, name string) string {
 	if vrf != "" {

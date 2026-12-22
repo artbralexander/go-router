@@ -55,6 +55,18 @@ func addrDelete(string, netip.Prefix) error { return errNotLinux }
 
 func listenUDP6Device(string, int) (net.PacketConn, error) { return nil, errNotLinux }
 
+// listenSvcUDP: without VRFs a plain socket answers from the right address often enough
+// for development.
+func listenSvcUDP(at netip.AddrPort, _ string, _ bool) (net.PacketConn, error) {
+	if at.Addr().Is6() {
+		return net.ListenPacket("udp6", at.String())
+	}
+	return net.ListenPacket("udp4", at.String())
+}
+
+func reusePort(string) func(network, address string, c syscall.RawConn) error { return nil }
+func connVRF(net.Conn) string                                                 { return "" }
+
 func bindToDevice(string) func(network, address string, c syscall.RawConn) error { return nil }
 
 func newTableFIB(uint32) (FIB, error) { return nil, errNotLinux }

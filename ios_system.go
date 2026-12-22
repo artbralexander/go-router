@@ -340,6 +340,9 @@ func addSystemGrammar(g map[string]*cliNode) {
 				}).many()),
 			kw("source", "Interface for the source address of every server",
 				newIfaceParam("Interface name").set(func(b *iosB, t []string) error { b.ntpCfg().Source = t[2]; return nil })),
+			svcVRFNode("The router's NTP server answers only in this VRF (repeat for more)", func(b *iosB, v string) {
+				b.ntpCfg().VRFs = appendUnique(b.ntpCfg().VRFs, v)
+			}),
 			kw("access-group", "Control access to the router's NTP server",
 				kw("serve-only", "Answer time requests from the permitted clients",
 					param("WORD", "Standard or IPv6 access list").set(func(b *iosB, t []string) error { b.ntpCfg().ServeACL = t[3]; return nil }))),
@@ -421,8 +424,9 @@ func addSystemGrammar(g map[string]*cliNode) {
 		kw("access-class", "Restrict access to the web UI by source address",
 			param("WORD", "Standard access list").set(func(b *iosB, t []string) error { b.web().AccessClass = t[3]; return nil }),
 			kw("ipv6", "IPv6 access list", param("WORD", "IPv6 access list").set(func(b *iosB, t []string) error { b.web().AccessClass6 = t[4]; return nil }))),
-		kw("vrf", "Serve the web UI in a VRF (management VRF)",
-			param("WORD", "VRF name").set(func(b *iosB, t []string) error { b.web().VRF = t[3]; return nil })))
+		svcVRFNode("Serve the web UI only in this VRF (repeat for more)", func(b *iosB, v string) {
+			b.web().VRFs = appendUnique(b.web().VRFs, v)
+		}))
 	g[modeLine] = kw("", "",
 		kw("exec-timeout", "Log out after this long without input (default: never)",
 			param("<0-35791>", "Minutes", param("<0-2147483>", "Seconds").set(func(b *iosB, t []string) error {
@@ -625,6 +629,9 @@ func renderSystem(w func(depth int, f string, a ...any), c *Config) {
 		}
 		if n.ServeACL != "" {
 			w(0, "ntp access-group serve-only %s", n.ServeACL)
+		}
+		for _, v := range n.VRFs {
+			w(0, "ntp vrf %s", v)
 		}
 		if n.Master != 0 {
 			w(0, "ntp master %d", n.Master)

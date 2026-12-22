@@ -141,10 +141,17 @@ func (w *WebConfig) validateUsers(c *Config) error {
 			return fmt.Errorf("ip http access-class: %w", err)
 		}
 	}
-	if w.VRF != "" && !slices.ContainsFunc(c.VRFs, func(v VRFConfig) bool { return v.Name == w.VRF }) {
-		return fmt.Errorf("ip http vrf %s: no such vrf", w.VRF)
+	return settleSvcVRFs("ip http", &w.VRF, &w.VRFs)
+}
+
+// port is the web UI's TCP port, 0 when the listen address has none.
+func (w *WebConfig) port() int {
+	_, ps, _ := strings.Cut(w.Listen, "]:")
+	if ps == "" {
+		_, ps, _ = strings.Cut(w.Listen, ":")
 	}
-	return nil
+	port, _ := strconv.Atoi(ps)
+	return port
 }
 
 // webPrivilege is the level of a web user (the first user's is Web.Privilege).
@@ -317,11 +324,7 @@ func mgmtRules(c *Config) ([]string, error) {
 		}
 	}
 	if w := c.Web; w != nil {
-		_, ps, _ := strings.Cut(w.Listen, "]:")
-		if ps == "" {
-			_, ps, _ = strings.Cut(w.Listen, ":")
-		}
-		port, _ := strconv.Atoi(ps)
+		port := w.port()
 		for _, x := range []struct {
 			name string
 			v6   bool
@@ -385,14 +388,15 @@ func readOnlyAllowed(req *http.Request) bool {
 
 // ---------------------------------------------------------------- web UI unit
 
-// webRestartReason: only the listener's address, TLS and VRF need a new listener.
+// webRestartReason: only the listener's address and TLS need a new listener; the
+// VRFs change in place (svc_vrf.go).
 func webRestartReason(old, new *Config) string {
 	a, b := old.Web, new.Web
 	if a == nil || b == nil {
 		return "web UI added or removed"
 	}
-	if a.Listen != b.Listen || a.TLS != b.TLS || a.VRF != b.VRF || old.Hostname != new.Hostname && b.TLS {
-		return "listen address, TLS or VRF changed"
+	if a.Listen != b.Listen || a.TLS != b.TLS || old.Hostname != new.Hostname && b.TLS {
+		return "listen address or TLS changed"
 	}
 	if a.TrustPoint != b.TrustPoint { // PKI (pki.go); a renewed certificate is served without a restart
 		return "HTTPS trustpoint changed"
@@ -404,6 +408,9 @@ func webRestartReason(old, new *Config) string {
 func (r *Router) updateWeb(c *Config) error {
 	if a := r.sys.webAuth.Load(); a != nil {
 		a.setConfig(c.Web, webAllow(c))
+	}
+	if b := r.webBind.Load(); b != nil {
+		b.set(c.Web.bind())
 	}
 	return nil
 }

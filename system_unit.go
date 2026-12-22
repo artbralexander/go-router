@@ -542,5 +542,7 @@ func (a *allowList) system() {
 	if a.c.System == nil || a.c.System.NTP == nil || a.c.System.NTP.ServeACL == "" {
 		return
 	}
-	a.add("ntp server", "%sudp dport 123", a.notWAN())
+	for _, in := range a.boundMatches(a.c.System.NTP.bind()) {
+		a.add("ntp server", "%sudp dport 123", in)
+	}
 }

@@ -16,7 +16,7 @@ package main
 //	aaa accounting exec|commands [LEVEL] default|LIST start-stop|stop-only METHOD...
 //	aaa local authentication attempts max-fail N
 //	ip http authentication aaa / ... login-authentication LIST / ... exec-authorization LIST
-//	ip ssh server vrf NAME
+//	ip ssh server vrf NAME|default (repeated: several)
 //	line vty 0 4
 //	 authorization exec|commands 15 LIST / accounting exec|commands 15 LIST
 //
@@ -252,12 +252,10 @@ func addAAAGrammar(g map[string]*cliNode) {
 				})),
 		).set(func(b *iosB, _ []string) error { b.aaaHTTP(); return nil })))
 	if server := childNamed(childNamed(ip, "ssh"), "server"); server != nil {
-		server.children = append(server.children, kw("vrf", "Listen only in this VRF (management VRF)",
-			param("WORD", "VRF name").set(func(b *iosB, t []string) error {
-				b.sshOn = true
-				b.ssh().VRF = t[4]
-				return nil
-			})))
+		server.children = append(server.children, svcVRFNode("Listen only in this VRF (repeat for more)", func(b *iosB, v string) {
+			b.sshOn = true
+			b.ssh().VRFs = appendUnique(b.ssh().VRFs, v)
+		}))
 	}
 	addr := func(set func(b *iosB, a string)) *cliNode {
 		f := func(b *iosB, t []string) error { set(b, t[2]); return nil }
@@ -380,10 +378,12 @@ func aaaGroupEnter(typ string) func(b *iosB, t []string) error {
 
 func renderAAAMethods(m []string) string { return strings.Join(m, " ") }
 
-// renderAAA prints the AAA area (and the management VRF of sshd).
+// renderAAA prints the AAA area (and the VRFs of sshd).
 func renderAAA(w func(depth int, f string, a ...any), c *Config) {
-	if s := c.SSH; s != nil && s.VRF != "" {
-		w(0, "ip ssh server vrf %s", s.VRF)
+	if s := c.SSH; s != nil {
+		for _, v := range s.bind() {
+			w(0, "ip ssh server vrf %s", v)
+		}
 	}
 	a := c.AAA
 	if a == nil {
