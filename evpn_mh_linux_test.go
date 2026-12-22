@@ -128,3 +128,45 @@ func TestEVPNMHKernel(t *testing.T) {
 	wantCmd("tc filter show dev mhk0 egress", false, "bgpr_evpn_mh")
 	wantCmd("nft list tables", false, "bgprouter_evpnmh")
 }
+
+// The bridge goes when EVPN moves to VPP, but only one that EVPN created and that holds
+// no other port. Needs root, as above.
+func TestEVPNMHKernelReleaseBridge(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("needs root (run in a privileged container)")
+	}
+	run := func(args ...string) {
+		t.Helper()
+		if out, err := exec.Command("ip", args...).CombinedOutput(); err != nil {
+			t.Skipf("ip %v: %s", args, out)
+		}
+	}
+	dp, err := newEVPNDataplane()
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := dp.(*linuxEVPNDataplane)
+	run("link", "add", "rbp0", "type", "dummy")
+	defer d.deleteLink("rbp0")
+	run("link", "add", "rbp1", "type", "dummy")
+	defer d.deleteLink("rbp1")
+	v := &evpnVNI{vni: 78, bridge: "br78", vxlan: "vxlan78", ports: []string{"rbp0"}}
+	defer d.deleteLink("br78")
+	defer d.deleteLink("vxlan78")
+	there := func() bool { _, err := ifIndex("br78"); return err == nil }
+	if err := d.EnsureVNI(v, netip.MustParseAddr("127.0.0.1")); err != nil {
+		t.Fatal(err)
+	}
+	run("link", "set", "rbp1", "master", "br78")
+	if err := d.ReleaseBridge(v); err == nil || !there() {
+		t.Errorf("a bridge with another port was removed (err %v)", err)
+	}
+	run("link", "set", "rbp1", "nomaster")
+	if err := d.ReleaseBridge(v); err != nil || there() {
+		t.Errorf("EVPN's own bridge stays: %v", err)
+	}
+	run("link", "add", "br78", "type", "bridge")
+	if err := d.ReleaseBridge(v); err == nil || !there() {
+		t.Errorf("somebody else's bridge was removed (err %v)", err)
+	}
+}

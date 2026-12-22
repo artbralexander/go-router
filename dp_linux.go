@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"os"
+	"slices"
 	"sync"
 	"syscall"
 )
@@ -94,6 +96,9 @@ func (d *linuxEVPNDataplane) EnsureVNI(v *evpnVNI, vtep netip.Addr) error {
 	if _, err := ifIndex(v.bridge); err != nil {
 		if err := d.createLink(v.bridge, "bridge", nil); err != nil {
 			return fmt.Errorf("create bridge %s: %w", v.bridge, err)
+		}
+		if idx, err := ifIndex(v.bridge); err == nil { // ReleaseBridge asks for it
+			_ = d.nl.request(syscall.RTM_NEWLINK, 0, linkAliasBody(idx, evpnBridgeAlias))
 		}
 	}
 	if _, err := ifIndex(v.vxlan); err != nil {
@@ -406,3 +411,27 @@ func (d *linuxEVPNDataplane) DelRMAC(brIdx, vxIdx int, vtep netip.Addr, rmac net
 // DeleteVNI removes the VXLAN device of an L2 VNI. The bridge stays: it may hold ports
 // the router did not add.
 func (d *linuxEVPNDataplane) DeleteVNI(v *evpnVNI) error { return d.deleteLink(v.vxlan) }
+
+// evpnBridgeAlias marks the bridges that EVPN created.
+const evpnBridgeAlias = "bgprouter:evpn"
+
+// ReleaseBridge removes the VNI's bridge when EVPN moves to VPP, whose interface takes
+// the name. A bridge that EVPN did not create, or that holds other ports, stays.
+func (d *linuxEVPNDataplane) ReleaseBridge(v *evpnVNI) error {
+	if _, err := ifIndex(v.bridge); err != nil {
+		return nil // already gone
+	}
+	if !ownedDevice(v.bridge, evpnBridgeAlias) {
+		return fmt.Errorf("bridge %s was not created by EVPN and stays: VPP needs its name, remove it", v.bridge)
+	}
+	ports, err := os.ReadDir("/sys/class/net/" + v.bridge + "/brif")
+	if err != nil {
+		return err
+	}
+	for _, p := range ports {
+		if p.Name() != v.vxlan && !slices.Contains(v.ports, p.Name()) {
+			return fmt.Errorf("bridge %s stays, it also holds port %s: VPP needs its name, remove it", v.bridge, p.Name())
+		}
+	}
+	return d.deleteLink(v.bridge)
+}

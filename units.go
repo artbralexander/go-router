@@ -603,7 +603,8 @@ func (r *Router) units(old, target *Config) []*unit {
 		start: func(c *Config) error {
 			var dp evpnDataplane
 			var err error
-			if on, why := vppEVPN(c); on {
+			inVPP, why := vppEVPN(c)
+			if inVPP {
 				// VPP forwards the VNIs (vpp_evpn.go)
 				dp = &vppEVPNDataplane{d: r.vppdp, mac: vppL2BVIMAC(c.routerID)}
 			} else {
@@ -625,14 +626,10 @@ func (r *Router) units(old, target *Config) []*unit {
 				if r.target == nil {
 					e.mh.leave() // the router stops: hand the segments to the other VTEPs
 				}
-				var keep []uint32
-				// VNIs that stay configured keep their devices across the restart
-				if next := r.target; next != nil && next.EVPN != nil && next.BGP != nil {
-					for _, v := range next.EVPN.VNIs {
-						keep = append(keep, v.VNI)
-					}
+				e.Withdraw(evpnKeep(inVPP, r.target))
+				if !inVPP && evpnChangesDP(inVPP, r.target) {
+					e.releaseBridges()
 				}
-				e.Withdraw(keep)
 				if next := r.target; next != nil && (next.EVPN == nil || next.BGP == nil) {
 					e.mh.releaseLinks()
 				}

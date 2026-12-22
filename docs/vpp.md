@@ -555,6 +555,12 @@ port (EVPN in the kernel: WHY)`, and the router logs `evpn stays in the kernel: 
 EVPN works exactly as without VPP (VXLAN is punted to the kernel's devices). `show
 dataplane` prints `EVPN: VPP` or `EVPN: kernel (WHY)`.
 
+A configuration change can move EVPN between the two, for example an Ethernet segment
+added or removed. EVPN's kernel devices are removed on the move to VPP, because VPP's
+interface in Linux takes the name `br<VNI>`. A bridge of that name that EVPN did not
+create, or that holds other ports, stays: the router logs `evpn moves to VPP` with the
+bridge's name, the change is rolled back, and it works once you have removed the bridge.
+
 The vxlan plugin is loaded only when EVPN runs in VPP.
 
 ### Layer 2 VNIs (type 2 and type 3)

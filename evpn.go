@@ -404,3 +404,44 @@ func (e *EVPN) Status() []EVPNVNIStatus {
 	}
 	return out
 }
+
+// evpnKeep lists the VNIs whose devices stay when the EVPN unit stops for the
+// configuration next: those still configured, unless EVPN moves between VPP and the
+// kernel (evpnChangesDP).
+func evpnKeep(inVPP bool, next *Config) (keep []uint32) {
+	if next == nil || next.EVPN == nil || next.BGP == nil {
+		return nil
+	}
+	if evpnChangesDP(inVPP, next) {
+		return nil
+	}
+	for _, v := range next.EVPN.VNIs {
+		keep = append(keep, v.VNI)
+	}
+	return keep
+}
+
+// evpnChangesDP reports whether EVPN changes dataplane with the configuration next. The
+// kernel's devices must go then: VPP's interface in Linux has the bridge's name.
+func evpnChangesDP(inVPP bool, next *Config) bool {
+	if next == nil || next.EVPN == nil || next.BGP == nil {
+		return false
+	}
+	on, _ := vppEVPN(next)
+	return on != inVPP
+}
+
+// releaseBridges gives the names of the VNIs' bridges to VPP.
+func (e *EVPN) releaseBridges() {
+	d, ok := e.dp.(interface{ ReleaseBridge(*evpnVNI) error })
+	if !ok {
+		return
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for _, v := range e.sortedVNIs() {
+		if err := d.ReleaseBridge(v); err != nil {
+			e.log.Warn("evpn moves to VPP", "vni", v.vni, "err", err)
+		}
+	}
+}
