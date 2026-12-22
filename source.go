@@ -28,10 +28,18 @@ var interfaceAddrs = func(name string) ([]netip.Addr, error) {
 	return out, nil
 }
 
-// sourceAddr is the local address for a session to dest. An empty spec leaves the
-// choice to the kernel (the zero address).
+// otherFamily reports an update-source address that cannot be the source of a session to
+// dest. A peer group with one address may hold neighbors of both families: those of the
+// other family use the default source.
+func otherFamily(spec string, dest netip.Addr) bool {
+	a, err := netip.ParseAddr(spec)
+	return err == nil && a.Unmap().Is4() != dest.Unmap().Is4()
+}
+
+// sourceAddr is the local address for a session to dest. An empty spec, or an address of
+// the other family, leaves the choice to the kernel (the zero address).
 func sourceAddr(spec string, dest netip.Addr) (netip.Addr, error) {
-	if spec == "" {
+	if spec == "" || otherFamily(spec, dest) {
 		return netip.Addr{}, nil
 	}
 	if a, err := netip.ParseAddr(spec); err == nil {

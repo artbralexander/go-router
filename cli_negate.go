@@ -10,17 +10,7 @@ import (
 // are written in both blocks: left in the other one, the setting would come back. A peer
 // group goes with everything said about it.
 func (s *cfgSession) negateBGPShared(canon []string, list *[]*cfgLine) {
-	drop := func(l *[]*cfgLine, prefix []string) {
-		*l = slices.DeleteFunc(*l, func(c *cfgLine) bool { return tokensHavePrefix(strings.TrimPrefix(c.text, "no "), prefix) })
-	}
 	switch {
-	case s.mode() == modeBGP && len(canon) == 3 && canon[0] == "neighbor" && canon[2] == "peer-group":
-		drop(list, canon[:2])
-		for _, l := range *list {
-			if strings.HasPrefix(l.text, "address-family ") && !strings.Contains(l.text, " vrf ") {
-				drop(&l.children, canon[:2])
-			}
-		}
 	case s.mode() == modeBGPVRF && len(s.stack) >= 2:
 		switch {
 		case canon[0] == "redistribute":
@@ -70,4 +60,33 @@ func (s *cfgSession) negateCascade(canon []string) {
 	case canon[0] == "spanning-tree" && canon[1] == "mode":
 		global("spanning-tree ")
 	}
+}
+
+// negatePeerGroup completes "no neighbor NAME peer-group": any other line of the group, and
+// any line that uses it, would define the group again.
+func (s *cfgSession) negatePeerGroup(canon []string) {
+	if len(canon) != 3 || canon[0] != "neighbor" || canon[2] != "peer-group" || s.mode() != modeBGP || len(s.stack) == 0 {
+		return
+	}
+	var drop func(l *cfgLine)
+	drop = func(l *cfgLine) {
+		for _, c := range l.children {
+			// an interface neighbor stays one, without the group
+			if head, ok := strings.CutSuffix(c.text, " peer-group "+canon[1]); ok && strings.HasPrefix(c.text, "neighbor ") && strings.Contains(c.text, " interface ") {
+				c.text = head
+			}
+		}
+		l.children = slices.DeleteFunc(l.children, func(c *cfgLine) bool {
+			f := strings.Fields(c.text)
+			if strings.HasPrefix(c.text, "no neighbor "+canon[1]+" ") {
+				return true
+			}
+			return strings.HasPrefix(c.text, "neighbor "+canon[1]+" ") ||
+				len(f) >= 4 && f[len(f)-2] == "peer-group" && f[len(f)-1] == canon[1] && (f[0] == "neighbor" || f[0] == "bgp")
+		})
+		for _, c := range l.children {
+			drop(c)
+		}
+	}
+	drop(s.stack[len(s.stack)-1])
 }

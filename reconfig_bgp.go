@@ -314,6 +314,15 @@ func (b *BGP) updateAggregates(old, cfg *BGPConfig) {
 func (b *BGP) addPeer(p *Peer) error {
 	b.pmu.Lock()
 	ctx, ln := b.runCtx, b.ln
+	// A listen range may have made a dynamic neighbor of this address: before it was
+	// configured, or when it reconnected while a change was replacing its peer. The
+	// configured neighbor takes its place.
+	for o := b.peers[p.addr]; o != nil && o.dynamic != "" && p.dynamic == ""; o = b.peers[p.addr] {
+		b.pmu.Unlock()
+		b.log.Info("dynamic neighbor replaced by the configured one", "peer", p.addr, "range", o.dynamic)
+		b.removePeer(p.addr)
+		b.pmu.Lock()
+	}
 	if b.peers[p.addr] != nil {
 		b.pmu.Unlock()
 		return fmt.Errorf("neighbor %s already exists", p.name())

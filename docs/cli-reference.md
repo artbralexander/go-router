@@ -347,6 +347,10 @@ See [multi-wan.md](multi-wan.md) and [vrrp.md](vrrp.md).
 | `show bgp vpnv4 unicast all neighbors X:X::X routes` | VPNv4 routes learned from the neighbor (after inbound policy and the route-target filter), with RD, label and extended communities |
 | `show bgp vpnv4 unicast all neighbors X:X::X received-routes` | VPNv4 routes received before inbound policy (soft-reconfiguration inbound) |
 | `show bgp vpnv4 unicast all neighbors X:X::X advertised-routes` | VPNv4 routes sent to the neighbor: RD, prefix, next hop, label and the extended communities (`RT:` route targets) they carry. A route listed here has been sent; whether the neighbor keeps it depends on the route targets it imports |
+| `show bgp vpnv4 unicast all neighbors IFNAME` | Interface of an unnumbered neighbor |
+| `show bgp vpnv4 unicast all neighbors IFNAME routes` | VPNv4 routes learned from the neighbor (after inbound policy and the route-target filter), with RD, label and extended communities |
+| `show bgp vpnv4 unicast all neighbors IFNAME received-routes` | VPNv4 routes received before inbound policy (soft-reconfiguration inbound) |
+| `show bgp vpnv4 unicast all neighbors IFNAME advertised-routes` | VPNv4 routes sent to the neighbor: RD, prefix, next hop, label and the extended communities (`RT:` route targets) they carry. A route listed here has been sent; whether the neighbor keeps it depends on the route targets it imports |
 | `show bgp ipv6` | Address family |
 | `show bgp ipv6 unicast` | Address Family modifier |
 | `show bgp ipv6 unicast summary` | Summary of BGP neighbor status |
@@ -432,6 +436,10 @@ See [multi-wan.md](multi-wan.md) and [vrrp.md](vrrp.md).
 | `show bgp vpnv6 unicast all neighbors X:X::X routes` | VPNv6 routes learned from the neighbor (after inbound policy and the route-target filter), with RD, label and extended communities |
 | `show bgp vpnv6 unicast all neighbors X:X::X received-routes` | VPNv6 routes received before inbound policy (soft-reconfiguration inbound) |
 | `show bgp vpnv6 unicast all neighbors X:X::X advertised-routes` | VPNv6 routes sent to the neighbor: RD, prefix, next hop, label and the extended communities (`RT:` route targets) they carry. A route listed here has been sent; whether the neighbor keeps it depends on the route targets it imports |
+| `show bgp vpnv6 unicast all neighbors IFNAME` | Interface of an unnumbered neighbor |
+| `show bgp vpnv6 unicast all neighbors IFNAME routes` | VPNv6 routes learned from the neighbor (after inbound policy and the route-target filter), with RD, label and extended communities |
+| `show bgp vpnv6 unicast all neighbors IFNAME received-routes` | VPNv6 routes received before inbound policy (soft-reconfiguration inbound) |
+| `show bgp vpnv6 unicast all neighbors IFNAME advertised-routes` | VPNv6 routes sent to the neighbor: RD, prefix, next hop, label and the extended communities (`RT:` route targets) they carry. A route listed here has been sent; whether the neighbor keeps it depends on the route targets it imports |
 | `show bgp l2vpn evpn` | Ethernet VPN |
 | `show bgp l2vpn evpn summary` | Summary of BGP neighbor status |
 | `show bgp l2vpn vpls` | VPLS routes: auto-discovery (`RD ... PE ...`) and label blocks (`RD ... VE N offset M`) with their label range (`base-last`), next hop and extended communities |
