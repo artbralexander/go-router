@@ -816,6 +816,9 @@ func (r *Router) units(old, target *Config) []*unit {
 
 	// ---- services
 
+	// firewall area: address lists from URLs; before the firewall, which uses the saved
+	// copies (addrlist.go)
+	add(r.addrListUnit())
 	// firewall area: DNS names in network object groups (fw_fqdn.go)
 	add(&unit{name: "fqdn-groups", class: classResource, spec: fqdnSpec, start: r.startFQDN,
 		update: func(_, c *Config) error { return updateFQDN(c) }})

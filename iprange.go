@@ -119,11 +119,13 @@ func mergeSpans(in []ipSpan, v6 bool) []ipSpan {
 	return out
 }
 
-// spansContain looks an address up in merged ranges.
-func spansContain(ss []ipSpan, a ip128) bool {
+// spansFind looks an address up in merged ranges.
+func spansFind(ss []ipSpan, a ip128) (int, bool) {
 	i := sort.Search(len(ss), func(i int) bool { return !ss[i].hi.less(a) })
-	return i < len(ss) && !a.less(ss[i].lo)
+	return i, i < len(ss) && !a.less(ss[i].lo)
 }
+
+func spansContain(ss []ipSpan, a ip128) bool { _, ok := spansFind(ss, a); return ok }
 
 // spansOverlap tells whether merged ranges share an address with s.
 func spansOverlap(ss []ipSpan, s ipSpan) bool {

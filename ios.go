@@ -102,17 +102,18 @@ type iosB struct {
 	l2vfi   string // current "l2vpn vfi context"
 	bdomain int    // current "bridge-domain"
 
-	fwst    fwParseState // firewall: object groups, zones, policies (ios_objgroup.go)
-	rtg     iosRouting   // routing area: current "ip sla" and "track" (ios_track.go)
-	sysst   iosSystem    // system area: current "line" (ios_system.go)
-	ha      iosHA        // multi-WAN and HA: current VRRP group and uplink (ios_vrrp.go)
-	qosst   iosQoS       // QoS area: current class-map, policy-map, class (ios_qos.go)
-	kc      iosKC        // protocols area: current key chain and key (keychain.go)
-	mon     iosMon       // monitoring: current flow record, exporter, monitor (ios_flow.go)
-	aaast   iosAAA       // AAA area: current server and server group (ios_aaa.go)
-	pki     iosPKI       // PKI: current trustpoint and certificate (ios_pki.go)
-	eem     string       // monitoring: current event manager applet (ios_eem.go)
-	natRule int          // NAT: current "nat source rule" (nat_rule.go)
+	fwst     fwParseState // firewall: object groups, zones, policies (ios_objgroup.go)
+	rtg      iosRouting   // routing area: current "ip sla" and "track" (ios_track.go)
+	sysst    iosSystem    // system area: current "line" (ios_system.go)
+	ha       iosHA        // multi-WAN and HA: current VRRP group and uplink (ios_vrrp.go)
+	qosst    iosQoS       // QoS area: current class-map, policy-map, class (ios_qos.go)
+	kc       iosKC        // protocols area: current key chain and key (keychain.go)
+	mon      iosMon       // monitoring: current flow record, exporter, monitor (ios_flow.go)
+	aaast    iosAAA       // AAA area: current server and server group (ios_aaa.go)
+	pki      iosPKI       // PKI: current trustpoint and certificate (ios_pki.go)
+	addrList string       // firewall: current "address-list" (ios_addrlist.go)
+	eem      string       // monitoring: current event manager applet (ios_eem.go)
+	natRule  int          // NAT: current "nat source rule" (nat_rule.go)
 }
 
 func (n *cliNode) set(f func(b *iosB, t []string) error) *cliNode { n.apply = f; return n }
@@ -1943,6 +1944,7 @@ func buildIOSGrammar() map[string]*cliNode {
 	addRAGrammar(g)
 	addDNSGrammar(g)
 	addObjGroupGrammar(g) // firewall: object groups
+	addAddrListGrammar(g) // firewall: address lists from URLs (ios_addrlist.go)
 	addIfaceGrammar(g)    // interfaces area (ios_iface.go)
 	addTCPMSSGrammar(g)   // tunnels area (tcp_mss.go)
 	addNHRPGrammar(g)     // tunnels area: ip nhrp (nhrp.go)
@@ -3310,6 +3312,7 @@ func renderIOSLinux(c *Config, ports []ifaceView) string {
 		sep()
 	}
 
+	renderAddressLists(c, w, sep) // firewall: address lists (ios_addrlist.go)
 	renderObjectGroups(c, w, sep) // firewall: object groups
 	// NAT and firewall
 	renderConntrack(c.Conntrack, w, sep)

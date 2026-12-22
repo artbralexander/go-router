@@ -350,11 +350,14 @@ var bridgeTableRemove = func() {
 // nftListTables lists table inet bgprouter and, when present, table bridge
 // bgprouter, as one nft -j document, for the counters.
 func nftListTables() ([]byte, error) {
-	data, err := exec.Command("nft", "-j", "list", "table", "inet", "bgprouter").Output()
+	data, err := exec.Command("nft", nftListArgs("-j", "list", "table", "inet", "bgprouter")...).Output()
 	if err != nil {
 		return data, err
 	}
-	br, err := exec.Command("nft", "-j", "list", "table", "bridge", "bgprouter").Output()
+	if listSets.active() { // the elements are missing: dynamic groups need theirs
+		data = withDynamicSets(data)
+	}
+	br, err := exec.Command("nft", nftListArgs("-j", "list", "table", "bridge", "bgprouter")...).Output()
 	if err != nil {
 		return data, nil
 	}
