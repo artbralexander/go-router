@@ -482,6 +482,7 @@ func cliTree() *cliNode {
 		).with(configureNodes()...).do(func(c *cliCtx, _ []string) error { return c.configure() }),
 		rollbackNode(), eraseNode(), moreNode(), archiveExecNode(), // cli_cfgmgmt.go
 		cryptoNode(),
+		redundancyExecNode(), // HA (cli_cfgsync.go)
 		kw("write", "Write running configuration to memory",
 			kw("memory", "Write to NV memory").do(func(c *cliCtx, _ []string) error { return c.writeMemory() }),
 			kw("erase", "Erase the startup configuration").do(func(c *cliCtx, _ []string) error { return c.eraseStartup() }),
@@ -499,6 +500,7 @@ func cliTree() *cliNode {
 		),
 		kw("clear", "Reset functions",
 			clearConfigLockNode(),
+			cfgSyncClearNode(), // HA (cli_cfgsync.go)
 			pppoeClearNode(), // PPPoE server (cli_pki.go)
 			// port security (cli_portsec.go)
 			portSecClearNode(),
