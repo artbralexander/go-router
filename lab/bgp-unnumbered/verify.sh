@@ -23,8 +23,8 @@ export -f go cli vty up notup since
 docker compose up -d --force-recreate >/dev/null 2>&1
 
 echo "== the links have no addresses =="
-check "go: only link-local addresses on eth0 to eth4" sh -c '! docker exec bun-go ip -o addr show | grep -E " eth[0-4] " | grep -v "inet6 fe80::"'
-check "fa: the same link-local address on both links" sh -c '[ "$(docker exec bun-fa ip -o -6 addr show | grep -E " eth[01] " | awk "{print \$4}" | sort -u | wc -l)" = 1 ]'
+wait_for 20 "go: only link-local addresses on eth0 to eth4" sh -c 'a=$(docker exec bun-go ip -o addr show | grep -E " eth[0-4] "); [ "$(echo "$a" | wc -l)" = 5 ] && ! echo "$a" | grep -v "inet6 fe80::"'
+wait_for 20 "fa: the same link-local address on both links" sh -c '[ "$(docker exec bun-fa ip -o -6 addr show | grep -E " eth[01] " | awk "{print \$4}" | sort -u | wc -l)" = 1 ]'
 
 echo "== sessions =="
 for i in eth0 eth1 eth4; do wait_for 60 "$i established" up $i; done
