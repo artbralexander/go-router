@@ -148,7 +148,7 @@ func (b *BGP) addPathID(s *session, n nlri, id uint32, a *pathAttrs, extra []byt
 		return
 	}
 	if s.adjIn != nil {
-		s.adjIn[n] = adjInRoute{attrs: a, extra: extra, id: id}
+		s.adjIn[pathKey{n, id}] = adjInRoute{attrs: a, extra: extra, id: id}
 	}
 	b.importPath(s, n, id, a, extra)
 }
@@ -166,10 +166,10 @@ func (b *BGP) withdrawPathID(s *session, n nlri, id uint32) {
 		return
 	}
 	if s.adjIn != nil {
-		delete(s.adjIn, n)
+		delete(s.adjIn, pathKey{n, id})
 	}
 	delete(s.rovIn, rovKey{n, id})
-	b.dampWithdraw(s, n)
+	b.dampWithdraw(s, n, id)
 	b.removePathID(n, s, id)
 }
 
@@ -222,6 +222,14 @@ func (b *BGP) importPath(s *session, n nlri, id uint32, a *pathAttrs, extra []by
 	np := &bgpPath{validation: validation, NLRI: n, Attrs: a, extra: extra, src: s, learned: time.Now(), weight: weight, rid: id}
 	for i, x := range d.paths {
 		if x.matches(s, id) {
+			if x.src == s && x.samePath(np) {
+				// A duplicate: the peer sent the path again unchanged (a neighbor
+				// with addpath-tx-all-paths re-sends every path of a prefix when
+				// one changes). Keep the path as it is: a new one would restart its
+				// age, which decides between eBGP paths ("Older Path"), and flip
+				// the best path back and forth.
+				return
+			}
 			if x.src != s {
 				s.nrecv++
 			}
@@ -541,14 +549,9 @@ func (b *BGP) softOut(s *session) {
 // resend its routes (ROUTE-REFRESH). Caller holds mu.
 func (b *BGP) softIn(s *session) error {
 	if s.adjIn != nil {
-		ns := make([]nlri, 0, len(s.adjIn))
-		for n := range s.adjIn {
-			ns = append(ns, n)
-		}
-		sort.Slice(ns, func(i, j int) bool { return nlriLess(ns[i], ns[j]) })
-		for _, n := range ns {
-			e := s.adjIn[n]
-			b.importPath(s, n, e.id, e.attrs, e.extra)
+		for _, k := range sortedPathKeys(s.adjIn, nil) {
+			e := s.adjIn[k]
+			b.importPath(s, k.n, e.id, e.attrs, e.extra)
 		}
 		return nil
 	}
@@ -566,9 +569,34 @@ func (b *BGP) softIn(s *session) error {
 	return nil
 }
 
-func adjInFor(c NeighborConfig) map[nlri]adjInRoute {
+// pathKey names one path a neighbor sent: the NLRI and its ADD-PATH identifier
+// (0 without ADD-PATH). A neighbor with ADD-PATH sends several paths per prefix.
+type pathKey struct {
+	n  nlri
+	id uint32
+}
+
+// sortedPathKeys lists the keys of m that keep accepts (all with nil), by
+// prefix and then path identifier, so replays run in a fixed order.
+func sortedPathKeys[V any](m map[pathKey]V, keep func(nlri) bool) []pathKey {
+	ks := make([]pathKey, 0, len(m))
+	for k := range m {
+		if keep == nil || keep(k.n) {
+			ks = append(ks, k)
+		}
+	}
+	sort.Slice(ks, func(i, j int) bool {
+		if ks[i].n != ks[j].n {
+			return nlriLess(ks[i].n, ks[j].n)
+		}
+		return ks[i].id < ks[j].id
+	})
+	return ks
+}
+
+func adjInFor(c NeighborConfig) map[pathKey]adjInRoute {
 	if c.SoftReconfigIn {
-		return map[nlri]adjInRoute{}
+		return map[pathKey]adjInRoute{}
 	}
 	return nil
 }
@@ -652,7 +680,19 @@ func (b *BGP) betterWhy(x, y *bgpPath) (bool, string) {
 	if c := xa.Compare(ya); c != 0 {
 		return c < 0, "Neighbor IP"
 	}
+	// two ADD-PATH paths from one neighbor: the lower path ID, as FRR does, so
+	// the choice does not depend on the order they arrived in
+	if x.src != nil && x.src == y.src && x.rid != y.rid {
+		return x.rid < y.rid, "Path ID"
+	}
 	return x.importKey < y.importKey, "Nothing left to compare"
+}
+
+// samePath reports whether np, received from the same neighbor under the same
+// identifier, changes nothing about x.
+func (x *bgpPath) samePath(np *bgpPath) bool {
+	return x.weight == np.weight && x.validation == np.validation && !x.stale &&
+		string(x.extra) == string(np.extra) && attrsSame(x.Attrs, np.Attrs)
 }
 
 // med is the MED used in comparisons; a missing MED is 0, or the worst value
@@ -727,7 +767,14 @@ func (b *BGP) multipaths(paths []*bgpPath, best *bgpPath) []*bgpPath {
 		}
 		out = append(out, x)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].src.peer.addr.Less(out[j].src.peer.addr) })
+	// a fixed order (several ADD-PATH paths may share a neighbor), so an
+	// unchanged set compares equal and the FIB is not written again
+	sort.Slice(out, func(i, j int) bool {
+		if c := out[i].src.peer.addr.Compare(out[j].src.peer.addr); c != 0 {
+			return c < 0
+		}
+		return out[i].rid < out[j].rid
+	})
 	if len(out) > limit-1 {
 		out = out[:limit-1]
 	}
@@ -1396,8 +1443,8 @@ func (b *BGP) NeighborStatus() []BGPNeighborStatus {
 		sent[s] = m
 		if s.adjIn != nil {
 			st := map[string]int{}
-			for n := range s.adjIn {
-				st[s.wireFamily(n.Fam).String()]++
+			for k := range s.adjIn {
+				st[s.wireFamily(k.n.Fam).String()]++
 			}
 			stored[s] = st
 		}
@@ -1612,18 +1659,13 @@ func (b *BGP) AdjRIBIn(addr string) ([]BGPRouteStatus, error) {
 	if s.adjIn == nil {
 		return nil, errNoSoftIn
 	}
-	ns := make([]nlri, 0, len(s.adjIn))
-	for n := range s.adjIn {
-		ns = append(ns, n)
-	}
-	sort.Slice(ns, func(i, j int) bool { return nlriLess(ns[i], ns[j]) })
 	out := []BGPRouteStatus{}
-	for _, n := range ns {
-		e := s.adjIn[n]
-		r := routeStatus(n, &bgpPath{NLRI: n, Attrs: e.attrs, extra: e.extra, src: s}, false)
+	for _, k := range sortedPathKeys(s.adjIn, nil) {
+		n, e := k.n, s.adjIn[k]
+		r := routeStatus(n, &bgpPath{NLRI: n, Attrs: e.attrs, extra: e.extra, src: s, rid: e.id}, false)
 		if d := b.dests[n]; d != nil {
 			for _, x := range d.paths {
-				if x.src == s {
+				if x.src == s && x.rid == e.id {
 					r.Best = true
 				}
 			}

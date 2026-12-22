@@ -17,10 +17,8 @@ type bmpStream struct {
 	events chan []byte
 	lost   chan struct{}
 }
-type bmpKey struct {
-	n  nlri
-	id uint32
-}
+type bmpKey = pathKey
+
 type bmpPeer struct {
 	down           []byte
 	sent, received []byte

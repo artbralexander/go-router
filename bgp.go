@@ -919,7 +919,7 @@ type session struct {
 	addOut       map[nlri]map[uint32]struct{}
 	// adjIn is the pre-policy Adj-RIB-In, kept only with soft-reconfiguration
 	// inbound (nil otherwise). Guarded by BGP.mu.
-	adjIn map[nlri]adjInRoute
+	adjIn map[pathKey]adjInRoute
 	// condHold: conditional advertisement currently withholds the routes that match
 	// the neighbor's advertise-map. Guarded by BGP.mu.
 	condHold bool
@@ -1304,7 +1304,7 @@ func (b *BGP) softReset(s *session, n NeighborConfig) {
 	}
 	if n.SoftReconfigIn && s.adjIn == nil {
 		// turned on: start storing; the route refresh just sent fills it
-		s.adjIn = map[nlri]adjInRoute{}
+		s.adjIn = map[pathKey]adjInRoute{}
 	}
 	b.evalCond(s)
 	b.softOut(s)

@@ -537,3 +537,43 @@ which breaks TCP MD5 on kernels that have MPTCP.
   (`show bgp vrfs` lists it twice) and binds the VNI to it, so FRR originates no type-5
   routes. `lab/frr-evpn/setup.sh` creates the L3VNI devices only after bgpd has the VRF;
   `lab/verify.sh` checks for it as a lab precondition. Do the same in new FRR EVPN labs.
+
+## Known bugs seen in production
+
+Found on the user's production router (lon-border-1, bgprouter 0.3.0) on 2026-12-21.
+Not fixed yet. When you fix one, add a unit test, update the docs, and remove its entry.
+
+- **`neighbor X local-as` only changes the AS path, not the session.** The OPEN always
+  carries the real ASN (`openAS` in [bgp_confed.go](bgp_confed.go) never looks at
+  `cfg.LocalAS`), and a peer is classed as iBGP by `RemoteAS == b.cfg.ASN` alone
+  ([bgp.go](bgp.go), both `&Peer{...}` literals). So `router bgp 203873` with
+  `neighbor V remote-as 203873` + `local-as 65005 no-prepend replace-as` (the usual
+  ASN-migration setup, peer configured with `remote-as 65005`) sends AS 203873 in the
+  OPEN and treats V as iBGP; the session never comes up. Expected (IOS/FRR): the OPEN
+  carries the local-as, the session is eBGP when `RemoteAS != LocalAS`, and the inbound
+  AS-loop check ([bgp_rib.go](bgp_rib.go), `countAS(b.cfg.ASN)`) also counts the
+  local-as.
+- **Per-address-family neighbor prefix-lists overwrite each other.**
+  `neighbor X prefix-list NAME in|out` is accepted inside `address-family ipv4 unicast`
+  and `address-family ipv6 unicast`, but [ios_policy.go](ios_policy.go) stores it on the
+  neighbor (`PrefixListIn`/`PrefixListOut`), so the last one silently wins and is shown
+  at neighbor level. With an IPv6-only list, every IPv4 route is denied (unknown list for
+  that family = deny). Fix: store per family, or reject/warn inside an address family.
+  Workaround: give one name both an `ip prefix-list` and an `ipv6 prefix-list`.
+- **Help text for `local-as ... no-prepend replace-as` is wrong.** [ios.go](ios.go) says
+  "Do not prepend local-as to updates from ibgp peers"; `replace-as` means: send only the
+  local-as in the AS path, not the real AS.
+- **A long-running CLI command blocks the daemon.** A `traceroute` to a target that never
+  answers makes other CLI sessions fail with
+  `cannot reach router daemon at /run/bgprouter/api.sock` until it ends. Forwarding is not
+  affected.
+- **Unconfirmed: iBGP to FRR 8.3.1 flaps every 3-5 minutes.** FRR's peer-group has
+  `capability dynamic` and `addpath-tx-all-paths`; FRR logs the reset as
+  `No AFI/SAFI activated for peer`, after ~430 resets and ~43M updates sent. The cause may
+  be on either side; reproduce with FRR in the lab before changing code.
+- **`next-hop-self` rewrites reflected routes too, and adding it resets the session.**
+  [bgp_rib.go](bgp_rib.go) sets `nhSelf` whenever `cfg.NextHopSelf` is on, for every route,
+  reflected iBGP routes included; IOS and FRR only rewrite eBGP-learned routes unless
+  `force`/`all` is given. Adding `neighbor core next-hop-self` also reset the session
+  instead of a soft outbound refresh.
+- **Missing command:** `show ipv6 interface <if>`.

@@ -1,10 +1,12 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"math"
 	"net/netip"
+	"slices"
 	"sort"
 	"time"
 )
@@ -63,9 +65,12 @@ func (d *DampeningConfig) validate() error {
 	return nil
 }
 
+// dampKey is one path's flap history: a neighbor with ADD-PATH sends several
+// paths per prefix, and each flaps on its own.
 type dampKey struct {
 	peer netip.Addr
 	n    nlri
+	id   uint32
 }
 
 type dampState struct {
@@ -142,11 +147,24 @@ func attrsSame(a, b *pathAttrs) bool {
 	if a == nil || b == nil {
 		return false
 	}
-	return string(encodeAttrs(a, true, true)) == string(encodeAttrs(b, true, true))
+	// field by field: encoding would need the family (an IPv6 next hop has no
+	// NEXT_HOP attribute) and skips fields that never go on the wire
+	return a.mplsLabel == b.mplsLabel && a.Origin == b.Origin &&
+		a.NextHop == b.NextHop && a.LinkLocal == b.LinkLocal &&
+		a.MED == b.MED && a.HasMED == b.HasMED && a.LocalPref == b.LocalPref && a.HasLocalPref == b.HasLocalPref &&
+		a.AtomicAggregate == b.AtomicAggregate && a.AggregatorAS == b.AggregatorAS && a.AggregatorAddr == b.AggregatorAddr &&
+		a.OriginatorID == b.OriginatorID && a.TunnelEncapPartial == b.TunnelEncapPartial &&
+		slices.EqualFunc(a.ASPath, b.ASPath, func(x, y asSegment) bool { return x.Type == y.Type && slices.Equal(x.ASNs, y.ASNs) }) &&
+		slices.Equal(a.Communities, b.Communities) && slices.Equal(a.ExtCommunities, b.ExtCommunities) &&
+		slices.Equal(a.LargeCommunities, b.LargeCommunities) && slices.Equal(a.ClusterList, b.ClusterList) &&
+		bytes.Equal(a.PMSI, b.PMSI) && bytes.Equal(a.TunnelEncap, b.TunnelEncap) &&
+		slices.EqualFunc(a.Unknown, b.Unknown, func(x, y rawAttr) bool {
+			return x.Flags == y.Flags && x.Type == y.Type && bytes.Equal(x.Value, y.Value)
+		})
 }
 
 // dampWithdraw records an explicit withdrawal of a route we hold. Caller holds mu.
-func (b *BGP) dampWithdraw(s *session, n nlri) {
+func (b *BGP) dampWithdraw(s *session, n nlri, id uint32) {
 	if !b.dampOn(s, n) {
 		return
 	}
@@ -155,8 +173,8 @@ func (b *BGP) dampWithdraw(s *session, n nlri) {
 		return
 	}
 	for _, x := range d.paths {
-		if x.src == s {
-			b.damp.penalize(dampKey{s.peer.addr, n}, dampWithdrawPenalty)
+		if x.src == s && x.rid == id {
+			b.damp.penalize(dampKey{s.peer.addr, n, id}, dampWithdrawPenalty)
 			return
 		}
 	}
@@ -168,7 +186,7 @@ func (b *BGP) dampImport(s *session, n nlri, old *bgpPath, np *bgpPath) bool {
 	if !b.dampOn(s, n) {
 		return false
 	}
-	k := dampKey{s.peer.addr, n}
+	k := dampKey{s.peer.addr, n, np.rid}
 	if old != nil && !attrsSame(old.Attrs, np.Attrs) {
 		return b.damp.penalize(k, dampAttrPenalty)
 	}
@@ -202,7 +220,7 @@ func (b *BGP) dampSweep() {
 			s.suppressed = false
 			if d := b.dests[k.n]; d != nil {
 				for _, x := range d.paths {
-					if x.damped && x.src != nil && x.src.peer.addr == k.peer {
+					if x.damped && x.src != nil && x.src.peer.addr == k.peer && x.rid == k.id {
 						x.damped = false
 						b.recompute(k.n)
 					}
