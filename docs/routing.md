@@ -500,6 +500,13 @@ Policy is applied at these points:
 | Origination | The route-map of a `network` or `redistribute` statement. |
 | VRF leaking | `import map` and `export map`. |
 
+The neighbor's prefix-list, filter-list and route-map are taken per address family: a
+filter configured inside `address-family FAMILY` ([bgp_afpolicy.go](../bgp_afpolicy.go))
+applies to routes of that family and replaces, for that family, the one configured under
+`router bgp`, which applies to every family. Labeled unicast routes use their unicast
+family's filters. A peer group's filters fill in what the neighbor leaves unset, filter by
+filter and family by family.
+
 A filter-list is an as-path access list (`bgp as-path access-list`); a path that matches
 no entry is denied, as on IOS. Changing a neighbor's prefix-list, filter-list or route-map,
 or a list it names, applies by soft reset without resetting the session.

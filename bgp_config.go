@@ -34,10 +34,12 @@ func (bg *BGPConfig) merged(n NeighborConfig, resolved bool) NeighborConfig {
 	}
 	// default-originate is inherited per address family, not as one setting
 	origin := originateFamilies(n, g)
+	// so are the filters configured inside an address family (bgp_afpolicy.go)
+	afPolicy := mergeAFPolicy(n, g)
 	nv, gv := reflect.ValueOf(&n).Elem(), reflect.ValueOf(g)
 	for i := 0; i < nv.NumField(); i++ {
 		switch nv.Type().Field(i).Name {
-		case "Address", "PeerGroup":
+		case "Address", "PeerGroup", "AFPolicy":
 			continue
 		case "Families", "Deactivated":
 			if resolved {
@@ -49,6 +51,7 @@ func (bg *BGPConfig) merged(n NeighborConfig, resolved bool) NeighborConfig {
 		}
 	}
 	n.DefaultOriginateFamilies = origin
+	n.AFPolicy = afPolicy
 	return bg.resolveAS(n)
 }
 

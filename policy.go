@@ -1103,11 +1103,11 @@ func (p *routePolicy) apply(name string, r *polRoute, depth int) bool {
 // prefix-list and route-map. It returns the (possibly copied) attributes, the
 // path weight, and false when the route is denied. Caller holds b.mu.
 func (b *BGP) importPolicy(s *session, n nlri, a *pathAttrs) (*pathAttrs, uint32, bool) {
-	cfg := &s.peer.cfg
+	cfg := s.peer.cfg.familyPolicy(n.Fam) // the filters of this address family (bgp_afpolicy.go)
 	if b.cfg.RequirePolicy && !s.peer.ibgp && !s.peer.confed && cfg.RouteMapIn == "" && !(n.Fam.isPrefix() && cfg.PrefixListIn != "") {
 		return nil, 0, false
 	}
-	weight := cfg.Weight
+	weight := s.peer.cfg.Weight
 	if containsU32(a.Communities, commGracefulShutdown) {
 		a = a.clone()
 		a.LocalPref, a.HasLocalPref = 0, true // RFC 8326
@@ -1134,8 +1134,8 @@ func (b *BGP) importPolicy(s *session, n nlri, a *pathAttrs) (*pathAttrs, uint32
 // exportPolicy applies the neighbor's outbound prefix-list, route-map and
 // send-community settings to attributes already prepared for the peer.
 func (b *BGP) exportPolicy(s *session, best *bgpPath, a *pathAttrs) *pathAttrs {
-	cfg := &s.peer.cfg
 	n := best.NLRI
+	cfg := s.peer.cfg.familyPolicy(n.Fam) // the filters of this address family (bgp_afpolicy.go)
 	if b.cfg.RequirePolicy && !s.peer.ibgp && !s.peer.confed && cfg.RouteMapOut == "" && !(n.Fam.isPrefix() && cfg.PrefixListOut != "") {
 		return nil
 	}
@@ -1165,7 +1165,7 @@ func (b *BGP) exportPolicy(s *session, best *bgpPath, a *pathAttrs) *pathAttrs {
 		}
 	}
 	b.gshutOut(s, a) // "bgp graceful-shutdown" (bgp_gshut.go)
-	for _, t := range cfg.NoSendCommunity {
+	for _, t := range s.peer.cfg.NoSendCommunity {
 		switch t {
 		case "standard":
 			a.Communities = nil

@@ -474,8 +474,21 @@ func addBGPPolicyGrammar(g map[string]*cliNode) {
 		}
 	}
 	// with nb, t is ["no"|"", "neighbor", ADDR, ...]
-	dir := func(set func(n *NeighborConfig, in bool, name string)) []*cliNode {
-		f := nb(func(n *NeighborConfig, t []string) error { set(n, t[5] == "in", t[4]); return nil })
+	// dir builds the in/out keywords of a filter command (route-map, prefix-list,
+	// filter-list). Under router bgp the filter applies to every family; inside an
+	// address family (perAF) to that family only (bgp_afpolicy.go).
+	dir := func(perAF bool, word string) []*cliNode {
+		f := func(b *iosB, t []string) error {
+			if t[0] != "no" {
+				t = append([]string{""}, t...)
+			}
+			fam := ""
+			if perAF {
+				fam = b.bgpAF
+			}
+			b.neighbor(t[2]).setPolicy(fam, func(p *NeighborAFPolicy) { *pickAFPolicy(p, word, t[5] == "in") = t[4] })
+			return nil
+		}
 		return []*cliNode{
 			kw("in", "Filter incoming routes").set(f),
 			kw("out", "Filter outgoing routes").set(f),
@@ -501,25 +514,14 @@ func addBGPPolicyGrammar(g map[string]*cliNode) {
 		sort.Strings(n.NoSendCommunity)
 		return nil
 	})
-	cmds := func() []*cliNode {
+	cmds := func(perAF bool) []*cliNode {
 		return []*cliNode{
 			kw("route-map", "Apply route map to neighbor",
-				param("WORD", "Name of route map", dir(func(n *NeighborConfig, in bool, name string) {
-					if in {
-						n.RouteMapIn = name
-					} else {
-						n.RouteMapOut = name
-					}
-				})...)),
+				param("WORD", "Name of route map", dir(perAF, "route-map")...)),
 			kw("prefix-list", "Filter updates to/from this neighbor",
-				param("WORD", "Name of a prefix list", dir(func(n *NeighborConfig, in bool, name string) {
-					if in {
-						n.PrefixListIn = name
-					} else {
-						n.PrefixListOut = name
-					}
-				})...)),
-			filterListNode(dir), // bgp_filterlist.go
+				param("WORD", "Name of a prefix list", dir(perAF, "prefix-list")...)),
+			kw("filter-list", "Establish BGP filters",
+				param("WORD", "AS path access-list name", dir(perAF, "filter-list")...)), // bgp_filterlist.go
 			kw("soft-reconfiguration", "Per neighbor soft reconfiguration",
 				kw("inbound", "Allow inbound soft reconfiguration for this neighbor").set(nb(func(n *NeighborConfig, _ []string) error {
 					n.SoftReconfigIn = true
@@ -539,7 +541,7 @@ func addBGPPolicyGrammar(g map[string]*cliNode) {
 	for _, mode := range []string{modeBGP, modeBGPAF, modeBGPVRF} {
 		nbr := childNamed(g[mode], "neighbor")
 		for _, p := range nbr.children { // A.B.C.D and X:X::X
-			p.children = append(p.children, cmds()...)
+			p.children = append(p.children, cmds(mode != modeBGP)...)
 		}
 		// network ... route-map NAME, redistribute PROTO route-map NAME
 		rmChild := func(f func(b *iosB, t []string) error) *cliNode {

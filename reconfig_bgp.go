@@ -54,6 +54,7 @@ func bgpRestartReason(old, new *BGPConfig) string {
 func neighborPolicy(n NeighborConfig) NeighborConfig {
 	n.RouteMapIn, n.RouteMapOut, n.PrefixListIn, n.PrefixListOut = "", "", "", ""
 	n.FilterListIn, n.FilterListOut = "", "" // bgp_filterlist.go
+	n.AFPolicy = nil                         // bgp_afpolicy.go
 	n.NoSendCommunity, n.Weight, n.SoftReconfigIn = nil, 0, false
 	n.AdvertiseMap, n.ConditionMap, n.ConditionType = "", "", ""
 	n.Description = ""
@@ -77,6 +78,7 @@ func neighborOutOnly(dst, src NeighborConfig) NeighborConfig {
 func setPeerPolicy(c *NeighborConfig, n NeighborConfig) {
 	c.RouteMapIn, c.RouteMapOut, c.PrefixListIn, c.PrefixListOut = n.RouteMapIn, n.RouteMapOut, n.PrefixListIn, n.PrefixListOut
 	c.FilterListIn, c.FilterListOut = n.FilterListIn, n.FilterListOut
+	c.AFPolicy = n.AFPolicy // bgp_afpolicy.go
 	c.NoSendCommunity, c.Weight = n.NoSendCommunity, n.Weight
 	c.SoftReconfigIn = n.SoftReconfigIn
 	c.AdvertiseMap, c.ConditionMap, c.ConditionType = n.AdvertiseMap, n.ConditionMap, n.ConditionType

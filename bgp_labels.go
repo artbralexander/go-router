@@ -172,8 +172,8 @@ func (b *BGP) labelUnuse(n nlri, s *session) {
 // route-map has the clause, only the routes it sets it on are sent labelled;
 // when an origination route-map (network, redistribute) of this instance has
 // it, only the local routes it chose are. Caller holds mu.
-func (b *BGP) luChosen(s *session, a *pathAttrs, best *bgpPath) bool {
-	if b.pol.setsMPLSLabel(s.peer.cfg.RouteMapOut) && !a.mplsLabel {
+func (b *BGP) luChosen(s *session, fam afiSafi, a *pathAttrs, best *bgpPath) bool {
+	if b.pol.setsMPLSLabel(s.peer.cfg.familyPolicy(fam).RouteMapOut) && !a.mplsLabel { // bgp_afpolicy.go
 		return false
 	}
 	if best != nil && best.src == nil && best.importKey == "" && b.originSetsLabel() && !best.Attrs.mplsLabel {

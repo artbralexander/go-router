@@ -139,3 +139,22 @@ must now be configured with `remote-as N`. A `local-as` that cannot make the ses
 external (our AS, the neighbor's AS, `remote-as internal`, confederation peers,
 route-reflector clients) is ignored with a warning instead of being refused. See
 [routing](routing.md#local-as).
+
+### Neighbor filters per address family
+
+`neighbor X prefix-list|route-map|filter-list NAME in|out` typed inside an
+`address-family` block now applies to that family only, and is written back inside the
+block (JSON: `af_policy` on the neighbor or peer group, keyed by family). Before, the line
+was stored on the neighbor, applied to every family and was written under `router bgp`, so
+a second line in another family silently replaced the first, and an IPv6-only prefix-list
+denied every IPv4 route.
+
+- **Saved configurations need no conversion.** Older releases wrote every one of these
+  filters under `router bgp` (JSON `prefix_list_in` and so on on the neighbor), and that
+  form keeps its meaning: it applies to every family. A per-family filter overrides it for
+  its family only. A VRF neighbor's filters, which older releases repeated in each of its
+  `address-family ipv4|ipv6 vrf` blocks, come back as one setting for both.
+- **Hand-written files** that put these lines inside an address family now get the
+  per-family meaning, as on IOS and FRR: a `prefix-list` under `address-family ipv4
+  unicast` no longer filters IPv6 routes. If you relied on one line filtering every family,
+  move it under `router bgp`.

@@ -1065,7 +1065,7 @@ func (b *BGP) exportTo(s *session, n nlri, best *bgpPath) {
 	if wire.labeled() {
 		k := n
 		k.Fam = wire
-		if a != nil && !b.luChosen(s, a, best) {
+		if a != nil && !b.luChosen(s, n.Fam, a, best) {
 			a = nil // "set mpls-label" chose other routes (bgp_labels.go)
 		}
 		if a == nil || wire == famLU4 && !a.NextHop.Is4() {
