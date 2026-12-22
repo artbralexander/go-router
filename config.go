@@ -687,8 +687,8 @@ func parseConfig(data []byte) (*Config, error) {
 			return nil, fmt.Errorf("ssh: %w", err)
 		}
 	}
-	if c.PIM != nil {
-		if err := c.PIM.validate(); err != nil {
+	for _, in := range c.pimInstances() {
+		if err := c.validatePIM(in); err != nil {
 			return nil, err
 		}
 	}

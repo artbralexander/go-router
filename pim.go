@@ -62,11 +62,17 @@ type PIMConfig struct {
 	// SPTThreshold "infinity" keeps last-hop routers on the shared tree; "" or "0"
 	// moves them to the source's tree with its first packet.
 	SPTThreshold string `json:"spt_threshold,omitempty"`
+	// Learned RPs (pim_rp.go)
+	BSRCandidate *PIMBSRConf      `json:"bsr_candidate,omitempty"`
+	RPCandidates []PIMRPCandConf  `json:"rp_candidates,omitempty"`
+	AutoRP       *PIMAutoRPConf   `json:"auto_rp,omitempty"`
+	AnycastRP    []PIMAnycastConf `json:"anycast_rp,omitempty"`
 }
 
 type PIMRPConf struct {
 	Address string `json:"address"`
-	Group   string `json:"group,omitempty"`
+	PIMGroups
+	Override bool `json:"override,omitempty"`
 }
 
 type PIMIfaceConf struct {
@@ -82,6 +88,8 @@ type PIMIfaceConf struct {
 	QueryInterval int `json:"igmp_query_interval,omitempty"`
 	// MaxResponse is the time hosts have to answer a general query, in seconds (default 10).
 	MaxResponse int `json:"igmp_max_response,omitempty"`
+	// BSRBorder keeps Bootstrap messages from crossing the interface.
+	BSRBorder bool `json:"bsr_border,omitempty"`
 }
 
 func (c *PIMConfig) validate() error {
@@ -107,12 +115,12 @@ func (c *PIMConfig) validate() error {
 		if err != nil || !a.Is4() {
 			return fmt.Errorf("pim rp-address %q is not an IPv4 address", rp.Address)
 		}
-		if rp.Group != "" {
-			p, err := netip.ParsePrefix(rp.Group)
-			if err != nil || !p.Addr().Is4() || !p.Addr().IsMulticast() {
-				return fmt.Errorf("pim rp-address %s: bad group range %q", rp.Address, rp.Group)
-			}
+		if err := rp.validate(false); err != nil {
+			return fmt.Errorf("pim rp-address %s: %w", rp.Address, err)
 		}
+	}
+	if err := c.validateRPs(false); err != nil {
+		return err
 	}
 	if c.SPTThreshold != "" && c.SPTThreshold != "0" && c.SPTThreshold != "infinity" {
 		return fmt.Errorf("pim spt-threshold must be 0 or infinity")
@@ -228,6 +236,7 @@ func (i *pimIface) overrideInterval() time.Duration {
 type pimRx struct {
 	ifc      *pimIface
 	igmp     bool
+	auto     bool // Auto-RP
 	data     []byte
 	src, dst netip.Addr
 }
@@ -260,11 +269,14 @@ type PIM struct {
 	openPIM    func(*ifaceInfo) (pktConn, error)
 	openIGMP   func(*ifaceInfo) (pktConn, error)
 	openUni    func() (pimUniConn, error)
+	openAuto   func(*ifaceInfo) (autoRPConn, error)
 	lookup     func(netip.Addr) (Route, bool)
 	localAddrs func() map[netip.Addr]bool                  // the addresses of this routing table's interfaces
 	sendRaw    func(from, to netip.Addr, pkt []byte) error // unicast PIM; nil = a raw socket
 
 	rps       []pimRP
+	bsr       bsrState
+	auto      autoRPState
 	ssm       netip.Prefix
 	own       map[netip.Addr]bool
 	stars     map[netip.Addr]*pimStar
@@ -300,6 +312,7 @@ func newPIM(cfg *PIMConfig, rid netip.Addr, mrib *MainRIB) (*PIM, error) {
 		asserts: map[asKey]*pimAssertState{}, sent: map[jpEntry]jpKey{}, overrides: map[jpEntry]jpOverride{},
 		notReady: map[string]string{}, wake: time.NewTimer(time.Hour),
 	}
+	p.bsr, p.auto, p.openAuto = newBSRState(), newAutoRPState(), openAutoRPSocket
 	p.openUni = func() (pimUniConn, error) { return openPIMUnicast(p.vrf) }
 	p.resolve = func(name, addr string) (*ifaceInfo, error) {
 		info, err := resolveIface(name, addr)
@@ -353,18 +366,20 @@ func (p *PIM) setConfig(cfg *PIMConfig) {
 	if cfg.SSMRange != "" {
 		p.ssm = netip.MustParsePrefix(cfg.SSMRange)
 	}
-	p.rps = cfg.staticRPs()
+	p.rps = cfg.staticRPs(p.v6)
 }
 
 // Reconfigure moves a running instance to cfg. Interfaces and trees that the change
 // does not concern keep forwarding.
-func (p *PIM) Reconfigure(cfg *PIMConfig) error {
+func (p *PIM) Reconfigure(cfg *PIMConfig, rid netip.Addr) error {
 	if err := cfg.validate(); err != nil {
 		return err
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	p.rid = rid
 	p.setConfig(cfg)
+	p.auto.nextAnn, p.auto.nextDisc = time.Time{}, time.Time{}
 	p.scanIfaces(time.Now())
 	p.settle()
 	return nil
@@ -442,6 +457,10 @@ func (p *PIM) Run(ctx context.Context, dp mrouteDP) error {
 		select {
 		case <-ctx.Done():
 			p.mu.Lock()
+			p.bsrGoodbye(time.Now())
+			for _, c := range p.auto.conns {
+				c.Close()
+			}
 			for len(p.ifaces) > 0 {
 				p.removeIface(p.ifaces[0], "stopped")
 			}
@@ -492,6 +511,8 @@ func (p *PIM) Run(ctx context.Context, dp mrouteDP) error {
 func (p *PIM) handle(r pimRx) {
 	switch {
 	case r.ifc.gone:
+	case r.auto:
+		p.autoReceive(r)
 	case r.igmp:
 		p.igmpReceive(r)
 	default:
@@ -719,6 +740,11 @@ func (p *PIM) receive(r pimRx) {
 			p.recvRegister(r.src, r.dst, m)
 		}
 		return
+	case pimCandRP:
+		if m, err := parseCRPAdv(body); err == nil && !r.dst.IsMulticast() {
+			p.recvCRPAdv(m, time.Now())
+		}
+		return
 	case pimRegisterStop:
 		if g, s, err := parsePIMRegisterStop(body); err == nil {
 			p.recvRegisterStop(g, s)
@@ -736,6 +762,8 @@ func (p *PIM) receive(r pimRx) {
 			r.ifc.jpRx++
 			p.recvJoinPrune(r.ifc, r.src, m)
 		}
+	case pimBootstrap:
+		p.recvBSM(r.ifc, r.src, r.dst, r.data[1], body)
 	case pimAssert:
 		if m, err := parsePIMAssert(body); err == nil {
 			p.recvAssert(r.ifc, r.src, m)
@@ -784,6 +812,7 @@ func (p *PIM) recvHello(i *pimIface, src netip.Addr, h *pimHelloMsg) {
 		if at := now.Add(time.Duration(p.rnd.Int63n(int64(pimHelloDelay)))); at.Before(i.nextHel) {
 			i.nextHel = at
 		}
+		p.primeNeighbor(i, n)
 		p.recompute()
 	}
 	p.electDR(i)
@@ -874,6 +903,8 @@ func (p *PIM) timers(now time.Time) {
 		}
 		p.igmpTimers(i, now)
 	}
+	p.bsrTimers(now)
+	p.autoTimers(now)
 	p.treeTimers(now)
 	if now.After(p.nextJP) {
 		if p.dirty {
@@ -920,6 +951,7 @@ type PIMStatus struct {
 	Groups     []IGMPGroupStatus   `json:"igmp_groups"`
 	Mroutes    []MrouteStatus      `json:"mroutes"`
 	Asserts    []PIMAssertStatus   `json:"asserts,omitempty"`
+	BSR        *PIMBSRStatus       `json:"bsr,omitempty"`
 	NotReady   map[string]string   `json:"not_ready,omitempty"`
 	RegisterTx uint64              `json:"register_tx,omitempty"`
 	RegisterRx uint64              `json:"register_rx,omitempty"`
@@ -933,7 +965,7 @@ func (p *PIM) Status() PIMStatus {
 	if len(p.notReady) > 0 {
 		st.NotReady = maps.Clone(p.notReady)
 	}
-	st.RPs = p.rpStatus(now)
+	st.RPs, st.BSR = p.rpStatus(now), p.bsrStatus(now)
 	for _, i := range p.ifaces {
 		is := PIMIfaceStatus{Name: i.ifc.Name, Address: i.ifc.Addr.String(), DR: i.dr.String(), DRPriority: i.drPrio,
 			Neighbors: len(i.nbrs), HelloTx: i.helloTx, HelloRx: i.helloRx, JoinPruneTx: i.jpTx, JoinPruneRx: i.jpRx,

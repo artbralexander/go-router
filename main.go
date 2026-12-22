@@ -39,7 +39,7 @@ type Router struct {
 	isis    *ISIS
 	vrfIGPs map[string]*vrfIGP // IGP instances in VRFs (igp_vrf.go)
 	bfd     *BFD
-	pim     *PIM
+	pims    pimRunning // multicast instances (pim_unit.go)
 	pppoe   []*pppoeWorker
 	pppWake wakeSet // wakes the PPPoE default routes on interface events (pppoe_route.go)
 	lldp    *LLDP
@@ -614,7 +614,7 @@ func (r *Router) apiHandler() http.Handler {
 		if r.ldp != nil {
 			protos = append(protos, "ldp")
 		}
-		if r.pim != nil {
+		if r.pims.any() {
 			protos = append(protos, "pim")
 		}
 		js(w, map[string]any{"Hostname": host, "RouterID": r.config().routerID.String(), "Version": version,
@@ -808,13 +808,7 @@ func (r *Router) apiHandler() http.Handler {
 		st.Listeners = sshListenState(c, st.Running, vrfDeviceIndex, svcCanBind)
 		js(w, st)
 	})
-	mux.HandleFunc("/api/pim", func(w http.ResponseWriter, _ *http.Request) {
-		if r.pim == nil {
-			http.Error(w, "pim not configured", 404)
-			return
-		}
-		js(w, r.pim.Status())
-	})
+	r.registerPIMAPI(mux) // multicast (pim_unit.go)
 	mux.HandleFunc("/api/dataplane", r.handleVPP)
 	mux.HandleFunc("/api/mpls/forwarding", func(w http.ResponseWriter, req *http.Request) {
 		if !r.mplsConfigured() {
@@ -1018,20 +1012,4 @@ func ifaceNamer() func(Route) string {
 		}
 		return names[idx]
 	}
-}
-
-// pimRPF resolves the reverse path for PIM: the BGP multicast table first, then
-// the unicast routing table.
-func (r *Router) pimRPF(a netip.Addr) (Route, bool) {
-	if b := r.bgpRef.Load(); b != nil {
-		if nh, ok := b.mcastRPF(a); ok {
-			if rt, ok := r.mrib.Lookup(nh); ok {
-				if !rt.NextHop.IsValid() || rt.NextHop.IsUnspecified() {
-					rt.NextHop = nh // the BGP next hop is on-link
-				}
-				return rt, true
-			}
-		}
-	}
-	return r.mrib.Lookup(a)
 }

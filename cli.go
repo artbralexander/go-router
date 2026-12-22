@@ -355,8 +355,8 @@ func cliTree() *cliNode {
 				kw("ssh", "Information on SSH").do(func(c *cliCtx, _ []string) error { return c.showIPSSH() }),
 				kw("protocols", "IP routing protocol process parameters and statistics").do(func(c *cliCtx, _ []string) error { return c.showIPProtocols() }),
 				ipSLAShowNode(), staticShowNode("ipv4"), pbrShowNode(false), // routing area (cli_track.go, cli_static.go)
-				cefNodes("ipv4"), // diagnostics (diag_route.go)
-				pimShowNodes()[0], pimShowNodes()[1], pimShowNodes()[2],
+				cefNodes("ipv4"),                                                             // diagnostics (diag_route.go)
+				pimShowNodes(vrfNode)[0], pimShowNodes(vrfNode)[1], pimShowNodes(vrfNode)[2], // cli_pim.go
 				kw("arp", "IP ARP table").do(func(c *cliCtx, _ []string) error { return c.runLocal("ip", "-4", "neighbor", "show") }),
 				kw("route", "IP routing table", append(routeCmds("ipv4"), vrfNode(func() *cliNode {
 					return kw("", "", routeCmds("ipv4")...).do(func(c *cliCtx, _ []string) error { return c.showRoutes("ipv4", "") })

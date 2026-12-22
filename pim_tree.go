@@ -70,6 +70,7 @@ type pimSG struct {
 	pkts     uint64
 	oifUp    map[*pimIface]time.Time
 
+	nextAny   time.Time // anycast RP: when the other members hear of this local source again
 	regStop   time.Time // register suppression: zero means registering
 	regRP     netip.Addr
 	probeSent bool
@@ -870,6 +871,7 @@ func (p *PIM) treeTimers(now time.Time) {
 			}
 		}
 		p.registerTimers(sg, now)
+		p.anycastLocal(sg, now)
 		if !now.After(sg.keep) {
 			continue
 		}

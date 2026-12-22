@@ -794,33 +794,9 @@ func (r *Router) units(old, target *Config) []*unit {
 		}
 	}
 
-	add(&unit{name: "pim", class: classProtocol,
-		spec: func(c *Config) any {
-			if c.PIM == nil {
-				return nil
-			}
-			return struct {
-				P  *PIMConfig
-				ID netip.Addr
-			}{c.PIM, c.routerID}
-		},
-		start: func(c *Config) error {
-			dp, err := newMrouteDP()
-			var p *PIM
-			if err == nil {
-				if p, err = newPIM(c.PIM, c.routerID, r.mrib); err != nil {
-					dp.Close()
-				}
-			}
-			if err != nil {
-				return r.optional("pim", fmt.Errorf("pim: %w", err))
-			}
-			p.lookup = r.pimRPF
-			r.pim = p
-			r.onStop("pim", func() { r.pim = nil })
-			r.launch("pim", "pim", func(ctx context.Context) error { return p.Run(ctx, dp) })
-			return nil
-		}})
+	for _, u := range r.pimUnits(append([]string{""}, vrfNames...)) { // multicast (pim_unit.go)
+		add(u)
+	}
 
 	// ---- services
 

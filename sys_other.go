@@ -128,10 +128,11 @@ func listenBGP(ctx context.Context, addr, device string, _ bool, keys func(keySe
 	return net.Listen("tcp", addr)
 }
 
-func openPIMSocket(*ifaceInfo) (pktConn, error)  { return nil, errNotLinux }
-func openIGMPSocket(*ifaceInfo) (pktConn, error) { return nil, errNotLinux }
-func openPIMUnicast(string) (pimUniConn, error)  { return nil, errNotLinux }
-func newMrouteDP() (mrouteDP, error)             { return nil, errNotLinux }
+func openPIMSocket(*ifaceInfo) (pktConn, error)       { return nil, errNotLinux }
+func openIGMPSocket(*ifaceInfo) (pktConn, error)      { return nil, errNotLinux }
+func openAutoRPSocket(*ifaceInfo) (autoRPConn, error) { return nil, errNotLinux }
+func openPIMUnicast(string) (pimUniConn, error)       { return nil, errNotLinux }
+func newMrouteDP(uint32, string) (mrouteDP, error)    { return nil, errNotLinux }
 
 // applySSH needs a Linux host with OpenSSH.
 func applySSH(c *SSHConfig) error {

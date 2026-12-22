@@ -726,11 +726,17 @@ func (s *cfgSession) negate(line string) {
 		*list = append(keep, &cfgLine{text: "no " + text})
 		return
 	}
-	if s.mode() == modeGlobal && text == "ip multicast-routing" {
+	if s.mode() == modeGlobal && strings.HasPrefix(text, "ip multicast-routing") {
 		// PIM and IGMP lines turn multicast routing on by themselves: with them in place
 		// this would do nothing, and say nothing
+		_, vrf, _ := strings.Cut(text, " vrf ")
+		vrf, _, _ = strings.Cut(vrf, " ")
 		uses := func(l *cfgLine) bool {
-			return tokensHavePrefix(l.text, []string{"ip", "pim"}) || tokensHavePrefix(l.text, []string{"ip", "igmp"})
+			if vrf != "" {
+				return tokensHavePrefix(l.text, []string{"ip", "pim", "vrf", vrf})
+			}
+			return tokensHavePrefix(l.text, []string{"ip", "pim"}) && !tokensHavePrefix(l.text, []string{"ip", "pim", "vrf"}) ||
+				tokensHavePrefix(l.text, []string{"ip", "igmp"})
 		}
 		for _, l := range *list {
 			if uses(l) || strings.HasPrefix(l.text, "interface ") && slices.ContainsFunc(l.children, uses) {

@@ -279,9 +279,10 @@ func writeIPProtocols(c *cliCtx, cfg *Config) error {
 			}
 		}
 	}
-	if p := cfg.PIM; p != nil {
+	for _, in := range cfg.pimInstances() {
+		p := in.C
 		any = true
-		fmt.Fprintf(out, "Routing Protocol is \"pim sparse-mode\"\n  Interfaces: %d, static RPs: %d\n", len(p.Interfaces), len(p.RPs))
+		fmt.Fprintf(out, "Routing Protocol is \"pim sparse-mode\"%s\n  Interfaces: %d, static RPs: %d\n", vrfNote(in.VRF), len(p.Interfaces), len(p.RPs))
 	}
 	if n := len(cfg.StaticRoutes); n > 0 {
 		any = true
