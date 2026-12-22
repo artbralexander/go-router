@@ -137,7 +137,9 @@ Forwarding is on by default when the configuration has a WAN, a DHCP server or a
 and otherwise off. Off means the router leaves the kernel's forwarding settings as they are:
 it does not turn forwarding off at boot, and when forwarding is turned off while running (with
 `no ip routing`, or by removing the last of those features), it restores the values the
-system had before the router turned forwarding on.
+system had before the router turned forwarding on. `ip routing` that you configured is
+not affected by those features: it stays in the configuration, and forwarding stays on,
+when the last of them is removed.
 
 `hostname` is also set in the kernel and in `/etc/hostname` (see [system.md](system.md#host-name)).
 

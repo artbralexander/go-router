@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bytes"
+	"encoding/json"
 	"reflect"
 	"strings"
 	"testing"
@@ -212,5 +214,55 @@ func TestIOSGrammarHelp(t *testing.T) {
 	}
 	if _, err := maskToBits("255.255.255.0"); err != nil {
 		t.Error(err)
+	}
+}
+
+// "ip routing" that was configured stays configured while a feature that implies it
+// comes and goes. It was left out of the running configuration as soon as an access
+// list, a DHCP pool or a WAN made it the default, so that removing that feature turned
+// forwarding off on a router that had been told to route.
+func TestIOSExplicitForwardingOutlivesImpliedForwarding(t *testing.T) {
+	const acl = "access-list 33 permit 10.9.8.0 0.0.0.255\n"
+	load := func(text string) *Config {
+		t.Helper()
+		c, err := parseIOS(text)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	without := func(c *Config) string { return strings.Replace(renderIOS(c), acl, "", 1) }
+
+	explicit := load("router-id 1.1.1.1\nip routing\n" + acl)
+	if !strings.Contains(renderIOS(explicit), "\nip routing\n") {
+		t.Errorf("ip routing is configured but not shown:\n%s", renderIOS(explicit))
+	}
+	if after := load(without(explicit)); !*after.IPForwarding {
+		t.Error("removing the access list turned configured forwarding off")
+	}
+
+	implied := load("router-id 1.1.1.1\n" + acl)
+	if !*implied.IPForwarding || strings.Contains(renderIOS(implied), "ip routing") {
+		t.Errorf("implied forwarding must be on and not written out:\n%s", renderIOS(implied))
+	}
+	if after := load(without(implied)); *after.IPForwarding {
+		t.Error("implied forwarding stayed on after the feature that implied it")
+	}
+
+	// the JSON form keeps the difference, and an edited value beats the default's mark
+	js, _ := json.Marshal(implied)
+	back, err := parseConfig(js)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !back.ForwardingImplied {
+		t.Error("the JSON form made implied forwarding explicit")
+	}
+	back, err = parseConfig(bytes.Replace(js, []byte(`"ip_forwarding":true`), []byte(`"ip_forwarding":false`), 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if *back.IPForwarding || back.ForwardingImplied {
+		t.Error("ip_forwarding set to false in the JSON form was ignored")
 	}
 }

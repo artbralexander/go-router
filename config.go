@@ -49,19 +49,22 @@ type Config struct {
 	DNS          *DNSConfig      `json:"dns"`
 	StaticRoutes []StaticRoute   `json:"static_routes"`
 	IPForwarding *bool           `json:"ip_forwarding"`
-	Web          *WebConfig      `json:"web"`
-	SSH          *SSHConfig      `json:"ssh,omitempty"`
-	PPPoE        []PPPoEConfig   `json:"pppoe,omitempty"`
-	L2           *L2Config       `json:"l2,omitempty"`
-	L2VPN        *L2VPNConfig    `json:"l2vpn,omitempty"`
-	Interfaces   []InterfaceConf `json:"interfaces,omitempty"`
-	Policy       *PolicyConfig   `json:"policy,omitempty"`
-	VRFs         []VRFConfig     `json:"vrfs,omitempty"`
-	WGMesh       *WGMeshConfig   `json:"wireguard_mesh,omitempty"`
-	DDNS         *DDNSConfig     `json:"ddns,omitempty"`          // DNS area: dynamic DNS client (dns_ddns.go)
-	ObjectGroups []ObjectGroup   `json:"object_groups,omitempty"` // firewall: object groups (objgroup.go)
-	IPSLA        []IPSLAConfig   `json:"ip_sla,omitempty"`        // routing: "ip sla" probes (track.go)
-	Tracks       []TrackConfig   `json:"tracks,omitempty"`        // routing: "track" objects (track.go)
+	// ForwardingImplied: IPForwarding is not configured, parseConfig filled in the
+	// default. Only then may it change when the features that imply it come and go.
+	ForwardingImplied bool            `json:"ip_forwarding_default,omitempty"`
+	Web               *WebConfig      `json:"web"`
+	SSH               *SSHConfig      `json:"ssh,omitempty"`
+	PPPoE             []PPPoEConfig   `json:"pppoe,omitempty"`
+	L2                *L2Config       `json:"l2,omitempty"`
+	L2VPN             *L2VPNConfig    `json:"l2vpn,omitempty"`
+	Interfaces        []InterfaceConf `json:"interfaces,omitempty"`
+	Policy            *PolicyConfig   `json:"policy,omitempty"`
+	VRFs              []VRFConfig     `json:"vrfs,omitempty"`
+	WGMesh            *WGMeshConfig   `json:"wireguard_mesh,omitempty"`
+	DDNS              *DDNSConfig     `json:"ddns,omitempty"`          // DNS area: dynamic DNS client (dns_ddns.go)
+	ObjectGroups      []ObjectGroup   `json:"object_groups,omitempty"` // firewall: object groups (objgroup.go)
+	IPSLA             []IPSLAConfig   `json:"ip_sla,omitempty"`        // routing: "ip sla" probes (track.go)
+	Tracks            []TrackConfig   `json:"tracks,omitempty"`        // routing: "track" objects (track.go)
 	// NAT and connection tracking: ip nat translation ... (ct_config.go)
 	Conntrack *ConntrackConfig `json:"conntrack,omitempty"`
 
@@ -943,9 +946,12 @@ func (c *Config) validateServices() error {
 			return err
 		}
 	}
+	// a WAN, DHCP or a firewall make it a home router, which forwards unless told not to
+	implied := c.WAN != nil || c.DHCP != nil || c.DHCP6 != nil || c.Firewall != nil
 	if c.IPForwarding == nil {
-		f := c.WAN != nil || c.DHCP != nil || c.DHCP6 != nil || c.Firewall != nil
-		c.IPForwarding = &f
+		c.IPForwarding, c.ForwardingImplied = &implied, true
+	} else if *c.IPForwarding != implied {
+		c.ForwardingImplied = false // edited in the JSON form next to the default
 	}
 	return nil
 }
