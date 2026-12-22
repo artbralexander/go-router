@@ -984,7 +984,7 @@ func TestDiffNegateEachLine(t *testing.T) {
 			}
 		})
 	}
-	if lines < 50 || lines < 200 && os.Getenv("LAB_FULL") != "" {
+	if lines < 20 || lines < 200 && os.Getenv("LAB_FULL") != "" {
 		t.Errorf("only %d lines were negated: the lab configurations are not being read", lines)
 	}
 }

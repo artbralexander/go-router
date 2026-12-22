@@ -306,8 +306,10 @@ s_routing() {
   LAB_OUT=$1 bash lab/verify.sh ${2:+--section "$2"}
 }
 s_kernel() {
-  bash lab/kernel/run.sh ${2:+--sequence "$2"} || return
-  [ -n "$2" ] || KTRUTH_LOG=$1/random.log bash lab/kernel/run.sh --iter "${LAB_ITER:-6}" --seed "$LAB_SEED"
+  local rc lines='s/^ *--- (PASS|FAIL|SKIP): /  \1  /'
+  bash lab/kernel/run.sh ${2:+--sequence "$2"} | sed -E "$lines"; rc=${PIPESTATUS[0]}
+  [ "$rc" = 0 ] && [ -z "$2" ] || return "$rc"
+  bash lab/kernel/run.sh --iter "${LAB_ITER:-6}" --seed "$LAB_SEED" | sed -E "$lines"; return "${PIPESTATUS[0]}"
 }
 s_reconfig() { ensure_image "$1" || return 2; compose_lab "$1" || return 2; LAB_OUT=$1 bash lab/reconfig.sh; }
 s_scenarios() { ensure_image "$1" || return 2; clean_lab; bash lab/scenarios/run.sh ${2:-all}; }

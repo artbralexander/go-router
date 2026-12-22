@@ -231,3 +231,27 @@ func TestLoggingHostVRFIPv6(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+// "no" takes the line back as it was typed, also where the router shows another command
+// or notation for it.
+func TestCLINoOfAnotherSpelling(t *testing.T) {
+	for _, ls := range [][]string{
+		{"router ospf 1", "graceful-restart restart-interval 600"},
+		{"router ospf 1", "nsf ietf helper disable"},
+		{"object-group mac M", "00:11:22:33:44:55"},
+		{"username bob password builder"},
+		{"spanning-tree mode rapid-pvst"},
+	} {
+		g := newModelRig(t, "router-id 192.0.2.1\nrouter ospf 1\n!\nobject-group mac M\n!\ninterface eth1\n ip ospf 1 area 0\n!\n")
+		before := renderIOS(g.r.config())
+		g.mustApply(t, append(slices.Clone(ls), "end")...)
+		if renderIOS(g.r.config()) == before {
+			t.Errorf("%q changed nothing", ls)
+		}
+		no := slices.Clone(ls)
+		no[len(no)-1] = "no " + no[len(no)-1]
+		if out := g.session(t, append(no, "end")...); strings.Contains(out, "Nothing to remove") || renderIOS(g.r.config()) != before {
+			t.Errorf("%q: %s\n%s", no, out, renderIOS(g.r.config()))
+		}
+	}
+}

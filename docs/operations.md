@@ -353,6 +353,14 @@ diagnostics of each suite. The exit status tells three things apart:
 | `LAB_SWEEP=all` | `go test -run 'TestSweep\|TestCLITyped'` | Every configuration command instead of a sample |
 | `LAB_FUZZ=NAME` | `go test -run '^$' -fuzz '^FuzzWire$'` | Fuzzes the parser of that name in [wire_fuzz_test.go](../wire_fuzz_test.go) |
 
+The sweep of the configuration grammar knows two kinds of behaviour that IOS does not have.
+They are deliberate for now, and worth knowing at the keyboard:
+
+- A parameter of a feature turns the feature on: `lldp timer` starts LLDP, an `ip ospf cost`
+  puts the interface into area 0. `no` of that line then leaves the feature on.
+- A setting of a service that is off is accepted and says nothing: `ip ssh` lines without
+  `ip ssh server`, `ntp update-clock` without a server.
+
 ### Kernel truth
 
 After any sequence of changes, removals, reverts, expired confirmed commits and rollbacks,

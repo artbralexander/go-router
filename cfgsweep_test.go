@@ -331,7 +331,7 @@ func lineOf(cmds []sweepCmd, name string) string {
 // full sweep is stale and fails the test.
 //
 // Two of the classes are behaviour an operator can trip over, and are listed in
-// docs/testing.md as open questions rather than as defects: a parameter of a feature
+// docs/operations.md as open questions rather than as defects: a parameter of a feature
 // turns the feature on, and a setting of a service that is off is accepted and dropped.
 var sweepKnown = []struct{ match, why string }{
 	// the sample replaces a value the base configuration needs, so "no" cannot go back
@@ -339,10 +339,8 @@ var sweepKnown = []struct{ match, why string }{
 	{`^NO-LEAVES config-vrf: rd RD`, "replaces the rd of the base configuration"},
 	{`^NO-REFUSED config: router-id`, "a router needs a router-id"},
 	{`^NO-REFUSED config-(router-ospf|rtr): router-id`, "one router-id for all protocols: sets the global one, removed there"},
-	{`^NO-REFUSED dhcp6?-config: address range`, "a pool needs its range"},
 	{`^NO-REFUSED config-if: ip ospf (authentication-key|message-digest-key)`, "the sample key is refused when its absence makes the rest invalid"},
-	{`^NO-REFUSED config-if: isis (hello-padding enable|network point-to-point)`, "the default, not shown, so nothing to remove"},
-	// a parameter turns its feature on (open question, docs/testing.md)
+	// a parameter turns its feature on (open question, docs/operations.md)
 	{`^NO-LEAVES config-if: (ip|ipv6) ospf `, "an OSPF interface parameter puts the interface in area 0 and starts the process"},
 	{`^NO-LEAVES config-rtr: passive-interface`, "passive-interface creates the interface in area 0"},
 	{`^NO-LEAVES config-if: (isis |ip router isis)`, "an IS-IS interface parameter enables IS-IS on the interface and the process"},
@@ -351,19 +349,27 @@ var sweepKnown = []struct{ match, why string }{
 	{`^NO-LEAVES config: ip pim `, "a PIM parameter turns multicast routing on"},
 	{`^NO-LEAVES config: lldp `, "an LLDP timer turns LLDP on"},
 	{`^NO-LEAVES config: spanning-tree `, "a spanning-tree parameter turns RSTP on"},
-	{`^NO-LEAVES config: ip dns cache-size`, "the cache size turns the DNS forwarder on"},
 	{`^NO-LEAVES config-wg-mesh: direct-peering `, "a direct-peering parameter turns direct peering on"},
 	// accepted, and the router is as before
-	{`^ACCEPTED-INVISIBLE config(-[a-z-]+)?: (ip dhcp pool|ipv6 dhcp pool|l2vpn vfi context|pseudowire-class|bridge-domain|vrf definition|router bgp|profile|address-family )`, "entering a block: empty, or the one that exists"},
-	{`^ACCEPTED-INVISIBLE config-bfd: peer `, "the sample peer name is not an address: an incomplete block is held back"},
-	{`^ACCEPTED-INVISIBLE config-vfi: autodiscovery`, "a VFI without its vpn id is held back until it is complete"},
+	{`^ACCEPTED-INVISIBLE config-if: (negotiation auto|speed auto|duplex auto|mpls ldp igp sync|switchport port-security violation shutdown)`, "the default"},
+	{`^ACCEPTED-INVISIBLE config: ip igmp snooping`, "the default"},
+	{`^ACCEPTED-INVISIBLE config-ca-trustpoint|^ACCEPTED-INVISIBLE [a-z-]+: (enrollment terminal|rsakeypair)`, "the default; the sample key pair has the trustpoint's name"},
+	{`^ACCEPTED-INVISIBLE config-if: switchport trunk allowed vlan (add|remove|except)`, "changes a list that the sample port does not have"},
+	{`^ACCEPTED-INVISIBLE config: (ip|ipv6) access-list resequence`, "an action, not a setting"},
+	{`^ACCEPTED-INVISIBLE config-if: ipv6 address autoconfig`, "says nothing on a port that is not the WAN; older configurations have it, so it is not refused"},
+	{`^NO-REFUSED config-if: (ip ospf authentication null|(ip|ipv6) ospf network broadcast)`, "the default, not shown, so nothing to remove"},
+	{`^NO-REFUSED config-if: vrrp \S+ ip`, "shown as the block of the group; \"no vrrp N\" removes it"},
+	{`^NO-REFUSED config-line: `, "the sample line vty 5 is shown as line vty 0 4: the VTY lines share their settings"},
+	{`^NO-LEAVES config-if: zone-member security`, "creates the zone it names"},
+	{`^NO-LEAVES config-router-ospf: passive-interface`, "\"no passive-interface\" is a setting of its own"},
+	{`^NO-LEAVES config: ip ssh server vrf`, "bug: it replaces \"ip ssh server\" (area of branch svc-vrf)"},
 	{`^ACCEPTED-INVISIBLE config-vrf-wg: `, "the default of an overlay that the entry created"},
 	{`^ACCEPTED-INVISIBLE config(-router-isis)?: (fib-install|mpls ip propagate-ttl|service interface-naming linux|is-type level-2-only|metric-style wide)`, "the default"},
 	{`^ACCEPTED-INVISIBLE config: (bfd|ip routing|ipv6 unicast-routing|interface WORD)$`, "what the base configuration has"},
 	{`^ACCEPTED-INVISIBLE config: ip dhcp relay information check`, "the default"},
 	{`^ACCEPTED-INVISIBLE config-if: lldp (transmit|receive)`, "the default"},
 	{`^ACCEPTED-INVISIBLE config: (api listen|dataplane vpp)`, "takes effect at the next restart, which the unit model does not run"},
-	// a setting of a service that is off (open question, docs/testing.md)
+	// a setting of a service that is off (open question, docs/operations.md)
+	{`^ACCEPTED-INVISIBLE config: (snmp-server inform|ntp update-clock)`, "says nothing without a community, or a server"},
 	{`^ACCEPTED-INVISIBLE config: (ip ssh |username WORD ssh )`, "documented: without \"ip ssh server\" the SSH lines do nothing"},
-	{`^ACCEPTED-INVISIBLE config: (ip host|ip domain name)`, "without \"ip dns server\" the DNS lines do nothing"},
 }

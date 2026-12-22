@@ -740,7 +740,9 @@ func (s *cfgSession) negate(line string) {
 	}
 	*list = keep
 	removed += s.negateLDPLabel(canon) // ldp_label.go
-	s.negateCascade(canon)             // cli_negate.go
+	before := len(*list)
+	s.negateCascade(canon) // cli_negate.go
+	removed += before - len(*list)
 	// As on IOS, removing a neighbor also removes what was said about it in the address
 	// families; left behind, those lines would name a neighbor with no remote-as.
 	if s.mode() == modeBGP && len(canon) >= 2 && canon[0] == "neighbor" && (len(canon) == 2 || canon[2] == "remote-as") {
@@ -786,7 +788,11 @@ func (s *cfgSession) negate(line string) {
 // the configuration itself: with the candidate replaced by text it reads the same.
 func (s *cfgSession) sameSetting(list *[]*cfgLine, text string) *cfgLine {
 	read := func() (string, bool) {
-		cfg, err := parseIOS(renderCfgTree(s.tree))
+		text := renderCfgTree(s.tree)
+		cfg, err := parseIOS(text)
+		if err != nil { // a few secrets have to look like one: "username X password ********"
+			cfg, err = parseIOS(strings.ReplaceAll(text, redacted, "hidden"))
+		}
 		if err != nil {
 			return "", false
 		}
@@ -810,11 +816,24 @@ func (s *cfgSession) sameSetting(list *[]*cfgLine, text string) *cfgLine {
 		return "", f[0]
 	}
 	tseq, tfirst := word(text)
+	// lines of the same command first, then the others: "graceful-restart ..." may be shown
+	// as "nsf ietf ...", a MAC address in another notation. Not in a long list, where
+	// reading the configuration once a line would take too long.
+	var lines []*cfgLine
 	for _, l := range *list {
-		lseq, lfirst := word(l.text)
-		if len(l.children) > 0 || lfirst != tfirst {
-			continue
+		if _, first := word(l.text); len(l.children) == 0 && first == tfirst {
+			lines = append(lines, l)
 		}
+	}
+	if len(*list) <= 64 {
+		for _, l := range *list {
+			if _, first := word(l.text); len(l.children) == 0 && first != tfirst {
+				lines = append(lines, l)
+			}
+		}
+	}
+	for _, l := range lines {
+		lseq, _ := word(l.text)
 		old := l.text
 		// a line the configuration reads the same without says nothing about text:
 		// a duplicate of another line, or a default written out
