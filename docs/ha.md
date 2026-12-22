@@ -344,6 +344,8 @@ API: `GET /api/redundancy/config-sync`, `GET /api/redundancy/config-sync/diff?se
 - A shared section may refer to one that is not shared (a NAT statement `vrf red`, a route
   map with `track 3`, a policy with a VRF). The peer then needs that part by hand, or the
   section has to be included; otherwise it refuses the change and says what is missing.
+- Trustpoints, keys, ACME accounts and `ip ddns` methods stay each router's own. Which ACME
+  challenge works on a pair: [docs/pki.md](pki.md#ha-pairs).
 - `username NAME secret` is a web user and is only valid with `ip http server` configured,
   which is not shared: configure it on both routers, or the peer refuses the
   whole change. SSH users need `ip ssh server` on both, or the peer refuses `users`.

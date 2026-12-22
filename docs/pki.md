@@ -149,7 +149,47 @@ the trustpoint's own, and the account key `acme-ID`. `show crypto pki certificat
 UI serves a renewed one from the next connection on. If the configuration has a certificate
 chain for the trustpoint, from before, that one serves until the first ACME certificate.
 
-To move a router to other hardware, copy `keys/` and `acme/`, or let it enroll again.
+### Backup and restore
+
+**A backup of the configuration contains neither the certificate nor the private keys**: not
+the trustpoint's key, not the ACME account key, not the renewal schedule. That holds for
+`copy running-config`, the archive and its remote copies, revisions, and configuration
+synchronisation between HA routers. They are in two directories next to the configuration
+file, `keys/` and `acme/`. Both hold what a router needs to be itself, so keep a copy of them
+as secret as the keys are. An `archive` upload does not include them.
+
+After a restore:
+
+| What you have | What to do |
+|---|---|
+| The configuration, `keys/` and `acme/` | With the router stopped, put all three back (owner root, files 0600, directories 0700). It serves the same certificate and orders nothing |
+| Only the configuration, with `auto-enroll` | Nothing, if the CA can validate this router: at the start it makes new keys, registers a new account and orders a certificate, usually within a minute. With `ip http secure-trustpoint` the web UI is not reachable until then; use the console or SSH |
+| Only the configuration, without `auto-enroll` | `crypto pki enroll NAME` for each ACME trustpoint; then the web UI starts by itself |
+| Only the configuration, and the CA wants an external account (`eab`) | The new account needs a key ID the CA accepts again; many accept each one once. Get a new one if the CA refuses it. A backup with the secrets hidden does not have the key at all |
+
+`configure replace` with `ip http secure-trustpoint NAME` on a running router that has no
+certificate for NAME is refused, because the web UI could not start: enroll first, then add
+that line.
+
+Restoring again and again without `acme/` orders a new certificate each time, and the CA's
+limits count them (Let's Encrypt: 5 in 7 days for the same names). `show crypto pki acme`
+shows it.
+
+### HA pairs
+
+[Configuration synchronisation](ha.md#configuration-synchronisation) never copies trustpoints,
+keys, certificates or `ip ddns update method`: configure the trustpoint on both routers. Each
+has its own account, key pair, certificate and schedule, and a synchronised change neither
+touches them nor causes an order.
+
+- For a name that resolves to the **virtual address**, use `dns01`. The CA reaches only the
+  master over `http01`, so the backup's attempts fail, at most one a day after the first few,
+  and it may have no valid certificate when it takes over. With `dns01` both can order at the
+  same time: each adds and removes only its own TXT record.
+- For a name of each router's **own address**, `http01` works on both.
+- Two certificates for the same name count twice in the CA's limits.
+- A synchronised section that names a trustpoint (`logging host ... trustpoint`, section
+  `logging`) needs a trustpoint of that name on both routers, or the peer refuses the change.
 
 ### Renewal and failures
 
@@ -349,8 +389,7 @@ same on the kernel and the VPP dataplane.
   9773), revocation and closing an account are not there. A `_acme-challenge` name that is a
   CNAME into another zone is not followed: the update goes to the method's zone under the
   original name. A crash in the middle of a `dns01` validation can leave a TXT record behind.
-- The two routers of an HA pair order separately. With `http01` for a virtual address only the
-  master can be validated; use `dns01`.
+- The two routers of an [HA pair](#ha-pairs) order separately.
 - One level of local CA; no intermediate CA signed by a local CA.
 - Encrypted PEM keys are refused; decrypt them before the import.
 - Certificates of BGP, RPKI, IPsec and the WireGuard mesh do not come from trustpoints.

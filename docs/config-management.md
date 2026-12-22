@@ -183,6 +183,10 @@ configuration in the body imports one. Files are read and written by the daemon,
 commands and endpoints work only on the router's local API socket, never from the web
 listener.
 
+A configuration backup never contains private keys, nor the certificates that ACME got:
+[docs/pki.md](pki.md#backup-and-restore) says what else to keep and what to do after a
+restore.
+
 ### Remote backups
 
 `archive` / `path URL` copies the running configuration off the router: at `write memory`

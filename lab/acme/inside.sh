@@ -53,7 +53,8 @@ pebble_conf 14000 15000 120 false >p1.json
 pebble_conf 14001 15001 86400 true >p2.json
 # a third of the nonces refused; no authorization is reused, so every order is validated
 export PEBBLE_VA_NOSLEEP=1 PEBBLE_WFE_NONCEREJECT=33 PEBBLE_AUTHZREUSE=0
-nsx net pebble -config p1.json -strict -dnsserver 203.0.113.53:53 >/tmp/pebble1.log 2>&1 &
+ca1() { nsx net pebble -config p1.json -strict -dnsserver 203.0.113.53:53 >>/tmp/pebble1.log 2>&1 & ca1=$!; }
+ca1
 nsx net pebble -config p2.json -strict -dnsserver 203.0.113.53:53 >/tmp/pebble2.log 2>&1 &
 pcurl() { nsx net curl -s --max-time 5 --cacert /tmp/ca/ca.pem "$@"; }
 for i in $(seq 1 30); do pcurl https://203.0.113.80:14001/dir >/dev/null && break; sleep 0.5; done
@@ -125,10 +126,13 @@ kill $pid; wait $pid 2>/dev/null; start
 wait_for 15 "the same certificate after a restart" eval '[ -n "$s1" ] && [ "$(served)" = "$s1" ]'
 wait_for 15 "HTTPS after the restart" verified
 check "the restart ordered nothing" [ "$(orders)" = "$n" ]
+webs=$(grep -c "web UI serves HTTPS" /tmp/router.log)
 cfg "crypto pki trustpoint WEB" "auto-enroll" >/dev/null
 changed() { local s; s=$(served); [ -n "$s" ] && [ "$s" != "$s1" ]; }
 wait_for 120 "the certificate is renewed by itself" changed
 check "HTTPS is verified with the new one" verified
+check "by the same process, which was not restarted" kill -0 $pid
+check "the web UI did not start again" [ "$(grep -c "web UI serves HTTPS" /tmp/router.log)" = "$webs" ]
 check "renewed once, not in a loop" [ "$(orders)" -le $((n+2)) ]
 
 section "a failed renewal keeps the certificate"
@@ -143,6 +147,28 @@ cfg "crypto pki trustpoint WEB" "auto-enroll" >/dev/null
 sleep 20
 check "auto-enroll waits after the failure" [ "$(orders)" = "$n" ]
 cfg "crypto pki trustpoint WEB" "no subject-alt-name moved.example.net" >/dev/null
+cfg "crypto pki trustpoint WEB" "no auto-enroll" >/dev/null
+
+section "the CA is down"
+cli -c "crypto pki enroll WEB" >/dev/null; s1=$(served)
+kill $ca1; wait $ca1 2>/dev/null
+cfg "crypto pki trustpoint WEB" "auto-enroll" >/dev/null
+wait_for 110 "the renewal fails" has "in a row" acme WEB
+check "the certificate in use stays" [ "$(served)" = "$s1" ]
+refuse "port 80 stays closed" port80
+ca1 # a new process: it has forgotten the account and has another root
+wait_for 100 "renewed after the CA is back, with a new account" changed
+pcurl https://203.0.113.80:15000/roots/0 >/tmp/ca/issued.pem
+check "HTTPS is verified with it" verified
+check "no failure is left" lacks "in a row" acme WEB
+
+section "a configuration restored without keys and certificates"
+cli -c "write memory" >/dev/null
+kill $pid; wait $pid 2>/dev/null
+mkdir /tmp/old && mv /tmp/r/acme /tmp/r/keys /tmp/old/
+start
+wait_for 60 "a new key, account and certificate, and HTTPS comes up by itself" verified
+refuse "it is another certificate key" cmp -s /tmp/old/keys/WEB /tmp/r/keys/WEB
 cfg "crypto pki trustpoint WEB" "no auto-enroll" >/dev/null
 
 section "dns-01 with TSIG, a wildcard, an external account"
