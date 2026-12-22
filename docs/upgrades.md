@@ -313,3 +313,10 @@ packets with TTL 254. Before, the inner packet's TTL was copied, and with a `tun
 took a wrong byte for it and dropped, among others, every SYN-ACK of a Linux host (see
 [vpp.md](vpp.md#tunnels-in-vpp)). Nothing is translated. Tunnels the kernel carries still
 copy the inner TTL.
+
+### nexthop-vrf with a VRF of the operating system
+
+**Fixed after 0.3.0.** A static route with an interface and `nexthop-vrf NAME` loads again when
+the configuration does not define the VRF `NAME`, because something else on the host created
+it. Builds since December 18, 2026 refused such a configuration at startup (`nexthop-vrf NAME
+is not defined`). Without an interface the VRF must still be defined.
