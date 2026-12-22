@@ -220,7 +220,7 @@ func newGuardRig(t *testing.T, text string) *guardRig {
 	r := &guardRig{t: t, be: be, time: time.Unix(1_900_000_000, 0)}
 	r.g = newLANGuard(func() (guardBackend, error) { return be, nil })
 	r.g.now = func() time.Time { return r.time }
-	r.g.file = filepath.Join(t.TempDir(), "bindings.json")
+	r.g.file = filepath.Join(t.TempDir(), "new", "bindings.json")
 	r.conf(text)
 	return r
 }
@@ -1147,7 +1147,11 @@ func TestLANGuardListSession(t *testing.T) {
 	if out := e.session(t, "no ip dhcp snooping vlan 99", "end"); !strings.Contains(out, "Nothing to remove") {
 		t.Fatal(out)
 	}
-	e.mustApply(t, "no ip dhcp snooping vlan 10,20,22", "no ip dhcp snooping", "no ip arp inspection vlan 10", "end")
+	e.mustApply(t, "no ip dhcp snooping", "end")
+	if got := vlans(); got != "10,20,22/10/" || e.r.config().LANGuard.Snooping {
+		t.Fatalf("no ip dhcp snooping took the lists along: %s", got)
+	}
+	e.mustApply(t, "no ip dhcp snooping vlan 10,20,22", "no ip arp inspection vlan 10", "end")
 	if e.r.config().LANGuard != nil {
 		t.Fatalf("left: %+v", e.r.config().LANGuard)
 	}

@@ -19,6 +19,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -678,6 +679,7 @@ func (g *lanGuard) save() {
 	if !g.dirty || g.file == "" {
 		return
 	}
+	_ = os.MkdirAll(filepath.Dir(g.file), 0o755) // a failure shows in the write
 	if err := atomicWriteFile(g.file, g.encodeBindings(), 0o600); err != nil {
 		g.warn("save", "lan guard: saving the bindings failed", "file", g.file, "err", err)
 		return

@@ -614,6 +614,18 @@ func guardListLine(canon []string) (prefix string, limit int, ok bool) {
 // guardListEdit keeps one line per list in the session. For "no" it reports how the line
 // was dealt with: removed counts the numbers taken out.
 func (s *cfgSession) guardListEdit(canon []string, no bool) (handled bool, removed int, err error) {
+	if line := strings.Join(canon, " "); no && s.mode() == modeGlobal && (line == "ip dhcp snooping" || line == "first-hop-security monitor") {
+		// the main switch: as on IOS the lists and options stay
+		list := s.container()
+		*list = slices.DeleteFunc(*list, func(l *cfgLine) bool {
+			if l.text == line {
+				removed++
+				return true
+			}
+			return false
+		})
+		return true, removed, nil
+	}
 	prefix, limit, ok := guardListLine(canon)
 	if !ok || s.mode() != modeGlobal {
 		return false, 0, nil

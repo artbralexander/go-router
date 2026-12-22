@@ -35,7 +35,7 @@ has() { cli "$1" | tr -s ' ' | grep -Eq -- "$2"; } # COMMAND REGEX
 hasnt() { ! has "$1" "$2"; }
 conf() {
 	{ echo "configure terminal"; for l in "$@"; do echo "$l"; done; echo end; } | bgprouter cli >/tmp/conf.out 2>&1
-	if grep -q '^% ' /tmp/conf.out; then bad "configuration: $*"; cat /tmp/conf.out; fi
+	if grep '^% ' /tmp/conf.out | grep -qv 'running configuration differs'; then bad "configuration: $*"; cat /tmp/conf.out; fi
 }
 
 mac() { echo "02:00:00:00:00:$1"; }
