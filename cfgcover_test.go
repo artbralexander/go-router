@@ -67,6 +67,7 @@ func (g *grammarCover) feed(lines []*cfgLine, mode string) {
 }
 
 func TestDiffGrammarCoverage(t *testing.T) {
+	needDocs(t)
 	g := newGrammarCover()
 	cfgs := repoConfigs(t)
 	for _, text := range cfgs {

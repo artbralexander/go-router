@@ -1,0 +1,5 @@
+# "configure revert" of a VRF change left the interface in the VRF.
+# known bug: a revert leaves the interface in the VRF (fixed on branch vrf-detach)
+cfg: vrf definition red
+revert: interface lan0 / vrf forwarding red / ip address 10.1.0.1 255.255.255.0
+expire: interface lan0 / vrf forwarding red / ip address 10.1.0.1 255.255.255.0

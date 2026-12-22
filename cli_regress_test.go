@@ -92,6 +92,7 @@ func TestCLINoMulticastRoutingSaysWhy(t *testing.T) {
 // A mesh key rotation is two lines that are only valid together; typed one at a time
 // each was refused, so it could not be entered at all.
 func TestCLIMeshRotationLinesAreHeldTogether(t *testing.T) {
+	needDocs(t)
 	text := ""
 	for name, ex := range docExamples(t) {
 		if strings.HasPrefix(name, "docs/wg-mesh.md#") && strings.Contains(ex, "next-identity key") {

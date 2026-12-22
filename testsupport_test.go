@@ -50,3 +50,14 @@ func TestAtomicWriteFlushesBeforeTheRename(t *testing.T) {
 		t.Fatalf("the temporary file was flushed %d times, want once", flushed.Load())
 	}
 }
+
+// haveDocs: the Docker image build runs the tests without docs/ (it copies only what the
+// router is made of, so that a changed document does not rebuild it).
+func haveDocs() bool { _, err := os.Stat("docs"); return err == nil }
+
+func needDocs(t *testing.T) {
+	t.Helper()
+	if !haveDocs() {
+		t.Skip("docs/ is not part of this build context (the Docker image build)")
+	}
+}

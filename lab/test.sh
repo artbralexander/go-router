@@ -33,6 +33,7 @@ cli|2|go|600|CLI: transcripts, completion, help, commit mode, show output
 config|2|go|600|configuration: differential, lifecycle, round trip, validation, reconciler
 stateful|2|go|900|randomised configuration sequences with invariants (--seed, LAB_ITER)
 root|2|lab|1800|Go tests that need root and a kernel (netlink, eBPF, WireGuard), privileged container
+kernel|3|lab|1800|kernel truth (lab/kernel): the kernel after changes, reverts and rollbacks equals a fresh boot; kernel:SEQUENCE runs one, LAB_ITER=N random sequences (--seed)
 routing|3|lab|1500|FRR interoperability lab (lab/verify.sh); routing:SECTION runs a section or group
 reconfig|3|lab|1500|live configuration changes on the converged lab (lab/reconfig.sh)
 scenarios|3|lab|2400|whole-router QA scenarios with real packets (lab/scenarios); scenarios:NAME runs one
@@ -79,7 +80,7 @@ X
 
 # ---- arguments ------------------------------------------------------------------
 tier= repeat=1 keepgoing= verbose= out= keep= here= json= timeout_all= want=()
-seed=${LAB_SEED:-}
+seed=${LAB_SEED:-} args=("$@")
 [ -f /.dockerenv ] && here=1 # inside a container the daemon in reach is the private one
 while [ $# -gt 0 ]; do
   case $1 in
@@ -99,6 +100,11 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
+# Heavy runs of all worktrees share the CPU: one of the machine's slots per run (lab/slot.sh).
+if [ -z "${LAB_INNER:-}${LAB_SLOT_HELD:-}" ] && [ ! -f /.dockerenv ]; then
+  case "${want[*]:-}" in "" | list | unlock | quick | cli) [ -z "$tier" ] || [ "$tier" = 1 ] || queue=1 ;; *) queue=1 ;; esac
+  [ -n "${queue:-}" ] && exec bash "$root/lab/slot.sh" bash "$root/lab/test.sh" "${args[@]}"
+fi
 [ -n "$tier" ] && for s in $(echo "$suites" | awk -F'|' -v t="$tier" 'NF>1 && $2<=t && $3!="manual" {print $1}'); do want+=("$s"); done
 [ ${#want[@]} -eq 0 ] && { usage; exit 3; }
 
@@ -151,7 +157,8 @@ ensure_dind() { # creates the private daemon and copies the source; sets $src
   local i; for i in $(seq 60); do docker exec "$dind" docker info >/dev/null 2>&1 && break; sleep 2; done
   docker exec "$dind" docker info >/dev/null 2>&1 || { infra "the daemon in $dind did not start"; return 2; }
   docker exec "$dind" sh -c 'command -v bash >/dev/null && command -v python3 >/dev/null || apk add -q bash python3' || { infra "cannot install bash in $dind"; return 2; }
-  # pass images the host already has: saves downloads
+  # the images kept on this host, then those its daemon has: saves downloads
+  bash lab/images.sh load "$dind" || return 2
   local img miss=
   for img in quay.io/frrouting/frr:10.2.1 golang:1.24-alpine alpine:3.21 golang:1.24; do
     docker exec "$dind" docker image inspect "$img" >/dev/null 2>&1 && continue
@@ -233,8 +240,8 @@ s_quick() {
 }
 s_unit() { gotest "$1" -count=1 ${2:+-run "$2"}; }
 s_cli() { gotest "$1" -count=1 -run "${2:-CLI|LineEditor|Complete|Scenario|Help|CommitMode}"; }
-# every configuration command swept (LAB_SWEEP=all), not the one in six of the unit suite
-s_config() { LAB_SWEEP=all gotest "$1" -count=1 -run "${2:-Diff|Sweep|Scenario|IOS|Config|Reconcile|Reload|Commit|Validation|RoundTrip}"; }
+# every configuration command swept (LAB_SWEEP=all), and every configuration compared (LAB_FULL), not a share of them as in the unit suite
+s_config() { LAB_SWEEP=all LAB_FULL=1 gotest "$1" -count=1 -run "${2:-Diff|Sweep|Scenario|IOS|Config|Reconcile|Reload|Commit|Validation|RoundTrip}"; }
 s_stateful() {
   local iter=${LAB_ITER:-40} steps=${LAB_STEPS:-400}
   echo "  ----  $iter sequences of $steps operations, the first from seed $LAB_SEED; reproduce one: LAB_SEED=<seed> LAB_STEPS=$steps go test -count=1 -run TestStatefulConfig ."
@@ -280,7 +287,7 @@ ensure_image() {
   if [ -f .image-built ] && docker image inspect bgplab-gorouter >/dev/null 2>&1; then _image=1; return 0; fi
   if [ -n "$keep" ] && docker image inspect bgplab-gorouter >/dev/null 2>&1; then _image=1; return 0; fi
   echo "  ----  building the router image (runs go vet and go test)"
-  if ! docker compose build > "$1/image-build.log" 2>&1; then
+  if ! docker compose build $(bash lab/images.sh arg runtime) > "$1/image-build.log" 2>&1; then
     tail -n 40 "$1/image-build.log"
     # the build runs go vet and go test: their failure is about the code, a failed
     # download is not
@@ -297,6 +304,10 @@ compose_lab() { clean_lab; docker compose up -d --force-recreate > "$1/compose.l
 s_routing() {
   ensure_image "$1" || return 2; compose_lab "$1" || return 2
   LAB_OUT=$1 bash lab/verify.sh ${2:+--section "$2"}
+}
+s_kernel() {
+  bash lab/kernel/run.sh ${2:+--sequence "$2"} || return
+  [ -n "$2" ] || KTRUTH_LOG=$1/random.log bash lab/kernel/run.sh --iter "${LAB_ITER:-6}" --seed "$LAB_SEED"
 }
 s_reconfig() { ensure_image "$1" || return 2; compose_lab "$1" || return 2; LAB_OUT=$1 bash lab/reconfig.sh; }
 s_scenarios() { ensure_image "$1" || return 2; clean_lab; bash lab/scenarios/run.sh ${2:-all}; }
@@ -442,7 +453,7 @@ for w in "${want[@]}"; do
           "$dind" bash lab/test.sh --here --out "$src/lab/out/inner" ${keep:+--keep} ${timeout_all:+--timeout "$timeout_all"} "$w" 2>&1 |
           tee "$log" | { if [ -n "$verbose" ]; then cat; else grep --line-buffered -vE '^ *PASS( |:)'; fi; }
         rc=${PIPESTATUS[0]}
-        docker cp "$dind:$src/lab/out/inner/." "$d/" >/dev/null 2>&1
+        docker cp "$dind:$src/lab/out/inner/." "$(cygpath -m "$d" 2>/dev/null || echo "$d")/" >/dev/null 2>&1
         docker exec "$dind" rm -rf "$src/lab/out/inner"
       else infra "the private Docker daemon is not usable" 2>&1 | tee "$log"
       fi
