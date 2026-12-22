@@ -93,11 +93,10 @@ mkdir -p /run/frr && chown frr:frr /run/frr /tmp/frr.conf
 frr() { ip netns exec nb "/usr/lib/frr/$1" -d -A 127.0.0.1 -f /tmp/frr.conf -i "/run/frr/$1.pid" >/tmp/$1.log 2>&1 || ip netns exec nb "/usr/sbin/$1" -d -A 127.0.0.1 -f /tmp/frr.conf -i "/run/frr/$1.pid" >>/tmp/$1.log 2>&1; }
 frr zebra; sleep 1; frr bgpd; frr ospfd
 
+echo '192.0.2.2 mail.example.com hooks.example.com' >>/etc/hosts
 cat >/tmp/r.conf <<'X'
 hostname edge1
 router-id 10.0.0.1
-ip host mail.example.com 192.0.2.2
-ip host hooks.example.com 192.0.2.2
 username admin secret adminpw
 ip http server 192.0.2.1:8088
 crypto pki trustpoint LAB
@@ -207,7 +206,7 @@ wait_for 60 "recovery of the file system" got 'one("environment", "disk:/dev/shm
 for i in $(seq 7); do ip netns exec rx curl -s -o /dev/null -u admin:wrong$i http://192.0.2.1:8088/api/system; done
 wait_for 20 "alert: login lockout" got 'any("192.0.2.2 is blocked" in a["text"] for a in one("login", "web"))'
 wait_for 10 "alert: the log line that matches the pattern" got 'one("syslog", "web UI")'
-conf "ip host example.com 192.0.2.9"
+conf "interface eth4" "description one"
 wait_for 20 "alert: configuration changed" got 'one("configuration")'
 
 echo "== the way to the receivers is cut for 45 seconds =="
@@ -241,7 +240,7 @@ check "TLS from the start, port 465" sh -c 'bgprouter cli -c "call-home test pro
 conf "call-home" "profile MAIL" "destination address email nobody-here@example.com"
 check "one unknown recipient does not stop the other" sh -c 'bgprouter cli -c "call-home test profile MAIL" | grep -q ": sent"'
 c0=$(got 'len(one("configuration"))')
-conf "ip host example.net 192.0.2.10"; sleep 8
+conf "interface eth4" "description two"; sleep 8
 check "excluded: no alert for the change" got "len(one('configuration')) == $c0"
 check "no secret in show running-config" sh -c '! bgprouter cli -c "show running-config" | grep -q "s3cret\|mailpass77"'
 check "no secret in the log" sh -c '! grep -q "s3cret\|mailpass77\|wrongpw" /tmp/router.log'

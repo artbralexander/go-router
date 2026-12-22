@@ -963,3 +963,62 @@ func TestCallHomeCLI(t *testing.T) {
 		t.Error("test of an unknown profile")
 	}
 }
+
+// ---------------------------------------------------------------- the running router
+
+// The unit follows the configuration, a change of the configuration is an event of its
+// own, and the collector reads a router that has little to read.
+func TestCallHomeUnit(t *testing.T) {
+	old := callHome
+	callHome = newCHEngine()
+	t.Cleanup(func() { callHome = old })
+	e := newE2ERig(t, "router-id 1.1.1.1\nhostname edge1\n")
+	e.r.st = newUnitState()
+	u := e.r.callHomeUnit()
+	if u.spec(e.r.config()) != nil {
+		t.Fatal("the unit exists without call-home")
+	}
+	callHome.note(chPoint{Group: "system"})
+	callHome.tapLog(slog.LevelError, "msg=x")
+	if len(callHome.points) != 0 {
+		t.Fatal("something is noted without call-home")
+	}
+	e.mustApply(t, "call-home", "profile A", "destination address http http://192.0.2.1/x", "subscribe-to-alert-group all")
+	c := e.r.config()
+	if u.spec(c) == nil {
+		t.Fatal("no spec")
+	}
+	if err := u.start(c); err != nil || !callHome.status().Configured {
+		t.Fatal(err)
+	}
+	e.mustApply(t, "interface eth0", "description uplink")
+	found := false
+	for len(callHome.points) > 0 {
+		p := <-callHome.points
+		found = found || p.Group == "configuration" && p.Text != ""
+	}
+	if !found {
+		t.Error("the configuration change was not noted")
+	}
+	loginBlocked(ip("192.0.2.66"), "root\nx", defaultLoginBlock)
+	if p := <-callHome.points; p.Group != "login" || strings.Contains(p.Text, "\n") {
+		t.Errorf("%+v", p)
+	}
+	k := newCHCollector(e.r)
+	k.hw = func() ([]FileSystemInfo, MemoryStatus, []Sensor) { return nil, MemoryStatus{Total: 10, Available: 9}, nil }
+	if s, ok := k.read(time.Now()); !ok || len(s.Conds) == 0 {
+		t.Errorf("%v %+v", ok, s)
+	}
+	e.r.stateMu.Lock() // a change is being applied: no reading, and no waiting
+	if _, ok := k.read(time.Now()); ok {
+		t.Error("read during a change")
+	}
+	e.r.stateMu.Unlock()
+	if err := u.update(nil, c); err != nil {
+		t.Error(err)
+	}
+	e.r.stopUnit("call-home")
+	if callHome.status().Configured {
+		t.Error("configured after the unit stopped")
+	}
+}
