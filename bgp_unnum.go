@@ -724,11 +724,15 @@ func (p *Peer) syncListener(ctx context.Context) {
 		port = "179"
 	}
 	addr := net.JoinHostPort(link.LL[0].WithZone(strconv.Itoa(link.Index)).String(), port)
-	if l.ln != nil && l.addr == addr && l.failed[linkLocals] == "" {
+	want := map[netip.Prefix]lnKey{linkLocals: k}
+	if l.ln != nil && l.addr == addr {
+		if len(l.failed) > 0 {
+			l.apply(want, time.Now(), p.bgp.log)
+		}
 		return
 	}
 	was := l.err
-	if err := l.open(ctx, &via.socks, addr, "", link.Index, map[netip.Prefix]lnKey{linkLocals: k}, p.bgp.log); err != nil {
+	if err := l.open(ctx, &via.socks, addr, "", link.Index, want, p.bgp.log); err != nil {
 		// often an address still being checked for duplicates: tried again next second
 		if l.err != was && !errors.Is(err, syscall.EADDRNOTAVAIL) {
 			p.bgp.log.Warn("incoming connections of the interface neighbor are refused", "peer", p.name(), "err", err)

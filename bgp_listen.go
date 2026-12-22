@@ -72,7 +72,8 @@ type bgpListener struct {
 	err    string // why it is not listening
 	set    keySetter
 	held   map[netip.Prefix]heldKey
-	failed map[netip.Prefix]string // keys the kernel refused, and why
+	failed map[netip.Prefix]string    // keys the kernel refused, and why
+	gone   map[netip.Prefix]time.Time // when keys were removed, for a while
 }
 
 // apply makes the socket's keys those in want. Caller holds l.mu.
@@ -87,8 +88,20 @@ func (l *bgpListener) apply(want map[netip.Prefix]lnKey, at time.Time, log *slog
 			log.Warn("removing a TCP key from the listener", "peer", keyFor(p), "err", err)
 		}
 		delete(l.held, p)
+		if l.gone == nil {
+			l.gone = map[netip.Prefix]time.Time{}
+		}
+		l.gone[p] = at
 	}
+	// a neighbor whose key changes is removed and added again, in two steps
 	replaced := map[netip.Prefix]bool{}
+	for p, t := range l.gone {
+		if at.Sub(t) > 10*time.Second {
+			delete(l.gone, p)
+		} else {
+			replaced[p] = true
+		}
+	}
 	// removals first: a TCP-AO key cannot overlap another one with the same IDs, nor an
 	// MD5 key
 	for _, p := range slices.SortedFunc(maps.Keys(l.held), comparePrefix) {
@@ -153,7 +166,7 @@ func (l *bgpListener) closeLocked(why string) {
 	if l.ln != nil {
 		l.ln.Close()
 	}
-	l.ln, l.set, l.held, l.failed, l.err = nil, nil, nil, nil, why
+	l.ln, l.set, l.held, l.failed, l.gone, l.err = nil, nil, nil, nil, nil, why
 }
 
 func (l *bgpListener) listening() bool {
