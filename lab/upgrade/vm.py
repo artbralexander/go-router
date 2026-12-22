@@ -116,8 +116,10 @@ def main():
     global PASSWORD
     signing.take_tool("/in/new.upg")
     key, stranger = signing.Key("lab"), signing.Key("stranger")
-    shutil.copy("/in/new.upg", "/work/new.upg")
-    key.sign("/work/new.upg")
+    shutil.copy("/in/new.upg", "/work/shipped.upg")  # as built, perhaps signed by its builder
+    with tarfile.open("/in/new.upg") as t:
+        shipped = json.loads(t.extractfile("manifest.json").read())
+    variant(shipped["version"], key=key, name="new")
     variant("broken-binary", "binary", key)
     variant("broken-kernel", "kernel", key)
     variant("unsigned")
@@ -231,7 +233,10 @@ def main():
 
     print("== overrides ==", flush=True)
     out = vm.cli("delete flash:again.upg", "install key revoke " + key.id, "install http://10.0.2.2:8000/new.upg unverified", "delete flash:new.upg")
-    check("a revoked key is refused even then", "is revoked" in out and "Installed" not in out, out)
+    check("a revoked key is refused even then", "which is revoked" in out and "Installed" not in out, out)
+    if shipped.get("signatures"):
+        out = vm.cli("copy http://10.0.2.2:8000/shipped.upg flash:", "verify flash:shipped.upg", "delete flash:shipped.upg")
+        check("the builder's own signature is trusted through the image's key", "(image)" in out and "refuses" not in out, out)
     out = vm.cli("install http://10.0.2.2:8000/unsigned.upg unverified")
     check("an unsigned image installs when told to", "WARNING" in out and "Installed. Version unsigned" in out, out)
 
