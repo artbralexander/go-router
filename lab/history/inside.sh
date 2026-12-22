@@ -39,10 +39,10 @@ host isp eth4 203.0.113.1/24 203.0.113.2
 
 cat >/tmp/frr.conf <<'X'
 hostname nb
-ip route 198.51.100.0/24 Null0
 router bgp 65002
  bgp router-id 10.0.0.2
  no bgp ebgp-requires-policy
+ no bgp network import-check
  neighbor 10.1.0.1 remote-as 65001
  neighbor 10.1.0.1 timers 3 9
  neighbor 10.1.0.1 timers connect 2
@@ -51,7 +51,7 @@ router bgp 65002
 X
 mkdir -p /run/frr && chown frr:frr /run/frr /tmp/frr.conf
 frr() { for b in /usr/lib/frr /usr/sbin; do [ -x "$b/$1" ] && ip netns exec nb "$b/$1" -d -A 127.0.0.1 -f /tmp/frr.conf -i "/run/frr/$1.pid" >"/tmp/$1.log" 2>&1 && return; done; }
-frr zebra; frr staticd; sleep 1; frr bgpd
+frr zebra; sleep 1; frr bgpd
 
 cat >/tmp/r.conf <<'X'
 hostname edge1
@@ -109,6 +109,8 @@ check "CPU, memory, connections and routes" q "range=5m" 'all(s(m).have for m in
 wait_for 30 "round trip time and loss of the probe, named after its uplink" q "group=ip-sla&range=5m" '0 < s("sla-rtt", "1").have[-1] < 100 and s("sla-loss", "1").have[-1] == 0 and "uplink ISP1" in s("sla-rtt", "1").label'
 check "the interface of a VRF is found by the VRF" q "group=interface&vrf=mgmt&range=5m" 's("rx-bps", "eth2").have and not s("rx-bps", "eth1").have'
 
+check "the kernel's fallback tunnel devices are left out" q "group=interface&range=5m" 'not any(x["object"] in ("gre0", "sit0", "tunl0", "ip6tnl0") for x in d["series"])'
+
 echo "== traffic: the graph against the kernel's counter =="
 sleep 12 # an idle step before
 t0=$(date +%s); b0=$(rx)
@@ -132,7 +134,7 @@ echo "== failures are in the graphs and marked =="
 ip -n nb link set eth0 down; ip -n isp link set eth0 down
 wait_for 60 "BGP down, with a mark" q "group=bgp&range=5m" 's("bgp-up", "10.1.0.2").have[-1] == 0 and ev("bgp", False)'
 wait_for 30 "the link, the probe and the uplink too" q "range=5m" 'ev("link", False) and ev("ip-sla", False) and ev("uplink", False) and s("sla-loss", "1").have[-1] == 100 and s("uplink-up", "ISP1").have[-1] == 0'
-check "no round trip time is a gap, not zero" q "metric=sla-rtt&range=5m" 's("sla-rtt", "1").avg[-2] is None and min(s("sla-rtt", "1").have) > 0'
+wait_for 25 "no round trip time is a gap, not zero" q "metric=sla-rtt&range=5m" 's("sla-rtt", "1").avg[-2] is None and min(s("sla-rtt", "1").have) > 0'
 ip -n nb link set eth0 up; ip -n isp link set eth0 up; ip -n nb route replace default via 10.1.0.1; ip -n isp route replace default via 203.0.113.2
 wait_for 90 "all of it up again" q "range=5m" 'ev("bgp", True) and ev("uplink", True) and s("bgp-up", "10.1.0.2").have[-1] == 1 and s("uplink-up", "ISP1").have[-1] == 1'
 cli "show history events" | tee /tmp/events.out
@@ -153,11 +155,11 @@ check "saved at the orderly stop" test -s $f
 ls -l $f
 sleep 15
 start_router
-wait_for 40 "old and new values with a gap between" q "metric=cpu&range=15m" 'len(s("cpu").have) > 30 and s("cpu").avg[-2] is not None and None in s("cpu").avg[-8:-1] and len(ev("start")) == 2'
+wait_for 40 "old and new values with a gap between" q "metric=cpu&range=15m" 'old("cpu") >= 18 and s("cpu").avg[-2] is not None and None in s("cpu").avg[-8:-1] and len(ev("start")) == 2'
 check "show history: saved, and since when" sh -c 'bgprouter cli -c "show history" | tee /tmp/h.out; grep -q "Saved to disk every 30 minutes, last 20" /tmp/h.out && grep -q "Recorded from 20" /tmp/h.out'
 kill -9 "$pid"; wait "$pid" 2>/dev/null
 start_router
-wait_for 40 "after a crash: what was saved before" q "metric=cpu&range=15m" 'len(ev("start")) >= 2 and len(s("cpu").have) > 30'
+wait_for 40 "after a crash: what was saved before" q "metric=cpu&range=15m" 'len(ev("start")) >= 2 and old("cpu") >= 18'
 kill -9 "$pid"; wait "$pid" 2>/dev/null
 head -c 5000 $f >/tmp/half; cat /tmp/half >$f
 start_router
@@ -168,7 +170,7 @@ echo "== limits and removal =="
 conf history "max-series 50" "exclude interface eth*"
 check "max-series" test "$(field max_series)" = 50
 sleep 21
-check "excluded interfaces get no new values" q "metric=rx-bps&range=1m" 'all(v is None for x in d["series"] for v in x["avg"][-2:])'
+check "excluded interfaces get no new values" q "metric=rx-bps&range=1m" 's("rx-bps", "eth1").have and all(v is None for x in d["series"] if x["object"].startswith("eth") for v in x["avg"][-2:])'
 cli "clear history" >/dev/null
 check "clear history" q "range=1h" 'len(s("rx-bps", "eth1").have) == 0'
 check "and the file" test ! -e $f

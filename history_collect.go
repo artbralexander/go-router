@@ -438,7 +438,7 @@ func (k *histReader) interfaces(c *Config, now time.Time, out *[]histSample, cha
 	}
 	names := make([]string, 0, len(cur))
 	for n := range cur {
-		if n == "lo" || hidden[n] || isL2VPNDevice(n) || c.History.excluded(n) {
+		if n == "lo" || tunnelFallback[n] || hidden[n] || isL2VPNDevice(n) || c.History.excluded(n) {
 			delete(cur, n)
 			continue
 		}

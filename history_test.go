@@ -295,11 +295,12 @@ const netDevText = `Inter-|   Receive                                           
   eth0:%d 20 1 2 0 0 0 0 5000 40 3 4 0 0 0 0
   eth1: 7 1 0 0 0 0 0 0 7 1 0 0 0 0 0 0
 veth0a: 7 1 0 0 0 0 0 0 7 1 0 0 0 0 0 0
+  gre0: 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
 `
 
 func TestHistoryParseNetDev(t *testing.T) {
 	m := parseNetDev(fmt.Appendf(nil, netDevText, 1234), time.Time{})
-	if len(m) != 4 || m["eth0"].rxB != 1234 || m["eth0"].txB != 5000 || m["eth0"].errs != 4 || m["eth0"].drop != 6 || m["eth0"].txP != 40 {
+	if len(m) != 5 || m["eth0"].rxB != 1234 || m["eth0"].txB != 5000 || m["eth0"].errs != 4 || m["eth0"].drop != 6 || m["eth0"].txP != 40 {
 		t.Fatalf("%+v", m)
 	}
 	r := rand.New(rand.NewSource(1))
@@ -349,7 +350,7 @@ func TestHistoryReader(t *testing.T) {
 	if x := find(s, "tx-bps", "eth1"); x == nil || x.VRF != "red" || x.Value != 0 {
 		t.Fatalf("vrf: %+v", x)
 	}
-	if find(s, "rx-bps", "veth0a") != nil || find(s, "rx-bps", "lo") != nil {
+	if find(s, "rx-bps", "veth0a") != nil || find(s, "rx-bps", "lo") != nil || find(s, "rx-bps", "gre0") != nil {
 		t.Fatal("excluded interfaces are recorded")
 	}
 	now, bytes = now.Add(10*time.Second), 5

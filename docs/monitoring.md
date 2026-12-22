@@ -347,6 +347,9 @@ file, at most the memory in use and usually much less; at the largest, 1000 seri
 hours are about 100 MB a day. On a USB stick or SD card, choose a long interval or none.
 A file that is damaged is refused with a warning, and the recording starts empty.
 
+Never recorded: `lo`, the devices the router keeps for itself (VRF bridges, pseudowires) and
+the fallback devices of the kernel's tunnel modules (`gre0`, `sit0`, `ip6tnl0`...).
+
 `no history` stops the recording and frees the memory. The file, if there is one, stays, and
 is read when `history` with `save-interval` comes back; `clear history` deletes both.
 
