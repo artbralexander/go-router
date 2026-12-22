@@ -29,7 +29,7 @@ func TestOSPFGraceLSACodec(t *testing.T) {
 	if _, ok := gracePeriod([]byte{0, 1, 0, 9, 0}); ok {
 		t.Error("a truncated TLV must be refused")
 	}
-	if !validLSAType(lsaOpaqueLink) || validLSAType(6) || validLSAType(10) {
+	if !validLSAType(lsaOpaqueLink) || validLSAType(6) || !validLSAType(10) || validLSAType(12) {
 		t.Error("LSA type validity")
 	}
 }

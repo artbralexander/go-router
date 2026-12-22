@@ -1,8 +1,10 @@
 package main
 
 import (
+	"cmp"
 	"encoding/binary"
 	"fmt"
+	"maps"
 	"net/netip"
 	"slices"
 	"sort"
@@ -133,6 +135,7 @@ type areaRoute struct {
 	area uint32
 	nhs  []ospfNH
 	e2   uint32 // type 2 external metric (compared first)
+	tag  uint32 // external route tag
 }
 
 const (
@@ -200,7 +203,7 @@ func (o *OSPF) initAreas() error {
 // scopeOf is the flooding scope key: AS-wide LSAs live in area 0 of the key
 // space, everything else in its area.
 func scopeKey(typ uint8, area uint32) uint32 {
-	if typ == lsaExternal {
+	if typ == lsaExternal || typ == lsaOpaqueAS {
 		return 0
 	}
 	return area
@@ -212,7 +215,7 @@ func (i *ospfIface) floodsInto(k lsaKey) bool {
 	if k.Type == lsaOpaqueLink {
 		return i.virt == nil && k.Area == uint32(i.ifc.Index)
 	}
-	if k.Type == lsaExternal {
+	if k.Type == lsaExternal || k.Type == lsaOpaqueAS {
 		return i.ar.external()
 	}
 	if k.Type == lsaASBRSum && !i.ar.external() {
@@ -281,31 +284,44 @@ func (o *OSPF) originateSummaries(tbl map[netip.Prefix]*areaRoute, asbrs map[uin
 			o.summariesInto(t, tbl, asbrs, want)
 		}
 	}
+	o.thr.sumDue = time.Time{}
 	oldX := o.xlat
 	o.xlat = map[lsaKey]bool{}
-	o.translateNSSA(want)
-	if len(oldX) != len(o.xlat) || (len(o.xlat) > 0) != (len(oldX) > 0) {
-		o.dirty = true // the E bit of our router LSAs follows
+	o.translateNSSA(want)       // ospf_external.go
+	ownExt := map[uint32]bool{} // IDs that are now our own externals' (originateAll)
+	for p, id := range o.extIDs() {
+		if _, own := o.redist[p]; own {
+			ownExt[id] = true
+		}
 	}
 	o.flushStale(want, func(k lsaKey) bool {
-		return k.Type == lsaSummary || k.Type == lsaASBRSum || k.Type == lsaExternal && oldX[k]
+		return k.Type == lsaSummary || k.Type == lsaASBRSum || k.Type == lsaExternal && oldX[k] && !ownExt[k.ID]
 	})
+	limited := false
 	for k, body := range want {
-		if !o.originateIn(k, body) {
-			o.dirty = true
-		}
+		limited = !o.originateIn(k, body) || limited
+	}
+	if limited {
+		o.thr.summariesLimited(time.Now())
 	}
 }
 
 // summariesInto adds the summary LSAs advertised into area t to want.
 func (o *OSPF) summariesInto(t *ospfArea, tbl map[netip.Prefix]*areaRoute, asbrs map[uint32]*areaRoute, want map[lsaKey][]byte) {
-	defaultOnly := t.noSummary
-	if t.kind != "" { // stub / nssa: the ABR advertises a default route
-		if t.kind == "stub" || t.noSummary {
-			want[lsaKey{lsaSummary, 0, o.rid, t.id}] = encodeSummaryLSA(0, t.defCost)
+	sums := map[netip.Prefix]uint32{} // prefix to metric
+	defer func() {
+		ids := lsaIDs(slices.Collect(maps.Keys(sums)))
+		for p, c := range sums {
+			if id, ok := ids[p]; ok && c < 0xffffff { // LSInfinity: unreachable
+				want[lsaKey{lsaSummary, id, o.rid, t.id}] = encodeSummaryLSA(addrToU32(maskOf(p.Bits())), c)
+			}
 		}
+	}()
+	dflt := netip.PrefixFrom(netip.IPv4Unspecified(), 0)
+	if t.kind == "stub" || t.kind != "" && t.noSummary { // the ABR advertises a default route
+		sums[dflt] = t.defCost
 	}
-	if defaultOnly {
+	if t.noSummary {
 		return
 	}
 	// range summarization of every other area's intra-area routes
@@ -343,7 +359,7 @@ func (o *OSPF) summariesInto(t *ospfArea, tbl map[netip.Prefix]*areaRoute, asbrs
 		if a.r.cost > 0 {
 			c = a.r.cost
 		}
-		want[lsaKey{lsaSummary, addrToU32(p.Addr()), o.rid, t.id}] = encodeSummaryLSA(addrToU32(maskOf(p.Bits())), c)
+		sums[p] = c
 	}
 	for p, r := range tbl {
 		if r.kind != routeIntra && r.kind != routeInter {
@@ -360,7 +376,9 @@ func (o *OSPF) summariesInto(t *ospfArea, tbl map[netip.Prefix]*areaRoute, asbrs
 		if allIn(r.nhs, t) || !o.ospfSummaryAllowed(p, o.areas[r.area], t) { // ospf_filter.go
 			continue
 		}
-		want[lsaKey{lsaSummary, addrToU32(p.Addr()), o.rid, t.id}] = encodeSummaryLSA(addrToU32(maskOf(p.Bits())), r.cost)
+		if _, set := sums[p]; !set {
+			sums[p] = r.cost
+		}
 	}
 	if t.external() {
 		for rid, r := range asbrs {
@@ -381,49 +399,6 @@ func allIn(nhs []ospfNH, t *ospfArea) bool {
 	}
 	for _, n := range nhs {
 		if n.ifc == nil || n.ifc.ar != t {
-			return false
-		}
-	}
-	return true
-}
-
-// translateNSSA adds the type 5 LSAs an NSSA border router originates from the
-// type 7 LSAs of its NSSA areas (RFC 3101 section 3.1), and the default type 7
-// an NSSA ABR injects.
-func (o *OSPF) translateNSSA(want map[lsaKey][]byte) {
-	for _, t := range o.areas {
-		if t.kind != "nssa" || len(t.ifaces) == 0 || !o.isABR() {
-			continue
-		}
-		if !o.isTranslator(t) {
-			continue
-		}
-		for k, l := range o.lsdb {
-			if k.Type != lsaNSSA || k.Area != t.id || l.Age() == maxAge || k.Adv == o.rid {
-				continue
-			}
-			e, ok := decodeExternalLSA(l.body())
-			if !ok || l.Options&optNP == 0 || e.Metric == 0xffffff {
-				continue // the P-bit says whether the LSA may be translated
-			}
-			if k.ID == 0 && e.Mask == 0 {
-				continue // never translate a default route
-			}
-			xk := lsaKey{lsaExternal, k.ID, o.rid, 0}
-			want[xk] = encodeExternalLSAFull(e.Mask, e.Metric, e.E2, e.FwdAddr)
-			o.xlat[xk] = true
-		}
-	}
-}
-
-// isTranslator is true when this router has the highest router id among the
-// ABRs of NSSA area t.
-func (o *OSPF) isTranslator(t *ospfArea) bool {
-	for k, l := range o.lsdb {
-		if k.Type != lsaRouter || k.Area != t.id || l.Age() == maxAge || k.Adv == o.rid {
-			continue
-		}
-		if fl, _ := decodeRouterLSA(l.body()); fl&0x01 != 0 && k.Adv > o.rid {
 			return false
 		}
 	}
@@ -528,7 +503,10 @@ func (o *OSPF) spfArea(a *ospfArea) *areaTree {
 		}
 		v = nil
 		for _, w := range t.verts {
-			if !w.done && w.dist != ^uint32(0) && (v == nil || w.dist < v.dist) {
+			// at equal distance networks come first (RFC 2328 16.1 step 3), so that every
+			// equal-cost path to a router is found before the router is settled
+			if !w.done && w.dist != ^uint32(0) && (v == nil || w.dist < v.dist ||
+				w.dist == v.dist && w.key.Type == lsaNetwork && v.key.Type == lsaRouter) {
 				v = w
 			}
 		}
@@ -561,7 +539,16 @@ func nhPaths(nhs []ospfNH) []PathNH {
 			ps = append(ps, PathNH{Addr: n.addr, Ifindex: n.ifc.ifc.Index})
 		}
 	}
+	sortPaths(ps)
 	return ps
+}
+
+// sortPaths puts equal-cost paths in a fixed order: SPF walks maps, and a route whose
+// paths only changed places must not look like a new route.
+func sortPaths(ps []PathNH) {
+	slices.SortFunc(ps, func(a, b PathNH) int {
+		return cmp.Or(a.Ifindex-b.Ifindex, a.Addr.Compare(b.Addr))
+	})
 }
 
 // better reports whether candidate c should replace the table entry cur.
@@ -592,8 +579,10 @@ func (o *OSPF) spf() {
 		cur := tbl[r.pfx]
 		switch {
 		case cur == nil || r.better(cur) > 0:
+			r.nhs = slices.Clip(r.nhs) // it may be a vertex's slice: merging must not write into it
 			tbl[r.pfx] = r
 		case r.better(cur) == 0:
+			cur.tag = min(cur.tag, r.tag)
 			for _, n := range r.nhs {
 				if !slices.Contains(cur.nhs, n) && len(cur.nhs) < ospfMaxPaths {
 					cur.nhs = append(cur.nhs, n)
@@ -605,6 +594,7 @@ func (o *OSPF) spf() {
 		cur := asbrs[rid]
 		switch {
 		case cur == nil || r.better(cur) > 0:
+			r.nhs = slices.Clip(r.nhs)
 			asbrs[rid] = r
 		case r.better(cur) == 0:
 			for _, n := range r.nhs {
@@ -732,22 +722,12 @@ func (o *OSPF) spf() {
 		if asbr == nil {
 			continue
 		}
-		r := &areaRoute{pfx: p, kind: routeExt1, nhs: asbr.nhs, area: asbr.area}
+		r := &areaRoute{pfx: p, kind: routeExt1, nhs: asbr.nhs, area: asbr.area, tag: e.Tag}
 		r.cost = e.Metric + asbr.cost
 		if e.E2 {
 			r.kind, r.cost, r.e2 = routeExt2, asbr.cost, e.Metric
 		}
-		if e.FwdAddr != 0 {
-			fa := u32ToAddr(e.FwdAddr)
-			if rt := o.lookupTable(tbl, fa); rt != nil && len(rt.nhs) > 0 {
-				r.nhs = rt.nhs
-				r.cost = rt.cost
-				if !e.E2 {
-					r.cost += e.Metric
-				}
-			}
-		}
-		if len(nhPaths(r.nhs)) == 0 {
+		if !o.viaForwarding(tbl, r, k, e) || len(nhPaths(r.nhs)) == 0 { // ospf_external.go
 			continue
 		}
 		offer(r)
@@ -763,7 +743,7 @@ func (o *OSPF) spf() {
 		if r.kind == routeExt2 {
 			metric = r.e2
 		}
-		routes[p] = &Route{Prefix: p, NextHop: ps[0].Addr, Ifindex: ps[0].Ifindex, Alt: ps[1:], Proto: "ospf", Distance: o.cfg.routeDistance(r.kind == routeIntra, r.kind == routeInter), Metric: metric, Onlink: nhOnlink(r.nhs)}
+		routes[p] = &Route{Prefix: p, NextHop: ps[0].Addr, Ifindex: ps[0].Ifindex, Alt: ps[1:], Proto: "ospf", Distance: o.cfg.routeDistance(r.kind == routeIntra, r.kind == routeInter), Metric: metric, Onlink: nhOnlink(r.nhs), Tag: r.tag}
 	}
 	o.routes = routes
 	o.table, o.asbrs = tbl, asbrs
@@ -807,6 +787,11 @@ func (o *OSPF) originateIn(k lsaKey, body []byte) bool {
 	switch k.Type {
 	case lsaNSSA:
 		opts = optNP
+		if o.isABR() || binary.BigEndian.Uint32(body[8:]) == 0 {
+			// a border router announces its own externals itself, and only an LSA with a
+			// forwarding address may be translated (RFC 3101 2.4)
+			opts = 0
+		}
 	case lsaExternal:
 	default:
 		if a := o.areas[k.Area]; a != nil {
@@ -831,5 +816,3 @@ func (o *OSPF) flushStale(want map[lsaKey][]byte, sel func(lsaKey) bool) {
 		o.flood(f, nil)
 	}
 }
-
-var _ = time.Second

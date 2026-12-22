@@ -20,7 +20,7 @@ const (
 )
 
 func validLSAType(t uint8) bool {
-	return (t >= lsaRouter && t <= lsaNSSA && t != 6) || t == lsaOpaqueLink
+	return (t >= lsaRouter && t <= lsaNSSA && t != 6) || isOpaque(t)
 }
 
 // full reports whether the neighbor counts as fully adjacent for our LSAs.
