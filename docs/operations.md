@@ -567,6 +567,16 @@ forwarding addresses, prefixes that share a network address, route tags, an ASBR
 away, type 7 LSAs of a VRF instance that FRR translates (withdrawn and announced again), and IS-IS with narrow metrics and a
 neighbor without the three-way handshake. `KEEP=1` leaves the lab up.
 
+## OSPF areas lab
+
+`bash lab/ospfareas/verify.sh` (about 5 minutes, in your private Docker daemon after the lab
+image is built) puts go-router as area border router between FRR routers in the backbone, an
+NSSA and a normal area, and checks in FRR's databases and routes, and with traffic:
+`summary-address` and its discard route, area range options, the NSSA options and ranges,
+area authentication, MD5 key changes and fast hellos without losing an adjacency, a
+virtual link with its own timers and key, `maximum-paths`, the helper options, `show` and
+`clear`. `KEEP=1` leaves the lab up.
+
 ## VRF access lab
 
 Build with `docker build -t vrf-access-test .` and run the isolated
@@ -721,6 +731,13 @@ root, a TLD and child zones signed by `dnssec-signzone`, and the router validate
 that root's key as its trust anchor. dig checks the AD bit, the DNSSEC records for DO
 clients, SERVFAIL and the extended error for bogus answers, CD, a negative trust anchor
 added live, DNS64 with DO, and `test ip dns dnssec`.
+
+`bash lab/dnsblock/verify.sh` (same preparation, about three minutes, also `bash lab/test.sh
+network:dnsblock`) checks [DNS blocklists](dns.md#blocklists) with dig and a list server of
+its own, whose name the router resolves through its own forwarder: DNS while the list
+server is down, the formats, each kind of answer, aliases, allow lists, filters for a group
+of clients and a VRF, pauses, documents that must be refused, a restart without the server,
+and a million names, with the router's memory.
 
 ## GRE tunnels
 
@@ -1130,7 +1147,7 @@ Docker daemon: one privileged container with network namespaces, no compose proj
 |---|---|
 | `bash lab/mwan/verify.sh` | Two DHCP uplinks (ISPs are bgprouter DHCP servers), probes bound to each uplink, failover order, a long-lived connection and its mark, 3:1 weighted balancing, per-source hashing, an upstream failure with the link up, flushing, recovery, a link failure, IPv6, DHCPv6-PD from both ISPs (source routing past BCP 38 filters, deprecation of the failed uplink's LAN prefix on the host, recovery), a DHCP gateway change, clean removal. 89 checks, about 5 minutes |
 | `bash lab/vrrp/verify.sh` | Two routers and a host, in the global table and again in VRF `blue`: election, master loss with gratuitous ARP, preempt delay, tracked uplink failure, live priority change, sync group fault, virtual MAC, removal |
-| `bash lab/ha/verify.sh` | Conntrack synchronisation ([ha.md](ha.md#lab)): two NAT/zone-firewall routers in a VRRP pair, long-lived TCP and UDP flows (lab/ha/flow.go) through a planned and an unexpected failover (`kill -9` and links down), same NAT binding, zones still drop unsolicited traffic, a flow started on the new master, the dead router's return and bulk transfer, split brain; global table and LAN in VRF `red`. About 2 minutes |
+| `bash lab/ha/verify.sh` | Conntrack synchronisation ([ha.md](ha.md#lab)): two NAT/zone-firewall routers in a VRRP pair, long-lived TCP and UDP flows (lab/ha/flow.go) through a planned and an unexpected failover (`kill -9` and links down), same NAT binding, zones still drop unsolicited traffic, a flow started on the new master, the dead router's return and bulk transfer, split brain; global table and LAN in VRF `red`. Then configuration synchronisation ([ha.md](ha.md#configuration-synchronisation), lab/ha/config.sh): copy, connections undisturbed, confirmed commits, failover, conflict after a split, refused change, older peer, kills during a sync, wrong key; link in the global table and in a VRF. About 10 minutes; `bash lab/test.sh ha`, or `ha:config` for the second part |
 
 Log lines:
 
@@ -1148,6 +1165,10 @@ Log lines:
 | `conntrack sync: peer up`, `peer restarted`, `peer down` at WARN | The HA peer appeared, restarted (a bulk transfer follows) or went silent for three seconds |
 | `conntrack sync: split brain: the peer is VRRP master too` at WARN | Both routers master for two seconds, seen over the sync link |
 | `conntrack sync: backup: shortened the timeouts of this router's connections` | Mastership lost: its own connections expire after `purge-timeout` unless traffic refreshes them |
+| `config sync: copied to the peer` (`sections`, `peer_revision`, `saved`), `config sync: took over the peer's configuration` (`from`, `user`, `sections`, `revision`) | The shared configuration of an HA pair was copied ([ha.md](ha.md#configuration-synchronisation)) |
+| `config sync: needs attention` at WARN (`state`, `detail`) | A conflict, or the peer refused a change: nothing is copied for these sections until it is solved |
+| `config sync: a change from the peer was refused` at ERROR | The receiver's side of a refusal; its configuration is unchanged |
+| `config sync: a connection from the peer address failed to authenticate` at WARN | The routers have different `config sync key`s (logged once a minute) |
 
 ## Troubleshooting
 
@@ -1232,6 +1253,9 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | An address list is `stale` | The last good list stays in use, however old. `refused: only N entries instead of M` (or `the list is empty`): look at the document; if it is right, `address-list refresh NAME force` takes it. The log says `address list: fetch failed` once per kind of failure. |
 | A host is blocked and you do not know why | `show address-list lookup ADDRESS` names the list and the range. Leave it out with `exclude PREFIX`, or permit it in an entry before the deny. |
 | `the list holds addresses of this router` or `private or special addresses` in the log | The feed would block your own networks if a deny uses it: add `exclude connected` and `exclude private`. |
+| A site does not work with DNS blocklists | `show ip dns blocklist lookup NAME` names the list and the entry. If it says `in no blocklist`, the name may be an alias of a listed one: look up the names in the answer to `dig @127.0.0.1 NAME` on the router. Add the name to a list of `allow`; `dns blocklist pause 5` shows whether the lists are the cause. |
+| A DNS blocklist blocks nothing | `show ip dns blocklist`: `never loaded` blocks nothing (`show ip dns blocklist NAME` has the reason), and `Used by` must name a filter. `show ip dns filter`: a pause, a filter with a lower `order` that takes these clients, or no queries at all because the clients ask another DNS server. A name in a `hosts` list does not cover the names below it (`match subdomains`). |
+| A DNS blocklist is refused with `are no entries` | The document is an error page or in a format the router does not read (dnsmasq, Unbound, RPZ), or `format` does not fit. The first such line is in the message. |
 | `address list: cannot save a copy` | `/var/lib/bgprouter/lists` is not writable or the disk is full: the list is in use, but a restart would begin without it. |
 | `address list: the nftables sets were not updated` | The kernel refused the change (`err`), usually for lack of memory. The previous members filter on; the router tries again every minute and logs `written after an earlier failure`. |
 | `nft list ruleset` hangs or uses much memory | The sets of address lists print every element. Use `nft -t list ruleset`; `show firewall` does. |
@@ -1259,6 +1283,7 @@ saved (`/var/lib/bgprouter/snmp-engine`).
 | Both VRRP routers are master | They do not hear each other's advertisements: `show vrrp` counts them; check firewalls, the group number and family, and that 224.0.0.18 / ff02::12 pass the switch. See [vrrp.md](vrrp.md#troubleshooting). `show redundancy` flags a split brain that VRRP or the conntrack sync link noticed |
 | NAT or firewall connections break at a VRRP failover | Without `redundancy` / `conntrack sync` that is expected. With it: `show conntrack sync` on both (peer up, `Synchronised: yes`, `Last commit` without failures), the NAT address must be a VRRP address (`ip nat pool` of it), and both routers need the same NAT, zones and VRF table ids. See [ha.md](ha.md#troubleshooting) |
 | `show conntrack sync` says the peer is unknown or down | Key, port or peer address differ, or the clocks are more than five minutes apart: the statistics count authentication failures and stale messages |
+| A change on one router of an HA pair does not arrive at the other | `show redundancy config-sync` names the reason: `CONFLICT` (both were changed: `diff`, then `push` or `pull`), `REFUSED` (the peer cannot read, validate or start it), `HELD` (a confirmed commit waits), `PEER-DOWN`, or the section says `no:` and why. See [ha.md](ha.md#troubleshooting) |
 | The web UI answers `the web UI needs a password` | The configuration has `ip http server` but no `username NAME secret PASSWORD` (allowed on loopback in older versions). Add the user. |
 | The web UI answers `429 too many failed logins` | Five wrong passwords from that address within a minute. Wait a minute; if it was not you, the log names the address. |
 | The browser warns about the web UI's certificate | It is self-signed. Compare its SHA-256 fingerprint with the one in the log line `web UI serves HTTPS`, or install a certificate from your CA in `/var/lib/bgprouter/web.crt` and `web.key`. |
@@ -1654,6 +1679,21 @@ point-to-multipoint non-broadcast, all changed live; BGP sessions from peer temp
 without a reset, and a session template change); and LLGR in both directions: a paused FRR
 router's routes become `llgr-stale` here, stay in the kernel and reach the other FRR router
 with the community, and FRR keeps ours as `llgr-stale` when this router is paused.
+
+### OSPF areas, summaries and keys
+
+| Symptom | Check | Action |
+|---|---|---|
+| `summary-address` is configured but the specific routes are still advertised | `show ip ospf summary-address`: `inactive`? | It covers only externals this router originates or translates. Intra-area routes need `area A range`, on a border router. |
+| Traffic for part of a summary is dropped here | `show ip route ADDRESS` shows the `Null0` route of the summary | No component covers the address: that is what the discard route is for. `no discard-route external` turns it off, at the risk of a loop. |
+| Nobody translates an NSSA's externals | `show ip ospf database external` on a backbone router; `translate type7 never` on the border router with the highest router ID | The others still leave the translation to it: configure `translate type7 always` on one of them. |
+| An NSSA has a default route nobody asked for | `show ip ospf database nssa-external 0.0.0.0` names the border router | bgprouter injects one by default: `area A nssa no-default-information`. |
+| Adjacency lost after a key change | `show ip ospf interface` on both ends; `debug ip ospf` names the unknown key ID | Add the new key on every router of the link before removing the old one. |
+| Neighbor missing after `dead-interval minimal` | the same command on the neighbor (`hello timer mismatch` in the debug log) | Every router on the link needs the minimal dead interval. |
+
+A neighbor that never gets past `EXSTART` or `EXCHANGE`: the log names the cause (`db exchange
+restart ... reason=...`, `dbd mtu mismatch`), at most once per retransmission interval after five
+failures.
 
 ### LDP session protection
 

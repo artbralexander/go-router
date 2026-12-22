@@ -1,6 +1,9 @@
 package main
 
-import "net/netip"
+import (
+	"net/netip"
+	"slices"
+)
 
 // OSPF virtual links (RFC 2328 section 15). A virtual link joins this router to another
 // area border router through a transit area and behaves as an unnumbered point-to-point
@@ -61,13 +64,21 @@ func (o *OSPF) vlPeerAddr(transit, peer uint32) netip.Addr {
 // refreshVLinks brings the virtual links in line with the transit-area trees.
 // Caller holds mu and has just run the SPF.
 func (o *OSPF) refreshVLinks() {
-	if len(o.vlConf) == 0 {
+	if len(o.vlConf) == 0 && len(o.vlinks) == 0 {
 		return
 	}
 	if o.vlinks == nil {
 		o.vlinks = map[vlKey]*ospfIface{}
 	}
 	changed := false
+	for k, vi := range o.vlinks {
+		if !slices.Contains(o.vlConf, k) { // removed from the configuration
+			o.log.Info("virtual link removed", "peer", u32ToAddr(k.peer), "transit", u32ToAddr(k.transit))
+			o.detach(vi)
+			delete(o.vlinks, k)
+			changed = true
+		}
+	}
 	for _, k := range o.vlConf {
 		var v *spfVertex
 		if ta := o.areas[k.transit]; ta != nil {
@@ -98,7 +109,7 @@ func (o *OSPF) refreshVLinks() {
 			name := "VL-" + u32ToAddr(k.peer).String()
 			src := out.ifc.Addr
 			vi = &ospfIface{
-				cfg: OSPFIfaceConf{Name: name}, p2p: true, cost: cost, state: "Point-To-Point",
+				cfg: o.vlinkConf(k), p2p: true, cost: cost, state: "Point-To-Point",
 				nbrs: map[netip.Addr]*ospfNbr{}, authSeq: map[uint32]uint32{},
 				ifc:  &ifaceInfo{Name: name, MTU: out.ifc.MTU, Addr: src, Prefix: netip.PrefixFrom(src, 32), Bits: 32},
 				virt: &ospfVLink{vlKey: k, peerAddr: addr},

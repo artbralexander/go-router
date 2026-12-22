@@ -25,7 +25,7 @@ that only note "unchanged" are left out). The progress log has the evidence for 
 |---|---|---|---|---|---|---|
 | 1. Firewall | 24 | 0 | 0 | 2 | 0 | 1 of 26 |
 | 2. NAT and conntrack | 24 | 1 | 0 | 1 | 0 | 2 of 26 |
-| 3. DNS | 23 | 0 | 0 | 0 | 0 | 0 of 22 |
+| 3. DNS | 24 | 0 | 0 | 0 | 0 | 0 of 22 |
 | 4. DHCP, DHCPv6, RA | 31 | 0 | 0 | 0 | 0 | 3 of 31 |
 | 5. Interfaces and layer 2 | 28 | 0 | 0 | 0 | 0 | 8 of 28 |
 | 6. Static routing, VRFs, PBR | 17 | 1 | 0 | 0 | 0 | 4 of 17 |
@@ -175,6 +175,7 @@ Owner: branch `vp-dns`.
 | DNS64 | `dns64-prefix` | MISSING | COMPLETE: per VRF, NAT64 prefix by default, PTR | P2 | yes | yes | yes | yes | |
 | Private reverse zones | (pdns default) | MISSING | COMPLETE: `ip dns private-reverse-zones` | P2 | yes | - | yes | - | |
 | DNSSEC | `dnssec` (`process-no-validate`, `validate`, `log-fail`) | MISSING | COMPLETE: `ip dns dnssec validate` (RFC 4033-4035, NSEC3, RFC 6840, RFC 8624 algorithms 8/10/13/14/15, RFC 9276 iteration limit), IANA root KSK-2017/2024 built in, `trust-anchor` DS/DNSKEY, `negative-trust-anchor`, per-view `dns dnssec insecure`, AD/DO/CD, EDE (RFC 8914), DNS64 per RFC 6147 5.5, `show ip dns dnssec`, `test ip dns dnssec` | P2 | yes | yes | yes | yes (BIND-signed hierarchy) | no RFC 5011 rollover; no RSA/SHA-1 or Ed448; validates through the upstreams (no recursion) |
+| Blocklists | (none in 1.4; pdns-recursor RPZ) | MISSING | COMPLETE: `ip dns blocklist` (domains, hosts, adblock; from a URL or configured), `ip dns filter` per client group, VRF or view, allow lists, aliases, pause; no RPZ | P3 | yes | `show ip dns blocklist` | yes | yes | [dns.md](dns.md#blocklists), `lab/dnsblock` |
 | Dynamic DNS client | `service dns dynamic` | MISSING | COMPLETE: dyndns2 HTTP and RFC 2136 + TSIG (HMAC-SHA256/512), `show ip ddns update` | P1 | yes | yes | yes | yes (HTTP) | RFC 2136 lab-tested against the unit-test server only |
 | VPP dataplane | | - | COMPLETE: host service through the mirrors, no kernel-mode port needed | P1 | - | - | - | yes | QA phase 3: IPv4 and IPv6 answers on VPP ports (DP yes); a port without DHCP or RA needs `ip dns listen interface`. |
 

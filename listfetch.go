@@ -460,13 +460,14 @@ type listContent struct {
 	Skipped  int      // lines that are no entry
 	BadLine  string   // the first of them
 	Warnings []string // what the operator should know
+	Mixed    bool     // the format holds much that is no entry: skipped lines are normal
 	Data     any
 }
 
 // check refuses a document that does not look like a list of the kind expected: an error
 // page or another format.
 func (c *listContent) check() error {
-	if c.Skipped > 0 && c.Entries == 0 || c.Skipped > 10 && c.Skipped*10 > c.Entries+c.Skipped {
+	if c.Skipped > 0 && c.Entries == 0 || !c.Mixed && c.Skipped > 10 && c.Skipped*10 > c.Entries+c.Skipped {
 		return fmt.Errorf("%d of %d lines are no entries (first: %q): another format, or not a list", c.Skipped, c.Entries+c.Skipped, c.BadLine)
 	}
 	return nil
@@ -808,6 +809,11 @@ func (e *listEngine) fetch(ctx context.Context, s *listState) {
 		e.mu.Unlock()
 		return
 	}
+	// in use first, then in the status, then on disk: a large copy takes seconds to write.
+	// e.use keeps configure away meanwhile
+	e.mu.Unlock()
+	j.apply(j.Name, c)
+	e.mu.Lock()
 	before := s.content.Entries
 	s.meta = listMeta{URL: listHash([]byte(j.Src.URL)), ETag: doc.ETag, LastModified: doc.LastModified, Fetched: now, Sum: sum}
 	s.etag, s.modified = doc.ETag, doc.LastModified
@@ -820,8 +826,6 @@ func (e *listEngine) fetch(ctx context.Context, s *listState) {
 	if err := writeListFile(e.kind, j.Name, meta, doc.Body); err != nil {
 		slog.Warn(e.what+": cannot save a copy; a restart would start without the list", "name", j.Name, "err", err)
 	}
-	doc.Body = nil
-	j.apply(j.Name, c)
 	slog.Info(e.what+" updated", "name", j.Name, "entries", c.Entries, "before", before, "skipped", c.Skipped)
 	if newWarn {
 		for _, w := range c.Warnings {

@@ -24,6 +24,17 @@ type (
 		OK       bool `json:"ok"`
 		Revision int  `json:"revision"`
 	}
+	apiSyncDiff struct {
+		OK   bool     `json:"ok"`
+		Diff []string `json:"diff"`
+	}
+	apiMinutes struct {
+		Minutes int `json:"minutes"`
+	}
+	apiSyncResult struct {
+		OK bool `json:"ok"`
+		csResult
+	}
 	apiFetching struct {
 		Fetching int `json:"fetching"`
 	}
@@ -159,6 +170,8 @@ var apiParams = map[string]string{
 	"route_map":     "Route-map",
 	"routing-type":  "IPv6 routing header type",
 	"save":          "1 or 0: save the result to the startup configuration",
+	"section":       "One section of the configuration; all shared ones when left out",
+	"dry-run":       "1: only say what would be copied",
 	"secrets":       "1: with the secrets (local socket only)",
 	"sha256":        "Expected SHA-256 of the image",
 	"show":          "fib, or one of VPP's show commands",
@@ -312,6 +325,9 @@ var apiDocs = map[string]apiDoc{
 	"GET /api/bgp/rpki":            {Sum: "RPKI caches", Out: RPKIStatus{}},
 	"GET /api/bgp/aspa":            {Sum: "ASPA path validation", Query: "records customer prefix path role", Out: ASPAStatus{}},
 	"GET /api/bgp/leaks":           {Sum: "Leaked routes", Query: "vrf", Out: []ASPARoute{}},
+	"GET /api/ospf/database":       {Sum: "OSPFv2 link state database", Query: "vrf type=LSA_type,_such_as_router id=Link_state_ID adv=Advertising_router self=1:_only_our_own", Out: []OSPFLSADetail{}},
+	"GET /api/ospf/border-routers": {Sum: "OSPFv2 routes to border routers", Query: "vrf", Out: []OSPFBorderRouter{}},
+	"POST /api/ospf/clear":         {Sum: "Restart OSPFv2 or its adjacencies", Query: "what!=process_or_neighbor neighbor vrf", Out: json.RawMessage{}},
 	"GET /api/ospf":                {Sum: "OSPFv2", Query: "vrf", Out: OSPFStatus{}},
 	"GET /api/ospf6":               {Sum: "OSPFv3", Query: "vrf", Out: OSPF6Status{}},
 	"GET /api/isis":                {Sum: "IS-IS", Query: "vrf", Out: ISISStatus{}},
@@ -325,33 +341,43 @@ var apiDocs = map[string]apiDoc{
 	"GET /api/ip/forward-protocol": {Sum: "UDP broadcast forwarding", Out: UDPForwardStatus{}},
 
 	// services
-	"GET /api/dhcp/leases":           {Sum: "DHCPv4 leases", Out: []DHCPLeaseStatus{}},
-	"GET /api/dhcp/pools":            {Sum: "DHCPv4 pools", Out: []DHCPPoolStatus{}},
-	"GET /api/dhcp/conflicts":        {Sum: "Quarantined addresses", Out: []DHCPConflict{}},
-	"GET /api/dhcp/stats":            {Sum: "DHCPv4 counters", Out: DHCPStats{}},
-	"POST /api/dhcp/stats":           {Sum: "Clear the DHCPv4 counters", Out: ""},
-	"POST /api/dhcp/clear":           {Sum: "Remove leases", Query: "address pool vrf conflicts", Out: apiCleared{}},
-	"GET /api/dhcp/relay":            {Sum: "DHCP relay agents", Out: RelayStatus{}},
-	"GET /api/dhcp6/leases":          {Sum: "DHCPv6 leases and delegated prefixes", Out: []dh6Binding{}},
-	"GET /api/dhcp6/local-pools":     {Sum: "IPv6 local pools", Out: []LocalPoolStatus{}},
-	"GET /api/dhcp6/statistics":      {Sum: "DHCPv6 counters", Out: map[string]uint64{}},
-	"POST /api/dhcp6/clear":          {Sum: "Remove a DHCPv6 lease or delegated prefix", Query: "address!", Out: apiCleared{}},
-	"GET /api/wan":                   {Sum: "WAN connection", Out: WANStatus{}},
-	"GET /api/wan/uplinks":           {Sum: "Further DHCP uplinks", Out: []WANStatus{}},
-	"GET /api/multi-wan":             {Sum: "Multi-WAN uplinks", Out: MWANStatus{}},
-	"GET /api/ra":                    {Sum: "Router advertisements", Out: []RAStatus{}},
-	"GET /api/pppoe":                 {Sum: "PPPoE clients and kernel sessions", Out: []pppoeView{}},
-	"GET /api/pppoe/sessions":        {Sum: "PPPoE server sessions", Out: []PPPSession{}},
-	"POST /api/pppoe/sessions/clear": {Sum: "Hang PPPoE sessions up", Query: "all device user", Out: apiCleared{}},
-	"GET /api/dns":                   {Sum: "DNS forwarder", Out: DNSStatus{}},
-	"GET /api/dns/cache":             {Sum: "DNS cache", Query: "name limit", Out: apiDNSCache{}},
-	"POST /api/dns/cache/clear":      {Sum: "Empty the DNS cache, or one name", Query: "name", Out: apiCleared{}},
-	"GET /api/dns/hosts":             {Sum: "Local DNS names", Out: []DNSHostEntry{}},
-	"GET /api/dns/dnssec":            {Sum: "DNSSEC validation", Out: DNSSECStatus{}},
-	"GET /api/dns/dnssec/test":       {Sum: "Validate one name from scratch", Query: "name! type vrf", Out: DNSSECTest{}},
-	"GET /api/ddns":                  {Sum: "Dynamic DNS", Out: []DDNSStatus{}},
-	"GET /api/vrrp":                  {Sum: "VRRP groups", Query: "vrf", Out: []VRRPStatus{}},
-	"GET /api/redundancy":            {Sum: "High availability", Out: RedundancyStatus{}},
+	"GET /api/dhcp/leases":                   {Sum: "DHCPv4 leases", Out: []DHCPLeaseStatus{}},
+	"GET /api/dhcp/pools":                    {Sum: "DHCPv4 pools", Out: []DHCPPoolStatus{}},
+	"GET /api/dhcp/conflicts":                {Sum: "Quarantined addresses", Out: []DHCPConflict{}},
+	"GET /api/dhcp/stats":                    {Sum: "DHCPv4 counters", Out: DHCPStats{}},
+	"POST /api/dhcp/stats":                   {Sum: "Clear the DHCPv4 counters", Out: ""},
+	"POST /api/dhcp/clear":                   {Sum: "Remove leases", Query: "address pool vrf conflicts", Out: apiCleared{}},
+	"GET /api/dhcp/relay":                    {Sum: "DHCP relay agents", Out: RelayStatus{}},
+	"GET /api/dhcp6/leases":                  {Sum: "DHCPv6 leases and delegated prefixes", Out: []dh6Binding{}},
+	"GET /api/dhcp6/local-pools":             {Sum: "IPv6 local pools", Out: []LocalPoolStatus{}},
+	"GET /api/dhcp6/statistics":              {Sum: "DHCPv6 counters", Out: map[string]uint64{}},
+	"POST /api/dhcp6/clear":                  {Sum: "Remove a DHCPv6 lease or delegated prefix", Query: "address!", Out: apiCleared{}},
+	"GET /api/wan":                           {Sum: "WAN connection", Out: WANStatus{}},
+	"GET /api/wan/uplinks":                   {Sum: "Further DHCP uplinks", Out: []WANStatus{}},
+	"GET /api/multi-wan":                     {Sum: "Multi-WAN uplinks", Out: MWANStatus{}},
+	"GET /api/ra":                            {Sum: "Router advertisements", Out: []RAStatus{}},
+	"GET /api/pppoe":                         {Sum: "PPPoE clients and kernel sessions", Out: []pppoeView{}},
+	"GET /api/pppoe/sessions":                {Sum: "PPPoE server sessions", Out: []PPPSession{}},
+	"POST /api/pppoe/sessions/clear":         {Sum: "Hang PPPoE sessions up", Query: "all device user", Out: apiCleared{}},
+	"GET /api/dns":                           {Sum: "DNS forwarder", Out: DNSStatus{}},
+	"GET /api/dns/cache":                     {Sum: "DNS cache", Query: "name limit", Out: apiDNSCache{}},
+	"POST /api/dns/cache/clear":              {Sum: "Empty the DNS cache, or one name", Query: "name", Out: apiCleared{}},
+	"GET /api/dns/hosts":                     {Sum: "Local DNS names", Out: []DNSHostEntry{}},
+	"GET /api/dns/dnssec":                    {Sum: "DNSSEC validation", Out: DNSSECStatus{}},
+	"GET /api/dns/dnssec/test":               {Sum: "Validate one name from scratch", Query: "name! type vrf", Out: DNSSECTest{}},
+	"GET /api/ddns":                          {Sum: "Dynamic DNS", Out: []DDNSStatus{}},
+	"GET /api/dns/blocklists":                {Sum: "DNS blocklists, filters and counters", Query: "top=How_many_names_and_clients_to_list", Out: DNSBlockStatus{}},
+	"GET /api/dns/blocklists/lookup":         {Sum: "What the filters do with a name", Query: "name!", Out: DNSBlockLookup{}},
+	"POST /api/dns/blocklists/refresh":       {Sum: "Fetch blocklists now", Query: "name force", Out: apiFetching{}},
+	"POST /api/dns/blocklists/pause":         {Sum: "Pause blocking", Query: "filter=Filter;_all_when_left_out minutes!=0_ends_the_pause", Out: apiMinutes{}},
+	"POST /api/dns/blocklists/clear":         {Sum: "Clear the blocklist counters", Out: apiCleared{}},
+	"GET /api/redundancy/config-sync":        {Sum: "Configuration synchronisation of the HA pair", Out: CfgSyncStatus{}},
+	"GET /api/redundancy/config-sync/diff":   {Sum: "What differs from the other router", Query: "section", Out: apiSyncDiff{}},
+	"POST /api/redundancy/config-sync/push":  {Sum: "Copy the shared configuration to the other router", Query: "section force=1:_also_over_changes_made_there dry-run", Out: apiSyncResult{}},
+	"POST /api/redundancy/config-sync/pull":  {Sum: "Copy the shared configuration from the other router", Query: "section force=1:_also_over_changes_made_here dry-run", Out: apiSyncResult{}},
+	"POST /api/redundancy/config-sync/clear": {Sum: "Forget what was synchronised with which router", Out: apiOK{}},
+	"GET /api/vrrp":                          {Sum: "VRRP groups", Query: "vrf", Out: []VRRPStatus{}},
+	"GET /api/redundancy":                    {Sum: "High availability", Out: RedundancyStatus{}},
 
 	// firewall, NAT, QoS
 	"GET /api/firewall":                    {Sum: "The nftables rules as text", Out: ""},

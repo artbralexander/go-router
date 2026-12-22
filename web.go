@@ -70,6 +70,7 @@ func (r *Router) webHandler(auth *WebConfig) http.Handler {
 	mux.HandleFunc("GET /metrics", r.handleMetrics)
 	r.registerConfigAPI(mux)    // configuration management: cfgmgmt_api.go
 	r.registerPKIChangeAPI(mux) // PKI: enroll and import change the configuration (pki_api.go)
+	r.registerCfgSyncAPI(mux)   // HA: push and pull change the configuration (cfgsync_unit.go)
 	r.registerAAAAPI(mux)       // AAA area: sessions, servers, lockouts (aaa_session.go)
 	registerOpenAPI(mux)        // the description of all of them (openapi.go)
 	if auth != nil {            // system area: logins and access classes change in place (mgmt.go)

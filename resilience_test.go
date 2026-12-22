@@ -153,7 +153,8 @@ func wireParsers() map[string]func([]byte) {
 		"ospf hello": func(b []byte) { decodeHello(b) }, "ospf lsa": func(b []byte) { parseLSA(b) },
 		"ospf router lsa": func(b []byte) { decodeRouterLSA(b) }, "ospf network lsa": func(b []byte) { decodeNetworkLSA(b) },
 		"ospf external lsa": func(b []byte) { decodeExternalLSA(b) }, "ospf summary": func(b []byte) { decodeSummaryLSA(b) },
-		"ospf3": func(b []byte) { parseOSPF6(b) }, "ospf3 hello": func(b []byte) { decodeHello6(b) },
+		"ospf grace reason": func(b []byte) { graceReason(b) },
+		"ospf3":             func(b []byte) { parseOSPF6(b) }, "ospf3 hello": func(b []byte) { decodeHello6(b) },
 		"ospf3 lsa": func(b []byte) { parseLSA6(b) }, "ospf3 router": func(b []byte) { decodeRouter6LSA(b) },
 		"ospf3 network": func(b []byte) { decodeNetwork6LSA(b) }, "ospf3 link": func(b []byte) { decodeLink6LSA(b) },
 		"ospf3 intra": func(b []byte) { decodeIntraPfx6LSA(b) }, "ospf3 inter": func(b []byte) { decodeInterPfx6LSA(b) },
@@ -183,6 +184,7 @@ func wireParsers() map[string]func([]byte) {
 		},
 		"conntrack protoinfo": func(b []byte) { ctTCPInfo(b) },
 		"address list":        addrListParseAny, // lists from URLs
+		"dns blocklist":       blockParseAny,
 		"upgrade package": func(b []byte) { // upgrade_sign.go: the manifest, and the checks on it
 			if m, _ := readPackage(bytes.NewReader(b), nil); m.Version != "" {
 				testTrust().check(m)

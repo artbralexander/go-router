@@ -41,7 +41,21 @@ func addIGPGRGrammar(g map[string]*cliNode) {
 				kw("strict-lsa-checking", "End helper mode when the topology changes").set(func(b *iosB, _ []string) error {
 					gr(b).HelperStrict = true
 					return nil
-				}))
+				}),
+				kw("enable", "Help one neighbor although the helper is disabled",
+					param("A.B.C.D", "Router ID of the neighbor").set(func(b *iosB, t []string) error {
+						gr(b).HelperFor = appendUnique(gr(b).HelperFor, t[len(t)-1])
+						return nil
+					}).many()),
+				kw("planned-only", "Help only planned restarts (software restart or upgrade)").set(func(b *iosB, _ []string) error {
+					gr(b).HelperPlannedOnly = true
+					return nil
+				}),
+				kw("supported-grace-time", "Longest grace period to accept",
+					param("<10-1800>", "Seconds").set(func(b *iosB, t []string) error {
+						gr(b).HelperMaxGrace = atoi(t[len(t)-1])
+						return nil
+					})))
 		}
 		root.children = append(root.children,
 			kw("graceful-restart", "Graceful restart ("+rfc+")", helper(), period("grace-period", 2), period("restart-interval", 2)).set(restart).many(),
@@ -66,6 +80,15 @@ func renderIGPGR(w func(depth int, f string, a ...any), prefix string, g *OSPFGR
 	}
 	if g.HelperStrict {
 		w(1, "%s helper strict-lsa-checking", prefix)
+	}
+	for _, r := range g.HelperFor {
+		w(1, "%s helper enable %s", prefix, r)
+	}
+	if g.HelperPlannedOnly {
+		w(1, "%s helper planned-only", prefix)
+	}
+	if g.HelperMaxGrace > 0 {
+		w(1, "%s helper supported-grace-time %d", prefix, g.HelperMaxGrace)
 	}
 }
 

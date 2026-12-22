@@ -123,6 +123,9 @@ func renderIGPOptions(w func(depth int, f string, a ...any), o *IGPOptions) {
 		w(1, "auto-cost reference-bandwidth %d", o.RefBandwidth)
 	}
 	renderThrottle(w, o) // ospf_throttle.go
+	if o.MaximumPaths != 0 {
+		w(1, "maximum-paths %d", o.MaximumPaths)
+	}
 }
 
 // renderOSPFv2 renders the OSPFv2-only lines of this area.
@@ -132,6 +135,7 @@ func renderOSPFv2(w func(depth int, f string, a ...any), o *OSPFConfig) {
 		w(1, "network %s %s area %s", p.Addr(), wildcardOf(p), n.Area)
 	}
 	renderOSPFNeighbors(w, o) // ospf_p2mp.go
+	renderOSPFSummaries(w, o) // ospf_summary.go
 	switch m := o.MaxMetric; {
 	case m == nil:
 	case m.OnStartup > 0:
@@ -186,6 +190,7 @@ func addProtocolGrammar(g map[string]*cliNode) {
 				})))
 		root.children = append(root.children, autoCostGrammar(opts)) // ospf_autocost.go
 		root.children = append(root.children, throttleGrammar(opts)) // ospf_throttle.go
+		root.children = append(root.children, maxPathsGrammar(opts)) // ospf_ifopts.go
 		dist := childNamed(root, "distance")
 		dist.children = append(dist.children, ospfDistanceGrammar(opts)) // ospf_distance.go
 		if mode == modeOSPF {
@@ -253,10 +258,13 @@ func addProtocolGrammar(g map[string]*cliNode) {
 			param("A.B.C.D/M", "OSPF network prefix", areaNodes())))
 
 	g[modeBGP].children = append(g[modeBGP].children, bgpDistanceGrammar())
-	bgpGshutGrammar(g)   // bgp_gshut.go
-	isisRedistGrammar(g) // isis_redist.go
-	isisLevelGrammar(g)  // isis_levels.go
-	ospfFilterGrammar(g) // ospf_filter.go
+	bgpGshutGrammar(g)       // bgp_gshut.go
+	isisRedistGrammar(g)     // isis_redist.go
+	isisLevelGrammar(g)      // isis_levels.go
+	ospfFilterGrammar(g)     // ospf_filter.go
+	addOSPFAreaGrammar(g)    // ospf_areaopts.go
+	addOSPFSummaryGrammar(g) // ospf_summary.go
+	addOSPFIfaceGrammar(g)   // ospf_ifopts.go
 	g[modeBGPAF].children = append(g[modeBGPAF].children, bgpDistanceGrammar())
 	g[modeBGPVRF].children = append(g[modeBGPVRF].children, bgpDistanceGrammar()) // the VRF's own (inVRFBGP)
 

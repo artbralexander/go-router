@@ -56,19 +56,14 @@ func (o *OSPF) viaForwarding(tbl map[netip.Prefix]*areaRoute, r *areaRoute, k ls
 // externals and the ones it translates share the ID space. Caller holds o.mu.
 func (o *OSPF) extIDs() map[netip.Prefix]uint32 {
 	ps := slices.Collect(maps.Keys(o.redist))
-	return lsaIDs(append(ps, o.xlatPfx...))
+	return o.idsFor(lsaExternal, 0, append(ps, o.xlatPfx...))
 }
 
 // translateNSSA adds the type 5 LSAs an NSSA border router originates from the type 7
 // LSAs of its NSSA areas (RFC 3101 section 3.2). When several type 7 LSAs name one
 // prefix, the one routing prefers is translated, so the result is always the same.
 func (o *OSPF) translateNSSA(want map[lsaKey][]byte) {
-	type source struct {
-		e    externalLSA
-		cost uint32
-		adv  uint32
-	}
-	best := map[netip.Prefix]source{}
+	best := map[netip.Prefix]xlatSource{}
 	for _, t := range o.areas {
 		if t.kind != "nssa" || len(t.ifaces) == 0 || !o.isABR() || !o.isTranslator(t) {
 			continue
@@ -92,7 +87,7 @@ func (o *OSPF) translateNSSA(want map[lsaKey][]byte) {
 			if v == nil {
 				continue // its originator is unreachable
 			}
-			s := source{e, v.dist, k.Adv}
+			s := xlatSource{e, v.dist, k.Adv, t}
 			if !e.E2 {
 				s.cost += e.Metric
 			}
@@ -102,7 +97,8 @@ func (o *OSPF) translateNSSA(want map[lsaKey][]byte) {
 			}
 		}
 	}
-	ps := slices.SortedFunc(maps.Keys(best), func(a, b netip.Prefix) int {
+	out := o.summariseXlat(best) // nssa range and summary-address (ospf_summary.go)
+	ps := slices.SortedFunc(maps.Keys(out), func(a, b netip.Prefix) int {
 		return cmp.Or(a.Addr().Compare(b.Addr()), a.Bits()-b.Bits())
 	})
 	if !slices.Equal(ps, o.xlatPfx) {
@@ -115,7 +111,7 @@ func (o *OSPF) translateNSSA(want map[lsaKey][]byte) {
 		if !ok {
 			continue
 		}
-		k, e := lsaKey{lsaExternal, id, o.rid, 0}, best[p].e
+		k, e := lsaKey{lsaExternal, id, o.rid, 0}, out[p]
 		want[k] = encodeExternalLSATag(e.Mask, e.Metric, e.E2, e.FwdAddr, e.Tag)
 		o.xlat[k] = true
 	}
@@ -143,6 +139,9 @@ func cmpE2(a, b externalLSA) int {
 // reachable border router of the area has a higher router ID or asserts that it always
 // translates (the Nt bit; RFC 3101 section 3.1).
 func (o *OSPF) isTranslator(t *ospfArea) bool {
+	if t.translate != "" { // area ID nssa translate type7 always|never (ospf_areaopts.go)
+		return t.translate == "always"
+	}
 	for k, l := range o.lsdb {
 		if k.Type != lsaRouter || k.Area != t.id || l.Age() == maxAge || k.Adv == o.rid {
 			continue

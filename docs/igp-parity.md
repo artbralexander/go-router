@@ -15,8 +15,9 @@ in place.
 
 ## Interoperability problems fixed
 
-Found while making this comparison, and fixed together with it. `lab/igpinterop` checks
-those marked with a star against FRR; the others have unit tests only.
+Found while making this comparison, and fixed together with it or later. `lab/igpinterop` checks
+those marked with a star against FRR, and the lab is named where it is another; the others
+have unit tests only.
 
 | Protocol | Before | Now |
 |---|---|---|
@@ -26,7 +27,10 @@ those marked with a star against FRR; the others have unit tests only.
 | OSPFv2, OSPFv3 | An ABR never refreshed its summaries and translated externals: they expired after an hour and came back | Refreshed every 30 minutes |
 | OSPFv2, OSPFv3 | A summary held back by the minimum LSA interval waited for the next SPF | Sent when the interval has passed |
 | OSPFv2 *, OSPFv3 * | A forwarding address on a connected network lost the route (v2) or was ignored (v3); an unreachable one sent traffic to the ASBR | RFC 2328 16.4: the route follows the forwarding address, and is not used when that is unreachable |
-| OSPFv2 * | Prefixes with the same network address and different lengths fought over one link state ID | Distinct IDs, always the same for the same set (RFC 2328 appendix E) |
+| OSPFv2 * | Prefixes with the same network address and different lengths fought over one link state ID | Distinct IDs (RFC 2328 appendix E) that stay with their prefix |
+| OSPFv2 (`lab/ospfareas`) | A new external or summary took over the link state ID of an LSA with another mask; FRR kept the old route until its next SPF | The ID stays with its prefix, a new one avoids those in use |
+| OSPFv2 (`lab/ospfareas`) | FRR lists its grace LSA on a virtual link; the database exchange started over without end | Acknowledged and ignored |
+| OSPFv2, OSPFv3 | A database exchange that kept failing was repeated without a pause | Once per retransmission interval after five failures |
 | OSPFv2, OSPFv3 | An unreachable ABR with a higher router ID stopped NSSA translation until its LSA expired | Only reachable ABRs count, and one that always translates (Nt) is honoured |
 | OSPFv3 | An LSA type this router does not know kept the adjacency from forming | Stored and flooded by its U-bit and scope (RFC 5340 4.5.2) |
 | OSPFv3 | The R-bit and V6-bit were ignored, so an FRR `stub-router` was used as transit | RFC 5340 4.8.1 |
@@ -51,42 +55,42 @@ those marked with a star against FRR; the others have unit tests only.
 | Network types | `ip ospf network ...` | the same: broadcast, point-to-point, point-to-multipoint [non-broadcast], non-broadcast | partial: no `point-to-point dmvpn`, no `delay-reflood` |
 | NBMA neighbors | `neighbor A [poll-interval] [priority]` | the same | yes |
 | Unnumbered links | /32 on the interface | `ip unnumbered`, /32 | yes |
-| Hello, dead interval | `ip ospf hello-interval`, `dead-interval` | the same | partial: no `dead-interval minimal hello-multiplier`, no `dead-timer-reset` |
-| Retransmit interval and window | `ip ospf retransmit-interval`, `retransmit-window` | fixed 5 s | no |
-| Transmit delay | `ip ospf transmit-delay` | fixed 1 s | no |
+| Hello, dead interval | `ip ospf hello-interval`, `dead-interval` | the same, with `dead-interval minimal hello-multiplier` | partial: no `dead-timer-reset` |
+| Retransmit interval and window | `ip ospf retransmit-interval`, `retransmit-window` | `ip ospf retransmit-interval` | partial: no `retransmit-window` |
+| Transmit delay | `ip ospf transmit-delay` | the same | yes |
 | Cost, reference bandwidth, priority, MTU check | `ip ospf cost`, `auto-cost`, `priority`, `mtu-ignore` | the same | yes |
 | Passive interfaces | `ip ospf passive`, `passive-interface default` | `passive-interface IF`, `passive-interface default` | yes |
 | DSCP of packets | `ip ospf dscp` (default CS6) | not set | no |
 | Prefix suppression, neighbor filter | `ip ospf prefix-suppression`, `neighbor-filter` | - | no |
-| Authentication per interface | simple, MD5, `key-chain` | the same | partial: one `message-digest-key` per interface (use a key chain to roll keys), no `authentication null` |
-| Authentication per area | `area A authentication [message-digest]` | - | no |
+| Authentication per interface | simple, MD5, `key-chain` | the same, `authentication null`, several MD5 keys with the IOS key change | yes |
+| Authentication per area | `area A authentication [message-digest]` | the same | yes |
 | Stub, totally stubby, NSSA, totally NSSA | `area A stub\|nssa [no-summary]` | the same | yes |
-| NSSA options | `translate-*`, `suppress-fa`, `default-information-originate metric`, `nssa range` | `default-information-originate` | partial: the options are missing |
+| NSSA options | `translate-*`, `suppress-fa`, `default-information-originate metric`, `nssa range` | `translate type7 always\|never\|suppress-fa`, `default-information-originate metric`, `nssa range`, `no-redistribution` | yes |
 | Default cost | `area A default-cost N` | the same | yes |
-| Area ranges | `area A range P [cost\|not-advertise\|substitute]` | `cost`, `not-advertise` | partial: no `substitute`; no discard route |
-| Summarising externals | `summary-address P [tag\|no-advertise]`, `aggregation timer` | - | no |
+| Area ranges | `area A range P [cost\|not-advertise\|substitute]` | the same; the discard route is opt-in | yes |
+| Summarising externals | `summary-address P [tag\|no-advertise]`, `aggregation timer` | `summary-address P [tag\|not-advertise]` | partial: no `aggregation timer` |
 | Inter-area filters | `filter-list prefix`, `export-list`, `import-list` | `filter-list prefix` | partial: no access-list forms |
-| Virtual links | `area A virtual-link R` with timers and authentication | `area A virtual-link R` | partial: no timers or authentication per link |
+| Virtual links | `area A virtual-link R` with timers and authentication | the same | partial: no key chain on a virtual link, default instance only |
 | ABR types | `ospf abr-type cisco\|ibm\|shortcut\|standard` | behaves as `cisco` | no |
 | RFC 1583 preference | `ospf rfc1583compatibility` | RFC 2328 rules | no |
 | Redistribution | `redistribute P [metric] [metric-type] [route-map]` | the same | partial: no `table N`, no `default-metric`, no `distribute-list out` (use a route-map) |
 | Default route | `default-information originate [always] [metric] [metric-type] [route-map]` | the same | yes |
 | Forwarding address in own type 5 LSAs | set when the next hop is on an OSPF network | always 0.0.0.0 | partial: traffic may take one extra hop through this router |
 | Distances | `distance N`, `distance ospf ...` | the same | yes |
-| Multipath | `maximum-paths N` | up to 8, fixed | partial |
+| Multipath | `maximum-paths N` | `maximum-paths N`, default 8, up to 32 | yes |
 | SPF and LSA throttling | `timers throttle spf\|lsa`, `timers lsa min-arrival` | the same, `timers lsa arrival` | yes |
 | Stub router | `max-metric router-lsa [on-startup\|on-shutdown]` | permanent, `on-startup` | partial: no `on-shutdown` |
 | Graceful restart | `graceful-restart`, `prepare`, `hello-delay` | `graceful-restart`; planned stops prepare themselves | yes |
-| Graceful restart helper | `helper enable [R]`, `strict-lsa-checking`, `supported-grace-time`, `planned-only` | on by default, `disable`, `strict-lsa-checking` | partial: not per neighbor, no limits |
+| Graceful restart helper | `helper enable [R]`, `strict-lsa-checking`, `supported-grace-time`, `planned-only` | the same; on by default, `disable` | yes |
 | BFD | `ip ospf bfd [profile]` | `ip ospf bfd` | partial: no profile per interface |
 | LDP synchronization | `mpls ldp-sync` | `mpls ldp sync` | yes |
 | Opaque LSAs | `capability opaque` | stored and flooded; only the grace LSA is originated | partial |
 | Traffic engineering, router information, PCE | `mpls-te`, `router-info`, `pce` | - | no |
 | Segment routing (MPLS) | `segment-routing ...` | - | no |
 | Fast reroute | `fast-reroute ti-lfa [node-protection]` | - | no |
-| Restarting neighbors by hand | `clear ip ospf process\|neighbor` | - | no |
+| Restarting neighbors by hand | `clear ip ospf process\|neighbor` | `clear ip ospf process\|neighbor` | yes |
 | Logging adjacency changes | `log-adjacency-changes [detail]` | always logged | yes |
-| Show: process, neighbors, interfaces, database, routes | `show ip ospf ...` | the same | partial: no neighbor detail, no LSA contents or database filters, no `border-routers`; JSON through `/api/ospf` |
+| Show: process, neighbors, interfaces, database, routes | `show ip ospf ...` | the same, with LSA contents, `border-routers`, `summary-address`, `virtual-links` | partial: no `reachable-routers`; JSON through `/api/ospf` |
 | Debugging | `debug ospf packet\|nsm\|lsa\|...` | `debug ip ospf` | partial: one topic |
 | Socket buffers, `write-multiplier`, `proactive-arp`, `socket-per-interface` | yes | - | not planned: they tune how ospfd is built |
 | Client API (`ospfclient`) | yes | - | not planned: specific to FRR; bgprouter has its HTTP API |
@@ -112,9 +116,9 @@ those marked with a star against FRR; the others have unit tests only.
 | Redistribution, default route | yes | the same | partial: no `table N` |
 | Route tags | yes | yes | yes |
 | Distances, throttling | yes | the same | yes |
-| Multipath | `maximum-paths N` | up to 8, fixed | partial |
+| Multipath | `maximum-paths N` | `maximum-paths N`, default 8, up to 32 | yes |
 | Stub router | `stub-router administrative` (R-bit) | `max-metric router-lsa`; the R-bit of others is honoured | partial: cannot clear its own R-bit |
-| Graceful restart, helper | as OSPFv2 | as OSPFv2 | partial, as OSPFv2 |
+| Graceful restart, helper | as OSPFv2 | as OSPFv2 | yes |
 | BFD | `ipv6 ospf6 bfd [profile]` | `ipv6 ospf bfd` | partial: no profile per interface |
 | Clearing | `clear ipv6 ospf6 process\|interface` | - | no |
 | Show | `show ipv6 ospf6 ...` | `show ipv6 ospf ...` | partial: no neighbor detail, LSA contents, SPF tree, border routers or route types; JSON through `/api/ospf6` |
@@ -158,7 +162,13 @@ those marked with a star against FRR; the others have unit tests only.
 ## Differences that stay
 
 - **Commands.** `ip ospf N area A` and `ipv6 ospf`, not `ospf6`, as on IOS.
-- **An NSSA ABR always injects a type 7 default** (type 3 with `no-summary`). IOS and FRR do
-  so only with `default-information-originate`; existing configurations rely on it.
-- **Discard routes.** IOS and FRR install a Null0 route for an area range; bgprouter does not
-  yet. Add a static `Null0` route for the range if a more specific route may be missing.
+- **An NSSA border router injects a type 7 default** (type 3 with `no-summary`). IOS and
+  FRR do so only with `default-information-originate`; existing networks rely on it.
+  `area A nssa no-default-information` (OSPFv2) turns it off.
+- **Discard routes.** IOS and FRR install a Null0 route for an area range. bgprouter does so
+  only with `discard-route internal`, so that running routers do not change; for the newer
+  `summary-address` and `nssa range` it is on by default, as on IOS.
+- **An OSPFv3 border router needs no backbone.** A router with interfaces in two areas
+  summarises between them even if neither is area 0, as FRR's `ospf6d` does; IOS does not.
+  OSPFv2 needs the backbone, as IOS and FRR do (`cisco` ABR type).
+- **An interface with an OSPF key authenticates** without `ip ospf authentication`.

@@ -487,6 +487,11 @@ func validateDNS(c *Config) error {
 			}
 		}
 	}
+	if c.DNS != nil {
+		if err := validateDNSBlock(c, c.DNS); err != nil {
+			return err
+		}
+	}
 	if dd := c.DDNS; dd != nil {
 		if err := dd.validate(); err != nil {
 			return fmt.Errorf("ddns: %w", err)

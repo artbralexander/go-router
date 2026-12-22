@@ -25,6 +25,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -359,6 +360,10 @@ func compileARPACE(e ARPACE) (guardACE, error) {
 func validateLANGuard(c *Config) error {
 	g := c.LANGuard
 	if g == nil {
+		return nil
+	}
+	if reflect.ValueOf(*g).IsZero() { // a line that only states a default
+		c.LANGuard = nil
 		return nil
 	}
 	ports := guardL2Ports(c)
