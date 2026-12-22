@@ -207,7 +207,7 @@ func TestCLIShowIPRoute(t *testing.T) {
 	_, c, out := newFakeRouter(t)
 	got := cliRun(t, c, out, "show ip route")
 	wantLines(t, got,
-		"Codes: K - kernel route, C - connected, S - static, D - DHCP,",
+		"Codes: K - kernel route, C - connected, S - static, D - EIGRP or DHCP,",
 		"> - selected route, * - FIB route",
 		"Gateway of last resort is 10.92.0.1 to network 0.0.0.0/0",
 		"D>* 0.0.0.0/0 [254/0] via 10.92.0.1, eth3, 01:30:00",
