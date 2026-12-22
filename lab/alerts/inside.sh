@@ -66,7 +66,7 @@ chgrp postfix /etc/sasl2/sasldb2 /etc/sasldb2 2>/dev/null; chmod 640 /etc/sasl2/
 postconf -e myhostname=mail.example.com mydestination=example.com inet_interfaces=all inet_protocols=ipv4 mynetworks=127.0.0.0/8 \
 	smtpd_tls_cert_file=/tmp/ca/srv.pem smtpd_tls_key_file=/tmp/ca/srv.key smtpd_tls_security_level=may smtpd_tls_auth_only=yes \
 	smtpd_sasl_auth_enable=yes smtpd_sasl_path=smtpd 'smtpd_sasl_local_domain=$myhostname' mail_spool_directory=/var/mail \
-	'smtpd_recipient_restrictions=permit_sasl_authenticated,reject' maillog_file=/dev/stdout
+	'smtpd_recipient_restrictions=permit_sasl_authenticated,reject' maillog_file=/dev/stdout smtpd_peername_lookup=no
 postconf -M submission/inet="submission inet n - n - - smtpd"
 postconf -M smtps/inet="smtps inet n - n - - smtpd -o smtpd_tls_wrappermode=yes"
 newaliases 2>/dev/null
@@ -161,7 +161,7 @@ check "both destinations answer" sh -c 'grep -q "Profile HOOK, http https://hook
 cat /tmp/test1.out
 check "the webhook got JSON, the path and the header" got 'any(p["path"] == "/services/s3cretpath" and p["auth"] == "Bearer s3crettoken" and p["doc"]["test"] and "Hello from the lab" in p["doc"]["text"] and p["doc"]["router"] == "edge1" for p in posts)'
 wait_for 15 "Postfix delivered the mail" mail_has 'Hello from the lab'
-check "over TLS, with the login" sh -c 'grep -q "sasl_method=PLAIN, sasl_username=router" /tmp/postfix.log && grep -q "ESMTPSA" /var/mail/noc'
+check "over TLS, with the login" sh -c 'grep -q "sasl_method=PLAIN, sasl_username=router" /tmp/postfix.log && grep -q "starttls=1 auth=1 mail=1 rcpt=1 data=1" /tmp/postfix.log'
 wait_for 15 "alert: the router started" got 'one("system", "start")'
 wait_for 40 "alert: the CA that expires in 4 days" got 'any("Old CA" in a["text"] and "expires in 4 days" in a["text"] for a in one("certificate", "OLD", "problem"))'
 wait_for 20 "alert: the router became VRRP master" got 'any("is now Master" in a["text"] for a in one("vrrp", "eth1/5"))'
@@ -190,7 +190,7 @@ echo "== a link that flaps 60 times =="
 for i in $(seq 60); do ip -n fl link set eth0 down; sleep 0.4; ip -n fl link set eth0 up; sleep 0.4; done
 wait_for 60 "recovered once it is quiet" got 'one("interface", "eth3", "recovered")'
 got '[(a["status"], a["text"], a.get("count")) for a in one("interface", "eth3")]'
-check "one alert and one recovery for 60 flaps" got 'len(one("interface", "eth3")) == 2 and "Flapping" in one("interface", "eth3")[0]["text"] and one("interface", "eth3")[1]["count"] >= 50'
+check "one alert and one recovery for 60 flaps" got 'len(one("interface", "eth3")) == 2 and "Flapping" in one("interface", "eth3")[0]["text"] and one("interface", "eth3")[1]["count"] == 60'
 
 echo "== an uplink fails =="
 ip -n isp link set eth0 down
@@ -219,7 +219,7 @@ check "the alerts wait" sh -c 'bgprouter cli -c "show call-home" | grep -q "queu
 check "the log says the delivery failed, without secrets" sh -c 'grep "call-home: delivery failed" /tmp/router.log | grep -v s3cret | grep -q "profile=HOOK"'
 ip -n rx link set eth0 up; ip -n rx route replace default via 192.0.2.1
 wait_for 60 "delivered afterwards with the original time" got "any(abs(a['happened'] - $at) <= 12 and a['arrived'] - a['happened'] > 25 for a in one('bgp', '10.1.0.2', 'problem'))"
-wait_for 60 "also by mail" mail_has 'after the first event|(?s)(PROBLEM errors: BGP.*){3}'
+wait_for 60 "also by mail" mail_has '(PROBLEM errors: BGP[\s\S]*){3}'
 frr bgpd
 wait_for 60 "BGP is back" got 'len(one("bgp", "10.1.0.2", "recovered")) == 3'
 check "no alert was delivered twice" got 'len({a["id"] for a in alerts if a["id"] != "test"}) == len([a for a in alerts if a["id"] != "test"])'
@@ -263,6 +263,7 @@ s0=$(got 'len(one("system", "start"))')
 kill -TERM "$pid"; wait "$pid"
 start_router
 wait_for 40 "after a restart: the router started" got "len(one('system', 'start')) == $s0 + 1"
+wait_for 40 "alert: a component that cannot start (the web UI's address is in the VRF now)" got 'any("Component web has failed" in a["text"] for a in one("component", "web", "problem"))'
 conf "no call-home"
 check "show call-home: not configured" sh -c 'bgprouter cli -c "show call-home" | grep -q "not configured"'
 check "nothing left in the configuration" sh -c '! bgprouter cli -c "show running-config" | grep -q call-home'
@@ -270,11 +271,11 @@ n=$(got 'len(posts)')
 ip -n fl link set eth0 down; sleep 15
 check "no more messages" got "len(posts) == $n"
 kill -TERM "$pid"; wait "$pid"
-check "no error and no panic in the log" sh -c '! grep -E "level=ERROR|panic" /tmp/router.log'
+check "no error and no panic in the log" sh -c '! grep -E "level=ERROR|panic" /tmp/router.log | grep -v component=web'
 if [ "$failed" -ne 0 ]; then
 	echo "--- router log"; grep -E 'WARN|ERROR|call-home' /tmp/router.log | tail -40 | cut -c1-300
 	echo "--- postfix"; tail -15 /tmp/postfix.log
-	echo "--- alerts"; got '"\n".join(f"{a[\"time\"]} {a[\"group\"]} {a[\"object\"]} {a[\"status\"]} {a[\"text\"]}" for a in alerts)'
+	echo "--- alerts"; got '"\n".join(" ".join([a["time"], a["group"], a["object"], a["status"], a["text"]]) for a in alerts)'
 	cat /tmp/test*.out /tmp/recv*.err
 fi
 ip netns exec rx postfix stop >/dev/null 2>&1

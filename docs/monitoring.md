@@ -157,8 +157,8 @@ An object in a VRF is `NAME@VRF`.
 
 - A problem is reported after it has lasted `hold-time` (default 30 seconds, 0-3600), with
   the time it *started*. What is over sooner is not reported. The recovery must last as
-  long. A neighbor that has not been up yet, after a restart or when it is new, gets at
-  least 2 minutes.
+  long. A BGP neighbor, uplink or track that has not been up yet, after a restart or when
+  it is new, gets at least 2 minutes.
 - Something that goes down 5 times in 10 minutes is reported once as *flapping*, even if
   no single outage lasts `hold-time`.
 - Each further problem of the same object doubles the quiet time before its recovery is

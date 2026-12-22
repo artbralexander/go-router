@@ -28,6 +28,9 @@ type chCond struct {
 	Good          string // what to say when it is over
 	// Epoch changes when the condition was bad and good again between two readings.
 	Epoch string
+	// Downs counts how often it went bad, where the source counts that: better than Epoch
+	// for what goes up and down several times a second.
+	Downs int
 	// Discovered: nobody configured the object, it was found (an OSPF neighbor, a
 	// dynamic BGP peer). It is only missed once it has been good, and it is missed as
 	// long as Scope, what it was found in, is there.
@@ -194,7 +197,7 @@ func (k *chCollector) read(now time.Time) (chSnapshot, bool) {
 			if x.State == compStopped {
 				continue
 			}
-			cd := chCond{Group: "component", Object: x.Name, Bad: x.State != compRunning, Severity: sevError, Epoch: strconv.Itoa(x.Restarts),
+			cd := chCond{Group: "component", Object: x.Name, Bad: x.State != compRunning, Severity: sevError, Downs: x.Restarts,
 				Problem: "Component " + x.Name + " has failed: " + chClip(x.LastError), Good: "Component " + x.Name + " runs again"}
 			s.Conds = append(s.Conds, cd)
 		}
@@ -357,7 +360,7 @@ func (k *chCollector) links(s *chSnapshot, c *Config) {
 			who += " (" + chClip(ic.Description) + ")"
 		}
 		s.Conds = append(s.Conds, chCond{Group: "interface", Object: l.Name, Interface: l.Name, VRF: vrf, Bad: !l.Up, Severity: sevWarning,
-			Problem: who + " is down", Good: who + " is up", Epoch: strconv.Itoa(l.Flaps), Discovered: true, Scope: "interface " + l.Name, Gone: who + " does not exist any more"})
+			Problem: who + " is down", Good: who + " is up", Downs: l.Flaps, Discovered: true, Scope: "interface " + l.Name, Gone: who + " does not exist any more"})
 	}
 	// a configured interface that vanishes (a PPP session that ended, a USB adapter) is
 	// down; one that is shut down in the configuration is not

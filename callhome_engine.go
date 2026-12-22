@@ -324,10 +324,14 @@ func (e *chEngine) observe(now time.Time, s chSnapshot) {
 			}
 			st = &chState{bad: c.Bad, since: now}
 			e.states[key] = st
-		} else if !c.Bad && !st.bad && c.Epoch != st.c.Epoch {
-			st.downs = append(st.downs, now) // down and up again since the last reading
-			st.count++
-			st.since = now
+		} else if n := st.missed(c); n > 0 {
+			st.count += n
+			for range min(n, chFlapCount) {
+				st.downs = append(st.downs, now)
+			}
+			if !c.Bad {
+				st.since = now
+			}
 		}
 		e.step(now, st, c)
 	}
@@ -354,6 +358,21 @@ func (e *chEngine) observe(now time.Time, s chSnapshot) {
 	}
 }
 
+// missed is how often the condition was bad and good again since the last reading.
+func (st *chState) missed(c chCond) int {
+	if c.Downs > st.c.Downs {
+		n := c.Downs - st.c.Downs
+		if c.Bad && !st.bad {
+			n-- // step counts the one that is seen
+		}
+		return n
+	}
+	if !c.Bad && !st.bad && c.Epoch != st.c.Epoch {
+		return 1
+	}
+	return 0
+}
+
 // step takes the current reading of a condition.
 func (e *chEngine) step(now time.Time, st *chState, c chCond) {
 	if c.Bad != st.bad {
@@ -376,8 +395,8 @@ func (e *chEngine) step(now time.Time, st *chState, c chCond) {
 	switch {
 	case !st.firing && st.bad:
 		wait := hold
-		if !st.good {
-			wait = max(hold, chNeverGood)
+		if !st.good && slices.Contains([]string{"bgp", "wan", "track"}, c.Group) {
+			wait = max(hold, chNeverGood) // it may still be coming up
 		}
 		if now.Sub(st.since) < wait && len(st.downs) < chFlapCount {
 			return

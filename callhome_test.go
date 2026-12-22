@@ -302,7 +302,20 @@ func TestCallHomeFlappingIsFewMessages(t *testing.T) {
 	}
 	// down and up again between two readings counts too
 	r = newCHRig(t, chAllHTTP)
-	c := r.set("n1", false)
+	c := r.set("l1", false)
+	r.run(time.Minute)
+	for i := range 40 { // the source counts: three times a second
+		c.Downs += 3
+		c.Bad = i%2 == 0
+		r.run(time.Second)
+	}
+	c.Bad = false
+	r.run(20 * time.Minute)
+	if len(r.e.events) != 2 || r.e.events[1].Count != 120 {
+		t.Fatalf("%+v", r.e.events)
+	}
+	r = newCHRig(t, chAllHTTP)
+	c = r.set("n1", false)
 	r.run(time.Minute)
 	for i := range 6 {
 		c.Epoch = fmt.Sprint(i)
@@ -1005,7 +1018,9 @@ func TestCallHomeUnit(t *testing.T) {
 		t.Errorf("%+v", p)
 	}
 	k := newCHCollector(e.r)
-	k.hw = func() ([]FileSystemInfo, MemoryStatus, []Sensor) { return nil, MemoryStatus{Total: 10, Available: 9}, nil }
+	k.hw = func() ([]FileSystemInfo, MemoryStatus, []Sensor) {
+		return nil, MemoryStatus{Total: 10, Available: 9}, nil
+	}
 	if s, ok := k.read(time.Now()); !ok || len(s.Conds) == 0 {
 		t.Errorf("%v %+v", ok, s)
 	}
