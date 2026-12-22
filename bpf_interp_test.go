@@ -97,6 +97,8 @@ type vmRun struct {
 	frame   []byte
 	tc      bool // a tc classifier (struct __sk_buff); otherwise XDP
 	ifindex int
+	iif     int // tc: skb->ingress_ifindex
+	mark    uint32
 	gso     bool
 	// an accelerated VLAN tag (skb->vlan_tci, outside the packet data)
 	vlanPresent bool
@@ -169,6 +171,10 @@ func (vm *bpfVM) runProg(code []byte, in vmRun) (vmResult, error) {
 				switch at {
 				case 0:
 					return vmVal{n: uint64(len(pkt.b))}, nil
+				case 8:
+					return vmVal{n: uint64(in.mark)}, nil
+				case 36:
+					return vmVal{n: uint64(in.iif)}, nil
 				case 40:
 					return vmVal{n: uint64(in.ifindex)}, nil
 				case 20:

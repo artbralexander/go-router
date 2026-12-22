@@ -658,6 +658,9 @@ func (m *evpnMH) elect() (changed bool) {
 	now := m.e.now()
 	for _, s := range m.segs {
 		cands, _ := m.peersOf(s.ESI)
+		if len(cands) > 0 {
+			s.waitEnd = time.Time{} // heard of the others: losing them later is no reason to wait
+		}
 		all := append(cands, dfCandidate{m.e.vtep, s.Alg, s.Pref})
 		df := map[uint32]mhDF{}
 		for vni := range s.Access {
