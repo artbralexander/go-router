@@ -11,6 +11,7 @@ import (
 // TestVPLSLive: two PEs exchange VPLS label blocks (RFC 4761) and auto-discovery
 // routes (RFC 6074) over a real BGP session, and work out matching labels.
 func TestVPLSLive(t *testing.T) {
+	t.Parallel()
 	pa, pb := freePort(t, "127.0.0.1"), freePort(t, "127.0.0.2")
 	fam := []string{"vpls"}
 	a, _ := newBGP(&BGPConfig{ASN: 65000, Listen: "127.0.0.1:" + strconv.Itoa(pa), HoldTime: 9, ConnectRetry: 1,

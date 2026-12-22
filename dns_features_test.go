@@ -396,6 +396,7 @@ func TestDNS64(t *testing.T) {
 }
 
 func TestDNSServeStale(t *testing.T) {
+	t.Parallel()
 	var dead atomic.Bool
 	up, _ := fakeDNS(t, func(q *dnsMsg, _ bool) *dnsMsg {
 		if dead.Load() {

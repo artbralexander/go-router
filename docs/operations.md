@@ -349,7 +349,7 @@ diagnostics of each suite. The exit status tells three things apart:
 |---|---|---|
 | `LAB_SEED` | the random tests and suites | The seed; every failure prints the one to repeat it with |
 | `LAB_ITER`, `LAB_STEPS` | `stateful`, `kernel`, the parser mutations | How many sequences or messages, and how long |
-| `LAB_FULL=1` | `go test -run TestDiff` | Compares every configuration of the repository instead of a third of them |
+| `LAB_FULL=1` | `go test -run TestDiff` | Compares every configuration of the repository instead of a sixth of them |
 | `LAB_SWEEP=all` | `go test -run 'TestSweep\|TestCLITyped'` | Every configuration command instead of a sample |
 | `LAB_FUZZ=NAME` | `go test -run '^$' -fuzz '^FuzzWire$'` | Fuzzes the parser of that name in [wire_fuzz_test.go](../wire_fuzz_test.go) |
 

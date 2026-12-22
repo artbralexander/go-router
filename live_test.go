@@ -174,6 +174,7 @@ func (d *fakeDP) flood(vtep string) bool {
 
 // TestEVPNLive: two VTEPs exchange IMET and MAC routes over a real BGP session.
 func TestEVPNLive(t *testing.T) {
+	t.Parallel()
 	pa, pb := freePort(t, "127.0.0.1"), freePort(t, "127.0.0.2")
 	evpnFam := []string{"evpn"}
 	a, _ := newBGP(&BGPConfig{ASN: 65001, Listen: "127.0.0.1:" + strconv.Itoa(pa), HoldTime: 9, ConnectRetry: 1,

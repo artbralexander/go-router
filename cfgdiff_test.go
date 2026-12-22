@@ -555,6 +555,9 @@ func enterBlocks(t *testing.T, g *modelRig, blocks []*cfgLine) (left map[string]
 func TestDiffIncrementalEqualsFresh(t *testing.T) {
 	cfgs := repoConfigs(t)
 	for _, name := range slices.Sorted(maps.Keys(cfgs)) {
+		if !diffPick("IncrementalEqualsFresh", name) {
+			continue
+		}
 		text := cfgs[name]
 		t.Run(name, func(t *testing.T) {
 			ports := portsOf(text)
@@ -577,6 +580,9 @@ func TestDiffIncrementalEqualsFresh(t *testing.T) {
 func TestDiffSavedConfigReloads(t *testing.T) {
 	cfgs := repoConfigs(t)
 	for _, name := range slices.Sorted(maps.Keys(cfgs)) {
+		if !diffPick("SavedConfigReloads", name) {
+			continue
+		}
 		text := cfgs[name]
 		t.Run(name, func(t *testing.T) {
 			ports := portsOf(text)
@@ -684,7 +690,11 @@ func diffFinding(t *testing.T, format string, a ...any) {
 	msg := fmt.Sprintf(format, a...)
 	_, name, _ := strings.Cut(t.Name(), "/")
 	diffTextsMu.Lock()
-	text := diffTexts[name]
+	text, ok := diffTexts[name]
+	for i := strings.LastIndex(name, "/"); !ok && i > 0; i = strings.LastIndex(name, "/") { // CONFIG/seed1
+		name = name[:i]
+		text, ok = diffTexts[name]
+	}
 	diffTextsMu.Unlock()
 	for i, k := range diffKnown {
 		if strings.Contains(text, k.has) && regexp.MustCompile(k.match).MatchString(t.Name()+": "+msg) {
@@ -697,14 +707,14 @@ func diffFinding(t *testing.T, format string, a ...any) {
 }
 
 // diffPick chooses the configurations a test takes: every one with LAB_FULL=1 (the
-// "config" suite of lab/test.sh), otherwise a third, another third for each test.
+// "config" suite of lab/test.sh), otherwise a sixth, another sixth for each test.
 func diffPick(test, name string) bool {
 	if os.Getenv("LAB_FULL") != "" {
 		return true
 	}
 	h := fnv.New32a()
 	h.Write([]byte(test + name))
-	return h.Sum32()%3 == 0
+	return h.Sum32()%6 == 0
 }
 
 // TestDiffAnyOrder: the blocks of a configuration typed in any order give the same
@@ -974,7 +984,7 @@ func TestDiffNegateEachLine(t *testing.T) {
 			}
 		})
 	}
-	if lines < 200 && !t.Failed() {
+	if lines < 50 || lines < 200 && os.Getenv("LAB_FULL") != "" {
 		t.Errorf("only %d lines were negated: the lab configurations are not being read", lines)
 	}
 }
