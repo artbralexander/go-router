@@ -892,3 +892,21 @@ func TestCfgSyncFirewallAndVPP(t *testing.T) {
 }
 
 func csListenTest() (net.Listener, error) { return net.Listen("tcp4", "127.0.0.1:0") }
+
+// TestCfgSyncClearIsOnDisk: when "clear redundancy config-sync" has answered, the new
+// identity is in the file, however slow the disk is.
+func TestCfgSyncClearIsOnDisk(t *testing.T) {
+	g := newE2ERig(t, "router-id 192.0.2.1\n")
+	st := cfgMgr(g.path).syncStore()
+	st.writef = func(path string, data []byte, perm os.FileMode) error {
+		time.Sleep(100 * time.Millisecond)
+		return atomicWriteFile(path, data, perm)
+	}
+	if err := g.c.cfgPost("/api/redundancy/config-sync/clear", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(g.path + ".config-sync")
+	if err != nil || !strings.Contains(string(b), st.node()) {
+		t.Fatalf("the file does not hold the new identity: %v\n%s", err, b)
+	}
+}

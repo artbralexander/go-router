@@ -30,9 +30,9 @@ unchanged. The change that finishes a feature updates its row here.
 
 | Feature | Branch | Status |
 |---|---|---|
-| OSPFv2 area options, `summary-address`, timers, key rollover, detailed show commands | ospf-areas | merging (batch 8) |
-| DNS blocklists | dns-blocklists | merging (batch 8) |
-| Configuration sync between the routers of an HA pair | ha-config-sync | merging (batch 8) |
+| OSPFv2 area options, `summary-address`, timers, key rollover, detailed show commands | ospf-areas | done |
+| DNS blocklists | dns-blocklists | done |
+| Configuration sync between the routers of an HA pair | ha-config-sync | done |
 | BGP roles (RFC 9234), ASPA, RTR version 2 | aspa | merging (batch 9) |
 | EVPN multihoming (ESI, types 1 and 4) | evpn-mh | merging (batch 9) |
 | OSPFv3 address families (RFC 5838, `router ospfv3`) | ospf6-af | testing |
@@ -141,7 +141,4 @@ unchanged. The change that finishes a feature updates its row here.
 
 ## Known defects next to these features
 
-- `tcp_l3mdev_accept` and `udp_l3mdev_accept` stay on after the last BGP session of a VRF is
-  removed: fixed on `integ-8`, merging with batch 8.
-- `ip dhcp snooping verify mac-address` as the only snooping line is lost when saved: fixed
-  on `integ-8`, merging with batch 8.
+None at the moment.
