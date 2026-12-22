@@ -198,6 +198,7 @@ write_config
 start_router
 servers
 pid0=$(pidof bgprouter)
+for i in $(seq 60); do grep -q 'router started' /tmp/router.log && break; sleep 0.5; done # logged after the API answers
 starts0=$(grep -c 'router started' /tmp/router.log)
 
 for b in nft flowtable xdp; do
