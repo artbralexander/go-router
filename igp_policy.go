@@ -49,6 +49,8 @@ type IGPOptions struct {
 	SPFThrottle *OSPFThrottleTimers `json:"timers_throttle_spf,omitempty"`
 	LSAThrottle *OSPFThrottleTimers `json:"timers_throttle_lsa,omitempty"`
 	LSAArrival  *int                `json:"timers_lsa_arrival,omitempty"`
+	// MaximumPaths is "maximum-paths" (0 = 8; ospf_ifopts.go)
+	MaximumPaths int `json:"maximum_paths,omitempty"`
 }
 
 // passiveByDefault reports whether "passive-interface default" makes the
@@ -90,6 +92,9 @@ type OSPFMaxMetric struct {
 const ospfMaxLinkMetric = 0xffff
 
 func (o *IGPOptions) validate(proto string, c *Config) error {
+	if o.MaximumPaths < 0 || o.MaximumPaths > ospfMaxPaths {
+		return fmt.Errorf("%s: maximum-paths must be 1-%d", proto, ospfMaxPaths)
+	}
 	if err := o.validateThrottle(); err != nil { // ospf_throttle.go
 		return fmt.Errorf("%s: %v", proto, err)
 	}
@@ -147,6 +152,9 @@ func checkMetricType(t int) error {
 func validateIGPOptions(c *Config) error {
 	if c.OSPF != nil {
 		if err := c.OSPF.IGPOptions.validate("ospf", c); err != nil {
+			return err
+		}
+		if err := validateOSPFSummaries(c.OSPF); err != nil { // ospf_summary.go
 			return err
 		}
 		if err := validateOSPFNetworks(c.OSPF); err != nil {
@@ -299,7 +307,7 @@ func (o *OSPF) externals(set map[netip.Prefix]Route) map[netip.Prefix]igpExterna
 	if ok {
 		ext[dflt] = x
 	}
-	return ext
+	return o.summarise(ext) // summary-address (ospf_summary.go)
 }
 
 func (o *OSPF) maxMetricWanted() bool {

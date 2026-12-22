@@ -33,6 +33,12 @@ type OSPFAreaConf struct {
 	// VirtualLinks are the router ids of the area border routers this router joins to
 	// the backbone through this (transit) area (RFC 2328 section 15).
 	VirtualLinks []string `json:"virtual_links,omitempty"`
+	// VirtualLinkOptions are their timers and authentication, by router id (ospf_areaopts.go).
+	VirtualLinkOptions map[string]OSPFVLinkConf `json:"virtual_link_options,omitempty"`
+	// Authentication ("simple" or "md5") applies to the area's interfaces without their own.
+	Authentication string `json:"authentication,omitempty"`
+	// NSSA holds the options of an NSSA (ospf_areaopts.go).
+	NSSA *OSPFNSSAConf `json:"nssa_options,omitempty"`
 	// FilterIn / FilterOut: "filter-list prefix NAME in|out" (protocols area, ospf_filter.go).
 	FilterIn  string `json:"filter_list_in,omitempty"`
 	FilterOut string `json:"filter_list_out,omitempty"`
@@ -42,7 +48,8 @@ type OSPFAreaConf struct {
 type OSPFRange struct {
 	Prefix       string `json:"prefix"`
 	NotAdvertise bool   `json:"not_advertise,omitempty"`
-	Cost         int    `json:"cost,omitempty"` // fixed metric; 0 = the highest component cost
+	Cost         int    `json:"cost,omitempty"`       // fixed metric; 0 = the highest component cost
+	Substitute   string `json:"substitute,omitempty"` // announced in place of the range (OSPFv2)
 }
 
 func (c *OSPFConfig) validateAreas() error {
@@ -90,6 +97,9 @@ func (c *OSPFConfig) validateAreas() error {
 				return fmt.Errorf("ospf area %s: bad range %q", a.ID, r.Prefix)
 			}
 		}
+		if err := a.validateOptions(); err != nil { // ospf_areaopts.go
+			return err
+		}
 	}
 	return nil
 }
@@ -105,13 +115,22 @@ type ospfArea struct {
 	defOrig   bool
 	ifaces    []*ospfIface
 	tree      *areaTree // last SPF result
+
+	auth *OSPFAuth // for interfaces without their own; it has no key (ospf_areaopts.go)
+	// NSSA options
+	translate                       string
+	suppressFA, noRedist, noDefault bool
+	nssaRanges                      []areaRange
+	t7Cost                          uint32 // of the type 7 default route
+	t7Type                          int
 }
 
 type areaRange struct {
-	pfx    netip.Prefix
-	noAdv  bool
-	cost   uint32
-	active bool
+	pfx   netip.Prefix
+	noAdv bool
+	cost  uint32
+	tag   uint32       // summary-address
+	sub   netip.Prefix // announced instead, if valid
 }
 
 func (a *ospfArea) external() bool { return a.kind == "" }
@@ -170,34 +189,9 @@ func (o *OSPF) areaFor(id uint32) *ospfArea {
 	if a := o.areas[id]; a != nil {
 		return a
 	}
-	a := &ospfArea{id: id, defCost: 1}
+	a := &ospfArea{id: id, defCost: 1, t7Cost: 1, t7Type: 1}
 	o.areas[id] = a
 	return a
-}
-
-// initAreas builds the area table from the configuration.
-func (o *OSPF) initAreas() error {
-	for _, ac := range o.cfg.Areas {
-		id, err := netip.ParseAddr(ac.ID)
-		if err != nil {
-			return err
-		}
-		a := o.areaFor(addrToU32(id))
-		a.kind, a.noSummary, a.defOrig = ac.Type, ac.NoSummary, ac.DefaultOriginate
-		if ac.DefaultCost > 0 {
-			a.defCost = uint32(ac.DefaultCost)
-		}
-		for _, r := range ac.Ranges {
-			p, _ := netip.ParsePrefix(r.Prefix)
-			a.ranges = append(a.ranges, areaRange{pfx: p.Masked(), noAdv: r.NotAdvertise, cost: uint32(r.Cost)})
-		}
-		for _, v := range ac.VirtualLinks {
-			p, _ := netip.ParseAddr(v)
-			o.vlConf = append(o.vlConf, vlKey{transit: addrToU32(id), peer: addrToU32(p)})
-		}
-	}
-	o.ospfApplyFilters(o.cfg) // ospf_filter.go
-	return nil
 }
 
 // scopeOf is the flooding scope key: AS-wide LSAs live in area 0 of the key
@@ -325,7 +319,7 @@ func (o *OSPF) summariesInto(t *ospfArea, tbl map[netip.Prefix]*areaRoute, asbrs
 		return
 	}
 	// range summarization of every other area's intra-area routes
-	covered := map[netip.Prefix]*areaRange{}
+	covered := map[netip.Prefix]*areaRange{} // by component
 	type agg struct {
 		r    *areaRange
 		cost uint32
@@ -337,21 +331,20 @@ func (o *OSPF) summariesInto(t *ospfArea, tbl map[netip.Prefix]*areaRoute, asbrs
 			continue
 		}
 		src := o.areas[r.area]
-		for j := range src.ranges {
-			rg := &src.ranges[j]
-			if rg.pfx.Contains(r.pfx.Addr()) && rg.pfx.Bits() <= r.pfx.Bits() {
-				covered[r.pfx] = rg
-				a := aggs[rg.pfx]
-				if a == nil {
-					a = &agg{r: rg, src: src}
-					aggs[rg.pfx] = a
-				}
-				a.cost = max(a.cost, r.cost)
-				break
+		if rg := matchRange(src.ranges, r.pfx); rg != nil {
+			covered[r.pfx] = rg
+			a := aggs[rg.pfx]
+			if a == nil {
+				a = &agg{r: rg, src: src}
+				aggs[rg.pfx] = a
 			}
+			a.cost = max(a.cost, r.cost)
 		}
 	}
 	for p, a := range aggs {
+		if a.r.sub.IsValid() {
+			p = a.r.sub // announced in place of the range
+		}
 		if a.r.noAdv || !o.ospfSummaryAllowed(p, a.src, t) { // ospf_filter.go
 			continue
 		}
@@ -739,12 +732,14 @@ func (o *OSPF) spf() {
 		if len(ps) == 0 {
 			continue
 		}
+		ps = ps[:min(len(ps), o.cfg.maxPaths())] // sorted, so always the same ones
 		metric := r.cost
 		if r.kind == routeExt2 {
 			metric = r.e2
 		}
 		routes[p] = &Route{Prefix: p, NextHop: ps[0].Addr, Ifindex: ps[0].Ifindex, Alt: ps[1:], Proto: "ospf", Distance: o.cfg.routeDistance(r.kind == routeIntra, r.kind == routeInter), Metric: metric, Onlink: nhOnlink(r.nhs), Tag: r.tag}
 	}
+	o.discardRoutes(tbl, routes) // ospf_summary.go
 	o.routes = routes
 	o.table, o.asbrs = tbl, asbrs
 	o.mrib.Replace("ospf", routes)

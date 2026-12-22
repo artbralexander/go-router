@@ -373,7 +373,7 @@ func (m *MainRIB) syncFIB(e *ribEntry, p netip.Prefix, best *Route) {
 		if want.Ifindex == 0 || m.wgIndex != want.Ifindex || !want.wgPeer.IsValid() || m.wgAllowed[p] != want.wgPeer {
 			want = nil
 		}
-	} else if want != nil && (want.Proto == "connected" || !want.NextHop.IsValid() && !((want.Proto == "static" || want.Proto == "leak" || want.Proto == ownProto) && (want.Ifindex != 0 || want.Type != ""))) {
+	} else if want != nil && (want.Proto == "connected" || !want.NextHop.IsValid() && want.Type == "" && !((want.Proto == "static" || want.Proto == "leak" || want.Proto == ownProto) && want.Ifindex != 0)) {
 		want = nil
 	}
 	overBGP := false

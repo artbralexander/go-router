@@ -143,6 +143,7 @@ func wireParsers() map[string]func([]byte) {
 		"ospf hello": func(b []byte) { decodeHello(b) }, "ospf lsa": func(b []byte) { parseLSA(b) },
 		"ospf router lsa": func(b []byte) { decodeRouterLSA(b) }, "ospf network lsa": func(b []byte) { decodeNetworkLSA(b) },
 		"ospf external lsa": func(b []byte) { decodeExternalLSA(b) }, "ospf summary": func(b []byte) { decodeSummaryLSA(b) },
+		"ospf grace reason": func(b []byte) { graceReason(b) },
 		"ospf3": func(b []byte) { parseOSPF6(b) }, "ospf3 hello": func(b []byte) { decodeHello6(b) },
 		"ospf3 lsa": func(b []byte) { parseLSA6(b) }, "ospf3 router": func(b []byte) { decodeRouter6LSA(b) },
 		"ospf3 network": func(b []byte) { decodeNetwork6LSA(b) }, "ospf3 link": func(b []byte) { decodeLink6LSA(b) },

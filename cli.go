@@ -507,6 +507,7 @@ func cliTree() *cliNode {
 				dhcpClearNode(),
 				natClearNode(),
 				nhrpClearNode(), // tunnels area (cli_nhrp.go)
+				ospfClearNode(), // ospf_show.go
 			),
 			kw("ipv6", "IPv6", clearIPv6ACLNode(), dhcp6ClearNode()), // firewall (cli_fw.go), DHCP area
 			clearACLNodes()[0], clearACLNodes()[1],
@@ -1101,25 +1102,15 @@ func (c *cliCtx) showOSPF() error {
 	return nil
 }
 
-func (c *cliCtx) showOSPFNeighbors() error {
-	var st OSPFStatus
-	if err := c.get("/api/ospf", &st); err != nil {
-		return err
-	}
-	w := c.tab()
-	fmt.Fprintln(w, "Neighbor ID\tPri\tState\tDead Time\tAddress\tInterface")
-	for _, n := range st.Neighbors {
-		fmt.Fprintf(w, "%s\t%d\t%s/%s\t%s\t%s\t%s\n", n.RouterID, n.Priority, strings.ToUpper(n.State), n.Role, n.DeadIn, n.Address, n.Interface)
-	}
-	return w.Flush()
-}
-
-func (c *cliCtx) showOSPFInterfaces() error {
+func (c *cliCtx) showOSPFInterfaces(only string) error {
 	var st OSPFStatus
 	if err := c.get("/api/ospf", &st); err != nil {
 		return err
 	}
 	for _, i := range st.Interfaces {
+		if only != "" && !strings.EqualFold(i.Name, c.nameLine(only)) {
+			continue
+		}
 		fmt.Fprintf(c.out, "%s is up, line protocol is up\n", i.Name)
 		if i.Unnumbered { // as IOS prints an unnumbered interface
 			fmt.Fprintf(c.out, "  Interface is unnumbered, using address %s, Interface ID %d, Area %s\n", strings.TrimSuffix(i.Address, "/32"), i.IfIndex, orStr(i.Area, st.Area))
@@ -1134,7 +1125,12 @@ func (c *cliCtx) showOSPFInterfaces() error {
 		if i.BDR != "" {
 			fmt.Fprintf(c.out, ", Backup Designated router %s", i.BDR)
 		}
-		fmt.Fprintf(c.out, "\n  Neighbor Count is %d\n", i.Nbrs)
+		fmt.Fprintln(c.out)
+		if i.Hello != "" {
+			fmt.Fprintf(c.out, "  Transmit Delay is %d sec, Priority %d\n", i.Delay, i.Priority)
+			fmt.Fprintf(c.out, "  Timer intervals configured, Hello %s, Dead %s, Retransmit %s\n", i.Hello, i.Dead, i.Rxmt)
+		}
+		fmt.Fprintf(c.out, "  Neighbor Count is %d\n", i.Nbrs)
 		if i.Auth != "" { // ospf_keychain.go
 			fmt.Fprintf(c.out, "  %s\n", i.Auth)
 		}
@@ -1151,9 +1147,6 @@ func (c *cliCtx) showOSPFDatabase() error {
 		return err
 	}
 	fmt.Fprintf(c.out, "\n            OSPF Router with ID (%s)\n", st.RouterID)
-	names := map[uint8]string{1: "Router Link States", 2: "Net Link States", 3: "Summary Net Link States", 4: "Summary ASB Link States",
-		5: "Type-5 AS External Link States", 7: "Type-7 AS External Link States",
-		9: "Type-9 Link-Local Opaque Link States", 10: "Type-10 Area-Local Opaque Link States", 11: "Type-11 AS Opaque Link States"}
 	asScope := func(t uint8) bool { return t == lsaExternal || t == lsaOpaqueAS }
 	type group struct {
 		t    uint8
@@ -1187,7 +1180,7 @@ func (c *cliCtx) showOSPFDatabase() error {
 		if asScope(g.t) {
 			area = ""
 		}
-		fmt.Fprintf(c.out, "\n                %s%s\n\n", names[g.t], area)
+		fmt.Fprintf(c.out, "\n                %s%s\n\n", ospfLSATitles[g.t], area)
 		w := c.tab()
 		fmt.Fprintln(w, "Link ID\tADV Router\tAge\tSeq#\tChecksum")
 		for _, l := range groups[g] {

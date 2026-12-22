@@ -775,7 +775,18 @@ and [ospf_pkt.go](../ospf_pkt.go) implement RFC 2328 and the NSSA of RFC 3101:
   An ABR looks only at the backbone's summaries.
 - **Area ranges** summarize an area's intra-area routes toward the others, with the
   highest component cost or a fixed one; `not-advertise` hides the range and its
-  components.
+  components, `substitute` announces another prefix.
+- **Summaries of externals** ([ospf_summary.go](../ospf_summary.go)): `summary-address`
+  replaces the type 5 and 7 LSAs this router would originate, redistributed or translated, by
+  one; `area ID nssa range` does so for the translated LSAs of one area and is tried first.
+  Both run when externals are collected and translated, before origination, so a component
+  is never announced and withdrawn again. A translated type 2 summary has the highest metric
+  plus one (RFC 3101 3.2). An active summary installs a blackhole route as an OSPF route with
+  distance 254, which the RIB, the kernel and VPP take like any other; for `area range` that is
+  opt-in (`discard-route internal`).
+- **Area settings change in place** ([ospf_areaopts.go](../ospf_areaopts.go)): `applyAreas`
+  rebuilds them from the configuration and marks origination and SPF as due. Only the area type,
+  which hellos carry, restarts the instance.
 - **Area filter lists:** `area ID filter-list prefix NAME in|out` drops type 3 summaries
   an ABR would originate into (`in`) or out of (`out`) an area, through a prefix list.
   Type 4 (ASBR) summaries and external routes are not filtered.
@@ -786,11 +797,19 @@ and [ospf_pkt.go](../ospf_pkt.go) implement RFC 2328 and the NSSA of RFC 3101:
   address; the reachable NSSA ABR with the highest router id translates them, unless
   another one sets the Nt bit (always translates), into type 5 LSAs for
   the rest of the AS and sets its E bit. An NSSA ABR floods a type 7 default into the
-  area (a type 3 default for `no-summary`).
+  area (a type 3 default for `no-summary`) unless `no-default-information` is set.
 - **Route selection** follows RFC 2328 16.4: intra-area, inter-area, type 1 external,
-  type 2 external. Equal-cost paths are installed as a multipath route (up to 8).
+  type 2 external. Equal-cost paths are installed as a multipath route (`maximum-paths`, 8
+  by default; up to 32 are collected, and the lowest next hops are kept).
 - **Authentication:** simple password and MD5 (RFC 2328 appendix D), with a monotonic
-  cryptographic sequence number against replays.
+  cryptographic sequence number against replays. With several MD5 keys the last one signs, and
+  while a neighbor has not used it yet every packet is sent once per key
+  ([ospf_ifopts.go](../ospf_ifopts.go)). Keys are read per packet, so a change resets nothing.
+- **Fast hellos** (`dead-interval minimal`) announce a hello interval of 0 and a dead interval
+  of 1 s, and the received hello interval is not compared. A second ticker runs while an
+  interface uses them.
+- **Virtual links** ([ospf_vlink.go](../ospf_vlink.go)) are added, changed and removed in place,
+  with timers and authentication of their own.
 - Redistributed routes are originated as type-5 external LSAs (type 7 in an NSSA).
   Received E1 and E2 externals are both handled, and their route tag is on the route.
   An external with a forwarding address follows the route to that address; on a connected
