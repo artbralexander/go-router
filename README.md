@@ -38,6 +38,7 @@ and FRR-style `show` output. A Docker lab checks it against FRR.
 | [docs/vpp.md](docs/vpp.md) | Experimental VPP/DPDK dataplane: bgprouter programs VPP over its binary API; design, configuration, MPLS, limits, the lab |
 | [docs/mpls-ebpf-bench.md](docs/mpls-ebpf-bench.md) | Measured comparison of the MPLS forwarding backends, and what we recommend |
 | [docs/evpn.md](docs/evpn.md) | Layer-2 EVPN/VXLAN |
+| [docs/evpn-multihoming.md](docs/evpn-multihoming.md) | EVPN multihoming: a server's LACP bond to several VTEPs (Ethernet segments) |
 | [docs/home-router.md](docs/home-router.md) | WAN, PPPoE, DHCP, router advertisements, DNS, firewall and NAT |
 | [docs/dhcp.md](docs/dhcp.md) | DHCPv4 server pools, DHCP relays (IPv4, IPv6, option 82), the WAN DHCP and PD clients, router advertisement options |
 | [docs/dns.md](docs/dns.md) | DNS forwarder: listeners and client ACL, upstreams with DoT/DoH, local records, split DNS views, cache, DNS64, rebinding protection, DNSSEC validation, dynamic DNS |
@@ -69,7 +70,7 @@ and FRR-style `show` output. A Docker lab checks it against FRR.
 | BFD | RFC 5880/5881/5883 sessions (single hop and multihop, IPv4 and IPv6) with BGP, OSPFv2, OSPFv3, IS-IS and static-route clients. Interoperates with FRR bfdd. |
 | MPLS / LDP | LDP (RFC 5036) with link and targeted sessions and TCP MD5; label push, swap and penultimate hop popping; BGP-free core; VPNv4/VPNv6 (6VPE) over LDP transport, as PE or P. Tested against FRR ldpd; see [docs/mpls.md](docs/mpls.md). |
 | L2VPN | Ethernet pseudowires (`xconnect`, RFC 4447/4448) on ports and VLAN subinterfaces, and VPLS: manual LDP members (RFC 4762), BGP auto-discovery with LDP FEC 129 (RFC 6074) or BGP signalling (RFC 4761). Bridge domains with MAC withdrawal and split horizon; an eBPF dataplane over the kernel bridge. See [docs/l2vpn.md](docs/l2vpn.md). |
-| EVPN / VXLAN | Type 2/3 routes (VLAN-based service, ingress replication). Type 5 IP prefix routes with symmetric IRB (L3VNI per VRF). |
+| EVPN / VXLAN | Type 2/3 routes (VLAN-based service, ingress replication), MAC mobility. All-active multihoming (Ethernet segments, types 1 and 4) with FRR-compatible designated forwarder election. Type 5 IP prefix routes with symmetric IRB (L3VNI per VRF). |
 | VRFs | Linux VRF devices, a separate RIB and BGP instance per VRF, and import/export by route target into VPNv4/VPNv6 (MPLS) and/or EVPN type 5. Import and export route-maps. |
 | Tracking | [IP SLA probes](docs/policy-routing.md) (ICMP echo, TCP connect, HTTP GET; IPv4 and IPv6, per VRF) and `track` objects over probes, interfaces, routes and boolean lists, with hold-down delays. |
 | Policy routing | [`ip policy route-map`](docs/policy-routing.md#policy-based-routing) on interfaces and `ip local policy route-map`: match access lists (object groups too) and packet length, `set ip next-hop` (with `verify-availability` and track), `set ip default next-hop`, `set interface`, `set vrf`, `set table`; IPv4 and IPv6, VRF-aware, counters in `show ip policy`. |

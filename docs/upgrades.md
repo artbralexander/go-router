@@ -314,6 +314,21 @@ took a wrong byte for it and dropped, among others, every SYN-ACK of a Linux hos
 [vpp.md](vpp.md#tunnels-in-vpp)). Nothing is translated. Tunnels the kernel carries still
 copy the inner TTL.
 
+### EVPN MAC moves
+
+**Changed after 0.3.0**, for every router with an L2 VNI. Nothing in the configuration
+changes.
+
+- A MAC heard on an access port while another VTEP advertises it was ignored, so a host
+  that moved here was reachable only after its old VTEP had aged it out. Now the
+  router advertises it at once with a MAC mobility sequence number, and withdraws its own
+  route when another VTEP sends a higher one ([evpn.md](evpn.md#mac-moves)).
+- A MAC that moves here more than 5 times in 180 seconds is left alone for 180 seconds,
+  with the log line `duplicate mac`. If it appears after the upgrade, look for a loop
+  or a duplicate address that went unnoticed before.
+- Routes of type 1 and 4 from other VTEPs are used now: traffic to a segment of two VTEPs is
+  spread over both.
+
 ### OSPF, OSPFv3 and IS-IS details
 
 **Changed after 0.3.0.** Nothing in the configuration changes, but these protocol details

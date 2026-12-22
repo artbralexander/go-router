@@ -544,6 +544,8 @@ EVPN runs in VPP when:
   send from an address it does not own.
 - every access port (`member interface`) of every L2 VNI is a VPP port that would
   otherwise be VPP-forwarded (no other feature needs it in kernel mode).
+- there is no [Ethernet segment](evpn-multihoming.md#with-a-vpp-dataplane): bonding with a shared
+  LACP system ID and the filters for broadcasts need the kernel.
 
 It is all or nothing, for every VNI at once. Once VPP has one VXLAN tunnel, it claims
 UDP 4789 for the router's addresses and drops a VXLAN packet from a VTEP it has no

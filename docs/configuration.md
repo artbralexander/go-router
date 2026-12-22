@@ -1329,7 +1329,7 @@ route-map NAME permit|deny SEQ
  match ip address prefix-list NAME | match ipv6 address prefix-list NAME
  match community NAME [exact-match] | match large-community NAME | match extcommunity NAME
  match as-path NAME | match metric N | match local-preference N | match origin igp|egp|incomplete
- match peer A.B.C.D | match evpn route-type macip|multicast|prefix | match evpn vni N
+ match peer A.B.C.D | match evpn route-type macip|multicast|prefix|ead|es | match evpn vni N
  set local-preference N | set metric [+|-]N | set weight N | set origin igp|egp|incomplete
  set as-path prepend ASN... | set as-path prepend last-as N | set as-path exclude ASN...
  set community AA:NN|no-export|no-advertise|local-AS|graceful-shutdown... [additive] | set community none
@@ -2485,6 +2485,29 @@ l2vpn evpn
 ```
 
 The BGP neighbors also need `address-family l2vpn evpn` / `activate`. See [evpn.md](evpn.md).
+
+A port-channel shared with other VTEPs (EVPN multihoming) is an Ethernet segment:
+
+```
+interface eth0
+ evpn multihoming core-tracking      ! an uplink: without any, the segments' links go down
+interface po1
+ evpn ethernet-segment 1
+l2vpn evpn
+ ethernet-segment delay-restore time 180    ! member links stay down after a start (default 180)
+ ethernet-segment mac-holdtime 1080         ! default 1080 s
+l2vpn evpn ethernet-segment 1
+ identifier type 3 system-mac 4438.39ff.ff01      ! the same on every VTEP of the segment
+ identifier type 0 00.11.22.33.44.55.66.77.88     ! or: nine octets of your choice
+ lacp system-mac 4438.39ff.ff01      ! default: the type 3 system MAC
+ df-election algorithm preference    ! or modulo; default preference
+ df-election preference 200          ! default 32767, the highest wins
+ df-election wait-time 3             ! default 3 s
+```
+
+JSON: `evpn.ethernet_segments`, `evpn.es_delay_restore`, `evpn.es_mac_holdtime`, and
+`ethernet_segment` and `evpn_core_tracking` on the layer 2 port. See
+[evpn-multihoming.md](evpn-multihoming.md).
 
 ## WireGuard mesh
 

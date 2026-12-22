@@ -82,6 +82,11 @@ interface po1
 Members of one channel must all use LACP or all be static. `show etherchannel summary`
 shows `po1(SU)` and each member as `(P)` bundled, `(I)` stand-alone or `(D)` down.
 
+The other end can bundle its links to *two* routers when both run EVPN: `evpn
+ethernet-segment N` gives the port-channel an LACP system ID shared by the routers. The kernel cannot
+take that ID away from a bond again, so leaving the segment creates the port-channel
+anew (a short interruption). See [evpn-multihoming.md](evpn-multihoming.md).
+
 ### Bonding modes, link monitoring and min-links
 
 A channel whose members use LACP (`active`/`passive`) is an 802.3ad bond. A static
